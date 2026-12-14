@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AppShortcuts plugin additions: framework ShortcutManager (no AndroidX), pin receiver, package-time config. -->
+<root xmlns:android="http://schemas.android.com/apk/res/android">
+	<init>
+		<log text="AppShortcuts UPL init"/>
+		<!-- Prefix lists are joined with single spaces (prefixes cannot contain whitespace); Java splits them again. -->
+		<setString result="AllowedLinkPrefixes" value=""/>
+		<setIntFromPropertyArrayNum result="Count" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="AllowedLinkPrefixes"/>
+		<setInt result="Index" value="0"/>
+		<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		<while condition="bMore">
+			<setStringFromPropertyArray result="Item" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="AllowedLinkPrefixes" index="$I(Index)" default=""/>
+			<setStringAdd result="AllowedLinkPrefixes" arg1="$S(AllowedLinkPrefixes)" arg2=" $S(Item)"/>
+			<setIntAdd result="Index" arg1="$I(Index)" arg2="1"/>
+			<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		</while>
+
+		<setString result="DeepLinkPrefixes" value=""/>
+		<setIntFromPropertyArrayNum result="Count" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="DeepLinkPrefixes"/>
+		<setInt result="Index" value="0"/>
+		<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		<while condition="bMore">
+			<setStringFromPropertyArray result="Item" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="DeepLinkPrefixes" index="$I(Index)" default=""/>
+			<setStringAdd result="DeepLinkPrefixes" arg1="$S(DeepLinkPrefixes)" arg2=" $S(Item)"/>
+			<setIntAdd result="Index" arg1="$I(Index)" arg2="1"/>
+			<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		</while>
+
+		<setString result="NotificationLinkPrefixes" value=""/>
+		<setIntFromPropertyArrayNum result="Count" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="NotificationLinkPrefixes"/>
+		<setInt result="Index" value="0"/>
+		<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		<while condition="bMore">
+			<setStringFromPropertyArray result="Item" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="NotificationLinkPrefixes" index="$I(Index)" default=""/>
+			<setStringAdd result="NotificationLinkPrefixes" arg1="$S(NotificationLinkPrefixes)" arg2=" $S(Item)"/>
+			<setIntAdd result="Index" arg1="$I(Index)" arg2="1"/>
+			<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		</while>
+
+		<setString result="NotificationIntentExtras" value=""/>
+		<setIntFromPropertyArrayNum result="Count" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="NotificationIntentExtras"/>
+		<setInt result="Index" value="0"/>
+		<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		<while condition="bMore">
+			<setStringFromPropertyArray result="Item" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="NotificationIntentExtras" index="$I(Index)" default=""/>
+			<setStringAdd result="NotificationIntentExtras" arg1="$S(NotificationIntentExtras)" arg2=" $S(Item)"/>
+			<setIntAdd result="Index" arg1="$I(Index)" arg2="1"/>
+			<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		</while>
+
+		<setIntFromProperty result="BackgroundCapMs" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="BackgroundCapMs" default="60000"/>
+	</init>
+
+	<prebuildCopies>
+		<copyDir src="$S(PluginDir)/Java" dst="$S(BuildDir)/src/com/epicgames/unreal/appshortcuts" />
+	</prebuildCopies>
+
+	<proguardAdditions>
+		<insert>
+-keep class com.epicgames.unreal.appshortcuts.** {
+	public *;
+	static *;
+	native &lt;methods&gt;;
+}
+		</insert>
+	</proguardAdditions>
+
+	<androidManifestUpdates>
+		<addElements tag="application">
+			<receiver android:name="com.epicgames.unreal.appshortcuts.PinResultReceiver" android:exported="false"/>
+		</addElements>
+
+		<setElement result="Meta" value="meta-data"/>
+		<addAttribute tag="$Meta" name="android:name" value="com.epicgames.unreal.appshortcuts.AllowedLinkPrefixes"/>
+		<addAttribute tag="$Meta" name="android:value" value="$S(AllowedLinkPrefixes)"/>
+		<addElement tag="application" name="Meta"/>
+
+		<setElement result="Meta" value="meta-data"/>
+		<addAttribute tag="$Meta" name="android:name" value="com.epicgames.unreal.appshortcuts.DeepLinkPrefixes"/>
+		<addAttribute tag="$Meta" name="android:value" value="$S(DeepLinkPrefixes)"/>
+		<addElement tag="application" name="Meta"/>
+
+		<setElement result="Meta" value="meta-data"/>
+		<addAttribute tag="$Meta" name="android:name" value="com.epicgames.unreal.appshortcuts.NotificationLinkPrefixes"/>
+		<addAttribute tag="$Meta" name="android:value" value="$S(NotificationLinkPrefixes)"/>
+		<addElement tag="application" name="Meta"/>
+
+		<setElement result="Meta" value="meta-data"/>
+		<addAttribute tag="$Meta" name="android:name" value="com.epicgames.unreal.appshortcuts.NotificationIntentExtras"/>
+		<addAttribute tag="$Meta" name="android:value" value="$S(NotificationIntentExtras)"/>
+		<addElement tag="application" name="Meta"/>
+
+		<setElement result="Meta" value="meta-data"/>
+		<addAttribute tag="$Meta" name="android:name" value="com.epicgames.unreal.appshortcuts.BackgroundCapMs"/>
+		<addAttribute tag="$Meta" name="android:value" value="$I(BackgroundCapMs)"/>
+		<addElement tag="application" name="Meta"/>
+	</androidManifestUpdates>
+
+	<!-- Not inside the activity: the receiver may wake a process with no activity, and the tracker must already be there. -->
+	<gameApplicationOnCreateAdditions>
+		<insert>
+		com.epicgames.unreal.appshortcuts.AppShortcutsBridge.init(this);
+		</insert>
+	</gameApplicationOnCreateAdditions>
+
+	<!-- Before the system-info thread starts: AndroidInit reads the launch entry from that thread. -->
+	<gameActivityOnCreateBeforeProcessSystemInfoAdditions>
+		<insert>
+	com.epicgames.unreal.appshortcuts.AppShortcutsLaunch.onActivityCreated(this, savedInstanceState);
+		</insert>
+	</gameActivityOnCreateBeforeProcessSystemInfoAdditions>
+
+	<!-- onNewIntent only forwards intent data to native today, so attribution extras are read here. -->
+	<gameActivityOnNewIntentAdditions>
+		<insert>
+	com.epicgames.unreal.appshortcuts.AppShortcutsLaunch.onNewIntent(this, newIntent);
+		</insert>
+	</gameActivityOnNewIntentAdditions>
+</root>

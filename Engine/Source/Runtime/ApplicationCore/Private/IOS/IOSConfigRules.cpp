@@ -180,6 +180,8 @@ namespace ConfigRules
 
 bool FIOSConfigRules::Init(TMap<FString,FString>&& PredefinedVariables)
 {
+	// InitRules empties the registry, so keep the providers to notify once the variables are final.
+	NSArray* Providers = [iOSConfigRuleProviders getRuleProviders];
 	InitRules();
 
 	// load the configrule with the highest version.
@@ -235,6 +237,22 @@ bool FIOSConfigRules::Init(TMap<FString,FString>&& PredefinedVariables)
 		}
 	}
 #endif
+
+	// Keys keep the rules' spelling. ConfigRuleVariablesMap matches them case-insensitively, so providers must too.
+	NSMutableDictionary<NSString*, NSString*>* Variables = [NSMutableDictionary dictionaryWithCapacity:ConfigRuleVariablesMap.Num()];
+	for (const TPair<FString, FString>& Pair : ConfigRuleVariablesMap)
+	{
+		Variables[Pair.Key.GetNSString()] = Pair.Value.GetNSString();
+	}
+	for (NSObject<iOSConfigRuleProvider>* Provider in Providers)
+	{
+		if ([Provider respondsToSelector:@selector(configRulesApplied:)])
+		{
+			[Provider configRulesApplied:Variables];
+		}
+	}
+	// getRuleProviders returns a +1 copy.
+	[Providers release];
 
 	return FoundVersion > -1;
 }

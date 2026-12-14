@@ -1,0 +1,27 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "App Shortcuts",
+	"Description": "Android pinned and long-press shortcuts and iOS quick actions behind one API, with a plugin-owned list, add outcomes and launch attribution.",
+	"Category": "Mobile",
+	"CreatedBy": "Epic Games, Inc.",
+	"CreatedByURL": "https://epicgames.com",
+	"EnabledByDefault": false,
+	"CanContainContent": false,
+	"Modules": [
+		{
+			"Name": "AppShortcuts",
+			"Type": "Runtime",
+			"LoadingPhase": "PostConfigInit",
+			"PlatformAllowList": [
+				"Win64",
+				"Mac",
+				"Linux",
+				"IOS",
+				"Android"
+			],
+			"TargetDenyList": [ "Server" ]
+		}
+	]
+}

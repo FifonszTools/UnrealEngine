@@ -14,6 +14,11 @@
 // getRuleData returns an array of arrays, the sub arrays must contain 3 elements
 // of filename, key, iv. e.g. [["filename", "key", "IV"],["filename2", "key2", "IV2"], etc.. 
 - (NSArray *)getRuleData;
+@optional
+// Called once at the end of FIOSConfigRules::Init with the final variables (including crvars overrides).
+// Runs on the game thread during PlatformPreInit, not UIKit's main thread: nothing main-thread-only (windows,
+// scenes, shortcut items) may be touched here. Hand any slow work to another queue.
+- (void)configRulesApplied:(NSDictionary<NSString*, NSString*>*)variables;
 @end
 
 // iOSConfigRuleProviders contains the list of iOSConfigRuleProviders

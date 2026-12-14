@@ -4,6 +4,7 @@
 #include "IOS/IOSAppDelegate.h"
 #include "Apple/AppleStringUtils.h"
 #include "IOS/IOSCommandLineHelper.h"
+#include "IOS/IOSLaunchEntry.h"
 #include "HAL/ExceptionHandling.h"
 #include "Modules/Boilerplate/ModuleBoilerplate.h"
 #include "Misc/CallbackDevice.h"
@@ -74,6 +75,9 @@ FIOSCoreDelegates::FOnOpenURL FIOSCoreDelegates::OnOpenURL;
 FIOSCoreDelegates::FOnWillResignActive FIOSCoreDelegates::OnWillResignActive;
 FIOSCoreDelegates::FOnDidBecomeActive FIOSCoreDelegates::OnDidBecomeActive;
 FIOSCoreDelegates::FOnRemoteNotificationReceived FIOSCoreDelegates::OnRemoteNotificationReceived;
+#if !PLATFORM_TVOS
+FIOSCoreDelegates::FOnPerformShortcutItem FIOSCoreDelegates::OnPerformShortcutItem;
+#endif
 TArray<FIOSCoreDelegates::FFilterDelegateAndHandle> FIOSCoreDelegates::PushNotificationFilters;
 
 static uint GEnabledAudioFeatures[(uint8)EAudioFeature::NumFeatures];
@@ -1240,6 +1244,11 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
     // thread here. In scene mode, IOSSceneDelegate.scene:willConnectToSession:options: takes
     // over this work because the UIWindow must be initialized against a UIWindowScene.
 
+#if !PLATFORM_TVOS
+	// Before StartGameThread below: pre-engine code on the game thread (launch analytics) reads this.
+	FIOSLaunchEntry::CaptureLaunchOptions(launchOptions);
+#endif
+
 #if PLATFORM_VISIONOS
     CGRect MainFrame = CGRectMake(0, 0, 1000, 1000);
 #else
@@ -1363,6 +1372,15 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 }
 #endif
 #endif // WITH_IOS_UNIVERSAL_LINKS
+
+#if !UE_IOS_SCENE_LIFECYCLE && !PLATFORM_TVOS
+- (void)application:(UIApplication *)application performActionForShortcutItem:(UIApplicationShortcutItem *)shortcutItem completionHandler:(void (^)(BOOL succeeded))completionHandler
+{
+	// Warm launch only; a cold-start item arrives in launchOptions and is kept by FIOSLaunchEntry.
+	FIOSLaunchEntry::RouteShortcutItem(shortcutItem);
+	completionHandler(YES);
+}
+#endif
 
 #if !PLATFORM_TVOS
 - (UIInterfaceOrientationMask)application:(UIApplication *)application supportedInterfaceOrientationsForWindow:(UIWindow*)window

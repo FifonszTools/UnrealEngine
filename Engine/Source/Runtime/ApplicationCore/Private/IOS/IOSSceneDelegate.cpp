@@ -6,6 +6,7 @@
 #if UE_IOS_SCENE_LIFECYCLE
 
 #include "IOS/IOSAppDelegate.h"
+#include "IOS/IOSLaunchEntry.h"
 
 extern bool GShowSplashScreen;
 
@@ -22,6 +23,15 @@ extern bool GShowSplashScreen;
 
 	UIWindowScene* WindowScene = (UIWindowScene*)scene;
 	IOSAppDelegate* AppDelegate = [IOSAppDelegate GetDelegate];
+
+#if !PLATFORM_TVOS
+	// Before StartGameThread below: pre-engine code on the game thread (launch analytics) reads this.
+	if (!FIOSLaunchEntry::Capture(connectionOptions) && connectionOptions.shortcutItem != nil)
+	{
+		// The scene reconnected after launch, so its quick action is a warm tap, not the launch entry.
+		FIOSLaunchEntry::RouteShortcutItem(connectionOptions.shortcutItem);
+	}
+#endif
 
 	self.window = [[UIWindow alloc] initWithWindowScene:WindowScene];
 	[self.window makeKeyAndVisible];
@@ -112,6 +122,15 @@ extern bool GShowSplashScreen;
 						annotation:Context.options.annotation];
 	}
 }
+
+#if !PLATFORM_TVOS
+- (void)windowScene:(UIWindowScene *)windowScene performActionForShortcutItem:(UIApplicationShortcutItem *)shortcutItem completionHandler:(void (^)(BOOL succeeded))completionHandler
+{
+	// Warm launch only; a cold-start item arrives in willConnectToSession: and is kept by FIOSLaunchEntry.
+	FIOSLaunchEntry::RouteShortcutItem(shortcutItem);
+	completionHandler(YES);
+}
+#endif
 
 #if WITH_IOS_UNIVERSAL_LINKS
 - (void)scene:(UIScene *)scene continueUserActivity:(NSUserActivity *)userActivity

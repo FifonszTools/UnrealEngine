@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AppShortcuts plugin, iOS: bakes link prefixes into Info.plist for pre-engine launch-entry classification (IOSInit). -->
+<root xmlns:android="http://schemas.android.com/apk/res/android">
+	<init>
+		<log text="AppShortcuts iOS UPL init"/>
+		<!-- Prefix lists are joined with single spaces (prefixes cannot contain whitespace); Java splits them again. -->
+		<setString result="AllowedLinkPrefixes" value=""/>
+		<setIntFromPropertyArrayNum result="Count" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="AllowedLinkPrefixes"/>
+		<setInt result="Index" value="0"/>
+		<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		<while condition="bMore">
+			<setStringFromPropertyArray result="Item" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="AllowedLinkPrefixes" index="$I(Index)" default=""/>
+			<setStringAdd result="AllowedLinkPrefixes" arg1="$S(AllowedLinkPrefixes)" arg2=" $S(Item)"/>
+			<setIntAdd result="Index" arg1="$I(Index)" arg2="1"/>
+			<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		</while>
+
+		<setString result="DeepLinkPrefixes" value=""/>
+		<setIntFromPropertyArrayNum result="Count" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="DeepLinkPrefixes"/>
+		<setInt result="Index" value="0"/>
+		<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		<while condition="bMore">
+			<setStringFromPropertyArray result="Item" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="DeepLinkPrefixes" index="$I(Index)" default=""/>
+			<setStringAdd result="DeepLinkPrefixes" arg1="$S(DeepLinkPrefixes)" arg2=" $S(Item)"/>
+			<setIntAdd result="Index" arg1="$I(Index)" arg2="1"/>
+			<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		</while>
+
+		<setString result="NotificationLinkPrefixes" value=""/>
+		<setIntFromPropertyArrayNum result="Count" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="NotificationLinkPrefixes"/>
+		<setInt result="Index" value="0"/>
+		<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		<while condition="bMore">
+			<setStringFromPropertyArray result="Item" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="NotificationLinkPrefixes" index="$I(Index)" default=""/>
+			<setStringAdd result="NotificationLinkPrefixes" arg1="$S(NotificationLinkPrefixes)" arg2=" $S(Item)"/>
+			<setIntAdd result="Index" arg1="$I(Index)" arg2="1"/>
+			<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		</while>
+
+		<setString result="NotificationIntentExtras" value=""/>
+		<setIntFromPropertyArrayNum result="Count" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="NotificationIntentExtras"/>
+		<setInt result="Index" value="0"/>
+		<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		<while condition="bMore">
+			<setStringFromPropertyArray result="Item" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="NotificationIntentExtras" index="$I(Index)" default=""/>
+			<setStringAdd result="NotificationIntentExtras" arg1="$S(NotificationIntentExtras)" arg2=" $S(Item)"/>
+			<setIntAdd result="Index" arg1="$I(Index)" arg2="1"/>
+			<setBoolIsLess result="bMore" arg1="$I(Index)" arg2="$I(Count)"/>
+		</while>
+
+		<setIntFromProperty result="BackgroundCapMs" ini="Engine" section="/Script/AppShortcuts.AppShortcutsSettings" property="BackgroundCapMs" default="60000"/>
+	</init>
+
+	<!-- once="true": without it addElement also appends to every nested dict (scene manifest, URL types...). -->
+	<iosPListUpdates>
+		<setElement result="NewEntry" xml="&lt;key&gt;AppShortcutsAllowedLinkPrefixes&lt;/key&gt;"/>
+		<addElement tag="dict" name="NewEntry" once="true"/>
+		<setElement result="NewEntry" xml="&lt;string&gt;$S(AllowedLinkPrefixes)&lt;/string&gt;"/>
+		<addElement tag="dict" name="NewEntry" once="true"/>
+		<setElement result="NewEntry" xml="&lt;key&gt;AppShortcutsDeepLinkPrefixes&lt;/key&gt;"/>
+		<addElement tag="dict" name="NewEntry" once="true"/>
+		<setElement result="NewEntry" xml="&lt;string&gt;$S(DeepLinkPrefixes)&lt;/string&gt;"/>
+		<addElement tag="dict" name="NewEntry" once="true"/>
+		<setElement result="NewEntry" xml="&lt;key&gt;AppShortcutsNotificationLinkPrefixes&lt;/key&gt;"/>
+		<addElement tag="dict" name="NewEntry" once="true"/>
+		<setElement result="NewEntry" xml="&lt;string&gt;$S(NotificationLinkPrefixes)&lt;/string&gt;"/>
+		<addElement tag="dict" name="NewEntry" once="true"/>
+	</iosPListUpdates>
+</root>

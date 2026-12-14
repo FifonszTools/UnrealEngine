@@ -84,6 +84,16 @@ public:
 	/** INTERNAL - check if a push notification payload passes all registered filters */
 	static APPLICATIONCORE_API bool PassesPushNotificationFilters(NSDictionary* Payload);
 
+#if !PLATFORM_TVOS
+	/**
+	 * Main thread. A home-screen quick action was chosen while the app was running. The cold-start item is not
+	 * broadcast (nobody is bound that early); read it from FIOSLaunchEntry::GetShortcutItemType()/UserInfo() instead. A warm tap
+	 * with no listener is kept for FIOSLaunchEntry::TakeUnhandledShortcutItem(). Bind and unbind on the main thread.
+	 */
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnPerformShortcutItem, UIApplicationShortcutItem*);
+	static APPLICATIONCORE_API FOnPerformShortcutItem OnPerformShortcutItem;
+#endif
+
 	/** INTERNAL - called when entering the background - this is not thread-safe with the game thread or render thread as it is called from the app's Main thread */
 	DECLARE_MULTICAST_DELEGATE(FOnWillResignActive);
 	static APPLICATIONCORE_API FOnWillResignActive OnWillResignActive;
