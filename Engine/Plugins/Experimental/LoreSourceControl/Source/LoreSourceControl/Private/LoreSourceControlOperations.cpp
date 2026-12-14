@@ -4126,12 +4126,6 @@ bool FLoreSyncWorker::ExecuteRepository(const FRepositoryInputContext& InContext
 	check(InContext.Operation->GetName() == GetName());
 	TSharedRef<const FSync, ESPMode::ThreadSafe> Operation = StaticCastSharedRef<const FSync>(InContext.Operation);
 
-	if (!LoreSourceControlHelpers::CacheMinimalState(InContext.RepositoryRoot, OutContext.InfoMessages, OutContext.WarningMessages, OutContext.ErrorMessages))
-	{
-		OutContext.bCommandSuccessful = false;
-		return OutContext.bCommandSuccessful;
-	}
-
 	if (LoreSourceControlPersonalBranch::IsCommitAllowed(InContext.RepositoryRoot, OutContext.InfoMessages, OutContext.WarningMessages, OutContext.ErrorMessages) && InContext.FilesToSave.Num() > 0)
 	{
 		const FText& Message = LoreSourceControlTexts::GetAutoSaveMessage();
