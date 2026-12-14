@@ -39,9 +39,24 @@ internal sealed record ProjectTargetResult<TResult>(ProjectTargetRequest<TResult
 internal sealed class ProjectTargetPipeline
 {
 	/// <summary>
+	/// The number of processors for each target in flight by default
+	/// </summary>
+	public const int ProcessorsPerDefaultTarget = 4;
+
+	/// <summary>
+	/// The smallest default number of targets in flight
+	/// </summary>
+	public const int MinDefaultMaxConcurrentTargets = 4;
+
+	/// <summary>
+	/// The largest default number of targets in flight
+	/// </summary>
+	public const int MaxDefaultMaxConcurrentTargets = 16;
+
+	/// <summary>
 	/// The number of targets in flight when neither the caller nor the command line gives one
 	/// </summary>
-	public const int DefaultMaxConcurrentTargets = 3;
+	public static int DefaultMaxConcurrentTargets { get; } = GetDefaultMaxConcurrentTargets(Environment.ProcessorCount);
 
 	/// <summary>
 	/// The maximum number of targets that a run creates and serves at once
@@ -65,11 +80,20 @@ internal sealed class ProjectTargetPipeline
 	public Func<TargetKey, CppCompileEnvironment?>? FindCachedGlobalEnvironment { get; init; }
 
 	/// <summary>
+	/// Creates a pipeline with <see cref="DefaultMaxConcurrentTargets"/> targets in flight without the option
+	/// </summary>
+	/// <param name="arguments">The command line, whose -MaxConcurrentTargets= overrides the default</param>
+	public ProjectTargetPipeline(CommandLineArguments arguments)
+		: this(arguments, DefaultMaxConcurrentTargets)
+	{
+	}
+
+	/// <summary>
 	/// Creates a pipeline
 	/// </summary>
 	/// <param name="arguments">The command line, whose -MaxConcurrentTargets= overrides the default</param>
 	/// <param name="defaultMaxConcurrentTargets">The number of targets in flight without the option</param>
-	public ProjectTargetPipeline(CommandLineArguments arguments, int defaultMaxConcurrentTargets = DefaultMaxConcurrentTargets)
+	public ProjectTargetPipeline(CommandLineArguments arguments, int defaultMaxConcurrentTargets)
 	{
 		MaxConcurrentTargets = defaultMaxConcurrentTargets;
 		arguments.ApplyTo(this);
@@ -77,6 +101,16 @@ internal sealed class ProjectTargetPipeline
 		{
 			throw new BuildException("-MaxConcurrentTargets must be 1 or more, not {0}", MaxConcurrentTargets);
 		}
+	}
+
+	/// <summary>
+	/// Returns the default number of targets in flight for a processor count
+	/// </summary>
+	/// <param name="processorCount">The number of logical processors</param>
+	/// <returns>The processor count divided by <see cref="ProcessorsPerDefaultTarget"/>, clamped to <see cref="MinDefaultMaxConcurrentTargets"/> and <see cref="MaxDefaultMaxConcurrentTargets"/></returns>
+	public static int GetDefaultMaxConcurrentTargets(int processorCount)
+	{
+		return Math.Clamp(processorCount / ProcessorsPerDefaultTarget, MinDefaultMaxConcurrentTargets, MaxDefaultMaxConcurrentTargets);
 	}
 
 	/// <summary>

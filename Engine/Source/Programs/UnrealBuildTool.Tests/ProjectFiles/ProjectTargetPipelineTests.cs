@@ -29,7 +29,7 @@ public class ProjectTargetPipelineTests
 	[TestMethod]
 	public void RunPeaksAtOneCreateInFlightForEightKeysWithMaxConcurrentTargets1()
 	{
-		(int bound, int peak) = RunEightKeysWithCreatesWaitingForBound(["-MaxConcurrentTargets=1"]);
+		(int bound, int peak) = RunKeysWithCreatesWaitingForBound(["-MaxConcurrentTargets=1"], 8);
 
 		Assert.AreEqual(1, bound);
 		Assert.AreEqual(bound, peak);
@@ -41,29 +41,29 @@ public class ProjectTargetPipelineTests
 	[TestMethod]
 	public void RunPeaksAtTwoCreatesInFlightForEightKeysWithMaxConcurrentTargets2()
 	{
-		(int bound, int peak) = RunEightKeysWithCreatesWaitingForBound(["-MaxConcurrentTargets=2"]);
+		(int bound, int peak) = RunKeysWithCreatesWaitingForBound(["-MaxConcurrentTargets=2"], 8);
 
 		Assert.AreEqual(2, bound);
 		Assert.AreEqual(bound, peak);
 	}
 
 	/// <summary>
-	/// Checks that eight keys without the option reach DefaultMaxConcurrentTargets (3) Creates in flight and no more
+	/// Checks that DefaultMaxConcurrentTargets + 1 keys without the option reach DefaultMaxConcurrentTargets Creates in flight and no more (4 to 16, from the processor count)
 	/// </summary>
 	[TestMethod]
-	public void RunPeaksAtThreeCreatesInFlightForEightKeysWithoutOption()
+	public void RunPeaksAtDefaultCreatesInFlightWithoutOption()
 	{
-		(int bound, int peak) = RunEightKeysWithCreatesWaitingForBound([]);
+		(int bound, int peak) = RunKeysWithCreatesWaitingForBound([], ProjectTargetPipeline.DefaultMaxConcurrentTargets + 1);
 
 		Assert.AreEqual(ProjectTargetPipeline.DefaultMaxConcurrentTargets, bound);
 		Assert.AreEqual(bound, peak);
 	}
 
 	/// <summary>
-	/// Checks that the bound is DefaultMaxConcurrentTargets (3) without the option
+	/// Checks that the bound is DefaultMaxConcurrentTargets (4 to 16, from the processor count) without the option
 	/// </summary>
 	[TestMethod]
-	public void MaxConcurrentTargetsIsDefault3WithoutOption()
+	public void MaxConcurrentTargetsIsDefaultWithoutOption()
 	{
 		Assert.AreEqual(ProjectTargetPipeline.DefaultMaxConcurrentTargets, new ProjectTargetPipeline(new CommandLineArguments([])).MaxConcurrentTargets);
 	}
@@ -89,12 +89,14 @@ public class ProjectTargetPipelineTests
 	}
 
 	/// <summary>
-	/// Checks that a caller default of 5 is the bound without the option
+	/// Checks that a caller default of MaxDefaultMaxConcurrentTargets + 1 (17) is the bound without the option
 	/// </summary>
 	[TestMethod]
-	public void MaxConcurrentTargetsIsCallerDefault5WithoutOption()
+	public void MaxConcurrentTargetsIsCallerDefaultWithoutOption()
 	{
-		Assert.AreEqual(5, new ProjectTargetPipeline(new CommandLineArguments([]), 5).MaxConcurrentTargets);
+		int callerDefault = ProjectTargetPipeline.MaxDefaultMaxConcurrentTargets + 1;
+
+		Assert.AreEqual(callerDefault, new ProjectTargetPipeline(new CommandLineArguments([]), callerDefault).MaxConcurrentTargets);
 	}
 
 	/// <summary>
@@ -104,6 +106,52 @@ public class ProjectTargetPipelineTests
 	public void MaxConcurrentTargetsIs2WithCallerDefault5AndOption2()
 	{
 		Assert.AreEqual(2, new ProjectTargetPipeline(new CommandLineArguments(["-MaxConcurrentTargets=2"]), 5).MaxConcurrentTargets);
+	}
+
+	/// <summary>
+	/// Checks that DefaultMaxConcurrentTargets is GetDefaultMaxConcurrentTargets of the processor count of this machine
+	/// </summary>
+	[TestMethod]
+	public void DefaultMaxConcurrentTargetsFollowsTheProcessorCount()
+	{
+		Assert.AreEqual(ProjectTargetPipeline.GetDefaultMaxConcurrentTargets(Environment.ProcessorCount), ProjectTargetPipeline.DefaultMaxConcurrentTargets);
+	}
+
+	/// <summary>
+	/// Checks that 1 to MinDefaultMaxConcurrentTargets * ProcessorsPerDefaultTarget - 1 (15) processors give MinDefaultMaxConcurrentTargets (4)
+	/// </summary>
+	[TestMethod]
+	public void GetDefaultMaxConcurrentTargetsIsMinimumForFewProcessors()
+	{
+		for (int processorCount = 1; processorCount < ProjectTargetPipeline.MinDefaultMaxConcurrentTargets * ProjectTargetPipeline.ProcessorsPerDefaultTarget; processorCount++)
+		{
+			Assert.AreEqual(ProjectTargetPipeline.MinDefaultMaxConcurrentTargets, ProjectTargetPipeline.GetDefaultMaxConcurrentTargets(processorCount), $"{processorCount} processors");
+		}
+	}
+
+	/// <summary>
+	/// Checks that MinDefaultMaxConcurrentTargets * ProcessorsPerDefaultTarget (16) to (MaxDefaultMaxConcurrentTargets + 1) * ProcessorsPerDefaultTarget - 1 (67) processors give the processor count divided by ProcessorsPerDefaultTarget (4)
+	/// </summary>
+	[TestMethod]
+	public void GetDefaultMaxConcurrentTargetsIsQuotientInsideTheRange()
+	{
+		for (int processorCount = ProjectTargetPipeline.MinDefaultMaxConcurrentTargets * ProjectTargetPipeline.ProcessorsPerDefaultTarget; processorCount < (ProjectTargetPipeline.MaxDefaultMaxConcurrentTargets + 1) * ProjectTargetPipeline.ProcessorsPerDefaultTarget; processorCount++)
+		{
+			Assert.AreEqual(processorCount / ProjectTargetPipeline.ProcessorsPerDefaultTarget, ProjectTargetPipeline.GetDefaultMaxConcurrentTargets(processorCount), $"{processorCount} processors");
+		}
+	}
+
+	/// <summary>
+	/// Checks that (MaxDefaultMaxConcurrentTargets + 1) * ProcessorsPerDefaultTarget (68) to (MaxDefaultMaxConcurrentTargets + 2) * ProcessorsPerDefaultTarget - 1 (71) processors and Int32.MaxValue processors give MaxDefaultMaxConcurrentTargets (16)
+	/// </summary>
+	[TestMethod]
+	public void GetDefaultMaxConcurrentTargetsIsMaximumForManyProcessors()
+	{
+		int[] processorCounts = [.. Enumerable.Range((ProjectTargetPipeline.MaxDefaultMaxConcurrentTargets + 1) * ProjectTargetPipeline.ProcessorsPerDefaultTarget, ProjectTargetPipeline.ProcessorsPerDefaultTarget), Int32.MaxValue];
+		foreach (int processorCount in processorCounts)
+		{
+			Assert.AreEqual(ProjectTargetPipeline.MaxDefaultMaxConcurrentTargets, ProjectTargetPipeline.GetDefaultMaxConcurrentTargets(processorCount), $"{processorCount} processors");
+		}
 	}
 
 	/// <summary>
@@ -361,13 +409,13 @@ public class ProjectTargetPipelineTests
 	}
 
 	/// <summary>
-	/// Runs eight keys whose Create waits until the smaller of the bound and the number of unfinished keys are in flight
+	/// Runs keys whose Create waits until the smaller of the bound and the number of unfinished keys are in flight
 	/// </summary>
 	/// <param name="arguments">The command line of the pipeline</param>
+	/// <param name="keyCount">The number of keys</param>
 	/// <returns>The bound of the pipeline and the highest number of Creates in flight</returns>
-	private (int Bound, int Peak) RunEightKeysWithCreatesWaitingForBound(string[] arguments)
+	private (int Bound, int Peak) RunKeysWithCreatesWaitingForBound(string[] arguments, int keyCount)
 	{
-		const int KeyCount = 8;
 		using SafeTestDirectory testRootDirectory = TestDirs.Create();
 		UEBuildTarget target = CreateEmptyStubTarget(testRootDirectory);
 		Lock counterLock = new();
@@ -387,7 +435,7 @@ public class ProjectTargetPipelineTests
 			{
 				lock (counterLock)
 				{
-					return timedOut || inFlight >= Math.Min(bound, KeyCount - finished);
+					return timedOut || inFlight >= Math.Min(bound, keyCount - finished);
 				}
 			}, s_timeout);
 			lock (counterLock)
@@ -399,7 +447,7 @@ public class ProjectTargetPipelineTests
 			}
 		});
 		bound = pipeline.MaxConcurrentTargets;
-		List<ProjectTargetRequest<int>> requests = [.. Enumerable.Range(0, KeyCount).Select(index => new ProjectTargetRequest<int>(TestStubTargets.CreateKey($"Target{index}", [], []), null, (model, modules) => index))];
+		List<ProjectTargetRequest<int>> requests = [.. Enumerable.Range(0, keyCount).Select(index => new ProjectTargetRequest<int>(TestStubTargets.CreateKey($"Target{index}", [], []), null, (model, modules) => index))];
 
 		IReadOnlyList<ProjectTargetResult<int>> results = Run(pipeline, requests);
 
