@@ -51,6 +51,8 @@ public:
 	}
 	/** Constructor to determine the context from a UObject. Intentionally implicit. */
 	ONLINEFRAMEWORKCOMMON_API FCommonConfig(const UObject* ContextObject);
+	/** Constructor to determine the context type from a world context name, for callers with no context object. */
+	ONLINEFRAMEWORKCOMMON_API explicit FCommonConfig(FName InWorldContextName);
 
 	FCommonConfig() = delete;
 

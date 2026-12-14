@@ -121,6 +121,38 @@ FCommonConfig::FCommonConfig(const UObject* ContextObject)
 #endif
 }
 
+FCommonConfig::FCommonConfig(FName InWorldContextName)
+	: WorldContextName(InWorldContextName)
+{
+	if (IsRunningDedicatedServer())
+	{
+		ContextType = ECommonConfigContextType::Server;
+		return;
+	}
+
+	if (IsRunningGame())
+	{
+		ContextType = ECommonConfigContextType::Client;
+		return;
+	}
+
+#if WITH_EDITOR
+	// Only PIE worlds have a named world context. Anything else uses the global editor config.
+	const FWorldContext* const WorldContext = WorldContextName.IsNone() ? nullptr : GEngine->GetWorldContextFromHandle(WorldContextName);
+	if (WorldContext)
+	{
+		ContextType = WorldContext->RunAsDedicated ? ECommonConfigContextType::Server : ECommonConfigContextType::Client;
+	}
+	else
+	{
+		ContextType = ECommonConfigContextType::Editor;
+	}
+#else
+	// Not a client, server, or editor.
+	ContextType = ECommonConfigContextType::Default;
+#endif
+}
+
 TOptional<FCommonConfigInstance> FCommonConfig::GetFrameworkInstanceConfig(FName FrameworkInstance) const
 {
 	if (const FCommonConfigInstance* Found = FindFrameworkInstanceConfig(FrameworkInstance))
