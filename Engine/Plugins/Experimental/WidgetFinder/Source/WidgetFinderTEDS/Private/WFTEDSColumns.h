@@ -25,11 +25,11 @@ struct FWidgetFinderIdentityColumn final : public FEditorDataStorageColumn
 	GENERATED_BODY()
 
 	/** Structural, frame-stable identity. The store's primary key and the mapped-row key. */
-	UPROPERTY(meta = (Searchable))
+	UPROPERTY()
 	uint64 StableId = 0;
 
 	/** StableId of the parent widget, or zero for a window root: the foreign key to the primary key above. */
-	UPROPERTY(meta = (Searchable))
+	UPROPERTY()
 	uint64 ParentId = 0;
 
 	/** Title of the window this widget is rooted under, which is also the selector's root segment. */

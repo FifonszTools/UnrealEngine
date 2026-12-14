@@ -189,7 +189,7 @@ struct FVersePathRegistryHandleColumn final : public FEditorDataStorageColumn
 {
 	GENERATED_BODY()
 
-	UPROPERTY(meta = (Searchable))
+	UPROPERTY()
 	uint32 Index = 0;
 
 	UPROPERTY()
