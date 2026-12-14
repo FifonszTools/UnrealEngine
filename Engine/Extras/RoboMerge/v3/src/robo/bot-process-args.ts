@@ -233,6 +233,13 @@ export const BOT_PROCESS_ARGS: {[param: string]: Arg<any>} = {
 		dflt: false
 	},
 
+	disableJsonMergeCheck: {
+		match: /^(-disableJsonMergeCheck)$/,
+		parse: str => str === "false" ? false : true,
+		env: 'ROBO_DISABLE_JSON_MERGE_CHECK',
+		dflt: false
+	},
+
 	autoUnlockExclusiveCheckouts: {
 		match: /^(-autoUnlockExclusiveCheckouts)$/,
 		parse: str => str === "false" ? false : true,

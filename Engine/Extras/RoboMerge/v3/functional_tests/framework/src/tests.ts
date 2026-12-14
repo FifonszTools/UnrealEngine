@@ -114,6 +114,7 @@ import { CopyBinariesApproval, CopyBinariesConflictAllOrNothing, CopyBinariesCon
 import { SyntaxErrorSkipOwnBranch } from './tests/syntax-error-skip-own-branch'
 import { StompMoveOfTargetDelete } from './tests/stomp-move-of-target-delete'
 import { ShelveUnresolvedTypeChange } from './tests/shelve-unresolved-type-change'
+import { DescriptorMergeCheckDuplicate, DescriptorMergeCheckGoodMerge, DescriptorMergeCheckInherited, JsonMergeCheckRepeatedKey } from './tests/json-merge-check'
 
 
 const P4_USERS: [string, string][] = [
@@ -460,7 +461,11 @@ async function go() {
 		new CopyBinariesConflictLockedOther(p4),
 		new CopyBinariesConflictStompApproval(p4),
 		new TrackChangeProjection(p4),
-		new ShelveUnresolvedTypeChange(p4)
+		new ShelveUnresolvedTypeChange(p4),
+		new DescriptorMergeCheckDuplicate(p4),
+		new DescriptorMergeCheckGoodMerge(p4),
+		new DescriptorMergeCheckInherited(p4),
+		new JsonMergeCheckRepeatedKey(p4)
 	]
 
 	const TARGET_TEST_DEFS: [string[], string | null][] = [

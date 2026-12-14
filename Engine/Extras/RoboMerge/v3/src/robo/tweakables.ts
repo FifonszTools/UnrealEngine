@@ -176,6 +176,11 @@ export const TWEAKABLES: Tweakable[] = [
 		'By default RoboMerge opens a binary with copy -v when the digests show it merges cleanly, so its content is never sent to RoboMerge\'s workspace. Turn ON to integrate and resolve every file as before.',
 		'ROBO_DISABLE_COPY_FAST_PATH'),
 	boolTweakable(
+		'disableJsonMergeCheck',
+		'Disable JSON merge check',
+		'By default, when Perforce merges a .json, .uproject or .uplugin file without a conflict, RoboMerge checks the result and blocks the merge as a conflict if it isn\'t valid JSON or repeats a key, or (.uproject and .uplugin only) lists a plugin or module twice or has one with no Name, where neither side\'s version does. Turn ON to submit such merges unchecked, as before.',
+		'ROBO_DISABLE_JSON_MERGE_CHECK'),
+	boolTweakable(
 		'autoUnlockExclusiveCheckouts',
 		'Auto-unlock exclusive checkouts',
 		'Default for bots, nodes and edges that don\'t set autoUnlockExclusiveCheckouts in the branchmap. When on, a merge blocked by exclusive checkouts posts its blockage as usual, then RoboMerge reverts the locking files and retries the merge straight away.',

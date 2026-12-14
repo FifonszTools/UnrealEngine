@@ -29,6 +29,7 @@ import { rememberOwnWorkspace } from "./own-workspaces";
 import { ScheduledShelf, ScheduledShelfOutcome, ScheduledShelves } from "./scheduled-shelves";
 import { buildMergeDescription, mergeDescriptionEdge } from "./merge-description";
 import { resolveOwnCl } from "./resolve-own-cl";
+import { checkMergedJson, mergedJsonFiles } from "./json-merge-check";
 import { binaryConflicts, cleanBinaryMerges, conflictRecord, copiedAsPlanned, copyCandidates, CopyRecord, describeEntries, DigestRecord, digestPaths, PreviewRecord } from "./copy-binaries";
 
 const FAILED_CHANGELIST_PAUSE_TIMEOUT_SECONDS = 5 * 60
@@ -1671,6 +1672,20 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		if (result && pending.leftOutBinaries && !pending.leftOutBinaries.copied) {
 			result.addConflicts(pending.leftOutBinaries.conflicts)
 		}
+		// only RoboMerge's own merge: a shelf's content is a person's. A merge shelved for a person anyway isn't checked.
+		let jsonConflicts = false
+		if (result && !scheduled && !RoboArgs.disableJsonMergeCheck
+			&& pending.action.mergeMode !== 'manual' && !pending.change.forceCreateAShelf) {
+			const jsonFiles = mergedJsonFiles(result.getResolveOutput())
+			const found = jsonFiles.length > 0 ? await checkMergedJson(jsonFiles,
+				path => this.p4.printFromWorkspace(pending.change.targetWorkspace, path, edgeServerAddress),
+				message => this.edgeBotLogger.warn(sanitizeError(message))) : null
+			if (found) {
+				this.edgeBotLogger.info(`CL ${pending.change.cl} to ${this.targetBranch.name}: ${found.conflicts.length} JSON merge(s) with new defects, blocked as conflicts`)
+				result.addConflicts(found.conflicts, found.explanation)
+				jsonConflicts = true
+			}
+		}
 
 		if (result && pending.change.forceStompChanges && result.hasConflict()) {
 			const additionalInfo: MergeConflictAdditionalInformation = {
@@ -1740,6 +1755,9 @@ class EdgeBotImpl extends PerforceStatefulBot {
 				if (result.getRefusals()) {
 					failure.details += `\n\n${result.getRefusals().replace(/^\/\/[^/\s]+\//gm, '')}`
 				}
+				if (result.getExplanations()) {
+					failure.details += `\n\n${result.getExplanations()}`
+				}
 			}
 			else {
 				// p4's output couldn't be read as a list of conflicts: show it as it is
@@ -1750,7 +1768,8 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			// the rewrite pass clears the conflict by reverting and re-opening at
 			// Vb_pre, making the CL submittable. Fall through to the normal shelve
 			// only when it doesn't apply ('proceed'/'failed'). Not over a scheduled shelf: its content is the merge.
-			const restorePass = scheduled ? { outcome: 'proceed' as const }
+			// Nor with a JSON merge found broken: p4 sees it resolved, so a restore would submit it.
+			const restorePass = scheduled || jsonConflicts ? { outcome: 'proceed' as const }
 				: await applyBackoutStompRestore(this.backoutRestoreParams(pending))
 			if (restorePass.outcome === 'redundant') {
 				return await this.SkipIntegration(pending, edgeServerAddress,

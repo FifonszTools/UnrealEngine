@@ -164,4 +164,8 @@ export class RoboArgs {
 	static get disableCopyFastPath() {
 		return !!this.effective('disableCopyFastPath', this._args.disableCopyFastPath)
 	}
+
+	static get disableJsonMergeCheck() {
+		return !!this.effective('disableJsonMergeCheck', this._args.disableJsonMergeCheck)
+	}
 }

@@ -459,6 +459,7 @@ export class ResolveResult {
 	private hasUnknownConflicts = false
 	private parsingError: string = ""
 	private successfullyParsedRemainingConflicts = false
+	private explanations: string[] = []
 
 	// refusals: p4's errors for the files the resolve refused, when it went on to list what is left with -N
 	constructor(_resolveOutput: any[] | null, resolveDashNOutput: string | any[], parentLogger: ContextualLogger, private refusals = '') {
@@ -548,10 +549,10 @@ export class ResolveResult {
 
 	getConflictsText(): string {
 		const lines: string[] = this.dashNOutput.map(entry => typeof entry === 'string' ? entry : JSON.stringify(entry))
-		if (!this.refusals) {
+		if (!this.refusals && this.explanations.length === 0) {
 			return lines.join('\n')
 		}
-		return [this.refusals, ...lines.filter(line => line !== 'success')].join('\n')
+		return [...(this.refusals ? [this.refusals] : []), ...this.explanations, ...lines.filter(line => line !== 'success')].join('\n')
 	}
 
 	getRefusals() {
@@ -570,13 +571,21 @@ export class ResolveResult {
 		return this.remainingConflicts
 	}
 
-	// Conflicts in files left out of the changelist, listed as resolve -N would list them
-	addConflicts(conflicts: ConflictedResolveNFile[]) {
+	// Conflicts in files left out of the changelist, or that RoboMerge found in a merge p4 made, listed as
+	// resolve -N would list them; explanation: why they are conflicts, for the blockage
+	addConflicts(conflicts: ConflictedResolveNFile[], explanation?: string) {
 		this.dashNOutput = [...this.dashNOutput.filter(entry => entry !== 'success'), ...conflicts]
 		this.remainingConflicts.push(...conflicts)
 		if (!this.parsingError && !this.hasUnknownConflicts) {
 			this.successfullyParsedRemainingConflicts = true
 		}
+		if (explanation) {
+			this.explanations.push(explanation)
+		}
+	}
+
+	getExplanations() {
+		return this.explanations.join('\n')
 	}
 
 	hasDashNResult() {
@@ -2765,6 +2774,11 @@ export class PerforceContext {
 			await fs.promises.rename(printPath!, outputPath!)
 		}
 		return result
+	}
+
+	// A revision's content, for a path in the workspace's syntax as well as a depot path
+	async printFromWorkspace(roboWorkspace: RoboWorkspace, path: string, edgeServerAddress?: string) {
+		return this._execP4(roboWorkspace, ['print', '-q', path], { quiet: true, serverAddress: edgeServerAddress })
 	}
 
 	private _sanitizeDescription(description: string) {
