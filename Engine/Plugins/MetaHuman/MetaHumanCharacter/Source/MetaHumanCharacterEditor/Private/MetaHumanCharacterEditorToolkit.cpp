@@ -1345,6 +1345,13 @@ void FMetaHumanCharacterEditorToolkit::AutoRigFace(EMetaHumanRigType InRigType)
 		}
 	}
 
+	// From Custom Mesh finalizes the A-pose on shutdown, before the rig request reads the face state.
+	UInteractiveToolManager* ToolManager = GetMetaHumanCharacterEditorMode()->GetToolManager();
+	if (ToolManager && ToolManager->GetActiveToolName(EToolSide::Mouse) == FMetaHumanCharacterEditorToolCommands::Get().BeginImportFromCustomMeshTool->GetCommandName().ToString())
+	{
+		ToolManager->DeactivateTool(EToolSide::Mouse, EToolShutdownType::Accept);
+	}
+
 	UMetaHumanCharacterEditorSubsystem::Get()->RequestAutoRigging(MetaHumanCharacter,
 																  FMetaHumanCharacterAutoRiggingRequestParams
 																  {
