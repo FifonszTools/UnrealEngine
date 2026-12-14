@@ -13,7 +13,6 @@
 	"CanContainContent": true,
 	"IsBetaVersion": false,
 	"IsExperimentalVersion": true,
-	"NoRedist": true,
 	"EnabledByDefault": true,
 	"Installed": false,
 	"Modules": [

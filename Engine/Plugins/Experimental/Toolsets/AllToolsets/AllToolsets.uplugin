@@ -6,7 +6,6 @@
 	"Description": "Aggregator plugin that depends on all Toolsets plugins.",
 	"Category": "Other",
 	"IsExperimentalVersion": true,
-	"NoRedist": true,
 	"EnabledByDefault": true,
 	"Plugins": [
 		{

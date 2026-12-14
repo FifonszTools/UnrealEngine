@@ -6,7 +6,6 @@
 	"Description": "Toolset for reading and managing gameplay tags via the AI Toolset Registry.",
 	"Category": "Other",
 	"IsExperimentalVersion": true,
-	"NoRedist": true,
 	"EnabledByDefault": false,
 	"Modules": [
 		{

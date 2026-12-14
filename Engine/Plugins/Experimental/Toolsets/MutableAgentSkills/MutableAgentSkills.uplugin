@@ -5,7 +5,6 @@
 	"FriendlyName": "Mutable Agent Skills",
 	"Description": "AI agent skills for authoring Mutable Customizable Objects with the CustomizableObjectEditor.CustomizableObjectScriptingSubsystem toolset",
 	"Category": "Mutable",
-	"NoRedist": true,
 	"EnabledByDefault": true,
 	"CanContainContent": false,
 	"IsBetaVersion": false,

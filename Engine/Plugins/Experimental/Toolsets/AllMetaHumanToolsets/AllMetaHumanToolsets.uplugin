@@ -6,7 +6,6 @@
 	"Description": "Aggregator plugin that depends on all MetaHuman Toolsets plugins.",
 	"Category": "Other",
 	"IsExperimentalVersion": true,
-	"NoRedist": true,
 	"EnabledByDefault": false,
 	"Plugins": [
 		{

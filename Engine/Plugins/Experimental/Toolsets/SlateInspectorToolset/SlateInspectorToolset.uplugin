@@ -4,7 +4,6 @@
 	"VersionName": "1.0",
 	"FriendlyName": "SlateInspectorToolset",
 	"Description": "Slate UI automation and inspection tools.",
-	"NoRedist": true,
 	"CreatedBy": "",
 	"CreatedByURL": "",
 	"DocsURL": "",

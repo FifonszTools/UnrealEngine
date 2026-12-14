@@ -6,7 +6,6 @@
 	"Description": "Toolset for creating and managing MVVM data via the AI Toolset Registry.",
 	"Category": "Other",
 	"IsExperimentalVersion": true,
-	"NoRedist": true,
 	"EnabledByDefault": false,
 	"CanContainContent": true,
 	"Modules": [

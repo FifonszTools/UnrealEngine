@@ -5,7 +5,6 @@
 	"FriendlyName": "DataflowAgent",
 	"Description": "AI Agent toolset for editing Dataflow graphs",
 	"Category": "Other",
-	"NoRedist": true,
 	"EnabledByDefault": false,
 	"CanContainContent": false,
 	"IsBetaVersion": false,

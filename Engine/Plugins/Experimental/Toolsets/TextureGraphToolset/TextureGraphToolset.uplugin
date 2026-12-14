@@ -10,7 +10,6 @@
 	"DocsURL": "",
 	"CanContainContent": true,
 	"IsExperimentalVersion": true,
-	"NoRedist": true,
 	"EnabledByDefault": false,
 	"Modules": [
 		{

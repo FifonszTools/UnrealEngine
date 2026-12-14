@@ -7,7 +7,6 @@
 	"Category": "Other",
 	"CanContainContent": false,
 	"IsExperimentalVersion": true,
-	"NoRedist": true,
 	"EnabledByDefault": false,
 	"Modules": [
 		{
