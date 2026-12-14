@@ -8,13 +8,13 @@
 #include "Math/WeightedRandomSampler.h"
 #include "RawIndexBuffer.h"
 #include "RayTracingGeometry.h"
+#include "Rendering/StaticMeshVertexBuffers.h"
 #include "RenderResource.h"
 #include "Serialization/BulkData.h"
 #include "StaticMeshSection.h"
-#include "StaticMeshVertexBuffers.h"
 #include "Templates/RefCounting.h"
 
-#define UE_API ENGINE_API
+#define UE_API RENDERASSETS_API
 
 class FCardRepresentationData;
 class FDistanceFieldVolumeData;
@@ -282,15 +282,15 @@ public:
 	}
 
 	/** Initializes all rendering resources. */
-	void InitResources(const FStaticMeshLODInitParams& Params);
+	UE_API void InitResources(const FStaticMeshLODInitParams& Params);
 
 	/** Releases all rendering resources. */
-	void ReleaseResources();
+	UE_API void ReleaseResources();
 
 	/** Owner is the package object for the bulk data. */
-	void Serialize(FArchive& Ar, UObject* Owner, int32 Idx, const FStaticMeshLODSerializeParams& Params);
+	UE_API void Serialize(FArchive& Ar, UObject* Owner, int32 Idx, const FStaticMeshLODSerializeParams& Params);
 
-	static uint8 GenerateClassStripFlags(bool bStripMinLodData, bool bStripRayTracingResources);
+	static UE_API uint8 GenerateClassStripFlags(bool bStripMinLodData, bool bStripRayTracingResources);
 
 	/** True if r.SupportDepthOnlyIndexBuffers is set, so loaded LODs keep their depth-only index buffers. Exported for the editor tests. */
 	static UE_API bool AreDepthOnlyIndexBuffersEnabled();
@@ -301,11 +301,11 @@ public:
 	UE_API void GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) const;
 
 #if RHI_RAYTRACING
-	void SetupRayTracingGeometryInitializer(FRayTracingGeometryInitializer& Initializer, const FDebugName& DebugName, const FName& OwnerName) const;
+	UE_API void SetupRayTracingGeometryInitializer(FRayTracingGeometryInitializer& Initializer, const FDebugName& DebugName, const FName& OwnerName) const;
 #endif // RHI_RAYTRACING
 
 	/** Get the estimated memory overhead of buffers marked as NeedsCPUAccess. */
-	SIZE_T GetCPUAccessMemoryOverhead() const;
+	UE_API SIZE_T GetCPUAccessMemoryOverhead() const;
 
 	/** Return the triangle count of this LOD. */
 	UE_API int32 GetNumTriangles() const;
@@ -342,7 +342,7 @@ private:
 			ReversedIBsSize = 0;
 		}
 
-		uint32 CalcBuffersSize() const;
+		UE_API uint32 CalcBuffersSize() const;
 
 		friend FArchive& operator<<(FArchive& Ar, FStaticMeshBuffersSize& Info)
 		{
@@ -366,7 +366,7 @@ private:
 	 * Serialize vertex and index buffer data for this LOD
 	 * OutBuffersSize - Size of all serialized data in bytes
 	 */
-	void SerializeBuffers(FArchive& Ar, bool bAllowCPUAccess, FName OwnerName, uint8 InStripFlags, FStaticMeshBuffersSize& OutBuffersSize);
+	UE_API void SerializeBuffers(FArchive& Ar, bool bAllowCPUAccess, FName OwnerName, uint8 InStripFlags, FStaticMeshBuffersSize& OutBuffersSize);
 
 	/**
 	 * Serialize availability information such as bHasDepthOnlyIndices and size of buffers so it
