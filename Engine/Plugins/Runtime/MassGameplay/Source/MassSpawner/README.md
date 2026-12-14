@@ -25,7 +25,7 @@ Three layered surfaces, each usable on its own:
 
 ## Testing
 
-No tests in this module. Template/registry/ID behavior is covered by `System.Mass.EntityTemplate.*` automation in the sibling `MassGameplayTestSuite`; the `AMassSpawner` actor, spawn-data generators, and the subsystem spawn path have no automation and are exercised by placing `AMassSpawner` in a level.
+No tests in this module. Template/registry/ID behavior is covered by `System.Mass.EntityTemplate.*` automation in the sibling `MassGameplayTestSuite`, and `UMassEntityConfigAsset::RemoveTrait` by `System.Mass.EntityConfigAsset.*` there; the `AMassSpawner` actor, spawn-data generators, and the subsystem spawn path have no automation and are exercised by placing `AMassSpawner` in a level.
 
 ## Dependencies
 

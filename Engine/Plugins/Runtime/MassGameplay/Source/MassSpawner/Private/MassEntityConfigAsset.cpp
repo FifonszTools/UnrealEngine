@@ -331,18 +331,22 @@ TArray<FMassEditableTraitInstance> FMassEntityConfig::GetCombinedEditableTraits(
 	return EditableTraits;
 }
 
-bool FMassEntityConfig::RemoveTrait(TSubclassOf<UMassEntityTraitBase> TraitClass)
+int32 FMassEntityConfig::FindOwnTraitIndex(TSubclassOf<UMassEntityTraitBase> TraitClass) const
 {
 	if (!TraitClass)
 	{
-		return false;
+		return INDEX_NONE;
 	}
 
-	const int32 Index = Traits.IndexOfByPredicate([TraitClass](const UMassEntityTraitBase* Trait)
+	return Traits.IndexOfByPredicate([TraitClass](const UMassEntityTraitBase* Trait)
 		{
 			return Trait && Trait->GetClass() == TraitClass;
 		});
+}
 
+bool FMassEntityConfig::RemoveTrait(TSubclassOf<UMassEntityTraitBase> TraitClass)
+{
+	const int32 Index = FindOwnTraitIndex(TraitClass);
 	if (Index == INDEX_NONE)
 	{
 		return false;
@@ -404,18 +408,17 @@ bool UMassEntityConfigAsset::RemoveTrait(TSubclassOf<UMassEntityTraitBase> Trait
 {
 	check(TraitClass);
 
-	FScopedTransaction Transaction(LOCTEXT("ProcedurallyRemovingTrait", "Removing a trait procedurally"));
+	// checked before Modify(), which dirties the package even when the transaction gets cancelled
+	if (Config.FindOwnTraitIndex(TraitClass) == INDEX_NONE)
+	{
+		return false;
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("ProcedurallyRemovingTrait", "Removing a trait procedurally"));
 
 	Modify();
 
-	if (Config.RemoveTrait(TraitClass))
-	{
-		return true;
-	}
-
-	// Nothing was removed - discard the transaction so we don't leave a no-op undo entry.
-	Transaction.Cancel();
-	return false;
+	return Config.RemoveTrait(TraitClass);
 }
 #endif // WITH_EDITOR
 

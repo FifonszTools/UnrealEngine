@@ -105,6 +105,13 @@ struct FMassEntityConfig
 	/** Combined traits resolved across the parent chain, each paired with its owning asset, for editor tooling that modifies trait properties. */
 	MASSSPAWNER_API TArray<FMassEditableTraitInstance> GetCombinedEditableTraits() const;
 
+	/**
+	 * Finds this config's own trait of the exact given class.
+	 * Inherited traits do not count.
+	 * @return the trait's index in GetTraits(), INDEX_NONE if the config owns none
+	 */
+	MASSSPAWNER_API int32 FindOwnTraitIndex(TSubclassOf<UMassEntityTraitBase> TraitClass) const;
+
 	/** Removes this config's own trait of the exact given class. Returns true if one was removed. Inherited traits are not affected. */
 	MASSSPAWNER_API bool RemoveTrait(TSubclassOf<UMassEntityTraitBase> TraitClass);
 #endif // WITH_EDITOR
@@ -195,7 +202,9 @@ public:
 
 	/**
 	 * Removes the config's own trait of the given exact class. Returns true if a trait was removed, false
-	 * if none was present. Inherited (parent-config) traits are not affected. Wrapped in an undo transaction.
+	 * if none was present. Inherited (parent-config) traits are not affected.
+	 * A removal is wrapped in an undo transaction.
+	 * When the config owns no such trait the asset is left untouched: no transaction, and the package is not dirtied.
 	 */
 	MASSSPAWNER_API bool RemoveTrait(TSubclassOf<UMassEntityTraitBase> TraitClass);
 #endif // WITH_EDITOR

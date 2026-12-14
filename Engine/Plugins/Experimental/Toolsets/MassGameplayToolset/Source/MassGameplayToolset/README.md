@@ -19,7 +19,7 @@ Exposes one `UToolsetDefinition` subclass, `UMassEntityConfigTools`, whose stati
 
 ## Testing
 
-- One Automation Spec, `Private/Tests/MassEntityConfigToolsTest.cpp`, registered under `AIAssistant.Toolsets.MassGameplayToolset` (EditorContext, `WITH_DEV_AUTOMATION_TESTS`). It drives the static tools directly and asserts the raise-on-bad-argument paths via `FToolCallExceptionHandler`.
+- One Automation Spec, `Private/Tests/MassEntityConfigToolsTest.cpp`, registered under `AIAssistant.Toolsets.MassGameplayToolset` (EditorContext, `WITH_DEV_AUTOMATION_TESTS`). It drives the static tools directly and asserts the raise-on-bad-argument paths via `FToolCallExceptionHandler`. `Private/Tests/MassEntityConfigToolsRemoveTraitTest.cpp` adds two plain automation tests under the same prefix: `RemoveTrait` missing on an agent component, and undo of a removal on a component and on an asset.
 - The `ValidateConfig` template-building specs fail when no editor world is available (they run under EditorContext, where one always exists); the raise paths need no world. Test traits (`UMassConfigToolsTestTraitA/B`) override `BuildTemplate` as empty no-ops because the base is `PURE_VIRTUAL`.
 - The PIE-active raise on `AddTrait`/`RemoveTrait`/`SetParentConfig` is untested: `IsPlayingSessionInEditor` depends on private editor session state that a spec can't fake without a real PIE session. Same gap exists for the equivalent guard in `MVVMToolset`.
 

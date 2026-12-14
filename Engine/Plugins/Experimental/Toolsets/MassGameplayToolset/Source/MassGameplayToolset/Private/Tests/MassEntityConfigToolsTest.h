@@ -9,7 +9,7 @@
 #include "MassEntityTraitBase.h"
 #include "MassEntityConfigToolsTest.generated.h"
 
-// Minimal concrete traits used only by the MassEntityConfigTools spec to build deterministic
+// Minimal concrete traits used only by the MassEntityConfigTools tests to build deterministic
 // config compositions. They add no fragments. BuildTemplate is overridden as an empty no-op
 // because the base is PURE_VIRTUAL (fatal if called), and validating a config builds its template.
 UCLASS(Hidden)

@@ -427,11 +427,7 @@ bool UMassEntityConfigTools::RemoveTrait(UObject* Config, TSubclassOf<UMassEntit
 		return Asset->RemoveTrait(TraitClass);
 	}
 
-	const bool bHasOwnTrait = EntityConfig->GetTraits().ContainsByPredicate([&TraitClass](const UMassEntityTraitBase* Trait)
-	{
-		return Trait && Trait->GetClass() == TraitClass;
-	});
-	if (!bHasOwnTrait)
+	if (EntityConfig->FindOwnTraitIndex(TraitClass) == INDEX_NONE)
 	{
 		return false;
 	}
