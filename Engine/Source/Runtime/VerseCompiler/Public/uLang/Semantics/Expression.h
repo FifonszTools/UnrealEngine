@@ -1391,6 +1391,12 @@ public:
     TArray<CClause>&& TakeClauses() { return Move(_Clauses); }
 
     virtual bool CanBePathSegment(const TMacroSymbols& MacroSymbols) const override {
+        // The name is taken while the macro call is reinterpreted, e.g. as an invocation or an archetype instantiation,
+        // and a path may be resolved through this definition in the meantime. It isn't a type macro by then.
+        if (!_Name.IsValid())
+        {
+            return false;
+        }
         CSymbol Symbol;
         if (_Name->GetNodeType() == EAstNodeType::Identifier_BuiltInMacro) {
             Symbol = static_cast<CExprIdentifierBuiltInMacro*>(_Name.Get())->_Symbol;
