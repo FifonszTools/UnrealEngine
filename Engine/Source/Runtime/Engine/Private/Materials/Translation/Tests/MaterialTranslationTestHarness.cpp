@@ -6,6 +6,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "Materials/MaterialInstance.h"
+#include "Materials/Translation/MaterialEmitter.h"
 #include "Materials/Translation/MaterialMIRToHLSL.h"
 #include "Materials/Translation/MaterialTranslator.h"
 #include "Materials/Translation/MaterialModuleData.h"
@@ -149,6 +150,57 @@ namespace UE::MaterialTranslationTests
 		{
 			Test.AddError(FString::Printf(TEXT("Shader parameter '%s' mismatch.\nExpected:\n%s\nActual:\n%s"), Name, Expected, **Actual));
 			return false;
+		}
+		return true;
+	}
+
+	bool EvaluateExpression(FAutomationTestBase& Test, UMaterial& Material, UMaterialExpression& Expression, int32 OutputIndex, TArray<double>& OutValues)
+	{
+		static const TCHAR* const OutputName = TEXT("EvaluateExpression");
+
+		UMaterialExpressionTranslationTestInputOutput* TestOutput = AddExpression<UMaterialExpressionTranslationTestInputOutput>(Material);
+		TestOutput->Input.Connect(OutputIndex, &Expression);
+		TestOutput->BuildFunction = [TestOutput](FMaterialEmitter& Em)
+		{
+			// The value is missing while the translator is still building the expression.
+			const MIR::FValueRef Value = Em.Input(&TestOutput->Input);
+			if (Value)
+			{
+				Em.SetCustomOutputs(OutputName, TConstArrayView<MIR::FValueRef>(&Value, 1), EMaterialOutputFrequency::PerPixel, EMaterialCustomOutputEvaluation::DedicatedEntryPoint);
+			}
+		};
+
+		Material.UpdateCachedExpressionData();
+
+		FTranslation Translation;
+		const bool bTranslated = Translation.TranslateOrError(Test, Material);
+		TestOutput->BuildFunction = nullptr;
+		if (!bTranslated)
+		{
+			return false;
+		}
+
+		const FMaterialEmitter::FCustomOutputGroup* Group = MaterialTranslation::GetCustomOutputGroups(Translation.Module).FindByPredicate([](const FMaterialEmitter::FCustomOutputGroup& Candidate)
+		{
+			return Candidate.Name == OutputName;
+		});
+		if (!Group || Group->EntryPointIndex == INDEX_NONE)
+		{
+			Test.AddError(TEXT("The evaluated output has no entry point."));
+			return false;
+		}
+
+		TArray<TArray<double>> Outputs;
+		FString Error;
+		if (!RunEntryPoint(Translation, Group->EntryPointIndex, {}, false, Outputs, Error))
+		{
+			Test.AddError(FString::Printf(TEXT("Running the entry point failed: %s"), *Error));
+			return false;
+		}
+		OutValues.Reset();
+		for (const TArray<double>& Output : Outputs)
+		{
+			OutValues.Append(Output);
 		}
 		return true;
 	}

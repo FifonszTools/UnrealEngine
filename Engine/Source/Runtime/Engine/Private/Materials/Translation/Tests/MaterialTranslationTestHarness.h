@@ -15,6 +15,12 @@ namespace UE::MaterialTranslationTests
 	// material expression emits, such as tuples.
 	void AddTestOutput(UMaterial& Material, TFunction<void(FMaterialEmitter&)> BuildFunction);
 
+	// Translates the material with a test output that reads output OutputIndex of Expression, and runs it, returning in
+	// OutValues the scalars of the value, one per component. Texture coordinates and uniforms take their defaults. Reports
+	// a test error and returns false when the translation or the run fails. Call it once per material: the test output it
+	// adds stays in the material.
+	bool EvaluateExpression(FAutomationTestBase& Test, UMaterial& Material, UMaterialExpression& Expression, int32 OutputIndex, TArray<double>& OutValues);
+
 	// Checks that the template parameter Name the HLSL lowering generated is exactly Expected, reporting the actual value
 	// on mismatch. Returns whether it is.
 	bool TestShaderParameter(FAutomationTestBase& Test, const FTranslation& Translation, const TCHAR* Name, const TCHAR* Expected);

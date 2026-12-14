@@ -28,4 +28,15 @@ public:
 #endif
 	virtual FString GetFunctionName() const override { return TEXT("TranslationTestOutput"); }
 };
+
+// A test output with an input its build function can read, to evaluate another expression as the translator does.
+UCLASS(Transient, HideCategories = Object, meta = (Private))
+class UMaterialExpressionTranslationTestInputOutput : public UMaterialExpressionTranslationTestOutput
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY()
+	FExpressionInput Input;
+};
 #endif // WITH_EDITOR
