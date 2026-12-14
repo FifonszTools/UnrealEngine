@@ -276,6 +276,11 @@ namespace BuildGraph.Tasks
 					}
 					else
 					{
+						if (!result.IsOutputComplete)
+						{
+							throw new AutomationException($"Symbol generation failed: Output from {Path.GetFileName(symbolDumperExeForFile)} for {sourceFile.FullName} was cut off, so {symbolFileName} would be incomplete. A process it started may have kept the output open past -WaitForStdStreams.");
+						}
+
 						try
 						{
 							rawSymbols.Position = 0;

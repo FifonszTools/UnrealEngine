@@ -379,6 +379,15 @@ namespace AutomationTool
 		void WaitForExit();
 		FileReference WriteOutputToFile(string FileName);
 		StringBuilderReader GetOutputReader() => throw new NotImplementedException("GetOutputReader is not supported on this platform");
+
+		/// <summary>
+		/// True if the redirected stdout and stderr were read to the end.
+		/// </summary>
+		/// <remarks>
+		/// False if <see cref="WaitForExit"/> gave up waiting for them, such as when a child process kept them open
+		/// past -WaitForStdStreams. Implementations that don't track this return true.
+		/// </remarks>
+		bool IsOutputComplete => true;
 	}
 	
 	/// <summary>
@@ -554,6 +563,9 @@ namespace AutomationTool
 
 		public bool bExitCodeSuccess => ExitCode == 0;
 
+		/// <inheritdoc/>
+		public bool IsOutputComplete => bStdOutSignalReceived && bStdErrSignalReceived;
+
 		/// <summary>
 		/// Gets all std output the process generated.
 		/// </summary>
@@ -643,28 +655,11 @@ namespace AutomationTool
 				LocalProc = Proc;
 			}
 
-			bool bProcTerminated;
-			try
-			{
-				bProcTerminated = (LocalProc == null) || LocalProc.HasExited;
-			}
-			catch (InvalidOperationException)
-			{
-				bProcTerminated = true;
-			}
+			bool bProcTerminated = false;
 
-			if (bProcTerminated)
-			{
-				try
-				{
-					LocalProc?.WaitForExit();
-				}
-				catch (InvalidOperationException)
-				{
-				}
-			}
-
-			// Keep checking if we got all output messages until the process terminates.
+			// Keep checking if we got all output messages until the process terminates, giving up -WaitForStdStreams
+			// after it exits. Don't use Process.WaitForExit() with no timeout here: it also waits for the redirected
+			// output to close, which a child process can hold open indefinitely.
 			Stopwatch Watch = Stopwatch.StartNew();
 			int MaxWaitUntilMessagesReceived = 60 * 1000;
 			int WaitTimeout = 500;
@@ -687,6 +682,7 @@ namespace AutomationTool
 					bStdErrSignalReceived = ErrorWaitHandle.WaitOne(WaitTimeout);
 				}
 				// Check if the process terminated
+				bool bWasTerminated = bProcTerminated;
 				try
 				{
 					bProcTerminated = (LocalProc == null) || LocalProc.HasExited;
@@ -707,9 +703,10 @@ namespace AutomationTool
 					}
 				}
 
-				if (!bProcTerminated)
+				if (!bProcTerminated || !bWasTerminated)
 				{
-					// Timeout starts when process has terminated
+					// Timeout starts when the process is first seen to have terminated. The waits above may already have
+					// used up a short -WaitForStdStreams by then, so the streams always get another round of waits.
 					Watch.Restart();
 				}
 				else
@@ -720,6 +717,16 @@ namespace AutomationTool
 						break;
 					}
 				}
+			}
+
+			// A stream may have closed while the loop was waiting on the other one, just before it gave up.
+			if (!bStdOutSignalReceived)
+			{
+				bStdOutSignalReceived = OutputWaitHandle.WaitOne(0);
+			}
+			if (!bStdErrSignalReceived)
+			{
+				bStdErrSignalReceived = ErrorWaitHandle.WaitOne(0);
 			}
 
 			int waitTimeBeforeExit = Timeout.Infinite;
