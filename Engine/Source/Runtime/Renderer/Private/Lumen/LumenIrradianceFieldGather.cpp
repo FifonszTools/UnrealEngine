@@ -53,6 +53,13 @@ static TAutoConsoleVariable<int32> CVarLumenIrradianceFieldNumProbesToTraceBudge
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
+static TAutoConsoleVariable<int32> CVarLumenIrradianceFieldNumFramesToKeepCachedProbes(
+	TEXT("r.Lumen.IrradianceFieldGather.NumFramesToKeepCachedProbes"),
+	2,
+	TEXT("Number of frames to keep unused probes in cache. Higher values enable more reuse between frames, but can overflow the probe atlas during quick camera movements."),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
 int32 GLumenIrradianceFieldGridResolution = 64;
 FAutoConsoleVariableRef CVarLumenIrradianceFieldResolution(
 	TEXT("r.Lumen.IrradianceFieldGather.GridResolution"),
@@ -230,8 +237,7 @@ namespace LumenIrradianceFieldGather
 		Parameters.OcclusionProbeResolution = Parameters.RadianceProbeResolution;
 		Parameters.NumProbesToTraceBudget = CVarLumenIrradianceFieldNumProbesToTraceBudget.GetValueOnRenderThread();
 		Parameters.RadianceCacheStats = GLumenIrradianceFieldStats;
-		// Avoid overflow with quick camera movements
-		Parameters.NumFramesToKeepCachedProbes = 2;
+		Parameters.NumFramesToKeepCachedProbes = FMath::Max(CVarLumenIrradianceFieldNumFramesToKeepCachedProbes.GetValueOnRenderThread(), 0);
 		return Parameters;
 	}
 
@@ -561,8 +567,6 @@ FSSDSignalTextures FLumenSceneRenderer::RenderIrradianceFieldGather(
 		FRadianceCacheConfiguration(),
 		View,
 		ViewIndex,
-		nullptr,
-		nullptr,
 		MoveTemp(GraphicsMarkUsedRadianceCacheProbesCallbacks),
 		MoveTemp(ComputeMarkUsedRadianceCacheProbesCallbacks)));
 

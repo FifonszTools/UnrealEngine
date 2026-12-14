@@ -2824,8 +2824,6 @@ FSSDSignalTextures FLumenSceneRenderer::RenderScreenProbeGather(
 				RadianceCacheConfiguration,
 				View,
 				ViewIndex,
-				nullptr,
-				nullptr,
 				MoveTemp(GraphicsMarkUsedRadianceCacheProbesCallbacks),
 				MoveTemp(ComputeMarkUsedRadianceCacheProbesCallbacks),
 				RadianceProbeIndirectionTexture));

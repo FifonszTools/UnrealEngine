@@ -738,8 +738,6 @@ LumenRadianceCache::FUpdateInputs LumenTranslucencyVolumeRadianceCache::GetUpdat
 		Configuration,
 		View,
 		ViewIndex,
-		nullptr,
-		nullptr,
 		FMarkUsedRadianceCacheProbes(),
 		MoveTemp(MarkUsedRadianceCacheProbesCallbacks));
 

@@ -53,6 +53,5 @@ namespace LumenRadianceCache
 		ERDGPassFlags ComputePassFlags);
 
 	bool ShouldFilterProbes();
-	bool ShouldForceUniformTraceTileLevel();
 	int32 GetForcedUniformTraceTileLevel();
 };
