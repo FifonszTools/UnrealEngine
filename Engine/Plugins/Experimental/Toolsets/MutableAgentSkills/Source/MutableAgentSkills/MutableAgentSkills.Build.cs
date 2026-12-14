@@ -13,11 +13,6 @@ public class MutableAgentSkills : ModuleRules
 			new string[]
 			{
 				"Core",
-				"CoreUObject",
-				"Engine",
-				"UnrealEd",
-				"ToolsetRegistry",          // UAgentSkill
-				"CustomizableObjectEditor", // UCustomizableObjectScriptingSubsystem, whose tools the skills teach
 			}
 		);
 	}
