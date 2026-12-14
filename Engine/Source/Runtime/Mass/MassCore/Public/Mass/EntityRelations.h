@@ -29,7 +29,7 @@ namespace UE::Mass::Relations
 	{
 		/** only update the book-keeping */
 		CleanUp,
-		/** when a given relation gets removed destroy the source entity (eg destroy the child when ChildOf relation gets removed) */
+		/** destroy the relation entities and the opposite-role participants (eg destroy the children when their ChildOf parent is destroyed) */
 		Destroy,
 		/** external code will be called to patch up what remains off the relation */
 		Splice,
