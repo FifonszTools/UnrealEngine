@@ -7,7 +7,6 @@ public class SolarisTestUtils : ModuleRules
 {
 	public SolarisTestUtils(ReadOnlyTargetRules Target) : base(Target)
 	{
-		BinariesSubFolder = "NotForLicensees";
 		PublicDependencyModuleNames.AddRange(new string[]{
 			"Core",
 			"CoreUObject",
