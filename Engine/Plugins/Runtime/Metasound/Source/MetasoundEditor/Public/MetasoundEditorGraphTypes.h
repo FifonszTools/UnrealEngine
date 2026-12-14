@@ -3,12 +3,14 @@
 
 #pragma once
 
+#include "AudioDefines.h"
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
 #include "Math/Color.h"
 #include "Math/Vector2D.h"
 #include "MetasoundFrontendDocument.h"
 #include "Misc/Guid.h"
+#include "Types/SlateEnums.h"
 #include "UObject/NameTypes.h"
 #include "UObject/ObjectMacros.h"
 
@@ -58,6 +60,47 @@ struct FMetaSoundGraphMember
 	 */
 	UPROPERTY(meta = (PythonReadOnly))
 	bool bOverridesDefault = false;
+};
+
+/**
+ * How the editor shows a float graph input: the default's range, and the input node's widget. Editor-only metadata.
+ * It never changes the default, which is what plays.
+ */
+USTRUCT(MinimalAPI, meta = (PythonType))
+struct FMetaSoundFloatSettings
+{
+	GENERATED_BODY()
+
+	/** True when the details panel holds the default inside Range. A widget holds it there anyway. */
+	UPROPERTY(meta = (PythonReadWrite))
+	bool bClampDefault = false;
+
+	/**
+	 * Min (X) and max (Y) of the default in the details panel, and of the widget. Covers the Default page's default.
+	 * Linear, unless a Volume widget outputs dB. A Volume widget with linear output computes it from VolumeDecibelRange.
+	 */
+	UPROPERTY(meta = (PythonReadWrite))
+	FVector2D Range = FVector2D(0.0f, 1.0f);
+
+	/** Control on the input node, from UMetaSoundEditorSubsystem::GetGraphInputWidgetNames. */
+	UPROPERTY(meta = (PythonReadWrite))
+	FName Widget = NAME_None;
+
+	/** Direction of a Slider. */
+	UPROPERTY(meta = (PythonReadWrite))
+	TEnumAsByte<EOrientation> WidgetOrientation = EOrientation::Orient_Horizontal;
+
+	/** Scale the widget shows, from UMetaSoundEditorSubsystem::GetWidgetUnitNames. Frequency is log, Volume is dB. */
+	UPROPERTY(meta = (PythonReadWrite))
+	FName WidgetUnit = FName("Linear");
+
+	/** For a Volume widget: True outputs a linear gain, False outputs dB. The widget shows dB either way. */
+	UPROPERTY(meta = (PythonReadWrite))
+	bool bVolumeOutputLinear = true;
+
+	/** For a Volume widget that outputs linear gain: the range in dB the widget shows, within -160 to 770. Sets Range. */
+	UPROPERTY(meta = (PythonReadWrite))
+	FVector2D VolumeDecibelRange = FVector2D(MIN_VOLUME_DECIBELS, 0.0f);
 };
 
 /** What other graphs show for a MetaSound used as a node: its title, tooltip and place in the node menu. */

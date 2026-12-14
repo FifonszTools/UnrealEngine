@@ -200,6 +200,18 @@ public:
 	static UE_API TArray<FMetaSoundDataTypeInfo> GetGraphMemberDataTypes();
 
 	/**
+	 * The widgets a graph input of DataTypeName can show on its node: what FMetaSoundFloatSettings::Widget or
+	 * SetGraphInputBoolWidget takes. Empty for a type with no widget, such as Int32 or Trigger. Raises if DataTypeName
+	 * isn't a graph member type.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Discovery")
+	static UE_API TArray<FName> GetGraphInputWidgetNames(FName DataTypeName);
+
+	/** The scales a float input's widget can show: what FMetaSoundFloatSettings::WidgetUnit takes. */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Discovery")
+	static UE_API TArray<FName> GetWidgetUnitNames();
+
+	/**
 	 * Returns one registered data type. Array types and types that only node pins use are accepted. Raises on an
 	 * unknown name.
 	 */
@@ -616,6 +628,46 @@ public:
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API void SetGraphInputAdvancedDisplay(UObject* MetaSound, FName InputName, bool bIsAdvancedDisplay);
+
+	/**
+	 * How the editor shows float graph input InputName: its range, clamp and input node widget. Range is the one the
+	 * editor shows: if the Default page's default is outside it, the editor's own rule widens it. Before the editor
+	 * first stores settings, the widget comes from the editor setting Default Input Widget Type, or is None on a
+	 * preset. Raises if the input doesn't exist, or its data type doesn't take a float default.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
+	static UE_API FMetaSoundFloatSettings GetGraphInputFloatSettings(UObject* MetaSound, FName InputName);
+
+	/**
+	 * Stores Settings for float graph input InputName. Only the editor reads them: the details panel and the input
+	 * node's widget. Works on an interface input. Never changes a default. If the Default page's default is outside
+	 * Range, the editor's own rule widens Range to cover it, as when it opens the input. With linear output, a Volume
+	 * widget takes Range from VolumeDecibelRange, as the details panel does. Here -160 dB maps to 0, where the panel
+	 * stores 1e-8.
+	 *
+	 * Raises if the input doesn't exist, or its data type doesn't take a float default. Raises if a name is unknown,
+	 * or a range doesn't fit in a float or has an X above its Y. Raises if a Frequency widget's Range starts below 1.
+	 * Raises if a Volume widget's dB range is outside its limits, -160 to 770. Neither raises when the widget, unit and
+	 * range are the ones Get returned. With linear output, raises if Range is neither the one VolumeDecibelRange gives
+	 * nor the one Get returned.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
+	static UE_API void SetGraphInputFloatSettings(UObject* MetaSound, FName InputName, const FMetaSoundFloatSettings& Settings);
+
+	/**
+	 * Control on bool graph input InputName's node: None or Button. Raises if the input doesn't exist, or its data
+	 * type doesn't take a bool default. Raises on a Trigger, which has no widget.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
+	static UE_API FName GetGraphInputBoolWidget(UObject* MetaSound, FName InputName);
+
+	/**
+	 * Sets the control on bool graph input InputName's node. The canvas draws a Button only while the editor setting
+	 * Use Audio Material Widgets is on. Raises if the input doesn't exist, its data type doesn't take a bool default,
+	 * or it's a Trigger. Raises if Widget isn't None or Button.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
+	static UE_API void SetGraphInputBoolWidget(UObject* MetaSound, FName InputName, FName Widget);
 
 	/**
 	 * Shows DisplayName in place of OutputName, on the canvas and on this MetaSound's node in other graphs, as the

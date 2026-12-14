@@ -29,6 +29,7 @@
 #include "MetasoundEditorGraph.h"
 #include "MetasoundEditorGraphBuilder.h"
 #include "MetasoundEditorGraphCommentNode.h"
+#include "MetasoundEditorGraphMemberDefaults.h"
 #include "MetasoundEditorGraphNode.h"
 #include "MetasoundEditorLiteralValue.h"
 #include "MetasoundEditorModule.h"
@@ -59,6 +60,8 @@
 #include "UObject/PerPlatformProperties.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UnrealType.h"
+
+#include <limits>
 
 BEGIN_DEFINE_SPEC(
 	FMetaSoundEditorSubsystemAssetSpec,
@@ -627,6 +630,47 @@ BEGIN_DEFINE_SPEC(
 		return ReadMember(UMetaSoundEditorSubsystem::GetGraphVariables(MetaSound.Get(), DefaultPage), Name);
 	}
 
+	UMetasoundEditorGraphMemberDefaultFloat* FindStoredFloatLiteral(FName Name)
+	{
+		const FMetasoundFrontendClassInput* Input = AssetBuilder().GetConstBuilder().FindGraphInput(Name);
+		return Input ? Cast<UMetasoundEditorGraphMemberDefaultFloat>(AssetBuilder().GetConstBuilder().FindMemberMetadata(Input->NodeID)) : nullptr;
+	}
+
+	static FName OtherFloatWidget(FName Widget)
+	{
+		return Widget == FName("Slider") ? FName("Knob") : FName("Slider");
+	}
+
+	static FName ExpectedDefaultFloatWidget()
+	{
+		switch (GetDefault<UMetasoundEditorSettings>()->DefaultInputWidgetType)
+		{
+			case EMetasoundMemberDefaultWidget::Slider:
+			{
+				return "Slider";
+			}
+			case EMetasoundMemberDefaultWidget::RadialSlider:
+			{
+				return "Knob";
+			}
+			default:
+			{
+				return "None";
+			}
+		}
+	}
+
+	void TestFloatSettingsEqual(const TCHAR* What, const FMetaSoundFloatSettings& Actual, const FMetaSoundFloatSettings& Expected)
+	{
+		TestEqual(FString::Printf(TEXT("%s: clamp"), What), Actual.bClampDefault, Expected.bClampDefault);
+		TestEqual(FString::Printf(TEXT("%s: range"), What), Actual.Range, Expected.Range);
+		TestEqual(FString::Printf(TEXT("%s: widget"), What), Actual.Widget, Expected.Widget);
+		TestEqual(FString::Printf(TEXT("%s: orientation"), What), static_cast<int32>(Actual.WidgetOrientation), static_cast<int32>(Expected.WidgetOrientation));
+		TestEqual(FString::Printf(TEXT("%s: unit"), What), Actual.WidgetUnit, Expected.WidgetUnit);
+		TestEqual(FString::Printf(TEXT("%s: linear output"), What), Actual.bVolumeOutputLinear, Expected.bVolumeOutputLinear);
+		TestEqual(FString::Printf(TEXT("%s: dB range"), What), Actual.VolumeDecibelRange, Expected.VolumeDecibelRange);
+	}
+
 	void Undo()
 	{
 		if (TestNotNull(TEXT("Editor"), GEditor))
@@ -653,6 +697,11 @@ BEGIN_DEFINE_SPEC(
 	int32 GetUndoQueueLength()
 	{
 		return GEditor && GEditor->Trans ? GEditor->Trans->GetQueueLength() : INDEX_NONE;
+	}
+
+	int32 GetUndoableCount()
+	{
+		return GEditor && GEditor->Trans ? GEditor->Trans->GetQueueLength() - GEditor->Trans->GetUndoCount() : INDEX_NONE;
 	}
 
 	bool IsMemberModified(const FGuid& MemberNodeID)
@@ -3849,6 +3898,444 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 				[this]() { UMetaSoundEditorSubsystem::SetGraphVariableDisplayName(MetaSound.Get(), LowPage, "Count", INVTEXT("X")); });
 			CreateSavedPreset();
 			ExpectRaise(TEXT("is a preset"), [this]() { UMetaSoundEditorSubsystem::SetGraphVariableDescription(Preset.Get(), DefaultPage, "Count", INVTEXT("X")); });
+		});
+	});
+
+	Describe(TEXT("Member float and bool settings"), [this]()
+	{
+		It(TEXT("GetGraphInputWidgetNames and GetWidgetUnitNames list the names each type takes"), [this]()
+		{
+			const auto JoinNames = [](const TArray<FName>& Names) { return FString::JoinBy(Names, TEXT(", "), [](FName Name) { return Name.ToString(); }); };
+			TestEqual(TEXT("Float"), JoinNames(UMetaSoundEditorSubsystem::GetGraphInputWidgetNames("Float")), FString(TEXT("None, Slider, Knob")));
+			TestEqual(TEXT("Time"), JoinNames(UMetaSoundEditorSubsystem::GetGraphInputWidgetNames("Time")), FString(TEXT("None, Slider, Knob")));
+			TestEqual(TEXT("Bool"), JoinNames(UMetaSoundEditorSubsystem::GetGraphInputWidgetNames("Bool")), FString(TEXT("None, Button")));
+			TestTrue(TEXT("Trigger"), UMetaSoundEditorSubsystem::GetGraphInputWidgetNames("Trigger").IsEmpty());
+			TestTrue(TEXT("Int32"), UMetaSoundEditorSubsystem::GetGraphInputWidgetNames("Int32").IsEmpty());
+			TestTrue(TEXT("Float array"), UMetaSoundEditorSubsystem::GetGraphInputWidgetNames("Float:Array").IsEmpty());
+			TestEqual(TEXT("Units"), JoinNames(UMetaSoundEditorSubsystem::GetWidgetUnitNames()), FString(TEXT("Linear, Frequency, Volume")));
+			ExpectRaise(TEXT("GetGraphInputWidgetNames: 'Nope' is not a data type a graph member can use"),
+				[]() { UMetaSoundEditorSubsystem::GetGraphInputWidgetNames("Nope"); });
+		});
+
+		It(TEXT("every listed name is one the setters take"), [this]()
+		{
+			if (!AddInput("Toggle", "Bool"))
+			{
+				return;
+			}
+			for (const FName Widget : UMetaSoundEditorSubsystem::GetGraphInputWidgetNames("Float"))
+			{
+				for (const FName Unit : UMetaSoundEditorSubsystem::GetWidgetUnitNames())
+				{
+					FMetaSoundFloatSettings Settings;
+					const bool bRangeFromDecibels = Widget != FName("None") && Unit == FName("Volume");
+					Settings.Range = bRangeFromDecibels ? FVector2D(0.0f, 1.0f) : FVector2D(1.0f, 20000.0f);
+					Settings.Widget = Widget;
+					Settings.WidgetUnit = Unit;
+					ExpectNoRaise([this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Settings); });
+					TestFloatSettingsEqual(*FString::Printf(TEXT("%s %s"), *Widget.ToString(), *Unit.ToString()),
+						UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName), Settings);
+				}
+			}
+			for (const FName Widget : UMetaSoundEditorSubsystem::GetGraphInputWidgetNames("Bool"))
+			{
+				ExpectNoRaise([this, Widget]() { UMetaSoundEditorSubsystem::SetGraphInputBoolWidget(MetaSound.Get(), "Toggle", Widget); });
+				TestEqual(*Widget.ToString(), UMetaSoundEditorSubsystem::GetGraphInputBoolWidget(MetaSound.Get(), "Toggle"), Widget);
+			}
+		});
+
+		It(TEXT("GetGraphInputFloatSettings reads what the editor stores when it first opens the input"), [this]()
+		{
+			const FName ExpectedWidget = ExpectedDefaultFloatWidget();
+			FMetaSoundFloatSettings Before;
+			ExpectNoRaise([this, &Before]() { Before = UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName); });
+			TestNull(TEXT("No settings stored yet"), FindStoredFloatLiteral(InputName));
+			TestEqual(TEXT("Widget from the editor settings"), Before.Widget, ExpectedWidget);
+
+			SyncEditorGraph();
+			TestNotNull(TEXT("Editor stored settings"), FindStoredFloatLiteral(InputName));
+			TestFloatSettingsEqual(TEXT("Editor stored the same"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName), Before);
+		});
+
+		It(TEXT("SetGraphInputFloatSettings stores every field and reads it back, both ways"), [this]()
+		{
+			FMetaSoundFloatSettings Settings;
+			Settings.bClampDefault = true;
+			Settings.Range = FVector2D(-2.0f, 3.0f);
+			Settings.Widget = "Knob";
+			Settings.WidgetOrientation = EOrientation::Orient_Vertical;
+			Settings.WidgetUnit = "Volume";
+			Settings.bVolumeOutputLinear = false;
+			Settings.VolumeDecibelRange = FVector2D(-60.0f, -6.0f);
+			ExpectNoRaise([this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Settings); });
+			TestFloatSettingsEqual(TEXT("First set"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName), Settings);
+			if (const UMetasoundEditorGraphMemberDefaultFloat* Stored = FindStoredFloatLiteral(InputName); TestNotNull(TEXT("Stored settings"), Stored))
+			{
+				TestTrue(TEXT("Stored knob"), Stored->WidgetType == EMetasoundMemberDefaultWidget::RadialSlider);
+				TestTrue(TEXT("Stored volume"), Stored->WidgetUnitValueType == EAudioUnitsValueType::Volume);
+				TestTrue(TEXT("Transactional"), Stored->HasAnyFlags(RF_Transactional));
+			}
+
+			Settings.bClampDefault = false;
+			Settings.Range = FVector2D(1.0f, 20000.0f);
+			Settings.Widget = "Slider";
+			Settings.WidgetOrientation = EOrientation::Orient_Horizontal;
+			Settings.WidgetUnit = "Frequency";
+			Settings.bVolumeOutputLinear = true;
+			Settings.VolumeDecibelRange = FVector2D(-100.0f, 0.0f);
+			ExpectNoRaise([this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Settings); });
+			TestFloatSettingsEqual(TEXT("Second set"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName), Settings);
+
+			Settings.Widget = "None";
+			Settings.WidgetUnit = "Linear";
+			ExpectNoRaise([this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Settings); });
+			TestFloatSettingsEqual(TEXT("No widget"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName), Settings);
+		});
+
+		It(TEXT("SetGraphInputFloatSettings widens a Range that misses the default, as the editor does, and never changes the default"), [this]()
+		{
+			FMetaSoundFloatSettings Missing;
+			Missing.bClampDefault = true;
+			Missing.Range = FVector2D(2.0f, 3.0f);
+			Missing.Widget = "Slider";
+			ExpectNoRaise([this, &Missing]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Missing); });
+			const UMetasoundEditorGraphMemberDefaultFloat* Stored = FindStoredFloatLiteral(InputName);
+			if (TestNotNull(TEXT("Stored settings"), Stored))
+			{
+				TestEqual(TEXT("Stored range widened to cover the default"), Stored->GetRange(), FVector2D(0.0f, 1.0f));
+			}
+			TestEqual(TEXT("Default unchanged"), FloatOf(ReadDefaultText(InputName)), 1.0f);
+
+			FMetaSoundFloatSettings Covering = Missing;
+			Covering.Range = FVector2D(0.5f, 1.0f);
+			ExpectNoRaise([this, &Covering]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Covering); });
+			SyncEditorGraph();
+			Stored = FindStoredFloatLiteral(InputName);
+			if (TestNotNull(TEXT("Stored settings after sync"), Stored))
+			{
+				TestEqual(TEXT("Editor keeps a covering range"), Stored->GetRange(), FVector2D(0.5f, 1.0f));
+			}
+		});
+
+		It(TEXT("writing back the settings Get returned stores the widened range"), [this]()
+		{
+			FMetaSoundFloatSettings Settings;
+			Settings.Range = FVector2D(0.0f, 1.0f);
+			Settings.Widget = "Slider";
+			ExpectNoRaise([this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Settings); });
+			SetDefault(DefaultPage, 5.0f);
+			const UMetasoundEditorGraphMemberDefaultFloat* Stored = FindStoredFloatLiteral(InputName);
+			if (!TestNotNull(TEXT("Stored settings"), Stored))
+			{
+				return;
+			}
+			TestEqual(TEXT("A default change leaves the stored range"), Stored->GetRange(), FVector2D(0.0f, 1.0f));
+
+			const FMetaSoundFloatSettings Read = UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName);
+			ExpectNoRaise([this, &Read]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Read); });
+			Stored = FindStoredFloatLiteral(InputName);
+			if (TestNotNull(TEXT("Stored settings after write back"), Stored))
+			{
+				TestEqual(TEXT("Write back stores the widened range"), Stored->GetRange(), FVector2D(0.0f, 5.0f));
+			}
+			const int32 UndoableCount = GetUndoableCount();
+			ExpectNoRaise([this, &Read]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Read); });
+			TestEqual(TEXT("A second write back is a no-op"), GetUndoableCount(), UndoableCount);
+		});
+
+		It(TEXT("SetGraphInputFloatSettings raises on a range that doesn't fit in a float"), [this]()
+		{
+			FMetaSoundFloatSettings HugeRange;
+			HugeRange.Range = FVector2D(0.0, 1.e100);
+			ExpectRaise(TEXT("Range (0, 1e+100) must be finite and fit in a float"),
+				[this, &HugeRange]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, HugeRange); });
+		});
+
+		It(TEXT("settings read after a script default change write back without raising"), [this]()
+		{
+			FMetaSoundFloatSettings Settings;
+			Settings.Range = FVector2D(0.0f, 1.0f);
+			Settings.Widget = "None";
+			ExpectNoRaise([this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Settings); });
+			SetDefault(DefaultPage, 5.0f);
+
+			FMetaSoundFloatSettings Read = UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName);
+			TestEqual(TEXT("Read shows the range the editor would widen to"), Read.Range, FVector2D(0.0f, 5.0f));
+			Read.Widget = "Slider";
+			ExpectNoRaise([this, &Read]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Read); });
+			TestFloatSettingsEqual(TEXT("Written back"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName), Read);
+			SyncEditorGraph();
+			TestFloatSettingsEqual(TEXT("Editor keeps it"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName), Read);
+
+			FMetaSoundFloatSettings Volume;
+			Volume.Widget = "Knob";
+			Volume.WidgetUnit = "Volume";
+			Volume.Range = FVector2D(0.0f, 1.0f);
+			SetDefault(DefaultPage, 1.0f);
+			ExpectNoRaise([this, &Volume]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Volume); });
+			SetDefault(DefaultPage, -0.5f);
+			FMetaSoundFloatSettings VolumeRead = UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName);
+			TestEqual(TEXT("Volume read X covers the negative default"), VolumeRead.Range.X, -0.5, 1.e-6);
+			TestEqual(TEXT("Volume read Y"), VolumeRead.Range.Y, 0.0, 1.e-6);
+			VolumeRead.bClampDefault = !VolumeRead.bClampDefault;
+			ExpectNoRaise([this, &VolumeRead]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, VolumeRead); });
+			TestFloatSettingsEqual(TEXT("Volume written back"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName), VolumeRead);
+
+			FMetaSoundFloatSettings Decibels;
+			Decibels.Widget = "Knob";
+			Decibels.WidgetUnit = "Volume";
+			Decibels.bVolumeOutputLinear = false;
+			Decibels.Range = FVector2D(-60.0f, 0.0f);
+			SetDefault(DefaultPage, -10.0f);
+			ExpectNoRaise([this, &Decibels]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Decibels); });
+			SetDefault(DefaultPage, -200.0f);
+			FMetaSoundFloatSettings DecibelsRead = UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName);
+			TestEqual(TEXT("dB read X covers a default below the widget's limit"), DecibelsRead.Range.X, -200.0, 1.e-6);
+			DecibelsRead.bClampDefault = !DecibelsRead.bClampDefault;
+			ExpectNoRaise([this, &DecibelsRead]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, DecibelsRead); });
+			TestFloatSettingsEqual(TEXT("dB written back"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName), DecibelsRead);
+
+			FMetaSoundFloatSettings Frequency;
+			Frequency.Widget = "Knob";
+			Frequency.WidgetUnit = "Frequency";
+			Frequency.Range = FVector2D(20.0f, 20000.0f);
+			SetDefault(DefaultPage, 100.0f);
+			ExpectNoRaise([this, &Frequency]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Frequency); });
+			SetDefault(DefaultPage, 0.0f);
+			FMetaSoundFloatSettings FrequencyRead = UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName);
+			TestTrue(TEXT("Frequency read X covers a default below 1"), FrequencyRead.Range.X < 1.0);
+			FrequencyRead.bClampDefault = !FrequencyRead.bClampDefault;
+			ExpectNoRaise([this, &FrequencyRead]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, FrequencyRead); });
+			TestFloatSettingsEqual(TEXT("Frequency written back"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName), FrequencyRead);
+			FrequencyRead.Range.Y = 10000.0f;
+			ExpectRaise(TEXT("A Frequency widget needs a Range starting at 1 or above, such as (20, 20000)"),
+				[this, &FrequencyRead]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, FrequencyRead); });
+		});
+
+		It(TEXT("GetGraphInputFloatSettings reads a range covering the default before the editor stores settings"), [this]()
+		{
+			SetDefault(DefaultPage, 10.0f);
+			const FMetaSoundFloatSettings Before = UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName);
+			TestEqual(TEXT("Range covers the default"), Before.Range, FVector2D(0.0f, 10.0f));
+			SyncEditorGraph();
+			TestFloatSettingsEqual(TEXT("Editor stored the same"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName), Before);
+		});
+
+		It(TEXT("a Volume widget with linear output takes Range from VolumeDecibelRange"), [this]()
+		{
+			FMetaSoundFloatSettings Settings;
+			Settings.Widget = "Knob";
+			Settings.WidgetUnit = "Volume";
+			Settings.bVolumeOutputLinear = true;
+			Settings.Range = FVector2D(5.0f, 6.0f);
+			Settings.VolumeDecibelRange = FVector2D(-160.0f, 0.0f);
+			ExpectRaise(TEXT("With linear output, a Volume widget computes Range from VolumeDecibelRange: (0, 1)"),
+				[this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Settings); });
+			Settings.Range = FVector2D(0.0f, 1.0f);
+			ExpectNoRaise([this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Settings); });
+			TestEqual(TEXT("-160 dB maps to 0"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName).Range, FVector2D(0.0f, 1.0f));
+
+			Settings.VolumeDecibelRange = FVector2D(-60.0f, 6.0f);
+			ExpectNoRaise([this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Settings); });
+			const FVector2D Range = UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName).Range;
+			TestEqual(TEXT("Linear X"), Range.X, 0.001, 1.e-6);
+			TestEqual(TEXT("Linear Y"), Range.Y, 1.9953, 1.e-3);
+
+			Settings.Range = Range;
+			Settings.VolumeDecibelRange = FVector2D(-30.0f, -6.0f);
+			ExpectNoRaise([this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Settings); });
+			TestEqual(TEXT("Computed range widened to cover the default"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName).Range, FVector2D(0.0f, 1.0f));
+			Settings.Range = FVector2D(0.0f, 1.0f);
+			Settings.VolumeDecibelRange = FVector2D(-200.0f, 0.0f);
+			ExpectRaise(TEXT("VolumeDecibelRange (-200, 0) is outside the Volume widget's limits (-160, 770)"),
+				[this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Settings); });
+
+			Settings.bVolumeOutputLinear = false;
+			Settings.Range = FVector2D(-60.0f, 6.0f);
+			SetDefault(DefaultPage, 0.0f);
+			ExpectNoRaise([this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Settings); });
+			TestEqual(TEXT("dB output keeps Range"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName).Range, FVector2D(-60.0f, 6.0f));
+			Settings.Range = FVector2D(-200.0f, 0.0f);
+			ExpectRaise(TEXT("SetGraphInputFloatSettings: Range (-200, 0) is outside the Volume widget's limits (-160, 770) dB"),
+				[this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Settings); });
+
+			FMetaSoundFloatSettings ToLinear = UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName);
+			ToLinear.bVolumeOutputLinear = true;
+			ToLinear.VolumeDecibelRange = FVector2D(-60.0f, 0.0f);
+			ExpectNoRaise([this, &ToLinear]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, ToLinear); });
+			const FVector2D LinearRange = UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName).Range;
+			TestTrue(TEXT("Switching to linear output stores a linear range, not the dB one"), LinearRange.X >= 0.0 && LinearRange.Y <= 1.0);
+		});
+
+		It(TEXT("SetGraphInputFloatSettings works on an interface input"), [this]()
+		{
+			const FName Distance = "UE.Attenuation.Distance";
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::AddMetaSoundInterface(MetaSound.Get(), Audio::AttenuationInterface::Name); });
+			FMetaSoundFloatSettings Settings = UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), Distance);
+			Settings.Widget = OtherFloatWidget(Settings.Widget);
+			ExpectNoRaise([this, &Settings, Distance]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), Distance, Settings); });
+			TestFloatSettingsEqual(TEXT("Interface input"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), Distance), Settings);
+		});
+
+		It(TEXT("SetGraphInputFloatSettings updates an open editor's member and marks its node"), [this]()
+		{
+			const FMetaSoundNodeInstance Placed = AddGraphInputNode(InputName);
+			UMetasoundEditorGraph* Graph = SyncEditorGraph();
+			const FMetasoundFrontendClassInput* Input = AssetBuilder().GetConstBuilder().FindGraphInput(InputName);
+			if (!Graph || !TestNotNull(TEXT("Gain input"), Input))
+			{
+				return;
+			}
+			const FGuid NodeID = Input->NodeID;
+			ResetModifyContext();
+			FMetaSoundFloatSettings Settings = UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName);
+			Settings.Widget = OtherFloatWidget(Settings.Widget);
+			ExpectNoRaise([this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Settings); });
+			TestTrue(TEXT("Member marked"), IsMemberModified(NodeID));
+			const FMetasoundAssetBase* AssetBase = Metasound::IMetasoundUObjectRegistry::Get().GetObjectAsAssetBase(MetaSound.Get());
+			TestTrue(TEXT("Canvas node marked"), AssetBase && AssetBase->GetConstModifyContext().GetNodeIDsModified().Contains(Placed.NodeID));
+
+			SyncEditorGraph();
+			const UMetasoundEditorGraphMember* EditorMember = Graph->FindMember(NodeID);
+			TestTrue(TEXT("Editor member uses the stored settings"), EditorMember && EditorMember->GetLiteral() == FindStoredFloatLiteral(InputName));
+			TestEqual(TEXT("Widget after sync"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName).Widget, Settings.Widget);
+		});
+
+		It(TEXT("SetGraphInputFloatSettings undoes in one step, back to no stored settings"), [this]()
+		{
+			const FMetaSoundFloatSettings Before = UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName);
+			FMetaSoundFloatSettings First = Before;
+			First.Range = FVector2D(0.0f, 10.0f);
+			ExpectNoRaise([this, &First]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, First); });
+			FMetaSoundFloatSettings Second = First;
+			Second.Widget = OtherFloatWidget(First.Widget);
+			ExpectNoRaise([this, &Second]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Second); });
+			Undo();
+			TestFloatSettingsEqual(TEXT("Second undone"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName), First);
+			Undo();
+			TestFloatSettingsEqual(TEXT("First undone"), UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName), Before);
+			TestNull(TEXT("Created settings undone"), FindStoredFloatLiteral(InputName));
+		});
+
+		It(TEXT("setting the current settings leaves no undo entry"), [this]()
+		{
+			if (!AddInput("Toggle", "Bool"))
+			{
+				return;
+			}
+			const FMetaSoundFloatSettings Current = UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), InputName);
+			const int32 UndoableCount = GetUndoableCount();
+			ExpectNoRaise([this, &Current]()
+			{
+				UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Current);
+				UMetaSoundEditorSubsystem::SetGraphInputBoolWidget(MetaSound.Get(), "Toggle", "None");
+			});
+			TestEqual(TEXT("Undoable transactions"), GetUndoableCount(), UndoableCount);
+			TestNull(TEXT("No float settings stored"), FindStoredFloatLiteral(InputName));
+			const FMetasoundFrontendClassInput* Toggle = AssetBuilder().GetConstBuilder().FindGraphInput("Toggle");
+			TestTrue(TEXT("No bool widget stored"), Toggle && !AssetBuilder().GetConstBuilder().FindMemberMetadata(Toggle->NodeID));
+		});
+
+		It(TEXT("float input functions raise on a bad member, name or range"), [this]()
+		{
+			FMetaSoundFloatSettings Settings;
+			ExpectRaise(TEXT("has no graph input 'Missing'"), [this]() { UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), "Missing"); });
+			ExpectRaise(TEXT("has no graph input 'Missing'"), [this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), "Missing", Settings); });
+			ExpectRaise(TEXT("GetGraphInputFloatSettings: 'Seed' is a Int32 input, and its default isn't a float"),
+				[this]() { UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(MetaSound.Get(), "Seed"); });
+			ExpectRaise(TEXT("SetGraphInputFloatSettings: 'Seed' is a Int32 input, and its default isn't a float"),
+				[this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), "Seed", Settings); });
+
+			FMetaSoundFloatSettings BadWidget;
+			BadWidget.Widget = "Dial";
+			ExpectRaise(TEXT("'Dial' is not a float widget. Use one of: None, Slider, Knob"),
+				[this, &BadWidget]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, BadWidget); });
+			FMetaSoundFloatSettings BadUnit;
+			BadUnit.WidgetUnit = "Decibel";
+			ExpectRaise(TEXT("'Decibel' is not a widget unit. Use one of: Linear, Frequency, Volume"),
+				[this, &BadUnit]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, BadUnit); });
+			FMetaSoundFloatSettings BadRange;
+			BadRange.Range = FVector2D(2.0f, 1.0f);
+			ExpectRaise(TEXT("Range's X (2) is above its Y (1)"),
+				[this, &BadRange]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, BadRange); });
+			FMetaSoundFloatSettings BadDecibelRange;
+			BadDecibelRange.VolumeDecibelRange = FVector2D(0.0f, -6.0f);
+			ExpectRaise(TEXT("VolumeDecibelRange's X (0) is above its Y (-6)"),
+				[this, &BadDecibelRange]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, BadDecibelRange); });
+			FMetaSoundFloatSettings NaNRange;
+			NaNRange.Range = FVector2D(std::numeric_limits<double>::quiet_NaN(), 1.0);
+			ExpectRaise(TEXT(") must be finite"),
+				[this, &NaNRange]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, NaNRange); });
+			FMetaSoundFloatSettings InfiniteRange;
+			InfiniteRange.Range = FVector2D(0.0, std::numeric_limits<double>::infinity());
+			ExpectRaise(TEXT(") must be finite"),
+				[this, &InfiniteRange]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, InfiniteRange); });
+			FMetaSoundFloatSettings Frequency;
+			Frequency.Widget = "Slider";
+			Frequency.WidgetUnit = "Frequency";
+			Frequency.Range = FVector2D(0.5f, 2.0f);
+			ExpectRaise(TEXT("A Frequency widget needs a Range starting at 1 or above, such as (20, 20000). Range's X is 0.5"),
+				[this, &Frequency]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Frequency); });
+			TestNull(TEXT("Nothing stored"), FindStoredFloatLiteral(InputName));
+		});
+
+		It(TEXT("float input settings read None on a preset, and raise on a preset or a locked MetaSound"), [this]()
+		{
+			CreateSavedPreset();
+			FMetaSoundFloatSettings Settings;
+			ExpectNoRaise([this, &Settings]() { Settings = UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(Preset.Get(), InputName); });
+			TestEqual(TEXT("Preset widget"), Settings.Widget, FName("None"));
+			ExpectRaise(TEXT("is a preset; its graph is rebuilt from its parent, so it can't be edited"),
+				[this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(Preset.Get(), InputName, Settings); });
+			TestNull(TEXT("Nothing stored on the parent"), FindStoredFloatLiteral(InputName));
+			WithPublicLock([this, &Settings]()
+			{
+				const FString Expected = LockedError(TEXT("graph"));
+				ExpectRaise(Expected, [this, &Settings]() { UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(MetaSound.Get(), InputName, Settings); });
+				ExpectRaise(Expected, [this]() { UMetaSoundEditorSubsystem::SetGraphInputBoolWidget(MetaSound.Get(), InputName, "None"); });
+			});
+		});
+
+		It(TEXT("SetGraphInputBoolWidget stores the widget both ways and undoes"), [this]()
+		{
+			if (!AddInput("Toggle", "Bool"))
+			{
+				return;
+			}
+			TestEqual(TEXT("Before"), UMetaSoundEditorSubsystem::GetGraphInputBoolWidget(MetaSound.Get(), "Toggle"), FName("None"));
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputBoolWidget(MetaSound.Get(), "Toggle", "Button"); });
+			TestEqual(TEXT("Button"), UMetaSoundEditorSubsystem::GetGraphInputBoolWidget(MetaSound.Get(), "Toggle"), FName("Button"));
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputBoolWidget(MetaSound.Get(), "Toggle", "None"); });
+			TestEqual(TEXT("None again"), UMetaSoundEditorSubsystem::GetGraphInputBoolWidget(MetaSound.Get(), "Toggle"), FName("None"));
+			Undo();
+			TestEqual(TEXT("Undone to Button"), UMetaSoundEditorSubsystem::GetGraphInputBoolWidget(MetaSound.Get(), "Toggle"), FName("Button"));
+		});
+
+		It(TEXT("bool widget functions raise on a bad member or name"), [this]()
+		{
+			if (!AddInput("Toggle", "Bool") || !AddInput("Fire", "Trigger"))
+			{
+				return;
+			}
+			ExpectRaise(TEXT("'Switch' is not a bool widget. Use one of: None, Button"),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphInputBoolWidget(MetaSound.Get(), "Toggle", "Switch"); });
+			ExpectRaise(TEXT("SetGraphInputBoolWidget: 'Gain' is a Float input, and its default isn't a bool"),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphInputBoolWidget(MetaSound.Get(), InputName, "Button"); });
+			ExpectRaise(TEXT("GetGraphInputBoolWidget: 'Gain' is a Float input, and its default isn't a bool"),
+				[this]() { UMetaSoundEditorSubsystem::GetGraphInputBoolWidget(MetaSound.Get(), InputName); });
+			ExpectRaise(TEXT("SetGraphInputBoolWidget: 'Fire' is a Trigger input, and triggers have no widget"),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphInputBoolWidget(MetaSound.Get(), "Fire", "Button"); });
+			ExpectRaise(TEXT("GetGraphInputBoolWidget: 'Fire' is a Trigger input, and triggers have no widget"),
+				[this]() { UMetaSoundEditorSubsystem::GetGraphInputBoolWidget(MetaSound.Get(), "Fire"); });
+			ExpectRaise(TEXT("has no graph input 'Missing'"), [this]() { UMetaSoundEditorSubsystem::SetGraphInputBoolWidget(MetaSound.Get(), "Missing", "None"); });
+			WithPublicLock([this]()
+			{
+				ExpectRaise(LockedError(TEXT("graph")), [this]() { UMetaSoundEditorSubsystem::SetGraphInputBoolWidget(MetaSound.Get(), "Toggle", "Button"); });
+			});
+			TestEqual(TEXT("Lock left the widget"), UMetaSoundEditorSubsystem::GetGraphInputBoolWidget(MetaSound.Get(), "Toggle"), FName("None"));
+			CreateSavedPreset();
+			ExpectRaise(TEXT("is a preset; its graph is rebuilt from its parent, so it can't be edited"),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphInputBoolWidget(Preset.Get(), "Toggle", "Button"); });
 		});
 	});
 

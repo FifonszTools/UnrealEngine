@@ -9,8 +9,10 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AudioEditorScriptingUtils.h"
 #include "AudioParameter.h"
+#include "AudioWidgetsEnums.h"
 #include "Containers/Set.h"
 #include "DocumentTemplates/MetasoundFrontendPresetTemplate.h"
+#include "DSP/Dsp.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
@@ -39,6 +41,7 @@
 #include "MetasoundEditorGraphBuilder.h"
 #include "MetasoundEditorGraphCommentNode.h"
 #include "MetasoundEditorGraphLayout.h"
+#include "MetasoundEditorGraphMemberDefaults.h"
 #include "MetasoundEditorGraphNode.h"
 #include "MetasoundEditorGraphTypes.h"
 #include "MetasoundEditorLiteralValue.h"
@@ -67,6 +70,7 @@
 #include "Modules/ModuleManager.h"
 #include "NodeTemplates/MetasoundFrontendNodeTemplateInput.h"
 #include "ObjectTools.h"
+#include "SAudioRadialSlider.h"
 #include "ScopedTransaction.h"
 #include "Templates/Function.h"
 #include "Templates/ValueOrError.h"
@@ -1396,6 +1400,435 @@ namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private
 			? FString(TEXT("(none)"))
 			: FString::JoinBy(Graph.Variables, TEXT(", "), [](const FMetasoundFrontendVariable& Candidate) { return Candidate.Name.ToString(); });
 		return MakeError(FString::Printf(TEXT("Page '%s' has no variable '%s'. Variables: %s"), *PageName.ToString(), *VariableName.ToString(), *Variables));
+	}
+
+	template <typename EnumType>
+	using TScriptEnumNames = TConstArrayView<TPair<FName, EnumType>>;
+
+	TScriptEnumNames<EMetasoundMemberDefaultWidget> GetFloatWidgetNames()
+	{
+		static const TPair<FName, EMetasoundMemberDefaultWidget> Names[] =
+		{
+			{ FName("None"), EMetasoundMemberDefaultWidget::None },
+			{ FName("Slider"), EMetasoundMemberDefaultWidget::Slider },
+			{ FName("Knob"), EMetasoundMemberDefaultWidget::RadialSlider },
+		};
+		return Names;
+	}
+
+	TScriptEnumNames<EAudioUnitsValueType> GetFloatWidgetUnitNames()
+	{
+		static const TPair<FName, EAudioUnitsValueType> Names[] =
+		{
+			{ FName("Linear"), EAudioUnitsValueType::Linear },
+			{ FName("Frequency"), EAudioUnitsValueType::Frequency },
+			{ FName("Volume"), EAudioUnitsValueType::Volume },
+		};
+		return Names;
+	}
+
+	TScriptEnumNames<EMetasoundBoolMemberDefaultWidget> GetBoolWidgetNames()
+	{
+		static const TPair<FName, EMetasoundBoolMemberDefaultWidget> Names[] =
+		{
+			{ FName("None"), EMetasoundBoolMemberDefaultWidget::None },
+			{ FName("Button"), EMetasoundBoolMemberDefaultWidget::Button },
+		};
+		return Names;
+	}
+
+	template <typename EnumType>
+	FName FindScriptEnumName(TScriptEnumNames<EnumType> Names, EnumType Value)
+	{
+		const TPair<FName, EnumType>* Found = Names.FindByPredicate([Value](const TPair<FName, EnumType>& Entry) { return Entry.Value == Value; });
+		return Found ? Found->Key : NAME_None;
+	}
+
+	template <typename EnumType>
+	TValueOrError<EnumType, FString> FindScriptEnumValue(TScriptEnumNames<EnumType> Names, FName Name, const TCHAR* FieldName, const TCHAR* ListFunctionName)
+	{
+		if (const TPair<FName, EnumType>* Found = Names.FindByPredicate([Name](const TPair<FName, EnumType>& Entry) { return Entry.Key == Name; }))
+		{
+			return MakeValue(Found->Value);
+		}
+		return MakeError(FString::Printf(TEXT("'%s' is not a %s. Use one of: %s. %s lists them"), *Name.ToString(), FieldName,
+			*FString::JoinBy(Names, TEXT(", "), [](const TPair<FName, EnumType>& Entry) { return Entry.Key.ToString(); }), ListFunctionName));
+	}
+
+	template <typename EnumType>
+	TArray<FName> ListScriptEnumNames(TScriptEnumNames<EnumType> Names)
+	{
+		TArray<FName> List;
+		Algo::Transform(Names, List, [](const TPair<FName, EnumType>& Entry) { return Entry.Key; });
+		return List;
+	}
+
+	enum class EMemberSettingsKind : uint8
+	{
+		None,
+		Float,
+		Bool,
+	};
+
+	EMemberSettingsKind FindMemberSettingsKind(FName DataType)
+	{
+		if (DataType == Metasound::GetMetasoundDataTypeName<Metasound::FTrigger>())
+		{
+			return EMemberSettingsKind::None;
+		}
+		const TSubclassOf<UMetasoundEditorGraphMemberDefaultLiteral> LiteralClass = UMetaSoundEditorSubsystem::GetConstChecked().GetLiteralClassForType(DataType);
+		if (LiteralClass && LiteralClass->IsChildOf(UMetasoundEditorGraphMemberDefaultFloat::StaticClass()))
+		{
+			return EMemberSettingsKind::Float;
+		}
+		if (LiteralClass && LiteralClass->IsChildOf(UMetasoundEditorGraphMemberDefaultBool::StaticClass()))
+		{
+			return EMemberSettingsKind::Bool;
+		}
+		return EMemberSettingsKind::None;
+	}
+
+	TArray<FName> ListInputWidgetNames(FName DataType)
+	{
+		switch (FindMemberSettingsKind(DataType))
+		{
+			case EMemberSettingsKind::Float:
+			{
+				return ListScriptEnumNames(GetFloatWidgetNames());
+			}
+			case EMemberSettingsKind::Bool:
+			{
+				return ListScriptEnumNames(GetBoolWidgetNames());
+			}
+			default:
+			{
+				return { };
+			}
+		}
+	}
+
+	struct FMetadataInput
+	{
+		FGuid MemberID;
+		FName Name;
+		FName DataType;
+	};
+
+	TValueOrError<FMetadataInput, FString> FindMetadataInput(const UObject& MetaSound, const FMetaSoundFrontendDocumentBuilder& DocBuilder, FName InputName)
+	{
+		if (const FMetasoundFrontendClassInput* Input = DocBuilder.FindGraphInput(InputName))
+		{
+			return MakeValue(FMetadataInput{ Input->NodeID, Input->Name, Input->TypeName });
+		}
+		return MakeError(FString::Printf(TEXT("'%s' has no graph input '%s'"), *ToDisplayPath(&MetaSound), *InputName.ToString()));
+	}
+
+	TValueOrError<void, FString> CheckMemberSettingsKind(const FMetadataInput& Input, EMemberSettingsKind Kind)
+	{
+		if (FindMemberSettingsKind(Input.DataType) != Kind)
+		{
+			if (Kind == EMemberSettingsKind::Bool && Input.DataType == Metasound::GetMetasoundDataTypeName<Metasound::FTrigger>())
+			{
+				return MakeError(FString::Printf(TEXT("'%s' is a Trigger input, and triggers have no widget"), *Input.Name.ToString()));
+			}
+			return MakeError(FString::Printf(TEXT("'%s' is a %s input, and its default isn't a %s"), *Input.Name.ToString(), *Input.DataType.ToString(),
+				Kind == EMemberSettingsKind::Float ? TEXT("float") : TEXT("bool")));
+		}
+		return MakeValue();
+	}
+
+	template <typename LiteralType>
+	LiteralType* FindMemberLiteral(const FMetaSoundFrontendDocumentBuilder& DocBuilder, const FMetadataInput& Input)
+	{
+		const TSubclassOf<UMetasoundEditorGraphMemberDefaultLiteral> LiteralClass = UMetaSoundEditorSubsystem::GetConstChecked().GetLiteralClassForType(Input.DataType);
+		UMetaSoundFrontendMemberMetadata* Existing = DocBuilder.FindMemberMetadata(Input.MemberID);
+		return Existing && LiteralClass && Existing->IsA(LiteralClass) ? Cast<LiteralType>(Existing) : nullptr;
+	}
+
+	template <typename LiteralType>
+	void EditMemberLiteral(UObject& MetaSound, FMetaSoundFrontendDocumentBuilder& DocBuilder, const FMetadataInput& Input, TFunctionRef<void(LiteralType&)> Edit)
+	{
+		if (LiteralType* Existing = FindMemberLiteral<LiteralType>(DocBuilder, Input))
+		{
+			Existing->Modify();
+			Edit(*Existing);
+			return;
+		}
+		const TSubclassOf<UMetasoundEditorGraphMemberDefaultLiteral> LiteralClass = UMetaSoundEditorSubsystem::GetConstChecked().GetLiteralClassForType(Input.DataType);
+		LiteralType* NewLiteral = CastChecked<LiteralType>(NewObject<UMetasoundEditorGraphMemberDefaultLiteral>(&MetaSound, LiteralClass, NAME_None, RF_Transactional));
+		NewLiteral->MemberID = Input.MemberID;
+		NewLiteral->Initialize();
+		Edit(*NewLiteral);
+		DocBuilder.SetMemberMetadata(*NewLiteral);
+	}
+
+	bool AreRangesNearlyEqual(const FVector2D& Range, const FVector2D& OtherRange)
+	{
+		const auto IsNearlyEqual = [](double Value, double OtherValue)
+		{
+			return FMath::Abs(Value - OtherValue) <= 1.e-5 * FMath::Max3(1.0, FMath::Abs(Value), FMath::Abs(OtherValue));
+		};
+		return IsNearlyEqual(Range.X, OtherRange.X) && IsNearlyEqual(Range.Y, OtherRange.Y);
+	}
+
+	FVector2D ApplyEditorRange(const FMetaSoundFrontendDocumentBuilder& DocBuilder, const FMetadataInput& Input, const FVector2D& Range)
+	{
+		const FMetasoundFrontendClassInput* ClassInput = DocBuilder.FindGraphInput(Input.Name);
+		const FMetasoundFrontendLiteral* Default = ClassInput ? ClassInput->FindConstDefault(Metasound::Frontend::DefaultPageID) : nullptr;
+		if (!Default)
+		{
+			return Range;
+		}
+		const TSubclassOf<UMetasoundEditorGraphMemberDefaultLiteral> LiteralClass = UMetaSoundEditorSubsystem::GetConstChecked().GetLiteralClassForType(Input.DataType);
+		UMetasoundEditorGraphMemberDefaultFloat* Preview = CastChecked<UMetasoundEditorGraphMemberDefaultFloat>(
+			NewObject<UMetasoundEditorGraphMemberDefaultLiteral>(GetTransientPackage(), LiteralClass));
+		Preview->Range = Range;
+		Preview->SetFromLiteral(*Default, Metasound::Frontend::DefaultPageID);
+		return Preview->GetRange();
+	}
+
+	float ConvertVolumeWidgetDecibelsToLinear(float Decibels)
+	{
+		return Decibels <= SAudioVolumeRadialSlider::MinDbValue ? 0.0f : ::Audio::ConvertToLinear(Decibels);
+	}
+
+	void FinishMemberMetadataEdit(UObject& MetaSound, const FGuid& MemberID)
+	{
+		if (FMetasoundAssetBase* AssetBase = Metasound::IMetasoundUObjectRegistry::Get().GetObjectAsAssetBase(&MetaSound))
+		{
+			FMetasoundFrontendDocumentModifyContext& ModifyContext = AssetBase->GetModifyContext();
+			ModifyContext.AddMemberIDsModified({ MemberID });
+			if (const UMetasoundEditorGraph* EditorGraph = Cast<UMetasoundEditorGraph>(AssetBase->GetGraph()))
+			{
+				if (const UMetasoundEditorGraphMember* EditorMember = EditorGraph->FindMember(MemberID))
+				{
+					TSet<FGuid> NodeIDs;
+					Algo::Transform(EditorMember->GetNodes(), NodeIDs, [](const UMetasoundEditorGraphMemberNode* Node) { return Node->GetNodeID(); });
+					ModifyContext.AddNodeIDsModified(NodeIDs);
+				}
+			}
+		}
+		RegisterWithViewSync(MetaSound);
+	}
+
+	FMetaSoundFloatSettings MakeFloatSettings(const UMetasoundEditorGraphMemberDefaultFloat& Literal)
+	{
+		FMetaSoundFloatSettings Settings;
+		Settings.bClampDefault = Literal.ClampDefault;
+		Settings.Range = Literal.GetRange();
+		Settings.Widget = FindScriptEnumName(GetFloatWidgetNames(), Literal.WidgetType);
+		Settings.WidgetOrientation = Literal.WidgetOrientation;
+		Settings.WidgetUnit = FindScriptEnumName(GetFloatWidgetUnitNames(), Literal.WidgetUnitValueType);
+		Settings.bVolumeOutputLinear = Literal.VolumeWidgetUseLinearOutput;
+		Settings.VolumeDecibelRange = Literal.VolumeWidgetDecibelRange;
+		return Settings;
+	}
+
+	FMetaSoundFloatSettings GetFloatSettings(const FMetaSoundFrontendDocumentBuilder& DocBuilder, const FMetadataInput& Input)
+	{
+		FMetaSoundFloatSettings Settings;
+		if (const UMetasoundEditorGraphMemberDefaultFloat* Literal = FindMemberLiteral<UMetasoundEditorGraphMemberDefaultFloat>(DocBuilder, Input))
+		{
+			Settings = MakeFloatSettings(*Literal);
+		}
+		else
+		{
+			Settings = MakeFloatSettings(*GetDefault<UMetasoundEditorGraphMemberDefaultFloat>());
+			if (!DocBuilder.IsPreset())
+			{
+				Settings.Widget = FindScriptEnumName(GetFloatWidgetNames(), GetDefault<UMetasoundEditorSettings>()->DefaultInputWidgetType);
+			}
+		}
+		Settings.Range = ApplyEditorRange(DocBuilder, Input, Settings.Range);
+		return Settings;
+	}
+
+	TValueOrError<FMetaSoundFloatSettings, FString> ReadFloatSettings(const FMetaSoundFrontendDocumentBuilder& DocBuilder, const FMetadataInput& Input)
+	{
+		if (TValueOrError<void, FString> KindCheck = CheckMemberSettingsKind(Input, EMemberSettingsKind::Float); KindCheck.HasError())
+		{
+			return MakeError(KindCheck.StealError());
+		}
+		return MakeValue(GetFloatSettings(DocBuilder, Input));
+	}
+
+	bool AreFloatSettingsEqual(const FMetaSoundFloatSettings& Settings, const FMetaSoundFloatSettings& OtherSettings)
+	{
+		return Settings.bClampDefault == OtherSettings.bClampDefault
+			&& AreRangesNearlyEqual(Settings.Range, OtherSettings.Range)
+			&& Settings.Widget == OtherSettings.Widget
+			&& Settings.WidgetOrientation == OtherSettings.WidgetOrientation
+			&& Settings.WidgetUnit == OtherSettings.WidgetUnit
+			&& Settings.bVolumeOutputLinear == OtherSettings.bVolumeOutputLinear
+			&& AreRangesNearlyEqual(Settings.VolumeDecibelRange, OtherSettings.VolumeDecibelRange);
+	}
+
+	TValueOrError<void, FString> CheckRange(const FVector2D& Range, const TCHAR* FieldName)
+	{
+		constexpr double MaxFloat = TNumericLimits<float>::Max();
+		if (!(FMath::Abs(Range.X) <= MaxFloat) || !(FMath::Abs(Range.Y) <= MaxFloat))
+		{
+			return MakeError(FString::Printf(TEXT("%s (%g, %g) must be finite and fit in a float, within +/-%g"), FieldName, Range.X, Range.Y, MaxFloat));
+		}
+		if (Range.X > Range.Y)
+		{
+			return MakeError(FString::Printf(TEXT("%s's X (%g) is above its Y (%g)"), FieldName, Range.X, Range.Y));
+		}
+		return MakeValue();
+	}
+
+	struct FFloatSettingsWrite
+	{
+		FMetaSoundFloatSettings Current;
+		FMetaSoundFloatSettings Settings;
+		EMetasoundMemberDefaultWidget Widget = EMetasoundMemberDefaultWidget::None;
+		EAudioUnitsValueType WidgetUnit = EAudioUnitsValueType::Linear;
+	};
+
+	TValueOrError<FFloatSettingsWrite, FString> ResolveFloatSettingsWrite(const FMetaSoundFrontendDocumentBuilder& DocBuilder, const FMetadataInput& Input, const FMetaSoundFloatSettings& Settings)
+	{
+		if (TValueOrError<void, FString> KindCheck = CheckMemberSettingsKind(Input, EMemberSettingsKind::Float); KindCheck.HasError())
+		{
+			return MakeError(KindCheck.StealError());
+		}
+		if (TValueOrError<void, FString> RangeCheck = CheckRange(Settings.Range, TEXT("Range")); RangeCheck.HasError())
+		{
+			return MakeError(RangeCheck.StealError());
+		}
+		if (TValueOrError<void, FString> RangeCheck = CheckRange(Settings.VolumeDecibelRange, TEXT("VolumeDecibelRange")); RangeCheck.HasError())
+		{
+			return MakeError(RangeCheck.StealError());
+		}
+
+		FFloatSettingsWrite Write;
+		Write.Settings = Settings;
+		TValueOrError<EMetasoundMemberDefaultWidget, FString> Widget = FindScriptEnumValue(GetFloatWidgetNames(), Settings.Widget, TEXT("float widget"), TEXT("GetGraphInputWidgetNames"));
+		if (Widget.HasError())
+		{
+			return MakeError(Widget.StealError());
+		}
+		Write.Widget = Widget.GetValue();
+		TValueOrError<EAudioUnitsValueType, FString> WidgetUnit = FindScriptEnumValue(GetFloatWidgetUnitNames(), Settings.WidgetUnit, TEXT("widget unit"), TEXT("GetWidgetUnitNames"));
+		if (WidgetUnit.HasError())
+		{
+			return MakeError(WidgetUnit.StealError());
+		}
+		Write.WidgetUnit = WidgetUnit.GetValue();
+
+		Write.Current = GetFloatSettings(DocBuilder, Input);
+		const bool bWidgetUnchanged = Settings.Widget == Write.Current.Widget && Settings.WidgetUnit == Write.Current.WidgetUnit;
+		const bool bHasWidget = Write.Widget != EMetasoundMemberDefaultWidget::None;
+		const bool bVolumeWidget = bHasWidget && Write.WidgetUnit == EAudioUnitsValueType::Volume;
+		const bool bRangeFromDecibels = bVolumeWidget && Settings.bVolumeOutputLinear;
+		if (bVolumeWidget)
+		{
+			const TCHAR* DecibelFieldName = bRangeFromDecibels ? TEXT("VolumeDecibelRange") : TEXT("Range");
+			const FVector2D& DecibelRange = bRangeFromDecibels ? Settings.VolumeDecibelRange : Settings.Range;
+			const FVector2D& CurrentDecibelRange = bRangeFromDecibels ? Write.Current.VolumeDecibelRange : Write.Current.Range;
+			const bool bDecibelRangeUnchanged = bWidgetUnchanged && Settings.bVolumeOutputLinear == Write.Current.bVolumeOutputLinear
+				&& AreRangesNearlyEqual(DecibelRange, CurrentDecibelRange);
+			if (!bDecibelRangeUnchanged && (DecibelRange.X < SAudioVolumeRadialSlider::MinDbValue || DecibelRange.Y > SAudioVolumeRadialSlider::MaxDbValue))
+			{
+				return MakeError(FString::Printf(TEXT("%s (%g, %g) is outside the Volume widget's limits (%g, %g) dB"), DecibelFieldName,
+					DecibelRange.X, DecibelRange.Y, SAudioVolumeRadialSlider::MinDbValue, SAudioVolumeRadialSlider::MaxDbValue));
+			}
+		}
+
+		if (bRangeFromDecibels)
+		{
+			const FVector2D& DecibelRange = Settings.VolumeDecibelRange;
+			const FVector2D DecibelLinearRange(ConvertVolumeWidgetDecibelsToLinear(DecibelRange.X), ConvertVolumeWidgetDecibelsToLinear(DecibelRange.Y));
+			if (!AreRangesNearlyEqual(Settings.Range, DecibelLinearRange) && !AreRangesNearlyEqual(Settings.Range, Write.Current.Range))
+			{
+				return MakeError(FString::Printf(TEXT("With linear output, a Volume widget computes Range from VolumeDecibelRange: (%g, %g). Set VolumeDecibelRange, and pass that Range or the one Get returned"),
+					DecibelLinearRange.X, DecibelLinearRange.Y));
+			}
+			Write.Settings.Range = DecibelLinearRange;
+		}
+		const FVector2D RequestedRange = Write.Settings.Range;
+		Write.Settings.Range = ApplyEditorRange(DocBuilder, Input, RequestedRange);
+
+		const bool bFrequencyRangeUnchanged = bWidgetUnchanged && AreRangesNearlyEqual(Settings.Range, Write.Current.Range);
+		if (bHasWidget && Write.WidgetUnit == EAudioUnitsValueType::Frequency && Write.Settings.Range.X < 1.0f && !bFrequencyRangeUnchanged)
+		{
+			if (AreRangesNearlyEqual(RequestedRange, Write.Settings.Range))
+			{
+				return MakeError(FString::Printf(TEXT("A Frequency widget needs a Range starting at 1 or above, such as (20, 20000). Range's X is %g"), Write.Settings.Range.X));
+			}
+			return MakeError(FString::Printf(TEXT("A Frequency widget needs a Range starting at 1 or above. The editor widens Range to cover the default, which gives (%g, %g). Set the default first"),
+				Write.Settings.Range.X, Write.Settings.Range.Y));
+		}
+		return MakeValue(MoveTemp(Write));
+	}
+
+	TValueOrError<void, FString> SetFloatSettings(UObject& MetaSound, FMetaSoundFrontendDocumentBuilder& DocBuilder, const FMetadataInput& Input, const FMetaSoundFloatSettings& Settings)
+	{
+		TValueOrError<FFloatSettingsWrite, FString> Resolved = ResolveFloatSettingsWrite(DocBuilder, Input, Settings);
+		if (Resolved.HasError())
+		{
+			return MakeError(Resolved.StealError());
+		}
+		const FFloatSettingsWrite& Write = Resolved.GetValue();
+		const UMetasoundEditorGraphMemberDefaultFloat* Stored = FindMemberLiteral<UMetasoundEditorGraphMemberDefaultFloat>(DocBuilder, Input);
+		const bool bStoredRangeCurrent = !Stored || AreRangesNearlyEqual(Stored->GetRange(), Write.Settings.Range);
+		if (bStoredRangeCurrent && AreFloatSettingsEqual(Write.Current, Write.Settings))
+		{
+			return MakeValue();
+		}
+
+		const FScopedTransaction Transaction(FText::Format(LOCTEXT("SetGraphInputFloatSettings", "Set MetaSound Input '{0}' Float Settings"), FText::FromName(Input.Name)));
+		MetaSound.Modify();
+		EditMemberLiteral<UMetasoundEditorGraphMemberDefaultFloat>(MetaSound, DocBuilder, Input, [&Write](UMetasoundEditorGraphMemberDefaultFloat& Literal)
+		{
+			Literal.ClampDefault = Write.Settings.bClampDefault;
+			Literal.Range = Write.Settings.Range;
+			Literal.WidgetType = Write.Widget;
+			Literal.WidgetOrientation = Write.Settings.WidgetOrientation;
+			Literal.WidgetUnitValueType = Write.WidgetUnit;
+			Literal.VolumeWidgetUseLinearOutput = Write.Settings.bVolumeOutputLinear;
+			Literal.VolumeWidgetDecibelRange = Write.Settings.VolumeDecibelRange;
+		});
+		FinishMemberMetadataEdit(MetaSound, Input.MemberID);
+		return MakeValue();
+	}
+
+	TValueOrError<FName, FString> GetBoolWidget(const FMetaSoundFrontendDocumentBuilder& DocBuilder, const FMetadataInput& Input)
+	{
+		if (TValueOrError<void, FString> KindCheck = CheckMemberSettingsKind(Input, EMemberSettingsKind::Bool); KindCheck.HasError())
+		{
+			return MakeError(KindCheck.StealError());
+		}
+		const UMetasoundEditorGraphMemberDefaultBool* Literal = FindMemberLiteral<UMetasoundEditorGraphMemberDefaultBool>(DocBuilder, Input);
+		const EMetasoundBoolMemberDefaultWidget Widget = Literal ? Literal->WidgetType : GetDefault<UMetasoundEditorGraphMemberDefaultBool>()->WidgetType;
+		return MakeValue(FindScriptEnumName(GetBoolWidgetNames(), Widget));
+	}
+
+	TValueOrError<void, FString> SetBoolWidget(UObject& MetaSound, FMetaSoundFrontendDocumentBuilder& DocBuilder, const FMetadataInput& Input, FName WidgetName)
+	{
+		const TValueOrError<FName, FString> CurrentWidget = GetBoolWidget(DocBuilder, Input);
+		if (CurrentWidget.HasError())
+		{
+			return MakeError(CurrentWidget.GetError());
+		}
+		const TValueOrError<EMetasoundBoolMemberDefaultWidget, FString> Widget = FindScriptEnumValue(GetBoolWidgetNames(), WidgetName, TEXT("bool widget"), TEXT("GetGraphInputWidgetNames"));
+		if (Widget.HasError())
+		{
+			return MakeError(Widget.GetError());
+		}
+		if (CurrentWidget.GetValue() == WidgetName)
+		{
+			return MakeValue();
+		}
+
+		const FScopedTransaction Transaction(FText::Format(LOCTEXT("SetGraphInputBoolWidget", "Set MetaSound Input '{0}' Widget"), FText::FromName(Input.Name)));
+		MetaSound.Modify();
+		const EMetasoundBoolMemberDefaultWidget NewWidget = Widget.GetValue();
+		EditMemberLiteral<UMetasoundEditorGraphMemberDefaultBool>(MetaSound, DocBuilder, Input, [NewWidget](UMetasoundEditorGraphMemberDefaultBool& Literal)
+		{
+			Literal.WidgetType = NewWidget;
+		});
+		FinishMemberMetadataEdit(MetaSound, Input.MemberID);
+		return MakeValue();
 	}
 
 	TValueOrError<void, FString> CheckMemberName(FName Name, const TCHAR* ParamName, const TCHAR* MemberKind)
@@ -3411,6 +3844,125 @@ void UMetaSoundEditorSubsystem::SetGraphInputAdvancedDisplay(UObject* MetaSound,
 		{
 			RaiseError(FunctionName, Result.GetError());
 		}
+	}
+}
+
+TArray<FName> UMetaSoundEditorSubsystem::GetGraphInputWidgetNames(FName DataTypeName)
+{
+	using namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private;
+
+	if (const TValueOrError<void, FString> TypeCheck = CheckGraphMemberDataType(DataTypeName); TypeCheck.HasError())
+	{
+		RaiseError(TEXT("GetGraphInputWidgetNames"), TypeCheck.GetError());
+		return { };
+	}
+	return ListInputWidgetNames(DataTypeName);
+}
+
+TArray<FName> UMetaSoundEditorSubsystem::GetWidgetUnitNames()
+{
+	using namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private;
+
+	return ListScriptEnumNames(GetFloatWidgetUnitNames());
+}
+
+FMetaSoundFloatSettings UMetaSoundEditorSubsystem::GetGraphInputFloatSettings(UObject* MetaSound, FName InputName)
+{
+	using namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private;
+
+	const TCHAR* FunctionName = TEXT("GetGraphInputFloatSettings");
+	UMetaSoundBuilderBase* Builder = FindAssetBuilder(FunctionName, MetaSound, EAssetAccess::Read);
+	if (!Builder)
+	{
+		return { };
+	}
+	const FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetConstBuilder();
+	const TValueOrError<FMetadataInput, FString> Member = FindMetadataInput(*MetaSound, DocBuilder, InputName);
+	if (Member.HasError())
+	{
+		RaiseError(FunctionName, Member.GetError());
+		return { };
+	}
+	TValueOrError<FMetaSoundFloatSettings, FString> Result = ReadFloatSettings(DocBuilder, Member.GetValue());
+	if (Result.HasError())
+	{
+		RaiseError(FunctionName, Result.GetError());
+		return { };
+	}
+	return Result.StealValue();
+}
+
+void UMetaSoundEditorSubsystem::SetGraphInputFloatSettings(UObject* MetaSound, FName InputName, const FMetaSoundFloatSettings& Settings)
+{
+	using namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private;
+
+	const TCHAR* FunctionName = TEXT("SetGraphInputFloatSettings");
+	UMetaSoundBuilderBase* Builder = FindAssetBuilder(FunctionName, MetaSound, EAssetAccess::Write);
+	if (!Builder)
+	{
+		return;
+	}
+	FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetBuilder();
+	const TValueOrError<FMetadataInput, FString> Member = FindMetadataInput(*MetaSound, DocBuilder, InputName);
+	if (Member.HasError())
+	{
+		RaiseError(FunctionName, Member.GetError());
+		return;
+	}
+	const TValueOrError<void, FString> Result = SetFloatSettings(*MetaSound, DocBuilder, Member.GetValue(), Settings);
+	if (Result.HasError())
+	{
+		RaiseError(FunctionName, Result.GetError());
+	}
+}
+
+FName UMetaSoundEditorSubsystem::GetGraphInputBoolWidget(UObject* MetaSound, FName InputName)
+{
+	using namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private;
+
+	const TCHAR* FunctionName = TEXT("GetGraphInputBoolWidget");
+	UMetaSoundBuilderBase* Builder = FindAssetBuilder(FunctionName, MetaSound, EAssetAccess::Read);
+	if (!Builder)
+	{
+		return NAME_None;
+	}
+	const FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetConstBuilder();
+	const TValueOrError<FMetadataInput, FString> Member = FindMetadataInput(*MetaSound, DocBuilder, InputName);
+	if (Member.HasError())
+	{
+		RaiseError(FunctionName, Member.GetError());
+		return NAME_None;
+	}
+	const TValueOrError<FName, FString> Result = GetBoolWidget(DocBuilder, Member.GetValue());
+	if (Result.HasError())
+	{
+		RaiseError(FunctionName, Result.GetError());
+		return NAME_None;
+	}
+	return Result.GetValue();
+}
+
+void UMetaSoundEditorSubsystem::SetGraphInputBoolWidget(UObject* MetaSound, FName InputName, FName Widget)
+{
+	using namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private;
+
+	const TCHAR* FunctionName = TEXT("SetGraphInputBoolWidget");
+	UMetaSoundBuilderBase* Builder = FindAssetBuilder(FunctionName, MetaSound, EAssetAccess::Write);
+	if (!Builder)
+	{
+		return;
+	}
+	FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetBuilder();
+	const TValueOrError<FMetadataInput, FString> Member = FindMetadataInput(*MetaSound, DocBuilder, InputName);
+	if (Member.HasError())
+	{
+		RaiseError(FunctionName, Member.GetError());
+		return;
+	}
+	const TValueOrError<void, FString> Result = SetBoolWidget(*MetaSound, DocBuilder, Member.GetValue(), Widget);
+	if (Result.HasError())
+	{
+		RaiseError(FunctionName, Result.GetError());
 	}
 }
 
