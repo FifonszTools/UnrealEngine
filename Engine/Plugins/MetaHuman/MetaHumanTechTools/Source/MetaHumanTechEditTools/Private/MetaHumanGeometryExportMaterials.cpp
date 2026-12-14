@@ -128,8 +128,14 @@ namespace
 bool UMetaHumanGeometryExportTool::ApplySolvedMeshMaterials(
 	const FMetaHumanGeometryExportInput& InInput,
 	const FMetaHumanSkelMeshToolMeshTargets& InMeshTargets,
-	FName InAppearanceKey) const
+	FName InAppearanceKey,
+	TArray<FCharacterMaterialMeshSlot>* OutSlotsWithoutDirectWrites) const
 {
+	if (OutSlotsWithoutDirectWrites)
+	{
+		OutSlotsWithoutDirectWrites->Reset();
+	}
+
 	TMap<FName, USkeletalMesh*> MeshesByName;
 	if (IsValid(InMeshTargets.FaceMesh))
 	{
@@ -236,6 +242,18 @@ bool UMetaHumanGeometryExportTool::ApplySolvedMeshMaterials(
 	const TStrongObjectPtr<UCharacterMaterialEditTool> MaterialEditTool(NewObject<UCharacterMaterialEditTool>(GetTransientPackage()));
 	MaterialEditTool->Initialize(InitParams);
 	MaterialEditTool->SetTargetMeshes(MeshesByName);
+	if (OutSlotsWithoutDirectWrites)
+	{
+		// Asked of the tool rather than worked out from the restrictions, so the answer stays the preview's: a restricted slot
+		// whose MID it withholds takes no direct writes. Only now, while the slots still hold the MIDs.
+		for (const FCharacterMaterialSlotRestriction& Restriction : MaterialEditTool->GetOverrideRestrictions())
+		{
+			if (MaterialEditTool->GetSlotMaterialInstances(Restriction.Slot).IsEmpty())
+			{
+				OutSlotsWithoutDirectWrites->AddUnique(Restriction.Slot);
+			}
+		}
+	}
 
 	// Slots can now hold tool-owned or transient copied dynamic instances. Freeze each one into a
 	// constant the mesh owns, while the meshes still carry them.

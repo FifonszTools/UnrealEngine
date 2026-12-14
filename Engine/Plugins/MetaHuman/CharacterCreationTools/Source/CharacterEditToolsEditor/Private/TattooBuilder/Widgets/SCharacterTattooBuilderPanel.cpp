@@ -290,9 +290,8 @@ FText SCharacterTattooBuilderPanel::GetStatusText() const
 	{
 		return LOCTEXT("Updating", "Updating…");
 	}
-	const UCharacterTattooBuilderConfig* Config = Tool->GetConfig();
-	const FCharacterTattooBuilderSurfaceConfig* Surface = Config ? Config->FindSurface(Tool->GetActiveSurface()) : nullptr;
-	const int32 Resolution = Surface ? UE::CharacterEditTools::Tattoo::GetResolutionPixels(Surface->OutputTextureResolution) : 2048;
+	const int32 SurfaceResolution = Tool->GetSurfaceOutputResolution(Tool->GetActiveSurface());
+	const int32 Resolution = SurfaceResolution > 0 ? SurfaceResolution : 2048;
 	const FText Size = Resolution % 1024 == 0 ? FText::Format(LOCTEXT("SizeK", "{0}K"), FText::AsNumber(Resolution / 1024)) : FText::AsNumber(Resolution);
 	if (IsOutOfDate())
 	{

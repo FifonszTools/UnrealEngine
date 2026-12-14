@@ -58,6 +58,7 @@ namespace UE::CharacterEditTools::Tattoo::Private::OfflineOutputs
 		// The assembly's solved meshes: stamps project on the same live bind-pose geometry as in the editor. A topology
 		// mismatch is not a failure; the surface data's reference geometry is used, as in the live tool. One snapshot build.
 		Params.SurfaceMeshes = InRequest.SurfaceMeshes;
+		Params.SurfaceOutputSettings = InRequest.SurfaceOutputSettings;
 		Tool->Initialize(Params);
 
 		if (bInGenerate && !Tool->SetCompositorBackend(InRequest.CompositorBackend, OutError))
@@ -95,7 +96,8 @@ bool UCharacterEditTattooBuilderTool::GenerateOutputsForState(const FCharacterTa
 		Tool->Shutdown();
 	};
 
-	if (!Tool->ValidateForAssembly(OutError))
+	// The maps are made at the requested size, so the UV guard samples at that size too.
+	if (!Tool->ValidateForAssemblyAt(InRequest.Resolution, OutError))
 	{
 		UE_LOGF(LogCharacterEditTools, Display, "Tattoo builder: offline outputs refused: %ls", *OutError.ToString());
 		return false;
@@ -110,9 +112,14 @@ bool UCharacterEditTattooBuilderTool::GenerateOutputsForState(const FCharacterTa
 	}
 
 
-	const int32 Size = !OutOutputs.IsEmpty() && OutOutputs[0].Color ? static_cast<int32>(OutOutputs[0].Color->SizeX) : 0;
-	UE_LOGF(LogCharacterEditTools, Display, "Tattoo builder: offline outputs for body '%ls' (%d layers, %d surfaces at %d, %ls) in %.3f s (tool setup %.1f ms)",
-		*InRequest.BodyId.ToString(), InRequest.State.Layers.Num(), OutOutputs.Num(), Size,
+	// Surfaces can differ in size (the mapping's output settings).
+	TArray<FString> Sizes;
+	for (const FCharacterTattooBuilderSurfaceOutput& Output : OutOutputs)
+	{
+		Sizes.Add(FString::Printf(TEXT("%s %d"), *Output.Surface.ToString(), Output.Color ? static_cast<int32>(Output.Color->SizeX) : 0));
+	}
+	UE_LOGF(LogCharacterEditTools, Display, "Tattoo builder: offline outputs for body '%ls' (%d layers, %ls, %ls) in %.3f s (tool setup %.1f ms)",
+		*InRequest.BodyId.ToString(), InRequest.State.Layers.Num(), *FString::Join(Sizes, TEXT(", ")),
 		*UEnum::GetValueAsString(InRequest.CompositorBackend), FPlatformTime::Seconds() - StartSeconds,
 		(SetupSeconds - StartSeconds) * 1000.0);
 	OutError = FText::GetEmpty();
@@ -128,7 +135,7 @@ bool UCharacterEditTattooBuilderTool::ValidateStateForAssembly(const FCharacterT
 	{
 		return false;
 	}
-	const bool bValid = Tool->ValidateForAssembly(OutReason);
+	const bool bValid = Tool->ValidateForAssemblyAt(InRequest.Resolution, OutReason);
 	Tool->Shutdown();
 	return bValid;
 }

@@ -370,12 +370,18 @@ bool UMetaHumanGeometryExportTool::GenerateSolvedMeshes(
 	FMetaHumanSkelMeshToolMeshTargets& OutTargets, bool& bOutMaterialsSucceeded)
 {
 	bOutMaterialsSucceeded = false;
+	SolvedMeshSlotsWithoutDirectWrites.Reset();
 	if (!GenerateGeometry(InInput, true, OutTargets))
 	{
 		return false;
 	}
-	bOutMaterialsSucceeded = ApplySolvedMeshMaterials(InInput, OutTargets, InAppearance);
+	bOutMaterialsSucceeded = ApplySolvedMeshMaterials(InInput, OutTargets, InAppearance, &SolvedMeshSlotsWithoutDirectWrites);
 	return true;
+}
+
+TArray<FCharacterMaterialMeshSlot> UMetaHumanGeometryExportTool::GetSolvedMeshSlotsWithoutDirectWrites() const
+{
+	return SolvedMeshSlotsWithoutDirectWrites;
 }
 
 FMetaHumanGeometryExportResult UMetaHumanGeometryExportTool::Export(const FMetaHumanGeometryExportParams& InParams)

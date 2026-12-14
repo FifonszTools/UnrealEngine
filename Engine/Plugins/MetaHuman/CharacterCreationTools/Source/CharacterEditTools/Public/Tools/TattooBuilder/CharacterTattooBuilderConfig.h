@@ -201,6 +201,36 @@ struct FCharacterTattooBuilderSurfaceConfig
 };
 
 /**
+ * A surface's overrides of its output settings in the tattoo config (FCharacterTattooBuilderSurfaceConfig). These depend on the
+ * surface's material and the appearance's target rather than on the tool; a field left unticked uses the config surface's value.
+ */
+USTRUCT(meta = (PythonType))
+struct FCharacterTattooBuilderOutputSettings
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, Category = "Output", meta = (InlineEditConditionToggle))
+	bool bOverrideOutputFormat = false;
+
+	/** Format of the surface's tattoo maps; must match how its material samples them. */
+	UPROPERTY(EditAnywhere, Category = "Output", meta = (EditCondition = "bOverrideOutputFormat"))
+	ECharacterTattooBuilderOutputFormat OutputFormat = ECharacterTattooBuilderOutputFormat::Compact8;
+
+	UPROPERTY(EditAnywhere, Category = "Output", meta = (InlineEditConditionToggle))
+	bool bOverrideOutputTextureResolution = false;
+
+	/** Size of the surface's tattoo maps. */
+	UPROPERTY(EditAnywhere, Category = "Output", meta = (EditCondition = "bOverrideOutputTextureResolution"))
+	ECharacterTattooBuilderResolution OutputTextureResolution = ECharacterTattooBuilderResolution::Res2048;
+
+	/** The format of InSurface's maps with these overrides. */
+	UE_API ECharacterTattooBuilderOutputFormat GetOutputFormat(const FCharacterTattooBuilderSurfaceConfig& InSurface) const;
+
+	/** The size of InSurface's maps with these overrides. */
+	UE_API ECharacterTattooBuilderResolution GetOutputTextureResolution(const FCharacterTattooBuilderSurfaceConfig& InSurface) const;
+};
+
+/**
  * How a surface's maps are written into its materials: the texture parameters that receive them and the parameters set with them.
  * Authored per appearance in the material edit config's tattoo builder mapping, whose functions back the comboboxes.
  */

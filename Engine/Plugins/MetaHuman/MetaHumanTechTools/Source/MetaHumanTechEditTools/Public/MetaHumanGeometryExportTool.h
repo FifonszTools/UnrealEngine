@@ -115,6 +115,13 @@ public:
 	UE_API bool GenerateSolvedMeshes(const FMetaHumanGeometryExportInput& InInput, FName InAppearance,
 		FMetaHumanSkelMeshToolMeshTargets& OutTargets, bool& bOutMaterialsSucceeded);
 
+	/**
+	 * Slots of the last GenerateSolvedMeshes() whose material override takes no direct writes (it doesn't inherit parameters,
+	 * or it skips one that a mapping writes outside Apply). The editor preview binds nothing on them; the solved meshes hold
+	 * constants by then, so a caller that writes their materials afterwards must leave these alone to match it.
+	 */
+	UE_API TArray<FCharacterMaterialMeshSlot> GetSolvedMeshSlotsWithoutDirectWrites() const;
+
 	/** Solve, prepare, and finalize separate head/body content assets. */
 	UE_API FMetaHumanGeometryExportResult Export(const FMetaHumanGeometryExportParams& InParams);
 
@@ -128,7 +135,8 @@ private:
 		FMetaHumanSkelMeshToolMeshTargets& OutTargets);
 	/** Applies appearance and committed material edits, then converts dynamic instances to saveable constants. */
 	bool ApplySolvedMeshMaterials(const FMetaHumanGeometryExportInput& InInput,
-		const FMetaHumanSkelMeshToolMeshTargets& InTargets, FName InAppearance) const;
+		const FMetaHumanSkelMeshToolMeshTargets& InTargets, FName InAppearance,
+		TArray<FCharacterMaterialMeshSlot>* OutSlotsWithoutDirectWrites = nullptr) const;
 
 	UPROPERTY(Transient, NonTransactional)
 	FMetaHumanGeometryExportInput CachedInput;
@@ -138,6 +146,9 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<USkeletalMesh> GeneratedBody;
+
+	UPROPERTY(Transient, NonTransactional)
+	TArray<FCharacterMaterialMeshSlot> SolvedMeshSlotsWithoutDirectWrites;
 };
 
 #undef UE_API

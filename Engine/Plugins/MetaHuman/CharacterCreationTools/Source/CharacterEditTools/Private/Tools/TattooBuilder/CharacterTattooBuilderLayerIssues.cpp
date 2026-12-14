@@ -12,7 +12,8 @@
 namespace UE::CharacterEditTools::Tattoo
 {
 	void ComputeUVLayerIssues(const FCharacterTattooBuilderState& InState, TNotNull<const UCharacterTattooBuilderConfig*> InConfig,
-		FSurfaceDataResolver InResolveSurfaceData, TMap<FGuid, FCharacterTattooBuilderLayerIssue>& OutIssues)
+		FSurfaceDataResolver InResolveSurfaceData, TMap<FGuid, FCharacterTattooBuilderLayerIssue>& OutIssues,
+		const TMap<FName, FCharacterTattooBuilderOutputSettings>* InOutputSettings, const TMap<FName, int32>* InSamplingResolutions)
 	{
 		// Prototype reference.validate_recipe: only Transfer surfaces have target-UV overlaps (Native surfaces sample their own UV0).
 		for (const FCharacterTattooBuilderSurfaceConfig& Surface : InConfig->Surfaces)
@@ -42,6 +43,14 @@ namespace UE::CharacterEditTools::Tattoo
 				continue;
 			}
 
+			const int32* SamplingResolution = InSamplingResolutions ? InSamplingResolutions->Find(Surface.Name) : nullptr;
+			const FCharacterTattooBuilderOutputSettings* OutputSettings = InOutputSettings ? InOutputSettings->Find(Surface.Name) : nullptr;
+			const int32 Pixels = SamplingResolution ? *SamplingResolution
+				: UE::CharacterEditTools::Tattoo::GetResolutionPixels(OutputSettings ? OutputSettings->GetOutputTextureResolution(Surface) : Surface.OutputTextureResolution);
+			// Raster coverage can reach half a texel beyond the layer edge, and bilinear filtering reaches another half texel.
+			const float SamplingRadius = 1.f / FMath::Max(1, Pixels);
+			const FVector2f SamplingFootprint(SamplingRadius, SamplingRadius);
+
 			for (const FCharacterTattooBuilderLayer& Layer : InState.Layers)
 			{
 				// Hidden and opacity-0 layers never reach the composite, so they can't bake wrong (prototype: skipped).
@@ -50,9 +59,6 @@ namespace UE::CharacterEditTools::Tattoo
 				{
 					continue;
 				}
-				const float SamplingRadius = 1.f / FMath::Max(1, UE::CharacterEditTools::Tattoo::GetResolutionPixels(Surface.OutputTextureResolution));
-				// Raster coverage can reach half a texel beyond the layer edge, and bilinear filtering reaches another half texel.
-				const FVector2f SamplingFootprint(SamplingRadius, SamplingRadius);
 				for (const FBox2f& Region : Data->AmbiguousTargetRegions)
 				{
 					const FBox2f ExpandedRegion(Region.Min - SamplingFootprint, Region.Max + SamplingFootprint);

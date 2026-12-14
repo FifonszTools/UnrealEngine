@@ -16,30 +16,6 @@
 class UCharacterMaterialEditConfigSet;
 struct FCharacterTattooBuilderAppearanceSettings;
 
-/**
- * A surface's overrides of its output settings in the tattoo config (FCharacterTattooBuilderSurfaceConfig). These depend on the
- * surface's material and the appearance's target rather than on the tool; a field left unticked uses the config surface's value.
- */
-USTRUCT(meta = (PythonType))
-struct FCharacterTattooBuilderOutputSettings
-{
-	GENERATED_BODY()
-
-	UPROPERTY(EditAnywhere, Category = "Output", meta = (InlineEditConditionToggle))
-	bool bOverrideOutputFormat = false;
-
-	/** Format of the surface's tattoo maps; must match how its material samples them. */
-	UPROPERTY(EditAnywhere, Category = "Output", meta = (EditCondition = "bOverrideOutputFormat"))
-	ECharacterTattooBuilderOutputFormat OutputFormat = ECharacterTattooBuilderOutputFormat::Compact8;
-
-	UPROPERTY(EditAnywhere, Category = "Output", meta = (InlineEditConditionToggle))
-	bool bOverrideOutputTextureResolution = false;
-
-	/** Size of the surface's tattoo maps. */
-	UPROPERTY(EditAnywhere, Category = "Output", meta = (EditCondition = "bOverrideOutputTextureResolution"))
-	ECharacterTattooBuilderResolution OutputTextureResolution = ECharacterTattooBuilderResolution::Res2048;
-};
-
 /** Where one tattoo builder surface's maps go: texture parameters on the materials of its slots, and the parameters set with them. */
 USTRUCT(meta = (PythonType))
 struct FCharacterTattooBuilderSurfaceBinding
@@ -58,7 +34,10 @@ struct FCharacterTattooBuilderSurfaceBinding
 	UPROPERTY(EditAnywhere, Category = "Tattoo Builder", meta = (ShowOnlyInnerProperties))
 	FCharacterTattooBuilderMaterialBinding Material;
 
-	/** Output settings this surface needs differently from its surface in the tattoo config. */
+	/**
+	 * Output settings this surface needs differently from its surface in the tattoo config. The host passes them to the tool with
+	 * the materials (UCharacterEditTattooBuilderTool::SetSurfaceOutputSettings) and to Assembly (FCharacterTattooBuilderOfflineRequest).
+	 */
 	UPROPERTY(EditAnywhere, Category = "Tattoo Builder")
 	FCharacterTattooBuilderOutputSettings OutputSettings;
 };
@@ -88,6 +67,9 @@ struct FCharacterMaterialEditTattooBuilderMapping
 
 	/** The binding of InSurface, or null when the entry doesn't map it. */
 	UE_API const FCharacterTattooBuilderSurfaceBinding* FindBinding(FName InSurface) const;
+
+	/** Every binding's output settings, by surface. */
+	UE_API TMap<FName, FCharacterTattooBuilderOutputSettings> GetOutputSettings() const;
 };
 
 /** An appearance's tattoo builder: its settings (the config) and the mapping entry that binds its surfaces to materials. */

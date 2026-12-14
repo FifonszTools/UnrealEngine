@@ -42,6 +42,16 @@ namespace UE::CharacterEditTools::Tattoo
 	}
 }
 
+ECharacterTattooBuilderOutputFormat FCharacterTattooBuilderOutputSettings::GetOutputFormat(const FCharacterTattooBuilderSurfaceConfig& InSurface) const
+{
+	return bOverrideOutputFormat ? OutputFormat : InSurface.OutputFormat;
+}
+
+ECharacterTattooBuilderResolution FCharacterTattooBuilderOutputSettings::GetOutputTextureResolution(const FCharacterTattooBuilderSurfaceConfig& InSurface) const
+{
+	return bOverrideOutputTextureResolution ? OutputTextureResolution : InSurface.OutputTextureResolution;
+}
+
 #if WITH_EDITOR
 TArray<FName> UCharacterTattooBuilderConfig::GetPresetTags() const
 {

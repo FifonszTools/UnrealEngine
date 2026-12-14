@@ -153,9 +153,13 @@ struct FCharacterTattooBuilderOfflineRequest
 	UPROPERTY(EditAnywhere, Category = "Tattoo")
 	TMap<FName, TObjectPtr<USkeletalMesh>> SurfaceMeshes;
 
-	/** Size of every surface's maps; 0 = each surface's OutputTextureResolution. */
+	/** Size of every surface's maps; 0 = each surface's OutputTextureResolution (with SurfaceOutputSettings). */
 	UPROPERTY(EditAnywhere, Category = "Tattoo")
 	int32 Resolution = 0;
+
+	/** Per surface name, the overrides of the surface's output settings (the appearance's tattoo builder mapping); missing = the config's. */
+	UPROPERTY(EditAnywhere, Category = "Tattoo")
+	TMap<FName, FCharacterTattooBuilderOutputSettings> SurfaceOutputSettings;
 
 	/**
 	 * Outer of the output render targets (null = transient package). The targets stay RF_Transient: saving the outer would not keep
@@ -208,6 +212,13 @@ struct FCharacterTattooBuilderToolInitParams
 	 */
 	UPROPERTY(EditAnywhere, Category = "CharacterEdit|Tattoo Builder")
 	TMap<FName, TObjectPtr<USkeletalMesh>> SurfaceMeshes;
+
+	/**
+	 * Per surface name, the overrides of the surface's output settings, as SetSurfaceOutputSettings after Initialize, but the maps are
+	 * made once at their final size and format. Unknown surfaces are ignored.
+	 */
+	UPROPERTY(EditAnywhere, Category = "CharacterEdit|Tattoo Builder")
+	TMap<FName, FCharacterTattooBuilderOutputSettings> SurfaceOutputSettings;
 };
 
 /** The material instances a surface's maps are bound to and the parameters they go to (SetSurfaceMaterials). */
@@ -279,6 +290,21 @@ public:
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "CharacterEdit|Tattoo Builder|Lifecycle")
 	UE_API void SetSurfaceMaterials(FName InSurface, const TArray<UMaterialInstanceDynamic*>& InMaterials, const FCharacterTattooBuilderMaterialBinding& InBinding);
+
+	/**
+	 * The overrides of InSurface's output settings (the appearance's tattoo builder mapping, like SetSurfaceMaterials). When the
+	 * resulting size or format changes, the surface's live maps are made again, rebound to its materials and composited in full.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "CharacterEdit|Tattoo Builder|Lifecycle")
+	UE_API void SetSurfaceOutputSettings(FName InSurface, const FCharacterTattooBuilderOutputSettings& InSettings);
+
+	/** The size, in pixels, of InSurface's maps: its config value or the override (SetSurfaceOutputSettings); 0 for an unknown surface. */
+	UFUNCTION(meta = (PythonCallable), Category = "CharacterEdit|Tattoo Builder|Lifecycle")
+	UE_API int32 GetSurfaceOutputResolution(FName InSurface) const;
+
+	/** The format of InSurface's maps: its config value or the override (SetSurfaceOutputSettings), before any RHI fallback. */
+	UFUNCTION(meta = (PythonCallable), Category = "CharacterEdit|Tattoo Builder|Lifecycle")
+	UE_API ECharacterTattooBuilderOutputFormat GetSurfaceOutputFormat(FName InSurface) const;
 
 	/**
 	 * Host: the generated skeletal mesh of InSurface (e.g. the character's face/body). Its LOD0 bind-pose positions replace the
@@ -479,6 +505,17 @@ public:
 	UFUNCTION(meta = (PythonCallable), Category = "CharacterEdit|Tattoo Builder|Transactions")
 	UE_API void EndEdit();
 
+	/** True while a batch (BeginEdit) is open. */
+	UFUNCTION(meta = (PythonCallable), Category = "CharacterEdit|Tattoo Builder|Transactions")
+	UE_API bool IsEditing() const;
+
+	/**
+	 * Closes every open batch level and commits, as the final EndEdit would. For hosts that must persist the edits before releasing
+	 * the tool (Shutdown commits too, but by then the host may no longer accept the commit). No-op without an open batch.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "CharacterEdit|Tattoo Builder|Transactions")
+	UE_API void CommitOpenEdit();
+
 	// ---------------- Selection / view (transient, not undone) ----------------
 
 	UFUNCTION(meta = (PythonCallable), Category = "CharacterEdit|Tattoo Builder|Selection")
@@ -601,7 +638,7 @@ public:
 	UE_API TArray<FCharacterTattooBuilderSurfaceOutput> GetOutputs() const;
 
 	/**
-	 * Composites the committed state at InResolution (0 = each surface's OutputTextureResolution) into new transient render targets,
+	 * Composites the committed state at InResolution (0 = each surface's GetSurfaceOutputResolution) into new transient render targets,
 	 * synchronously (flushes). For Assembly and tier 2/3. OutOutputs keyed by surface. Like the live maps, layers with an issue on this
 	 * body (ambiguous UV overlap, failed or unresolved stamp) are left out: call ValidateForAssembly first to refuse such a state
 	 * instead (GenerateOutputsForState does).
@@ -730,6 +767,16 @@ private:
 	void CommitIfNotBatching(const FText& InDescription);
 	void BindSurfaceMaterials(FName InSurface);
 	void SubmitUpdate();
+	/** After a composite with partially streamed artwork: requests the full-quality update once every composited artwork is ready. */
+	void RequestFullQualityArtworkUpdate();
+	/** Advances the texture compiler and the streamer for artwork that is not ready, for waits that block the game thread. */
+	void PumpArtworkStreaming() const;
+	/** Whether InLayer of the working state is composited (it contributes and has no layer issue) with artwork that is not ready yet. */
+	bool IsWaitingForArtwork(const FCharacterTattooBuilderLayer& InLayer) const;
+
+	/** InSurface's output settings with its overrides (SurfaceOutputSettings). */
+	ECharacterTattooBuilderResolution GetOutputTextureResolution(const FCharacterTattooBuilderSurfaceConfig& InSurface) const;
+	ECharacterTattooBuilderOutputFormat GetOutputFormat(const FCharacterTattooBuilderSurfaceConfig& InSurface) const;
 
 	/** Takes the asset lock for a script-facing edit when the tool is attached; refuses after Shutdown. */
 	bool BeginToolOperation(const TCHAR* InOperationName, FCharacterEditOperation& OutOperation, FText& OutError) const;
@@ -745,6 +792,8 @@ private:
 	void SelectLayerInternal(const FGuid& InLayerId);
 	/** Why InSurface can't render for the current body (empty when it can). */
 	FText GetSurfaceUnavailableReason(const FCharacterTattooBuilderSurfaceConfig& InSurface) const;
+	/** ValidateForAssembly for maps generated at InResolution (GenerateOutputs; 0 = each surface's map size): the UV guard samples at that size. */
+	bool ValidateForAssemblyAt(int32 InResolution, FText& OutReason) const;
 	/**
 	 * Builds the composite request of InState into InTargets (one per config surface) at InResolution, with UV layers and the cached
 	 * stamp projections in stack order. OutSurfaceKeys gets the dirty key of every surface (same order as InTargets). False when
@@ -799,6 +848,10 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "CharacterEdit|Tattoo Builder|State", Transient, NonTransactional)
 	TMap<FName, FCharacterTattooBuilderSurfaceMaterials> SurfaceMaterials;
+
+	/** Overrides of the surfaces' output settings by surface name (SetSurfaceOutputSettings); missing = the config's. */
+	UPROPERTY(VisibleAnywhere, Category = "CharacterEdit|Tattoo Builder|State", Transient, NonTransactional)
+	TMap<FName, FCharacterTattooBuilderOutputSettings> SurfaceOutputSettings;
 
 	TSharedPtr<ICharacterTattooBuilderCompositor> Compositor;
 

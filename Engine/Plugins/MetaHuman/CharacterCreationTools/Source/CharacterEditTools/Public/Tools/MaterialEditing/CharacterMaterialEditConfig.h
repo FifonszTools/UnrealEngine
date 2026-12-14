@@ -297,8 +297,9 @@ public:
 	//~Begin UObject interface
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	/**
-	 * The texture synthesis model of this appearance (FCharacterTextureSynthesisModelSettings::Validate) and the mapping entry
-	 * that applies to it (UCharacterMaterialEditTextureSynthesisMappings::ValidateAppearance).
+	 * The tattoo builder config, required when bUseTattooBuilder is set; the texture synthesis model of this appearance
+	 * (FCharacterTextureSynthesisModelSettings::Validate) and the mapping entry that applies to it
+	 * (UCharacterMaterialEditTextureSynthesisMappings::ValidateAppearance).
 	 */
 	UE_API virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
 	//~End UObject interface

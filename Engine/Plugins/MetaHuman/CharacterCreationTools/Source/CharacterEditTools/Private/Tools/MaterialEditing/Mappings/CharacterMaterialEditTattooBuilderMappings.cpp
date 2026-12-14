@@ -49,11 +49,17 @@ namespace UE::CharacterEditTools::TattooBuilderMappings::Private
 		}
 	}
 
-	/** The config of InSettings, loaded; null when unset or InSettings is null. */
-	UCharacterTattooBuilderConfig* LoadTattooBuilderConfig(const FCharacterTattooBuilderAppearanceSettings* InSettings)
+	/** The loaded config of InAppearance, when it uses the tattoo builder; null otherwise. */
+	UCharacterTattooBuilderConfig* LoadTattooBuilderConfig(const UCharacterMaterialAppearance* InAppearance)
 	{
-		return InSettings ? InSettings->Config.LoadSynchronous() : nullptr;
+		const FCharacterTattooBuilderAppearanceSettings* Settings = GetTattooBuilderSettings(InAppearance);
+		return Settings ? Settings->LoadConfig() : nullptr;
 	}
+}
+
+UCharacterTattooBuilderConfig* FCharacterTattooBuilderAppearanceSettings::LoadConfig() const
+{
+	return Config.LoadSynchronous();
 }
 
 bool FCharacterMaterialEditTattooBuilderMapping::NamesAppearance(FName InAppearanceName) const
@@ -67,6 +73,20 @@ const FCharacterTattooBuilderSurfaceBinding* FCharacterMaterialEditTattooBuilder
 	{
 		return InBinding.Surface == InSurface;
 	});
+}
+
+TMap<FName, FCharacterTattooBuilderOutputSettings> FCharacterMaterialEditTattooBuilderMapping::GetOutputSettings() const
+{
+	TMap<FName, FCharacterTattooBuilderOutputSettings> OutputSettings;
+	for (const FCharacterTattooBuilderSurfaceBinding& Binding : SurfaceBindings)
+	{
+		// The first binding of a surface wins, as in FindBinding (the live tool's settings).
+		if (!OutputSettings.Contains(Binding.Surface))
+		{
+			OutputSettings.Add(Binding.Surface, Binding.OutputSettings);
+		}
+	}
+	return OutputSettings;
 }
 
 const FCharacterMaterialEditTattooBuilderMapping* UCharacterMaterialEditTattooBuilderMappings::FindMapping(FName InAppearanceName) const
@@ -134,17 +154,17 @@ UCharacterTattooBuilderConfig* UCharacterMaterialEditTattooBuilderMappings::Find
 	if (RequestedSettings)
 	{
 		// Do not silently present another appearance's surfaces when this appearance's enabled config fails to load.
-		return LoadTattooBuilderConfig(RequestedSettings);
+		return RequestedSettings->LoadConfig();
 	}
 
-	if (UCharacterTattooBuilderConfig* Config = LoadTattooBuilderConfig(GetTattooBuilderSettings(InConfigSet->FindAppearance(InConfigSet->DefaultAppearance))))
+	if (UCharacterTattooBuilderConfig* Config = LoadTattooBuilderConfig(InConfigSet->FindAppearance(InConfigSet->DefaultAppearance)))
 	{
 		return Config;
 	}
 
 	for (const TPair<FName, TObjectPtr<UCharacterMaterialAppearance>>& AppearancePair : InConfigSet->Appearances)
 	{
-		if (UCharacterTattooBuilderConfig* Config = LoadTattooBuilderConfig(GetTattooBuilderSettings(AppearancePair.Value)))
+		if (UCharacterTattooBuilderConfig* Config = LoadTattooBuilderConfig(AppearancePair.Value))
 		{
 			return Config;
 		}

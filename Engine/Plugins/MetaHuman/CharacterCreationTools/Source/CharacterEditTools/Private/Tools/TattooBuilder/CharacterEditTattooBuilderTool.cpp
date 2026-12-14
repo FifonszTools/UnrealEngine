@@ -42,10 +42,12 @@
 #include "Tools/TattooBuilder/Picking/CharacterTattooBuilderCPUPicker.h"
 #include "Tools/TattooBuilder/Picking/CharacterTattooBuilderGPUPicker.h"
 #include "Tools/TattooBuilder/Picking/ICharacterTattooBuilderPicker.h"
+#include "ContentStreaming.h"
 #include "UObject/Package.h"
 #include "VectorTypes.h"
 
 #if WITH_EDITOR
+#include "AssetCompilingManager.h"
 #include "ScopedTransaction.h"
 #include "TextureCompiler.h"
 #endif
@@ -484,19 +486,32 @@ namespace UE::CharacterEditTools::Tattoo::Private
 		return Layer;
 	}
 
+	/** Whether InIssues leave InLayer out of the composite: a stamp with an issue, or a UV layer whose issue is on its own surface. */
+	bool IsLeftOutByIssue(const FCharacterTattooBuilderLayer& InLayer, const TMap<FGuid, FCharacterTattooBuilderLayerIssue>& InIssues)
+	{
+		const FCharacterTattooBuilderLayerIssue* Issue = InIssues.Find(InLayer.Id);
+		return Issue && (InLayer.Kind == ECharacterTattooBuilderLayerKind::Stamp || Issue->Surface == InLayer.UV.Surface);
+	}
+
+	/** Whether the artwork can be sampled at full quality now: compiled (not the default placeholder) and fully streamed in. */
+	bool IsArtworkReady(TNotNull<UTexture2D*> InArtwork)
+	{
+#if WITH_EDITOR
+		// While the texture compiler builds the artwork, its resource is the default placeholder.
+		if (InArtwork->IsDefaultTexture())
+		{
+			return false;
+		}
+#endif
+		return InArtwork->GetResource() != nullptr && InArtwork->IsFullyStreamedIn();
+	}
+
 	/** Whether the artwork can be sampled now; otherwise asks the streamer for every mip (and waits when asked to). */
 	bool PrepareArtwork(TNotNull<UTexture2D*> InArtwork, bool bInWait)
 	{
 		const auto IsReady = [InArtwork]()
 		{
-#if WITH_EDITOR
-			// While the texture compiler builds the artwork, its resource is the default placeholder.
-			if (InArtwork->IsDefaultTexture())
-			{
-				return false;
-			}
-#endif
-			return InArtwork->GetResource() != nullptr && InArtwork->IsFullyStreamedIn();
+			return IsArtworkReady(InArtwork);
 		};
 		if (IsReady())
 		{
@@ -540,14 +555,21 @@ namespace UE::CharacterEditTools::Tattoo::Private
 	/**
 	 * Layer issues of InState on InBodyId: the UV guard, then the stamps: UnresolvedAnchor when the anchor does not resolve on
 	 * InSnapshot (hidden stamps too: their correspondence must stay valid), ProjectionFailed when the contributing stamp's current
-	 * projection key has a recorded failure (InFailures). A stamp's issue surface is its anchor surface.
+	 * projection key has a recorded failure (InFailures). A stamp's issue surface is its anchor surface. The UV guard samples at the
+	 * surfaces' map sizes (InSamplingResolutions for maps made at another size, else the InOutputSettings overrides).
 	 */
 	void ComputeLayerIssues(const FCharacterTattooBuilderState& InState, TNotNull<const UCharacterTattooBuilderConfig*> InConfig, FName InBodyId,
-		const FCharacterTattooBuilderSkinSnapshot* InSnapshot, const TMap<FString, FText>* InFailures, TMap<FGuid, FCharacterTattooBuilderLayerIssue>& OutIssues)
+		const FCharacterTattooBuilderSkinSnapshot* InSnapshot, const TMap<FString, FText>* InFailures,
+		const TMap<FName, FCharacterTattooBuilderOutputSettings>& InOutputSettings, TMap<FGuid, FCharacterTattooBuilderLayerIssue>& OutIssues,
+		const TMap<FName, int32>* InSamplingResolutions = nullptr)
 	{
 		OutIssues.Reset();
 		UE::CharacterEditTools::Tattoo::ComputeUVLayerIssues(InState, InConfig,
-			[InBodyId](const FCharacterTattooBuilderSurfaceConfig& InSurface) { return FindSurfaceData(InSurface, InBodyId); }, OutIssues);
+			[InBodyId](const FCharacterTattooBuilderSurfaceConfig& InSurface)
+			{
+				return FindSurfaceData(InSurface, InBodyId);
+			},
+			OutIssues, &InOutputSettings, InSamplingResolutions);
 
 		for (const FCharacterTattooBuilderLayer& Layer : InState.Layers)
 		{
@@ -1008,6 +1030,17 @@ void UCharacterEditTattooBuilderTool::Initialize(const FCharacterTattooBuilderTo
 	ViewportRuntime = MakeShared<FCharacterTattooBuilderViewportRuntime>();
 	UprightFrames = MakeUnique<FCharacterTattooBuilderUprightFrames>();
 	FootprintCache = MakeShared<FCharacterTattooBuilderFootprintCache>(FMath::Max(16, Config->Limits.MaxLayers * FMath::Max(1, Config->Surfaces.Num())));
+	// Before the layer issues and the maps, which both depend on the surfaces' resolutions.
+	SurfaceOutputSettings.Reset();
+	for (const TPair<FName, FCharacterTattooBuilderOutputSettings>& Pair : InParams.SurfaceOutputSettings)
+	{
+		if (!Config->FindSurface(Pair.Key))
+		{
+			UE_LOGF(LogCharacterEditTools, Warning, "Tattoo builder '%ls': output settings for unknown surface '%ls' ignored", *ToolName.ToString(), *Pair.Key.ToString());
+			continue;
+		}
+		SurfaceOutputSettings.Add(Pair.Key, Pair.Value);
+	}
 	for (const TPair<FName, TObjectPtr<USkeletalMesh>>& Pair : InParams.SurfaceMeshes)
 	{
 		if (!Config->FindSurface(Pair.Key) || !Pair.Value)
@@ -1045,8 +1078,8 @@ void UCharacterEditTattooBuilderTool::Initialize(const FCharacterTattooBuilderTo
 	{
 		for (const FCharacterTattooBuilderSurfaceConfig& Surface : Config->Surfaces)
 		{
-			const int32 Resolution = UE::CharacterEditTools::Tattoo::GetResolutionPixels(Surface.OutputTextureResolution);
-			const ECharacterTattooBuilderOutputFormat Format = ResolveOutputFormat(Surface.OutputFormat);
+			const int32 Resolution = UE::CharacterEditTools::Tattoo::GetResolutionPixels(GetOutputTextureResolution(Surface));
+			const ECharacterTattooBuilderOutputFormat Format = ResolveOutputFormat(GetOutputFormat(Surface));
 			FCharacterTattooBuilderSurfaceOutput& Output = Outputs.AddDefaulted_GetRef();
 			Output.Surface = Surface.Name;
 			Output.Color = MakeOutputTarget(this, Resolution, /*bInColor*/ true, Format);
@@ -1110,6 +1143,104 @@ void UCharacterEditTattooBuilderTool::SetSurfaceMaterials(FName InSurface, const
 		}
 	}
 	BindSurfaceMaterials(InSurface);
+}
+
+void UCharacterEditTattooBuilderTool::SetSurfaceOutputSettings(FName InSurface, const FCharacterTattooBuilderOutputSettings& InSettings)
+{
+	using namespace UE::CharacterEditTools::Tattoo::Private;
+
+	if (!Config || bShutdown)
+	{
+		return;
+	}
+	const FCharacterTattooBuilderSurfaceConfig* Surface = Config->FindSurface(InSurface);
+	if (!Surface)
+	{
+		UE_LOGF(LogCharacterEditTools, Warning, "Tattoo builder '%ls': SetSurfaceOutputSettings for unknown surface '%ls' ignored",
+			*ToolName.ToString(), *InSurface.ToString());
+		return;
+	}
+
+	const ECharacterTattooBuilderResolution PreviousResolution = GetOutputTextureResolution(*Surface);
+	const ECharacterTattooBuilderOutputFormat PreviousFormat = GetOutputFormat(*Surface);
+	SurfaceOutputSettings.Add(InSurface, InSettings);
+	const ECharacterTattooBuilderResolution Resolution = GetOutputTextureResolution(*Surface);
+	const ECharacterTattooBuilderOutputFormat Format = GetOutputFormat(*Surface);
+	if (Resolution == PreviousResolution && Format == PreviousFormat)
+	{
+		return;
+	}
+
+	UE_LOGF(LogCharacterEditTools, Display, "Tattoo builder '%ls': surface '%ls' maps now %d px, %ls", *ToolName.ToString(), *InSurface.ToString(),
+		UE::CharacterEditTools::Tattoo::GetResolutionPixels(Resolution), *UEnum::GetValueAsString(Format));
+	// The UV guard samples at the surface's resolution.
+	RefreshLayerIssues();
+
+	const auto FindOutput = [this, InSurface]()
+	{
+		return Outputs.FindByPredicate([InSurface](const FCharacterTattooBuilderSurfaceOutput& InOutput)
+		{
+			return InOutput.Surface == InSurface;
+		});
+	};
+	if (!FindOutput())
+	{
+		// Offline tools have no live maps; GenerateOutputs reads the settings.
+		return;
+	}
+
+	// Finish the composites that write the old maps before they are dropped; the GPU histories reference them. No CancelBefore:
+	// the compositor is kept, and its watermark would drop the completions of the next revisions too.
+	if (Compositor)
+	{
+		FlushTattooCompositor(*Compositor);
+		Compositor->ResetCaches();
+	}
+	// The flush delivers completions (OnOutputsUpdated), whose listeners can shut the tool down and reset Outputs.
+	FCharacterTattooBuilderSurfaceOutput* Output = bShutdown ? nullptr : FindOutput();
+	if (!Output)
+	{
+		return;
+	}
+	const int32 Pixels = UE::CharacterEditTools::Tattoo::GetResolutionPixels(Resolution);
+	const ECharacterTattooBuilderOutputFormat TargetFormat = ResolveOutputFormat(Format);
+	Output->Color = MakeOutputTarget(this, Pixels, /*bInColor*/ true, TargetFormat);
+	Output->Alpha = MakeOutputTarget(this, Pixels, /*bInColor*/ false, TargetFormat);
+
+	// The new maps are empty: the surface is submitted again, in full (as after SetCompositorBackend).
+	SubmittedSurfaceKeys.Remove(InSurface);
+	++TargetGeneration;
+	if (ViewportRuntime)
+	{
+		ViewportRuntime->InteractiveSurfaces.Reset();
+	}
+	CompletedRevision = SubmittedRevision;
+	BindSurfaceMaterials(InSurface);
+	RequestUpdate();
+}
+
+int32 UCharacterEditTattooBuilderTool::GetSurfaceOutputResolution(FName InSurface) const
+{
+	const FCharacterTattooBuilderSurfaceConfig* Surface = Config ? Config->FindSurface(InSurface) : nullptr;
+	return Surface ? UE::CharacterEditTools::Tattoo::GetResolutionPixels(GetOutputTextureResolution(*Surface)) : 0;
+}
+
+ECharacterTattooBuilderOutputFormat UCharacterEditTattooBuilderTool::GetSurfaceOutputFormat(FName InSurface) const
+{
+	const FCharacterTattooBuilderSurfaceConfig* Surface = Config ? Config->FindSurface(InSurface) : nullptr;
+	return Surface ? GetOutputFormat(*Surface) : ECharacterTattooBuilderOutputFormat::Compact8;
+}
+
+ECharacterTattooBuilderResolution UCharacterEditTattooBuilderTool::GetOutputTextureResolution(const FCharacterTattooBuilderSurfaceConfig& InSurface) const
+{
+	const FCharacterTattooBuilderOutputSettings* Settings = SurfaceOutputSettings.Find(InSurface.Name);
+	return Settings ? Settings->GetOutputTextureResolution(InSurface) : InSurface.OutputTextureResolution;
+}
+
+ECharacterTattooBuilderOutputFormat UCharacterEditTattooBuilderTool::GetOutputFormat(const FCharacterTattooBuilderSurfaceConfig& InSurface) const
+{
+	const FCharacterTattooBuilderOutputSettings* Settings = SurfaceOutputSettings.Find(InSurface.Name);
+	return Settings ? Settings->GetOutputFormat(InSurface) : InSurface.OutputFormat;
 }
 
 bool UCharacterEditTattooBuilderTool::SetSurfaceMesh(FName InSurface, USkeletalMesh* InMesh, FText& OutError)
@@ -1288,11 +1419,7 @@ void UCharacterEditTattooBuilderTool::Shutdown()
 	}
 
 	// An open batch is committed, as if EndEdit had been called.
-	if (EditDepth > 0)
-	{
-		EditDepth = 1;
-		EndEdit();
-	}
+	CommitOpenEdit();
 
 	if (Compositor)
 	{
@@ -2332,6 +2459,20 @@ void UCharacterEditTattooBuilderTool::BeginEdit(const FText& InDescription)
 #endif
 }
 
+bool UCharacterEditTattooBuilderTool::IsEditing() const
+{
+	return EditDepth > 0;
+}
+
+void UCharacterEditTattooBuilderTool::CommitOpenEdit()
+{
+	if (EditDepth > 0)
+	{
+		EditDepth = 1;
+		EndEdit();
+	}
+}
+
 void UCharacterEditTattooBuilderTool::EndEdit()
 {
 	if (EditDepth <= 0)
@@ -3160,8 +3301,13 @@ bool UCharacterEditTattooBuilderTool::WaitForIdle(float InTimeoutSeconds)
 	{
 		return ViewportRuntime && !ViewportRuntime->Running.IsEmpty();
 	};
-	while (IsBusy() || ViewportBusy())
+	// A composite made with resident mips (or the compiler's placeholder) is not the result the caller waits for.
+	while (IsBusy() || ViewportBusy() || bSubmittedPartialArtwork)
 	{
+		// Nothing ticks while this blocks: the texture compiler and the streamer only finish the artwork when pumped.
+		PumpArtworkStreaming();
+		RequestFullQualityArtworkUpdate();
+
 		if (ViewportBusy())
 		{
 			for (const TPair<uint64, FCharacterTattooBuilderViewportRuntime::FJob>& Pair : ViewportRuntime->Running)
@@ -3182,7 +3328,8 @@ bool UCharacterEditTattooBuilderTool::WaitForIdle(float InTimeoutSeconds)
 		}
 		DrainProjections();
 
-		if (!bOfflineGeneration && WorkingRevision > SubmittedRevision && PendingProjections == 0)
+		// Only an edit IsBusy() counts as pending: without auto update, an edit nobody requested an update for stays unsubmitted.
+		if (!bOfflineGeneration && WorkingRevision > SubmittedRevision && (bAutoUpdate || bUpdateRequested) && PendingProjections == 0)
 		{
 			// Scripts wait for the artwork instead of retrying on later ticks.
 			for (const FCharacterTattooBuilderLayer& Layer : WorkingState.Layers)
@@ -3201,7 +3348,7 @@ bool UCharacterEditTattooBuilderTool::WaitForIdle(float InTimeoutSeconds)
 			FlushTattooCompositor(*Compositor);
 		}
 
-		if ((IsBusy() || ViewportBusy()) && FPlatformTime::Seconds() > EndSeconds)
+		if ((IsBusy() || ViewportBusy() || bSubmittedPartialArtwork) && FPlatformTime::Seconds() > EndSeconds)
 		{
 			UE_LOGF(LogCharacterEditTools, Warning, "Tattoo builder '%ls': WaitForIdle timed out after %.1f s (revision %lld, submitted %lld, completed %lld)",
 				*ToolName.ToString(), InTimeoutSeconds, WorkingRevision, SubmittedRevision, CompletedRevision);
@@ -3269,11 +3416,11 @@ bool UCharacterEditTattooBuilderTool::GenerateOutputs(int32 InResolution, UObjec
 	bool bCacheCoverage = true;
 	for (const FCharacterTattooBuilderSurfaceConfig& Surface : Config->Surfaces)
 	{
-		const int32 Resolution = FMath::Clamp(InResolution > 0 ? InResolution : UE::CharacterEditTools::Tattoo::GetResolutionPixels(Surface.OutputTextureResolution), 1, 8192);
-		const ECharacterTattooBuilderOutputFormat Format = ResolveOutputFormat(Surface.OutputFormat);
+		const int32 SurfaceResolution = UE::CharacterEditTools::Tattoo::GetResolutionPixels(GetOutputTextureResolution(Surface));
+		const int32 Resolution = FMath::Clamp(InResolution > 0 ? InResolution : SurfaceResolution, 1, 8192);
+		const ECharacterTattooBuilderOutputFormat Format = ResolveOutputFormat(GetOutputFormat(Surface));
 		const FCharacterTattooBuilderSurfaceOutput* LiveOutput = Outputs.FindByPredicate([&Surface](const FCharacterTattooBuilderSurfaceOutput& InOutput) { return InOutput.Surface == Surface.Name; });
-		const int32 LiveResolution = LiveOutput && LiveOutput->Color ? static_cast<int32>(LiveOutput->Color->SizeX)
-			: UE::CharacterEditTools::Tattoo::GetResolutionPixels(Surface.OutputTextureResolution);
+		const int32 LiveResolution = LiveOutput && LiveOutput->Color ? static_cast<int32>(LiveOutput->Color->SizeX) : SurfaceResolution;
 		bCacheCoverage &= Resolution == LiveResolution;
 		FCharacterTattooBuilderSurfaceOutput& Target = Targets.AddDefaulted_GetRef();
 		Target.Surface = Surface.Name;
@@ -3365,6 +3512,11 @@ bool UCharacterEditTattooBuilderTool::GenerateOutputs(int32 InResolution, UObjec
 
 bool UCharacterEditTattooBuilderTool::ValidateForAssembly(FText& OutReason) const
 {
+	return ValidateForAssemblyAt(/*InResolution*/ 0, OutReason);
+}
+
+bool UCharacterEditTattooBuilderTool::ValidateForAssemblyAt(int32 InResolution, FText& OutReason) const
+{
 	using namespace UE::CharacterEditTools::Tattoo::Private;
 
 	OutReason = FText::GetEmpty();
@@ -3420,8 +3572,17 @@ bool UCharacterEditTattooBuilderTool::ValidateForAssembly(FText& OutReason) cons
 			}
 		}
 	}
+	// A bake at another size samples the UV guard at that size (GenerateOutputs' clamp).
+	TMap<FName, int32> SamplingResolutions;
+	if (InResolution > 0)
+	{
+		for (const FCharacterTattooBuilderSurfaceConfig& Surface : Config->Surfaces)
+		{
+			SamplingResolutions.Add(Surface.Name, FMath::Clamp(InResolution, 1, 8192));
+		}
+	}
 	TMap<FGuid, FCharacterTattooBuilderLayerIssue> Issues;
-	ComputeLayerIssues(State, Config, BodyId, SkinSnapshot.Get(), &Failures, Issues);
+	ComputeLayerIssues(State, Config, BodyId, SkinSnapshot.Get(), &Failures, SurfaceOutputSettings, Issues, &SamplingResolutions);
 	for (const FCharacterTattooBuilderLayer& Layer : State.Layers)
 	{
 		if (const FCharacterTattooBuilderLayerIssue* Issue = Issues.Find(Layer.Id); Issue && Issue->Issue != ECharacterTattooBuilderLayerIssueReason::None)
@@ -3647,8 +3808,7 @@ void UCharacterEditTattooBuilderTool::Tick(float DeltaTime)
 		const FString Message = FString::Printf(TEXT("Tattoo tool '%s': BeginEdit('%s') was not closed by EndEdit in the same frame; the batch was committed."),
 			*ToolName.ToString(), *BatchDescription.ToString());
 		UE_LOGF(LogCharacterEditTools, Warning, "%ls", *Message);
-		EditDepth = 1;
-		EndEdit();
+		CommitOpenEdit();
 		UKismetSystemLibrary::RaiseScriptError(Message);
 	}
 
@@ -3663,20 +3823,7 @@ void UCharacterEditTattooBuilderTool::Tick(float DeltaTime)
 		UE::CharacterEditTools::Tattoo::Private::DrainViewportJobs(*ViewportRuntime, ProjectionCache.Get(), SnapshotRevision, OnStampPreviewReadyNative);
 	}
 
-	// Artwork composited with its resident mips gets a full-quality update once it has streamed in.
-	if (bSubmittedPartialArtwork)
-	{
-		const bool bAllResident = !Algo::AnyOf(WorkingState.Layers, [](const FCharacterTattooBuilderLayer& InLayer)
-		{
-			return InLayer.Contributes() && !InLayer.Artwork->IsCurrentlyVirtualTextured() && !(InLayer.Artwork->GetResource() && InLayer.Artwork->IsFullyStreamedIn());
-		});
-		if (bAllResident)
-		{
-			bSubmittedPartialArtwork = false;
-			SubmittedSurfaceKeys.Reset();
-			RequestUpdate();
-		}
-	}
+	RequestFullQualityArtworkUpdate();
 
 	if (!Compositor || WorkingRevision <= SubmittedRevision)
 	{
@@ -3691,6 +3838,52 @@ void UCharacterEditTattooBuilderTool::Tick(float DeltaTime)
 		return;
 	}
 	SubmitUpdate();
+}
+
+void UCharacterEditTattooBuilderTool::RequestFullQualityArtworkUpdate()
+{
+	using namespace UE::CharacterEditTools::Tattoo::Private;
+
+	// Artwork composited with its resident mips gets a full-quality update once it has streamed in.
+	if (!bSubmittedPartialArtwork)
+	{
+		return;
+	}
+	const bool bAllResident = !Algo::AnyOf(WorkingState.Layers, [this](const FCharacterTattooBuilderLayer& InLayer)
+	{
+		return IsWaitingForArtwork(InLayer);
+	});
+	if (bAllResident)
+	{
+		bSubmittedPartialArtwork = false;
+		SubmittedSurfaceKeys.Reset();
+		RequestUpdate();
+	}
+}
+
+void UCharacterEditTattooBuilderTool::PumpArtworkStreaming() const
+{
+	const bool bWaitsForArtwork = Algo::AnyOf(WorkingState.Layers, [this](const FCharacterTattooBuilderLayer& InLayer)
+	{
+		return IsWaitingForArtwork(InLayer);
+	});
+	if (!bWaitsForArtwork)
+	{
+		return;
+	}
+#if WITH_EDITOR
+	FAssetCompilingManager::Get().ProcessAsyncTasks(/*bLimitExecutionTime*/ true);
+#endif
+	IStreamingManager::Get().UpdateResourceStreaming(0.f, /*bProcessEverything*/ true);
+}
+
+bool UCharacterEditTattooBuilderTool::IsWaitingForArtwork(const FCharacterTattooBuilderLayer& InLayer) const
+{
+	using namespace UE::CharacterEditTools::Tattoo::Private;
+
+	// BuildRequest leaves the layers with an issue out, so their artwork is never sampled and is not waited for.
+	return InLayer.Contributes() && !IsLeftOutByIssue(InLayer, LayerIssues) && !InLayer.Artwork->IsCurrentlyVirtualTextured()
+		&& !IsArtworkReady(InLayer.Artwork);
 }
 
 ETickableTickType UCharacterEditTattooBuilderTool::GetTickableTickType() const
@@ -3937,7 +4130,7 @@ void UCharacterEditTattooBuilderTool::RefreshLayerIssues()
 		LayerIssues.Reset();
 		return;
 	}
-	UE::CharacterEditTools::Tattoo::Private::ComputeLayerIssues(WorkingState, Config, BodyId, SkinSnapshot.Get(), StampRuntime ? &StampRuntime->Failures : nullptr, LayerIssues);
+	UE::CharacterEditTools::Tattoo::Private::ComputeLayerIssues(WorkingState, Config, BodyId, SkinSnapshot.Get(), StampRuntime ? &StampRuntime->Failures : nullptr, SurfaceOutputSettings, LayerIssues);
 }
 
 void UCharacterEditTattooBuilderTool::RebuildSkinSnapshot()
@@ -4456,19 +4649,33 @@ bool UCharacterEditTattooBuilderTool::BuildRequest(const FCharacterTattooBuilder
 	OutRequest.StampDepthResolution = UE::CharacterEditTools::Tattoo::GetResolutionPixels(Config->Quality.StampDepthResolution);
 	OutRequest.StampDepthBias = Config->Quality.StampDepthBias;
 
-	// Layers with an issue are kept but left out of the composite (UV guard, stamp issues). LayerIssues tracks the working state.
+	// Layers with an issue are kept but left out of the composite (UV guard, stamp issues). LayerIssues tracks the working state at
+	// the live map sizes; another state, or targets of another size (a bake), gets its own issues at the targets' sizes.
+	TMap<FName, int32> TargetResolutions;
+	bool bAtLiveResolutions = true;
+	for (const FCharacterTattooBuilderSurfaceOutput& Target : InTargets)
+	{
+		const FCharacterTattooBuilderSurfaceConfig* Surface = Target.Color ? Config->FindSurface(Target.Surface) : nullptr;
+		if (!Surface)
+		{
+			continue;
+		}
+		const int32 TargetResolution = static_cast<int32>(Target.Color->SizeX);
+		TargetResolutions.Add(Target.Surface, TargetResolution);
+		bAtLiveResolutions &= TargetResolution == UE::CharacterEditTools::Tattoo::GetResolutionPixels(GetOutputTextureResolution(*Surface));
+	}
 	TMap<FGuid, FCharacterTattooBuilderLayerIssue> OtherStateIssues;
 	const TMap<FGuid, FCharacterTattooBuilderLayerIssue>* Issues = &LayerIssues;
-	if (&InState != &WorkingState)
+	if (&InState != &WorkingState || !bAtLiveResolutions)
 	{
-		ComputeLayerIssues(InState, Config, BodyId, SkinSnapshot.Get(), StampRuntime ? &StampRuntime->Failures : nullptr, OtherStateIssues);
+		ComputeLayerIssues(InState, Config, BodyId, SkinSnapshot.Get(), StampRuntime ? &StampRuntime->Failures : nullptr, SurfaceOutputSettings, OtherStateIssues,
+			&TargetResolutions);
 		Issues = &OtherStateIssues;
 	}
 	FCharacterTattooBuilderState Renderable = InState;
 	for (FCharacterTattooBuilderLayer& Layer : Renderable.Layers)
 	{
-		const FCharacterTattooBuilderLayerIssue* Issue = Issues->Find(Layer.Id);
-		if (Issue && (Layer.Kind == ECharacterTattooBuilderLayerKind::Stamp || Issue->Surface == Layer.UV.Surface))
+		if (IsLeftOutByIssue(Layer, *Issues))
 		{
 			Layer.bVisible = false;
 		}
@@ -4511,9 +4718,9 @@ bool UCharacterEditTattooBuilderTool::BuildRequest(const FCharacterTattooBuilder
 	for (const FCharacterTattooBuilderSurfaceOutput& Target : InTargets)
 	{
 		const FCharacterTattooBuilderSurfaceConfig* Surface = Config->FindSurface(Target.Surface);
-		// Each surface composites at the size of its target (the surface's OutputTextureResolution, or the size GenerateOutputs was asked for).
+		// Each surface composites at the size of its target (the surface's output resolution, or the size GenerateOutputs was asked for).
 		const int32 Resolution = Target.Color ? FMath::Max(1, static_cast<int32>(Target.Color->SizeX))
-			: UE::CharacterEditTools::Tattoo::GetResolutionPixels(Surface ? Surface->OutputTextureResolution : ECharacterTattooBuilderResolution::Res2048);
+			: UE::CharacterEditTools::Tattoo::GetResolutionPixels(Surface ? GetOutputTextureResolution(*Surface) : ECharacterTattooBuilderResolution::Res2048);
 		FCharacterTattooBuilderSurfaceRequest& SurfaceRequest = OutRequest.Surfaces.AddDefaulted_GetRef();
 		SurfaceRequest.Surface = Target.Surface;
 		SurfaceRequest.Resolution = Resolution;

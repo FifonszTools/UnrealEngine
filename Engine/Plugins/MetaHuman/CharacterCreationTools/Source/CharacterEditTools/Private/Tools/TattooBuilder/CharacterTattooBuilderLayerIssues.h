@@ -12,6 +12,7 @@
 class UCharacterTattooBuilderConfig;
 class UCharacterTattooBuilderSurfaceData;
 struct FCharacterTattooBuilderState;
+struct FCharacterTattooBuilderOutputSettings;
 struct FCharacterTattooBuilderSurfaceConfig;
 struct FCharacterTattooBuilderUVPlacement;
 
@@ -22,10 +23,12 @@ namespace UE::CharacterEditTools::Tattoo
 
 	/**
 	 * UV-layer issues of InState on the current body (ambiguous overlaps). Stamp issues are added by the stamp resolver.
-	 * Adds to OutIssues (keyed by layer id); never removes entries.
+	 * Adds to OutIssues (keyed by layer id); never removes entries. Overlaps are sampled at each surface's map size: its
+	 * InSamplingResolutions entry (pixels, for maps made at another size), else its InOutputSettings override, else the config's.
 	 */
 	void ComputeUVLayerIssues(const FCharacterTattooBuilderState& InState, TNotNull<const UCharacterTattooBuilderConfig*> InConfig,
-		FSurfaceDataResolver InResolveSurfaceData, TMap<FGuid, FCharacterTattooBuilderLayerIssue>& OutIssues);
+		FSurfaceDataResolver InResolveSurfaceData, TMap<FGuid, FCharacterTattooBuilderLayerIssue>& OutIssues,
+		const TMap<FName, FCharacterTattooBuilderOutputSettings>* InOutputSettings = nullptr, const TMap<FName, int32>* InSamplingResolutions = nullptr);
 
 	/** Prototype reference.validate_recipe footprint test (inclusive AABB vs region). Exposed for tests and the canvas overlay. */
 	bool TouchesRegion(const FCharacterTattooBuilderUVPlacement& InPlacement, const FBox2f& InRegion);

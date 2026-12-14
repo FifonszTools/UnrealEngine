@@ -654,23 +654,37 @@ EDataValidationResult UCharacterMaterialEditConfigSet::IsDataValid(FDataValidati
 EDataValidationResult UCharacterMaterialAppearance::IsDataValid(FDataValidationContext& Context) const
 {
 	EDataValidationResult Result = Super::IsDataValid(Context);
-	if (!bUseTextureSynthesis)
-	{
-		return Result;
-	}
 
 	const UCharacterMaterialEditConfigSet* ConfigSet = GetTypedOuter<UCharacterMaterialEditConfigSet>();
 	const FName* AppearanceName = ConfigSet ? ConfigSet->Appearances.FindKey(const_cast<UCharacterMaterialAppearance*>(this)) : nullptr;
 	TArray<FText> Errors;
-	TextureSynthesis.Validate(AppearanceName ? *AppearanceName : GetFName(), Errors);
 
-	// The mapping entry that applies to the appearance completes its texture synthesis, so its problems are the appearance's too.
-	FName InputsConfigName;
-	const UCharacterMaterialEditTextureSynthesisMappings* SynthesisMappings = AppearanceName ? UCharacterMaterialEditTextureSynthesisMappings::Find(ConfigSet, InputsConfigName) : nullptr;
-	if (SynthesisMappings)
+	// The config is the tattoo builder itself (its surfaces, presets and limits): without it no tattoo maps can be made. A set path
+	// can still point at a deleted or broken asset, so it is loaded.
+	if (bUseTattooBuilder && TattooBuilder.Config.IsNull())
 	{
-		SynthesisMappings->ValidateAppearance(*AppearanceName, TextureSynthesis, Errors);
+		Errors.Add(FText::Format(LOCTEXT("TattooBuilderWithoutConfig", "Appearance '{0}' uses the tattoo builder but has no Tattoo Builder config."),
+			FText::FromName(AppearanceName ? *AppearanceName : GetFName())));
 	}
+	else if (bUseTattooBuilder && !TattooBuilder.LoadConfig())
+	{
+		Errors.Add(FText::Format(LOCTEXT("TattooBuilderConfigNotLoaded", "Appearance '{0}' uses Tattoo Builder config '{1}', which is missing or fails to load."),
+			FText::FromName(AppearanceName ? *AppearanceName : GetFName()), FText::FromString(TattooBuilder.Config.ToString())));
+	}
+
+	if (bUseTextureSynthesis)
+	{
+		TextureSynthesis.Validate(AppearanceName ? *AppearanceName : GetFName(), Errors);
+
+		// The mapping entry that applies to the appearance completes its texture synthesis, so its problems are the appearance's too.
+		FName InputsConfigName;
+		const UCharacterMaterialEditTextureSynthesisMappings* SynthesisMappings = AppearanceName ? UCharacterMaterialEditTextureSynthesisMappings::Find(ConfigSet, InputsConfigName) : nullptr;
+		if (SynthesisMappings)
+		{
+			SynthesisMappings->ValidateAppearance(*AppearanceName, TextureSynthesis, Errors);
+		}
+	}
+
 	for (const FText& Error : Errors)
 	{
 		Context.AddError(Error);

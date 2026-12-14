@@ -166,6 +166,8 @@ namespace UE::CharacterEditTools::Tattoo::Tests::ToolTests
 	{
 		return InOutputs.FindByPredicate([InSurface](const FCharacterTattooBuilderSurfaceOutput& InCandidate) { return InCandidate.Surface == InSurface; });
 	}
+	/** GetOutputs returns a copy: the result would point into a destroyed temporary. Keep the array in a local. */
+	const FCharacterTattooBuilderSurfaceOutput* FindOutput(TArray<FCharacterTattooBuilderSurfaceOutput>&& InOutputs, FName InSurface) = delete;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCharacterTattooBuilderToolEditsTest, "CharacterCreationTools.TattooBuilder.Tool.Edits",
@@ -193,8 +195,9 @@ bool FCharacterTattooBuilderToolEditsTest::RunTest(const FString& Parameters)
 	Tool->OnCommitted.AddLambda([&Commits](FConstStructView) { ++Commits; });
 	Tool->OnChanged.AddLambda([&Changes](FConstStructView) { ++Changes; });
 
-	TestEqual(TEXT("Outputs per surface"), Tool->GetOutputs().Num(), 2);
-	const FCharacterTattooBuilderSurfaceOutput* Face = FindOutput(Tool->GetOutputs(), FaceSurface);
+	const TArray<FCharacterTattooBuilderSurfaceOutput> Outputs = Tool->GetOutputs();
+	TestEqual(TEXT("Outputs per surface"), Outputs.Num(), 2);
+	const FCharacterTattooBuilderSurfaceOutput* Face = FindOutput(Outputs, FaceSurface);
 	if (!TestNotNull(TEXT("Face output"), Face))
 	{
 		Tool->Shutdown();
@@ -795,7 +798,8 @@ bool FCharacterTattooBuilderMaterialBindingTest::RunTest(const FString& Paramete
 	Tool->SetSurfaceMaterials(BodySurface, { BodyMID.Get() }, Binding);
 	TestTrue(TEXT("WaitForIdle (empty)"), Tool->WaitForIdle(10.f));
 
-	const FCharacterTattooBuilderSurfaceOutput* Face = FindOutput(Tool->GetOutputs(), FaceSurface);
+	TArray<FCharacterTattooBuilderSurfaceOutput> Outputs = Tool->GetOutputs();
+	const FCharacterTattooBuilderSurfaceOutput* Face = FindOutput(Outputs, FaceSurface);
 	if (!TestNotNull(TEXT("Face output"), Face))
 	{
 		Tool->Shutdown();
@@ -816,7 +820,8 @@ bool FCharacterTattooBuilderMaterialBindingTest::RunTest(const FString& Paramete
 	FText Error;
 	const FGuid Layer = Tool->AddUVLayer(Artwork, MakePlacement(FaceSurface), false, Error);
 	TestTrue(TEXT("WaitForIdle (face layer)"), Tool->WaitForIdle(10.f));
-	Face = FindOutput(Tool->GetOutputs(), FaceSurface);
+	Outputs = Tool->GetOutputs();
+	Face = FindOutput(Outputs, FaceSurface);
 	TestTrue(TEXT("Face has content"), Face && Face->bHasContent && Face->Revision == Tool->GetRevision());
 	TestTrue(TEXT("Active: colour is the output"), GetTexture(FaceMID.Get(), BaseColor) == FaceColor);
 	TestTrue(TEXT("Active: alpha is the output"), GetTexture(FaceMID.Get(), Regions1) == FaceAlpha);
@@ -849,6 +854,107 @@ bool FCharacterTattooBuilderMaterialBindingTest::RunTest(const FString& Paramete
 	TestTrue(TEXT("Shutdown: no outputs"), Tool->GetOutputs().IsEmpty());
 	return true;
 #endif // !WITH_EDITOR
+}
+
+/** NonNullRHI: checks composited render targets. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCharacterTattooBuilderMaterialOutputSettingsTest, "CharacterCreationTools.TattooBuilder.Material.OutputSettings",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::EngineFilter)
+
+bool FCharacterTattooBuilderMaterialOutputSettingsTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::CharacterEditTools::Tattoo::Tests;
+	using namespace UE::CharacterEditTools::Tattoo::Tests::ToolTests;
+
+#if !WITH_EDITORONLY_DATA
+	// The test material is authored from expressions, which only exist with editor-only data (Game/cooked builds).
+	return true;
+#else
+
+#if WITH_EDITOR
+	// Commits open transactions: keep them out of the editor's undo history.
+	FScopedTestTransactionBuffer Buffer;
+	if (!Buffer.IsValid())
+	{
+		AddWarning(TEXT("Skipped: no editor transaction buffer, or a transaction is already active."));
+		return true;
+	}
+#endif
+
+	const FName BaseColor = TEXT("Tattoos Base Color");
+	UTexture2D* Artwork = MakeSolidTexture(FColor::Red);
+	TStrongObjectPtr<UMaterial> Material = MakeTattooMaterial(MakeSolidTexture(FColor::White));
+	TStrongObjectPtr<UCharacterTattooBuilderConfig> Config = MakeConfig(Artwork);
+	const int32 ConfigResolution = UE::CharacterEditTools::Tattoo::GetResolutionPixels(Config->FindSurface(FaceSurface)->OutputTextureResolution);
+
+	// Overrides given to Initialize: the maps are made at their final size.
+	FCharacterTattooBuilderOutputSettings Small;
+	Small.bOverrideOutputTextureResolution = true;
+	Small.OutputTextureResolution = ECharacterTattooBuilderResolution::Res128;
+	TStrongObjectPtr<UCharacterEditTattooBuilderTool> Tool(NewObject<UCharacterEditTattooBuilderTool>());
+	FCharacterTattooBuilderToolInitParams Params;
+	Params.Config = Config.Get();
+	Params.ToolName = ToolName;
+	Params.SurfaceOutputSettings.Add(FaceSurface, Small);
+	Params.SurfaceOutputSettings.Add(TEXT("NotASurface"), Small);
+	AddExpectedMessage(TEXT("output settings for unknown surface 'NotASurface' ignored"), EAutomationExpectedMessageFlags::Contains, 1);
+	Tool->Initialize(Params);
+
+	const auto GetFaceColor = [&Tool]()
+	{
+		const TArray<FCharacterTattooBuilderSurfaceOutput> Outputs = Tool->GetOutputs();
+		const FCharacterTattooBuilderSurfaceOutput* Output = FindOutput(Outputs, FaceSurface);
+		return Output ? Output->Color.Get() : nullptr;
+	};
+	TestEqual(TEXT("Initialize: the face override is the face's resolution"), Tool->GetSurfaceOutputResolution(FaceSurface), 128);
+	TestEqual(TEXT("Initialize: the body keeps the config's resolution"), Tool->GetSurfaceOutputResolution(BodySurface), ConfigResolution);
+	TestTrue(TEXT("Initialize: the face maps are made at the override's size"), GetFaceColor() && GetFaceColor()->SizeX == 128);
+
+	TStrongObjectPtr<UMaterialInstanceDynamic> FaceMID(UMaterialInstanceDynamic::Create(Material.Get(), GetTransientPackage()));
+	Tool->SetSurfaceMaterials(FaceSurface, { FaceMID.Get() }, MakeTestBinding());
+	FText Error;
+	TestTrue(FString::Printf(TEXT("AddUVLayer (%s)"), *Error.ToString()), Tool->AddUVLayer(Artwork, MakePlacement(FaceSurface), false, Error).IsValid());
+	TestTrue(TEXT("WaitForIdle (layer)"), Tool->WaitForIdle(10.f));
+
+	// A new size remakes the maps, rebinds them and composites them in full.
+	UTextureRenderTarget2D* SmallColor = GetFaceColor();
+	FCharacterTattooBuilderOutputSettings Large;
+	Large.bOverrideOutputTextureResolution = true;
+	Large.OutputTextureResolution = ECharacterTattooBuilderResolution::Res512;
+	Tool->SetSurfaceOutputSettings(FaceSurface, Large);
+	TestTrue(TEXT("WaitForIdle (resized)"), Tool->WaitForIdle(10.f));
+	UTextureRenderTarget2D* LargeColor = GetFaceColor();
+	TestTrue(TEXT("Resize: new maps at the new size"), LargeColor && LargeColor != SmallColor && LargeColor->SizeX == 512);
+	TestTrue(TEXT("Resize: the material samples the new maps"), GetTexture(FaceMID.Get(), BaseColor) == LargeColor);
+	const TArray<FCharacterTattooBuilderSurfaceOutput> ResizedOutputs = Tool->GetOutputs();
+	const FCharacterTattooBuilderSurfaceOutput* Face = FindOutput(ResizedOutputs, FaceSurface);
+	TestTrue(TEXT("Resize: the new maps are composited"), Face && Face->bHasContent && Face->Revision == Tool->GetRevision());
+
+	Tool->SetSurfaceOutputSettings(FaceSurface, Large);
+	TestTrue(TEXT("Same settings: the maps are kept"), GetFaceColor() == LargeColor);
+
+	// The format override.
+	FCharacterTattooBuilderOutputSettings Float16 = Large;
+	Float16.bOverrideOutputFormat = true;
+	Float16.OutputFormat = ECharacterTattooBuilderOutputFormat::Float16;
+	Tool->SetSurfaceOutputSettings(FaceSurface, Float16);
+	TestEqual(TEXT("Format: the override is the face's format"), Tool->GetSurfaceOutputFormat(FaceSurface), ECharacterTattooBuilderOutputFormat::Float16);
+	TestTrue(TEXT("Format: Float16 maps"), GetFaceColor() && GetFaceColor() != LargeColor && GetFaceColor()->RenderTargetFormat == RTF_RGBA16f);
+
+	// GenerateOutputs (Assembly) uses the overrides too.
+	TArray<FCharacterTattooBuilderSurfaceOutput> Generated;
+	TestTrue(FString::Printf(TEXT("GenerateOutputs (%s)"), *Error.ToString()), Tool->GenerateOutputs(0, GetTransientPackage(), Generated, Error));
+	const FCharacterTattooBuilderSurfaceOutput* GeneratedFace = FindOutput(Generated, FaceSurface);
+	const FCharacterTattooBuilderSurfaceOutput* GeneratedBody = FindOutput(Generated, BodySurface);
+	TestTrue(TEXT("GenerateOutputs: the face at the override's size"), GeneratedFace && GeneratedFace->Color && GeneratedFace->Color->SizeX == 512);
+	TestTrue(TEXT("GenerateOutputs: the body at the config's size"), GeneratedBody && GeneratedBody->Color && int32(GeneratedBody->Color->SizeX) == ConfigResolution);
+
+	// No override: back to the config's values.
+	Tool->SetSurfaceOutputSettings(FaceSurface, FCharacterTattooBuilderOutputSettings());
+	TestTrue(TEXT("Reset: the config's size"), GetFaceColor() && int32(GetFaceColor()->SizeX) == ConfigResolution);
+
+	Tool->Shutdown();
+	return true;
+#endif // WITH_EDITORONLY_DATA
 }
 
 #endif // WITH_DEV_AUTOMATION_TESTS

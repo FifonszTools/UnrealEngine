@@ -17,9 +17,15 @@ struct FCharacterTattooBuilderAppearanceSettings
 {
 	GENERATED_BODY()
 
-	/** The tool's config: its surfaces, presets, limits, quality, viewport and input settings. */
+	/**
+	 * The tool's config: its surfaces, presets, limits, quality, viewport and input settings. Required for an appearance that uses
+	 * the tattoo builder (UCharacterMaterialAppearance::IsDataValid reports it missing).
+	 */
 	UPROPERTY(EditAnywhere, Category = "Tattoo Builder")
 	TSoftObjectPtr<UCharacterTattooBuilderConfig> Config;
+
+	/** Config, loaded; null when it is unset or fails to load. */
+	CHARACTEREDITTOOLS_API UCharacterTattooBuilderConfig* LoadConfig() const;
 
 	bool operator==(const FCharacterTattooBuilderAppearanceSettings& InOther) const = default;
 };
