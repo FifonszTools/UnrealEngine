@@ -1418,11 +1418,12 @@ UInputToolsetApplyInputResult* UInputToolset::StartHold(const TArray<FInputTools
 	TWeakObjectPtr<UWorld> WeakTargetWorld(TargetWorld);
 	/**
 	 * With EnhancedInput.ApplyForcedInputAtConsumeTime off, injected actions are queued after the world tick and only
-	 * consumed on the next one, so they must stay held for two ticks to reach the game.
+	 * consumed on the next one, so they must stay held for two ticks to reach the game. A branch without the variable
+	 * always applies forced input after the world tick.
 	 */
 	static const IConsoleVariable* ApplyForcedInputAtConsumeTime =
 		IConsoleManager::Get().FindConsoleVariable(TEXT("EnhancedInput.ApplyForcedInputAtConsumeTime"));
-	const bool bActionsConsumedNextTick = bHasAnyAction && ApplyForcedInputAtConsumeTime && !ApplyForcedInputAtConsumeTime->GetBool();
+	const bool bActionsConsumedNextTick = bHasAnyAction && (!ApplyForcedInputAtConsumeTime || !ApplyForcedInputAtConsumeTime->GetBool());
 	const int32 MinHeldTicks = bActionsConsumedNextTick ? 2 : 1;
 
 	TWeakPtr<FDelayedHoldWatcher> Watcher = FDelayedHoldWatcher::Start(Result, DurationSeconds, MinHeldTicks, TargetWorld,
