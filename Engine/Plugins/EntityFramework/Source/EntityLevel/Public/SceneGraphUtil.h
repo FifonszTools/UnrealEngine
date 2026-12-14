@@ -23,6 +23,7 @@ class ULevel;
 class UStaticMesh;
 class UWorld;
 struct FAssetIdentifier;
+struct FUniversallyUniqueObjectNameGenerator;
 
 namespace verse
 {
@@ -106,6 +107,9 @@ namespace UE::SceneGraphUtil
 		/** Optional: enable entity replication */
 		TOptional<bool> EnableReplication;
 
+		/** Optional: generator session for deterministic universally unique entity names; nullptr uses default naming */
+		const FUniversallyUniqueObjectNameGenerator* NameGenerator = nullptr;
+
 		// Optional parameters setters
 		FCreateEntityParams& SetInitialTransform(const FTransform& InInitialTransform) { InitialTransform = InInitialTransform; return *this; }
 		FCreateEntityParams& SetTransformedElements(ETransformElements InTransformedElements) { TransformedElements = InTransformedElements; return *this; }
@@ -114,6 +118,7 @@ namespace UE::SceneGraphUtil
 		FCreateEntityParams& SetEntityFlags(EObjectFlags InEntityFlags) { EntityFlags = InEntityFlags; return *this; }
 		FCreateEntityParams& SetParentEntity(verse::entity* InParentEntity) { ParentEntity = InParentEntity; return *this; }
 		FCreateEntityParams& SetReplicates(bool InReplicates) { EnableReplication = InReplicates; return *this; }
+		FCreateEntityParams& SetNameGenerator(const FUniversallyUniqueObjectNameGenerator* InNameGenerator) { NameGenerator = InNameGenerator; return *this; }
 	};
 
 	/**

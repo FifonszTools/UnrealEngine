@@ -33,6 +33,7 @@ class UEntityPrefab;
 
 struct FTransactionContext;
 struct FSolBuildResults;
+struct FUniversallyUniqueObjectNameGenerator;
 
 namespace UE::SceneGraph::Private
 {
@@ -290,7 +291,7 @@ protected:
 	UE_API void RemoveAllEntitiesAndProxies();
 	UE_API void RemoveAllProxies();
 
-	UE_API TNotNull<verse::entity*> CreateEntityInternal(TNotNull<const UClass*> EntityClass, UObject* EntityOuter, const FTransform* CreationTransform, const ETransformElements TransformComponents, AEntityProxyActor* Proxy, const FName EntityName, EObjectFlags EntityFlags, bool bForceExactName = false, TOptional<bool> EnableReplication = {});
+	UE_API TNotNull<verse::entity*> CreateEntityInternal(TNotNull<const UClass*> EntityClass, UObject* EntityOuter, const FTransform* CreationTransform, const ETransformElements TransformComponents, AEntityProxyActor* Proxy, const FName EntityName, EObjectFlags EntityFlags, bool bForceExactName = false, TOptional<bool> EnableReplication = {}, const FUniversallyUniqueObjectNameGenerator* NameGenerator = nullptr);
 	UE_API void AddEntityInternal(TNotNull<verse::entity*> Entity, AEntityProxyActor* Proxy);
 	UE_API void DestroyEntityInternal(TNotNull<verse::entity*> Entity, AEntityProxyActor* Proxy, bool bKeepProxy, UE::SceneGraphAPI::FScopedEntityReferenceCleanup& ReferenceCleanup, bool bForce = false);
 	UE_API void SyncEntityProxiesInternal();

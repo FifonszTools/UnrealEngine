@@ -1979,7 +1979,7 @@ TNotNull<verse::entity*> ALevelEntity::CreateEntity(const UE::SceneGraphUtil::FC
 {
 	verse::entity* ParentEntity = (IsValid(InParams.ParentEntity) ? InParams.ParentEntity : NotNullGet(GetLevelEntity()));
 	bool bForceExactName = false;
-	TNotNull<verse::entity*> NewEntity = CreateEntityInternal(InParams.EntityType.Get(), ParentEntity, InParams.InitialTransform.GetPtrOrNull(), InParams.TransformedElements, InParams.ProxyActor, InParams.EntityName, InParams.EntityFlags, bForceExactName, InParams.EnableReplication);
+	TNotNull<verse::entity*> NewEntity = CreateEntityInternal(InParams.EntityType.Get(), ParentEntity, InParams.InitialTransform.GetPtrOrNull(), InParams.TransformedElements, InParams.ProxyActor, InParams.EntityName, InParams.EntityFlags, bForceExactName, InParams.EnableReplication, InParams.NameGenerator);
 	
 	if (ParentEntity && !ParentEntity->IsRootEntity())
 	{
@@ -2569,7 +2569,7 @@ void ALevelEntity::AddAllEntitiesAndCreateProxies()
 #endif // WITH_EDITOR
 }
 
-TNotNull<verse::entity*> ALevelEntity::CreateEntityInternal(TNotNull<const UClass*> EntityClass, UObject* EntityOuter, const FTransform* CreationTransform, const ETransformElements TransformedElements, AEntityProxyActor* Proxy, const FName EntityName, EObjectFlags EntityFlags, bool bForceExactName, TOptional<bool> EnableReplication)
+TNotNull<verse::entity*> ALevelEntity::CreateEntityInternal(TNotNull<const UClass*> EntityClass, UObject* EntityOuter, const FTransform* CreationTransform, const ETransformElements TransformedElements, AEntityProxyActor* Proxy, const FName EntityName, EObjectFlags EntityFlags, bool bForceExactName, TOptional<bool> EnableReplication, const FUniversallyUniqueObjectNameGenerator* NameGenerator)
 {
 	FName NewEntityName = EntityName;
 
@@ -2591,7 +2591,7 @@ TNotNull<verse::entity*> ALevelEntity::CreateEntityInternal(TNotNull<const UClas
 	if (!bForceExactName)
 	{
 		NewEntityName = UE::EntityNameHelpers::MakeIncrementedEntityName(ParentEntity, NewEntityName.ToString());
-		NewEntityName = MakeUniversallyUniqueObjectName(EntityOuter, NewEntityName);
+		NewEntityName = MakeUniversallyUniqueObjectName(EntityOuter, NewEntityName, NameGenerator);
 	}
 #else
 	// Same legal name as the editor gives the entity (there through MakeIncrementedEntityName).
@@ -2599,7 +2599,11 @@ TNotNull<verse::entity*> ALevelEntity::CreateEntityInternal(TNotNull<const UClas
 	{
 		NewEntityName = UE::EntityNameHelpers::MakeValidEntityName(NewEntityName);
 	}
-	if (StaticFindObjectFast( /*Class=*/ nullptr, EntityOuter, NewEntityName, EFindObjectFlags::None))
+	if (!bForceExactName && NameGenerator)
+	{
+		NewEntityName = MakeUniversallyUniqueObjectName(EntityOuter, NewEntityName, NameGenerator);
+	}
+	else if (StaticFindObjectFast( /*Class=*/ nullptr, EntityOuter, NewEntityName, EFindObjectFlags::None))
 	{
 		NewEntityName = MakeUniqueObjectName(EntityOuter, EntityClass, NewEntityName);
 	}

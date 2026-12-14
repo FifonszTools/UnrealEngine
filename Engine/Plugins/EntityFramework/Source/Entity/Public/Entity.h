@@ -43,6 +43,7 @@ struct FEntityPropertyArrayExternalOverrideHandler;
 struct FEntitySerializedDataAccess;
 struct FForEachEntityComponentHelper;
 struct FForEachEntityHelper;
+struct FUniversallyUniqueObjectNameGenerator;
 
 namespace verse
 {
@@ -1201,9 +1202,10 @@ namespace UE::SceneGraphAPI
 	 * @param Entity The outer entity to create the entity under
 	 * @param EntityClass The subclass of 'entity' representing the type of entity to create
 	 * @param NamePrefix The prefix to use when creating the entity name, none will map to the class name
+	 * @param NameGenerator [optional] Generator session for deterministic universally unique entity names; nullptr uses the global session generator
 	 * @return reference to the created entity
 	 */
-	ENTITY_API TNotNull<verse::entity*> ConstructEntity(TNotNull<verse::entity*> Entity, TNotNull<TSubclassOf<verse::entity>> EntityClass, FName NamePrefix = NAME_None);
+	ENTITY_API TNotNull<verse::entity*> ConstructEntity(TNotNull<verse::entity*> Entity, TNotNull<TSubclassOf<verse::entity>> EntityClass, FName NamePrefix = NAME_None, const FUniversallyUniqueObjectNameGenerator* NameGenerator = nullptr);
 
 	/**
 	 * Creates a new entity of the specified type and adds it as a child of the specified entity.
@@ -1213,9 +1215,10 @@ namespace UE::SceneGraphAPI
 	 * @param Entity The parent entity to add the new created child entity to
 	 * @param EntityType The subclass of 'entity' representing the type of entity to create
 	 * @param NamePrefix [optional] The prefix to use when creating the entity name, none will map to the class name
+	 * @param NameGenerator [optional] Generator session for deterministic universally unique entity names; nullptr uses the global session generator
 	 * @return reference to the created child entity
 	 */
-	ENTITY_API TNotNull<verse::entity*> CreateEntity(TNotNull<verse::entity*> Entity, const TSubclassOf<verse::entity>& EntityType = TSubclassOf<verse::entity>(), FName NamePrefix = NAME_None);
+	ENTITY_API TNotNull<verse::entity*> CreateEntity(TNotNull<verse::entity*> Entity, const TSubclassOf<verse::entity>& EntityType = TSubclassOf<verse::entity>(), FName NamePrefix = NAME_None, const FUniversallyUniqueObjectNameGenerator* NameGenerator = nullptr);
 
 	/**
 	 * Creates a new entity of the template type and adds it as a child of the specified entity.

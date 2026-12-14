@@ -5764,19 +5764,19 @@ bool UE::SceneGraphAPI::GetReferencedEntities(TNotNull<const verse::entity*> InE
 }
 #endif // WITH_EDITOR
 
-TNotNull<verse::entity*> UE::SceneGraphAPI::ConstructEntity(TNotNull<verse::entity*> Entity, TNotNull<TSubclassOf<verse::entity>> EntityClass, FName NamePrefix)
+TNotNull<verse::entity*> UE::SceneGraphAPI::ConstructEntity(TNotNull<verse::entity*> Entity, TNotNull<TSubclassOf<verse::entity>> EntityClass, FName NamePrefix, const FUniversallyUniqueObjectNameGenerator* NameGenerator)
 {
 	// Entity names become Verse field names and package path segments, so keep them legal.
 	const FName BaseName = UE::EntityNameHelpers::MakeValidEntityName(NamePrefix.IsNone() ? EntityClass->GetFName() : NamePrefix);
-	const FName NewEntityName = MakeUniversallyUniqueObjectName(Entity, BaseName);
+	const FName NewEntityName = MakeUniversallyUniqueObjectName(Entity, BaseName, NameGenerator);
 	verse::entity* NewEntity = NewObject<verse::entity>(Entity, NotNullGet(EntityClass), NewEntityName, RF_Transactional | Entity->GetMaskedFlags(RF_Public | RF_ArchetypeObject));
 	return NewEntity;
 }
 
-TNotNull<verse::entity*> UE::SceneGraphAPI::CreateEntity(TNotNull<verse::entity*> Entity, const TSubclassOf<verse::entity>& EntityType, FName NamePrefix)
+TNotNull<verse::entity*> UE::SceneGraphAPI::CreateEntity(TNotNull<verse::entity*> Entity, const TSubclassOf<verse::entity>& EntityType, FName NamePrefix, const FUniversallyUniqueObjectNameGenerator* NameGenerator)
 {
 	const TSubclassOf<verse::entity> EntityClass = EntityType.Get() ? EntityType.Get() : verse::entity::StaticClass();
-	verse::entity* NewEntity = ConstructEntity(Entity, EntityClass, NamePrefix);
+	verse::entity* NewEntity = ConstructEntity(Entity, EntityClass, NamePrefix, NameGenerator);
 
 #if WITH_EDITOR
 	if (Entity->GetSaveOwnedEntitiesAsExternalFiles() && !SceneGraphUtil::IsInEditorPreviewWrites(Entity))
