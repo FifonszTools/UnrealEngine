@@ -9,6 +9,7 @@
 #include "Misc/AssertionMacros.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/ScopeLock.h"
+#include "ProfilingDebugging/MemoryTrace.h"
 #include "Templates/AlignmentTemplates.h"
 
 CORE_API FPersistentLinearAllocatorExtends GPersistentLinearAllocatorExtends;
@@ -85,6 +86,9 @@ void* FLinearAllocator::Allocate(SIZE_T Size, uint32 Alignment)
 		if (Mem)
 		{
 			LLM(FLowLevelMemTracker::Get().OnLowLevelAlloc(ELLMTracker::Default, Mem, Size, ELLMTag::Untagged, ELLMAllocType::FMalloc));
+			// The memory trace only sees the reserved block (as a heap, on the platforms that trace their virtual allocations),
+			// so trace each allocation, as LLM tracks it. Allocations are never freed one by one: there is no MemoryTrace_Free.
+			MemoryTrace_Alloc((uint64)Mem, Size, Alignment);
 			return Mem;
 		}
 	}
