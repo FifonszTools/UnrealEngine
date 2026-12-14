@@ -3,7 +3,6 @@
 
 using EpicGames.Core;
 using Microsoft.Extensions.Logging;
-using UnrealBuildBase;
 
 namespace UnrealBuildTool
 {
@@ -258,22 +257,33 @@ namespace UnrealBuildTool
 			AddIntelliSensePreprocessorDefinitions(compileEnvironment.Definitions);
 			AddIntelliSenseIncludePaths(_systemIncludePaths, compileEnvironment.SystemIncludePaths);
 			AddIntelliSenseIncludePaths(_userIncludePaths, compileEnvironment.UserIncludePaths);
-
-			foreach (DirectoryItem baseDir in module.ModuleDirectories)
-			{
-				BuildEnvironment? buildEnvironment;
-				if (!BaseDirToBuildEnvironment.TryGetValue(baseDir.Location, out buildEnvironment))
-				{
-					buildEnvironment = new BuildEnvironment();
-					BaseDirToBuildEnvironment.Add(baseDir.Location, buildEnvironment);
-				}
-
-				AddIntelliSenseIncludePaths(buildEnvironment.SystemIncludePaths, compileEnvironment.SystemIncludePaths);
-				AddIntelliSenseIncludePaths(buildEnvironment.UserIncludePaths, compileEnvironment.UserIncludePaths);
-			}
+			AddModuleBuildEnvironments(BaseDirToBuildEnvironment, module.ModuleDirectories.Select(x => x.Location), compileEnvironment.UserIncludePaths, compileEnvironment.SystemIncludePaths);
 
 			SetIntelliSenseEnableCoroutines(compileEnvironment.EnableCoroutines);
 			SetIntelliSenseCppVersion(module.Rules.CppStandard ?? compileEnvironment.CppStandard);
+		}
+
+		/// <summary>
+		/// Adds the include paths of a module to the build environment of each of its directories, creating the missing build environments
+		/// </summary>
+		/// <param name="baseDirToBuildEnvironment">The build environments by module directory</param>
+		/// <param name="moduleDirectories">The directories of the module</param>
+		/// <param name="userIncludePaths">The user include paths of the module</param>
+		/// <param name="systemIncludePaths">The system include paths of the module</param>
+		internal static void AddModuleBuildEnvironments(Dictionary<DirectoryReference, BuildEnvironment> baseDirToBuildEnvironment, IEnumerable<DirectoryReference> moduleDirectories, IEnumerable<DirectoryReference> userIncludePaths, IEnumerable<DirectoryReference> systemIncludePaths)
+		{
+			foreach (DirectoryReference baseDir in moduleDirectories)
+			{
+				BuildEnvironment? buildEnvironment;
+				if (!baseDirToBuildEnvironment.TryGetValue(baseDir, out buildEnvironment))
+				{
+					buildEnvironment = new BuildEnvironment();
+					baseDirToBuildEnvironment.Add(baseDir, buildEnvironment);
+				}
+
+				AddIntelliSenseIncludePaths(buildEnvironment.SystemIncludePaths, systemIncludePaths);
+				AddIntelliSenseIncludePaths(buildEnvironment.UserIncludePaths, userIncludePaths);
+			}
 		}
 
 		/// <summary>
@@ -299,11 +309,22 @@ namespace UnrealBuildTool
 		/// <param name="newPreprocessorDefinitions">List of preprocessor definitons to add</param>
 		public void AddIntelliSensePreprocessorDefinitions(List<string> newPreprocessorDefinitions)
 		{
+			MergeIntelliSensePreprocessorDefinitions(IntelliSensePreprocessorDefinitions, _knownIntelliSensePreprocessorDefinitions, newPreprocessorDefinitions);
+		}
+
+		/// <summary>
+		/// Adds preprocessor definitions to a list of definitions, keeping the first value of each name
+		/// </summary>
+		/// <param name="definitions">The definitions to add to</param>
+		/// <param name="knownDefinitions">The definitions added before, ignoring case</param>
+		/// <param name="newPreprocessorDefinitions">The definitions to add</param>
+		internal static void MergeIntelliSensePreprocessorDefinitions(List<string> definitions, HashSet<string> knownDefinitions, IEnumerable<string> newPreprocessorDefinitions)
+		{
 			foreach (string newPreprocessorDefinition in newPreprocessorDefinitions)
 			{
 				// Don't add definitions and value combinations that have already been added for this project
 				string curDef = newPreprocessorDefinition;
-				if (_knownIntelliSensePreprocessorDefinitions.Add(curDef))
+				if (knownDefinitions.Add(curDef))
 				{
 					// Go ahead and check to see if the definition already exists, but the value is different
 					bool alreadyExists = false;
@@ -316,9 +337,9 @@ namespace UnrealBuildTool
 						curDef = def + "=";
 					}
 
-					for (int defineIndex = 0; defineIndex < IntelliSensePreprocessorDefinitions.Count; ++defineIndex)
+					for (int defineIndex = 0; defineIndex < definitions.Count; ++defineIndex)
 					{
-						SplitDefinitionAndValue(IntelliSensePreprocessorDefinitions[defineIndex], out string existingDef, out _);
+						SplitDefinitionAndValue(definitions[defineIndex], out string existingDef, out _);
 						if (existingDef == def)
 						{
 							// Already exists, but the value is changing.  We don't bother clobbering values for existing defines for this project.
@@ -329,7 +350,7 @@ namespace UnrealBuildTool
 
 					if (!alreadyExists)
 					{
-						IntelliSensePreprocessorDefinitions.Add(curDef);
+						definitions.Add(curDef);
 					}
 				}
 			}

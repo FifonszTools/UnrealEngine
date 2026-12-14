@@ -210,6 +210,8 @@ namespace UnrealBuildTool
 		readonly Dictionary<DirectoryReference, string> _moduleDirToForceIncludePaths = [];
 		readonly Dictionary<DirectoryReference, string?> _moduleDirToPchHeaderFile = [];
 		readonly HashSet<DirectoryReference> _primaryModuleDirs = [];
+		readonly List<string> _intermediateDirectoryTokens = [];
+		readonly List<string> _generatedCodeDirectoryTokens = [];
 		readonly VCProjectFileSettings _settings;
 
 		/// This is the platform name that Visual Studio is always guaranteed to support.  We'll use this as
@@ -231,9 +233,19 @@ namespace UnrealBuildTool
 		internal const string CommonIncludeSearchPathsPropertyName = "AID";
 
 		/// <summary>
+		/// Name prefix of the properties that hold the shared include paths without tokens
+		/// </summary>
+		internal const string LiteralCommonIncludeSearchPathsPropertyName = "AIDL";
+
+		/// <summary>
 		/// Name prefix of the properties of the forced includes that several directories share
 		/// </summary>
 		internal const string CommonForceIncludePathsPropertyName = "FIF";
+
+		/// <summary>
+		/// Name prefix of the properties that hold the shared forced includes without tokens
+		/// </summary>
+		internal const string LiteralCommonForceIncludePathsPropertyName = "FIFL";
 
 		/// <summary>
 		/// Name prefix of the per-directory properties of the include paths
@@ -249,6 +261,21 @@ namespace UnrealBuildTool
 		/// Name prefix of the per-directory properties of the precompiled header option
 		/// </summary>
 		internal const string PrecompiledHeaderOptionsPropertyName = "UEAO";
+
+		/// <summary>
+		/// Name of the property that holds the folder of the module intermediate folders, relative to the Intermediate\Build folder
+		/// </summary>
+		internal const string IntermediateDirectoryTokenName = "UEIntDir";
+
+		/// <summary>
+		/// Name of the property that holds the generated code folder of the target, relative to the Intermediate\Build folder
+		/// </summary>
+		internal const string GeneratedCodeDirectoryTokenName = "UEIncDir";
+
+		/// <summary>
+		/// Name of the property that holds the preprocessor definitions of the data set of the configuration
+		/// </summary>
+		internal const string DefinitionsPropertyName = "UEDefines";
 
 		/// <summary>
 		/// Shared property sheets written by the current generation
@@ -564,46 +591,317 @@ namespace UnrealBuildTool
 		public override void AddModuleForIntelliSense(UEBuildModuleCPP module, CppCompileEnvironment compileEnvironment)
 		{
 			base.AddModuleForIntelliSense(module, compileEnvironment);
+			if (_settings.PerConfigurationIntelliSense)
+			{
+				AddTokenCandidates(_intermediateDirectoryTokens, _generatedCodeDirectoryTokens, module.IntermediateDirectory, compileEnvironment.UserIncludePaths.Concat(compileEnvironment.SystemIncludePaths));
+			}
 
 			if (_settings.UsePerFileIntellisense)
 			{
-				List<string> forceIncludePaths = [.. compileEnvironment.ForceIncludeFiles.Select(x => InsertPathVariables(x.Location))];
-				string? pchHeaderFile = null;
-				if (compileEnvironment.PrecompiledHeaderIncludeFilename != null)
+				AddModuleForceIncludes(_moduleDirToForceIncludePaths, _moduleDirToPchHeaderFile, _primaryModuleDirs, module.ModuleDirectory, module.ModuleDirectories.Select(x => x.Location), compileEnvironment.ForceIncludeFiles.Select(x => x.Location), compileEnvironment.PrecompiledHeaderIncludeFilename);
+			}
+		}
+
+		/// <summary>
+		/// Sets the forced include text and the precompiled header of each directory of a module
+		/// </summary>
+		/// <param name="moduleDirToForceIncludePaths">The forced include text by module directory</param>
+		/// <param name="moduleDirToPchHeaderFile">The precompiled header by module directory, where null stops the lookup in parent directories</param>
+		/// <param name="primaryModuleDirs">The directories that are the rules directory of a module added before</param>
+		/// <param name="moduleDirectory">The directory of the module rules</param>
+		/// <param name="moduleDirectories">The directories of the module</param>
+		/// <param name="forceIncludeFiles">The forced include files of the module</param>
+		/// <param name="precompiledHeaderIncludeFilename">The precompiled header include of the module, or null</param>
+		internal static void AddModuleForceIncludes(Dictionary<DirectoryReference, string> moduleDirToForceIncludePaths, Dictionary<DirectoryReference, string?> moduleDirToPchHeaderFile, HashSet<DirectoryReference> primaryModuleDirs, DirectoryReference moduleDirectory, IEnumerable<DirectoryReference> moduleDirectories, IEnumerable<FileReference> forceIncludeFiles, FileReference? precompiledHeaderIncludeFilename)
+		{
+			List<string> forceIncludePaths = [.. forceIncludeFiles.Select(InsertPathVariables)];
+			string? pchHeaderFile = null;
+			if (precompiledHeaderIncludeFilename != null)
+			{
+				pchHeaderFile = InsertPathVariables(precompiledHeaderIncludeFilename);
+				forceIncludePaths.Insert(0, pchHeaderFile);
+			}
+			string forceIncludePathsString = String.Join(";", forceIncludePaths);
+
+			foreach (DirectoryReference directory in moduleDirectories)
+			{
+				// A module that adds another module's directory (such as a test module) must not replace that module's settings
+				if (directory == moduleDirectory)
 				{
-					pchHeaderFile = InsertPathVariables(compileEnvironment.PrecompiledHeaderIncludeFilename);
-					forceIncludePaths.Insert(0, pchHeaderFile);
+					if (primaryModuleDirs.Add(directory))
+					{
+						moduleDirToPchHeaderFile.Remove(directory);
+					}
 				}
-				string forceIncludePathsString = String.Join(";", forceIncludePaths);
-
-				foreach (DirectoryItem moduleDirectory in module.ModuleDirectories)
+				else if (primaryModuleDirs.Contains(directory))
 				{
-					// A module that adds another module's directory (such as a test module) must not replace that module's settings
-					DirectoryReference directory = moduleDirectory.Location;
-					if (directory == module.ModuleDirectory)
-					{
-						if (_primaryModuleDirs.Add(directory))
-						{
-							_moduleDirToPchHeaderFile.Remove(directory);
-						}
-					}
-					else if (_primaryModuleDirs.Contains(directory))
-					{
-						continue;
-					}
+					continue;
+				}
 
-					if (pchHeaderFile != null)
-					{
-						_moduleDirToPchHeaderFile[directory] = pchHeaderFile;
-					}
-					else if (directory != module.ModuleDirectory)
-					{
-						// Stops the PCH lookup here, so files in this directory do not take the PCH of a module in a parent directory
-						_moduleDirToPchHeaderFile[directory] = null;
-					}
-					_moduleDirToForceIncludePaths[directory] = forceIncludePathsString;
+				if (pchHeaderFile != null)
+				{
+					moduleDirToPchHeaderFile[directory] = pchHeaderFile;
+				}
+				else if (directory != moduleDirectory)
+				{
+					// Stops the PCH lookup here, so files in this directory do not take the PCH of a module in a parent directory
+					moduleDirToPchHeaderFile[directory] = null;
+				}
+				moduleDirToForceIncludePaths[directory] = forceIncludePathsString;
+			}
+		}
+
+		/// <summary>
+		/// Adds the token values of a module to the token candidates
+		/// </summary>
+		/// <param name="intermediateDirectoryTokens">Receives the intermediate directory token of the module, if it has one</param>
+		/// <param name="generatedCodeDirectoryTokens">Receives each distinct generated code directory token of the include paths</param>
+		/// <param name="intermediateDirectory">The intermediate directory of the module</param>
+		/// <param name="includePaths">The user and system include paths of the module</param>
+		static void AddTokenCandidates(List<string> intermediateDirectoryTokens, List<string> generatedCodeDirectoryTokens, DirectoryReference intermediateDirectory, IEnumerable<DirectoryReference> includePaths)
+		{
+			string? intermediateDirectoryToken = GetIntermediateDirectoryToken(intermediateDirectory);
+			if (intermediateDirectoryToken != null)
+			{
+				intermediateDirectoryTokens.Add(intermediateDirectoryToken);
+			}
+			generatedCodeDirectoryTokens.AddRange(GetGeneratedCodeDirectoryTokens(includePaths).Distinct(StringComparer.Ordinal));
+		}
+
+		/// <summary>
+		/// Gets the index that follows the last Intermediate\Build segment pair of a path and its separator
+		/// </summary>
+		/// <param name="path">The full path</param>
+		/// <returns>The index, or -1 when the path has no such pair or ends with it</returns>
+		static int GetIndexAfterBuildFolder(string path)
+		{
+			string buildFolder = $"{Path.DirectorySeparatorChar}Intermediate{Path.DirectorySeparatorChar}Build";
+			if (path.EndsWith(buildFolder, StringComparison.Ordinal))
+			{
+				return -1;
+			}
+			int index = path.LastIndexOf(buildFolder + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+			return index < 0 ? -1 : index + buildFolder.Length + 1;
+		}
+
+		/// <summary>
+		/// Gets the intermediate directory token of a module: the folder of its intermediate folder, relative to the last Intermediate\Build folder
+		/// </summary>
+		/// <param name="moduleIntermediateDirectory">The intermediate folder of the module</param>
+		/// <returns>The relative path with native separators, or null when the parent folder holds no Intermediate\Build pair or is that pair</returns>
+		internal static string? GetIntermediateDirectoryToken(DirectoryReference moduleIntermediateDirectory)
+		{
+			DirectoryReference? parentDirectory = moduleIntermediateDirectory.ParentDirectory;
+			if (parentDirectory == null)
+			{
+				return null;
+			}
+			int index = GetIndexAfterBuildFolder(parentDirectory.FullName);
+			return index < 0 ? null : parentDirectory.FullName.Substring(index);
+		}
+
+		/// <summary>
+		/// Gets the generated code directory tokens of include paths: the first three folders after the last Intermediate\Build folder, when the third is Inc
+		/// </summary>
+		/// <param name="includePaths">The include paths</param>
+		/// <returns>A relative path with native separators for each include path in a generated code folder, in include path order</returns>
+		internal static IEnumerable<string> GetGeneratedCodeDirectoryTokens(IEnumerable<DirectoryReference> includePaths)
+		{
+			const string GeneratedCodeFolderName = "Inc";
+			foreach (DirectoryReference includePath in includePaths)
+			{
+				string path = includePath.FullName;
+				int start = GetIndexAfterBuildFolder(path);
+				int secondSeparator = start < 0 ? -1 : path.IndexOf(Path.DirectorySeparatorChar, start);
+				int thirdSegment = secondSeparator < 0 ? -1 : path.IndexOf(Path.DirectorySeparatorChar, secondSeparator + 1) + 1;
+				if (thirdSegment <= 0)
+				{
+					continue;
+				}
+				int end = path.IndexOf(Path.DirectorySeparatorChar, thirdSegment);
+				end = end < 0 ? path.Length : end;
+				if (end - thirdSegment == GeneratedCodeFolderName.Length && String.CompareOrdinal(path, thirdSegment, GeneratedCodeFolderName, 0, GeneratedCodeFolderName.Length) == 0)
+				{
+					yield return path.Substring(start, end - start);
 				}
 			}
+		}
+
+		/// <summary>
+		/// Gets the most frequent of a list of token values
+		/// </summary>
+		/// <param name="values">The token values</param>
+		/// <returns>The most frequent value, the ordinally smallest of equally frequent values, or null for no values</returns>
+		internal static string? GetMostFrequentToken(IEnumerable<string> values) => values.GroupBy(x => x, StringComparer.Ordinal).OrderByDescending(x => x.Count()).ThenBy(x => x.Key, StringComparer.Ordinal).Select(x => x.Key).FirstOrDefault();
+
+		/// <summary>
+		/// Replaces the token value that follows the last Intermediate\Build folder of a path, the leading ..\Build folder of a relative path or the leading $(SolutionDir)Intermediate\Build folder, with a reference to the token property
+		/// </summary>
+		/// <param name="path">The path as written to the project file</param>
+		/// <param name="tokenName">The name of the token property</param>
+		/// <param name="tokenValue">The token value, or null</param>
+		/// <returns>The path with the token reference, or the path unchanged when the value is null or empty or does not follow the folder as whole folders</returns>
+		internal static string InsertToken(string path, string tokenName, string? tokenValue)
+		{
+			if (String.IsNullOrEmpty(tokenValue))
+			{
+				return path;
+			}
+
+			char separator = Path.DirectorySeparatorChar;
+			string buildFolder = $"{separator}Intermediate{separator}Build{separator}";
+			string relativeBuildFolder = $"..{separator}Build{separator}";
+			string solutionBuildFolder = $"$(SolutionDir)Intermediate{separator}Build{separator}";
+			int start = path.LastIndexOf(buildFolder, StringComparison.Ordinal);
+			if (start >= 0)
+			{
+				start += buildFolder.Length;
+			}
+			else if (path.StartsWith(relativeBuildFolder, StringComparison.Ordinal))
+			{
+				start = relativeBuildFolder.Length;
+			}
+			else if (path.StartsWith(solutionBuildFolder, StringComparison.Ordinal))
+			{
+				start = solutionBuildFolder.Length;
+			}
+			else
+			{
+				return path;
+			}
+
+			string value = MSBuildEscaping.EscapeLiteral(tokenValue);
+			int end = start + value.Length;
+			if (end < path.Length && path[end] == separator && String.CompareOrdinal(path, start, value, 0, value.Length) == 0)
+			{
+				return $"{path.Substring(0, start)}$({tokenName}){path.Substring(end)}";
+			}
+			return path;
+		}
+
+		/// <summary>
+		/// Replaces the token values of a path with references to the token properties of a data set
+		/// </summary>
+		/// <param name="path">The path as written to the project file</param>
+		/// <param name="data">The data set that holds the token values</param>
+		/// <returns>The path with the intermediate directory token, then the generated code directory token inserted</returns>
+		static string InsertTokens(string path, VCIntelliSenseData data) => InsertToken(InsertToken(path, IntermediateDirectoryTokenName, data.IntermediateDirectoryToken), GeneratedCodeDirectoryTokenName, data.GeneratedCodeDirectoryToken);
+
+		/// <summary>
+		/// Replaces the token references of a path with the token values of a data set
+		/// </summary>
+		/// <param name="path">The path with token references</param>
+		/// <param name="data">The data set that holds the token values</param>
+		/// <returns>The path as written without tokens</returns>
+		static string RemoveTokens(string path, VCIntelliSenseData data) => RemoveToken(RemoveToken(path, IntermediateDirectoryTokenName, data.IntermediateDirectoryToken), GeneratedCodeDirectoryTokenName, data.GeneratedCodeDirectoryToken);
+
+		/// <summary>
+		/// Replaces the references to a token property with the token value
+		/// </summary>
+		/// <param name="path">The path with token references</param>
+		/// <param name="tokenName">The name of the token property</param>
+		/// <param name="tokenValue">The token value, or null</param>
+		/// <returns>The path with the escaped token value in place of each reference, or the path unchanged when the value is null or empty</returns>
+		static string RemoveToken(string path, string tokenName, string? tokenValue) => String.IsNullOrEmpty(tokenValue) ? path : path.Replace($"$({tokenName})", MSBuildEscaping.EscapeLiteral(tokenValue), StringComparison.Ordinal);
+
+		/// <summary>
+		/// Replaces the token values of each entry of a semicolon-separated list with references to the token properties of a data set
+		/// </summary>
+		/// <param name="paths">The semicolon-separated paths</param>
+		/// <param name="data">The data set that holds the token values</param>
+		/// <returns>The list with the tokens inserted in each entry, in the same order</returns>
+		static string InsertTokensInList(string paths, VCIntelliSenseData data) => String.Join(';', paths.Split(';').Select(x => InsertTokens(x, data)));
+
+		/// <summary>
+		/// Gets the condition that matches any of a list of project configurations
+		/// </summary>
+		/// <param name="projectConfigurationAndPlatformNames">The 'Configuration|Platform' names of the project configurations</param>
+		/// <returns>A comparison of '$(Configuration)|$(Platform)' with each name, joined with " or "</returns>
+		internal static string GetConfigurationCondition(IEnumerable<string> projectConfigurationAndPlatformNames) => String.Join(" or ", projectConfigurationAndPlatformNames.Select(x => $"'$(Configuration)|$(Platform)'=='{x}'"));
+
+		/// <summary>
+		/// Finds the stored combination that holds the IntelliSense data of a project configuration
+		/// </summary>
+		/// <param name="combinations">The stored combinations</param>
+		/// <param name="target">The target of the project configuration</param>
+		/// <param name="platform">The platform of the project configuration</param>
+		/// <param name="configuration">The configuration of the project configuration</param>
+		/// <returns>The combination of the same target, platform and configuration, else the first Development combination of the target; null when neither exists or the combination has no modules</returns>
+		internal static VCIntelliSenseCombination? FindCombination(IReadOnlyList<VCIntelliSenseCombination> combinations, ProjectTarget target, UnrealTargetPlatform platform, UnrealTargetConfiguration configuration)
+		{
+			VCIntelliSenseCombination? combination = combinations.FirstOrDefault(x => ReferenceEquals(x.Target, target) && x.Platform == platform && x.Configuration == configuration) ?? combinations.FirstOrDefault(x => ReferenceEquals(x.Target, target) && x.Configuration == UnrealTargetConfiguration.Development);
+			return combination != null && combination.Modules.Count > 0 ? combination : null;
+		}
+
+		/// <summary>
+		/// Appends a property group that sets the token properties and the definitions
+		/// </summary>
+		/// <param name="root">The project file</param>
+		/// <param name="condition">The condition of the group, or null for an unconditioned group</param>
+		/// <param name="intermediateDirectoryToken">The intermediate directory token, or null to leave it out</param>
+		/// <param name="generatedCodeDirectoryToken">The generated code directory token, or null to leave it out</param>
+		/// <param name="definitions">The escaped definitions text, or null to leave it out</param>
+		internal static void AppendTokenGroup(ProjectRootElement root, string? condition, string? intermediateDirectoryToken, string? generatedCodeDirectoryToken, string? definitions)
+		{
+			if (intermediateDirectoryToken == null && generatedCodeDirectoryToken == null && definitions == null)
+			{
+				return;
+			}
+
+			ProjectPropertyGroupElement group = MSBuildFile.AppendPropertyGroup(root, condition);
+			if (intermediateDirectoryToken != null)
+			{
+				group.AddProperty(IntermediateDirectoryTokenName, MSBuildEscaping.EscapeLiteral(intermediateDirectoryToken));
+			}
+			if (generatedCodeDirectoryToken != null)
+			{
+				group.AddProperty(GeneratedCodeDirectoryTokenName, MSBuildEscaping.EscapeLiteral(generatedCodeDirectoryToken));
+			}
+			if (definitions != null)
+			{
+				group.AddProperty(DefinitionsPropertyName, definitions);
+			}
+		}
+
+		/// <summary>
+		/// Gets the text that follows $(NMakePreprocessorDefinitions) for a list of definitions
+		/// </summary>
+		/// <param name="definitions">The preprocessor definitions</param>
+		/// <returns>';' before each escaped definition from the first one that is not empty, or an empty string when there is none</returns>
+		internal static string GetDefinitionsText(IReadOnlyList<string> definitions) => String.Concat(definitions.Select(MSBuildEscaping.EscapeLiteral).SkipWhile(x => x.Length == 0).Select(x => ";" + x));
+
+		/// <summary>
+		/// Creates the IntelliSense data of the modules of one combination, as adding the modules to a project file would
+		/// </summary>
+		/// <param name="modules">The modules of the combination</param>
+		/// <param name="usePerFileIntelliSense">Whether to add the forced includes and precompiled headers of the module directories</param>
+		/// <returns>The data set with its token values and no project configuration names</returns>
+		internal static VCIntelliSenseData CreateIntelliSenseData(IReadOnlyList<VCIntelliSenseModule> modules, bool usePerFileIntelliSense)
+		{
+			Dictionary<DirectoryReference, ProjectFile.BuildEnvironment> baseDirToBuildEnvironment = [];
+			Dictionary<DirectoryReference, string> moduleDirToForceIncludePaths = [];
+			Dictionary<DirectoryReference, string?> moduleDirToPchHeaderFile = [];
+			HashSet<DirectoryReference> primaryModuleDirs = [];
+			List<string> definitions = [];
+			HashSet<string> knownDefinitions = new(StringComparer.InvariantCultureIgnoreCase);
+			List<string> intermediateDirectoryTokens = [];
+			List<string> generatedCodeDirectoryTokens = [];
+			List<VCIntelliSenseModule> sortedModules = [.. modules.OrderBy(x => x.IntermediateDirectory)];
+			foreach (VCIntelliSenseModule module in sortedModules)
+			{
+				ProjectFile.MergeIntelliSensePreprocessorDefinitions(definitions, knownDefinitions, module.Definitions);
+				ProjectFile.AddModuleBuildEnvironments(baseDirToBuildEnvironment, module.ModuleDirectories, module.UserIncludePaths, module.SystemIncludePaths);
+				if (usePerFileIntelliSense)
+				{
+					AddModuleForceIncludes(moduleDirToForceIncludePaths, moduleDirToPchHeaderFile, primaryModuleDirs, module.ModuleDirectory, module.ModuleDirectories, module.ForceIncludeFiles, module.PrecompiledHeaderIncludeFilename);
+				}
+				AddTokenCandidates(intermediateDirectoryTokens, generatedCodeDirectoryTokens, module.IntermediateDirectory, module.UserIncludePaths.Concat(module.SystemIncludePaths));
+			}
+			foreach (VCIntelliSenseModule module in sortedModules)
+			{
+				ProjectFile.MergeIntelliSensePreprocessorDefinitions(definitions, knownDefinitions, module.ToolchainDefines.Definitions);
+			}
+			return new VCIntelliSenseData(baseDirToBuildEnvironment, moduleDirToForceIncludePaths, moduleDirToPchHeaderFile, definitions, GetMostFrequentToken(intermediateDirectoryTokens), GetMostFrequentToken(generatedCodeDirectoryTokens), []);
 		}
 
 		static string InsertPathVariables(FileReference location)
@@ -971,10 +1269,22 @@ namespace UnrealBuildTool
 
 		bool TryGetBuildEnvironment(DirectoryReference baseDir, [NotNullWhen(true)] out BuildEnvironment? outBuildEnvironment)
 		{
+			return TryGetBuildEnvironment(BaseDirToBuildEnvironment, baseDir, out outBuildEnvironment);
+		}
+
+		/// <summary>
+		/// Finds the build environment of the closest module directory of a directory
+		/// </summary>
+		/// <param name="baseDirToBuildEnvironment">The build environments by module directory</param>
+		/// <param name="baseDir">The directory</param>
+		/// <param name="outBuildEnvironment">Receives the build environment, or null</param>
+		/// <returns>True if the directory or one of its parents has a build environment</returns>
+		static bool TryGetBuildEnvironment(Dictionary<DirectoryReference, BuildEnvironment> baseDirToBuildEnvironment, DirectoryReference baseDir, [NotNullWhen(true)] out BuildEnvironment? outBuildEnvironment)
+		{
 			for (DirectoryReference? currentDir = baseDir; currentDir != null; currentDir = currentDir.ParentDirectory)
 			{
 				BuildEnvironment? buildEnvironment;
-				if (BaseDirToBuildEnvironment.TryGetValue(currentDir, out buildEnvironment))
+				if (baseDirToBuildEnvironment.TryGetValue(currentDir, out buildEnvironment))
 				{
 					outBuildEnvironment = buildEnvironment;
 					return true;
@@ -1009,6 +1319,311 @@ namespace UnrealBuildTool
 				}
 			}
 		}
+
+		/// <summary>
+		/// Gets the include paths of a build environment as a property value
+		/// </summary>
+		/// <param name="buildEnvironment">The build environment</param>
+		/// <param name="ignorePaths">Set of paths to ignore</param>
+		/// <returns>The user, then the system include paths, each followed by ';'</returns>
+		string GetIncludeSearchPaths(BuildEnvironment buildEnvironment, HashSet<DirectoryReference> ignorePaths)
+		{
+			Span<char> initial = stackalloc char[32*1024];
+			StackStringBuilder builder = new(initial);
+			AppendIncludePaths(ref builder, buildEnvironment.UserIncludePaths, ignorePaths);
+			AppendIncludePaths(ref builder, buildEnvironment.SystemIncludePaths, ignorePaths);
+			string res = builder.ToString();
+			builder.Dispose();
+			return res;
+		}
+
+		/// <summary>
+		/// Gets the precompiled header of the closest module directory of a directory in a data set
+		/// </summary>
+		/// <param name="data">The data set</param>
+		/// <param name="directory">The directory</param>
+		/// <returns>The precompiled header, or null</returns>
+		static string? FindPchHeaderFile(VCIntelliSenseData data, DirectoryReference directory)
+		{
+			string? pchHeaderFile = null;
+			for (DirectoryReference? parentDir = directory; parentDir != null; parentDir = parentDir.ParentDirectory)
+			{
+				if (data.ModuleDirToPchHeaderFile.TryGetValue(parentDir, out pchHeaderFile))
+				{
+					break;
+				}
+			}
+			return pchHeaderFile;
+		}
+
+		/// <summary>
+		/// Gets the forced includes of the closest module directory of a directory in a data set, without the excluded include paths
+		/// </summary>
+		/// <param name="data">The data set</param>
+		/// <param name="directory">The directory</param>
+		/// <returns>The semicolon-separated forced includes, or an empty string</returns>
+		string FindForceIncludePaths(VCIntelliSenseData data, DirectoryReference directory)
+		{
+			string? forceIncludePaths = null;
+			for (DirectoryReference? parentDir = directory; parentDir != null; parentDir = parentDir.ParentDirectory)
+			{
+				if (data.ModuleDirToForceIncludePaths.TryGetValue(parentDir, out forceIncludePaths))
+				{
+					break;
+				}
+			}
+
+			// filter here. It's a little more graceful to do it where this info is built but easier to follow if we filter
+			// things our right before they're written.
+			if (!String.IsNullOrEmpty(forceIncludePaths))
+			{
+				IEnumerable<string> pathList = forceIncludePaths.Split([';'], StringSplitOptions.RemoveEmptyEntries);
+				forceIncludePaths = String.Join(";", pathList.Where(p => !IncludePathIsFilteredOut(new DirectoryReference(MSBuildEscaping.UnescapeLiteral(p)))));
+			}
+
+			forceIncludePaths ??= String.Empty;
+
+			return forceIncludePaths;
+		}
+
+		/// <summary>
+		/// Creates a data set for each stored combination that a project configuration of this project file uses
+		/// </summary>
+		/// <param name="combinations">The project configurations of this project file</param>
+		/// <returns>The data sets in the order of first use, each with the 'Configuration|Platform' names that use it; empty without -PerConfigurationIntelliSense or without a stored combination of this project file</returns>
+		List<VCIntelliSenseData> CreateIntelliSenseSources(List<ProjectConfigAndTargetCombination> combinations)
+		{
+			List<VCIntelliSenseData> sources = [];
+			if (!_settings.PerConfigurationIntelliSense || IsStubProject || ProjectFileGenerator.Current is not VCProjectFileGenerator generator)
+			{
+				return sources;
+			}
+
+			VCIntelliSenseCombination[] storedCombinations = [.. generator.IntelliSenseCombinations.Where(x => ReferenceEquals(x.ProjectFile, this))];
+			Dictionary<VCIntelliSenseCombination, VCIntelliSenseData> storedCombinationToSource = new(ReferenceEqualityComparer.Instance);
+			foreach (ProjectConfigAndTargetCombination combination in combinations)
+			{
+				if (combination.ProjectTarget == null || combination.Platform == null || combination.ProjectConfigurationAndPlatformName is not string name)
+				{
+					continue;
+				}
+
+				VCIntelliSenseCombination? storedCombination = FindCombination(storedCombinations, combination.ProjectTarget, combination.Platform.Value, combination.Configuration);
+				if (storedCombination == null)
+				{
+					continue;
+				}
+
+				if (!storedCombinationToSource.TryGetValue(storedCombination, out VCIntelliSenseData? source))
+				{
+					source = CreateIntelliSenseData(storedCombination.Modules, _settings.UsePerFileIntellisense);
+					storedCombinationToSource.Add(storedCombination, source);
+					sources.Add(source);
+				}
+				source.ProjectConfigurationAndPlatformNames.Add(name);
+			}
+			return sources;
+		}
+
+		/// <summary>
+		/// Gets the per-directory values of a data set with its tokens inserted
+		/// </summary>
+		/// <param name="source">The data set of a source, or null for the default data set</param>
+		/// <param name="defaultData">The default data set</param>
+		/// <param name="directories">The directories of the compiled files</param>
+		/// <param name="defaultIncludeSearchPaths">The include paths of the default data set by directory, without tokens</param>
+		/// <param name="defaultForceIncludePaths">The forced includes of the default data set by directory, without tokens</param>
+		/// <param name="defaultPchFiles">The precompiled header of the default data set by directory, without tokens</param>
+		/// <param name="sharedIncludeSearchPaths">The include paths that the project shares, which the per-directory include paths leave out</param>
+		/// <returns>The per-directory values</returns>
+		DirectoryValues GetDirectoryValues(VCIntelliSenseData? source, VCIntelliSenseData defaultData, IReadOnlyCollection<DirectoryReference> directories, IReadOnlyDictionary<DirectoryReference, string> defaultIncludeSearchPaths, IReadOnlyDictionary<DirectoryReference, string> defaultForceIncludePaths, IReadOnlyDictionary<DirectoryReference, string?> defaultPchFiles, HashSet<DirectoryReference> sharedIncludeSearchPaths)
+		{
+			VCIntelliSenseData tokenData = source ?? defaultData;
+			DirectoryValues values = new(new(), new(), new());
+			ConcurrentDictionary<string, string> tokenizedLists = new(StringComparer.Ordinal);
+			ConcurrentDictionary<BuildEnvironment, string> environmentToIncludeSearchPaths = new();
+			Parallel2.ForEach(directories, directory =>
+			{
+				string InsertListTokens(string value) => tokenizedLists.GetOrAdd(value, x => InsertTokensInList(x, tokenData));
+
+				if (defaultIncludeSearchPaths.TryGetValue(directory, out string? defaultIncludeSearchPathsValue))
+				{
+					string? includeSearchPaths = defaultIncludeSearchPathsValue;
+					if (source != null)
+					{
+						includeSearchPaths = TryGetBuildEnvironment(source.BaseDirToBuildEnvironment, directory, out BuildEnvironment? buildEnvironment) ? environmentToIncludeSearchPaths.GetOrAdd(buildEnvironment, x => GetIncludeSearchPaths(x, sharedIncludeSearchPaths)) : null;
+					}
+					values.IncludeSearchPaths[directory] = GetDirectoryValue(includeSearchPaths, defaultIncludeSearchPathsValue, InsertListTokens);
+				}
+
+				if (defaultForceIncludePaths.TryGetValue(directory, out string? defaultForceIncludePathsValue))
+				{
+					string forceIncludePaths = source == null ? defaultForceIncludePathsValue : FindForceIncludePaths(source, directory);
+					values.ForceIncludePaths[directory] = GetDirectoryValue(source != null && forceIncludePaths.Length == 0 ? null : forceIncludePaths, defaultForceIncludePathsValue, InsertListTokens);
+				}
+
+				if (defaultPchFiles.TryGetValue(directory, out string? defaultPchFile))
+				{
+					values.PchFiles[directory] = GetDirectoryValue(source == null ? defaultPchFile : FindPchHeaderFile(source, directory), defaultPchFile, x => InsertTokens(x, tokenData));
+				}
+			});
+			return values;
+		}
+
+		/// <summary>
+		/// The per-directory values of one data set, with its tokens inserted
+		/// </summary>
+		/// <param name="IncludeSearchPaths">The include paths by directory</param>
+		/// <param name="ForceIncludePaths">The forced includes by directory</param>
+		/// <param name="PchFiles">The precompiled header by directory</param>
+		sealed record DirectoryValues(ConcurrentDictionary<DirectoryReference, string?> IncludeSearchPaths, ConcurrentDictionary<DirectoryReference, string?> ForceIncludePaths, ConcurrentDictionary<DirectoryReference, string?> PchFiles);
+
+		/// <summary>
+		/// A per-directory property with its value for the default data set and the values of the sources that override it
+		/// </summary>
+		/// <param name="Name">The property name</param>
+		/// <param name="Value">The value of the default data set, without tokens</param>
+		/// <param name="Overrides">The index and the value with tokens of each source whose value differs</param>
+		internal readonly record struct DirectoryProperty(string Name, string Value, (int Source, string Value)[] Overrides);
+
+		/// <summary>
+		/// Gets the value of a data set for a directory
+		/// </summary>
+		/// <param name="value">The value of the data set, or null when the data set has no value for the directory</param>
+		/// <param name="defaultValue">The default value without tokens</param>
+		/// <param name="insertTokens">Inserts the tokens into the value</param>
+		/// <returns>The value with the tokens inserted, else the default value, else null when the default value is empty</returns>
+		internal static string? GetDirectoryValue(string? value, string? defaultValue, Func<string, string> insertTokens) => value != null ? insertTokens(value) : String.IsNullOrEmpty(defaultValue) ? null : defaultValue;
+
+		/// <summary>
+		/// Gets the value of a per-directory property: its entries with each shared entry replaced by its property reference, sorted ordinally, then with the tokens inserted
+		/// </summary>
+		/// <param name="value">The semicolon-separated entries</param>
+		/// <param name="entryToProperty">The property reference of each shared entry</param>
+		/// <param name="insertTokens">Inserts the tokens into an entry</param>
+		/// <param name="getSortText">Gets the text that an entry sorts by</param>
+		/// <returns>The entries joined with ';'</returns>
+		internal static string GetDirectoryPropertyValue(string value, IReadOnlyDictionary<string, string> entryToProperty, Func<string, string> insertTokens, Func<string, string> getSortText)
+		{
+			string[] pathArray = value.Split([';'], StringSplitOptions.RemoveEmptyEntries);
+			for (int index = 0; index < pathArray.Length; index++)
+			{
+				if (entryToProperty.TryGetValue(pathArray[index], out string? propertyValue) && !String.IsNullOrEmpty(propertyValue))
+				{
+					pathArray[index] = propertyValue;
+				}
+			}
+			string[] sortTexts = [.. pathArray.Select(getSortText)];
+			Array.Sort(sortTexts, pathArray, StringComparer.Ordinal);
+			return String.Join(";", pathArray.Select(insertTokens));
+		}
+
+		/// <summary>
+		/// Adds the shared properties and the per-directory properties of a list of per-directory values
+		/// </summary>
+		/// <param name="properties">The per-directory properties</param>
+		/// <param name="commonPropertyPrefix">The name prefix of the shared properties</param>
+		/// <param name="literalCommonPropertyPrefix">The name prefix of the shared properties without tokens</param>
+		/// <param name="propertyValuePrefix">The text before the value of each per-directory property</param>
+		/// <param name="tokenData">The data set whose tokens the values get, or null for values without tokens</param>
+		/// <param name="projectFileProperties">Receives the name and value of each property in writing order</param>
+		/// <param name="tokenizedValueToCommonProperty">Receives the reference of each shared property by its value with tokens</param>
+		/// <param name="valueToLiteralCommonProperty">Receives the reference of each shared property without tokens by its value</param>
+		internal static void AddDirectoryProperties(IReadOnlyList<DirectoryProperty> properties, string commonPropertyPrefix, string literalCommonPropertyPrefix, string propertyValuePrefix, VCIntelliSenseData? tokenData, List<(string Name, string Value)> projectFileProperties, Dictionary<string, string> tokenizedValueToCommonProperty, Dictionary<string, string> valueToLiteralCommonProperty)
+		{
+			Func<string, string> insertTokens = tokenData == null ? x => x : x => InsertTokens(x, tokenData);
+
+			// Find the common property values
+			Dictionary<string, string> valueToCommonPropertyDict = new(StringComparer.Ordinal);
+			{
+				Dictionary<string, int> valueAndCount = [];
+				HashSet<string> countedValues = new(StringComparer.Ordinal);
+				foreach (string propertyValue in properties.Select(x => x.Value))
+				{
+					if (!String.IsNullOrEmpty(propertyValue) && countedValues.Add(propertyValue))
+					{
+						IEnumerable<string> pathList = propertyValue.Split([';'], StringSplitOptions.RemoveEmptyEntries);
+						foreach (string path in pathList)
+						{
+							if (valueAndCount.TryGetValue(path, out int pathCount))
+							{
+								valueAndCount[path] = ++pathCount;
+							}
+							else
+							{
+								valueAndCount[path] = 1;
+							}
+						}
+					}
+				}
+
+				List<string> commonProperties = [.. valueAndCount.Where(kvp => kvp.Value > 1).Select(kvp => kvp.Key)];
+				commonProperties.Sort(StringComparer.Ordinal);
+
+				// A literal override evaluates to the default value without tokens, so it refers to copies of the common values without tokens
+				bool addLiteralCommonProperties = tokenData != null && properties.Any(property => property.Overrides.Any(x => x.Value == property.Value));
+				List<(string Name, string Value)> literalCommonProperties = [];
+
+				// Write out the common property values
+				int commonPropertyValueIndex = 0;
+				foreach (string? commonProperty in commonProperties)
+				{
+					string propertyName = commonPropertyPrefix;
+					if (commonPropertyValueIndex > 0)
+					{
+						propertyName += "_" + commonPropertyValueIndex;
+					}
+					commonPropertyValueIndex++;
+					valueToCommonPropertyDict.Add(commonProperty, $"$({propertyName})");
+					string tokenizedCommonProperty = insertTokens(commonProperty);
+					if (tokenData != null)
+					{
+						tokenizedValueToCommonProperty.TryAdd(tokenizedCommonProperty, $"$({propertyName})");
+					}
+					projectFileProperties.Add((propertyName, tokenizedCommonProperty));
+					if (addLiteralCommonProperties)
+					{
+						string literalPropertyName = String.Concat(literalCommonPropertyPrefix, propertyName.AsSpan(commonPropertyPrefix.Length));
+						valueToLiteralCommonProperty.Add(commonProperty, $"$({literalPropertyName})");
+						literalCommonProperties.Add((literalPropertyName, commonProperty));
+					}
+				}
+				projectFileProperties.AddRange(literalCommonProperties);
+			}
+
+			// Write out the updated properties
+			foreach (DirectoryProperty property in properties)
+			{
+				projectFileProperties.Add((property.Name, propertyValuePrefix + GetDirectoryPropertyValue(property.Value, valueToCommonPropertyDict, insertTokens, x => x)));
+			}
+		}
+
+		/// <summary>
+		/// Adds the values of one source to the per-directory properties that it overrides
+		/// </summary>
+		/// <param name="group">The property group of the source</param>
+		/// <param name="properties">The per-directory properties</param>
+		/// <param name="source">The index of the source</param>
+		/// <param name="sourceData">The data set of the source</param>
+		/// <param name="propertyValuePrefix">The text before each value</param>
+		/// <param name="tokenizedValueToCommonProperty">The reference of each shared property by its value with tokens</param>
+		/// <param name="valueToLiteralCommonProperty">The reference of each shared property without tokens by its value</param>
+		internal static void AddOverrideProperties(ProjectPropertyGroupElement group, IReadOnlyList<DirectoryProperty> properties, int source, VCIntelliSenseData sourceData, string propertyValuePrefix, IReadOnlyDictionary<string, string> tokenizedValueToCommonProperty, IReadOnlyDictionary<string, string> valueToLiteralCommonProperty)
+		{
+			foreach ((DirectoryProperty property, string value) in GetSourceOverrides(properties, source))
+			{
+				IReadOnlyDictionary<string, string> entryToProperty = value == property.Value ? valueToLiteralCommonProperty : tokenizedValueToCommonProperty;
+				group.AddProperty(property.Name, propertyValuePrefix + GetDirectoryPropertyValue(value, entryToProperty, x => x, x => RemoveTokens(x, sourceData)));
+			}
+		}
+
+		/// <summary>
+		/// Gets the overrides of one source
+		/// </summary>
+		/// <param name="properties">The per-directory properties</param>
+		/// <param name="source">The index of the source</param>
+		/// <returns>Each property that the source overrides with the value of the source, ordered by property name</returns>
+		static IEnumerable<(DirectoryProperty Property, string Value)> GetSourceOverrides(IEnumerable<DirectoryProperty> properties, int source) => properties.SelectMany(property => property.Overrides.Where(x => x.Source == source).Select(x => (Property: property, x.Value))).OrderBy(x => x.Property.Name, StringComparer.Ordinal);
 
 		/// Implements Project interface
 		[SuppressMessage("Maintainability", "CA1505:Avoid unmaintainable code", Justification = "@TODO Refactor into smaller methods")]
@@ -1338,6 +1953,9 @@ namespace UnrealBuildTool
 				}
 			}
 
+			List<VCIntelliSenseData> sources = CreateIntelliSenseSources(_projectConfigAndTargetCombinations);
+			VCIntelliSenseData defaultData = new(BaseDirToBuildEnvironment, _moduleDirToForceIncludePaths, _moduleDirToPchHeaderFile, IntelliSensePreprocessorDefinitions, sources.Count > 0 ? GetMostFrequentToken(_intermediateDirectoryTokens) : null, sources.Count > 0 ? GetMostFrequentToken(_generatedCodeDirectoryTokens) : null, []);
+
 			// Gather source folder and file info
 			ConcurrentBag<AliasedFile> localAliasedFiles = [.. AliasedFiles];
 			ConcurrentDictionary<DirectoryReference, string?> directoryToPchFile = new();
@@ -1403,59 +2021,20 @@ namespace UnrealBuildTool
 					DirectoryReference directory = localAliasedFile.Location.Directory;
 
 					// Find the PCH file
-					directoryToPchFile.GetOrAdd(directory, _ =>
-					{
-						string? pchHeaderFile = null;
-						for (DirectoryReference? parentDir = directory; parentDir != null; parentDir = parentDir.ParentDirectory)
-						{
-							if (_moduleDirToPchHeaderFile.TryGetValue(parentDir, out pchHeaderFile))
-							{
-								break;
-							}
-						}
-						return pchHeaderFile;
-					});
+					directoryToPchFile.GetOrAdd(directory, _ => FindPchHeaderFile(defaultData, directory));
 
 					// Find the force-included headers
-					directoryToForceIncludePaths.GetOrAdd(directory, _ =>
+					directoryToForceIncludePaths.GetOrAdd(directory, _ => FindForceIncludePaths(defaultData, directory));
+
+					if (TryGetBuildEnvironment(defaultData.BaseDirToBuildEnvironment, directory, out BuildEnvironment? buildEnvironment))
 					{
-						string? forceIncludePaths = null;
-						for (DirectoryReference? parentDir = directory; parentDir != null; parentDir = parentDir.ParentDirectory)
-						{
-							if (_moduleDirToForceIncludePaths.TryGetValue(parentDir, out forceIncludePaths))
-							{
-								break;
-							}
-						}
-
-						// filter here. It's a little more graceful to do it where this info is built but easier to follow if we filter 
-						// things our right before they're written.
-						if (!String.IsNullOrEmpty(forceIncludePaths))
-						{
-							IEnumerable<string> pathList = forceIncludePaths.Split([';'], StringSplitOptions.RemoveEmptyEntries);
-							forceIncludePaths = String.Join(";", pathList.Where(p => !IncludePathIsFilteredOut(new DirectoryReference(MSBuildEscaping.UnescapeLiteral(p)))));
-						}
-
-						forceIncludePaths ??= String.Empty;
-
-						return forceIncludePaths;
-					});
-
-					if (TryGetBuildEnvironment(directory, out BuildEnvironment? buildEnvironment))
-					{
-						directoryToIncludeSearchPaths.GetOrAdd(directory, _ =>
-						{
-							Span<char> initial = stackalloc char[32*1024];
-							StackStringBuilder builder = new(initial);
-							AppendIncludePaths(ref builder, buildEnvironment.UserIncludePaths, sharedIncludeSearchPathsSet);
-							AppendIncludePaths(ref builder, buildEnvironment.SystemIncludePaths, sharedIncludeSearchPathsSet);
-							string res = builder.ToString();
-							builder.Dispose();
-							return res;
-						});
+						directoryToIncludeSearchPaths.GetOrAdd(directory, _ => GetIncludeSearchPaths(buildEnvironment, sharedIncludeSearchPathsSet));
 					}
 				});
 			}
+
+			// The collapse below clears the per-directory maps of the values it collapses
+			DirectoryReference[] compiledDirectories = sources.Count > 0 ? [.. directoryToPchFile.Keys] : [];
 
 			// Check to see if all the source settings are the same
 			string commonForcedIncludes = String.Empty;
@@ -1485,15 +2064,16 @@ namespace UnrealBuildTool
 				}
 			}
 
-			StringBuilder vcPreprocessorDefinitions = new();
-			foreach (string curDef in IntelliSensePreprocessorDefinitions)
+			// The values of each source for the directories of the compiled files
+			DirectoryValues? defaultValues = null;
+			DirectoryValues[] sourceValues = [];
+			if (sources.Count > 0)
 			{
-				if (vcPreprocessorDefinitions.Length > 0)
-				{
-					vcPreprocessorDefinitions.Append(';');
-				}
-				vcPreprocessorDefinitions.Append(MSBuildEscaping.EscapeLiteral(curDef));
+				defaultValues = GetDirectoryValues(null, defaultData, compiledDirectories, directoryToIncludeSearchPaths, directoryToForceIncludePaths, directoryToPchFile, sharedIncludeSearchPathsSet);
+				sourceValues = [.. sources.Select(source => GetDirectoryValues(source, defaultData, compiledDirectories, directoryToIncludeSearchPaths, directoryToForceIncludePaths, directoryToPchFile, sharedIncludeSearchPathsSet))];
 			}
+
+			string defaultDefinitions = GetDefinitionsText(defaultData.PreprocessorDefinitions);
 
 			string undefinitionOptions = GetUndefinitionOptions(IntelliSensePreprocessorUndefinitions);
 			Func<TargetRules?, string> getAdditionalOptionsString = (TargetRules? targetRules) =>
@@ -1507,13 +2087,26 @@ namespace UnrealBuildTool
 
 			string defaultAdditionalOptions = getAdditionalOptionsString(defaultRules);
 
+			// The token values and the definitions come before every property that refers to them
+			if (sources.Count > 0)
+			{
+				AppendTokenGroup(vcProjectFile, null, defaultData.IntermediateDirectoryToken, defaultData.GeneratedCodeDirectoryToken, defaultDefinitions);
+				foreach (VCIntelliSenseData source in sources)
+				{
+					string? intermediateDirectoryToken = source.IntermediateDirectoryToken == defaultData.IntermediateDirectoryToken ? null : source.IntermediateDirectoryToken;
+					string? generatedCodeDirectoryToken = source.GeneratedCodeDirectoryToken == defaultData.GeneratedCodeDirectoryToken ? null : source.GeneratedCodeDirectoryToken;
+					string sourceDefinitions = GetDefinitionsText(source.PreprocessorDefinitions);
+					AppendTokenGroup(vcProjectFile, GetConfigurationCondition(source.ProjectConfigurationAndPlatformNames), intermediateDirectoryToken, generatedCodeDirectoryToken, sourceDefinitions == defaultDefinitions ? null : sourceDefinitions);
+				}
+			}
+
 			// Write common IntelliSense info
 			{
 				// @todo projectfiles: Currently we are storing defines/include paths for ALL configurations rather than using ConditionString and storing
 				//      this data uniquely for each target configuration.  IntelliSense may behave better if we did that, but it will result in a LOT more
 				//      data being stored into the project file, and might make the IDE perform worse when switching configurations!
 				ProjectPropertyGroupElement intelliSenseProperties = MSBuildFile.AppendPropertyGroup(vcProjectFile);
-				intelliSenseProperties.AddProperty("NMakePreprocessorDefinitions", "$(NMakePreprocessorDefinitions)" + (vcPreprocessorDefinitions.Length > 0 ? ";" + vcPreprocessorDefinitions : String.Empty));
+				intelliSenseProperties.AddProperty("NMakePreprocessorDefinitions", "$(NMakePreprocessorDefinitions)" + (sources.Count > 0 ? $"$({DefinitionsPropertyName})" : defaultDefinitions));
 				// Each path ends with ';'.
 				intelliSenseProperties.AddProperty("UEModuleIncludePaths", sharedIncludeSearchPaths.ToString());
 				// NOTE: Setting the IncludePath property rather than NMakeIncludeSearchPath results in significantly less
@@ -1584,15 +2177,52 @@ namespace UnrealBuildTool
 			{
 				// Collapse common values. The directories are mapped to properties first, so that the source items can be written while the property values are computed.
 				ProjectPropertyGroupElement? commonPropertyGroup = null;
-				Dictionary<string, string> includeSearchPathValues;
-				Dictionary<string, string> forceIncludePathValues;
+				List<DirectoryProperty> includeSearchPathValues;
+				List<DirectoryProperty> forceIncludePathValues;
+				List<DirectoryProperty> pchFileValues = [];
 				List<(string Name, string Value)> includeSearchPathProperties = [];
 				List<(string Name, string Value)> forceIncludePathProperties = [];
 				List<(string Name, string Value)> additionalOptionsProperties = [];
+				Dictionary<string, string> tokenizedIncludeSearchPathToCommonProperty = new(StringComparer.Ordinal);
+				Dictionary<string, string> tokenizedForceIncludePathToCommonProperty = new(StringComparer.Ordinal);
+				Dictionary<string, string> includeSearchPathToLiteralCommonProperty = new(StringComparer.Ordinal);
+				Dictionary<string, string> forceIncludePathToLiteralCommonProperty = new(StringComparer.Ordinal);
+				ProjectPropertyGroupElement?[] overrideGroups = new ProjectPropertyGroupElement?[sources.Count];
 				{
-					Dictionary<string, string> MapProperties(IDictionary<DirectoryReference, string> directoryToStringDict, string propertyNamePrefix)
+					// A directory gets its own property when a source overrides it with another value than the other directories of the same default value
+					Dictionary<string, int> overrideValueIds = new(StringComparer.Ordinal);
+					(int Source, string Value)[] GetOverrides(DirectoryReference directory, Func<DirectoryValues, ConcurrentDictionary<DirectoryReference, string?>> getValues)
 					{
-						Dictionary<string, string> updatedValues = new(StringComparer.Ordinal);
+						if (defaultValues == null)
+						{
+							return [];
+						}
+						string? defaultValue = getValues(defaultValues).GetValueOrDefault(directory);
+						List<(int Source, string Value)> overrides = [];
+						for (int index = 0; index < sourceValues.Length; index++)
+						{
+							if (getValues(sourceValues[index]).GetValueOrDefault(directory) is string value && !String.Equals(value, defaultValue, StringComparison.Ordinal))
+							{
+								overrides.Add((index, value));
+							}
+						}
+						return [.. overrides];
+					}
+					int GetOverrideValueId(string value)
+					{
+						if (!overrideValueIds.TryGetValue(value, out int id))
+						{
+							id = overrideValueIds.Count;
+							overrideValueIds.Add(value, id);
+						}
+						return id;
+					}
+					string GetOverridesKey((int Source, string Value)[] overrides) => String.Join(';', overrides.Select(x => $"{x.Source}:{GetOverrideValueId(x.Value)}"));
+
+					List<DirectoryProperty> MapProperties(IDictionary<DirectoryReference, string> directoryToStringDict, string propertyNamePrefix, Func<DirectoryValues, ConcurrentDictionary<DirectoryReference, string?>> getValues)
+					{
+						Dictionary<(string Value, string Overrides), string> updatedValues = [];
+						List<DirectoryProperty> properties = [];
 						List<KeyValuePair<DirectoryReference, string>> kvpList = [.. directoryToStringDict];
 						kvpList.SortBy(kvp => kvp.Key);
 
@@ -1612,36 +2242,39 @@ namespace UnrealBuildTool
 									continue;
 								}
 
-								if (updatedValues.TryAdd(value, nextPropertyName))
+								(int Source, string Value)[] overrides = GetOverrides(directoryKVP.Key, getValues);
+								(string, string) key = (value, GetOverridesKey(overrides));
+								if (updatedValues.TryAdd(key, nextPropertyName))
 								{
 									string propertyName = nextPropertyName;
 									propertyNameBuilder.Append('_').Append(++propertyIndex);
 									nextPropertyName = propertyNameBuilder.ToString();
 									propertyNameBuilder.Length = propertyNameBuilderLength;
+									properties.Add(new DirectoryProperty(propertyName, value, overrides));
 									directoryToStringDict[directoryKVP.Key] = propertyName;
 								}
 								else
 								{
-									directoryToStringDict[directoryKVP.Key] = updatedValues[value];
+									directoryToStringDict[directoryKVP.Key] = updatedValues[key];
 								}
 							}
 						}
 
-						return updatedValues;
+						return properties;
 					}
 
 					// Use short names on these because there are _a ton_ of them in the big projects. the vcxproj of our biggest project went from 70mb to 31mb
 
 					//AdditionalIncludeDirectories
-					includeSearchPathValues = MapProperties(directoryToIncludeSearchPaths, IncludeSearchPathsPropertyName);
+					includeSearchPathValues = MapProperties(directoryToIncludeSearchPaths, IncludeSearchPathsPropertyName, x => x.IncludeSearchPaths);
 
 					//ForcedIncludeFiles
-					forceIncludePathValues = MapProperties(directoryToForceIncludePaths, ForceIncludePathsPropertyName);
+					forceIncludePathValues = MapProperties(directoryToForceIncludePaths, ForceIncludePathsPropertyName, x => x.ForceIncludePaths);
 
 					// AdditionalOptions
 					{
 						int valueIndex = 0;
-						Dictionary<string, string> updatedValues = [];
+						Dictionary<(string Value, string Overrides), string> updatedValues = [];
 						List<KeyValuePair<DirectoryReference, string?>> kvpList = [.. directoryToPchFile];
 						kvpList.SortBy(kvp => kvp.Key);
 
@@ -1656,19 +2289,22 @@ namespace UnrealBuildTool
 							{
 								continue;
 							}
-							if (updatedValues.TryAdd(value, nextPropertyName))
+							(int Source, string Value)[] overrides = GetOverrides(directoryKVP.Key, x => x.PchFiles);
+							(string, string) key = (value, GetOverridesKey(overrides));
+							if (updatedValues.TryAdd(key, nextPropertyName))
 							{
 								string propertyName = nextPropertyName;
 								propertyNameBuilder.Append('_').Append(++valueIndex);
 								nextPropertyName = propertyNameBuilder.ToString();
 								propertyNameBuilder.Length = propertyNameBuilderLength;
 
-								additionalOptionsProperties.Add((propertyName, $"$(AdditionalOptions) /Yu\"{value}\""));
+								additionalOptionsProperties.Add((propertyName, $"$(AdditionalOptions) /Yu\"{InsertTokens(value, defaultData)}\""));
+								pchFileValues.Add(new DirectoryProperty(propertyName, value, overrides));
 								directoryToPchFile[directoryKVP.Key] = propertyName;
 							}
 							else
 							{
-								directoryToPchFile[directoryKVP.Key] = updatedValues[value];
+								directoryToPchFile[directoryKVP.Key] = updatedValues[key];
 							}
 						}
 					}
@@ -1678,65 +2314,15 @@ namespace UnrealBuildTool
 					{
 						commonPropertyGroup = MSBuildFile.AppendPropertyGroup(vcProjectFile);
 					}
-				}
 
-				void AddProperties(Dictionary<string, string> updatedValues, string commonPropertyPrefix, string propertyValuePrefix, List<(string Name, string Value)> commonProjectFileProperties)
-				{
-					// Find the common property values
-					Dictionary<string, string> valueToCommonPropertyDict = new(StringComparer.Ordinal);
+					// The groups of the sources that override per-directory properties follow the common group, so their values replace the common values
+					for (int index = 0; index < sources.Count; index++)
 					{
-						Dictionary<string, int> valueAndCount = [];
-						foreach (string propertyValue in updatedValues.Keys)
+						if (includeSearchPathValues.Concat(forceIncludePathValues).Concat(pchFileValues).Any(property => property.Overrides.Any(x => x.Source == index)))
 						{
-							if (!String.IsNullOrEmpty(propertyValue))
-							{
-								IEnumerable<string> pathList = propertyValue.Split([';'], StringSplitOptions.RemoveEmptyEntries);
-								foreach (string path in pathList)
-								{
-									if (valueAndCount.TryGetValue(path, out int pathCount))
-									{
-										valueAndCount[path] = ++pathCount;
-									}
-									else
-									{
-										valueAndCount[path] = 1;
-									}
-								}
-							}
+							commonPropertyGroup ??= MSBuildFile.AppendPropertyGroup(vcProjectFile);
+							overrideGroups[index] = MSBuildFile.AppendPropertyGroup(vcProjectFile, GetConfigurationCondition(sources[index].ProjectConfigurationAndPlatformNames));
 						}
-
-						List<string> commonProperties = [.. valueAndCount.Where(kvp => kvp.Value > 1).Select(kvp => kvp.Key)];
-						commonProperties.Sort(StringComparer.Ordinal);
-
-						// Write out the common property values
-						int commonPropertyValueIndex = 0;
-						foreach (string? commonProperty in commonProperties)
-						{
-							string propertyName = commonPropertyPrefix;
-							if (commonPropertyValueIndex > 0)
-							{
-								propertyName += "_" + commonPropertyValueIndex;
-							}
-							commonPropertyValueIndex++;
-							valueToCommonPropertyDict.Add(commonProperty, $"$({propertyName})");
-							commonProjectFileProperties.Add((propertyName, commonProperty));
-						}
-					}
-
-					// Write out the updated properties
-					foreach (KeyValuePair<string, string> kvp in updatedValues)
-					{
-						string[] pathArray = kvp.Key.Split([';'], StringSplitOptions.RemoveEmptyEntries);
-						for (int index = 0; index < pathArray.Length; index++)
-						{
-							if (valueToCommonPropertyDict.TryGetValue(pathArray[index], out string? propertyValue) && !String.IsNullOrEmpty(propertyValue))
-							{
-								pathArray[index] = propertyValue;
-							}
-						}
-						Array.Sort(pathArray, String.CompareOrdinal);
-						string newValue = String.Join(";", pathArray);
-						commonProjectFileProperties.Add((kvp.Value, propertyValuePrefix + newValue));
 					}
 				}
 
@@ -1755,8 +2341,9 @@ namespace UnrealBuildTool
 				{
 					if (index == 0)
 					{
-						AddProperties(includeSearchPathValues, CommonIncludeSearchPathsPropertyName, "$(NMakeIncludeSearchPath);", includeSearchPathProperties);
-						AddProperties(forceIncludePathValues, CommonForceIncludePathsPropertyName, String.Empty, forceIncludePathProperties);
+						VCIntelliSenseData? tokenData = sources.Count > 0 ? defaultData : null;
+						AddDirectoryProperties(includeSearchPathValues, CommonIncludeSearchPathsPropertyName, LiteralCommonIncludeSearchPathsPropertyName, "$(NMakeIncludeSearchPath);", tokenData, includeSearchPathProperties, tokenizedIncludeSearchPathToCommonProperty, includeSearchPathToLiteralCommonProperty);
+						AddDirectoryProperties(forceIncludePathValues, CommonForceIncludePathsPropertyName, LiteralCommonForceIncludePathsPropertyName, String.Empty, tokenData, forceIncludePathProperties, tokenizedForceIncludePathToCommonProperty, forceIncludePathToLiteralCommonProperty);
 					}
 					else if (index == 1)
 					{
@@ -1773,6 +2360,19 @@ namespace UnrealBuildTool
 					foreach ((string name, string value) in includeSearchPathProperties.Concat(forceIncludePathProperties).Concat(additionalOptionsProperties))
 					{
 						commonPropertyGroup.AddProperty(name, value);
+					}
+				}
+
+				for (int index = 0; index < sources.Count; index++)
+				{
+					if (overrideGroups[index] is ProjectPropertyGroupElement overrideGroup)
+					{
+						AddOverrideProperties(overrideGroup, includeSearchPathValues, index, sources[index], "$(NMakeIncludeSearchPath);", tokenizedIncludeSearchPathToCommonProperty, includeSearchPathToLiteralCommonProperty);
+						AddOverrideProperties(overrideGroup, forceIncludePathValues, index, sources[index], String.Empty, tokenizedForceIncludePathToCommonProperty, forceIncludePathToLiteralCommonProperty);
+						foreach ((DirectoryProperty property, string pchFile) in GetSourceOverrides(pchFileValues, index))
+						{
+							overrideGroup.AddProperty(property.Name, $"$(AdditionalOptions) /Yu\"{pchFile}\"");
+						}
 					}
 				}
 
@@ -2671,4 +3271,16 @@ namespace UnrealBuildTool
 			return commandLineKind;
 		}
 	}
+
+	/// <summary>
+	/// IntelliSense data that the IntelliSense properties of the configurations of a project file are written from
+	/// </summary>
+	/// <param name="BaseDirToBuildEnvironment">The build environment of each module directory</param>
+	/// <param name="ModuleDirToForceIncludePaths">The forced include text of each module directory</param>
+	/// <param name="ModuleDirToPchHeaderFile">The precompiled header of each module directory, where null stops the lookup in parent directories</param>
+	/// <param name="PreprocessorDefinitions">The preprocessor definitions</param>
+	/// <param name="IntermediateDirectoryToken">The value of the intermediate directory token, or null</param>
+	/// <param name="GeneratedCodeDirectoryToken">The value of the generated code directory token, or null</param>
+	/// <param name="ProjectConfigurationAndPlatformNames">The 'Configuration|Platform' names of the project configurations that use the data set</param>
+	internal sealed record VCIntelliSenseData(Dictionary<DirectoryReference, ProjectFile.BuildEnvironment> BaseDirToBuildEnvironment, Dictionary<DirectoryReference, string> ModuleDirToForceIncludePaths, Dictionary<DirectoryReference, string?> ModuleDirToPchHeaderFile, List<string> PreprocessorDefinitions, string? IntermediateDirectoryToken, string? GeneratedCodeDirectoryToken, List<string> ProjectConfigurationAndPlatformNames);
 }
