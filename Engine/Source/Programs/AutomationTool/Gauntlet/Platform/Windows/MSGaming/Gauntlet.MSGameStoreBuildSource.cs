@@ -15,8 +15,8 @@ namespace Gauntlet
 	[SupportedOSPlatform("windows")]
 	public class MSGameStorePackagedBuild : GDKPackagedBuild, IWindowsSelfInstallingBuild
 	{
-		public MSGameStorePackagedBuild(UnrealTargetPlatform InPlatform, UnrealTargetConfiguration InConfig, BuildFlags InFlags, string InPackageFilename, GDKGameConfigInfo InInfo)
-			: base(InPlatform, InConfig, InFlags, InPackageFilename, InInfo)
+		public MSGameStorePackagedBuild(UnrealTargetPlatform InPlatform, UnrealTargetConfiguration InConfig, UnrealArch InArchitecture, BuildFlags InFlags, string InPackageFilename, GDKGameConfigInfo InInfo)
+			: base(InPlatform, InConfig, InArchitecture, InFlags, InPackageFilename, InInfo)
 		{
 		}
 

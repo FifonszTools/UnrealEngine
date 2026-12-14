@@ -273,7 +273,13 @@ namespace UnrealBuildTool.GDK
 				throw new Exception("no executables");
 			}
 
-			string? executable = IdToExecuatable.Values.FirstOrDefault(x => x.EndsWith(configuration.ToString(), StringComparison.Ordinal));
+			// the application id carries the configuration even when the executable name does not (e.g. a bootstrap executable).
+			// A package with one executable per architecture (-NoBootstrapExe) has several matches: take this machine's architecture first
+			string? executable = IdToExecuatable
+				.Where(x => TryGetConfigurationFromAppId(x.Key, out UnrealTargetConfiguration appIdConfiguration) && appIdConfiguration == configuration)
+				.OrderBy(x => IsArm64AppId(x.Key) == UnrealArch.Host.Value.bIsX64)
+				.FirstOrDefault().Value;
+			executable ??= IdToExecuatable.Values.FirstOrDefault(x => x.EndsWith(configuration.ToString(), StringComparison.Ordinal));
 			// fall back to any executable not tagged as Dev/Test/Shipping
 			executable ??= IdToExecuatable.Values.FirstOrDefault(x =>
 				!x.EndsWith(@"Development", StringComparison.Ordinal) &&
@@ -300,6 +306,32 @@ namespace UnrealBuildTool.GDK
 		{
 			string architectureSuffix = (architecture != null && !architecture.Value.bIsX64) ? Arm64AppIdSuffix : String.Empty;
 			return $"App{baseName}{configuration}{architectureSuffix}";
+		}
+
+		/// <summary>
+		/// Whether an application id ends with the suffix that MakeAppId adds for an architecture other than x64
+		/// </summary>
+		public static bool IsArm64AppId(string appId) => appId.EndsWith(Arm64AppIdSuffix, StringComparison.Ordinal);
+
+		/// <summary>
+		/// Reads the configuration from the end of an application id, in the form that MakeAppId writes. e.g. AppGameNameTest, AppGameNameTestARM64
+		/// </summary>
+		public static bool TryGetConfigurationFromAppId(string appId, out UnrealTargetConfiguration configuration)
+		{
+			// bSkipAppIdSuffixForShippingConfig is legacy and not supported here: a Shipping id without its suffix reads as the configuration that the project name ends with, if any
+			string appIdWithoutArchitecture = IsArm64AppId(appId) ? appId[..^Arm64AppIdSuffix.Length] : appId;
+
+			foreach (UnrealTargetConfiguration candidate in Enum.GetValues<UnrealTargetConfiguration>())
+			{
+				if (candidate != UnrealTargetConfiguration.Unknown && appIdWithoutArchitecture.EndsWith(candidate.ToString(), StringComparison.Ordinal))
+				{
+					configuration = candidate;
+					return true;
+				}
+			}
+
+			configuration = UnrealTargetConfiguration.Unknown;
+			return false;
 		}
 
 		/// <summary>

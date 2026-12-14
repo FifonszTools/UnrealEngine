@@ -61,6 +61,12 @@ namespace Gauntlet
 		public UnrealTargetConfiguration Configuration { get; protected set; }
 
 		/// <summary>
+		/// Architecture of the executable in this package, read from its application id.
+		/// The id has the same suffix for ARM64 and ARM64EC, so both read as Arm64. A bootstrap executable reads as X64, though it launches the host's architecture
+		/// </summary>
+		public UnrealArch Architecture { get; }
+
+		/// <summary>
 		/// Platform that this build runs on
 		/// </summary>
 		public UnrealTargetPlatform Platform { get; private set; }
@@ -78,13 +84,15 @@ namespace Gauntlet
 		/// </summary>
 		/// <param name="InPlatform"></param>
 		/// <param name="InConfig"></param>
+		/// <param name="InArchitecture"></param>
 		/// <param name="InFlags"></param>
 		/// <param name="InPackageFilename"></param>
 		/// <param name="InInfo"></param>
-		public GDKPackagedBuild(UnrealTargetPlatform InPlatform, UnrealTargetConfiguration InConfig, BuildFlags InFlags, string InPackageFilename, GDKGameConfigInfo InInfo)
+		public GDKPackagedBuild(UnrealTargetPlatform InPlatform, UnrealTargetConfiguration InConfig, UnrealArch InArchitecture, BuildFlags InFlags, string InPackageFilename, GDKGameConfigInfo InInfo)
 		{
 			Platform = InPlatform;
 			Configuration = InConfig;
+			Architecture = InArchitecture;
 			Flags = InFlags | BuildFlags.Packaged;
 			MetaData = InInfo;
 			PackageFilename = InPackageFilename;
@@ -196,11 +204,12 @@ namespace Gauntlet
 			}
 
 			XNamespace np = AppxManifestXML.Root.GetDefaultNamespace();
-			string[] PackageBinaries = (from Application in AppxManifestXML.Descendants(np+"Application")
-										where ((string)Application.Attribute("Executable")).Contains(".exe") && ((string)Application.Attribute("Executable")).Contains(InProjectName)
-										select Application.Attribute("Executable").Value).ToArray();
+			(string AppId, string Binary)[] PackageApplications = (from Application in AppxManifestXML.Descendants(np+"Application")
+										let Binary = (string)Application.Attribute("Executable")
+										where Binary.Contains(".exe") && Binary.Contains(InProjectName)
+										select ((string)Application.Attribute("Id"), Binary)).ToArray();
 
-			if (PackageBinaries.Length == 0)
+			if (PackageApplications.Length == 0)
 			{
 				Log.Warning(KnownLogEvents.Gauntlet_BuildDropEvent, "Unable to parse application binary from appxmanifest {File}, ignoring", InAppxManifestFilename);
 				return [];
@@ -208,7 +217,8 @@ namespace Gauntlet
 
 			GDKGameConfigInfo PackageMetaData = new(Path.GetFileNameWithoutExtension(InPackageName));
 			List<DLCPackage> PackageFeatures = MSIXVC1_GetPackageFeaturesFromLayoutXml(InPackageName);
-			return PackageBinaries.Select(Binary => CreateBuild<T>(InPlatform, InProjectName, InPackageName, Binary, PackageMetaData, PackageFeatures)).ToList();
+			List<T> Builds = PackageApplications.Select(Application => CreateBuild<T>(InPlatform, InProjectName, InPackageName, Application.Binary, Application.AppId, PackageMetaData, PackageFeatures)).ToList();
+			return FinalizeBuildList(Builds);
 		}
 #endregion
 
@@ -297,7 +307,8 @@ namespace Gauntlet
 				}
 
 				List<DLCPackage> PackageFeatures = MSIXVC2_GetPackageFeaturesFromChunkInfo(PackageUtilPath, InPackageName);
-				return PackageMetaData.IdToExecuatable.Values.Select(Binary => CreateBuild<T>(InPlatform, InProjectName, InPackageName, Binary, PackageMetaData, PackageFeatures)).ToList();
+				List<T> Builds = PackageMetaData.IdToExecuatable.Select(Pair => CreateBuild<T>(InPlatform, InProjectName, InPackageName, Pair.Value, Pair.Key, PackageMetaData, PackageFeatures)).ToList();
+				return FinalizeBuildList(Builds);
 			}
 			catch (Exception Ex)
 			{
@@ -364,11 +375,29 @@ namespace Gauntlet
 		/// Builds a single T from one discovered package binary, sharing the config-detection/flags/instantiation
 		/// logic regardless of which manifest format (AppxManifest.xml or MicrosoftGame.config) it came from.
 		/// </summary>
-		internal static T CreateBuild<T>(UnrealTargetPlatform InPlatform, string InProjectName, string InPackageName, string InBinaryFileName, GDKGameConfigInfo InPackageMetaData, List<DLCPackage> InPackageFeatures) where T : GDKPackagedBuild
+		internal static T CreateBuild<T>(UnrealTargetPlatform InPlatform, string InProjectName, string InPackageName, string InBinaryFileName, string InAppId, GDKGameConfigInfo InPackageMetaData, List<DLCPackage> InPackageFeatures) where T : GDKPackagedBuild
 		{
 			string PackageBinaryFileName = Path.GetFileName(InBinaryFileName);
 
 			UnrealTargetConfiguration UnrealConfig = UnrealHelpers.GetConfigurationFromExecutableName(InProjectName, PackageBinaryFileName);
+
+			// A single-configuration package launches a bootstrap executable whose name has no configuration suffix (e.g. LyraGame.exe),
+			// so the name reads as Development or not at all. The application id still ends with the configuration (e.g. AppLyraTest).
+			if ((UnrealConfig == UnrealTargetConfiguration.Unknown || UnrealConfig == UnrealTargetConfiguration.Development)
+				&& !string.IsNullOrEmpty(InAppId)
+				&& GDKGameConfigInfo.TryGetConfigurationFromAppId(InAppId, out UnrealTargetConfiguration AppIdConfig)
+				&& AppIdConfig != UnrealConfig)
+			{
+				Log.Verbose("Using configuration {AppIdConfig} from application id {AppId} instead of {FileNameConfig} from executable {Executable} in package {Package}", AppIdConfig, InAppId, UnrealConfig, PackageBinaryFileName, InPackageName);
+				UnrealConfig = AppIdConfig;
+			}
+
+			// ARM64 targets are identified via appid suffix
+			UnrealArch Architecture = UnrealArch.X64;
+			if (!string.IsNullOrEmpty(InAppId) && GDKGameConfigInfo.IsArm64AppId(InAppId))
+			{
+				Architecture = UnrealArch.Arm64;
+			}
 
 			// all builds are packaged and can be launched with any command line
 			BuildFlags Flags = BuildFlags.Packaged | BuildFlags.CanReplaceCommandLine;
@@ -379,9 +408,28 @@ namespace Gauntlet
 				Flags |= BuildFlags.ContentOnlyProject;
 			}
 
-			T DiscoveredBuild = Activator.CreateInstance(typeof(T), InPlatform, UnrealConfig, Flags, InPackageName, InPackageMetaData) as T;
+			T DiscoveredBuild = Activator.CreateInstance(typeof(T), InPlatform, UnrealConfig, Architecture, Flags, InPackageName, InPackageMetaData) as T;
 			DiscoveredBuild.SetAvailableFeatures(InPackageFeatures);
 			return DiscoveredBuild;
+		}
+
+		/// <summary>
+		/// Removes the builds of one package that this machine would not launch.
+		/// A package made with -NoBootstrapExe and several architectures has one executable per configuration and architecture.
+		/// The bootstrap executable would run the ARM64 one on an ARM64 host, and the x64 one otherwise
+		/// </summary>
+		internal static List<T> FinalizeBuildList<T>(List<T> InBuilds) where T : GDKPackagedBuild
+		{
+			return FinalizeBuildList(InBuilds, UnrealArch.Host.Value);
+		}
+
+		/// <summary>
+		/// Removes the builds of one package that a machine of the given architecture would not launch. See FinalizeBuildList(InBuilds)
+		/// </summary>
+		internal static List<T> FinalizeBuildList<T>(List<T> InBuilds, UnrealArch InHostArchitecture) where T : GDKPackagedBuild
+		{
+			HashSet<UnrealTargetConfiguration> HostConfigurations = InBuilds.Where(Build => Build.Architecture.bIsX64 == InHostArchitecture.bIsX64).Select(Build => Build.Configuration).ToHashSet();
+			return InBuilds.FindAll(Build => Build.Architecture.bIsX64 == InHostArchitecture.bIsX64 || !HostConfigurations.Contains(Build.Configuration));
 		}
 	}
 
