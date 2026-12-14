@@ -184,6 +184,14 @@ void FInsightsStyle::FStyle::Initialize()
 	Set("Icons.PanelMenu.Toolbar", new CORE_IMAGE_BRUSH_SVG("Starship/Common/Menu", Icon20x20));
 
 	//////////////////////////////////////////////////
+	// Frame Insights
+
+	Set("Icons.FrameInsights", new IMAGE_BRUSH_SVG("Frames", Icon16x16));
+
+	Set("Icons.FrameDetails", new IMAGE_BRUSH_SVG("Timer", Icon16x16));
+	Set("Icons.FrameDetails.ToolBar", new IMAGE_BRUSH_SVG("Timer_20", Icon20x20));
+
+	//////////////////////////////////////////////////
 	// Timing View
 
 	Set("Icons.TimeMarker", new IMAGE_BRUSH_SVG("TimeMarker", Icon16x16));

@@ -33,6 +33,7 @@
 #include "Insights/ContextSwitches/ContextSwitchesProfilerManager.h"
 #include "Insights/CookProfiler/CookProfilerManager.h"
 #include "Insights/FileActivityProfiler/FileActivityProfilerManager.h"
+#include "Insights/FrameInsights/FrameInsightsManager.h"
 #include "Insights/ImportTool/TableImportTool.h"
 #include "Insights/InsightsManager.h"
 #include "Insights/InsightsStyle.h"
@@ -112,6 +113,7 @@ void FTraceInsightsModule::StartupModule()
 
 	// Register other default components.
 	RegisterComponent(UE::Insights::TimingProfiler::FTimingProfilerManager::CreateInstance());
+	RegisterComponent(UE::Insights::FrameInsights::FFrameInsightsManager::CreateInstance());
 	RegisterComponent(UE::Insights::LoadingProfiler::FLoadingProfilerManager::CreateInstance());
 	RegisterComponent(UE::Insights::NetworkingProfiler::FNetworkingProfilerManager::CreateInstance());
 	RegisterComponent(UE::Insights::MemoryProfiler::FMemoryProfilerManager::CreateInstance());
@@ -378,7 +380,7 @@ TSharedRef<SWindow> FTraceInsightsModule::CreateRootWindow()
 
 TSharedRef<FTabManager::FLayout> FTraceInsightsModule::CreateDefaultLayout()
 {
-	TSharedRef<FTabManager::FLayout> DefaultLayout = FTabManager::NewLayout("UnrealInsightsLayout_v1.3");
+	TSharedRef<FTabManager::FLayout> DefaultLayout = FTabManager::NewLayout("UnrealInsightsLayout_v1.4");
 
 	AddAreaForSessionViewer(DefaultLayout);
 
