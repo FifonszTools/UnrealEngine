@@ -337,13 +337,38 @@ void FShadowSceneExtension::ReleaseCachedPreshadow(int32 CachedPreshadowIndex)
 
 void FShadowSceneExtension::InitExtension(FScene& InScene)
 {
-	// Prime so the first sweep doesn't read as a layout change and drop caches populated earlier in that same frame.
+	// Prime so the first frame doesn't read as a layout change.
 	LastSweptStateIndex = GetCSMDepthReuseStateIndex();
 }
 
 ISceneExtensionUpdater* FShadowSceneExtension::CreateUpdater()
 {
 	return new FUpdater(*this);
+}
+
+void FShadowSceneExtension::InvalidateCachesForCSMLayoutChange()
+{
+	const int32 CurrentStateIndex = GetCSMDepthReuseStateIndex();
+	if (LastSweptStateIndex == CurrentStateIndex)
+	{
+		return;
+	}
+	LastSweptStateIndex = CurrentStateIndex;
+
+	// A layout-cvar change alters which primitives a cascade gathers - IsCaptureResourceStale only covers depth-reuse captures.
+	// Local-light caches don't depend on the CSM layout cvars, so they are kept.
+	for (auto& Pair : CachedShadowMaps)
+	{
+		if (Scene.LightSceneData.LightSceneInfoCompact[Pair.Key].LightType != LightType_Directional)
+		{
+			continue;
+		}
+
+		for (FCachedShadowMapData& CachedData : Pair.Value)
+		{
+			CachedData.InvalidateCachedShadow();
+		}
+	}
 }
 
 void FShadowSceneExtension::RemoveExpiredCacheEntries(float CurrentRealTime)
@@ -357,20 +382,6 @@ void FShadowSceneExtension::RemoveExpiredCacheEntries(float CurrentRealTime)
 			if (ShadowMapData.ShadowMap.IsValid() && CurrentRealTime - ShadowMapData.LastUsedTime > 2.0f)
 			{
 				ShadowMapData.InvalidateCachedShadow();
-			}
-		}
-	}
-
-	// A layout-cvar change alters which primitives a cascade gathers, so cached maps go too - IsCaptureResourceStale only covers depth-reuse captures.
-	const int32 CurrentStateIndex = GetCSMDepthReuseStateIndex();
-	if (LastSweptStateIndex != CurrentStateIndex)
-	{
-		LastSweptStateIndex = CurrentStateIndex;
-		for (auto& Pair : CachedShadowMaps)
-		{
-			for (FCachedShadowMapData& CachedData : Pair.Value)
-			{
-				CachedData.InvalidateCachedShadow();
 			}
 		}
 	}

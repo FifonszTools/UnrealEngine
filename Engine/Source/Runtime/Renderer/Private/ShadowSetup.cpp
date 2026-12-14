@@ -7528,6 +7528,7 @@ void FSceneRenderer::CreateDynamicShadows(FDynamicShadowsTaskData& TaskData)
 	const bool bHairStrands = Scene->GetExtension<FHairStrandsSceneExtension>().HasInstances();
 	const FDirectionalLightSceneExtension& DirectionalLightExtension = Scene->GetExtension<FDirectionalLightSceneExtension>();
 	FShadowSceneExtension& ShadowSceneExtension = Scene->GetExtension<FShadowSceneExtension>();
+	ShadowSceneExtension.InvalidateCachesForCSMLayoutChange();
 
 	const bool bProjectEnablePointLightShadows = FReadOnlyCVARCache::EnablePointLightShadows(ShaderPlatform);
 	const bool bProjectEnableMovableSpotLightShadows = !bMobile || IsMobileMovableSpotlightShadowsEnabled(ShaderPlatform);

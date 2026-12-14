@@ -230,6 +230,9 @@ public:
 	 */
 	void RemoveExpiredCacheEntries(float CurrentRealTime);
 
+	/** Drops directional-light cached shadow maps after a CSM layout-cvar change. Call before this frame's cache mode decisions. */
+	void InvalidateCachesForCSMLayoutChange();
+
 	/**
 	 * Get the total memory used by all cached shadow maps.
 	 */
@@ -304,6 +307,6 @@ private:
 	/** Mutable: render-thread accessors mutate cache state through const member functions. */
 	mutable TMap<SceneData::FLightId, FShadowDepthCaptureState> CapturedViewStatePerLight;
 
-	/** StateIndex seen at the last sweep, so a layout-cvar change can drop cached maps once rather than per light. */
+	/** StateIndex seen at the last layout check, so a layout-cvar change drops cached maps once rather than per light. */
 	mutable int32 LastSweptStateIndex = 0;
 };
