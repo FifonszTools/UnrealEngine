@@ -25,7 +25,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogAgentMarkdownSkills, Log, All);
 
 static TAutoConsoleVariable<bool> CVarAgentMarkdownSkillsEnabled(
 	TEXT("AgentMarkdownSkills.Enabled"),
-	false,
+	true,
 	TEXT("Publishes the skills/<name>/SKILL.md bundles of mounted plugins as agent skills. A change takes effect immediately."));
 
 /** Publishes the Markdown skills of mounted plugins while AgentMarkdownSkills.Enabled is on; all operations run on the game thread. */
@@ -347,6 +347,8 @@ bool FMarkdownCodeOnlyUnmountTest::RunTest(const FString& Parameters)
 		{
 			return false;
 		}
+		// A host may deny a plugin's Markdown IDs as it mounts.
+		UAgentSkillToolset::SetSkillPathPermissionList() = FPathPermissionList();
 		TestFalse(TEXT("A mounted plugin's skill is not readable before its scan is published"), UAgentSkillToolset::GetSkills({ Id }).Contains(Id));
 		Provider.Controller->CompleteCurrentTask();
 		TestFalse(TEXT("Worker completion alone does not publish"), UAgentSkillToolset::GetSkills({ Id }).Contains(Id));
@@ -393,6 +395,7 @@ bool FMarkdownCodeOnlyUnmountTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("Unmounted plugin cannot be republished"), UAgentSkillToolset::ListSkills().Contains(Id));
 		TestTrue(TEXT("Plugin remount succeeds"), Plugins.MountExplicitlyLoadedPlugin(Name));
 		TestEqual(TEXT("Exactly one new mount notification on remount"), MountNotifications, 2);
+		UAgentSkillToolset::SetSkillPathPermissionList() = FPathPermissionList();
 		Provider.PublishNow();
 		TestTrue(TEXT("Remounted plugin republishes skill"), IsFixtureInstructions(UAgentSkillToolset::GetSkills({ Id }).FindRef(Id).Instructions));
 		TestTrue(TEXT("Remounted plugin unmount succeeds"), Plugins.UnmountExplicitlyLoadedPlugin(Name, &Failure));
