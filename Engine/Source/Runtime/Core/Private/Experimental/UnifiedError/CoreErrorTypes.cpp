@@ -6,6 +6,8 @@
 UE_DEFINE_ERROR_MODULE(UE::Core);
 UE_DEFINE_ERROR(UE::Core, ArgumentError);
 UE_DEFINE_ERROR(UE::Core, CancellationError);
+UE_DEFINE_ERROR(UE::Core, UnsupportedError);
+UE_DEFINE_ERROR(UE::Core, SystemError);
 
 namespace UE::Core
 {

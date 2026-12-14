@@ -5,6 +5,9 @@
 
 #include "CoreTypes.h"
 
+template <typename ValueType, typename ErrorType> class TValueOrError;
+namespace UE::UnifiedError { class FError; }
+
 /** 
  * File handle interface. 
 **/
@@ -106,6 +109,46 @@ public:
 	virtual void		ShrinkBuffers()
 	{
 	}
+
+	/**
+	 * Deallocates the storage of a range of the file without changing its size. The whole units of
+	 * IPlatformFile::GetDeallocationGranularity inside the range read back as zeros afterwards; other bytes of the range
+	 * may be zeroed or left as they are. Doesn't move the file position.
+	 * Open the handle with IPlatformFile::OpenWrite and bAppend = true, so the file isn't truncated. A mapping of the file
+	 * that must stay open during the call has to be opened with IPlatformFile::EOpenMappedFlags::AllowWrite and without
+	 * OpenForWrite, or the file can't be opened for writing.
+	 * The file must be sparse (see SetSparse), or UE::Core::ArgumentError is returned. Call SetSparse before the first
+	 * write. On some platforms a file made sparse after it was written through the same
+	 * handle doesn't report the freed storage until that handle is closed.
+	 * Never deallocate a range that is still memory mapped and in use. Other ranges of the file may stay mapped. What a
+	 * mapping of a deallocated range reads afterwards is undefined: zeros on some platforms, the old bytes on others.
+	 * @param Offset		Start of the range in bytes. Must be >= 0.
+	 * @param Length		Length of the range in bytes. Must be > 0, and Offset + Length must not exceed MAX_int64.
+	 *						The range is not clamped: the part past the end of the file is ignored and the file size
+	 *						never changes.
+	 * @return				Success if the platform call succeeded or there was nothing to deallocate. Success doesn't
+	 *						mean storage was freed (the range may hold no whole unit, or the file system may keep the
+	 *						blocks); use GetAllocatedSize to see what is allocated. Otherwise UE::Core::ArgumentError for
+	 *						an invalid range or a handle not open for writing, UE::Core::UnsupportedError if the platform
+	 *						or file can't deallocate, or UE::Core::SystemError with the error code of the failed call.
+	**/
+	CORE_API virtual TValueOrError<void, UE::UnifiedError::FError> DeallocateRange(int64 Offset, int64 Length);
+
+	/**
+	 * Can exceed Size(): storage is allocated in blocks, and some file systems preallocate past the end.
+	 * @return				The bytes of storage allocated to the file. Otherwise UE::Core::UnsupportedError if the
+	 *						platform or file can't tell, or UE::Core::SystemError with the error code of the failed call.
+	**/
+	CORE_API virtual TValueOrError<int64, UE::UnifiedError::FError> GetAllocatedSize();
+
+	/**
+	 * Marks the file as sparse, which some platforms require before DeallocateRange frees anything. The handle must be
+	 * open for writing.
+	 * @return				Success if the file is sparse or the platform doesn't need it. Otherwise UE::Core::ArgumentError
+	 *						for a handle not open for writing, UE::Core::UnsupportedError if the platform or file can't
+	 *						deallocate ranges, or UE::Core::SystemError with the error code of the failed call.
+	**/
+	CORE_API virtual TValueOrError<void, UE::UnifiedError::FError> SetSparse();
 
 public:
 	/////////// Utility Functions. These have a default implementation that uses the pure virtual operations.

@@ -813,6 +813,22 @@ public:
 	}
 
 	/**
+	 * Returns the granularity at which IFileHandle::DeallocateRange frees storage on the volume holding Path, which must
+	 * exist, or 0 if ranges can't be deallocated. Path may be a file or a directory. This is what the platform claims;
+	 * callers that depend on it should verify it per volume.
+	 */
+	virtual int64 GetDeallocationGranularity(const TCHAR* Path)
+	{
+		return 0;
+	}
+
+	/** Returns the bytes of storage allocated to a file, or -1 if unknown. */
+	virtual int64 GetAllocatedFileSize(const TCHAR* Filename)
+	{
+		return -1;
+	}
+
+	/**
 	 * Returns the number of bytes that are currently allowed to be written to throttled write storage (if the platform 
 	 * has such restrictions)
 	 * 

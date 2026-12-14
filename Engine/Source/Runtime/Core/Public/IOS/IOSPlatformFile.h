@@ -26,6 +26,8 @@ public:
 
 	CORE_API virtual bool FileExists(const TCHAR* Filename) override;
 	CORE_API virtual int64 FileSize(const TCHAR* Filename) override;
+	CORE_API virtual int64 GetDeallocationGranularity(const TCHAR* Path) override;
+	CORE_API virtual int64 GetAllocatedFileSize(const TCHAR* Filename) override;
 	CORE_API virtual bool DeleteFile(const TCHAR* Filename) override;
 	CORE_API virtual bool IsReadOnly(const TCHAR* Filename) override;
 	CORE_API virtual bool MoveFile(const TCHAR* To, const TCHAR* From) override;

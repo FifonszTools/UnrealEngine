@@ -18,6 +18,7 @@
 
 #include "Async/AsyncFileHandle.h"
 #include "Async/MappedFileHandle.h"
+#include "Experimental/UnifiedError/CoreErrorTypes.h"
 #include "Async/ParallelFor.h"
 #include "Misc/ScopeRWLock.h"
 
@@ -684,6 +685,21 @@ int64 IFileHandle::Size()
 	int64 Result = Tell();
 	Seek(Current);
 	return Result;
+}
+
+TValueOrError<void, UE::UnifiedError::FError> IFileHandle::DeallocateRange(int64 Offset, int64 Length)
+{
+	return MakeError(UE::Core::UnsupportedError());
+}
+
+TValueOrError<int64, UE::UnifiedError::FError> IFileHandle::GetAllocatedSize()
+{
+	return MakeError(UE::Core::UnsupportedError());
+}
+
+TValueOrError<void, UE::UnifiedError::FError> IFileHandle::SetSparse()
+{
+	return MakeError(UE::Core::UnsupportedError());
 }
 
 const TCHAR* IPlatformFile::GetPhysicalTypeName()

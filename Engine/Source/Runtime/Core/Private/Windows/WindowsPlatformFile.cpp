@@ -12,6 +12,7 @@
 #include "Containers/LockFreeList.h"
 #include "Containers/UnrealString.h"
 #include "CoreGlobals.h"
+#include "Experimental/UnifiedError/CoreErrorTypes.h"
 #include "CoreTypes.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/IPlatformFileManagedStorageWrapper.h"
@@ -29,6 +30,7 @@
 
 #include "Windows/AllowWindowsPlatformTypes.h" // Required immediately before MicrosoftAsyncIO.h and the block below it
 #include "Microsoft/MicrosoftAsyncIO.h"
+#include <winioctl.h>
 
 namespace FileConstants
 {
@@ -45,6 +47,54 @@ static FAutoConsoleVariableRef CVarEnableFileShareDeleteFlag(
 } // namespace FileConstants
 #include "Windows/HideWindowsPlatformTypes.h"
 
+namespace UE::WindowsPlatformFile::Private
+{
+	/** NTFS deallocates sparse ranges in compression units of this many clusters */
+	constexpr int64 ClustersPerCompressionUnit = 16;
+	/** The compression unit with the usual 4 KiB clusters, and the smallest one reported */
+	constexpr int64 MinDeallocationGranularity = 64 << 10;
+
+	/** DeviceIoControl that also works on a handle opened with FILE_FLAG_OVERLAPPED. GetLastError reports why it failed. */
+	static bool FileSystemControl(HANDLE FileHandle, DWORD ControlCode, void* InBuffer, DWORD InBufferSize)
+	{
+		OVERLAPPED Overlapped = {};
+		Overlapped.hEvent = CreateEventW(nullptr, /*bManualReset*/ true, /*bInitialState*/ false, nullptr);
+		if (Overlapped.hEvent == nullptr)
+		{
+			return false;
+		}
+
+		DWORD BytesReturned = 0;
+		BOOL bOk = DeviceIoControl(FileHandle, ControlCode, InBuffer, InBufferSize, nullptr, 0, &BytesReturned, &Overlapped);
+		if (!bOk && GetLastError() == ERROR_IO_PENDING)
+		{
+			bOk = GetOverlappedResult(FileHandle, &Overlapped, &BytesReturned, /*bWait*/ true);
+		}
+
+		const DWORD Error = bOk ? NO_ERROR : GetLastError();
+		CloseHandle(Overlapped.hEvent);
+		SetLastError(Error);
+		return bOk != 0;
+	}
+
+	/** Bytes allocated to an open file. For a sparse file that is what GetCompressedFileSizeW reports. */
+	static int64 GetAllocatedSize(HANDLE FileHandle)
+	{
+		FILE_COMPRESSION_INFO CompressionInfo = {};
+		if (GetFileInformationByHandleEx(FileHandle, FileCompressionInfo, &CompressionInfo, sizeof(CompressionInfo)))
+		{
+			return CompressionInfo.CompressedFileSize.QuadPart;
+		}
+
+		FILE_STANDARD_INFO StandardInfo = {};
+		if (GetFileInformationByHandleEx(FileHandle, FileStandardInfo, &StandardInfo, sizeof(StandardInfo)))
+		{
+			return StandardInfo.AllocationSize.QuadPart;
+		}
+
+		return -1;
+	}
+}
 
 static int32 GetFileShareDeleteFlagIfEnabled()
 {
@@ -457,6 +507,17 @@ public:
 		return FileSize;
 	}
 
+	virtual TValueOrError<int64, UE::UnifiedError::FError> GetAllocatedSize() override
+	{
+		check(IsValid());
+		const int64 AllocatedSize = UE::WindowsPlatformFile::Private::GetAllocatedSize(Handle);
+		if (AllocatedSize < 0)
+		{
+			return MakeError(UE::Core::SystemError(GetLastError()));
+		}
+		return MakeValue(AllocatedSize);
+	}
+
 	virtual bool Read(uint8* Dest, int64 BytesToRead) override
 	{
 		check(IsValid());
@@ -679,6 +740,19 @@ class FFileHandleWindows : public IFileHandle
 	 * NOTE: This is constrained to a subset of flags/attributes as noted on the ReOpenFile Windows API documentation.
 	 */
 	uint32 Flags;
+	/** Known to be sparse. Only true is kept: another handle can make the file sparse. */
+	bool bIsSparse = false;
+
+	bool IsSparse()
+	{
+		if (!bIsSparse)
+		{
+			FILE_BASIC_INFO BasicInfo = {};
+			bIsSparse = GetFileInformationByHandleEx(FileHandle, FileBasicInfo, &BasicInfo, sizeof(BasicInfo))
+				&& (BasicInfo.FileAttributes & FILE_ATTRIBUTE_SPARSE_FILE) != 0;
+		}
+		return bIsSparse;
+	}
 
 	FORCEINLINE bool UpdatedNonOverlappedPos()
 	{
@@ -1015,6 +1089,65 @@ public:
 		check(IsValid());
 		return FlushFileBuffers(FileHandle) != 0;
 	}
+	virtual TValueOrError<void, UE::UnifiedError::FError> DeallocateRange(int64 Offset, int64 Length) override
+	{
+		check(IsValid());
+		if (Offset < 0 || Length <= 0)
+		{
+			return MakeError(UE::Core::ArgumentError(Offset < 0 ? TEXT("Offset") : TEXT("Length"), Offset < 0 ? TEXT("must be >= 0") : TEXT("must be > 0")));
+		}
+		if (Length > MAX_int64 - Offset)
+		{
+			return MakeError(UE::Core::ArgumentError(TEXT("Length"), TEXT("Offset + Length must not exceed MAX_int64")));
+		}
+		if ((DesiredAccess & GENERIC_WRITE) == 0)
+		{
+			return MakeError(UE::Core::ArgumentError(TEXT("this"), TEXT("the handle is not open for writing")));
+		}
+		// FSCTL_SET_ZERO_DATA on a file that isn't sparse writes zeros over the range and frees nothing
+		if (!IsSparse())
+		{
+			return MakeError(UE::Core::ArgumentError(TEXT("this"), TEXT("the file is not sparse, call SetSparse first")));
+		}
+
+		// NTFS only frees whole allocation units of the sparse file (64 KiB in practice), and zeroes the rest of the range
+		FILE_ZERO_DATA_INFORMATION ZeroData = {};
+		ZeroData.FileOffset.QuadPart = Offset;
+		ZeroData.BeyondFinalZero.QuadPart = Offset + Length;
+		if (!UE::WindowsPlatformFile::Private::FileSystemControl(FileHandle, FSCTL_SET_ZERO_DATA, &ZeroData, sizeof(ZeroData)))
+		{
+			return MakeError(UE::Core::SystemError(GetLastError()));
+		}
+		return MakeValue();
+	}
+	virtual TValueOrError<int64, UE::UnifiedError::FError> GetAllocatedSize() override
+	{
+		check(IsValid());
+		const int64 AllocatedSize = UE::WindowsPlatformFile::Private::GetAllocatedSize(FileHandle);
+		if (AllocatedSize < 0)
+		{
+			return MakeError(UE::Core::SystemError(GetLastError()));
+		}
+		return MakeValue(AllocatedSize);
+	}
+	virtual TValueOrError<void, UE::UnifiedError::FError> SetSparse() override
+	{
+		check(IsValid());
+		if ((DesiredAccess & GENERIC_WRITE) == 0)
+		{
+			return MakeError(UE::Core::ArgumentError(TEXT("this"), TEXT("the handle is not open for writing")));
+		}
+
+		// Works while the file is mapped. Without it FSCTL_SET_ZERO_DATA writes zeros instead of deallocating.
+		FILE_SET_SPARSE_BUFFER SparseBuffer = {};
+		SparseBuffer.SetSparse = 1;
+		if (!UE::WindowsPlatformFile::Private::FileSystemControl(FileHandle, FSCTL_SET_SPARSE, &SparseBuffer, sizeof(SparseBuffer)))
+		{
+			return MakeError(UE::Core::SystemError(GetLastError()));
+		}
+		bIsSparse = true;
+		return MakeValue();
+	}
 	virtual bool Truncate(int64 NewSize) override
 	{
 		// SetEndOfFile isn't an overlapped operation, so we need to call UpdatedNonOverlappedPos after seeking to ensure that the file pointer is in the correct place
@@ -1295,6 +1428,59 @@ bool FWindowsPlatformFile::FileExists(const TCHAR* Filename)
 		return true;
 	}
 	return false;
+}
+
+int64 FWindowsPlatformFile::GetDeallocationGranularity(const TCHAR* Path)
+{
+	// The volume root is a prefix of the path plus at most a trailing separator, and GetVolumePathNameW fails rather than
+	// report the size it needs
+	FNormalizedFilename NormalizedPath(Path);
+	TArray<WCHAR, TInlineAllocator<MAX_PATH + 1>> VolumeRootBuffer;
+	VolumeRootBuffer.SetNumZeroed(NormalizedPath.Len() + 2);
+	const WCHAR* VolumeRoot = VolumeRootBuffer.GetData();
+	if (!GetVolumePathNameW(*NormalizedPath, VolumeRootBuffer.GetData(), DWORD(VolumeRootBuffer.Num())))
+	{
+		return 0;
+	}
+
+	DWORD FileSystemFlags = 0;
+	if (!GetVolumeInformationW(VolumeRoot, nullptr, 0, nullptr, nullptr, &FileSystemFlags, nullptr, 0) ||
+		(FileSystemFlags & FILE_SUPPORTS_SPARSE_FILES) == 0)
+	{
+		// FAT and exFAT have no sparse files
+		return 0;
+	}
+
+	DWORD SectorsPerCluster = 0;
+	DWORD BytesPerSector = 0;
+	DWORD FreeClusters = 0;
+	DWORD TotalClusters = 0;
+	if (!GetDiskFreeSpaceW(VolumeRoot, &SectorsPerCluster, &BytesPerSector, &FreeClusters, &TotalClusters))
+	{
+		return UE::WindowsPlatformFile::Private::MinDeallocationGranularity;
+	}
+
+	const int64 ClusterSize = int64(SectorsPerCluster) * int64(BytesPerSector);
+	return FMath::Max<int64>(UE::WindowsPlatformFile::Private::MinDeallocationGranularity, ClusterSize * UE::WindowsPlatformFile::Private::ClustersPerCompressionUnit);
+}
+
+int64 FWindowsPlatformFile::GetAllocatedFileSize(const TCHAR* Filename)
+{
+	FNormalizedFilename NormalizedFilename(Filename);
+	const DWORD Attributes = GetFileAttributesW(*NormalizedFilename);
+	if (Attributes == INVALID_FILE_ATTRIBUTES || (Attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+	{
+		return -1;
+	}
+
+	// Unlike FSCTL_QUERY_ALLOCATED_RANGES, this is not affected by the file being mapped
+	DWORD SizeHigh = 0;
+	const DWORD SizeLow = GetCompressedFileSizeW(*NormalizedFilename, &SizeHigh);
+	if (SizeLow == INVALID_FILE_SIZE && GetLastError() != NO_ERROR)
+	{
+		return -1;
+	}
+	return (int64(SizeHigh) << 32) | int64(SizeLow);
 }
 
 int64 FWindowsPlatformFile::FileSize(const TCHAR* Filename)

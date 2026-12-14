@@ -6,6 +6,7 @@
 =============================================================================*/
 
 #include "Apple/ApplePlatformFile.h"
+#include "Apple/ApplePlatformFilePrivate.h"
 
 #if PLATFORM_MAC
 #include "Apple/ScopeAutoreleasePool.h"
@@ -18,6 +19,7 @@
 #include "Containers/UnrealString.h"
 #include "Containers/StringConv.h"
 #include "CoreGlobals.h"
+#include "Experimental/UnifiedError/CoreErrorTypes.h"
 #include "HAL/CriticalSection.h"
 #include "HAL/PlatformFile.h"
 #include "HAL/PlatformFileCommon.h"
@@ -28,6 +30,8 @@
 #include "HAL/DiskUtilizationTracker.h"
 #include "Templates/Function.h"
 #include <sys/stat.h>
+#include <sys/mount.h>
+#include <fcntl.h>
 
 #include "Async/MappedFileHandle.h"
 #include <sys/mman.h>
@@ -367,6 +371,37 @@ public:
 		do { Result = ftruncate(FileHandle, NewSize); } while (Result < 0 && errno == EINTR);
 		return Result == 0;
 	}
+	virtual TValueOrError<void, UE::UnifiedError::FError> DeallocateRange(int64 Offset, int64 Length) override
+	{
+		check(IsValid());
+		if (bReadOnly)
+		{
+			return MakeError(UE::Core::ArgumentError(TEXT("this"), TEXT("the handle is not open for writing")));
+		}
+		return UE::ApplePlatformFile::Private::DeallocateFileRange(FileHandle, Offset, Length);
+	}
+	virtual TValueOrError<int64, UE::UnifiedError::FError> GetAllocatedSize() override
+	{
+		check(IsValid());
+		// Reopening an evicted descriptor may fail without setting errno
+		errno = 0;
+		FFileHandleRegistryReadTracker TrackRead(GFileRegistry, *this, bReadOnly);
+		if (bReadOnly && !TrackRead.IsValid())
+		{
+			return MakeError(UE::Core::SystemError(uint32(errno != 0 ? errno : EBADF)));
+		}
+		return UE::ApplePlatformFile::Private::GetAllocatedFileSize(FileHandle);
+	}
+	// Files need no flag before ranges can be deallocated
+	virtual TValueOrError<void, UE::UnifiedError::FError> SetSparse() override
+	{
+		check(IsValid());
+		if (bReadOnly)
+		{
+			return MakeError(UE::Core::ArgumentError(TEXT("this"), TEXT("the handle is not open for writing")));
+		}
+		return MakeValue();
+	}
 	virtual int64 Size() override
 	{
 		if (bReadOnly)
@@ -618,6 +653,110 @@ int64 FApplePlatformFile::FileSize(const TCHAR* Filename)
 		FileInfo.st_size = -1;
 	}
 	return FileInfo.st_size;
+}
+namespace UE::ApplePlatformFile::Private
+{
+	/** Used when the file system doesn't report its block size */
+	constexpr int64 DefaultFileSystemBlockSize = 4096;
+
+	TValueOrError<void, UE::UnifiedError::FError> DeallocateFileRange(int32 FileDescriptor, int64 Offset, int64 Length)
+	{
+		if (Offset < 0 || Length <= 0)
+		{
+			return MakeError(UE::Core::ArgumentError(Offset < 0 ? TEXT("Offset") : TEXT("Length"), Offset < 0 ? TEXT("must be >= 0") : TEXT("must be > 0")));
+		}
+		if (Length > MAX_int64 - Offset)
+		{
+			return MakeError(UE::Core::ArgumentError(TEXT("Length"), TEXT("Offset + Length must not exceed MAX_int64")));
+		}
+#if defined(F_PUNCHHOLE)
+		if (FileDescriptor < 0)
+		{
+			return MakeError(UE::Core::SystemError(uint32(EBADF)));
+		}
+
+		// F_PUNCHHOLE fails with EINVAL unless the offset and length are multiples of the file system block size, so only
+		// the whole blocks inside the range are deallocated. It also needs a descriptor open for writing.
+		struct statfs FsInfo;
+		if (fstatfs(FileDescriptor, &FsInfo) != 0)
+		{
+			return MakeError(UE::Core::SystemError(uint32(errno)));
+		}
+		// Same fallback as GetDeallocationGranularity, so a volume that claims support doesn't then fail every call
+		const int64 BlockSize = FsInfo.f_bsize > 0 ? int64(FsInfo.f_bsize) : DefaultFileSystemBlockSize;
+		// Counted in blocks first, as rounding Offset up in bytes can overflow near MAX_int64
+		const int64 FirstBlock = Offset / BlockSize + (Offset % BlockSize != 0 ? 1 : 0);
+		const int64 EndBlock = (Offset + Length) / BlockSize;
+		if (EndBlock <= FirstBlock)
+		{
+			return MakeValue();
+		}
+		const int64 AlignedBegin = FirstBlock * BlockSize;
+		const int64 AlignedEnd = EndBlock * BlockSize;
+
+		struct fpunchhole PunchHole = {};
+		PunchHole.fp_offset = off_t(AlignedBegin);
+		PunchHole.fp_length = off_t(AlignedEnd - AlignedBegin);
+		int Result = 0;
+		do { Result = fcntl(FileDescriptor, F_PUNCHHOLE, &PunchHole); } while (Result < 0 && errno == EINTR);
+		if (Result != 0)
+		{
+			return MakeError(errno == ENOTSUP ? UE::Core::UnsupportedError() : UE::Core::SystemError(uint32(errno)));
+		}
+		return MakeValue();
+#else
+		return MakeError(UE::Core::UnsupportedError());
+#endif
+	}
+
+	TValueOrError<int64, UE::UnifiedError::FError> GetAllocatedFileSize(int32 FileDescriptor)
+	{
+		struct stat FileInfo;
+		if (FileDescriptor < 0)
+		{
+			return MakeError(UE::Core::SystemError(uint32(EBADF)));
+		}
+		if (fstat(FileDescriptor, &FileInfo) != 0)
+		{
+			return MakeError(UE::Core::SystemError(uint32(errno)));
+		}
+		return MakeValue(int64(FileInfo.st_blocks) * StatBlockSize);
+	}
+
+	int64 GetDeallocationGranularity(const char* PlatformPath)
+	{
+#if defined(F_PUNCHHOLE)
+		struct statfs FsInfo;
+		if (statfs(PlatformPath, &FsInfo) != 0)
+		{
+			return 0;
+		}
+
+		// F_PUNCHHOLE is supported by APFS. HFS+, FAT and exFAT volumes don't support it.
+		if (FCStringAnsi::Strcmp(FsInfo.f_fstypename, "apfs") != 0)
+		{
+			return 0;
+		}
+
+		return FsInfo.f_bsize > 0 ? int64(FsInfo.f_bsize) : DefaultFileSystemBlockSize;
+#else
+		return 0;
+#endif
+	}
+}
+
+int64 FApplePlatformFile::GetDeallocationGranularity(const TCHAR* Path)
+{
+	return UE::ApplePlatformFile::Private::GetDeallocationGranularity(TCHAR_TO_UTF8(*NormalizeFilename(Path)));
+}
+int64 FApplePlatformFile::GetAllocatedFileSize(const TCHAR* Filename)
+{
+	struct stat FileInfo;
+	if (Stat(Filename, &FileInfo) != 0 || S_ISDIR(FileInfo.st_mode))
+	{
+		return -1;
+	}
+	return int64(FileInfo.st_blocks) * UE::ApplePlatformFile::Private::StatBlockSize;
 }
 bool FApplePlatformFile::DeleteFile(const TCHAR* Filename)
 {

@@ -5,17 +5,24 @@
 #include "Async/MappedFileHandle.h"
 #include "Async/Mutex.h"
 #include "AutoRTFM.h"
+#include "Containers/ArrayView.h"
 #include "Containers/LruCache.h"
 #include "Containers/StringConv.h"
 #include "CoreGlobals.h"
+#include "Experimental/UnifiedError/CoreErrorTypes.h"
 #include "GenericPlatform/GenericPlatformProcess.h"
 #include "HAL/PlatformOutputDevices.h"
 #include "HAL/PlatformTime.h"
 #include "Logging/LogMacros.h"
 #include "Misc/OutputDeviceRedirector.h"
+#include "Misc/AssertionMacros.h"
 #include "Misc/Paths.h"
 #include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/vfs.h>
+#if PLATFORM_LINUX
+#include <linux/falloc.h>
+#endif
 
 #include "HAL/PlatformFileCommon.h"
 #include "HAL/PlatformFileManager.h"
@@ -30,6 +37,19 @@ DEFINE_LOG_CATEGORY_STATIC(LogUnixPlatformFile, Log, All);
 
 // make an FTimeSpan object that represents the "epoch" for time_t (from a stat struct)
 const FDateTime UnixEpoch(1970, 1, 1);
+
+namespace UE::UnixPlatformFile::Private
+{
+	/** Unit of st_blocks */
+	constexpr int64 StatBlockSize = 512;
+	/** Used when the file system doesn't report its block size */
+	constexpr int64 DefaultFileSystemBlockSize = 4096;
+	/** statfs f_type of FAT and exFAT volumes */
+	constexpr uint32 MsdosSuperMagic = 0x4d44;
+	constexpr uint32 ExfatSuperMagic = 0x2011BAB0;
+	/** statfs f_type of file systems known to deallocate ranges with FALLOC_FL_PUNCH_HOLE: ext4, f2fs, xfs, btrfs, tmpfs, overlayfs */
+	constexpr uint32 PunchHoleFileSystems[] = { 0xEF53, 0xF2F52010, 0x58465342, 0x9123683E, 0x01021994, 0x794C7630 };
+}
 
 class FFileHandleUnix;
 
@@ -372,6 +392,63 @@ public:
 		int Result = 0;
 		do { Result = ftruncate(FileHandle, NewSize); } while (Result < 0 && errno == EINTR);
 		return Result == 0;
+	}
+
+	virtual TValueOrError<void, UE::UnifiedError::FError> DeallocateRange(int64 Offset, int64 Length) override
+	{
+		check(IsValid());
+		if (Offset < 0 || Length <= 0)
+		{
+			return MakeError(UE::Core::ArgumentError(Offset < 0 ? TEXT("Offset") : TEXT("Length"), Offset < 0 ? TEXT("must be >= 0") : TEXT("must be > 0")));
+		}
+		if (Length > MAX_int64 - Offset)
+		{
+			return MakeError(UE::Core::ArgumentError(TEXT("Length"), TEXT("Offset + Length must not exceed MAX_int64")));
+		}
+		if (!FileOpenAsWrite)
+		{
+			return MakeError(UE::Core::ArgumentError(TEXT("this"), TEXT("the handle is not open for writing")));
+		}
+#if defined(FALLOC_FL_PUNCH_HOLE) && defined(FALLOC_FL_KEEP_SIZE)
+		int Result = 0;
+		do { Result = fallocate(FileHandle, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, Offset, Length); } while (Result < 0 && errno == EINTR);
+		if (Result != 0)
+		{
+			return MakeError(errno == EOPNOTSUPP ? UE::Core::UnsupportedError() : UE::Core::SystemError(uint32(errno)));
+		}
+		return MakeValue();
+#else
+		return MakeError(UE::Core::UnsupportedError());
+#endif
+	}
+
+	virtual TValueOrError<int64, UE::UnifiedError::FError> GetAllocatedSize() override
+	{
+		check(IsValid());
+		// Reopening an evicted descriptor may fail without setting errno
+		errno = 0;
+		FFileHandleRegistryReadTracker TrackRead(GFileRegistry, *this, !FileOpenAsWrite);
+		if (!FileOpenAsWrite && !TrackRead.IsValid())
+		{
+			return MakeError(UE::Core::SystemError(uint32(errno != 0 ? errno : EBADF)));
+		}
+		struct stat FileInfo;
+		if (fstat(FileHandle, &FileInfo) != 0)
+		{
+			return MakeError(UE::Core::SystemError(uint32(errno)));
+		}
+		return MakeValue(int64(FileInfo.st_blocks) * UE::UnixPlatformFile::Private::StatBlockSize);
+	}
+
+	// Files need no flag before ranges can be deallocated
+	virtual TValueOrError<void, UE::UnifiedError::FError> SetSparse() override
+	{
+		check(IsValid());
+		if (!FileOpenAsWrite)
+		{
+			return MakeError(UE::Core::ArgumentError(TEXT("this"), TEXT("the handle is not open for writing")));
+		}
+		return MakeValue();
 	}
 
 	virtual int64 Size() override
@@ -1463,6 +1540,60 @@ IFileHandle* FUnixPlatformFile::OpenRead(const TCHAR* Filename, bool bAllowWrite
 {
 	// let the file registry manage read files
 	return GFileRegistry.InitialOpenFile(*NormalizeFilename(Filename, false));
+}
+
+int64 FUnixPlatformFile::GetDeallocationGranularity(const TCHAR* Path)
+{
+#if defined(FALLOC_FL_PUNCH_HOLE) && defined(FALLOC_FL_KEEP_SIZE)
+	const FString NormalizedPath = NormalizeFilename(Path, false);
+	struct statfs FsInfo;
+	if (statfs(TCHAR_TO_UTF8(*NormalizedPath), &FsInfo) != 0)
+	{
+		return 0;
+	}
+
+	// FAT and exFAT can't punch holes. Other file systems are assumed to, and callers verify it with a real punch: wrongly
+	// reporting 0 would turn off memory mapping from the volume, which mobile depends on.
+	// f_type is 32 bits wide on some ABIs, and sign extending it would break the f2fs and btrfs comparisons.
+	const uint32 FsType = uint32(FsInfo.f_type);
+	if (FsType == UE::UnixPlatformFile::Private::MsdosSuperMagic || FsType == UE::UnixPlatformFile::Private::ExfatSuperMagic)
+	{
+		return 0;
+	}
+
+	const bool bKnownPunchHoleFileSystem = TConstArrayView<uint32>(UE::UnixPlatformFile::Private::PunchHoleFileSystems).Contains(FsType);
+	if (!ensureMsgf(bKnownPunchHoleFileSystem, TEXT("File system type 0x%08x of '%s' is not known to support deallocating ranges"), FsType, *NormalizedPath))
+	{
+		UE_LOGF(LogUnixPlatformFile, Warning, "File system type 0x%08x of '%ls' is not known to support deallocating ranges", FsType, *NormalizedPath);
+	}
+
+	// f_bsize is the optimal transfer size, which can exceed the allocation unit; f_frsize is the allocation unit
+	const int64 BlockSize = FsInfo.f_frsize > 0 ? int64(FsInfo.f_frsize) : int64(FsInfo.f_bsize);
+	return BlockSize > 0 ? BlockSize : UE::UnixPlatformFile::Private::DefaultFileSystemBlockSize;
+#else
+	return 0;
+#endif
+}
+
+int64 FUnixPlatformFile::GetAllocatedFileSize(const TCHAR* Filename)
+{
+	FString CaseSensitiveFilename;
+	FString NormalizedFilename = NormalizeFilename(Filename, false);
+#if !UNIX_PLATFORM_FILE_SPEEDUP_FILE_OPERATIONS
+	if (!GCaseInsensMapper.MapCaseInsensitiveFile(NormalizedFilename, CaseSensitiveFilename))
+	{
+		return -1;
+	}
+#else
+	CaseSensitiveFilename = MoveTemp(NormalizedFilename);
+#endif
+
+	struct stat FileInfo;
+	if (stat(TCHAR_TO_UTF8(*CaseSensitiveFilename), &FileInfo) != 0 || S_ISDIR(FileInfo.st_mode))
+	{
+		return -1;
+	}
+	return int64(FileInfo.st_blocks) * UE::UnixPlatformFile::Private::StatBlockSize;
 }
 
 FFileOpenResult FUnixPlatformFile::OpenRead(const TCHAR* Filename, EOpenReadFlags Flags)

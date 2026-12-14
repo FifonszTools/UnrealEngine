@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "IOS/IOSPlatformFile.h"
+#include "Apple/ApplePlatformFilePrivate.h"
 
 #include "Apple/AppleStringUtils.h"
 #include "Apple/ScopeAutoreleasePool.h"
@@ -14,6 +15,7 @@
 #include "Apple/ApplePlatformMisc.h"
 #include "HAL/PlatformTLS.h"
 #include "Containers/StringConv.h"
+#include "Experimental/UnifiedError/CoreErrorTypes.h"
 #include "HAL/PlatformTime.h"
 #include "Templates/Function.h"
 #include "HAL/CriticalSection.h"
@@ -342,6 +344,42 @@ public:
 		return Result == 0;
 	}
 
+	virtual TValueOrError<void, UE::UnifiedError::FError> DeallocateRange(int64 Offset, int64 Length) override
+	{
+#if MANAGE_FILE_HANDLES_IOS
+		// Managed handles are opened for reading
+		if (IsManaged())
+		{
+			return MakeError(UE::Core::ArgumentError(TEXT("this"), TEXT("the handle is not open for writing")));
+		}
+#endif
+		return UE::ApplePlatformFile::Private::DeallocateFileRange(FileHandle, Offset, Length);
+	}
+
+	virtual TValueOrError<int64, UE::UnifiedError::FError> GetAllocatedSize() override
+	{
+#if MANAGE_FILE_HANDLES_IOS
+		if (IsManaged())
+		{
+			ActivateSlot();
+		}
+#endif
+		return UE::ApplePlatformFile::Private::GetAllocatedFileSize(FileHandle);
+	}
+
+	// Files need no flag before ranges can be deallocated
+	virtual TValueOrError<void, UE::UnifiedError::FError> SetSparse() override
+	{
+#if MANAGE_FILE_HANDLES_IOS
+		// Managed handles are opened for reading
+		if (IsManaged())
+		{
+			return MakeError(UE::Core::ArgumentError(TEXT("this"), TEXT("the handle is not open for writing")));
+		}
+#endif
+		return MakeValue();
+	}
+
 	virtual int64 Size( ) override
 	{
 #if MANAGE_FILE_HANDLES_IOS
@@ -633,6 +671,39 @@ bool FIOSPlatformFile::FileExists(const TCHAR* Filename)
 	}
 
 	return S_ISREG(FileInfo.st_mode);
+}
+
+int64 FIOSPlatformFile::GetDeallocationGranularity(const TCHAR* Path)
+{
+	// Writable data lives where OpenWrite and CreateDirectory put it, which depends on bCreatePublicFiles when they ran
+	const FString NormalizedPath = NormalizeFilename(Path);
+	for (const bool bPublic : { bCreatePublicFiles, !bCreatePublicFiles })
+	{
+		const FString PlatformPath = ConvertToPlatformPath(NormalizedPath, true, bPublic);
+		struct stat Info;
+		if (stat(TCHAR_TO_UTF8(*PlatformPath), &Info) == 0)
+		{
+			return UE::ApplePlatformFile::Private::GetDeallocationGranularity(TCHAR_TO_UTF8(*PlatformPath));
+		}
+	}
+	return 0;
+}
+
+int64 FIOSPlatformFile::GetAllocatedFileSize(const TCHAR* Filename)
+{
+	struct stat FileInfo;
+	const FString NormalizedFilename = NormalizeFilename(Filename);
+	if (stat(TCHAR_TO_UTF8(*ConvertToPlatformPath(NormalizedFilename, false, false)), &FileInfo) == -1 &&
+		stat(TCHAR_TO_UTF8(*ConvertToPlatformPath(NormalizedFilename, true, false)), &FileInfo) == -1 &&
+		stat(TCHAR_TO_UTF8(*ConvertToPlatformPath(NormalizedFilename, true, true)), &FileInfo) == -1)
+	{
+		return -1;
+	}
+	if (S_ISDIR(FileInfo.st_mode))
+	{
+		return -1;
+	}
+	return int64(FileInfo.st_blocks) * UE::ApplePlatformFile::Private::StatBlockSize;
 }
 
 int64 FIOSPlatformFile::FileSize(const TCHAR* Filename)

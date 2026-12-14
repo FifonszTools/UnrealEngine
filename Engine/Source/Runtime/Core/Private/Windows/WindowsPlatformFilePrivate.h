@@ -49,6 +49,8 @@ public:
 
 	virtual bool FileExists(const TCHAR* Filename) override;
 	virtual int64 FileSize(const TCHAR* Filename) override;
+	virtual int64 GetDeallocationGranularity(const TCHAR* Path) override;
+	virtual int64 GetAllocatedFileSize(const TCHAR* Filename) override;
 	virtual bool DeleteFile(const TCHAR* Filename) override;
 	virtual bool IsReadOnly(const TCHAR* Filename) override;
 	virtual bool MoveFile(const TCHAR* To, const TCHAR* From) override;

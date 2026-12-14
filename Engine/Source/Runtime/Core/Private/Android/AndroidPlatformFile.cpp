@@ -9,6 +9,7 @@
 
 #if USE_ANDROID_FILE
 #include "Misc/App.h"
+#include "Misc/AssertionMacros.h"
 #include "Misc/Paths.h"
 #include "Android/AndroidJniGameActivity.h"
 #include "HAL/IConsoleManager.h"
@@ -20,11 +21,15 @@
 #include <android/storage_manager.h>
 #include <android/fdsan.h>
 #include "Android/AndroidJava.h"
+#include "Containers/ArrayView.h"
 #include "Containers/Map.h"
+#include "Experimental/UnifiedError/CoreErrorTypes.h"
 #include "ProfilingDebugging/PlatformFileTrace.h"
 #include "HAL/DiskUtilizationTracker.h"
 #include <limits>
 #include <sys/mman.h>
+#include <sys/vfs.h>
+#include <linux/falloc.h>
 #include "Misc/ScopeLock.h"
 #include "Misc/ScopeExit.h"
 #include <Async/MappedFileHandle.h>
@@ -55,12 +60,27 @@ DEFINE_LOG_CATEGORY_STATIC(LogAndroidFile, Log, All);
 	#define __pread(_fd, _buf, _count, _offset)		pread64(_fd, _buf, _count, _offset)
 	#define __pwrite(_fd, _buf, _count, _offset)	pwrite64(_fd, _buf, _count, _offset)
 	#define __ftruncate(_fd, _length)				ftruncate64(_fd, _length)
+	#define __fallocate(_fd, _mode, _offset, _length)	fallocate64(_fd, _mode, _offset, _length)
 #else
 	#define __lseek(_fd, _offset, _whence)			lseek(_fd, _offset, _whence)
 	#define __pread(_fd, _buf, _count, _offset)		pread(_fd, _buf, _count, _offset)
 	#define __pwrite(_fd, _buf, _count, _offset)	pwrite(_fd, _buf, _count, _offset)
 	#define __ftruncate(_fd, _length)				ftruncate(_fd, _length)
+	#define __fallocate(_fd, _mode, _offset, _length)	fallocate(_fd, _mode, _offset, _length)
 #endif
+
+namespace UE::AndroidPlatformFile::Private
+{
+	/** Unit of st_blocks */
+	constexpr int64 StatBlockSize = 512;
+	/** Used when the file system doesn't report its block size */
+	constexpr int64 DefaultFileSystemBlockSize = 4096;
+	/** statfs f_type of FAT and exFAT volumes */
+	constexpr uint32 MsdosSuperMagic = 0x4d44;
+	constexpr uint32 ExfatSuperMagic = 0x2011BAB0;
+	/** statfs f_type of file systems known to deallocate ranges with FALLOC_FL_PUNCH_HOLE: ext4, f2fs, xfs, btrfs, tmpfs, overlayfs */
+	constexpr uint32 PunchHoleFileSystems[] = { 0xEF53, 0xF2F52010, 0x58465342, 0x9123683E, 0x01021994, 0x794C7630 };
+}
 
 // make an FTimeSpan object that represents the "epoch" for time_t (from a stat struct)
 const FDateTime AndroidEpoch(1970, 1, 1);
@@ -396,6 +416,13 @@ public:
 		check(File.IsValid() && File->Handle.IsValid());
 	}
 
+	// Assets, the APK and OBBs share read-only descriptors, which must not be written to
+	bool IsOpenForWrite() const
+	{
+		const int AccessMode = fcntl(File->Handle.Get(), F_GETFL);
+		return AccessMode >= 0 && (AccessMode & O_ACCMODE) != O_RDONLY;
+	}
+
 	// Invalid handle.
 	FFileHandleAndroid()
 		: File(MakeShareable(new FileReference()))
@@ -679,9 +706,8 @@ public:
 	virtual bool Truncate(int64 NewSize) override
 	{
 		CheckValid();
-		if (nullptr != File->Asset)
+		if (!IsOpenForWrite())
 		{
-			// Can't write to assets.
 			return false;
 		}
 
@@ -699,6 +725,59 @@ public:
 	virtual int64 Size() override
 	{
 		return Length;
+	}
+
+	virtual TValueOrError<void, UE::UnifiedError::FError> DeallocateRange(int64 Offset, int64 InLength) override
+	{
+		CheckValid();
+		if (Offset < 0 || InLength <= 0)
+		{
+			return MakeError(UE::Core::ArgumentError(Offset < 0 ? TEXT("Offset") : TEXT("Length"), Offset < 0 ? TEXT("must be >= 0") : TEXT("must be > 0")));
+		}
+		if (InLength > MAX_int64 - Offset)
+		{
+			return MakeError(UE::Core::ArgumentError(TEXT("Length"), TEXT("Offset + Length must not exceed MAX_int64")));
+		}
+		if (!IsOpenForWrite())
+		{
+			return MakeError(UE::Core::ArgumentError(TEXT("this"), TEXT("the handle is not open for writing")));
+		}
+
+		int Result = 0;
+		do { Result = __fallocate(File->Handle.Get(), FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, Start + Offset, InLength); } while (Result < 0 && errno == EINTR);
+		if (Result != 0)
+		{
+			return MakeError(errno == EOPNOTSUPP ? UE::Core::UnsupportedError() : UE::Core::SystemError(uint32(errno)));
+		}
+		return MakeValue();
+	}
+
+	virtual TValueOrError<int64, UE::UnifiedError::FError> GetAllocatedSize() override
+	{
+		CheckValid();
+		// Assets and OBB entries share the archive's descriptor
+		if (nullptr != File->Asset || Start != 0)
+		{
+			return MakeError(UE::Core::UnsupportedError());
+		}
+
+		struct stat FileInfo;
+		if (fstat(File->Handle.Get(), &FileInfo) != 0)
+		{
+			return MakeError(UE::Core::SystemError(uint32(errno)));
+		}
+		return MakeValue(int64(FileInfo.st_blocks) * UE::AndroidPlatformFile::Private::StatBlockSize);
+	}
+
+	// Files need no flag before ranges can be deallocated
+	virtual TValueOrError<void, UE::UnifiedError::FError> SetSparse() override
+	{
+		CheckValid();
+		if (!IsOpenForWrite())
+		{
+			return MakeError(UE::Core::ArgumentError(TEXT("this"), TEXT("the handle is not open for writing")));
+		}
+		return MakeValue();
 	}
 
 private:
@@ -1888,6 +1967,54 @@ public:
 	{
 		const bool bAllowAssets = false;
 		return FileSize(Filename, bAllowAssets);
+	}
+
+	virtual int64 GetDeallocationGranularity(const TCHAR* Path) override
+	{
+		FString LocalPath;
+		FString AssetPath;
+		const bool bForceAllowLocal = false;
+		PathToAndroidPaths(LocalPath, AssetPath, Path, bForceAllowLocal);
+
+		struct statfs FsInfo;
+		if (LocalPath.IsEmpty() || statfs(TCHAR_TO_UTF8(*LocalPath), &FsInfo) != 0)
+		{
+			return 0;
+		}
+
+		// FAT and exFAT can't punch holes. Other file systems are assumed to, and callers verify it with a real punch: wrongly
+		// reporting 0 would turn off memory mapping from the volume, which mobile depends on.
+		// f_type is 32 bits wide on some ABIs, and sign extending it would break the f2fs and btrfs comparisons.
+		const uint32 FsType = uint32(FsInfo.f_type);
+		if (FsType == UE::AndroidPlatformFile::Private::MsdosSuperMagic || FsType == UE::AndroidPlatformFile::Private::ExfatSuperMagic)
+		{
+			return 0;
+		}
+
+		const bool bKnownPunchHoleFileSystem = TConstArrayView<uint32>(UE::AndroidPlatformFile::Private::PunchHoleFileSystems).Contains(FsType);
+		if (!ensureMsgf(bKnownPunchHoleFileSystem, TEXT("File system type 0x%08x of '%s' is not known to support deallocating ranges"), FsType, *LocalPath))
+		{
+			UE_LOGF(LogAndroidFile, Warning, "File system type 0x%08x of '%ls' is not known to support deallocating ranges", FsType, *LocalPath);
+		}
+
+		// f_bsize is the optimal transfer size, which can exceed the allocation unit; f_frsize is the allocation unit
+		const int64 BlockSize = FsInfo.f_frsize > 0 ? int64(FsInfo.f_frsize) : int64(FsInfo.f_bsize);
+		return BlockSize > 0 ? BlockSize : UE::AndroidPlatformFile::Private::DefaultFileSystemBlockSize;
+	}
+
+	virtual int64 GetAllocatedFileSize(const TCHAR* Filename) override
+	{
+		FString LocalPath;
+		FString AssetPath;
+		const bool bForceAllowLocal = false;
+		PathToAndroidPaths(LocalPath, AssetPath, Filename, bForceAllowLocal);
+
+		struct stat FileInfo;
+		if (LocalPath.IsEmpty() || stat(TCHAR_TO_UTF8(*LocalPath), &FileInfo) != 0 || S_ISDIR(FileInfo.st_mode))
+		{
+			return -1;
+		}
+		return int64(FileInfo.st_blocks) * UE::AndroidPlatformFile::Private::StatBlockSize;
 	}
 
 	virtual int64 FileSize(const TCHAR* Filename, bool bAllowAssets) override
