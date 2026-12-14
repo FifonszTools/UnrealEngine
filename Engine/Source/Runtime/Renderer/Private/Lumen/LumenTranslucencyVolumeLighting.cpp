@@ -740,8 +740,6 @@ LumenRadianceCache::FUpdateInputs FDeferredShadingSceneRenderer::GetLumenTranslu
 		Configuration,
 		View,
 		ViewIndex,
-		nullptr,
-		nullptr,
 		FMarkUsedRadianceCacheProbes(),
 		MoveTemp(MarkUsedRadianceCacheProbesCallbacks));
 

@@ -2821,8 +2821,6 @@ FSSDSignalTextures FDeferredShadingSceneRenderer::RenderLumenScreenProbeGather(
 				RadianceCacheConfiguration,
 				View,
 				ViewIndex,
-				nullptr,
-				nullptr,
 				MoveTemp(GraphicsMarkUsedRadianceCacheProbesCallbacks),
 				MoveTemp(ComputeMarkUsedRadianceCacheProbesCallbacks),
 				RadianceProbeIndirectionTexture));
