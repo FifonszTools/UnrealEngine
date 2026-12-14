@@ -14,7 +14,7 @@ status_remark: 'lives in the experimental MassGameplay plugin (IsExperimentalVer
 
 ## Testing
 
-No in-tree automation tests. The trait-suggestion and fixer paths are exercised manually through the entity-config editor and Message Log; validate changes to `OnDebugEvent` fixer construction against a config with a deliberately unsatisfied trait dependency.
+Automation tests live in `Private/Tests`: `System.Mass.Debug.EntityRange`, `System.Mass.Debug.VisualizerLevelPlacement` and the `System.Mass.Editor` group (`DebuggerSubsystem`, `DebugLoggingSwitches`, `AgentComponentInfo`, `Debugger.UnlistedEnvironment`, `EntityConfigSubsystem.AssortedFragments`). None of them covers `UMassTraitRepository`: the trait-suggestion and fixer paths are exercised manually through the entity-config editor and Message Log; validate changes to `OnDebugEvent` fixer construction against a config with a deliberately unsatisfied trait dependency.
 
 ## Dependencies
 

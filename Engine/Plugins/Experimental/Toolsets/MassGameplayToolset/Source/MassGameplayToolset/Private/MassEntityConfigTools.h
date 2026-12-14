@@ -115,7 +115,7 @@ public:
 	 * Removes the config's own trait of the exact given class. Returns true if one was removed,
 	 * false if none was present (so a remove-if-present call is cheap and does not raise for an
 	 * absent trait). Inherited traits are not affected - remove those from the parent config that
-	 * declares them. Transacted.
+	 * declares them. A removal is transacted.
 	 *
 	 * @param Config The Mass entity config asset or Mass agent component to remove from.
 	 * @param TraitClass The exact trait class to remove.
