@@ -4,7 +4,7 @@
 // The editor steps of a material's load, which MaterialBuild runs in the cooker process without Engine: a saved material
 // loading back through each step and its engine host fixups in order, the move of legacy data into the editor-only data,
 // the cleanup and fixups before and after the material proxy update, the fixups that old archive versions record, and the
-// build of the cached expression data.
+// build of the cached expression data. Also the sampler type fixup of a material function from an old archive.
 //
 // Not run here:
 // - The refraction conversion, the relaxed runtime virtual texture checks and the half precision revert: they read the
@@ -16,6 +16,7 @@
 
 #if WITH_LOW_LEVEL_TESTS && WITH_EDITOR
 
+#include "Engine/Texture2D.h"
 #include "MaterialCachedData.h"
 #include "MaterialCookFixture.h"
 #include "MaterialDomain.h"
@@ -26,6 +27,10 @@
 #include "Materials/MaterialExpressionComment.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionTextureSample.h"
+#include "Materials/MaterialFunction.h"
+#include "Materials/MaterialFunctionEditorOnlyData.h"
+#include "Materials/MaterialFunctionInterfaceEditorEvents.h"
 #include "Materials/MaterialInterfaceEditorEvents.h"
 #include "Misc/Guid.h"
 #include "Misc/ScopeExit.h"
@@ -111,11 +116,6 @@ public:
 	{
 		Steps.Add(bNeedsDecalFix ? TEXT("ApplyLegacyPostLoadFixups(Decal)") : TEXT("ApplyLegacyPostLoadFixups"));
 		Inner.ApplyLegacyPostLoadFixups(Material, bNeedsDecalFix);
-	}
-	virtual void FixTextureSamplerTypes(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions) override
-	{
-		Steps.Add(TEXT("FixTextureSamplerTypes"));
-		Inner.FixTextureSamplerTypes(Expressions);
 	}
 	virtual void ApplyPostPropagateFixups(UMaterial& Material) override
 	{
@@ -419,14 +419,51 @@ TEST_CASE("RenderCooker::MaterialEditorLoad::A material loads through MaterialBu
 		Events.PostLoadEditorPrePropagate();
 		Events.PostLoadEditorPostCollections();
 		CHECK(Host.Steps == TArray<FString>{ TEXT("ApplyLegacyPostLoadFixups") });
+	}
 
-		// An archive from before the linear color sampler fixes the sampler types after the legacy fixups.
-		Material->MaterialDomain = MD_Surface;
+	SECTION("An archive from before the linear color sampler types fixes the sampler types of texture samples, once")
+	{
+		// A normal map and an sRGB grayscale texture, both sampled as color, and a sample with no texture and an external sampler.
+		UTexture2D* NormalMap = NewObject<UTexture2D>(Package, TEXT("T_Normal"));
+		NormalMap->CompressionSettings = TC_Normalmap;
+		NormalMap->SRGB = false;
+		UTexture2D* Grayscale = NewObject<UTexture2D>(Package, TEXT("T_Grayscale"));
+		Grayscale->CompressionSettings = TC_Grayscale;
+		Grayscale->SRGB = true;
+		UMaterialExpressionTextureSample* NormalSample = NewObject<UMaterialExpressionTextureSample>(Material, TEXT("NormalSample"));
+		NormalSample->Texture = NormalMap;
+		UMaterialExpressionTextureSample* GrayscaleSample = NewObject<UMaterialExpressionTextureSample>(Material, TEXT("GrayscaleSample"));
+		GrayscaleSample->Texture = Grayscale;
+		UMaterialExpressionTextureSample* EmptySample = NewObject<UMaterialExpressionTextureSample>(Material, TEXT("EmptySample"));
+		EditorOnly->ExpressionCollection.Expressions = { NormalSample, GrayscaleSample, EmptySample };
+		const auto SampleAsColor = [&]()
+		{
+			NormalSample->SamplerType = SAMPLERTYPE_Color;
+			GrayscaleSample->SamplerType = SAMPLERTYPE_Color;
+			EmptySample->SamplerType = SAMPLERTYPE_External;
+		};
+
+		// An archive of the current versions keeps the sampler types.
+		SampleAsColor();
+		SerializeEditorFrom(Events, VER_UE4_AUTOMATIC_VERSION);
+		Events.PostLoadEditorPrePropagate();
+		CHECK(NormalSample->SamplerType == SAMPLERTYPE_Color);
+		CHECK(GrayscaleSample->SamplerType == SAMPLERTYPE_Color);
+
+		// An older one sets them from the textures, with no engine host step; the sample with no texture keeps its type.
 		SerializeEditorFrom(Events, VER_UE4_ADD_LINEAR_COLOR_SAMPLER - 1);
 		Host.Steps.Reset();
 		Events.PostLoadEditorPrePropagate();
+		CHECK(Host.Steps == TArray<FString>{ TEXT("ApplyLegacyPostLoadFixups") });
+		CHECK(NormalSample->SamplerType == SAMPLERTYPE_Normal);
+		CHECK(GrayscaleSample->SamplerType == SAMPLERTYPE_Grayscale);
+		CHECK(EmptySample->SamplerType == SAMPLERTYPE_External);
+
+		// The fixup is recorded for one load only.
+		SampleAsColor();
 		Events.PostLoadEditorPrePropagate();
-		CHECK(Host.Steps == TArray<FString>{ TEXT("ApplyLegacyPostLoadFixups"), TEXT("FixTextureSamplerTypes"), TEXT("ApplyLegacyPostLoadFixups") });
+		CHECK(NormalSample->SamplerType == SAMPLERTYPE_Color);
+		CHECK(GrayscaleSample->SamplerType == SAMPLERTYPE_Color);
 	}
 
 	SECTION("An old archive flips the editor positions of expressions and comments")
@@ -652,6 +689,61 @@ TEST_CASE("RenderCooker::MaterialEditorLoad::A material loads through MaterialBu
 		Events.ValidateCachedExpressionData(Analyzed);
 		CHECK(Analyzed.EditorOnlyData->ExpressionIncludeFilePaths.Array() == TArray<FString>{ TEXT("/Engine/Private/Common.ush") });
 	}
+}
+
+TEST_CASE("RenderCooker::MaterialEditorLoad::A material function from before the linear color sampler types fixes the sampler types of its texture samples, once", "[RenderCooker][Materials]")
+{
+	FMaterialCookFixture Fixture;
+	UPackage* Package = Fixture.NewPackage(TEXT("MF_EditorLoad"));
+	UMaterialFunction* Function = Fixture.NewAsset<UMaterialFunction>(*Package, TEXT("MF_EditorLoad"));
+	REQUIRE(Function);
+	UMaterialFunctionEditorOnlyData* EditorOnly = Function->GetEditorOnlyData();
+	REQUIRE(EditorOnly);
+	FMaterialFunctionInterfaceEditorEvents& Events = Function->GetPartial<FMaterialFunctionInterfaceEditorEvents>();
+
+	// A linear masks texture and a linear grayscale one, both sampled as color.
+	UTexture2D* Masks = NewObject<UTexture2D>(Package, TEXT("T_Masks"));
+	Masks->CompressionSettings = TC_Masks;
+	Masks->SRGB = false;
+	UTexture2D* Grayscale = NewObject<UTexture2D>(Package, TEXT("T_LinearGrayscale"));
+	Grayscale->CompressionSettings = TC_Grayscale;
+	Grayscale->SRGB = false;
+	UMaterialExpressionTextureSample* MasksSample = NewObject<UMaterialExpressionTextureSample>(Function, TEXT("MasksSample"));
+	MasksSample->Texture = Masks;
+	UMaterialExpressionTextureSample* GrayscaleSample = NewObject<UMaterialExpressionTextureSample>(Function, TEXT("GrayscaleSample"));
+	GrayscaleSample->Texture = Grayscale;
+	EditorOnly->ExpressionCollection.Expressions = { MasksSample, GrayscaleSample };
+	const auto SampleAsColor = [&]()
+	{
+		MasksSample->SamplerType = SAMPLERTYPE_Color;
+		GrayscaleSample->SamplerType = SAMPLERTYPE_Color;
+	};
+	const auto SerializeFrom = [&](int32 UE4Version)
+	{
+		TArray<uint8> Empty;
+		FMemoryReader Reader(Empty);
+		Reader.SetUEVer(FPackageFileVersion::CreateUE4Version(UE4Version));
+		Events.SerializeEditor(Reader);
+	};
+
+	// An archive of the current versions keeps the sampler types.
+	SampleAsColor();
+	SerializeFrom(VER_UE4_AUTOMATIC_VERSION);
+	Events.PostLoadEditorOnly();
+	CHECK(MasksSample->SamplerType == SAMPLERTYPE_Color);
+	CHECK(GrayscaleSample->SamplerType == SAMPLERTYPE_Color);
+
+	// An older one sets them from the textures.
+	SerializeFrom(VER_UE4_ADD_LINEAR_COLOR_SAMPLER - 1);
+	Events.PostLoadEditorOnly();
+	CHECK(MasksSample->SamplerType == SAMPLERTYPE_Masks);
+	CHECK(GrayscaleSample->SamplerType == SAMPLERTYPE_LinearGrayscale);
+
+	// The fixup is recorded for one load only.
+	SampleAsColor();
+	Events.PostLoadEditorOnly();
+	CHECK(MasksSample->SamplerType == SAMPLERTYPE_Color);
+	CHECK(GrayscaleSample->SamplerType == SAMPLERTYPE_Color);
 }
 
 } // namespace UE::Cook::Tests::MaterialEditorLoad

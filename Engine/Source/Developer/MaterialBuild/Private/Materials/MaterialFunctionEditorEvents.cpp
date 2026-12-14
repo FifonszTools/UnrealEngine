@@ -8,6 +8,7 @@
 #include "Materials/MaterialExpressionFunctionInput.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
+#include "Materials/MaterialExpressionTextureBase.h"
 #include "Materials/MaterialFunctionBuildData.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
 #include "Materials/MaterialFunctionMaterialLayerBlend.h"
@@ -192,7 +193,13 @@ void FMaterialFunctionEditorEvents::PostLoadEditorOnly()
 		GMaterialFunctionsThatNeedSamplerFixup.Clear(&Function);
 		if (EditorOnly)
 		{
-			UE::MaterialBuild::GetEngineHost().FixTextureSamplerTypes(EditorOnly->ExpressionCollection.Expressions);
+			for (UMaterialExpression* Expression : EditorOnly->ExpressionCollection.Expressions)
+			{
+				if (UMaterialExpressionTextureBase* TextureExpression = Cast<UMaterialExpressionTextureBase>(Expression))
+				{
+					TextureExpression->FixLegacySamplerType();
+				}
+			}
 		}
 	}
 }

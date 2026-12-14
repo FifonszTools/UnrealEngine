@@ -308,11 +308,6 @@ public:
 		FMaterialBuildEngineFixups::ApplyLegacyPostLoadFixups(Material, bNeedsDecalFix);
 	}
 
-	virtual void FixTextureSamplerTypes(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions) override
-	{
-		FMaterialBuildEngineFixups::FixTextureSamplerTypes(Expressions);
-	}
-
 	virtual void ApplyPostPropagateFixups(UMaterial& Material) override
 	{
 		FMaterialBuildEngineFixups::ApplyPostPropagateFixups(Material);

@@ -11,7 +11,7 @@
 #if WITH_EDITOR
 /**
  * The editor steps of UMaterialFunction that read its expression graph: its load fixups, its inputs and outputs and the functions it
- * calls. The texture sampler fixup needs Engine's texture expression class and goes through IMaterialBuildEngineHost.
+ * calls.
  */
 UPARTIAL(UMaterialFunction)
 struct FMaterialFunctionEditorEvents : public FMaterialFunctionInterfaceEditorEvents

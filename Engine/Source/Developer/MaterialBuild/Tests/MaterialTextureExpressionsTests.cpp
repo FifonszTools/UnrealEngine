@@ -46,6 +46,49 @@ TEST_CASE("MaterialBuild::TextureExpressions::The classes keep their Engine path
 	CHECK(UMaterialExpressionTextureCoordinate::StaticClass()->GetPathName() == TEXT("/Script/Engine.MaterialExpressionTextureCoordinate"));
 }
 
+TEST_CASE("MaterialBuild::TextureExpressions::A legacy sampler type follows the texture's compression settings and sRGB flag", "[MaterialBuild][TextureExpressions]")
+{
+	struct FCase
+	{
+		TextureCompressionSettings Compression;
+		bool bSRGB;
+		EMaterialSamplerType Expected;
+	};
+	// The default case stands for every compression setting the fixup has no case for, the virtual ones included.
+	const FCase Cases[] = {
+		{ TC_Normalmap, true, SAMPLERTYPE_Normal },
+		{ TC_Normalmap, false, SAMPLERTYPE_Normal },
+		{ TC_Grayscale, true, SAMPLERTYPE_Grayscale },
+		{ TC_Grayscale, false, SAMPLERTYPE_LinearGrayscale },
+		{ TC_Masks, true, SAMPLERTYPE_Masks },
+		{ TC_Masks, false, SAMPLERTYPE_Masks },
+		{ TC_Alpha, true, SAMPLERTYPE_Alpha },
+		{ TC_Alpha, false, SAMPLERTYPE_Alpha },
+		{ TC_Default, true, SAMPLERTYPE_Color },
+		{ TC_Default, false, SAMPLERTYPE_LinearColor },
+		{ TC_HDR, false, SAMPLERTYPE_LinearColor },
+	};
+
+	const TStrongObjectPtr<UTexture2D> Texture(NewObject<UTexture2D>(GetTransientPackage(), NAME_None, RF_Transient));
+	const TStrongObjectPtr<UMaterialExpressionTextureSample> Sample(NewObject<UMaterialExpressionTextureSample>(GetTransientPackage(), NAME_None, RF_Transient));
+	for (const FCase& Case : Cases)
+	{
+		Texture->CompressionSettings = Case.Compression;
+		Texture->SRGB = Case.bSRGB;
+		Sample->Texture = Texture.Get();
+		Sample->SamplerType = SAMPLERTYPE_External;
+		Sample->FixLegacySamplerType();
+		INFO("Compression " << int32(Case.Compression) << ", sRGB " << Case.bSRGB);
+		CHECK(Sample->SamplerType == Case.Expected);
+	}
+
+	// With no texture the sampler type stays.
+	Sample->Texture = nullptr;
+	Sample->SamplerType = SAMPLERTYPE_External;
+	Sample->FixLegacySamplerType();
+	CHECK(Sample->SamplerType == SAMPLERTYPE_External);
+}
+
 TEST_CASE("MaterialBuild::TextureExpressions::A texture coordinate reads its channel, tiled", "[MaterialBuild][TextureExpressions][Translation]")
 {
 	FDefaultTranslatorsGuard DefaultTranslators;

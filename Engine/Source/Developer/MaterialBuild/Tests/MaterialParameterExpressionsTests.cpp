@@ -97,7 +97,6 @@ public:
 	}
 	virtual void ReorderMaterialAttributeInputs(UMaterial& Material) override { Inner.ReorderMaterialAttributeInputs(Material); }
 	virtual void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix) override { Inner.ApplyLegacyPostLoadFixups(Material, bNeedsDecalFix); }
-	virtual void FixTextureSamplerTypes(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions) override { Inner.FixTextureSamplerTypes(Expressions); }
 	virtual void ApplyPostPropagateFixups(UMaterial& Material) override { Inner.ApplyPostPropagateFixups(Material); }
 	virtual bool FixFeatureLevelNodesForSM6(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions) override { return Inner.FixFeatureLevelNodesForSM6(Expressions); }
 	virtual bool IsRefractionPinPluggedIn(UMaterial& Material) override { return Inner.IsRefractionPinPluggedIn(Material); }

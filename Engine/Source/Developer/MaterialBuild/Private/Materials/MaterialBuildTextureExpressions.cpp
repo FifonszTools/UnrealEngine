@@ -111,6 +111,38 @@ void UMaterialExpressionTextureBase::AutoSetSampleType()
 	}
 }
 
+void UMaterialExpressionTextureBase::FixLegacySamplerType()
+{
+	if (!Texture)
+	{
+		return;
+	}
+
+	// Keep this mapping as it is, narrower than AutoSetSampleType's: old content must load with the sampler types it always got, because widening it would change Engine cooks of old content.
+	switch (Texture->CompressionSettings)
+	{
+	case TC_Normalmap:
+		SamplerType = SAMPLERTYPE_Normal;
+		break;
+
+	case TC_Grayscale:
+		SamplerType = Texture->SRGB ? SAMPLERTYPE_Grayscale : SAMPLERTYPE_LinearGrayscale;
+		break;
+
+	case TC_Masks:
+		SamplerType = SAMPLERTYPE_Masks;
+		break;
+
+	case TC_Alpha:
+		SamplerType = SAMPLERTYPE_Alpha;
+		break;
+
+	default:
+		SamplerType = Texture->SRGB ? SAMPLERTYPE_Color : SAMPLERTYPE_LinearColor;
+		break;
+	}
+}
+
 UObject* UMaterialExpressionTextureBase::GetReferencedTexture() const
 {
 	return Texture;

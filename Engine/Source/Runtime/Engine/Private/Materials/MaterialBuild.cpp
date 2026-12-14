@@ -1779,38 +1779,6 @@ void FMaterialBuildEngineFixups::ApplyPostPropagateFixups(UMaterial& Material)
 {
 	FMaterialBuildAccess::ApplyPostPropagateFixups(Material);
 }
-
-void FMaterialBuildEngineFixups::FixTextureSamplerTypes(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions)
-{
-	for (UMaterialExpression* Expression : Expressions)
-	{
-		UMaterialExpressionTextureBase* TextureExpression = Cast<UMaterialExpressionTextureBase>(Expression);
-		if (TextureExpression && TextureExpression->Texture)
-		{
-			switch (TextureExpression->Texture->CompressionSettings)
-			{
-			case TC_Normalmap:
-				TextureExpression->SamplerType = SAMPLERTYPE_Normal;
-				break;
-
-			case TC_Grayscale:
-				TextureExpression->SamplerType = TextureExpression->Texture->SRGB ? SAMPLERTYPE_Grayscale : SAMPLERTYPE_LinearGrayscale;
-				break;
-
-			case TC_Masks:
-				TextureExpression->SamplerType = SAMPLERTYPE_Masks;
-				break;
-
-			case TC_Alpha:
-				TextureExpression->SamplerType = SAMPLERTYPE_Alpha;
-				break;
-			default:
-				TextureExpression->SamplerType = TextureExpression->Texture->SRGB ? SAMPLERTYPE_Color : SAMPLERTYPE_LinearColor;
-				break;
-			}
-		}
-	}
-}
 #endif // WITH_EDITOR
 
 #if WITH_EDITORONLY_DATA

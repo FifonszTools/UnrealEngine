@@ -74,6 +74,9 @@ public:
 	 * Automatically determines and set the sampler type for the current texture.
 	 */
 	UE_API void AutoSetSampleType();
+
+	/** Sets SamplerType from the texture's compression settings and sRGB flag, for expressions saved before the linear color sampler types. Does nothing without a texture. */
+	UE_API void FixLegacySamplerType();
 };
 #endif // WITH_EDITOR
 

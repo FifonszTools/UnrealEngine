@@ -13,6 +13,7 @@
 #include "Materials/MaterialEditorBuildData.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
+#include "Materials/MaterialExpressionTextureBase.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "Misc/Guid.h"
 #include "Misc/PackageName.h"
@@ -321,7 +322,13 @@ void FMaterialEditorEvents::PostLoadEditorPrePropagate()
 	if (GMaterialsThatNeedSamplerFixup.Get(&Material))
 	{
 		GMaterialsThatNeedSamplerFixup.Clear(&Material);
-		UE::MaterialBuild::GetEngineHost().FixTextureSamplerTypes(BuildData.GetExpressions());
+		for (UMaterialExpression* Expression : BuildData.GetExpressions())
+		{
+			if (UMaterialExpressionTextureBase* TextureExpression = Cast<UMaterialExpressionTextureBase>(Expression))
+			{
+				TextureExpression->FixLegacySamplerType();
+			}
+		}
 	}
 
 	// Capture whether this material arrived with the legacy assume opaque flag set. The virtual texture output conversion above

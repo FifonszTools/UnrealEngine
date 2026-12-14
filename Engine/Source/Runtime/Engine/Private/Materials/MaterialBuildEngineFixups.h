@@ -8,7 +8,6 @@
 class FProperty;
 class UMaterial;
 class UMaterialEditorOnlyData;
-class UMaterialExpression;
 class UMaterialInstance;
 struct FMaterialCachedExpressionData;
 
@@ -56,9 +55,6 @@ struct FMaterialBuildEngineFixups
 	static void ReorderMaterialAttributeInputs(UMaterial& Material);
 	static void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix);
 	static void ApplyPostPropagateFixups(UMaterial& Material);
-
-	/** Sets the sampler type of the texture expressions among Expressions from their texture's compression settings. */
-	static void FixTextureSamplerTypes(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions);
 
 	/** Resolves every parameter override of the instance against the parameters of its base material. Returns whether any changed. */
 	static bool UpdateParameterSets(UMaterialInstance& Instance, UMaterial* ParentMaterial);
