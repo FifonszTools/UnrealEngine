@@ -22,6 +22,7 @@ static FAutoConsoleVariableRef CVarUseMobileLODBiasOnDesktopES31(
 	{
 		if (GetRuntimeSwitchedFeatureLevel() == ERHIFeatureLevel::ES3_1)
 		{
+			UStaticMesh::OnMobileLODBiasOnDesktopChanged();
 			USkeletalMesh::OnLodStrippingQualityLevelChanged(Variable);
 		}
 	})
