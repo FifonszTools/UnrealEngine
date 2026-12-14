@@ -13,7 +13,7 @@
 class UStaticMesh;
 
 /** A mapping of bone index and weight for bone attachment in Nanite Assemblies */
-USTRUCT(BlueprintType)
+USTRUCT(BlueprintType, ScriptPackage=Engine)
 struct FNaniteAssemblyBoneInfluence
 {
 	GENERATED_USTRUCT_BODY()
@@ -32,7 +32,7 @@ struct FNaniteAssemblyBoneInfluence
 };
 
 /** What space a given assembly node's transform is in */
-UENUM(BlueprintType)
+UENUM(BlueprintType, ScriptPackage=Engine)
 enum class ENaniteAssemblyNodeTransformSpace : uint8
 {
 	// Local (mesh) space
@@ -42,7 +42,7 @@ enum class ENaniteAssemblyNodeTransformSpace : uint8
 };
 
 /** A single instance of a given mesh in a Nanite Assembly. */
-USTRUCT(BlueprintType)
+USTRUCT(BlueprintType, ScriptPackage=Engine)
 struct FNaniteAssemblyNode
 {
 	GENERATED_USTRUCT_BODY()
@@ -74,7 +74,7 @@ struct FNaniteAssemblyNode
 };
 
 /** A mesh to be instanced as a part of a Nanite Assembly */
-USTRUCT(BlueprintType)
+USTRUCT(BlueprintType, ScriptPackage=Engine)
 struct FNaniteAssemblyPart
 {
 	GENERATED_USTRUCT_BODY()
@@ -96,7 +96,7 @@ struct FNaniteAssemblyPart
 };
 
 /** Data to describe a Nanite Assembly */
-USTRUCT(BlueprintType)
+USTRUCT(BlueprintType, ScriptPackage=Engine)
 struct FNaniteAssemblyData
 {
 	GENERATED_USTRUCT_BODY()
@@ -121,7 +121,7 @@ struct FNaniteAssemblyData
 		{
 			// Bump to rebuild only Nanite assemblies when their built data changes (e.g. FResources assembly part layout).
 			// Changing NANITE_DERIVEDDATA_VER instead would rebuild every Nanite mesh.
-			static const FGuid AssemblyBuildVersion(TEXT("6B0E2D9A-4F3C-4E71-9A58-2C1D7B8E4F06"));
+			constexpr FGuid AssemblyBuildVersion(0x6B0E2D9A, 0x4F3C4E71, 0x9A582C1D, 0x7B8E4F06); // 6B0E2D9A-4F3C-4E71-9A58-2C1D7B8E4F06
 			FGuid Version = AssemblyBuildVersion;
 			Ar << Version;
 
