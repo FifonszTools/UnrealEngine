@@ -273,6 +273,27 @@ FPackageDigest CalculatePackageDigest(IAssetRegistry& AssetRegistry, FName Packa
 	return CalculatePackageDigest(*PackageData, PackageName);
 }
 
+void PrecachePackageDigest(IAssetRegistry& AssetRegistry, FName PackageName)
+{
+	AssetRegistry.WaitForPackage(PackageName.ToString());
+	TOptional<FAssetPackageData> PackageData = AssetRegistry.GetAssetPackageDataCopy(PackageName);
+	if (PackageData)
+	{
+		TArray<FTopLevelAssetPath> ImportedClassPaths;
+		ImportedClassPaths.Reserve(PackageData->ImportedClasses.Num());
+		for (FName ClassPathName : PackageData->ImportedClasses)
+		{
+			FTopLevelAssetPath ClassPath(WriteToString<256>(ClassPathName).ToView());
+			if (ClassPath.IsValid())
+			{
+				ImportedClassPaths.Add(ClassPath);
+			}
+		}
+
+		PrecacheClassDigests(ImportedClassPaths);
+	}
+}
+
 FPackageDigest CalculatePackageDigest(const FAssetPackageData& PackageData, FName PackageName)
 {
 	static FString PackageToDump;

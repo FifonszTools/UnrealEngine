@@ -113,8 +113,6 @@ public:
 	virtual UE::EditorDomain::FPackageDigest GetPackageDigest(FName PackageDigest) override;
 
 	// EditorDomain interface
-	/** Fetch data from game-thread sources that is required to calculate the PackageDigest of the given PackageName. */
-	virtual void PrecachePackageDigest(FName PackageName) override;
 	virtual bool IsReadingPackages() const override;
 	bool IsWritingPackages() const;
 

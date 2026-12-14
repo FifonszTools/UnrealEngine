@@ -100,8 +100,6 @@ public:
 	 */
 	virtual FPackageDigest GetPackageDigest(FName PackageName) = 0;
 
-	/** Fetch data from game-thread sources that is required to calculate the PackageDigest of the given PackageName. */
-	virtual void PrecachePackageDigest(FName PackageName) {}
 	/** Whether packages are read from a store keyed by their digest; precaching and batch downloads only pay off then. */
 	virtual bool IsReadingPackages() const { return false; }
 	/** Request the download of the given packages from the upstream DDC server. */
@@ -183,6 +181,12 @@ UE_API TOptional<FBlake3Hash> TryGetClassDigest(FTopLevelAssetPath ClassPath);
 
 /** For any ClassNames not already in ClassDigests, look up their UStruct and add them. An optional cache for precalculated custom versions can be used. */
 UE_API void PrecacheClassDigests(TConstArrayView<FTopLevelAssetPath> ClassNames, FCustomVersionsStripedMap* CustomVersionsCache = nullptr);
+
+/**
+ * Fetch data from game-thread sources that is required to calculate the PackageDigest of the given PackageName.
+ * This is necessary to ensure that a later GetPackageDigest from another thread can succeed.
+ */
+UE_API void PrecachePackageDigest(IAssetRegistry& AssetRegistry, FName PackageName);
 
 /** Accessor for the global ClassDigest map shared by systems needing to calculate PackageDigests. */
 UE_API FClassDigestMap& GetClassDigests();

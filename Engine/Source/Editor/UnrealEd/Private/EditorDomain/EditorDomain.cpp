@@ -397,27 +397,6 @@ UE::EditorDomain::FPackageDigest FEditorDomain::GetPackageDigest_WithinLock(UE::
 	return PackageSource->Digest;
 }
 
-void FEditorDomain::PrecachePackageDigest(FName PackageName)
-{
-	AssetRegistry->WaitForPackage(PackageName.ToString());
-	TOptional<FAssetPackageData> PackageData = AssetRegistry->GetAssetPackageDataCopy(PackageName);
-	if (PackageData)
-	{
-		TArray<FTopLevelAssetPath> ImportedClassPaths;
-		ImportedClassPaths.Reserve(PackageData->ImportedClasses.Num());
-		for (FName ClassPathName : PackageData->ImportedClasses)
-		{
-			FTopLevelAssetPath ClassPath(WriteToString<256>(ClassPathName).ToView());
-			if (ClassPath.IsValid())
-			{
-				ImportedClassPaths.Add(ClassPath);
-			}
-		}
-
-		UE::EditorDomain::PrecacheClassDigests(ImportedClassPaths);
-	}
-}
-
 TRefCountPtr<FEditorDomain::FPackageSource> FEditorDomain::FindPackageSource(const FPackagePath& PackagePath)
 {
 	// Called within Locks.Lock

@@ -336,7 +336,7 @@ bool FPackagePreloader::TryPreload(FString* OutFailReason)
 		if (UE::EditorDomain::IPackageDigestCache* DigestCache = UE::EditorDomain::IPackageDigestCache::Get();
 			DigestCache && DigestCache->IsReadingPackages())
 		{
-			DigestCache->PrecachePackageDigest(PackageData.GetPackageName());
+			UE::EditorDomain::PrecachePackageDigest(IAssetRegistry::GetChecked(), PackageData.GetPackageName());
 		}
 		TStringBuilder<NAME_SIZE> FileNameString;
 		PackageData.GetFileName().ToString(FileNameString);
