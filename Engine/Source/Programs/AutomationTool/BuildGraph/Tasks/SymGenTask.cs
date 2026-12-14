@@ -3,6 +3,7 @@
 
 using AutomationTool;
 using System;
+using System.Buffers.Binary;
 using System.IO;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -90,6 +91,116 @@ namespace BuildGraph.Tasks
 				arches.Add(UnrealArch.X64);
 			}
 			return new UnrealArchitectures(arches);
+		}
+
+		/// <summary>
+		/// Big-endian magic number of a universal Mach-O file with 64-bit slice offsets, as written by dsymutil --fat64
+		/// </summary>
+		private const uint FatMagic64 = 0xCAFEBABF;
+
+		/// <summary>
+		/// Whether a file is a universal Mach-O file with 64-bit slice offsets. The Mac dump_syms binary in the tree can't read these, and the file
+		/// command doesn't recognize them, so ArchitecturesInBinary finds no architectures in them.
+		/// </summary>
+		/// <param name="file">The file to check. A dSYM bundle is a directory, so it never matches.</param>
+		/// <returns>True if the file starts with the FAT_MAGIC_64 header, false otherwise or if it doesn't exist.</returns>
+		private static bool IsFat64MachO(FileReference file)
+		{
+			if (!FileReference.Exists(file))
+			{
+				return false;
+			}
+
+			Span<byte> magic = stackalloc byte[sizeof(uint)];
+			using (FileStream stream = FileReference.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+			{
+				return stream.ReadAtLeast(magic, magic.Length, throwOnEndOfStream: false) >= magic.Length && BinaryPrimitives.ReadUInt32BigEndian(magic) == FatMagic64;
+			}
+		}
+
+		/// <summary>
+		/// A copy of the arm64 slice of a universal Mach-O file, in its own temporary directory, which is deleted on dispose
+		/// </summary>
+		private sealed class Arm64SliceCopy : IDisposable
+		{
+			/// <summary>
+			/// Wraps a copy that's about to be made.
+			/// </summary>
+			/// <param name="thinFile">Path of the thin copy</param>
+			private Arm64SliceCopy(FileReference thinFile)
+			{
+				ThinFile = thinFile;
+			}
+
+			/// <summary>
+			/// The thin copy. It keeps the universal file's name, since dump_syms names the MODULE record after its input.
+			/// </summary>
+			public FileReference ThinFile { get; }
+
+			/// <summary>
+			/// Copies the arm64 slice of a universal Mach-O file with lipo
+			/// </summary>
+			/// <param name="universalFile">The universal file</param>
+			/// <returns>The copy, which the caller must dispose.</returns>
+			public static Arm64SliceCopy Create(FileReference universalFile)
+			{
+				DirectoryReference directory = DirectoryReference.Combine(CopiesDirectory, Path.GetRandomFileName());
+				DirectoryReference.CreateDirectory(directory);
+
+				Arm64SliceCopy copy = new(FileReference.Combine(directory, universalFile.GetFileName()));
+				try
+				{
+					IProcessResult result = CommandUtils.Run("/usr/bin/lipo", $"-thin arm64 \"{universalFile.FullName}\" -output \"{copy.ThinFile.FullName}\"", null, CommandUtils.ERunOptions.AppMustExist);
+					if (result.ExitCode != 0)
+					{
+						throw new AutomationException($"Symbol generation failed: Unable to copy the arm64 slice of {universalFile.FullName}: {result.Output?.Trim()}");
+					}
+				}
+				catch
+				{
+					copy.Dispose();
+					throw;
+				}
+				return copy;
+			}
+
+			/// <summary>
+			/// Deletes copies left behind by runs that were killed before they could dispose them. It deletes the whole directory, so it
+			/// must run before this task makes any copies, and assumes no other SymGen task is running in the same workspace.
+			/// </summary>
+			public static void DeleteLeftovers()
+			{
+				if (DirectoryReference.Exists(CopiesDirectory))
+				{
+					DeleteDirectory(CopiesDirectory);
+				}
+			}
+
+			/// <inheritdoc/>
+			public void Dispose() => DeleteDirectory(ThinFile.Directory);
+
+			/// <summary>
+			/// Directory holding the copies, one random subdirectory each. It's under Intermediate rather than next to the sources, so a copy
+			/// left behind by a killed build is never found as a symbol source.
+			/// </summary>
+			private static DirectoryReference CopiesDirectory => DirectoryReference.Combine(Unreal.EngineDirectory, "Intermediate", "SymGen");
+
+			/// <summary>
+			/// Deletes a directory of copies. A leftover copy only takes space under Intermediate, so failures are logged rather than thrown, and
+			/// can't fail the task or replace the error being thrown.
+			/// </summary>
+			/// <param name="directory">The directory to delete</param>
+			private static void DeleteDirectory(DirectoryReference directory)
+			{
+				try
+				{
+					FileUtils.ForceDeleteDirectory(directory);
+				}
+				catch (Exception ex)
+				{
+					Logger.LogInformation("Unable to delete {Directory}: {Message}", directory.FullName, ex.Message);
+				}
+			}
 		}
 
 		/// <summary>
@@ -206,6 +317,11 @@ namespace BuildGraph.Tasks
 				Logger.LogInformation("No symbol files to convert.");
 			}
 
+			if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Mac)
+			{
+				Arm64SliceCopy.DeleteLeftovers();
+			}
+
 			// Generate portable symbols from the symbol source files
 			ConcurrentBag<FileReference> symbolFiles = new ConcurrentBag<FileReference>();
 
@@ -226,6 +342,9 @@ namespace BuildGraph.Tasks
 				// The rad dumper only handles pdbs; other symbol files use dump_syms even when UseRadSym is set.
 				bool bUseRadSymForFile = bUseRadSym && sourceFile.GetExtension() == ".pdb";
 
+				// dsymutil --fat64 writes universal monolithic dSYMs with a header dump_syms can't read, so dump a copy of the arm64 slice instead
+				using Arm64SliceCopy arm64Slice = BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Mac && IsFat64MachO(sourceFile) ? Arm64SliceCopy.Create(sourceFile) : null;
+
 				string symbolDumperExeForFile = symbolDumperExecutable;
 				if (bUseRadSymForFile)
 				{
@@ -235,7 +354,7 @@ namespace BuildGraph.Tasks
 				else
 				{
 					string extraOptions = "";
-					if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Mac)
+					if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Mac && arm64Slice == null)
 					{
 						// dump_syms has a bug where if a universal binary is fed into it, on an Intel mac, it will fail to find the current architecture
 						// (but not on Arm macs). Specify the host architecture as a param to cause expected behavior (until we make one output per Arch)
@@ -248,7 +367,8 @@ namespace BuildGraph.Tasks
 						}
 					}
 
-					dumpSymsArgs = extraOptions + "\"" + sourceFile.FullName + "\"";
+					FileReference dumpSource = arm64Slice?.ThinFile ?? sourceFile;
+					dumpSymsArgs = extraOptions + "\"" + dumpSource.FullName + "\"";
 				}
 
 				// The text writer buffers the dump. A second buffer here could retry a failed write during cleanup.
