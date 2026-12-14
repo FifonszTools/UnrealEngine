@@ -14,8 +14,10 @@
 
 struct FMassEntityManager;
 
+/** With mass.debug.TrackRequirementsAccess on, feeds each running query's requirements to a per-type FRWAccessDetector that asserts on conflicts. */
 struct FMassRequirementAccessDetector
 {
+#if ENABLE_MT_DETECTOR
 	UE_API void Initialize();
 	UE_API void RequireAccess(const FMassEntityQuery& Query);
 	UE_API void ReleaseAccess(const FMassEntityQuery& Query);
@@ -77,6 +79,20 @@ private:
 	void AddDetectors(const FStructTracker& StructTracker);
 
 	TMap<const UStruct*, TSharedRef<FRWAccessDetector>> Detectors;
+#else
+	// no FRWAccessDetector without ENABLE_MT_DETECTOR: nothing is tracked, mass.debug.TrackRequirementsAccess is not registered
+	void Initialize()
+	{
+	}
+
+	void RequireAccess(const FMassEntityQuery&)
+	{
+	}
+
+	void ReleaseAccess(const FMassEntityQuery&)
+	{
+	}
+#endif // ENABLE_MT_DETECTOR
 };
 
 #else

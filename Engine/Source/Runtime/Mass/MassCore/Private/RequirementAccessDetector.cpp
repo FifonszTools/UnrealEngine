@@ -7,6 +7,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Mass/EntityManager.h"
 
+#if ENABLE_MT_DETECTOR
 namespace UE::Mass::Private
 {
 	bool bTrackRequirementsAccess = false;
@@ -60,6 +61,7 @@ void FMassRequirementAccessDetector::ReleaseAccess(const FMassEntityQuery& Query
 		Release(Query.SharedFragmentRequirements);
 	}
 }
+#endif // ENABLE_MT_DETECTOR
 
 namespace UE::Mass::Debug
 {
