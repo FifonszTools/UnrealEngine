@@ -291,7 +291,9 @@ namespace UE::SceneGraphEditorUtil
 
 	/**
 	 * Resolves the editing scope containing QueryRow to its Verse-path mapping-domain row.
-	 * Returns InvalidRowHandle when no scope is published or its path is not registered.
+	 * A path with no row resolves to the nearest registered row above it, or to the Verse path root, which sees only public definitions.
+	 * Returns InvalidRowHandle when no scope is published or the registry isn't ready.
+	 * TODO: Drop the fallback once every content folder has a module, so every content path has its own row.
 	 *
 	 * QueryRow picks the innermost open scope whose root is QueryRow itself or one of its ancestors in the editor-object hierarchy, so a row
 	 * inside an outer scope still resolves to that scope while a nested one is open. A QueryRow outside every open scope resolves to the

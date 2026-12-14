@@ -1167,7 +1167,13 @@ UE::Editor::DataStorage::RowHandle UE::SceneGraphEditorUtil::ResolveEditingScope
 	{
 		return InvalidRowHandle;
 	}
-	return ResolveVersePathRow(Storage, ScopeVersePath).GetValueOr(FTedsRowHandle{});
+	// TODO: Remove the fallback once every content folder has a module. Until then, a path with no row uses the nearest one above it.
+	const FTedsRowHandle NearestRow = ResolveNearestVersePathRow(Storage, ScopeVersePath).GetValueOr(FTedsRowHandle{});
+	if (NearestRow != FTedsRowHandle{})
+	{
+		return NearestRow;
+	}
+	return GetVersePathRootRow(Storage).GetValueOr(FTedsRowHandle{});
 }
 
 FString UE::SceneGraphEditorUtil::ResolveEditingScopeVersePath(
