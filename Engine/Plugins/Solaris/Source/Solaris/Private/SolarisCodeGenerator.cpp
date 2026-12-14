@@ -16,7 +16,6 @@
 #include "SolarisMapLibrary.h"
 #include "SolarisMathLibrary.h"
 #include "VerseStmLibrary.h"
-#include "SolarisSettings.h"
 #include "SolarisUtilLibrary.h"
 #include "uLang/Common/Text/FilePathUtils.h"
 #include "uLang/Diagnostics/Glitch.h"
@@ -65,6 +64,15 @@ static TAutoConsoleVariable<int32> CVarEnablePrintDisassembly(
 	TEXT("When set to `1`, tests disassembling functions, but doesn't print anything.\nWhen set to `2`, debug prints disassembly per-generated function to the log.\nWhen set to `3`, also prints to `stdout`."),
 	ECVF_Default);
 #endif
+
+// The maximum byte code length we allow per method.
+// The name is deliberately nondescript to prevent "leaking", as the config property it replaces was.
+static int32 CVar_MaxAllowedSize = 16 * 1024 * 1024;
+static FAutoConsoleVariableRef CVarMaxAllowedSize(
+	TEXT("sol.MaxAllowedSize"),
+	CVar_MaxAllowedSize,
+	TEXT("The maximum byte code length allowed per method."),
+	ECVF_ReadOnly);
 
 const FName FCodeGenerator::VarNameArchetypeResult(       "$ArchetypeResult");
 const FName FCodeGenerator::VarNameArchetypeFieldValue(   "$ArchetypeFieldValue");
@@ -363,8 +371,7 @@ FCodeGenerator::~FCodeGenerator()
 		}
 
 		// Check total byte code size against limit
-		const USolarisGameSettings* SolarisSettings = GetDefault<USolarisGameSettings>();
-		if (TargetFunction.Function->Script.Num() > SolarisSettings->MaxAllowedSize)
+		if (TargetFunction.Function->Script.Num() > CVar_MaxAllowedSize)
 		{
 			AppendGlitch(
 				ErrorContextExpr,
@@ -372,7 +379,7 @@ FCodeGenerator::~FCodeGenerator()
 				uLang::CUTF8String(
 					"Byte code size (%d) exceeds maximum allowed size (%d) for VM function %s.",
 					TargetFunction.Function->Script.Num(),
-					SolarisSettings->MaxAllowedSize,
+					CVar_MaxAllowedSize,
 					FULangConversionUtils::FStringToULangStr(TargetFunction.Function->GetPathName()).AsCString())
 				);
 

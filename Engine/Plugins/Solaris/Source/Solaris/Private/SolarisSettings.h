@@ -30,8 +30,6 @@ class USolarisGameSettings : public UObject
 	GENERATED_BODY()
 
 public:
-	USolarisGameSettings();
-
 	virtual void PostInitProperties() override;
 
 	/// Re-reads the allowlist from config, for plugins whose config is layered in after this CDO was created.
@@ -52,11 +50,6 @@ public:
 	/// Names of classes or methods whose use we want to disallow
 	UPROPERTY(config)
 	TArray<FString> Blacklist;
-
-	/// The maximum byte code length we allow per method
-	/// Name is deliberately indescriptive to prevent "leaking"
-	UPROPERTY(config)
-	int32 MaxAllowedSize;
 
 private:
 	void RebuildAllowlistMap();
