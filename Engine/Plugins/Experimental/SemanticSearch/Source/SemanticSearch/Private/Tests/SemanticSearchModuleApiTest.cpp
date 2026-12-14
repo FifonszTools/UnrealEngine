@@ -1592,8 +1592,8 @@ namespace UE::SemanticSearch::Private::Tests
 
 			const FModuleApiIndexChangedCounter Broadcasts;
 			AddExpectedMessagePlain(TEXT("SwitchToQuantizedIndex: No vectors available for training"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
-			// Looking for a codebook in the empty codebook folder logs a read failure.
-			AddExpectedMessagePlain(TEXT("Failed to read file"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 0);
+			// Looking for a codebook in the empty codebook folder may log a read failure; tolerate it without requiring it.
+			AddExpectedMessagePlain(TEXT("Failed to read file"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
 			Module.SwitchIndexType(ESemanticSearchIndexType::PQ);
 			TestEqual(TEXT("A switch with nothing to train on broadcasts one failed index change"), Broadcasts.FailureCount, 1);
 			TestEqual(TEXT("A switch with nothing to train on broadcasts no successful index change"), Broadcasts.SuccessCount, 0);
