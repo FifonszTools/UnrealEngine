@@ -1097,12 +1097,9 @@ void FInputToolsetSpec::Define()
 				return;
 			}
 
+			// A branch without the variable always applies forced input after the world tick.
 			IConsoleVariable* ApplyAtConsumeTime =
 				IConsoleManager::Get().FindConsoleVariable(TEXT("EnhancedInput.ApplyForcedInputAtConsumeTime"));
-			if (!TestNotNull(TEXT("EnhancedInput.ApplyForcedInputAtConsumeTime exists"), ApplyAtConsumeTime))
-			{
-				return;
-			}
 			TStrongObjectPtr<UInputAction> TapAction(NewObject<UInputAction>(GetTransientPackage()));
 
 			AddLivePIECommands(1, [this, TapAction, ApplyAtConsumeTime](const TArray<UWorld*>& Worlds) -> TFunction<bool()>
@@ -1118,11 +1115,17 @@ void FInputToolsetSpec::Define()
 				BindCountingHandler(Worlds[0], TapAction.Get());
 
 				// Injected actions then only reach the game on the tick after they are queued. Restored when the poll ends.
-				const bool bPreviousValue = ApplyAtConsumeTime->GetBool();
-				ApplyAtConsumeTime->Set(false, ECVF_SetByCode);
+				const bool bPreviousValue = ApplyAtConsumeTime && ApplyAtConsumeTime->GetBool();
+				if (ApplyAtConsumeTime)
+				{
+					ApplyAtConsumeTime->Set(false, ECVF_SetByCode);
+				}
 				TSharedRef<FDeferredCleanup> RestoreConsoleVariable = MakeShared<FDeferredCleanup>([ApplyAtConsumeTime, bPreviousValue]()
 				{
-					ApplyAtConsumeTime->Set(bPreviousValue, ECVF_SetByCode);
+					if (ApplyAtConsumeTime)
+					{
+						ApplyAtConsumeTime->Set(bPreviousValue, ECVF_SetByCode);
+					}
 				});
 
 				TStrongObjectPtr<UInputToolsetApplyInputResult> Result(
