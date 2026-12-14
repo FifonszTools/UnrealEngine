@@ -9,6 +9,36 @@
 AUTH_ERROR_TEST_CASE("Basic login test", AUTH_ERROR_TAG)
 {
 	FAccountId AccountId;
-	GetLoginPipeline({ AccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline({ AccountId });
+
+	// Post-login checks: Null only. Other services run the login-only body.
+	if (GetServiceType() == EOnlineServices::Null)
+	{
+		// Null has no real login (implicit login), so this checks the auth registry is consistent for the first test user.
+		// CHECK + return, not REQUIRE: keeps the step safe for services that queue logout steps after it (Null queues none).
+		LoginPipeline.EmplaceLambda([&AccountId](const IOnlineServicesPtr& Services)
+		{
+			CHECK(AccountId.IsValid());
+			IAuthPtr Auth = Services->GetAuthInterface();
+			CHECK(Auth);
+			if (!AccountId.IsValid() || !Auth)
+			{
+				return;
+			}
+
+			TOnlineResult<FAuthGetLocalOnlineUserByOnlineAccountId> ByAccountId = Auth->GetLocalOnlineUserByOnlineAccountId({ AccountId });
+			CHECK(ByAccountId.IsOk());
+			if (!ByAccountId.IsOk())
+			{
+				return;
+			}
+			CHECK(ByAccountId.GetOkValue().AccountInfo->AccountId == AccountId);
+			CHECK(ByAccountId.GetOkValue().AccountInfo->LoginStatus == UE::Online::ELoginStatus::LoggedIn);
+
+			// The by-account lookup reports the platform user GetLoginPipeline logged the first account in as (local user index 0).
+			CHECK(ByAccountId.GetOkValue().AccountInfo->PlatformUserId == FPlatformMisc::GetPlatformUserForUserIndex(0));
+		});
+	}
+
 	RunToCompletion();
 }

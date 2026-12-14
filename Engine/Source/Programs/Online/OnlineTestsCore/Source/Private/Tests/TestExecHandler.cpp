@@ -3,7 +3,9 @@
 #include "CoreMinimal.h"
 #include <catch2/catch_test_macros.hpp>
 
+#include "Logging/LogScopedVerbosityOverride.h"
 #include "Online/OnlineExecHandler.h"
+#include "Online/OnlineServicesLog.h"
 #include "OnlineCatchHelper.h"
 
 #define EH_ERROR_TAG "[ExecHandler]"
@@ -367,20 +369,100 @@ EH_ERROR_TEST_CASE("Confirm empty quoted strings are parsed")
 ONLINE_TEST_CASE("Test new account ID support working", EH_ERROR_TAG)
 {
 	FAccountId Id;
-	GetLoginPipeline({ Id });
 
+	// Checks below: Null only. Other services run the original body.
+	if (GetServiceType() != EOnlineServices::Null)
+	{
+		GetLoginPipeline({ Id });
 
-	const TCHAR* Cmd = TEXT("0");
-	FAccountId ParsedHandle;
-	UE::Online::Private::ParseOnlineExecParams(Cmd, ParsedHandle, &*GetServices());
-	CHECK(ParsedHandle == Id);
+		const TCHAR* Cmd = TEXT("0");
+		FAccountId ParsedHandle;
+		UE::Online::Private::ParseOnlineExecParams(Cmd, ParsedHandle, &*GetServices());
+		CHECK(ParsedHandle == Id);
 
-	FString LogStr = FString::Printf(TEXT("%s:%d"), LexToString(Id.GetOnlineServicesType()), Id.GetHandle());
-	FString Cmd2Str = FString::Printf(TEXT("%s"), *LogStr);
-	const TCHAR* Cmd2 = *Cmd2Str;
-	FAccountId ParsedHandle2;
-	UE::Online::Private::ParseOnlineExecParams(Cmd2, ParsedHandle2, &*GetServices());
-	CHECK(ParsedHandle2 == Id);
+		FString LogStr = FString::Printf(TEXT("%s:%d"), LexToString(Id.GetOnlineServicesType()), Id.GetHandle());
+		FString Cmd2Str = FString::Printf(TEXT("%s"), *LogStr);
+		const TCHAR* Cmd2 = *Cmd2Str;
+		FAccountId ParsedHandle2;
+		UE::Online::Private::ParseOnlineExecParams(Cmd2, ParsedHandle2, &*GetServices());
+		CHECK(ParsedHandle2 == Id);
+		return;
+	}
 
+	// CHECK + return, not REQUIRE: keeps the step safe for services that queue logout steps after it (Null queues none:
+	// implicit login).
+	GetLoginPipeline({ Id }).EmplaceLambda([&Id](const IOnlineServicesPtr& Services)
+	{
+		CHECK(Id.IsValid());
+		IAuthPtr Auth = Services->GetAuthInterface();
+		CHECK(Auth);
+		if (!Id.IsValid() || !Auth)
+		{
+			return;
+		}
 
+		// The digit form (one character, 0-9) resolves through the local user index of the account's platform user.
+		TOnlineResult<FAuthGetLocalOnlineUserByOnlineAccountId> ByAccountId = Auth->GetLocalOnlineUserByOnlineAccountId({ Id });
+		CHECK(ByAccountId.IsOk());
+		if (!ByAccountId.IsOk())
+		{
+			return;
+		}
+		const int32 UserIndex = FPlatformMisc::GetUserIndexForPlatformUser(ByAccountId.GetOkValue().AccountInfo->PlatformUserId);
+		CHECK(UserIndex >= 0);
+		CHECK(UserIndex <= 9);
+		if (UserIndex < 0 || UserIndex > 9)
+		{
+			return;
+		}
+
+		const FString DigitStr = FString::Printf(TEXT("%d"), UserIndex);
+		const TCHAR* DigitCmd = *DigitStr;
+		FAccountId ParsedFromDigit;
+		CHECK(UE::Online::Private::ParseOnlineExecParams(DigitCmd, ParsedFromDigit, Services.Get()));
+		CHECK(ParsedFromDigit == Id);
+
+		const FString HandleStr = FString::Printf(TEXT("%s:%u"), LexToString(Id.GetOnlineServicesType()), Id.GetHandle());
+		const TCHAR* HandleCmd = *HandleStr;
+		FAccountId ParsedFromHandle;
+		CHECK(UE::Online::Private::ParseOnlineExecParams(HandleCmd, ParsedFromHandle, Services.Get()));
+		CHECK(ParsedFromHandle == Id);
+
+		// The <services>:<handle> form never consults Services: a handle no account has still parses. Pins that it does no
+		// validation, so a parser that starts validating shows up here.
+		const FString UnknownHandleStr = FString::Printf(TEXT("%s:%u"), LexToString(Id.GetOnlineServicesType()), Id.GetHandle() + 1000);
+		const TCHAR* UnknownHandleCmd = *UnknownHandleStr;
+		FAccountId ParsedFromUnknownHandle;
+		CHECK(UE::Online::Private::ParseOnlineExecParams(UnknownHandleCmd, ParsedFromUnknownHandle, Services.Get()));
+		CHECK(ParsedFromUnknownHandle.GetHandle() == Id.GetHandle() + 1000);
+		CHECK(Auth->GetLocalOnlineUserByOnlineAccountId({ ParsedFromUnknownHandle }).IsError());
+
+		// Negative: a digit whose local user index has no logged-in account fails and leaves the id unset. Pick the
+		// highest such index instead of assuming one is free.
+		int32 UnusedUserIndex = INDEX_NONE;
+		for (int32 Index = 9; Index >= 0; --Index)
+		{
+			if (Auth->GetLocalOnlineUserByPlatformUserId({ FPlatformMisc::GetPlatformUserForUserIndex(Index) }).IsError())
+			{
+				UnusedUserIndex = Index;
+				break;
+			}
+		}
+		CHECK(UnusedUserIndex != INDEX_NONE);
+		if (UnusedUserIndex == INDEX_NONE)
+		{
+			return;
+		}
+		const FString UnusedDigitStr = FString::Printf(TEXT("%d"), UnusedUserIndex);
+		const TCHAR* UnusedDigitCmd = *UnusedDigitStr;
+		FAccountId ParsedFromUnusedDigit;
+		{
+			// ParseOnlineExecParams logs a Warning for a digit with no logged-in user; expected here.
+			LOG_SCOPE_VERBOSITY_OVERRIDE(LogOnlineServices, ELogVerbosity::Error);
+			CHECK_FALSE(UE::Online::Private::ParseOnlineExecParams(UnusedDigitCmd, ParsedFromUnusedDigit, Services.Get()));
+		}
+		CHECK_FALSE(ParsedFromUnusedDigit.IsValid());
+	});
+
+	RunToCompletion();
 }
