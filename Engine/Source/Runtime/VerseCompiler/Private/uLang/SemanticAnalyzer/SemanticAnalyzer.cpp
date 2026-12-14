@@ -22789,8 +22789,10 @@ private:
             return ReplaceMapping(DefinitionAst, TSRef<CExprError>::New());
         }
 
-        // For now, only allow imports at module scope.
-        if (!_Context._Scope->IsModuleOrSnippet())
+        // For now, only allow imports at module scope. The import must also be a direct member of the module, rather than
+        // nested in another definition such as the type `p:(D:=import(/M))`, which is analyzed in module scope too. A nested
+        // import's expression isn't kept, so the deferred tasks that complete the module alias would read a null AST node.
+        if (!_Context._Scope->IsModuleOrSnippet() || !_Context._EnclosingDefinitions.IsEmpty())
         {
             AppendGlitch(DefinitionAst, EDiagnostic::ErrSemantic_Unimplemented, "`import` may currently only occur in module scope.");
             return ReplaceMapping(DefinitionAst, TSRef<CExprError>::New());
