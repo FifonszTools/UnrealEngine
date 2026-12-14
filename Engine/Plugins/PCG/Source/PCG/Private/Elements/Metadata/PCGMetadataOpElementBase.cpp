@@ -883,6 +883,7 @@ bool FPCGMetadataElementBase::PrepareDataInternal(FPCGContext* Context) const
 		// So first forward outputs and create the attribute
 		OperationData.OutputAccessors.SetNum(Settings->GetResultNum());
 		OperationData.OutputKeys.SetNum(Settings->GetResultNum());
+		OperationData.KeepOutputDefaultValues.Init(false, Settings->GetResultNum());
 
 		const FPCGAttributePropertyOutputSelector OutputTarget = Settings->OutputTarget.CopyAndFixSource(&OperationData.InputSources[PrimaryPinIndex]);
 
@@ -936,23 +937,22 @@ bool FPCGMetadataElementBase::PrepareDataInternal(FPCGContext* Context) const
 			check(OutputData);
 			OutputTaggedData.Data = OutputData;
 
-			// Delete any pre-existing attribute of that name first, so the output attribute always matches the operation output type.
-			if (OutputTarget.IsBasicAttribute())
-			{
-				const FPCGMetadataDomainID DomainID = OutputData->GetMetadataDomainIDFromSelector(OutputTarget);
-				FPCGMetadataDomain* Domain = OutputData->MutableMetadata() ? OutputData->MutableMetadata()->GetMetadataDomain(DomainID) : nullptr;
-				if (Domain && Domain->HasAttribute(OutputTarget.GetAttributeName()))
-				{
-					Domain->DeleteAttribute(OutputTarget.GetAttributeName());
-				}
-			}
+			// Implementation Note: For deprecation purposes, we were always recreating an existing attribute
+			const PCGAttributeAccessorHelpers::EPCGExistingAttributeBehavior ExistingAttributeBehavior = 
+				Settings->bReuseExistingOutputAttribute 
+				? PCGAttributeAccessorHelpers::EPCGExistingAttributeBehavior::NeverRecreateExistingAttribute
+				: PCGAttributeAccessorHelpers::EPCGExistingAttributeBehavior::AlwaysRecreateExistingAttribute;
+
+			bool bCreatedNewAttribute = false;
 
 			// Container attributes are not covered by ClearOrCreateAttribute, so create from the descriptor for both single values and arrays.
 			PCGAttributeAccessorHelpers::FPCGCreateAccessorWithAttributeCreationParams Params =
 			{
 				.InData = OutputData,
 				.InSelector = &OutputTarget,
-				.InExpectedDesc = OutputDesc
+				.InExpectedDesc = OutputDesc,
+				.ExistingAttributeBehavior = ExistingAttributeBehavior,
+				.bOutCreatedNewAttribute = &bCreatedNewAttribute
 			};
 
 			OperationData.OutputAccessors[OutputIndex] = PCGAttributeAccessorHelpers::CreateAccessorWithAttributeCreation(Params);
@@ -961,6 +961,11 @@ bool FPCGMetadataElementBase::PrepareDataInternal(FPCGContext* Context) const
 			{
 				return false;
 			}
+
+			// Without any entry, the default is the only result and is written even on a reused attribute.
+			// Without reuse, extractors still write into the existing attribute but keep writing its default value, as before the option existed.
+			const FPCGMetadataDomain* OutputDomain = OutputData->ConstMetadata()->GetConstMetadataDomain(OutputData->GetMetadataDomainIDFromSelector(OutputTarget));
+			OperationData.KeepOutputDefaultValues[OutputIndex] = Settings->bReuseExistingOutputAttribute && !bCreatedNewAttribute && OutputDomain && OutputDomain->GetItemCountForChild() > 0;
 
 			if (OperationData.OutputAccessors[OutputIndex]->IsReadOnly())
 			{

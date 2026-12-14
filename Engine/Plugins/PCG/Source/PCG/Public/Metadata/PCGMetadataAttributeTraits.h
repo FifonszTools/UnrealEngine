@@ -729,6 +729,12 @@ namespace PCG
 				return false;
 			}
 
+			// Different structs (or enums) share the same type id, which is broadcastable to itself, but there is no conversion between them.
+			if (FirstType.ValueType == SecondType.ValueType && (FirstType.ValueType == EPCGMetadataTypes::Struct || FirstType.ValueType == EPCGMetadataTypes::Enum))
+			{
+				return false;
+			}
+
 			return IsBroadcastable(static_cast<int16>(FirstType.ValueType), static_cast<int16>(SecondType.ValueType));
 		}
 

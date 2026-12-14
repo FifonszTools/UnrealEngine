@@ -4,6 +4,7 @@
 #include "Elements/Metadata/PCGMetadataStringOpElement.h"
 
 #include "Elements/Metadata/PCGMetadataElementCommon.h"
+#include "Metadata/PCGMetadataAttributeTraits.h"
 
 #include "String/ParseTokens.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
@@ -312,6 +313,22 @@ bool FPCGMetadataStringOpElement::DoOperation(PCGMetadataOps::FOperationData& Op
 
 	const UPCGMetadataStringOpSettings* Settings = CastChecked<UPCGMetadataStringOpSettings>(OperationData.Settings);
 
+	// Convert to string here rather than when writing, so the written type is the declared output type that a reused attribute was validated against.
+	auto DoBoolStringOp = [this, &OperationData, Settings](auto BoolCallback) -> bool
+	{
+		if (Settings->OutputTypeAsString)
+		{
+			return DoBinaryOp<FString, FString>(OperationData, [BoolCallback](const FString& A, const FString& B) -> FString
+			{
+				FString Result;
+				PCG::Private::GetValueWithBroadcast(BoolCallback(A, B), Result);
+				return Result;
+			});
+		}
+
+		return DoBinaryOp<FString, FString>(OperationData, MoveTemp(BoolCallback));
+	};
+
 	if (Settings->Operation == EPCGMetadataStringOperation::ToUpper)
 	{
 		return DoUnaryOp<FString>(OperationData, [](const FString& Value) -> FString { return Value.ToUpper(); });
@@ -338,11 +355,11 @@ bool FPCGMetadataStringOpElement::DoOperation(PCGMetadataOps::FOperationData& Op
 	}
 	else if (Settings->Operation == EPCGMetadataStringOperation::Substring)
 	{
-		return DoBinaryOp<FString, FString>(OperationData, [Settings](const FString& A, const FString& B) -> bool { return PCG::Private::MetadataTraits<FString>::Substring(A, B, Settings->SearchCase); });
+		return DoBoolStringOp([Settings](const FString& A, const FString& B) -> bool { return PCG::Private::MetadataTraits<FString>::Substring(A, B, Settings->SearchCase); });
 	}
 	else if (Settings->Operation == EPCGMetadataStringOperation::Matches)
 	{
-		return DoBinaryOp<FString, FString>(OperationData, [Settings](const FString& A, const FString& B) -> bool { return PCG::Private::MetadataTraits<FString>::Matches(A, B, Settings->SearchCase); });
+		return DoBoolStringOp([Settings](const FString& A, const FString& B) -> bool { return PCG::Private::MetadataTraits<FString>::Matches(A, B, Settings->SearchCase); });
 	}
 	else if (Settings->Operation == EPCGMetadataStringOperation::RemoveFromStart)
 	{

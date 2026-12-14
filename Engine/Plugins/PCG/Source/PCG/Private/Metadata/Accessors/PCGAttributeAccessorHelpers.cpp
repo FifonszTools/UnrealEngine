@@ -512,6 +512,11 @@ TUniquePtr<IPCGAttributeAccessor> PCGAttributeAccessorHelpers::CreateAccessor(FP
 
 TUniquePtr<IPCGAttributeAccessor> PCGAttributeAccessorHelpers::CreateAccessorWithAttributeCreation(const FPCGCreateAccessorWithAttributeCreationParams& InParams)
 {
+	if (InParams.bOutCreatedNewAttribute)
+	{
+		*InParams.bOutCreatedNewAttribute = false;
+	}
+
 	if (!InParams.InData || !InParams.InSelector)
 	{
 		return nullptr;
@@ -543,20 +548,29 @@ TUniquePtr<IPCGAttributeAccessor> PCGAttributeAccessorHelpers::CreateAccessorWit
 	
 	// Force objects/soft objects to be paths, as attributes do not support objects.
 	MatchingDesc.ConvertObjectsToSoftPath();
-
-	if (bValid && !!(InParams.InTypeMatching & EPCGAttributeAccessorFlags::StrictType))
+	
+	if (bValid)
 	{
-		bValid &= MatchingDesc.IsSameType(Result->GetUnderlyingDesc());
-	}
-
-	if (bValid && !!(InParams.InTypeMatching & EPCGAttributeAccessorFlags::AllowBroadcast))
-	{
-		bValid &= PCG::Private::IsBroadcastable(MatchingDesc, Result->GetUnderlyingDesc());
-	}
-
-	if (bValid && !!(InParams.InTypeMatching & EPCGAttributeAccessorFlags::AllowConstructible))
-	{
-		bValid &= PCG::Private::IsConstructible(MatchingDesc, Result->GetUnderlyingDesc());
+		if (InParams.ExistingAttributeBehavior == EPCGExistingAttributeBehavior::AlwaysRecreateExistingAttribute)
+		{
+			bValid = false;
+		}
+		else if (!!(InParams.InTypeMatching & EPCGAttributeAccessorFlags::StrictType))
+		{
+			bValid &= MatchingDesc.IsSameType(Result->GetUnderlyingDesc());
+		}
+		else if ((InParams.InTypeMatching & EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible) == EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible)
+		{
+			bValid &= PCG::Private::IsBroadcastableOrConstructible(MatchingDesc, Result->GetUnderlyingDesc());
+		}
+		else if (!!(InParams.InTypeMatching & EPCGAttributeAccessorFlags::AllowBroadcast))
+		{
+			bValid &= PCG::Private::IsBroadcastable(MatchingDesc, Result->GetUnderlyingDesc());
+		}
+		else if (!!(InParams.InTypeMatching & EPCGAttributeAccessorFlags::AllowConstructible))
+		{
+			bValid &= PCG::Private::IsConstructible(MatchingDesc, Result->GetUnderlyingDesc());
+		}
 	}
 
 	if (!bValid)
@@ -575,9 +589,32 @@ TUniquePtr<IPCGAttributeAccessor> PCGAttributeAccessorHelpers::CreateAccessorWit
 		}
 
 		const FName AttributeName = InParams.InSelector->GetName();
-		if (MetadataDomain->HasAttribute(AttributeName))
+		if (const FPCGMetadataAttributeBase* Attribute = MetadataDomain->GetConstAttribute(AttributeName))
 		{
-			MetadataDomain->DeleteAttribute(AttributeName);
+			switch (InParams.ExistingAttributeBehavior)
+			{
+			case EPCGExistingAttributeBehavior::NeverRecreateExistingAttribute:
+			{
+				if (!InParams.bQuiet)
+				{
+					PCGLog::LogErrorOnGraph(FText::Format(NSLOCTEXT("PCGAttributeAccessorHelpers", "TypeMismatchOnExistingAttribute", "Attribute '{0}' already exists with type '{1}', but the expected type is '{2}' and is not compatible."),
+						FText::FromName(AttributeName),
+						Attribute->GetAttributeDesc().GetTypeText(),
+						MatchingDesc.GetTypeText()));
+				}
+
+				return Result;
+			}
+			case EPCGExistingAttributeBehavior::AlwaysRecreateExistingAttribute: // fall-through
+			case EPCGExistingAttributeBehavior::RecreateExistingAttributeIfIncompatible:
+			{
+				MetadataDomain->DeleteAttribute(AttributeName);
+				break;
+			}
+			default:
+				checkNoEntry();
+				break;
+			}
 		}
 		
 		MatchingDesc.Name = AttributeName;
@@ -589,6 +626,11 @@ TUniquePtr<IPCGAttributeAccessor> PCGAttributeAccessorHelpers::CreateAccessorWit
 		}
 		
 		Result = MakeUnique<FPCGAttributeGenericAccessor>(Attribute, MetadataDomain);
+
+		if (InParams.bOutCreatedNewAttribute)
+		{
+			*InParams.bOutCreatedNewAttribute = true;
+		}
 
 		if (InParams.InMatchingAccessor)
 		{

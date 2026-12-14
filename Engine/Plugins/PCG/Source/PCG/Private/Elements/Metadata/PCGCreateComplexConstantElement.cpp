@@ -256,6 +256,7 @@ bool FPCGCreateComplexConstantElement::ExecuteInternal(FPCGContext* InContext) c
 				.InData = OutputData,
 				.InSelector = &Selector,
 				.InExpectedDesc = AttributeDesc,
+				.ExistingAttributeBehavior = PCGAttributeAccessorHelpers::EPCGExistingAttributeBehavior::AlwaysRecreateExistingAttribute
 			};
 
 			TUniquePtr<IPCGAttributeAccessor> AttributeAccessor = PCGAttributeAccessorHelpers::CreateAccessorWithAttributeCreation(Params);

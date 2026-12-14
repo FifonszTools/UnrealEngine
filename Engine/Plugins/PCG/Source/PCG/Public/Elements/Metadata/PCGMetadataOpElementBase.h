@@ -158,7 +158,7 @@ public:
 
 	virtual FName GetOutputPinLabel(uint32 Index) const { return PCGPinConstants::DefaultOutputLabel; }
 	virtual uint32 GetResultNum() const { return 1; }
-
+	
 	virtual bool IsSupportedInputType(uint16 TypeId, uint32 InputIndex, bool& bHasSpecialRequirement) const { return false; }
 	virtual uint16 GetOutputType(uint16 InputTypeId) const { return InputTypeId; }
 
@@ -179,6 +179,14 @@ public:
 	/* By default, output is taken from first non-param pin (aka if the second pin is a point data, the output will be this point data). You can change it to any available input pin. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, AdvancedDisplay, Category = "Output", meta = (GetOptions = GetOutputDataFromPinOptions))
 	FName OutputDataFromPin = PCGMetadataSettingsBaseConstants::DefaultOutputDataFromPinName;
+
+	/**
+	 * When the output attribute already exists, keep it and write the result into it instead of recreating it with the operation result type.
+	 * The operation fails if the result cannot be converted to the existing attribute type. Use it when the operation only writes a subset
+	 * of the elements and the other values must be preserved.
+	 */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, AdvancedDisplay, Category = "Output", meta = (PCG_Overridable))
+	bool bReuseExistingOutputAttribute = false;
 
 #if WITH_EDITORONLY_DATA
 	UPROPERTY()
@@ -237,6 +245,9 @@ namespace PCGMetadataOps
 
 		TArray<TUniquePtr<const IPCGAttributeAccessor>> InputAccessors;
 		TArray<TUniquePtr<IPCGAttributeAccessor>> OutputAccessors;
+
+		/** Per output, true if reuse is enabled and the result is written into an existing attribute that has entries. Its default value is then kept, like a property, to preserve the entries that are not processed. */
+		TArray<bool, TFixedAllocator<UPCGMetadataSettingsBase::MaxNumberOfOutputs>> KeepOutputDefaultValues;
 
 		template <int32 NbInputs, int32 NbOutputs>
 		void Validate();
@@ -373,8 +384,11 @@ namespace NAryOperation
 
 			if (InOptions.bUseDefaultKey)
 			{
-				FPCGAttributeAccessorKeysEntries DefaultAccessorKey(PCGInvalidEntryKey);
-				bSuccess = InOperationData.OutputAccessors[OutputIndex]->SetRange(OutValuesView, /*Index=*/0, DefaultAccessorKey, InOptions.SetFlags);
+				if (!InOperationData.KeepOutputDefaultValues[OutputIndex])
+				{
+					FPCGAttributeAccessorKeysEntries DefaultAccessorKey(PCGInvalidEntryKey);
+					bSuccess = InOperationData.OutputAccessors[OutputIndex]->SetRange(OutValuesView, /*Index=*/0, DefaultAccessorKey, InOptions.SetFlags);
+				}
 			}
 			else
 			{
@@ -465,6 +479,7 @@ template <int32 NbInputs, int32 NbOutputs>
 void PCGMetadataOps::FOperationData::Validate()
 {
 	check(OutputKeys.Num() == NbOutputs);
+	check(KeepOutputDefaultValues.Num() == NbOutputs);
 
 	for (int32 i = 0; i < NbInputs; ++i)
 	{

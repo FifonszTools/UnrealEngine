@@ -106,10 +106,22 @@ namespace PCGAttributeAccessorHelpers
 	* Make sure to update your selector before-hand if you want to support "@Source". Otherwise the creation will fail.
 	*/
 	PCG_API TUniquePtr<IPCGAttributeAccessor> CreateAccessor(UPCGData* InData, const FPCGAttributePropertySelector& InSelector, bool bQuiet = false);
+	
+	enum class EPCGExistingAttributeBehavior
+	{
+		/** If the attribute already exists, we will recreate it. */
+		AlwaysRecreateExistingAttribute,
+	
+		/** If the attribute already exists, recreate it only if it is incompatible (doesn't satisfy InTypeMatching). */
+		RecreateExistingAttributeIfIncompatible,
+	
+		/** If the attribute already exists and is incompatible, fail the operation. */
+		NeverRecreateExistingAttribute
+	};
 
 	/**
 	* Creates an accessor to the property or attribute pointed at by the InSelector. If the selector points to a base attribute and the attribute doesn't exist 
-	* or the types doesn't match with the Matching Accessor or provided type, create the attribute using the Matching Accessor. The default value of this new attribute will either
+	* or the types doesn't match with the Matching Accessor or provided type, create the attribute using the Matching Accessor or the Expected Desc. The default value of this new attribute will either
 	* be the first value get from the provided keys (if provided), the default value of the matching accessor (if it is an attribute) or the zero value (if no matching accessor or not supporting default values).
 	* Note that InData must not be null if the selector points to an attribute,
 	* but in the case of properties, it either has to be the appropriate type or null.
@@ -127,6 +139,12 @@ namespace PCGAttributeAccessorHelpers
 
 		EPCGAttributeAccessorFlags InTypeMatching = EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible;
 		bool bQuiet = false;
+		
+		/** Behavior when the InSelector is a Basic Attribute and the attribute already exists. */
+		EPCGExistingAttributeBehavior ExistingAttributeBehavior = EPCGExistingAttributeBehavior::RecreateExistingAttributeIfIncompatible;
+
+		/** Optional, set to true if the attribute is created or recreated, false otherwise. */
+		bool* bOutCreatedNewAttribute = nullptr;
 	};
 
 	PCG_API TUniquePtr<IPCGAttributeAccessor> CreateAccessorWithAttributeCreation(const FPCGCreateAccessorWithAttributeCreationParams& InParams);

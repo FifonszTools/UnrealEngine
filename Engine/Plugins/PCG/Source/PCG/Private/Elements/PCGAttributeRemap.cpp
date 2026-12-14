@@ -245,11 +245,19 @@ bool FPCGAttributeRemapElement::DoOperation(PCGMetadataOps::FOperationData& Oper
 	auto RemapFunc = [this, &Params, &OperationData]<typename AttributeType>(AttributeType) -> bool
 	{
 		using FinalType = std::conditional_t<std::is_same_v<AttributeType, FQuat>, FRotator, AttributeType>;
-		return DoUnaryOp<FinalType>(OperationData, [&Params](const FinalType& Value) -> FinalType 
-		{ 
+		// Return the declared output type, which is what a reused output attribute was validated against.
+		return DoUnaryOp<FinalType>(OperationData, [&Params](const FinalType& Value) -> AttributeType
+		{
 			FinalType Out = Value;
-			PCGAttributeRemapElement::Remap<FinalType>(Out, Params); 
-			return Out; 
+			PCGAttributeRemapElement::Remap<FinalType>(Out, Params);
+			if constexpr (std::is_same_v<AttributeType, FinalType>)
+			{
+				return Out;
+			}
+			else
+			{
+				return AttributeType(Out);
+			}
 		});
 	};
 

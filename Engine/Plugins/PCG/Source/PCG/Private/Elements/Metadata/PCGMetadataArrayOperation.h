@@ -155,7 +155,15 @@ public:
 	
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (PCG_Overridable))
 	FPCGAttributePropertyOutputSelector OutputTarget;
-	
+
+	/**
+	 * When the output attribute already exists, keep it and write the result into it instead of recreating it with the operation result type.
+	 * The operation fails if the result cannot be converted to the existing attribute type. Use it when the operation only writes a subset
+	 * of the elements and the other values must be preserved.
+	 */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, AdvancedDisplay, Category = Settings, meta = (PCG_Overridable))
+	bool bReuseExistingOutputAttribute = false;
+
 private:
 	/** Stores the default values for the pins to be used as inline constants. */
 	UPROPERTY()

@@ -71,6 +71,14 @@
 //  - DataDomain::ReplaceAtIndex:     ReplaceAtIndex on Data domain
 //  - DataDomain::ConvertToArray:     ConvertToArray on Data domain
 //  - DataDomain::Flatten:            Flatten errors out (rejected by SupportsSingleEntryDomains)
+//
+// Output attribute reuse axis (existing "OutResult" attribute on the primary input):
+//  - ReuseOutput::Default:           Existing attribute is recreated with the operation result type
+//  - ReuseOutput::CompatibleValue:   Get int32 result is written into the kept double attribute
+//  - ReuseOutput::CompatibleArray:   Add TArray<int32> result is written into the kept TArray<double> attribute
+//  - ReuseOutput::Incompatible:      Existing soft object path attribute with reuse enabled is an error
+//  - ReuseOutput::SameStruct:        Get FPCGPoint result is written into the kept FPCGPoint attribute, whose default is untouched
+//  - ReuseOutput::IncompatibleStruct: Existing attribute of another struct type with reuse enabled is an error, not a crash
 // =============================================================================
 
 #include "CoreMinimal.h"
@@ -91,6 +99,7 @@
 #include "Metadata/PCGMetadataContainerTypes.h"
 
 #include "Metadata/PCGMetadataAttributeTestsCommonHelper.h"
+#include "PCGExtractMemberFromStructElementTestTypes.h"
 
 namespace PCGMetadataArrayOpTests
 {
@@ -119,7 +128,7 @@ namespace PCGMetadataArrayOpTests
 
 	// Element-wise equality used by ExpectOutputArrayMatches. Default falls back to operator==,
 	// which is fine for int32 / double / FVector / FString. FPCGPoint has no operator== so we
-	// mirror what FPCGPointTester::Verify does: compare density and translation.
+	// compare every point property except the metadata entry, which is not carried by the value.
 	template <typename T>
 	bool AreEqual(const T& LHS, const T& RHS)
 	{
@@ -130,7 +139,12 @@ namespace PCGMetadataArrayOpTests
 	inline bool AreEqual<FPCGPoint>(const FPCGPoint& LHS, const FPCGPoint& RHS)
 	{
 		return LHS.Density == RHS.Density
-			&& LHS.Transform.GetLocation() == RHS.Transform.GetLocation();
+			&& LHS.Seed == RHS.Seed
+			&& LHS.Steepness == RHS.Steepness
+			&& LHS.Color == RHS.Color
+			&& LHS.BoundsMin == RHS.BoundsMin
+			&& LHS.BoundsMax == RHS.BoundsMax
+			&& LHS.Transform.Equals(RHS.Transform, 0.0);
 	}
 }
 
@@ -1602,6 +1616,151 @@ TEST_CASE_METHOD(FPCGMetadataArrayOpDataDomainTest, "PCG::ArrayOp::DataDomain::F
 	AddInput(0, PCGMetadataArrayOpTests::MakeArrayParamOnDataDomain<int32>({1, 2, 3}, ArrayAttrName));
 
 	ExecuteElement();
+
+	ExpectErrors();
+}
+
+// =============================================================================
+// Output attribute reuse
+// =============================================================================
+
+class FPCGMetadataArrayOpReuseOutputTest : public FPCGMetadataArrayOpTest
+{
+public:
+	template <typename T>
+	static void AddExistingOutput(UPCGParamData* ParamData, const T& Value)
+	{
+		FPCGMetadataAttributeBase* Attr = ParamData->Metadata->CreateAttribute<T>(OutputAttrName, Value, /*bAllowsInterpolation=*/false, /*bOverrideParent=*/false);
+		REQUIRE(Attr);
+		Attr->SetValue<T>(PCGFirstEntryKey, Value);
+	}
+
+	const FPCGMetadataAttributeBase* GetOutputAttribute() const
+	{
+		REQUIRE(Context->OutputData.TaggedData.Num() == 1);
+		const UPCGData* OutData = Context->OutputData.TaggedData[0].Data;
+		REQUIRE(OutData);
+		const FPCGMetadataAttributeBase* Attr = OutData->ConstMetadata()->GetConstAttribute(OutputAttrName);
+		REQUIRE(Attr);
+		return Attr;
+	}
+
+	template <typename T>
+	static bool HasType(const FPCGMetadataAttributeBase* Attr)
+	{
+		return Attr->GetAttributeDesc().IsSameType(PCG::Private::MakeAttributeDesc<T>(NAME_None));
+	}
+};
+
+TEST_CASE_METHOD(FPCGMetadataArrayOpReuseOutputTest, "PCG::ArrayOp::ReuseOutput::Default", "[PCG][MetadataArrayOp][ReuseOutput]")
+{
+	UPCGParamData* ArrayParam = MakeArrayParam<int32>({10, 20, 30});
+	AddExistingOutput<double>(ArrayParam, -1.0);
+
+	Configure(EPCGMetadataArrayOperation::Get);
+	AddInput(0, ArrayParam);
+	AddInput(1, MakeIndexParamForPin1(1));
+
+	ExecuteElement();
+
+	CHECK(NumErrors == 0);
+	const FPCGMetadataAttributeBase* OutAttr = GetOutputAttribute();
+	REQUIRE(HasType<int32>(OutAttr));
+	CHECK(OutAttr->GetValueFromItemKey<int32>(PCGFirstEntryKey) == 20);
+}
+
+TEST_CASE_METHOD(FPCGMetadataArrayOpReuseOutputTest, "PCG::ArrayOp::ReuseOutput::CompatibleValue", "[PCG][MetadataArrayOp][ReuseOutput]")
+{
+	UPCGParamData* ArrayParam = MakeArrayParam<int32>({10, 20, 30});
+	AddExistingOutput<double>(ArrayParam, -1.0);
+
+	Configure(EPCGMetadataArrayOperation::Get);
+	TypedSettings->bReuseExistingOutputAttribute = true;
+	AddInput(0, ArrayParam);
+	AddInput(1, MakeIndexParamForPin1(1));
+
+	ExecuteElement();
+
+	CHECK(NumErrors == 0);
+	const FPCGMetadataAttributeBase* OutAttr = GetOutputAttribute();
+	REQUIRE(HasType<double>(OutAttr));
+	CHECK(OutAttr->GetValueFromItemKey<double>(PCGFirstEntryKey) == 20.0);
+}
+
+TEST_CASE_METHOD(FPCGMetadataArrayOpReuseOutputTest, "PCG::ArrayOp::ReuseOutput::CompatibleArray", "[PCG][MetadataArrayOp][ReuseOutput]")
+{
+	UPCGParamData* ArrayParam = MakeArrayParam<int32>({1, 2});
+	AddExistingOutput<TArray<double>>(ArrayParam, TArray<double>{-1.0});
+
+	Configure(EPCGMetadataArrayOperation::Add);
+	TypedSettings->bReuseExistingOutputAttribute = true;
+	AddInput(0, ArrayParam);
+	AddInput(1, MakeValueParam<int32>(3));
+
+	ExecuteElement();
+
+	CHECK(NumErrors == 0);
+	REQUIRE(HasType<TArray<double>>(GetOutputAttribute()));
+	ExpectOutputArray<double>({1.0, 2.0, 3.0});
+}
+
+TEST_CASE_METHOD(FPCGMetadataArrayOpReuseOutputTest, "PCG::ArrayOp::ReuseOutput::Incompatible", "[PCG][MetadataArrayOp][ReuseOutput][Errors]")
+{
+	// An int32 cannot be broadcast to, nor construct, a soft object path.
+	UPCGParamData* ArrayParam = MakeArrayParam<int32>({10, 20, 30});
+	AddExistingOutput<FSoftObjectPath>(ArrayParam, FSoftObjectPath());
+
+	Configure(EPCGMetadataArrayOperation::Get);
+	TypedSettings->bReuseExistingOutputAttribute = true;
+	AddInput(0, ArrayParam);
+	AddInput(1, MakeIndexParamForPin1(1));
+
+	{
+		FSuppressErrorsScope Suppress(*this);
+		ExecuteElement();
+	}
+
+	ExpectErrors();
+}
+
+TEST_CASE_METHOD(FPCGMetadataArrayOpReuseOutputTest, "PCG::ArrayOp::ReuseOutput::SameStruct", "[PCG][MetadataArrayOp][ReuseOutput]")
+{
+	const FPCGPoint SecondPoint(FTransform(FVector(1.0, 2.0, 3.0)), /*InDensity=*/0.5f, /*InSeed=*/2);
+	UPCGParamData* ArrayParam = MakeArrayParam<FPCGPoint>({FPCGPoint(), SecondPoint});
+
+	// The operation never writes the default of a reused attribute, so keeping it tells reuse apart from recreation.
+	const FPCGPoint ExistingDefault(FTransform::Identity, /*InDensity=*/0.25f, /*InSeed=*/7);
+	AddExistingOutput<FPCGPoint>(ArrayParam, ExistingDefault);
+
+	Configure(EPCGMetadataArrayOperation::Get);
+	TypedSettings->bReuseExistingOutputAttribute = true;
+	AddInput(0, ArrayParam);
+	AddInput(1, MakeIndexParamForPin1(1));
+
+	ExecuteElement();
+
+	CHECK(NumErrors == 0);
+	const FPCGMetadataAttributeBase* OutAttr = GetOutputAttribute();
+	REQUIRE(HasType<FPCGPoint>(OutAttr));
+	CHECK(PCGMetadataArrayOpTests::AreEqual(OutAttr->GetValueFromItemKey<FPCGPoint>(PCGFirstEntryKey), SecondPoint));
+	CHECK(PCGMetadataArrayOpTests::AreEqual(OutAttr->GetValueFromItemKey<FPCGPoint>(PCGInvalidEntryKey), ExistingDefault));
+}
+
+TEST_CASE_METHOD(FPCGMetadataArrayOpReuseOutputTest, "PCG::ArrayOp::ReuseOutput::IncompatibleStruct", "[PCG][MetadataArrayOp][ReuseOutput][Errors]")
+{
+	// Both are structs and share the same metadata type id, but there is no conversion from one struct to another.
+	UPCGParamData* ArrayParam = MakeArrayParam<FPCGPoint>({FPCGPoint(), FPCGPoint()});
+	AddExistingOutput<FPCGExtractAttrTestLeaf>(ArrayParam, FPCGExtractAttrTestLeaf());
+
+	Configure(EPCGMetadataArrayOperation::Get);
+	TypedSettings->bReuseExistingOutputAttribute = true;
+	AddInput(0, ArrayParam);
+	AddInput(1, MakeIndexParamForPin1(1));
+
+	{
+		FSuppressErrorsScope Suppress(*this);
+		ExecuteElement();
+	}
 
 	ExpectErrors();
 }

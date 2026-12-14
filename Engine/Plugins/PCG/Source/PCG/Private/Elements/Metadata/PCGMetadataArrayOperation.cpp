@@ -171,7 +171,7 @@ namespace PCGMetadataArrayOperation
 	
 	void WriteResult(FPCGMetadataArrayOperationIterState& IterState, TArrayView<TTuple<const void*, int32>> InValues)
 	{
-		IterState.OutputAccessor->SetRange(PCG::Private::FInValues{TInPlaceType<PCG::Private::FInValuesAsArray>{}, InValues, &IterState.WorkingType}, IterState.OutputType, IterState.NumberOfElementsToProcess, /*Index=*/0, *IterState.OutputKeys, EPCGAttributeAccessorFlags::StrictType);
+		IterState.OutputAccessor->SetRange(PCG::Private::FInValues{TInPlaceType<PCG::Private::FInValuesAsArray>{}, InValues, &IterState.WorkingType}, IterState.OutputType, IterState.NumberOfElementsToProcess, /*Index=*/0, *IterState.OutputKeys, EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible);
 	}
 	
 	bool FindOrContains(FPCGMetadataArrayOperationIterState& IterState, bool bContains)
@@ -307,7 +307,7 @@ namespace PCGMetadataArrayOperation
 		// (which writes NumberOfElementsToProcess entries).
 		IterState.OutputAccessor->SetRange(
 			PCG::Private::FInValues{TInPlaceType<PCG::Private::FInValuesAsArray>{}, MakeArrayView(&ArrayTuple, 1), &IterState.WorkingType},
-			IterState.OutputType, /*Count=*/1, /*Index=*/0, *IterState.OutputKeys, EPCGAttributeAccessorFlags::StrictType);
+			IterState.OutputType, /*Count=*/1, /*Index=*/0, *IterState.OutputKeys, EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible);
 		return true;
 	}
 	
@@ -339,10 +339,10 @@ namespace PCGMetadataArrayOperation
 			return true;
 		}
 		
-		const FPCGAttributeProperty OutProperty(IterState.OutputAccessor->GetUnderlyingDesc());
+		const FPCGAttributeProperty OutProperty(IterState.OutputType);
 		if (!OutProperty.IsValid())
 		{
-			PCGLog::LogErrorOnGraph(FText::Format(InvalidOutputTypeError, IterState.OutputAccessor->GetUnderlyingDesc().GetTypeText()));
+			PCGLog::LogErrorOnGraph(FText::Format(InvalidOutputTypeError, IterState.OutputType.GetTypeText()));
 			return true;
 		}
 		
@@ -421,7 +421,7 @@ namespace PCGMetadataArrayOperation
 		const FPCGAttributeProperty OutProperty(IterState.WorkingType);
 		if (!OutProperty.IsValid())
 		{
-			PCGLog::LogErrorOnGraph(FText::Format(InvalidOutputTypeError, IterState.OutputAccessor->GetUnderlyingDesc().GetTypeText()));
+			PCGLog::LogErrorOnGraph(FText::Format(InvalidOutputTypeError, IterState.OutputType.GetTypeText()));
 			return true;
 		}
 		
@@ -492,10 +492,10 @@ namespace PCGMetadataArrayOperation
 			return true;
 		}
 		
-		const FPCGAttributeProperty OutProperty(IterState.OutputAccessor->GetUnderlyingDesc());
+		const FPCGAttributeProperty OutProperty(IterState.OutputType);
 		if (!OutProperty.IsValid())
 		{
-			PCGLog::LogErrorOnGraph(FText::Format(InvalidOutputTypeError, IterState.OutputAccessor->GetUnderlyingDesc().GetTypeText()));
+			PCGLog::LogErrorOnGraph(FText::Format(InvalidOutputTypeError, IterState.OutputType.GetTypeText()));
 			return true;
 		}
 		
@@ -567,10 +567,10 @@ namespace PCGMetadataArrayOperation
 			return true;
 		}
 		
-		const FPCGAttributeProperty OutProperty(IterState.OutputAccessor->GetUnderlyingDesc());
+		const FPCGAttributeProperty OutProperty(IterState.OutputType);
 		if (!OutProperty.IsValid())
 		{
-			PCGLog::LogErrorOnGraph(FText::Format(InvalidOutputTypeError, IterState.OutputAccessor->GetUnderlyingDesc().GetTypeText()));
+			PCGLog::LogErrorOnGraph(FText::Format(InvalidOutputTypeError, IterState.OutputType.GetTypeText()));
 			return true;
 		}
 		
@@ -622,10 +622,10 @@ namespace PCGMetadataArrayOperation
 			return true;
 		}
 		
-		const FPCGAttributeProperty OutProperty(IterState.OutputAccessor->GetUnderlyingDesc());
+		const FPCGAttributeProperty OutProperty(IterState.OutputType);
 		if (!OutProperty.IsValid())
 		{
-			PCGLog::LogErrorOnGraph(FText::Format(InvalidOutputTypeError, IterState.OutputAccessor->GetUnderlyingDesc().GetTypeText()));
+			PCGLog::LogErrorOnGraph(FText::Format(InvalidOutputTypeError, IterState.OutputType.GetTypeText()));
 			return true;
 		}
 		
@@ -680,10 +680,10 @@ namespace PCGMetadataArrayOperation
 			return true;
 		}
 		
-		const FPCGAttributeProperty OutProperty(IterState.OutputAccessor->GetUnderlyingDesc());
+		const FPCGAttributeProperty OutProperty(IterState.OutputType);
 		if (!OutProperty.IsValid())
 		{
-			PCGLog::LogErrorOnGraph(FText::Format(InvalidOutputTypeError, IterState.OutputAccessor->GetUnderlyingDesc().GetTypeText()));
+			PCGLog::LogErrorOnGraph(FText::Format(InvalidOutputTypeError, IterState.OutputType.GetTypeText()));
 			return true;
 		}
 		
@@ -718,7 +718,7 @@ namespace PCGMetadataArrayOperation
 			}
 		}
 		
-		IterState.OutputAccessor->SetRange(PCG::Private::FInValues{TInPlaceType<PCG::Private::FInValuesByValue>{}, OutBuffer.GetData(), OutBuffer.Num()}, IterState.OutputAccessor->GetUnderlyingDesc(), IterState.NumberOfElementsToProcess, /*Index=*/0, *IterState.OutputKeys, EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible);
+		IterState.OutputAccessor->SetRange(PCG::Private::FInValues{TInPlaceType<PCG::Private::FInValuesByValue>{}, OutBuffer.GetData(), OutBuffer.Num()}, IterState.OutputType, IterState.NumberOfElementsToProcess, /*Index=*/0, *IterState.OutputKeys, EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible);
 		return true;
 	}
 }
@@ -1379,24 +1379,17 @@ bool FPCGMetadataArrayOperationElement::PrepareDataInternal(FPCGContext* Context
 		const FPCGAttributePropertyOutputSelector OutputTarget = Settings->OutputTarget.CopyAndFixSource(&OutState.InputSources[PrimaryPinIndex]);
 		OutState.OutputType = Settings->GetOutputType(OutState.WorkingType);
 			
-		// If the output target is an attribute, make sure to delete it before, as this is what it is done in PCG Metadata Op Element Base
 		const FPCGMetadataDomainID DomainID = OutputData->GetMetadataDomainIDFromSelector(OutputTarget);
-		if (OutputTarget.IsBasicAttribute())
-		{
-			const FName AttributeName = OutputTarget.GetAttributeName();
-			FPCGMetadataDomain* Domain = OutputData->MutableMetadata()->GetMetadataDomain(DomainID);
-			if (Domain && Domain->HasAttribute(OutputTarget.GetAttributeName()))
-			{
-				Domain->DeleteAttribute(AttributeName);
-			}
-		}
 
 		PCGAttributeAccessorHelpers::FPCGCreateAccessorWithAttributeCreationParams Params =
 		{
 			.InData = OutputData,
 			.InSelector = &OutputTarget,
 			.InMatchingAccessor = OutState.OutputType.IsSameType(OutState.WorkingType) ? OutState.InputAccessors[PrimaryPinIndex].Get() : nullptr,
-			.InExpectedDesc = OutState.OutputType
+			.InExpectedDesc = OutState.OutputType,
+			.ExistingAttributeBehavior = Settings->bReuseExistingOutputAttribute
+				? PCGAttributeAccessorHelpers::EPCGExistingAttributeBehavior::NeverRecreateExistingAttribute
+				: PCGAttributeAccessorHelpers::EPCGExistingAttributeBehavior::AlwaysRecreateExistingAttribute
 		};
 
 		OutState.OutputAccessor = PCGAttributeAccessorHelpers::CreateAccessorWithAttributeCreation(Params);
