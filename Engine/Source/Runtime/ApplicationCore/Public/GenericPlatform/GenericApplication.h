@@ -182,17 +182,22 @@ public:
 
 	TSharedRef< FGenericApplicationMessageHandler > GetMessageHandler() { return MessageHandler; }
 
+	// The input pipeline functions (InitializeInputProcessing through GetGameInputDrainStamp, ForEachInputDevice and
+	// GetExternalInputDevices) are virtual so an application that wraps another one and is installed through
+	// FSlateApplication::OverridePlatformApplication can forward them; otherwise they act on the wrapper's own empty
+	// consumers and device list while the wrapped application's queues fill up undrained.
+
 	/**
 	 * Creates the proxy input thread message handler and game thread consumer for input thread
 	 * events. Only enable them if the input thread is actually active.
 	 */
-	APPLICATIONCORE_API void InitializeInputProcessing();
+	APPLICATIONCORE_API virtual void InitializeInputProcessing();
 
 	/**
 	 * If true, set the app's message handler to the multithreaded input proxy handle.
 	 * If false, then set the app's message handler to the default.
 	 */
-	APPLICATIONCORE_API void SetInputProxyEnabled(bool bEnabled);
+	APPLICATIONCORE_API virtual void SetInputProxyEnabled(bool bEnabled);
 
 	/**
 	 * Full teardown: removes the proxy (restoring the real handler), then unregisters + drops the
@@ -200,7 +205,7 @@ public:
 	 * runtime CVar toggles use SetInputProxyEnabled instead (which keeps the consumer). The caller
 	 * must ensure no off-game-thread poll is in flight (stop the input thread first). Game thread only.
 	 */
-	APPLICATIONCORE_API void ShutdownInputProcessing();
+	APPLICATIONCORE_API virtual void ShutdownInputProcessing();
 
 	/**
 	 * Drain the PLATFORM-channel input queue (keyboard/mouse and any IInputDevice platform input),
@@ -210,7 +215,7 @@ public:
 	 *
 	 * No-op when threaded input is disabled (queue empty / no consumer registered).
 	 */
-	APPLICATIONCORE_API void ProcessPlatformInputEvents();
+	APPLICATIONCORE_API virtual void ProcessPlatformInputEvents();
 
 	/**
 	 * Drain the GAME-channel input queue (gamepad/controller from IInputDevice::SendControllerEvents),
@@ -219,7 +224,7 @@ public:
 	 *
 	 * No-op when threaded input is disabled (queue empty / no consumer registered).
 	 */
-	APPLICATIONCORE_API void ProcessGameInputEvents();
+	APPLICATIONCORE_API virtual void ProcessGameInputEvents();
 
 	/**
 	 * Discard (drain without dispatching) the GAME-channel queue. Called at the drain site when gamepad
@@ -228,7 +233,7 @@ public:
 	 *
 	 * No-op when threaded input is disabled.
 	 */
-	APPLICATIONCORE_API void DiscardGameInputEvents();
+	APPLICATIONCORE_API virtual void DiscardGameInputEvents();
 
 	/**
 	 * Stamp of the Game-channel consumer's most recent drain or discard (see FAsyncInputDrainStamp). Zero
@@ -236,7 +241,7 @@ public:
 	 * Callable from any thread. To pair the stamp with game-thread state, read it on the game thread after
 	 * the drain returns: a stamp read on another thread can be ahead of that state.
 	 */
-	APPLICATIONCORE_API FAsyncInputDrainStamp GetGameInputDrainStamp() const;
+	APPLICATIONCORE_API virtual FAsyncInputDrainStamp GetGameInputDrainStamp() const;
 
 #if WITH_ACCESSIBILITY
 	APPLICATIONCORE_API virtual void SetAccessibleMessageHandler(const TSharedRef<FGenericAccessibleMessageHandler>& InAccessibleMessageHandler);
@@ -355,14 +360,14 @@ public:
 	 * may safely call back into the input-device registry; a device registered during the traversal is simply
 	 * not visited until the next call.
 	 */
-	APPLICATIONCORE_API void ForEachInputDevice(TFunctionRef<void(const TSharedPtr<IInputDevice>&)> Func) const;
+	APPLICATIONCORE_API virtual void ForEachInputDevice(TFunctionRef<void(const TSharedPtr<IInputDevice>&)> Func) const;
 
 	/**
 	 * Returns a thread-safe snapshot copy of the currently-registered external input devices. Prefer ForEachInputDevice
 	 * when you only need to iterate; this exists for callers (e.g. IInputInterface::GetAllInputDevices) that must return
 	 * an array. The snapshot is scope-local — see IInputInterface::GetAllInputDevices for lifetime caveats.
 	 */
-	APPLICATIONCORE_API TArray<TSharedPtr<IInputDevice>> GetExternalInputDevices() const;
+	APPLICATIONCORE_API virtual TArray<TSharedPtr<IInputDevice>> GetExternalInputDevices() const;
 
 	/** Function to return the current implementation of the Text Input Method System */
 	virtual ITextInputMethodSystem *GetTextInputMethodSystem() { return NULL; }

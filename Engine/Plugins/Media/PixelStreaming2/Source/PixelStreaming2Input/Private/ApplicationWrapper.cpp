@@ -3,7 +3,11 @@
 
 #include "ApplicationWrapper.h"
 
+#include "Async/UniqueLock.h"
+#include "Framework/Application/SlateApplication.h"
+#include "GenericPlatform/AsyncInputConsumer.h"
 #include "Logging.h"
+#include "Templates/Function.h"
 
 /**
  * Macro to safely call a method on the wrapped application or return void if invalid.
@@ -45,8 +49,28 @@ namespace UE::PixelStreaming2Input
 
 	void FPixelStreaming2ApplicationWrapper::OnEnginePreExit()
 	{
+		// While this wrapper is installed, Slate references the wrapper rather than the wrapped application, so
+		// WrappedApplication can be its last strong reference. Give it back to Slate first. Otherwise releasing it
+		// here would destroy the platform application now, or on the input thread if that thread holds a copy from
+		// GetWrappedApplicationAnyThread. Slate then destroys it on the game thread in FSlateApplication::Shutdown,
+		// after the input thread has stopped.
+		if (FSlateApplication::IsInitialized() && FSlateApplication::Get().GetPlatformApplication().Get() == this && WrappedApplication.IsValid())
+		{
+			FSlateApplication::Get().OverridePlatformApplication(WrappedApplication);
+		}
+
 		// Reset the wrapped application before engine exits to ensure we're not the one holding on to the platform application during destruction
-		WrappedApplication.Reset();
+		TSharedPtr<GenericApplication> ReleasedApplication;
+		{
+			UE::TUniqueLock Lock(WrappedApplicationMutex);
+			ReleasedApplication = MoveTemp(WrappedApplication);
+		}
+	}
+
+	TSharedPtr<GenericApplication> FPixelStreaming2ApplicationWrapper::GetWrappedApplicationAnyThread() const
+	{
+		UE::TUniqueLock Lock(WrappedApplicationMutex);
+		return WrappedApplication;
 	}
 
 	void FPixelStreaming2ApplicationWrapper::SetMessageHandler(const TSharedRef<FGenericApplicationMessageHandler>& InMessageHandler)
@@ -187,6 +211,95 @@ namespace UE::PixelStreaming2Input
 	bool FPixelStreaming2ApplicationWrapper::ApplicationLicenseValid(FPlatformUserId PlatformUser)
 	{
 		SAFE_CALL_WRAPPED_APPLICATION_WITH_RETVAL(false, ApplicationLicenseValid, PlatformUser)
+	}
+
+	void FPixelStreaming2ApplicationWrapper::OnPlatformInputEventsDrained(const float TimeDelta)
+	{
+		SAFE_CALL_WRAPPED_APPLICATION_VOID(OnPlatformInputEventsDrained, TimeDelta)
+	}
+
+	bool FPixelStreaming2ApplicationWrapper::IsMinimized() const
+	{
+		SAFE_CALL_WRAPPED_APPLICATION_WITH_RETVAL(false, IsMinimized)
+	}
+
+	void FPixelStreaming2ApplicationWrapper::AddExternalInputDevice(TSharedPtr<IInputDevice> InputDevice)
+	{
+		SAFE_CALL_WRAPPED_APPLICATION_VOID(AddExternalInputDevice, MoveTemp(InputDevice))
+	}
+
+	bool FPixelStreaming2ApplicationWrapper::RequiresPerWindowTooltips() const
+	{
+		SAFE_CALL_WRAPPED_APPLICATION_WITH_RETVAL(false, RequiresPerWindowTooltips)
+	}
+
+	bool FPixelStreaming2ApplicationWrapper::IsAllowedToRender() const
+	{
+		SAFE_CALL_WRAPPED_APPLICATION_WITH_RETVAL(true, IsAllowedToRender)
+	}
+
+	void FPixelStreaming2ApplicationWrapper::FinishedInputThisFrame()
+	{
+		SAFE_CALL_WRAPPED_APPLICATION_VOID(FinishedInputThisFrame)
+	}
+
+#if WITH_ACCESSIBILITY
+	void FPixelStreaming2ApplicationWrapper::SetAccessibleMessageHandler(const TSharedRef<FGenericAccessibleMessageHandler>& InAccessibleMessageHandler)
+	{
+		SAFE_CALL_WRAPPED_APPLICATION_VOID(SetAccessibleMessageHandler, InAccessibleMessageHandler)
+	}
+#endif
+
+	void FPixelStreaming2ApplicationWrapper::InitializeInputProcessing()
+	{
+		SAFE_CALL_WRAPPED_APPLICATION_VOID(InitializeInputProcessing)
+	}
+
+	void FPixelStreaming2ApplicationWrapper::SetInputProxyEnabled(bool bEnabled)
+	{
+		SAFE_CALL_WRAPPED_APPLICATION_VOID(SetInputProxyEnabled, bEnabled)
+	}
+
+	void FPixelStreaming2ApplicationWrapper::ShutdownInputProcessing()
+	{
+		SAFE_CALL_WRAPPED_APPLICATION_VOID(ShutdownInputProcessing)
+	}
+
+	void FPixelStreaming2ApplicationWrapper::ProcessPlatformInputEvents()
+	{
+		SAFE_CALL_WRAPPED_APPLICATION_VOID(ProcessPlatformInputEvents)
+	}
+
+	void FPixelStreaming2ApplicationWrapper::ProcessGameInputEvents()
+	{
+		SAFE_CALL_WRAPPED_APPLICATION_VOID(ProcessGameInputEvents)
+	}
+
+	void FPixelStreaming2ApplicationWrapper::DiscardGameInputEvents()
+	{
+		SAFE_CALL_WRAPPED_APPLICATION_VOID(DiscardGameInputEvents)
+	}
+
+	// The any-thread forwards below don't warn when the wrapped application is gone: the input thread keeps
+	// polling ForEachInputDevice from engine pre-exit until it is stopped, so a warning would flood the log.
+	FAsyncInputDrainStamp FPixelStreaming2ApplicationWrapper::GetGameInputDrainStamp() const
+	{
+		const TSharedPtr<GenericApplication> Application = GetWrappedApplicationAnyThread();
+		return Application.IsValid() ? Application->GetGameInputDrainStamp() : FAsyncInputDrainStamp();
+	}
+
+	void FPixelStreaming2ApplicationWrapper::ForEachInputDevice(TFunctionRef<void(const TSharedPtr<IInputDevice>&)> Func) const
+	{
+		if (const TSharedPtr<GenericApplication> Application = GetWrappedApplicationAnyThread())
+		{
+			Application->ForEachInputDevice(Func);
+		}
+	}
+
+	TArray<TSharedPtr<IInputDevice>> FPixelStreaming2ApplicationWrapper::GetExternalInputDevices() const
+	{
+		const TSharedPtr<GenericApplication> Application = GetWrappedApplicationAnyThread();
+		return Application.IsValid() ? Application->GetExternalInputDevices() : TArray<TSharedPtr<IInputDevice>>();
 	}
 
 	bool FPixelStreaming2ApplicationWrapper::IsMouseAttached() const

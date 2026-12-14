@@ -3,7 +3,9 @@
 
 #pragma once
 
+#include "GenericPlatform/AsyncInputConsumer.h"
 #include "GenericPlatform/GenericApplication.h"
+#include "Templates/Function.h"
 #include "Widgets/SWindow.h"
 
 namespace UE::PixelStreamingInput
@@ -49,6 +51,32 @@ namespace UE::PixelStreamingInput
 		virtual bool SupportsSystemHelp() const override { return WrappedApplication->SupportsSystemHelp(); }
 		virtual void ShowSystemHelp() override { WrappedApplication->ShowSystemHelp(); }
 		virtual bool ApplicationLicenseValid(FPlatformUserId PlatformUser = PLATFORMUSERID_NONE) override { return WrappedApplication->ApplicationLicenseValid(PlatformUser); }
+		virtual void OnPlatformInputEventsDrained(const float TimeDelta) override { WrappedApplication->OnPlatformInputEventsDrained(TimeDelta); }
+		virtual bool IsMinimized() const override { return WrappedApplication->IsMinimized(); }
+		virtual void AddExternalInputDevice(TSharedPtr<IInputDevice> InputDevice) override { WrappedApplication->AddExternalInputDevice(MoveTemp(InputDevice)); }
+		virtual bool RequiresPerWindowTooltips() const override { return WrappedApplication->RequiresPerWindowTooltips(); }
+		virtual bool IsAllowedToRender() const override { return WrappedApplication->IsAllowedToRender(); }
+		virtual void FinishedInputThisFrame() override { WrappedApplication->FinishedInputThisFrame(); }
+#if WITH_ACCESSIBILITY
+		virtual void SetAccessibleMessageHandler(const TSharedRef<FGenericAccessibleMessageHandler>& InAccessibleMessageHandler) override { WrappedApplication->SetAccessibleMessageHandler(InAccessibleMessageHandler); }
+#endif
+
+		/**
+		 * Input pipeline functions passed directly to the wrapped application. It owns the input
+		 * devices, the input thread proxy and the queues those devices feed, so draining or polling
+		 * this wrapper's own (never initialized) pipeline would leave its input stuck in the queues.
+		 * ForEachInputDevice, GetExternalInputDevices and GetGameInputDrainStamp can be called off the
+		 * game thread; WrappedApplication is never reset, so reading it there is safe.
+		 */
+		virtual void InitializeInputProcessing() override { WrappedApplication->InitializeInputProcessing(); }
+		virtual void SetInputProxyEnabled(bool bEnabled) override { WrappedApplication->SetInputProxyEnabled(bEnabled); }
+		virtual void ShutdownInputProcessing() override { WrappedApplication->ShutdownInputProcessing(); }
+		virtual void ProcessPlatformInputEvents() override { WrappedApplication->ProcessPlatformInputEvents(); }
+		virtual void ProcessGameInputEvents() override { WrappedApplication->ProcessGameInputEvents(); }
+		virtual void DiscardGameInputEvents() override { WrappedApplication->DiscardGameInputEvents(); }
+		virtual FAsyncInputDrainStamp GetGameInputDrainStamp() const override { return WrappedApplication->GetGameInputDrainStamp(); }
+		virtual void ForEachInputDevice(TFunctionRef<void(const TSharedPtr<IInputDevice>&)> Func) const override { WrappedApplication->ForEachInputDevice(Func); }
+		virtual TArray<TSharedPtr<IInputDevice>> GetExternalInputDevices() const override { return WrappedApplication->GetExternalInputDevices(); }
 
 		/**
 		 * Functions with overridden behavior.

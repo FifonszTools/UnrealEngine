@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Async/Mutex.h"
 #include "GenericPlatform/GenericApplication.h"
 #include "Widgets/SWindow.h"
 
@@ -51,6 +52,30 @@ namespace UE::PixelStreaming2Input
 		virtual bool						SupportsSystemHelp() const override;
 		virtual void						ShowSystemHelp() override;
 		virtual bool						ApplicationLicenseValid(FPlatformUserId PlatformUser = PLATFORMUSERID_NONE) override;
+		virtual void						OnPlatformInputEventsDrained(const float TimeDelta) override;
+		virtual bool						IsMinimized() const override;
+		virtual void						AddExternalInputDevice(TSharedPtr<IInputDevice> InputDevice) override;
+		virtual bool						RequiresPerWindowTooltips() const override;
+		virtual bool						IsAllowedToRender() const override;
+		virtual void						FinishedInputThisFrame() override;
+#if WITH_ACCESSIBILITY
+		virtual void						SetAccessibleMessageHandler(const TSharedRef<FGenericAccessibleMessageHandler>& InAccessibleMessageHandler) override;
+#endif
+
+		/**
+		 * Input pipeline functions passed directly to the wrapped application. It owns the input
+		 * devices, the input thread proxy and the queues those devices feed, so draining or polling
+		 * this wrapper's own (never initialized) pipeline would leave its input stuck in the queues.
+		 */
+		virtual void						InitializeInputProcessing() override;
+		virtual void						SetInputProxyEnabled(bool bEnabled) override;
+		virtual void						ShutdownInputProcessing() override;
+		virtual void						ProcessPlatformInputEvents() override;
+		virtual void						ProcessGameInputEvents() override;
+		virtual void						DiscardGameInputEvents() override;
+		virtual FAsyncInputDrainStamp		GetGameInputDrainStamp() const override;
+		virtual void						ForEachInputDevice(TFunctionRef<void(const TSharedPtr<IInputDevice>&)> Func) const override;
+		virtual TArray<TSharedPtr<IInputDevice>> GetExternalInputDevices() const override;
 
 		/**
 		 * Functions with overridden behavior.
@@ -109,7 +134,18 @@ namespace UE::PixelStreaming2Input
 		virtual FModifierKeysState GetModifierKeys() const override;
 
 	private:
+		/**
+		 * Copy of WrappedApplication for the forwards that can run off the game thread (the input
+		 * thread polls ForEachInputDevice), which would otherwise race OnEnginePreExit resetting it:
+		 * engine pre-exit runs before the input thread is stopped. The copy is never the last strong
+		 * reference: OnEnginePreExit hands the wrapped application back to Slate before releasing it.
+		 */
+		TSharedPtr<GenericApplication> GetWrappedApplicationAnyThread() const;
+
 		FDelegateHandle OnEnginePreExitDelegateHandle;
+
+		/** Guards resetting WrappedApplication against GetWrappedApplicationAnyThread. */
+		mutable UE::FMutex WrappedApplicationMutex;
 	};
 
 	/**

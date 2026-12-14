@@ -23,7 +23,7 @@ namespace UE::PixelStreaming2Input
 	FInputDevice::FInputDevice()
 	{
 		// This is imperative for editor streaming as when a modal is open or we've hit a BP breakpoint, the engine tick loop will not run, so instead we rely on this delegate to tick for us
-		FSlateApplication::Get().OnPreTick().AddRaw(this, &FInputDevice::Tick);
+		FSlateApplication::Get().OnPreTick().AddRaw(this, &FInputDevice::OnSlatePreTick);
 	}
 
 	void FInputDevice::AddInputHandler(IPixelStreaming2InputHandler* InputHandler)
@@ -37,6 +37,26 @@ namespace UE::PixelStreaming2Input
 	}
 
 	void FInputDevice::Tick(float DeltaTime)
+	{
+		// The input pump calls this on the game thread (the device is GameThreadOnly) from PollGameDeviceState, which
+		// runs before the world tick. That is the preferred tick, so Slate's pre-tick later in the frame is skipped.
+		TickInputHandlers(DeltaTime);
+		bTickedSinceSlatePreTick = true;
+	}
+
+	void FInputDevice::OnSlatePreTick(float DeltaTime)
+	{
+		// The pump does not tick devices while a modal window is open, at a breakpoint, or while the app is
+		// unfocused and gamepad input requires focus. In those cases this pre-tick is the only tick.
+		if (bTickedSinceSlatePreTick)
+		{
+			bTickedSinceSlatePreTick = false;
+			return;
+		}
+		TickInputHandlers(DeltaTime);
+	}
+
+	void FInputDevice::TickInputHandlers(float DeltaTime)
 	{
 		for (IPixelStreaming2InputHandler* Handler : InputHandlers)
 		{

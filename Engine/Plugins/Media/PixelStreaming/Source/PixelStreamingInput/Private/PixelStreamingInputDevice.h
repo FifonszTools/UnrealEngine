@@ -36,6 +36,18 @@ namespace UE::PixelStreamingInput
 	private:
 		FPixelStreamingInputDevice();
 
+		/** Ticks every input handler once. */
+		void TickInputHandlers(float DeltaTime);
+
+		/** Ticks the input handlers from Slate's pre-tick unless the input pump already ticked them since the last pre-tick. */
+		void OnSlatePreTick(float DeltaTime);
+
+		/**
+		 * True when the input pump ticked this device after the last Slate pre-tick. A handler tick re-sends move events
+		 * for held touches, so a second tick in the same frame would duplicate them.
+		 */
+		bool bTickedSinceSlatePreTick = false;
+
 		/**
 		 * A singleton pointer to the input device. We only want a single input device that has multiple input handlers.
 		 * The reason for a single input device is that only one is created by the application, so make sure we always use that one
