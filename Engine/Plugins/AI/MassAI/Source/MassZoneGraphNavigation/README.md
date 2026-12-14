@@ -18,7 +18,7 @@ Bridges Mass agents to the ZoneGraph lane network and is the ZoneGraph counterpa
 
 ## Testing
 
-No in-tree automation tests. Behavior is exercised end-to-end through `MassAIBehavior` navigation tasks, the MassAI crowd content, and the `MassNavigationEditor` testing actor; validate changes to lane caching or path-follow against a running crowd with the visual logger.
+The only automation test is `System.Mass.Navigation.ZoneGraph.ActivateActionStand.UnregisteredZoneGraphData` in `MassAITestSuite`. Other behavior is exercised end-to-end through `MassAIBehavior` navigation tasks, the MassAI crowd content, and the `MassNavigationEditor` testing actor; validate changes to lane caching or path-follow against a running crowd with the visual logger.
 
 ## Dependencies
 

@@ -30,11 +30,13 @@ namespace UnrealBuildTool.Rules
 					"MassCommon",
 					"MassNavigation",
 					"MassNavMeshNavigation",
+					"MassZoneGraphNavigation",
 					"NavCorridor",
 					"MassAIReplication",
 					"MassSmartObjects",
 					"MassSpawner",
-					"MassRepresentation"
+					"MassRepresentation",
+					"ZoneGraph"
 				}
 			);
 
