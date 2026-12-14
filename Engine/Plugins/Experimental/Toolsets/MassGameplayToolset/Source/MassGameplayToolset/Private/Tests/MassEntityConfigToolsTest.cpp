@@ -773,7 +773,7 @@ void FMassEntityConfigToolsSpec::Define()
 #if WITH_MASSENTITY_DEBUG
 			// The editor's message log, fed by the debug events
 			AddExpectedErrorPlain(TEXT("has unsatisfied dependency of TransformFragment"), EAutomationExpectedErrorFlags::Contains, 0);
-			AddExpectedErrorPlain(TEXT("Mass Entity Template validation:"), EAutomationExpectedErrorFlags::Contains, 0);
+			AddExpectedErrorPlain(TEXT("Mass Entity Template validation"), EAutomationExpectedErrorFlags::Contains, 0);
 #endif
 
 			const TArray<FMassConfigValidationMessage> Messages = UMassEntityConfigTools::GetConfigValidationMessages(Config);
