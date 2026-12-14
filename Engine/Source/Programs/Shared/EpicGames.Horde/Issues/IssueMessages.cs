@@ -533,6 +533,11 @@ namespace EpicGames.Horde.Issues
 		/// The workflow thread url for this issue
 		/// </summary>
 		public Uri? WorkflowThreadUrl { get; set; }
+
+		/// <summary>
+		/// Issue strategy that owns this issue
+		/// </summary>
+		public string? Strategy { get; set; }
 	}
 
 	/// <summary>
