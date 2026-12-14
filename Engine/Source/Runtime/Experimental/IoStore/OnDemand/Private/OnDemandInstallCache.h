@@ -25,13 +25,6 @@ using FEagerDefragChunkList = TOnDemandChunkInfoList<TInlineAllocator<64>>;
 
 using FSharedInstallCache = TSharedPtr<class IOnDemandInstallCache>;
 
-struct FOnDemandInstallCacheStorageUsage
-{
-	uint64 MaxSize = 0;
-	uint64 TotalSize = 0;
-	uint64 ReferencedBlockSize = 0;
-};
-
 class FInstallCacheHandle
 {
 public:

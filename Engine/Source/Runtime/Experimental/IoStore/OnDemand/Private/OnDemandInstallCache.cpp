@@ -1378,7 +1378,6 @@ struct FCas
 
 	using FLookup				= TMap<FCasAddr, FCasLocation>;
 	using FMetadataLookup		= TMap<FCasAddr, FCasMetadata>; // TODO: Reduce overhead by having two flavors of FLookup instead of a second map for Metadata
-	using FReadHandles			= TMap<FCasBlockId, FWeakAsyncFileHandle>;
 	using FBlockStates			= TMap<FCasBlockId, FCasBlockState>;
 	using FBlockFileSizes		= TMap<FCasBlockId, uint64>;
 
