@@ -12052,6 +12052,15 @@ private:
             AppendGlitch(Return, EDiagnostic::ErrSemantic_ReturnAtScriptTopLevel);
             return ReplaceMapping(Return, TSRef<CExprError>::New());
         }
+        if (!_Context._Function->_NegativeType)
+        {
+            // The function's signature is still being analyzed, e.g. `return` in its return type `F():int+(return)`.
+            AppendGlitch(
+                Return,
+                EDiagnostic::ErrSemantic_UnexpectedIdentifier,
+                "`return` may only be used in the body of a routine.");
+            return ReplaceMapping(Return, TSRef<CExprError>::New());
+        }
         Return.SetFunction(_Context._Function);
 
         const CTypeBase& NegativeReturnType = _Context._Function->_NegativeType->GetReturnType();
