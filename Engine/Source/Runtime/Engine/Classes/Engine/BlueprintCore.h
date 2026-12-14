@@ -47,8 +47,6 @@ public:
 	/** Gets the Blueprint Guid */
 	const FGuid& GetBlueprintGuid() const { return BlueprintGuid; }
 
-private:
-	
 	/** Generates a new deterministic guid based on blueprint properties */
 	ENGINE_API void GenerateDeterministicGuid();
 };
