@@ -8,6 +8,7 @@
 #include "NessInternalBind.h"
 #include "NessInternalRead.h"
 #include "NessRead.h"
+#include "Containers/CompactSet.h"
 #include "Containers/Map.h"
 #include "Containers/Set.h"
 #include "Containers/StaticArray.h"
@@ -439,11 +440,11 @@ struct FSourceSchemas
 struct FTransformations
 {
 	TArray<FTransformation>		Structs;
-	TSet<FDeclId>				StructLookup;		// If we start removing, switch to TSparseSet for FSetElementId stability
+	TCompactSet<FDeclId>		StructLookup;		// If we start removing, switch to TSparseSet for FSetElementId stability
 	TBitArray<>					UnmatchedStructs;	// Source schemas that don't match their declaration, their structs must be upgraded
 	TArray<FOptionalVersion>	DeclaredVersions;	// Per struct, unset if the struct isn't declared
 	TArray<FEnumTransformation>	Enums;
-	TSet<FEnumId>				EnumLookup;			// If we start removing, switch to TSparseSet for FSetElementId stability
+	TCompactSet<FEnumId>		EnumLookup;			// If we start removing, switch to TSparseSet for FSetElementId stability
 	FSourceSchemas				Schemas;
 
 	const FTransformation&		operator[](FStructSchemaId Id) const	{ return Structs[Id.Idx]; }

@@ -4595,7 +4595,7 @@ static void AddInputSchemas(TBitArray<>& OutEnums, TBitArray<>& OutStructs, cons
 }
 
 // Add the structs that ops take, decompose and emit and the enums that they emit
-static void AddNamedIds(TSet<FDeclId>& OutStructs, TSet<FEnumId>& OutEnums, const FVersionUpgrades& Version)
+static void AddNamedIds(TCompactSet<FDeclId>& OutStructs, TCompactSet<FEnumId>& OutEnums, const FVersionUpgrades& Version)
 {
 	const FOutParameter* Outputs = Version.GetOutputs();
 	for (FOp Op : MakeArrayView(Version.GetOps(), Version.NumOps))
@@ -4777,9 +4777,9 @@ void FBatchRun::CreateTransformations(const TBitArray<>& MatchingSchemas, const 
 	Transformations.Schemas = { uint32(StructSchemas.Num()), &Batch, RuntimeIds, ExtractVersions(StructSchemas),  ExtractFlagModes(EnumSchemas) }; 
 
 	TArray<FTransformation>& StructXforms = Transformations.Structs;
-	TSet<FDeclId>& StructLookup = Transformations.StructLookup;
+	TCompactSet<FDeclId>& StructLookup = Transformations.StructLookup;
 	TArray<FEnumTransformation>& EnumXforms = Transformations.Enums;
-	TSet<FEnumId>& EnumLookup = Transformations.EnumLookup;
+	TCompactSet<FEnumId>& EnumLookup = Transformations.EnumLookup;
 	StructXforms.SetNum(StructSchemas.Num());
 	Transformations.UnmatchedStructs.Init(false, StructSchemas.Num());
 	StructLookup.Reserve(StructSchemas.Num());
@@ -4825,7 +4825,7 @@ void FBatchRun::CreateTransformations(const TBitArray<>& MatchingSchemas, const 
 	}
 	
 	// Find renames and the types that upgrade ops name, which might not be part of the schema batch
-	TSet<FDeclId> Named;
+	TCompactSet<FDeclId> Named;
 	TBitArray<> EnumInputSchemas(false, EnumSchemas.Num());
 	TBitArray<> StructDecompSchemas(false, StructSchemas.Num());
 	TArrayView<FTransformation> Unscanned = StructXforms;
