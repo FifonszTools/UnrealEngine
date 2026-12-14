@@ -3,6 +3,7 @@
 
 #if WITH_LOW_LEVEL_TESTS
 
+#include "Engine/DepthFieldGlowInfo.h"
 #include "Engine/StaticMaterial.h"
 #include "Engine/Texture.h"
 #include "ScriptPackageLowLevelTestTypes.h"
@@ -64,6 +65,40 @@ TEST_CASE("RenderAssets::ScriptPackage::TypesKeepEnginePath", "[RenderAssets][Sc
 	CHECK(Package->GetPersistentGuid().C == 0u);
 	CHECK(Package->GetPersistentGuid().D <= 1u);
 #endif
+}
+
+// Canvas text items, Blueprints and saved font render info name the glow struct by its Engine path
+TEST_CASE("RenderAssets::ScriptPackage::DepthFieldGlowInfo", "[RenderAssets][ScriptPackage]")
+{
+	UScriptStruct* Struct = FDepthFieldGlowInfo::StaticStruct();
+	REQUIRE(Struct);
+	CHECK(Struct->GetPathName() == TEXT("/Script/Engine.DepthFieldGlowInfo"));
+	CHECK(FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.DepthFieldGlowInfo")) == Struct);
+	CHECK(FindObject<UScriptStruct>(nullptr, TEXT("/Script/RenderAssets.DepthFieldGlowInfo")) == nullptr);
+#if WITH_METADATA
+	CHECK(Struct->HasMetaData(TEXT("BlueprintType")));
+#endif
+
+	for (const TCHAR* Name : { TEXT("bEnableGlow"), TEXT("GlowColor"), TEXT("GlowOuterRadius"), TEXT("GlowInnerRadius") })
+	{
+		const FProperty* Property = Struct->FindPropertyByName(Name);
+		REQUIRE(Property);
+		CHECK(Property->HasAnyPropertyFlags(CPF_BlueprintVisible));
+	}
+
+	// The struct's own equality: values only matter when the glow is on
+	FDepthFieldGlowInfo A;
+	FDepthFieldGlowInfo B;
+	B.GlowColor = FLinearColor::Red;
+	CHECK(A == B);
+	A.bEnableGlow = true;
+	CHECK(A != B);
+	B.bEnableGlow = true;
+	CHECK(A != B);
+	B.GlowColor = A.GlowColor;
+	CHECK(A == B);
+	B.GlowInnerRadius = FVector2D(0.25, 0.5);
+	CHECK(A != B);
 }
 
 } // namespace UE::RenderAssets::Tests
