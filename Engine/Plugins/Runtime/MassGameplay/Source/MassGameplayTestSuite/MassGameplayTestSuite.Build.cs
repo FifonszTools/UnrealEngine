@@ -33,6 +33,7 @@ namespace UnrealBuildTool.Rules
 					"MassActors",
 					"MassCharacterTrajectory",
 					"PoseSearch",
+					"ZoneGraph",
 				}
 			);
 		}
