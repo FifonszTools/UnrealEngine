@@ -3,6 +3,7 @@
 #include "SkeletalMeshDeformerHelpers.h"
 
 #include "DataDrivenShaderPlatformInfo.h"
+#include "GPUSkinCache.h"
 #include "PrimitiveSceneInfo.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphResources.h"
@@ -208,6 +209,20 @@ FRDGBuffer* FSkeletalMeshDeformerHelpers::AllocateVertexFactoryPositionBuffer(FR
 	}
 	else
 	{
+		const FDynamicSkelMeshObjectDataGPUSkin* CurrentUpdate = MeshObjectGPU->DynamicData;
+		const FDynamicSkelMeshObjectDataGPUSkin* PreviousUpdate = MeshObjectGPU->PreviousDynamicData;
+		const bool bPreviousUpdateDeformedThisLod = PreviousUpdate
+			&& PreviousUpdate->GPUSkinTechnique == ESkeletalMeshGPUSkinTechnique::MeshDeformer
+			&& PreviousUpdate->GetLODIndex(EGPUSkinCacheEntryMode::Raster) == InLodIndex;
+		const bool bIsNextPose = PreviousUpdate && CurrentUpdate->RevisionNumber - PreviousUpdate->RevisionNumber <= 1;
+		const bool bResetsHistory = CurrentUpdate->PreviousBoneTransformUpdateMode == EPreviousBoneTransformUpdateMode::DuplicateCurrentToPrevious;
+		// Position becomes PrevPosition only if the previous update deformed this LOD from the previous pose; otherwise motion vectors would span frames that drew something else.
+		if (!bPreviousUpdateDeformedThisLod || !bIsNextPose || bResetsHistory)
+		{
+			DeformerGeometry.Position = nullptr;
+			DeformerGeometry.PositionSRV = nullptr;
+		}
+
 		const bool bIsMatchingDescription = DeformerGeometry.Position.IsValid() && DeformerGeometry.Position->Desc == BufferDesc;
 		const bool bIsMatchingPreviousDescription = DeformerGeometry.PrevPosition.IsValid() && DeformerGeometry.PrevPosition->Desc == BufferDesc;
 

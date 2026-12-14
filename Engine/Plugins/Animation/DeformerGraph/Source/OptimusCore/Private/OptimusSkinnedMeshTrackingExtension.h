@@ -25,7 +25,6 @@ public:
 	/** Per-component tracking data. Packed to 2 DWords (8 bytes). */
 	struct FComponentData
 	{
-		int8 LastLodIndex = INDEX_NONE;
 		EMeshDeformerOutputBuffer EndOfFrameUpdateOutputBuffers = EMeshDeformerOutputBuffer::None;
 		EMeshDeformerOutputBuffer BeginInitViewsOutputBuffers = EMeshDeformerOutputBuffer::None;
 		uint32 DeformedFrame = 0;

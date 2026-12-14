@@ -72,15 +72,7 @@ void FOptimusSkinnedMeshTrackingExtension::MarkDeformed(
 		
 		const int32 LodIndex = MeshObject->GetLOD();
 
-		// Avoid using previous position from the new lod during LOD transition, 
-		// because it likely contains position data too outdated to be used to 
-		// compute motion vectors for the current frame
-		bool bInvalidatePreviousPosition = false;
-		if (LodIndex != Data.LastLodIndex)
-		{
-			Data.LastLodIndex = LodIndex;
-			bInvalidatePreviousPosition = true;
-		}
+		constexpr bool bInvalidatePreviousPosition = false;
 
 		// Add a pass to override vertex factory buffers with buffers allocated by Optimus
 		FSkeletalMeshDeformerHelpers::UpdateVertexFactoryBufferOverrides(
