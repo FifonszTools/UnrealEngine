@@ -510,14 +510,13 @@ FString LexToString(EObjectFlags Flags)
 /** Object annotation used to keep track of the number suffixes  */
 struct FPerClassNumberSuffixAnnotation
 {
-	// The annotation container uses this to trim annotations that return to
-	// the default state - this never happens for this annotation type.
-	FORCEINLINE bool IsDefault()
+	FORCEINLINE bool IsDefault() const
 	{
-		return false;
+		return !Suffixes.IsValid();
 	}
 
-	TMap<FName, int32> Suffixes;
+	// Shared so that a lookup in the sparse annotation does not copy the map
+	TSharedPtr<TMap<FName, int32>> Suffixes;
 };
 
 /**
@@ -528,17 +527,23 @@ struct FPerClassNumberSuffixAnnotation
 int32 UpdateSuffixForNextNewObject(UObject* Parent, FName BaseName, TFunctionRef<void(int32&)> IndexMutator)
 {
 	static FCriticalSection PerClassNumberSuffixAnnotationMutex;
-	static FUObjectAnnotationDense<FPerClassNumberSuffixAnnotation, true> PerClassNumberSuffixAnnotation;
+	static FUObjectAnnotationSparse<FPerClassNumberSuffixAnnotation, true> PerClassNumberSuffixAnnotation;
 
 	const bool bWasClosed = AutoRTFM::IsClosed();
 
 	return AutoRTFM::Open([&]
 	{
 		FScopeLock Lock(&PerClassNumberSuffixAnnotationMutex);
-		FPerClassNumberSuffixAnnotation& Annotation = PerClassNumberSuffixAnnotation.GetAnnotationRef(Parent);
+		FPerClassNumberSuffixAnnotation Annotation = PerClassNumberSuffixAnnotation.GetAnnotation(Parent);
+		if (Annotation.IsDefault())
+		{
+			Annotation.Suffixes = MakeShared<TMap<FName, int32>>();
+			PerClassNumberSuffixAnnotation.AddAnnotation(Parent, Annotation);
+		}
+		TMap<FName, int32>& Suffixes = *Annotation.Suffixes;
 
-		const bool bHadSuffix = Annotation.Suffixes.Contains(BaseName);
-		int32& Result = Annotation.Suffixes.FindOrAdd(BaseName);
+		const bool bHadSuffix = Suffixes.Contains(BaseName);
+		int32& Result = Suffixes.FindOrAdd(BaseName);
 		const int32 OldValue = Result;
 		IndexMutator(Result);
 
@@ -548,19 +553,24 @@ int32 UpdateSuffixForNextNewObject(UObject* Parent, FName BaseName, TFunctionRef
 			AutoRTFM::OnAbort<AutoRTFM::EOpenBehavior::SameAsClosed>([Parent, BaseName, OldValue, NewValue = Result, bHadSuffix]
 			{
 				FScopeLock Lock(&PerClassNumberSuffixAnnotationMutex);
-				FPerClassNumberSuffixAnnotation& Annotation = PerClassNumberSuffixAnnotation.GetAnnotationRef(Parent);
+				const FPerClassNumberSuffixAnnotation Annotation = PerClassNumberSuffixAnnotation.GetAnnotation(Parent);
+				if (Annotation.IsDefault())
+				{
+					return;
+				}
+				TMap<FName, int32>& Suffixes = *Annotation.Suffixes;
 				// Check the suffix is still equal to NewValue.
 				// If it isn't, then it has likely been updated in the open since the closed update and
 				// we do not attempt to restore.
-				if (int32* Current = Annotation.Suffixes.Find(BaseName); Current && *Current == NewValue)
+				if (int32* Current = Suffixes.Find(BaseName); Current && *Current == NewValue)
 				{
 					if (bHadSuffix)
 					{
-						Annotation.Suffixes[BaseName] = OldValue;
+						Suffixes[BaseName] = OldValue;
 					}
 					else
 					{
-						Annotation.Suffixes.Remove(BaseName);
+						Suffixes.Remove(BaseName);
 					}
 				}
 			});

@@ -17,6 +17,7 @@
 #include "Modules/ModuleManager.h"
 #include "Containers/StripedMap.h"
 #include "UObject/UObjectAllocator.h"
+#include "Misc/CoreDelegates.h"
 #include "UObject/UObjectArray.h"
 #include "UObject/Object.h"
 #include "UObject/UObjectHash.h"
@@ -1812,6 +1813,19 @@ void UObjectBaseInit()
 
 	void InitAsyncThread();
 	InitAsyncThread();
+
+	// A weak object pointer allocates the serial number of its object on first use, which writes the object item.
+	// Allocate them for all objects before the fork, so that the forked processes keep sharing the object items.
+	FCoreDelegates::OnParentBeginFork.AddLambda([]()
+	{
+		for (int32 Index = 0; Index < GUObjectArray.GetObjectArrayNum(); ++Index)
+		{
+			if (GUObjectArray.IndexToObject(Index)->GetObject())
+			{
+				GUObjectArray.AllocateSerialNumber(Index);
+			}
+		}
+	});
 
 	// Note initialized.
 	Internal::GetUObjectSubsystemInitialised() = true;
