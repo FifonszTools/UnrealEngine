@@ -49,6 +49,8 @@ inline const char* ToString(ETransactionStatus Status)
 			return "AbortedByCascadingAbort";
 		case ETransactionStatus::AbortedByCascadingRetry:
 			return "AbortedByCascadingRetry";
+		case ETransactionStatus::AbortedByFallback:
+			return "AbortedByFallback";
 	}
 }
 

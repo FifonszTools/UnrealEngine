@@ -5,6 +5,7 @@
 #include "AutoRTFM/Testing.h"
 #include "AutoRTFMTestUtils.h"
 #include "AutoRTFM/AutoRTFMUE.h"
+#include "BuildMacros.h"
 #include "Async/Mutex.h"
 #include "Async/RecursiveMutex.h"
 #include "Async/SharedMutex.h"
@@ -13,12 +14,17 @@
 #include "Containers/SpscQueue.h"
 #include "HAL/PlatformAtomics.h"
 #include "HAL/PlatformMutex.h"
+#include "HAL/PlatformProcess.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/StringOutputDevice.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "Logging/LogScopedVerbosityOverride.h"
 
 #include <atomic>
+#include <chrono>
+#include <functional>
 #include <map>
+#include <thread>
 #include <vector>
 
 TEST_CASE("Abort")
@@ -1726,4 +1732,582 @@ TEST_CASE("Abort.UndoNestedOverlaps")
 
 	REQUIRE(AutoRTFM::ETransactionResult::AbortedByRequest == Result);
 	REQUIRE(Buffer == Original);
+}
+
+TEST_CASE("Abort.Fallback")
+{
+	if (!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled())
+	{
+		return;
+	}
+
+	AutoRTFM::Testing::FEnabledStateResetterScoped RuntimeState(AutoRTFM::ForTheRuntime::AutoRTFM_Enabled);
+	const auto PrevAction = AutoRTFM::ForTheRuntime::GetInternalAbortAction();
+	const bool PrevEnsure = AutoRTFM::ForTheRuntime::GetEnsureOnInternalAbort();
+	ON_SCOPE_EXIT
+	{
+		AutoRTFM::ForTheRuntime::SetInternalAbortAction(PrevAction);
+		AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(PrevEnsure);
+	};
+
+	AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(false);
+	AutoRTFM::ForTheRuntime::SetInternalAbortAction(AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::Fallback);
+
+	int Attempts = 0;
+	int Value = 10;
+	int AbortCount = 0;
+	int RetryCount = 0;
+	int CompleteCount = 0;
+
+	AutoRTFM::ETransactionResult Result = AutoRTFM::Transact([&]
+	{
+		AutoRTFM::Open([&] { Attempts += 1; });
+		AutoRTFM::OnAbort([&] { AbortCount += 1; });
+		AutoRTFM::OnRetry([&] { RetryCount += 1; });
+		AutoRTFM::OnComplete([&] { CompleteCount += 1; });
+
+		Value += 1;
+
+		AutoRTFM::Transact([&]
+		{
+			Value += 2;
+			if (AutoRTFM::IsClosed())
+			{
+				AutoRTFM::Testing::TriggerLanguageAbort();
+			}
+		});
+	});
+
+	REQUIRE(Result == AutoRTFM::ETransactionResult::Committed);
+	REQUIRE(!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled());
+	REQUIRE(Attempts == 2);
+	REQUIRE(Value == 13);
+	REQUIRE(AbortCount == 1);
+	REQUIRE(RetryCount == 1);
+	REQUIRE(CompleteCount == 0);
+	REQUIRE(!AutoRTFM::IsTransactional());
+	REQUIRE(autortfm_get_context_status() == autortfm_status_idle);
+
+	// OverriddenDisabled must reject a normal Enabled transition.
+	REQUIRE(!AutoRTFM::ForTheRuntime::SetAutoRTFMRuntime(AutoRTFM::ForTheRuntime::AutoRTFM_Enabled));
+	REQUIRE(!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled());
+}
+
+TEST_CASE("Abort.Fallback.InnerContext")
+{
+	if (!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled())
+	{
+		return;
+	}
+
+	AutoRTFM::Testing::FEnabledStateResetterScoped RuntimeState(AutoRTFM::ForTheRuntime::AutoRTFM_Enabled);
+	const auto PrevAction = AutoRTFM::ForTheRuntime::GetInternalAbortAction();
+	const bool PrevEnsure = AutoRTFM::ForTheRuntime::GetEnsureOnInternalAbort();
+	ON_SCOPE_EXIT
+	{
+		AutoRTFM::ForTheRuntime::SetInternalAbortAction(PrevAction);
+		AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(PrevEnsure);
+	};
+
+	AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(false);
+	AutoRTFM::ForTheRuntime::SetInternalAbortAction(AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::Fallback);
+
+	int InnerContextTransactionRan = 0;
+	int OuterAttempts = 0;
+
+	AutoRTFM::ETransactionResult Result = AutoRTFM::Transact([&]
+	{
+		AutoRTFM::Open([&] { OuterAttempts += 1; });
+
+		// The abort callback starts a transaction in a fresh context. The outer
+		// transaction requests fallback after that context exits.
+		if (AutoRTFM::IsClosed())
+		{
+			AutoRTFM::Transact([&]
+			{
+				AutoRTFM::OnAbort([&]
+				{
+					AutoRTFM::Transact([&]
+					{
+						InnerContextTransactionRan += 1;
+					});
+				});
+				AutoRTFM::AbortTransaction();
+			});
+
+			AutoRTFM::Testing::TriggerLanguageAbort();
+		}
+	});
+
+	REQUIRE(Result == AutoRTFM::ETransactionResult::Committed);
+	REQUIRE(!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled());
+	REQUIRE(OuterAttempts == 2);
+	REQUIRE(InnerContextTransactionRan == 1);
+}
+
+TEST_CASE("Abort.Fallback.ConcurrentThreadWaits")
+{
+	if (!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled())
+	{
+		return;
+	}
+
+	AutoRTFM::Testing::FEnabledStateResetterScoped RuntimeState(AutoRTFM::ForTheRuntime::AutoRTFM_Enabled);
+	const auto PrevAction = AutoRTFM::ForTheRuntime::GetInternalAbortAction();
+	const bool PrevEnsure = AutoRTFM::ForTheRuntime::GetEnsureOnInternalAbort();
+	ON_SCOPE_EXIT
+	{
+		AutoRTFM::ForTheRuntime::SetInternalAbortAction(PrevAction);
+		AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(PrevEnsure);
+	};
+
+	AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(false);
+	AutoRTFM::ForTheRuntime::SetInternalAbortAction(AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::Fallback);
+
+	// Hold an active transaction open so CompleteFallback() stays in its quiescence wait
+	// with FallbackInProgressBit published while WaitingThread attempts to enter Transact().
+	std::atomic<bool> bActiveTxEntered{false};
+	std::atomic<bool> bFallbackEnteringBarrier{false};
+	std::atomic<bool> bReleaseActiveTx{false};
+	std::atomic<bool> bWaitingThreadSawClosed{true};
+
+	std::thread ActiveThread([&]
+	{
+		AutoRTFM::Transact([&]
+		{
+			AutoRTFM::Open([&]
+			{
+				bActiveTxEntered.store(true, std::memory_order_release);
+				while (!bReleaseActiveTx.load(std::memory_order_acquire))
+				{
+					std::this_thread::yield();
+				}
+			});
+		});
+	});
+
+	std::thread WaitingThread([&]
+	{
+		while (!bFallbackEnteringBarrier.load(std::memory_order_acquire))
+		{
+			std::this_thread::yield();
+		}
+		// Give the fallback thread time to enter CompleteFallback() and publish FallbackInProgressBit.
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		std::thread Releaser([&]
+		{
+			// Give WaitingThread time to block in EnterOutermostTransaction(), then release ActiveThread.
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			bReleaseActiveTx.store(true, std::memory_order_release);
+		});
+		AutoRTFM::Transact([&]
+		{
+			bWaitingThreadSawClosed.store(AutoRTFM::IsClosed(), std::memory_order_release);
+		});
+		Releaser.join();
+	});
+
+	while (!bActiveTxEntered.load(std::memory_order_acquire))
+	{
+		std::this_thread::yield();
+	}
+
+	AutoRTFM::ETransactionResult Result = AutoRTFM::Transact([&]
+	{
+		AutoRTFM::OnRetry([&]
+		{
+			bFallbackEnteringBarrier.store(true, std::memory_order_release);
+		});
+
+		if (AutoRTFM::IsClosed())
+		{
+			AutoRTFM::Testing::TriggerLanguageAbort();
+		}
+	});
+
+	ActiveThread.join();
+	WaitingThread.join();
+
+	REQUIRE(Result == AutoRTFM::ETransactionResult::Committed);
+	REQUIRE(!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled());
+	REQUIRE(!bWaitingThreadSawClosed.load(std::memory_order_acquire));
+}
+
+TEST_CASE("Abort.Fallback.WaitsForConcurrentTransaction")
+{
+	if (!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled())
+	{
+		return;
+	}
+
+	AutoRTFM::Testing::FEnabledStateResetterScoped RuntimeState(AutoRTFM::ForTheRuntime::AutoRTFM_Enabled);
+	const auto PrevAction = AutoRTFM::ForTheRuntime::GetInternalAbortAction();
+	const bool PrevEnsure = AutoRTFM::ForTheRuntime::GetEnsureOnInternalAbort();
+	ON_SCOPE_EXIT
+	{
+		AutoRTFM::ForTheRuntime::SetInternalAbortAction(PrevAction);
+		AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(PrevEnsure);
+	};
+
+	AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(false);
+	AutoRTFM::ForTheRuntime::SetInternalAbortAction(AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::Fallback);
+
+	std::atomic<bool> bOtherInTransaction{false};
+	std::atomic<bool> bFallbackAbortSignaled{false};
+	std::atomic<bool> bOtherCommitted{false};
+	AutoRTFM::ETransactionResult OtherResult = AutoRTFM::ETransactionResult::AbortedByRequest;
+	bool bOtherSawClosed = false;
+	bool bOtherCommittedBeforeRetry = false;
+	int OtherLocalValue = 0;
+	int FallbackAttempts = 0;
+
+	std::thread OtherThread([&]
+	{
+		OtherResult = AutoRTFM::Transact([&]
+		{
+			OtherLocalValue = 42;
+			AutoRTFM::Open([&]
+			{
+				bOtherInTransaction.store(true, std::memory_order_release);
+				while (!bFallbackAbortSignaled.load(std::memory_order_acquire))
+				{
+					std::this_thread::yield();
+				}
+				// Give fallback time to reach its quiescence wait while this transaction is still active.
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			});
+			// AutoRTFM must still be enabled while this active transaction completes.
+			bOtherSawClosed = AutoRTFM::IsClosed();
+			AutoRTFM::OnComplete([&]
+			{
+				bOtherCommitted.store(true, std::memory_order_release);
+			});
+		});
+	});
+
+	while (!bOtherInTransaction.load(std::memory_order_acquire))
+	{
+		std::this_thread::yield();
+	}
+
+	AutoRTFM::ETransactionResult Result = AutoRTFM::Transact([&]
+	{
+		AutoRTFM::Open([&] { FallbackAttempts += 1; });
+		AutoRTFM::OnAbort([&]
+		{
+			bFallbackAbortSignaled.store(true, std::memory_order_release);
+		});
+
+		if (AutoRTFM::IsClosed())
+		{
+			AutoRTFM::Testing::TriggerLanguageAbort();
+		}
+		else
+		{
+			// Must not run uninstrumented retry until OtherThread has finished its transaction.
+			bOtherCommittedBeforeRetry = bOtherCommitted.load(std::memory_order_acquire);
+		}
+	});
+
+	OtherThread.join();
+
+	REQUIRE(OtherResult == AutoRTFM::ETransactionResult::Committed);
+	REQUIRE(bOtherSawClosed);
+	REQUIRE(OtherLocalValue == 42);
+	REQUIRE(bOtherCommittedBeforeRetry);
+	REQUIRE(Result == AutoRTFM::ETransactionResult::Committed);
+	REQUIRE(!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled());
+	REQUIRE(FallbackAttempts == 2);
+}
+
+TEST_CASE("Abort.Fallback.DoesNotBlockDuringAbort")
+{
+	if (!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled())
+	{
+		return;
+	}
+
+	AutoRTFM::Testing::FEnabledStateResetterScoped RuntimeState(AutoRTFM::ForTheRuntime::AutoRTFM_Enabled);
+	const auto PrevAction = AutoRTFM::ForTheRuntime::GetInternalAbortAction();
+	const bool PrevEnsure = AutoRTFM::ForTheRuntime::GetEnsureOnInternalAbort();
+	ON_SCOPE_EXIT
+	{
+		AutoRTFM::ForTheRuntime::SetInternalAbortAction(PrevAction);
+		AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(PrevEnsure);
+	};
+
+	AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(false);
+	AutoRTFM::ForTheRuntime::SetInternalAbortAction(AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::Fallback);
+
+	std::atomic<bool> bStartOtherThread{false};
+	std::atomic<bool> bOtherThreadFinished{false};
+	std::atomic<bool> bOtherThreadSawClosed{false};
+
+	std::thread OtherThread([&]
+	{
+		while (!bStartOtherThread.load(std::memory_order_acquire))
+		{
+			std::this_thread::yield();
+		}
+		AutoRTFM::Transact([&]
+		{
+			bOtherThreadSawClosed.store(AutoRTFM::IsClosed(), std::memory_order_release);
+		});
+		bOtherThreadFinished.store(true, std::memory_order_release);
+	});
+
+	AutoRTFM::ETransactionResult Result = AutoRTFM::Transact([&]
+	{
+		AutoRTFM::OnAbort([&]
+		{
+			// Signal OtherThread to run a transaction while we are still inside OnAbort.
+			// Fallback must not hold the admission barrier during abort callbacks.
+			bStartOtherThread.store(true, std::memory_order_release);
+			while (!bOtherThreadFinished.load(std::memory_order_acquire))
+			{
+				std::this_thread::yield();
+			}
+		});
+
+		if (AutoRTFM::IsClosed())
+		{
+			AutoRTFM::Testing::TriggerLanguageAbort();
+		}
+	});
+
+	OtherThread.join();
+
+	REQUIRE(Result == AutoRTFM::ETransactionResult::Committed);
+	REQUIRE(!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled());
+	REQUIRE(bOtherThreadSawClosed.load(std::memory_order_acquire));
+}
+
+#if AUTORTFM_EXCEPTIONS_ENABLED
+TEST_CASE("Abort.Fallback.ExceptionInOnRetryDoesNotOrphanFallback")
+{
+	if (!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled())
+	{
+		return;
+	}
+
+	AutoRTFM::Testing::FEnabledStateResetterScoped RuntimeState(AutoRTFM::ForTheRuntime::AutoRTFM_Enabled);
+	const auto PrevAction = AutoRTFM::ForTheRuntime::GetInternalAbortAction();
+	const bool PrevEnsure = AutoRTFM::ForTheRuntime::GetEnsureOnInternalAbort();
+	ON_SCOPE_EXIT
+	{
+		AutoRTFM::ForTheRuntime::SetInternalAbortAction(PrevAction);
+		AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(PrevEnsure);
+	};
+
+	AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(false);
+	AutoRTFM::ForTheRuntime::SetInternalAbortAction(AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::Fallback);
+
+	bool bCaughtException = false;
+	try
+	{
+		AutoRTFM::Transact([&]
+		{
+			AutoRTFM::OnRetry([]
+			{
+				throw 42;
+			});
+
+			if (AutoRTFM::IsClosed())
+			{
+				AutoRTFM::Testing::TriggerLanguageAbort();
+			}
+		});
+	}
+	catch (int Value)
+	{
+		bCaughtException = (Value == 42);
+	}
+
+	REQUIRE(bCaughtException);
+
+	// A subsequent transaction on another thread must not hang on an orphaned FallbackInProgressBit.
+	bool bOtherThreadRan = false;
+	std::thread OtherThread([&]
+	{
+		AutoRTFM::Transact([&]
+		{
+			AutoRTFM::Open([&] { bOtherThreadRan = true; });
+		});
+	});
+	OtherThread.join();
+
+	REQUIRE(bOtherThreadRan);
+}
+#endif // AUTORTFM_EXCEPTIONS_ENABLED
+
+TEST_CASE("Abort.Fallback.SimultaneousFallbacks")
+{
+	if (!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled())
+	{
+		return;
+	}
+
+	AutoRTFM::Testing::FEnabledStateResetterScoped RuntimeState(AutoRTFM::ForTheRuntime::AutoRTFM_Enabled);
+	const auto PrevAction = AutoRTFM::ForTheRuntime::GetInternalAbortAction();
+	const bool PrevEnsure = AutoRTFM::ForTheRuntime::GetEnsureOnInternalAbort();
+	ON_SCOPE_EXIT
+	{
+		AutoRTFM::ForTheRuntime::SetInternalAbortAction(PrevAction);
+		AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(PrevEnsure);
+	};
+
+	AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(false);
+	AutoRTFM::ForTheRuntime::SetInternalAbortAction(AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::Fallback);
+
+	std::atomic<int> ReadyCount{0};
+	int AttemptsA = 0;
+	int AttemptsB = 0;
+	AutoRTFM::ETransactionResult ResultA = AutoRTFM::ETransactionResult::AbortedByRequest;
+	AutoRTFM::ETransactionResult ResultB = AutoRTFM::ETransactionResult::AbortedByRequest;
+
+	auto Worker = [&](int& Attempts, AutoRTFM::ETransactionResult& OutResult)
+	{
+		OutResult = AutoRTFM::Transact([&]
+		{
+			AutoRTFM::Open([&]
+			{
+				++Attempts;
+			});
+
+			if (AutoRTFM::IsClosed())
+			{
+				AutoRTFM::Open([&]
+				{
+					ReadyCount.fetch_add(1, std::memory_order_acq_rel);
+					while (ReadyCount.load(std::memory_order_acquire) < 2)
+					{
+						std::this_thread::yield();
+					}
+				});
+				AutoRTFM::Testing::TriggerLanguageAbort();
+			}
+		});
+	};
+
+	std::thread ThreadA(Worker, std::ref(AttemptsA), std::ref(ResultA));
+	std::thread ThreadB(Worker, std::ref(AttemptsB), std::ref(ResultB));
+	ThreadA.join();
+	ThreadB.join();
+
+	REQUIRE(ResultA == AutoRTFM::ETransactionResult::Committed);
+	REQUIRE(ResultB == AutoRTFM::ETransactionResult::Committed);
+	REQUIRE(!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled());
+	REQUIRE(AttemptsA == 2);
+	REQUIRE(AttemptsB == 2);
+}
+
+TEST_CASE("FallbackDeadlockChild", "[.fallback-deadlock]")
+{
+	if (!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled())
+	{
+		return;
+	}
+
+	AutoRTFM::Testing::FEnabledStateResetterScoped RuntimeState(AutoRTFM::ForTheRuntime::AutoRTFM_Enabled);
+	const auto PrevAction = AutoRTFM::ForTheRuntime::GetInternalAbortAction();
+	const bool PrevEnsure = AutoRTFM::ForTheRuntime::GetEnsureOnInternalAbort();
+	const uint32_t PrevTimeoutMs = AutoRTFM::Testing::SetFallbackQuiescenceTimeoutMs(1);
+	ON_SCOPE_EXIT
+	{
+		AutoRTFM::Testing::SetFallbackQuiescenceTimeoutMs(PrevTimeoutMs);
+		AutoRTFM::ForTheRuntime::SetInternalAbortAction(PrevAction);
+		AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(PrevEnsure);
+	};
+
+	AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(false);
+	AutoRTFM::ForTheRuntime::SetInternalAbortAction(AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::Fallback);
+
+	// Keep the worker transaction active while fallback waits for quiescence.
+	std::atomic<bool> bThreadBActive{false};
+	std::atomic<bool> bReleaseThreadB{false};
+
+	std::thread ThreadB([&]
+	{
+		AutoRTFM::Transact([&]
+		{
+			AutoRTFM::Open([&]
+			{
+				bThreadBActive.store(true, std::memory_order_release);
+				while (!bReleaseThreadB.load(std::memory_order_acquire))
+				{
+					std::this_thread::yield();
+				}
+			});
+		});
+	});
+
+	while (!bThreadBActive.load(std::memory_order_acquire))
+	{
+		std::this_thread::yield();
+	}
+
+	AutoRTFM::Transact([&]
+	{
+		if (AutoRTFM::IsClosed())
+		{
+			AutoRTFM::Testing::TriggerLanguageAbort();
+		}
+	});
+
+	bReleaseThreadB.store(true, std::memory_order_release);
+	ThreadB.join();
+}
+
+TEST_CASE("Abort.Fallback.QuiescenceDeadlockTimesOut")
+{
+	if (!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled())
+	{
+		return;
+	}
+
+	void* PipeRead = nullptr;
+	void* PipeWrite = nullptr;
+	REQUIRE(FPlatformProcess::CreatePipe(PipeRead, PipeWrite));
+	ON_SCOPE_EXIT
+	{
+		FPlatformProcess::ClosePipe(PipeRead, PipeWrite);
+	};
+
+	const TCHAR* ExePath = FPlatformProcess::ExecutablePath();
+	FProcHandle ChildProc = FPlatformProcess::CreateProc(
+		ExePath,
+		TEXT("\"FallbackDeadlockChild\""),
+		/* bLaunchDetached */ false,
+		/* bLaunchHidden */ true,
+		/* bLaunchReallyHidden */ true,
+		/* OutProcessID */ nullptr,
+		/* PriorityModifier */ 0,
+		/* OptionalWorkingDirectory */ nullptr,
+		/* PipeWriteChild */ PipeWrite);
+
+	REQUIRE(ChildProc.IsValid());
+	ON_SCOPE_EXIT
+	{
+		if (FPlatformProcess::IsProcRunning(ChildProc))
+		{
+			FPlatformProcess::TerminateProc(ChildProc, /* bKillTree */ true);
+		}
+		FPlatformProcess::CloseProc(ChildProc);
+	};
+
+	FString ChildOutput;
+	while (FPlatformProcess::IsProcRunning(ChildProc))
+	{
+		ChildOutput += FPlatformProcess::ReadPipe(PipeRead);
+		std::this_thread::yield();
+	}
+	ChildOutput += FPlatformProcess::ReadPipe(PipeRead);
+
+	int32 ReturnCode = 0;
+	const bool bHasReturnCode = FPlatformProcess::GetProcReturnCode(ChildProc, &ReturnCode);
+
+	// A signal can terminate the child without an exit code on Unix.
+	// The diagnostic distinguishes a quiescence timeout from other failures.
+	REQUIRE((!bHasReturnCode || ReturnCode != 0));
+	REQUIRE(ChildOutput.Contains(TEXT("Timed out after 1 ms waiting for 1 active AutoRTFM transaction(s) to finish before fallback")));
 }

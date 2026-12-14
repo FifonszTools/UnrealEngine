@@ -49,6 +49,14 @@ static UE_AUTORTFM_FORCEINLINE void Abort(AUTORTFM_IMPLICIT_ENABLE const TFuncto
 // Force set the AutoRTFM runtime state. Used in testing. Returns the old value.
 UE_AUTORTFM_API ForTheRuntime::EAutoRTFMEnabledState ForceSetAutoRTFMRuntime(ForTheRuntime::EAutoRTFMEnabledState State);
 
+// Trigger an internal AutoRTFM language abort (respecting InternalAbortAction: Crash, Abort, or Fallback).
+// Used in testing.
+UE_AUTORTFM_API void TriggerLanguageAbort();
+
+// Override the fallback quiescence wait timeout in milliseconds; pass 0 to restore
+// the default. Returns the previous override value.
+UE_AUTORTFM_API uint32_t SetFallbackQuiescenceTimeoutMs(uint32_t TimeoutMs);
+
 struct FEnabledStateResetterScoped final
 {
 	FEnabledStateResetterScoped(ForTheRuntime::EAutoRTFMEnabledState State) : Original(ForceSetAutoRTFMRuntime(State)) {}

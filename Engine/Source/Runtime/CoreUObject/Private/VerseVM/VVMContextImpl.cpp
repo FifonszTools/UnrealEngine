@@ -1136,6 +1136,7 @@ FOpResult FAccessContext::HandleAutoRTFMFailure(AutoRTFM::ETransactionStatus Sta
 
 		case AutoRTFM::ETransactionStatus::AbortedByCascadingAbort:
 		case AutoRTFM::ETransactionStatus::AbortedByCascadingRetry:
+		case AutoRTFM::ETransactionStatus::AbortedByFallback:
 		{
 			// AutoRTFM will have already rolled-back and popped all of its transactions.
 			constexpr auto AbortMode = FTransaction::EAbortMode::AutoRTFMTransactionAlreadyAborted;

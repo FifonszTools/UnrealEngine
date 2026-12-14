@@ -167,6 +167,15 @@ public:
 		return GetStatus() == EContextStatus::OnTrack;
 	}
 
+	// Returns true if this thread can safely fall back from a scoped Transact() in its
+	// outermost context and the runtime can be disabled. Side-effect-free; the fallback
+	// drain barrier is published in FContext::Transact() after unwinding completes.
+	bool CanFallback() const;
+
+	// Overrides the fallback quiescence wait timeout in milliseconds (0 restores the default).
+	// Returns the previous override value. Used in testing.
+	static uint32_t SetFallbackQuiescenceTimeoutMs(uint32_t TimeoutMs);
+
 	inline void EnteringStaticLocalInitializer()
 	{
 		if (AUTORTFM_LIKELY(GetStatus() == EContextStatus::Idle))
@@ -264,6 +273,9 @@ private:
 	}
 
 	void MaterializeDeferredTransactions();
+
+	ETransactionResult TransactImpl(
+		void (*UninstrumentedFunction)(void*), void (*InstrumentedFunction)(void*), void* Arg, bool* bOutFallback = nullptr);
 
 	// Pushes / pops a call nest that lives in the stack frame of its caller.
 	void PushCallNest(FCallNest& Nest);

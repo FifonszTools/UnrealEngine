@@ -52,6 +52,7 @@ extern "C"
 		autortfm_transaction_aborted_by_language,
 		autortfm_transaction_aborted_by_cascading_abort,
 		autortfm_transaction_aborted_by_cascading_retry,
+		autortfm_transaction_aborted_by_fallback,
 	} autortfm_transaction_status;
 
 	// AutoRTFM logging severity.
@@ -146,6 +147,11 @@ extern "C"
 		// ForTheRuntime::GetRetryTransaction() changes.
 		// Can be null.
 		void (*OnRetryTransactionsChanged)();
+
+		// Optional callback invoked when an internal abort initiates fallback to
+		// non-AutoRTFM execution, before transactions unwind and the runtime is disabled.
+		// Can be null.
+		void (*OnFallback)();
 
 #if AUTORTFM_SANITIZER
 		// Optional callback to be informed when the value returned by

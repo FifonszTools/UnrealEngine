@@ -37,6 +37,8 @@ namespace AutoRTFM
 [[noreturn]] AUTORTFM_DISABLE __attribute__((__format__(__printf__, 4, 5))) UE_AUTORTFM_API void ReportError(
 	const char* File, int Line, void* ProgramCounter, const char* Format, ...);
 
+bool CanDisableAutoRTFMRuntime();
+
 [[noreturn]] inline void InternalUnreachable();
 
 std::string GetFunctionDescription(void* FunctionPtr);

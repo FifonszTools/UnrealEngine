@@ -74,6 +74,7 @@ autortfm_extern_api GExternAPI = {
 	/* LogCallstack */ nullptr,
 	/* OnRuntimeEnabledChanged */ nullptr,
 	/* OnRetryTransactionsChanged */ nullptr,
+	/* OnFallback */ nullptr,
 #if AUTORTFM_SANITIZER
 	/* OnSanitizerModeChanged */ nullptr,
 	/* OnSanitizerRecordClosedWriteCallstacksChanged */ nullptr,

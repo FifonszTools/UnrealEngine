@@ -12,6 +12,7 @@
 #include "BuildSettings.h"
 #include "Containers/StringConv.h"
 #include "Containers/UnrealString.h"
+#include "CoreGlobals.h"
 #include "GenericPlatform/GenericPlatformCrashContext.h"
 #include "GenericPlatform/GenericPlatformStackWalk.h"
 #include "HAL/IConsoleManager.h"
@@ -55,7 +56,10 @@ void OnAutoRTFMRuntimeEnabledChanged()
 {
 	const bool bEnabled = AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled();
 	UE_LOGF(LogAutoRTFM, Log, "AutoRTFM: %ls", bEnabled ? TEXT("enabled") : TEXT("disabled"));
-	FGenericCrashContext::SetGameData(TEXT("IsAutoRTFMRuntimeEnabled"), bEnabled ? TEXT("true") : TEXT("false"));
+	if (IsInGameThread())
+	{
+		FGenericCrashContext::SetGameData(TEXT("IsAutoRTFMRuntimeEnabled"), bEnabled ? TEXT("true") : TEXT("false"));
+	}
 }
 
 void OnAutoRTFMRetryTransactionsChanged()
@@ -72,6 +76,15 @@ void OnAutoRTFMRetryTransactionsChanged()
 	case AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::RetryNestedToo:
 		UE_LOGF(LogAutoRTFM, Log, "AutoRTFM Retry Transactions: retry-nested-too");
 		return FGenericCrashContext::SetGameData(TEXT("AutoRTFMRetryTransactionState"), TEXT("RetryNestedToo"));
+	}
+}
+
+void OnAutoRTFMFallback()
+{
+	UE_LOGF(LogAutoRTFM, Log, "AutoRTFM: falling back to non-AutoRTFM execution");
+	if (IsInGameThread())
+	{
+		FGenericCrashContext::SetGameData(TEXT("AutoRTFMFallback"), TEXT("true"));
 	}
 }
 
@@ -169,7 +182,7 @@ static FAutoConsoleVariable CVarAutoRTFMRuntimeEnabled(
 static FAutoConsoleVariable CVarAutoRTFMInternalAbortAction(
 	TEXT("AutoRTFMInternalAbortAction"),
 	TEXT("default"),
-	TEXT("If true when we hit an AutoRTFM issue assert over ensuring"),
+	TEXT("Action to take on an internal AutoRTFM abort: 'Default', 'Crash', 'Abort', or 'Fallback'."),
 	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* Variable)
 	{
 		FString Value = Variable->GetString().ToLower();
@@ -187,7 +200,21 @@ static FAutoConsoleVariable CVarAutoRTFMInternalAbortAction(
 			AutoRTFM::ForTheRuntime::SetInternalAbortAction(AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::Abort);
 			return;
 		}
-		UE_LOGF(LogAutoRTFM, Fatal, "'AutoRTFMInternalAbortAction' CVar was set to '%ls' which is not one of 'Crash' or 'Abort'!", *Value);
+		if (Value == "fallback")
+		{
+			if constexpr (UE_SERVER)
+			{
+				UE_LOGF(LogAutoRTFM, Warning, "'AutoRTFMInternalAbortAction=Fallback' is ignored on a server build. Disabling AutoRTFM is not supported.");
+				return;
+			}
+#if WITH_VERSE_BPVM
+			UE_LOGF(LogAutoRTFM, Warning, "'AutoRTFMInternalAbortAction=Fallback' is ignored because the Verse BPVM does not support fallback.");
+#else
+			AutoRTFM::ForTheRuntime::SetInternalAbortAction(AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::Fallback);
+#endif
+			return;
+		}
+		UE_LOGF(LogAutoRTFM, Fatal, "'AutoRTFMInternalAbortAction' CVar was set to '%ls' which is not one of 'Crash', 'Abort', or 'Fallback'!", *Value);
 
 	})
 );
@@ -454,6 +481,7 @@ CORE_API void InitializeForUE(RollbackWriteFn RollbackWrite /* = nullptr */)
 		.LogCallstack = AutoRTFMLogCallstack,
 		.OnRuntimeEnabledChanged = OnAutoRTFMRuntimeEnabledChanged,
 		.OnRetryTransactionsChanged = OnAutoRTFMRetryTransactionsChanged,
+		.OnFallback = OnAutoRTFMFallback,
 #if AUTORTFM_SANITIZER
 		.OnSanitizerModeChanged = OnAutoRTFMSanitizerModeChanged,
 		.OnSanitizerRecordClosedWriteCallstacksChanged = OnAutoRTFMSanitizerRecordClosedWriteCallstacksChanged,

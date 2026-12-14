@@ -127,6 +127,10 @@ enum class ETransactionStatus
 
 	// The transaction aborted because of an explicit call to CascadingRetryTransaction.
 	AbortedByCascadingRetry = autortfm_transaction_aborted_by_cascading_retry,
+
+	// The transaction aborted because of an internal AutoRTFM error in Fallback mode,
+	// unwinding all transactions to disable AutoRTFM and retry uninstrumented.
+	AbortedByFallback = autortfm_transaction_aborted_by_fallback,
 };
 
 // Returns true if the given ETransactionStatus represents a transaction that has aborted.
@@ -143,12 +147,13 @@ inline bool HasAborted(ETransactionStatus State)
 		case ETransactionStatus::AbortedByLanguage:
 		case ETransactionStatus::AbortedByCascadingAbort:
 		case ETransactionStatus::AbortedByCascadingRetry:
+		case ETransactionStatus::AbortedByFallback:
 			break;
 	}
 	return true;
 }
 
-// Returns true if Status is AbortedByCascadingAbort or AbortedByCascadingRetry.
+// Returns true if Status is AbortedByCascadingAbort, AbortedByCascadingRetry, or AbortedByFallback.
 inline bool IsCascading(ETransactionStatus Status)
 {
 	// Note: Intentionally verbose so that the compiler will error if new enumerators are added.
@@ -156,6 +161,7 @@ inline bool IsCascading(ETransactionStatus Status)
 	{
 		case ETransactionStatus::AbortedByCascadingAbort:
 		case ETransactionStatus::AbortedByCascadingRetry:
+		case ETransactionStatus::AbortedByFallback:
 			return true;
 
 		case ETransactionStatus::Executing:
@@ -1228,6 +1234,10 @@ enum EAutoRTFMInternalAbortActionState
 
 	// Just do a normal transaction abort and let the runtime recover (used to test aborting codepaths).
 	Abort,
+
+	// Unwind all transactions on the current thread, disable AutoRTFM for the process,
+	// and retry the outermost scoped transaction uninstrumented.
+	Fallback,
 };
 
 // Set whether the AutoRTFM runtime is enabled or disabled. Returns true when the state was changed

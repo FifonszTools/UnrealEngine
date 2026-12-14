@@ -17,12 +17,224 @@
 #include "TransactionInlines.h"
 #include "Utils.h"
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+
 #if AUTORTFM_PLATFORM_WINDOWS
 #include "WindowsHeader.h"
 #endif
 
 namespace AutoRTFM
 {
+
+namespace
+{
+// Any thread at its outermost FContext can initiate fallback. Each thread tracks
+// its context depth locally and contributes one entry to the shared active count
+// while that depth is nonzero.
+//
+// Transaction entry and exit do not take the wait mutex unless fallback is in
+// progress. A falling-back thread unwinds first, then publishes FallbackInProgressBit
+// in CompleteFallback() before leaving the active count. Once that bit is set, new
+// outermost transactions wait on WaitCV while already-active transactions finish
+// normally (including nested FContexts on those threads). The first thread to set
+// FallbackInProgressBit leads fallback: it waits (with a timeout) for the active
+// count to reach zero, disables AutoRTFM outside WaitMutex, clears the bit under
+// WaitMutex, and wakes all waiters so they run uninstrumented.
+class FFallbackState
+{
+public:
+	class FScope
+	{
+	public:
+		FScope() = default;
+		FScope(const FScope&) = delete;
+		FScope& operator=(const FScope&) = delete;
+
+		FScope(FScope&& Other) noexcept : Owner(Other.Owner)
+		{
+			Other.Owner = nullptr;
+		}
+
+		~FScope()
+		{
+			if (Owner)
+			{
+				FFallbackState* const LocalOwner = Owner;
+				Owner = nullptr;
+				LocalOwner->LeaveOutermostTransaction();
+			}
+		}
+
+		bool IsEntered() const
+		{
+			return Owner != nullptr;
+		}
+
+		// Releases this thread's active slot, waits for all other active
+		// transactions to finish, disables AutoRTFM, clears FallbackInProgressBit,
+		// and wakes any waiting threads.
+		void CompleteFallback()
+		{
+			AUTORTFM_ASSERT(Owner != nullptr);
+			FFallbackState* const LocalOwner = Owner;
+			Owner = nullptr;
+			LocalOwner->CompleteFallback();
+		}
+
+	private:
+		friend class FFallbackState;
+
+		explicit FScope(FFallbackState* InOwner) : Owner(InOwner) {}
+
+		FFallbackState* Owner = nullptr;
+	};
+
+	// Enters an outermost scoped Transact(). Returns an entered FScope if the
+	// caller should run instrumented, or an un-entered FScope if fallback has
+	// already disabled AutoRTFM and the caller should run uninstrumented.
+	FScope EnterOutermostTransaction()
+	{
+		if (ActiveContextDepth > 0)
+		{
+			++ActiveContextDepth;
+			return FScope{this};
+		}
+
+		uint32_t CurrentState = State.load(std::memory_order_acquire);
+		for (;;)
+		{
+			if (CurrentState & FallbackInProgressBit)
+			{
+				std::unique_lock<std::mutex> Lock(WaitMutex);
+				WaitCV.wait(Lock, [this] { return (State.load(std::memory_order_acquire) & FallbackInProgressBit) == 0; });
+				CurrentState = State.load(std::memory_order_acquire);
+				continue;
+			}
+			if (!ForTheRuntime::IsAutoRTFMRuntimeEnabled())
+			{
+				return FScope{};
+			}
+			if (State.compare_exchange_weak(
+					CurrentState, CurrentState + 1, std::memory_order_acq_rel, std::memory_order_acquire))
+			{
+				++ActiveContextDepth;
+				if (!ForTheRuntime::IsAutoRTFMRuntimeEnabled())
+				{
+					// Another thread completed fallback between our load and CAS.
+					LeaveOutermostTransaction();
+					return FScope{};
+				}
+				return FScope{this};
+			}
+		}
+	}
+
+	// Returns true if this thread is at its outermost FContext (ActiveContextDepth == 1).
+	// Side-effect-free; CompleteFallback() publishes FallbackInProgressBit after unwinding.
+	bool CanFallback() const
+	{
+		return ActiveContextDepth == 1;
+	}
+
+	uint32_t SetQuiescenceTimeoutMs(uint32_t TimeoutMs)
+	{
+		return QuiescenceTimeoutMs.exchange(TimeoutMs, std::memory_order_relaxed);
+	}
+
+private:
+	void LeaveOutermostTransaction()
+	{
+		if (--ActiveContextDepth != 0)
+		{
+			return;
+		}
+
+		const uint32_t PreviousState = State.fetch_sub(1, std::memory_order_acq_rel);
+		if ((PreviousState & FallbackInProgressBit) != 0 && (PreviousState & ActiveCountMask) == 1)
+		{
+			// Last active thread exited while a fallback thread may be waiting for quiescence.
+			// Lock WaitMutex briefly so a waiter cannot miss the notification.
+			{
+				std::lock_guard<std::mutex> Lock(WaitMutex);
+			}
+			WaitCV.notify_all();
+		}
+	}
+
+	void CompleteFallback()
+	{
+		// Publish FallbackInProgressBit while still holding our active slot so no other
+		// falling-back thread can observe ActiveCount == 0 before we join the barrier,
+		// and elect a single leader to wait for quiescence and disable AutoRTFM.
+		const uint32_t PreviousState = State.fetch_or(FallbackInProgressBit, std::memory_order_acq_rel);
+		const bool bLeader = (PreviousState & FallbackInProgressBit) == 0;
+
+		LeaveOutermostTransaction();
+
+		std::unique_lock<std::mutex> Lock(WaitMutex);
+
+		if (!bLeader)
+		{
+			WaitCV.wait(Lock, [this]
+			{
+				return (State.load(std::memory_order_acquire) & FallbackInProgressBit) == 0;
+			});
+			return;
+		}
+
+		const uint32_t OverrideMs = QuiescenceTimeoutMs.load(std::memory_order_relaxed);
+		const std::chrono::milliseconds Timeout(OverrideMs ? OverrideMs : DefaultQuiescenceTimeoutMs);
+		const bool bQuiesced = WaitCV.wait_for(Lock, Timeout, [this]
+		{
+			return (State.load(std::memory_order_acquire) & ActiveCountMask) == 0;
+		});
+
+		if (!bQuiesced)
+		{
+			const uint32_t ActiveCount = State.load(std::memory_order_acquire) & ActiveCountMask;
+			Lock.unlock();
+			AUTORTFM_FATAL(
+				"Timed out after %u ms waiting for %u active AutoRTFM transaction(s) to finish before fallback "
+				"(possible cross-thread deadlock).",
+				static_cast<unsigned>(Timeout.count()),
+				ActiveCount);
+		}
+
+		Lock.unlock();
+
+		// Disable AutoRTFM outside WaitMutex so OnRuntimeEnabledChanged() does not run under the lock.
+		const bool bDisabled = ForTheRuntime::SetAutoRTFMRuntime(ForTheRuntime::AutoRTFM_OverriddenDisabled);
+		AUTORTFM_ASSERT(bDisabled);
+
+		// Clear FallbackInProgressBit under WaitMutex so waiters cannot miss the notification.
+		Lock.lock();
+		State.fetch_and(~FallbackInProgressBit, std::memory_order_release);
+		Lock.unlock();
+
+		WaitCV.notify_all();
+	}
+
+	static constexpr uint32_t FallbackInProgressBit = 1u << 31;
+	static constexpr uint32_t ActiveCountMask = ~FallbackInProgressBit;
+	static constexpr uint32_t DefaultQuiescenceTimeoutMs = 10000;
+
+	// Low 31 bits: count of distinct threads in an outermost Transact().
+	// Bit 31: FallbackInProgressBit.
+	std::atomic<uint32_t> State{0};
+	std::atomic<uint32_t> QuiescenceTimeoutMs{0};
+	std::mutex WaitMutex;
+	std::condition_variable WaitCV;
+
+	// Number of active outermost Transact() scopes stacked on this thread via WithNewContext.
+	static thread_local uint32_t ActiveContextDepth;
+};
+
+thread_local uint32_t FFallbackState::ActiveContextDepth = 0;
+FFallbackState GFallbackState;
+}  // namespace
 
 // Pools and identity for one thread's transaction nest.
 struct FContext::FThreadState
@@ -318,6 +530,7 @@ void FContext::AbortTransaction(ETransactionStatus Reason)
 	switch (Reason)
 	{
 		case ETransactionStatus::AbortedByLanguage:
+		case ETransactionStatus::AbortedByFallback:
 			IncrementNumTransactionalViolationsMetric(Metrics);
 			break;
 		case ETransactionStatus::AbortedByRequest:
@@ -584,6 +797,37 @@ ETransactionResult FContext::Transact(void (*UninstrumentedFunction)(void*), voi
 	MaterializeDeferredTransactions();
 	AUTORTFM_ASSERT(NumDeferredTransactions == 0);
 
+	if (CurrentMaterializedTransaction)
+	{
+		// Nested transaction: avoid any non-trivial RAII guard on this frame because
+		// cascading aborts longjmp out of TransactImpl.
+		return TransactImpl(UninstrumentedFunction, InstrumentedFunction, Arg);
+	}
+
+	// Outermost transaction: never longjmps out of TransactImpl.
+	FFallbackState::FScope FallbackScope = GFallbackState.EnterOutermostTransaction();
+	if (!FallbackScope.IsEntered())
+	{
+		// Another thread just completed fallback and disabled AutoRTFM.
+		UninstrumentedFunction(Arg);
+		return ETransactionResult::Committed;
+	}
+
+	bool bFallback = false;
+	const ETransactionResult Result = TransactImpl(UninstrumentedFunction, InstrumentedFunction, Arg, &bFallback);
+	if (bFallback)
+	{
+		FallbackScope.CompleteFallback();
+		UninstrumentedFunction(Arg);
+		return ETransactionResult::Committed;
+	}
+
+	return Result;
+}
+
+ETransactionResult FContext::TransactImpl(
+	void (*UninstrumentedFunction)(void*), void (*InstrumentedFunction)(void*), void* Arg, bool* bOutFallback)
+{
 	IncrementNumTransactionsStartedMetric(Metrics);
 
 	if (CurrentMaterializedTransaction)
@@ -696,6 +940,35 @@ ETransactionResult FContext::Transact(void (*UninstrumentedFunction)(void*), voi
 				IncrementNumTransactionsStartedMetric(Metrics);
 				continue;
 
+			case ETransactionStatus::AbortedByFallback:
+				AUTORTFM_ASSERT(CurrentMaterializedTransaction == nullptr);
+				if (CurrentNest)
+				{
+					Throw();
+				}
+
+				// Outermost scoped Transact: all transactions on this thread have unwound.
+				// Reset the context before handing fallback back to Transact() (which waits
+				// for active transactions, disables AutoRTFM, and re-runs uninstrumented),
+				// even if a retry callback throws.
+				AUTORTFM_ASSERT(bOutFallback != nullptr);
+				{
+					Status = EContextStatus::Retrying;
+					CompletionTasks.Reset();
+					struct FResetOnExit
+					{
+						FContext* Context;
+						~FResetOnExit()
+						{
+							Context->RetryTasks.Reset();
+							Context->Reset();
+						}
+					} ResetOnExit{this};
+					RetryTasks.RemoveEachForward([](TTask<void()>& Task) { Task(); });
+				}
+				*bOutFallback = true;
+				return ETransactionResult::Committed;
+
 			default:
 				AUTORTFM_FATAL("Invalid transaction status: %s", ToString(TransactionStatus));
 		}
@@ -755,6 +1028,22 @@ void FContext::MaybeThrow()
 void FContext::Throw()
 {
 	CurrentNest->AbortJump.Throw();
+}
+
+bool FContext::CanFallback() const
+{
+	if (Status != EContextStatus::OnTrack || CurrentMaterializedTransaction == nullptr || CurrentNest == nullptr
+		|| !CanDisableAutoRTFMRuntime())
+	{
+		return false;
+	}
+
+	return GFallbackState.CanFallback();
+}
+
+uint32_t FContext::SetFallbackQuiescenceTimeoutMs(uint32_t TimeoutMs)
+{
+	return GFallbackState.SetQuiescenceTimeoutMs(TimeoutMs);
 }
 
 }  // namespace AutoRTFM

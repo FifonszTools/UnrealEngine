@@ -480,17 +480,7 @@ extern "C" AUTORTFM_INTERNAL UE_AUTORTFM_API void autortfm_atomic_hazard(const c
 
 extern "C" AUTORTFM_INTERNAL UE_AUTORTFM_API void autortfm_llvm_missing_function() noexcept
 {
-	if (ForTheRuntime::GetInternalAbortAction() == ForTheRuntime::EAutoRTFMInternalAbortActionState::Crash)
-	{
-		AUTORTFM_FATAL("Transaction failing because of missing function");
-	}
-	else
-	{
-		AUTORTFM_ENSURE_MSG(!ForTheRuntime::GetEnsureOnInternalAbort(), "Transaction failing because of missing function");
-	}
-
-	FContext* Context = FContext::Get();
-	Context->AbortTransactionAndThrow(ETransactionStatus::AbortedByLanguage);
+	AUTORTFM_REPORT_ERROR("Transaction failing because of missing function");
 }
 
 }  // namespace AutoRTFM

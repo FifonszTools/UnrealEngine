@@ -72,22 +72,16 @@ UE_AUTORTFM_API UE_AUTORTFM_FORCENOINLINE void ReportError(const char* File, int
 
 	switch (InternalAbortAction)
 	{
-		case ForTheRuntime::EAutoRTFMInternalAbortActionState::Crash:
-			if (Format)
-			{
-				va_list Args;
-				va_start(Args, Format);
-				::AutoRTFM::LogV(File, Line, ProgramCounter, autortfm_log_fatal, Format, Args);
-				va_end(Args);
-			}
-			else
-			{
-				::AutoRTFM::Log(File, Line, ProgramCounter, autortfm_log_fatal, "Transaction failing because of internal issue");
-			}
-			// The `autortfm_log_fatal` lines above probably triggered a crash already, but if we made it this far, force the crash.
-			__builtin_trap();
-
 		case ForTheRuntime::EAutoRTFMInternalAbortActionState::Abort:
+		case ForTheRuntime::EAutoRTFMInternalAbortActionState::Fallback:
+		{
+			const bool bFallback = InternalAbortAction == ForTheRuntime::EAutoRTFMInternalAbortActionState::Fallback;
+			FContext* const Context = FContext::Get();
+			if (bFallback && (!Context || !Context->CanFallback()))
+			{
+				// Cannot safely fall back; crash below.
+				break;
+			}
 			if (ForTheRuntime::GetEnsureOnInternalAbort())
 			{
 				if (Format == nullptr)
@@ -103,15 +97,41 @@ UE_AUTORTFM_API UE_AUTORTFM_FORCENOINLINE void ReportError(const char* File, int
 				}();
 				va_end(Args);
 			}
-			if (FContext* const Context = FContext::Get())
+			if (bFallback)
+			{
+				if (GExternAPI.OnFallback)
+				{
+					GExternAPI.OnFallback();
+				}
+				Context->AbortTransactionAndThrow(ETransactionStatus::AbortedByFallback);
+			}
+			if (Context)
 			{
 				Context->AbortTransactionAndThrow(ETransactionStatus::AbortedByLanguage);
 			}
 			AUTORTFM_FATAL("ReportError() raised outside of a transaction");
+		}
+
+		case ForTheRuntime::EAutoRTFMInternalAbortActionState::Crash:
+			break;
 
 		default:
 			AUTORTFM_FATAL("Unexpected InternalAbortAction %d", int(InternalAbortAction));
 	}
+
+	if (Format)
+	{
+		va_list Args;
+		va_start(Args, Format);
+		::AutoRTFM::LogV(File, Line, ProgramCounter, autortfm_log_fatal, Format, Args);
+		va_end(Args);
+	}
+	else
+	{
+		::AutoRTFM::Log(File, Line, ProgramCounter, autortfm_log_fatal, "Transaction failing because of internal issue");
+	}
+	// The `autortfm_log_fatal` lines above probably triggered a crash already, but if we made it this far, force the crash.
+	__builtin_trap();
 }
 
 }  // namespace AutoRTFM

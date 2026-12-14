@@ -75,6 +75,14 @@ AutoRTFM::FHeapRedirectCallbacks* FindHeapRedirectCallbacksForAddressSpace(uint3
 
 namespace AutoRTFM
 {
+
+#if UE_AUTORTFM
+bool CanDisableAutoRTFMRuntime()
+{
+	return GAutoRTFMRuntimeEnabled.load(std::memory_order_relaxed) != ForTheRuntime::AutoRTFM_ForcedEnabled;
+}
+#endif
+
 namespace Testing
 {
 UE_AUTORTFM_API ForTheRuntime::EAutoRTFMEnabledState ForceSetAutoRTFMRuntime(ForTheRuntime::EAutoRTFMEnabledState State)
@@ -93,6 +101,23 @@ UE_AUTORTFM_API ForTheRuntime::EAutoRTFMEnabledState ForceSetAutoRTFMRuntime(For
 #else
 	UE_AUTORTFM_UNUSED(State);
 	return ForTheRuntime::AutoRTFM_ForcedDisabled;
+#endif
+}
+
+UE_AUTORTFM_API void TriggerLanguageAbort()
+{
+#if UE_AUTORTFM
+	Open([] { AUTORTFM_REPORT_ERROR("TriggerLanguageAbort() called"); });
+#endif
+}
+
+UE_AUTORTFM_API uint32_t SetFallbackQuiescenceTimeoutMs(uint32_t TimeoutMs)
+{
+#if UE_AUTORTFM
+	return FContext::SetFallbackQuiescenceTimeoutMs(TimeoutMs);
+#else
+	UE_AUTORTFM_UNUSED(TimeoutMs);
+	return 0;
 #endif
 }
 }  // namespace Testing
@@ -719,17 +744,8 @@ extern "C" autortfm_transaction_status autortfm_close(void (*UninstrumentedWork)
 		else
 		{
 			std::string FunctionDescription = GetFunctionDescription(UninstrumentedWork);
-			if (ForTheRuntime::GetInternalAbortAction() == ForTheRuntime::EAutoRTFMInternalAbortActionState::Crash)
-			{
-				AUTORTFM_FATAL(
-					"Could not find function %p '%s' in autortfm_close()", UninstrumentedWork, FunctionDescription.c_str());
-			}
-			else
-			{
-				AUTORTFM_ENSURE_MSG(!ForTheRuntime::GetEnsureOnInternalAbort(),
-					"Could not find function %p '%s' in autortfm_close()", UninstrumentedWork, FunctionDescription.c_str());
-			}
-			Context->AbortTransactionAndThrow(ETransactionStatus::AbortedByLanguage);
+			AUTORTFM_REPORT_ERROR(
+				"Could not find function %p '%s' in autortfm_close()", UninstrumentedWork, FunctionDescription.c_str());
 		}
 	}
 	else

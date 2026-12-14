@@ -3,9 +3,11 @@
 
 #include "VerseTestScriptCore.h"
 
+#include "Assets.h"
 #include "AutoRTFM.h"
 #include "AutoRTFM/AutoRTFMTestingUE.h"
 #include "AutoRTFM/AutoRTFMUE.h"
+#include "AutoRTFM/Testing.h"
 #include "Blueprint/BlueprintExceptionInfo.h"
 #include "ISolarisIde.h"
 #include "ISolarisModule.h"
@@ -160,6 +162,9 @@ struct SAssert
 };
 
 constexpr bool bGenerateAutoRTFMBytecode = UE_AUTORTFM;
+#if !WITH_VERSE_BPVM
+static bool GAutoRTFMTriggerFallbackOnAssert = false;
+#endif
 
 struct SRuntimeErrorInfo
 {
@@ -8410,6 +8415,8 @@ AUTORTFM_DISABLE bool ExecuteAssertMethod(const SAssert& Assert, const CUTF8Stri
 
         TVerseFunction<EVerseTrue(FDecidesContext)> AssertFunction(AssertDefinition);
 
+        bool bTriggeredFallback = false;
+        const bool bWasAutoRTFMEnabled = AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled();
         {
             verse::FContentScopeGuard ContentScopeGuard(ContentScope);
             FDecidesContext::Transact([&](FDecidesContext Context) -> ::TOptional<EVerseTrue> {
@@ -8418,8 +8425,18 @@ AUTORTFM_DISABLE bool ExecuteAssertMethod(const SAssert& Assert, const CUTF8Stri
                 verse::CoroUtils::Reset();
                 verse::ProfUtils::Reset();
                 WrappedResult = AssertFunction(ExecContext, Context);
+                if (GAutoRTFMTriggerFallbackOnAssert && AutoRTFM::IsClosed())
+                {
+                    AutoRTFM::Open([&bTriggeredFallback] { bTriggeredFallback = true; });
+                    AutoRTFM::Testing::TriggerLanguageAbort();
+                }
                 return NullOpt; // return value ignored
             });
+        }
+        if (bTriggeredFallback)
+        {
+            ULANG_ASSERTF(!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled(),
+                "Expected AutoRTFM runtime to be disabled after fallback retry.");
         }
 
         // Continue processing until `TickQueue` is fully drained,
@@ -8440,6 +8457,18 @@ AUTORTFM_DISABLE bool ExecuteAssertMethod(const SAssert& Assert, const CUTF8Stri
                 WrappedResult = TIfNoRuntimeError<::TOptional<EVerseTrue>>{};
                 GState.TickQueue.Empty();
                 break;
+            }
+        }
+
+        if (GAutoRTFMTriggerFallbackOnAssert && bWasAutoRTFMEnabled)
+        {
+            // Keep AutoRTFM disabled during fallback tick processing, then re-enable it for the next assert.
+            const AutoRTFM::ForTheRuntime::EAutoRTFMEnabledState PreviousState =
+                AutoRTFM::Testing::ForceSetAutoRTFMRuntime(AutoRTFM::ForTheRuntime::AutoRTFM_Enabled);
+            if (bTriggeredFallback)
+            {
+                ULANG_ASSERTF(PreviousState == AutoRTFM::ForTheRuntime::AutoRTFM_OverriddenDisabled,
+                    "Expected AutoRTFM runtime to be OverriddenDisabled after fallback retry.");
             }
         }
 
@@ -9451,6 +9480,19 @@ AUTORTFM_DISABLE static void RunVerseTestScriptCmd(int32 ArgC, TCHAR* ArgV[])
         {
             AutoRTFM::ForTheRuntime::SetRetryTransaction(
                 AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::RetryNestedToo);
+        }
+        else if (AutoRTFMRetryValue == "fallback")
+        {
+#if WITH_VERSE_BPVM
+            ULANG_LOGF(Error, "Option '-autortfm-retry=fallback' is only supported with the new Verse VM (not BPVM).\n");
+            return;
+#else
+            GAutoRTFMTriggerFallbackOnAssert = true;
+            AutoRTFM::ForTheRuntime::SetRetryTransaction(
+                AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::NoRetry);
+            AutoRTFM::ForTheRuntime::SetInternalAbortAction(
+                AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::Fallback);
+#endif
         }
         else
         {
