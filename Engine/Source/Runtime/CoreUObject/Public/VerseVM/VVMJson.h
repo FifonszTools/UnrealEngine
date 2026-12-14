@@ -16,9 +16,9 @@ struct VValue;
 // constants for Persistence JSON
 namespace Persistence
 {
-// Written by saves that predate full Verse paths in `$class_name`; no longer written or read.
+// Only needed until PDSS no longer needs this field.
 constexpr TCHAR PackageNameKey[] = TEXT("$package_name");
-// The full Verse path of a persisted object's class (see GetPersistentClassName). Older saves hold a package-relative name.
+// Only needed until PDSS no longer needs this field.
 constexpr TCHAR ClassNameKey[] = TEXT("$class_name");
 constexpr TCHAR KeyKey[] = TEXT("k");
 constexpr TCHAR ValueKey[] = TEXT("v");

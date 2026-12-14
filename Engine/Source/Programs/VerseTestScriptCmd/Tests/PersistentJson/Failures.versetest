@@ -30,7 +30,7 @@ assert:
 
 # Valid input still round-trips (PersistentJson.versetest)
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/int_ref\",\"x_Contents\":2\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_ref\",\"x_Contents\":2\}"
     X := Persistence.FromJson[Expected, int_ref]
     Expected = Persistence.ToJson[X]
 

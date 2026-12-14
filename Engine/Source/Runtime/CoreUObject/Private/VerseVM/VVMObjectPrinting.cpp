@@ -193,8 +193,13 @@ TSharedPtr<FJsonValue> VObject::ToJSONImpl(FRunningContext Context, EValueJSONFo
 	TSharedRef<FJsonObject> JsonObject = MakeShared<FJsonObject>();
 	if (Format == EValueJSONFormat::Persistence && !IsStruct())
 	{
-		VNamedType& Type = GetEmergentType()->Type->StaticCast<VNamedType>();
-		JsonObject->SetField(Persistence::ClassNameKey, MakeShared<TJsonValueString<UTF8CHAR>>(GetPersistentClassName(Type)));
+		VEmergentType* EmergentType = GetEmergentType();
+		VNamedType& NamedType = EmergentType->Type->StaticCast<VNamedType>();
+		VPackage& Package = NamedType.GetPackage();
+		FUtf8String PackageName{Verse::Names::GetUPackagePath<UTF8CHAR>(Package.GetName().AsStringView())};
+		FUtf8String ClassName{NamedType.GetFullName()};
+		JsonObject->SetField(Persistence::PackageNameKey, MakeShared<TJsonValueString<UTF8CHAR>>(::MoveTemp(PackageName)));
+		JsonObject->SetField(Persistence::ClassNameKey, MakeShared<TJsonValueString<UTF8CHAR>>(::MoveTemp(ClassName)));
 	}
 
 	VEmergentType* EmergentType = GetEmergentType();

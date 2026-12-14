@@ -10,12 +10,12 @@ A := module:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse/A_B_class1\",\"$class_name\":\"class1\",\"i___verse_0x43DE830E_Data\":1\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/A/B/class1\",\"x_Data\":1\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"A-B-class1\",\"x_Data\":1\}"
     X := Persistence.FromJson[Old, A.B.class1]
     New = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/A/B/class1\",\"x_Data\":1\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"A-B-class1\",\"x_Data\":1\}"
     X := Persistence.FromJson[Expected, A.B.class1]
     Expected = Persistence.ToJson[X]
 
@@ -46,7 +46,7 @@ A := module:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse/A_class1\",\"$class_name\":\"class1\",\"i___verse_0xBE497390_Data1\":1,\"d___verse_0x50E6C682_Data2\":2,\"op___verse_0x35817A3A_Data3\":\{\"i___verse_0x35817A3A_Data3\":3\},\"s___verse_0x8CB9ADA7_Data4\":\{\"c_$StructPaddingDummy\":0\},\"s___verse_0xE9DE111F_Data5\":\{\"i___verse_0x18E3F084_Elem0\":4,\"i___verse_0x7D844C3C_Elem1\":5\},\"b___verse_0x0771A40D_Data6\":true,\"e___verse_0x621618B5_Data7\":\"enum1::Two\",\"c___verse_0x34067BED_Data8\":97,\"i___verse_0x5161C755_Data9\":128640,\"vs___verse_0x2A1194A7_Data10\":\"hello\",\"a[i]___verse_0x4F76281F_Data11\":[6,7,8],\"m[i]i___verse_0xA1D99D0D_Data12\":[\{\"k\":\{\"i___verse_0xA1D99D0D_Data12\":9\},\"v\":\{\"i___verse_0xA1D99D0D_Data12\":10\}\},\{\"k\":\{\"i___verse_0xA1D99D0D_Data12\":11\},\"v\":\{\"i___verse_0xA1D99D0D_Data12\":12\}\}],\"s___verse_0xC4BE21B5_Data13\":\{\"i___verse_0xBE497390_Data1\":13\}\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/A/class1\",\"x_Data1\":1,\"x_Data2\":2,\"x_Data3\":\{\"\":3\},\"x_Data4\":[],\"x_Data5\":[4,5],\"x_Data6\":true,\"x_Data7\":\"A-enum1::Two\",\"x_Data8\":97,\"x_Data9\":128640,\"x_Data10\":\"hello\",\"x_Data11\":[6,7,8],\"x_Data12\":[\{\"k\":\{\"\":9\},\"v\":\{\"\":10\}\},\{\"k\":\{\"\":11\},\"v\":\{\"\":12\}\}],\"x_Data13\":\{\"x_Data1\":13\}\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"A-class1\",\"x_Data1\":1,\"x_Data2\":2,\"x_Data3\":\{\"\":3\},\"x_Data4\":[],\"x_Data5\":[4,5],\"x_Data6\":true,\"x_Data7\":\"A-enum1::Two\",\"x_Data8\":97,\"x_Data9\":128640,\"x_Data10\":\"hello\",\"x_Data11\":[6,7,8],\"x_Data12\":[\{\"k\":\{\"\":9\},\"v\":\{\"\":10\}\},\{\"k\":\{\"\":11\},\"v\":\{\"\":12\}\}],\"x_Data13\":\{\"x_Data1\":13\}\}"
     X := Persistence.FromJson[Old, A.class1]
     New = Persistence.ToJson[X]
 
@@ -55,7 +55,7 @@ int_ref := class:
     Contents:int
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/int_ref\",\"x_Contents\":1\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_ref\",\"x_Contents\":1\}"
     X := Persistence.FromJson[Expected, int_ref]
     Expected = Persistence.ToJson[X]
 
@@ -74,14 +74,14 @@ assert_runtime_error(bp_vm_only{"MathIntrinsicCallFailure"}; verse_vm_only{"Inte
 # Ensure `double` isn't used internally when serializing or deserializing
 # excepting legacy behavior.
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/int_ref\",\"x_Contents\":1000000000000000000\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_ref\",\"x_Contents\":1000000000000000000\}"
     X := Persistence.FromJson[Expected, int_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_ref\",\"___verse_0x32BCE81F_Contents\":9.2233720368547748e+18\}"
     # Note silent loss of precision.  This matches legacy behavior.
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/int_ref\",\"x_Contents\":9223372036854774784\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_ref\",\"x_Contents\":9223372036854774784\}"
     X := Persistence.FromJsonV1[Old, int_ref]
     New = Persistence.ToJson[X]
 
@@ -90,7 +90,7 @@ float_ref := class:
     Contents:float
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/float_ref\",\"x_Contents\":2\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"float_ref\",\"x_Contents\":2\}"
     X := Persistence.FromJson[Expected, float_ref]
     Expected = Persistence.ToJson[X]
 
@@ -101,40 +101,40 @@ assert:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"float_ref\",\"___verse_0x32BCE81F_Contents\":1.23e2\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/float_ref\",\"x_Contents\":123\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"float_ref\",\"x_Contents\":123\}"
     X := Persistence.FromJsonV1[Old, float_ref]
     New = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/float_ref\",\"x_Contents\":nan\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"float_ref\",\"x_Contents\":nan\}"
     X := Persistence.FromJson[Expected, float_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"float_ref\",\"x_Contents\":NaN\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/float_ref\",\"x_Contents\":nan\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"float_ref\",\"x_Contents\":nan\}"
     X := Persistence.FromJson[Old, float_ref]
     New = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/float_ref\",\"x_Contents\":inf\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"float_ref\",\"x_Contents\":inf\}"
     X := Persistence.FromJson[Expected, float_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"float_ref\",\"x_Contents\":Inf\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/float_ref\",\"x_Contents\":inf\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"float_ref\",\"x_Contents\":inf\}"
     X := Persistence.FromJson[Old, float_ref]
     New = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/float_ref\",\"x_Contents\":-inf\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"float_ref\",\"x_Contents\":-inf\}"
     X := Persistence.FromJson[Expected, float_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"float_ref\",\"x_Contents\":-Inf\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/float_ref\",\"x_Contents\":-inf\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"float_ref\",\"x_Contents\":-inf\}"
     X := Persistence.FromJson[Old, float_ref]
     New = Persistence.ToJson[X]
 
@@ -143,12 +143,12 @@ option_ref := class:
     Contents:?int
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/option_ref\",\"x_Contents\":false\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"option_ref\",\"x_Contents\":false\}"
     X := Persistence.FromJson[Expected, option_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/option_ref\",\"x_Contents\":\{\"\":3\}\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"option_ref\",\"x_Contents\":\{\"\":3\}\}"
     X := Persistence.FromJson[Expected, option_ref]
     Expected = Persistence.ToJson[X]
 
@@ -158,12 +158,12 @@ empty_tuple_ref := class:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"empty_tuple_ref\",\"___verse_0x32BCE81F_Contents\":\{\"c_$StructPaddingDummy\":0\}\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/empty_tuple_ref\",\"x_Contents\":[]\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"empty_tuple_ref\",\"x_Contents\":[]\}"
     X := Persistence.FromJson[Old, empty_tuple_ref]
     New = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/empty_tuple_ref\",\"x_Contents\":[]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"empty_tuple_ref\",\"x_Contents\":[]\}"
     X := Persistence.FromJson[Expected, empty_tuple_ref]
     Expected = Persistence.ToJson[X]
 
@@ -173,12 +173,12 @@ pair_ref := class:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"pair_ref\",\"___verse_0x32BCE81F_Contents\":\{\"___verse_0x18E3F084_Elem0\":4,\"___verse_0x7D844C3C_Elem1\":5\}\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/pair_ref\",\"x_Contents\":[4,5]\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"pair_ref\",\"x_Contents\":[4,5]\}"
     X := Persistence.FromJson[Old, pair_ref]
     New = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/pair_ref\",\"x_Contents\":[4,5]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"pair_ref\",\"x_Contents\":[4,5]\}"
     X := Persistence.FromJson[Expected, pair_ref]
     Expected = Persistence.ToJson[X]
 
@@ -227,12 +227,12 @@ char_pair_ref := class:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"char_pair_ref\",\"___verse_0x32BCE81F_Contents\":\{\"___verse_0x18E3F084_Elem0\":97,\"___verse_0x7D844C3C_Elem1\":98\}\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/char_pair_ref\",\"x_Contents\":\"ab\"\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"char_pair_ref\",\"x_Contents\":\"ab\"\}"
     X := Persistence.FromJson[Old, char_pair_ref]
     New = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/char_pair_ref\",\"x_Contents\":\"ab\"\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"char_pair_ref\",\"x_Contents\":\"ab\"\}"
     X := Persistence.FromJson[Expected, char_pair_ref]
     Expected = Persistence.ToJson[X]
 
@@ -249,12 +249,12 @@ logic_ref := class:
     Contents:logic
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/logic_ref\",\"x_Contents\":false\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"logic_ref\",\"x_Contents\":false\}"
     X := Persistence.FromJson[Expected, logic_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/logic_ref\",\"x_Contents\":true\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"logic_ref\",\"x_Contents\":true\}"
     X := Persistence.FromJson[Expected, logic_ref]
     Expected = Persistence.ToJson[X]
 
@@ -268,31 +268,31 @@ enum_ref := class:
     Contents:enum1
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/enum_ref\",\"x_Contents\":\"enum1::One\"\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"enum_ref\",\"x_Contents\":\"enum1::One\"\}"
     X := Persistence.FromJson[Expected, enum_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/enum_ref\",\"x_Contents\":\"enum1::Two\"\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"enum_ref\",\"x_Contents\":\"enum1::Two\"\}"
     X := Persistence.FromJson[Expected, enum_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/enum_ref\",\"x_Contents\":\"enum1::Three\"\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"enum_ref\",\"x_Contents\":\"enum1::Three\"\}"
     X := Persistence.FromJson[Expected, enum_ref]
     Expected = Persistence.ToJson[X]
 
 # Enum name lookup in `UEnum` permits unqualified arguments.
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"enum_ref\",\"___verse_0x32BCE81F_Contents\":\"blah::One\"\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/enum_ref\",\"x_Contents\":\"enum1::One\"\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"enum_ref\",\"x_Contents\":\"enum1::One\"\}"
     X := Persistence.FromJson[Old, enum_ref]
     New = Persistence.ToJson[X]
 
 # Enum name lookup in `UEnum` permits erroneously qualified arguments.
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"enum_ref\",\"x_Contents\":\"blah::One\"\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/enum_ref\",\"x_Contents\":\"enum1::One\"\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"enum_ref\",\"x_Contents\":\"enum1::One\"\}"
     X := Persistence.FromJson[Old, enum_ref]
     New = Persistence.ToJson[X]
 
@@ -302,7 +302,7 @@ char_ref := class:
     Contents:char
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/char_ref\",\"x_Contents\":97\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"char_ref\",\"x_Contents\":97\}"
     X := Persistence.FromJson[Expected, char_ref]
     Expected = Persistence.ToJson[X]
 
@@ -310,7 +310,7 @@ char32_ref := class:
     Contents:char32
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/char32_ref\",\"x_Contents\":128640\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"char32_ref\",\"x_Contents\":128640\}"
     X := Persistence.FromJson[Expected, char32_ref]
     Expected = Persistence.ToJson[X]
 
@@ -320,13 +320,13 @@ string_ref := class:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_ref\",\"___verse_0x32BCE81F_Contents\":\{\"c_$StructPaddingDummy\":0\}\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/string_ref\",\"x_Contents\":[]\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_ref\",\"x_Contents\":[]\}"
     X := Persistence.FromJson[Old, string_ref]
     New = Persistence.ToJson[X]
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_ref\",\"___verse_0x32BCE81F_Contents\":\"\"\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/string_ref\",\"x_Contents\":[]\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_ref\",\"x_Contents\":[]\}"
     X := Persistence.FromJson[Old, string_ref]
     New = Persistence.ToJson[X]
 
@@ -337,18 +337,18 @@ assert:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_ref\",\"___verse_0x32BCE81F_Contents\":\{\"___verse_0x18E3F084_Elem0\":97\}\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/string_ref\",\"x_Contents\":\"a\"\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_ref\",\"x_Contents\":\"a\"\}"
     X := Persistence.FromJson[Old, string_ref]
     New = Persistence.ToJson[X]
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_ref\",\"___verse_0x32BCE81F_Contents\":[97]\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/string_ref\",\"x_Contents\":\"a\"\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_ref\",\"x_Contents\":\"a\"\}"
     X := Persistence.FromJson[Old, string_ref]
     New = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/string_ref\",\"x_Contents\":\"hello\"\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_ref\",\"x_Contents\":\"hello\"\}"
     X := Persistence.FromJson[Expected, string_ref]
     Expected = Persistence.ToJson[X]
 
@@ -357,36 +357,36 @@ string_with_def_ref := class:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_with_def_ref\"\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/string_with_def_ref\",\"x_Contents\":\"foobar\"\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_with_def_ref\",\"x_Contents\":\"foobar\"\}"
     X := Persistence.FromJson[Old, string_with_def_ref]
     New = Persistence.ToJson[X]
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_with_def_ref\",\"___verse_0x32BCE81F_Contents\":\{\"c_$StructPaddingDummy\":0\}\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/string_with_def_ref\",\"x_Contents\":[]\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_with_def_ref\",\"x_Contents\":[]\}"
     X := Persistence.FromJson[Old, string_with_def_ref]
     New = Persistence.ToJson[X]
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_with_def_ref\",\"___verse_0x32BCE81F_Contents\":\"\"\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/string_with_def_ref\",\"x_Contents\":[]\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_with_def_ref\",\"x_Contents\":[]\}"
     X := Persistence.FromJson[Old, string_with_def_ref]
     New = Persistence.ToJson[X]
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_with_def_ref\",\"___verse_0x32BCE81F_Contents\":\{\"___verse_0x18E3F084_Elem0\":97\}\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/string_with_def_ref\",\"x_Contents\":\"a\"\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_with_def_ref\",\"x_Contents\":\"a\"\}"
     X := Persistence.FromJson[Old, string_with_def_ref]
     New = Persistence.ToJson[X]
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_with_def_ref\",\"___verse_0x32BCE81F_Contents\":[97]\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/string_with_def_ref\",\"x_Contents\":\"a\"\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_with_def_ref\",\"x_Contents\":\"a\"\}"
     X := Persistence.FromJson[Old, string_with_def_ref]
     New = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/string_with_def_ref\",\"x_Contents\":\"hello\"\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_with_def_ref\",\"x_Contents\":\"hello\"\}"
     X := Persistence.FromJson[Expected, string_with_def_ref]
     Expected = Persistence.ToJson[X]
 
@@ -396,7 +396,7 @@ int_array_ref := class:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_ref\",\"___verse_0x32BCE81F_Contents\":\{\"c_$StructPaddingDummy\":0\}\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/int_array_ref\",\"x_Contents\":[]\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_ref\",\"x_Contents\":[]\}"
     X := Persistence.FromJson[Old, int_array_ref]
     New = Persistence.ToJson[X]
 
@@ -412,22 +412,22 @@ assert:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_ref\",\"___verse_0x32BCE81F_Contents\":\{\"___verse_0x18E3F084_Elem0\":4,\"___verse_0x7D844C3C_Elem1\":5\}\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/int_array_ref\",\"x_Contents\":[4,5]\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_ref\",\"x_Contents\":[4,5]\}"
     X := Persistence.FromJson[Old, int_array_ref]
     New = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/int_array_ref\",\"x_Contents\":[]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_ref\",\"x_Contents\":[]\}"
     X := Persistence.FromJson[Expected, int_array_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/int_array_ref\",\"x_Contents\":[1]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_ref\",\"x_Contents\":[1]\}"
     X := Persistence.FromJson[Expected, int_array_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/int_array_ref\",\"x_Contents\":[1,2]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_ref\",\"x_Contents\":[1,2]\}"
     X := Persistence.FromJson[Expected, int_array_ref]
     Expected = Persistence.ToJson[X]
 
@@ -436,34 +436,34 @@ int_array_with_def_ref := class:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_with_def_ref\"\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/int_array_with_def_ref\",\"x_Contents\":[6,7]\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_with_def_ref\",\"x_Contents\":[6,7]\}"
     X := Persistence.FromJson[Old, int_array_with_def_ref]
     New = Persistence.ToJson[X]
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_with_def_ref\",\"___verse_0x32BCE81F_Contents\":\{\"c_$StructPaddingDummy\":0\}\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/int_array_with_def_ref\",\"x_Contents\":[]\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_with_def_ref\",\"x_Contents\":[]\}"
     X := Persistence.FromJson[Old, int_array_with_def_ref]
     New = Persistence.ToJson[X]
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_with_def_ref\",\"___verse_0x32BCE81F_Contents\":\{\"___verse_0x18E3F084_Elem0\":4,\"___verse_0x7D844C3C_Elem1\":5\}\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/int_array_with_def_ref\",\"x_Contents\":[4,5]\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_with_def_ref\",\"x_Contents\":[4,5]\}"
     X := Persistence.FromJson[Old, int_array_with_def_ref]
     New = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/int_array_with_def_ref\",\"x_Contents\":[]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_with_def_ref\",\"x_Contents\":[]\}"
     X := Persistence.FromJson[Expected, int_array_with_def_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/int_array_with_def_ref\",\"x_Contents\":[1]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_with_def_ref\",\"x_Contents\":[1]\}"
     X := Persistence.FromJson[Expected, int_array_with_def_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/int_array_with_def_ref\",\"x_Contents\":[1,2]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_array_with_def_ref\",\"x_Contents\":[1,2]\}"
     X := Persistence.FromJson[Expected, int_array_with_def_ref]
     Expected = Persistence.ToJson[X]
 
@@ -471,30 +471,30 @@ char32_array_ref := class:
     Contents:[]char32
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/char32_array_ref\",\"x_Contents\":[]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"char32_array_ref\",\"x_Contents\":[]\}"
     Persistence.ToJson[char32_array_ref{Contents := ()}] = Expected
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/char32_array_ref\",\"x_Contents\":[128640]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"char32_array_ref\",\"x_Contents\":[128640]\}"
     Persistence.ToJson[char32_array_ref{Contents := array{'🚀'}}] = Expected
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/char32_array_ref\",\"x_Contents\":[128640,128640]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"char32_array_ref\",\"x_Contents\":[128640,128640]\}"
     Persistence.ToJson[char32_array_ref{Contents := array{'🚀', '🚀'}}] = Expected
 
 string_array_ref := class:
     Contents:[]string
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/string_array_ref\",\"x_Contents\":[]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_array_ref\",\"x_Contents\":[]\}"
     Persistence.ToJson[string_array_ref{Contents := ()}] = Expected
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/string_array_ref\",\"x_Contents\":[\"hello\"]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_array_ref\",\"x_Contents\":[\"hello\"]\}"
     Persistence.ToJson[string_array_ref{Contents := array{"hello"}}] = Expected
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/string_array_ref\",\"x_Contents\":[\"hello\",\"world\"]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_array_ref\",\"x_Contents\":[\"hello\",\"world\"]\}"
     Persistence.ToJson[string_array_ref{Contents := array{"hello", "world"}}] = Expected
 
 string_array_with_def_ref := class:
@@ -502,20 +502,20 @@ string_array_with_def_ref := class:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_array_with_def_ref\"\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/string_array_with_def_ref\",\"x_Contents\":[\"foo\",\"bar\"]\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_array_with_def_ref\",\"x_Contents\":[\"foo\",\"bar\"]\}"
     X := Persistence.FromJson[Old, string_array_with_def_ref]
     New = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/string_array_with_def_ref\",\"x_Contents\":[]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_array_with_def_ref\",\"x_Contents\":[]\}"
     Persistence.ToJson[string_array_with_def_ref{Contents := ()}] = Expected
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/string_array_with_def_ref\",\"x_Contents\":[\"hello\"]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_array_with_def_ref\",\"x_Contents\":[\"hello\"]\}"
     Persistence.ToJson[string_array_with_def_ref{Contents := array{"hello"}}] = Expected
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/string_array_with_def_ref\",\"x_Contents\":[\"hello\",\"world\"]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"string_array_with_def_ref\",\"x_Contents\":[\"hello\",\"world\"]\}"
     Persistence.ToJson[string_array_with_def_ref{Contents := array{"hello", "world"}}] = Expected
 
 int_int_array_ref := class:
@@ -528,7 +528,7 @@ int_int_array_ref := class:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_int_array_ref\",\"a[a]___verse_0x43DE830E_Contents\":[[1,2],[3,4],[5]]\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/int_int_array_ref\",\"x_Contents\":[[1,2],[3,4],[5]]\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"int_int_array_ref\",\"x_Contents\":[[1,2],[3,4],[5]]\}"
     X := Persistence.FromJson[Old, int_int_array_ref]
     New = Persistence.ToJson[X]
 
@@ -537,22 +537,22 @@ map_ref := class:
     Contents:[string]string
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/map_ref\",\"x_Contents\":[]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"map_ref\",\"x_Contents\":[]\}"
     X := Persistence.FromJson[Expected, map_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/map_ref\",\"x_Contents\":[\{\"k\":\{\"\":\"a\"\},\"v\":\{\"\":\"b\"\}\}]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"map_ref\",\"x_Contents\":[\{\"k\":\{\"\":\"a\"\},\"v\":\{\"\":\"b\"\}\}]\}"
     X := Persistence.FromJson[Expected, map_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/map_ref\",\"x_Contents\":[\{\"k\":\{\"\":\"c\"\},\"v\":\{\"\":\"d\"\}\},\{\"k\":\{\"\":\"e\"\},\"v\":\{\"\":\"f\"\}\}]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"map_ref\",\"x_Contents\":[\{\"k\":\{\"\":\"c\"\},\"v\":\{\"\":\"d\"\}\},\{\"k\":\{\"\":\"e\"\},\"v\":\{\"\":\"f\"\}\}]\}"
     X := Persistence.FromJson[Expected, map_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/map_ref\",\"x_Contents\":[\{\"k\":\{\"\":\"g\"\},\"v\":\{\"\":\"h\"\}\},\{\"k\":\{\"\":\"i\"\},\"v\":\{\"\":\"j\"\}\}]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"map_ref\",\"x_Contents\":[\{\"k\":\{\"\":\"g\"\},\"v\":\{\"\":\"h\"\}\},\{\"k\":\{\"\":\"i\"\},\"v\":\{\"\":\"j\"\}\}]\}"
     X := Persistence.FromJson[Expected, map_ref]
     X.Contents["g"] = "h"
     X.Contents["i"] = "j"
@@ -562,27 +562,27 @@ map_with_def_ref := class:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"map_with_def_ref\"\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/map_with_def_ref\",\"x_Contents\":[\{\"k\":\{\"\":\"foo\"\},\"v\":\{\"\":\"bar\"\}\}]\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"map_with_def_ref\",\"x_Contents\":[\{\"k\":\{\"\":\"foo\"\},\"v\":\{\"\":\"bar\"\}\}]\}"
     X := Persistence.FromJson[Old, map_with_def_ref]
     New = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/map_with_def_ref\",\"x_Contents\":[]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"map_with_def_ref\",\"x_Contents\":[]\}"
     X := Persistence.FromJson[Expected, map_with_def_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/map_with_def_ref\",\"x_Contents\":[\{\"k\":\{\"\":\"a\"\},\"v\":\{\"\":\"b\"\}\}]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"map_with_def_ref\",\"x_Contents\":[\{\"k\":\{\"\":\"a\"\},\"v\":\{\"\":\"b\"\}\}]\}"
     X := Persistence.FromJson[Expected, map_with_def_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/map_with_def_ref\",\"x_Contents\":[\{\"k\":\{\"\":\"c\"\},\"v\":\{\"\":\"d\"\}\},\{\"k\":\{\"\":\"e\"\},\"v\":\{\"\":\"f\"\}\}]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"map_with_def_ref\",\"x_Contents\":[\{\"k\":\{\"\":\"c\"\},\"v\":\{\"\":\"d\"\}\},\{\"k\":\{\"\":\"e\"\},\"v\":\{\"\":\"f\"\}\}]\}"
     X := Persistence.FromJson[Expected, map_with_def_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/map_with_def_ref\",\"x_Contents\":[\{\"k\":\{\"\":\"g\"\},\"v\":\{\"\":\"h\"\}\},\{\"k\":\{\"\":\"i\"\},\"v\":\{\"\":\"j\"\}\}]\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"map_with_def_ref\",\"x_Contents\":[\{\"k\":\{\"\":\"g\"\},\"v\":\{\"\":\"h\"\}\},\{\"k\":\{\"\":\"i\"\},\"v\":\{\"\":\"j\"\}\}]\}"
     X := Persistence.FromJson[Expected, map_with_def_ref]
     X.Contents["g"] = "h"
     X.Contents["i"] = "j"
@@ -596,7 +596,7 @@ struct_ref := class:
     Contents:struct1
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/struct_ref\",\"x_Contents\":\{\"x_Data1\":1,\"x_Data2\":2\}\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"struct_ref\",\"x_Contents\":\{\"x_Data1\":1,\"x_Data2\":2\}\}"
     X := Persistence.FromJson[Expected, struct_ref]
     Expected = Persistence.ToJson[X]
 
@@ -609,13 +609,13 @@ struct_with_def_ref := class:
 verse_vm_only {
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"struct_with_def_ref\",\"x_Contents\":\{\}\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/struct_with_def_ref\",\"x_Contents\":\{\"x_Data1\":[1,2]\}\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"struct_with_def_ref\",\"x_Contents\":\{\"x_Data1\":[1,2]\}\}"
     X := Persistence.FromJson[Old, struct_with_def_ref]
     New = Persistence.ToJson[X]
 }
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/struct_with_def_ref\",\"x_Contents\":\{\"x_Data1\":[3,4]\}\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"struct_with_def_ref\",\"x_Contents\":\{\"x_Data1\":[3,4]\}\}"
     X := Persistence.FromJson[Expected, struct_with_def_ref]
     Expected = Persistence.ToJson[X]
 
@@ -636,13 +636,13 @@ class1 := class:
 
 assert:
     Old := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"class1\",\"x_Data1\":1\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/class1\",\"x_Data1\":1,\"x_Data2\":42\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"class1\",\"x_Data1\":1,\"x_Data2\":42\}"
     X := Persistence.FromJson[Old, class1]
     New = Persistence.ToJson[X]
 
 assert:
     Old := "\{\"x_Data1\":1\}"
-    New := "\{\"$class_name\":\"/Verse.org/VerseTests/class1\",\"x_Data1\":1,\"x_Data2\":42\}"
+    New := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"class1\",\"x_Data1\":1,\"x_Data2\":42\}"
     X := Persistence.FromJson[Old, class1]
     New = Persistence.ToJson[X]
 
@@ -669,7 +669,7 @@ class4 := class:
     Data1:native_persistable_class1
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/class4\",\"x_Data1\":\{\"$class_name\":\"/Verse.org/Tests/VerseTestScriptCmd/native_persistable_class1\",\"x_A\":1\}\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"class4\",\"x_Data1\":\{\"$package_name\":\"/VerseTestScript/_Verse/VNI/VerseTestScriptCore\",\"$class_name\":\"native_persistable_class1\",\"x_A\":1\}\}"
     X := Persistence.FromJson[Expected, class4]
     Expected = Persistence.ToJson[X]
 
@@ -678,7 +678,7 @@ class5 := class:
     Data1:native_persistable_struct1
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/class5\",\"x_Data1\":\{\"x_A\":1\}\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"class5\",\"x_Data1\":\{\"x_A\":1\}\}"
     X := Persistence.FromJson[Expected, class5]
     Expected = Persistence.ToJson[X]
 
@@ -687,19 +687,19 @@ class6 := class:
     Data1:native_persistable_enum1
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/class6\",\"x_Data1\":\"native_persistable_enum1::A\"\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"class6\",\"x_Data1\":\"native_persistable_enum1::A\"\}"
     X := Persistence.FromJson[Expected, class6]
     Expected = Persistence.ToJson[X]
 
 # Native class containing a class
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/Tests/VerseTestScriptCmd/native_persistable_class2\",\"x_A\":\{\"$class_name\":\"/Verse.org/Tests/VerseTestScriptCmd/external_persistable_class1\",\"x_A\":1\}\}"
+    Expected := "\{\"$package_name\":\"/VerseTestScript/_Verse/VNI/VerseTestScriptCore\",\"$class_name\":\"native_persistable_class2\",\"x_A\":\{\"$package_name\":\"/VerseTestScript/_Verse/VNI/VerseTestScriptCore\",\"$class_name\":\"external_persistable_class1\",\"x_A\":1\}\}"
     X := Persistence.FromJson[Expected, native_persistable_class2]
     Expected = Persistence.ToJson[X]
 
 assert:
     Old := "\{\"x_A\":\{\"x_A\":1\}\}"
-    New := "\{\"$class_name\":\"/Verse.org/Tests/VerseTestScriptCmd/native_persistable_class2\",\"x_A\":\{\"$class_name\":\"/Verse.org/Tests/VerseTestScriptCmd/external_persistable_class1\",\"x_A\":1\}\}"
+    New := "\{\"$package_name\":\"/VerseTestScript/_Verse/VNI/VerseTestScriptCore\",\"$class_name\":\"native_persistable_class2\",\"x_A\":\{\"$package_name\":\"/VerseTestScript/_Verse/VNI/VerseTestScriptCore\",\"$class_name\":\"external_persistable_class1\",\"x_A\":1\}\}"
     X := Persistence.FromJson[Old, native_persistable_class2]
     New = Persistence.ToJson[X]
 
@@ -708,7 +708,7 @@ class7 := class:
 
 # Native struct containing a class
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/class7\",\"x_Data1\":\{\"x_A\":\{\"$class_name\":\"/Verse.org/Tests/VerseTestScriptCmd/external_persistable_class1\",\"x_A\":1\}\}\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"class7\",\"x_Data1\":\{\"x_A\":\{\"$package_name\":\"/VerseTestScript/_Verse/VNI/VerseTestScriptCore\",\"$class_name\":\"external_persistable_class1\",\"x_A\":1\}\}\}"
     X := Persistence.FromJson[Expected, class7]
     Expected = Persistence.ToJson[X]
 
@@ -719,7 +719,7 @@ class8 := class:
         42
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/class8\",\"x_Data1\":99\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"class8\",\"x_Data1\":99\}"
     X := Persistence.FromJson[Expected, class8]
     42 = X.Method[]
     99 = X.Data1
@@ -789,12 +789,12 @@ assert:
 
 # The wire format: the tag qualified by its union, and the payload as its own declared type.
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/union_ref\",\"x_Contents\":\{\"tag\":\"union1::Number\",\"payload\":7\}\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"union_ref\",\"x_Contents\":\{\"tag\":\"union1::Number\",\"payload\":7\}\}"
     X := Persistence.FromJson[Expected, union_ref]
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/union_ref\",\"x_Contents\":\{\"tag\":\"union1::Nothing\",\"payload\":[]\}\}"
+    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"union_ref\",\"x_Contents\":\{\"tag\":\"union1::Nothing\",\"payload\":[]\}\}"
     X := Persistence.FromJson[Expected, union_ref]
     Expected = Persistence.ToJson[X]
 
@@ -842,10 +842,10 @@ items_as_class_of_arrays := class<persistable><final>:
     Names:[]string
     Counts:[]int
 
-# Each class in an array repeats $class_name and every field key. Parallel arrays write each key once.
+# Each class in an array repeats $package_name, $class_name and every field key. Parallel arrays write each key once.
 assert:
     Items := for (I := 1..10) { item{Name := "item{I}", Count := I} }
     ArrayOfClass := Persistence.ToJson[items_as_array_of_class{Items := Items}]
     ClassOfArrays := Persistence.ToJson[items_as_class_of_arrays{Names := for (X : Items) { X.Name }, Counts := for (X : Items) { X.Count }}]
-    ArrayOfClass.Length = 817
-    ClassOfArrays.Length = 191
+    ArrayOfClass.Length = 1059
+    ClassOfArrays.Length = 213

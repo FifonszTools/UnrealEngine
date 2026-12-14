@@ -177,10 +177,12 @@ AUTORTFM_DISABLE_IF(WITH_VERSE_VM) static bool ToPersistentJson(
 
 TSharedPtr<FJsonObject> ObjectToPersistentJson(FPersistentContext Context, UObject* Object)
 {
-	FPersistentClassCacheScope ClassCacheScope;
 	TSharedRef<FJsonObject> JsonObject = MakeShared<FJsonObject>();
 	UClass* Class = Object->GetClass();
-	JsonObject->SetField(Persistence::ClassNameKey, MakeShared<FJsonValueString>(GetPersistentClassName(*Class)));
+	FString PackageName = Class->GetPackage()->GetName();
+	FString ClassName = Class->GetName();
+	JsonObject->SetField(Persistence::PackageNameKey, MakeShared<FJsonValueString>(PackageName));
+	JsonObject->SetField(Persistence::ClassNameKey, MakeShared<FJsonValueString>(ClassName));
 	if (!ToPersistentJson(Context, Class, Object, *JsonObject))
 	{
 		return nullptr;
@@ -321,7 +323,6 @@ TSharedPtr<FJsonValue> ToPersistentJson(
 	const FProperty* Property,
 	void* Value)
 {
-	FPersistentClassCacheScope ClassCacheScope;
 	if (const FBoolProperty* BoolProperty = CastField<FBoolProperty>(Property))
 	{
 		return MakeShared<FJsonValueBoolean>(BoolProperty->GetPropertyValue(Value));
@@ -464,13 +465,8 @@ static bool FromPersistentJson(
 static UObject* ObjectFromPersistentJson(
 	FPersistentContext Context,
 	const FJsonObject& JsonObject,
-	const UClass* DeclaredClass)
+	const UClass* Class)
 {
-	const UClass* Class = ResolvePersistentObjectClass(JsonObject, *DeclaredClass);
-	if (!Class)
-	{
-		return nullptr;
-	}
 	if (!Class->ClassWithin)
 	{
 		return nullptr;
@@ -507,7 +503,6 @@ UObject* ObjectFromPersistentJson(
 	const FJsonValue& JsonValue,
 	const UClass* Class)
 {
-	FPersistentClassCacheScope ClassCacheScope;
 	const TSharedPtr<FJsonObject>* JsonObject;
 	if (!JsonValue.TryGetObject(JsonObject))
 	{
@@ -765,7 +760,6 @@ bool FromPersistentJson(
 	const FProperty* Property,
 	void* Value)
 {
-	FPersistentClassCacheScope ClassCacheScope;
 	if (const FBoolProperty* BoolProperty = CastField<FBoolProperty>(Property))
 	{
 		bool BoolValue;

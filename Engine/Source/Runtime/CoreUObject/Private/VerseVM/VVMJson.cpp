@@ -14,7 +14,6 @@
 #include "VerseVM/VVMLog.h"
 #include "VerseVM/VVMObject.h"
 #include "VerseVM/VVMObjectPrinting.h"
-#include "VerseVM/VVMPersistence.h"
 #include "VerseVM/VVMPersona.h"
 #include "VerseVM/VVMPlaceholder.h"
 #include "VerseVM/VVMRef.h"
@@ -161,13 +160,11 @@ TSharedPtr<FJsonValue> VCell::ToJSON(FRunningContext Context, EValueJSONFormat F
 		// check to make sure types don't get outputted to persistence which are the only non persistence cells also with 'ToJSON'
 		return nullptr;
 	}
-	FPersistentClassCacheScope ClassCacheScope;
 	return GetEmergentType()->CppClassInfo->ToJSON(Context, this, Format, VisitedObjects, Callback, RecursionDepth, Defs);
 }
 
 VValue VCell::FromJSON(FRunningContext Context, const FJsonValue& JsonValue, EValueJSONFormat Format, FFromJsonCallback Callback)
 {
-	FPersistentClassCacheScope ClassCacheScope;
 	return GetEmergentType()->CppClassInfo->FromJSON(Context, this, JsonValue, Format, Callback);
 }
 

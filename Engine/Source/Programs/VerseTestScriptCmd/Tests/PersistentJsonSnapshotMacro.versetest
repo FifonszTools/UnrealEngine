@@ -29,7 +29,7 @@ assert_persistence_snapshot
             Label := "flat"
 
     encodes:
-        "\{\"$class_name\":\"/A/SnapshotFlat/snapshot_test_object\",\"x_Flag\":true,\"x_Count\":1,\"x_Label\":\"flat\"\}"
+        "\{\"$package_name\":\"/P0/_Verse\",\"$class_name\":\"SnapshotFlat-snapshot_test_object\",\"x_Flag\":true,\"x_Count\":1,\"x_Label\":\"flat\"\}"
 
     deserialized(UploadedAtFNVersion := 4200):
         "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"snapshot_test_object\",\"x_Flag\":true,\"x_Count\":1,\"x_Label\":\"flat\"\}"
@@ -95,7 +95,7 @@ assert_persistence_snapshot
                 Name := "nested"
 
     encodes:
-        "\{\"$class_name\":\"/E/SnapshotNoEqual/no_equal_test_object\",\"x_Flag\":true,\"x_Count\":7,\"x_Label\":\"no-equal\",\"x_Inner\":\{\"$class_name\":\"/E/SnapshotNoEqual/no_equal_inner\",\"x_Name\":\"nested\"\}\}"
+        "\{\"$package_name\":\"/P4/_Verse\",\"$class_name\":\"SnapshotNoEqual-no_equal_test_object\",\"x_Flag\":true,\"x_Count\":7,\"x_Label\":\"no-equal\",\"x_Inner\":\{\"$package_name\":\"/P4/_Verse\",\"$class_name\":\"SnapshotNoEqual-no_equal_inner\",\"x_Name\":\"nested\"\}\}"
 
     deserialized(UploadedAtFNVersion := 4300):
         "\{\"$package_name\":\"/P4/_Verse\",\"$class_name\":\"SnapshotNoEqual-no_equal_test_object\",\"x_Flag\":true,\"x_Count\":7,\"x_Label\":\"no-equal\",\"x_Inner\":\{\"$package_name\":\"/P4/_Verse\",\"$class_name\":\"SnapshotNoEqual-no_equal_inner\",\"x_Name\":\"nested\"\}\}"

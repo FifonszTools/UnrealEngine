@@ -5,7 +5,6 @@
 #include "AutoRTFM/Defines.h"
 #include "Containers/SharedString.h"
 #include "Containers/UnrealString.h"
-#include "Containers/Utf8String.h"
 #include "Delegates/Delegate.h"
 #include "Dom/JsonObject.h"
 #include "Math/MathFwd.h"
@@ -16,7 +15,6 @@
 
 class FJsonValue;
 class FJsonObject;
-class UClass;
 
 namespace Verse
 {
@@ -26,46 +24,6 @@ COREUOBJECT_API TOptional<TMap<FJsonObject::FStringType, TSharedPtr<FJsonValue>>
 // Returns `JsonObject` in the new representation if it is a persisted /UnrealEngine.com `vector3`, otherwise null.
 // The value is migrated as a position, which negates the Left axis.
 COREUOBJECT_API TSharedPtr<FJsonObject> MigrateVector3AsPositionJson(const FJsonObject& JsonObject);
-
-/** Whether loading a persisted object may construct a persistable subclass of the declared class (`verse.PersistablePolymorphicLoad`). */
-COREUOBJECT_API bool IsPersistablePolymorphicLoadEnabled();
-
-/**
- * While alive, caches the class names that saving writes and the classes that loading resolves, which repeat for every
- * object of the same class in a save. Scopes nest: the cache lives until the outermost scope on the thread ends. Classes
- * can't change during one save or load, so nothing in the cache needs invalidating.
- */
-class FPersistentClassCacheScope
-{
-public:
-	COREUOBJECT_API FPersistentClassCacheScope();
-	COREUOBJECT_API ~FPersistentClassCacheScope();
-	UE_NONCOPYABLE(FPersistentClassCacheScope);
-};
-
-/**
- * The `$class_name` written for a persisted object of class `Class`: the class's full Verse path, e.g.
- * `/owner@fortnite.com/Project/A/class1`.
- */
-COREUOBJECT_API FString GetPersistentClassName(const UClass& Class);
-
-#if WITH_VERSE_VM || defined(__INTELLISENSE__)
-struct VNamedType;
-
-/** As GetPersistentClassName, for a VerseVM class. */
-COREUOBJECT_API FUtf8String GetPersistentClassName(const VNamedType& Type);
-#endif
-
-/**
- * Chooses the class to construct when loading a persisted object into a value whose declared class is `DeclaredClass`.
- *
- * A `$class_name` starting with `/` is a full Verse path (see GetPersistentClassName), matched against `DeclaredClass`
- * and its loaded subclasses; the match is returned when polymorphic loading is enabled. Otherwise returns
- * `DeclaredClass`, including, after a warning, when the full path matches neither. Saves without a full path predate
- * persistable subclasses, so they can only hold the declared class.
- * Returns nullptr, after logging why, when the class to construct is abstract.
- */
-COREUOBJECT_API const UClass* ResolvePersistentObjectClass(const FJsonObject& JsonObject, const UClass& DeclaredClass);
 
 template <typename TShortName>
 FString ShortNameToFieldName(TShortName&& ShortName)
