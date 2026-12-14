@@ -6,8 +6,10 @@
 #include "AI/Navigation/NavCollisionBase.h"
 #include "Engine/CollisionProfile.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "PhysicsEngine/PhysicsSettings.h"
 #include "RenderAssetsLogs.h"
 #include "Serialization/Archive.h"
+#include "StaticMeshResources.h"
 #include "StripDataFlags.h"
 #include "UObject/DebugSerializationFlags.h"
 #include "UObject/EditorObjectVersion.h"
@@ -16,6 +18,10 @@
 #include "UObject/Package.h"
 #include "UObject/RenderingObjectVersion.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
+
+#if WITH_EDITOR
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMeshEngineData)
 
@@ -142,4 +148,400 @@ void FStaticMeshEngineData::Serialize(FArchive& Ar)
 		Mesh.SetRequiresLODScreenSizeConversion(Ar.CustomVer(FFrameworkObjectVersion::GUID) < FFrameworkObjectVersion::LODsUseResolutionIndependentScreenSize);
 	}
 #endif // #if WITH_EDITOR
+}
+
+// UStaticMesh's accessors of the members that are in this partial. They wait for the async build to release the member, as they did when
+// the members were UStaticMesh's.
+
+int32 UStaticMesh::GetLightMapResolution() const
+{
+	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapResolution);
+	return GetPartial<FStaticMeshEngineData>().LightMapResolution;
+}
+
+void UStaticMesh::SetLightMapResolution(int32 InLightMapResolution)
+{
+	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapResolution);
+	GetPartial<FStaticMeshEngineData>().LightMapResolution = InLightMapResolution;
+}
+
+FName UStaticMesh::GetLightMapResolutionName()
+{
+	return GET_MEMBER_NAME_CHECKED(FStaticMeshEngineData, LightMapResolution);
+}
+
+int32 UStaticMesh::GetLightMapCoordinateIndex() const
+{
+	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapCoordinateIndex);
+	return GetPartial<FStaticMeshEngineData>().LightMapCoordinateIndex;
+}
+
+void UStaticMesh::SetLightMapCoordinateIndex(int32 InLightMapCoordinateIndex)
+{
+	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapCoordinateIndex);
+	GetPartial<FStaticMeshEngineData>().LightMapCoordinateIndex = InLightMapCoordinateIndex;
+}
+
+FName UStaticMesh::GetLightMapCoordinateIndexName()
+{
+	return GET_MEMBER_NAME_CHECKED(FStaticMeshEngineData, LightMapCoordinateIndex);
+}
+
+UBodySetup* UStaticMesh::GetBodySetup() const
+{
+	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::BodySetup);
+	return GetPartial<FStaticMeshEngineData>().BodySetup;
+}
+
+void UStaticMesh::SetBodySetup(UBodySetup* InBodySetup)
+{
+	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::BodySetup);
+	GetPartial<FStaticMeshEngineData>().BodySetup = InBodySetup;
+}
+
+FName UStaticMesh::GetBodySetupName()
+{
+	return GET_MEMBER_NAME_CHECKED(FStaticMeshEngineData, BodySetup);
+}
+
+void UStaticMesh::SetNavCollision(UNavCollisionBase* InNavCollision)
+{
+	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::NavCollision);
+	GetPartial<FStaticMeshEngineData>().NavCollision = InNavCollision;
+}
+
+UNavCollisionBase* UStaticMesh::GetNavCollision() const
+{
+	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::NavCollision);
+	return GetPartial<FStaticMeshEngineData>().NavCollision;
+}
+
+const FGuid& UStaticMesh::GetLightingGuid() const
+{
+#if WITH_EDITORONLY_DATA
+	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightingGuid);
+	return GetPartial<FStaticMeshEngineData>().LightingGuid;
+#else
+	static constexpr FGuid NullGuid( 0, 0, 0, 0 );
+	return NullGuid;
+#endif // WITH_EDITORONLY_DATA
+}
+
+void UStaticMesh::SetLightingGuid(const FGuid& InLightingGuid)
+{
+#if WITH_EDITORONLY_DATA
+	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightingGuid);
+	GetPartial<FStaticMeshEngineData>().LightingGuid = InLightingGuid;
+#endif // WITH_EDITORONLY_DATA
+}
+
+#if WITH_EDITORONLY_DATA
+bool UStaticMesh::GetCustomizedCollision()
+{
+	return GetPartial<FStaticMeshEngineData>().bCustomizedCollision;
+}
+
+void UStaticMesh::SetCustomizedCollision(bool bInCustomizedCollision)
+{
+	GetPartial<FStaticMeshEngineData>().bCustomizedCollision = bInCustomizedCollision;
+}
+#endif // WITH_EDITORONLY_DATA
+
+// UStaticMesh's forwards to the collision data provider, for the callers that call it on the mesh.
+
+bool UStaticMesh::GetPhysicsTriMeshData(struct FTriMeshCollisionData* CollisionData, bool bInUseAllTriData)
+{
+	return GetPartial<FStaticMeshEngineData>().GetPhysicsTriMeshData(CollisionData, bInUseAllTriData);
+}
+
+bool UStaticMesh::ContainsPhysicsTriMeshData(bool bInUseAllTriData) const
+{
+	return GetPartial<FStaticMeshEngineData>().ContainsPhysicsTriMeshData(bInUseAllTriData);
+}
+
+bool UStaticMesh::PollAsyncPhysicsTriMeshData(bool bInUseAllTriData) const
+{
+	return GetPartial<FStaticMeshEngineData>().PollAsyncPhysicsTriMeshData(bInUseAllTriData);
+}
+
+bool UStaticMesh::GetTriMeshSizeEstimates(struct FTriMeshCollisionDataEstimates& OutTriMeshEstimates, bool bInUseAllTriData) const
+{
+	return GetPartial<FStaticMeshEngineData>().GetTriMeshSizeEstimates(OutTriMeshEstimates, bInUseAllTriData);
+}
+
+void UStaticMesh::GetMeshId(FString& OutMeshId)
+{
+	GetPartial<FStaticMeshEngineData>().GetMeshId(OutMeshId);
+}
+
+// The collision data provider
+
+static int32 GetCollisionVertIndexForMeshVertIndex(int32 MeshVertIndex, TMap<int32, int32>& MeshToCollisionVertMap, TArray<FVector3f>& OutPositions, TArray< TArray<FVector2D> >& OutUVs, FPositionVertexBuffer& InPosVertBuffer, FStaticMeshVertexBuffer& InVertBuffer)
+{
+	int32* CollisionIndexPtr = MeshToCollisionVertMap.Find(MeshVertIndex);
+	if (CollisionIndexPtr != nullptr)
+	{
+		return *CollisionIndexPtr;
+	}
+	else
+	{
+		// Copy UVs for vert if desired
+		for (int32 ChannelIdx = 0; ChannelIdx < OutUVs.Num(); ChannelIdx++)
+		{
+			check(OutPositions.Num() == OutUVs[ChannelIdx].Num());
+			OutUVs[ChannelIdx].Add(FVector2D(InVertBuffer.GetVertexUV(MeshVertIndex, ChannelIdx)));
+		}
+
+		// Copy position
+		int32 CollisionVertIndex = OutPositions.Add(InPosVertBuffer.VertexPosition(MeshVertIndex));
+
+		// Add indices to map
+		MeshToCollisionVertMap.Add(MeshVertIndex, CollisionVertIndex);
+
+		return CollisionVertIndex;
+	}
+}
+
+bool FStaticMeshEngineData::GetPhysicsTriMeshData(struct FTriMeshCollisionData* CollisionData, bool bInUseAllTriData)
+{
+	bool bInCheckComplexCollisionMesh = true;
+	return GetPhysicsTriMeshDataCheckComplex(CollisionData, bInUseAllTriData, bInCheckComplexCollisionMesh);
+}
+
+bool FStaticMeshEngineData::GetPhysicsTriMeshDataCheckComplex(struct FTriMeshCollisionData* CollisionData, bool bInUseAllTriData, bool bInCheckComplexCollisionMesh)
+{
+	UStaticMesh& Mesh = GetOwner();
+#if WITH_EDITORONLY_DATA
+	if (Mesh.ComplexCollisionMesh && Mesh.ComplexCollisionMesh != &Mesh && bInCheckComplexCollisionMesh)
+	{
+		return Mesh.ComplexCollisionMesh->GetPartial<FStaticMeshEngineData>().GetPhysicsTriMeshDataCheckComplex(CollisionData, bInUseAllTriData, false); // Only one level of recursion
+	}
+#else // #if WITH_EDITORONLY_DATA
+	// the static mesh needs to be tagged for CPUAccess in order to access TriMeshData in runtime mode
+	// we must also check that the selected LOD has CPU data (see below)
+	if (!Mesh.bAllowCPUAccess)
+	{
+		UE_LOGF(LogStaticMesh, Warning, "UStaticMesh::GetPhysicsTriMeshData: Triangle data from '%ls' cannot be accessed at runtime on a mesh that isn't flagged as Allow CPU Access. This asset needs to be flagged as such (in the Advanced section).", *Mesh.GetFullName());
+		return false;
+	}
+#endif // #if !WITH_EDITORONLY_DATA
+
+#if WITH_EDITORONLY_DATA
+	// if we're a cooked cooker, just use the canned data
+	if (UNLIKELY(Mesh.GetRenderData() && Mesh.GetRenderData()->CollisionDataForCookedCooker))
+	{
+		*CollisionData = *Mesh.GetRenderData()->CollisionDataForCookedCooker;
+	}
+	else
+	{
+#endif // #if !WITH_EDITORONLY_DATA
+
+	check(Mesh.HasValidRenderData(/*bCheckLODForVerts*/ false));
+
+	// Get the LOD level to use for collision
+	// Always use 0 if asking for 'all tri data'
+	const int32 UseLODIndex = bInUseAllTriData ? 0 : FMath::Clamp(Mesh.LODForCollision, 0, Mesh.GetRenderData()->LODResources.Num()-1);
+
+	// The LOD read below is the one that must hold vertices, the same LOD ContainsPhysicsTriMeshData checks before a
+	// cook calls this. The mesh's min LOD (what HasValidRenderData() checks by default) can be empty while the collision
+	// LOD is not, e.g. a Nanite mesh whose cached render data has an empty fallback LOD 0; asserting on it crashed the
+	// editor's async post-load physics cook although the collision LOD was valid.
+	if (UseLODIndex != FMath::Clamp<int32>(Mesh.GetMinLODIdx(), 0, Mesh.GetRenderData()->LODResources.Num() - 1) && !Mesh.HasValidRenderData())
+	{
+		UE_LOGF(LogStaticMesh, Warning, "UStaticMesh::GetPhysicsTriMeshData: the min LOD of '%ls' has no vertices; collision is read from LOD %d, which does. Its render data may need rebuilding.", *Mesh.GetPathName(), UseLODIndex);
+	}
+	check(Mesh.HasValidRenderData(/*bCheckLODForVerts*/ true, UseLODIndex));
+
+	FStaticMeshLODResources& LOD = Mesh.GetRenderData()->LODResources[UseLODIndex];
+
+	// Make sure the LOD we selected actually has CPU data
+	if (!LOD.IndexBuffer.GetAllowCPUAccess())
+	{
+		UE_LOGF(LogStaticMesh, Warning, "UStaticMesh::GetPhysicsTriMeshData: CPU data not available on selected LOD (UseLODIndex=%d, LODForCollision=%d) on '%ls'.", UseLODIndex, Mesh.LODForCollision, *Mesh.GetFullName());
+		return false;
+	}
+
+	FIndexArrayView Indices = LOD.IndexBuffer.GetArrayView();
+
+	TMap<int32, int32> MeshToCollisionVertMap; // map of static mesh verts to collision verts
+
+	bool bCopyUVs = Mesh.bSupportPhysicalMaterialMasks || UPhysicsSettings::Get()->bSupportUVFromHitResults; // See if we should copy UVs
+
+	// If copying UVs, allocate array for storing them
+	if (bCopyUVs)
+	{
+		CollisionData->UVs.AddZeroed(LOD.GetNumTexCoords());
+	}
+
+	for(int32 SectionIndex = 0; SectionIndex < LOD.Sections.Num(); ++SectionIndex)
+	{
+		const FStaticMeshSection& Section = LOD.Sections[SectionIndex];
+
+		if (bInUseAllTriData || SectionHasCollisionEnabled(Section, UseLODIndex, SectionIndex))
+		{
+			const uint32 OnePastLastIndex  = Section.FirstIndex + Section.NumTriangles*3;
+
+			for (uint32 TriIdx = Section.FirstIndex; TriIdx < OnePastLastIndex; TriIdx += 3)
+			{
+				if ((TriIdx + 2) >= static_cast<uint32>(Indices.Num()))
+				{
+					UE_LOGF(LogStaticMesh, Error, "UStaticMesh::GetPhysicsTriMeshData: Triangle data from '%ls' is unexpectedly missing.", *Mesh.GetFullName());
+					return false;
+				}
+				FTriIndices TriIndex;
+				TriIndex.v0 = GetCollisionVertIndexForMeshVertIndex(Indices[TriIdx +0], MeshToCollisionVertMap, CollisionData->Vertices, CollisionData->UVs, LOD.VertexBuffers.PositionVertexBuffer, LOD.VertexBuffers.StaticMeshVertexBuffer);
+				TriIndex.v1 = GetCollisionVertIndexForMeshVertIndex(Indices[TriIdx +1], MeshToCollisionVertMap, CollisionData->Vertices, CollisionData->UVs, LOD.VertexBuffers.PositionVertexBuffer, LOD.VertexBuffers.StaticMeshVertexBuffer);
+				TriIndex.v2 = GetCollisionVertIndexForMeshVertIndex(Indices[TriIdx +2], MeshToCollisionVertMap, CollisionData->Vertices, CollisionData->UVs, LOD.VertexBuffers.PositionVertexBuffer, LOD.VertexBuffers.StaticMeshVertexBuffer);
+
+				CollisionData->Indices.Add(TriIndex);
+				CollisionData->MaterialIndices.Add(Section.MaterialIndex);
+			}
+		}
+	}
+	CollisionData->bFlipNormals = true;
+
+#if WITH_EDITORONLY_DATA
+	}
+#endif
+	// We only have a valid TriMesh if the CollisionData has vertices AND indices. For meshes with disabled section collision, it
+	// can happen that the indices will be empty, in which case we do not want to consider that as valid trimesh data
+	return CollisionData->Vertices.Num() > 0 && CollisionData->Indices.Num() > 0;
+}
+
+bool FStaticMeshEngineData::PollAsyncPhysicsTriMeshDataCheckComplex(bool InUseAllTriData, bool bInCheckComplexCollisionMesh) const
+{
+	const UStaticMesh& Mesh = GetOwner();
+#if WITH_EDITORONLY_DATA
+	if(Mesh.ComplexCollisionMesh && Mesh.ComplexCollisionMesh != &Mesh && bInCheckComplexCollisionMesh)
+	{
+		// Match GetPhysicsTriMeshDataCheck recursion limits on complex mesh to avoid loops
+		return Mesh.ComplexCollisionMesh->GetPartial<FStaticMeshEngineData>().PollAsyncPhysicsTriMeshDataCheckComplex(InUseAllTriData, false);
+	}
+#endif
+	return !Mesh.IsCompiling();
+}
+
+bool FStaticMeshEngineData::ContainsPhysicsTriMeshData(bool bInUseAllTriData) const
+{
+	bool bInCheckComplexCollisionMesh = true;
+	return ContainsPhysicsTriMeshDataCheckComplex(bInUseAllTriData, bInCheckComplexCollisionMesh);
+}
+
+bool FStaticMeshEngineData::GetTriMeshSizeEstimates(struct FTriMeshCollisionDataEstimates& OutTriMeshEstimates, bool bInUseAllTriData) const
+{
+	const UStaticMesh& Mesh = GetOwner();
+#if WITH_EDITORONLY_DATA
+	if (Mesh.ComplexCollisionMesh && Mesh.ComplexCollisionMesh != &Mesh)
+	{
+		Mesh.ComplexCollisionMesh->ConditionalPostLoad();
+		return Mesh.ComplexCollisionMesh->GetPartial<FStaticMeshEngineData>().GetTriMeshSizeEstimates(OutTriMeshEstimates, bInUseAllTriData);
+	}
+#endif // #if WITH_EDITORONLY_DATA
+
+	if (Mesh.GetRenderData() == nullptr || Mesh.GetRenderData()->LODResources.Num() == 0)
+	{
+		return false;
+	}
+
+	// Get the LOD level to use for collision
+	// Always use 0 if asking for 'all tri data'
+	const int32 UseLODIndex = bInUseAllTriData ? 0 : FMath::Clamp(Mesh.LODForCollision, 0, Mesh.GetRenderData()->LODResources.Num() - 1);
+
+	const FStaticMeshLODResources& LOD = Mesh.GetRenderData()->LODResources[UseLODIndex];
+
+	OutTriMeshEstimates.VerticeCount = 0;
+
+	for (int32 SectionIndex = 0; SectionIndex < LOD.Sections.Num(); ++SectionIndex)
+	{
+		const FStaticMeshSection& Section = LOD.Sections[SectionIndex];
+
+		if (bInUseAllTriData || SectionHasCollisionEnabled(Section, UseLODIndex, SectionIndex))
+		{
+			OutTriMeshEstimates.VerticeCount += Section.NumTriangles * 3;
+		}
+	}
+
+	return true;
+}
+
+bool FStaticMeshEngineData::ContainsPhysicsTriMeshDataCheckComplex(bool bInUseAllTriData, bool bInCheckComplexCollisionMesh) const
+{
+	const UStaticMesh& Mesh = GetOwner();
+#if WITH_EDITORONLY_DATA
+	if (Mesh.ComplexCollisionMesh && Mesh.ComplexCollisionMesh != &Mesh && bInCheckComplexCollisionMesh)
+	{
+		Mesh.ComplexCollisionMesh->ConditionalPostLoad();
+		return Mesh.ComplexCollisionMesh->GetPartial<FStaticMeshEngineData>().ContainsPhysicsTriMeshDataCheckComplex(bInUseAllTriData, false); // One level of recursion
+	}
+#endif // #if WITH_EDITORONLY_DATA
+
+#if WITH_EDITORONLY_DATA
+	// if we're a cooked cooker, just use the canned data
+	if (UNLIKELY(Mesh.GetRenderData() && Mesh.GetRenderData()->CollisionDataForCookedCooker))
+	{
+		return !Mesh.GetRenderData()->CollisionDataForCookedCooker->Vertices.IsEmpty();
+	}
+#endif // #if !WITH_EDITORONLY_DATA
+
+	if(Mesh.GetRenderData() == nullptr || Mesh.GetRenderData()->LODResources.Num() == 0)
+	{
+		return false;
+	}
+
+	// Get the LOD level to use for collision
+	// Always use 0 if asking for 'all tri data'
+	const int32 UseLODIndex = bInUseAllTriData ? 0 : FMath::Clamp(Mesh.LODForCollision, 0, Mesh.GetRenderData()->LODResources.Num() - 1);
+
+	const FStaticMeshLODResources& LOD = Mesh.GetRenderData()->LODResources[UseLODIndex];
+	if (LOD.VertexBuffers.PositionVertexBuffer.GetNumVertices() > 0)
+	{
+		for (int32 SectionIndex = 0; SectionIndex < LOD.Sections.Num(); ++SectionIndex)
+		{
+			const FStaticMeshSection& Section = LOD.Sections[SectionIndex];
+			if (Section.NumTriangles == 0)
+			{
+				continue;
+			}
+
+			if (bInUseAllTriData || SectionHasCollisionEnabled(Section, UseLODIndex, SectionIndex))
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+bool FStaticMeshEngineData::SectionHasCollisionEnabled(const FStaticMeshSection& Section, int32 LODIndex, int32 SectionIndex) const
+{
+#if WITH_EDITORONLY_DATA
+	// we can only use GetSectionInfoMap() in WITH_EDITORONLY_DATA mode
+	return GetOwner().GetSectionInfoMap().Get(LODIndex, SectionIndex).bEnableCollision;
+#else // #if WITH_EDITORONLY_DATA
+	return Section.bEnableCollision;
+#endif // #if !WITH_EDITORONLY_DATA
+}
+
+bool FStaticMeshEngineData::PollAsyncPhysicsTriMeshData(bool InUseAllTriData) const
+{
+	bool bInCheckComplexCollisionMesh = true;
+	return PollAsyncPhysicsTriMeshDataCheckComplex(InUseAllTriData, bInCheckComplexCollisionMesh);
+}
+
+void FStaticMeshEngineData::GetMeshId(FString& OutMeshId)
+{
+#if WITH_EDITORONLY_DATA
+	OutMeshId.Reset();
+#if WITH_EDITOR
+	UStaticMesh& Mesh = GetOwner();
+	if (Mesh.ComplexCollisionMesh && Mesh.ComplexCollisionMesh->GetRenderData())
+	{
+		OutMeshId = Mesh.ComplexCollisionMesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
+	}
+	if (Mesh.GetRenderData())
+	{
+		OutMeshId.Append(Mesh.GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey());
+	}
+#endif
+#endif
 }

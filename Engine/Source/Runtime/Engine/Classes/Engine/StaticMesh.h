@@ -40,6 +40,7 @@ class FStaticMeshRenderData;
 struct FStaticMeshVertexFactoryInitParams;
 class FStripDataFlags;
 class UAssetUserData;
+class UBodySetup;
 class UMaterialInterface;
 class UNavCollisionBase;
 class UStaticMeshComponent;
@@ -587,7 +588,7 @@ enum class EStaticMeshLODStreaming : uint8
  * @see AStaticMeshActor, UStaticMeshComponent
  */
 UCLASS(hidecategories=Object, customconstructor, MinimalAPI, BlueprintType, config=Engine)
-class UStaticMesh : public UStreamableRenderAsset, public IInterface_CollisionDataProvider, public IInterface_AssetUserData, public IInterface_AsyncCompilation
+class UStaticMesh : public UStreamableRenderAsset, public IInterface_AssetUserData, public IInterface_AsyncCompilation
 {
 	GENERATED_UCLASS_BODY()
 
@@ -1163,60 +1164,16 @@ public:
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
-	UE_DEPRECATED(4.27, "Please do not access this member directly; use UStaticMesh::GetLightMapResolution() or UStaticMesh::SetLightMapResolution().")
-	UPROPERTY(EditAnywhere, Category=StaticMesh, meta=(ClampMax = 4096, ToolTip="The light map resolution", FixedIncrement="4.0"))
-	int32 LightMapResolution;
+	// The light map resolution and coordinate index, the body setup, the navigation collision, the lighting guid and (in the editor)
+	// whether the collision was customized are members of the Engine partial (FStaticMeshEngineData). Their accessors wait for the async
+	// build like the other members' do.
+	UE_API int32 GetLightMapResolution() const;
+	UE_API void SetLightMapResolution(int32 InLightMapResolution);
+	UE_API static FName GetLightMapResolutionName();
 
-	int32 GetLightMapResolution() const
-	{
-		WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapResolution);
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return LightMapResolution;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
-	void SetLightMapResolution(int32 InLightMapResolution)
-	{
-		WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapResolution);
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		LightMapResolution = InLightMapResolution;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
-	static FName GetLightMapResolutionName()
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return GET_MEMBER_NAME_CHECKED(UStaticMesh, LightMapResolution);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
-	/** The light map coordinate index */
-	UE_DEPRECATED(4.27, "Please do not access this member directly; use UStaticMesh::GetLightMapCoordinateIndex() or UStaticMesh::SetLightMapCoordinateIndex().")
-	UPROPERTY(EditAnywhere, AdvancedDisplay, Category=StaticMesh, meta=(ToolTip="The light map coordinate index", UIMin = "0", UIMax = "3"))
-	int32 LightMapCoordinateIndex;
-
-	int32 GetLightMapCoordinateIndex() const
-	{
-		WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapCoordinateIndex);
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return LightMapCoordinateIndex;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
-	void SetLightMapCoordinateIndex(int32 InLightMapCoordinateIndex)
-	{
-		WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightMapCoordinateIndex);
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		LightMapCoordinateIndex = InLightMapCoordinateIndex;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
-	static FName GetLightMapCoordinateIndexName()
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return GET_MEMBER_NAME_CHECKED(UStaticMesh, LightMapCoordinateIndex);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
+	UE_API int32 GetLightMapCoordinateIndex() const;
+	UE_API void SetLightMapCoordinateIndex(int32 InLightMapCoordinateIndex);
+	UE_API static FName GetLightMapCoordinateIndexName();
 
 	/** Whether to support per instance texture color mesh painting on components using this mesh. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = StaticMesh, meta = (DisplayName = "Support Texture Color Mesh Painting"))
@@ -1241,34 +1198,9 @@ public:
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = StaticMesh)
 	float DistanceFieldSelfShadowBias;
 
-private:
-	// Physics data.
-	UE_DEPRECATED(5.0, "This must be protected for async build, always use the accessors even internally.")
-	UPROPERTY(EditAnywhere, transient, duplicatetransient, Instanced, Category = StaticMesh)
-	TObjectPtr<class UBodySetup> BodySetup;
-public:
-	UBodySetup* GetBodySetup() const
-	{
-		WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::BodySetup);
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return BodySetup;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
-	void SetBodySetup(UBodySetup* InBodySetup)
-	{
-		WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::BodySetup);
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		BodySetup = InBodySetup;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
-	static FName GetBodySetupName()
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return GET_MEMBER_NAME_CHECKED(UStaticMesh, BodySetup);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
+	UE_API UBodySetup* GetBodySetup() const;
+	UE_API void SetBodySetup(UBodySetup* InBodySetup);
+	UE_API static FName GetBodySetupName();
 
 	/** 
 	 *	Specifies which mesh LOD to use for complex (per-poly) collision. 
@@ -1448,41 +1380,11 @@ public:
 	UE_DEPRECATED(5.7, "Please do not access this member directly, it will become private soon; use UStaticMesh::GetEditorCameraPosition() or UStaticMesh::SetEditorCameraPosition().")
 	UPROPERTY()
 	FAssetEditorOrbitCameraPosition EditorCameraPosition;
-
-	/** If the user has modified collision in any way or has custom collision imported. Used for determining if to auto generate collision on import */
-	UE_DEPRECATED(5.7, "Please do not access this member directly, it will become private soon; use UStaticMesh::GetCustomizedCollision() or UStaticMesh::SetCustomizedCollision().")
-	UPROPERTY(EditAnywhere, Category = Collision)
-	bool bCustomizedCollision;
 #endif // WITH_EDITORONLY_DATA
 
-private:
-	/** Unique ID for tracking/caching this mesh during distributed lighting */
-	UE_DEPRECATED(5.0, "This must be protected for async build, always use the accessors even internally.")
-	FGuid LightingGuid;
-public:
-
-	const FGuid& GetLightingGuid() const
-	{
-#if WITH_EDITORONLY_DATA
-		WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightingGuid);
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return LightingGuid;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-#else
-		static constexpr FGuid NullGuid( 0, 0, 0, 0 );
-		return NullGuid;
-#endif // WITH_EDITORONLY_DATA
-	}
-
-	void SetLightingGuid(const FGuid& InLightingGuid = FGuid::NewGuid())
-	{
-#if WITH_EDITORONLY_DATA
-		WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightingGuid);
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		LightingGuid = InLightingGuid;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-#endif // WITH_EDITORONLY_DATA
-	}
+	/** The lighting guid, a unique ID for tracking/caching this mesh during distributed lighting. Null without editor-only data. */
+	UE_API const FGuid& GetLightingGuid() const;
+	UE_API void SetLightingGuid(const FGuid& InLightingGuid = FGuid::NewGuid());
 
 #if WITH_EDITOR
 	/**
@@ -1772,15 +1674,9 @@ public:
 		EditorCameraPosition = Position;
 	}
 
-	bool GetCustomizedCollision()
-	{
-		return bCustomizedCollision;
-	}
-
-	void SetCustomizedCollision(bool bInCustomizedCollision)
-	{
-		bCustomizedCollision = bInCustomizedCollision;
-	}
+	/** If the user has modified collision in any way or has custom collision imported. Used for determining if to auto generate collision on import */
+	UE_API bool GetCustomizedCollision();
+	UE_API void SetCustomizedCollision(bool bInCustomizedCollision);
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/**
@@ -1920,13 +1816,7 @@ public:
 	 */
 	UE_API int32 GetNumUVChannels(int32 LODIndex) const;
 
-	/** Pre-build navigation collision */
-private:
-	UE_DEPRECATED(5.0, "This must be protected for async build, always use the accessors even internally.")
-	UPROPERTY(VisibleAnywhere, transient, duplicatetransient, Instanced, Category = Navigation, meta = (EditCondition = "bHasNavigationData"))
-	TObjectPtr<UNavCollisionBase> NavCollision;
-
-public:
+	/** Pre-build navigation collision, a member of the Engine partial (FStaticMeshEngineData) */
 	UE_API void SetNavCollision(UNavCollisionBase*);
 	UE_API UNavCollisionBase* GetNavCollision() const;
 	UE_API FBox GetNavigationBounds(const FTransform& LocalToWorld) const;
@@ -2291,26 +2181,17 @@ public:
 	 */
 	UE_API static void CheckLightMapUVs( UStaticMesh* InStaticMesh, TArray< FString >& InOutAssetsWithMissingUVSets, TArray< FString >& InOutAssetsWithBadUVSets, TArray< FString >& InOutAssetsWithValidUVSets, bool bInVerbose = true );
 
-	//~ Begin Interface_CollisionDataProvider Interface
-	UE_API virtual bool GetPhysicsTriMeshData(struct FTriMeshCollisionData* CollisionData, bool InUseAllTriData) override;
-	UE_API virtual bool ContainsPhysicsTriMeshData(bool InUseAllTriData) const override;
-	UE_API virtual bool PollAsyncPhysicsTriMeshData(bool InUseAllTriData) const override;
-	UE_API virtual bool GetTriMeshSizeEstimates(struct FTriMeshCollisionDataEstimates& OutTriMeshEstimates, bool bInUseAllTriData) const override;
-
-private:
-	bool GetPhysicsTriMeshDataCheckComplex(struct FTriMeshCollisionData* CollisionData, bool bInUseAllTriData, bool bInCheckComplexCollisionMesh);
-	bool PollAsyncPhysicsTriMeshDataCheckComplex(bool InUseAllTriData, bool bInCheckComplexCollisionMesh) const;
-	bool ContainsPhysicsTriMeshDataCheckComplex(bool InUseAllTriData, bool bInCheckComplexCollisionMesh) const;
-	bool SectionHasCollisionEnabled(const FStaticMeshSection& Section, int32 LODIndex, int32 SectionIndex) const;
-
-public:
-
-	virtual bool WantsNegXTriMesh() override
+	// IInterface_CollisionDataProvider is implemented by the Engine partial (FStaticMeshEngineData), which
+	// Cast<IInterface_CollisionDataProvider>(Mesh) returns. These forward to it for the callers that call them on the mesh.
+	UE_API bool GetPhysicsTriMeshData(struct FTriMeshCollisionData* CollisionData, bool InUseAllTriData);
+	UE_API bool ContainsPhysicsTriMeshData(bool InUseAllTriData) const;
+	UE_API bool PollAsyncPhysicsTriMeshData(bool InUseAllTriData) const;
+	UE_API bool GetTriMeshSizeEstimates(struct FTriMeshCollisionDataEstimates& OutTriMeshEstimates, bool bInUseAllTriData) const;
+	bool WantsNegXTriMesh()
 	{
 		return true;
 	}
-	UE_API virtual void GetMeshId(FString& OutMeshId) override;
-	//~ End Interface_CollisionDataProvider Interface
+	UE_API void GetMeshId(FString& OutMeshId);
 
 	/** Return the number of sections of the StaticMesh with collision enabled */
 	int32 GetNumSectionsWithCollision() const;

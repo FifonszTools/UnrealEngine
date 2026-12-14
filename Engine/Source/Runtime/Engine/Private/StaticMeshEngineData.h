@@ -4,23 +4,86 @@
 #pragma once
 
 #include "Engine/StaticMesh.h"
+#include "Interfaces/Interface_CollisionDataProvider.h"
 
 #include "StaticMeshEngineData.generated.h"
 
 class FArchive;
+class UBodySetup;
+class UNavCollisionBase;
+struct FStaticMeshSection;
 
 /**
- * The Engine part of a static mesh's own serialized data: the collision and navigation data, the lighting guid, the sockets and, in the
- * editor, the source models. UStaticMesh::Serialize forwards to it through UE::CoreUObject::Partials::Serialize between its stream flags and
- * its render data, which is where these were written before.
- * Partials serialize in order of their names, so this must stay the only partial of UStaticMesh that declares Serialize: another one would
- * move the bytes. Editor.Meshes.StaticMesh.EngineDataSerialize pins the bytes, so it fails when these move or another partial writes
- * into the stream.
+ * The Engine part of a static mesh: its collision and navigation data, its lighting settings, and the collision data it gives physics as
+ * its IInterface_CollisionDataProvider (Cast<IInterface_CollisionDataProvider>(Mesh) returns this partial).
+ *
+ * The members are read and written through UStaticMesh's accessors, which wait for the async build to release them. Moving them here
+ * changed UStaticMesh's property order: [CookedPropertyOrder] in FortniteGame's DefaultEngine.ini keeps the unversioned order of
+ * LightMapResolution, LightMapCoordinateIndex and BodySetup, and of the editor-only bCustomizedCollision in saves that keep editor data.
+ * The unversioned header counts transient properties too, so BodySetup needs a line although it isn't written. NavCollision was the
+ * class's last property and is still last.
+ *
+ * Serialize writes the collision and navigation data, the lighting guid, the sockets and, in the editor, the source models.
+ * UStaticMesh::Serialize forwards to it through UE::CoreUObject::Partials::Serialize between its stream flags and its render data, which
+ * is where these were written before. Partials serialize in order of their names, so this must stay the only partial of UStaticMesh that
+ * declares Serialize: another one would move the bytes. Editor.Meshes.StaticMesh.EngineDataSerialize pins the bytes, so it fails when
+ * these move or another partial writes into the stream.
  */
 UPARTIAL(UStaticMesh)
-struct FStaticMeshEngineData
+struct FStaticMeshEngineData : public IInterface_CollisionDataProvider
 {
 	GENERATED_BODY()
 
+	// The interface's generated destructor is protected and not virtual. Partials are destroyed through their own type
+	// (FPartialClass::Destructor), so this only keeps the destructor consistent with the virtual functions (C4265).
+	virtual ~FStaticMeshEngineData() = default;
+
 	void Serialize(FArchive& Ar);
+
+	//~ Begin Interface_CollisionDataProvider Interface
+	virtual bool GetPhysicsTriMeshData(struct FTriMeshCollisionData* CollisionData, bool InUseAllTriData) override;
+	virtual bool ContainsPhysicsTriMeshData(bool InUseAllTriData) const override;
+	virtual bool PollAsyncPhysicsTriMeshData(bool InUseAllTriData) const override;
+	virtual bool GetTriMeshSizeEstimates(struct FTriMeshCollisionDataEstimates& OutTriMeshEstimates, bool bInUseAllTriData) const override;
+	virtual bool WantsNegXTriMesh() override
+	{
+		return true;
+	}
+	virtual void GetMeshId(FString& OutMeshId) override;
+	//~ End Interface_CollisionDataProvider Interface
+
+private:
+	friend class UStaticMesh;
+
+	bool GetPhysicsTriMeshDataCheckComplex(struct FTriMeshCollisionData* CollisionData, bool bInUseAllTriData, bool bInCheckComplexCollisionMesh);
+	bool PollAsyncPhysicsTriMeshDataCheckComplex(bool InUseAllTriData, bool bInCheckComplexCollisionMesh) const;
+	bool ContainsPhysicsTriMeshDataCheckComplex(bool InUseAllTriData, bool bInCheckComplexCollisionMesh) const;
+	bool SectionHasCollisionEnabled(const FStaticMeshSection& Section, int32 LODIndex, int32 SectionIndex) const;
+
+	UPROPERTY(EditAnywhere, Category=StaticMesh, meta=(ClampMax = 4096, ToolTip="The light map resolution", FixedIncrement="4.0"))
+	int32 LightMapResolution = 0;
+
+	/** The light map coordinate index */
+	UPROPERTY(EditAnywhere, AdvancedDisplay, Category=StaticMesh, meta=(ToolTip="The light map coordinate index", UIMin = "0", UIMax = "3"))
+	int32 LightMapCoordinateIndex = 0;
+
+	// Physics data.
+	// Partial members can't be DuplicateTransient (UHT allows it only on class members). Transient already
+	// keeps BodySetup and NavCollision out of DuplicateObject (the duplicate writer is persistent), and
+	// Serialize writes both by hand.
+	UPROPERTY(EditAnywhere, transient, Instanced, Category = StaticMesh)
+	TObjectPtr<UBodySetup> BodySetup;
+
+	/** Pre-build navigation collision */
+	UPROPERTY(VisibleAnywhere, transient, Instanced, Category = Navigation, meta = (EditCondition = "bHasNavigationData"))
+	TObjectPtr<UNavCollisionBase> NavCollision;
+
+#if WITH_EDITORONLY_DATA
+	/** If the user has modified collision in any way or has custom collision imported. Used for determining if to auto generate collision on import */
+	UPROPERTY(EditAnywhere, Category = Collision)
+	bool bCustomizedCollision = false;
+#endif // WITH_EDITORONLY_DATA
+
+	/** Unique ID for tracking/caching this mesh during distributed lighting */
+	FGuid LightingGuid;
 };
