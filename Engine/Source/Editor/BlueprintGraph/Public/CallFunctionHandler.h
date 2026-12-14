@@ -54,4 +54,7 @@ public:
 
 private:
 	TMap<UEdGraphPin*, FBPTerminal*> InterfaceTermMap;
+
+	/** Temporaries for arguments passed to by-reference parameters (weak <-> strong object pointer, or a property with a native Getter/Setter), per input pin. */
+	TMap<UEdGraphPin*, FBPTerminal*> RefParamTermMap;
 };

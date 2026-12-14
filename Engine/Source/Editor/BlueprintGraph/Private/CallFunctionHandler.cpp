@@ -121,6 +121,104 @@ namespace UE::K2NodeCallFunction::Private
 
 		return false;
 	}
+
+	static bool HasSameMapValueType(const FEdGraphPinType& A, const FEdGraphPinType& B)
+	{
+		return (A.PinValueType.TerminalCategory == B.PinValueType.TerminalCategory)
+			&& (A.PinValueType.TerminalSubCategory == B.PinValueType.TerminalSubCategory)
+			&& (A.PinValueType.TerminalSubCategoryObject == B.PinValueType.TerminalSubCategoryObject);
+	}
+
+	/**
+	 * A by-reference parameter receives the address of the argument's storage, and the callee reads and writes it
+	 * through the parameter's own property. That is wrong for two kinds of arguments, which are therefore passed
+	 * through a temporary of the parameter's type (copy in before the call, copy back after it for mutable references):
+	 *
+	 * - A weak object pointer passed where a strong one is expected, or vice versa: the storage layouts differ, so the
+	 *   callee sees a garbage pointer.
+	 * - A property with a native UPROPERTY accessor (UHT Getter/Setter): accessors are only honored when the VM copies
+	 *   the value through a buffer (execInstanceVariable with a result buffer calls the Getter, execLet calls the
+	 *   Setter). The raw field address (FFrame::StepCompiledInRef, script out parms, multicast delegate parms) skips both.
+	 *
+	 * Note: the copy back of a delegate value is emitted as EX_LetDelegate/EX_LetMulticastDelegate, which, like a
+	 * Blueprint Set node on such a property, writes the field directly and does not call a Setter.
+	 */
+	static bool NeedsRefParamTemporary(const UFunction* Function, UEdGraphPin* InputPin)
+	{
+		const FProperty* Param = Function ? Function->FindPropertyByName(InputPin->PinName) : nullptr;
+		if (!Param || !Param->HasAllPropertyFlags(CPF_Parm | CPF_ReferenceParm) || Param->HasAnyPropertyFlags(CPF_ReturnParm))
+		{
+			return false;
+		}
+
+		UEdGraphPin* NetPin = FEdGraphUtilities::GetNetFromPin(InputPin);
+		if (!NetPin || NetPin == InputPin)
+		{
+			return false;
+		}
+
+		const FEdGraphPinType& ParamType = InputPin->PinType;
+		const FEdGraphPinType& ArgumentType = NetPin->PinType;
+
+		// Weak vs strong object pointer.
+		if (!ParamType.IsContainer()
+			&& (ParamType.PinCategory == UEdGraphSchema_K2::PC_Object)
+			&& (ArgumentType.PinCategory == UEdGraphSchema_K2::PC_Object)
+			&& (ParamType.bIsWeakPointer != ArgumentType.bIsWeakPointer))
+		{
+			return true;
+		}
+
+		// Property with a native accessor. Not for a const reference of a custom thunk: it can write through it (Map_Add,
+		// Set_Add, Map_Clear... take their container by const reference), and a const reference gets no copy back, so the
+		// write would be lost. Such a parameter keeps the field address, as before: neither Getter nor Setter is called.
+		if (Param->HasAnyPropertyFlags(CPF_ConstParm) && Function->HasMetaData(FBlueprintMetadata::MD_CustomThunk))
+		{
+			return false;
+		}
+
+		// A float<->double mismatch (PinSubCategory, the struct type for the LWC struct variants such as FVector3f vs
+		// FVector, or a map's value type) already goes through an implicit cast temporary with its own copy back.
+		const UK2Node_VariableGet* GetPropertyNode = Cast<UK2Node_VariableGet>(NetPin->GetOwningNode());
+		const FProperty* Variable = GetPropertyNode ? GetPropertyNode->GetPropertyForVariable() : nullptr;
+		return Variable
+			&& Variable->HasSetterOrGetter()
+			&& (ArgumentType.PinSubCategory == ParamType.PinSubCategory)
+			&& ((ParamType.PinCategory != UEdGraphSchema_K2::PC_Struct) || (ArgumentType.PinSubCategoryObject == ParamType.PinSubCategoryObject))
+			&& (!ParamType.IsMap() || HasSameMapValueType(ArgumentType, ParamType));
+	}
+
+	/** Whether a reference parameter temporary created for one pin can also serve another pin of the same call. */
+	static bool CanShareRefParamTemporary(const FEdGraphPinType& TemporaryType, const FEdGraphPinType& ParamType)
+	{
+		return (TemporaryType.PinCategory == ParamType.PinCategory)
+			&& (TemporaryType.PinSubCategory == ParamType.PinSubCategory)
+			&& (TemporaryType.PinSubCategoryObject == ParamType.PinSubCategoryObject)
+			&& (TemporaryType.ContainerType == ParamType.ContainerType)
+			&& (!ParamType.IsMap() || HasSameMapValueType(TemporaryType, ParamType))
+			&& (TemporaryType.bIsWeakPointer == ParamType.bIsWeakPointer);
+	}
+
+	/**
+	 * Identifies the storage an argument refers to, so that the parameters that would alias it share one temporary.
+	 * Get nodes of the same variable on the same target net read the same storage, even when they are separate nodes.
+	 * Other arguments are identified by their net. Two different target nets that hold the same object at run time
+	 * can't be detected here and get separate temporaries.
+	 */
+	using FRefParamSourceKey = TPair<const void*, const UEdGraphPin*>;
+	static FRefParamSourceKey GetRefParamSourceKey(UEdGraphPin* NetPin)
+	{
+		if (const UK2Node_VariableGet* GetPropertyNode = Cast<UK2Node_VariableGet>(NetPin->GetOwningNode()))
+		{
+			if (const FProperty* Variable = GetPropertyNode->GetPropertyForVariable())
+			{
+				UEdGraphPin* SelfPin = GetPropertyNode->FindPin(UEdGraphSchema_K2::PN_Self);
+				const UEdGraphPin* TargetNet = (SelfPin && (SelfPin->LinkedTo.Num() > 0)) ? FEdGraphUtilities::GetNetFromPin(SelfPin) : nullptr;
+				return FRefParamSourceKey(Variable, TargetNet);
+			}
+		}
+		return FRefParamSourceKey(NetPin, nullptr);
+	}
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -264,6 +362,11 @@ void FKCHandler_CallFunction::CreateFunctionCallStatement(FKismetFunctionContext
 		using CastEntryT = TPair<FBPTerminal*, CastingUtils::FImplicitCastParams>;
 		TArray<CastEntryT> ModifiedCastInputs;
 
+		// Arguments passed to non-const reference parameters through a temporary: (argument term, temporary) pairs to
+		// copy back after the call. See NeedsRefParamTemporary.
+		TArray<TPair<FBPTerminal*, FBPTerminal*>> RefParamCopyBacks;
+		TSet<FBPTerminal*> CopiedInRefParamTerms;
+
 		// Check each property
 		bool bMatchedAllParams = true;
 		for (TFieldIterator<FProperty> It(Function); It && (It->PropertyFlags & CPF_Parm); ++It)
@@ -382,6 +485,34 @@ void FKCHandler_CallFunction::CreateFunctionCallStatement(FKismetFunctionContext
 									Context.ImplicitCastMap.Remove(PinMatch);
 
 									RHSTerm = ImplicitCastTerm;
+								}
+								else if (FBPTerminal** RefParamTerm = RefParamTermMap.Find(PinMatch))
+								{
+									// Copy in: converts weak <-> strong, and evaluating the property into the temporary calls its native Getter.
+									// A temporary shared by several parameters (same argument, see RegisterNets) is copied in once.
+									bool bAlreadyCopiedIn = false;
+									CopiedInRefParamTerms.Add(*RefParamTerm, &bAlreadyCopiedIn);
+									if (!bAlreadyCopiedIn)
+									{
+										FBlueprintCompiledStatement& CopyInStatement = Context.AppendStatementForNode(Node);
+										CopyInStatement.Type = KCST_Assignment;
+										CopyInStatement.LHS = *RefParamTerm;
+										CopyInStatement.RHS.Add(RHSTerm);
+									}
+
+									// Copy back for mutable references; the assignment calls the native Setter if there is one.
+									// Delegate broadcasts don't propagate reference writes back to the caller, so there is nothing to copy.
+									const bool bIsNonConstReference =
+										Property->HasAllPropertyFlags(CPF_OutParm | CPF_ReferenceParm) &&
+										!Property->HasAllPropertyFlags(CPF_ConstParm);
+									// A shared temporary is copied back once, to the argument it was copied in from.
+									if (bIsNonConstReference && !Function->HasAnyFunctionFlags(FUNC_Delegate)
+										&& !RefParamCopyBacks.ContainsByPredicate([RefParamTerm](const TPair<FBPTerminal*, FBPTerminal*>& CopyBack) { return CopyBack.Value == *RefParamTerm; }))
+									{
+										RefParamCopyBacks.Add(TPair<FBPTerminal*, FBPTerminal*>(RHSTerm, *RefParamTerm));
+									}
+
+									RHSTerm = *RefParamTerm;
 								}
 
 								int32 ParameterIndex = RHSTerms.Add(RHSTerm);
@@ -635,6 +766,14 @@ void FKCHandler_CallFunction::CreateFunctionCallStatement(FKismetFunctionContext
 
 					CastingUtils::InsertImplicitCastStatement(Context, LocalInverseCastParams, LocalRHSTerm);
 				}
+
+				for (const TPair<FBPTerminal*, FBPTerminal*>& CopyBack : RefParamCopyBacks)
+				{
+					FBlueprintCompiledStatement& CopyBackStatement = Context.AppendStatementForNode(Node);
+					CopyBackStatement.Type = KCST_Assignment;
+					CopyBackStatement.LHS = CopyBack.Key;
+					CopyBackStatement.RHS.Add(CopyBack.Value);
+				}
 			}
 
 			// Create the exit from this node if there is one
@@ -713,7 +852,8 @@ void FKCHandler_CallFunction::RegisterNets(FKismetFunctionContext& Context, UEdG
 {
 	check(Node);
 
-	if (UFunction* Function = FindFunction(Context, Node))
+	UFunction* Function = FindFunction(Context, Node);
+	if (Function)
 	{
 		TArray<FName> DefaultToSelfParamNames;
 		TArray<FName> RequiresSetValue;
@@ -765,6 +905,8 @@ void FKCHandler_CallFunction::RegisterNets(FKismetFunctionContext& Context, UEdG
 		}
 	}
 
+	TMap<UE::K2NodeCallFunction::Private::FRefParamSourceKey, TArray<FBPTerminal*, TInlineAllocator<1>>> RefParamTermsBySource;
+
 	for (UEdGraphPin* Pin : Node->Pins)
 	{
 		check(Pin);
@@ -785,6 +927,31 @@ void FKCHandler_CallFunction::RegisterNets(FKismetFunctionContext& Context, UEdG
 			InterfaceTerm->Source = Node;
 
 			InterfaceTermMap.Add(Pin, InterfaceTerm);
+		}
+		else if (UE::K2NodeCallFunction::Private::NeedsRefParamTemporary(Function, Pin))
+		{
+			// Argument passed by reference through a temporary of the parameter's type: create it now, locals are turned
+			// into properties before Compile. Parameters fed by the same storage (see GetRefParamSourceKey) share one
+			// temporary of their type, so they still alias each other as they would alias the argument, and a stale
+			// copy back can't overwrite another parameter's write.
+			TArray<FBPTerminal*, TInlineAllocator<1>>& SourceTerms = RefParamTermsBySource.FindOrAdd(
+				UE::K2NodeCallFunction::Private::GetRefParamSourceKey(FEdGraphUtilities::GetNetFromPin(Pin)));
+			FBPTerminal* const* SharedTerm = SourceTerms.FindByPredicate([Pin](const FBPTerminal* Term)
+			{
+				return UE::K2NodeCallFunction::Private::CanShareRefParamTemporary(Term->Type, Pin->PinType);
+			});
+			FBPTerminal* RefParamTerm = SharedTerm ? *SharedTerm : nullptr;
+			if (!RefParamTerm)
+			{
+				RefParamTerm = Context.CreateLocalTerminal();
+				RefParamTerm->CopyFromPin(Pin, Context.NetNameMap->MakeValidName(Pin, TEXT("RefTemp")));
+				RefParamTerm->Type.bIsReference = false; // a plain local that we write, not a reference to the caller's value
+				RefParamTerm->Type.bIsConst = false;
+				RefParamTerm->Source = Node;
+				SourceTerms.Add(RefParamTerm);
+			}
+
+			RefParamTermMap.Add(Pin, RefParamTerm);
 		}
 	}
 

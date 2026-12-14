@@ -2120,8 +2120,10 @@ public:
 		FBPTerminal* TargetExpression = Statement.RHS[0];
 
 		Writer << EX_Let;
-		FProperty* PropertyToHandleComplexStruct = nullptr;
-		Writer << PropertyToHandleComplexStruct;
+		// Pass the destination property so execLet calls its native Setter, if any: the copy back of an implicit cast
+		// on a non-const reference parameter targets the caller's variable. With no Setter execLet writes in place as before.
+		FProperty* DestinationProperty = DestinationExpression->AssociatedVarProperty;
+		Writer << DestinationProperty;
 		EmitTerm(DestinationExpression);
 
 		Writer << EX_Cast;

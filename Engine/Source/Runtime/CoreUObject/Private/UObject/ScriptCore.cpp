@@ -4074,12 +4074,13 @@ IMPLEMENT_VM_FUNCTION( EX_ObjToInterfaceCast, execInterfaceCast );
 
 DEFINE_FUNCTION(UObject::execDoubleToFloatCast)
 {
-	if (Stack.StepAndCheckMostRecentProperty(Stack.Object, nullptr))
+	// Evaluate into a value buffer rather than reading MostRecentPropertyAddress: properties with a native Getter are only honored when the VM copies the value out.
+	double SourceValue = 0.0;
+	if (Stack.StepAndCheckMostRecentProperty(Stack.Object, &SourceValue))
 	{
-		const double* Source = reinterpret_cast<const double*>(Stack.MostRecentPropertyAddress);
 		float* Destination = reinterpret_cast<float*>(RESULT_PARAM);
 
-		*Destination = static_cast<float>(*Source);
+		*Destination = static_cast<float>(SourceValue);
 	}
 	else
 	{
@@ -4090,12 +4091,13 @@ IMPLEMENT_CAST_FUNCTION( CST_DoubleToFloat, execDoubleToFloatCast )
 
 DEFINE_FUNCTION(UObject::execFloatToDoubleCast)
 {
-	if (Stack.StepAndCheckMostRecentProperty(Stack.Object, nullptr))
+	// See execDoubleToFloatCast: the buffer has the source (float) type so a native Getter is honored.
+	float SourceValue = 0.f;
+	if (Stack.StepAndCheckMostRecentProperty(Stack.Object, &SourceValue))
 	{
-		const float* Source = reinterpret_cast<const float*>(Stack.MostRecentPropertyAddress);
 		double* Destination = reinterpret_cast<double*>(RESULT_PARAM);
 
-		*Destination = *Source;
+		*Destination = static_cast<double>(SourceValue);
 	}
 	else
 	{
