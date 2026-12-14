@@ -18,6 +18,7 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialCachedDataAnalysis.h"
 #include "Materials/MaterialDefaultPaths.h"
+#include "Materials/MaterialEditorBuildData.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionComment.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
@@ -29,17 +30,76 @@
 #include "Materials/MaterialShaderMapBuild.h"
 #include "Materials/MaterialStaticSwitchBranchOverrideRegistry.h"
 #include "MaterialShared.h"
+#include "Misc/OutputDevice.h"
 #include "Misc/ScopeExit.h"
+#include "Misc/ScopeLock.h"
 #include "RenderCookerTestShaders.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "ShaderCompilerCore.h"
 #include "TestHarness.h"
+#include "UObject/CoreRedirects.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/Package.h"
 
 namespace UE::Cook::Tests
 {
+namespace
+{
+
+// Collects the warning and error lines logged while it lives.
+class FLogLines final : public FOutputDevice
+{
+public:
+	FLogLines()
+	{
+		// Lines queued before it lives belong to earlier work.
+		GLog->FlushThreadedLogs();
+		GLog->AddOutputDevice(this);
+	}
+
+	virtual ~FLogLines() override
+	{
+		GLog->RemoveOutputDevice(this);
+	}
+
+	virtual void Serialize(const TCHAR* Text, ELogVerbosity::Type Verbosity, const FName& Category) override
+	{
+		const ELogVerbosity::Type Level = ELogVerbosity::Type(Verbosity & ELogVerbosity::VerbosityMask);
+		if (Level == ELogVerbosity::Error || Level == ELogVerbosity::Warning)
+		{
+			FScopeLock Lock(&Mutex);
+			Lines.Emplace(Level, Text);
+		}
+	}
+
+	virtual bool CanBeUsedOnAnyThread() const override
+	{
+		return true;
+	}
+
+	// The lines logged at Level
+	TArray<FString> Get(ELogVerbosity::Type Level) const
+	{
+		GLog->FlushThreadedLogs();
+		FScopeLock Lock(&Mutex);
+		TArray<FString> Result;
+		for (const TPair<ELogVerbosity::Type, FString>& Line : Lines)
+		{
+			if (Line.Key == Level)
+			{
+				Result.Add(Line.Value);
+			}
+		}
+		return Result;
+	}
+
+private:
+	mutable FCriticalSection Mutex;
+	TArray<TPair<ELogVerbosity::Type, FString>> Lines;
+};
+
+} // namespace
 
 TEST_CASE("RenderCooker::MaterialCook::A material goes from graph to cooked package", "[RenderCooker][Materials]")
 {
@@ -404,6 +464,68 @@ TEST_CASE("RenderCooker::MaterialCook::A material goes from graph to cooked pack
 		const FBlake3Hash HostHash = HashClassSchema([&Host](FAppendToClassSchemaContext& Context) { Host.HashMaterialStaticClassDependenciesForCook(Context); });
 		CHECK(HostHash == HashClassSchema([](FAppendToClassSchemaContext& Context) { UE::MaterialInterface::Private::HashMaterialStaticClassDependenciesForCook(Context); }));
 		CHECK(HostHash != HashClassSchema([](FAppendToClassSchemaContext&) {}));
+	}
+
+	SECTION("A material that dropped an expression on load warns and cooks without it")
+	{
+		UE::Materials::IMaterialCookHost& Host = UE::Materials::GetMaterialCookHost();
+		const ITargetPlatform* TargetPlatform = GetTestTargetPlatform();
+		REQUIRE(TargetPlatform);
+
+		// While the redirect is in place, the test expression class names a class that doesn't exist, as an Engine expression
+		// class does in a cooker without Engine: the load drops each expression of it.
+		const FString RedirectSource = TEXT("MaterialCookScenarioTests");
+		const TArray<FCoreRedirect> MissingClass = { FCoreRedirect(ECoreRedirectFlags::Type_Class,
+			UMaterialExpressionCookTestExpression::StaticClass()->GetPathName(), TEXT("/Script/Engine.MaterialExpressionCookTestMissing")) };
+
+		UMaterialExpressionCookTestParameter* Brightness = NewObject<UMaterialExpressionCookTestParameter>(Material, TEXT("Brightness"));
+		Brightness->ParameterName = TEXT("Brightness");
+		UMaterialExpressionCookTestExpression* Lost = NewObject<UMaterialExpressionCookTestExpression>(Material, TEXT("Lost"));
+		UMaterialEditorOnlyData* EditorOnlyData = Material->GetEditorOnlyData();
+		REQUIRE(EditorOnlyData);
+		EditorOnlyData->ExpressionCollection.Expressions = { Brightness, Lost };
+		EditorOnlyData->BaseColor.Connect(0, Lost);
+		EditorOnlyData->Roughness.Connect(0, Brightness);
+
+		UMaterial* Loaded = nullptr;
+		{
+			FLogLines Log;
+			FCoreRedirects::AddRedirectList(MissingClass, RedirectSource);
+			ON_SCOPE_EXIT { FCoreRedirects::RemoveRedirectList(MissingClass, RedirectSource); };
+			Loaded = Fixture.SaveAndReload<UMaterial>(*Package, TEXT("M_Test"));
+			REQUIRE(Loaded);
+
+			// The load warns, naming the material, and logs no error.
+			const FString MaterialName = Loaded->GetFullName();
+			const bool bWarned = Log.Get(ELogVerbosity::Warning).ContainsByPredicate([&MaterialName](const FString& Line)
+			{
+				return Line.Contains(MaterialName) && Line.Contains(TEXT("dropped 1 expression(s) on load"));
+			});
+			INFO(TCHAR_TO_UTF8(*FString::Join(Log.Get(ELogVerbosity::Warning), TEXT("\n"))));
+			CHECK(bWarned);
+			INFO(TCHAR_TO_UTF8(*FString::Join(Log.Get(ELogVerbosity::Error), TEXT("\n"))));
+			CHECK(Log.Get(ELogVerbosity::Error).IsEmpty());
+		}
+
+		// The dropped node leaves the graph, and the input it fed reads as unconnected in the cached data the cook compiles from.
+		// The rest of the graph stays.
+		CHECK(Loaded->GetPartial<FMaterialBuildData>().GetExpressions().Num() == 1);
+		const UMaterialEditorOnlyData* LoadedEditorOnlyData = Loaded->GetEditorOnlyData();
+		REQUIRE(LoadedEditorOnlyData);
+		CHECK(LoadedEditorOnlyData->BaseColor.Expression == nullptr);
+		CHECK(LoadedEditorOnlyData->Roughness.Expression == FindObject<UMaterialExpressionCookTestParameter>(Loaded, TEXT("Brightness")));
+		const FMaterialCachedExpressionData& CachedData = Loaded->GetCachedExpressionData();
+		CHECK_FALSE(CachedData.IsPropertyConnected(MP_BaseColor));
+		CHECK(CachedData.IsPropertyConnected(MP_Roughness));
+
+		// The cook starts compiling the material as it is, without an error.
+		FLogLines CookLog;
+		Host.Material_BeginCacheForCookedPlatformData(*Loaded, TargetPlatform);
+		CHECK(CookLog.Get(ELogVerbosity::Error).IsEmpty());
+		TArray<const FMaterialResource*, TInlineAllocator<4>> Resources;
+		Host.GetCookedCacheMaterialResources(*Loaded, Resources);
+		CHECK_FALSE(Resources.IsEmpty());
+		Host.Material_ClearAllCachedCookedPlatformData(*Loaded);
 	}
 }
 
