@@ -22,7 +22,6 @@
 #include "HAL/ThreadSafeCounter.h"
 #include "RHIDefinitions.h"
 #include "GBufferInfo.h"
-#include "GlobalShaderCache.h"
 #include "ShaderMaterial.h"
 #include "Math/Interval.h"
 #include "Misc/ScopeRWLock.h"

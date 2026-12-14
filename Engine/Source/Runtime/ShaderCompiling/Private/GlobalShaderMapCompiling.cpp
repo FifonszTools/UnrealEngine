@@ -18,7 +18,7 @@
 #include "ShaderCore.h"
 #include "ShaderFormatRegistry.h"
 #include "GlobalBeginCompileShader.h"
-#include "GlobalShaderCache.h"
+#include "RHI.h"
 #include "Logging/StructuredLog.h"
 #include "Misc/FileHelper.h"
 #include "Misc/MessageDialog.h"
@@ -794,6 +794,71 @@ const ITargetPlatform* GGlobalShaderTargetPlatform[SP_NumPlatforms] = { nullptr 
 static bool GGlobalShaderMapIsPlaceholder[SP_NumPlatforms] = { false };
 void (*GLoadGlobalShaderMapHook)(EShaderPlatform Platform) = nullptr;
 
+FString GetGlobalShaderCacheFilename(EShaderPlatform Platform)
+{
+	return FString("Engine") / TEXT("GlobalShaderCache-") + FDataDrivenShaderPlatformInfo::GetName(Platform).ToString() + TEXT(".bin");
+}
+
+void VerifyCookedGlobalShaders(EShaderPlatform Platform, EShaderPermutationFlags PermutationFlags)
+{
+	FGlobalShaderMap* GlobalShaderMap = GetGlobalShaderMap(Platform);
+
+	for (TLinkedList<FShaderType*>::TIterator ShaderTypeIt(FShaderType::GetTypeList()); ShaderTypeIt; ShaderTypeIt.Next())
+	{
+		FGlobalShaderType* GlobalShaderType = ShaderTypeIt->GetGlobalShaderType();
+		if (!GlobalShaderType)
+		{
+			continue;
+		}
+
+		GlobalShaderType->ForEachCompiledPermutation(Platform, PermutationFlags, [&](int32 PermutationId)
+		{
+			if (!GlobalShaderMap->GetShader(GlobalShaderType, PermutationId).IsValid())
+			{
+				if (IsMetalPlatform(GMaxRHIShaderPlatform))
+				{
+					check(IsInGameThread());
+					FMessageDialog::Open(EAppMsgType::Ok, NSLOCTEXT("ShaderCompiler", "NoGlobalShader_Error", "Missing shader permutation. Please make sure cooking was successful and refer to Engine log for details."));
+				}
+				UE_LOGF(LogShaders, Fatal, "Missing global shader %ls's permutation %i, Please make sure cooking was successful.",
+					GlobalShaderType->GetName(), PermutationId);
+			}
+			return true;
+		});
+	}
+
+	for (TLinkedList<FShaderPipelineType*>::TIterator ShaderPipelineIt(FShaderPipelineType::GetTypeList()); ShaderPipelineIt; ShaderPipelineIt.Next())
+	{
+		const FShaderPipelineType* Pipeline = *ShaderPipelineIt;
+		if (Pipeline->IsGlobalTypePipeline()
+			&& FGlobalShaderType::ShouldCompilePipeline(Pipeline, Platform, PermutationFlags)
+			&& !GlobalShaderMap->HasShaderPipeline(Pipeline))
+		{
+			UE_LOGF(LogShaders, Fatal, "Missing global shader pipeline %ls, Please make sure cooking was successful.", Pipeline->GetName());
+		}
+	}
+}
+
+void ShutdownGlobalShaderMap()
+{
+	// handle edge case where we get a shutdown before fully initialized (the globals used below are not in a valid state)
+	if (!GIsRHIInitialized)
+	{
+		return;
+	}
+
+	// at the point this function is called (during the shutdown process) we do not expect any outstanding work that could potentially be still referencing
+	// global shaders, so the deletion is not deferred like it is during shader recompilation.
+	EShaderPlatform Platform = GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel];
+	if (GGlobalShaderMap[Platform] != nullptr)
+	{
+		GGlobalShaderMap[Platform]->ReleaseAllSections();
+
+		delete GGlobalShaderMap[Platform];
+		GGlobalShaderMap[Platform] = nullptr;
+	}
+}
+
 /** Saves the global shader map as a file for the target platform. */
 FString SaveGlobalShaderFile(EShaderPlatform Platform, FString SavePath, class ITargetPlatform* TargetPlatform)
 {
@@ -942,10 +1007,10 @@ bool IsGlobalShaderMapComplete(const TCHAR* TypeNameSubstring)
 	return true;
 }
 
-void CompileGlobalShaderMap(EShaderPlatform Platform, const ITargetPlatform* TargetPlatform, bool bRefreshShaderMap)
+// The part of CompileGlobalShaderMap and BeginLoadGlobalShaderMap before the map is filled: drops the map on a refresh
+// and gives ODSC its chance. True if the caller is to create and fill GGlobalShaderMap[Platform].
+static bool PrepareGlobalShaderMap(EShaderPlatform Platform, const ITargetPlatform* TargetPlatform, bool bRefreshShaderMap)
 {
-	LLM_SCOPE_RENDER_RESOURCE(TEXT("GlobalShaderMap"));
-
 	// No global shaders needed on dedicated server or clients that use NullRHI. Note that cook commandlet needs to have them, even if it is not allowed to render otherwise.
 	// A program with editor code and no Engine never renders either: nothing asks for the map at startup there, so its caller is producing shaders.
 	const bool bProducesShaders = IsRunningCommandlet() || (WITH_EDITOR && !WITH_ENGINE);
@@ -956,7 +1021,7 @@ void CompileGlobalShaderMap(EShaderPlatform Platform, const ITargetPlatform* Tar
 			GGlobalShaderMap[Platform] = new FGlobalShaderMap(Platform);
 			GGlobalShaderMapIsPlaceholder[Platform] = true;
 		}
-		return;
+		return false;
 	}
 
 	if (bRefreshShaderMap || GGlobalShaderMapIsPlaceholder[Platform] || GGlobalShaderTargetPlatform[Platform] != TargetPlatform)
@@ -978,14 +1043,60 @@ void CompileGlobalShaderMap(EShaderPlatform Platform, const ITargetPlatform* Tar
 		GLoadGlobalShaderMapHook(Platform);
 	}
 
+	return !GGlobalShaderMap[Platform];
+}
+
+// The part of CompileGlobalShaderMap and LoadGlobalShaderMapFromArchive after the map is filled.
+static void FinishGlobalShaderMap(EShaderPlatform Platform, const ITargetPlatform* TargetPlatform, bool bLoadedFromCacheFile, bool bShaderMapIsBeingCompiled)
+{
+	// If any shaders weren't loaded, compile them now.
+	VerifyGlobalShaders(Platform, TargetPlatform, bLoadedFromCacheFile);
+
+	if (CreateShadersOnLoad() && Platform == GMaxRHIShaderPlatform)
+	{
+		GGlobalShaderMap[Platform]->BeginCreateAllShaders();
+	}
+
+	// While we're early in the game's startup, create certain global shaders that may be later created on random threads otherwise.
+	if (!bShaderMapIsBeingCompiled && !GRHISupportsMultithreadedShaderCreation)
+	{
+		ENQUEUE_RENDER_COMMAND(CreateRecursiveShaders)([](FRHICommandListImmediate&)
+		{
+			CreateRecursiveShaders();
+		});
+	}
+}
+
+bool BeginLoadGlobalShaderMap(EShaderPlatform Platform, bool bRefreshShaderMap)
+{
+	return PrepareGlobalShaderMap(Platform, nullptr, bRefreshShaderMap);
+}
+
+void LoadGlobalShaderMapFromArchive(EShaderPlatform Platform, FArchive& Ar)
+{
+	LLM_SCOPE_RENDER_RESOURCE(TEXT("GlobalShaderMap"));
+	DECLARE_SCOPE_CYCLE_COUNTER(TEXT("GetGlobalShaderMap"), STAT_GetGlobalShaderMap, STATGROUP_LoadTime);
+	check(IsInGameThread());
+	check(!GGlobalShaderMap[Platform]);
+
+	VerifyShaderSourceFiles(Platform);
+	GGlobalShaderMap[Platform] = new FGlobalShaderMap(Platform);
+	GGlobalShaderMap[Platform]->LoadFromGlobalArchive(Ar);
+	FinishGlobalShaderMap(Platform, nullptr, /*bLoadedFromCacheFile*/ true, /*bShaderMapIsBeingCompiled*/ false);
+}
+
+void CompileGlobalShaderMap(EShaderPlatform Platform, const ITargetPlatform* TargetPlatform, bool bRefreshShaderMap)
+{
+	LLM_SCOPE_RENDER_RESOURCE(TEXT("GlobalShaderMap"));
+
 	// If the global shader map hasn't been created yet, create it.
-	if (!GGlobalShaderMap[Platform])
+	if (PrepareGlobalShaderMap(Platform, TargetPlatform, bRefreshShaderMap))
 	{
 		DECLARE_SCOPE_CYCLE_COUNTER(TEXT("GetGlobalShaderMap"), STAT_GetGlobalShaderMap, STATGROUP_LoadTime);
 		// GetGlobalShaderMap is called the first time during startup in the main thread.
 		check(IsInGameThread());
 
-		FScopedSlowTask SlowTask(70, LOCTEXT("CreateGlobalShaderMap", "Creating Global Shader Map..."));
+		FScopedSlowTask SlowTask(45, LOCTEXT("CreateGlobalShaderMap", "Creating Global Shader Map..."));
 
 		// verify that all shader source files are intact
 		SlowTask.EnterProgressFrame(20, LOCTEXT("VerifyShaderSourceFiles", "Verifying Global Shader source files..."));
@@ -995,11 +1106,7 @@ void CompileGlobalShaderMap(EShaderPlatform Platform, const ITargetPlatform* Tar
 
 		bool bShaderMapIsBeingCompiled = false;
 
-		// Try to load the global shaders from a local cache file if it exists
-		// We always try this first, even when running in the editor or if shader compiler is enabled
-		// It's always possible we'll find a cooked local cache
-		SlowTask.EnterProgressFrame(25);
-		const bool bLoadedFromCacheFile = TryLoadCookedGlobalShaderMap(Platform);
+		// The cooked cache file is not read here: EngineRuntime's LoadGlobalShaderMap reads it and calls LoadGlobalShaderMapFromArchive.
 #if WITH_EDITOR
 		const bool bAllowShaderCompiling = !FPlatformProperties::RequiresCookedData() && AllowShaderCompiling();
 #else
@@ -1007,7 +1114,7 @@ void CompileGlobalShaderMap(EShaderPlatform Platform, const ITargetPlatform* Tar
 #endif
 
 #if WITH_EDITOR
-		if (!bLoadedFromCacheFile && bAllowShaderCompiling)
+		if (bAllowShaderCompiling)
 		{
 			PrimeGlobalShaderSourceHashCache(Platform, TargetPlatform);
 			
@@ -1140,7 +1247,7 @@ void CompileGlobalShaderMap(EShaderPlatform Platform, const ITargetPlatform* Tar
 		}
 #endif // WITH_EDITOR
 		
-		if (!bLoadedFromCacheFile && !bAllowShaderCompiling)
+		if (!bAllowShaderCompiling)
 		{
 			// Failed to load cooked shaders, and no support for compiling
 			// Handle this gracefully and exit.
@@ -1161,22 +1268,7 @@ void CompileGlobalShaderMap(EShaderPlatform Platform, const ITargetPlatform* Tar
 			}
 		}
 
-		// If any shaders weren't loaded, compile them now.
-		VerifyGlobalShaders(Platform, TargetPlatform, bLoadedFromCacheFile);
-
-		if (CreateShadersOnLoad() && Platform == GMaxRHIShaderPlatform)
-		{
-			GGlobalShaderMap[Platform]->BeginCreateAllShaders();
-		}
-
-		// While we're early in the game's startup, create certain global shaders that may be later created on random threads otherwise. 
-		if (!bShaderMapIsBeingCompiled && !GRHISupportsMultithreadedShaderCreation)
-		{
-			ENQUEUE_RENDER_COMMAND(CreateRecursiveShaders)([](FRHICommandListImmediate&)
-			{
-				CreateRecursiveShaders();
-			});
-		}
+		FinishGlobalShaderMap(Platform, TargetPlatform, /*bLoadedFromCacheFile*/ false, bShaderMapIsBeingCompiled);
 	}
 }
 

@@ -65,6 +65,9 @@ GROUP_BEFORE_GLOBAL(Catch::DefaultGroup)
 	GLoop->Add(GetCoreUObjectSteps());
 	GLoop->Require({ Steps::Config, Steps::Threads, Steps::ConsoleVariables, Steps::UObjectRegistration });
 	verify(GLoop->Init());
+	// RenderScene loads below with EngineCore and RenderAssets, whose registrations create objects of their classes:
+	// without this, a module loaded from here on gets its registrations run but its classes never linked.
+	FModuleManager::Get().StartProcessingNewlyLoadedObjects();
 
 	// What RHIInit and the engine do before the first shader compiles.
 	FGenericDataDrivenShaderPlatformInfo::Initialize();

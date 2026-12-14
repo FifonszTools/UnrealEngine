@@ -12,16 +12,16 @@ Engine.
 - Per-quality-level properties (`PerQualityLevelProperties.h`), which keep their /Script/Engine
   paths the same way.
 - Cached config reads for cooks (`Misc/CachedConfigReads.h`).
-- The global shader cache loader, world size defines.
+- World size defines.
 
 ## What does not belong here
 - Anything that needs RenderAssets, Engine, editor or Developer modules, including texture types:
   texture LOD settings and texture enums stay in RenderAssets.
 - Rendering code: shaders, passes and proxies go in RenderCore, RenderScene or Renderer.
 - Asset types: they go in RenderAssets.
-- The runtime loop and the wiring that updates game, render and IO each frame: that is the job of
-  an EngineRuntime module, which is created when the first code needs it; until then it stays in
-  Engine.
+- The runtime loop and the wiring that updates game, render and IO each frame, and code that reads
+  the RHI or the renderer: they go in EngineRuntime (see its README.md), which passes what
+  EngineCore needs down to it. The global shader cache loader is there.
 - Editor UI.
 
 Dependencies: Core, CoreUObject, RHI and RenderCore (public), ApplicationCore (private). RenderAssets depends on EngineCore, never the other way round. The TargetPlatform and
@@ -34,7 +34,7 @@ pattern to follow.
 | A low-level feature that rendering and other code both use | EngineCore |
 | Runtime data of an asset that a cooked game needs | RenderAssets |
 | A render pass or a shader | RenderCore or Renderer |
-| Loop and update wiring for game, render and IO | EngineRuntime (not created yet: Engine until then) |
+| Loop and update wiring for game, render and IO | EngineRuntime |
 | A loop scheduler with no engine knowledge | MainLoop |
 | Cook, build or DDC code | RenderCooker or MaterialBuild |
 | Actors, worlds, physics, UI | Engine |

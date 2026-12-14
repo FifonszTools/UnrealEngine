@@ -18,6 +18,7 @@
 #include "GameFramework/WorldSettings.h"
 #include "Engine/Level.h"
 #include "Engine/World.h"
+#include "GlobalShaderCache.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "HAL/PlatformTime.h"
@@ -636,7 +637,7 @@ namespace UE::Fuel
 		LogStep(TEXT("shader types initialized"), StepStart);
 
 		StepStart = FPlatformTime::Seconds();
-		CompileGlobalShaderMap(/*bRefreshShaderMap*/ false);
+		UE::EngineRuntime::LoadGlobalShaderMap(GMaxRHIFeatureLevel, /*bRefreshShaderMap*/ false);
 		// D3D12 compiles global shaders asynchronously, and boot only gets away with that because the engine blocks
 		// before anything renders.
 		GShaderCompilingManager->ProcessAsyncResults(/*bLimitExecutionTime*/ false, /*bBlockOnGlobalShaderCompletion*/ true);

@@ -4,16 +4,16 @@
 #include "GlobalShaderCache.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "GlobalShader.h"
+#include "GlobalShaderMapCompiling.h"
 #include "HAL/FileManager.h"
+#include "Misc/App.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/FileHelper.h"
-#include "Misc/MessageDialog.h"
 #include "Misc/Paths.h"
 #include "Misc/PreLoadFile.h"
 #include "RHI.h"
 #include "Serialization/LargeMemoryReader.h"
 #include "Serialization/MemoryReader.h"
-#include "Shader.h"
 #include "ShaderCore.h"
 
 static FPreLoadFile GGlobalShaderPreLoadFile(*(FString("../../../Engine") / TEXT("GlobalShaderCache-SP_") + FPlatformProperties::IniPlatformName() + TEXT(".bin")));
@@ -32,12 +32,8 @@ static FString GetGlobalShaderCacheOverrideFilename(EShaderPlatform Platform)
 	return DirectoryPrefix + FDataDrivenShaderPlatformInfo::GetName(Platform).ToString() + TEXT(".bin");
 }
 
-FString GetGlobalShaderCacheFilename(EShaderPlatform Platform)
-{
-	return FString("Engine") / TEXT("GlobalShaderCache-") + FDataDrivenShaderPlatformInfo::GetName(Platform).ToString() + TEXT(".bin");
-}
-
-bool TryLoadCookedGlobalShaderMap(EShaderPlatform Platform)
+// Reads the cooked global shader cache of Platform and passes it to Use. False if there is none.
+static bool ReadCookedGlobalShaderMap(EShaderPlatform Platform, TFunctionRef<void(FArchive&)> Use)
 {
 	bool bLoadedFromCacheFile = false;
 
@@ -81,7 +77,7 @@ bool TryLoadCookedGlobalShaderMap(EShaderPlatform Platform)
 	if (PreloadedData != nullptr)
 	{
 		FLargeMemoryReader MemoryReader((uint8*)PreloadedData, PreloadedSize, ELargeMemoryReaderFlags::TakeOwnership);
-		GGlobalShaderMap[Platform]->LoadFromGlobalArchive(MemoryReader);
+		Use(MemoryReader);
 		bLoadedFromCacheFile = true;
 	}
 	else
@@ -96,70 +92,40 @@ bool TryLoadCookedGlobalShaderMap(EShaderPlatform Platform)
 		if (bLoadedFromCacheFile)
 		{
 			FMemoryReader MemoryReader(GlobalShaderData);
-			GGlobalShaderMap[Platform]->LoadFromGlobalArchive(MemoryReader);
+			Use(MemoryReader);
 		}
 	}
 
 	return bLoadedFromCacheFile;
 }
 
-void VerifyCookedGlobalShaders(EShaderPlatform Platform, EShaderPermutationFlags PermutationFlags)
+bool TryLoadCookedGlobalShaderMap(EShaderPlatform Platform)
 {
-	FGlobalShaderMap* GlobalShaderMap = GetGlobalShaderMap(Platform);
-
-	for (TLinkedList<FShaderType*>::TIterator ShaderTypeIt(FShaderType::GetTypeList()); ShaderTypeIt; ShaderTypeIt.Next())
-	{
-		FGlobalShaderType* GlobalShaderType = ShaderTypeIt->GetGlobalShaderType();
-		if (!GlobalShaderType)
-		{
-			continue;
-		}
-
-		GlobalShaderType->ForEachCompiledPermutation(Platform, PermutationFlags, [&](int32 PermutationId)
-		{
-			if (!GlobalShaderMap->GetShader(GlobalShaderType, PermutationId).IsValid())
-			{
-				if (IsMetalPlatform(GMaxRHIShaderPlatform))
-				{
-					check(IsInGameThread());
-					FMessageDialog::Open(EAppMsgType::Ok, NSLOCTEXT("ShaderCompiler", "NoGlobalShader_Error", "Missing shader permutation. Please make sure cooking was successful and refer to Engine log for details."));
-				}
-				UE_LOGF(LogShaders, Fatal, "Missing global shader %ls's permutation %i, Please make sure cooking was successful.",
-					GlobalShaderType->GetName(), PermutationId);
-			}
-			return true;
-		});
-	}
-
-	for (TLinkedList<FShaderPipelineType*>::TIterator ShaderPipelineIt(FShaderPipelineType::GetTypeList()); ShaderPipelineIt; ShaderPipelineIt.Next())
-	{
-		const FShaderPipelineType* Pipeline = *ShaderPipelineIt;
-		if (Pipeline->IsGlobalTypePipeline()
-			&& FGlobalShaderType::ShouldCompilePipeline(Pipeline, Platform, PermutationFlags)
-			&& !GlobalShaderMap->HasShaderPipeline(Pipeline))
-		{
-			UE_LOGF(LogShaders, Fatal, "Missing global shader pipeline %ls, Please make sure cooking was successful.", Pipeline->GetName());
-		}
-	}
+	return ReadCookedGlobalShaderMap(Platform, [Platform](FArchive& Ar) { GGlobalShaderMap[Platform]->LoadFromGlobalArchive(Ar); });
 }
 
-void ShutdownGlobalShaderMap()
+namespace UE::EngineRuntime
 {
-	// handle edge case where we get a shutdown before fully initialized (the globals used below are not in a valid state)
-	if (!GIsRHIInitialized)
+	void LoadGlobalShaderMap(EShaderPlatform Platform, bool bRefreshShaderMap)
 	{
-		return;
+		// The file is read only for a platform that still has no map: not one that keeps its map, or that ODSC filled
+		if (!BeginLoadGlobalShaderMap(Platform, bRefreshShaderMap))
+		{
+			return;
+		}
+		// Only a process that renders loads cooked shaders: CompileGlobalShaderMap compiles the others' (commandlets, the
+		// cooker)
+		const bool bLoadedFromCacheFile = !FPlatformProperties::IsServerOnly() && FApp::CanEverRender()
+			&& ReadCookedGlobalShaderMap(Platform, [Platform](FArchive& Ar) { LoadGlobalShaderMapFromArchive(Platform, Ar); });
+		if (!bLoadedFromCacheFile)
+		{
+			CompileGlobalShaderMap(Platform, nullptr, /*bRefreshShaderMap*/ false);
+		}
 	}
 
-	// at the point this function is called (during the shutdown process) we do not expect any outstanding work that could potentially be still referencing
-	// global shaders, so the deletion is not deferred like it is during shader recompilation.
-	EShaderPlatform Platform = GShaderPlatformForFeatureLevel[GMaxRHIFeatureLevel];
-	if (GGlobalShaderMap[Platform] != nullptr)
+	void LoadGlobalShaderMap(ERHIFeatureLevel::Type FeatureLevel, bool bRefreshShaderMap)
 	{
-		GGlobalShaderMap[Platform]->ReleaseAllSections();
-
-		delete GGlobalShaderMap[Platform];
-		GGlobalShaderMap[Platform] = nullptr;
+		LoadGlobalShaderMap(GShaderPlatformForFeatureLevel[FeatureLevel], bRefreshShaderMap);
 	}
 }
 

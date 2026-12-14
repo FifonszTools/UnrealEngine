@@ -21,6 +21,7 @@
 #include "EditorSupportDelegates.h"
 #include "Engine/RendererSettings.h"
 #include "Features/IModularFeatures.h"
+#include "GlobalShaderCache.h"
 #include "Interfaces/IShaderFormat.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
@@ -762,7 +763,7 @@ void ProcessCookOnTheFlyShaders(bool bReloadGlobalShaders, const TArray<uint8>& 
 
 		// Some platforms rely on global shaders to be created to implement basic RHI functionality
 		TGuardValue<int32> Guard(GCreateShadersOnLoad, 1);
-		CompileGlobalShaderMap(true);
+		UE::EngineRuntime::LoadGlobalShaderMap(GMaxRHIFeatureLevel, true);
 	}
 
 	// load all the mesh material shaders if any were sent back
@@ -1368,7 +1369,7 @@ void ReloadGlobalShaders()
 		{
 			auto ShaderPlatform = GShaderPlatformForFeatureLevel[InFeatureLevel];
 			GetGlobalShaderMap(ShaderPlatform)->ReleaseAllSections();
-			CompileGlobalShaderMap(InFeatureLevel, true);
+			UE::EngineRuntime::LoadGlobalShaderMap(InFeatureLevel, true);
 			VerifyGlobalShaders(ShaderPlatform, nullptr, false);
 		}
 	);

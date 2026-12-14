@@ -18,7 +18,6 @@ public class ShaderCompiling : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange([
 			"Analytics",
-			"EngineCore",
 			"Json",
 			"JsonUtilities",
 		]);

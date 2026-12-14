@@ -25,6 +25,8 @@ static void InitRHI(UE::MainLoop::FContext& Context)
 	SCOPED_BOOT_TIMING("RHIInit");
 	// Initialize the RHI.
 	RHIInit(Context.Find<FLaunchMode>(GLaunchModeStep)->bHasEditorToken);
+	// Scalability started before the RHI: hand it the RHI's shader platform
+	FEngineRuntimeModule::Get().OnRHIInitialized();
 }
 
 static void InitPipelineStateCache(UE::MainLoop::FContext&)
@@ -243,7 +245,7 @@ static void LoadGlobalShaders(UE::MainLoop::FContext& Context)
 	{
 		LLM_SCOPE(ELLMTag::Shaders);
 		SCOPED_BOOT_TIMING("CompileGlobalShaderMap");
-		CompileGlobalShaderMap(false);
+		UE::EngineRuntime::LoadGlobalShaderMap(GMaxRHIFeatureLevel, false);
 		if (IsEngineExitRequested())
 		{
 			// This means we can't continue without the global shader map.
@@ -256,7 +258,7 @@ static void LoadGlobalShaders(UE::MainLoop::FContext& Context)
 		{
 			// Match logic above to give secondary global shaders the same treatment.
 			SCOPED_BOOT_TIMING("FLSwitch::CompileGlobalShaderMapES31");
-			CompileGlobalShaderMap(FLSwitchSecondarySP, nullptr, false);
+			UE::EngineRuntime::LoadGlobalShaderMap(FLSwitchSecondarySP, false);
 			if (IsEngineExitRequested())
 			{
 				Context.RequestExit(TEXT("The secondary global shader map did not load"), 1);

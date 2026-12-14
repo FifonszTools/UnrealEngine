@@ -364,7 +364,10 @@ FString GetScalabilitySectionString(const TCHAR* InGroupName, int32 InQualityLev
 
 #if WITH_EDITOR
 FName PlatformScalabilityName; // The name of the current platform scalability, or NAME_None if none is active
-EShaderPlatform ScalabilityShaderPlatform;
+EShaderPlatform ScalabilityShaderPlatform = SP_NumPlatforms;
+// The RHI's shader platform, once EngineRuntime hands it over; the key while no preview platform is set
+static EShaderPlatform DefaultScalabilityShaderPlatform = SP_NumPlatforms;
+static bool bScalabilityPreviewPlatformSet = false;
 bool bScalabilityShaderPlatformHasBeenChanged;
 FString PlatformScalabilityIniFilename;
 TMap<IConsoleVariable*, FString> PlatformScalabilityCVarBackup;
@@ -412,6 +415,22 @@ void ChangeScalabilityPreviewPlatform(FName NewPlatformScalabilityName, const ES
 	PlatformScalabilityName = NewPlatformScalabilityName;
 	bScalabilityShaderPlatformHasBeenChanged = ScalabilityShaderPlatform != ShaderPlatform;
 	ScalabilityShaderPlatform = ShaderPlatform;
+	bScalabilityPreviewPlatformSet = true;
+}
+
+void SetDefaultShaderPlatform(EShaderPlatform ShaderPlatform)
+{
+	DefaultScalabilityShaderPlatform = ShaderPlatform;
+	// A preview platform the editor already set stays the key; before the system is initialized, InitScalabilitySystem takes it
+	if (bIsInitialized && !bScalabilityPreviewPlatformSet)
+	{
+		ScalabilityShaderPlatform = ShaderPlatform;
+	}
+}
+
+EShaderPlatform GetScalabilityShaderPlatform()
+{
+	return ScalabilityShaderPlatform;
 }
 #endif
 
@@ -644,7 +663,8 @@ void InitScalabilitySystem()
 	CVarLandscapeQuality.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&OnChangeLandscapeQuality));
 
 #if WITH_EDITOR
-	ScalabilityShaderPlatform = GMaxRHIShaderPlatform;
+	// The RHI starts after the scalability system: EngineRuntime hands its platform over with SetDefaultShaderPlatform
+	ScalabilityShaderPlatform = DefaultScalabilityShaderPlatform;
 	bScalabilityShaderPlatformHasBeenChanged = false;
 #endif
 	// Set defaults

@@ -124,6 +124,9 @@ public class Engine : ModuleRules
 			"ShaderCompiling",
 		]);
 
+		// No public header of Engine includes EngineRuntime: a module that calls it adds it itself
+		PrivateDependencyModuleNames.Add("EngineRuntime");
+
 		if (Target.bCompileAgainstApplicationCore)
 		{
 			PublicDependencyModuleNames.Add("ApplicationCore");

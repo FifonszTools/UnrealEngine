@@ -250,6 +250,15 @@ namespace Scalability
 	/** Set an Editor preview scalability platform */
 	UE_API void ChangeScalabilityPreviewPlatform(FName NewPlatformScalabilityName, const EShaderPlatform& ShaderPlatform);
 
+	/**
+	 * Set once the RHI is initialized (EngineRuntime does it): the shader platform the preview quality level caches are
+	 * keyed by until a preview platform is set. Until then those caches are skipped.
+	 */
+	UE_API void SetDefaultShaderPlatform(EShaderPlatform ShaderPlatform);
+
+	/** The shader platform the preview quality level caches are keyed by; SP_NumPlatforms while there is none */
+	UE_API EShaderPlatform GetScalabilityShaderPlatform();
+
 	/** Set by the editor: whether a preview platform is active */
 	UE_API extern bool (*IsPreviewPlatformActive)();
 #endif

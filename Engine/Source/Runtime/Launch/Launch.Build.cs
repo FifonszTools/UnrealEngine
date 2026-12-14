@@ -66,6 +66,7 @@ public class Launch : ModuleRules
 		{
 			PrivateDependencyModuleNames.AddRange(new string[] {
 					"Engine",
+					"EngineRuntime",
 					"InputCore",
 					"MaterialShaderQualitySettings",
 					"MoviePlayer",
@@ -90,7 +91,7 @@ public class Launch : ModuleRules
 		if (bWithRenderSteps)
 		{
 			PrivateDefinitions.Add("UE_LAUNCH_RENDER_STEPS=1");
-			PrivateDependencyModuleNames.AddRange(new string[] { "EngineCore", "RenderCore", "RHI" });
+			PrivateDependencyModuleNames.AddRange(new string[] { "EngineCore", "EngineRuntime", "RenderCore", "RHI" });
 		}
 
 		// The remote console server runs console commands through Engine

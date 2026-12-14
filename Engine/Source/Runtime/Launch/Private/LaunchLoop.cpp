@@ -183,6 +183,8 @@
 	#include "SystemSettings.h"
 	#include "EngineStats.h"
 	#include "EngineGlobals.h"
+	#include "EngineRuntimeModule.h"
+	#include "GlobalShaderCache.h"
 	#include "AudioThread.h"
 	#include "AudioDeviceManager.h"
 #if !UE_BUILD_SHIPPING
@@ -435,6 +437,7 @@ static FAutoConsoleVariableRef CVarPreloadAllCultureData(
 #define UE_LAUNCH_RENDER_STEPS 0
 #endif
 #if UE_LAUNCH_RENDER_STEPS
+#include "EngineRuntimeGlobalShaderSteps.h"
 #include "MainLoopRenderSteps.inl"
 #include "MainLoopShaderSteps.inl"
 #endif
@@ -479,10 +482,10 @@ static void AddLaunchSteps(UE::MainLoop::FLoop& Loop)
 	Loop.AddRegistered();
 }
 
-// Adds a step table and runs it top to bottom, or two tables whose steps order themselves. False if a step requested exit.
-static bool LaunchRun(TConstArrayView<UE::MainLoop::FStep> Steps, TConstArrayView<UE::MainLoop::FStep> MoreSteps = {})
+// Adds a step table and runs it top to bottom, or several tables whose steps order themselves. False if a step requested exit.
+static bool LaunchRun(TConstArrayView<UE::MainLoop::FStep> Steps, TConstArrayView<UE::MainLoop::FStep> MoreSteps = {}, TConstArrayView<UE::MainLoop::FStep> EvenMoreSteps = {})
 {
-	for (TConstArrayView<UE::MainLoop::FStep> Table : { Steps, MoreSteps })
+	for (TConstArrayView<UE::MainLoop::FStep> Table : { Steps, MoreSteps, EvenMoreSteps })
 	{
 		GLaunchLoop.Add(Table);
 		for (const UE::MainLoop::FStep& Step : Table)
@@ -495,10 +498,20 @@ static bool LaunchRun(TConstArrayView<UE::MainLoop::FStep> Steps, TConstArrayVie
 
 #if UE_LAUNCH_RENDER_STEPS
 // Only a game that draws needs cooked shaders, so one without content still starts.
-static TConstArrayView<UE::MainLoop::FStep> GetLaunchShaderSteps()
+static bool LaunchDraws()
 {
 	const UE::MainLoop::FWindowSettings* Settings = GLaunchLoop.GetContext().Find<UE::MainLoop::FWindowSettings>(UE::MainLoop::Steps::WindowSettings);
-	return Settings && Settings->Draw ? UE::MainLoop::GetShaderSteps() : TConstArrayView<UE::MainLoop::FStep>();
+	return Settings && Settings->Draw;
+}
+
+static TConstArrayView<UE::MainLoop::FStep> GetLaunchShaderSteps()
+{
+	return LaunchDraws() ? UE::MainLoop::GetShaderSteps() : TConstArrayView<UE::MainLoop::FStep>();
+}
+
+static TConstArrayView<UE::MainLoop::FStep> GetLaunchGlobalShaderSteps()
+{
+	return LaunchDraws() ? UE::EngineRuntime::GetGlobalShaderSteps() : TConstArrayView<UE::MainLoop::FStep>();
 }
 #endif
 
@@ -630,7 +643,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 		&& LaunchRun(GLaunchEngineSteps)
 		&& LaunchRun(GLaunchRenderingSteps)
 #elif UE_LAUNCH_RENDER_STEPS
-		&& LaunchRun(UE::MainLoop::GetRenderSteps(), GetLaunchShaderSteps())
+		&& LaunchRun(UE::MainLoop::GetRenderSteps(), GetLaunchShaderSteps(), GetLaunchGlobalShaderSteps())
 #endif
 		&& LaunchRun(GLaunchPreStartupScreenEndSteps);
 	return bInitialized ? 0 : Context.GetExitCode();

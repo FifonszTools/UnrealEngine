@@ -28,6 +28,26 @@ extern UE_API FGlobalShaderMap* GGlobalShaderMap_DeferredDeleteCopy[SP_NumPlatfo
 /** Loads the global shader map some other way than the cache file (ODSC). Called by CompileGlobalShaderMap while the platform has no map. */
 extern UE_API void (*GLoadGlobalShaderMapHook)(EShaderPlatform Platform);
 
+/**
+ * The start of CompileGlobalShaderMap, for a caller that loads the map from a cooked global shader cache: drops the map on
+ * a refresh, gives a platform that must not render an empty map, and lets ODSC load it. True if the platform still has
+ * no map, for the caller to fill with LoadGlobalShaderMapFromArchive, or with CompileGlobalShaderMap if it has no cache.
+ * CompileGlobalShaderMap itself never reads the cache file: EngineRuntime's LoadGlobalShaderMap reads it.
+ */
+UE_API bool BeginLoadGlobalShaderMap(EShaderPlatform Platform, bool bRefreshShaderMap);
+
+/** Fills the global shader map of Platform, which has none, with the shaders read from Ar, a cooked global shader cache. */
+UE_API void LoadGlobalShaderMapFromArchive(EShaderPlatform Platform, FArchive& Ar);
+
+/** Path of the cooked global shader cache file for Platform, relative to the root directory: SaveGlobalShaderFile writes it. */
+UE_API FString GetGlobalShaderCacheFilename(EShaderPlatform Platform);
+
+/** Fatal error if GGlobalShaderMap[Platform] lacks a global shader or pipeline that Platform compiles. */
+UE_API void VerifyCookedGlobalShaders(EShaderPlatform Platform, EShaderPermutationFlags PermutationFlags);
+
+/** Frees the global shader map of the running feature level, on exit. */
+UE_API void ShutdownGlobalShaderMap();
+
 #if WITH_EDITOR
 class FGlobalShaderTypeCompiler
 {
