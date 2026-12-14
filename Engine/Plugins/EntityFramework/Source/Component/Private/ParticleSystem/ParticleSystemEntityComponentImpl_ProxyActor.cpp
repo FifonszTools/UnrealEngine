@@ -116,7 +116,17 @@ void FParticleSystemEntityComponentImpl_ProxyActor::Activate(bool bReset)
 {
 	if (UNiagaraComponent* NiagaraComponent = GetNiagaraComponent())
 	{
-		NiagaraComponent->Activate(bReset);
+		// Niagara playback can take locks that are unsafe in closed transactions.
+		// Commit callbacks preserve the order of playback and proxy destruction.
+		// UNiagaraComponent::IsActive() reflects committed playback, not pending changes.
+		TWeakObjectPtr<UNiagaraComponent> WeakNiagaraComponent(NiagaraComponent);
+		UE_AUTORTFM_ONCOMMIT(WeakNiagaraComponent, bReset)
+		{
+			if (UNiagaraComponent* Component = WeakNiagaraComponent.Get())
+			{
+				Component->Activate(bReset);
+			}
+		};
 	}
 }
 
@@ -124,7 +134,14 @@ void FParticleSystemEntityComponentImpl_ProxyActor::Deactivate()
 {
 	if (UNiagaraComponent* NiagaraComponent = GetNiagaraComponent())
 	{
-		NiagaraComponent->Deactivate();
+		TWeakObjectPtr<UNiagaraComponent> WeakNiagaraComponent(NiagaraComponent);
+		UE_AUTORTFM_ONCOMMIT(WeakNiagaraComponent)
+		{
+			if (UNiagaraComponent* Component = WeakNiagaraComponent.Get())
+			{
+				Component->Deactivate();
+			}
+		};
 	}
 }
 
@@ -132,7 +149,14 @@ void FParticleSystemEntityComponentImpl_ProxyActor::DeactivateImmediate()
 {
 	if (UNiagaraComponent* NiagaraComponent = GetNiagaraComponent())
 	{
-		NiagaraComponent->DeactivateImmediate();
+		TWeakObjectPtr<UNiagaraComponent> WeakNiagaraComponent(NiagaraComponent);
+		UE_AUTORTFM_ONCOMMIT(WeakNiagaraComponent)
+		{
+			if (UNiagaraComponent* Component = WeakNiagaraComponent.Get())
+			{
+				Component->DeactivateImmediate();
+			}
+		};
 	}
 }
 
@@ -382,7 +406,14 @@ void FParticleSystemEntityComponentImpl_ProxyActor::ResetInLevel()
 {
 	if (UNiagaraComponent* NiagaraComponent = GetNiagaraComponent())
 	{
-		NiagaraComponent->ReinitializeSystem();
+		TWeakObjectPtr<UNiagaraComponent> WeakNiagaraComponent(NiagaraComponent);
+		UE_AUTORTFM_ONCOMMIT(WeakNiagaraComponent)
+		{
+			if (UNiagaraComponent* Component = WeakNiagaraComponent.Get())
+			{
+				Component->ReinitializeSystem();
+			}
+		};
 	}
 }
 

@@ -59,6 +59,7 @@ namespace UnrealBuildTool.Rules
 				"KismetWidgets",
 				"MassCore",
 				"MassEntity",
+				"Niagara",
 				"ToolMenus",
 				"BlueprintGraph",
 				"Solaris",
