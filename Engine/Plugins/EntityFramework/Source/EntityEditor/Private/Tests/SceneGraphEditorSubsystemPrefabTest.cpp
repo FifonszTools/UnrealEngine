@@ -1,9 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+#include "AssetDeleteModel.h"
 #include "AssetRegistry/AssetData.h"
+#include "AssetRegistry/IAssetRegistry.h"
 #include "Assets/AssetTypes.h"
 #include "Containers/UnrealString.h"
+#include "Editor/EditorEngineDelegates.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Entity.h"  // verse::entity::StaticClass(), for the CDO cases
 #include "EntityPrefab.h"
@@ -356,6 +359,106 @@ void FSceneGraphEditorSubsystemPrefabSpec::Define()
 			};
 			TestTrue(TEXT("The entity type registry lists the plain prefab"), ListsClass(PlainPrefabInfo.Prefab->GeneratedClass.Get()));
 			TestFalse(TEXT("The entity type registry lists the level prefab"), ListsClass(LevelPrefabInfo.Prefab->GeneratedClass.Get()));
+		});
+
+		It(TEXT("Releases a prefab's class from the entity type registry when a delete starts, lists it again after, and drops it once released"), [this]()
+		{
+			// Without this, the registry's reference blocks every prefab's safe delete.
+			// The second prefab checks that only the deleted one is released.
+			const FSceneGraphPrefabInfo Info = CreateScratchPrefab();
+			const FSceneGraphPrefabInfo OtherInfo = CreateScratchPrefab();
+			ON_SCOPE_EXIT { DeleteScratchPrefab(Info.Prefab); DeleteScratchPrefab(OtherInfo.Prefab); };
+			ExpectNoException();
+			if (!TestNotNull(TEXT("A prefab asset was created"), Info.Prefab.Get())
+				|| !TestNotNull(TEXT("A second prefab asset was created"), OtherInfo.Prefab.Get()))
+			{
+				return;
+			}
+
+			if (IAssetRegistry::GetChecked().IsLoadingAssets())
+			{
+				AddWarning(TEXT("The asset registry is still discovering assets, so the entity type registry would not rebuild; skipped."));
+				return;
+			}
+
+			FEntityTypeRegistry& Registry = FEntityTypeRegistry::Get();
+			TArray<FVerseClassComboEntryPtr>* VerseClassList = nullptr;
+			const TArray<FVerseClassTypeEntry>* VerseClassTypeList = nullptr;
+			Registry.SubscribeToVerseClassList(VerseClassList);
+			Registry.SubscribeToVerseClassList(VerseClassTypeList);
+			if (!TestNotNull(TEXT("The entity type registry has a class list"), VerseClassList)
+				|| !TestNotNull(TEXT("The entity type registry has a class type list"), VerseClassTypeList))
+			{
+				return;
+			}
+			// Matches unloaded entries by package too: they have no class pointer.
+			auto InClassList = [VerseClassList](const UClass* Class)
+			{
+				const FName PackageName = Class->GetPackage()->GetFName();
+				return VerseClassList->ContainsByPredicate([Class, PackageName](const FVerseClassComboEntryPtr& Entry)
+				{
+					return Entry->GetVerseClass() == Class || Entry->GetAssetIdentifier().PackageName == PackageName;
+				});
+			};
+			auto InClassTypeList = [VerseClassTypeList](const UClass* Class)
+			{
+				const FString ObjectPathPrefix = Class->GetPackage()->GetName() + TEXT(".");
+				return VerseClassTypeList->ContainsByPredicate([Class, &ObjectPathPrefix](const FVerseClassTypeEntry& Entry)
+				{
+					return Entry.VerseClass == Class || Entry.VerseClassAssetName.StartsWith(ObjectPathPrefix);
+				});
+			};
+			auto InBothLists = [&InClassList, &InClassTypeList](const UClass* Class)
+			{
+				return InClassList(Class) && InClassTypeList(Class);
+			};
+
+			// The registry rebuilds next tick after an asset is added; tick it via its tickable base.
+			Registry.InvalidateClass(verse::entity::StaticClass());
+			static_cast<FTickableEditorObject&>(Registry).Tick(0.0f);
+			UClass* PrefabClass = Info.Prefab->GeneratedClass.Get();
+			UClass* OtherPrefabClass = OtherInfo.Prefab->GeneratedClass.Get();
+			if (!TestTrue(TEXT("The registry lists the prefab before the delete"), InBothLists(PrefabClass)))
+			{
+				return;
+			}
+
+			UE::Editor::Assets::OnAssetsPreDelete.Broadcast(TArray<UObject*>{Info.Prefab.Get()});
+			TestFalse(TEXT("The class list released the prefab's class"), InClassList(PrefabClass));
+			TestFalse(TEXT("The class type list released the prefab's class"), InClassTypeList(PrefabClass));
+			TestTrue(TEXT("The registry kept the other prefab's class"), InBothLists(OtherPrefabClass));
+
+			FAssetDeleteModel DeleteModel(TArray<UObject*>{Info.Prefab.Get()});
+			while (DeleteModel.GetState() != FAssetDeleteModel::Finished)
+			{
+				DeleteModel.Tick(0.0f);
+			}
+			if (!TestFalse(TEXT("Nothing else holds the prefab in memory"), DeleteModel.IsAnythingReferencedInMemoryByNonUndo()))
+			{
+				for (const TSharedPtr<FPendingDelete>& PendingDelete : *DeleteModel.GetPendingDeletedAssets())
+				{
+					for (const FReferencerInformation& Reference : PendingDelete->MemoryReferences.ExternalReferences)
+					{
+						if (Reference.Referencer)
+						{
+							AddInfo(FString::Printf(TEXT("Held in memory by %s"), *Reference.Referencer->GetPathName()));
+						}
+					}
+				}
+			}
+
+			static_cast<FTickableEditorObject&>(Registry).Tick(0.0f);
+			TestTrue(TEXT("The registry lists the prefab again when the delete doesn't happen"), InBothLists(PrefabClass));
+
+			// Releasing clears RF_Public as a delete does, so neither prefab is an asset any more.
+			DeleteScratchPrefab(Info.Prefab);
+			DeleteScratchPrefab(OtherInfo.Prefab);
+			Registry.InvalidateClass(verse::entity::StaticClass());
+			static_cast<FTickableEditorObject&>(Registry).Tick(0.0f);
+			TestFalse(TEXT("The class list doesn't list the released prefab, loaded or unloaded"), InClassList(PrefabClass));
+			TestFalse(TEXT("The class type list doesn't list the released prefab, loaded or unloaded"), InClassTypeList(PrefabClass));
+			TestFalse(TEXT("The class list doesn't list the other released prefab"), InClassList(OtherPrefabClass));
+			TestFalse(TEXT("The class type list doesn't list the other released prefab"), InClassTypeList(OtherPrefabClass));
 		});
 
 		It(TEXT("Raises on a level prefab's skeleton class as the prefab base"), [this]()

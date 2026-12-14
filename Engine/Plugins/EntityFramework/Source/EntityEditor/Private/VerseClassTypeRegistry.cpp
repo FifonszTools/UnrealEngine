@@ -13,6 +13,7 @@
 #include "ISolarisModule.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "Editor/EditorEngineDelegates.h"
 #include "ClassIconFinder.h"
 #include "SVerseClassCombo.h"
 //#include "Settings/ClassViewerSettings.h"
@@ -95,6 +96,9 @@ FVerseClassTypeRegistry::FVerseClassTypeRegistry()
 	// OnVersePluginDismounted / OnBlueprintGeneratedClassUnloaded fire too late to release our strong references before
 	// UPackageTools::UnloadPackages runs GC, so drop entries for objects that are about to be unloaded
 	CleanupUnloadingObjectsHandle = FCoreDelegates::CleanupUnloadingObjects.AddRaw(this, &FVerseClassTypeRegistry::OnCleanupUnloadingObjects);
+
+	// These entries reference their classes, which would block the safe delete.
+	OnAssetsPreDeleteHandle = UE::Editor::Assets::OnAssetsPreDelete.AddRaw(this, &FVerseClassTypeRegistry::OnAssetsPreDelete);
 
 	GFPObserver = NewObject<UVerseClassTypeRegistryGameFeatureObserver>();
 	GFPObserver->Registry = this;
@@ -188,6 +192,14 @@ void FVerseClassTypeRegistry::ForceRefreshVerseClassList()
 		if (Class->IsChildOf(GetClassToTrack()))
 		{
 			InMemoryClasses.Push(Class->GetClassPathName());
+
+			// Skip classes of Blueprints that are no longer assets, e.g. after a delete. Pushed above so the
+			// on-disk pass below doesn't list them as unloaded.
+			const UBlueprint* GeneratingBlueprint = UBlueprint::GetBlueprintFromClass(Class);
+			if (GeneratingBlueprint && !GeneratingBlueprint->IsAsset())
+			{
+				continue;
+			}
 			
 			FClassViewerInitializationOptions ClassViewerOptions = {};
 			const bool bPassesClassViewerFilter = !GlobalClassFilter.IsValid() || GlobalClassFilter->IsClassAllowed(ClassViewerOptions, Class, ClassFilterFuncs);
@@ -435,6 +447,7 @@ FVerseClassTypeRegistry::~FVerseClassTypeRegistry()
 	}
 	FKismetEditorUtilities::OnBlueprintGeneratedClassUnloaded.Remove(OnBlueprintGeneratedClassUnloadedHandle);
 	FCoreDelegates::CleanupUnloadingObjects.Remove(CleanupUnloadingObjectsHandle);
+	UE::Editor::Assets::OnAssetsPreDelete.Remove(OnAssetsPreDeleteHandle);
 
 	if (UObjectInitialized() && !IsEngineExitRequested())
 	{
@@ -549,6 +562,43 @@ void FVerseClassTypeRegistry::OnCleanupUnloadingObjects(TArrayView<UObject*> Unl
 	if (NumRemoved > 0)
 	{
 		VerseClassListChanged.Broadcast();
+	}
+}
+
+void FVerseClassTypeRegistry::OnAssetsPreDelete(const TArray<UObject*>& Objects)
+{
+	TSet<UObject*> DeletingClasses;
+	for (UObject* Object : Objects)
+	{
+		if (const UBlueprint* Blueprint = Cast<UBlueprint>(Object))
+		{
+			DeletingClasses.Add(Blueprint->GeneratedClass.Get());
+		}
+		else if (Cast<UClass>(Object))
+		{
+			DeletingClasses.Add(Object);
+		}
+	}
+	DeletingClasses.Remove(nullptr);
+	if (DeletingClasses.IsEmpty())
+	{
+		return;
+	}
+
+	int32 NumRemoved = VerseClassList.RemoveAll([&DeletingClasses](const FVerseClassComboEntryPtr& Entry)
+	{
+		return DeletingClasses.Contains(Entry->GetVerseClass());
+	});
+	NumRemoved += VerseClassTypeList.RemoveAll([&DeletingClasses](const FVerseClassTypeEntry& Entry)
+	{
+		return DeletingClasses.Contains(Entry.VerseClass);
+	});
+
+	if (NumRemoved > 0)
+	{
+		VerseClassListChanged.Broadcast();
+		// The delete can still be cancelled or refused: re-list what remains next tick.
+		Invalidate();
 	}
 }
 

@@ -108,6 +108,7 @@ private:
 	void OnVersePluginDismounted(const IPlugin& Plugin);
 	void OnBlueprintGeneratedClassUnloaded(UBlueprintGeneratedClass* BlueprintGeneratedClass);
 	void OnCleanupUnloadingObjects(TArrayView<UObject*> UnloadingObjects);
+	void OnAssetsPreDelete(const TArray<UObject*>& Objects);
 
 	// Force a refresh of the verse class list right now (also calls the VerseClassListChanged delegate to notify watchers)
 	void ForceRefreshVerseClassList();
@@ -120,6 +121,7 @@ private:
 	FDelegateHandle OnVersePluginDismountedHandle;
 	FDelegateHandle OnBlueprintGeneratedClassUnloadedHandle;
 	FDelegateHandle CleanupUnloadingObjectsHandle;
+	FDelegateHandle OnAssetsPreDeleteHandle;
 
 	/** End implementation of FTickableEditorObject */
 	TArray<FVerseClassComboEntryPtr> VerseClassList;
