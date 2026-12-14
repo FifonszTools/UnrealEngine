@@ -60,6 +60,7 @@
 #include "uLang/SourceProject/UploadedAtFNVersion.h"
 #include "VerseVMEngineEnvironment.h"
 #include "VerseVM/VVMDiagnostic.h"
+#include "VerseVM/VVMNames.h"
 #include "VerseVM/VVMPackageName.h"
 #include "VerseVM/VVMSession.h"
 #include "VerseVM/VVMCVars.h"
@@ -2607,7 +2608,13 @@ TArray<FVersePackageDesc> FSolarisModule::GatherAllVersePackages(const FVersePro
 				if (!bAddThisDependency)
 				{
 					FString PackageMountPointString = FULangConversionUtils::ULangStrToFString(PackageMountPointName);
-					if (TSharedPtr<IPlugin> PackagePlugin = PluginManager.FindPlugin(PackageMountPointString))
+					if (Verse::Names::IsEngineMountPoint(PackageMountPointString))
+					{
+						// Every plugin implicitly depends on Engine; only PublicUser is restricted from InternalAPI packages.
+						bAddThisDependency = (Descriptor.VerseScope != EVerseScope::PublicUser)
+							|| (VniPackage._Settings._VerseScope == EVerseScope::PublicAPI);
+					}
+					else if (TSharedPtr<IPlugin> PackagePlugin = PluginManager.FindPlugin(PackageMountPointString))
 					{
 						bAddThisDependency = CurrentPluginDependencies.Contains(PackagePlugin.ToSharedRef());
 					}

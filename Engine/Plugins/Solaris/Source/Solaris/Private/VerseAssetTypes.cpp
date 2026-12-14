@@ -1850,7 +1850,8 @@ bool FKnownAssetTypesImpl::IsAssetTypeReflectable(const FGeneratorContext& Ctx, 
 
 	const FVniPackageDesc* PackageDesc = AssetType.ClassDesc.VersePackageDesc;
 	return PackageDesc && PackageDesc->Name.MountPointName
-		&& Ctx.CachedUseAssetTypesFromPlugins.Contains(FString(PackageDesc->Name.MountPointName));
+		&& (Verse::Names::IsEngineMountPoint(PackageDesc->Name.MountPointName)
+			|| Ctx.CachedUseAssetTypesFromPlugins.Contains(FString(PackageDesc->Name.MountPointName)));
 }
 
 const Verse::AssetReflection::FAssetType* FKnownAssetTypesImpl::FindReflectableAssetType(FGeneratorContext& Ctx, const FAssetData& Asset, const FTopLevelAssetPath& AssetClassPath) const

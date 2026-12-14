@@ -139,6 +139,12 @@ TStringBuilderWithBuffer<CharType, DefaultNameLength> GetUPackagePath(TStringVie
 extern template COREUOBJECT_API TUtf8StringBuilder<DefaultNameLength> GetUPackagePath(FUtf8StringView VersePackageName, EVersePackageType* OutPackageType);
 extern template COREUOBJECT_API TStringBuilder<DefaultNameLength> GetUPackagePath(FStringView VersePackageName, EVersePackageType* OutPackageType);
 
+/** Returns true if MountPointName is the Engine mount point (non-plugin). */
+inline bool IsEngineMountPoint(FStringView MountPointName)
+{
+	return MountPointName.Equals(TEXTVIEW("Engine"), ESearchCase::IgnoreCase);
+}
+
 //--------------------------------------------------------------------------------------------------------------------
 // Verse path helper methods
 //--------------------------------------------------------------------------------------------------------------------
