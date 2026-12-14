@@ -192,6 +192,12 @@ void FBoolProperty::Serialize( FArchive& Ar )
 	if( Ar.IsLoading())
 	{
 		Ar << NativeBool;
+		// BoolSize replaces the ElementSize checked by FProperty::Serialize, so it must be one of GetMinAlignment's supported sizes
+		// This is fatal rather than replaced, as a replacement size could overlap the storage of neighboring bitfields
+		if (BoolSize != 1 && BoolSize != 2 && BoolSize != 4 && BoolSize != 8)
+		{
+			UE_LOGF(LogProperty, Fatal, "Bool property %ls was loaded with an invalid size of %d.", *GetFullName(), (int32)BoolSize);
+		}
 		SetBoolSize( BoolSize, !!NativeBool );
 	}
 	else

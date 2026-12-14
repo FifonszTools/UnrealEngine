@@ -982,13 +982,33 @@ void FProperty::Serialize( FArchive& Ar )
 
 	Ar << ArrayDim;
 
+	// An invalid ArrayDim is fatal rather than failing the archive (loaders may keep an export after a serialization error) or being replaced,
+	// as it is part of the layout that the serialized instance data and compiled bytecode were saved with.
+	if (Ar.IsLoading() && ArrayDim < 1)
+	{
+		UE_LOGF(LogProperty, Fatal, "Property %ls was loaded with an invalid ArrayDim of %d.", *GetFullName(), ArrayDim);
+	}
+	else if (Ar.IsLoading() && ArrayDim != 1 && !GetOwner<UObject>())
+	{
+		// Inner properties of containers (and other properties owned by a property) are never static arrays, and their values are allocated as a single element
+		UE_LOGF(LogProperty, Fatal, "Property %ls is owned by another property but was loaded with an ArrayDim of %d.", *GetFullName(), ArrayDim);
+	}
+
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	const int32 ConstructedElementSize = GetElementSize();
 	Ar << ElementSize;
 
 	const bool EnsureAgainstLargeProperties = UE::CoreUObject::Private::EnsureAgainstLargeProperties > 0;
 	constexpr int32 ExpectedMaxSize = (1 << 24);
 	ensureMsgf(!EnsureAgainstLargeProperties || GetElementSize() < ExpectedMaxSize, TEXT("%s has ElementSize %d which will violate an upcoming change to lower the max ElementSize.  Consider breaking up the property. Disable this warning with CoreUObject.EnsureAgainstLargeProperties 0"), *GetName(), GetElementSize());
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	// A total size too large to fit in an int32 is fatal in SetupOffset
+	if (Ar.IsLoading() && GetElementSize() < 0)
+	{
+		UE_LOGF(LogProperty, Error, "Property %ls was loaded with an invalid ElementSize of %d. Using ElementSize %d instead.", *GetFullName(), GetElementSize(), ConstructedElementSize);
+		SetElementSize(ConstructedElementSize);
+	}
 
 	EPropertyFlags SaveFlags = PropertyFlags & ~CPF_ComputedFlags;
 	// Archive the basic info.
@@ -1447,12 +1467,14 @@ int32 FProperty::SetupOffset()
 		Offset_Internal = Align(0, GetMinAlignment());
 	}
 
-	uint32 UnsignedTotal = (uint32)Offset_Internal + (uint32)GetSize();
-	if (UnsignedTotal >= (uint32)MAX_int32)
+	// In 64-bit, so that a loaded ArrayDim/ElementSize too large to fit is caught rather than overflowing.
+	// This is fatal rather than clamped, as changing the layout would no longer match the serialized data or compiled bytecode that uses it.
+	const int64 Total = (int64)Offset_Internal + (int64)ArrayDim * (int64)GetElementSize();
+	if (Total < 0 || Total >= (int64)MAX_int32)
 	{
-		UE::CoreUObject::Private::OnInvalidPropertySize(UnsignedTotal, this);
+		UE::CoreUObject::Private::OnInvalidPropertySize((uint32)FMath::Min<uint64>((uint64)Total, MAX_uint32), this);
 	}
-	return (int32)UnsignedTotal;
+	return (int32)Total;
 }
 
 void FProperty::SetOffset_Internal(int32 NewOffset)

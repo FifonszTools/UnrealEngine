@@ -261,6 +261,22 @@ static FAutoConsoleVariableRef CVarEnsureSerializePackageTrailer(
 	GEnsureSerializePackageTrailer,
 	TEXT("When true, an ensure will fire if we detect incorrect values when trying to serialize the package trailer"));
 
+namespace UE::Private
+{
+	// Off for universal placeholder loads (offline asset tools), whose import placeholder packages are PKG_InMemoryOnly (which includes PKG_CompiledIn)
+	static bool bRejectExportsOuteredToScriptPackages = !UE_INTERNAL_UNIVERSAL_PLACEHOLDERS;
+	static FAutoConsoleVariableRef CVarRejectExportsOuteredToScriptPackages(
+		TEXT("Serialization.RejectExportsOuteredToScriptPackages"), bRejectExportsOuteredToScriptPackages,
+		TEXT("If true, a package that is not itself a compiled-in script package cannot contain exports whose outer is inside a compiled-in script package"),
+		ECVF_Default);
+
+	static bool bRejectRawClassExports = !UE_INTERNAL_UNIVERSAL_PLACEHOLDERS;
+	static FAutoConsoleVariableRef CVarRejectRawClassExports(
+		TEXT("Serialization.RejectRawClassExports"), bRejectRawClassExports,
+		TEXT("If true, a package that is not itself a compiled-in script package cannot contain exports of the exact class UClass (classes saved in content are expected to be of a UClass subclass such as UBlueprintGeneratedClass)"),
+		ECVF_Default);
+}
+
 #if UE_INTERNAL_LINKER_BOUNDS
 namespace UE::Private
 {
@@ -1970,7 +1986,8 @@ FLinkerLoad::ELinkerStatus FLinkerLoad::UpdateFromPackageFileSummary()
 
 	if (UPackage* LinkerRootPackage = LinkerRoot)
 	{
-		const uint32 NewPackageFlags = Summary.GetPackageFlags() |
+		// PKG_CompiledIn is never valid on disk; it gates the script package checks in CreateExport
+		const uint32 NewPackageFlags = (Summary.GetPackageFlags() & ~PKG_CompiledIn) |
 			// Preserve PKG_PlayInEditor and PKG_ForDiffing, they have been provided
 			// by the caller, but are not identified as truly transient:
 			(LinkerRootPackage->GetPackageFlags() & (PKG_PlayInEditor|PKG_ForDiffing));
@@ -3555,6 +3572,15 @@ UObject* FLinkerLoad::FindExistingExport(int32 ExportIndex)
 		OuterObject = FindExistingImport(Export.OuterIndex.ToImport());
 	}
 
+	// Don't adopt native objects for content; CreateExport then rejects the export
+	if (OuterObject
+		&& UE::Private::bRejectExportsOuteredToScriptPackages
+		&& !LinkerRoot->HasAnyPackageFlags(PKG_CompiledIn)
+		&& OuterObject->GetPackage()->HasAnyPackageFlags(PKG_CompiledIn))
+	{
+		return nullptr;
+	}
+
 	// if we found one, keep going. if we didn't find one, then this package has never been loaded before
 	if (OuterObject)
 	{
@@ -3587,6 +3613,14 @@ UObject* FLinkerLoad::FindExistingExport(int32 ExportIndex)
 				// RobM: No class package so try and find any class matching the name. Sounds sketchy and we should remove it
 				TheClass = FindFirstObject<UClass>(*ImpExp(Export.ClassIndex).ObjectName.ToString(), EFindFirstObjectOptions::None, ELogVerbosity::Fatal, TEXT("finding existing export"));
 			}
+		}
+
+		// Likewise don't adopt a raw UClass for content, so CreateExport can reject it
+		if (TheClass == UClass::StaticClass()
+			&& UE::Private::bRejectRawClassExports
+			&& !LinkerRoot->HasAnyPackageFlags(PKG_CompiledIn))
+		{
+			return nullptr;
 		}
 
 		// if the class exists, try to find the object
@@ -5214,7 +5248,15 @@ void FLinkerLoad::TryCreatePlaceholderClassExport(const FObjectExport& Export)
 	check(ExportClass.ClassIndex.IsImport());
 	UClass* const ClassOfClass = ForceCreatePlaceholderClassImport(
 		ImportMap[ExportClass.ClassIndex.ToImport()], UClass::StaticClass());
-		
+
+	// Leave a raw UClass export uncreated, so CreateExport can reject it
+	if (ClassOfClass == UClass::StaticClass()
+		&& UE::Private::bRejectRawClassExports
+		&& !LinkerRoot->HasAnyPackageFlags(PKG_CompiledIn))
+	{
+		return;
+	}
+
 	check(ExportClass.SuperIndex.IsImport());
 	UClass* const SuperClass = ForceCreatePlaceholderClassImport(
 		ImportMap[ExportClass.SuperIndex.ToImport()]);
@@ -5558,7 +5600,10 @@ int32 FLinkerLoad::LoadMetaDataFromExportMap(bool bForcePreload)
 			if (ExportMap[ExportIndex].ObjectName == NAME_MetaData && ExportMap[ExportIndex].OuterIndex.IsNull())
 			{
 				UObject* Object = CreateExportAndPreload(ExportIndex, bForcePreload);
-				Object->Rename(*FName(NAME_PackageMetaData).ToString(), NULL);
+				if (Object)
+				{
+					Object->Rename(*FName(NAME_PackageMetaData).ToString(), nullptr);
+				}
 
 				DeprecatedMetaData = Cast<UDEPRECATED_MetaData>(Object);
 				DeprecatedMetaDataIndex = ExportIndex;
@@ -6498,6 +6543,19 @@ UObject* FLinkerLoad::CreateExport( int32 Index )
 			ThisParent = LinkerRoot;
 		}
 
+		// Content must not place exports inside a compiled-in script package, where they could alias existing native objects.
+		// Checked before deferral, so a rejected export never gets a placeholder that later fails to resolve.
+		if (ThisParent
+			&& UE::Private::bRejectExportsOuteredToScriptPackages
+			&& !LinkerRoot->HasAnyPackageFlags(PKG_CompiledIn)
+			&& ThisParent->GetPackage()->HasAnyPackageFlags(PKG_CompiledIn))
+		{
+			Export.bExportLoadFailed = true;
+			UE_ASSET_LOG(LogLinker, Error, PackagePath, TEXT("CreateExport: Refusing to load export '%s' because its outer '%s' is inside a compiled-in script package"),
+				*Export.ObjectName.ToString(), *ThisParent->GetPathName());
+			return nullptr;
+		}
+
 		if (!LoadClass->HasAnyClassFlags(CLASS_Intrinsic) || Cast<ULinkerPlaceholderExportObject>(ThisParent))
 		{
 #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
@@ -6612,6 +6670,17 @@ UObject* FLinkerLoad::CreateExport( int32 Index )
 				LoadErrors.Warning(FText::Format(LOCTEXT("CreateExportFailedToLoadOuter", "CreateExport: Failed to load Outer for resource '{ObjectName}': {OuterName}"), Arguments));
 			}
 
+			return nullptr;
+		}
+
+		// Content classes are always a UClass subclass (eg, UBlueprintGeneratedClass); a raw UClass could redefine native reflected layouts
+		if (UE::Private::bRejectRawClassExports
+			&& !LinkerRoot->HasAnyPackageFlags(PKG_CompiledIn)
+			&& LoadClass == UClass::StaticClass())
+		{
+			Export.bExportLoadFailed = true;
+			UE_ASSET_LOG(LogLinker, Error, PackagePath, TEXT("CreateExport: Refusing to load export '%s' because it is a raw UClass, which cannot be defined by a content package"),
+				*Export.ObjectName.ToString());
 			return nullptr;
 		}
 

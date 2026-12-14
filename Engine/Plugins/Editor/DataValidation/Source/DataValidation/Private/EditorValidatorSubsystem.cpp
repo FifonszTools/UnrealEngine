@@ -58,6 +58,22 @@ namespace UE::DataValidation
 		Stats.NumWarnings += static_cast<int32>(InContext.GetNumWarnings() - InNumWarningsBefore);
 	}
 
+	static bool bLockValidatorsDuringCook = true;
+	static FAutoConsoleVariableRef CVarLockValidatorsDuringCook(
+		TEXT("EditorValidator.LockValidatorsDuringCook"),
+		bLockValidatorsDuringCook,
+		TEXT("When true, validators cannot be removed while a cook that runs asset validation is in progress. This stops content that is loaded by the cook from unregistering the validators that are about to validate it."));
+
+	// True between CookStarted and CookFinished for a cook that runs asset validation
+	static bool bIsCookRunningAssetValidation = false;
+	static FDelegateHandle CookStartedHandle;
+	static FDelegateHandle CookFinishedHandle;
+
+	static bool AreValidatorsLocked()
+	{
+		return bLockValidatorsDuringCook && bIsCookRunningAssetValidation;
+	}
+
 	static int32 AssetValidationBatchSize = 50;
 	static FAutoConsoleVariableRef CVarAssetValidationBatchSize(
 		TEXT("EditorValidator.AssetValidationBatchSize"),
@@ -478,6 +494,16 @@ bool UEditorValidatorSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 
 void UEditorValidatorSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
+	// Track whether a cook that runs asset validation is in progress, so that the validator set can be locked for its duration
+	UE::DataValidation::CookStartedHandle = UE::Cook::FDelegates::CookStarted.AddLambda([](UE::Cook::ICookInfo& CookInfo)
+	{
+		UE::DataValidation::bIsCookRunningAssetValidation = EnumHasAnyFlags(CookInfo.GetCookValidationOptions(), UE::Cook::ECookValidationOptions::RunAssetValidation);
+	});
+	UE::DataValidation::CookFinishedHandle = UE::Cook::FDelegates::CookFinished.AddLambda([](UE::Cook::ICookInfo& CookInfo)
+	{
+		UE::DataValidation::bIsCookRunningAssetValidation = false;
+	});
+
 	// C++ registration
 	FCoreDelegates::GetOnPostEngineInit().AddUObject(this, &UEditorValidatorSubsystem::RegisterNativeValidators);
 
@@ -610,6 +636,12 @@ void UEditorValidatorSubsystem::RegisterBlueprintValidators()
 
 void UEditorValidatorSubsystem::Deinitialize()
 {
+	UE::Cook::FDelegates::CookStarted.Remove(UE::DataValidation::CookStartedHandle);
+	UE::Cook::FDelegates::CookFinished.Remove(UE::DataValidation::CookFinishedHandle);
+	UE::DataValidation::CookStartedHandle.Reset();
+	UE::DataValidation::CookFinishedHandle.Reset();
+	UE::DataValidation::bIsCookRunningAssetValidation = false;
+
 	CleanupValidators();
 
 	// Unregister to SCC pre-submit callback
@@ -668,6 +700,12 @@ void UEditorValidatorSubsystem::RemoveValidator(UEditorValidatorBase* InValidato
 {
 	if (InValidator)
 	{
+		if (UE::DataValidation::AreValidatorsLocked())
+		{
+			UE_LOGFMT(LogContentValidation, Error, "Refused to remove validator {ValidatorClass}: validators cannot be removed while a cook is running asset validation", FTopLevelAssetPath(InValidator->GetClass()));
+			return;
+		}
+
 		UE_LOGFMT(LogContentValidation, Log, "Explicitly removing custom validator {ValidatorClass}", FTopLevelAssetPath(InValidator->GetClass()));
 		RemoveValidator_Internal(InValidator);
 	}
@@ -675,6 +713,12 @@ void UEditorValidatorSubsystem::RemoveValidator(UEditorValidatorBase* InValidato
 
 void UEditorValidatorSubsystem::RemoveValidator(const FTopLevelAssetPath& InValidatorClass)
 {
+	if (UE::DataValidation::AreValidatorsLocked())
+	{
+		UE_LOGFMT(LogContentValidation, Error, "Refused to remove validator {ValidatorClass}: validators cannot be removed while a cook is running asset validation", InValidatorClass);
+		return;
+	}
+
 	UE_LOGFMT(LogContentValidation, Log, "Explicitly removing custom validator {ValidatorClass}", InValidatorClass);
 	RemoveValidator_Internal(InValidatorClass);
 }
