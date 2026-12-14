@@ -165,13 +165,20 @@ void FMusicClockTriggers::Update(const FMusicClockTriggerState& State)
 
 	const ISongMapEvaluator& Maps = *State.Maps;
 	const int32 CurrentTick = FMath::FloorToInt32(Maps.MsToTick(State.CurrentPos->SecondsIncludingCountIn * 1000.0f));
-	const TOptional<int32> PreviousTick = LastUpdateTick;
+	const TOptional<int32> LastTickReached = LastUpdateTick;
+	const TOptional<int32> PreviousTick = PendingSeekTick ? *PendingSeekTick - 1 : LastUpdateTick;
 
-	// Always advance LastUpdateTick even if there are no triggers, so we have proper previous frame data when a trigger is added.
-	// Held when the position moves back without a seek or a loop, so the ticks it moves back over don't fire again.
-	if (!LastUpdateTick || State.bSeeked || State.bLooped || CurrentTick > *LastUpdateTick)
+	// Always track the ticks even if there are no triggers, so we have proper previous frame data when a trigger is added.
+	if (State.ClockState == EMusicClockState::Running)
 	{
-		LastUpdateTick = CurrentTick;
+		// Held when the position moves back without a seek or a loop, so the ticks it moves back over don't fire again.
+		const bool bReachedCurrentTick = !PreviousTick || State.bSeeked || State.bLooped || CurrentTick > *PreviousTick;
+		LastUpdateTick = bReachedCurrentTick ? CurrentTick : PreviousTick;
+		PendingSeekTick.Reset();
+	}
+	else if (!PreviousTick || State.bSeeked)
+	{
+		PendingSeekTick = CurrentTick;
 	}
 
 	if (SubdivisionBatches.IsEmpty() && TimestampTriggers.IsEmpty())
@@ -183,7 +190,7 @@ void FMusicClockTriggers::Update(const FMusicClockTriggerState& State)
 
 	// Breaks down the elapsed time into a set of events that affects triggers.
 	FElapsedEvents Events;
-	ResolveElapsedEvents(Maps, State, PreviousTick, CurrentTick, LastTimeSignature, Events);
+	ResolveElapsedEvents(Maps, State, LastTickReached, PreviousTick, CurrentTick, LastTimeSignature, Events);
 	if (Events.IsEmpty())
 	{
 		return;
@@ -235,6 +242,7 @@ void FMusicClockTriggers::Update(const FMusicClockTriggerState& State)
 void FMusicClockTriggers::ResetPosition()
 {
 	LastUpdateTick.Reset();
+	PendingSeekTick.Reset();
 	LastTimeSignature.Reset();
 }
 
@@ -257,13 +265,22 @@ void FMusicClockTriggers::PruneTriggers()
 void FMusicClockTriggers::ResolveElapsedEvents(
 	const ISongMapEvaluator& Maps,
 	const FMusicClockTriggerState& State,
+	TOptional<int32> LastTickReached,
 	TOptional<int32> PreviousTick,
 	int32 CurrentTick,
 	TOptional<FTimeSignature>& InOutTimeSignature,
 	FElapsedEvents& OutEvents)
 {
+	// Like the MIDI clock, which only advances while playing, but seeks in any state.
+	const bool bAdvancing = State.ClockState == EMusicClockState::Running;
+
 	if (PreviousTick && !State.bSeeked)
 	{
+		if (!bAdvancing)
+		{
+			return;
+		}
+
 		const int32 LastTick = *PreviousTick;
 		if (!State.bLooped)
 		{
@@ -289,12 +306,23 @@ void FMusicClockTriggers::ResolveElapsedEvents(
 
 	// Starting counts as a seek from before the song's first tick. So does a loop without a region that holds both
 	// positions, since the ticks either side of the wrap are unknown.
-	OutEvents.Emplace(TInPlaceType<FSeek>(), FSeek{ PreviousTick.Get(-1), CurrentTick });
+	OutEvents.Emplace(TInPlaceType<FSeek>(), FSeek{ LastTickReached.Get(-1), CurrentTick });
 
 	// The MIDI clock would report the meter it lands in as a change, which moves the grid to the seek tick. A game clock
 	// can start anywhere in a song, so the grid lines up to the bar instead.
 	InOutTimeSignature.Reset();
-	AppendAdvance(Maps, CurrentTick, CurrentTick, InOutTimeSignature, OutEvents);
+
+	// A clock that isn't advancing reaches the tick it landed on with its first advance.
+	if (bAdvancing)
+	{
+		AppendAdvance(Maps, CurrentTick, CurrentTick, InOutTimeSignature, OutEvents);
+	}
+	else if (!Maps.BarMapIsEmpty())
+	{
+		// Taken now, so a meter that changes before the clock continues is still a change, as the MIDI clock reports
+		// a change of song maps while paused.
+		InOutTimeSignature = *Maps.GetTimeSignatureAtTick(CurrentTick);
+	}
 }
 
 void FMusicClockTriggers::AppendAdvance(

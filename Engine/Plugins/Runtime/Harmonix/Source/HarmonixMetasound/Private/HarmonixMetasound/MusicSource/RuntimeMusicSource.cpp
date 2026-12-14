@@ -86,13 +86,13 @@ Harmonix::ESourceState URuntimeMusicSource::GetSourceState() const
 	return Harmonix::ESourceState::Stopped;
 }
 
-Harmonix::ESourceEvent URuntimeMusicSource::GetLatestSourceEvent() const
+Harmonix::FSourceTransition URuntimeMusicSource::GetLatestTransition() const
 {
 	if (TimeSource)
 	{
-		return TimeSource->GetLatestSourceEvent();
+		return TimeSource->GetLatestTransition();
 	}
-	return Harmonix::ESourceEvent::None;
+	return {};
 }
 
 const TOptional<FMidiSongPos>& URuntimeMusicSource::TryGetCurrentSongPos() const
@@ -117,16 +117,6 @@ float URuntimeMusicSource::GetCurrentSpeed() const
 		return TimeSource->GetSpeed();
 	}
 	return 1.0f;
-}
-
-bool URuntimeMusicSource::LoopedThisFrame() const
-{
-	return TimeSource && TimeSource->GetLatestSourceEvent() == Harmonix::ESourceEvent::Loop;
-}
-
-bool URuntimeMusicSource::SeekedThisFrame() const
-{
-	return TimeSource && TimeSource->GetLatestSourceEvent() == Harmonix::ESourceEvent::Seek;
 }
 
 TOptional<Harmonix::FMusicTimeRange> URuntimeMusicSource::GetLoopRegion() const
@@ -278,7 +268,10 @@ void URuntimeMusicSource::Update()
 
 	TimeSource->Update();
 
-	if (TimeSource->GetCurrentSourceState() != Harmonix::ESourceState::Running)
+	// A paused source holds its position until a seek moves it.
+	const Harmonix::FSourceTransition Transition = TimeSource->GetLatestTransition();
+	const bool bSeekedWhilePaused = Transition.To == Harmonix::ESourceState::Paused && Transition.Jump == Harmonix::ESourceJump::Seek;
+	if (TimeSource->GetCurrentSourceState() != Harmonix::ESourceState::Running && !bSeekedWhilePaused)
 	{
 		return;
 	}
@@ -291,7 +284,7 @@ void URuntimeMusicSource::Update()
 
 	PrevPos = CurrentPos;
 
-	// The time source owns loop enforcement. It wraps its own time and emits the Loop event.
+	// The time source owns loop enforcement. It wraps its own time and reports ESourceJump::Loop,
 	// so GetCurrentTime() is already within the loop region here. No wrapping needed.
 	double SourceTimeSeconds = TimeSource->GetCurrentTime();
 	float SourceTimeMs = static_cast<float>(SourceTimeSeconds * 1000.0);

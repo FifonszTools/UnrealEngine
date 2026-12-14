@@ -64,15 +64,12 @@ public:
 	virtual void Stop() override;
 
 	virtual Harmonix::ESourceState GetSourceState() const override;
-	virtual Harmonix::ESourceEvent GetLatestSourceEvent() const override;
+	virtual Harmonix::FSourceTransition GetLatestTransition() const override;
 
 	virtual const TOptional<FMidiSongPos>& TryGetCurrentSongPos() const override;
 	virtual const TOptional<FMidiSongPos>& TryGetPreviousSongPos() const override;
 	virtual const ISongMapEvaluator* GetCurrentSongMapEvaluator() const override;
 	virtual float GetCurrentSpeed() const override;
-
-	virtual bool LoopedThisFrame() const override;
-	virtual bool SeekedThisFrame() const override;
 
 	virtual TOptional<Harmonix::FMusicTimeRange> GetLoopRegion() const override;
 

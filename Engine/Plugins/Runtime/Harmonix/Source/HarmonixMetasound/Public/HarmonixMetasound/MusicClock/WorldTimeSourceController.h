@@ -2,8 +2,8 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #pragma once
 
+#include "Misc/Optional.h"
 #include "TimeSource.h"
-#include "TransportContoller.h"
 #include "UObject/WeakObjectPtr.h"
 #include "HarmonixMidi/MusicTimeRange.h"
 
@@ -34,7 +34,7 @@ public:
 
 	UE_API virtual ESourceState GetCurrentSourceState() const override;
 
-	UE_API virtual ESourceEvent GetLatestSourceEvent() const override;
+	UE_API virtual FSourceTransition GetLatestTransition() const override;
 
 	UE_API virtual double GetCurrentTime() const override;
 
@@ -43,10 +43,20 @@ public:
 	/** Set the playback speed multiplier. Clamped to [0.01, 10.0]. */
 	UE_API void SetSpeed(float InSpeed);
 
-	/** Start playback from the given time in seconds. */
+	// Transport requests apply in call order, and the next Update commits where they leave the source,
+	// reporting one transition for the whole frame. Moving the time of a running or paused source,
+	// even by Stop then Start, is reported as a Seek.
+
+	/** Start playback from the given time in seconds. Does nothing unless the source is stopped. */
 	UE_API void Start(float StartTime = 0.0f);
+
+	/** Stop playback and rewind to the beginning. */
 	UE_API void Stop();
+
+	/** Pause playback, holding the current time. Does nothing unless the source is running. */
 	UE_API void Pause();
+
+	/** Resume playback from the held time. Does nothing unless the source is paused. */
 	UE_API void Continue();
 
 	// ITimeSource optional transport
@@ -60,7 +70,7 @@ public:
 	/** Seek to an absolute time position in seconds. */
 	UE_API void Seek(float InSeekTime);
 
-	// ITimeSource looping: wrap RunTimeSeconds within the region and emit ESourceEvent::Loop.
+	// ITimeSource looping: wrap RunTimeSeconds within the region and report ESourceJump::Loop.
 	UE_API virtual void RequestSetLoop(float StartSeconds, float LengthSeconds) override;
 	UE_API virtual void RequestClearLoop() override;
 	UE_API virtual TOptional<FTimeRange> GetLoopRange() const override;
@@ -75,13 +85,24 @@ protected:
 
 private:
 
+	/** The requested transport state since the last Update. */
+	struct FPendingTransport
+	{
+		ESourceState State = ESourceState::Stopped;
+
+		/** Set when a request moved the position. */
+		TOptional<double> TimeSeconds;
+	};
+
+	/** The pending transport, starting from the committed state for the first request since the last Update. */
+	FPendingTransport& GetPendingTransport();
+
 	float Speed = 1.0f;
 	double RunTimeSeconds = 0.0;
-	double SeekRequestTime = 0.0;
 
 	TOptional<FTimeRange> LoopRangeSeconds;
-	ETransportRequest TransportRequest = ETransportRequest::None;
-	ESourceEvent LatestSourceEvent = ESourceEvent::None;
+	TOptional<FPendingTransport> PendingTransport;
+	FSourceTransition LatestTransition;
 	ESourceState CurrentSourceState = ESourceState::Stopped;
 
 	FWeakObjectPtr ContextObj;

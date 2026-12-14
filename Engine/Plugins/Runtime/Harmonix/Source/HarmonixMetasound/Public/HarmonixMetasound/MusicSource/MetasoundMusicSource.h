@@ -121,16 +121,13 @@ public:
 	virtual void Stop() override;
 
 	virtual Harmonix::ESourceState GetSourceState() const override;
-	virtual Harmonix::ESourceEvent GetLatestSourceEvent() const override;
+	virtual Harmonix::FSourceTransition GetLatestTransition() const override;
 
 	virtual const TOptional<FMidiSongPos>& TryGetCurrentSongPos() const override;
 	virtual const TOptional<FMidiSongPos>& TryGetCurrentRawSongPos() const override;
 	virtual const TOptional<FMidiSongPos>& TryGetPreviousSongPos() const override;
 	virtual const ISongMapEvaluator* GetCurrentSongMapEvaluator() const override;
 	virtual float GetCurrentSpeed() const override;
-
-	virtual bool LoopedThisFrame() const override;
-	virtual bool SeekedThisFrame() const override;
 
 	virtual TOptional<Harmonix::FMusicTimeRange> GetLoopRegion() const override;
 	virtual void SetLoopRegion(int32 StartBar, int32 NumBars) override;
@@ -183,6 +180,9 @@ private:
 
 	/** Cached source state, derived from clock history transport each frame. */
 	Harmonix::ESourceState CachedSourceState = Harmonix::ESourceState::Stopped;
+
+	/** CachedSourceState before the last Update or Disconnect. */
+	Harmonix::ESourceState PrevSourceState = Harmonix::ESourceState::Stopped;
 
 	bool bSeekDetected = false;
 	bool bLoopDetected = false;

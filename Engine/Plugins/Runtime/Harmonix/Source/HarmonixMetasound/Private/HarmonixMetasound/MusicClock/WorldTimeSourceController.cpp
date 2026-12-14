@@ -39,61 +39,40 @@ void Harmonix::FWorldTimeSourceController::Update()
 {
 	double DeltaTime = GetDeltaTime() * Speed;
 
-	LatestSourceEvent = ESourceEvent::None;
+	const ESourceState PrevState = CurrentSourceState;
+	ESourceJump Jump = ESourceJump::None;
 
-	switch (TransportRequest)
+	if (PendingTransport)
 	{
-	default:
-		break;
-	case ETransportRequest::Stop:
-		CurrentSourceState = ESourceState::Stopped;
-		LatestSourceEvent = ESourceEvent::Stop;
-		RunTimeSeconds = 0.0;
-		break;
-	case ETransportRequest::Play:
-		if (CurrentSourceState == ESourceState::Stopped)
+		CurrentSourceState = PendingTransport->State;
+		if (PendingTransport->TimeSeconds)
 		{
-			RunTimeSeconds = SeekRequestTime;
-			CurrentSourceState = ESourceState::Running;
-			LatestSourceEvent = ESourceEvent::Start;
+			RunTimeSeconds = *PendingTransport->TimeSeconds;
+
+			// Observers only see where the frame ends, so any explicit time change between playing states is a seek (e.g. Stop then Start).
+			if (PrevState != ESourceState::Stopped && CurrentSourceState != ESourceState::Stopped)
+			{
+				Jump = ESourceJump::Seek;
+			}
 		}
-		break;
-	case ETransportRequest::Pause:
-		if (CurrentSourceState == ESourceState::Running)
-		{
-			CurrentSourceState = ESourceState::Paused;
-			LatestSourceEvent = ESourceEvent::Pause;
-		}
-		break;
-	case ETransportRequest::Continue:
-		if (CurrentSourceState == ESourceState::Paused)
-		{
-			CurrentSourceState = ESourceState::Running;
-			LatestSourceEvent = ESourceEvent::Continue;
-		}
-		break;
-	case ETransportRequest::Seek:
-		if (CurrentSourceState != ESourceState::Stopped)
-		{
-			RunTimeSeconds = SeekRequestTime;
-			LatestSourceEvent = ESourceEvent::Seek;
-		}
-		break;
+
+		PendingTransport.Reset();
 	}
-	
-	if (CurrentSourceState == ESourceState::Running && LatestSourceEvent == ESourceEvent::None)
+
+	// Requests that cancel out, such as Pause then Continue, leave the source advancing as usual.
+	const bool bRunningThroughout = PrevState == ESourceState::Running && CurrentSourceState == ESourceState::Running;
+	if (bRunningThroughout && Jump == ESourceJump::None)
 	{
 		RunTimeSeconds += DeltaTime;
-		LatestSourceEvent = ESourceEvent::Advance;
 
 		if (LoopRangeSeconds.IsSet() && RunTimeSeconds >= LoopRangeSeconds->GetEnd())
 		{
 			RunTimeSeconds = LoopRangeSeconds->WrapTimeToRange(RunTimeSeconds);
-			LatestSourceEvent = ESourceEvent::Loop;
+			Jump = ESourceJump::Loop;
 		}
 	}
 
-	TransportRequest = ETransportRequest::None;
+	LatestTransition = { PrevState, CurrentSourceState, Jump };
 }
 
 Harmonix::ESourceState Harmonix::FWorldTimeSourceController::GetCurrentSourceState() const
@@ -101,9 +80,9 @@ Harmonix::ESourceState Harmonix::FWorldTimeSourceController::GetCurrentSourceSta
 	return CurrentSourceState;
 }
 
-Harmonix::ESourceEvent Harmonix::FWorldTimeSourceController::GetLatestSourceEvent() const
+Harmonix::FSourceTransition Harmonix::FWorldTimeSourceController::GetLatestTransition() const
 {
-	return LatestSourceEvent;
+	return LatestTransition;
 }
 
 double Harmonix::FWorldTimeSourceController::GetCurrentTime() const
@@ -134,31 +113,57 @@ void Harmonix::FWorldTimeSourceController::SetSpeed(float InSpeed)
 	Speed = FMath::Clamp(InSpeed, 0.01f, 10.0f);
 }
 
+Harmonix::FWorldTimeSourceController::FPendingTransport& Harmonix::FWorldTimeSourceController::GetPendingTransport()
+{
+	if (!PendingTransport)
+	{
+		PendingTransport.Emplace(FPendingTransport{ CurrentSourceState });
+	}
+	return *PendingTransport;
+}
+
 void Harmonix::FWorldTimeSourceController::Start(float InStartTime)
 {
-	SeekRequestTime = InStartTime;
-	TransportRequest = ETransportRequest::Play;
+	FPendingTransport& Pending = GetPendingTransport();
+	if (Pending.State == ESourceState::Stopped)
+	{
+		Pending.State = ESourceState::Running;
+		Pending.TimeSeconds = InStartTime;
+	}
 }
 
 void Harmonix::FWorldTimeSourceController::Stop()
 {
-	TransportRequest = ETransportRequest::Stop;
+	FPendingTransport& Pending = GetPendingTransport();
+	Pending.State = ESourceState::Stopped;
+	Pending.TimeSeconds = 0.0;
 }
 
 void Harmonix::FWorldTimeSourceController::Pause()
 {
-	TransportRequest = ETransportRequest::Pause;
+	FPendingTransport& Pending = GetPendingTransport();
+	if (Pending.State == ESourceState::Running)
+	{
+		Pending.State = ESourceState::Paused;
+	}
 }
 
 void Harmonix::FWorldTimeSourceController::Continue()
 {
-	TransportRequest = ETransportRequest::Continue;
+	FPendingTransport& Pending = GetPendingTransport();
+	if (Pending.State == ESourceState::Paused)
+	{
+		Pending.State = ESourceState::Running;
+	}
 }
 
 void Harmonix::FWorldTimeSourceController::Seek(float InSeekTime)
 {
-	TransportRequest = ETransportRequest::Seek;
-	SeekRequestTime = FMath::Max(InSeekTime, 0.0f);
+	FPendingTransport& Pending = GetPendingTransport();
+	if (Pending.State != ESourceState::Stopped)
+	{
+		Pending.TimeSeconds = FMath::Max(InSeekTime, 0.0f);
+	}
 }
 
 void Harmonix::FWorldTimeSourceController::RequestSetLoop(float StartSeconds, float LengthSeconds)

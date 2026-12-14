@@ -6,6 +6,7 @@
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Delegates/Delegate.h"
+#include "HarmonixMetasound/MusicClock/MusicClockState.h"
 #include "HarmonixMidi/BarMap.h"
 #include "HarmonixMidi/MidiSongPos.h"
 #include "HarmonixMidi/MusicTimeInterval.h"
@@ -76,6 +77,9 @@ struct FMusicClockTriggerState
 
 	/** The loop range the clock enforces. Unset when it does not loop. */
 	TOptional<Harmonix::FMusicTimeRange> LoopRegion;
+
+	/** The clock's state. Triggers only fire while advancing, but seeks can happen at any time including while paused. */
+	EMusicClockState ClockState = EMusicClockState::Stopped;
 
 	bool bSeeked = false;
 	bool bLooped = false;
@@ -195,9 +199,12 @@ private:
 
 	void PruneTriggers();
 
+	// LastTickReached starts a seek, and advancing continues from PreviousTick, which is one short of a seek made while
+	// the clock wasn't advancing.
 	static void ResolveElapsedEvents(
 		const ISongMapEvaluator& Maps,
 		const FMusicClockTriggerState& State,
+		TOptional<int32> LastTickReached,
 		TOptional<int32> PreviousTick,
 		int32 CurrentTick,
 		TOptional<FTimeSignature>& InOutTimeSignature,
@@ -225,6 +232,10 @@ private:
 
 	// The last tick the triggers were tested against. Unset while the clock has no position.
 	TOptional<int32> LastUpdateTick;
+
+	// Where a seek landed while the clock wasn't advancing. As for the MIDI clock, the next advance starts there, while
+	// a further seek still starts from LastUpdateTick.
+	TOptional<int32> PendingSeekTick;
 
 	// The meter the triggers were last tested in, which the MIDI clock reports a change from. Unset while there are no
 	// triggers, and after a seek, which lines the grids up to the meter it lands in.

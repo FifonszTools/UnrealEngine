@@ -5,8 +5,6 @@
 #include "Math/Vector.h"
 #include "HarmonixMidi/MusicTimeRange.h"
 
-#define UE_API HARMONIXMETASOUND_API
-
 namespace Harmonix
 {
 	enum class ESourceState : uint8
@@ -17,16 +15,27 @@ namespace Harmonix
 		Running
 	};
 
-	enum class ESourceEvent : uint8
+	/** A change of position that playback didn't reach by advancing. */
+	enum class ESourceJump : uint8
 	{
 		None,
-		Start,
-		Advance,
-		Stop,
-		Pause,
-		Continue,
+		/** Moved to a requested position. */
 		Seek,
+		/** Wrapped back to the start of the loop region. */
 		Loop
+	};
+
+	/**
+	 * How a source changed over one Update. Every transport request made in a frame folds into one
+	 * transition, so Pause then Seek reports Running to Paused with a Seek.
+	 */
+	struct FSourceTransition
+	{
+		ESourceState From = ESourceState::Stopped;
+		ESourceState To = ESourceState::Stopped;
+
+		/** None when starting or stopping, which move the position but are not jumps. */
+		ESourceJump Jump = ESourceJump::None;
 	};
 
 	/**
@@ -37,17 +46,6 @@ namespace Harmonix
 	public:
 		virtual ~ITimeSource() {}
 
-		/**
-		 * Determine the source event from a given state transition
-		 *
-		 * e.g. Stopped => Running, return ESourceEvent::Start
-		 * 
-		 * @param PrevState 
-		 * @param NewState 
-		 * @return The source event representing the state transition
-		 */
-		UE_API static ESourceEvent SourceEventFromStateTransition(ESourceState PrevState, ESourceState NewState);
-		
 		/** @return DisplayName of this time source for debugging */
 		virtual FString GetDisplayName() const = 0;
 
@@ -57,7 +55,7 @@ namespace Harmonix
 		/**
 		 * Used to update the time source once per frame
 		 *
-		 * CurrentTime, CurrentSourceState, and LatestSourceEvent
+		 * CurrentTime, CurrentSourceState, and LatestTransition
 		 * Should all be updated & valid for this frame when Update is called
 		 */
 		virtual void Update() = 0;
@@ -85,13 +83,9 @@ namespace Harmonix
 		virtual ESourceState GetCurrentSourceState() const = 0;
 
 		/**
-		 * Retrieve the latest "Event" from this source
-		 * Whether it "Advanced", "Stopped", "Continued", etc.
-		 * Also whether it "Seeked" or "Looped"
-		 *
-		 * @return The Latest Event of the Source
+		 * How the source changed over the last Update: its state before and after, and whether its time jumped.
 		 */
-		virtual ESourceEvent GetLatestSourceEvent() const = 0;
+		virtual FSourceTransition GetLatestTransition() const = 0;
 
 		// ---- Optional Transport ----
 		// Default implementations are no-ops. Override in time sources
@@ -110,7 +104,7 @@ namespace Harmonix
 
 		// ---- Optional Looping ----
 		// A looping time source wraps its own time within [StartSeconds, StartSeconds + LengthSeconds)
-		// and reports ESourceEvent::Loop on the frame it wraps. 
+		// and reports ESourceJump::Loop on the frame it wraps.
 
 		/**
 		 * Requesting a loop can "no-op" for sources that don't support direct loop control
@@ -130,5 +124,3 @@ namespace Harmonix
 		virtual TOptional<FTimeRange> GetLoopRange() const { return {}; }
 	};
 }
-
-#undef UE_API

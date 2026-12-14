@@ -61,8 +61,8 @@ public:
 	/** Get the current transport state of the source (Stopped, Preparing, Paused, Running). */
 	virtual Harmonix::ESourceState GetSourceState() const = 0;
 
-	/** Get the most recent source event for this frame (Start, Advance, Stop, Pause, Continue, Seek, Loop). */
-	virtual Harmonix::ESourceEvent GetLatestSourceEvent() const = 0;
+	/** How the source changed over its last Update: its state before and after, and whether its position jumped. */
+	virtual Harmonix::FSourceTransition GetLatestTransition() const = 0;
 
 	/** Whether the source is currently producing musical time. */
 	UFUNCTION(BlueprintCallable, Category = "MusicSource")
@@ -95,14 +95,6 @@ public:
 
 	/** The current playback speed multiplier. */
 	virtual float GetCurrentSpeed() const = 0;
-
-	// ---- Discontinuity Detection ----
-
-	/** Whether the source crossed a loop boundary this frame. */
-	virtual bool LoopedThisFrame() const = 0;
-
-	/** Whether the source performed a non-contiguous time jump (seek) this frame. */
-	virtual bool SeekedThisFrame() const = 0;
 
 	// ---- Loop Region ----
 	

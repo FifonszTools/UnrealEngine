@@ -272,6 +272,9 @@ protected:
 	// An anchored offset clock's jumps at its last lookup, so it flags a seek or loop when its own position reaches one.
 	TOptional<FMetasoundMusicSourceJumps> LastOffsetJumps;
 
+	/** Take the source's current position, offset arithmetically, and the seek or loop it reports. Unanchored clocks only. */
+	UE_API void FollowSourcePosition(const IMusicSource& Source, Harmonix::ESourceJump Jump);
+
 	/**
 	 * The song position RealTimeOffsetMs of real time from the source's current position, ParentPos, with loop wrapping.
 	 * The real-time offset is added as song time, which is exact only at speed 1. Unanchored clocks only.

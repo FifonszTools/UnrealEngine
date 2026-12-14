@@ -136,6 +136,7 @@ void UMusicClock::UpdateTriggers()
 	State.Maps = GetSongMaps();
 	State.CurrentPos = CurrentPos;
 	State.LoopRegion = GetLoopRegion();
+	State.ClockState = CachedClockState;
 	State.bSeeked = bSeekedThisFrame;
 	State.bLooped = bLoopedThisFrame;
 	Triggers.Update(State);
@@ -188,13 +189,13 @@ void UMusicClock::UpdateForGameFrame()
 	Harmonix::ESourceState SourceState = SourcePtr->GetSourceState();
 
 	// An anchored offset clock reads the song at its own time: its position, the jumps it crossed, and the transport,
-	// so a lagging clock plays on into a stop until it reaches it. Before the first anchor there was no song, so it
-	// is stopped and unset. Only a MetaSound source tracks anchors; any other offsets its position arithmetically.
+	// so a lagging clock plays on into a pause or stop until it reaches it. Before the first anchor there was no song,
+	// so it is stopped and unset. Only a MetaSound source tracks anchors; any other offsets its position arithmetically.
 	// TODO FORT-1201491 - put GetSongTimeAtPlatformTime on IMusicSource instead. URuntimeMusicSource could answer it too,
 	// wherever its ITimeSource can relate its own time to platform time.
 	const UMetasoundMusicSource* AnchoredSource = Cast<const UMetasoundMusicSource>(SourcePtr);
 	const bool bAnchoredOffset = RealTimeOffsetMs != 0.f && AnchoredSource
-		&& (SourceState == Harmonix::ESourceState::Running || SourceState == Harmonix::ESourceState::Stopped);
+		&& SourceState != Harmonix::ESourceState::Preparing;
 	const double NowSeconds = FPlatformTime::Seconds();
 	TOptional<FMetasoundMusicSourceTime> OffsetSongTime;
 	if (bAnchoredOffset)
@@ -246,36 +247,7 @@ void UMusicClock::UpdateForGameFrame()
 		}
 		else
 		{
-			bSeekedThisFrame = SourcePtr->SeekedThisFrame();
-
-			if (SourcePtr->GetLoopRegion())
-			{
-				if (bSeekedThisFrame)
-				{
-					// A seek re-enters the first-pass rule.
-					bSourceHasLooped = false;
-				}
-				else if (SourcePtr->LoopedThisFrame())
-				{
-					bSourceHasLooped = true;
-				}
-			}
-
-			if (RealTimeOffsetMs == 0.f)
-			{
-				CurrentPos = SourcePtr->TryGetCurrentSongPos();
-				bLoopedThisFrame = SourcePtr->LoopedThisFrame();
-			}
-			else if (const TOptional<FMidiSongPos> ParentPos = SourcePtr->TryGetCurrentSongPos())
-			{
-				CurrentPos = ComputeSongPosAtRealTimeOffset(SourcePtr, *ParentPos, bLoopedThisFrame);
-			}
-			else
-			{
-				// No parent time means no offset time either.
-				CurrentPos.Reset();
-				bLoopedThisFrame = false;
-			}
+			FollowSourcePosition(*SourcePtr, SourcePtr->GetLatestTransition().Jump);
 		}
 		LastOffsetJumps = OffsetSongTime ? OffsetSongTime->Jumps : TOptional<FMetasoundMusicSourceJumps>();
 	}
@@ -303,9 +275,17 @@ void UMusicClock::UpdateForGameFrame()
 	}
 	else // Paused
 	{
-		// When paused, keep current position frozen.
 		bLoopedThisFrame = false;
 		bSeekedThisFrame = false;
+
+		// The position holds unless the source seeks. An anchored clock lagging in a pause hasn't reached the source's
+		// jumps yet, so it holds regardless.
+		const Harmonix::ESourceJump Jump = SourcePtr->GetLatestTransition().Jump;
+		if (!bAnchoredOffset && Jump == Harmonix::ESourceJump::Seek)
+		{
+			PrevPos = CurrentPos;
+			FollowSourcePosition(*SourcePtr, Jump);
+		}
 	}
 
 	// Latched, not broadcast: every event this clock owes goes out in BroadcastEventsForGameFrame.
@@ -429,6 +409,40 @@ FString UMusicClock::GetDisplayName() const
 	return TEXT("UMusicClock (no source)");
 }
 #endif
+
+void UMusicClock::FollowSourcePosition(const IMusicSource& Source, Harmonix::ESourceJump Jump)
+{
+	bSeekedThisFrame = (Jump == Harmonix::ESourceJump::Seek);
+
+	if (Source.GetLoopRegion())
+	{
+		if (bSeekedThisFrame)
+		{
+			// A seek re-enters the first-pass rule.
+			bSourceHasLooped = false;
+		}
+		else if (Jump == Harmonix::ESourceJump::Loop)
+		{
+			bSourceHasLooped = true;
+		}
+	}
+
+	if (RealTimeOffsetMs == 0.f)
+	{
+		CurrentPos = Source.TryGetCurrentSongPos();
+		bLoopedThisFrame = Jump == Harmonix::ESourceJump::Loop;
+	}
+	else if (const TOptional<FMidiSongPos> ParentPos = Source.TryGetCurrentSongPos())
+	{
+		CurrentPos = ComputeSongPosAtRealTimeOffset(&Source, *ParentPos, bLoopedThisFrame);
+	}
+	else
+	{
+		// No parent time means no offset time either.
+		CurrentPos.Reset();
+		bLoopedThisFrame = false;
+	}
+}
 
 TOptional<FMidiSongPos> UMusicClock::ComputeSongPosAtRealTimeOffset(const IMusicSource* Source, const FMidiSongPos& ParentPos,
 	bool& bOutLooped) const

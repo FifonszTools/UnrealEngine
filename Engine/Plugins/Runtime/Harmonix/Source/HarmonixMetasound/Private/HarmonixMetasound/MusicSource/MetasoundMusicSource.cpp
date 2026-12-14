@@ -38,7 +38,12 @@ void UMetasoundMusicSource::Disconnect()
 	DetachAllCallbacks();
 	AudioComponentToWatch.Reset();
 	CurrentGeneratorHandle.Reset();
+
+	// Disconnecting is equivalent to a Stopped transition without a jump.
+	PrevSourceState = CachedSourceState;
 	CachedSourceState = Harmonix::ESourceState::Stopped;
+	bSeekDetected = false;
+	bLoopDetected = false;
 	CurrentPos.Reset();
 	PrevPos.Reset();
 	RawPos.Reset();
@@ -58,21 +63,19 @@ Harmonix::ESourceState UMetasoundMusicSource::GetSourceState() const
 	return CachedSourceState;
 }
 
-Harmonix::ESourceEvent UMetasoundMusicSource::GetLatestSourceEvent() const
+Harmonix::FSourceTransition UMetasoundMusicSource::GetLatestTransition() const
 {
-	if (CachedSourceState != Harmonix::ESourceState::Running)
-	{
-		return Harmonix::ESourceEvent::None;
-	}
-	if (bLoopDetected)
-	{
-		return Harmonix::ESourceEvent::Loop;
-	}
+	Harmonix::FSourceTransition Transition{ PrevSourceState, CachedSourceState };
 	if (bSeekDetected)
 	{
-		return Harmonix::ESourceEvent::Seek;
+		Transition.Jump = Harmonix::ESourceJump::Seek;
 	}
-	return Harmonix::ESourceEvent::Advance;
+	else if (bLoopDetected)
+	{
+		Transition.Jump = Harmonix::ESourceJump::Loop;
+	}
+
+	return Transition;
 }
 
 const TOptional<FMidiSongPos>& UMetasoundMusicSource::TryGetCurrentSongPos() const
@@ -103,16 +106,6 @@ const ISongMapEvaluator* UMetasoundMusicSource::GetCurrentSongMapEvaluator() con
 float UMetasoundMusicSource::GetCurrentSpeed() const
 {
 	return Speed;
-}
-
-bool UMetasoundMusicSource::LoopedThisFrame() const
-{
-	return bLoopDetected;
-}
-
-bool UMetasoundMusicSource::SeekedThisFrame() const
-{
-	return bSeekDetected;
 }
 
 TOptional<Harmonix::FMusicTimeRange> UMetasoundMusicSource::GetLoopRegion() const
@@ -233,6 +226,7 @@ void UMetasoundMusicSource::Update()
 		AttemptToConnect(AudioComponentToWatch.Get());
 	}
 
+	PrevSourceState = CachedSourceState;
 	bSeekDetected = false;
 	bLoopDetected = false;
 
@@ -246,26 +240,32 @@ void UMetasoundMusicSource::Update()
 	}
 
 	// Read the transport state out under the entry lock.
-	bool bMetasoundIsPlaying;
+	HarmonixMetasound::EMusicPlayerTransportState TransportState;
 	{
 		auto Entry = ClockHistory->PeekLastWritten();
-		bMetasoundIsPlaying = HarmonixMetasound::Analysis::IsTransportAdvancing(Entry->CurrentTransportState);
+		TransportState = Entry->CurrentTransportState;
 	}
 
-	if (bMetasoundIsPlaying)
+	if (HarmonixMetasound::Analysis::IsTransportAdvancing(TransportState))
 	{
 		CachedSourceState = Harmonix::ESourceState::Running;
 		PrevPos = CurrentPos;
 		RefreshFromHistory();
 	}
+	else if (TransportState == HarmonixMetasound::EMusicPlayerTransportState::Pausing
+		|| TransportState == HarmonixMetasound::EMusicPlayerTransportState::Paused)
+	{
+		// The history holds at a pause anchor, so this settles on where the graph paused. A seek made while paused
+		// only reaches the history when the clock next advances, so it shows up as the continue.
+		CachedSourceState = Harmonix::ESourceState::Paused;
+		PrevPos = CurrentPos;
+		RefreshFromHistory();
+	}
 	else
 	{
-		// Metasound exists but isn't playing
-		Harmonix::ESourceState PrevState = CachedSourceState;
 		CachedSourceState = Harmonix::ESourceState::Stopped;
 
-		// If we just transitioned to stopped, reset position
-		if (PrevState == Harmonix::ESourceState::Running)
+		if (PrevSourceState != Harmonix::ESourceState::Stopped)
 		{
 			CurrentPos.Reset();
 			PrevPos.Reset();

@@ -5,10 +5,12 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Components/AudioComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "HarmonixMetasound/MusicClock/MusicClock.h"
 #include "HarmonixMetasound/MusicClock/TimeSource.h"
+#include "HarmonixMetasound/MusicClock/WorldTimeSourceController.h"
 #include "HarmonixMetasound/MusicSource/MetasoundMusicSource.h"
 #include "HarmonixMetasound/MusicSource/MusicSource.h"
 #include "HarmonixMetasound/MusicSource/RuntimeMusicSource.h"
@@ -41,20 +43,16 @@ namespace HarmonixMetasound::MusicClock::Tests
 
 		virtual void Update() override
 		{
+			LatestTransition = { LatestTransition.To, State };
 			if (State == Harmonix::ESourceState::Running)
 			{
 				CurrentTime += DeltaTimeToApply;
-				LatestEvent = Harmonix::ESourceEvent::Advance;
-				
+
 				if (LoopRange.IsSet() && CurrentTime >= LoopRange->GetEnd())
 				{
 					CurrentTime = LoopRange->WrapTimeToRange(CurrentTime);
-					LatestEvent = Harmonix::ESourceEvent::Loop;
+					LatestTransition.Jump = Harmonix::ESourceJump::Loop;
 				}
-			}
-			else
-			{
-				LatestEvent = Harmonix::ESourceEvent::None;
 			}
 			DeltaTimeToApply = 0.0;
 		}
@@ -62,19 +60,17 @@ namespace HarmonixMetasound::MusicClock::Tests
 		virtual double GetCurrentTime() const override { return CurrentTime; }
 		virtual float GetSpeed() const override { return Speed; }
 		virtual Harmonix::ESourceState GetCurrentSourceState() const override { return State; }
-		virtual Harmonix::ESourceEvent GetLatestSourceEvent() const override { return LatestEvent; }
+		virtual Harmonix::FSourceTransition GetLatestTransition() const override { return LatestTransition; }
 
 		void Start()
 		{
 			CurrentTime = 0.0;
 			State = Harmonix::ESourceState::Running;
-			LatestEvent = Harmonix::ESourceEvent::Start;
 		}
 
 		void Stop()
 		{
 			State = Harmonix::ESourceState::Stopped;
-			LatestEvent = Harmonix::ESourceEvent::Stop;
 			CurrentTime = 0.0;
 		}
 
@@ -83,7 +79,6 @@ namespace HarmonixMetasound::MusicClock::Tests
 			if (State == Harmonix::ESourceState::Running)
 			{
 				State = Harmonix::ESourceState::Paused;
-				LatestEvent = Harmonix::ESourceEvent::Pause;
 			}
 		}
 
@@ -92,7 +87,6 @@ namespace HarmonixMetasound::MusicClock::Tests
 			if (State == Harmonix::ESourceState::Paused)
 			{
 				State = Harmonix::ESourceState::Running;
-				LatestEvent = Harmonix::ESourceEvent::Continue;
 			}
 		}
 
@@ -129,7 +123,7 @@ namespace HarmonixMetasound::MusicClock::Tests
 		double CurrentTime = 0.0;
 		double DeltaTimeToApply = 0.0;
 		Harmonix::ESourceState State = Harmonix::ESourceState::Stopped;
-		Harmonix::ESourceEvent LatestEvent = Harmonix::ESourceEvent::None;
+		Harmonix::FSourceTransition LatestTransition;
 
 		TOptional<Harmonix::FTimeRange> LoopRange;
 		bool bLoopEnabled = false;
@@ -149,14 +143,10 @@ namespace HarmonixMetasound::MusicClock::Tests
 
 		virtual void Update() override
 		{
+			LatestTransition = { LatestTransition.To, State };
 			if (State == Harmonix::ESourceState::Running)
 			{
 				CurrentTime += DeltaTimeToApply;
-				LatestEvent = Harmonix::ESourceEvent::Advance;
-			}
-			else
-			{
-				LatestEvent = Harmonix::ESourceEvent::None;
 			}
 			DeltaTimeToApply = 0.0;
 		}
@@ -164,13 +154,12 @@ namespace HarmonixMetasound::MusicClock::Tests
 		virtual double GetCurrentTime() const override { return CurrentTime; }
 		virtual float GetSpeed() const override { return 1.0f; }
 		virtual Harmonix::ESourceState GetCurrentSourceState() const override { return State; }
-		virtual Harmonix::ESourceEvent GetLatestSourceEvent() const override { return LatestEvent; }
+		virtual Harmonix::FSourceTransition GetLatestTransition() const override { return LatestTransition; }
 
 		void Start()
 		{
 			CurrentTime = 0.0;
 			State = Harmonix::ESourceState::Running;
-			LatestEvent = Harmonix::ESourceEvent::Start;
 		}
 
 		void AdvanceBy(double Seconds) { DeltaTimeToApply = Seconds; }
@@ -179,7 +168,7 @@ namespace HarmonixMetasound::MusicClock::Tests
 		double CurrentTime = 0.0;
 		double DeltaTimeToApply = 0.0;
 		Harmonix::ESourceState State = Harmonix::ESourceState::Stopped;
-		Harmonix::ESourceEvent LatestEvent = Harmonix::ESourceEvent::None;
+		Harmonix::FSourceTransition LatestTransition;
 	};
 
 	/** Helper to create a source + clock pair with default 120bpm 4/4 maps. */
@@ -626,7 +615,7 @@ namespace HarmonixMetasound::MusicClock::Tests
 
 	// =========================================================================
 	// A RuntimeMusicSource must report its loop state honestly. Loop enforcement
-	// lives on the ITimeSource: it wraps its own time and emits ESourceEvent::Loop.
+	// lives on the ITimeSource: it wraps its own time and reports ESourceJump::Loop.
 	// A time source that cannot enforce a loop leaves RequestSetLoop a no-op, so
 	// its time never wraps. GetLoopRegion() must reflect that — reporting the merely
 	// requested bar region as active would make consumers (e.g. the offset clock)
@@ -654,7 +643,7 @@ namespace HarmonixMetasound::MusicClock::Tests
 		TimeSource->AdvanceBy(6.0); // 6000ms, past the 4000ms loop end
 		Source->Update();
 
-		UTEST_EQUAL("Source did not loop this frame", Source->LoopedThisFrame(), false);
+		UTEST_EQUAL("Source did not loop this frame", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Loop, false);
 
 		const TOptional<FMidiSongPos> SongPos = Source->TryGetCurrentSongPos();
 		UTEST_TRUE("Position is set", SongPos.IsSet());
@@ -1058,22 +1047,28 @@ namespace HarmonixMetasound::MusicClock::Tests
 		Write(Now - 0.20, 10.00, true, {});
 		Write(Now - 0.15, 10.05, false, {});
 		Source->Update();
-		UTEST_FALSE("Attaching is not a seek", Source->SeekedThisFrame());
-		UTEST_FALSE("Attaching is not a loop", Source->LoopedThisFrame());
+		UTEST_FALSE("Attaching is not a seek", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Seek);
+		UTEST_FALSE("Attaching is not a loop", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Loop);
 		UTEST_TRUE("Anchored position is set", Source->TryGetCurrentSongPos().IsSet());
 
 		Write(Now - 0.10, 2.00, true, { 0, 1 });
 		Source->Update();
-		UTEST_TRUE("A loop count change is a loop", Source->LoopedThisFrame());
-		UTEST_FALSE("A loop is not a seek", Source->SeekedThisFrame());
+		UTEST_TRUE("A loop count change is a loop", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Loop);
+		UTEST_FALSE("A loop is not a seek", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Seek);
 
 		Source->Update();
-		UTEST_FALSE("Reported once", Source->LoopedThisFrame());
+		UTEST_FALSE("Reported once", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Loop);
 
 		Write(Now - 0.05, 50.00, true, { 1, 1 });
 		Source->Update();
-		UTEST_TRUE("A seek count change is a seek", Source->SeekedThisFrame());
-		UTEST_FALSE("A seek is not a loop", Source->LoopedThisFrame());
+		UTEST_TRUE("A seek count change is a seek", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Seek);
+		UTEST_FALSE("A seek is not a loop", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Loop);
+
+		Source->Disconnect();
+		const Harmonix::FSourceTransition Disconnected = Source->GetLatestTransition();
+		UTEST_EQUAL("Disconnecting leaves Running", Disconnected.From, Harmonix::ESourceState::Running);
+		UTEST_EQUAL("Disconnecting stops", Disconnected.To, Harmonix::ESourceState::Stopped);
+		UTEST_EQUAL("Stopping is no jump", Disconnected.Jump, Harmonix::ESourceJump::None);
 		return true;
 	}
 
@@ -1176,13 +1171,13 @@ namespace HarmonixMetasound::MusicClock::Tests
 
 		Looping.AnchorAt(3.80);
 		Source->Update();
-		UTEST_FALSE("Before the loop end, no loop", Source->LoopedThisFrame());
+		UTEST_FALSE("Before the loop end, no loop", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Loop);
 
 		// Past the loop end with no anchor after it yet, so the loop count has not changed. Long enough that the
 		// projection holds at its 250ms cap, 4.045, however long the sleep runs.
 		FPlatformProcess::Sleep(0.30f);
 		Source->Update();
-		UTEST_TRUE("The wrap is a loop", Source->LoopedThisFrame());
+		UTEST_TRUE("The wrap is a loop", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Loop);
 		const TOptional<FMidiSongPos> Wrapped = Source->TryGetCurrentSongPos();
 		UTEST_TRUE("Position is set", Wrapped.IsSet());
 		UTEST_NEARLY_EQUAL("Wrapped to just past the loop start", Wrapped->SecondsIncludingCountIn, 2.045f, 0.01f);
@@ -1191,8 +1186,8 @@ namespace HarmonixMetasound::MusicClock::Tests
 		const double Now = FPlatformTime::Seconds();
 		Looping.Write(Now - 0.005, 2.06, true, { 0, 1 });
 		Source->Update();
-		UTEST_FALSE("The count arriving is not another loop", Source->LoopedThisFrame());
-		UTEST_FALSE("Nor a seek", Source->SeekedThisFrame());
+		UTEST_FALSE("The count arriving is not another loop", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Loop);
+		UTEST_FALSE("Nor a seek", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Seek);
 		return true;
 	}
 
@@ -1214,7 +1209,7 @@ namespace HarmonixMetasound::MusicClock::Tests
 		// The driver at 4.30, past the loop end, and the clock half a second behind at 3.80.
 		Looping.AnchorAt(4.30, OneBeatBack);
 		Source->Update();
-		UTEST_FALSE("Before its own loop end, no loop", Source->LoopedThisFrame());
+		UTEST_FALSE("Before its own loop end, no loop", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Loop);
 		const TOptional<FMidiSongPos> Before = Source->TryGetCurrentSongPos();
 		UTEST_TRUE("Position is set", Before.IsSet());
 		UTEST_NEARLY_EQUAL("Not wrapped on the driver's tick", Before->SecondsIncludingCountIn, 3.80f, 0.05f);
@@ -1222,7 +1217,7 @@ namespace HarmonixMetasound::MusicClock::Tests
 		// Held at the 250ms cap: the driver at 4.545, the clock at 4.045.
 		FPlatformProcess::Sleep(0.30f);
 		Source->Update();
-		UTEST_TRUE("Its own wrap is a loop", Source->LoopedThisFrame());
+		UTEST_TRUE("Its own wrap is a loop", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Loop);
 		const TOptional<FMidiSongPos> Wrapped = Source->TryGetCurrentSongPos();
 		UTEST_TRUE("Position is set after the wrap", Wrapped.IsSet());
 		UTEST_NEARLY_EQUAL("Wrapped on the same frame", Wrapped->SecondsIncludingCountIn, 2.045f, 0.01f);
@@ -1260,7 +1255,7 @@ namespace HarmonixMetasound::MusicClock::Tests
 		// Past the 250ms cap, so the source holds at 3.745 and the lookahead at 4.045 however long the sleep runs.
 		FPlatformProcess::Sleep(0.30f);
 		Tick();
-		UTEST_FALSE("The source has not looped", Source->LoopedThisFrame());
+		UTEST_FALSE("The source has not looped", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Loop);
 		UTEST_TRUE("The lookahead has", OffsetClock->LoopedThisFrame());
 		return true;
 	}
@@ -1361,6 +1356,48 @@ namespace HarmonixMetasound::MusicClock::Tests
 	}
 
 	// =========================================================================
+	// A lagging clock plays on past the source's pause until it reaches it.
+	// =========================================================================
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FMusicClockLaggingIntoPauseTest,
+		"Harmonix.Metasound.MusicClock.UMusicClock.LaggingClockPlaysIntoAPause",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	bool FMusicClockLaggingIntoPauseTest::RunTest(const FString&)
+	{
+		FLoopingTestHistory Looping;
+		UMetasoundMusicSource* Source = NewObject<UMetasoundMusicSource>(GetTransientPackage());
+		FMetasoundMusicSourceTestAccess::SetClockHistory(*Source, Looping.History);
+
+		UMusicClock* LaggingClock = NewObject<UMusicClock>(GetTransientPackage());
+		LaggingClock->SetSource(TScriptInterface<IMusicSource>(Source), -100.f);
+
+		auto Tick = [Source, LaggingClock]()
+		{
+			++GFrameCounter;
+			Source->Update();
+			LaggingClock->UpdateForGameFrame();
+		};
+
+		const double Start = FPlatformTime::Seconds();
+		Looping.Write(Start - 0.300, 1.00, true, {});
+		Looping.Write(Start - 0.290, 1.01, false, {});
+		Tick();
+		UTEST_EQUAL("The lagging clock runs", LaggingClock->GetState(), EMusicClockState::Running);
+
+		// The pause, just ahead of now, so the lagging clock is short of it however late the Tick runs.
+		Looping.Write(FPlatformTime::Seconds() + 0.050, 1.40, false, {}, HarmonixMetasound::EMusicPlayerTransportState::Paused);
+		Tick();
+		UTEST_EQUAL("The source pauses", Source->GetSourceState(), Harmonix::ESourceState::Paused);
+		UTEST_EQUAL("The lagging clock plays on", LaggingClock->GetState(), EMusicClockState::Running);
+
+		FPlatformProcess::Sleep(0.20f);
+		Tick();
+		UTEST_EQUAL("It pauses once it reaches the pause", LaggingClock->GetState(), EMusicClockState::Paused);
+		UTEST_TRUE("And keeps its position", LaggingClock->TryGetCurrentSongPos().IsSet());
+		return true;
+	}
+
+	// =========================================================================
 	// Continuing advances like Playing, so a source reading it keeps running.
 	// =========================================================================
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -1382,6 +1419,145 @@ namespace HarmonixMetasound::MusicClock::Tests
 	}
 
 	// =========================================================================
+	// A paused graph is a paused source holding its position, and a seek made in the pause arrives with the continue.
+	// =========================================================================
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FMetasoundMusicSourcePausedTest,
+		"Harmonix.Metasound.MusicClock.UMetasoundMusicSource.PausedIsPaused",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	bool FMetasoundMusicSourcePausedTest::RunTest(const FString&)
+	{
+		using HarmonixMetasound::EMusicPlayerTransportState;
+		FLoopingTestHistory Looping;
+		UMetasoundMusicSource* Source = NewObject<UMetasoundMusicSource>(GetTransientPackage());
+		FMetasoundMusicSourceTestAccess::SetClockHistory(*Source, Looping.History);
+
+		auto TestTransition = [this, Source](const TCHAR* What, Harmonix::ESourceState From, Harmonix::ESourceState To,
+			Harmonix::ESourceJump Jump)
+		{
+			const Harmonix::FSourceTransition Transition = Source->GetLatestTransition();
+			TestEqual(FString::Printf(TEXT("%s: from"), What), Transition.From, From);
+			TestEqual(FString::Printf(TEXT("%s: to"), What), Transition.To, To);
+			TestTrue(FString::Printf(TEXT("%s: jump"), What), Transition.Jump == Jump);
+		};
+
+		Looping.AnchorAt(1.00);
+		Source->Update();
+		UTEST_EQUAL("Playing runs", Source->GetSourceState(), Harmonix::ESourceState::Running);
+
+		Looping.Write(FPlatformTime::Seconds() - 0.005, 1.50, false, {}, EMusicPlayerTransportState::Paused);
+		Source->Update();
+		TestTransition(TEXT("Pausing"), Harmonix::ESourceState::Running, Harmonix::ESourceState::Paused, Harmonix::ESourceJump::None);
+		const TOptional<FMidiSongPos> Paused = Source->TryGetCurrentSongPos();
+		UTEST_TRUE("Paused with a position", Paused.IsSet());
+		UTEST_NEARLY_EQUAL("Where the graph paused", Paused->SecondsIncludingCountIn, 1.50f, 0.01f);
+
+		FPlatformProcess::Sleep(0.05f);
+		Source->Update();
+		TestTransition(TEXT("Staying paused"), Harmonix::ESourceState::Paused, Harmonix::ESourceState::Paused, Harmonix::ESourceJump::None);
+		UTEST_NEARLY_EQUAL("The position holds", Source->TryGetCurrentSongPos()->SecondsIncludingCountIn, 1.50f, 0.01f);
+
+		Looping.Write(FPlatformTime::Seconds() - 0.005, 1.50, false, {}, EMusicPlayerTransportState::Continuing);
+		Source->Update();
+		TestTransition(TEXT("Continuing"), Harmonix::ESourceState::Paused, Harmonix::ESourceState::Running, Harmonix::ESourceJump::None);
+
+		Looping.Write(FPlatformTime::Seconds() - 0.005, 1.60, false, {}, EMusicPlayerTransportState::Paused);
+		Source->Update();
+
+		Looping.Write(FPlatformTime::Seconds() - 0.005, 3.00, true, { 1, 0 }, EMusicPlayerTransportState::Continuing);
+		Source->Update();
+		TestTransition(TEXT("Continuing after a paused seek"), Harmonix::ESourceState::Paused, Harmonix::ESourceState::Running, Harmonix::ESourceJump::Seek);
+
+		Looping.Write(FPlatformTime::Seconds() - 0.005, 3.20, false, { 1, 0 }, EMusicPlayerTransportState::Paused);
+		Source->Update();
+		Looping.Write(FPlatformTime::Seconds() - 0.005, 3.20, true, { 1, 0 }, EMusicPlayerTransportState::Stopping);
+		Source->Update();
+		TestTransition(TEXT("Stopping from a pause"), Harmonix::ESourceState::Paused, Harmonix::ESourceState::Stopped, Harmonix::ESourceJump::None);
+		UTEST_FALSE("Drops the position", Source->TryGetCurrentSongPos().IsSet());
+		return true;
+	}
+
+	// =========================================================================
+	// A restart is no jump, even when the graph seeked or looped while it was stopped.
+	// =========================================================================
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FMetasoundMusicSourceRestartTest,
+		"Harmonix.Metasound.MusicClock.UMetasoundMusicSource.RestartingIsNoJump",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	bool FMetasoundMusicSourceRestartTest::RunTest(const FString&)
+	{
+		using HarmonixMetasound::EMusicPlayerTransportState;
+		FLoopingTestHistory Looping;
+		UMetasoundMusicSource* Source = NewObject<UMetasoundMusicSource>(GetTransientPackage());
+		FMetasoundMusicSourceTestAccess::SetClockHistory(*Source, Looping.History);
+
+		Looping.AnchorAt(1.00);
+		Source->Update();
+		Looping.Write(FPlatformTime::Seconds() - 0.005, 1.20, false, {}, EMusicPlayerTransportState::Stopping);
+		Source->Update();
+		UTEST_EQUAL("Stopped", Source->GetSourceState(), Harmonix::ESourceState::Stopped);
+
+		Looping.Write(FPlatformTime::Seconds() - 0.005, 0.50, true, { 1, 1 });
+		Source->Update();
+		const Harmonix::FSourceTransition Restart = Source->GetLatestTransition();
+		UTEST_EQUAL("Restarting leaves Stopped", Restart.From, Harmonix::ESourceState::Stopped);
+		UTEST_EQUAL("Restarting runs", Restart.To, Harmonix::ESourceState::Running);
+		UTEST_EQUAL("Restarting is no jump", Restart.Jump, Harmonix::ESourceJump::None);
+		UTEST_TRUE("With a position", Source->TryGetCurrentSongPos().IsSet());
+		return true;
+	}
+
+	// =========================================================================
+	// Watching an audio component without a clock history is Preparing, and so is losing the history. A clock on it is
+	// stopped with no position, until the history arrives.
+	// =========================================================================
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FMetasoundMusicSourcePreparingTest,
+		"Harmonix.Metasound.MusicClock.UMetasoundMusicSource.PreparingUntilTheHistoryArrives",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	bool FMetasoundMusicSourcePreparingTest::RunTest(const FString&)
+	{
+		FLoopingTestHistory Looping;
+		UMetasoundMusicSource* Source = NewObject<UMetasoundMusicSource>(GetTransientPackage());
+		UMusicClock* Clock = NewObject<UMusicClock>(GetTransientPackage());
+		Clock->SetSource(TScriptInterface<IMusicSource>(Source), 0.f);
+
+		auto Tick = [Source, Clock]()
+		{
+			++GFrameCounter;
+			Source->Update();
+			Clock->UpdateForGameFrame();
+		};
+
+		// No MetaSound on it, so the source watches the component without ever getting a history from it.
+		UAudioComponent* AudioComponent = NewObject<UAudioComponent>(GetTransientPackage());
+		Source->ConnectToAudioComponent(AudioComponent, TEXT("Midi Clock"));
+		Tick();
+		UTEST_EQUAL("Watching with no history is Preparing", Source->GetSourceState(), Harmonix::ESourceState::Preparing);
+		UTEST_EQUAL("Starting to prepare is from Stopped", Source->GetLatestTransition().From, Harmonix::ESourceState::Stopped);
+		UTEST_EQUAL("The clock is stopped", Clock->GetState(), EMusicClockState::Stopped);
+		UTEST_FALSE("With no position", Clock->TryGetCurrentSongPos().IsSet());
+
+		FMetasoundMusicSourceTestAccess::SetClockHistory(*Source, Looping.History);
+		Looping.AnchorAt(1.00);
+		Tick();
+		const Harmonix::FSourceTransition Ready = Source->GetLatestTransition();
+		UTEST_EQUAL("The history arriving leaves Preparing", Ready.From, Harmonix::ESourceState::Preparing);
+		UTEST_EQUAL("And runs", Ready.To, Harmonix::ESourceState::Running);
+		UTEST_EQUAL("Without a jump", Ready.Jump, Harmonix::ESourceJump::None);
+		UTEST_EQUAL("The clock runs", Clock->GetState(), EMusicClockState::Running);
+		UTEST_TRUE("With a position", Clock->TryGetCurrentSongPos().IsSet());
+
+		FMetasoundMusicSourceTestAccess::SetClockHistory(*Source, nullptr);
+		Tick();
+		UTEST_EQUAL("Losing the history is Preparing", Source->GetSourceState(), Harmonix::ESourceState::Preparing);
+		UTEST_EQUAL("From Running", Source->GetLatestTransition().From, Harmonix::ESourceState::Running);
+		UTEST_EQUAL("The clock stops", Clock->GetState(), EMusicClockState::Stopped);
+		UTEST_FALSE("And drops its position", Clock->TryGetCurrentSongPos().IsSet());
+		return true;
+	}
+
+	// =========================================================================
 	// A new loop region the position is already past is not a loop: passes compare only under one region.
 	// =========================================================================
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -1396,13 +1572,179 @@ namespace HarmonixMetasound::MusicClock::Tests
 
 		Looping.AnchorAt(3.50);
 		Source->Update();
-		UTEST_FALSE("Inside the loop, no loop", Source->LoopedThisFrame());
+		UTEST_FALSE("Inside the loop, no loop", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Loop);
 
 		// Loop 1s to 2s now, which 3.5 is well past.
 		const int32 OneSecondTicks = FMath::RoundToInt32(Looping.Maps->MsToTick(1000.0f));
 		Looping.History->UpdateMaps(Looping.Maps, OneSecondTicks, OneSecondTicks);
 		Source->Update();
-		UTEST_FALSE("A new loop region is not a loop", Source->LoopedThisFrame());
+		UTEST_FALSE("A new loop region is not a loop", Source->GetLatestTransition().Jump == Harmonix::ESourceJump::Loop);
+		return true;
+	}
+
+	/** A world time source that advances by a fixed delta per Update, without a world. */
+	class FFixedDeltaWorldTimeSource : public Harmonix::FWorldTimeSourceController
+	{
+	public:
+		FFixedDeltaWorldTimeSource()
+			: FWorldTimeSourceController(nullptr)
+		{
+		}
+
+	protected:
+		virtual double GetDeltaTime() const override
+		{
+			return 0.5;
+		}
+	};
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FWorldTimeSourceRequestsResolveInOneUpdateTest,
+		"Harmonix.Metasound.MusicClock.WorldTimeSourceController.RequestsResolveInOneUpdate",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	bool FWorldTimeSourceRequestsResolveInOneUpdateTest::RunTest(const FString&)
+	{
+		using Harmonix::ESourceJump;
+		using Harmonix::ESourceState;
+
+		FFixedDeltaWorldTimeSource TimeSource;
+		const auto TestTransition = [this, &TimeSource](const TCHAR* What, ESourceState From, ESourceState To, ESourceJump Jump)
+		{
+			const Harmonix::FSourceTransition Transition = TimeSource.GetLatestTransition();
+			TestEqual(*FString::Printf(TEXT("%s: From"), What), Transition.From, From);
+			TestEqual(*FString::Printf(TEXT("%s: To"), What), Transition.To, To);
+			TestEqual(*FString::Printf(TEXT("%s: Jump"), What), Transition.Jump, Jump);
+		};
+
+		TimeSource.Start();
+		TimeSource.Seek(2.0f);
+		TimeSource.Update();
+		TestTransition(TEXT("Start then Seek starts without a jump"), ESourceState::Stopped, ESourceState::Running, ESourceJump::None);
+		UTEST_NEARLY_EQUAL("Start then Seek begins at the seek time", TimeSource.GetCurrentTime(), 2.0, UE_DOUBLE_KINDA_SMALL_NUMBER);
+
+		TimeSource.Stop();
+		TimeSource.Start();
+		TimeSource.Update();
+		// Observers only see where the frame ends, and re-anchor on a seek.
+		TestTransition(TEXT("Restarting a running source seeks"), ESourceState::Running, ESourceState::Running, ESourceJump::Seek);
+		UTEST_NEARLY_EQUAL("Restarting returns to the start time", TimeSource.GetCurrentTime(), 0.0, UE_DOUBLE_KINDA_SMALL_NUMBER);
+
+		TimeSource.Pause();
+		TimeSource.Continue();
+		TimeSource.Start();
+		TimeSource.Update();
+		TestTransition(TEXT("Requests that change nothing"), ESourceState::Running, ESourceState::Running, ESourceJump::None);
+		UTEST_NEARLY_EQUAL("Requests that change nothing let the source advance", TimeSource.GetCurrentTime(), 0.5, UE_DOUBLE_KINDA_SMALL_NUMBER);
+
+		TimeSource.Pause();
+		TimeSource.Seek(3.0f);
+		TimeSource.Update();
+		TestTransition(TEXT("Pause then Seek reports both"), ESourceState::Running, ESourceState::Paused, ESourceJump::Seek);
+		UTEST_NEARLY_EQUAL("Pause then Seek holds the seek time", TimeSource.GetCurrentTime(), 3.0, UE_DOUBLE_KINDA_SMALL_NUMBER);
+
+		TimeSource.Seek(1.5f);
+		TimeSource.Continue();
+		TimeSource.Update();
+		TestTransition(TEXT("Seek then Continue reports both"), ESourceState::Paused, ESourceState::Running, ESourceJump::Seek);
+		UTEST_NEARLY_EQUAL("Seek then Continue resumes from the seek time", TimeSource.GetCurrentTime(), 1.5, UE_DOUBLE_KINDA_SMALL_NUMBER);
+
+		TimeSource.Stop();
+		TimeSource.Start();
+		TimeSource.Stop();
+		TimeSource.Update();
+		TestTransition(TEXT("The last Stop wins"), ESourceState::Running, ESourceState::Stopped, ESourceJump::None);
+		UTEST_NEARLY_EQUAL("Stopping rewinds", TimeSource.GetCurrentTime(), 0.0, UE_DOUBLE_KINDA_SMALL_NUMBER);
+
+		TimeSource.Start(1.0f);
+		TimeSource.Pause();
+		TimeSource.Update();
+		TestTransition(TEXT("Start then Pause"), ESourceState::Stopped, ESourceState::Paused, ESourceJump::None);
+		UTEST_NEARLY_EQUAL("Start then Pause holds the start time", TimeSource.GetCurrentTime(), 1.0, UE_DOUBLE_KINDA_SMALL_NUMBER);
+
+		TimeSource.Stop();
+		TimeSource.Update();
+		TestTransition(TEXT("Stopping from a pause"), ESourceState::Paused, ESourceState::Stopped, ESourceJump::None);
+		UTEST_NEARLY_EQUAL("Stopping from a pause rewinds", TimeSource.GetCurrentTime(), 0.0, UE_DOUBLE_KINDA_SMALL_NUMBER);
+
+		TimeSource.Seek(2.0f);
+		TimeSource.Update();
+		TestTransition(TEXT("Seeking while stopped"), ESourceState::Stopped, ESourceState::Stopped, ESourceJump::None);
+		UTEST_NEARLY_EQUAL("Seeking while stopped stays at the start", TimeSource.GetCurrentTime(), 0.0, UE_DOUBLE_KINDA_SMALL_NUMBER);
+
+		// A loop from 1s to 2s, entered half a second before its end.
+		TimeSource.RequestSetLoop(1.0f, 1.0f);
+		TimeSource.Start(1.75f);
+		TimeSource.Update();
+		TestTransition(TEXT("Starting inside a loop"), ESourceState::Stopped, ESourceState::Running, ESourceJump::None);
+
+		TimeSource.Update();
+		TestTransition(TEXT("Passing the loop end"), ESourceState::Running, ESourceState::Running, ESourceJump::Loop);
+		UTEST_NEARLY_EQUAL("Passing the loop end wraps", TimeSource.GetCurrentTime(), 1.25, UE_DOUBLE_KINDA_SMALL_NUMBER);
+
+		TimeSource.Update();
+		TestTransition(TEXT("Advancing inside the loop"), ESourceState::Running, ESourceState::Running, ESourceJump::None);
+		UTEST_NEARLY_EQUAL("Advancing inside the loop", TimeSource.GetCurrentTime(), 1.75, UE_DOUBLE_KINDA_SMALL_NUMBER);
+
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FMusicClockSeekWhilePausedTest,
+		"Harmonix.Metasound.MusicClock.SeekWhilePaused",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	bool FMusicClockSeekWhilePausedTest::RunTest(const FString&)
+	{
+		const TSharedRef<FFixedDeltaWorldTimeSource> TimeSource = MakeShared<FFixedDeltaWorldTimeSource>();
+		URuntimeMusicSource* Source = NewObject<URuntimeMusicSource>();
+		Source->Initialize(TimeSource, nullptr);
+		UMusicClock* Clock = NewObject<UMusicClock>();
+		Clock->SetSource(TScriptInterface<IMusicSource>(Source));
+		UMusicClock* OffsetClock = NewObject<UMusicClock>();
+		OffsetClock->SetSource(TScriptInterface<IMusicSource>(Source), 100.f);
+
+		const auto Tick = [Source, Clock, OffsetClock]()
+		{
+			Source->Update();
+			++GFrameCounter;
+			Clock->UpdateForGameFrame();
+			OffsetClock->UpdateForGameFrame();
+		};
+		const auto SecondsAt = [](const UMusicClock* AtClock)
+		{
+			return AtClock->TryGetCurrentSongPos() ? AtClock->TryGetCurrentSongPos()->SecondsIncludingCountIn : -1.f;
+		};
+
+		TimeSource->Start();
+		Tick();
+		Tick();
+		UTEST_NEARLY_EQUAL("Running advances", SecondsAt(Clock), 0.5f, 0.01f);
+
+		TimeSource->Pause();
+		TimeSource->Seek(3.0f);
+		Tick();
+		UTEST_EQUAL("Pause then Seek pauses", Clock->GetState(), EMusicClockState::Paused);
+		UTEST_TRUE("A seek while pausing is reported", Clock->SeekedThisFrame());
+		UTEST_NEARLY_EQUAL("A seek while pausing moves the held position", SecondsAt(Clock), 3.0f, 0.01f);
+		UTEST_TRUE("The offset clock reports it too", OffsetClock->SeekedThisFrame());
+		UTEST_NEARLY_EQUAL("The offset clock holds at its offset from the seek", SecondsAt(OffsetClock), 3.1f, 0.01f);
+
+		Tick();
+		UTEST_FALSE("The seek is reported once", Clock->SeekedThisFrame());
+		UTEST_NEARLY_EQUAL("Paused holds the seek position", SecondsAt(Clock), 3.0f, 0.01f);
+
+		TimeSource->Seek(1.0f);
+		Tick();
+		UTEST_TRUE("A seek while paused is reported", Clock->SeekedThisFrame());
+		UTEST_NEARLY_EQUAL("A seek while paused moves the held position", SecondsAt(Clock), 1.0f, 0.01f);
+
+		TimeSource->Continue();
+		Tick();
+		UTEST_EQUAL("Continue runs", Clock->GetState(), EMusicClockState::Running);
+		UTEST_FALSE("Continuing from the seek position is no jump", Clock->SeekedThisFrame());
+		UTEST_NEARLY_EQUAL("Continue resumes from the seek position", SecondsAt(Clock), 1.0f, 0.01f);
+
+		Tick();
+		UTEST_NEARLY_EQUAL("Then advances", SecondsAt(Clock), 1.5f, 0.01f);
 		return true;
 	}
 }

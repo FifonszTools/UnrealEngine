@@ -32,15 +32,17 @@ namespace HarmonixMetasound::MusicClock::TriggersTests
 			return Beat * GetBeatTicks() + FMath::RoundToInt32(Fraction * GetBeatTicks());
 		}
 
-		void MoveTo(int32 Tick, bool bSeeked = false, bool bLooped = false)
+		void MoveTo(int32 Tick, bool bSeeked = false, bool bLooped = false, EMusicClockState ClockState = EMusicClockState::Running)
 		{
+			// Half a tick in, as the trip through milliseconds can otherwise resolve a whole tick to the one before.
 			FMidiSongPos SongPos;
-			SongPos.SetByTick(static_cast<float>(Tick), Maps);
+			SongPos.SetByTick(static_cast<float>(Tick) + 0.5f, Maps);
 
 			FMusicClockTriggerState State;
 			State.Maps = &Maps;
 			State.CurrentPos = SongPos;
 			State.LoopRegion = LoopRegion;
+			State.ClockState = ClockState;
 			State.bSeeked = bSeeked;
 			State.bLooped = bLooped;
 			Triggers.Update(State);
@@ -455,6 +457,108 @@ namespace HarmonixMetasound::MusicClock::TriggersTests
 		Clock.Triggers.RemoveTimestampTrigger(Handle);
 		Clock.Stop();
 		UTEST_TRUE("A removed trigger's delegate is released while the clock has no position", Captured.IsUnique());
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMusicClockTriggersRestartTest, "Harmonix.Metasound.MusicClock.Triggers.Restart", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	bool FMusicClockTriggersRestartTest::RunTest(const FString&)
+	{
+		FTriggerTestClock Clock;
+		int32 BeatCount = 0;
+		int32 TimestampCount = 0;
+		const bool bTriggerDuringSeek = false;
+		const bool bRepeating = true;
+		Clock.Triggers.AddSubdivisionTrigger(MakeBeatInterval(), bRepeating, Clock.MakeCounter(BeatCount));
+		Clock.Triggers.AddTimestampTrigger(FMusicTimestamp(1, 2.0f), EMidiClockSubdivisionQuantization::None, bTriggerDuringSeek, bRepeating, Clock.MakeCounter(TimestampCount));
+
+		Clock.MoveTo(Clock.TickInBeat(0));
+		Clock.MoveTo(Clock.TickInBeat(1));
+		Clock.MoveTo(Clock.TickInBeat(2));
+		UTEST_EQUAL("The first run fires the beats it passes", BeatCount, 2);
+		UTEST_EQUAL("And the timestamp", TimestampCount, 1);
+
+		Clock.Stop();
+		UTEST_EQUAL("Stopping fires nothing", BeatCount + TimestampCount, 3);
+
+		// Further back with no seek reported, as a source that stopped and started again.
+		Clock.MoveTo(0);
+		UTEST_EQUAL("A restart on a beat fires it, as a start does", BeatCount, 3);
+
+		Clock.MoveTo(Clock.TickInBeat(1));
+		UTEST_EQUAL("The grid follows the restart", BeatCount, 4);
+		UTEST_EQUAL("The timestamp fires again on the second pass", TimestampCount, 2);
+		return true;
+	}
+
+	// Matches the MIDI clock, which seeks while paused but only reaches ticks once it advances again.
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMusicClockTriggersSeekWhilePausedTest, "Harmonix.Metasound.MusicClock.Triggers.SeekWhilePaused", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	bool FMusicClockTriggersSeekWhilePausedTest::RunTest(const FString&)
+	{
+		FTriggerTestClock Clock;
+		int32 BeatCount = 0;
+		int32 LandingCount = 0;
+		int32 CrossedCount = 0;
+		const bool bRepeating = true;
+		Clock.Triggers.AddSubdivisionTrigger(MakeBeatInterval(), bRepeating, Clock.MakeCounter(BeatCount));
+		Clock.Triggers.AddTimestampTrigger(FMusicTimestamp(2, 1.0f), EMidiClockSubdivisionQuantization::None, false, bRepeating, Clock.MakeCounter(LandingCount));
+		Clock.Triggers.AddTimestampTrigger(FMusicTimestamp(1, 3.0f), EMidiClockSubdivisionQuantization::None, true, bRepeating, Clock.MakeCounter(CrossedCount));
+
+		const bool bSeeked = true;
+		const bool bLooped = false;
+		const int32 BarTwoTick = 4 * Clock.GetBeatTicks();
+		Clock.MoveTo(Clock.TickInBeat(0));
+
+		Clock.MoveTo(Clock.TickInBeat(3), bSeeked, bLooped, EMusicClockState::Paused);
+		UTEST_EQUAL("A paused seek over a timestamp fires it with Trigger During Seek", CrossedCount, 1);
+
+		// Paused, the clock never reached the first seek's landing, so the next seek also starts from mid beat 0.
+		Clock.MoveTo(BarTwoTick, bSeeked, bLooped, EMusicClockState::Paused);
+		UTEST_EQUAL("A further paused seek starts from the last tick reached", CrossedCount, 2);
+		UTEST_EQUAL("A paused seek onto a beat doesn't fire it", BeatCount, 0);
+		UTEST_EQUAL("A paused seek onto a timestamp doesn't fire it", LandingCount, 0);
+
+		Clock.MoveTo(BarTwoTick, !bSeeked, bLooped, EMusicClockState::Paused);
+		UTEST_EQUAL("Staying paused fires nothing", BeatCount + LandingCount, 0);
+
+		Clock.MoveTo(BarTwoTick);
+		UTEST_EQUAL("Continuing fires the beat the seek landed on", BeatCount, 1);
+		UTEST_EQUAL("Continuing fires the timestamp the seek landed on", LandingCount, 1);
+
+		Clock.MoveTo(Clock.TickInBeat(4));
+		UTEST_EQUAL("Advancing on doesn't fire the landing beat again", BeatCount, 1);
+		UTEST_EQUAL("Advancing on doesn't fire the crossed timestamp again", CrossedCount, 2);
+		return true;
+	}
+
+	// Matches the node, which restarts its grid where the MIDI clock reports a change of meter, as it does for song maps
+	// replaced while paused.
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMusicClockTriggersTimeSignatureChangeAfterPausedSeekTest, "Harmonix.Metasound.MusicClock.Triggers.Subdivision.TimeSignatureChangeAfterPausedSeek", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	bool FMusicClockTriggersTimeSignatureChangeAfterPausedSeekTest::RunTest(const FString&)
+	{
+		FTriggerTestClock Clock;
+		int32 Count = 0;
+		const bool bRepeating = true;
+		Clock.Triggers.AddSubdivisionTrigger(MakeBeatInterval(), bRepeating, Clock.MakeCounter(Count));
+
+		const bool bSeeked = true;
+		const bool bLooped = false;
+		const int32 LandingTick = Clock.TickInBeat(8, 0.25f);
+		Clock.MoveTo(Clock.TickInBeat(0));
+		Clock.MoveTo(LandingTick, bSeeked, bLooped, EMusicClockState::Paused);
+
+		// As URuntimeMusicSource::SetTimeSignature replaces the meter.
+		Clock.Maps.EmptyBarMap();
+		Clock.Maps.EmptyBeatMap();
+		Clock.Maps.AddTimeSignatureAtBarIncludingCountIn(0, 3, 4);
+
+		Clock.MoveTo(LandingTick);
+		UTEST_EQUAL("Continuing in a new meter fires the grid restarted on the landing tick", Count, 1);
+
+		Clock.MoveTo(Clock.TickInBeat(9, 0.1f));
+		UTEST_EQUAL("The grid lined up at the seek is gone", Count, 1);
+
+		Clock.MoveTo(Clock.TickInBeat(9, 0.5f));
+		UTEST_EQUAL("The next beat is one on from the landing tick", Count, 2);
 		return true;
 	}
 }
