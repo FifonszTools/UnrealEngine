@@ -314,9 +314,15 @@ bool FMVVMGeneratedSetterBindingTest::RunTest(const FString& Parameters)
 		const FScopedTransaction Transaction(FText::FromString(TEXT("Add a second ViewModel")));
 		Fixture.EditorSubsystem->AddViewModel(Fixture.WidgetBlueprint, Fixture.ViewModelClass);
 	}
-	if (!Fixture.TryCompile(*this, EBlueprintCompileOptions::SkipGarbageCollection)
-		|| !TestTrue(TEXT("The edit is undone"), GEditor->UndoTransaction())
-		|| !Fixture.TryCompile(*this, EBlueprintCompileOptions::SkipGarbageCollection))
+	if (!Fixture.TryCompile(*this, EBlueprintCompileOptions::SkipGarbageCollection))
+	{
+		return false;
+	}
+	if (!TestTrue(TEXT("The edit is undone"), GEditor->UndoTransaction()))
+	{
+		return false;
+	}
+	if (!Fixture.TryCompile(*this, EBlueprintCompileOptions::SkipGarbageCollection))
 	{
 		return false;
 	}
