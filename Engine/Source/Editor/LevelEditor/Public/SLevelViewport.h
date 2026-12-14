@@ -1076,6 +1076,9 @@ private:
 	/** Storage for actors we always want to preview.  This comes from MU transactions .*/
 	TSet<TWeakObjectPtr<AActor>> AlwaysPreviewActors;
 
+	/** Actors whose pinned preview is hidden while Preview Selected Cameras is off, pinned again when it is turned on */
+	TArray<TWeakObjectPtr<AActor>> PinnedActorsWhilePreviewsDisabled;
+
 	/** The border in the SOverlay for the PIE mouse control label */
 	TSharedPtr<class SBorder> PIEOverlayBorder;
 

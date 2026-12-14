@@ -11,6 +11,7 @@
 #include "DetailLayoutBuilder.h"
 #include "EditorInteractiveGizmoManager.h"
 #include "Editor/EditorPerformanceSettings.h"
+#include "EditorCameraPreview.h"
 #include "EditorViewportClient.h"
 #include "EditorViewportCommands.h"
 #include "EditorModeManager.h"
@@ -3221,7 +3222,8 @@ FToolMenuEntry CreateNumericEntry(
 	const TAttribute<float>& InGetValue,
 	float InMinValue,
 	float InMaxValue,
-	int32 InMaxFractionalDigits
+	int32 InMaxFractionalDigits,
+	const FNumericEntryExecuteActionDelegate& InOnValueCommitted
 )
 {
 	// clang-format off
@@ -3237,6 +3239,10 @@ FToolMenuEntry CreateNumericEntry(
 		.OnValueChanged_Lambda([InOnValueChanged](float InValue)
 		{
 			InOnValueChanged.Execute(InValue);
+		})
+		.OnValueCommitted_Lambda([InOnValueCommitted](float InValue, ETextCommit::Type InCommitType)
+		{
+			InOnValueCommitted.ExecuteIfBound(InValue);
 		})
 		.Value_Lambda([InGetValue]()
 		{
@@ -3293,6 +3299,70 @@ FToolMenuEntry CreateNumericEntry(
 	);
 
 	return NumericEntry;
+}
+
+FToolMenuEntry CreatePreviewSelectedCamerasSubmenu()
+{
+	FNewToolMenuDelegate PreviewSelectedCamerasMenuDelegate = FNewToolMenuDelegate::CreateLambda(
+		[](UToolMenu* Submenu)
+		{
+			FToolMenuSection& CameraPreviewSection =
+				Submenu->FindOrAddSection("Camera Preview", LOCTEXT("CameraPreviewLabel", "Camera Preview"));
+
+			FToolMenuEntry PreviewSizeEntry = CreateNumericEntry(
+				"PreviewSize",
+				LOCTEXT("PreviewSizeLabel", "Preview Size"),
+				LOCTEXT("PreviewSizeTooltip", "Affects the size of 'picture in picture' previews if they are enabled"),
+				FCanExecuteAction(),
+				FNumericEntryExecuteActionDelegate::CreateLambda(
+					[](float InValue)
+					{
+						CameraPreview::SetPreviewSize(InValue, CameraPreview::EPreviewSizeChange::Interactive);
+
+						// Editing the size implies the user wants to see the previews
+						if (!CameraPreview::ArePreviewsEnabled())
+						{
+							CameraPreview::SetPreviewsEnabled(true);
+						}
+					}
+				),
+				TAttribute<float>::CreateStatic(&CameraPreview::GetPreviewSize),
+				CameraPreview::MinPreviewSize,
+				CameraPreview::MaxPreviewSize,
+				/*InMaxFractionalDigits*/ 2,
+				FNumericEntryExecuteActionDelegate::CreateLambda(
+					[](float InValue)
+					{
+						CameraPreview::SetPreviewSize(InValue, CameraPreview::EPreviewSizeChange::Commit);
+					}
+				)
+			);
+
+			CameraPreviewSection.AddEntry(PreviewSizeEntry);
+		}
+	);
+
+	const FText PreviewSelectedCamerasTooltip = LOCTEXT(
+		"CameraPreviewWindowTooltip", "When enabled, selecting a camera will display a live 'picture in picture' preview from the camera's perspective within the current editor viewport.  This can be used to easily tweak camera positioning, post-processing and other settings without having to possess the camera itself.  This feature may reduce application performance when enabled."
+	);
+
+	return FToolMenuEntry::InitSubMenu(
+		"PreviewSelectedCameras",
+		LOCTEXT("PreviewSelectedCamerasLabel", "Preview Selected Cameras"),
+		PreviewSelectedCamerasTooltip,
+		PreviewSelectedCamerasMenuDelegate,
+		FToolUIAction(
+			FToolMenuExecuteAction::CreateLambda([](const FToolMenuContext&)
+			{
+				CameraPreview::SetPreviewsEnabled(!CameraPreview::ArePreviewsEnabled());
+			}),
+			FToolMenuGetActionCheckState::CreateLambda([](const FToolMenuContext&)
+			{
+				return CameraPreview::ArePreviewsEnabled() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			})
+		),
+		EUserInterfaceActionType::ToggleButton
+	);
 }
 
 TSharedRef<SWidget> CreateCameraMenuWidget(const TSharedRef<SEditorViewport>& InViewport, bool bInShowExposureSettings)

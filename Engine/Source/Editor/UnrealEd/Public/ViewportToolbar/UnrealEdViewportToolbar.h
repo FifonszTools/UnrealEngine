@@ -163,6 +163,10 @@ UNREALED_API FToolMenuEntry CreateCheckboxSubmenu(
 	const FNewToolMenuChoice& InMakeMenu
 );
 
+/**
+ * @param InOnValueChanged		Called on every change, including each spin step
+ * @param InOnValueCommitted	Optional, called once when the edit ends, for costly updates such as saving a setting
+ */
 UNREALED_API FToolMenuEntry CreateNumericEntry(
 	const FName InName,
 	const FText& InLabel,
@@ -172,7 +176,8 @@ UNREALED_API FToolMenuEntry CreateNumericEntry(
 	const TAttribute<float>& InGetValue,
 	float InMinValue = 0.0f,
 	float InMaxValue = 1.0f,
-	int32 InMaxFractionalDigits = 2
+	int32 InMaxFractionalDigits = 2,
+	const FNumericEntryExecuteActionDelegate& InOnValueCommitted = FNumericEntryExecuteActionDelegate()
 );
 
 UNREALED_API FToolMenuEntry CreateNumericEntry(
@@ -185,6 +190,9 @@ UNREALED_API FToolMenuEntry CreateNumericEntry(
 	int32 InMinValue = 0,
 	int32 InMaxValue = 1
 );
+
+/** "Preview Selected Cameras" toggle with a Preview Size entry in its submenu. Both edit ULevelEditorViewportSettings. */
+UNREALED_API FToolMenuEntry CreatePreviewSelectedCamerasSubmenu();
 
 UNREALED_API TSharedRef<SWidget> CreateCameraSpeedWidget(const TWeakPtr<SEditorViewport>& WeakViewport);
 UNREALED_API TSharedRef<SWidget> CreateCameraSpeedWidget(const TSharedPtr<FEditorViewportClient>& ViewportClient);

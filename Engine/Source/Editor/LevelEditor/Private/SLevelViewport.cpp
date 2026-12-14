@@ -105,6 +105,7 @@
 #include "Editor/EditorPerformanceSettings.h"
 #include "Editor/EditorFeatures.h"
 #include "Editor/ObjectPositioning.h"
+#include "EditorCameraPreview.h"
 #include "EditorModeManager.h"
 #include "Settings/LevelEditorViewportSettings.h"
 #include "UnrealWidget.h"
@@ -116,6 +117,7 @@
 #include "SInViewportDetails.h"
 #include "Viewports/InViewportUIDragOperation.h"
 #include "SActorEditorContext.h"
+#include "SCameraPreviewResizeGrip.h"
 #include "Settings/LevelEditorPlaySettings.h"
 #include "SWorldPartitionViewportWidget.h"
 #include "LevelViewportLayout.h"
@@ -278,7 +280,8 @@ SLevelViewport::SLevelViewport()
 
 SLevelViewport::~SLevelViewport()
 {
-	// Clean up any actor preview viewports
+	// Clean up any actor preview viewports, and drop hidden pins so PreviewActors doesn't restore them
+	PinnedActorsWhilePreviewsDisabled.Reset();
 	for (FViewportActorPreview& ActorPreview : ActorPreviews)
 	{
 		ActorPreview.bIsPinned = false;
@@ -1514,6 +1517,12 @@ TSharedRef< SWidget > SLevelViewport::BuildViewportDragDropContextMenu()
 void SLevelViewport::OnMapChanged( UWorld* World, EMapChangeType MapChangeType )
 {
 	using namespace UE::SLevelViewport::Internal;
+
+	// Hidden pins belong to the outgoing map
+	if (MapChangeType != EMapChangeType::SaveMap)
+	{
+		PinnedActorsWhilePreviewsDisabled.Reset();
+	}
 
 	if( World && ( ( World == GetWorld() ) || ( World->EditorViews[LevelViewportClient->ViewportType].CamUpdated ) ) )
 	{
@@ -4124,6 +4133,20 @@ private:
 	/** @return Get the Width to wrap the preview actor name at.*/
 	float OnReadTextWidth() const;
 
+	/** @return Height of the parent viewport the preview size is relative to */
+	float GetParentViewportHeight() const;
+
+	/** Resize grip callbacks, editing the shared CameraPreviewSize setting */
+	void OnResizeStarted();
+	void OnResized(const FVector2f& DragDelta);
+	void OnResizeEnded();
+
+	/** Preview height when the resize started */
+	float ResizeStartHeight = 0.0f;
+
+	/** Corner grip that resizes the previews */
+	TSharedPtr<SCameraPreviewResizeGrip> ResizeGrip;
+
 	/** Called when the pin preview button is clicked */
 	FReply OnTogglePinnedButtonClicked();
 
@@ -4263,7 +4286,19 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 									]
 							]
 					]
-				
+
+			]
+			+SOverlay::Slot()
+			.HAlign(HAlign_Left)
+			.VAlign(VAlign_Top)
+			// Top left of the preview image, inside the 16 unit shadow border
+			.Padding(10.0f)
+			[
+				SAssignNew(ResizeGrip, SCameraPreviewResizeGrip)
+				.Visibility(EditorVisibility)
+				.OnResizeStarted(this, &SActorPreview::OnResizeStarted)
+				.OnResized(this, &SActorPreview::OnResized)
+				.OnResizeEnded(this, &SActorPreview::OnResizeEnded)
 			]
 			+SOverlay::Slot()
 			.HAlign(HAlign_Left)
@@ -4562,7 +4597,9 @@ FLinearColor SActorPreview::GetColorAndOpacity() const
 	const float HoveredOpacity = 0.4f;
 	const float NonHoveredOpacity = 1.0f;
 
-	Color.A = FMath::Lerp( HoveredOpacity, NonHoveredOpacity, FadeSequence.GetLerp() );
+	// Hovering fades the preview; keep it opaque while resizing
+	const bool bIsResizing = ResizeGrip.IsValid() && ResizeGrip->IsResizing();
+	Color.A = bIsResizing ? NonHoveredOpacity : FMath::Lerp( HoveredOpacity, NonHoveredOpacity, FadeSequence.GetLerp() );
 
 	return Color;
 }
@@ -4662,23 +4699,41 @@ FOptionalSize SActorPreview::OnReadWidth() const
 
 FOptionalSize SActorPreview::OnReadHeight() const
 {
-	const float MinimumHeight = 32;
-	// Also used as parent height in case valid parent viewport is not set
-	const FIntPoint::IntType MaximumHeight = 428;
-	// Used to make sure default viewport scale * parent viewport height = roughly same size as original windows
-	const float PreviewScalingFactor = 0.06308f;
-
-	FIntPoint::IntType ParentHeight = MaximumHeight;
-	if ( ParentViewport.IsValid() )
-	{
-		ParentHeight = ParentViewport.Pin()->GetActiveViewport()->GetSizeXY().Y;
-	}
-	return FMath::Clamp( GetDefault<ULevelEditorViewportSettings>()->CameraPreviewSize * static_cast<float>(ParentHeight) * PreviewScalingFactor, MinimumHeight, MaximumHeight );
+	return UE::UnrealEd::CameraPreview::GetPreviewHeight(GetParentViewportHeight());
 }
 
 float SActorPreview::OnReadTextWidth() const
 {
 	return OnReadWidth().Get() - (PreviewTextPadding*2.0f);
+}
+
+float SActorPreview::GetParentViewportHeight() const
+{
+	// The maximum height doubles as the parent height when there is no parent viewport
+	float ParentHeight = UE::UnrealEd::CameraPreview::MaxPreviewHeight;
+	if ( ParentViewport.IsValid() )
+	{
+		ParentHeight = static_cast<float>(ParentViewport.Pin()->GetActiveViewport()->GetSizeXY().Y);
+	}
+	return ParentHeight;
+}
+
+void SActorPreview::OnResizeStarted()
+{
+	ResizeStartHeight = OnReadHeight().Get();
+}
+
+void SActorPreview::OnResized(const FVector2f& DragDelta)
+{
+	// Anchored at the bottom, so dragging up grows the preview
+	const float NewHeight = ResizeStartHeight - DragDelta.Y;
+	const float NewPreviewSize = UE::UnrealEd::CameraPreview::GetPreviewSizeForHeight(NewHeight, GetParentViewportHeight());
+	UE::UnrealEd::CameraPreview::SetPreviewSize(NewPreviewSize, UE::UnrealEd::CameraPreview::EPreviewSizeChange::Interactive);
+}
+
+void SActorPreview::OnResizeEnded()
+{
+	UE::UnrealEd::CameraPreview::SetPreviewSize(UE::UnrealEd::CameraPreview::GetPreviewSize(), UE::UnrealEd::CameraPreview::EPreviewSizeChange::Commit);
 }
 
 void SLevelViewport::PreviewActors( const TArray< AActor* >& InActorsToPreview, const bool bPreviewInDesktopViewport /*= true*/)
@@ -4694,6 +4749,26 @@ void SLevelViewport::PreviewActors( const TArray< AActor* >& InActorsToPreview, 
 		{
 			ActorsToPreview.AddUnique(CurActor);
 		}
+	}
+
+	// Restore the pins hidden while Preview Selected Cameras was off
+	TArray<AActor*> ActorsToRepin;
+	if (GetDefault<ULevelEditorViewportSettings>()->bPreviewSelectedCameras)
+	{
+		for (const TWeakObjectPtr<AActor>& PinnedActor : PinnedActorsWhilePreviewsDisabled)
+		{
+			// Same checks as PreviewSelectedCameraActors, as the actor may have changed while hidden
+			AActor* CurActor = PinnedActor.Get();
+			if (CurActor != nullptr
+				&& CurActor->GetWorld() != nullptr
+				&& !LevelViewportClient->IsLockedToActor(CurActor)
+				&& CanGetCameraInformationFromActor(CurActor))
+			{
+				ActorsToPreview.AddUnique(CurActor);
+				ActorsToRepin.Add(CurActor);
+			}
+		}
+		PinnedActorsWhilePreviewsDisabled.Reset();
 	}
 
 	// Look for actors that we no longer want to preview
@@ -4905,6 +4980,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		// feature such as "real-time" mode stay in sync.
 		UpdateActorPreviewViewports();
 	}
+
+	for (FViewportActorPreview& ActorPreview : ActorPreviews)
+	{
+		if (ActorsToRepin.Contains(ActorPreview.Actor.Get()))
+		{
+			ActorPreview.bIsPinned = true;
+		}
+	}
 }
 
 bool SLevelViewport::IsActorAlwaysPreview(TWeakObjectPtr<AActor> Actor) const
@@ -5048,8 +5131,22 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	const bool bPreviewInDesktopViewport = !IVREditorModule::Get().IsVREditorModeActive();
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
+	const bool bPreviewSelectedCameras = GetDefault<ULevelEditorViewportSettings>()->bPreviewSelectedCameras;
+	if (!bPreviewSelectedCameras)
+	{
+		// Hide pinned previews too: PreviewActors removes them once unpinned, and pins them again on re-enable
+		for (FViewportActorPreview& ActorPreview : ActorPreviews)
+		{
+			if (ActorPreview.bIsPinned && ActorPreview.Actor.IsValid())
+			{
+				PinnedActorsWhilePreviewsDisabled.AddUnique(ActorPreview.Actor);
+				ActorPreview.bIsPinned = false;
+			}
+		}
+	}
+
 	// Check to see if previewing selected cameras is enabled and if we're the active level viewport client.
-	if (GetDefault<ULevelEditorViewportSettings>()->bPreviewSelectedCameras && GCurrentLevelEditingViewportClient == LevelViewportClient.Get())
+	if (bPreviewSelectedCameras && GCurrentLevelEditingViewportClient == LevelViewportClient.Get())
 	{
 		PreviewSelectedCameraActors(bPreviewInDesktopViewport);
 	}
@@ -5932,7 +6029,8 @@ void SLevelViewport::OnFloatingButtonClicked()
 
 void SLevelViewport::RemoveAllPreviews(const bool bRemoveFromDesktopViewport /**= true*/)
 {
-	// Clean up any actor preview viewports
+	// Clean up any actor preview viewports, including hidden pins
+	PinnedActorsWhilePreviewsDisabled.Reset();
 	for (FViewportActorPreview& ActorPreview : ActorPreviews)
 	{
 		ActorPreview.bIsPinned = false;

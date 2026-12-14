@@ -35,6 +35,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Materials/Material.h"
 #include "Editor/EditorPerProjectUserSettings.h"
+#include "EditorCameraPreview.h"
 #include "ISourceControlModule.h"
 #include "SourceControlHelpers.h"
 #include "Editor/UnrealEdEngine.h"
@@ -4493,25 +4494,13 @@ bool FLevelEditorActionCallbacks::IsEnableViewportHoverFeedbackChecked()
 
 void FLevelEditorActionCallbacks::TogglePreviewSelectedCameras(const TWeakPtr<::SLevelViewport>& InLevelViewportWeak)
 {
-	if (ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>())
-	{
-		ViewportSettings->bPreviewSelectedCameras = !ViewportSettings->bPreviewSelectedCameras;
-
-		if (TSharedPtr<::SLevelViewport> LevelViewport = InLevelViewportWeak.Pin())
-		{
-			LevelViewport->OnPreviewSelectedCamerasChange();
-		}
-	}
+	// Committing notifies every viewport (SLevelViewport::HandleViewportSettingChanged), so no explicit refresh
+	UE::UnrealEd::CameraPreview::SetPreviewsEnabled(!UE::UnrealEd::CameraPreview::ArePreviewsEnabled());
 }
 
 bool FLevelEditorActionCallbacks::IsPreviewSelectedCamerasChecked()
 {
-	if (const ULevelEditorViewportSettings* const ViewportSettings = GetDefault<ULevelEditorViewportSettings>())
-	{
-		return ViewportSettings->bPreviewSelectedCameras;
-	}
-
-	return false;
+	return UE::UnrealEd::CameraPreview::ArePreviewsEnabled();
 }
 
 void FLevelEditorActionCallbacks::ToggleOrbitCameraAroundSelection()
