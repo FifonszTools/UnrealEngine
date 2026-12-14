@@ -42,7 +42,7 @@ void UMassStateTreeTrait::BuildTemplate(FMassEntityTemplateBuildContext& BuildCo
 	}
 	if (StateTree != nullptr && !BuildContext.IsInspectingData() && !StateTree->IsReadyToRun())
 	{
-		UE_VLOG_UELOGF(MassStateTreeSubsystem, LogMassBehavior, Error, "StateTree asset is ready to run.");
+		UE_VLOG_UELOGF(MassStateTreeSubsystem, LogMassBehavior, Error, "StateTree asset %ls is not ready to run.", *GetPathNameSafe(StateTree));
 		return;
 	}
 
