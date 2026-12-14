@@ -11,6 +11,7 @@
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/Linker.h"
 #include "UObject/LinkerLoad.h"
+#include "UObject/ObjectRedirector.h"
 #include "UObject/Package.h"
 #include "UObject/OverridableManager.h"
 #include "UObject/UObjectIterator.h"
@@ -501,6 +502,44 @@ void FExternalObjectsOverrideHelper::HandleAdd(UObject* AddedObject)
 }
 
 
+static void DirtyRedirectorsReferencingPackage(const UPackage* Package)
+{
+	if (!Package)
+	{
+		return;
+	}
+
+	for (TObjectIterator<UObjectRedirector> It; It; ++It)
+	{
+		UObjectRedirector* Redirector = *It;
+		if (!IsValid(Redirector) || Redirector->HasAnyFlags(RF_Transient))
+		{
+			continue;
+		}
+
+		// Do not filter out garbage DestinationObject: deleting an external object marks it garbage before
+		// detaching it from its external package, and the redirector's package still needs a resave to clear the import.
+		const UObject* Dest = Redirector->DestinationObject;
+		if (Dest && Dest->GetPackage() == Package)
+		{
+			UPackage* RedirectorPackage = Redirector->GetPackage();
+			if (RedirectorPackage && RedirectorPackage != Package && RedirectorPackage != GetTransientPackage())
+			{
+				Redirector->MarkPackageDirty();
+			}
+		}
+	}
+}
+
+static UObject* CreateDeletePlaceholderInternal(UObject* Outer, UClass* Class, FName Name, UPackage* Package)
+{
+	UObject* Placeholder = NewObject<UObject>(Outer, Class, Name, FExternalObjectsOverrideHelper::DeletePlaceholderFlags, nullptr, false, nullptr, Package);
+	Placeholder->SetFlags(RF_Public);
+	// Saves that only look at dirty external packages still have to visit this one to delete its file
+	Package->SetDirtyFlag(true);
+	return Placeholder;
+}
+
 void FExternalObjectsOverrideHelper::RemoveExternalObjectPackage(UObject* External, bool bCanDirtyPackage)
 {
 	if (External->IsPackageExternal())
@@ -554,6 +593,11 @@ void FExternalObjectsOverrideHelper::RemoveExternalObjectPackage(FString Externa
 			return true;
 		});
 		
+		if (!bPackageWasNewlyCreated && bCanDirtyPackage && !ObjectsToMoveOutOfPackage.IsEmpty())
+		{
+			DirtyRedirectorsReferencingPackage(Package);
+		}
+
 		for (UObject* Object : ObjectsToMoveOutOfPackage)
 		{
 			Package->SetDirtyFlag(true);
@@ -578,8 +622,9 @@ void FExternalObjectsOverrideHelper::RemoveExternalObjectPackage(FString Externa
 	{
 		if(!bPackageWasNewlyCreated)
 		{
-			// Objects is outered on the object that'll proxy it's save that it appears in the correct save contexts
-			CreateDeletePlaceholder(DummyObjectOuter, bForAnExternalRemove ? UOverrideRemovePlaceholder::StaticClass() : DesiredClass, FName(DummyObjectName), Package);
+			// Objects is outered on the object that'll proxy it's save that it appears in the correct save contexts.
+			// Redirectors referencing Package were already dirtied above (when bCanDirtyPackage) before detaching objects.
+			CreateDeletePlaceholderInternal(DummyObjectOuter, bForAnExternalRemove ? UOverrideRemovePlaceholder::StaticClass() : DesiredClass, FName(DummyObjectName), Package);
 		}
 		else
 		{
@@ -591,11 +636,10 @@ void FExternalObjectsOverrideHelper::RemoveExternalObjectPackage(FString Externa
 
 UObject* FExternalObjectsOverrideHelper::CreateDeletePlaceholder(UObject* Outer, UClass* Class, FName Name, UPackage* Package)
 {
-	UObject* Placeholder = NewObject<UObject>(Outer, Class, Name, DeletePlaceholderFlags, nullptr, false, nullptr, Package);
-	Placeholder->SetFlags(RF_Public);
-	// Saves that only look at dirty external packages still have to visit this one to delete its file
-	Package->SetDirtyFlag(true);
-	return Placeholder;
+	// Any loaded redirector whose destination lives in Package holds an on-disk import to Package; dirty its package
+	// so it gets resaved with the updated destination (or cleared if deleted) instead of referencing a deleted file.
+	DirtyRedirectorsReferencingPackage(Package);
+	return CreateDeletePlaceholderInternal(Outer, Class, Name, Package);
 }
 
 bool FExternalObjectsOverrideHelper::IsDeletePlaceholder(const UObject* Object, const UPackage* Package)
@@ -679,6 +723,12 @@ void FExternalObjectsOverrideHelper::CreateExternalObjectPackage(UObject* Object
 	}
 
 	Object->SetExternalPackage(Package);
+
+	if (Package && bShouldDirty)
+	{
+		// Dirty any loaded redirector whose destination moved into Package so its on-disk import updates on save
+		DirtyRedirectorsReferencingPackage(Package);
+	}
 	
 	// The asset registry still lists the asset of a package taken over from a pending delete, and AssetCreated would flag it newly created
 	if (Package && Package->HasAnyPackageFlags(PKG_NewlyCreated) && Object->IsAsset() && !bWasAsset)

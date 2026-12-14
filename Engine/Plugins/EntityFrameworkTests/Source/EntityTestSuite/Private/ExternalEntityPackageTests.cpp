@@ -14,8 +14,10 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
+#include "Misc/ScopeExit.h"
 #include "OverriddenObjectsExternalPackageHelpers.h"
 #include "SceneGraphUtil.h"
+#include "UObject/ObjectRedirector.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectHash.h"
 
@@ -236,6 +238,280 @@ void FExternalEntityPackageRoundTripTest::Define()
 			Params.EntityName = TEXT("Parent");
 			Params.ParentEntity = EditorRoot;
 			TestTransientEntityLeavesPackageClean(EditorWorld, UE::SceneGraphUtil::CreateEntity(Params));
+		});
+
+		It("dirties the package of a redirector pointing to a saved child when the child is reparented", [this]()
+		{
+			UPackage* ChildPackage = Child->GetPackage();
+			PretendSaved(ChildPackage);
+			verse::entity* Sibling = CreateSibling();
+			ALevelEntity* LevelEntityActor = ALevelEntity::GetLevelEntityActorChecked(LevelRoot);
+
+			// TestWorld's package has RF_Transient set by FEntityTestContext; temporarily clear it so MarkPackageDirty behaves like a saved .umap
+			UPackage* WorldPackage = World->GetPackage();
+			const bool bWasTransient = WorldPackage->HasAnyFlags(RF_Transient);
+			WorldPackage->ClearFlags(RF_Transient);
+			ON_SCOPE_EXIT
+			{
+				if (bWasTransient)
+				{
+					WorldPackage->SetFlags(RF_Transient);
+				}
+			};
+
+			// Baseline: reparenting without a redirector leaves WorldPackage clean
+			WorldPackage->SetDirtyFlag(false);
+			LevelEntityActor->SetEntityParent(Child, Sibling);
+			ENTITY_TEST_FALSE("reparenting without a redirector leaves WorldPackage clean", WorldPackage->IsDirty());
+			LevelEntityActor->SetEntityParent(Child, LevelRoot);
+			ENTITY_TEST_EQUAL("the child is back in its saved package", Child->GetExternalPackage(), ChildPackage);
+
+			UObjectRedirector* ChildRedirector = NewObject<UObjectRedirector>(LevelRoot, TEXT("OldChild"), RF_Standalone | RF_Public);
+			ChildRedirector->DestinationObject = Child;
+
+			UPackage* SeparatePackage = CreatePackage(TEXT("/Temp/ExternalEntityPackageTests_SeparateRedirector"));
+			UObjectRedirector* SeparateRedirector = NewObject<UObjectRedirector>(SeparatePackage, TEXT("OldChildExternal"), RF_Standalone | RF_Public);
+			SeparateRedirector->DestinationObject = Child;
+
+			UPackage* UnrelatedPackage = CreatePackage(TEXT("/Temp/ExternalEntityPackageTests_UnrelatedRedirector"));
+			UObjectRedirector* UnrelatedRedirector = NewObject<UObjectRedirector>(UnrelatedPackage, TEXT("OldSibling"), RF_Standalone | RF_Public);
+			UnrelatedRedirector->DestinationObject = Sibling;
+			ON_SCOPE_EXIT
+			{
+				ChildRedirector->ClearFlags(RF_Standalone);
+				ChildRedirector->MarkAsGarbage();
+				SeparateRedirector->ClearFlags(RF_Standalone);
+				SeparateRedirector->MarkAsGarbage();
+				SeparatePackage->MarkAsGarbage();
+				UnrelatedRedirector->ClearFlags(RF_Standalone);
+				UnrelatedRedirector->MarkAsGarbage();
+				UnrelatedPackage->MarkAsGarbage();
+			};
+
+			WorldPackage->SetDirtyFlag(false);
+			SeparatePackage->SetDirtyFlag(false);
+			UnrelatedPackage->SetDirtyFlag(false);
+
+			LevelEntityActor->SetEntityParent(Child, Sibling);
+
+			ENTITY_TEST_TRUE("WorldPackage is dirtied so its redirector import updates on save", WorldPackage->IsDirty());
+			ENTITY_TEST_TRUE("separate redirector package is dirtied so its import updates on save", SeparatePackage->IsDirty());
+			ENTITY_TEST_TRUE("the redirector stays alive and still points to the moved child", IsValid(ChildRedirector) && ChildRedirector->DestinationObject == Child);
+			ENTITY_TEST_FALSE("an unrelated redirector package is not dirtied", UnrelatedPackage->IsDirty());
+		});
+
+		It("dirties the package of a redirector when a saved child is deleted", [this]()
+		{
+			UPackage* ChildPackage = Child->GetPackage();
+			PretendSaved(ChildPackage);
+
+			UPackage* RedirectorPackage = CreatePackage(TEXT("/Temp/ExternalEntityPackageTests_DeleteRedirector"));
+			UObjectRedirector* Redirector = NewObject<UObjectRedirector>(RedirectorPackage, TEXT("OldDeletedChild"), RF_Standalone | RF_Public);
+			Redirector->DestinationObject = Child;
+			ON_SCOPE_EXIT
+			{
+				Redirector->ClearFlags(RF_Standalone);
+				Redirector->MarkAsGarbage();
+				RedirectorPackage->MarkAsGarbage();
+			};
+
+			RedirectorPackage->SetDirtyFlag(false);
+
+			// Exercise the garbage-before-detach deletion path through entity::Rename -> CreateDeletePlaceholder
+			UE::SceneGraphAPI::RemoveOwnedEntity(LevelRoot, Child);
+			Child->MarkAsGarbage();
+			Child->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors);
+
+			ENTITY_TEST_TRUE("the redirector's package is dirtied when its target is deleted", RedirectorPackage->IsDirty());
+		});
+
+		It("dirties the package of a redirector when owned entities are switched back to internal files", [this]()
+		{
+			UPackage* ChildPackage = Child->GetPackage();
+			PretendSaved(ChildPackage);
+
+			UPackage* RedirectorPackage = CreatePackage(TEXT("/Temp/ExternalEntityPackageTests_InternalizeRedirector"));
+			UObjectRedirector* Redirector = NewObject<UObjectRedirector>(RedirectorPackage, TEXT("OldInternalizedChild"), RF_Standalone | RF_Public);
+			Redirector->DestinationObject = Child;
+			ON_SCOPE_EXIT
+			{
+				Redirector->ClearFlags(RF_Standalone);
+				Redirector->MarkAsGarbage();
+				RedirectorPackage->MarkAsGarbage();
+			};
+
+			RedirectorPackage->SetDirtyFlag(false);
+
+			UE::SceneGraphUtil::SetOwnedEntitiesAsExternalFiles(LevelRoot, false);
+
+			ENTITY_TEST_TRUE("the redirector's package is dirtied when its target's external package is removed", RedirectorPackage->IsDirty());
+		});
+
+		It("does not dirty a redirector's package when a never-saved child is reparented", [this]()
+		{
+			ENTITY_TEST_TRUE("the child's package is newly created", Child->GetPackage()->HasAnyPackageFlags(PKG_NewlyCreated));
+			verse::entity* Sibling = CreateSibling();
+
+			UPackage* RedirectorPackage = CreatePackage(TEXT("/Temp/ExternalEntityPackageTests_UnsavedChildRedirector"));
+			UObjectRedirector* Redirector = NewObject<UObjectRedirector>(RedirectorPackage, TEXT("OldUnsavedChild"), RF_Standalone | RF_Public);
+			Redirector->DestinationObject = Child;
+			ON_SCOPE_EXIT
+			{
+				Redirector->ClearFlags(RF_Standalone);
+				Redirector->MarkAsGarbage();
+				RedirectorPackage->MarkAsGarbage();
+			};
+
+			RedirectorPackage->SetDirtyFlag(false);
+
+			ALevelEntity::GetLevelEntityActorChecked(LevelRoot)->SetEntityParent(Child, Sibling);
+
+			ENTITY_TEST_FALSE("reparenting a never-saved child does not dirty the redirector's package", RedirectorPackage->IsDirty());
+		});
+
+		It("dirties the package of a redirector when an internal child is moved into a new external package", [this]()
+		{
+			// Start with Child internal inside Sibling's package (simulating a saved post-reparent state)
+			verse::entity* Sibling = CreateSibling();
+			ALevelEntity::GetLevelEntityActorChecked(LevelRoot)->SetEntityParent(Child, Sibling);
+			ENTITY_TEST_FALSE("the child is internal inside its parent's package", Child->IsPackageExternal());
+
+			UPackage* RedirectorPackage = CreatePackage(TEXT("/Temp/ExternalEntityPackageTests_ExternalizeRedirector"));
+			UObjectRedirector* Redirector = NewObject<UObjectRedirector>(RedirectorPackage, TEXT("OldExternalizedChild"), RF_Standalone | RF_Public);
+			Redirector->DestinationObject = Child;
+			ON_SCOPE_EXIT
+			{
+				Redirector->ClearFlags(RF_Standalone);
+				Redirector->MarkAsGarbage();
+				RedirectorPackage->MarkAsGarbage();
+			};
+
+			RedirectorPackage->SetDirtyFlag(false);
+
+			UE::SceneGraphUtil::SetOwnedEntitiesAsExternalFiles(Sibling, true);
+
+			ENTITY_TEST_TRUE("the child is now in its own external package", Child->IsPackageExternal());
+			ENTITY_TEST_TRUE("the redirector's package is dirtied so its import updates to the new external package", RedirectorPackage->IsDirty());
+		});
+
+		It("dirties the package of a redirector pointing to a subobject of a saved child when the child is reparented", [this]()
+		{
+			UPackage* ChildPackage = Child->GetPackage();
+			PretendSaved(ChildPackage);
+			verse::entity* Sibling = CreateSibling();
+
+			UE::SceneGraphUtil::FCreateEntityParams SubobjectParams(World, verse::entity::StaticClass());
+			SubobjectParams.EntityName = TEXT("ChildSubobject");
+			SubobjectParams.ParentEntity = Child;
+			UObject* ChildSubobject = UE::SceneGraphUtil::CreateEntity(SubobjectParams);
+			ENTITY_TEST_EQUAL("the subobject lives in the child's external package", ChildSubobject->GetPackage(), ChildPackage);
+
+			UPackage* RedirectorPackage = CreatePackage(TEXT("/Temp/ExternalEntityPackageTests_SubobjectRedirector"));
+			UObjectRedirector* Redirector = NewObject<UObjectRedirector>(RedirectorPackage, TEXT("OldChildSubobject"), RF_Standalone | RF_Public);
+			Redirector->DestinationObject = ChildSubobject;
+			ON_SCOPE_EXIT
+			{
+				Redirector->ClearFlags(RF_Standalone);
+				Redirector->MarkAsGarbage();
+				RedirectorPackage->MarkAsGarbage();
+			};
+
+			RedirectorPackage->SetDirtyFlag(false);
+
+			ALevelEntity::GetLevelEntityActorChecked(LevelRoot)->SetEntityParent(Child, Sibling);
+
+			ENTITY_TEST_TRUE("the subobject redirector's package is dirtied when the owning child moves", RedirectorPackage->IsDirty());
+		});
+
+		It("dirties only the immediate redirector's package in a redirector chain when a saved child is reparented", [this]()
+		{
+			UPackage* ChildPackage = Child->GetPackage();
+			PretendSaved(ChildPackage);
+			verse::entity* Sibling = CreateSibling();
+
+			UPackage* ImmediatePackage = CreatePackage(TEXT("/Temp/ExternalEntityPackageTests_ChainImmediate"));
+			UObjectRedirector* ImmediateRedirector = NewObject<UObjectRedirector>(ImmediatePackage, TEXT("OldChildB"), RF_Standalone | RF_Public);
+			ImmediateRedirector->DestinationObject = Child;
+
+			UPackage* UpstreamPackage = CreatePackage(TEXT("/Temp/ExternalEntityPackageTests_ChainUpstream"));
+			UObjectRedirector* UpstreamRedirector = NewObject<UObjectRedirector>(UpstreamPackage, TEXT("OldChildA"), RF_Standalone | RF_Public);
+			UpstreamRedirector->DestinationObject = ImmediateRedirector;
+			ON_SCOPE_EXIT
+			{
+				UpstreamRedirector->ClearFlags(RF_Standalone);
+				UpstreamRedirector->MarkAsGarbage();
+				UpstreamPackage->MarkAsGarbage();
+				ImmediateRedirector->ClearFlags(RF_Standalone);
+				ImmediateRedirector->MarkAsGarbage();
+				ImmediatePackage->MarkAsGarbage();
+			};
+
+			ImmediatePackage->SetDirtyFlag(false);
+			UpstreamPackage->SetDirtyFlag(false);
+
+			ALevelEntity::GetLevelEntityActorChecked(LevelRoot)->SetEntityParent(Child, Sibling);
+
+			ENTITY_TEST_TRUE("the immediate redirector's package is dirtied", ImmediatePackage->IsDirty());
+			ENTITY_TEST_FALSE("the upstream redirector's package is not dirtied", UpstreamPackage->IsDirty());
+		});
+
+		It("does not dirty redirector packages when bCanDirtyPackage is false", [this]()
+		{
+			UPackage* ChildPackage = Child->GetPackage();
+			PretendSaved(ChildPackage);
+
+			UPackage* RedirectorPackage = CreatePackage(TEXT("/Temp/ExternalEntityPackageTests_NoDirtyRedirector"));
+			UObjectRedirector* Redirector = NewObject<UObjectRedirector>(RedirectorPackage, TEXT("OldNoDirtyChild"), RF_Standalone | RF_Public);
+			Redirector->DestinationObject = Child;
+			ON_SCOPE_EXIT
+			{
+				Redirector->ClearFlags(RF_Standalone);
+				Redirector->MarkAsGarbage();
+				RedirectorPackage->MarkAsGarbage();
+			};
+
+			RedirectorPackage->SetDirtyFlag(false);
+			UE::EntityOverrideHelpers::RemoveExternalPackages(LevelRoot, /*bCanDirty=*/false);
+			ENTITY_TEST_FALSE("the child was moved out of its external package", Child->IsPackageExternal());
+			ENTITY_TEST_FALSE("RemoveExternalPackages with bCanDirty=false does not dirty redirector packages", RedirectorPackage->IsDirty());
+
+			RedirectorPackage->SetDirtyFlag(false);
+			UE::EntityOverrideHelpers::CreateExternalPackages(LevelRoot, /*bCanDirty=*/false);
+			ENTITY_TEST_TRUE("the child was moved back into its external package", Child->IsPackageExternal());
+			ENTITY_TEST_FALSE("CreateExternalPackages with bCanDirty=false does not dirty redirector packages", RedirectorPackage->IsDirty());
+		});
+
+		It("does not dirty packages of transient redirectors or redirectors under transient outers", [this]()
+		{
+			UPackage* ChildPackage = Child->GetPackage();
+			PretendSaved(ChildPackage);
+			verse::entity* Sibling = CreateSibling();
+
+			UPackage* TransientRedirectorPackage = CreatePackage(TEXT("/Temp/ExternalEntityPackageTests_TransientRedirector"));
+			UObjectRedirector* TransientRedirector = NewObject<UObjectRedirector>(TransientRedirectorPackage, TEXT("TransientOldChild"), RF_Transient | RF_Public);
+			TransientRedirector->DestinationObject = Child;
+
+			UPackage* TransientOuterPackage = CreatePackage(TEXT("/Temp/ExternalEntityPackageTests_TransientOuterRedirector"));
+			UObject* TransientOuter = NewObject<verse::entity>(TransientOuterPackage, TEXT("TransientOuter"), RF_Transient);
+			UObjectRedirector* NestedRedirector = NewObject<UObjectRedirector>(TransientOuter, TEXT("NestedOldChild"), RF_Standalone | RF_Public);
+			NestedRedirector->DestinationObject = Child;
+			ON_SCOPE_EXIT
+			{
+				TransientRedirector->MarkAsGarbage();
+				TransientRedirectorPackage->MarkAsGarbage();
+				NestedRedirector->ClearFlags(RF_Standalone);
+				NestedRedirector->MarkAsGarbage();
+				TransientOuter->MarkAsGarbage();
+				TransientOuterPackage->MarkAsGarbage();
+			};
+
+			TransientRedirectorPackage->SetDirtyFlag(false);
+			TransientOuterPackage->SetDirtyFlag(false);
+
+			ALevelEntity::GetLevelEntityActorChecked(LevelRoot)->SetEntityParent(Child, Sibling);
+
+			ENTITY_TEST_FALSE("a transient redirector does not dirty its package", TransientRedirectorPackage->IsDirty());
+			ENTITY_TEST_FALSE("a redirector under a transient outer does not dirty its package", TransientOuterPackage->IsDirty());
 		});
 	});
 }
