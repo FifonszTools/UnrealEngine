@@ -70,11 +70,23 @@ namespace verse
 		VERSECOLORS_API color_alpha ToColorAlpha(FLinearColor Color);
 		VERSECOLORS_API color_alpha ToColorAlpha(FColor Color);
 
+		/**
+		 * Copies the AP0 values unconverted, for AP0 consumers and round-trips with ToColor(FLinearColor).
+		 * UI/Slate code expects linear sRGB and should use ToLinearSRGBColor.
+		 */
 		VERSECOLORS_API FLinearColor ToFLinearColor(const color& InColor);
 		VERSECOLORS_API FColor ToFColor(const color& InColor);
 		
 		VERSECOLORS_API FLinearColor ToFLinearColor(const color_alpha& InColorAlpha);
 		VERSECOLORS_API FColor ToFColor(const color_alpha& InColorAlpha);
+
+		/**
+		 * Converts AP0 to linear Rec.709/sRGB, the space Slate and UMG expect: matrix only, no transfer function.
+		 * Matches ToFColor once quantized, but keeps components above 1 instead of saturating them.
+		 * Negative inputs are mirrored and negative results clamped to 0, as ToFColor does.
+		 */
+		VERSECOLORS_API FLinearColor ToLinearSRGBColor(const color& InColor);
+		VERSECOLORS_API FLinearColor ToLinearSRGBColor(const color_alpha& InColorAlpha);
 	}
 }
 

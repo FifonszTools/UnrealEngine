@@ -49,7 +49,20 @@ namespace ColorTestHelpers
 	constexpr FLinearColor CoolLinearColorA(0.3f,0.2f,0.8f, 0.5f);
 	constexpr FLinearColor CoolLinearColorB(0.9f,0.8f,0.3f, 0.4f);
 	
-	
+	// ToLinearSRGBColor and ToFColor round differently (float sRGB curve vs. double), so allow one step per channel.
+	bool IsWithinOneStep(const FColor& InA, const FColor& InB)
+	{
+		return FMath::Abs(InA.R - InB.R) <= 1
+			&& FMath::Abs(InA.G - InB.G) <= 1
+			&& FMath::Abs(InA.B - InB.B) <= 1
+			&& FMath::Abs(InA.A - InB.A) <= 1;
+	}
+
+	template <typename ColorType>
+	bool LinearSRGBMatchesFColor(const ColorType& InColor)
+	{
+		return IsWithinOneStep(verse::Colors::ToLinearSRGBColor(InColor).ToFColor(true), verse::Colors::ToFColor(InColor));
+	}
 }
 
 bool FVerseColorNativeTests::RunTest(const FString& Parameters)
@@ -104,6 +117,34 @@ bool FVerseColorNativeTests::RunTest(const FString& Parameters)
 	UTEST_EQUAL("Comparing RGB components for FLinearColor-constructed color and color_alpha structs for CoolLinearColorB.", VerseColor, VerseColorAlpha.Color);
 	UTEST_EQUAL("Checking A component for FLinearColor-constructed color_alpha for CoolLinearColorB.", ColorTestHelpers::CoolLinearColorB.A, static_cast<float>(VerseColorAlpha.A));
 	
+	//Test verse::color -> linear sRGB FLinearColor (what UI/Slate consumes): sRGB primaries come back pure.
+	constexpr float LinearSRGBTolerance = 1.e-3f;
+	color SRGBRed = {};
+	Colors::MakeColorFromSRGBValues(255, 0, 0, SRGBRed);
+	UTEST_TRUE("ToLinearSRGBColor turns sRGB red back into linear (1,0,0).", Colors::ToLinearSRGBColor(SRGBRed).Equals(FLinearColor(1.f, 0.f, 0.f, 1.f), LinearSRGBTolerance));
+	color SRGBBlue = {};
+	Colors::MakeColorFromSRGBValues(0, 0, 255, SRGBBlue);
+	UTEST_TRUE("ToLinearSRGBColor turns sRGB blue back into linear (0,0,1).", Colors::ToLinearSRGBColor(SRGBBlue).Equals(FLinearColor(0.f, 0.f, 1.f, 1.f), LinearSRGBTolerance));
+	const color SRGBLime = Colors::ToColor(FColor(0, 255, 0));
+	UTEST_TRUE("ToLinearSRGBColor turns sRGB lime back into linear (0,1,0).", Colors::ToLinearSRGBColor(SRGBLime).Equals(FLinearColor(0.f, 1.f, 0.f, 1.f), LinearSRGBTolerance));
+	const color_alpha SRGBRedHalfAlpha = {SRGBRed, 0.5};
+	UTEST_TRUE("ToLinearSRGBColor(color_alpha) converts RGB and keeps A.", Colors::ToLinearSRGBColor(SRGBRedHalfAlpha).Equals(FLinearColor(1.f, 0.f, 0.f, 0.5f), LinearSRGBTolerance));
+
+	//Test ToLinearSRGBColor(C).ToFColor(true) == ToFColor(C), give or take rounding.
+	UTEST_TRUE("ToLinearSRGBColor agrees with ToFColor for sRGB red.", LinearSRGBMatchesFColor(SRGBRed));
+	UTEST_TRUE("ToLinearSRGBColor agrees with ToFColor for sRGB blue.", LinearSRGBMatchesFColor(SRGBBlue));
+	UTEST_TRUE("ToLinearSRGBColor agrees with ToFColor for sRGB lime.", LinearSRGBMatchesFColor(SRGBLime));
+	UTEST_TRUE("ToLinearSRGBColor agrees with ToFColor for raw AP0 {1,0,0} (out of gamut, clamped).", LinearSRGBMatchesFColor(color{1.0, 0.0, 0.0}));
+	UTEST_TRUE("ToLinearSRGBColor agrees with ToFColor for raw AP0 {0.5,0.5,0.2}.", LinearSRGBMatchesFColor(color{0.5, 0.5, 0.2}));
+	UTEST_TRUE("ToLinearSRGBColor agrees with ToFColor for raw AP0 {0.18,0.18,0.18}.", LinearSRGBMatchesFColor(color{0.18, 0.18, 0.18}));
+	UTEST_TRUE("ToLinearSRGBColor agrees with ToFColor for a color_alpha with A != 1.", LinearSRGBMatchesFColor(color_alpha{color{0.3, 0.2, 0.8}, 0.4}));
+
+	//Test ToLinearSRGBColor against values worked out by hand from the OCIO AP0 -> Rec.709 matrix.
+	constexpr float MatrixTolerance = 1.e-5f;
+	UTEST_TRUE("ToLinearSRGBColor keeps components above 1 for raw AP0 {1,0,0}.", Colors::ToLinearSRGBColor(color{1.0, 0.0, 0.0}).Equals(FLinearColor(2.521401f, 0.f, 0.f, 1.f), MatrixTolerance));
+	UTEST_TRUE("ToLinearSRGBColor mirrors negative input for raw AP0 {-0.5,0,0}.", Colors::ToLinearSRGBColor(color{-0.5, 0.0, 0.0}).Equals(FLinearColor(1.260700f, 0.f, 0.f, 1.f), MatrixTolerance));
+	UTEST_TRUE("ToLinearSRGBColor clamps the out-of-gamut red of raw AP0 {0.25,0.5,0.75}.", Colors::ToLinearSRGBColor(color{0.25, 0.5, 0.75}).Equals(FLinearColor(0.f, 0.545033f, 0.795964f, 1.f), MatrixTolerance));
+
 	//Test verse::color -> FColor and FLinearColor
 	/* Commented out until SRGB conversion is fixed.
 	GetNativeColorsFromColor({1.0, 0.0, 0.0}, Color, LinearColor);

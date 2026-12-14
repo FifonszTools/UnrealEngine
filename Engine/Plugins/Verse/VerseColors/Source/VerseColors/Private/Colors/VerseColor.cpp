@@ -100,6 +100,19 @@ VectorRegister4Double SIMDMonCurveRev(const VectorRegister4Double& Color, const 
 	return VectorSelect(CompareMask, ColorGE, ColorLT);
 }
 
+/** In column-vector form (M * v), as written in the OCIO config quoted in `MakeSRGBFromColor`. */
+static const FMatrix44d AP0ToRec709Matrix({2.52140088857822, -1.13399574938275, -0.387561856768867, 0}, {-0.276214061561748, 1.37259556630409, -0.0962823557364663, 0}, {-0.0153202000774786, -0.152992561800699, 1.16838719961932, 0}, {0, 0, 0, 1});
+
+/** Transposed for `VectorTransformVector`, which multiplies a row vector (v * M). */
+static const FMatrix44d AP0ToRec709MatrixTransposed = AP0ToRec709Matrix.GetTransposed();
+
+static VectorRegister4Double TransformAP0ToLinearRec709(const color& InColor)
+{
+	// The sRGB encoding in `MakeSRGBFromColor` is undefined for negative input, so negative components are mirrored
+	// (`y = f(x) where x > 0 and y = f(-x) where x < 0`); `ToLinearSRGBColor` shares this so both show the same color.
+	const VectorRegister4Double Color = VectorAbs(MakeVectorRegisterDouble(InColor.R, InColor.G, InColor.B, 0.0));
+	return VectorTransformVector(Color, &AP0ToRec709MatrixTransposed);
+}
 
 /// Native operator'+' overload.
 void operator_U_2b_U(const color& C0, const color& C1, color& OutColor)
@@ -177,8 +190,8 @@ void MakeColorFromSRGB(const double Red, const double Green, const double Blue, 
 	// inverse ExponentWithLinearTransform
 	SRGBColor = SIMDMonCurveFwd(SRGBColor, 2.4, 0.055);
 
-	FMatrix44d Transform({2.52140088857822, -1.13399574938275, -0.387561856768867, 0}, {-0.276214061561748, 1.37259556630409, -0.0962823557364663, 0}, {-0.0153202000774786, -0.152992561800699, 1.16838719961932, 0}, {0, 0, 0, 1});
-	VectorMatrixInverse(&Transform, &Transform);
+	FMatrix44d Transform;
+	VectorMatrixInverse(&Transform, &AP0ToRec709Matrix);
 	Transform = Transform.GetTransposed();
 	
 	const AlignedDouble4 FinalColor = VectorTransformVector(SRGBColor, &Transform);
@@ -215,17 +228,8 @@ verse::tuple<double, double, double> MakeSRGBFromColor(const color& InColor)
 
 	 */
 	const FFloatStateSaveRestoreGuard FPState;
-	// For the conversion of linear values to sRGB encoded values, the result is undefined for
-	// negative input (since the encoding function involves an exponent.) We therefore arbitrarily
-	// take the modulus of all negative inputs here. (`y = f(x) where x > 0 and y = f(-x) where x < 0`.)
-	VectorRegister4Double Color = MakeVectorRegisterDouble(InColor.R, InColor.G, InColor.B, 0.0);
-	Color = VectorAbs(Color);
-	
-	// MatrixTransform
-	FMatrix44d Transform({{2.52140088857822, -1.13399574938275, -0.387561856768867, 0}, {-0.276214061561748, 1.37259556630409, -0.0962823557364663, 0}, {-0.0153202000774786, -0.152992561800699, 1.16838719961932, 0}, {0, 0, 0, 1}});
-	Transform = Transform.GetTransposed();
-	Color = VectorTransformVector(Color, &Transform);
-	
+	const VectorRegister4Double Color = TransformAP0ToLinearRec709(InColor);
+
 	// ExponentWithLinearTransform
 	const AlignedDouble4 SRGBColor = SIMDMonCurveRev(Color, 2.4, 0.055);
 	return {SRGBColor[0], SRGBColor[1], SRGBColor[2]};
@@ -302,6 +306,24 @@ FColor ToFColor(const color_alpha& InColorAlpha)
 	const verse::tuple<double, double, double> Color = MakeSRGBFromColor(InColorAlpha.Color);
 	const FLinearColor LinearColor(Color.Get<0>(), Color.Get<1>(), Color.Get<2>(), InColorAlpha.A);
 	return LinearColor.ToFColor(false);
+}
+
+FLinearColor ToLinearSRGBColor(const color& InColor)
+{
+	const FFloatStateSaveRestoreGuard FPState;
+	const AlignedDouble4 Rec709Color = TransformAP0ToLinearRec709(InColor);
+	return FLinearColor(
+		static_cast<float>(FMath::Max(Rec709Color[0], 0.0)),
+		static_cast<float>(FMath::Max(Rec709Color[1], 0.0)),
+		static_cast<float>(FMath::Max(Rec709Color[2], 0.0)),
+		1.0f);
+}
+
+FLinearColor ToLinearSRGBColor(const color_alpha& InColorAlpha)
+{
+	FLinearColor Result = ToLinearSRGBColor(InColorAlpha.Color);
+	Result.A = static_cast<float>(InColorAlpha.A);
+	return Result;
 }
 
 void MakeColorFromHSV(const double Hue, const double Saturation, const double Value, color& Output)
