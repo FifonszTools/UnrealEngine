@@ -1104,6 +1104,9 @@ private:
 	/** Cached copy of MaxChannelsOverride from the net driver definition to avoid extra lookups */
 	int32 MaxChannelsOverride;
 
+	/** Allows net.ImmediateAckForPacketsWithoutBunches=0 to skip immediate acks for packets without bunches on this driver */
+	bool bAllowNoImmediateAckForPacketsWithoutBunches;
+
 	/** A metrics database that holds statistics calcluated by the networking system. */
 	UPROPERTY()
 	TObjectPtr<UNetworkMetricsDatabase> NetworkMetricsDatabase;
@@ -1144,6 +1147,12 @@ private:
 public:
 	/** Get the value of MaxChannelsOverride cached from the net driver definition */
 	int32 GetMaxChannelsOverride() const { return MaxChannelsOverride; }
+
+	/** Returns whether net.ImmediateAckForPacketsWithoutBunches=0 may skip immediate acks for packets without bunches on this driver */
+	bool AllowNoImmediateAckForPacketsWithoutBunches() const { return bAllowNoImmediateAckForPacketsWithoutBunches; }
+
+	/** Controls whether net.ImmediateAckForPacketsWithoutBunches=0 may skip immediate acks for packets without bunches on this driver */
+	void SetAllowNoImmediateAckForPacketsWithoutBunches(bool bAllow) { bAllowNoImmediateAckForPacketsWithoutBunches = bAllow; }
 
 	/** Creates a new channel of the specified type name. If the type is pooled, it will return a pre-created channel */
 	UChannel* GetOrCreateChannelByName(const FName& ChName);

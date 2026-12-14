@@ -122,6 +122,12 @@ static TAutoConsoleVariable<bool> CVarAllowPacketSequenceSendMargin(
 	true,
 	TEXT("When false, connections ignore SetPacketSequenceSendMargin and keep sending no matter how many packets are unacknowledged."));
 
+static TAutoConsoleVariable<bool> CVarImmediateAckForPacketsWithoutBunches(
+	TEXT("net.ImmediateAckForPacketsWithoutBunches"),
+	true,
+	TEXT("When false on a net driver with AllowNoImmediateAckForPacketsWithoutBunches enabled, a received packet without bunches and without a sequence gap does not trigger an immediate ack (bSendImmediateAcks). ")
+	TEXT("Its ack goes out with the next packet. This stops idle connections from acknowledging each other's acks every tick."));
+
 static TAutoConsoleVariable<int32> CVarLogUnhandledFaults(TEXT("net.LogUnhandledFaults"), 1,
 	TEXT("Whether or not to warn about unhandled net faults (could be deliberate, depending on implementation). 0 = off, 1 = log once, 2 = log always."));
 
@@ -3611,6 +3617,7 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader, bool bIsReinjectedPacke
 
 	// If we choose to not process this packet we need to restore it
 	const int32 OldInPacketId = InPacketId;
+	int32 MissingPacketCount = 0;
 
 	if (IsInternalAck())
 	{
@@ -3674,7 +3681,7 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader, bool bIsReinjectedPacke
 			const bool bFillingPacketOrderCache = bPacketOrderCacheActive && PacketOrderCacheCount > 0;
 			const int32 MaxMissingPackets = (bCheckForMissingSequence ? CVarNetPacketOrderMaxMissingPackets.GetValueOnAnyThread() : 0);
 
-			const int32 MissingPacketCount = PacketSequenceDelta - 1;
+			MissingPacketCount = PacketSequenceDelta - 1;
 
 			// If there is a gap in the Id sequence, cache the packet so they can be processed in the right order
 			if (bDispatchPacket &&
@@ -3854,6 +3861,9 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader, bool bIsReinjectedPacke
 	// Only packets that are dispatched should produce ACKs.
 	bool bSkipAck = !bDispatchPacket;
 
+	// A packet without bunches only carries acks, or keeps the connection alive
+	const bool bPacketHasBunches = !Reader.AtEnd();
+
 	bool bHasBunchErrors = false;
 
 	const bool bIsServer = Driver->ServerConnection == nullptr;
@@ -3915,7 +3925,8 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader, bool bIsReinjectedPacke
 			++Driver->OutTotalAcks;
 		}
 
-		if (Driver->IsSendingImmediateAcks())
+		const bool bImmediateAckForPacket = bPacketHasBunches || bSkipAck || MissingPacketCount > 0 || !Driver->AllowNoImmediateAckForPacketsWithoutBunches() || CVarImmediateAckForPacketsWithoutBunches.GetValueOnAnyThread();
+		if (Driver->IsSendingImmediateAcks() && bImmediateAckForPacket)
 		{
 			// If enabled, we want to let the other side know about the ack, so even if there are no other outgoing data when we tick the connection we will send an ackpacket.
 			TimeSensitive = 1;
