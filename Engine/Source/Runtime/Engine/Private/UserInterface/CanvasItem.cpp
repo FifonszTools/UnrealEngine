@@ -15,9 +15,9 @@
 #include "Fonts/FontCache.h"
 #include "Fonts/FontCacheGeneration.h"
 #include "Fonts/FontMeasure.h"
+#include "Fonts/GlyphQuadBuilder.h"
 #include "Framework/Application/SlateApplication.h"
 #include "EngineFontServices.h"
-#include "Engine/FontCacheKerning.h"
 #include "StatsHUDTextReserve.h"
 #include "GlobalRenderResources.h"
 #include "Math/RotationMatrix.h"
@@ -860,61 +860,6 @@ FCanvasTextItemBase::FCanvasTextItemBase( const FVector2D& InPosition, const FLi
 
 FCanvasTextItemBase::~FCanvasTextItemBase() = default;
 
-namespace UE::CanvasItem::Private
-{
-	/** Where the quad of one character of a runtime-cached font goes, apart from the pen position. Used by DrawStringInternal_RuntimeCache and by the stats HUD glyph table. */
-	struct FRuntimeGlyphQuad
-	{
-		float U0;
-		float V0;
-		float U1;
-		float V1;
-		float SizeX;
-		float SizeY;
-		double BaselineY;
-		int16 HorizontalOffset;
-		int16 VerticalOffset;
-
-		static FORCEINLINE FRuntimeGlyphQuad Make(const FCharacterEntry& Entry, float InvTextureSizeX, float InvTextureSizeY, const FVector2D& Scale, float ScaledMaxHeight)
-		{
-			const float InvBitmapRenderScale = 1.0f / Entry.BitmapRenderScale;
-
-			const float U = Entry.StartU * InvTextureSizeX;
-			const float V = Entry.StartV * InvTextureSizeY;
-			const float SizeX = Entry.USize * Scale.X * Entry.BitmapRenderScale;
-			const float SizeY = Entry.VSize * Scale.Y * Entry.BitmapRenderScale;
-			const float SizeU = Entry.USize * InvTextureSizeX;
-			const float SizeV = Entry.VSize * InvTextureSizeY;
-
-			FRuntimeGlyphQuad Quad;
-			Quad.U0 = U;
-			Quad.V0 = V;
-			Quad.U1 = U + SizeU;
-			Quad.V1 = V + SizeV;
-			Quad.SizeX = SizeX;
-			Quad.SizeY = SizeY;
-			Quad.BaselineY = ((Entry.GlobalDescender * Scale.Y) + ScaledMaxHeight) * InvBitmapRenderScale;
-			Quad.HorizontalOffset = Entry.HorizontalOffset;
-			Quad.VerticalOffset = Entry.VerticalOffset;
-			return Quad;
-		}
-
-		/** Returns Left, Top, Right, Bottom. LineX and PosY are the pen position, relative to DrawPos + Offset. */
-		FORCEINLINE FVector4f GetRect(const FVector2D& DrawPos, const FVector2f& Offset, float LineX, float PosY, const FVector2D& Scale, float Depth) const
-		{
-			// Note PosX,PosY is the upper left corner of the bounding box representing the string.  This computes the Y position of the baseline where text will sit
-			const float X = (DrawPos.X + Offset.X) + LineX + (HorizontalOffset * Scale.X);
-			const float Y = (DrawPos.Y + Offset.Y) + PosY - (VerticalOffset * Scale.Y) + BaselineY;
-
-			const float Left = X * Depth;
-			const float Top = Y * Depth;
-			const float Right = (X + SizeX) * Depth;
-			const float Bottom = (Y + SizeY) * Depth;
-			return FVector4f(Left, Top, Right, Bottom);
-		}
-	};
-}
-
 #if UE_ENABLE_STATS_HUD
 namespace UE::CanvasItem::Private
 {
@@ -956,7 +901,7 @@ namespace UE::CanvasItem::Private
 
 		struct FGlyph
 		{
-			FRuntimeGlyphQuad Quad;
+			UE::Font::FGlyphQuad Quad;
 			int16 XAdvance;
 			bool bCached;
 			bool bWhitespace;
@@ -1085,7 +1030,7 @@ namespace UE::CanvasItem::Private
 
 		const FVector2D Scale(1.0, 1.0);
 		FGlyph& Glyph = Glyphs[Char - FirstChar];
-		Glyph.Quad = FRuntimeGlyphQuad::Make(Entry, InvTextureSizeX, InvTextureSizeY, Scale, ScaledMaxHeight);
+		Glyph.Quad = UE::Font::FGlyphQuad::Make(Entry, InvTextureSizeX, InvTextureSizeY, Scale, ScaledMaxHeight);
 		Glyph.XAdvance = Entry.XAdvance;
 		Glyph.bWhitespace = FChar::IsWhitespace(Char);
 		Glyph.bCached = true;
@@ -1161,7 +1106,7 @@ namespace UE::CanvasItem::Private
 			OutDrawnSize.Y = ScaledMaxHeight;
 		}
 
-		const auto WriteQuad = [&](const FRuntimeGlyphQuad& Quad, const FVector2f& Offset, const FLinearColor& QuadColor)
+		const auto WriteQuad = [&](const UE::Font::FGlyphQuad& Quad, const FVector2f& Offset, const FLinearColor& QuadColor)
 		{
 			const FVector4f Rect = Quad.GetRect(DrawPos, Offset, LineX, PosY, Scale, Depth);
 			const float Left = Rect.X;
@@ -1711,52 +1656,16 @@ void FCanvasSimpleTextItem::DrawStringInternal_RuntimeCache(FCanvas* InCanvas, F
 	float InvTextureSizeX = 0;
 	float InvTextureSizeY = 0;
 
-	FVector2D TopLeft(0,0);
-
-	const float PosX = TopLeft.X * DPIScale;
-	float PosY = TopLeft.Y * DPIScale;
-
-	const float ScaledHorizSpacingAdjust = HorizSpacingAdjust * Scale.X;
 	const float ScaledMaxHeight = CharacterList.GetMaxHeight() * Scale.Y;
-
-	float LineX = PosX;
-
-	// Kerning data of the last character that was not a newline.
-	FCharacterEntry PreviousEntry;
-	bool bHasPreviousEntry = false;
-
-	TCHAR PreviousChar = 0;
 	const int32 TextLen = Text.Len();
-	for (int32 CharIndex = 0; CharIndex < TextLen; ++CharIndex)
-	{
-		const TCHAR CurrentChar = Text[CharIndex];
 
-		if (DrawnSize.Y == 0)
+	const FVector2D TextDrawnSize = UE::Font::LayoutCharacters(CharacterList, Text, LegacyFontInfo.FontFallback, Scale, HorizSpacingAdjust,
+		[&](const FCharacterEntry& Entry, bool bIsWhitespace, float LineX, float PosY)
 		{
-			// We have a valid character so initialize vertical DrawnSize
-			DrawnSize.Y = ScaledMaxHeight;
-		}
-
-		const bool IsNewline = (CurrentChar == '\n');
-
-		if (IsNewline)
-		{
-			// Move down: we are drawing the next line.
-			PosY += ScaledMaxHeight;
-			// Carriage return 
-			LineX = PosX;
-			// Increase the vertical DrawnSize
-			DrawnSize.Y += ScaledMaxHeight;
-		}
-		else
-		{
-			// A pointer, because the lookup of U+0000 below can invalidate the entry, which is then fetched again.
-			const FCharacterEntry* EntryPtr = &CharacterList.GetCharacter(CurrentChar, LegacyFontInfo.FontFallback);
-
-			if (EntryPtr->Valid && (FontTexture == nullptr || EntryPtr->TextureIndex != FontTextureIndex))
+			if (Entry.Valid && (FontTexture == nullptr || Entry.TextureIndex != FontTextureIndex))
 			{
 				// Font has a new texture for this glyph. Refresh the batch we use and the index we are currently using
-				FontTextureIndex = EntryPtr->TextureIndex;
+				FontTextureIndex = Entry.TextureIndex;
 
 				ISlateFontTexture* SlateFontTexture = FontCache->GetFontTexture(FontTextureIndex);
 				check(SlateFontTexture);
@@ -1800,94 +1709,57 @@ void FCanvasSimpleTextItem::DrawStringInternal_RuntimeCache(FCanvas* InCanvas, F
 				InvTextureSizeY = 1.0f / FontTexture->GetSizeY();
 			}
 
-			const bool bIsWhitespace = !EntryPtr->Valid || FChar::IsWhitespace(CurrentChar);
-
-			int32 Kerning = 0;
-			if (!bIsWhitespace)
+			if (bIsWhitespace)
 			{
-				if (CharIndex > 0)
-				{
-					if (bHasPreviousEntry)
-					{
-						// We can't store a pointer to the previous entry as calls to CharacterList.GetCharacter can invalidate previous pointers.
-						Kerning = CharacterList.GetKerning(PreviousEntry, *EntryPtr) * Scale.X;
-					}
-					else
-					{
-						// Only newlines so far, so the previous character is U+0000. Its lookup can invalidate EntryPtr: use a copy, then fetch the entry again.
-						const FCharacterEntry EntryCopy = *EntryPtr;
-						const FCharacterEntry& NullCharEntry = CharacterList.GetCharacter(PreviousChar, LegacyFontInfo.FontFallback);
-						Kerning = CharacterList.GetKerning(NullCharEntry, EntryCopy) * Scale.X;
-						EntryPtr = &CharacterList.GetCharacter(CurrentChar, LegacyFontInfo.FontFallback);
-					}
-				}
+				return;
 			}
 
-			const FCharacterEntry& Entry = *EntryPtr;
+			const UE::Font::FGlyphQuad Quad = UE::Font::FGlyphQuad::Make(Entry, InvTextureSizeX, InvTextureSizeY, Scale, ScaledMaxHeight);
 
-			LineX += Kerning;
-
-			if (!bIsWhitespace)
+			const auto AddTriangles = [&](const FVector2f& Offset, const FLinearColor& QuadColor)
 			{
-				const UE::CanvasItem::Private::FRuntimeGlyphQuad Quad = UE::CanvasItem::Private::FRuntimeGlyphQuad::Make(Entry, InvTextureSizeX, InvTextureSizeY, Scale, ScaledMaxHeight);
+				const FVector4f Rect = Quad.GetRect(DrawPos, Offset, LineX, PosY, Scale, Depth);
+				const float Left = Rect.X;
+				const float Top = Rect.Y;
+				const float Right = Rect.Z;
+				const float Bottom = Rect.W;
 
-				const auto AddTriangles = [&](const FVector2f& Offset, const FLinearColor& InColor)
-				{
-					const FVector4f Rect = Quad.GetRect(DrawPos, Offset, LineX, PosY, Scale, Depth);
-					const float Left = Rect.X;
-					const float Top = Rect.Y;
-					const float Right = Rect.Z;
-					const float Bottom = Rect.W;
+				int32 V00 = BatchedElements->AddVertexf(
+					FVector4f(Left, Top, 0.f, Depth),
+					FVector2f(Quad.U0, Quad.V0),
+					QuadColor,
+					HitProxyId);
+				int32 V10 = BatchedElements->AddVertexf(
+					FVector4f(Right, Top, 0.0f, Depth),
+					FVector2f(Quad.U1, Quad.V0),
+					QuadColor,
+					HitProxyId);
+				int32 V01 = BatchedElements->AddVertexf(
+					FVector4f(Left, Bottom, 0.0f, Depth),
+					FVector2f(Quad.U0, Quad.V1),
+					QuadColor,
+					HitProxyId);
+				int32 V11 = BatchedElements->AddVertexf(
+					FVector4f(Right, Bottom, 0.0f, Depth),
+					FVector2f(Quad.U1, Quad.V1),
+					QuadColor,
+					HitProxyId);
 
-					int32 V00 = BatchedElements->AddVertexf(
-						FVector4f(Left, Top, 0.f, Depth),
-						FVector2f(Quad.U0, Quad.V0),
-						InColor,
-						HitProxyId);
-					int32 V10 = BatchedElements->AddVertexf(
-						FVector4f(Right, Top, 0.0f, Depth),
-						FVector2f(Quad.U1, Quad.V0),
-						InColor,
-						HitProxyId);
-					int32 V01 = BatchedElements->AddVertexf(
-						FVector4f(Left, Bottom, 0.0f, Depth),
-						FVector2f(Quad.U0, Quad.V1),
-						InColor,
-						HitProxyId);
-					int32 V11 = BatchedElements->AddVertexf(
-						FVector4f(Right, Bottom, 0.0f, Depth),
-						FVector2f(Quad.U1, Quad.V1),
-						InColor,
-						HitProxyId);
+				BatchedElements->AddTriangle(V00, V10, V11, FontTexture, FontTextureBlendMode, FontRenderInfo.GlowInfo);
+				BatchedElements->AddTriangle(V00, V11, V01, FontTexture, FontTextureBlendMode, FontRenderInfo.GlowInfo);
+			};
 
-					BatchedElements->AddTriangle(V00, V10, V11, FontTexture, FontTextureBlendMode, FontRenderInfo.GlowInfo);
-					BatchedElements->AddTriangle(V00, V11, V01, FontTexture, FontTextureBlendMode, FontRenderInfo.GlowInfo);
-				};
-
-				// Render all the effects first that appear under the text
-				for (const FTextEffect& TextEffect : TextEffects)
-				{
-					AddTriangles(TextEffect.Offset, TextEffect.Color);
-				}
-
-				// The draw the main text
-				AddTriangles(FVector2f::ZeroVector, FontColor);
+			// Render all the effects first that appear under the text
+			for (const FTextEffect& TextEffect : TextEffects)
+			{
+				AddTriangles(TextEffect.Offset, TextEffect.Color);
 			}
 
-			LineX += Entry.XAdvance * Scale.X;
-			LineX += ScaledHorizSpacingAdjust;
+			// The draw the main text
+			AddTriangles(FVector2f::ZeroVector, FontColor);
+		});
 
-			// Increase the Horizontal DrawnSize
-			if (LineX > DrawnSize.X)
-			{
-				DrawnSize.X = LineX;
-			}
-
-			UE::Font::SetPreviousEntryForKerning(PreviousEntry, Entry);
-			bHasPreviousEntry = true;
-			PreviousChar = CurrentChar;
-		}
-	}
+	DrawnSize = TextDrawnSize;
 }
 
 FCanvasTextItem::FCanvasTextItem(const FVector2D& InPosition, const FText& InText, const UFont* InFont, const FLinearColor& InColor)
@@ -1985,124 +1857,85 @@ void FCanvasShapedTextItem::DrawStringInternal(FCanvas* InCanvas, const FVector2
 	float InvTextureSizeX = 0;
 	float InvTextureSizeY = 0;
 
-	FVector2D TopLeft(0,0);
-
-	const float PosX = TopLeft.X;
-	float PosY = TopLeft.Y;
-
-	const float ScaledHorizSpacingAdjust = HorizSpacingAdjust * Scale.X;
 	const float ScaledMaxHeight = ShapedGlyphSequence->GetMaxTextHeight() * Scale.Y;
 	const float ScaledBaseline = ShapedGlyphSequence->GetTextBaseline() * Scale.Y;
 
-	float LineX = PosX;
-	
-	for( const auto& GlyphToRender : ShapedGlyphSequence->GetGlyphsToRender() )
-	{
-		if (DrawnSize.Y == 0)
+	const FVector2D TextDrawnSize = UE::Font::LayoutShapedGlyphs(*FontCache, *ShapedGlyphSequence, Scale, HorizSpacingAdjust,
+		[&](const FShapedGlyphEntry& GlyphToRender, const FShapedGlyphFontAtlasData& GlyphAtlasData, float LineX, float PosY)
 		{
-			// We have a valid glyph so initialize vertical DrawnSize
-			DrawnSize.Y = ScaledMaxHeight;
-		}
-
-		if( GlyphToRender.bIsVisible )
-		{
-			const FShapedGlyphFontAtlasData GlyphAtlasData = FontCache->GetShapedGlyphFontAtlasData(GlyphToRender,FFontOutlineSettings::NoOutline);
-
-			if (GlyphAtlasData.Valid)
+			if( FontTexture == nullptr || GlyphAtlasData.TextureIndex != FontTextureIndex )
 			{
-				if( FontTexture == nullptr || GlyphAtlasData.TextureIndex != FontTextureIndex )
-				{
-					// Font has a new texture for this glyph. Refresh the batch we use and the index we are currently using
-					FontTextureIndex = GlyphAtlasData.TextureIndex;
+				// Font has a new texture for this glyph. Refresh the batch we use and the index we are currently using
+				FontTextureIndex = GlyphAtlasData.TextureIndex;
 
-					ISlateFontTexture* SlateFontTexture = FontCache->GetFontTexture(FontTextureIndex);
-					check(SlateFontTexture);
+				ISlateFontTexture* SlateFontTexture = FontCache->GetFontTexture(FontTextureIndex);
+				check(SlateFontTexture);
 
-					FontTexture = SlateFontTexture->GetEngineTexture();
-					check(FontTexture);
+				FontTexture = SlateFontTexture->GetEngineTexture();
+				check(FontTexture);
 
-					const ESlateFontAtlasContentType ContentType = SlateFontTexture->GetContentType();
-					FontTextureBlendMode = ContentType == ESlateFontAtlasContentType::Color ? SE_BLEND_Translucent : BlendMode;
-					FontColor = ContentType == ESlateFontAtlasContentType::Color ? FLinearColor::White : InColor;
+				const ESlateFontAtlasContentType ContentType = SlateFontTexture->GetContentType();
+				FontTextureBlendMode = ContentType == ESlateFontAtlasContentType::Color ? SE_BLEND_Translucent : BlendMode;
+				FontColor = ContentType == ESlateFontAtlasContentType::Color ? FLinearColor::White : InColor;
 
-					FBatchedElementParameters* BatchedElementParams = nullptr;
-					BatchedElements = InCanvas->GetBatchedElements(FCanvas::ET_Triangle, BatchedElementParams, FontTexture, FontTextureBlendMode, FontRenderInfo.GlowInfo);
-					check(BatchedElements);
+				FBatchedElementParameters* BatchedElementParams = nullptr;
+				BatchedElements = InCanvas->GetBatchedElements(FCanvas::ET_Triangle, BatchedElementParams, FontTexture, FontTextureBlendMode, FontRenderInfo.GlowInfo);
+				check(BatchedElements);
 
-					const int32 NumGlyphs = ShapedGlyphSequence->GetGlyphsToRender().Num();
-					BatchedElements->ReserveVertices(4 * NumGlyphs);
-					BatchedElements->ReserveTriangles(2 * NumGlyphs, FontTexture, FontTextureBlendMode);
+				const int32 NumGlyphs = ShapedGlyphSequence->GetGlyphsToRender().Num();
+				BatchedElements->ReserveVertices(4 * NumGlyphs);
+				BatchedElements->ReserveTriangles(2 * NumGlyphs, FontTexture, FontTextureBlendMode);
 
-					InvTextureSizeX = 1.0f/FontTexture->GetSizeX();
-					InvTextureSizeY = 1.0f/FontTexture->GetSizeY();
-				}
-
-				const float BitmapRenderScale = GlyphToRender.GetBitmapRenderScale();
-				const float InvBitmapRenderScale = 1.0f / BitmapRenderScale;
-
-				const float U = GlyphAtlasData.StartU * InvTextureSizeX;
-				const float V = GlyphAtlasData.StartV * InvTextureSizeY;
-				const float SizeX = GlyphAtlasData.USize * Scale.X * BitmapRenderScale;
-				const float SizeY = GlyphAtlasData.VSize * Scale.Y * BitmapRenderScale;
-				const float SizeU = GlyphAtlasData.USize * InvTextureSizeX;
-				const float SizeV = GlyphAtlasData.VSize * InvTextureSizeY;
-
-				const auto AddTriangles = [&](const FVector2f& Offset, const FLinearColor& InColor)
-				{
-					// Note PosX,PosY is the upper left corner of the bounding box representing the string.  This computes the Y position of the baseline where text will sit
-					const float X = (DrawPos.X + Offset.X) + LineX + (GlyphAtlasData.HorizontalOffset * Scale.X) + (GlyphToRender.XOffset * Scale.X);
-					const float Y = (DrawPos.Y + Offset.Y) + PosY - (GlyphAtlasData.VerticalOffset * Scale.Y) + (GlyphToRender.YOffset * Scale.Y) + ((ScaledBaseline + ScaledMaxHeight) * InvBitmapRenderScale);
-
-					const float Left = X * Depth;
-					const float Top = Y * Depth;
-					const float Right = (X + SizeX) * Depth;
-					const float Bottom = (Y + SizeY) * Depth;
-
-					int32 V00 = BatchedElements->AddVertexf(
-						FVector4f(Left, Top, 0.f, Depth),
-						FVector2f(U, V),
-						InColor,
-						HitProxyId);
-					int32 V10 = BatchedElements->AddVertexf(
-						FVector4f(Right, Top, 0.0f, Depth),
-						FVector2f(U + SizeU, V),
-						InColor,
-						HitProxyId);
-					int32 V01 = BatchedElements->AddVertexf(
-						FVector4f(Left, Bottom, 0.0f, Depth),
-						FVector2f(U, V + SizeV),
-						InColor,
-						HitProxyId);
-					int32 V11 = BatchedElements->AddVertexf(
-						FVector4f(Right, Bottom, 0.0f, Depth),
-						FVector2f(U + SizeU, V + SizeV),
-						InColor,
-						HitProxyId);
-
-					BatchedElements->AddTriangle(V00, V10, V11, FontTexture, FontTextureBlendMode, FontRenderInfo.GlowInfo);
-					BatchedElements->AddTriangle(V00, V11, V01, FontTexture, FontTextureBlendMode, FontRenderInfo.GlowInfo);
-				};
-
-				// Render all the effects first that appear under the text
-				for (const FTextEffect& TextEffect : TextEffects)
-				{
-					AddTriangles(TextEffect.Offset, TextEffect.Color);
-				}
-
-				// The draw the main text
-				AddTriangles(FVector2f::ZeroVector, FontColor);
+				InvTextureSizeX = 1.0f/FontTexture->GetSizeX();
+				InvTextureSizeY = 1.0f/FontTexture->GetSizeY();
 			}
-		}
 
-		LineX += GlyphToRender.XAdvance * Scale.X;
-		LineX += ScaledHorizSpacingAdjust;
+			const UE::Font::FGlyphQuad Quad = UE::Font::FGlyphQuad::Make(GlyphToRender, GlyphAtlasData, InvTextureSizeX, InvTextureSizeY, Scale, ScaledMaxHeight, ScaledBaseline);
 
-		// Increase the Horizontal DrawnSize
-		if (LineX > DrawnSize.X)
-		{
-			DrawnSize.X = LineX;
-		}
-	}
+			const auto AddTriangles = [&](const FVector2f& Offset, const FLinearColor& QuadColor)
+			{
+				const FVector4f Rect = Quad.GetRect(DrawPos, Offset, LineX, PosY, Scale, Depth);
+				const float Left = Rect.X;
+				const float Top = Rect.Y;
+				const float Right = Rect.Z;
+				const float Bottom = Rect.W;
+
+				int32 V00 = BatchedElements->AddVertexf(
+					FVector4f(Left, Top, 0.f, Depth),
+					FVector2f(Quad.U0, Quad.V0),
+					QuadColor,
+					HitProxyId);
+				int32 V10 = BatchedElements->AddVertexf(
+					FVector4f(Right, Top, 0.0f, Depth),
+					FVector2f(Quad.U1, Quad.V0),
+					QuadColor,
+					HitProxyId);
+				int32 V01 = BatchedElements->AddVertexf(
+					FVector4f(Left, Bottom, 0.0f, Depth),
+					FVector2f(Quad.U0, Quad.V1),
+					QuadColor,
+					HitProxyId);
+				int32 V11 = BatchedElements->AddVertexf(
+					FVector4f(Right, Bottom, 0.0f, Depth),
+					FVector2f(Quad.U1, Quad.V1),
+					QuadColor,
+					HitProxyId);
+
+				BatchedElements->AddTriangle(V00, V10, V11, FontTexture, FontTextureBlendMode, FontRenderInfo.GlowInfo);
+				BatchedElements->AddTriangle(V00, V11, V01, FontTexture, FontTextureBlendMode, FontRenderInfo.GlowInfo);
+			};
+
+			// Render all the effects first that appear under the text
+			for (const FTextEffect& TextEffect : TextEffects)
+			{
+				AddTriangles(TextEffect.Offset, TextEffect.Color);
+			}
+
+			// The draw the main text
+			AddTriangles(FVector2f::ZeroVector, FontColor);
+		});
+
+	DrawnSize = TextDrawnSize;
 }
 
 

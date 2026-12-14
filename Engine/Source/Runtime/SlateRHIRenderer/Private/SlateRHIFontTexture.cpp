@@ -2,87 +2,29 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "SlateRHIFontTexture.h"
-#include "Rendering/SlateRenderer.h"
-#include "HAL/PlatformMisc.h"
+#include "Misc/ConfigCacheIni.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "RenderingThread.h"
-#include "RenderUtils.h"
 
 CSV_DECLARE_CATEGORY_MODULE_EXTERN(SLATECORE_API, Slate);
 
 FSlateFontTextureRHIResource::FSlateFontTextureRHIResource(uint32 InWidth, uint32 InHeight, ESlateFontAtlasContentType InContentType)
-	: Width(InWidth)
-	, Height(InHeight)
-	, ContentType(InContentType)
+	: FFontAtlasTextureResource(InWidth, InHeight, InContentType, TEXT("FSlateFontTextureRHIResource"))
 {
 }
 
 void FSlateFontTextureRHIResource::InitRHI(FRHICommandListBase& RHICmdList)
 {
-	check( IsInRenderingThread() );
+	check( !IsValidRef( ShaderResource ) );
 
-	// Create the texture
-	if( Width > 0 && Height > 0 )
+	FFontAtlasTextureResource::InitRHI(RHICmdList);
+
+	if( IsValidRef( TextureRHI ) )
 	{
-		const EPixelFormat PixelFormat = GetRHIPixelFormat();
+		// The same texture, bound to Slate's shader resource as well
+		ShaderResource = TextureRHI;
 
-		check( !IsValidRef( ShaderResource) );
-
-		const static FLazyName ClassName(TEXT("FSlateFontTextureRHIResource"));
-		FRHITextureCreateDesc Desc =
-			FRHITextureCreateDesc::Create2D(TEXT("FSlateFontTextureRHIResource"), Width, Height, PixelFormat)
-			.SetClassName(ClassName);
-
-		switch (ContentType) {
-			case ESlateFontAtlasContentType::Alpha:
-			case ESlateFontAtlasContentType::Msdf:
-				break;
-			case ESlateFontAtlasContentType::Color:
-				Desc.AddFlags(ETextureCreateFlags::SRGB);
-				break;
-			default:
-				checkNoEntry();
-				// Default to Color
-				Desc.AddFlags(ETextureCreateFlags::SRGB);
-				break;
-		}
-
-		ShaderResource = RHICmdList.CreateTexture(Desc);
-
-		check( IsValidRef( ShaderResource ) );
-
-		// Also assign the reference to the FTextureResource variable so that the Engine can access it
-		TextureRHI = ShaderResource;
-
-		// Create the sampler state RHI resource.
-		FSamplerStateInitializerRHI SamplerStateInitializer
-		(
-		  SF_Bilinear,
-		  AM_Clamp,
-		  AM_Clamp,
-		  AM_Wrap,
-		  0,
-		  1, // Disable anisotropic filtering, since aniso doesn't respect MaxLOD
-		  0,
-		  0
-		);
-		SamplerStateRHI = GetOrCreateSamplerState(SamplerStateInitializer);
-
-		// Create a custom sampler state for using this texture in a deferred pass, where ddx / ddy are discontinuous
-		FSamplerStateInitializerRHI DeferredPassSamplerStateInitializer
-		(
-		  SF_Bilinear,
-		  AM_Clamp,
-		  AM_Clamp,
-		  AM_Wrap,
-		  0,
-		  1, // Disable anisotropic filtering, since aniso doesn't respect MaxLOD
-		  0,
-		  0
-		);
-		DeferredPassSamplerStateRHI = GetOrCreateSamplerState(DeferredPassSamplerStateInitializer);
-
-		INC_MEMORY_STAT_BY(STAT_SlateTextureGPUMemory, Width*Height*GPixelFormats[PixelFormat].BlockBytes);
+		INC_MEMORY_STAT_BY(STAT_SlateTextureGPUMemory, GetSizeX()*GetSizeY()*GPixelFormats[GetPixelFormat(GetContentType())].BlockBytes);
 	}
 }
 
@@ -93,160 +35,77 @@ void FSlateFontTextureRHIResource::ReleaseRHI()
 	// Release the texture
 	if( IsValidRef(ShaderResource) )
 	{
-		const EPixelFormat PixelFormat = GetRHIPixelFormat();
-
-		DEC_MEMORY_STAT_BY(STAT_SlateTextureGPUMemory, Width*Height*GPixelFormats[PixelFormat].BlockBytes);
+		DEC_MEMORY_STAT_BY(STAT_SlateTextureGPUMemory, GetSizeX()*GetSizeY()*GPixelFormats[GetPixelFormat(GetContentType())].BlockBytes);
 	}
 
 	ShaderResource.SafeRelease();
-}
 
-EPixelFormat FSlateFontTextureRHIResource::GetRHIPixelFormat() const
-{
-	switch (ContentType) {
-		case ESlateFontAtlasContentType::Alpha:
-			return PF_A8;
-		case ESlateFontAtlasContentType::Color:
-		case ESlateFontAtlasContentType::Msdf:
-			return PF_B8G8R8A8;
-		default:
-			checkNoEntry();
-			// Default to Color
-			return PF_B8G8R8A8;
-	}
+	FFontAtlasTextureResource::ReleaseRHI();
 }
 
 FSlateFontAtlasRHI::FSlateFontAtlasRHI(uint32 Width, uint32 Height, ESlateFontAtlasContentType InContentType, ESlateTextureAtlasPaddingStyle InPaddingStyle)
-	: FSlateFontAtlas(Width, Height, InContentType, InPaddingStyle)
-	, FontTexture(new FSlateFontTextureRHIResource(Width, Height, InContentType))
-{
-	if (InContentType == ESlateFontAtlasContentType::Msdf)
-	{
-		// Actually this should be done for all content types but to be safe, I want to avoid affecting non-MSDF code for now.
-		bNeedsUpdate = true;
-	}
-}
-
-FSlateFontAtlasRHI::~FSlateFontAtlasRHI()
+	: FFontAtlasRHI(Width, Height, InContentType, InPaddingStyle, MakeUnique<FSlateFontTextureRHIResource>(Width, Height, InContentType))
+	, SlateTexture(static_cast<FSlateFontTextureRHIResource*>(GetFontTexture()))
 {
 }
 
-void FSlateFontAtlasRHI::ReleaseResources()
+void FSlateFontAtlasRHI::UploadTexture(FRHICommandListImmediate& RHICmdList)
 {
-	checkSlow( IsThreadSafeForSlateRendering() );
+	CSV_SCOPED_TIMING_STAT(Slate, FontAtlasTextureUpload);
 
-	BeginReleaseResource( FontTexture.Get() );
-}
-
-void FSlateFontAtlasRHI::ConditionalUpdateTexture()
-{
-	if( bNeedsUpdate )
-	{
-		if (IsInRenderingThread())
-		{
-			SCOPED_NAMED_EVENT(Slate_FontAtlas_TextureUpload, FColor::Red);
-			CSV_SCOPED_TIMING_STAT(Slate, FontAtlasTextureUpload);
-
-			FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
-			FontTexture->InitResource(RHICmdList);
-
-			uint32 DestStride;
-			uint8* TempData = (uint8*)RHICmdList.LockTexture2D( FontTexture->GetTypedResource(), 0, RLM_WriteOnly, /*out*/ DestStride, false );
-			// check( DestStride == Atlas.BytesPerPixel * Atlas.AtlasWidth ); // Temporarily disabling check
-			FMemory::Memcpy( TempData, AtlasData.GetData(), GetSlateFontAtlasContentBytesPerPixel(ContentType)*AtlasWidth*AtlasHeight );
-			RHICmdList.UnlockTexture2D( FontTexture->GetTypedResource(),0,false );
-		}
-		else
-		{
-			checkSlow( IsThreadSafeForSlateRendering() );
-
-			BeginInitResource( FontTexture.Get() );
-
-			FSlateFontAtlasRHI* Atlas = this;
-			ENQUEUE_RENDER_COMMAND(SlateUpdateFontAtlasTextureCommand)(
-				[Atlas](FRHICommandListImmediate& RHICmdList)
-				{
-					// Nested inside the command's own scope, so it isolates the copy from task dispatch.
-					SCOPED_NAMED_EVENT(Slate_FontAtlas_TextureUpload, FColor::Red);
-					CSV_SCOPED_TIMING_STAT(Slate, FontAtlasTextureUpload);
-
-					uint32 DestStride;
-					uint8* TempData = (uint8*)RHICmdList.LockTexture2D( Atlas->FontTexture->GetTypedResource(), 0, RLM_WriteOnly, /*out*/ DestStride, false );
-					// check( DestStride == Atlas.BytesPerPixel * Atlas.AtlasWidth ); // Temporarily disabling check
-					FMemory::Memcpy( TempData, Atlas->AtlasData.GetData(), GetSlateFontAtlasContentBytesPerPixel(Atlas->GetContentType())*Atlas->AtlasWidth*Atlas->AtlasHeight );
-					RHICmdList.UnlockTexture2D( Atlas->FontTexture->GetTypedResource(),0,false );
-				});
-		}
-
-		bNeedsUpdate = false;
-	}
+	FFontAtlasRHI::UploadTexture(RHICmdList);
 }
 
 FSlateFontTextureRHI::FSlateFontTextureRHI(const uint32 InWidth, const uint32 InHeight, ESlateFontAtlasContentType InContentType, const TArray<uint8>& InRawData)
-	: FontTexture(new FSlateFontTextureRHIResource(InWidth, InHeight, InContentType))
-{
-	if (IsInRenderingThread())
-	{
-		FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
-
-		FontTexture->InitResource(RHICmdList);
-		UpdateTextureFromSource(RHICmdList, InWidth, InHeight, InRawData);
-	}
-	else
-	{
-		checkSlow(IsThreadSafeForSlateRendering());
-
-		PendingSourceData.Reset(new FPendingSourceData(InWidth, InHeight, InRawData));
-
-		BeginInitResource(FontTexture.Get());
-
-		FSlateFontTextureRHI* This = this;
-		ENQUEUE_RENDER_COMMAND(SlateUpdateFontTextureCommand)(
-			[This](FRHICommandListImmediate& RHICmdList)
-			{
-				This->UpdateTextureFromSource(RHICmdList, This->PendingSourceData->SourceWidth, This->PendingSourceData->SourceHeight, This->PendingSourceData->SourceData);
-				This->PendingSourceData.Reset();
-			});
-	}
-}
-
-FSlateFontTextureRHI::~FSlateFontTextureRHI()
+	: FFontTextureRHI(InWidth, InHeight, InRawData, MakeUnique<FSlateFontTextureRHIResource>(InWidth, InHeight, InContentType))
+	, SlateTexture(static_cast<FSlateFontTextureRHIResource*>(GetFontTexture()))
 {
 }
 
-void FSlateFontTextureRHI::GetAtlasDataCopy(TArray<uint8>& OutData) const
+static FFontAtlasSizes GetSlateFontAtlasSizes()
 {
-	OutData.Empty();
-	// @TODOFonts: Implement 
-}
-
-void FSlateFontTextureRHI::ReleaseResources()
-{
-	checkSlow(IsThreadSafeForSlateRendering());
-
-	BeginReleaseResource(FontTexture.Get());
-}
-
-void FSlateFontTextureRHI::UpdateTextureFromSource(FRHICommandListImmediate& RHICmdList, const uint32 SourceWidth, const uint32 SourceHeight, const TArray<uint8>& SourceData)
-{
-	const uint32 BytesPerPixel = GetSlateFontAtlasContentBytesPerPixel(GetContentType());
-
-	uint32 DestStride;
-	uint8* LockedTextureData = static_cast<uint8*>(RHICmdList.LockTexture2D(FontTexture->GetTypedResource(), 0, RLM_WriteOnly, /*out*/ DestStride, false));
-
-	// If our stride matches our width, we can copy in a single call, rather than copy each line
-	if (BytesPerPixel * SourceWidth == DestStride)
+	auto GetAtlasSizeFromConfig = [](const TCHAR* InConfigKey, const FString& InConfigFilename, int32& OutAtlasSize)
 	{
-		FMemory::Memcpy(LockedTextureData, SourceData.GetData(), BytesPerPixel * SourceWidth * SourceHeight);
-	}
-	else
-	{
-		for (uint32 RowIndex = 0; RowIndex < SourceHeight; ++RowIndex)
+		if (GConfig)
 		{
-			FMemory::Memcpy(LockedTextureData + (RowIndex * DestStride), SourceData.GetData() + (RowIndex * SourceWidth * BytesPerPixel),
-				BytesPerPixel * SourceWidth);
+			GConfig->GetInt(TEXT("SlateRenderer"), InConfigKey, OutAtlasSize, InConfigFilename);
+			if (GConfig->GetInt(TEXT("SlateRenderer"), TEXT("FontAtlasSize"), OutAtlasSize, InConfigFilename))
+			{
+				UE_LOGF(LogCore, Warning, "The 'FontAtlasSize' setting for 'SlateRenderer' is deprecated. Use '%ls' instead.", InConfigKey);
+			}
 		}
+	};
+
+	FFontAtlasSizes Sizes;
+	Sizes.Grayscale = GIsEditor ? 2048 : 1024;
+	Sizes.Color = 512;
+	Sizes.Sdf = GIsEditor ? 1024 : 512;
+	{
+		const FString& ConfigFilename = GIsEditor ? GEditorIni : GEngineIni;
+		GetAtlasSizeFromConfig(TEXT("GrayscaleFontAtlasSize"), ConfigFilename, Sizes.Grayscale);
+		GetAtlasSizeFromConfig(TEXT("ColorFontAtlasSize"), ConfigFilename, Sizes.Color);
+		GetAtlasSizeFromConfig(TEXT("SdfFontAtlasSize"), ConfigFilename, Sizes.Sdf);
 	}
-	
-	RHICmdList.UnlockTexture2D(FontTexture->GetTypedResource(), 0, false);
+	return Sizes;
+}
+
+// The factory clamps each size to [128, 2048], as this one did when it read them
+FSlateRHIFontAtlasFactory::FSlateRHIFontAtlasFactory()
+	: FFontAtlasRHIFactory(GetSlateFontAtlasSizes(), GIsEditor)
+{
+}
+
+TSharedRef<FSlateFontAtlas> FSlateRHIFontAtlasFactory::CreateFontAtlas(ESlateFontAtlasContentType InContentType) const
+{
+	const FIntPoint AtlasSize = GetAtlasSize(InContentType);
+	return MakeShareable(new FSlateFontAtlasRHI(AtlasSize.X, AtlasSize.Y, InContentType, ESlateTextureAtlasPaddingStyle::PadWithZero));
+}
+
+TSharedPtr<ISlateFontTexture> FSlateRHIFontAtlasFactory::CreateNonAtlasedTexture(const uint32 InWidth, const uint32 InHeight, ESlateFontAtlasContentType InContentType, const TArray<uint8>& InRawData) const
+{
+	if (CanCreateNonAtlasedTexture(InWidth, InHeight, InContentType))
+	{
+		return MakeShareable(new FSlateFontTextureRHI(InWidth, InHeight, InContentType, InRawData));
+	}
+	return nullptr;
 }

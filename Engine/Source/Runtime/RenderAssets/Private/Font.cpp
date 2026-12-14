@@ -6,11 +6,11 @@
 =============================================================================*/
 
 #include "Engine/Font.h"
-#include "Engine/FontCacheKerning.h"
 #include "Engine/FontFace.h"
 #include "Engine/IFontHost.h"
 #include "Engine/Texture2D.h"
 #include "Fonts/FontCache.h"
+#include "Fonts/FontCacheKerning.h"
 #include "Fonts/LegacyFontInfoCache.h"
 #include "HAL/FileManager.h"
 #include "Templates/Casts.h"

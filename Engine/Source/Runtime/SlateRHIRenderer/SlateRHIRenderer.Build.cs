@@ -23,6 +23,7 @@ public class SlateRHIRenderer : ModuleRules
                 "Engine",
                 "RHI",
                 "RenderCore",
+				"RenderAssets",
 				"Renderer",
                 "ImageCore",
 				"HeadMountedDisplay",

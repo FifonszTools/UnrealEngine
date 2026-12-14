@@ -4,16 +4,16 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Fonts/FontTypes.h"
+#include "Fonts/FontAtlasRHI.h"
 #include "Fonts/SlateFontAliases.h"
 #include "Textures/SlateShaderResource.h"
-#include "TextureResource.h"
 
 /**
- * RHI texture resource for font atlases and non-atlased font textures.
+ * The RHI font page as a Slate shader resource: the same texture, also bound to Slate's shader resource, with the
+ * Slate texture memory stat.
  * Note: the texture contents are not preserved by this resource across ReleaseRHI/InitRHI.
  */
-class FSlateFontTextureRHIResource : public TSlateTexture<FTextureRHIRef>, public FTextureResource
+class FSlateFontTextureRHIResource : public TSlateTexture<FTextureRHIRef>, public FFontAtlasTextureResource
 {
 public:
 	/** Constructor.  Initializes the texture
@@ -24,92 +24,61 @@ public:
 	FSlateFontTextureRHIResource(uint32 InWidth, uint32 InHeight, ESlateFontAtlasContentType InContentType);
 
 	/** FSlateShaderResource interface */
-	virtual uint32 GetWidth() const override { return Width; }
-	virtual uint32 GetHeight() const override { return Height; }
-
-	/** FTextureResource interface */
-	virtual uint32 GetSizeX() const override { return Width; }
-	virtual uint32 GetSizeY() const override { return Height; }
-	virtual FString GetFriendlyName() const override { return TEXT("FSlateFontTextureRHIResource"); }
+	virtual uint32 GetWidth() const override { return GetSizeX(); }
+	virtual uint32 GetHeight() const override { return GetSizeY(); }
 
 	/** FRenderResource interface */
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
 	virtual void ReleaseRHI() override;
-	
-	/** Returns texture content type */
-	ESlateFontAtlasContentType GetContentType() const { return ContentType; }
-
-private:
-	EPixelFormat GetRHIPixelFormat() const;
-
-	/** Width of this texture */
-	uint32 Width;
-	/** Height of this texture */
-	uint32 Height;
-	/** Type of content */
-	ESlateFontAtlasContentType ContentType;
 };
 
-/** 
- * Representation of a texture for fonts in which characters are packed tightly based on their bounding rectangle 
+/**
+ * Representation of a texture for fonts in which characters are packed tightly based on their bounding rectangle
  */
-class FSlateFontAtlasRHI : public FSlateFontAtlas
+class FSlateFontAtlasRHI : public FFontAtlasRHI
 {
 public:
 	FSlateFontAtlasRHI(uint32 Width, uint32 Height, ESlateFontAtlasContentType InContentType, ESlateTextureAtlasPaddingStyle InPaddingStyle);
-	~FSlateFontAtlasRHI();
 
 	/**
-	 * FSlateFontAtlas interface 
+	 * FSlateFontAtlas interface
 	 */
-	virtual class FSlateShaderResource* GetSlateTexture() const override { return FontTexture.Get(); }
-	virtual class FTextureResource* GetEngineTexture() override { return FontTexture.Get(); }
-	virtual void ConditionalUpdateTexture()  override;
-	virtual void ReleaseResources() override;
+	virtual class FSlateShaderResource* GetSlateTexture() const override { return SlateTexture; }
+
+protected:
+	virtual void UploadTexture(FRHICommandListImmediate& RHICmdList) override;
+
 private:
-	TUniquePtr<FSlateFontTextureRHIResource> FontTexture;
+	/** The texture this atlas owns, as a Slate resource */
+	FSlateFontTextureRHIResource* SlateTexture;
 };
 
 /**
  * A RHI non-atlased font texture resource
  */
-class FSlateFontTextureRHI : public ISlateFontTexture
+class FSlateFontTextureRHI : public FFontTextureRHI
 {
 public:
 	FSlateFontTextureRHI(const uint32 InWidth, const uint32 InHeight, ESlateFontAtlasContentType InContentType, const TArray<uint8>& InRawData);
-	~FSlateFontTextureRHI();
 
 	/**
-	 * ISlateFontTexture interface 
+	 * ISlateFontTexture interface
 	 */
-	virtual class FSlateShaderResource* GetSlateTexture() const override { return FontTexture.Get(); }
-	virtual class FTextureResource* GetEngineTexture() override { return FontTexture.Get(); }
-	virtual ESlateFontAtlasContentType GetContentType() const override { return FontTexture->GetContentType(); }
-	virtual void ReleaseRenderingResources() override
-	{
-		ReleaseResources();
-	}
-	virtual void GetAtlasDataCopy(TArray<uint8>& OutData) const override;
+	virtual class FSlateShaderResource* GetSlateTexture() const override { return SlateTexture; }
 
-	void ReleaseResources();
 private:
-	void UpdateTextureFromSource(FRHICommandListImmediate& RHICmdList, const uint32 SourceWidth, const uint32 SourceHeight, const TArray<uint8>& SourceData);
-private:
-	struct FPendingSourceData
-	{
-		FPendingSourceData(uint32 InSourceWidth, uint32 InSourceHeight, TArray<uint8> InSourceData)
-			: SourceWidth(InSourceWidth)
-			, SourceHeight(InSourceHeight)
-			, SourceData(MoveTemp(InSourceData))
-		{
-		}
+	/** The texture this one owns, as a Slate resource */
+	FSlateFontTextureRHIResource* SlateTexture;
+};
 
-		uint32 SourceWidth;
-		uint32 SourceHeight;
-		TArray<uint8> SourceData;
-	};
+/**
+ * The Slate RHI renderer's font pages: sizes from the SlateRenderer config, non-atlased textures in the editor only
+ */
+class FSlateRHIFontAtlasFactory : public FFontAtlasRHIFactory
+{
+public:
+	FSlateRHIFontAtlasFactory();
 
-	TUniquePtr<FPendingSourceData> PendingSourceData;
-
-	TUniquePtr<FSlateFontTextureRHIResource> FontTexture;
+	virtual TSharedRef<FSlateFontAtlas> CreateFontAtlas(ESlateFontAtlasContentType InContentType) const override;
+	virtual TSharedPtr<ISlateFontTexture> CreateNonAtlasedTexture(const uint32 InWidth, const uint32 InHeight, ESlateFontAtlasContentType InContentType, const TArray<uint8>& InRawData) const override;
 };

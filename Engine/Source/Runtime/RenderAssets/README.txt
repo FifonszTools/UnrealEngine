@@ -6,7 +6,8 @@ What belongs here
 Runtime data of the assets that game code and render code share, and that a cooked game needs:
 textures and their streaming, materials, material instances, material functions and parameter
 collections, render proxies, uniform expressions and preshaders, static mesh vertex and index
-buffers, SpeedTree wind data, Nanite resource data, sparse volume textures and distance field data.
+buffers, SpeedTree wind data, Nanite resource data, sparse volume textures and distance field data,
+and the RHI pages of the font cache, which the Slate renderer and renderers without Slate share.
 
 Keep each runtime class small: only what a cooked game loads, renders or calls. If neither a type
 nor the code that refers to it is used in a cooked game, it doesn't belong here.
@@ -17,7 +18,8 @@ What does not belong here
   classes are still in Engine for now), cook and DDC builds go in RenderCooker, and editor UI
   goes in an editor module.
 - Anything that needs Engine: actors, components, worlds, physics, UI. It stays in Engine.
-- New features. Code only moves here from Engine, and Engine then uses it from here.
+- New features. Code only moves here from Engine, or from a renderer module that Engine games run
+  (such as SlateRHIRenderer), and that module then uses it from here.
   Something new starts in the project that needs it.
 
 Don't add dependencies on Engine, editor or Developer modules. The DerivedDataCache dependency
