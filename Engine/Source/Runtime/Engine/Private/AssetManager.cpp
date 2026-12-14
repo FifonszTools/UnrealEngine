@@ -2464,6 +2464,54 @@ void UAssetManager::GetPrimaryAssetsInPath(FPrimaryAssetType PrimaryAssetType, F
 	}
 }
 
+void UAssetManager::GetPrimaryAssetsInPaths(FPrimaryAssetType PrimaryAssetType, TConstArrayView<FStringView> Paths, TArray<FPrimaryAssetId>& PrimaryAssetIdList) const
+{
+	const TSharedRef<FPrimaryAssetTypeData>* FoundType = AssetTypeMap.Find(PrimaryAssetType);
+	if (!FoundType || Paths.IsEmpty())
+	{
+		return;
+	}
+	const FPrimaryAssetTypeData& TypeData = FoundType->Get();
+
+	// Mount roots such as "/Root" are matched by looking up the mount point of each package name in a set, so the cost per
+	// asset does not grow with the number of roots. FStringView hashes and compares ignoring case, like IsParentPathOf.
+	TSet<FStringView> MountRoots;
+	TArray<FStringView> OtherPaths;
+	for (FStringView Path : Paths)
+	{
+		// "/Root" and "/Root/" are mount roots, "/" is not. With slashes kept, GetMountPointNameFromPath returns "/Root" and does
+		// not strip a "Classes_" prefix.
+		const FStringView MountPoint = FPathViews::GetMountPointNameFromPath(Path, nullptr, false);
+		if (MountPoint.Len() > 1 && FPathViews::IsParentPathOf(Path, MountPoint))
+		{
+			MountRoots.Add(MountPoint);
+		}
+		else
+		{
+			OtherPaths.Add(Path);
+		}
+	}
+
+	FNameBuilder PackageName;
+	for (const TPair<FName, FPrimaryAssetData>& Pair : TypeData.GetAssets())
+	{
+		PackageName.Reset();
+		Pair.Value.GetAssetPtr().GetLongPackageFName().AppendString(PackageName);
+		const FStringView PackageNameView = PackageName.ToView();
+
+		bool bInPaths = MountRoots.Contains(FPathViews::GetMountPointNameFromPath(PackageNameView, nullptr, false));
+		for (int32 PathIndex = 0; !bInPaths && PathIndex < OtherPaths.Num(); ++PathIndex)
+		{
+			bInPaths = FPathViews::IsParentPathOf(OtherPaths[PathIndex], PackageNameView);
+		}
+
+		if (bInPaths)
+		{
+			PrimaryAssetIdList.Add(FPrimaryAssetId(PrimaryAssetType, Pair.Key));
+		}
+	}
+}
+
 TSharedPtr<FStreamableHandle> UAssetManager::ChangeBundleStateForPrimaryAssets(
 	const TArray<FPrimaryAssetId>& AssetsToChange,
 	const TArray<FName>& AddBundles,

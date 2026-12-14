@@ -298,6 +298,13 @@ public:
 	/** Gets list of all FPrimaryAssetId for a primary asset type beginning with a specific path */
 	ENGINE_API virtual void GetPrimaryAssetsInPath(FPrimaryAssetType PrimaryAssetType, FStringView Path, TArray<FPrimaryAssetId>& PrimaryAssetIdList) const;
 
+	/**
+	 * Gets list of all FPrimaryAssetId for a primary asset type beginning with any of the paths, visiting each asset of the type once.
+	 * Use it instead of a GetPrimaryAssetsInPath call per path when gathering for many paths, e.g. the mount roots of a batch of plugins.
+	 * Each path is a complete directory, with or without a trailing slash: "/Root" matches "/Root/..." but not "/RootX/...".
+	 */
+	ENGINE_API virtual void GetPrimaryAssetsInPaths(FPrimaryAssetType PrimaryAssetType, TConstArrayView<FStringView> Paths, TArray<FPrimaryAssetId>& PrimaryAssetIdList) const;
+
 	// ASYNC LOADING PRIMARY ASSETS
 
 	/** 
