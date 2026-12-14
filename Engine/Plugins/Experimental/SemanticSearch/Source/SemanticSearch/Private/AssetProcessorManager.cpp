@@ -28,7 +28,6 @@ namespace UE::SemanticSearch
 	// stay alive until all of its DDC responses arrive.
 	constexpr int32 MaxDDCBatchSize = 5000;
 
-	using namespace UE::DerivedData;
 	FAssetProcessorManager& FAssetProcessorManager::Get()
 	{
 		static FAssetProcessorManager ManagerSingleton;
@@ -200,8 +199,8 @@ namespace UE::SemanticSearch
 	void FAssetProcessorManager::CancelAllTasks()
 	{
 		check(IsInGameThread());
-		TMap<FCacheKey, TSharedRef<Private::FSemanticSearchBuildCacheTask>> Tasks;
-		TArray<TWeakPtr<FRequestOwner>> Owners;
+		TMap<DerivedData::FCacheKey, TSharedRef<Private::FSemanticSearchBuildCacheTask>> Tasks;
+		TArray<TWeakPtr<DerivedData::FRequestOwner>> Owners;
 		{
 			FScopeLock Lock(&SubmissionLock);
 			++*SubmissionGeneration;
@@ -221,14 +220,14 @@ namespace UE::SemanticSearch
 			[Tasks = MoveTemp(Tasks), Owners = MoveTemp(Owners)]() mutable
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(SemanticSearch_CancelIndexingRequests);
-				for (const TPair<FCacheKey, TSharedRef<Private::FSemanticSearchBuildCacheTask>>& Pair : Tasks)
+				for (const TPair<DerivedData::FCacheKey, TSharedRef<Private::FSemanticSearchBuildCacheTask>>& Pair : Tasks)
 				{
 					Pair.Value->KeepAlive();
 					Pair.Value->Cancel();
 				}
-				for (const TWeakPtr<FRequestOwner>& WeakOwner : Owners)
+				for (const TWeakPtr<DerivedData::FRequestOwner>& WeakOwner : Owners)
 				{
-					if (TSharedPtr<FRequestOwner> Owner = WeakOwner.Pin())
+					if (TSharedPtr<DerivedData::FRequestOwner> Owner = WeakOwner.Pin())
 					{
 						Owner->Cancel();
 					}
@@ -245,18 +244,18 @@ namespace UE::SemanticSearch
 		CancellationTasks.Empty();
 	}
 
-	TSharedPtr<FRequestOwner> FAssetProcessorManager::CreateBatchRequestOwner(const FAssetIndexingContext& Context)
+	TSharedPtr<DerivedData::FRequestOwner> FAssetProcessorManager::CreateBatchRequestOwner(const FAssetIndexingContext& Context)
 	{
 		FScopeLock Lock(&SubmissionLock);
 		if (!IsIndexingContextCurrent(Context))
 		{
 			return nullptr;
 		}
-		BatchRequestOwners.RemoveAll([](const TWeakPtr<FRequestOwner>& Owner)
+		BatchRequestOwners.RemoveAll([](const TWeakPtr<DerivedData::FRequestOwner>& Owner)
 		{
 			return !Owner.IsValid();
 		});
-		TSharedRef<FRequestOwner> Owner = MakeShared<FRequestOwner>(EPriority::Low);
+		TSharedRef<DerivedData::FRequestOwner> Owner = MakeShared<DerivedData::FRequestOwner>(DerivedData::EPriority::Low);
 		Owner->KeepAlive();
 		BatchRequestOwners.Add(Owner);
 		return Owner;
@@ -265,7 +264,7 @@ namespace UE::SemanticSearch
 	TSharedPtr<Private::FSemanticSearchBuildCacheTask> FAssetProcessorManager::FindOrCreateTask(
 		const FAssetData& Asset,
 		const TSharedRef<IAssetProcessor>& Processor,
-		const FCacheKey& CacheKey,
+		const DerivedData::FCacheKey& CacheKey,
 		const FAssetIndexingContext& Context)
 	{
 		FScopeLock Lock(&SubmissionLock);
@@ -278,7 +277,7 @@ namespace UE::SemanticSearch
 			return *Task;
 		}
 		TSharedRef<Private::FSemanticSearchBuildCacheTask> Task =
-			Private::FSemanticSearchBuildCacheTask::Create(Asset, Processor, FCacheKey(CacheKey), Context).ToSharedRef();
+			Private::FSemanticSearchBuildCacheTask::Create(Asset, Processor, DerivedData::FCacheKey(CacheKey), Context).ToSharedRef();
 		BuildsJobs.Add(CacheKey, Task);
 		return Task;
 	}
@@ -305,8 +304,8 @@ namespace UE::SemanticSearch
 			return false;
 		}
 
-		FCacheKey CacheKey = Private::FSemanticSearchBuildCacheTask::GenerateCacheKey(InAssetData, AssetProcessor.ToSharedRef(), Context);
-		if (CacheKey == FCacheKey::Empty)
+		DerivedData::FCacheKey CacheKey = Private::FSemanticSearchBuildCacheTask::GenerateCacheKey(InAssetData, AssetProcessor.ToSharedRef(), Context);
+		if (CacheKey == DerivedData::FCacheKey::Empty)
 		{
 			return false;
 		}
@@ -528,8 +527,8 @@ namespace UE::SemanticSearch
 				continue;
 			}
 
-			FCacheKey CacheKey = Private::FSemanticSearchBuildCacheTask::GenerateCacheKey(Asset, Processor.ToSharedRef(), Context);
-			if (CacheKey == FCacheKey::Empty)
+			DerivedData::FCacheKey CacheKey = Private::FSemanticSearchBuildCacheTask::GenerateCacheKey(Asset, Processor.ToSharedRef(), Context);
+			if (CacheKey == DerivedData::FCacheKey::Empty)
 			{
 				OnAssetResult(Asset, FAssetIndexingResult(), FString(TEXT("Invalid cache key")), EAssetIndexFailureReason::None);
 				continue;
