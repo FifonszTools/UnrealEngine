@@ -45,7 +45,7 @@ BEGIN_DEFINE_SPEC(FFfmpegVideoBackendSpec, "AIAssistant.Toolsets.MediaToolset.Ff
 		FString Error;
 		if (!UE::MediaToolsetVideo::IsFfmpegReaderAvailable(Error))
 		{
-			AddWarning(Error);
+			AddInfo(FString::Printf(TEXT("Skipped: %s"), *Error));
 			return false;
 		}
 		const FString Directory = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Temp"), TEXT("FfmpegBackendTests"), FGuid::NewGuid().ToString(EGuidFormats::Digits)));
@@ -219,8 +219,12 @@ void FFfmpegVideoBackendSpec::Define()
 #if MEDIATOOLSET_WITH_MEDIA_FOUNDATION
 		It("GetInfoAgreesWithMediaFoundation", [this]()
 		{
+			if (!PrepareClip())
+			{
+				return;
+			}
 			FString Reason;
-			if (!PrepareClip() || !UE::MediaToolsetVideo::IsMediaFoundationInstalled(Reason))
+			if (!UE::MediaToolsetVideo::IsMediaFoundationInstalled(Reason))
 			{
 				AddInfo(Reason);
 				return;
