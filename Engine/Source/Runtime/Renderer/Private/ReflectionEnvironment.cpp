@@ -910,13 +910,13 @@ void FReflectionEnvironmentSceneExtension::FRenderer::UpdateSkyIrradianceBuffer(
 		FVector4f* UploadData = (FVector4f*)GraphBuilder.Alloc(BufferSizeInBytes);
 		FMemory::Memzero(UploadData, BufferSizeInBytes);
 
-		if (bUploadDiffuseSH)
-		{
-			SetupSkyIrradianceEnvironmentMapConstantsFromSkyIrradiance(UploadData, SceneSkyLight->IrradianceEnvironmentMap);
-		}
-
 		if (SceneSkyLight)
 		{
+			if (bUploadDiffuseSH)
+			{
+				SetupSkyIrradianceEnvironmentMapConstantsFromSkyIrradiance(UploadData, SceneSkyLight->IrradianceEnvironmentMap);
+			}
+
 			const float SkyLightAverageBrightness = SceneSkyLight->AverageBrightness;
 			UploadData[7] = FVector4f(SkyLightAverageBrightness, SkyLightAverageBrightness, SkyLightAverageBrightness, SkyLightAverageBrightness);
 		}

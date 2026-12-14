@@ -2274,7 +2274,10 @@ namespace NiagaraStackAssetOperationsTestsPrivate
 	}
 }
 
-using namespace NiagaraStackAssetOperationsTestsPrivate;
+// The tests below sit inside the namespace rather than behind a file-scope using-directive: that directive would also carry
+// the namespace's own using of UE::Niagara::AssetOperations into every later file of the unity blob.
+namespace NiagaraStackAssetOperationsTestsPrivate
+{
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputRapidIterationTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.StoresRapidIterationValue", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FNiagaraInputRapidIterationTest::RunTest(const FString& Parameters)
@@ -2422,8 +2425,6 @@ bool FNiagaraInputReferencedEmitterTest::RunTest(const FString& Parameters)
 	return !HasAnyErrors();
 }
 
-namespace NiagaraStackAssetOperationsTestsPrivate
-{
 	FGuid SubscribeInputDefinition(INiagaraParameterDefinitionsSubscriber& Subscriber, const FNiagaraVariableBase& Input)
 	{
 		UNiagaraParameterDefinitions* Definitions = NewObject<UNiagaraParameterDefinitions>(GetTransientPackage());
@@ -2469,7 +2470,6 @@ namespace NiagaraStackAssetOperationsTestsPrivate
 
 		return !Test.HasAnyErrors();
 	}
-}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputFunctionMetadataGuidTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.Metadata.UsesFunctionMetadata", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FNiagaraInputFunctionMetadataGuidTest::RunTest(const FString& Parameters)
@@ -2955,8 +2955,6 @@ bool FNiagaraInputLocalValueStorageRefusalTest::RunTest(const FString& Parameter
 	return !HasAnyErrors();
 }
 
-namespace NiagaraStackAssetOperationsTestsPrivate
-{
 	/** A system whose one emitter calls Scale Color in particle update, and its curve input. */
 	struct FColorCurveFixture
 	{
@@ -3066,7 +3064,6 @@ namespace NiagaraStackAssetOperationsTestsPrivate
 		FNiagaraScriptCallInputHandle Curve;
 		TSharedPtr<FNiagaraSystemViewModel> Model;
 	};
-}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputDataInterfaceCopyTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.DataInterface.CopiesSourceIntoKeptOverride", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FNiagaraInputDataInterfaceCopyTest::RunTest(const FString& Parameters)
@@ -3762,8 +3759,6 @@ bool FNiagaraInputValueObjectTest::RunTest(const FString& Parameters)
 	return !HasAnyErrors();
 }
 
-namespace NiagaraStackAssetOperationsTestsPrivate
-{
 	/** A system whose emitter calls the Scale Color module in its particle update script, placed without its inputs' defaults applied. */
 	struct FScaleColorFixture
 	{
@@ -3826,7 +3821,6 @@ namespace NiagaraStackAssetOperationsTestsPrivate
 		TStrongObjectPtr<UNiagaraSystem> System;
 		UNiagaraNodeFunctionCall* Module = nullptr;
 	};
-}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputValueStaticSwitchTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.Value.SetsAndReadsStaticSwitch", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FNiagaraInputValueStaticSwitchTest::RunTest(const FString& Parameters)
@@ -4610,6 +4604,7 @@ void FNiagaraStackInputRemovalSpec::Define()
 		TestEqual(TEXT("Empty and non-DI removals publish no DI events"), Notifications, 1);
 		TestEqual(TEXT("Unrelated view remains unchanged"), OtherRefreshes, 0);
 	});
+}
 }
 
 #endif
