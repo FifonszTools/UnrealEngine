@@ -280,13 +280,9 @@ void USkeletalMeshEditingCache::ApplyChanges()
 
 	// Re-apply preview weights against the now-committed morph target names so user intent
 	// survives the asset rebuild.
+	// The component is not recorded in the transaction: undo would re-register it before the restored asset is rebuilt.
 	if (UDebugSkelMeshComponent* Mesh = GetDebugSkelMeshComponent())
 	{
-		if (GUndo)
-		{
-			Mesh->SetFlags(RF_Transactional);
-			Mesh->Modify();
-		}
 		constexpr bool bRemoveZeroWeight = false;
 		for (const TPair<FName, float>& MorphTargetOverride : MorphTargetOverrides)
 		{
