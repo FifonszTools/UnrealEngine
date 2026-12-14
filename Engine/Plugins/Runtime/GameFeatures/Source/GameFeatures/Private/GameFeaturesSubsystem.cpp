@@ -4169,7 +4169,7 @@ struct FGameFeaturePluginPredownloadContext : public FGameFeaturePluginPredownlo
 	TArray<FName> PendingBundleReleases;
 
 	/** Bundles this predownload requests. Holding them keeps another predownload that completes first from releasing them under this one. */
-	TArray<FName> HeldBundles;
+	TSet<FName> HeldBundles;
 	/** Number of in-flight predownloads holding each bundle. Predownloads only run on the game thread. */
 	static inline TMap<FName, int32> BundleHoldCounts;
 
@@ -4350,37 +4350,7 @@ struct FGameFeaturePluginPredownloadContext : public FGameFeaturePluginPredownlo
 		}
 
 		// Only the plugins in PluginURLs decide whether there is anything to predownload
-		const bool bHasPluginsToPredownload = GFPs.Num() > 0;
-
-		// A dependency that can't be predownloaded fails the predownload, the same as a plugin in PluginURLs, since the asset
-		// install can import its content
-		for (const FString& URL : DependencyPluginURLs)
-		{
-			if (!bHasPluginsToPredownload ||
-				UGameFeaturesSubsystem::GetPluginURLProtocol(URL) != EGameFeaturePluginProtocol::InstallBundle)
-			{
-				continue;
-			}
-
-			TValueOrError<FInstallBundlePluginProtocolMetaData, FString> MaybeInstallBundleOptions = FInstallBundlePluginProtocolMetaData::FromString(URL);
-			if (MaybeInstallBundleOptions.HasError())
-			{
-				UE_LOGFMT(LogGameFeatures, Error, "GFP Predownload failed to parse dependency URL {URL}", ("URL", URL));
-				UE::GameFeatures::FResult ErrorResult = MakeError(FString::Printf(TEXT("%.*s%s"),
-					PredownloadErrorNamespace.Len(), PredownloadErrorNamespace.GetData(),
-					*MaybeInstallBundleOptions.GetError()));
-				SetComplete(MoveTemp(ErrorResult));
-				return;
-			}
-
-			FGameFeaturePluginIdentifier GFPIdentifier(URL);
-			if (!GFPs.Contains(GFPIdentifier))
-			{
-				GFPs.Emplace(MoveTemp(GFPIdentifier), FGFPData{ .ProtocolMetadata = MaybeInstallBundleOptions.StealValue(), .bIsDependency = true });
-			}
-		}
-
-		if (!bHasPluginsToPredownload)
+		if (GFPs.Num() == 0)
 		{
 			SetComplete(MakeValue());
 			return;
@@ -4401,11 +4371,11 @@ struct FGameFeaturePluginPredownloadContext : public FGameFeaturePluginPredownlo
 
 		bool bAllBundlesUpToDate = true; 
 		TArray<FName> BundlesToInstall;
-		for (TPair<FGameFeaturePluginIdentifier, FGFPData>& Pair : GFPs)
-		{
-			const FGameFeaturePluginIdentifier& GFPIdentifier = Pair.Key;
-			FGFPData& GFPData = Pair.Value;
 
+		// Gets the install state of a plugin's bundles and adds them to BundlesToInstall. Returns false once it has completed
+		// the predownload with an error.
+		auto AddInstallState = [this, &BundleManager, &GFPSubSys, &bAllBundlesUpToDate, &BundlesToInstall](const FGameFeaturePluginIdentifier& GFPIdentifier, FGFPData& GFPData) -> bool
+		{
 			UGameFeaturePluginStateMachine* Machine = GFPSubSys.FindGameFeaturePluginStateMachine(GFPIdentifier);
 			if (Machine && GFPSubSys.GetDestination(Machine) < EGameFeaturePluginState::Installed)
 			{
@@ -4415,7 +4385,7 @@ struct FGameFeaturePluginPredownloadContext : public FGameFeaturePluginPredownlo
 					PredownloadErrorNamespace.Len(), PredownloadErrorNamespace.GetData(),
 					TEXT("GFPUnloading")));
 				SetComplete(MoveTemp(ErrorResult));
-				return;
+				return false;
 			}
 
 			if (!GFPData.bIsDependency)
@@ -4433,7 +4403,7 @@ struct FGameFeaturePluginPredownloadContext : public FGameFeaturePluginPredownlo
 					PredownloadErrorNamespace.Len(), PredownloadErrorNamespace.GetData(),
 					LexToString(MaybeInstallState.GetError())));
 				SetComplete(MoveTemp(ErrorResult));
-				return;
+				return false;
 			}
 
 			const FInstallBundleCombinedInstallState& InstallState = MaybeInstallState.GetValue();
@@ -4447,7 +4417,7 @@ struct FGameFeaturePluginPredownloadContext : public FGameFeaturePluginPredownlo
 					PredownloadErrorNamespace.Len(), PredownloadErrorNamespace.GetData(),
 					TEXT("Plugin_Unavailable")));
 				SetComplete(MoveTemp(ErrorResult));
-				return;
+				return false;
 			}
 
 			// A dependency's own asset dependencies aren't installed, see FGFPData::bIsDependency
@@ -4468,7 +4438,7 @@ struct FGameFeaturePluginPredownloadContext : public FGameFeaturePluginPredownlo
 						PredownloadErrorNamespace.Len(), PredownloadErrorNamespace.GetData(),
 						*MaybeInstallModes.GetError()));
 					SetComplete(MoveTemp(ErrorResult));
-					return;
+					return false;
 				}
 
 				GFPData.BundleInstallModes = MaybeInstallModes.StealValue();
@@ -4488,6 +4458,54 @@ struct FGameFeaturePluginPredownloadContext : public FGameFeaturePluginPredownlo
 
 			// Its ok to have duplicates in this list
 			BundlesToInstall.Append(GFPData.ProtocolMetadata.InstallBundles);
+			return true;
+		};
+
+		for (TPair<FGameFeaturePluginIdentifier, FGFPData>& Pair : GFPs)
+		{
+			if (!AddInstallState(Pair.Key, Pair.Value))
+			{
+				return;
+			}
+		}
+
+		// The dependencies are only held and mounted for the asset install, so they are skipped when the plugins in PluginURLs
+		// have no asset dependencies. The content beacon passes each module all the modules before it, thousands for some
+		// playlists, and getting their install states for every module hung the game thread (FORT-1215329).
+		if (bHasAssetDependencies)
+		{
+			// A dependency that can't be predownloaded fails the predownload, the same as a plugin in PluginURLs, since the asset
+			// install can import its content
+			for (const FString& URL : DependencyPluginURLs)
+			{
+				if (UGameFeaturesSubsystem::GetPluginURLProtocol(URL) != EGameFeaturePluginProtocol::InstallBundle)
+				{
+					continue;
+				}
+
+				TValueOrError<FInstallBundlePluginProtocolMetaData, FString> MaybeInstallBundleOptions = FInstallBundlePluginProtocolMetaData::FromString(URL);
+				if (MaybeInstallBundleOptions.HasError())
+				{
+					UE_LOGFMT(LogGameFeatures, Error, "GFP Predownload failed to parse dependency URL {URL}", ("URL", URL));
+					UE::GameFeatures::FResult ErrorResult = MakeError(FString::Printf(TEXT("%.*s%s"),
+						PredownloadErrorNamespace.Len(), PredownloadErrorNamespace.GetData(),
+						*MaybeInstallBundleOptions.GetError()));
+					SetComplete(MoveTemp(ErrorResult));
+					return;
+				}
+
+				FGameFeaturePluginIdentifier GFPIdentifier(URL);
+				if (GFPs.Contains(GFPIdentifier))
+				{
+					continue;
+				}
+
+				FGFPData& GFPData = GFPs.Emplace(GFPIdentifier, FGFPData{ .ProtocolMetadata = MaybeInstallBundleOptions.StealValue(), .bIsDependency = true });
+				if (!AddInstallState(GFPIdentifier, GFPData))
+				{
+					return;
+				}
+			}
 		}
 
 		// Held from the first request, since another predownload completing would release them and cancel this one's downloads and mounts
@@ -4495,10 +4513,11 @@ struct FGameFeaturePluginPredownloadContext : public FGameFeaturePluginPredownlo
 		{
 			for (const FName BundleName : BundlesToInstall)
 			{
-				if (!HeldBundles.Contains(BundleName))
+				bool bAlreadyHeld = false;
+				HeldBundles.Add(BundleName, &bAlreadyHeld);
+				if (!bAlreadyHeld)
 				{
 					++BundleHoldCounts.FindOrAdd(BundleName);
-					HeldBundles.Add(BundleName);
 				}
 			}
 		}
@@ -4704,7 +4723,7 @@ struct FGameFeaturePluginPredownloadContext : public FGameFeaturePluginPredownlo
 			return;
 		}
 
-		TArray<FName> BundlesForAssetInstall;
+		TSet<FName> BundlesForAssetInstall;
 		for (const TPair<FGameFeaturePluginIdentifier, FGFPData>& Pair : GFPs)
 		{
 			const FGFPData& GFPData = Pair.Value;
@@ -4717,7 +4736,7 @@ struct FGameFeaturePluginPredownloadContext : public FGameFeaturePluginPredownlo
 			// InstallBundles already includes the dependencies, see Start
 			for (const FName BundleName : GFPData.ProtocolMetadata.InstallBundles)
 			{
-				BundlesForAssetInstall.AddUnique(BundleName);
+				BundlesForAssetInstall.Add(BundleName);
 			}
 		}
 
@@ -4725,7 +4744,7 @@ struct FGameFeaturePluginPredownloadContext : public FGameFeaturePluginPredownlo
 		// queued for them, and completes them without enqueuing when they stay mounted.
 		TSharedPtr<IInstallBundleManager> BundleManager = IInstallBundleManager::GetPlatformInstallBundleManager();
 		TValueOrError<FInstallBundleRequestInfo, EInstallBundleResult> MaybeRequestInfo = BundleManager->RequestUpdateContent(
-			BundlesForAssetInstall, EInstallBundleRequestFlags::ExplicitUpdateList | EInstallBundleRequestFlags::AsyncMount);
+			BundlesForAssetInstall.Array(), EInstallBundleRequestFlags::ExplicitUpdateList | EInstallBundleRequestFlags::AsyncMount);
 		if (MaybeRequestInfo.HasError())
 		{
 			UE_LOGFMT(LogGameFeatures, Error, "GFP Predownload failed to request the bundle mounts, Error: {Error}", ("Error", LexToString(MaybeRequestInfo.GetError())));

@@ -817,7 +817,8 @@ public:
 	 * installed, since their on demand packages can import content of those plugins. The asset dependencies of DependencyPluginURLs
 	 * are not installed and no predownloading events are broadcast for them; predownload them separately when that is needed.
 	 * A dependency that can't be predownloaded fails the predownload, the same as a plugin in PluginURLs, since the asset install
-	 * can import its content. DependencyPluginURLs should contain all dependencies of PluginURLs.
+	 * can import its content. DependencyPluginURLs should contain all dependencies of PluginURLs. DependencyPluginURLs are ignored,
+	 * and cost nothing, when the plugins in PluginURLs have no asset dependencies to install.
 	 */
 	UE_API TSharedRef<FGameFeaturePluginPredownloadHandle> PredownloadGameFeaturePlugins(TConstArrayView<FString> PluginURLs, TConstArrayView<FString> DependencyPluginURLs,
 		TUniqueFunction<void(const UE::GameFeatures::FResult&)> OnComplete = nullptr, TUniqueFunction<void(float)> OnProgress = nullptr, bool bWaitForBundlesToRelease = false);
