@@ -11,6 +11,7 @@
 
 // TraceInsightsCore
 #include "InsightsCore/Common/TimeUtils.h"
+#include "InsightsCore/Filter/ViewModels/IFilterExecutor.h"
 #include "InsightsCore/Timing/ViewModels/TimingEvent.h"
 #include "InsightsCore/Timing/ViewModels/TimingEventSearch.h"
 #include "InsightsCore/Timing/ViewModels/TimingTrackViewport.h"
@@ -19,6 +20,7 @@
 
 // TraceInsights
 #include "Insights/TimingProfiler/ViewModels/FileActivitySharedState.h"
+#include "Insights/TimingProfiler/ViewModels/TimingTrackIntervalFilterContext.h"
 
 #define LOCTEXT_NAMESPACE "UE::Insights::TimingProfiler::FileActivity"
 
@@ -177,6 +179,8 @@ void FFileActivityTimingTrack::InitTooltip(FTooltipDrawState& InOutTooltip, cons
 
 bool FFileActivityTimingTrack::FindIoTimingEvent(const FTimingEventSearchParameters& InParameters, TFunctionRef<void(double, double, uint32, const FIoTimingEvent&)> InFoundPredicate) const
 {
+	FTimingTrackIntervalFilterContext FilterContext(*this);
+
 	return TTimingEventSearch<FIoTimingEvent>::Search(
 
 		InParameters,
@@ -251,12 +255,24 @@ bool FFileActivityTimingTrack::FindIoTimingEvent(const FTimingEventSearchParamet
 			}
 		},
 
-		// No Filter Predicate
+		// Filter Predicate
+		[&FilterContext, &InParameters]
+		(double EventStartTime, double EventEndTime, uint32 EventDepth, const FIoTimingEvent& Event)
+		{
+			if (!InParameters.FilterExecutor.IsValid())
+			{
+				return true;
+			}
+
+			FilterContext.SetInterval(EventStartTime, EventEndTime);
+			return InParameters.FilterExecutor->ApplyFilters(FilterContext);
+		},
 
 		// Found Predicate
-		InFoundPredicate
+		InFoundPredicate,
 
-		// No Payload Matched Predicate
+		// Payload Matched Predicate
+		TTimingEventSearch<FIoTimingEvent>::NoMatch
 
 	); // Search
 }

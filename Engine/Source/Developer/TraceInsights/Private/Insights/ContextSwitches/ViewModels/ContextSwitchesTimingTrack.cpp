@@ -11,6 +11,7 @@
 
 // TraceInsightsCore
 #include "InsightsCore/Common/TimeUtils.h"
+#include "InsightsCore/Filter/ViewModels/IFilterExecutor.h"
 #include "InsightsCore/Timing/ViewModels/TimingTrackViewport.h"
 #include "InsightsCore/Timing/ViewModels/TimingViewDrawHelper.h"
 #include "InsightsCore/Timing/ViewModels/TooltipDrawState.h"
@@ -19,6 +20,7 @@
 #include "Insights/ContextSwitches/ViewModels/ContextSwitchesSharedState.h"
 #include "Insights/ContextSwitches/ViewModels/ContextSwitchTimingEvent.h"
 #include "Insights/InsightsManager.h"
+#include "Insights/TimingProfiler/ViewModels/TimingTrackIntervalFilterContext.h"
 #include "Insights/Widgets/STimingView.h"
 
 namespace UE::Insights::ContextSwitches
@@ -282,6 +284,7 @@ void FContextSwitchesTimingTrack::BuildContextMenu(FMenuBuilder& InOutMenuBuilde
 const TSharedPtr<const ITimingEvent> FContextSwitchesTimingTrack::SearchEvent(const FTimingEventSearchParameters& InSearchParameters) const
 {
 	TSharedPtr<const ITimingEvent> FoundEvent;
+	TimingProfiler::FTimingTrackIntervalFilterContext FilterContext(*this);
 
 	TTimingEventSearch<TraceServices::FContextSwitch>::Search(
 
@@ -311,7 +314,17 @@ const TSharedPtr<const ITimingEvent> FContextSwitchesTimingTrack::SearchEvent(co
 		},
 
 		// Filter Predicate
-		TTimingEventSearch<TraceServices::FContextSwitch>::NoFilter,
+		[&FilterContext, &InSearchParameters]
+		(double EventStartTime, double EventEndTime, uint32 EventDepth, const TraceServices::FContextSwitch& Event)
+		{
+			if (!InSearchParameters.FilterExecutor.IsValid())
+			{
+				return true;
+			}
+
+			FilterContext.SetInterval(EventStartTime, EventEndTime);
+			return InSearchParameters.FilterExecutor->ApplyFilters(FilterContext);
+		},
 
 		// Found Predicate
 		[this, &FoundEvent]
