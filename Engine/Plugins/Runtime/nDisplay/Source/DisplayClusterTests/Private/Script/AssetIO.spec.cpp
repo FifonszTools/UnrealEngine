@@ -18,6 +18,7 @@
 #include "Misc/Guid.h"
 #include "Misc/NamePermissionList.h"
 #include "Misc/Paths.h"
+#include "ScopedTransaction.h"
 #include "UObject/Package.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -408,6 +409,56 @@ void FAssetIOScriptSpec::Define()
 
 			TestTrue(TEXT("The new file's node is imported"), NewConfigData->Cluster->Nodes.Contains(TEXT("Node_2")));
 			TestEqual(TEXT("The new file is the import path"), NewConfigData->ImportedPath, SecondPath);
+		});
+
+		It("imports and reimports inside open transactions, and the reimport undoes", [this]()
+		{
+			Blueprint = DisplayClusterScriptTestUtils::CreateTestConfigAsset(2, 1);
+			if (Subsystem == nullptr || Blueprint == nullptr || GEditor == nullptr)
+			{
+				AddError(TEXT("The test asset couldn't be created"));
+				return;
+			}
+
+			const FString FilePath = TrackFile(DisplayClusterScriptTestFiles::MakeTempFilePath(TEXT("ReimportInTransaction"), TEXT("ndisplay")));
+			Subsystem->ExportConfig(Blueprint, FilePath);
+
+			// The editor's Python tool wraps each run in one transaction; the config loader's rooted object must stay out of it
+			{
+				FScopedTransaction Transaction(NSLOCTEXT("DisplayClusterScriptAssetIOSpec", "ImportInTransaction", "Import in a transaction"));
+				ImportedBlueprint = ImportWithFactory(FilePath);
+			}
+
+			UDisplayClusterConfigurationData* ConfigData = ImportedBlueprint ? ImportedBlueprint->GetOrLoadConfig() : nullptr;
+			if (ConfigData == nullptr || ConfigData->Cluster == nullptr)
+			{
+				AddError(TEXT("The file couldn't be imported inside a transaction"));
+				return;
+			}
+
+			// An edit the file doesn't know about
+			ConfigData->Cluster->PrimaryNode.Id = TEXT("Node_1");
+
+			const int32 NumTransactionsBefore = DisplayClusterScriptTestUtils::GetNumUndoableTransactions();
+			{
+				FScopedTransaction Transaction(NSLOCTEXT("DisplayClusterScriptAssetIOSpec", "ReimportInTransaction", "Reimport in a transaction"));
+				Subsystem->ReimportConfig(ImportedBlueprint, TEXT(""));
+			}
+
+			UDisplayClusterConfigurationData* NewConfigData = ImportedBlueprint->GetOrLoadConfig();
+			if (NewConfigData == nullptr || NewConfigData->Cluster == nullptr)
+			{
+				AddError(TEXT("The asset has no config after the reimport"));
+				return;
+			}
+
+			TestEqual(TEXT("The topology is re-read from the file"), NewConfigData->Cluster->PrimaryNode.Id, FString(TEXT("Node_0")));
+
+			// Undo marks every object created in the transaction as garbage, which asserts on a rooted one
+			if (TestEqual(TEXT("The reimport recorded one transaction"), DisplayClusterScriptTestUtils::GetNumUndoableTransactions(), NumTransactionsBefore + 1))
+			{
+				TestTrue(TEXT("Undoing the reimport succeeded"), GEditor->UndoTransaction());
+			}
 		});
 
 		It("raises for a null asset, no import path, a missing file and an unparsable file", [this]()

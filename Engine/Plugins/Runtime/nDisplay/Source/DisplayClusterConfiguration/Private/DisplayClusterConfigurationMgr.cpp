@@ -16,6 +16,7 @@
 #include "DisplayClusterConfigurationVersion.h"
 
 #include "Misc/DisplayClusterHelpers.h"
+#include "CoreGlobals.h"
 #include "Misc/Paths.h"
 
 
@@ -81,6 +82,9 @@ UDisplayClusterConfigurationData* FDisplayClusterConfigurationMgr::LoadConfig(co
 		UE_LOGF(LogDisplayClusterConfiguration, Error, "No parser implemented for file: %ls", *ConfigFile);
 		return nullptr;
 	}
+
+	// The parsed config is rooted; an open transaction would mark it as garbage on creation and again on undo
+	TGuardValue<ITransaction*> SuppressTransaction(GUndo, nullptr);
 
 	// Load configuration data
 	UDisplayClusterConfigurationData* Config = Parser->LoadData(ConfigFile);
