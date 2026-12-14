@@ -2565,6 +2565,18 @@ void USoundWave::PostLoad()
 
 	Super::PostLoad();
 
+#if WITH_EDITORONLY_DATA
+	// The streamed audio DDC key and build read the transformations, and a transformation's PostLoad can migrate
+	// its data (TrimFade moves deprecated fades into its fade transformation). Outers can PostLoad before their subobjects.
+	for (UWaveformTransformationBase* Transformation : Transformations)
+	{
+		if (Transformation)
+		{
+			Transformation->ConditionalPostLoad();
+		}
+	}
+#endif // WITH_EDITORONLY_DATA
+
 	if (GetOutermost()->HasAnyPackageFlags(PKG_ReloadingForCooker))
 	{
 		return;
