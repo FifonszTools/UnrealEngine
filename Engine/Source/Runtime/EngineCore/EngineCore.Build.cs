@@ -3,11 +3,14 @@
 
 using UnrealBuildTool;
 
-// The glue of a minimal Unreal: connects windows, rendering and input.
+// Low-level engine features that both rendering and other code need; see README.md.
 public class EngineCore : ModuleRules
 {
 	public EngineCore(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// Tests/ belongs to the tests module only: its low-level tests compile to nothing elsewhere
+		bForceIncludeTestsFolder = false;
+
 		PublicDependencyModuleNames.AddRange([
 			"Core",
 			"CoreUObject",
@@ -20,5 +23,11 @@ public class EngineCore : ModuleRules
 
 		PrivateIncludePathModuleNames.AddRange(["TargetPlatform", "SynthBenchmark"]);
 		DynamicallyLoadedModuleNames.Add("SynthBenchmark");
+	}
+
+	// The tests create objects, in the process Tests/EngineCoreTestSetup.cpp starts
+	public override void PrepareModuleForImplicitTests(TestModuleRules TestModule)
+	{
+		TestModule.PrivateDependencyModuleNames.AddRange(["ApplicationCore", "MainLoop"]);
 	}
 }

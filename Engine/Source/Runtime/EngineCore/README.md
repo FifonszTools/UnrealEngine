@@ -1,0 +1,44 @@
+# EngineCore
+
+Low-level engine features that both rendering and other code need. EngineCore sits above Core and
+CoreUObject, so UCLASS and USTRUCT are allowed, and below RenderScene, Renderer and Engine. It
+still depends on RenderAssets for now; see Dependencies.
+
+## What belongs here
+- Scalability settings, device profiles and their matching.
+- Cached config reads for cooks (`Misc/CachedConfigReads.h`).
+- The global shader cache loader, world size defines.
+
+## What does not belong here
+- Anything that needs RenderAssets, Engine, editor or Developer modules.
+- Rendering code: shaders, passes and proxies go in RenderCore, RenderScene or Renderer.
+- Asset types: they go in RenderAssets.
+- The runtime loop and the wiring that updates game, render and IO each frame: that is the job of
+  an EngineRuntime module, which is created when the first code needs it; until then it stays in
+  Engine.
+- Editor UI.
+
+Dependencies: Core, CoreUObject, RHI and RenderCore (public), ApplicationCore (private). The
+public RenderAssets dependency is there until the texture LOD settings move here; then it turns
+around, and RenderAssets depends on EngineCore. The TargetPlatform and SynthBenchmark include paths
+and the SynthBenchmark dynamic load are existing exceptions, not a pattern to follow.
+
+## Where does my code go?
+| Code | Module |
+|---|---|
+| A low-level feature that rendering and other code both use | EngineCore |
+| Runtime data of an asset that a cooked game needs | RenderAssets |
+| A render pass or a shader | RenderCore or Renderer |
+| Loop and update wiring for game, render and IO | EngineRuntime (not created yet: Engine until then) |
+| A loop scheduler with no engine knowledge | MainLoop |
+| Cook, build or DDC code | RenderCooker or MaterialBuild |
+| Actors, worlds, physics, UI | Engine |
+
+## Code rules
+- Export with UE_API (`#define UE_API ENGINECORE_API` after the includes, `#undef` at the end of
+  the header), on member functions, statics and free functions. Never export a whole class or
+  struct, and export only what another module calls.
+- Code here needs tests in Tests/, which build into EngineCoreTests
+  (`RunUBT EngineCore Win64 Development -Mode=Test`) and run without Engine: Tests/EngineCoreTestSetup.cpp
+  starts Core and CoreUObject through MainLoop. That target builds
+  without WITH_EDITOR, so editor-only code such as the cached config reads keeps automation tests.

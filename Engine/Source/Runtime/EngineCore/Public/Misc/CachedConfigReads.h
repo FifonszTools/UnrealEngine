@@ -14,6 +14,8 @@
 #include "Misc/ConfigAccessData.h"
 #include "UObject/NameTypes.h"
 
+#define UE_API ENGINECORE_API
+
 namespace UE::ConfigAccessTracking
 {
 
@@ -31,7 +33,7 @@ public:
 	 * Reports the recorded reads to the config read callbacks again, on the current thread, without reading the
 	 * values; the cook's config tracker attributes them to the current package.
 	 */
-	void Replay() const;
+	UE_API void Replay() const;
 
 private:
 	friend class FConfigReadRecorder;
@@ -46,8 +48,8 @@ class FConfigReadRecorder
 public:
 	UE_NONCOPYABLE(FConfigReadRecorder);
 
-	explicit FConfigReadRecorder(FRecordedConfigReads& InRecording);
-	~FConfigReadRecorder();
+	UE_API explicit FConfigReadRecorder(FRecordedConfigReads& InRecording);
+	UE_API ~FConfigReadRecorder();
 
 private:
 	FRecordedConfigReads& Recording;
@@ -59,7 +61,7 @@ private:
  * to config reads, such as the cook's config tracker when dependency tracking is on. Callers skip recording and
  * replaying when false.
  */
-bool IsConfigReadTrackingActive();
+UE_API bool IsConfigReadTrackingActive();
 
 /**
  * Whether the current thread records config reads as cook dependencies of a package that has not yet received, for
@@ -67,16 +69,16 @@ bool IsConfigReadTrackingActive();
  * marks nothing, outside package build scopes (including UE_COOK_DISABLE_PACKAGE_ACCESS_TRACKING_SCOPED scopes) and
  * when config reads are not tracked.
  */
-ENGINE_API bool ShouldProvideCachedConfigReads(FStringView CacheKey);
+UE_API bool ShouldProvideCachedConfigReads(FStringView CacheKey);
 /** ShouldProvideCachedConfigReads for a key that is already an FName. */
-ENGINE_API bool ShouldProvideCachedConfigReadsByName(FName CacheKey);
+UE_API bool ShouldProvideCachedConfigReadsByName(FName CacheKey);
 
 /**
  * For a single config value cached in a function-local static: reads Section/Key from Filename again when the current
  * package has not yet received it for the current target platform, so every package that uses the cached value records
  * it, not only the first one per process. Call on every use of the cached value. CacheKey names the value.
  */
-ENGINE_API void ProvideCachedConfigValueRead(FName CacheKey, const TCHAR* Section, const TCHAR* Key, const FString& Filename);
+UE_API void ProvideCachedConfigValueRead(FName CacheKey, const TCHAR* Section, const TCHAR* Key, const FString& Filename);
 
 } // namespace UE::ConfigAccessTracking
 
@@ -87,6 +89,8 @@ ENGINE_API void ProvideCachedConfigValueRead(FName CacheKey, const TCHAR* Sectio
 		static const FName UE_CachedConfigValueKey(*(FString(Filename) + TEXT(":") + (Section) + TEXT(":") + (Key))); \
 		UE::ConfigAccessTracking::ProvideCachedConfigValueRead(UE_CachedConfigValueKey, (Section), (Key), (Filename)); \
 	} while (0)
+
+#undef UE_API
 
 #else
 
