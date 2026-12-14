@@ -120,6 +120,7 @@ private:
 	TArray<FComputeDataProviderRenderProxy::FReadbackData> ReadbackDatas;
 	TSet<TPair<const UObject*, FComputeGraphRenderProxy const*>> SupersedingInvocationKeys;
 	TBitArray<> SupersededInvocations;
+	TArray<int32> ValidGraphIndices;
 
 	/** Data for tracking active asynchronous readbacks. */
 	struct FAsyncReadback

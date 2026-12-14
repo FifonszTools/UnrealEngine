@@ -198,6 +198,7 @@ void FComputeGraphTaskWorker::SubmitWork(FComputeContext& Context)
 	}
 
 	bool bAllowEarlyAsyncCompute = Context.bIsEarlyAsyncComputeAllowed;
+	ValidGraphIndices.Reset();
 
 	for (int32 GraphIndex = 0; GraphIndex < GraphInvocations.Num(); ++GraphIndex)
 	{
@@ -325,6 +326,24 @@ void FComputeGraphTaskWorker::SubmitWork(FComputeContext& Context)
 			if (DataProvider != nullptr)
 			{
 				DataProvider->AllocateResources(GraphBuilder, AllocationData);
+			}
+		}
+
+		ValidGraphIndices.Add(GraphIndex);
+	}
+
+	// Run post-allocation after every graph's AllocateResources so readers see the buffers writers allocated or flipped this frame.
+	for (const int32 GraphIndex : ValidGraphIndices)
+	{
+		FGraphInvocation const& GraphInvocation = GraphInvocations[GraphIndex];
+		const int32 NumKernels = GraphInvocation.GraphRenderProxy->KernelInvocations.Num();
+		FComputeDataProviderRenderProxy::FAllocationData AllocationData { NumKernels, ExternalAccessQueue };
+		for (int32 DataProviderIndex = 0; DataProviderIndex < GraphInvocation.DataProviderRenderProxies.Num(); ++DataProviderIndex)
+		{
+			FComputeDataProviderRenderProxy* DataProvider = GraphInvocation.DataProviderRenderProxies[DataProviderIndex];
+			if (DataProvider != nullptr)
+			{
+				DataProvider->PostAllocateResources(GraphBuilder, AllocationData);
 			}
 		}
 	}

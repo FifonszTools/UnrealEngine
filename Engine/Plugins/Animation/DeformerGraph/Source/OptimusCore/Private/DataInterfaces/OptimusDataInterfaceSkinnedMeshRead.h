@@ -8,7 +8,9 @@
 #include "OptimusDeformerInstance.h"
 #include "ComputeFramework/ComputeDataProvider.h"
 #include "PrimitiveComponentId.h"
+#include "RenderGraphFwd.h"
 #include "RHIFwd.h"
+#include "ShaderParameterMacros.h"
 
 #include "OptimusDataInterfaceSkinnedMeshRead.generated.h"
 
@@ -19,8 +21,20 @@ class FRDGBufferSRV;
 class FSceneInterface;
 class FSkeletalMeshObject;
 class ISkinnedMeshComponent;
-class FSkinnedMeshReadDataInterfaceParameters;
 enum class EMeshDeformerOutputBuffer : uint8;
+
+// Declared here so tests can read the parameters a dispatch gathers.
+BEGIN_SHADER_PARAMETER_STRUCT(FSkinnedMeshReadDataInterfaceParameters, )
+	SHADER_PARAMETER(uint32, NumVertices)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<float>, PositionBufferSRV)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<SNORM float4>, TangentBufferSRV)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<UNORM float4>, ColorBufferSRV)
+	SHADER_PARAMETER_SRV(Buffer<float>, PositionStaticBuffer)
+	SHADER_PARAMETER_SRV(Buffer<SNORM float4>, TangentStaticBuffer)
+	SHADER_PARAMETER_SRV(Buffer<float4>, ColorStaticBuffer)
+	SHADER_PARAMETER(uint32, ColorIndexMask)
+	SHADER_PARAMETER(uint32, ReadableOutputBuffers)
+END_SHADER_PARAMETER_STRUCT()
 
 /** Compute Framework Data Interface for reading the current state of skinned mesh, which may have been deformed by deformers run earlier */
 UCLASS(MinimalAPI, Category = ComputeFramework)
@@ -93,6 +107,7 @@ public:
 	//~ Begin FComputeDataProviderRenderProxy Interface
 	bool IsValid(FValidationData const& InValidationData) const override;
 	void AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData) override;
+	void PostAllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData) override;
 	void GatherDispatchData(FDispatchData const& InDispatchData) override;
 	//~ End FComputeDataProviderRenderProxy Interface
 

@@ -131,4 +131,86 @@ bool FComputeGraphWorkerSupersedeTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+namespace UE::ComputeFramework::Tests
+{
+	class FOrderRecordingProviderProxy : public FComputeDataProviderRenderProxy
+	{
+	public:
+		FOrderRecordingProviderProxy(TArray<int32>& InEvents, int32 InAllocateEvent, int32 InPostAllocateEvent)
+			: Events(InEvents)
+			, AllocateEvent(InAllocateEvent)
+			, PostAllocateEvent(InPostAllocateEvent)
+		{
+		}
+
+		virtual void AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData) override
+		{
+			Events.Add(AllocateEvent);
+		}
+
+		virtual void PostAllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData) override
+		{
+			Events.Add(PostAllocateEvent);
+		}
+
+	private:
+		TArray<int32>& Events;
+		int32 AllocateEvent;
+		int32 PostAllocateEvent;
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FComputeGraphWorkerPostAllocateOrderTest, "System.Plugins.ComputeFramework.Worker.PostAllocateRunsAfterAllAllocates",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
+
+bool FComputeGraphWorkerPostAllocateOrderTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::ComputeFramework::Tests;
+
+	// Two graphs, each with a reader before a writer: every AllocateResources must complete before any PostAllocateResources.
+	FComputeGraphRenderProxy GraphA;
+	FComputeGraphRenderProxy GraphB;
+	TArray<int32> Events;
+
+	ENQUEUE_RENDER_COMMAND(ComputeGraphWorkerPostAllocateOrderTest)([&GraphA, &GraphB, &Events](FRHICommandListImmediate& RHICmdList)
+	{
+		const FName ExecutionGroupName(TEXT("ComputeGraphWorkerPostAllocateOrderTest"));
+		FComputeGraphTaskWorker Worker;
+		const FSimpleDelegate Fallback;
+		const bool bEnableRenderCaptures = false;
+
+		TArray<FComputeDataProviderRenderProxy*> GraphAProviders =
+		{
+			new FOrderRecordingProviderProxy(Events, 1, 101),
+			new FOrderRecordingProviderProxy(Events, 2, 102),
+		};
+		TArray<FComputeDataProviderRenderProxy*> GraphBProviders =
+		{
+			new FOrderRecordingProviderProxy(Events, 3, 103),
+			new FOrderRecordingProviderProxy(Events, 4, 104),
+		};
+
+		Worker.Enqueue(ExecutionGroupName, NAME_None, 0, &GraphA, MoveTemp(GraphAProviders), Fallback, bEnableRenderCaptures
+#if HAS_GPU_STATS
+			, {}
+#endif
+		);
+		Worker.Enqueue(ExecutionGroupName, NAME_None, 0, &GraphB, MoveTemp(GraphBProviders), Fallback, bEnableRenderCaptures
+#if HAS_GPU_STATS
+			, {}
+#endif
+		);
+
+		FRDGBuilder GraphBuilder(RHICmdList);
+		FComputeContext Context{ .GraphBuilder = GraphBuilder, .ExecutionGroupName = ExecutionGroupName };
+		Worker.SubmitWork(Context);
+		GraphBuilder.Execute();
+	});
+	FlushRenderingCommands();
+
+	const TArray<int32> Expected = { 1, 2, 3, 4, 101, 102, 103, 104 };
+	TestEqual(TEXT("All AllocateResources run across every graph before any PostAllocateResources"), Events, Expected);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

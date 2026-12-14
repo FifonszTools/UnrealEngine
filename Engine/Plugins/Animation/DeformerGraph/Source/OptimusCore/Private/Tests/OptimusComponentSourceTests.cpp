@@ -12,9 +12,11 @@
 #include "Components/SkinnedMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "ComputeFramework/ComputeGraph.h"
+#include "ComputeWorkerInterface.h"
 #include "DataInterfaces/OptimusDataInterfaceAdvancedSkeleton.h"
 #include "DataInterfaces/OptimusDataInterfaceSkinnedMeshRead.h"
 #include "DataInterfaces/OptimusDataInterfaceSkinWeightsAsVertexMask.h"
+#include "OptimusSkinnedMeshTrackingExtension.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "Misc/App.h"
@@ -302,6 +304,7 @@ bool FOptimusSkinnedMeshReadOnlyGraphTest::RunTest(const FString& Parameters)
 		bHasDeformedPositions = FSkeletalMeshDeformerHelpers::GetAllocatedPositionBuffer(GraphBuilder, MeshObject, LodIndex) != nullptr;
 		const FComputeDataProviderRenderProxy::FAllocationData AllocationData{1, ExternalAccessQueue};
 		ReadProxy.AllocateResources(GraphBuilder, AllocationData);
+		ReadProxy.PostAllocateResources(GraphBuilder, AllocationData);
 		ExternalAccessQueue.Submit(GraphBuilder);
 		GraphBuilder.Execute();
 	});
@@ -678,6 +681,7 @@ bool FOptimusSkinnedMeshOutputReadbackTest::RunTest(const FString& Parameters)
 	}
 
 	UWorld* World = WorldWrapper.GetTestWorld();
+	const uint64 SavedFrameCounter = GFrameCounter;
 	TGuardValue<uint64> FrameCounterGuard(GFrameCounter, GFrameCounter);
 	USkeletalMeshComponent* Component = NewObject<USkeletalMeshComponent>(World, NAME_None, RF_Transient);
 	Component->SetSkeletalMeshAsset(SkeletalMesh);
@@ -685,6 +689,10 @@ bool FOptimusSkinnedMeshOutputReadbackTest::RunTest(const FString& Parameters)
 	ON_SCOPE_EXIT
 	{
 		Component->UnregisterComponent();
+		ENQUEUE_RENDER_COMMAND(RestoreFrameCounterRT)([SavedFrameCounter](FRHICommandListImmediate&)
+		{
+			GFrameCounterRenderThread = SavedFrameCounter;
+		});
 		FlushRenderingCommands();
 	};
 
@@ -701,6 +709,10 @@ bool FOptimusSkinnedMeshOutputReadbackTest::RunTest(const FString& Parameters)
 	auto AdvanceComponentFrame = [World, Component]()
 	{
 		++GFrameCounter;
+		ENQUEUE_RENDER_COMMAND(SyncFrameCounterRT)([CurrentFrameCounter = GFrameCounter](FRHICommandListImmediate&)
+		{
+			GFrameCounterRenderThread = CurrentFrameCounter;
+		});
 		Component->ForceMotionVector();
 		World->SendAllEndOfFrameUpdates();
 		FlushRenderingCommands();
@@ -753,6 +765,160 @@ bool FOptimusSkinnedMeshOutputReadbackTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Third frame position buffer keeps Frame0's data across ping-pong"), Frame2.PositionValue, SameFramePositionPattern);
 	TestEqual(TEXT("Third frame keeps reusing the tangent buffer"), Frame2.TangentRHI, Frame0.TangentRHI);
 	TestEqual(TEXT("Third frame keeps reusing the color buffer"), Frame2.ColorRHI, Frame0.ColorRHI);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOptimusSkinnedMeshReadAfterWriteFlipTest, "System.Plugins.DeformerGraph.SkinnedMeshRead.ReaderSeesCurrentFrameBufferAfterWriterFlip",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FOptimusSkinnedMeshReadAfterWriteFlipTest::RunTest(const FString& Parameters)
+{
+	if (!FApp::CanEverRender())
+	{
+		AddInfo(TEXT("Skipped: this process doesn't render."));
+		return true;
+	}
+
+	USkeletalMesh* SkeletalMesh = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
+	if (!TestNotNull(TEXT("The engine skeletal cube loads"), SkeletalMesh))
+	{
+		return false;
+	}
+
+	FTestWorldWrapper WorldWrapper;
+	if (!WorldWrapper.CreateTestWorld(EWorldType::Editor))
+	{
+		AddError(TEXT("Failed to create the test world."));
+		return false;
+	}
+
+	UWorld* World = WorldWrapper.GetTestWorld();
+	const uint64 SavedFrameCounter = GFrameCounter;
+	TGuardValue<uint64> FrameCounterGuard(GFrameCounter, GFrameCounter);
+	USkeletalMeshComponent* Component = NewObject<USkeletalMeshComponent>(World, NAME_None, RF_Transient);
+	Component->SetSkeletalMeshAsset(SkeletalMesh);
+	Component->RegisterComponentWithWorld(World);
+	ON_SCOPE_EXIT
+	{
+		Component->UnregisterComponent();
+		ENQUEUE_RENDER_COMMAND(RestoreFrameCounterRT)([SavedFrameCounter](FRHICommandListImmediate&)
+		{
+			GFrameCounterRenderThread = SavedFrameCounter;
+		});
+		FlushRenderingCommands();
+	};
+
+	if (!TestNotNull(TEXT("The registered component has a mesh object"), Component->MeshObject)
+		|| !TestFalse(TEXT("The mesh is skinned on the GPU"), Component->MeshObject->IsCPUSkinned()))
+	{
+		return false;
+	}
+
+	World->SendAllEndOfFrameUpdates();
+	FlushRenderingCommands();
+
+	FSceneInterface* Scene = Component->GetScene();
+	FSkeletalMeshObject* MeshObject = Component->MeshObject;
+	const FPrimitiveComponentId ComponentId = Component->GetPrimitiveSceneId();
+	ISkinnedMeshComponent* SkinnedMeshInterface = Component->GetSkinnedMeshComponentInterface();
+	const UComputeGraph* DummyGraph = NewObject<UComputeGraph>(GetTransientPackage(), NAME_None, RF_Transient);
+
+	struct FFrameResult
+	{
+		FRHIBuffer* ReaderRHI = nullptr;
+		FRHIBuffer* WriterRHI = nullptr;
+		uint32 ReadableOutputBuffers = 0;
+	};
+
+	auto AdvanceComponentFrame = [World, Component]()
+	{
+		++GFrameCounter;
+		ENQUEUE_RENDER_COMMAND(SyncFrameCounterRT)([CurrentFrameCounter = GFrameCounter](FRHICommandListImmediate&)
+		{
+			GFrameCounterRenderThread = CurrentFrameCounter;
+		});
+		Component->ForceMotionVector();
+		World->SendAllEndOfFrameUpdates();
+		FlushRenderingCommands();
+	};
+
+	// Runs AllocateResources with Read before Write, then PostAllocateResources, MarkDeformed and GatherDispatchData,
+	// matching FComputeGraphTaskWorker::SubmitWork for a reader allocated before a writer.
+	auto RunFrame = [Scene, MeshObject, ComponentId, SkinnedMeshInterface, DummyGraph](uint32 InvocationSerial) -> FFrameResult
+	{
+		FFrameResult Result;
+		const FOptimusGraphInvocation Invocation{ .Graph = DummyGraph, .Serial = InvocationSerial };
+		FOptimusSkinnedMeshReadDataProviderProxy ReadProxy(SkinnedMeshInterface, MAX_uint64, true, ComputeTaskExecutionGroup::EndOfFrameUpdate, Invocation);
+
+		ENQUEUE_SCENE_UPDATE(OptimusReadAfterWriteFlip, Scene)([Scene, MeshObject, ComponentId, Invocation, &ReadProxy, &Result](FRHICommandListImmediate& RHICmdList)
+		{
+			Scene->UpdateAllPrimitiveSceneInfos(RHICmdList);
+			const int32 LodIndex = MeshObject->GetLOD();
+
+			FRDGBuilder GraphBuilder(RHICmdList);
+			FRDGExternalAccessQueue ExternalAccessQueue;
+			const FComputeDataProviderRenderProxy::FAllocationData AllocationData{ 2, ExternalAccessQueue };
+
+			ReadProxy.AllocateResources(GraphBuilder, AllocationData);
+			FRDGBuffer* WriterBuffer = FSkeletalMeshDeformerHelpers::AllocateVertexFactoryPositionBuffer(
+				GraphBuilder, ExternalAccessQueue, MeshObject, LodIndex, TEXT("OptimusTest.ReadAfterWriteFlip"));
+			if (WriterBuffer)
+			{
+				AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(WriterBuffer, PF_R32_UINT), 0u);
+				Result.WriterRHI = WriterBuffer->GetRHIUnchecked();
+			}
+
+			ReadProxy.PostAllocateResources(GraphBuilder, AllocationData);
+
+			FOptimusSkinnedMeshTrackingExtension::MarkDeformed(
+				GraphBuilder, Scene, ComponentId, MeshObject, EMeshDeformerOutputBuffer::SkinnedMeshPosition,
+				ComputeTaskExecutionGroup::EndOfFrameUpdate, Invocation);
+
+			FSkinnedMeshReadDataInterfaceParameters DispatchParams{};
+			const FComputeDataProviderRenderProxy::FDispatchData DispatchData
+			{
+				.GraphKernelIndex = 1,
+				.NumInvocations = 1,
+				.bUnifiedDispatch = true,
+				.ParameterStructSize = sizeof(FSkinnedMeshReadDataInterfaceParameters),
+				.ParameterBufferOffset = 0,
+				.ParameterBufferStride = sizeof(FSkinnedMeshReadDataInterfaceParameters),
+				.ParameterBuffer = reinterpret_cast<uint8*>(&DispatchParams),
+			};
+			ReadProxy.GatherDispatchData(DispatchData);
+
+			Result.ReadableOutputBuffers = DispatchParams.ReadableOutputBuffers;
+			if (DispatchParams.PositionBufferSRV)
+			{
+				Result.ReaderRHI = DispatchParams.PositionBufferSRV->Desc.Buffer->GetRHIUnchecked();
+			}
+
+			ExternalAccessQueue.Submit(GraphBuilder);
+			GraphBuilder.Execute();
+		});
+		FlushRenderingCommands();
+		return Result;
+	};
+
+	const uint32 PositionFlag = static_cast<uint32>(EMeshDeformerOutputBuffer::SkinnedMeshPosition);
+
+	AdvanceComponentFrame();
+	const FFrameResult Frame0 = RunFrame(1);
+	TestNotNull(TEXT("Frame 0 writer allocates a position buffer"), Frame0.WriterRHI);
+	TestTrue(TEXT("Frame 0 dispatch marks deformed positions readable"), (Frame0.ReadableOutputBuffers & PositionFlag) != 0);
+	TestEqual(TEXT("Frame 0 reader dispatches with the buffer the writer just created"), Frame0.ReaderRHI, Frame0.WriterRHI);
+
+	AdvanceComponentFrame();
+	const FFrameResult Frame1 = RunFrame(2);
+	TestTrue(TEXT("Frame 1 flips to a second position buffer for motion vectors"), Frame1.WriterRHI != nullptr && Frame1.WriterRHI != Frame0.WriterRHI);
+	TestTrue(TEXT("Frame 1 dispatch marks deformed positions readable"), (Frame1.ReadableOutputBuffers & PositionFlag) != 0);
+	TestEqual(TEXT("Frame 1 reader dispatches with the flipped buffer the writer writes this frame"), Frame1.ReaderRHI, Frame1.WriterRHI);
+
+	AdvanceComponentFrame();
+	const FFrameResult Frame2 = RunFrame(3);
+	TestEqual(TEXT("Frame 2 flips back to frame 0's position buffer"), Frame2.WriterRHI, Frame0.WriterRHI);
+	TestTrue(TEXT("Frame 2 dispatch marks deformed positions readable"), (Frame2.ReadableOutputBuffers & PositionFlag) != 0);
+	TestEqual(TEXT("Frame 2 reader dispatches with the flipped buffer the writer writes this frame"), Frame2.ReaderRHI, Frame2.WriterRHI);
 	return true;
 }
 
