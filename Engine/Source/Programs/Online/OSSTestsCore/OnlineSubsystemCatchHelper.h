@@ -10,6 +10,7 @@
 #include "Misc/ConfigCacheIni.h"
 #include "Modules/ModuleManager.h"
 #include "Containers/Ticker.h"
+#include <functional> // std::reference_wrapper in GetLoginPipeline
 
 #include <catch2/catch_test_case_info.hpp>
 #include <catch2/interfaces/catch_interfaces_registry_hub.hpp>
@@ -53,7 +54,7 @@ public:
 	* Helper function that calls CheckAllTagsIsIn(const TArray<FString>&, const TArray<FString>&);
 	*
 	* @param  TestTags			The array of test tags we wish to test against.
-	* @param  RawTagString		Comma seperated string of elemnets we wish to convert to an array.
+	* @param  RawTagString		Comma separated string of elements we wish to convert to an array.
 	*
 	* @return true if all elements of RawTagString prased as an comma sperated array is in TestTags.
 	*/
