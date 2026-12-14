@@ -15,6 +15,7 @@
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
 #include "Engine/TextureCube.h"
+#include "Engine/TextureLODSettingsForTexture.h"
 #include "RHIUtilities.h"
 #include "ProfilingDebugging/AssetMetadataTrace.h"
 #include "GenerateMips.h"
@@ -343,7 +344,7 @@ void FTextureRenderTargetCubeResource::InitRHI(FRHICommandListBase& RHICmdList)
 	// Create the sampler state RHI resource.
 	FSamplerStateInitializerRHI SamplerStateInitializer
 	(
-		(ESamplerFilter)UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings()->GetSamplerFilter(Owner),
+		(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings(), Owner),
 		AM_Clamp,
 		AM_Clamp,
 		AM_Clamp

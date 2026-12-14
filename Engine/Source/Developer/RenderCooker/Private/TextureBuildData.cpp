@@ -10,6 +10,7 @@
 #include "CoreGlobals.h"
 #include "Engine/ITextureHost.h"
 #include "Engine/TextureLODSettings.h"
+#include "Engine/TextureLODSettingsForTexture.h"
 #include "RenderAssetsLogs.h"
 #include "ImageCoreUtils.h"
 #include "Interfaces/ITargetPlatform.h"
@@ -1426,7 +1427,7 @@ FName FTextureBuildData::GetDefaultTextureFormatName(const ITargetPlatformSettin
 		// Texture::Filter can be manually set to TF_Nearest , if it's Default it comes from LOD Group
 		//   eg. Nearest for TEXTUREGROUP_ColorLookupTable and TEXTUREGROUP_Pixels2D
 		const UTextureLODSettings& LODSettings = UE::TargetPlatformQueries::GetLODSettings(*TargetPlatformSettings);
-		ETextureSamplerFilter SamplerFilter = LODSettings.GetSamplerFilter(&Texture);
+		ETextureSamplerFilter SamplerFilter = UE::TextureLODSettings::GetSamplerFilter(LODSettings, &Texture);
 
 		if ( SamplerFilter != ETextureSamplerFilter::Point )
 		{

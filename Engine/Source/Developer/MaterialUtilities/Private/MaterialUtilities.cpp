@@ -27,6 +27,7 @@
 #include "Materials/MaterialStaticSwitchBranchOverrideRegistry.h"
 #include "Engine/TextureCube.h"
 #include "Engine/Texture2DArray.h"
+#include "Engine/TextureLODSettingsForTexture.h"
 #include "SceneView.h"
 #include "SceneViewExtension.h"
 #include "RendererInterface.h"
@@ -987,7 +988,7 @@ FIntPoint FMaterialUtilities::FindMaxTextureSize(UMaterialInterface* InMaterialI
 			LocalSize = FIntPoint(TexArray->GetSizeX(), TexArray->GetSizeY());
 		}
 
-		int32 LocalBias = GameTextureLODSettings->CalculateLODBias(Texture);
+		int32 LocalBias = UE::TextureLODSettings::CalculateLODBias(*GameTextureLODSettings, Texture);
 
 		// bias the texture size based on LOD group
 		FIntPoint BiasedLocalSize(LocalSize.X >> LocalBias, LocalSize.Y >> LocalBias);

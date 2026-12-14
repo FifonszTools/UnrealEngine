@@ -5,6 +5,7 @@
 
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
+#include "Engine/TextureLODSettingsForTexture.h"
 #include "ExternalTexture.h"
 #include "PipelineStateCache.h"
 #include "SceneUtils.h"
@@ -117,7 +118,7 @@ void FWebBrowserTextureResource::InitRHI(FRHICommandListBase& RHICmdList)
 {
 	// create the sampler state
 	FSamplerStateInitializerRHI SamplerStateInitializer(
-		(ESamplerFilter)UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings()->GetSamplerFilter(&Owner),
+		(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings(), &Owner),
 		(Owner.AddressX == TA_Wrap) ? AM_Wrap : ((Owner.AddressX == TA_Clamp) ? AM_Clamp : AM_Mirror),
 		(Owner.AddressY == TA_Wrap) ? AM_Wrap : ((Owner.AddressY == TA_Clamp) ? AM_Clamp : AM_Mirror),
 		AM_Wrap

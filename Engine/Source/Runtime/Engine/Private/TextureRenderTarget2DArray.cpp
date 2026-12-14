@@ -13,6 +13,7 @@
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
 #include "Engine/Texture2DArray.h"
+#include "Engine/TextureLODSettingsForTexture.h"
 #include "RHIUtilities.h"
 #include "UObject/Package.h"
 #include "ProfilingDebugging/AssetMetadataTrace.h"
@@ -275,7 +276,7 @@ void FTextureRenderTarget2DArrayResource::InitRHI(FRHICommandListBase& RHICmdLis
 	const UTextureLODSettings* TextureLODSettings = UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings();
 	FSamplerStateInitializerRHI SamplerStateInitializer
 	(
-		(ESamplerFilter)TextureLODSettings->GetSamplerFilter(Owner),
+		(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*TextureLODSettings, Owner),
 		AM_Wrap,
 		AM_Wrap,
 		AM_Wrap,

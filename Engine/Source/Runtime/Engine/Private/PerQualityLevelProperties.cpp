@@ -7,7 +7,6 @@
 
 #if WITH_EDITOR
 #include "Interfaces/ITargetPlatform.h"
-#include "PlatformInfo.h"
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
 #include "Cooker/CookDependency.h"
@@ -117,24 +116,23 @@ namespace QualityLevelProperty
 	 */
 	static FSupportedQualityLevelArray ReadPerPlatformOverrideMapping(FString& InOutPlatformName, UObject* RequestingAsset, bool bLogWarnings)
 	{
-		// Platform (group) names
-		const TArray<FName>& PlatformGroupNameArray = PlatformInfo::GetAllPlatformGroupNames();
+		// A platform group name: all the platforms of that group. An empty name is never a group, although it equals the
+		// group name of the platforms that have none.
 		TArray<FName> EnginePlatforms;
-
-		bool bIsPlatformGroup = PlatformGroupNameArray.Contains(FName(*InOutPlatformName));
-		if (bIsPlatformGroup)
+		const FName GroupName(*InOutPlatformName);
+		if (!GroupName.IsNone())
 		{
-			// get all the platforms from that group
 			for (const FDataDrivenPlatformInfo* DataDrivenPlatformInfo : FDataDrivenPlatformInfoRegistry::GetSortedPlatformInfos(EPlatformInfoType::TruePlatformsOnly))
 			{
-				// gather all platform related to the platform group
-				if (DataDrivenPlatformInfo->PlatformGroupName == FName(*InOutPlatformName))
+				if (DataDrivenPlatformInfo->PlatformGroupName == GroupName)
 				{
 					EnginePlatforms.AddUnique(DataDrivenPlatformInfo->IniPlatformName);
 				}
 			}
 		}
-		else
+
+		// Otherwise a single platform
+		if (EnginePlatforms.IsEmpty())
 		{
 			FName PlatformFName = FDataDrivenPlatformInfoRegistry::GetPlatformInfo(FName(InOutPlatformName)).IniPlatformName;
 			if (!PlatformFName.IsNone())

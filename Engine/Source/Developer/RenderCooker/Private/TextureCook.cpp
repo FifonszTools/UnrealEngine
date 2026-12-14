@@ -15,6 +15,7 @@
 #include "Engine/Texture2D.h"
 #include "Engine/TextureCube.h"
 #include "Engine/TextureLODSettings.h"
+#include "Engine/TextureLODSettingsForTexture.h"
 #include "Engine/TexturePlatformData.h"
 #include "Hash/xxhash.h"
 #include "Interfaces/ITargetPlatform.h"
@@ -127,7 +128,7 @@ bool LayOutCookedMips(UTexture& Texture, const FTexturePlatformData& PlatformDat
 
 	// The mip tail of a non-pow2 texture can't reliably be stripped after tiling on all platforms, so the runtime ignores
 	// OnlyFirstMip for it. Warn here to catch it earlier.
-	if (LODSettings.GetMipLoadOptions(&Texture) == ETextureMipLoadOptions::OnlyFirstMip)
+	if (UE::TextureLODSettings::GetMipLoadOptions(LODSettings, &Texture) == ETextureMipLoadOptions::OnlyFirstMip)
 	{
 		// This property only applies to physical 2d textures and there's no point in warning if there's only 1 mip.
 		if (!bIsVirtual && Texture.GetTextureClass() == ETextureClass::TwoD && NumMips > 1)
@@ -261,6 +262,92 @@ int32 GetMipQualityLevel(const ITargetPlatform& TargetPlatform, TextureGroup LOD
 		}
 	}
 	return INDEX_NONE;
+}
+
+void GetMipGenSettings(const UTextureLODSettings& Settings, const UTexture& Texture, TextureMipGenSettings& OutMipGenSettings, float& OutSharpen, uint32& OutKernelSize, bool& bOutDownsampleWithAverage, bool& bOutSharpenWithoutColorShift, bool& bOutBorderColorBlack)
+{
+	TextureMipGenSettings Setting = Texture.GetPartial<FTextureBuildData>().MipGenSettings;
+
+	bOutBorderColorBlack = false;
+
+	// avoiding the color shift assumes we deal with colors which is not true for normalmaps and masks
+	// or we blur where it's good to blur the color as well
+	bOutSharpenWithoutColorShift = ( !Texture.IsNormalMap() && Texture.CompressionSettings != TC_Masks );
+
+	bOutDownsampleWithAverage = true;
+
+	// inherit from texture group
+	if(Setting == TMGS_FromTextureGroup)
+	{
+		const FTextureLODGroup& LODGroup = Settings.TextureLODGroups[Texture.LODGroup];
+
+		Setting = LODGroup.MipGenSettings;
+	}
+
+	// angular filtering only applies to cubemaps
+	// note: currently intentionally NOT allowed on cubearrays
+	if (Setting == TMGS_Angular && Texture.GetTextureClass() != ETextureClass::Cube )
+	{
+		Setting = TMGS_SimpleAverage;
+	}
+
+	OutMipGenSettings = Setting;
+
+	// ------------
+
+	// default to 2x2 SimpleAverage :
+	// if you generate mips when TMGS was set to NoMipMaps or LeaveExisting, etc.
+	//	it will use these defaults
+	OutSharpen = 0;
+	OutKernelSize = 2;
+
+	if(Setting >= TMGS_Sharpen0 && Setting <= TMGS_Sharpen10)
+	{
+		// 0 .. 2.0f
+		OutSharpen = ((int32)Setting - (int32)TMGS_Sharpen0) * 0.2f;
+		OutKernelSize = 8;
+	}
+	else if(Setting >= TMGS_Blur1 && Setting <= TMGS_Blur5)
+	{
+		int32 BlurFactor = ((int32)Setting + 1 - (int32)TMGS_Blur1);
+		check( BlurFactor > 0 );
+		OutSharpen = -BlurFactor * 2;
+		OutKernelSize = 2 + 2 * BlurFactor;
+		bOutDownsampleWithAverage = false;
+		bOutSharpenWithoutColorShift = false;
+		bOutBorderColorBlack = true;
+	}
+}
+
+void GetDownscaleOptions(const UTextureLODSettings& Settings, const UTexture& Texture, FName IniPlatformName, float& OutDownscale, ETextureDownscaleOptions& OutDownscaleOptions)
+{
+	float GroupDownscale = FMath::Clamp(Settings.TextureLODGroups[Texture.LODGroup].Downscale, 1.0f, 8.0f);
+	ETextureDownscaleOptions GroupDownscaleOptions = Settings.TextureLODGroups[Texture.LODGroup].DownscaleOptions;
+	if (GroupDownscaleOptions == ETextureDownscaleOptions::Default)
+	{
+		if (Texture.GetPartial<FTextureBuildData>().bUseNewMipFilter)
+		{
+			// leave Default alone
+		}
+		else
+		{
+			// legacy behavior, change Default to SimpleAverage
+			GroupDownscaleOptions = ETextureDownscaleOptions::SimpleAverage;
+		}
+	}
+
+	OutDownscale = Texture.Downscale.GetValueForPlatform(IniPlatformName);
+	if (OutDownscale < 1.f)
+	{
+		// value is not overriden for this texture
+		OutDownscale = GroupDownscale;
+	}
+
+	OutDownscaleOptions = Texture.DownscaleOptions;
+	if (OutDownscaleOptions == ETextureDownscaleOptions::Default)
+	{
+		OutDownscaleOptions = GroupDownscaleOptions;
+	}
 }
 
 } // UE::TextureCook

@@ -9,6 +9,7 @@
 #include "Texture2DMipMap.h"
 #include "RHI.h"
 #include "Engine/TextureLODSettings.h"
+#include "Engine/TextureLODSettingsForTexture.h"
 #include "TextureHostPrivate.h"
 #include "Misc/CoreStats.h"
 #include "ProfilingDebugging/LoadTimeTracker.h"
@@ -136,7 +137,7 @@ FStreamableTextureResource::FStreamableTextureResource(UTexture* InOwner, const 
 
 	const UTextureLODSettings* TextureLODSettings = GTextureHost->GetActiveLODSettings();
 
-	Filter = TextureLODSettings ? (ESamplerFilter)TextureLODSettings->GetSamplerFilter(InOwner) : (InOwner->Filter == TF_Nearest ? SF_Point : InOwner->Filter == TF_Bilinear ? SF_Bilinear : SF_Trilinear);
+	Filter = TextureLODSettings ? (ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*TextureLODSettings, InOwner) : (InOwner->Filter == TF_Nearest ? SF_Point : InOwner->Filter == TF_Bilinear ? SF_Bilinear : SF_Trilinear);
 	AddressU = InOwner->GetTextureAddressX() == TA_Wrap ? AM_Wrap : (InOwner->GetTextureAddressX() == TA_Clamp ? AM_Clamp : AM_Mirror);
 	AddressV = InOwner->GetTextureAddressY() == TA_Wrap ? AM_Wrap : (InOwner->GetTextureAddressY() == TA_Clamp ? AM_Clamp : AM_Mirror);
 	AddressW = InOwner->GetTextureAddressZ() == TA_Wrap ? AM_Wrap : (InOwner->GetTextureAddressZ() == TA_Clamp ? AM_Clamp : AM_Mirror);

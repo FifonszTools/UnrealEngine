@@ -5,12 +5,17 @@
 
 #include "CoreTypes.h"
 #include "Engine/TextureDefines.h"
+#include "UObject/NameTypes.h"
+
+// Exported for the RenderCooker tests only
+#define UE_API RENDERCOOKER_API
 
 class FArchive;
 class ITargetPlatform;
 class UTexture;
 class UTexture2D;
 class UTextureCube;
+class UTextureLODSettings;
 struct FTextureCookedMipLayout;
 struct FTexturePlatformData;
 
@@ -41,6 +46,17 @@ namespace UE::TextureCook
 
 	/** The lowest texture quality level, 0 (low) to 3 (epic), whose sizes of the group take the mip on the platform, or INDEX_NONE. */
 	int32 GetMipQualityLevel(const ITargetPlatform& TargetPlatform, TextureGroup LODGroup, int32 MipSizeX, int32 MipSizeY);
+
+	/**
+	 * The mip generation settings of a texture for a build with the LOD settings: the texture's own or its group's, and the
+	 * sharpening, kernel size and filtering they imply.
+	 */
+	UE_API void GetMipGenSettings(const UTextureLODSettings& Settings, const UTexture& Texture, TextureMipGenSettings& OutMipGenSettings, float& OutSharpen, uint32& OutKernelSize, bool& bOutDownsampleWithAverage, bool& bOutSharpenWithoutColorShift, bool& bOutBorderColorBlack);
+
+	/** The downscale factor and options of a texture for a build with the LOD settings for the platform: the texture's own or its group's. */
+	UE_API void GetDownscaleOptions(const UTextureLODSettings& Settings, const UTexture& Texture, FName IniPlatformName, float& OutDownscale, ETextureDownscaleOptions& OutDownscaleOptions);
 }
 
 #endif // WITH_EDITOR
+
+#undef UE_API

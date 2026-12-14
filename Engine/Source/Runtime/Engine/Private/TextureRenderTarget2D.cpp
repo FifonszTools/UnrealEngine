@@ -13,6 +13,7 @@
 #include "Engine/Texture2D.h"
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
+#include "Engine/TextureLODSettingsForTexture.h"
 #include "EngineLogs.h"
 #include "GenerateMips.h"
 #include "RenderGraphUtils.h"
@@ -545,7 +546,7 @@ void FTextureRenderTarget2DResource::InitRHI(FRHICommandListBase& RHICmdList)
 	const UTextureLODSettings* TextureLODSettings = UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings();
 	FSamplerStateInitializerRHI SamplerStateInitializer
 	(
-		(ESamplerFilter)TextureLODSettings->GetSamplerFilter( Owner ),
+		(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*TextureLODSettings, Owner),
 		Owner->AddressX == TA_Wrap ? AM_Wrap : (Owner->AddressX == TA_Clamp ? AM_Clamp : AM_Mirror),
 		Owner->AddressY == TA_Wrap ? AM_Wrap : (Owner->AddressY == TA_Clamp ? AM_Clamp : AM_Mirror),
 		AM_Wrap,

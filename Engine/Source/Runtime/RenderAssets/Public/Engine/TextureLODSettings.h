@@ -12,7 +12,6 @@
 
 #define UE_API RENDERASSETS_API
 
-class UTexture;
 enum class EVTProducerPriority : uint8;
 
 /** LOD settings for a single texture group. */
@@ -166,16 +165,8 @@ class UTextureLODSettings : public UObject
 public:
 
 	/**
-	 * Calculates and returns the LOD bias based on texture LOD group, LOD bias and minimum/maximum size.
-	 *
-	 * @param	Texture				Texture object to calculate LOD bias for.
-	 * @param	bIncCinematicMips	If true, cinematic mips will also be included in consideration
-	 * @return	LOD bias
-	 */
-	UE_API int32 CalculateLODBias(const UTexture* Texture, bool bIncCinematicMips = true) const;
-
-	/**
 	 * Calculates and returns the LOD bias based on the information provided.
+	 * UE::TextureLODSettings::CalculateLODBias (Engine/TextureLODSettingsForTexture.h) takes these from a UTexture.
 	 *
 	 * @param	Width						Width of the texture
 	 * @param	Height						Height of the texture
@@ -200,29 +191,11 @@ public:
 	 */
 	UE_API int32 CalculateNumOptionalMips(int32 LODGroup, const int32 Width, const int32 Height, const int32 NumMips, const int32 MinMipToInline, TextureMipGenSettings InMipGenSetting) const;
 
-#if WITH_EDITORONLY_DATA
-	UE_API void GetMipGenSettings( const UTexture& Texture, TextureMipGenSettings& OutMipGenSettings, float& OutSharpen, uint32& OutKernelSize, bool& bOutDownsampleWithAverage, bool& bOutSharpenWithoutColorShift, bool &bOutBorderColorBlack ) const;
-	UE_API void GetDownscaleOptions(const UTexture& Texture, const ITargetPlatform& CurrentPlatform, float& Downscale, ETextureDownscaleOptions& DownscaleOptions) const;
-#endif // #if WITH_EDITORONLY_DATA
-
 	/**
-	 * Returns the filter state that should be used for the passed in texture, taking
-	 * into account other system settings.
-	 *
-	 * @param	Texture		Texture to retrieve filter state for, must not be 0
-	 * @return	Filter sampler state for passed in texture
+	 * Returns the sampler filter of a LOD group.
+	 * UE::TextureLODSettings::GetSamplerFilter (Engine/TextureLODSettingsForTexture.h) returns the filter of a UTexture.
 	 */
-	UE_API ETextureSamplerFilter GetSamplerFilter(const UTexture* Texture) const;
-
 	UE_API ETextureSamplerFilter GetSamplerFilter(int32 InLODGroup) const;
-
-	/**
-	 * Returns the mip load options of a texture.
-	 *
-	 * @param	Texture		Texture to retrieve the mip load option, must not be 0
-	 * @return	The mip load option
-	 */
-	UE_API ETextureMipLoadOptions GetMipLoadOptions(const UTexture* Texture) const;
 
 	/**
 	 * Returns the LODGroup mip gen settings

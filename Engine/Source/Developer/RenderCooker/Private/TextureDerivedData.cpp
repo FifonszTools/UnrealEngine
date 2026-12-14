@@ -50,6 +50,7 @@
 #include "RenderCooker/TextureCookData.h"
 #include "RenderCooker/TextureEncodingSettings.h"
 #include "TargetPlatformQueries.h"
+#include "TextureCook.h"
 
 /*------------------------------------------------------------------------------
 	Versioning for texture derived data.
@@ -1214,7 +1215,8 @@ static void GetTextureBuildSettings(
 	bool bSharpenWithoutColorShift;
 	bool bBorderColorBlack;
 	TextureMipGenSettings MipGenSettings;
-	TextureLODSettings.GetMipGenSettings( 
+	UE::TextureCook::GetMipGenSettings(
+		TextureLODSettings,
 		Texture,
 		MipGenSettings,
 		OutBuildSettings.MipSharpening,
@@ -1366,7 +1368,7 @@ static void GetTextureBuildSettings(
 
 	float Downscale;
 	ETextureDownscaleOptions DownscaleOptions;
-	TextureLODSettings.GetDownscaleOptions(Texture, TargetPlatform, Downscale, DownscaleOptions);
+	UE::TextureCook::GetDownscaleOptions(TextureLODSettings, Texture, *TargetPlatform.IniPlatformName(), Downscale, DownscaleOptions);
 
 	// Downscale only allowed if NoMipMaps, 2d, and not VT
 	//	silently does nothing otherwise

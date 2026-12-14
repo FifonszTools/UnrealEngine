@@ -7,6 +7,7 @@
 
 #include "Engine/TextureCube.h"
 #include "Engine/TextureLODSettings.h"
+#include "Engine/TextureLODSettingsForTexture.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Misc/CoreStats.h"
 #include "Misc/ScopedSlowTask.h"
@@ -528,7 +529,7 @@ public:
 		const UTextureLODSettings* TextureLODSettings = GTextureHost->GetActiveLODSettings();
 		FSamplerStateInitializerRHI SamplerStateInitializer
 		(
-			TextureLODSettings ? (ESamplerFilter)TextureLODSettings->GetSamplerFilter( Owner ) : (Owner->Filter == TF_Nearest ? SF_Point : Owner->Filter == TF_Bilinear ? SF_Bilinear : SF_Trilinear),
+			TextureLODSettings ? (ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*TextureLODSettings, Owner) : (Owner->Filter == TF_Nearest ? SF_Point : Owner->Filter == TF_Bilinear ? SF_Bilinear : SF_Trilinear),
 			AM_Clamp,
 			AM_Clamp,
 			AM_Clamp

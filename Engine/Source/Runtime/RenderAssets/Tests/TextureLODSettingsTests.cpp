@@ -3,7 +3,10 @@
 
 #if WITH_LOW_LEVEL_TESTS
 
+#include "Engine/Texture2D.h"
 #include "Engine/TextureLODSettings.h"
+#include "Engine/TextureLODSettingsForTexture.h"
+#include "Engine/TexturePlatformData.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProperties.h"
 #include "TestHarness.h"
@@ -211,6 +214,104 @@ TEST_CASE("RenderAssets::TextureLODSettings::The texture group names are in the 
 	// No name is used twice
 	TSet<FString> Unique(Names);
 	CHECK(Unique.Num() == Names.Num());
+}
+
+namespace
+{
+	// A 2D texture of the given size with platform data and nothing else, so its surface size is known.
+	struct FTextureFixture
+	{
+		FTextureFixture(int32 Width, int32 Height)
+			: Texture(NewObject<UTexture2D>(GetTransientPackage(), NAME_None, RF_Transient))
+		{
+			FTexturePlatformData* PlatformData = new FTexturePlatformData();
+			PlatformData->SizeX = Width;
+			PlatformData->SizeY = Height;
+			Texture->SetPlatformData(PlatformData);
+		}
+
+		~FTextureFixture()
+		{
+			Texture->SetPlatformData(nullptr);
+		}
+
+		UE_NONCOPYABLE(FTextureFixture);
+
+		TStrongObjectPtr<UTexture2D> Texture;
+	};
+}
+
+// Catches: the texture's size, LOD group or cinematic mips not reaching the LOD bias of the settings.
+TEST_CASE("RenderAssets::TextureLODSettings::A texture's LOD bias comes from its size, group and cinematic mips", "[RenderAssets][TextureLODSettings]")
+{
+	FLODSettingsFixture Fixture;
+	Fixture.Settings->GetTextureLODGroup(TEXTUREGROUP_Character).MaxLODSize = 64;
+	FTextureFixture Small(64, 64);
+	FTextureFixture Large(256, 256);
+	Large.Texture->NumCinematicMipLevels = 3;
+
+	// The size: 256 down to 64 in the Character group is two mips, and 64 is not cut
+	Large.Texture->LODGroup = TEXTUREGROUP_Character;
+	Small.Texture->LODGroup = TEXTUREGROUP_Character;
+	CHECK(UE::TextureLODSettings::CalculateLODBias(*Fixture.Settings, Large.Texture.Get(), false) == 2);
+	CHECK(UE::TextureLODSettings::CalculateLODBias(*Fixture.Settings, Small.Texture.Get(), false) == 0);
+
+	// The group: the World group has no limit
+	Large.Texture->LODGroup = TEXTUREGROUP_World;
+	CHECK(UE::TextureLODSettings::CalculateLODBias(*Fixture.Settings, Large.Texture.Get(), false) == 0);
+
+	// The cinematic mips, unless they are left out
+	CHECK(UE::TextureLODSettings::CalculateLODBias(*Fixture.Settings, Large.Texture.Get(), true) == 3);
+	CHECK(UE::TextureLODSettings::CalculateLODBias(*Fixture.Settings, Large.Texture.Get()) == 3);
+}
+
+// Catches: the texture's own filter not winning over its group's, or the filter of the wrong group.
+TEST_CASE("RenderAssets::TextureLODSettings::A texture's sampler filter is its own or its group's", "[RenderAssets][TextureLODSettings]")
+{
+	FLODSettingsFixture Fixture;
+	FTextureLODGroup& World = Fixture.Settings->GetTextureLODGroup(TEXTUREGROUP_World);
+	World.MinMagFilter = NAME_Point;
+	World.MipFilter = NAME_Point;
+	World.SetupGroup();
+	FTextureLODGroup& UI = Fixture.Settings->GetTextureLODGroup(TEXTUREGROUP_UI);
+	UI.MinMagFilter = NAME_Linear;
+	UI.MipFilter = NAME_Point;
+	UI.SetupGroup();
+	REQUIRE(World.Filter == ETextureSamplerFilter::Point);
+	REQUIRE(UI.Filter == ETextureSamplerFilter::Bilinear);
+
+	FTextureFixture Texture(16, 16);
+	Texture.Texture->LODGroup = TEXTUREGROUP_World;
+	Texture.Texture->Filter = TF_Default;
+	CHECK(UE::TextureLODSettings::GetSamplerFilter(*Fixture.Settings, Texture.Texture.Get()) == ETextureSamplerFilter::Point);
+	Texture.Texture->LODGroup = TEXTUREGROUP_UI;
+	CHECK(UE::TextureLODSettings::GetSamplerFilter(*Fixture.Settings, Texture.Texture.Get()) == ETextureSamplerFilter::Bilinear);
+
+	Texture.Texture->Filter = TF_Nearest;
+	CHECK(UE::TextureLODSettings::GetSamplerFilter(*Fixture.Settings, Texture.Texture.Get()) == ETextureSamplerFilter::Point);
+	Texture.Texture->Filter = TF_Trilinear;
+	CHECK(UE::TextureLODSettings::GetSamplerFilter(*Fixture.Settings, Texture.Texture.Get()) == ETextureSamplerFilter::Trilinear);
+	Texture.Texture->LODGroup = TEXTUREGROUP_World;
+	Texture.Texture->Filter = TF_Bilinear;
+	CHECK(UE::TextureLODSettings::GetSamplerFilter(*Fixture.Settings, Texture.Texture.Get()) == ETextureSamplerFilter::Bilinear);
+}
+
+// Catches: the texture's own mip load options not winning over its group's, or the options of the wrong group.
+TEST_CASE("RenderAssets::TextureLODSettings::A texture's mip load options are its own or its group's", "[RenderAssets][TextureLODSettings]")
+{
+	FLODSettingsFixture Fixture;
+	Fixture.Settings->GetTextureLODGroup(TEXTUREGROUP_World).MipLoadOptions = ETextureMipLoadOptions::AllMips;
+	Fixture.Settings->GetTextureLODGroup(TEXTUREGROUP_UI).MipLoadOptions = ETextureMipLoadOptions::OnlyFirstMip;
+
+	FTextureFixture Texture(16, 16);
+	Texture.Texture->MipLoadOptions = ETextureMipLoadOptions::Default;
+	Texture.Texture->LODGroup = TEXTUREGROUP_World;
+	CHECK(UE::TextureLODSettings::GetMipLoadOptions(*Fixture.Settings, Texture.Texture.Get()) == ETextureMipLoadOptions::AllMips);
+	Texture.Texture->LODGroup = TEXTUREGROUP_UI;
+	CHECK(UE::TextureLODSettings::GetMipLoadOptions(*Fixture.Settings, Texture.Texture.Get()) == ETextureMipLoadOptions::OnlyFirstMip);
+
+	Texture.Texture->MipLoadOptions = ETextureMipLoadOptions::AllMips;
+	CHECK(UE::TextureLODSettings::GetMipLoadOptions(*Fixture.Settings, Texture.Texture.Get()) == ETextureMipLoadOptions::AllMips);
 }
 
 } // namespace UE::RenderAssets::Tests

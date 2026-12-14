@@ -24,6 +24,7 @@
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Engine/TextureLODSettings.h"
+#include "Engine/TextureLODSettingsForTexture.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "RenderingAvailable.h"
 #include "RenderResource.h"
@@ -1610,7 +1611,7 @@ int32 UTexture::CalculateLODBias(bool bWithCinematicMipBias) const
 	//	if you call while async CachePlatformData is in progress, you get garbage out
 
 	const UTextureLODSettings* LODSettings = GTextureHost->GetActiveLODSettings();
-	return LODSettings ? LODSettings->CalculateLODBias(this, bWithCinematicMipBias) : 0;
+	return LODSettings ? UE::TextureLODSettings::CalculateLODBias(*LODSettings, this, bWithCinematicMipBias) : 0;
 }
 
 void UTexture::GetVirtualTextureBuildSettings(FVirtualTextureBuildSettings& OutSettings) const

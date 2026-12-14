@@ -2,11 +2,8 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Engine/TextureLODSettings.h"
-#include "Engine/Texture.h"
 #include "HAL/IConsoleManager.h"
 #include "ImageCoreUtils.h"
-#include "Interfaces/ITargetPlatform.h"
-#include "TextureHostPrivate.h"
 #include "VirtualTextureEnum.h"
 
 #if ALLOW_OTHER_PLATFORM_CONFIG
@@ -216,28 +213,6 @@ void UTextureLODSettings::SetupLODGroup(int32 GroupId)
 	TextureLODGroups[GroupId].SetupGroup();
 }
 
-int32 UTextureLODSettings::CalculateLODBias(const UTexture* Texture, bool bIncCinematicMips) const
-{	
-	check( Texture );
-	TextureMipGenSettings MipGenSetting = TMGS_MAX;
-	int32 TextureMinSize = 0;
-	int32 TextureMaxSize = 0;
-
-#if WITH_EDITORONLY_DATA
-	MipGenSetting = GTextureBuildHost->GetMipGenSettings(*Texture);
-#endif
-#if WITH_EDITOR
-	TextureMinSize = Texture->GetMinTextureSize();
-	TextureMaxSize = Texture->GetMaxTextureSize();
-#endif // #if WITH_EDITOR
-
-	// note: these are the Platform texture size and can return 0 during build!
-	float Width = Texture->GetSurfaceWidth();
-	float Height = Texture->GetSurfaceHeight();
-
-	return CalculateLODBias( FMath::RoundToInt(Width), FMath::RoundToInt(Height), TextureMinSize, TextureMaxSize, Texture->LODGroup, Texture->LODBias, bIncCinematicMips ? Texture->NumCinematicMipLevels : 0, MipGenSetting, Texture->IsCurrentlyVirtualTextured(), Texture->IsStreamable());
-}
-
 int32 UTextureLODSettings::CalculateLODBias(int32 Width, int32 Height, int32 MinSize, int32 MaxSize, int32 LODGroup, int32 LODBias, int32 NumCinematicMipLevels, TextureMipGenSettings InMipGenSetting, bool bVirtualTexture, bool bCurrentlyStreamableTexture) const
 {	
 	checkf(LODGroup < TextureLODGroups.Num(), TEXT("A texture had passed a bad LODGroup to UTextureLODSettings::CalculateLODBias (%d, out of %d groups). This code does not have the texture name. The LODSettings object is '%s'"), LODGroup, TextureLODGroups.Num(), *GetPathName());
@@ -402,97 +377,6 @@ const FTextureLODGroup& UTextureLODSettings::GetTextureLODGroup(TextureGroup Gro
 	return TextureLODGroups[GroupIndex];
 }
 
-#if WITH_EDITOR
-void UTextureLODSettings::GetMipGenSettings(const UTexture& Texture, TextureMipGenSettings& OutMipGenSettings, float& OutSharpen, uint32& OutKernelSize, bool& bOutDownsampleWithAverage, bool& bOutSharpenWithoutColorShift, bool &bOutBorderColorBlack) const
-{
-	TextureMipGenSettings Setting = GTextureBuildHost->GetMipGenSettings(Texture);
-
-	bOutBorderColorBlack = false;
-
-	// avoiding the color shift assumes we deal with colors which is not true for normalmaps and masks
-	// or we blur where it's good to blur the color as well
-	bOutSharpenWithoutColorShift = ( !Texture.IsNormalMap() && Texture.CompressionSettings != TC_Masks );
-
-	bOutDownsampleWithAverage = true;
-
-	// inherit from texture group
-	if(Setting == TMGS_FromTextureGroup)
-	{
-		const FTextureLODGroup& LODGroup = TextureLODGroups[Texture.LODGroup];
-
-		Setting = LODGroup.MipGenSettings;
-	}
-
-	// angular filtering only applies to cubemaps
-	// note: currently intentionally NOT allowed on cubearrays
-	if (Setting == TMGS_Angular && Texture.GetTextureClass() != ETextureClass::Cube )
-	{
-		Setting = TMGS_SimpleAverage;
-	}
-
-	OutMipGenSettings = Setting;
-
-	// ------------
-
-	// default to 2x2 SimpleAverage :
-	// if you generate mips when TMGS was set to NoMipMaps or LeaveExisting, etc.
-	//	it will use these defaults
-	OutSharpen = 0;
-	OutKernelSize = 2;
-
-	if(Setting >= TMGS_Sharpen0 && Setting <= TMGS_Sharpen10)
-	{
-		// 0 .. 2.0f
-		OutSharpen = ((int32)Setting - (int32)TMGS_Sharpen0) * 0.2f;
-		OutKernelSize = 8;
-	}
-	else if(Setting >= TMGS_Blur1 && Setting <= TMGS_Blur5)
-	{
-		int32 BlurFactor = ((int32)Setting + 1 - (int32)TMGS_Blur1);
-		check( BlurFactor > 0 );
-		OutSharpen = -BlurFactor * 2;
-		OutKernelSize = 2 + 2 * BlurFactor;
-		bOutDownsampleWithAverage = false;
-		bOutSharpenWithoutColorShift = false;
-		bOutBorderColorBlack = true;
-	}
-}
-
-void UTextureLODSettings::GetDownscaleOptions(const UTexture& Texture, const ITargetPlatform& CurrentPlatform, float& Downscale, ETextureDownscaleOptions& DownscaleOptions) const
-{
-	float GroupDownscale = FMath::Clamp(TextureLODGroups[Texture.LODGroup].Downscale, 1.0f, 8.0f);
-	ETextureDownscaleOptions GroupDownscaleOptions = TextureLODGroups[Texture.LODGroup].DownscaleOptions;
-	if (GroupDownscaleOptions == ETextureDownscaleOptions::Default)
-	{
-		if (GTextureBuildHost->UsesNewMipFilter(Texture))
-		{
-			// leave Default alone
-		}
-		else
-		{
-			// legacy behavior, change Default to SimpleAverage
-			GroupDownscaleOptions = ETextureDownscaleOptions::SimpleAverage;
-		}
-	}
-		
-	Downscale = Texture.Downscale.GetValueForPlatform(*CurrentPlatform.IniPlatformName());
-	if (Downscale < 1.f)
-	{
-		// value is not overriden for this texture
-		Downscale = GroupDownscale;
-	}
-
-	DownscaleOptions = Texture.DownscaleOptions;
-	if (DownscaleOptions == ETextureDownscaleOptions::Default)
-	{
-		DownscaleOptions = GroupDownscaleOptions;
-	}
-}
-
-#endif // #if WITH_EDITOR
-
-
-
 /**
  * Returns the LODGroup mip gen settings
  *
@@ -501,59 +385,10 @@ void UTextureLODSettings::GetDownscaleOptions(const UTexture& Texture, const ITa
  */
 const TextureMipGenSettings UTextureLODSettings::GetTextureMipGenSettings(int32 InLODGroup) const
 {
-	return TextureLODGroups[InLODGroup].MipGenSettings; 
-}
-
-
-
-/**
- * Returns the filter state that should be used for the passed in texture, taking
- * into account other system settings.
- *
- * @param	Texture		Texture to retrieve filter state for, must not be 0
- * @return	Filter sampler state for passed in texture
- */
-ETextureSamplerFilter UTextureLODSettings::GetSamplerFilter(const UTexture* Texture) const
-{
-	// Default to point filtering.
-	ETextureSamplerFilter Filter = ETextureSamplerFilter::Point;
-
-	switch(Texture->Filter)
-	{
-		case TF_Nearest: 
-			Filter = ETextureSamplerFilter::Point; 
-			break;
-		case TF_Bilinear: 
-			Filter = ETextureSamplerFilter::Bilinear; 
-			break;
-		case TF_Trilinear: 
-			Filter = ETextureSamplerFilter::Trilinear; 
-			break;
-
-		// TF_Default
-		default:
-			// Use LOD group value to find proper filter setting.
-			Filter = TextureLODGroups[Texture->LODGroup].Filter;
-	}
-
-	return Filter;
+	return TextureLODGroups[InLODGroup].MipGenSettings;
 }
 
 ETextureSamplerFilter UTextureLODSettings::GetSamplerFilter(int32 InLODGroup) const
 {
 	return TextureLODGroups[InLODGroup].Filter;
-}
-
-
-ETextureMipLoadOptions UTextureLODSettings::GetMipLoadOptions(const UTexture* Texture) const
-{
-	check(Texture);
-	if (Texture->MipLoadOptions != ETextureMipLoadOptions::Default)
-	{
-		return Texture->MipLoadOptions;
-	}
-	else
-	{
-		return TextureLODGroups[Texture->LODGroup].MipLoadOptions;
-	}
 }

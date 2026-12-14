@@ -4,6 +4,7 @@
 #include "PixelStreamingMediaTextureResource.h"
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
+#include "Engine/TextureLODSettingsForTexture.h"
 #include "RenderUtils.h"
 
 FPixelStreamingMediaTextureResource::FPixelStreamingMediaTextureResource(UPixelStreamingMediaTexture* Owner)
@@ -16,7 +17,7 @@ void FPixelStreamingMediaTextureResource::InitRHI(FRHICommandListBase& RHICmdLis
 	if (MediaTexture != nullptr)
 	{
 		FSamplerStateInitializerRHI SamplerStateInitializer(
-			(ESamplerFilter)UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings()->GetSamplerFilter(MediaTexture),
+			(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings(), MediaTexture),
 			AM_Border, AM_Border, AM_Wrap);
 		SamplerStateRHI = RHICreateSamplerState(SamplerStateInitializer);
 	}

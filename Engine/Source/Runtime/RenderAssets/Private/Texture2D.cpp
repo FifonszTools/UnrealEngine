@@ -12,6 +12,7 @@
 #include "Algo/AnyOf.h"
 #include "Containers/ResourceArray.h"
 #include "Engine/TextureLODSettings.h"
+#include "Engine/TextureLODSettingsForTexture.h"
 #include "RenderAssetsLogs.h"
 #include "TextureHostPrivate.h"
 #include "UObject/AssetRegistryTagsContext.h"
@@ -555,7 +556,7 @@ void UTexture2D::UpdateResourceWithParams(EUpdateResourceFlags InFlags)
 	// Note that using TF_FirstMip disables texture streaming, because the mip data becomes lost.
 	// Also, the cleanup of the platform data must go between UpdateCachedLODBias() and UpdateResource().
 	const UTextureLODSettings* LODSettings = GTextureHost->GetActiveLODSettings();
-	const bool bLoadOnlyFirstMip = LODSettings && LODSettings->GetMipLoadOptions(this) == ETextureMipLoadOptions::OnlyFirstMip;
+	const bool bLoadOnlyFirstMip = LODSettings && UE::TextureLODSettings::GetMipLoadOptions(*LODSettings, this) == ETextureMipLoadOptions::OnlyFirstMip;
 	if (bLoadOnlyFirstMip && GetPlatformData() && GetPlatformData()->Mips.Num() > 0 && FPlatformProperties::RequiresCookedData())
 	{
 		// If we aren't pow2 there are failure modes here on some platforms that will cause crashes if we
