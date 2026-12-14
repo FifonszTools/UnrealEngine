@@ -130,6 +130,12 @@ bool FMTFWorkerEndpoint::TryParkDeferredReply(const TSharedPtr<FMessageEndpoint,
 	Entry.ReceiveSeconds = ReceiveSeconds;
 	Entry.RunStartSeconds = RunStartSeconds;
 	Entry.BodySeconds = NowSeconds - RunStartSeconds;
+	// The op scope ends before the reply completes: its reply flags go with the reply. Predicate runs get their own scope, so they set none.
+	if (const UE::MTF::Private::FMTFStatePushOpScope* OpScope = UE::MTF::Private::GetCurrentStatePushOpScope())
+	{
+		Entry.bSkipReplySnapshot = OpScope->bSkipReplySnapshot;
+		Entry.bReplyOlderOnly = OpScope->bReplyOlderOnly;
+	}
 
 	const FGuid CapturedSessionGuid = SessionGuid;
 	const FName CapturedRoleTag = RoleTag;
@@ -237,6 +243,8 @@ void FMTFWorkerEndpoint::HandleEndFrameForDeferredReplies()
 
 			{
 				UE::MTF::Private::FMTFStatePushOpScope StatePushScope(LocalEndpoint, Done.Sender, Self->SessionGuid, Self->RoleTag);
+				StatePushScope.bSkipReplySnapshot = Done.bSkipReplySnapshot;
+				StatePushScope.bReplyOlderOnly = Done.bReplyOlderOnly;
 				UE::MTF::Private::FillStateChannelsForReply(Done.Sender, Done.Reply.States, Done.Reply.AfterMessageSequence);
 			}
 

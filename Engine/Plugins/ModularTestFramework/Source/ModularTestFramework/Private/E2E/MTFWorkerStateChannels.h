@@ -36,12 +36,28 @@ namespace UE::MTF::Private
 		FMessageAddress Sender;
 		FGuid SessionGuid;
 		FName RoleTag;
+		// SkipReplySnapshot / ReplyOlderSnapshotsOnly called inside this op: they apply to this op's reply only (a parked reply carries them in FMTFPendingReply).
+		bool bSkipReplySnapshot = false;
+		bool bReplyOlderOnly = false;
 
 	private:
 		FMTFStatePushOpScope* PreviousScope = nullptr;
 	};
 
-	// Snapshots every channel that attaches to replies and targets Sender. OutAfterMessageSequence is set to the last push message sent to Sender, also when OutStates got none (the controller then treats it like a keep-alive).
+	// The innermost remote op scope, or null outside a remote op.
+	FMTFStatePushOpScope* GetCurrentStatePushOpScope();
+
+	enum class EMTFOpReplyFlag : uint8
+	{
+		SkipSnapshot,
+		OlderOnly
+	};
+
+	// Game thread. Sets Flag on the op whose reply comes next: the remote op scope on a worker, else the InProcess role's outermost running op.
+	// Outside an op (no scope, a wait tick, a frame push Fill) it is ignored with a warning: no other op's reply may take it.
+	void SetCurrentOpReplyFlag(EMTFOpReplyFlag Flag);
+
+	// Snapshots every channel that attaches to replies and targets Sender, as the reply flags of the current op scope ask. OutAfterMessageSequence is set to the last push message sent to Sender, also when OutStates got none (the controller then treats it like a keep-alive).
 	void FillStateChannelsForReply(const FMessageAddress& Sender, TArray<FMTFStatePushPayload>& OutStates, int64& OutAfterMessageSequence);
 
 	// The last push message sent to Sender (0 before the first). A deferred reply names it when it is sent, after the frame's push.

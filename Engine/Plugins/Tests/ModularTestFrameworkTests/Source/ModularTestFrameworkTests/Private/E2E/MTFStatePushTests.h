@@ -101,6 +101,74 @@ public:
 	UFUNCTION()
 	bool BeginChannelWithHook(FName Channel, int32 Mode);
 
+	// Registers Channel (dirty only) with a FillOlder that sends OlderCount more snapshots (Marker 101, 102, ...) before the Fill snapshot, once.
+	UFUNCTION()
+	bool BeginChannelWithOlder(FName Channel, int32 OlderCount);
+
+	// Registers Channel (dirty only) with a FillOlder that sends the snapshots ReplyOlderOnlyOp asked for (Marker 301, 302, ...), each once.
+	UFUNCTION()
+	bool BeginChannelWithOlderPending(FName Channel);
+
+	// Asks for OlderCount older snapshots, optionally marks the channel dirty, and makes this op's reply older-only (ReplyOlderSnapshotsOnly), also skipping it when bAlsoSkipReply.
+	UFUNCTION()
+	bool ReplyOlderOnlyOp(int32 OlderCount, bool bMarkDirty, bool bAlsoSkipReply);
+
+	// Registers Channel (dirty only, attached to replies) whose Fill calls DropReplyFill while it fills an op reply and DropReplyFillOp asked for it.
+	UFUNCTION()
+	bool BeginDropReplyFillChannel(FName Channel);
+
+	// Sets the marker, marks the channel dirty and, when bDrop, makes the reply Fill of this op call DropReplyFill.
+	UFUNCTION()
+	bool DropReplyFillOp(int32 NewMarker, bool bDrop);
+
+	// Sets the marker and makes the reply Fill of this op mark the channel dirty itself and then call DropReplyFill. The op does not mark the channel.
+	UFUNCTION()
+	bool DropReplyFillMarkedInFillOp(int32 NewMarker);
+
+	// Registers Channel like BeginDropReplyFillChannel, plus a FillOlder that sends the snapshots DropReplyFillWithOlderOp asked for (Marker 301, 302, ...), each once.
+	UFUNCTION()
+	bool BeginDropReplyFillChannelWithOlder(FName Channel);
+
+	// Asks for OlderCount older snapshots, sets the marker, marks the channel dirty and makes the reply Fill of this op call DropReplyFill.
+	UFUNCTION()
+	bool DropReplyFillWithOlderOp(int32 NewMarker, int32 OlderCount);
+
+	// Reads a Fill counter of the test channels (Which: 0 reply Fills that dropped, 1 Fills that ran for an op reply, 2 Fills that ran for a frame push, 3 SkipOutsideOpNextFrame calls). Its own reply takes no snapshot.
+	UFUNCTION()
+	int32 GetStatePushCounter(int32 Which);
+
+	// Registers Channel (dirty only, attached to replies) whose FillOlder never returns false (Marker 301, 302, ...).
+	UFUNCTION()
+	bool BeginChannelWithEndlessOlder(FName Channel);
+
+	// BeginChannelWithOlderPending channel: asks for OlderCount older snapshots, skips this reply's snapshots and marks the channel dirty with NewMarker from the next frame, so only the frame push carries them.
+	UFUNCTION()
+	bool OlderPendingMarkNextFrame(int32 OlderCount, int32 NewMarker);
+
+	// Sets the marker, marks the channel dirty when bMarkDirty and skips this op's reply snapshots (SkipReplySnapshot only).
+	UFUNCTION()
+	bool SkipReplyOp(int32 NewMarker, bool bMarkDirty);
+
+	// InProcess: skips this op's reply snapshots, then calls SetMarker(ClientMarker) on the client ops the test stored. False when none is stored.
+	UFUNCTION()
+	bool SkipAndCallClientOp(int32 ClientMarker);
+
+	// Calls SkipReplySnapshot from the next frame, outside any op (counted, GetStatePushCounter 3).
+	UFUNCTION()
+	bool SkipOutsideOpNextFrame();
+
+	// DropReplyFill channel: skips this reply's snapshots, makes the next frame push Fill call DropReplyFill (ignored there) and marks the channel dirty with NewMarker from the next frame.
+	UFUNCTION()
+	bool DropInPushFillOp(int32 NewMarker);
+
+	// Marks the channel dirty with NewMarker from the next frame; the Fill of that frame push reads GetLastEndFramePushSeconds one frame later (ReadEndFrameProbe).
+	UFUNCTION()
+	bool MarkNextFrameProbeEndFramePush(int32 NewMarker);
+
+	// -1 while the probe did not read yet, 0 when the visit that ran the frame push Fill was not timed (index not advanced or 0 seconds), 1 when it was. Its own reply takes no snapshot.
+	UFUNCTION()
+	int32 ReadEndFrameProbe();
+
 	// Keeps a copy of the handle of the channel registered last; true when the copy is valid.
 	UFUNCTION()
 	bool KeepHandle();
@@ -172,6 +240,23 @@ private:
 	bool IsLostPushSent_Impl();
 	bool DropNextPushMessages_Impl(int32 Count);
 	bool BeginChannelWithHook_Impl(FName Channel, int32 Mode);
+	bool BeginChannelWithOlder_Impl(FName Channel, int32 OlderCount);
+	bool BeginChannelWithOlderPending_Impl(FName Channel);
+	bool ReplyOlderOnlyOp_Impl(int32 OlderCount, bool bMarkDirty, bool bAlsoSkipReply);
+	bool BeginDropReplyFillChannel_Impl(FName Channel);
+	bool DropReplyFillOp_Impl(int32 NewMarker, bool bDrop);
+	bool DropReplyFillMarkedInFillOp_Impl(int32 NewMarker);
+	bool BeginDropReplyFillChannelWithOlder_Impl(FName Channel);
+	bool DropReplyFillWithOlderOp_Impl(int32 NewMarker, int32 OlderCount);
+	int32 GetStatePushCounter_Impl(int32 Which);
+	bool BeginChannelWithEndlessOlder_Impl(FName Channel);
+	bool OlderPendingMarkNextFrame_Impl(int32 OlderCount, int32 NewMarker);
+	bool SkipReplyOp_Impl(int32 NewMarker, bool bMarkDirty);
+	bool SkipAndCallClientOp_Impl(int32 ClientMarker);
+	bool SkipOutsideOpNextFrame_Impl();
+	bool DropInPushFillOp_Impl(int32 NewMarker);
+	bool MarkNextFrameProbeEndFramePush_Impl(int32 NewMarker);
+	int32 ReadEndFrameProbe_Impl();
 	bool KeepHandle_Impl();
 	bool MarkKeptHandleNextFrame_Impl();
 	bool MarkHandleFromThreadAfter_Impl(double DelaySeconds);
@@ -282,6 +367,16 @@ public:
 // E2E tests. They need real workers, so they pin the MultiProcess backend.
 UCLASS()
 class UMTFStatePush_E2E_ReplyCarriesPostOpState : public UMTFAcc_TestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// Several snapshots of one channel in one reply: sequence order, the Fill snapshot last
+UCLASS()
+class UMTFStatePush_E2E_MultiSnapshotOrder : public UMTFAcc_TestBase
 {
 	GENERATED_BODY()
 
@@ -857,6 +952,158 @@ public:
 // The typed SetStateChannel with a handle resets the handle when it fails (empty Fill).
 UCLASS()
 class UMTFStatePush_E2E_EmptyFillResetsHandle : public UMTFAcc_TestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// ReplyOlderSnapshotsOnly: the reply carries the older payloads and no Fill snapshot, the dirty mark stays (the frame push sends the current state), and the next reply is normal again.
+UCLASS()
+class UMTFStatePush_E2E_ReplyOlderOnlySkipsFill : public UMTFAcc_TestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// SkipReplySnapshot wins over ReplyOlderSnapshotsOnly in the same op: no older payload rides the reply, and both flags are spent by it.
+UCLASS()
+class UMTFStatePush_E2E_SkipReplyWinsOverOlderOnly : public UMTFAcc_TestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// DropReplyFill: a reply Fill that calls it attaches no state for the channel and the dirty mark stays for the frame push; without the call the reply attaches the state and clears the mark.
+UCLASS()
+class UMTFStatePush_E2E_DropReplyFillKeepsDirtyMark : public UMTFAcc_TestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// DropReplyFill with FillOlder: the reply keeps the older snapshots and drops only the Fill snapshot; the dropped Fill uses no sequence number and the frame push follows.
+UCLASS()
+class UMTFStatePush_E2E_DropReplyFillKeepsOlderSnapshots : public UMTFAcc_TestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// Kept (older) states are sent by the frame push too: the older states, then the Fill state, in one push with contiguous sequences and one worker frame. The op's reply snapshots are skipped and the mark is made from the next frame, so nothing rides the reply.
+UCLASS()
+class UMTFStatePush_E2E_OlderSnapshotsInFramePush : public UMTFAcc_TestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// A FillOlder that never returns false: one visit sends the cap's number of older states and the Fill state, then ends.
+UCLASS()
+class UMTFStatePush_E2E_FillOlderCapEndsVisit : public UMTFAcc_TestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// A dirty-only channel with more older states pending than one visit takes: the capped visit marks the channel again, so the next frame push sends the rest without another mark.
+UCLASS()
+class UMTFStatePush_E2E_FillOlderBacklogContinues : public UMTFAcc_TestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// SkipReplySnapshot alone: the reply carries no state for the channel and runs no Fill; the next reply is normal.
+UCLASS()
+class UMTFStatePush_E2E_SkipReplySendsNoState : public UMTFAcc_TestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// A skipped reply leaves the dirty mark: the frame push sends the state, and the reply ran no Fill.
+UCLASS()
+class UMTFStatePush_E2E_SkipReplyKeepsDirtyMark : public UMTFAcc_TestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// DropReplyFill called from a Fill that runs for a frame push is ignored: the push still sends its state.
+UCLASS()
+class UMTFStatePush_E2E_DropReplyFillOutsideReplyIgnored : public UMTFAcc_TestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// IsTakingReplySnapshot is true in the Fill of an op reply and false in the Fill of a frame push.
+UCLASS()
+class UMTFStatePush_E2E_FramePushFillIsNotReplySnapshot : public UMTFAcc_TestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// GetLastEndFramePushSeconds: the visit of an end-of-frame push is counted and timed (InProcess too).
+UCLASS()
+class UMTFStatePush_E2E_EndFramePushIsTimed : public UMTFAcc_TestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// An op that skips its reply and defers it: an op that runs while the reply is parked still carries its snapshot, and the deferred reply carries none.
+// MultiProcess only: InProcess an op that defers blocks the controller, so no other op runs while it waits.
+UCLASS()
+class UMTFStatePush_E2E_DeferredSkipStaysWithItsOp : public UMTFAcc_MultiProcessTestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// A server op that skips its reply and calls a client op: the client reply carries its snapshot, the server reply none.
+// InProcess only: a worker op cannot call an op of the other role directly.
+UCLASS()
+class UMTFStatePush_IP_SkipInServerOpKeepsClientReply : public UMTFAcc_InProcessTestBase
+{
+	GENERATED_BODY()
+
+public:
+	virtual void RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client) override;
+};
+
+// SkipReplySnapshot outside any op is ignored: the next op's reply still carries its snapshot.
+UCLASS()
+class UMTFStatePush_E2E_SkipOutsideOpIgnored : public UMTFAcc_TestBase
 {
 	GENERATED_BODY()
 

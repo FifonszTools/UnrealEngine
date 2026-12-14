@@ -24,8 +24,14 @@ namespace UE::MTF::Private
 		FMTFLocalOpScope(const FMTFLocalOpScope&) = delete;
 		FMTFLocalOpScope& operator=(const FMTFLocalOpScope&) = delete;
 
+		// SkipReplySnapshot / ReplyOlderSnapshotsOnly called in this op or an op it calls on the same role: set on the role's outermost op, they apply to its reply only. Game thread.
+		bool bSkipReplySnapshot = false;
+		bool bReplyOlderOnly = false;
+
 	private:
 		FMTFLocalStateChannels* Owner = nullptr;
 		FMTFLocalStateChannels* PreviousOwner = nullptr;
+		// The role's outermost op scope before this one became it (an op a wait tick calls), restored when this one ends.
+		FMTFLocalOpScope* PreviousOutermostScope = nullptr;
 	};
 }

@@ -122,8 +122,15 @@ namespace UE::MTF::Private
 			TArray<FMTFLocalStateChannels*, TInlineAllocator<4>> LocalSets;
 			// A Fill is running: an op it calls must not take a nested reply snapshot.
 			bool bTakingSnapshot = false;
+			// The running Fill is an op reply's snapshot (IsTakingReplySnapshot).
+			bool bTakingReplySnapshot = false;
+			// The running reply Fill called DropReplyFill: its state is not attached. Cleared by TakeSnapshot.
+			bool bDropReplyFill = false;
 			// GFrameCounter of the last InProcess push visit: one visit per frame, whether it came from OnEndFrame or from an InProcess wait tick.
 			int64 LastLocalPushFrame = INDEX_NONE;
+			// The last end-of-frame push visit (HandleEndFrame), timed for stats: its seconds and its number (1 for the first).
+			double LastEndFramePushSeconds = 0.0;
+			uint64 EndFramePushCount = 0;
 #if !UE_BUILD_SHIPPING
 			int32 DropMessagesForTest = 0;
 #endif
@@ -170,7 +177,13 @@ namespace UE::MTF::Private
 			return Added;
 		}
 
-		bool TakeSnapshot(FStateChannelSet& Set, FName ChannelName, FStateChannel& Channel, FMTFStatePushPayload& OutPayload)
+		// Most FillOlder snapshots of one channel in one visit. Only guards a hang: a normal backlog is never split.
+		constexpr int32 MaxOlderSnapshotsPerVisit = 256;
+
+		// OnOlderSnapshot takes the snapshots of Settings.FillOlder, made before the Fill one; null: FillOlder is not called.
+		// bSkipFill: only the older snapshots are made; Fill, OutPayload and the channel's last snapshot stay untouched, and the result is false.
+		// OutDropped: set true when the result is false because the Fill called DropReplyFill (not for a stale struct or an empty Fill).
+		bool TakeSnapshot(FStateChannelSet& Set, FName ChannelName, FStateChannel& Channel, FMTFStatePushPayload& OutPayload, const TFunctionRef<void(FMTFStatePushPayload&&)>* OnOlderSnapshot = nullptr, bool bSkipFill = false, bool* OutDropped = nullptr)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(MTF_StateChannelSnapshot);
 
@@ -180,24 +193,70 @@ namespace UE::MTF::Private
 				return false;
 			}
 
+			const auto WritePayload = [&Set, ChannelName, &Channel, Struct](void* StateMemory, FMTFStatePushPayload& Payload)
+			{
+				Payload.Channel = ChannelName;
+				Payload.Sequence = ++Set.LastSequences.FindOrAdd(ChannelName);
+				Payload.WorkerFrame = static_cast<int64>(GFrameCounter);
+				Payload.WorkerSeconds = FPlatformTime::Seconds();
+				Payload.bUnversioned = CVarStatePushUnversioned.GetValueOnGameThread();
+				Payload.SchemaHash = Channel.SchemaHash;
+
+				FMemoryWriter Writer(Payload.Payload, false);
+				FObjectAndNameAsStringProxyArchive Proxy(Writer, false);
+				Proxy.SetUseUnversionedPropertySerialization(Payload.bUnversioned);
+				const_cast<UScriptStruct*>(Struct)->SerializeItem(Proxy, StateMemory, nullptr);
+			};
+
 			FStructOnScope State(Struct);
 			{
 				TGuardValue<bool> TakingSnapshot(GetRegistry().bTakingSnapshot, true);
 				const UE::MTF::Private::FScopedStateChannelFill FillGuard;
+				const bool bFillOlder = (OnOlderSnapshot != nullptr) && Channel.Settings.FillOlder;
+				if (bFillOlder)
+				{
+					// One state for all fills, so a channel with nothing older costs no allocation: FillOlder leaves it untouched when it returns false
+					int32 OlderCount = 0;
+					while (Channel.Settings.FillOlder(State.GetStructMemory()))
+					{
+						FMTFStatePushPayload OlderPayload;
+						WritePayload(State.GetStructMemory(), OlderPayload);
+						(*OnOlderSnapshot)(MoveTemp(OlderPayload));
+						Struct->DestroyStruct(State.GetStructMemory());
+						Struct->InitializeStruct(State.GetStructMemory());
+
+						// Guards a FillOlder that never returns false; the rest goes on the next visit.
+						++OlderCount;
+						if (OlderCount >= MaxOlderSnapshotsPerVisit)
+						{
+							UE_LOGF(LogMTFE2EProc, Warning, "State channel %ls: FillOlder made %d snapshots in one visit, stopped; the rest follows on the next visit", *ChannelName.ToString(), OlderCount);
+							// The visit cleared the marks before this snapshot: mark again, or a dirty-only channel never sends the rest.
+							Channel.DirtyFlag->bDirty = true;
+							Channel.DirtyFlag->bImportant = true;
+							break;
+						}
+					}
+				}
+				if (bSkipFill)
+				{
+					return false;
+				}
+				GetRegistry().bDropReplyFill = false;
 				Channel.Fill(State.GetStructMemory());
 			}
 
-			OutPayload.Channel = ChannelName;
-			OutPayload.Sequence = ++Set.LastSequences.FindOrAdd(ChannelName);
-			OutPayload.WorkerFrame = static_cast<int64>(GFrameCounter);
-			OutPayload.WorkerSeconds = FPlatformTime::Seconds();
-			OutPayload.bUnversioned = CVarStatePushUnversioned.GetValueOnGameThread();
-			OutPayload.SchemaHash = Channel.SchemaHash;
+			// A dropped reply fill takes no sequence number and leaves the channel's last snapshot untouched.
+			if (GetRegistry().bDropReplyFill)
+			{
+				GetRegistry().bDropReplyFill = false;
+				if (OutDropped != nullptr)
+				{
+					*OutDropped = true;
+				}
+				return false;
+			}
 
-			FMemoryWriter Writer(OutPayload.Payload, false);
-			FObjectAndNameAsStringProxyArchive Proxy(Writer, false);
-			Proxy.SetUseUnversionedPropertySerialization(OutPayload.bUnversioned);
-			const_cast<UScriptStruct*>(Struct)->SerializeItem(Proxy, State.GetStructMemory(), nullptr);
+			WritePayload(State.GetStructMemory(), OutPayload);
 
 			Channel.bHasSnapshot = true;
 			Channel.LastSnapshotSeconds = OutPayload.WorkerSeconds;
@@ -206,16 +265,56 @@ namespace UE::MTF::Private
 		}
 
 		// A snapshot in an op reply delivers the current state: clears the dirty mark and delays the stream's keep-alive. The frame push schedule is unchanged.
-		bool TakeReplySnapshot(FStateChannelSet& Set, FName ChannelName, FStateChannel& Channel, double NowSeconds, FMTFStatePushPayload& OutPayload)
+		// bOlderOnly (ReplyOlderSnapshotsOnly): only the older payloads are made; the dirty mark stays and no payload comes back, so the end-of-frame push still carries the current state.
+		bool TakeReplySnapshot(FStateChannelSet& Set, FName ChannelName, FStateChannel& Channel, double NowSeconds, FMTFStatePushPayload& OutPayload, TFunctionRef<void(FMTFStatePushPayload&&)> OnOlderSnapshot, bool bOlderOnly = false)
 		{
+			bool bWroteOlder = false;
+			const auto OnOlderWrittenLambda = [&bWroteOlder, &OnOlderSnapshot](FMTFStatePushPayload&& OlderPayload)
+			{
+				bWroteOlder = true;
+				OnOlderSnapshot(MoveTemp(OlderPayload));
+			};
+			const TFunctionRef<void(FMTFStatePushPayload&&)> OnOlderWritten(OnOlderWrittenLambda);
+
+			if (bOlderOnly)
+			{
+				{
+					TGuardValue<bool> TakingReplySnapshot(GetRegistry().bTakingReplySnapshot, true);
+					TakeSnapshot(Set, ChannelName, Channel, OutPayload, &OnOlderWritten, true);
+				}
+				if (bWroteOlder)
+				{
+					FindOrAddStream(Set, Channel.Target).Clock.NoteSent(NowSeconds);
+				}
+				return false;
+			}
+
 			// Cleared before Fill like the push path, so a mark made during the snapshot stays for the next frame.
 			// Acquire, like the push path: the Fill below sees what the marking thread wrote before its mark.
-			Channel.DirtyFlag->bDirtyFromAnyThread.exchange(false, std::memory_order_acquire);
+			const bool bWasFromAnyThread = Channel.DirtyFlag->bDirtyFromAnyThread.exchange(false, std::memory_order_acquire);
+			const bool bWasDirty = Channel.DirtyFlag->bDirty;
+			const bool bWasImportant = Channel.DirtyFlag->bImportant;
 			Channel.DirtyFlag->bDirty = false;
 			Channel.DirtyFlag->bImportant = false;
 
-			if (!TakeSnapshot(Set, ChannelName, Channel, OutPayload))
+			bool bTaken = false;
+			bool bDropped = false;
 			{
+				TGuardValue<bool> TakingReplySnapshot(GetRegistry().bTakingReplySnapshot, true);
+				bTaken = TakeSnapshot(Set, ChannelName, Channel, OutPayload, &OnOlderWritten, false, &bDropped);
+			}
+			if (!bTaken)
+			{
+				if (bDropped)
+				{
+					// Nothing was delivered (DropReplyFill): the marks stay for the end-of-frame push.
+					Channel.DirtyFlag->bDirty = Channel.DirtyFlag->bDirty || bWasDirty || bWasFromAnyThread;
+					Channel.DirtyFlag->bImportant = Channel.DirtyFlag->bImportant || bWasImportant;
+				}
+				if (bWroteOlder)
+				{
+					FindOrAddStream(Set, Channel.Target).Clock.NoteSent(NowSeconds);
+				}
 				return false;
 			}
 
@@ -287,8 +386,14 @@ namespace UE::MTF::Private
 				DirtyFlag.bDirty = false;
 				DirtyFlag.bImportant = false;
 
+				const auto SendOlder = [&OnSnapshot, &Pair, &Channel](FMTFStatePushPayload&& OlderPayload)
+				{
+					OnSnapshot(Pair.Key, Channel, MoveTemp(OlderPayload));
+				};
+				const TFunctionRef<void(FMTFStatePushPayload&&)> OnOlderSnapshot(SendOlder);
+
 				FMTFStatePushPayload Payload;
-				if (!TakeSnapshot(Set, Pair.Key, Channel, Payload))
+				if (!TakeSnapshot(Set, Pair.Key, Channel, Payload, &OnOlderSnapshot))
 				{
 					continue;
 				}
@@ -341,9 +446,28 @@ namespace UE::MTF::Private
 
 		void VisitLocalSets(FStateChannelRegistry& Registry);
 
+		// Times one end-of-frame push visit over all its returns
+		struct FEndFramePushTimer
+		{
+			FEndFramePushTimer()
+				: StartSeconds(FPlatformTime::Seconds())
+			{
+			}
+
+			~FEndFramePushTimer()
+			{
+				FStateChannelRegistry& Registry = GetRegistry();
+				Registry.LastEndFramePushSeconds = FPlatformTime::Seconds() - StartSeconds;
+				++Registry.EndFramePushCount;
+			}
+
+			const double StartSeconds;
+		};
+
 		void HandleEndFrame()
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(MTF_StateChannelPush);
+			const FEndFramePushTimer PushTimer;
 
 			FStateChannelRegistry& Registry = GetRegistry();
 			if (!Registry.LocalSets.IsEmpty())
@@ -440,6 +564,8 @@ namespace UE::MTF::Private
 		TMap<FName, FMTFStatePushBuffer> Buffers;
 		// Ops of this role running now (an op can call an op of the other role that calls this role again); the reply snapshot is taken when the outermost one returns.
 		int32 OpDepth = 0;
+		// The role's outermost running op: SkipReplySnapshot / ReplyOlderSnapshotsOnly set its reply flags.
+		FMTFLocalOpScope* OutermostOpScope = nullptr;
 
 		~FMTFLocalStateChannels()
 		{
@@ -484,6 +610,15 @@ namespace UE::MTF::Private
 		// Also for a reply without states: it then works as a keep-alive, so the controller learns of a last push message it missed, even after a reset removed all channels.
 		OutAfterMessageSequence = GetLastStatePushMessageSequence(Sender);
 
+		// The reply flags of the op this reply belongs to (a completing deferred reply's scope carries the parked op's flags).
+		const FMTFStatePushOpScope* OpScope = GetRegistry().CurrentOpScope;
+		const bool bSkipSnapshots = (OpScope != nullptr) && OpScope->bSkipReplySnapshot;
+		const bool bOlderOnly = (OpScope != nullptr) && OpScope->bReplyOlderOnly;
+		if (bSkipSnapshots)
+		{
+			return;
+		}
+
 		FStateChannelSet& Set = GetRegistry().WorkerSet;
 		if (Set.Channels.IsEmpty())
 		{
@@ -505,7 +640,12 @@ namespace UE::MTF::Private
 			}
 
 			FMTFStatePushPayload Payload;
-			if (TakeReplySnapshot(Set, ChannelName, *Channel, NowSeconds, Payload))
+			const bool bTaken = TakeReplySnapshot(Set, ChannelName, *Channel, NowSeconds, Payload, [&OutStates, &Bytes](FMTFStatePushPayload&& OlderPayload)
+			{
+				Bytes += OlderPayload.Payload.Num();
+				OutStates.Add(MoveTemp(OlderPayload));
+			}, bOlderOnly);
+			if (bTaken)
 			{
 				Bytes += Payload.Payload.Num();
 				OutStates.Add(MoveTemp(Payload));
@@ -620,7 +760,7 @@ namespace UE::MTF
 
 		if (Local == nullptr)
 		{
-			UE_LOGF(LogMTFE2EProc, Log, "Worker: state channel %ls set (struct %ls, max push %.1f Hz, dirty only %d, attach to replies %d, hook %d)", *Channel.ToString(), *Struct->GetName(), Settings.MaxPushHz, Settings.bPushOnlyWhenDirty ? 1 : 0, Settings.bAttachToReplies ? 1 : 0, Settings.ShouldSend ? 1 : 0);
+			UE_LOGF(LogMTFE2EProc, Log, "Worker: state channel %ls set (struct %ls, max push %.1f Hz, dirty only %d, attach to replies %d, hook %d, older %d)", *Channel.ToString(), *Struct->GetName(), Settings.MaxPushHz, Settings.bPushOnlyWhenDirty ? 1 : 0, Settings.bAttachToReplies ? 1 : 0, Settings.ShouldSend ? 1 : 0, Settings.FillOlder ? 1 : 0);
 		}
 		return true;
 	}
@@ -1126,8 +1266,13 @@ namespace UE::MTF::Private
 
 		// The InProcess op reply: the channels that attach to replies get a snapshot into the role's buffers, no wire and no frame in between.
 		// Replies do not count as push messages, like on a worker.
-		void SnapshotLocalReplyChannels(FMTFLocalStateChannels& Local)
+		void SnapshotLocalReplyChannels(FMTFLocalStateChannels& Local, bool bSkipSnapshots, bool bOlderOnly)
 		{
+			if (bSkipSnapshots)
+			{
+				return;
+			}
+
 			// Every op of the role passes here: the cheap check first.
 			if (Local.Set.Channels.IsEmpty() || !IsInProcessStatePushEnabled())
 			{
@@ -1145,7 +1290,12 @@ namespace UE::MTF::Private
 				}
 
 				FMTFStatePushPayload Payload;
-				if (TakeReplySnapshot(Local.Set, Pair.Key, Channel, NowSeconds, Payload))
+				const bool bTaken = TakeReplySnapshot(Local.Set, Pair.Key, Channel, NowSeconds, Payload, [&Local, &Pair, NowSeconds, &bAnySnapshot](FMTFStatePushPayload&& OlderPayload)
+				{
+					Local.Buffers.FindOrAdd(Pair.Key).Add(MoveTemp(OlderPayload), NowSeconds);
+					bAnySnapshot = true;
+				}, bOlderOnly);
+				if (bTaken)
 				{
 					Local.Buffers.FindOrAdd(Pair.Key).Add(MoveTemp(Payload), NowSeconds);
 					bAnySnapshot = true;
@@ -1219,6 +1369,11 @@ namespace UE::MTF::Private
 
 		PreviousOwner = Registry.CurrentLocalOwner;
 		Registry.CurrentLocalOwner = Owner;
+		if (Owner->OpDepth == 0)
+		{
+			PreviousOutermostScope = Owner->OutermostOpScope;
+			Owner->OutermostOpScope = this;
+		}
 		++Owner->OpDepth;
 	}
 
@@ -1233,9 +1388,14 @@ namespace UE::MTF::Private
 		Registry.CurrentLocalOwner = PreviousOwner;
 		const bool bOutermostOp = (--Owner->OpDepth == 0);
 		const bool bCanSnapshot = !Registry.bTakingSnapshot;
+		if (Owner->OutermostOpScope == this)
+		{
+			Owner->OutermostOpScope = PreviousOutermostScope;
+		}
+		// Flags set inside a Fill (no snapshot here) end with this scope.
 		if (bOutermostOp && bCanSnapshot)
 		{
-			SnapshotLocalReplyChannels(*Owner);
+			SnapshotLocalReplyChannels(*Owner, bSkipReplySnapshot, bReplyOlderOnly);
 		}
 	}
 
@@ -1290,6 +1450,7 @@ namespace UE::MTF::Private
 			return;
 		}
 
+		const FEndFramePushTimer PushTimer;
 		VisitLocalSets(Registry);
 	}
 }
@@ -1377,4 +1538,66 @@ void FMTFStatePushStreamTracker::SkipMessagesOutOfWorkerHistory()
 		LastContiguousSequence = ReceivedAhead[0];
 		ReceivedAhead.RemoveAt(0, 1, EAllowShrinking::No);
 	}
+}
+
+double UE::MTF::GetLastEndFramePushSeconds(uint64& OutVisitIndex)
+{
+	const UE::MTF::Private::FStateChannelRegistry& Registry = UE::MTF::Private::GetRegistry();
+	OutVisitIndex = Registry.EndFramePushCount;
+	return Registry.LastEndFramePushSeconds;
+}
+
+bool UE::MTF::IsTakingReplySnapshot()
+{
+	return UE::MTF::Private::GetRegistry().bTakingReplySnapshot;
+}
+
+void UE::MTF::SkipReplySnapshot()
+{
+	UE::MTF::Private::SetCurrentOpReplyFlag(UE::MTF::Private::EMTFOpReplyFlag::SkipSnapshot);
+}
+
+void UE::MTF::ReplyOlderSnapshotsOnly()
+{
+	UE::MTF::Private::SetCurrentOpReplyFlag(UE::MTF::Private::EMTFOpReplyFlag::OlderOnly);
+}
+
+void UE::MTF::DropReplyFill()
+{
+	UE::MTF::Private::FStateChannelRegistry& Registry = UE::MTF::Private::GetRegistry();
+	if (Registry.bTakingReplySnapshot)
+	{
+		Registry.bDropReplyFill = true;
+	}
+}
+
+UE::MTF::Private::FMTFStatePushOpScope* UE::MTF::Private::GetCurrentStatePushOpScope()
+{
+	return GetRegistry().CurrentOpScope;
+}
+
+void UE::MTF::Private::SetCurrentOpReplyFlag(EMTFOpReplyFlag Flag)
+{
+	const bool bSkip = (Flag == EMTFOpReplyFlag::SkipSnapshot);
+	FStateChannelRegistry& Registry = GetRegistry();
+	// A Fill (or an op it calls) is not the op whose reply comes next: that reply's flags were already read, or an outer op of another role would take it.
+	FMTFStatePushOpScope* OpScope = Registry.bTakingSnapshot ? nullptr : Registry.CurrentOpScope;
+	if (OpScope != nullptr)
+	{
+		bool& OpFlag = bSkip ? OpScope->bSkipReplySnapshot : OpScope->bReplyOlderOnly;
+		OpFlag = true;
+		return;
+	}
+
+	const bool bInLocalOp = !Registry.bTakingSnapshot && (Registry.CurrentLocalOwner != nullptr);
+	FMTFLocalOpScope* LocalScope = bInLocalOp ? Registry.CurrentLocalOwner->OutermostOpScope : nullptr;
+	if (LocalScope != nullptr)
+	{
+		bool& LocalFlag = bSkip ? LocalScope->bSkipReplySnapshot : LocalScope->bReplyOlderOnly;
+		LocalFlag = true;
+		return;
+	}
+
+	// Not an ensure: MTF fails any test that trips one, and the ignored call harms no reply.
+	UE_LOGF(LogMTFE2EProc, Warning, "%ls called outside an op: ignored, no op reply takes it", bSkip ? TEXT("SkipReplySnapshot") : TEXT("ReplyOlderSnapshotsOnly"));
 }

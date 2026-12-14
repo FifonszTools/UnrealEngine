@@ -190,6 +190,9 @@ namespace UE::MTF::Private
 		double ReceiveSeconds = 0.0;
 		double RunStartSeconds = 0.0;
 		double BodySeconds = 0.0;
+		// The op body's SkipReplySnapshot / ReplyOlderSnapshotsOnly, applied when the reply completes. Not on the wire.
+		bool bSkipReplySnapshot = false;
+		bool bReplyOlderOnly = false;
 	};
 
 	/**

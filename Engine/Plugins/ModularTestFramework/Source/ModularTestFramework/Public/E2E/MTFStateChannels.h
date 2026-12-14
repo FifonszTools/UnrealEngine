@@ -16,12 +16,14 @@
 class UScriptStruct;
 
 // State channels: a worker fills a registered struct each frame and pushes it to the controller, so the controller reads worker state from a cache instead of a blocking op per read.
-// Snapshots also ride in every op reply, so state read after an op already reflects it. Controller side: UMTFServerRole/UMTFClientRole::DrainStatePushes.
+// Snapshots also ride in every op reply, so state read after an op already reflects it; an op can skip them (SkipReplySnapshot) or attach the older payloads only (ReplyOlderSnapshotsOnly).
+// Controller side: UMTFServerRole/UMTFClientRole::DrainStatePushes.
 //
 // Contract
 // - A snapshot is always the whole struct, never a delta. Keep everything a test step judges together in one channel; all channels pushed in one worker frame share one message and WorkerFrame.
+//   A channel with FillOlder can put several snapshots in that message (and in an op reply), in sequence order, its Fill snapshot last when the Fill is present (DropReplyFill and ReplyOlderSnapshotsOnly leave it out of a reply).
 // - When a channel pushes: MaxPushHz and MTF.E2E.StatePushMaxHz cap the rate; bPushOnlyWhenDirty pushes only after MarkDirty (MarkDirtyFromAnyThread off the game thread); MarkDirty(true) is important
-//   and pushes inside the interval; ShouldSend replaces these rules per channel. The first snapshot, op reply snapshots and keep-alives are always sent.
+//   and pushes inside the interval; ShouldSend replaces these rules per channel. The first snapshot and keep-alives are always sent; an op reply carries snapshots unless the op calls SkipReplySnapshot or ReplyOlderSnapshotsOnly.
 // - Keep-alive: per role push stream, not per channel. A stream silent for MTF.E2E.StateKeepAliveSeconds sends a message without states that names the last MessageSequence. It flows only while the role has a channel.
 // - MultiProcess: every message of a worker's push stream carries a MessageSequence. A lost message is fetched from the worker's history as a whole (the channels of one frame stay together); what is still lost is skipped and counted.
 // - An op reply names AfterMessageSequence (the last push message sent before its snapshot); the controller holds the reply states until that message has arrived. A deferred reply is sent after the frame's push, so it names that push.
@@ -73,8 +75,15 @@ struct FMTFStateChannelSettings
 
 	// Optional, like a movement component deciding whether a move can be combined: called on the game thread once per frame per channel, after the first snapshot,
 	// and replaces the dirty and MaxPushHz rules of that channel. Must be cheap: read flags and counters only (no world queries, no allocation); heavy work belongs in Fill.
-	// Always sent regardless: the first snapshot, op reply snapshots and the stream keep-alive. Unset: the built-in rules.
+	// Always sent regardless: the first snapshot and the stream keep-alive (op reply snapshots too, unless the op skips them). Unset: the built-in rules.
 	TFunction<EMTFStateChannelSendDecision(const FMTFStateChannelSendContext& Context)> ShouldSend;
+
+	// Optional, for a worker that kept states it did not push (e.g. to replay them on request): called on the game thread before Fill whenever the channel
+	// is snapshotted (frame push or op reply), again until it returns false. Each true sends OutState (a default-constructed struct) as one more snapshot, before
+	// the Fill snapshot and with the same WorkerFrame; put the state's own frame or time in the struct. Returns false without touching OutState. It changes no
+	// push decision: mark the channel important to get the visit. Must be cheap when it returns false.
+	// One visit takes at most 256 older snapshots per channel (a guard against a FillOlder that never returns false, logged as a Warning); the channel is marked dirty and important again, so the rest follows on the next frame push visit.
+	TFunction<bool(void* OutState)> FillOlder;
 };
 
 namespace UE::MTF
@@ -329,6 +338,28 @@ namespace UE::MTF
 
 	// Kill switch MTF.E2E.StatePush (default on).
 	MODULARTESTFRAMEWORK_API bool IsStatePushEnabled();
+
+	// Game thread. The seconds of the last end-of-frame push visit (decisions, fills, snapshot serialize and send of every channel, InProcess roles included) and its number
+	// (1 for the first, 0 before one); an InProcess wait tick's push counts as a visit too. A reader adds a visit once by its number. For stats only: it changes no push.
+	MODULARTESTFRAMEWORK_API double GetLastEndFramePushSeconds(uint64& OutVisitIndex);
+
+	// Game thread. True while a channel's Fill runs for an op reply's snapshot, false for the end-of-frame push. A Fill that reuses a state
+	// made earlier in the frame fills fresh here: the op ran after it.
+	MODULARTESTFRAMEWORK_API bool IsTakingReplySnapshot();
+
+	// Game thread, inside an op body: this op's reply attaches no state channel snapshot (the end-of-frame push and its dirty marks are unchanged).
+	// It belongs to this op only: a deferred reply applies it when it completes; InProcess, an op this op calls on another role keeps its own reply. Outside an op (also in a Fill): ignored with a warning.
+	MODULARTESTFRAMEWORK_API void SkipReplySnapshot();
+
+	// Game thread, inside a channel's Fill that runs for an op reply (IsTakingReplySnapshot), before it returns: this reply attaches no Fill snapshot for the channel, no sequence
+	// number is used, and the channel's dirty marks stay for the end-of-frame push. Ignored outside a reply Fill. The Fill owner keeps what it would have consumed.
+	// FillOlder snapshots run before the Fill and stay in the reply: they are kept states, not the current one.
+	MODULARTESTFRAMEWORK_API void DropReplyFill();
+
+	// Game thread, inside an op body: this op's reply attaches the older payloads only (what the channels' FillOlder add), no fresh snapshot of the channel's
+	// state, and the channel's dirty flag stays set. It applies to the whole reply: every channel attached to it, not one channel. For an op that answers served kept states.
+	// It belongs to this op only, like SkipReplySnapshot.
+	MODULARTESTFRAMEWORK_API void ReplyOlderSnapshotsOnly();
 
 	// Controller side, game thread (UObject paths resolve through FObjectAndNameAsStringProxyArchive).
 	// bUnversioned must match how Payload was written; for pushed snapshots use the FMTFStatePushPayload overload.

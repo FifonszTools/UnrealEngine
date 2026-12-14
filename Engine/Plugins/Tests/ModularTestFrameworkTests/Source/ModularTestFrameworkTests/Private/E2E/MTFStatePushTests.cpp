@@ -52,15 +52,75 @@ namespace
 	// InProcess world tick delegates of scheduled actions that did not run yet.
 	TArray<FDelegateHandle> GStatePushPendingTickActions;
 
+	// The older snapshots ReplyOlderOnlyOp asked for, and how many were sent (Marker 300 + number).
+	int32 GStatePushOlderPending = 0;
+	int32 GStatePushOlderSent = 0;
+
+	// DropReplyFillOp asked the reply Fill of the DropReplyFill channel to drop its state.
+	bool GStatePushDropReplyFill = false;
+
+	// The dropping reply Fill marks the channel dirty itself before it calls DropReplyFill.
+	bool GStatePushMarkInDroppedFill = false;
+
+	// Fills the test channels counted, read back by GetStatePushCounter: reply Fills that called DropReplyFill (DropReplyFill channels), and the Fills of
+	// BeginTestChannel channels that ran for an op reply or for a frame push.
+	int32 GStatePushDropCount = 0;
+	int32 GStatePushFillsInReply = 0;
+	int32 GStatePushFillsInPush = 0;
+
+	// The next Fill of a DropReplyFill channel that runs for a frame push calls DropReplyFill, which must be ignored there.
+	bool GStatePushDropInPushFill = false;
+
+	// MarkNextFrameProbeEndFramePush: the first frame push Fill reads GetLastEndFramePushSeconds one frame later. Result: -1 not read yet, 0 not timed, 1 timed.
+	bool GStatePushProbeArmed = false;
+	bool GStatePushProbeInProcess = false;
+	uint64 GStatePushProbeVisitBefore = 0;
+	int32 GStatePushProbeResult = -1;
+
+	// SkipOutsideOpNextFrame: SkipReplySnapshot calls made outside any op.
+	int32 GStatePushOutsideSkips = 0;
+
+	// SkipAndCallClientOp (InProcess, one process): the client ops the test stored.
+	TWeakObjectPtr<UMTFStatePush_ClientOps> GStatePushClientOps;
+
+	// What GetStatePushCounter reads.
+	constexpr int32 StatePushCounterDrops = 0;
+	constexpr int32 StatePushCounterReplyFills = 1;
+	constexpr int32 StatePushCounterPushFills = 2;
+	constexpr int32 StatePushCounterOutsideSkips = 3;
+
+	// MaxOlderSnapshotsPerVisit in MTFStateChannels.cpp (private there).
+	constexpr int32 StatePushOlderCap = 256;
+
+	// Every channel begin and end calls it, so an aborted test leaves no older, drop or probe request for the next one.
+	void ResetStatePushOlderAndDropState()
+	{
+		GStatePushOlderPending = 0;
+		GStatePushOlderSent = 0;
+		GStatePushDropReplyFill = false;
+		GStatePushMarkInDroppedFill = false;
+		GStatePushDropCount = 0;
+		GStatePushFillsInReply = 0;
+		GStatePushFillsInPush = 0;
+		GStatePushDropInPushFill = false;
+		GStatePushProbeArmed = false;
+		GStatePushProbeInProcess = false;
+		GStatePushProbeVisitBefore = 0;
+		GStatePushProbeResult = -1;
+		GStatePushOutsideSkips = 0;
+	}
+
 	const TCHAR* const KillSwitchCVarName = TEXT("MTF.E2E.StatePush");
 
 	using FSendDecisionFn = TFunction<EMTFStateChannelSendDecision(const FMTFStateChannelSendContext&)>;
 
 	void CancelPendingTickActions();
+	void NoteTestChannelFill();
 
-	bool BeginTestChannel(FName Channel, double MaxPushHz, bool bDirtyOnly, FSendDecisionFn ShouldSend = nullptr, bool bAttachToReplies = true)
+	bool BeginTestChannel(FName Channel, double MaxPushHz, bool bDirtyOnly, FSendDecisionFn ShouldSend = nullptr, bool bAttachToReplies = true, TFunction<bool(void*)> FillOlder = nullptr)
 	{
 		CancelPendingTickActions();
+		ResetStatePushOlderAndDropState();
 		GStatePushMarker = 0;
 		GStatePushFillCount = 0;
 
@@ -69,9 +129,11 @@ namespace
 		Settings.bPushOnlyWhenDirty = bDirtyOnly;
 		Settings.ShouldSend = MoveTemp(ShouldSend);
 		Settings.bAttachToReplies = bAttachToReplies;
+		Settings.FillOlder = MoveTemp(FillOlder);
 
 		TFunction<void(FMTFStatePush_TestState&)> Fill = [](FMTFStatePush_TestState& OutState)
 		{
+			NoteTestChannelFill();
 			OutState.Marker = GStatePushMarker;
 			OutState.FillCount = ++GStatePushFillCount;
 			OutState.Frame = static_cast<int64>(GFrameCounter);
@@ -118,6 +180,30 @@ namespace
 		GStatePushPendingTickActions.Reset();
 	}
 
+	// Counts the Fill of a BeginTestChannel channel by what ran it. The first frame push Fill after MarkNextFrameProbeEndFramePush reads the visit's seconds one frame later,
+	// when its timer is done (the last visit is then the one that ran the Fill).
+	void NoteTestChannelFill()
+	{
+		if (UE::MTF::IsTakingReplySnapshot())
+		{
+			++GStatePushFillsInReply;
+			return;
+		}
+
+		++GStatePushFillsInPush;
+		if (GStatePushProbeArmed)
+		{
+			GStatePushProbeArmed = false;
+			RunNextFrame([]()
+			{
+				uint64 VisitIndex = 0;
+				const double Seconds = UE::MTF::GetLastEndFramePushSeconds(VisitIndex);
+				const bool bTimed = (VisitIndex > GStatePushProbeVisitBefore) && (Seconds > 0.0);
+				GStatePushProbeResult = bTimed ? 1 : 0;
+			}, GStatePushProbeInProcess);
+		}
+	}
+
 	// Not marked inside the op: the op reply snapshot would clear the mark. DropMessageCount push messages are lost from that frame on.
 	void ScheduleMarkNextFrame(int32 NewMarker, bool bImportant, int32 DropMessageCount, bool bInProcess = false)
 	{
@@ -140,6 +226,7 @@ namespace
 
 	void EndTestChannel(FName Channel)
 	{
+		ResetStatePushOlderAndDropState();
 		UE::MTF::ClearStateChannel(Channel);
 	}
 
@@ -405,6 +492,24 @@ bool UMTFStatePush_ServerOps::BeginChannelWithHook_Impl(FName Channel, int32 Mod
 	return BeginTestChannel(Channel, MaxPushHz, false, MoveTemp(ShouldSend));
 }
 
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, BeginChannelWithOlder, FName, Channel, int32, OlderCount)
+
+bool UMTFStatePush_ServerOps::BeginChannelWithOlder_Impl(FName Channel, int32 OlderCount)
+{
+	const TSharedRef<int32> OlderSent = MakeShared<int32>(0);
+	TFunction<bool(void*)> FillOlder = [OlderSent, OlderCount](void* OutState)
+	{
+		if (*OlderSent >= OlderCount)
+		{
+			return false;
+		}
+		++(*OlderSent);
+		static_cast<FMTFStatePush_TestState*>(OutState)->Marker = 100 + *OlderSent;
+		return true;
+	};
+	return BeginTestChannel(Channel, 0.0, true, nullptr, true, MoveTemp(FillOlder));
+}
+
 MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, KeepHandle)
 
 bool UMTFStatePush_ServerOps::KeepHandle_Impl()
@@ -661,6 +766,39 @@ void UMTFStatePush_E2E_ReplyCarriesPostOpState::RunTest_E2E_Implementation(UMTFE
 	TEST_ASSERT_TRUE(TEXT("reply state sequence follows the subscribe state"), States[0].Sequence == (BeginSequence + 1));
 	TEST_ASSERT_EQUAL_INT(TEXT("the channel was filled once for the reply"), Changed.FillCount, BeginFillCount + 1);
 	TEST_ASSERT_TRUE(TEXT("GetStatePushSequence matches the last state"), Server->GetStatePushSequence(Channel) == States[0].Sequence);
+
+	Ops->EndChannel(Channel);
+}
+
+void UMTFStatePush_E2E_MultiSnapshotOrder::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* Ops = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	const FName Channel(TEXT("StatePush.MultiSnapshotOrder"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+
+	TEST_REQUIRE_TRUE(TEXT("channel registered on the worker"), Ops->BeginChannelWithOlder(Channel, 2));
+
+	TArray<FMTFStatePushPayload> States;
+	TEST_REQUIRE_TRUE(TEXT("the subscribe reply carries the two older states and the Fill state"), Server->DrainStatePushes(Channel, States) == 3);
+	FMTFStatePush_TestState First;
+	FMTFStatePush_TestState Second;
+	FMTFStatePush_TestState Third;
+	TEST_REQUIRE_TRUE(TEXT("state 1 unmarshals"), UnmarshalState(States[0], First));
+	TEST_REQUIRE_TRUE(TEXT("state 2 unmarshals"), UnmarshalState(States[1], Second));
+	TEST_REQUIRE_TRUE(TEXT("state 3 unmarshals"), UnmarshalState(States[2], Third));
+	TEST_ASSERT_EQUAL_INT(TEXT("the first older state comes first"), First.Marker, 101);
+	TEST_ASSERT_EQUAL_INT(TEXT("the second older state follows"), Second.Marker, 102);
+	TEST_ASSERT_EQUAL_INT(TEXT("the Fill state comes last"), Third.Marker, 0);
+	TEST_ASSERT_EQUAL_INT(TEXT("only the Fill state ran Fill"), Third.FillCount, 1);
+	TEST_ASSERT_EQUAL_INT(TEXT("an older state did not run Fill"), First.FillCount, 0);
+	TEST_ASSERT_TRUE(TEXT("sequences rise by one"), (States[1].Sequence == (States[0].Sequence + 1)) && (States[2].Sequence == (States[1].Sequence + 1)));
+	TEST_ASSERT_TRUE(TEXT("the states share the worker frame"), (States[0].WorkerFrame == States[2].WorkerFrame) && (States[1].WorkerFrame == States[2].WorkerFrame));
 
 	Ops->EndChannel(Channel);
 }
@@ -3042,5 +3180,929 @@ void UMTFStatePush_E2E_EmptyFillResetsHandle::RunTest_E2E_Implementation(UMTFEnv
 	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
 	const FName Channel(TEXT("StatePush.EmptyFillResetsHandle"));
 	TEST_ASSERT_TRUE(TEXT("an empty Fill fails and resets the handle"), Ops->SetEmptyFillResetsHandle(Channel));
+	Ops->EndChannel(Channel);
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, BeginChannelWithOlderPending, FName, Channel)
+
+bool UMTFStatePush_ServerOps::BeginChannelWithOlderPending_Impl(FName Channel)
+{
+	TFunction<bool(void*)> FillOlder = [](void* OutState)
+	{
+		if (GStatePushOlderPending <= 0)
+		{
+			return false;
+		}
+		--GStatePushOlderPending;
+		static_cast<FMTFStatePush_TestState*>(OutState)->Marker = 300 + (++GStatePushOlderSent);
+		return true;
+	};
+	return BeginTestChannel(Channel, 0.0, true, nullptr, true, MoveTemp(FillOlder));
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, ReplyOlderOnlyOp, int32, OlderCount, bool, bMarkDirty, bool, bAlsoSkipReply)
+
+bool UMTFStatePush_ServerOps::ReplyOlderOnlyOp_Impl(int32 OlderCount, bool bMarkDirty, bool bAlsoSkipReply)
+{
+	GStatePushOlderPending = OlderCount;
+	if (bMarkDirty)
+	{
+		GStatePushHandle.MarkDirty(false);
+	}
+	UE::MTF::ReplyOlderSnapshotsOnly();
+	if (bAlsoSkipReply)
+	{
+		UE::MTF::SkipReplySnapshot();
+	}
+	return true;
+}
+
+void UMTFStatePush_E2E_ReplyOlderOnlySkipsFill::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* Ops = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	const FName Channel(TEXT("StatePush.ReplyOlderOnlySkipsFill"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+
+	TEST_REQUIRE_TRUE(TEXT("channel registered on the worker"), Ops->BeginChannelWithOlderPending(Channel));
+	TArray<FMTFStatePushPayload> States;
+	TEST_REQUIRE_TRUE(TEXT("the subscribe reply carries a state"), Server->DrainStatePushes(Channel, States) >= 1);
+	FMTFStatePush_TestState Begun;
+	TEST_REQUIRE_TRUE(TEXT("subscribe state unmarshals"), UnmarshalState(States.Last(), Begun));
+	const int32 BeginFillCount = Begun.FillCount;
+
+	// The op marks the channel dirty and asks for two older states; its reply carries them and no Fill state, the dirty mark stays for the frame push
+	TEST_REQUIRE_TRUE(TEXT("the older-only op ran"), Ops->ReplyOlderOnlyOp(2, /*bMarkDirty*/ true, /*bAlsoSkipReply*/ false));
+	TArray<FMTFStatePushPayload> Collected;
+	// MultiProcess: the end-of-frame push of the kept mark can arrive with the reply, as a third state; the content is checked below.
+	const int32 ReplyStateCount = Server->DrainStatePushes(Channel, Collected);
+	TEST_REQUIRE_TRUE(TEXT("the reply carries the two older states, and at most the frame push"), (ReplyStateCount == 2) || (ReplyStateCount == 3));
+	const bool bPushed = Env->TickUntil(TEXT("the frame push after the reply"), [Server, Channel, &Collected]()
+	{
+		Server->DrainStatePushes(Channel, Collected);
+		return Collected.Num() >= 3;
+	}, FMTFWaitOptions{ .MaxSeconds = 5.0 });
+	TEST_REQUIRE_TRUE(TEXT("the older states and a frame push arrived"), bPushed);
+	TEST_ASSERT_EQUAL_INT(TEXT("two older states and one frame push"), Collected.Num(), 3);
+	FMTFStatePush_TestState First;
+	FMTFStatePush_TestState Second;
+	FMTFStatePush_TestState Third;
+	TEST_REQUIRE_TRUE(TEXT("state 1 unmarshals"), UnmarshalState(Collected[0], First));
+	TEST_REQUIRE_TRUE(TEXT("state 2 unmarshals"), UnmarshalState(Collected[1], Second));
+	TEST_REQUIRE_TRUE(TEXT("state 3 unmarshals"), UnmarshalState(Collected[2], Third));
+	TEST_ASSERT_EQUAL_INT(TEXT("the reply carries the first older state"), First.Marker, 301);
+	TEST_ASSERT_EQUAL_INT(TEXT("and the second"), Second.Marker, 302);
+	TEST_ASSERT_EQUAL_INT(TEXT("the older states did not run Fill"), First.FillCount + Second.FillCount, 0);
+	TEST_ASSERT_EQUAL_INT(TEXT("the reply made no Fill snapshot: the frame push is the first Fill"), Third.FillCount, BeginFillCount + 1);
+	TEST_ASSERT_TRUE(TEXT("the dirty mark stayed: the frame push followed in sequence"), Collected[2].Sequence == (Collected[1].Sequence + 1));
+
+	// The flag is spent by that reply: the next reply is a normal one with its Fill state
+	States.Reset();
+	TEST_REQUIRE_EQUAL_INT(TEXT("SetMarker result"), Ops->SetMarker(5), 5);
+	TEST_REQUIRE_EQUAL_INT(TEXT("exactly the Fill state rides the next reply"), Server->DrainStatePushes(Channel, States), 1);
+	FMTFStatePush_TestState Normal;
+	TEST_REQUIRE_TRUE(TEXT("reply state unmarshals"), UnmarshalState(States[0], Normal));
+	TEST_ASSERT_EQUAL_INT(TEXT("the reply state has the new marker"), Normal.Marker, 5);
+	TEST_ASSERT_EQUAL_INT(TEXT("the reply filled the channel"), Normal.FillCount, BeginFillCount + 2);
+
+	Ops->EndChannel(Channel);
+}
+
+void UMTFStatePush_E2E_SkipReplyWinsOverOlderOnly::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* Ops = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	const FName Channel(TEXT("StatePush.SkipReplyWinsOverOlderOnly"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+
+	TEST_REQUIRE_TRUE(TEXT("channel registered on the worker"), Ops->BeginChannelWithOlderPending(Channel));
+	TArray<FMTFStatePushPayload> States;
+	TEST_REQUIRE_TRUE(TEXT("the subscribe reply carries a state"), Server->DrainStatePushes(Channel, States) >= 1);
+	FMTFStatePush_TestState Begun;
+	TEST_REQUIRE_TRUE(TEXT("subscribe state unmarshals"), UnmarshalState(States.Last(), Begun));
+	const int32 BeginFillCount = Begun.FillCount;
+
+	// Two older states are asked for, but the same op skips its reply's snapshots: nothing rides it, and the channel is clean so no frame push follows
+	States.Reset();
+	TEST_REQUIRE_TRUE(TEXT("the op ran"), Ops->ReplyOlderOnlyOp(2, /*bMarkDirty*/ false, /*bAlsoSkipReply*/ true));
+	TEST_ASSERT_EQUAL_INT(TEXT("no older state rides a skipped reply"), Server->DrainStatePushes(Channel, States), 0);
+
+	// Both flags are spent: the next reply is a normal one, and it takes the older states that were not sent, then its Fill state
+	TEST_REQUIRE_EQUAL_INT(TEXT("SetMarker result"), Ops->SetMarker(5), 5);
+	TEST_REQUIRE_EQUAL_INT(TEXT("the two older states and the Fill state ride the next reply"), Server->DrainStatePushes(Channel, States), 3);
+	FMTFStatePush_TestState First;
+	FMTFStatePush_TestState Last;
+	TEST_REQUIRE_TRUE(TEXT("state 1 unmarshals"), UnmarshalState(States[0], First));
+	TEST_REQUIRE_TRUE(TEXT("state 3 unmarshals"), UnmarshalState(States[2], Last));
+	TEST_ASSERT_EQUAL_INT(TEXT("the older state was kept for this reply"), First.Marker, 301);
+	TEST_ASSERT_EQUAL_INT(TEXT("the Fill state has the new marker"), Last.Marker, 5);
+	TEST_ASSERT_EQUAL_INT(TEXT("the skipped reply did not fill"), Last.FillCount, BeginFillCount + 1);
+
+	Ops->EndChannel(Channel);
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, BeginDropReplyFillChannel, FName, Channel)
+
+bool UMTFStatePush_ServerOps::BeginDropReplyFillChannel_Impl(FName Channel)
+{
+	CancelPendingTickActions();
+	ResetStatePushOlderAndDropState();
+	GStatePushMarker = 0;
+	GStatePushFillCount = 0;
+
+	FMTFStateChannelSettings Settings;
+	Settings.MaxPushHz = 0.0;
+	Settings.bPushOnlyWhenDirty = true;
+	Settings.bAttachToReplies = true;
+
+	TFunction<void(FMTFStatePush_TestState&)> Fill = [](FMTFStatePush_TestState& OutState)
+	{
+		if (GStatePushDropReplyFill && UE::MTF::IsTakingReplySnapshot())
+		{
+			GStatePushDropReplyFill = false;
+			++GStatePushDropCount;
+			if (GStatePushMarkInDroppedFill)
+			{
+				GStatePushMarkInDroppedFill = false;
+				GStatePushHandle.MarkDirty(false);
+			}
+			UE::MTF::DropReplyFill();
+			return;
+		}
+		if (GStatePushDropInPushFill && !UE::MTF::IsTakingReplySnapshot())
+		{
+			// Not a reply Fill: DropReplyFill is ignored and this Fill still makes the pushed state.
+			GStatePushDropInPushFill = false;
+			UE::MTF::DropReplyFill();
+		}
+		OutState.Marker = GStatePushMarker;
+		OutState.FillCount = ++GStatePushFillCount;
+	};
+	return UE::MTF::SetStateChannel<FMTFStatePush_TestState>(Channel, MoveTemp(Fill), Settings, GStatePushHandle);
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, DropReplyFillOp, int32, NewMarker, bool, bDrop)
+
+bool UMTFStatePush_ServerOps::DropReplyFillOp_Impl(int32 NewMarker, bool bDrop)
+{
+	GStatePushMarker = NewMarker;
+	GStatePushDropReplyFill = bDrop;
+	GStatePushHandle.MarkDirty(false);
+	return true;
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, DropReplyFillMarkedInFillOp, int32, NewMarker)
+
+bool UMTFStatePush_ServerOps::DropReplyFillMarkedInFillOp_Impl(int32 NewMarker)
+{
+	GStatePushMarker = NewMarker;
+	GStatePushDropReplyFill = true;
+	GStatePushMarkInDroppedFill = true;
+	return true;
+}
+
+void UMTFStatePush_E2E_DropReplyFillKeepsDirtyMark::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* Ops = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	const FName Channel(TEXT("StatePush.DropReplyFillKeepsDirtyMark"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+
+	TEST_REQUIRE_TRUE(TEXT("channel registered on the worker"), Ops->BeginDropReplyFillChannel(Channel));
+	TArray<FMTFStatePushPayload> States;
+	TEST_REQUIRE_TRUE(TEXT("the subscribe reply carries a state"), Server->DrainStatePushes(Channel, States) >= 1);
+	const int64 SubscribeSequence = States.Last().Sequence;
+
+	// The op marks the channel dirty and its reply Fill drops: the reply carries no state, the mark stays and the frame push sends one state
+	TEST_REQUIRE_TRUE(TEXT("the dropping op ran"), Ops->DropReplyFillOp(7, /*bDrop*/ true));
+	// The Fill counts its drops: a count of 0 means the reply Fill did not run as a reply snapshot (no bTakingReplySnapshot guard). A drain returning 0 right after the op
+	// would not tell: on MultiProcess the end-of-frame push can arrive first.
+	TEST_ASSERT_EQUAL_INT(TEXT("the reply Fill dropped its state once"), Ops->GetStatePushCounter(StatePushCounterDrops), 1);
+	TArray<FMTFStatePushPayload> Collected;
+	const bool bPushed = Env->TickUntil(TEXT("the frame push of the kept dirty mark"), [Server, Channel, &Collected]()
+	{
+		Server->DrainStatePushes(Channel, Collected);
+		return Collected.Num() >= 1;
+	}, FMTFWaitOptions{ .MaxSeconds = 5.0 });
+	TEST_REQUIRE_TRUE(TEXT("a frame push arrived"), bPushed);
+	TEST_REQUIRE_TRUE(TEXT("controller ticks after the frame push"), TickControllerFor(Env, 0.3));
+	Server->DrainStatePushes(Channel, Collected);
+	TEST_ASSERT_EQUAL_INT(TEXT("one state: the frame push, none in the reply"), Collected.Num(), 1);
+	FMTFStatePush_TestState Pushed;
+	TEST_REQUIRE_TRUE(TEXT("the frame push state unmarshals"), UnmarshalState(Collected[0], Pushed));
+	TEST_ASSERT_EQUAL_INT(TEXT("the frame push has the marker the dropped reply would have sent"), Pushed.Marker, 7);
+	TEST_ASSERT_TRUE(TEXT("the dropped Fill used no sequence number"), Collected[0].Sequence == (SubscribeSequence + 1));
+
+	// Without DropReplyFill the reply attaches the state and clears the mark: no frame push follows
+	States.Reset();
+	TEST_REQUIRE_TRUE(TEXT("the plain op ran"), Ops->DropReplyFillOp(8, /*bDrop*/ false));
+	TEST_REQUIRE_EQUAL_INT(TEXT("the reply carries the state"), Server->DrainStatePushes(Channel, States), 1);
+	FMTFStatePush_TestState Replied;
+	TEST_REQUIRE_TRUE(TEXT("the reply state unmarshals"), UnmarshalState(States[0], Replied));
+	TEST_ASSERT_EQUAL_INT(TEXT("the reply state has the new marker"), Replied.Marker, 8);
+	States.Reset();
+	TEST_REQUIRE_TRUE(TEXT("controller ticks while the channel is clean"), TickControllerFor(Env, 0.3));
+	TEST_ASSERT_EQUAL_INT(TEXT("the reply cleared the mark: no frame push"), Server->DrainStatePushes(Channel, States), 0);
+
+	// A mark made inside the dropping Fill (the channel was clean before the op) must stay too. Fails without the restore keeping marks made during the Fill.
+	TEST_REQUIRE_TRUE(TEXT("the op that does not mark ran"), Ops->DropReplyFillMarkedInFillOp(9));
+	// The count is the phase 1 drop plus this one.
+	TEST_ASSERT_EQUAL_INT(TEXT("the reply Fill dropped its state again"), Ops->GetStatePushCounter(StatePushCounterDrops), 2);
+	Collected.Reset();
+	const bool bMarkedInFillPushed = Env->TickUntil(TEXT("the frame push of the mark made inside the dropped Fill"), [Server, Channel, &Collected]()
+	{
+		Server->DrainStatePushes(Channel, Collected);
+		return Collected.Num() >= 1;
+	}, FMTFWaitOptions{ .MaxSeconds = 5.0 });
+	TEST_REQUIRE_TRUE(TEXT("a frame push arrived for the mark made inside the Fill"), bMarkedInFillPushed);
+	// Exactly one state ever: the dropped reply carries none and the mark inside the Fill makes one frame push. A reply state plus a frame push would be 2.
+	TEST_REQUIRE_TRUE(TEXT("controller ticks after the frame push"), TickControllerFor(Env, 0.3));
+	Server->DrainStatePushes(Channel, Collected);
+	TEST_ASSERT_EQUAL_INT(TEXT("one state: the frame push of the mark made inside the Fill"), Collected.Num(), 1);
+	FMTFStatePush_TestState MarkedInFill;
+	TEST_REQUIRE_TRUE(TEXT("the marked-in-Fill state unmarshals"), UnmarshalState(Collected[0], MarkedInFill));
+	TEST_ASSERT_EQUAL_INT(TEXT("the frame push has the marker the dropped reply would have sent"), MarkedInFill.Marker, 9);
+
+	Ops->EndChannel(Channel);
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, BeginDropReplyFillChannelWithOlder, FName, Channel)
+
+bool UMTFStatePush_ServerOps::BeginDropReplyFillChannelWithOlder_Impl(FName Channel)
+{
+	CancelPendingTickActions();
+	ResetStatePushOlderAndDropState();
+	GStatePushMarker = 0;
+	GStatePushFillCount = 0;
+
+	FMTFStateChannelSettings Settings;
+	Settings.MaxPushHz = 0.0;
+	Settings.bPushOnlyWhenDirty = true;
+	Settings.bAttachToReplies = true;
+	Settings.FillOlder = [](void* OutState)
+	{
+		if (GStatePushOlderPending <= 0)
+		{
+			return false;
+		}
+		--GStatePushOlderPending;
+		static_cast<FMTFStatePush_TestState*>(OutState)->Marker = 300 + (++GStatePushOlderSent);
+		return true;
+	};
+
+	TFunction<void(FMTFStatePush_TestState&)> Fill = [](FMTFStatePush_TestState& OutState)
+	{
+		if (GStatePushDropReplyFill && UE::MTF::IsTakingReplySnapshot())
+		{
+			GStatePushDropReplyFill = false;
+			UE::MTF::DropReplyFill();
+			return;
+		}
+		OutState.Marker = GStatePushMarker;
+		OutState.FillCount = ++GStatePushFillCount;
+	};
+	return UE::MTF::SetStateChannel<FMTFStatePush_TestState>(Channel, MoveTemp(Fill), Settings, GStatePushHandle);
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, DropReplyFillWithOlderOp, int32, NewMarker, int32, OlderCount)
+
+bool UMTFStatePush_ServerOps::DropReplyFillWithOlderOp_Impl(int32 NewMarker, int32 OlderCount)
+{
+	GStatePushOlderPending = OlderCount;
+	GStatePushMarker = NewMarker;
+	GStatePushDropReplyFill = true;
+	GStatePushHandle.MarkDirty(false);
+	return true;
+}
+
+void UMTFStatePush_E2E_DropReplyFillKeepsOlderSnapshots::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* Ops = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	const FName Channel(TEXT("StatePush.DropReplyFillKeepsOlderSnapshots"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+
+	TEST_REQUIRE_TRUE(TEXT("channel registered on the worker"), Ops->BeginDropReplyFillChannelWithOlder(Channel));
+	TArray<FMTFStatePushPayload> States;
+	TEST_REQUIRE_TRUE(TEXT("the subscribe reply carries a state"), Server->DrainStatePushes(Channel, States) >= 1);
+	FMTFStatePush_TestState Begun;
+	TEST_REQUIRE_TRUE(TEXT("subscribe state unmarshals"), UnmarshalState(States.Last(), Begun));
+	const int32 BeginFillCount = Begun.FillCount;
+
+	// The reply Fill drops: the reply carries the two older states only
+	States.Reset();
+	TEST_REQUIRE_TRUE(TEXT("the dropping op ran"), Ops->DropReplyFillWithOlderOp(7, 2));
+	// MultiProcess: the end-of-frame push of the kept mark can arrive with the reply, as a third state; it moves to Collected and is checked below.
+	const int32 ReplyStateCount = Server->DrainStatePushes(Channel, States);
+	TEST_REQUIRE_TRUE(TEXT("the reply carries the two older states, no Fill state, and at most the frame push"), (ReplyStateCount == 2) || (ReplyStateCount == 3));
+	TArray<FMTFStatePushPayload> Collected;
+	if (ReplyStateCount == 3)
+	{
+		Collected.Add(States.Pop());
+	}
+	FMTFStatePush_TestState First;
+	FMTFStatePush_TestState Second;
+	TEST_REQUIRE_TRUE(TEXT("older state 1 unmarshals"), UnmarshalState(States[0], First));
+	TEST_REQUIRE_TRUE(TEXT("older state 2 unmarshals"), UnmarshalState(States[1], Second));
+	TEST_ASSERT_EQUAL_INT(TEXT("the first older state"), First.Marker, 301);
+	TEST_ASSERT_EQUAL_INT(TEXT("the second older state"), Second.Marker, 302);
+	TEST_ASSERT_EQUAL_INT(TEXT("the older states did not run Fill"), First.FillCount + Second.FillCount, 0);
+
+	// The dirty mark stays: the frame push sends the Fill state, next in sequence because the dropped Fill used no number
+	const bool bPushed = Env->TickUntil(TEXT("the frame push of the kept dirty mark"), [Server, Channel, &Collected]()
+	{
+		Server->DrainStatePushes(Channel, Collected);
+		return Collected.Num() >= 1;
+	}, FMTFWaitOptions{ .MaxSeconds = 5.0 });
+	TEST_REQUIRE_TRUE(TEXT("a frame push arrived"), bPushed);
+	TEST_ASSERT_EQUAL_INT(TEXT("one frame push state"), Collected.Num(), 1);
+	FMTFStatePush_TestState Pushed;
+	TEST_REQUIRE_TRUE(TEXT("the frame push state unmarshals"), UnmarshalState(Collected[0], Pushed));
+	TEST_ASSERT_EQUAL_INT(TEXT("the frame push has the marker the dropped reply would have sent"), Pushed.Marker, 7);
+	TEST_ASSERT_EQUAL_INT(TEXT("the frame push is the first Fill after the subscribe"), Pushed.FillCount, BeginFillCount + 1);
+	TEST_ASSERT_TRUE(TEXT("the dropped Fill used no sequence number"), Collected[0].Sequence == (States[1].Sequence + 1));
+
+	Ops->EndChannel(Channel);
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, int32, GetStatePushCounter, int32, Which)
+
+int32 UMTFStatePush_ServerOps::GetStatePushCounter_Impl(int32 Which)
+{
+	// A query: its reply takes no snapshot, so it changes nothing it reads.
+	UE::MTF::SkipReplySnapshot();
+	if (Which == StatePushCounterDrops)
+	{
+		return GStatePushDropCount;
+	}
+	if (Which == StatePushCounterOutsideSkips)
+	{
+		return GStatePushOutsideSkips;
+	}
+	return (Which == StatePushCounterReplyFills) ? GStatePushFillsInReply : GStatePushFillsInPush;
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, BeginChannelWithEndlessOlder, FName, Channel)
+
+bool UMTFStatePush_ServerOps::BeginChannelWithEndlessOlder_Impl(FName Channel)
+{
+	TFunction<bool(void*)> FillOlder = [](void* OutState)
+	{
+		static_cast<FMTFStatePush_TestState*>(OutState)->Marker = 300 + (++GStatePushOlderSent);
+		return true;
+	};
+	return BeginTestChannel(Channel, 0.0, true, nullptr, true, MoveTemp(FillOlder));
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, OlderPendingMarkNextFrame, int32, OlderCount, int32, NewMarker)
+
+bool UMTFStatePush_ServerOps::OlderPendingMarkNextFrame_Impl(int32 OlderCount, int32 NewMarker)
+{
+	GStatePushOlderPending = OlderCount;
+	UE::MTF::SkipReplySnapshot();
+	ScheduleMarkNextFrame(NewMarker, false, 0, Cast<UMTFServerRole>(GetOuter()) != nullptr);
+	return true;
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, SkipReplyOp, int32, NewMarker, bool, bMarkDirty)
+
+bool UMTFStatePush_ServerOps::SkipReplyOp_Impl(int32 NewMarker, bool bMarkDirty)
+{
+	GStatePushMarker = NewMarker;
+	if (bMarkDirty)
+	{
+		GStatePushHandle.MarkDirty(false);
+	}
+	UE::MTF::SkipReplySnapshot();
+	return true;
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, DropInPushFillOp, int32, NewMarker)
+
+bool UMTFStatePush_ServerOps::DropInPushFillOp_Impl(int32 NewMarker)
+{
+	GStatePushDropInPushFill = true;
+	UE::MTF::SkipReplySnapshot();
+	ScheduleMarkNextFrame(NewMarker, false, 0, Cast<UMTFServerRole>(GetOuter()) != nullptr);
+	return true;
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, MarkNextFrameProbeEndFramePush, int32, NewMarker)
+
+bool UMTFStatePush_ServerOps::MarkNextFrameProbeEndFramePush_Impl(int32 NewMarker)
+{
+	const bool bInProcess = Cast<UMTFServerRole>(GetOuter()) != nullptr;
+	UE::MTF::GetLastEndFramePushSeconds(GStatePushProbeVisitBefore);
+	GStatePushProbeInProcess = bInProcess;
+	GStatePushProbeResult = -1;
+	GStatePushProbeArmed = true;
+	ScheduleMarkNextFrame(NewMarker, false, 0, bInProcess);
+	return true;
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, int32, ReadEndFrameProbe)
+
+int32 UMTFStatePush_ServerOps::ReadEndFrameProbe_Impl()
+{
+	UE::MTF::SkipReplySnapshot();
+	return GStatePushProbeResult;
+}
+
+void UMTFStatePush_E2E_OlderSnapshotsInFramePush::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* Ops = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	const FName Channel(TEXT("StatePush.OlderSnapshotsInFramePush"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+
+	TEST_REQUIRE_TRUE(TEXT("channel registered on the worker"), Ops->BeginChannelWithOlderPending(Channel));
+	TArray<FMTFStatePushPayload> States;
+	TEST_REQUIRE_TRUE(TEXT("the subscribe reply carries a state"), Server->DrainStatePushes(Channel, States) >= 1);
+	FMTFStatePush_TestState Begun;
+	TEST_REQUIRE_TRUE(TEXT("subscribe state unmarshals"), UnmarshalState(States.Last(), Begun));
+	const int32 BeginFillCount = Begun.FillCount;
+
+	// Two kept states are pending, the reply takes no snapshot and the mark comes from the next frame: only the frame push can carry them.
+	TEST_REQUIRE_TRUE(TEXT("the op ran"), Ops->OlderPendingMarkNextFrame(2, 5));
+	TArray<FMTFStatePushPayload> Collected;
+	int32 FirstBatchCount = 0;
+	const bool bPushed = Env->TickUntil(TEXT("the frame push with the older states"), [Server, Channel, &Collected, &FirstBatchCount]()
+	{
+		const int32 DrainedCount = Server->DrainStatePushes(Channel, Collected);
+		if ((FirstBatchCount == 0) && (DrainedCount > 0))
+		{
+			FirstBatchCount = DrainedCount;
+		}
+		return Collected.Num() >= 3;
+	}, FMTFWaitOptions{ .MaxSeconds = 5.0 });
+	TEST_REQUIRE_TRUE(TEXT("the older states and the Fill state arrived"), bPushed);
+	TEST_ASSERT_EQUAL_INT(TEXT("two older states and the Fill state"), Collected.Num(), 3);
+	TEST_ASSERT_EQUAL_INT(TEXT("all three arrived in one push"), FirstBatchCount, 3);
+	FMTFStatePush_TestState First;
+	FMTFStatePush_TestState Second;
+	FMTFStatePush_TestState Third;
+	TEST_REQUIRE_TRUE(TEXT("state 1 unmarshals"), UnmarshalState(Collected[0], First));
+	TEST_REQUIRE_TRUE(TEXT("state 2 unmarshals"), UnmarshalState(Collected[1], Second));
+	TEST_REQUIRE_TRUE(TEXT("state 3 unmarshals"), UnmarshalState(Collected[2], Third));
+	TEST_ASSERT_EQUAL_INT(TEXT("the first older state comes first"), First.Marker, 301);
+	TEST_ASSERT_EQUAL_INT(TEXT("the second older state follows"), Second.Marker, 302);
+	TEST_ASSERT_EQUAL_INT(TEXT("the Fill state comes last"), Third.Marker, 5);
+	TEST_ASSERT_EQUAL_INT(TEXT("an older state did not run Fill"), First.FillCount + Second.FillCount, 0);
+	TEST_ASSERT_EQUAL_INT(TEXT("the push is the first Fill after the subscribe"), Third.FillCount, BeginFillCount + 1);
+	TEST_ASSERT_TRUE(TEXT("sequences rise by one"), (Collected[1].Sequence == (Collected[0].Sequence + 1)) && (Collected[2].Sequence == (Collected[1].Sequence + 1)));
+	TEST_ASSERT_TRUE(TEXT("the states share the worker frame"), (Collected[0].WorkerFrame == Collected[2].WorkerFrame) && (Collected[1].WorkerFrame == Collected[2].WorkerFrame));
+
+	Ops->EndChannel(Channel);
+}
+
+void UMTFStatePush_E2E_FillOlderCapEndsVisit::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* Ops = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	const FName Channel(TEXT("StatePush.FillOlderCapEndsVisit"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+
+	// The cap warns where the visit runs: in this process for InProcess, in the worker's log for MultiProcess
+	const bool bInProcess = Server->IsA<UMTFServerRole_InProcess>();
+	if (bInProcess)
+	{
+		AddExpectedMessage(TEXT("FillOlder made"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1, /*bIsRegex=*/false);
+	}
+
+	// The subscribe reply is the visit: without the cap this op would not return.
+	TEST_REQUIRE_TRUE(TEXT("channel registered on the worker"), Ops->BeginChannelWithEndlessOlder(Channel));
+	TArray<FMTFStatePushPayload> States;
+	// The capped visit marks the channel again, so a frame push of the same kind can follow the reply (MultiProcess: possibly already in this drain); the reply's states come first.
+	TEST_REQUIRE_TRUE(TEXT("the reply carries the cap's number of older states and the Fill state"), Server->DrainStatePushes(Channel, States) >= (StatePushOlderCap + 1));
+	FMTFStatePush_TestState FirstOlder;
+	FMTFStatePush_TestState LastOlder;
+	FMTFStatePush_TestState Fill;
+	TEST_REQUIRE_TRUE(TEXT("first older state unmarshals"), UnmarshalState(States[0], FirstOlder));
+	TEST_REQUIRE_TRUE(TEXT("last older state unmarshals"), UnmarshalState(States[StatePushOlderCap - 1], LastOlder));
+	TEST_REQUIRE_TRUE(TEXT("Fill state unmarshals"), UnmarshalState(States[StatePushOlderCap], Fill));
+	TEST_ASSERT_EQUAL_INT(TEXT("the first older state"), FirstOlder.Marker, 301);
+	TEST_ASSERT_EQUAL_INT(TEXT("the last older state is the cap's"), LastOlder.Marker, (300 + StatePushOlderCap));
+	TEST_ASSERT_EQUAL_INT(TEXT("the Fill state comes last and ran Fill once"), Fill.FillCount, 1);
+	TEST_ASSERT_EQUAL_INT(TEXT("an older state did not run Fill"), LastOlder.FillCount, 0);
+	TEST_ASSERT_TRUE(TEXT("sequences rise by one"), States[StatePushOlderCap].Sequence == (States[0].Sequence + StatePushOlderCap));
+
+	Ops->EndChannel(Channel);
+}
+
+void UMTFStatePush_E2E_SkipReplySendsNoState::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* Ops = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	const FName Channel(TEXT("StatePush.SkipReplySendsNoState"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+
+	TEST_REQUIRE_TRUE(TEXT("channel registered on the worker"), Ops->BeginChannel(Channel, 0.0, true));
+	TArray<FMTFStatePushPayload> States;
+	TEST_REQUIRE_TRUE(TEXT("the subscribe reply carries a state"), Server->DrainStatePushes(Channel, States) >= 1);
+	const int32 ReplyFillsBefore = Ops->GetStatePushCounter(StatePushCounterReplyFills);
+
+	// The channel is clean, so no frame push follows: nothing can arrive
+	States.Reset();
+	TEST_REQUIRE_TRUE(TEXT("the skipping op ran"), Ops->SkipReplyOp(5, /*bMarkDirty*/ false));
+	TEST_ASSERT_EQUAL_INT(TEXT("a skipped reply carries no state"), Server->DrainStatePushes(Channel, States), 0);
+	TEST_ASSERT_EQUAL_INT(TEXT("a skipped reply ran no Fill"), Ops->GetStatePushCounter(StatePushCounterReplyFills), ReplyFillsBefore);
+
+	// The flag is spent by that reply
+	TEST_REQUIRE_EQUAL_INT(TEXT("SetMarker result"), Ops->SetMarker(6), 6);
+	TEST_REQUIRE_EQUAL_INT(TEXT("the next reply carries the state"), Server->DrainStatePushes(Channel, States), 1);
+	FMTFStatePush_TestState Replied;
+	TEST_REQUIRE_TRUE(TEXT("the reply state unmarshals"), UnmarshalState(States[0], Replied));
+	TEST_ASSERT_EQUAL_INT(TEXT("the reply state has the new marker"), Replied.Marker, 6);
+
+	Ops->EndChannel(Channel);
+}
+
+void UMTFStatePush_E2E_SkipReplyKeepsDirtyMark::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* Ops = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	const FName Channel(TEXT("StatePush.SkipReplyKeepsDirtyMark"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+
+	TEST_REQUIRE_TRUE(TEXT("channel registered on the worker"), Ops->BeginChannel(Channel, 0.0, true));
+	TArray<FMTFStatePushPayload> States;
+	TEST_REQUIRE_TRUE(TEXT("the subscribe reply carries a state"), Server->DrainStatePushes(Channel, States) >= 1);
+	const int64 SubscribeSequence = States.Last().Sequence;
+	const int32 ReplyFillsBefore = Ops->GetStatePushCounter(StatePushCounterReplyFills);
+	const int32 PushFillsBefore = Ops->GetStatePushCounter(StatePushCounterPushFills);
+
+	// The op marks the channel dirty and skips its reply: the mark stays and the frame push sends the state. The Fill counters tell it from a reply state.
+	TEST_REQUIRE_TRUE(TEXT("the skipping op ran"), Ops->SkipReplyOp(7, /*bMarkDirty*/ true));
+	TArray<FMTFStatePushPayload> Collected;
+	const bool bPushed = Env->TickUntil(TEXT("the frame push of the kept dirty mark"), [Server, Channel, &Collected]()
+	{
+		Server->DrainStatePushes(Channel, Collected);
+		return Collected.Num() >= 1;
+	}, FMTFWaitOptions{ .MaxSeconds = 5.0 });
+	TEST_REQUIRE_TRUE(TEXT("a frame push arrived"), bPushed);
+	TEST_ASSERT_EQUAL_INT(TEXT("one state"), Collected.Num(), 1);
+	FMTFStatePush_TestState Pushed;
+	TEST_REQUIRE_TRUE(TEXT("the frame push state unmarshals"), UnmarshalState(Collected[0], Pushed));
+	TEST_ASSERT_EQUAL_INT(TEXT("the frame push has the op's marker"), Pushed.Marker, 7);
+	TEST_ASSERT_TRUE(TEXT("the skipped reply used no sequence number"), Collected[0].Sequence == (SubscribeSequence + 1));
+	TEST_ASSERT_EQUAL_INT(TEXT("the skipped reply ran no Fill"), Ops->GetStatePushCounter(StatePushCounterReplyFills), ReplyFillsBefore);
+	TEST_ASSERT_EQUAL_INT(TEXT("the frame push ran Fill once"), Ops->GetStatePushCounter(StatePushCounterPushFills), (PushFillsBefore + 1));
+
+	Ops->EndChannel(Channel);
+}
+
+void UMTFStatePush_E2E_DropReplyFillOutsideReplyIgnored::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* Ops = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	const FName Channel(TEXT("StatePush.DropReplyFillOutsideReplyIgnored"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+
+	TEST_REQUIRE_TRUE(TEXT("channel registered on the worker"), Ops->BeginDropReplyFillChannel(Channel));
+	TArray<FMTFStatePushPayload> States;
+	TEST_REQUIRE_TRUE(TEXT("the subscribe reply carries a state"), Server->DrainStatePushes(Channel, States) >= 1);
+	const int64 SubscribeSequence = States.Last().Sequence;
+
+	// The Fill of the frame push calls DropReplyFill: ignored there, so the push still sends its state
+	TEST_REQUIRE_TRUE(TEXT("the op ran"), Ops->DropInPushFillOp(11));
+	TArray<FMTFStatePushPayload> Collected;
+	const bool bPushed = Env->TickUntil(TEXT("the frame push"), [Server, Channel, &Collected]()
+	{
+		Server->DrainStatePushes(Channel, Collected);
+		return Collected.Num() >= 1;
+	}, FMTFWaitOptions{ .MaxSeconds = 5.0 });
+	TEST_REQUIRE_TRUE(TEXT("the frame push arrived, DropReplyFill did not drop it"), bPushed);
+	TEST_REQUIRE_TRUE(TEXT("controller ticks after the frame push"), TickControllerFor(Env, 0.3));
+	Server->DrainStatePushes(Channel, Collected);
+	TEST_ASSERT_EQUAL_INT(TEXT("one state: the frame push"), Collected.Num(), 1);
+	FMTFStatePush_TestState Pushed;
+	TEST_REQUIRE_TRUE(TEXT("the frame push state unmarshals"), UnmarshalState(Collected[0], Pushed));
+	TEST_ASSERT_EQUAL_INT(TEXT("the frame push has the op's marker"), Pushed.Marker, 11);
+	TEST_ASSERT_TRUE(TEXT("the push is the next sequence"), Collected[0].Sequence == (SubscribeSequence + 1));
+	TEST_ASSERT_EQUAL_INT(TEXT("no reply Fill dropped"), Ops->GetStatePushCounter(StatePushCounterDrops), 0);
+
+	Ops->EndChannel(Channel);
+}
+
+void UMTFStatePush_E2E_FramePushFillIsNotReplySnapshot::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* Ops = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	const FName Channel(TEXT("StatePush.FramePushFillIsNotReplySnapshot"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+
+	TEST_REQUIRE_TRUE(TEXT("channel registered on the worker"), Ops->BeginChannel(Channel, 0.0, true));
+	TArray<FMTFStatePushPayload> Collected;
+	TEST_REQUIRE_TRUE(TEXT("the subscribe reply carries a state"), Server->DrainStatePushes(Channel, Collected) >= 1);
+	const int32 ReplyFillsBefore = Ops->GetStatePushCounter(StatePushCounterReplyFills);
+	const int32 PushFillsBefore = Ops->GetStatePushCounter(StatePushCounterPushFills);
+
+	// The op's own reply Fill runs as a reply snapshot; the Fill of the push that follows the mark does not
+	TEST_REQUIRE_TRUE(TEXT("the mark is scheduled"), Ops->SetMarkerNextFrame(5, false));
+	// The op reply's state arrives first, so wait for the push Fill itself (the counter query skips its own reply snapshot)
+	const int32 PushFillsWanted = PushFillsBefore + 1;
+	const bool bPushed = Env->TickUntil(TEXT("the frame push Fill"), [Ops, PushFillsWanted]()
+	{
+		return Ops->GetStatePushCounter(StatePushCounterPushFills) >= PushFillsWanted;
+	}, FMTFWaitOptions{ .MaxSeconds = 5.0 });
+	TEST_REQUIRE_TRUE(TEXT("a frame push Fill ran"), bPushed);
+	TEST_ASSERT_EQUAL_INT(TEXT("the op reply Fill ran as a reply snapshot"), Ops->GetStatePushCounter(StatePushCounterReplyFills), (ReplyFillsBefore + 1));
+	TEST_ASSERT_EQUAL_INT(TEXT("the frame push Fill did not"), Ops->GetStatePushCounter(StatePushCounterPushFills), (PushFillsBefore + 1));
+
+	Ops->EndChannel(Channel);
+}
+
+void UMTFStatePush_E2E_EndFramePushIsTimed::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* Ops = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	const FName Channel(TEXT("StatePush.EndFramePushIsTimed"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+
+	TEST_REQUIRE_TRUE(TEXT("channel registered on the worker"), Ops->BeginChannel(Channel, 0.0, true));
+	TArray<FMTFStatePushPayload> Collected;
+	TEST_REQUIRE_TRUE(TEXT("the subscribe reply carries a state"), Server->DrainStatePushes(Channel, Collected) >= 1);
+
+	// The Fill of the frame push reads the last visit's number and seconds one frame later, when that visit is done
+	TEST_REQUIRE_TRUE(TEXT("the probe is armed"), Ops->MarkNextFrameProbeEndFramePush(5));
+	Collected.Reset();
+	const bool bPushed = Env->TickUntil(TEXT("the frame push"), [Server, Channel, &Collected]()
+	{
+		Server->DrainStatePushes(Channel, Collected);
+		return Collected.Num() >= 1;
+	}, FMTFWaitOptions{ .MaxSeconds = 5.0 });
+	TEST_REQUIRE_TRUE(TEXT("a frame push arrived"), bPushed);
+	TEST_REQUIRE_TRUE(TEXT("controller ticks past the next frame"), TickControllerFor(Env, 0.3));
+	TEST_ASSERT_EQUAL_INT(TEXT("the push visit was counted and timed (1), not 0 or unread (-1)"), Ops->ReadEndFrameProbe(), 1);
+
+	Ops->EndChannel(Channel);
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, SkipAndCallClientOp, int32, ClientMarker)
+
+bool UMTFStatePush_ServerOps::SkipAndCallClientOp_Impl(int32 ClientMarker)
+{
+	UE::MTF::SkipReplySnapshot();
+	UMTFStatePush_ClientOps* ClientOps = GStatePushClientOps.Get();
+	if (ClientOps == nullptr)
+	{
+		return false;
+	}
+	ClientOps->SetMarker(ClientMarker);
+	return true;
+}
+
+MTF_DEFINE_SERVER_OPERATION(UMTFStatePush_ServerOps, bool, SkipOutsideOpNextFrame)
+
+bool UMTFStatePush_ServerOps::SkipOutsideOpNextFrame_Impl()
+{
+	GStatePushOutsideSkips = 0;
+	RunNextFrame([]()
+	{
+		UE::MTF::SkipReplySnapshot();
+		++GStatePushOutsideSkips;
+	}, Cast<UMTFServerRole>(GetOuter()) != nullptr);
+	return true;
+}
+
+void UMTFStatePush_E2E_DeferredSkipStaysWithItsOp::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* Ops = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	const FName Channel(TEXT("StatePush.DeferredSkipStaysWithItsOp"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+
+	TEST_REQUIRE_TRUE(TEXT("channel registered on the worker"), Ops->BeginChannel(Channel, 0.0, true));
+	TArray<FMTFStatePushPayload> States;
+	TEST_REQUIRE_TRUE(TEXT("the subscribe reply carries a state"), Server->DrainStatePushes(Channel, States) >= 1);
+
+	// The op skips its reply and parks it until marker 6. No other op may run before SetMarker(5): it would take a leaked flag instead.
+	TFuture<FMTFOpReplyResult> Pending = Server->RunInlineAsync(MTF_OP(TEXT("skip then defer until marker 6")), [](UWorld*) -> bool
+	{
+		UE::MTF::SkipReplySnapshot();
+		UE::MTF::FMTFDeferOptions Options;
+		Options.TimeoutSeconds = 10.0;
+		Options.Label = TEXT("DeferredSkipStaysWithItsOp");
+		return UE::MTF::DeferReplyUntil([]() -> bool { return GStatePushMarker == 6; }, Options);
+	});
+	const bool bAcked = Env->TickUntil(TEXT("deferral ack"), []() -> bool { return UE::MTF::Private::GetControllerDeferExtraSeconds() > 0.0; }, FMTFWaitOptions{ .MaxSeconds = 4.0 });
+	TEST_REQUIRE_TRUE(TEXT("the worker parked the skipping reply"), bAcked);
+
+	States.Reset();
+	TEST_REQUIRE_EQUAL_INT(TEXT("SetMarker result"), Ops->SetMarker(5), 5);
+	TEST_REQUIRE_EQUAL_INT(TEXT("the op run while the skipping reply is parked carries its snapshot"), Server->DrainStatePushes(Channel, States), 1);
+	FMTFStatePush_TestState Replied;
+	TEST_REQUIRE_TRUE(TEXT("the reply state unmarshals"), UnmarshalState(States[0], Replied));
+	TEST_ASSERT_EQUAL_INT(TEXT("the reply state has the new marker"), Replied.Marker, 5);
+	// A frame push can still land in a drain, so the reply Fill count tells whether the deferred reply took a snapshot.
+	// The release op skips its own reply, so the parked reply is the only reply that can Fill after this read.
+	const int32 ReplyFillsBefore = Ops->GetStatePushCounter(StatePushCounterReplyFills);
+	TEST_REQUIRE_TRUE(TEXT("the release op ran"), Ops->SkipReplyOp(6, /*bMarkDirty*/ false));
+
+	const bool bCompleted = Env->TickUntil(TEXT("the deferred reply"), [&Pending]() -> bool { return Pending.IsReady(); }, FMTFWaitOptions{ .MaxSeconds = 5.0 });
+	TEST_REQUIRE_TRUE(TEXT("the deferred reply arrived"), bCompleted);
+	TEST_ASSERT_TRUE(TEXT("the deferred op succeeded"), Pending.Get().bSucceeded);
+	TEST_ASSERT_EQUAL_INT(TEXT("the deferred reply keeps its skip and runs no reply Fill"), Ops->GetStatePushCounter(StatePushCounterReplyFills), ReplyFillsBefore);
+
+	Ops->EndChannel(Channel);
+}
+
+void UMTFStatePush_IP_SkipInServerOpKeepsClientReply::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* ServerOps = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	UMTFStatePush_ClientOps* ClientOps = RequireClientOps<UMTFStatePush_ClientOps>(Client);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	const FName Channel(TEXT("StatePush.IP.SkipInServerOpKeepsClientReply"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	TEST_REQUIRE_TRUE(TEXT("client supports state push"), Client->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+	DiscardStatePushes(Client, Channel);
+
+	TEST_REQUIRE_TRUE(TEXT("server channel registered"), ServerOps->BeginMarkerChannel(Channel, 11));
+	TEST_REQUIRE_TRUE(TEXT("client channel registered under the same name"), ClientOps->BeginMarkerChannel(Channel, 22));
+	DiscardStatePushes(Server, Channel);
+	DiscardStatePushes(Client, Channel);
+
+	GStatePushClientOps = ClientOps;
+	ON_SCOPE_EXIT
+	{
+		GStatePushClientOps.Reset();
+	};
+
+	TEST_REQUIRE_TRUE(TEXT("the server op called the client op"), ServerOps->SkipAndCallClientOp(5));
+	TArray<FMTFStatePushPayload> ServerStates;
+	TArray<FMTFStatePushPayload> ClientStates;
+	Server->DrainStatePushes(Channel, ServerStates);
+	Client->DrainStatePushes(Channel, ClientStates);
+	TEST_ASSERT_EQUAL_INT(TEXT("the client op's reply carries its own snapshot"), OnlyStateMarker(ClientStates), 22);
+	TEST_ASSERT_EQUAL_INT(TEXT("the skipping server op's reply carries none"), ServerStates.Num(), 0);
+
+	ServerOps->EndChannel(Channel);
+	ClientOps->EndChannel(Channel);
+}
+
+void UMTFStatePush_E2E_SkipOutsideOpIgnored::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* Ops = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	// The ignored call warns; on MultiProcess the warning stays in the worker log
+	AddExpectedMessage(TEXT("called outside an op: ignored"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1, /*bIsRegex=*/false);
+
+	const FName Channel(TEXT("StatePush.SkipOutsideOpIgnored"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+
+	TEST_REQUIRE_TRUE(TEXT("channel registered on the worker"), Ops->BeginChannel(Channel, 0.0, true));
+	TEST_REQUIRE_TRUE(TEXT("the outside call is scheduled"), Ops->SkipOutsideOpNextFrame());
+	DiscardStatePushes(Server, Channel);
+	TEST_REQUIRE_TRUE(TEXT("controller ticks past the next frame"), TickControllerFor(Env, 0.3));
+
+	// The first op after the outside call: an old leaked flag would skip this reply
+	TArray<FMTFStatePushPayload> States;
+	TEST_REQUIRE_EQUAL_INT(TEXT("SetMarker result"), Ops->SetMarker(6), 6);
+	TEST_REQUIRE_EQUAL_INT(TEXT("the next reply carries its snapshot"), Server->DrainStatePushes(Channel, States), 1);
+	FMTFStatePush_TestState Replied;
+	TEST_REQUIRE_TRUE(TEXT("the reply state unmarshals"), UnmarshalState(States[0], Replied));
+	TEST_ASSERT_EQUAL_INT(TEXT("the reply state has the new marker"), Replied.Marker, 6);
+	TEST_ASSERT_EQUAL_INT(TEXT("the outside call ran once, before SetMarker"), Ops->GetStatePushCounter(StatePushCounterOutsideSkips), 1);
+
+	Ops->EndChannel(Channel);
+}
+
+void UMTFStatePush_E2E_FillOlderBacklogContinues::RunTest_E2E_Implementation(UMTFEnv* Env, UMTFServerRole* Server, UMTFClientRole* Client)
+{
+	UMTFStatePush_ServerOps* Ops = RequireServerOps<UMTFStatePush_ServerOps>(Server);
+	if (HasFatalFailure())
+	{
+		return;
+	}
+
+	const FName Channel(TEXT("StatePush.FillOlderBacklogContinues"));
+	TEST_REQUIRE_TRUE(TEXT("server supports state push"), Server->SupportsStatePush());
+	DiscardStatePushes(Server, Channel);
+
+	// The first visit hits the cap and warns where it runs: in this process for InProcess, in the worker's log for MultiProcess
+	const bool bInProcess = Server->IsA<UMTFServerRole_InProcess>();
+	if (bInProcess)
+	{
+		AddExpectedMessage(TEXT("FillOlder made"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1, /*bIsRegex=*/false);
+	}
+
+	TEST_REQUIRE_TRUE(TEXT("channel registered on the worker"), Ops->BeginChannelWithOlderPending(Channel));
+	TArray<FMTFStatePushPayload> States;
+	TEST_REQUIRE_TRUE(TEXT("the subscribe reply carries a state"), Server->DrainStatePushes(Channel, States) >= 1);
+
+	// More older states are pending than one visit takes, and the only mark comes from the next frame: the first visit stops at the cap and must mark the channel again, or the rest is never sent.
+	constexpr int32 OlderCount = 300;
+	constexpr int32 FillMarker = 5;
+	constexpr int32 ExpectedCount = OlderCount + 2;
+	TEST_REQUIRE_TRUE(TEXT("the op ran"), Ops->OlderPendingMarkNextFrame(OlderCount, FillMarker));
+	TArray<FMTFStatePushPayload> Collected;
+	const bool bPushed = Env->TickUntil(TEXT("the frame pushes with all older states"), [Server, Channel, &Collected]()
+	{
+		Server->DrainStatePushes(Channel, Collected);
+		return Collected.Num() >= ExpectedCount;
+	}, FMTFWaitOptions{ .MaxSeconds = 5.0 });
+	TEST_ASSERT_EQUAL_INT(TEXT("the older states and one Fill state per visit, nothing more"), Collected.Num(), ExpectedCount);
+	TEST_REQUIRE_TRUE(TEXT("all older states and both Fill states arrived"), bPushed);
+
+	bool bOlderInOrder = true;
+	bool bSequencesContiguous = true;
+	int32 OlderStateCount = 0;
+	int32 FillStateCount = 0;
+	for (int32 Index = 0; Index < Collected.Num(); ++Index)
+	{
+		FMTFStatePush_TestState State;
+		TEST_REQUIRE_TRUE(TEXT("state unmarshals"), UnmarshalState(Collected[Index], State));
+		bSequencesContiguous = bSequencesContiguous && (Collected[Index].Sequence == (Collected[0].Sequence + Index));
+		if (State.Marker == FillMarker)
+		{
+			++FillStateCount;
+			continue;
+		}
+		++OlderStateCount;
+		bOlderInOrder = bOlderInOrder && (State.Marker == (300 + OlderStateCount));
+	}
+	TEST_ASSERT_EQUAL_INT(TEXT("every older state arrived"), OlderStateCount, OlderCount);
+	TEST_ASSERT_TRUE(TEXT("the older states have markers 301 to 600, in order"), bOlderInOrder);
+	TEST_ASSERT_EQUAL_INT(TEXT("one Fill state per visit"), FillStateCount, 2);
+	TEST_ASSERT_TRUE(TEXT("sequences rise by one"), bSequencesContiguous);
+
+	// The first visit sent the cap's number of older states, then its Fill state; the rest followed in the second visit
+	FMTFStatePush_TestState FirstFill;
+	FMTFStatePush_TestState LastState;
+	TEST_REQUIRE_TRUE(TEXT("first Fill state unmarshals"), UnmarshalState(Collected[StatePushOlderCap], FirstFill));
+	TEST_REQUIRE_TRUE(TEXT("last state unmarshals"), UnmarshalState(Collected.Last(), LastState));
+	TEST_ASSERT_EQUAL_INT(TEXT("the first visit ended with its Fill state after the cap's older states"), FirstFill.Marker, FillMarker);
+	TEST_ASSERT_EQUAL_INT(TEXT("the second visit ended with its Fill state"), LastState.Marker, FillMarker);
+
 	Ops->EndChannel(Channel);
 }
