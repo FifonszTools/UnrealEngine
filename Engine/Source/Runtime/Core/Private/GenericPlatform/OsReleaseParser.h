@@ -11,7 +11,8 @@ namespace UE::Core::Private
 {
 
 /**
- * Parses the KEY=VALUE lines of an os-release(5) style file.
+ * Parses the KEY=VALUE lines of an os-release(5) style file, with shell-style quoting and escaping.
+ * Variable expansion is not supported. Malformed lines, including line continuations and concatenated quoted strings, are skipped.
  */
 TMap<FString, FString> ParseOsReleaseLines(TConstArrayView<FString> Lines);
 
