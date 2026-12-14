@@ -51,13 +51,6 @@ static TAutoConsoleVariable<int32> CVarLumenIrradianceFieldNumProbesToTraceBudge
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
-static TAutoConsoleVariable<int32> CVarLumenIrradianceFieldNumFramesToKeepCachedProbes(
-	TEXT("r.Lumen.IrradianceFieldGather.NumFramesToKeepCachedProbes"),
-	2,
-	TEXT("Number of frames to keep unused probes in cache. Higher values enable more reuse between frames, but can overflow the probe atlas during quick camera movements."),
-	ECVF_Scalability | ECVF_RenderThreadSafe
-);
-
 int32 GLumenIrradianceFieldGridResolution = 64;
 FAutoConsoleVariableRef CVarLumenIrradianceFieldResolution(
 	TEXT("r.Lumen.IrradianceFieldGather.GridResolution"),
@@ -110,14 +103,6 @@ FAutoConsoleVariableRef CVarLumenIrradianceFieldShortRangeAORadius(
 	TEXT("r.Lumen.IrradianceFieldGather.ShortRangeAORadius"),
 	GLumenIrradianceFieldShortRangeAORadius,
 	TEXT("Radius of ShortRangeAO, in pixels"),
-	ECVF_RenderThreadSafe
-);
-
-int32 GLumenIrradianceFieldStats = 0;
-FAutoConsoleVariableRef CVarLumenIrradianceFieldStats(
-	TEXT("r.Lumen.IrradianceFieldGather.RadianceCache.Stats"),
-	GLumenIrradianceFieldStats,
-	TEXT("GPU print out Radiance Cache update stats."),
 	ECVF_RenderThreadSafe
 );
 
@@ -234,8 +219,6 @@ namespace LumenIrradianceFieldGather
 		Parameters.IrradianceProbeResolution = GLumenIrradianceFieldProbeIrradianceResolution;
 		Parameters.OcclusionProbeResolution = Parameters.RadianceProbeResolution;
 		Parameters.NumProbesToTraceBudget = CVarLumenIrradianceFieldNumProbesToTraceBudget.GetValueOnRenderThread();
-		Parameters.RadianceCacheStats = GLumenIrradianceFieldStats;
-		Parameters.NumFramesToKeepCachedProbes = FMath::Max(CVarLumenIrradianceFieldNumFramesToKeepCachedProbes.GetValueOnRenderThread(), 0);
 		return Parameters;
 	}
 

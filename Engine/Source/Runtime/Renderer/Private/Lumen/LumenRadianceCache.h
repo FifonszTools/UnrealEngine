@@ -131,6 +131,8 @@ namespace LumenRadianceCache
 	FIntPoint GetProbeAtlasResolutionInProbes(uint32 RequestedResolution);
 
 	FRDGBufferSRVRef GetProbeValidSRV(FRDGBuilder& GraphBuilder, FRDGBufferRef InProbeValid);
+
+	bool ShouldPrintStats(const FViewInfo& View, const FRadianceCacheState& RadianceCacheState);
 }
 
 extern void MarkUsedProbesForVisualize(FRDGBuilder& GraphBuilder, const FViewInfo& View, const class LumenRadianceCache::FRadianceCacheMarkParameters& RadianceCacheMarkParameters, ERDGPassFlags ComputePassFlags = ERDGPassFlags::Compute);

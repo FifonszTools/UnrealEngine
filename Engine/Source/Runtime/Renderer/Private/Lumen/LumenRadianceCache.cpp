@@ -113,10 +113,17 @@ static TAutoConsoleVariable<float> CVarLumenRadianceCacheMaxFramesAccumulated(
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
+static TAutoConsoleVariable<int32> CVarLumenRadianceCacheNumFramesToKeepCachedProbes(
+	TEXT("r.Lumen.RadianceCache.NumFramesToKeepCachedProbes"),
+	8,
+	TEXT("Number of frames to keep unused probes in cache. Higher values enable more reuse between frames, but too high values will cause filtering from stale probes."),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
 namespace LumenRadianceCache
 {
 	// Must match LumenRadianceCacheUpdate.ush
-	constexpr uint32 PRIORITY_HISTOGRAM_SIZE = 16;
+	constexpr uint32 PRIORITY_HISTOGRAM_SIZE = 32;
 	constexpr uint32 PROBES_TO_UPDATE_TRACE_COST_STRIDE = 2;
 
 	constexpr EPixelFormat EncodedAllocatedProbeDataFormat = PF_R32G32_UINT;
@@ -130,7 +137,7 @@ namespace LumenRadianceCache
 		RadianceCacheInputs.ProbeTMinScale = 1.0f;
 		RadianceCacheInputs.IrradianceProbeResolution = 0;
 		RadianceCacheInputs.InvClipmapFadeSize = 1.0f;
-		RadianceCacheInputs.NumFramesToKeepCachedProbes = 0;
+		RadianceCacheInputs.NumFramesToKeepCachedProbes = FMath::Max(CVarLumenRadianceCacheNumFramesToKeepCachedProbes.GetValueOnRenderThread(), 0);
 		return RadianceCacheInputs;
 	}
 
@@ -610,19 +617,6 @@ class FSelectMaxPriorityBucketCS : public FGlobalShader
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
 		return DoesPlatformSupportLumenGI(Parameters.Platform);
-	}
-
-	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
-	{
-		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
-		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE"), GetGroupSize());
-	}
-
-public:
-
-	static uint32 GetGroupSize()
-	{
-		return 1;
 	}
 };
 
@@ -2705,7 +2699,7 @@ void UpdateRadianceCaches(
 
 			const int32 MaxNumProbes = RadianceCacheInputs.ProbeAtlasResolutionInProbes.X * RadianceCacheInputs.ProbeAtlasResolutionInProbes.Y;
 
-			if (RadianceCacheInputs.RadianceCacheStats != 0)
+			if (LumenRadianceCache::ShouldPrintStats(View, RadianceCacheState))
 			{
 				ShaderPrint::SetEnabled(true);
 

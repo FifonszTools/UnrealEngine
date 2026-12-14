@@ -4,7 +4,7 @@
 #define PROBE_FRAME_INDEX_NEVER_TRACED 0
 
 // Must match LumenRadianceCache.cpp
-#define PRIORITY_HISTOGRAM_SIZE 16
+#define PRIORITY_HISTOGRAM_SIZE 32
 #define MAX_UPDATE_BUCKET_STRIDE 2				// [MaxBucketIndex; ProbeTraceCostFromMaxBucket]
 #define PROBES_TO_UPDATE_TRACE_COST_STRIDE 2	// [ProbeTraceCost; ProbeTraceCostFromMaxBucket]
 
@@ -62,8 +62,8 @@ uint2 EncodeAllocatedProbeData(FAllocatedProbeData In)
 	BitFieldSetU32(Out[0], In.ClipmapIndex, 3, 24);
 	BitFieldSetU32(Out[0], In.NumAdaptiveProbes, 3, 27);
 	BitFieldSetU32(Out[0], In.bValid ? 1 : 0, 1, 31);
-	BitFieldSetU32(Out[1], In.PriorityBucketIndex, 4, 0);
-	BitFieldSetU32(Out[1], EncodeProbeTraceCost(In.ProbeTraceCost), 1, 4);
+	BitFieldSetU32(Out[1], In.PriorityBucketIndex, 5, 0);
+	BitFieldSetU32(Out[1], EncodeProbeTraceCost(In.ProbeTraceCost), 1, 5);
 	return Out;
 }
 
@@ -74,8 +74,8 @@ FAllocatedProbeData DecodeAllocatedProbeData(uint2 In)
 	Out.ClipmapIndex = BitFieldExtractU32(In[0], 3, 24);
 	Out.NumAdaptiveProbes = BitFieldExtractU32(In[0], 3, 27);
 	Out.bValid = (In[0] & (1u << 31)) != 0;
-	Out.PriorityBucketIndex = BitFieldExtractU32(In[1], 4, 0);
-	Out.ProbeTraceCost = DecodeProbeTraceCost(BitFieldExtractU32(In[1], 1, 4));
+	Out.PriorityBucketIndex = BitFieldExtractU32(In[1], 5, 0);
+	Out.ProbeTraceCost = DecodeProbeTraceCost(BitFieldExtractU32(In[1], 1, 5));
 	return Out;
 }
 
