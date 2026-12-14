@@ -2084,8 +2084,11 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeSkeletalMeshFactory::End
 		UE::Interchange::FFactoryCommon::ApplyReimportStrategyToAsset(SkeletalMesh, PreviousNode, CurrentNode, SkeletalMeshFactoryNode);
 	}
 
-	// Build Settings from the import dialog (or the Used Group) takes precedence over the one above.
-	UInterchangeMeshUtilities::ApplySkeletalMeshBuildSettings(*SkeletalMesh, Arguments);
+	// Build Settings from the import dialog (or the Used Group) takes precedence over the one above (we're still preserving the strategy).
+	if (!ImportAssetObjectData.bIsReImport || SkeletalMeshFactoryNode->GetReimportStrategyFlags() != EReimportStrategyFlags::ApplyNoProperties)
+	{
+		UInterchangeMeshUtilities::ApplySkeletalMeshBuildSettings(*SkeletalMesh, Arguments);
+	}
 
 	//For UAnimSequences we also have to check the existance of USkeletalMeshes not just USkeletons.
 	// (USkeletalMesh creation can fail while USkeletons can succeed still)

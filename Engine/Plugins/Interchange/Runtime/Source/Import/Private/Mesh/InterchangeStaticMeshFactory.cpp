@@ -832,8 +832,11 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::EndIm
 		}
 	}
 
-	// Build Settings from the import dialog (or the Used Group) takes precedence over the one above.
-	UInterchangeMeshUtilities::ApplyStaticMeshBuildSettings(*StaticMesh, Arguments);
+	// Build Settings from the import dialog (or the Used Group) takes precedence over the one above (we're still preserving the strategy).
+	if (!Arguments.ReimportObject || StaticMeshFactoryNode->GetReimportStrategyFlags() != EReimportStrategyFlags::ApplyNoProperties)
+	{
+		UInterchangeMeshUtilities::ApplyStaticMeshBuildSettings(*StaticMesh, Arguments);
+	}
 
 	//Let's now re-generate the previous collisions with their properties, only the extents will be updated	
 	if(bReimport)
