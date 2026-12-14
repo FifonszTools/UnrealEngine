@@ -10,29 +10,24 @@
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
 #endif
-#include "MaterialExpressionAppendVector.generated.h"
+#include "MaterialExpressionFrac.generated.h"
 
 #if WITH_EDITOR
-UCLASS(MinimalAPI, collapsecategories, hidecategories=Object)
-class UMaterialExpressionAppendVector : public UMaterialExpression
+UCLASS(MinimalAPI, collapsecategories, hidecategories=Object, Partial, ScriptPackage=Engine)
+class UMaterialExpressionFrac : public UMaterialExpression
 {
 	GENERATED_BODY()
 
 public:
 
 	UPROPERTY()
-	FExpressionInput A;
-
-	UPROPERTY()
-	FExpressionInput B;
+	FExpressionInput Input;
 
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
-
 };
 #endif // WITH_EDITOR
 

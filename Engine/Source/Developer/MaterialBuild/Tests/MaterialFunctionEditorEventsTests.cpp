@@ -225,6 +225,26 @@ TEST_CASE("MaterialBuild::FunctionEditorEvents::LoadFixups", "[MaterialBuild][Fu
 	CHECK_FALSE(Function->HasFlippedCoordinates());
 }
 
+TEST_CASE("MaterialBuild::FunctionEditorEvents::DroppedExpressions", "[MaterialBuild][FunctionExpressions]")
+{
+	// An expression whose class is gone loads as null. Without Engine (GIsEditor is false here), the load still drops it and
+	// marks the function as not loaded correctly, so materials calling it fail translation instead of silently losing a node.
+	REQUIRE_FALSE(GIsEditor);
+	TStrongObjectPtr<UMaterialFunction> Function(NewTestFunction());
+	UMaterialExpressionFunctionOutput* Output = AddOutput(*Function, TEXT("Result"));
+	Function->GetEditorOnlyData()->ExpressionCollection.Expressions.Add(nullptr);
+	const FGuid StateIdBefore = Function->StateId;
+
+	Function->SetFlags(RF_NeedPostLoad);
+	Function->ConditionalPostLoad();
+
+	const TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions = Function->GetExpressions();
+	REQUIRE(Expressions.Num() == 1);
+	CHECK(Expressions[0] == Output);
+	CHECK_FALSE(Function->GetPartial<FMaterialFunctionBuildData>().bAllExpressionsLoadedCorrectly);
+	CHECK(Function->StateId != StateIdBefore);
+}
+
 } // namespace UE::MaterialBuild::Tests
 
 #endif // WITH_LOW_LEVEL_TESTS && UE_LLT_WITH_OWN_TEST_INITIALIZATION && WITH_EDITOR

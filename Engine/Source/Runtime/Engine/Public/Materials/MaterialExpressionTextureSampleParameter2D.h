@@ -6,7 +6,11 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionTextureSampleParameter.h"
+#endif
+
 #include "MaterialExpressionTextureSampleParameter2D.generated.h"
 
 #define UE_API ENGINE_API

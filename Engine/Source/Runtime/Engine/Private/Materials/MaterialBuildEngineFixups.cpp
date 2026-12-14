@@ -30,7 +30,6 @@
 #include "Materials/MaterialExpressionSubstrate.h"
 #include "Materials/MaterialExpressionTangentOutput.h"
 #include "Materials/MaterialExpressionTextureCollectionParameter.h"
-#include "Materials/MaterialExpressionTextureSampleParameter.h"
 #include "Materials/MaterialExpressionThinTranslucentMaterialOutput.h"
 #include "Materials/MaterialExpressionTransform.h"
 #include "Materials/MaterialExpressionVolumetricAdvancedMaterialInput.h"
@@ -53,6 +52,7 @@
 #include "Materials/MaterialExpressionCustomOutput.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionTextureSampleParameter.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialInterfaceEditorOnlyData.h"
 #endif

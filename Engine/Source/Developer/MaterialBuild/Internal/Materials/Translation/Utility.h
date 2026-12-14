@@ -81,6 +81,9 @@ UE_API MIR::FValueRef BuildParameterValue(FMaterialEmitter& Em, UMaterialExpress
 // Outputs Op applied to the values of the inputs A and B, whose constants ConstA and ConstB stand in for an input that is not connected.
 UE_API void BuildBinaryOperatorWithDefaults(FMaterialEmitter& Em, MIR::EOperator Op, const FExpressionInput* A, float ConstA, const FExpressionInput* B, float ConstB);
 
+// Outputs the ternary Op applied to the values of the inputs A, B and C, with ConstA, ConstB and ConstC standing in for an input that is not connected.
+UE_API void BuildTernaryOperatorWithDefaults(FMaterialEmitter& Em, MIR::EOperator Op, const FExpressionInput* A, float ConstA, const FExpressionInput* B, float ConstB, const FExpressionInput* C, float ConstC);
+
 } // namespace MaterialTranslation
 
 #undef UE_API

@@ -12,7 +12,7 @@
 #endif
 #include "MaterialExpressionClamp.generated.h"
 
-UENUM()
+UENUM(ScriptPackage=Engine)
 enum EClampMode : int
 {
 	CMODE_Clamp,
@@ -21,7 +21,7 @@ enum EClampMode : int
 };
 
 #if WITH_EDITOR
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionClamp : public UMaterialExpression
 {
 	GENERATED_BODY()
@@ -53,7 +53,6 @@ public:
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 };

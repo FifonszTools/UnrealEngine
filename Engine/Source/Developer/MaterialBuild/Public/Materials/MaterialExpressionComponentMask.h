@@ -12,8 +12,10 @@
 #endif // WITH_EDITOR
 #include "MaterialExpressionComponentMask.generated.h"
 
+#define UE_API MATERIALBUILD_API
+
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionComponentMask : public UMaterialExpression
 {
 	GENERATED_BODY()
@@ -38,12 +40,16 @@ public:
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FText GetKeywords() const override { return FText::FromString(TEXT("component mask")); }
 	//~ End UMaterialExpression Interface
+
+	/** The caption text of a mask that keeps the given channels, such as "( R G )". */
+	static UE_API FString GetMaskText(const bool bR, const bool bG, const bool bB, const bool bA);
 };
 #endif // WITH_EDITOR
+
+#undef UE_API
 
 
 

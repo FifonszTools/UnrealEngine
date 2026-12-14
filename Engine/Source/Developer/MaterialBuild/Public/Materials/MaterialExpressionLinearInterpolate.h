@@ -9,37 +9,42 @@
 #if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
-#endif
-#include "MaterialExpressionDivide.generated.h"
+#endif // WITH_EDITOR
+#include "MaterialExpressionLinearInterpolate.generated.h"
 
 #if WITH_EDITOR
-UCLASS(MinimalAPI)
-class UMaterialExpressionDivide : public UMaterialExpression
+UCLASS(MinimalAPI, Partial, ScriptPackage=Engine)
+class UMaterialExpressionLinearInterpolate : public UMaterialExpression
 {
 	GENERATED_BODY()
 
 public:
-
 	UPROPERTY(meta = (RequiredInput = "false", ToolTip = "Defaults to 'ConstA' if not specified"))
 	FExpressionInput A;
 
 	UPROPERTY(meta = (RequiredInput = "false", ToolTip = "Defaults to 'ConstB' if not specified"))
 	FExpressionInput B;
 
+	UPROPERTY(meta = (RequiredInput = "false", ToolTip = "Defaults to 'ConstAlpha' if not specified"))
+	FExpressionInput Alpha;
+
 	/** only used if A is not hooked up */
-	UPROPERTY(EditAnywhere, Category=MaterialExpressionDivide, meta=(OverridingInputProperty = "A"))
-	float ConstA = 1.0f;
+	UPROPERTY(EditAnywhere, Category=MaterialExpressionLinearInterpolate, meta=(OverridingInputProperty = "A"))
+	float ConstA = 0.0f;
 
 	/** only used if B is not hooked up */
-	UPROPERTY(EditAnywhere, Category=MaterialExpressionDivide, meta=(OverridingInputProperty = "B"))
-	float ConstB = 2.0f;
+	UPROPERTY(EditAnywhere, Category=MaterialExpressionLinearInterpolate, meta=(OverridingInputProperty = "B"))
+	float ConstB = 1.0f;
+
+	/** only used if Alpha is not hooked up */
+	UPROPERTY(EditAnywhere, Category=MaterialExpressionLinearInterpolate, meta=(OverridingInputProperty = "Alpha"))
+	float ConstAlpha = 0.5f;
 
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	virtual FText GetKeywords() const override {return FText::FromString(TEXT("/"));}
+	virtual FText GetKeywords() const override {return FText::FromString(TEXT("lerp"));}
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

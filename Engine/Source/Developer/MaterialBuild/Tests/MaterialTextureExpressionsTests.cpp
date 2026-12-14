@@ -6,12 +6,15 @@
 #if WITH_LOW_LEVEL_TESTS && UE_LLT_WITH_OWN_TEST_INITIALIZATION && WITH_EDITOR
 
 #include "Engine/Texture2D.h"
+#include "Engine/TextureCube.h"
 #include "MaterialBuildTestEngineHost.h"
+#include "MaterialParameterExpressionTestTypes.h"
 #include "MaterialTranslationTestHelpers.h"
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/MaterialExpressionTextureBase.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureSample.h"
+#include "Materials/MaterialExpressionTextureSampleParameter.h"
 #include "Misc/ScopeExit.h"
 #include "TestHarness.h"
 #include "UObject/StrongObjectPtr.h"
@@ -44,6 +47,87 @@ TEST_CASE("MaterialBuild::TextureExpressions::The classes keep their Engine path
 	CHECK(UMaterialExpressionTextureBase::StaticClass()->GetPathName() == TEXT("/Script/Engine.MaterialExpressionTextureBase"));
 	CHECK(UMaterialExpressionTextureSample::StaticClass()->GetPathName() == TEXT("/Script/Engine.MaterialExpressionTextureSample"));
 	CHECK(UMaterialExpressionTextureCoordinate::StaticClass()->GetPathName() == TEXT("/Script/Engine.MaterialExpressionTextureCoordinate"));
+	CHECK(UMaterialExpressionTextureSampleParameter::StaticClass()->GetPathName() == TEXT("/Script/Engine.MaterialExpressionTextureSampleParameter"));
+}
+
+TEST_CASE("MaterialBuild::TextureExpressions::A texture parameter is named after its parameter and sets only its own value", "[MaterialBuild][TextureExpressions]")
+{
+	const TStrongObjectPtr<UMaterial> Material = NewMaterial();
+	UMaterialBuildTestTextureParameter* Parameter = AddExpression<UMaterialBuildTestTextureParameter>(*Material);
+	Parameter->ParameterName = TEXT("Albedo");
+
+	CHECK(Parameter->bIsParameterExpression);
+	TArray<FString> Captions;
+	Parameter->GetCaption(Captions);
+	CHECK(Captions == TArray<FString>{ TEXT("Texture Param"), TEXT("'Albedo'") });
+	CHECK(Parameter->GetEditableName() == TEXT("Albedo"));
+	CHECK(Parameter->MatchesSearchQuery(TEXT("lbe")));
+	Parameter->SetEditableName(TEXT("Detail"));
+	CHECK(Parameter->ParameterName == FName(TEXT("Detail")));
+
+	const TStrongObjectPtr<UTexture2D> Texture = NewColorTexture();
+	CHECK_FALSE(Parameter->SetParameterValue(TEXT("Other"), Texture.Get(), EMaterialExpressionSetParameterValueFlags::None));
+	CHECK(Parameter->Texture == nullptr);
+	CHECK(Parameter->SetParameterValue(TEXT("Detail"), Texture.Get(), EMaterialExpressionSetParameterValueFlags::None));
+	CHECK(Parameter->Texture == Texture.Get());
+
+	// The base class takes no texture, and has no default texture to set.
+	FString Message;
+	CHECK_FALSE(Parameter->UMaterialExpressionTextureSampleParameter::TextureIsValid(Texture.Get(), Message));
+	CHECK(Message == TEXT("Invalid texture type"));
+	Parameter->Texture = nullptr;
+	Parameter->SetDefaultTexture();
+	CHECK(Parameter->Texture == nullptr);
+}
+
+TEST_CASE("MaterialBuild::TextureExpressions::A texture parameter reads its texture from the material's parameters", "[MaterialBuild][TextureExpressions][Translation]")
+{
+	FDefaultTranslatorsGuard DefaultTranslators;
+	const TStrongObjectPtr<UTexture2D> Texture = NewColorTexture();
+
+	const TStrongObjectPtr<UMaterial> Material = NewMaterial();
+	UMaterialBuildTestTextureParameter* Parameter = AddExpression<UMaterialBuildTestTextureParameter>(*Material);
+	Parameter->ParameterName = TEXT("Albedo");
+	Parameter->Texture = Texture.Get();
+	Parameter->SamplerType = SAMPLERTYPE_Color;
+	Material->GetEditorOnlyData()->BaseColor.Connect(0, Parameter);
+
+	const FTranslation Translation = Translate(*Material);
+	INFO(Translation.AllErrors());
+	INFO(Translation.MaterialSource);
+	REQUIRE(Translation.bSucceeded);
+	CHECK(Translation.MaterialSource.Contains(TEXT("Texture2DSampleBias(__Material_UB__.Texture2D_0, __Material_UB__.Texture2D_0Sampler, _0, View.MaterialTextureMipBias)")));
+	const auto& Entries = Translation.UniformTable.TextureParameters[(uint32)EMaterialTextureParameterType::Standard2D];
+	REQUIRE(Entries.Num() == 1);
+	CHECK(Entries[0].ParameterInfo.GetName() == FName(TEXT("Albedo")));
+
+	// A connected coordinate replaces the constant channel.
+	UMaterialExpressionTextureCoordinate* Coordinate = AddExpression<UMaterialExpressionTextureCoordinate>(*Material);
+	Coordinate->CoordinateIndex = 2;
+	Parameter->Coordinates.Connect(0, Coordinate);
+	const FTranslation Connected = Translate(*Material);
+	INFO(Connected.AllErrors());
+	REQUIRE(Connected.bSucceeded);
+	// The material template reads channel 2 elsewhere, so the sample shows as more reads of it: the coordinates and, for the
+	// manipulated coordinates of a parameter, their derivatives.
+	auto CountChannel2Reads = [](const FString& Source)
+	{
+		int32 Count = 0;
+		for (int32 Index = Source.Find(TEXT("Parameters.TexCoords[2]")); Index != INDEX_NONE; Index = Source.Find(TEXT("Parameters.TexCoords[2]"), ESearchCase::CaseSensitive, ESearchDir::FromStart, Index + 1))
+		{
+			++Count;
+		}
+		return Count;
+	};
+	CHECK(CountChannel2Reads(Connected.MaterialSource) > CountChannel2Reads(Translation.MaterialSource));
+
+	// A texture the subclass rejects fails with the subclass's message.
+	const TStrongObjectPtr<UTextureCube> Cube(NewObject<UTextureCube>(GetTransientPackage(), NAME_None, RF_Transient));
+	Parameter->Texture = Cube.Get();
+	const FTranslation Mismatched = Translate(*Material);
+	CHECK_FALSE(Mismatched.bSucceeded);
+	INFO(Mismatched.AllErrors());
+	CHECK(Mismatched.HasError(TEXT("Test parameter requires Texture2D")));
 }
 
 TEST_CASE("MaterialBuild::TextureExpressions::A legacy sampler type follows the texture's compression settings and sRGB flag", "[MaterialBuild][TextureExpressions]")

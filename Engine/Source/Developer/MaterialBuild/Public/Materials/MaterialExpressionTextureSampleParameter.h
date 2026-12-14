@@ -12,13 +12,13 @@
 #endif
 #include "MaterialExpressionTextureSampleParameter.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 class UTexture;
 struct FMaterialParameterInfo;
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, abstract, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, abstract, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionTextureSampleParameter : public UMaterialExpressionTextureSample
 {
 	GENERATED_UCLASS_BODY()
@@ -40,7 +40,6 @@ class UMaterialExpressionTextureSampleParameter : public UMaterialExpressionText
 
 	//~ Begin UMaterialExpression Interface
 	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
-	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	UE_API virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
 	virtual bool CanRenameNode() const override { return true; }
@@ -99,6 +98,13 @@ class UMaterialExpressionTextureSampleParameter : public UMaterialExpressionText
 	{
 		return ExpressionGUID;
 	}
+
+protected:
+	/** Emits the sample of the texture parameter, with an error when TextureIsValid rejects the texture. */
+	UE_API void BuildTextureSampleParameter(FMaterialEmitter& Emitter);
+
+	/** Like BuildTextureSampleParameter, but requires a connected Coordinates input, which cube, array and volume samples need. */
+	UE_API void BuildTextureSampleParameterWithCoordinatesInput(FMaterialEmitter& Emitter);
 };
 #endif // WITH_EDITOR
 

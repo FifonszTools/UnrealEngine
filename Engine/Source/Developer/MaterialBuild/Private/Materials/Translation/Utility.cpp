@@ -136,6 +136,14 @@ void MaterialTranslation::BuildBinaryOperatorWithDefaults(FMaterialEmitter& Em, 
 	Em.Output(0, Em.Operator(Op, AVal, BVal));
 }
 
+void MaterialTranslation::BuildTernaryOperatorWithDefaults(FMaterialEmitter& Em, MIR::EOperator Op, const FExpressionInput* A, float ConstA, const FExpressionInput* B, float ConstB, const FExpressionInput* C, float ConstC)
+{
+	MIR::FValueRef AVal = Em.InputDefaultFloat(A, ConstA);
+	MIR::FValueRef BVal = Em.InputDefaultFloat(B, ConstB);
+	MIR::FValueRef CVal = Em.InputDefaultFloat(C, ConstC);
+	Em.Output(0, Em.Operator(Op, AVal, BVal, CVal));
+}
+
 ERHIFeatureLevel::Type MaterialTranslation::GetFeatureLevelToCompile(EShaderPlatform ShaderPlatform, ERHIFeatureLevel::Type FeatureLevel)
 {
 	// Preview platforms use their parent's material logic.

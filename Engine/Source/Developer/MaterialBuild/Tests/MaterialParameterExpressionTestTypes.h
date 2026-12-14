@@ -3,7 +3,10 @@
 
 #pragma once
 
+#include "Engine/Texture.h"
+#include "MaterialValueType.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionTextureSampleParameter.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
 
 #include "MaterialParameterExpressionTestTypes.generated.h"
@@ -33,4 +36,25 @@ class UMaterialBuildTestAtlasPositionParameter : public UMaterialExpressionScala
 
 public:
 	virtual bool IsUsedAsAtlasPosition() const override { return true; }
+};
+
+/**
+ * A texture sample parameter that takes 2D textures, for the MaterialBuild tests. Outside these tests Engine's 2D texture
+ * parameter is one, and the tests don't link Engine.
+ */
+UCLASS()
+class UMaterialBuildTestTextureParameter : public UMaterialExpressionTextureSampleParameter
+{
+	GENERATED_BODY()
+
+public:
+	virtual bool TextureIsValid(UTexture* InTexture, FString& OutMessage) override
+	{
+		if (!InTexture || !(InTexture->GetMaterialType() & MCT_Texture2D))
+		{
+			OutMessage = TEXT("Test parameter requires Texture2D");
+			return false;
+		}
+		return true;
+	}
 };

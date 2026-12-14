@@ -112,10 +112,11 @@ void FMaterialFunctionEditorEvents::PostLoadEditorOnly()
 
 	BuildData.bAllExpressionsLoadedCorrectly = true;
 
-	if (GIsEditor && EditorOnly)
+	if (EditorOnly)
 	{
 		// Go over all expressions in the collection and invalidate the function if a null expression is found. Then
-		// remove the null expression from the array.
+		// remove the null expression from the array. This runs in every process that loads editor-only data, such as a
+		// cook without Engine, like the material path does, so a dropped expression is never silent.
 		int32 NumDropped = 0;
 		for (int32 Index = 0; Index < EditorOnly->ExpressionCollection.Expressions.Num();)
 		{

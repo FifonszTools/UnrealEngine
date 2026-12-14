@@ -10,11 +10,11 @@
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionAdd.generated.h"
+#include "MaterialExpressionSubtract.generated.h"
 
 #if WITH_EDITOR
-UCLASS(MinimalAPI)
-class UMaterialExpressionAdd : public UMaterialExpression
+UCLASS(MinimalAPI, Partial, ScriptPackage=Engine)
+class UMaterialExpressionSubtract : public UMaterialExpression
 {
 	GENERATED_BODY()
 
@@ -27,22 +27,19 @@ public:
 	FExpressionInput B;
 
 	/** only used if A is not hooked up */
-	UPROPERTY(EditAnywhere, Category=MaterialExpressionAdd, meta=(OverridingInputProperty = "A"))
-	float ConstA = 0.0f;
+	UPROPERTY(EditAnywhere, Category=MaterialExpressionSubtract, meta=(OverridingInputProperty = "A"))
+	float ConstA = 1.0f;
 
 	/** only used if B is not hooked up */
-	UPROPERTY(EditAnywhere, Category=MaterialExpressionAdd, meta=(OverridingInputProperty = "B"))
+	UPROPERTY(EditAnywhere, Category=MaterialExpressionSubtract, meta=(OverridingInputProperty = "B"))
 	float ConstB = 1.0f;
+
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	virtual FText GetKeywords() const override {return FText::FromString(TEXT("+"));}
-	virtual FText GetCreationName() const override { return FText::FromString(TEXT("Add")); }
-
+	virtual FText GetKeywords() const override {return FText::FromString(TEXT("-"));}
 	//~ End UMaterialExpression Interface
-
 };
 #endif // WITH_EDITOR
 

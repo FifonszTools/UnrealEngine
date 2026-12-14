@@ -307,6 +307,7 @@
 using FValueRef = MIR::FValueRef;
 using MaterialTranslation::BuildBinaryOperatorWithDefaults;
 using MaterialTranslation::BuildParameterValue;
+using MaterialTranslation::BuildTernaryOperatorWithDefaults;
 
 /* Material builtin values emission */
 
@@ -1086,44 +1087,11 @@ void UMaterialExpressionRuntimeVirtualTextureReplace::Build(FMaterialEmitter& Em
 	}
 }
 
-void UMaterialExpressionAppendVector::Build(FMaterialEmitter& Em)
-{
-	FValueRef AVal = Em.CheckIsScalarOrVector(Em.Input(&A));
-	FValueRef BVal = Em.CheckIsScalarOrVector(Em.TryInput(&B));
-
-	// Compatibility mode: like legacy, a connected input with no value gives no value.
-	if (!AVal || Em.IsValueMissing(&B, BVal))
-	{
-		return;
-	}
-
-	// AppendVector promotes all non-LWC inputs to float.
-	MIR::EScalarKind ResultKind = (AVal->Type.IsDouble() || (BVal && BVal->Type.IsDouble())) ? MIR::EScalarKind::Double : MIR::EScalarKind::Float;
-	AVal = Em.CastToScalarKind(AVal, ResultKind);
-	BVal = Em.CastToScalarKind(BVal, ResultKind);
-	Em.Output(0, BVal ? Em.Vector(AVal, BVal) : AVal);
-}
-
 /* Unary Operators */
-
-void UMaterialExpressionAbs::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Abs(Em.Input(&Input)));
-}
 
 void UMaterialExpressionCeil::Build(FMaterialEmitter& Em)
 {
 	Em.Output(0, Em.Ceil(Em.Input(&Input)));
-}
-
-void UMaterialExpressionFloor::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Floor(Em.Input(&Input)));
-}
-
-void UMaterialExpressionFrac::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Frac(Em.Input(&Input)));
 }
 
 void UMaterialExpressionLength::Build(FMaterialEmitter& Em)
@@ -1213,56 +1181,6 @@ void UMaterialExpressionArctangentFast::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Operator(MIR::UO_ATanFast, Em.Input(&Input)));
 }
 
-void UMaterialExpressionComponentMask::Build(FMaterialEmitter& Em)
-{
-	FValueRef Value = Em.Input(&Input);
-
-	MIR::FSwizzleMask Mask;
-	if (R)
-	{
-		Mask.Append(MIR::EVectorComponent::X);
-	}
-	if (G)
-	{
-		Mask.Append(MIR::EVectorComponent::Y);
-	}
-	if (B)
-	{
-		Mask.Append(MIR::EVectorComponent::Z);
-	}
-	if (A)
-	{
-		Mask.Append(MIR::EVectorComponent::W);
-	}
-
-	// Treat scalar input with multi-component mask as a splat.
-	if (Value.IsValid() && Value->Type.IsScalar())
-	{
-		for (int32 Index = 0; Index < Mask.NumComponents; ++Index)
-		{
-			Mask.Components[Index] = MIR::EVectorComponent::X;
-		}
-	}
-
-	Em.Output(0, Em.Swizzle(Value, Mask));
-}
-
-static FValueRef PositiveClampedPow(FMaterialEmitter& Em, FValueRef Base, FValueRef Exponent)
-{
-	FValueRef PrimitiveBase = Em.CheckIsPrimitive(Base);
-	return Em.Select(
-				Em.LessThanOrEquals(PrimitiveBase, Em.ConstantFloat(2.980233e-8f)),
-				Em.ConstantZeroLike(PrimitiveBase),
-				Em.Pow(PrimitiveBase, Exponent));
-}
-
-void UMaterialExpressionPower::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, PositiveClampedPow(Em, 
-					 				Em.Input(&Base),
-					 				Em.InputDefaultFloat(&Exponent, ConstExponent)));
-}
-
 static FValueRef GetTrigonometricInputWithPeriod(FMaterialEmitter& Em, const FExpressionInput* Input, float Period)
 {
 	// Get input after checking it has primitive type.
@@ -1287,11 +1205,6 @@ void UMaterialExpressionSine::Build(FMaterialEmitter& Em)
 void UMaterialExpressionTangent::Build(FMaterialEmitter& Em)
 {
 	Em.Output(0, Em.Tan(GetTrigonometricInputWithPeriod(Em, &Input, Period)));
-}
-
-void UMaterialExpressionSaturate::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Saturate(Em.Input(&Input)));
 }
 
 void UMaterialExpressionSign::Build(FMaterialEmitter& Em)
@@ -1345,22 +1258,6 @@ void UMaterialExpressionFmod::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Fmod(Em.Input(&A), Em.Input(&B)));
 }
 
-void UMaterialExpressionAdd::Build(FMaterialEmitter& Em)
-{ 
-	BuildBinaryOperatorWithDefaults(Em, MIR::BO_Add, &A, ConstA, &B, ConstB);
-}
-
-void UMaterialExpressionSubtract::Build(FMaterialEmitter& Em)
-{
-	BuildBinaryOperatorWithDefaults(Em, MIR::BO_Subtract, &A, ConstA, &B, ConstB);
-}
-
-void UMaterialExpressionDivide::Build(FMaterialEmitter& Em)
-{
-	// Fast divide is the default behavior of the legacy translator, for all divides
-	BuildBinaryOperatorWithDefaults(Em, MIR::BO_DivideFast, &A, ConstA, &B, ConstB);
-}
-
 void UMaterialExpressionMax::Build(FMaterialEmitter& Em)
 {
 	BuildBinaryOperatorWithDefaults(Em, MIR::BO_Max, &A, ConstA, &B, ConstB);
@@ -1379,11 +1276,6 @@ void UMaterialExpressionModulo::Build(FMaterialEmitter& Em)
 void UMaterialExpressionStep::Build(FMaterialEmitter& Em)
 {
 	BuildBinaryOperatorWithDefaults(Em, MIR::BO_Step, &Y, ConstY, &X, ConstX);
-}
-
-void UMaterialExpressionDotProduct::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Dot(Em.Input(&A), Em.Input(&B)));
 }
 
 void UMaterialExpressionCrossProduct::Build(FMaterialEmitter& Em)
@@ -1410,17 +1302,6 @@ void UMaterialExpressionEyeAdaptationInverse::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Multiply(LightValue, MultiplierValue));
 }
 
-void UMaterialExpressionOneMinus::Build(FMaterialEmitter& Em)
-{
-	// Default input to zero if not connected, then get it as a primitive.
-	FValueRef Value = Em.CheckIsPrimitive(Em.InputDefaultFloat(&Input, 0.0f));
-
-	// Make a "One" value of the same type and dimension as input's.
-	FValueRef One = Em.ConstantOneLike(Value);
-
-	// And flow the subtraction out of the expression's only output.
-	Em.Output(0, Em.Subtract(One, Value));
-}
 
 void UMaterialExpressionIfThenElse::Build(FMaterialEmitter& Em)
 {
@@ -1792,49 +1673,20 @@ void UMaterialExpressionAntialiasedTextureMask::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Add(Em.Divide(Top, TexDDLength), ThresholdConst));
 }
 
-static void BuildTextureSampleParameter(FMaterialEmitter& Em, UMaterialExpressionTextureSampleParameter* Expr)
-{
-	FString ErrorMessage;
-	if (!Expr->TextureIsValid(Expr->Texture, ErrorMessage))
-	{
-		UE_MIR_ERROR(Em, TEXT("%s"), *ErrorMessage);
-	}
-
-	FValueRef ParameterValue = BuildParameterValue(Em, Expr, { .SamplerType = Expr->SamplerType });
-	UE_MIR_CHECK(Em, ParameterValue);
-
-	// Named parameter nodes ignore the AutomaticViewMipBias pin and use the property (legacy parity)
-	const bool bHasParameterName = Expr->GetParameterName().IsValid() && !Expr->GetParameterName().IsNone();
-	Expr->BuildTextureSampleExpression(Em, ParameterValue, Expr->SamplerType, /*bMarkPotentiallyManipulateTexCoords=*/true, /*bAutomaticViewMipBiasFromProperty=*/bHasParameterName);
-}
-
-void UMaterialExpressionTextureSampleParameter::Build(FMaterialEmitter& Em)
-{
-	BuildTextureSampleParameter(Em, this);
-}
-
-static void BuildTextureSampleParameterWithCoordinatesInput(FMaterialEmitter& Em, UMaterialExpressionTextureSampleParameter* Expr)
-{
-	// Cubemap, 2DArray, and Volume sampling requires coordinates input specified
-	FValueRef CoordinatesValue = Em.Input(&Expr->Coordinates);
-	UE_MIR_CHECK(Em, CoordinatesValue);
-
-	BuildTextureSampleParameter(Em, Expr);
-}
 
 void UMaterialExpressionTextureSampleParameterCube::Build(FMaterialEmitter& Em)
 {
-	BuildTextureSampleParameterWithCoordinatesInput(Em, this);
+	BuildTextureSampleParameterWithCoordinatesInput(Em);
 }
 
 void UMaterialExpressionTextureSampleParameter2DArray::Build(FMaterialEmitter& Em)
 {
-	BuildTextureSampleParameterWithCoordinatesInput(Em, this);
+	BuildTextureSampleParameterWithCoordinatesInput(Em);
 }
 
 void UMaterialExpressionTextureSampleParameterVolume::Build(FMaterialEmitter& Em)
 {
-	BuildTextureSampleParameterWithCoordinatesInput(Em, this);
+	BuildTextureSampleParameterWithCoordinatesInput(Em);
 }
 
 void UMaterialExpressionTextureObjectParameter::Build(FMaterialEmitter& Em)
@@ -2755,29 +2607,6 @@ void UMaterialExpressionTransformPosition::Build(FMaterialEmitter& Em)
 	BuildTransformVector(Em, &Input, TransformSourceBasis, TransformDestBasis, bIsPositionTransform, PeriodicWorldTileSizeValue, FirstPersonInterpolationAlphaValue);
 }
 
-void UMaterialExpressionClamp::Build(FMaterialEmitter& Em)
-{
-	FValueRef InputValue = Em.Input(&Input);
-	FValueRef MinValue = Em.InputDefaultFloat(&Min, MinDefault);
-	FValueRef MaxValue = Em.InputDefaultFloat(&Max, MaxDefault);
-
-	FValueRef OutputValue = nullptr;
-	if (ClampMode == CMODE_Clamp)
-	{
-		OutputValue = Em.Clamp(InputValue, MinValue, MaxValue);
-	}
-	else if (ClampMode == CMODE_ClampMin)
-	{
-		OutputValue = Em.Max(InputValue, MinValue);
-	}
-	else if (ClampMode == CMODE_ClampMax)
-	{
-		OutputValue = Em.Min(InputValue, MaxValue);
-	}
-
-	Em.Output(0, OutputValue);
-}
-
 void UMaterialExpressionClip::Build(FMaterialEmitter& Em)
 {
 	// Not Inline: the discard must run once, where it is emitted, not at every use of Value.
@@ -2832,14 +2661,6 @@ void UMaterialExpressionClip::Build(FMaterialEmitter& Em)
 	UE_MIR_CHECK(Em, ThresholdValue);
 
 	Em.Output(0, Em.Extern<FClipExtern>({ NumComponents }, ValueValue, ThresholdValue));
-}
-
-void BuildTernaryArithmeticOperator(FMaterialEmitter& Em, MIR::EOperator Op, FExpressionInput* A, float ConstA, FExpressionInput* B, float ConstB, FExpressionInput* C, float ConstC)
-{
-	FValueRef ValueA = Em.InputDefaultFloat(A, ConstA);
-	FValueRef ValueB = Em.InputDefaultFloat(B, ConstB);
-	FValueRef ValueC = Em.InputDefaultFloat(C, ConstC);
-	Em.Output(0, Em.Operator(Op, ValueA, ValueB, ValueC));
 }
 
 void UMaterialExpressionColorRamp::Build(FMaterialEmitter& Em)
@@ -2984,14 +2805,9 @@ void UMaterialExpressionInverseLinearInterpolate::Build(FMaterialEmitter& Em)
 	Em.Output(0, Result);
 }
 
-void UMaterialExpressionLinearInterpolate::Build(FMaterialEmitter& Em)
-{
-	BuildTernaryArithmeticOperator(Em, MIR::TO_Lerp, &A, ConstA, &B, ConstB, &Alpha, ConstAlpha);
-}
-
 void UMaterialExpressionSmoothStep::Build(FMaterialEmitter& Em)
 {
-	BuildTernaryArithmeticOperator(Em, MIR::TO_Smoothstep, &Min, ConstMin, &Max, ConstMax, &Value, ConstValue);
+	BuildTernaryOperatorWithDefaults(Em, MIR::TO_Smoothstep, &Min, ConstMin, &Max, ConstMax, &Value, ConstValue);
 }
 
 void UMaterialExpressionConvert::Build(FMaterialEmitter& Em)

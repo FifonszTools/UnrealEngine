@@ -79,23 +79,38 @@
 #include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialAttributesAggregate.h"
 #include "Materials/MaterialBuildExpressionTranslation.h"
+#include "Materials/MaterialExpressionAbs.h"
+#include "Materials/MaterialExpressionAdd.h"
+#include "Materials/MaterialExpressionAppendVector.h"
+#include "Materials/MaterialExpressionClamp.h"
 #include "Materials/MaterialExpressionComment.h"
+#include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
+#include "Materials/MaterialExpressionDivide.h"
+#include "Materials/MaterialExpressionDotProduct.h"
 #include "Materials/MaterialExpressionExternalCodeBase.h"
+#include "Materials/MaterialExpressionFloor.h"
+#include "Materials/MaterialExpressionFrac.h"
 #include "Materials/MaterialExpressionFunctionInput.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
+#include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionNamedReroute.h"
+#include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionParameter.h"
+#include "Materials/MaterialExpressionPower.h"
 #include "Materials/MaterialExpressionReroute.h"
 #include "Materials/MaterialExpressionRerouteBase.h"
+#include "Materials/MaterialExpressionSaturate.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureBase.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureSample.h"
+#include "Materials/MaterialExpressionTextureSampleParameter.h"
 #include "Materials/MaterialExpressionTextureSampleTranslation.h"
 #include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
@@ -105,11 +120,8 @@
 #include "Shader/ShaderValueCodegen.h"
 #endif
 
-#include "Materials/MaterialExpressionAbs.h"
 #include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
 #include "Materials/MaterialExpressionActorPositionWS.h"
-#include "Materials/MaterialExpressionAdd.h"
-#include "Materials/MaterialExpressionAppendVector.h"
 #include "Materials/MaterialExpressionArccosine.h"
 #include "Materials/MaterialExpressionArccosineFast.h"
 #include "Materials/MaterialExpressionArcsine.h"
@@ -130,13 +142,11 @@
 #include "Materials/MaterialExpressionCameraVectorWS.h"
 #include "Materials/MaterialExpressionCeil.h"
 #include "Materials/MaterialExpressionChannelMaskParameter.h"
-#include "Materials/MaterialExpressionClamp.h"
 #include "Materials/MaterialExpressionClip.h"
 #include "Materials/MaterialExpressionCollectionParameter.h"
 #include "Materials/MaterialExpressionCollectionTransform.h"
 #include "Materials/MaterialExpressionColorRamp.h"
 #include "Materials/MaterialExpressionComposite.h"
-#include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionConstant2Vector.h"
 #include "Materials/MaterialExpressionConstant4Vector.h"
 #include "Materials/MaterialExpressionConstantBiasScale.h"
@@ -159,8 +169,6 @@
 #include "Materials/MaterialExpressionDistance.h"
 #include "Materials/MaterialExpressionDistanceCullFade.h"
 #include "Materials/MaterialExpressionDistanceFieldsRenderingSwitch.h"
-#include "Materials/MaterialExpressionDivide.h"
-#include "Materials/MaterialExpressionDotProduct.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
 #include "Materials/MaterialExpressionPrimitiveData.h"
 #include "Materials/MaterialExpressionCloudLayer.h"
@@ -169,13 +177,11 @@
 #include "Materials/MaterialExpressionFeatureLevelSwitch.h"
 #include "Materials/MaterialExpressionDataDrivenShaderPlatformInfoSwitch.h"
 #include "Materials/MaterialExpressionRequiredSamplersSwitch.h"
-#include "Materials/MaterialExpressionFloor.h"	
-#include "Materials/MaterialExpressionFloatToUInt.h"	
+#include "Materials/MaterialExpressionFloatToUInt.h"
 #include "Materials/MaterialExpressionFmod.h"
 #include "Materials/MaterialExpressionFontSignedDistance.h"
 #include "Materials/MaterialExpressionFontSample.h"
 #include "Materials/MaterialExpressionFontSampleParameter.h"
-#include "Materials/MaterialExpressionFrac.h"
 #include "Materials/MaterialExpressionFresnel.h"
 #include "Materials/MaterialExpressionGIReplace.h"
 #include "Materials/MaterialExpressionRayTracingQualitySwitch.h"
@@ -194,7 +200,6 @@
 #include "Materials/MaterialExpressionPrecomputedAOMask.h"
 #include "Materials/MaterialExpressionLightmassReplace.h"
 #include "Materials/MaterialExpressionLightVector.h"
-#include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionRgbToHsv.h"
 #include "Materials/MaterialExpressionHsvToRgb.h"
 #include "Materials/MaterialExpressionExponential.h"
@@ -220,7 +225,6 @@
 #include "Materials/MaterialExpressionObjectPositionWS.h"
 #include "Materials/MaterialExpressionObjectRadius.h"
 #include "Materials/MaterialExpressionBounds.h"
-#include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionPanner.h"
 #include "Materials/MaterialExpressionPinBase.h"
 #include "Materials/MaterialExpressionPreSkinnedLocalBounds.h"
@@ -250,7 +254,6 @@
 #include "Materials/MaterialExpressionPixelDepth.h"
 #include "Materials/MaterialExpressionPixelNormalWS.h"
 #include "Materials/MaterialExpressionPostVolumeUserFlagTest.h"
-#include "Materials/MaterialExpressionPower.h"
 #include "Materials/MaterialExpressionPreSkinnedNormal.h"
 #include "Materials/MaterialExpressionPreSkinnedPosition.h"
 #include "Materials/MaterialExpressionQualitySwitch.h"
@@ -265,7 +268,6 @@
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSampleParameter.h"
 #include "Materials/MaterialExpressionVirtualTextureFeatureSwitch.h"
-#include "Materials/MaterialExpressionSaturate.h"
 #include "Materials/MaterialExpressionSceneColor.h"
 #include "Materials/MaterialExpressionSceneDepth.h"
 #include "Materials/MaterialExpressionSceneDepthWithoutWater.h"
@@ -287,7 +289,6 @@
 #include "Materials/MaterialExpressionStaticBool.h"
 #include "Materials/MaterialExpressionStaticSwitch.h"
 #include "Materials/MaterialExpressionStep.h"
-#include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTangent.h"
 #include "Materials/MaterialExpressionTangentOutput.h"
 #include "Materials/MaterialExpressionTemporalSobol.h"
@@ -297,7 +298,6 @@
 #include "Materials/MaterialExpressionParticleSubUVProperties.h"
 #include "Materials/MaterialExpressionTextureCollection.h"
 #include "Materials/MaterialExpressionTextureCollectionParameter.h"
-#include "Materials/MaterialExpressionTextureSampleParameter.h"
 #include "Materials/MaterialExpressionTextureObjectFromCollection.h"
 #include "Materials/MaterialExpressionTextureObjectParameter.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
@@ -1654,88 +1654,43 @@ int32 UMaterialExpressionMeshPaintTextureReplace::Compile(class FMaterialCompile
 //
 //  UMaterialExpressionTextureSampleParameter
 //
-UMaterialExpressionTextureSampleParameter::UMaterialExpressionTextureSampleParameter(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionTextureSampleParameterTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	bIsParameterExpression = true;
-	bShowTextureInputPin = false;
-}
+	UMaterialExpressionTextureSampleParameter& Parameter = GetOwner();
 
-int32 UMaterialExpressionTextureSampleParameter::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
 	FString ErrorMessage;
-	if (!TextureIsValid(Texture, ErrorMessage))
+	if (!Parameter.TextureIsValid(Parameter.Texture, ErrorMessage))
 	{
-		return UE::Materials::CompilerError(*this, Compiler, *ErrorMessage);
+		return UE::Materials::CompilerError(Parameter, Compiler, *ErrorMessage);
 	}
 
 	FString SamplerTypeError;
-	if (!MaterialExpressionUtils::VerifySamplerType(Compiler->GetShaderPlatform(), Compiler->GetTargetPlatform(), Texture, SamplerType, SamplerTypeError))
+	if (!MaterialExpressionUtils::VerifySamplerType(Compiler->GetShaderPlatform(), Compiler->GetTargetPlatform(), Parameter.Texture, Parameter.SamplerType, SamplerTypeError))
 	{
 		return Compiler->Errorf(TEXT("%s"), *SamplerTypeError);
 	}
 
-	FMaterialExpressionTextureSampleTranslation& Translation = GetPartial<FMaterialExpressionTextureSampleTranslation>();
-	if (!ParameterName.IsValid() || ParameterName.IsNone())
+	if (!Parameter.ParameterName.IsValid() || Parameter.ParameterName.IsNone())
 	{
-		return Translation.FMaterialExpressionTextureSampleTranslation::Compile(Compiler, OutputIndex);
+		return FMaterialExpressionTextureSampleTranslation::Compile(Compiler, OutputIndex);
 	}
 
-	if (Coordinates.GetTracedInput().Expression)
+	if (Parameter.Coordinates.GetTracedInput().Expression)
 	{
 		Compiler->SetPotentiallyManipulateTexCoords();
 	}
 
 	return CompileTextureSample(
 		Compiler,
-		Texture,
-		Coordinates.GetTracedInput().Expression ? Coordinates.Compile(Compiler) : Compiler->TextureCoordinate(ConstCoordinate, false, false),
-		SamplerType,
-		ParameterName,
-		Translation.CompileMipValue0(Compiler),
-		Translation.CompileMipValue1(Compiler),
-		MipValueMode,
-		SamplerSource,
-		AutomaticViewMipBias);
-}
-
-void UMaterialExpressionTextureSampleParameter::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Texture Param")); 
-	OutCaptions.Add(FString::Printf(TEXT("'%s'"), *ParameterName.ToString()));
-}
-
-void UMaterialExpressionTextureSampleParameter::ValidateParameterName(const bool bAllowDuplicateName)
-{
-	ValidateParameterNameInternal(this, Material, bAllowDuplicateName);
-}
-
-bool UMaterialExpressionTextureSampleParameter::SetParameterValue(FName InParameterName, UTexture* InValue, EMaterialExpressionSetParameterValueFlags Flags)
-{
-	if (InParameterName == ParameterName)
-	{
-		if (Texture != InValue)
-		{
-			Texture = InValue;
-			if (EnumHasAnyFlags(Flags, EMaterialExpressionSetParameterValueFlags::SendPostEditChangeProperty))
-			{
-				SendPostEditChangeProperty(this, GET_MEMBER_NAME_STRING_CHECKED(ThisClass, Texture));
-			}
-		}
-		return true;
-	}
-	return false;
-}
-
-bool UMaterialExpressionTextureSampleParameter::TextureIsValid(UTexture* /*InTexture*/, FString& OutMessage)
-{
-	OutMessage = TEXT("Invalid texture type");
-	return false;
-}
-
-void UMaterialExpressionTextureSampleParameter::SetDefaultTexture()
-{
-	// Does nothing in the base case...
+		Parameter.Texture,
+		Parameter.Coordinates.GetTracedInput().Expression ? Parameter.Coordinates.Compile(Compiler) : Compiler->TextureCoordinate(Parameter.ConstCoordinate, false, false),
+		Parameter.SamplerType,
+		Parameter.ParameterName,
+		CompileMipValue0(Compiler),
+		CompileMipValue1(Compiler),
+		Parameter.MipValueMode,
+		Parameter.SamplerSource,
+		Parameter.AutomaticViewMipBias);
 }
 
 //
@@ -2026,7 +1981,7 @@ UMaterialExpressionTextureSampleParameter2D::UMaterialExpressionTextureSamplePar
 
 void UMaterialExpressionTextureSampleParameter2D::GetCaption(TArray<FString>& OutCaptions) const
 {
-	OutCaptions.Add(TEXT("Param2D")); 
+	OutCaptions.Add(TEXT("Param2D"));
 	OutCaptions.Add(FString::Printf(TEXT("'%s'"), *ParameterName.ToString()));
 }
 
@@ -2076,27 +2031,6 @@ bool UMaterialExpressionTextureSampleParameter2D::IsAllowedTextureAsset(const FA
 		!AssetData.IsInstanceOf(UTextureRenderTargetVolume::StaticClass());
 }
 
-bool UMaterialExpressionTextureSampleParameter::MatchesSearchQuery( const TCHAR* SearchQuery )
-{
-	if( ParameterName.ToString().Contains(SearchQuery) )
-	{
-		return true;
-	}
-
-	return Super::MatchesSearchQuery(SearchQuery);
-}
-
-FString UMaterialExpressionTextureSampleParameter::GetEditableName() const
-{
-	return ParameterName.ToString();
-}
-
-void UMaterialExpressionTextureSampleParameter::SetEditableName(const FString& NewName)
-{
-	ParameterName = *NewName;
-}
-
-
 //
 //  UMaterialExpressionTextureSampleParameterCube
 //
@@ -2124,7 +2058,7 @@ int32 UMaterialExpressionTextureSampleParameterCube::Compile(class FMaterialComp
 		return UE::Materials::CompilerError(*this, Compiler, TEXT("Cube sample needs UV input"));
 	}
 
-	return UMaterialExpressionTextureSampleParameter::Compile(Compiler, OutputIndex);
+	return GetPartial<FMaterialExpressionTextureSampleParameterTranslation>().FMaterialExpressionTextureSampleParameterTranslation::Compile(Compiler, OutputIndex);
 }
 
 void UMaterialExpressionTextureSampleParameterCube::GetCaption(TArray<FString>& OutCaptions) const
@@ -2175,7 +2109,7 @@ int32 UMaterialExpressionTextureSampleParameter2DArray::Compile(class FMaterialC
 		return UE::Materials::CompilerError(*this, Compiler, TEXT("2D array sample needs UVW input"));
 	}
 
-	return UMaterialExpressionTextureSampleParameter::Compile(Compiler, OutputIndex);
+	return GetPartial<FMaterialExpressionTextureSampleParameterTranslation>().FMaterialExpressionTextureSampleParameterTranslation::Compile(Compiler, OutputIndex);
 }
 
 void UMaterialExpressionTextureSampleParameter2DArray::GetCaption(TArray<FString>& OutCaptions) const
@@ -2231,7 +2165,7 @@ int32 UMaterialExpressionTextureSampleParameterCubeArray::Compile(class FMateria
 		return UE::Materials::CompilerError(*this, Compiler, TEXT("Cube Array sample needs UV input"));
 	}
 
-	return UMaterialExpressionTextureSampleParameter::Compile(Compiler, OutputIndex);
+	return GetPartial<FMaterialExpressionTextureSampleParameterTranslation>().FMaterialExpressionTextureSampleParameterTranslation::Compile(Compiler, OutputIndex);
 }
 
 void UMaterialExpressionTextureSampleParameterCubeArray::GetCaption(TArray<FString>& OutCaptions) const
@@ -2293,7 +2227,7 @@ int32 UMaterialExpressionTextureSampleParameterVolume::Compile(class FMaterialCo
 		return UE::Materials::CompilerError(*this, Compiler, TEXT("Volume sample needs UVW input"));
 	}
 
-	return UMaterialExpressionTextureSampleParameter::Compile(Compiler, OutputIndex);
+	return GetPartial<FMaterialExpressionTextureSampleParameterTranslation>().FMaterialExpressionTextureSampleParameterTranslation::Compile(Compiler, OutputIndex);
 }
 
 void UMaterialExpressionTextureSampleParameterVolume::GetCaption(TArray<FString>& OutCaptions) const
@@ -2381,19 +2315,15 @@ bool UMaterialExpressionTextureSampleParameterSubUV::TextureIsValid(UTexture* In
 	return UMaterialExpressionTextureSampleParameter2D::TextureIsValid(InTexture, OutMessage);
 }
 
-int32 UMaterialExpressionAdd::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionAddTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	UMaterialExpressionAdd& Add = GetOwner();
 	// if the input is hooked up, use it, otherwise use the internal constant
-	int32 Arg1 = A.GetTracedInput().Expression ? A.Compile(Compiler) : Compiler->Constant(ConstA);
+	int32 Arg1 = Add.A.GetTracedInput().Expression ? Add.A.Compile(Compiler) : Compiler->Constant(Add.ConstA);
 	// if the input is hooked up, use it, otherwise use the internal constant
-	int32 Arg2 = B.GetTracedInput().Expression ? B.Compile(Compiler) : Compiler->Constant(ConstB);
+	int32 Arg2 = Add.B.GetTracedInput().Expression ? Add.B.Compile(Compiler) : Compiler->Constant(Add.ConstB);
 
 	return Compiler->Add(Arg1, Arg2);
-}
-
-void UMaterialExpressionAdd::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Add"));
 }
 #endif // WITH_EDITOR
 
@@ -2415,34 +2345,26 @@ int32 FMaterialExpressionMultiplyTranslation::Compile(FMaterialCompiler* Compile
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
-int32 UMaterialExpressionDivide::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionDivideTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	UMaterialExpressionDivide& Divide = GetOwner();
 	// if the input is hooked up, use it, otherwise use the internal constant
-	int32 Arg1 = A.GetTracedInput().Expression ? A.Compile(Compiler) : Compiler->Constant(ConstA);
+	int32 Arg1 = Divide.A.GetTracedInput().Expression ? Divide.A.Compile(Compiler) : Compiler->Constant(Divide.ConstA);
 	// if the input is hooked up, use it, otherwise use the internal constant
-	int32 Arg2 = B.GetTracedInput().Expression ? B.Compile(Compiler) : Compiler->Constant(ConstB);
+	int32 Arg2 = Divide.B.GetTracedInput().Expression ? Divide.B.Compile(Compiler) : Compiler->Constant(Divide.ConstB);
 
 	return Compiler->Div(Arg1, Arg2);
 }
 
-void UMaterialExpressionDivide::GetCaption(TArray<FString>& OutCaptions) const
+int32 FMaterialExpressionSubtractTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	OutCaptions.Add(TEXT("Divide"));
-}
-
-int32 UMaterialExpressionSubtract::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
+	UMaterialExpressionSubtract& Subtract = GetOwner();
 	// if the input is hooked up, use it, otherwise use the internal constant
-	int32 Arg1 = A.GetTracedInput().Expression ? A.Compile(Compiler) : Compiler->Constant(ConstA);
+	int32 Arg1 = Subtract.A.GetTracedInput().Expression ? Subtract.A.Compile(Compiler) : Compiler->Constant(Subtract.ConstA);
 	// if the input is hooked up, use it, otherwise use the internal constant
-	int32 Arg2 = B.GetTracedInput().Expression ? B.Compile(Compiler) : Compiler->Constant(ConstB);
+	int32 Arg2 = Subtract.B.GetTracedInput().Expression ? Subtract.B.Compile(Compiler) : Compiler->Constant(Subtract.ConstB);
 
 	return Compiler->Sub(Arg1, Arg2);
-}
-
-void UMaterialExpressionSubtract::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Subtract"));
 }
 
 int32 UMaterialExpressionSmoothStep::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
@@ -2510,21 +2432,17 @@ void UMaterialExpressionInverseLinearInterpolate::GetCaption(TArray<FString>& Ou
 //	UMaterialExpressionLinearInterpolate
 //
 #if WITH_EDITOR
-int32 UMaterialExpressionLinearInterpolate::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionLinearInterpolateTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	UMaterialExpressionLinearInterpolate& Lerp = GetOwner();
 	// if the input is hooked up, use it, otherwise use the internal constant
-	int32 Arg1 = A.GetTracedInput().Expression ? A.Compile(Compiler) : Compiler->Constant(ConstA);
+	int32 Arg1 = Lerp.A.GetTracedInput().Expression ? Lerp.A.Compile(Compiler) : Compiler->Constant(Lerp.ConstA);
 	// if the input is hooked up, use it, otherwise use the internal constant
-	int32 Arg2 = B.GetTracedInput().Expression ? B.Compile(Compiler) : Compiler->Constant(ConstB);
+	int32 Arg2 = Lerp.B.GetTracedInput().Expression ? Lerp.B.Compile(Compiler) : Compiler->Constant(Lerp.ConstB);
 	// if the input is hooked up, use it, otherwise use the internal constant
-	int32 Arg3 = Alpha.GetTracedInput().Expression ? Alpha.Compile(Compiler) : Compiler->Constant(ConstAlpha);
+	int32 Arg3 = Lerp.Alpha.GetTracedInput().Expression ? Lerp.Alpha.Compile(Compiler) : Compiler->Constant(Lerp.ConstAlpha);
 
 	return Compiler->Lerp(Arg1, Arg2, Arg3);
-}
-
-void UMaterialExpressionLinearInterpolate::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Lerp"));
 }
 
 //
@@ -2793,54 +2711,32 @@ FString UMaterialExpressionConstant4Vector::GetDescription() const
 	return Result;
 }
 
-void UMaterialExpressionClamp::Serialize(FStructuredArchive::FRecord Record)
+int32 FMaterialExpressionClampTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	Super::Serialize(Record);
-	FArchive& UnderlyingArchive = Record.GetUnderlyingArchive();
-
-	if (UnderlyingArchive.IsLoading() && UnderlyingArchive.UEVer() < VER_UE4_RETROFIT_CLAMP_EXPRESSIONS_SWAP)
-	{
-		if (ClampMode == CMODE_ClampMin)
-		{
-			ClampMode = CMODE_ClampMax;
-		}
-		else if (ClampMode == CMODE_ClampMax)
-		{
-			ClampMode = CMODE_ClampMin;
-		}
-	}
-}
-
-int32 UMaterialExpressionClamp::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	if(!Input.GetTracedInput().Expression)
+	UMaterialExpressionClamp& Clamp = GetOwner();
+	if(!Clamp.Input.GetTracedInput().Expression)
 	{
 		return Compiler->Errorf(TEXT("Missing Clamp input"));
 	}
 	else
 	{
-		const int32 MinIndex = Min.GetTracedInput().Expression ? Min.Compile(Compiler) : Compiler->Constant(MinDefault);
-		const int32 MaxIndex = Max.GetTracedInput().Expression ? Max.Compile(Compiler) : Compiler->Constant(MaxDefault);
+		const int32 MinIndex = Clamp.Min.GetTracedInput().Expression ? Clamp.Min.Compile(Compiler) : Compiler->Constant(Clamp.MinDefault);
+		const int32 MaxIndex = Clamp.Max.GetTracedInput().Expression ? Clamp.Max.Compile(Compiler) : Compiler->Constant(Clamp.MaxDefault);
 
-		if (ClampMode == CMODE_Clamp)
+		if (Clamp.ClampMode == CMODE_Clamp)
 		{
-			return Compiler->Clamp(Input.Compile(Compiler), MinIndex, MaxIndex);
+			return Compiler->Clamp(Clamp.Input.Compile(Compiler), MinIndex, MaxIndex);
 		}
-		else if (ClampMode == CMODE_ClampMin)
+		else if (Clamp.ClampMode == CMODE_ClampMin)
 		{
-			return Compiler->Max(Input.Compile(Compiler), MinIndex);
+			return Compiler->Max(Clamp.Input.Compile(Compiler), MinIndex);
 		}
-		else if (ClampMode == CMODE_ClampMax)
+		else if (Clamp.ClampMode == CMODE_ClampMax)
 		{
-			return Compiler->Min(Input.Compile(Compiler), MaxIndex);
+			return Compiler->Min(Clamp.Input.Compile(Compiler), MaxIndex);
 		}
 		return INDEX_NONE;
 	}
-}
-
-void UMaterialExpressionClamp::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Clamp"));
 }
 #endif // WITH_EDITOR
 
@@ -2848,24 +2744,15 @@ void UMaterialExpressionClamp::GetCaption(TArray<FString>& OutCaptions) const
 //	UMaterialExpressionSaturate
 //
 #if WITH_EDITOR
-int32 UMaterialExpressionSaturate::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionSaturateTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	if(!Input.GetTracedInput().Expression)
+	UMaterialExpressionSaturate& Saturate = GetOwner();
+	if(!Saturate.Input.GetTracedInput().Expression)
 	{
 		return Compiler->Errorf(TEXT("Missing Saturate input"));
 	}
-	
-	return Compiler->Saturate(Input.Compile(Compiler));
-}
 
-void UMaterialExpressionSaturate::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Saturate"));
-}
-
-void UMaterialExpressionSaturate::GetExpressionToolTip(TArray<FString>& OutToolTip) 
-{
-	ConvertToMultilineToolTip(TEXT("Clamps the value between 0 and 1. Saturate is free on most modern graphics hardware."), 40, OutToolTip);
+	return Compiler->Saturate(Saturate.Input.Compile(Compiler));
 }
 #endif // WITH_EDITOR
 
@@ -2975,30 +2862,26 @@ int32 FMaterialExpressionTextureCoordinateTranslation::Compile(FMaterialCompiler
 	}
 }
 
-int32 UMaterialExpressionDotProduct::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionDotProductTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	if(!A.GetTracedInput().Expression)
+	UMaterialExpressionDotProduct& DotProduct = GetOwner();
+	if(!DotProduct.A.GetTracedInput().Expression)
 	{
 		return Compiler->Errorf(TEXT("Missing DotProduct input A"));
 	}
-	else if(!B.GetTracedInput().Expression)
+	else if(!DotProduct.B.GetTracedInput().Expression)
 	{
 		return Compiler->Errorf(TEXT("Missing DotProduct input B"));
 	}
 	else
 	{
-		int32 Arg1 = A.Compile(Compiler);
-		int32 Arg2 = B.Compile(Compiler);
+		int32 Arg1 = DotProduct.A.Compile(Compiler);
+		int32 Arg2 = DotProduct.B.Compile(Compiler);
 		return Compiler->Dot(
 			Arg1,
 			Arg2
 			);
 	}
-}
-
-void UMaterialExpressionDotProduct::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Dot"));
 }
 #endif // WITH_EDITOR
 
@@ -3031,38 +2914,21 @@ void UMaterialExpressionCrossProduct::GetCaption(TArray<FString>& OutCaptions) c
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
-static FString BuildStaticComponentMaskOutputText(const bool R, const bool G, const bool B, const bool A)
+int32 FMaterialExpressionComponentMaskTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	FString Str("( ");
-	if (R) Str += TEXT("R ");
-	if (G) Str += TEXT("G ");
-	if (B) Str += TEXT("B ");
-	if (A) Str += TEXT("A ");
-	Str += TEXT(")");
-
-	return Str;
-}
-
-int32 UMaterialExpressionComponentMask::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	if(!Input.GetTracedInput().Expression)
+	UMaterialExpressionComponentMask& Mask = GetOwner();
+	if(!Mask.Input.GetTracedInput().Expression)
 	{
 		return Compiler->Errorf(TEXT("Missing ComponentMask input"));
 	}
 
 	return Compiler->ComponentMask(
-		Input.Compile(Compiler),
-		R,
-		G,
-		B,
-		A
+		Mask.Input.Compile(Compiler),
+		Mask.R,
+		Mask.G,
+		Mask.B,
+		Mask.A
 		);
-}
-
-void UMaterialExpressionComponentMask::GetCaption(TArray<FString>& OutCaptions) const
-{
-	const FString Caption = FString("Mask ") + BuildStaticComponentMaskOutputText(R, G, B, A);
-	OutCaptions.Add(Caption);
 }
 #endif // WITH_EDITOR
 
@@ -3091,13 +2957,13 @@ int32 UMaterialExpressionStaticComponentMaskParameter::Compile(class FMaterialCo
 
 void UMaterialExpressionStaticComponentMaskParameter::GetCaption(TArray<FString>& OutCaptions) const
 {
-	const FString Caption = FString("Mask ") + BuildStaticComponentMaskOutputText(DefaultR, DefaultG, DefaultB, DefaultA);
+	const FString Caption = FString("Mask ") + UMaterialExpressionComponentMask::GetMaskText(DefaultR, DefaultG, DefaultB, DefaultA);
 	OutCaptions.Add(Caption);
 }
 
 void UMaterialExpressionStaticComponentMaskParameter::GetExpressionToolTip(TArray<FString>& OutToolTip)
 {
-	const FString MaskOutput = BuildStaticComponentMaskOutputText(DefaultR, DefaultG, DefaultB, DefaultA);
+	const FString MaskOutput = UMaterialExpressionComponentMask::GetMaskText(DefaultR, DefaultG, DefaultB, DefaultA);
 
 	OutToolTip.Add(TEXT("Outputs the selected channels."));
 	OutToolTip.Add(TEXT("Note: This DOES create new permutations."));
@@ -3611,30 +3477,26 @@ void UMaterialExpressionBumpOffset::GetCaption(TArray<FString>& OutCaptions) con
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
-int32 UMaterialExpressionAppendVector::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionAppendVectorTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	if(!A.GetTracedInput().Expression)
+	UMaterialExpressionAppendVector& Append = GetOwner();
+	if(!Append.A.GetTracedInput().Expression)
 	{
 		return Compiler->Errorf(TEXT("Missing AppendVector input A"));
 	}
-	else if(!B.GetTracedInput().Expression)
+	else if(!Append.B.GetTracedInput().Expression)
 	{
 		return Compiler->Errorf(TEXT("Missing AppendVector input B"));
 	}
 	else
 	{
-		int32 Arg1 = A.Compile(Compiler);
-		int32 Arg2 = B.Compile(Compiler);
+		int32 Arg1 = Append.A.Compile(Compiler);
+		int32 Arg2 = Append.B.Compile(Compiler);
 		return Compiler->AppendVector(
 			Arg1,
 			Arg2
 			);
 	}
-}
-
-void UMaterialExpressionAppendVector::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Append"));
 }
 
 // -----
@@ -5834,24 +5696,15 @@ EMaterialValueType UMaterialExpressionUIntToFloat::GetOutputValueType(int32 Outp
 
 // -----
 #if WITH_EDITOR
-int32 UMaterialExpressionFloor::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionFloorTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	if(!Input.GetTracedInput().Expression)
+	UMaterialExpressionFloor& Floor = GetOwner();
+	if(!Floor.Input.GetTracedInput().Expression)
 	{
 		return Compiler->Errorf(TEXT("Missing Floor input"));
 	}
 
-	return Compiler->Floor(Input.Compile(Compiler));
-}
-
-EMaterialValueType UMaterialExpressionFloor::GetOutputValueType(int32 OutputIndex)
-{
-	return static_cast<EMaterialValueType>(MCT_Float | MCT_UInt);
-}
-
-void UMaterialExpressionFloor::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Floor"));
+	return Compiler->Floor(Floor.Input.Compile(Compiler));
 }
 #endif // WITH_EDITOR
 
@@ -6020,19 +5873,15 @@ FText UMaterialExpressionModulo::GetKeywords() const
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
-int32 UMaterialExpressionFrac::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionFracTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	if(!Input.GetTracedInput().Expression)
+	UMaterialExpressionFrac& Frac = GetOwner();
+	if(!Frac.Input.GetTracedInput().Expression)
 	{
 		return Compiler->Errorf(TEXT("Missing Frac input"));
 	}
 
-	return Compiler->Frac(Input.Compile(Compiler));
-}
-
-void UMaterialExpressionFrac::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Frac"));
+	return Compiler->Frac(Frac.Input.Compile(Compiler));
 }
 
 UMaterialExpressionDesaturation::UMaterialExpressionDesaturation(const FObjectInitializer& ObjectInitializer)
@@ -8656,29 +8505,20 @@ void UMaterialExpressionDBufferTexture::GetCaption(TArray<FString>& OutCaptions)
 	OutCaptions.Add(Name);
 }
 
-int32 UMaterialExpressionPower::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionPowerTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	if(!Base.GetTracedInput().Expression)
+	UMaterialExpressionPower& Power = GetOwner();
+	if(!Power.Base.GetTracedInput().Expression)
 	{
 		return Compiler->Errorf(TEXT("Missing Power Base input"));
 	}
 
-	int32 Arg1 = Base.Compile(Compiler);
-	int32 Arg2 = Exponent.GetTracedInput().Expression ? Exponent.Compile(Compiler) : Compiler->Constant(ConstExponent);
+	int32 Arg1 = Power.Base.Compile(Compiler);
+	int32 Arg2 = Power.Exponent.GetTracedInput().Expression ? Power.Exponent.Compile(Compiler) : Compiler->Constant(Power.ConstExponent);
 	return Compiler->Power(
 		Arg1,
 		Arg2
 		);
-}
-
-void UMaterialExpressionPower::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Power"));
-}
-
-void UMaterialExpressionPower::GetExpressionToolTip(TArray<FString>& OutToolTip) 
-{
-	ConvertToMultilineToolTip(TEXT("Returns the Base value raised to the power of Exponent. Base value must be positive, values less than 0 will be clamped."), 40, OutToolTip);
 }
 #endif // WITH_EDITOR
 
@@ -8979,27 +8819,24 @@ bool UMaterialExpressionIf::IsResultMaterialAttributes(int32 OutputIndex, TMater
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
-int32 UMaterialExpressionOneMinus::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionOneMinusTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	if(!Input.GetTracedInput().Expression)
+	UMaterialExpressionOneMinus& OneMinus = GetOwner();
+	if(!OneMinus.Input.GetTracedInput().Expression)
 	{
 		return Compiler->Errorf(TEXT("Missing 1-x input"));
 	}
-	return Compiler->Sub(Compiler->Constant(1.0f),Input.Compile(Compiler));
-}
-
-void UMaterialExpressionOneMinus::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("1-x"));
+	return Compiler->Sub(Compiler->Constant(1.0f),OneMinus.Input.Compile(Compiler));
 }
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
-int32 UMaterialExpressionAbs::Compile( FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionAbsTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	UMaterialExpressionAbs& Abs = GetOwner();
 	int32 Result=INDEX_NONE;
 
-	if( !Input.GetTracedInput().Expression )
+	if( !Abs.Input.GetTracedInput().Expression )
 	{
 		// an input expression must exist
 		Result = Compiler->Errorf( TEXT("Missing Abs input") );
@@ -9008,15 +8845,10 @@ int32 UMaterialExpressionAbs::Compile( FMaterialCompiler* Compiler, int32 Output
 	{
 		// evaluate the input expression first and use that as
 		// the parameter for the Abs expression
-		Result = Compiler->Abs( Input.Compile(Compiler) );
+		Result = Compiler->Abs( Abs.Input.Compile(Compiler) );
 	}
 
 	return Result;
-}
-
-void UMaterialExpressionAbs::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Abs"));
 }
 #endif // WITH_EDITOR
 

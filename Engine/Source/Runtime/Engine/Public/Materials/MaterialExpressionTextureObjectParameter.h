@@ -11,7 +11,11 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "MaterialValueType.h"
+
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionTextureSampleParameter.h"
+#endif
+
 #include "MaterialExpressionTextureObjectParameter.generated.h"
 
 #if WITH_EDITOR

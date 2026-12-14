@@ -10,31 +10,24 @@
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionPower.generated.h"
+#include "MaterialExpressionOneMinus.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
-class UMaterialExpressionPower : public UMaterialExpression
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
+class UMaterialExpressionOneMinus : public UMaterialExpression
 {
 	GENERATED_BODY()
 
 public:
 
 	UPROPERTY()
-	FExpressionInput Base;
+	FExpressionInput Input;
 
-	UPROPERTY(meta = (RequiredInput = "false", ToolTip = "Defaults to 'ConstExponent' if not specified"))
-	FExpressionInput Exponent;
-
-	/** only used if Exponent is not hooked up */
-	UPROPERTY(EditAnywhere, Category=MaterialExpressionPower, meta=(OverridingInputProperty = "Exponent"))
-	float ConstExponent = 2;
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
+	virtual FText GetKeywords() const override {return FText::FromString(TEXT("1-x"));}
 	//~ End UMaterialExpression Interface
 
 };
