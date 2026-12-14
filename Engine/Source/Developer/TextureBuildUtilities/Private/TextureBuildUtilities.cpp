@@ -4,6 +4,7 @@
 #include "TextureBuildUtilities.h"
 
 #include "Async/TaskGraphInterfaces.h"
+#include "ChildTextureFormat.h"
 #include "ImageCoreUtils.h"
 #include "TextureCompressorModule.h" // for FTextureBuildSettings
 #include "Misc/DataDrivenPlatformInfoRegistry.h"
@@ -472,6 +473,7 @@ TEXTUREBUILDUTILITIES_API EPixelFormat GetOutputPixelFormatWithFallback(const FT
 		// eventually we'll migrate all texture formats to reference BaseTextureFormatName.
 		FTextureBuildSettings BaseTextureBuildSettings = InBuildSettings;
 		BaseTextureBuildSettings.TextureFormatName = BaseTextureBuildSettings.BaseTextureFormatName;
+		BaseTextureBuildSettings.FormatConfigOverride = FChildTextureFormat::GetBaseFormatConfigOverride(InBuildSettings.FormatConfigOverride);
 		PixelFormat = InBuildSettings.BaseTextureFormat->GetEncodedPixelFormat(BaseTextureBuildSettings, bHasAlpha);
 	}
 	else

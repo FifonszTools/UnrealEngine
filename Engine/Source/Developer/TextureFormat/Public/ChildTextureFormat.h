@@ -110,11 +110,12 @@ protected:
 	}
 
 
-	FCbObjectView GetBaseFormatConfigOverride(const FCbObjectView& ObjView) const
+public:
+	static FCbObjectView GetBaseFormatConfigOverride(const FCbObjectView& ObjView)
 	{
 		return ObjView.FindView("BaseTextureFormatConfig").AsObjectView();
 	}
-public:
+
 	FTextureBuildSettings GetBaseTextureBuildSettings(const FTextureBuildSettings& BuildSettings) const
 	{
 		FTextureBuildSettings BaseSettings = BuildSettings;
