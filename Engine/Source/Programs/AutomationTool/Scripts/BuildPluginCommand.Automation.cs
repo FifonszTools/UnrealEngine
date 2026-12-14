@@ -379,6 +379,8 @@ public sealed class BuildPlugin : BuildCommand
 		Filter.Include("/Intermediate/Build/.../Inc/...");
 		Filter.Include("/Shaders/...");
 		Filter.Include("/Source/...");
+		// Markdown agent skills, which the editor reads from the plugin as loose files.
+		Filter.Include("/Skills/...");
 		Filter.Exclude("/Tests/...");
 
 		// Add custom rules for all platforms
