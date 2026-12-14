@@ -15,6 +15,7 @@ public class EngineRuntime : ModuleRules
 			"Core",
 			"CoreUObject",
 			"EngineCore",
+			"InputCore",
 			"MainLoop",
 			"RenderCore",
 			"RHI",

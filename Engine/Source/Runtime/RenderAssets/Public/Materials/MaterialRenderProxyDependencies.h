@@ -28,9 +28,14 @@ UE_API void QueueFallbackProxyDependentDirty(TConstArrayView<UObject*> Dependent
 
 /**
  * Runs the work queued while it could not run: game-thread completion of proxies made off the game thread, their dependent flushes, then
- * the dependents to mark dirty. Game thread, at frame start: Engine drains from its frame start and core ticker; a loop without Engine calls it itself.
+ * the dependents to mark dirty. Game thread, at frame start. RenderAssets registers it to run from OnBeginFrame (and from the
+ * core ticker in commandlets, which never broadcast it) in every host, once per frame, through a MainLoop step or, where a host has none,
+ * the end of engine init; nothing else needs to call it.
  */
 UE_API void DrainDeferredRenderProxyWork();
+
+/** How many times DrainDeferredRenderProxyWork has run, to check a host drains once per frame. Game thread. */
+UE_API uint64 GetDeferredRenderProxyDrainCount();
 
 /**
  * Identifies who is currently baking material render proxy pointers into cached render state, so that

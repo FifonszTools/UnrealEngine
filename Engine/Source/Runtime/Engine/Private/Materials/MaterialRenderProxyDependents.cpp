@@ -7,11 +7,9 @@
 #include "Containers/Array.h"
 #include "Containers/Map.h"
 #include "Containers/Set.h"
-#include "Containers/Ticker.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialRenderProxyDependencies.h"
-#include "Misc/CoreDelegates.h"
 #include "Misc/DelayedAutoRegister.h"
 #include "Misc/LazySingleton.h"
 #include "ProfilingDebugging/CsvProfiler.h"
@@ -51,18 +49,11 @@ static FFallbackProxyDependents& GetFallbackProxyDependents()
 	return *Dependents;
 }
 
-static FDelayedAutoRegisterHelper GPendingRenderProxyWorkDrainRegistration(EDelayedRegisterRunPhase::EndOfEngineInit, []
+// The deferred work drain registers itself in RenderAssets.
+static FDelayedAutoRegisterHelper GFallbackProxyDependentsPriming(EDelayedRegisterRunPhase::EndOfEngineInit, []
 {
 	// Constructed up front so no first use pays for it mid-frame.
 	GetFallbackProxyDependents();
-
-	FCoreDelegates::OnBeginFrame.AddStatic(&UE::MaterialInstance::DrainDeferredRenderProxyWork);
-	// Commandlets never broadcast OnBeginFrame but do pump the core ticker; draining twice a frame is cheap because it early-outs on empty queues.
-	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float)
-	{
-		UE::MaterialInstance::DrainDeferredRenderProxyWork();
-		return true;
-	}));
 });
 } // namespace
 

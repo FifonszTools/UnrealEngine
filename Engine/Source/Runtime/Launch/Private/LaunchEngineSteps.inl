@@ -225,8 +225,7 @@ static void CreateSlateApplication(UE::MainLoop::FContext& Context)
 	else
 	{
 		// If we're not creating the slate application there is some basic initialization
-		// that it does that still must be done
-		EKeys::Initialize();
+		// that it does that still must be done. The key table is filled by the EngineRuntime keys step.
 		FSlateApplication::InitializeCoreStyle();
 	}
 }
