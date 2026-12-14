@@ -77,6 +77,7 @@
 #include "Materials/MIR/MIRModule.h"
 #include "Materials/MIR/MIRModuleBuilder.h"
 #include "Materials/MaterialInsights.h"
+#include "Materials/MaterialTexturesSamplingCacheRefresh.h"
 #include "Materials/MaterialExpressionCustom.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialShared)
@@ -1389,6 +1390,12 @@ void FMaterial::SetGameThreadShaderMap(FMaterialShaderMap* InMaterialShaderMap)
 		GameThreadShaderMap->GetResource()->SetOwnerName(GetOwnerFName());
 	}
 	bGameThreadShaderMapIsComplete.store(bIsComplete, std::memory_order_relaxed);
+
+	if (bIsComplete)
+	{
+		// A texture sampling cache built before this shader map was available may be stale (see MaterialTexturesSamplingCacheRefresh.h).
+		UE::MaterialInterface::Private::BumpTexturesSamplingCacheInputsGeneration();
+	}
 
 	TRefCountPtr<FMaterial> Material = this;
 	TRefCountPtr<FMaterialShaderMap> ShaderMap = InMaterialShaderMap;

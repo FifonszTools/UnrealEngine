@@ -54,6 +54,9 @@
 #include "UObject/ICookInfo.h"
 #include "Async/UniqueLock.h"
 #include "Engine/TextureCollection.h"
+#include "Materials/MaterialTexturesSamplingCacheRefresh.h"
+#include "AutoRTFM.h"
+#include "UObject/ObjectKey.h"
 
 #if WITH_EDITOR
 #include "ObjectCacheEventSink.h"
@@ -2483,17 +2486,26 @@ bool UMaterialInterface::FindTextureStreamingDataIndexRange(FName TextureName, i
 
 void UMaterialInterface::SetTextureStreamingData(const TArray<FMaterialTextureInfo>& InTextureStreamingData)
 {
+	{
 #if WITH_EDITOR
-	UE::TUniqueLock Lock(TextureStreamingDataMutex);
+		UE::TUniqueLock Lock(TextureStreamingDataMutex);
 #endif
 
-	TextureStreamingData = InTextureStreamingData;
+		TextureStreamingData = InTextureStreamingData;
 #if WITH_EDITORONLY_DATA
-	bTextureStreamingDataSorted = false;
-	TextureStreamingDataVersion = InTextureStreamingData.Num() ? MATERIAL_TEXTURE_STREAMING_DATA_VERSION : 0;
-	TextureStreamingDataMissingEntries.Empty();
+		bTextureStreamingDataSorted = false;
+		TextureStreamingDataVersion = InTextureStreamingData.Num() ? MATERIAL_TEXTURE_STREAMING_DATA_VERSION : 0;
+		TextureStreamingDataMissingEntries.Empty();
 #endif
-	SortTextureStreamingData(true, false);
+		SortTextureStreamingData(true, false);
+	}
+
+	// The texture sampling cache was built from the previous TextureStreamingData (sampling scales per texture).
+	// Rebuild it outside the TextureStreamingData lock, CalculateTexturesSamplingInfo reads that data.
+	if (UE::MaterialInterface::Private::IsTexturesSamplingCacheRefreshEnabled())
+	{
+		CacheTexturesSamplingInfo();
+	}
 }
 
 float FTextureSamplingInfo::GetTextureDensity(const FMeshUVChannelInfo& UVChannelData) const
@@ -2746,6 +2758,322 @@ namespace UE::Private
 		ECVF_ReadOnly);
 }
 
+namespace UE::MaterialInterface::Private
+{
+	static int32 GRefreshStaleMaterialSamplingCache = 1;
+	static FAutoConsoleVariableRef CVarRefreshStaleMaterialSamplingCache(
+		TEXT("s.StreamableAssets.SimpleStreamableAssetManager.RefreshStaleMaterialSamplingCache"),
+		GRefreshStaleMaterialSamplingCache,
+		TEXT("When enabled, material texture sampling caches (used by FSimpleStreamableAssetManager) that were built while the material shader map or some of its textures were still compiling are tracked as stale and rebuilt once compilation finishes, before the affected primitives are re-registered.\n")
+		TEXT("Only active in uncooked runs (editor, PIE, uncooked -game), where shaders and textures compile asynchronously. Cooked builds load complete shader maps and are not affected.\n")
+		TEXT("0: off (stock 5.8 behavior). 1: on (default)."),
+		ECVF_Default);
+
+	/*
+	 * The bookkeeping below (atomics, the stale map and its lock, the per-thread record) is process-wide state that is not
+	 * transactional. Material caches can be built and published inside AutoRTFM transactions (Verse creating dynamic
+	 * instances or setting their parameters), so every access runs in the open. If a transaction aborts, an entry may refer
+	 * to an object that never existed; it is harmless (a stale marker only triggers a rebuild) and is pruned like the entries
+	 * of destroyed materials.
+	 */
+
+	/** Bumped each time inputs of the caches change (shader maps or textures finished compiling). */
+	static std::atomic<uint32> GTexturesSamplingCacheInputsGeneration{1};
+	static std::atomic<int32> GNumStaleTexturesSamplingCaches{0};
+	static FCriticalSection GStaleTexturesSamplingCachesLock;
+	/** Stale material -> inputs generation at the time its cache was built. */
+	static TMap<FObjectKey, uint32> GStaleTexturesSamplingCaches;
+	/** Incremented on every cache publish, so a reader can tell that a cache and its stale marker were both replaced while it read them. */
+	static std::atomic<uint64> GTexturesSamplingCachePublishSequence{0};
+
+	bool IsTexturesSamplingCacheRefreshEnabled()
+	{
+		return GRefreshStaleMaterialSamplingCache != 0 && !FPlatformProperties::RequiresCookedData();
+	}
+
+	/**
+	 * Stale caches are tracked in every uncooked run, whatever the cvar says, so a cache built while the refresh was turned
+	 * off is still known to be stale when it is turned back on. The cvar only controls the refresh.
+	 */
+	static bool IsTexturesSamplingCacheStaleTrackingEnabled()
+	{
+		return !FPlatformProperties::RequiresCookedData();
+	}
+
+	static int32 GetNumStaleTexturesSamplingCaches()
+	{
+		int32 Num = 0;
+		UE_AUTORTFM_OPEN
+		{
+			Num = GNumStaleTexturesSamplingCaches.load(std::memory_order_relaxed);
+		};
+		return Num;
+	}
+
+	bool HasStaleTexturesSamplingCaches()
+	{
+		return GetNumStaleTexturesSamplingCaches() > 0;
+	}
+
+	static uint32 GetTexturesSamplingCacheInputsGeneration()
+	{
+		uint32 Generation = 0;
+		UE_AUTORTFM_OPEN
+		{
+			Generation = GTexturesSamplingCacheInputsGeneration.load(std::memory_order_relaxed);
+		};
+		return Generation;
+	}
+
+	void BumpTexturesSamplingCacheInputsGeneration()
+	{
+		// Bumped even while the refresh is disabled, so caches tracked as stale before it was disabled are rebuilt once it
+		// is enabled again. A single relaxed increment.
+		UE_AUTORTFM_OPEN
+		{
+			GTexturesSamplingCacheInputsGeneration.fetch_add(1, std::memory_order_relaxed);
+		};
+	}
+
+	static uint64 GetTexturesSamplingCachePublishSequence()
+	{
+		uint64 Sequence = 0;
+		UE_AUTORTFM_OPEN
+		{
+			Sequence = GTexturesSamplingCachePublishSequence.load();
+		};
+		return Sequence;
+	}
+
+	static void SetTexturesSamplingCacheStale(const UMaterialInterface* Material, bool bStale, uint32 InputsGeneration)
+	{
+		const FObjectKey Key(Material);
+		UE_AUTORTFM_OPEN
+		{
+			if (bStale || GNumStaleTexturesSamplingCaches.load(std::memory_order_relaxed) > 0)
+			{
+				FScopeLock Lock(&GStaleTexturesSamplingCachesLock);
+				if (bStale)
+				{
+					GStaleTexturesSamplingCaches.Add(Key, InputsGeneration);
+				}
+				else
+				{
+					GStaleTexturesSamplingCaches.Remove(Key);
+				}
+				GNumStaleTexturesSamplingCaches.store(GStaleTexturesSamplingCaches.Num(), std::memory_order_relaxed);
+			}
+		};
+	}
+
+	/** The stale marker of Material: true and its inputs generation when its published cache is tracked as stale. */
+	static bool FindTexturesSamplingCacheStaleState(const UMaterialInterface* Material, uint32& OutInputsGeneration)
+	{
+		const FObjectKey Key(Material);
+		bool bFound = false;
+		uint32 FoundGeneration = 0;
+		UE_AUTORTFM_OPEN
+		{
+			if (GNumStaleTexturesSamplingCaches.load(std::memory_order_relaxed) > 0)
+			{
+				FScopeLock Lock(&GStaleTexturesSamplingCachesLock);
+				if (const uint32* InputsGeneration = GStaleTexturesSamplingCaches.Find(Key))
+				{
+					bFound = true;
+					FoundGeneration = *InputsGeneration;
+				}
+			}
+		};
+		OutInputsGeneration = FoundGeneration;
+		return bFound;
+	}
+
+	/**
+	 * Stale state of the last cache ComputeCachedTexturesSamplingInfo built on this thread. The stale marker of a material
+	 * is only updated when its cache is published (under the cache write lock), so a reader never sees the marker of a
+	 * cache that is not published yet.
+	 */
+	struct FComputedTexturesSamplingCacheState
+	{
+		const UMaterialInterface* Material = nullptr;
+		uint32 InputsGeneration = 0;
+		bool bStale = false;
+	};
+	static thread_local FComputedTexturesSamplingCacheState GLastComputedTexturesSamplingCacheState;
+
+	static void RecordComputedTexturesSamplingCacheState(const UMaterialInterface* Material, bool bStale, uint32 InputsGeneration)
+	{
+		UE_AUTORTFM_OPEN
+		{
+			GLastComputedTexturesSamplingCacheState = FComputedTexturesSamplingCacheState{ Material, InputsGeneration, bStale };
+		};
+	}
+
+	/** Called with the cache write lock of Material held, right after its cache built on this thread was published. */
+	static void PublishComputedTexturesSamplingCacheState(const UMaterialInterface* Material)
+	{
+		bool bMatches = false;
+		FComputedTexturesSamplingCacheState State;
+		UE_AUTORTFM_OPEN
+		{
+			GTexturesSamplingCachePublishSequence.fetch_add(1);
+			if (GLastComputedTexturesSamplingCacheState.Material == Material)
+			{
+				bMatches = true;
+				State = GLastComputedTexturesSamplingCacheState;
+				GLastComputedTexturesSamplingCacheState = FComputedTexturesSamplingCacheState();
+			}
+		};
+		if (bMatches)
+		{
+			SetTexturesSamplingCacheStale(Material, State.bStale, State.InputsGeneration);
+		}
+	}
+
+	/** Called instead of PublishComputedTexturesSamplingCacheState when the cache built on this thread is dropped unpublished. */
+	static void DiscardComputedTexturesSamplingCacheState(const UMaterialInterface* Material)
+	{
+		UE_AUTORTFM_OPEN
+		{
+			if (GLastComputedTexturesSamplingCacheState.Material == Material)
+			{
+				GLastComputedTexturesSamplingCacheState = FComputedTexturesSamplingCacheState();
+			}
+		};
+	}
+
+	TSharedPtr<const FMaterialCachedTexturesSamplingInfo> GetCachedTexturesSamplingInfoWithStaleState(const UMaterialInterface* Material, FTexturesSamplingCacheStaleState& OutStaleState)
+	{
+		OutStaleState = FTexturesSamplingCacheStaleState();
+		if (!Material)
+		{
+			return nullptr;
+		}
+
+		// The cache and its marker are published together under the cache write lock of Material, which cannot be taken from
+		// here. Read the publish sequence and the marker on both sides of the cache read, and retry until neither changed:
+		// any publish in between bumps the sequence, even one that leaves the marker as it was.
+		TSharedPtr<const FMaterialCachedTexturesSamplingInfo> Cache;
+		for (int32 Attempt = 0; Attempt < 8; ++Attempt)
+		{
+			const uint64 SequenceBefore = GetTexturesSamplingCachePublishSequence();
+			uint32 GenerationBefore = 0;
+			const bool bStaleBefore = FindTexturesSamplingCacheStaleState(Material, GenerationBefore);
+			Cache = Material->GetCachedTexturesSamplingInfo();
+			uint32 GenerationAfter = 0;
+			const bool bStaleAfter = FindTexturesSamplingCacheStaleState(Material, GenerationAfter);
+			const uint64 SequenceAfter = GetTexturesSamplingCachePublishSequence();
+			if (SequenceBefore == SequenceAfter && bStaleBefore == bStaleAfter && GenerationBefore == GenerationAfter)
+			{
+				OutStaleState.bStale = bStaleAfter;
+				OutStaleState.InputsGeneration = GenerationAfter;
+				return Cache;
+			}
+		}
+
+		// Still changing: treat the copy as stale so it is rebuilt at the next inputs change.
+		OutStaleState.bStale = IsTexturesSamplingCacheStaleTrackingEnabled();
+		OutStaleState.InputsGeneration = 0;
+		return Cache;
+	}
+
+	void SetCopiedTexturesSamplingCacheStaleState(const UMaterialInterface* Destination, const FTexturesSamplingCacheStaleState& StaleState)
+	{
+		if (Destination)
+		{
+			UE_AUTORTFM_OPEN
+			{
+				GTexturesSamplingCachePublishSequence.fetch_add(1);
+			};
+			SetTexturesSamplingCacheStale(Destination, StaleState.bStale, StaleState.InputsGeneration);
+		}
+	}
+
+	static bool IsTexturesSamplingCacheStale(const UMaterialInterface* Material)
+	{
+		uint32 InputsGeneration = 0;
+		return FindTexturesSamplingCacheStaleState(Material, InputsGeneration);
+	}
+
+	/** True when the cache of Material is stale and its inputs changed since it was built. */
+	static bool ShouldRefreshTexturesSamplingCache(const UMaterialInterface* Material)
+	{
+		if (!IsTexturesSamplingCacheRefreshEnabled())
+		{
+			return false;
+		}
+
+		uint32 BuiltGeneration = 0;
+		return FindTexturesSamplingCacheStaleState(Material, BuiltGeneration) && BuiltGeneration != GetTexturesSamplingCacheInputsGeneration();
+	}
+
+	/**
+	 * Drop entries of materials that were destroyed. Game thread only. Throttled: a full pass every 64 calls, or as soon as
+	 * the map doubled since the last pass, so busy compile periods do not scan it for every result batch.
+	 */
+	static void PruneStaleTexturesSamplingCaches()
+	{
+		check(IsInGameThread());
+		UE_AUTORTFM_OPEN
+		{
+			static int32 CallsSinceLastPrune = 0;
+			static int32 NumAfterLastPrune = 0;
+
+			const int32 NumNow = GNumStaleTexturesSamplingCaches.load(std::memory_order_relaxed);
+			if (++CallsSinceLastPrune >= 64 || NumNow > FMath::Max(2 * NumAfterLastPrune, 64))
+			{
+				CallsSinceLastPrune = 0;
+
+				FScopeLock Lock(&GStaleTexturesSamplingCachesLock);
+				for (auto It = GStaleTexturesSamplingCaches.CreateIterator(); It; ++It)
+				{
+					if (!It.Key().ResolveObjectPtr())
+					{
+						It.RemoveCurrent();
+					}
+				}
+				NumAfterLastPrune = GStaleTexturesSamplingCaches.Num();
+				GNumStaleTexturesSamplingCaches.store(NumAfterLastPrune, std::memory_order_relaxed);
+			}
+		};
+	}
+
+	void OnTexturesSamplingCacheInputsChanged(TArrayView<UMaterialInterface* const> InMaterials)
+	{
+		BumpTexturesSamplingCacheInputsGeneration();
+
+		if (!HasStaleTexturesSamplingCaches() || !IsInGameThread())
+		{
+			return;
+		}
+
+		// Pruned whether or not the refresh is enabled (entries are tracked either way), so entries of destroyed materials do
+		// not accumulate.
+		PruneStaleTexturesSamplingCaches();
+
+		if (!IsTexturesSamplingCacheRefreshEnabled() || InMaterials.IsEmpty())
+		{
+			return;
+		}
+
+		TRACE_CPUPROFILER_EVENT_SCOPE(UMaterialInterface::RefreshStaleTexturesSamplingCaches);
+
+		int32 NumRefreshed = 0;
+		for (UMaterialInterface* Material : InMaterials)
+		{
+			if (Material && IsTexturesSamplingCacheStale(Material))
+			{
+				// GetCachedTexturesSamplingInfo rebuilds a stale cache whose inputs generation changed (bumped above).
+				Material->GetCachedTexturesSamplingInfo();
+				++NumRefreshed;
+			}
+		}
+
+		UE_CLOGF(NumRefreshed > 0, LogMaterial, Verbose, "RefreshStaleMaterialSamplingCache: refreshed %d material texture sampling caches (%d candidates), %d still stale.",
+			NumRefreshed, InMaterials.Num(), GetNumStaleTexturesSamplingCaches());
+	}
+}
+
 bool UMaterialInterface::IsTexturesSamplingCacheGloballyEnabled()
 {
 	/* During cooking we do not need a cache, and we cannot relay on GetMaxShaderPlatformChecked
@@ -2778,9 +3106,31 @@ TSharedPtr<FMaterialCachedTexturesSamplingInfo> UMaterialInterface::ComputeCache
 	// texture pointer avoids the O(n^2) TArray::AddUnique walk for materials with many textures.
 	TMap<const UTexture*, int32> TextureToInfoIndex;
 
+	// Stale tracking (s.StreamableAssets.SimpleStreamableAssetManager.RefreshStaleMaterialSamplingCache): the cache is
+	// stale when it was built from an incomplete game-thread shader map (GetUsedTextures returns an empty or partial list)
+	// or while some textures were still compiling (their placeholder resource fails RenderResourceSupportsStreaming).
+	const bool bTrackStaleInputs = UE::MaterialInterface::Private::IsTexturesSamplingCacheStaleTrackingEnabled();
+	const uint32 InputsGeneration = UE::MaterialInterface::Private::GetTexturesSamplingCacheInputsGeneration();
+	bool bStaleInputs = false;
+	bool bMissingMaterialResource = false;
+
 	for (EMaterialQualityLevel::Type QualityLevel = EMaterialQualityLevel::Low; QualityLevel < EMaterialQualityLevel::Num; QualityLevel = static_cast<EMaterialQualityLevel::Type>(QualityLevel + 1))
 	{
 		TArray<uint16>& Mapping = ShaderPlatformMapping.QualityMapping[QualityLevel];
+		// Checked before the textures are gathered: a shader map completed in between (it can be set from the async loading
+		// thread) must not make a list gathered from the incomplete map look complete.
+		if (bTrackStaleInputs && !bStaleInputs)
+		{
+			if (const FMaterialResource* MaterialResource = GetMaterialResource(ShaderPlatform, QualityLevel))
+			{
+				bStaleInputs = !MaterialResource->GetGameThreadShaderMap() || !MaterialResource->IsGameThreadShaderMapComplete();
+			}
+			else
+			{
+				bMissingMaterialResource = true;
+			}
+		}
+
 		TArray<UTexture*> Textures;
 		GetUsedTextures(Textures, QualityLevel, ShaderPlatform);
 
@@ -2792,6 +3142,9 @@ TSharedPtr<FMaterialCachedTexturesSamplingInfo> UMaterialInterface::ComputeCache
 			 */
 			if (!Texture->RenderResourceSupportsStreaming())
 			{
+#if WITH_EDITOR
+				bStaleInputs |= bTrackStaleInputs && Texture->IsCompiling();
+#endif
 				continue;
 			}
 
@@ -2802,12 +3155,12 @@ TSharedPtr<FMaterialCachedTexturesSamplingInfo> UMaterialInterface::ComputeCache
 			}
 			else
 			{
-				// If the texture is referenced but not sampled it will not have an entry
+				// A texture without texture streaming data (data never built, or sampled in a way the build cannot
+				// measure, such as texture collection entries or Custom HLSL) keeps its default sampling scales.
+				// Its density then evaluates to zero and GetStreamingRenderAssetPrimitiveInfo falls back to the
+				// UV channel 0 density, so the texture is still registered for streaming.
 				FTextureSamplingInfo Info{Texture};
-				if (!CalculateTexturesSamplingInfo(Texture, Info))
-				{
-					continue;
-				}
+				UE::MaterialInterface::Private::CalculateTextureSamplingInfoWithRenames(this, Texture, Info);
 				Index = Cache->TextureSamplingInfos.Add(MoveTemp(Info));
 				check(Index < TNumericLimits<uint16>::Max());
 				TextureToInfoIndex.Add(Texture, Index);
@@ -2816,6 +3169,13 @@ TSharedPtr<FMaterialCachedTexturesSamplingInfo> UMaterialInterface::ComputeCache
 			Mapping.AddUnique(Index);
 		}
 	}
+
+	// A quality level without a material resource yet (resources not created) contributes no textures. Treat the cache as
+	// stale only when nothing was found at any quality level, so materials that simply have no texture are not rebuilt.
+	bStaleInputs |= bMissingMaterialResource && Cache->TextureSamplingInfos.IsEmpty();
+
+	// Applied by the caller when it publishes this cache (PublishComputedTexturesSamplingCacheState).
+	UE::MaterialInterface::Private::RecordComputedTexturesSamplingCacheState(this, bStaleInputs, InputsGeneration);
 	return Cache;
 }
 
@@ -2842,6 +3202,7 @@ void UMaterialInterface::CacheTexturesSamplingInfo()
 
 	UE::TWriteScopeLock<FCacheRWLock> WriteLock(CachedTexturesSamplingInfoLock);
 	CachedTexturesSamplingInfo = MoveTemp(NewCache);
+	UE::MaterialInterface::Private::PublishComputedTexturesSamplingCacheState(this);
 }
 
 TSharedPtr<const FMaterialCachedTexturesSamplingInfo> UMaterialInterface::GetCachedTexturesSamplingInfo() const
@@ -2854,12 +3215,41 @@ TSharedPtr<const FMaterialCachedTexturesSamplingInfo> UMaterialInterface::GetCac
 	}
 
 	// Fast path: cache already populated. Copy the shared pointer out under the read lock and return.
+	// Stale refresh (s.StreamableAssets.SimpleStreamableAssetManager.RefreshStaleMaterialSamplingCache): the cache was
+	// built from incomplete inputs (shader map or textures still compiling) and those inputs changed since. Rebuild it
+	// so the primitive being registered gathers the complete texture list. GT/parallel-GT only. The stale marker is
+	// read under the same lock its writers hold when they publish a cache, so the pair is consistent.
+	const bool bCanRefresh = IsInGameThread() || IsInParallelGameThread();
+	TSharedPtr<const FMaterialCachedTexturesSamplingInfo> ExistingCache;
+	bool bShouldRefresh = false;
 	{
 		UE::TReadScopeLock<FCacheRWLock> ReadLock(CachedTexturesSamplingInfoLock);
-		if (CachedTexturesSamplingInfo)
+		ExistingCache = CachedTexturesSamplingInfo;
+		bShouldRefresh = ExistingCache && bCanRefresh && UE::MaterialInterface::Private::ShouldRefreshTexturesSamplingCache(this);
+	}
+
+	if (ExistingCache)
+	{
+		if (bShouldRefresh)
 		{
+			TSharedPtr<FMaterialCachedTexturesSamplingInfo> RefreshedCache = ComputeCachedTexturesSamplingInfo();
+
+			UE::TWriteScopeLock<FCacheRWLock> WriteLock(CachedTexturesSamplingInfoLock);
+			// Another publish (a parameter change, or a parallel refresh) may have replaced the cache while this one was
+			// computing: keep the newer one rather than overwriting it with a result built from the older state. A reset
+			// (CacheTexturesSamplingInfo off the game thread) leaves no cache: publish this one rather than return null.
+			if (CachedTexturesSamplingInfo.Get() == ExistingCache.Get() || !CachedTexturesSamplingInfo)
+			{
+				CachedTexturesSamplingInfo = MoveTemp(RefreshedCache);
+				UE::MaterialInterface::Private::PublishComputedTexturesSamplingCacheState(this);
+			}
+			else
+			{
+				UE::MaterialInterface::Private::DiscardComputedTexturesSamplingCacheState(this);
+			}
 			return CachedTexturesSamplingInfo;
 		}
+		return ExistingCache;
 	}
 
 	// Slow path: populate on demand. Populating walks GetUsedTextures + CalculateTexturesSamplingInfo,
@@ -2879,6 +3269,11 @@ TSharedPtr<const FMaterialCachedTexturesSamplingInfo> UMaterialInterface::GetCac
 	if (!CachedTexturesSamplingInfo)
 	{
 		CachedTexturesSamplingInfo = MoveTemp(NewCache);
+		UE::MaterialInterface::Private::PublishComputedTexturesSamplingCacheState(this);
+	}
+	else
+	{
+		UE::MaterialInterface::Private::DiscardComputedTexturesSamplingCacheState(this);
 	}
 	return CachedTexturesSamplingInfo;
 }
@@ -2886,13 +3281,19 @@ TSharedPtr<const FMaterialCachedTexturesSamplingInfo> UMaterialInterface::GetCac
 bool UMaterialInterface::CalculateTexturesSamplingInfo(UTexture* Texture, FTextureSamplingInfo& OutTextureSamplingInfo) const
 {
 	OutTextureSamplingInfo = FTextureSamplingInfo(Texture);
+	return UE::MaterialInterface::Private::AccumulateTextureSamplingScales(this, Texture->GetFName(), OutTextureSamplingInfo);
+}
+
+bool UE::MaterialInterface::Private::AccumulateTextureSamplingScales(const UMaterialInterface* Material, FName TextureName, FTextureSamplingInfo& InOutTextureSamplingInfo)
+{
 	int32 LowerIndex = INDEX_NONE;
 	int32 UpperIndex = INDEX_NONE;
 
 	bool bIsSampled = false;
 
-	if (FindTextureStreamingDataIndexRange(Texture->GetFName(), LowerIndex, UpperIndex))
+	if (Material->FindTextureStreamingDataIndexRange(TextureName, LowerIndex, UpperIndex))
 	{
+		const TArray<FMaterialTextureInfo>& TextureStreamingData = Material->GetTextureStreamingData();
 		for (int32 Index = LowerIndex; Index <= UpperIndex; ++Index)
 		{
 			const FMaterialTextureInfo& Info = TextureStreamingData[Index];
@@ -2903,13 +3304,15 @@ bool UMaterialInterface::CalculateTexturesSamplingInfo(UTexture* Texture, FTextu
 			// IsFinite but produce divide-by-zero (LocalUVDensities[i] / 0.0f -> +Inf) inside
 			// FTextureSamplingInfo::GetTextureDensity, tainting Info.TexelFactor with Inf and
 			// failing the checkSlow in FMaterialCachedTexturesSamplingInfo::GetStreamingRenderAssetPrimitiveInfo.
-			// Predicate matches FMaterialTextureInfo::IsValid()'s SamplingScale > UE_SMALL_NUMBER.
-			if (!FMath::IsFinite(Info.SamplingScale) || Info.SamplingScale <= UE_SMALL_NUMBER)
+			// FMaterialTextureInfo::IsValid() covers SamplingScale > UE_SMALL_NUMBER and also rejects a
+			// UV channel index that would land outside ChannelMinSamplingScale.
+			if (!Info.IsValid() || !FMath::IsFinite(Info.SamplingScale))
 			{
 				continue;
 			}
 
-			OutTextureSamplingInfo.ChannelMinSamplingScale[Info.UVChannelIndex] = FMath::Min<float>(Info.SamplingScale, OutTextureSamplingInfo.ChannelMinSamplingScale[Info.UVChannelIndex]);
+			float& ChannelMinSamplingScale = InOutTextureSamplingInfo.ChannelMinSamplingScale[Info.UVChannelIndex];
+			ChannelMinSamplingScale = FMath::Min<float>(Info.SamplingScale, ChannelMinSamplingScale);
 			bIsSampled = true;
 		}
 	}

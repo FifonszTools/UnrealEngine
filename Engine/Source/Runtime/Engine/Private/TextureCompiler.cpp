@@ -21,6 +21,7 @@
 #include "ProfilingDebugging/CountersTrace.h"
 #include "Components/PrimitiveComponent.h"
 #include "TextureResource.h"
+#include "Materials/MaterialTexturesSamplingCacheRefresh.h"
 
 #define LOCTEXT_NAMESPACE "TextureCompiler"
 
@@ -601,6 +602,12 @@ void FTextureCompilingManager::PostCompilation(TArrayView<UTexture* const> InCom
 					AffectedMaterials.Add(Material);
 				}
 			}
+
+			// Texture sampling caches built while these textures were compiling skipped them (the placeholder resource does
+			// not support streaming). Rebuild them before the primitives below re-register with the streamer. Reported even
+			// when no material is found, so the inputs generation still advances: GetMaterialsAffectedByTexture does not
+			// track textures used only through a texture collection, whose caches then rebuild lazily on their next request.
+			UE::MaterialInterface::Private::OnTexturesSamplingCacheInputsChanged(AffectedMaterials.Array());
 
 			if (AffectedMaterials.Num())
 			{

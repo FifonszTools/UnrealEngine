@@ -1785,6 +1785,25 @@ void FScene::UpdateInstanceCullDistance(UPrimitiveComponent* Primitive, float St
 	UpdatePrimitiveInternal(Primitive->GetSceneProxy(), FUpdateInstanceCullDistanceData(FVector2f(StartCullDistance, EndCullDistance)));
 }
 
+/**
+ * Instance changes (added, removed or moved instances) change the primitive bounds without a transform update. Forwards the
+ * new bounds to the simple streamable asset manager, which otherwise keeps the bounds the primitive was registered with.
+ * Sent from a render command, like the streaming state of transform updates (UpdatePrimitiveTransform), so the updates of a
+ * primitive reach SSAM in the order the game thread issued them. LocalToWorld is read on the game thread: the proxy only
+ * gets a transform queued in the same frame at the next scene update.
+ */
+static void EnqueueInstancesStreamingStateUpdate(FPrimitiveSceneProxy* PrimitiveSceneProxy, const FMatrix& LocalToWorld, const FBoxSphereBounds& WorldBounds)
+{
+	if (FSimpleStreamableAssetManager::IsEnabled())
+	{
+		ENQUEUE_RENDER_COMMAND(UpdateInstancesStreamingState)(
+			[PrimitiveSceneProxy, LocalToWorld, WorldBounds](FRHICommandListBase&)
+			{
+				FSimpleStreamableAssetManager::UpdateStreamingState(PrimitiveSceneProxy, LocalToWorld, WorldBounds);
+			});
+	}
+}
+
 void FScene::UpdatePrimitiveInstances(UPrimitiveComponent* Primitive)
 {
 	SCOPE_CYCLE_COUNTER(STAT_UpdatePrimitiveInstanceGT);
@@ -1801,6 +1820,7 @@ void FScene::UpdatePrimitiveInstances(UPrimitiveComponent* Primitive)
 	UpdateParams.WorldBounds = Primitive->Bounds;
 	UpdateParams.LocalBounds = static_cast<UPrimitiveComponent*>(Primitive)->GetLocalBounds();
 	CheckAndSanitizePrimitiveBounds(UpdateParams.WorldBounds, Primitive);
+	EnqueueInstancesStreamingStateUpdate(UpdateParams.PrimitiveSceneProxy, Primitive->GetRenderMatrix(), UpdateParams.WorldBounds);
 	UpdatePrimitiveInstances(UpdateParams);
 }
 
@@ -1896,6 +1916,7 @@ void FScene::UpdatePrimitiveInstances(FPrimitiveSceneDesc* Primitive)
 	UpdateParams.WorldBounds = Primitive->GetBounds();
 	UpdateParams.LocalBounds = Primitive->GetLocalBounds();
 	CheckAndSanitizePrimitiveBounds(UpdateParams.WorldBounds, Primitive);
+	EnqueueInstancesStreamingStateUpdate(UpdateParams.PrimitiveSceneProxy, Primitive->GetRenderMatrix(), UpdateParams.WorldBounds);
 	UpdatePrimitiveInstances(UpdateParams);
 }
 

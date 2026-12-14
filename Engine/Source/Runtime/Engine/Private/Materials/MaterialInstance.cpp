@@ -4474,6 +4474,10 @@ void UMaterialInstance::SetTextureCollectionParameterValueInternal(const FMateri
 			// Update the material instance data in the rendering thread.
 			GameThread_UpdateMIParameter(this, *ParameterValue);
 
+			// The textures of the collection are part of the streaming-texture sampling cache,
+			// so it must be rebuilt for the new collection.
+			CacheTexturesSamplingInfo();
+
 #if WITH_EDITOR
 			FObjectCacheEventSink::NotifyMaterialChanged_Concurrent(this);
 #endif

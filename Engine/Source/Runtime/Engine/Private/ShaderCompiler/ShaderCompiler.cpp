@@ -38,6 +38,7 @@
 #include "Misc/ScopedSlowTask.h"
 #include "Modules/ModuleManager.h"
 #include "ObjectCacheContext.h"
+#include "Materials/MaterialTexturesSamplingCacheRefresh.h"
 #include "ProfilingDebugging/CookStats.h"
 #include "ProfilingDebugging/DiagnosticTable.h"
 #include "ProfilingDebugging/LoadTimeTracker.h"
@@ -2509,6 +2510,23 @@ void FShaderCompilingManager::PropagateMaterialChangesToPrimitives(TMap<TRefCoun
 		{
 			FMaterial* UpdatedMaterial = MaterialIt.Key();
 			UpdatedMaterials.Add(UpdatedMaterial->GetMaterialInterface());
+		}
+
+		// Texture sampling caches built before these shader maps were complete used an empty or partial texture list
+		// (GetUsedTextures reads the shader map uniform expressions). Rebuild the stale caches of the updated materials
+		// and of the material instances depending on them before the primitives below re-register with the streamer.
+		// Always reported, so the inputs generation also advances while the refresh is disabled.
+		{
+			TArray<UMaterialInterface*> AffectedMaterials;
+			if (UE::MaterialInterface::Private::IsTexturesSamplingCacheRefreshEnabled() && UE::MaterialInterface::Private::HasStaleTexturesSamplingCaches())
+			{
+				TArray<UMaterialInterface*> ValidUpdatedMaterials = UpdatedMaterials.FilterByPredicate([](const UMaterialInterface* Material) { return Material != nullptr; });
+				for (UMaterialInterface* AffectedMaterial : ObjectCacheScope.GetContext().GetMaterialsAffectedByMaterials(ValidUpdatedMaterials))
+				{
+					AffectedMaterials.Add(AffectedMaterial);
+				}
+			}
+			UE::MaterialInterface::Private::OnTexturesSamplingCacheInputsChanged(AffectedMaterials);
 		}
 
 		for (IPrimitiveComponent* PrimitiveComponent : ObjectCacheScope.GetContext().GetPrimitivesAffectedByMaterials(UpdatedMaterials))
