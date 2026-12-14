@@ -3,6 +3,8 @@
 
 #include "MuCOE/UnrealBakeHelpers.h"
 
+#include "MuCOE/NewAssetPathLength.h"
+
 #include "MuCO/CustomizableObject.h"
 #include "MuCO/CustomizableObjectMipDataProvider.h"
 #include "MuT/UnrealPixelFormatOverride.h"
@@ -23,11 +25,21 @@
 namespace
 {
 	/**
-	 * Whether the project's object path filter allows a baked package, as for any other new asset. The filter gets the package
-	 * name, as for the editor's asset creation (IAssetTools::CreateAsset): some filters compare package names. Logs a refusal.
+	 * Whether a baked package can be made: the paths of its asset fit in an FName, and the project's object path filter allows it,
+	 * as for any other new asset. The filter gets the package name, as for the editor's asset creation (IAssetTools::CreateAsset):
+	 * some filters compare package names. Logs a refusal.
 	 */
 	bool IsBakedPackageAllowed(const FString& PackageName)
 	{
+		// The output folder can be any text from a script
+		const int32 PathLength = UE::Mutable::Private::GetLongestNewAssetPathLength(PackageName);
+		if (PathLength >= NAME_SIZE)
+		{
+			UE_LOGF(LogMutable, Error, "The bake stops: the path of the baked asset %ls is too long: its object path, or its path in the content browser, would have %d characters, and can have %d at most.",
+				*PackageName, PathLength, NAME_SIZE - 1);
+			return false;
+		}
+
 		FText PathError;
 		if (!IAssetTools::Get().IsObjectPathAllowed(PackageName, &PathError))
 		{

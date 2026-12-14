@@ -441,6 +441,25 @@ BEGIN_DEFINE_SPEC(FCustomizableObjectScriptingSubsystemSpec, "System.Plugins.Mut
 	}
 
 
+	/**
+	 * A package path of PathLength characters, in folders under the test folder, with the asset name "C": its object path is 2
+	 * characters longer. The folders have at most 101 characters, as a file system allows.
+	 */
+	FString MakeLongPath(int32 PathLength) const
+	{
+		FString LongPath = Folder;
+		while (LongPath.Len() + 101 + 4 <= PathLength)
+		{
+			LongPath /= FString::ChrN(100, TEXT('D'));
+		}
+
+		// Leaves room for the last folder's "/" and the "/C" name
+		const int32 LastFolderLength = PathLength - LongPath.Len() - 3;
+		LongPath /= FString::ChrN(LastFolderLength, TEXT('D'));
+		return LongPath / TEXT("C");
+	}
+
+
 	/** Creates a Macro Library in the test folder, holding one macro. */
 	UCustomizableObjectMacroLibrary* CreateLibrary(const FString& Name, const FString& MacroName)
 	{
@@ -4323,8 +4342,52 @@ void FCustomizableObjectScriptingSubsystemSpec::Define()
 			// The instance asset could not be saved referencing it
 			UCustomizableObject* Transient = NewObject<UCustomizableObject>(GetTransientPackage());
 			ObjectsToDelete.Add(Transient);
-			AddExpectedErrorPlain(TEXT("is transient: instance '"));
+			AddExpectedErrorPlain(FString::Printf(TEXT("is transient: instance '%s"), *(Folder / TEXT("COI_TransientObject"))));
 			TestNull(TEXT("Transient object"), Scripting->CreateCustomizableObjectInstance(Folder / TEXT("COI_TransientObject"), Transient));
+
+			// The paths of a new asset must fit in an FName, also its virtual path ("/All" added to its object path): a longer path is
+			// refused (UE::Mutable::Private::GetLongestNewAssetPathLength)
+			{
+				FScopedShowAllFolder ShowAllFolder;
+
+				// The longest path accepted: its virtual path has NAME_SIZE - 1 characters
+				const FString LongPath = MakeLongPath(NAME_SIZE - 7);
+				if (TestEqual(TEXT("Path length"), LongPath.Len(), NAME_SIZE - 7))
+				{
+					AddExpectedErrorPlain(FString::Printf(TEXT("is transient: instance '%s' (shown as '"), *LongPath));
+					TestNull(TEXT("Transient object, long path"), Scripting->CreateCustomizableObjectInstance(LongPath, Transient));
+				}
+
+				const FString TooLongPath = MakeLongPath(NAME_SIZE - 6);
+				if (TestEqual(TEXT("Path length"), TooLongPath.Len(), NAME_SIZE - 6))
+				{
+					AddExpectedErrorPlain(FString::Printf(TEXT("[InvalidArgument:AssetPath] Asset path '%s' is too long: the object path of the new asset, or its path in the content browser, would have %d characters"),
+						*TooLongPath, NAME_SIZE));
+					TestNull(TEXT("Path too long"), Scripting->CreateCustomizableObjectInstance(TooLongPath, Object));
+				}
+
+				// A free name next to a taken path can be longer than it: refused when it could be too long. The taken object is only in
+				// memory, not an asset, so that the content browser does not list it.
+				const FString TakenPath = MakeLongPath(NAME_SIZE - 7);
+				UPackage* TakenPackage = CreatePackage(*TakenPath);
+				UCustomizableObjectInstance* Taken = NewObject<UCustomizableObjectInstance>(TakenPackage, TEXT("C"), RF_Transient);
+				ObjectsToDelete.Add(Taken);
+				AddExpectedErrorPlain(FString::Printf(TEXT("[InvalidArgument:AssetPath] No free name next to '%s'"), *TakenPath));
+				TestNull(TEXT("Free name too long"), Scripting->CreateCustomizableObjectInstance(TakenPath, Object, /*bMakeUniqueName*/ true));
+			}
+
+			// While the "All" folder is hidden, a path is refused if its virtual path would be too long once the folder is shown
+			{
+				FScopedShowAllFolder RestoreShowAllFolder;
+				FScopedShowAllFolder::SetShowAllFolder(false);
+				const FString TooLongPath = MakeLongPath(NAME_SIZE - 6);
+				if (TestEqual(TEXT("Path length"), TooLongPath.Len(), NAME_SIZE - 6))
+				{
+					AddExpectedErrorPlain(FString::Printf(TEXT("[InvalidArgument:AssetPath] Asset path '%s' is too long: the object path of the new asset, or its path in the content browser, would have %d characters"),
+						*TooLongPath, NAME_SIZE));
+					TestNull(TEXT("Path too long once the All folder is shown"), Scripting->CreateCustomizableObjectInstance(TooLongPath, Object));
+				}
+			}
 
 			{
 				FScopedRefusingReferencePolicy Policy(TEXT("CO_PolicyTarget"));
@@ -4572,10 +4635,15 @@ void FCustomizableObjectScriptingSubsystemSpec::Define()
 			const FCustomizableObjectScriptingInstanceParameterInfo* Height = FindInstanceParameter(Info, TEXT("Height"));
 			TestTrue(TEXT("Height value"), Height && Height->Value == TEXT("0.75"));
 
-			// Random values need the compiled parameters
+			// Random values need the compiled parameters. The error gives the path that the content browser shows, too
 			Scripting->ResetInstanceParameters(Instance, { TEXT("Outfit") });
-			AddExpectedErrorPlain(TEXT("is not compiled: its parameters, which random values are drawn for, are unknown."));
-			Scripting->RandomizeInstanceParameters(Instance, 1);
+			{
+				UE::CustomizableObjectScripting::Tests::FScopedShowAllFolder ShowAllFolder;
+				AddExpectedErrorPlain(FString::Printf(TEXT("Customizable Object '%s' (shown as '%s') of instance '%s' (shown as '%s') is not compiled: its parameters, which random values are drawn for, are unknown."),
+					*Object->GetPathName(), *AssetScriptingUtils::ConvertToVirtualPath(Object->GetPackage()->GetName()),
+					*Instance->GetPathName(), *AssetScriptingUtils::ConvertToVirtualPath(Instance->GetPackage()->GetName())));
+				Scripting->RandomizeInstanceParameters(Instance, 1);
+			}
 
 			// Once compiled, the editor drops the values of parameters the object does not have
 			if (!CompileNow(Object))
@@ -5139,6 +5207,33 @@ void FCustomizableObjectScriptingSubsystemSpec::Define()
 					TestFalse(FString::Printf(TEXT("No package made at the refused path '%s'"), *PackageName),
 						PackageName.StartsWith(BakeFolder / TEXT("SK_")));
 				}
+			});
+		});
+
+		LatentIt(TEXT("saves nothing when the path of a baked asset is too long for an FName"), FTimespan::FromSeconds(300), [this](const FDoneDelegate& Done)
+		{
+			using namespace UE::CustomizableObjectScripting::Tests;
+
+			UCustomizableObject* Object = CreateCompiledObject(TEXT("CO_BakeLongPath"));
+			UCustomizableObjectInstance* Instance = Object ? CreateInstance(Object, TEXT("COI_BakeLongPath")) : nullptr;
+			if (!Instance)
+			{
+				Done.Execute();
+				return;
+			}
+
+			// The package of a baked asset whose name has 9 to 22 characters ("SK_Test_..." has 9 at least) fits in an FName, but its object
+			// path or its virtual path does not. Longer names make packages too long too.
+			const TSharedRef<FScopedShowAllFolder> ShowAllFolder = MakeShared<FScopedShowAllFolder>();
+			const FString BakeFolder = MakeLongPath(NAME_SIZE - 24);
+			AddExpectedErrorPlain(TEXT("The bake stops: the path of the baked asset"), EAutomationExpectedErrorFlags::Contains, 0);
+			UCustomizableObjectScriptingInstanceBakeAsyncResult* AsyncResult = Scripting->BakeCustomizableObjectInstance(Instance, BakeFolder, TEXT("Test"));
+			TestTrue(TEXT("The bake starts"), AsyncResult && !AsyncResult->bIsComplete);
+
+			WaitForResult<UCustomizableObjectScriptingInstanceBakeAsyncResult>(AsyncResult, Done, [this, ShowAllFolder](const UCustomizableObjectScriptingInstanceBakeAsyncResult& Result)
+			{
+				TestFalse(TEXT("Failed"), Result.Value.bSucceeded);
+				TestTrue(TEXT("Nothing reported as saved"), Result.Value.SavedAssets.IsEmpty());
 			});
 		});
 	});

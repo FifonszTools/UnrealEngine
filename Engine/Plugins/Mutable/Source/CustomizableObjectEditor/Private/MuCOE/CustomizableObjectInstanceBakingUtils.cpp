@@ -127,6 +127,12 @@ void FResourceBakingData::MakeComposedResourceNameUnique(const TArray<UObject*>&
 
 bool FResourceBakingData::DoesPackageExist(const FString& InPackageFullName, const FString& InAssetName) const
 {
+	// FindPackage would make an FName of the name, and one this long stops the editor; no such package exists
+	if (InPackageFullName.Len() >= NAME_SIZE)
+	{
+		return false;
+	}
+
 	// Check if the package already exists
 	UPackage* ExistingPackage = FindPackage(nullptr, *InPackageFullName);
 	if (!ExistingPackage)
@@ -632,8 +638,9 @@ bool BakeCustomizableObjectInstance(
 	TArray<UObject*> DuplicatedObjects;
 	TArray<UObject*> HandledSourceObjects;
 	
-	// Stops the bake before it saves a package, when a bake helper returns no asset: e.g. the project's object path filter refuses
-	// its package (FUnrealBakeHelpers). The assets that the bake made before the stop stay in memory, but they are not saved.
+	// Stops the bake before it saves a package, when a bake helper returns no asset: e.g. the paths of its asset are too long, or the
+	// project's object path filter refuses it (FUnrealBakeHelpers). The assets that the bake made before the stop stay in memory,
+	// but they are not saved.
 	auto StopBake = [&DuplicatedObjects, &OutSavedPackages, bIsUnattendedExecution]()
 	{
 		for (UObject* Obj : DuplicatedObjects)
@@ -650,7 +657,7 @@ bool BakeCustomizableObjectInstance(
 		if (!bIsUnattendedExecution)
 		{
 			ShowErrorNotification(LOCTEXT("CustomizableObjectInstanceBakingUtils_PathRefused",
-				"The bake stopped: the project does not allow the path of a baked asset. Nothing was saved. See the Output Log for the path."));
+				"The bake stopped: the path of a baked asset is too long, or the project does not allow it. Nothing was saved. See the Output Log for the path."));
 		}
 
 		return false;
