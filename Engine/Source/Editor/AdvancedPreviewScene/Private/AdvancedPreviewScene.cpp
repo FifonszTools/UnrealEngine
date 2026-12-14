@@ -70,11 +70,18 @@ namespace UE::AdvancedPreviewScene::Private
 			Instance->Scenes.Add(Scene, FEntry{ PreviewScene, Sky });
 		}
 
-		static void Unregister(const FSceneInterface* Scene)
+		// Keyed on the preview scene because its world, and so its scene, may already be released at engine exit.
+		static void Unregister(const FAdvancedPreviewScene* PreviewScene)
 		{
 			if (Instance.IsValid())
 			{
-				Instance->Scenes.Remove(Scene);
+				for (TMap<const FSceneInterface*, FEntry>::TIterator It = Instance->Scenes.CreateIterator(); It; ++It)
+				{
+					if (It->Value.PreviewScene == PreviewScene)
+					{
+						It.RemoveCurrent();
+					}
+				}
 			}
 		}
 
@@ -219,7 +226,7 @@ FAdvancedPreviewScene::FAdvancedPreviewScene(ConstructionValues CVS, float InFlo
 
 FAdvancedPreviewScene::~FAdvancedPreviewScene()
 {
-	UE::AdvancedPreviewScene::Private::FPreviewSceneMeshEdgesExtension::Unregister(GetScene());
+	UE::AdvancedPreviewScene::Private::FPreviewSceneMeshEdgesExtension::Unregister(this);
 
 	if (UObjectInitialized())
 	{
