@@ -545,7 +545,7 @@ void FReplicationFiltering::SetOwningConnection(FInternalNetRefIndex ObjectIndex
 		}
 
 		// Prioritizers only update their cached owner for dirty objects.
-		if (bCVarClearOwnersOnConnectionRemoved)
+		if (bCVarClearOwnersOnConnectionRemoved && ReplicationSystem->GetReplicationSystemInternal()->IsDirtyNetObjectTrackerInitialized())
 		{
 			MarkNetObjectStateDirty(ReplicationSystem->GetId(), ObjectIndex);
 		}
@@ -859,6 +859,7 @@ void FReplicationFiltering::RemoveConnection(uint32 ConnectionId)
 	if (bCVarClearOwnersOnConnectionRemoved)
 	{
 		const uint32 ReplicationSystemId = ReplicationSystem->GetId();
+		const bool bHasDirtyTracker = ReplicationSystem->GetReplicationSystemInternal()->IsDirtyNetObjectTrackerInitialized();
 		const FNetBitArrayView SubObjectInternalIndices = NetRefHandleManager->GetSubObjectInternalIndicesView();
 		for (FInternalNetRefIndex ObjectIndex = 0, ObjectEndIndex = static_cast<FInternalNetRefIndex>(ObjectIndexToOwningConnection.Num()); ObjectIndex < ObjectEndIndex; ++ObjectIndex)
 		{
@@ -868,7 +869,7 @@ void FReplicationFiltering::RemoveConnection(uint32 ConnectionId)
 				OwningConnectionId = UE::Net::InvalidConnectionId;
 
 				// Only root objects have prioritizers.
-				if (!SubObjectInternalIndices.GetBit(ObjectIndex))
+				if (bHasDirtyTracker && !SubObjectInternalIndices.GetBit(ObjectIndex))
 				{
 					MarkNetObjectStateDirty(ReplicationSystemId, ObjectIndex);
 				}

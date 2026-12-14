@@ -318,4 +318,21 @@ UE_NET_TEST_FIXTURE(FTestRemovedConnectionOwnershipFixture, AutonomousAsSimulate
 	UE_NET_ASSERT_EQ(GetConditionalState(ClientObject)->SimulatedOnlyInt, 0);
 }
 
+// A client replication system does not replicate objects, so it has no dirty object tracking.
+UE_NET_TEST_FIXTURE(FTestRemovedConnectionOwnershipFixture, OwnerCanBeSetAndClearedOnClient)
+{
+	FReplicationSystemTestClient* Client = CreateClient();
+
+	UTestReplicatedIrisObject* ServerObject = Server->CreateObject();
+	Server->UpdateAndSend({Client});
+	UE_NET_ASSERT_NE(Client->GetReplicationBridge()->GetReplicatedObject(ServerObject->NetRefHandle), nullptr);
+
+	const uint32 OwningConnectionId = Client->AddConnection();
+	Client->ReplicationSystem->SetOwningNetConnection(ServerObject->NetRefHandle, OwningConnectionId);
+	UE_NET_ASSERT_EQ(Client->ReplicationSystem->GetOwningNetConnection(ServerObject->NetRefHandle), OwningConnectionId);
+
+	Client->RemoveConnection(OwningConnectionId);
+	UE_NET_ASSERT_EQ(Client->ReplicationSystem->GetOwningNetConnection(ServerObject->NetRefHandle), InvalidConnectionId);
+}
+
 }
