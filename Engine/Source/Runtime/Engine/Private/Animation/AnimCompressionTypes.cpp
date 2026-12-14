@@ -236,7 +236,8 @@ static bool IsNewKeyDifferent(const FRichCurveKey& LastKey, float NewValue)
 	return LastKey.Value != NewValue;
 }
 
-void FCompressibleAnimData::BakeOutAdditiveIntoRawData(const FFrameRate& SampleRate, TArray<FBoneAnimationTrack>& ResampledTrackData, TArray<FFloatCurve>& FloatCurves)
+void FCompressibleAnimData::BakeOutAdditiveIntoRawData(const FFrameRate& SampleRate, TArray<FBoneAnimationTrack>& ResampledTrackData, TArray<FFloatCurve>& FloatCurves,
+	const UAnimSequence* InAdditiveBaseAnimation)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FCompressibleAnimData::BakeOutAdditiveIntoRawData);
 	const UAnimSequence* AnimSequence = WeakSequence.GetEvenIfUnreachable();
@@ -245,8 +246,9 @@ void FCompressibleAnimData::BakeOutAdditiveIntoRawData(const FFrameRate& SampleR
 	const USkeleton* Skeleton = AnimSequence->GetSkeleton();
 	checkf(Skeleton, TEXT("No valid skeleton found"));
 
-	const bool bSelfAdditiveType = AnimSequence->RefPoseType == EAdditiveBasePoseType::ABPT_RefPose || AnimSequence->RefPoseType == EAdditiveBasePoseType::ABPT_LocalAnimFrame;
-	const UAnimSequence* AdditiveBaseAnimation = AnimSequence->RefPoseSeq.Get();
+	// Use the additive settings of the request and never the ones of the sequence (see FetchData)
+	const bool bSelfAdditiveType = !UsesAdditiveBaseSequence();
+	const UAnimSequence* AdditiveBaseAnimation = bSelfAdditiveType ? nullptr : InAdditiveBaseAnimation;
 	checkf(bSelfAdditiveType || (AdditiveBaseAnimation && !AdditiveBaseAnimation->HasAnyFlags(EObjectFlags::RF_NeedPostLoad)), TEXT("Invalid additive base animation state"));
 
 	// Lock DataModel evaluation
@@ -320,36 +322,55 @@ void FCompressibleAnimData::BakeOutAdditiveIntoRawData(const FFrameRate& SampleR
 		FAnimExtractContext ExtractContext;
 
 		FBlendedCurve Curve;
-		FBlendedCurve DummyBaseCurve;
+		FBlendedCurve BaseCurve;
+
+		// Evaluate the source data, the same way as UAnimSequence::GetBonePose_AdditiveMeshRotationOnly
+		const bool bForceUseRawData = AnimSequence->CanEvaluateRawAnimationData();
 
 		TMap<FName, TArray<float, FAnimStackAllocator>> PerFrameCurveValues;
 		for (int32 KeyIndex = 0; KeyIndex < SampledKeys; ++KeyIndex)
 		{
 			// Initialise curve data from Skeleton
 			Curve.InitFrom(EvalContext.RequiredBones);
-			DummyBaseCurve.InitFrom(EvalContext.RequiredBones);
 
 			//Grab pose for this frame
 			const double CurrentKeyTime = SampleRate.AsSeconds(KeyIndex);
 
 			ExtractContext.CurrentTime = CurrentKeyTime;
 
-			UE::Anim::FStackAttributeContainer BaseAttributes;
-			FAnimationPoseData AnimPoseData(Pose, Curve, BaseAttributes);
-			AnimSequence->GetAnimationPose(AnimPoseData, ExtractContext);
+			// Build the additive pose the same way as UAnimSequence::GetBonePose_Additive and
+			// UAnimSequence::GetBonePose_AdditiveMeshRotationOnly, but with the additive settings of the request
+			UE::Anim::FStackAttributeContainer Attributes;
+			FAnimationPoseData AnimPoseData(Pose, Curve, Attributes);
+			AnimSequence->GetBonePose(AnimPoseData, ExtractContext, bForceUseRawData);
 
-			UE::Anim::FStackAttributeContainer AdditiveAttributes;
-			FAnimationPoseData AnimBasePoseData(BasePose, DummyBaseCurve, AdditiveAttributes);
-			AnimSequence->GetAdditiveBasePose(AnimBasePoseData, ExtractContext);
+			BaseCurve.InitFrom(Curve);
+			UE::Anim::FStackAttributeContainer BaseAttributes;
+			FAnimationPoseData AnimBasePoseData(BasePose, BaseCurve, BaseAttributes);
+			AnimSequence->GetAdditiveBasePoseWithSettings(AnimBasePoseData, ExtractContext, AdditiveBasePoseType, AdditiveRefFrameIndex, AdditiveBaseAnimation);
+
+			// The codecs get the base pose in local space
+			for (FCompactPoseBoneIndex TrackIndex(0); TrackIndex < AdditiveBaseAnimationData.Num(); ++TrackIndex)
+			{
+				CopyTransformToRawAnimationData(BasePose[TrackIndex], AdditiveBaseAnimationData[TrackIndex.GetInt()], KeyIndex);
+			}
+
+			if (AdditiveType == AAT_RotationOffsetMeshSpace)
+			{
+				FAnimationRuntime::ConvertPoseToMeshRotation(Pose);
+				FAnimationRuntime::ConvertPoseToMeshRotation(BasePose);
+			}
+
+			FAnimationRuntime::ConvertPoseToAdditive(Pose, BasePose);
+			Curve.ConvertToAdditive(BaseCurve);
 
 			//Write out every track for this frame
 			for (FCompactPoseBoneIndex TrackIndex(0); TrackIndex < ResampledTrackData.Num(); ++TrackIndex)
 			{
 				CopyTransformToRawAnimationData(Pose[TrackIndex], ResampledTrackData[TrackIndex.GetInt()].InternalTrackData, KeyIndex);
-				CopyTransformToRawAnimationData(BasePose[TrackIndex], AdditiveBaseAnimationData[TrackIndex.GetInt()], KeyIndex);
 			}
 
-			if (GUseHighFidelityAdditiveCurveCompression && AnimSequence->RefPoseType == EAdditiveBasePoseType::ABPT_AnimScaled)
+			if (GUseHighFidelityAdditiveCurveCompression && AdditiveBasePoseType == EAdditiveBasePoseType::ABPT_AnimScaled)
 			{
 				// Store results of float curve evaluation(s), non-singular pose additive type only - used for further processing
 				Curve.ForEachElement([&PerFrameCurveValues, KeyIndex, SampledKeys](const UE::Anim::FCurveElement& InElement)
@@ -412,7 +433,7 @@ void FCompressibleAnimData::BakeOutAdditiveIntoRawData(const FFrameRate& SampleR
 		if (GUseHighFidelityAdditiveCurveCompression)
 		{
 			// Can skip any processing and copy float curves directly (offset with constant base animation curve value for RefPose/LocalAnimFrame/AnimFrame) 
-			if (AnimSequence->RefPoseType != EAdditiveBasePoseType::ABPT_AnimScaled)
+			if (AdditiveBasePoseType != EAdditiveBasePoseType::ABPT_AnimScaled)
 			{
 				const TArray<FFloatCurve>& SourceCurves = DataModelInterface->GetFloatCurves();
 				for (const FFloatCurve& SourceCurve : SourceCurves)
@@ -420,9 +441,9 @@ void FCompressibleAnimData::BakeOutAdditiveIntoRawData(const FFrameRate& SampleR
 					FFloatCurve* RawCurve = FindOrAddCurve(FloatCurves, SourceCurve.GetName());
 					RawCurve->FloatCurve = SourceCurve.FloatCurve;
 
-					if (AnimSequence->RefPoseType == EAdditiveBasePoseType::ABPT_LocalAnimFrame)
+					if (AdditiveBasePoseType == EAdditiveBasePoseType::ABPT_LocalAnimFrame)
 					{
-						const double BaseTime = AnimSequence->GetTimeAtFrame(AnimSequence->RefFrameIndex);
+						const double BaseTime = AnimSequence->GetTimeAtFrame(AdditiveRefFrameIndex);
 						const float BaseValue = AnimSequence->EvaluateCurveData(SourceCurve.GetName(), BaseTime, true);
 						if (!FMath::IsNearlyZero(BaseValue))
 						{
@@ -432,9 +453,9 @@ void FCompressibleAnimData::BakeOutAdditiveIntoRawData(const FFrameRate& SampleR
 							}
 						}
 					}
-					else if (AnimSequence->RefPoseType == EAdditiveBasePoseType::ABPT_AnimFrame && AdditiveBaseAnimation)
+					else if (AdditiveBasePoseType == EAdditiveBasePoseType::ABPT_AnimFrame && AdditiveBaseAnimation)
 					{
-						const double BaseTime = AdditiveBaseAnimation->GetTimeAtFrame(AnimSequence->RefFrameIndex);
+						const double BaseTime = AdditiveBaseAnimation->GetTimeAtFrame(AdditiveRefFrameIndex);
 						const float BaseValue = AdditiveBaseAnimation->EvaluateCurveData(SourceCurve.GetName(), BaseTime, true);
 						if (!FMath::IsNearlyZero(BaseValue))
 						{
@@ -447,7 +468,7 @@ void FCompressibleAnimData::BakeOutAdditiveIntoRawData(const FFrameRate& SampleR
 				}
 			}
 			// Otherwise do sub-sampling to produce linear/constant keyed curve values
-			else if (AnimSequence->RefPoseType == EAdditiveBasePoseType::ABPT_AnimScaled)
+			else if (AdditiveBasePoseType == EAdditiveBasePoseType::ABPT_AnimScaled)
 			{
 				// Helper to evaluate a single additive curve value at an arbitrary time using per-curve EvaluateCurveData, matches ConvertToAdditive
 				auto EvaluateAdditiveCurveAtTime = [AnimSequence, AdditiveBaseAnimation](FName CurveName, double Time) -> float
@@ -529,7 +550,7 @@ void FCompressibleAnimData::BakeOutAdditiveIntoRawData(const FFrameRate& SampleR
 			}
 			else
             {
-				ensureAlwaysMsgf(false, TEXT("Invalid additive animation type value %i"), (int32)AnimSequence->RefPoseType);
+				ensureAlwaysMsgf(false, TEXT("Invalid additive animation type value %i"), (int32)AdditiveBasePoseType);
             }
 		}
 	}
@@ -948,6 +969,9 @@ FCompressibleAnimData::FCompressibleAnimData(class UAnimSequence* InSeq, const b
 	, SequenceLength(InSeq->GetDataModelInterface()->GetPlayLength())
 	, AdditiveType(InSeq->GetAdditiveAnimType())
 	, bIsValidAdditive(InSeq->IsValidAdditive())
+	, AdditiveBasePoseType(InSeq->RefPoseType.GetValue())
+	, AdditiveRefFrameIndex(InSeq->RefFrameIndex)
+	, WeakAdditiveBaseSequence(InSeq->RefPoseSeq.Get())
 #if WITH_EDITORONLY_DATA
 	, ErrorThresholdScale(InSeq->CompressionErrorThresholdScale)
 #else
@@ -1022,17 +1046,24 @@ bool FCompressibleAnimData::FetchData(const ITargetPlatform* InPlatform)
 	}
 #endif
 
-	// bIsValidAdditive, and the key of this request, were recorded when compression was requested. The codecs rely on
-	// bIsValidAdditive to tell whether the additive base is baked into the raw data built below. UAnimSequence::PreEditChange
-	// and UAnimSequence::SetAdditiveSettings wait for this request before they change the additive settings, but a direct
-	// write of the properties does not (UE-412814). This check is a partial guard for such a write: it only catches a write
-	// made before this point, and a write during the bake below can still mix the old and new settings.
-	if (AnimSequence->IsValidAdditive() != bIsValidAdditive)
+	// The codecs rely on bIsValidAdditive to tell whether the additive base is baked into the raw data built below. So the bake
+	// uses the additive settings of this request, which its key includes, and not the current settings of the sequence: these
+	// can change while the request is in flight (UE-412814). Only a base pose animation that was removed since the request
+	// cannot be baked. The request does not keep that animation alive: a request that requires residency is not canceled
+	// when the settings change, so it gets no data if its old base pose animation is removed before this point.
+	const bool bIsAdditiveAnimation = bIsValidAdditive && AnimSequence->GetNumberOfSampledKeys() > 0;
+	const UAnimSequence* AdditiveBaseAnimation = nullptr;
+	if (bIsAdditiveAnimation && UsesAdditiveBaseSequence())
 	{
-		UE_LOGF(LogAnimation, Warning, "Additive settings of %ls changed since its compression was requested - skipping.", *FullName);
-		return false;
+		// Resolve it one time: the game thread can mark it as garbage during the bake, and a second Get() then returns null
+		AdditiveBaseAnimation = WeakAdditiveBaseSequence.Get();
+		if (AdditiveBaseAnimation == nullptr)
+		{
+			UE_LOGF(LogAnimation, Display, "The additive base pose animation of %ls was removed since its compression was requested - skipping.", *FullName);
+			return false;
+		}
 	}
-	
+
 	FAnimationUtils::BuildSkeletonMetaData(Skeleton, BoneData);
 
 	const FFrameRate FrameRateToSampleWith = UE::Anim::Compression::GetCompressionFrameRate(*AnimSequence, InPlatform);
@@ -1059,10 +1090,9 @@ bool FCompressibleAnimData::FetchData(const ITargetPlatform* InPlatform)
 	RawAnimationData.Empty(ResampledTrackData.Num());
 	TrackToSkeletonMapTable.Empty(ResampledTrackData.Num());
 	OriginalTrackNames.Empty(ResampledTrackData.Num());
-	const bool bIsAdditiveAnimation = AnimSequence->CanBakeAdditive();
 	if (bIsAdditiveAnimation)
 	{
-		BakeOutAdditiveIntoRawData(SampledFrameRate, ResampledTrackData, RawFloatCurves);
+		BakeOutAdditiveIntoRawData(SampledFrameRate, ResampledTrackData, RawFloatCurves, AdditiveBaseAnimation);
 	}
 	else
     {

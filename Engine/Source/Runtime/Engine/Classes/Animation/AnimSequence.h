@@ -282,8 +282,8 @@ public:
 	UPROPERTY(Category = Compression, EditAnywhere, meta = (ForceShowEngineContent))
 	TObjectPtr<class UVariableFrameStrippingSettings> VariableFrameStrippingSettings;
 
-	//~ A compression in flight reads the four additive settings below (AdditiveAnimType, RefPoseType, RefFrameIndex and RefPoseSeq).
-	//~ Do not write them directly in editor code: use SetAdditiveSettings, or PreEditChange and PostEditChangeProperty.
+	//~ The compression key includes the four additive settings below (AdditiveAnimType, RefPoseType, RefFrameIndex and RefPoseSeq).
+	//~ A direct write in editor code does not compress again: use SetAdditiveSettings, or PostEditChangeProperty.
 
 	/** Additive animation type. **/
 	UPROPERTY(EditAnywhere, Category=AdditiveSettings, AssetRegistrySearchable)
@@ -382,8 +382,6 @@ public:
 	ENGINE_API virtual void CollectSaveOverrides(FObjectCollectSaveOverridesContext SaveContext) override;
 	ENGINE_API virtual void GetPreloadDependencies(TArray<UObject*>& OutDeps) override;
 #if WITH_EDITOR
-	// Waits for the compression in flight when the edit can change the additive settings (see SetAdditiveSettings).
-	ENGINE_API virtual void PreEditChange(FProperty* PropertyAboutToChange) override;
 	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	ENGINE_API virtual void BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform) override;
 	ENGINE_API virtual bool IsCachedCookedPlatformDataLoaded(const ITargetPlatform* TargetPlatform) override;
@@ -691,6 +689,11 @@ private:
 	*/
 	ENGINE_API void GetBonePose_AdditiveMeshRotationOnly(FAnimationPoseData& OutAnimationPoseData, const FAnimExtractContext& ExtractionContext) const;
 
+	// GetAdditiveBasePose with the given additive settings. The additive bake of a compression request uses the settings
+	// of the request, which can differ from the current settings of the sequence. InRefPoseSeq must not be null for
+	// ABPT_AnimScaled and ABPT_AnimFrame. GetSequencePose clamps InRefFrameIndex.
+	void GetAdditiveBasePoseWithSettings(FAnimationPoseData& OutAnimationPoseData, const FAnimExtractContext& ExtractionContext, const EAdditiveBasePoseType InRefPoseType, const int32 InRefFrameIndex, const UAnimSequence* InRefPoseSeq) const;
+
 protected:
 	/** Returns whether or not evaluation of the raw (source) animation data is possible according to whether or not the (editor only) data has been stripped */
 	ENGINE_API virtual bool CanEvaluateRawAnimationData() const;
@@ -822,12 +825,8 @@ protected:
 	ENGINE_API bool TryCancelAsyncTasks();
 	// Cancels in-flight compression tasks except those whose key hash requires residency, whose pinned
 	// data cannot be rebuilt once discarded (matching ClearAllCompressionData, which preserves
-	// residency-held tasks and data). Internal helper for the model-modified paths. Returns whether a residency-held task is in flight.
-	bool CancelNonResidentAsyncTasks();
-	// Cancels the in-flight compression and waits for it before the additive settings change, because the compression
-	// reads them. Tasks whose key hash requires residency complete instead, as in CancelNonResidentAsyncTasks. Inside an
-	// open data model bracket it cannot wait for such a task, because the task waits on the lock that the bracket holds.
-	void FinishCompressionBeforeAdditiveSettingsChange();
+	// residency-held tasks and data). Internal helper for the model-modified paths.
+	void CancelNonResidentAsyncTasks();
 	ENGINE_API bool WaitForAsyncTasks(float TimeLimitSeconds);
 	// Waits for every compression task and removes it, keeping the valid data the tasks wrote.
 	// bKeepResults = false is for the compiling manager when it unregisters a sequence whose results it will not apply
@@ -876,20 +875,20 @@ public:
 	
 	/**
 	 * Sets the additive settings together and compresses the sequence again, the same way as an edit in the details panel.
-	 * Use this instead of writing the additive properties directly: a compression in flight reads them, so the write must
-	 * wait for it. Setting all four at once avoids invalid intermediate states and compresses one time.
+	 * Use this instead of writing the additive properties directly, which does not compress again. Setting all four at once
+	 * avoids invalid intermediate states and compresses one time.
 	 *
 	 * Editor only. Call it on the game thread.
 	 * - It applies the details panel rules to the arguments first, so the stored values can differ from them: an additive
 	 *   type with ABPT_None uses ABPT_RefPose, and InRefPoseSeq is cleared when the sequence is not additive or the base pose
 	 *   type does not use it (ABPT_RefPose, ABPT_LocalAnimFrame).
 	 * - It does nothing if the result equals the current settings: no compression, and the package stays clean.
-	 * - Otherwise it waits for the compression in flight, writes the settings, marks the package dirty (unless the sequence
-	 *   is a template or in PostLoad), discards the compressed data, and compresses again if the data model is valid.
+	 * - Otherwise it writes the settings, marks the package dirty (unless the sequence is a template or in PostLoad), discards
+	 *   the compressed data, and compresses again if the data model is valid. A compression in flight bakes the settings of its
+	 *   own request, so the write does not wait for it. A compression that requires residency completes for its old settings.
 	 * - Inside an open data model bracket, no compression can start. The compression starts when the outermost bracket closes,
 	 *   except when the bracket resets the data model, or when this sequence or its base pose animation still has a compression
-	 *   in flight at the close (then a later bracket close compresses). If a compression that requires residency is in flight
-	 *   inside the bracket, it cannot wait for it: it fires an ensure and writes anyway.
+	 *   in flight at the close (then a later bracket close compresses).
 	 * - It calls no Modify(), so the caller owns the transaction.
 	 * - Unlike the details panel, it does not clear an InRefPoseSeq that uses another skeleton.
 	 */
@@ -1025,6 +1024,7 @@ public:
 	friend class FAnimSequenceDeterminismHelper;
 	friend class FAnimSequenceTestBase;
 	friend struct UE::Anim::Compression::FScopedCompressionGuard;
+	friend struct FCompressibleAnimData;
 	friend struct UE::AnimationValidation::Tests::TTestHandle<UAnimSequence>;
 	friend class FAnimDataControllerTestBase;
 	friend class UE::Anim::FAnimSequenceCompilingManager;

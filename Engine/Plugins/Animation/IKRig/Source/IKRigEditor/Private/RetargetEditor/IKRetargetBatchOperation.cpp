@@ -1293,7 +1293,7 @@ void FAdditiveRetargetSettings::PrepareForRetarget(UAnimSequence* InSequenceAsse
 	RefPoseSeq = SequenceAsset->RefPoseSeq;
 
 	// remove all additive settings so that retarget happens on base motion
-	// (the setter waits for the compression in flight, which reads the additive settings)
+	// (the setter compresses the sequence again)
 	SequenceAsset->SetAdditiveSettings(AAT_None, ABPT_None, 0, nullptr);
 }
 
@@ -1304,7 +1304,7 @@ void FAdditiveRetargetSettings::RestoreOnAsset() const
 		return;
 	}
 		
-	// the setter waits for the compression in flight, which reads the additive settings
+	// the setter compresses the sequence again
 	SequenceAsset->SetAdditiveSettings(AdditiveAnimType, RefPoseType, RefFrameIndex, RefPoseSeq);
 }
 
