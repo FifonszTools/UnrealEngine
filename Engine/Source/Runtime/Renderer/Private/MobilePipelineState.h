@@ -77,7 +77,7 @@ struct FMobileFrameConfiguration
 	bool bRequiresShadowProjections;
 	/** Features that request the HZB, and so stored scene depth. */
 	FMobileHZBDepthDecision HZBDepthDecision;
-	/** Mobile SSAO is requested (HZB requester AmbientOcclusion). */
+	/** Mobile AO renders this frame, whatever the method (SSAO or GTAO) */
 	bool bMobileSSAO;
 	/** Mobile SSR is enabled for a view (HZB requester ScreenSpaceReflections). */
 	bool bMobileSSR;

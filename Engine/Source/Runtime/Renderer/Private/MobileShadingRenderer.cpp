@@ -884,14 +884,14 @@ void FMobileSceneRenderer::InitViews(
 	FrameConfiguration.Set(&FMobileFrameConfiguration::bUsesShadowMask, bUsesShadowMask);
 	FrameConfiguration.Set(&FMobileFrameConfiguration::bRequiresShadowProjections, bRequiresShadowProjections);
 	FrameConfiguration.Set(&FMobileFrameConfiguration::HZBDepthDecision, HZBDepthDecision);
-	FrameConfiguration.Set(&FMobileFrameConfiguration::bMobileSSAO, EnumHasAnyFlags(HZBDepthDecision.Requesters, EMobileHZBRequesters::AmbientOcclusion));
+	FrameConfiguration.Set(&FMobileFrameConfiguration::bMobileSSAO, bRendererOutputFinalSceneColor && !ViewSSAOSettings.IsEmpty());
 	FrameConfiguration.Set(&FMobileFrameConfiguration::bMobileSSR, EnumHasAnyFlags(HZBDepthDecision.Requesters, EMobileHZBRequesters::ScreenSpaceReflections));
 	FrameConfiguration.Set(&FMobileFrameConfiguration::bRequiresMultiPass, bRequiresMultiPass);
 	FrameConfiguration.Set(&FMobileFrameConfiguration::bKeepDepthContent, bKeepDepthContent);
 	FrameConfiguration.Set(&FMobileFrameConfiguration::bEnableDistanceFieldAO, bEnableDistanceFieldAO);
 	FrameConfiguration.Set(&FMobileFrameConfiguration::bStoreGBuffer, bStoreGBuffer);
 	FrameConfiguration.Set(&FMobileFrameConfiguration::GBufferStorage, GetMobileGBufferStorage(bDeferredShading, bStoreGBuffer));
-	FrameConfiguration.Set(&FMobileFrameConfiguration::bAmbientOcclusionBeforeMainPass, ShouldRenderMobileAmbientOcclusionBeforeMainPass(bIsFullDepthPrepassEnabled, bDeferredShading, bRequiresMultiPass, MobileSSAOUsesCompute()));
+	FrameConfiguration.Set(&FMobileFrameConfiguration::bAmbientOcclusionBeforeMainPass, ShouldRenderMobileAmbientOcclusionBeforeMainPass(bIsFullDepthPrepassEnabled, bDeferredShading, bRequiresMultiPass, !ViewSSAOSettings.IsEmpty() && MobileAmbientOcclusionUsesCompute()));
 	FrameConfiguration.Commit();
 	
 	// Find out whether custom depth pass should be rendered.
@@ -3708,8 +3708,7 @@ EMobileHZBRequesters FMobileSceneRenderer::GetHZBRequesters(TArrayView<FViewInfo
 {
 	EMobileHZBRequesters Requesters = EMobileHZBRequesters::None;
 
-	// Mobile SSAO requests HZB
-	if (RequiresMobileAmbientOcclusionPass(Scene, InViews[0]))
+	if (DoesMobileAmbientOcclusionRequireHZB(Scene, InViews))
 	{
 		Requesters |= EMobileHZBRequesters::AmbientOcclusion;
 	}

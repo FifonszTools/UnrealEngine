@@ -55,7 +55,8 @@ DECLARE_GPU_STAT_NAMED(MobileSSAO, TEXT("SSAO"));
 static FRDGTextureRef CreateMobileScreenSpaceAOTexture(FRDGBuilder& GraphBuilder, const FSceneTexturesConfig& Config)
 {
 	EPixelFormat Format = PF_R8;
-	const bool bComputeShader = FSSAOHelper::IsAmbientOcclusionCompute();
+	// Mobile GTAO writes from a pixel shader, so it needs no UAV, which would rule out framebuffer compression on some GPUs
+	const bool bComputeShader = MobileAmbientOcclusionUsesCompute();
 
 	// G8 isn't supported as UAV on Android OpenGLES, fall back to RGBA8 for compute shader usage.
 	if (bComputeShader && IsOpenGLPlatform(Config.ShaderPlatform))
@@ -88,9 +89,29 @@ bool RequiresMobileAmbientOcclusionPass(FScene* Scene, const FViewInfo& View)
 		&& !View.Family->UseDebugViewPS();
 }
 
-bool MobileSSAOUsesCompute()
+bool MobileAmbientOcclusionUsesCompute()
 {
-	return FSSAOHelper::IsAmbientOcclusionCompute();
+	return FSSAOHelper::IsAmbientOcclusionCompute() && !IsMobileGTAOEnabled();
+}
+
+bool DoesMobileAmbientOcclusionRequireHZB(FScene* Scene, TConstArrayView<FViewInfo> Views)
+{
+	if (!RequiresMobileAmbientOcclusionPass(Scene, Views[0]))
+	{
+		return false;
+	}
+	if (!IsMobileGTAOEnabled())
+	{
+		return true;
+	}
+	for (const FViewInfo& View : Views)
+	{
+		if (!IsMobileGTAOViewSupported(View))
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 // --------------------------------------------------------------------------------------------------------------------
@@ -104,11 +125,18 @@ void FMobileSceneRenderer::InitAmbientOcclusionSettings()
 	}
 
 	const int32 HalfResolutionSetting = CVarMobileSSAOHalfResolution.GetValueOnRenderThread();
+	const bool bMobileGTAO = IsMobileGTAOEnabled();
 
 	for (const FViewInfo& View : Views)
 	{
 		const uint32 Levels = HalfResolutionSetting ? 1 : FSSAOHelper::ComputeAmbientOcclusionPassCount(View);
 		FSSAOSettings Settings = GetSSAOSettings(View, Levels);
+		if (bMobileGTAO)
+		{
+			// SSAO only renders the views GTAO can't, into the GTAO target, which has no UAV; pixel shaders for every SSAO pass
+			Settings.DownscaleType = ESSAOType::EPS;
+			Settings.FullscreenType = ESSAOType::EPS;
+		}
 
 		// In case TAA is not active and we do not do half-res upsampling, do a smoothing pass to hide a sampling pattern
 		Settings.bNeedSmoothingPass = (Views.Num() == 1) && (!IsTemporalAccumulationBasedMethod(View.AntiAliasingMethod) && HalfResolutionSetting == 0);
@@ -135,6 +163,7 @@ FRDGTextureRef FMobileSceneRenderer::RenderAmbientOcclusion(FRDGBuilder& GraphBu
 	check(ViewSSAOSettings.Num() == Views.Num());
 
 	RDG_EVENT_SCOPE_STAT(GraphBuilder, MobileSSAO, "MobileSSAO");
+	const bool bMobileGTAO = IsMobileGTAOEnabled();
 	FRDGTextureRef AmbientOcclusionTexture = CreateMobileScreenSpaceAOTexture(GraphBuilder, SceneTextures.Config);
 	FScreenPassTexture Output;
 
@@ -142,12 +171,20 @@ FRDGTextureRef FMobileSceneRenderer::RenderAmbientOcclusion(FRDGBuilder& GraphBu
 	{
 		FViewInfo& View = Views[ViewIndex];
 		View.BeginRenderView();
+		const FScreenPassRenderTarget FinalTarget = FScreenPassRenderTarget(AmbientOcclusionTexture, View.ViewRect, (ViewIndex == 0 ? ERenderTargetLoadAction::ENoAction : ERenderTargetLoadAction::ELoad));
+		if (bMobileGTAO && IsMobileGTAOViewSupported(View))
+		{
+			AddMobileGTAOPasses(GraphBuilder, *Scene, View, SceneTextures, FinalTarget);
+			Output = FinalTarget;
+		}
+		else
+		{
+			FSSAOInputs Inputs = GetSSAOInputs(GraphBuilder, View, SceneTextures, GBufferAccess);
+			Inputs.Settings = ViewSSAOSettings[ViewIndex];
+			Inputs.Output = FinalTarget;
 
-		FSSAOInputs Inputs = GetSSAOInputs(GraphBuilder, View, SceneTextures, GBufferAccess);
-		Inputs.Settings = ViewSSAOSettings[ViewIndex];
-		Inputs.Output = FScreenPassRenderTarget(AmbientOcclusionTexture, View.ViewRect, (ViewIndex == 0 ? ERenderTargetLoadAction::ENoAction : ERenderTargetLoadAction::ELoad));
-
-		Output = AddSSAOPasses(GraphBuilder, Inputs).AmbientOcclusion;
+			Output = AddSSAOPasses(GraphBuilder, Inputs).AmbientOcclusion;
+		}
 	}
 
 	return Output.Texture;
