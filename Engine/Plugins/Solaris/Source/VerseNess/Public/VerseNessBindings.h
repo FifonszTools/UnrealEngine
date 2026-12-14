@@ -21,7 +21,7 @@ namespace Ness::UE
 struct FVerseFunctionBinding : ICustomBinding
 {
 #if WITH_VERSE_BPVM
-	static constexpr uint32 NumMembers = 2;
+	static constexpr uint32 NumMembers = 3;
 #else // Verse VM
 	static constexpr uint32 NumMembers = 1;
 #endif
@@ -40,6 +40,9 @@ struct FVerseFunctionBinding : ICustomBinding
 
 struct FReferencePropertyBinding : ICustomBinding
 {
+	// Saves a placeholder, so that a saved value is loaded, see Load()
+	static constexpr EMemberPresence Occupancy = EMemberPresence::RequireAll;
+
 	using Type = FReferencePropertyValue;
 	const FMemberId MemberIds[1];
 
@@ -55,12 +58,16 @@ struct FReferencePropertyBinding : ICustomBinding
 struct FVerseRuntimeTypeIds;
 struct FVerseValueWrapperIds;
 
-// Saves a FDynamicallyTypedValue as { Type: <descriptor>, Value: <payload> } where the Type
-// member is a per-kind (FRuntimeType::EKind) runtime type descriptor and the payload saves
-// through the struct binding that descriptor implies: the raw payload binding for irreducible
-// kinds (e.g., int, float, etc), the dynamically bound schema for script structs, the enumerator
-// name for enums, and wrapper structs for array, option, tuple and map values. Null values save
-// no members at all, so the descriptor is the single source of type identity.
+// Saves a FDynamicallyTypedValue as one of
+// - { Kind: Null }						a null value
+// - { Logic | Float | Char8 | Char32 | Int64: <leaf> }	a value that is a leaf, whose type conveys the kind
+// - { Kind | Type: <descriptor>, Value: <payload> }	any other value
+//
+// The descriptor is a FRuntimeType::EKind enumerator for an irreducible kind and a per-kind struct
+// for a parametric kind, see FRuntimeTypeKindBinding. The payload saves through the struct binding
+// that the descriptor implies: the raw payload binding for irreducible kinds, the dynamically bound
+// schema for script structs, the enumerator name for enums, and wrapper structs for array, option,
+// tuple and map values.
 struct FDynamicallyTypedValueBinding final : ICustomBinding
 {
 	using Type = ::UE::FDynamicallyTypedValue;

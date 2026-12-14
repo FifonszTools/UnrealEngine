@@ -6,6 +6,7 @@
 #include "NessSpecify.h"
 #include "NessSaveMember.h"
 #include "NessLoadMember.h"
+#include "NessRegisterUE.h"
 #include "NessUObjectBindingsInternal.h"
 #include "Containers/Map.h"
 #include "Misc/StructBuilder.h"
@@ -23,16 +24,62 @@ namespace Ness::UE
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
-// Adds a descriptor as a dynamically typed struct member whose per-instance id conveys the kind.
-static void AddTypeDescriptorMember(FMemberBuilder& Dst, FMemberId Name, const FRuntimeType& Type, const FVerseRuntimeTypeIds& TypeIds, const FSaveContext& Ctx)
+static FRuntimeType* GetIrreducibleType(FRuntimeType::EKind Kind)
 {
-	const FDualStructId Id = TypeIds.DescriptorId(Type.Kind);
-	const FRuntimeType* TypePtr = &Type;
-	Dst.AddStruct(Name, Id, SaveStruct(&TypePtr, Id, Ctx));
+	using EKind = FRuntimeType::EKind;
+
+	if (Kind == FVerseRuntimeTypeIds::NullKind)
+	{
+		return nullptr;
+	}
+
+	switch (Kind)
+	{
+	case EKind::Dynamic:	return &FRuntimeTypeDynamic::Get();
+	case EKind::Logic:		return &FRuntimeTypeLogic::Get();
+	case EKind::Float:		return &FRuntimeTypeFloat::Get();
+	case EKind::Char8:		return &FRuntimeTypeChar8::Get();
+	case EKind::Char32:		return &FRuntimeTypeChar32::Get();
+	case EKind::Int64:		return &FRuntimeTypeInt64::Get();
+	case EKind::Rational:	return &FRuntimeTypeRational::Get();
+	case EKind::String:		return &FRuntimeTypeString::Get();
+	case EKind::Name:		return &FRuntimeTypeName::Get();
+	case EKind::Class:		return &FRuntimeTypeClass::Get();
+	case EKind::Object:		return &FRuntimeTypeObject::Get();
+#if WITH_VERSE_BPVM
+	case EKind::Function:	return &FRuntimeTypeFunction::Get();
+#endif
+	default:				break;
+	}
+
+	UE_LOGF(LogVerseNess, Warning, "Cannot load Verse runtime type kind %u", static_cast<uint32>(Kind));
+	return nullptr;
 }
 
+// Adds a descriptor under one of two names: an irreducible kind as an enumerator, a parametric kind
+// as a dynamically typed struct member whose per-instance id conveys the kind.
+static void AddTypeDescriptorMember(FMemberBuilder& Dst, FMemberId KindName, FMemberId TypeName, const FRuntimeType& Type, const FVerseRuntimeTypeIds& TypeIds, const FSaveContext& Ctx)
+{
+	if (FVerseRuntimeTypeIds::IsParametric(Type.Kind))
+	{
+		const FDualStructId Id = TypeIds.DescriptorId(Type.Kind);
+		const FRuntimeType* TypePtr = &Type;
+		Dst.AddStruct(TypeName, Id, SaveStruct(&TypePtr, Id, Ctx));
+	}
+	else
+	{
+		Dst.AddEnum(KindName, TypeIds.KindEnum, Type.Kind);
+	}
+}
+
+// Dispatches on the type of the member, not on its name
 static FRuntimeType* LoadTypeDescriptor(FMemberLoader& Members)
 {
+	if (Members.PeekKind() == EMemberKind::Leaf)
+	{
+		return GetIrreducibleType(static_cast<FRuntimeType::EKind>(Members.GrabLeaf().AsUnderlyingValue<uint8>()));
+	}
+
 	FRuntimeType* Type = nullptr;
 	LoadStruct(&Type, Members.GrabStruct());
 	return Type;
@@ -49,31 +96,17 @@ void FRuntimeTypeKindBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, F
 
 	switch (Kind)
 	{
-	case EKind::Dynamic:
-	case EKind::Logic:
-	case EKind::Float:
-	case EKind::Char8:
-	case EKind::Char32:
-	case EKind::Int64:
-	case EKind::Rational:
-	case EKind::String:
-	case EKind::Name:
-	case EKind::Class:
-	case EKind::Object:
-	case EKind::Function:
-		// Irreducible kinds: the struct id alone identifies the type.
-		break;
 	case EKind::Reference:
-		AddTypeDescriptorMember(Dst, GIds.Members.Type, static_cast<const FRuntimeTypeReference*>(Type)->GetValueType(), TypeIds, Ctx);
+		AddTypeDescriptorMember(Dst, TypeIds.Kind, GIds.Members.Type, static_cast<const FRuntimeTypeReference*>(Type)->GetValueType(), TypeIds, Ctx);
 		break;
 	case EKind::Array:
-		AddTypeDescriptorMember(Dst, GIds.Members.Type, static_cast<const FRuntimeTypeArray*>(Type)->GetElementType(), TypeIds, Ctx);
+		AddTypeDescriptorMember(Dst, TypeIds.Kind, GIds.Members.Type, static_cast<const FRuntimeTypeArray*>(Type)->GetElementType(), TypeIds, Ctx);
 		break;
 	case EKind::Map:
 	{
 		const FRuntimeTypeMap* MapType = static_cast<const FRuntimeTypeMap*>(Type);
-		AddTypeDescriptorMember(Dst, GIds.Members.Key, MapType->GetKeyType(), TypeIds, Ctx);
-		AddTypeDescriptorMember(Dst, GIds.Members.Value, MapType->GetValueType(), TypeIds, Ctx);
+		AddTypeDescriptorMember(Dst, TypeIds.KeyKind, GIds.Members.Key, MapType->GetKeyType(), TypeIds, Ctx);
+		AddTypeDescriptorMember(Dst, TypeIds.ValueKind, GIds.Members.Value, MapType->GetValueType(), TypeIds, Ctx);
 		break;
 	}
 	default:
@@ -93,20 +126,6 @@ void FRuntimeTypeKindBinding::LoadCustom(void* Dst, FStructLoadView Src, ECustom
 	FRuntimeType* Result = nullptr;
 	switch (Kind)
 	{
-	case EKind::Dynamic:	Result = &FRuntimeTypeDynamic::Get(); break;
-	case EKind::Logic:		Result = &FRuntimeTypeLogic::Get(); break;
-	case EKind::Float:		Result = &FRuntimeTypeFloat::Get(); break;
-	case EKind::Char8:		Result = &FRuntimeTypeChar8::Get(); break;
-	case EKind::Char32:		Result = &FRuntimeTypeChar32::Get(); break;
-	case EKind::Int64:		Result = &FRuntimeTypeInt64::Get(); break;
-	case EKind::Rational:	Result = &FRuntimeTypeRational::Get(); break;
-	case EKind::String:		Result = &FRuntimeTypeString::Get(); break;
-	case EKind::Name:		Result = &FRuntimeTypeName::Get(); break;
-	case EKind::Class:		Result = &FRuntimeTypeClass::Get(); break;
-	case EKind::Object:		Result = &FRuntimeTypeObject::Get(); break;
-#if WITH_VERSE_BPVM
-	case EKind::Function:	Result = &FRuntimeTypeFunction::Get(); break;
-#endif
 	case EKind::Reference:
 		if (FRuntimeType* ValueType = LoadTypeDescriptor(Members))
 		{
@@ -385,65 +404,78 @@ static void LoadValuePayload(FRuntimeType& Type, void* Data, FStructLoadView Src
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
-// Descriptor typenames are generated as "Type" + kind name, except Enumeration whose descriptor
-// saves as "TypeEnum".
-static FAnsiStringView DescriptorTypenameForKind(FRuntimeType::EKind Kind, FAnsiStringView GeneratedName)
-{
-	return Kind == FRuntimeType::EKind::Enumeration ? ANSITEXTVIEW("TypeEnum") : GeneratedName;
-}
+// The descriptor struct ids are listed in the order of the parametric kinds, which must be contiguous
+#define UE_VERSENESS_PARAMETRIC_INDEX(Name) FVerseRuntimeTypeIds::ParametricIndex(FRuntimeType::EKind::Name)
+static_assert(UE_VERSENESS_PARAMETRIC_INDEX(Option) == 0 && UE_VERSENESS_PARAMETRIC_INDEX(Reference) == 1 &&
+			  UE_VERSENESS_PARAMETRIC_INDEX(Array) == 2 && UE_VERSENESS_PARAMETRIC_INDEX(Map) == 3 &&
+			  UE_VERSENESS_PARAMETRIC_INDEX(Tuple) == 4 && UE_VERSENESS_PARAMETRIC_INDEX(Struct) == 5 &&
+			  UE_VERSENESS_PARAMETRIC_INDEX(Enumeration) == 6 && FVerseRuntimeTypeIds::NumParametricKinds == 7);
+#undef UE_VERSENESS_PARAMETRIC_INDEX
 
 FVerseRuntimeTypeIds::FVerseRuntimeTypeIds(const FCommonScopeIds& Scopes, TIdIndexer<FSensitiveName>& Names)
-: Kinds
+: KindEnum(Names.IndexEnum({ Scopes.VerseNative, Names.MakeTypename("RuntimeTypeKind") }))
+, Parametric
   {
-#define UE_VERSENESS_KIND_ID(Name) FDualStructId(Names.IndexStruct({ Scopes.VerseNative, Names.MakeTypename(DescriptorTypenameForKind(FRuntimeType::EKind::Name, "Type" #Name)) })),
-	VERSE_ENUM_RUNTIME_TYPE_KINDS(UE_VERSENESS_KIND_ID)
-#undef UE_VERSENESS_KIND_ID
+	FDualStructId(Names.IndexStruct({ Scopes.VerseNative, Names.MakeTypename("TypeOption") })),
+	FDualStructId(Names.IndexStruct({ Scopes.VerseNative, Names.MakeTypename("TypeReference") })),
+	FDualStructId(Names.IndexStruct({ Scopes.VerseNative, Names.MakeTypename("TypeArray") })),
+	FDualStructId(Names.IndexStruct({ Scopes.VerseNative, Names.MakeTypename("TypeMap") })),
+	FDualStructId(Names.IndexStruct({ Scopes.VerseNative, Names.MakeTypename("TypeTuple") })),
+	FDualStructId(Names.IndexStruct({ Scopes.VerseNative, Names.MakeTypename("TypeStruct") })),
+	FDualStructId(Names.IndexStruct({ Scopes.VerseNative, Names.MakeTypename("TypeEnum") })),
   }
+, Kind(			Names.NameMember("Kind"))
+, KeyKind(		Names.NameMember("KeyKind"))
+, ValueKind(	Names.NameMember("ValueKind"))
 {}
 
 FVerseValueWrapperIds::FVerseValueWrapperIds(const FCommonScopeIds& Scopes, TIdIndexer<FSensitiveName>& Names)
 : Items(		Names.IndexStruct({ Scopes.VerseNative, Names.MakeTypename("Items") }))
 , MapPair(		Names.IndexStruct({ Scopes.VerseNative, Names.MakeTypename("MapPair") }))
+, Logic(		Names.NameMember("Logic"))
+, Float(		Names.NameMember("Float"))
+, Char8(		Names.NameMember("Char8"))
+, Char32(		Names.NameMember("Char32"))
+, Int64(		Names.NameMember("Int64"))
 {}
 
-// Declares the saved struct shape for one type kind: no members for irreducible kinds, nested
-// dynamically typed descriptors for parametric kinds, or an object reference for struct/enum kinds.
-static FStructDeclarationPtr DeclareDescriptorStruct(FRuntimeType::EKind Kind, FDualStructId Id)
+static FEnumId DeclareKindEnum(FEnumId Id)
+{
+#define UE_VERSENESS_KIND_ENUMERATOR(Name) Macro::IndexEnumerator(#Name, FRuntimeType::EKind::Name),
+	const FEnumerator Enumerators[] = { VERSE_ENUM_RUNTIME_TYPE_KINDS(UE_VERSENESS_KIND_ENUMERATOR)
+										Macro::IndexEnumerator("Null", FVerseRuntimeTypeIds::NullKind) };
+#undef UE_VERSENESS_KIND_ENUMERATOR
+	return Macro::DeclareEnum(Id, EEnumMode::Flat, ELeafWidth::B8, Enumerators);
+}
+
+// Declares the saved struct shape for one parametric type kind: nested descriptors or an object
+// reference for struct/enum kinds. A nested descriptor is saved under one of two names.
+static FStructDeclarationPtr DeclareDescriptorStruct(FRuntimeType::EKind Kind, FDualStructId Id, const FVerseRuntimeTypeIds& TypeIds)
 {
 	using EKind = FRuntimeType::EKind;
 
+	const FMemberSpec KindSpec = Specify<EKind>(TypeIds.KindEnum);
 	switch (Kind)
 	{
-	case EKind::Dynamic:
-	case EKind::Logic:
-	case EKind::Float:
-	case EKind::Char8:
-	case EKind::Char32:
-	case EKind::Int64:
-	case EKind::Rational:
-	case EKind::String:
-	case EKind::Name:
-	case EKind::Class:
-	case EKind::Object:
-	case EKind::Function:
-		return Declare({ Id, NoId, 0, EMemberPresence::RequireAll, {}, {} });
 	case EKind::Option:
 	case EKind::Reference:
 	case EKind::Array:
-		return Declare(FSoleMemberSpec(Id, GIds.Members.Type, FMemberSpec(SpecDynamicStruct)));
+		return Declare({ Id, NoId, 0, EMemberPresence::AllowSparse,
+						 { TypeIds.Kind, GIds.Members.Type },
+						 { KindSpec, FMemberSpec(SpecDynamicStruct) } });
 	case EKind::Map:
-		return Declare({ Id, NoId, 0, EMemberPresence::RequireAll,
-						 { GIds.Members.Key, GIds.Members.Value },
-						 { FMemberSpec(SpecDynamicStruct), FMemberSpec(SpecDynamicStruct) } });
+		return Declare({ Id, NoId, 0, EMemberPresence::AllowSparse,
+						 { TypeIds.KeyKind, GIds.Members.Key, TypeIds.ValueKind, GIds.Members.Value },
+						 { KindSpec, FMemberSpec(SpecDynamicStruct), KindSpec, FMemberSpec(SpecDynamicStruct) } });
 	case EKind::Tuple:
 		return Declare(FSoleMemberSpec(Id, GIds.Members.Params, DefaultRangeOf(FMemberSpec(SpecDynamicStruct))));
 	case EKind::Struct:
 	case EKind::Enumeration:
 		return Declare(FSoleMemberSpec(Id, GIds.Members.Object, FMemberSpec(FDeclId(GIds.Structs.ObjectPtr))));
+	default:
+		checkf(false, TEXT("Verse runtime type kind %u has no descriptor struct"), static_cast<__underlying_type(FRuntimeType::EKind)>(Kind));
+		return FStructDeclarationPtr();
 	}
-
-	checkf(false, TEXT("Unknown Verse runtime type kind %u"), static_cast<__underlying_type(FRuntimeType::EKind)>(Kind));
-	return FStructDeclarationPtr();
 }
 
 FVerseRuntimeTypeBindingScope::FVerseRuntimeTypeBindingScope(const FVerseRuntimeTypeIds& InTypeIds, const FVerseValueWrapperIds& InWrapperIds)
@@ -452,10 +484,13 @@ FVerseRuntimeTypeBindingScope::FVerseRuntimeTypeBindingScope(const FVerseRuntime
 {
 	FCustomBindings& Customs = FDefaultRuntime::GetCustoms();
 
-	for (FRuntimeTypeKindBinding& KindBinding : KindBindings)
+	DeclareKindEnum(TypeIds.KindEnum);
+
+	for (uint32 Idx = 0; Idx < FVerseRuntimeTypeIds::NumParametricKinds; ++Idx)
 	{
-		const FDualStructId Id = TypeIds.DescriptorId(KindBinding.Kind);
-		Customs.BindStruct(Id, KindBinding, DeclareDescriptorStruct(KindBinding.Kind, Id), {});
+		const FRuntimeType::EKind Kind = static_cast<FRuntimeType::EKind>(static_cast<uint32>(FVerseRuntimeTypeIds::FirstParametricKind) + Idx);
+		const FDualStructId Id = TypeIds.Parametric[Idx];
+		Customs.BindStruct(Id, KindBindings.Emplace_GetRef(Kind, TypeIds), DeclareDescriptorStruct(Kind, Id, TypeIds), {});
 	}
 
 	// Array and map payloads share one item range wrapper, declared type-erased; each saved
@@ -473,9 +508,12 @@ FVerseRuntimeTypeBindingScope::FVerseRuntimeTypeBindingScope(const FVerseRuntime
 	const FDualStructId DynamicId = GIds.VersePrimitiveIds.Dynamic;
 	Customs.BindStruct(DynamicId, DynamicallyTypedValueBinding,
 		Declare({ DynamicId, NoId, 0, EMemberPresence::AllowSparse,
-				  { GIds.Members.Type, GIds.Members.Value },
-				  { FMemberSpec(SpecDynamicStruct),				// Runtime type descriptor.
-					FMemberSpec(SpecDynamicStruct) } }), {});	// Self-contained payload struct, see FValueWrapperBinding.
+				  { WrapperIds.Logic, WrapperIds.Float, WrapperIds.Char8, WrapperIds.Char32, WrapperIds.Int64,
+					TypeIds.Kind, GIds.Members.Type, GIds.Members.Value },
+				  { Specify<bool>(), Specify<double>(), Specify<verse::char8>(), Specify<verse::char32>(), Specify<int64>(),
+					Specify<FRuntimeType::EKind>(TypeIds.KindEnum),	// Descriptor of an irreducible kind, or null
+					FMemberSpec(SpecDynamicStruct),					// Descriptor of a parametric kind
+					FMemberSpec(SpecDynamicStruct) } }), {});		// Self-contained payload struct, see FValueWrapperBinding
 }
 
 FVerseRuntimeTypeBindingScope::~FVerseRuntimeTypeBindingScope()
@@ -489,46 +527,61 @@ FVerseRuntimeTypeBindingScope::~FVerseRuntimeTypeBindingScope()
 	{
 		Customs.DropStruct(TypeIds.DescriptorId(KindBinding.Kind));
 	}
+	FDefaultRuntime::GetEnums().Drop(TypeIds.KindEnum);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
 #if WITH_VERSE_BPVM
-FVerseFunctionBinding::FVerseFunctionBinding(TPropertySpecifier<2>& Out)
-: MemberIds{GIds.Members.Object, GIds.Members.Function}
+// A function without a name is saved as a sole Null member, since a struct without members is left as it is when loaded
+FVerseFunctionBinding::FVerseFunctionBinding(TPropertySpecifier<3>& Out)
+: MemberIds{GIds.Indexer.NameMember("Null"), GIds.Members.Object, GIds.Members.Function}
 {
-	Out.SetMembers(GIds.Structs.ObjectPtr, GIds.Structs.Name);
+	Out.Members[0] = FMemberSpec(SpecBool);
+	Out.Members[1] = GIds.Structs.ObjectPtr;
+	Out.Members[2] = GIds.Structs.Name;
 }
 
 void FVerseFunctionBinding::Save(FMemberBuilder& Dst, const FVerseFunction& Src, const FVerseFunction* Default, const FSaveContext& Ctx) const
 {
-	const ::Verse::FLegacyFunction& Function = Src.GetLegacyFunction();
-	if (!Function.FunctionName.IsNone())
-	{
-		// Todo: There is currently an issue where the FunctionName field
-		// can be either mangled or unmangled. This is because FunctionName is mutable and
-		// lazily resolved by FindFunction(). We can keep this consistent by calling IsValid
-		// here so that the name we save is always mangled. However, FVerseFunction::FindFunction
-		// will set the name to None when Find fails.
-		//Src.IsValid();
+	// Todo: There is currently an issue where the FunctionName field
+	// can be either mangled or unmangled. This is because FunctionName is mutable and
+	// lazily resolved by FindFunction(). We can keep this consistent by calling IsValid
+	// here so that the name we save is always mangled. However, FVerseFunction::FindFunction
+	// will set the name to None when Find fails.
+	//Src.IsValid();
 
-		Dst.AddStruct(GIds.Members.Object, GIds.Structs.ObjectPtr, SaveStruct(&Function.SelfObject, GIds.Structs.ObjectPtr, Ctx));
-		Dst.AddStruct(GIds.Members.Function, GIds.Structs.Name, SaveStruct(&Function.FunctionName, GIds.Structs.Name, Ctx));
+	const ::Verse::FLegacyFunction& Function = Src.GetLegacyFunction();
+	if (Function.FunctionName.IsNone())
+	{
+		Dst.Add(MemberIds[0], true);
+	}
+	else
+	{
+		Dst.AddStruct(MemberIds[1], GIds.Structs.ObjectPtr, SaveStruct(&Function.SelfObject, GIds.Structs.ObjectPtr, Ctx));
+		Dst.AddStruct(MemberIds[2], GIds.Structs.Name, SaveStruct(&Function.FunctionName, GIds.Structs.Name, Ctx));
 	}
 }
 
 void FVerseFunctionBinding::Load(FVerseFunction& Dst, FStructLoadView Src, ECustomLoadMethod Method) const
 {
-	::Verse::FLegacyFunction& Function = Dst.GetLegacyFunction();
 	FMemberLoader Members(Src);
-	if (Members.HasMore())
+	if (!Members.HasMore())
 	{
-		LoadStruct(&Function.SelfObject, Members.GrabStruct());
-		LoadStruct(&Function.FunctionName, Members.GrabStruct());
+		// Equals what it was saved from, e.g. as a member of a dense struct.
+		// Todo: Remove this branch once a struct that was saved without members is no longer loaded
+		return;
+	}
+
+	::Verse::FLegacyFunction& Function = Dst.GetLegacyFunction();
+	if (Members.PeekName() == ToOptional(MemberIds[0]))
+	{
+		Function = ::Verse::FLegacyFunction();
 	}
 	else
 	{
-		Function = ::Verse::FLegacyFunction();
+		LoadStruct(&Function.SelfObject, Members.GrabStruct());
+		LoadStruct(&Function.FunctionName, Members.GrabStruct());
 	}
 }
 
@@ -565,7 +618,7 @@ bool FVerseFunctionBinding::Diff(const FVerseFunction& A, const FVerseFunction& 
 FReferencePropertyBinding::FReferencePropertyBinding(TPropertySpecifier<1>& Spec)
 : MemberIds{GIds.Members.Value}
 {
-	Spec.Members[0] = SpecDynamicStruct;
+	Spec.Members[0] = FMemberSpec(SpecBool);
 }
 
 void FReferencePropertyBinding::Save(FMemberBuilder& Dst, const FReferencePropertyValue& Src, const FReferencePropertyValue* Default, const FSaveContext& Ctx) const
@@ -573,6 +626,9 @@ void FReferencePropertyBinding::Save(FMemberBuilder& Dst, const FReferenceProper
 	// FReferencePropertyValue holds raw in-memory pointers that cannot be serialized, so nothing is saved. A task is not
 	// expected to be saved while an assignment's right side is suspended, holding a reference; one that is loads with
 	// the reference cleared, and the assignment raises ErrRuntime_InvalidRef when it resumes.
+	//
+	// A placeholder is saved since a struct without members isn't loaded, which is what clears the reference.
+	Dst.Add(MemberIds[0], false);
 }
 
 void FReferencePropertyBinding::Load(FReferencePropertyValue& Dst, FStructLoadView Src, ECustomLoadMethod Method) const
@@ -617,22 +673,40 @@ bool FVerseRationalBinding::Diff(const FVerseRational& A, const FVerseRational& 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
+template<LeafType T>
+static void LoadLeafValue(::UE::FDynamicallyTypedValue& Dst, FRuntimeType& Type, FLeafView Src)
+{
+	Dst.InitializeAsType(Type);
+	*static_cast<T*>(Dst.GetDataPointer()) = Src.As<T>();
+}
+
 void FDynamicallyTypedValueBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline, const FSaveContext& Ctx)
 {
 	const Type& Value = *static_cast<const Type*>(Src);
 	const ::UE::FDynamicallyTypedValueType& ValueType = Value.GetType();
 	if (&ValueType == &::UE::FDynamicallyTypedValue::NullType())
 	{
-		// Null values save no members at all.
+		Dst.AddEnum(TypeIds.Kind, TypeIds.KindEnum, FVerseRuntimeTypeIds::NullKind);
 		return;
 	}
 
 	// Todo: Currently, aside from the Null type, all remaining FDynamicallyTypedValueType sub-classes
 	// are FRuntimeType classes. We might need to make this cast more robust in the future.
 	const FRuntimeType& RuntimeType = static_cast<const FRuntimeType&>(ValueType);
-	AddTypeDescriptorMember(Dst, GIds.Members.Type, RuntimeType, TypeIds, Ctx);
+	const void* Data = Value.GetDataPointer();
+	switch (RuntimeType.Kind)
+	{
+	case FRuntimeType::EKind::Logic:	Dst.Add(WrapperIds.Logic, *static_cast<const bool*>(Data));				return;
+	case FRuntimeType::EKind::Float:	Dst.Add(WrapperIds.Float, *static_cast<const double*>(Data));			return;
+	case FRuntimeType::EKind::Char8:	Dst.Add(WrapperIds.Char8, *static_cast<const verse::char8*>(Data));		return;
+	case FRuntimeType::EKind::Char32:	Dst.Add(WrapperIds.Char32, *static_cast<const verse::char32*>(Data));	return;
+	case FRuntimeType::EKind::Int64:	Dst.Add(WrapperIds.Int64, *static_cast<const int64*>(Data));			return;
+	default:							break;
+	}
 
-	FBuiltPayload Payload = SaveValuePayload(RuntimeType, Value.GetDataPointer(), WrapperIds, Ctx);
+	AddTypeDescriptorMember(Dst, TypeIds.Kind, GIds.Members.Type, RuntimeType, TypeIds, Ctx);
+
+	FBuiltPayload Payload = SaveValuePayload(RuntimeType, Data, WrapperIds, Ctx);
 	Dst.AddStruct(GIds.Members.Value, Payload.Id, Payload.Struct);
 }
 
@@ -645,14 +719,27 @@ void FDynamicallyTypedValueBinding::LoadCustom(void* Dst, FStructLoadView Src, E
 	FMemberLoader Members(Src);
 	if (!Members.HasMore())
 	{
-		Value.SetToNull();
+		// Equals what it was saved from, e.g. as a member of a dense struct.
+		// Todo: Remove this branch once a struct that was saved without members is no longer loaded
+		return;
+	}
+
+	if (Members.PeekKind() == EMemberKind::Leaf && Members.PeekType().AsLeaf().Type != ELeafType::Enum)
+	{
+		// The type of the leaf conveys the kind
+		const FLeafView Leaf = Members.GrabLeaf();
+		if (Leaf.Leaf == ReflectLeaf<bool>)						LoadLeafValue<bool>(Value, FRuntimeTypeLogic::Get(), Leaf);
+		else if (Leaf.Leaf == ReflectLeaf<double>)				LoadLeafValue<double>(Value, FRuntimeTypeFloat::Get(), Leaf);
+		else if (Leaf.Leaf == ReflectLeaf<verse::char8>)		LoadLeafValue<verse::char8>(Value, FRuntimeTypeChar8::Get(), Leaf);
+		else if (Leaf.Leaf == ReflectLeaf<verse::char32>)		LoadLeafValue<verse::char32>(Value, FRuntimeTypeChar32::Get(), Leaf);
+		else													LoadLeafValue<int64>(Value, FRuntimeTypeInt64::Get(), Leaf);
 		return;
 	}
 
 	FRuntimeType* RuntimeType = LoadTypeDescriptor(Members);
 	if (!RuntimeType)
 	{
-		// The descriptor referenced a type that no longer resolves, e.g. a deleted struct or enum.
+		// A null value, or a descriptor that referenced a type that no longer resolves, e.g. a deleted struct or enum.
 		Value.SetToNull();
 		return;
 	}

@@ -9,45 +9,72 @@
 namespace Ness::UE
 {
 
-// IDs for the per-kind (FRuntimeType::EKind) Verse runtime type descriptors, generated from the
-// kind list. Each type kind is saved as its own named struct so the stable schema name identifies
-// the kind.
+// IDs for the Verse runtime type descriptors (::UE::Verse::FRuntimeType)
 struct FVerseRuntimeTypeIds
 {
+	using EKind = ::UE::Verse::FRuntimeType::EKind;
+
 	explicit FVerseRuntimeTypeIds(const FCommonScopeIds& Scopes, TIdIndexer<FSensitiveName>& Names);
 
-#define UE_VERSENESS_COUNT_KIND(Name) + 1
-	static constexpr uint32 NumKinds = 0 VERSE_ENUM_RUNTIME_TYPE_KINDS(UE_VERSENESS_COUNT_KIND);
-#undef UE_VERSENESS_COUNT_KIND
+	// Type kinds with type parameters. Their descriptors are saved as one named struct each, whose
+	// members carry the parameters. The other kinds are irreducible and saved as an enumerator.
+	static constexpr EKind FirstParametricKind = EKind::Option;
+	static constexpr EKind LastParametricKind = EKind::Enumeration;
+	static constexpr uint32 NumParametricKinds = static_cast<uint32>(LastParametricKind) - static_cast<uint32>(FirstParametricKind) + 1;
 
-	FDualStructId Kinds[NumKinds];
+	// Saved in place of a kind for a null value, which has no type
+	static constexpr EKind NullKind = static_cast<EKind>(0xFF);
 
-	// The named struct id a type kind's descriptor saves with.
-	FDualStructId DescriptorId(::UE::Verse::FRuntimeType::EKind Kind) const
+	FEnumId			KindEnum;						// FRuntimeType::EKind and NullKind
+	FDualStructId	Parametric[NumParametricKinds];	// Indexed by ParametricIndex()
+
+	// A descriptor is saved under one of two member names, as an enumerator or as a dynamic struct
+	FMemberId		Kind;		// Alternative to Type
+	FMemberId		KeyKind;	// Alternative to Key
+	FMemberId		ValueKind;	// Alternative to Value
+
+	static constexpr bool IsParametric(EKind InKind)
 	{
-		check(static_cast<uint32>(Kind) < NumKinds);
-		return Kinds[static_cast<uint32>(Kind)];
+		return InKind >= FirstParametricKind && InKind <= LastParametricKind;
+	}
+
+	static constexpr uint32 ParametricIndex(EKind InKind)
+	{
+		return static_cast<uint32>(InKind) - static_cast<uint32>(FirstParametricKind);
+	}
+
+	// The named struct id that the descriptor of a parametric type kind is saved as
+	FDualStructId DescriptorId(EKind InKind) const
+	{
+		check(IsParametric(InKind));
+		return Parametric[ParametricIndex(InKind)];
 	}
 };
 
-// IDs for the wrapper structs that composite dynamic value payloads save with, see
-// FValueWrapperBinding.
+// IDs for the members and wrapper structs that dynamic values are saved with
 struct FVerseValueWrapperIds
 {
 	explicit FVerseValueWrapperIds(const FCommonScopeIds& Scopes, TIdIndexer<FSensitiveName>& Names);
 
 	FDualStructId Items;			// { Items: [<item>] } - array and map payloads
 	FDualStructId MapPair;			// { Key: <payload>, Value: <payload> }
+
+	// Sole member of a value whose kind is saved as a leaf
+	FMemberId Logic;
+	FMemberId Float;
+	FMemberId Char8;
+	FMemberId Char32;
+	FMemberId Int64;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
-// Saves a ::UE::Verse::FRuntimeType* as one struct per type kind: the saved struct id - a stable
-// schema name - identifies the kind, and the members carry the kind's parameters. Irreducible
-// kinds save no members, parametric kinds (option, reference, array, map, tuple) save nested
-// descriptors, and struct/enum kinds save a UScriptStruct/UEnum reference. Loading resolves
-// descriptors back through the interning FRuntimeTypeX::Get() factories, which create types on
-// demand, so no type needs to exist before load.
+// Saves a ::UE::Verse::FRuntimeType* of a parametric kind as one struct per kind: the saved struct
+// id - a stable schema name - identifies the kind, and the members carry the kind's parameters.
+// Option, reference, array, map and tuple kinds save nested descriptors, and struct/enum kinds save
+// a UScriptStruct/UEnum reference. A nested descriptor is either an enumerator, for an irreducible
+// kind, or another such struct. Loading resolves descriptors back through the interning
+// FRuntimeTypeX::Get() factories, which create types on demand, so no type needs to exist before load.
 struct FRuntimeTypeKindBinding final : ICustomBinding
 {
 	FRuntimeTypeKindBinding(::UE::Verse::FRuntimeType::EKind InKind, const FVerseRuntimeTypeIds& InTypeIds) : Kind(InKind), TypeIds(InTypeIds) {}
@@ -83,11 +110,8 @@ struct FVerseRuntimeTypeBindingScope
 	// Registered under every wrapper id, see FValueWrapperBinding.
 	FValueWrapperBinding WrapperBinding;
 
-	// One binding per runtime type kind, registered at that kind's descriptor struct id.
-	// Generated from the kind list so every kind gets a binding, in id order.
-#define UE_VERSENESS_KIND_BINDING(Name) FRuntimeTypeKindBinding(::UE::Verse::FRuntimeType::EKind::Name, TypeIds),
-	FRuntimeTypeKindBinding KindBindings[FVerseRuntimeTypeIds::NumKinds] = { VERSE_ENUM_RUNTIME_TYPE_KINDS(UE_VERSENESS_KIND_BINDING) };
-#undef UE_VERSENESS_KIND_BINDING
+	// One binding per parametric type kind, registered at that kind's descriptor struct id
+	TArray<FRuntimeTypeKindBinding, TFixedAllocator<FVerseRuntimeTypeIds::NumParametricKinds>> KindBindings;
 
 	FDynamicallyTypedValueBinding DynamicallyTypedValueBinding{TypeIds, WrapperIds};
 

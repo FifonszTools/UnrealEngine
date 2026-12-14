@@ -182,7 +182,9 @@ static bool RoundtripDynValue(const FDynamicallyTypedValue& Src)
 	FSchemaBatchId Batch = MountReadSchemas(SavedSchemas);
 	FLoadBatchPtr Plans = CreateLoadPlans(Batch, Bindings, RuntimeIds, ESchemaFormat::InMemoryNames);
 
-	FDynamicallyTypedValue Dst;
+	// Loaded on top of another value, which every saved value must replace
+	FDynamicallyTypedValue Dst = MakeTypedValue(FRuntimeTypeInt64::Get());
+	*static_cast<int64*>(Dst.GetDataPointer()) = 7;
 	LoadStruct(&Dst, FByteReader(FMemoryView(MemberBytes.GetData(), (uint64)MemberBytes.Num())), WriteId, *Plans);
 
 	Plans.Reset();
@@ -305,6 +307,23 @@ TEST_CASE_NAMED(FVerseNessDynamicTypeTest,
 	{
 		FDynamicallyTypedValue V = MakeTypedValue(FRuntimeTypeLogic::Get());
 		*static_cast<bool*>(V.GetDataPointer()) = true;
+		CHECK(RoundtripDynValue(V));
+	}
+
+	SECTION("Roundtrip_Logic_False")
+	{
+		FDynamicallyTypedValue V = MakeTypedValue(FRuntimeTypeLogic::Get());
+		*static_cast<bool*>(V.GetDataPointer()) = false;
+		CHECK(RoundtripDynValue(V));
+	}
+
+	SECTION("Roundtrip_Dynamic")
+	{
+		// A dynamic value that holds a float
+		FDynamicallyTypedValue V = MakeTypedValue(FRuntimeTypeDynamic::Get());
+		FDynamicallyTypedValue* Inner = static_cast<FDynamicallyTypedValue*>(V.GetDataPointer());
+		Inner->InitializeAsType(FRuntimeTypeFloat::Get());
+		*static_cast<double*>(Inner->GetDataPointer()) = 2.5;
 		CHECK(RoundtripDynValue(V));
 	}
 
@@ -499,6 +518,36 @@ TEST_CASE_NAMED(FVerseNessDynamicTypeTest,
 		FMapPair Pair1 = AddMapPair(V);
 		*static_cast<verse::string*>(Pair1.Key) = "two";
 		*static_cast<int64*>(Pair1.Value) = 2;
+		RehashMap(V);
+		CHECK(RoundtripDynValue(V));
+	}
+
+	SECTION("Roundtrip_Map_Array_Keys")
+	{
+		// map(array(int), int), the descriptor of the key is a struct
+		FDynamicallyTypedValue V = MakeMapValue(FRuntimeTypeArray::Get(FRuntimeTypeInt64::Get()), FRuntimeTypeInt64::Get());
+		FMapPair Pair = AddMapPair(V);
+		FScriptArray* Key = static_cast<FScriptArray*>(Pair.Key);
+		Key->Add(1, IntCastChecked<int32>(sizeof(int64)), alignof(int64));
+		*static_cast<int64*>(Key->GetData()) = 3;
+		*static_cast<int64*>(Pair.Value) = 4;
+		RehashMap(V);
+		CHECK(RoundtripDynValue(V));
+	}
+
+	SECTION("Roundtrip_Reference")
+	{
+		// The descriptor of a reference holds its value type, the reference itself is saved as a placeholder
+		FDynamicallyTypedValue V = MakeTypedValue(FRuntimeTypeReference::Get(FRuntimeTypeInt64::Get()));
+		CHECK(RoundtripDynValue(V));
+	}
+
+	SECTION("Roundtrip_Map_Nested_Map_Value")
+	{
+		// map(string, map(int, logic)), an empty inner map only has its descriptor to go by
+		FDynamicallyTypedValue V = MakeMapValue(FRuntimeTypeString::Get(), FRuntimeTypeMap::Get(FRuntimeTypeInt64::Get(), FRuntimeTypeLogic::Get()));
+		FMapPair Pair = AddMapPair(V);
+		*static_cast<verse::string*>(Pair.Key) = "empty";
 		RehashMap(V);
 		CHECK(RoundtripDynValue(V));
 	}
