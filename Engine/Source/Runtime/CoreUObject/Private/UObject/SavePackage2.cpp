@@ -4182,7 +4182,7 @@ AUTORTFM_DISABLE ESavePackageResult SaveHarvestedRealms(FSaveContext& SaveContex
 	// directly follows its exports and runtime sections. A PackageWriter that asks for the package file layout
 	// receives the overflow block as a segment placed after the bulk data and additional files, as in a save to a file
 	int64 OffsetTableOverflowSize = 0;
-	if (SaveContext.IsWritingPackageFileLayout())
+	if (PackageWriter && SaveContext.IsWritingPackageFileLayout())
 	{
 		FLargeMemoryWriter OverflowArchive;
 		{
