@@ -38,7 +38,9 @@ namespace UE::EnhancedInput::Tests
 
 		// Silence unrelated log warnings that happen in every LTT until they can be resolved
 		// TODO_BH: Remove this once the real fix for those systems go in
-		FCommandLine::Append(TEXT(" -LogCmds=\"LogSlate Error, LogSlateStyle Error, LogStreamingMissing Error, LogUObjectGlobals Error\""));
+		// LogFontCore: the font code logs there, not in LogSlate. Startup makes FSlateFontInfo with a null UFont, and each
+		// one logs a warning.
+		FCommandLine::Append(TEXT(" -LogCmds=\"LogSlate Error, LogSlateStyle Error, LogFontCore Error, LogStreamingMissing Error, LogUObjectGlobals Error\""));
 
 		// Hide the Display-level startup messages of systems the tests do not use. Their warnings and errors still show.
 		FCommandLine::Append(TEXT(" -LogCmds=\"LogAudio Warning, LogAudioDebug Warning, LogStreaming Warning, LogCsvProfiler Warning, LogDeviceProfileManager Warning, LogHAL Warning, LogConsoleResponse Warning\""));
