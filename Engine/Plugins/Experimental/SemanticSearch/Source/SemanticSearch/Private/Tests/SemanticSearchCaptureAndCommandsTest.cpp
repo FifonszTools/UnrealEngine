@@ -261,6 +261,28 @@ static FString CaptureAndCommandsTestIndexStatsLine(int32 VectorCount, int32 Tot
 
 #if PLATFORM_WINDOWS
 
+/**
+ * Returns true, with an info entry, when Media Foundation cannot encode H.264 here, as on Windows N editions or server
+ * images without the encoder. Probes once per process; only the test that probes expects the probe's HRESULT warnings.
+ * It skips right after a failed probe, and after a passed one any encode failure still fails the test's result checks.
+ */
+static bool CaptureAndCommandsTestSkipWithoutMP4Encoder(FAutomationTestBase& Test)
+{
+	static const bool bCanEncode = [&Test]()
+	{
+		const FCaptureAndCommandsTestTempDirectory Directory;
+		const FCaptureResult Frame = CaptureAndCommandsTestMakeFrame(64, 64, FColor::Black);
+		Test.AddExpectedMessage(TEXT("SequenceToVideo: .+ failed \\(HRESULT 0x"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
+		return EncodeCaptureResultsToMP4(TConstArrayView<FCaptureResult>(&Frame, 1), Directory.GetFilePath(TEXT("probe.mp4")));
+	}();
+	if (!bCanEncode)
+	{
+		Test.AddInfo(TEXT("Skipped: Media Foundation H.264 encoding is unavailable on this machine."));
+		return true;
+	}
+	return false;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSemanticSearchCaptureAndCommandsEncodeResultsInvalidInputTest,
 	"System.SemanticSearch.CaptureVisuals.EncodeCaptureResultsRejectsInvalidInput",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -323,6 +345,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSemanticSearchCaptureAndCommandsEncodeResultsM
 
 bool FSemanticSearchCaptureAndCommandsEncodeResultsMismatchTest::RunTest(const FString& Parameters)
 {
+	if (CaptureAndCommandsTestSkipWithoutMP4Encoder(*this))
+	{
+		return true;
+	}
 	TArray<FCaptureResult> Frames;
 	Frames.Add(CaptureAndCommandsTestMakeFrame(64, 64, FColor::Red));
 	Frames.Add(CaptureAndCommandsTestMakeFrame(32, 32, FColor::Blue));
@@ -344,6 +370,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSemanticSearchCaptureAndCommandsEncodeSequence
 
 bool FSemanticSearchCaptureAndCommandsEncodeSequenceMismatchTest::RunTest(const FString& Parameters)
 {
+	if (CaptureAndCommandsTestSkipWithoutMP4Encoder(*this))
+	{
+		return true;
+	}
 	const FCaptureAndCommandsTestTempDirectory Frames;
 	const bool bFirstSaved = FFileHelper::SaveArrayToFile(CaptureAndCommandsTestMakePNG(64, 64, FColor::Red), *(Frames.GetPath() / TEXT("image_0.png")));
 	const bool bSecondSaved = FFileHelper::SaveArrayToFile(CaptureAndCommandsTestMakePNG(32, 32, FColor::Blue), *(Frames.GetPath() / TEXT("image_1.png")));
@@ -386,6 +416,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSemanticSearchCaptureAndCommandsEncodeResultsW
 
 bool FSemanticSearchCaptureAndCommandsEncodeResultsWritesFileTest::RunTest(const FString& Parameters)
 {
+	if (CaptureAndCommandsTestSkipWithoutMP4Encoder(*this))
+	{
+		return true;
+	}
 	TArray<FCaptureResult> Frames;
 	Frames.Add(CaptureAndCommandsTestMakeFrame(64, 64, FColor::Red));
 	Frames.Add(CaptureAndCommandsTestMakeFrame(64, 64, FColor::Blue));
@@ -408,6 +442,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSemanticSearchCaptureAndCommandsEncodeClampsFr
 
 bool FSemanticSearchCaptureAndCommandsEncodeClampsFrameRateTest::RunTest(const FString& Parameters)
 {
+	if (CaptureAndCommandsTestSkipWithoutMP4Encoder(*this))
+	{
+		return true;
+	}
 	TArray<FCaptureResult> Frames;
 	Frames.Add(CaptureAndCommandsTestMakeFrame(64, 64, FColor::White));
 	if (!TestFalse(TEXT("The test frame is encoded as PNG"), Frames[0].Media.Data.IsEmpty()))
