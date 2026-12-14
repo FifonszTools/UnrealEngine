@@ -29,6 +29,8 @@ public class ToolsetRegistryEditor : ModuleRules
 				"Core",
 				"ToolsetRegistry",
 				"AsyncFunctionResult",
+				// AgentUndoSubsystem.h derives from UEditorSubsystem.
+				"EditorSubsystem",
 			}
 			);
 
@@ -49,7 +51,6 @@ public class ToolsetRegistryEditor : ModuleRules
 				"DeveloperSettings",
 				"EditorFramework",
 				"EditorScriptingUtilities",
-				"EditorSubsystem",
 				"Engine",
 				"FileSandboxCore",
 				"InterchangeEngine",

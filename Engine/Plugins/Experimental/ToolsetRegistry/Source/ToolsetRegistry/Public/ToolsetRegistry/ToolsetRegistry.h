@@ -17,6 +17,7 @@
 #include "UObject/WeakInterfacePtr.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+#include "ToolsetRegistry/ToolAccessMode.h"
 #include "ToolsetRegistry/Toolset.h"
 #include "ToolsetRegistry/ToolsetJsonConverter.h"
 #include "ToolsetRegistry/ToolsetPermissionProvider.h"
@@ -151,6 +152,17 @@ namespace UE::ToolsetRegistry
 		 *   enabled tool of a registered toolset or the tool publishes no annotations.
 		 */
 		UE_API TSharedPtr<const FJsonObject> FindToolAnnotations(const FString& ToolName);
+
+		/**
+		 * Finds the access mode a tool declares in its annotations.
+		 *
+		 * @param ToolName Fully-qualified "ToolsetName.ToolName" of the tool, resolved as
+		 *   FindToolAnnotations resolves it.
+		 * @return The annotations' accessMode. Execute when FindToolAnnotations finds no
+		 *   annotations, or when they declare no access mode or one the registry does not
+		 *   recognize.
+		 */
+		UE_API EToolAccessMode FindToolAccessMode(const FString& ToolName);
 
 		/// Execute a tool from a registered toolset handler.
 		///

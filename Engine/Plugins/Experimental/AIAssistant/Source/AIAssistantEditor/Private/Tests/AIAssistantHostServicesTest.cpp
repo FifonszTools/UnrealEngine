@@ -37,8 +37,11 @@
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectHash.h"
 
+#include "AIAssistantAgentUndoStagingBackend.h"
 #include "AIAssistantStagingBackend.h"
 #include "AIAssistantTestFlags.h"
+#include "ToolsetRegistry/AgentUndoRecorder.h"
+#include "ToolsetRegistry/AgentUndoSubsystem.h"
 #include "ToolsetRegistry/DelegateHandle.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -178,6 +181,35 @@ void FAIAssistantHostServicesTest::Define()
 		{
 			TestEqual(TEXT("BackendName"), Backend->GetBackendName(), FName(TEXT("AgentUndo")));
 		}
+	});
+
+	It(TEXT("gives the agent undo backend the recorder the agent undo subsystem shares"), [this]
+	{
+		const UAgentUndoSubsystem* Subsystem =
+			GEditor ? GEditor->GetEditorSubsystem<UAgentUndoSubsystem>() : nullptr;
+		if (!TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			return;
+		}
+		const TSharedPtr<UE::ToolsetRegistry::FAgentUndoRecorder> SharedRecorder =
+			Subsystem->GetRecorder();
+		if (!TestTrue(TEXT("SharedRecorder"), SharedRecorder.IsValid()))
+		{
+			return;
+		}
+		FWebHostServices HostServices = CreateEditorWebApplicationHostServices();
+		const TSharedPtr<IAgentStagingBackend> Backend =
+			HostServices.CreateStagingBackend(TEXT(R"json({"EnableAgentUndoQueue": true})json"));
+		if (!TestTrue(TEXT("StagingBackendCreated"), Backend.IsValid())
+			|| !TestEqual(TEXT("BackendName"), Backend->GetBackendName(), FName(TEXT("AgentUndo"))))
+		{
+			return;
+		}
+
+		UE::ToolsetRegistry::FAgentUndoRecorder& BackendRecorder =
+			StaticCastSharedPtr<FAgentUndoStagingBackend>(Backend)->GetUndoRecorder();
+
+		TestTrue(TEXT("SameRecorder"), &BackendRecorder == SharedRecorder.Get());
 	});
 
 	It(TEXT("reports the editor's analytics app id, session id and project id"), [this]

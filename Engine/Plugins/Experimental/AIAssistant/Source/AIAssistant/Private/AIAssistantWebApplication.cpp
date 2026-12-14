@@ -338,8 +338,8 @@ namespace UE::AIAssistant
 		 * mode is that of the tool that runs.
 		 *
 		 * @param Registry The registry the tool is called through.
-		 * @param ToolName The fully-qualified "ToolsetName.ToolName" the agent called. Compared
-		 *        case-sensitively, because tools that differ only in case are different tools.
+		 * @param ToolName The fully-qualified "ToolsetName.ToolName" the agent called, matched
+		 *        as FToolsetRegistry::FindToolAccessMode matches it.
 		 * @param ToolCallToolset The toolset whose tools manage this application's tool calls.
 		 *        They act on the scheduler and never on the editor, and Cancel exists to stop a
 		 *        call that may be in the same round, so they count as reads: none waits behind
@@ -368,34 +368,7 @@ namespace UE::AIAssistant
 			{
 				return EToolAccessMode::Read;
 			}
-			// Held by value: the schema owns the object the reads below go through.
-			const UE::ToolsetRegistry::FToolsetJsonSchema Schema = Toolset->GetJsonSchema();
-			const TSharedPtr<FJsonObject>& SchemaObject = Schema.GetJsonObject();
-			const TArray<TSharedPtr<FJsonValue>>* Tools = nullptr;
-			if (!SchemaObject.IsValid() || !SchemaObject->TryGetArrayField(TEXT("tools"), Tools))
-			{
-				return EToolAccessMode::Execute;
-			}
-			for (const TSharedPtr<FJsonValue>& ToolValue : *Tools)
-			{
-				const TOptional<FString> Name =
-					UE::ToolsetRegistry::FToolsetJsonSchema::TryGetToolName(ToolValue);
-				if (!Name.IsSet() || !Name->Equals(ToolName, ESearchCase::CaseSensitive))
-				{
-					continue;
-				}
-				const TSharedPtr<FJsonObject> Tool = ToolValue->AsObject();
-				const TSharedPtr<FJsonObject>* Annotations = nullptr;
-				FString ModeString;
-				if (Tool->TryGetObjectField(TEXT("annotations"), Annotations)
-					&& (*Annotations)->TryGetStringField(TEXT("accessMode"), ModeString))
-				{
-					return UE::ToolsetRegistry::ParseAccessMode(ModeString)
-						.Get(EToolAccessMode::Execute);
-				}
-				return EToolAccessMode::Execute;
-			}
-			return EToolAccessMode::Execute;
+			return Registry.FindToolAccessMode(ToolName);
 		}
 	}
 

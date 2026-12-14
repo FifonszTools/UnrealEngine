@@ -217,6 +217,7 @@ namespace UE::AIAssistant
 		"AIAssistant.Assistant.AgentUndoStagingBackend",
 		AIAssistantTest::Flags)
 		TSharedPtr<FRecordingInnerBackend> Inner;
+		TSharedPtr<ToolsetRegistry::FAgentUndoRecorder> Recorder;
 		TSharedPtr<FAgentUndoStagingBackend> Backend;
 		TStrongObjectPtr<UAIAssistantStagingBackendTestObject> Object;
 		TStrongObjectPtr<UPackage> Package;
@@ -231,6 +232,36 @@ namespace UE::AIAssistant
 
 		static constexpr const TCHAR* ConversationId = TEXT("conv-1");
 		static constexpr const TCHAR* PackageName = TEXT("/Temp/AgentUndoBackendSpec");
+
+		// A conversation of another host sharing the recorder, as the MCP server's is.
+		static constexpr const TCHAR* OtherConversationId = TEXT("mcp");
+
+		// Opens a call of OtherConversationId straight on the shared recorder, as another
+		// host does, asserting success.
+		bool BeginOtherConversationCall(const FString& CallId)
+		{
+			return TestTrue(TEXT("OtherConversationCallOpened"), Recorder->BeginToolCall(
+				CallId, OtherConversationId, TEXT("other-tool")).HasValue());
+		}
+
+		// Commits an edit of the test object for OtherConversationId, asserting success.
+		bool CommitOtherConversationMutation()
+		{
+			const FString CallId = TEXT("other-conversation-call");
+			if (!BeginOtherConversationCall(CallId))
+			{
+				return false;
+			}
+			{
+				const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
+					Recorder->GetCaptureBuffer(CallId).Get());
+				Object->Modify();
+				Object->IntValue = 42;
+			}
+			Recorder->FinalizeToolCall(CallId);
+			return TestEqual(TEXT("OtherConversationEntryQueued"),
+				Recorder->GetEntryCount(OtherConversationId), 1);
+		}
 
 		// Begin a tool call, asserting success.
 		TUniquePtr<IToolCallScope> BeginToolCall(const FString& ToolCallId = TEXT("call-1"))
@@ -351,7 +382,8 @@ namespace UE::AIAssistant
 			}
 			OriginalTransBuffer = GEditor ? GEditor->Trans.Get() : nullptr;
 			Inner = MakeShared<FRecordingInnerBackend>();
-			Backend = MakeShared<FAgentUndoStagingBackend>(Inner);
+			Recorder = MakeShared<ToolsetRegistry::FAgentUndoRecorder>();
+			Backend = MakeShared<FAgentUndoStagingBackend>(Recorder.ToSharedRef(), Inner);
 			Object.Reset(NewObject<UAIAssistantStagingBackendTestObject>(GetTransientPackage()));
 			Object->SetFlags(RF_Transactional);
 			Object->IntValue = 1;
@@ -367,6 +399,7 @@ namespace UE::AIAssistant
 			RefreshRequests.Reset();
 			PendingRefreshes.Reset();
 			Backend.Reset();
+			Recorder.Reset();
 			Inner.Reset();
 			Object.Reset();
 			PackagedObject.Reset();
@@ -498,7 +531,7 @@ namespace UE::AIAssistant
 
 		It(TEXT("works without an inner backend"), [this]
 		{
-			Backend = MakeShared<FAgentUndoStagingBackend>(nullptr);
+			Backend = MakeShared<FAgentUndoStagingBackend>(Recorder.ToSharedRef(), nullptr);
 
 			TUniquePtr<IToolCallScope> Scope = BeginToolCall();
 			if (!Scope) return;
@@ -863,7 +896,7 @@ namespace UE::AIAssistant
 
 			It(TEXT("is empty when the call changed nothing"), [this]
 			{
-				Backend = MakeShared<FAgentUndoStagingBackend>(nullptr);
+				Backend = MakeShared<FAgentUndoStagingBackend>(Recorder.ToSharedRef(), nullptr);
 				TUniquePtr<IToolCallScope> Scope = BeginToolCall();
 				if (!Scope)
 				{
@@ -875,7 +908,7 @@ namespace UE::AIAssistant
 
 			It(TEXT("is empty when the call only saved objects it left unchanged"), [this]
 			{
-				Backend = MakeShared<FAgentUndoStagingBackend>(nullptr);
+				Backend = MakeShared<FAgentUndoStagingBackend>(Recorder.ToSharedRef(), nullptr);
 				TUniquePtr<IToolCallScope> Scope = BeginToolCall();
 				if (!Scope)
 				{
@@ -897,7 +930,7 @@ namespace UE::AIAssistant
 
 			It(TEXT("counts only the objects the call changed among those it saved"), [this]
 			{
-				Backend = MakeShared<FAgentUndoStagingBackend>(nullptr);
+				Backend = MakeShared<FAgentUndoStagingBackend>(Recorder.ToSharedRef(), nullptr);
 				TUniquePtr<IToolCallScope> Scope = BeginToolCall();
 				if (!Scope)
 				{
@@ -976,6 +1009,67 @@ namespace UE::AIAssistant
 			(void)TestEqual(
 				TEXT("QueueDropped"),
 				Backend->GetUndoRecorder().GetEntryCount(ConversationId), 0);
+		});
+
+		It(TEXT("leaves another conversation's entries and calls in place on Reset"), [this]
+		{
+			if (!TestTrue(TEXT("Committed"), CommitPackagedObjectMutation())
+				|| !CommitOtherConversationMutation())
+			{
+				return;
+			}
+			const FString OpenCallId = TEXT("other-conversation-open-call");
+			if (!BeginOtherConversationCall(OpenCallId))
+			{
+				return;
+			}
+			if (!TestEqual(TEXT("OwnEntryQueued"), Recorder->GetEntryCount(ConversationId), 1))
+			{
+				return;
+			}
+
+			Backend->Reset();
+
+			TestEqual(TEXT("OwnEntryDropped"), Recorder->GetEntryCount(ConversationId), 0);
+			TestEqual(TEXT("OtherEntryKept"), Recorder->GetEntryCount(OtherConversationId), 1);
+			TestTrue(TEXT("OtherCallOpen"), Recorder->IsToolCallOpen(OpenCallId));
+			Recorder->DiscardToolCall(OpenCallId);
+		});
+
+		It(TEXT("forgets only its own conversations when destroyed"), [this]
+		{
+			if (!TestTrue(TEXT("Committed"), CommitPackagedObjectMutation())
+				|| !CommitOtherConversationMutation())
+			{
+				return;
+			}
+			TUniquePtr<IToolCallScope> OpenScope = BeginToolCall(TEXT("call-2"));
+			if (!OpenScope)
+			{
+				return;
+			}
+			if (!TestEqual(TEXT("OwnEntryQueued"), Recorder->GetEntryCount(ConversationId), 1))
+			{
+				return;
+			}
+
+			Backend.Reset();
+
+			TestEqual(TEXT("OwnEntryDropped"), Recorder->GetEntryCount(ConversationId), 0);
+			TestFalse(TEXT("OwnCallClosed"), Recorder->IsToolCallOpen(TEXT("call-2")));
+			TestEqual(TEXT("OtherEntryKept"), Recorder->GetEntryCount(OtherConversationId), 1);
+		});
+
+		It(TEXT("emits no pending-file update for another conversation's entries"), [this]
+		{
+			CaptureUpdates();
+
+			if (!CommitOtherConversationMutation())
+			{
+				return;
+			}
+
+			TestTrue(TEXT("NoUpdate"), ReceivedUpdates.IsEmpty());
 		});
 
 		It(TEXT("forwards pending file decisions to the inner backend"), [this]
@@ -1169,6 +1263,26 @@ namespace UE::AIAssistant
 				Package->ClearPackageFlags(PKG_NewlyCreated);
 			});
 
+			It(TEXT("ignores a save raised while only another conversation is capturing"), [this]
+			{
+				const FString OtherCallId = TEXT("other-conversation-call");
+				if (!BeginOtherConversationCall(OtherCallId))
+				{
+					return;
+				}
+				Package->MarkAsNewlyCreated();
+
+				FAgentUndoStagingBackendTestAccessor::PackagePreSave(
+					*Backend, *Package.Get());
+
+				TestFalse(
+					TEXT("MarkedCreated"),
+					FAgentUndoStagingBackendTestAccessor::IsPackageMarkedCreated(
+						*Backend, PackageName));
+				Package->ClearPackageFlags(PKG_NewlyCreated);
+				Recorder->DiscardToolCall(OtherCallId);
+			});
+
 			It(TEXT("ignores a save raised with no call capturing"), [this]
 			{
 				Package->MarkAsNewlyCreated();
@@ -1222,9 +1336,10 @@ namespace UE::AIAssistant
 					SavedMaxMb, GEditorPerProjectIni);
 				GConfig->SetInt(
 					TEXT("AIAssistant"), TEXT("AgentUndoQueueMaxMB"), 0, GEditorPerProjectIni);
-				// The budget is read at construction; rebuild the backend under
+				// The budget is read at construction; rebuild the recorder under
 				// the zero budget, then restore the configured value.
-				Backend = MakeShared<FAgentUndoStagingBackend>(Inner);
+				Recorder = MakeShared<ToolsetRegistry::FAgentUndoRecorder>();
+				Backend = MakeShared<FAgentUndoStagingBackend>(Recorder.ToSharedRef(), Inner);
 				if (bHadConfiguredBudget)
 				{
 					GConfig->SetInt(
@@ -1322,7 +1437,7 @@ namespace UE::AIAssistant
 
 			It(TEXT("leaves a submitted package alone when the conversation is rejected"), [this]
 			{
-				Backend = MakeShared<FAgentUndoStagingBackend>(nullptr);
+				Backend = MakeShared<FAgentUndoStagingBackend>(Recorder.ToSharedRef(), nullptr);
 				FAgentUndoStagingBackendTestAccessor::SetOpenedPackages(*Backend, {PackageName});
 				TUniquePtr<IToolCallScope> Scope = BeginToolCall();
 				if (!TestTrue(TEXT("ScopeCreated"), Scope.IsValid()))
@@ -1714,7 +1829,7 @@ namespace UE::AIAssistant
 
 			It(TEXT("reject with no inner backend undoes the conversation's entries"), [this]
 			{
-				Backend = MakeShared<FAgentUndoStagingBackend>(nullptr);
+				Backend = MakeShared<FAgentUndoStagingBackend>(Recorder.ToSharedRef(), nullptr);
 				CaptureUpdates();
 				if (!TestTrue(TEXT("Committed"), CommitPackagedObjectMutation())) return;
 				ReceivedUpdates.Reset();
@@ -1803,7 +1918,7 @@ namespace UE::AIAssistant
 
 			It(TEXT("returns a note naming the created objects a reject destroyed"), [this]
 			{
-				Backend = MakeShared<FAgentUndoStagingBackend>(nullptr);
+				Backend = MakeShared<FAgentUndoStagingBackend>(Recorder.ToSharedRef(), nullptr);
 				TUniquePtr<IToolCallScope> Scope = BeginToolCall();
 				if (!Scope)
 				{
@@ -1842,7 +1957,7 @@ namespace UE::AIAssistant
 
 			It(TEXT("returns no note when a reject had nothing to roll back"), [this]
 			{
-				Backend = MakeShared<FAgentUndoStagingBackend>(nullptr);
+				Backend = MakeShared<FAgentUndoStagingBackend>(Recorder.ToSharedRef(), nullptr);
 				FOnPendingFileDecisionOptions Options;
 				Options.ConversationId = MakeConversationId(ConversationId);
 				Options.bAccepted = false;
@@ -1855,7 +1970,7 @@ namespace UE::AIAssistant
 
 			It(TEXT("returns applied with nothing to report when the user accepts"), [this]
 			{
-				Backend = MakeShared<FAgentUndoStagingBackend>(nullptr);
+				Backend = MakeShared<FAgentUndoStagingBackend>(Recorder.ToSharedRef(), nullptr);
 				if (!TestTrue(TEXT("Committed"), CommitPackagedObjectMutation()))
 				{
 					return;

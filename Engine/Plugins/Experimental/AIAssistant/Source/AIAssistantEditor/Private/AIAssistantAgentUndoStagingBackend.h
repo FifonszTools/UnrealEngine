@@ -50,6 +50,12 @@ namespace UE::AIAssistant
  * open (e.g. a user transaction is active), the call runs without rollback
  * for that window and the degradation is logged.
  *
+ * The undo recorder is shared with other hosts, such as the MCP server, so the
+ * backend acts only on the conversations it began tool calls for: Reset,
+ * destruction, pending-file updates and the agent-created marking of saved
+ * packages leave other conversations alone. Revision-control resampling still
+ * covers every package any conversation touched.
+ *
  * Instances must be created via MakeShared (scopes hold a weak reference to
  * survive backend teardown during an in-flight tool call).
  */
@@ -61,13 +67,17 @@ public:
 	/**
 	 * Construct the decorator.
 	 *
+	 * @param InUndoRecorder Recorder the backend's tool calls capture into;
+	 *        normally the one UAgentUndoSubsystem shares across the editor.
 	 * @param InInnerBackend File-level backend to wrap; may be null when no
 	 *        file-level staging is enabled.
 	 */
-	explicit FAgentUndoStagingBackend(TSharedPtr<IAgentStagingBackend> InInnerBackend);
+	FAgentUndoStagingBackend(
+		TSharedRef<ToolsetRegistry::FAgentUndoRecorder> InUndoRecorder,
+		TSharedPtr<IAgentStagingBackend> InInnerBackend);
 	virtual ~FAgentUndoStagingBackend() override;
 
-	/** @return The undo recorder owning the capture windows and queues. */
+	/** @return The undo recorder holding the capture windows and queues. */
 	ToolsetRegistry::FAgentUndoRecorder& GetUndoRecorder();
 
 	//~ Begin IAgentStagingBackend Interface.
@@ -134,6 +144,32 @@ private:
 
 	/** Emit the merged (inner + own) pending file list for a conversation. */
 	void EmitPendingFileList(const FString& ConversationId);
+
+	/**
+	 * Recorder entries-changed hook: re-sample revision control, emit the
+	 * pending file lists of this backend's own conversations among those that
+	 * changed, then ask for a refresh.
+	 *
+	 * @param ChangedConversationIds Conversations whose undo entries changed,
+	 *        across every host sharing the recorder.
+	 */
+	void HandleUndoEntriesChanged(const TArray<FString>& ChangedConversationIds);
+
+	/**
+	 * Whether a conversation this backend began calls for has one capturing.
+	 * Work a tool causes outside its own spans is still the agent's - a
+	 * package it saves, for one - so package attribution asks this rather
+	 * than which buffer is installed.
+	 *
+	 * @return true while one of this backend's conversations has a call capturing.
+	 */
+	bool IsAnyOwnConversationCapturing() const;
+
+	/**
+	 * Close the open captures and drop the entries of every conversation this
+	 * backend began calls for, keeping their changes, and stop tracking them.
+	 */
+	void ForgetOwnConversations();
 
 	/**
 	 * Note a package as one the agent created, so its row reports Added rather
@@ -241,8 +277,14 @@ private:
 	/** Subscription to ISourceControlModule's provider-changed event. */
 	FDelegateHandle RevisionControlProviderChangedHandle;
 
-	/** Owns capture windows, queues, and lifecycle subscriptions. */
-	TUniquePtr<ToolsetRegistry::FAgentUndoRecorder> UndoRecorder;
+	/** Holds the capture windows and queues; shared with other hosts. */
+	TSharedRef<ToolsetRegistry::FAgentUndoRecorder> UndoRecorder;
+
+	/** Subscription to the recorder's entries-changed delegate; removed on destruction. */
+	FDelegateHandle UndoEntriesChangedHandle;
+
+	/** Conversations this backend began tool calls for, since construction or Reset. */
+	TSet<FString> OwnConversationIds;
 };
 
 } // namespace UE::AIAssistant

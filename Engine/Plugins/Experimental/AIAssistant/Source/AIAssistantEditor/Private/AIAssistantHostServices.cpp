@@ -9,6 +9,8 @@
 #include "ContentBrowserItem.h"
 #include "CoreGlobals.h"
 #include "DragAndDrop/AssetDragDropOp.h"
+#include "Editor.h"
+#include "Editor/EditorEngine.h"
 #include "EditorScriptingHelpers.h"
 #include "EditorShowObject.h"
 #include "EngineAnalytics.h"
@@ -63,6 +65,8 @@
 #include "AIAssistantPropertyLink.h"
 #include "AIAssistantSandboxManager.h"
 #include "AIAssistantToolset.h"
+#include "ToolsetRegistry/AgentUndoRecorder.h"
+#include "ToolsetRegistry/AgentUndoSubsystem.h"
 #include "ToolsetRegistry/DelegateHandle.h"
 
 namespace UE::AIAssistant
@@ -489,7 +493,21 @@ namespace UE::AIAssistant
 			}
 			if (bEnableAgentUndoQueue)
 			{
-				StagingBackend = MakeShared<FAgentUndoStagingBackend>(StagingBackend);
+				const UAgentUndoSubsystem* AgentUndoSubsystem =
+					GEditor ? GEditor->GetEditorSubsystem<UAgentUndoSubsystem>() : nullptr;
+				const TSharedPtr<UE::ToolsetRegistry::FAgentUndoRecorder> UndoRecorder =
+					AgentUndoSubsystem ? AgentUndoSubsystem->GetRecorder() : nullptr;
+				if (UndoRecorder)
+				{
+					StagingBackend = MakeShared<FAgentUndoStagingBackend>(
+						UndoRecorder.ToSharedRef(), StagingBackend);
+				}
+				else
+				{
+					UE_LOGF(LogAIAssistant, Warning,
+						"Agent undo: the agent undo subsystem is unavailable; "
+						"tool calls run without rollback support");
+				}
 			}
 			return StagingBackend;
 		};

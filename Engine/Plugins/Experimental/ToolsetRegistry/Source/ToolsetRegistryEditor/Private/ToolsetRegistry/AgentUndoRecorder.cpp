@@ -10,7 +10,11 @@
 #include "EditorSupportDelegates.h"
 #include "Engine/Level.h"
 #include "Engine/World.h"
+#include "Dom/JsonObject.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/Guid.h"
+#include "ToolsetRegistry/ToolAccessMode.h"
+#include "ToolsetRegistry/ToolsetRegistry.h"
 #include "ToolsetRegistry/UndoCaptureParticipant.h"
 #include "UObject/Package.h"
 #include "UObject/PackageReload.h"
@@ -85,6 +89,67 @@ namespace UE::ToolsetRegistry
 			}
 			return NumRemapped;
 		}
+
+		// A tool the registry annotates as only reading changes nothing an entry could undo.
+		static bool ShouldRecordTool(const FString& ToolName)
+		{
+			FToolsetRegistry* Registry = FToolsetRegistry::Get();
+			return !Registry || Registry->FindToolAccessMode(ToolName) != EToolAccessMode::Read;
+		}
+
+		// One call's recording. Holds the recorder weakly, so a host that outlives the editor's
+		// recorder closes nothing.
+		class FAgentUndoRecording final : public IToolCallRecording
+		{
+		public:
+			FAgentUndoRecording(TWeakPtr<FAgentUndoRecorder> InRecorder, FString InToolCallId)
+				: Recorder(MoveTemp(InRecorder))
+				, ToolCallId(MoveTemp(InToolCallId))
+			{
+			}
+
+			virtual ~FAgentUndoRecording() override
+			{
+				if (const TSharedPtr<FAgentUndoRecorder> PinnedRecorder = Recorder.Pin())
+				{
+					PinnedRecorder->DiscardToolCall(ToolCallId);
+				}
+			}
+
+			virtual TWeakObjectPtr<UTransactor> GetCaptureBuffer() const override
+			{
+				if (const TSharedPtr<FAgentUndoRecorder> PinnedRecorder = Recorder.Pin())
+				{
+					return PinnedRecorder->GetCaptureBuffer(ToolCallId);
+				}
+				return nullptr;
+			}
+
+			virtual void Keep() override
+			{
+				if (const TSharedPtr<FAgentUndoRecorder> PinnedRecorder = Recorder.Pin())
+				{
+					PinnedRecorder->FinalizeToolCall(ToolCallId);
+				}
+				Recorder.Reset();
+			}
+
+			virtual void Discard() override
+			{
+				if (const TSharedPtr<FAgentUndoRecorder> PinnedRecorder = Recorder.Pin())
+				{
+					PinnedRecorder->DiscardToolCall(ToolCallId);
+				}
+				Recorder.Reset();
+			}
+
+		private:
+			/** The recorder until the recording is kept or discarded. */
+			TWeakPtr<FAgentUndoRecorder> Recorder;
+
+			/** Id the recorder captures the call under. */
+			FString ToolCallId;
+		};
 	}
 
 	FAgentUndoRecorder::FAgentUndoRecorder()
@@ -119,7 +184,7 @@ namespace UE::ToolsetRegistry
 
 		// Owner teardown: DropAll must not call back into a client that may
 		// itself be mid-destruction.
-		OnEntriesChanged = nullptr;
+		EntriesChanged.Clear();
 
 		DropAll(TEXT("agent undo recorder shutting down"));
 	}
@@ -277,6 +342,60 @@ namespace UE::ToolsetRegistry
 		}
 	}
 
+	TUniquePtr<IToolCallRecording> FAgentUndoRecorder::BeginRecording(
+		const FString& ConversationId,
+		const FString& ToolName)
+	{
+		check(IsInGameThread());
+
+		if (ConversationId.IsEmpty())
+		{
+			UE_LOGF(LogToolsetRegistryEditor, Warning,
+				"Agent undo: tool call '%ls' names no conversation, so it runs without "
+				"rollback support",
+				*ToolName);
+			return nullptr;
+		}
+		if (!AgentUndoRecorder::ShouldRecordTool(ToolName))
+		{
+			return nullptr;
+		}
+
+		// Unique across hosts and recorder lifetimes, so it never matches an id another host
+		// passes to BeginToolCall, nor a discarded recording's id still held by its scope.
+		FString ToolCallId = FString::Printf(TEXT("recording-%ls"),
+			*FGuid::NewGuid().ToString(EGuidFormats::DigitsWithHyphensLower));
+		const TValueOrError<void, FString> BeginResult =
+			BeginToolCall(ToolCallId, ConversationId, ToolName);
+		if (BeginResult.HasError())
+		{
+			// Recording must never block a tool; the call runs without rollback.
+			UE_LOGF(LogToolsetRegistryEditor, Warning,
+				"Agent undo: capture unavailable for tool call '%ls' (%ls); "
+				"the call runs without rollback support",
+				*ToolName, *BeginResult.GetError());
+			return nullptr;
+		}
+		return MakeUnique<AgentUndoRecorder::FAgentUndoRecording>(AsWeak(), MoveTemp(ToolCallId));
+	}
+
+	void FAgentUndoRecorder::DiscardConversationToolCalls(const FString& ConversationId)
+	{
+		check(IsInGameThread());
+		TArray<FString> ConversationToolCallIds;
+		for (const TPair<FString, TUniquePtr<FToolCallCapture>>& Pair : ToolCallCaptures)
+		{
+			if (Pair.Value->ConversationId == ConversationId)
+			{
+				ConversationToolCallIds.Add(Pair.Key);
+			}
+		}
+		for (const FString& ToolCallId : ConversationToolCallIds)
+		{
+			DiscardToolCall(ToolCallId);
+		}
+	}
+
 	bool FAgentUndoRecorder::IsToolCallOpen(const FString& ToolCallId) const
 	{
 		check(IsInGameThread());
@@ -414,10 +533,9 @@ namespace UE::ToolsetRegistry
 		return PackageNames;
 	}
 
-	void FAgentUndoRecorder::SetOnEntriesChanged(
-		TFunction<void(const TArray<FString>&)> InOnEntriesChanged)
+	FOnAgentUndoEntriesChanged& FAgentUndoRecorder::OnEntriesChanged()
 	{
-		OnEntriesChanged = MoveTemp(InOnEntriesChanged);
+		return EntriesChanged;
 	}
 
 	int32 FAgentUndoRecorder::GetEntryCount(const FString& ConversationId) const
@@ -794,9 +912,9 @@ namespace UE::ToolsetRegistry
 
 	void FAgentUndoRecorder::NotifyEntriesChanged(const TArray<FString>& ConversationIds)
 	{
-		if (OnEntriesChanged && !ConversationIds.IsEmpty())
+		if (!ConversationIds.IsEmpty())
 		{
-			OnEntriesChanged(ConversationIds);
+			EntriesChanged.Broadcast(ConversationIds);
 		}
 	}
 

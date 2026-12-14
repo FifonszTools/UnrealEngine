@@ -359,26 +359,15 @@ private:
 };
 
 FAgentUndoStagingBackend::FAgentUndoStagingBackend(
+	TSharedRef<ToolsetRegistry::FAgentUndoRecorder> InUndoRecorder,
 	TSharedPtr<IAgentStagingBackend> InInnerBackend)
 	: InnerBackend(MoveTemp(InInnerBackend))
-	, UndoRecorder(MakeUnique<ToolsetRegistry::FAgentUndoRecorder>())
+	, UndoRecorder(MoveTemp(InUndoRecorder))
 {
-	// Raw capture is safe: this backend owns the recorder, the recorder clears
-	// the callback in its own destructor, and it is declared last so any
-	// teardown notification would still see live members.
-	UndoRecorder->SetOnEntriesChanged(
-		[this](const TArray<FString>& ConversationIds)
-		{
-			// The provider's cache may not show a tool call's saves yet: without
-			// checkout (Git), nothing re-reads a saved file, and an opened state
-			// never seen makes its later submit unrecognizable.
-			ResampleRevisionControlStates();
-			for (const FString& ConversationId : ConversationIds)
-			{
-				EmitPendingFileList(ConversationId);
-			}
-			RequestRevisionControlRefresh();
-		});
+	// Raw is safe: the recorder broadcasts on the game thread, as does this
+	// object's destruction, which removes the binding first.
+	UndoEntriesChangedHandle = UndoRecorder->OnEntriesChanged().AddRaw(
+		this, &FAgentUndoStagingBackend::HandleUndoEntriesChanged);
 
 	// Raw is safe: the hook requires the game thread, as does this object's
 	// destruction, so Remove below can never race a broadcast in flight.
@@ -454,6 +443,7 @@ FAgentUndoStagingBackend::FAgentUndoStagingBackend(
 
 FAgentUndoStagingBackend::~FAgentUndoStagingBackend()
 {
+	UndoRecorder->OnEntriesChanged().Remove(UndoEntriesChangedHandle);
 	UPackage::PreSavePackageWithContextEvent.Remove(PreSavePackageHandle);
 	if (ISourceControlModule* SourceControl =
 			FModuleManager::GetModulePtr<ISourceControlModule>(TEXT("SourceControl")))
@@ -462,6 +452,9 @@ FAgentUndoStagingBackend::~FAgentUndoStagingBackend()
 			RevisionControlStateChangedHandle);
 		SourceControl->UnregisterProviderChanged(RevisionControlProviderChangedHandle);
 	}
+	// The recorder outlives this backend, and nothing would decide on these
+	// conversations' entries once it is gone.
+	ForgetOwnConversations();
 }
 
 FAgentUndoStagingBackend::ERevisionControlState
@@ -494,6 +487,8 @@ TValueOrError<TUniquePtr<IToolCallScope>, FString> FAgentUndoStagingBackend::Beg
 	const TOptional<FString>& ToolCallId,
 	const FString& ConversationId)
 {
+	OwnConversationIds.Add(ConversationId);
+
 	// Calls are keyed by id, so one is needed even when the caller has none of
 	// its own; a serial is enough, since nothing outside this object reads it.
 	// Ids must be unique for the session: a scope closes its capture by id, so
@@ -671,7 +666,7 @@ TArray<FPendingFileMetadata> FAgentUndoStagingBackend::GetPendingFiles(
 
 void FAgentUndoStagingBackend::Reset()
 {
-	UndoRecorder->DropAll(TEXT("staging backend reset"));
+	ForgetOwnConversations();
 	PackagesCreatedByAgent.Reset();
 	if (InnerBackend)
 	{
@@ -732,7 +727,7 @@ void FAgentUndoStagingBackend::HandlePackagePreSave(
 	// treated as an agent edit.
 	if (!Package
 		|| Context.IsProceduralSave()
-		|| !UndoRecorder->IsAnyToolCallOpen()
+		|| !IsAnyOwnConversationCapturing()
 		|| !Package->HasAnyPackageFlags(PKG_NewlyCreated))
 	{
 		return;
@@ -853,6 +848,48 @@ void FAgentUndoStagingBackend::HandleRevisionControlProviderChanged(
 	RevisionControlStateChangedHandle = NewProvider.RegisterSourceControlStateChanged_Handle(
 		FSourceControlStateChanged::FDelegate::CreateRaw(
 			this, &FAgentUndoStagingBackend::HandleRevisionControlStateChanged));
+}
+
+void FAgentUndoStagingBackend::HandleUndoEntriesChanged(
+	const TArray<FString>& ChangedConversationIds)
+{
+	// The provider's cache may not show a tool call's saves yet: without
+	// checkout (Git), nothing re-reads a saved file, and an opened state
+	// never seen makes its later submit unrecognizable.
+	ResampleRevisionControlStates();
+	for (const FString& ConversationId : ChangedConversationIds)
+	{
+		if (OwnConversationIds.Contains(ConversationId))
+		{
+			EmitPendingFileList(ConversationId);
+		}
+	}
+	RequestRevisionControlRefresh();
+}
+
+bool FAgentUndoStagingBackend::IsAnyOwnConversationCapturing() const
+{
+	for (const FString& ConversationId : OwnConversationIds)
+	{
+		if (UndoRecorder->IsConversationCapturing(ConversationId))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void FAgentUndoStagingBackend::ForgetOwnConversations()
+{
+	// Iterated over a copy and cleared after: dropping notifies, and the
+	// conversations still count as this backend's while their emptied pending
+	// file lists are emitted.
+	for (const FString& ConversationId : OwnConversationIds.Array())
+	{
+		UndoRecorder->DiscardConversationToolCalls(ConversationId);
+		UndoRecorder->DropConversation(ConversationId);
+	}
+	OwnConversationIds.Reset();
 }
 
 void FAgentUndoStagingBackend::EmitPendingFileList(const FString& ConversationId)

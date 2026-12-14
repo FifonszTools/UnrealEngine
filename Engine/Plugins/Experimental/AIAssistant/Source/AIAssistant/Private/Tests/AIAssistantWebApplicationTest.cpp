@@ -5815,7 +5815,7 @@ namespace UE::AIAssistant
 					EToolAccessMode::Read);
 			});
 
-			It(TEXT("tells tools apart by the case of their names"), [this]
+			It(TEXT("reports the mode of the tool a name in a different case resolves to"), [this]
 			{
 				BuildApplication(FString());
 				SandwichToolset->SetToolAccessMode(
@@ -5824,7 +5824,7 @@ namespace UE::AIAssistant
 				TestEqual(TEXT("Mode"),
 					FAIAssistantWebApplicationAccessor::GetToolAccessMode(
 						*WebApplication, TEXT("Sandwich.spreadpeanutbutter")),
-					EToolAccessMode::Execute);
+					EToolAccessMode::Read);
 			});
 
 			It(TEXT("reports the mode of the tool that runs when two toolsets publish the "

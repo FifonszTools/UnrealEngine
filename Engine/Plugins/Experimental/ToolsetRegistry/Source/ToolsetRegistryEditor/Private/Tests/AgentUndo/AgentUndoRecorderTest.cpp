@@ -4,6 +4,7 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/SceneComponent.h"
 #include "Containers/Array.h"
+#include "Dom/JsonObject.h"
 #include "Editor.h"
 #include "Editor/Transactor.h"
 #include "EdGraph/EdGraphPin.h"
@@ -25,6 +26,8 @@
 #include "Misc/Guid.h"
 #include "Misc/PackageName.h"
 #include "Misc/ScopeExit.h"
+#include "Subsystems/SubsystemCollection.h"
+#include "Templates/SharedPointer.h"
 #include "Templates/UniquePtr.h"
 #include "Tests/TestAssetSandbox.h"
 #include "UObject/Package.h"
@@ -37,7 +40,11 @@
 #include "AsyncFunctionResultEditor/TransactionBufferOverride.h"
 
 #include "ToolsetRegistry/AgentUndoRecorder.h"
+#include "ToolsetRegistry/AgentUndoSubsystem.h"
+#include "ToolsetRegistry/ToolCallRecorder.h"
+#include "ToolsetRegistry/ToolsetRegistry.h"
 #include "Tests/AgentUndo/AgentUndoTestObjects.h"
+#include "Tests/FakeToolset.h"
 #include "Tests/ToolsetRegistryTestFlags.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -78,7 +85,7 @@ namespace UE::ToolsetRegistry
 		FAgentUndoRecorderSpec,
 		"AIAssistant.ToolsetRegistry.AgentUndoRecorder",
 		ToolsetRegistryTest::Flags)
-		TUniquePtr<FAgentUndoRecorder> Recorder;
+		TSharedPtr<FAgentUndoRecorder> Recorder;
 		TStrongObjectPtr<UAgentUndoTestObject> Object;
 
 		void SetInitialState()
@@ -114,6 +121,40 @@ namespace UE::ToolsetRegistry
 		static FString CallIdFor(const FString& ConversationId)
 		{
 			return ConversationId + TEXT("-call");
+		}
+
+		// Opens a recording of a tool the registry does not know, which is never exempt.
+		TUniquePtr<IToolCallRecording> BeginRecordingOfUnregisteredTool(
+			const FString& ConversationId)
+		{
+			return Recorder->BeginRecording(
+				ConversationId, TEXT("AgentUndoRecorderSpecUnregistered.Edit"));
+		}
+
+		// Install a recording's buffer for the length of one mutation of the test object, as the
+		// host running the recorded call does.
+		void MutateInRecordingSpan(const IToolCallRecording& Recording)
+		{
+			const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
+				Recording.GetCaptureBuffer().Get());
+			Object->Modify();
+			MutateState();
+		}
+
+		// Registers a fake toolset whose tool SomeTool is annotated with the given access mode.
+		// False, with the failure reported, when there is no registry or it refuses the toolset.
+		bool RegisterAnnotatedToolset(
+			const TSharedRef<FFakeToolset>& Toolset, const FString& AccessMode)
+		{
+			FToolsetRegistry* Registry = FToolsetRegistry::Get();
+			if (!TestNotNull(TEXT("Registry"), Registry))
+			{
+				return false;
+			}
+			const TSharedRef<FJsonObject> Annotations = MakeShared<FJsonObject>();
+			Annotations->SetStringField(TEXT("accessMode"), AccessMode);
+			Toolset->SetToolAnnotations(TEXT("SomeTool"), Annotations);
+			return TestTrue(TEXT("Registered"), Registry->RegisterToolset(Toolset));
 		}
 
 		// Install a call's buffer for the length of one edit, as the code running
@@ -316,7 +357,7 @@ namespace UE::ToolsetRegistry
 				SavedMaxMb, GEditorPerProjectIni);
 			GConfig->SetInt(
 				TEXT("AIAssistant"), TEXT("AgentUndoQueueMaxMB"), 0, GEditorPerProjectIni);
-			Recorder = MakeUnique<FAgentUndoRecorder>();
+			Recorder = MakeShared<FAgentUndoRecorder>();
 			if (bHadConfiguredBudget)
 			{
 				GConfig->SetInt(
@@ -520,7 +561,7 @@ namespace UE::ToolsetRegistry
 		BeforeEach([this]
 		{
 			OriginalTransBuffer = GEditor ? GEditor->Trans.Get() : nullptr;
-			Recorder = MakeUnique<FAgentUndoRecorder>();
+			Recorder = MakeShared<FAgentUndoRecorder>();
 			Object.Reset(NewObject<UAgentUndoTestObject>(GetTransientPackage()));
 			Object->SetFlags(RF_Transactional);
 			SetInitialState();
@@ -2495,12 +2536,12 @@ namespace UE::ToolsetRegistry
 			});
 		});
 
-		Describe(TEXT("SetOnEntriesChanged"), [this]
+		Describe(TEXT("OnEntriesChanged"), [this]
 		{
 			It(TEXT("notifies with the conversation id on commit and on undo"), [this]
 			{
 				TArray<FString> Notified;
-				Recorder->SetOnEntriesChanged(
+				Recorder->OnEntriesChanged().AddLambda(
 					[&Notified](const TArray<FString>& ConversationIds)
 					{
 						Notified.Append(ConversationIds);
@@ -2520,7 +2561,7 @@ namespace UE::ToolsetRegistry
 			It(TEXT("does not notify from the destructor while entries are dropped"), [this]
 			{
 				bool bNotified = false;
-				Recorder->SetOnEntriesChanged(
+				Recorder->OnEntriesChanged().AddLambda(
 					[&bNotified](const TArray<FString>&)
 					{
 						bNotified = true;
@@ -2536,7 +2577,397 @@ namespace UE::ToolsetRegistry
 				Recorder.Reset();
 
 				(void)TestFalse(TEXT("NoTeardownNotify"), bNotified);
-				Recorder = MakeUnique<FAgentUndoRecorder>();
+				Recorder = MakeShared<FAgentUndoRecorder>();
+			});
+
+			It(TEXT("notifies every subscriber until its subscription is removed"), [this]
+			{
+				int32 FirstNotifyCount = 0;
+				int32 SecondNotifyCount = 0;
+				const FDelegateHandle FirstHandle = Recorder->OnEntriesChanged().AddLambda(
+					[&FirstNotifyCount](const TArray<FString>&)
+					{
+						++FirstNotifyCount;
+					});
+				const FDelegateHandle SecondHandle = Recorder->OnEntriesChanged().AddLambda(
+					[&SecondNotifyCount](const TArray<FString>&)
+					{
+						++SecondNotifyCount;
+					});
+				ON_SCOPE_EXIT
+				{
+					Recorder->OnEntriesChanged().Remove(FirstHandle);
+					Recorder->OnEntriesChanged().Remove(SecondHandle);
+				};
+				if (!TestTrue(TEXT("Committed"), CommitOneMutation(TEXT("conv-1"))))
+				{
+					return;
+				}
+				TestEqual(TEXT("FirstNotifiedOnCommit"), FirstNotifyCount, 1);
+				TestEqual(TEXT("SecondNotifiedOnCommit"), SecondNotifyCount, 1);
+
+				Recorder->OnEntriesChanged().Remove(FirstHandle);
+				Recorder->UndoAllEntries(TEXT("conv-1"));
+
+				TestEqual(TEXT("FirstNotNotifiedAfterRemoval"), FirstNotifyCount, 1);
+				TestEqual(TEXT("SecondNotifiedOnUndo"), SecondNotifyCount, 2);
+			});
+		});
+
+		Describe(TEXT("BeginRecording"), [this]
+		{
+			It(TEXT("returns null for a call that names no conversation"), [this]
+			{
+				AddExpectedMessage(TEXT("names no conversation"), ELogVerbosity::Warning,
+					EAutomationExpectedMessageFlags::Contains, 1);
+
+				const TUniquePtr<IToolCallRecording> Recording =
+					BeginRecordingOfUnregisteredTool(FString());
+
+				TestNull(TEXT("Recording"), Recording.Get());
+				TestFalse(TEXT("Capturing"), Recorder->IsAnyToolCallOpen());
+			});
+
+			It(TEXT("returns null for a registered tool annotated as only reading"), [this]
+			{
+				const TSharedRef<FFakeToolset> Toolset =
+					MakeShared<FFakeToolset>(TEXT("AgentUndoRecorderSpecReadOnly"));
+				if (!RegisterAnnotatedToolset(Toolset, TEXT("read")))
+				{
+					return;
+				}
+				ON_SCOPE_EXIT
+				{
+					FToolsetRegistry::Get()->UnregisterToolset(Toolset);
+				};
+
+				const TUniquePtr<IToolCallRecording> Recording = Recorder->BeginRecording(
+					TEXT("conv-1"), TEXT("AgentUndoRecorderSpecReadOnly.SomeTool"));
+
+				TestNull(TEXT("Recording"), Recording.Get());
+				TestFalse(TEXT("Capturing"), Recorder->IsAnyToolCallOpen());
+			});
+
+			It(TEXT("records a registered tool annotated as writing"), [this]
+			{
+				const TSharedRef<FFakeToolset> Toolset =
+					MakeShared<FFakeToolset>(TEXT("AgentUndoRecorderSpecWriting"));
+				if (!RegisterAnnotatedToolset(Toolset, TEXT("write")))
+				{
+					return;
+				}
+				ON_SCOPE_EXIT
+				{
+					FToolsetRegistry::Get()->UnregisterToolset(Toolset);
+				};
+
+				const TUniquePtr<IToolCallRecording> Recording = Recorder->BeginRecording(
+					TEXT("conv-1"), TEXT("AgentUndoRecorderSpecWriting.SomeTool"));
+
+				TestNotNull(TEXT("Recording"), Recording.Get());
+				TestTrue(TEXT("Capturing"), Recorder->IsConversationCapturing(TEXT("conv-1")));
+			});
+
+			It(TEXT("returns null while the editor has a transaction of its own open"), [this]
+			{
+				if (!TestNotNull(TEXT("Editor"), GEditor))
+				{
+					return;
+				}
+				AddExpectedMessage(TEXT("another transaction is active"), ELogVerbosity::Warning,
+					EAutomationExpectedMessageFlags::Contains, 1);
+				const int32 TransactionIndex = GEditor->BeginTransaction(
+					FText::FromString(TEXT("AgentUndoRecorderSpec user edit")));
+
+				const TUniquePtr<IToolCallRecording> Recording =
+					BeginRecordingOfUnregisteredTool(TEXT("conv-1"));
+
+				GEditor->CancelTransaction(TransactionIndex);
+				TestNull(TEXT("Recording"), Recording.Get());
+				TestFalse(TEXT("Capturing"), Recorder->IsAnyToolCallOpen());
+			});
+
+			It(TEXT("gives overlapping recordings of one conversation their own captures"), [this]
+			{
+				const TUniquePtr<IToolCallRecording> First =
+					BeginRecordingOfUnregisteredTool(TEXT("conv-1"));
+				const TUniquePtr<IToolCallRecording> Second =
+					BeginRecordingOfUnregisteredTool(TEXT("conv-1"));
+				if (!TestNotNull(TEXT("First"), First.Get())
+					|| !TestNotNull(TEXT("Second"), Second.Get()))
+				{
+					return;
+				}
+
+				TestTrue(TEXT("FirstHasBuffer"), First->GetCaptureBuffer().IsValid());
+				TestTrue(TEXT("SecondHasBuffer"), Second->GetCaptureBuffer().IsValid());
+				TestNotEqual(TEXT("DistinctBuffers"),
+					First->GetCaptureBuffer().Get(), Second->GetCaptureBuffer().Get());
+			});
+		});
+
+		Describe(TEXT("a recording"), [this]
+		{
+			It(TEXT("queues the call as one entry of its conversation when kept"), [this]
+			{
+				const TUniquePtr<IToolCallRecording> Recording =
+					BeginRecordingOfUnregisteredTool(TEXT("conv-1"));
+				if (!TestNotNull(TEXT("Recording"), Recording.Get()))
+				{
+					return;
+				}
+				MutateInRecordingSpan(*Recording);
+
+				Recording->Keep();
+
+				ExpectMutatedState();
+				TestEqual(TEXT("OneEntry"), Recorder->GetEntryCount(TEXT("conv-1")), 1);
+				TestFalse(TEXT("Closed"), Recorder->IsAnyToolCallOpen());
+				TestFalse(TEXT("BufferReleased"), Recording->GetCaptureBuffer().IsValid());
+			});
+
+			It(TEXT("keeps the call's edits without an entry when discarded"), [this]
+			{
+				const TUniquePtr<IToolCallRecording> Recording =
+					BeginRecordingOfUnregisteredTool(TEXT("conv-1"));
+				if (!TestNotNull(TEXT("Recording"), Recording.Get()))
+				{
+					return;
+				}
+				MutateInRecordingSpan(*Recording);
+
+				Recording->Discard();
+				Recording->Keep();
+
+				ExpectMutatedState();
+				TestEqual(TEXT("NoEntry"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
+				TestFalse(TEXT("Closed"), Recorder->IsAnyToolCallOpen());
+			});
+
+			It(TEXT("keeps the call's edits without an entry when destroyed while open"), [this]
+			{
+				TUniquePtr<IToolCallRecording> Recording =
+					BeginRecordingOfUnregisteredTool(TEXT("conv-1"));
+				if (!TestNotNull(TEXT("Recording"), Recording.Get()))
+				{
+					return;
+				}
+				MutateInRecordingSpan(*Recording);
+
+				Recording.Reset();
+
+				ExpectMutatedState();
+				TestEqual(TEXT("NoEntry"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
+				TestFalse(TEXT("Closed"), Recorder->IsAnyToolCallOpen());
+			});
+
+			It(TEXT("does nothing once the recorder is gone"), [this]
+			{
+				TUniquePtr<IToolCallRecording> Recording =
+					BeginRecordingOfUnregisteredTool(TEXT("conv-1"));
+				if (!TestNotNull(TEXT("Recording"), Recording.Get()))
+				{
+					return;
+				}
+				AddExpectedMessage(TEXT("discarding the capture"), ELogVerbosity::Warning,
+					EAutomationExpectedMessageFlags::Contains, 1);
+
+				Recorder.Reset();
+				Recording->Keep();
+				Recording->Discard();
+
+				TestFalse(TEXT("NoBuffer"), Recording->GetCaptureBuffer().IsValid());
+				Recording.Reset();
+			});
+		});
+
+		Describe(TEXT("DiscardConversationToolCalls"), [this]
+		{
+			It(TEXT("closes only that conversation's calls, keeping their edits and its entries"),
+				[this]
+			{
+				if (!TestTrue(TEXT("Committed"), CommitOneMutation(TEXT("conv-1"))))
+				{
+					return;
+				}
+				SetInitialState();
+				const FString ConversationCallId = TEXT("conv-1-open-call");
+				const FString OtherConversationCallId = CallIdFor(TEXT("conv-2"));
+				if (!TestTrue(TEXT("Opened"), Recorder->BeginToolCall(
+						ConversationCallId, TEXT("conv-1"), TEXT("test-tool")).HasValue())
+					|| !TestTrue(TEXT("OtherOpened"), Recorder->BeginToolCall(
+						OtherConversationCallId, TEXT("conv-2"), TEXT("test-tool")).HasValue()))
+				{
+					return;
+				}
+				EditInSpan(ConversationCallId, [this]
+				{
+					Object->Modify();
+					MutateState();
+				});
+
+				Recorder->DiscardConversationToolCalls(TEXT("conv-1"));
+
+				TestFalse(TEXT("CallClosed"), Recorder->IsToolCallOpen(ConversationCallId));
+				TestTrue(TEXT("OtherCallOpen"), Recorder->IsToolCallOpen(OtherConversationCallId));
+				ExpectMutatedState();
+				TestEqual(TEXT("EntryKept"), Recorder->GetEntryCount(TEXT("conv-1")), 1);
+				Recorder->DiscardToolCall(OtherConversationCallId);
+			});
+		});
+
+		Describe(TEXT("UAgentUndoSubsystem"), [this]
+		{
+			It(TEXT("installs the editor's shared recorder on the toolset registry"), [this]
+			{
+				const UAgentUndoSubsystem* Subsystem =
+					GEditor ? GEditor->GetEditorSubsystem<UAgentUndoSubsystem>() : nullptr;
+				FToolsetRegistry* Registry = FToolsetRegistry::Get();
+				if (!TestNotNull(TEXT("Subsystem"), Subsystem)
+					|| !TestNotNull(TEXT("Registry"), Registry))
+				{
+					return;
+				}
+				const TSharedPtr<FAgentUndoRecorder> SharedRecorder = Subsystem->GetRecorder();
+
+				TestTrue(TEXT("HasRecorder"), SharedRecorder.IsValid());
+				TestTrue(TEXT("Installed"), Registry->GetToolCallRecorder() == SharedRecorder);
+			});
+
+			It(TEXT("installs a recorder on initialization and removes it on deinitialization"),
+				[this]
+			{
+				FToolsetRegistry* Registry = FToolsetRegistry::Get();
+				if (!TestNotNull(TEXT("Registry"), Registry))
+				{
+					return;
+				}
+				const TSharedPtr<IToolCallRecorder> InstalledBefore =
+					Registry->GetToolCallRecorder();
+				ON_SCOPE_EXIT
+				{
+					Registry->SetToolCallRecorder(InstalledBefore);
+				};
+				const TStrongObjectPtr<UAgentUndoSubsystem> Subsystem(
+					NewObject<UAgentUndoSubsystem>(GetTransientPackage()));
+				FSubsystemCollection<UEditorSubsystem> Collection;
+
+				Subsystem->Initialize(Collection);
+				const TSharedPtr<FAgentUndoRecorder> CreatedRecorder = Subsystem->GetRecorder();
+				TestTrue(TEXT("Created"), CreatedRecorder.IsValid());
+				TestTrue(TEXT("Installed"), Registry->GetToolCallRecorder() == CreatedRecorder);
+				Subsystem->Deinitialize();
+
+				TestFalse(TEXT("Released"), Subsystem->GetRecorder().IsValid());
+				TestFalse(TEXT("Removed"), Registry->GetToolCallRecorder().IsValid());
+			});
+
+			It(TEXT("leaves a recorder installed by another owner in place on deinitialization"),
+				[this]
+			{
+				FToolsetRegistry* Registry = FToolsetRegistry::Get();
+				if (!TestNotNull(TEXT("Registry"), Registry))
+				{
+					return;
+				}
+				const TSharedPtr<IToolCallRecorder> InstalledBefore =
+					Registry->GetToolCallRecorder();
+				ON_SCOPE_EXIT
+				{
+					Registry->SetToolCallRecorder(InstalledBefore);
+				};
+				const TStrongObjectPtr<UAgentUndoSubsystem> Subsystem(
+					NewObject<UAgentUndoSubsystem>(GetTransientPackage()));
+				FSubsystemCollection<UEditorSubsystem> Collection;
+				Subsystem->Initialize(Collection);
+				Registry->SetToolCallRecorder(Recorder);
+
+				Subsystem->Deinitialize();
+
+				TestTrue(TEXT("OtherKept"), Registry->GetToolCallRecorder() == Recorder);
+			});
+
+			It(TEXT("drops what its recorder holds on deinitialization"), [this]
+			{
+				FToolsetRegistry* Registry = FToolsetRegistry::Get();
+				if (!TestNotNull(TEXT("Registry"), Registry))
+				{
+					return;
+				}
+				const TSharedPtr<IToolCallRecorder> InstalledBefore =
+					Registry->GetToolCallRecorder();
+				ON_SCOPE_EXIT
+				{
+					Registry->SetToolCallRecorder(InstalledBefore);
+				};
+				const TStrongObjectPtr<UAgentUndoSubsystem> Subsystem(
+					NewObject<UAgentUndoSubsystem>(GetTransientPackage()));
+				FSubsystemCollection<UEditorSubsystem> Collection;
+				Subsystem->Initialize(Collection);
+				Recorder = Subsystem->GetRecorder();
+				if (!TestTrue(TEXT("Created"), Recorder.IsValid())
+					|| !TestTrue(TEXT("Committed"), CommitOneMutation(TEXT("conv-1"))))
+				{
+					Subsystem->Deinitialize();
+					return;
+				}
+				if (!TestEqual(TEXT("EntryQueued"), Recorder->GetEntryCount(TEXT("conv-1")), 1))
+				{
+					Subsystem->Deinitialize();
+					return;
+				}
+
+				Subsystem->Deinitialize();
+
+				TestEqual(TEXT("EntriesDropped"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
+				ExpectMutatedState();
+			});
+
+			It(TEXT("notifies no subscriber of its recorder while deinitializing"), [this]
+			{
+				FToolsetRegistry* Registry = FToolsetRegistry::Get();
+				if (!TestNotNull(TEXT("Registry"), Registry))
+				{
+					return;
+				}
+				const TSharedPtr<IToolCallRecorder> InstalledBefore =
+					Registry->GetToolCallRecorder();
+				ON_SCOPE_EXIT
+				{
+					Registry->SetToolCallRecorder(InstalledBefore);
+				};
+				const TStrongObjectPtr<UAgentUndoSubsystem> Subsystem(
+					NewObject<UAgentUndoSubsystem>(GetTransientPackage()));
+				FSubsystemCollection<UEditorSubsystem> Collection;
+				Subsystem->Initialize(Collection);
+				Recorder = Subsystem->GetRecorder();
+				int32 NotificationCount = 0;
+				if (!TestTrue(TEXT("Created"), Recorder.IsValid()))
+				{
+					Subsystem->Deinitialize();
+					return;
+				}
+				Recorder->OnEntriesChanged().AddLambda(
+					[&NotificationCount](const TArray<FString>& ConversationIds)
+					{
+						++NotificationCount;
+					});
+				if (!TestTrue(TEXT("Committed"), CommitOneMutation(TEXT("conv-1"))))
+				{
+					Subsystem->Deinitialize();
+					return;
+				}
+				if (!TestEqual(TEXT("EntryQueued"), Recorder->GetEntryCount(TEXT("conv-1")), 1))
+				{
+					Subsystem->Deinitialize();
+					return;
+				}
+				NotificationCount = 0;
+
+				Subsystem->Deinitialize();
+
+				TestEqual(TEXT("Notifications"), NotificationCount, 0);
+				TestEqual(TEXT("EntriesDropped"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 			});
 		});
 
@@ -2742,7 +3173,7 @@ namespace UE::ToolsetRegistry
 					return;
 				}
 				TArray<FString> Notified;
-				Recorder->SetOnEntriesChanged(
+				Recorder->OnEntriesChanged().AddLambda(
 					[&Notified](const TArray<FString>& ConversationIds)
 					{
 						Notified.Append(ConversationIds);
@@ -3170,7 +3601,7 @@ namespace UE::ToolsetRegistry
 				}
 
 				TArray<FString> Notified;
-				Recorder->SetOnEntriesChanged(
+				Recorder->OnEntriesChanged().AddLambda(
 					[&Notified](const TArray<FString>& ConversationIds)
 					{
 						Notified.Append(ConversationIds);
@@ -3327,7 +3758,7 @@ namespace UE::ToolsetRegistry
 					return;
 				}
 				TArray<FString> NotifiedConversations;
-				Recorder->SetOnEntriesChanged(
+				const FDelegateHandle NotifyHandle = Recorder->OnEntriesChanged().AddLambda(
 					[&NotifiedConversations](const TArray<FString>& ConversationIds)
 					{
 						NotifiedConversations.Append(ConversationIds);
@@ -3338,7 +3769,7 @@ namespace UE::ToolsetRegistry
 				TestEqual(TEXT("EntryDropped"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 				TestTrue(TEXT("Notified"), NotifiedConversations.Contains(TEXT("conv-1")));
 				TestEqual(TEXT("ChangeKept"), PackagedObject->IntValue, 42);
-				Recorder->SetOnEntriesChanged(nullptr);
+				Recorder->OnEntriesChanged().Remove(NotifyHandle);
 			});
 
 			It(TEXT("keeps a call still capturing from restoring the package when aborted"), [this]

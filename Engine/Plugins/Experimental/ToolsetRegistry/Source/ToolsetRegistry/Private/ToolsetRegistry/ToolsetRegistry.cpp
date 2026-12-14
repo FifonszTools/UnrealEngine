@@ -633,6 +633,18 @@ namespace UE::ToolsetRegistry
 		return nullptr;
 	}
 
+	EToolAccessMode FToolsetRegistry::FindToolAccessMode(const FString& ToolName)
+	{
+		const TSharedPtr<const FJsonObject> Annotations = FindToolAnnotations(ToolName);
+		FString AccessMode;
+		if (!Annotations.IsValid()
+			|| !Annotations->TryGetStringField(TEXT("accessMode"), AccessMode))
+		{
+			return EToolAccessMode::Execute;
+		}
+		return ParseAccessMode(AccessMode).Get(EToolAccessMode::Execute);
+	}
+
 	TFuture<TValueOrError<FString, FString>> FToolsetRegistry::ExecuteTool(
 		const FString& ToolsetAndToolName, const FString& JsonInput, FToolCallContext Context)
 	{

@@ -7,9 +7,9 @@
 #include "Containers/Map.h"
 #include "Containers/Set.h"
 #include "Containers/UnrealString.h"
+#include "Delegates/Delegate.h"
 #include "Delegates/IDelegateInstance.h"
 #include "Misc/Optional.h"
-#include "Templates/Function.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/UniquePtr.h"
 #include "Templates/ValueOrError.h"
@@ -19,6 +19,7 @@
 #include "UObject/WeakObjectPtrTemplates.h"
 
 #include "ToolsetRegistry/AgentUndoRecordTypes.h"
+#include "ToolsetRegistry/ToolCallRecorder.h"
 
 #define UE_API TOOLSETREGISTRYEDITOR_API
 
@@ -32,6 +33,10 @@ namespace UE::ToolsetRegistry
 
 class FAgentCreatedObjectTracker;
 class FAgentUndoRecordStore;
+
+/** Broadcast with the ids of the conversations whose committed undo entries changed. */
+DECLARE_MULTICAST_DELEGATE_OneParam(
+	FOnAgentUndoEntriesChanged, const TArray<FString>& /*ConversationIds*/);
 
 /** What rolling back a failed tool call did, and what it could not account for. */
 struct FAgentToolCallRollback
@@ -77,15 +82,42 @@ struct FAgentToolCallRollback
  * records' hard references would otherwise be reported as world leaks. Record
  * validation at restore time is the backstop for anything the triggers miss. Every method runs on
  * the game thread, construction and destruction included.
+ *
+ * The editor shares one recorder between every host that runs agent tool calls:
+ * UAgentUndoSubsystem owns it and installs it on the toolset registry, where hosts outside the
+ * editor modules reach it through IToolCallRecorder. Conflict checks between captures only see
+ * what the same recorder holds, and the byte budget covers every host's entries together, so one
+ * host's commits can evict another host's oldest entries. Hosts name their conversations with
+ * ids no other host produces, and act only on their own conversations. Owned through a
+ * TSharedPtr, which recordings handed out by BeginRecording hold weakly.
  */
 class FAgentUndoRecorder final
+	: public IToolCallRecorder
+	, public TSharedFromThis<FAgentUndoRecorder>
 {
 public:
 	UE_API FAgentUndoRecorder();
-	UE_API ~FAgentUndoRecorder();
+	UE_API virtual ~FAgentUndoRecorder() override;
 
 	FAgentUndoRecorder(const FAgentUndoRecorder&) = delete;
 	FAgentUndoRecorder& operator=(const FAgentUndoRecorder&) = delete;
+
+	/**
+	 * Open a recording around one tool call, keyed by an id this recorder mints, so calls of
+	 * hosts with overlapping tool call ids cannot collide. Keeping the recording finalizes the
+	 * call as one entry of its conversation; discarding or destroying it while open discards
+	 * the call, keeping its edits without an entry. A recording does nothing once closed or
+	 * once this recorder is gone.
+	 *
+	 * @param ConversationId Conversation the call's entry belongs to. Empty records nothing.
+	 * @param ToolName Fully-qualified "ToolsetName.ToolName" of the tool being called. A tool
+	 *        the registry annotates with accessMode Read records nothing.
+	 * @return The open recording, or null when the call is not recorded, including when
+	 *         BeginToolCall refuses it.
+	 */
+	UE_API virtual TUniquePtr<IToolCallRecording> BeginRecording(
+		const FString& ConversationId,
+		const FString& ToolName) override;
 
 	/**
 	 * Start capturing one tool call's edits, giving it its own buffer, record
@@ -148,6 +180,13 @@ public:
 	UE_API void DiscardToolCall(const FString& ToolCallId);
 
 	/**
+	 * Discard every call capturing for one conversation, as DiscardToolCall does for each.
+	 *
+	 * @param ConversationId Conversation whose capturing calls are discarded.
+	 */
+	UE_API void DiscardConversationToolCalls(const FString& ConversationId);
+
+	/**
 	 * @param ToolCallId Call to test.
 	 * @return true while that call is capturing.
 	 */
@@ -163,11 +202,9 @@ public:
 	UE_API TWeakObjectPtr<UTransactor> GetCaptureBuffer(const FString& ToolCallId) const;
 
 	/**
-	 * Whether any call is capturing, in any conversation. Work a tool causes
-	 * outside its own spans is still the agent's - a package it saves, for
-	 * one - so package attribution asks this rather than which buffer is
-	 * installed. It is as wide as the longest open call, which a
-	 * backgrounded call makes wider than a user edit at the same moment.
+	 * Whether any call is capturing, in any conversation of any host. It is as
+	 * wide as the longest open call, which a backgrounded call makes wider than
+	 * a user edit at the same moment.
 	 *
 	 * @return true while at least one call is capturing.
 	 */
@@ -230,13 +267,14 @@ public:
 	UE_API TSet<FString> GetAllTouchedPackageNames() const;
 
 	/**
-	 * Set a callback invoked whenever conversations' committed entries change
-	 * (commit, undo, drop, budget eviction), with the affected conversation
-	 * IDs. Owners use it to refresh user-facing views of the queue.
+	 * Broadcast whenever conversations' committed entries change (commit, undo,
+	 * drop, budget eviction), with the affected conversation IDs, across every
+	 * host's conversations. Hosts use it to refresh user-facing views of their
+	 * queues. Not broadcast from the destructor.
 	 *
-	 * @param InOnEntriesChanged Change callback; may be null to disconnect.
+	 * @return The delegate to subscribe to.
 	 */
-	UE_API void SetOnEntriesChanged(TFunction<void(const TArray<FString>&)> InOnEntriesChanged);
+	UE_API FOnAgentUndoEntriesChanged& OnEntriesChanged();
 
 	/**
 	 * Number of committed undo entries for a conversation.
@@ -267,7 +305,7 @@ public:
 	 * DropConversation blocks them. A call still capturing discards its records
 	 * of the objects too, so its later edits to them are captured from the
 	 * submitted state. Notifies the affected conversations through the
-	 * SetOnEntriesChanged callback before returning.
+	 * OnEntriesChanged delegate before returning.
 	 *
 	 * @param LongPackageNames Packages to stop tracking, as
 	 *        GetTouchedPackageNames reports them.
@@ -456,8 +494,8 @@ private:
 	/** Byte budget for all queued entries; oldest entries drop first. */
 	SIZE_T MaxQueuedBytes = 0;
 
-	/** Called with affected conversation IDs when committed entries change. */
-	TFunction<void(const TArray<FString>&)> OnEntriesChanged;
+	/** Broadcast with affected conversation IDs when committed entries change. */
+	FOnAgentUndoEntriesChanged EntriesChanged;
 
 	FDelegateHandle ObjectsReinstancedHandle;
 	FDelegateHandle PreBeginPIEHandle;

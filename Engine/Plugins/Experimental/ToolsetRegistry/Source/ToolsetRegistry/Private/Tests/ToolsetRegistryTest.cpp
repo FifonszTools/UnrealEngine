@@ -27,6 +27,7 @@
 #include "ToolsetRegistry/DelegateHandle.h"
 #include "AsyncFunctionResult/AsyncFunctionResultString.h"
 #include "ToolsetRegistry/Tests/ScopedToolCallCapture.h"
+#include "ToolsetRegistry/ToolAccessMode.h"
 #include "ToolsetRegistry/ToolCallRecorder.h"
 #include "ToolsetRegistry/Toolset.h"
 #include "ToolsetRegistry/ToolsetRegistryAnalytics.h"
@@ -41,6 +42,15 @@
 
 namespace UE::ToolsetRegistry
 {
+	namespace FindToolAccessModeTest
+	{
+		/** The wire string of the mode the registry reports for a tool, which reads in a log. */
+		FString AccessModeOf(FToolsetRegistry& Registry, const TCHAR* ToolName)
+		{
+			return ToAccessModeString(Registry.FindToolAccessMode(ToolName));
+		}
+	}
+
 	namespace ToolCallRecorderTest
 	{
 		// Records nothing; stands in for the editor's recorder where only the slot is under test.
@@ -375,6 +385,65 @@ namespace UE::ToolsetRegistry
 					Registry->FindToolAnnotations(TEXT("Missing.SomeTool")).IsValid());
 				TestFalse(TEXT("Malformed"),
 					Registry->FindToolAnnotations(TEXT("NoDot")).IsValid());
+			});
+		});
+
+		Describe(TEXT("FindToolAccessMode"), [this]
+		{
+			using FindToolAccessModeTest::AccessModeOf;
+
+			It(TEXT("reports the access mode a tool's annotations declare"), [this]
+			{
+				TSharedPtr<FToolsetRegistry> Registry =
+					FToolsetRegistryTestFactory::CreateForTesting();
+				TSharedPtr<FFakeToolset> Fake = MakeShared<FFakeToolset>(TEXT("Fake"));
+				const TSharedRef<FJsonObject> Annotations = MakeShared<FJsonObject>();
+				Annotations->SetStringField(TEXT("accessMode"), TEXT("read"));
+				Fake->SetToolAnnotations(TEXT("SomeTool"), Annotations);
+				Registry->RegisterToolset(Fake);
+
+				TestEqual(TEXT("AccessMode"),
+					AccessModeOf(*Registry, TEXT("Fake.SomeTool")), FString(TEXT("read")));
+			});
+
+			It(TEXT("reports Execute for a tool that declares an access mode the registry does ")
+				TEXT("not recognize"),
+				[this]
+			{
+				TSharedPtr<FToolsetRegistry> Registry =
+					FToolsetRegistryTestFactory::CreateForTesting();
+				TSharedPtr<FFakeToolset> Fake = MakeShared<FFakeToolset>(TEXT("Fake"));
+				const TSharedRef<FJsonObject> Annotations = MakeShared<FJsonObject>();
+				Annotations->SetStringField(TEXT("accessMode"), TEXT("sideways"));
+				Fake->SetToolAnnotations(TEXT("SomeTool"), Annotations);
+				Registry->RegisterToolset(Fake);
+				// A configured filter that disables the fake would report Execute without
+				// reaching the annotations.
+				if (!TestTrue(TEXT("the fake toolset is enabled"), Fake->IsEnabled()))
+				{
+					return;
+				}
+
+				TestEqual(TEXT("AccessMode"),
+					AccessModeOf(*Registry, TEXT("Fake.SomeTool")), FString(TEXT("execute")));
+			});
+
+			It(TEXT("reports Execute for a tool without annotations, an unknown tool, or an ")
+				TEXT("unknown toolset"),
+				[this]
+			{
+				TSharedPtr<FToolsetRegistry> Registry =
+					FToolsetRegistryTestFactory::CreateForTesting();
+				Registry->RegisterToolset(MakeShared<FFakeToolset>(TEXT("Fake")));
+				const FString Execute = TEXT("execute");
+
+				TestEqual(TEXT("NoAnnotations"),
+					AccessModeOf(*Registry, TEXT("Fake.SomeTool")), Execute);
+				TestEqual(TEXT("UnknownTool"),
+					AccessModeOf(*Registry, TEXT("Fake.Missing")), Execute);
+				TestEqual(TEXT("UnknownToolset"),
+					AccessModeOf(*Registry, TEXT("Missing.SomeTool")), Execute);
+				TestEqual(TEXT("Malformed"), AccessModeOf(*Registry, TEXT("NoDot")), Execute);
 			});
 		});
 
