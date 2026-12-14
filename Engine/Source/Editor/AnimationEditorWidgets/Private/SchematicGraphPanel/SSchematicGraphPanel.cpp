@@ -109,7 +109,10 @@ void SSchematicGraphNode::Construct(const FArguments& InArgs)
 
 FVector2D SSchematicGraphNode::ComputeDesiredSize(float LayoutScaleMultiplier) const
 {
-	return OriginalSize*LayoutScaleMultiplier;
+	// Divide out a ScaleOffset below 1 so the box keeps the unshrunk size and a shrinking node cannot fire a drag leave.
+	// Scale eases toward a lower ScaleOffset, so the box exceeds the drawn node until Scale settles.
+	const float ShrinkScaleOffset = NodeData ? FMath::Min(NodeData->GetScaleOffset(), 1.f) : 1.f;
+	return Size->Get() * Scale->Get() / FMath::Max(ShrinkScaleOffset, UE_SMALL_NUMBER);
 }
 
 int32 SSchematicGraphNode::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
@@ -117,7 +120,7 @@ int32 SSchematicGraphNode::OnPaint(const FPaintArgs& Args, const FGeometry& Allo
 	const int32 NewLayerId = SNodePanel::SNode::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
 
 	const FVector2d CurSize = Size->Get() * Scale->Get();
-	const FVector2d SizeOffset = (CurSize-OriginalSize)*-0.5;
+	const FVector2d SizeOffset = (CurSize - FVector2d(AllottedGeometry.GetLocalSize())) * -0.5;
 	static const UFont* Font = GEngine->GetSmallFont();
 	static const FSlateFontInfo SmallFontStyle = Font->GetLegacySlateFontInfo();
 	const bool bIsFadedOut = IsFadedOut();
@@ -152,7 +155,7 @@ int32 SSchematicGraphNode::OnPaint(const FPaintArgs& Args, const FGeometry& Allo
 			const FLinearColor Color = GroupNode->GetExpansionColor() * ExpansionCircleFactor->Get();
 
 			const FVector2d CircleSize = FVector2d::One() * Radius * 2.f;
-			const FVector2d CircleOffset = (CircleSize-OriginalSize)*-0.5;
+			const FVector2d CircleOffset = (CircleSize - FVector2d(AllottedGeometry.GetLocalSize())) * -0.5;
 
 			NodeLayerId++;
 
@@ -538,7 +541,7 @@ FReply SSchematicGraphNode::OnMouseButtonDown(const FGeometry& MyGeometry, const
 
 FVector2f SSchematicGraphNode::GetPosition2f() const
 {
-	return UE::Slate::CastToVector2f(Position->Get() - (OriginalSize*0.5));
+	return UE::Slate::CastToVector2f(Position->Get() - FVector2d(GetDesiredSize()) * 0.5);
 }
 
 void SSchematicGraphNode::EnablePositionAnimation(bool bEnabled)
