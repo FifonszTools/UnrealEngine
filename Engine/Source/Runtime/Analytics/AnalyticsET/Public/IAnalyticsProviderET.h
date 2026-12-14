@@ -27,13 +27,14 @@ struct FAnalyticEventQueuedInfo
 	const TArray<FAnalyticsEventAttribute>& Attributes;
 };
 
-/** 
-*	Fired on every analytic event being queued
-*   boolean value should only be left alone or set to false, which will cause the event to not be queued.
-*   FAnalyticEventQueuedInfo is only valid during the broadcast, you must copy any data from it that you need to keep
-*/
-DECLARE_TS_MULTICAST_DELEGATE_TwoParams(FOnAnalyticsEventQueued, bool& /* bQueueEvent If this boolean is made false by any registered callback, this event will not be queued.  Do not set this value to true */,
-	const FAnalyticEventQueuedInfo& /* All the details on the event that is being queued */)
+/**
+ * Runs when an analytics event is queued. Callbacks can leave bQueueEvent unchanged or set it to
+ * false to skip queuing the event. They must not set it to true.
+ * EventInfo is valid only during the broadcast. Copy any data you need to retain.
+ */
+using FOnAnalyticsEventQueued = TMulticastDelegate<
+	void(bool& bQueueEvent, const FAnalyticEventQueuedInfo& EventInfo),
+	FTransactionallySafeTSDelegateUserPolicy>;
 
 /** ET specific analytics provider instance. Exposes additional APIs to support Json-based events, default attributes, and allowing events to be disabled (generally via hotfixing). */
 class IAnalyticsProviderET : public IAnalyticsProvider

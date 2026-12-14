@@ -8,6 +8,9 @@ public class CharacterEditToolsEditor : ModuleRules
 {
 	public CharacterEditToolsEditor(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// This module enables AutoRTFM for callbacks bound to UPackage::PackageMarkedDirtyEvent.
+		AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
+
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
 
 		PublicDependencyModuleNames.AddRange(new string[]

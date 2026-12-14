@@ -251,7 +251,7 @@ struct FUpdateContext
 
 
 DECLARE_DYNAMIC_DELEGATE_OneParam(FInstanceUpdateDelegate, const FUpdateContext&, Result);
-DECLARE_MULTICAST_DELEGATE_OneParam(FInstanceUpdateNativeDelegate, const FUpdateContext&);
+using FInstanceUpdateNativeDelegate = TMulticastDelegate<void(const FUpdateContext&), FTransactionallySafeDelegateUserPolicy>;
 
 /* When creating new delegates use the following conventions:
  *

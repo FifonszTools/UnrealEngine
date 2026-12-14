@@ -238,7 +238,9 @@ public:
 	*
 	* @see OnRedo
 	*/
-	DECLARE_EVENT(UTransBuffer, FOnTransactorUndoBufferChanged)
+	class FOnTransactorUndoBufferChanged : public TMulticastDelegate<void(), FTransactionallySafeDelegateUserPolicy>
+	{
+	};
 	FOnTransactorUndoBufferChanged& OnUndoBufferChanged()
 	{
 		return UndoBufferChangedDelegate;

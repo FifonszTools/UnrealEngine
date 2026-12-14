@@ -7,6 +7,9 @@ public class DataValidation : ModuleRules
 {
 	public DataValidation(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// This module enables AutoRTFM for callbacks bound to UPackage::PackageMarkedDirtyEvent.
+		AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
+
 		PrivateIncludePathModuleNames.AddRange(
 			new string[] {
 			}

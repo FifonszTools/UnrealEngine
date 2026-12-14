@@ -80,7 +80,7 @@ class UDataTable
 {
 	GENERATED_UCLASS_BODY()
 
-	DECLARE_TS_MULTICAST_DELEGATE(FOnDataTableChanged);
+	using FOnDataTableChanged = TMulticastDelegate<void(), FTransactionallySafeTSDelegateUserPolicy>;
 	DECLARE_MULTICAST_DELEGATE(FOnDataTableImport);
 	
 	friend FDataTableEditorUtils;

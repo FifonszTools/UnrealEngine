@@ -895,7 +895,7 @@ public:
 		 * For editor localization please also provide a FAssetRegistryTagMetadata::OnGetExtraObjectTagMetadata callback.
 		 * @see FAssetRegistryTagMetadata::OnGetExtraObjectTagMetadata
 		 */
-		DECLARE_TS_MULTICAST_DELEGATE_OneParam(FOnGetObjectAssetRegistryTagsWithContext, FAssetRegistryTagsContext);
+		using FOnGetObjectAssetRegistryTagsWithContext = TMulticastDelegate<void(FAssetRegistryTagsContext), FTransactionallySafeTSDelegateUserPolicy>;
 		COREUOBJECT_API static FOnGetObjectAssetRegistryTagsWithContext OnGetExtraObjectTagsWithContext;
 #endif // WITH_EDITOR
 	};

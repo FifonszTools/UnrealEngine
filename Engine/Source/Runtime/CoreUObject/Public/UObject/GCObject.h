@@ -94,7 +94,7 @@ public:
 
 #if WITH_EDITORONLY_DATA
 	/** Called when a new FGCObject is added to this referencer */
-	DECLARE_TS_MULTICAST_DELEGATE_OneParam(FGCObjectAddedDelegate, FGCObject*);
+	using FGCObjectAddedDelegate = TMulticastDelegate<void(FGCObject*), FTransactionallySafeTSDelegateUserPolicy>;
 
 private:
 

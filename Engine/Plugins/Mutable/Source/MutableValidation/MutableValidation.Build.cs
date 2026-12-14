@@ -10,6 +10,9 @@ namespace UnrealBuildTool.Rules
 	{
 		public MutableValidation(ReadOnlyTargetRules Target) : base(Target)
 		{
+			// This module enables AutoRTFM for callbacks bound to FInstanceUpdateNativeDelegate.
+			AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
+
 			ShortName = "MuV";
 
 			DefaultBuildSettings = BuildSettingsVersion.Latest;

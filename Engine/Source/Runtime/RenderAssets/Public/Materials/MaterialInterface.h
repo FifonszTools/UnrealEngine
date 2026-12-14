@@ -389,7 +389,7 @@ struct FMaterialCachedTexturesSamplingInfo
 	void AddReferencedObjects(FReferenceCollector& Collector);
 };
 
-DECLARE_MULTICAST_DELEGATE_OneParam(FOnBaseMaterialIsSet, UMaterialInterface*);
+using FOnBaseMaterialIsSet = TMulticastDelegate<void(UMaterialInterface*), FTransactionallySafeDelegateUserPolicy>;
 
 UCLASS(abstract, BlueprintType, MinimalAPI, Partial, HideCategories = (Thumbnail))
 class UMaterialInterface : public UObject, public IInterface_AssetUserData, public IMaterial
