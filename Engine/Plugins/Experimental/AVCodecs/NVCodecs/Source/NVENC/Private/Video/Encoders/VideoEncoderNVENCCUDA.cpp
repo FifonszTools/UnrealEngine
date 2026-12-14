@@ -27,6 +27,8 @@ void FVideoEncoderNVENCCUDA::Close()
 {
 	if (IsOpen())
 	{
+		ReleaseInputBuffer();
+
 		if (Buffer != nullptr)
 		{
 			NVENCSTATUS const Result = FAPI::Get<FNVENC>().nvEncDestroyBitstreamBuffer(Encoder, Buffer);
@@ -86,7 +88,6 @@ FAVResult FVideoEncoderNVENCCUDA::SendFrame(TSharedPtr<FVideoResourceCUDA> const
 	}
 
 	{
-		NV_ENC_STRUCT(NV_ENC_REGISTER_RESOURCE, InputRegisterResource);
 		NV_ENC_STRUCT(NV_ENC_MAP_INPUT_RESOURCE, InputMapResource);
 		NV_ENC_STRUCT(NV_ENC_PIC_PARAMS, Picture);
 
@@ -95,11 +96,6 @@ FAVResult FVideoEncoderNVENCCUDA::SendFrame(TSharedPtr<FVideoResourceCUDA> const
 			if (FAVResult UnmapResult = UnmapResource(InputMapResource.mappedResource); UnmapResult.IsNotSuccess())
 			{
 				UnmapResult.Log();
-			}
-		
-			if (FAVResult UnregisterResult = UnregisterResource(InputRegisterResource.registeredResource); UnregisterResult.IsNotSuccess())
-			{
-				UnregisterResult.Log();
 			}
 		};
 
@@ -116,30 +112,29 @@ FAVResult FVideoEncoderNVENCCUDA::SendFrame(TSharedPtr<FVideoResourceCUDA> const
 
 			DebugDumpFrame(Resource, Timestamp);
 
-			AVResult = RegisterResource(
-				InputRegisterResource,
-				NV_ENC_INPUT_RESOURCE_TYPE_CUDAARRAY, // ResourceType
-				ConvertedPixelFormat,				  // ResourceFormat
-				Resource->GetRaw(),					  // Resource
-				Resource->GetWidth(),				  // Width
-				Resource->GetHeight(),				  // Height
-				Resource->GetStride(),				  // Stride
-				NV_ENC_INPUT_IMAGE					  // BufferUsage
-			);
+			AVResult = EnsureInputBuffer(*Resource, ConvertedPixelFormat);
 			if (AVResult.IsNotSuccess())
 			{
 				return AVResult;
 			}
 
-			AVResult = MapResource(InputMapResource, InputRegisterResource.registeredResource);
+			Resource->Lock();
+			AVResult = CopyToInputBuffer(*Resource);
+			Resource->Unlock();
 			if (AVResult.IsNotSuccess())
 			{
 				return AVResult;
 			}
 
-			Picture.inputWidth = InputRegisterResource.width;
-			Picture.inputHeight = InputRegisterResource.height;
-			Picture.inputPitch = InputRegisterResource.pitch;
+			AVResult = MapResource(InputMapResource, InputBufferRegistration);
+			if (AVResult.IsNotSuccess())
+			{
+				return AVResult;
+			}
+
+			Picture.inputWidth = InputBufferWidth;
+			Picture.inputHeight = InputBufferHeight;
+			Picture.inputPitch = static_cast<uint32>(InputBufferPitch);
 			Picture.inputBuffer = InputMapResource.mappedResource;
 			Picture.bufferFmt = InputMapResource.mappedBufferFmt;
 			Picture.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
@@ -156,21 +151,11 @@ FAVResult FVideoEncoderNVENCCUDA::SendFrame(TSharedPtr<FVideoResourceCUDA> const
 			Picture.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
 		}
 
-		if (Resource.IsValid())
-		{
-			Resource->Lock();
-		}
-
 		AVResult = FEncoderNVENC::SendFrame(Picture, BitstreamLock);
-
-		if (Resource.IsValid())
-		{
-			Resource->Unlock();
-		}
 
 		if (AVResult.IsNotSuccess())
 		{
-			// Here we just log the error instead of returning so that we ensure we unmap and unregister the input resources
+			// Log the error instead of returning, so that the input buffer is always unmapped
 			AVResult.Log();
 		}
 	}
@@ -196,6 +181,148 @@ FAVResult FVideoEncoderNVENCCUDA::OnPostInitialization(FVideoEncoderConfigNVENC&
 	Buffer = CreateBuffer.bitstreamBuffer;
 
 	return FAVResult(EAVResult::Success, TEXT("Created output bitstream buffer."), TEXT("NVENC-CUDA"));
+}
+
+FAVResult FVideoEncoderNVENCCUDA::EnsureInputBuffer(FVideoResourceCUDA const& Resource, NV_ENC_BUFFER_FORMAT Format)
+{
+	uint32 const RowBytes = Resource.GetRowBytes();
+	if (RowBytes == 0)
+	{
+		return FAVResult(EAVResult::ErrorUnsupported, FString::Printf(TEXT("Raw format %d cannot be copied to the encoder input"), EnumToUnderlyingType(Resource.GetRawDescriptor().Format)), TEXT("NVENC-CUDA"));
+	}
+	uint32 const Rows = Resource.GetRawDescriptor().Height;
+
+	// CopyToInputBuffer copies the raw layout, so the buffer can be reused only when the raw layout matches too.
+	if (InputBuffer != 0 && InputBufferFormat == Format && InputBufferWidth == Resource.GetWidth() && InputBufferHeight == Resource.GetHeight()
+		&& InputBufferRowBytes == RowBytes && InputBufferRows == Rows)
+	{
+		return EAVResult::Success;
+	}
+
+	ReleaseInputBuffer();
+
+	{
+		FCUDAContextScope const ContextGuard(GetDevice()->GetContext<FVideoContextCUDA>()->Raw);
+
+		CUresult Result = FCUDAModule::CUDA().cuMemAllocPitch(&InputBuffer, &InputBufferPitch, RowBytes, Rows, 16);
+		if (Result != CUDA_SUCCESS)
+		{
+			InputBuffer = 0;
+
+			return FAVResult(EAVResult::ErrorCreating, TEXT("Failed to allocate input buffer"), TEXT("NVENC-CUDA"), Result);
+		}
+
+		// A separate stream, so that the wait for the copy does not also wait for work from other sessions in the shared context.
+		Result = FCUDAModule::CUDA().cuStreamCreate(&InputCopyStream, CU_STREAM_NON_BLOCKING);
+		if (Result != CUDA_SUCCESS)
+		{
+			InputCopyStream = nullptr;
+			ReleaseInputBuffer();
+
+			return FAVResult(EAVResult::ErrorCreating, TEXT("Failed to create input copy stream"), TEXT("NVENC-CUDA"), Result);
+		}
+	}
+
+	NV_ENC_STRUCT(NV_ENC_REGISTER_RESOURCE, InputRegisterResource);
+	FAVResult const RegisterResult = RegisterResource(
+		InputRegisterResource,
+		NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR,		// ResourceType
+		Format,											// ResourceFormat
+		reinterpret_cast<void*>(InputBuffer),			// Resource
+		Resource.GetWidth(),							// Width
+		Resource.GetHeight(),							// Height
+		static_cast<uint32>(InputBufferPitch),			// Stride
+		NV_ENC_INPUT_IMAGE								// BufferUsage
+	);
+	if (RegisterResult.IsNotSuccess())
+	{
+		ReleaseInputBuffer();
+
+		return RegisterResult;
+	}
+
+	InputBufferRegistration = InputRegisterResource.registeredResource;
+	InputBufferFormat = Format;
+	InputBufferWidth = Resource.GetWidth();
+	InputBufferHeight = Resource.GetHeight();
+	InputBufferRowBytes = RowBytes;
+	InputBufferRows = Rows;
+
+	return EAVResult::Success;
+}
+
+FAVResult FVideoEncoderNVENCCUDA::CopyToInputBuffer(FVideoResourceCUDA const& Resource)
+{
+	FCUDAContextScope const ContextGuard(GetDevice()->GetContext<FVideoContextCUDA>()->Raw);
+
+	CUDA_MEMCPY2D CopyParams = {};
+	CopyParams.srcMemoryType = CU_MEMORYTYPE_ARRAY;
+	CopyParams.srcArray = Resource.GetRaw();
+	CopyParams.dstMemoryType = CU_MEMORYTYPE_DEVICE;
+	CopyParams.dstDevice = InputBuffer;
+	CopyParams.dstPitch = InputBufferPitch;
+	CopyParams.WidthInBytes = Resource.GetRowBytes();
+	CopyParams.Height = Resource.GetRawDescriptor().Height;
+
+	if (FAVResult const WaitResult = Resource.WaitForFence(InputCopyStream); WaitResult.IsNotSuccess())
+	{
+		return WaitResult;
+	}
+
+	CUresult Result = FCUDAModule::CUDA().cuMemcpy2DAsync(&CopyParams, InputCopyStream);
+	if (Result != CUDA_SUCCESS)
+	{
+		return FAVResult(EAVResult::Error, TEXT("Failed to copy frame to input buffer"), TEXT("NVENC-CUDA"), Result);
+	}
+
+	Result = FCUDAModule::CUDA().cuStreamSynchronize(InputCopyStream);
+	if (Result != CUDA_SUCCESS)
+	{
+		return FAVResult(EAVResult::Error, TEXT("Failed to wait for frame copy to input buffer"), TEXT("NVENC-CUDA"), Result);
+	}
+
+	return EAVResult::Success;
+}
+
+void FVideoEncoderNVENCCUDA::ReleaseInputBuffer()
+{
+	if (FAVResult const UnregisterResult = UnregisterResource(InputBufferRegistration); UnregisterResult.IsNotSuccess())
+	{
+		UnregisterResult.Log();
+	}
+	InputBufferRegistration = nullptr;
+
+	if (InputBuffer != 0 || InputCopyStream != nullptr)
+	{
+		FCUDAContextScope const ContextGuard(GetDevice()->GetContext<FVideoContextCUDA>()->Raw);
+
+		if (InputCopyStream != nullptr)
+		{
+			CUresult const Result = FCUDAModule::CUDA().cuStreamDestroy(InputCopyStream);
+			if (Result != CUDA_SUCCESS)
+			{
+				FAVResult::Log(EAVResult::ErrorDestroying, TEXT("Failed to destroy input copy stream"), TEXT("NVENC-CUDA"), Result);
+			}
+		}
+
+		if (InputBuffer != 0)
+		{
+			CUresult const Result = FCUDAModule::CUDA().cuMemFree(InputBuffer);
+			if (Result != CUDA_SUCCESS)
+			{
+				FAVResult::Log(EAVResult::ErrorDestroying, TEXT("Failed to free input buffer"), TEXT("NVENC-CUDA"), Result);
+			}
+		}
+	}
+
+	InputBuffer = 0;
+	InputBufferPitch = 0;
+	InputCopyStream = nullptr;
+	InputBufferFormat = NV_ENC_BUFFER_FORMAT_UNDEFINED;
+	InputBufferWidth = 0;
+	InputBufferHeight = 0;
+	InputBufferRowBytes = 0;
+	InputBufferRows = 0;
 }
 
 void FVideoEncoderNVENCCUDA::DebugDumpFrame(TSharedPtr<FVideoResourceCUDA> const& Resource, uint32 Timestamp)

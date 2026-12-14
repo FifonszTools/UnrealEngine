@@ -77,6 +77,23 @@ class FVideoEncoderNVENCCUDA : public TVideoEncoder<FVideoResourceCUDA, FVideoEn
 private:
 	NV_ENC_OUTPUT_PTR Buffer = nullptr;
 
+	/**
+	 * Copy of each input frame in memory that CUDA allocated. NVENC reads only this buffer.
+	 * NVENC can fault with CUDA_ERROR_ILLEGAL_ADDRESS when it reads arrays imported from external memory. The fault occurs
+	 * when an import that NVENC has read is destroyed while another import is live. Per-frame imports from several
+	 * sessions do this all the time. After the fault, the CUDA context is unusable. CUDA copies from the same imports do not fault.
+	 */
+	CUdeviceptr InputBuffer = 0;
+	size_t InputBufferPitch = 0;
+	CUstream InputCopyStream = nullptr;
+	NV_ENC_REGISTERED_PTR InputBufferRegistration = nullptr;
+	NV_ENC_BUFFER_FORMAT InputBufferFormat = NV_ENC_BUFFER_FORMAT_UNDEFINED;
+	uint32 InputBufferWidth = 0;
+	uint32 InputBufferHeight = 0;
+	/** The allocated layout, from the raw descriptor. It can differ from the logical width and height, for example for NV12. */
+	uint32 InputBufferRowBytes = 0;
+	uint32 InputBufferRows = 0;
+
 public:
 	FVideoEncoderNVENCCUDA() = default;
 	NVENC_API virtual ~FVideoEncoderNVENCCUDA() override;
@@ -98,6 +115,12 @@ public:
 
 private:
 	NVENC_API void DebugDumpFrame(TSharedPtr<FVideoResourceCUDA> const& Resource, uint32 Timestamp);
+
+	/** Allocates InputBuffer for the size and format of Resource and registers it with NVENC. Does nothing if the current buffer matches. */
+	NVENC_API FAVResult EnsureInputBuffer(FVideoResourceCUDA const& Resource, NV_ENC_BUFFER_FORMAT Format);
+	/** Copies Resource into InputBuffer and waits for the copy to finish. If Resource has a fence, the copy waits for it first. Resource can be destroyed when this returns. */
+	NVENC_API FAVResult CopyToInputBuffer(FVideoResourceCUDA const& Resource);
+	NVENC_API void ReleaseInputBuffer();
 };
 
 #if PLATFORM_WINDOWS
