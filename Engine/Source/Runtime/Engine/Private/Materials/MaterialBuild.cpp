@@ -1258,8 +1258,16 @@ bool FMaterialBuildEngineData::RecursiveGetExpressionChain(
 bool FMaterialBuildEngineData::CheckInValidStateForCompilation(class FMaterialCompiler* Compiler) const
 {
 	const UMaterial& Owner = GetOwner();
+
+	// A material whose cached expression data was never built, such as one just made with NewObject, has no record of
+	// duplicate parameters, so there is nothing to report.
+	if (!Owner.CachedExpressionData)
+	{
+		return true;
+	}
+
 	bool bSuccess = true;
-	
+
 	// Check and report errors due to duplicate parameters set to distinct values.
 	for (const auto& Param : Owner.CachedExpressionData->ParameterExpressionsAndValues)
 	{

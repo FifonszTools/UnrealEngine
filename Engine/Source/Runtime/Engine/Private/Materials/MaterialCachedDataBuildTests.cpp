@@ -14,6 +14,7 @@
 #include "Materials/MaterialExpressionUserSceneTexture.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 #include "UObject/Package.h"
 
 // The analysis of a material's graph lets each expression's class add what it tells about the material through
@@ -26,6 +27,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialCachedDataAnalysisClassOverridesTest,
 bool FMaterialCachedDataAnalysisClassOverridesTest::RunTest(const FString& Parameters)
 {
 	UMaterial* Material = NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient);
+	// The material never gets cached expression data. It is marked as garbage on every exit, so the next garbage
+	// collection removes it instead of leaving it for later tests that go through every material.
+	ON_SCOPE_EXIT
+	{
+		Material->MarkAsGarbage();
+	};
 	FMaterialExpressionCollection& Collection = Material->GetPartial<FMaterialBuildData>().GetExpressionCollection();
 
 	// External code base class and its subclass's own flag
@@ -63,6 +70,27 @@ bool FMaterialCachedDataAnalysisClassOverridesTest::RunTest(const FString& Param
 
 	const FMemoryImageMaterialParameterInfo LineScaleMaxInfo{ FMaterialParameterInfo(UMaterialExpressionOutlineLerp::GetLineScaleMaxParameterName()) };
 	UTEST_TRUE(TEXT("Outline Lerp adds its parameters"), Data.FindParameterIndex(EMaterialParameterType::Scalar, LineScaleMaxInfo) != INDEX_NONE);
+	return true;
+}
+
+// The pedantic checks of a translation ask the material whether it is in a valid state, and a material whose cached
+// expression data was never built has nothing to report. A material made with NewObject is one; translating every
+// live material, as a quality level change does, reaches it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialBuildEngineDataValidStateWithoutCachedDataTest,
+	"System.Engine.Materials.BuildEngineData.ValidStateWithoutCachedData",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMaterialBuildEngineDataValidStateWithoutCachedDataTest::RunTest(const FString& Parameters)
+{
+	UMaterial* Material = NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient);
+	ON_SCOPE_EXIT
+	{
+		Material->MarkAsGarbage();
+	};
+
+	UTEST_TRUE(TEXT("A new material has no cached expression data"), &Material->GetCachedExpressionData() == &FMaterialCachedExpressionData::EmptyData);
+	// No compiler is passed: with nothing to report, the check must not use one.
+	UTEST_TRUE(TEXT("A material without cached expression data is in a valid state"), Material->GetPartial<FMaterialBuildEngineData>().CheckInValidStateForCompilation(nullptr));
 	return true;
 }
 
