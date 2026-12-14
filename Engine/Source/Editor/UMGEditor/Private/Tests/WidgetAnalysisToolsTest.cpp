@@ -14,6 +14,7 @@
 #include "Components/VerticalBox.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 #include "UObject/Package.h"
 #include "WidgetBlueprint.h"
 
@@ -34,7 +35,7 @@ void BuildTextBlockTree(int32 NumChildren);
 /** Builds a VerticalBox("Stack") root with NumChildren fixture-widget children, each contributing
  *  exactly one Unconnected delegate row (its inherited OnVisibilityChanged). Used for large-result
  *  tests without needing a Blueprint compile or disk save. */
-void BuildDelegateFixtureTree(int32 NumChildren);
+void BuildDelegateFixtureTree(int32 NumChildren, const FString& Folder = UE::UMGEditor::Tests::TestMountPoint);
 
 END_DEFINE_SPEC(FWidgetAnalysisToolsTest)
 
@@ -53,9 +54,9 @@ void FWidgetAnalysisToolsTest::BuildTextBlockTree(int32 NumChildren)
 	}
 }
 
-void FWidgetAnalysisToolsTest::BuildDelegateFixtureTree(int32 NumChildren)
+void FWidgetAnalysisToolsTest::BuildDelegateFixtureTree(int32 NumChildren, const FString& Folder)
 {
-	TestBP = UE::UMGEditor::Tests::MakeEmptyWidgetBlueprintForTest(TEXT("WBP_ShellCap_"), TestCounter);
+	TestBP = UE::UMGEditor::Tests::MakeEmptyWidgetBlueprintForTest(TEXT("WBP_ShellCap_"), TestCounter, Folder);
 
 	UVerticalBox* Stack = TestBP->WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("Stack"));
 	TestBP->WidgetTree->RootWidget = Stack;
@@ -104,7 +105,12 @@ void FWidgetAnalysisToolsTest::Define()
 		It("stress: 20000 connections come back whole; logs time and exported size", [this]()
 		{
 			constexpr int32 NumConnections = 20000;
-			BuildDelegateFixtureTree(NumConnections);
+			// Outside the sandbox, so its folder delete never reference-scans 20000 subobjects; the sandbox's GC reclaims it.
+			BuildDelegateFixtureTree(NumConnections, TEXT("/Temp/UMGEditorTest"));
+			ON_SCOPE_EXIT
+			{
+				TestBP->ClearFlags(RF_Standalone);
+			};
 
 			const double StartSeconds = FPlatformTime::Seconds();
 			const FWidgetConnectionMapResult Result = UWidgetBlueprintEditorSubsystem::Get()->GetWidgetConnectionMap(TestBP);
