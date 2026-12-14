@@ -13,14 +13,9 @@
 
 #define UE_API NESSUOBJECT_API
 
-class UField;
-class UStruct;
 namespace Ness { struct ILeafRangeBinding; }
 namespace Ness::UE
 {
-
-UE_API void		BindStruct(FBindId Id, const UStruct* Struct); // Bind both Schema & Defaults
-UE_API FType 	IndexType(const UField* Field);
 
 UE_INTERNAL UE_API const ILeafRangeBinding& GetVerseStringLeafBinding();
 UE_INTERNAL UE_API void BindUObjectModuleOnce();

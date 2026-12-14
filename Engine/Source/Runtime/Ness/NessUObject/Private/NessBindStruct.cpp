@@ -9,7 +9,6 @@
 #include "NessCastUE.h"
 #include "NessLog.h"
 #include "NessPropertyBindingFactories.h" // GUE.Factories
-#include "NessUObjectBindingsInternal.h"
 #include "NessUObjectDynamicIdsInternal.h"
 #include "NessUObjectGlobals.h"
 #include "NessVisitMember.h"
@@ -929,7 +928,7 @@ void BindStructDefaults(TConstArrayView<FIndexedStruct> Structs)
 	}
 }
 
-void BindStruct(FBindId Id, const UStruct* Struct)
+static void BindStruct(FBindId Id, const UStruct* Struct)
 {
 	FStructSchemaBinder Binder;
 	Binder.Request({ Id, Struct });

@@ -8,7 +8,6 @@
 #include "NessDeepMemberType.h"
 #include "NessLinker.h"
 #include "NessLog.h"
-#include "NessUObjectBindingsInternal.h"
 #include "NessUObjectDynamicIdsInternal.h"
 #include "NessUObjectGlobals.h"
 #include "NessUObjectMetaBindingsInternal.h"

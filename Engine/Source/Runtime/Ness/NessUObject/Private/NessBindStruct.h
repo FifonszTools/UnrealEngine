@@ -10,6 +10,7 @@
 class FProperty;
 class UClass;
 class UEnum;
+class UField;
 class UStruct;
 
 namespace Ness::UE
@@ -28,6 +29,7 @@ struct FIndexedStruct
 	friend uint32 GetTypeHash(FIndexedStruct In) { return GetTypeHash(In.Id); }
 };
 
+FType			IndexType(const UField* Field);
 FBindId			BindStruct(const UStruct* Struct);
 int32			BindStructs(TConstArrayView<const UStruct*> Structs);
 // Binds the schemas of NewStructs and of the data-defined types they reach, first dropping any other type holding their name's id
