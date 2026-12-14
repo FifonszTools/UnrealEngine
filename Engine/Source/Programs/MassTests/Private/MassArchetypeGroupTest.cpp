@@ -678,6 +678,113 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::Commands::GroupEntities::Deferred
 	CHECK(EntityManager->GetGroupForEntity(Entities[2], GroupType) == GroupA);
 }
 
+/** Tests the inner grouping step of a query whose outer grouping step leaves more than one archetype only in the last of its ranges. */
+struct FArchetypeGroupInnerStepFixture : FMassLLTEntityFixture
+{
+	static constexpr int32 NumEntities = 8;
+	// GetInnerGroupID is a permutation of the entity indices that is neither the identity nor its reverse only for such counts
+	static_assert(NumEntities > 2 && NumEntities % 3 != 0);
+
+	FArchetypeGroupType OuterGroupType;
+	FArchetypeGroupType InnerGroupType;
+	TArray<FMassEntityHandle> Entities;
+	/** The number of archetypes with an outer group the query of the last VisitEntities call matched. */
+	int32 NumOuterGroupArchetypes = 0;
+
+	FArchetypeGroupInnerStepFixture()
+	{
+		OuterGroupType = EntityManager->FindOrAddArchetypeGroupType(TEXT("TestOuterGroup"));
+		InnerGroupType = EntityManager->FindOrAddArchetypeGroupType(TEXT("TestInnerGroup"));
+
+		EntityManager->BatchCreateEntities(IntsArchetype, NumEntities, Entities);
+	}
+
+	/** Puts every entity in an inner group of its own. */
+	void GroupEntitiesByInnerType()
+	{
+		for (int32 EntityIndex = 0; EntityIndex < Entities.Num(); ++EntityIndex)
+		{
+			const FArchetypeGroupHandle InnerGroup(InnerGroupType, GetInnerGroupID(EntityIndex));
+			EntityManager->BatchGroupEntities(InnerGroup, MakeArrayView(&Entities[EntityIndex], 1));
+		}
+	}
+
+	/** @return The inner group ID of the entity at EntityIndex, ordered neither as the entities were created nor in reverse. */
+	static constexpr int32 GetInnerGroupID(const int32 EntityIndex)
+	{
+		return (EntityIndex * 3) % NumEntities;
+	}
+
+	/** @return The entities in the descending order of their inner group IDs. */
+	TArray<FMassEntityHandle> GetEntitiesByDescendingInnerGroup() const
+	{
+		TArray<FMassEntityHandle> SortedEntities;
+		SortedEntities.SetNum(Entities.Num());
+		for (int32 EntityIndex = 0; EntityIndex < Entities.Num(); ++EntityIndex)
+		{
+			SortedEntities[NumEntities - 1 - GetInnerGroupID(EntityIndex)] = Entities[EntityIndex];
+		}
+		return SortedEntities;
+	}
+
+	/** @return The entities in the order a query grouped by the outer type, then by the inner type, both in descending order, visits them. */
+	TArray<FMassEntityHandle> VisitEntities()
+	{
+		FMassEntityQuery EntityQuery(EntityManager);
+		EntityQuery.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadOnly);
+		EntityQuery.GroupBy(OuterGroupType, DescendingGroupSorter);
+		EntityQuery.GroupBy(InnerGroupType, DescendingGroupSorter);
+
+		EntityQuery.CacheArchetypes();
+		NumOuterGroupArchetypes = 0;
+		for (const FMassArchetypeHandle& ArchetypeHandle : EntityQuery.GetArchetypes())
+		{
+			NumOuterGroupArchetypes += EntityManager->GetGroupsForArchetype(ArchetypeHandle).ContainsType(OuterGroupType) ? 1 : 0;
+		}
+
+		TArray<FMassEntityHandle> VisitedEntities;
+		FMassExecutionContext ExecutionContext = EntityManager->CreateExecutionContext(0);
+		EntityQuery.ForEachEntityChunk(ExecutionContext, [&VisitedEntities](const FMassExecutionContext& Context)
+		{
+			VisitedEntities.Append(Context.GetEntities());
+		});
+		return VisitedEntities;
+	}
+};
+
+TEST_CASE_METHOD(FArchetypeGroupInnerStepFixture, "Mass::Archetype::Group::InnerStep::NoOuterGroups", "[Mass][ArchetypeGroup]")
+{
+	// no archetype has an outer group, so the outer step yields a single range
+	GroupEntitiesByInnerType();
+
+	const TArray<FMassEntityHandle> VisitedEntities = VisitEntities();
+	INFO("No archetype is expected to have an outer group");
+	REQUIRE(NumOuterGroupArchetypes == 0);
+
+	const TArray<FMassEntityHandle> ExpectedEntities = GetEntitiesByDescendingInnerGroup();
+	INFO("Entities with no outer group are expected to be visited in the descending order of their inner groups");
+	CHECK(Algo::Compare(ExpectedEntities, VisitedEntities));
+}
+
+TEST_CASE_METHOD(FArchetypeGroupInnerStepFixture, "Mass::Archetype::Group::InnerStep::SingleArchetypeOuterGroup", "[Mass][ArchetypeGroup]")
+{
+	GroupEntitiesByInnerType();
+
+	// the entity gets its inner group first, so that a single archetype has an outer group and the outer step yields it ahead of the rest
+	const FMassEntityHandle OuterGroupEntity = EntityManager->CreateEntity(IntsArchetype);
+	EntityManager->BatchGroupEntities(FArchetypeGroupHandle(InnerGroupType, NumEntities), MakeArrayView(&OuterGroupEntity, 1));
+	EntityManager->BatchGroupEntities(FArchetypeGroupHandle(OuterGroupType, 0), MakeArrayView(&OuterGroupEntity, 1));
+
+	const TArray<FMassEntityHandle> VisitedEntities = VisitEntities();
+	INFO("A single archetype is expected to have an outer group");
+	REQUIRE(NumOuterGroupArchetypes == 1);
+
+	TArray<FMassEntityHandle> ExpectedEntities = GetEntitiesByDescendingInnerGroup();
+	ExpectedEntities.Insert(OuterGroupEntity, 0);
+	INFO("Entities with no outer group are expected to follow the outer group in the descending order of their inner groups");
+	CHECK(Algo::Compare(ExpectedEntities, VisitedEntities));
+}
+
 } // namespace UE::Mass::LLT
 
 UE_ENABLE_OPTIMIZATION_SHIP

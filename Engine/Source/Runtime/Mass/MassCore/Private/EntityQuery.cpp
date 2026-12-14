@@ -1014,6 +1014,7 @@ void FMassEntityQuery::SortArchetypes(const int32 FirstNewArchetypeIndex)
 				// the loop above doesn't create any ranges when there's no change in GroupID among processed archetypes.
 				// Similarly, it doesn't store the "last" range. We're addressing this now.
 				Ranges.Push({SubRangeStart, Range.Get<1>()});
+				MaxRangeSize = FMath::Max(MaxRangeSize, Range.Get<1>() - SubRangeStart);
 			}
 		}
 
