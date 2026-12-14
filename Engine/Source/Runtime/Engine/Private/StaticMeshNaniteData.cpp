@@ -3,7 +3,6 @@
 
 #include "StaticMeshNaniteData.h"
 
-#include "Engine/StaticMesh.h"
 #include "RenderUtils.h"
 #include "UObject/Package.h"
 
@@ -131,25 +130,6 @@ bool FStaticMeshNaniteEditorData::RebuildBulkDataFromCacheAsync(Nanite::FResourc
 
 FStaticMeshNaniteData::FStaticMeshNaniteData() = default;
 FStaticMeshNaniteData::~FStaticMeshNaniteData() = default;
-
-void FStaticMeshNaniteData::Serialize(FArchive& Ar, UStaticMesh* Owner, bool bCooked)
-{
-	Nanite::SerializeResources(Ar, Resources, Owner, bCooked);
-}
-
-void FStaticMeshNaniteData::InitResources(const UStaticMesh* Owner)
-{
-#if WITH_EDITOR
-	Nanite::InitResources(Resources, Owner, EditorData.DDCKey, EditorData.DDCRawHash);
-#else
-	Nanite::InitResources(Resources, Owner);
-#endif
-}
-
-bool FStaticMeshNaniteData::ReleaseResources()
-{
-	return Nanite::ReleaseResources(Resources);
-}
 
 bool FStaticMeshNaniteData::HasValidNaniteData() const
 {

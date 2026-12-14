@@ -1749,7 +1749,7 @@ void FStaticMeshRenderData::Serialize(FArchive& Ar, UStaticMesh* Owner, bool bCo
 	{
 		// Cooked packages inline the Nanite resources; uncooked render data does not carry them —
 		// they live in the NaniteMesh cache record, fetched and attached by Cache().
-		NaniteData->Serialize(Ar, Owner, bCooked);
+		Nanite::SerializeResources(Ar, NaniteData->Resources, Owner, bCooked);
 	}
 
 	{
@@ -2020,7 +2020,11 @@ void FStaticMeshRenderData::InitResources(ERHIFeatureLevel::Type InFeatureLevel,
 	}
 
 	check(NaniteData.IsValid());
-	NaniteData->InitResources(Owner);
+#if WITH_EDITOR
+	Nanite::InitResources(NaniteData->Resources, Owner, NaniteData->EditorData.DDCKey, NaniteData->EditorData.DDCRawHash);
+#else
+	Nanite::InitResources(NaniteData->Resources, Owner);
+#endif
 
 	if (RayTracingProxy != nullptr)
 	{
@@ -2071,7 +2075,7 @@ void FStaticMeshRenderData::ReleaseResources()
 #endif
 
 	check(NaniteData.IsValid());
-	NaniteData->ReleaseResources();
+	Nanite::ReleaseResources(NaniteData->Resources);
 }
 
 void FStaticMeshRenderData::AllocateLODResources(int32 NumLODs)

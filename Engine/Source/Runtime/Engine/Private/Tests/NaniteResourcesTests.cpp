@@ -30,6 +30,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "StaticMeshNaniteData.h"
+#include "StaticMeshResources.h"
 #include "UObject/Package.h"
 
 namespace UE::Private::NaniteResourcesTest
@@ -307,21 +308,6 @@ bool FNaniteResourcesSerializeTest::RunTest(const FString& Parameters)
 		UTEST_EQUAL(TEXT("A cooked save with the setting off is repeatable"), SaveCooked(false), RequiredBytes);
 	}
 
-	// FStaticMeshNaniteData serializes its resources through the same path.
-	{
-		FStaticMeshNaniteData Source;
-		FillTestResources(Source.Resources);
-		TArray<uint8> Bytes;
-		FMemoryWriter Writer(Bytes, /*bIsPersistent=*/ true);
-		Source.Serialize(Writer, nullptr, /*bCooked=*/ false);
-		UTEST_EQUAL(TEXT("FStaticMeshNaniteData writes the bytes of its resources"), Bytes, SaveResources(Source.Resources, false, false));
-
-		FStaticMeshNaniteData Loaded;
-		FMemoryReader Reader(Bytes, /*bIsPersistent=*/ true);
-		Loaded.Serialize(Reader, nullptr, /*bCooked=*/ false);
-		UTEST_EQUAL(TEXT("FStaticMeshNaniteData loads its root data"), Loaded.Resources.RootData, Source.Resources.RootData);
-	}
-
 	return true;
 }
 
@@ -346,14 +332,15 @@ bool FNaniteResourcesStreamingManagerEditorInfoTest::RunTest(const FString& Para
 	// The render commands below run back to back: no frame is rendered between adding and removing the
 	// resources, so the streaming manager never reads the test resources, which are not real Nanite data.
 
-	// FStaticMeshNaniteData passes the cache state of its editor data to the streaming manager.
+	// The static mesh render data passes the cache state of its Nanite editor data to the streaming manager.
 	{
-		FStaticMeshNaniteData NaniteData;
+		FStaticMeshRenderData RenderData;
+		FStaticMeshNaniteData& NaniteData = *RenderData.NaniteData;
 		FillTestResources(NaniteData.Resources);
 		NaniteData.EditorData.DDCKey = UE::DerivedData::FCacheKeyProxy(Key);
 		NaniteData.EditorData.DDCRawHash = RawHash;
 
-		NaniteData.InitResources(Owner);
+		RenderData.InitResources(GMaxRHIFeatureLevel, Owner);
 		FlushRenderingCommands();
 		ON_SCOPE_EXIT { ReleaseIfRegistered(NaniteData.Resources); };
 		const uint32 RuntimeResourceID = NaniteData.Resources.RuntimeResourceID;
@@ -370,7 +357,7 @@ bool FNaniteResourcesStreamingManagerEditorInfoTest::RunTest(const FString& Para
 		const FEditorInfoSnapshot Readded = ReadEditorInfo(RuntimeResourceID);
 		UTEST_TRUE(TEXT("A second add keeps the editor info"), Readded.bFound && Readded.Key == Key && Readded.RawHash == RawHash);
 
-		UTEST_TRUE(TEXT("ReleaseResources queues the removal"), NaniteData.ReleaseResources());
+		RenderData.ReleaseResources();
 		FlushRenderingCommands();
 		UTEST_EQUAL(TEXT("The resources are unregistered"), NaniteData.Resources.RuntimeResourceID, uint32(INDEX_NONE));
 		UTEST_FALSE(TEXT("Removing the resources drops their editor info"), ReadEditorInfo(RuntimeResourceID).bFound);
@@ -379,7 +366,7 @@ bool FNaniteResourcesStreamingManagerEditorInfoTest::RunTest(const FString& Para
 		const UE::DerivedData::FCacheKey RebuiltKey = MakeTestCacheKey();
 		NaniteData.EditorData.DDCKey = UE::DerivedData::FCacheKeyProxy(RebuiltKey);
 		NaniteData.EditorData.DDCRawHash = RebuiltKey.Hash;
-		NaniteData.InitResources(Owner);
+		RenderData.InitResources(GMaxRHIFeatureLevel, Owner);
 		FlushRenderingCommands();
 		const FEditorInfoSnapshot Reregistered = ReadEditorInfo(NaniteData.Resources.RuntimeResourceID);
 		UTEST_TRUE(TEXT("Registering again uses the current cache state"), Reregistered.bFound && Reregistered.Key == RebuiltKey && Reregistered.RawHash == RebuiltKey.Hash);

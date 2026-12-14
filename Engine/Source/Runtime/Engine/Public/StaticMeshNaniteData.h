@@ -15,8 +15,6 @@
 
 #define UE_API ENGINE_API
 
-class UStaticMesh;
-
 #if WITH_EDITOR
 namespace UE::DerivedData { class FRequestOwner; }
 
@@ -128,16 +126,6 @@ public:
 	/** Diagnostic per-category GPU byte breakdown of the built Nanite data. */
 	Nanite::FNaniteMeshDataStats NaniteMeshDataStats;
 #endif
-
-	/**
-	 * Serializes the Nanite resource payload. The caller (FStaticMeshRenderData::Serialize)
-	 * positions this within its stream and serializes the metadata fields above directly, so the
-	 * derived data layout is owned by the render data.
-	 */
-	UE_API void Serialize(FArchive& Ar, UStaticMesh* Owner, bool bCooked);
-
-	UE_API void InitResources(const UStaticMesh* Owner);
-	UE_API bool ReleaseResources();
 
 	/** True when Nanite resource data was built for this mesh. */
 	UE_API bool HasValidNaniteData() const;
