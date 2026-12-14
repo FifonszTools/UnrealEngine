@@ -8,6 +8,8 @@
 #include "CoreGlobals.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
+#include "GenericPlatform/GenericPlatformStackWalk.h"
+#include "HAL/PlatformStackWalk.h"
 #include "HAL/PlatformTime.h"
 #include "Logging/LogMacros.h"
 #include "Math/UnrealMathUtility.h"
@@ -26,6 +28,9 @@ DEFINE_LOG_CATEGORY_STATIC(LogWidgetLifetime, Log, All);
 
 namespace UE::UMG::Private
 {
+	/** Deep enough to get past the recorder, the delegate broadcast and UUserWidget to the code that showed or rebuilt the widget. */
+	static constexpr int32 CallstackDepth = 32;
+
 	/** Every hook fires on a live, fully constructed widget, so every field is safe to read. */
 	static FUMGWidgetLifetimeEvent MakeLifetimeEvent(const UUserWidget& Widget, EUMGWidgetLifetimeEventType EventType)
 	{
@@ -68,7 +73,7 @@ FWidgetLifetimeRecorder::~FWidgetLifetimeRecorder()
 	Stop();
 }
 
-void FWidgetLifetimeRecorder::Start(int32 InBufferSize, bool bInCaptureInvalidations)
+void FWidgetLifetimeRecorder::Start(int32 InBufferSize, bool bInCaptureInvalidations, bool bInCaptureCallstacks)
 {
 	check(IsInGameThread());
 
@@ -95,10 +100,11 @@ void FWidgetLifetimeRecorder::Start(int32 InBufferSize, bool bInCaptureInvalidat
 		UE_LOGF(LogWidgetLifetime, Warning, "Invalidation capture was requested but WITH_SLATE_DEBUGGING is off in this build; no Invalidated events will be recorded.");
 	}
 #endif
+	bCallstackCaptureEnabled = bInCaptureCallstacks;
 	bRecording = true;
 
-	UE_LOGF(LogWidgetLifetime, Log, "Widget lifetime logging started (buffer=%d, invalidations=%ls).",
-		BufferCapacity, bInvalidationCaptureEnabled ? TEXT("on") : TEXT("off"));
+	UE_LOGF(LogWidgetLifetime, Log, "Widget lifetime logging started (buffer=%d, invalidations=%ls, callstacks=%ls).",
+		BufferCapacity, bInvalidationCaptureEnabled ? TEXT("on") : TEXT("off"), bCallstackCaptureEnabled ? TEXT("on") : TEXT("off"));
 }
 
 void FWidgetLifetimeRecorder::Stop()
@@ -146,6 +152,7 @@ FUMGWidgetLifetimeLogStatus FWidgetLifetimeRecorder::GetStatus() const
 	FUMGWidgetLifetimeLogStatus Status;
 	Status.bRecording = bRecording;
 	Status.bCapturingInvalidations = IsCapturingInvalidations();
+	Status.bCapturingCallstacks = IsCapturingCallstacks();
 	Status.RecordCount = Buffer.Num();
 	Status.DroppedCount = DroppedCount;
 	if (!Buffer.IsEmpty())
@@ -178,6 +185,28 @@ void FWidgetLifetimeRecorder::GetEventsAfterSeq(int64 AfterSeq, TArray<FUMGWidge
 	for (int32 Index = First; Index < Buffer.Num(); ++Index)
 	{
 		Out.Add(Buffer[Index]);
+	}
+}
+
+void FWidgetLifetimeRecorder::SymbolicateCallstack(FUMGWidgetLifetimeEvent& Event)
+{
+	if (Event.CallstackAddrs.IsEmpty() || !Event.Callstack.IsEmpty())
+	{
+		return;
+	}
+
+	for (const uint64 Address : Event.CallstackAddrs)
+	{
+		FProgramCounterSymbolInfo SymbolInfo;
+		FPlatformStackWalk::ProgramCounterToSymbolInfo(Address, SymbolInfo);
+		FString FunctionName = ANSI_TO_TCHAR(SymbolInfo.FunctionName);
+		Event.Callstack.Add(FunctionName.IsEmpty() ? FString::Printf(TEXT("0x%016llx"), Address) : MoveTemp(FunctionName));
+	}
+
+	// Every stack leads with the capture call and the recorder's own handlers.
+	while (!Event.Callstack.IsEmpty() && (Event.Callstack[0].Contains(TEXT("FWidgetLifetimeRecorder")) || Event.Callstack[0].Contains(TEXT("CaptureStackBackTrace"))))
+	{
+		Event.Callstack.RemoveAt(0);
 	}
 }
 
@@ -267,6 +296,21 @@ void FWidgetLifetimeRecorder::OnSlateWidgetInvalidated(const FSlateDebuggingInva
 void FWidgetLifetimeRecorder::AddEvent(FUMGWidgetLifetimeEvent&& Event)
 {
 	Event.Seq = NextSeq++;
+
+	if (bCallstackCaptureEnabled)
+	{
+		// Unwind only; SymbolicateCallstack resolves names later for the few events read.
+		uint64 Addresses[UE::UMG::Private::CallstackDepth] = {};
+		const uint32 Depth = FPlatformStackWalk::CaptureStackBackTrace(Addresses, UE::UMG::Private::CallstackDepth);
+		Event.CallstackAddrs.Reserve(Depth);
+		for (uint32 Index = 0; Index < Depth; ++Index)
+		{
+			if (Addresses[Index] != 0)
+			{
+				Event.CallstackAddrs.Add(Addresses[Index]);
+			}
+		}
+	}
 
 	if (!Buffer.IsEmpty() && Buffer.Num() >= BufferCapacity)
 	{

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Containers/Array.h"
 #include "Containers/UnrealString.h"
 #include "UObject/ObjectMacros.h"
 #include "WidgetLifetimeLogTypes.generated.h"
@@ -77,6 +78,13 @@ struct FUMGWidgetLifetimeEvent
 	/** Invalidated only: the EInvalidateWidgetReason flags and the Slate type that raised them. */
 	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
 	FString Detail;
+
+	/** Functions on the stack that raised the event, innermost first. Empty unless the recording captured callstacks and the reader asked for them. */
+	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
+	TArray<FString> Callstack;
+
+	/** Return addresses taken at capture and resolved into Callstack when read. Not reflected, so raw addresses never reach scripts. */
+	TArray<uint64> CallstackAddrs;
 };
 
 USTRUCT(BlueprintType, MinimalAPI)
@@ -90,6 +98,10 @@ struct FUMGWidgetLifetimeLogStatus
 	/** Whether the running recording also captures Invalidated events. */
 	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
 	bool bCapturingInvalidations = false;
+
+	/** Whether the running recording also captures each event's callstack. */
+	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
+	bool bCapturingCallstacks = false;
 
 	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
 	int32 RecordCount = 0;

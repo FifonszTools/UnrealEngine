@@ -44,9 +44,11 @@ public:
 	 * @param bCaptureInvalidations Also record Invalidated events for each widget's root Slate widget.
 	 *                              Off by default because a HUD invalidates every frame. For every Slate widget below
 	 *                              the root, with paints and updates, use SlateDebuggerSubsystem.StartWidgetActivityRecording.
+	 * @param bCaptureCallstacks    Also record the callstack that raised each event, to find what creates or rebuilds a widget.
+	 *                              Off by default because it unwinds the stack on every event. Read it with GetWidgetLifetimeEvents' bIncludeCallstacks.
 	 */
 	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Write"), Category = "UMG|WidgetLogger")
-	UE_API void StartWidgetLifetimeLogging(int32 BufferSize = 16384, bool bCaptureInvalidations = false);
+	UE_API void StartWidgetLifetimeLogging(int32 BufferSize = 16384, bool bCaptureInvalidations = false, bool bCaptureCallstacks = false);
 
 	/** Stops recording. Captured events stay queryable until ClearWidgetLifetimeLog or the next start. */
 	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Write"), Category = "UMG|WidgetLogger")
@@ -68,9 +70,10 @@ public:
 	 * @param EventTypeFilter "Constructed", "Destructed", "Rebuilt" or "Invalidated", any case. Empty matches all.
 	 * @param MaxCount        Events to return, newest first. 0 or less returns all.
 	 * @param PlayerFilter    Local player index to keep. -1 keeps every player and widgets with no owning player.
+	 * @param bIncludeCallstacks Fill each returned event's Callstack, when the recording captured callstacks. Resolving symbols is slow, so keep MaxCount small.
 	 */
 	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Read"), Category = "UMG|WidgetLogger")
-	UE_API TArray<FUMGWidgetLifetimeEvent> GetWidgetLifetimeEvents(const FString& NameFilter = TEXT(""), const FString& ClassFilter = TEXT(""), const FString& EventTypeFilter = TEXT(""), int32 MaxCount = 100, int32 PlayerFilter = -1) const;
+	UE_API TArray<FUMGWidgetLifetimeEvent> GetWidgetLifetimeEvents(const FString& NameFilter = TEXT(""), const FString& ClassFilter = TEXT(""), const FString& EventTypeFilter = TEXT(""), int32 MaxCount = 100, int32 PlayerFilter = -1, bool bIncludeCallstacks = false) const;
 
 	/** Opens or focuses the Widget Lifetime Log editor tab, which shows the same recording. Returns false without a Slate UI. */
 	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Write"), Category = "UMG|WidgetLogger")

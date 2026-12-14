@@ -33,15 +33,19 @@ public:
 	static constexpr int32 DefaultBufferSize = 16384;
 	static constexpr int32 MaxBufferSize = 1048576;
 
-	/** Hooks the engine broadcasts and discards earlier events. */
-	UE_API void Start(int32 InBufferSize, bool bInCaptureInvalidations = false);
+	/** Hooks the engine broadcasts and discards earlier events. bInCaptureCallstacks stores each event's return addresses for SymbolicateCallstack. */
+	UE_API void Start(int32 InBufferSize, bool bInCaptureInvalidations = false, bool bInCaptureCallstacks = false);
 
 	/** Unhooks the engine broadcasts; events stay queryable until Clear or Start. */
 	UE_API void Stop();
 
 	bool IsRecording() const { return bRecording; }
 	bool IsCapturingInvalidations() const { return bRecording && bInvalidationCaptureEnabled; }
+	bool IsCapturingCallstacks() const { return bRecording && bCallstackCaptureEnabled; }
 	UE_API void Clear();
+
+	/** Resolves Event.CallstackAddrs into Event.Callstack, dropping the recorder's own leading frames. Slow; call it only for events being read. */
+	static UE_API void SymbolicateCallstack(FUMGWidgetLifetimeEvent& Event);
 	UE_API FUMGWidgetLifetimeLogStatus GetStatus() const;
 
 	/** Visits retained events newest first until Visitor returns false, so filters read in place. */
@@ -75,6 +79,7 @@ private:
 
 	bool bRecording = false;
 	bool bInvalidationCaptureEnabled = false;
+	bool bCallstackCaptureEnabled = false;
 	FDelegateHandle ConstructHandle;
 	FDelegateHandle DestructHandle;
 	FDelegateHandle RebuiltHandle;

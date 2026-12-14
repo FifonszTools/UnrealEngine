@@ -112,6 +112,7 @@ private:
 	/** Applied on the next Start; persisted with the view config. */
 	int32 PendingBufferSize = FWidgetLifetimeRecorder::DefaultBufferSize;
 	bool bCaptureInvalidations = false;
+	bool bCaptureCallstacks = false;
 
 	FUMGWidgetLifetimeEvent SelectedEvent;
 	bool bHasSelected = false;

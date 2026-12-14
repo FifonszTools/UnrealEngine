@@ -39,7 +39,7 @@ FWidgetLifetimeRecorder& UUMGDebuggerSubsystem::GetWidgetLifetimeRecorder() cons
 	return *WidgetLifetimeRecorder;
 }
 
-void UUMGDebuggerSubsystem::StartWidgetLifetimeLogging(int32 BufferSize, bool bCaptureInvalidations)
+void UUMGDebuggerSubsystem::StartWidgetLifetimeLogging(int32 BufferSize, bool bCaptureInvalidations, bool bCaptureCallstacks)
 {
 	if (BufferSize < FWidgetLifetimeRecorder::MinBufferSize || BufferSize > FWidgetLifetimeRecorder::MaxBufferSize)
 	{
@@ -49,7 +49,7 @@ void UUMGDebuggerSubsystem::StartWidgetLifetimeLogging(int32 BufferSize, bool bC
 		return;
 	}
 
-	WidgetLifetimeRecorder->Start(BufferSize, bCaptureInvalidations);
+	WidgetLifetimeRecorder->Start(BufferSize, bCaptureInvalidations, bCaptureCallstacks);
 }
 
 void UUMGDebuggerSubsystem::StopWidgetLifetimeLogging()
@@ -67,7 +67,7 @@ FUMGWidgetLifetimeLogStatus UUMGDebuggerSubsystem::GetWidgetLifetimeLogStatus() 
 	return WidgetLifetimeRecorder->GetStatus();
 }
 
-TArray<FUMGWidgetLifetimeEvent> UUMGDebuggerSubsystem::GetWidgetLifetimeEvents(const FString& NameFilter, const FString& ClassFilter, const FString& EventTypeFilter, int32 MaxCount, int32 PlayerFilter) const
+TArray<FUMGWidgetLifetimeEvent> UUMGDebuggerSubsystem::GetWidgetLifetimeEvents(const FString& NameFilter, const FString& ClassFilter, const FString& EventTypeFilter, int32 MaxCount, int32 PlayerFilter, bool bIncludeCallstacks) const
 {
 	EUMGWidgetLifetimeEventType WantedEventType = EUMGWidgetLifetimeEventType::Constructed;
 	const bool bFilterByEventType = !EventTypeFilter.IsEmpty();
@@ -102,6 +102,14 @@ TArray<FUMGWidgetLifetimeEvent> UUMGDebuggerSubsystem::GetWidgetLifetimeEvents(c
 			Result.Add(Event);
 			return MaxCount <= 0 || Result.Num() < MaxCount;
 		});
+
+	if (bIncludeCallstacks)
+	{
+		for (FUMGWidgetLifetimeEvent& Event : Result)
+		{
+			FWidgetLifetimeRecorder::SymbolicateCallstack(Event);
+		}
+	}
 
 	return Result;
 }

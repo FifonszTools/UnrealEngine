@@ -363,6 +363,7 @@ void SWidgetLifetimeLogWindow::OnSelectionChanged(FEntryPtr Item, ESelectInfo::T
 	{
 		// The row already holds the event, so selection survives the recorder evicting it.
 		SelectedEvent = *Item;
+		FWidgetLifetimeRecorder::SymbolicateCallstack(SelectedEvent);
 		bHasSelected = true;
 		DetailStruct = MakeShared<FStructOnScope>(FUMGWidgetLifetimeEvent::StaticStruct());
 		FUMGWidgetLifetimeEvent::StaticStruct()->CopyScriptStruct(DetailStruct->GetStructMemory(), &SelectedEvent);
@@ -381,9 +382,10 @@ void SWidgetLifetimeLogWindow::OnSelectionChanged(FEntryPtr Item, ESelectInfo::T
 FText SWidgetLifetimeLogWindow::GetStatusText() const
 {
 	const FUMGWidgetLifetimeLogStatus Status = UUMGDebuggerSubsystem::Get()->GetWidgetLifetimeRecorder().GetStatus();
-	return FText::FromString(FString::Printf(TEXT("Rec: %s%s   events: %d   dropped: %d"),
+	return FText::FromString(FString::Printf(TEXT("Rec: %s%s%s   events: %d   dropped: %d"),
 		Status.bRecording ? TEXT("ON") : TEXT("off"),
 		Status.bCapturingInvalidations ? TEXT(" +invalidations") : TEXT(""),
+		Status.bCapturingCallstacks ? TEXT(" +callstacks") : TEXT(""),
 		Status.RecordCount, Status.DroppedCount));
 }
 
@@ -407,7 +409,7 @@ FText SWidgetLifetimeLogWindow::GetObjectPathText() const
 
 void SWidgetLifetimeLogWindow::OnStartRecording()
 {
-	UUMGDebuggerSubsystem::Get()->GetWidgetLifetimeRecorder().Start(PendingBufferSize, bCaptureInvalidations);
+	UUMGDebuggerSubsystem::Get()->GetWidgetLifetimeRecorder().Start(PendingBufferSize, bCaptureInvalidations, bCaptureCallstacks);
 	ResetAccumulation();
 }
 
@@ -570,6 +572,19 @@ TSharedRef<SWidget> SWidgetLifetimeLogWindow::MakeOptionsMenu()
 			FCanExecuteAction(),
 			FIsActionChecked::CreateLambda([this]() { return bCaptureInvalidations; })),
 		NAME_None, EUserInterfaceActionType::ToggleButton);
+	Menu.AddMenuEntry(
+		LOCTEXT("CapCallstacks", "Capture callstacks"),
+		LOCTEXT("CapCallstacksTT", "Record the callstack that raised each event, shown in the details of the selected event. Unwinds the stack on every event."),
+		FSlateIcon(),
+		FUIAction(
+			FExecuteAction::CreateLambda([this]()
+			{
+				bCaptureCallstacks = !bCaptureCallstacks;
+				SaveViewConfig();
+			}),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateLambda([this]() { return bCaptureCallstacks; })),
+		NAME_None, EUserInterfaceActionType::ToggleButton);
 	Menu.AddWidget(
 		SNew(SBox).Padding(4.0f).MinDesiredWidth(120.0f)
 		[
@@ -673,6 +688,7 @@ void SWidgetLifetimeLogWindow::SaveViewConfig() const
 	GConfig->SetString(Section, TEXT("SortColumn"), *SortColumn.ToString(), GEditorPerProjectIni);
 	GConfig->SetBool(Section, TEXT("SortAscending"), bSortAscending, GEditorPerProjectIni);
 	GConfig->SetBool(Section, TEXT("CaptureInvalidations"), bCaptureInvalidations, GEditorPerProjectIni);
+	GConfig->SetBool(Section, TEXT("CaptureCallstacks"), bCaptureCallstacks, GEditorPerProjectIni);
 	GConfig->SetInt(Section, TEXT("BufferSize"), PendingBufferSize, GEditorPerProjectIni);
 	if (HeaderRow.IsValid())
 	{
@@ -704,6 +720,7 @@ void SWidgetLifetimeLogWindow::LoadViewConfig()
 	}
 	GConfig->GetBool(Section, TEXT("SortAscending"), bSortAscending, GEditorPerProjectIni);
 	GConfig->GetBool(Section, TEXT("CaptureInvalidations"), bCaptureInvalidations, GEditorPerProjectIni);
+	GConfig->GetBool(Section, TEXT("CaptureCallstacks"), bCaptureCallstacks, GEditorPerProjectIni);
 	int32 SavedBufferSize = 0;
 	if (GConfig->GetInt(Section, TEXT("BufferSize"), SavedBufferSize, GEditorPerProjectIni) && SavedBufferSize > 0)
 	{

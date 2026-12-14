@@ -395,6 +395,34 @@ void FUMGDebuggerSubsystemTest::Define()
 		});
 #endif
 
+		It("Records the callstack that raised each event only when recording opted in", [this]()
+		{
+			const FString DefaultProbeName = MakeProbeName(TEXT("NoCallstack"));
+			MakeShownProbe(DefaultProbeName);
+			TArray<FUMGWidgetLifetimeEvent> DefaultEvents = UUMGDebuggerSubsystem::Get()->GetWidgetLifetimeEvents(DefaultProbeName, TEXT(""), TEXT(""), 0, -1, /*bIncludeCallstacks*/ true);
+			TestTrue(TEXT("Default recording captures no callstack"), DefaultEvents.Num() == 1 && DefaultEvents[0].Callstack.IsEmpty());
+
+			UUMGDebuggerSubsystem::Get()->StartWidgetLifetimeLogging(FWidgetLifetimeRecorder::DefaultBufferSize, /*bCaptureInvalidations*/ false, /*bCaptureCallstacks*/ true);
+			TestTrue(TEXT("Status reports callstack capture"), UUMGDebuggerSubsystem::Get()->GetWidgetLifetimeLogStatus().bCapturingCallstacks);
+
+			const FString ProbeName = MakeProbeName(TEXT("Callstack"));
+			SimulateLeavingHierarchy(MakeShownProbe(ProbeName));
+
+			const TArray<FUMGWidgetLifetimeEvent> UnresolvedEvents = UUMGDebuggerSubsystem::Get()->GetWidgetLifetimeEvents(ProbeName);
+			TestTrue(TEXT("Callstacks stay unresolved unless asked for"), UnresolvedEvents.Num() == 2 && UnresolvedEvents[0].Callstack.IsEmpty() && UnresolvedEvents[1].Callstack.IsEmpty());
+
+			TArray<FUMGWidgetLifetimeEvent> Events = UUMGDebuggerSubsystem::Get()->GetWidgetLifetimeEvents(ProbeName, TEXT(""), TEXT(""), 0, -1, /*bIncludeCallstacks*/ true);
+			if (TestEqual(TEXT("Constructed and Destructed"), Events.Num(), 2))
+			{
+				for (const FUMGWidgetLifetimeEvent& Event : Events)
+				{
+					// Frame names depend on symbols being available, so only the trimming is checked by name.
+					TestFalse(TEXT("Callstack captured"), Event.Callstack.IsEmpty());
+					TestFalse(TEXT("Recorder frames trimmed"), Event.Callstack.ContainsByPredicate([](const FString& Frame) { return Frame.Contains(TEXT("FWidgetLifetimeRecorder")); }));
+				}
+			}
+		});
+
 		It("Records the owning player and filters by it", [this]()
 		{
 			const FString ProbeName = MakeProbeName(TEXT("Player"));
