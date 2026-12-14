@@ -4617,6 +4617,73 @@ private:
 	// The context may be native for one of several reasons, from a direct <native> to attributes like @replicated
     // Note: This must run during the Deferred_ValidateAttributes phase or later
     enum class EValidateTypeIsNativeContext { Parameter, Member, NativeMember, Replicated };
+    // Whether a type and all of its component types are known. A type inferred from a definition's value outside a
+    // function body is null until that value is analyzed, and so is any type built from it, e.g. `?(L:=0)`.
+    static bool IsTypeKnown(const CTypeBase* Type)
+    {
+        if (!Type)
+        {
+            return false;
+        }
+        if (const CFlowType* FlowType = Type->AsFlowType())
+        {
+            return IsTypeKnown(FlowType->GetChild());
+        }
+        if (const CAliasType* AliasType = Type->AsAliasType())
+        {
+            return IsTypeKnown(AliasType->GetAliasedType());
+        }
+        const CNormalType& NormalType = Type->GetNormalType();
+        if (const CArrayType* ArrayType = NormalType.AsNullable<CArrayType>())
+        {
+            return IsTypeKnown(ArrayType->GetElementType());
+        }
+        if (const CGeneratorType* GeneratorType = NormalType.AsNullable<CGeneratorType>())
+        {
+            return IsTypeKnown(GeneratorType->GetElementType());
+        }
+        if (const COptionType* OptionType = NormalType.AsNullable<COptionType>())
+        {
+            return IsTypeKnown(OptionType->GetValueType());
+        }
+        if (const CNamedType* NamedType = NormalType.AsNullable<CNamedType>())
+        {
+            return IsTypeKnown(NamedType->GetValueType());
+        }
+        if (const CMapType* MapType = NormalType.AsNullable<CMapType>())
+        {
+            return IsTypeKnown(MapType->GetKeyType()) && IsTypeKnown(MapType->GetValueType());
+        }
+        if (const CPointerType* PointerType = NormalType.AsNullable<CPointerType>())
+        {
+            return IsTypeKnown(PointerType->NegativeValueType()) && IsTypeKnown(PointerType->PositiveValueType());
+        }
+        if (const CReferenceType* ReferenceType = NormalType.AsNullable<CReferenceType>())
+        {
+            return IsTypeKnown(ReferenceType->NegativeValueType()) && IsTypeKnown(ReferenceType->PositiveValueType());
+        }
+        if (const CTypeType* TypeType = NormalType.AsNullable<CTypeType>())
+        {
+            return IsTypeKnown(TypeType->NegativeType()) && IsTypeKnown(TypeType->PositiveType());
+        }
+        if (const CTupleType* TupleType = NormalType.AsNullable<CTupleType>())
+        {
+            for (const CTypeBase* ElementType : TupleType->GetElements())
+            {
+                if (!IsTypeKnown(ElementType))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (const CFunctionType* FunctionType = NormalType.AsNullable<CFunctionType>())
+        {
+            return IsTypeKnown(&FunctionType->GetParamsType()) && IsTypeKnown(&FunctionType->GetReturnType());
+        }
+        return true;
+    }
+
     void ValidateTypeIsNative(const CTypeBase* Type, EValidateTypeIsNativeContext Context, const CExpressionBase& DefineeAst)
     {
         const CTypeBase& Canonical = SemanticTypeUtils::Canonicalize(*Type);
@@ -9924,14 +9991,34 @@ private:
 
                 if (bHasNativeAttribute)
                 {
-                    // If function is native, check that all struct parameters/return values are also native
+                    // If function is native, check that all struct parameters/return values are also native.
+                    // A signature type can be inferred from a definition's value, e.g. `F<native>():(L:=0)`. Values outside
+                    // function bodies are only analyzed in `Deferred_NonFunctionExpressions`, so such a type isn't known
+                    // yet. Report it rather than read it; this check must stay here, before VNI generation, which only
+                    // runs when there are no errors.
+                    bool bReportedUnknownType = false;
+                    auto ValidateSignatureTypeIsNative = [this, &FunctionDefinitionAst, &bReportedUnknownType](const CTypeBase* Type)
+                    {
+                        if (IsTypeKnown(Type))
+                        {
+                            ValidateTypeIsNative(Type, EValidateTypeIsNativeContext::Parameter, *FunctionDefinitionAst);
+                        }
+                        else if (!bReportedUnknownType)
+                        {
+                            bReportedUnknownType = true;
+                            AppendGlitch(
+                                *FunctionDefinitionAst,
+                                EDiagnostic::ErrSemantic_Unimplemented,
+                                "The parameter and result types of a native function can't be inferred from a definition's value.");
+                        }
+                    };
                     for (const CDataDefinition* Parameter : Function->_Signature.GetParams())
                     {
                         // TODO - Should use DataMember->GetAstNode() but its _AstNode is not set
-                        ValidateTypeIsNative(Parameter->GetType(), EValidateTypeIsNativeContext::Parameter, *FunctionDefinitionAst);
+                        ValidateSignatureTypeIsNative(Parameter->GetType());
                     }
 
-                    ValidateTypeIsNative(Function->_Signature.GetReturnType(), EValidateTypeIsNativeContext::Parameter, *FunctionDefinitionAst);
+                    ValidateSignatureTypeIsNative(Function->_Signature.GetReturnType());
                 }
                 else if (DefaultEffects[EEffect::diverges] && !Effects[EEffect::diverges] && Function->GetBodyAst())
                 {
