@@ -27,5 +27,6 @@ public class PCGToolset : ModuleRules
 
 		// Agents read linked skill documents directly from disk, so preserve them as loose files.
 		RuntimeDependencies.Add("$(EngineDir)/Plugins/PCG/Skills/...", StagedFileType.NonUFS);
+		RuntimeDependencies.Add("$(PluginDir)/Skills/...", StagedFileType.NonUFS);
 	}
 }

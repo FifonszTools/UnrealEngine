@@ -5,7 +5,7 @@ description: Configure PCG runtime generation for handheld and mobile devices wi
 
 # Runtime generation on low-end devices
 
-Use these recommendations when setting up or tuning runtime generation for handheld, mobile and other constrained devices. Apply them alongside [runtime generation validation](../../runtime-generation-validation/SKILL.md) and [performance analysis](../../performance/SKILL.md).
+Use these recommendations when setting up or tuning runtime generation for handheld, mobile and other constrained devices. Apply them alongside [runtime generation validation](../pcg-runtime-generation-validation/SKILL.md) and [performance analysis](../pcg-performance/SKILL.md).
 
 ## Texture inputs and shader kernels
 

@@ -5,9 +5,9 @@ description: Use pcg.LogProfilingData to analyze PCG execution costs by source a
 
 # PCG performance and optimization
 
-For handheld or mobile targets, also follow [low-end device guidance](../runtime-generation/low-end-devices/SKILL.md).
+For handheld or mobile targets, also follow [low-end device guidance](../pcg-runtime-generation-low-end-devices/SKILL.md).
 
-Begin with the intended output, target platform, execution environment and representative generation-source movement. Preserve output semantics while identifying expensive work. Use [runtime generation validation](../runtime-generation-validation/SKILL.md) when excessive work comes from coverage, grid or radius settings.
+Begin with the intended output, target platform, execution environment and representative generation-source movement. Preserve output semantics while identifying expensive work. Use [runtime generation validation](../pcg-runtime-generation-validation/SKILL.md) when excessive work comes from coverage, grid or radius settings.
 
 ## Profile first
 

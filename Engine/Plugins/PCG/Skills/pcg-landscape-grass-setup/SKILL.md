@@ -5,7 +5,7 @@ description: Build a Landscape runtime grass graph using height/grass textures, 
 
 # Landscape grass setup
 
-Inspect the existing Landscape, transforms, bounds, material Grass Outputs and supplied grass meshes. Build a graph for this level rather than duplicating a historical example asset. Follow [runtime generation setup](../SKILL.md) for asset placement and configuring the component before graph assignment.
+Inspect the existing Landscape, transforms, bounds, material Grass Outputs and supplied grass meshes. Build a graph for this level rather than duplicating a historical example asset. Follow [runtime generation setup](../pcg-runtime-generation-setup/SKILL.md) for asset placement and configuring the component before graph assignment.
 
 ## Terrain and mask branch
 
@@ -29,7 +29,7 @@ Generate height and the selected grass texture outputs. Use a Texture2DSingleBas
 
 ## Mesh choices and primitive table
 
-Resolve mesh choice through [runtime generation setup](../SKILL.md). Expose N chosen meshes as graph parameters Mesh1 through MeshN, type SoftObjectPath, with those assets as defaults. Preserve supplied order. For one mesh, use one parameter and row. If the user chooses generated starting assets, the optional grass-clump helper below creates two variations.
+Resolve mesh choice through [runtime generation setup](../pcg-runtime-generation-setup/SKILL.md). Expose N chosen meshes as graph parameters Mesh1 through MeshN, type SoftObjectPath, with those assets as defaults. Preserve supplied order. For one mesh, use one parameter and row. If the user chooses generated starting assets, the optional grass-clump helper below creates two variations.
 
 Connect each Get Graph Parameter output to Attribute Rename.In, renaming @Last to MeshPath. Feed Attribute Rename.Out into Merge Attributes.In, then add EndCullDistance to all rows and connect to the GPU Static Mesh Spawner's PrimitiveTable input:
 
@@ -50,7 +50,7 @@ Use current tool schemas for instanced-struct configuration. If using reflected 
 
 ## Point generator
 
-Use a Custom HLSL PointGenerator node. Set Num Elements from the effective cell area and target candidate density using [Landscape grass validation](../../runtime-generation-validation/landscape/SKILL.md). Declare only attributes required by downstream consumers.
+Use a Custom HLSL PointGenerator node. Set Num Elements from the effective cell area and target candidate density using [Landscape grass validation](../pcg-landscape-grass-validation/SKILL.md). Declare only attributes required by downstream consumers.
 
 The following kernel illustrates a single height texture and grass array, mask slice 0, and two mesh rows. Adapt slice/data indices to the actual generated inputs and row count. It uses linear grass-map acceptance and unit scale for meshes authored at runtime size:
 
@@ -90,6 +90,6 @@ Validate mesh bounds, material compilation, unit-scale appearance and visible wi
 
 ## Configure and verify
 
-Apply [Landscape grass validation](../../runtime-generation-validation/landscape/SKILL.md) for effective grid scale/offset, vertical coverage and candidate density, and [runtime generation validation](../../runtime-generation-validation/SKILL.md) for radii, culling and scheduling.
+Apply [Landscape grass validation](../pcg-landscape-grass-validation/SKILL.md) for effective grid scale/offset, vertical coverage and candidate density, and [runtime generation validation](../pcg-runtime-generation-validation/SKILL.md) for radii, culling and scheduling.
 
 Start in the editor: observe runtime generation near the Landscape using the editor viewport as a generation source. Verify representative positions and visible grass follows height and mask, then save the graph, level and task-owned assets. PIE is not required for this initial verification. Report unavailable numeric evidence explicitly. At the requested density, assess continuous-looking coverage only where effective grass-map weight is near 1.

@@ -13,11 +13,11 @@ For other offline/editor-only requests, explain the current coverage gap. Profil
 
 Identify the target level, graph and execution source, then select the relevant area. One graph can have multiple components, runtime cells and parameter overrides.
 
-- [Runtime generation setup](runtime-generation-setup/SKILL.md): inspect the level, identify the intended targets and choose a recipe for a new setup.
-- [Runtime generation validation](runtime-generation-validation/SKILL.md): validate an existing runtime PCG setup, whether created manually or through these skills; identify issues and recommend configuration fixes.
-- [Performance and optimization](performance/SKILL.md): profile execution costs and identify repeated work and CPU/GPU transfers.
-- [Debug and inspection](debug-inspection/SKILL.md): inspect execution data and diagnose unexpected results with targeted queries or log dumps.
-- [Manual edits](manual-edit/SKILL.md): recognize generated output and make changes to it that survive regeneration. Read this before moving, deleting or editing any PCG-generated actor or instance.
+- [Runtime generation setup](../pcg-runtime-generation-setup/SKILL.md): inspect the level, identify the intended targets and choose a recipe for a new setup.
+- [Runtime generation validation](../pcg-runtime-generation-validation/SKILL.md): validate an existing runtime PCG setup, whether created manually or through these skills; identify issues and recommend configuration fixes.
+- [Performance and optimization](../pcg-performance/SKILL.md): profile execution costs and identify repeated work and CPU/GPU transfers.
+- [Debug and inspection](../pcg-debug-inspection/SKILL.md): inspect execution data and diagnose unexpected results with targeted queries or log dumps.
+- [Manual edits](../pcg-manual-edit/SKILL.md): recognize generated output and make changes to it that survive regeneration. Read this before moving, deleting or editing any PCG-generated actor or instance.
 
 Use the available editor tools and their live schemas. Keep changes within the requested scope and preserve unrelated assets and graph design. A request to validate a setup does not authorize persistent edits.
 
@@ -25,4 +25,4 @@ Prefer verification in the current editor world and viewport. Runtime generation
 
 For all modifications, follow the project's source-control workflow. Check out edited assets and add new saved assets, including external actor packages, to the task changelist. Preserve unrelated pending changes and leave the result unsubmitted.
 
-These Markdown files are the maintained instructions. With PCGToolset enabled, the editor exposes them through ListSkills and GetSkills; linked skills can be loaded individually. Read only the sections needed for the task.
+These Markdown files are the maintained instructions. The editor exposes them through ListSkills and GetSkills; linked skills can be loaded individually. Read only the sections needed for the task.

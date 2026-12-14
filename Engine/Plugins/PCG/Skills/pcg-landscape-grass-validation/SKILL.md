@@ -5,7 +5,7 @@ description: Validate Landscape runtime grass coverage, PCG grid scale and offse
 
 # Landscape grass validation
 
-Apply these recommendations to the graph's actual design. Texture-based grass recipes benefit from Landscape-aligned cells; this is not a universal PCG validity rule. Keep the shared [runtime generation validation](../SKILL.md) checks for scheduling, radii and culling.
+Apply these recommendations to the graph's actual design. Texture-based grass recipes benefit from Landscape-aligned cells; this is not a universal PCG validity rule. Keep the shared [runtime generation validation](../pcg-runtime-generation-validation/SKILL.md) checks for scheduling, radii and culling.
 
 ## Coverage and grid alignment
 
@@ -46,4 +46,4 @@ Compare the kernel's acceptance curve with actual weights. The historical expres
 
 For Primitive Data spawning, check MeshPath is a soft-object mesh reference on each table row and MeshIndex is a valid integer row index on every surviving point. Verify graph parameters/getters, row order, output attribute declarations, selector mappings, cull overrides and mesh scale. Existing Weighted selection can be valid; do not replace it solely to match the setup recipe.
 
-Use [inspection and debugging](../../debug-inspection/SKILL.md) to verify representative cells, finite positions, terrain height and visible output. Successful shader compilation or a screenshot alone does not establish numeric height accuracy, surviving count or runtime cost.
+Use [inspection and debugging](../pcg-debug-inspection/SKILL.md) to verify representative cells, finite positions, terrain height and visible output. Successful shader compilation or a screenshot alone does not establish numeric height accuracy, surviving count or runtime cost.

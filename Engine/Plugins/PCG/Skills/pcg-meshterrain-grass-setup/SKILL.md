@@ -5,7 +5,7 @@ description: Set up PCG runtime grass on MeshTerrain.
 
 # MeshTerrain grass setup
 
-Build from the target level's terrain and chosen meshes. Follow [runtime generation setup](../SKILL.md) for target selection, asset placement, source control, component configuration before graph assignment, and restoring temporary editor settings. PCG runtime generation is not supported in UEFN.
+Build from the target level's terrain and chosen meshes. Follow [runtime generation setup](../pcg-runtime-generation-setup/SKILL.md) for target selection, asset placement, source control, component configuration before graph assignment, and restoring temporary editor settings. PCG runtime generation is not supported in UEFN.
 
 ## Inspect and prepare
 
@@ -93,7 +93,7 @@ Add Attribute.Out -> Static Mesh Spawner.PrimitiveTable
 
 Keep this independent table branch at Unbounded. Enable GPU spawning and select Primitive Data. Set meshAttribute=MeshPath and primitiveIndexAttribute=MeshIndex. Map table EndCullDistance to descriptor InstanceEndCullDistance through primitiveOverrideAttributes. Use the requested cull distance, or 12800 cm for a new unspecified setup, on all applicable rows. Retain intended material, WPO, scale and collision settings rather than copying an entire historical descriptor. Decide shadow casting deliberately rather than inheriting the descriptor default (on): shadows from dense grass are costly.
 
-Edit nested reflected settings through detached copies and set_editor_property, or edit_property where available, so notifications rebuild pins and compiled settings. Verify graph parameters and effective component overrides. For optional generated prototype meshes, reuse the helper and procedure in [Landscape grass setup](../landscape/SKILL.md) only when the user chooses generated assets; the mesh helper is not terrain-specific. The generated clumps are prototype meshes without LODs or Nanite.
+Edit nested reflected settings through detached copies and set_editor_property, or edit_property where available, so notifications rebuild pins and compiled settings. Verify graph parameters and effective component overrides. For optional generated prototype meshes, reuse the helper and procedure in [Landscape grass setup](../pcg-landscape-grass-setup/SKILL.md) only when the user chooses generated assets; the mesh helper is not terrain-specific. The generated clumps are prototype meshes without LODs or Nanite.
 
 ## Point processor
 
@@ -123,10 +123,10 @@ Verify HLSL helper availability in the installed version and compile before acti
 
 ## Configure and verify
 
-Use the shared runtime validation at [runtime generation validation](../../runtime-generation-validation/SKILL.md) for radii and culling. Set the radius corresponding to the scattering-grid enum, including scaled grids. With the shared unspecified 128 m cull distance, start generation at 138 m; Grid128 uses radius12800=13800. Preserve custom distances and add lead time appropriate to movement and generation latency. Cleanup distance does not replace generation lead distance.
+Use the shared runtime validation at [runtime generation validation](../pcg-runtime-generation-validation/SKILL.md) for radii and culling. Set the radius corresponding to the scattering-grid enum, including scaled grids. With the shared unspecified 128 m cull distance, start generation at 138 m; Grid128 uses radius12800=13800. Preserve custom distances and add lead time appropriate to movement and generation latency. Cleanup distance does not replace generation lead distance.
 
 The shared defaults set coverage, not a performance budget. Dense non-Nanite meshes without LODs, such as the generated clumps, can add tens of milliseconds of GPU time at eye level with 10 candidates/m² and a 128 m cull; one editor test measured roughly 9 to 23 ms. Before scaling up, agree with the user on grass shadow casting, Nanite or LODs for the meshes, density and cull distance. Then measure: run ProfileGPU in a representative view with the grass shown and hidden, for example with ShowFlag.InstancedStaticMeshes (note any other instanced meshes it hides). Repeat it, because editor timings are noisy, and report the frame time and the passes that grow. A cull distance alone ends the grass in a hard line: add a distance fade that completes before the cull, or report that none is set.
 
-Follow [MeshTerrain validation](../../runtime-generation-validation/meshterrain/SKILL.md), treating actual query results and context as authoritative for section coverage, not a presumed fixed grid. In the editor, check representative runtime sources, channel weights, retained points, in-range mesh indices, surface height and orientation, culling and movement-driven generation. Return control for editor ticks and restore temporary foreground-throttling, camera or capture settings. CPU instance counts alone cannot validate GPU output.
+Follow [MeshTerrain validation](../pcg-meshterrain-grass-validation/SKILL.md), treating actual query results and context as authoritative for section coverage, not a presumed fixed grid. In the editor, check representative runtime sources, channel weights, retained points, in-range mesh indices, surface height and orientation, culling and movement-driven generation. Return control for editor ticks and restore temporary foreground-throttling, camera or capture settings. CPU instance counts alone cannot validate GPU output.
 
 Save task-owned assets through the project's source-control workflow. Distinguish successful graph construction and compilation from numeric/visual validation and cooked verification. Report untested contexts explicitly; a working preview does not establish runtime variant coverage on every platform.

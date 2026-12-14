@@ -7,7 +7,7 @@ description: Validate an existing runtime PCG setup, whether created manually or
 
 PCG runtime generation is currently not supported in UEFN. If the target is UEFN, explain this limitation rather than treating unsupported runtime generation as a configuration issue to fix.
 
-For handheld or mobile targets, also follow [low-end device guidance](../runtime-generation/low-end-devices/SKILL.md).
+For handheld or mobile targets, also follow [low-end device guidance](../pcg-runtime-generation-low-end-devices/SKILL.md).
 
 Use this workflow on an existing setup, including one created outside these skills. Begin with read-only inspection. Apply corrections only when requested; preserve the graph's intended design. When temporary capture, regeneration or profiling is needed, explain the scope and restore temporary settings afterward.
 
@@ -15,8 +15,8 @@ Identify the level, terrain, graph instance, execution environment and intended 
 
 Use the matching terrain checks:
 
-- [Landscape grass validation](landscape/SKILL.md)
-- [MeshTerrain grass validation](meshterrain/SKILL.md)
+- [Landscape grass validation](../pcg-landscape-grass-validation/SKILL.md)
+- [MeshTerrain grass validation](../pcg-meshterrain-grass-validation/SKILL.md)
 
 Component bounds, execution cell size, generation radius and cleanup radius are different controls. Confirm the effective values for each grid and execution source; do not infer them solely from graph defaults. A node's Unbounded query option is distinct from executing on the Unbounded grid.
 
@@ -32,6 +32,6 @@ Prioritize missing or unlimited culling, missing override mappings, radius writt
 
 ## Evidence and findings
 
-Use [inspection and debugging](../debug-inspection/SKILL.md) for actual execution and data evidence. Observe movement of a generation source and distinguish configured intent from observed results. Do not treat an empty parent output or zero CPU instance count as proof that GPU runtime cells generated nothing.
+Use [inspection and debugging](../pcg-debug-inspection/SKILL.md) for actual execution and data evidence. Observe movement of a generation source and distinguish configured intent from observed results. Do not treat an empty parent output or zero CPU instance count as proof that GPU runtime cells generated nothing.
 
-For each finding, give the asset/node/property, observed value or behavior, consequence, proposed correction and verification step. Separate defects from performance recommendations and unresolved evidence. An empty findings list is valid. For cost analysis, use [performance and optimization](../performance/SKILL.md).
+For each finding, give the asset/node/property, observed value or behavior, consequence, proposed correction and verification step. Separate defects from performance recommendations and unresolved evidence. An empty findings list is valid. For cost analysis, use [performance and optimization](../pcg-performance/SKILL.md).

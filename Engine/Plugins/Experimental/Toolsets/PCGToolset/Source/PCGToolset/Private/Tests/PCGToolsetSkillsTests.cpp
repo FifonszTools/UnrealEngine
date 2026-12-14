@@ -1,16 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "PCGToolsetSkills.h"
-
-#include "Containers/Array.h"
-#include "Containers/Map.h"
 #include "Containers/UnrealString.h"
+#include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
-#include "ToolsetRegistry/AgentSkill.h"
-#include "UObject/Class.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -19,86 +14,100 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPCGToolsetSkillDiscoveryTest, "AIAssistant.Too
 
 bool FPCGToolsetSkillDiscoveryTest::RunTest(const FString& Parameters)
 {
-	UClass* const SkillClasses[] =
+	// Checks the bundle files, not the published skill list: what is published depends on the host's skill provider and permissions.
+	const TCHAR* const SkillNames[] =
 	{
-		UPCGSkill::StaticClass(),
-		UPCGRuntimeGenerationSetupSkill::StaticClass(),
-		UPCGLandscapeGrassSetupSkill::StaticClass(),
-		UPCGMeshTerrainGrassSetupSkill::StaticClass(),
-		UPCGRuntimeGenerationValidationSkill::StaticClass(),
-		UPCGLandscapeGrassValidationSkill::StaticClass(),
-		UPCGMeshTerrainGrassValidationSkill::StaticClass(),
-		UPCGRuntimeGenerationLowEndDevicesSkill::StaticClass(),
-		UPCGPerformanceSkill::StaticClass(),
-		UPCGInspectDebugSkill::StaticClass(),
-		UPCGManualEditSkill::StaticClass(),
+		TEXT("pcg"),
+		TEXT("pcg-runtime-generation-setup"),
+		TEXT("pcg-landscape-grass-setup"),
+		TEXT("pcg-meshterrain-grass-setup"),
+		TEXT("pcg-runtime-generation-validation"),
+		TEXT("pcg-landscape-grass-validation"),
+		TEXT("pcg-meshterrain-grass-validation"),
+		TEXT("pcg-runtime-generation-low-end-devices"),
+		TEXT("pcg-performance"),
+		TEXT("pcg-debug-inspection"),
+		TEXT("pcg-manual-edit"),
 	};
 
-	TArray<FString> SkillPaths;
-	for (UClass* SkillClass : SkillClasses)
+	const FString SkillsDir = FPaths::Combine(FPaths::EnginePluginsDir(), TEXT("PCG/Skills"));
+	for (const TCHAR* SkillName : SkillNames)
 	{
-		SkillPaths.Add(SkillClass->GetPathName());
+		const FString SkillFile = FPaths::Combine(SkillsDir, SkillName, TEXT("SKILL.md"));
+		FString Text;
+		if (!TestTrue(*SkillFile, FFileHelper::LoadFileToString(Text, *SkillFile)))
+		{
+			continue;
+		}
+
+		Text.ReplaceInline(TEXT("\r\n"), TEXT("\n"));
+		// A bundle whose front matter name differs from its directory is not published.
+		TestTrue(*FString::Printf(TEXT("%s: front matter name matches the bundle directory"), SkillName),
+			Text.StartsWith(FString::Printf(TEXT("---\nname: %s\n"), SkillName), ESearchCase::CaseSensitive));
+		TestTrue(*FString::Printf(TEXT("%s: front matter has a description"), SkillName), Text.Contains(TEXT("\ndescription: ")));
+		TestTrue(*FString::Printf(TEXT("%s: body has a Markdown heading"), SkillName), Text.Contains(TEXT("\n# ")));
 	}
 
-	const TMap<FString, FString> Summaries = UAgentSkillToolset::ListSkills();
-	const TMap<FString, FAgentSkillDetails> Skills = UAgentSkillToolset::GetSkills(SkillPaths);
-	for (const FString& SkillPath : SkillPaths)
+	const TCHAR* const ToolsetSkillNames[] =
 	{
-		const FString* Description = Summaries.Find(SkillPath);
-		TestNotNull(*SkillPath, Description);
-		if (Description == nullptr)
+		TEXT("pcg-instant-level-operations"),
+		TEXT("pcg-asset-zoo"),
+		TEXT("pcg-biome-core"),
+		TEXT("pcg-biome-core-refinement"),
+		TEXT("pcg-graph-generation"),
+		TEXT("pcg-instancing-on-mesh-actor"),
+		TEXT("pcg-mesh-partition"),
+		TEXT("pcg-shape-grammar-definition"),
+	};
+
+	const FString ToolsetSkillsDir = FPaths::Combine(FPaths::EnginePluginsDir(), TEXT("Experimental/Toolsets/PCGToolset/Skills"));
+	for (const TCHAR* SkillName : ToolsetSkillNames)
+	{
+		const FString SkillFile = FPaths::Combine(ToolsetSkillsDir, SkillName, TEXT("SKILL.md"));
+		FString Text;
+		if (!TestTrue(*SkillFile, FFileHelper::LoadFileToString(Text, *SkillFile)))
 		{
-			return false;
+			continue;
 		}
 
-		TestFalse(TEXT("Skill has a discovery description"), Description->IsEmpty());
-		const FAgentSkillDetails* Details = Skills.Find(SkillPath);
-		TestNotNull(TEXT("Skill can be loaded through GetSkills"), Details);
-		if (Details == nullptr)
-		{
-			return false;
-		}
-
-		TestTrue(TEXT("Instructions contain the Markdown source"), Details->Instructions.Contains(TEXT("\n# ")));
-		FString SourceLine;
-		FString RemainingInstructions;
-		if (!Details->Instructions.Split(TEXT("\n"), &SourceLine, &RemainingInstructions))
-		{
-			AddError(TEXT("Missing Markdown source path"));
-			return false;
-		}
-
-		TestTrue(TEXT("Instructions identify the source file"), SourceLine.RemoveFromStart(TEXT("Source file: ")));
-		TestFalse(TEXT("Source path is absolute"), FPaths::IsRelative(SourceLine));
-		FString Markdown;
-		if (!FFileHelper::LoadFileToString(Markdown, *SourceLine))
-		{
-			AddError(TEXT("Markdown source file cannot be read"));
-			return false;
-		}
-
-		TestTrue(TEXT("Markdown is preserved verbatim, including relative links"), RemainingInstructions.EndsWith(Markdown, ESearchCase::CaseSensitive));
+		Text.ReplaceInline(TEXT("\r\n"), TEXT("\n"));
+		TestTrue(*FString::Printf(TEXT("%s: front matter name matches the bundle directory"), SkillName),
+			Text.StartsWith(FString::Printf(TEXT("---\nname: %s\n"), SkillName), ESearchCase::CaseSensitive));
+		TestTrue(*FString::Printf(TEXT("%s: front matter has a description"), SkillName), Text.Contains(TEXT("\ndescription: ")));
 	}
 
-	const FAgentSkillDetails* Root = Skills.Find(UPCGSkill::StaticClass()->GetPathName());
-	TestNotNull(TEXT("Root skill"), Root);
-	if (Root == nullptr)
+	// The graph inventories are not stored in the file: the skill sends the agent to the tools that list them.
+	FString GraphGeneration;
+	if (TestTrue(TEXT("Graph generation skill"), FFileHelper::LoadFileToString(GraphGeneration, *FPaths::Combine(ToolsetSkillsDir, TEXT("pcg-graph-generation/SKILL.md")))))
+	{
+		TestTrue(TEXT("Graph generation names the subgraph inventory tool"),
+			GraphGeneration.Contains(TEXT("`ListAvailableSubgraphs` of the `PCGToolset.PCGToolset` toolset")));
+		TestTrue(TEXT("Graph generation names the example graph inventory tool"),
+			GraphGeneration.Contains(TEXT("`ListAvailableSubgraphs` of the `PCGEditor.PCGEditorSubsystem` toolset with `packagePaths`")));
+		TestFalse(TEXT("Graph generation has no unfilled inventory placeholder"),
+			GraphGeneration.Contains(TEXT("{Subgraphs}")) || GraphGeneration.Contains(TEXT("{Examples}")));
+	}
+
+	const FString RootDir = FPaths::Combine(SkillsDir, TEXT("pcg"));
+	FString Root;
+	if (!TestTrue(TEXT("Root skill"), FFileHelper::LoadFileToString(Root, *FPaths::Combine(RootDir, TEXT("SKILL.md")))))
 	{
 		return false;
 	}
 
 	const TCHAR* const Sections[] =
 	{
-		TEXT("(runtime-generation-setup/SKILL.md)"),
-		TEXT("(runtime-generation-validation/SKILL.md)"),
-		TEXT("(performance/SKILL.md)"),
-		TEXT("(debug-inspection/SKILL.md)"),
-		TEXT("(manual-edit/SKILL.md)"),
+		TEXT("../pcg-runtime-generation-setup/SKILL.md"),
+		TEXT("../pcg-runtime-generation-validation/SKILL.md"),
+		TEXT("../pcg-performance/SKILL.md"),
+		TEXT("../pcg-debug-inspection/SKILL.md"),
+		TEXT("../pcg-manual-edit/SKILL.md"),
 	};
 
 	for (const TCHAR* Section : Sections)
 	{
-		TestTrue(TEXT("Root links to each section through its relative file path"), Root->Instructions.Contains(Section));
+		TestTrue(*FString::Printf(TEXT("Root links to %s"), Section), Root.Contains(FString::Printf(TEXT("(%s)"), Section)));
+		TestTrue(*FString::Printf(TEXT("Root link %s resolves to a file"), Section), IFileManager::Get().FileExists(*FPaths::Combine(RootDir, Section)));
 	}
 
 	return true;

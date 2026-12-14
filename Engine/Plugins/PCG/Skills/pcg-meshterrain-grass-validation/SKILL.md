@@ -5,7 +5,7 @@ description: Validate an existing PCG runtime grass setup on MeshTerrain.
 
 # MeshTerrain grass validation
 
-Read the shared [runtime generation validation](../SKILL.md) and [debug and inspection](../../debug-inspection/SKILL.md) guidance first. This is an initial evidence-based validation workflow, not a proven authoring recipe. Preserve the existing graph design; validation does not authorize persistent asset changes. PCG runtime generation is not supported in UEFN.
+Read the shared [runtime generation validation](../pcg-runtime-generation-validation/SKILL.md) and [debug and inspection](../pcg-debug-inspection/SKILL.md) guidance first. This is an initial evidence-based validation workflow, not a proven authoring recipe. Preserve the existing graph design; validation does not authorize persistent asset changes. PCG runtime generation is not supported in UEFN.
 
 ## Inspect the live setup
 
@@ -25,11 +25,11 @@ Preserve valid custom distances. A proposed correction may retain 100 m culling 
 
 ## Streaming readiness
 
-Follow the [setup readiness check](../../runtime-generation-setup/meshterrain/SKILL.md#streaming-readiness); report dependencies as satisfied, missing, unnecessary or unverified. Validation alone does not authorize changes. Verify first-generation section availability in fresh PIE/standalone when authorized: grass appearing only after regeneration can indicate a readiness race and does not validate startup.
+Follow the [setup readiness check](../pcg-meshterrain-grass-setup/SKILL.md#streaming-readiness); report dependencies as satisfied, missing, unnecessary or unverified. Validation alone does not authorize changes. Verify first-generation section availability in fresh PIE/standalone when authorized: grass appearing only after regeneration can indicate a readiness race and does not validate startup.
 
 ## Surface sections, bounds and channels
 
-Apply [the setup grid-selection procedure](../../runtime-generation-setup/meshterrain/SKILL.md#choose-the-execution-grid-from-meshterrain). Compare MT sections with effective PCG query/sampling bounds, including multipliers and grid transitions. Report size/alignment mismatches and their rationale; a measured, intentional finer grid is not inherently defective.
+Apply [the setup grid-selection procedure](../pcg-meshterrain-grass-setup/SKILL.md#choose-the-execution-grid-from-meshterrain). Compare MT sections with effective PCG query/sampling bounds, including multipliers and grid transitions. Report size/alignment mismatches and their rationale; a measured, intentional finer grid is not inherently defective.
 
 Inspect query variant selection, `emit_multiple_sections`, and returned actor identities. Check coverage at boundaries and stacked surfaces. Distinguish original section bounds from skirt-expanded render bounds: narrow edge/corner overlaps can add neighbours without proving duplicate grass. Selecting only the largest overlap must not discard genuine multi-section coverage.
 
