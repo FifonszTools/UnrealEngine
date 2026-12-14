@@ -115,10 +115,14 @@ TOnlineAsyncOpHandle<FFindLobbies> FLobbiesNull::FindLobbies(FFindLobbies::Param
 	UE_LOGF(LogOnlineServices, Verbose, "FLobbiesNull::FindLobbies");
 	if (!CurrentLobbySearch.IsValid())
 	{
+		TOnlineAsyncOpRef<FFindLobbies> Op = GetOp<FFindLobbies>(MoveTemp(Params));
 		CurrentLobbySearch = MakeShared<FFindLobbies::Result>();
-		CurrentLobbySearchHandle = GetOp<FFindLobbies>(MoveTemp(Params));
+		CurrentLobbySearchHandle = Op;
 
+		// If the LAN search can't start, FindLANSession completes Op with an error and resets CurrentLobbySearch and
+		// CurrentLobbySearchHandle, so return the local Op's handle, not CurrentLobbySearchHandle.
 		FindLANSession();
+		return Op->GetHandle();
 	}
 
 	return CurrentLobbySearchHandle->GetHandle(); // todo: errors (if current lobby search is valid)
