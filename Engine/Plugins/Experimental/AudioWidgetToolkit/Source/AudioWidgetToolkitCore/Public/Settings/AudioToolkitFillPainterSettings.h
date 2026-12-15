@@ -66,6 +66,7 @@ struct FAudioWidgetToolkitGradientStop
 namespace UE::Audio::WidgetToolkit::FillPainterSettingsDefaults
 {
 	constexpr bool bShowFill = true;
+	constexpr bool bGammaCorrection = true;
 
 	inline FLinearColor GetDefaultFillColor()
 	{
@@ -124,6 +125,11 @@ struct FAudioToolkitFillPainterSettings
 	// Its image can be a plain texture, or a UI-domain material - a material can be animated (driven by the Time node or by material parameters).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Style", meta = (DisplayName = "Brush", EditCondition = "bShowFill && FillMode == EAudioWidgetToolkitFillMode::Brush", EditConditionHides))
 	FSlateBrush Brush;
+
+	// Whether brush and procedural content is gamma corrected when drawn.
+	// Off suits content whose pixels already hold display colors, such as a spectrogram's color map.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Style", meta = (DisplayName = "Gamma Correction", EditCondition = "bShowFill && FillMode == EAudioWidgetToolkitFillMode::Brush", EditConditionHides))
+	bool bGammaCorrection = UE::Audio::WidgetToolkit::FillPainterSettingsDefaults::bGammaCorrection;
 
 	// Shape and direction of the gradient.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Style", meta = (DisplayName = "Gradient Mode", EditCondition = "bShowFill && FillMode == EAudioWidgetToolkitFillMode::Gradient", EditConditionHides))
@@ -201,6 +207,7 @@ namespace UE::Audio::WidgetToolkit
 		// Painting assumes ascending Position order; a bound getter must supply pre-sorted stops.
 		TAttribute<TArray<FAudioWidgetToolkitGradientStop>> GradientStops;
 		FSlateBrush Brush;
+		bool bGammaCorrection = FillPainterSettingsDefaults::bGammaCorrection;
 		TAttribute<EAudioWidgetToolkitGradientMode> GradientMode = EAudioWidgetToolkitGradientMode::Auto;
 		TAttribute<float> GradientEndpoint = 1.0f;
 
@@ -209,6 +216,7 @@ namespace UE::Audio::WidgetToolkit
 		void SetFrom(const FAudioToolkitFillPainterSettings& InFill)
 		{
 			Brush = InFill.Brush;
+			bGammaCorrection = InFill.bGammaCorrection;
 
 			if (!bShowFill.IsBound())
 			{

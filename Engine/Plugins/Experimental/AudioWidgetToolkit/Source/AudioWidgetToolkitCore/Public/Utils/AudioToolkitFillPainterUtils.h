@@ -77,6 +77,12 @@ namespace UE::Audio::WidgetToolkit
 			return bSingleStopGradient ? GradientStops[0].Color : InFill.Color.Get(FLinearColor::White);
 		}
 
+		// Draw effects for brush and procedural content: InDrawEffects, plus no gamma while the fill turns gamma correction off.
+		inline ESlateDrawEffect GetImageDrawEffects(const FAudioToolkitFillPainterSettingsSlate& InFill, const ESlateDrawEffect InDrawEffects)
+		{
+			return InFill.bGammaCorrection ? InDrawEffects : InDrawEffects | ESlateDrawEffect::NoGamma;
+		}
+
 		// Triangle indices for a vertex grid laid out one major line at a time, InNumMinorLines vertices each.
 		inline TArray<SlateIndex> BuildGridTriangleIndices(const int32 InNumMajorLines, const int32 InNumMinorLines)
 		{

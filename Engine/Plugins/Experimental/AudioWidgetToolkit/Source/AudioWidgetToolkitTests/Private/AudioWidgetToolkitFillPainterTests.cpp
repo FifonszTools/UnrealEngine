@@ -235,6 +235,26 @@ bool FAudioWidgetToolkitSolidFillColorTest::RunTest(const FString& InParameters)
 	return true;
 }
 
+// Image draw effects: the given effects, plus NoGamma while the fill turns gamma correction off.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAudioWidgetToolkitImageDrawEffectsTest, "AudioWidgetToolkit.FillPainterUtils.ImageDrawEffects", AUDIO_TOOLKIT_FILL_TEST_FLAGS)
+bool FAudioWidgetToolkitImageDrawEffectsTest::RunTest(const FString& InParameters)
+{
+	using namespace UE::Audio::WidgetToolkit;
+
+	FAudioToolkitFillPainterSettingsSlate Fill;
+
+	TestTrue(TEXT("Gamma correction is on by default"), Fill.bGammaCorrection);
+	TestTrue(TEXT("Gamma correction keeps no effects"), FillPainterUtils::GetImageDrawEffects(Fill, ESlateDrawEffect::None) == ESlateDrawEffect::None);
+	TestTrue(TEXT("Gamma correction keeps the given effects"), FillPainterUtils::GetImageDrawEffects(Fill, ESlateDrawEffect::DisabledEffect) == ESlateDrawEffect::DisabledEffect);
+
+	Fill.bGammaCorrection = false;
+
+	TestTrue(TEXT("No gamma correction adds NoGamma"), FillPainterUtils::GetImageDrawEffects(Fill, ESlateDrawEffect::None) == ESlateDrawEffect::NoGamma);
+	TestTrue(TEXT("No gamma correction keeps the given effects"), FillPainterUtils::GetImageDrawEffects(Fill, ESlateDrawEffect::DisabledEffect) == (ESlateDrawEffect::DisabledEffect | ESlateDrawEffect::NoGamma));
+
+	return true;
+}
+
 // A fill start clips the fill to the part of the area from the start to the travel's end: the top of a vertical fill,
 // which travels upward, and the right of a horizontal one.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAudioWidgetToolkitTravelSpanFromStartTest, "AudioWidgetToolkit.FillPainterUtils.TravelSpanFromStart", AUDIO_TOOLKIT_FILL_TEST_FLAGS)

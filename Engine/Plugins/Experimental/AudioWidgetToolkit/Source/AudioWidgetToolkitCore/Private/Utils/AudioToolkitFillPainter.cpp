@@ -523,6 +523,7 @@ namespace UE::Audio::WidgetToolkit
 		{
 			// The brush's authored tint reaches the draw only through the explicit tint parameter.
 			const FLinearColor BrushTint = InParams.WidgetStyleTint * InFill.Brush.TintColor.GetSpecifiedColor();
+			const ESlateDrawEffect BrushDrawEffects = GetImageDrawEffects(InFill, InParams.DrawEffects);
 
 			if (InParams.CornerRadius > 0.0f)
 			{
@@ -533,14 +534,14 @@ namespace UE::Audio::WidgetToolkit
 				RoundedBrush.OutlineSettings = FSlateBrushOutlineSettings(ClampCornerRadiusToArea(InParams.CornerRadius, InFillAreaGeometry.GetLocalSize()));
 
 				DrawClippedToFill(OutDrawElements, InFillGeometry,
-					[&OutDrawElements, InLayerId, &InFillAreaGeometry, &RoundedBrush, &BrushTint, &InParams]()
+					[&OutDrawElements, InLayerId, &InFillAreaGeometry, &RoundedBrush, &BrushTint, BrushDrawEffects]()
 				{
 					FSlateDrawElement::MakeBox(
 						OutDrawElements,
 						InLayerId,
 						InFillAreaGeometry.ToPaintGeometry(),
 						&RoundedBrush,
-						InParams.DrawEffects,
+						BrushDrawEffects,
 						BrushTint);
 				});
 
@@ -548,14 +549,14 @@ namespace UE::Audio::WidgetToolkit
 			}
 
 			DrawClippedToFill(OutDrawElements, InFillGeometry,
-				[&OutDrawElements, InLayerId, &InFillAreaGeometry, &InFill, &BrushTint, &InParams]()
+				[&OutDrawElements, InLayerId, &InFillAreaGeometry, &InFill, &BrushTint, BrushDrawEffects]()
 			{
 				FSlateDrawElement::MakeBox(
 					OutDrawElements,
 					InLayerId,
 					InFillAreaGeometry.ToPaintGeometry(),
 					&InFill.Brush,
-					InParams.DrawEffects,
+					BrushDrawEffects,
 					BrushTint);
 			});
 
@@ -566,14 +567,16 @@ namespace UE::Audio::WidgetToolkit
 		// A rounded fill approximates its caps with clipped strips; a zero radius keeps the cheap single-clip path.
 		int32 PaintProceduralFill(FSlateWindowElementList& OutDrawElements, const int32 InLayerId, const FGeometry& InFillAreaGeometry, const FPaintGeometry& InFillGeometry, const FAudioToolkitFillPainterSettingsSlate& InFill, const FAudioToolkitFillPaintParams& InParams, const float InFillAmount)
 		{
-			const auto DrawViewport = [&OutDrawElements, InLayerId, &InFillAreaGeometry, &InParams]()
+			const ESlateDrawEffect ViewportDrawEffects = GetImageDrawEffects(InFill, InParams.DrawEffects);
+
+			const auto DrawViewport = [&OutDrawElements, InLayerId, &InFillAreaGeometry, &InParams, ViewportDrawEffects]()
 			{
 				FSlateDrawElement::MakeViewport(
 					OutDrawElements,
 					InLayerId,
 					InFillAreaGeometry.ToPaintGeometry(),
 					InParams.ProceduralViewport,
-					InParams.DrawEffects,
+					ViewportDrawEffects,
 					InParams.WidgetStyleTint);
 			};
 

@@ -231,8 +231,10 @@ namespace UE::Audio::WidgetToolkit
 
 		// Draws the procedural arc fill: the viewport is anchored to the arc's bounding square and revealed one ring wedge at a time.
 		// A Slate clip zone is a quad, so the arc is approximated by clipped viewport draws.
-		int32 PaintProceduralArcFill(FSlateWindowElementList& OutDrawElements, const int32 InLayerId, const FGeometry& InArcAreaGeometry, const FAudioToolkitArcFillPaintParams& InParams, const float InFilledSweep)
+		int32 PaintProceduralArcFill(FSlateWindowElementList& OutDrawElements, const int32 InLayerId, const FGeometry& InArcAreaGeometry, const FAudioToolkitFillPainterSettingsSlate& InFill, const FAudioToolkitArcFillPaintParams& InParams, const float InFilledSweep)
 		{
+			const ESlateDrawEffect ViewportDrawEffects = GetImageDrawEffects(InFill, InParams.DrawEffects);
+
 			const int32 NumSegments  = ComputeArcSegmentCount(InFilledSweep, ProceduralArcSegmentAngle);
 			const float SegmentSweep = InFilledSweep / NumSegments;
 
@@ -257,7 +259,7 @@ namespace UE::Audio::WidgetToolkit
 					TransformPoint(RenderTransform, Center + StartDirection * InParams.InnerRadius),
 					TransformPoint(RenderTransform, Center + EndDirection * InParams.InnerRadius)));
 
-				FSlateDrawElement::MakeViewport(OutDrawElements, InLayerId, BoxGeometry, InParams.ProceduralViewport, InParams.DrawEffects, InParams.WidgetStyleTint);
+				FSlateDrawElement::MakeViewport(OutDrawElements, InLayerId, BoxGeometry, InParams.ProceduralViewport, ViewportDrawEffects, InParams.WidgetStyleTint);
 
 				OutDrawElements.PopClip();
 			}
@@ -289,7 +291,9 @@ namespace UE::Audio::WidgetToolkit
 			// Boundaries -1 and NumSegments + 1 are the alpha-zero angular end caps.
 			const TArray<SlateIndex> Indices = BuildGridTriangleIndices(NumSegments + 3, Rows.Num());
 
-			DrawCustomVerts(OutDrawElements, InLayerId, RenderingResource, Vertices, Indices, InParams.DrawEffects);
+			const ESlateDrawEffect DrawEffects = ResolvedFill.bBrushValid ? GetImageDrawEffects(InFill, InParams.DrawEffects) : InParams.DrawEffects;
+
+			DrawCustomVerts(OutDrawElements, InLayerId, RenderingResource, Vertices, Indices, DrawEffects);
 
 			return InLayerId;
 		}
@@ -311,7 +315,7 @@ namespace UE::Audio::WidgetToolkit
 
 		if (HasProceduralModeEnabled(InFill, InParams.ProceduralViewport))
 		{
-			return PaintProceduralArcFill(OutDrawElements, InLayerId, InArcAreaGeometry, InParams, FilledSweep);
+			return PaintProceduralArcFill(OutDrawElements, InLayerId, InArcAreaGeometry, InFill, InParams, FilledSweep);
 		}
 
 		return PaintTessellatedArcFill(OutDrawElements, InLayerId, InArcAreaGeometry, InFill, InParams, FilledSweep);
