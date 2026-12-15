@@ -40,6 +40,9 @@
 #include "Util/BufferUtil.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Generators/RectangleMeshGenerator.h"
+#include "Curves/ColorRampPresets.h"
+#include "ColorGradientEditorSettings.h"
+#include "PaintedValueDisplay.h"
 
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MeshVertexAttributePaintToolBase)
@@ -273,12 +276,29 @@ UMeshVertexAttributePaintToolProperties::UMeshVertexAttributePaintToolProperties
 		CreateDefaultColorRamp();
 	}
 
-	constexpr bool bOnlyRGB = true;
-	DisplayProperties.GreyScaleColorRamp.SetColorAtTime(0.0f, FLinearColor::Black, bOnlyRGB);
-	DisplayProperties.GreyScaleColorRamp.SetColorAtTime(1.0f, FLinearColor::White, bOnlyRGB);
+	if (DisplayProperties.ColorMode == EMeshVertexAttributePaintToolColorMode::Greyscale)
+	{
+		DisplayProperties.ColorMode = EMeshVertexAttributePaintToolColorMode::Ramp;
+	}
 
-	DisplayProperties.WhiteColorRamp.SetColorAtTime(0.0f, FLinearColor::White, bOnlyRGB);
-	DisplayProperties.WhiteColorRamp.SetColorAtTime(1.0f, FLinearColor::White, bOnlyRGB);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (!DisplayProperties.ColorRampPresets.IsEmpty())
+	{
+		UColorGradientEditorSettings* ColorGradientEditorSettings = GetMutableDefault<UColorGradientEditorSettings>();
+		for (int32 PresetIndex = 0; PresetIndex < DisplayProperties.ColorRampPresets.Num(); ++PresetIndex)
+		{
+			FColorGradientUserPreset& UserPreset = ColorGradientEditorSettings->UserPresets.AddDefaulted_GetRef();
+			UserPreset.Name = FText::Format(LOCTEXT("ImportedPaintPresetName", "Paint Preset {0}"), FText::AsNumber(PresetIndex + 1)).ToString();
+			UserPreset.Ramp = DisplayProperties.ColorRampPresets[PresetIndex];
+		}
+		ColorGradientEditorSettings->SaveConfig();
+
+		DisplayProperties.ColorRampPresets.Empty();
+		SaveConfig();
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	UE::ColorRampPresets::ApplyBuiltInPreset(UE::ColorRampPresets::Names::White, DisplayProperties.WhiteColorRamp);
 }
 
 void UMeshVertexAttributePaintToolProperties::CreateDefaultColorRamp()
@@ -289,26 +309,9 @@ void UMeshVertexAttributePaintToolProperties::CreateDefaultColorRamp()
 
 void UMeshVertexAttributePaintToolProperties::ResetColorRamp()
 {
-	constexpr FLinearColor HeatMapColors[] =
-	{
-		FLinearColor(0.8f, 0.4f, 0.8f), // Purple
-		FLinearColor(0.0f, 0.0f, 0.5f), // Dark Blue
-		FLinearColor(0.2f, 0.2f, 1.0f), // Light Blue
-		FLinearColor(0.0f, 1.0f, 0.0f), // Green
-		FLinearColor(1.0f, 1.0f, 0.0f), // Yellow
-		FLinearColor(1.0f, 0.65f, 0.0f), // Orange
-		FLinearColor(1.0f, 0.0f, 0.0f, 0.0f), // Red
-	};
-	constexpr int32 NumColors = sizeof(HeatMapColors) / sizeof(FLinearColor);
-	ensure(NumColors > 1);
-
-	// Set ColorRamp
+	// must match the ramp widget's DefaultPreset
 	DisplayProperties.ColorRamp.Reset();
-	for (int32 Index = 0; Index < NumColors; ++Index)
-	{
-		const float Time = (float)Index / ((float)NumColors - 1.f);
-		DisplayProperties.ColorRamp.SetColorAtTime(Time, HeatMapColors[Index], /*bOnlyRGB*/true);
-	}
+	UE::ColorRampPresets::ApplyBuiltInPreset(UE::ColorRampPresets::Names::WeightMap, DisplayProperties.ColorRamp);
 	DisplayProperties.ColorRamp.GetCurves()[3].CurveToEdit->AddKey(0.f, 1.f); // single alpha  value
 }
 
@@ -1239,7 +1242,6 @@ EAxis::Type UMeshVertexAttributePaintToolBase::GetMirrorAxis() const
 	return ToolProperties ? ToolProperties->MirrorProperties.MirrorAxis.GetValue() : EAxis::X;
 }
 
-FInputChord UMeshVertexAttributePaintToolBase::GreyscaleDisplayInputChord = FInputChord(EModifierKey::Control, EKeys::NumPadSeven);
 FInputChord UMeshVertexAttributePaintToolBase::ColorMapDisplayInputChord = FInputChord(EModifierKey::Control, EKeys::NumPadEight);
 FInputChord UMeshVertexAttributePaintToolBase::MaterialColorDisplayInputChord = FInputChord(EModifierKey::Control, EKeys::NumPadSix);
 
@@ -1302,14 +1304,6 @@ void UMeshVertexAttributePaintToolBase::RegisterActions(FInteractiveToolActionSe
 
 	//-------------------------------------------------------------------------------------------------------
 	// Color modes
-
-	ActionSet.RegisterAction(this, ActionID,
-		TEXT("MeshDisplayGreyscale"),
-		LOCTEXT("MeshDisplayGreyscale", "Greyscale Display"),
-		LOCTEXT("MeshDisplayGreyscaleTooltip", "Use greyscale color ramp to display values"),
-		GreyscaleDisplayInputChord.GetModifierKey(), GreyscaleDisplayInputChord.Key,
-		[this]() { SetColorMode(EMeshVertexAttributePaintToolColorMode::Greyscale); });
-	++ActionID;
 
 	ActionSet.RegisterAction(this, ActionID,
 		TEXT("MeshDisplayColorRamp"),
@@ -2584,7 +2578,8 @@ void UMeshVertexAttributePaintToolBase::DrawHUD(FCanvas* Canvas, IToolsContextRe
 	const bool bInteractiveBrushIsAdjusting = (BrushEditBehavior.IsValid() && BrushEditBehavior->IsEditing());
 
 	// when the user adjust the brush interactively we hide the value on brush
-	if (!bInteractiveBrushIsAdjusting && IsInBrushMode())
+	const bool bShowValueAtBrush = ToolProperties->BrushProperties.bShowValueAtBrushInViewport || bPendingPickWeight;
+	if (!bInteractiveBrushIsAdjusting && IsInBrushMode() && bShowValueAtBrush)
 	{
 		if (Canvas && RenderAPI && BrushIndicator && bBrushIsHoverMesh)
 		{
@@ -2602,7 +2597,7 @@ void UMeshVertexAttributePaintToolBase::DrawHUD(FCanvas* Canvas, IToolsContextRe
 			const FText BaseText = bPendingPickWeight
 				? LOCTEXT("MeshVertexAttributePaintToolPaintTool_PickValueAtBrush_TextFormat", "Pick Value: {0}")
 				: LOCTEXT("MeshVertexAttributePaintToolPaintTool_ValueAtBrush_TextFormat", "Value at brush: {0}");
-			const FText ValueAtBrushText = FText::Format(BaseText, FText::AsNumber(ToolProperties->BrushProperties.ValueAtBrush));
+			const FText ValueAtBrushText = FText::Format(BaseText, UE::MeshModelingToolsEditorOnly::FormatPaintedValueAtFullPrecision(ToolProperties->BrushProperties.ValueAtBrush));
 			FCanvasTextItem TextItem(ScreenBrushPos2D, ValueAtBrushText, GEngine->GetLargeFont(), FLinearColor::White);
 			TextItem.EnableShadow(FLinearColor::Black);
 			TextItem.bCentreX = true;
@@ -2621,29 +2616,6 @@ void UMeshVertexAttributePaintToolBase::DrawHUD(FCanvas* Canvas, IToolsContextRe
 				const FTransform3d LocalToWorld = UE::ToolTarget::GetLocalToWorldTransform(Target);
 				const FVector3d LocalEyePosition(LocalToWorld.InverseTransformPosition(StateOut.Position));
 
-				auto IsVertexVisible =
-					[&LocalEyePosition, &Octree = Octree](const FDynamicMesh3& Mesh, const int32 VtxIndex)
-					{
-						UE::Geometry::FVertexInfo VertexInfo;
-						Mesh.GetVertex(VtxIndex, VertexInfo, true, false, false);
-						const FVector3d Centroid = VertexInfo.Position;
-						const FVector3d FaceNormal = FVector3d(VertexInfo.Normal);
-						const FVector3d CameraToVertexNormal = UE::Geometry::Normalized(Centroid - LocalEyePosition);
-						if (!FaceNormal.IsZero() && FaceNormal.Dot(CameraToVertexNormal) > 0)
-						{
-							return false;
-						}
-						const FVector RayDirection = CameraToVertexNormal;
-						const FVector RayOrigin = LocalEyePosition;
-						const double MaxDistance = (LocalEyePosition - Centroid).Size() - UE_SMALL_NUMBER;
-						const int32 HitTID = Octree.FindNearestHitObject(FRay3d(RayOrigin, RayDirection), MaxDistance);
-						if (HitTID != IndexConstants::InvalidID && Mesh.IsTriangle(HitTID))
-						{
-							return false;
-						}
-						return true;
-					};
-
 				FNumberFormattingOptions NumberFormattingOptions;
 				NumberFormattingOptions.AlwaysSign = false;
 				NumberFormattingOptions.UseGrouping = false;
@@ -2651,7 +2623,8 @@ void UMeshVertexAttributePaintToolBase::DrawHUD(FCanvas* Canvas, IToolsContextRe
 				NumberFormattingOptions.MinimumIntegralDigits = 1;
 				NumberFormattingOptions.MaximumIntegralDigits = 6;
 				NumberFormattingOptions.MinimumFractionalDigits = 0;
-				NumberFormattingOptions.MaximumFractionalDigits = 2;
+				NumberFormattingOptions.MaximumFractionalDigits = FMath::Clamp(ToolProperties->DisplayProperties.ValueDecimals, 0, 9);
+				const bool bFullPrecision = ToolProperties->DisplayProperties.bShowValuesAtFullPrecision;
 
 				const float MinValue = ToolProperties->DisplayProperties.MinValue;
 				const float MaxValue = ToolProperties->DisplayProperties.MaxValue;
@@ -2664,11 +2637,11 @@ void UMeshVertexAttributePaintToolBase::DrawHUD(FCanvas* Canvas, IToolsContextRe
 				TArray<bool> VertexVisibility;
 				VertexVisibility.Init(false, MaxVertexId);
 
-				ParallelFor(Mesh->MaxVertexID(), [this, &VertexVisibility, &Mesh, IsVertexVisible](int32 VertexID)
+				ParallelFor(Mesh->MaxVertexID(), [this, &VertexVisibility, &Mesh, &LocalEyePosition](int32 VertexID)
 					{
 						if (Mesh->IsVertex(VertexID))
 						{
-							if (IsVertexVisible(*Mesh, VertexID))
+							if (UE::MeshModelingToolsEditorOnly::IsVertexVisibleFromEye(*Mesh, Octree, LocalEyePosition, VertexID))
 							{
 								VertexVisibility[VertexID] = true;
 							}
@@ -2676,14 +2649,18 @@ void UMeshVertexAttributePaintToolBase::DrawHUD(FCanvas* Canvas, IToolsContextRe
 					});
 
 				auto DrawValue = 
-					[this, &VertexVisibility, &MinValue, &MaxValue, &ValueRange, &NumberFormattingOptions, &Canvas, &RenderAPI, &Mesh, &FontInfo]
+					[this, &VertexVisibility, &MinValue, &MaxValue, &ValueRange, &NumberFormattingOptions, bFullPrecision, &Canvas, &RenderAPI, &Mesh, &FontInfo]
 					(int32 VertexID)
 					{
 						if (VertexVisibility.IsValidIndex(VertexID) && VertexVisibility[VertexID])
 						{
 							const float NormalizedValue = VertexData.GetValue(VertexID);
+							if (ToolProperties->DisplayProperties.bHideZeroValues && NormalizedValue == 0.0f)
+							{
+								return;
+							}
 							const float RemappedValue = MinValue + NormalizedValue * ValueRange;
-							const FText ValueText = FText::AsNumber(RemappedValue, &NumberFormattingOptions);
+							const FText ValueText = UE::MeshModelingToolsEditorOnly::FormatPaintedValue(RemappedValue, bFullPrecision, NumberFormattingOptions);
 
 							const FVector3d VtxPosition = Mesh->GetVertex(VertexID);
 							FVector2D ScreenBrushPos2D;
@@ -3101,13 +3078,18 @@ void UMeshVertexAttributePaintToolBase::OnColorRampChanged(TArray<FRichCurve*> C
 
 void UMeshVertexAttributePaintToolBase::SetColorMode(EMeshVertexAttributePaintToolColorMode NewColorMode)
 {
+	if (NewColorMode == EMeshVertexAttributePaintToolColorMode::Greyscale)
+	{
+		NewColorMode = EMeshVertexAttributePaintToolColorMode::Ramp;
+	}
+
 	if (ToolProperties)
 	{
 		ToolProperties->DisplayProperties.ColorMode = NewColorMode;
 		ToolProperties->SaveConfig();
 
 		// FullMaterial shows the asset's real materials with no weight visualisation.
-		// Greyscale and Ramp swap to the vertex-color override material so the painted weights render.
+		// Ramp swaps to the vertex-color override material so the painted weights render.
 		UpdateMaterialMode(NewColorMode == EMeshVertexAttributePaintToolColorMode::FullMaterial
 			? EMeshEditingMaterialModes::ExistingMaterial
 			: EMeshEditingMaterialModes::VertexColor);

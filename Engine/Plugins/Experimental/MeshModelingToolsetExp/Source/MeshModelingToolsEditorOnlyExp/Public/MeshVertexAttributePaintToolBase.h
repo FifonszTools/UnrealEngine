@@ -101,7 +101,8 @@ enum class EMeshVertexAttributePaintToolValueQueryType : uint8
 UENUM()
 enum class EMeshVertexAttributePaintToolColorMode : uint8
 {
-	Greyscale,
+	// no longer offered, loads as Ramp
+	Greyscale UMETA(Hidden),
 	Ramp,
 	FullMaterial,
 };
@@ -161,6 +162,10 @@ struct FMeshVertexAttributePaintToolBrushProperties
 	UPROPERTY(VisibleAnywhere, Transient, Category = Query, meta = (NoResetToDefault))
 	double ValueAtBrush = 0;
 
+	/** Show the value at the brush in the viewport */
+	UPROPERTY()
+	bool bShowValueAtBrushInViewport = true;
+
 	/** method used for querying the value at brush */
 	UPROPERTY(EditAnywhere, Category = Filters)
 	EMeshVertexAttributePaintToolValueQueryType ValueQueryType = EMeshVertexAttributePaintToolValueQueryType::NearestVertexFast;
@@ -219,23 +224,35 @@ struct FMeshVertexAttributePaintToolDisplayProperties
 {
 	GENERATED_BODY()
 
-	// Vertex color display mode (Greyscale, Ramp, ... )
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FMeshVertexAttributePaintToolDisplayProperties() = default;
+	~FMeshVertexAttributePaintToolDisplayProperties() = default;
+	FMeshVertexAttributePaintToolDisplayProperties(const FMeshVertexAttributePaintToolDisplayProperties&) = default;
+	FMeshVertexAttributePaintToolDisplayProperties(FMeshVertexAttributePaintToolDisplayProperties&&) = default;
+	FMeshVertexAttributePaintToolDisplayProperties& operator=(const FMeshVertexAttributePaintToolDisplayProperties&) = default;
+	FMeshVertexAttributePaintToolDisplayProperties& operator=(FMeshVertexAttributePaintToolDisplayProperties&&) = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	// Vertex color display mode (Ramp, Full Material)
 	UPROPERTY()
-	EMeshVertexAttributePaintToolColorMode ColorMode = EMeshVertexAttributePaintToolColorMode::Greyscale;
+	EMeshVertexAttributePaintToolColorMode ColorMode = EMeshVertexAttributePaintToolColorMode::Ramp;
 
 	// Color ramp to use when the color mode is set to "Ramp"
 	UPROPERTY()
 	FLinearColorRamp ColorRamp;
 
-	UPROPERTY()
+	UE_DEPRECATED(6.0, "Color ramp presets are stored in UColorGradientEditorSettings::UserPresets. This is only read once to move old presets there.")
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Color ramp presets are stored in UColorGradientEditorSettings::UserPresets."))
 	TArray<FLinearColorRamp> ColorRampPresets;
 
 	// Used by UI customization 
-	FLinearColorRamp GreyScaleColorRamp;
 	FLinearColorRamp WhiteColorRamp;
 
 	UPROPERTY()
 	bool bShowValues = false;
+
+	UPROPERTY()
+	bool bHideZeroValues = true;
 
 	UPROPERTY()
 	bool bShowValuesOnlySelected = false;
@@ -248,6 +265,12 @@ struct FMeshVertexAttributePaintToolDisplayProperties
 
 	UPROPERTY()
 	int32 ValueFontSize = 10;
+
+	UPROPERTY()
+	int32 ValueDecimals = 2;
+
+	UPROPERTY()
+	bool bShowValuesAtFullPrecision = false;
 
 	/** Should mesh boundary edges be shown */
 	UPROPERTY()
@@ -570,7 +593,6 @@ public:
 	UE_API virtual void SetFocusInViewport() const;
 
 public:
-	static UE_API FInputChord GreyscaleDisplayInputChord;
 	static UE_API FInputChord ColorMapDisplayInputChord;
 	static UE_API FInputChord MaterialColorDisplayInputChord;
 

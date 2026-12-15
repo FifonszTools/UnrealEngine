@@ -35,7 +35,6 @@ namespace UE::MeshVertexAttributePaintToolBase
 		void AddEditingModeRow(IDetailCategoryBuilder& EditModeCategory) const;
 		void AddColorModeRow(IDetailCategoryBuilder& EditModeCategory) const;
 		void AddColorRampRow(IDetailCategoryBuilder& EditModeCategory) const;
-		TSharedRef<SWidget> BuildColorRampMenu() const;
 		void AddValuesDisplayRows(IDetailCategoryBuilder& EditModeCategory) const;
 
 		void AddBrushUI(IDetailLayoutBuilder& DetailBuilder) const;

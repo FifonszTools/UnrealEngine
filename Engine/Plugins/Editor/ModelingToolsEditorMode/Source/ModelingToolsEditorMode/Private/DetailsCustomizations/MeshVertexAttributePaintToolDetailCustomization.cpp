@@ -9,6 +9,8 @@
 #include "DetailLayoutBuilder.h"
 #include "DetailWidgetRow.h"
 #include "SColorGradientEditor.h"
+#include "Curves/ColorRampPresets.h"
+#include "PaintedValueDisplay.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SSegmentedControl.h"
@@ -162,7 +164,7 @@ namespace UE::MeshVertexAttributePaintToolBase
 				SNew(SSegmentedControl<EMeshVertexAttributePaintToolColorMode>)
 				.Value_Lambda([this]()
 					{
-						return ToolProperties.IsValid() ? ToolProperties->DisplayProperties.ColorMode : EMeshVertexAttributePaintToolColorMode::Greyscale;
+						return ToolProperties.IsValid() ? ToolProperties->DisplayProperties.ColorMode : EMeshVertexAttributePaintToolColorMode::Ramp;
 					})
 				.OnValueChanged_Lambda([this](EMeshVertexAttributePaintToolColorMode Mode)
 					{
@@ -171,9 +173,6 @@ namespace UE::MeshVertexAttributePaintToolBase
 							Tool->SetColorMode(Mode);
 						}
 					})
-				+ SSegmentedControl<EMeshVertexAttributePaintToolColorMode>::Slot(EMeshVertexAttributePaintToolColorMode::Greyscale)
-				.Text(LOCTEXT("GreyscaleMode", "Greyscale"))
-				.ToolTipWidget(MakeTooltipWithShortcut(LOCTEXT("GreyscaleModeTooltip", "Displays values by blending from black (0) to white (1)."), UMeshVertexAttributePaintToolBase::GreyscaleDisplayInputChord))
 				+ SSegmentedControl<EMeshVertexAttributePaintToolColorMode>::Slot(EMeshVertexAttributePaintToolColorMode::Ramp)
 				.Text(LOCTEXT("RampMode", "Ramp"))
 				.ToolTipWidget(MakeTooltipWithShortcut(LOCTEXT("RampModeModeTooltip", "Values are mapped to the custom color ramp with 0 being the left most color of the ramp and 1 the right most color."), UMeshVertexAttributePaintToolBase::ColorMapDisplayInputChord))
@@ -186,168 +185,6 @@ namespace UE::MeshVertexAttributePaintToolBase
 
 	///////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-
-	TSharedRef<SWidget> FVertexAttributePaintToolDetailCustomization::BuildColorRampMenu() const
-	{
-		const bool bShouldCloseWindowAfterMenuSelection = true;
-		const bool bCloseSelfOnly = true;
-		const bool bSearchable = false;
-		FMenuBuilder MenuBuilder(true, nullptr, nullptr, bCloseSelfOnly, &FCoreStyle::Get(), bSearchable);
-
-		MenuBuilder.BeginSection(NAME_None, LOCTEXT("ColorRampOperations", "Color Ramp"));
-		{
-			MenuBuilder.AddMenuEntry
-			(
-				LOCTEXT("ColorRamp_ResetToDefault_Label", "Reset to default"),
-				LOCTEXT("ColorRamp_ResetToDefault_Tooltip", "Reset the ramp to its default"),
-				FSlateIcon(),
-				FUIAction(
-					FExecuteAction::CreateLambda([WeakToolProperties = ToolProperties]()
-						{
-							if (TStrongObjectPtr<UMeshVertexAttributePaintToolProperties> ToolProperties = WeakToolProperties.Pin())
-							{
-								ToolProperties->ResetColorRamp();
-								ToolProperties->SaveConfig();
-
-								FPropertyChangedEvent PropertyChangedEvent(FMeshVertexAttributePaintToolDisplayProperties::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FMeshVertexAttributePaintToolDisplayProperties, ColorRamp)));
-								ToolProperties->PostEditChangeProperty(PropertyChangedEvent);
-							}
-						}),
-					FCanExecuteAction()
-				)
-			);
-
-			MenuBuilder.AddMenuEntry
-			(
-				LOCTEXT("ColorRamp_AddToPresets_Label", "Add to presets"),
-				LOCTEXT("ColorRamp_AddToPresets_Tooltip", "Add current ramp to presets"),
-				FSlateIcon(),
-				FUIAction(
-					FExecuteAction::CreateLambda([WeakToolProperties = ToolProperties]()
-						{
-							if (TStrongObjectPtr<UMeshVertexAttributePaintToolProperties> ToolProperties = WeakToolProperties.Pin())
-							{
-								ToolProperties->DisplayProperties.ColorRampPresets.Add(ToolProperties->DisplayProperties.ColorRamp);
-								ToolProperties->SaveConfig();
-
-								FPropertyChangedEvent PropertyChangedEvent(FMeshVertexAttributePaintToolDisplayProperties::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FMeshVertexAttributePaintToolDisplayProperties, ColorRamp)));
-								ToolProperties->PostEditChangeProperty(PropertyChangedEvent);
-							}
-						}),
-					FCanExecuteAction()
-				)
-			);
-		}
-		MenuBuilder.EndSection();
-
-		auto MakeColorRampPresetWidget =
-			[WeakToolProperties = ToolProperties](int32 PresetIndex)
-			{
-				TSharedRef<SColorGradientEditor> GradientEditor = SNew(SColorGradientEditor)
-					.ViewMinInput(0.0f)
-					.ViewMaxInput(1.0f)
-					.ClampStopsToViewRange(true)
-					.DrawColorAndAlphaSeparate(false)
-					.IsEditingEnabled(false)
-					.HideStops(true)
-					.DesiredSizeOverride(FVector2D{ 256, 32 })
-					;
-
-				if (TStrongObjectPtr<UMeshVertexAttributePaintToolProperties> ToolProperties = WeakToolProperties.Pin())
-				{
-					GradientEditor->SetCurveOwner(&ToolProperties->DisplayProperties.ColorRampPresets[PresetIndex]);
-				}
-
-				return SNew(SButton)
-					.HAlign(HAlign_Center)
-					.VAlign(VAlign_Center)
-					.OnClicked_Lambda(
-					[WeakToolProperties, PresetIndex]()
-					{
-						if (TStrongObjectPtr<UMeshVertexAttributePaintToolProperties> ToolProperties = WeakToolProperties.Pin())
-						{
-							if (ToolProperties->DisplayProperties.ColorRampPresets.IsValidIndex(PresetIndex))
-							{
-								ToolProperties->DisplayProperties.ColorRamp.SetFrom(ToolProperties->DisplayProperties.ColorRampPresets[PresetIndex]);
-								ToolProperties->SaveConfig();
-
-								FPropertyChangedEvent PropertyChangedEvent(FMeshVertexAttributePaintToolDisplayProperties::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FMeshVertexAttributePaintToolDisplayProperties, ColorRamp)));
-								ToolProperties->PostEditChangeProperty(PropertyChangedEvent);
-
-								FSlateApplication::Get().DismissAllMenus();
-							}
-						}
-						return FReply::Handled();
-					})
-					[
-						GradientEditor
-					]
-					;
-			};
-
-		auto MakeColorRampPresetButton =
-			[WeakToolProperties = ToolProperties](int32 PresetIndex)
-			{
-				return SNew(SButton)
-					.HAlign(HAlign_Center)
-					.VAlign(VAlign_Center)
-					.ToolTipText(LOCTEXT("ColorRamp_PresetDelete_Tooltip", "Delete this preset from preset list."))
-					.OnClicked_Lambda(
-					[WeakToolProperties, PresetIndex]()
-					{
-						if (TStrongObjectPtr<UMeshVertexAttributePaintToolProperties> ToolProperties = WeakToolProperties.Pin())
-						{
-							if (ToolProperties->DisplayProperties.ColorRampPresets.IsValidIndex(PresetIndex))
-							{
-								ToolProperties->DisplayProperties.ColorRampPresets.RemoveAt(PresetIndex);
-								FPropertyChangedEvent PropertyChangedEvent(FMeshVertexAttributePaintToolDisplayProperties::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FMeshVertexAttributePaintToolDisplayProperties, ColorRamp)));
-								ToolProperties->PostEditChangeProperty(PropertyChangedEvent);
-								ToolProperties->SaveConfig();
-
-								FSlateApplication::Get().DismissAllMenus();
-							}
-						}
-						return FReply::Handled();
-					})
-					[
-						SNew(SImage)
-						.ColorAndOpacity(FSlateColor::UseForeground())
-						.Image(FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Delete").GetIcon())
-						//.DesiredSizeOverride(FVector2D(24.0, 24.f))
-					]
-					;
-			};
-
-		MenuBuilder.BeginSection(NAME_None, LOCTEXT("ColorRampPreset", "Presets"));
-		{
-			const int32 NumPresets = ToolProperties->DisplayProperties.ColorRampPresets.Num();
-			for (int32 PresetIndex = 0; PresetIndex < NumPresets; ++PresetIndex)
-			{
-				TSharedRef<SWidget> ColorRampPresetWidget = MakeColorRampPresetWidget(PresetIndex);
-				TSharedRef<SWidget> ColorRampPresetButton = MakeColorRampPresetButton(PresetIndex);
-
-				TSharedRef<SWidget> ColorRampPresetCombinedWidget =
-					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot()
-					.Padding(2.f)
-					.AutoWidth()
-					[
-						ColorRampPresetWidget
-					]
-					+ SHorizontalBox::Slot()
-					.Padding(2.f)
-					.AutoWidth()
-					[
-						ColorRampPresetButton
-					];
-	
-				MenuBuilder.AddWidget(ColorRampPresetCombinedWidget, FText::GetEmpty());
-			}
-		}
-		MenuBuilder.EndSection();
-
-		return MenuBuilder.MakeWidget();
-	}
 
 	void FVertexAttributePaintToolDetailCustomization::AddColorRampRow(IDetailCategoryBuilder& EditModeCategory) const
 	{
@@ -363,6 +200,8 @@ namespace UE::MeshVertexAttributePaintToolBase
 					.ViewMaxInput(1.0f)
 					.ClampStopsToViewRange(true)
 					.DrawColorAndAlphaSeparate(false)
+					.WithAlphaChannel(false)
+					.DefaultPreset(ColorMode == EMeshVertexAttributePaintToolColorMode::Ramp ? FName(UE::ColorRampPresets::Names::WeightMap) : NAME_None)
 					.IsEditingEnabled_Lambda([ToolProperties, ColorMode]()
 						{
 							// Only the ramp one is editable 
@@ -382,30 +221,10 @@ namespace UE::MeshVertexAttributePaintToolBase
 				return GradientEditor;
 			};
 
-		auto MakeColorRampOptionMenuWidget = [this](TWeakObjectPtr<UMeshVertexAttributePaintToolProperties> WeakToolProperties)
-		{
-			return SNew(SComboButton)
-				.ComboButtonStyle(&FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("SimpleComboButtonWithIcon"))
-				.ForegroundColor(FSlateColor::UseStyle())
-				.ToolTipText(LOCTEXT("ColorRampOptionMenuToolTip", "Color Ramp Options Menu"))
-				.OnGetMenuContent(this, &FVertexAttributePaintToolDetailCustomization::BuildColorRampMenu)
-				.Visibility_Lambda([WeakToolProperties]()
-					{
-						return (WeakToolProperties.IsValid() && (WeakToolProperties->DisplayProperties.ColorMode == EMeshVertexAttributePaintToolColorMode::Ramp))
-							? EVisibility::Visible
-							: EVisibility::Collapsed;
-					});
-		};
-
 		if (ToolProperties.IsValid())
 		{
-			TSharedRef<SColorGradientEditor> GreyScaleRampWidget =
-				MakeColorRampWidget(EMeshVertexAttributePaintToolColorMode::Greyscale, &ToolProperties->DisplayProperties.GreyScaleColorRamp, ToolProperties);
-
 			TSharedRef<SColorGradientEditor> CustomRampWidget =
 				MakeColorRampWidget(EMeshVertexAttributePaintToolColorMode::Ramp, &ToolProperties->DisplayProperties.ColorRamp, ToolProperties);
-
-			TSharedRef<SComboButton> CustomRampWidgetOptionMenu = MakeColorRampOptionMenuWidget(ToolProperties);
 
 			TSharedRef<SColorGradientEditor> MaterialRampWidget =
 				MakeColorRampWidget(EMeshVertexAttributePaintToolColorMode::FullMaterial, &ToolProperties->DisplayProperties.WhiteColorRamp, ToolProperties);
@@ -417,23 +236,10 @@ namespace UE::MeshVertexAttributePaintToolBase
 				+ SVerticalBox::Slot()
 				.AutoHeight()
 				[
-					GreyScaleRampWidget
-				]
-				+ SVerticalBox::Slot()
-				.AutoHeight()
-				[
-					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot()
+					SNew(SBox)
 					.Padding(2.f)
-					.FillWidth(1.0f)
 					[
 						CustomRampWidget
-					]
-					+ SHorizontalBox::Slot()
-					.Padding(2.f)
-					.AutoWidth()
-					[
-						CustomRampWidgetOptionMenu
 					]
 				]
 				+ SVerticalBox::Slot()
@@ -468,6 +274,39 @@ namespace UE::MeshVertexAttributePaintToolBase
 							if (ToolProperties.IsValid())
 							{
 								ToolProperties->DisplayProperties.bShowValues = (InCheckBoxState == ECheckBoxState::Checked);
+								if (Tool.IsValid())
+								{
+									Tool->SetFocusInViewport();
+								}
+							}
+						})
+			];
+
+		MeshDisplayCategory.AddCustomRow(LOCTEXT("ValuesDisplay_HideZeroValues_Row", "Values Display - Hide Zero Values"), false)
+			.NameContent()
+			[
+				SNew(STextBlock)
+					.Text(LOCTEXT("ValuesDisplay_HideZeroValues_Label", "Hide Zero Values"))
+					.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+					.ToolTipText(LOCTEXT("ValuesDisplay_HideZeroValues_Tooltip", "Leave out vertices whose painted value is 0"))
+			]
+			.ValueContent()
+			[
+				SNew(SCheckBox)
+					.IsEnabled_Lambda([ToolProperties = ToolProperties]()
+						{
+							return (ToolProperties.IsValid() && ToolProperties->DisplayProperties.bShowValues);
+						})
+					.IsChecked_Lambda([ToolProperties = ToolProperties]()
+						{
+							const bool bIsChecked = (ToolProperties.IsValid() && ToolProperties->DisplayProperties.bHideZeroValues);
+							return bIsChecked ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+						})
+					.OnCheckStateChanged_Lambda([Tool = Tool, ToolProperties = ToolProperties](ECheckBoxState InCheckBoxState)
+						{
+							if (ToolProperties.IsValid())
+							{
+								ToolProperties->DisplayProperties.bHideZeroValues = (InCheckBoxState == ECheckBoxState::Checked);
 								if (Tool.IsValid())
 								{
 									Tool->SetFocusInViewport();
@@ -597,6 +436,70 @@ namespace UE::MeshVertexAttributePaintToolBase
 								ToolProperties->DisplayProperties.ValueFontSize= Value;
 							}
 						})
+			];
+
+		MeshDisplayCategory.AddCustomRow(LOCTEXT("ValuesDisplay_Decimals_Row", "Values Display - Decimals"), false)
+			.NameContent()
+			[
+				SNew(STextBlock)
+					.Text(LOCTEXT("ValuesDisplay_Decimals_Label", "Decimals"))
+					.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+					.ToolTipText(LOCTEXT("ValuesDisplay_Decimals_Tooltip", "How many decimals to show for each value. Check All to show every value with as many decimals as it needs, which can crowd the viewport."))
+			]
+			.ValueContent()
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.0f)
+				.VAlign(VAlign_Center)
+				.Padding(FMargin(0.0f, 0.0f, 6.0f, 0.0f))
+				[
+					SNew(SNumericEntryBox<int32>)
+						.MinValue(0)
+						.MaxValue(9)
+						.IsEnabled_Lambda([ToolProperties = ToolProperties]()
+							{
+								return ToolProperties.IsValid() && ToolProperties->DisplayProperties.bShowValues && !ToolProperties->DisplayProperties.bShowValuesAtFullPrecision;
+							})
+						.Value_Lambda([ToolProperties = ToolProperties]()
+							{
+								return ToolProperties.IsValid() ? ToolProperties->DisplayProperties.ValueDecimals : 2;
+							})
+						.OnValueChanged_Lambda([ToolProperties = ToolProperties](int32 Value)
+							{
+								if (ToolProperties.IsValid())
+								{
+									ToolProperties->DisplayProperties.ValueDecimals = FMath::Clamp(Value, 0, 9);
+								}
+							})
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				[
+					SNew(SCheckBox)
+						.IsEnabled_Lambda([ToolProperties = ToolProperties]()
+							{
+								return ToolProperties.IsValid() && ToolProperties->DisplayProperties.bShowValues;
+							})
+						.ToolTipText(LOCTEXT("ValuesDisplay_AllDecimals_Tooltip", "Show every value with as many decimals as it needs"))
+						.IsChecked_Lambda([ToolProperties = ToolProperties]()
+							{
+								return (ToolProperties.IsValid() && ToolProperties->DisplayProperties.bShowValuesAtFullPrecision) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+							})
+						.OnCheckStateChanged_Lambda([ToolProperties = ToolProperties](ECheckBoxState InCheckBoxState)
+							{
+								if (ToolProperties.IsValid())
+								{
+									ToolProperties->DisplayProperties.bShowValuesAtFullPrecision = (InCheckBoxState == ECheckBoxState::Checked);
+								}
+							})
+						[
+							SNew(STextBlock)
+								.Text(LOCTEXT("ValuesDisplay_AllDecimals_Label", "All"))
+								.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+						]
+				]
 			];
 	}
 
@@ -1032,13 +935,46 @@ namespace UE::MeshVertexAttributePaintToolBase
 			]
 			.ValueContent()
 			[
-				SNew(STextBlock)
-					.Justification(ETextJustify::Left)
-					.IsEnabled(false)
-					.Text_Lambda([this]()
-						{
-							return FText::AsNumber(ToolProperties.IsValid() ? ToolProperties->BrushProperties.ValueAtBrush: 1.f);
-						})
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(FMargin(0.0f, 0.0f, 6.0f, 0.0f))
+				[
+					SNew(SCheckBox)
+						.Visibility_Lambda([Tool = Tool]()
+							{
+								return (Tool.IsValid() && Tool->IsInBrushMode()) ? EVisibility::Visible : EVisibility::Collapsed;
+							})
+						.ToolTipText(LOCTEXT("ShowValueAtBrushInViewportTooltip", "Show the value at the brush in the viewport too"))
+						.IsChecked_Lambda([ToolProperties = ToolProperties]()
+							{
+								return (ToolProperties.IsValid() && ToolProperties->BrushProperties.bShowValueAtBrushInViewport) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+							})
+						.OnCheckStateChanged_Lambda([Tool = Tool, ToolProperties = ToolProperties](ECheckBoxState InCheckBoxState)
+							{
+								if (ToolProperties.IsValid())
+								{
+									ToolProperties->BrushProperties.bShowValueAtBrushInViewport = (InCheckBoxState == ECheckBoxState::Checked);
+									if (Tool.IsValid())
+									{
+										Tool->SetFocusInViewport();
+									}
+								}
+							})
+				]
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.0f)
+				.VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+						.Justification(ETextJustify::Left)
+						.IsEnabled(false)
+						.Text_Lambda([this]()
+							{
+								return UE::MeshModelingToolsEditorOnly::FormatPaintedValueAtFullPrecision(ToolProperties.IsValid() ? ToolProperties->BrushProperties.ValueAtBrush : 1.f);
+							})
+				]
 			];
 	}
 
