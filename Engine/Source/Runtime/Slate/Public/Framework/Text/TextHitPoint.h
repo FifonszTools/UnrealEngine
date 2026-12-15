@@ -13,4 +13,6 @@ enum class ETextHitPoint : uint8
 	LeftGutter,
 	/** The hit-point was logically to the right of the text range (the visually right gutter for left-to-right text, the visually left gutter for right-to-left text) */
 	RightGutter,
+	/** There is no text to hit */
+	NoText
 };

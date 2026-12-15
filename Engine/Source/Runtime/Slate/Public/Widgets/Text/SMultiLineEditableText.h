@@ -511,6 +511,21 @@ public:
 	 */
 	SLATE_API void ForceScroll(int32 UserIndex, float ScrollAxisMagnitude);
 
+	/**
+	 *  Convert a local position within the widget to a text location.
+	 *  Points above or below the text are clamped to the first or last line, and the result is always a valid text location.
+	 *  OutHitPoint reports LeftGutter or RightGutter for a point horizontally beside a line (or NoText if the layout has no lines).
+	 */
+	SLATE_API FTextLocation GetTextLocationAt(const FVector2f& InLocalPosition, ETextHitPoint* OutHitPoint = nullptr) const;
+
+	/**
+	 *  Returns the rectangle that the given line covers, including all of its soft-wrapped lines.
+	 *  The rectangle is in the local space of the widget.
+	 *  If the line index is invalid or the line has no runs, nothing is returned.
+	 *  The rectangle may lie outside the widget if the line is scrolled out of view.
+	 */
+	SLATE_API TOptional<FSlateRect> GetTextRectForLine(int32 LineNumber) const;
+
 protected:
 	/** Synchronize the text style currently set (including from overrides) and update the text layout if required */
 	SLATE_API void SynchronizeTextStyle();

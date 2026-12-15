@@ -3613,6 +3613,10 @@ FTextLocation FTextLayout::GetTextLocationAt( const FVector2D& Relative, ETextHi
 {
 	if (LineModels.IsEmpty())
 	{
+		if (OutHitPoint)
+		{
+			*OutHitPoint = ETextHitPoint::NoText;
+		}
 		return FTextLocation(0,0);
 	}
 

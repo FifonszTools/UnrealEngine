@@ -3160,6 +3160,55 @@ FTextLocation FSlateEditableTextLayout::GetCursorLocation() const
 	return CursorInfo.GetCursorInteractionLocation();
 }
 
+FTextLocation FSlateEditableTextLayout::GetTextLocationAt(const FVector2f& InLocalPosition, ETextHitPoint* OutHitPoint) const
+{
+	return TextLayout->GetTextLocationAt(FVector2D(InLocalPosition * TextLayout->GetScale()), OutHitPoint);
+}
+
+TOptional<FSlateRect> FSlateEditableTextLayout::GetTextRectForLine(int32 LineNumber) const
+{
+	// A valid line model with no runs produces no line views, which would hit a check inside EnsureLineViewIsCreatedForLineModel.
+	const TArray<FTextLayout::FLineModel>& LineModels = TextLayout->GetLineModels();
+	if (!LineModels.IsValidIndex(LineNumber) || LineModels[LineNumber].Runs.IsEmpty())
+	{
+		return {};
+	}
+
+	// Line views are generated lazily, so go through the layout to make sure the views for this line exist before looking at them.
+	int32 LineViewIndex = TextLayout->GetLineViewIndexForTextLocation(FTextLocation(LineNumber, 0), /*bPerformInclusiveBoundsCheck*/ false);
+
+	const TArray<FTextLayout::FLineView>& LineViews = TextLayout->GetLineViews();
+
+	FSlateRect TextBlockRect;
+	for (; LineViewIndex < LineViews.Num(); ++LineViewIndex)
+	{
+		const FTextLayout::FLineView& LineView = LineViews[LineViewIndex];
+		if (LineView.ModelIndex != LineNumber)
+		{
+			break;
+		}
+		const FVector2f LinePos{TextLayout->GetLineViewHorizontalDisplayOffset(LineView), LineView.OffsetY + TextLayout->GetVerticalDisplayOffset()};
+		const FSlateRect LineViewRect{LinePos.X, LinePos.Y, LinePos.X + LineView.Size.X, LinePos.Y + LineView.Size.Y};
+
+		if (TextBlockRect.IsValid() && LineViewRect.IsValid())
+		{
+			TextBlockRect = TextBlockRect.Expand(LineViewRect);
+		}
+		else
+		{
+			TextBlockRect = LineViewRect;
+		}
+	}
+
+	if (TextBlockRect.IsValid())
+	{
+		// The line views are laid out at the layout's scale, so that is the scale to remove to get back to local widget space.
+		return (1.0f / TextLayout->GetScale()) * TextBlockRect;
+	}
+
+	return {};
+}
+
 FTextLocation FSlateEditableTextLayout::TranslatedLocation(const FTextLocation& Location, int8 Direction) const
 {
 	if (TextLayout->IsEmpty())

@@ -682,6 +682,16 @@ void SMultiLineEditableText::ForceScroll(int32 UserIndex, float ScrollAxisMagnit
 	OnMouseWheel(CachedGeom, FPointerEvent(UserIndex, 0, ScrollPos, ScrollPos, PressedKeys, EKeys::Invalid, ScrollAxisMagnitude, FModifierKeysState()));
 }
 
+FTextLocation SMultiLineEditableText::GetTextLocationAt(const FVector2f& InLocalPosition, ETextHitPoint* OutHitPoint) const
+{
+	return SlateEditableTextLayout.GetTextLocationAt(InLocalPosition, OutHitPoint);
+}
+
+TOptional<FSlateRect> SMultiLineEditableText::GetTextRectForLine(int32 LineNumber) const
+{
+	return SlateEditableTextLayout.GetTextRectForLine(LineNumber);
+}
+
 void SMultiLineEditableText::SynchronizeTextStyle()
 {
 	// Has the style used for this editable text changed?
