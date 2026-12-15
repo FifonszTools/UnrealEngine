@@ -1455,6 +1455,27 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			}
 		});
 
+		It(TEXT("CreateMetaSoundSource gives On Play a canvas node that names it as its member"), [this]()
+		{
+			UMetaSoundSource* Source = nullptr;
+			ExpectNoRaise([this, &Source]() { Source = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundSource(CreateFolder, MakeCreateAssetName())); });
+			if (!TestNotNull(TEXT("Created Source"), Source))
+			{
+				return;
+			}
+			TArray<FMetaSoundNodeInstance> Nodes;
+			ExpectNoRaise([this, Source, &Nodes]() { Nodes = UMetaSoundEditorSubsystem::GetNodes(Source, DefaultPage); });
+			const FMetaSoundNodeInstance* OnPlayTemplate = Nodes.FindByPredicate([](const FMetaSoundNodeInstance& Node)
+			{
+				return Node.ClassName == Metasound::Frontend::FInputNodeTemplate::ClassName;
+			});
+			if (TestNotNull(TEXT("On Play canvas node"), OnPlayTemplate))
+			{
+				TestEqual(TEXT("Member name"), OnPlayTemplate->MemberName, FName("UE.Source.OnPlay"));
+				TestTrue(TEXT("Ref is generated from the class name"), OnPlayTemplate->Ref.StartsWith(TEXT("Input_")));
+			}
+		});
+
 		It(TEXT("CreateMetaSoundPatch creates a Patch asset"), [this]()
 		{
 			const FString AssetName = MakeCreateAssetName();
@@ -3631,6 +3652,18 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			{
 				return Edge.FromNode == InputName.ToString() && Edge.ToNode == Placed.Ref;
 			}));
+		});
+
+		It(TEXT("AddGraphInputNode returns a node that names its input as its member and keeps a generated ref"), [this]()
+		{
+			const FMetaSoundNodeInstance Placed = AddGraphInputNode(InputName);
+			TestEqual(TEXT("Returned member name"), Placed.MemberName, InputName);
+			TestTrue(TEXT("Ref is generated from the class name"), Placed.Ref.StartsWith(TEXT("Input_")));
+			const TArray<FMetaSoundNodeInstance> Nodes = GetNodes();
+			if (const FMetaSoundNodeInstance* Listed = FindListed(Nodes, Placed.NodeID); TestNotNull(TEXT("Listed"), Listed))
+			{
+				TestEqual(TEXT("Listed member name"), Listed->MemberName, InputName);
+			}
 		});
 
 		It(TEXT("AddGraphInputNode adds another node each call, at another position"), [this]()

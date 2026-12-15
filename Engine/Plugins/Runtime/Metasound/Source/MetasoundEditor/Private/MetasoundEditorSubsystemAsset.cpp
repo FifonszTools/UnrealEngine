@@ -882,6 +882,15 @@ namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private
 				}
 				else
 				{
+					if (Entry.ClassName == Metasound::Frontend::FInputNodeTemplate::ClassName && Node->Interface.Inputs.Num() == 1)
+					{
+						const FMetasoundFrontendNode* InputNode = nullptr;
+						DocBuilder.FindNodeOutputConnectedToNodeInput(Entry.NodeID, Node->Interface.Inputs[0].VertexID, &InputNode, &PageID);
+						if (InputNode)
+						{
+							Entry.MemberName = InputNode->Name;
+						}
+					}
 					Prefixes.Add(ClassRefPrefix(Entry.ClassName));
 				}
 			}
