@@ -165,7 +165,7 @@ public:
 public:
 
 	// Internal API.
-	void AddReferencedObjects(FReferenceCollector& Collector);
+	GAMEPLAYCAMERAS_API void AddReferencedObjects(FReferenceCollector& Collector);
 
 	void OnEndCameraSystemUpdate();
 
