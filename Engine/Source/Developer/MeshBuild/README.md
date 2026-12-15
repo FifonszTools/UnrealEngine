@@ -20,6 +20,10 @@ skinned meshes later: the skeletal mesh builder moves here the same way as the s
   that selects one. The MeshReductionInterface module implements the manager. `UE::MeshBuild::FindStaticMeshReduction`
   returns the static mesh reduction, or null when that module isn't in the program, which makes reduction inactive.
 - `FOverlappingThresholds` and the `PointsEqual`, `NormalsEqual` and `UVsEqual` helpers (MeshBuild.h).
+- `Nanite::CorrectFallbackSettings` and `Nanite::InheritAssemblySettings` (NaniteHelper.h): the Nanite settings that
+  static and skeletal mesh builds use, after the fallback target is resolved and assembly parts inherit their parent's.
+  Tests/NaniteHelperTests.cpp pins the inherited settings. `CorrectFallbackSettings` needs the r.Nanite.Builder.*
+  console variables, which NaniteBuilder registers when it loads.
 
 ## Not here yet
 The derived data key and the render data cache still take UStaticMesh and FStaticMeshRenderData, which are in Engine.

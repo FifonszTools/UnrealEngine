@@ -5,10 +5,14 @@
 #include "CoreMinimal.h"
 #include "CoreTypes.h"
 
+#define UE_API MESHBUILD_API
+
 struct FMeshNaniteSettings;
 
 namespace Nanite
 {
-	MESHBUILDERCOMMON_API void CorrectFallbackSettings(FMeshNaniteSettings& NaniteSettings, int32 NumTris, bool bIsAssembly, bool bIsRayTracing);
-	MESHBUILDERCOMMON_API void InheritAssemblySettings(FMeshNaniteSettings& PartMeshSettings, const FMeshNaniteSettings& AssemblyMeshSettings);
+	UE_API void CorrectFallbackSettings(FMeshNaniteSettings& NaniteSettings, int32 NumTris, bool bIsAssembly, bool bIsRayTracing);
+	UE_API void InheritAssemblySettings(FMeshNaniteSettings& PartMeshSettings, const FMeshNaniteSettings& AssemblyMeshSettings);
 }
+
+#undef UE_API
