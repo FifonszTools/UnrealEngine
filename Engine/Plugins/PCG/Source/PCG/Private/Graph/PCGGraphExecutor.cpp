@@ -598,6 +598,29 @@ TSet<IPCGGraphExecutionSource*> FPCGGraphExecutor::Cancel(TFunctionRef<bool(TWea
 		}
 	}
 
+	// Another thread can be moving a task from Tasks to ReadyTasks. The task is in neither while it moves, so wait for the move to finish before looking at ReadyTasks.
+	auto WaitForTasksBecomingReady = [this]()
+	{
+		while (NewReadyTaskCount > 0)
+		{
+			FPlatformProcess::YieldThread();
+		}
+	};
+
+	// Check tasks waiting on their inputs.
+	{
+		PCG::TScopeLock ScopeLock(TasksLock);
+		for (const TPair<FPCGTaskId, FPCGGraphTask>& WaitingTask : Tasks)
+		{
+			if (CancelFilter(WaitingTask.Value.ExecutionSource))
+			{
+				CancelledExecutionSources.Add(WaitingTask.Value.ExecutionSource.Get());
+			}
+		}
+	}
+
+	WaitForTasksBecomingReady();
+
 	{
 		// Visit ready tasks
 		PCG::TScopeLock ScopeLock(LiveTasksLock);
@@ -755,6 +778,38 @@ TSet<IPCGGraphExecutionSource*> FPCGGraphExecutor::Cancel(TFunctionRef<bool(TWea
 
 				bStableCancellationSet &= !CancelNextTasks(ActiveTask->NodeId, CancelledExecutionSources);
 			}
+		}
+
+		// Remove from tasks waiting on their inputs
+		{
+			TArray<FPCGGraphTask> CancelledWaitingTasks;
+			{
+				PCG::TScopeLock ScopeLock(TasksLock);
+				for (auto TaskIt = Tasks.CreateIterator(); TaskIt; ++TaskIt)
+				{
+					FPCGGraphTask& Task = TaskIt.Value();
+					IPCGGraphExecutionSource* TaskExecutionSource = Task.ExecutionSource.Get();
+
+					if (TaskExecutionSource && CancelledExecutionSources.Contains(TaskExecutionSource))
+					{
+						RemoveTaskFromInputSuccessorsNoLock(Task.NodeId, Task.Inputs);
+						CancelledWaitingTasks.Add(MoveTemp(Task));
+						TaskIt.RemoveCurrent();
+					}
+				}
+			}
+
+			for (FPCGGraphTask& CancelledWaitingTask : CancelledWaitingTasks)
+			{
+				if (CancelledWaitingTask.Element)
+				{
+					CancelledWaitingTask.Element->Abort(CancelledWaitingTask.Context);
+				}
+
+				bStableCancellationSet &= !CancelNextTasks(CancelledWaitingTask.NodeId, CancelledExecutionSources);
+			}
+
+			WaitForTasksBecomingReady();
 		}
 
 		// Remove from ready tasks
@@ -2455,9 +2510,11 @@ bool FPCGGraphExecutor::CancelNextTasks(FPCGTaskId CancelledTask, TSet<IPCGGraph
 			{
 				if (FPCGGraphTask* Task = Tasks.Find(Successor))
 				{
-					if (!OutCancelledExecutionSources.Contains(Task->ExecutionSource.Get()))
+					// Never add a null source: it would cancel every task that has no execution source.
+					IPCGGraphExecutionSource* SuccessorExecutionSource = Task->ExecutionSource.Get();
+					if (SuccessorExecutionSource && !OutCancelledExecutionSources.Contains(SuccessorExecutionSource))
 					{
-						OutCancelledExecutionSources.Add(Task->ExecutionSource.Get());
+						OutCancelledExecutionSources.Add(SuccessorExecutionSource);
 						bNewCancellations = true;
 					}
 
