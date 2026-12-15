@@ -46,6 +46,39 @@ static LONG WINAPI FuelCrashHandler(EXCEPTION_POINTERS* ExceptionInfo)
 	// file is removed through them) and flushes the log
 	if (GError)
 	{
+		// HandleError logs GErrorHist as the critical error, and it is the engine's crash handler, not installed here,
+		// that adds the exception and the callstack to it. A fatal error has already put its message there; any other
+		// exception arrives with it empty.
+		if (GErrorHist[0] == TEXT('\0'))
+		{
+			const EXCEPTION_RECORD* ExceptionRecord = ExceptionInfo->ExceptionRecord;
+			if (ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && ExceptionRecord->NumberParameters >= 2)
+			{
+				const ULONG_PTR AccessType = ExceptionRecord->ExceptionInformation[0];
+				const TCHAR* Access = TEXT("accessing");
+				if (AccessType == 0)
+				{
+					Access = TEXT("reading");
+				}
+				else if (AccessType == 1)
+				{
+					Access = TEXT("writing");
+				}
+				else if (AccessType == 8)
+				{
+					Access = TEXT("executing");
+				}
+				FCString::Snprintf(GErrorHist, UE_ARRAY_COUNT(GErrorHist),
+					TEXT("Unhandled Exception: EXCEPTION_ACCESS_VIOLATION %s address 0x%016llx\r\n\r\n"), Access,
+					(uint64)ExceptionRecord->ExceptionInformation[1]);
+			}
+			else
+			{
+				FCString::Snprintf(GErrorHist, UE_ARRAY_COUNT(GErrorHist), TEXT("Unhandled Exception: 0x%08x\r\n\r\n"),
+					(uint32)ExceptionRecord->ExceptionCode);
+			}
+		}
+		FCString::StrncatTruncateDest(GErrorHist, UE_ARRAY_COUNT(GErrorHist), ANSI_TO_TCHAR(StackTrace));
 		GError->HandleError();
 	}
 	TerminateProcess(GetCurrentProcess(), 3);
