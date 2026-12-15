@@ -24,6 +24,7 @@
 #include "VersePerception.Perception.gen.h"
 #include "VersePerceptionTrace.h"
 #include "VerseStm.h"
+#include "VerseString.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogHearingNoiseBridge, Log, All);
 
@@ -254,6 +255,8 @@ void UHearingNoiseBridge::HandleNoiseEvent(const FAINoiseEvent& Event, UWorld* N
 	// The noise is raised from gameplay code with no content scope, so the instigator's own is set first.
 	UContentScopeRepository* ScopeRepository = UEntityVerseEngineSubsystem::Get()->GetContentScopeRepository();
 	UContentScopeRepository::FScopeGuard AttributionScope(ScopeRepository, ASimulationEntity::GetEntityOwner(InstigatorEntity));
+	// Converted in open code, so the name table is not read inside the transaction.
+	const verse::string NoiseTag = Event.Tag.IsNone() ? verse::string() : FStringToVerseString(Event.Tag.ToString());
 	const AutoRTFM::ETransactionResult AttributionResult = AutoRTFM::Transact([&]
 	{
 		Emitter = InstigatorEntity->GetOrCreateComponentByType<verse::actor_hearing_emitter_component>();
@@ -265,6 +268,7 @@ void UHearingNoiseBridge::HandleNoiseEvent(const FAINoiseEvent& Event, UWorld* N
 			Emitter->ActorNoisePosition.Set(VerseSpatialMath::FromFVector(Event.NoiseLocation), Emitter);
 			// New id, so the hearing data the first detector builds for this noise is reused by the other detectors.
 			Emitter->ActorNoiseId.Set(Emitter->ActorNoiseId.Get() + 1, Emitter);
+			Emitter->ActorNoiseTag.Set(NoiseTag, Emitter);
 		}
 	});
 
@@ -348,9 +352,11 @@ void UHearingNoiseBridge::HandleNoiseEvent(const FAINoiseEvent& Event, UWorld* N
 	}
 
 	// Increment the id again, so a later read, from content or another noise, builds fresh data instead of reusing this noise's.
+	// The tag is emptied too, so a later Verse Emit on this emitter carries no stale tag.
 	AutoRTFM::Transact([Emitter]
 	{
 		Emitter->ActorNoiseId.Set(Emitter->ActorNoiseId.Get() + 1, Emitter);
+		Emitter->ActorNoiseTag.Set(verse::string(), Emitter);
 	});
 
 	if (bTraceNoise)

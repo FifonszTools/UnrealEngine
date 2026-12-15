@@ -50,5 +50,8 @@ namespace verse
 
 		/** Backing store for the Verse `ActorNoiseId`. Incremented before and after each noise is delivered, so its hearing data is only reused during that delivery. */
 		TPtr<int64> ActorNoiseId;
+
+		/** Backing store for the Verse `ActorNoiseTag`: FAINoiseEvent::Tag as text. Written alongside ActorLoudness, emptied after the delivery. */
+		TPtr<string> ActorNoiseTag;
 	};
 }

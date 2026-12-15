@@ -106,6 +106,10 @@ Perception<public> := module:
         # Emitters that only exist to attribute a pulse override this to return false.
         ParticipatesInBroadphase<internal>()<transacts>:logic = true
 
+        # The tag of the engine noise this emitter stands in for, as text. Empty for a sound made in Verse.
+        @available{MinUploadedAtFNVersion := 4430}
+        GetNoiseTag<internal>()<transacts>:string = ""
+
         OnBeginSimulation<override>():void =
             (super:)OnBeginSimulation()
             set Simulating = true
@@ -166,12 +170,18 @@ Perception<public> := module:
         # Incremented by the bridge before and after each noise is delivered, so the hearing data built for it is only reused by the detectors that hear that noise.
         var ActorNoiseId<private><native>:int = 0
 
+        # FAINoiseEvent::Tag of the noise being delivered, as text. Written by the bridge with the loudness and the position, and emptied after the delivery.
+        @available{MinUploadedAtFNVersion := 4430}
+        var ActorNoiseTag<private><native>:string = ""
+
         # The hearing data built for the noise with this id.
         var CachedNoiseData<private>:?tuple(int, hearing_data) = false
 
         # This emitter only attributes a noise to an actor, so it does not register with the broadphase.
         # The bridge finds listeners by querying with the noise's own radius.
         ParticipatesInBroadphase<override>()<transacts>:logic = false
+
+        GetNoiseTag<override>()<transacts>:string = ActorNoiseTag
 
         # Returns the loudness and position the bridge stored. The inherited version describes a Verse-authored
         # emitter, which does not fit a noise raised from the engine.
@@ -486,6 +496,7 @@ Perception<public> := module:
                 DetectedEntity := HearingEmitter.GetRepresentedEntity()
                 DetectionState := State
                 HearingData    := Data
+                Tag            := HearingEmitter.GetNoiseTag()
 
         # Returns the handle that events about HearingEmitter use, creating it on first use.
         GetEmitterHandle<private>(HearingEmitter:hearing_emitter_component)<transacts>:component_handle(hearing_emitter_component) =
@@ -574,6 +585,9 @@ Perception<public> := module:
         Detector<public>:hearing_detector_handle
         @doc("The `hearing_data` from when the detection began. When the detection ends, it is updated to what the emitter reports at that moment. An `Instant` pulse keeps the data it was sent with.")
         var<internal> HearingData<public>:hearing_data
+        @doc("The tag of the engine noise that produced this event, as text. Empty for a sound made in Verse. The engine tag is a name, so compare it without regard to case.")
+        @available{MinUploadedAtFNVersion := 4430}
+        Tag<epic_internal>:string = ""
 
     # Writes a hearing detector's baseline for the Rewind Debugger.
     @available{MinUploadedAtFNVersion := 4430}
