@@ -20,22 +20,21 @@ public class WaterAdvanced : ModuleRules
 		PublicDependencyModuleNames.AddRange(
 			new string[]
 			{
-				"Core"
+				"Core",
+				"CoreUObject",
+				"Engine",
+				"Buoyancy"
 			}
 			);
 			
 		
 		PrivateDependencyModuleNames.AddRange(
 			new string[] {
-				"Core",
-				"CoreUObject",
-				"Engine",
 				"RenderCore",
 				"RHI",
 				"ImageCore",
 				"Niagara",
 				"Water",
-				"Buoyancy",				
 				"DeveloperSettings",
 				"Projects",
 				"GameplayTags",
@@ -50,6 +49,7 @@ public class WaterAdvanced : ModuleRules
 				"TargetPlatform",
 				"DerivedDataCache",
 				"EditorFramework",
+				"Foliage",
 				"UnrealEd",
 				"SlateCore",
 				"Slate"
