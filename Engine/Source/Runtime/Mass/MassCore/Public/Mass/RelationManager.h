@@ -102,6 +102,11 @@ namespace UE::Mass
 		 * The check is batch-local by design, so sequential calls still reparent. It does not detect a whole pair listed twice
 		 * in one batch: the duplicate check is per-pair against already-committed state, and produces a relation instance per
 		 * occurrence rather than the ensure a second call would give.
+		 * The creation runs under an observers lock.
+		 * When this call holds the last reference to it, the release on return can flush the whole Defer() buffer,
+		 * @see FMassEntityManager::GetOrMakeObserversLock, so commands the caller queued before the call may execute before it returns.
+		 * That flush, when it happens, also applies the exclusive-role eviction's destroy;
+		 * otherwise, including while the caller holds an observers lock or a creation context, the destroy stays pending in Defer().
 		 * @return one handle per created pair, in pair order. Pair order reflects the invalid-pair reordering above, so entry i
 		 *         binds Subjects[i] and Objects[i] as the caller's arrays read back after the call, index 0 for a broadcast side.
 		 *         Shorter than the surviving pair count when entity reservation fails part-way, which stops the run and leaves

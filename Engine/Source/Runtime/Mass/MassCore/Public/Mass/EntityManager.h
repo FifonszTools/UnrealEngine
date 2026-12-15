@@ -350,6 +350,10 @@ public:
 	/**
 	 * Fetches the observers lock hosted by FMassObserverManager, creating one if none is active.
 	 * While the lock is alive, observer notifications are buffered and sent out when its last FMassObserverManager::FObserverLock holder goes away.
+	 * If sending them out runs an observer, the release then flushes the whole Defer() buffer, including commands queued before the lock was taken.
+	 * During a command flush the release only appends the observers' commands to Defer(), and that flush runs them in its next round.
+	 * A lock already held when an observer notification starts, and released before that notification ends, is the exception:
+	 * it replays once the outermost notification ends, and leaves the observers' commands for the next flush.
 	 * A lock still held when the manager deinitializes is detached and drops what it buffered.
 	 * Lock observers when an entity is configured through several operations and its observers should run once, after all of them.
 	 *
