@@ -200,7 +200,7 @@ before the capture (a network client slows only once its server's value reaches 
   Realtime.
 - Dilation (default): screenshots at the world's own pace (slowed only by Slomo below 1) with an irregular
   cadence; never judge animation with it.
-- Realtime: encoded live backbuffer (in hardware, or with none in software: mp4_codec_used h264_mf); the only
+- Realtime: encoded live backbuffer (in hardware, or in software with mp4_codec_used vp9); the only
   mode that shows TAA/TSR, GPU particles, motion blur and auto-exposure. Players are filmed on the same engine
   frames, each at the wall clock it began at, so their mp4_frames.jsonl rows join by engine_frame; a frame one
   player's recorder lost has no row there.
@@ -246,11 +246,12 @@ frame (capture.GpuRecorder 0, or a machine without Media Foundation) and whose m
 Ask for the pictures you need:
 - ExtractStills(run, player, frames | times | every with fromSeconds..toSeconds) writes PNGs under <run>/stills;
   MakeContactSheet(run, player, columns, rows, fromSeconds, toSeconds) writes one labelled sheet of a time range.
-  Both take a run folder, a client_<N> folder or an .mp4 (a crash-cut <tag>.partial.mp4 too: its whole fragments,
-  no rows), one player a call, any timing mode, with no game running. Each still and tile carries its frame's row
-  (mp4Frame, engineFrame, the clocks, the whole row as JSON). A time read off a sheet label, given back in times,
-  names that label's frame.
-- Their pixels are decoded H.264 4:2:0: lossy, colour at half resolution. Judge what happened from them; never
+  Both take a run folder, a client_<N> folder or an .mp4, one player a call, any timing mode, with no game running.
+  Each still and tile carries its frame's row (mp4Frame, engineFrame, the clocks, the whole row as JSON).
+  A time read off a sheet label, given back in times, names that label's frame.
+- Both tools use Windows Media Foundation. For software recordings (mp4_codec_used vp9), the machine extracting
+  stills needs a VP9 decoder available to Media Foundation. Recording itself uses libvpx.
+- H.264 and VP9 are lossy with colour at half resolution (4:2:0). Judge what happened from them, never
   compare them pixel for pixel or read an exact colour. Exact pixels: Screenshot while the game runs.
 - With an ok mp4 the manifest's frames[] is empty and frame_timings[] has a row per frame (its file names no file on disk, its
   mp4_frame the frame of the mp4; a Realtime run has no rows, read mp4_frames.jsonl).
@@ -361,16 +362,16 @@ below are in each client's manifest):
   Each Realtime manifest also counts realtime_encoder_dropped_frames (frames the encoder lost; the mp4 lacks them)
   and realtime_encoder_fence_timeouts (frames encoded before their copy was seen complete; each may show part of
   an earlier frame). A few rarely matter; judge from the footage around them. With no hardware encoder the mp4 is
-  encoded in software (mp4_codec_used h264_mf) and frames it could not keep up with count as dropped.
+  encoded in software (mp4_codec_used vp9) and frames it could not keep up with count as dropped.
   A Fixed or Dilation manifest counts capture_readback_waits (frames that waited for the GPU to hand back an earlier
   frame: the run only took longer), capture_readback_longest_wait_ms, and capture_readback_dropped (frames lost,
   listed in missing_frames: still no room after waiting, which counts as a wait too, or every slot held by frames a
   minimized or hidden show-UI window never presented). A run aborted mid-capture lists the frames still being read
   back in missing_frames.
-- An mp4 is written as <tag>.partial.mp4 and renamed <tag>.mp4 once complete. After an editor crash the run has no
-  manifest, but a Realtime partial file plays up to its last complete fragment, about a second before the crash; one
-  cut short in its first second may hold none. With capture.GpuRecorder 0, Fixed and Dilation encode after filming,
-  so a crash while filming leaves only frames.
+- After a crash during live encoding, run `RealtimeRecorder.Recover "<path to tag.mp4.partial>"` in the editor
+  console to keep complete fragments. Pass the recovered <tag>.mp4 directly to the tools if there is no manifest.
+  A crash before the first complete fragment may leave no footage. With capture.GpuRecorder 0, Fixed and Dilation
+  encode after filming, so a crash while filming leaves only frames.
 - A frame an editor viewport drew instead of the game is dropped and listed in missing_frames. A run that ends with
   no frames (and, for Realtime, no mp4) fails with no_frames_delivered: start play first, and stop no sooner than the
   first frame.

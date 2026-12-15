@@ -18,12 +18,13 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
 // Fixed and Dilation captures under capture.GpuRecorder 1, filmed in a world with no viewport: each frame reaches the
-// run's recorder as its viewport's draw would deliver it and is encoded in software, so no GPU is needed.
+// run's recorder as its viewport's draw would deliver it, using a texture upload and the shared VP9 path.
 namespace PlayCheckGpuRecorderTest
 {
 	using namespace PlayCheckCaptureTestHelpers;
 
-	constexpr EAutomationTestFlags Flags = EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter;
+	constexpr EAutomationTestFlags CpuFlags = EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter;
+	constexpr EAutomationTestFlags Flags = CpuFlags | EAutomationTestFlags::NonNullRHI;
 	const FIntPoint FrameSize(Width, Height);
 
 	// A recorder run, unless a test turns it off.
@@ -113,6 +114,7 @@ namespace PlayCheckGpuRecorderTest
 	void CheckMp4HoldsFrames(FAutomationTestBase& Test, const FFilmedRun& Run, const TArray<int32>& Frames, const FIntPoint Size)
 	{
 		const FString& Tag = Run.Result.Tag;
+		Test.TestEqual(TEXT("forced software uses the shared VP9 encoder"), Run.Manifest->GetStringField(TEXT("mp4_codec_used")), FString(TEXT("vp9")));
 		Test.TestEqual(FString::Printf(TEXT("%s: mp4_status"), *Tag), Run.Result.Mp4Status, FString(TEXT("ok")));
 		Test.TestEqual(FString::Printf(TEXT("%s: frames the result counts"), *Tag), Run.Result.FrameCount, Frames.Num());
 		Test.TestEqual(FString::Printf(TEXT("%s: samples in the mp4"), *Tag), ReadPlayCheckMp4Samples(Run.Mp4Path()).Num(), Frames.Num());
@@ -388,7 +390,7 @@ bool FPlayCheckGpuRecorderWaitTimeoutTest::RunTest(const FString& Parameters)
 
 // The recorder is the path a capture takes unless capture.GpuRecorder is turned off.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPlayCheckGpuRecorderDefaultTest,
-	"PlayCheck.GpuRecorder.IsTheDefault", PlayCheckGpuRecorderTest::Flags)
+	"PlayCheck.GpuRecorder.IsTheDefault", PlayCheckGpuRecorderTest::CpuFlags)
 
 bool FPlayCheckGpuRecorderDefaultTest::RunTest(const FString& Parameters)
 {
@@ -542,6 +544,7 @@ bool FPlayCheckGpuRecorderManifestTest::RunTest(const FString& Parameters)
 	// Fields the recorder changes, with the value the recorder run has.
 	const TMap<FString, FString> Changed =
 	{
+		{ TEXT("mp4_codec_used"), TEXT("\"vp9\"") },
 		// One line per mp4 frame, as a Realtime run has.
 		{ TEXT("mp4_frames_path"), TEXT("\"mp4_frames.jsonl\"") },
 		{ TEXT("mp4_frame_count"), FString::FromInt(FrameCount) },
@@ -561,7 +564,12 @@ bool FPlayCheckGpuRecorderManifestTest::RunTest(const FString& Parameters)
 		{ TEXT("capture_encoder_longest_wait_ms"), FString() },
 	};
 	// Present on both with a value of the moment: checked for presence here.
-	const TSet<FString> ChangedPerRun = { TEXT("realtime_first_frame_wall_clock") };
+	const TSet<FString> ChangedPerRun = { TEXT("realtime_first_frame_wall_clock"), TEXT("capture_readback_waits"), TEXT("capture_readback_longest_wait_ms") };
+	const int32 ReadbackWaits = ReadInt(*New.Manifest, TEXT("capture_readback_waits"));
+	const int32 LongestReadbackMs = ReadInt(*New.Manifest, TEXT("capture_readback_longest_wait_ms"));
+	TestTrue(TEXT("staging waits are included in push waits"), ReadbackWaits >= 0 && ReadbackWaits <= ReadInt(*New.Manifest, TEXT("capture_encoder_waits")));
+	TestTrue(TEXT("staging wait duration matches count"), ReadbackWaits == 0 ? LongestReadbackMs == 0 : LongestReadbackMs > 0);
+	TestTrue(TEXT("staging wait fits inside push wait"), LongestReadbackMs <= ReadInt(*New.Manifest, TEXT("capture_encoder_longest_wait_ms")));
 
 	for (const FString& Field : ListFields(*Old.Manifest))
 	{
@@ -722,7 +730,7 @@ bool FPlayCheckPacingFixedStepTest::RunTest(const FString& Parameters)
 // t.OverrideFPS replaces the step a fixed-timestep capture sets: the capture fails when the variable is set under it and
 // is refused while it is set. A Realtime capture is not refused for it.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPlayCheckPacingOverrideFpsTest,
-	"PlayCheck.Pacing.FixedStepRefusesOverrideFps", PlayCheckGpuRecorderTest::Flags)
+	"PlayCheck.Pacing.FixedStepRefusesOverrideFps", PlayCheckGpuRecorderTest::CpuFlags)
 
 bool FPlayCheckPacingOverrideFpsTest::RunTest(const FString& Parameters)
 {
@@ -772,7 +780,7 @@ bool FPlayCheckPacingOverrideFpsTest::RunTest(const FString& Parameters)
 // A capture that sets a pacing takes its path and its rate from it. One that sets none films as its timing always did,
 // names the pacing in its manifest beside timing_mode, and logs once which pacing to set.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPlayCheckPacingTimingMapsTest,
-	"PlayCheck.Pacing.TimingMapsOntoPacing", PlayCheckGpuRecorderTest::Flags)
+	"PlayCheck.Pacing.TimingMapsOntoPacing", PlayCheckGpuRecorderTest::CpuFlags)
 
 bool FPlayCheckPacingTimingMapsTest::RunTest(const FString& Parameters)
 {
@@ -864,7 +872,7 @@ bool FPlayCheckPacingTimingMapsTest::RunTest(const FString& Parameters)
 // A Realtime run's schedule gives every client that asks about an engine frame the same answer and the same time,
 // whenever the client starts asking.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPlayCheckPacingRealtimeScheduleTest,
-	"PlayCheck.Pacing.RealtimeScheduleAnswersEveryClientAlike", PlayCheckGpuRecorderTest::Flags)
+	"PlayCheck.Pacing.RealtimeScheduleAnswersEveryClientAlike", PlayCheckGpuRecorderTest::CpuFlags)
 
 bool FPlayCheckPacingRealtimeScheduleTest::RunTest(const FString& Parameters)
 {

@@ -236,13 +236,11 @@ struct FPlayCheckBurstOptions
 	// 4 s window, counting the request that followed it). Set by FPlayCheckCaptureOptions::ToBurstOptions.
 	int32 StopAfterFrames = 0;
 
-	// Realtime in-engine NVENC->mp4 path (opts.realtime = true). When set, frames are sampled
-	// hitch-free (no FScreenshotRequest, no slomo) -- off each render of the viewport's own target at
-	// Resolution, or off the window's present with bShowUI -- and the hardware encoder's stream is muxed
-	// natively via Media Foundation -- no in-process re-encode.
+	// RealtimeRecorder captures the viewport render target or, with bShowUI, its presented window.
+	// It encodes hardware H.264 or CPU VP9 directly to fragmented MP4.
 	bool bRealtime = false;
 	int32 RecordFps = 30;               // opts.record_fps -- mp4 cadence / encoder feed rate
-	int32 BitrateKbps = 12000;          // opts.bitrate_kbps -- NVENC target bitrate
+	int32 BitrateKbps = 12000;          // opts.bitrate_kbps -- target video bitrate
 };
 
 // What a capture asks of PlayCheck's live input display on this tick (FPlayCheckBurstManager::GetLiveInputDisplayDemand).
@@ -330,7 +328,7 @@ struct FPlayCheckBurstResult
 	FString Mp4Path;              // empty when mp4_status is not "ok"
 	FString Mp4FramesPath;
 	FString Mp4Status;            // "ok" | "failed" | "skipped:no_frames" | "skipped:no_encoder" | "aborted:<reason>"
-	FString Mp4CodecUsed;         // "h264_mf" | "nvenc_h264" | "none"
+	FString Mp4CodecUsed;         // "h264_mf" | "vp9" | "nvenc_h264" | "none"
 	int32 PlaybackFpsUsed = 0;
 	int32 PlaybackFpsRequested = 0;  // 0 if not requested
 	int32 FrameCount = 0;
@@ -554,7 +552,7 @@ struct FPlayCheckFilmedClient
 	// encoder opened or on a screenshot-path run.
 	int32 RealtimeEncoderDroppedFrames = -1;
 	int32 RealtimeEncoderFenceTimeouts = -1;
-	// Whether this client's Realtime mp4 was encoded in software because no hardware encoder exists (mp4_codec_used h264_mf).
+	// Whether this client's Realtime mp4 was encoded in software because no hardware encoder exists (mp4_codec_used vp9).
 	bool bRealtimeSoftwareEncode = false;
 	// Each Realtime still's engine frame, the one it was rendered from, by clean filename, and the engine frame of the last
 	// frame the mp4 holds (-1 for none, or an mp4 that did not come out). They place shot ends, and are kept for every
@@ -783,7 +781,7 @@ public:
 #if WITH_DEV_AUTOMATION_TESTS
 	// Tests only: the frame due from each filmed client of a Fixed or Dilation run arrives as Size pixels from MakePixels,
 	// as its viewport's draw would deliver it, with sentinel world clocks. Returns how many clients had one due.
-	int32 DeliverDueFramesForTest(FIntPoint Size, TFunctionRef<void(const FString& FrameFilename, TArray<FColor>& OutPixels)> MakePixels);
+	int32 DeliverDueFramesForTest(FIntPoint Size, TFunctionRef<void(const FString& FrameFilename, TArray<FColor>& OutPixels)> MakePixels, TSharedPtr<std::atomic<int32>> EncodeDelayMs = nullptr);
 #endif
 
 private:
@@ -924,7 +922,7 @@ private:
 	// cvar per run.
 	void ReassertFrameLimits();
 
-	// Codec label for the manifest/result: a Realtime run's pipeline client's recorder's ("nvenc_h264", or "h264_mf" in
+	// Codec label for the manifest/result: a Realtime run's pipeline client's recorder's ("nvenc_h264", or "vp9" in
 	// software); else Mp4CodecLabelOverride when set; else "h264_mf" once the in-process encode was attempted, else "none".
 	FString ResolveMp4CodecLabel() const;
 

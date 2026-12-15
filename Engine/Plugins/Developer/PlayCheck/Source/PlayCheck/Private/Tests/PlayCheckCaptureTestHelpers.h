@@ -322,7 +322,7 @@ namespace PlayCheckCaptureTestHelpers
 		const FString TagDirectory = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Capture") / Tag);
 		IFileManager::Get().DeleteDirectory(*TagDirectory, /*RequireExists=*/false, /*Tree=*/true);
 		const FScopedConsoleVariable Recorder(TEXT("capture.GpuRecorder"), Spec.bRecorder ? 1 : 0);
-		const FScopedConsoleVariable EncodeDelay(TEXT("capture.GpuRecorderDebugEncodeDelayMs"), Spec.EncodeDelayMs);
+		const auto EncodeDelay = MakeShared<std::atomic<int32>>(Spec.EncodeDelayMs);
 		TArray<TUniquePtr<FScopedTestGameWorld>> TestWorlds;
 		for (const int32 Player : Spec.Players.IsEmpty() ? TArray<int32>({ INDEX_NONE }) : Spec.Players)
 		{
@@ -366,8 +366,11 @@ namespace PlayCheckCaptureTestHelpers
 			Delivered += Manager.DeliverDueFramesForTest(Size, [&Delivered, Size](const FString&, TArray<FColor>& OutPixels)
 			{
 				FillNumberedFrame(Delivered, Size, OutPixels);
-			}) / TestWorlds.Num();
+			}, EncodeDelay) / TestWorlds.Num();
 		}
+		// End the artificial push stall before finalization. An encoder stalled throughout Stop
+		// exercises the recorder's separate shutdown deadline and can lose already accepted frames.
+		EncodeDelay->store(0);
 		Test.TestEqual(FString::Printf(TEXT("%s: frames delivered"), *Tag), Delivered, FrameCount);
 		OutRun.FramePngsWhileFilming = ListFramePngs(TagDirectory);
 		Test.TestTrue(FString::Printf(TEXT("%s: the end is taken"), *Tag), Manager.RequestEnd(Token));

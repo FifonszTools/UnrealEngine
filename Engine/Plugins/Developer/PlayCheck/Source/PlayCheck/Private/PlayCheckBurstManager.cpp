@@ -16,7 +16,6 @@
 #include "PlayCheckReadbackRing.h"
 #include "PlayCheckRenderModes.h"
 #include "PlayCheckSessionControl.h"
-#include "PlayCheckSoftwareVideoSink.h"
 #include "PlayCheckViewportSizing.h"
 #include "PlayCheckWindowFrameReader.h"
 #include "PlayCheckLightingSettle.h"
@@ -241,7 +240,7 @@ static constexpr int32 PlayCheckMp4KeyframeIntervalFrames = 10;
 static TAutoConsoleVariable<int32> CVarPlayCheckGpuRecorder(
 	TEXT("capture.GpuRecorder"),
 	1,
-	TEXT("1 (default): a Fixed or Dilation capture sends each frame to the recorder Realtime uses as it is drawn (hardware H.264, or software without one). The mp4 holds every frame at its exact time and waits up to 1 s for a busy encoder rather than dropping; with input_burn_in the live input display is filmed into the mp4, as a Realtime capture films it. 0: it writes a PNG per frame, burns the input display into them, encodes the mp4 afterwards and deletes the PNGs once the mp4 is ok. Read when a capture begins."),
+	TEXT("1 (default): a Fixed or Dilation capture sends each frame to the recorder Realtime uses as it is drawn (hardware H.264, or CPU VP9 without one). The mp4 holds every frame at its exact time and waits up to 1 s for a busy encoder rather than dropping; with input_burn_in the live input display is filmed into the mp4, as a Realtime capture films it. 0: it writes a PNG per frame, burns the input display into them, encodes the mp4 afterwards and deletes the PNGs once the mp4 is ok. Read when a capture begins."),
 	ECVF_Default);
 
 // Whether a recorder run's frame n is shown at exactly n / fps: Fixed, or any run that asked for a playback rate. A
@@ -1095,11 +1094,11 @@ void FPlayCheckBurstManager::StopPacedRecorders()
 		HarvestRecorderClient(FilmedClient);
 		TakeRecorderMp4(FilmedClient, Recorder);
 		const FPlayCheckPacedStats Stats = Recorder.GetPacedStats();
+		FilmedClient.ReadbackWaits += Stats.ReadbackWaits;
+		FilmedClient.ReadbackWaitSecondsMax = FMath::Max(FilmedClient.ReadbackWaitSecondsMax, Stats.ReadbackWaitSecondsMax);
+		FilmedClient.ReadbackDropped += Stats.ReadbackDropped;
 		FilmedClient.RecorderEncoderWaits = Stats.EncoderWaits;
 		FilmedClient.RecorderEncoderWaitSecondsMax = Stats.EncoderWaitSecondsMax;
-		FilmedClient.ReadbackWaits = static_cast<int32>(Stats.Readback.Waits);
-		FilmedClient.ReadbackWaitSecondsMax = Stats.Readback.WaitSecondsMax;
-		FilmedClient.ReadbackDropped = static_cast<int32>(Stats.Readback.FullRefusals);
 		FilmedClient.CaptureFrameSize = Recorder.GetPacedCaptureSize();
 		FilmedClient.FrameSize = FilmedClient.CaptureFrameSize;
 
@@ -1898,7 +1897,7 @@ uint64 FPlayCheckBurstManager::Begin(const FString& Tag, const FPlayCheckBurstOp
 		}
 	}
 
-	// The recorder writes its mp4 through Media Foundation; without it a capture keeps its frame PNGs instead.
+	// Keep the existing PNG path on Windows installations without the Media Foundation decoder used for stills.
 	bGpuRecorderRun = !ActiveOptions.bRealtime && CVarPlayCheckGpuRecorder.GetValueOnGameThread() != 0 && IsPlayCheckMediaFoundationAvailable();
 
 	// Realtime path: the recorders film each viewport's render target as it renders, or with bShowUI the presented window
@@ -2645,7 +2644,7 @@ void FPlayCheckBurstManager::Tick(const float /*DeltaTime*/)
 					PendingFrameNumber = RequestedFrameCount;
 					if (IsPlayCheckRecorderEvenlyTimed(ActiveOptions))
 					{
-						PendingFrameTimeHns = FPlayCheckSoftwareVideoSink::GetFrameTimeOnMp4Clock(RequestedFrameCount, RecorderFps);
+						PendingFrameTimeHns = (static_cast<int64>(RequestedFrameCount) * 10000000 + RecorderFps / 2) / RecorderFps;
 					}
 					else
 					{
@@ -4280,7 +4279,7 @@ FString FPlayCheckBurstManager::ResolveMp4CodecLabel() const
 	// Each client of a Realtime run chose its own encoder.
 	if (UsesRecorders() && FilmedClients.IsValidIndex(PipelineClientIndex))
 	{
-		return PipelineClient().bRealtimeSoftwareEncode ? TEXT("h264_mf") : TEXT("nvenc_h264");
+		return PipelineClient().bRealtimeSoftwareEncode ? TEXT("vp9") : TEXT("nvenc_h264");
 	}
 	if (!Mp4CodecLabelOverride.IsEmpty())
 	{
@@ -5508,7 +5507,7 @@ void FPlayCheckBurstManager::CompleteMultiClientRun(const bool bSuccess, const F
 
 #if WITH_DEV_AUTOMATION_TESTS
 int32 FPlayCheckBurstManager::DeliverDueFramesForTest(const FIntPoint Size,
-	const TFunctionRef<void(const FString& FrameFilename, TArray<FColor>& OutPixels)> MakePixels)
+	const TFunctionRef<void(const FString& FrameFilename, TArray<FColor>& OutPixels)> MakePixels, TSharedPtr<std::atomic<int32>> EncodeDelayMs)
 {
 	check(IsInGameThread());
 	check(!ActiveOptions.bRealtime);
@@ -5534,6 +5533,7 @@ int32 FPlayCheckBurstManager::DeliverDueFramesForTest(const FIntPoint Size,
 			{
 				FPlayCheckRealtimeRecordOptions RecorderOptions;
 				RecorderOptions.RecordFps = RecorderFps;
+				RecorderOptions.TestEncodeDelayMs = EncodeDelayMs;
 				FilmedClient.Recorder = MakeUnique<FPlayCheckRealtimeRecorder>();
 				FilmedClient.Recorder->StartPacedForTest(FilmedClient.OutputDirectory, ActiveTag, RecorderOptions);
 			}

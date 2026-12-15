@@ -462,7 +462,7 @@ struct FPlayCheckCaptureResult
 	UPROPERTY(BlueprintReadOnly, Category = "PlayCheck")
 	FString Mp4Status;
 
-	// "h264_mf" (Media Foundation: Fixed and Dilation from the saved frames, Realtime without a hardware encoder) |
+	// "h264_mf" (Media Foundation from saved frames) | "vp9" (RealtimeRecorder software encoding) |
 	// "nvenc_h264" (Realtime's hardware recording) | "none".
 	UPROPERTY(BlueprintReadOnly, Category = "PlayCheck")
 	FString Mp4CodecUsed;
