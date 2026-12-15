@@ -55,6 +55,7 @@ public class EditorTests : ModuleRules
 			"MeshDescription",
 			"StaticMeshDescription",
 			"MeshBuilder",
+			"MeshBuild", // GetEditorMeshBuilderProvider (StaticMeshBuildEventsTests.cpp)
 			"MeshPaint",
 			"MeshUtilities",
 			"RawMesh",

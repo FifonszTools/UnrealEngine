@@ -8,7 +8,7 @@
 #include "Math/MathFwd.h"
 #include "Misc/EnumClassFlags.h"
 
-#define UE_API ENGINE_API
+#define UE_API MESHBUILD_API
 
 // NoOfflineRayTracingData is inverted on purpose: omitting it always appends the offline-BVH key suffix
 // (never a silent DDC-key collision), so only the caller that knows no BVH is cooked drops it. Declared

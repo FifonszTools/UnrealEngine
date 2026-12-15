@@ -187,6 +187,12 @@ public class Engine : ModuleRules
 				"AsyncFunctionResult",
 		]);
 
+		if (Target.bBuildWithEditorOnlyData)
+		{
+			// IEditorMeshBuilderProvider and the static mesh derived data key inputs
+			PrivateDependencyModuleNames.Add("MeshBuild");
+		}
+
 		if (Target.bBuildWithEditorOnlyData && Target.bBuildEditor)
 		{
 			// The SparseVolumeTexture module containing the importer is only loaded and used in the editor.
@@ -402,7 +408,7 @@ public class Engine : ModuleRules
 				"DataLayerEditor", // GetEditorDataLayerStateProvider
 				"HierarchicalLODUtilities",
 				"LevelInstanceEditor",
-				"MeshBuilder", // GetEditorMeshBuilderProvider
+				"MeshBuilder", // GetEditorMeshBuilderProvider (MeshBuild) loads it by name
 				"NaniteBuilder",
 				"MassEntityEditor",
 				"SVGDistanceField"

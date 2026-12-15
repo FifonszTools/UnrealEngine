@@ -131,6 +131,7 @@ public class UnrealEd : ModuleRules
 				"DesktopPlatform",
 				"LauncherPlatform",
 				"EngineRuntime", // Scalability::BenchmarkQualityLevels (EditorSettings.cpp)
+				"MeshBuild", // GetEditorMeshBuilderProvider (FbxSkeletalMeshImport.cpp)
 				"EngineSettings",
 				"IESFile",
 				"ImageWrapper",

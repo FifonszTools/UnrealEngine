@@ -24,30 +24,12 @@
 #include "PlatformInfo.h"
 #include "RawMesh.h"
 #include "Serialization/MemoryWriter.h"
+#include "StaticMeshBuildDDCKey.h"
 #include "StaticMeshDescriptionCache.h"
 #include "StaticMeshNaniteDataCache.h"
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
-
-static void SerializeReductionSettingsForDDC(FArchive& Ar, FMeshReductionSettings& ReductionSettings)
-{
-	// Note: this serializer is only used to build the mesh DDC key, no versioning is required
-	Ar << ReductionSettings.TerminationCriterion;
-	Ar << ReductionSettings.PercentTriangles;
-	Ar << ReductionSettings.MaxNumOfTriangles;
-	Ar << ReductionSettings.PercentVertices;
-	Ar << ReductionSettings.MaxNumOfVerts;
-	Ar << ReductionSettings.MaxDeviation;
-	Ar << ReductionSettings.PixelError;
-	Ar << ReductionSettings.WeldingThreshold;
-	Ar << ReductionSettings.HardAngleThreshold;
-	Ar << ReductionSettings.SilhouetteImportance;
-	Ar << ReductionSettings.TextureImportance;
-	Ar << ReductionSettings.ShadingImportance;
-	Ar << ReductionSettings.BaseLODModel;
-	FArchive_Serialize_BitfieldBool(Ar, ReductionSettings.bRecalculateNormals);
-}
 
 static void SerializeBuildSettingsForDDC(FArchive& Ar, FMeshBuildSettings& BuildSettings)
 {
@@ -440,7 +422,7 @@ FString BuildStaticMeshDerivedDataKeySuffix(const ITargetPlatform* TargetPlatfor
 		Ar.Serialize(Flag, 1);
 
 		FMeshReductionSettings FinalReductionSettings = LODGroup.GetSettings(SrcModel.ReductionSettings, LODIndex);
-		SerializeReductionSettingsForDDC(Ar, FinalReductionSettings);
+		UE::MeshBuild::SerializeReductionSettingsForDDC(Ar, FinalReductionSettings);
 
 		// Now convert the raw bytes to a string.
 		const uint8* SettingsAsBytes = TempBytes.GetData();

@@ -30,32 +30,8 @@
 #include "Editor/IEditorAssetFactoryProvider.h"
 #include "Editor/IEditorMiscProvider.h"
 #include "Editor/IEditorEngineProvider.h"
-#include "Editor/IEditorMeshBuilderProvider.h"
 #include "Modules/ModuleManager.h"
 #include "Scalability.h"
-
-// WITH_EDITORONLY_DATA provider (wider than the WITH_EDITOR block below — see header comment).
-#if WITH_EDITORONLY_DATA
-
-namespace
-{
-	IEditorMeshBuilderProvider* GEditorMeshBuilderProvider = nullptr;
-}
-
-void SetEditorMeshBuilderProvider(IEditorMeshBuilderProvider* InProvider) { GEditorMeshBuilderProvider = InProvider; }
-
-IEditorMeshBuilderProvider* GetEditorMeshBuilderProvider()
-{
-	if (!GEditorMeshBuilderProvider)
-	{
-		// Registers the provider synchronously in FMeshBuilderModule::StartupModule.
-		FModuleManager::Get().LoadModuleChecked(TEXT("MeshBuilder"));
-		checkf(GEditorMeshBuilderProvider, TEXT("MeshBuilder module loaded without registering the editor mesh builder provider"));
-	}
-	return GEditorMeshBuilderProvider;
-}
-
-#endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
 

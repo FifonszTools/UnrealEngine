@@ -2,11 +2,19 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #pragma once
+
+#include "Containers/EnumAsByte.h"
+#include "UObject/ObjectMacros.h"
+
 #include "MeshReductionSettings.generated.h"
 
+#define UE_API RENDERASSETS_API
+
+// The static mesh's LOD settings and source models name these, and the static mesh build reads them for its derived
+// data key. ScriptPackage=Engine keeps their script paths from before the move.
 
 /** The importance of a mesh feature when automatically generating mesh LODs. */
-UENUM()
+UENUM(ScriptPackage=Engine)
 namespace EMeshFeatureImportance
 {
 	enum Type : int
@@ -22,7 +30,7 @@ namespace EMeshFeatureImportance
 
 
 /** Enum specifying the reduction type to use when simplifying static meshes with the engines internal tool */
-UENUM()
+UENUM(ScriptPackage=Engine)
 enum class EStaticMeshReductionTerimationCriterion : uint8
 {
 	Triangles UMETA(DisplayName = "Triangles", ToolTip = "Triangle percent criterion will be used for simplification."),
@@ -31,7 +39,7 @@ enum class EStaticMeshReductionTerimationCriterion : uint8
 };
 
 /** Settings used to reduce a mesh. */
-USTRUCT(Blueprintable)
+USTRUCT(Blueprintable, ScriptPackage=Engine)
 struct FMeshReductionSettings
 {
 	GENERATED_USTRUCT_BODY()
@@ -111,11 +119,13 @@ struct FMeshReductionSettings
 	TEnumAsByte<EMeshFeatureImportance::Type> VertexColorImportance;
 
 	/** Default settings. */
-	ENGINE_API FMeshReductionSettings();
+	UE_API FMeshReductionSettings();
 
 	/** Equality operator. */
-	ENGINE_API bool operator==(const FMeshReductionSettings& Other) const;
+	UE_API bool operator==(const FMeshReductionSettings& Other) const;
 
 	/** Inequality. */
-	ENGINE_API bool operator!=(const FMeshReductionSettings& Other) const;
+	UE_API bool operator!=(const FMeshReductionSettings& Other) const;
 };
+
+#undef UE_API
