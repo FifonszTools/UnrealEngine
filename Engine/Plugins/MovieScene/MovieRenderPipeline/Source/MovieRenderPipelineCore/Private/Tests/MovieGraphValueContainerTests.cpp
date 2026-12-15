@@ -4,6 +4,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Async/Async.h"
+#include "AutoRTFM.h"
 #include "Graph/MovieGraphMultiValueContainer.h"
 #include "Graph/MovieGraphValueContainer.h"
 #include "HAL/PlatformProcess.h"
@@ -56,7 +57,7 @@ bool FMovieGraphValueTypeNotificationTest::RunTest(const FString& Parameters)
 	bool bContainerNotified = false;
 	bool bOwnerNotified = false;
 	const FDelegateHandle Handle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddLambda(
-		[Value, &bContainerNotified, &bOwnerNotified](UObject* Object, FPropertyChangedEvent&)
+		[Value, &bContainerNotified, &bOwnerNotified] AUTORTFM_ENABLE (UObject* Object, FPropertyChangedEvent&)
 		{
 			if (Object == Value)
 			{

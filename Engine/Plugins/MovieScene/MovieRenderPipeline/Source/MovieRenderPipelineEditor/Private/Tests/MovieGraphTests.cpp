@@ -34,6 +34,7 @@
 #include "Algo/AllOf.h"
 #include "Algo/RemoveIf.h"
 #include "Async/Async.h"
+#include "AutoRTFM.h"
 #include "Editor.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/AutomationTest.h"
@@ -231,7 +232,7 @@ namespace UE::MovieGraph::Private::Tests
 		UMovieGraphConfig* Graph = NewObject<UMovieGraphConfig>();
 		int32 Notifications = 0;
 		const FDelegateHandle Handle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddLambda(
-			[Graph, &Notifications](UObject* Object, FPropertyChangedEvent&)
+			[Graph, &Notifications] AUTORTFM_ENABLE (UObject* Object, FPropertyChangedEvent&)
 			{
 				if (Object && Object->IsA<UMovieGraphValueContainer>() && Object->IsIn(Graph))
 				{
