@@ -23,6 +23,66 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+namespace
+{
+	enum class EPlayActorLevel
+	{
+		Persistent,
+		// A level of its own that the play world holds, as it holds a World Partition streaming cell.
+		Added,
+	};
+
+	// A world standing in for a play session's while in scope, holding an actor named after EditorActor with the actor
+	// GUID ActorGuid in the level PlayActorLevel names.
+	struct FTestPlaySession
+	{
+		UWorld* World = nullptr;
+		UWorld* AddedLevelWorld = nullptr;
+		AActor* PlayActor = nullptr;
+		UWorld* PreviousPlayWorld = nullptr;
+		UWorld* PreviousEditorWorld = nullptr;
+
+		FTestPlaySession(const AActor& EditorActor, const FGuid& ActorGuid, EPlayActorLevel PlayActorLevel = EPlayActorLevel::Persistent)
+		{
+			// Each world gets a new package, since a world created in the package of an earlier one rebuilds that one's
+			// level in place, which can leave it in a state SpawnActor fails fatally on.
+			World = UWorld::CreateWorld(EWorldType::PIE, /*bInformEngineOfWorld=*/false);
+			UWorld* ActorWorld = World;
+			if (PlayActorLevel == EPlayActorLevel::Added)
+			{
+				AddedLevelWorld = UWorld::CreateWorld(EWorldType::PIE, /*bInformEngineOfWorld=*/false);
+				World->AddLevel(AddedLevelWorld->PersistentLevel);
+				ActorWorld = AddedLevelWorld;
+			}
+			FActorSpawnParameters SpawnParameters;
+			SpawnParameters.Name = EditorActor.GetFName();
+			SpawnParameters.OverrideActorGuid = ActorGuid;
+			PlayActor = ActorWorld->SpawnActor<AStaticMeshActor>(SpawnParameters);
+			GEditor->ObjectsThatExistInEditorWorld.Set(PlayActor);
+			PreviousPlayWorld = GEditor->PlayWorld;
+			PreviousEditorWorld = GEditor->EditorWorld;
+			GEditor->PlayWorld = World;
+			GEditor->EditorWorld = EditorActor.GetWorld();
+		}
+
+		~FTestPlaySession()
+		{
+			GEditor->SelectNone(/*bNoteSelectionChange=*/false, /*bDeselectBSPSurfs=*/true);
+			GEditor->ObjectsThatExistInEditorWorld.Clear(PlayActor);
+			GEditor->PlayWorld = PreviousPlayWorld;
+			GEditor->EditorWorld = PreviousEditorWorld;
+			if (AddedLevelWorld)
+			{
+				World->RemoveLevel(AddedLevelWorld->PersistentLevel);
+				AddedLevelWorld->DestroyWorld(/*bInformEngineOfWorld=*/false);
+				AddedLevelWorld->RemoveFromRoot();
+			}
+			World->DestroyWorld(/*bInformEngineOfWorld=*/false);
+			World->RemoveFromRoot();
+		}
+	};
+}
+
 BEGIN_DEFINE_SPEC(FAIAssistantActorLinkTest, "AIAssistant.Assistant.ActorLink", AIAssistantTest::Flags)
 	AStaticMeshActor* Actor = nullptr;
 END_DEFINE_SPEC(FAIAssistantActorLinkTest)
@@ -185,37 +245,37 @@ void FAIAssistantActorLinkTest::Define()
 			{
 				return;
 			}
-			UWorld* PlayWorld = UWorld::CreateWorld(EWorldType::PIE, /*bInformEngineOfWorld=*/false);
-			if (!TestNotNull(TEXT("PlayWorld"), PlayWorld))
-			{
-				return;
-			}
-			PlayWorld->AddToRoot();
-			FActorSpawnParameters SpawnParameters;
-			SpawnParameters.Name = Actor->GetFName();
-			AStaticMeshActor* PlayActor = PlayWorld->SpawnActor<AStaticMeshActor>(SpawnParameters);
-			UWorld* const PreviousPlayWorld = GEditor->PlayWorld;
-			UWorld* const PreviousEditorWorld = GEditor->EditorWorld;
-			GEditor->PlayWorld = PlayWorld;
-			GEditor->EditorWorld = Actor->GetWorld();
-			GEditor->ObjectsThatExistInEditorWorld.Set(PlayActor);
-			ON_SCOPE_EXIT
-			{
-				GEditor->SelectNone(/*bNoteSelectionChange=*/false, /*bDeselectBSPSurfs=*/true);
-				GEditor->ObjectsThatExistInEditorWorld.Clear(PlayActor);
-				GEditor->PlayWorld = PreviousPlayWorld;
-				GEditor->EditorWorld = PreviousEditorWorld;
-				PlayWorld->DestroyWorld(/*bInformEngineOfWorld=*/false);
-				PlayWorld->RemoveFromRoot();
-			};
-			if (!TestEqual(TEXT("Counterpart"), EditorUtilities::GetSimWorldCounterpartActor(Actor), static_cast<AActor*>(PlayActor)))
-			{
-				return;
-			}
+			const FTestPlaySession PlaySession(*Actor, Actor->GetActorInstanceGuid());
 			GEditor->SelectNone(/*bNoteSelectionChange=*/false, /*bDeselectBSPSurfs=*/true);
 			TestTrue(TEXT("Shown"), ShowLinkedActor(FSoftObjectPath(Actor)));
-			TestTrue(TEXT("PlayActorSelected"), PlayActor->IsSelected());
+			TestTrue(TEXT("PlayActorSelected"), PlaySession.PlayActor->IsSelected());
 			TestFalse(TEXT("EditorActorSelected"), Actor->IsSelected());
+		});
+
+		It(TEXT("selects the play world's counterpart in another of its levels, such as a streaming cell"), [this]
+		{
+			if (!TestNotNull(TEXT("Actor"), Actor))
+			{
+				return;
+			}
+			const FTestPlaySession PlaySession(*Actor, Actor->GetActorInstanceGuid(), EPlayActorLevel::Added);
+			GEditor->SelectNone(/*bNoteSelectionChange=*/false, /*bDeselectBSPSurfs=*/true);
+			TestTrue(TEXT("Shown"), ShowLinkedActor(FSoftObjectPath(Actor)));
+			TestTrue(TEXT("PlayActorSelected"), PlaySession.PlayActor->IsSelected());
+			TestFalse(TEXT("EditorActorSelected"), Actor->IsSelected());
+		});
+
+		It(TEXT("selects the editor actor during a play session when only another actor has its name"), [this]
+		{
+			if (!TestNotNull(TEXT("Actor"), Actor))
+			{
+				return;
+			}
+			const FTestPlaySession PlaySession(*Actor, FGuid::NewGuid());
+			GEditor->SelectNone(/*bNoteSelectionChange=*/false, /*bDeselectBSPSurfs=*/true);
+			TestTrue(TEXT("Shown"), ShowLinkedActor(FSoftObjectPath(Actor)));
+			TestFalse(TEXT("OtherActorSelected"), PlaySession.PlayActor->IsSelected());
+			TestTrue(TEXT("EditorActorSelected"), Actor->IsSelected());
 		});
 
 		It(TEXT("leaves a level that isn't open to the caller, which shows its map"), [this]

@@ -51,6 +51,29 @@ namespace UE::AIAssistant
 			return false;
 		}
 
+		// The copy of Actor that Play In Editor made in the play world: the actor of the same name and actor GUID, in any
+		// of its levels, since a World Partition streaming cell's level is made from a package of its own. Every level
+		// object is named PersistentLevel, the name EditorUtilities::GetSimWorldCounterpartActor matches levels by, so
+		// that could return a same-named actor of another level.
+		AActor* FindPlayWorldCounterpart(const AActor& Actor)
+		{
+			const UWorld* PlayWorld = GEditor->PlayWorld;
+			const FGuid& ActorGuid = Actor.GetActorInstanceGuid();
+			if (!PlayWorld || !ActorGuid.IsValid())
+			{
+				return nullptr;
+			}
+			for (ULevel* Level : PlayWorld->GetLevels())
+			{
+				AActor* Counterpart = Level ? FindObject<AActor>(Level, *Actor.GetName()) : nullptr;
+				if (Counterpart && Counterpart->GetActorInstanceGuid() == ActorGuid)
+				{
+					return Counterpart;
+				}
+			}
+			return nullptr;
+		}
+
 		// The names in a path's subobject, as in PersistentLevel and StaticMeshActor_3.
 		TArray<FString> GetSubobjectNames(const FSoftObjectPath& Path)
 		{
@@ -118,7 +141,7 @@ namespace UE::AIAssistant
 		if (AActor* Actor = FindLinkedActor(ObjectPath))
 		{
 			// During a play session the Outliner lists the play world, so its counterpart is selected, as a click there does.
-			if (AActor* PlayActor = GEditor->PlayWorld ? EditorUtilities::GetSimWorldCounterpartActor(Actor) : nullptr)
+			if (AActor* PlayActor = FindPlayWorldCounterpart(*Actor))
 			{
 				Actor = PlayActor;
 			}
