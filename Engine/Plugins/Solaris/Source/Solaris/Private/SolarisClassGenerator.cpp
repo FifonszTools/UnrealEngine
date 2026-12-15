@@ -40,6 +40,7 @@
 #include "BPVerseInteropBindingRules.h"
 #include "BPVerseInteropPlans.h"
 #include "SolarisCoreDelegates.h"
+#include "ValkyrieMetaData.h"
 #include "uLang/Semantics/TypeAlias.h"
 #include "uLang/Semantics/TypeVariable.h"
 #include "uLang/SourceProject/UploadedAtFNVersion.h"
@@ -916,10 +917,9 @@ void FSolClassGenerator::Prepare(const Verse::FInitOrValidateUVerseClass& InitOr
 
 #if WITH_EDITOR
 			// Splitting the development status from the engine as it is not as clean as expected. We seem to be using Experimental classes in UEFN.
-			if (!Verse::FClassGeneratorDelegates::ApplyDevelopmentStatusMetaData.ExecuteIfBound(InitOrValidate, Definition->IsExperimental(), Definition->IsDeprecated()))
-			{
-				ensureMsgf(false, TEXT("FClassGeneratorDelegates::ApplyDevelopmentStatusMetaData is not bound, so `%s` gets no development status metadata."), *VerseClass->GetPathName());
-			}
+			const UValkyrieMetaData* ValkyrieMetaData = GetDefault<UValkyrieMetaData>();
+			InitOrValidate.SetMetaData(Definition->IsExperimental(), ValkyrieMetaData->DevelopmentStatusKey, *ValkyrieMetaData->DevelopmentStatusValue_Experimental);
+			InitOrValidate.SetMetaData(Definition->IsDeprecated(), ValkyrieMetaData->DeprecationStatusKey, *ValkyrieMetaData->DeprecationStatusValue_Deprecated);
 
 			const FString UnmangledClassName = FULangConversionUtils::ULangStrToFString(SemanticType->GetParametricTypeScope().GetScopeName().AsString());
 			InitOrValidate.SetMetaData(true, TEXT("DisplayName"), *UnmangledClassName);

@@ -5,8 +5,6 @@
 #include "Internationalization/TextKey.h"
 #include "UObject/Package.h"
 
-#include UE_INLINE_GENERATED_CPP_BY_NAME(ObjectEditorUtils)
-
 #if WITH_EDITOR
 #include "Editor/IEditorCategoryUtilsProvider.h"
 
@@ -177,34 +175,6 @@ namespace FObjectEditorUtils
 		// Update the flags based on the status
 		bIsExperimental = DevelopmentStatus == ExperimentalValue;
 		bIsEarlyAccess = DevelopmentStatus == EarlyAccessValue;
-	}
-
-	bool IsStructExperimentalForValkyrie(const UStruct& Struct)
-	{
-		if (const UValkyrieMetaData* DefaultValkyrieMetaData = GetDefault<UValkyrieMetaData>())
-		{
-			if (const UStruct* MostDerivedStruct = Struct.HasMetaDataHierarchical(DefaultValkyrieMetaData->DevelopmentStatusKey))
-			{
-				const FString DevelopmentStatus = MostDerivedStruct->GetMetaData(DefaultValkyrieMetaData->DevelopmentStatusKey);
-				if (DevelopmentStatus == DefaultValkyrieMetaData->DevelopmentStatusValue_Experimental)
-				{
-					return true;
-				}
-			}
-		}
-		return false;
-	}
-
-	bool IsStructDeprecatedDeviceForValkyrie(const UStruct& Struct)
-	{
-		if (const UValkyrieMetaData* DefaultValkyrieMetaData = GetDefault<UValkyrieMetaData>())
-		{
-			if (const UStruct* MostDerivedStruct = Struct.HasMetaDataHierarchical(DefaultValkyrieMetaData->DeviceDeprecationStatusKey))
-			{
-				return MostDerivedStruct->GetMetaData(DefaultValkyrieMetaData->DeviceDeprecationStatusKey) == DefaultValkyrieMetaData->DeviceDeprecationStatusValue_Deprecated;
-			}
-		}
-		return false;
 	}
 
 	static void CopySinglePropertyRecursive(UObject* SourceObject, const void* const InSourcePtr, FProperty* InSourceProperty, void* const InTargetPtr, UObject* InDestinationObject, FProperty* InDestinationProperty)

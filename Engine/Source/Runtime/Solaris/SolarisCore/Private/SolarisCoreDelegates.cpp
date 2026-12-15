@@ -32,8 +32,4 @@ TDelegate<UObject*(const uLang::CDefinition&)> FBPVerseCompilerDelegates::FindRe
 TDelegate<TOptional<BPVerseInterop::EDelegateOperation>(const uLang::CFunction&)> FBPVerseCompilerDelegates::FindDelegateOperation;
 TDelegate<const uLang::CTypeBase*(const FProperty&)> FBPVerseCompilerDelegates::GetVerseType;
 #endif
-
-#if WITH_EDITOR
-TDelegate<void(const FInitOrValidateUField&, bool, bool)> FClassGeneratorDelegates::ApplyDevelopmentStatusMetaData;
-#endif
 } // namespace Verse

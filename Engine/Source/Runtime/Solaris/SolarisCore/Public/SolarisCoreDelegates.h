@@ -35,8 +35,6 @@ enum class EDelegateOperation : uint8;
 
 namespace Verse
 {
-struct FInitOrValidateUField;
-
 /** BPVerse dialect services that need Engine or the Solaris plugin. Bound by Solaris at startup. */
 struct FBPVerseRuntimeDelegates
 {
@@ -63,14 +61,6 @@ struct FBPVerseCompilerDelegates
 	static SOLARISCORE_API TDelegate<UObject*(const uLang::CDefinition&)> FindReflectedObject;
 	static SOLARISCORE_API TDelegate<TOptional<BPVerseInterop::EDelegateOperation>(const uLang::CFunction&)> FindDelegateOperation;
 	static SOLARISCORE_API TDelegate<const uLang::CTypeBase*(const FProperty&)> GetVerseType;
-};
-#endif
-
-#if WITH_EDITOR
-struct FClassGeneratorDelegates
-{
-	/** Sets the development status metadata on a generated class. The keys come from UValkyrieMetaData, in Engine. */
-	static SOLARISCORE_API TDelegate<void(const FInitOrValidateUField&, bool bIsExperimental, bool bIsDeprecated)> ApplyDevelopmentStatusMetaData;
 };
 #endif
 } // namespace Verse

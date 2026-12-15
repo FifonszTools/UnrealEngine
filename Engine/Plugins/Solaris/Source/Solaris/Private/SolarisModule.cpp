@@ -43,10 +43,6 @@
 #include "SolarisLatentTask.h"
 #include "SolarisCoreDelegates.h"
 #include "VerseBPVerseDialect.h"
-#include "VerseVM/VVMTypeInitOrValidate.h"
-#if WITH_EDITOR
-#include "ObjectEditorUtils.h"
-#endif
 
 #include "PropertyReference.h"
 #include "UObject/CoreRedirects.h"
@@ -519,14 +515,6 @@ void FSolarisModule::StartupModule()
 #endif
 	Verse::FallbackContentScope::Startup();
 	Verse::BPVerseDialect::BindRuntimeDelegates();
-#if WITH_EDITOR
-	Verse::FClassGeneratorDelegates::ApplyDevelopmentStatusMetaData.BindLambda([](const Verse::FInitOrValidateUField& InitOrValidate, bool bIsExperimental, bool bIsDeprecated)
-	{
-		const UValkyrieMetaData* ValkyrieMetaData = GetDefault<UValkyrieMetaData>();
-		InitOrValidate.SetMetaData(bIsExperimental, ValkyrieMetaData->DevelopmentStatusKey, *ValkyrieMetaData->DevelopmentStatusValue_Experimental);
-		InitOrValidate.SetMetaData(bIsDeprecated, ValkyrieMetaData->DeprecationStatusKey, *ValkyrieMetaData->DeprecationStatusValue_Deprecated);
-	});
-#endif
 #if WITH_VERSE_BPVM
 	Verse::FBPVerseRuntimeDelegates::GetLatentCallTaskClass.BindLambda([]() -> UClass*
 	{
@@ -634,9 +622,6 @@ void FSolarisModule::StartupModule()
 void FSolarisModule::ShutdownModule()
 {
 	// The FBPVerseRuntimeDelegates stay bound: classes and tasks that outlive the module still call them.
-#if WITH_EDITOR
-	Verse::FClassGeneratorDelegates::ApplyDevelopmentStatusMetaData.Unbind();
-#endif
 	Verse::FallbackContentScope::Shutdown();
 #if WITH_VERSE_COMPILER
 	Verse::ScriptReflection::Shutdown();
