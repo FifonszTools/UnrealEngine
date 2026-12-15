@@ -34,7 +34,7 @@ namespace UE::Renderer::RDGEndpoints
 }
 
 /** FRequest::Parameters of the RDG.Texture.* and RDG.Buffer.* endpoints. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FRDGResourceEndpointParameters
 {
 	GENERATED_BODY()
@@ -43,63 +43,63 @@ struct FRDGResourceEndpointParameters
 	 * Which write of the resource to respond with: the resource right after the Version-th pass that wrote it this render, starting at 0.
 	 * INDEX_NONE is the resource as the render left it.
 	 */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	int32 Version = INDEX_NONE;
 
 	/** Textures: the mip to respond with. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	int32 MipIndex = 0;
 
 	/** Textures: the array slice to respond with, or for cubes, the face (ArraySlice * 6 + Face). */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	int32 Slice = 0;
 };
 
 /** FResponse::Data of the RDG.Texture.* endpoints. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FRDGTextureEndpointData
 {
 	GENERATED_BODY()
 
 	/** The write responded with. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 Version = 0;
 
 	/** How many times passes wrote the resource this render, so far. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 VersionCount = 0;
 
 	/** The description of the resource, see FRDGTextureDesc. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FString DescriptionInfo;
 
 	/** EPixelFormat of the resource. Depth stencil formats are copied to PF_R32_FLOAT. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	uint8 Format = 0;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	bool bDepthStencil = false;
 
 	/** The region of mip 0 that holds the render's views; scene textures are shared by renders, and padded. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FIntPoint VisualizeExtent = FIntPoint::ZeroValue;
 
 	/** The view rects of the render. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TArray<FIntRect> ViewRects;
 };
 
 /** FResponse::Data of the RDG.Buffer.* endpoints. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FRDGBufferEndpointData
 {
 	GENERATED_BODY()
 
 	/** The write responded with. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 Version = 0;
 
 	/** How many times passes wrote the resource this render, so far. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 VersionCount = 0;
 };

@@ -21,13 +21,13 @@ namespace UE::Renderer::ViewModes
 }
 
 /** FResponse::Data of Subsurface.Profile. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FSubsurfaceProfileResponseData
 {
 	GENERATED_BODY()
 
 	/** A description of each allocated subsurface profile, indexed by profile ID. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TArray<FString> Profiles;
 };
 

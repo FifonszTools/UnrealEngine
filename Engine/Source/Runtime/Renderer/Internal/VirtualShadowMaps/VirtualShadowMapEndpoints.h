@@ -9,24 +9,24 @@
 #include "VirtualShadowMapEndpoints.generated.h"
 
 /** FResponse::Data of the virtual shadow map visualization endpoints. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FVirtualShadowMapVisualizationResponseData
 {
 	GENERATED_BODY()
 
 	/** The light the visualization is limited to (r.Shadow.Virtual.Visualize.LightName), empty if it shows all lights. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FString LightName;
 };
 
 /** FResponse::Data of Shadow.Virtual.Stats. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FVirtualShadowMapStatsResponseData
 {
 	GENERATED_BODY()
 
 	/** The Nanite clusters per light, a line of text each, received since the previous response. Empty in shipping builds. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TArray<FString> NPFDiagnosticMessages;
 };
 

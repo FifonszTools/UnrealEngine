@@ -20,39 +20,39 @@ namespace UE::Renderer::ViewModes
 }
 
 /** A cascade in FCSMDepthBuffersResponseData. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FCSMDepthBufferCascade
 {
 	GENERATED_BODY()
 
 	/** The output holding the cascade's depth. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FName Output;
 
 	/** A display name, e.g. "Cascade 1 (dynamic)". */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FString Label;
 
 	/** The cascade index, counted separately for the near and the far cascades. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 CascadeIndex = 0;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	bool bFarCascade = false;
 
 	/** Holds only the dynamic primitives, with r.Shadow.CSMShadowDepthReuse.SeparateDynamic 1. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	bool bDynamicOnly = false;
 };
 
 /** FResponse::Data of Shadow.CSM.DepthBuffers. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FCSMDepthBuffersResponseData
 {
 	GENERATED_BODY()
 
 	/** The near cascades in order, then the far cascades; for each, the dynamic-only one after the static one. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TArray<FCSMDepthBufferCascade> Cascades;
 };
 

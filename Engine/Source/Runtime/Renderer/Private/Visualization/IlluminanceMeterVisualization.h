@@ -19,25 +19,25 @@ namespace UE::Renderer::ViewModes
 }
 
 /** FResponse::Data of IlluminanceMeter.SkyLight. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FIlluminanceMeterResponseData
 {
 	GENERATED_BODY()
 
 	/** Resolution of the sky light cubemap the illuminance is integrated from. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 CubemapResolution = 0;
 
 	/** The largest cubemap the hardware supports. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 HardwareCubemapMaxResolution = 0;
 
 	/** r.SkyLight.CubemapMaxResolution. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 SkyLightCubemapMaxResolution = 0;
 
 	/** Where the illuminance is measured. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FVector CapturePosition = FVector::ZeroVector;
 };
 

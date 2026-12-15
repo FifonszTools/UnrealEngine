@@ -12,7 +12,7 @@ class UMaterialInterface;
 #include "PostProcessMaterialEndpoint.generated.h"
 
 /** Pixel format class of the PostProcess.Material output. */
-UENUM()
+UENUM(meta = (PythonType))
 enum class EPostProcessMaterialEndpointPrecision : uint8
 {
 	/** PF_FloatRGBA, regardless of the post process chain's format (e.g. PF_FloatR11G11B10, which has no alpha). */
@@ -23,21 +23,21 @@ enum class EPostProcessMaterialEndpointPrecision : uint8
 };
 
 /** Parameters of the PostProcess.Material endpoint. */
-USTRUCT(MinimalAPI)
+USTRUCT(MinimalAPI, meta = (PythonType))
 struct FPostProcessMaterialEndpointParameters
 {
 	GENERATED_BODY()
 
 	/** The post process material to render, at its blendable location. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	TWeakObjectPtr<UMaterialInterface> Material;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	EPostProcessMaterialEndpointPrecision Precision = EPostProcessMaterialEndpointPrecision::Default;
 };
 
 /** The transfer function of the PostProcess.Material output, to decode it into linear values. */
-UENUM()
+UENUM(meta = (PythonType))
 enum class EPostProcessMaterialTransfer : uint8
 {
 	/** Linear: before tonemapping, or after it for a linear output device (HDR scene captures, scRGB, linear EXR). */
@@ -60,7 +60,7 @@ enum class EPostProcessMaterialTransfer : uint8
 };
 
 /** How after-tonemapping color is encoded when it's SDR-referred: on HDR output that converts it to HDR after the after-tonemapping materials. */
-UENUM()
+UENUM(meta = (PythonType))
 enum class ESDRReferredEncoding : uint8
 {
 	/** Not SDR-referred: encoded like PostProcess.SceneColor. */
@@ -74,25 +74,25 @@ enum class ESDRReferredEncoding : uint8
 };
 
 /** FResponse::Data of the PostProcess.Material and BufferMaterials.* endpoints. */
-USTRUCT(MinimalAPI)
+USTRUCT(MinimalAPI, meta = (PythonType))
 struct FPostProcessMaterialResponseData
 {
 	GENERATED_BODY()
 
 	/** The material runs before tonemapping: Color holds linear values, rather than display-referred color encoded like PostProcess.SceneColor. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	bool bBeforeTonemapping = false;
 
 	/** The material runs after tonemapping on SDR-referred color that's converted to HDR after it: how Color is encoded instead of like PostProcess.SceneColor. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	ESDRReferredEncoding SDRReferredEncoding = ESDRReferredEncoding::None;
 
 	/** How Color's values are encoded, for clients that decode them rather than composite them like PostProcess.SceneColor. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	EPostProcessMaterialTransfer Transfer = EPostProcessMaterialTransfer::Linear;
 
 	/** The exponent of Transfer Gamma. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float Gamma = 2.2f;
 };
 

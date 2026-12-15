@@ -15,94 +15,94 @@ class UTexture;
 #include "DebugViewModeParameters.generated.h"
 
 /** Parameters of DVSM_MeshUVDensityAccuracy. */
-USTRUCT(MinimalAPI)
+USTRUCT(MinimalAPI, meta = (PythonType))
 struct FMeshUVDensityAccuracyParameters
 {
 	GENERATED_BODY()
 
 	/** The UV channel to analyze, or INDEX_NONE for all of them. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	int32 TexCoordIndex = INDEX_NONE;
 };
 
 /** Parameters of DVSM_MaterialTextureScaleAccuracy. */
-USTRUCT(MinimalAPI)
+USTRUCT(MinimalAPI, meta = (PythonType))
 struct FMaterialTextureScaleAccuracyParameters
 {
 	GENERATED_BODY()
 
 	/** The material texture index to analyze, or INDEX_NONE for all of them. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	int32 TextureIndex = INDEX_NONE;
 };
 
 /** Parameters of DVSM_RequiredTextureResolution. */
-USTRUCT(MinimalAPI)
+USTRUCT(MinimalAPI, meta = (PythonType))
 struct FRequiredTextureResolutionParameters
 {
 	GENERATED_BODY()
 
 	/** The material texture index to analyze, when TextureName is none. INDEX_NONE analyzes none of them. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	int32 TextureIndex = INDEX_NONE;
 
 	/** The name of the texture to analyze, or none to use TextureIndex. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	FName TextureName;
 };
 
 /** Parameters of DVSM_SampledTextures. */
-USTRUCT(MinimalAPI)
+USTRUCT(MinimalAPI, meta = (PythonType))
 struct FSampledTexturesParameters
 {
 	GENERATED_BODY()
 
 	/** The pixel whose textures the feedback reports, relative to the view rect's origin. Negative picks the view's center. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	FIntPoint PickPosition = FIntPoint(-1, -1);
 };
 
 /** A texture a material can sample, see FSampledTexturesResponseData. */
-USTRUCT(MinimalAPI)
+USTRUCT(MinimalAPI, meta = (PythonType))
 struct FSampledTexturesTexture
 {
 	GENERATED_BODY()
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TWeakObjectPtr<UTexture> Texture;
 
 	/** The material's texture index: the bit of the feedback's sampled mask. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 Register = INDEX_NONE;
 };
 
-USTRUCT(MinimalAPI)
+USTRUCT(MinimalAPI, meta = (PythonType))
 struct FSampledTexturesMaterial
 {
 	GENERATED_BODY()
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FName MaterialName;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TArray<FSampledTexturesTexture> Textures;
 };
 
 /** The response data of DVSM_SampledTextures: the materials the render drew, which the feedback's material index refers to. */
-USTRUCT(MinimalAPI)
+USTRUCT(MinimalAPI, meta = (PythonType))
 struct FSampledTexturesResponseData
 {
 	GENERATED_BODY()
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TArray<FSampledTexturesMaterial> Materials;
 
 	/** The picked pixel, relative to the view rect's origin. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FIntPoint PickPosition = FIntPoint::ZeroValue;
 
 	/** The GPU that drew the view: with multiple GPUs, only its copy of the feedback holds the pick. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 GPUIndex = 0;
 };
 

@@ -24,28 +24,28 @@ UE_DECLARE_MODULAR_SHOW_FLAGS(FShadowFrustumsShowFlags, SHADOW_FRUSTUMS_SHOW_FLA
 #undef SHADOW_FRUSTUMS_SHOW_FLAGS
 
 /** FRequest::Parameters of Shadow.Frustums. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FShadowFrustumsParameters
 {
 	GENERATED_BODY()
 
 	/** Draws the frustums of the preshadows instead of the other shadows. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	bool bPreshadows = false;
 };
 
 /** FResponse::Data of Shadow.Frustums. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FShadowFrustumsResponseData
 {
 	GENERATED_BODY()
 
 	/** The visible shadows drawn. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 ShadowCount = 0;
 
 	/** The CSM receiver culling volumes of the mobile renderer drawn. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 MobileCSMReceiverVolumeCount = 0;
 };
 

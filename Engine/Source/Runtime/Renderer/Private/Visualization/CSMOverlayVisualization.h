@@ -20,27 +20,27 @@ namespace UE::Renderer::ViewModes
 }
 
 /** FResponse::Data of Shadow.CSM.Cascades. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FCSMCascadesResponseData
 {
 	GENERATED_BODY()
 
 	/** The view depth at which each near cascade ends, in cm. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TArray<float> CascadeEndDepths;
 
 	/** The view depth at which each far cascade ends, in cm. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TArray<float> FarCascadeEndDepths;
 
 	/**
 	 * Per near cascade: 1 when its depth was rendered this frame. With r.Shadow.CSMShadowDepthReuse, it goes down to 0 over the
 	 * reuse interval, or is 0.5 while the depth is reused in validity mode.
 	 */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TArray<float> CascadeFreshness;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TArray<float> FarCascadeFreshness;
 };
 

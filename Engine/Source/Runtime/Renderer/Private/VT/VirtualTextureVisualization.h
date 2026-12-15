@@ -20,17 +20,17 @@ namespace UE::Renderer::ViewModes
 }
 
 /** FResponse::Data of VirtualTexture.Debug. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FVirtualTextureDebugResponseData
 {
 	GENERATED_BODY()
 
 	/** The size of the view rect. Its width is the row stride of the Debug buffer. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FIntPoint ViewSize = FIntPoint::ZeroValue;
 
 	/** The origin of the view rect in the scene textures, which the debug materials index the Debug buffer with. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FIntPoint ViewRectMin = FIntPoint::ZeroValue;
 };
 

@@ -18,68 +18,68 @@ namespace UE::Renderer::ViewModes
 }
 
 /** FResponse::Data of AmbientLightingVolume.Priority. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FAmbientLightingVolumePriorityResponseData
 {
 	GENERATED_BODY()
 
 	/** Range of the authored priorities of the scene's volumes, which the wireframe colors ramp over, from blue to red. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 MinPriority = 0;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 MaxPriority = 0;
 
 	/** Volumes in the scene. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 TotalCount = 0;
 
 	/** Volumes submitted to the GPU for the view. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	uint32 SubmittedCount = 0;
 
 	/** Visible volumes dropped by the r.AmbientLightingVolume.MaxInstanceCount budget. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	uint32 BudgetCulledCount = 0;
 
 	/** r.AmbientLightingVolume.MaxInstanceCount, clamped. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	uint32 MaxInstanceCount = 0;
 
 	/** Cubemap array slots shared by volumes with CaptureSource=SpecifiedCubemap, and the number of volumes sharing them. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 SharedCubemapSlotCount = 0;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 SharedCubemapMemberCount = 0;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 CubemapArraySlotsUsed = 0;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 CubemapArraySlotsMax = 0;
 };
 
 /** FResponse::Data of AmbientLightingVolume.WorldCulling. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FAmbientLightingVolumeWorldCullingResponseData
 {
 	GENERATED_BODY()
 
 	/** Volumes submitted to the GPU for the view. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	uint32 InstanceCount = 0;
 
 	/** The capacity of a world culling voxel. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	uint32 MaxVoxelInstanceCount = 0;
 
 	/** r.AmbientLightingVolume.FixedVolumesPerVoxel: MaxVoxelInstanceCount is hardcoded at cook time. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	bool bFixedVolumesPerVoxel = false;
 
 	/** Mobile deferred lighting reads ALVs from the texture baked by RenderMobileAmbientLightingVolumeBakedTints() instead of sampling world culling directly. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	bool bBakedTints = false;
 };
 

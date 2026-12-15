@@ -16,39 +16,39 @@ namespace UE::Renderer::ViewModes
 }
 
 /** FResponse::Data of the PostProcess.LocalExposure.* endpoints. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FLocalExposureVisualizationResponseData
 {
 	GENERATED_BODY()
 
 	/** The encoding of the Color output: the post processing chain's scene color's for modes drawn over it, else the mode's own. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	EDisplayColorEncoding Encoding = EDisplayColorEncoding::OutputDevice;
 };
 
 /** FResponse::Data of PostProcess.LocalExposure.Exposure. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FLocalExposureExposureResponseData : public FLocalExposureVisualizationResponseData
 {
 	GENERATED_BODY()
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float HighlightContrastScale = 1.0f;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float ShadowContrastScale = 1.0f;
 };
 
 /** FResponse::Data of PostProcess.LocalExposure.Thresholds. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FLocalExposureThresholdsResponseData : public FLocalExposureVisualizationResponseData
 {
 	GENERATED_BODY()
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float HighlightThreshold = 0.0f;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float ShadowThreshold = 0.0f;
 };
 

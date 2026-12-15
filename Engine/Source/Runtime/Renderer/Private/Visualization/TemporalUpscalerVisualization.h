@@ -23,7 +23,7 @@ namespace UE::Renderer::ViewModes
 }
 
 /** Which temporal upscaler answered PostProcess.TemporalUpscaler. */
-UENUM()
+UENUM(meta = (PythonType))
 enum class ETemporalUpscalerVisualizationType : uint8
 {
 	TAA,
@@ -33,53 +33,53 @@ enum class ETemporalUpscalerVisualizationType : uint8
 };
 
 /** FResponse::Data of PostProcess.TemporalUpscaler. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FTemporalUpscalerVisualizationResponseData
 {
 	GENERATED_BODY()
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	ETemporalUpscalerVisualizationType Upscaler = ETemporalUpscalerVisualizationType::TAA;
 
 	/** The debug name of the third party upscaler, empty for the others. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FString ThirdPartyName;
 
 	/** The resolution of the upscaler's scene color input, of which requests can get a crop at another scale. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FIntPoint InputSize = FIntPoint::ZeroValue;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TEnumAsByte<enum EPixelFormat> InputFormat = PF_Unknown;
 
 	/** The resolution of the upscaler's output, of which requests can get a crop at another scale. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FIntPoint OutputSize = FIntPoint::ZeroValue;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TEnumAsByte<enum EPixelFormat> OutputFormat = PF_Unknown;
 
 	/** The GPU memory of the upscaler's history, including the ping-pong copy when it has one. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int64 HistorySizeBytes = 0;
 
 	/** Whether the upscaler processes alpha (r.PostProcessing.PropagateAlpha). Unknown for third party upscalers. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	bool bSupportsAlpha = false;
 
 	/** The scale applied to the scene colors: divide by it for luminance. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float PreExposure = 1.0f;
 };
 
 /** FResponse::Data of the PostProcess.TSR.* endpoints. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FTSRVisualizationResponseData
 {
 	GENERATED_BODY()
 
 	/** The scale applied to the color: divide by it for luminance. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float PreExposure = 1.0f;
 };
 

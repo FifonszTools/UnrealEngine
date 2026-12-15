@@ -4,6 +4,7 @@
 #include "PostProcess/PostProcessMaterialEndpoints.h"
 #include "Algo/AnyOf.h"
 #include "BufferVisualizationData.h"
+#include "Materials/MaterialRenderProxy.h"
 #include "PostProcess/PostProcessCombineLUTs.h"
 #include "PostProcess/PostProcessEndpoints.h"
 #include "PostProcess/PostProcessMaterial.h"
@@ -342,6 +343,17 @@ void AddPostProcessMaterialEndpointPasses(
 			for (const FRequest* Request : Requests)
 			{
 				Broker.Fail(*Request, EResultCode::NotImplemented, INVTEXT("The material reads the GBuffer, which mobile deferred shading with pixel local storage doesn't write."));
+			}
+			continue;
+		}
+
+		// The pass would draw a fallback material in its place, e.g. while the material's shaders compile.
+		const FMaterial* MaterialResource = Material.MaterialProxy->GetMaterialNoFallback(View.FeatureLevel);
+		if (!MaterialResource || GetPostProcessMaterialToRender(View, MaterialInputs.bManualStencilTest, Material.MaterialProxy) != MaterialResource)
+		{
+			for (const FRequest* Request : Requests)
+			{
+				Broker.Fail(*Request, EResultCode::Unavailable, INVTEXT("The material's shaders aren't ready, e.g. they're still compiling."));
 			}
 			continue;
 		}

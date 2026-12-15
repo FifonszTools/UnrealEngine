@@ -21,18 +21,18 @@ namespace UE::Renderer::ViewModes
 }
 
 /** FResponse::Data of PostProcess.MotionVectors. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FMotionVectorsVisualizationResponseData
 {
 	GENERATED_BODY()
 
 	/** The encoding of the Color output, which is the encoding of the post processing chain's scene color. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	EDisplayColorEncoding Encoding = EDisplayColorEncoding::OutputDevice;
 };
 
 /** How PostProcess.MotionBlur.Velocity colors each pixel by its velocity. The values are the shader's VisualizeMode. */
-UENUM()
+UENUM(meta = (PythonType))
 enum class EMotionBlurVisualizationColor : uint8
 {
 	/** Gray, tinted yellow where velocity was rendered. */
@@ -44,16 +44,16 @@ enum class EMotionBlurVisualizationColor : uint8
 };
 
 /** FRequest::Parameters of PostProcess.MotionBlur.Velocity. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FMotionBlurVisualizationParameters
 {
 	GENERATED_BODY()
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	EMotionBlurVisualizationColor Color = EMotionBlurVisualizationColor::VelocityRendered;
 
 	/** Whether to darken the colors with a world space checkerboard. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	bool bCheckerboard = true;
 };
 

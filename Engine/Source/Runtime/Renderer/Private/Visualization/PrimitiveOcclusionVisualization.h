@@ -17,7 +17,7 @@ class FViewInfo;
 struct FEngineShowFlags;
 
 /** Which bounds of the primitives found occluded PrimitiveOcclusion.Bounds draws. */
-UENUM()
+UENUM(meta = (PythonType))
 enum class EOcclusionBoundsOccluded : uint8
 {
 	None,
@@ -28,7 +28,7 @@ enum class EOcclusionBoundsOccluded : uint8
 };
 
 /** Which bounds of the primitives tested for occlusion PrimitiveOcclusion.Bounds draws. */
-UENUM()
+UENUM(meta = (PythonType))
 enum class EOcclusionBoundsQueried : uint8
 {
 	None,
@@ -39,52 +39,52 @@ enum class EOcclusionBoundsQueried : uint8
 };
 
 /** FRequest::Parameters of PrimitiveOcclusion.Bounds. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FOcclusionBoundsParameters
 {
 	GENERATED_BODY()
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	EOcclusionBoundsOccluded Occluded = EOcclusionBoundsOccluded::Unexpanded;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	EOcclusionBoundsQueried Queried = EOcclusionBoundsQueried::None;
 };
 
 /** FResponse::Data of PrimitiveOcclusion.Bounds. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FOcclusionBoundsResponseData
 {
 	GENERATED_BODY()
 
 	/** The boxes drawn. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 BoxCount = 0;
 };
 
 /** FRequest::Parameters of PrimitiveOcclusion.PrecomputedVisibilityCells. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FPrecomputedVisibilityCellsParameters
 {
 	GENERATED_BODY()
 
 	/** Draws only the cells of the hash bucket the view is in, instead of all cells in the view frustum. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	bool bRelevantOnly = false;
 };
 
 /** FResponse::Data of PrimitiveOcclusion.PrecomputedVisibilityCells. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FPrecomputedVisibilityCellsResponseData
 {
 	GENERATED_BODY()
 
 	/** The cells drawn. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 CellCount = 0;
 
 	/** Whether the view is in a cell, so precomputed visibility can cull primitives for it. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	bool bViewInCell = false;
 };
 

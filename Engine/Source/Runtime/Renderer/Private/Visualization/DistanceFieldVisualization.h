@@ -22,24 +22,24 @@ namespace UE::Renderer::ViewModes
 }
 
 /** Optional FRequest::Parameters of DistanceField.MeshSDF. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FMeshDistanceFieldVisualizationParameters
 {
 	GENERATED_BODY()
 
 	/** Shade the surfaces in grey, rather than with their object's color. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	bool bMonochrome = false;
 };
 
 /** FResponse::Data of DistanceField.MeshSDF and DistanceField.GlobalSDF. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FDistanceFieldVisualizationResponseData
 {
 	GENERATED_BODY()
 
 	/** The view's pre-exposure, which the color is multiplied by. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float PreExposure = 1.0f;
 };
 

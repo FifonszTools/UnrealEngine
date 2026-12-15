@@ -20,60 +20,60 @@ namespace UE::Renderer::ViewModes
 }
 
 /** FResponse::Data of PostProcess.EyeAdaptation. Values in EV100 are converted from the settings, which may be in log2 luminance. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FEyeAdaptationResponseData
 {
 	GENERATED_BODY()
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TEnumAsByte<EAutoExposureMethod> AutoExposureMethod = EAutoExposureMethod::AEM_Manual;
 
 	/** Whether the histogram and average luminance measure illuminance rather than scene color luminance. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	bool bUsesIlluminance = false;
 
 	/** In percent: the part of the histogram below LowPercent and above HighPercent is ignored for the average. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float LowPercent = 0.0f;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float HighPercent = 0.0f;
 
 	/** The range the average scene luminance is clamped to, in EV100. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float MinBrightnessEV100 = 0.0f;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float MaxBrightnessEV100 = 0.0f;
 
 	/** In f-stops per second. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float SpeedUp = 0.0f;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float SpeedDown = 0.0f;
 
 	/** Of the previous frame, read back to the CPU, in EV100. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float AverageSceneEV100 = 0.0f;
 
 	/** In f-stops. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float ExposureCompensationSettings = 0.0f;
 
 	/** From the exposure compensation curve at AverageSceneEV100, in f-stops. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float ExposureCompensationCurve = 0.0f;
 
 	/** The range of the histogram's buckets, in EV100. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float HistogramMinEV100 = 0.0f;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float HistogramMaxEV100 = 0.0f;
 
 	/** The scale applied to scene color before post processing. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float PreExposure = 1.0f;
 };
 

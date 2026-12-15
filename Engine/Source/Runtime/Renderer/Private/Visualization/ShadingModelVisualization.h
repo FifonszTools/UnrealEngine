@@ -18,13 +18,13 @@ namespace UE::Renderer::ViewModes
 }
 
 /** FResponse::Data of ShadingModels.ID. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FShadingModelIDResponseData
 {
 	GENERATED_BODY()
 
 	/** Bit N is set when shading model N (EMaterialShadingModel) is rendered in the view, as tracked on the CPU. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	uint32 ShadingModelMask = 0;
 };
 

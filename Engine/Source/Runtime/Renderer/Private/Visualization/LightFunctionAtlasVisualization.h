@@ -20,74 +20,74 @@ namespace UE::Renderer::ViewModes
 }
 
 /** A light function material, as FLightFunctionAtlasResponseData describes it. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FLightFunctionAtlasMaterialData
 {
 	GENERATED_BODY()
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FString Name;
 
 	/** UMaterialInterface::GetUniqueID, or MAX_uint32 when the material has no interface. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	uint32 UniqueID = MAX_uint32;
 };
 
 /** A slot of the light function atlas. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FLightFunctionAtlasSlotData
 {
 	GENERATED_BODY()
 
 	/** The region of the slot in the atlas, in texels. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FIntPoint Min = FIntPoint::ZeroValue;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FIntPoint Max = FIntPoint::ZeroValue;
 
 	/** The light function material rendered into the slot. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FLightFunctionAtlasMaterialData Material;
 
 	/** Lights assigned to the slot, directional and local. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 LightCount = 0;
 
 	/** The material is the default material, as no light function material is specified. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	bool bDefaultMaterial = false;
 
 	/** The material failed to compile, so the default material is rendered instead. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	bool bCompilationFailed = false;
 };
 
 /** FResponse::Data of LightFunctionAtlas.Atlas. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FLightFunctionAtlasResponseData
 {
 	GENERATED_BODY()
 
 	/** The resolution of a slot, and the number of slots along an edge of the atlas. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 SlotResolution = 0;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 EdgeSize = 0;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TArray<FLightFunctionAtlasSlotData> Slots;
 
 	/** Lights assigned to a slot, directional and local. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 LightCount = 0;
 
 	/** Light function materials that can't be stored in the atlas, and the lights using them. Only filled in the editor. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TArray<FLightFunctionAtlasMaterialData> IncompatibleMaterials;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 IncompatibleLightCount = 0;
 };
 

@@ -18,31 +18,31 @@ namespace UE::Renderer::ViewModes
 }
 
 /** A slice of FToonProfileAtlasResponseData. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FToonProfileAtlasSliceData
 {
 	GENERATED_BODY()
 
 	/** The asset name of the slice's toon profile. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FString ProfileName;
 
 	/** The slice still holds a previous profile, settings or texture resolutions, as it wasn't rendered again since they changed. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	bool bStale = false;
 };
 
 /** FResponse::Data of ToonProfile.Atlas. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FToonProfileAtlasResponseData
 {
 	GENERATED_BODY()
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TArray<FToonProfileAtlasSliceData> Slices;
 
 	/** The number of profiles whose slice was rendered this frame. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 UpdatedProfileCount = 0;
 };
 

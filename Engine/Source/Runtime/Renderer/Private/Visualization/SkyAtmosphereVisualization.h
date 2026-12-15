@@ -19,32 +19,32 @@ namespace UE::Renderer::ViewModes
 }
 
 /** FResponse::Data of the SkyAtmosphere.* visualization endpoints. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FSkyAtmosphereVisualizationResponseData
 {
 	GENERATED_BODY()
 
 	/** The height of the atmosphere above the ground, in km. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float AtmosphereHeightKm = 0.0f;
 
 	/** The altitude of the view above the ground, in km: negative when the view is under the ground. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float ViewAltitudeKm = 0.0f;
 
 	/** The view's pre-exposure, which scales the luminance of the Hemisphere and SunElevation charts. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float PreExposure = 1.0f;
 };
 
 /** FRequest::Parameters of the SkyAtmosphere.SunElevation endpoint. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FSkyAtmosphereSunElevationParameters
 {
 	GENERATED_BODY()
 
 	/** The number of previews, from 1 to UE::Renderer::SkyAtmosphere::MaxSunElevationPreviewCount. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	int32 PreviewCount = 8;
 };
 

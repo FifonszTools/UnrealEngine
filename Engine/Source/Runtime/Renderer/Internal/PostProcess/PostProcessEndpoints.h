@@ -11,7 +11,7 @@
 #include "PostProcessEndpoints.generated.h"
 
 /** How display-referred color in a texture is encoded, so that linear color can be composited onto it. */
-UENUM()
+UENUM(meta = (PythonType))
 enum class EDisplayColorEncoding : uint8
 {
 	/** Encoded for the view family's output device by the tonemapper (sRGB, Rec.709, PQ, scRGB, linear, ...). */
@@ -31,23 +31,23 @@ enum class EDisplayColorEncoding : uint8
 };
 
 /** FResponse::Data of PostProcess.SceneColor. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FSceneColorResponseData
 {
 	GENERATED_BODY()
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	EDisplayColorEncoding Encoding = EDisplayColorEncoding::OutputDevice;
 };
 
 /** FResponse::Data of PostProcess.SceneColorBeforeTonemap. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FSceneColorBeforeTonemapResponseData
 {
 	GENERATED_BODY()
 
 	/** The scale applied to the color: divide by it for luminance. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float PreExposure = 1.0f;
 };
 

@@ -18,76 +18,76 @@ enum EShaderPlatform : uint16;
 // The draw parameters are reflected so the PostProcess.ColorScopes.* endpoints can take them as request parameters. USTRUCTs can't be
 // declared in a namespace, so each scope's namespace aliases its struct as FDrawParameters.
 
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FColorParadeDrawParameters
 {
 	GENERATED_BODY()
 
 	// If false, the channels are overlayed on top of eachother (waveform instead of parade)
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	bool bDrawSeparateColumnPerChannel = true;
 	// If false, the graph is grayscale
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	bool bColorize = true;
 	// If true, columns with NaNs and Infs are highlighted in the graph
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	bool bHighlightNaNsAndInfs = true;
 
 	// Range of values that is plotted on the Y-axis
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	float MinValue = 0.0f;
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	float MaxValue = 1.0f;
 
 	// Parameters to control how the histogram values are tonemapped to graph colors
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	float Brightness = 50.0f;
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	float Gamma = 1.0f / 2.2f;
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	float DesaturationPower = 2.5f;
 };
 
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FVectorScopeDrawParameters
 {
 	GENERATED_BODY()
 
 	// If false, the graph is grayscale
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	bool bColorize = true;
 
 	// Include only pixel values with luminance in a certain range
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	float LuminanceFilterMin = 0;
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	float LuminanceFilterMax = 1;
 
 	// Parameters to control how the histogram values are tonemapped to graph colors
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	float Brightness = 50.0f;
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	float Gamma = 1.0f / 2.2f;
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	float DesaturationPower = 2.5f;
 };
 
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FColorHistogramDrawParameters
 {
 	GENERATED_BODY()
 
 	// If false, the channels are overlayed on top of eachother
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	bool bDrawSeparateRowPerChannel = true;
 	// If false, the graph is grayscale
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	bool bColorize = true;
 
 	// Range of values that is plotted on the Y-axis
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	float MinValue = 0.0f;
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadWrite))
 	float MaxValue = 1.0f;
 };
 

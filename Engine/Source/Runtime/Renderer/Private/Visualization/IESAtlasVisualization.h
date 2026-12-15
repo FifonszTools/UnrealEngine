@@ -19,28 +19,28 @@ namespace UE::Renderer::ViewModes
 }
 
 /** FResponse::Data of IESAtlas.Atlas. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FIESAtlasResponseData
 {
 	GENERATED_BODY()
 
 	/** The resolution of a slice, and the number of slices, or zero when the atlas isn't allocated. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FIntPoint Resolution = FIntPoint::ZeroValue;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 SliceCount = 0;
 
 	/** The slices holding a profile, which are the Slice_N outputs. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	TArray<int32> UsedSlices;
 
 	/** The profiles registered with the atlas, including the ones without a slice when the atlas is over budget. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	int32 ProfileCount = 0;
 
 	/** The setting of r.IESAtlas.ForceUpdate. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	bool bForceUpdate = false;
 };
 

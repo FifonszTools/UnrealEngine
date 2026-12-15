@@ -19,51 +19,51 @@ namespace UE::Renderer::ViewModes
 }
 
 /** FResponse::Data of DepthOfField.Focus. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FDepthOfFieldFocusResponseData
 {
 	GENERATED_BODY()
 
 	/** In world units. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float FocalDistance = 0.0f;
 
 	/** Past the focal distance, in world units. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float FocalRegion = 0.0f;
 
 	/** In world units. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float NearTransitionRegion = 0.0f;
 
 	/** In world units. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float FarTransitionRegion = 0.0f;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float Fstop = 0.0f;
 
 	/** Kilometers for 50% depth blur. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float DepthBlurAmount = 0.0f;
 
 	/** In pixels at 1920 wide. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float DepthBlurRadius = 0.0f;
 
 	/** In degrees. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FVector2f FieldOfView = FVector2f::ZeroVector;
 
 	/** In millimeters. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float FocalLength = 0.0f;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float Squeeze = 1.0f;
 
 	/** In millimeters. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	FVector2f SensorSize = FVector2f::ZeroVector;
 };
 

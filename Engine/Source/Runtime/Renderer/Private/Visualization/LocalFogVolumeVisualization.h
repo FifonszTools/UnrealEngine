@@ -20,25 +20,25 @@ namespace UE::Renderer::ViewModes
 }
 
 /** FResponse::Data of LocalFogVolume.Tiles. */
-USTRUCT()
+USTRUCT(meta = (PythonType))
 struct FLocalFogVolumeTilesResponseData
 {
 	GENERATED_BODY()
 
 	/** Volumes on the GPU for the view. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	uint32 InstanceCount = 0;
 
 	/** r.LocalFogVolume.GlobalStartDistance. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float GlobalStartDistance = 0.0f;
 
 	/** The nearest start distance of the view's volumes. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float InstancesStartDistance = 0.0f;
 
 	/** The distance from the camera the fog starts at, accounting for the global and the volumes' start distances. */
-	UPROPERTY()
+	UPROPERTY(meta = (PythonReadOnly))
 	float StartDistance = 0.0f;
 };
 
