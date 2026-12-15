@@ -547,7 +547,7 @@ struct FZoneAnnotationsEditor_IdleTickGatingAndPiePause : FZoneAnnotationsEditor
 		PieIVS.CreateNavigation(false);
 		PieIVS.CreateAISystem(false);
 		PieIVS.CreateFXSystem(false);
-		UWorld* PieWorld = UWorld::CreateWorld(EWorldType::PIE, /*bInformEngineOfWorld=*/false, NAME_None, GetTransientPackage(), /*bAddToRoot=*/true, SP_NumPlatforms, &PieIVS, /*bInSkipInitWorld=*/true);
+		UWorld* PieWorld = UWorld::CreateWorld(EWorldType::PIE, /*bInformEngineOfWorld=*/false, NAME_None, /*InWorldPackage=*/nullptr, /*bAddToRoot=*/true, SP_NumPlatforms, &PieIVS, /*bInSkipInitWorld=*/true);
 		AITEST_NOT_NULL("PIE world created", PieWorld);
 		FWorldContext& PieContext = GEngine->CreateNewWorldContext(EWorldType::PIE);
 		PieContext.SetCurrentWorld(PieWorld);
