@@ -133,7 +133,11 @@ class TUniformGridBase
 #if PLATFORM_COMPILER_CLANG
 		// Enforce strict IEEE-754 precision for this block scope.
 		// This disables -freciprocal-math and automatically restores context on exit.
+#	if PLATFORM_COMPILER_HAS_FLOAT_CONTROL_PRAGMA
 #		pragma float_control(precise, on)
+#	endif
+		// Targets without float_control still divide exactly, so batched and single queries agree on cells.
+#		pragma clang fp reciprocal(off)
 #endif
 		// The division must be written in this scope - the pragma does not apply to TVector::operator/
 		const TVector<T, d> Delta = X - MMinCorner;
@@ -154,7 +158,11 @@ class TUniformGridBase
 #if PLATFORM_COMPILER_CLANG
 		// Enforce strict IEEE-754 precision for this block scope.
 		// This disables -freciprocal-math and automatically restores context on exit.
+#	if PLATFORM_COMPILER_HAS_FLOAT_CONTROL_PRAGMA
 #		pragma float_control(precise, on)
+#	endif
+		// Targets without float_control still divide exactly, so batched and single queries agree on cells.
+#		pragma clang fp reciprocal(off)
 #endif
 		// The division must be written in this scope - the pragma does not apply to TVector::operator/
 		const TVector<T, d> Delta = X - MMinCorner;
