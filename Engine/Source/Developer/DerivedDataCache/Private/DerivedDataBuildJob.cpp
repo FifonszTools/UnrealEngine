@@ -635,7 +635,7 @@ void FBuildJob::EnterResolveKey()
 	{
 		return AdvanceToState(EBuildJobState::ResolveInputMeta);
 	}
-	if (DefinitionKey != FBuildKey::Empty)
+	if (DefinitionKey == FBuildKey::Empty)
 	{
 		return CompleteWithError(ANSITEXTVIEW("Failed to resolve null key."));
 	}
