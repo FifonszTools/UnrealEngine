@@ -18,6 +18,7 @@
 #include "Interfaces/Interface_AsyncCompilation.h"
 #include "MeshUVChannelInfo.h"
 #include "Engine/StaticMaterial.h"
+#include "Engine/StaticMeshBuildMeshDescriptionsParams.h"
 #include "Engine/StreamableRenderAsset.h"
 #include "Tasks/Task.h"
 #include "Templates/UniquePtr.h"
@@ -49,6 +50,7 @@ struct FStaticMeshLODResources;
 class IStaticMeshComponent;
 struct FStaticMeshRenderDataBuildData;
 struct FStaticMeshSection;
+enum class EStaticMeshSerializePoint : uint8;
 namespace UE::StaticMesh { struct FRenderDataEngine; }
 
 /*-----------------------------------------------------------------------------
@@ -634,6 +636,11 @@ public:
 	UE_API FStaticMeshRenderData* GetRenderData();
 	UE_API const FStaticMeshRenderData* GetRenderData() const;
 	UE_API void SetRenderData(TUniquePtr<class FStaticMeshRenderData>&& InRenderData);
+
+private:
+	/** SetRenderData, telling the mesh's extension that the render data was replaced only when bNotifyExtension is set. */
+	void SetRenderDataInternal(TUniquePtr<class FStaticMeshRenderData>&& InRenderData, bool bNotifyExtension);
+public:
 
 	void RequestUpdateCachedRenderState() const;
 
@@ -1496,10 +1503,13 @@ protected:
 
 private:
 	/**
-	 * Writes the members of the stream that come between its flags and the source models: the collision and navigation data, the
-	 * lighting guid and the sockets. Editor.Meshes.StaticMesh.EngineDataSerialize pins their bytes.
+	 * Writes the members of the stream that come between its flags and the source models: the extension's data at
+	 * EStaticMeshSerializePoint::Asset, the lighting guid and the sockets. Editor.Meshes.StaticMesh.EngineDataSerialize pins their bytes.
 	 */
-	void SerializeEngineSlots(FArchive& Ar, const FStripDataFlags& StripFlags);
+	void SerializeAssetMembers(FArchive& Ar, const FStripDataFlags& StripFlags);
+
+	/** Reads or writes the extension's data at a point of the stream. Fails when the mesh has no extension to do it. */
+	void SerializeExtension(FArchive& Ar, EStaticMeshSerializePoint Point);
 
 #if WITH_EDITORONLY_DATA
 	/** Unique ID for tracking/caching this mesh during distributed lighting. Serialize writes it in every build; only the editor keeps it. */
@@ -1694,69 +1704,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category="StaticMesh")
 	UE_API UStaticMeshDescription* GetStaticMeshDescription(int32 LODIndex);
 
-	struct FBuildMeshDescriptionsLODParams
-	{
-		/**
-		 * If true, Tangents will be stored at 16 bit vs 8 bit precision.
-		 */
-		bool bUseHighPrecisionTangentBasis = false;
-
-		/**
-		 * If true, UVs will be stored at full floating point precision.
-		 */
-		bool bUseFullPrecisionUVs = false;
-	};
+	using FBuildMeshDescriptionsLODParams = FStaticMeshBuildMeshDescriptionsLODParams;
 
 	 /** Structure that defines parameters passed into the build mesh description function */
-	struct FBuildMeshDescriptionsParams
-	{
-		FBuildMeshDescriptionsParams()
-			: bMarkPackageDirty(true)
-			, bUseHashAsGuid(false)
-			, bBuildSimpleCollision(false)
-			, bCommitMeshDescription(true)
-			, bFastBuild(false)
-			, bAllowCpuAccess(false)
-		{}
-
-		/**
-		 * If set to false, the caller can be from any thread but will have the
-		 * responsibility to call MarkPackageDirty() from the main thread.
-		 */
-		bool bMarkPackageDirty;
-
-		/**
-		 * Uses a hash as the GUID, useful to prevent recomputing content already in cache.
-		 * Set to false by default.
-		 */
-		bool bUseHashAsGuid;
-
-		/**
-		 * Builds simple collision as part of the building process. Set to false by default.
-		 */
-		bool bBuildSimpleCollision;
-	
-		/**
-		 * Commits the MeshDescription as part of the building process. Set to true by default.
-		 */
-		bool bCommitMeshDescription;
-
-		/**
-		 * Specifies that the mesh will be built by the fast path (mandatory in non-editor builds).
-		 * Set to false by default.
-		 */
-		bool bFastBuild;
-
-		/**
-		 * Ored with the value of bAllowCpuAccess on the static mesh. Set to false by default.
-		 */
-		bool bAllowCpuAccess;
-
-		/**
-		 * Extra optional LOD params. Overrides any previous settings from source model build settings.
-		 */
-		TArray<FBuildMeshDescriptionsLODParams> PerLODOverrides;
-	};
+	using FBuildMeshDescriptionsParams = FStaticMeshBuildMeshDescriptionsParams;
 
 	/**
 	 * Builds static mesh render buffers from a list of MeshDescriptions, one per LOD.

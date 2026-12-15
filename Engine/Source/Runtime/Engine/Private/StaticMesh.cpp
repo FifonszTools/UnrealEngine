@@ -6,7 +6,6 @@
 =============================================================================*/
 
 #include "Engine/StaticMesh.h"
-#include "BodySetupEnums.h"
 #include "Serialization/LargeMemoryWriter.h"
 #include "Serialization/MemoryHasher.h"
 #include "Engine/StaticMeshSourceData.h"
@@ -18,12 +17,10 @@
 #include "Misc/PackageAccessTrackingOps.h"
 #include "EngineLogs.h"
 #include "Misc/ScopedSlowTask.h"
-#include "Engine/CollisionProfile.h"
 #include "Math/ScaleRotationTranslationMatrix.h"
 #include "Serialization/MemoryReader.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/EditorObjectVersion.h"
-#include "PhysicsEngine/BoxElem.h"
 #include "UObject/FrameworkObjectVersion.h"
 #include "RenderUtils.h"
 #include "UObject/Package.h"
@@ -38,6 +35,7 @@
 #include "EngineUtils.h"
 #include "Engine/AssetUserData.h"
 #include "Engine/IStaticMeshBuildHost.h"
+#include "Engine/StaticMeshExtension.h"
 #include "StaticMeshDescription.h"
 #include "StaticMeshOperations.h"
 #include "Rendering/NaniteResources.h"
@@ -47,8 +45,6 @@
 #include "DistanceFieldAtlas.h"
 #include "MeshCardBuild.h"
 #include "MeshCardRepresentation.h"
-#include "PhysicsEngine/PhysicsSettings.h"
-#include "PhysicsEngine/BodySetup.h"
 #include "Engine/Engine.h"
 #include "DynamicMeshBuilder.h"
 #include "Model.h"
@@ -109,8 +105,6 @@
 #include "Engine/StaticMeshSocket.h"
 #include "MaterialDomain.h"
 #include "EditorFramework/AssetImportData.h"
-#include "AI/Navigation/NavCollisionBase.h"
-#include "AI/NavigationSystemBase.h"
 #include "ProfilingDebugging/CookStats.h"
 #include "Logging/MessageLog.h"
 #include "Logging/StructuredLog.h"
@@ -1179,17 +1173,9 @@ void UE::StaticMesh::FRenderDataEngine::Serialize(FStaticMeshRenderData& RenderD
 		FStripDataFlags StripFlags(Ar);
 		if (!StripFlags.IsDataNeededForCookingStripped())
 		{
-			// if we need to keep data needed for cooking, just save the collision data
-			UStaticMesh* OwnerStaticMesh = Cast<UStaticMesh>(Owner);
-			check(OwnerStaticMesh);
-
-			FTriMeshCollisionData CollisionData;
-			if (OwnerStaticMesh->ContainsPhysicsTriMeshData(true))
-			{
-				OwnerStaticMesh->GetPhysicsTriMeshData(&CollisionData, true);
-			}
-
-			Ar << CollisionData;
+			// if we need to keep data needed for cooking, the mesh's extension saves what it keeps for it
+			check(Owner);
+			Owner->SerializeExtension(Ar, EStaticMeshSerializePoint::CookedPlatformData);
 		}
 	}
 #endif
@@ -1197,15 +1183,21 @@ void UE::StaticMesh::FRenderDataEngine::Serialize(FStaticMeshRenderData& RenderD
 	{
 		FStripDataFlags StripFlags(Ar);
 #if WITH_EDITORONLY_DATA	// the below lines can only happen for a cooked cooker, which has editor data
-		TUniquePtr<FTriMeshCollisionData> CollisionData;
 		if (!StripFlags.IsDataNeededForCookingStripped())
 		{
-			CollisionData = MakeUnique<FTriMeshCollisionData>();
-			Ar << *CollisionData;
+			if (!Owner)
+			{
+				UE_LOGF(LogStaticMesh, Fatal, "Cooked render data has data for cooking, which only the extension of a static mesh can read, and no mesh to read it.");
+			}
+			Owner->SerializeExtension(Ar, EStaticMeshSerializePoint::CookedPlatformData);
 		}
-		if (Owner)
+		else if (Owner)
 		{
-			Owner->GetPartial<FStaticMeshEngineData>().SetCollisionDataForCookedCooker(MoveTemp(CollisionData));
+			// The loaded render data comes without the extension's data for it: what it kept goes with the old render data
+			if (IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(Owner))
+			{
+				Extension->OnRenderDataReplaced();
+			}
 		}
 #endif
 	}
@@ -1931,7 +1923,6 @@ UStaticMesh::UStaticMesh(const FObjectInitializer& ObjectInitializer)
 	SetLegacyTangentScaling(false);
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #endif // #if WITH_EDITORONLY_DATA
-	SetLightMapResolution(4);
 	SetMinLOD(0);
 
 	bDoFastBuild = false;
@@ -2045,6 +2036,11 @@ const FStaticMeshRenderData* UStaticMesh::GetRenderData() const
 
 void UStaticMesh::SetRenderData(TUniquePtr<class FStaticMeshRenderData>&& InRenderData)
 {
+	SetRenderDataInternal(MoveTemp(InRenderData), /*bNotifyExtension*/ true);
+}
+
+void UStaticMesh::SetRenderDataInternal(TUniquePtr<class FStaticMeshRenderData>&& InRenderData, bool bNotifyExtension)
+{
 	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::RenderData);
 
 #if WITH_EDITOR
@@ -2059,14 +2055,20 @@ void UStaticMesh::SetRenderData(TUniquePtr<class FStaticMeshRenderData>&& InRend
 		UE::StaticMesh::FRenderDataEngine::FreeVertexFactories(*RenderData);
 	}
 #if WITH_EDITORONLY_DATA
-	if (RenderData.Get() != InRenderData.Get())
-	{
-		// The cooked cooker's collision data describes the old render data: it goes with it
-		GetPartial<FStaticMeshEngineData>().CollisionDataForCookedCooker.Reset();
-	}
+	const bool bReplaced = RenderData.Get() != InRenderData.Get();
 #endif
 	RenderData = MoveTemp(InRenderData);
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+#if WITH_EDITORONLY_DATA
+	if (bNotifyExtension && bReplaced)
+	{
+		if (IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(this))
+		{
+			Extension->OnRenderDataReplaced();
+		}
+	}
+#endif
 }
 
 void UStaticMesh::PostInitProperties()
@@ -2710,23 +2712,6 @@ void UStaticMesh::SetLODGroup(FName NewGroup, bool bRebuildImmediately, bool bAl
 		PostEditChange();
 	}
 #endif
-}
-
-void UStaticMesh::BroadcastNavCollisionChange()
-{
-	if (FNavigationSystem::WantsComponentChangeNotifies())
-	{
-		for (FThreadSafeObjectIterator Iter(UStaticMeshComponent::StaticClass()); Iter; ++Iter)
-		{
-			UStaticMeshComponent* StaticMeshComponent = Cast<UStaticMeshComponent>(*Iter);
-			UWorld* MyWorld = StaticMeshComponent->GetWorld();
-			if (StaticMeshComponent->GetStaticMesh() == this)
-			{
-				StaticMeshComponent->bNavigationRelevant = StaticMeshComponent->IsNavigationRelevant();
-				FNavigationSystem::UpdateComponentData(*StaticMeshComponent);
-			}
-		}
-	}
 }
 
 FMeshSectionInfoMap& UStaticMesh::GetSectionInfoMap()
@@ -4186,41 +4171,19 @@ FName UStaticMesh::GetLODPathName(const UStaticMesh* Mesh, int32 LODIndex)
 FUObjectAnnotationSparseBool UE::StaticMesh::Private::GStaticMeshesThatNeedMaterialFixup;
 #endif // #if WITH_EDITORONLY_DATA
 
-void UStaticMesh::SerializeEngineSlots(FArchive& Ar, const FStripDataFlags& StripFlags)
+void UStaticMesh::SerializeExtension(FArchive& Ar, EStaticMeshSerializePoint Point)
 {
-	UBodySetup* LocalBodySetup = GetBodySetup();
-	Ar << LocalBodySetup;
-	SetBodySetup(LocalBodySetup);
-
-	if (Ar.UEVer() >= VER_UE4_STATIC_MESH_STORE_NAV_COLLISION)
+	IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(this);
+	if (!Extension)
 	{
-		UNavCollisionBase* LocalNavCollision = GetNavCollision();
-		Ar << LocalNavCollision;
-		SetNavCollision(LocalNavCollision);
+		UE_LOGF(LogStaticMesh, Fatal, "%ls has no extension to serialize its data at point %d of its stream, which can be neither written nor skipped without it.", *GetPathName(), (int32)Point);
+	}
+	Extension->SerializeExtension(Ar, Point);
+}
 
-#if WITH_EDITOR
-		if ((GetBodySetup() != nullptr) &&
-			bHasNavigationData &&
-			(GetNavCollision() == nullptr))
-		{
-			if (Ar.IsPersistent() && Ar.IsLoading() && (Ar.GetDebugSerializationFlags() & DSF_EnableCookerWarnings))
-			{
-				UE_LOGF(LogStaticMesh, Warning, "Serialized NavCollision but it was null (%ls) NavCollision will be created dynamicaly at cook time.  Please resave package %ls.", *GetName(), *GetOutermost()->GetPathName());
-			}
-		}
-#endif
-	}
-#if WITH_EDITOR
-	else if (bHasNavigationData && GetBodySetup() && (Ar.GetDebugSerializationFlags() & DSF_EnableCookerWarnings))
-	{
-		UE_LOGF(LogStaticMesh, Warning, "This StaticMeshes (%ls) NavCollision will be created dynamicaly at cook time.  Please resave %ls.", *GetName(), *GetOutermost()->GetPathName())
-	}
-#endif
-
-	if(Ar.IsLoading() && Ar.CustomVer(FFrameworkObjectVersion::GUID) < FFrameworkObjectVersion::UseBodySetupCollisionProfile && GetBodySetup())
-	{
-		GetBodySetup()->DefaultInstance.SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
-	}
+void UStaticMesh::SerializeAssetMembers(FArchive& Ar, const FStripDataFlags& StripFlags)
+{
+	SerializeExtension(Ar, EStaticMeshSerializePoint::Asset);
 
 #if WITH_EDITORONLY_DATA
 	if( !StripFlags.IsEditorDataStripped() && Ar.IsLoading() )
@@ -4243,23 +4206,6 @@ void UStaticMesh::SerializeEngineSlots(FArchive& Ar, const FStripDataFlags& Stri
 		}
 	}
 #endif // #if WITH_EDITORONLY_DATA
-
-	if( Ar.IsCountingMemory() )
-	{
-		// Include collision as part of memory used
-		if (GetBodySetup())
-		{
-			GetBodySetup()->Serialize( Ar );
-		}
-
-		if ( GetNavCollision() )
-		{
-			GetNavCollision()->Serialize( Ar );
-		}
-
-		//TODO: Count these members when calculating memory used
-		//Ar << ReleaseResourcesFence;
-	}
 
 	FGuid LocalLightingGuid = GetLightingGuid();
 	Ar << LocalLightingGuid;
@@ -4346,7 +4292,7 @@ void UStaticMesh::Serialize(FArchive& Ar)
 	}
 #endif // #if WITH_EDITORONLY_DATA
 
-	SerializeEngineSlots(Ar, StripFlags);
+	SerializeAssetMembers(Ar, StripFlags);
 
 	// The source models' bulk data follows, written by the editor-data partial (FStaticMeshEditorData). It takes the strip flags from
 	// the owner, which shows that it ran: a stream saved without that part couldn't be loaded.
@@ -4371,14 +4317,8 @@ void UStaticMesh::Serialize(FArchive& Ar)
 			UE::StaticMesh::FRenderDataEngine::Serialize(*LocalRenderData, Ar, this, bCooked);
 			if (FApp::CanEverRender() || !FPlatformProperties::RequiresCookedData())	// cooked assets can be loaded also in the headless editor commandlets
 			{
-#if WITH_EDITORONLY_DATA
-				// The collision data loaded with the render data describes it: keep it across the swap, which drops the old one
-				TUniquePtr<FTriMeshCollisionData> LoadedCollisionData = MoveTemp(GetPartial<FStaticMeshEngineData>().CollisionDataForCookedCooker);
-#endif
-				SetRenderData(MoveTemp(LocalRenderData));
-#if WITH_EDITORONLY_DATA
-				GetPartial<FStaticMeshEngineData>().SetCollisionDataForCookedCooker(MoveTemp(LoadedCollisionData));
-#endif
+				// The extension's data for the render data was loaded with it: the extension isn't told of the swap, which would drop it
+				SetRenderDataInternal(MoveTemp(LocalRenderData), /*bNotifyExtension*/ false);
 			}
 		}
 #if WITH_EDITOR
@@ -4824,19 +4764,10 @@ void UStaticMesh::BeginPostLoadInternal(FStaticMeshPostLoadContext& Context)
 	RecacheNaniteAssemblyReferences(false);
 #endif //WITH_EDITORONLY_DATA
 
-	// We want to always have a BodySetup, its used for per-poly collision as well
-	if (GetBodySetup() == nullptr)
+	// On the game thread, before the post load can go async
+	if (IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(this))
 	{
-		CreateBodySetup();
-	}
-
-	// Make sure the object is created on the game-thread before going async
-	if (bHasNavigationData && GetBodySetup() != nullptr)
-	{
-		if (GetNavCollision() == nullptr)
-		{
-			SetNavCollision(UNavCollisionBase::ConstructNew(*this));
-		}
+		Extension->OnBeginPostLoad();
 	}
 }
 
@@ -5674,20 +5605,9 @@ bool UStaticMesh::BuildFromMeshDescriptions(const TArray<const FMeshDescription*
 			#endif
 		}
 
-		// Set up physics-related data
-		CreateBodySetup();
-		check(GetBodySetup());
-		GetBodySetup()->InvalidatePhysicsData();
-
-		if (Params.bBuildSimpleCollision)
+		if (IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(this))
 		{
-			FKBoxElem BoxElem;
-			BoxElem.Center = GetRenderData()->Bounds.Origin;
-			BoxElem.X = GetRenderData()->Bounds.BoxExtent.X * 2.0f;
-			BoxElem.Y = GetRenderData()->Bounds.BoxExtent.Y * 2.0f;
-			BoxElem.Z = GetRenderData()->Bounds.BoxExtent.Z * 2.0f;
-			GetBodySetup()->AggGeom.BoxElems.Add(BoxElem);
-			GetBodySetup()->CreatePhysicsMeshes();
+			Extension->OnRenderDataBuiltFromMeshDescriptions(Params);
 		}
 	}
 #if WITH_EDITOR
@@ -5711,20 +5631,9 @@ bool UStaticMesh::BuildFromMeshDescriptions(const TArray<const FMeshDescription*
 	}
 #endif
 
-	if (!bNewMesh)
+	if (IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(this))
 	{
-		for (FThreadSafeObjectIterator Iter(UStaticMeshComponent::StaticClass()); Iter; ++Iter)
-		{
-			UStaticMeshComponent* StaticMeshComponent = Cast<UStaticMeshComponent>(*Iter);
-			if (StaticMeshComponent->GetStaticMesh() == this)
-			{
-				// it needs to recreate IF it already has been created
-				if (StaticMeshComponent->IsPhysicsStateCreated())
-				{
-					StaticMeshComponent->RecreatePhysicsState();
-				}
-			}
-		}
+		Extension->OnBuiltFromMeshDescriptions(/*bHadRenderResources*/ !bNewMesh);
 	}
 
 	return true;
@@ -5898,84 +5807,6 @@ void UStaticMesh::RemoveUserDataOfClass(TSubclassOf<UAssetUserData> InUserDataCl
 const TArray<UAssetUserData*>* UStaticMesh::GetAssetUserDataArray() const 
 {
 	return &ToRawPtrTArrayUnsafe(AssetUserData);
-}
-
-/**
- * Create BodySetup for this staticmesh 
- */
-void UStaticMesh::CreateBodySetup()
-{
-	if (GetBodySetup() == nullptr)
-	{
-		UBodySetup* NewBodySetup = nullptr;
-		{
-			FGCScopeGuard Scope;
-			NewBodySetup = NewObject<UBodySetup>(this);
-		}
-		NewBodySetup->DefaultInstance.SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
-		NewBodySetup->bSupportUVsAndFaceRemap = bSupportPhysicalMaterialMasks;
-		SetBodySetup(NewBodySetup);
-	}
-}
-
-void UStaticMesh::CreateNavCollision(const bool bIsUpdate)
-{
-	if (bHasNavigationData && GetBodySetup() != nullptr)
-	{
-		if (GetNavCollision() == nullptr)
-		{
-			UNavCollisionBase* NewNavCollisionBase = nullptr;
-			{
-				FGCScopeGuard Scope;
-				NewNavCollisionBase = UNavCollisionBase::ConstructNew(*this);
-			}
-			SetNavCollision(NewNavCollisionBase);
-		}
-
-		if (GetNavCollision())
-		{
-#if WITH_EDITOR
-			if (bIsUpdate)
-			{
-				GetNavCollision()->InvalidateCollision();
-			}
-#endif // WITH_EDITOR
-
-			// Physics meshes need to be ready to gather the collision in Setup().
-			GetBodySetup()->CreatePhysicsMeshes();
-			GetNavCollision()->Setup(GetBodySetup());
-		}
-	}
-	else
-	{
-		SetNavCollision(nullptr);
-	}
-}
-
-void UStaticMesh::RecreateNavCollision()
-{
-	SetNavCollision(nullptr);
-	CreateNavCollision();
-}
-
-FBox UStaticMesh::GetNavigationBounds(const FTransform& LocalToWorld) const
-{
-	FBox NavBounds = GetBounds().GetBox();
-	if (const UNavCollisionBase* NavCol = GetNavCollision())
-	{
-		const FBox NavCollisionBounds = NavCol->GetBounds();
-		if (NavCollisionBounds.IsValid)
-		{
-			NavBounds = NavCollisionBounds;
-		}
-	}
-	return NavBounds.TransformBy(LocalToWorld);
-}
-
-void UStaticMesh::MarkAsNotHavingNavigationData()
-{
-	bHasNavigationData = false;
-	SetNavCollision(nullptr);
 }
 
 /**
@@ -6615,9 +6446,9 @@ void UStaticMesh::SetMaterial(int32 MaterialIndex, UMaterialInterface* NewMateri
 			Modify();
 			PostEditChange();
 		}
-		if (GetBodySetup())
+		if (IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(this))
 		{
-			GetBodySetup()->CreatePhysicsMeshes();
+			Extension->OnMaterialChanged(MaterialIndex);
 		}
 	}
 }

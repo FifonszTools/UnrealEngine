@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshExtension.h"
 #include "Interfaces/Interface_CollisionDataProvider.h"
 
 #include "StaticMeshEngineData.generated.h"
@@ -16,20 +17,24 @@ struct FStaticMeshSection;
  * The Engine part of a static mesh: its collision and navigation data, its lighting settings, and the collision data it gives physics as
  * its IInterface_CollisionDataProvider (Cast<IInterface_CollisionDataProvider>(Mesh) returns this partial).
  *
+ * It is also the mesh's IStaticMeshExtension: UStaticMesh tells it where the mesh is loaded and built, and it does the collision and
+ * navigation work there. Its data in the mesh's stream goes through SerializeExtension, at the points UStaticMesh calls it.
+ *
  * The members are read and written through UStaticMesh's accessors, which wait for the async build to release them. Moving them here
  * changed UStaticMesh's property order: [CookedPropertyOrder] in FortniteGame's DefaultEngine.ini keeps the unversioned order of
  * LightMapResolution, LightMapCoordinateIndex and BodySetup, and of the editor-only bCustomizedCollision in saves that keep editor data.
  * The unversioned header counts transient properties too, so BodySetup needs a line although it isn't written. NavCollision was the
  * class's last property and is still last.
  *
- * This partial declares no Serialize: UStaticMesh::Serialize writes the collision and navigation data through the accessors.
+ * This partial declares no Serialize, so its place in the stream doesn't depend on its name: UStaticMesh::Serialize calls
+ * SerializeExtension where the collision and navigation data are, and Editor.Meshes.StaticMesh.EngineDataSerialize pins their bytes.
  */
 UPARTIAL(UStaticMesh)
-struct FStaticMeshEngineData : public IInterface_CollisionDataProvider
+struct FStaticMeshEngineData : public IInterface_CollisionDataProvider, public IStaticMeshExtension
 {
 	GENERATED_BODY()
 
-	// The interface's generated destructor is protected and not virtual. Partials are destroyed through their own type
+	// The interfaces' generated destructors are protected and not virtual. Partials are destroyed through their own type
 	// (FPartialClass::Destructor), so this only keeps the destructor consistent with the virtual functions (C4265).
 	virtual ~FStaticMeshEngineData() = default;
 
@@ -52,6 +57,28 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider
 	virtual void GetMeshId(FString& OutMeshId) override;
 	//~ End Interface_CollisionDataProvider Interface
 
+	//~ Begin IStaticMeshExtension Interface
+	/**
+	 * Asset: the body setup and navigation collision references, which fix up the collision profile of old data, and when counting
+	 * memory the two objects. CookedPlatformData: the collision data kept for a cooked cooker (CollisionDataForCookedCooker).
+	 */
+	virtual void SerializeExtension(FArchive& Ar, EStaticMeshSerializePoint Point) override;
+	/** Creates the body setup, and the navigation collision of a mesh with navigation data, before the post load can go async. */
+	virtual void OnBeginPostLoad() override;
+	/** Gives the mesh a fresh body setup, with a box around the render bounds when Params asks for simple collision. */
+	virtual void OnRenderDataBuiltFromMeshDescriptions(const FStaticMeshBuildMeshDescriptionsParams& Params) override;
+	/** Recreates the physics state of the components that use the mesh, when it had render resources before the build. */
+	virtual void OnBuiltFromMeshDescriptions(bool bHadRenderResources) override;
+#if WITH_EDITORONLY_DATA
+	/** Drops the collision data kept for a cooked cooker, which describes the old render data. */
+	virtual void OnRenderDataReplaced() override;
+#endif
+#if WITH_EDITOR
+	/** Rebuilds the physics meshes of the body setup. */
+	virtual void OnMaterialChanged(int32 MaterialIndex) override;
+#endif
+	//~ End IStaticMeshExtension Interface
+
 #if WITH_EDITORONLY_DATA
 	/** Keeps the collision data a cooked cooker loads with the cooked render data, which physics gets instead of building it from the LODs. */
 	void SetCollisionDataForCookedCooker(TUniquePtr<FTriMeshCollisionData> InCollisionData)
@@ -69,7 +96,7 @@ private:
 	bool SectionHasCollisionEnabled(const FStaticMeshSection& Section, int32 LODIndex, int32 SectionIndex) const;
 
 	UPROPERTY(EditAnywhere, Category=StaticMesh, meta=(ClampMax = 4096, ToolTip="The light map resolution", FixedIncrement="4.0"))
-	int32 LightMapResolution = 0;
+	int32 LightMapResolution = 4;
 
 	/** The light map coordinate index */
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category=StaticMesh, meta=(ToolTip="The light map coordinate index", UIMin = "0", UIMax = "3"))

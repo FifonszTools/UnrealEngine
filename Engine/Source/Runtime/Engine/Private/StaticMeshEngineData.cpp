@@ -4,11 +4,19 @@
 #include "StaticMeshEngineData.h"
 
 #include "AI/Navigation/NavCollisionBase.h"
+#include "AI/NavigationSystemBase.h"
+#include "Components/StaticMeshComponent.h"
 #include "DistanceFieldAtlas.h"
+#include "Engine/CollisionProfile.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "PhysicsEngine/BoxElem.h"
 #include "PhysicsEngine/PhysicsSettings.h"
 #include "RenderAssetsLogs.h"
 #include "StaticMeshResources.h"
+#include "UObject/DebugSerializationFlags.h"
+#include "UObject/FrameworkObjectVersion.h"
+#include "UObject/Package.h"
+#include "UObject/UObjectIterator.h"
 
 #if WITH_EDITOR
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
@@ -445,3 +453,262 @@ void FStaticMeshEngineData::GetMeshId(FString& OutMeshId)
 #endif
 #endif
 }
+
+void FStaticMeshEngineData::SerializeExtension(FArchive& Ar, EStaticMeshSerializePoint Point)
+{
+	UStaticMesh& Mesh = GetOwner();
+	switch (Point)
+	{
+	case EStaticMeshSerializePoint::Asset:
+	{
+		UBodySetup* LocalBodySetup = Mesh.GetBodySetup();
+		Ar << LocalBodySetup;
+		Mesh.SetBodySetup(LocalBodySetup);
+
+		if (Ar.UEVer() >= VER_UE4_STATIC_MESH_STORE_NAV_COLLISION)
+		{
+			UNavCollisionBase* LocalNavCollision = Mesh.GetNavCollision();
+			Ar << LocalNavCollision;
+			Mesh.SetNavCollision(LocalNavCollision);
+
+#if WITH_EDITOR
+			if ((Mesh.GetBodySetup() != nullptr) &&
+				Mesh.bHasNavigationData &&
+				(Mesh.GetNavCollision() == nullptr))
+			{
+				if (Ar.IsPersistent() && Ar.IsLoading() && (Ar.GetDebugSerializationFlags() & DSF_EnableCookerWarnings))
+				{
+					UE_LOGF(LogStaticMesh, Warning, "Serialized NavCollision but it was null (%ls) NavCollision will be created dynamicaly at cook time.  Please resave package %ls.", *Mesh.GetName(), *Mesh.GetOutermost()->GetPathName());
+				}
+			}
+#endif
+		}
+#if WITH_EDITOR
+		else if (Mesh.bHasNavigationData && Mesh.GetBodySetup() && (Ar.GetDebugSerializationFlags() & DSF_EnableCookerWarnings))
+		{
+			UE_LOGF(LogStaticMesh, Warning, "This StaticMeshes (%ls) NavCollision will be created dynamicaly at cook time.  Please resave %ls.", *Mesh.GetName(), *Mesh.GetOutermost()->GetPathName())
+		}
+#endif
+
+		if (Ar.IsLoading() && Ar.CustomVer(FFrameworkObjectVersion::GUID) < FFrameworkObjectVersion::UseBodySetupCollisionProfile && Mesh.GetBodySetup())
+		{
+			Mesh.GetBodySetup()->DefaultInstance.SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+		}
+
+		if (Ar.IsCountingMemory())
+		{
+			// Include collision as part of memory used
+			if (Mesh.GetBodySetup())
+			{
+				Mesh.GetBodySetup()->Serialize(Ar);
+			}
+
+			if (Mesh.GetNavCollision())
+			{
+				Mesh.GetNavCollision()->Serialize(Ar);
+			}
+		}
+		break;
+	}
+
+	case EStaticMeshSerializePoint::CookedPlatformData:
+	{
+#if WITH_EDITORONLY_DATA
+		if (Ar.IsSaving())
+		{
+			FTriMeshCollisionData CollisionData;
+			if (Mesh.ContainsPhysicsTriMeshData(true))
+			{
+				Mesh.GetPhysicsTriMeshData(&CollisionData, true);
+			}
+			Ar << CollisionData;
+		}
+		else
+		{
+			TUniquePtr<FTriMeshCollisionData> CollisionData = MakeUnique<FTriMeshCollisionData>();
+			Ar << *CollisionData;
+			SetCollisionDataForCookedCooker(MoveTemp(CollisionData));
+		}
+#endif
+		break;
+	}
+	}
+}
+
+void FStaticMeshEngineData::OnBeginPostLoad()
+{
+	UStaticMesh& Mesh = GetOwner();
+
+	// We want to always have a BodySetup, its used for per-poly collision as well
+	if (Mesh.GetBodySetup() == nullptr)
+	{
+		Mesh.CreateBodySetup();
+	}
+
+	// Make sure the object is created on the game-thread before going async
+	if (Mesh.bHasNavigationData && Mesh.GetBodySetup() != nullptr)
+	{
+		if (Mesh.GetNavCollision() == nullptr)
+		{
+			Mesh.SetNavCollision(UNavCollisionBase::ConstructNew(Mesh));
+		}
+	}
+}
+
+void FStaticMeshEngineData::OnRenderDataBuiltFromMeshDescriptions(const FStaticMeshBuildMeshDescriptionsParams& Params)
+{
+	UStaticMesh& Mesh = GetOwner();
+
+	// Set up physics-related data
+	Mesh.CreateBodySetup();
+	check(Mesh.GetBodySetup());
+	Mesh.GetBodySetup()->InvalidatePhysicsData();
+
+	if (Params.bBuildSimpleCollision)
+	{
+		FKBoxElem BoxElem;
+		BoxElem.Center = Mesh.GetRenderData()->Bounds.Origin;
+		BoxElem.X = Mesh.GetRenderData()->Bounds.BoxExtent.X * 2.0f;
+		BoxElem.Y = Mesh.GetRenderData()->Bounds.BoxExtent.Y * 2.0f;
+		BoxElem.Z = Mesh.GetRenderData()->Bounds.BoxExtent.Z * 2.0f;
+		Mesh.GetBodySetup()->AggGeom.BoxElems.Add(BoxElem);
+		Mesh.GetBodySetup()->CreatePhysicsMeshes();
+	}
+}
+
+void FStaticMeshEngineData::OnBuiltFromMeshDescriptions(bool bHadRenderResources)
+{
+	if (!bHadRenderResources)
+	{
+		return;
+	}
+
+	UStaticMesh& Mesh = GetOwner();
+	for (FThreadSafeObjectIterator Iter(UStaticMeshComponent::StaticClass()); Iter; ++Iter)
+	{
+		UStaticMeshComponent* StaticMeshComponent = Cast<UStaticMeshComponent>(*Iter);
+		if (StaticMeshComponent->GetStaticMesh() == &Mesh)
+		{
+			// it needs to recreate IF it already has been created
+			if (StaticMeshComponent->IsPhysicsStateCreated())
+			{
+				StaticMeshComponent->RecreatePhysicsState();
+			}
+		}
+	}
+}
+
+#if WITH_EDITORONLY_DATA
+void FStaticMeshEngineData::OnRenderDataReplaced()
+{
+	CollisionDataForCookedCooker.Reset();
+}
+#endif
+
+#if WITH_EDITOR
+void FStaticMeshEngineData::OnMaterialChanged(int32 MaterialIndex)
+{
+	if (UBodySetup* MeshBodySetup = GetOwner().GetBodySetup())
+	{
+		MeshBodySetup->CreatePhysicsMeshes();
+	}
+}
+#endif
+
+// UStaticMesh's physics and navigation members, defined with the Engine types they use.
+
+/**
+ * Create BodySetup for this staticmesh
+ */
+void UStaticMesh::CreateBodySetup()
+{
+	if (GetBodySetup() == nullptr)
+	{
+		UBodySetup* NewBodySetup = nullptr;
+		{
+			FGCScopeGuard Scope;
+			NewBodySetup = NewObject<UBodySetup>(this);
+		}
+		NewBodySetup->DefaultInstance.SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+		NewBodySetup->bSupportUVsAndFaceRemap = bSupportPhysicalMaterialMasks;
+		SetBodySetup(NewBodySetup);
+	}
+}
+
+void UStaticMesh::CreateNavCollision(const bool bIsUpdate)
+{
+	if (bHasNavigationData && GetBodySetup() != nullptr)
+	{
+		if (GetNavCollision() == nullptr)
+		{
+			UNavCollisionBase* NewNavCollisionBase = nullptr;
+			{
+				FGCScopeGuard Scope;
+				NewNavCollisionBase = UNavCollisionBase::ConstructNew(*this);
+			}
+			SetNavCollision(NewNavCollisionBase);
+		}
+
+		if (GetNavCollision())
+		{
+#if WITH_EDITOR
+			if (bIsUpdate)
+			{
+				GetNavCollision()->InvalidateCollision();
+			}
+#endif // WITH_EDITOR
+
+			// Physics meshes need to be ready to gather the collision in Setup().
+			GetBodySetup()->CreatePhysicsMeshes();
+			GetNavCollision()->Setup(GetBodySetup());
+		}
+	}
+	else
+	{
+		SetNavCollision(nullptr);
+	}
+}
+
+void UStaticMesh::RecreateNavCollision()
+{
+	SetNavCollision(nullptr);
+	CreateNavCollision();
+}
+
+FBox UStaticMesh::GetNavigationBounds(const FTransform& LocalToWorld) const
+{
+	FBox NavBounds = GetBounds().GetBox();
+	if (const UNavCollisionBase* NavCol = GetNavCollision())
+	{
+		const FBox NavCollisionBounds = NavCol->GetBounds();
+		if (NavCollisionBounds.IsValid)
+		{
+			NavBounds = NavCollisionBounds;
+		}
+	}
+	return NavBounds.TransformBy(LocalToWorld);
+}
+
+void UStaticMesh::MarkAsNotHavingNavigationData()
+{
+	bHasNavigationData = false;
+	SetNavCollision(nullptr);
+}
+
+#if WITH_EDITOR
+void UStaticMesh::BroadcastNavCollisionChange()
+{
+	if (FNavigationSystem::WantsComponentChangeNotifies())
+	{
+		for (FThreadSafeObjectIterator Iter(UStaticMeshComponent::StaticClass()); Iter; ++Iter)
+		{
+			UStaticMeshComponent* StaticMeshComponent = Cast<UStaticMeshComponent>(*Iter);
+			if (StaticMeshComponent->GetStaticMesh() == this)
+			{
+				StaticMeshComponent->bNavigationRelevant = StaticMeshComponent->IsNavigationRelevant();
+				FNavigationSystem::UpdateComponentData(*StaticMeshComponent);
+			}
+		}
+	}
+}
+#endif

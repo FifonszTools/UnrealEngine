@@ -24,7 +24,7 @@ class UThumbnailInfo;
  * editor data.
  *
  * Serialize writes the bulk data of the source models. UStaticMesh::Serialize forwards to it through UE::CoreUObject::Partials::Serialize
- * after the collision data, lighting guid and sockets that UStaticMesh::SerializeEngineSlots writes. Partials serialize in order of their
+ * after the extension's data, lighting guid and sockets that UStaticMesh::SerializeAssetMembers writes. Partials serialize in order of their
  * names, so this must stay the only partial of UStaticMesh that declares Serialize: another one would move the bytes.
  * Editor.Meshes.StaticMesh.EngineDataSerialize pins the bytes, so it fails when these move or another partial writes into the stream.
  */
