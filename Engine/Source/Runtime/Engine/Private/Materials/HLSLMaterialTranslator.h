@@ -17,11 +17,6 @@
 #include "Stats/StatsMisc.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialFunctionInstance.h"
-#include "Materials/MaterialExpressionSingleLayerWaterMaterialOutput.h"
-#include "Materials/MaterialExpressionVolumetricAdvancedMaterialOutput.h"
-#include "Materials/MaterialExpressionThinTranslucentMaterialOutput.h"
-#include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
-#include "Materials/MaterialExpressionVolumetricAdvancedMaterialOutput.h"
 #include "RenderUtils.h"
 #include "EngineGlobals.h"
 #include "Engine/Engine.h"
@@ -39,6 +34,10 @@
 
 #if WITH_EDITOR
 #include "MaterialCompiler.h"
+#include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
+#include "Materials/MaterialExpressionSingleLayerWaterMaterialOutput.h"
+#include "Materials/MaterialExpressionThinTranslucentMaterialOutput.h"
+#include "Materials/MaterialExpressionVolumetricAdvancedMaterialOutput.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionSceneTexture.h"
 #include "Materials/MaterialExpressionUserSceneTexture.h"

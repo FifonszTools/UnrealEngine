@@ -9,6 +9,7 @@
 
 #define UE_API ENGINE_API
 
+class FMaterialCompiler;
 class UMaterialExpression;
 class UMaterialExpressionCustomOutput;
 class UMaterialInterface;
@@ -58,6 +59,17 @@ private:
 	template<typename ExpressionsArrayType>
 	static uint64 GetConnectedMaterialAttributesBitmask_Internal(const ExpressionsArrayType& Expressions);
 };
+
+/**
+ * Compile a select "blend" between ShadingModels
+ *
+ * @param Compiler				The compiler to add code to
+ * @param A						Select A if Alpha is less than 0.5f
+ * @param B						Select B if Alpha is greater or equal to 0.5f
+ * @param Alpha					Bland factor [0..1]
+ * @return						Index to a new code chunk
+ */
+extern UE_API int32 CompileShadingModelBlendFunction(FMaterialCompiler* Compiler, const int32 A, const int32 B, const int32 Alpha);
 
 #undef UE_API
 

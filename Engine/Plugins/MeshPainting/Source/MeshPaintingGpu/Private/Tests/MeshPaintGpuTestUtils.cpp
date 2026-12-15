@@ -21,7 +21,6 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionAdd.h"
-#include "Materials/MaterialExpressionStaticSwitchParameter.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
@@ -39,6 +38,10 @@
 
 #if WITH_EDITORONLY_DATA
 #include "RenderCooker/TextureBuildData.h"
+#endif
+
+#if WITH_EDITOR
+#include "Materials/MaterialExpressionStaticSwitchParameter.h"
 #endif
 
 namespace UE::MeshPaintingGpu::Tests

@@ -15,7 +15,9 @@
 #include "MaterialDomain.h"
 #include "MaterialExpressionIO.h"
 #include "Materials/Material.h"
+#include "Materials/Translation/ConditionalReplace.h"
 #include "Materials/Translation/DistanceFieldTranslation.h"
+#include "Materials/Translation/MaterialAttributesTranslation.h"
 #include "Materials/Translation/MaterialModuleData.h"
 #include "Materials/Translation/NoiseTranslation.h"
 #include "Materials/Translation/PhysicsFieldTranslation.h"
@@ -28,7 +30,6 @@
 #include "Materials/MaterialBuildUtils.h"
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionAbs.h"
-#include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
 #include "Materials/MaterialExpressionActorPositionWS.h"
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionAntialiasedTextureMask.h"
@@ -43,19 +44,13 @@
 #include "Materials/MaterialExpressionArctangentFast.h"
 #include "Materials/MaterialExpressionAtmosphericLightColor.h"
 #include "Materials/MaterialExpressionAtmosphericLightVector.h"
-#include "Materials/MaterialExpressionBentNormalCustomOutput.h"
 #include "Materials/MaterialExpressionBlackBody.h"
-#include "Materials/MaterialExpressionBlend.h"
-#include "Materials/MaterialExpressionBlendMaterialAttributes.h"
-#include "Materials/MaterialExpressionBreakMaterialAttributes.h"
 #include "Materials/MaterialExpressionBumpOffset.h"
 #include "Materials/MaterialExpressionCameraPositionWS.h"
 #include "Materials/MaterialExpressionCameraVectorWS.h"
 #include "Materials/MaterialExpressionChannelMaskParameter.h"
 #include "Materials/MaterialExpressionClamp.h"
-#include "Materials/MaterialExpressionClearCoatNormalCustomOutput.h"
 #include "Materials/MaterialExpressionClip.h"
-#include "Materials/MaterialExpressionFirstPersonOutput.h"
 #include "Materials/MaterialExpressionCloudLayer.h"
 #include "Materials/MaterialExpressionCollectionParameter.h"
 #include "Materials/MaterialExpressionCollectionTransform.h"
@@ -69,7 +64,6 @@
 #include "Materials/MaterialExpressionCrossProduct.h"
 #include "Materials/MaterialExpressionCurveAtlasRowParameter.h"
 #include "Materials/MaterialExpressionCustom.h"
-#include "Materials/MaterialExpressionDataDrivenShaderPlatformInfoSwitch.h"
 #include "Materials/MaterialExpressionDBufferTexture.h"
 #include "Materials/MaterialExpressionDDX.h"
 #include "Materials/MaterialExpressionDDY.h"
@@ -92,10 +86,8 @@
 #include "Materials/MaterialExpressionDotProduct.h"
 #include "Materials/MaterialExpressionDoubleVectorParameter.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
-#include "Materials/MaterialExpressionError.h"
 #include "Materials/MaterialExpressionEyeAdaptation.h"
 #include "Materials/MaterialExpressionEyeAdaptationInverse.h"
-#include "Materials/MaterialExpressionFeatureLevelSwitch.h"
 #include "Materials/MaterialExpressionFloor.h"
 #include "Materials/MaterialExpressionAtmosphericFogColor.h"
 #include "Materials/MaterialExpressionFontSample.h"
@@ -106,7 +98,6 @@
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionGenericConstant.h"
 #include "Materials/MaterialExpressionGetMaterialAttributes.h"
-#include "Materials/MaterialExpressionGIReplace.h"
 #include "Materials/MaterialExpressionHairAttributes.h"
 #include "Materials/MaterialExpressionHairColor.h"
 #include "Materials/MaterialExpressionHsvToRgb.h"
@@ -119,20 +110,16 @@
 #include "Materials/MaterialExpressionLightmapUVs.h"
 #include "Materials/MaterialExpressionLightVector.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
-#include "Materials/MaterialExpressionLightmassReplace.h"
 #include "Materials/MaterialExpressionLocalPosition.h"
-#include "Materials/MaterialExpressionMakeMaterialAttributes.h"
 #include "Materials/MaterialExpressionMapARPassthroughCameraUV.h"
 #include "Materials/MaterialExpressionMaterialAttributeLayers.h"
 #include "Materials/MaterialExpressionMaterialCache.h"
 #include "Materials/MaterialExpressionMaterialCacheFieldParameter.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
-#include "Materials/MaterialExpressionMaterialProxyReplace.h"
 #include "Materials/MaterialExpressionMax.h"
 #include "Materials/MaterialExpressionMeshPaintTextureObject.h"
 #include "Materials/MaterialExpressionMeshPaintTextureReplace.h"
 #include "Materials/MaterialExpressionMin.h"
-#include "Materials/MaterialExpressionNaniteReplace.h"
 #include "Materials/MaterialExpressionNoise.h"
 #include "Materials/MaterialExpressionNormalize.h"
 #include "Materials/MaterialExpressionNeuralPostProcessNode.h"
@@ -158,8 +145,6 @@
 #include "Materials/MaterialExpressionParticleSubUV.h"
 #include "Materials/MaterialExpressionParticleSubUVProperties.h"
 #include "Materials/MaterialExpressionPathTracingBufferTexture.h"
-#include "Materials/MaterialExpressionPathTracingQualitySwitch.h"
-#include "Materials/MaterialExpressionPathTracingRayTypeSwitch.h"
 #include "Materials/MaterialExpressionPerInstanceCustomData.h"
 #include "Materials/MaterialExpressionPerInstanceFadeAmount.h"
 #include "Materials/MaterialExpressionPerInstanceRandom.h"
@@ -171,20 +156,13 @@
 #include "Materials/MaterialExpressionPreSkinnedLocalBounds.h"
 #include "Materials/MaterialExpressionPreSkinnedNormal.h"
 #include "Materials/MaterialExpressionPreSkinnedPosition.h"
-#include "Materials/MaterialExpressionPreviousFrameSwitch.h"
 #include "Materials/MaterialExpressionSamplePhysicsField.h"
 #include "Materials/MaterialExpressionSphericalParticleOpacity.h"
-#include "Materials/MaterialExpressionQualitySwitch.h"
-#include "Materials/MaterialExpressionRayTracingQualitySwitch.h"
 #include "Materials/MaterialExpressionRecordTextureStreamingInfo.h"
-#include "Materials/MaterialExpressionReflectionCapturePassSwitch.h"
 #include "Materials/MaterialExpressionReflectionVectorWS.h"
-#include "Materials/MaterialExpressionRequiredSamplersSwitch.h"
 #include "Materials/MaterialExpressionRgbToHsv.h"
 #include "Materials/MaterialExpressionRotateAboutAxis.h"
 #include "Materials/MaterialExpressionRotator.h"
-#include "Materials/MaterialExpressionRuntimeVirtualTextureOutput.h"
-#include "Materials/MaterialExpressionRuntimeVirtualTextureReplace.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSampleParameter.h"
 #include "Materials/MaterialExpressionSaturate.h"
@@ -195,11 +173,6 @@
 #include "Materials/MaterialExpressionSceneTexture.h"
 #include "Materials/MaterialExpressionScreenPosition.h"
 #include "Materials/MaterialExpressionSetMaterialAttributes.h"
-#include "Materials/MaterialExpressionShaderStageSwitch.h"
-#include "Materials/MaterialExpressionShadingModel.h"
-#include "Materials/MaterialExpressionShadingPathSwitch.h"
-#include "Materials/MaterialExpressionShadowReplace.h"
-#include "Materials/MaterialExpressionSingleLayerWaterMaterialOutput.h"
 #include "Materials/MaterialExpressionSine.h"
 #include "Materials/MaterialExpressionSkyAtmosphereLightDirection.h"
 #include "Materials/MaterialExpressionSkyAtmosphereLightIlluminance.h"
@@ -212,15 +185,9 @@
 #include "Materials/MaterialExpressionSpeedTree.h"
 #include "Materials/MaterialExpressionSphereMask.h"
 #include "Materials/MaterialExpressionSRGBColorToWorkingColorSpace.h"
-#include "Materials/MaterialExpressionStaticBool.h"
-#include "Materials/MaterialExpressionStaticComponentMaskParameter.h"
-#include "Materials/MaterialExpressionStaticSwitch.h"
-#include "Materials/MaterialExpressionStaticSwitchParameter.h"
 #include "Materials/MaterialExpressionStep.h"
 #include "Materials/MaterialExpressionSubtract.h"
-#include "Materials/MaterialExpressionSwitch.h"
 #include "Materials/MaterialExpressionTangent.h"
-#include "Materials/MaterialExpressionTangentOutput.h"
 #include "Materials/MaterialExpressionTemporalSobol.h"
 #include "Materials/MaterialExpressionTextureCollection.h"
 #include "Materials/MaterialExpressionTextureCollectionParameter.h"
@@ -235,7 +202,6 @@
 #include "Materials/MaterialExpressionTextureSampleParameterCube.h"
 #include "Materials/MaterialExpressionTextureSampleParameterSubUV.h"
 #include "Materials/MaterialExpressionTextureSampleParameterVolume.h"
-#include "Materials/MaterialExpressionThinTranslucentMaterialOutput.h"
 #include "Materials/MaterialExpressionTime.h"
 #include "Materials/MaterialExpressionTransform.h"
 #include "Materials/MaterialExpressionTransformPosition.h"
@@ -249,9 +215,7 @@
 #include "Materials/MaterialExpressionVertexTangentWS.h"
 #include "Materials/MaterialExpressionViewProperty.h"
 #include "Materials/MaterialExpressionViewSize.h"
-#include "Materials/MaterialExpressionVirtualTextureFeatureSwitch.h"
 #include "Materials/MaterialExpressionVolumetricAdvancedMaterialInput.h"
-#include "Materials/MaterialExpressionVolumetricAdvancedMaterialOutput.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialExpressionFloatToUInt.h"
 #include "Materials/MaterialExternalCodeRegistry.h"
@@ -264,13 +228,8 @@
 #include "Materials/MaterialExpressionAggregate.h"
 #include "Materials/MaterialSharedPrivate.h"
 #include "Materials/MaterialExpressionMainDirectionalLight.h"
-#include "Materials/MaterialExpressionMotionVectorWorldOffsetOutput.h"
-#include "Materials/MaterialExpressionTranslucentShadowBlurRadius.h"
-#include "Materials/MaterialExpressionTemporalResponsivenessOutput.h"
 #include "Materials/MaterialExpressionOutlineLerp.h"
-#include "Materials/MaterialExpressionSubsurfaceMediumMaterialOutput.h"
 #include "Materials/MaterialExpressionPostVolumeUserFlagTest.h"
-#include "Materials/MaterialExpressionBindlessSwitch.h"
 #include "Materials/MaterialExpressionSubstrate.h"
 #include "Materials/Translation/VirtualTextureTranslation.h"
 #include "Materials/Translation/MaterialEmitter.h"
@@ -292,65 +251,12 @@
 #include "PostProcess/PostProcessMaterialInputs.h"
 
 using FValueRef = MIR::FValueRef;
-using MaterialTranslation::BuildBinaryOperatorWithDefaults;
 using MaterialTranslation::BuildParameterValue;
-using MaterialTranslation::BuildTernaryOperatorWithDefaults;
 using MaterialTranslation::GetMaterialExpressionParameterMetadata;
 
 /* Material builtin values emission */
 
 /* Helper functions to emit inline HLSL instructions */
-
-// Em is only needed to resolve MaterialAttributes, whose aggregate is declared in the module being built.
-static MIR::FType GetMaterialExpressionErrorType(FMaterialEmitter* Em, EMaterialExpressionErrorType Type)
-{
-	switch (Type)
-	{
-		case EMaterialExpressionErrorType::Unknown: return MIR::FType::MakePoison();
-		case EMaterialExpressionErrorType::Bool1: return MIR::FType::MakeBoolVector(1);
-		case EMaterialExpressionErrorType::Bool2: return MIR::FType::MakeBoolVector(2);
-		case EMaterialExpressionErrorType::Bool3: return MIR::FType::MakeBoolVector(3);
-		case EMaterialExpressionErrorType::Bool4: return MIR::FType::MakeBoolVector(4);
-		case EMaterialExpressionErrorType::Integer1: return MIR::FType::MakeIntVector(1);
-		case EMaterialExpressionErrorType::Integer2: return MIR::FType::MakeIntVector(2);
-		case EMaterialExpressionErrorType::Integer3: return MIR::FType::MakeIntVector(3);
-		case EMaterialExpressionErrorType::Integer4: return MIR::FType::MakeIntVector(4);
-		case EMaterialExpressionErrorType::Float1: return MIR::FType::MakeFloatVector(1);
-		case EMaterialExpressionErrorType::Float2: return MIR::FType::MakeFloatVector(2);
-		case EMaterialExpressionErrorType::Float3: return MIR::FType::MakeFloatVector(3);
-		case EMaterialExpressionErrorType::Float4: return MIR::FType::MakeFloatVector(4);
-		case EMaterialExpressionErrorType::LWC1: return MIR::FType::MakeDoubleVector(1);
-		case EMaterialExpressionErrorType::LWC2: return MIR::FType::MakeDoubleVector(2);
-		case EMaterialExpressionErrorType::LWC3: return MIR::FType::MakeDoubleVector(3);
-		case EMaterialExpressionErrorType::LWC4: return MIR::FType::MakeDoubleVector(4);
-		case EMaterialExpressionErrorType::MaterialAttributes:
-			check(Em);
-			return Em->GetMaterialAttributesType();
-		default: return MIR::FType::MakePoison();
-	}
-}
-
-void UMaterialExpressionError::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.AnalysisError(GetMaterialExpressionErrorType(&Em, Type), Message));
-}
-
-void UMaterialExpressionError::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Error"));
-}
-
-EMaterialValueType UMaterialExpressionError::GetOutputValueType(int32 OutputIndex)
-{
-	return Type == EMaterialExpressionErrorType::MaterialAttributes
-		? MCT_MaterialAttributes
-		: MaterialTranslation::MaterialValueTypeFromMIRType(GetMaterialExpressionErrorType(nullptr, Type));
-}
-
-bool UMaterialExpressionError::IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard)
-{
-	return Type == EMaterialExpressionErrorType::MaterialAttributes;
-}
 
 // Present in the build user data once the layers expression of the material has been built, as only one is allowed.
 struct FMaterialLayersTranslationState
@@ -600,11 +506,6 @@ void UMaterialExpressionLayerStack::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Error(RemovedError));
 }
 
-void UMaterialExpressionStaticBool::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.ConstantBool(Value));
-}
-
 void UMaterialExpressionDoubleVectorParameter::Build(FMaterialEmitter& Em)
 {
 	FValueRef Value = BuildParameterValue(Em, this);
@@ -621,169 +522,6 @@ void UMaterialExpressionChannelMaskParameter::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Dot(Em.CastToFloat(Em.Input(&Input), 4), Value));
 }
 
-void UMaterialExpressionStaticBoolParameter::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, BuildParameterValue(Em, this));
-}
-
-void UMaterialExpressionStaticComponentMaskParameter::Build(FMaterialEmitter& Em)
-{
-	FMaterialParameterMetadata Metadata;
-	UE_MIR_CHECK(Em, GetMaterialExpressionParameterMetadata(Em, this, Metadata));
-
-	check(Metadata.Value.Type == EMaterialParameterType::StaticComponentMask);
-
-	MIR::FSwizzleMask Mask;
-	if (Metadata.Value.Bool[0])
-	{
-		Mask.Append(MIR::EVectorComponent::X);
-	}
-	if (Metadata.Value.Bool[1])
-	{
-		Mask.Append(MIR::EVectorComponent::Y);
-	}
-	if (Metadata.Value.Bool[2])
-	{
-		Mask.Append(MIR::EVectorComponent::Z);
-	}
-	if (Metadata.Value.Bool[3])
-	{
-		Mask.Append(MIR::EVectorComponent::W);
-	}
-
-	FValueRef Value = Em.Input(&Input);
-
-	// Treat scalar input with multi-component mask as a splat.
-	if (Value.IsValid() && Value->Type.IsScalar())
-	{
-		for (int32 Index = 0; Index < Mask.NumComponents; ++Index)
-		{
-			Mask.Components[Index] = MIR::EVectorComponent::X;
-		}
-	}
-
-	Em.Output(0, Em.Swizzle(Value, Mask));
-}
-
-static FValueRef CompileStaticSwitchActiveBranch(FMaterialEmitter& Em, UMaterialExpression* InSwitchExpression, FValueRef InActiveValue)
-{
-	if (!Em.IsCompatibilityMode() || !InActiveValue || !InActiveValue->Type.IsPrimitive() || !InSwitchExpression->IsResultMaterialAttributes(0, {}))
-	{
-		return InActiveValue;
-	}
-
-	// Compatibility mode matches legacy CompileStaticSwitchBranch.
-	// When a static switch yields MaterialAttributes but its active branch is a non-MaterialAttributes value, legacy compiles the
-	// attribute defaults for everything but BaseColor while a MaterialAttributes consumer compiles it per attribute.
-	// Broadcast instead, a 0 would mark Displacement as used while legacy and the cached expression data see it as unset.
-	// The value is passed through unchanged and only recorded, BroadcastPrimitiveToMaterialAttributes applies the rule.
-	MaterialTranslation::RecordStaticSwitchPrimitive(Em, InActiveValue);
-	return InActiveValue;
-}
-
-void UMaterialExpressionStaticSwitch::Build(FMaterialEmitter& Em)
-{
-	const FValueRef ConditionValue = Em.CheckIsBoolean(Em.CompileWithDefaultBool(&Value, DefaultValue));
-	UE_MIR_CHECK(Em, ConditionValue);
-
-	// Common static permutation case takes a StaticBool or a StaticBoolParameter with Dynamic=false.
-	if (ConditionValue->IsA(MIR::VK_Constant))
-	{
-		bool bCondition;
-		UE_MIR_CHECK(Em, Em.ToConstantBool(ConditionValue, bCondition));
-		FExpressionInput* ActiveInput = bCondition ? &A : &B;
-
-		const FValueRef ActiveValue = Em.IsCompatibilityMode() ? Em.TryWholeInput(ActiveInput) : Em.Input(ActiveInput);
-		if (!ActiveValue)
-		{
-			return;
-		}
-
-		Em.Output(0, CompileStaticSwitchActiveBranch(Em, this, ActiveValue));
-		return;
-	}
-
-	// Also support branching for StaticBoolParameter with Dynamic=true.
-	const bool bCompatibility = Em.IsCompatibilityMode();
-	const FValueRef AValue = bCompatibility ? Em.TryInput(&A) : Em.Input(&A);
-	const FValueRef BValue = bCompatibility ? Em.TryInput(&B) : Em.Input(&B);
-
-	// Strict mode will error if either case is disconnected.
-	UE_MIR_CHECK(Em, AValue, BValue);
-
-	// In compatibilty mode DynamicBranch falls back to the connected side when only one input is wired.
-	// When both cases are disconnected the below evaluates to default values.
-	if (!AValue)
-	{
-		Em.Output(0, BValue);
-		return;
-	}
-	if (!BValue)
-	{
-		Em.Output(0, AValue);
-		return;
-	}
-
-	Em.Output(0, Em.Branch(ConditionValue, AValue, BValue));
-}
-
-// Like the legacy DynamicBranch, an arm with no value falls back to the other one.
-static FValueRef EmitDynamicBranchCompat(FMaterialEmitter& Em, FValueRef Condition, FValueRef AValue, FValueRef BValue)
-{
-	if (!AValue)
-	{
-		return BValue;
-	}
-	if (!BValue)
-	{
-		return AValue;
-	}
-	return Em.Branch(Condition, AValue, BValue);
-}
-
-void UMaterialExpressionStaticSwitchParameter::Build(FMaterialEmitter& Em)
-{
-	if (Em.IsCompatibilityMode())
-	{
-		UE_MIR_CHECK(Em, Em.CheckInputIsConnected(A, TEXT("A")), Em.CheckInputIsConnected(B, TEXT("B")));
-	}
-
-	MIR::FValueRef Condition = BuildParameterValue(Em, this);
-	UE_MIR_CHECK(Em, Condition);
-
-	MIR::FValueRef Result;
-	if (Condition->IsConstant())
-	{
-		bool bCondition;
-		UE_MIR_CHECK(Em, Em.ToConstantBool(Condition, bCondition));
-		const FExpressionInput* ActiveInput = bCondition ? &A : &B;
-		Result = CompileStaticSwitchActiveBranch(Em, this, Em.IsCompatibilityMode() ? Em.TryWholeInput(ActiveInput) : Em.Input(ActiveInput));
-	}
-	else if (Em.IsCompatibilityMode())
-	{
-		Result = EmitDynamicBranchCompat(Em, Condition, Em.TryInput(&A), Em.TryInput(&B));
-	}
-	else
-	{
-		Result = Em.Branch(Condition, Em.Input(&A), Em.Input(&B));
-	}
-
-	Em.Output(0, Result);
-}
-
-void UMaterialExpressionDataDrivenShaderPlatformInfoSwitch::Build(FMaterialEmitter& Em)
-{
-	FString Error;
-	FExpressionInput* EffectiveInput = GetEffectiveInput(Em.GetShaderPlatform(), Error);
-	if (!EffectiveInput)
-	{
-		UE_MIR_ERROR(Em, TEXT("%s"), *Error);
-	}
-
-	// Compatibility mode: legacy compiles the effective input without checking it is connected.
-	Em.Output(0, Em.IsCompatibilityMode() ? Em.TryInput(EffectiveInput) : Em.Input(EffectiveInput));
-}
-
 void UMaterialExpressionDistanceFieldsRenderingSwitch::Build(FMaterialEmitter& Em)
 {
 	const bool bDistanceFieldsEnabled = MaterialTranslation::IsDistanceFieldsEnabled(Em.GetShaderPlatform());
@@ -797,238 +535,15 @@ void UMaterialExpressionDistanceFieldsRenderingSwitch::Build(FMaterialEmitter& E
 	Em.Output(0, Em.Input(bDistanceFieldsEnabled ? &Yes : &No));
 }
 
-void UMaterialExpressionFeatureLevelSwitch::Build(FMaterialEmitter& Em)
-{
-	FExpressionInput* FeatureInput = &Inputs[Em.GetFeatureLevelToCompile()];
-	FValueRef Result = Em.TryInput(FeatureInput);
-	UE_MIR_CHECK(Em, Result);
-
-	// Compatibility mode: like legacy, a connected input is selected even when it has no value.
-	if (!Result && !Em.IsValueMissing(FeatureInput, Result))
-	{
-		Result = Em.Input(&Default);
-	}
-	else if (Em.IsCompatibilityMode())
-	{
-		// Make sure the default pin is always connected to some expression even if we don't build it.
-		UE_MIR_CHECK(Em, Em.CheckInputIsConnected(Default, TEXT("Default")));
-	}
-
-	Em.Output(0, Result);
-}
-
-void UMaterialExpressionQualitySwitch::Build(FMaterialEmitter& Em)
-{
-	if (Em.IsCompatibilityMode())
-	{
-		// Make sure the default pin is always connected to some expression even if we don't build it.
-		UE_MIR_CHECK(Em, Em.CheckInputIsConnected(Default, TEXT("Default")));
-	}
-
-	// Validation pass: build every connected quality input so its subgraph is type checked, then discard the results.
-	if (Em.IsValidating())
-	{
-		for (int32 QualityIndex = 0; QualityIndex < (int32)UE_ARRAY_COUNT(Inputs); ++QualityIndex)
-		{
-			if (Inputs[QualityIndex].IsConnected())
-			{
-				(void)Em.TryInput(&Inputs[QualityIndex]);
-			}
-		}
-	}
-
-	EMaterialQualityLevel::Type QualityLevelToCompile = Em.GetQualityLevel();
-	if (QualityLevelToCompile != EMaterialQualityLevel::Num)
-	{
-		check(QualityLevelToCompile < UE_ARRAY_COUNT(Inputs));
-
-		FExpressionInput* QualityInput = &Inputs[QualityLevelToCompile];
-		FValueRef Result = Em.TryInput(QualityInput);
-
-		// Compatibility mode: like legacy, a connected input is selected even when it has no value.
-		if (!Result && !Em.IsValueMissing(QualityInput, Result))
-		{
-			// Compatibility mode passes through invalid inputs, rather than erroring, with the exception of the error
-			// at the top of this function, where nothing is connected to Default.
-			Result = Em.IsCompatibilityMode() ? Em.TryInput(&Default) : Em.Input(&Default);
-		}
-		Em.Output(0, Result);
-	}
-	else
-	{
-		Em.Output(0, Em.IsCompatibilityMode() ? Em.TryInput(&Default) : Em.Input(&Default));
-	}
-}
-
-void UMaterialExpressionRequiredSamplersSwitch::Build(FMaterialEmitter& Em)
-{
-	const EShaderPlatform ShaderPlatform = Em.GetShaderPlatform();
-	const bool bCheck = RequiredSamplers <= FDataDrivenShaderPlatformInfo::GetMaxSamplers(ShaderPlatform);
-
-	// Compatibility mode: legacy compiles the selected input without checking it is connected.
-	FExpressionInput* SelectedInput = bCheck ? &InputTrue : &InputFalse;
-	Em.Output(0, Em.IsCompatibilityMode() ? Em.TryInput(SelectedInput) : Em.Input(SelectedInput));
-}
-
-void UMaterialExpressionShaderStageSwitch::Build(FMaterialEmitter& Em)
-{
-	FValueRef PixelValue = Em.Input(&PixelShader);
-	FValueRef VertexValue = Em.Input(&VertexShader);
-	UE_MIR_CHECK(Em, PixelValue, VertexValue);
-
-	// Compatibility mode: legacy compiles only the current stage's input, so a stage with no value only affects
-	// that stage. StageSwitch turns a null stage into an error reported only if that stage uses it.
-	const FValueRef Value = Em.StageSwitch(VertexValue, PixelValue);
-	UE_MIR_CHECK(Em, Value);
-	if (Value)
-	{
-		Em.Output(0, Value);
-	}
-}
-
-void UMaterialExpressionShadingPathSwitch::Build(FMaterialEmitter& Em)
-{
-	FExpressionInput* ShadingPathInput = &Inputs[Em.GetShadingPathToCompile()];
-	FValueRef Result = Em.TryInput(ShadingPathInput);
-
-	// Compatibility mode: like legacy, a connected input is selected even when it has no value.
-	if (!Result && !Em.IsValueMissing(ShadingPathInput, Result))
-	{
-		Result = Em.Input(&Default);
-	}
-	else if (Em.IsCompatibilityMode())
-	{
-		// Make sure the default pin is always connected to some expression even if we don't build it.
-		UE_MIR_CHECK(Em, Em.CheckInputIsConnected(Default, TEXT("Default")));
-	}
-	Em.Output(0, Result);
-}
-
-void UMaterialExpressionVirtualTextureFeatureSwitch::Build(FMaterialEmitter& Em)
-{
-	// Make sure both input pins are always connected to some expression even if we don't build one.
-	if (Em.IsCompatibilityMode())
-	{
-		UE_MIR_CHECK(Em, Em.CheckInputIsConnected(Yes, TEXT("Yes")), Em.CheckInputIsConnected(No, TEXT("No")));
-	}
-
-	Em.Output(0, Em.Input(UseVirtualTexturing(Em.GetShaderPlatform()) ? &Yes : &No));
-}
-
-// Compatibility mode: what a conditional replace gives when one of its inputs has no value, following the legacy compiler op.
-enum class EConditionalReplaceNullInput
-{
-	NoValue,	// No value, like the legacy GenericSwitch.
-	UseDefault,	// Default when Replace has no value, otherwise no value.
-	UseOther,	// The input that has a value, if any.
-};
-
-static void EmitExternalCodeConditionalReplace(FMaterialEmitter& Em, FName ExternalCodeIdentifier, FExpressionInput& Default, FExpressionInput& Replace,
-	EConditionalReplaceNullInput NullInput = EConditionalReplaceNullInput::NoValue)
-{
-	FValueRef DefaultValue = Em.Input(&Default);
-	FValueRef ReplaceValue = Em.Input(&Replace);
-	UE_MIR_CHECK(Em, DefaultValue, ReplaceValue);
-
-	if (!DefaultValue || !ReplaceValue)
-	{
-		const bool bUseDefault = DefaultValue && NullInput != EConditionalReplaceNullInput::NoValue;
-		const bool bUseReplace = ReplaceValue && NullInput == EConditionalReplaceNullInput::UseOther;
-		if (bUseDefault || bUseReplace)
-		{
-			Em.Output(0, bUseDefault ? DefaultValue : ReplaceValue);
-		}
-		return;
-	}
-
-	MIR::FType CommonType;
-	UE_MIR_CHECK(Em, Em.GetCommonType(DefaultValue->Type, ReplaceValue->Type, CommonType));
-
-	DefaultValue = Em.Cast(DefaultValue, CommonType);
-	ReplaceValue = Em.Cast(ReplaceValue, CommonType);
-
-	Em.Output(0, Em.Branch(Em.Builtin(ExternalCodeIdentifier), ReplaceValue, DefaultValue));
-}
-
-static void EmitFalseConditionalReplace(FMaterialEmitter& Em, FExpressionInput& Default, FExpressionInput& Replace)
-{
-	// Still process both inputs (even though only the false Default input is emitted), so the common type is consistent.
-	FValueRef DefaultValue = Em.Input(&Default);
-	FValueRef ReplaceValue = Em.Input(&Replace);
-	UE_MIR_CHECK(Em, DefaultValue, ReplaceValue);
-
-	// Compatibility mode: legacy only compiles Default here, so Replace having no value does not matter.
-	if (!DefaultValue || !ReplaceValue)
-	{
-		if (DefaultValue)
-		{
-			Em.Output(0, DefaultValue);
-		}
-		return;
-	}
-
-	MIR::FType CommonType;
-	UE_MIR_CHECK(Em, Em.GetCommonType(DefaultValue->Type, ReplaceValue->Type, CommonType));
-
-	DefaultValue = Em.Cast(DefaultValue, CommonType);
-
-	Em.Output(0, DefaultValue);
-}
-
-void UMaterialExpressionLightmassReplace::Build(FMaterialEmitter& Em)
-{
-	if (Em.IsLightmassExport())
-	{
-		// Like the legacy translator, the Lightmass input flows out as is and the realtime one is not built, but must be connected.
-		UE_MIR_CHECK(Em, Em.CheckInputIsConnected(Realtime, TEXT("Realtime")));
-		Em.Output(0, Em.Input(&Lightmass));
-	}
-	else
-	{
-		EmitExternalCodeConditionalReplace(Em, FName("LightmassReplace"), Realtime, Lightmass, EConditionalReplaceNullInput::UseOther);
-	}
-}
-
 void UMaterialExpressionMeshPaintTextureReplace::Build(FMaterialEmitter& Em)
 {
 	if (MeshPaintVirtualTexture::IsSupported(Em.GetShaderPlatform()))
 	{
-		EmitExternalCodeConditionalReplace(Em, FName("MeshPaintTextureReplace"), Default, MeshPaintTexture);
+		MaterialTranslation::EmitExternalCodeConditionalReplace(Em, FName("MeshPaintTextureReplace"), Default, MeshPaintTexture);
 	}
 	else
 	{
-		EmitFalseConditionalReplace(Em, Default, MeshPaintTexture);
-	}
-}
-
-void UMaterialExpressionNaniteReplace::Build(FMaterialEmitter& Em)
-{
-	// Legacy ignores the Nanite input on platforms without Nanite support.
-	const bool bSupportsNanite = FDataDrivenShaderPlatformInfo::GetSupportsNanite(Em.GetShaderPlatform());
-	EmitExternalCodeConditionalReplace(Em, FName("NaniteReplace"), Default, Nanite, bSupportsNanite ? EConditionalReplaceNullInput::NoValue : EConditionalReplaceNullInput::UseDefault);
-}
-
-void UMaterialExpressionReflectionCapturePassSwitch::Build(FMaterialEmitter& Em)
-{
-	EmitExternalCodeConditionalReplace(Em, FName("ReflectionCapturePassSwitch"), Default, Reflection);
-}
-
-void UMaterialExpressionShadowReplace::Build(FMaterialEmitter& Em)
-{
-	EmitExternalCodeConditionalReplace(Em, FName("ShadowReplace"), Default, Shadow);
-}
-
-void UMaterialExpressionRuntimeVirtualTextureReplace::Build(FMaterialEmitter& Em)
-{
-	if (UseVirtualTexturing(Em.GetShaderPlatform()))
-	{
-		// Legacy compiles only one of the inputs depending on the pass; Default is the one outside runtime virtual texture output.
-		EmitExternalCodeConditionalReplace(Em, FName("RuntimeVirtualTextureReplace"), Default, VirtualTextureOutput, EConditionalReplaceNullInput::UseDefault);
-	}
-	else
-	{
-		// On platforms with no virtual texture support whatsoever, we can compile out the conditional, knowing it will always be false.
-		EmitFalseConditionalReplace(Em, Default, VirtualTextureOutput);
+		MaterialTranslation::EmitFalseConditionalReplace(Em, Default, MeshPaintTexture);
 	}
 }
 
@@ -1138,11 +653,6 @@ void UMaterialExpressionSphericalParticleOpacity::Build(FMaterialEmitter& Em)
 	FValueRef DensityValue = Em.InputDefaultFloat(&Density, ConstantDensity);
 	UE_MIR_CHECK(Em, DensityValue);
 	BuildExternalCode(Em, { DensityValue });
-}
-
-void UMaterialExpressionShadingModel::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.ShadingModel(ShadingModel));
 }
 
 // Inherits from UMaterialExpressionTextureSample, but uses different particle specific UVs, and optionally supports blending two different texture samples.
@@ -1429,69 +939,6 @@ void UMaterialExpressionRuntimeVirtualTextureSample::Build(FMaterialEmitter& Em)
 	}
 
 	OutputValues();
-}
-
-void UMaterialExpressionRuntimeVirtualTextureOutput::Build(FMaterialEmitter& Em)
-{
-	// Prevent the virtual texture custom outputs from being generated if the platform has the feature disabled.
-	if (!UseVirtualTexturing(Em.GetShaderPlatform()))
-	{
-		return;
-	}
-
-	// Get RVT Values
-	FValueRef BaseColorValue	= Em.TryInput(&BaseColor);
-	FValueRef SpecularValue		= Em.TryInput(&Specular);
-	FValueRef RoughnessValue	= Em.TryInput(&Roughness);
-	FValueRef NormalValue		= Em.TryInput(&Normal);
-	FValueRef WorldHeightValue	= Em.TryInput(&WorldHeight);
-	FValueRef OpacityValue		= Em.TryInput(&Opacity);
-	FValueRef MaskValue			= Em.TryInput(&Mask);
-	FValueRef DisplacementValue	= Em.TryInput(&Displacement);
-	FValueRef Mask4Value		= Em.TryInput(&Mask4);
-
-	// Compatibility mode: like legacy, a connected pin writes its attribute even with no value, which then leaves its
-	// output slot unset (legacy INDEX_NONE) instead of taking the default.
-	const bool bCompatibility = Em.IsCompatibilityMode();
-	auto IsWritten = [bCompatibility](const FExpressionInput& Input, FValueRef Value)
-	{
-		return bCompatibility ? Input.IsConnected() : Value.Value != nullptr;
-	};
-	auto DefaultUnlessWritten = [&IsWritten](const FExpressionInput& Input, FValueRef Value, FValueRef Default)
-	{
-		return IsWritten(Input, Value) ? FValueRef{} : Default;
-	};
-
-	// Generate output mask (Note opacity does not have a type bit)
-	uint8 AttributeMask = 0;
-	if (IsWritten(BaseColor, BaseColorValue))       AttributeMask |= 1 << (uint8)ERuntimeVirtualTextureAttributeType::BaseColor;
-	if (IsWritten(Specular, SpecularValue))         AttributeMask |= 1 << (uint8)ERuntimeVirtualTextureAttributeType::Specular;
-	if (IsWritten(Roughness, RoughnessValue))       AttributeMask |= 1 << (uint8)ERuntimeVirtualTextureAttributeType::Roughness;
-	if (IsWritten(Normal, NormalValue))             AttributeMask |= 1 << (uint8)ERuntimeVirtualTextureAttributeType::Normal;
-	if (IsWritten(WorldHeight, WorldHeightValue))   AttributeMask |= 1 << (uint8)ERuntimeVirtualTextureAttributeType::WorldHeight;
-	if (IsWritten(Mask, MaskValue))                 AttributeMask |= 1 << (uint8)ERuntimeVirtualTextureAttributeType::Mask;
-	if (IsWritten(Displacement, DisplacementValue)) AttributeMask |= 1 << (uint8)ERuntimeVirtualTextureAttributeType::Displacement;
-	if (IsWritten(Mask4, Mask4Value))               AttributeMask |= 1 << (uint8)ERuntimeVirtualTextureAttributeType::Mask4;
-
-	// Generate output value array to match VirtualTextureMaterial.usf GetVirtualTextureOutputX order
-	FValueRef OutputValues[] =
-	{
-		BaseColorValue		? Em.CastToFloat(BaseColorValue, 3)		: DefaultUnlessWritten(BaseColor, BaseColorValue, Em.ConstantFloat3({0.f, 0.f, 0.f})),		// 0: BaseColor
-		SpecularValue		? Em.CastToFloat(SpecularValue, 1)		: DefaultUnlessWritten(Specular, SpecularValue, Em.ConstantFloat(0.5f)),					// 1: Specular
-		RoughnessValue		? Em.CastToFloat(RoughnessValue, 1)		: DefaultUnlessWritten(Roughness, RoughnessValue, Em.ConstantFloat(0.5f)),					// 2: Roughness
-		NormalValue			? Em.CastToFloat(NormalValue, 3)		: DefaultUnlessWritten(Normal, NormalValue, Em.ConstantFloat3({0.f, 0.f, 1.f})),			// 3: Normal
-		WorldHeightValue	? Em.CastToFloat(WorldHeightValue, 1)	: DefaultUnlessWritten(WorldHeight, WorldHeightValue, Em.ConstantFloat(0.f)),				// 4: WorldHeight
-		OpacityValue		? Em.CastToFloat(OpacityValue, 1)		: DefaultUnlessWritten(Opacity, OpacityValue, Em.ConstantFloat(1.f)),						// 5: Opacity
-		MaskValue			? Em.CastToFloat(MaskValue, 1)			: DefaultUnlessWritten(Mask, MaskValue, Em.ConstantFloat(1.f)),							// 6: Mask
-		DisplacementValue	? Em.CastToFloat(DisplacementValue, 1)	: DefaultUnlessWritten(Displacement, DisplacementValue, Em.ConstantFloat(0.f)),				// 7: Displacement
-		Mask4Value			? Em.CastToFloat(Mask4Value, 4)			: DefaultUnlessWritten(Mask4, Mask4Value, Em.ConstantFloat4(FLinearColor(0.f, 0.f, 0.f, 0.f))),	// 8: Mask4
-	};
-
-	Em.SetCustomOutputs(TEXTVIEW("VirtualTextureOutput"), OutputValues, EMaterialOutputFrequency::PerPixel);
-
-	FMaterialCompilationOutput& CompilationOutput = FMaterialModuleData::Get(Em.GetModule()).CompilationOutput;
-	CompilationOutput.bHasRuntimeVirtualTextureOutputNode |= (AttributeMask != 0);
-	CompilationOutput.RuntimeVirtualTextureOutputAttributeMask |= AttributeMask;
 }
 
 void UMaterialExpressionSparseVolumeTextureObject::Build(FMaterialEmitter& Em)
@@ -2338,169 +1785,10 @@ void UMaterialExpressionLocalPosition::Build(FMaterialEmitter& Em)
 	Em.Output(2, Em.Subscript(LocalPosition, 2));
 }
 
-// When the builder breaks an expression loop (see FMaterialModuleParams::bBreakLoopsPerOutput), the MaterialAttributes
-// expressions below can be built for a single attribute, like the legacy translator which compiles one attribute at a
-// time. A slice is the part of the aggregate a build is for. It travels as the emitter's opaque build variant: the
-// aggregate attribute index plus one, zero being the whole aggregate.
-struct FMaterialAttributesSlice
-{
-	static FMaterialAttributesSlice Whole() { return FMaterialAttributesSlice(INDEX_NONE); }
-	static FMaterialAttributesSlice Single(int32 AttributeIndex) { return FMaterialAttributesSlice(AttributeIndex); }
-	static FMaterialAttributesSlice FromVariant(uint64 Variant) { return FMaterialAttributesSlice(int32(Variant) - 1); }
-
-	uint64 ToVariant() const { return IsWhole() ? 0 : uint64(AttributeIndex) + 1; }
-	bool IsWhole() const { return AttributeIndex == INDEX_NONE; }
-	bool Includes(int32 Index) const { return IsWhole() || Index == AttributeIndex; }
-
-	// The only attribute this slice covers, INDEX_NONE for the whole aggregate.
-	int32 GetAttributeIndex() const { return AttributeIndex; }
-
-private:
-	explicit FMaterialAttributesSlice(int32 InAttributeIndex) : AttributeIndex(InAttributeIndex) {}
-
-	int32 AttributeIndex;
-};
-
 // Returns the MaterialAttributes aggregate attribute index of the given attribute, INDEX_NONE for attributes without one (deprecated).
 static int32 GetMaterialAttributeIndex(const FGuid& AttributeID)
 {
 	return UE::MaterialAggregate::FindAttributeIndexByName(*MaterialAttributesAggregate::Get(), *FMaterialAttributeDefinitionMap::GetAttributeName(AttributeID));
-}
-
-void UMaterialExpressionMakeMaterialAttributes::Build(FMaterialEmitter& Em)
-{
-	MIR::TTemporaryArray<MIR::FAttributeAssignment> Assignments{ MP_MAX };
-	int32 NumAssignments = 0;
-
-	// Built for a single attribute, only that attribute's pin is read.
-	const FMaterialAttributesSlice Slice = FMaterialAttributesSlice::FromVariant(Em.GetVariant());
-
-	auto PushAttributeAssignment = [&](EMaterialProperty Property, FExpressionInput* Input)
-	{
-		if (!Slice.Includes(MaterialAttributesAggregate::MaterialPropertyToAttributeIndex(Property)))
-		{
-			return;
-		}
-
-		// Attribute pins hold whole values, whatever attribute this expression is built for.
-		if (FValueRef Value = Em.TryAttributePinInput(Input, MaterialAttributesAggregate::MaterialPropertyToAttributeIndex(Property)))
-		{
-			Assignments[NumAssignments++] = { *FMaterialAttributeDefinitionMap::GetAttributeName(Property), Value };
-		}
-	};
-
-	PushAttributeAssignment(MP_BaseColor, &BaseColor);
-	PushAttributeAssignment(MP_Metallic, &Metallic);
-	PushAttributeAssignment(MP_Specular, &Specular);
-	PushAttributeAssignment(MP_Roughness, &Roughness);
-	PushAttributeAssignment(MP_Anisotropy, &Anisotropy);
-	PushAttributeAssignment(MP_EmissiveColor, &EmissiveColor);
-	PushAttributeAssignment(MP_Opacity, &Opacity);
-	PushAttributeAssignment(MP_OpacityMask, &OpacityMask);
-	PushAttributeAssignment(MP_Normal, &Normal);
-	PushAttributeAssignment(MP_Tangent, &Tangent);
-	PushAttributeAssignment(MP_WorldPositionOffset, &WorldPositionOffset);
-	PushAttributeAssignment(MP_SubsurfaceColor, &SubsurfaceColor);
-	PushAttributeAssignment(MP_CustomData0, &ClearCoat);
-	PushAttributeAssignment(MP_CustomData1, &ClearCoatRoughness);
-	PushAttributeAssignment(MP_AmbientOcclusion, &AmbientOcclusion);
-	PushAttributeAssignment(MP_Refraction, &Refraction);
-	PushAttributeAssignment(MP_PixelDepthOffset, &PixelDepthOffset);
-	PushAttributeAssignment(MP_ShadingModel, &ShadingModel);
-	PushAttributeAssignment(MP_Displacement, &Displacement);
-
-	for (int32 i = 0; i < 8; ++i)
-	{
-		PushAttributeAssignment(EMaterialProperty(MP_CustomizedUVs0 + i), &CustomizedUVs[i]);
-	}
-	UE_MIR_CHECK(Em);
-
-	Em.Output(0, Em.Aggregate(Em.GetMaterialAttributesAggregate(), {}, Assignments.Left(NumAssignments)));
-}
-
-// The value of the pin of the attribute at AttributeIndex of MaterialAttributes, an output of Break or Get Material
-// Attributes. SubsurfaceColor is stored as a float4 whose w the material fills with the subsurface profile, but its pin is
-// the float3 color, like the legacy translator.
-static FValueRef ReadMaterialAttributePin(FMaterialEmitter& Em, FValueRef MaterialAttributes, int32 AttributeIndex)
-{
-	const FValueRef Value = Em.Subscript(MaterialAttributes, AttributeIndex);
-	if (Value && AttributeIndex == MaterialAttributesAggregate::MaterialPropertyToAttributeIndex(MP_SubsurfaceColor))
-	{
-		return Em.Swizzle(Value, MIR::FSwizzleMask::XYZ());
-	}
-	return Value;
-}
-
-void UMaterialExpressionBreakMaterialAttributes::Build(FMaterialEmitter& Em)
-{
-	// Order must match UMaterialExpressionBreakMaterialAttributes constructor output pins.
-	static const EMaterialProperty Properties[] = {
-		MP_BaseColor,
-		MP_Metallic,
-		MP_Specular,
-		MP_Roughness,
-		MP_Anisotropy,
-		MP_EmissiveColor,
-		MP_Opacity,
-		MP_OpacityMask,
-		MP_Normal,
-		MP_Tangent,
-		MP_WorldPositionOffset,
-		MP_SubsurfaceColor,
-		MP_CustomData0, // ClearCoat
-		MP_CustomData1, // ClearCoatRoughness
-		MP_AmbientOcclusion,
-		MP_Refraction,
-		MP_CustomizedUVs0,
-		MP_CustomizedUVs1,
-		MP_CustomizedUVs2,
-		MP_CustomizedUVs3,
-		MP_CustomizedUVs4,
-		MP_CustomizedUVs5,
-		MP_CustomizedUVs6,
-		MP_CustomizedUVs7,
-		MP_PixelDepthOffset,
-		MP_ShadingModel,
-		MP_Displacement
-	};
-	check(UE_ARRAY_COUNT(Properties) == Outputs.Num());
-
-	// Built for a single output, only that output's attribute is read from the input.
-	const int32 RequestedOutput = Em.GetRequestedOutput();
-	const FMaterialAttributesSlice InputSlice = RequestedOutput != INDEX_NONE
-		? FMaterialAttributesSlice::Single(MaterialAttributesAggregate::MaterialPropertyToAttributeIndex(Properties[RequestedOutput]))
-		: FMaterialAttributesSlice::Whole();
-
-	FValueRef Input = Em.IsCompatibilityMode() ? Em.TryInput(&MaterialAttributes, InputSlice.ToVariant()) : Em.Input(&MaterialAttributes, InputSlice.ToVariant());
-	UE_MIR_CHECK(Em, Input);
-	if (!Input)
-	{
-		Input = Input.To(Em.Aggregate(Em.GetMaterialAttributesAggregate()));
-	}
-
-	MaterialTranslation::ApplyStaticSwitchPrimitive(Em, Input);
-
-	// Legacy translator can silently pass a non MaterialAttributes value through a FunctionInput and it broadcasts to all properties.
-	// Allow on compatibility mode, though this is likely never an intentional setup. Error on strict mode.
-	const bool bBroadcastNonAggregate = Em.IsCompatibilityMode() && Input.IsValid() && !Em.IsMaterialAttributes(Input->Type);
-
-	FValueRef Prototype;
-	if (!bBroadcastNonAggregate)
-	{
-		Prototype = Em.CheckIsAggregate(Input, Em.GetMaterialAttributesAggregate());
-		UE_MIR_CHECK(Em, Prototype);
-	}
-
-	for (int32 Index = 0; Index < UE_ARRAY_COUNT(Properties); ++Index)
-	{
-		if (RequestedOutput != INDEX_NONE && Index != RequestedOutput)
-		{
-			continue;
-		}
-
-		FValueRef OutputValue = bBroadcastNonAggregate ? Input : ReadMaterialAttributePin(Em, Prototype, MaterialAttributesAggregate::MaterialPropertyToAttributeIndex(Properties[Index]));
-		Em.Output(Index, OutputValue);
-	}
 }
 
 // Verifies that the attribute ids in the MaterialAttributes expression are valid (e.g. no duplicates, proper mapping).
@@ -2548,24 +1836,6 @@ static FValueRef ConstantDeprecatedAttributeDefault(FMaterialEmitter& Em, FGuid 
 	}
 
 	return Em.ConstantPrimitive(Type, FMaterialAttributeDefinitionMap::GetDefaultValue(AttributeID));
-}
-
-// Emits the type default of the MaterialAttributes attribute at AttributeIndex, ignoring the legacy special defaults
-// applied when constructing a MaterialAttributes value. Custom outputs are left unset by construction, so use this
-// where a value is needed.
-static FValueRef EmitMaterialAttributeTypeDefault(FMaterialEmitter& Em, int32 AttributeIndex)
-{
-	const MIR::FAggregateAttribute& Attribute = Em.GetMaterialAttributesAggregate()->Attributes[AttributeIndex];
-	if (MaterialTranslation::IsSubstrateData(Attribute.Type))
-	{
-		return MaterialTranslation::GetSubstrateTranslator().EmitDefaultSlab(Em);
-	}
-	if (const MIR::FAggregate* NestedAggregate = Attribute.Type.AsAggregate())
-	{
-		return Em.Aggregate(NestedAggregate);
-	}
-
-	return Em.ConstantPrimitive(Attribute.Type, MaterialAttributesAggregate::Get()->Attributes[AttributeIndex].DefaultValue);
 }
 
 void UMaterialExpressionGetMaterialAttributes::Build(FMaterialEmitter& Em)
@@ -2642,7 +1912,7 @@ void UMaterialExpressionGetMaterialAttributes::Build(FMaterialEmitter& Em)
 		}
 		else
 		{
-			SlotValue = ReadMaterialAttributePin(Em, Prototype, AttributeIndex);
+			SlotValue = MaterialTranslation::ReadMaterialAttributePin(Em, Prototype, AttributeIndex);
 
 			// Custom output slots are Optional attributes, intentionally left null unless assigned so the builder
 			// knows which slots were explicitly assigned. That null leaks through Subscript here as an invalid
@@ -2650,7 +1920,7 @@ void UMaterialExpressionGetMaterialAttributes::Build(FMaterialEmitter& Em)
 			// Mirror the legacy behavior and fall back to the attribute default.
 			if (!SlotValue.IsValid() && Prototype.IsValid())
 			{
-				SlotValue = EmitMaterialAttributeTypeDefault(Em, AttributeIndex);
+				SlotValue = MaterialTranslation::EmitMaterialAttributeTypeDefault(Em, AttributeIndex);
 			}
 		}
 
@@ -2733,7 +2003,7 @@ void UMaterialExpressionSetMaterialAttributes::Build(FMaterialEmitter& Em)
 		if (!Value && IsConnectedPinWithoutValueDefaulted(Em, Inputs[i + 1], AttributeSetTypes[i]))
 		{
 			const int32 SlotIndex = GetMaterialAttributeIndex(AttributeSetTypes[i]);
-			Assignments[NumAssignments++] = { *FMaterialAttributeDefinitionMap::GetAttributeName(AttributeSetTypes[i]), EmitMaterialAttributeTypeDefault(Em, SlotIndex) };
+			Assignments[NumAssignments++] = { *FMaterialAttributeDefinitionMap::GetAttributeName(AttributeSetTypes[i]), MaterialTranslation::EmitMaterialAttributeTypeDefault(Em, SlotIndex) };
 		}
 		else if (Value)
 		{
@@ -2774,214 +2044,13 @@ void UMaterialExpressionSetMaterialAttributes::Build(FMaterialEmitter& Em)
 			{
 				continue;
 			}
-			Assignments[NumAssignments++] = { *Sibling.AttributeName, EmitMaterialAttributeTypeDefault(Em, SiblingSlotIndex) };
+			Assignments[NumAssignments++] = { *Sibling.AttributeName, MaterialTranslation::EmitMaterialAttributeTypeDefault(Em, SiblingSlotIndex) };
 		}
 	}
 
 	Prototype = Em.Aggregate(MIRMaterialAttributes, Prototype, Assignments.Left(NumAssignments));
 
 	Em.Output(0, Prototype);
-}
-
-// Broadcasts a primitive value to the float slots of a MaterialAttributes value, leaving non-float slots (e.g. ShadingModel, FrontMaterial)
-// and custom outputs at their defaults. This mirrors the legacy translator, which compiles the graph once per attribute, so a primitive
-// value flowing where MaterialAttributes are expected stands in for every attribute.
-static FValueRef BroadcastPrimitiveToMaterialAttributes(FMaterialEmitter& Em, FValueRef Value)
-{
-	const MIR::FAggregate* MaterialAttributes = Em.GetMaterialAttributesAggregate();
-
-	// A primitive passed through by a static switch yielding MaterialAttributes only sets BaseColor, see MaterialTranslation::RecordStaticSwitchPrimitive.
-	if (const FValueRef StaticSwitchValue = MaterialTranslation::MakeStaticSwitchPrimitiveMaterialAttributes(Em, Value))
-	{
-		return StaticSwitchValue;
-	}
-
-	MIR::TTemporaryArray<FValueRef> SlotValues{ MaterialAttributes->Attributes.Num() };
-	for (int32 i = 0; i < MaterialAttributes->Attributes.Num(); ++i)
-	{
-		const bool bIsCustomOutputSlot = MaterialAttributesAggregate::AttributeIndexToMaterialProperty(i) == MP_CustomOutput;
-		SlotValues[i] = (MaterialAttributes->Attributes[i].Type.IsFloat() && !bIsCustomOutputSlot) ? Value : FValueRef{};
-	}
-	return Em.Aggregate(MaterialAttributes, {}, SlotValues);
-}
-
-// Utility to input a MaterialAttributes value, or return the default instance (with each attribute set to zero).
-static FValueRef InputDefaultMaterialAttributes(FMaterialEmitter& Em, FExpressionInput* Input)
-{
-	const MIR::FAggregate* MaterialAttributes = Em.GetMaterialAttributesAggregate();
-	FValueRef Value = Em.TryInput(Input);
-
-	// Compatibility mode: legacy content can pass a non-MaterialAttributes value through a MaterialAttributes function input.
-	if (Em.IsCompatibilityMode() && Value.IsValid() && Value->Type.IsPrimitive())
-	{
-		return BroadcastPrimitiveToMaterialAttributes(Em, Value);
-	}
-
-	Value = Em.CheckIsAggregate(Value, MaterialAttributes);
-	return Value ? Value : Em.Aggregate(MaterialAttributes);
-}
-
-// Converts old EMaterialAttributeBlend::Type to EMaterialExpressionBlendMode.
-static EMaterialExpressionBlendMode ConvertMaterialAttributeBlend(EMaterialAttributeBlend::Type InBlend)
-{
-	switch (InBlend)
-	{
-		case EMaterialAttributeBlend::Blend: return EMaterialExpressionBlendMode::Blend;
-		case EMaterialAttributeBlend::UseA: return EMaterialExpressionBlendMode::UseA;
-		case EMaterialAttributeBlend::UseB: return EMaterialExpressionBlendMode::UseB;
-		default: UE_MIR_UNREACHABLE();
-	}
-}
-
-// Forward declaration.
-static FValueRef Blend(FMaterialEmitter& Em, EMaterialExpressionBlendMode PixelAttributeBlendMode, EMaterialExpressionBlendMode VertexAttributeBlendMode, FValueRef A, FValueRef B, FValueRef Alpha);
-
-// Resolves the shader frequency of a single MaterialAttributes slot, including custom-output slots
-// (which all map to the synthetic MP_CustomOutput property and must be resolved by attribute name).
-static EShaderFrequency GetSlotShaderFrequency(const MIR::FAggregate* Aggregate, int32 SlotIndex)
-{
-	const EMaterialProperty Property = MaterialAttributesAggregate::AttributeIndexToMaterialProperty(SlotIndex);
-	if (Property != MP_CustomOutput)
-	{
-		return FMaterialAttributeDefinitionMap::GetShaderFrequency(Property);
-	}
-
-	const FGuid AttributeID = FMaterialAttributeDefinitionMap::GetCustomAttributeID(Aggregate->Attributes[SlotIndex].Name.ToString());
-	return FMaterialAttributeDefinitionMap::GetShaderFrequency(AttributeID);
-}
-
-// Blends two argument aggregate values based on [0-1] alpha value. See Blend() below for more info.
-static FValueRef BlendAggregate(FMaterialEmitter& Em, EMaterialExpressionBlendMode PixelAttributesBlendMode, EMaterialExpressionBlendMode VertexAttributesBlendMode, FValueRef A, FValueRef B, FValueRef Alpha)
-{
-	const MIR::FAggregate* MaterialAggregate = A->Type.AsAggregate();
-	MIR::TTemporaryArray<MIR::FValueRef> AttributeValues{ MaterialAggregate->Attributes.Num() };
-
-	for (int32 i = 0; i < MaterialAggregate->Attributes.Num(); ++i)
-	{
-		EMaterialExpressionBlendMode BlendMode = PixelAttributesBlendMode;
-		if (Em.IsMaterialAttributes(A->Type))
-		{
-			BlendMode = (GetSlotShaderFrequency(MaterialAggregate, i) == SF_Vertex) ? VertexAttributesBlendMode : PixelAttributesBlendMode;
-		}
-
-		if (BlendMode == EMaterialExpressionBlendMode::UseA)
-		{
-			AttributeValues[i] = Em.Subscript(A, i);
-		}
-		if (BlendMode == EMaterialExpressionBlendMode::UseB)
-		{
-			AttributeValues[i] = Em.Subscript(B, i);
-		}
-		else if (BlendMode == EMaterialExpressionBlendMode::Blend)
-		{
-			FValueRef AVal = Em.Subscript(A, i);
-			FValueRef BVal = Em.Subscript(B, i);
-			if (!AVal && !BVal)
-			{
-				// Neither side assigned this slot. Custom output slots should be left null by when unassigned.
-				AttributeValues[i] = FValueRef{};
-			}
-			else
-			{
-				// For custom output slots, exactly one side may be null. Set a default for the unassigned side so that Blend produces a true lerp against the default.
-				if (!AVal)
-				{
-					AVal = EmitMaterialAttributeTypeDefault(Em, i);
-				}
-				if (!BVal)
-				{
-					BVal = EmitMaterialAttributeTypeDefault(Em, i);
-				}
-				AttributeValues[i] = Blend(Em, PixelAttributesBlendMode, VertexAttributesBlendMode, AVal, BVal, Alpha);
-			}
-		}
-	}
-
-	return Em.Aggregate(MaterialAggregate, {}, AttributeValues);
-}
-
-// Blends two argument values based on [0-1] alpha value. 
-// If argument values are or contain MaterialAttributes aggregates, PixelAttributeBlendMode and VertexAttributeBlendMode instruct on how to blend the attributes depending on whether they're evaluated in pixel or vertex shaders.
-// Note: VertexAttributeBlendMode are only used when blending MaterialAttributes. Otherwise, PixelAttributeBlendMode is used.
-static FValueRef Blend(FMaterialEmitter& Em, EMaterialExpressionBlendMode PixelAttributeBlendMode, EMaterialExpressionBlendMode VertexAttributeBlendMode, FValueRef A, FValueRef B, FValueRef Alpha)
-{
-	if (FValueRef ErrorValue = Em.Check(A, B, Alpha))
-	{
-		return ErrorValue;
-	}
-
-	// Find the common type between arguments
-	MIR::FType CommonType;
-	if (FValueRef ErrorValue = Em.GetCommonType(A->Type, B->Type, CommonType))
-	{
-		return ErrorValue;
-	}
-
-	// And cast both arguments to the common type
-	A = Em.Cast(A, CommonType);
-	B = Em.Cast(B, CommonType);
-
-	if (FValueRef ErrorValue = Em.Check(A, B, Alpha))
-	{
-		return ErrorValue;
-	}
-
-	if (A->Type.IsAnyFloat())
-	{
-		// Blend floating point values using linear interpolation
-		return Em.Lerp(A, B, Alpha);
-	}
-	else if (A->Type.IsInteger())
-	{
-		// "Blend" integer values by selecting A or B based on whether alpha is less than 0.5.
-		return Em.Select(Em.LessThan(Alpha, Em.ConstantFloat(0.5f)), A, B);
-	}
-	else if (A->Type.AsAggregate())
-	{
-		// Arguments are aggregates, so recursively blend each attribute pair.
-		return BlendAggregate(Em, PixelAttributeBlendMode, VertexAttributeBlendMode, A, B, Alpha);
-	}
-	else if (MaterialTranslation::IsSubstrateData(A->Type))
-	{
-		// Ignore this attribute for now. FrontMaterial should be removed from MaterialAttributes. @massimo.tristano, @charles.derousiers, @sebastien.hillaire
-		return MaterialTranslation::GetSubstrateTranslator().EmitDefaultSlab(Em);
-	}
-	else
-	{
-		return Em.Errorf(TEXT("Cannot blend values of type '%s'."), *A->Type.GetSpelling());
-	}
-}
-
-void UMaterialExpressionBlendMaterialAttributes::Build(FMaterialEmitter& Em)
-{
-	const MIR::FAggregate* MaterialAttributes = Em.GetMaterialAttributesAggregate();
-
-	// Built for a single attribute, only the sides its blend mode keeps are read.
-	bool bReadA = true;
-	bool bReadB = true;
-	const FMaterialAttributesSlice Slice = FMaterialAttributesSlice::FromVariant(Em.GetVariant());
-	if (!Slice.IsWhole())
-	{
-		const EMaterialAttributeBlend::Type BlendType = GetSlotShaderFrequency(MaterialAttributes, Slice.GetAttributeIndex()) == SF_Vertex ? VertexAttributeBlendType : PixelAttributeBlendType;
-		bReadA = BlendType != EMaterialAttributeBlend::UseB;
-		bReadB = BlendType != EMaterialAttributeBlend::UseA;
-	}
-
-	FValueRef AValue = bReadA ? InputDefaultMaterialAttributes(Em, &A) : Em.Aggregate(MaterialAttributes);
-	FValueRef BValue = bReadB ? InputDefaultMaterialAttributes(Em, &B) : Em.Aggregate(MaterialAttributes);
-	FValueRef AlphaValue = bReadA && bReadB ? Em.CastToFloat(Em.InputDefaultFloat(&Alpha, 0.0f), 1) : Em.ConstantFloat(0.0f);
-
-	UE_MIR_CHECK(Em, AValue, BValue, AlphaValue);
-
-	FValueRef Result = BlendAggregate(
-		Em, 
-		ConvertMaterialAttributeBlend(PixelAttributeBlendType),
-		ConvertMaterialAttributeBlend(VertexAttributeBlendType),
-		AValue,
-		BValue,
-		AlphaValue);
-
-	Em.Output(0, Result);
 }
 
 void UMaterialExpressionAggregate::Build(FMaterialEmitter& Em)
@@ -3025,39 +2094,6 @@ void UMaterialExpressionAggregate::Build(FMaterialEmitter& Em)
 	{
 		Em.Output(i + 1, Em.Subscript(Prototype, Entries[i].AttributeIndex));
 	}
-}
-
-void UMaterialExpressionBlend::Build(FMaterialEmitter& Em)
-{
-	// Try reading the input values (could be null).
-	FValueRef AValue = Em.TryInput(&A);
-	FValueRef BValue = Em.TryInput(&B);
-
-	if (!AValue && !BValue)
-	{
-		UE_MIR_ERROR(Em, TEXT("No input value provided."));
-	}
-
-	// Create a default value from the other input's type if any input is missing.
-	if (!AValue)
-	{
-		AValue = Em.ConstantDefault(BValue->Type);
-	}
-	else if (!BValue)
-	{
-		BValue = Em.ConstantDefault(AValue->Type);
-	}
-
-	// Read the alpha value (defaulting it to 0.0f)
-	FValueRef AlphaValue = Em.CastToFloat(Em.CompileWithDefaultFloat(&Alpha, 0.0f), 1);
-
-	// Make sure all previous operations went well.
-	UE_MIR_CHECK(Em, AValue, BValue, AlphaValue);
-
-	// Blend the input values.
-	FValueRef Result = Blend(Em, PixelAttributesBlendMode, VertexAttributesBlendMode, AValue, BValue, AlphaValue);
-	
-	Em.Output(0, Result);
 }
 
 // Returns null on success, otherwise the error value for the caller to flow.
@@ -3687,33 +2723,6 @@ void UMaterialExpressionPerInstanceCustomData3Vector::Build(FMaterialEmitter& Em
 	Em.Output(0, EmitExternalCode(Em, 0, { DataIndexArgument, DefaultArgument }));
 }
 
-void UMaterialExpressionPreviousFrameSwitch::Build(FMaterialEmitter& Em)
-{
-	FValueRef CurrentFrameValue;
-	FValueRef PreviousFrameValue;
-	if (Em.IsCompatibilityMode())
-	{
-		// Compatibility mode: legacy silently drops unconnected nodes instead of erroring.  Because this is passed through Em.Branch
-		// below, we need to return zero instead of Poison, because the latter will eliminate connected nodes paired with unconnected, by
-		// forcing the entire Branch result to Poison.  This won't necessarily produce identical results if fed through downstream math,
-		// but works for the sample material where the error was produced, where it's connected directly to a material output.  To make
-		// this work identically, we would need to separately translate entire material outputs for each previous frame state (where a
-		// switch is present), as the legacy translator does, and adding that doesn't seem worthwhile to solve this rare error.
-		CurrentFrameValue = Em.TryInput(&CurrentFrame);
-		PreviousFrameValue = Em.TryInput(&PreviousFrame);
-		CurrentFrameValue = CurrentFrameValue ? CurrentFrameValue : Em.ConstantZero(MIR::EScalarKind::Float);
-		PreviousFrameValue = PreviousFrameValue ? PreviousFrameValue : Em.ConstantZero(MIR::EScalarKind::Float);
-	}
-	else
-	{
-		CurrentFrameValue = Em.Input(&CurrentFrame);
-		PreviousFrameValue = Em.Input(&PreviousFrame);
-	}
-	UE_MIR_CHECK(Em, CurrentFrameValue, PreviousFrameValue);
-
-	Em.Output(0, Em.Branch(Em.IsPreviousFrame(), PreviousFrameValue, CurrentFrameValue));
-}
-
 void UMaterialExpressionHairAttributes::Build(FMaterialEmitter& Em)
 {
 	const FValueRef Attributes = Em.HairAttributes(bUseTangentSpace);
@@ -3738,202 +2747,10 @@ void UMaterialExpressionMapARPassthroughCameraUV::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.MapARPassthroughCameraUV(UV));
 }
 
-void UMaterialExpressionSwitch::Build(FMaterialEmitter& Em)
-{
-	FValueRef CompiledDefault = Em.InputDefaultFloat(&Default, ConstDefault);
-	UE_MIR_CHECK(Em, CompiledDefault);
-
-	// If no other inputs, just return the default
-	if (Inputs.Num() == 0)
-	{
-		Em.Output(0, CompiledDefault);
-		return;
-	}
-
-	// Only the "x" component of the switch value is used.
-	FValueRef CompiledSwitchValue = Em.InputDefaultFloat(&SwitchValue, ConstSwitchValue);
-	UE_MIR_CHECK(Em, CompiledSwitchValue);
-
-	// Compatibility mode: like legacy, a connected input with no value gives the switch no value.
-	if (!CompiledDefault || !CompiledSwitchValue)
-	{
-		return;
-	}
-
-	if (CompiledSwitchValue->Type.IsVector())
-	{
-		CompiledSwitchValue = Em.Subscript(CompiledSwitchValue, 0);
-	}
-
-	// Compile the inputs.
-	TArray<FValueRef> CompiledInputs;
-	CompiledInputs.SetNumUninitialized(Inputs.Num());
-
-	for (int32 i = 0; i < Inputs.Num(); i++)
-	{
-		CompiledInputs[i] = Em.Input(&Inputs[i].Input);
-		UE_MIR_CHECK(Em, CompiledInputs[i]);	// Make sure inputs are connected.
-		if (!CompiledInputs[i])
-		{
-			return;
-		}
-	}
-
-	// Compatibility mode: the legacy translator compiles the switch once per material attribute, so when mixed with
-	// MaterialAttributes inputs a primitive input stands in for every attribute.
-	if (Em.IsCompatibilityMode())
-	{
-		bool bHasMaterialAttributesInput = Em.IsMaterialAttributes(CompiledDefault->Type);
-		for (const FValueRef& CompiledInput : CompiledInputs)
-		{
-			bHasMaterialAttributesInput |= Em.IsMaterialAttributes(CompiledInput->Type);
-		}
-
-		if (bHasMaterialAttributesInput)
-		{
-			if (CompiledDefault->Type.IsPrimitive())
-			{
-				CompiledDefault = BroadcastPrimitiveToMaterialAttributes(Em, CompiledDefault);
-			}
-			for (FValueRef& CompiledInput : CompiledInputs)
-			{
-				if (CompiledInput->Type.IsPrimitive())
-				{
-					CompiledInput = BroadcastPrimitiveToMaterialAttributes(Em, CompiledInput);
-				}
-			}
-		}
-	}
-
-	// Get common type of inputs.  Done as a separate loop, to avoid spurious errors for unconnected inputs, which otherwise also produce "No common type" errors.
-	MIR::FType CommonType = CompiledDefault->Type;
-	for (int32 i = 0; i < Inputs.Num(); i++)
-	{
-		UE_MIR_CHECK(Em, Em.GetCommonType(CommonType, CompiledInputs[i]->Type, CommonType));	// Make sure inputs have a valid common type.
-	}
-
-	// If the switch value is a constant, we can directly pass the corresponding input as the result.
-	const MIR::FConstant* CompiledSwitchValueConstant = CompiledSwitchValue->As<MIR::FConstant>();
-	if (CompiledSwitchValueConstant)
-	{
-		int32 InputIndex = 0;
-		switch (CompiledSwitchValue->Type.AsPrimitive()->ScalarKind)
-		{
-		case MIR::EScalarKind::Boolean:	InputIndex = CompiledSwitchValueConstant->Boolean ? 1 : 0;  break;
-		case MIR::EScalarKind::Integer:		InputIndex = CompiledSwitchValueConstant->Integer;  break;
-		case MIR::EScalarKind::Float:	InputIndex = FMath::FloorToInt(CompiledSwitchValueConstant->Float);  break;
-		case MIR::EScalarKind::Double:	InputIndex = (int32)FMath::FloorToInt(CompiledSwitchValueConstant->Double);  break;
-		default:  UE_MIR_UNREACHABLE();
-		}
-
-		if (Inputs.IsValidIndex(InputIndex))
-		{
-			Em.Output(0, Em.Cast(CompiledInputs[InputIndex], CommonType));
-		}
-		else
-		{
-			Em.Output(0, Em.Cast(CompiledDefault, CommonType));
-		}
-		return;
-	}
-
-	// Floor the switch value if it's a float, to prepare for comparisons.
-	if (CompiledSwitchValue->Type.IsAnyFloat())
-	{
-		CompiledSwitchValue = Em.Floor(CompiledSwitchValue);
-	}
-
-	// Generate a switch statement as a chain of if..else branches.  We scan backwards, so the comparisons end up in order,
-	// factoring in that each Branch is a parent of the previous Branch, and so the last Branch added is the first that gets
-	// executed.  The first previous Branch (final else case) starts out as the default.
-	FValueRef PreviousBranch = Em.Cast(CompiledDefault, CommonType);
-
-	for (int32 i = Inputs.Num() - 1; i >= 0; i--)
-	{
-		PreviousBranch = Em.Branch(Em.Equals(CompiledSwitchValue, Em.ConstantInt(i)), Em.Cast(CompiledInputs[i], CommonType), PreviousBranch);
-	}
-
-	Em.Output(0, PreviousBranch);
-}
-
-void UMaterialExpressionTangentOutput::Build(FMaterialEmitter& Em)
-{
-	FValueRef InputValue = Em.CastToFloat(Em.Input(&Input), 3);
-	Em.SetCustomOutputs(TEXTVIEW("TangentOutput"), { &InputValue, 1 }, EMaterialOutputFrequency::PerPixel);
-}
-
-void UMaterialExpressionBentNormalCustomOutput::Build(FMaterialEmitter& Em)
-{
-	FValueRef InputValue = Em.CastToFloat(Em.Input(&Input), 3);
-	Em.SetCustomOutputs(TEXTVIEW("BentNormal"), { &InputValue, 1 }, EMaterialOutputFrequency::PerPixel);
-}
-
-void UMaterialExpressionClearCoatNormalCustomOutput::Build(FMaterialEmitter& Em)
-{
-	FValueRef InputValue = Em.CastToFloat(Em.Input(&Input), 3);
-	Em.SetCustomOutputs(TEXTVIEW("ClearCoatBottomNormal"), { &InputValue, 1 }, EMaterialOutputFrequency::PerPixel);
-}
-
-void UMaterialExpressionFirstPersonOutput::Build(FMaterialEmitter& Em)
-{
-	FValueRef InputValue = Em.CastToFloat(Em.InputDefaultFloat(&FirstPersonInterpolationAlpha, ConstFirstPersonInterpolationAlpha), 1);
-	Em.SetCustomOutputs(TEXTVIEW("FirstPersonOutput"), { &InputValue, 1 }, EMaterialOutputFrequency::PerVertex);
-	FMaterialModuleData::Get(Em.GetModule()).CompilationOutput.bModifiesMeshPosition = true;
-}
-
 void UMaterialExpressionMainDirectionalLight::Build(FMaterialEmitter& Em)
 {
 	Em.Output(0, Em.MainDirectionalLightIlluminance());
 	Em.Output(1, Em.MainDirectionalLightDirection());
-}
-
-void UMaterialExpressionMotionVectorWorldOffsetOutput::Build(FMaterialEmitter& Em)
-{
-	// Compatibility mode: legacy silently drops unconnected nodes instead of erroring.
-	FValueRef SourceValue = Em.IsCompatibilityMode() ? Em.TryInput(&Input) : Em.Input(&Input);
-	FValueRef InputValue = Em.CastToFloat(SourceValue, 3);
-	Em.SetCustomOutputs(TEXTVIEW("MotionVectorWorldOffsetOutput"), { &InputValue, 1 }, EMaterialOutputFrequency::PerPixel);
-}
-
-void UMaterialExpressionTranslucentShadowBlurRadius::Build(FMaterialEmitter& Em)
-{
-	TMap<FName, int32>& IntegerEnvironmentDefines = FMaterialModuleData::Get(Em.GetModule()).IntegerEnvironmentDefines;
-	FValueRef RadiusValue = Em.ConstantFloat(0.0f);
-
-	if (!IsMobilePlatform(Em.GetShaderPlatform()))
-	{
-		// Compatibility mode: legacy silently drops unconnected nodes instead of erroring.
-		RadiusValue = Em.IsCompatibilityMode() ? Em.TryInput(&Radius) : Em.Input(&Radius);
-		if (!RadiusValue)
-		{
-			// No custom output: the shadow blur code is not compiled in (MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR is 0).
-			return;
-		}
-		// Deferred while the input is pending: the defines below are only added by the build that completes, so a re-run build is not mistaken for a second node.
-		UE_MIR_CHECK(Em, RadiusValue);
-
-		// Only one node per material: the light type defines below are set once (SetCustomOutputs also rejects a second custom output of the same name).
-		if (IntegerEnvironmentDefines.Contains(TEXT("MATERIAL_TRANSLUCENT_SHADOW_BLUR_DIRECTIONAL_LIGHT")))
-		{
-			Em.ReportImmediateError(TEXTVIEW("The material can contain only one Translucent Shadow Blur Radius node."));
-			return;
-		}
-
-		RadiusValue = Em.CastToFloat(RadiusValue, 1);
-	}
-
-	Em.SetCustomOutputs(TEXTVIEW("TranslucentShadowBlurRadius"), { &RadiusValue, 1 }, EMaterialOutputFrequency::PerPixel);
-
-	IntegerEnvironmentDefines.Add(TEXT("MATERIAL_TRANSLUCENT_SHADOW_BLUR_DIRECTIONAL_LIGHT"), bEnableForDirectionalLight ? 1 : 0);
-	IntegerEnvironmentDefines.Add(TEXT("MATERIAL_TRANSLUCENT_SHADOW_BLUR_LOCAL_LIGHTS"), bEnableForLocalLights ? 1 : 0);
-}
-
-void UMaterialExpressionTemporalResponsivenessOutput::Build(FMaterialEmitter& Em)
-{
-	// Compatibility mode: legacy silently drops unconnected nodes instead of erroring.
-	FValueRef SourceValue = Em.IsCompatibilityMode() ? Em.TryInput(&Input) : Em.Input(&Input);
-	FValueRef InputValue = Em.CastToFloat(SourceValue, 1);
-	Em.SetCustomOutputs(TEXTVIEW("TemporalResponsivenessOutput"), { &InputValue, 1 }, EMaterialOutputFrequency::PerPixel);
 }
 
 void UMaterialExpressionOutlineLerp::Build(FMaterialEmitter& Em)
@@ -3986,94 +2803,6 @@ void UMaterialExpressionOutlineLerp::Build(FMaterialEmitter& Em)
 	Em.Output(0, Full);
 }
 
-void UMaterialExpressionSingleLayerWaterMaterialOutput::Build(FMaterialEmitter& Em)
-{
-	FValueRef ScatteringCoefficientsValue = Em.TryInput(&ScatteringCoefficients);
-	FValueRef AbsorptionCoefficientsValue = Em.TryInput(&AbsorptionCoefficients);
-	FValueRef PhaseGValue = Em.TryInput(&PhaseG);
-
-	// Compatibility mode: like legacy, the defaults only replace disconnected inputs (a connected input with no value
-	// gets no getter), and the error tests connectivity.
-	const bool bCompatibility = Em.IsCompatibilityMode();
-	bool bHasScatteringCoefficients = bCompatibility ? Em.IsInputConnected(&ScatteringCoefficients) : (bool)ScatteringCoefficientsValue;
-	const bool bHasAbsorptionCoefficients = bCompatibility ? Em.IsInputConnected(&AbsorptionCoefficients) : (bool)AbsorptionCoefficientsValue;
-	const bool bHasPhaseG = bCompatibility ? Em.IsInputConnected(&PhaseG) : (bool)PhaseGValue;
-
-	if (!bHasScatteringCoefficients && !bHasAbsorptionCoefficients && !bHasPhaseG && !Substrate::IsSubstrateEnabled())
-	{
-		// This node has no output pins to forward the error through: flow it out of the first
-		// custom output slot instead, so it reports when the custom output is analyzed.
-		ScatteringCoefficientsValue = Em.Error(TEXTVIEW("No inputs to Single Layer Water Material."));
-		bHasScatteringCoefficients = true;
-	}
-
-	// Generates function names GetSingleLayerWaterMaterialOutput{index} used in BasePixelShader.usf.
-	FValueRef OutputValues[] = 
-	{
-		bHasScatteringCoefficients ? Em.CastToFloat(ScatteringCoefficientsValue, 3) : Em.ConstantFloat3({ 0.f, 0.f, 0.f }),
-		bHasAbsorptionCoefficients ? Em.CastToFloat(AbsorptionCoefficientsValue, 3) : Em.ConstantFloat3({ 0.f, 0.f, 0.f }),
-		bHasPhaseG ? Em.CastToFloat(PhaseGValue, 1) : Em.ConstantFloat(0.f),
-		Em.CastToFloat(Em.InputDefaultFloat(&ColorScaleBehindWater, 1.f), 1),
-	};
-	Em.SetCustomOutputs(TEXTVIEW("SingleLayerWaterMaterialOutput"), OutputValues, EMaterialOutputFrequency::PerPixel);
-}
-
-void UMaterialExpressionSubsurfaceMediumMaterialOutput::Build(FMaterialEmitter& Em)
-{
-	FValueRef OutputValues[] =
-	{
-		Em.CastToFloat(Em.TryInput(&MeanFreePath), 3),
-		Em.CastToFloat(Em.TryInput(&ScatteringDistribution), 1),
-	};
-	Em.SetCustomOutputs(TEXTVIEW("SubsurfaceMediumMaterialOutput"), OutputValues, EMaterialOutputFrequency::PerPixel);
-}
-
-void UMaterialExpressionThinTranslucentMaterialOutput::Build(FMaterialEmitter& Em)
-{
-	FValueRef OutputValues[] =
-	{
-		Em.CastToFloat(Em.InputDefaultFloat3(&TransmittanceColor, {0.5f, 0.5f, 0.5f}), 3),
-		Em.CastToFloat(Em.InputDefaultFloat(&SurfaceCoverage, 1.0f), 1),
-	};
-	Em.SetCustomOutputs(TEXTVIEW("ThinTranslucentMaterialOutput"), OutputValues, EMaterialOutputFrequency::PerPixel);
-}
-
-void UMaterialExpressionVolumetricAdvancedMaterialOutput::Build(FMaterialEmitter& Em)
-{
-	FValueRef OutputValues[] =
-	{
-		Em.CastToFloat(Em.InputDefaultFloat(&PhaseG, ConstPhaseG), 1),
-		Em.CastToFloat(Em.InputDefaultFloat(&PhaseG2, ConstPhaseG2), 1),
-		Em.CastToFloat(Em.InputDefaultFloat(&PhaseBlend, ConstPhaseBlend), 1),
-		Em.CastToFloat(Em.InputDefaultFloat(&MultiScatteringContribution, ConstMultiScatteringContribution), 1),
-		Em.CastToFloat(Em.InputDefaultFloat(&MultiScatteringOcclusion, ConstMultiScatteringOcclusion), 1),
-		Em.CastToFloat(Em.InputDefaultFloat(&MultiScatteringEccentricity, ConstMultiScatteringEccentricity), 1),
-		Em.CastToFloat(Em.InputDefaultFloat4(&ConservativeDensity, FVector4f{ 1.0f, 1.0f, 1.0f, 0.0f }), 4),
-	};
-
-	// ConservativeDensity (index 6) is read in the cloud ray march loop, so its getter must evaluate it in its own entry point rather than reading a cached field.
-	const bool DedicatedEntryPointFlags[] = { false, false, false, false, false, false, true };
-	Em.SetCustomOutputs(TEXTVIEW("VolumetricAdvancedMaterialOutput"), OutputValues, EMaterialOutputFrequency::PerPixel, DedicatedEntryPointFlags);
-
-	FMaterialModuleData::FVolumetricAdvancedOutput& Settings = FMaterialModuleData::Get(Em.GetModule()).VolumetricAdvancedOutputs.FindOrAdd(this);
-	Settings.bEvaluatePhaseOncePerSample = GetEvaluatePhaseOncePerSample();
-	Settings.bGrayScaleMaterial = bGrayScaleMaterial;
-	Settings.bRayMarchVolumeShadow = bRayMarchVolumeShadow;
-	Settings.bClampMultiScatteringContribution = bClampMultiScatteringContribution;
-	Settings.bConservativeDensity = ConservativeDensity.IsConnected();
-	Settings.bGroundContribution = bGroundContribution;
-	Settings.MultiScatteringApproximationOctaveCount = GetMultiScatteringApproximationOctaveCount();
-}
-
-void UMaterialExpressionAbsorptionMediumMaterialOutput::Build(FMaterialEmitter& Em)
-{
-	FValueRef OutputValues[] =
-	{
-		Em.CastToFloat(Em.InputDefaultFloat3(&TransmittanceColor, { 1.0f, 1.0f, 1.0f }), 3),
-	};
-	Em.SetCustomOutputs(TEXTVIEW("AbsorptionMediumMaterialOutput"), OutputValues, EMaterialOutputFrequency::PerPixel);
-}
-
 void UMaterialExpressionDecalDerivative::Build(FMaterialEmitter& Em)
 {
 	UE_MIR_CHECK(Em, Em.CheckMaterialDomainIsAnyOf({ MD_DeferredDecal }));
@@ -4109,32 +2838,6 @@ void UMaterialExpressionDistanceCullFade::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.DistanceCullFade());
 }
 
-void UMaterialExpressionGIReplace::Build(FMaterialEmitter& Em)
-{
-	FValueRef DefaultValue = Em.Input(&Default);
-	UE_MIR_CHECK(Em, DefaultValue);
-
-	// Lightmass computes static indirect lighting. Otherwise StaticIndirect is unused, but still built like the legacy
-	// translator does, so errors in it fail the material.
-	FValueRef StaticIndirectValue = Em.InputDefault(&StaticIndirect, DefaultValue);
-	if (Em.IsLightmassExport())
-	{
-		Em.Output(0, StaticIndirectValue);
-		return;
-	}
-
-	FValueRef LocalDynamicIndirectValue = Em.InputDefault(&DynamicIndirect, DefaultValue);
-	FValueRef GIReplaceStateValue = Em.GIReplaceState();
-
-	Em.Output(0, Em.Branch(GIReplaceStateValue, LocalDynamicIndirectValue, DefaultValue));
-}
-
-void UMaterialExpressionMaterialProxyReplace::Build(FMaterialEmitter& Em)
-{
-	// Material bakes render the input meant for flattened material proxies, such as HLODs.
-	Em.Output(0, Em.Input(Em.IsMaterialExport() ? &MaterialProxy : &Realtime));
-}
-
 void UMaterialExpressionPathTracingBufferTexture::Build(FMaterialEmitter& Em)
 {
 	Em.OutputsWithComponentMask(MaterialTranslation::EmitPathTracingBufferTextureSample(Em, PathTracingBufferTextureId, Em.TryInput(&Coordinates)));
@@ -4161,92 +2864,6 @@ void UMaterialExpressionPreSkinnedLocalBounds::Build(FMaterialEmitter& Em)
 	Em.Output(1, Em.Builtin(MaterialBuiltins::PreSkinnedLocalBoundsFull)); // Full extents
 	Em.Output(2, Em.Builtin(MaterialBuiltins::PreSkinnedLocalBoundsMin));  // Min point
 	Em.Output(3, Em.Builtin(MaterialBuiltins::PreSkinnedLocalBoundsMax));  // Max point
-}
-
-static void EmitRayOrPathTracingQualitySwitch(FMaterialEmitter& Em, FValueRef IsTraced, FValueRef NormalValue, FValueRef TracedValue)
-{
-	if (!NormalValue && !TracedValue)
-	{
-		// Compatibility mode: like legacy, inputs with no value give no value.
-		if (Em.IsCompatibilityMode())
-		{
-			return;
-		}
-		UE_MIR_ERROR(Em, TEXT("Neither Normal nor PathTraced inputs are provided."));
-	}
-
-	FValueRef OutputValue;
-	if (!NormalValue)
-	{
-		OutputValue = TracedValue;
-	}
-	else if (!TracedValue)
-	{
-		OutputValue = NormalValue;
-	}
-	else
-	{
-		OutputValue = Em.Branch(IsTraced, TracedValue, NormalValue);
-	}
-
-	Em.Output(0, OutputValue);
-}
-
-void UMaterialExpressionRayTracingQualitySwitch::Build(FMaterialEmitter& Em)
-{
-	FValueRef NormalValue = Em.TryInput(&Normal);
-	FValueRef RayTracedValue = FDataDrivenShaderPlatformInfo::GetSupportsRayTracing(Em.GetShaderPlatform()) ? Em.TryInput(&RayTraced) : FValueRef{};
-	EmitRayOrPathTracingQualitySwitch(Em, Em.IsRayTracingQuality(), NormalValue, RayTracedValue);
-}
-
-void UMaterialExpressionPathTracingQualitySwitch::Build(FMaterialEmitter& Em)
-{
-	FValueRef NormalValue = Em.TryInput(&Normal);
-	FValueRef PathTracedValue = Em.TryInput(&PathTraced);
-	EmitRayOrPathTracingQualitySwitch(Em, Em.IsPathTracingQuality(), NormalValue, PathTracedValue);
-}
-
-void UMaterialExpressionPathTracingRayTypeSwitch::Build(FMaterialEmitter& Em)
-{
-	FValueRef MainValue = Em.Input(&Main);
-	UE_MIR_CHECK(Em, MainValue);
-
-	// compile all arguments (its ok if some of these are not connected, the will default to using Main)
-	FValueRef ShadowValue = Em.TryInput(&Shadow);
-	FValueRef DiffuseValue = Em.TryInput(&IndirectDiffuse);
-	FValueRef SpecularValue = Em.TryInput(&IndirectSpecular);
-	FValueRef VolumeValue = Em.TryInput(&IndirectVolume);
-
-	// The later ray types take precedence, like the legacy translator.
-	using EPathTracingRayType = FMaterialEmitter::EPathTracingRayType;
-	FValueRef OutputValue;
-	OutputValue = Em.Branch(Em.IsPathTracingRayType(EPathTracingRayType::Shadow), ShadowValue ? ShadowValue : MainValue, MainValue);
-	OutputValue = Em.Branch(Em.IsPathTracingRayType(EPathTracingRayType::IndirectDiffuse), DiffuseValue ? DiffuseValue : MainValue, OutputValue);
-	OutputValue = Em.Branch(Em.IsPathTracingRayType(EPathTracingRayType::IndirectSpecular), SpecularValue ? SpecularValue : MainValue, OutputValue);
-	OutputValue = Em.Branch(Em.IsPathTracingRayType(EPathTracingRayType::IndirectVolume), VolumeValue ? VolumeValue : MainValue, OutputValue);
-
-	Em.Output(0, OutputValue);
-}
-
-void UMaterialExpressionBindlessSwitch::Build(FMaterialEmitter& Em)
-{
-	// Compatibility mode: legacy compiles the selected input unchecked, so a missing value just propagates.
-	const bool bCompatibility = Em.IsCompatibilityMode();
-	FValueRef OutputValue;
-	switch (FShaderPlatformConfig::GetBindlessConfiguration(Em.GetShaderPlatform()))
-	{
-		// With RayTracing only ray tracing shaders are bindless, and the material is translated once for all shaders, so
-		// take Default, like legacy, which never translates at a ray tracing frequency.
-		case ERHIBindlessConfiguration::Disabled:
-		case ERHIBindlessConfiguration::RayTracing:
-			OutputValue = bCompatibility ? Em.TryInput(&Default) : Em.Input(&Default);
-			break;
-		case ERHIBindlessConfiguration::Minimal:
-		case ERHIBindlessConfiguration::All:
-			OutputValue = bCompatibility ? Em.TryInput(&Bindless) : Em.Input(&Bindless);
-			break;
-	}
-	Em.Output(0, OutputValue);
 }
 
 // Reads the physics field Target, of the type OutputType (see MaterialTranslation::EmitPhysicsField).

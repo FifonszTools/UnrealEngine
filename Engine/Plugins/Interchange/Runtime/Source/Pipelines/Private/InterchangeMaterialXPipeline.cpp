@@ -9,12 +9,12 @@
 #include "InterchangePipelineLog.h"
 #include "RenderUtils.h"
 
-#include "Materials/MaterialExpressionStaticBoolParameter.h"
 #include "Materials/MaterialFunction.h"
 #include "Misc/PackageName.h"
 
 #if WITH_EDITOR
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
+#include "Materials/MaterialExpressionStaticBoolParameter.h"
 #endif // WITH_EDITOR
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InterchangeMaterialXPipeline)

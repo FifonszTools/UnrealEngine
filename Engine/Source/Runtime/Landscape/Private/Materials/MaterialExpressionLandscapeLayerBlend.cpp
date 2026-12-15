@@ -8,7 +8,6 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "LandscapeUtilsPrivate.h"
 #include "Materials/MaterialExpressionGraphData.h"
-#include "Materials/MaterialExpressionShadingModel.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/PropertyPortFlags.h"
 

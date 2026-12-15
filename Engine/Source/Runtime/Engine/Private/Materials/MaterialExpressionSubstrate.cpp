@@ -10,7 +10,6 @@
 #include "Materials/HLSLMaterialTranslator.h"
 #include "Materials/MaterialExpressionGraphData.h"
 #include "Materials/MaterialExpressionSetMaterialAttributes.h"
-#include "Materials/MaterialExpressionMakeMaterialAttributes.h"
 #include "Engine/SubsurfaceProfile.h"
 #include "Engine/SpecularProfile.h"
 #include "Engine/ToonProfile.h"
@@ -21,6 +20,7 @@
 #include "SubstrateMaterial.h"
 #include "SubstrateTranslatorCommon.h"
 #include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionMakeMaterialAttributes.h"
 #include "Materials/MaterialExpressionParameter.h"
 #if WITH_EDITORONLY_DATA
 #include "Materials/MaterialBuildData.h"

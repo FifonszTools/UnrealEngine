@@ -1,0 +1,36 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpressionCustomOutput.h"
+#endif
+#include "MaterialExpressionAbsorptionMediumMaterialOutput.generated.h"
+
+#if WITH_EDITOR
+/** Material output expression for setting absorption properties of solid refractive glass (for the Path Tracer Only). */
+UCLASS(MinimalAPI, collapsecategories, hidecategories = Object, Partial, ScriptPackage=Engine)
+class UMaterialExpressionAbsorptionMediumMaterialOutput : public UMaterialExpressionCustomOutput
+{
+	GENERATED_UCLASS_BODY()
+
+	/** Input for the transmittance color seen after travelling a distance of 100 units into the object. Valid range is [0,1]. */
+	UPROPERTY()
+	FExpressionInput TransmittanceColor;
+
+public:
+	//~ Begin UMaterialExpression Interface
+	virtual void Build(FMaterialEmitter& Emitter) override;
+	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	//~ End UMaterialExpression Interface
+
+	//~ Begin UMaterialExpressionCustomOutput Interface
+	virtual int32 GetNumOutputs() const override;
+	virtual FString GetFunctionName() const override;
+	virtual FString GetDisplayName() const override;
+	//~ End UMaterialExpressionCustomOutput Interface
+};
+#endif // WITH_EDITOR

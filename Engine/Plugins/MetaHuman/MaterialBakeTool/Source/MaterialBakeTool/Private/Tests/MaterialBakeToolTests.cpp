@@ -36,7 +36,6 @@
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
-#include "Materials/MaterialExpressionStaticSwitchParameter.h"
 #include "Materials/MaterialExpressionSubstrate.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
@@ -49,6 +48,10 @@
 #include "TextureCompiler.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
+
+#if WITH_EDITOR
+#include "Materials/MaterialExpressionStaticSwitchParameter.h"
+#endif
 
 IMPLEMENT_COMPLEX_AUTOMATION_TEST(
 	FMaterialBakeToolPythonTest,
