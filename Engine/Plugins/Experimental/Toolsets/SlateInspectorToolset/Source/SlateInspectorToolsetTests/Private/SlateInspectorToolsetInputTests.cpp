@@ -20,6 +20,9 @@
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/SWindow.h"
 
+// The tests keep covering the deprecated tools until the toolset is removed.
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
 namespace SlateInspectorToolsetInputTestPrivate
 {
 
@@ -1750,3 +1753,5 @@ TEST_CLASS(SlateInspectorToolsetInputTest, "AIAssistant.Toolsets.SlateInspectorT
 			});
 	}
 };
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

@@ -11,6 +11,7 @@
 #include "WHRefCache.h"
 
 #include "Containers/Ticker.h"
+#include "CoreGlobals.h"
 #include "Editor.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Application/SlateUser.h"
@@ -76,7 +77,7 @@ void USlateInspectorToolset::Initialize(FSubsystemCollectionBase& Collection)
 void USlateInspectorToolset::Deinitialize()
 {
 	// Anything still held would outlive the tools that could release it.
-	ReleaseHeldInput();
+	ReleaseHeldInputInternal();
 
 	UE::Editor::PIE::OnEnd.Remove(EndPIEDelegateHandle);
 	EndPIEDelegateHandle.Reset();
@@ -104,7 +105,7 @@ void USlateInspectorToolset::OnSlatePostTick(float DeltaTime)
 void USlateInspectorToolset::OnEndPIE(bool bIsSimulating)
 {
 	// A button or finger still held on a game widget would otherwise keep the mouse capture the widget's destruction orphans.
-	ReleaseHeldInput();
+	ReleaseHeldInputInternal();
 
 	// PIE teardown destroys game UMG widgets; purge their now-expired refs so a
 	// subsequent ResolveRef fails immediately instead of after the next periodic purge.
@@ -169,6 +170,28 @@ void RaiseToolError(const FString& Message)
 {
 	UE_LOGFMT(LogSlateInspectorToolset, Warning, "SlateInspectorToolset: {Message}", Message);
 	UKismetSystemLibrary::RaiseScriptError(Message);
+}
+
+/**
+ * Warn once per tool and editor session that the toolset is deprecated.
+ * Silent while automation tests run, since they keep covering every tool until the toolset is removed.
+ */
+void WarnToolDeprecated(const FName ToolName)
+{
+	if (GIsAutomationTesting)
+	{
+		return;
+	}
+
+	// Tools drive Slate and only run on the game thread, so the set needs no lock.
+	static TSet<FName> WarnedTools;
+	bool bAlreadyWarned = false;
+	WarnedTools.Add(ToolName, &bAlreadyWarned);
+	if (!bAlreadyWarned)
+	{
+		UE_LOGFMT(LogSlateInspectorToolset, Warning,
+			"SlateInspectorToolset.{Tool}: Deprecated: use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.", ToolName);
+	}
 }
 
 /** Short human-readable identification of a widget for log messages. Text block text is truncated. */
@@ -570,6 +593,8 @@ void USlateInspectorToolset::RecordRefusal(const FString& Tool, const FString& T
 
 FString USlateInspectorToolset::LastRefusal()
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("LastRefusal");
+
 	const UE::SlateInspectorToolset::Private::FRefusalRecord& Record = UE::SlateInspectorToolset::Private::GLastRefusal;
 	return FString::Printf(
 		TEXT("{\"seq\":%d,\"tool\":\"%s\",\"target\":\"%s\",\"reason\":\"%s\"}"),
@@ -818,6 +843,8 @@ bool USlateInspectorToolset::SimulateClick(const FString& Tool, const FString& T
 
 FString USlateInspectorToolset::Snapshot(const FString& Ref, int32 MaxDepth, bool bIncludeSourceLocations)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("Snapshot");
+
 	MaxDepth = FMath::Max(MaxDepth, 0);
 
 	TSharedPtr<SWidget> Root;
@@ -847,6 +874,8 @@ FString USlateInspectorToolset::Snapshot(const FString& Ref, int32 MaxDepth, boo
 
 FSlateInspectorToolsetUMGInfoResult USlateInspectorToolset::GetUMGInfo(const FString& Ref)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("GetUMGInfo");
+
 	FSlateInspectorToolsetUMGInfoResult Result;
 
 	TSharedPtr<SWidget> Widget = ResolveRefOrWarn(Ref);
@@ -890,6 +919,8 @@ FSlateInspectorToolsetUMGInfoResult USlateInspectorToolset::GetUMGInfo(const FSt
 
 FString USlateInspectorToolset::Observe(const FString& Ref, int32 MaxDepth)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("Observe");
+
 	MaxDepth = FMath::Max(MaxDepth, 0);
 
 	TSharedPtr<SWidget> RootWidget;
@@ -907,11 +938,15 @@ FString USlateInspectorToolset::Observe(const FString& Ref, int32 MaxDepth)
 
 bool USlateInspectorToolset::Unobserve(const FString& Identifier)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("Unobserve");
+
 	return FSlateInspectorToolsetObserverManager::Get().RemoveObserver(Identifier);
 }
 
 FString USlateInspectorToolset::ListObservers()
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("ListObservers");
+
 	TArray<FSlateInspectorToolsetObserver> Observers = FSlateInspectorToolsetObserverManager::Get().GetObservers();
 
 	FString Result = TEXT("[");
@@ -949,6 +984,8 @@ FString USlateInspectorToolset::ListObservers()
 
 FToolsetImage USlateInspectorToolset::Screenshot(const FString& Ref)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("Screenshot");
+
 	FToolsetImage Result;
 
 	if (!FSlateApplication::IsInitialized())
@@ -1042,6 +1079,12 @@ FToolsetImage USlateInspectorToolset::Screenshot(const FString& Ref)
 
 bool USlateInspectorToolset::Click(const FString& Ref, const FSlateInspectorToolsetClickParams& Params)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("Click");
+	return ClickInternal(Ref, Params);
+}
+
+bool USlateInspectorToolset::ClickInternal(const FString& Ref, const FSlateInspectorToolsetClickParams& Params)
+{
 	if (!FSlateApplication::IsInitialized())
 	{
 		return false;
@@ -1073,6 +1116,8 @@ bool USlateInspectorToolset::Click(const FString& Ref, const FSlateInspectorTool
 
 bool USlateInspectorToolset::Hover(const FString& Ref, const FSlateInspectorToolsetHoverParams& Params)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("Hover");
+
 	const FScopedInputWhileApplicationInactive AllowInputWhileInactive;
 
 	if (!FSlateApplication::IsInitialized())
@@ -1125,6 +1170,8 @@ bool USlateInspectorToolset::Hover(const FString& Ref, const FSlateInspectorTool
 
 FString USlateInspectorToolset::HitTest(const FString& Ref, const FSlateInspectorToolsetHitTestParams& Params)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("HitTest");
+
 	auto Report = [](bool bReached, int32 Samples, int32 ReachedSamples, const FVector2D& Point, const FString& Reason)
 	{
 		return FString::Printf(
@@ -1197,6 +1244,8 @@ FString USlateInspectorToolset::HitTest(const FString& Ref, const FSlateInspecto
 
 bool USlateInspectorToolset::Scroll(const FString& Ref, const FSlateInspectorToolsetScrollParams& Params)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("Scroll");
+
 	const FScopedInputWhileApplicationInactive AllowInputWhileInactive;
 
 	if (!FSlateApplication::IsInitialized())
@@ -1318,12 +1367,14 @@ bool USlateInspectorToolset::TickHeldInputWatchdog(float DeltaTime)
 	UE_LOGFMT(LogSlateInspectorToolset, Warning,
 		"SlateInspectorToolset: {ButtonCount} mouse button(s), {FingerCount} finger(s) and {KeyCount} key(s) held for over {Seconds}s without a tool call; releasing them",
 		GHeldMouseButtons.Num(), GActiveTouchPositions.Num(), GHeldKeys.Num(), GHeldInputTimeoutSeconds);
-	ReleaseHeldInput();
+	ReleaseHeldInputInternal();
 	return false;
 }
 
 bool USlateInspectorToolset::MouseMove(double X, double Y, const FSlateInspectorToolsetModifierKeys& Modifiers)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("MouseMove");
+
 	if (!FSlateApplication::IsInitialized())
 	{
 		return false;
@@ -1347,6 +1398,8 @@ bool USlateInspectorToolset::MouseMove(double X, double Y, const FSlateInspector
 
 bool USlateInspectorToolset::MouseMoveTo(const FString& Ref, double OffsetX, double OffsetY, const FSlateInspectorToolsetModifierKeys& Modifiers)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("MouseMoveTo");
+
 	if (!FSlateApplication::IsInitialized())
 	{
 		return false;
@@ -1372,6 +1425,8 @@ bool USlateInspectorToolset::MouseMoveTo(const FString& Ref, double OffsetX, dou
 
 bool USlateInspectorToolset::MouseDown(const FString& Ref, const FString& Button, const FSlateInspectorToolsetModifierKeys& Modifiers)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("MouseDown");
+
 	if (!FSlateApplication::IsInitialized())
 	{
 		return false;
@@ -1428,6 +1483,8 @@ bool USlateInspectorToolset::MouseDown(const FString& Ref, const FString& Button
 
 bool USlateInspectorToolset::MouseUp(const FString& Button, const FSlateInspectorToolsetModifierKeys& Modifiers)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("MouseUp");
+
 	if (!FSlateApplication::IsInitialized())
 	{
 		return false;
@@ -1446,6 +1503,12 @@ bool USlateInspectorToolset::MouseUp(const FString& Button, const FSlateInspecto
 }
 
 int32 USlateInspectorToolset::ReleaseHeldInput()
+{
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("ReleaseHeldInput");
+	return ReleaseHeldInputInternal();
+}
+
+int32 USlateInspectorToolset::ReleaseHeldInputInternal()
 {
 	using namespace UE::SlateInspectorToolset::Private;
 
@@ -1473,7 +1536,7 @@ int32 USlateInspectorToolset::ReleaseHeldInput()
 
 	for (const TPair<int32, FVector2D>& Finger : TMap<int32, FVector2D>(GActiveTouchPositions))
 	{
-		if (TouchEnd(Finger.Value.X, Finger.Value.Y, Finger.Key))
+		if (TouchEndInternal(Finger.Value.X, Finger.Value.Y, Finger.Key))
 		{
 			++ReleasedCount;
 		}
@@ -1558,6 +1621,8 @@ void USlateInspectorToolset::SimulateTouch(ETouchPhase Phase, const FResolvedTou
 
 bool USlateInspectorToolset::TouchStart(const FString& Ref, double X, double Y, int32 TouchIndex)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("TouchStart");
+
 	if (!FSlateApplication::IsInitialized())
 	{
 		return false;
@@ -1625,6 +1690,8 @@ bool USlateInspectorToolset::TouchStart(const FString& Ref, double X, double Y, 
 
 bool USlateInspectorToolset::TouchMove(double X, double Y, int32 TouchIndex)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("TouchMove");
+
 	if (!FSlateApplication::IsInitialized())
 	{
 		return false;
@@ -1652,6 +1719,12 @@ bool USlateInspectorToolset::TouchMove(double X, double Y, int32 TouchIndex)
 
 bool USlateInspectorToolset::TouchEnd(double X, double Y, int32 TouchIndex)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("TouchEnd");
+	return TouchEndInternal(X, Y, TouchIndex);
+}
+
+bool USlateInspectorToolset::TouchEndInternal(double X, double Y, int32 TouchIndex)
+{
 	if (!FSlateApplication::IsInitialized())
 	{
 		return false;
@@ -1677,6 +1750,12 @@ bool USlateInspectorToolset::TouchEnd(double X, double Y, int32 TouchIndex)
 }
 
 bool USlateInspectorToolset::Type(const FString& Ref, const FString& Text, bool Submit)
+{
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("Type");
+	return TypeInternal(Ref, Text, Submit);
+}
+
+bool USlateInspectorToolset::TypeInternal(const FString& Ref, const FString& Text, bool Submit)
 {
 	const FScopedInputWhileApplicationInactive AllowInputWhileInactive;
 
@@ -1881,6 +1960,8 @@ bool USlateInspectorToolset::SendKeyEvent(const FResolvedKeyInput& Input, bool b
 
 bool USlateInspectorToolset::PressKey(const FString& Key, int32 UserIndex, int32 RepeatCount)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("PressKey");
+
 	if (!FSlateApplication::IsInitialized())
 	{
 		return false;
@@ -1924,6 +2005,8 @@ bool USlateInspectorToolset::PressKey(const FString& Key, int32 UserIndex, int32
 
 bool USlateInspectorToolset::KeyDown(const FString& Key, int32 UserIndex)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("KeyDown");
+
 	if (!FSlateApplication::IsInitialized())
 	{
 		return false;
@@ -1951,6 +2034,8 @@ bool USlateInspectorToolset::KeyDown(const FString& Key, int32 UserIndex)
 
 bool USlateInspectorToolset::KeyUp(const FString& Key, int32 UserIndex)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("KeyUp");
+
 	if (!FSlateApplication::IsInitialized())
 	{
 		return false;
@@ -1974,6 +2059,8 @@ bool USlateInspectorToolset::KeyUp(const FString& Key, int32 UserIndex)
 
 bool USlateInspectorToolset::AnalogInput(const FString& Key, double Value, int32 UserIndex)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("AnalogInput");
+
 	const FScopedInputWhileApplicationInactive AllowInputWhileInactive;
 
 	if (!FSlateApplication::IsInitialized())
@@ -2013,6 +2100,8 @@ bool USlateInspectorToolset::AnalogInput(const FString& Key, double Value, int32
 
 bool USlateInspectorToolset::Focus(const FString& Ref, int32 UserIndex)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("Focus");
+
 	if (!FSlateApplication::IsInitialized())
 	{
 		return false;
@@ -2041,6 +2130,12 @@ bool USlateInspectorToolset::Focus(const FString& Ref, int32 UserIndex)
 }
 
 bool USlateInspectorToolset::SelectOption(const FString& Ref, const FString& Value)
+{
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("SelectOption");
+	return SelectOptionInternal(Ref, Value);
+}
+
+bool USlateInspectorToolset::SelectOptionInternal(const FString& Ref, const FString& Value)
 {
 	if (!FSlateApplication::IsInitialized())
 	{
@@ -2125,6 +2220,8 @@ bool USlateInspectorToolset::SelectOption(const FString& Ref, const FString& Val
 
 bool USlateInspectorToolset::Drag(const FString& StartRef, const FString& EndRef, const FSlateInspectorToolsetDragParams& Params)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("Drag");
+
 	const FScopedInputWhileApplicationInactive AllowInputWhileInactive;
 
 	if (!FSlateApplication::IsInitialized())
@@ -2310,6 +2407,8 @@ bool USlateInspectorToolset::Drag(const FString& StartRef, const FString& EndRef
 
 FString USlateInspectorToolset::Windows(const FString& Action, int32 Index, int32 Width, int32 Height, const FString& Ref)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("Windows");
+
 	if (!FSlateApplication::IsInitialized())
 	{
 		return TEXT("Error: Slate not initialized");
@@ -2448,6 +2547,8 @@ FString USlateInspectorToolset::Windows(const FString& Action, int32 Index, int3
 
 bool USlateInspectorToolset::WaitFor(const FString& Text, const FString& TextGone)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("WaitFor");
+
 	if (!FSlateApplication::IsInitialized())
 	{
 		return false;
@@ -2524,6 +2625,8 @@ bool USlateInspectorToolset::WaitFor(const FString& Text, const FString& TextGon
 
 bool USlateInspectorToolset::FillForm(const TArray<FSlateInspectorToolsetFormField>& Fields)
 {
+	UE::SlateInspectorToolset::Private::WarnToolDeprecated("FillForm");
+
 	bool bAllSuccess = true;
 
 	for (const FSlateInspectorToolsetFormField& Field : Fields)
@@ -2532,7 +2635,7 @@ bool USlateInspectorToolset::FillForm(const TArray<FSlateInspectorToolsetFormFie
 
 		if (Field.FieldType.Equals(TEXT("textbox"), ESearchCase::IgnoreCase))
 		{
-			bFieldSuccess = Type(Field.Ref, Field.Value, false);
+			bFieldSuccess = TypeInternal(Field.Ref, Field.Value, false);
 		}
 		else if (Field.FieldType.Equals(TEXT("checkbox"), ESearchCase::IgnoreCase))
 		{
@@ -2546,7 +2649,7 @@ bool USlateInspectorToolset::FillForm(const TArray<FSlateInspectorToolsetFormFie
 				bool bCurrentlyChecked = CheckBox->IsChecked();
 				if (bDesiredChecked != bCurrentlyChecked)
 				{
-					bFieldSuccess = Click(Field.Ref);
+					bFieldSuccess = ClickInternal(Field.Ref, FSlateInspectorToolsetClickParams());
 				}
 				else
 				{
@@ -2560,7 +2663,7 @@ bool USlateInspectorToolset::FillForm(const TArray<FSlateInspectorToolsetFormFie
 		}
 		else if (Field.FieldType.Equals(TEXT("combobox"), ESearchCase::IgnoreCase))
 		{
-			bFieldSuccess = SelectOption(Field.Ref, Field.Value);
+			bFieldSuccess = SelectOptionInternal(Field.Ref, Field.Value);
 		}
 		else
 		{

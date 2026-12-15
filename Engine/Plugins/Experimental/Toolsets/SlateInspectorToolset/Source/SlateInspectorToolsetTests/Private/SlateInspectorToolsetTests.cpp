@@ -28,6 +28,9 @@
 #include "Widgets/Views/SListView.h"
 #include "Widgets/Views/STableRow.h"
 
+// The tests keep covering the deprecated tools until the toolset is removed.
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
 namespace SlateInspectorToolsetTestPrivate
 {
 	/** Records, during a press, whether preprocessors may handle input while the application is not active. */
@@ -1602,3 +1605,5 @@ TEST_CLASS(SlateInspectorToolsetTest, "AIAssistant.Toolsets.SlateInspectorToolse
 		return Window;
 	}
 };
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

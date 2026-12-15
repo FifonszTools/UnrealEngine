@@ -95,6 +95,8 @@ struct FSlateInspectorToolsetFormField
 };
 
 /**
+ * Deprecated: use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.
+ *
  * Slate UI automation toolset.
  *
  * Exposes snapshot, screenshot, and interaction tools for driving the
@@ -139,7 +141,8 @@ public:
 	 * @param Ref                      Subtree root ref. Empty = all windows.
 	 * @param MaxDepth                 Maximum depth (default 30); negative values count as 0.
 	 * @param bIncludeSourceLocations  Include [src=File:Line] widget creation tags (default false); true bypasses snapshot caches. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Read"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Read", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API FString Snapshot(const FString& Ref, int32 MaxDepth = 30, bool bIncludeSourceLocations = false);
 
 	/** Resolve a Slate widget ref back to the UMG UWidget that created it (for UMG
@@ -151,7 +154,8 @@ public:
 	 * with no UMG owner, or its authoring UWidget has since been destroyed. The
 	 * remaining metadata fields are still filled in for the latter case.
 	 * @param Ref  Slate widget ref from Snapshot. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Read"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Read", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API FSlateInspectorToolsetUMGInfoResult GetUMGInfo(const FString& Ref);
 
 	/** Register an observer on a widget subtree so its refs are continuously
@@ -161,18 +165,21 @@ public:
 	 * A shallow root observer (depth 0) already covers top-level windows.
 	 * @param Ref       Root widget ref to observe. Empty = all visible windows.
 	 * @param MaxDepth  Maximum depth to walk from the root (default 30); negative values count as 0. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Write"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Write", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API FString Observe(const FString& Ref, int32 MaxDepth = 30);
 
 	/** Remove an observer by its identifier.
 	 * @param Identifier  The identifier returned by Observe(). */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Write"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Write", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool Unobserve(const FString& Identifier);
 
 	/** List all active observers as a JSON array for debugging.
 	 * Each entry includes the observer identifier, whether it is the root observer,
 	 * the root widget ref (if any), max depth, and cached snapshot size. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Read"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Read", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API FString ListObservers();
 
 	/** Screenshot a Slate widget or an editor window. Prefer this over
@@ -183,7 +190,8 @@ public:
 	 * reason when there is nothing to capture: rendering is disabled (-nullrhi), an unknown ref, a widget in no visible
 	 * window, or one entirely outside it.
 	 * @param Ref  Slate widget or window ref. Empty = active window, else main window. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Read"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Read", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API FToolsetImage Screenshot(const FString& Ref);
 
 	// -- Action tools --
@@ -196,7 +204,8 @@ public:
 	 * handled it.
 	 * @param Ref     Slate widget ref.
 	 * @param Params  Button, double-click, modifiers and position; omitted fields keep their defaults. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool Click(const FString& Ref, const FSlateInspectorToolsetClickParams& Params = FSlateInspectorToolsetClickParams());
 
 	/** Hover over a Slate widget, triggering any hover state or tooltip.
@@ -207,7 +216,8 @@ public:
 	 * A button held by MouseDown stays held.
 	 * @param Ref     Slate widget ref.
 	 * @param Params  Position to hover; omitted fields keep their defaults. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Write"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Write", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool Hover(const FString& Ref, const FSlateInspectorToolsetHoverParams& Params = FSlateInspectorToolsetHoverParams());
 
 	/** Report whether a widget is reachable by pointer input, without changing anything.
@@ -217,7 +227,8 @@ public:
 	 * `reachedSamples` counts the samples that hit, and x/y locate the first sample that missed.
 	 * @param Ref     Slate widget ref.
 	 * @param Params  Position and grid size; omitted fields keep their defaults. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Read"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Read", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API FString HitTest(const FString& Ref, const FSlateInspectorToolsetHitTestParams& Params = FSlateInspectorToolsetHitTestParams());
 
 	/** Scroll the mouse wheel over a Slate widget.
@@ -225,7 +236,8 @@ public:
 	 * @param Ref     Slate widget ref to scroll over. The event routes to whatever is under that
 	 *                point handles scrolling, which is usually an ancestor of the ref.
 	 * @param Params  Ticks, gesture deltas, modifiers and position; omitted fields keep their defaults. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool Scroll(const FString& Ref, const FSlateInspectorToolsetScrollParams& Params = FSlateInspectorToolsetScrollParams());
 
 	/** Why the last action tool refused, as JSON {seq, tool, target, reason}; seq is 0 when nothing
@@ -235,14 +247,16 @@ public:
 	 * refusals, and they record one every time they return false unless Slate is not running. For
 	 * PressKey that includes a key that was sent but that nothing handled. Read-only tools such as
 	 * Snapshot and HitTest never change it. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Read"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Read", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API FString LastRefusal();
 
 	/** Move the pointer to an absolute screen position; a button held by MouseDown stays held, so MouseDown/MouseMove/MouseUp drags.
 	 * @param X          Horizontal screen position in pixels; positive is right.
 	 * @param Y          Vertical screen position in pixels; positive is down.
 	 * @param Modifiers  Modifier keys held during the move; none by default. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Write"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Write", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool MouseMove(double X, double Y, const FSlateInspectorToolsetModifierKeys& Modifiers = FSlateInspectorToolsetModifierKeys());
 
 	/** Move the pointer to a widget's center plus an offset; a held button stays held. Use MouseMove for an absolute position.
@@ -250,7 +264,8 @@ public:
 	 * @param OffsetX    Horizontal offset from the widget center in screen pixels; positive moves right (default 0).
 	 * @param OffsetY    Vertical offset from the widget center in screen pixels; positive moves down (default 0).
 	 * @param Modifiers  Modifier keys held during the move; none by default. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Write"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Write", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool MouseMoveTo(const FString& Ref, double OffsetX = 0.0, double OffsetY = 0.0, const FSlateInspectorToolsetModifierKeys& Modifiers = FSlateInspectorToolsetModifierKeys());
 
 	/** Press a mouse button at a widget's center and leave it held; idempotent for a button this widget already holds.
@@ -258,18 +273,21 @@ public:
 	 * @param Ref        Slate widget ref.
 	 * @param Button     "left", "right", or "middle" (default "left").
 	 * @param Modifiers  Modifier keys held during the press; none by default. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool MouseDown(const FString& Ref, const FString& Button = TEXT("left"), const FSlateInspectorToolsetModifierKeys& Modifiers = FSlateInspectorToolsetModifierKeys());
 
 	/** Release a mouse button at the pointer, to its captor or whatever lies under it; safe without a prior MouseDown.
 	 * @param Button     "left", "right", or "middle" (default "left").
 	 * @param Modifiers  Modifier keys held during the release; none by default. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool MouseUp(const FString& Button = TEXT("left"), const FSlateInspectorToolsetModifierKeys& Modifiers = FSlateInspectorToolsetModifierKeys());
 
 	/** Release every button MouseDown still holds, lift every finger TouchStart still holds and release every key KeyDown still holds, returning how many; buttons the user holds are left alone.
 	 * Also run by the hold watchdog after SlateInspectorToolset.HeldInputTimeoutSeconds (default 100) without a pointer, touch, KeyDown or KeyUp call, at PIE end and at shutdown. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API int32 ReleaseHeldInput();
 
 	/** Put a finger down and leave it there; it shares the left mouse button with the cursor, so do not mix it with a held MouseDown.
@@ -278,28 +296,32 @@ public:
 	 * @param X           Offset in screen pixels from the widget center, or the absolute screen X when Ref is empty (default 0).
 	 * @param Y           Offset in screen pixels from the widget center, or the absolute screen Y when Ref is empty (default 0).
 	 * @param TouchIndex  Finger index 0..9 (default 0); several fingers can be down at once on different indices. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool TouchStart(const FString& Ref, double X = 0.0, double Y = 0.0, int32 TouchIndex = 0);
 
 	/** Move a finger held by an earlier TouchStart to an absolute screen position.
 	 * @param X           Horizontal screen position in pixels; positive is right.
 	 * @param Y           Vertical screen position in pixels; positive is down.
 	 * @param TouchIndex  Finger index 0..9 matching the TouchStart call (default 0). */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool TouchMove(double X, double Y, int32 TouchIndex = 0);
 
 	/** Lift a finger held by an earlier TouchStart at an absolute screen position.
 	 * @param X           Horizontal screen position in pixels; positive is right.
 	 * @param Y           Vertical screen position in pixels; positive is down.
 	 * @param TouchIndex  Finger index 0..9 matching the TouchStart call (default 0). */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool TouchEnd(double X, double Y, int32 TouchIndex = 0);
 
 	/** Type text into a Slate text input widget, focusing it first; use PressKey for keys that are not characters.
 	 * @param Ref    Slate textbox ref.
 	 * @param Text   Text to type.
 	 * @param Submit Press Enter after typing (default false). */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool Type(const FString& Ref, const FString& Text, bool Submit = false);
 
 	/** Press and release a key on the focused Slate widget; gamepad keys route as controller input for the target user.
@@ -314,7 +336,8 @@ public:
 	 * @param Key          FKey name with optional "Shift+", "Ctrl+", "Alt+", "Cmd+" prefixes, e.g. "Enter", "Ctrl+A", "Gamepad_DPad_Up".
 	 * @param UserIndex    Slate user to send to (default -1 = default controller or keyboard user); an explicit index must exist.
 	 * @param RepeatCount  Extra auto-repeat presses between the press and the release, 0..1000 (default 0). */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool PressKey(const FString& Key, int32 UserIndex = -1, int32 RepeatCount = 0);
 
 	/** Press a key and leave it held; pair with KeyUp. Same key specs and gamepad routing as PressKey.
@@ -327,7 +350,8 @@ public:
 	 * False means nothing was sent because the key or user is invalid; LastRefusal() names the reason.
 	 * @param Key        Key spec with optional modifier prefixes, e.g. "LeftShift", "Ctrl+A", "Gamepad_LeftShoulder".
 	 * @param UserIndex  Slate user to send to (default -1 = default controller or keyboard user); an explicit index must exist. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool KeyDown(const FString& Key, int32 UserIndex = -1);
 
 	/** Release a key held by an earlier KeyDown for the same Slate user. Same key specs and gamepad routing as PressKey.
@@ -335,27 +359,31 @@ public:
 	 * False means nothing was sent because the key or user is invalid; LastRefusal() names the reason.
 	 * @param Key        Key spec with optional modifier prefixes, matching the KeyDown call.
 	 * @param UserIndex  Slate user to send to (default -1 = default controller or keyboard user); an explicit index must exist. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool KeyUp(const FString& Key, int32 UserIndex = -1);
 
 	/** Send an analog axis value along the target user's focus path; 1D axes only, send 0 afterwards to release.
 	 * @param Key        FKey name of a 1D axis, e.g. "Gamepad_LeftX", "Gamepad_RightY", "Gamepad_LeftTriggerAxis".
 	 * @param Value      Axis value, delivered unclamped; sticks -1..1, triggers 0..1 on hardware.
 	 * @param UserIndex  Slate user to send to (default -1 = user mapped to the default controller); an explicit index must exist. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool AnalogInput(const FString& Key, double Value, int32 UserIndex = -1);
 
 	/** Set Slate keyboard/navigation focus to a widget, e.g. before gamepad navigation in PIE.
 	 * @param Ref        Slate widget ref.
 	 * @param UserIndex  Slate user index (default 0, the primary player); must be 0 or greater. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Write"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Write", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool Focus(const FString& Ref, int32 UserIndex = 0);
 
 	/** Select an option in a Slate combobox by its text label.
 	 * Opens the dropdown, finds the matching text, and clicks it.
 	 * @param Ref    Slate combobox ref.
 	 * @param Value  Exact option text to select. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool SelectOption(const FString& Ref, const FString& Value);
 
 	/** Drag from one Slate widget to another (mouse down, stepped move, release).
@@ -372,7 +400,8 @@ public:
 	 * @param StartRef  Slate widget ref for the drag source.
 	 * @param EndRef    Slate widget ref for the drop target; empty means "drag StartRef itself".
 	 * @param Params    Modifiers, button, waypoints, start/end positions and MoveBy; omitted fields keep their defaults. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool Drag(const FString& StartRef, const FString& EndRef,
 		const FSlateInspectorToolsetDragParams& Params = FSlateInspectorToolsetDragParams());
 
@@ -387,20 +416,23 @@ public:
 	 * @param Width   New width in screen pixels, for "resize".
 	 * @param Height  New height in screen pixels, for "resize".
 	 * @param Ref     Window ref from "list"; takes precedence over Index. */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Write"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Write", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API FString Windows(const FString& Action = TEXT("list"), int32 Index = -1,
 		int32 Width = 0, int32 Height = 0, const FString& Ref = TEXT(""));
 
 	/** Check once whether text is present or absent in the Slate widget tree (substring match); poll to wait.
 	 * @param Text       Text that must be present (default empty = skip).
 	 * @param TextGone   Text that must be absent (default empty = skip). */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Read"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Read", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool WaitFor(const FString& Text = TEXT(""), const FString& TextGone = TEXT(""));
 
 	/** Fill multiple Slate form fields at once.
 	 * @param Fields  Array of {Ref, Value, FieldType} where FieldType is
 	 *                "textbox", "checkbox", or "combobox". */
-	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute"), Category = "SlateInspectorToolset")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Execute", DeprecatedFunction, DeprecationMessage = "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed."), Category = "SlateInspectorToolset")
+	UE_DEPRECATED(6.0, "Use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed.")
 	static SLATEINSPECTORTOOLSET_API bool FillForm(const TArray<FSlateInspectorToolsetFormField>& Fields);
 
 	//~ Begin IToolsetProvider Interface
@@ -414,6 +446,13 @@ private:
 
 	/** Purges refs to widgets destroyed when a PIE session ends, so stale refs fail fast. */
 	void OnEndPIE(bool bIsSimulating);
+
+	/** Bodies of the tools the toolset also runs itself, for cleanup and from FillForm, without the deprecation warning. */
+	static bool ClickInternal(const FString& Ref, const FSlateInspectorToolsetClickParams& Params);
+	static int32 ReleaseHeldInputInternal();
+	static bool TouchEndInternal(double X, double Y, int32 TouchIndex);
+	static bool TypeInternal(const FString& Ref, const FString& Text, bool Submit);
+	static bool SelectOptionInternal(const FString& Ref, const FString& Value);
 
 	/** Resolve a ref to a widget, logging a warning if it fails. */
 	static TSharedPtr<SWidget> ResolveRefOrWarn(const FString& Ref);

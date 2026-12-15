@@ -1,7 +1,11 @@
 ---
 name: slate-inspector-input-simulation
-description: "Explains when to use the Slate Inspector toolset's composite input tools (Click, PressKey) and when the split press and release tools (MouseDown/MouseUp, KeyDown/KeyUp) are appropriate. Apply this skill whenever simulating or testing UI input through the Slate Inspector toolset."
+description: "Deprecated: use WidgetFinder and WidgetExecutor tools instead since this toolset will soon be removed. Explains when to use the Slate Inspector toolset's composite input tools (Click, PressKey) and when the split press and release tools (MouseDown/MouseUp, KeyDown/KeyUp) are appropriate. Apply this skill whenever simulating or testing UI input through the Slate Inspector toolset."
 ---
+
+DEPRECATED
+- The Slate Inspector toolset will soon be removed. Use WidgetFinder to read the UI and
+  WidgetExecutor to act on it. The guidance below only applies to code still calling this toolset.
 
 COMPOSITE TOOLS FIRST
 - For tests and ordinary input simulation use the tools that press and release in
