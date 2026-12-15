@@ -330,6 +330,26 @@ namespace UnrealBuildTool
 		private WarningLevel _suggestOverrideWarningLevel;
 
 		/// <summary>
+		/// Indicates what warning/error level to treat brace elision when initializing a subobject of an aggregate.
+		/// Clang -
+		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wmissing-braces
+		/// </summary>
+		/// <remarks>
+		/// -Wall enables this warning, but brace elision is valid C++ and the usual way to initialize an aggregate whose members are themselves aggregates, e.g. a type wrapping a TTuple.
+		/// MSVC accepts brace elision without a warning (its equivalent, C5246, is off by default), so this keeps clang consistent with MSVC.
+		/// </remarks>
+		[XmlConfigFile(Category = "BuildConfiguration")]
+		[CommandLine]
+		[WarningsClangToolChain(["-Wno-missing-braces"], ["-Wmissing-braces", "-Wno-error=missing-braces"], ["-Wmissing-braces"])]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
+		public WarningLevel MissingBracesWarningLevel
+		{
+			get => ResolveWarning(ParentCppCompileWarnings?.MissingBracesWarningLevel, _missingBracesWarningLevel);
+			set => _missingBracesWarningLevel = value;
+		}
+		private WarningLevel _missingBracesWarningLevel;
+
+		/// <summary>
 		/// Indicates what warning/error level to treat incorrect usages of std::offsetof, such as with non-POD types, where behavior is undefined.
 		/// Clang -
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#winvalid-offsetof
