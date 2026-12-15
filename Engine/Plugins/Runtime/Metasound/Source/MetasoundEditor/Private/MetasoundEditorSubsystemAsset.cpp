@@ -3667,6 +3667,38 @@ UObject* UMetaSoundEditorSubsystem::GetMetaSoundPresetParent(UObject* MetaSound)
 	return CheckCanReadAsset(FunctionName, Parent) ? Parent : nullptr;
 }
 
+void UMetaSoundEditorSubsystem::ConvertFromTemplate(UObject* MetaSound)
+{
+	using namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private;
+
+	const TCHAR* FunctionName = TEXT("ConvertFromTemplate");
+	if (!MetaSound)
+	{
+		RaiseError(FunctionName, TEXT("MetaSound must not be None"));
+		return;
+	}
+	if (!MetaSound->GetClass()->ImplementsInterface(UMetaSoundDocumentInterface::StaticClass()))
+	{
+		RaiseError(FunctionName, FString::Printf(TEXT("'%s' is a %s, not a MetaSound"), *ToDisplayPath(MetaSound), *MetaSound->GetClass()->GetName()));
+		return;
+	}
+	if (!MetaSound->IsAsset())
+	{
+		RaiseError(FunctionName, FString::Printf(TEXT("'%s' is not an asset"), *MetaSound->GetPathName()));
+		return;
+	}
+	if (!CheckCanWriteAsset(FunctionName, MetaSound))
+	{
+		return;
+	}
+	UMetaSoundBuilderBase& Builder = Metasound::Engine::FDocumentBuilderRegistry::GetChecked().FindOrBeginBuilding(*MetaSound);
+	const TValueOrError<void, FString> Result = Metasound::Editor::ConvertFromTemplate(Builder.GetBuilder());
+	if (Result.HasError())
+	{
+		RaiseError(FunctionName, Result.GetError());
+	}
+}
+
 FMetaSoundDataTypeChange UMetaSoundEditorSubsystem::SetGraphInputDataType(UObject* MetaSound, FName InputName, FName DataTypeName)
 {
 	using namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private;

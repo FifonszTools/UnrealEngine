@@ -556,6 +556,20 @@ BEGIN_DEFINE_SPEC(
 		PresetBuilder->Build(Options);
 	}
 
+	void SetRandomizerTemplate()
+	{
+		USoundWave* Sound = NewObject<USoundWave>();
+		Sound->NumChannels = 1;
+		TInstancedStruct<FMetaSoundFrontendDocumentTemplate> Template = TInstancedStruct<FMetaSoundFrontendDocumentTemplate>::Make<FMetaSoundRandomizerTemplate>();
+		Template.GetMutable<FMetaSoundRandomizerTemplate>().Sounds.Add(Sound);
+		AssetBuilder().SetTemplate(MoveTemp(Template));
+	}
+
+	static const UScriptStruct* FindTemplateStruct(UObject& Asset)
+	{
+		return Metasound::Engine::FDocumentBuilderRegistry::GetChecked().FindOrBeginBuilding(Asset).GetConstBuilder().GetConstDocumentTemplate().GetScriptStruct();
+	}
+
 	bool PresetOverridesDefault(FName Name)
 	{
 		return ReadMember(UMetaSoundEditorSubsystem::GetGraphInputs(Preset.Get()), Name).bOverridesDefault;
@@ -1735,6 +1749,85 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			ExpectRaise(TEXT("is a preset; its graph is rebuilt from its parent, so it can't be edited"), [this]() { UMetaSoundEditorSubsystem::RemoveGraphPage(Preset.Get(), LowPage); });
 		});
 
+	});
+
+	Describe(TEXT("ConvertFromTemplate"), [this]()
+	{
+		It(TEXT("makes a preset standalone, and script edits on it work"), [this]()
+		{
+			CreateSavedPreset();
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::ConvertFromTemplate(Preset.Get()); });
+			TestNull(TEXT("No template"), FindTemplateStruct(*Preset));
+			TestNull(TEXT("No preset parent"), UMetaSoundEditorSubsystem::GetMetaSoundPresetParent(Preset.Get()));
+			TestTrue(TEXT("Keeps the parent's inputs"), HasMember(UMetaSoundEditorSubsystem::GetGraphInputs(Preset.Get()), InputName));
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphInput(Preset.Get(), "Freq", "Float"); });
+			TestTrue(TEXT("Input added"), HasMember(UMetaSoundEditorSubsystem::GetGraphInputs(Preset.Get()), "Freq"));
+		});
+
+		It(TEXT("removes a Randomizer template, and script edits work"), [this]()
+		{
+			SetRandomizerTemplate();
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::ConvertFromTemplate(MetaSound.Get()); });
+			TestNull(TEXT("No template"), FindTemplateStruct(*MetaSound));
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphInput(MetaSound.Get(), "Freq", "Float"); });
+			TestTrue(TEXT("Input added"), HasMember(UMetaSoundEditorSubsystem::GetGraphInputs(MetaSound.Get()), "Freq"));
+		});
+
+		It(TEXT("raises on None, an object that isn't a MetaSound, and a transient MetaSound"), [this]()
+		{
+			UMetaSoundPatch* Transient = NewObject<UMetaSoundPatch>(GetTransientPackage());
+			ExpectRaise(TEXT("ConvertFromTemplate: MetaSound must not be None"), []() { UMetaSoundEditorSubsystem::ConvertFromTemplate(nullptr); });
+			ExpectRaise(TEXT("not a MetaSound"), [this]() { UMetaSoundEditorSubsystem::ConvertFromTemplate(Package.Get()); });
+			ExpectRaise(TEXT("is not an asset"), [Transient]() { UMetaSoundEditorSubsystem::ConvertFromTemplate(Transient); });
+		});
+
+		It(TEXT("raises on a MetaSound with no template"), [this]()
+		{
+			ExpectRaise(TEXT("has no template to convert from"), [this]() { UMetaSoundEditorSubsystem::ConvertFromTemplate(MetaSound.Get()); });
+		});
+
+		It(TEXT("raises on a locked asset and keeps its template"), [this]()
+		{
+			SetRandomizerTemplate();
+			WithPublicLock([this]()
+			{
+				ExpectRaise(FString::Printf(TEXT("is %s, so its template is locked. Duplicate it to make an editable copy"), *AssetAccessSpecifierAsText(EAssetAccessSpecifier::Public).ToString()),
+					[this]() { UMetaSoundEditorSubsystem::ConvertFromTemplate(MetaSound.Get()); });
+			});
+			TestTrue(TEXT("Template kept"), FindTemplateStruct(*MetaSound) == FMetaSoundRandomizerTemplate::StaticStruct());
+		});
+
+		It(TEXT("raises in restricted (preset-only) mode and keeps the template"), [this]()
+		{
+			SetRandomizerTemplate();
+			Metasound::Editor::IMetasoundEditorModule& EditorModule =
+				FModuleManager::GetModuleChecked<Metasound::Editor::IMetasoundEditorModule>(Metasound::Editor::IMetasoundEditorModule::ModuleName);
+			const bool bWasRestricted = EditorModule.IsRestrictedMode();
+			EditorModule.SetRestrictedMode(true);
+			ON_SCOPE_EXIT { EditorModule.SetRestrictedMode(bWasRestricted); };
+
+			ExpectRaise(TEXT("ConvertFromTemplate: MetaSound templates can't be converted in restricted (preset-only) mode"),
+				[this]() { UMetaSoundEditorSubsystem::ConvertFromTemplate(MetaSound.Get()); });
+			TestTrue(TEXT("Template kept"), FindTemplateStruct(*MetaSound) == FMetaSoundRandomizerTemplate::StaticStruct());
+		});
+
+		It(TEXT("undo puts the preset template back, and redo removes it again"), [this]()
+		{
+			CreateSavedPreset();
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::ConvertFromTemplate(Preset.Get()); });
+			if (!TestNotNull(TEXT("Editor"), GEditor))
+			{
+				return;
+			}
+
+			GEditor->UndoTransaction();
+			TestTrue(TEXT("Preset template after undo"), FindTemplateStruct(*Preset) == FMetaSoundFrontendPresetTemplate::StaticStruct());
+			TestEqual(TEXT("Preset parent after undo"), UMetaSoundEditorSubsystem::GetMetaSoundPresetParent(Preset.Get()), MetaSound.Get());
+
+			GEditor->RedoTransaction();
+			TestNull(TEXT("Template after redo"), FindTemplateStruct(*Preset));
+			TestNull(TEXT("Preset parent after redo"), UMetaSoundEditorSubsystem::GetMetaSoundPresetParent(Preset.Get()));
+		});
 	});
 
 	Describe(TEXT("Preset inputs"), [this]()

@@ -8,6 +8,7 @@
 #include "AssetToolsModule.h"
 #include "AudioAnalyzerRack.h"
 #include "AudioDevice.h"
+#include "AudioEditorScriptingUtils.h"
 #include "AudioWidgetsEnums.h"
 #include "Audio/AudioWidgetSubsystem.h"
 #include "Blueprint/UserWidget.h"
@@ -42,6 +43,7 @@
 #include "LevelEditor.h"
 #include "Logging/TokenizedMessage.h"
 #include "Metasound.h"
+#include "MetasoundAssetBase.h"
 #include "MetasoundAssetSubsystem.h"
 #include "MetasoundBuilderSubsystem.h"
 #include "MetasoundDocumentBuilderRegistry.h"
@@ -375,6 +377,36 @@ namespace Metasound
 			const UE::AssetTools::FAssetAccessParams Params(MetaSoundAssetData);
 			IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
 			return AssetTools.IsAssetAccessRelevant(Params);
+		}
+
+		TValueOrError<void, FString> ConvertFromTemplate(FMetaSoundFrontendDocumentBuilder& Builder)
+		{
+			UObject& MetaSound = Builder.CastDocumentObjectChecked<UObject>();
+			const IMetasoundEditorModule& MetaSoundEditorModule = FModuleManager::GetModuleChecked<IMetasoundEditorModule>(IMetasoundEditorModule::ModuleName);
+			if (MetaSoundEditorModule.IsRestrictedMode())
+			{
+				return MakeError(TEXT("MetaSound templates can't be converted in restricted (preset-only) mode"));
+			}
+			if (IsMetaSoundAssetExternallyReferenceable(&MetaSound))
+			{
+				return MakeError(FString::Printf(TEXT("'%s' is %s, so its template is locked. Duplicate it to make an editable copy"),
+					*UE::Audio::EditorScripting::ToDisplayPath(&MetaSound), *AssetAccessSpecifierAsText(MetaSound.GetPackage()->GetAssetAccessSpecifier()).ToString()));
+			}
+			const UScriptStruct* TemplateStruct = Builder.GetConstDocumentTemplate().GetScriptStruct();
+			if (!TemplateStruct)
+			{
+				return MakeError(FString::Printf(TEXT("'%s' has no template to convert from"), *UE::Audio::EditorScripting::ToDisplayPath(&MetaSound)));
+			}
+
+			const FScopedTransaction Transaction(FText::Format(LOCTEXT("ConvertFromTemplateFormat", "Convert From '{0}' Template"), TemplateStruct->GetDisplayNameText()));
+			MetaSound.Modify();
+			Builder.SetTemplate({ });
+			Builder.ConfigureDocument();
+			if (FMetasoundAssetBase* AssetBase = IMetasoundUObjectRegistry::Get().GetObjectAsAssetBase(&MetaSound))
+			{
+				AssetBase->GetModifyContext().SetForceRefreshViews();
+			}
+			return MakeValue();
 		}
 
 		bool IsPageGraphEditingEnabled(const FMetaSoundFrontendDocumentBuilder& Builder, bool bHasLocalPageValues)
@@ -3534,18 +3566,8 @@ namespace Metasound
 							.Text(LOCTEXT("MetasoundConvertFromConfigDialogAccept", "Accept"))
 							.OnClicked_Lambda([this, &DialogWindow]()
 							{
-								// Mirrors the CanExecuteAction guard on the menu entry that opens this dialog:
-								// enforced again here since this is the point that actually mutates the document.
-								if (FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetBuilder(); DocBuilder.IsValid() && !IsMetaSoundAssetExternallyReferenceable(GetMetasoundObject()))
+								if (FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetBuilder(); DocBuilder.IsValid() && ConvertFromTemplate(DocBuilder).HasValue())
 								{
-									const UScriptStruct* ScriptStruct = DocBuilder.GetConstDocumentTemplate().GetScriptStruct();
-									const FText DisplayName = ScriptStruct ? ScriptStruct->GetDisplayNameText() : LOCTEXT("EmptyConfigName", "Unset");
-									const FScopedTransaction Transaction(FText::Format(LOCTEXT("ConvertFromTemplateFormat", "Convert From '{0}' Template"), DisplayName));
-
-									GetMetasoundObject()->Modify();
-									EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
-									DocBuilder.SetTemplate({ });
-									DocBuilder.ConfigureDocument();
 									ReloadAllDocTemplateTabs();
 									UpdateEnabledTabs();
 								}

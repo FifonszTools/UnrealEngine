@@ -22,6 +22,7 @@
 #include "SMetasoundPalette.h"
 #include "SMetasoundStats.h"
 #include "Sound/AudioBus.h"
+#include "Templates/ValueOrError.h"
 #include "Textures/SlateIcon.h"
 #include "TickableEditorObject.h"
 #include "Toolkits/AssetEditorToolkit.h"
@@ -107,6 +108,7 @@ namespace Metasound::Editor
 
 	bool IsMetaSoundMetaverseCompliancePublicLockEnforced();
 	bool IsMetaSoundAssetExternallyReferenceable(const UObject* InMetaSoundObject);
+	TValueOrError<void, FString> ConvertFromTemplate(FMetaSoundFrontendDocumentBuilder& Builder);
 
 	bool IsPageAuditioningEnabled(const FMetaSoundFrontendDocumentBuilder& Builder, bool bHasProjectPageValues);
 	bool IsPageGraphEditingEnabled(const FMetaSoundFrontendDocumentBuilder& Builder, bool bHasProjectPageValues);

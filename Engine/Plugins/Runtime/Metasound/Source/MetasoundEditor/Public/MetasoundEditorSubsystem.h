@@ -296,6 +296,14 @@ public:
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API UObject* GetMetaSoundPresetParent(UObject* MetaSound);
 
+	/**
+	 * Removes the MetaSound's template, as the editor's Convert From Template does. The graph stays as it is, and script
+	 * edits work on it afterwards. A preset uses a template, so this makes it standalone. Raises if the MetaSound has no
+	 * template, its asset access locks it, or the editor is in restricted (preset-only) mode.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
+	static UE_API void ConvertFromTemplate(UObject* MetaSound);
+
 	/** Graph inputs, in declaration order. */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API TArray<FMetaSoundGraphMember> GetGraphInputs(UObject* MetaSound);
