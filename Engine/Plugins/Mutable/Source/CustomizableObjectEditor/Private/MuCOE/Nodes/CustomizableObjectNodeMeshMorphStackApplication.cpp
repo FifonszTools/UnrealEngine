@@ -136,9 +136,9 @@ TArray<FString> UCustomizableObjectNodeMeshMorphStackApplication::GetMorphList()
 
 		if (SkeletalMesh)
 		{
-			for (int32 i = 0; i < SkeletalMesh->GetMorphTargets().Num(); ++i)
+			for (const FName MorphName : SkeletalMesh->GetMorphTargetNames())
 			{
-				MorphNames.Add(SkeletalMesh->GetMorphTargets()[i]->GetName());
+				MorphNames.Add(MorphName.ToString());
 			}
 		}
 	}

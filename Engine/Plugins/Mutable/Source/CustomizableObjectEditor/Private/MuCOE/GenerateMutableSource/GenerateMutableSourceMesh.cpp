@@ -524,13 +524,7 @@ TArray<FName> GetUsedRealTimeMorphsNames(const FMutableSourceMeshData& SourceMes
 		{
 			if (SourceMeshData.bUseAllRealTimeMorphs)
 			{
-				const TArray<UMorphTarget*>& SkeletalMeshMorphTargets = SourceSkeletalMesh->GetMorphTargets();
-
-				for (const UMorphTarget* MorphTarget : SkeletalMeshMorphTargets)
-				{
-					check(MorphTarget);
-					Result.Add(MorphTarget->GetFName());
-				}
+				Result.Append(SourceSkeletalMesh->GetMorphTargetNames());
 			}
 			else
 			{
@@ -575,13 +569,7 @@ TArray<FName> GetUsedRealTimeMorphsNames(const FMutableSourceMeshData& SourceMes
 
 		if (TableReferenceSkeletalMesh)
 		{
-			for (const UMorphTarget* MorphTarget : TableReferenceSkeletalMesh->GetMorphTargets())
-			{
-				if (MorphTarget)
-				{
-					Result.Add(MorphTarget->GetFName());
-				}
-			}
+			Result.Append(TableReferenceSkeletalMesh->GetMorphTargetNames());
 		}
 	}
 
@@ -1082,7 +1070,7 @@ UE::Tasks::FTask ConvertSkeletalMeshToMutable(TSharedRef<FMeshConversionContext>
 
 	int32 NextBufferIndex = MeshContext->NumBaseBuffers;
 
-	if (!bIgnoreMorphs && SkeletalMesh->GetMorphTargets().Num())
+	if (!bIgnoreMorphs && SkeletalMesh->GetNumMorphTargets() > 0)
 	{
 		UnrealConversionUtils::SetMorphData(
 				MutableMesh.Get(), SkeletalMesh, 

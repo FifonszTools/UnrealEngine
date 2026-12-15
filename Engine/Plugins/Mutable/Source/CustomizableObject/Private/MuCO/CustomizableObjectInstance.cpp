@@ -6,6 +6,7 @@
 #include "Algo/Find.h"
 #include "Algo/Transform.h"
 #include "Animation/AnimInstance.h"
+#include "Animation/MorphTarget.h"
 #include "Animation/Skeleton.h"
 #include "ClothConfig.h"
 #include "ClothingAsset.h"
@@ -2923,61 +2924,130 @@ void BuildOrCopyMorphTargetsData(const TSharedRef<FUpdateContextPrivate>& Contex
 		return;
 	}
 
+	FSkeletalMeshRenderData* RenderData = SkeletalMesh.GetResourceForRendering();
+	if (!RenderData)
+	{
+		return;
+	}
+
 	const int32 NumMorphTargets = ComponentMorphTargets->RealTimeMorphTargetNames.Num();
-	
-	TArray<TObjectPtr<UMorphTarget>>& MorphTargets = SkeletalMesh.GetMorphTargets();
-	MorphTargets.Empty(NumMorphTargets);
-	
+	const int32 FirstLODAvailable = MutableSkeletalMesh.FirstLODAvailable;
+	const int32 FirstResidentLOD = SkeletalMesh.NeverStream ? FirstLODAvailable : MutableSkeletalMesh.FirstLODResident;
+	const int32 NumMeshLODs = MutableSkeletalMesh.LODs.Num();
+
+	TArray<FName> MorphNames;
+	TArray<int32> ValidMorphIndices;
+	MorphNames.Reserve(NumMorphTargets);
+	ValidMorphIndices.Reserve(NumMorphTargets);
+
 	for (int32 MorphTargetIndex = 0; MorphTargetIndex < NumMorphTargets; ++MorphTargetIndex)
 	{
-		TArray<FMorphTargetLODModel>& MorphTargetData = ComponentMorphTargets->RealTimeMorphsLODData[MorphTargetIndex];
-
+		const TArray<FMorphTargetLODModel>& MorphTargetData = ComponentMorphTargets->RealTimeMorphsLODData[MorphTargetIndex];
 		if (MorphTargetData.IsEmpty())
 		{
 			continue;
 		}
-		
-		const FName& MorphTargetName = ComponentMorphTargets->RealTimeMorphTargetNames[MorphTargetIndex];
 
-		UMorphTarget* NewMorphTarget = NewObject<UMorphTarget>(&SkeletalMesh, MorphTargetName);
-		NewMorphTarget->BaseSkelMesh = &SkeletalMesh;
-
-		TArray<FMorphTargetLODModel>& MorphLODModels = NewMorphTarget->GetMorphLODModels();
-
-		if (!SkeletalMesh.NeverStream)
+		bool bHasAnyData = false;
+		const int32 MaxLOD = FMath::Min(MorphTargetData.Num(), NumMeshLODs);
+		for (int32 LODIndex = FirstLODAvailable; LODIndex < MaxLOD; ++LODIndex)
 		{
-			const int32 FirstResidentLOD = MutableSkeletalMesh.FirstLODResident;
-			MorphLODModels.SetNum(ComponentMorphTargets->RealTimeMorphsLODData[MorphTargetIndex].Num());
-#if !WITH_EDITOR
-			// Allocate compressed LODModels storage. This will be filled by the streaming LOD update if CPU Morphs are needed. 
-			// Only allocate for streamed LODs, the resident will use the non-compressed generated here.
-			NewMorphTarget->GetCompressedLODModels().SetNum(FirstResidentLOD);
-#endif
-			// Streamed LODs
-			const int32 FirstLODAvailable = MutableSkeletalMesh.FirstLODAvailable;
-			for (int32 LODIndex = FirstLODAvailable; LODIndex < FirstResidentLOD; ++LODIndex)
+			const bool bLODHasData = (LODIndex < FirstResidentLOD)
+				? !MorphTargetData[LODIndex].SectionIndices.IsEmpty()
+				: !MorphTargetData[LODIndex].Vertices.IsEmpty();
+			if (bLODHasData)
 			{
-				// Copy data required for streaming
-				MorphLODModels[LODIndex].NumVertices = 1; // Trick the engine
-				MorphLODModels[LODIndex].SectionIndices = MoveTemp(MorphTargetData[LODIndex].SectionIndices);
+				bHasAnyData = true;
+				break;
 			}
-			
-			// Residents LODs
-			for (int32 LODIndex = FirstResidentLOD; LODIndex < MutableSkeletalMesh.LODs.Num(); ++LODIndex)
+		}
+
+		if (bHasAnyData)
+		{
+			MorphNames.Add(ComponentMorphTargets->RealTimeMorphTargetNames[MorphTargetIndex]);
+			ValidMorphIndices.Add(MorphTargetIndex);
+		}
+	}
+
+	// Runtime Mutable meshes register morphs by name and render data only without creating legacy morph target UObjects;
+	// FindMorphTarget returns nullptr by design while runtime animation and skinning resolve morphs via FindMorphTargetIndex.
+	SkeletalMesh.SetMorphTargetNames(MoveTemp(MorphNames));
+
+	const int32 NumValidMorphs = ValidMorphIndices.Num();
+	const int32 NumRenderLODs = RenderData->LODRenderData.Num();
+	if (NumValidMorphs == 0)
+	{
+		for (FSkeletalMeshLODRenderData& LODResource : RenderData->LODRenderData)
+		{
+			LODResource.MorphTargetMetadata.Empty();
+		}
+		return;
+	}
+
+	TArray<const FMorphTargetLODModel*> MorphsToInit;
+	for (int32 LODIndex = 0; LODIndex < NumRenderLODs; ++LODIndex)
+	{
+		FSkeletalMeshLODRenderData& LODResource = RenderData->LODRenderData[LODIndex];
+		LODResource.MorphTargetMetadata.Reset(NumValidMorphs);
+		LODResource.MorphTargetMetadata.SetNum(NumValidMorphs);
+
+		if (LODIndex < FirstLODAvailable || LODIndex >= NumMeshLODs)
+		{
+			continue;
+		}
+
+		if (LODIndex < FirstResidentLOD)
+		{
+			for (int32 OutMorphIdx = 0; OutMorphIdx < NumValidMorphs; ++OutMorphIdx)
 			{
-				MorphLODModels[LODIndex] = ComponentMorphTargets->RealTimeMorphsLODData[MorphTargetIndex][LODIndex];
+				TArray<FMorphTargetLODModel>& MorphTargetData = ComponentMorphTargets->RealTimeMorphsLODData[ValidMorphIndices[OutMorphIdx]];
+				if (MorphTargetData.IsValidIndex(LODIndex))
+				{
+					LODResource.MorphTargetMetadata[OutMorphIdx].SectionIndices = MoveTemp(MorphTargetData[LODIndex].SectionIndices);
+					LODResource.MorphTargetMetadata[OutMorphIdx].NumDeltas = LODResource.MorphTargetMetadata[OutMorphIdx].SectionIndices.IsEmpty() ? 0 : 1;
+				}
 			}
 		}
 		else
 		{
-			MorphLODModels = MoveTemp(ComponentMorphTargets->RealTimeMorphsLODData[MorphTargetIndex]);
+			MorphsToInit.Reset(NumValidMorphs);
+			MorphsToInit.SetNumZeroed(NumValidMorphs);
+
+			for (int32 OutMorphIdx = 0; OutMorphIdx < NumValidMorphs; ++OutMorphIdx)
+			{
+				const TArray<FMorphTargetLODModel>& MorphTargetData = ComponentMorphTargets->RealTimeMorphsLODData[ValidMorphIndices[OutMorphIdx]];
+				if (MorphTargetData.IsValidIndex(LODIndex))
+				{
+					const FMorphTargetLODModel& SourceLODModel = MorphTargetData[LODIndex];
+					LODResource.MorphTargetMetadata[OutMorphIdx].SectionIndices = SourceLODModel.SectionIndices;
+					LODResource.MorphTargetMetadata[OutMorphIdx].NumDeltas = SourceLODModel.Vertices.Num();
+					if (!SourceLODModel.Vertices.IsEmpty())
+					{
+						MorphsToInit[OutMorphIdx] = &SourceLODModel;
+					}
+				}
+			}
+
+			// Always initialize per-morph batch arrays on resident LODs so GetNumMorphs() matches MorphTargetNames even when this LOD has zero deltas.
+			const FSkeletalMeshLODInfo* LODInfo = SkeletalMesh.GetLODInfo(LODIndex);
+			const bool bUseGPUMorphs = FMorphTargetVertexInfoBuffers::IsGPUMorphTargetsEnabled(GMaxRHIShaderPlatform);
+#if WITH_EDITOR
+			constexpr bool bKeepCPUMorphData = true;
+#else
+			const bool bKeepCPUMorphData = (LODInfo && LODInfo->bAllowCPUAccess) || !bUseGPUMorphs;
+#endif
+			LODResource.MorphTargetVertexInfoBuffers.SetEmptyMorphCPUDataOnInitRHI(!bKeepCPUMorphData);
+
+			const float ErrorTolerance = LODInfo ? LODInfo->MorphTargetPositionErrorTolerance : 20.0f;
+			LODResource.MorphTargetVertexInfoBuffers.InitMorphResourcesStreaming(
+				GMaxRHIShaderPlatform,
+				LODResource.RenderSections,
+				MorphsToInit,
+				LODResource.GetNumVertices(),
+				ErrorTolerance,
+				bKeepCPUMorphData);
 		}
-
-		MorphTargets.Add(NewMorphTarget);
 	}
-
-	const bool bInKeepEmptyMorphTargets = !SkeletalMesh.NeverStream;
-	SkeletalMesh.InitMorphTargets(bInKeepEmptyMorphTargets); // True to avoid removing streamed Morph Targets.
 }
 
 
@@ -5173,6 +5243,53 @@ void UCustomizableInstancePrivate::RegenerateImportedModels(const TSharedRef<FUp
 						}
 					}
 				}
+			}
+
+			{
+				// Known limitation: Mutable's compiled FMesh stores morph deltas only in its pre-quantized MorphDataBuffer bitstream
+				// (with full tangents retained in editor), so baking decodes LODRenderData at the same precision Mutable used previously.
+				LODModel.MorphTargets.Empty();
+				const TConstArrayView<FName> MorphTargetNames = SkeletalMesh->GetMorphTargetNames();
+				for (int32 MorphIndex = 0; MorphIndex < MorphTargetNames.Num(); ++MorphIndex)
+				{
+					FMorphTargetDeltaIterator DeltaIt = LODRenderData.GetMorphTargetDeltaIterator(MorphIndex);
+					if (DeltaIt.AtEnd())
+					{
+						continue;
+					}
+
+					FMorphTargetLODModel& ImportedMorph = LODModel.MorphTargets.Add(MorphTargetNames[MorphIndex]);
+					if (LODRenderData.MorphTargetMetadata.IsValidIndex(MorphIndex))
+					{
+						ImportedMorph.SectionIndices = LODRenderData.MorphTargetMetadata[MorphIndex].SectionIndices;
+						ImportedMorph.Vertices.Reserve(LODRenderData.MorphTargetMetadata[MorphIndex].NumDeltas);
+					}
+					for (; !DeltaIt.AtEnd(); ++DeltaIt)
+					{
+						ImportedMorph.Vertices.Add(*DeltaIt);
+					}
+					ImportedMorph.NumVertices = ImportedMorph.Vertices.Num();
+					ImportedMorph.NumBaseMeshVerts = LODModel.NumVertices;
+					ImportedMorph.bGeneratedByEngine = false;
+				}
+			}
+		}
+
+		if (SkeletalMesh->GetNumMorphTargets() > 0)
+		{
+			TArray<TArray<FMorphTargetLODRenderMetadata>, TInlineAllocator<4>> SavedMetadataPerLOD;
+			SavedMetadataPerLOD.Reserve(RenderData->LODRenderData.Num());
+			for (const FSkeletalMeshLODRenderData& LODRenderData : RenderData->LODRenderData)
+			{
+				SavedMetadataPerLOD.Add(LODRenderData.MorphTargetMetadata);
+			}
+
+			// Re-run SetMorphTargetNames now that ImportedModel->LODModels[LODIndex].MorphTargets is populated so editor legacy morph objects sync the new LOD models.
+			SkeletalMesh->SetMorphTargetNames(TArray<FName>(SkeletalMesh->GetMorphTargetNames()));
+
+			for (int32 LODIndex = 0; LODIndex < RenderData->LODRenderData.Num(); ++LODIndex)
+			{
+				RenderData->LODRenderData[LODIndex].MorphTargetMetadata = MoveTemp(SavedMetadataPerLOD[LODIndex]);
 			}
 		}
 

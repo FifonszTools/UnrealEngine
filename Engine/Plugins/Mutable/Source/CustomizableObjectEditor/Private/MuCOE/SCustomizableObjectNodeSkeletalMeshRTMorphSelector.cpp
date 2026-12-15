@@ -201,15 +201,13 @@ void SCustomizableObjectNodeSkeletalMeshRTMorphSelector::GenerateMorphsInfoList(
 
     namespace Internal = CustomizableObjectNodeSkeletalMeshRTMorphSelector_Internal;
     
-	const TArray<UMorphTarget*>& MorphTargets = SkeletalMesh->GetMorphTargets();
-    for (const UMorphTarget* MorphTarget : MorphTargets)
-    {
-        FName MorphName = MorphTarget->GetFName(); 
-        if (SearchBoxFilter.IsEmpty() || MorphName.ToString().Contains(SearchBoxFilter))
-        {
-            Items.Emplace(MakeShareable(new Internal::FRowItemInfo(MorphName)));
-        }
-    }
+	for (const FName MorphName : SkeletalMesh->GetMorphTargetNames())
+	{
+		if (SearchBoxFilter.IsEmpty() || MorphName.ToString().Contains(SearchBoxFilter))
+		{
+			Items.Emplace(MakeShareable(new Internal::FRowItemInfo(MorphName)));
+		}
+	}
 
     // Sort parameter alphabetically
     Items.Sort([](

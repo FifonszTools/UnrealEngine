@@ -23,7 +23,6 @@
 class USkeletalMesh;
 class FSkeletalMeshLODRenderData;
 struct FMorphTargetLODModel;
-struct FMorphTargetCompressedLODModel;
 enum class ESkinVertexColorChannel : uint8;
 
 namespace UE::Mutable::Private
@@ -125,10 +124,6 @@ namespace SkeletalMeshConversionUtils
 	 * @param UsageFilter Usage filter applied to the OutMorphTargets.
 	 */
 	UE_API void ReconstructMorphTargetsFromMeshCompressedData(const FMesh& Mesh, TArray<FMorphTargetLODModel>& OutMorphTargets, EMorphUsageFlags UsageFilter);
-
-#if !WITH_EDITOR
-	UE_API void ReconstructMorphTargetsFromMeshCompressedData(const FMesh& Mesh, TArray<FMorphTargetCompressedLODModel>& OutMorphTargets, EMorphUsageFlags UsageFilter);
-#endif
 
 	UE_API void ClothVertexBuffers(
 		FSkeletalMeshLODRenderData& LODResource,

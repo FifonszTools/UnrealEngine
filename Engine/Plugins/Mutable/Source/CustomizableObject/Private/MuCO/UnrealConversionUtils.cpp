@@ -18,6 +18,7 @@
 #include "MuR/MeshBufferUtils.h"
 #include "MuR/MutableTrace.h"
 #include "MuR/SkeletalMeshConversionUtils.h"
+#include "Animation/MorphTarget.h"
 #include "Animation/Skeleton.h"
 #include "Containers/StaticArray.h"
 #include "Engine/SkeletalMesh.h"
@@ -30,6 +31,11 @@
 #include "Rendering/MorphTargetVertexCodec.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/SkeletalBodySetup.h"
+
+#if WITH_EDITOR
+#include "Rendering/SkeletalMeshLODModel.h"
+#include "Rendering/SkeletalMeshModel.h"
+#endif
 
 
 class USkeleton;
@@ -94,240 +100,69 @@ namespace UnrealConversionUtils
 		using namespace UE::MorphTargetVertexCodec;
 		const FSkeletalMeshLODInfo* SkeletalMeshLODInfo = SkeletalMesh->GetLODInfo(LODIndex);
 
-		const TArray<TObjectPtr<UMorphTarget>>& MorphTargets = SkeletalMesh->GetMorphTargets();
-		for (UMorphTarget* MorphTarget : MorphTargets)
-		{
-			if (!MorphTarget)
-			{
-				continue;
-			}
-			
-			TArray<FMorphTargetLODModel>& MorphLODModels = MorphTarget->GetMorphLODModels();
+		const TConstArrayView<FName> MorphTargetNames = SkeletalMesh->GetMorphTargetNames();
+		const FSkeletalMeshRenderData* RenderData = SkeletalMesh->GetResourceForRendering();
+		const FSkeletalMeshLODRenderData* LODRenderData = (RenderData && RenderData->LODRenderData.IsValidIndex(LODIndex))
+			? &RenderData->LODRenderData[LODIndex]
+			: nullptr;
 
-			if (MorphLODModels.IsValidIndex(LODIndex) && MorphLODModels[LODIndex].SectionIndices.Contains(SectionIndex))
+		if (!OptionalMorphTargetVertexBuffer && bHasMeshData && LODRenderData && LODRenderData->MorphTargetVertexInfoBuffers.IsMorphCPUDataValid())
+		{
+			OptionalMorphTargetVertexBuffer = const_cast<FMorphTargetVertexInfoBuffers*>(&LODRenderData->MorphTargetVertexInfoBuffers);
+		}
+
+		TArray<int32, TInlineAllocator<16>> SectionMorphIndices;
+#if WITH_EDITOR
+		TArray<const FMorphTargetLODModel*> MorphTargetLODs;
+		const FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel();
+		const FSkeletalMeshLODModel* ImportedLODModel = (ImportedModel && ImportedModel->LODModels.IsValidIndex(LODIndex))
+			? &ImportedModel->LODModels[LODIndex]
+			: nullptr;
+		// In editor builds, USkeletalMesh::InitMorphTargets and RegisterMorphTarget mirror legacy morph objects into ImportedLODModel->MorphTargets,
+		// and FSkeletalMeshLODRenderData::InitResources retains CPU morph data (SetEmptyMorphCPUDataOnInitRHI(false)) for cooked-for-editor assets without LODModels.
+		const bool bUseImportedLODMorphs = ImportedLODModel && !ImportedLODModel->MorphTargets.IsEmpty();
+		if (bUseImportedLODMorphs)
+		{
+			MorphTargetLODs.Reserve(MorphTargetNames.Num());
+			for (int32 MorphIndex = 0; MorphIndex < MorphTargetNames.Num(); ++MorphIndex)
 			{
-				Result->Morph.Names.Add(MorphTarget->GetFName());
-				Result->Morph.UsageFlagsPerMorph.Add(UE::Mutable::Private::EMorphUsageFlags::None);
-			
-				// Init with one surface. 
-				Result->Morph.SurfacesInUsePerMorph.Emplace_GetRef().Init(0, 1);
+				const FName MorphName = MorphTargetNames[MorphIndex];
+				const FMorphTargetLODModel* MorphModel = ImportedLODModel->MorphTargets.Find(MorphName);
+				if (MorphModel && MorphModel->SectionIndices.Contains(SectionIndex))
+				{
+					Result->Morph.Names.Add(MorphName);
+					Result->Morph.UsageFlagsPerMorph.Add(UE::Mutable::Private::EMorphUsageFlags::None);
+					Result->Morph.SurfacesInUsePerMorph.Emplace_GetRef().Init(0, 1);
+					SectionMorphIndices.Add(MorphIndex);
+					MorphTargetLODs.Add(MorphModel);
+				}
+			}
+		}
+		else
+#endif
+		if (LODRenderData && (!bHasMeshData || OptionalMorphTargetVertexBuffer != nullptr))
+		{
+			for (int32 MorphIndex = 0; MorphIndex < MorphTargetNames.Num(); ++MorphIndex)
+			{
+				if (LODRenderData->MorphTargetMetadata.IsValidIndex(MorphIndex)
+					&& LODRenderData->MorphTargetMetadata[MorphIndex].SectionIndices.Contains(SectionIndex))
+				{
+					Result->Morph.Names.Add(MorphTargetNames[MorphIndex]);
+					Result->Morph.UsageFlagsPerMorph.Add(UE::Mutable::Private::EMorphUsageFlags::None);
+					Result->Morph.SurfacesInUsePerMorph.Emplace_GetRef().Init(0, 1);
+					SectionMorphIndices.Add(MorphIndex);
+				}
 			}
 		}
 
 		TArray<uint32> RuntimeCompressedMorphData;
-#if !WITH_EDITOR
-		if (!OptionalMorphTargetVertexBuffer && bHasMeshData && !FMorphTargetVertexInfoBuffers::IsPlatformShaderSupported(GMaxRHIShaderPlatform))
-		{
-			MUTABLE_CPUPROFILER_SCOPE(GatherCompressedMorphs)
-
-			// On cooked platforms without GPU morph targets support, FMorphTargetLODModel vertices are stripped and the morph
-			// data is only located in FMorphTargetCompressedLODModel. Pack it with the same layout as FMorphTargetVertexInfoBuffers.
-			TArray<const FMorphTargetCompressedLODModel*> CompressedMorphTargetLODs;
-			CompressedMorphTargetLODs.Reserve(MorphTargets.Num());
-
-			for (const UMorphTarget* MorphTarget : MorphTargets)
-			{
-				if (!MorphTarget)
-				{
-					continue;
-				}
-
-				const TArray<FMorphTargetLODModel>& MorphLODModels = MorphTarget->GetMorphLODModels();
-				if (MorphLODModels.IsValidIndex(LODIndex) && MorphLODModels[LODIndex].SectionIndices.Contains(SectionIndex))
-				{
-					const TArray<FMorphTargetCompressedLODModel>& CompressedLODModels = MorphTarget->GetCompressedLODModels();
-					const bool bHasCompressedData = CompressedLODModels.IsValidIndex(LODIndex) && !CompressedLODModels[LODIndex].PackedDeltaHeaders.IsEmpty();
-
-					CompressedMorphTargetLODs.Add(bHasCompressedData ? &CompressedLODModels[LODIndex] : nullptr);
-				}
-			}
-
-			check(CompressedMorphTargetLODs.Num() == Result->Morph.Names.Num());
-
-			Result->Morph.BatchStartOffsetPerMorph.Empty(CompressedMorphTargetLODs.Num());
-			Result->Morph.BatchesPerMorph.Empty(CompressedMorphTargetLODs.Num());
-			Result->Morph.MaximumValuePerMorph.Empty(CompressedMorphTargetLODs.Num());
-			Result->Morph.MinimumValuePerMorph.Empty(CompressedMorphTargetLODs.Num());
-
-			// All morphs are expected to have the same precision. Use the default ones if there is no data.
-			float PositionPrecision = ComputePositionPrecision(SkeletalMeshLODInfo->MorphTargetPositionErrorTolerance);
-			float TangentZPrecision = ComputeTangentPrecision();
-			bool bPrecisionFound = false;
-
-			uint32 NumTotalBatches = 0;
-			int32 TotalDataSizeInDwords = 0;
-			for (const FMorphTargetCompressedLODModel* CompressedModel : CompressedMorphTargetLODs)
-			{
-				if (!CompressedModel)
-				{
-					continue;
-				}
-
-				if (!bPrecisionFound)
-				{
-					PositionPrecision = CompressedModel->PositionPrecision;
-					TangentZPrecision = CompressedModel->TangentPrecision;
-					bPrecisionFound = true;
-				}
-				else
-				{
-					ensure(PositionPrecision == CompressedModel->PositionPrecision && TangentZPrecision == CompressedModel->TangentPrecision);
-				}
-
-				NumTotalBatches += CompressedModel->PackedDeltaHeaders.Num();
-				TotalDataSizeInDwords += CompressedModel->PackedDeltaHeaders.Num() * NumBatchHeaderDwords + CompressedModel->PackedDeltaData.Num();
-			}
-
-			RuntimeCompressedMorphData.Reserve(TotalDataSizeInDwords);
-
-			// Write headers packed with data offsets relative to the beginning of the buffer. Compute min and max values.
-			uint32 DataOffsetFixupInBytes = NumTotalBatches * NumBatchHeaderDwords * sizeof(uint32);
-			uint32 BatchStartOffset = 0;
-
-			// Min and max values are computed only from the deltas in the section. Values from different sections
-			// affected by the same morph are combined when the meshes are merged.
-			const uint32 SectionRangeBegin = SourceSectionBaseVertexIndex;
-			const uint32 SectionRangeEnd = SourceSectionBaseVertexIndex + SourceSectionNumVertices;
-
-			TArray<FQuantizedDelta, TInlineAllocator<BatchSize>> QuantizedDeltas;
-			for (const FMorphTargetCompressedLODModel* CompressedModel : CompressedMorphTargetLODs)
-			{
-				uint32 MorphNumBatches = 0;
-				FVector4f MaximumValues = FVector4f(0.0f, 0.0f, 0.0f, 0.0f);
-				FVector4f MinimumValues = FVector4f(0.0f, 0.0f, 0.0f, 0.0f);
-
-				if (CompressedModel)
-				{
-					MorphNumBatches = CompressedModel->PackedDeltaHeaders.Num();
-
-					FVector4f MorphMaximumValues = FVector4f(-FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX);
-					FVector4f MorphMinimumValues = FVector4f(FLT_MAX, FLT_MAX, FLT_MAX, FLT_MAX);
-					bool bHasDeltas = false;
-
-					const int32 NumBatches = CompressedModel->PackedDeltaHeaders.Num();
-					for (int32 BatchIndex = 0; BatchIndex < NumBatches; ++BatchIndex)
-					{
-						const FDeltaBatchHeader& BatchHeader = CompressedModel->PackedDeltaHeaders[BatchIndex];
-
-						FDeltaBatchHeader PackedBatchHeader = BatchHeader;
-						PackedBatchHeader.DataOffset += DataOffsetFixupInBytes;
-
-						TStaticArray<uint32, NumBatchHeaderDwords> HeaderData;
-						WriteHeader(PackedBatchHeader, HeaderData);
-						RuntimeCompressedMorphData.Append(HeaderData);
-
-						if (BatchHeader.NumElements == 0)
-						{
-							continue;
-						}
-
-						// Batches are sorted by vertex index and IndexMin is the lowest index in the batch. Only dequantize
-						// the batches that could have deltas in the section range. Same criteria as the section extraction below.
-						const bool bIsBatchAfterSection = BatchHeader.IndexMin >= SectionRangeEnd;
-						const bool bIsBatchBeforeSection = BatchIndex + 1 < NumBatches &&
-								CompressedModel->PackedDeltaHeaders[BatchIndex + 1].IndexMin < SectionRangeBegin;
-
-						if (bIsBatchAfterSection || bIsBatchBeforeSection)
-						{
-							continue;
-						}
-
-						const uint32 BatchDataOffsetInDwords = BatchHeader.DataOffset / sizeof(uint32);
-						const uint32 BatchNumDwords = CalculateBatchDwords(BatchHeader);
-						check(BatchDataOffsetInDwords + BatchNumDwords <= (uint32)CompressedModel->PackedDeltaData.Num());
-
-						QuantizedDeltas.SetNumUninitialized(BatchHeader.NumElements, EAllowShrinking::No);
-						ReadQuantizedDeltas(
-								QuantizedDeltas, BatchHeader,
-								TConstArrayView<uint32>(CompressedModel->PackedDeltaData.GetData() + BatchDataOffsetInDwords, BatchNumDwords));
-
-						for (const FQuantizedDelta& QuantizedDelta : QuantizedDeltas)
-						{
-							if (QuantizedDelta.Index < SectionRangeBegin || QuantizedDelta.Index >= SectionRangeEnd)
-							{
-								continue;
-							}
-
-							FMorphTargetDelta Delta;
-							DequantizeDelta(Delta, BatchHeader.bTangents, QuantizedDelta, CompressedModel->PositionPrecision, CompressedModel->TangentPrecision);
-
-							const FVector3f& PositionDelta = Delta.PositionDelta;
-							const FVector3f& TangentZDelta = Delta.TangentZDelta;
-
-							MorphMaximumValues[0] = FMath::Max(MorphMaximumValues[0], PositionDelta.X);
-							MorphMaximumValues[1] = FMath::Max(MorphMaximumValues[1], PositionDelta.Y);
-							MorphMaximumValues[2] = FMath::Max(MorphMaximumValues[2], PositionDelta.Z);
-							MorphMaximumValues[3] = FMath::Max(MorphMaximumValues[3], FMath::Max(TangentZDelta.X, FMath::Max(TangentZDelta.Y, TangentZDelta.Z)));
-
-							MorphMinimumValues[0] = FMath::Min(MorphMinimumValues[0], PositionDelta.X);
-							MorphMinimumValues[1] = FMath::Min(MorphMinimumValues[1], PositionDelta.Y);
-							MorphMinimumValues[2] = FMath::Min(MorphMinimumValues[2], PositionDelta.Z);
-							MorphMinimumValues[3] = FMath::Min(MorphMinimumValues[3], FMath::Min(TangentZDelta.X, FMath::Min(TangentZDelta.Y, TangentZDelta.Z)));
-
-							bHasDeltas = true;
-						}
-					}
-
-					if (bHasDeltas)
-					{
-						MaximumValues = MorphMaximumValues;
-						MinimumValues = MorphMinimumValues;
-					}
-
-					DataOffsetFixupInBytes += CompressedModel->PackedDeltaData.NumBytes();
-				}
-
-				Result->Morph.BatchStartOffsetPerMorph.Add(BatchStartOffset);
-				Result->Morph.BatchesPerMorph.Add(MorphNumBatches);
-				Result->Morph.MaximumValuePerMorph.Add(MaximumValues);
-				Result->Morph.MinimumValuePerMorph.Add(MinimumValues);
-
-				BatchStartOffset += MorphNumBatches;
-			}
-
-			check(BatchStartOffset == NumTotalBatches);
-
-			// Append deltas data after all the headers.
-			for (const FMorphTargetCompressedLODModel* CompressedModel : CompressedMorphTargetLODs)
-			{
-				if (CompressedModel)
-				{
-					RuntimeCompressedMorphData.Append(CompressedModel->PackedDeltaData);
-				}
-			}
-
-			check(TotalDataSizeInDwords == RuntimeCompressedMorphData.Num());
-
-			Result->Morph.PositionPrecision = PositionPrecision;
-			Result->Morph.TangentZPrecision = TangentZPrecision;
-			Result->Morph.NumTotalBatches = NumTotalBatches;
-		}
-		else
-#endif
-		if (!OptionalMorphTargetVertexBuffer)
+#if WITH_EDITOR
+		if (!OptionalMorphTargetVertexBuffer && bHasMeshData && !MorphTargetLODs.IsEmpty())
 		{
 			MUTABLE_CPUPROFILER_SCOPE(CompressMorphs)
 
-			// In Editor morph data is not compressed and is located in FMorphTargetLODModel.	
-			TArray<const FMorphTargetLODModel*> MorphTargetLODs;
-			MorphTargetLODs.Reserve(MorphTargets.Num());
-
-			for (UMorphTarget* MorphTarget : MorphTargets)
-			{
-				if (!MorphTarget)
-				{
-					continue;
-				}
-
-				TArray<FMorphTargetLODModel>& MorphLODModels = MorphTarget->GetMorphLODModels();
-				if (MorphLODModels.IsValidIndex(LODIndex) && MorphLODModels[LODIndex].SectionIndices.Contains(SectionIndex))
-				{
-					MorphTargetLODs.Add(&MorphLODModels[LODIndex]);
-				}
-			}
-
 			check(MorphTargetLODs.Num() == Result->Morph.Names.Num());
-			
+
 			Result->Morph.BatchStartOffsetPerMorph.Empty(MorphTargetLODs.Num());
 			Result->Morph.BatchesPerMorph.Empty(MorphTargetLODs.Num());
 			Result->Morph.MaximumValuePerMorph.Empty(MorphTargetLODs.Num());
@@ -335,50 +170,50 @@ namespace UnrealConversionUtils
 
 			// NOTE: Here we are compressing the morphs for all sections. This could be avoided pre-filtering
 			// the morph vertices in the section. This is done this way so the post-compress filtering is applied
-			// in editor to mimic what will happen with cooked data.	
-			
-			const float PositionPrecision = ComputePositionPrecision(SkeletalMeshLODInfo->MorphTargetPositionErrorTolerance);
+			// in editor to mimic what will happen with cooked data.
+			const float TargetPositionErrorTolerance = SkeletalMeshLODInfo ? SkeletalMeshLODInfo->MorphTargetPositionErrorTolerance : 20.0f;
+			const float PositionPrecision = ComputePositionPrecision(TargetPositionErrorTolerance);
 			const float TangentZPrecision = ComputeTangentPrecision();
 
 			TArray<FDeltaBatchHeader> BatchHeaders;
 			TArray<uint32> BitstreamData;
-		
+
 			for (const FMorphTargetLODModel* MorphModel : MorphTargetLODs)
 			{
 				if (!MorphModel)
 				{
 					continue;
 				}
-				
-				uint32 BatchStartOffset = BatchHeaders.Num();
-				
+
+				const uint32 BatchStartOffset = BatchHeaders.Num();
+
 				FVector4f MinimumValues;
 				FVector4f MaximumValues;
 
 				ComputeMorphTargetsMinAndMaxValues(
-						TConstArrayView<const FMorphTargetLODModel*>(&MorphModel, 1),
-						TArrayView<FVector4f>(&MinimumValues, 1),
-						TArrayView<FVector4f>(&MaximumValues, 1));
+					TConstArrayView<const FMorphTargetLODModel*>(&MorphModel, 1),
+					TArrayView<FVector4f>(&MinimumValues, 1),
+					TArrayView<FVector4f>(&MaximumValues, 1));
 
-				// Encode the actual morph vertex info into the quantized bitstream. NeedsTangents set to null 
+				// Encode the actual morph vertex info into the quantized bitstream. NeedsTangents set to null
 				// as we always need tangents.
 				Encode(MorphModel->Vertices, nullptr, PositionPrecision, TangentZPrecision, BatchHeaders, BitstreamData);
-			
+
 				const uint32 MorphNumBatches = BatchHeaders.Num() - BatchStartOffset;
 				Result->Morph.BatchStartOffsetPerMorph.Add(BatchStartOffset);
 				Result->Morph.BatchesPerMorph.Add(MorphNumBatches);
 				Result->Morph.MaximumValuePerMorph.Add(MaximumValues);
 				Result->Morph.MinimumValuePerMorph.Add(MinimumValues);
 			}
-		
+
 			Result->Morph.PositionPrecision = PositionPrecision;
 			Result->Morph.TangentZPrecision = TangentZPrecision;
 			Result->Morph.NumTotalBatches = BatchHeaders.Num();
-			
+
 			// Fix batch headers and write them packed.
 			for (FDeltaBatchHeader& BatchHeader : BatchHeaders)
 			{
-				BatchHeader.DataOffset += BatchHeaders.Num() * NumBatchHeaderDwords*sizeof(uint32);
+				BatchHeader.DataOffset += BatchHeaders.Num() * NumBatchHeaderDwords * sizeof(uint32);
 
 				TStaticArray<uint32, NumBatchHeaderDwords> HeaderData;
 				WriteHeader(BatchHeader, HeaderData);
@@ -387,35 +222,48 @@ namespace UnrealConversionUtils
 
 			RuntimeCompressedMorphData.Append(BitstreamData);
 		}
+#endif
 
-		const TConstArrayView<uint32> SourceMorphDataView = !OptionalMorphTargetVertexBuffer 
-				? TConstArrayView<uint32>(RuntimeCompressedMorphData)
-				: TConstArrayView<uint32>(OptionalMorphTargetVertexBuffer->GetData(), OptionalMorphTargetVertexBuffer->GetMorphDataSizeInBytes()/sizeof(uint32));
+		const TConstArrayView<uint32> SourceMorphDataView = !OptionalMorphTargetVertexBuffer
+			? TConstArrayView<uint32>(RuntimeCompressedMorphData)
+			: OptionalMorphTargetVertexBuffer->GetDataView();
 
-		if (SourceMorphDataView.GetData())
-		{	
+		if (!SourceMorphDataView.IsEmpty())
+		{
 			MUTABLE_CPUPROFILER_SCOPE(ExtractSectionMorphs)
 			UE::Mutable::Private::FMeshMorph& Morph = Result->Morph;
-		
+
 			if (OptionalMorphTargetVertexBuffer)
 			{
 				check(OptionalMorphTargetVertexBuffer->IsMorphCPUDataValid());
 
-				const int32 NumMorphs = OptionalMorphTargetVertexBuffer->GetNumMorphs();
-				Morph.MaximumValuePerMorph.SetNumUninitialized(NumMorphs);
-				Morph.MinimumValuePerMorph.SetNumUninitialized(NumMorphs);
-				Morph.BatchStartOffsetPerMorph.SetNumUninitialized(NumMorphs);
-				Morph.BatchesPerMorph.SetNumUninitialized(NumMorphs);
+				const int32 NumSectionMorphs = SectionMorphIndices.Num();
+				Morph.MaximumValuePerMorph.SetNumUninitialized(NumSectionMorphs);
+				Morph.MinimumValuePerMorph.SetNumUninitialized(NumSectionMorphs);
+				Morph.BatchStartOffsetPerMorph.SetNumUninitialized(NumSectionMorphs);
+				Morph.BatchesPerMorph.SetNumUninitialized(NumSectionMorphs);
+				Morph.NumTotalBatches = 0;
+				Morph.PositionPrecision = OptionalMorphTargetVertexBuffer->GetPositionPrecision();
+				Morph.TangentZPrecision = OptionalMorphTargetVertexBuffer->GetTangentZPrecision();
 
-				for (int32 MorphIndex = 0; MorphIndex < NumMorphs; ++MorphIndex)
+				for (int32 LocalMorphIndex = 0; LocalMorphIndex < NumSectionMorphs; ++LocalMorphIndex)
 				{
-					Morph.MaximumValuePerMorph[MorphIndex] = OptionalMorphTargetVertexBuffer->GetMaximumMorphScale(MorphIndex);
-					Morph.MinimumValuePerMorph[MorphIndex] = OptionalMorphTargetVertexBuffer->GetMinimumMorphScale(MorphIndex);
-					Morph.BatchStartOffsetPerMorph[MorphIndex] = OptionalMorphTargetVertexBuffer->GetBatchStartOffset(MorphIndex);
-					Morph.BatchesPerMorph[MorphIndex] = OptionalMorphTargetVertexBuffer->GetNumBatches(MorphIndex);
-					Morph.NumTotalBatches = OptionalMorphTargetVertexBuffer->GetNumBatches();
-					Morph.PositionPrecision = OptionalMorphTargetVertexBuffer->GetPositionPrecision();
-					Morph.TangentZPrecision = OptionalMorphTargetVertexBuffer->GetTangentZPrecision();
+					const int32 MeshMorphIndex = SectionMorphIndices[LocalMorphIndex];
+					if (static_cast<uint32>(MeshMorphIndex) < OptionalMorphTargetVertexBuffer->GetNumMorphs())
+					{
+						Morph.MaximumValuePerMorph[LocalMorphIndex] = OptionalMorphTargetVertexBuffer->GetMaximumMorphScale(MeshMorphIndex);
+						Morph.MinimumValuePerMorph[LocalMorphIndex] = OptionalMorphTargetVertexBuffer->GetMinimumMorphScale(MeshMorphIndex);
+						Morph.BatchStartOffsetPerMorph[LocalMorphIndex] = OptionalMorphTargetVertexBuffer->GetBatchStartOffset(MeshMorphIndex);
+						Morph.BatchesPerMorph[LocalMorphIndex] = OptionalMorphTargetVertexBuffer->GetNumBatches(MeshMorphIndex);
+						Morph.NumTotalBatches += Morph.BatchesPerMorph[LocalMorphIndex];
+					}
+					else
+					{
+						Morph.MaximumValuePerMorph[LocalMorphIndex] = FVector4f(0.0f, 0.0f, 0.0f, 0.0f);
+						Morph.MinimumValuePerMorph[LocalMorphIndex] = FVector4f(0.0f, 0.0f, 0.0f, 0.0f);
+						Morph.BatchStartOffsetPerMorph[LocalMorphIndex] = 0;
+						Morph.BatchesPerMorph[LocalMorphIndex] = 0;
+					}
 				}
 			}
 
@@ -434,6 +282,7 @@ namespace UnrealConversionUtils
 
 				if (SourceMorphNumBatches == 0)
 				{
+					Result->Morph.BatchStartOffsetPerMorph[MorphIndex] = CumulativeDataOffsetInDwords / NumBatchHeaderDwords;
 					continue;
 				}
 
@@ -657,6 +506,24 @@ namespace UnrealConversionUtils
 					WriteHeader(BatchHeader, BatchHeaderData);
 				}
 			}
+		}
+
+		const int32 NumResultMorphs = Result->Morph.Names.Num();
+		if (Result->Morph.BatchesPerMorph.Num() != NumResultMorphs)
+		{
+			// Descriptor LODs (!bHasMeshData) and zero-batch buffers omit bitstream payloads, but per-morph batch arrays must still match Morph.Names.
+			const float TargetPositionErrorTolerance = SkeletalMeshLODInfo ? SkeletalMeshLODInfo->MorphTargetPositionErrorTolerance : 20.0f;
+			Result->Morph.MaximumValuePerMorph.Init(FVector4f(0.0f, 0.0f, 0.0f, 0.0f), NumResultMorphs);
+			Result->Morph.MinimumValuePerMorph.Init(FVector4f(0.0f, 0.0f, 0.0f, 0.0f), NumResultMorphs);
+			Result->Morph.BatchStartOffsetPerMorph.Init(0, NumResultMorphs);
+			Result->Morph.BatchesPerMorph.Init(0, NumResultMorphs);
+			Result->Morph.NumTotalBatches = 0;
+			Result->Morph.PositionPrecision = OptionalMorphTargetVertexBuffer
+				? OptionalMorphTargetVertexBuffer->GetPositionPrecision()
+				: ComputePositionPrecision(TargetPositionErrorTolerance);
+			Result->Morph.TangentZPrecision = OptionalMorphTargetVertexBuffer
+				? OptionalMorphTargetVertexBuffer->GetTangentZPrecision()
+				: ComputeTangentPrecision();
 		}
 	}
 
