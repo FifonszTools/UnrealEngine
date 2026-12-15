@@ -610,6 +610,14 @@ struct FBlueprintFunctionFlags
 
 	UPROPERTY(BlueprintReadWrite, Category = "BlueprintToolset")
 	TOptional<FString> CompactNodeTitle;
+
+	/**
+	 * Broadcasts a Field Notification for the function's value, so MVVM bindings and other field-notify listeners see it.
+	 * The function must be const and pure, take no inputs and return exactly one value, and the Blueprint must implement
+	 * NotifyFieldValueChanged, such as ViewModels and Widget Blueprints.
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "BlueprintToolset")
+	TOptional<bool> bFieldNotify;
 };
 
 /** The replication settings of a custom event. */

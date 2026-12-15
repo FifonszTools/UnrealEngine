@@ -2489,6 +2489,62 @@ FBlueprintPinID UBlueprintToolset::AddObjectFunctionParam(UEdGraph* Graph, const
 	return AddFunctionParamWithType(Graph, ParamName, UBlueprintEditorLibrary::GetObjectReferenceType(ObjectClass), bInputParam, Options);
 }
 
+namespace
+{
+	UK2Node_FunctionEntry* FunctionEntryNode(const UEdGraph& Graph)
+	{
+		TArray<UK2Node_FunctionEntry*> Entries;
+		Graph.GetNodesOfClass(Entries);
+		return Entries.Num() == 1 ? Entries[0] : nullptr;
+	}
+
+	/**
+	 * Matches the editor's Field Notify toggle on functions, which is offered only for a const, pure function that takes no
+	 * inputs and returns one value. Flags are checked as they will be once applied, so one call can make a function pure,
+	 * const and Field Notify. Raises naming the failed rule and returns false when the function cannot be Field Notify.
+	 */
+	bool CanSetFunctionFieldNotify(UBlueprintGraphEditor& GraphEditor, const FBlueprintFunctionFlags& Flags)
+	{
+		UEdGraph* Graph = GraphEditor.GetGraph();
+		const UBlueprint* Blueprint = Graph ? FBlueprintEditorUtils::FindBlueprintForGraph(Graph) : nullptr;
+		if (!Blueprint)
+		{
+			UKismetSystemLibrary::RaiseScriptError(TEXT("bFieldNotify needs a function graph that belongs to a Blueprint."));
+			return false;
+		}
+		const FString FunctionName = Graph->GetName();
+		const auto Refuse = [&FunctionName](const FString& Reason)
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT(
+				"bFieldNotify does not apply to function \"%s\": %s No flags were changed."), *FunctionName, *Reason));
+			return false;
+		};
+		if (!FBlueprintEditorUtils::ImplementsInterface(Blueprint, true, UNotifyFieldValueChanged::StaticClass()))
+		{
+			return Refuse(FString::Printf(TEXT(
+				"%s does not implement NotifyFieldValueChanged, so nothing would broadcast it. Field Notify applies to functions of "
+				"ViewModels, Widget Blueprints and other Blueprints whose class implements that interface."), *Blueprint->GetName()));
+		}
+		if (!Flags.bIsConst.Get(GraphEditor.IsConstFunction()) || !Flags.bIsPure.Get(GraphEditor.IsPureFunction()))
+		{
+			return Refuse(TEXT("the function must be const and pure. Set bIsConst and bIsPure to true as well."));
+		}
+		// The entry keeps only its exec pin when the function takes no inputs; the result keeps its exec pin plus the one value.
+		const UK2Node_FunctionEntry* Entry = FunctionEntryNode(*Graph);
+		if (!Entry || Entry->GetAllPins().Num() != 1)
+		{
+			return Refuse(TEXT("the function must take no inputs. Remove its input params."));
+		}
+		TArray<UK2Node_FunctionResult*> Results;
+		Graph->GetNodesOfClass(Results);
+		if (Results.Num() != 1 || Results[0]->GetAllPins().Num() != 2)
+		{
+			return Refuse(TEXT("the function must return exactly one value. Add one output param with AddFunctionParam."));
+		}
+		return true;
+	}
+}
+
 FBlueprintFunctionFlags UBlueprintToolset::GetFunctionFlags(UEdGraph* Graph)
 {
 	FBlueprintFunctionFlags Flags;
@@ -2512,12 +2568,18 @@ FBlueprintFunctionFlags UBlueprintToolset::GetFunctionFlags(UEdGraph* Graph)
 	Flags.Tooltip = Editor->GetFunctionTooltip().ToString();
 	Flags.Keywords = Editor->GetFunctionKeywords().ToString();
 	Flags.CompactNodeTitle = Editor->GetFunctionCompactNodeTitle().ToString();
+	const UK2Node_FunctionEntry* Entry = FunctionEntryNode(*Graph);
+	Flags.bFieldNotify = Entry && Entry->MetaData.HasMetaData(FBlueprintMetadata::MD_FieldNotify);
 	return Flags;
 }
 
 void UBlueprintToolset::ApplyFunctionFlags(UBlueprintGraphEditor* GraphEditor, const FBlueprintFunctionFlags& Flags)
 {
 	if (!GraphEditor) { return; }
+	if (Flags.bFieldNotify.Get(false) && !CanSetFunctionFieldNotify(*GraphEditor, Flags))
+	{
+		return;
+	}
 	if (Flags.Access.IsSet())
 	{
 		switch (Flags.Access.GetValue())
@@ -2539,6 +2601,28 @@ void UBlueprintToolset::ApplyFunctionFlags(UBlueprintGraphEditor* GraphEditor, c
 	if (Flags.Tooltip.IsSet()) { GraphEditor->SetFunctionTooltip(FText::FromString(Flags.Tooltip.GetValue())); }
 	if (Flags.Keywords.IsSet()) { GraphEditor->SetFunctionKeywords(FText::FromString(Flags.Keywords.GetValue())); }
 	if (Flags.CompactNodeTitle.IsSet()) { GraphEditor->SetFunctionCompactNodeTitle(FText::FromString(Flags.CompactNodeTitle.GetValue())); }
+	if (Flags.bFieldNotify.IsSet())
+	{
+		UEdGraph* Graph = GraphEditor->GetGraph();
+		UK2Node_FunctionEntry* Entry = Graph ? FunctionEntryNode(*Graph) : nullptr;
+		UBlueprint* Blueprint = Graph ? FBlueprintEditorUtils::FindBlueprintForGraph(Graph) : nullptr;
+		if (Entry && Blueprint)
+		{
+			Entry->Modify();
+			if (Flags.bFieldNotify.GetValue())
+			{
+				// The editor stores the Field Notify flag as a key with an empty value.
+				Entry->MetaData.SetMetaData(FBlueprintMetadata::MD_FieldNotify, FString());
+			}
+			else
+			{
+				// As the editor does, also drop the function from the field-notify lists of the fields that name it.
+				FBlueprintEditorUtils::RemoveFieldNotifyFromAllMetadata(Blueprint, Graph->GetFName());
+				Entry->MetaData.RemoveMetaData(FBlueprintMetadata::MD_FieldNotify);
+			}
+			FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
+		}
+	}
 }
 
 void UBlueprintToolset::SetFunctionFlags(UEdGraph* Graph, const FBlueprintFunctionFlags& Flags)

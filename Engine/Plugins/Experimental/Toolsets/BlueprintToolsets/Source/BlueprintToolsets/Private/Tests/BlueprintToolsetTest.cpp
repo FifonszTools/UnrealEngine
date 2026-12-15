@@ -45,6 +45,7 @@
 #include "Factories/BlueprintFactory.h"
 #include "Factories/BlueprintFunctionLibraryFactory.h"
 #include "Factories/BlueprintInterfaceFactory.h"
+#include "FieldNotificationId.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
@@ -1688,6 +1689,65 @@ void FBlueprintToolsetSpec::Define()
 			UBlueprintToolset::SetFunctionFlags(Graph, Off);
 			UBlueprintToolset::CompileBlueprint(Blueprint, false);
 			TestFalse(TEXT("Off"), UBlueprintToolset::GetFunctionFlags(Graph).bIsPure.Get(true));
+		});
+
+		It(TEXT("bFieldNotify round-trips on a const pure Widget Blueprint getter and is refused where the editor does not offer it"), [this]()
+		{
+			UWidgetBlueprint* WidgetBlueprint = CreateTestWidgetBlueprint(UUserWidget::StaticClass(), {});
+			if (!TestNotNull(TEXT("Widget Blueprint"), WidgetBlueprint))
+			{
+				return;
+			}
+			UEdGraph* Graph = UBlueprintToolset::AddFunctionGraph(WidgetBlueprint, TEXT("GetScore"), {});
+			UBlueprintToolset::AddFunctionParam(Graph, TEXT("ReturnValue"), TEXT("int"), false, {});
+			UBlueprintToolset::CompileBlueprint(WidgetBlueprint, false);
+			TestFalse(TEXT("Not field notify by default"), UBlueprintToolset::GetFunctionFlags(Graph).bFieldNotify.Get(true));
+
+			FBlueprintFunctionFlags FieldNotifyOnly;
+			FieldNotifyOnly.bFieldNotify = true;
+			FieldNotifyOnly.Category = FString(TEXT("Scores"));
+			const FString NotPureError = CaptureError([Graph, FieldNotifyOnly]() { UBlueprintToolset::SetFunctionFlags(Graph, FieldNotifyOnly); });
+			TestTrue(TEXT("Refused on a function that is not const and pure"), NotPureError.Contains(TEXT("const and pure")));
+			TestFalse(TEXT("Still not field notify"), UBlueprintToolset::GetFunctionFlags(Graph).bFieldNotify.Get(true));
+			TestEqual(TEXT("A refused call changes no other flag"), UBlueprintToolset::GetFunctionFlags(Graph).Category.Get(FString()), FString());
+
+			FBlueprintFunctionFlags On;
+			On.bIsConst = true;
+			On.bIsPure = true;
+			On.bFieldNotify = true;
+			TestEqual(TEXT("Sets with const and pure in the same call"), CaptureError([Graph, On]() { UBlueprintToolset::SetFunctionFlags(Graph, On); }), FString());
+			TestTrue(TEXT("Reads back"), UBlueprintToolset::GetFunctionFlags(Graph).bFieldNotify.Get(false));
+			UBlueprintToolset::CompileBlueprint(WidgetBlueprint, false);
+			const UBlueprintGeneratedClass* GeneratedClass = Cast<UBlueprintGeneratedClass>(WidgetBlueprint->GeneratedClass);
+			TestTrue(TEXT("Compiled class broadcasts the function"),
+				GeneratedClass && GeneratedClass->FieldNotifies.Contains(FFieldNotificationId(TEXT("GetScore"))));
+
+			FBlueprintFunctionFlags Off;
+			Off.bFieldNotify = false;
+			UBlueprintToolset::SetFunctionFlags(Graph, Off);
+			TestFalse(TEXT("Cleared"), UBlueprintToolset::GetFunctionFlags(Graph).bFieldNotify.Get(true));
+			UBlueprintToolset::CompileBlueprint(WidgetBlueprint, false);
+			GeneratedClass = Cast<UBlueprintGeneratedClass>(WidgetBlueprint->GeneratedClass);
+			TestTrue(TEXT("Compiled class no longer broadcasts the function"),
+				GeneratedClass && !GeneratedClass->FieldNotifies.Contains(FFieldNotificationId(TEXT("GetScore"))));
+
+			UEdGraph* WithInput = UBlueprintToolset::AddFunctionGraph(WidgetBlueprint, TEXT("GetScaledScore"), {});
+			UBlueprintToolset::AddFunctionParam(WithInput, TEXT("Scale"), TEXT("int"), true, {});
+			UBlueprintToolset::AddFunctionParam(WithInput, TEXT("ReturnValue"), TEXT("int"), false, {});
+			const FString InputError = CaptureError([WithInput, On]() { UBlueprintToolset::SetFunctionFlags(WithInput, On); });
+			TestTrue(TEXT("Refused on a function with an input"), InputError.Contains(TEXT("no inputs")));
+			TestFalse(TEXT("Function with an input is left unchanged"), UBlueprintToolset::GetFunctionFlags(WithInput).bIsConst.Get(true));
+
+			UEdGraph* NoReturn = UBlueprintToolset::AddFunctionGraph(WidgetBlueprint, TEXT("RefreshScore"), {});
+			const FString ReturnError = CaptureError([NoReturn, On]() { UBlueprintToolset::SetFunctionFlags(NoReturn, On); });
+			TestTrue(TEXT("Refused on a function without a return value"), ReturnError.Contains(TEXT("exactly one value")));
+
+			UBlueprint* ActorBlueprint = CreateActorBlueprint();
+			UEdGraph* ActorGraph = UBlueprintToolset::AddFunctionGraph(ActorBlueprint, TEXT("GetScore"), {});
+			UBlueprintToolset::AddFunctionParam(ActorGraph, TEXT("ReturnValue"), TEXT("int"), false, {});
+			const FString ActorError = CaptureError([ActorGraph, On]() { UBlueprintToolset::SetFunctionFlags(ActorGraph, On); });
+			TestTrue(TEXT("Refused on an actor Blueprint, naming the interface"), ActorError.Contains(TEXT("NotifyFieldValueChanged")));
+			TestFalse(TEXT("Actor function is unchanged"), UBlueprintToolset::GetFunctionFlags(ActorGraph).bFieldNotify.Get(true));
 		});
 
 		It(TEXT("deprecation message round-trips alongside is_deprecated"), [this]()
