@@ -18,6 +18,7 @@
 #include "Misc/Guid.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopedCVar.h"
 #include "Recording/RecordingRetention.h"
 
 #if WITH_SCENECAPTURE_REALTIME_RECORDER
@@ -336,31 +337,8 @@ BEGIN_DEFINE_SPEC(FSceneCaptureRecordingSpec, "AIAssistant.Toolsets.SceneCapture
 		return {};
 	}
 
-	TOptional<int32> SavedSharedContextCVar;
-
-	void SetSharedContextCVar(int32 Value)
-	{
-		if (IConsoleVariable* const Var = IConsoleManager::Get().FindConsoleVariable(TEXT("RealtimeRecorder.Debug.TreatRHIAsSharedContext")))
-		{
-			if (!SavedSharedContextCVar.IsSet())
-			{
-				SavedSharedContextCVar = Var->GetInt();
-			}
-			Var->Set(Value, ECVF_SetByCode);
-		}
-	}
-
-	void RestoreSharedContextCVar()
-	{
-		if (SavedSharedContextCVar.IsSet())
-		{
-			if (IConsoleVariable* const Var = IConsoleManager::Get().FindConsoleVariable(TEXT("RealtimeRecorder.Debug.TreatRHIAsSharedContext")))
-			{
-				Var->Set(SavedSharedContextCVar.GetValue(), ECVF_SetByCode);
-			}
-			SavedSharedContextCVar.Reset();
-		}
-	}
+	TOptional<FScopedCVar<int32>> SharedContextOverride;
+	TOptional<FScopedCVar<int32>> MaxSessionsOverride;
 
 	TArray<FString> FindRecordingFiles(const FString& Pattern) const
 	{
@@ -392,7 +370,8 @@ void FSceneCaptureRecordingSpec::Define()
 
 	AfterEach([this]()
 	{
-		RestoreSharedContextCVar();
+		MaxSessionsOverride.Reset();
+		SharedContextOverride.Reset();
 		Recorder().ResetForTesting();
 		Recorder().SetHooksForTesting({});
 		Source.Reset();
@@ -429,15 +408,14 @@ void FSceneCaptureRecordingSpec::Define()
 
 	LatentIt("FallsBackToVP9WithoutAHardwareSession", FTimespan::FromSeconds(RecordingTimeoutSeconds + 5.0), [this](const FDoneDelegate& Done)
 	{
-		// One hardware session at a time, as where sessions share a context (Linux/Vulkan): the second recording finds none
-		// and must still record, on the CPU, where the toolset's ffmpeg H.264 backend used to take over.
-		SetSharedContextCVar(1);
+		// Limit the shared context to one hardware session so the second recording must fall back to VP9.
+		SharedContextOverride.Emplace(TEXT("RealtimeRecorder.Debug.TreatRHIAsSharedContext"), 1);
+		MaxSessionsOverride.Emplace(TEXT("RealtimeRecorder.MaxSharedContextHardwareSessions"), 1);
 		StartRecording(MakeOptions());
 		const FRecordingResultPtr Result = MakeRecordingResult();
 		Recorder().Record(MakeOptions(), 1.0f, Result.Get());
 		WaitUntil([Result]() { return Result->bIsComplete; }, RecordingTimeoutSeconds, [this, Result](bool bTimedOut)
 		{
-			RestoreSharedContextCVar();
 			TestFalse(TEXT("Timed out"), bTimedOut);
 			TestTrue(FString::Printf(TEXT("No error ('%s')"), *Result->Error), Result->Error.IsEmpty());
 			TestTrue(FString::Printf(TEXT("%d frames"), Result->Value.FrameCount), Result->Value.FrameCount > 0);
