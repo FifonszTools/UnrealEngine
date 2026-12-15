@@ -75,7 +75,7 @@ EStateTreeRunStatus FMassZoneGraphFindEscapeTarget::EnterState(FStateTreeExecuti
 	const FZoneGraphEscapeLaneAction* EscapeAction = DisturbanceAnnotation->GetEscapeAction(LaneLocation.LaneHandle);
 	if (!EscapeAction)
 	{
-		MASSBEHAVIOR_LOG(Warning, TEXT("Failed to find escape action for current lane %s."), *LaneLocation.LaneHandle.ToString());
+		MASSBEHAVIOR_LOG(Log, TEXT("Failed to find escape action for current lane %s."), *LaneLocation.LaneHandle.ToString());
 		return EStateTreeRunStatus::Failed;
 	}
 
