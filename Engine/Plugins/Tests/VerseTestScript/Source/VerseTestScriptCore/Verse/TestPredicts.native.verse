@@ -37,6 +37,7 @@ TestPredictsManagedObjects<public> := module:
         UnregisterFromPredicts<public><native>()<transacts>:void
         IsPredictsRegistered<public><native>()<transacts>:logic
         RelevancyFollowerCount<public><native>()<transacts>:int
+        GetClientSetObjectIDCount<public><native>()<transacts>:int
         Crash<public><native>()<predicts>:void
         SetYTo3<public><native>()<predicts>:void
         var Y<public><predicts><native>:int = 45
@@ -73,6 +74,13 @@ TestPredictsManagedObjects<public> := module:
     # while set, a client keeps its replica object when the object's handle ends, and the replica under the
     # object's next handle is that same object
     ClientKeepReplicaAcrossHandles<public><native>(Keep:logic)<transacts>:void
+    # while set, detaching a client replica removes it from IrisReplicas_Client without marking it garbage
+    ClientSkipMarkGarbageOnDetach<public><native>(Skip:logic)<transacts>:void
+    # while set, newly created client replicas get a dedicated non-package UObject outer
+    ClientUseDedicatedReplicaOuter<public><native>(UseOuter:logic)<transacts>:void
+    ClientMarkOuterAsGarbage<public><native>(Object:any)<transacts>:void
+    ClientRecordWeakWatch<public><native>(Object:any)<transacts>:void
+    ClientIsWeakWatchAlive<public><native>()<transacts>:logic
 
     # registers `FieldName` of `Obj`'s class with IVersePredictsModule::RegisterNativeReplicatedField,
     # and answers whether the module then finds a field under that name

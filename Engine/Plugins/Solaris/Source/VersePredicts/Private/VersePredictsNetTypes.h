@@ -752,6 +752,8 @@ namespace VersePredictsNet
 		TObjectPtr<UObject> Object;
 		/** What the last resolution of the header found. */
 		EPendingHeader Need{EPendingHeader::Missing};
+		/** Pass counter in which Need was last computed; 0 means unresolved. */
+		uint32 ResolvedPass{0};
 	};
 
 	/** A main payload's pending state, which commit makes live. Fields, functions and thunks exist only during commit. */
@@ -766,6 +768,8 @@ namespace VersePredictsNet
 		TArray<FPendingHeader> Headers;
 		/** The index in Headers of each resolved header whose Need is Missing, once. */
 		TArray<int32> MissingHeaders;
+		/** Incremented on each retry pass so ResolveAllPendingHeaders skips headers already resolved in this pass. */
+		uint32 ResolvePass{0};
 
 		TMap<FVersePredictsID, TMap<FAnsiString, FValueRef>> Fields;
 		TArray<TPair<FVersePredictsID, FPredictsCell::FFunc>> FuncCells;

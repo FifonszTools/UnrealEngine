@@ -89,12 +89,14 @@ public:
     void UnregisterFromPredicts() { VersePredicts().ServerUnregisterObject(this); }
     bool IsPredictsRegistered() const { return VersePredicts().IsObjectRegistered(this); }
     int64 RelevancyFollowerCount();
+    int64 GetClientSetObjectIDCount() const { return ClientSetObjectIDCount; }
 
     void Crash();
 
     void SetYTo3() { Y.Set(3, this); }
 
     bool bClientHandlerValid{true};
+    int64 ClientSetObjectIDCount{0};
 
     // Server: the clients whose Iris scope holds this object.
     TSet<FVersePredictsNode> RelevantForNode;

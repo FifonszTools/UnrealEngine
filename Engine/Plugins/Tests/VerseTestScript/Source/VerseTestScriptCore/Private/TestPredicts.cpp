@@ -77,12 +77,16 @@ static TArray<TFunction<void()>> DeferredClientIrisReplicaChanges;
 // A client normally gets a new object for each handle. A test can make it keep the object when a handle ends and
 // hand the same one out under the next handle, as a system that owns the object across handles would.
 static bool bClientKeepsReplicaAcrossHandles{false};
+static bool bClientSkipMarkGarbageOnDetach{false};
+static bool bClientUseDedicatedReplicaOuter{false};
+static TWeakObjectPtr<UObject> ClientWeakWatch;
 static TMap<FVersePredictsNode, TMap<TWeakObjectPtr<managed_with_net_relevancy>, FClientReplica>> KeptReplicas_Client;
 #if !WITH_ENGINE
 static managed_with_net_relevancy* NewClientObject(FVersePredictsNode Node)
 {
     TGuardValue<int32> NodeIDGuard{Verse::Predicts::Testing::NodeID, Node.Value};
-    return NewObject<managed_with_net_relevancy>();
+    UObject* Outer = bClientUseDedicatedReplicaOuter ? static_cast<UObject*>(NewObject<compatible_native_class>()) : GetTransientPackage();
+    return NewObject<managed_with_net_relevancy>(Outer);
 }
 
 static managed_with_net_relevancy* FindOrAddStableClientObject(FVersePredictsNode Node, int32 StableIndex)
@@ -197,7 +201,7 @@ void managed_with_net_relevancy::DestroyClientReplicaNow(FVersePredictsNode Node
         {
             KeptReplicas_Client.FindOrAdd(Node).Add(Removed->ReplicaOwner, MoveTemp(Removed));
         }
-        else
+        else if (!bClientSkipMarkGarbageOnDetach)
         {
             Removed->MarkAsGarbage();
         }
@@ -625,6 +629,9 @@ void Setup()
     bDeferClientIrisReplicaChanges = false;
     DeferredClientIrisReplicaChanges.Reset();
     bClientKeepsReplicaAcrossHandles = false;
+    bClientSkipMarkGarbageOnDetach = false;
+    bClientUseDedicatedReplicaOuter = false;
+    ClientWeakWatch.Reset();
     KeptReplicas_Client.Reset();
     RelevancyFollowers_Client.Reset();
     FuncListenerTestObjects_Server = {};
@@ -808,6 +815,10 @@ void Setup()
                 return nullptr;
             };
 
+            Handler.ClientSetObjectID = [](UObject* Obj, FVersePredictsManagedObjectClient&) {
+                ++CastChecked<managed_with_net_relevancy>(Obj)->ClientSetObjectIDCount;
+            };
+
             Handler.ClientIsObjectValid = [&](const UObject* Obj, FVersePredictsManagedObjectClient& Info) -> bool {
                 const managed_with_net_relevancy* Managed = CastChecked<managed_with_net_relevancy>(Obj);
                 if (!Managed->bClientHandlerValid)
@@ -930,6 +941,28 @@ void DeferIrisRetireNotifications(bool bDefer) { bDeferIrisRetireNotifications =
 void DeferClientIrisReplicaChanges(bool bDefer) { bDeferClientIrisReplicaChanges = bDefer; }
 
 void ClientKeepReplicaAcrossHandles(bool bKeep) { bClientKeepsReplicaAcrossHandles = bKeep; }
+
+void ClientSkipMarkGarbageOnDetach(bool bSkip) { bClientSkipMarkGarbageOnDetach = bSkip; }
+
+void ClientUseDedicatedReplicaOuter(bool bUseOuter) { bClientUseDedicatedReplicaOuter = bUseOuter; }
+
+void ClientMarkOuterAsGarbage(const FVerseValue& Object)
+{
+    UObject* Obj = Object.AsUObjectChecked();
+    UObject* Outer = Obj->GetOuter();
+    check(Outer && Outer != GetTransientPackage());
+    Outer->MarkAsGarbage();
+}
+
+void ClientRecordWeakWatch(const FVerseValue& Object)
+{
+    ClientWeakWatch = Object.AsUObjectChecked();
+}
+
+bool ClientIsWeakWatchAlive()
+{
+    return ClientWeakWatch.IsValid();
+}
 
 void ApplyDeferredClientIrisReplicaChanges()
 {

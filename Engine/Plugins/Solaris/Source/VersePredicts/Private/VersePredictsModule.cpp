@@ -2515,7 +2515,7 @@ static bool HasGarbageOuter(const UObject* Obj)
 {
 	for (const UObject* Outer = Obj->GetOuter(); Outer; Outer = Outer->GetOuter())
 	{
-		if (!::IsValid(Outer))
+		if (Outer->HasAnyFlags(RF_MirroredGarbage))
 		{
 			return true;
 		}
@@ -3257,7 +3257,7 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 	/** Includes world and handler validity. Never call during GC reference collection. */
 	bool IsObjectDestroyed(const UObject* Obj, const FPredictsCell::FObjectHeader* Header)
 	{
-		if (!::IsValid(Obj))
+		if (!::IsValid(Obj) || HasGarbageOuter(Obj))
 		{
 			return true;
 		}
@@ -3454,35 +3454,35 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 			return EPendingHeader::Irrelevant;
 		}
 
-		if (!IsObjectDestroyed(Node.FindObjectWithID(ObjectCellID), &Header))
-		{
-			Pending.Object = nullptr;
-			return EPendingHeader::Kept;
-		}
+		const FVersePredictsManagedObjectHandler* Handler = Node.Module.FindManagedObjectHandler(Header.ManagedContext);
+		check(!Header.ManagedContext || Handler);
+		UObject* ExistingObj = Node.FindObjectWithID(ObjectCellID);
 
-		if (Pending.Object)
+		if (!Handler || !Handler->ClientFindObjectWithID)
 		{
-			if (!IsObjectDestroyed(Pending.Object, &Header))
-			{
-				return EPendingHeader::Found;
-			}
+			check(!Handler || Handler->ClientSetObjectID);
 			Pending.Object = nullptr;
+			if (!IsObjectDestroyed(ExistingObj, &Header))
+			{
+				return EPendingHeader::Kept;
+			}
+
+			UObject* Outer = nullptr;
+			AVersePredictsClientConnection* Conn = nullptr;
+			if (!IsConnectionContextValid(Outer, Conn))
+			{
+				return EPendingHeader::Missing;
+			}
+
+			return ResolveClass(Header.ClassCellID) ? EPendingHeader::Shell : EPendingHeader::Missing;
 		}
 
 		UObject* Outer = nullptr;
 		AVersePredictsClientConnection* Conn = nullptr;
 		if (!IsConnectionContextValid(Outer, Conn))
 		{
+			Pending.Object = nullptr;
 			return EPendingHeader::Missing;
-		}
-
-		const FVersePredictsManagedObjectHandler* Handler = Node.Module.FindManagedObjectHandler(Header.ManagedContext);
-		check(!Header.ManagedContext || Handler);
-
-		if (!Handler || !Handler->ClientFindObjectWithID)
-		{
-			check(!Handler || Handler->ClientSetObjectID);
-			return ResolveClass(Header.ClassCellID) ? EPendingHeader::Shell : EPendingHeader::Missing;
 		}
 
 		TArray<uint8> EmptyManagedID;
@@ -3490,9 +3490,20 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 			Outer, Conn->GetNetConnection(), Node.NodeID,
 			FMemoryReader{Header.ManagedID ? *Header.ManagedID : EmptyManagedID}};
 		UObject* Obj = Handler->ClientFindObjectWithID(Info);
+		if (!Obj && ExistingObj && ExistingObj->IsFullNameStableForNetworking() && !IsObjectDestroyed(ExistingObj, &Header))
+		{
+			Pending.Object = nullptr;
+			return EPendingHeader::Kept;
+		}
 		if (IsObjectDestroyed(Obj, &Header))
 		{
+			Pending.Object = nullptr;
 			return EPendingHeader::Missing;
+		}
+		if (Obj == ExistingObj)
+		{
+			Pending.Object = nullptr;
+			return EPendingHeader::Kept;
 		}
 
 		Pending.Object = Obj;
@@ -3504,6 +3515,7 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 	{
 		FPendingHeader& Pending = PendingUpdate.Headers[HeaderIndex];
 		Pending.Need = ResolvePendingHeaderObject(Pending);
+		Pending.ResolvedPass = PendingUpdate.ResolvePass;
 		if (Pending.Need == EPendingHeader::Missing)
 		{
 			PendingUpdate.MissingHeaders.Add(HeaderIndex);
@@ -3513,6 +3525,7 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 
 	void RetryPendingHeaders()
 	{
+		++PendingUpdate.ResolvePass;
 		const TArray<int32> HeadersToResolve = MoveTemp(PendingUpdate.MissingHeaders);
 		for (int32 HeaderIndex : HeadersToResolve)
 		{
@@ -3530,6 +3543,10 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 
 		for (int32 HeaderIndex = 0; HeaderIndex < PendingUpdate.Headers.Num(); ++HeaderIndex)
 		{
+			if (PendingUpdate.Headers[HeaderIndex].ResolvedPass == PendingUpdate.ResolvePass)
+			{
+				continue;
+			}
 			ResolvePendingHeader(HeaderIndex);
 		}
 		return PendingUpdate.MissingHeaders.IsEmpty();
@@ -3707,7 +3724,7 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 		auto&& IsDismounted = [&DismountedMountPoints](const UObject* Obj)
 		{
 			return !DismountedMountPoints.IsEmpty() && ::IsValid(Obj)
-				&& (HasGarbageOuter(Obj) || IsInMountPoints(Obj, DismountedMountPoints) || IsInMountPoints(Obj->GetClass(), DismountedMountPoints));
+				&& (IsInMountPoints(Obj, DismountedMountPoints) || IsInMountPoints(Obj->GetClass(), DismountedMountPoints));
 		};
 
 		TArray<FVersePredictsID> DestroyedCellIDs;
@@ -3739,6 +3756,7 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 				{
 					Pending.Object = nullptr;
 					Pending.Need = EPendingHeader::Missing;
+					Pending.ResolvedPass = 0;
 					PendingUpdate.MissingHeaders.Add(HeaderIndex);
 				}
 			}
@@ -3762,6 +3780,24 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 		if (!DestroyedCellIDs.IsEmpty())
 		{
 			PREDICTS_LOG(Verbose, Node.NodeID, "removed %d destroyed object(s)", DestroyedCellIDs.Num());
+		}
+	}
+
+	void OnObjectsReenteringScope(TConstArrayView<FVersePredictsID> ObjectCellIDs)
+	{
+		for (FVersePredictsID ObjectCellID : ObjectCellIDs)
+		{
+			const FPredictsCell* ObjectCell = Node.Cells.Find(ObjectCellID);
+			if (!ObjectCell)
+			{
+				continue;
+			}
+			const FPredictsCell* HeaderCell =
+				ObjectCellID.Kind() == EPredictsKind::Object ? Node.Cells.Find(HeaderCellIDFrom(ObjectCellID)) : nullptr;
+			if (IsObjectDestroyed(ObjectCell->Object.Obj.Get(), HeaderCell ? &HeaderCell->ObjectHeader : nullptr))
+			{
+				UnbindObject(ObjectCellID);
+			}
 		}
 	}
 
@@ -6027,6 +6063,14 @@ void PredictsHooks::ClientResetOwnCircuitBreaker(FVersePredictsNode ClientNode)
 	if (IVersePredictsModule::FClientState* Client = GVersePredictsModule ? GVersePredictsModule->FindClient(ClientNode) : nullptr)
 	{
 		Client->ResetOwnCircuitBreaker();
+	}
+}
+
+void PredictsHooks::ClientOnObjectsReenteringScope(FVersePredictsNode ClientNode, TConstArrayView<FVersePredictsID> ObjectCellIDs)
+{
+	if (IVersePredictsModule::FClientState* Client = GVersePredictsModule ? GVersePredictsModule->FindClient(ClientNode) : nullptr)
+	{
+		Client->OnObjectsReenteringScope(ObjectCellIDs);
 	}
 }
 

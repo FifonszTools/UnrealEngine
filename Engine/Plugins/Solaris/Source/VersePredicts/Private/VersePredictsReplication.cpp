@@ -1398,7 +1398,7 @@ bool AVersePredictsClientConnection::ClientApplyOOBData(VersePredictsNet::FChunk
 
 	check(ClientObjectRelevancy);
 	FMemoryReader OOBReader{OOBData};
-	bool bAnyBecameRelevant = false;
+	TArray<FVersePredictsID, TInlineAllocator<16>> ReenteringCells;
 	while (!OOBReader.AtEnd())
 	{
 		FVersePredictsID CellID;
@@ -1406,7 +1406,10 @@ bool AVersePredictsClientConnection::ClientApplyOOBData(VersePredictsNet::FChunk
 		bool bRelevant = !CellID.IsDead();
 		CellID = CellID.ClearDead();
 		ClientObjectRelevancy->Set(CellID, bRelevant);
-		bAnyBecameRelevant |= bRelevant;
+		if (bRelevant)
+		{
+			ReenteringCells.Add(CellID);
+		}
 #if WITH_ENGINE
 		// Its field records wait for the state the server sends with its header when it is relevant again.
 		if (!bRelevant)
@@ -1418,8 +1421,13 @@ bool AVersePredictsClientConnection::ClientApplyOOBData(VersePredictsNet::FChunk
 #endif
 	}
 
+	if (!ReenteringCells.IsEmpty())
+	{
+		PredictsHooks::ClientOnObjectsReenteringScope(NodeID(), ReenteringCells);
+	}
+
 #if WITH_ENGINE
-	if (bAnyBecameRelevant)
+	if (!ReenteringCells.IsEmpty())
 	{
 		for (TPair<FVersePredictsID, TMap<uint32, FPendingField>>& Object : IrrelevantRefFields)
 		{

@@ -40,6 +40,8 @@ struct PredictsHooks
 	static void ClientOnServerRearm(FVersePredictsNode ClientNode, AVersePredictsClientConnection& Connection);
 	/** Client: the server didn't cut ClientNode off for its reported trip, so its circuit breaker reset is its own. */
 	static void ClientResetOwnCircuitBreaker(FVersePredictsNode ClientNode);
+	/** Client: unbinds any currently bound object re-entering scope that is already destroyed (including garbage outer). */
+	static void ClientOnObjectsReenteringScope(FVersePredictsNode ClientNode, TConstArrayView<FVersePredictsID> ObjectCellIDs);
 	static double ClientExecutionTimeRemaining(FVersePredictsNode ClientNode);
 	/** Whether World runs a vkedit session, where a network trip only logs. */
 	static bool IsVkEditWorld(const UWorld* World);
