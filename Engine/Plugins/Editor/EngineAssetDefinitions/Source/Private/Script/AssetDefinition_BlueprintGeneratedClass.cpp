@@ -27,6 +27,16 @@ FAssetOpenSupport UAssetDefinition_BlueprintGeneratedClass::GetAssetOpenSupport(
 	return FAssetOpenSupport(OpenSupportArgs.OpenMethod, OpenSupportArgs.OpenMethod == EAssetOpenMethod::View);
 }
 
+FText UAssetDefinition_BlueprintGeneratedClass::GetAssetItemDisplayName(const FAssetData& AssetData) const
+{
+	if (const TSharedPtr<IClassTypeActions> ClassTypeActions = GetClassTypeActions(AssetData).Pin())
+	{
+		return ClassTypeActions->GetAssetItemDisplayName(AssetData);
+	}
+
+	return FText::GetEmpty();
+}
+
 TWeakPtr<IClassTypeActions> UAssetDefinition_BlueprintGeneratedClass::GetClassTypeActions(const FAssetData& AssetData) const
 {
 	// Blueprints get the class type actions for their parent native class.

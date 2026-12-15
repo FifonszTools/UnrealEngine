@@ -27,4 +27,10 @@ public:
 
 	/** Optionally customizes the asset context menu built for classes derived from this type. Add, remove, or modify entries the host asset definition already added. */
 	virtual void CustomizeAssetContextMenu(FToolMenuSection& Section, const FAssetData& AssetData) const = 0;
+
+	/**
+	 * Optionally returns the name the Content Browser shows instead of the asset name. Can run off the game thread, so only read from AssetData.
+	 * Avoid overriding this when at all possible, see UAssetDefinition::GetAssetItemDisplayName.
+	 */
+	UE_INTERNAL virtual FText GetAssetItemDisplayName(const FAssetData& AssetData) const = 0;
 };

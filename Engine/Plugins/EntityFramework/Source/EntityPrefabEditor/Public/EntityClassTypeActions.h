@@ -5,6 +5,8 @@
 
 #include "IClassTypeActions.h"
 
+#define UE_API ENTITYPREFABEDITOR_API
+
 /**
  * Registered against the native entity class so that any BPGC derived from it (cooked prefabs)
  * can run custom behavior without changing the generic compiled Blueprint class.
@@ -16,8 +18,11 @@
 class FEntityClassTypeActions : public IClassTypeActions
 {
 public:
-	virtual UClass* GetSupportedClass() const override;
-	virtual TSharedPtr<SWidget> GetThumbnailOverlay(const FAssetData& AssetData) const override;
-	virtual EAssetCommandResult OpenAssets(const FAssetOpenArgs& OpenArgs) const override;
-	virtual void CustomizeAssetContextMenu(FToolMenuSection& Section, const FAssetData& AssetData) const override;
+	UE_INTERNAL UE_API virtual UClass* GetSupportedClass() const override;
+	UE_INTERNAL UE_API virtual TSharedPtr<SWidget> GetThumbnailOverlay(const FAssetData& AssetData) const override;
+	UE_INTERNAL UE_API virtual EAssetCommandResult OpenAssets(const FAssetOpenArgs& OpenArgs) const override;
+	UE_INTERNAL UE_API virtual void CustomizeAssetContextMenu(FToolMenuSection& Section, const FAssetData& AssetData) const override;
+	UE_INTERNAL UE_API virtual FText GetAssetItemDisplayName(const FAssetData& AssetData) const override;
 };
+
+#undef UE_API

@@ -15,6 +15,7 @@ namespace UnrealBuildTool.Rules
 			PublicDependencyModuleNames.AddRange(
 			new string[] {
 				"AdvancedPreviewScene",
+				"AssetTools",
 				"Component",  // EntityFramework/Component
 				"Core",
 				"CoreUObject",
@@ -47,7 +48,6 @@ namespace UnrealBuildTool.Rules
 				"AssetDefinition",
 				"AssetRegistry",
 				"SolarisEditor",
-				"AssetTools",
 				"Component",
 				"ContentBrowser",
 				"ContentBrowserData",

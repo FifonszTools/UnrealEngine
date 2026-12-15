@@ -7,6 +7,7 @@
 #include "Entity.h"
 #include "EntityPrefabEditor.h"
 #include "Misc/MessageDialog.h"
+#include "SceneGraphEditorUtil.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "ToolMenuSection.h"
 
@@ -41,7 +42,7 @@ EAssetCommandResult FEntityClassTypeActions::OpenAssets(const FAssetOpenArgs& Op
 		if (FailedAsset.IsInstanceOf(UBlueprintGeneratedClass::StaticClass()))
 		{
 			FMessageDialog::Open(EAppMsgType::Ok, FText::Format(
-				LOCTEXT("FailedToLoadEntityPrefab", "'{0}' could not be loaded."), FText::FromName(FailedAsset.AssetName)));
+				LOCTEXT("FailedToLoadEntityPrefab", "'{0}' could not be loaded."), GetAssetItemDisplayName(FailedAsset)));
 		}
 	}
 
@@ -56,6 +57,12 @@ void FEntityClassTypeActions::CustomizeAssetContextMenu(FToolMenuSection& Sectio
 	{
 		return Entry.Name == "BlueprintGeneratedClass_NewDerivedBlueprint" || Entry.Name == "NewDerivedBlueprintClass";
 	});
+}
+
+FText FEntityClassTypeActions::GetAssetItemDisplayName(const FAssetData& AssetData) const
+{
+	// Name only, since this can run off the game thread
+	return UE::SceneGraphEditorUtil::GetVerseClassDisplayNameText(AssetData.AssetName);
 }
 
 #undef LOCTEXT_NAMESPACE

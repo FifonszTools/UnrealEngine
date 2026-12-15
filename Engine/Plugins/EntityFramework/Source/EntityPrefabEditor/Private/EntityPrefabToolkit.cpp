@@ -33,6 +33,7 @@
 #include "LevelEditor.h"
 #include "LevelEntity.h"
 #include "SceneGraphEditorUIUtil.h"
+#include "SceneGraphEditorUtil.h"
 #include "AccessSpecifier/VerseAccessPreview.h"
 #include "AccessSpecifier/VerseAccessUtil.h"
 #include "SceneGraphUtil.h"
@@ -1385,6 +1386,27 @@ FText FEntityPrefabToolkit::GetTabSuffix() const
 	}
 
 	return bDirtyState ? LOCTEXT("TabSuffixAsterix", "*") : FBaseAssetToolkit::GetTabSuffix();
+}
+
+FText FEntityPrefabToolkit::GetToolkitName() const
+{
+	// Cooked prefabs are edited through their generated class
+	if (const UBlueprintGeneratedClass* GeneratedClass = Cast<UBlueprintGeneratedClass>(GetEditingObject()))
+	{
+		return UE::SceneGraphEditorUtil::GetVerseClassDisplayNameText(GeneratedClass);
+	}
+
+	return FBaseAssetToolkit::GetToolkitName();
+}
+
+FText FEntityPrefabToolkit::GetToolkitToolTipText() const
+{
+	if (Cast<UBlueprintGeneratedClass>(GetEditingObject()))
+	{
+		return FText::Format(LOCTEXT("CookedPrefabToolTip", "Asset: {0}"), GetToolkitName());
+	}
+
+	return FBaseAssetToolkit::GetToolkitToolTipText();
 }
 
 FName FEntityPrefabToolkit::GetToolkitFName() const

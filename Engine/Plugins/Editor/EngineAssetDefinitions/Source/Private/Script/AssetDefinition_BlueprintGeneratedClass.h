@@ -26,6 +26,8 @@ public:
 		return Categories;
 	}
 	virtual FAssetOpenSupport GetAssetOpenSupport(const FAssetOpenSupportArgs& OpenSupportArgs) const override;
+	UE_INTERNAL_OVERRIDE
+	virtual FText GetAssetItemDisplayName(const FAssetData& AssetData) const override;
 	// UAssetDefinition End
 
 	// UAssetDefinition_ClassTypeBase Implementation

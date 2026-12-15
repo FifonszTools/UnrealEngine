@@ -448,16 +448,12 @@ UClass* SEntityPrefabClassSettings::GetGeneratedClass() const
 
 FText SEntityPrefabClassSettings::GetPrefabName() const
 {
-	// A cooked prefab is edited through its generated class, which is the name the toolkit showed for it
 	if (const UEntityPrefab* Prefab = WeakPrefab.Get())
 	{
 		return FText::FromString(Prefab->GetName());
 	}
-	if (const UClass* GeneratedClass = WeakGeneratedClass.Get())
-	{
-		return FText::FromString(GeneratedClass->GetName());
-	}
-	return FText::GetEmpty();
+	// Cooked prefabs are edited through their generated class
+	return UE::SceneGraphEditorUtil::GetVerseClassDisplayNameText(WeakGeneratedClass.Get());
 }
 
 FText SEntityPrefabClassSettings::GetPrefabSuperclassName() const

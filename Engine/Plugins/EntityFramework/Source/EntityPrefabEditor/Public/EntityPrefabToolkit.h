@@ -147,6 +147,8 @@ public:
 	UE_API virtual TSharedPtr<FEditorViewportClient> CreateEditorViewportClient() const override;
 	UE_API virtual TSharedPtr<class FEditorViewportTabContent> CreateEditorViewportTabContent() const override;
 	UE_API virtual FText GetTabSuffix() const override;
+	UE_API virtual FText GetToolkitName() const override;
+	UE_API virtual FText GetToolkitToolTipText() const override;
 	UE_API virtual FName GetToolkitFName() const override;
 	/** Forces read-only (View) mode for a cooked prefab package or a bare generated class, regardless of the requested open method */
 	UE_API virtual EAssetOpenMethod GetOpenMethod() const override;

@@ -27,5 +27,11 @@ public:
 	virtual void CustomizeAssetContextMenu(FToolMenuSection& Section, const FAssetData& AssetData) const override
 	{
 	}
+
+	UE_INTERNAL_OVERRIDE
+	virtual FText GetAssetItemDisplayName(const FAssetData& AssetData) const override
+	{
+		return FText::GetEmpty();
+	}
 	// End IClassTypeActions implementation
 };
