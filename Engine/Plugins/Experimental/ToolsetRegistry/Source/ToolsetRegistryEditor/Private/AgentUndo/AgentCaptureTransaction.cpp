@@ -62,6 +62,24 @@ static constexpr EObjectFlags AgentIgnoredObjectFlags =
 // using what it took over, so the rollback keeps it whole.
 static constexpr EObjectFlags AgentTakenOverObjectFlags = RF_Transient | RF_WasLoaded;
 
+// An object created inside a transient outer belongs to that outer, whose
+// creator kept it out of the transaction: a level's Scene Graph actor spawns
+// transient and builds its root entity before it becomes persistent. The
+// rollback never destroys the outer, so it leaves what the outer holds too.
+// The package is not checked; the transient package holds ordinary objects.
+static bool IsInTransientOuter(const UObjectBase& Object)
+{
+	for (const UObject* Outer = Object.GetOuter(); Outer && !Outer->IsA<UPackage>();
+		Outer = Outer->GetOuter())
+	{
+		if (Outer->HasAnyFlags(RF_Transient))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 FAgentCreatedObjectTracker::FAgentCreatedObjectTracker(const UTransactor* InOwningBuffer)
 	: OwningBuffer(InOwningBuffer)
 {
@@ -91,7 +109,7 @@ void FAgentCreatedObjectTracker::NotifyUObjectCreated(const UObjectBase* Object,
 		return;
 	}
 	const UObject* CreatedObject = static_cast<const UObject*>(Object);
-	if (CreatedObject->HasAnyFlags(AgentIgnoredObjectFlags))
+	if (CreatedObject->HasAnyFlags(AgentIgnoredObjectFlags) || IsInTransientOuter(*CreatedObject))
 	{
 		return;
 	}

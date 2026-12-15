@@ -289,6 +289,50 @@ namespace UE::ToolsetRegistry
 				(void)TestTrue(TEXT("StoreEmpty"), Store->IsEmpty());
 			});
 
+			It(TEXT("keeps an object created inside an outer that was transient at the time"),
+				[this]
+			{
+				Buffer.Reset(NewObject<UAgentUndoTransBuffer>());
+				const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
+					Buffer.Get());
+				FAgentCreatedObjectTracker Tracker(Buffer.Get());
+				// Spawned the way a level's Scene Graph actor is: transient while it
+				// builds what it owns, then made transactional and persistent.
+				UAgentUndoTestObject* Outer = NewObject<UAgentUndoTestObject>(
+					GetTransientPackage(), NAME_None, RF_Transient);
+				UAgentUndoTestObject* Inner = NewObject<UAgentUndoTestObject>(
+					Outer, NAME_None, RF_Transactional);
+				Outer->SetFlags(RF_Transactional);
+				Outer->ClearFlags(RF_Transient);
+				Tracker.FlushTo(*Store);
+
+				TestTrue(TEXT("StoreEmpty"), Store->IsEmpty());
+
+				Store->RestoreAll();
+				TestTrue(TEXT("InnerAlive"), IsValid(Inner));
+				TestTrue(TEXT("InnerStillInOuter"), Inner->GetOuter() == Outer);
+			});
+
+			It(TEXT("tracks an object created inside an outer that was not transient"), [this]
+			{
+				UAgentUndoTestObject* Outer = NewObject<UAgentUndoTestObject>(
+					GetTransientPackage(), NAME_None, RF_Transactional);
+
+				Buffer.Reset(NewObject<UAgentUndoTransBuffer>());
+				const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
+					Buffer.Get());
+				FAgentCreatedObjectTracker Tracker(Buffer.Get());
+				UAgentUndoTestObject* Inner = NewObject<UAgentUndoTestObject>(
+					Outer, NAME_None, RF_Transactional);
+				Tracker.FlushTo(*Store);
+
+				TestEqual(TEXT("StoreNum"), Store->Num(), 1);
+
+				Store->RestoreAll();
+				TestFalse(TEXT("InnerDestroyed"), IsValid(Inner));
+				TestTrue(TEXT("OuterAlive"), IsValid(Outer));
+			});
+
 			It(TEXT("ignores objects that died before the flush"), [this]
 			{
 				Buffer.Reset(NewObject<UAgentUndoTransBuffer>());
