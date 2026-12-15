@@ -216,7 +216,7 @@ void FMetaSoundEditorNodeClassQuerySpec::Define()
 					TestEqual(TEXT("MinorVersion"), Divide->MinorVersion, Highest->Metadata.GetVersion().Minor);
 				}
 
-				const FMetaSoundNodeClassPins Pins = Subsystem->DescribeNodeClass(DivideName);
+				const FMetaSoundNodeClassPins Pins = UMetaSoundEditorSubsystem::DescribeNodeClass(DivideName);
 				if (TestEqual(TEXT("One input type per input"), Divide->InputTypeNames.Num(), Pins.Inputs.Num()))
 				{
 					for (int32 Index = 0; Index < Pins.Inputs.Num(); ++Index)
@@ -357,7 +357,7 @@ void FMetaSoundEditorNodeClassQuerySpec::Define()
 		It(TEXT("returns pins with the descriptions that tell same-typed inputs apart"), [this]()
 		{
 			FMetaSoundNodeClassPins Pins;
-			const FString Raised = CaptureErrors([this, &Pins]() { Pins = Subsystem->DescribeNodeClass(FMetasoundFrontendClassName(TEXT("UE"), TEXT("Divide"), TEXT("Float"))); });
+			const FString Raised = CaptureErrors([&Pins]() { Pins = UMetaSoundEditorSubsystem::DescribeNodeClass(FMetasoundFrontendClassName(TEXT("UE"), TEXT("Divide"), TEXT("Float"))); });
 			TestEqual(TEXT("Raised"), Raised, FString());
 			if (TestTrue(TEXT("At least two inputs"), Pins.Inputs.Num() >= 2))
 			{
@@ -381,7 +381,7 @@ void FMetaSoundEditorNodeClassQuerySpec::Define()
 
 			FMetaSoundNodeClassPins Pins;
 			Metasound::Editor::NodeClassesTestPrivate::FLogMessageCounter DataTypeErrors(TEXT("Data type is not registered"));
-			const FString Raised = CaptureErrors([this, &Pins, &CrossfadeName]() { Pins = Subsystem->DescribeNodeClass(CrossfadeName); });
+			const FString Raised = CaptureErrors([&Pins, &CrossfadeName]() { Pins = UMetaSoundEditorSubsystem::DescribeNodeClass(CrossfadeName); });
 			TestEqual(TEXT("Raised"), Raised, FString());
 			TestEqual(TEXT("Data type errors logged"), DataTypeErrors.GetNum(), 0);
 
@@ -409,7 +409,7 @@ void FMetaSoundEditorNodeClassQuerySpec::Define()
 
 		It(TEXT("lists no allowed types for a fixed-type class"), [this]()
 		{
-			const FMetaSoundNodeClassPins Pins = Subsystem->DescribeNodeClass(FMetasoundFrontendClassName(TEXT("UE"), TEXT("Sine"), TEXT("Audio")));
+			const FMetaSoundNodeClassPins Pins = UMetaSoundEditorSubsystem::DescribeNodeClass(FMetasoundFrontendClassName(TEXT("UE"), TEXT("Sine"), TEXT("Audio")));
 			TestFalse(TEXT("Has inputs"), Pins.Inputs.IsEmpty());
 			TestFalse(TEXT("Has outputs"), Pins.Outputs.IsEmpty());
 			for (const TArray<FMetaSoundNodeClassPin>* PinList : { &Pins.Inputs, &Pins.Outputs })
@@ -424,18 +424,18 @@ void FMetaSoundEditorNodeClassQuerySpec::Define()
 
 		It(TEXT("rejects an unregistered class"), [this]()
 		{
-			ExpectRaise(TEXT("DescribeNodeClass: No registered MetaSound class 'UE.NoSuchNode.'. FindNodeClasses lists the class names."), [this]() { Subsystem->DescribeNodeClass(FMetasoundFrontendClassName(TEXT("UE"), TEXT("NoSuchNode"))); });
+			ExpectRaise(TEXT("DescribeNodeClass: No registered MetaSound class 'UE.NoSuchNode.'. FindNodeClasses lists the class names."), []() { UMetaSoundEditorSubsystem::DescribeNodeClass(FMetasoundFrontendClassName(TEXT("UE"), TEXT("NoSuchNode"))); });
 		});
 
 		It(TEXT("rejects a suffix group's name"), [this]()
 		{
-			ExpectRaise(TEXT("DescribeNodeClass: No registered MetaSound class 'AudioMixer.Audio Mixer.'. FindNodeClasses lists the class names."), [this]() { Subsystem->DescribeNodeClass(FMetasoundFrontendClassName(TEXT("AudioMixer"), TEXT("Audio Mixer"))); });
+			ExpectRaise(TEXT("DescribeNodeClass: No registered MetaSound class 'AudioMixer.Audio Mixer.'. FindNodeClasses lists the class names."), []() { UMetaSoundEditorSubsystem::DescribeNodeClass(FMetasoundFrontendClassName(TEXT("AudioMixer"), TEXT("Audio Mixer"))); });
 		});
 
 		It(TEXT("rejects a call in restricted mode"), [this]()
 		{
 			GetEditorModule().SetRestrictedMode(true);
-			ExpectRaise(TEXT("DescribeNodeClass: Node classes are unavailable in restricted"), [this]() { Subsystem->DescribeNodeClass(FMetasoundFrontendClassName(TEXT("UE"), TEXT("Divide"), TEXT("Float"))); });
+			ExpectRaise(TEXT("DescribeNodeClass: Node classes are unavailable in restricted"), []() { UMetaSoundEditorSubsystem::DescribeNodeClass(FMetasoundFrontendClassName(TEXT("UE"), TEXT("Divide"), TEXT("Float"))); });
 		});
 	});
 }

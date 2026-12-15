@@ -140,7 +140,6 @@ BEGIN_DEFINE_SPEC(
 	// Taken before this spec first sets the CVar: its restores are SetByCode and would hide who set it at startup.
 	TOptional<bool> StartupValue;
 	uint32 StartupSetBy = 0;
-	UMetaSoundEditorSubsystem* Subsystem = nullptr;
 	bool bWasRestricted = false;
 
 	Metasound::Editor::IMetasoundEditorModule& GetEditorModule() const
@@ -209,9 +208,9 @@ BEGIN_DEFINE_SPEC(
 	FString DescribeAndCaptureError(FName InName)
 	{
 		FScopedScriptExceptionCapture Capture;
-		FScopedScriptExceptionCapture::CallWithinScriptContext([this, InName]()
+		FScopedScriptExceptionCapture::CallWithinScriptContext([InName]()
 		{
-			Subsystem->DescribeNodeClass(FMetasoundFrontendClassName(TEXT("Test"), InName));
+			UMetaSoundEditorSubsystem::DescribeNodeClass(FMetasoundFrontendClassName(TEXT("Test"), InName));
 		});
 		return Capture.GetCapturedMessage();
 	}
@@ -333,8 +332,6 @@ void FMetasoundEditorExperimentalNodesSpec::Define()
 			StartupSetBy = CVar->GetFlags() & ECVF_SetByMask;
 		}
 
-		Subsystem = GEditor ? GEditor->GetEditorSubsystem<UMetaSoundEditorSubsystem>() : nullptr;
-		TestNotNull(TEXT("Subsystem"), Subsystem);
 		bWasRestricted = GetEditorModule().IsRestrictedMode();
 		GetEditorModule().SetRestrictedMode(false);
 

@@ -998,7 +998,7 @@ namespace Metasound::Editor::SubsystemPrivate
 	PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
 }
 
-FMetaSoundNodeClassPins UMetaSoundEditorSubsystem::DescribeNodeClass(const FMetasoundFrontendClassName& ClassName) const
+FMetaSoundNodeClassPins UMetaSoundEditorSubsystem::DescribeNodeClass(const FMetasoundFrontendClassName& ClassName)
 {
 	using namespace Metasound::Editor;
 
@@ -1008,7 +1008,7 @@ FMetaSoundNodeClassPins UMetaSoundEditorSubsystem::DescribeNodeClass(const FMeta
 		return FMetaSoundNodeClassPins();
 	}
 
-	const TOptional<FMetasoundFrontendClass> Match = FindOrRegisterHighestClass(ClassName);
+	const TOptional<FMetasoundFrontendClass> Match = GetConstChecked().FindOrRegisterHighestClass(ClassName);
 	// A gated class reads as unknown, so scripts can't find it this way either.
 	if (!Match.IsSet() || !Metasound::Frontend::IsNodeClassOffered(Match->Metadata.GetAccessFlags()))
 	{

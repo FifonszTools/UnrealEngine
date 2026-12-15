@@ -170,7 +170,7 @@ public:
 	 *
 	 * Every term must match the class name, display name, description, keywords or category. An exact name ranks
 	 * first. Ties rank UE before Experimental, then sort by class name. Completes late and fails as
-	 * GetAllNodeClasses does.
+	 * GetAllNodeClasses does. Poll the result's is_complete property, or bind on_completed.
 	 *
 	 * @param Pattern Whitespace-separated terms. Empty matches all.
 	 * @param Inputs Keep classes with these input types. Entries AND; "|" ORs within one, e.g. ["Audio", "Float|Int32"].
@@ -190,7 +190,7 @@ public:
 	 * when no class has that name, and in restricted (preset-only) mode.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Discovery")
-	UE_API FMetaSoundNodeClassPins DescribeNodeClass(const FMetasoundFrontendClassName& ClassName) const;
+	static UE_API FMetaSoundNodeClassPins DescribeNodeClass(const FMetasoundFrontendClassName& ClassName);
 
 	/**
 	 * Returns the data types a graph input, output or variable can use, sorted by name. Array types are not listed.
@@ -304,7 +304,10 @@ public:
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API TArray<FMetaSoundGraphMember> GetGraphOutputs(UObject* MetaSound);
 
-	/** Variables of PageName's graph. Raises if the MetaSound has no graph for PageName. */
+	/**
+	 * Variables of PageName's graph. Variables belong to a page, unlike graph inputs and outputs. Raises if the
+	 * MetaSound has no graph for PageName.
+	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API TArray<FMetaSoundGraphMember> GetGraphVariables(UObject* MetaSound, FName PageName);
 
@@ -359,8 +362,9 @@ public:
 	static UE_API FMetaSoundGraphMember CreateGraphVariable(UObject* MetaSound, FName PageName, FName VariableName, FName DataTypeName);
 
 	/**
-	 * Removes variable VariableName from PageName's graph, with its Get and Set nodes and their edges, as the Members
-	 * panel does. Other pages keep their copy. Raises if the page has no variable VariableName.
+	 * Removes variable VariableName from PageName's graph, as the Members panel does. Also removes its Get,
+	 * GetDelayed, Set and InitVariable nodes and their edges. Other pages keep their copy. Raises if the page has no
+	 * variable VariableName.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API void RemoveGraphVariable(UObject* MetaSound, FName PageName, FName VariableName);
@@ -839,8 +843,8 @@ public:
 	 * read a non-constructor output, or the edge would make a loop. Also raises if FromNode is a graph input's own
 	 * node. Connect from a node AddGraphInputNode returns instead.
 	 *
-	 * @param FromPin None picks the node's only output.
-	 * @param ToPin None picks the node's only input, as on a graph output node.
+	 * @param FromPin Must name an output, even on a node with one. Raises if empty, listing the node's outputs.
+	 * @param ToPin Must name an input, even on a node with one. Raises if empty, listing the node's inputs.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API void ConnectNodes(UObject* MetaSound, FName PageName, const FString& FromNode, FName FromPin, const FString& ToNode, FName ToPin);
@@ -849,7 +853,7 @@ public:
 	 * Removes the edge into ToNode's input ToPin on PageName. An input has at most one edge. Raises if the node or
 	 * pin is missing, or no edge connects the input.
 	 *
-	 * @param ToPin None picks the node's only input.
+	 * @param ToPin Must name an input, even on a node with one. Raises if empty, listing the node's inputs.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API void DisconnectNodes(UObject* MetaSound, FName PageName, const FString& ToNode, FName ToPin);
@@ -859,6 +863,7 @@ public:
 	 * input is missing, or Value can't be read as the input's data type. Also raises on a data type that takes no
 	 * value, such as Audio. Raises on an enum value the enum doesn't define.
 	 *
+	 * @param PinName Must name an input, even on a node with one. Raises if empty, listing the node's inputs.
 	 * @param Value As FMetaSoundNodeInstancePin::Value reads back. Empty stores an empty string on a String input and raises on others.
 	 *              An enum takes an entry name from GetDataTypeInfo or its integer value.
 	 */
@@ -868,6 +873,8 @@ public:
 	/**
 	 * Removes the value Node stores for its input PinName on PageName, so the class default applies. Raises if the
 	 * node or input is missing, or the node stores no value for the input.
+	 *
+	 * @param PinName Must name an input, even on a node with one. Raises if empty, listing the node's inputs.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API void RemoveNodeInputDefault(UObject* MetaSound, FName PageName, const FString& Node, FName PinName);

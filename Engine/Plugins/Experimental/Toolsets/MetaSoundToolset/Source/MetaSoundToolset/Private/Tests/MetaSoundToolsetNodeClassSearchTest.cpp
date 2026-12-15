@@ -136,7 +136,7 @@ void FMetaSoundToolsetNodeClassSearchSpec::Define()
 				TestEqual(TEXT("Name is prefix and suffix"), ClassName.Name.ToString(), FString::Printf(TEXT("Audio Mixer %s"), *Mixers->Suffixes[Index]));
 
 				FMetaSoundNodeClassPins Pins;
-				const FString Raised = CaptureErrors([this, &Pins, &ClassName]() { Pins = Subsystem->DescribeNodeClass(ClassName); });
+				const FString Raised = CaptureErrors([&Pins, &ClassName]() { Pins = UMetaSoundEditorSubsystem::DescribeNodeClass(ClassName); });
 				TestEqual(*FString::Printf(TEXT("'%s' describes without raising"), *ClassName.ToString()), Raised, FString());
 				TestFalse(*FString::Printf(TEXT("'%s' has inputs"), *ClassName.ToString()), Pins.Inputs.IsEmpty());
 			}

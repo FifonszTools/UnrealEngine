@@ -1173,7 +1173,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			}
 			const FMetaSoundNodeInstance Sine = AddNode();
 			const FMetaSoundNodeInstance Gain = AddGraphInputNode(InputName);
-			Connect(Gain.Ref, NAME_None, Sine.Ref, "Frequency");
+			Connect(Gain.Ref, "Value", Sine.Ref, "Frequency");
 			AssetBase->GetModifyContext().Reset();
 
 			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::RemoveGraphInput(MetaSound.Get(), InputName); });
@@ -1284,7 +1284,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			FMetaSoundNodeInstance Set;
 			ExpectNoRaise([this, &Get]() { Get = UMetaSoundEditorSubsystem::AddVariableGetNode(MetaSound.Get(), DefaultPage, "Pitch"); });
 			ExpectNoRaise([this, &Set]() { Set = UMetaSoundEditorSubsystem::AddVariableSetNode(MetaSound.Get(), DefaultPage, "Pitch"); });
-			Connect(Get.Ref, NAME_None, Sine.Ref, "Frequency");
+			Connect(Get.Ref, "Value", Sine.Ref, "Frequency");
 			AssetBase->GetModifyContext().Reset();
 
 			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::RemoveGraphVariable(MetaSound.Get(), DefaultPage, "Pitch"); });
@@ -2299,7 +2299,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 		{
 			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
 			const FMetaSoundNodeInstance Sine = AddNode();
-			Connect(InputNode.Ref, NAME_None, Sine.Ref, "Frequency");
+			Connect(InputNode.Ref, "Value", Sine.Ref, "Frequency");
 			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::AddGraphPage(MetaSound.Get(), LowPage); });
 
 			FMetaSoundDataTypeChange Change;
@@ -2318,7 +2318,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 		It(TEXT("SetGraphOutputDataType returns the output and the edge it dropped"), [this]()
 		{
 			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
-			Connect(InputNode.Ref, NAME_None, TEXT("Level"), NAME_None);
+			Connect(InputNode.Ref, "Value", TEXT("Level"), "Level");
 
 			FMetaSoundDataTypeChange Change;
 			ExpectNoRaise([this, &Change]() { Change = UMetaSoundEditorSubsystem::SetGraphOutputDataType(MetaSound.Get(), "Level", "Int32"); });
@@ -2358,7 +2358,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 		{
 			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
 			const FMetaSoundNodeInstance Sine = AddNode();
-			Connect(InputNode.Ref, NAME_None, Sine.Ref, "Frequency");
+			Connect(InputNode.Ref, "Value", Sine.Ref, "Frequency");
 
 			FMetaSoundDataTypeChange Change;
 			ExpectNoRaise([this, &Change]() { Change = UMetaSoundEditorSubsystem::SetGraphInputDataType(MetaSound.Get(), InputName, "Float"); });
@@ -3225,7 +3225,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 		{
 			const FMetaSoundNodeInstance Sine = AddNode();
 			ExpectNoRaise([this, &Sine]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, Sine.Ref, "Phase Offset", TEXT("90")); });
-			Connect(AddGraphInputNode(InputName).Ref, NAME_None, Sine.Ref, "Frequency");
+			Connect(AddGraphInputNode(InputName).Ref, "Value", Sine.Ref, "Frequency");
 
 			const FMetaSoundNodeInstancePins Pins = GetNodePins(Sine.Ref);
 			const FMetaSoundNodeInstancePin* Frequency = FindPin(Pins.Inputs, "Frequency");
@@ -3253,7 +3253,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 		{
 			const FMetaSoundNodeInstance Sine = AddNode();
 			const FMetaSoundNodeInstance Gain = AddGraphInputNode(InputName);
-			Connect(Gain.Ref, NAME_None, Sine.Ref, "Frequency");
+			Connect(Gain.Ref, "Value", Sine.Ref, "Frequency");
 			const TArray<FMetaSoundGraphEdge> Edges = GetEdges();
 			const FMetaSoundGraphEdge* Edge = Edges.FindByPredicate([&Sine](const FMetaSoundGraphEdge& Candidate) { return Candidate.ToNode == Sine.Ref; });
 			if (TestNotNull(TEXT("Edge"), Edge))
@@ -3290,8 +3290,8 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			const FMetaSoundNodeInstance First = AddNode();
 			const FMetaSoundNodeInstance Second = AddNode();
 			const FMetaSoundNodeInstance Target = AddNode();
-			Connect(First.Ref, NAME_None, Target.Ref, "Modulation");
-			Connect(Second.Ref, NAME_None, Target.Ref, "Modulation");
+			Connect(First.Ref, "Audio", Target.Ref, "Modulation");
+			Connect(Second.Ref, "Audio", Target.Ref, "Modulation");
 			const TArray<FMetaSoundGraphEdge> Edges = GetEdges().FilterByPredicate([&Target](const FMetaSoundGraphEdge& Edge) { return Edge.ToNode == Target.Ref; });
 			if (TestEqual(TEXT("Edges into the target"), Edges.Num(), 1))
 			{
@@ -3310,7 +3310,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			const FMetaSoundNodeInstance Gain = AddGraphInputNode(InputName);
 			AssetBase->GetModifyContext().Reset();
 
-			Connect(Gain.Ref, NAME_None, Sine.Ref, "Frequency");
+			Connect(Gain.Ref, "Value", Sine.Ref, "Frequency");
 			const TSet<FGuid>& Modified = AssetBase->GetConstModifyContext().GetNodeIDsModified();
 			TestTrue(TEXT("Target modified"), Modified.Contains(Sine.NodeID));
 			TestTrue(TEXT("Source modified"), Modified.Contains(Gain.NodeID));
@@ -3325,7 +3325,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 				return;
 			}
 			const FMetaSoundNodeInstance Gain = AddGraphInputNode(InputName);
-			Connect(Gain.Ref, NAME_None, Sine.Ref, "Frequency");
+			Connect(Gain.Ref, "Value", Sine.Ref, "Frequency");
 			AssetBase->GetModifyContext().Reset();
 
 			ExpectNoRaise([this, &Sine]() { UMetaSoundEditorSubsystem::RemoveNode(MetaSound.Get(), DefaultPage, Sine.Ref); });
@@ -3337,39 +3337,79 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			const FMetaSoundNodeInstance Sine = AddNode();
 			const FMetaSoundNodeInstance Gain = AddGraphInputNode(InputName);
 			ExpectRaise(FString::Printf(TEXT("'%s' has no input 'Freq'. Inputs: "), *Sine.Ref),
-				[this, &Sine, &Gain]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, Gain.Ref, NAME_None, Sine.Ref, "Freq"); });
+				[this, &Sine, &Gain]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, Gain.Ref, "Value", Sine.Ref, "Freq"); });
 		});
 
-		It(TEXT("ConnectNodes raises on a None pin when the node has several"), [this]()
+		It(TEXT("ConnectNodes raises on an empty pin when the node has several"), [this]()
 		{
 			const FMetaSoundNodeInstance Sine = AddNode();
 			const FMetaSoundNodeInstance Gain = AddGraphInputNode(InputName);
-			ExpectRaise(FString::Printf(TEXT("'%s' has "), *Sine.Ref),
-				[this, &Sine, &Gain]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, Gain.Ref, NAME_None, Sine.Ref, NAME_None); });
+			ExpectRaise(FString::Printf(TEXT("ConnectNodes: ToPin can't be empty. Name a pin of '%s'. Inputs: "), *Sine.Ref),
+				[this, &Sine, &Gain]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, Gain.Ref, "Value", Sine.Ref, NAME_None); });
+		});
+
+		It(TEXT("ConnectNodes raises on an empty FromPin when the node has one output"), [this]()
+		{
+			const FMetaSoundNodeInstance Sine = AddNode();
+			const FMetaSoundNodeInstance Gain = AddGraphInputNode(InputName);
+			ExpectRaise(FString::Printf(TEXT("ConnectNodes: FromPin can't be empty. Name a pin of '%s'. Outputs: 'Value' (Float)"), *Gain.Ref),
+				[this, &Sine, &Gain]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, Gain.Ref, NAME_None, Sine.Ref, "Frequency"); });
+			TestFalse(TEXT("No edge added"), HasEdge(Gain.Ref, Sine.Ref));
+		});
+
+		It(TEXT("ConnectNodes raises on an empty ToPin when the node has one input"), [this]()
+		{
+			const FMetaSoundNodeInstance Gain = AddGraphInputNode(InputName);
+			ExpectRaise(TEXT("ConnectNodes: ToPin can't be empty. Name a pin of 'Level'. Inputs: 'Level' (Float)"),
+				[this, &Gain]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, Gain.Ref, "Value", TEXT("Level"), NAME_None); });
+			TestFalse(TEXT("No edge added"), HasEdge(Gain.Ref, TEXT("Level")));
+		});
+
+		It(TEXT("DisconnectNodes raises on an empty ToPin when the node has one input"), [this]()
+		{
+			const FMetaSoundNodeInstance Gain = AddGraphInputNode(InputName);
+			Connect(Gain.Ref, "Value", TEXT("Level"), "Level");
+			ExpectRaise(TEXT("DisconnectNodes: ToPin can't be empty. Name a pin of 'Level'. Inputs: 'Level' (Float)"),
+				[this]() { UMetaSoundEditorSubsystem::DisconnectNodes(MetaSound.Get(), DefaultPage, TEXT("Level"), NAME_None); });
+			TestTrue(TEXT("Edge kept"), HasEdge(Gain.Ref, TEXT("Level")));
+		});
+
+		It(TEXT("SetNodeInputDefault and RemoveNodeInputDefault raise on an empty PinName when the node has one input"), [this]()
+		{
+			ExpectRaise(TEXT("SetNodeInputDefault: PinName can't be empty. Name a pin of 'Level'. Inputs: 'Level' (Float)"),
+				[this]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, TEXT("Level"), NAME_None, TEXT("0.5")); });
+			const FMetaSoundNodeInstancePins Unset = GetNodePins(TEXT("Level"));
+			TestTrue(TEXT("No value stored"), Unset.Inputs.Num() == 1 && !Unset.Inputs[0].bHasValue);
+
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, TEXT("Level"), "Level", TEXT("0.5")); });
+			ExpectRaise(TEXT("RemoveNodeInputDefault: PinName can't be empty. Name a pin of 'Level'. Inputs: 'Level' (Float)"),
+				[this]() { UMetaSoundEditorSubsystem::RemoveNodeInputDefault(MetaSound.Get(), DefaultPage, TEXT("Level"), NAME_None); });
+			const FMetaSoundNodeInstancePins Stored = GetNodePins(TEXT("Level"));
+			TestTrue(TEXT("Value kept"), Stored.Inputs.Num() == 1 && Stored.Inputs[0].bHasValue);
 		});
 
 		It(TEXT("ConnectNodes raises on mismatched data types"), [this]()
 		{
 			const FMetaSoundNodeInstance Sine = AddNode();
 			ExpectRaise(FString::Printf(TEXT("Can't connect '%s' output 'Audio' (Audio) to 'Level' input 'Level' (Float)"), *Sine.Ref),
-				[this, &Sine]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, Sine.Ref, NAME_None, TEXT("Level"), NAME_None); });
+				[this, &Sine]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, Sine.Ref, "Audio", TEXT("Level"), "Level"); });
 		});
 
 		It(TEXT("ConnectNodes raises on an edge that would make a loop"), [this]()
 		{
 			const FMetaSoundNodeInstance First = AddNode();
 			const FMetaSoundNodeInstance Second = AddNode();
-			Connect(First.Ref, NAME_None, Second.Ref, "Modulation");
+			Connect(First.Ref, "Audio", Second.Ref, "Modulation");
 			ExpectRaise(TEXT("would make a loop"),
-				[this, &First, &Second]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, Second.Ref, NAME_None, First.Ref, "Modulation"); });
+				[this, &First, &Second]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, Second.Ref, "Audio", First.Ref, "Modulation"); });
 			ExpectRaise(FString::Printf(TEXT("'%s' can't feed its own input"), *First.Ref),
-				[this, &First]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, First.Ref, NAME_None, First.Ref, "Modulation"); });
+				[this, &First]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, First.Ref, "Audio", First.Ref, "Modulation"); });
 		});
 
 		It(TEXT("DisconnectNodes removes the input's edge"), [this]()
 		{
 			const FMetaSoundNodeInstance Sine = AddNode();
-			Connect(AddGraphInputNode(InputName).Ref, NAME_None, Sine.Ref, "Frequency");
+			Connect(AddGraphInputNode(InputName).Ref, "Value", Sine.Ref, "Frequency");
 			ExpectNoRaise([this, &Sine]() { UMetaSoundEditorSubsystem::DisconnectNodes(MetaSound.Get(), DefaultPage, Sine.Ref, "Frequency"); });
 			const FMetaSoundNodeInstancePins Pins = GetNodePins(Sine.Ref);
 			const FMetaSoundNodeInstancePin* Frequency = FindPin(Pins.Inputs, "Frequency");
@@ -3455,7 +3495,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			AssetBuilder().AddGraphOutputNode("Label", "String", FMetasoundFrontendLiteral(), Result);
 			TestEqual(TEXT("Added the string output"), Result, EMetaSoundBuilderResult::Succeeded);
 
-			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, TEXT("Label"), NAME_None, FString()); });
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, TEXT("Label"), "Label", FString()); });
 			const FMetaSoundNodeInstancePins Pins = GetNodePins(TEXT("Label"));
 			const FMetaSoundNodeInstancePin* Label = Pins.Inputs.IsEmpty() ? nullptr : &Pins.Inputs[0];
 			TestTrue(TEXT("Empty string stored"), Label && Label->bHasValue && Label->Value.IsEmpty());
@@ -3561,8 +3601,8 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 		It(TEXT("pin functions skip the pins the editor doesn't draw"), [this]()
 		{
 			TestEqual(TEXT("Graph input node lists no inputs"), GetNodePins(InputName.ToString()).Inputs.Num(), 0);
-			ExpectRaise(TEXT("'Gain' has 0 inputs, so the pin name can't be None"),
-				[this]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, TEXT("Gain"), NAME_None, TEXT("0.5")); });
+			ExpectRaise(TEXT("'Gain' has no input 'Gain'. Inputs: (none)"),
+				[this]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, TEXT("Gain"), InputName, TEXT("0.5")); });
 		});
 
 		It(TEXT("AddNode raises on the MetaSound's own class"), [this]()
@@ -3617,7 +3657,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			const FString Expected = TEXT("is a preset; its graph is rebuilt from its parent, so it can't be edited");
 			ExpectRaise(Expected, [this]() { UMetaSoundEditorSubsystem::AddNode(Preset.Get(), DefaultPage, SineClass); });
 			ExpectRaise(Expected, [this]() { UMetaSoundEditorSubsystem::RemoveNode(Preset.Get(), DefaultPage, TEXT("Gain")); });
-			ExpectRaise(Expected, [this]() { UMetaSoundEditorSubsystem::DisconnectNodes(Preset.Get(), DefaultPage, TEXT("Level"), NAME_None); });
+			ExpectRaise(Expected, [this]() { UMetaSoundEditorSubsystem::DisconnectNodes(Preset.Get(), DefaultPage, TEXT("Level"), "Level"); });
 		});
 
 		It(TEXT("edits raise on a read-only MetaSound, reads don't"), [this]()
@@ -3742,7 +3782,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 		{
 			const FMetaSoundNodeInstance Sine = AddNode();
 			ExpectRaise(TEXT("ConnectNodes: 'Gain' is the node of graph input 'Gain', which the editor doesn't draw. Call AddGraphInputNode"),
-				[this, &Sine]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, InputName.ToString(), NAME_None, Sine.Ref, "Frequency"); });
+				[this, &Sine]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, InputName.ToString(), InputName, Sine.Ref, "Frequency"); });
 			const FMetaSoundNodeInstancePins Pins = GetNodePins(Sine.Ref);
 			const FMetaSoundNodeInstancePin* Frequency = FindPin(Pins.Inputs, "Frequency");
 			TestTrue(TEXT("Frequency left unconnected"), Frequency && !Frequency->bIsConnected);
@@ -3785,8 +3825,8 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			const FMetaSoundNodeInstancePins Pins = GetNodePins(Get.Ref);
 			TestEqual(TEXT("No inputs listed"), Pins.Inputs.Num(), 0);
 			TestEqual(TEXT("Only the value output listed"), Pins.Outputs.Num(), 1);
-			ExpectRaise(FString::Printf(TEXT("'%s' has 0 inputs, so the pin name can't be None"), *Get.Ref),
-				[this, &Get]() { UMetaSoundEditorSubsystem::DisconnectNodes(MetaSound.Get(), DefaultPage, Get.Ref, NAME_None); });
+			ExpectRaise(FString::Printf(TEXT("'%s' has no input 'Variable'. Inputs: (none)"), *Get.Ref),
+				[this, &Get]() { UMetaSoundEditorSubsystem::DisconnectNodes(MetaSound.Get(), DefaultPage, Get.Ref, "Variable"); });
 		});
 
 		It(TEXT("AddVariableGetDelayedNode adds a Get Delayed node named after its variable"), [this, VariableName]()
@@ -5266,7 +5306,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			SetDefault(LowPage, 2.0f);
 			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
 			const FMetaSoundNodeInstance Sine = AddNode();
-			Connect(InputNode.Ref, NAME_None, Sine.Ref, "Frequency");
+			Connect(InputNode.Ref, "Value", Sine.Ref, "Frequency");
 			const FGuid MemberNodeID = AssetBuilder().GetConstBuilder().FindGraphInput(InputName)->NodeID;
 
 			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), InputName, "Volume"); });
@@ -5296,7 +5336,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 		It(TEXT("SetGraphOutputName renames the output and keeps its edge"), [this]()
 		{
 			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
-			Connect(InputNode.Ref, NAME_None, TEXT("Level"), NAME_None);
+			Connect(InputNode.Ref, "Value", TEXT("Level"), "Level");
 			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphOutputName(MetaSound.Get(), "Level", "Loudness"); });
 			TestFalse(TEXT("Old name gone"), HasMember(UMetaSoundEditorSubsystem::GetGraphOutputs(MetaSound.Get()), "Level"));
 			TestTrue(TEXT("New name listed"), HasMember(UMetaSoundEditorSubsystem::GetGraphOutputs(MetaSound.Get()), "Loudness"));
@@ -5439,7 +5479,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			constexpr bool bIsConstructorOutput = true;
 			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphOutput(MetaSound.Get(), "Steps", "Int32", bIsConstructorOutput); });
 			const FMetaSoundNodeInstance SeedNode = AddGraphInputNode("Seed");
-			Connect(SeedNode.Ref, NAME_None, TEXT("Steps"), NAME_None);
+			Connect(SeedNode.Ref, "Value", TEXT("Steps"), "Steps");
 			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::AddGraphPage(MetaSound.Get(), LowPage); });
 
 			TArray<FMetaSoundPageEdges> Dropped;
@@ -5456,7 +5496,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 		It(TEXT("SetGraphOutputIsConstructor True drops an edge from a non-constructor"), [this]()
 		{
 			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
-			Connect(InputNode.Ref, NAME_None, TEXT("Level"), NAME_None);
+			Connect(InputNode.Ref, "Value", TEXT("Level"), "Level");
 			TArray<FMetaSoundPageEdges> Dropped;
 			ExpectNoRaise([this, &Dropped]() { Dropped = UMetaSoundEditorSubsystem::SetGraphOutputIsConstructor(MetaSound.Get(), "Level", true); });
 			if (TestEqual(TEXT("Pages with dropped edges"), Dropped.Num(), 1))
@@ -5483,7 +5523,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			constexpr bool bIsConstructorOutput = true;
 			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphOutput(MetaSound.Get(), "Steps", "Int32", bIsConstructorOutput); });
 			const FMetaSoundNodeInstance SeedNode = AddGraphInputNode("Seed");
-			Connect(SeedNode.Ref, NAME_None, TEXT("Steps"), NAME_None);
+			Connect(SeedNode.Ref, "Value", TEXT("Steps"), "Steps");
 			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputIsConstructor(MetaSound.Get(), "Seed", false); });
 			Undo();
 			TestTrue(TEXT("Constructor after undo"), ReadInput("Seed").bIsConstructor);
@@ -5594,7 +5634,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 		It(TEXT("RemoveGraphOutputNode takes an output's node off the canvas and drops its edges"), [this]()
 		{
 			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
-			Connect(InputNode.Ref, NAME_None, TEXT("Level"), NAME_None);
+			Connect(InputNode.Ref, "Value", TEXT("Level"), "Level");
 			const FMetaSoundNodeInstance Level = ReadNode(AssetBuilder().GetConstBuilder().FindGraphOutputNode("Level")->GetID());
 			TestTrue(TEXT("Placed before"), Level.bHasLocation);
 
@@ -5619,7 +5659,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 		It(TEXT("output node edits undo in one step"), [this]()
 		{
 			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
-			Connect(InputNode.Ref, NAME_None, TEXT("Level"), NAME_None);
+			Connect(InputNode.Ref, "Value", TEXT("Level"), "Level");
 			const FGuid LevelID = AssetBuilder().GetConstBuilder().FindGraphOutputNode("Level")->GetID();
 			RemoveGraphOutputNode("Level");
 			Undo();
@@ -5800,7 +5840,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			FMetaSoundNodeInstance Gain;
 			TestReregisters(TEXT("AddNode"), [this, &Sine]() { Sine = AddNode(); });
 			TestReregisters(TEXT("AddGraphInputNode"), [this, &Gain]() { Gain = AddGraphInputNode(InputName); });
-			TestReregisters(TEXT("ConnectNodes"), [this, &Gain, &Sine]() { Connect(Gain.Ref, NAME_None, Sine.Ref, "Frequency"); });
+			TestReregisters(TEXT("ConnectNodes"), [this, &Gain, &Sine]() { Connect(Gain.Ref, "Value", Sine.Ref, "Frequency"); });
 			TestReregisters(TEXT("DisconnectNodes"), [this, &Sine]()
 			{
 				ExpectNoRaise([this, &Sine]() { UMetaSoundEditorSubsystem::DisconnectNodes(MetaSound.Get(), DefaultPage, Sine.Ref, "Frequency"); });

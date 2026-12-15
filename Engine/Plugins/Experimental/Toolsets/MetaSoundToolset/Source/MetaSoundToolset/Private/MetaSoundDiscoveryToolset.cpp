@@ -38,7 +38,7 @@ UMetaSoundNodeClassSearchAsyncResult* UMetaSoundDiscoveryToolset::FindNodeClasse
 FMetaSoundNodeClassPins UMetaSoundDiscoveryToolset::DescribeNodeClass(
 	const FString& Namespace, const FString& Name, const FString& Variant)
 {
-	return UMetaSoundEditorSubsystem::GetConstChecked().DescribeNodeClass(
+	return UMetaSoundEditorSubsystem::DescribeNodeClass(
 		FMetasoundFrontendClassName(FName(*Namespace), FName(*Name), FName(*Variant)));
 }
 

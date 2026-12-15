@@ -1070,16 +1070,12 @@ namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private
 		return Outputs;
 	}
 
-	// Raises and returns null unless PinName names a pin in Direction. None picks the node's only pin.
-	const FMetasoundFrontendVertex* FindPin(const TCHAR* FunctionName, const FMetaSoundFrontendDocumentBuilder& DocBuilder, const FMetaSoundNodeInstance& Node, const FGuid& PageID, FName PinName, EEdGraphPinDirection Direction)
+	// Raises and returns null unless PinName names a pin in Direction.
+	const FMetasoundFrontendVertex* FindPin(const TCHAR* FunctionName, const TCHAR* ArgumentName, const FMetaSoundFrontendDocumentBuilder& DocBuilder, const FMetaSoundNodeInstance& Node, const FGuid& PageID, FName PinName, EEdGraphPinDirection Direction)
 	{
 		const FMetasoundFrontendNode* FrontendNode = DocBuilder.FindNode(Node.NodeID, &PageID);
 		check(FrontendNode);
 		const TArray<const FMetasoundFrontendVertex*> Pins = GetDisplayOrderPins(DocBuilder, *FrontendNode, PageID, Direction);
-		if (PinName.IsNone() && Pins.Num() == 1)
-		{
-			return Pins[0];
-		}
 		if (!PinName.IsNone())
 		{
 			if (const FMetasoundFrontendVertex* const* Pin = Pins.FindByPredicate([PinName](const FMetasoundFrontendVertex* Vertex) { return Vertex->Name == PinName; }))
@@ -1093,7 +1089,7 @@ namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private
 			: FString::JoinBy(Pins, TEXT(", "), [](const FMetasoundFrontendVertex* Vertex) { return FString::Printf(TEXT("'%s' (%s)"), *Vertex->Name.ToString(), *Vertex->TypeName.ToString()); });
 		const FString DirectionName = LexToString(Direction);
 		const FString Problem = PinName.IsNone()
-			? FString::Printf(TEXT("'%s' has %d %ss, so the pin name can't be None"), *Node.Ref, Pins.Num(), *DirectionName.ToLower())
+			? FString::Printf(TEXT("%s can't be empty. Name a pin of '%s'"), ArgumentName, *Node.Ref)
 			: FString::Printf(TEXT("'%s' has no %s '%s'"), *Node.Ref, *DirectionName.ToLower(), *PinName.ToString());
 		RaiseError(FunctionName, FString::Printf(TEXT("%s. %ss: %s"), *Problem, *DirectionName, *PinList));
 		return nullptr;
@@ -4388,9 +4384,9 @@ void UMetaSoundEditorSubsystem::ConnectNodes(UObject* MetaSound, FName PageName,
 			*From->Ref, *From->MemberName.ToString()));
 		return;
 	}
-	const FMetasoundFrontendVertex* Output = From ? FindPin(FunctionName, DocBuilder, *From, Page.PageID, FromPin, EGPD_Output) : nullptr;
+	const FMetasoundFrontendVertex* Output = From ? FindPin(FunctionName, TEXT("FromPin"), DocBuilder, *From, Page.PageID, FromPin, EGPD_Output) : nullptr;
 	const FMetaSoundNodeInstance* To = Output ? ResolveNode(FunctionName, Index, ToNode) : nullptr;
-	const FMetasoundFrontendVertex* Input = To ? FindPin(FunctionName, DocBuilder, *To, Page.PageID, ToPin, EGPD_Input) : nullptr;
+	const FMetasoundFrontendVertex* Input = To ? FindPin(FunctionName, TEXT("ToPin"), DocBuilder, *To, Page.PageID, ToPin, EGPD_Input) : nullptr;
 	if (!Input)
 	{
 		return;
@@ -4502,7 +4498,7 @@ void UMetaSoundEditorSubsystem::DisconnectNodes(UObject* MetaSound, FName PageNa
 	FMetaSoundFrontendDocumentBuilder& DocBuilder = Page.Builder->GetBuilder();
 	const FNodeIndex Index(DocBuilder, Page.PageID);
 	const FMetaSoundNodeInstance* To = ResolveNode(FunctionName, Index, ToNode);
-	const FMetasoundFrontendVertex* Input = To ? FindPin(FunctionName, DocBuilder, *To, Page.PageID, ToPin, EGPD_Input) : nullptr;
+	const FMetasoundFrontendVertex* Input = To ? FindPin(FunctionName, TEXT("ToPin"), DocBuilder, *To, Page.PageID, ToPin, EGPD_Input) : nullptr;
 	if (!Input)
 	{
 		return;
@@ -4538,7 +4534,7 @@ void UMetaSoundEditorSubsystem::SetNodeInputDefault(UObject* MetaSound, FName Pa
 	FMetaSoundFrontendDocumentBuilder& DocBuilder = Page.Builder->GetBuilder();
 	const FNodeIndex Index(DocBuilder, Page.PageID);
 	const FMetaSoundNodeInstance* Resolved = ResolveNode(FunctionName, Index, Node);
-	const FMetasoundFrontendVertex* Input = Resolved ? FindPin(FunctionName, DocBuilder, *Resolved, Page.PageID, PinName, EGPD_Input) : nullptr;
+	const FMetasoundFrontendVertex* Input = Resolved ? FindPin(FunctionName, TEXT("PinName"), DocBuilder, *Resolved, Page.PageID, PinName, EGPD_Input) : nullptr;
 	if (!Input || RaiseIfTypeTakesNoValue(FunctionName, FString::Printf(TEXT("'%s' input '%s'"), *Resolved->Ref, *Input->Name.ToString()), Input->TypeName, Value))
 	{
 		return;
@@ -4585,7 +4581,7 @@ void UMetaSoundEditorSubsystem::RemoveNodeInputDefault(UObject* MetaSound, FName
 	FMetaSoundFrontendDocumentBuilder& DocBuilder = Page.Builder->GetBuilder();
 	const FNodeIndex Index(DocBuilder, Page.PageID);
 	const FMetaSoundNodeInstance* Resolved = ResolveNode(FunctionName, Index, Node);
-	const FMetasoundFrontendVertex* Input = Resolved ? FindPin(FunctionName, DocBuilder, *Resolved, Page.PageID, PinName, EGPD_Input) : nullptr;
+	const FMetasoundFrontendVertex* Input = Resolved ? FindPin(FunctionName, TEXT("PinName"), DocBuilder, *Resolved, Page.PageID, PinName, EGPD_Input) : nullptr;
 	if (!Input)
 	{
 		return;
