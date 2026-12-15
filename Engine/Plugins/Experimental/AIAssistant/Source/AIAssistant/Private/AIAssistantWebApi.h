@@ -194,6 +194,14 @@ namespace UE::AIAssistant
 		// Unregister folder-open callback.
 		void UnregisterOnFolderOpen(const FEventCallbackHandle& Registration);
 
+		// Register a callback for when the user asks to see an asset link from the chat in the Content Browser. The
+		// callback receives the link.
+		TFuture<TValueOrError<FEventCallbackHandle, FString>> RegisterOnAssetLocate(
+			FOnPathLinkCallback OnAssetLocate);
+
+		// Unregister asset-locate callback.
+		void UnregisterOnAssetLocate(const FEventCallbackHandle& Registration);
+
 		// Register a callback for when the user opens a file link in the chat. The
 		// callback receives the absolute path on disk.
 		TFuture<TValueOrError<FEventCallbackHandle, FString>> RegisterOnFileOpen(

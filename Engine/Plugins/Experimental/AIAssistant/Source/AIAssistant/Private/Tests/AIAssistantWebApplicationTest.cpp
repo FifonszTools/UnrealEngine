@@ -1884,6 +1884,7 @@ namespace UE::AIAssistant
 				FWebHostServices HostServices;
 				HostServices.RevealAsset = [](const FString&) {};
 				HostServices.RevealFolder = [](const FString&) {};
+				HostServices.LocateAsset = [](const FString&) {};
 				HostServices.OpenFile = [](const FString&) {};
 				HostServices.SelectAgent = [](const FString&) {};
 				HostServices.GetAvailableAgents =
@@ -1914,7 +1915,8 @@ namespace UE::AIAssistant
 				}
 				for (const TCHAR* OptionalRegistration :
 					{ TEXT("registerOnNotificationCounts"), TEXT("registerOnAssetOpen"),
-						TEXT("registerOnFolderOpen"), TEXT("registerOnFileOpen"),
+						TEXT("registerOnFolderOpen"), TEXT("registerOnAssetLocate"),
+						TEXT("registerOnFileOpen"),
 						TEXT("registerOnAgentSelect"), TEXT("registerOnOpenSettings"),
 						TEXT("registerOnOpenInCodeEditor"), TEXT("registerOnShowNotification") })
 				{

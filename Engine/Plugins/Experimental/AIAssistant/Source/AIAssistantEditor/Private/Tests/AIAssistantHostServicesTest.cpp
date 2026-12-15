@@ -32,6 +32,7 @@
 #include "ObjectTools.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "Subsystems/AssetEditorSubsystem.h"
 #include "UObject/Package.h"
 #include "UObject/SoftObjectPath.h"
 #include "UObject/StrongObjectPtr.h"
@@ -397,6 +398,47 @@ void FAIAssistantHostServicesTest::Define()
 			const UWorld* EditorWorld = GEditor->GetEditorWorldContext().World();
 			CreateEditorWebApplicationHostServices().RevealAsset(TEXT("/Engine/Maps/Templates/Template_Default.Template_Default:PersistentLevel.SomeActor"));
 			TestTrue(TEXT("EditorWorldUnchanged"), GEditor->GetEditorWorldContext().World() == EditorWorld);
+		});
+	});
+
+	Describe(TEXT("LocateAsset"), [this]
+	{
+		It(TEXT("rejects a link that is not an asset path"), [this]
+		{
+			AddExpectedMessagePlain(TEXT("Can't locate asset"), ELogVerbosity::Warning);
+			CreateEditorWebApplicationHostServices().LocateAsset(TEXT("/Game/AIAssistantTests/Missing."));
+		});
+
+		It(TEXT("decodes percent-encoded names"), [this]
+		{
+			AddExpectedMessagePlain(TEXT("Asset not found at path: /Game/AIAssistantTests/Missing.Missing:Handle Damage"), ELogVerbosity::Warning);
+			CreateEditorWebApplicationHostServices().LocateAsset(TEXT("/Game/AIAssistantTests/Missing.Missing:Handle%20Damage"));
+		});
+
+		It(TEXT("drops the property a link names"), [this]
+		{
+			AddExpectedMessagePlain(TEXT("Asset not found at path: /Game/AIAssistantTests/Missing.Missing:EventGraph"),
+				ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Exact);
+			CreateEditorWebApplicationHostServices().LocateAsset(TEXT("/Game/AIAssistantTests/Missing.Missing:EventGraph?property=Health"));
+		});
+
+		It(TEXT("shows a Blueprint without opening its editor"), [this]
+		{
+			const TCHAR* const BlueprintPath = TEXT("/Engine/EditorBlueprintResources/StandardMacros.StandardMacros");
+			UObject* const Blueprint = LoadObject<UObject>(nullptr, BlueprintPath);
+			if (!TestNotNull(TEXT("Blueprint"), Blueprint) || !TestNotNull(TEXT("Editor"), GEditor))
+			{
+				return;
+			}
+			UAssetEditorSubsystem* const AssetEditors = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+			if (AssetEditors->FindEditorForAsset(Blueprint, /*bFocusIfOpen=*/false))
+			{
+				AddInfo(TEXT("Skipping: an editor is already open for the Blueprint."));
+				return;
+			}
+			ON_SCOPE_EXIT { AssetEditors->CloseAllEditorsForAsset(Blueprint); };
+			CreateEditorWebApplicationHostServices().LocateAsset(BlueprintPath);
+			TestNull(TEXT("EditorOpened"), AssetEditors->FindEditorForAsset(Blueprint, /*bFocusIfOpen=*/false));
 		});
 	});
 

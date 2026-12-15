@@ -110,6 +110,21 @@ namespace UE::AIAssistant
 			return Assets;
 		}
 
+		// The name comes from a link the agent wrote, so it is cut short before it sets the notice's size.
+		constexpr int32 MaxNoticeNameLength = 100;
+
+		void ShowCouldntShowNotice(const FString& Name)
+		{
+			ShowNotice(FText::Format(NSLOCTEXT("AIAssistantHostServices", "ShowFailed", "Couldn't show {0}."),
+				FText::FromString(Name.Left(MaxNoticeNameLength))));
+		}
+
+		void ShowCouldntLocateNotice(const FString& Name)
+		{
+			ShowNotice(FText::Format(NSLOCTEXT("AIAssistantHostServices", "LocateFailed", "Couldn't show {0} in the Content Browser."),
+				FText::FromString(Name.Left(MaxNoticeNameLength))));
+		}
+
 		void ShowObjectPath(const FSoftObjectPath& ObjectPath)
 		{
 			FString FailureReason;
@@ -119,10 +134,12 @@ namespace UE::AIAssistant
 			}
 			UE_LOGF(LogAIAssistant, Warning, "%ls", *FailureReason);
 			const FText Notice = GetMissingSubobjectNotice(ObjectPath);
-			if (!Notice.IsEmpty())
+			if (Notice.IsEmpty())
 			{
-				ShowNotice(Notice);
+				ShowCouldntShowNotice(ObjectPath.GetAssetName());
+				return;
 			}
+			ShowNotice(Notice);
 		}
 
 		// A query or fragment isn't part of the object path. A subobject name can hold a ?, so only one before the subobject counts.
@@ -146,21 +163,38 @@ namespace UE::AIAssistant
 			return FSoftObjectPath(ObjectPath);
 		}
 
-		void RevealAsset(const FString& Link)
+		/**
+		 * Converts a chat link to the object path it names, without its ?property=.
+		 * Agents emit short package paths and full object paths, optionally with a subobject such as a Blueprint
+		 * graph or node. They percent-encode spaces in names, which a markdown link cannot contain.
+		 * @param OutPropertyName Set to the link's ?property= name, or empty when it has none.
+		 * @param OutFailureReason Set to why, when a null path is returned.
+		 * @return The path, or a null path when the link isn't an asset path.
+		 */
+		FSoftObjectPath ConvertLinkToDecodedObjectPath(const FString& Link, FString& OutPropertyName, FString& OutFailureReason)
 		{
 			FString AssetPath;
-			const FString PropertyName = SplitPropertyLink(Link, AssetPath);
-			// Agents emit short package paths and full object paths, optionally with a subobject such as a Blueprint
-			// graph or node. They percent-encode spaces in names, which a markdown link cannot contain.
-			FString FailureReason;
-			const FSoftObjectPath ObjectPath = ConvertLinkToObjectPath(AssetPath, FailureReason);
+			OutPropertyName = SplitPropertyLink(Link, AssetPath);
+			const FSoftObjectPath ObjectPath = ConvertLinkToObjectPath(AssetPath, OutFailureReason);
 			if (ObjectPath.IsNull())
 			{
-				UE_LOGF(LogAIAssistant, Warning, "Can't reveal asset: %ls", *FailureReason);
-				return;
+				return ObjectPath;
 			}
 			// Only the subobject is decoded, after the conversion, which rejects a path that contains a space.
-			const FSoftObjectPath DecodedPath(ObjectPath.GetAssetPath(), FPlatformHttp::UrlDecode(ObjectPath.GetSubPathString()));
+			return FSoftObjectPath(ObjectPath.GetAssetPath(), FPlatformHttp::UrlDecode(ObjectPath.GetSubPathString()));
+		}
+
+		void RevealAsset(const FString& Link)
+		{
+			FString PropertyName;
+			FString FailureReason;
+			const FSoftObjectPath DecodedPath = ConvertLinkToDecodedObjectPath(Link, PropertyName, FailureReason);
+			if (DecodedPath.IsNull())
+			{
+				UE_LOGF(LogAIAssistant, Warning, "Can't reveal asset: %ls", *FailureReason);
+				ShowCouldntShowNotice(Link);
+				return;
+			}
 			if (!PropertyName.IsEmpty() && ShowBlueprintProperty(DecodedPath, PropertyName))
 			{
 				return;
@@ -170,6 +204,25 @@ namespace UE::AIAssistant
 				return;
 			}
 			ShowObjectPath(DecodedPath);
+		}
+
+		void LocateAsset(const FString& Link)
+		{
+			// Shows the asset a link is in, so an actor's link shows its level.
+			FString PropertyName;
+			FString FailureReason;
+			const FSoftObjectPath DecodedPath = ConvertLinkToDecodedObjectPath(Link, PropertyName, FailureReason);
+			if (DecodedPath.IsNull())
+			{
+				UE_LOGF(LogAIAssistant, Warning, "Can't locate asset: %ls", *FailureReason);
+				ShowCouldntLocateNotice(Link);
+				return;
+			}
+			if (!UE::Editor::RevealObjectInContentBrowser(DecodedPath, &FailureReason))
+			{
+				UE_LOGF(LogAIAssistant, Warning, "%ls", *FailureReason);
+				ShowCouldntLocateNotice(DecodedPath.GetAssetName());
+			}
 		}
 
 		void RevealFolder(const FString& FolderPath)
@@ -424,16 +477,13 @@ namespace UE::AIAssistant
 			bOutNamesActor = false;
 			// Accepts the same links as RevealAsset. A link to an actor, its component or its property reports the actor's type,
 			// or an empty type when the actor isn't loaded. Any other link reports its asset's details.
-			FString AssetPath;
-			SplitPropertyLink(Link, AssetPath);
+			FString PropertyName;
 			FString FailureReason;
-			const FSoftObjectPath ObjectPath = ConvertLinkToObjectPath(AssetPath, FailureReason);
-			if (ObjectPath.IsNull())
+			const FSoftObjectPath DecodedPath = ConvertLinkToDecodedObjectPath(Link, PropertyName, FailureReason);
+			if (DecodedPath.IsNull())
 			{
 				return {};
 			}
-			// Decoded as RevealAsset decodes it, so a percent-encoded name finds the same actor.
-			const FSoftObjectPath DecodedPath(ObjectPath.GetAssetPath(), FPlatformHttp::UrlDecode(ObjectPath.GetSubPathString()));
 			if (const AActor* Actor = FindLinkedActor(DecodedPath))
 			{
 				bOutNamesActor = true;
@@ -456,7 +506,7 @@ namespace UE::AIAssistant
 			}
 			IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
 			const FAssetData Data = AssetRegistry.GetAssetByObjectPath(
-				AssetRegistry.GetRedirectedObjectPath(ObjectPath).GetWithoutSubPath());
+				AssetRegistry.GetRedirectedObjectPath(DecodedPath).GetWithoutSubPath());
 			if (!Data.IsValid())
 			{
 				return {};
@@ -523,6 +573,7 @@ namespace UE::AIAssistant
 		};
 		HostServices.GetDroppedAssets = GetDroppedAssets;
 		HostServices.RevealAsset = RevealAsset;
+		HostServices.LocateAsset = LocateAsset;
 		const TSharedRef<FEditorHostSignIn> HostSignIn = MakeShared<FEditorHostSignIn>();
 		HostServices.HostSignIn = HostSignIn;
 		HostServices.HostAccessToken = MakeShared<FEditorHostAccessToken>(HostSignIn);
@@ -770,8 +821,6 @@ namespace UE::AIAssistant
 
 	FText GetMissingSubobjectNotice(const FSoftObjectPath& ObjectPath)
 	{
-		// The name comes from a link the agent wrote, so it is cut short before it sets the notice's size.
-		constexpr int32 MaxNoticeNameLength = 100;
 		const FSoftObjectPath Path = IAssetRegistry::GetChecked().GetRedirectedObjectPath(ObjectPath);
 		if (Path.GetSubPathString().IsEmpty() || !Path.GetWithoutSubPath().ResolveObject() || Path.ResolveObject())
 		{

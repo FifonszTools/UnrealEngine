@@ -374,6 +374,22 @@ try {
 	}
 
 	TFuture<TValueOrError<FWebApi::FEventCallbackHandle, FString>>
+		FWebApi::RegisterOnAssetLocate(FOnPathLinkCallback OnAssetLocate)
+	{
+		return RegisterEventCallback<FOnAssetOpenOptions>(
+			TEXT("registerOnAssetLocate"),
+			[OnAssetLocate = MoveTemp(OnAssetLocate)](const FOnAssetOpenOptions& AssetPath) {
+				OnAssetLocate(AssetPath);
+				return UAIAssistantWebJavaScriptResultDelegate::EHandlerStatus::Continue;
+			});
+	}
+
+	void FWebApi::UnregisterOnAssetLocate(const FEventCallbackHandle& Handle)
+	{
+		UnregisterEventCallback(TEXT("unregisterOnAssetLocate"), Handle);
+	}
+
+	TFuture<TValueOrError<FWebApi::FEventCallbackHandle, FString>>
 		FWebApi::RegisterOnFileOpen(FOnPathLinkCallback OnFileOpen)
 	{
 		return RegisterEventCallback<FOnAssetOpenOptions>(

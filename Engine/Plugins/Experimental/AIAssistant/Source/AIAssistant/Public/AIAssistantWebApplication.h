@@ -494,6 +494,9 @@ namespace UE::AIAssistant
 		// Handle a folder-open request from the frontend.
 		AIASSISTANT_API void OnFolderOpen(const FString& FolderPath);
 
+		// Handle an asset-locate request from the frontend.
+		AIASSISTANT_API void OnAssetLocate(const FString& AssetPath);
+
 		// Handle a file-open request from the frontend.
 		AIASSISTANT_API void OnFileOpen(const FString& FilePath);
 
@@ -635,6 +638,8 @@ namespace UE::AIAssistant
 		uint32 HostSignInRequestRegistrationId = 0;
 		// Handle for folder-open callback registration.
 		TOptional<TTuple<FString, FString>> OnFolderOpenHandle;
+		// Handle for asset-locate callback registration.
+		TOptional<TTuple<FString, FString>> OnAssetLocateHandle;
 		// Handle for file-open callback registration.
 		TOptional<TTuple<FString, FString>> OnFileOpenHandle;
 		// Handle for asset-details callback registration.

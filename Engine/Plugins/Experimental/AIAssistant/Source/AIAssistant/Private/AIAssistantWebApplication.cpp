@@ -1618,6 +1618,14 @@ namespace UE::AIAssistant
 		}
 	}
 
+	void FWebApplication::OnAssetLocate(const FString& AssetPath)
+	{
+		if (HostServices.LocateAsset)
+		{
+			HostServices.LocateAsset(AssetPath);
+		}
+	}
+
 	void FWebApplication::OnFileOpen(const FString& FilePath)
 	{
 		if (HostServices.OpenFile)
@@ -2124,6 +2132,7 @@ namespace UE::AIAssistant
 	{
 		if (OnConversationUpdateHandle.IsSet() && OnNotificationCountsHandle.IsSet() && OnPendingFileDecisionHandle.IsSet() && (!HostServices.RevealAsset || OnAssetOpenHandle.IsSet())
 			&& (!HostServices.RevealFolder || OnFolderOpenHandle.IsSet()) && (!HostServices.OpenFile || OnFileOpenHandle.IsSet())
+			&& (!HostServices.LocateAsset || OnAssetLocateHandle.IsSet())
 			&& (!HostServices.GetAssetInfo || OnAssetInfoRequestHandle.IsSet())
 			&& (!HostServices.SelectAgent || !HostServices.GetAvailableAgents
 				|| OnAgentSelectHandle.IsSet())
@@ -2366,6 +2375,14 @@ namespace UE::AIAssistant
 							}
 							This->OnFolderOpenHandle.Emplace(HandleOrError.GetValue());
 						});
+				}
+
+				if (This->HostServices.LocateAsset && !This->OnAssetLocateHandle.IsSet())
+				{
+					This->RegisterOptionalPageCallback(
+						WebApi, &FWebApi::RegisterOnAssetLocate, &FWebApplication::OnAssetLocate,
+						&FWebApplication::OnAssetLocateHandle,
+						TEXT("registerOnAssetLocate unavailable; showing chat links in the Content Browser is disabled"));
 				}
 
 				if (This->HostServices.OpenFile && !This->OnFileOpenHandle.IsSet())
@@ -2698,6 +2715,10 @@ namespace UE::AIAssistant
 			{
 				MaybeWebApi->UnregisterOnFolderOpen(*OnFolderOpenHandle);
 			}
+			if (OnAssetLocateHandle.IsSet())
+			{
+				MaybeWebApi->UnregisterOnAssetLocate(*OnAssetLocateHandle);
+			}
 			if (OnFileOpenHandle.IsSet())
 			{
 				MaybeWebApi->UnregisterOnFileOpen(*OnFileOpenHandle);
@@ -2732,6 +2753,7 @@ namespace UE::AIAssistant
 		bRegisteringForHostSignInRequests = false;
 		++HostSignInRequestRegistrationId;
 		OnFolderOpenHandle.Reset();
+		OnAssetLocateHandle.Reset();
 		OnFileOpenHandle.Reset();
 		OnAssetInfoRequestHandle.Reset();
 		AssetInfoChangeSubscriptions.Reset();
