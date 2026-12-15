@@ -145,6 +145,12 @@ public:
 	/** Queues the given primitives for a static mesh update; the next scene update releases and re-caches their draw state. */
 	void UpdateStaticMeshes(TArrayView<FPrimitiveSceneInfo*> SceneInfos);
 
+	/**
+	 * Game thread. Queues every primitive of every scene for a static mesh update, including primitives without a component,
+	 * which recreating render states misses. Use after a change to what the cached passes build.
+	 */
+	static void UpdateAllStaticMeshes();
+
 	/** The LOD range spanned by the entry's meshes; MAX_int8/0 when it has none. */
 	static void GetStaticMeshesLODRange(const FStaticMeshes& StaticMeshesEntry, int8& OutMinLOD, int8& OutMaxLOD)
 	{

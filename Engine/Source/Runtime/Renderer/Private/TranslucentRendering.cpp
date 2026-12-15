@@ -77,7 +77,6 @@
 #include "ShaderParameterStruct.h"
 #include "ShowFlags.h"
 #include "SimpleMeshDrawCommandPass.h"
-#include "StateStream/StateStreamGameInterface.h"
 #include "StaticMeshes/StaticMeshSceneExtension.h"
 #include "Stats/Stats.h"
 #include "Substrate/Substrate.h"
@@ -311,44 +310,6 @@ static void SetTranslucencyMeshDrawCommandMerging(bool bAllowMerging)
 		});
 }
 
-static void RecacheAllStaticMeshes()
-{
-	// The sink first runs at boot, before the Renderer module starts and before any scene exists. GetRendererModule() would start it there.
-	IRendererModule* RendererModule = FModuleManager::GetModulePtr<IRendererModule>(TEXT("Renderer"));
-	if (!RendererModule)
-	{
-		return;
-	}
-
-	// Recreating render states only re-caches primitives owned by a component. Re-cache every primitive of every scene, so that a
-	// translucency pass without a cached command for a mesh means the mesh isn't drawn in it, as in every other cached pass.
-	TArray<FScene*> Scenes;
-	for (FSceneInterface* SceneInterface : RendererModule->GetAllocatedScenes())
-	{
-		if (FScene* Scene = SceneInterface->GetRenderScene())
-		{
-			Scenes.Add(Scene);
-		}
-	}
-
-	// Primitive adds from the recreated render states can go through render command pipes; sync them so the re-cache runs after them.
-	UE::RenderCommandPipe::FSyncScope SyncScope;
-
-	ENQUEUE_SCENE_UPDATE(RecacheTranslucencyMeshDrawCommands, Scenes)(
-		[Scenes = MoveTemp(Scenes)](FRHICommandListImmediate& RHICmdList)
-		{
-			for (FScene* Scene : Scenes)
-			{
-				// Adds the primitives the recreated render states queued before re-caching, as UpdateStaticMeshesForMaterials does.
-				Scene->UpdateAllPrimitiveSceneInfos(RHICmdList);
-
-				TArray<FPrimitiveSceneInfo*> SceneInfos;
-				Scene->PrimitiveComponentIdToInfoMap.GenerateValueArray(SceneInfos);
-				Scene->GetExtension<FStaticMeshSceneExtension>().UpdateStaticMeshes(SceneInfos);
-			}
-		});
-}
-
 // Pass flags can only change on the game thread, so the cvar is applied from a sink.
 static void OnTranslucencyCachedMeshDrawCommandsChanged()
 {
@@ -381,7 +342,7 @@ static void OnTranslucencyCachedMeshDrawCommandsChanged()
 		// The OIT method sink recreates render states, which doesn't re-cache primitives without a component.
 		if (bEnable && bBuildStateChanged)
 		{
-			RecacheAllStaticMeshes();
+			FStaticMeshSceneExtension::UpdateAllStaticMeshes();
 		}
 		SetTranslucencyMeshDrawCommandMerging(bAllowMerging);
 		return;
@@ -412,7 +373,9 @@ static void OnTranslucencyCachedMeshDrawCommandsChanged()
 		}
 	}
 
-	RecacheAllStaticMeshes();
+	// Re-cache every primitive of every scene, so that a translucency pass without a cached command for a mesh means the mesh isn't
+	// drawn in it, as in every other cached pass.
+	FStaticMeshSceneExtension::UpdateAllStaticMeshes();
 
 	SetTranslucencyMeshDrawCommandMerging(bAllowMerging);
 }

@@ -38,6 +38,7 @@
 #include "MeshMaterialShaderType.h"
 #include "MeshPassProcessor.h"
 #include "MeshPassProcessor.inl"
+#include "Misc/DelayedAutoRegister.h"
 #include "Misc/LargeWorldCoordinates.h"
 #include "MultiGPU.h"
 #include "Nanite/Nanite.h"
@@ -91,10 +92,12 @@
 #include "Shadows/ShadowRasterView.h"
 #include "Shadows/ShadowSceneExtension.h"
 #include "ShowFlags.h"
+#include "StaticMeshes/StaticMeshSceneExtension.h"
 #include "Stats/Stats.h"
 #include "SystemTextures.h"
 #include "Tasks/Pipe.h"
 #include "Tasks/Task.h"
+#include "Templates/Function.h"
 #include "UnrealEngine.h"
 #include "VertexFactory.h"
 #include "VirtualShadowMaps/VirtualShadowMapArray.h"
@@ -2477,6 +2480,31 @@ bool FShadowDepthPassMeshProcessor::Process(
 	return true;
 }
 
+static bool GShadowsEnabledApplied = true;
+
+// Rebuild cached commands when shadows turn on or off. A console variable sink would miss a change and its reversal between two sink calls.
+static void OnShadowQualityChanged(IConsoleVariable* Variable)
+{
+	const bool bShadowsEnabled = GetShadowQuality() != 0;
+	if (bShadowsEnabled == GShadowsEnabledApplied)
+	{
+		return;
+	}
+	GShadowsEnabledApplied = bShadowsEnabled;
+
+	FStaticMeshSceneExtension::UpdateAllStaticMeshes();
+}
+
+// Initialize tracking before scenes can cache shadow commands.
+static FDelayedAutoRegisterHelper GShadowQualityChangedRegistration(EDelayedRegisterRunPhase::IniSystemReady, []
+{
+	GShadowsEnabledApplied = GetShadowQuality() != 0;
+	IConsoleManager::Get().FindConsoleVariable(TEXT("r.ShadowQuality"))->OnChangedDelegate().AddStatic(&OnShadowQualityChanged);
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+	IConsoleManager::Get().FindConsoleVariable(TEXT("r.LimitRenderingFeatures"))->OnChangedDelegate().AddStatic(&OnShadowQualityChanged);
+#endif
+});
+
 bool FShadowDepthPassMeshProcessor::TryAddMeshBatch(const FMeshBatch& RESTRICT MeshBatch,
 	uint64 BatchElementMask,
 	const FPrimitiveSceneProxy* RESTRICT PrimitiveSceneProxy,
@@ -2493,8 +2521,8 @@ bool FShadowDepthPassMeshProcessor::TryAddMeshBatch(const FMeshBatch& RESTRICT M
 	ERasterizerCullMode FinalCullMode = SetupShadowCullMode(FeatureLevel, ShadowDepthType, Material, MeshCullMode, PrimitiveSceneProxy->CastsShadowAsTwoSided());
 
 	bool bResult = true;
-	// Shadow quality changes do not invalidate cached mesh draw commands.
 	if (bShouldCastShadow
+		&& GetShadowQuality() != 0
 		&& ShouldIncludeDomainInMeshPass(Material.GetMaterialDomain())
 		&& ShouldIncludeMaterialInDefaultOpaquePass(Material)
 		&& EnumHasAnyFlags(MeshSelectionMask, MeshBatch.VertexFactory->SupportsGPUScene(FeatureLevel) ? EShadowMeshSelection::VSM : EShadowMeshSelection::SM))

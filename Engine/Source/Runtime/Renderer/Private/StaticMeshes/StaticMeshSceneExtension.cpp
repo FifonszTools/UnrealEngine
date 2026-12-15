@@ -9,13 +9,17 @@
 #include "LogRenderer.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "Materials/MaterialRenderProxyDependencies.h"
+#include "Modules/ModuleManager.h"
 #include "ODSC/ODSCManager.h"
 #include "PrimitiveDrawingUtils.h"
 #include "PrimitiveSceneProxy.h"
 #include "PrimitiveTracing.h"
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "RendererInterface.h"
+#include "RenderingThread.h"
 #include "ScenePrivate.h"
 #include "SceneData/ParallelFor.h"
+#include "StateStream/StateStreamGameInterface.h"
 #include "IndirectLightingSceneExtension.h"
 
 int32 GDumpMeshDrawCommandMemoryStats = 0;
@@ -942,6 +946,47 @@ void FStaticMeshSceneExtension::UpdateStaticMeshes(TArrayView<FPrimitiveSceneInf
 			NeedsUpdateRW.MarkDirty(ScenePrimitiveId);
 		}
 	}
+}
+
+void FStaticMeshSceneExtension::UpdateAllStaticMeshes()
+{
+	// Console variable callbacks can run at boot, before the Renderer module starts and before any scene exists. GetRendererModule() would start it there.
+	IRendererModule* RendererModule = FModuleManager::GetModulePtr<IRendererModule>(TEXT("Renderer"));
+	if (!RendererModule)
+	{
+		return;
+	}
+
+	TArray<FScene*> Scenes;
+	for (FSceneInterface* SceneInterface : RendererModule->GetAllocatedScenes())
+	{
+		if (FScene* Scene = SceneInterface->GetRenderScene())
+		{
+			Scenes.Add(Scene);
+		}
+	}
+
+	if (Scenes.IsEmpty())
+	{
+		return;
+	}
+
+	// Primitive adds from recreated render states can go through render command pipes; sync them so the update runs after them.
+	UE::RenderCommandPipe::FSyncScope SyncScope;
+
+	ENQUEUE_SCENE_UPDATE(UpdateAllStaticMeshes, Scenes)(
+		[Scenes = MoveTemp(Scenes)](FRHICommandListImmediate& RHICmdList)
+		{
+			for (FScene* Scene : Scenes)
+			{
+				// Adds the primitives the recreated render states queued before marking them, as UpdateStaticMeshesForMaterials does.
+				Scene->UpdateAllPrimitiveSceneInfos(RHICmdList);
+
+				TArray<FPrimitiveSceneInfo*> SceneInfos;
+				Scene->PrimitiveComponentIdToInfoMap.GenerateValueArray(SceneInfos);
+				Scene->GetExtension<FStaticMeshSceneExtension>().UpdateStaticMeshes(SceneInfos);
+			}
+		});
 }
 
 void FStaticMeshSceneExtension::DumpMeshDrawCommandMemoryStats()
