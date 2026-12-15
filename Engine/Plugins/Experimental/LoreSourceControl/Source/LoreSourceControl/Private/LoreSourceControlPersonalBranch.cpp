@@ -77,7 +77,7 @@ FLoreSourceControlBranchPtr FindMatchingPersonalBranch(
 			return FString();
 		};
 
-	// Query the list of local branches - don't query *all* branches because of performance reasons.
+	// Only a branch in the local store has a local history to continue from, so the remote branches aren't listed.
 	TArray<FLoreSourceControlBranchRef> Branches;
 	if (!LoreSourceControlAPI::RunBranchList(InRepositoryRoot, TArray<FString>{ TEXT("--local") }, OutMessages, OutWarnings, OutErrors, Branches))
 	{

@@ -4751,22 +4751,13 @@ bool RunBranchMergeStart(
 
 bool RunBranchList(
 	const FString& InRepositoryRoot,
+	const TArray<FString>& InParameters,
 	TArray<FString>& OutMessages,
 	TArray<FString>& OutWarnings,
 	TArray<FString>& OutErrors)
 {
 	TArray<FLoreSourceControlBranchRef> Dummy;
-	return RunBranchList(InRepositoryRoot, OutMessages, OutWarnings, OutErrors, Dummy);
-}
-
-bool RunBranchList(
-	const FString& InRepositoryRoot,
-	TArray<FString>& OutMessages,
-	TArray<FString>& OutWarnings,
-	TArray<FString>& OutErrors,
-	TArray<FLoreSourceControlBranchRef>& OutBranches)
-{
-	return RunBranchList(InRepositoryRoot, TArray<FString>(), OutMessages, OutWarnings, OutErrors, OutBranches);
+	return RunBranchList(InRepositoryRoot, InParameters, OutMessages, OutWarnings, OutErrors, Dummy);
 }
 
 bool RunBranchList(
@@ -4779,16 +4770,10 @@ bool RunBranchList(
 {
 	using namespace Helpers;
 
-	bool bLocal = InParameters.Contains(TEXT("--local"));
+	// Lore lists one location per call, so each requested location gets its own listing.
 	const bool bRemote = InParameters.Contains(TEXT("--remote"));
-
-	// Only an unfiltered listing updates the cache. Without remote branches it lists the local store only.
-	const bool bUpdateCache = !bLocal && !bRemote;
-	const bool bRemoteBranchesEnabled = LoreSourceControlCVars::CVarLoreRevisionControlBranchExplorerRemoteBranchesEnabled.GetValueOnAnyThread();
-	if (bUpdateCache && !bRemoteBranchesEnabled)
-	{
-		bLocal = true;
-	}
+	const bool bLocal = InParameters.Contains(TEXT("--local")) || !bRemote;
+	const bool bUpdateCache = InParameters.Contains(TEXT("--update-cache"));
 
 	{
 		FScopedCall Call(ANSI_TO_TCHAR(__FUNCTION__));
@@ -4858,24 +4843,46 @@ bool RunBranchList(
 			}
 		};
 
-		FLoreGlobalArgs Globals = MakeGlobalArgs(InRepositoryRoot, Call.CorrelationId());
-		Globals
-			.SetLocal(bLocal)
-			.SetRemote(bRemote);
-
 		FLoreBranchListArgs Args{};
 
 		FLoreEventCallbackConfig Callback(Handler, 0, GetDefaultFoldChannels());
 
-		FLoreResult Result = LoreCore::LoreBranchList(Globals, Args, Callback);
+		bool bSuccess = true;
+
+		if (bLocal)
+		{
+			FLoreGlobalArgs LocalGlobals = MakeGlobalArgs(InRepositoryRoot, Call.CorrelationId());
+
+			FLoreResult LocalResult = LoreCore::LoreBranchList(LocalGlobals, Args, Callback);
+			bSuccess = LocalResult.IsSuccess();
+			OutMessages.Append(MoveTemp(LocalResult.Messages));
+			OutWarnings.Append(MoveTemp(LocalResult.Warnings));
+			OutErrors.Append(MoveTemp(LocalResult.Errors));
+		}
+
+		if (bRemote && bSuccess)
+		{
+			FLoreGlobalArgs RemoteGlobals = MakeGlobalArgs(InRepositoryRoot, Call.CorrelationId());
+			RemoteGlobals.SetRemote(true);
+
+			FLoreResult RemoteResult = LoreCore::LoreBranchList(RemoteGlobals, Args, Callback);
+			OutMessages.Append(MoveTemp(RemoteResult.Messages));
+			OutWarnings.Append(MoveTemp(RemoteResult.Warnings));
+			if (bLocal)
+			{
+				// Not fatal: an unreachable remote still leaves the local branches to list
+				OutWarnings.Append(MoveTemp(RemoteResult.Errors));
+			}
+			else
+			{
+				bSuccess = RemoteResult.IsSuccess();
+				OutErrors.Append(MoveTemp(RemoteResult.Errors));
+			}
+		}
 
 		Caches.Apply(InRepositoryRoot);
 
-		OutMessages.Append(MoveTemp(Result.Messages));
-		OutWarnings.Append(MoveTemp(Result.Warnings));
-		OutErrors.Append(MoveTemp(Result.Errors));
-
-		if (!Result.IsSuccess())
+		if (!bSuccess)
 		{
 			return false;
 		}
@@ -4887,7 +4894,6 @@ bool RunBranchList(
 
 	UpdateGuidCache(OutBranches);
 
-	// Don't update cache on partial results.
 	if (bUpdateCache)
 	{
 		UpdateBranchCache(InRepositoryRoot, OutBranches);

@@ -310,19 +310,16 @@ bool RunBranchMergeStart(
 
 bool RunBranchList(
 	const FString& InRepositoryRoot,
+	const TArray<FString>& InParameters,
 	TArray<FString>& OutMessages,
 	TArray<FString>& OutWarnings,
 	TArray<FString>& OutErrors
 );
 
-bool RunBranchList(
-	const FString& InRepositoryRoot,
-	TArray<FString>& OutMessages,
-	TArray<FString>& OutWarnings,
-	TArray<FString>& OutErrors,
-	TArray<FLoreSourceControlBranchRef>& OutBranches
-);
-
+/**
+ * Lists the branches of each location given, --local (the default) and/or --remote; with both, a failed remote listing is only a warning.
+ * --update-cache replaces the branch cache with the result, so pass it only with every location the cache should hold.
+ */
 bool RunBranchList(
 	const FString& InRepositoryRoot,
 	const TArray<FString>& InParameters,

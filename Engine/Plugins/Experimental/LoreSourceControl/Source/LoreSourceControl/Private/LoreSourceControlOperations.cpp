@@ -851,6 +851,14 @@ static TArray<FString> DefaultStatusParameters(const FString& InRepositoryRoot, 
 	return Parameters;
 }
 
+/** Refreshes the branch cache from the local store, and from the remote too while remote branches are enabled. */
+static TArray<FString> DefaultBranchListParameters()
+{
+	return LoreSourceControlCVars::CVarLoreRevisionControlBranchExplorerRemoteBranchesEnabled.GetValueOnAnyThread()
+		? TArray<FString>{ TEXT("--update-cache"), TEXT("--local"), TEXT("--remote") }
+		: TArray<FString>{ TEXT("--update-cache"), TEXT("--local") };
+}
+
 /**
  * Checks that every file of the repository is conflicted, before ResolveMine or ResolveTheirs hand them to Lore, which accepts files that are not.
  * Files already resolved within the merge in progress still count as conflicted until the resolution is completed.
@@ -2221,7 +2229,7 @@ bool FLoreConnectWorker::ExecuteRepository(const FRepositoryInputContext& InCont
 	if (!bIsAvailable)
 	{
 		// The branch list update is necessary so we're aware of branch names.
-		LoreSourceControlAPI::RunBranchList(InContext.RepositoryRoot, OutContext.InfoMessages, OutContext.WarningMessages, OutContext.ErrorMessages);
+		LoreSourceControlAPI::RunBranchList(InContext.RepositoryRoot, DefaultBranchListParameters(), OutContext.InfoMessages, OutContext.WarningMessages, OutContext.ErrorMessages);
 	}
 
 	const FString MergedRevisionId = LoreSourceControlCached::GetMergedRevisionId(InContext.RepositoryRoot);
@@ -5557,7 +5565,7 @@ bool FLoreCloneWorker::ExecuteRepository(const FRepositoryInputContext& InContex
 		return OutContext.bCommandSuccessful;
 	}
 
-	if (!LoreSourceControlAPI::RunBranchList(RepositoryRoot, OutContext.InfoMessages, OutContext.WarningMessages, OutContext.ErrorMessages))
+	if (!LoreSourceControlAPI::RunBranchList(RepositoryRoot, DefaultBranchListParameters(), OutContext.InfoMessages, OutContext.WarningMessages, OutContext.ErrorMessages))
 	{
 		OutContext.bCommandSuccessful = false;
 		return OutContext.bCommandSuccessful;
@@ -7309,7 +7317,7 @@ bool FLoreBranchListWorker::ExecuteRepository(const FRepositoryInputContext& InC
 	check(InContext.Operation->GetName() == GetName());
 	TSharedRef<const FBranchList, ESPMode::ThreadSafe> Operation = StaticCastSharedRef<const FBranchList>(InContext.Operation);
 
-	if (!LoreSourceControlAPI::RunBranchList(InContext.RepositoryRoot, OutContext.InfoMessages, OutContext.WarningMessages, OutContext.ErrorMessages))
+	if (!LoreSourceControlAPI::RunBranchList(InContext.RepositoryRoot, DefaultBranchListParameters(), OutContext.InfoMessages, OutContext.WarningMessages, OutContext.ErrorMessages))
 	{
 		OutContext.bCommandSuccessful = false;
 		return OutContext.bCommandSuccessful;
