@@ -14,7 +14,8 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 	// State recorded across one write so verification can tell new compile errors from old ones.
 	struct FAnimBlueprintMutationScratch
 	{
-		int32 BaselineErrorCount = 0;
+		// The keys of the compile errors before the write (ErrorKey in the .cpp).
+		TArray<FString> BaselineErrors;
 
 		// The domain base reads this member from every scratch type.
 		TArray<FString> Warnings;
@@ -38,6 +39,7 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 
 	protected:
 		virtual void OnBeginMutation(UAnimBlueprint* Asset, const FString& Scope) override;
+		virtual void OnEndMutation(UAnimBlueprint* Asset, const FString& Scope, bool bSuccess, FAnimBlueprintMutationScratch* Scratch) override;
 
 	private:
 		FAnimBlueprintDslDomain();

@@ -3,7 +3,9 @@
 
 #pragma once
 
+#include "AnimGraphNode_Base.h"
 #include "AnimGraphNode_IdentityPose.h"
+#include "Animation/AnimNodeBase.h"
 #include "AnimBlueprintDslNodeClassTestFixtures.generated.h"
 
 /**
@@ -34,4 +36,45 @@ UCLASS(Hidden, NotBlueprintable)
 class UDslTestShadow : public UDslTestPlainAnimNode
 {
 	GENERATED_BODY()
+};
+
+/** Test-only anim node with properties whose value only a pin holds: one Blueprint visible but not editable, one editable but transient. */
+USTRUCT(BlueprintInternalUseOnly)
+struct FDslTestPinOnlyAnimNode : public FAnimNode_Base
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, Category = Settings, meta = (PinShownByDefault))
+	float Gain = 0.0f;
+
+	/** Editable but transient, as the inputs of Steering and Orientation Warping: shown as a pin, outside the dialect's properties. */
+	UPROPERTY(EditAnywhere, Transient, Category = Settings, meta = (PinShownByDefault))
+	float Weight = 0.0f;
+
+	/** Whether the node shows the Gain pin, as the expression source of Remap Curves shows its data asset pin. */
+	UPROPERTY(EditAnywhere, Category = Settings)
+	bool bUseGain = true;
+};
+
+/** Test-only editor node of FDslTestPinOnlyAnimNode. */
+UCLASS(Hidden, NotBlueprintable)
+class UAnimGraphNode_DslTestPinOnly : public UAnimGraphNode_Base
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(EditAnywhere, Category = Settings)
+	FDslTestPinOnlyAnimNode Node;
+
+	virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override { return FText::GetEmpty(); }
+	virtual FString GetNodeCategory() const override { return FString(); }
+
+	virtual void CustomizePinData(UEdGraphPin* Pin, FName SourcePropertyName, int32 ArrayIndex) const override
+	{
+		Super::CustomizePinData(Pin, SourcePropertyName, ArrayIndex);
+		if (Pin->PinName == GET_MEMBER_NAME_CHECKED(FDslTestPinOnlyAnimNode, Gain))
+		{
+			Pin->bHidden = !Node.bUseGain;
+		}
+	}
 };

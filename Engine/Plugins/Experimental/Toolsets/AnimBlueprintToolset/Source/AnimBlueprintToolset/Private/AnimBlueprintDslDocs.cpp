@@ -85,6 +85,12 @@ A `SaveCachedPose` node is named by :`CacheName`. A `UseCachedPose` node names t
 Cache names are unique in the Animation Blueprint. The save node can come before or after the use node in
 the same graph, or be in a graph written earlier in the text.
 
+A node's reference tag is :`Tag` "Name", unique in the Animation Blueprint. The functions a node calls as
+it updates are keywords named by their property, such as :`UpdateFunction` `MyFunction` for a function of
+the Animation Blueprint, or :`BecomeRelevantFunction` `Library.Function` for a library function. A tag or
+a function that the text leaves out is cleared. A `CallFunction` node reads :`Function` `self.MyFunction`:
+a write keeps that function and cannot set or change it.
+
 NESTED STATE MACHINES
 
 A state's own graph is dataflow like an AnimGraph, so it can hold a `StateMachine` node. That machine is

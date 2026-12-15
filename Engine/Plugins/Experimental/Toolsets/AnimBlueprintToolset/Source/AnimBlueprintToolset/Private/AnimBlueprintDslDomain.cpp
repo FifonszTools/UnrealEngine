@@ -21,6 +21,7 @@
 #include "Kismet2/CompilerResultsLog.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Logging/TokenizedMessage.h"
+#include "UObject/Package.h"
 
 namespace UE::GraphDsl::AnimBlueprintDsl
 {
@@ -72,6 +73,19 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 			Results.bSilentMode = true;
 			FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::SkipGarbageCollection | EBlueprintCompileOptions::SkipSave, &Results);
 			return Results.NumErrors;
+		}
+
+		// An error as the rollback compares it: its text without the graph objects it names. A node's title can change with the node's
+		// settings, so an old error on a node that the write changed must still match. An error that moves to another node with the same
+		// message therefore reads as old too.
+		FString ErrorKey(const FTokenizedMessage& Message)
+		{
+			FString Key;
+			for (const TSharedRef<IMessageToken>& Token : Message.GetMessageTokens())
+			{
+				Key += Token->GetType() == EMessageToken::EdGraph ? FString(TEXT("@@")) : Token->ToText().ToString();
+			}
+			return Key;
 		}
 
 		// How many levels deep a document name is: each '/' is one level.
@@ -325,11 +339,13 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 				});
 				if (!bWritten)
 				{
+					// This dialect has no (Head Name :!delete) tombstone: a state machine or blend stack graph goes with the node that holds it.
 					const bool bIsAnimGraph = Entry.Kind == EEntryKind::AnimGraph;
 					const bool bIsStack = Entry.Kind == EEntryKind::BlendStack;
-					OutWarnings.Add(UpsertKeptWarning(
-						FString::Printf(TEXT("The %s '%s'"), bIsAnimGraph ? TEXT("AnimGraph") : bIsStack ? TEXT("blend stack graph") : TEXT("state machine"), *Entry.Name),
-						bIsAnimGraph ? Heads::AnimGraph : bIsStack ? Heads::BlendStack : Heads::StateMachine, Entry.Name));
+					OutWarnings.Add(FString::Printf(TEXT("The %s '%s' is not in the written text; it was kept (writes upsert). %s"),
+						bIsAnimGraph ? TEXT("AnimGraph") : bIsStack ? TEXT("blend stack graph") : TEXT("state machine"), *Entry.Name,
+						bIsAnimGraph ? TEXT("An AnimGraph cannot be deleted in this dialect.")
+							: TEXT("To delete it, leave the node that holds it out of the text of its graph.")));
 				}
 			}
 		}
@@ -341,8 +357,32 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 		if (Asset != nullptr)
 		{
 			FCompilerResultsLog Baseline;
-			ScratchFor(Asset).BaselineErrorCount = CompileAndCountErrors(Asset, Baseline);
+			CompileAndCountErrors(Asset, Baseline);
+			TArray<FString>& BaselineErrors = ScratchFor(Asset).BaselineErrors;
+			BaselineErrors.Reset();
+			for (const TSharedRef<FTokenizedMessage>& Message : Baseline.Messages)
+			{
+				if (Message->GetSeverity() == EMessageSeverity::Error)
+				{
+					BaselineErrors.Add(ErrorKey(*Message));
+				}
+			}
 		}
+	}
+
+	void FAnimBlueprintDslDomain::OnEndMutation(UAnimBlueprint* Asset, const FString& Scope, bool bSuccess, FAnimBlueprintMutationScratch* Scratch)
+	{
+		// The rollback of a write that Lower or the verify refuses restores the graphs and the dirty flag, but not the compile status, which the undo record does not hold.
+		// A compile of the restored graphs makes the status and the class match them again.
+		if (bSuccess || Asset == nullptr || Scratch == nullptr)
+		{
+			return;
+		}
+		UPackage* Package = Asset->GetOutermost();
+		const bool bWasDirty = Package->IsDirty();
+		FCompilerResultsLog Results;
+		CompileAndCountErrors(Asset, Results);
+		Package->SetDirtyFlag(bWasDirty);
 	}
 
 	bool FAnimBlueprintDslDomain::VerifyAfterMutation(UObject* Asset, const FString& Scope, FGraphDslError& OutError)
@@ -354,23 +394,27 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 			return true;
 		}
 		FCompilerResultsLog Results;
-		const int32 ErrorCount = CompileAndCountErrors(Blueprint, Results);
-		if (ErrorCount <= Scratch->BaselineErrorCount)
-		{
-			return true;
-		}
+		CompileAndCountErrors(Blueprint, Results);
+		// An error is new unless the asset had as many errors with the same key before, so a write that swaps one error for another is refused too.
+		TArray<FString> OldErrors = Scratch->BaselineErrors;
 		FDiagnostics Diagnostics;
+		int32 NewCount = 0;
 		for (const TSharedRef<FTokenizedMessage>& Message : Results.Messages)
 		{
-			if (Message->GetSeverity() == EMessageSeverity::Error)
+			if (Message->GetSeverity() == EMessageSeverity::Error && OldErrors.RemoveSingle(ErrorKey(*Message)) == 0)
 			{
 				Diagnostics.Add(ErrorCodes::CompileErrors, EGraphDslErrorKind::ApplyFailed, Message->ToText().ToString());
+				++NewCount;
 			}
+		}
+		if (NewCount == 0)
+		{
+			return true;
 		}
 		OutError = Diagnostics.TakeError();
 		OutError.Items.Insert(FGraphDslErrorItem{ ErrorCodes::CompileErrors,
 			FString::Printf(TEXT("the write leaves the Animation Blueprint with %d compile error(s) it did not have before, so it was rolled back."),
-				ErrorCount - Scratch->BaselineErrorCount), FString(), 0 }, 0);
+				NewCount), FString(), 0 }, 0);
 		return false;
 	}
 

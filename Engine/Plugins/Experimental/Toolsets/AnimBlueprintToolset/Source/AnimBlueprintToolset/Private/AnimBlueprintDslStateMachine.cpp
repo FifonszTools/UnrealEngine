@@ -155,7 +155,8 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 		Items.Add(FDslForm::MakeSymbol(Heads::StateMachine));
 		Items.Add(Values::GraphName(Entry.Name));
 
-		if (EntryNode != nullptr && EntryNode->GetOutputPin() != nullptr && EntryNode->GetOutputPin()->LinkedTo.Num() == 1)
+		// A link to a node that failed to load is a null entry (UEdGraphPin::SerializePin).
+		if (EntryNode != nullptr && EntryNode->GetOutputPin() != nullptr && EntryNode->GetOutputPin()->LinkedTo.Num() == 1 && EntryNode->GetOutputPin()->LinkedTo[0] != nullptr)
 		{
 			if (const UAnimStateNodeBase* First = Cast<UAnimStateNodeBase>(EntryNode->GetOutputPin()->LinkedTo[0]->GetOwningNode()))
 			{
@@ -558,8 +559,15 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 
 		TArray<UAnimStateNodeBase*> ExistingStates;
 		TArray<UAnimStateTransitionNode*> ExistingTransitions;
+		// The states are written before the rules, and a rule can read a node of a state. So a rule's readability is taken now.
+		TSet<const UEdGraph*> ReadableRules;
 		for (UEdGraphNode* Node : Machine->Nodes)
 		{
+			UEdGraph* RuleGraph = (Node->IsA<UAnimStateTransitionNode>() || Node->IsA<UAnimStateConduitNode>()) ? CastChecked<UAnimStateNodeBase>(Node)->GetBoundGraph() : nullptr;
+			if (RuleGraph != nullptr && IsRuleReadable(RuleGraph))
+			{
+				ReadableRules.Add(RuleGraph);
+			}
 			if (IsStateLike(Node))
 			{
 				ExistingStates.Add(CastChecked<UAnimStateNodeBase>(Node));
@@ -742,7 +750,7 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 				}
 				else if (UAnimStateConduitNode* Conduit = Cast<UAnimStateConduitNode>(Spec.Node))
 				{
-					Diagnostics.ExpectSuccess(LowerRule(*Conduit, *RuleForm, Diagnostics, SpecContext), SpecContext);
+					Diagnostics.ExpectSuccess(LowerRule(*Conduit, *RuleForm, Diagnostics, SpecContext, ReadableRules.Contains(Conduit->BoundGraph)), SpecContext);
 					Diagnostics.ExpectSuccess(LowerComments(Conduit->BoundGraph, RuleComments, NoMember, NoMemberNames, Diagnostics, SpecContext), SpecContext);
 				}
 			}
@@ -873,7 +881,7 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 					Diagnostics.SharedRuleSpellings.Add(Key, TPair<FString, FString>(Spelling, SpecContext));
 				}
 			}
-			Diagnostics.ExpectSuccess(LowerRule(*Spec.Node, *Spec.Rule, Diagnostics, SpecContext), SpecContext);
+			Diagnostics.ExpectSuccess(LowerRule(*Spec.Node, *Spec.Rule, Diagnostics, SpecContext, ReadableRules.Contains(Spec.Node->BoundGraph)), SpecContext);
 			Diagnostics.ExpectSuccess(LowerComments(Spec.Node->BoundGraph, Spec.Comments, NoMember, NoMemberNames, Diagnostics, SpecContext), SpecContext);
 			ApplyNodeMeta(Spec.Node, Spec.Meta);
 		}
