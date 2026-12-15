@@ -30,8 +30,6 @@
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
-#include "Materials/MaterialInstanceDynamicEngineData.h"
-#include "Materials/MaterialInstanceEngineData.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInterfaceEngineData.h"
 #include "Materials/MaterialParameterCollection.h"
@@ -77,21 +75,6 @@
 namespace UE::Materials::Private
 {
 
-extern void PopulateEngineParametersForProxyImpl(const UMaterialInstance& Instance, FMaterialInstanceParameterSet& OutParameterSet);
-extern bool HasAnyEngineParameterOverrideImpl(const UMaterialInstance& Instance);
-extern bool AreEngineParameterOverridesValueRedundantImpl(const UMaterialInstance& Instance, bool& bInOutHasAnyOverride);
-extern void ClearEngineParameterValuesImpl(UMaterialInstance& Instance, EMaterialInstanceClearParameterFlag Flags);
-extern bool AreEngineParameterOverridesEquivalentImpl(const UMaterialInstance& A, const UMaterialInstance& B);
-extern bool GetEngineParameterOverrideValueImpl(const UMaterialInstance& Instance, EMaterialParameterType Type, const FMemoryImageMaterialParameterInfo& ParameterInfo, FMaterialParameterMetadata& OutResult);
-extern void ApplyEngineParameterOverridesImpl(const UMaterialInstance& Instance, EMaterialParameterType Type, TArrayView<const int32> LayerIndexRemap, bool bSetOverride, TSet<FMaterialParameterInfo, DefaultKeyFuncs<FMaterialParameterInfo>, TInlineSetAllocator<32>>& OverridenParameters, TMap<FMaterialParameterInfo, FMaterialParameterMetadata>& OutParameters);
-extern void ReserveEngineParameterValuesImpl(UMaterialInstance& Instance, EMaterialParameterType Type, int32 Capacity);
-extern void AddEngineParameterValueImpl(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& Meta, EMaterialSetParameterValueFlags Flags);
-extern void SetEngineParameterValueImpl(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& Meta, EMaterialSetParameterValueFlags Flags);
-extern void PostLoadEngineParameterValuesImpl(UMaterialInstance& Instance);
-extern void PropagateInstanceToonProfilesImpl(UMaterialInstance& Instance);
-extern void AddEngineParameterResourceSizeImpl(const UMaterialInstance& Instance, FResourceSizeEx& CumulativeResourceSize);
-extern void CopyEngineUniformParametersImpl(UMaterialInstance& Dst, const UMaterialInstance& Source);
-extern void CheckEngineUniformParametersEmptyImpl(const UMaterialInstance& Instance);
 extern void RegisterFallbackProxyDependentImpl(const UE::MaterialInstance::FRenderProxyDependencyContext& Context, const UMaterialInstance& Instance);
 extern void FlushFallbackProxyDependentsImpl(UMaterialInstance& Instance);
 extern void PurgeFallbackProxyDependentsImpl(const UMaterialInstance& Instance);
@@ -115,10 +98,6 @@ extern void MaterialInterface_AnalyzeMaterialCompilationInCallbackImpl(UMaterial
 extern void MaterialInterface_AnalyzeMaterialCustomOutputImpl(UMaterialInterface& Material, UMaterialExpressionCustomOutput* InCustomOutput, int32 InOutputIndex, FMaterialAnalysisResult& OutResult);
 extern void MaterialInterface_AnalyzeMaterialPropertyExImpl(UMaterialInterface& Material, EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult);
 
-extern void SwapEngineLayerParameterIndicesImpl(UMaterialInstance& Instance, int32 OriginalIndex, int32 NewIndex);
-extern void RemoveEngineLayerParameterIndexImpl(UMaterialInstance& Instance, int32 Index);
-extern void RemapEngineLayerParameterIndicesImpl(UMaterialInstance& Instance, TArrayView<const int32> InRemapLayerIndices);
-extern void FixupLegacyFontParameterNamesImpl(UMaterialInstance& Instance);
 extern bool FMaterial_GetMaterialExpressionSourceImpl(FMaterial& Material, FString& OutSource);
 extern void FMaterial_GetPreshaderStatsImpl(const FMaterial& Material, FPreshaderStats& OutStats);
 extern EMaterialTranslateValidationFlags FMaterialResource_GetMaterialTranslateValidationFlagsImpl(const FMaterialResource& Resource);
@@ -242,104 +221,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 		{
 			FGlobalComponentRecreateRenderStateContext RecreateContext;
 		}
-	}
-
-	virtual void CopyEngineParameters(UMaterialInstanceDynamic& Dst, const UMaterialInstance& Src) override
-	{
-		FMaterialInstanceDynamicEngineData& EngineData = Dst.GetPartial<FMaterialInstanceDynamicEngineData>();
-		const FMaterialInstanceEngineProperties& SrcProps = Src.GetPartial<FMaterialInstanceEngineProperties>();
-		for (const FFontParameterValue& It : SrcProps.FontParameterValues)
-		{
-			EngineData.SetFontParameterValue(It.ParameterInfo.Name, It.FontValue, It.FontPage);
-		}
-
-		for (const FTextureCollectionParameterValue& It : SrcProps.TextureCollectionParameterValues)
-		{
-			EngineData.SetTextureCollectionParameterValue(It.ParameterInfo.Name, It.ParameterValue);
-		}
-	}
-
-	virtual void CopyEngineParameterOverrides(UMaterialInstanceDynamic& Dst, const UMaterialInstance& Src) override
-	{
-		FMaterialInstanceEngineProperties& DstProps = Dst.GetPartial<FMaterialInstanceEngineProperties>();
-		const FMaterialInstanceEngineProperties& SrcProps = Src.GetPartial<FMaterialInstanceEngineProperties>();
-		DstProps.FontParameterValues = SrcProps.FontParameterValues;
-		DstProps.TextureCollectionParameterValues = SrcProps.TextureCollectionParameterValues;
-	}
-
-	virtual void PopulateEngineParametersForProxy(const UMaterialInstance& Instance, FMaterialInstanceParameterSet& OutParameterSet) override
-	{
-		PopulateEngineParametersForProxyImpl(Instance, OutParameterSet);
-	}
-
-	virtual bool HasAnyEngineParameterOverride(const UMaterialInstance& Instance) override
-	{
-		return HasAnyEngineParameterOverrideImpl(Instance);
-	}
-
-	virtual bool AreEngineParameterOverridesValueRedundant(const UMaterialInstance& Instance, bool& bInOutHasAnyOverride) override
-	{
-		return AreEngineParameterOverridesValueRedundantImpl(Instance, bInOutHasAnyOverride);
-	}
-
-	virtual void ClearEngineParameterValues(UMaterialInstance& Instance, EMaterialInstanceClearParameterFlag Flags) override
-	{
-		ClearEngineParameterValuesImpl(Instance, Flags);
-	}
-
-	virtual bool AreEngineParameterOverridesEquivalent(const UMaterialInstance& A, const UMaterialInstance& B) override
-	{
-		return AreEngineParameterOverridesEquivalentImpl(A, B);
-	}
-
-	virtual bool GetEngineParameterOverrideValue(const UMaterialInstance& Instance, EMaterialParameterType Type, const FMemoryImageMaterialParameterInfo& ParameterInfo, FMaterialParameterMetadata& OutResult) override
-	{
-		return GetEngineParameterOverrideValueImpl(Instance, Type, ParameterInfo, OutResult);
-	}
-
-	virtual void ApplyEngineParameterOverrides(const UMaterialInstance& Instance, EMaterialParameterType Type, TArrayView<const int32> LayerIndexRemap, bool bSetOverride, TSet<FMaterialParameterInfo, DefaultKeyFuncs<FMaterialParameterInfo>, TInlineSetAllocator<32>>& OverridenParameters, TMap<FMaterialParameterInfo, FMaterialParameterMetadata>& OutParameters) override
-	{
-		ApplyEngineParameterOverridesImpl(Instance, Type, LayerIndexRemap, bSetOverride, OverridenParameters, OutParameters);
-	}
-
-	virtual void ReserveEngineParameterValues(UMaterialInstance& Instance, EMaterialParameterType Type, int32 Capacity) override
-	{
-		ReserveEngineParameterValuesImpl(Instance, Type, Capacity);
-	}
-
-	virtual void AddEngineParameterValue(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& Meta, EMaterialSetParameterValueFlags Flags) override
-	{
-		AddEngineParameterValueImpl(Instance, ParameterInfo, Meta, Flags);
-	}
-
-	virtual void SetEngineParameterValue(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& Meta, EMaterialSetParameterValueFlags Flags) override
-	{
-		SetEngineParameterValueImpl(Instance, ParameterInfo, Meta, Flags);
-	}
-
-	virtual void PostLoadEngineParameterValues(UMaterialInstance& Instance) override
-	{
-		PostLoadEngineParameterValuesImpl(Instance);
-	}
-
-	virtual void PropagateInstanceToonProfiles(UMaterialInstance& Instance) override
-	{
-		PropagateInstanceToonProfilesImpl(Instance);
-	}
-
-	virtual void AddEngineParameterResourceSize(const UMaterialInstance& Instance, FResourceSizeEx& CumulativeResourceSize) override
-	{
-		AddEngineParameterResourceSizeImpl(Instance, CumulativeResourceSize);
-	}
-
-	virtual void CopyEngineUniformParameters(UMaterialInstance& Dst, const UMaterialInstance& Source) override
-	{
-		CopyEngineUniformParametersImpl(Dst, Source);
-	}
-
-	virtual void CheckEngineUniformParametersEmpty(const UMaterialInstance& Instance) override
-	{
-		CheckEngineUniformParametersEmptyImpl(Instance);
 	}
 
 	virtual IAllocatedVirtualTexture* AllocateVirtualTexture(FRHICommandListBase& RHICmdList, const FAllocatedVTDescription& Desc) override
@@ -591,26 +472,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 				Material->CacheShaders(CompileMode);
 			}
 		}
-	}
-
-	virtual void SwapEngineLayerParameterIndices(UMaterialInstance& Instance, int32 OriginalIndex, int32 NewIndex) override
-	{
-		SwapEngineLayerParameterIndicesImpl(Instance, OriginalIndex, NewIndex);
-	}
-
-	virtual void RemoveEngineLayerParameterIndex(UMaterialInstance& Instance, int32 Index) override
-	{
-		RemoveEngineLayerParameterIndexImpl(Instance, Index);
-	}
-
-	virtual void RemapEngineLayerParameterIndices(UMaterialInstance& Instance, TArrayView<const int32> InRemapLayerIndices) override
-	{
-		RemapEngineLayerParameterIndicesImpl(Instance, InRemapLayerIndices);
-	}
-
-	virtual void FixupLegacyFontParameterNames(UMaterialInstance& Instance) override
-	{
-		FixupLegacyFontParameterNamesImpl(Instance);
 	}
 
 	virtual bool IsInProcessGameSessionActive() override

@@ -1919,7 +1919,6 @@ bool FMaterialBuildEngineFixups::IsRefractionPinPluggedIn(UMaterial& Material, c
 bool FMaterialBuildEngineFixups::UpdateParameterSets(UMaterialInstance& Instance, UMaterial* ParentMaterial)
 {
 	UMaterialInstanceEditorOnlyData* EditorOnly = Instance.GetEditorOnlyData();
-	FMaterialInstanceEngineProperties& EngineProps = Instance.GetPartial<FMaterialInstanceEngineProperties>();
 	bool bDirty = false;
 
 	// Scalar parameters
@@ -1935,25 +1934,25 @@ bool FMaterialBuildEngineFixups::UpdateParameterSets(UMaterialInstance& Instance
 	bDirty = UpdateParameterSet<FTextureParameterValue, UMaterialExpressionTextureSampleParameter>(Instance.TextureParameterValues, ParentMaterial) || bDirty;
 
 	// Texture Collection parameters
-	bDirty = UpdateParameterSet<FTextureCollectionParameterValue, UMaterialExpressionTextureCollectionParameter>(EngineProps.TextureCollectionParameterValues, ParentMaterial) || bDirty;
+	bDirty = UpdateParameterSet<FTextureCollectionParameterValue, UMaterialExpressionTextureCollectionParameter>(Instance.TextureCollectionParameterValues, ParentMaterial) || bDirty;
 
 	// Parameter Collection parameters
-	bDirty = UpdateParameterSet<FParameterCollectionParameterValue, UMaterialExpressionCollectionParameter>(EngineProps.ParameterCollectionParameterValues, ParentMaterial) || bDirty;
+	bDirty = UpdateParameterSet<FParameterCollectionParameterValue, UMaterialExpressionCollectionParameter>(Instance.ParameterCollectionParameterValues, ParentMaterial) || bDirty;
 
 	// Runtime Virtual Texture parameters
-	bDirty = UpdateParameterSet<FRuntimeVirtualTextureParameterValue, UMaterialExpressionRuntimeVirtualTextureSampleParameter>(EngineProps.RuntimeVirtualTextureParameterValues, ParentMaterial) || bDirty;
+	bDirty = UpdateParameterSet<FRuntimeVirtualTextureParameterValue, UMaterialExpressionRuntimeVirtualTextureSampleParameter>(Instance.RuntimeVirtualTextureParameterValues, ParentMaterial) || bDirty;
 
 	// Sparse Volume Texture parameters
-	bDirty = UpdateParameterSet<FSparseVolumeTextureParameterValue, UMaterialExpressionSparseVolumeTextureSampleParameter>(EngineProps.SparseVolumeTextureParameterValues, ParentMaterial) || bDirty;
+	bDirty = UpdateParameterSet<FSparseVolumeTextureParameterValue, UMaterialExpressionSparseVolumeTextureSampleParameter>(Instance.SparseVolumeTextureParameterValues, ParentMaterial) || bDirty;
 
 	// Toon Profile parameters
-	bDirty = UpdateParameterSet<FToonProfileParameterValue, UMaterialExpressionSubstrateToonProfileParameter>(EngineProps.ToonProfileParameterValues, ParentMaterial) || bDirty;
+	bDirty = UpdateParameterSet<FToonProfileParameterValue, UMaterialExpressionSubstrateToonProfileParameter>(Instance.ToonProfileParameterValues, ParentMaterial) || bDirty;
 
 	// Material cache field parameters
-	bDirty = UpdateParameterSet<FMaterialCacheFieldParameterValue, UMaterialExpressionMaterialCacheFieldParameter>(EngineProps.MaterialCacheFieldParameterValues, ParentMaterial) || bDirty;
+	bDirty = UpdateParameterSet<FMaterialCacheFieldParameterValue, UMaterialExpressionMaterialCacheFieldParameter>(Instance.MaterialCacheFieldParameterValues, ParentMaterial) || bDirty;
 
 	// Font parameters
-	bDirty = UpdateParameterSet<FFontParameterValue, UMaterialExpressionFontSampleParameter>(EngineProps.FontParameterValues, ParentMaterial) || bDirty;
+	bDirty = UpdateParameterSet<FFontParameterValue, UMaterialExpressionFontSampleParameter>(Instance.FontParameterValues, ParentMaterial) || bDirty;
 
 	// Static switch parameters
 	bDirty = UpdateParameterSet<FStaticSwitchParameter, UMaterialExpressionStaticBoolParameter>(Instance.StaticParametersRuntime.StaticSwitchParameters, ParentMaterial) || bDirty;

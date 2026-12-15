@@ -120,8 +120,8 @@ public:
 		else if (InEditorParameterValue->IsA<UDEditorFontParameterValue>())
 		{			
 			bReplaced = ReplaceFieldPath(GetFontFieldPathCallback,
-				GET_MEMBER_NAME_STRING_CHECKED(FMaterialInstanceEngineProperties, FontParameterValues),
-				InMaterialInstance->GetPartial<FMaterialInstanceEngineProperties>().FontParameterValues, ParameterInfo, OriginalFieldPath, OutFieldPath);
+				GET_MEMBER_NAME_STRING_CHECKED(UMaterialInstance, FontParameterValues),
+				InMaterialInstance->FontParameterValues, ParameterInfo, OriginalFieldPath, OutFieldPath);
 		}
 
 		return bReplaced;
@@ -239,7 +239,7 @@ void FRemoteControlInstanceMaterial::OnObjectPropertyChanged(UObject* InObject, 
 	}
 	else if (UDEditorFontParameterValue* FontParameterValue = Cast<UDEditorFontParameterValue>(DEditorParameterValue))
 	{
-		const FFontParameterValue* FoundFontParameterValue = FMaterialHelper::FindParameterValue(MaterialInstance->GetPartial<FMaterialInstanceEngineProperties>().FontParameterValues, EditorValueParameterName);
+		const FFontParameterValue* FoundFontParameterValue = FMaterialHelper::FindParameterValue(MaterialInstance->FontParameterValues, EditorValueParameterName);
 
 		if (FoundFontParameterValue)
 		{

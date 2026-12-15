@@ -2290,12 +2290,12 @@ bool UMaterialEditingLibrary::SetMaterialInstanceParameterOverride(UMaterialInst
 		case EMaterialParameterType::Vector:				bRemoved = RemoveParameterByInfo(Instance->VectorParameterValues); break;
 		case EMaterialParameterType::DoubleVector:			bRemoved = RemoveParameterByInfo(Instance->DoubleVectorParameterValues); break;
 		case EMaterialParameterType::Texture:				bRemoved = RemoveParameterByInfo(Instance->TextureParameterValues); break;
-		case EMaterialParameterType::TextureCollection:		bRemoved = RemoveParameterByInfo(Instance->GetPartial<FMaterialInstanceEngineProperties>().TextureCollectionParameterValues); break;
-		case EMaterialParameterType::ParameterCollection:	bRemoved = RemoveParameterByInfo(Instance->GetPartial<FMaterialInstanceEngineProperties>().ParameterCollectionParameterValues); break;
-		case EMaterialParameterType::Font:					bRemoved = RemoveParameterByInfo(Instance->GetPartial<FMaterialInstanceEngineProperties>().FontParameterValues); break;
-		case EMaterialParameterType::RuntimeVirtualTexture: bRemoved = RemoveParameterByInfo(Instance->GetPartial<FMaterialInstanceEngineProperties>().RuntimeVirtualTextureParameterValues); break;
-		case EMaterialParameterType::SparseVolumeTexture:	bRemoved = RemoveParameterByInfo(Instance->GetPartial<FMaterialInstanceEngineProperties>().SparseVolumeTextureParameterValues); break;
-		case EMaterialParameterType::ToonProfile:			bRemoved = RemoveParameterByInfo(Instance->GetPartial<FMaterialInstanceEngineProperties>().ToonProfileParameterValues); break;
+		case EMaterialParameterType::TextureCollection:		bRemoved = RemoveParameterByInfo(Instance->TextureCollectionParameterValues); break;
+		case EMaterialParameterType::ParameterCollection:	bRemoved = RemoveParameterByInfo(Instance->ParameterCollectionParameterValues); break;
+		case EMaterialParameterType::Font:					bRemoved = RemoveParameterByInfo(Instance->FontParameterValues); break;
+		case EMaterialParameterType::RuntimeVirtualTexture: bRemoved = RemoveParameterByInfo(Instance->RuntimeVirtualTextureParameterValues); break;
+		case EMaterialParameterType::SparseVolumeTexture:	bRemoved = RemoveParameterByInfo(Instance->SparseVolumeTextureParameterValues); break;
+		case EMaterialParameterType::ToonProfile:			bRemoved = RemoveParameterByInfo(Instance->ToonProfileParameterValues); break;
 		case EMaterialParameterType::StaticSwitch:			bRemoved = RemoveStaticParameter(Instance->StaticParametersRuntime.StaticSwitchParameters); break;
 		case EMaterialParameterType::StaticComponentMask:	bRemoved = RemoveStaticParameter(Instance->GetEditorOnlyData()->StaticParameters.StaticComponentMaskParameters); break;
 		default:

@@ -54,30 +54,6 @@ static struct FDefaultMaterialHost final : IMaterialHost
 	virtual bool IsEngineInitialized() override { return false; }
 	virtual EMaterialQualityLevel::Type GetCachedMaterialQualityLevel() override { return EMaterialQualityLevel::High; }
 	virtual void OnAllMaterialRenderStateInvalidated() override {}
-	virtual void CopyEngineParameters(UMaterialInstanceDynamic&, const UMaterialInstance&) override {}
-	virtual void CopyEngineParameterOverrides(UMaterialInstanceDynamic&, const UMaterialInstance&) override {}
-
-	virtual void PopulateEngineParametersForProxy(const UMaterialInstance&, FMaterialInstanceParameterSet&) override {}
-	virtual bool HasAnyEngineParameterOverride(const UMaterialInstance&) override { return false; }
-	virtual bool AreEngineParameterOverridesValueRedundant(const UMaterialInstance&, bool&) override { return true; }
-	virtual void ClearEngineParameterValues(UMaterialInstance&, EMaterialInstanceClearParameterFlag) override {}
-	virtual bool AreEngineParameterOverridesEquivalent(const UMaterialInstance&, const UMaterialInstance&) override { return true; }
-	virtual bool GetEngineParameterOverrideValue(const UMaterialInstance&, EMaterialParameterType, const FMemoryImageMaterialParameterInfo&, FMaterialParameterMetadata&) override { return false; }
-	virtual void ApplyEngineParameterOverrides(
-		const UMaterialInstance&,
-		EMaterialParameterType,
-		TArrayView<const int32>,
-		bool,
-		TSet<FMaterialParameterInfo, DefaultKeyFuncs<FMaterialParameterInfo>, TInlineSetAllocator<32>>&,
-		TMap<FMaterialParameterInfo, FMaterialParameterMetadata>&) override {}
-	virtual void ReserveEngineParameterValues(UMaterialInstance&, EMaterialParameterType, int32) override {}
-	virtual void AddEngineParameterValue(UMaterialInstance&, const FMaterialParameterInfo&, const FMaterialParameterMetadata&, EMaterialSetParameterValueFlags) override {}
-	virtual void SetEngineParameterValue(UMaterialInstance&, const FMaterialParameterInfo&, const FMaterialParameterMetadata&, EMaterialSetParameterValueFlags) override {}
-	virtual void PostLoadEngineParameterValues(UMaterialInstance&) override {}
-	virtual void PropagateInstanceToonProfiles(UMaterialInstance&) override {}
-	virtual void AddEngineParameterResourceSize(const UMaterialInstance&, FResourceSizeEx&) override {}
-	virtual void CopyEngineUniformParameters(UMaterialInstance&, const UMaterialInstance&) override {}
-	virtual void CheckEngineUniformParametersEmpty(const UMaterialInstance&) override {}
 
 	virtual IAllocatedVirtualTexture* AllocateVirtualTexture(FRHICommandListBase&, const FAllocatedVTDescription&) override { return nullptr; }
 	virtual void DestroyVirtualTexture(IAllocatedVirtualTexture*) override {}
@@ -112,10 +88,6 @@ static struct FDefaultMaterialHost final : IMaterialHost
 #if WITH_EDITOR
 	virtual void OnMaterialRenderProxyInvalidated(FMaterialRenderProxy*) override {}
 	virtual void SubmitRemainingJobsForWorld(UWorld*, EMaterialShaderPrecompileMode) override {}
-	virtual void SwapEngineLayerParameterIndices(UMaterialInstance&, int32, int32) override {}
-	virtual void RemoveEngineLayerParameterIndex(UMaterialInstance&, int32) override {}
-	virtual void RemapEngineLayerParameterIndices(UMaterialInstance&, TArrayView<const int32>) override {}
-	virtual void FixupLegacyFontParameterNames(UMaterialInstance&) override {}
 	virtual bool IsInProcessGameSessionActive() override { return false; }
 #endif
 } GDefaultMaterialHost;

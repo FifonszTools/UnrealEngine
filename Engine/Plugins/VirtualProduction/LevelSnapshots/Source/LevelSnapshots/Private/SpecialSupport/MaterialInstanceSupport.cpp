@@ -19,8 +19,8 @@ namespace UE::LevelSnapshots::Private::MaterialInstanceSupport
 		const FProperty* Property_VectorParameterValues = UMaterialInstance::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMaterialInstance, VectorParameterValues));
 		const FProperty* Property_DoubleVectorParameterValues = UMaterialInstance::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMaterialInstance, DoubleVectorParameterValues));
 		const FProperty* Property_TextureParameterValues = UMaterialInstance::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMaterialInstance, TextureParameterValues));
-		const FProperty* Property_RuntimeVirtualTextureParameterValues = UMaterialInstance::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FMaterialInstanceEngineProperties, RuntimeVirtualTextureParameterValues));
-		const FProperty* Property_FontParameterValues = UMaterialInstance::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FMaterialInstanceEngineProperties, FontParameterValues));
+		const FProperty* Property_RuntimeVirtualTextureParameterValues = UMaterialInstance::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMaterialInstance, RuntimeVirtualTextureParameterValues));
+		const FProperty* Property_FontParameterValues = UMaterialInstance::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMaterialInstance, FontParameterValues));
 	public:
 
 		FMaterialInstancePropertyComparer()

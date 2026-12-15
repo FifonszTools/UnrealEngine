@@ -551,16 +551,15 @@ void FMaterialInstanceEditor::ReInitMaterialFunctionProxies()
 	if (bIsFunctionPreviewMaterial)
 	{
 		// Temporarily store unsaved parameters
-		const FMaterialInstanceEngineProperties& OldFunctionInstanceProxyEngineProps = FunctionInstanceProxy->GetPartial<FMaterialInstanceEngineProperties>();
 		TArray<FScalarParameterValue> ScalarParameterValues = FunctionInstanceProxy->ScalarParameterValues;
 		TArray<FVectorParameterValue> VectorParameterValues = FunctionInstanceProxy->VectorParameterValues;
 		TArray<FDoubleVectorParameterValue> DoubleVectorParameterValues = FunctionInstanceProxy->DoubleVectorParameterValues;
 		TArray<FTextureParameterValue> TextureParameterValues = FunctionInstanceProxy->TextureParameterValues;
-		TArray<FTextureCollectionParameterValue> TextureCollectionParameterValues = OldFunctionInstanceProxyEngineProps.TextureCollectionParameterValues;
-		TArray<FRuntimeVirtualTextureParameterValue> RuntimeVirtualTextureParameterValues = OldFunctionInstanceProxyEngineProps.RuntimeVirtualTextureParameterValues;
-		TArray<FSparseVolumeTextureParameterValue> SparseVolumeTextureParameterValues = OldFunctionInstanceProxyEngineProps.SparseVolumeTextureParameterValues;
-		TArray<FToonProfileParameterValue> ToonProfileParameterValues = OldFunctionInstanceProxyEngineProps.ToonProfileParameterValues;
-		TArray<FFontParameterValue> FontParameterValues = OldFunctionInstanceProxyEngineProps.FontParameterValues;
+		TArray<FTextureCollectionParameterValue> TextureCollectionParameterValues = FunctionInstanceProxy->TextureCollectionParameterValues;
+		TArray<FRuntimeVirtualTextureParameterValue> RuntimeVirtualTextureParameterValues = FunctionInstanceProxy->RuntimeVirtualTextureParameterValues;
+		TArray<FSparseVolumeTextureParameterValue> SparseVolumeTextureParameterValues = FunctionInstanceProxy->SparseVolumeTextureParameterValues;
+		TArray<FToonProfileParameterValue> ToonProfileParameterValues = FunctionInstanceProxy->ToonProfileParameterValues;
+		TArray<FFontParameterValue> FontParameterValues = FunctionInstanceProxy->FontParameterValues;
 
 		// Static parameters the user did not edit are only a copy of the asset's, which enforcing the final rule can have changed
 		// since. Restoring that copy would write the old ones back to the asset on the next apply.
@@ -627,65 +626,64 @@ void FMaterialInstanceEditor::ReInitMaterialFunctionProxies()
 			}
 		}
 
-		FMaterialInstanceEngineProperties& FunctionInstanceProxyEngineProps = FunctionInstanceProxy->GetPartial<FMaterialInstanceEngineProperties>();
 
 		FunctionInstanceProxy->GetAllTextureCollectionParameterInfo(OutParameterInfo, Guids);
-		FunctionInstanceProxyEngineProps.TextureCollectionParameterValues.Empty();
+		FunctionInstanceProxy->TextureCollectionParameterValues.Empty();
 		for (FTextureCollectionParameterValue& TextureCollectionParameter : TextureCollectionParameterValues)
 		{
 			int32 Index = Guids.Find(TextureCollectionParameter.ExpressionGUID);
 			if (Index != INDEX_NONE)
 			{
-				FunctionInstanceProxyEngineProps.TextureCollectionParameterValues.Add(TextureCollectionParameter);
-				FunctionInstanceProxyEngineProps.TextureCollectionParameterValues.Last().ParameterInfo = OutParameterInfo[Index];
+				FunctionInstanceProxy->TextureCollectionParameterValues.Add(TextureCollectionParameter);
+				FunctionInstanceProxy->TextureCollectionParameterValues.Last().ParameterInfo = OutParameterInfo[Index];
 			}
 		}
 
 		FunctionInstanceProxy->GetAllRuntimeVirtualTextureParameterInfo(OutParameterInfo, Guids);
-		FunctionInstanceProxyEngineProps.RuntimeVirtualTextureParameterValues.Empty();
+		FunctionInstanceProxy->RuntimeVirtualTextureParameterValues.Empty();
 		for (FRuntimeVirtualTextureParameterValue& RuntimeVirtualTextureParameter : RuntimeVirtualTextureParameterValues)
 		{
 			int32 Index = Guids.Find(RuntimeVirtualTextureParameter.ExpressionGUID);
 			if (Index != INDEX_NONE)
 			{
-				FunctionInstanceProxyEngineProps.RuntimeVirtualTextureParameterValues.Add(RuntimeVirtualTextureParameter);
-				FunctionInstanceProxyEngineProps.RuntimeVirtualTextureParameterValues.Last().ParameterInfo = OutParameterInfo[Index];
+				FunctionInstanceProxy->RuntimeVirtualTextureParameterValues.Add(RuntimeVirtualTextureParameter);
+				FunctionInstanceProxy->RuntimeVirtualTextureParameterValues.Last().ParameterInfo = OutParameterInfo[Index];
 			}
 		}
 
 		FunctionInstanceProxy->GetAllSparseVolumeTextureParameterInfo(OutParameterInfo, Guids);
-		FunctionInstanceProxyEngineProps.SparseVolumeTextureParameterValues.Empty();
+		FunctionInstanceProxy->SparseVolumeTextureParameterValues.Empty();
 		for (FSparseVolumeTextureParameterValue& SparseVolumeTextureParameter : SparseVolumeTextureParameterValues)
 		{
 			int32 Index = Guids.Find(SparseVolumeTextureParameter.ExpressionGUID);
 			if (Index != INDEX_NONE)
 			{
-				FunctionInstanceProxyEngineProps.SparseVolumeTextureParameterValues.Add(SparseVolumeTextureParameter);
-				FunctionInstanceProxyEngineProps.SparseVolumeTextureParameterValues.Last().ParameterInfo = OutParameterInfo[Index];
+				FunctionInstanceProxy->SparseVolumeTextureParameterValues.Add(SparseVolumeTextureParameter);
+				FunctionInstanceProxy->SparseVolumeTextureParameterValues.Last().ParameterInfo = OutParameterInfo[Index];
 			}
 		}
 
 		FunctionInstanceProxy->GetAllToonProfileParameterInfo(OutParameterInfo, Guids);
-		FunctionInstanceProxyEngineProps.ToonProfileParameterValues.Empty();
+		FunctionInstanceProxy->ToonProfileParameterValues.Empty();
 		for (FToonProfileParameterValue& ToonProfileParameter : ToonProfileParameterValues)
 		{
 			int32 Index = Guids.Find(ToonProfileParameter.ExpressionGUID);
 			if (Index != INDEX_NONE)
 			{
-				FunctionInstanceProxyEngineProps.ToonProfileParameterValues.Add(ToonProfileParameter);
-				FunctionInstanceProxyEngineProps.ToonProfileParameterValues.Last().ParameterInfo = OutParameterInfo[Index];
+				FunctionInstanceProxy->ToonProfileParameterValues.Add(ToonProfileParameter);
+				FunctionInstanceProxy->ToonProfileParameterValues.Last().ParameterInfo = OutParameterInfo[Index];
 			}
 		}
 
 		FunctionInstanceProxy->GetAllFontParameterInfo(OutParameterInfo, Guids);
-		FunctionInstanceProxyEngineProps.FontParameterValues.Empty();
+		FunctionInstanceProxy->FontParameterValues.Empty();
 		for (FFontParameterValue& FontParameter : FontParameterValues)
 		{
 			int32 Index = Guids.Find(FontParameter.ExpressionGUID);
 			if (Index != INDEX_NONE)
 			{
-				FunctionInstanceProxyEngineProps.FontParameterValues.Add(FontParameter);
-				FunctionInstanceProxyEngineProps.FontParameterValues.Last().ParameterInfo = OutParameterInfo[Index];
+				FunctionInstanceProxy->FontParameterValues.Add(FontParameter);
+				FunctionInstanceProxy->FontParameterValues.Last().ParameterInfo = OutParameterInfo[Index];
 			}
 		}
 

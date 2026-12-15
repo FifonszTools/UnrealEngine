@@ -6,8 +6,6 @@
 #include "Async/TaskGraphFwd.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
-#include "Containers/Map.h"
-#include "Containers/Set.h"
 #include "CoreTypes.h"
 #include "Math/IntVector.h"
 #include "Math/Vector4.h"
@@ -33,23 +31,13 @@ class FVirtualTexture2DResource;
 class IAllocatedVirtualTexture;
 class UMaterialCacheField;
 class UMaterialInstance;
-class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UObject;
 class UTexture;
 class UWorld;
 
-enum class EMaterialInstanceClearParameterFlag;
-enum class EMaterialParameterType : uint8;
-enum class EMaterialSetParameterValueFlags : uint32;
 enum class EMaterialShaderPrecompileMode;
 namespace EMaterialQualityLevel { enum Type : uint8; }
-
-struct FMaterialInstanceParameterSet;
-struct FMaterialParameterInfo;
-struct FMaterialParameterMetadata;
-struct FMemoryImageMaterialParameterInfo;
-struct FResourceSizeEx;
 
 namespace UE::MaterialInstance
 {
@@ -93,31 +81,6 @@ public:
 	virtual EMaterialQualityLevel::Type GetCachedMaterialQualityLevel() = 0;
 	/** Every material render state is stale, e.g. after a global material setting changed. */
 	virtual void OnAllMaterialRenderStateInvalidated() = 0;
-	virtual void CopyEngineParameters(UMaterialInstanceDynamic& Dst, const UMaterialInstance& Src) = 0;
-	virtual void CopyEngineParameterOverrides(UMaterialInstanceDynamic& Dst, const UMaterialInstance& Src) = 0;
-
-	// 2a. Coarse Engine-Typed MaterialInstance Properties & Parameter Arrays (FMaterialInstanceEngineProperties)
-	virtual void PopulateEngineParametersForProxy(const UMaterialInstance& Instance, FMaterialInstanceParameterSet& OutParameterSet) = 0;
-	virtual bool HasAnyEngineParameterOverride(const UMaterialInstance& Instance) = 0;
-	virtual bool AreEngineParameterOverridesValueRedundant(const UMaterialInstance& Instance, bool& bInOutHasAnyOverride) = 0;
-	virtual void ClearEngineParameterValues(UMaterialInstance& Instance, EMaterialInstanceClearParameterFlag Flags) = 0;
-	virtual bool AreEngineParameterOverridesEquivalent(const UMaterialInstance& A, const UMaterialInstance& B) = 0;
-	virtual bool GetEngineParameterOverrideValue(const UMaterialInstance& Instance, EMaterialParameterType Type, const FMemoryImageMaterialParameterInfo& ParameterInfo, FMaterialParameterMetadata& OutResult) = 0;
-	virtual void ApplyEngineParameterOverrides(
-		const UMaterialInstance& Instance,
-		EMaterialParameterType Type,
-		TArrayView<const int32> LayerIndexRemap,
-		bool bSetOverride,
-		TSet<FMaterialParameterInfo, DefaultKeyFuncs<FMaterialParameterInfo>, TInlineSetAllocator<32>>& OverridenParameters,
-		TMap<FMaterialParameterInfo, FMaterialParameterMetadata>& OutParameters) = 0;
-	virtual void ReserveEngineParameterValues(UMaterialInstance& Instance, EMaterialParameterType Type, int32 Capacity) = 0;
-	virtual void AddEngineParameterValue(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& Meta, EMaterialSetParameterValueFlags Flags) = 0;
-	virtual void SetEngineParameterValue(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& Meta, EMaterialSetParameterValueFlags Flags) = 0;
-	virtual void PostLoadEngineParameterValues(UMaterialInstance& Instance) = 0;
-	virtual void PropagateInstanceToonProfiles(UMaterialInstance& Instance) = 0;
-	virtual void AddEngineParameterResourceSize(const UMaterialInstance& Instance, FResourceSizeEx& CumulativeResourceSize) = 0;
-	virtual void CopyEngineUniformParameters(UMaterialInstance& Dst, const UMaterialInstance& Source) = 0;
-	virtual void CheckEngineUniformParametersEmpty(const UMaterialInstance& Instance) = 0;
 
 	// 2b. Optional Renderer Integration (safe no-op when Renderer is absent)
 	virtual IAllocatedVirtualTexture* AllocateVirtualTexture(FRHICommandListBase& RHICmdList, const FAllocatedVTDescription& Desc) = 0;
@@ -159,10 +122,6 @@ public:
 	/** The render proxy's material changed, so anything baked from it is stale. */
 	virtual void OnMaterialRenderProxyInvalidated(FMaterialRenderProxy* Proxy) = 0;
 	virtual void SubmitRemainingJobsForWorld(UWorld* World, EMaterialShaderPrecompileMode CompileMode) = 0;
-	virtual void SwapEngineLayerParameterIndices(UMaterialInstance& Instance, int32 OriginalIndex, int32 NewIndex) = 0;
-	virtual void RemoveEngineLayerParameterIndex(UMaterialInstance& Instance, int32 Index) = 0;
-	virtual void RemapEngineLayerParameterIndices(UMaterialInstance& Instance, TArrayView<const int32> InRemapLayerIndices) = 0;
-	virtual void FixupLegacyFontParameterNames(UMaterialInstance& Instance) = 0;
 	/** True while a game session runs in this process next to the editor. */
 	virtual bool IsInProcessGameSessionActive() = 0;
 #endif

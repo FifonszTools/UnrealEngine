@@ -694,7 +694,15 @@ void UMaterialInstanceDynamic::CopyInterpParameters(UMaterialInstance* Source)
 			SetTextureParameterValue(it.ParameterInfo.Name, it.ParameterValue);
 		}
 
-		UE::Materials::GetMaterialHost().CopyEngineParameters(*this, *Source);
+		for (const FFontParameterValue& It : Source->FontParameterValues)
+		{
+			SetFontParameterValueInternal(FMaterialParameterInfo(It.ParameterInfo.Name), It.FontValue, It.FontPage);
+		}
+
+		for (const FTextureCollectionParameterValue& It : Source->TextureCollectionParameterValues)
+		{
+			SetTextureCollectionParameterValueInternal(FMaterialParameterInfo(It.ParameterInfo.Name), It.ParameterValue);
+		}
 	}
 }
 
@@ -709,7 +717,8 @@ void UMaterialInstanceDynamic::CopyParameterOverrides(UMaterialInstance* Materia
 		DoubleVectorParameterValues = MaterialInstance->DoubleVectorParameterValues;
 		ScalarParameterValues = MaterialInstance->ScalarParameterValues;
 		TextureParameterValues = MaterialInstance->TextureParameterValues;
-		UE::Materials::GetMaterialHost().CopyEngineParameterOverrides(*this, *MaterialInstance);
+		FontParameterValues = MaterialInstance->FontParameterValues;
+		TextureCollectionParameterValues = MaterialInstance->TextureCollectionParameterValues;
 	}
 
 #if WITH_EDITOR

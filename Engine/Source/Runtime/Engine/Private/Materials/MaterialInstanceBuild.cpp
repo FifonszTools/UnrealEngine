@@ -384,18 +384,17 @@ namespace MaterialInstance_Private
 	static void RekeyLayerParameterValues(UMaterialInstance& InOutInstance, TArray<FGuid> const& InFromLayerGuids, TArray<FGuid> const& InToLayerGuids)
 	{
 		FMaterialInstanceLayerValueKeys& Keys = InOutInstance.GetPartial<FMaterialInstanceBuildData>().LayerValueKeys;
-		FMaterialInstanceEngineProperties& EngineProps = InOutInstance.GetPartial<FMaterialInstanceEngineProperties>();
 		RekeyLayerParameters(InOutInstance.ScalarParameterValues, Keys.ScalarParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
 		RekeyLayerParameters(InOutInstance.VectorParameterValues, Keys.VectorParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
 		RekeyLayerParameters(InOutInstance.DoubleVectorParameterValues, Keys.DoubleVectorParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
 		RekeyLayerParameters(InOutInstance.TextureParameterValues, Keys.TextureParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
-		RekeyLayerParameters(EngineProps.TextureCollectionParameterValues, Keys.TextureCollectionParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
-		RekeyLayerParameters(EngineProps.ParameterCollectionParameterValues, Keys.ParameterCollectionParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
-		RekeyLayerParameters(EngineProps.RuntimeVirtualTextureParameterValues, Keys.RuntimeVirtualTextureParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
-		RekeyLayerParameters(EngineProps.SparseVolumeTextureParameterValues, Keys.SparseVolumeTextureParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
-		RekeyLayerParameters(EngineProps.FontParameterValues, Keys.FontParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
-		RekeyLayerParameters(EngineProps.ToonProfileParameterValues, Keys.ToonProfileParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
-		RekeyLayerParameters(EngineProps.MaterialCacheFieldParameterValues, Keys.MaterialCacheFieldParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
+		RekeyLayerParameters(InOutInstance.TextureCollectionParameterValues, Keys.TextureCollectionParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
+		RekeyLayerParameters(InOutInstance.ParameterCollectionParameterValues, Keys.ParameterCollectionParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
+		RekeyLayerParameters(InOutInstance.RuntimeVirtualTextureParameterValues, Keys.RuntimeVirtualTextureParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
+		RekeyLayerParameters(InOutInstance.SparseVolumeTextureParameterValues, Keys.SparseVolumeTextureParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
+		RekeyLayerParameters(InOutInstance.FontParameterValues, Keys.FontParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
+		RekeyLayerParameters(InOutInstance.ToonProfileParameterValues, Keys.ToonProfileParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
+		RekeyLayerParameters(InOutInstance.MaterialCacheFieldParameterValues, Keys.MaterialCacheFieldParameterValues, InFromLayerGuids, InToLayerGuids, Keys.DormantLayerGuids);
 		Keys.LayerValueGuids = InToLayerGuids;
 	}
 }

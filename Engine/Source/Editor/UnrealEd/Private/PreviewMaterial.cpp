@@ -1068,15 +1068,14 @@ void UMaterialEditorInstanceConstant::ApplySourceFunctionChanges()
 		CopyToSourceInstance();
 
 		// Copy updated function parameter values	
-		const FMaterialInstanceEngineProperties& SourceInstanceEngineProps = SourceInstance->GetPartial<FMaterialInstanceEngineProperties>();
 		SourceFunction->ScalarParameterValues = SourceInstance->ScalarParameterValues;
 		SourceFunction->VectorParameterValues = SourceInstance->VectorParameterValues;
 		SourceFunction->DoubleVectorParameterValues = SourceInstance->DoubleVectorParameterValues;
 		SourceFunction->TextureParameterValues = SourceInstance->TextureParameterValues;
-		SourceFunction->TextureCollectionParameterValues = SourceInstanceEngineProps.TextureCollectionParameterValues;
-		SourceFunction->RuntimeVirtualTextureParameterValues = SourceInstanceEngineProps.RuntimeVirtualTextureParameterValues;
-		SourceFunction->SparseVolumeTextureParameterValues = SourceInstanceEngineProps.SparseVolumeTextureParameterValues;
-		SourceFunction->FontParameterValues = SourceInstanceEngineProps.FontParameterValues;
+		SourceFunction->TextureCollectionParameterValues = SourceInstance->TextureCollectionParameterValues;
+		SourceFunction->RuntimeVirtualTextureParameterValues = SourceInstance->RuntimeVirtualTextureParameterValues;
+		SourceFunction->SparseVolumeTextureParameterValues = SourceInstance->SparseVolumeTextureParameterValues;
+		SourceFunction->FontParameterValues = SourceInstance->FontParameterValues;
 
 		// Static parameters the user did not edit are a copy of the source's, which enforcing the final rule can have changed since
 		if (HasEditedFunctionStaticParameters())

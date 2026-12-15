@@ -146,17 +146,6 @@ void FMaterialInstanceParameterUpdateContext::SetMaterialLayers(const FMaterialL
 
 #if WITH_EDITOR
 
-namespace UE::Materials::Private
-{
-	void SetTextureCollectionParameterValueOnInstance(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, UTextureCollection* Value);
-	void SetParameterCollectionParameterValueOnInstance(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, UMaterialParameterCollection* Value);
-	void SetRuntimeVirtualTextureParameterValueOnInstance(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, URuntimeVirtualTexture* Value);
-	void SetMaterialCacheFieldParameterValueOnInstance(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, UMaterialCacheField* Value);
-	void SetSparseVolumeTextureParameterValueOnInstance(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, USparseVolumeTexture* Value);
-	void SetFontParameterValueOnInstance(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, UFont* FontValue, int32 FontPage);
-	void SetToonProfileParameterValueOnInstance(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, UToonProfile* Value);
-}
-
 void FMaterialInstanceConstantBuildData::SetParentEditorOnly(UMaterialInterface* NewParent, bool RecacheShader)
 {
 	UMaterialInstanceConstant& Owner = GetOwner();
@@ -222,43 +211,43 @@ void FMaterialInstanceConstantBuildData::SetTextureParameterValueEditorOnly(cons
 void FMaterialInstanceConstantBuildData::SetTextureCollectionParameterValueEditorOnly(const FMaterialParameterInfo& ParameterInfo, UTextureCollection* Value)
 {
 	check(GIsEditor || IsRunningCommandlet());
-	UE::Materials::Private::SetTextureCollectionParameterValueOnInstance(GetOwner(), ParameterInfo, Value);
+	GetOwner().SetTextureCollectionParameterValueInternal(ParameterInfo, Value);
 }
 
 void FMaterialInstanceConstantBuildData::SetParameterCollectionParameterValueEditorOnly(const FMaterialParameterInfo& ParameterInfo, UMaterialParameterCollection* Value)
 {
 	check(GIsEditor || IsRunningCommandlet());
-	UE::Materials::Private::SetParameterCollectionParameterValueOnInstance(GetOwner(), ParameterInfo, Value);
+	GetOwner().SetParameterCollectionParameterValueInternal(ParameterInfo, Value);
 }
 
 void FMaterialInstanceConstantBuildData::SetRuntimeVirtualTextureParameterValueEditorOnly(const FMaterialParameterInfo& ParameterInfo, URuntimeVirtualTexture* Value)
 {
 	check(GIsEditor || IsRunningCommandlet());
-	UE::Materials::Private::SetRuntimeVirtualTextureParameterValueOnInstance(GetOwner(), ParameterInfo, Value);
+	GetOwner().SetRuntimeVirtualTextureParameterValueInternal(ParameterInfo, Value);
 }
 
 void FMaterialInstanceConstantBuildData::SetMaterialCacheFieldParameterValueEditorOnly(const FMaterialParameterInfo& ParameterInfo, UMaterialCacheField* Value)
 {
 	check(GIsEditor || IsRunningCommandlet());
-	UE::Materials::Private::SetMaterialCacheFieldParameterValueOnInstance(GetOwner(), ParameterInfo, Value);
+	GetOwner().SetMaterialCacheFieldParameterValueInternal(ParameterInfo, Value);
 }
 
 void FMaterialInstanceConstantBuildData::SetSparseVolumeTextureParameterValueEditorOnly(const FMaterialParameterInfo& ParameterInfo, USparseVolumeTexture* Value)
 {
 	check(GIsEditor || IsRunningCommandlet());
-	UE::Materials::Private::SetSparseVolumeTextureParameterValueOnInstance(GetOwner(), ParameterInfo, Value);
+	GetOwner().SetSparseVolumeTextureParameterValueInternal(ParameterInfo, Value);
 }
 
 void FMaterialInstanceConstantBuildData::SetToonProfileParameterValueEditorOnly(const FMaterialParameterInfo& ParameterInfo, UToonProfile* Value)
 {
 	check(GIsEditor || IsRunningCommandlet());
-	UE::Materials::Private::SetToonProfileParameterValueOnInstance(GetOwner(), ParameterInfo, Value);
+	GetOwner().SetToonProfileParameterValueInternal(ParameterInfo, Value);
 }
 
 void FMaterialInstanceConstantBuildData::SetFontParameterValueEditorOnly(const FMaterialParameterInfo& ParameterInfo, class UFont* FontValue, int32 FontPage)
 {
 	check(GIsEditor || IsRunningCommandlet());
-	UE::Materials::Private::SetFontParameterValueOnInstance(GetOwner(), ParameterInfo, FontValue, FontPage);
+	GetOwner().SetFontParameterValueInternal(ParameterInfo, FontValue, FontPage);
 }
 
 void FMaterialInstanceConstantBuildData::ClearParameterValuesEditorOnly()

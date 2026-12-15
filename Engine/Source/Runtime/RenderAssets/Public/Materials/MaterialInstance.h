@@ -19,10 +19,16 @@
 #define UE_API RENDERASSETS_API
 
 class ITargetPlatform;
+class UFont;
+class UMaterialCacheField;
 class UMaterialInstanceEditorOnlyData;
+class UMaterialParameterCollection;
+class URuntimeVirtualTexture;
+class USparseVolumeTexture;
 class USubsurfaceProfile;
 class UTexture;
 class UTextureCollection;
+class UToonProfile;
 
 //
 // Forward declarations.
@@ -37,7 +43,6 @@ namespace UE::Materials::Private
 	struct FMaterialInstanceBuildAccess;
 	struct FMaterialBuildEngineFixups;
 	struct FMaterialInstanceCookAccess;
-	struct FMaterialInstanceEngineAccess;
 }
 
 /** Editable scalar parameter. */
@@ -281,6 +286,367 @@ struct FTextureParameterValue
 	}
 };
 
+// The parameter value types below moved from Engine. ScriptPackage=Engine keeps their script paths from before the move.
+
+/** Editable texture collection parameter. */
+USTRUCT(BlueprintType, ScriptPackage=Engine)
+struct FTextureCollectionParameterValue
+{
+	GENERATED_USTRUCT_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = TextureCollectionParameterValue)
+	FMaterialParameterInfo ParameterInfo;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = TextureCollectionParameterValue)
+	TObjectPtr<UTextureCollection> ParameterValue;
+
+	UPROPERTY()
+	FGuid ExpressionGUID;
+
+	explicit FTextureCollectionParameterValue(const FMaterialParameterInfo& InParameterInfo = FMaterialParameterInfo(), UTextureCollection* InValue = nullptr)
+		: ParameterInfo(InParameterInfo)
+		, ParameterValue(InValue)
+	{
+	}
+
+	bool IsOverride() const { return true; }
+
+	bool IsValid() const { return GetValue(*this) != nullptr; }
+
+	bool operator==(const FTextureCollectionParameterValue& Other) const
+	{
+		return
+			ParameterInfo == Other.ParameterInfo &&
+			ParameterValue == Other.ParameterValue &&
+			ExpressionGUID == Other.ExpressionGUID;
+	}
+
+	bool operator!=(const FTextureCollectionParameterValue& Other) const
+	{
+		return !((*this) == Other);
+	}
+
+	typedef const UTextureCollection* ValueType;
+	static ValueType GetValue(const FTextureCollectionParameterValue& Parameter) { return Parameter.ParameterValue; }
+
+	void GetValue(FMaterialParameterMetadata& OutResult) const
+	{
+		OutResult.Value = ParameterValue;
+#if WITH_EDITORONLY_DATA
+		OutResult.ExpressionGuid = ExpressionGUID;
+#endif
+	}
+};
+
+/** Editable parameter collection parameter. */
+USTRUCT(BlueprintType, ScriptPackage=Engine)
+struct FParameterCollectionParameterValue
+{
+	GENERATED_USTRUCT_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = ParameterCollectionParameterValue)
+	FMaterialParameterInfo ParameterInfo;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = ParameterCollectionParameterValue)
+	TObjectPtr<UMaterialParameterCollection> ParameterValue;
+
+	UPROPERTY()
+	FGuid ExpressionGUID;
+
+	explicit FParameterCollectionParameterValue(const FMaterialParameterInfo& InParameterInfo = FMaterialParameterInfo(), UMaterialParameterCollection* InValue = nullptr)
+		: ParameterInfo(InParameterInfo)
+		, ParameterValue(InValue)
+	{
+	}
+
+	bool IsOverride() const { return true; }
+
+	bool IsValid() const { return GetValue(*this) != nullptr; }
+
+	bool operator==(const FParameterCollectionParameterValue& Other) const
+	{
+		return
+			ParameterInfo == Other.ParameterInfo &&
+			ParameterValue == Other.ParameterValue &&
+			ExpressionGUID == Other.ExpressionGUID;
+	}
+
+	bool operator!=(const FParameterCollectionParameterValue& Other) const
+	{
+		return !((*this) == Other);
+	}
+
+	typedef const UMaterialParameterCollection* ValueType;
+	static ValueType GetValue(const FParameterCollectionParameterValue& Parameter) { return Parameter.ParameterValue; }
+
+	void GetValue(FMaterialParameterMetadata& OutResult) const
+	{
+		OutResult.Value = ParameterValue;
+#if WITH_EDITORONLY_DATA
+		OutResult.ExpressionGuid = ExpressionGUID;
+#endif
+	}
+};
+
+/** Editable runtime virtual texture parameter. */
+USTRUCT(BlueprintType, ScriptPackage=Engine)
+struct FRuntimeVirtualTextureParameterValue
+{
+	GENERATED_USTRUCT_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = RuntimeVirtualTextureParameterValue)
+	FMaterialParameterInfo ParameterInfo;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = RuntimeVirtualTextureParameterValue)
+	TObjectPtr<class URuntimeVirtualTexture> ParameterValue;
+
+	UPROPERTY()
+	FGuid ExpressionGUID;
+
+	explicit FRuntimeVirtualTextureParameterValue(const FMaterialParameterInfo& InParameterInfo = FMaterialParameterInfo(), class URuntimeVirtualTexture* InValue = nullptr)
+		: ParameterInfo(InParameterInfo)
+		, ParameterValue(InValue)
+	{
+	}
+
+	bool IsOverride() const { return true; }
+
+	bool IsValid() const { return GetValue(*this) != nullptr; }
+
+	bool operator==(const FRuntimeVirtualTextureParameterValue& Other) const
+	{
+		return
+			ParameterInfo == Other.ParameterInfo &&
+			ParameterValue == Other.ParameterValue &&
+			ExpressionGUID == Other.ExpressionGUID;
+	}
+
+	bool operator!=(const FRuntimeVirtualTextureParameterValue& Other) const
+	{
+		return !((*this) == Other);
+	}
+
+	typedef const URuntimeVirtualTexture* ValueType;
+	static ValueType GetValue(const FRuntimeVirtualTextureParameterValue& Parameter) { return Parameter.ParameterValue; }
+
+	void GetValue(FMaterialParameterMetadata& OutResult) const
+	{
+		OutResult.Value = ParameterValue;
+#if WITH_EDITORONLY_DATA
+		OutResult.ExpressionGuid = ExpressionGUID;
+#endif
+	}
+};
+
+USTRUCT(ScriptPackage=Engine)
+struct FMaterialCacheFieldParameterValue
+{
+	GENERATED_USTRUCT_BODY()
+
+	UPROPERTY()
+	FMaterialParameterInfo ParameterInfo;
+
+	UPROPERTY()
+	TObjectPtr<class UMaterialCacheField> ParameterValue;
+
+	UPROPERTY()
+	FGuid ExpressionGUID;
+
+	explicit FMaterialCacheFieldParameterValue(const FMaterialParameterInfo& InParameterInfo = FMaterialParameterInfo(), class UMaterialCacheField* InValue = nullptr)
+		: ParameterInfo(InParameterInfo)
+		, ParameterValue(InValue)
+	{
+	}
+
+	bool IsOverride() const { return true; }
+
+	bool IsValid() const { return GetValue(*this) != nullptr; }
+
+	bool operator==(const FMaterialCacheFieldParameterValue& Other) const
+	{
+		return
+			ParameterInfo == Other.ParameterInfo &&
+			ParameterValue == Other.ParameterValue &&
+			ExpressionGUID == Other.ExpressionGUID;
+	}
+
+	bool operator!=(const FMaterialCacheFieldParameterValue& Other) const
+	{
+		return !((*this) == Other);
+	}
+
+	typedef const UMaterialCacheField* ValueType;
+	static ValueType GetValue(const FMaterialCacheFieldParameterValue& Parameter) { return Parameter.ParameterValue; }
+
+	void GetValue(FMaterialParameterMetadata& OutResult) const
+	{
+		OutResult.Value = ParameterValue;
+#if WITH_EDITORONLY_DATA
+		OutResult.ExpressionGuid = ExpressionGUID;
+#endif
+	}
+};
+
+/** Editable sparse volume texture parameter. */
+USTRUCT(BlueprintType, ScriptPackage=Engine)
+struct FSparseVolumeTextureParameterValue
+{
+	GENERATED_USTRUCT_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = RuntimeVirtualTextureParameterValue)
+	FMaterialParameterInfo ParameterInfo;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = RuntimeVirtualTextureParameterValue)
+	TObjectPtr<class USparseVolumeTexture> ParameterValue;
+
+	UPROPERTY()
+	FGuid ExpressionGUID;
+
+	explicit FSparseVolumeTextureParameterValue(const FMaterialParameterInfo& InParameterInfo = FMaterialParameterInfo(), class USparseVolumeTexture* InValue = nullptr)
+		: ParameterInfo(InParameterInfo)
+		, ParameterValue(InValue)
+	{
+	}
+
+	bool IsOverride() const { return true; }
+
+	bool IsValid() const { return GetValue(*this) != nullptr; }
+
+	bool operator==(const FSparseVolumeTextureParameterValue& Other) const
+	{
+		return
+			ParameterInfo == Other.ParameterInfo &&
+			ParameterValue == Other.ParameterValue &&
+			ExpressionGUID == Other.ExpressionGUID;
+	}
+
+	bool operator!=(const FSparseVolumeTextureParameterValue& Other) const
+	{
+		return !((*this) == Other);
+	}
+
+	typedef const USparseVolumeTexture* ValueType;
+	static ValueType GetValue(const FSparseVolumeTextureParameterValue& Parameter) { return Parameter.ParameterValue; }
+
+	void GetValue(FMaterialParameterMetadata& OutResult) const
+	{
+		OutResult.Value = ParameterValue;
+#if WITH_EDITORONLY_DATA
+		OutResult.ExpressionGuid = ExpressionGUID;
+#endif
+	}
+};
+
+/** Editable font parameter. */
+USTRUCT(BlueprintType, ScriptPackage=Engine)
+struct FFontParameterValue
+{
+	GENERATED_USTRUCT_BODY()
+
+#if WITH_EDITORONLY_DATA
+	UPROPERTY()
+	FName ParameterName_DEPRECATED;
+#endif
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = FontParameterValue)
+	FMaterialParameterInfo ParameterInfo;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = FontParameterValue)
+	TObjectPtr<class UFont> FontValue;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = FontParameterValue)
+	int32 FontPage;
+
+	UPROPERTY()
+	FGuid ExpressionGUID;
+
+	explicit FFontParameterValue(const FMaterialParameterInfo& InParameterInfo = FMaterialParameterInfo(), class UFont* InFont = nullptr, int32 InPage = 0)
+		: ParameterInfo(InParameterInfo)
+		, FontValue(InFont)
+		, FontPage(InPage)
+	{
+	}
+
+	bool IsOverride() const { return true; }
+
+	bool IsValid() const { return GetValue(*this) != nullptr; }
+
+	bool operator==(const FFontParameterValue& Other) const
+	{
+		return
+			ParameterInfo == Other.ParameterInfo &&
+			FontValue == Other.FontValue &&
+			FontPage == Other.FontPage &&
+			ExpressionGUID == Other.ExpressionGUID;
+	}
+
+	bool operator!=(const FFontParameterValue& Other) const
+	{
+		return !((*this) == Other);
+	}
+
+	typedef const UTexture* ValueType;
+	static UE_API ValueType GetValue(const FFontParameterValue& Parameter);
+
+	void GetValue(FMaterialParameterMetadata& OutResult) const
+	{
+		OutResult.Value = FMaterialParameterValue(FontValue, FontPage);
+#if WITH_EDITORONLY_DATA
+		OutResult.ExpressionGuid = ExpressionGUID;
+#endif
+	}
+};
+
+/** Editable Toon profile parameter. */
+USTRUCT(BlueprintType, ScriptPackage=Engine)
+struct FToonProfileParameterValue
+{
+	GENERATED_USTRUCT_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = ToonProfileParameterValue)
+	FMaterialParameterInfo ParameterInfo;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = ToonProfileParameterValue)
+	TObjectPtr<class UToonProfile> ParameterValue;
+
+	UPROPERTY()
+	FGuid ExpressionGUID;
+
+	explicit FToonProfileParameterValue(const FMaterialParameterInfo& InParameterInfo = FMaterialParameterInfo(), class UToonProfile* InValue = nullptr)
+		: ParameterInfo(InParameterInfo)
+		, ParameterValue(InValue)
+	{
+	}
+
+	bool IsOverride() const { return true; }
+
+	bool IsValid() const { return GetValue(*this) != nullptr; }
+
+	bool operator==(const FToonProfileParameterValue& Other) const
+	{
+		return
+			ParameterInfo == Other.ParameterInfo &&
+			ParameterValue == Other.ParameterValue &&
+			ExpressionGUID == Other.ExpressionGUID;
+	}
+
+	bool operator!=(const FToonProfileParameterValue& Other) const
+	{
+		return !((*this) == Other);
+	}
+
+	typedef const UToonProfile* ValueType;
+	static ValueType GetValue(const FToonProfileParameterValue& Parameter) { return Parameter.ParameterValue; }
+
+	void GetValue(FMaterialParameterMetadata& OutResult) const
+	{
+		OutResult.Value = ParameterValue;
+#if WITH_EDITORONLY_DATA
+		OutResult.ExpressionGuid = ExpressionGUID;
+#endif
+	}
+};
+
 USTRUCT(BlueprintType)
 struct FUserSceneTextureOverride
 {
@@ -512,6 +878,34 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=MaterialInstance, meta = (EditFixedOrder, TitleProperty = "Name"))
 	TArray<struct FTextureParameterValue> TextureParameterValues;
 
+	/** Texture Collection parameters. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = MaterialInstance, meta = (EditFixedOrder, TitleProperty = "Name"))
+	TArray<struct FTextureCollectionParameterValue> TextureCollectionParameterValues;
+
+	/** Parameter Collection parameters. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = MaterialInstance, meta = (EditFixedOrder, TitleProperty = "Name"))
+	TArray<struct FParameterCollectionParameterValue> ParameterCollectionParameterValues;
+
+	/** RuntimeVirtualTexture parameters. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = MaterialInstance, meta = (EditFixedOrder, TitleProperty = "Name"))
+	TArray<struct FRuntimeVirtualTextureParameterValue> RuntimeVirtualTextureParameterValues;
+
+	/** Sparse Volume Texture parameters. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = MaterialInstance, meta = (EditFixedOrder, TitleProperty = "Name"))
+	TArray<struct FSparseVolumeTextureParameterValue> SparseVolumeTextureParameterValues;
+
+	/** Font parameters. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = MaterialInstance, meta = (EditFixedOrder, TitleProperty = "Name"))
+	TArray<struct FFontParameterValue> FontParameterValues;
+
+	/** Toon Profile parameters. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = MaterialInstance, meta = (EditFixedOrder, TitleProperty = "Name"))
+	TArray<struct FToonProfileParameterValue> ToonProfileParameterValues;
+
+	/** Material cache field parameters. Assigned by the system that owns the geometry, not authored. */
+	UPROPERTY(meta = (EditFixedOrder))
+	TArray<struct FMaterialCacheFieldParameterValue> MaterialCacheFieldParameterValues;
+
 	/** User scene texture overrides.  Applies to post process domain materials only. */
 	UPROPERTY(EditAnywhere, Category = MaterialInstance)
 	TArray<struct FUserSceneTextureOverride> UserSceneTextureOverrides;
@@ -713,7 +1107,7 @@ public:
 	}
 
 	/** Conservative elision test on the parameter arrays: true only when every override is a compared global type (scalar/vector/texture/font) value-equal to the parent's; anything else vetoes. */
-	bool AreParameterOverridesValueRedundant() const;
+	UE_API bool AreParameterOverridesValueRedundant() const;
 
 	/** Elision fast path: re-verifies the non-parameter overrides on every set and the parameter arrays only while bPendingFullRedundancyCheck is set. */
 	bool AreRemainingOverridesValueRedundant();
@@ -1072,6 +1466,13 @@ protected:
 	UE_API bool SetScalarParameterByIndexInternal(int32 ParameterIndex, float Value);
 	UE_API void SetScalarParameterValueInternal(const FMaterialParameterInfo& ParameterInfo, float Value, bool bUseAtlas = false, FScalarParameterAtlasInstanceData AtlasData = FScalarParameterAtlasInstanceData());
 	UE_API void SetTextureParameterValueInternal(const FMaterialParameterInfo& ParameterInfo, class UTexture* Value);
+	UE_API void SetTextureCollectionParameterValueInternal(const FMaterialParameterInfo& ParameterInfo, UTextureCollection* Value);
+	UE_API void SetParameterCollectionParameterValueInternal(const FMaterialParameterInfo& ParameterInfo, UMaterialParameterCollection* Value);
+	UE_API void SetRuntimeVirtualTextureParameterValueInternal(const FMaterialParameterInfo& ParameterInfo, URuntimeVirtualTexture* Value);
+	UE_API void SetSparseVolumeTextureParameterValueInternal(const FMaterialParameterInfo& ParameterInfo, USparseVolumeTexture* Value);
+	UE_API void SetFontParameterValueInternal(const FMaterialParameterInfo& ParameterInfo, UFont* FontValue, int32 FontPage);
+	UE_API void SetToonProfileParameterValueInternal(const FMaterialParameterInfo& ParameterInfo, UToonProfile* Value);
+	UE_API void SetMaterialCacheFieldParameterValueInternal(const FMaterialParameterInfo& ParameterInfo, UMaterialCacheField* Value);
 	UE_API void ClearParameterValuesInternal(EMaterialInstanceClearParameterFlag Flags = EMaterialInstanceClearParameterFlag::AllNonStatic);
 
 	/** Initialize the material instance's resources. */
@@ -1128,7 +1529,6 @@ protected:
 	friend struct UE::Materials::Private::FMaterialInstanceBuildAccess;
 	friend struct UE::Materials::Private::FMaterialBuildEngineFixups;
 	friend struct UE::Materials::Private::FMaterialInstanceCookAccess;
-	friend struct UE::Materials::Private::FMaterialInstanceEngineAccess;
 };
 
 #undef UE_API

@@ -113,17 +113,10 @@ TEST_CASE("RenderAssets::MaterialHostDefaults::The hosts without Engine answer n
 		CHECK(Wrap == nullptr);
 		CHECK(Clamp == nullptr);
 
-		// Instances have no engine-typed parameters: nothing is overridden, so every override is redundant and equivalent.
-		CHECK_FALSE(Host.HasAnyEngineParameterOverride(Instance));
-		bool bHasAnyOverride = false;
-		CHECK(Host.AreEngineParameterOverridesValueRedundant(Instance, bHasAnyOverride));
-		CHECK_FALSE(bHasAnyOverride);
-		bHasAnyOverride = true;
-		CHECK(Host.AreEngineParameterOverridesValueRedundant(Instance, bHasAnyOverride));
-		CHECK(bHasAnyOverride);
-		CHECK(Host.AreEngineParameterOverridesEquivalent(Instance, *Objects.OtherInstance));
-		FMaterialParameterMetadata Value;
-		CHECK_FALSE(Host.GetEngineParameterOverrideValue(Instance, EMaterialParameterType::Scalar, FMemoryImageMaterialParameterInfo(FName(TEXT("Param"))), Value));
+		// Without Engine the extension has no overrides to compare, no toon profile type, and nothing to propagate.
+		CHECK(Instance.GetPartial<FMaterialInterfaceExtension>().AreExtensionOverridesEquivalent(*Objects.OtherInstance));
+		CHECK(Instance.GetPartial<FMaterialInterfaceExtension>().GetToonProfileType() == nullptr);
+		Instance.GetPartial<FMaterialInterfaceExtension>().PropagateInstanceToonProfiles();
 
 		// The optional renderer integrations report nothing registered.
 		CHECK(Host.RemoveAllVirtualTextureProducerDestroyedCallbacks(&Placeholder) == 0);

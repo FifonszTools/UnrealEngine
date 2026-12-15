@@ -200,10 +200,8 @@ FReply SMaterialDynamicView::OnCopyToOriginalButtonClicked() const
 	ParentMaterialInstance->ScalarParameterValues = MaterialInstanceDynamic->ScalarParameterValues;
 	ParentMaterialInstance->VectorParameterValues = MaterialInstanceDynamic->VectorParameterValues;
 	ParentMaterialInstance->TextureParameterValues = MaterialInstanceDynamic->TextureParameterValues;
-	FMaterialInstanceEngineProperties& ParentEngineProps = ParentMaterialInstance->GetPartial<FMaterialInstanceEngineProperties>();
-	const FMaterialInstanceEngineProperties& DynamicEngineProps = MaterialInstanceDynamic->GetPartial<FMaterialInstanceEngineProperties>();
-	ParentEngineProps.RuntimeVirtualTextureParameterValues = DynamicEngineProps.RuntimeVirtualTextureParameterValues;
-	ParentEngineProps.FontParameterValues = DynamicEngineProps.FontParameterValues;
+	ParentMaterialInstance->RuntimeVirtualTextureParameterValues = MaterialInstanceDynamic->RuntimeVirtualTextureParameterValues;
+	ParentMaterialInstance->FontParameterValues = MaterialInstanceDynamic->FontParameterValues;
 	ParentMaterialInstance->UpdateStaticPermutation();
 	ParentMaterialInstance->Modify();
 

@@ -9261,16 +9261,15 @@ void UMaterialFunctionInstance::UpdateParameterSet()
 void UMaterialFunctionInstance::OverrideMaterialInstanceParameterValues(UMaterialInstance* Instance)
 {
 	// Dynamic parameters
-	FMaterialInstanceEngineProperties& InstanceEngineProps = Instance->GetPartial<FMaterialInstanceEngineProperties>();
 	Instance->ScalarParameterValues = ScalarParameterValues;
 	Instance->VectorParameterValues = VectorParameterValues;
 	Instance->DoubleVectorParameterValues = DoubleVectorParameterValues;
 	Instance->TextureParameterValues = TextureParameterValues;
-	InstanceEngineProps.TextureCollectionParameterValues = TextureCollectionParameterValues;
-	InstanceEngineProps.RuntimeVirtualTextureParameterValues = RuntimeVirtualTextureParameterValues;
-	InstanceEngineProps.SparseVolumeTextureParameterValues = SparseVolumeTextureParameterValues;
-	InstanceEngineProps.ToonProfileParameterValues = ToonProfileParameterValues;
-	InstanceEngineProps.FontParameterValues = FontParameterValues;
+	Instance->TextureCollectionParameterValues = TextureCollectionParameterValues;
+	Instance->RuntimeVirtualTextureParameterValues = RuntimeVirtualTextureParameterValues;
+	Instance->SparseVolumeTextureParameterValues = SparseVolumeTextureParameterValues;
+	Instance->ToonProfileParameterValues = ToonProfileParameterValues;
+	Instance->FontParameterValues = FontParameterValues;
 
 	// Static parameters
 	FStaticParameterSet StaticParametersOverride = Instance->GetStaticParameters();

@@ -547,7 +547,7 @@ namespace ObjectCacheContextImpl {
 		UMaterialInstance* MaterialInstance = Cast<UMaterialInstance>(MaterialInterface);
 		while (MaterialInstance)
 		{
-			for (const FTextureCollectionParameterValue& TextureCollectionParam : MaterialInstance->GetPartial<FMaterialInstanceEngineProperties>().TextureCollectionParameterValues)
+			for (const FTextureCollectionParameterValue& TextureCollectionParam : MaterialInstance->TextureCollectionParameterValues)
 			{
 				if (TextureCollectionParam.ParameterValue)
 				{
