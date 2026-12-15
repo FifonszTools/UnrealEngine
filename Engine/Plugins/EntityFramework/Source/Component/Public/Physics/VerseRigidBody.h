@@ -295,6 +295,8 @@ namespace verse
 		// Set when Mass reported that it could not create the physics body. The direct path creates it then, and on every
 		// later request, as it does for every body it cannot create. Cleared when the body leaves the scene.
 		bool bMassCouldNotCreatePhysicsBody = false;
+		// Set when SetInertia() writes an explicit inertia tensor to the live physics body; cleared when the body is torn down.
+		bool bHasExplicitInertia = false;
 		bool bCanAffectNavigation = true;
 	};
 }

@@ -670,6 +670,7 @@ namespace verse
 		}
 		bPhysicsBodyPendingInMass = false;
 		bMassCouldNotCreatePhysicsBody = false;
+		bHasExplicitInertia = false;
 		if (bWasPendingInMass)
 		{
 			// Listeners that waited for the body stop waiting; the body it gets next starts from the entity transform.
@@ -851,7 +852,47 @@ namespace verse
 
 	void FVerseRigidBody::SetMassInKg(const double NewValue)
 	{
-		GetBodyInstance().SetMassOverride(NewValue, true);
+		const float NewMass = static_cast<float>(NewValue);
+		if (!FMath::IsFinite(NewMass) || NewMass <= 0.0f)
+		{
+			return;
+		}
+
+		// Match BodyUtils::ApplyMassPropertiesModifiers's 1 g minimum so live writes and re-enabled bodies agree.
+		constexpr float MinMassInKg = 0.001f;
+		const float ClampedMass = FMath::Max(NewMass, MinMassInKg);
+
+		// Store the override so re-creating the body instance (e.g. disable/re-enable) preserves it,
+		// and write mass directly to the live Chaos particle so explicit SetInertia/SetLocalMassTranslation
+		// writes on the particle are not clobbered by UpdateMassProperties().
+		FBodyInstance& BodyInstance = GetBodyInstance();
+		BodyInstance.SetMassOverride(ClampedMass, true);
+		if (BodyInstance.IsValidBodyInstance())
+		{
+			const bool bScaleInertia = !bHasExplicitInertia;
+			FPhysicsCommand::ExecuteWrite(BodyInstance.GetPhysicsActor(), [ClampedMass, bScaleInertia](const FPhysicsActorHandle& Actor) -> void
+			{
+				if (FPhysicsInterface::IsRigidBody(Actor))
+				{
+					const float OldMass = FPhysicsInterface::GetMass_AssumesLocked(Actor);
+					FPhysicsInterface::SetMass_AssumesLocked(Actor, ClampedMass);
+					if (bScaleInertia && OldMass > 0.0f && !FMath::IsNearlyZero(OldMass))
+					{
+						const float MassRatio = ClampedMass / OldMass;
+						const FVector CurrentInertia = FPhysicsInterface::GetLocalInertiaTensor_AssumesLocked(Actor);
+						const FVector3f ScaledInertia(
+							static_cast<float>(CurrentInertia.X) * MassRatio,
+							static_cast<float>(CurrentInertia.Y) * MassRatio,
+							static_cast<float>(CurrentInertia.Z) * MassRatio);
+						if (FMath::IsFinite(ScaledInertia.X) && FMath::IsFinite(ScaledInertia.Y) && FMath::IsFinite(ScaledInertia.Z)
+							&& ScaledInertia.X > UE_SMALL_NUMBER && ScaledInertia.Y > UE_SMALL_NUMBER && ScaledInertia.Z > UE_SMALL_NUMBER)
+						{
+							FPhysicsInterface::SetMassSpaceInertiaTensor_AssumesLocked(Actor, FVector(ScaledInertia));
+						}
+					}
+				}
+			});
+		}
 	}
 
 	FVector FVerseRigidBody::GetGlobalMassTranslation() const
@@ -913,10 +954,11 @@ namespace verse
 
 	void FVerseRigidBody::SetInertia(const FVector NewValue)
 	{
-		FPhysicsCommand::ExecuteWrite(GetBodyInstance().GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
+		FPhysicsCommand::ExecuteWrite(GetBodyInstance().GetPhysicsActor(), [this, NewValue](const FPhysicsActorHandle& Actor) -> void
 		{
 			if (FPhysicsInterface::IsRigidBody(Actor))
 			{
+				bHasExplicitInertia = true;
 				FPhysicsInterface::SetLocalInertiaTensor_AssumesLocked(Actor, NewValue);
 			}
 		});
