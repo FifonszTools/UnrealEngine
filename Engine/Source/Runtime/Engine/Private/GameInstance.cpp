@@ -110,7 +110,7 @@ void UGameInstance::Init()
 			OnlineSession->RegisterOnlineDelegates();
 		}
 
-		if (!IsDedicatedServerInstance())
+		if (!IsDedicatedServerInstance() && FSlateApplication::IsInitialized())
 		{
 			TSharedPtr<GenericApplication> App = FSlateApplication::Get().GetPlatformApplication();
 			if (App.IsValid())

@@ -3,8 +3,12 @@
 
 #pragma once
 
+#include "Containers/ArrayView.h"
 #include "Containers/UnrealString.h"
+#include "Templates/Function.h"
 
+class FSceneInterface;
+class USceneCaptureComponent;
 class UWorld;
 
 namespace UE::Fuel
@@ -82,4 +86,26 @@ namespace UE::Fuel
 	 * frames before returning calls it between them. Game thread only.
 	 */
 	void TickRendering(float DeltaSeconds);
+
+	/**
+	 * Applies game-view defaults (persistent rendering state, plus project global illumination and reflection
+	 * methods where not already overridden) to Capture.
+	 */
+	void ApplyGameViewCaptureDefaults(USceneCaptureComponent& Capture);
+
+	/** True when Fuel.Rendering.GameViewCaptureDefaults is enabled. */
+	bool ShouldApplyGameViewCaptureDefaults();
+
+	/**
+	 * Pumps one tick of async rendering support work (asset compiling, streaming, and shader compilation results).
+	 * Game thread only.
+	 */
+	void PumpAsyncRenderingWork(float DeltaSeconds);
+
+	/**
+	 * Brackets Body in a single engine render frame (frame counters, OnBeginFrame/RT, Scene->StartFrame,
+	 * Body, Scene->EndFrame, OnEndFrame/RT, RHICmdList.EndFrame, DumpGPU, and FFrameEndSync).
+	 * Game thread only.
+	 */
+	void ExecuteRenderFrame(TConstArrayView<FSceneInterface*> Scenes, TFunctionRef<void()> Body);
 }

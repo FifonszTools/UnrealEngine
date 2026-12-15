@@ -173,6 +173,20 @@ struct FFuelCaptureLevelResult
 	FString Error;
 };
 
+USTRUCT(meta = (PythonType))
+struct FFuelCreatePlayWorldResult
+{
+	GENERATED_BODY()
+
+	/** The newly created headless PIE play world; null on failure. */
+	UPROPERTY(meta = (PythonReadOnly))
+	TObjectPtr<UWorld> PlayWorld = nullptr;
+
+	/** Why creation failed; empty on success. */
+	UPROPERTY(meta = (PythonReadOnly))
+	FString Error;
+};
+
 USTRUCT(BlueprintType)
 struct FUCExecConsoleCommandResult
 {
@@ -340,6 +354,29 @@ public:
 		float FieldOfView = 60.0f,
 		int32 Width = 1280,
 		int32 Height = 720);
+
+	/**
+	 * Duplicate the current editor world into a headless PIE play world, initialize its actors, and
+	 * run BeginPlay without touching Slate or GUnrealEd. Advance it with TickWorld and tear it down
+	 * with DestroyPlayWorld. Python only.
+	 */
+	UFUNCTION(meta = (PythonCallable))
+	static FFuelCreatePlayWorldResult CreatePlayWorld();
+
+	/**
+	 * Advance a Fuel-created play world by NumFrames deterministic steps of DeltaSeconds seconds each,
+	 * bracketing each frame and rendering any queued or capture-every-frame scene captures in World.
+	 * Returns the error, empty on success. Python only.
+	 */
+	UFUNCTION(meta = (PythonCallable))
+	static FString TickWorld(UWorld* World, float DeltaSeconds = 0.033333335f, int32 NumFrames = 1);
+
+	/**
+	 * Tear down a Fuel-created play world cleanly without touching Slate or GUnrealEd, restoring GWorld
+	 * to the editor world. Returns the error, empty on success. Python only.
+	 */
+	UFUNCTION(meta = (PythonCallable))
+	static FString DestroyPlayWorld(UWorld* World);
 
 	//~ Begin UToolsetDefinition Interface
 	virtual bool IsToolsetHidden_Implementation(const TScriptInterface<IToolsetPermissionProvider>& Provider) const override;

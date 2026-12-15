@@ -34,6 +34,7 @@ extern ENGINE_API void InitializeRenderingCVarsCaching();
 
 UFuelMinimalEngine::UFuelMinimalEngine(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
+	, PlayWorlds(*this)
 {
 	// UWorld::InitializeNewWorld spawns the world settings actor through this member without
 	// null-checking it or GEngine, and then checks the result, so it is the one class reference
@@ -292,6 +293,9 @@ void UFuelMinimalEngine::PreExit()
 	// before the subsystem collections go away.
 	FCoreDelegates::OnEnginePreExit.Broadcast();
 
+	// Tear down any Fuel play worlds that were not explicitly destroyed before cleaning the editor world.
+	PlayWorlds.Shutdown();
+
 	// Clean the editor world before the exit purge frees it - the same thing UEditorEngine::PreExit
 	// does here. Located by context type rather than through GWorld, because a consumer may have
 	// pointed GWorld at a map it loaded, and cleaning that one would leave ours untouched.
@@ -331,6 +335,22 @@ void UFuelMinimalEngine::PreExit()
 
 void UFuelMinimalEngine::Tick(const FEngineTickContext& TickContext)
 {
+}
+
+void UFuelMinimalEngine::DestroyWorldContextByHandle(const FName ContextHandle)
+{
+	// Deliberately does not broadcast WorldContextDestroyedEvent: it is a UEngine-private DECLARE_EVENT,
+	// and this helper only removes a partially-initialized context that never received a UWorld (matching
+	// UEditorEngine::EndPlayMap's direct WorldList.RemoveAt).
+	for (int32 Index = 0; Index < WorldList.Num(); ++Index)
+	{
+		if (WorldList[Index].ContextHandle == ContextHandle)
+		{
+			WorldList[Index].SetCurrentWorld(nullptr);
+			WorldList.RemoveAt(Index);
+			break;
+		}
+	}
 }
 
 UEngineSubsystem* UFuelMinimalEngine::HandleMissingEngineSubsystem(UClass* SubsystemClass) const

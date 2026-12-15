@@ -6,6 +6,7 @@
 #include "Containers/Ticker.h"
 #include "Delegates/IDelegateInstance.h"
 #include "Editor/EditorEngine.h"
+#include "FuelWorlds.h"
 #include "UObject/ObjectMacros.h"
 
 #include "FuelMinimalEngine.generated.h"
@@ -101,6 +102,20 @@ public:
 	 */
 	void InitializeObjectReferencesWithoutAssetManager();
 
+	/** Returns the engine-owned play-world manager (see FuelWorlds.h). */
+	UE::Fuel::FPlayWorlds& GetPlayWorlds()
+	{
+		return PlayWorlds;
+	}
+
+	const UE::Fuel::FPlayWorlds& GetPlayWorlds() const
+	{
+		return PlayWorlds;
+	}
+
+	/** Removes a specific world context by handle (safe even when its current UWorld is null). */
+	void DestroyWorldContextByHandle(FName ContextHandle);
+
 protected:
 
 	/**
@@ -170,4 +185,7 @@ private:
 
 	/** FPhysicsDelegates::OnPhysSceneInit binding for PreloadDefaultPhysMaterial, from Init until it has loaded or PreExit */
 	FDelegateHandle DefaultPhysMaterialPhysSceneInitHandle;
+
+	/** Engine-owned manager for Fuel-created play worlds, torn down in PreExit. */
+	UE::Fuel::FPlayWorlds PlayWorlds;
 };

@@ -22,6 +22,7 @@ public class FuelRuntime : ModuleRules
 			"CoreUObject",
 			"Engine",
 			"EngineRuntime", // UE::EngineRuntime::LoadGlobalShaderMap
+			"EngineSettings",
 			"InputCore",
 			"PhysicsCore",
 			"UnrealEd",

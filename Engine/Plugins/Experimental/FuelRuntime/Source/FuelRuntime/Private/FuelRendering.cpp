@@ -718,10 +718,11 @@ namespace UE::Fuel
 		using namespace Private;
 
 		// Console's prepared worlds, or the editor's when it renders as the reference.
+		const UFuelMinimalEngine* MinimalEngine = Cast<UFuelMinimalEngine>(GEngine);
 		TArray<UWorld*, TInlineAllocator<4>> RenderedWorlds;
 		for (TObjectIterator<UWorld> It; It; ++It)
 		{
-			if (IsLiveWorld(*It) && It->Scene->GetRenderScene())
+			if (IsLiveWorld(*It) && It->Scene->GetRenderScene() && (!MinimalEngine || !MinimalEngine->GetPlayWorlds().IsManagedPlayWorld(*It)))
 			{
 				RenderedWorlds.Add(*It);
 			}
@@ -758,10 +759,7 @@ namespace UE::Fuel
 			}
 		}
 
-		// Distance fields and mesh cards, which Lumen traces, finish through the asset compiling manager too.
-		FAssetCompilingManager::Get().ProcessAsyncTasks(/*bLimitExecutionTime*/ true);
-		IStreamingManager::Get().Tick(DeltaSeconds);
-		GShaderCompilingManager->ProcessAsyncResults(/*bLimitExecutionTime*/ true, /*bBlockOnGlobalShaderCompletion*/ false);
+		PumpAsyncRenderingWork(DeltaSeconds);
 
 		bool bHasCaptures = false;
 		const bool bGameViewDefaults = CVarGameViewCaptureDefaults.GetValueOnGameThread();
@@ -794,50 +792,95 @@ namespace UE::Fuel
 		// What FEngineLoop::Tick brackets a frame with, rendering only the scene captures since Console has no viewport.
 		if (bHasCaptures)
 		{
-			++GFrameCounter;
-			++GFrameNumber;
-			FCoreDelegates::OnBeginFrame.Broadcast();
-			ENQUEUE_RENDER_COMMAND(FuelBeginFrame)([CurrentFrameCounter = GFrameCounter](FRHICommandListImmediate& RHICmdList)
+			const TSet<FSceneInterface*>& AllocatedScenes = GetRendererModule().GetAllocatedScenes();
+			TArray<FSceneInterface*, TInlineAllocator<4>> Scenes;
+			Scenes.Reserve(AllocatedScenes.Num());
+			for (FSceneInterface* Scene : AllocatedScenes)
 			{
-				GFrameCounterRenderThread = CurrentFrameCounter;
-				++GFrameNumberRenderThread;
-				FCoreDelegates::OnBeginFrameRT.Broadcast();
-			});
-			const TSet<FSceneInterface*>& Scenes = GetRendererModule().GetAllocatedScenes();
-			for (FSceneInterface* Scene : Scenes)
-			{
-				ENQUEUE_RENDER_COMMAND(FuelSceneStartFrame)([Scene](FRHICommandListImmediate& RHICmdList)
+				// Skip managed play-world scenes so idle ticks never call StartFrame/EndFrame on them and
+				// wipe FVelocitySceneExtension previous transforms between deterministic TickWorld steps.
+				if (MinimalEngine && MinimalEngine->GetPlayWorlds().IsManagedPlayWorld(Scene->GetWorld()))
 				{
-					Scene->StartFrame();
-				});
+					continue;
+				}
+				Scenes.Add(Scene);
 			}
-			for (UWorld* World : RenderedWorlds)
+			ExecuteRenderFrame(Scenes, [&RenderedWorlds]()
 			{
-				// Captures take their frame number from the scene, which otherwise only a viewport's view family advances.
-				World->Scene->IncrementFrameNumber();
-				World->SendAllEndOfFrameUpdates();
-				USceneCaptureComponent::UpdateDeferredCaptures(World->Scene);
-			}
-
-			for (FSceneInterface* Scene : Scenes)
-			{
-				ENQUEUE_SCENE_UPDATE(FuelSceneEndFrame, Scene)([Scene, TickTime = Scene->GetTickTime()](FRHICommandListImmediate& RHICmdList)
+				for (UWorld* World : RenderedWorlds)
 				{
-					Scene->EndFrame(RHICmdList, TickTime);
-				});
-			}
-
-			ENQUEUE_RENDER_COMMAND(FuelEndFrame)([](FRHICommandListImmediate& RHICmdList)
-			{
-				FCoreDelegates::OnEndFrameRT.Broadcast();
-				RHICmdList.EndFrame();
+					// Captures take their frame number from the scene, which otherwise only a viewport's view family advances.
+					World->Scene->IncrementFrameNumber();
+					World->SendAllEndOfFrameUpdates();
+					USceneCaptureComponent::UpdateDeferredCaptures(World->Scene);
+				}
 			});
-			FCoreDelegates::OnEndFrame.Broadcast();
-#if WITH_DUMPGPU
-			UE::RenderCore::DumpGPU::TickEndFrame();
-#endif
-			// Frames queued faster than the GPU renders them would pile up; the engine loop waits here too.
-			FFrameEndSync::Sync(FFrameEndSync::EFlushMode::EndFrame);
 		}
+	}
+
+	void ApplyGameViewCaptureDefaults(USceneCaptureComponent& Capture)
+	{
+		Private::ApplyGameViewDefaults(Capture);
+	}
+
+	bool ShouldApplyGameViewCaptureDefaults()
+	{
+		return Private::CVarGameViewCaptureDefaults.GetValueOnGameThread();
+	}
+
+	void PumpAsyncRenderingWork(const float DeltaSeconds)
+	{
+		check(IsInGameThread());
+		// Distance fields and mesh cards, which Lumen traces, finish through the asset compiling manager too.
+		FAssetCompilingManager::Get().ProcessAsyncTasks(/*bLimitExecutionTime*/ true);
+		IStreamingManager::Get().Tick(DeltaSeconds);
+		if (GShaderCompilingManager)
+		{
+			GShaderCompilingManager->ProcessAsyncResults(/*bLimitExecutionTime*/ true, /*bBlockOnGlobalShaderCompletion*/ false);
+		}
+	}
+
+	void ExecuteRenderFrame(const TConstArrayView<FSceneInterface*> Scenes, const TFunctionRef<void()> Body)
+	{
+		check(IsInGameThread());
+
+		++GFrameCounter;
+		++GFrameNumber;
+		FCoreDelegates::OnBeginFrame.Broadcast();
+		ENQUEUE_RENDER_COMMAND(FuelBeginFrame)([CurrentFrameCounter = GFrameCounter](FRHICommandListImmediate& RHICmdList)
+		{
+			GFrameCounterRenderThread = CurrentFrameCounter;
+			++GFrameNumberRenderThread;
+			FCoreDelegates::OnBeginFrameRT.Broadcast();
+		});
+		for (FSceneInterface* Scene : Scenes)
+		{
+			ENQUEUE_RENDER_COMMAND(FuelSceneStartFrame)([Scene](FRHICommandListImmediate& RHICmdList)
+			{
+				Scene->StartFrame();
+			});
+		}
+
+		Body();
+
+		for (FSceneInterface* Scene : Scenes)
+		{
+			ENQUEUE_SCENE_UPDATE(FuelSceneEndFrame, Scene)([Scene, TickTime = Scene->GetTickTime()](FRHICommandListImmediate& RHICmdList)
+			{
+				Scene->EndFrame(RHICmdList, TickTime);
+			});
+		}
+
+		ENQUEUE_RENDER_COMMAND(FuelEndFrame)([](FRHICommandListImmediate& RHICmdList)
+		{
+			FCoreDelegates::OnEndFrameRT.Broadcast();
+			RHICmdList.EndFrame();
+		});
+		FCoreDelegates::OnEndFrame.Broadcast();
+#if WITH_DUMPGPU
+		UE::RenderCore::DumpGPU::TickEndFrame();
+#endif
+		// Frames queued faster than the GPU renders them would pile up; the engine loop waits here too.
+		FFrameEndSync::Sync(FFrameEndSync::EFlushMode::EndFrame);
 	}
 }

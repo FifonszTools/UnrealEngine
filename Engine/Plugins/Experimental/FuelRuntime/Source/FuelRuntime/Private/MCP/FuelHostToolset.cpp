@@ -5,6 +5,7 @@
 
 #include "../ForeignContentMount.h"
 #include "../Fuel.h"
+#include "../FuelMinimalEngine.h"
 #include "../FuelRendering.h"
 #include "AssetCompilingManager.h"
 #include "Commandlets/Commandlet.h"
@@ -561,6 +562,48 @@ FFuelCaptureLevelResult UFuelHostToolset::CaptureLevel(
 	UE::FuelHostToolset::Private::CaptureLevel(Result, CameraTransform, FrameActors.Get(TArray<FString>()), FieldOfView, Width, Height);
 	Result.DurationMs = float((FPlatformTime::Seconds() - StartTime) * 1000.0);
 	return Result;
+}
+
+FFuelCreatePlayWorldResult UFuelHostToolset::CreatePlayWorld()
+{
+	FFuelCreatePlayWorldResult Result;
+	if (UFuelMinimalEngine* MinimalEngine = Cast<UFuelMinimalEngine>(GEngine))
+	{
+		Result.PlayWorld = MinimalEngine->GetPlayWorlds().CreatePlayWorld(&Result.Error);
+	}
+	else
+	{
+		Result.Error = TEXT("CreatePlayWorld requires the Fuel minimal engine (-minimalengine).");
+	}
+	return Result;
+}
+
+FString UFuelHostToolset::TickWorld(UWorld* World, float DeltaSeconds, int32 NumFrames)
+{
+	FString Error;
+	if (UFuelMinimalEngine* MinimalEngine = Cast<UFuelMinimalEngine>(GEngine))
+	{
+		MinimalEngine->GetPlayWorlds().TickWorld(World, DeltaSeconds, NumFrames, &Error);
+	}
+	else
+	{
+		Error = TEXT("TickWorld requires the Fuel minimal engine (-minimalengine).");
+	}
+	return Error;
+}
+
+FString UFuelHostToolset::DestroyPlayWorld(UWorld* World)
+{
+	FString Error;
+	if (UFuelMinimalEngine* MinimalEngine = Cast<UFuelMinimalEngine>(GEngine))
+	{
+		MinimalEngine->GetPlayWorlds().DestroyPlayWorld(World, &Error);
+	}
+	else
+	{
+		Error = TEXT("DestroyPlayWorld requires the Fuel minimal engine (-minimalengine).");
+	}
+	return Error;
 }
 
 FUCExecConsoleCommandResult UFuelHostToolset::ExecConsoleCommand(const FString& Command)
