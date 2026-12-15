@@ -7,6 +7,8 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "HAL/FileManager.h"
+#include "HAL/LowLevelMemStats.h"
+#include "HAL/LowLevelMemTracker.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/App.h"
 #include "Misc/EngineVersion.h"
@@ -31,6 +33,9 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(OodleNetworkHandlerComponent)
 
 DEFINE_LOG_CATEGORY(OodleNetworkHandlerComponentLog);
+
+DECLARE_LLM_MEMORY_STAT(TEXT("PacketCompressionOodle"), STAT_PacketCompressionOodleLLM, STATGROUP_LLMFULL);
+LLM_DEFINE_TAG(PacketCompressionOodle, NAME_None, TEXT("Networking"), GET_STATFNAME(STAT_PacketCompressionOodleLLM), NAME_None);
 
 #ifndef OODLE_HANDLER_VERBOSE_LOG
 #define OODLE_HANDLER_VERBOSE_LOG	0
@@ -397,6 +402,8 @@ void OodleNetworkHandlerComponent::InitFirstRunConfig()
 
 void OodleNetworkHandlerComponent::Initialize()
 {
+	LLM_SCOPE_BYTAG(PacketCompressionOodle);
+
 	#if OODLE_HANDLER_VERBOSE_LOG
 	UE_LOGF(OodleNetworkHandlerComponentLog, Log, "OodleNetworkHandlerComponent::Initialize");
 	#endif
@@ -523,6 +530,8 @@ void OodleNetworkHandlerComponent::Initialize()
 
 void OodleNetworkHandlerComponent::InitFaultRecovery(UE::Net::FNetConnectionFaultRecoveryBase* InFaultRecovery)
 {
+	LLM_SCOPE_BYTAG(PacketCompressionOodle);
+
 	OodleNetworkFaultHandler.InitFaultRecovery(InFaultRecovery);
 }
 
@@ -603,6 +612,7 @@ uint8 OodleNetworkHandlerComponent::GetServerDictionaryIndex(const UWorld* World
 
 	if (GOodleSelectDictionaryPairs != 0)
 	{
+		LLM_SCOPE_BYTAG(PacketCompressionOodle);
 		FString PairIdStr;
 
 		if (OnSelectDictionaryPair().IsBound())
@@ -626,6 +636,7 @@ uint8 OodleNetworkHandlerComponent::GetServerDictionaryIndex(const UWorld* World
 	}
 	else if (!SelectedPairId.IsNone())
 	{
+		LLM_SCOPE_BYTAG(PacketCompressionOodle);
 		TArray<FString> PairEntries;
 
 		GConfig->GetArray(OODLE_INI_SECTION, TEXT("DictionaryPairs"), PairEntries, GEngineIni);
@@ -657,6 +668,8 @@ uint8 OodleNetworkHandlerComponent::GetServerDictionaryIndex(const UWorld* World
 
 void OodleNetworkHandlerComponent::InitializeDictionaries()
 {
+	LLM_SCOPE_BYTAG(PacketCompressionOodle);
+
 	if (DictionaryIndex != 0)
 	{
 		InitializeDictionaryPair();
@@ -721,6 +734,8 @@ void OodleNetworkHandlerComponent::RemoteInitializeDictionaries()
 
 void OodleNetworkHandlerComponent::InitializeDictionary(FString FilePath, TSharedPtr<FOodleNetworkDictionary>& OutDictionary)
 {
+	LLM_SCOPE_BYTAG(PacketCompressionOodle);
+
 	TSharedPtr<FOodleNetworkDictionary>* DictionaryRef = DictionaryMap.Find(FilePath);
 
 	// Load the dictionary, if it's not yet loaded
@@ -1323,8 +1338,6 @@ void OodleNetworkHandlerComponent::Incoming(FIncomingPacketRef PacketRef)
 
 void OodleNetworkHandlerComponent::Outgoing(FBitWriter& Packet, FOutPacketTraits& Traits)
 {
-	// @todo #JohnB: Implement bAllowCompression trait flag
-
 	if (bEnableOodle)
 	{
 #if !UE_BUILD_SHIPPING || OODLE_DEV_SHIPPING
@@ -1351,12 +1364,19 @@ void OodleNetworkHandlerComponent::Outgoing(FBitWriter& Packet, FOutPacketTraits
 		uint32 UncompressedBytes = static_cast<uint32>(Packet.GetNumBytes());
 		bool bSkipCompressionClientDisabled = false;
 		bool bSkipCompressionTooSmall = false;
+		bool bSkipCompressionFlagged = false;
 		bool bSkipCompression = false;
 
 #if !UE_BUILD_SHIPPING
 		// Allow a lack of dictionary in capture mode, or when compression is disabled
 		bSkipCompression = (CurDict == nullptr && bCaptureMode) || bOodleCompressionDisabled;
 #endif
+
+		if (!bSkipCompression && !Traits.bAllowCompression)
+		{
+			bSkipCompression = true;
+			bSkipCompressionFlagged = true;
+		}
 
 		// Skip compression when we are waiting on the remote side to enable compression
 		if (!bSkipCompression && (!bInitializedDictionaries && (bIsServer ? ServerEnableMode : ClientEnableMode) == EOodleNetworkEnableMode::WhenCompressedPacketReceived))
@@ -1558,6 +1578,7 @@ void OodleNetworkHandlerComponent::Outgoing(FBitWriter& Packet, FOutPacketTraits
 				AnalyticsVars->OutNotCompressedSkippedLengthTotal += UncompressedBytes;
 				AnalyticsVars->OutNotCompressedClientDisabledNum += (uint8)bSkipCompressionClientDisabled;
 				AnalyticsVars->OutNotCompressedTooSmallNum += (uint8)bSkipCompressionTooSmall;
+				AnalyticsVars->OutNotCompressedFlaggedNum += (uint8)bSkipCompressionFlagged;
 			}
 
 			// Make sure packet has space available for extra 8 bits
@@ -1626,6 +1647,7 @@ void OodleNetworkHandlerComponent::NotifyAnalyticsProvider()
 {
 	if (!NetAnalyticsData.IsValid())
 	{
+		LLM_SCOPE_BYTAG(PacketCompressionOodle);
 		TSharedPtr<FNetAnalyticsAggregator> Aggregator = Handler->GetAggregator();
 
 		if (Handler->GetProvider().IsValid() && Aggregator.IsValid())
@@ -1946,6 +1968,8 @@ FStaticSelfRegisteringExec OodleExecRegistration(&OodleExec);
 
 TSharedPtr<HandlerComponent> FOodleComponentModuleInterface::CreateComponentInstance(FString& Options)
 {
+	LLM_SCOPE_BYTAG(PacketCompressionOodle);
+
 	return MakeShareable(new OodleNetworkHandlerComponent);
 }
 
@@ -1953,6 +1977,7 @@ TSharedPtr<HandlerComponent> FOodleComponentModuleInterface::CreateComponentInst
 
 void FOodleComponentModuleInterface::StartupModule()
 {
+	LLM_SCOPE_BYTAG(PacketCompressionOodle);
 
 	#if OODLE_HANDLER_VERBOSE_LOG
 	UE_LOGF(OodleNetworkHandlerComponentLog, Log, "FOodleComponentModuleInterface::StartupModule" );
@@ -1980,6 +2005,8 @@ void FOodleComponentModuleInterface::StartupModule()
 		{
 			if (NetDriver != nullptr && NetDriver->GetNetDriverDefinition() == NAME_GameNetDriver)
 			{
+				LLM_SCOPE_BYTAG(PacketCompressionOodle);
+
 				NetDriver->SetDictionaryIndexCallback([WeakNetDriver = TWeakObjectPtr<UNetDriver>(NetDriver)]()
 					{
 						const UNetDriver* CurNetDriver = WeakNetDriver.Get();
