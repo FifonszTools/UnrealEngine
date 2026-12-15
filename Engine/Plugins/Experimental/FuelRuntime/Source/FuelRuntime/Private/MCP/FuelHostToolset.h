@@ -5,6 +5,7 @@
 
 #include "CoreMinimal.h"
 #include "ToolsetRegistry/ToolsetDefinition.h"
+#include "ToolsetRegistry/ToolsetImage.h"
 
 #include "FuelHostToolset.generated.h"
 
@@ -134,6 +135,40 @@ struct FFuelEnsureRenderingResult
 	float DurationMs = 0.0f;
 
 	/** Why the bring-up failed; empty on success. A failure after RHIInit is final for the process. */
+	UPROPERTY(BlueprintReadOnly, Category = "FuelHostToolset")
+	FString Error;
+};
+
+USTRUCT(BlueprintType)
+struct FFuelCaptureLevelResult
+{
+	GENERATED_BODY()
+
+	/** The rendered image, PNG-encoded, with the camera it was taken from. Unset on failure. */
+	UPROPERTY(BlueprintReadOnly, Category = "FuelHostToolset")
+	TOptional<FToolsetImage> Image;
+
+	/** Image width in pixels. Zero on failure. */
+	UPROPERTY(BlueprintReadOnly, Category = "FuelHostToolset")
+	int32 Width = 0;
+
+	/** Image height in pixels. Zero on failure. */
+	UPROPERTY(BlueprintReadOnly, Category = "FuelHostToolset")
+	int32 Height = 0;
+
+	/** Where the camera was, given or framed. Pass it back as CameraTransform to capture the same view again. */
+	UPROPERTY(BlueprintReadOnly, Category = "FuelHostToolset")
+	FTransform CameraTransform;
+
+	/** Frames rendered, including those spent waiting for shaders and asset builds. */
+	UPROPERTY(BlueprintReadOnly, Category = "FuelHostToolset")
+	int32 NumFramesRendered = 0;
+
+	/** Wall time of this call in milliseconds, including bringing rendering up on the first capture. */
+	UPROPERTY(BlueprintReadOnly, Category = "FuelHostToolset")
+	float DurationMs = 0.0f;
+
+	/** Why the capture failed; empty on success. */
 	UPROPERTY(BlueprintReadOnly, Category = "FuelHostToolset")
 	FString Error;
 };
@@ -282,6 +317,29 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "FuelHostToolset")
 	static FString RenderSceneCapture(USceneCaptureComponent2D* Capture, int32 NumFrames = 3);
+
+	/**
+	 * Render the editor level to a PNG and return it, to see what the level looks like. This process has no editor
+	 * viewport, so use this instead of CaptureEditorViewport, CaptureGameViewport and screenshots. Brings rendering up
+	 * first if it isn't already, which takes a while on the first call. Renders as a game camera would, without editor
+	 * icons, until shaders and asset builds have finished, plus about a second of frames for exposure to settle.
+	 * Nothing in the level ticks: Niagara systems, sequences and Blueprint logic are not advanced, so they show their
+	 * state at rest. Materials that animate with time do advance.
+	 *
+	 * @param CameraTransform  Camera position and rotation. Unset frames FrameActors from above and in front.
+	 * @param FrameActors      Labels or names of actors to frame when CameraTransform is unset. Unset or empty frames
+	 *                         everything visible in the level, which can make small things hard to see.
+	 * @param FieldOfView      Horizontal field of view in degrees, between 5 and 170.
+	 * @param Width            Image width in pixels, between 16 and 3840.
+	 * @param Height           Image height in pixels, between 16 and 2160.
+	 */
+	UFUNCTION(meta = (AICallable))
+	static FFuelCaptureLevelResult CaptureLevel(
+		TOptional<FTransform> CameraTransform,
+		TOptional<TArray<FString>> FrameActors,
+		float FieldOfView = 60.0f,
+		int32 Width = 1280,
+		int32 Height = 720);
 
 	//~ Begin UToolsetDefinition Interface
 	virtual bool IsToolsetHidden_Implementation(const TScriptInterface<IToolsetPermissionProvider>& Provider) const override;

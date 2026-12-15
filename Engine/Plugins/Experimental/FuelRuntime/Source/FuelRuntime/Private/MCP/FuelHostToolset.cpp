@@ -8,9 +8,21 @@
 #include "../FuelRendering.h"
 #include "AssetCompilingManager.h"
 #include "Commandlets/Commandlet.h"
+#include "Components/DecalComponent.h"
+#include "Components/PrimitiveComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
+#include "ContentStreaming.h"
+#include "CoreGlobals.h"
+#include "Editor.h"
+#include "Engine/Engine.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "EngineUtils.h"
+#include "GameFramework/Actor.h"
+#include "ImageCore.h"
+#include "Misc/ScopeExit.h"
 #include "RenderingThread.h"
 #include "ShaderCompiler.h"
+#include "TextureResource.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
@@ -302,6 +314,253 @@ FString UFuelHostToolset::RenderSceneCapture(USceneCaptureComponent2D* Capture, 
 	}
 	FlushRenderingCommands();
 	return FString();
+}
+
+namespace UE::FuelHostToolset::Private
+{
+	// Sky domes and backdrops would frame the level from kilometres away
+	constexpr double MaxFramedComponentRadius = 100000.0;
+
+	bool MatchesActor(const AActor& Actor, const FString& Name)
+	{
+		return Actor.GetActorLabel().Equals(Name, ESearchCase::IgnoreCase) || Actor.GetName().Equals(Name, ESearchCase::IgnoreCase);
+	}
+
+	// Only what a game camera draws: editor sprites and arrows can sit far from anything visible
+	FBox GetRenderedBounds(const AActor& Actor, bool bSkipHuge)
+	{
+		FBox Bounds(ForceInit);
+		Actor.ForEachComponent<USceneComponent>(/*bIncludeFromChildActors*/ true, [&Bounds, bSkipHuge](const USceneComponent* Component)
+		{
+			const UPrimitiveComponent* Primitive = Cast<UPrimitiveComponent>(Component);
+			if (!Primitive && !Component->IsA<UDecalComponent>())
+			{
+				return;
+			}
+			if (!Component->IsRegistered() || !Component->IsVisible() || Component->bHiddenInGame || Component->IsEditorOnly())
+			{
+				return;
+			}
+			if (bSkipHuge && Component->Bounds.SphereRadius >= MaxFramedComponentRadius)
+			{
+				return;
+			}
+			Bounds += Component->Bounds.GetBox();
+		});
+		return Bounds;
+	}
+
+	// Bounds of the named actors, or of every visible actor when Names is empty. Names that match no actor go to OutUnknownNames.
+	FBox GetFramedBounds(UWorld& World, const TArray<FString>& Names, TArray<FString>& OutUnknownNames)
+	{
+		FBox Bounds(ForceInit);
+		TSet<FString> FoundNames;
+		for (TActorIterator<AActor> It(&World); It; ++It)
+		{
+			AActor* Actor = *It;
+			if (Actor->IsHidden() || Actor->IsEditorOnly())
+			{
+				continue;
+			}
+			bool bFramed = Names.IsEmpty();
+			for (const FString& Name : Names)
+			{
+				if (MatchesActor(*Actor, Name))
+				{
+					FoundNames.Add(Name);
+					bFramed = true;
+				}
+			}
+			if (!bFramed)
+			{
+				continue;
+			}
+			const FBox ActorBounds = GetRenderedBounds(*Actor, /*bSkipHuge*/ Names.IsEmpty());
+			if (ActorBounds.IsValid)
+			{
+				Bounds += ActorBounds;
+			}
+		}
+		for (const FString& Name : Names)
+		{
+			if (!FoundNames.Contains(Name))
+			{
+				OutUnknownNames.Add(Name);
+			}
+		}
+		return Bounds;
+	}
+
+	// From above and in front, far enough back that the bounds' sphere fits the narrower field of view
+	FTransform FrameBounds(const FBox& Bounds, float HorizontalFOV, int32 Width, int32 Height)
+	{
+		const double HalfHorizontal = FMath::DegreesToRadians(HorizontalFOV * 0.5);
+		const double HalfVertical = FMath::Atan(FMath::Tan(HalfHorizontal) * Height / Width);
+		const double Radius = FMath::Max(Bounds.GetExtent().Size(), 1.0);
+		// Small bounds would otherwise sit inside the near clipping plane
+		const double Distance = FMath::Max(Radius * 1.05 / FMath::Sin(FMath::Min(HalfHorizontal, HalfVertical)), Radius + 2.0 * GNearClippingPlane);
+		const FRotator Rotation(-25.0, 180.0 + 35.0, 0.0);
+		return FTransform(Rotation, Bounds.GetCenter() - Rotation.Vector() * Distance);
+	}
+
+	void CaptureLevel(
+		FFuelCaptureLevelResult& Result,
+		const TOptional<FTransform>& CameraTransform,
+		const TArray<FString>& FrameActors,
+		float FieldOfView,
+		int32 Width,
+		int32 Height)
+	{
+		if (!FMath::IsFinite(FieldOfView) || FieldOfView < 5.0f || FieldOfView > 170.0f)
+		{
+			Result.Error = TEXT("FieldOfView must be between 5 and 170 degrees.");
+			return;
+		}
+		if (Width < 16 || Width > 3840 || Height < 16 || Height > 2160)
+		{
+			Result.Error = TEXT("Width must be between 16 and 3840 and Height between 16 and 2160.");
+			return;
+		}
+		if (CameraTransform.IsSet() && (CameraTransform->ContainsNaN() || !CameraTransform->GetRotation().IsNormalized()))
+		{
+			Result.Error = TEXT("CameraTransform must be finite with a normalized rotation.");
+			return;
+		}
+
+		UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+		if (!World)
+		{
+			Result.Error = TEXT("There is no editor level to capture.");
+			return;
+		}
+		// The world this process starts with is a placeholder that never renders
+		if (!World->IsInitialized())
+		{
+			Result.Error = TEXT("No level is loaded. Load or create a level first, for example with EditorLoadingAndSavingUtils.load_map.");
+			return;
+		}
+
+		// Checked before rendering comes up, which can take minutes
+		if (!CameraTransform.IsSet() && !FrameActors.IsEmpty())
+		{
+			TArray<FString> UnknownNames;
+			GetFramedBounds(*World, FrameActors, UnknownNames);
+			if (!UnknownNames.IsEmpty())
+			{
+				Result.Error = FString::Printf(TEXT("No actor has the label or name: %s."), *FString::Join(UnknownNames, TEXT(", ")));
+				return;
+			}
+		}
+
+		if (!UE::Fuel::EnsureRendering(&Result.Error) || !UE::Fuel::PrepareWorldForRendering(World, &Result.Error))
+		{
+			return;
+		}
+
+		if (CameraTransform.IsSet())
+		{
+			Result.CameraTransform = CameraTransform.GetValue();
+		}
+		else
+		{
+			// Pending mesh builds change bounds
+			FAssetCompilingManager::Get().FinishAllCompilation();
+			TArray<FString> UnknownNames;
+			const FBox Bounds = GetFramedBounds(*World, FrameActors, UnknownNames);
+			if (!Bounds.IsValid)
+			{
+				Result.Error = FrameActors.IsEmpty() ? TEXT("The level has nothing visible to frame.") : TEXT("The actors have no visible components to frame.");
+				return;
+			}
+			Result.CameraTransform = FrameBounds(Bounds, FieldOfView, Width, Height);
+		}
+
+		UTextureRenderTarget2D* RenderTarget = NewObject<UTextureRenderTarget2D>(GetTransientPackage(), NAME_None, RF_Transient);
+		// The tonemapper encodes for TargetGamma, and a linear target keeps the hardware from encoding again
+		RenderTarget->TargetGamma = GEngine->GetDisplayGamma();
+		RenderTarget->InitCustomFormat(Width, Height, PF_B8G8R8A8, /*bForceLinearGamma*/ true);
+		RenderTarget->UpdateResourceImmediate(/*bClearRenderTarget*/ true);
+
+		// Not owned by an actor, so the level is not changed and has nothing to save
+		USceneCaptureComponent2D* Capture = NewObject<USceneCaptureComponent2D>(GetTransientPackage(), NAME_None, RF_Transient);
+		Capture->bCaptureEveryFrame = true;
+		Capture->bCaptureOnMovement = false;
+		Capture->CaptureSource = SCS_FinalColorLDR;
+		Capture->FOVAngle = FieldOfView;
+		Capture->TextureTarget = RenderTarget;
+		Capture->SetWorldTransform(Result.CameraTransform);
+		Capture->RegisterComponentWithWorld(World);
+		ON_SCOPE_EXIT
+		{
+			Capture->DestroyComponent();
+			RenderTarget->ReleaseResource();
+		};
+
+		// Only viewports tell texture streaming where they look, so the capture's view is added for the length of the capture
+		const float FOVScreenSize = float(Width / FMath::Tan(FMath::DegreesToRadians(FieldOfView * 0.5)));
+		IStreamingManager::Get().AddViewInformation(Result.CameraTransform.GetLocation(), float(Width), FOVScreenSize,
+			/*BoostFactor*/ 1.0f, /*bOverrideLocation*/ false, /*Duration*/ 30.0f, /*InActorToBoost*/ nullptr, World);
+
+		// Frames drawn while materials compile use the default material, so draw until nothing new is queued
+		constexpr float FrameSeconds = 1.0f / 30.0f;
+		for (int32 Pass = 0; Pass < 20; ++Pass)
+		{
+			for (int32 Frame = 0; Frame < 3; ++Frame)
+			{
+				UE::Fuel::TickRendering(FrameSeconds);
+				++Result.NumFramesRendered;
+			}
+			FlushRenderingCommands();
+			if (!GShaderCompilingManager->IsCompiling() && FAssetCompilingManager::Get().GetNumRemainingAssets() == 0)
+			{
+				break;
+			}
+			GShaderCompilingManager->FinishAllCompilation();
+			FAssetCompilingManager::Get().FinishAllCompilation();
+		}
+		IStreamingManager::Get().StreamAllResources(/*TimeLimit*/ 5.0f);
+		// Auto exposure and temporal effects settle over time
+		for (int32 Frame = 0; Frame < 30; ++Frame)
+		{
+			UE::Fuel::TickRendering(FrameSeconds);
+			++Result.NumFramesRendered;
+		}
+		FlushRenderingCommands();
+
+		FTextureRenderTargetResource* Resource = RenderTarget->GameThread_GetRenderTargetResource();
+		TArray<FColor> Pixels;
+		if (!Resource || !Resource->ReadPixels(Pixels) || Pixels.Num() != Width * Height)
+		{
+			Result.Error = TEXT("Reading the rendered image back failed.");
+			return;
+		}
+		FToolsetImage Image;
+		if (!Image.SetFromImageView(FImageView(Pixels.GetData(), Width, Height), /*bForceOpaque*/ true))
+		{
+			Result.Error = TEXT("Encoding the rendered image as PNG failed.");
+			return;
+		}
+		Image.CameraPosition = Result.CameraTransform.GetLocation();
+		Image.CameraRotation = Result.CameraTransform.Rotator();
+		Image.FOVDegrees = FieldOfView;
+		Result.Image = MoveTemp(Image);
+		Result.Width = Width;
+		Result.Height = Height;
+	}
+}
+
+FFuelCaptureLevelResult UFuelHostToolset::CaptureLevel(
+	TOptional<FTransform> CameraTransform,
+	TOptional<TArray<FString>> FrameActors,
+	float FieldOfView,
+	int32 Width,
+	int32 Height)
+{
+	FFuelCaptureLevelResult Result;
+	const double StartTime = FPlatformTime::Seconds();
+	UE::FuelHostToolset::Private::CaptureLevel(Result, CameraTransform, FrameActors.Get(TArray<FString>()), FieldOfView, Width, Height);
+	Result.DurationMs = float((FPlatformTime::Seconds() - StartTime) * 1000.0);
+	return Result;
 }
 
 FUCExecConsoleCommandResult UFuelHostToolset::ExecConsoleCommand(const FString& Command)

@@ -63,6 +63,7 @@ public class FuelRuntime : ModuleRules
 			"ToolsetRegistry",
 			"ToolsetRegistryEditor",
 
+			"ImageCore",
 			"RenderCore",
 			"RHI",
 			"SlateCore",
