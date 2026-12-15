@@ -6,6 +6,30 @@ using EpicGames.Core;
 namespace UnrealBuildTool;
 
 /// <summary>
+/// Selects how AutoRTFM handles an internal abort.
+/// The build passes these member names to C++, so they must match AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState.
+/// </summary>
+public enum AutoRTFMInternalAbortAction
+{
+	/// <summary>
+	/// Crash the process on an internal AutoRTFM abort.
+	/// </summary>
+	Crash,
+
+	/// <summary>
+	/// Abort the active transaction and let the runtime recover.
+	/// </summary>
+	Abort,
+
+	/// <summary>
+	/// Unwind all transactions on the current thread, disable AutoRTFM for the process,
+	/// and retry the outermost scoped transaction uninstrumented.
+	/// Not supported on server or Verse BPVM targets.
+	/// </summary>
+	Fallback,
+}
+
+/// <summary>
 /// The AutoRTFM settings for one target, reached through TargetRules.AutoRTFM.
 /// </summary>
 [EpicGames.SourceGenerators.Annotations.ReadOnlyWrapper]
@@ -23,4 +47,12 @@ public partial class AutoRTFMTargetSettings
 	[CommandLine("-AutoRTFMModuleDefaults", Value = "true")]
 	[CommandLine("-NoAutoRTFMModuleDefaults", Value = "false")]
 	public bool EnableModuleDefaults { get; set; } = false;
+
+	/// <summary>
+	/// Sets the initial action for internal AutoRTFM aborts.
+	/// The AutoRTFMInternalAbortAction console variable can override it at runtime.
+	/// </summary>
+	[RequiresUniqueBuildEnvironment]
+	[CommandLine("-AutoRTFMDefaultInternalAbortAction=")]
+	public AutoRTFMInternalAbortAction DefaultInternalAbortAction { get; set; } = AutoRTFMInternalAbortAction.Crash;
 }

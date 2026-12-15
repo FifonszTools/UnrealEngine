@@ -31,8 +31,12 @@ std::atomic<int> GAutoRTFMRuntimeEnabled = AutoRTFM::ForTheRuntime::EAutoRTFMEna
 std::atomic<int> GAutoRTFMRuntimeEnabled = AutoRTFM::ForTheRuntime::EAutoRTFMEnabledState::AutoRTFM_DisabledByDefault;
 #endif  // UE_AUTORTFM_ENABLED_RUNTIME_BY_DEFAULT
 
+#ifndef UE_AUTORTFM_DEFAULT_INTERNAL_ABORT_ACTION
+#define UE_AUTORTFM_DEFAULT_INTERNAL_ABORT_ACTION Crash
+#endif
+
 // Runtime settings shared by all threads.
-std::atomic<int> GAutoRTFMInternalAbortAction = AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::Crash;
+std::atomic<int> GAutoRTFMInternalAbortAction = AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::UE_AUTORTFM_DEFAULT_INTERNAL_ABORT_ACTION;
 std::atomic<int> GAutoRTFMRetryTransactions = AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::NoRetry;
 
 std::atomic<bool> GAutoRTFMEnsureOnInternalAbort = true;

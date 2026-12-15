@@ -17,6 +17,19 @@ namespace UnrealBuildTool.Rules
 			);
 			PrivateDefinitions.Add("SUPPRESS_PER_MODULE_INLINE_FILE"); // This module does not use core's standard operator new/delete overloads
 
+			if (Target.AutoRTFM.DefaultInternalAbortAction == AutoRTFMInternalAbortAction.Fallback)
+			{
+				if (Target.Type == TargetType.Server)
+				{
+					throw new BuildException("AutoRTFM.DefaultInternalAbortAction = Fallback is not supported on server targets.");
+				}
+				if (Target.bUseVerseBPVM)
+				{
+					throw new BuildException("AutoRTFM.DefaultInternalAbortAction = Fallback is not supported when bUseVerseBPVM is true.");
+				}
+			}
+			PrivateDefinitions.Add($"UE_AUTORTFM_DEFAULT_INTERNAL_ABORT_ACTION={Target.AutoRTFM.DefaultInternalAbortAction}");
+
 			// Closed-function coverage, see Documentation/Coverage.md. The coverage files take the build version,
 			// changelist and build URL from the coverage options that Core passes to autortfm_initialize, and the
 			// target identity from a definition. AUTORTFM_COVERAGE is public, so that every module can tell a
