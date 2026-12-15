@@ -43,7 +43,7 @@ bool SNiagaraEmitterVersionWidget::EnableAssetVersioning()
 
 FGuid SNiagaraEmitterVersionWidget::AddAssetVersion(int32 Major, int32 Minor)
 {
-	return Emitter != nullptr ? UE::Niagara::AssetOperations::AddEmitterVersion(*Emitter, Major, Minor, nullptr, false) : FGuid();
+	return Emitter != nullptr ? UE::Niagara::AssetOperations::AddEmitterVersion(*Emitter, Major, Minor, FGuid(), nullptr, false) : FGuid();
 }
 
 bool SNiagaraEmitterVersionWidget::ExposeAssetVersion(const FGuid& Version)

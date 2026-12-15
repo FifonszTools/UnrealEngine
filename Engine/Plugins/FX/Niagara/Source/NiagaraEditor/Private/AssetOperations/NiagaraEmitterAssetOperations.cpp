@@ -104,14 +104,14 @@ bool EnableEmitterVersioning(UNiagaraEmitter& Emitter, FText* OutReason, bool bS
 	return VersionAssetOperationsPrivate::EnableVersioning(Emitter, Emitter, OutReason, bShouldTransact);
 }
 
-bool CanAddEmitterVersion(const UNiagaraEmitter& Emitter, int32 Major, int32 Minor, FText& OutReason)
+bool CanAddEmitterVersion(const UNiagaraEmitter& Emitter, int32 Major, int32 Minor, const FGuid& VersionId, FText& OutReason)
 {
-	return VersionAssetOperationsPrivate::CanAddVersion(Emitter, Emitter, Major, Minor, OutReason);
+	return VersionAssetOperationsPrivate::CanAddVersion(Emitter, Emitter, Major, Minor, VersionId, OutReason);
 }
 
-FGuid AddEmitterVersion(UNiagaraEmitter& Emitter, int32 Major, int32 Minor, FText* OutReason, bool bShouldTransact)
+FGuid AddEmitterVersion(UNiagaraEmitter& Emitter, int32 Major, int32 Minor, const FGuid& VersionId, FText* OutReason, bool bShouldTransact)
 {
-	return VersionAssetOperationsPrivate::AddVersion(Emitter, Emitter, Major, Minor, OutReason, bShouldTransact);
+	return VersionAssetOperationsPrivate::AddVersion(Emitter, Emitter, Major, Minor, VersionId, OutReason, bShouldTransact);
 }
 
 bool CanExposeEmitterVersion(const UNiagaraEmitter& Emitter, const FGuid& Version, FText& OutReason)

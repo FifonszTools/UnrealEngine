@@ -174,7 +174,7 @@ FNiagaraApiEmitterVersionId UNiagaraEditApiEmitters::AddVersion(UNiagaraEmitter*
 	{
 		return RaiseError<FNiagaraApiEmitterVersionId>(TEXT("Supply a standalone Niagara emitter asset."));
 	}
-	const FGuid Added = UE::Niagara::AssetOperations::AddEmitterVersion(*Emitter, MajorVersion, MinorVersion, &Reason, bShouldTransact);
+	const FGuid Added = UE::Niagara::AssetOperations::AddEmitterVersion(*Emitter, MajorVersion, MinorVersion, FGuid(), &Reason, bShouldTransact);
 	if (!Added.IsValid())
 	{
 		return RaiseError<FNiagaraApiEmitterVersionId>(Reason.ToString());

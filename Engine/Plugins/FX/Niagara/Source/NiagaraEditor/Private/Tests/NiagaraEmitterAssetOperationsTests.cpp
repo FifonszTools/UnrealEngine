@@ -11,6 +11,7 @@
 #include "Internationalization/Text.h"
 #include "NiagaraEmitter.h"
 #include "NiagaraEmitterFactoryNew.h"
+#include "NiagaraSpriteRendererProperties.h"
 #include "Templates/UniquePtr.h"
 #include "Tests/NiagaraEditorTestUtilities.h"
 #include "UObject/Package.h"
@@ -75,15 +76,15 @@ void FNiagaraEmitterAssetOperationsSpec::Define()
 	It("Refuses what the version panel would, saying why and changing nothing", [this]()
 	{
 		FText Reason;
-		TestFalse(TEXT("Adding without versioning"), CanAddEmitterVersion(*Emitter, 1, 1, Reason));
+		TestFalse(TEXT("Adding without versioning"), CanAddEmitterVersion(*Emitter, 1, 1, FGuid(), Reason));
 		TestTrue(TEXT("Saying so"), Reason.ToString().Contains(TEXT("does not have versioning")));
 		EnableEmitterVersioning(*Emitter, nullptr, false);
 		TestFalse(TEXT("Enabling it twice"), CanEnableEmitterVersioning(*Emitter, Reason));
-		TestFalse(TEXT("Adding 1.0"), CanAddEmitterVersion(*Emitter, 1, 0, Reason));
-		TestFalse(TEXT("Adding major version 0"), CanAddEmitterVersion(*Emitter, 0, 5, Reason));
-		TestFalse(TEXT("Adding a negative minor version"), CanAddEmitterVersion(*Emitter, 2, -1, Reason));
-		const FGuid Added = AddEmitterVersion(*Emitter, 2, 0, nullptr, false);
-		TestFalse(TEXT("Adding a version it has"), CanAddEmitterVersion(*Emitter, 2, 0, Reason));
+		TestFalse(TEXT("Adding 1.0"), CanAddEmitterVersion(*Emitter, 1, 0, FGuid(), Reason));
+		TestFalse(TEXT("Adding major version 0"), CanAddEmitterVersion(*Emitter, 0, 5, FGuid(), Reason));
+		TestFalse(TEXT("Adding a negative minor version"), CanAddEmitterVersion(*Emitter, 2, -1, FGuid(), Reason));
+		const FGuid Added = AddEmitterVersion(*Emitter, 2, 0, FGuid(), nullptr, false);
+		TestFalse(TEXT("Adding a version it has"), CanAddEmitterVersion(*Emitter, 2, 0, FGuid(), Reason));
 		TestTrue(TEXT("Saying so"), Reason.ToString().Contains(TEXT("already has version 2.0")));
 		TestFalse(TEXT("Exposing an unknown version"), CanExposeEmitterVersion(*Emitter, FGuid::NewGuid(), Reason));
 		TestFalse(TEXT("Exposing the exposed one"), CanExposeEmitterVersion(*Emitter, Emitter->GetExposedVersion().VersionGuid, Reason));
@@ -92,13 +93,42 @@ void FNiagaraEmitterAssetOperationsSpec::Define()
 
 		const int32 QueueLength = GEditor->Trans->GetQueueLength();
 		FText AddReason;
-		TestFalse(TEXT("A refused add"), AddEmitterVersion(*Emitter, 1, 0, &AddReason).IsValid());
+		TestFalse(TEXT("A refused add"), AddEmitterVersion(*Emitter, 1, 0, FGuid(), &AddReason).IsValid());
 		TestTrue(TEXT("Saying why"), AddReason.ToString().Contains(TEXT("not a version to add")));
 		FText DeleteReason;
 		TestFalse(TEXT("A refused delete"), DeleteEmitterVersion(*Emitter, Emitter->GetExposedVersion().VersionGuid, &DeleteReason));
 		TestTrue(TEXT("Saying why"), DeleteReason.ToString().Contains(TEXT("cannot be deleted")));
 		TestEqual(TEXT("Records nothing"), GEditor->Trans->GetQueueLength(), QueueLength);
 		TestEqual(TEXT("And changes nothing"), Emitter->GetAllAvailableVersions().Num(), 2);
+	});
+
+	It("Adds a version with the id it is given, owning its copied renderers by that id, and refuses an id it has", [this]()
+	{
+		EnableEmitterVersioning(*Emitter, nullptr, false);
+		const FGuid First = Emitter->GetExposedVersion().VersionGuid;
+		Emitter->AddRenderer(NewObject<UNiagaraSpriteRendererProperties>(Emitter.Get(), NAME_None, RF_Transactional), First);
+		const FGuid Wanted = FGuid::NewGuid();
+		TestEqual(TEXT("2.0 takes the given id"), AddEmitterVersion(*Emitter, 2, 0, Wanted, nullptr, false), Wanted);
+		const FVersionedNiagaraEmitterData* Added = Emitter->GetEmitterData(Wanted);
+		TestTrue(TEXT("Its copied renderer is owned by that id"), Added != nullptr && Added->GetRenderers().Num() == 1 && Added->GetRenderers()[0]->OuterEmitterVersion == Wanted);
+
+		const FGuid Third = FGuid::NewGuid();
+		const int32 QueueBeforeThird = GEditor->Trans->GetQueueLength();
+		TestEqual(TEXT("3.0 takes its given id"), AddEmitterVersion(*Emitter, 3, 0, Third), Third);
+		TestEqual(TEXT("As one undo step"), GEditor->Trans->GetQueueLength(), QueueBeforeThird + 1);
+		TestTrue(TEXT("Undo"), GEditor->UndoTransaction());
+		TestNull(TEXT("Undo removes the version with that id"), Emitter->GetEmitterData(Third));
+		TestTrue(TEXT("Redo"), GEditor->RedoTransaction());
+		const FVersionedNiagaraEmitterData* Redone = Emitter->GetEmitterData(Third);
+		TestTrue(TEXT("Redo restores it with that id, owning its renderer"), Redone != nullptr && Redone->GetRenderers().Num() == 1 && Redone->GetRenderers()[0]->OuterEmitterVersion == Third);
+
+		const int32 QueueLength = GEditor->Trans->GetQueueLength();
+		FText Reason;
+		TestFalse(TEXT("An id the emitter has is refused"), CanAddEmitterVersion(*Emitter, 4, 0, First, Reason));
+		TestTrue(TEXT("Saying so"), Reason.ToString().Contains(TEXT("already has a version with id")));
+		TestFalse(TEXT("A refused add"), AddEmitterVersion(*Emitter, 4, 0, Wanted).IsValid());
+		TestEqual(TEXT("Records nothing"), GEditor->Trans->GetQueueLength(), QueueLength);
+		TestEqual(TEXT("And changes nothing"), Emitter->GetAllAvailableVersions().Num(), 3);
 	});
 
 	It("Sets a parent and merges from it, then removes it, each in one undo step", [this]()

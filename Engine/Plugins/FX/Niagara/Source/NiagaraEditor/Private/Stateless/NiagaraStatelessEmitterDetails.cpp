@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Stateless/NiagaraStatelessEmitterDetails.h"
+#include "AssetOperations/NiagaraStatelessAssetOperations.h"
 #include "Stateless/NiagaraStatelessEmitterTemplate.h"
 #include "Stateless/NiagaraStatelessEmitter.h"
 #include "NiagaraSystem.h"
@@ -123,8 +124,7 @@ void FNiagaraStatelessEmitterDetails::SetTemplate(UNiagaraStatelessEmitterTempla
 	}
 
 	FScopedTransaction ScopedTransaction(LOCTEXT("SetEmitterTemplate", "Set Emitter Template"));
-	Emitter->Modify();
-	Emitter->SetEmitterTemplate(Template);
+	UE::Niagara::AssetOperations::SetEmitterTemplate(*Emitter, *Template, false);
 }
 
 void FNiagaraStatelessEmitterDetails::SetTemplate(FSoftObjectPath TemplatePath) const

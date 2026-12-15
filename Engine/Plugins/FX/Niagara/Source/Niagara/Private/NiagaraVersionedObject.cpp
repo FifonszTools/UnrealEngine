@@ -112,7 +112,7 @@ FNiagaraAssetVersion const* FNiagaraVersionedObject::FindVersionData(const FGuid
 	return nullptr;
 }
 
-FGuid FNiagaraVersionedObject::AddNewVersion(int32 MajorVersion, int32 MinorVersion)
+FGuid FNiagaraVersionedObject::AddNewVersion(int32 MajorVersion, int32 MinorVersion, const FGuid& VersionGuid)
 {
 	unimplemented();
 	return FGuid();

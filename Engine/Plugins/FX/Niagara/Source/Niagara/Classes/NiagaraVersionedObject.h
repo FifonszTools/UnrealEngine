@@ -42,8 +42,8 @@ public:
 	/** Returns the version data for the given guid, if it exists. Otherwise returns nullptr. */
 	NIAGARA_API virtual FNiagaraAssetVersion const* FindVersionData(const FGuid& VersionGuid) const;
 	
-	/** Creates a new data entry for the given version number. The version must be > 1.0 and must not collide with an already existing version. The data will be a copy of the previous minor version. */
-	NIAGARA_API virtual FGuid AddNewVersion(int32 MajorVersion, int32 MinorVersion);
+	/** Creates a new data entry for the given version number. The version must be > 1.0 and must not collide with an already existing version. The data will be a copy of the previous minor version. A valid VersionGuid becomes the new version's id and must not be one a version has; an invalid one makes a new id. */
+	NIAGARA_API virtual FGuid AddNewVersion(int32 MajorVersion, int32 MinorVersion, const FGuid& VersionGuid = FGuid());
 
 	/** Deletes the version data for an existing version. The exposed version cannot be deleted and will result in an error. Does nothing if the guid does not exist in the object's version data. */
 	NIAGARA_API virtual void DeleteVersion(const FGuid& VersionGuid);

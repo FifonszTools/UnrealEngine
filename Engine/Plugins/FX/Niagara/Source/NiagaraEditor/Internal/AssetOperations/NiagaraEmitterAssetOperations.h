@@ -17,11 +17,11 @@ namespace UE::Niagara::AssetOperations
 	/** Turns versioning on, exposing the emitter's only version, 1.0. False, with nothing changed and OutReason saying why, when CanEnableEmitterVersioning refuses it. */
 	bool EnableEmitterVersioning(UNiagaraEmitter& Emitter, FText* OutReason = nullptr, bool bShouldTransact = true);
 
-	/** Whether AddEmitterVersion would add Major.Minor: versioning must be on, Major at least 1, and the version neither 1.0 nor one the emitter has. */
-	bool CanAddEmitterVersion(const UNiagaraEmitter& Emitter, int32 Major, int32 Minor, FText& OutReason);
+	/** Whether AddEmitterVersion would add Major.Minor: versioning must be on, Major at least 1, the version neither 1.0 nor one the emitter has, and a valid VersionId not one of its version ids. */
+	bool CanAddEmitterVersion(const UNiagaraEmitter& Emitter, int32 Major, int32 Minor, const FGuid& VersionId, FText& OutReason);
 
-	/** Adds version Major.Minor as a copy of the latest version before it, without exposing it, and returns its id. Invalid, with nothing changed and OutReason saying why, when CanAddEmitterVersion refuses it. */
-	FGuid AddEmitterVersion(UNiagaraEmitter& Emitter, int32 Major, int32 Minor, FText* OutReason = nullptr, bool bShouldTransact = true);
+	/** Adds Major.Minor as a copy of the latest version before it, unexposed, with id VersionId or a new one. Invalid, with nothing changed and OutReason saying why, when refused. */
+	NIAGARAEDITOR_API FGuid AddEmitterVersion(UNiagaraEmitter& Emitter, int32 Major, int32 Minor, const FGuid& VersionId = FGuid(), FText* OutReason = nullptr, bool bShouldTransact = true);
 
 	/** Whether ExposeEmitterVersion would expose Version: one of the emitter's, other than the exposed one, with versioning on. */
 	bool CanExposeEmitterVersion(const UNiagaraEmitter& Emitter, const FGuid& Version, FText& OutReason);

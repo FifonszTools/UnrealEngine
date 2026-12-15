@@ -11,6 +11,7 @@
 class FProperty;
 class FText;
 class UNiagaraStatelessEmitter;
+class UNiagaraStatelessEmitterTemplate;
 class UNiagaraStatelessModule;
 
 struct FNiagaraEmitterStateData;
@@ -39,6 +40,9 @@ namespace UE::Niagara::AssetOperations
 
 	/** False, with no edit, when no entry has SourceId. */
 	bool RemoveSpawnInfo(UNiagaraStatelessEmitter& Emitter, const FGuid& SourceId, bool bShouldTransact = true, bool bFinishChange = true);
+
+	/** Sets Emitter's template as the emitter details do, rebuilding its modules in template order even when the template is unchanged. Broadcasts OnTemplateChanged, requests no compile. */
+	NIAGARAEDITOR_API void SetEmitterTemplate(UNiagaraStatelessEmitter& Emitter, UNiagaraStatelessEmitterTemplate& Template, bool bShouldTransact = true);
 
 	NIAGARAEDITOR_API void SetEmitterState(UNiagaraStatelessEmitter& Emitter, const FNiagaraEmitterStateData& State, bool bShouldTransact = true, bool bFinishChange = true);
 

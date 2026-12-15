@@ -585,11 +585,12 @@ FNiagaraAssetVersion const* UNiagaraScript::FindVersionData(const FGuid& Version
 	return nullptr;
 }
 
-FGuid UNiagaraScript::AddNewVersion(int32 MajorVersion, int32 MinorVersion)
+FGuid UNiagaraScript::AddNewVersion(int32 MajorVersion, int32 MinorVersion, const FGuid& VersionGuid)
 {
 	// check preconditions
 	check(MajorVersion >= 1);
 	check(MajorVersion != 1 || MinorVersion != 0);
+	check(!VersionGuid.IsValid() || FindVersionData(VersionGuid) == nullptr);
 	Modify();
 
 	FVersionedNiagaraScriptData NewVersionData;
@@ -611,7 +612,7 @@ FGuid UNiagaraScript::AddNewVersion(int32 MajorVersion, int32 MinorVersion)
 	}
 
 	NewVersionData.VersionChangeDescription = FText();
-	NewVersionData.Version = { MajorVersion, MinorVersion, FGuid::NewGuid() };
+	NewVersionData.Version = { MajorVersion, MinorVersion, VersionGuid.IsValid() ? VersionGuid : FGuid::NewGuid() };
 
 	VersionData.Add(NewVersionData);
 	VersionData.Sort([](const FVersionedNiagaraScriptData& A, const FVersionedNiagaraScriptData& B) { return A.Version < B.Version; });

@@ -79,7 +79,7 @@ bool EnableVersioning(const UObject& Asset, FNiagaraVersionedObject& Versioned, 
 	return true;
 }
 
-bool CanAddVersion(const UObject& Asset, const FNiagaraVersionedObject& Versioned, int32 Major, int32 Minor, FText& OutReason)
+bool CanAddVersion(const UObject& Asset, const FNiagaraVersionedObject& Versioned, int32 Major, int32 Minor, const FGuid& VersionId, FText& OutReason)
 {
 	if (!RequireVersioning(Asset, Versioned, OutReason))
 	{
@@ -95,17 +95,22 @@ bool CanAddVersion(const UObject& Asset, const FNiagaraVersionedObject& Versione
 		OutReason = FText::Format(LOCTEXT("VersionExists", "'{0}' already has version {1}."), FText::FromString(Asset.GetName()), DescribeVersion(Major, Minor));
 		return false;
 	}
+	if (VersionId.IsValid() && Versioned.FindVersionData(VersionId) != nullptr)
+	{
+		OutReason = FText::Format(LOCTEXT("VersionIdExists", "'{0}' already has a version with id {1}."), FText::FromString(Asset.GetName()), FText::FromString(VersionId.ToString(EGuidFormats::DigitsWithHyphens)));
+		return false;
+	}
 	return true;
 }
 
-FGuid AddVersion(const UObject& Asset, FNiagaraVersionedObject& Versioned, int32 Major, int32 Minor, FText* OutReason, bool bShouldTransact)
+FGuid AddVersion(const UObject& Asset, FNiagaraVersionedObject& Versioned, int32 Major, int32 Minor, const FGuid& VersionId, FText* OutReason, bool bShouldTransact)
 {
-	if (!Check(OutReason, [&](FText& Reason) { return CanAddVersion(Asset, Versioned, Major, Minor, Reason); }))
+	if (!Check(OutReason, [&](FText& Reason) { return CanAddVersion(Asset, Versioned, Major, Minor, VersionId, Reason); }))
 	{
 		return FGuid();
 	}
 	const FScopedTransaction Transaction(Major > Versioned.GetAllAvailableVersions().Last().MajorVersion ? LOCTEXT("AddMajorVersion", "Add major version") : LOCTEXT("AddMinorVersion", "Add minor version"), bShouldTransact);
-	return Versioned.AddNewVersion(Major, Minor);
+	return Versioned.AddNewVersion(Major, Minor, VersionId);
 }
 
 bool CanExposeVersion(const UObject& Asset, const FNiagaraVersionedObject& Versioned, const FGuid& Version, FText& OutReason)

@@ -20,12 +20,12 @@ namespace UE::Niagara::AssetOperations
 
 	bool CanAddScriptVersion(const UNiagaraScript& Script, int32 Major, int32 Minor, FText& OutReason)
 	{
-		return VersionAssetOperationsPrivate::CanAddVersion(Script, Script, Major, Minor, OutReason);
+		return VersionAssetOperationsPrivate::CanAddVersion(Script, Script, Major, Minor, FGuid(), OutReason);
 	}
 
 	FGuid AddScriptVersion(UNiagaraScript& Script, int32 Major, int32 Minor, FText* OutReason, bool bShouldTransact)
 	{
-		return VersionAssetOperationsPrivate::AddVersion(Script, Script, Major, Minor, OutReason, bShouldTransact);
+		return VersionAssetOperationsPrivate::AddVersion(Script, Script, Major, Minor, FGuid(), OutReason, bShouldTransact);
 	}
 
 	bool CanExposeScriptVersion(const UNiagaraScript& Script, const FGuid& Version, FText& OutReason)

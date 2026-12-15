@@ -11,6 +11,7 @@
 #include "NiagaraSystem.h"
 #include "ScopedTransaction.h"
 #include "Stateless/NiagaraStatelessEmitter.h"
+#include "Stateless/NiagaraStatelessEmitterTemplate.h"
 #include "Stateless/NiagaraStatelessModule.h"
 #include "Stateless/NiagaraStatelessSpawnInfo.h"
 #include "ViewModels/Stack/NiagaraStackStatelessEmitterSimulateGroup.h"
@@ -124,6 +125,13 @@ bool RemoveSpawnInfo(UNiagaraStatelessEmitter& Emitter, const FGuid& SourceId, b
 		FinishSpawnInfosChange(Emitter);
 	}
 	return true;
+}
+
+void SetEmitterTemplate(UNiagaraStatelessEmitter& Emitter, UNiagaraStatelessEmitterTemplate& Template, bool bShouldTransact)
+{
+	const FScopedTransaction Transaction(FNiagaraEditorUtilities::MakeEmitterObjectTransactionText(LOCTEXT("SetEmitterTemplate", "Set emitter template"), &Emitter, FText()), bShouldTransact);
+	Emitter.Modify();
+	Emitter.SetEmitterTemplate(&Template);
 }
 
 void SetEmitterState(UNiagaraStatelessEmitter& Emitter, const FNiagaraEmitterStateData& State, bool bShouldTransact, bool bFinishChange)

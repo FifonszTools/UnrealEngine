@@ -2842,11 +2842,12 @@ UNiagaraSimulationStageBase* DuplicateSimStage(UNiagaraSimulationStageBase* Simu
 	return nullptr;
 }
 
-FGuid UNiagaraEmitter::AddNewVersion(int32 MajorVersion, int32 MinorVersion)
+FGuid UNiagaraEmitter::AddNewVersion(int32 MajorVersion, int32 MinorVersion, const FGuid& VersionGuid)
 {
 	// check preconditions
 	check(MajorVersion >= 1);
 	check(MajorVersion != 1 || MinorVersion != 0);
+	check(!VersionGuid.IsValid() || FindVersionData(VersionGuid) == nullptr);
 	Modify();
 
 	FNiagaraSystemUpdateContext UpdateContext;
@@ -2858,7 +2859,7 @@ FGuid UNiagaraEmitter::AddNewVersion(int32 MajorVersion, int32 MinorVersion)
 	}
 
 	FVersionedNiagaraEmitterData NewVersionData;
-	FNiagaraAssetVersion NewVersion = { MajorVersion, MinorVersion, FGuid::NewGuid() };
+	FNiagaraAssetVersion NewVersion = { MajorVersion, MinorVersion, VersionGuid.IsValid() ? VersionGuid : FGuid::NewGuid() };
 	
 	for (int i = VersionData.Num() - 1; i >= 0; i--)
 	{
