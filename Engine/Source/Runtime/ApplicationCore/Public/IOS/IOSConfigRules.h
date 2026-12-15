@@ -6,7 +6,7 @@
 #include "CoreMinimal.h"
 #include "GenericPlatform/GenericConfigRules.h"
 
-#import <Foundation/NSObject.h>
+#import <Foundation/Foundation.h>
 
 // iOSConfigRuleProvider represents the interface used to return the info required to load multiple config files
 // instances are registered with iOSConfigRuleProviders during +load time and queried during FIOSConfigRules::InitRules
