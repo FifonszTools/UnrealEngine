@@ -5,6 +5,7 @@
 
 #include "AssetToolsModule.h"
 #include "DisplayClusterConfiguratorEditorSubsystem.h"
+#include "DisplayClusterConfiguratorEditorSubsystemScript.h"
 #include "DisplayClusterConfiguratorLog.h"
 #include "DisplayClusterConfigurationStrings.h"
 #include "DisplayClusterConfigurationTypes.h"
@@ -28,9 +29,64 @@
 #include "EdGraph/EdGraph.h"
 #include "EdGraphSchema_K2.h"
 #include "IAssetTools.h"
+#include "UObject/UObjectAnnotation.h"
 
 
 #define LOCTEXT_NAMESPACE "DisplayClusterConfiguratorFactory"
+
+namespace UE::DisplayClusterConfigurator::Private
+{
+	/** Factories passed to SkipDefaultComponents. */
+	static FUObjectAnnotationSparseBool FactoriesSkippingDefaultComponents;
+
+	/** UDisplayClusterConfiguratorFactory::SetupNewBlueprint, adding the default screen only when bAddDefaultComponents. */
+	static void SetupNewBlueprintImpl(UDisplayClusterBlueprint* NewBlueprint, bool bAddDefaultComponents)
+	{
+		check(NewBlueprint);
+
+		FDisplayClusterConfiguratorVersionUtils::SetToLatestVersion(NewBlueprint);
+
+		UDisplayClusterConfigurationData* NewConfigData = UDisplayClusterConfigurationData::CreateNewConfigData();
+
+		if (ensure(NewConfigData && NewConfigData->Cluster))
+		{
+#if PLATFORM_WINDOWS
+			// In Windows, the default sync policy should be Nvidia. Linux/other can be Ethernet by default, since Nvidia sync might not be supported.
+			NewConfigData->Cluster->Sync.RenderSyncPolicy.Type = DisplayClusterConfigurationStrings::config::cluster::render_sync::Nvidia;
+#endif // PLATFORM_WINDOWS
+
+			// Decrease outer viewports screen percentage by default for new configurations
+			NewConfigData->RenderFrameSettings.ClusterICVFXOuterViewportBufferRatioMult = 0.66f;
+		}
+
+		NewBlueprint->SetConfigData(NewConfigData);
+
+		check(NewBlueprint->GeneratedClass);
+		UClass* SuperClass = NewBlueprint->GeneratedClass->GetSuperClass();
+		check(SuperClass);
+
+		// Setup default components only on newly created blueprints that aren't child blueprints.
+		if (bAddDefaultComponents && SuperClass == ADisplayClusterRootActor::StaticClass())
+		{
+			// We add a screen component only. The DCRA already has a default camera (view point).
+			{
+				USCS_Node* NewNode = NewBlueprint->SimpleConstructionScript->CreateNode(UDisplayClusterScreenComponent::StaticClass(),
+					*FDisplayClusterConfiguratorUtils::FormatNDisplayComponentName(UDisplayClusterScreenComponent::StaticClass()));
+				UDisplayClusterScreenComponent* ComponentTemplate = CastChecked<UDisplayClusterScreenComponent>(NewNode->GetActualComponentTemplate(NewBlueprint->GetGeneratedClass()));
+				ComponentTemplate->SetRelativeLocation(FVector(100.f, 0.f, 50.f));
+				NewBlueprint->SimpleConstructionScript->AddNode(NewNode);
+			}
+		}
+
+		UDisplayClusterConfiguratorFactory::SetupInitialBlueprintDocuments(NewBlueprint);
+	}
+}
+
+void UE::DisplayClusterConfigurator::SkipDefaultComponents(UDisplayClusterConfiguratorFactory* Factory)
+{
+	check(Factory);
+	Private::FactoriesSkippingDefaultComponents.Set(Factory);
+}
 
 UDisplayClusterConfiguratorFactory::UDisplayClusterConfiguratorFactory()
 {
@@ -124,7 +180,8 @@ UObject* UDisplayClusterConfiguratorFactory::FactoryCreateNew(UClass* Class, UOb
 				UDisplayClusterBlueprintGeneratedClass::StaticClass(),
 				CallingContext));
 
-		SetupNewBlueprint(NewBP);
+		using namespace UE::DisplayClusterConfigurator::Private;
+		SetupNewBlueprintImpl(NewBP, !FactoriesSkippingDefaultComponents.Get(this));
 	}
 	
 	FKismetEditorUtilities::CompileBlueprint(NewBP);
@@ -192,43 +249,7 @@ uint32 UDisplayClusterConfiguratorFactory::GetMenuCategories() const
 
 void UDisplayClusterConfiguratorFactory::SetupNewBlueprint(UDisplayClusterBlueprint* NewBlueprint)
 {
-	check(NewBlueprint);
-	
-	FDisplayClusterConfiguratorVersionUtils::SetToLatestVersion(NewBlueprint);
-
-	UDisplayClusterConfigurationData* NewConfigData = UDisplayClusterConfigurationData::CreateNewConfigData();
-
-	if (ensure(NewConfigData && NewConfigData->Cluster))
-	{
-#if PLATFORM_WINDOWS
-		// In Windows, the default sync policy should be Nvidia. Linux/other can be Ethernet by default, since Nvidia sync might not be supported.
-		NewConfigData->Cluster->Sync.RenderSyncPolicy.Type = DisplayClusterConfigurationStrings::config::cluster::render_sync::Nvidia;
-#endif // PLATFORM_WINDOWS
-
-		// Decrease outer viewports screen percentage by default for new configurations
-		NewConfigData->RenderFrameSettings.ClusterICVFXOuterViewportBufferRatioMult = 0.66f;
-	}
-
-	NewBlueprint->SetConfigData(NewConfigData);
-	
-	check(NewBlueprint->GeneratedClass);
-	UClass* SuperClass = NewBlueprint->GeneratedClass->GetSuperClass();
-	check(SuperClass);
-
-	// Setup default components only on newly created blueprints that aren't child blueprints.
-	if (SuperClass == ADisplayClusterRootActor::StaticClass())
-	{
-		// We add a screen component only. The DCRA already has a default camera (view point).
-		{
-			USCS_Node* NewNode = NewBlueprint->SimpleConstructionScript->CreateNode(UDisplayClusterScreenComponent::StaticClass(),
-				*FDisplayClusterConfiguratorUtils::FormatNDisplayComponentName(UDisplayClusterScreenComponent::StaticClass()));
-			UDisplayClusterScreenComponent* ComponentTemplate = CastChecked<UDisplayClusterScreenComponent>(NewNode->GetActualComponentTemplate(NewBlueprint->GetGeneratedClass()));
-			ComponentTemplate->SetRelativeLocation(FVector(100.f, 0.f, 50.f));
-			NewBlueprint->SimpleConstructionScript->AddNode(NewNode);
-		}
-	}
-
-	SetupInitialBlueprintDocuments(NewBlueprint);
+	UE::DisplayClusterConfigurator::Private::SetupNewBlueprintImpl(NewBlueprint, true);
 }
 
 void UDisplayClusterConfiguratorFactory::SetupInitialBlueprintDocuments(UDisplayClusterBlueprint* NewBlueprint)

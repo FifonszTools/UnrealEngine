@@ -852,6 +852,70 @@ void FTopologyScriptSpec::Define()
 		});
 	});
 
+	Describe("FindViewport", [this]()
+	{
+		It("finds a viewport by id alone", [this]()
+		{
+			if (!CreateAsset(2, 1))
+			{
+				return;
+			}
+
+			UDisplayClusterConfigurationViewport* Viewport = Subsystem->FindViewport(Blueprint, TEXT("VP_1"));
+			TestTrue(TEXT("It is Node_1's VP_1"), Viewport != nullptr && FindViewport(GetAssetCluster(), TEXT("Node_1"), TEXT("VP_1")) == Viewport);
+		});
+
+		It("returns None for a missing viewport without raising or recording a transaction", [this]()
+		{
+			if (!CreateAsset(2, 1) || !PlaceStage())
+			{
+				return;
+			}
+
+			FScriptCallParams Params(Subsystem, TEXT("FindViewport"));
+			Params.Set<UDisplayClusterBlueprint*>(TEXT("Blueprint"), Blueprint);
+			Params.Set<FString>(TEXT("ViewportId"), TEXT("Nope"));
+
+			const int32 NumTransactions = DisplayClusterScriptTestUtils::GetNumUndoableTransactions();
+			FString Error;
+			TestFalse(TEXT("It didn't raise"), DisplayClusterScriptTestUtils::CallAndCaptureScriptError(Params, Error));
+
+			UDisplayClusterConfigurationViewport** Returned = Params.Find<UDisplayClusterConfigurationViewport*>(TEXT("ReturnValue"));
+			TestTrue(TEXT("It returned None"), Returned != nullptr && *Returned == nullptr);
+			TestEqual(TEXT("No transaction"), DisplayClusterScriptTestUtils::GetNumUndoableTransactions(), NumTransactions);
+		});
+	});
+
+	Describe("Id getters", [this]()
+	{
+		It("list node and viewport ids in cluster order without recording a transaction", [this]()
+		{
+			if (!CreateAsset(2, 2) || !PlaceStage())
+			{
+				return;
+			}
+
+			const int32 NumTransactions = DisplayClusterScriptTestUtils::GetNumUndoableTransactions();
+			TestEqual(TEXT("Node ids"), Join(Subsystem->GetClusterNodeIds(Blueprint)), FString(TEXT("Node_0,Node_1")));
+			TestEqual(TEXT("Primary node id"), Subsystem->GetPrimaryNodeId(Blueprint), FString(TEXT("Node_0")));
+			TestEqual(TEXT("Node_1's viewport ids"), Join(Subsystem->GetViewportIds(Blueprint, TEXT("Node_1"))), FString(TEXT("VP_2,VP_3")));
+			TestEqual(TEXT("All viewport ids"), Join(Subsystem->GetViewportIds(Blueprint)), FString(TEXT("VP_0,VP_1,VP_2,VP_3")));
+			TestEqual(TEXT("No transaction"), DisplayClusterScriptTestUtils::GetNumUndoableTransactions(), NumTransactions);
+		});
+
+		It("return nothing for an empty cluster", [this]()
+		{
+			if (!CreateAsset(0, 0))
+			{
+				return;
+			}
+
+			TestTrue(TEXT("No node ids"), Subsystem->GetClusterNodeIds(Blueprint).IsEmpty());
+			TestTrue(TEXT("No primary node id"), Subsystem->GetPrimaryNodeId(Blueprint).IsEmpty());
+			TestTrue(TEXT("No viewport ids"), Subsystem->GetViewportIds(Blueprint).IsEmpty());
+		});
+	});
+
 	Describe("GetHosts", [this]()
 	{
 		It("lists distinct hosts in node order", [this]()
@@ -1042,7 +1106,8 @@ void FTopologyScriptSpec::Define()
 			const TArray<FName> Functions = {
 				TEXT("AddClusterNode"), TEXT("RemoveClusterNode"), TEXT("RenameClusterNode"), TEXT("DuplicateClusterNode"), TEXT("SetPrimaryNode"),
 				TEXT("AddViewport"), TEXT("RemoveViewport"), TEXT("RenameViewport"), TEXT("MoveViewport"), TEXT("GetViewport"),
-				TEXT("GetHosts"), TEXT("GetHostDisplayData"), TEXT("RenameHost"), TEXT("SetClusterNodeHost"), TEXT("RemoveHost") };
+				TEXT("GetHosts"), TEXT("GetHostDisplayData"), TEXT("RenameHost"), TEXT("SetClusterNodeHost"), TEXT("RemoveHost"),
+				TEXT("FindViewport"), TEXT("GetClusterNodeIds"), TEXT("GetPrimaryNodeId"), TEXT("GetViewportIds") };
 			for (const FName Function : Functions)
 			{
 				ExpectRaise(Function, nullptr, TEXT("Blueprint is null"));
@@ -1053,7 +1118,7 @@ void FTopologyScriptSpec::Define()
 		{
 			const TArray<FName> Functions = {
 				TEXT("RemoveClusterNode"), TEXT("RenameClusterNode"), TEXT("DuplicateClusterNode"), TEXT("SetPrimaryNode"),
-				TEXT("AddViewport"), TEXT("SetClusterNodeHost") };
+				TEXT("AddViewport"), TEXT("SetClusterNodeHost"), TEXT("GetViewportIds") };
 			for (const FName Function : Functions)
 			{
 				ExpectRaise(Function, [this](FScriptCallParams& Params)

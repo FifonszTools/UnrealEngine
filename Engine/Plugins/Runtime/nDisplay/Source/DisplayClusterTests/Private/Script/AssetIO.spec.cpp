@@ -1,7 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "Blueprints/DisplayClusterBlueprint.h"
+#include "Components/DisplayClusterScreenComponent.h"
 #include "DisplayClusterConfigurationTypes.h"
 #include "DisplayClusterConfiguratorEditorSubsystem.h"
 #include "DisplayClusterRootActor.h"
@@ -10,6 +12,8 @@
 #include "DisplayClusterTestUtils.h"
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
+#include "Engine/SCS_Node.h"
+#include "Engine/SimpleConstructionScript.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
 #include "IAssetTools.h"
@@ -17,6 +21,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Guid.h"
 #include "Misc/NamePermissionList.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "ScopedTransaction.h"
 #include "UObject/Package.h"
@@ -55,6 +60,20 @@ namespace UE::DisplayCluster::Script::Tests::AssetIO
 		UDisplayClusterConfigurationData* ConfigData = Stage ? Stage->GetConfigData() : nullptr;
 		return ConfigData ? ConfigData->Cluster.Get() : nullptr;
 	}
+
+	/** A unique package path in the spec's folder. CreateConfigAsset refuses read-only roots such as /Temp. */
+	static FString MakeGameAssetPath(const TCHAR* Prefix)
+	{
+		return FString::Printf(TEXT("/Game/DisplayClusterScriptTests/AssetIOScriptSpec/%s_%s"), Prefix, *FGuid::NewGuid().ToString(EGuidFormats::Digits));
+	}
+
+	/** Cleans up an asset the Asset Registry lists, so the Content Browser doesn't keep showing it */
+	static void CleanUpRegisteredAsset(UObject* Asset)
+	{
+		FAssetRegistryModule::AssetDeleted(Asset);
+		Asset->ClearFlags(RF_Public | RF_Standalone);
+		DisplayClusterTestUtils::CleanUpAssetAndPackage(Asset);
+	}
 }
 
 BEGIN_DEFINE_SPEC(FAssetIOScriptSpec, "DisplayCluster.Script.AssetIO", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
@@ -64,6 +83,9 @@ BEGIN_DEFINE_SPEC(FAssetIOScriptSpec, "DisplayCluster.Script.AssetIO", EAutomati
 	UDisplayClusterBlueprint* ImportedBlueprint = nullptr;
 	UWorld* World = nullptr;
 	TArray<FString> TempFiles;
+
+	/** True when CreateConfigAsset created Blueprint, so the Asset Registry lists it */
+	bool bBlueprintInAssetRegistry = false;
 
 	/** Remembers a file for deletion after the test; returns it */
 	FString TrackFile(const FString& FilePath);
@@ -148,9 +170,17 @@ void FAssetIOScriptSpec::Define()
 
 		if (Blueprint)
 		{
-			DisplayClusterTestUtils::CleanUpAssetAndPackage(Blueprint);
+			if (bBlueprintInAssetRegistry)
+			{
+				CleanUpRegisteredAsset(Blueprint);
+			}
+			else
+			{
+				DisplayClusterTestUtils::CleanUpAssetAndPackage(Blueprint);
+			}
 			Blueprint = nullptr;
 		}
+		bBlueprintInAssetRegistry = false;
 
 		if (World)
 		{
@@ -185,6 +215,104 @@ void FAssetIOScriptSpec::Define()
 
 				ExpectRaises(Params, FString::Printf(TEXT("%s with an uncompiled asset"), FunctionName), TEXT("has no config data"));
 			}
+		});
+	});
+
+	Describe("CreateConfigAsset", [this]()
+	{
+		It("creates an unsaved asset with no nodes or screens and adds no transaction", [this]()
+		{
+			if (Subsystem == nullptr)
+			{
+				return;
+			}
+
+			const FString PackageName = MakeGameAssetPath(TEXT("NDC_Create"));
+			const FString AssetName = FPackageName::GetLongPackageAssetName(PackageName);
+			const int32 NumTransactionsBefore = DisplayClusterScriptTestUtils::GetNumUndoableTransactions();
+
+			Blueprint = Subsystem->CreateConfigAsset(PackageName);
+			if (Blueprint == nullptr)
+			{
+				AddError(TEXT("CreateConfigAsset returned None"));
+				return;
+			}
+			bBlueprintInAssetRegistry = true;
+
+			// CleanUpAssetAndPackage expects both rooted, as CreateTestConfigAsset leaves them
+			Blueprint->AddToRoot();
+			Blueprint->GetPackage()->AddToRoot();
+
+			TestEqual(TEXT("The asset's path"), Blueprint->GetPathName(), PackageName + TEXT(".") + AssetName);
+			TestTrue(TEXT("The package is dirty"), Blueprint->GetPackage()->IsDirty());
+			TestFalse(TEXT("The package isn't saved"), FPackageName::DoesPackageExist(PackageName));
+			TestEqual(TEXT("No transaction"), DisplayClusterScriptTestUtils::GetNumUndoableTransactions(), NumTransactionsBefore);
+
+			UDisplayClusterConfigurationData* ConfigData = Blueprint->GetOrLoadConfig();
+			if (ConfigData == nullptr || ConfigData->Cluster == nullptr)
+			{
+				AddError(TEXT("The new asset has no cluster"));
+				return;
+			}
+
+			TestEqual(TEXT("No nodes"), ConfigData->Cluster->Nodes.Num(), 0);
+			TestEqual(TEXT("Outer viewport buffer ratio"), ConfigData->RenderFrameSettings.ClusterICVFXOuterViewportBufferRatioMult, 0.66f);
+			TestTrue(TEXT("No screens"), Subsystem->GetComponentNames(Blueprint, UDisplayClusterScreenComponent::StaticClass()).IsEmpty());
+#if PLATFORM_WINDOWS
+			TestTrue(TEXT("Nvidia render sync"), ConfigData->Cluster->Sync.RenderSyncPolicy.Type.Equals(TEXT("nvidia"), ESearchCase::IgnoreCase));
+#endif
+		});
+
+		It("raises for an invalid, non-writable or used path", [this]()
+		{
+			if (Subsystem == nullptr)
+			{
+				return;
+			}
+
+			auto ExpectCreateRaises = [this](const FString& AssetPath, const FString& What, const FString& ExpectedText)
+			{
+				FScriptCallParams Params(Subsystem, TEXT("CreateConfigAsset"));
+				Params.Set<FString>(TEXT("AssetPath"), AssetPath);
+				ExpectRaises(Params, What, ExpectedText);
+			};
+
+			ExpectCreateRaises(TEXT("NotAPath"), TEXT("A path without a mount point"), TEXT("is not an asset path"));
+			ExpectCreateRaises(TEXT("/Temp/NDC_ReadOnlyRoot"), TEXT("A read-only root"), TEXT("is not an asset path"));
+			// '(' is valid in a package path but not in an object name
+			ExpectCreateRaises(TEXT("/Game/DisplayClusterScriptTests/AssetIOScriptSpec/Bad(Name)"), TEXT("A name with characters object names can't have"), TEXT("is not a valid asset name"));
+
+			IAssetTools::Get().GetWritableFolderPermissionList()->AddDenyListItem(DenyListOwner, TEXT("/Game/DisplayClusterScriptTests/AssetIOScriptSpecDenied"));
+			ExpectCreateRaises(TEXT("/Game/DisplayClusterScriptTests/AssetIOScriptSpecDenied/NDC_Denied"), TEXT("A non-writable folder"), TEXT("isn't writable"));
+			IAssetTools::Get().GetWritableFolderPermissionList()->UnregisterOwner(DenyListOwner);
+
+			// An unsaved config asset, and an unsaved object of another class
+			const FString ExistingPath = MakeGameAssetPath(TEXT("NDC_Existing"));
+			Blueprint = Subsystem->CreateConfigAsset(ExistingPath);
+			if (Blueprint != nullptr)
+			{
+				bBlueprintInAssetRegistry = true;
+				Blueprint->AddToRoot();
+				Blueprint->GetPackage()->AddToRoot();
+				ExpectCreateRaises(ExistingPath, TEXT("The path of an unsaved config asset"), TEXT("a config asset already exists"));
+			}
+			else
+			{
+				AddError(TEXT("CreateConfigAsset returned None for the existing-asset case"));
+			}
+
+			const FString OtherPackageName = MakeGameAssetPath(TEXT("ScriptTestOther"));
+			UPackage* OtherPackage = CreatePackage(*OtherPackageName);
+			if (OtherPackage != nullptr)
+			{
+				OtherPackage->AddToRoot();
+				UObject* Other = NewObject<UDisplayClusterConfigurationData>(OtherPackage, FPackageName::GetShortFName(OtherPackageName), RF_Public | RF_Transient);
+				ExpectCreateRaises(OtherPackage->GetName(), TEXT("The path of an unsaved object of another class"), TEXT("a DisplayClusterConfigurationData already exists"));
+				DisplayClusterTestUtils::CleanUpAssetAndPackage(Other);
+			}
+
+			// Loaded or only on disk, a saved asset raises either way
+			ExpectCreateRaises(TEXT("/Engine/BasicShapes/Cube"), TEXT("The path of a saved asset"), TEXT("choose another path"));
 		});
 	});
 

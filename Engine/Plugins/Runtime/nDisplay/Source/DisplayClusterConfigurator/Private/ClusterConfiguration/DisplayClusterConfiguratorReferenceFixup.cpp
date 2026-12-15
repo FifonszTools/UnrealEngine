@@ -4,11 +4,14 @@
 #include "ClusterConfiguration/DisplayClusterConfiguratorReferenceFixup.h"
 
 #include "Blueprints/DisplayClusterBlueprint.h"
+#include "ClusterConfiguration/DisplayClusterConfiguratorComponentUtils.h"
 #include "Components/DisplayClusterICVFXCameraComponent.h"
 #include "DisplayClusterConfigurationTypes.h"
 #include "DisplayClusterConfigurationTypes_AutoExposure.h"
 #include "DisplayClusterConfigurationTypes_Base.h"
+#include "DisplayClusterConfigurationTypes_ICVFX.h"
 #include "DisplayClusterConfigurationTypes_OCIO.h"
+#include "DisplayClusterConfigurationTypes_OutputRemap.h"
 #include "DisplayClusterConfigurationTypes_Postprocess.h"
 #include "DisplayClusterConfigurationTypes_Viewport.h"
 #include "DisplayClusterConfiguratorLog.h"
@@ -81,19 +84,33 @@ namespace UE::DisplayClusterConfiguratorReferenceFixup::Private
 		return nullptr;
 	}
 
-	/** The Viewports or Nodes id list of auto-exposure metering and exclude settings, or null. Their ICVFXCameras list names components, not cluster items. */
+	/** The list of auto-exposure metering or exclude settings for Type: Viewports, Nodes or ICVFXCameras (components). Null for other structs. */
+	template <typename SettingsType>
+	TArray<FString>* GetAutoExposureIdList(SettingsType* Settings, EItemType Type)
+	{
+		switch (Type)
+		{
+		case EItemType::Viewport:
+			return &Settings->Viewports;
+		case EItemType::ClusterNode:
+			return &Settings->Nodes;
+		case EItemType::Component:
+			return &Settings->ICVFXCameras;
+		}
+
+		return nullptr;
+	}
+
 	TArray<FString>* FindAutoExposureIdList(const UScriptStruct* Struct, void* ValuePtr, EItemType Type)
 	{
 		if (Struct == FDisplayClusterConfiguration_AutoExposureMeteringSettings::StaticStruct())
 		{
-			FDisplayClusterConfiguration_AutoExposureMeteringSettings* Settings = static_cast<FDisplayClusterConfiguration_AutoExposureMeteringSettings*>(ValuePtr);
-			return Type == EItemType::Viewport ? &Settings->Viewports : &Settings->Nodes;
+			return GetAutoExposureIdList(static_cast<FDisplayClusterConfiguration_AutoExposureMeteringSettings*>(ValuePtr), Type);
 		}
 
 		if (Struct == FDisplayClusterConfiguration_AutoExposureExcludeSettings::StaticStruct())
 		{
-			FDisplayClusterConfiguration_AutoExposureExcludeSettings* Settings = static_cast<FDisplayClusterConfiguration_AutoExposureExcludeSettings*>(ValuePtr);
-			return Type == EItemType::Viewport ? &Settings->Viewports : &Settings->Nodes;
+			return GetAutoExposureIdList(static_cast<FDisplayClusterConfiguration_AutoExposureExcludeSettings*>(ValuePtr), Type);
 		}
 
 		return nullptr;
@@ -135,6 +152,14 @@ namespace UE::DisplayClusterConfiguratorReferenceFixup::Private
 			const bool bPreviousOwnerModified = bOwnerModified;
 			CurrentOwner = Object;
 			bOwnerModified = false;
+
+			if (Type == EItemType::Component)
+			{
+				if (UDisplayClusterConfigurationViewport* Viewport = Cast<UDisplayClusterConfigurationViewport>(Object))
+				{
+					FixupViewportComponentNames(*Viewport);
+				}
+			}
 
 			WalkStruct(Object->GetClass(), Object);
 
@@ -195,6 +220,24 @@ namespace UE::DisplayClusterConfiguratorReferenceFixup::Private
 				return;
 			}
 
+			if (Struct == FDisplayClusterConfigurationICVFX_VisibilityList::StaticStruct())
+			{
+				if (Type == EItemType::Component)
+				{
+					FixupIds(static_cast<FDisplayClusterConfigurationICVFX_VisibilityList*>(ValuePtr)->RootActorComponentNames);
+				}
+				return;
+			}
+
+			if (Struct == FDisplayClusterConfigurationFramePostProcess_OutputRemap::StaticStruct())
+			{
+				if (Type == EItemType::Component)
+				{
+					FixupName(static_cast<FDisplayClusterConfigurationFramePostProcess_OutputRemap*>(ValuePtr)->MeshComponentName);
+				}
+				return;
+			}
+
 			if (Struct == FDisplayClusterConfigurationClusterItemReferenceList::StaticStruct())
 			{
 				const TOptional<EItemType> ListType = MetadataSource
@@ -246,11 +289,7 @@ namespace UE::DisplayClusterConfiguratorReferenceFixup::Private
 				return;
 			}
 
-			if (CurrentOwner != nullptr && !bOwnerModified)
-			{
-				CurrentOwner->Modify();
-				bOwnerModified = true;
-			}
+			ModifyOwner();
 
 			if (NewId.IsSet())
 			{
@@ -281,6 +320,59 @@ namespace UE::DisplayClusterConfiguratorReferenceFixup::Private
 			}
 
 			bChanged = true;
+		}
+
+		/** Renames a single component name. Removal leaves it: RemoveComponent refuses while one names the component. */
+		void FixupName(FString& Name)
+		{
+			// FString == is case-insensitive, as component names (FNames) are
+			if (Name != Id)
+			{
+				return;
+			}
+
+			if (bFindOnly)
+			{
+				bChanged = true;
+				return;
+			}
+
+			if (!NewId.IsSet())
+			{
+				return;
+			}
+
+			ModifyOwner();
+			Name = NewId.GetValue();
+			bChanged = true;
+		}
+
+		/** The component names of a viewport: non-custom policy parameters (as the Config Editor's rename), view point and display device. */
+		void FixupViewportComponentNames(UDisplayClusterConfigurationViewport& Viewport)
+		{
+			FDisplayClusterConfigurationProjection& Policy = Viewport.ProjectionPolicy;
+			if (!Policy.bIsCustom)
+			{
+				for (const TCHAR* Key : UE::DisplayClusterConfiguratorComponentUtils::GetComponentKeys(Policy.Type))
+				{
+					if (FString* Value = Policy.Parameters.Find(Key))
+					{
+						FixupName(*Value);
+					}
+				}
+			}
+
+			FixupName(Viewport.Camera);
+			FixupName(Viewport.DisplayDeviceName);
+		}
+
+		void ModifyOwner()
+		{
+			if (CurrentOwner != nullptr && !bOwnerModified)
+			{
+				CurrentOwner->Modify();
+				bOwnerModified = true;
+			}
 		}
 
 		UObject* Root = nullptr;

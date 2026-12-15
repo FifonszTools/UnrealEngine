@@ -504,7 +504,7 @@ void UDisplayClusterConfigurationData_Base::Serialize(FArchive& Ar)
 	}
 #endif
 
-	// Undo restores a stage's config before its asset's; a map or set read against the asset's value would keep its undone keys
+	// Undo and redo can restore a stage's config before its asset's; a map or set read against the asset's value keeps stale keys
 	const bool bWasNoIntraPropertyDelta = Ar.ArNoIntraPropertyDelta;
 	if (Ar.IsTransacting())
 	{
