@@ -3777,6 +3777,144 @@ void FLevelToolsetSpec::Define()
 		});
 	});
 
+	Describe(TEXT("SaveActors"), [this]()
+	{
+		It(TEXT("saves every external (OFPA) actor in one call"), [this]()
+		{
+			const FString LevelPath = MakeWPLevel(TEXT("SaveActorsLevel"));
+			if (!TestEqual(TEXT("Fixture level open"), ULevelToolset::GetCurrentLevel(), LevelPath))
+			{
+				return;
+			}
+			AActor* First = ULevelToolset::AddToSceneFromClass(AStaticMeshActor::StaticClass(), TEXT("SaveActorsFirst"), FTransform());
+			AActor* Second = ULevelToolset::AddToSceneFromClass(AStaticMeshActor::StaticClass(), TEXT("SaveActorsSecond"), FTransform());
+			if (!TestNotNull(TEXT("First created"), First) || !TestNotNull(TEXT("Second created"), Second))
+			{
+				return;
+			}
+			SpawnedActors.Add(TStrongObjectPtr<AActor>(First));
+			SpawnedActors.Add(TStrongObjectPtr<AActor>(Second));
+			const FString Error = CaptureError([&]() { ULevelToolset::SaveActors({First, Second}); });
+			TestTrue(TEXT("Does not raise"), Error.IsEmpty());
+			TestFalse(TEXT("First no longer dirty"), First->GetPackage()->IsDirty());
+			TestFalse(TEXT("Second no longer dirty"), Second->GetPackage()->IsDirty());
+		});
+	});
+
+	Describe(TEXT("SaveRemovedActors"), [this]()
+	{
+		It(TEXT("saves the removal of a saved external (OFPA) actor and returns its package"), [this]()
+		{
+			// Saves every pending removal of the open level, so it must run in its own fixture level
+			const FString LevelPath = MakeWPLevel(TEXT("SaveRemovedActorsLevel"));
+			if (!TestEqual(TEXT("Fixture level open"), ULevelToolset::GetCurrentLevel(), LevelPath))
+			{
+				return;
+			}
+			AActor* Actor = ULevelToolset::AddToSceneFromClass(AStaticMeshActor::StaticClass(), TEXT("SaveRemovedActorsTest"), FTransform());
+			if (!TestNotNull(TEXT("Actor created"), Actor))
+			{
+				return;
+			}
+			ULevelToolset::SaveActor(Actor);
+			UPackage* Package = Actor->GetPackage();
+			const FString PackageName = Package->GetName();
+			if (!TestTrue(TEXT("Actor file on disk"), FPackageName::DoesPackageExist(PackageName)))
+			{
+				return;
+			}
+			if (!TestTrue(TEXT("Removed"), ULevelToolset::RemoveFromScene(Actor)))
+			{
+				return;
+			}
+			TestTrue(TEXT("Removal is pending"), Package->IsDirty());
+			AActor* NeverSaved = ULevelToolset::AddToSceneFromClass(AStaticMeshActor::StaticClass(), TEXT("SaveRemovedActorsNeverSaved"), FTransform());
+			if (!TestNotNull(TEXT("Never saved actor created"), NeverSaved))
+			{
+				return;
+			}
+			const FString NeverSavedPackageName = NeverSaved->GetPackage()->GetName();
+			if (!TestTrue(TEXT("Never saved actor removed"), ULevelToolset::RemoveFromScene(NeverSaved)))
+			{
+				return;
+			}
+			// Saving can unload the emptied package
+			const TWeakObjectPtr<UPackage> WeakPackage(Package);
+			TArray<FString> Saved;
+			const FString Error = CaptureError([&]() { Saved = ULevelToolset::SaveRemovedActors(); });
+			TestTrue(TEXT("Does not raise"), Error.IsEmpty());
+			TestTrue(TEXT("Returns the removed actor's package"), Saved.Contains(PackageName));
+			TestFalse(TEXT("Skips an actor that was never saved"), Saved.Contains(NeverSavedPackageName));
+			TestFalse(TEXT("Removal no longer pending"), WeakPackage.IsValid() && WeakPackage->IsDirty());
+			TestFalse(TEXT("Actor file deleted"), FPackageName::DoesPackageExist(PackageName));
+			TestTrue(TEXT("Nothing left to save"), ULevelToolset::SaveRemovedActors().IsEmpty());
+		});
+
+		It(TEXT("leaves the removals of a level with unsaved changes pending"), [this]()
+		{
+			const FString LevelPath = MakeWPLevel(TEXT("SaveRemovedActorsUnsavedLevel"));
+			if (!TestEqual(TEXT("Fixture level open"), ULevelToolset::GetCurrentLevel(), LevelPath))
+			{
+				return;
+			}
+			AActor* Actor = ULevelToolset::AddToSceneFromClass(AStaticMeshActor::StaticClass(), TEXT("SaveRemovedActorsUnsavedLevelTest"), FTransform());
+			if (!TestNotNull(TEXT("Actor created"), Actor))
+			{
+				return;
+			}
+			ULevelToolset::SaveActor(Actor);
+			UPackage* Package = Actor->GetPackage();
+			const FString PackageName = Package->GetName();
+			if (!TestTrue(TEXT("Removed"), ULevelToolset::RemoveFromScene(Actor)))
+			{
+				return;
+			}
+			EditorWorld()->PersistentLevel->GetPackage()->MarkPackageDirty();
+			TArray<FString> Saved;
+			const FString Error = CaptureError([&Saved]() { Saved = ULevelToolset::SaveRemovedActors(); });
+			TestTrue(TEXT("Raises for the unsaved level"), Error.Contains(TEXT("unsaved changes")));
+			TestTrue(TEXT("Saves nothing"), Saved.IsEmpty());
+			TestTrue(TEXT("Removal still pending"), Package->IsDirty());
+			TestTrue(TEXT("Actor file kept"), FPackageName::DoesPackageExist(PackageName));
+		});
+	});
+
+	Describe(TEXT("ValidateAssets on an external (OFPA) actor"), [this]()
+	{
+		It(TEXT("accepts the actor's paths and still refuses a missing one"), [this]()
+		{
+			const FString LevelPath = MakeWPLevel(TEXT("ValidateActorLevel"));
+			if (!TestEqual(TEXT("Fixture level open"), ULevelToolset::GetCurrentLevel(), LevelPath))
+			{
+				return;
+			}
+			AActor* Actor = ULevelToolset::AddToSceneFromClass(AStaticMeshActor::StaticClass(), TEXT("ValidateActorTest"), FTransform());
+			if (!TestNotNull(TEXT("Actor created"), Actor))
+			{
+				return;
+			}
+			SpawnedActors.Add(TStrongObjectPtr<AActor>(Actor));
+			ULevelToolset::SaveActor(Actor);
+			if (!TestFalse(TEXT("Actor saved"), Actor->GetPackage()->IsDirty()))
+			{
+				return;
+			}
+			const FString PackageName = Actor->GetPackage()->GetName();
+			for (const FString& Path : {PackageName, ULevelToolset::GetActorAssetPath(Actor)})
+			{
+				FAssetValidationResult Result;
+				const FString Error = CaptureError([&]() { Result = UAssetToolset::ValidateAssets({Path}); });
+				TestTrue(FString::Printf(TEXT("Does not raise for %s"), *Path), Error.IsEmpty());
+				TestTrue(FString::Printf(TEXT("Validated %s"), *Path), Result.NumChecked > 0);
+			}
+			const FString MissingError = CaptureError([&]() { UAssetToolset::ValidateAssets({PackageName + TEXT("_Missing")}); });
+			TestTrue(TEXT("Raises for a missing actor package"), MissingError.Contains(TEXT("does not exist")));
+			const FString TooLongPath = TEXT("/Game/") + FString::ChrN(NAME_SIZE, TEXT('A'));
+			const FString TooLongError = CaptureError([&TooLongPath]() { UAssetToolset::ValidateAssets({TooLongPath}); });
+			TestTrue(TEXT("Raises for a path too long to be a name"), TooLongError.Contains(TEXT("does not exist")));
+		});
+	});
+
 	Describe(TEXT("SaveCurrentLevel"), [this]()
 	{
 		It(TEXT("saves the unsaved external (OFPA) actors of the level"), [this]()

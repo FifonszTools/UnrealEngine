@@ -224,8 +224,10 @@ public:
 	static UToolCallAsyncResultAssetPaths* FindAssets(const FAssetSearchFilter& Filter = FAssetSearchFilter());
 
 	/**
-	 * Validates the given assets and returns the errors and warnings found.
-	 * @param AssetPaths The content paths of the assets to validate.
+	 * Validates the assets and returns the errors and warnings found. An actor saved in its own file is checked as
+	 * part of its level, so its errors are listed under the level's path. If the level is also in the list, the whole
+	 * level is checked instead, covering the actors loaded in the editor.
+	 * @param AssetPaths Content paths of assets, or package paths of actors saved in their own file.
 	 * @return The validation outcome, including per-asset error and warning messages.
 	 */
 	UFUNCTION(meta = (AICallable, AIAccessMode = "Read"), Category = "AssetToolset")

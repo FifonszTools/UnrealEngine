@@ -446,19 +446,44 @@ FAssetValidationResult UAssetToolset::ValidateAssets(const TArray<FString>& Asse
 	for (const FString& Path : AssetPaths)
 	{
 		const FString PackagePath = UE::ToolsetRegistry::ToPackagePath(Path);
-		if (!RequireValidPath(PackagePath, EAssetPathExistence::Asset))
-		{
-			return FAssetValidationResult();
-		}
 		TArray<FAssetData> Found;
-		Registry.GetAssetsByPackageName(FName(*PackagePath), Found);
+		Registry.GetAssetsByPackageName(FName(*PackagePath, FNAME_Find), Found);
 		if (Found.IsEmpty())
 		{
-			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Asset does not exist: %s"), *Path));
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Asset or folder does not exist: %s"), *PackagePath));
 			return FAssetValidationResult();
 		}
+
+		// An actor in its own package is registered under its level's object path, which the existence check misses
+		const bool bIsExternalObject = !Found[0].GetOptionalOuterPathName().IsNone();
+		if (!RequireValidPath(PackagePath, bIsExternalObject ? EAssetPathExistence::None : EAssetPathExistence::Asset))
+		{
+			return FAssetValidationResult();
+		}
+
+		// The validator silently skips an actor whose level it cannot find on disk
+		const FSoftObjectPath LevelPath = Found[0].ToSoftObjectPath().GetWithoutSubPath();
+		if (bIsExternalObject && !Registry.GetAssetByObjectPath(LevelPath, /*bIncludeOnlyOnDiskAssets=*/true).IsValid())
+		{
+			UKismetSystemLibrary::RaiseScriptError(
+				FString::Printf(TEXT("Cannot validate %s: its level %s does not exist."), *PackagePath, *LevelPath.GetLongPackageName()));
+			return FAssetValidationResult();
+		}
+
 		AssetDataList.Add(Found[0]);
 	}
+
+	// A level given with some of its actors validates only those, so they are left out for it to validate all its loaded actors
+	TSet<FSoftObjectPath> ObjectPaths;
+	for (const FAssetData& AssetData : AssetDataList)
+	{
+		ObjectPaths.Add(AssetData.ToSoftObjectPath());
+	}
+
+	AssetDataList.RemoveAll([&ObjectPaths](const FAssetData& AssetData)
+	{
+		return !AssetData.GetOptionalOuterPathName().IsNone() && ObjectPaths.Contains(AssetData.ToSoftObjectPath().GetWithoutSubPath());
+	});
 
 	FValidateAssetsSettings Settings;
 	Settings.ValidationUsecase = EDataValidationUsecase::Manual;

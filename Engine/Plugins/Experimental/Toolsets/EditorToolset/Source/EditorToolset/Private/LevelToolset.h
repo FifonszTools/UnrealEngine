@@ -274,7 +274,8 @@ public:
 		const TArray<AActor*>& Actors, const FString& AssetPath, bool bCopySourceProperties = true);
 
 	/**
-	 * Deletes an actor from the scene.
+	 * Deletes an actor from the scene. For an actor saved in its own package, deleting its file stays pending
+	 * until SaveRemovedActors or SaveCurrentLevel is called.
 	 * @param Actor The actor to remove.
 	 * @return True if the actor was removed.
 	 */
@@ -504,11 +505,27 @@ public:
 	static FString Diff(const FString& OldScenePath, const FString& NewScenePath);
 
 	/**
-	 * Saves the actor to disk.
+	 * Saves the actor to disk. Save actors that reference each other together with SaveActors.
 	 * @param Actor The actor to save.
 	 */
 	UFUNCTION(meta = (AICallable, AIAccessMode = "Write"), Category = "LevelToolset")
 	static void SaveActor(AActor* Actor);
+
+	/**
+	 * Saves the actors together, so actors that reference each other pass validation. Only the listed actors are
+	 * saved, and each must be saved in its own file.
+	 * @param Actors The actors to save.
+	 */
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Write"), Category = "LevelToolset")
+	static void SaveActors(const TArray<AActor*>& Actors);
+
+	/**
+	 * Deletes the files of removed actors that were saved in their own file. Skips, and raises for, a level with
+	 * unsaved changes; save it with SaveCurrentLevel.
+	 * @return The package paths of the deleted files.
+	 */
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Write"), Category = "LevelToolset")
+	static TArray<FString> SaveRemovedActors();
 
 	/**
 	 * Saves the current level together with its unsaved external packages, such as One File Per Actor (OFPA) actors

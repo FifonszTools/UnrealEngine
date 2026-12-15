@@ -1511,25 +1511,133 @@ FString ULevelToolset::Diff(const FString& OldScenePath, const FString& NewScene
 
 void ULevelToolset::SaveActor(AActor* Actor)
 {
-	if (!Actor)
+	SaveActors({Actor});
+}
+
+void ULevelToolset::SaveActors(const TArray<AActor*>& Actors)
+{
+	if (Actors.IsEmpty())
 	{
-		UKismetSystemLibrary::RaiseScriptError(TEXT("Actor must not be null."));
+		UKismetSystemLibrary::RaiseScriptError(TEXT("At least one actor is required."));
 		return;
 	}
-	if (!IsExternalActor(Actor))
+
+	TArray<UPackage*> Packages;
+	Packages.Reserve(Actors.Num());
+	for (AActor* Actor : Actors)
 	{
-		UKismetSystemLibrary::RaiseScriptError(FString::Printf(
-			TEXT("'%s' is not an external actor asset and cannot be saved individually. Save the level instead."),
-			*Actor->GetActorLabel()));
-		return;
+		if (!Actor)
+		{
+			UKismetSystemLibrary::RaiseScriptError(TEXT("Actor must not be null."));
+			return;
+		}
+		if (!IsExternalActor(Actor))
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(
+				TEXT("'%s' is not an external actor asset and cannot be saved individually. Save the level instead."),
+				*Actor->GetActorLabel()));
+			return;
+		}
+		Packages.AddUnique(Actor->GetPackage());
 	}
-	// OFPA external actor packages live in __ExternalActors__/ and are not indexed by the
-	// user-facing asset registry, so save the package directly.
-	const TArray<UPackage*> Packages = {Actor->GetPackage()};
+
+	// Actor packages are not found by asset path, so save the packages themselves, in one save so validation sees them all on disk
 	if (!UEditorLoadingAndSavingUtils::SavePackages(Packages, false))
 	{
-		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Failed to save '%s'."), *Actor->GetActorLabel()));
+		// A package that failed to save stays dirty, and the editor log has the reason
+		TArray<FString> UnsavedLabels;
+		for (const AActor* Actor : Actors)
+		{
+			if (Actor->GetPackage()->IsDirty())
+			{
+				UnsavedLabels.AddUnique(FString::Printf(TEXT("'%s'"), *Actor->GetActorLabel()));
+			}
+		}
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Failed to save %s. Check the editor log for the reason."),
+			UnsavedLabels.IsEmpty() ? TEXT("the actors") : *FString::Join(UnsavedLabels, TEXT(", "))));
 	}
+}
+
+TArray<FString> ULevelToolset::SaveRemovedActors()
+{
+	if (ReportIfPlayInEditor())
+	{
+		return {};
+	}
+
+	UWorld* World = ResolveEditorWorld();
+	if (!World)
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("No level is open."));
+		return {};
+	}
+
+	TArray<UPackage*> Packages;
+	TArray<FString> UnsavedLevels;
+	for (const ULevel* Level : World->GetLevels())
+	{
+		if (!Level)
+		{
+			continue;
+		}
+
+		TArray<UPackage*> LevelPackages;
+		for (UPackage* Package : Level->GetLoadedExternalObjectPackages())
+		{
+			// A removed actor leaves its package dirty and empty, and saving it deletes its file, which a never saved actor doesn't have
+			if (Package->IsDirty()
+				&& UPackage::IsEmptyPackage(Package)
+				&& FPackageName::IsValidLongPackageName(Package->GetName())
+				&& FPackageName::DoesPackageExist(Package->GetName()))
+			{
+				LevelPackages.Add(Package);
+			}
+		}
+
+		// An actor moved into its level also empties its package, and deleting that file before the level is saved loses the actor
+		if (!LevelPackages.IsEmpty() && Level->GetPackage()->IsDirty())
+		{
+			UnsavedLevels.Add(Level->GetPackage()->GetName());
+			continue;
+		}
+		Packages.Append(LevelPackages);
+	}
+
+	if (!UnsavedLevels.IsEmpty())
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(
+			TEXT("The removed actors of %s were not saved because the level has unsaved changes. Save it with SaveCurrentLevel."),
+			*FString::Join(UnsavedLevels, TEXT(", "))));
+	}
+	TArray<FString> SavedPaths;
+	if (Packages.IsEmpty())
+	{
+		return SavedPaths;
+	}
+
+	// Saving unloads the emptied packages, so only their names are used after it
+	TArray<FString> PackageNames;
+	PackageNames.Reserve(Packages.Num());
+	for (const UPackage* Package : Packages)
+	{
+		PackageNames.Add(Package->GetName());
+	}
+
+	const bool bSaved = UEditorLoadingAndSavingUtils::SavePackages(Packages, false);
+	Packages.Reset();
+	// A removal is saved once its file is gone, which a failed revision control delete prevents, and the editor log has the reason
+	TArray<FString> UnsavedPaths;
+	for (const FString& PackageName : PackageNames)
+	{
+		(FPackageName::DoesPackageExist(PackageName) ? UnsavedPaths : SavedPaths).Add(PackageName);
+	}
+
+	if (!bSaved || !UnsavedPaths.IsEmpty())
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Failed to save the removal of %s. Check the editor log for the reason."),
+			UnsavedPaths.IsEmpty() ? TEXT("the removed actors") : *FString::Join(UnsavedPaths, TEXT(", "))));
+	}
+	return SavedPaths;
 }
 
 void ULevelToolset::SaveCurrentLevel()
