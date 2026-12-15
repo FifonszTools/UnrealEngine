@@ -74,7 +74,7 @@ void SInterchangeTranslatorSettingsDialog::Construct(const FArguments& InArgs)
 						[
 							SNew(SButton)
 								.Text(LOCTEXT("TranslatorSettings_ResetToDefault", "Reset To Default"))
-								.OnClicked_Lambda([this]()
+								.OnClicked_Lambda([this, WeakDetailsView = TWeakPtr<IDetailsView>(TranslatorSettingsDetailsView)]()
 									{
 										if (TranslatorSettingsCDO)
 										{
@@ -83,6 +83,13 @@ void SInterchangeTranslatorSettingsDialog::Construct(const FArguments& InArgs)
 											// Restore the CDO Settings
 											TranslatorSettings.Get()->LoadSettings();
 											bTranslatorSettingsChanged = true;
+
+											// LoadSettings sends no property change notification: update the cached
+											// "differs from default" state of the rows (the reset to default arrows).
+											if (TSharedPtr<IDetailsView> DetailsView = WeakDetailsView.Pin())
+											{
+												DetailsView->InvalidateCachedState();
+											}
 										}
 										return FReply::Handled();
 									})

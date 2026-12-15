@@ -41,6 +41,13 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Interchange")
 	UE_API void SaveSettings();
+
+protected:
+	/**
+	 * Called at the end of LoadSettings. LoadSettings does not load Transient properties:
+	 * override this to update the values that come from the loaded properties.
+	 */
+	virtual void PostLoadSettings() {}
 };
 
 UENUM(BlueprintType, Flags, meta = (Bitflags, UseEnumValuesAsMaskValuesInEditor = "true"))

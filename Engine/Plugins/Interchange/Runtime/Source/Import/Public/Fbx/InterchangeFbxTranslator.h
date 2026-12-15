@@ -39,6 +39,12 @@ class UInterchangeFbxTranslatorSettings : public UInterchangeTranslatorSettings
 	GENERATED_BODY()
 
 public:
+	/**
+	 * The LUF (UEFN) form of bConvertScene and bForceFrontXAxis, which the dialog hides in LUF mode. It is Transient:
+	 * PostInitProperties, PostDuplicate and PostLoadSettings calculate it from the two values, and PostEditChangeProperty
+	 * writes it back to them. Code that changes the two values on the CDO later must also set the policy of the CDO,
+	 * because the details panel compares with it to show the reset to default arrow.
+	 */
 	UPROPERTY(EditAnywhere, Transient, Category = "FBX Translator", meta = (EditCondition = "bUsingLUFCoordinateSystem", EditConditionHides, ToolTip = "Select strategy to map FBX coordinates system to UE coordinates system"))
 	EInterchangeCoordinateSystemPolicy CoordinateSystemPolicy = EInterchangeCoordinateSystemPolicy::MatchUpForwardAxes;
 
@@ -74,10 +80,18 @@ public:
 	UPROPERTY(Transient, VisibleDefaultsOnly, Category = InternalOnly, meta = (EditCondition = "false", EditConditionHides))
 	bool bDisplayUfbxParser = true;
 
+	virtual void PostInitProperties() override;
 	virtual void PostDuplicate(bool bDuplicateForPIE) override;
 #if WITH_EDITOR
 	virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
+
+protected:
+	virtual void PostLoadSettings() override;
+
+private:
+	/** Calculates CoordinateSystemPolicy from bConvertScene and bForceFrontXAxis. */
+	void UpdateCoordinateSystemPolicy();
 };
 
 UCLASS(MinimalAPI, BlueprintType)

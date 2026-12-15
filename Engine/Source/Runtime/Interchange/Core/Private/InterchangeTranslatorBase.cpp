@@ -107,6 +107,8 @@ void UInterchangeTranslatorSettings::LoadSettings()
 			}
 		}
 	}
+
+	PostLoadSettings();
 }
 
 void UInterchangeTranslatorSettings::SaveSettings()

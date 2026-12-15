@@ -148,11 +148,34 @@ namespace UE::Interchange::Private
 	}
 } //ns UE::Interchange::Private
 
+void UInterchangeFbxTranslatorSettings::PostInitProperties()
+{
+	Super::PostInitProperties();
+
+	// Also for the CDO: the details panel compares with its policy to show the reset to default arrow.
+	// Only the policy: bConvertScene and bForceFrontXAxis are its source. PostDuplicate sets bUsingLUFCoordinateSystem,
+	// because for the CDO this function runs at module load, before the axis display information exists.
+	UpdateCoordinateSystemPolicy();
+}
+
 void UInterchangeFbxTranslatorSettings::PostDuplicate(bool bDuplicateForPIE)
 {
 	Super::PostDuplicate(bDuplicateForPIE);
 
 	bUsingLUFCoordinateSystem = AxisDisplayInfo::GetAxisDisplayCoordinateSystem() == EAxisList::LeftUpForward;
+	UpdateCoordinateSystemPolicy();
+}
+
+void UInterchangeFbxTranslatorSettings::PostLoadSettings()
+{
+	Super::PostLoadSettings();
+
+	// "Reset To Default" and "Cancel" in the translator settings dialog call LoadSettings.
+	UpdateCoordinateSystemPolicy();
+}
+
+void UInterchangeFbxTranslatorSettings::UpdateCoordinateSystemPolicy()
+{
 	CoordinateSystemPolicy = bConvertScene ? (bForceFrontXAxis ? EInterchangeCoordinateSystemPolicy::MatchUpForwardAxes : EInterchangeCoordinateSystemPolicy::MatchUpAxis) : EInterchangeCoordinateSystemPolicy::KeepXYZAxes;
 }
 
