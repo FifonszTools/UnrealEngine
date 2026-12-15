@@ -91,6 +91,10 @@ struct FAudioInsightsTimeInfo
 	UPROPERTY(BlueprintReadOnly, Category = "Audio Insights|Queries")
 	bool bIsCachePaused = false;
 
+	// True while new data neither enters the cache nor is processed, e.g. after StopCache or a pause with Stop Cache When Paused set to Always.
+	UPROPERTY(BlueprintReadOnly, Category = "Audio Insights|Queries")
+	bool bIsCacheStopped = false;
+
 	// False until the first message reaches the cache, e.g. right after StartAnalysis; the cache bounds are meaningless until then.
 	UPROPERTY(BlueprintReadOnly, Category = "Audio Insights|Queries")
 	bool bHasCachedData = false;

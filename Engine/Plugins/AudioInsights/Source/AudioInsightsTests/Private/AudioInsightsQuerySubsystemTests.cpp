@@ -3,10 +3,13 @@
 #include "AsyncFunctionResult/AsyncFunctionResultVoid.h"
 #include "AudioDeviceManager.h"
 #include "AudioInsightsQuerySubsystem.h"
+#include "AudioInsightsTimingViewExtender.h"
 #include "Blueprint/BlueprintExceptionInfo.h"
+#include "Cache/AudioInsightsCacheManager.h"
 #include "Editor.h"
 #include "Framework/Docking/TabManager.h"
 #include "IAudioInsightsEditorModule.h"
+#include "IAudioInsightsModule.h"
 #include "Math/NumericLimits.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/NamePermissionList.h"
@@ -99,6 +102,9 @@ namespace UE::Audio::Insights::QuerySubsystemTestsPrivate
 		return
 		{
 			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, GetTimeInfo),
+			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, PauseCache),
+			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, StopCache),
+			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, ResumeCache),
 			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, AddBookmark),
 			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, FindBookmarks),
 			GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, FindSounds),
@@ -154,6 +160,7 @@ void FAudioInsightsQuerySubsystemSpec::Define()
 		AddExpectedMessagePlain(TEXT("No audio device has id"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
 		AddExpectedMessagePlain(TEXT("Audio is disabled"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
 		AddExpectedMessagePlain(TEXT("Audio Insights isn't available in this editor"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
+		AddExpectedMessagePlain(TEXT("Audio Insights cache has no data yet"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
 	});
 
 	Describe("while analysis is not running", [this]()
@@ -209,9 +216,10 @@ void FAudioInsightsQuerySubsystemSpec::Define()
 				return;
 			}
 
-			// StopAnalysis is ungated, so calling it here could stop a running trace
+			// StopAnalysis and ResumeCache are ungated, so calling them here could stop a running trace or end a pause
 			TArray<FName> Methods = GetAnalysisQueryNames();
 			Methods.Remove(GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, StopAnalysis));
+			Methods.Remove(GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, ResumeCache));
 			Methods.Add(GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, GetAudioDevices));
 
 			for (const FName Method : Methods)
@@ -252,14 +260,14 @@ void FAudioInsightsQuerySubsystemSpec::Define()
 			TestTrue(TEXT("no error"), CallCapturingScriptError(Subsystem, GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, IsAnalysisActive)).IsEmpty());
 		});
 
-		It("still runs StopAnalysis", [this]()
+		It("still runs StopAnalysis and ResumeCache", [this]()
 		{
 			if (Subsystem == nullptr || bAudioInsightsTabOpen)
 			{
 				return;
 			}
 
-			// Runs only while analysis is stopped, so the test can't stop a running trace
+			// Runs only while analysis is stopped, so the test can't stop a running trace or end a pause
 			if (Subsystem->IsAnalysisActive())
 			{
 				AddInfo(TEXT("Skipped: trace analysis is running."));
@@ -267,10 +275,133 @@ void FAudioInsightsQuerySubsystemSpec::Define()
 				return;
 			}
 
-			const FName Function = GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, StopAnalysis);
-			const FString Error = CallCapturingScriptError(Subsystem, Function);
+			const FName Functions[] =
+			{
+				GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, StopAnalysis),
+				GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, ResumeCache),
+			};
 
-			TestTrue(TEXT("StopAnalysis reaches its analysis check"), IsErrorFrom(Error, Function, TEXT("is not running")));
+			for (const FName Function : Functions)
+			{
+				const FString Error = CallCapturingScriptError(Subsystem, Function);
+
+				TestTrue(FString::Printf(TEXT("%s reaches its analysis check"), *Function.ToString()), IsErrorFrom(Error, Function, TEXT("is not running")));
+			}
+		});
+	});
+
+	Describe("cache controls", [this]()
+	{
+		It("pauses and resumes the cache while analysis is running", [this]()
+		{
+			if (Subsystem == nullptr || !Subsystem->IsAnalysisActive())
+			{
+				AddInfo(TEXT("Skipped: trace analysis is not running."));
+
+				return;
+			}
+
+			if (SkipWhereEditorHidesTab())
+			{
+				return;
+			}
+
+			const FAudioInsightsTimeInfo TimeInfo = Subsystem->GetTimeInfo();
+
+			if (!TimeInfo.bHasCachedData || TimeInfo.bIsCachePaused)
+			{
+				AddInfo(TEXT("Skipped: the cache has no data yet or is already paused."));
+
+				return;
+			}
+
+			UE::Audio::Insights::FAudioInsightsTimingViewExtender& TimingViewExtender = IAudioInsightsModule::GetChecked().GetTimingViewExtender();
+
+			TestTrue(TEXT("paused"), Subsystem->PauseCache().bIsCachePaused);
+
+			int32 NumTimeMarkerChanges = 0;
+			const FDelegateHandle Handle = TimingViewExtender.OnTimingViewTimeMarkerChanged.AddLambda([&NumTimeMarkerChanges](double)
+			{
+				++NumTimeMarkerChanges;
+			});
+
+			const FAudioInsightsTimeInfo SecondPauseTimeInfo = Subsystem->PauseCache();
+
+			TimingViewExtender.OnTimingViewTimeMarkerChanged.Remove(Handle);
+
+			TestTrue(TEXT("still paused after a second pause"), SecondPauseTimeInfo.bIsCachePaused);
+			TestEqual(TEXT("second pause leaves the held playhead alone"), NumTimeMarkerChanges, 0);
+
+			TestFalse(TEXT("resumed"), Subsystem->ResumeCache().bIsCachePaused);
+		});
+
+		It("stops and resumes the cache while analysis is running", [this]()
+		{
+			if (Subsystem == nullptr || !Subsystem->IsAnalysisActive())
+			{
+				AddInfo(TEXT("Skipped: trace analysis is not running."));
+
+				return;
+			}
+
+			if (SkipWhereEditorHidesTab())
+			{
+				return;
+			}
+
+			const FAudioInsightsTimeInfo TimeInfo = Subsystem->GetTimeInfo();
+
+			if (!TimeInfo.bHasCachedData || TimeInfo.bIsCachePaused)
+			{
+				AddInfo(TEXT("Skipped: the cache has no data yet or is already paused."));
+
+				return;
+			}
+
+			const FAudioInsightsTimeInfo StoppedTimeInfo = Subsystem->StopCache();
+			TestTrue(TEXT("paused"), StoppedTimeInfo.bIsCachePaused);
+			TestTrue(TEXT("stopped"), StoppedTimeInfo.bIsCacheStopped);
+
+			const FAudioInsightsTimeInfo ResumedTimeInfo = Subsystem->ResumeCache();
+			TestFalse(TEXT("not paused after resume"), ResumedTimeInfo.bIsCachePaused);
+			TestFalse(TEXT("not stopped after resume"), ResumedTimeInfo.bIsCacheStopped);
+		});
+	});
+
+	// Tests run sorted by display name, and this Describe name sorts last because it clears the cache the cache controls tests need
+	Describe("with an empty cache", [this]()
+	{
+		It("raises from pause and stop", [this]()
+		{
+			if (Subsystem == nullptr || !Subsystem->IsAnalysisActive() || Subsystem->GetTimeInfo().bIsCachePaused)
+			{
+				AddInfo(TEXT("Skipped: trace analysis is not running or the cache is already paused."));
+
+				return;
+			}
+
+			if (SkipWhereEditorHidesTab())
+			{
+				return;
+			}
+
+			// Wipes the live cache; it refills on the next ticks while analysis runs
+			IAudioInsightsModule::GetChecked().GetCacheManager().ClearCache();
+			TestFalse(TEXT("cache is empty"), Subsystem->GetTimeInfo().bHasCachedData);
+
+			const FName Controls[] =
+			{
+				GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, PauseCache),
+				GET_FUNCTION_NAME_CHECKED(UAudioInsightsQuerySubsystem, StopCache),
+			};
+
+			for (const FName Control : Controls)
+			{
+				const FString Error = CallCapturingScriptError(Subsystem, Control);
+
+				TestTrue(FString::Printf(TEXT("%s raises"), *Control.ToString()), IsErrorFrom(Error, Control, TEXT("has no data yet")));
+				TestFalse(FString::Printf(TEXT("%s leaves the cache unpaused"), *Control.ToString()), Subsystem->GetTimeInfo().bIsCachePaused);
+			}
 		});
 	});
 

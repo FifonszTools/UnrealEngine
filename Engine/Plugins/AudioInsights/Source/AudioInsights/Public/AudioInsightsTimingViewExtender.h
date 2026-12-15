@@ -54,6 +54,7 @@ namespace UE::Audio::Insights
 
 		UE_API void PauseTimeMarker(const double InTimestamp, const ESystemControllingTimeMarker InControllingSystem, TOptional<TRange<double>> InPlottingRange = TOptional<TRange<double>>());
 		UE_API void ResumeTimeMarker();
+		UE_API void StopCachingAndProcessingNewMessages();
 
 		DECLARE_MULTICAST_DELEGATE_OneParam(FOnTimingViewTimeMarkerChanged, double /*TimeMarker*/);
 		FOnTimingViewTimeMarkerChanged OnTimingViewTimeMarkerChanged;
@@ -67,7 +68,6 @@ namespace UE::Audio::Insights
 
 		// AudioInsights Internal:
 		void StopProcessingNewMessages();
-		void StopCachingAndProcessingNewMessages();
 		TRange<double> GetPlottingRange() const;
 
 		void BindToTraceModule(FTraceModule& InTraceModule);

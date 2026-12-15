@@ -19,8 +19,8 @@
 class UAsyncFunctionResultVoid;
 
 // Script entry point for Audio Insights queries. Plugins attach their own queries as ScriptMethod functions that take this subsystem first.
-// Queries read the running trace analysis on the game thread.
-// Methods raise script errors where the editor hides the Audio Insights tab (UEFN), for caller mistakes (reversed time range, unknown device) and while analysis is not running, never for an empty result.
+// Queries read the running trace analysis on the game thread, and the cache controls pause, stop and resume its cache.
+// Methods raise script errors where the editor hides the Audio Insights tab (UEFN), for caller mistakes (reversed time range, unknown device), while analysis is not running and from cache controls while the cache is empty, never for an empty query result.
 UCLASS(MinimalAPI)
 class UAudioInsightsQuerySubsystem : public UEditorSubsystem
 {
@@ -53,6 +53,28 @@ public:
 
 	UFUNCTION(meta = (PythonCallable), Category = "Audio Insights|Queries")
 	UE_API FAudioInsightsTimeInfo GetTimeInfo() const;
+
+	// Pauses the cache like the toolbar pause button, holding the cache playhead at the current cache end time.
+	// Raises while the cache has no data yet.
+	// Does nothing if the cache is already paused, by script or by the UI (e.g. an Event Log selection); the playhead stays where it is held.
+	// The Stop Cache When Paused setting decides whether new data keeps being cached while paused.
+	// Returns the time info after the call, as GetTimeInfo does.
+	UFUNCTION(meta = (PythonCallable), Category = "Audio Insights|Queries")
+	UE_API FAudioInsightsTimeInfo PauseCache();
+
+	// Stops the cache like the toolbar stop button, holding the cache playhead at the current cache end time and caching no new data.
+	// Raises while the cache has no data yet.
+	// Calling it while paused or stopped moves the held playhead to the current cache end time, as the button does.
+	// Returns the time info after the call, as GetTimeInfo does.
+	UFUNCTION(meta = (PythonCallable), Category = "Audio Insights|Queries")
+	UE_API FAudioInsightsTimeInfo StopCache();
+
+	// Resumes caching and processing new messages like the toolbar resume button, ending any pause, including one set by the UI.
+	// Does nothing if the cache is not paused.
+	// Runs where the editor hides the Audio Insights tab, so a pause a script set can always be ended.
+	// Returns the time info after the call, as GetTimeInfo does.
+	UFUNCTION(meta = (PythonCallable), Category = "Audio Insights|Queries")
+	UE_API FAudioInsightsTimeInfo ResumeCache();
 
 	// Emits an Audio Insights bookmark and returns its approximate trace time. FindBookmarks returns the exact time once the bookmark is analyzed.
 	UFUNCTION(meta = (PythonCallable), Category = "Audio Insights|Queries")

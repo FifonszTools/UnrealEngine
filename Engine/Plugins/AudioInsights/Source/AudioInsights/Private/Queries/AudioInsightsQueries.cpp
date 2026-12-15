@@ -55,12 +55,14 @@ namespace UE::Audio::Insights::Queries
 		const FAudioInsightsCacheManager& CacheManager = AudioInsightsModule->GetCacheManager();
 		
 		const bool bHasCachedData = CacheManager.GetNumUsedChunks() > 0u;
+		const ECacheAndProcess CacheStatus = AudioInsightsModule->GetTimingViewExtender().GetMessageCacheAndProcessingStatus();
 
 		return FAudioInsightsTimeInfo{
-			.CacheStartTime = bHasCachedData ? CacheManager.GetCacheStartTimeStamp() : 0.0,
-			.CacheEndTime   = bHasCachedData ? CacheManager.GetCacheEndTimeStamp() : 0.0,
-			.bIsCachePaused = AudioInsightsModule->GetTimingViewExtender().GetMessageCacheAndProcessingStatus() != ECacheAndProcess::Latest,
-			.bHasCachedData = bHasCachedData };
+			.CacheStartTime  = bHasCachedData ? CacheManager.GetCacheStartTimeStamp() : 0.0,
+			.CacheEndTime    = bHasCachedData ? CacheManager.GetCacheEndTimeStamp() : 0.0,
+			.bIsCachePaused  = CacheStatus != ECacheAndProcess::Latest,
+			.bIsCacheStopped = CacheStatus == ECacheAndProcess::None,
+			.bHasCachedData  = bHasCachedData };
 	}
 
 	TArray<FAudioInsightsBookmark> FindBookmarks(const double InStartTime, const double InEndTime)

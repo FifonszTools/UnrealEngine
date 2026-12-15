@@ -7,7 +7,9 @@
 #include "AudioInsightsEditorDashboardFactory.h"
 #include "AudioInsightsEditorModule.h"
 #include "AudioInsightsEditorSettings.h"
+#include "AudioInsightsTimingViewExtender.h"
 #include "AudioInsightsTraceModule.h"
+#include "Cache/AudioInsightsCacheManager.h"
 #include "CoreGlobals.h"
 #include "Framework/Docking/TabManager.h"
 #include "HAL/PlatformTime.h"
@@ -63,6 +65,25 @@ namespace UE::Audio::Insights::QuerySubsystemPrivate
 	bool IsAudioInsightsAvailable()
 	{
 		return FGlobalTabmanager::Get()->GetTabPermissionList()->PassesFilter(IAudioInsightsEditorModule::AudioInsightsTabId);
+	}
+
+	// An empty cache has no valid end time to hold the playhead at
+	bool RequireCachedData(const TCHAR* InFunctionName)
+	{
+		if (IAudioInsightsModule::GetChecked().GetCacheManager().GetNumUsedChunks() == 0u)
+		{
+			UAudioInsightsQuerySubsystem::RaiseQueryError(InFunctionName, TEXT("The Audio Insights cache has no data yet. Play audio while analysis is running, then try again."));
+
+			return false;
+		}
+
+		return true;
+	}
+
+	void PauseAtCacheEnd(FAudioInsightsTimingViewExtender& InTimingViewExtender)
+	{
+		const double PauseTime = IAudioInsightsModule::GetChecked().GetCacheManager().GetCacheEndTimeStamp();
+		InTimingViewExtender.PauseTimeMarker(PauseTime, ESystemControllingTimeMarker::External);
 	}
 } // namespace UE::Audio::Insights::QuerySubsystemPrivate
 
@@ -241,6 +262,68 @@ FAudioInsightsTimeInfo UAudioInsightsQuerySubsystem::GetTimeInfo() const
 	{
 		return {};
 	}
+
+	return UE::Audio::Insights::Queries::GetTimeInfo();
+}
+
+FAudioInsightsTimeInfo UAudioInsightsQuerySubsystem::PauseCache()
+{
+	using namespace UE::Audio::Insights;
+	using namespace UE::Audio::Insights::QuerySubsystemPrivate;
+
+	const TCHAR* const FunctionName = GET_FUNCTION_NAME_STRING_CHECKED(UAudioInsightsQuerySubsystem, PauseCache);
+
+	if (!RequireAnalysisActive(FunctionName) || !RequireCachedData(FunctionName))
+	{
+		return {};
+	}
+
+	FAudioInsightsTimingViewExtender& TimingViewExtender = IAudioInsightsModule::GetChecked().GetTimingViewExtender();
+
+	// Already paused, by script or by the UI (e.g. an Event Log selection); pausing again would move the held playhead to the current cache end
+	if (TimingViewExtender.GetMessageCacheAndProcessingStatus() != ECacheAndProcess::Latest)
+	{
+		return Queries::GetTimeInfo();
+	}
+
+	PauseAtCacheEnd(TimingViewExtender);
+
+	return Queries::GetTimeInfo();
+}
+
+FAudioInsightsTimeInfo UAudioInsightsQuerySubsystem::StopCache()
+{
+	using namespace UE::Audio::Insights;
+	using namespace UE::Audio::Insights::QuerySubsystemPrivate;
+
+	const TCHAR* const FunctionName = GET_FUNCTION_NAME_STRING_CHECKED(UAudioInsightsQuerySubsystem, StopCache);
+
+	if (!RequireAnalysisActive(FunctionName) || !RequireCachedData(FunctionName))
+	{
+		return {};
+	}
+
+	FAudioInsightsTimingViewExtender& TimingViewExtender = IAudioInsightsModule::GetChecked().GetTimingViewExtender();
+
+	PauseAtCacheEnd(TimingViewExtender);
+	TimingViewExtender.StopCachingAndProcessingNewMessages();
+
+	return Queries::GetTimeInfo();
+}
+
+FAudioInsightsTimeInfo UAudioInsightsQuerySubsystem::ResumeCache()
+{
+	using namespace UE::Audio::Insights::QuerySubsystemPrivate;
+
+	// Ungated, so a pause a script set can always be ended
+	if (!IsAnalysisActive())
+	{
+		RaiseQueryError(GET_FUNCTION_NAME_STRING_CHECKED(UAudioInsightsQuerySubsystem, ResumeCache), NotRunningReason);
+
+		return {};
+	}
+
+	IAudioInsightsModule::GetChecked().GetTimingViewExtender().ResumeTimeMarker();
 
 	return UE::Audio::Insights::Queries::GetTimeInfo();
 }
