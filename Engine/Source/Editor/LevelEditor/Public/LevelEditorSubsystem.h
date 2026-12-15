@@ -90,8 +90,16 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | Level Utility", meta = (DevelopmentOnly))
 	UE_API void EditorInvalidateViewports();
 
+	/**
+	 * Turns realtime on or off for a level viewport through a temporary override that wins over overrides set by other systems,
+	 * such as the one a Remote Desktop session sets. The setting saved in the user's preferences is not changed.
+	 */
 	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | Level Utility", meta = (DevelopmentOnly))
 	UE_API void EditorSetViewportRealtime(bool bInRealtime, FName ViewportConfigKey = NAME_None);
+
+	/** @return Whether the level viewport currently renders in realtime, taking realtime overrides into account. False if there is no such viewport. */
+	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | Level Utility", meta = (DevelopmentOnly))
+	UE_API bool EditorGetViewportRealtime(FName ViewportConfigKey = NAME_None);
 
 	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | Level Utility", meta = (DevelopmentOnly))
 	UE_API void EditorSetGameView(bool bGameView, FName ViewportConfigKey = NAME_None);

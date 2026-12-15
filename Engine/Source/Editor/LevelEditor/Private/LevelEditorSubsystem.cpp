@@ -433,15 +433,32 @@ void ULevelEditorSubsystem::EditorSetViewportRealtime(bool bInRealtime, FName Vi
 
 		FText RealTimeOverrideSystemName = LOCTEXT("LevelEditorSubsystemRealtimeOverride", "Level Editor Subsystem Realtime Override");
 
-		if (bInRealtime)
+		// Replace earlier requests rather than stacking them. The user can clear our override from the viewport menu, so it may be gone.
+		while (LevelViewportClient.RemoveRealtimeOverride(RealTimeOverrideSystemName, /*bCheckMissingOverride*/ false))
 		{
-			LevelViewportClient.RemoveRealtimeOverride(RealTimeOverrideSystemName);
 		}
-		else
+
+		// The top override decides the realtime state, so an override from another system (e.g. Remote Desktop) wins unless ours goes above it.
+		if (!LevelViewportClient.DoRealtimeAndOverridesMatch(bInRealtime))
 		{
-			LevelViewportClient.AddRealtimeOverride(false, RealTimeOverrideSystemName);
+			if (LevelViewportClient.IsRealtimeOverrideSet())
+			{
+				UE_LOGF(LevelEditorSubsystem, Display, "EditorSetViewportRealtime: overriding the realtime override '%ls' with realtime %ls.",
+					*LevelViewportClient.GetRealtimeOverrideMessage().ToString(), bInRealtime ? TEXT("on") : TEXT("off"));
+			}
+			LevelViewportClient.AddRealtimeOverride(bInRealtime, RealTimeOverrideSystemName);
 		}
 	}
+}
+
+bool ULevelEditorSubsystem::EditorGetViewportRealtime(FName ViewportConfigKey)
+{
+	TSharedPtr<SLevelViewport> LevelViewport = InternalEditorLevelLibrary::GetLevelViewport(ViewportConfigKey);
+	if (LevelViewport.IsValid())
+	{
+		return LevelViewport->GetLevelViewportClient().IsRealtime();
+	}
+	return false;
 }
 
 void ULevelEditorSubsystem::EditorSetGameView(bool bGameView, FName ViewportConfigKey)
