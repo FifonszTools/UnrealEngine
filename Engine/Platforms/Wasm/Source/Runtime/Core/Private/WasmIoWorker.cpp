@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "WasmIoWorker.h"
+#include "Misc/CommandLine.h"
 #include <emscripten/emscripten.h>
 #include <emscripten/em_asm.h>
 #include <emscripten/proxying.h>
@@ -10,6 +11,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 
 // Runs on the browser main thread: makes the IO worker from its own source and hands it the memory and a channel name of this
 // page's (a BroadcastChannel reaches every same-origin page). The worker sets *Ready to 1 once it listens. Returns the
@@ -757,10 +759,56 @@ EM_JS(void, WasmIoWorker_PostFile, (int Channel, int bRead, double Url, int Chun
 		Length: Length, Dest: Dest, Reply: Reply });
 });
 
+// -WasmInline (the WeChat mini game): there is no IO worker and no fetch. The host downloaded the files to the user directory
+// and the manifest's URLs are their wxfile:// paths; a read is a synchronous call into the mini game's file system manager.
+// Its readSync does not take the shared heap, so the bytes go through a plain buffer that is copied to Dest.
+// A doubled slash inside an EM_JS body is a comment to the preprocessor, so nothing here is written with one.
+
+// The path without a doubled slash after the scheme (a backend joins its base and the file's path with '/'), as a heap string
+// the caller frees. A pointer result would have to be a BigInt on wasm64, so the address comes back as a double, and a
+// pointer argument is a double the JS reads with UTF8ToString (as WasmStartup_GetManifestAddress and the worker's posts do)
+EM_JS(double, WasmIoWorker_WxPath, (double Url), {
+	var Path = UTF8ToString(Url);
+	var Scheme = Path.indexOf('://');
+	if (Scheme < 0) { return stringToNewUTF8(Path); }
+	var Parts = Path.slice(Scheme + 3).split('/');
+	var Out = [];
+	for (var Index = 0; Index < Parts.length; ++Index) {
+		if (Parts[Index].length > 0) { Out.push(Parts[Index]); }
+	}
+	return stringToNewUTF8(Path.slice(0, Scheme + 3) + Out.join('/'));
+});
+
+// The mini game's openSync is broken (it throws "Cannot create property 'filePath' on string" for a path), so a read goes
+// through readFileSync with a position and a length, which the phone and the dev tools both answer with exactly that range
+EM_JS(int, WasmIoWorker_WxRead, (double Url, double Offset, double Length, double Dest), {
+	try {
+		var Path = UTF8ToString(Url);
+		var Bytes = new Uint8Array(wx.getFileSystemManager().readFileSync(Path, undefined, Offset, Length));
+		HEAPU8.set(Bytes, Dest);
+		return Bytes.length;
+	} catch (Error) {
+		if (typeof Module !== 'undefined' && Module['print']) { Module['print']('[wxread] FAILED ' + Error); }
+		return -1;
+	}
+});
+
+EM_JS(double, WasmIoWorker_WxSize, (double Url), {
+	try {
+		return wx.getFileSystemManager().statSync(UTF8ToString(Url)).size;
+	} catch (Error) {
+		return /no such file/i.test(String(Error && (Error.errMsg || Error.message) || Error)) ? -1 : -2;
+	}
+});
+
 namespace UE::WasmIoWorker
 {
 	namespace
 	{
+		/** No IO worker (-WasmInline): the reads are synchronous on the calling thread */
+		std::atomic<bool> GInline{false};
+		std::atomic<bool (*)()> GInlineFrameGate{nullptr};
+
 		std::atomic<int32> GReady{0};
 		int32 GChannel = 0;
 		/** 1 once the IO worker found the connection lost, 2 once the page was told (TellNetworkLost) */
@@ -792,10 +840,35 @@ namespace UE::WasmIoWorker
 		}
 	}
 
+	void SetInline(bool bInline)
+	{
+		GInline.store(bInline, std::memory_order_relaxed);
+	}
+
+	bool IsInline()
+	{
+		return GInline.load(std::memory_order_relaxed);
+	}
+
+	void SetInlineFrameGate(bool (*IsBehind)())
+	{
+		GInlineFrameGate.store(IsBehind);
+	}
+
+	bool IsInlineFrameBehind()
+	{
+		bool (*IsBehind)() = GInlineFrameGate.load();
+		return IsBehind && IsBehind();
+	}
+
 	bool Start()
 	{
 		static const bool bStarted = []()
 		{
+			if (IsInline())
+			{
+				return true;
+			}
 			int32 Channel = 0;
 			if (emscripten_is_main_browser_thread()
 				|| !emscripten_proxy_sync(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(), &CreateOnMainThread, &Channel)
@@ -850,6 +923,11 @@ namespace UE::WasmIoWorker
 
 	bool FetchRanges(const void* Ranges, int32 NumRanges, const void* Dests, int32* Results, int32* State, double StallMs, double MaxBatchMs)
 	{
+		if (IsInline())
+		{
+			// no worker to batch on: the caller reads every range from the file (ReadFile)
+			return false;
+		}
 		if (NumRanges <= 0 || !Start())
 		{
 			return false;
@@ -860,6 +938,10 @@ namespace UE::WasmIoWorker
 
 	bool CheckWorkerAlive()
 	{
+		if (IsInline())
+		{
+			return true;
+		}
 		if (GWorkerStopped.load() != 0)
 		{
 			return false;
@@ -918,6 +1000,13 @@ namespace UE::WasmIoWorker
 
 	int64 ReadFile(const char* Url, uint32 ChunkSize, uint64 Offset, uint64 Length, uint8* Dest)
 	{
+		if (IsInline())
+		{
+			const char* Path = reinterpret_cast<const char*>(UPTRINT(WasmIoWorker_WxPath(double(UPTRINT(Url)))));
+			const int Read = WasmIoWorker_WxRead(double(UPTRINT(Path)), double(Offset), double(Length), double(UPTRINT(Dest)));
+			free(const_cast<char*>(Path));
+			return Read < 0 ? -EIO : int64(Read);
+		}
 		if (!Start())
 		{
 			return -EBADF;
@@ -928,6 +1017,13 @@ namespace UE::WasmIoWorker
 
 	int64 FileSize(const char* Url, uint32 ChunkSize)
 	{
+		if (IsInline())
+		{
+			const char* Path = reinterpret_cast<const char*>(UPTRINT(WasmIoWorker_WxPath(double(UPTRINT(Url)))));
+			const double Size = WasmIoWorker_WxSize(double(UPTRINT(Path)));
+			free(const_cast<char*>(Path));
+			return Size == -1.0 ? -ENOENT : Size < 0.0 ? -EIO : int64(Size);
+		}
 		if (!Start())
 		{
 			return -EIO;

@@ -142,6 +142,15 @@ public class WasmPlatform : Platform
 		{
 			CheckContentOnlyProject(Params);
 		}
+		// -WasmWeChat: the mini game has no Worker that can take the shared memory, so main() is linked on the browser main thread
+		// and the engine runs single-threaded there (unreal.js adds -WasmInline at run time)
+		if (Agenda != null && HasPackageSwitch(Params, "WasmWeChat"))
+		{
+			foreach (UnrealBuild.BuildTarget Target in Agenda.Targets.Where(x => x.Platform == TargetPlatformType))
+			{
+				Target.UBTArgs = $"{Target.UBTArgs} -NoWasmProxyToPthread -WasmPthreadPoolSize=0".Trim();
+			}
+		}
 	}
 
 	public override void PlatformSetupParams(ref ProjectParams ProjParams)
@@ -2290,8 +2299,145 @@ public class WasmPlatform : Platform
 		{
 			WriteBrotliSiblings(SC.StageDirectory, bRelease, Quality, Pieces.Keys.ToHashSet(StringComparer.Ordinal));
 		}
+		// before WriteCacheList, whose wasm-cache.json marks the package complete (HasPageLists)
+		if (HasPackageSwitch(Params, "WasmWeChat"))
+		{
+			WriteWeChatGame(Params, SC, Quality);
+		}
 		WriteCacheList(SC.StageDirectory, Pieces, Layout);
 		LogServeHint();
+	}
+
+	/// <summary>-WasmWeChat: a WeChat mini game beside the stage, (stage)-WeChat: Build/WeChat (unreal.js, the host library, and a
+	/// game.js that starts the engine with it), the project's Build/Wasm/WeChat replacing it file by file, and the "ue" subpackage
+	/// with the game's .js lowered to ES2018 (WeChat's upload check rejects ?. and ??) and its .wasm.br. The data files stay in the
+	/// stage, which a server or CDN hosts: -WasmWeChatDataUrl= (http://127.0.0.1:8900/, serve.py through adb reverse) names it;
+	/// -WasmWeChatAppId= names the mini game (touristappid)</summary>
+	static void WriteWeChatGame(ProjectParams Params, DeploymentContext SC, int Quality)
+	{
+		DirectoryReference Binaries = DirectoryReference.Combine(SC.StageDirectory, Params.ShortProjectName, "Binaries", "Wasm");
+		// the staged target's binary: a kept stage can hold other configurations' .wasm
+		string TargetBinary = SC.StageTargets.SelectMany(x => x.Receipt.BuildProducts)
+			.Where(x => x.Type == BuildProductType.Executable && x.Path.HasExtension(".js"))
+			.Select(x => x.Path.GetFileNameWithoutExtension()).FirstOrDefault();
+		FileReference[] Found = DirectoryReference.Exists(Binaries) ? DirectoryReference.EnumerateFiles(Binaries, "*.wasm").ToArray() : [];
+		FileReference Wasm = TargetBinary != null
+			? Found.FirstOrDefault(x => String.Equals(x.GetFileNameWithoutExtension(), TargetBinary, StringComparison.OrdinalIgnoreCase))
+			: Found.Length == 1 ? Found[0] : null;
+		if (Wasm == null)
+		{
+			throw new AutomationException("Wasm: -WasmWeChat: no {0}.wasm in {1} (found: {2})", TargetBinary ?? "single", Binaries, Found.Length == 0 ? "none" : String.Join(", ", Found.Select(x => x.GetFileName())));
+		}
+		string Binary = Wasm.GetFileNameWithoutExtension();
+		FileReference Glue = FileReference.Combine(Binaries, Binary + ".js");
+		// a glue linked with PROXY_TO_PTHREAD starts main() on a Worker, which the mini game cannot give the shared memory
+		if (FileReference.ReadAllText(Glue).Contains("_emscripten_proxy_main"))
+		{
+			throw new AutomationException("Wasm: -WasmWeChat: {0} was linked for a page (main() on a pthread Worker): build it with -WasmWeChat (or -NoWasmProxyToPthread -WasmPthreadPoolSize=0), not -skipbuild over a web build", Glue.GetFileName());
+		}
+		FileReference Packed = new FileReference(Wasm.FullName + ".br");
+		DirectoryReference Out = new DirectoryReference($"{SC.StageDirectory.FullName.TrimEnd(PathSeparators)}-WeChat");
+		if (SC.ArchiveDirectory != null && (IsAtOrInside(SC.ArchiveDirectory, Out) || IsAtOrInside(Out, SC.ArchiveDirectory)))
+		{
+			throw new AutomationException("Wasm: -WasmWeChat: the -archive folder {0} overlaps the mini game output {1}: name an -archivedirectory apart from it", SC.ArchiveDirectory, Out);
+		}
+		string DataUrl = PackageSwitchValue(Params, "WasmWeChatDataUrl") ?? "http://127.0.0.1:8900/";
+		if (!Uri.TryCreate(DataUrl, UriKind.Absolute, out Uri DataUri) || (DataUri.Scheme != Uri.UriSchemeHttp && DataUri.Scheme != Uri.UriSchemeHttps))
+		{
+			throw new AutomationException("Wasm: -WasmWeChat: -WasmWeChatDataUrl={0} is not an http or https URL", DataUrl);
+		}
+		// game.js holds it in a single-quoted string, and unreal.js appends the files' paths to it
+		DataUrl = DataUri.AbsoluteUri.Replace("'", "%27");
+		if (!DataUrl.EndsWith('/'))
+		{
+			DataUrl += "/";
+		}
+		if (DirectoryReference.Exists(Out))
+		{
+			DirectoryReference.Delete(Out, true);
+		}
+		Dictionary<string, string> Fill = new Dictionary<string, string>
+		{
+			["%UE_DATA_URL%"] = DataUrl,
+			["%UE_APPID%"] = PackageSwitchValue(Params, "WasmWeChatAppId") ?? "touristappid",
+			["%UE_PROJECT%"] = Params.ShortProjectName,
+			["%UE_BINARY%"] = Binary,
+		};
+		foreach (DirectoryReference Template in new[] { DirectoryReference.Combine(UnrealBuildBase.Unreal.EngineDirectory, "Platforms", "Wasm", "Build", "WeChat"), DirectoryReference.Combine(SC.ProjectRoot, "Build", "Wasm", "WeChat") })
+		{
+			if (!DirectoryReference.Exists(Template))
+			{
+				continue;
+			}
+			foreach (FileReference File in DirectoryReference.EnumerateFiles(Template, "*", SearchOption.AllDirectories))
+			{
+				FileReference Written = FileReference.Combine(Out, File.MakeRelativeTo(Template));
+				DirectoryReference.CreateDirectory(Written.Directory);
+				// the placeholders are only in the text files; a project's images and other assets are copied as they are
+				if (!new[] { ".js", ".json", ".md", ".txt", ".wxml", ".wxss" }.Any(x => File.HasExtension(x)))
+				{
+					FileReference.Copy(File, Written, true);
+					continue;
+				}
+				string Text = FileReference.ReadAllText(File);
+				foreach (KeyValuePair<string, string> Pair in Fill)
+				{
+					Text = Text.Replace(Pair.Key, Pair.Value);
+				}
+				FileReference.WriteAllText(Written, Text);
+			}
+		}
+		// the mini game always loads the Brotli wasm (its code package is limited to 30 MB): the stage has none with -WasmNoBrotli,
+		// or when Brotli saved too little for a sibling (WriteBrotliSiblings)
+		FileReference PackedOut = FileReference.Combine(Out, "ue", Binary + ".wasm.br");
+		DirectoryReference.CreateDirectory(PackedOut.Directory);
+		if (FileReference.Exists(Packed))
+		{
+			FileReference.Copy(Packed, PackedOut, true);
+		}
+		else
+		{
+			CompressBrotli(Wasm.FullName, PackedOut.FullName, Quality, 24);
+		}
+		LowerGlueForWeChat(Glue, FileReference.Combine(Out, "ue", Binary + ".js"));
+		long Size = new FileInfo(PackedOut.FullName).Length;
+		if (Size > 30L * 1024 * 1024)
+		{
+			Logger.LogWarning("Wasm: -WasmWeChat: {Packed} is {Size} MB: over the mini game's 30 MB code package limit", PackedOut.GetFileName(), Size / 1048576.0);
+		}
+		Logger.LogInformation("Wasm: WeChat mini game written to {Out} (data from {DataUrl}); open it in WeChat's developer tools", Out, Fill["%UE_DATA_URL%"]);
+	}
+
+	/// <summary>The glue lowered to ES2018 by the emsdk's closure compiler (whitespace only: no renaming, no runtime library). Closure
+	/// cannot write BigInt literals below ES2020, so they become BigInt("n") calls first (a string: a Number would round past 2^53)</summary>
+	static void LowerGlueForWeChat(FileReference Glue, FileReference Out)
+	{
+		// the emsdk UBT uses (WASM_EMSDK_ROOT, EMSDK or AutoSDK); WasmPlatformSDK is internal to UnrealBuildTool
+		Type Sdk = AppDomain.CurrentDomain.GetAssemblies().Select(x => x.GetType("UnrealBuildTool.WasmPlatformSDK")).FirstOrDefault(x => x != null)
+			?? throw new AutomationException("Wasm: -WasmWeChat: UnrealBuildTool.WasmPlatformSDK is not loaded");
+		DirectoryReference Emsdk = (DirectoryReference)Sdk.GetMethod("GetEmsdkRoot").Invoke(null, null);
+		DirectoryReference NodeDir = (DirectoryReference)Sdk.GetMethod("GetBundledToolDir").Invoke(null, new object[] { "node" });
+		string NodeName = OperatingSystem.IsWindows() ? "node.exe" : "node";
+		FileReference Node = NodeDir == null ? null : new[] { FileReference.Combine(NodeDir, "bin", NodeName), FileReference.Combine(NodeDir, NodeName) }.FirstOrDefault(FileReference.Exists);
+		FileReference Closure = FileReference.Combine(Emsdk, "upstream", "emscripten", "node_modules", "google-closure-compiler", "cli.js");
+		if (Node == null || !FileReference.Exists(Closure))
+		{
+			throw new AutomationException("Wasm: -WasmWeChat: the emsdk at {0} has no node or no closure compiler ({1})", Emsdk, Closure);
+		}
+		FileReference Input = new FileReference(Out.FullName + ".in.js");
+		string Text = System.Text.RegularExpressions.Regex.Replace(FileReference.ReadAllText(Glue), "(?<![\\w.$\"'])(\\d+)n(?![\\w$])", "BigInt(\"$1\")");
+		FileReference.WriteAllText(Input, Text);
+		IProcessResult Result = Run(Node.FullName, $"\"{Closure}\" --compilation_level WHITESPACE_ONLY --language_in UNSTABLE --language_out ECMASCRIPT_2018 --emit_use_strict=false --charset=UTF8 --js \"{Input}\" --js_output_file \"{Out}\"", null, ERunOptions.Default);
+		FileReference.Delete(Input);
+		if (Result.ExitCode != 0 || !FileReference.Exists(Out))
+		{
+			throw new AutomationException("Wasm: -WasmWeChat: lowering {0} failed: {1}", Glue.GetFileName(), Result.Output);
+		}
+		string Lowered = FileReference.ReadAllText(Out);
+		if (Lowered.Contains("?.") || Lowered.Contains("??"))
+		{
+			throw new AutomationException("Wasm: -WasmWeChat: {0} still holds ?. or ?? after lowering", Out);
+		}
 	}
 
 	/// <summary>An archived package plays from a double click: the page needs a web server (a file:// page cannot load the game),

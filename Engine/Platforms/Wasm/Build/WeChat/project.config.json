@@ -1,0 +1,14 @@
+{
+  "description": "%UE_PROJECT% (Unreal Engine, Wasm WebGPU)",
+  "compileType": "game",
+  "libVersion": "3.17.3",
+  "appid": "%UE_APPID%",
+  "projectname": "%UE_PROJECT%",
+  "setting": {
+    "urlCheck": false,
+    "es6": false,
+    "minified": false,
+    "newFeature": true
+  },
+  "condition": {}
+}

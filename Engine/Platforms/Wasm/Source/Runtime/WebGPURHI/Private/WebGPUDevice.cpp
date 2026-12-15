@@ -2230,6 +2230,20 @@ void FWebGPUDynamicRHI::RHIBlockUntilGPUIdle()
 	{
 		Context->Flush();
 	}
+	if (WebGPUIsInline())
+	{
+		// Inline, no wait for the GPU is possible (its callback needs this thread's event loop): the work is only flushed. No
+		// caller can read unfinished GPU data by this: WebGPU shows GPU results to the CPU only through mapAsync, which resolves
+		// after the work submitted before it, and the readbacks take only copies that resolved (WebGPUWaitAndTakeNewest). The
+		// frames are paced by LaunchWasm's frame gate
+		static bool bLogged = false;
+		if (!bLogged)
+		{
+			bLogged = true;
+			UE_LOGF(LogWebGPU, Display, "WebGPU: inline, RHIBlockUntilGPUIdle flushes without waiting for the GPU");
+		}
+		return;
+	}
 	FEvent* Done = FPlatformProcess::GetSynchEventFromPool(true);
 	GWebGPUExecutor.BeginAsync();
 	GWebGPUExecutor.Enqueue([Done]()

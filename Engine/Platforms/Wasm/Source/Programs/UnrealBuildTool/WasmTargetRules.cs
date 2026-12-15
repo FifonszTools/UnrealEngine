@@ -19,6 +19,14 @@ namespace UnrealBuildTool
 		[CommandLine("-NoWasmLowerMemory64", Value = "false")]
 		public bool bLowerMemory64 = true;
 
+		/// <summary>Run main() on a pthread Worker (-sPROXY_TO_PTHREAD), so the browser main thread stays free for WebGPU and the
+		/// page. On by default; -NoWasmProxyToPthread links main() on the browser main thread, for a host with no workers (the
+		/// WeChat mini game, whose Worker cannot be given the shared memory): the engine then runs single-threaded there
+		/// (-nothreading, -WasmPthreadPoolSize=0) and its main loop yields to the browser</summary>
+		[CommandLine("-WasmProxyToPthread", Value = "true")]
+		[CommandLine("-NoWasmProxyToPthread", Value = "false")]
+		public bool bProxyToPthread = true;
+
 		/// <summary>Initial wasm heap in MB. The heap grows past it as needed (up to MaximumMemoryMB), so this is a starting size,
 		/// not a limit. 512 rather than 1024: on an iPhone, where the tab gets one ~1.95 GB budget for CPU and GPU memory together,
 		/// Lyra died in the menu with 1024 and played a match with 512 (Lyra's heap tops out at about 500 MB on the mobile tier).
@@ -203,6 +211,7 @@ namespace UnrealBuildTool
 
 #pragma warning disable CS1591
 		public bool bLowerMemory64 => Inner.bLowerMemory64;
+		public bool bProxyToPthread => Inner.bProxyToPthread;
 		public int InitialMemoryMB => Inner.InitialMemoryMB;
 		public int MaximumMemoryMB => Inner.MaximumMemoryMB;
 		public int StackSizeKB => Inner.StackSizeKB;

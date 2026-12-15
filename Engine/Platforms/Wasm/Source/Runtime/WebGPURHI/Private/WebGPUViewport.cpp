@@ -22,6 +22,38 @@ using namespace UE::WebGPU;
 
 namespace
 {
+#if PLATFORM_WASM
+	/** Inline frame gate (UE::WasmIoWorker::SetInlineFrameGate), on the one thread: the completion count the next frame needs */
+	TSharedPtr<std::atomic<uint64>, ESPMode::ThreadSafe> GInlineCompleted;
+	uint64 GInlineNeeded = 0;
+	uint64 GInlineLastCompleted = 0;
+	double GInlineWaitingSince = 0.0;
+
+	bool IsInlineGpuBehind()
+	{
+		const uint64 Completed = GInlineCompleted.IsValid() ? GInlineCompleted->load() : 0;
+		if (!GInlineCompleted.IsValid() || Completed >= GInlineNeeded)
+		{
+			GInlineWaitingSince = 0.0;
+			return false;
+		}
+		// The 1 s is per completion that does not come (a lost device), not a way out of the gate: a completion restarts it,
+		// and a stall lets one frame through a second and then gates again
+		const double Now = FPlatformTime::Seconds();
+		if (GInlineWaitingSince == 0.0 || Completed != GInlineLastCompleted)
+		{
+			GInlineLastCompleted = Completed;
+			GInlineWaitingSince = Now;
+		}
+		if (Now - GInlineWaitingSince >= 1.0)
+		{
+			GInlineWaitingSince = Now;
+			return false;
+		}
+		return true;
+	}
+#endif
+
 	/**
 	 * The back buffer's format. Wasm: the canvas's preferred format (navigator.gpu.getPreferredCanvasFormat(); the first of
 	 * emdawnwebgpu's surface formats), rgba8unorm on some systems (Chrome on Linux and Android), where a bgra8unorm canvas costs
@@ -425,7 +457,20 @@ void FWebGPUDynamicRHI::RHIEndDrawingViewport(FRHICommandListImmediate& RHICmdLi
 		GWebGPUWaitStats.LagUnpresented.fetch_add(Submitted > Presented ? Submitted - Presented : 0);
 		GWebGPUWaitStats.LagIncomplete.fetch_add(Presented > Completed ? Presented - Completed : 0);
 	}
-	if (Viewport->FramesSubmitted.load() > Retired() + 2)
+	if (WebGPUIsInline())
+	{
+#if PLATFORM_WASM
+		// the same bound, kept by LaunchWasm skipping ticks: this thread cannot wait for the completions it delivers
+		if (!bNoGpuPacing)
+		{
+			const uint64 Submitted = Viewport->FramesSubmitted.load();
+			GInlineCompleted = Viewport->FramesCompleted;
+			GInlineNeeded = Submitted > GpuSlack + 2 ? Submitted - GpuSlack - 2 : 0;
+			UE::WasmIoWorker::SetInlineFrameGate(&IsInlineGpuBehind);
+		}
+#endif
+	}
+	else if (Viewport->FramesSubmitted.load() > Retired() + 2)
 	{
 		check(!GWebGPUExecutor.IsExecutorThread());   // the executor delivers the work-done callbacks this waits for: it would deadlock
 		FWebGPUScopedWait Timed(EWebGPUWait::FramesInFlight);

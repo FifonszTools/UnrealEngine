@@ -23,12 +23,28 @@
 #include "HAL/Runnable.h"
 #include "WebGPUShaderCode.h"
 #include "WebGPURHI.h"
+#if PLATFORM_WASM
+#include "WasmIoWorker.h"
+#endif
 
 THIRD_PARTY_INCLUDES_START
 #include <webgpu/webgpu.h>
 THIRD_PARTY_INCLUDES_END
 
 DECLARE_LOG_CATEGORY_EXTERN(LogWebGPU, Log, All);
+
+/** The engine runs on the browser main thread (no pthread Worker: -NoWasmProxyToPthread, the WeChat mini game). WebGPU's
+ *  asynchronous answers arrive on the event loop, which that thread never reaches while it waits, so the waits that need them
+ *  are skipped: the frame pacing of the present, RHIBlockUntilGPUIdle and the staging lock's wait. The main loop's animation
+ *  frame is the pace. LaunchWasm's flag, from argv: the command line it reaches may be filtered */
+inline bool WebGPUIsInline()
+{
+#if PLATFORM_WASM
+	return UE::WasmIoWorker::IsInline();
+#else
+	return false;
+#endif
+}
 
 inline WGPUStringView WebGPUString(const ANSICHAR* Text)
 {
