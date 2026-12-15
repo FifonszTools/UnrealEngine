@@ -112,7 +112,6 @@
 #include "AI/Navigation/NavCollisionBase.h"
 #include "AI/NavigationSystemBase.h"
 #include "ProfilingDebugging/CookStats.h"
-#include "Streaming/UVChannelDensity.h"
 #include "Logging/MessageLog.h"
 #include "Logging/StructuredLog.h"
 #include "Misc/AxisDisplayInfo.h"

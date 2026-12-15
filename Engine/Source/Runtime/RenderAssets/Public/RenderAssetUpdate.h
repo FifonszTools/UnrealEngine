@@ -17,6 +17,11 @@ RenderAssetUpdate.h: Base class of helpers to stream in and out texture/mesh LOD
 
 #define UE_API RENDERASSETS_API
 
+/** Whether a mesh LOD stream in that fails to deserialize its data is retried instead of fatal. */
+#ifndef STREAMING_RETRY_ON_DESERIALIZATION_ERROR
+#define STREAMING_RETRY_ON_DESERIALIZATION_ERROR UE_BUILD_SHIPPING
+#endif
+
 UE_API DECLARE_LOG_CATEGORY_EXTERN(LogContentStreaming, Log, All);
 
 class UStreamableRenderAsset;

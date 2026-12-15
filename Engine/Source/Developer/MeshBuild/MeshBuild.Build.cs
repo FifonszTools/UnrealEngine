@@ -7,8 +7,8 @@ using UnrealBuildTool;
 // the derived data key inputs and the index buffer cache optimization. Engine links it wherever editor-only data is
 // built (its mesh build paths are WITH_EDITORONLY_DATA). It has no target limit of its own: games reach its headers
 // through MeshBuilder's public include path (for example UnrealClient via ChaosDeformableBaseEngine), and its code needs
-// only Core, CoreUObject, RenderAssets and the two triangle order libraries. Those have libraries for Win64, Mac and
-// Unix only; Engine links this module only where editor-only data is built.
+// only Core, CoreUObject, RenderAssets, the mesh description modules and the two triangle order libraries. Those have
+// libraries for Win64, Mac and Unix only; Engine links this module only where editor-only data is built.
 public class MeshBuild : ModuleRules
 {
 	public MeshBuild(ReadOnlyTargetRules Target) : base(Target)
@@ -16,11 +16,15 @@ public class MeshBuild : ModuleRules
 		// Tests/ belongs to the tests module only
 		bForceIncludeTestsFolder = false;
 
-		PublicDependencyModuleNames.Add("Core");
+		PublicDependencyModuleNames.AddRange([
+			"Core",
+			"MeshDescription", // MeshTypes.h (Streaming/UVChannelDensity.h)
+		]);
 
 		PrivateDependencyModuleNames.AddRange([
 			"CoreUObject",
 			"RenderAssets", // FMeshReductionSettings
+			"StaticMeshDescription", // FStaticMeshAttributes (UVChannelDensity.cpp)
 		]);
 
 		// CacheOptimizeIndexBuffer (IndexBufferOptimization.cpp)

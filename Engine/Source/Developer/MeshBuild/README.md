@@ -13,12 +13,15 @@ skinned meshes later: the skeletal mesh builder moves here the same way as the s
   mesh derived data key. Tests/StaticMeshBuildVersionTests.cpp pins it.
 - `BuildOptimizationThirdParty::CacheOptimizeIndexBuffer` (IndexBufferOptimization.h): the post-transform cache order
   of static and skeletal mesh index buffers, and the r.TriangleOrderOptimization console variable that picks it.
+- `FUVDensityAccumulator` and `FUVDensityAccumulatorSourceMesh` (Internal/Streaming/UVChannelDensity.h): the UV
+  channel densities that static and skinned mesh builds store for texture streaming. Tests/UVChannelDensityTests.cpp
+  pins them for two squares.
 
 ## Not here yet
 The derived data key and the render data cache still take UStaticMesh and FStaticMeshRenderData, which are in Engine.
 They move here after those types move to RenderAssets. The static and skeletal mesh builders are still in MeshBuilder.
 
 ## Dependencies
-Core (public); CoreUObject, RenderAssets, nvTriStrip and ForsythTriOptimizer (private). It doesn't depend on Engine or MeshBuilder. Engine depends on it
-where editor-only data is built; MeshBuilder depends on it publicly, so game targets that reach MeshBuilder's include
-path see its headers too.
+Core and MeshDescription (public); CoreUObject, RenderAssets, StaticMeshDescription, nvTriStrip and ForsythTriOptimizer
+(private). It doesn't depend on Engine or MeshBuilder. Engine depends on it where editor-only data is built; MeshBuilder
+depends on it publicly, so game targets that reach MeshBuilder's include path see its headers too.

@@ -8,10 +8,9 @@ UVChannelDensity.h: Helpers to compute UV channel density.
 #pragma once
 
 #include "CoreMinimal.h"
-
-#if WITH_EDITORONLY_DATA
-
 #include "MeshTypes.h"
+
+#define UE_API MESHBUILD_API
 
 struct FMeshDescription;
 class FStaticMeshAttributes;
@@ -100,7 +99,7 @@ public:
 	{
 	}
 
-	bool AccumulateDensitiesForMaterial(FName MaterialSlotName, TArrayView<float> OutWeightedUVDensities, TArrayView<float> OutWeights);
+	UE_API bool AccumulateDensitiesForMaterial(FName MaterialSlotName, TArrayView<float> OutWeightedUVDensities, TArrayView<float> OutWeights);
 
 private:
 	FMeshDescription* MeshDescription;
@@ -121,4 +120,4 @@ private:
 		TArrayView<float> OutWeights);
 };
 
-#endif
+#undef UE_API

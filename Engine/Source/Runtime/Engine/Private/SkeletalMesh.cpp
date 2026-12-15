@@ -76,7 +76,6 @@
 #include "Rendering/SkeletalMeshHalfEdgeBufferAccessor.h"
 #include "Animation/MeshDeformerCollection.h"
 #include "Animation/MeshDeformer.h"
-#include "Streaming/UVChannelDensity.h"
 #include "ObjectCacheContext.h"
 #include "Nanite/NaniteEngineUtilities.h"
 
@@ -103,6 +102,7 @@
 
 #if WITH_EDITORONLY_DATA
 #include "DerivedDataCacheKey.h"
+#include "Streaming/UVChannelDensity.h"
 #endif
 
 #if RHI_RAYTRACING

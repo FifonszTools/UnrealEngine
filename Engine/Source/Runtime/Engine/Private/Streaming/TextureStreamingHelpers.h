@@ -16,10 +16,6 @@ TextureStreamingHelpers.h: Definitions of classes used for texture streaming.
 #include "Streaming/RenderAssetStreamingStats.h"
 #include "ProfilingDebugging/CsvProfilerConfig.h"
 
-#ifndef STREAMING_RETRY_ON_DESERIALIZATION_ERROR
-#define STREAMING_RETRY_ON_DESERIALIZATION_ERROR UE_BUILD_SHIPPING
-#endif
-
 class AActor;
 class UStreamableRenderAsset;
 

@@ -20,7 +20,6 @@
 #include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshResources.h"
-#include "Streaming/UVChannelDensity.h"
 #include "UObject/Package.h"
 
 #if WITH_EDITOR
@@ -34,6 +33,7 @@
 #include "StaticMeshDescriptionCache.h"
 #include "StaticMeshLODCache.h"
 #include "StaticMeshNaniteDataCache.h"
+#include "Streaming/UVChannelDensity.h"
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR

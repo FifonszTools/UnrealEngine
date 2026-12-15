@@ -7,12 +7,12 @@ StaticMeshUpdate.cpp: Helpers to stream in and out static mesh LODs.
 
 #include "Streaming/StaticMeshUpdate.h"
 #include "HAL/PlatformFile.h"
+#include "Engine/StreamableRenderAsset.h"
 #include "RenderUtils.h"
-#include "Streaming/TextureStreamingHelpers.h"
 #include "Serialization/MemoryReader.h"
-#include "StaticMeshResources.h"
+#include "StaticMeshLODResources.h"
+#include "StaticMeshRenderData.h"
 #include "Streaming/RenderAssetUpdate.inl"
-#include "ContentStreaming.h"
 #include "RHIResourceReplace.h"
 #include "ProfilingDebugging/IoStoreTrace.h"
 #include "ProfilingDebugging/RealtimeGPUProfiler.h"
@@ -542,10 +542,9 @@ void FStaticMeshStreamIn_IO::ReportIOError(const FContext& Context)
 	{
 		if (UE::RenderAssetStreaming::ShouldInvalidateMountedStateOnIoError(LastIoError.GetError()))
 		{
-			IRenderAssetStreamingManager& StreamingManager = IStreamingManager::Get().GetTextureStreamingManager();
 			for (int32 MipIndex = 0; MipIndex < CurrentFirstLODIdx; ++MipIndex)
 			{
-				StreamingManager.MarkMountedStateDirty(Context.Mesh->GetMipIoFilenameHash(MipIndex));
+				UStreamableRenderAsset::MarkMountedStateDirty(Context.Mesh->GetMipIoFilenameHash(MipIndex));
 			}
 
 			UE_LOGF(LogContentStreaming, Warning, "[%ls] StaticMesh stream in request failed due to IO error [%ls] (LOD %d-%d).", 
