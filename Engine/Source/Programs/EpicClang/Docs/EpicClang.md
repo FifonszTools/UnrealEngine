@@ -705,8 +705,7 @@ in one changelist. Developers don't check in binaries themselves.
 1. Build and test the change locally, then shelve it. The job ignores any
    shelved files under the deploy roots in `Engine/Binaries/*/EpicClang`,
    because the changelist takes the binaries that the job builds.
-2. Get the shelf reviewed in Swarm, so that its description carries the
-   `#review-N` tag.
+2. Get the shelf reviewed in Swarm.
 3. Run the **Build and Submit EpicClang** template against the shelf, with
    **Submit on success** ticked. Leave Horde's own option to submit the shelf
    unticked, because the job submits the shelf itself. Untick **Submit on
@@ -716,7 +715,11 @@ When every node passes, Submit unshelves the shelf into a new changelist and
 adds the signed binaries for every host. The build account submits that
 changelist and owns it. It takes the shelf's description as it was when the job
 started, so finish editing the description first, and it adds a `#preflight`
-tag. The `#review-N` tag links the changelist to the review. Submit also adds
+tag. If the description has no `#review-N` tag, Submit asks Swarm for the
+review that holds the shelf and adds its tag, which links the changelist to the
+review. If that lookup fails, for example because the shelf has no review or is
+in more than one, or because Swarm can't be reached or rejects the build
+account, the job warns and lands the changelist without the tag. Submit also adds
 `public` to the description's `#okforgithub` tag, which engine changes in this
 stream need. If the description names anything that the server asks further
 `#okforgithub` values for, add them to the shelf's description before running
