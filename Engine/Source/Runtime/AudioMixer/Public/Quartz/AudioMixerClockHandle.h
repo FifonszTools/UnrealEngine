@@ -176,6 +176,10 @@ public:
 
 	AUDIOMIXER_API bool GetCurrentTickRate(const UObject* WorldContextObject, Audio::FQuartzClockTickRate& OutTickRate) const;
 
+	// The clock's current time signature.
+	UFUNCTION(meta = (PythonCallable), Category = "Quartz Clock")
+	AUDIOMIXER_API FQuartzTimeSignature GetTimeSignature() const;
+
 private:
 	AUDIOMIXER_API void SetTickRateInternal(const FQuartzQuantizationBoundary& InQuantizationBoundary, const FOnQuartzCommandEventBP& InDelegate, const Audio::FQuartzClockTickRate& NewTickRate, UE::FSourceLocation Location = UE::FSourceLocation::Current());
 

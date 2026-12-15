@@ -76,6 +76,9 @@ namespace Audio
 
 		UE_API float GetBeatProgressPercent(const EQuartzCommandQuantization& QuantizationType) const;
 
+		// Unset if the clock no longer exists.
+		UE_API TOptional<FQuartzTimeSignature> GetTimeSignature() const;
+
 		// returns false if the clock is not valid or has shut down
 		UE_API bool SendCommandToClock(TFunction<void(FQuartzClock*)> InCommand);
 
@@ -163,6 +166,8 @@ namespace Audio
 
 		UE_API float GetBeatProgressPercent(const EQuartzCommandQuantization& QuantizationType) const;
 
+		UE_API FQuartzTimeSignature GetTimeSignature();
+
 		UE_API FQuartzTransportTimeStamp GetCurrentTimestamp();
 
 		UE_API float GetEstimatedRunTime();
@@ -231,6 +236,9 @@ namespace Audio
 			float MusicalDurationPhaseDeltas[static_cast<int32>(EQuartzCommandQuantization::Count)] { 0 };
 			uint64 LastCacheTickCpuCycles64 = 0;
 			uint64 LastCacheTickDeltaCpuCycles64 = 0;
+
+			// Set only on time signature changes, not per tick, so the audio thread doesn't copy the pulse override array.
+			FQuartzTimeSignature TimeSignature;
 			
 		} CachedClockState;
 

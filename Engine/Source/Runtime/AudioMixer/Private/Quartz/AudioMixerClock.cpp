@@ -59,6 +59,17 @@ namespace Audio
 		return ClockPtr->GetDurationOfQuantizationTypeInSeconds(QuantizationType, Multiplier);
 	}
 
+	TOptional<FQuartzTimeSignature> FQuartzClockProxy::GetTimeSignature() const
+	{
+		TSharedPtr<FQuartzClock, ESPMode::ThreadSafe> ClockPtr = ClockWeakPtr.Pin();
+		if (!ClockPtr)
+		{
+			return {};
+		}
+
+		return ClockPtr->GetTimeSignature();
+	}
+
 	float FQuartzClockProxy::GetBeatProgressPercent(
 		const EQuartzCommandQuantization& QuantizationType) const
 	{
@@ -140,6 +151,7 @@ namespace Audio
 			Metronome.SetSampleRate(HeadlessClockSampleRateCvar);
 		}
 
+		CachedClockState.TimeSignature = Metronome.GetTimeSignature();
 		UpdateCachedState();
 	}
 
@@ -190,6 +202,10 @@ namespace Audio
 	void FQuartzClock::ChangeTimeSignature(const FQuartzTimeSignature& InNewTimeSignature)
 	{
 		Metronome.SetTimeSignature(InNewTimeSignature);
+		{
+			FScopeLock ScopeLock(&CachedClockStateCritSec);
+			CachedClockState.TimeSignature = Metronome.GetTimeSignature();
+		}
 		UpdateCachedState();
 	}
 
@@ -588,6 +604,12 @@ namespace Audio
 		const float EstimatedPercentToNextTick = static_cast<float>(CyclesSinceLastTick) / static_cast<float>(CachedClockState.LastCacheTickDeltaCpuCycles64);
 
 		return LastPhase + PhaseDelta * EstimatedPercentToNextTick;
+	}
+
+	FQuartzTimeSignature FQuartzClock::GetTimeSignature()
+	{
+		FScopeLock ScopeLock(&CachedClockStateCritSec);
+		return CachedClockState.TimeSignature;
 	}
 
 	FQuartzTransportTimeStamp FQuartzClock::GetCurrentTimestamp()

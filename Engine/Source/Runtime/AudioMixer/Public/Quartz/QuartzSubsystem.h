@@ -99,6 +99,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Quartz Clock Handle", meta = (WorldContext = "WorldContextObject"))
 	AUDIOMIXER_API bool IsClockRunning(const UObject* WorldContextObject, FName ClockName);
 
+	// Returns the names of the clocks in the world, on both the audio engine's and this subsystem's clock managers
+	UFUNCTION(meta = (PythonCallable, WorldContext = "WorldContextObject"), Category = "Quartz Clock Handle")
+	AUDIOMIXER_API TArray<FName> GetClockNames(const UObject* WorldContextObject);
+
+	// Returns the clock's current time signature
+	UFUNCTION(meta = (PythonCallable, WorldContext = "WorldContextObject"), Category = "Quartz Clock Handle")
+	AUDIOMIXER_API FQuartzTimeSignature GetClockTimeSignature(const UObject* WorldContextObject, FName ClockName);
+
 	// Returns the duration in seconds of the given Quantization Type
 	UFUNCTION(BlueprintCallable, Category = "Quartz Clock Handle", meta = (WorldContext = "WorldContextObject"))
 	AUDIOMIXER_API float GetDurationOfQuantizationTypeInSeconds(const UObject* WorldContextObject, FName ClockName, const EQuartzCommandQuantization& QuantizationType, float Multiplier = 1.0f);
@@ -144,6 +152,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Quartz Subsystem")
 	AUDIOMIXER_API void SetQuartzSubsystemTickableWhenPaused(const bool bInTickableWhenPaused);
 
+	UFUNCTION(meta = (PythonCallable), Category = "Quartz Subsystem")
+	AUDIOMIXER_API bool IsQuartzSubsystemTickableWhenPaused() const;
+
+	// Returns the number of objects (clock handles, quantized audio components) waiting on Quartz events, as traced in QuartzSubsystem::NumSubscribers
+	UFUNCTION(meta = (PythonCallable), Category = "Quartz Subsystem")
+	AUDIOMIXER_API int32 GetNumSubscribers() const;
+
 	// sharable to allow non-UObjects to un-subscribe if the Subsystem is going to outlive them
 	AUDIOMIXER_API TWeakPtr<FQuartzTickableObjectsManager> GetTickableObjectManager() const;
 
@@ -164,5 +179,6 @@ private:
 	AUDIOMIXER_API Audio::FQuartzClockProxy* FindProxyByName(const FName& ClockName);
 	AUDIOMIXER_API Audio::FQuartzClockProxy const* FindProxyByName(const FName& ClockName) const;
 	AUDIOMIXER_API Audio::FQuartzClockManager* GetClockManager(const UObject* WorldContextObject, bool bUseAudioEngineClockManager = true);
+	Audio::FQuartzClockProxy FindClock(const UObject* WorldContextObject, FName ClockName);
 
 }; // class UQuartzGameSubsystem

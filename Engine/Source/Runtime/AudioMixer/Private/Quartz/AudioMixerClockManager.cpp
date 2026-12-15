@@ -88,8 +88,20 @@ namespace Audio
 			return FQuartzClockProxy(ClockPtr);
 		}
 
-		UE_LOGF(LogAudioQuartz, Warning, "Could not find Clock: %ls (returning empty handle)", *ClockPtr->GetName().ToString());
+		UE_LOGF(LogAudioQuartz, Warning, "Could not find Clock: %ls (returning empty handle)", *InClockName.ToString());
 		return {};
+	}
+
+	TArray<FName> FQuartzClockManager::GetClockNames()
+	{
+		FScopeLock Lock(&ActiveClockCritSec);
+		TArray<FName> ClockNames;
+		ClockNames.Reserve(ActiveClocks.Num());
+		for (const TSharedPtr<FQuartzClock>& Clock : ActiveClocks)
+		{
+			ClockNames.Add(Clock->GetName());
+		}
+		return ClockNames;
 	}
 
 	bool FQuartzClockManager::DoesClockExist(const FName& InClockName)

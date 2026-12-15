@@ -458,3 +458,13 @@ bool UQuartzClockHandle::GetCurrentTickRate(const UObject* WorldContextObject, A
 	return false;
 }
 
+FQuartzTimeSignature UQuartzClockHandle::GetTimeSignature() const
+{
+	if (const TOptional<FQuartzTimeSignature> TimeSignature = RawHandle.GetTimeSignature())
+	{
+		return *TimeSignature;
+	}
+	UE::Audio::QuartzClockHandlePrivate::RaiseClockUnreachable(UE::FSourceLocation::Current(), CurrentClockId);
+	return {};
+}
+

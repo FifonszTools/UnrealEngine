@@ -64,6 +64,7 @@ BEGIN_DEFINE_SPEC(
 			{ TEXT("SetSecondsPerTick"), [Context](UQuartzClockHandle* InHandle) { UQuartzClockHandle* Out = nullptr; InHandle->SetSecondsPerTick(Context, FQuartzQuantizationBoundary(), FOnQuartzCommandEventBP(), Out, 0.25f); } },
 			{ TEXT("SetThirtySecondNotesPerMinute"), [Context](UQuartzClockHandle* InHandle) { UQuartzClockHandle* Out = nullptr; InHandle->SetThirtySecondNotesPerMinute(Context, FQuartzQuantizationBoundary(), FOnQuartzCommandEventBP(), Out, 960.f); } },
 			{ TEXT("SetBeatsPerMinute"), [Context](UQuartzClockHandle* InHandle) { UQuartzClockHandle* Out = nullptr; InHandle->SetBeatsPerMinute(Context, FQuartzQuantizationBoundary(), FOnQuartzCommandEventBP(), Out, 60.f); } },
+			{ TEXT("GetTimeSignature"), [](UQuartzClockHandle* InHandle) { InHandle->GetTimeSignature(); } },
 		};
 	}
 
@@ -152,6 +153,7 @@ void FQuartzClockHandleSpec::Define()
 		AddExpectedMessage(TEXT("isn't connected to a clock"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 0);
 		UQuartzClockHandle* Unconnected = NewObject<UQuartzClockHandle>();
 		ExpectRaisesContaining(CaptureRaised([this, Unconnected]() { UQuartzClockHandle* Out = nullptr; Unconnected->StartClock(World, Out); }), TEXT("UQuartzClockHandle::StartClock: this clock handle isn't connected to a clock"));
+		ExpectRaisesContaining(CaptureRaised([Unconnected]() { Unconnected->GetTimeSignature(); }), TEXT("UQuartzClockHandle::GetTimeSignature: this clock handle isn't connected to a clock"));
 		TestFalse(TEXT("Exists"), Unconnected->DoesClockExist(World));
 	});
 

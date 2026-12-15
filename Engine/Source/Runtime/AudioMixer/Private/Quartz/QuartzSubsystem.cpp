@@ -502,6 +502,43 @@ bool UQuartzSubsystem::IsClockRunning(const UObject* WorldContextObject, FName C
 	return {};
 }
 
+TArray<FName> UQuartzSubsystem::GetClockNames(const UObject* WorldContextObject)
+{
+	TArray<FName> ClockNames;
+	if (!GetWorldFromContext(WorldContextObject))
+	{
+		return ClockNames;
+	}
+
+	for (const bool bUseAudioEngineClockManager : { true, false })
+	{
+		if (Audio::FQuartzClockManager* ClockManager = GetClockManager(WorldContextObject, bUseAudioEngineClockManager))
+		{
+			for (const FName& ClockName : ClockManager->GetClockNames())
+			{
+				ClockNames.AddUnique(ClockName);
+			}
+		}
+	}
+	return ClockNames;
+}
+
+FQuartzTimeSignature UQuartzSubsystem::GetClockTimeSignature(const UObject* WorldContextObject, FName ClockName)
+{
+	if (!GetWorldFromContext(WorldContextObject))
+	{
+		return {};
+	}
+
+	const TOptional<FQuartzTimeSignature> TimeSignature = FindClock(WorldContextObject, ClockName).GetTimeSignature();
+	if (!TimeSignature)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("UQuartzSubsystem::GetClockTimeSignature: no clock named '%s' exists"), *ClockName.ToString()));
+		return {};
+	}
+	return *TimeSignature;
+}
+
 float UQuartzSubsystem::GetDurationOfQuantizationTypeInSeconds(const UObject* WorldContextObject, FName ClockName, const EQuartzCommandQuantization& QuantizationType, float Multiplier)
 {
 	Audio::FQuartzClockProxy const* Proxy = FindProxyByName(ClockName);
@@ -628,6 +665,17 @@ void UQuartzSubsystem::SetQuartzSubsystemTickableWhenPaused(const bool bInTickab
 	bTickEvenWhenPaused = bInTickableWhenPaused;
 }
 
+bool UQuartzSubsystem::IsQuartzSubsystemTickableWhenPaused() const
+{
+	return bTickEvenWhenPaused;
+}
+
+int32 UQuartzSubsystem::GetNumSubscribers() const
+{
+	check(TickableObjectManagerPtr.IsValid());
+	return TickableObjectManagerPtr->GetNumSubscribers();
+}
+
 TWeakPtr<FQuartzTickableObjectsManager> UQuartzSubsystem::GetTickableObjectManager() const
 {
 	return TickableObjectManagerPtr;
@@ -665,6 +713,25 @@ Audio::FQuartzClockProxy* UQuartzSubsystem::FindProxyByName(const FName& ClockNa
 	}
 
 	return Result;
+}
+
+Audio::FQuartzClockProxy UQuartzSubsystem::FindClock(const UObject* WorldContextObject, FName ClockName)
+{
+	// Proxies first, like the other name lookups, so they agree on which clock a name means.
+	if (Audio::FQuartzClockProxy const* Proxy = FindProxyByName(ClockName); Proxy && Proxy->IsValid())
+	{
+		return *Proxy;
+	}
+
+	for (const bool bUseAudioEngineClockManager : { true, false })
+	{
+		Audio::FQuartzClockManager* ClockManager = GetClockManager(WorldContextObject, bUseAudioEngineClockManager);
+		if (ClockManager && ClockManager->DoesClockExist(ClockName))
+		{
+			return ClockManager->GetClock(ClockName);
+		}
+	}
+	return {};
 }
 
 Audio::FQuartzClockProxy const* UQuartzSubsystem::FindProxyByName(const FName& ClockName) const

@@ -281,6 +281,7 @@ public:
 	ENGINE_API bool IsTickable() const;
 	ENGINE_API void SubscribeToQuartzTick(FQuartzTickableObject* InObjectToTick);
 	ENGINE_API void UnsubscribeFromQuartzTick(FQuartzTickableObject* InObjectToTick);
+	int32 GetNumSubscribers() const { return QuartzTickSubscribers.Num(); }
 
 private:
 	// list of objects needing to be ticked by Quartz

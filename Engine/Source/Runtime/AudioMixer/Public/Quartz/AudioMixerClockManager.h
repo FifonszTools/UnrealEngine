@@ -26,6 +26,8 @@ namespace Audio
 
 		int32 GetNumClocks() const { return ActiveClocks.Num(); }
 
+		AUDIOMIXER_API TArray<FName> GetClockNames();
+
 		// Called on AudioRenderThread
 		AUDIOMIXER_API void Update(int32 NumFramesUntilNextUpdate);
 		AUDIOMIXER_API void UpdateClock(FName InClockToAdvance, int32 NumFramesToAdvance);
