@@ -14,11 +14,6 @@ namespace Verse
 namespace Stm
 {
 #if !WITH_VERSE_VM
-	namespace Detail
-	{
-		extern VERSENATIVE_API int32 StmLevel;
-	}
-
 	// Should not be needed in correct code, but can be useful if something breaks.
 	// Will throw away any saved state.
 	void StmClear();
@@ -32,14 +27,7 @@ namespace Stm
 	VERSENATIVE_API bool IsStmEmpty();
 
 	// True if in a failure context, and hence may need to rollback later.
-#if WITH_VERSE_VM
 	VERSENATIVE_API bool StmActive();
-#else
-	FORCEINLINE bool StmActive()
-	{
-		return Detail::StmLevel > 0;
-	}
-#endif
 
 	// Add the necessary data to restore this property in case of rollback.
 	// Call before first modification of the property.
@@ -47,13 +35,6 @@ namespace Stm
 	VERSENATIVE_API void StmSave(FProperty* Prop, void* Addr, bool bLocal);
 
 #if !WITH_VERSE_VM
-	// Record a character write into a Verse string (`FNativeString`). Upon rollback, restores `OldChar` at `Index`.
-	VERSENATIVE_API void StringCharWrite(void* String, int32 Index, uint8 OldChar, bool bLocal);
-
-	// Shift active StmList addresses in [OldBegin, OldBegin + NumBytes) to NewBegin after `Map` reallocates its pair
-	// storage in place. Stops once all `OldNum` entries of `Map` or an outer PropertyWrite covering `Map` have been passed.
-	VERSENATIVE_API void StmRebase(const void* Map, const void* OldBegin, size_t NumBytes, void* NewBegin, int32 OldNum);
-
 	// Need to keep track of when entering and leaving stack frames.
 	VERSENATIVE_API void StmEnterFrame();
 	// Information related to local variables are pruned when leaving a stack frame.

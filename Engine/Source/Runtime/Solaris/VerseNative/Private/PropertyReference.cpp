@@ -11,8 +11,6 @@
 
 IMPLEMENT_FIELD(FReferenceProperty)
 
-const void* FReferencePropertyValue::LastDereferencedLocalAddress = nullptr;
-
 // The slot of the element at `Index` in the container at `Container`, or null if the container holds no element there:
 // the element itself, or for a map its pair.
 static const void* FindSlot(const FProperty* ContainerProperty, uint8* Container, int32 Index)
@@ -39,13 +37,11 @@ static uint32 KeyHashAt(const FProperty* ContainerProperty, uint8* Container, in
 	return MapProperty ? MapProperty->KeyProp->GetValueTypeHash(FScriptMapHelper(MapProperty, Container).GetKeyPtr(Index)) : 0;
 }
 
-void FReferencePropertyValue::InitElement(const FReferencePropertyValue* ContainerReference, const FProperty* InContainerProperty, uint8* InContainer, FProperty* ElementProperty, uint8* Element, int32 InIndex, bool bContainerInLocalFrame)
+void FReferencePropertyValue::InitElement(const FReferencePropertyValue* ContainerReference, const FProperty* InContainerProperty, uint8* InContainer, FProperty* ElementProperty, uint8* Element, int32 InIndex)
 {
 	check(ContainerReference != this);
-	const bool bResolvedInLocalFrame = ContainerReference ? ContainerReference->bInLocalFrame : bContainerInLocalFrame;
 	Reset();
 	Parent = ContainerReference;
-	bInLocalFrame = bResolvedInLocalFrame;
 	ContainerProperty = InContainerProperty;
 	Container = InContainer;
 	Index = InIndex;
@@ -61,7 +57,6 @@ void FReferencePropertyValue::InitField(UObject* InObject, FProperty* FieldPrope
 	Reset();
 	Object = InObject;
 	bInObject = true;
-	bInLocalFrame = false;
 	Property = FieldProperty;
 	ClassVarName = InClassVarName;
 	bClassVarSetter = bSetter;
@@ -74,11 +69,9 @@ void FReferencePropertyValue::InitField(UObject* InObject, FProperty* FieldPrope
 void FReferencePropertyValue::InitBoxData(const FReferencePropertyValue* BoxReference, FProperty* DataProperty)
 {
 	check(BoxReference != this);
-	const bool bBoxInLocalFrame = BoxReference->bInLocalFrame;
 	UE::FDynamicallyTypedValue& Box = *reinterpret_cast<UE::FDynamicallyTypedValue*>(BoxReference->PropertyAddress);
 	Reset();
 	Parent = BoxReference;
-	bInLocalFrame = bBoxInLocalFrame;
 	ContainerProperty = BoxReference->Property;
 	Container = BoxReference->PropertyAddress;
 	Slot = Box.GetDataPointer();
