@@ -290,7 +290,7 @@ void FUObjectUpdateNode::Run(float DeltaSeconds)
 	{
 		if (UObject* Object = ObjectInfo.Object.Get())
 		{
-			TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*Object->GetClass()->GetName());
+			TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(Object->GetClass()->GetFName());
 			const float IntervalDeltaSeconds = ObjectInfo.Interval.UpdateInterval(DeltaSeconds);
 			if (IntervalDeltaSeconds >= 0 && !ObjectInfo.UpdateDisabled )
 			{
@@ -1659,7 +1659,7 @@ void FExecutionManager::PropagateSignal(TNotNull<FUpdateNodeBase*> UpdateNode, u
 	{
 		if (!UpdateNode->SubGraph->bIsSignaled)
 		{
-			check(SignaledGraphs.Find(UpdateNode->SubGraph) == INDEX_NONE);
+			checkSlow(SignaledGraphs.Find(UpdateNode->SubGraph) == INDEX_NONE);
 			SignaledGraphs.Add(UpdateNode->SubGraph);
 			UpdateNode->SubGraph->bIsSignaled = true;
 		}
@@ -2119,6 +2119,8 @@ void FExecutionManager::FlushPendingRemovalsIncremental()
 		}
 	}
 
+	TSet<FExecutionSubGraph*> EmptiedGraphs;
+	EmptiedGraphs.Reserve(BySubGraph.Num());
 	for (auto& [Graph, RemovedNodes] : BySubGraph)
 	{
 		const int32 OldSize = Graph->Nodes.Num();
@@ -2176,9 +2178,7 @@ void FExecutionManager::FlushPendingRemovalsIncremental()
 
 			if (Graph->Nodes.IsEmpty())
 			{
-				SignaledGraphs.Remove(Graph);
-				NonSignalableGraphs.Remove(Graph);
-				DestroySubGraph(Graph);
+				EmptiedGraphs.Add(Graph);
 			}
 			else if (Graph->bStaging)
 			{
@@ -2246,9 +2246,7 @@ void FExecutionManager::FlushPendingRemovalsIncremental()
 
 		if (Graph->Nodes.IsEmpty())
 		{
-			SignaledGraphs.Remove(Graph);
-			NonSignalableGraphs.Remove(Graph);
-			DestroySubGraph(Graph);
+			EmptiedGraphs.Add(Graph);
 			continue;
 		}
 
@@ -2323,6 +2321,13 @@ void FExecutionManager::FlushPendingRemovalsIncremental()
 		// Signalability (node values, head counter, graph classification) was maintained in
 		// lockstep at Unregister time (see the maintenance block in Unregister()). The
 		// compaction above only moves entries, so there is nothing to recompute here.
+	}
+
+	if (!EmptiedGraphs.IsEmpty())
+	{
+		SignaledGraphs.RemoveAll([&EmptiedGraphs](FExecutionSubGraph* Graph) { return EmptiedGraphs.Contains(Graph); });
+		NonSignalableGraphs.RemoveAll([&EmptiedGraphs](FExecutionSubGraph* Graph) { return EmptiedGraphs.Contains(Graph); });
+		DestroySubGraphs(EmptiedGraphs);
 	}
 
 	// Validate before the pool release below wipes the removed nodes' fields, so an assert here
@@ -3392,6 +3397,21 @@ void FExecutionManager::DestroySubGraph(FExecutionSubGraph* Graph)
 	SubGraphs.RemoveAll([Graph](const TUniquePtr<FExecutionSubGraph>& G) { return G.Get() == Graph; });
 }
 
+void FExecutionManager::DestroySubGraphs(const TSet<FExecutionSubGraph*>& Graphs)
+{
+	if (Graphs.IsEmpty())
+	{
+		return;
+	}
+
+	for (FExecutionSubGraph* Graph : Graphs)
+	{
+		// Settle the suspension before the owning TUniquePtr releases.
+		SetSuspendedNode(*Graph, nullptr);
+	}
+	SubGraphs.RemoveAll([&Graphs](const TUniquePtr<FExecutionSubGraph>& Graph) { return Graphs.Contains(Graph.Get()); });
+}
+
 #if DO_CHECK
 void FExecutionManager::ValidateSuspendedGraphCount() const
 {
@@ -3773,9 +3793,10 @@ bool FExecutionManager::Execute(float DT)
 	// (see bFlushingSignaledGraphs).
 	TGuardValue<bool> FlushGuard(bFlushingSignaledGraphs, true);
 	TArray<FExecutionSubGraph*, TInlineAllocator<4>> KeptSignaledGraphs;
-	for(TArray<FExecutionSubGraph*>::TIterator Itr(SignaledGraphs); Itr; ++Itr)
+	int32 WriteIndex = 0;
+	for (int32 ReadIndex = 0; ReadIndex < SignaledGraphs.Num(); ++ReadIndex)
 	{
-		FExecutionSubGraph* Graph = *Itr;
+		FExecutionSubGraph* Graph = SignaledGraphs[ReadIndex];
 		checkf(Graph, TEXT("Expecting a valid graph"));
 		checkf(Graph->bIsSignalable, TEXT("Not expecting a non signalable graph in the signaled list"));
 		checkf(!Graph->SuspendedNode, TEXT("Not expecting any suspended graph at this stage of the execution"));
@@ -3793,13 +3814,14 @@ bool FExecutionManager::Execute(float DT)
 			{
 				Graph->bIsSignaled = false;
 			}
-			Itr.RemoveCurrent();
 		}
 		else
 		{
 			bAllGraphHaveFinishExecuting = false;
+			SignaledGraphs[WriteIndex++] = Graph;
 		}
 	}
+	SignaledGraphs.SetNum(WriteIndex, EAllowShrinking::No);
 
 	if (bAllGraphHaveFinishExecuting)
 	{

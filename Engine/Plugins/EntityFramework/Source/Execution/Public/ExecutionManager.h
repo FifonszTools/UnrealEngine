@@ -7,6 +7,7 @@
 #include "Concepts/DerivedFrom.h"
 #include "Containers/Array.h"
 #include "Containers/ChunkedArray.h"
+#include "Containers/Set.h"
 #include "Delegates/Delegate.h"
 #include "Engine/EngineBaseTypes.h"
 #include "Templates/UniquePtr.h"
@@ -649,6 +650,8 @@ private:
 	void SetSuspendedNode(FExecutionSubGraph& Graph, FUpdateNodeBase* Node);
 	// Sole path for dropping a graph from SubGraphs (which destroys it); settles its suspension.
 	void DestroySubGraph(FExecutionSubGraph* Graph);
+	// Batch form of DestroySubGraph: one pass over SubGraphs instead of one per graph.
+	void DestroySubGraphs(const TSet<FExecutionSubGraph*>& Graphs);
 #if DO_CHECK
 	void ValidateSuspendedGraphCount() const;
 #endif
