@@ -672,6 +672,14 @@ namespace Audio
 		MainSubmixLKFSAnalyzer = MakeUnique<FLKFSAnalyzer>(InNumChannels, static_cast<float>(InSampleRate), LKFSAnalyzerSettings);
 	}
 
+	void FMixerDevice::InitializeMainSubmixAnalyzers()
+	{
+		const int32 NumSamples = PlatformInfo.NumChannels * PlatformSettings.CallbackBufferFrameSize;
+
+		InitializeMainSubmixTruePeakEnvelopeFollower(PlatformSettings.SampleRate, PlatformInfo.NumChannels, NumSamples);
+		InitializeMainSubmixLKFSAnalyzer(PlatformSettings.SampleRate, PlatformInfo.NumChannels);
+	}
+
 	void FMixerDevice::SendMainSubmixLoadedMessage()
 	{
 		const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
@@ -1007,7 +1015,8 @@ namespace Audio
 	{
 		ensure(IsInGameThread());
 
-		FAudioThread::RunCommandOnAudioThread([this]()
+		// The analyzers are used by the render thread every buffer, so they must be reset there.
+		AudioRenderThreadCommand([this]()
 		{
 			ResetMainSubmixAnalyzers();
 		});
@@ -1015,15 +1024,17 @@ namespace Audio
 
 	void FMixerDevice::ResetMainSubmixAnalyzers()
 	{
-		ensure(IsInAudioThread());
+		AUDIO_MIXER_CHECK_AUDIO_PLAT_THREAD(this);
 
-		const int32 NumSamples = PlatformInfo.NumChannels * PlatformSettings.CallbackBufferFrameSize;
+		if (MainSubmixLKFSAnalyzer.IsValid())
+		{
+			MainSubmixLKFSAnalyzer->Reset();
+		}
 
-		MainSubmixLKFSAnalyzer.Reset();
-		InitializeMainSubmixLKFSAnalyzer(PlatformSettings.SampleRate, PlatformInfo.NumChannels);
-
-		MainSubmixTruePeakEnvelopeFollower.Reset();
-		InitializeMainSubmixTruePeakEnvelopeFollower(PlatformSettings.SampleRate, PlatformInfo.NumChannels, NumSamples);
+		if (MainSubmixTruePeakEnvelopeFollower.IsValid())
+		{
+			MainSubmixTruePeakEnvelopeFollower->Reset();
+		}
 	}
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
@@ -1342,10 +1353,7 @@ namespace Audio
 				InitSoundSubmixes();
 
 #if UE_AUDIO_PROFILERTRACE_ENABLED
-				const int32 NumSamples = PlatformInfo.NumChannels * PlatformSettings.CallbackBufferFrameSize;
-
-				InitializeMainSubmixTruePeakEnvelopeFollower(PlatformSettings.SampleRate, PlatformInfo.NumChannels, NumSamples);
-				InitializeMainSubmixLKFSAnalyzer(PlatformSettings.SampleRate, PlatformInfo.NumChannels);
+				InitializeMainSubmixAnalyzers();
 
 				RegisterResetMainSubmixAnalyzersCmd();
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
@@ -1595,6 +1603,15 @@ namespace Audio
 			// Initialize some data that depends on speaker configuration, etc.
 			InitializeChannelAzimuthMap(PlatformInfo.NumChannels);
 			UpdateLoudnessMonitorChannelTypes();
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+			// Rebuilding clears the loudness history, so only do it when the channel count changed.
+			const bool bAnalyzerChannelCountChanged = MainSubmixTruePeakEnvelopeFollower.IsValid() && MainSubmixTruePeakEnvelopeFollower->GetNumChannels() != PlatformInfo.NumChannels;
+			if (bAnalyzerChannelCountChanged)
+			{
+				InitializeMainSubmixAnalyzers();
+			}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 			// Update the channel device count in case it changed
 			SourceManager->UpdateDeviceChannelCount(PlatformInfo.NumChannels);

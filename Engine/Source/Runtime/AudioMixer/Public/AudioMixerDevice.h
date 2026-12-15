@@ -441,6 +441,9 @@ namespace Audio
 		void InitializeMainSubmixTruePeakEnvelopeFollower(int32 InSampleRate, int32 InNumChannels, int32 InNumSamples);
 		void InitializeMainSubmixLKFSAnalyzer(int32 InSampleRate, int32 InNumChannels);
 
+		// Reallocates both main submix analyzers for the current device format, so only call it while rendering is stopped.
+		void InitializeMainSubmixAnalyzers();
+
 		void SendMainSubmixLoadedMessage();
 		void SendMainSubmixAlivePingMessage();
 
