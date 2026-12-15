@@ -32,6 +32,7 @@
 #include "INotifyFieldValueChanged.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Kismet2/KismetEditorUtilities.h"
+#include "Kismet2/CompilerResultsLog.h"
 #include "Kismet2/KismetNameValidators.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
@@ -72,6 +73,20 @@ extern UNREALED_API UEditorEngine* GEditor;
 
 namespace
 {
+	// Recompiles Blueprint when an edit left it out of date. A failed compile keeps the edit; the caller reads the errors with
+	// CompileMVVMBlueprint.
+	void CompileAfterEdit(UBlueprint* Blueprint, const TCHAR* ToolName)
+	{
+		if (IsValid(Blueprint) && !Blueprint->IsUpToDate())
+		{
+			FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
+			if (Blueprint->Status == BS_Error)
+			{
+				UE_LOGF(LogMVVMToolset, Warning, "%ls edited blueprint '%ls', but it failed to compile. Use CompileMVVMBlueprint to read the errors.", ToolName, *Blueprint->GetPathName());
+			}
+		}
+	}
+
 	UMVVMBlueprintView* GetWidgetView(UWidgetBlueprint* WidgetBlueprint)
 	{
 		if (!IsValid(WidgetBlueprint))
@@ -275,6 +290,24 @@ namespace
 	{
 		UMVVMWidgetBlueprintExtension_View* Extension = UMVVMWidgetBlueprintExtension_View::GetExtension<UMVVMWidgetBlueprintExtension_View>(WidgetBlueprint);
 		return Extension ? Extension->GetBlueprintView() : nullptr;
+	}
+
+	// The parent WidgetBlueprints of WidgetBlueprint that have an MVVM view, nearest first. Walks like the view's own
+	// WalkParentBlueprintViews but starts from the WidgetBlueprint, so it also works for one without a view, and creates none.
+	TArray<const UWidgetBlueprint*> FindParentWidgetBlueprintsWithView(const UWidgetBlueprint* WidgetBlueprint)
+	{
+		TArray<const UWidgetBlueprint*> Results;
+		const UWidgetBlueprint* CurrentBlueprint = WidgetBlueprint;
+		while (CurrentBlueprint && CurrentBlueprint->ParentClass)
+		{
+			const UWidgetBlueprint* ParentBlueprint = Cast<UWidgetBlueprint>(CurrentBlueprint->ParentClass->ClassGeneratedBy);
+			if (ParentBlueprint && FindWidgetView(ParentBlueprint))
+			{
+				Results.Add(ParentBlueprint);
+			}
+			CurrentBlueprint = ParentBlueprint;
+		}
+		return Results;
 	}
 
 	// A Blueprint ViewModel is backed by several UClass objects: the authoritative GeneratedClass, the SKEL_ skeleton
@@ -595,9 +628,101 @@ namespace
 		return AccessCheck;
 	}
 
-	// True if UMVVMEditorSubsystem::TryAutoConvertBinding would find a conversion function for these property paths, using
-	// the same candidate rules: the function named ConversionName if given, otherwise a function with exactly one input
-	// without a default that takes the source, or a node with exactly one input that takes it. Makes that choice without
+	// The metadata naming the input of a conversion that the editor binds to the destination path, for the destination's current
+	// value (e.g. the brush Conv_SetScalarParameter changes). Read like UE::MVVM::FConversionHelper::GetBindToDestinationStringFromConversionFunction.
+	const FName NAME_MVVMBindToDestination(TEXT("MVVMBindToDestination"));
+
+	// The input of ConversionFunction that a binding from SourceProperty feeds, chosen the way the Widget Blueprint editor connects
+	// it: its pin picker and the conversion graph follow the Blueprint connection rules, which include autocasts such as int to
+	// float that the MVVM runtime compatibility check (GetConversionFunctionPins) lacks. Only autocasts between numeric types are
+	// taken: every type that autocasts to text would otherwise list each text-taking function. An input that needs a value is preferred
+	// over an option with a default, so an int feeds Conv_DoubleToText's Value rather than its MinimumIntegralDigits; within each,
+	// an input compatible with the source is preferred over one that needs an autocast. The input named by MVVMBindToDestination
+	// is skipped, since the editor binds it to the destination. Unset if no input takes the source.
+	TOptional<FMVVMBlueprintPinId> FindSourceArgumentPin(const UMVVMEditorSubsystem& MVVMEditorSubsystem, const UWidgetBlueprint* WidgetBlueprint,
+		const UE::MVVM::FConversionFunctionValue& ConversionFunction, const FProperty* SourceProperty)
+	{
+		if (SourceProperty == nullptr)
+		{
+			return {};
+		}
+		if (ConversionFunction.IsNode())
+		{
+			const UClass* NodeClass = ConversionFunction.GetNode().Get();
+			const FName NodeBindToDestinationName = NodeClass ? FName(*NodeClass->GetMetaData(NAME_MVVMBindToDestination)) : FName();
+			for (const FMVVMBlueprintPinId& NodePin : MVVMEditorSubsystem.GetConversionFunctionPins(WidgetBlueprint, ConversionFunction, SourceProperty))
+			{
+				if (NodeBindToDestinationName.IsNone() || NodePin.GetNames().Num() != 1 || NodePin.GetNames()[0] != NodeBindToDestinationName)
+				{
+					return NodePin;
+				}
+			}
+			return {};
+		}
+
+		const UFunction* Function = ConversionFunction.GetFunction();
+		if (Function == nullptr)
+		{
+			return {};
+		}
+		const TValueOrError<TArray<const FProperty*>, FText> ArgumentsResult = UE::MVVM::BindingHelper::TryGetArgumentsForConversionFunction(Function);
+		if (ArgumentsResult.HasError())
+		{
+			return {};
+		}
+
+		const UEdGraphSchema_K2* Schema = GetDefault<UEdGraphSchema_K2>();
+		FEdGraphPinType SourcePinType;
+		const bool bHasSourcePinType = Schema->ConvertPropertyToPinType(SourceProperty, SourcePinType);
+		const FName BindToDestinationName(*Function->GetMetaData(NAME_MVVMBindToDestination));
+		const UClass* CallingContext = WidgetBlueprint ? WidgetBlueprint->SkeletonGeneratedClass.Get() : nullptr;
+
+		// Same rule as TryAutoConvertBinding: an unconnected enum pin takes the enum's first value (Conv_DoubleToText's
+		// RoundingMode), so it only needs a value when it is what takes the source.
+		auto IsRequired = [Function, SourceProperty](const FProperty* Argument)
+		{
+			const FByteProperty* ByteArgument = CastField<FByteProperty>(Argument);
+			const bool bIsEnum = Argument->IsA<FEnumProperty>() || (ByteArgument && ByteArgument->Enum);
+			FString DefaultValue;
+			return (!bIsEnum || Argument->SameType(SourceProperty)) && !UEdGraphSchema_K2::FindFunctionParameterDefaultValue(Function, Argument, DefaultValue);
+		};
+		auto IsNumeric = [](const FEdGraphPinType& PinType)
+		{
+			return !PinType.IsContainer() && (PinType.PinCategory == UEdGraphSchema_K2::PC_Int || PinType.PinCategory == UEdGraphSchema_K2::PC_Int64
+				|| PinType.PinCategory == UEdGraphSchema_K2::PC_Real || (PinType.PinCategory == UEdGraphSchema_K2::PC_Byte && PinType.PinSubCategoryObject == nullptr));
+		};
+		auto IsConnectable = [Schema, bHasSourcePinType, &SourcePinType, CallingContext, &IsNumeric](const FProperty* Argument)
+		{
+			FEdGraphPinType ArgumentPinType;
+			return bHasSourcePinType && Schema->ConvertPropertyToPinType(Argument, ArgumentPinType)
+				&& (Schema->ArePinTypesCompatible(SourcePinType, ArgumentPinType, CallingContext)
+					|| (IsNumeric(SourcePinType) && IsNumeric(ArgumentPinType) && Schema->SearchForAutocastFunction(SourcePinType, ArgumentPinType).IsSet()));
+		};
+
+		for (const bool bRequiredOnly : { true, false })
+		{
+			for (const bool bAllowAutocast : { false, true })
+			{
+				for (const FProperty* Argument : ArgumentsResult.GetValue())
+				{
+					if (Argument->GetFName() == BindToDestinationName || (bRequiredOnly && !IsRequired(Argument)))
+					{
+						continue;
+					}
+					if (bAllowAutocast ? IsConnectable(Argument) : UE::MVVM::BindingHelper::ArePropertiesCompatible(SourceProperty, Argument))
+					{
+						return FMVVMBlueprintPinId(TArray<FName>{ Argument->GetFName() });
+					}
+				}
+			}
+		}
+		return {};
+	}
+
+	// True if CreateViewBinding would find a conversion function for these property paths: with ConversionName, a conversion of
+	// that name that returns the destination's type and has an input FindSourceArgumentPin finds for the source (the rules of
+	// TryApplyNamedConversion); otherwise, the rules of UMVVMEditorSubsystem::TryAutoConvertBinding, a function with exactly one
+	// input without a default that takes the source, or a node with exactly one input that takes it. Makes that choice without
 	// needing a binding, so CreateViewBinding can reject a binding before it modifies the Widget Blueprint.
 	bool CanAutoConvertBinding(const UMVVMEditorSubsystem& MVVMEditorSubsystem, UWidgetBlueprint* WidgetBlueprint,
 		const FMVVMBlueprintPropertyPath& SourcePath, const FMVVMBlueprintPropertyPath& DestinationPath, FName ConversionName)
@@ -612,18 +737,17 @@ namespace
 		const FProperty* SourceProperty = SourceFields.Last().GetProperty();
 		const FProperty* DestinationProperty = DestinationFields.Last().GetProperty();
 
+		if (!ConversionName.IsNone())
+		{
+			return MVVMEditorSubsystem.GetConversionFunctions(WidgetBlueprint, nullptr, DestinationProperty).ContainsByPredicate(
+				[&MVVMEditorSubsystem, WidgetBlueprint, SourceProperty, ConversionName](const UE::MVVM::FConversionFunctionValue& ConversionFunction)
+				{
+					return ConversionFunction.GetFName() == ConversionName && FindSourceArgumentPin(MVVMEditorSubsystem, WidgetBlueprint, ConversionFunction, SourceProperty).IsSet();
+				});
+		}
+
 		for (const UE::MVVM::FConversionFunctionValue& ConversionFunction : MVVMEditorSubsystem.GetConversionFunctions(WidgetBlueprint, SourceProperty, DestinationProperty))
 		{
-			if (!ConversionName.IsNone())
-			{
-				if (ConversionFunction.GetFName() != ConversionName)
-				{
-					continue;
-				}
-				// TryAutoConvertBinding stops at the named function even if it has no pin for the source.
-				return !MVVMEditorSubsystem.GetConversionFunctionPins(WidgetBlueprint, ConversionFunction, SourceProperty).IsEmpty();
-			}
-
 			if (ConversionFunction.IsNode())
 			{
 				if (MVVMEditorSubsystem.GetConversionFunctionPins(WidgetBlueprint, ConversionFunction, SourceProperty).Num() == 1)
@@ -745,6 +869,11 @@ namespace
 		Names.Reserve(Segments.Num());
 		for (const FString& Segment : Segments)
 		{
+			// No pin has such a name, and FName fails fatally on it.
+			if (Segment.Len() >= NAME_SIZE)
+			{
+				return FMVVMBlueprintPinId();
+			}
 			Names.Add(FName(*Segment));
 		}
 		return FMVVMBlueprintPinId(MoveTemp(Names));
@@ -1123,6 +1252,48 @@ TArray<UClass*> UMVVMToolset::ListWidgetViewModels(UWidgetBlueprint* WidgetBluep
 	return Results;
 }
 
+TArray<FMVVMViewModelDescription> UMVVMToolset::ListWidgetViewModelsInHierarchy(UWidgetBlueprint* WidgetBlueprint)
+{
+	if (!IsValid(WidgetBlueprint))
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("ListWidgetViewModelsInHierarchy: Invalid widget blueprint."));
+		return TArray<FMVVMViewModelDescription>();
+	}
+
+	TArray<FMVVMViewModelDescription> Results;
+	TSet<FGuid> ListedViewModelIds;
+	auto AddViewModels = [&Results, &ListedViewModelIds](const UWidgetBlueprint* DeclaringBlueprint, bool bIsInherited)
+	{
+		const UMVVMBlueprintView* View = FindWidgetView(DeclaringBlueprint);
+		if (View == nullptr)
+		{
+			return;
+		}
+		for (const FMVVMBlueprintViewModelContext& ViewModelContext : View->GetViewModels())
+		{
+			bool bAlreadyListed = false;
+			ListedViewModelIds.Add(ViewModelContext.GetViewModelId(), &bAlreadyListed);
+			if (bAlreadyListed)
+			{
+				continue;
+			}
+			FMVVMViewModelDescription& Description = Results.Emplace_GetRef();
+			Description.ViewModelId = ViewModelContext.GetViewModelId();
+			Description.ViewModelName = ViewModelContext.GetViewModelName();
+			Description.ViewModelClass = ViewModelContext.GetViewModelClass();
+			Description.bIsInherited = bIsInherited;
+			Description.DeclaringWidgetBlueprint = DeclaringBlueprint->GetPathName();
+		}
+	};
+
+	AddViewModels(WidgetBlueprint, /*bIsInherited*/false);
+	for (const UWidgetBlueprint* ParentBlueprint : FindParentWidgetBlueprintsWithView(WidgetBlueprint))
+	{
+		AddViewModels(ParentBlueprint, /*bIsInherited*/true);
+	}
+	return Results;
+}
+
 void UMVVMToolset::AddViewModelToWidget(UWidgetBlueprint* WidgetBlueprint, UClass* ViewModelClass)
 {
 	if (!IsValid(WidgetBlueprint))
@@ -1230,6 +1401,7 @@ namespace
 
 			FMVVMViewBindingSource& Source = OutConversion.Sources.Emplace_GetRef();
 			Source.ArgumentName = Pin.GetId().ToString();
+			Source.bIsOrphaned = Pin.GetStatus() == EMVVMBlueprintPinStatus::Orphaned;
 			if (Pin.UsedPathAsValue())
 			{
 				Source.Path = Pin.GetPath().ToString(WidgetBlueprint, false, false);
@@ -1242,6 +1414,36 @@ namespace
 			}
 		}
 		return true;
+	}
+
+	// WidgetBlueprint is the one that declares Binding: paths are rendered against its widgets and ViewModels.
+	FMVVMViewBindingDescription DescribeBinding(const UWidgetBlueprint* WidgetBlueprint, const FMVVMBlueprintViewBinding& Binding, bool bIsInherited)
+	{
+		FMVVMViewBindingDescription Description;
+		Description.BindingId = Binding.BindingId;
+		Description.DisplayName = Binding.GetDisplayNameString(WidgetBlueprint, true);
+		Description.BindingType = Binding.BindingType;
+		Description.bEnabled = Binding.bEnabled;
+		Description.bCompile = Binding.bCompile;
+		Description.bOverrideExecutionMode = Binding.bOverrideExecutionMode;
+		Description.ExecutionMode = Binding.OverrideExecutionMode;
+		Description.bIsInherited = bIsInherited;
+		Description.DeclaringWidgetBlueprint = WidgetBlueprint->GetPathName();
+
+		// Source (forward) endpoint: a source-to-destination conversion, or a direct property path.
+		if (!PopulateBindingConversion(WidgetBlueprint, Binding, /*bSourceToDestination*/true, Description.SourceToDestinationConversion)
+			&& Binding.SourcePath.IsValid())
+		{
+			Description.SourcePath = Binding.SourcePath.ToString(WidgetBlueprint, false, false);
+		}
+
+		// Destination (backward) endpoint: a destination-to-source conversion, or a direct property path.
+		if (!PopulateBindingConversion(WidgetBlueprint, Binding, /*bSourceToDestination*/false, Description.DestinationToSourceConversion)
+			&& Binding.DestinationPath.IsValid())
+		{
+			Description.DestinationPath = Binding.DestinationPath.ToString(WidgetBlueprint, false, false);
+		}
+		return Description;
 	}
 }
 
@@ -1263,28 +1465,28 @@ TArray<FMVVMViewBindingDescription> UMVVMToolset::ListWidgetViewBindings(UWidget
 	TArray<FMVVMViewBindingDescription> Results;
 	for (const FMVVMBlueprintViewBinding& Binding : View->GetBindings())
 	{
-		FMVVMViewBindingDescription& Description = Results.Emplace_GetRef();
-		Description.BindingId = Binding.BindingId;
-		Description.DisplayName = Binding.GetDisplayNameString(WidgetBlueprint, true);
-		Description.BindingType = Binding.BindingType;
-		Description.bEnabled = Binding.bEnabled;
-		Description.bCompile = Binding.bCompile;
-
-		// Source (forward) endpoint: a source-to-destination conversion, or a direct property path.
-		if (!PopulateBindingConversion(WidgetBlueprint, Binding, /*bSourceToDestination*/true, Description.SourceToDestinationConversion)
-			&& Binding.SourcePath.IsValid())
-		{
-			Description.SourcePath = Binding.SourcePath.ToString(WidgetBlueprint, false, false);
-		}
-
-		// Destination (backward) endpoint: a destination-to-source conversion, or a direct property path.
-		if (!PopulateBindingConversion(WidgetBlueprint, Binding, /*bSourceToDestination*/false, Description.DestinationToSourceConversion)
-			&& Binding.DestinationPath.IsValid())
-		{
-			Description.DestinationPath = Binding.DestinationPath.ToString(WidgetBlueprint, false, false);
-		}
+		Results.Add(DescribeBinding(WidgetBlueprint, Binding, /*bIsInherited*/false));
 	}
 
+	return Results;
+}
+
+TArray<FMVVMViewBindingDescription> UMVVMToolset::ListInheritedWidgetViewBindings(UWidgetBlueprint* WidgetBlueprint)
+{
+	if (!IsValid(WidgetBlueprint))
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("ListInheritedWidgetViewBindings: Invalid widget blueprint."));
+		return TArray<FMVVMViewBindingDescription>();
+	}
+
+	TArray<FMVVMViewBindingDescription> Results;
+	for (const UWidgetBlueprint* ParentBlueprint : FindParentWidgetBlueprintsWithView(WidgetBlueprint))
+	{
+		for (const FMVVMBlueprintViewBinding& Binding : FindWidgetView(ParentBlueprint)->GetBindings())
+		{
+			Results.Add(DescribeBinding(ParentBlueprint, Binding, /*bIsInherited*/true));
+		}
+	}
 	return Results;
 }
 
@@ -1786,28 +1988,43 @@ FMVVMBindableFieldListResult UMVVMToolset::ListPropertyPathBindableFields(UWidge
 
 namespace
 {
-	// UMVVMEditorSubsystem::TryAutoConvertBinding with a ConversionName, for a destination that is a function (a setter), which
-	// TryAutoConvertBinding doesn't take: the destination type is the setter's argument. Assigns the conversion function when it
-	// converts the source's type to that type, and binds the source to its first input that accepts the source's type. False
-	// otherwise, including when the graph doesn't connect the source to that input.
-	bool TryConvertBindingToSetter(UMVVMEditorSubsystem& MVVMEditorSubsystem, UWidgetBlueprint* WidgetBlueprint, FMVVMBlueprintViewBinding& Binding, FName ConversionName)
+	// UMVVMEditorSubsystem::TryAutoConvertBinding with a ConversionName, with the source bound the way the editor connects it
+	// (FindSourceArgumentPin) rather than by the MVVM runtime compatibility check alone, and also for a destination that is a
+	// function (a setter), which TryAutoConvertBinding doesn't take: the destination type is then the setter's argument. Assigns
+	// the conversion function when it converts to the destination's type, and binds the source to the input FindSourceArgumentPin
+	// picks. False otherwise, including when the graph doesn't connect the source to that input.
+	bool TryApplyNamedConversion(UMVVMEditorSubsystem& MVVMEditorSubsystem, UWidgetBlueprint* WidgetBlueprint, FMVVMBlueprintViewBinding& Binding, FName ConversionName)
 	{
 		// Assigning a conversion function clears the binding's source path.
 		const FMVVMBlueprintPropertyPath SourcePath = Binding.SourcePath;
-		const TArray<UE::MVVM::FMVVMConstFieldVariant> SourceFields = SourcePath.GetCompleteFields(WidgetBlueprint);
-		const TArray<UE::MVVM::FMVVMConstFieldVariant> DestinationFields = Binding.DestinationPath.GetCompleteFields(WidgetBlueprint);
-		if (SourceFields.IsEmpty() || DestinationFields.IsEmpty() || !DestinationFields.Last().IsFunction())
-		{
-			return false;
-		}
 
 		// The types UMVVMEditorSubsystem::IsValidConversionFunction reads from paths: a getter's return value, a setter's argument.
-		const UE::MVVM::FMVVMConstFieldVariant& SourceField = SourceFields.Last();
-		const FProperty* SourceProperty = SourceField.IsProperty()
-			? SourceField.GetProperty()
-			: (SourceField.IsFunction() ? UE::MVVM::BindingHelper::GetReturnProperty(SourceField.GetFunction()) : nullptr);
-		const FProperty* ArgumentProperty = UE::MVVM::BindingHelper::GetFirstArgumentProperty(DestinationFields.Last().GetFunction());
-		if (SourceProperty == nullptr || ArgumentProperty == nullptr)
+		// Resolved again before each use: assigning a candidate edits the view and its graphs, which can regenerate the skeleton
+		// class the properties come from.
+		const FMVVMBlueprintPropertyPath DestinationPath = Binding.DestinationPath;
+		auto ResolveEndpoints = [WidgetBlueprint, &SourcePath, &DestinationPath](const FProperty*& OutSourceProperty, const FProperty*& OutDestinationValueProperty, bool& bOutIsSetterDestination)
+		{
+			const TArray<UE::MVVM::FMVVMConstFieldVariant> SourceFields = SourcePath.GetCompleteFields(WidgetBlueprint);
+			const TArray<UE::MVVM::FMVVMConstFieldVariant> DestinationFields = DestinationPath.GetCompleteFields(WidgetBlueprint);
+			if (SourceFields.IsEmpty() || DestinationFields.IsEmpty())
+			{
+				return false;
+			}
+			const UE::MVVM::FMVVMConstFieldVariant& SourceField = SourceFields.Last();
+			OutSourceProperty = SourceField.IsProperty()
+				? SourceField.GetProperty()
+				: (SourceField.IsFunction() ? UE::MVVM::BindingHelper::GetReturnProperty(SourceField.GetFunction()) : nullptr);
+			const UE::MVVM::FMVVMConstFieldVariant& DestinationField = DestinationFields.Last();
+			bOutIsSetterDestination = DestinationField.IsFunction();
+			OutDestinationValueProperty = bOutIsSetterDestination
+				? UE::MVVM::BindingHelper::GetFirstArgumentProperty(DestinationField.GetFunction())
+				: (DestinationField.IsProperty() ? DestinationField.GetProperty() : nullptr);
+			return OutSourceProperty != nullptr && OutDestinationValueProperty != nullptr;
+		};
+		const FProperty* SourceProperty = nullptr;
+		const FProperty* DestinationValueProperty = nullptr;
+		bool bIsSetterDestination = false;
+		if (!ResolveEndpoints(SourceProperty, DestinationValueProperty, bIsSetterDestination))
 		{
 			return false;
 		}
@@ -1824,26 +2041,27 @@ namespace
 			{
 				continue;
 			}
+			if (!ResolveEndpoints(SourceProperty, DestinationValueProperty, bIsSetterDestination))
+			{
+				return false;
+			}
 
-			// The editor binds the input that the conversion's MVVMBindToDestination metadata names to the destination path, for the
-			// destination's current value (e.g. the brush Conv_SetScalarParameter changes); a setter has none to give. The same
-			// metadata UE::MVVM::FConversionHelper::GetBindToDestinationStringFromConversionFunction reads.
-			static const FName NAME_MVVMBindToDestination(TEXT("MVVMBindToDestination"));
-			if (!(ConversionFunction.IsFunction() ? ConversionFunction.GetFunction()->GetMetaData(NAME_MVVMBindToDestination) : ConversionFunction.GetNode()->GetMetaData(NAME_MVVMBindToDestination)).IsEmpty())
+			// A setter has no current value to give the input that MVVMBindToDestination names.
+			if (bIsSetterDestination && !(ConversionFunction.IsFunction() ? ConversionFunction.GetFunction()->GetMetaData(NAME_MVVMBindToDestination) : ConversionFunction.GetNode()->GetMetaData(NAME_MVVMBindToDestination)).IsEmpty())
 			{
 				continue;
 			}
 
 			// SetSourceToDestinationConversionFunction tests a function's return type against the setter as the generated class has
 			// it, which a Blueprint setter changed since the last compile doesn't match yet; this tests it against the skeleton's.
-			if (ConversionFunction.IsFunction() && !UE::MVVM::BindingHelper::ArePropertiesCompatible(UE::MVVM::BindingHelper::GetReturnProperty(ConversionFunction.GetFunction()), ArgumentProperty))
+			if (ConversionFunction.IsFunction() && !UE::MVVM::BindingHelper::ArePropertiesCompatible(UE::MVVM::BindingHelper::GetReturnProperty(ConversionFunction.GetFunction()), DestinationValueProperty))
 			{
 				continue;
 			}
 
 			// Another conversion function of that name (e.g. in another allowed class) may still take the source.
-			const TArray<FMVVMBlueprintPinId> ArgumentPins = MVVMEditorSubsystem.GetConversionFunctionPins(WidgetBlueprint, ConversionFunction, SourceProperty);
-			if (ArgumentPins.IsEmpty())
+			const TOptional<FMVVMBlueprintPinId> SourceArgumentPin = FindSourceArgumentPin(MVVMEditorSubsystem, WidgetBlueprint, ConversionFunction, SourceProperty);
+			if (!SourceArgumentPin.IsSet())
 			{
 				continue;
 			}
@@ -1866,12 +2084,16 @@ namespace
 			// a runtime check(ArePropertiesCompatible).
 			if (ConversionFunction.IsNode())
 			{
+				if (!ResolveEndpoints(SourceProperty, DestinationValueProperty, bIsSetterDestination))
+				{
+					return false;
+				}
 				const UEdGraphPin* ResultPin = UE::MVVM::ConversionFunctionHelper::FindOutputPin(AssignedConversionFunction->GetWrapperNode());
 				const UEdGraphSchema_K2* Schema = GetDefault<UEdGraphSchema_K2>();
-				FEdGraphPinType ArgumentPinType;
+				FEdGraphPinType DestinationPinType;
 				const bool bResultFits = ResultPin != nullptr && (AssignedConversionFunction->IsUbergraphPage()
 					? !ResultPin->LinkedTo.IsEmpty()
-					: Schema->ConvertPropertyToPinType(ArgumentProperty, ArgumentPinType) && Schema->ArePinTypesCompatible(ResultPin->PinType, ArgumentPinType, WidgetBlueprint->SkeletonGeneratedClass));
+					: Schema->ConvertPropertyToPinType(DestinationValueProperty, DestinationPinType) && Schema->ArePinTypesCompatible(ResultPin->PinType, DestinationPinType, WidgetBlueprint->SkeletonGeneratedClass));
 				if (!bResultFits)
 				{
 					continue;
@@ -1879,17 +2101,18 @@ namespace
 			}
 
 			// UMVVMBlueprintViewConversionFunction::SetGraphPin checks that the pin exists.
-			if (MVVMEditorSubsystem.GetConversionFunctionArgumentPin(WidgetBlueprint, Binding, ArgumentPins[0], true) == nullptr)
+			if (MVVMEditorSubsystem.GetConversionFunctionArgumentPin(WidgetBlueprint, Binding, SourceArgumentPin.GetValue(), true) == nullptr)
 			{
 				continue;
 			}
-			MVVMEditorSubsystem.SetPathForConversionFunctionArgument(WidgetBlueprint, Binding, ArgumentPins[0], SourcePath, true);
+			MVVMEditorSubsystem.SetPathForConversionFunctionArgument(WidgetBlueprint, Binding, SourceArgumentPin.GetValue(), SourcePath, true);
 
-			// The editor saves the path before it connects it. For a node it picks the input ignoring array shape, so an array
-			// source can be given a scalar input that the graph then refuses to connect. The search ends here either way: setting
-			// the path regenerates the skeleton class (MarkBlueprintAsStructurallyModified), which frees ArgumentProperty and
-			// SourceProperty when they come from it (e.g. a setter function or a variable of the widget blueprint).
-			return MVVMEditorSubsystem.GetPathForConversionFunctionArgument(WidgetBlueprint, Binding, ArgumentPins[0], true).IsValid();
+			// The editor saves the path before it connects it (through an autocast node when the input needs one). For a node it
+			// picks the input ignoring array shape, so an array source can be given a scalar input that the graph then refuses to
+			// connect. The search ends here either way: setting the path regenerates the skeleton class
+			// (MarkBlueprintAsStructurallyModified), which frees DestinationValueProperty and SourceProperty when they come from it
+			// (e.g. a setter function or a variable of the widget blueprint).
+			return MVVMEditorSubsystem.GetPathForConversionFunctionArgument(WidgetBlueprint, Binding, SourceArgumentPin.GetValue(), true).IsValid();
 		}
 		return false;
 	}
@@ -1988,7 +2211,7 @@ FGuid UMVVMToolset::CreateViewBinding(UWidgetBlueprint* WidgetBlueprint, const F
 
 	// Reject a binding that can't be created before anything is modified: GetWidgetView and AddBinding create the MVVM view
 	// on a Widget Blueprint that has none yet, which removing the binding again wouldn't undo. A named conversion to a setter
-	// is only checked once TryConvertBindingToSetter has tried to assign it.
+	// is only checked once TryApplyNamedConversion has tried to assign it.
 	if (!ConversionName.IsNone())
 	{
 		if (!bIsSetterDestination && !CanAutoConvertBinding(*MVVMEditorSubsystem, WidgetBlueprint, SourcePath, DestinationPath, ConversionName))
@@ -2012,15 +2235,15 @@ FGuid UMVVMToolset::CreateViewBinding(UWidgetBlueprint* WidgetBlueprint, const F
 	MVVMEditorSubsystem->SetSourcePathForBinding(WidgetBlueprint, NewBinding, SourcePath);
 	MVVMEditorSubsystem->SetDestinationPathForBinding(WidgetBlueprint, NewBinding, DestinationPath, true);
 
-	const bool bConverted = bIsSetterDestination
-		? (!ConversionName.IsNone() && TryConvertBindingToSetter(*MVVMEditorSubsystem, WidgetBlueprint, NewBinding, ConversionName))
-		: MVVMEditorSubsystem->TryAutoConvertBinding(WidgetBlueprint, NewBinding, ConversionName);
+	const bool bConverted = !ConversionName.IsNone()
+		? TryApplyNamedConversion(*MVVMEditorSubsystem, WidgetBlueprint, NewBinding, ConversionName)
+		: (!bIsSetterDestination && MVVMEditorSubsystem->TryAutoConvertBinding(WidgetBlueprint, NewBinding, NAME_None));
 
 	// TryAutoConvertBinding saves the source on the input it picks without checking that the graph connected it (e.g. an array
-	// and a node's input of its element type); TryConvertBindingToSetter checks that itself.
+	// and a node's input of its element type); TryApplyNamedConversion checks that itself.
 	const UMVVMBlueprintViewConversionFunction* ForwardConversionFunction = NewBinding.Conversion.GetConversionFunction(true);
 	const FMVVMBlueprintPin* SourcePin = ForwardConversionFunction ? ForwardConversionFunction->GetPins().FindByPredicate([&SourcePath](const FMVVMBlueprintPin& Pin) { return Pin.GetPath() == SourcePath; }) : nullptr;
-	const bool bSourceConnected = bIsSetterDestination || (SourcePin != nullptr && MVVMEditorSubsystem->GetPathForConversionFunctionArgument(WidgetBlueprint, NewBinding, SourcePin->GetId(), true).IsValid());
+	const bool bSourceConnected = bIsSetterDestination || !ConversionName.IsNone() || (SourcePin != nullptr && MVVMEditorSubsystem->GetPathForConversionFunctionArgument(WidgetBlueprint, NewBinding, SourcePin->GetId(), true).IsValid());
 	if ((!bConverted || !bSourceConnected) && !ConversionName.IsNone())
 	{
 		// Don't leave a binding behind that silently ignores the requested conversion
@@ -2283,10 +2506,28 @@ FMVVMBindingConversionResult UMVVMToolset::ListBindingConversionOptions(UWidgetB
 
 	// bDirectlyCompatible and ConversionOptions are always both computed independently of each other.
 
-	const TArray<UE::MVVM::FConversionFunctionValue> ConversionFunctions = MVVMEditorSubsystem->GetConversionFunctions(WidgetBlueprint, SourceProperty, DestinationProperty);
+	// The conversions CreateViewBinding can apply by name (TryApplyNamedConversion): those returning the destination's type with an
+	// input that takes the source as the editor connects it, autocasts included. GetConversionFunctions given the source would test
+	// it with the MVVM runtime compatibility check only, which drops float-taking functions for an int source and lists
+	// Conv_DoubleToText for it only through its int MinimumIntegralDigits option.
+	TArray<UE::MVVM::FConversionFunctionValue> ConversionFunctions = MVVMEditorSubsystem->GetConversionFunctions(WidgetBlueprint, nullptr, DestinationProperty);
+	TArray<FMVVMBlueprintPinId> SourceArgumentPins;
+	SourceArgumentPins.Reserve(ConversionFunctions.Num());
+	for (int32 Index = ConversionFunctions.Num() - 1; Index >= 0; --Index)
+	{
+		const TOptional<FMVVMBlueprintPinId> SourceArgumentPin = FindSourceArgumentPin(*MVVMEditorSubsystem, WidgetBlueprint, ConversionFunctions[Index], SourceProperty);
+		if (SourceArgumentPin.IsSet())
+		{
+			SourceArgumentPins.Insert(SourceArgumentPin.GetValue(), 0);
+		}
+		else
+		{
+			ConversionFunctions.RemoveAt(Index);
+		}
+	}
 	Result.AvailableConversionOptionCount = ConversionFunctions.Num();
 
-	// TryAutoConvertBinding takes the first conversion of a name (another allowed library can have one too).
+	// TryApplyNamedConversion takes the first conversion of a name (another allowed library can have one too).
 	TMap<FName, int32> FirstConversionFunctionIndexByName;
 	FirstConversionFunctionIndexByName.Reserve(ConversionFunctions.Num());
 	for (int32 Index = 0; Index < ConversionFunctions.Num(); ++Index)
@@ -2308,18 +2549,17 @@ FMVVMBindingConversionResult UMVVMToolset::ListBindingConversionOptions(UWidgetB
 		// deliberately, not a gap.
 		if (Description.bIsFunction)
 		{
-			// Report the pin TryAutoConvertBinding binds the source to for this ConversionName, so the option describes the
-			// binding CreateViewBinding would make. That can be an option parameter rather than the converted value: the
-			// collection lists a function for any parameter compatible with the source, and an int32 source has no
-			// implicit conversion to float, so Conv_DoubleToText is listed (and bound) through MinimumIntegralDigits.
-			const UE::MVVM::FConversionFunctionValue& BoundConversionFunction = ConversionFunctions[FirstConversionFunctionIndexByName.FindChecked(ConversionFunction.GetFName())];
+			// Report the input CreateViewBinding binds the source to for this ConversionName, so the option describes the binding
+			// it would make.
+			const int32 BoundIndex = FirstConversionFunctionIndexByName.FindChecked(ConversionFunction.GetFName());
+			const UE::MVVM::FConversionFunctionValue& BoundConversionFunction = ConversionFunctions[BoundIndex];
 			if (BoundConversionFunction.IsFunction())
 			{
-				const TArray<FMVVMBlueprintPinId> ArgumentPins = MVVMEditorSubsystem->GetConversionFunctionPins(WidgetBlueprint, BoundConversionFunction, SourceProperty);
+				const FMVVMBlueprintPinId& SourceArgumentPin = SourceArgumentPins[BoundIndex];
 				const TValueOrError<TArray<const FProperty*>, FText> ArgumentsResult = UE::MVVM::BindingHelper::TryGetArgumentsForConversionFunction(BoundConversionFunction.GetFunction());
-				if (!ArgumentPins.IsEmpty() && ArgumentPins[0].GetNames().Num() == 1 && ArgumentsResult.HasValue())
+				if (SourceArgumentPin.GetNames().Num() == 1 && ArgumentsResult.HasValue())
 				{
-					const FName ArgumentName = ArgumentPins[0].GetNames()[0];
+					const FName ArgumentName = SourceArgumentPin.GetNames()[0];
 					for (const FProperty* ArgumentProperty : ArgumentsResult.GetValue())
 					{
 						if (ArgumentProperty->GetFName() == ArgumentName)
@@ -2385,6 +2625,7 @@ TArray<FMVVMViewEventBindingDescription> UMVVMToolset::ListWidgetViewEventBindin
 
 			FMVVMViewBindingSource& Source = Description.Arguments.Emplace_GetRef();
 			Source.ArgumentName = Pin.GetId().ToString();
+			Source.bIsOrphaned = Pin.GetStatus() == EMVVMBlueprintPinStatus::Orphaned;
 			if (Pin.UsedPathAsValue())
 			{
 				Source.Path = Pin.GetPath().ToString(WidgetBlueprint, false, false);
@@ -3673,4 +3914,293 @@ FString UMVVMToolset::ReadPreviewWidgetProperty(UWidgetBlueprint* WidgetBlueprin
 	FString Out;
 	Property->ExportText_InContainer(0, Out, Container, nullptr, nullptr, PPF_None);
 	return Out;
+}
+
+namespace
+{
+	// The subsystem for a tool that edits WidgetBlueprint's view. Raises and returns null during PIE or without the subsystem.
+	UMVVMEditorSubsystem* GetSubsystemForEdit(const UWidgetBlueprint* WidgetBlueprint, const TCHAR* ToolName)
+	{
+		if (!IsValid(WidgetBlueprint))
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s: Invalid widget blueprint."), ToolName));
+			return nullptr;
+		}
+		if (GEditor->IsPlayingSessionInEditor())
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s: Not supported during PIE."), ToolName));
+			return nullptr;
+		}
+		UMVVMEditorSubsystem* MVVMEditorSubsystem = GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>();
+		if (!IsValid(MVVMEditorSubsystem))
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s: UMVVMEditorSubsystem not loaded."), ToolName));
+			return nullptr;
+		}
+		return MVVMEditorSubsystem;
+	}
+
+	// The binding BindingID of WidgetBlueprint's view, and in OutSubsystem the subsystem that edits it. Raises and returns null
+	// when the tool can't run (see GetSubsystemForEdit) or the binding isn't in the view.
+	FMVVMBlueprintViewBinding* FindBindingForEdit(UWidgetBlueprint* WidgetBlueprint, const FGuid& BindingID, const TCHAR* ToolName, UMVVMEditorSubsystem*& OutSubsystem)
+	{
+		OutSubsystem = GetSubsystemForEdit(WidgetBlueprint, ToolName);
+		if (OutSubsystem == nullptr)
+		{
+			return nullptr;
+		}
+		UMVVMBlueprintView* View = OutSubsystem->GetView(WidgetBlueprint);
+		FMVVMBlueprintViewBinding* Binding = View ? View->GetBinding(BindingID) : nullptr;
+		if (Binding == nullptr)
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s: Invalid BindingId '%s'."), ToolName, *BindingID.ToString()));
+		}
+		return Binding;
+	}
+
+	// The subsystem for a tool that edits Event of WidgetBlueprint's view. Raises and returns null when the tool can't run (see
+	// GetSubsystemForEdit) or Event isn't in the view.
+	UMVVMEditorSubsystem* GetSubsystemForEventEdit(const UWidgetBlueprint* WidgetBlueprint, const UMVVMBlueprintViewEvent* Event, const TCHAR* ToolName)
+	{
+		UMVVMEditorSubsystem* MVVMEditorSubsystem = GetSubsystemForEdit(WidgetBlueprint, ToolName);
+		if (MVVMEditorSubsystem == nullptr)
+		{
+			return nullptr;
+		}
+		const UMVVMBlueprintView* View = MVVMEditorSubsystem->GetView(WidgetBlueprint);
+		if (View == nullptr || Event == nullptr || !View->GetEvents().Contains(Event))
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s: The event is not in the widget blueprint's view. Use ListWidgetViewEventBindings to get it."), ToolName));
+			return nullptr;
+		}
+		return MVVMEditorSubsystem;
+	}
+
+	enum class EPinEdit : uint8
+	{
+		Split,
+		Recombine,
+		ResetOrphaned,
+	};
+
+	const TCHAR* LexToString(EPinEdit Edit)
+	{
+		switch (Edit)
+		{
+		case EPinEdit::Split: return TEXT("split (it must be an unsplit struct pin that isn't bound to a path)");
+		case EPinEdit::Recombine: return TEXT("recombined (it must be a member of a split struct pin, e.g. 'Pin_X')");
+		case EPinEdit::ResetOrphaned: return TEXT("reset (it must be orphaned: an input the function no longer has)");
+		}
+		return TEXT("");
+	}
+
+	// The subsystem's CanResetOrphanedPin also accepts a pin id that names no pin at all.
+	bool IsSavedOrphanedPin(TArrayView<const FMVVMBlueprintPin> SavedPins, const FMVVMBlueprintPinId& PinId)
+	{
+		return SavedPins.ContainsByPredicate([&PinId](const FMVVMBlueprintPin& Pin)
+		{
+			return Pin.GetId() == PinId && Pin.GetStatus() == EMVVMBlueprintPinStatus::Orphaned;
+		});
+	}
+
+	// Applies Edit to the pin ArgumentName of a binding's conversion function, then recompiles.
+	void EditConversionFunctionArgumentPin(UWidgetBlueprint* WidgetBlueprint, const FGuid& BindingID, const FString& ArgumentName, bool bSourceToDestination, EPinEdit Edit, const TCHAR* ToolName)
+	{
+		UMVVMEditorSubsystem* MVVMEditorSubsystem = nullptr;
+		FMVVMBlueprintViewBinding* Binding = FindBindingForEdit(WidgetBlueprint, BindingID, ToolName, MVVMEditorSubsystem);
+		if (Binding == nullptr)
+		{
+			return;
+		}
+		if (Binding->Conversion.GetConversionFunction(bSourceToDestination) == nullptr)
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s: The binding has no conversion function in that direction."), ToolName));
+			return;
+		}
+
+		const FMVVMBlueprintPinId PinId = MakeArgumentPinId(ArgumentName);
+		const bool bCanEdit = PinId.IsValid() && (Edit == EPinEdit::Split ? MVVMEditorSubsystem->CanSplitPin(WidgetBlueprint, *Binding, PinId, bSourceToDestination)
+			: Edit == EPinEdit::Recombine ? MVVMEditorSubsystem->CanRecombinePin(WidgetBlueprint, *Binding, PinId, bSourceToDestination)
+			: IsSavedOrphanedPin(Binding->Conversion.GetConversionFunction(bSourceToDestination)->GetPins(), PinId) && MVVMEditorSubsystem->CanResetOrphanedPin(WidgetBlueprint, *Binding, PinId, bSourceToDestination));
+		if (!bCanEdit)
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s: Pin '%s' can't be %s. See ListWidgetViewBindings for the pins."), ToolName, *ArgumentName, LexToString(Edit)));
+			return;
+		}
+
+		switch (Edit)
+		{
+		case EPinEdit::Split: MVVMEditorSubsystem->SplitPin(WidgetBlueprint, *Binding, PinId, bSourceToDestination); break;
+		case EPinEdit::Recombine: MVVMEditorSubsystem->RecombinePin(WidgetBlueprint, *Binding, PinId, bSourceToDestination); break;
+		case EPinEdit::ResetOrphaned: MVVMEditorSubsystem->ResetOrphanedPin(WidgetBlueprint, *Binding, PinId, bSourceToDestination); break;
+		}
+		CompileAfterEdit(WidgetBlueprint, ToolName);
+	}
+
+	// Applies Edit to the pin ArgumentName of an event binding, then recompiles.
+	void EditEventBindingArgumentPin(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewEvent* Event, const FString& ArgumentName, EPinEdit Edit, const TCHAR* ToolName)
+	{
+		UMVVMEditorSubsystem* MVVMEditorSubsystem = GetSubsystemForEventEdit(WidgetBlueprint, Event, ToolName);
+		if (MVVMEditorSubsystem == nullptr)
+		{
+			return;
+		}
+
+		const FMVVMBlueprintPinId PinId = MakeArgumentPinId(ArgumentName);
+		const bool bCanEdit = PinId.IsValid() && (Edit == EPinEdit::Split ? MVVMEditorSubsystem->CanSplitPin(WidgetBlueprint, Event, PinId)
+			: Edit == EPinEdit::Recombine ? MVVMEditorSubsystem->CanRecombinePin(WidgetBlueprint, Event, PinId)
+			: IsSavedOrphanedPin(Event->GetPins(), PinId) && MVVMEditorSubsystem->CanResetOrphanedPin(WidgetBlueprint, Event, PinId));
+		if (!bCanEdit)
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s: Pin '%s' can't be %s. See ListWidgetViewEventBindings for the pins."), ToolName, *ArgumentName, LexToString(Edit)));
+			return;
+		}
+
+		switch (Edit)
+		{
+		case EPinEdit::Split: MVVMEditorSubsystem->SplitPin(WidgetBlueprint, Event, PinId); break;
+		case EPinEdit::Recombine: MVVMEditorSubsystem->RecombinePin(WidgetBlueprint, Event, PinId); break;
+		case EPinEdit::ResetOrphaned: MVVMEditorSubsystem->ResetOrphanedPin(WidgetBlueprint, Event, PinId); break;
+		}
+		CompileAfterEdit(WidgetBlueprint, ToolName);
+	}
+}
+
+FGuid UMVVMToolset::DuplicateWidgetViewBinding(UWidgetBlueprint* WidgetBlueprint, const FGuid& BindingID)
+{
+	UMVVMEditorSubsystem* MVVMEditorSubsystem = nullptr;
+	const FMVVMBlueprintViewBinding* Binding = FindBindingForEdit(WidgetBlueprint, BindingID, TEXT("DuplicateWidgetViewBinding"), MVVMEditorSubsystem);
+	UMVVMBlueprintView* View = MVVMEditorSubsystem ? MVVMEditorSubsystem->GetView(WidgetBlueprint) : nullptr;
+	if (Binding == nullptr || View == nullptr)
+	{
+		return FGuid();
+	}
+
+	FGuid NewBindingId;
+	{
+		// As the editor's Duplicate does.
+		const FScopedTransaction Transaction(NSLOCTEXT("MVVMToolset", "DuplicateWidgetViewBinding", "MVVM Duplicate Binding"));
+		View->Modify();
+		const FMVVMBlueprintViewBinding* NewBinding = View->DuplicateBinding(Binding);
+		NewBindingId = NewBinding ? NewBinding->BindingId : FGuid();
+	}
+	CompileAfterEdit(WidgetBlueprint, TEXT("DuplicateWidgetViewBinding"));
+	return NewBindingId;
+}
+
+bool UMVVMToolset::SetBindingExecutionMode(UWidgetBlueprint* WidgetBlueprint, const FGuid& BindingID, EMVVMExecutionMode Mode)
+{
+	UMVVMEditorSubsystem* MVVMEditorSubsystem = nullptr;
+	FMVVMBlueprintViewBinding* Binding = FindBindingForEdit(WidgetBlueprint, BindingID, TEXT("SetBindingExecutionMode"), MVVMEditorSubsystem);
+	if (Binding == nullptr)
+	{
+		return false;
+	}
+	if (!GetDefault<UMVVMDeveloperProjectSettings>()->IsExecutionModeAllowed(Mode))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("SetBindingExecutionMode: Execution mode '%s' isn't allowed by the project's MVVM settings (AllowedExecutionMode)."),
+			*StaticEnum<EMVVMExecutionMode>()->GetNameStringByValue(static_cast<int64>(Mode))));
+		return false;
+	}
+
+	MVVMEditorSubsystem->OverrideExecutionModeForBinding(WidgetBlueprint, *Binding, Mode);
+	CompileAfterEdit(WidgetBlueprint, TEXT("SetBindingExecutionMode"));
+	return true;
+}
+
+bool UMVVMToolset::ResetBindingExecutionMode(UWidgetBlueprint* WidgetBlueprint, const FGuid& BindingID)
+{
+	UMVVMEditorSubsystem* MVVMEditorSubsystem = nullptr;
+	FMVVMBlueprintViewBinding* Binding = FindBindingForEdit(WidgetBlueprint, BindingID, TEXT("ResetBindingExecutionMode"), MVVMEditorSubsystem);
+	if (Binding == nullptr)
+	{
+		return false;
+	}
+
+	MVVMEditorSubsystem->ResetExecutionModeForBinding(WidgetBlueprint, *Binding);
+	CompileAfterEdit(WidgetBlueprint, TEXT("ResetBindingExecutionMode"));
+	return true;
+}
+
+void UMVVMToolset::SplitConversionFunctionArgumentPin(UWidgetBlueprint* WidgetBlueprint, const FGuid& BindingID, const FString& ArgumentName, bool bSourceToDestination)
+{
+	EditConversionFunctionArgumentPin(WidgetBlueprint, BindingID, ArgumentName, bSourceToDestination, EPinEdit::Split, TEXT("SplitConversionFunctionArgumentPin"));
+}
+
+void UMVVMToolset::RecombineConversionFunctionArgumentPin(UWidgetBlueprint* WidgetBlueprint, const FGuid& BindingID, const FString& ArgumentName, bool bSourceToDestination)
+{
+	EditConversionFunctionArgumentPin(WidgetBlueprint, BindingID, ArgumentName, bSourceToDestination, EPinEdit::Recombine, TEXT("RecombineConversionFunctionArgumentPin"));
+}
+
+void UMVVMToolset::ResetOrphanedConversionFunctionArgumentPin(UWidgetBlueprint* WidgetBlueprint, const FGuid& BindingID, const FString& ArgumentName, bool bSourceToDestination)
+{
+	EditConversionFunctionArgumentPin(WidgetBlueprint, BindingID, ArgumentName, bSourceToDestination, EPinEdit::ResetOrphaned, TEXT("ResetOrphanedConversionFunctionArgumentPin"));
+}
+
+void UMVVMToolset::SplitEventBindingArgumentPin(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewEvent* Event, const FString& ArgumentName)
+{
+	EditEventBindingArgumentPin(WidgetBlueprint, Event, ArgumentName, EPinEdit::Split, TEXT("SplitEventBindingArgumentPin"));
+}
+
+void UMVVMToolset::RecombineEventBindingArgumentPin(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewEvent* Event, const FString& ArgumentName)
+{
+	EditEventBindingArgumentPin(WidgetBlueprint, Event, ArgumentName, EPinEdit::Recombine, TEXT("RecombineEventBindingArgumentPin"));
+}
+
+void UMVVMToolset::ResetOrphanedEventBindingArgumentPin(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewEvent* Event, const FString& ArgumentName)
+{
+	EditEventBindingArgumentPin(WidgetBlueprint, Event, ArgumentName, EPinEdit::ResetOrphaned, TEXT("ResetOrphanedEventBindingArgumentPin"));
+}
+
+void UMVVMToolset::RemoveViewEventBinding(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewEvent* Event)
+{
+	UMVVMEditorSubsystem* MVVMEditorSubsystem = GetSubsystemForEventEdit(WidgetBlueprint, Event, TEXT("RemoveViewEventBinding"));
+	if (MVVMEditorSubsystem == nullptr)
+	{
+		return;
+	}
+
+	MVVMEditorSubsystem->RemoveEvent(WidgetBlueprint, Event);
+	const UMVVMBlueprintView* View = MVVMEditorSubsystem->GetView(WidgetBlueprint);
+	if (View != nullptr && View->GetEvents().Contains(Event))
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("RemoveViewEventBinding: Failed to remove the event binding due to an unknown reason."));
+		return;
+	}
+	CompileAfterEdit(WidgetBlueprint, TEXT("RemoveViewEventBinding"));
+}
+
+TArray<FString> UMVVMToolset::CompileMVVMBlueprint(UBlueprint* Blueprint)
+{
+	TArray<FString> Messages;
+	if (!IsValid(Blueprint))
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("CompileMVVMBlueprint: Invalid blueprint."));
+		return Messages;
+	}
+	if (GEditor->IsPlayingSessionInEditor())
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("CompileMVVMBlueprint: Not supported during PIE."));
+		return Messages;
+	}
+	const bool bIsViewModel = Blueprint->ParentClass && Blueprint->ParentClass->IsChildOf(UMVVMViewModelBase::StaticClass());
+	if (!Blueprint->IsA<UWidgetBlueprint>() && !bIsViewModel)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("CompileMVVMBlueprint: '%s' is neither a Widget Blueprint nor a ViewModel Blueprint."), *Blueprint->GetPathName()));
+		return Messages;
+	}
+
+	FCompilerResultsLog Results;
+	Results.SetSourcePath(Blueprint->GetPathName());
+	Results.bSilentMode = true;
+	FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection, &Results);
+	for (const TSharedRef<FTokenizedMessage>& Message : Results.Messages)
+	{
+		const EMessageSeverity::Type Severity = Message->GetSeverity();
+		if (Severity == EMessageSeverity::Error || Severity == EMessageSeverity::Warning || Severity == EMessageSeverity::PerformanceWarning)
+		{
+			Messages.Add(FString::Printf(TEXT("%s: %s"), Severity == EMessageSeverity::Error ? TEXT("Error") : TEXT("Warning"), *Message->ToText().ToString()));
+		}
+	}
+	return Messages;
 }

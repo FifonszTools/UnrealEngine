@@ -39,6 +39,7 @@
 #include "MVVMTestFlags.h"
 #include "MVVMTestFixtures.h"
 #include "MVVMToolset/MVVMToolset.h"
+#include "MVVMWidgetBlueprintExtension_View.h"
 #include "PackageTools.h"
 #include "ScopedTransaction.h"
 #include "ToolsetRegistry/Tests/TestAssetSandbox.h"
@@ -552,6 +553,82 @@ void FMVVMTest_WorkingPath::Define()
 		TestTrue(TEXT("ViewModel visible on widget"), ViewModels.Num() > 0);
 	});
 
+	It("ListWidgetViewModelsInHierarchy and ListInheritedWidgetViewBindings read what child Widget Blueprints inherit, without changing them", [this]()
+	{
+		if (!IsValid(WidgetBlueprint) || !IsValid(ViewModel) || !IsValid(ViewModel->SkeletonGeneratedClass))
+		{
+			AddInfo(TEXT("Skipped: [Invalid test fixtures]"));
+			return;
+		}
+		UBlueprint* ViewModel2 = UMVVMToolset::CreateViewModel(FString::Printf(TEXT("VM_Inherited_%d"), TestCounter), Sandbox->Folder(), nullptr);
+		if (!IsValid(ViewModel2))
+		{
+			AddInfo(TEXT("Skipped: [Could not create second ViewModel]"));
+			return;
+		}
+		UMVVMToolset::AddViewModelProperty(ViewModel2, TEXT("Health"), TEXT("float"), TEXT(""));
+		UMVVMToolset::AddViewModelToWidget(WidgetBlueprint, ViewModel2->SkeletonGeneratedClass);
+		const FGuid BindingId = UMVVMToolset::CreateViewBinding(WidgetBlueprint, TEXT("Health"), TEXT("Health"), ViewModel->SkeletonGeneratedClass, ViewModel2->SkeletonGeneratedClass, NAME_None);
+		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
+
+		// Child has no MVVM data of its own; Grandchild derives from Child, so the walk must pass a parent without a view.
+		auto CreateChildWidgetBlueprint = [this](UClass* ParentClass, const TCHAR* Prefix) -> UWidgetBlueprint*
+		{
+			const FString Name = FTestAssetSandbox::UniqueName(Prefix);
+			UWidgetBlueprintFactory* Factory = NewObject<UWidgetBlueprintFactory>();
+			Factory->ParentClass = ParentClass;
+			UWidgetBlueprint* ChildBlueprint = Cast<UWidgetBlueprint>(Factory->FactoryCreateNew(UWidgetBlueprint::StaticClass(), CreatePackage(*(Sandbox->Folder() / Name)), FName(*Name), RF_Public | RF_Standalone, nullptr, GWarn));
+			if (ChildBlueprint)
+			{
+				FAssetRegistryModule::AssetCreated(ChildBlueprint);
+			}
+			return ChildBlueprint;
+		};
+		UWidgetBlueprint* Child = CreateChildWidgetBlueprint(WidgetBlueprint->GeneratedClass, TEXT("WWidgetBlueprint_InheritedChild"));
+		UWidgetBlueprint* Grandchild = Child ? CreateChildWidgetBlueprint(Child->GeneratedClass, TEXT("WWidgetBlueprint_InheritedGrandchild")) : nullptr;
+		if (!TestNotNull(TEXT("Child created"), Child) || !TestNotNull(TEXT("Grandchild created"), Grandchild))
+		{
+			return;
+		}
+		Child->GetPackage()->SetDirtyFlag(false);
+		const int32 UndoQueueLength = GEditor->Trans->GetQueueLength();
+
+		const TArray<FMVVMViewModelDescription> ParentViewModels = UMVVMToolset::ListWidgetViewModelsInHierarchy(WidgetBlueprint);
+		TestEqual(TEXT("The parent lists its two ViewModels"), ParentViewModels.Num(), 2);
+		TestTrue(TEXT("The parent's ViewModels are its own"), !ParentViewModels.ContainsByPredicate([](const FMVVMViewModelDescription& ViewModelDescription) { return ViewModelDescription.bIsInherited; }));
+		TestEqual(TEXT("The parent inherits no bindings"), UMVVMToolset::ListInheritedWidgetViewBindings(WidgetBlueprint).Num(), 0);
+		TestEqual(TEXT("ListWidgetViewModels stays local-only"), UMVVMToolset::ListWidgetViewModels(Child).Num(), 0);
+
+		for (UWidgetBlueprint* Descendant : { Child, Grandchild })
+		{
+			const TArray<FMVVMViewModelDescription> ViewModels = UMVVMToolset::ListWidgetViewModelsInHierarchy(Descendant);
+			TestEqual(FString::Printf(TEXT("%s lists the parent's ViewModels"), *Descendant->GetName()), ViewModels.Num(), ParentViewModels.Num());
+			for (int32 Index = 0; Index < ViewModels.Num() && Index < ParentViewModels.Num(); ++Index)
+			{
+				TestEqual(TEXT("Same ViewModel id"), ViewModels[Index].ViewModelId, ParentViewModels[Index].ViewModelId);
+				TestEqual(TEXT("Same ViewModel name"), ViewModels[Index].ViewModelName, ParentViewModels[Index].ViewModelName);
+				TestTrue(TEXT("Same ViewModel class"), ViewModels[Index].ViewModelClass == ParentViewModels[Index].ViewModelClass);
+				TestTrue(TEXT("Marked inherited"), ViewModels[Index].bIsInherited);
+				TestEqual(TEXT("Declared by the parent"), ViewModels[Index].DeclaringWidgetBlueprint, WidgetBlueprint->GetPathName());
+			}
+
+			const TArray<FMVVMViewBindingDescription> Bindings = UMVVMToolset::ListInheritedWidgetViewBindings(Descendant);
+			TestEqual(FString::Printf(TEXT("%s inherits the parent's binding"), *Descendant->GetName()), Bindings.Num(), 1);
+			if (Bindings.Num() == 1)
+			{
+				TestEqual(TEXT("Same binding id"), Bindings[0].BindingId, BindingId);
+				TestTrue(TEXT("Binding marked inherited"), Bindings[0].bIsInherited);
+				TestEqual(TEXT("Binding declared by the parent"), Bindings[0].DeclaringWidgetBlueprint, WidgetBlueprint->GetPathName());
+				TestTrue(FString::Printf(TEXT("Source path is rendered against the parent: %s"), *Bindings[0].SourcePath), Bindings[0].SourcePath.EndsWith(TEXT(".Health")));
+			}
+			TestEqual(TEXT("The descendant's own bindings stay empty"), UMVVMToolset::ListWidgetViewBindings(Descendant).Num(), 0);
+		}
+
+		TestFalse(TEXT("Reading doesn't dirty the child"), Child->GetPackage()->IsDirty());
+		TestNull(TEXT("Reading doesn't create a view on the child"), UMVVMWidgetBlueprintExtension_View::GetExtension<UMVVMWidgetBlueprintExtension_View>(Child));
+		TestEqual(TEXT("Reading adds no undo entry"), GEditor->Trans->GetQueueLength(), UndoQueueLength);
+	});
+
 	It("AddViewModelToWidget makes native ViewModel visible via ListWidgetViewModels", [this]()
 	{
 		FString FreshName = FString::Printf(TEXT("WWidgetBlueprint_NoVM_%d"), TestCounter);
@@ -895,6 +972,55 @@ void FMVVMTest_WorkingPath::Define()
 			const FMVVMViewBindingSource* IsVisible = Bindings[0].SourceToDestinationConversion.Sources.FindByPredicate([](const FMVVMViewBindingSource& Source) { return Source.ArgumentName == TEXT("bIsVisible"); });
 			TestTrue(TEXT("bIsVisible reads IsShown"), IsVisible && !IsVisible->bIsLiteralValue && IsVisible->Path.Contains(TEXT("IsShown")));
 		}
+	});
+
+	It("SetConversionFunctionArgumentLiteral sets an enum input by enumerator name and lists the valid names on a refusal", [this]()
+	{
+		if (!IsValid(WidgetBlueprint) || !IsValid(ViewModel) || !IsValid(ViewModel->SkeletonGeneratedClass))
+		{
+			AddInfo(TEXT("Skipped: [Invalid test fixtures]"));
+			return;
+		}
+
+		UWidget* Img = WidgetBlueprint->WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), TEXT("Img"));
+		WidgetBlueprint->WidgetTree->RootWidget = Img;
+		UMVVMToolset::AddViewModelProperty(ViewModel, TEXT("IsShown"), TEXT("bool"), TEXT(""));
+		const FGuid BindingId = UMVVMToolset::CreateViewBinding(WidgetBlueprint, TEXT("IsShown"), TEXT("Visibility"), ViewModel->SkeletonGeneratedClass, Img, NAME_None);
+		if (!TestTrue(TEXT("Conv_BoolToSlateVisibility binding created"), BindingId.IsValid()))
+		{
+			return;
+		}
+
+		auto SetLiteral = [this, &BindingId](const TCHAR* ArgumentName, const TCHAR* Value)
+		{
+			UE::ToolsetRegistry::FToolCallExceptionHandler LocalHandler;
+			LocalHandler.CaptureErrorsIn([this, &BindingId, ArgumentName, Value]()
+			{
+				UMVVMToolset::SetConversionFunctionArgumentLiteral(WidgetBlueprint, BindingId, ArgumentName, Value);
+			});
+			return LocalHandler.GetException();
+		};
+		auto GetLiteral = [this](const TCHAR* ArgumentName)
+		{
+			const TArray<FMVVMViewBindingDescription> Bindings = UMVVMToolset::ListWidgetViewBindings(WidgetBlueprint);
+			const FMVVMViewBindingSource* Source = Bindings.IsEmpty() ? nullptr : Bindings[0].SourceToDestinationConversion.Sources.FindByPredicate([ArgumentName](const FMVVMViewBindingSource& Other) { return Other.ArgumentName == ArgumentName; });
+			return Source && Source->bIsLiteralValue ? Source->Path : FString(TEXT("<not a literal>"));
+		};
+
+		TestEqual(TEXT("A short enumerator name is accepted"), SetLiteral(TEXT("FalseVisibility"), TEXT("Hidden")), FString());
+		TestEqual(TEXT("FalseVisibility reads back"), GetLiteral(TEXT("FalseVisibility")), FString(TEXT("Hidden")));
+		TestEqual(TEXT("A qualified enumerator name is accepted"), SetLiteral(TEXT("TrueVisibility"), TEXT("ESlateVisibility::HitTestInvisible")), FString());
+		TestEqual(TEXT("TrueVisibility is stored by its short name"), GetLiteral(TEXT("TrueVisibility")), FString(TEXT("HitTestInvisible")));
+		const FString SelfHitTestInvisibleDisplayName = StaticEnum<ESlateVisibility>()->GetDisplayNameTextByValue(static_cast<int64>(ESlateVisibility::SelfHitTestInvisible)).ToString();
+		TestEqual(TEXT("A display name is accepted"), SetLiteral(TEXT("TrueVisibility"), *SelfHitTestInvisibleDisplayName), FString());
+		TestEqual(TEXT("A display name is stored by the short name"), GetLiteral(TEXT("TrueVisibility")), FString(TEXT("SelfHitTestInvisible")));
+		TestTrue(TEXT("Another enum's qualifier is refused"), SetLiteral(TEXT("FalseVisibility"), TEXT("EHorizontalAlignment::Collapsed")).Contains(TEXT("is not a value of")));
+		TestTrue(TEXT("The _MAX entry is refused"), SetLiteral(TEXT("FalseVisibility"), TEXT("ESlateVisibility_MAX")).Contains(TEXT("is not a value of")));
+
+		const FString Refusal = SetLiteral(TEXT("FalseVisibility"), TEXT("NotAVisibility"));
+		TestTrue(FString::Printf(TEXT("An unknown enumerator is refused, listing the valid ones: %s"), *Refusal), Refusal.Contains(TEXT("NotAVisibility")) && Refusal.Contains(TEXT("Collapsed")));
+		TestEqual(TEXT("A refusal keeps the value"), GetLiteral(TEXT("FalseVisibility")), FString(TEXT("Hidden")));
+		TestNotEqual(TEXT("The Widget Blueprint compiles"), static_cast<int32>(WidgetBlueprint->Status), static_cast<int32>(BS_Error));
 	});
 
 	// Conv_DoubleToText's RoundingMode has no C++ default, but an unconnected enum pin takes the enum's first value.
@@ -1851,8 +1977,8 @@ void FMVVMTest_WorkingPath::Define()
 		TestEqual(TEXT("AvailableConversionOptionCount matches ConversionOptions.Num()"), Result.AvailableConversionOptionCount, Result.ConversionOptions.Num());
 	});
 
-	// An int32 has no implicit conversion to float, so Conv_DoubleToText is listed for an int32 source only through its int32
-	// MinimumIntegralDigits parameter, which is also what CreateViewBinding binds the source to.
+	// The MVVM runtime has no implicit int32 to float conversion, but the editor connects an int32 to a float or double input
+	// through a Blueprint autocast, so the int32 feeds Conv_DoubleToText's Value rather than its MinimumIntegralDigits option.
 	It("ListBindingConversionOptions names the parameter the source binds to and reports that parameter's type", [this]()
 	{
 		TestNotNull(TEXT("WidgetBlueprint valid"), WidgetBlueprint);
@@ -1886,8 +2012,14 @@ void FMVVMTest_WorkingPath::Define()
 		const FMVVMConversionOptionDescription* IntDoubleToText = FindOption(IntResult, TEXT("Conv_DoubleToText"));
 		if (TestNotNull(TEXT("Conv_DoubleToText is listed for an int32 source"), IntDoubleToText))
 		{
-			TestEqual(TEXT("An int32 source binds to Conv_DoubleToText's MinimumIntegralDigits"), IntDoubleToText->ExpectedArgumentName, FString(TEXT("MinimumIntegralDigits")));
-			TestEqual(TEXT("Conv_DoubleToText's type for an int32 source is MinimumIntegralDigits' type"), IntDoubleToText->ExpectedArgumentType, FString(TEXT("int32")));
+			TestEqual(TEXT("An int32 source binds to Conv_DoubleToText's Value"), IntDoubleToText->ExpectedArgumentName, FString(TEXT("Value")));
+			TestEqual(TEXT("Conv_DoubleToText's Value is a double"), IntDoubleToText->ExpectedArgumentType, FString(TEXT("double")));
+		}
+		const FMVVMConversionOptionDescription* IntAsPercent = FindOption(IntResult, TEXT("AsPercent_Float"));
+		if (TestNotNull(TEXT("AsPercent_Float is listed for an int32 source"), IntAsPercent))
+		{
+			TestEqual(TEXT("An int32 source binds to AsPercent_Float's Value"), IntAsPercent->ExpectedArgumentName, FString(TEXT("Value")));
+			TestEqual(TEXT("AsPercent_Float's Value is a float"), IntAsPercent->ExpectedArgumentType, FString(TEXT("float")));
 		}
 		const FMVVMConversionOptionDescription* IntInt64ToText = FindOption(IntResult, TEXT("Conv_Int64ToText"));
 		if (TestNotNull(TEXT("Conv_Int64ToText is listed for an int32 source"), IntInt64ToText))
@@ -1902,6 +2034,38 @@ void FMVVMTest_WorkingPath::Define()
 		{
 			TestEqual(TEXT("A float source binds to Conv_DoubleToText's Value"), FloatDoubleToText->ExpectedArgumentName, FString(TEXT("Value")));
 			TestEqual(TEXT("Conv_DoubleToText's Value is a double"), FloatDoubleToText->ExpectedArgumentType, FString(TEXT("double")));
+		}
+
+		// CreateViewBinding binds the parameter the option reports, and the graph connects the int32 to it through an autocast.
+		FGuid BindingId;
+		Handler->CaptureErrorsIn([this, &BindingId]()
+		{
+			BindingId = UMVVMToolset::CreateViewBinding(WidgetBlueprint, TEXT("Count"), TEXT("NotifyText"), ViewModel->SkeletonGeneratedClass, UMVVMTestBindableFieldsViewModel::StaticClass(), TEXT("Conv_DoubleToText"));
+		});
+		TestTrue(TEXT("Conv_DoubleToText binding from an int32 raised no error"), Handler->GetException().IsEmpty());
+		if (!TestTrue(TEXT("Conv_DoubleToText binding from an int32 created"), BindingId.IsValid()))
+		{
+			return;
+		}
+		const TArray<FMVVMViewBindingDescription> Bindings = UMVVMToolset::ListWidgetViewBindings(WidgetBlueprint);
+		const FMVVMViewBindingDescription* Binding = Bindings.FindByPredicate([&BindingId](const FMVVMViewBindingDescription& BindingDescription)
+		{
+			return BindingDescription.BindingId == BindingId;
+		});
+		if (TestNotNull(TEXT("ListWidgetViewBindings reports the binding"), Binding))
+		{
+			auto FindSource = [Binding](const TCHAR* ArgumentName)
+			{
+				return Binding->SourceToDestinationConversion.Sources.FindByPredicate([ArgumentName](const FMVVMViewBindingSource& Source) { return Source.ArgumentName == ArgumentName; });
+			};
+			const FMVVMViewBindingSource* Value = FindSource(TEXT("Value"));
+			if (TestNotNull(TEXT("Value is reported"), Value))
+			{
+				TestFalse(TEXT("Value holds a path"), Value->bIsLiteralValue);
+				TestTrue(TEXT("Value holds the int32 source"), Value->Path.Contains(TEXT("Count")));
+			}
+			const FMVVMViewBindingSource* MinimumIntegralDigits = FindSource(TEXT("MinimumIntegralDigits"));
+			TestTrue(TEXT("MinimumIntegralDigits keeps a literal"), MinimumIntegralDigits == nullptr || MinimumIntegralDigits->bIsLiteralValue);
 		}
 	});
 
@@ -3095,6 +3259,131 @@ void FMVVMTest_ConversionFunctionArgument::Define()
 		WidgetBlueprint = nullptr;
 		ViewModelClass = nullptr;
 		BindingId.Invalidate();
+	});
+
+	// Conv_SetScalarParameter takes no int32, but the editor connects an int32 to its float Value through a Blueprint autocast.
+	It("ListBindingConversionOptions lists and CreateViewBinding applies a float-taking conversion for an int32 source", [this]()
+	{
+		UBlueprint* ViewModel = ViewModelClass ? UBlueprint::GetBlueprintFromClass(ViewModelClass) : nullptr;
+		UImage* Img = IsValid(WidgetBlueprint) ? Cast<UImage>(WidgetBlueprint->WidgetTree->FindWidget(TEXT("Img"))) : nullptr;
+		if (!IsValid(ViewModel) || !IsValid(Img) || !BindingId.IsValid())
+		{
+			AddInfo(TEXT("Skipped: [Invalid test fixtures]"));
+			return;
+		}
+		UMVVMToolset::AddViewModelProperty(ViewModel, TEXT("Step"), TEXT("int"), TEXT(""));
+		FKismetEditorUtilities::CompileBlueprint(ViewModel, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
+		ViewModelClass = ViewModel->GeneratedClass.Get();
+
+		FMVVMBindingConversionResult Options;
+		TestEqual(TEXT("Listing raised no error"), CallTool([this, Img, &Options]()
+		{
+			Options = UMVVMToolset::ListBindingConversionOptions(WidgetBlueprint, TEXT("Step"), TEXT("Brush"), ViewModelClass, Img);
+		}), FString());
+		const FMVVMConversionOptionDescription* SetScalarParameter = Options.ConversionOptions.FindByPredicate([](const FMVVMConversionOptionDescription& Option)
+		{
+			return Option.Name == TEXT("Conv_SetScalarParameter");
+		});
+		if (TestNotNull(TEXT("Conv_SetScalarParameter is listed for an int32 source"), SetScalarParameter))
+		{
+			TestEqual(TEXT("The int32 source binds to Value"), SetScalarParameter->ExpectedArgumentName, FString(TEXT("Value")));
+			TestEqual(TEXT("Value is a float"), SetScalarParameter->ExpectedArgumentType, FString(TEXT("float")));
+		}
+
+		// One binding per destination: replace the float binding of the fixture.
+		UMVVMToolset::RemoveWidgetViewBinding(WidgetBlueprint, BindingId);
+		TestEqual(TEXT("CreateViewBinding raised no error"), CallTool([this, Img]()
+		{
+			BindingId = UMVVMToolset::CreateViewBinding(WidgetBlueprint, TEXT("Step"), TEXT("Brush"), ViewModelClass, Img, TEXT("Conv_SetScalarParameter"));
+		}), FString());
+		if (!TestTrue(TEXT("Conv_SetScalarParameter binding from an int32 created"), BindingId.IsValid()))
+		{
+			return;
+		}
+		TestSourcePath(TEXT("Value"), TEXT("Step"));
+		UMVVMToolset::SetConversionFunctionArgumentLiteral(WidgetBlueprint, BindingId, TEXT("ParameterName"), TEXT("Step"));
+		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
+		TestNotEqual(TEXT("The Widget Blueprint compiles"), static_cast<int32>(WidgetBlueprint->Status), static_cast<int32>(BS_Error));
+	});
+
+	It("DuplicateWidgetViewBinding copies the binding with its conversion argument literals and paths", [this]()
+	{
+		if (!IsValid(WidgetBlueprint) || !BindingId.IsValid())
+		{
+			AddInfo(TEXT("Skipped: [Invalid test fixtures]"));
+			return;
+		}
+		UMVVMToolset::SetConversionFunctionArgumentLiteral(WidgetBlueprint, BindingId, TEXT("ParameterName"), TEXT("Tint"));
+		const FGuid OriginalId = BindingId;
+		FGuid CopyId;
+		TestEqual(TEXT("Duplicate raised no error"), CallTool([this, &CopyId]() { CopyId = UMVVMToolset::DuplicateWidgetViewBinding(WidgetBlueprint, BindingId); }), FString());
+		if (!TestTrue(TEXT("The copy has a new guid"), CopyId.IsValid() && CopyId != OriginalId))
+		{
+			return;
+		}
+		TestEqual(TEXT("Two bindings"), UMVVMToolset::ListWidgetViewBindings(WidgetBlueprint).Num(), 2);
+		BindingId = CopyId;
+		TestSourceLiteral(TEXT("ParameterName"), TEXT("Tint"));
+		TestSourcePath(TEXT("Value"), TEXT("Health"));
+		TestTrue(TEXT("The duplicate recompiled the Widget Blueprint"), WidgetBlueprint->IsUpToDate() && WidgetBlueprint->Status != BS_Error);
+
+		const FString UnknownError = CallTool([this]() { UMVVMToolset::DuplicateWidgetViewBinding(WidgetBlueprint, FGuid::NewGuid()); });
+		TestTrue(TEXT("An unknown binding is refused"), UnknownError.Contains(TEXT("Invalid BindingId")));
+	});
+
+	It("SetBindingExecutionMode overrides and ResetBindingExecutionMode restores the binding's execution mode", [this]()
+	{
+		if (!IsValid(WidgetBlueprint) || !BindingId.IsValid())
+		{
+			AddInfo(TEXT("Skipped: [Invalid test fixtures]"));
+			return;
+		}
+		auto FindDescription = [this]()
+		{
+			const TArray<FMVVMViewBindingDescription> Bindings = UMVVMToolset::ListWidgetViewBindings(WidgetBlueprint);
+			const FMVVMViewBindingDescription* Description = Bindings.FindByPredicate([this](const FMVVMViewBindingDescription& Other) { return Other.BindingId == BindingId; });
+			return Description ? TOptional<FMVVMViewBindingDescription>(*Description) : TOptional<FMVVMViewBindingDescription>();
+		};
+		TestFalse(TEXT("No override at first"), FindDescription().IsSet() && FindDescription()->bOverrideExecutionMode);
+
+		bool bApplied = false;
+		TestEqual(TEXT("Set raised no error"), CallTool([this, &bApplied]() { bApplied = UMVVMToolset::SetBindingExecutionMode(WidgetBlueprint, BindingId, EMVVMExecutionMode::Delayed); }), FString());
+		TestTrue(TEXT("Set applied"), bApplied);
+		const TOptional<FMVVMViewBindingDescription> Overridden = FindDescription();
+		if (TestTrue(TEXT("Binding listed"), Overridden.IsSet()))
+		{
+			TestTrue(TEXT("Override reported"), Overridden->bOverrideExecutionMode);
+			TestEqual(TEXT("Mode reported"), Overridden->ExecutionMode, EMVVMExecutionMode::Delayed);
+		}
+		TestTrue(TEXT("The edit recompiled the Widget Blueprint"), WidgetBlueprint->IsUpToDate() && WidgetBlueprint->Status != BS_Error);
+
+		TestTrue(TEXT("Reset applied"), UMVVMToolset::ResetBindingExecutionMode(WidgetBlueprint, BindingId));
+		const TOptional<FMVVMViewBindingDescription> Reset = FindDescription();
+		if (TestTrue(TEXT("Binding still listed after the reset"), Reset.IsSet()))
+		{
+			TestFalse(TEXT("Override removed"), Reset->bOverrideExecutionMode);
+		}
+	});
+
+	It("The conversion function pin tools refuse a pin they can't edit, naming the reason", [this]()
+	{
+		if (!IsValid(WidgetBlueprint) || !BindingId.IsValid())
+		{
+			AddInfo(TEXT("Skipped: [Invalid test fixtures]"));
+			return;
+		}
+		const FString SplitError = CallTool([this]() { UMVVMToolset::SplitConversionFunctionArgumentPin(WidgetBlueprint, BindingId, TEXT("Value")); });
+		TestTrue(FString::Printf(TEXT("A float pin can't be split: %s"), *SplitError), SplitError.Contains(TEXT("can't be split")));
+		const FString RecombineError = CallTool([this]() { UMVVMToolset::RecombineConversionFunctionArgumentPin(WidgetBlueprint, BindingId, TEXT("Value")); });
+		TestTrue(FString::Printf(TEXT("An unsplit pin can't be recombined: %s"), *RecombineError), RecombineError.Contains(TEXT("can't be recombined")));
+		const FString ResetError = CallTool([this]() { UMVVMToolset::ResetOrphanedConversionFunctionArgumentPin(WidgetBlueprint, BindingId, TEXT("Value")); });
+		TestTrue(FString::Printf(TEXT("A valid pin isn't reset: %s"), *ResetError), ResetError.Contains(TEXT("orphaned")));
+		const FString UnknownPinError = CallTool([this]() { UMVVMToolset::ResetOrphanedConversionFunctionArgumentPin(WidgetBlueprint, BindingId, TEXT("NoSuchPin")); });
+		TestTrue(FString::Printf(TEXT("A pin the function doesn't have isn't reset: %s"), *UnknownPinError), UnknownPinError.Contains(TEXT("orphaned")));
+		const FString LongNameError = CallTool([this]() { UMVVMToolset::SplitConversionFunctionArgumentPin(WidgetBlueprint, BindingId, FString::ChrN(NAME_SIZE, TEXT('A'))); });
+		TestTrue(TEXT("A name too long for a pin is refused"), LongNameError.Contains(TEXT("can't be split")));
+		const TOptional<FMVVMViewBindingSource> Value = FindSource(TEXT("Value"));
+		TestTrue(TEXT("Value is reported and not orphaned"), Value.IsSet() && !Value->bIsOrphaned);
 	});
 
 	It("SetConversionFunctionArgumentLiteral sets a literal that ListWidgetViewBindings reads back and recompiles only on a change", [this]()
@@ -4386,6 +4675,108 @@ void FMVVMTest_EventArgument::Define()
 		Exception = CallTool([this]() { UMVVMToolset::SetEventBindingArgumentLiteral(WidgetBlueprint, EventA, TEXT("Index"), TEXT("1")); });
 		TestEqual(TEXT("Second set on BtnA raised no error"), Exception, FString());
 		TestEqual(TEXT("Second set on BtnA did not recompile"), CompileCount, 0);
+	});
+
+	It("SetEventBindingArgumentLiteral sets enum and struct inputs", [this]()
+	{
+		UWidget* BtnA = IsValid(WidgetBlueprint) ? WidgetBlueprint->WidgetTree->FindWidget(TEXT("BtnA")) : nullptr;
+		UWidget* BtnB = IsValid(WidgetBlueprint) ? WidgetBlueprint->WidgetTree->FindWidget(TEXT("BtnB")) : nullptr;
+		if (!IsValid(BtnA) || !IsValid(BtnB))
+		{
+			AddInfo(TEXT("Skipped: [Invalid test fixtures]"));
+			return;
+		}
+		UMVVMBlueprintViewEvent* VisibilityEvent = UMVVMToolset::CreateViewEventBinding(WidgetBlueprint, TEXT("OnHovered"), TEXT("SetVisibility"), BtnB, BtnA);
+		UMVVMBlueprintViewEvent* TranslationEvent = UMVVMToolset::CreateViewEventBinding(WidgetBlueprint, TEXT("OnPressed"), TEXT("SetRenderTranslation"), BtnB, BtnA);
+		if (!TestNotNull(TEXT("SetVisibility event created"), VisibilityEvent) || !TestNotNull(TEXT("SetRenderTranslation event created"), TranslationEvent))
+		{
+			return;
+		}
+
+		auto GetLiteral = [this](const UMVVMBlueprintViewEvent* Event, const TCHAR* ArgumentName)
+		{
+			for (const FMVVMViewEventBindingDescription& EventDescription : UMVVMToolset::ListWidgetViewEventBindings(WidgetBlueprint))
+			{
+				const FMVVMViewBindingSource* Source = EventDescription.Arguments.FindByPredicate([ArgumentName](const FMVVMViewBindingSource& Other) { return Other.ArgumentName == ArgumentName; });
+				if (EventDescription.Event == Event && Source != nullptr && Source->bIsLiteralValue)
+				{
+					return Source->Path;
+				}
+			}
+			return FString(TEXT("<not a literal>"));
+		};
+
+		TestEqual(TEXT("An enum input is set by enumerator name"), CallTool([this, VisibilityEvent]() { UMVVMToolset::SetEventBindingArgumentLiteral(WidgetBlueprint, VisibilityEvent, TEXT("InVisibility"), TEXT("Collapsed")); }), FString());
+		TestEqual(TEXT("InVisibility reads back"), GetLiteral(VisibilityEvent, TEXT("InVisibility")), FString(TEXT("Collapsed")));
+		TestEqual(TEXT("A struct input is set from its text form"), CallTool([this, TranslationEvent]() { UMVVMToolset::SetEventBindingArgumentLiteral(WidgetBlueprint, TranslationEvent, TEXT("Translation"), TEXT("(X=192,Y=24)")); }), FString());
+		const FString Translation = GetLiteral(TranslationEvent, TEXT("Translation"));
+		FVector2D ParsedTranslation;
+		TestTrue(FString::Printf(TEXT("Translation reads back as X=192, Y=24: %s"), *Translation), ParsedTranslation.InitFromString(Translation) && ParsedTranslation.Equals(FVector2D(192.0, 24.0)));
+		const FString Refusal = CallTool([this, TranslationEvent]() { UMVVMToolset::SetEventBindingArgumentLiteral(WidgetBlueprint, TranslationEvent, TEXT("Translation"), TEXT("NotAVector")); });
+		TestFalse(TEXT("Invalid struct text is refused"), Refusal.IsEmpty());
+		const FString TrailingTextRefusal = CallTool([this, TranslationEvent]() { UMVVMToolset::SetEventBindingArgumentLiteral(WidgetBlueprint, TranslationEvent, TEXT("Translation"), TEXT("(X=1,Y=2)Z")); });
+		TestFalse(TEXT("Struct text followed by more text is refused"), TrailingTextRefusal.IsEmpty());
+		TestTrue(TEXT("The edits recompiled the Widget Blueprint"), WidgetBlueprint->IsUpToDate() && WidgetBlueprint->Status != BS_Error);
+	});
+
+	It("SplitEventBindingArgumentPin and RecombineEventBindingArgumentPin split a struct input into its members and back", [this]()
+	{
+		UWidget* BtnA = IsValid(WidgetBlueprint) ? WidgetBlueprint->WidgetTree->FindWidget(TEXT("BtnA")) : nullptr;
+		UWidget* BtnB = IsValid(WidgetBlueprint) ? WidgetBlueprint->WidgetTree->FindWidget(TEXT("BtnB")) : nullptr;
+		// Not an FVector2D pin: K2's RecombinePin writes its default as "X=0.000 Y=0.000", which the compiler can't import.
+		UMVVMBlueprintViewEvent* Event = (BtnA && BtnB) ? UMVVMToolset::CreateViewEventBinding(WidgetBlueprint, TEXT("OnPressed"), TEXT("SetColorAndOpacity"), BtnB, BtnA) : nullptr;
+		if (!TestNotNull(TEXT("SetColorAndOpacity event created"), Event))
+		{
+			return;
+		}
+		auto GetArgumentNames = [this, Event]()
+		{
+			TArray<FString> Names;
+			for (const FMVVMViewEventBindingDescription& EventDescription : UMVVMToolset::ListWidgetViewEventBindings(WidgetBlueprint))
+			{
+				if (EventDescription.Event == Event)
+				{
+					for (const FMVVMViewBindingSource& Source : EventDescription.Arguments)
+					{
+						Names.Add(Source.ArgumentName);
+					}
+				}
+			}
+			return FString::Join(Names, TEXT(","));
+		};
+
+		TestEqual(TEXT("Split raised no error"), CallTool([this, Event]() { UMVVMToolset::SplitEventBindingArgumentPin(WidgetBlueprint, Event, TEXT("InColorAndOpacity")); }), FString());
+		const FString SplitNames = GetArgumentNames();
+		TestTrue(FString::Printf(TEXT("The members are inputs after the split: %s"), *SplitNames), SplitNames.Contains(TEXT("InColorAndOpacity_R")) && SplitNames.Contains(TEXT("InColorAndOpacity_A")));
+		const FString SplitAgainError = CallTool([this, Event]() { UMVVMToolset::SplitEventBindingArgumentPin(WidgetBlueprint, Event, TEXT("InColorAndOpacity")); });
+		TestTrue(TEXT("A split pin can't be split again"), SplitAgainError.Contains(TEXT("can't be split")));
+
+		const FString RecombineParentError = CallTool([this, Event]() { UMVVMToolset::RecombineEventBindingArgumentPin(WidgetBlueprint, Event, TEXT("InColorAndOpacity")); });
+		TestTrue(TEXT("Recombine names a member, not the split pin"), RecombineParentError.Contains(TEXT("member of a split struct pin")));
+		TestEqual(TEXT("Recombine raised no error"), CallTool([this, Event]() { UMVVMToolset::RecombineEventBindingArgumentPin(WidgetBlueprint, Event, TEXT("InColorAndOpacity_R")); }), FString());
+		TestEqual(TEXT("InColorAndOpacity is one input again"), GetArgumentNames(), FString(TEXT("InColorAndOpacity")));
+		TestNotEqual(TEXT("The Widget Blueprint compiles"), static_cast<int32>(WidgetBlueprint->Status), static_cast<int32>(BS_Error));
+	});
+
+	It("RemoveViewEventBinding removes only that event, and CompileMVVMBlueprint reports a clean compile", [this]()
+	{
+		if (!IsValid(WidgetBlueprint) || !IsValid(EventA) || !IsValid(EventB))
+		{
+			AddInfo(TEXT("Skipped: [Invalid test fixtures]"));
+			return;
+		}
+		TestEqual(TEXT("Remove raised no error"), CallTool([this]() { UMVVMToolset::RemoveViewEventBinding(WidgetBlueprint, EventA); }), FString());
+		const TArray<FMVVMViewEventBindingDescription> Events = UMVVMToolset::ListWidgetViewEventBindings(WidgetBlueprint);
+		TestEqual(TEXT("One event left"), Events.Num(), 1);
+		TestTrue(TEXT("BtnB's event is the one left"), Events.Num() == 1 && Events[0].Event == EventB);
+		const FString RemoveAgainError = CallTool([this]() { UMVVMToolset::RemoveViewEventBinding(WidgetBlueprint, EventA); });
+		TestTrue(TEXT("Removing it again is refused"), RemoveAgainError.Contains(TEXT("not in the widget blueprint's view")));
+
+		TArray<FString> Messages;
+		TestEqual(TEXT("Compile raised no error"), CallTool([this, &Messages]() { Messages = UMVVMToolset::CompileMVVMBlueprint(WidgetBlueprint); }), FString());
+		TestEqual(FString::Printf(TEXT("No compile errors or warnings: %s"), *FString::Join(Messages, TEXT(" | "))), Messages.Num(), 0);
+		const FString NullError = CallTool([]() { UMVVMToolset::CompileMVVMBlueprint(nullptr); });
+		TestTrue(TEXT("A null blueprint is refused"), NullError.Contains(TEXT("Invalid blueprint")));
 	});
 
 	It("SetEventBindingArgumentLiteral reports the refusal reason as a script error", [this]()

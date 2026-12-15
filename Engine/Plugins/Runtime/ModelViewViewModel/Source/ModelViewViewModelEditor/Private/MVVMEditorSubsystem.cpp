@@ -40,9 +40,11 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Misc/MessageDialog.h"
 #include "Misc/ScopedSlowTask.h"
+#include "Misc/StringOutputDevice.h"
 #include "Types/MVVMAvailableBinding.h"
 #include "Types/MVVMBindingSource.h"
 #include "UObject/EnumProperty.h"
+#include "UObject/StructOnScope.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MVVMEditorSubsystem)
 
@@ -350,6 +352,119 @@ namespace UE::MVVM::Private
 			}
 		}
 
+		return true;
+	}
+
+	// Like the enum pin's value picker (SGraphPinEnum): the last enumerator is the _MAX entry.
+	bool IsVisibleEnumerator(const UEnum& Enum, int32 Index)
+	{
+		return Index >= 0 && Index < Enum.NumEnums() - 1 && !Enum.HasMetaData(TEXT("Hidden"), Index);
+	}
+
+	// The enumerator Value names: its short name, the short name qualified by the enum's name, or its display name, which is
+	// the only name a user defined enum's author sees. INDEX_NONE for any other value.
+	int32 FindEnumeratorIndex(const UEnum& Enum, const FString& Value)
+	{
+		FString Qualifier;
+		FString ShortName;
+		const bool bIsQualified = Value.Split(TEXT("::"), &Qualifier, &ShortName);
+		if (!bIsQualified || Qualifier == Enum.GetName())
+		{
+			const int32 Index = Enum.GetIndexByNameString(bIsQualified ? ShortName : Value);
+			if (Index != INDEX_NONE)
+			{
+				return Index;
+			}
+		}
+		// A display name is free text, so it may contain "::" itself.
+		for (int32 EnumeratorIndex = 0; EnumeratorIndex < Enum.NumEnums() - 1; ++EnumeratorIndex)
+		{
+			if (Enum.GetDisplayNameTextByIndex(EnumeratorIndex).ToString() == Value)
+			{
+				return EnumeratorIndex;
+			}
+		}
+		return INDEX_NONE;
+	}
+
+	/**
+	 * Checks that Pin can hold Value as a literal, and returns the value to store in OutValue: an enum pin stores the short name
+	 * of an enumerator, so "ESlateVisibility::Collapsed" is stored as "Collapsed". The K2 schema validates every type, struct
+	 * text such as "(X=1,Y=2)" included. Object and class pins are refused: such a literal would add a hard reference.
+	 */
+	bool ValidatePinLiteral(const UEdGraphPin& Pin, const FString& PinName, const FString& Value, FString& OutValue, FText& OutError)
+	{
+		const FName Category = Pin.PinType.PinCategory;
+		const bool bSupportedType = !Pin.PinType.IsContainer()
+			&& (Category == UEdGraphSchema_K2::PC_Boolean
+				|| Category == UEdGraphSchema_K2::PC_Byte
+				|| Category == UEdGraphSchema_K2::PC_Enum
+				|| Category == UEdGraphSchema_K2::PC_Int
+				|| Category == UEdGraphSchema_K2::PC_Int64
+				|| Category == UEdGraphSchema_K2::PC_Real
+				|| Category == UEdGraphSchema_K2::PC_Name
+				|| Category == UEdGraphSchema_K2::PC_String
+				|| Category == UEdGraphSchema_K2::PC_Struct);
+		if (!bSupportedType)
+		{
+			OutError = FText::Format(LOCTEXT("ArgumentUnsupportedPinType", "Pin '{0}' has type '{1}'. Only bool, byte, enum, int, int64, float, name, string and struct pins can be set to a literal."), FText::FromString(PinName), UEdGraphSchema_K2::TypeToText(Pin.PinType));
+			return false;
+		}
+
+		OutValue = Value;
+		if (const UEnum* Enum = Cast<UEnum>(Pin.PinType.PinSubCategoryObject.Get()); Enum != nullptr && !Value.IsEmpty())
+		{
+			const int32 Index = FindEnumeratorIndex(*Enum, Value);
+			if (!IsVisibleEnumerator(*Enum, Index))
+			{
+				TArray<FString> ValidNames;
+				for (int32 EnumeratorIndex = 0; EnumeratorIndex < Enum->NumEnums(); ++EnumeratorIndex)
+				{
+					if (IsVisibleEnumerator(*Enum, EnumeratorIndex))
+					{
+						const FString EnumeratorName = Enum->GetNameStringByIndex(EnumeratorIndex);
+						const FString DisplayName = Enum->GetDisplayNameTextByIndex(EnumeratorIndex).ToString();
+						ValidNames.Add(DisplayName == EnumeratorName ? EnumeratorName : FString::Printf(TEXT("%s (%s)"), *EnumeratorName, *DisplayName));
+					}
+				}
+				OutError = FText::Format(LOCTEXT("ArgumentInvalidEnumerator", "'{0}' is not a value of {1} for pin '{2}'. Valid values: {3}."), FText::FromString(Value), FText::FromString(Enum->GetName()), FText::FromString(PinName), FText::FromString(FString::Join(ValidNames, TEXT(", "))));
+				return false;
+			}
+			OutValue = Enum->GetNameStringByIndex(Index);
+		}
+
+		const UEdGraphSchema_K2* K2Schema = GetDefault<UEdGraphSchema_K2>();
+		FString UseDefaultValue;
+		TObjectPtr<UObject> UseDefaultObject = nullptr;
+		FText UseDefaultText;
+		const bool bPreserveTextIdentity = false;
+		K2Schema->GetPinDefaultValuesFromString(Pin.PinType, Pin.GetOwningNodeUnchecked(), OutValue, UseDefaultValue, UseDefaultObject, UseDefaultText, bPreserveTextIdentity);
+		const FString SchemaError = K2Schema->IsPinDefaultValid(&Pin, UseDefaultValue, UseDefaultObject, UseDefaultText);
+		if (!SchemaError.IsEmpty())
+		{
+			OutError = FText::Format(LOCTEXT("ArgumentInvalidValue", "'{0}' is not a valid value for pin '{1}': {2}"), FText::FromString(Value), FText::FromString(PinName), FText::FromString(SchemaError));
+			return false;
+		}
+
+		// The schema checks the text of only a few math structs; the compiler imports the text of any other struct, so check that it imports.
+		const UScriptStruct* Struct = Cast<UScriptStruct>(Pin.PinType.PinSubCategoryObject.Get());
+		const bool bIsSchemaCheckedStruct = Struct == TBaseStructure<FVector>::Get() || Struct == TVariantStructure<FVector3f>::Get() || Struct == TBaseStructure<FRotator>::Get()
+			|| Struct == TBaseStructure<FTransform>::Get() || Struct == TBaseStructure<FLinearColor>::Get();
+		if (Category == UEdGraphSchema_K2::PC_Struct && Struct != nullptr && !bIsSchemaCheckedStruct && !OutValue.IsEmpty())
+		{
+			FStructOnScope StructValue(Struct);
+			FStringOutputDevice ImportErrors;
+			const TCHAR* ImportEnd = Struct->ImportText(*OutValue, StructValue.GetStructMemory(), nullptr, PPF_None, &ImportErrors, Struct->GetName());
+			const bool bImportedAllText = ImportEnd != nullptr && FCString::Strspn(ImportEnd, TEXT(" \t\r\n")) == FCString::Strlen(ImportEnd);
+			if (!bImportedAllText || !ImportErrors.IsEmpty())
+			{
+				const FText Reason = ImportErrors.IsEmpty()
+					? FText::Format(LOCTEXT("ArgumentStructTextExpected", "expected the text form of {0}, e.g. (X=1,Y=2)"), FText::FromString(Struct->GetName()))
+					: FText::FromString(ImportErrors.TrimStartAndEnd());
+				OutError = FText::Format(LOCTEXT("ArgumentInvalidValue", "'{0}' is not a valid value for pin '{1}': {2}"), FText::FromString(Value), FText::FromString(PinName), Reason);
+				return false;
+			}
+		}
 		return true;
 	}
 
@@ -2117,12 +2232,19 @@ namespace Private
 		}
 	}
 
+	bool CanSplitPin(UEdGraphPin* GraphPin)
+	{
+		// K2 doesn't refuse a pin that is already split, and splitting it again asserts.
+		const UEdGraphSchema_K2* K2Schema = GetDefault<UEdGraphSchema_K2>();
+		return GraphPin ? K2Schema->CanSplitStructPin(*GraphPin) && GraphPin->SubPins.IsEmpty() && !GraphPin->bOrphanedPin : false;
+	}
+
 	void SplitPin(const UMVVMEditorSubsystem* Subsystem, UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewEvent* ViewEvent, FMVVMBlueprintViewBinding* Binding,  const FMVVMBlueprintPinId& ParameterId, bool bSourceToDestination)
 	{
 		DoAction(Subsystem, WidgetBlueprint, ViewEvent, Binding, ParameterId, bSourceToDestination, LOCTEXT("BreakPin", "Split Struct Pin")
 			, [](const UEdGraphSchema_K2* K2Schema, UEdGraphPin* GraphPin)->bool
 			{
-				return GraphPin != nullptr && K2Schema->CanSplitStructPin(*GraphPin);
+				return Private::CanSplitPin(GraphPin);
 			}
 			, [](const UEdGraphSchema_K2* K2Schema, UEdGraphPin* GraphPin)
 			{
@@ -2130,11 +2252,6 @@ namespace Private
 			});
 	}
 
-	bool CanSplitPin(UEdGraphPin* GraphPin)
-	{
-		const UEdGraphSchema_K2* K2Schema = GetDefault<UEdGraphSchema_K2>();
-		return GraphPin ? K2Schema->CanSplitStructPin(*GraphPin) && !GraphPin->bOrphanedPin : false;
-	}
 	
 	void RecombinePin(const UMVVMEditorSubsystem* Subsystem, UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewEvent* ViewEvent, FMVVMBlueprintViewBinding* Binding,  const FMVVMBlueprintPinId& ParameterId, bool bSourceToDestination)
 	{
@@ -2316,56 +2433,35 @@ bool UMVVMEditorSubsystem::SetConversionFunctionArgumentLiteral(UWidgetBlueprint
 		return false;
 	}
 
-	const FName Category = Pin->PinType.PinCategory;
-	const bool bSupportedType = !Pin->PinType.IsContainer()
-		&& (Category == UEdGraphSchema_K2::PC_Boolean
-			|| Category == UEdGraphSchema_K2::PC_Int
-			|| Category == UEdGraphSchema_K2::PC_Int64
-			|| Category == UEdGraphSchema_K2::PC_Real
-			|| Category == UEdGraphSchema_K2::PC_Name
-			|| Category == UEdGraphSchema_K2::PC_String);
-	if (!bSupportedType)
+	FString LiteralValue;
+	if (!UE::MVVM::Private::ValidatePinLiteral(*Pin, PinName, Value, LiteralValue, OutError))
 	{
-		OutError = FText::Format(LOCTEXT("ConversionArgumentUnsupportedPinType", "Pin '{0}' has type '{1}'. Only bool, int, int64, float, name and string pins can be set to a literal."), FText::FromString(PinName), UEdGraphSchema_K2::TypeToText(Pin->PinType));
-		return false;
-	}
-
-	const UEdGraphSchema_K2* K2Schema = GetDefault<UEdGraphSchema_K2>();
-	FString UseDefaultValue;
-	TObjectPtr<UObject> UseDefaultObject = nullptr;
-	FText UseDefaultText;
-	const bool bPreserveTextIdentity = false;
-	K2Schema->GetPinDefaultValuesFromString(Pin->PinType, Pin->GetOwningNodeUnchecked(), Value, UseDefaultValue, UseDefaultObject, UseDefaultText, bPreserveTextIdentity);
-	const FString SchemaError = K2Schema->IsPinDefaultValid(Pin, UseDefaultValue, UseDefaultObject, UseDefaultText);
-	if (!SchemaError.IsEmpty())
-	{
-		OutError = FText::Format(LOCTEXT("ConversionArgumentInvalidValue", "'{0}' is not a valid value for pin '{1}': {2}"), FText::FromString(Value), FText::FromString(PinName), FText::FromString(SchemaError));
 		return false;
 	}
 
 	// An empty value resets the pin: FMVVMBlueprintPin::CopyTo skips an empty saved value, so the autogenerated default is what a rebuild would give anyway.
 	const FText TransactionName = FText::Format(LOCTEXT("SetConversionFunctionArgumentLiteral", "Set conversion function argument {0}"), FText::FromString(PinName));
 	Private::DoAction(this, WidgetBlueprint, nullptr, Binding, PinId, bSourceToDestination, TransactionName
-		, [&Value](const UEdGraphSchema_K2* K2Schema, UEdGraphPin* GraphPin)->bool
+		, [&LiteralValue](const UEdGraphSchema_K2* K2Schema, UEdGraphPin* GraphPin)->bool
 		{
 			return GraphPin != nullptr
-				&& (Value.IsEmpty() ? !K2Schema->DoesDefaultValueMatchAutogenerated(*GraphPin) : !GraphPin->DefaultValue.Equals(Value, ESearchCase::CaseSensitive));
+				&& (LiteralValue.IsEmpty() ? !K2Schema->DoesDefaultValueMatchAutogenerated(*GraphPin) : !GraphPin->DefaultValue.Equals(LiteralValue, ESearchCase::CaseSensitive));
 		}
-		, [WidgetBlueprint, Binding, bSourceToDestination, &Value](const UEdGraphSchema_K2* K2Schema, UEdGraphPin* GraphPin)
+		, [WidgetBlueprint, Binding, bSourceToDestination, &LiteralValue](const UEdGraphSchema_K2* K2Schema, UEdGraphPin* GraphPin)
 		{
 			// The conversion function is not transactional by default; without that, undo would not restore its SavedPins.
 			UMVVMBlueprintViewConversionFunction* EditedConversionFunction = Binding->Conversion.GetConversionFunction(bSourceToDestination);
 			EditedConversionFunction->SetFlags(RF_Transactional);
 			EditedConversionFunction->Modify();
 			GraphPin->Modify();
-			if (Value.IsEmpty())
+			if (LiteralValue.IsEmpty())
 			{
 				K2Schema->ResetPinToAutogeneratedDefaultValue(GraphPin);
 			}
 			else
 			{
 				const bool bMarkAsModified = false;
-				K2Schema->TrySetDefaultValue(*GraphPin, Value, bMarkAsModified);
+				K2Schema->TrySetDefaultValue(*GraphPin, LiteralValue, bMarkAsModified);
 			}
 			FBlueprintEditorUtils::MarkBlueprintAsModified(WidgetBlueprint);
 		});
@@ -2397,55 +2493,34 @@ bool UMVVMEditorSubsystem::SetEventArgumentLiteral(UWidgetBlueprint* WidgetBluep
 		return false;
 	}
 
-	const FName Category = Pin->PinType.PinCategory;
-	const bool bSupportedType = !Pin->PinType.IsContainer()
-		&& (Category == UEdGraphSchema_K2::PC_Boolean
-			|| Category == UEdGraphSchema_K2::PC_Int
-			|| Category == UEdGraphSchema_K2::PC_Int64
-			|| Category == UEdGraphSchema_K2::PC_Real
-			|| Category == UEdGraphSchema_K2::PC_Name
-			|| Category == UEdGraphSchema_K2::PC_String);
-	if (!bSupportedType)
+	FString LiteralValue;
+	if (!UE::MVVM::Private::ValidatePinLiteral(*Pin, PinName, Value, LiteralValue, OutError))
 	{
-		OutError = FText::Format(LOCTEXT("EventArgumentUnsupportedPinType", "Pin '{0}' has type '{1}'. Only bool, int, int64, float, name and string pins can be set to a literal."), FText::FromString(PinName), UEdGraphSchema_K2::TypeToText(Pin->PinType));
-		return false;
-	}
-
-	const UEdGraphSchema_K2* K2Schema = GetDefault<UEdGraphSchema_K2>();
-	FString UseDefaultValue;
-	TObjectPtr<UObject> UseDefaultObject = nullptr;
-	FText UseDefaultText;
-	const bool bPreserveTextIdentity = false;
-	K2Schema->GetPinDefaultValuesFromString(Pin->PinType, Pin->GetOwningNodeUnchecked(), Value, UseDefaultValue, UseDefaultObject, UseDefaultText, bPreserveTextIdentity);
-	const FString SchemaError = K2Schema->IsPinDefaultValid(Pin, UseDefaultValue, UseDefaultObject, UseDefaultText);
-	if (!SchemaError.IsEmpty())
-	{
-		OutError = FText::Format(LOCTEXT("EventArgumentInvalidValue", "'{0}' is not a valid value for pin '{1}': {2}"), FText::FromString(Value), FText::FromString(PinName), FText::FromString(SchemaError));
 		return false;
 	}
 
 	// An empty value resets the pin: FMVVMBlueprintPin::CopyTo skips an empty saved value, so the autogenerated default is what a rebuild would give anyway.
 	const FText TransactionName = FText::Format(LOCTEXT("SetEventArgumentLiteral", "Set event argument {0}"), FText::FromString(PinName));
 	Private::DoAction(this, WidgetBlueprint, Event, nullptr, PinId, true, TransactionName
-		, [&Value](const UEdGraphSchema_K2* K2Schema, UEdGraphPin* GraphPin)->bool
+		, [&LiteralValue](const UEdGraphSchema_K2* K2Schema, UEdGraphPin* GraphPin)->bool
 		{
 			return GraphPin != nullptr
-				&& (Value.IsEmpty() ? !K2Schema->DoesDefaultValueMatchAutogenerated(*GraphPin) : !GraphPin->DefaultValue.Equals(Value, ESearchCase::CaseSensitive));
+				&& (LiteralValue.IsEmpty() ? !K2Schema->DoesDefaultValueMatchAutogenerated(*GraphPin) : !GraphPin->DefaultValue.Equals(LiteralValue, ESearchCase::CaseSensitive));
 		}
-		, [WidgetBlueprint, Event, &Value](const UEdGraphSchema_K2* K2Schema, UEdGraphPin* GraphPin)
+		, [WidgetBlueprint, Event, &LiteralValue](const UEdGraphSchema_K2* K2Schema, UEdGraphPin* GraphPin)
 		{
 			// The event may not be transactional; without that, undo would not restore its SavedPins.
 			Event->SetFlags(RF_Transactional);
 			Event->Modify();
 			GraphPin->Modify();
-			if (Value.IsEmpty())
+			if (LiteralValue.IsEmpty())
 			{
 				K2Schema->ResetPinToAutogeneratedDefaultValue(GraphPin);
 			}
 			else
 			{
 				const bool bMarkAsModified = false;
-				K2Schema->TrySetDefaultValue(*GraphPin, Value, bMarkAsModified);
+				K2Schema->TrySetDefaultValue(*GraphPin, LiteralValue, bMarkAsModified);
 			}
 			FBlueprintEditorUtils::MarkBlueprintAsModified(WidgetBlueprint);
 		});

@@ -8,6 +8,7 @@
 #include "ToolsetRegistry/UToolsetRegistry.h"
 #include "Types/MVVMConditionOperation.h"
 #include "Types/MVVMConversionFunctionValue.h"
+#include "Types/MVVMExecutionMode.h"
 #include "Types/MVVMFieldVariant.h"
 #include "UObject/UnrealType.h"
 
@@ -47,6 +48,10 @@ struct FMVVMViewBindingSource
 	*/
 	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
 	FString Path;
+
+	/* True when the function or event no longer has this input (e.g. it was renamed); remove it with ResetOrphanedConversionFunctionArgumentPin or ResetOrphanedEventBindingArgumentPin. */
+	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
+	bool bIsOrphaned = false;
 };
 
 /* Information about an existing MVVM View event binding. */
@@ -111,6 +116,31 @@ struct FMVVMViewModelExtensionDescription
 	/* The ViewModel of the entry widget that each item is assigned to. None when unset or when the entry widget no longer has it. */
 	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
 	FName EntryViewModelName;
+};
+
+/* Information about a ViewModel of a WidgetBlueprint, its own or one a parent WidgetBlueprint declares. */
+USTRUCT(BlueprintType)
+struct FMVVMViewModelDescription
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
+	FGuid ViewModelId;
+
+	/* Name of the ViewModel, the first element of binding paths that read it, e.g. "PlayerVM" in "PlayerVM.Health". */
+	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
+	FName ViewModelName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
+	TObjectPtr<UClass> ViewModelClass = nullptr;
+
+	/* Whether a parent WidgetBlueprint declares the ViewModel. The child can bind to it but can't rename, edit or remove it. */
+	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
+	bool bIsInherited = false;
+
+	/* Path of the WidgetBlueprint that declares the ViewModel. */
+	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
+	FString DeclaringWidgetBlueprint;
 };
 
 /* Information about an existing MVVM View condition. */
@@ -241,6 +271,22 @@ struct FMVVMViewBindingDescription
 	/* Whether the binding is compiled (usable at runtime). If false it is editor-visible only. */
 	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
 	bool bCompile = false;
+
+	/* Whether the binding overrides the view's execution mode; see SetBindingExecutionMode. */
+	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
+	bool bOverrideExecutionMode = false;
+
+	/* The binding's execution mode when bOverrideExecutionMode is true; otherwise unused. */
+	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
+	EMVVMExecutionMode ExecutionMode = EMVVMExecutionMode::Immediate;
+
+	/* Whether a parent WidgetBlueprint declares the binding (see ListInheritedWidgetViewBindings). Inherited bindings are read-only in the child. */
+	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
+	bool bIsInherited = false;
+
+	/* Path of the WidgetBlueprint that declares the binding. Its paths are relative to that WidgetBlueprint, and edits go to it. */
+	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
+	FString DeclaringWidgetBlueprint;
 };
 
 /* Configuration of a WidgetBlueprint's MVVM View. */
@@ -344,11 +390,12 @@ struct FMVVMConversionOptionDescription
 	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
 	FString FunctionCategory;
 
-	/* Name of the parameter CreateViewBinding binds the source to when this option is passed as ConversionName. That is
-	   the first parameter that takes the source's type, which isn't always the value being converted: an int32 source has
-	   no implicit conversion to float, so on Conv_DoubleToText it binds to MinimumIntegralDigits and Value keeps its
-	   default. Empty for node-backed options (bIsFunction false), and for a function-backed one whose Name
-	   CreateViewBinding resolves to an earlier option of the same Name that is a node or doesn't take the source. */
+	/* Name of the parameter CreateViewBinding binds the source to when this option is passed as ConversionName: the first
+	   parameter without a default that takes the source, else the first parameter that takes it. A parameter of a type the
+	   source converts to only through a Blueprint autocast (e.g. an int32 source on a float or double parameter) is used
+	   after one that takes the source as is, so an int32 source binds to Conv_DoubleToText's Value. Empty for node-backed
+	   options (bIsFunction false), and for a function-backed one whose Name CreateViewBinding resolves to an earlier option
+	   of the same Name that is a node. */
 	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
 	FString ExpectedArgumentName;
 
@@ -482,6 +529,16 @@ public:
 	static TArray<UClass*> ListWidgetViewModels(UWidgetBlueprint* WidgetBlueprint);
 
 	/*
+	List the ViewModels a WidgetBlueprint can bind to: its own, then the ones its parent WidgetBlueprints declare. Unlike
+	ListWidgetViewModels, this includes inherited ViewModels and reports their names. Doesn't modify any WidgetBlueprint.
+
+	@param WidgetBlueprint - WidgetBlueprint to use
+	@return A description of each ViewModel, the WidgetBlueprint's own first, then the nearest parent's
+	*/
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Read"), Category = "MVVM")
+	static TArray<FMVVMViewModelDescription> ListWidgetViewModelsInHierarchy(UWidgetBlueprint* WidgetBlueprint);
+
+	/*
 	Adds a ViewModel to the WidgetBlueprint
 
 	@param WidgetBlueprint - Blueprint to use
@@ -499,6 +556,17 @@ public:
 	*/
 	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Read"), Category = "MVVM")
 	static TArray<FMVVMViewBindingDescription> ListWidgetViewBindings(UWidgetBlueprint* WidgetBlueprint);
+
+	/*
+	List the view bindings a WidgetBlueprint inherits from its parent WidgetBlueprints. ListWidgetViewBindings lists only
+	the WidgetBlueprint's own. Inherited bindings are read-only in the child: edit them on their DeclaringWidgetBlueprint,
+	whose widgets and ViewModels their paths refer to. Doesn't modify any WidgetBlueprint.
+
+	@param WidgetBlueprint - WidgetBlueprint to use
+	@return A description of every inherited binding, the nearest parent's first, each with bIsInherited set
+	*/
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Read"), Category = "MVVM")
+	static TArray<FMVVMViewBindingDescription> ListInheritedWidgetViewBindings(UWidgetBlueprint* WidgetBlueprint);
 
 	/*
 	Removes View Binding on the WidgetBlueprint
@@ -534,6 +602,71 @@ public:
 	static bool SetBindingMode(UWidgetBlueprint* WidgetBlueprint, const FGuid& BindingID, EMVVMBindingMode Mode);
 
 	/*
+	Duplicates an existing view binding as the editor's Duplicate does: the copy keeps the source, destination, mode and
+	conversion functions with their argument literals, paths and split pins, which recreating the binding from
+	ListWidgetViewBindings would lose. Then recompiles the WidgetBlueprint; a failed compile keeps the copy, use
+	CompileMVVMBlueprint to read the errors. Not supported during PIE.
+
+	@param WidgetBlueprint - WidgetBlueprint to use
+	@param BindingID - The guid of the binding to copy
+	@return the copy's guid, or an invalid guid if the binding wasn't found
+	*/
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
+	static FGuid DuplicateWidgetViewBinding(UWidgetBlueprint* WidgetBlueprint, const FGuid& BindingID);
+
+	/*
+	Overrides when an existing view binding runs (Immediate, Delayed, Tick or Auto) instead of the view's default, then
+	recompiles the WidgetBlueprint. Refused when the project's MVVM settings (AllowedExecutionMode) don't allow Mode, and
+	during PIE. ListWidgetViewBindings reports the override in bOverrideExecutionMode and ExecutionMode.
+
+	@param WidgetBlueprint - WidgetBlueprint to use
+	@param BindingID - The guid of the binding to change
+	@param Mode - Execution mode to use for this binding
+	@return true if the mode was applied
+	*/
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
+	static bool SetBindingExecutionMode(UWidgetBlueprint* WidgetBlueprint, const FGuid& BindingID, EMVVMExecutionMode Mode);
+
+	/*
+	Removes a binding's execution mode override, so it uses the view's default again, then recompiles the WidgetBlueprint.
+	Not supported during PIE.
+
+	@param WidgetBlueprint - WidgetBlueprint to use
+	@param BindingID - The guid of the binding to change
+	@return true if the binding was found
+	*/
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
+	static bool ResetBindingExecutionMode(UWidgetBlueprint* WidgetBlueprint, const FGuid& BindingID);
+
+	/*
+	Splits a struct input pin of a binding's conversion function into one pin per member (e.g. "InVector" into "InVector_X"
+	and "InVector_Y"), as the editor's Split Struct Pin does, so each member can take its own literal or path. Then recompiles
+	the WidgetBlueprint. Refused, naming the reason, when the pin can't be split (not a struct, bound to a path, already split).
+
+	@param WidgetBlueprint - WidgetBlueprint to use
+	@param BindingID - The guid of the binding
+	@param ArgumentName - ArgumentName from ListWidgetViewBindings
+	@param bSourceToDestination - True for the source-to-destination conversion, false for destination-to-source
+	*/
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
+	static void SplitConversionFunctionArgumentPin(UWidgetBlueprint* WidgetBlueprint, const FGuid& BindingID, const FString& ArgumentName, bool bSourceToDestination = true);
+
+	/*
+	Recombines a split struct input pin of a binding's conversion function into one input, then recompiles the WidgetBlueprint.
+	ArgumentName is any member of the split pin as ListWidgetViewBindings lists it, e.g. "InVector_X" to recombine "InVector".
+	Refused, naming the reason, when the pin isn't a member of a split pin.
+	*/
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
+	static void RecombineConversionFunctionArgumentPin(UWidgetBlueprint* WidgetBlueprint, const FGuid& BindingID, const FString& ArgumentName, bool bSourceToDestination = true);
+
+	/*
+	Removes an orphaned input of a binding's conversion function (bIsOrphaned in ListWidgetViewBindings: the function no
+	longer has that input), then recompiles the WidgetBlueprint. Refused, naming the reason, when the pin isn't orphaned.
+	*/
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
+	static void ResetOrphanedConversionFunctionArgumentPin(UWidgetBlueprint* WidgetBlueprint, const FGuid& BindingID, const FString& ArgumentName, bool bSourceToDestination = true);
+
+	/*
 	Sets a literal value on an input pin of a binding's conversion function, then recompiles the WidgetBlueprint.
 	A pin bound to a property path must be cleared first with ClearConversionFunctionArgumentPath. If the recompile fails
 	the value is kept; use CompileWidgetBlueprint to read the errors. Not supported during PIE.
@@ -541,7 +674,9 @@ public:
 	@param WidgetBlueprint - WidgetBlueprint to use
 	@param BindingID - The guid of the binding to change
 	@param ArgumentName - ArgumentName from ListWidgetViewBindings. Edits to split struct sub-pins (e.g. "InVector_X") may be lost on reload.
-	@param Value - "true"/"false" for bool, a decimal integer for int/int64, a number for float, any text for name/string (empty resets to default)
+	@param Value - "true"/"false" for bool, a decimal integer for byte/int/int64, a number for float, any text for name/string,
+		an enumerator name for an enum (e.g. "Hidden" or "ESlateVisibility::Hidden"; a refusal lists the valid ones), the text form
+		for a struct (e.g. "(X=192,Y=24)" for a Vector2D). Empty resets to default. Text, object and class pins can't be set.
 	@param bSourceToDestination - True for the source-to-destination conversion, false for destination-to-source
 	*/
 	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
@@ -549,8 +684,8 @@ public:
 
 	/*
 	Binds an input pin of a binding's conversion function to a property path, so the conversion function reads that property's
-	value, then recompiles the WidgetBlueprint. CreateViewBinding with a ConversionName feeds the source to the first input that
-	accepts the source's type (see CreateViewBinding); use this to feed the conversion function's other inputs, e.g. a second
+	value, then recompiles the WidgetBlueprint. CreateViewBinding with a ConversionName feeds the source to one input (see
+	CreateViewBinding); use this to feed the conversion function's other inputs, e.g. a second
 	ViewModel property. The binding updates when an input's path notifies: its deepest FieldNotify field and every field before it
 	(in VM.Child.Field, Child too) must be FieldNotify. Any other input doesn't start an update and is only read when one happens.
 	Refused, keeping the pin's current value or path, when the path's type doesn't fit the pin.
@@ -652,9 +787,11 @@ public:
 	/*
 	Creates a View Binding from the SourceProperty to the Destination property.
 	If ConversionName is given, that conversion function is used, even if the property types already match (e.g. to format a FText).
-	The source feeds the conversion function's first input, in parameter order, that accepts the source's type. That can be an
-	earlier input of a base class or of a type the source converts to, rather than the input of the exact type, so check with
-	ListWidgetViewBindings which ArgumentName holds the source before setting the other inputs with SetConversionFunctionArgumentPath
+	With ConversionName, the source feeds the conversion function's first input without a default that takes the source, else
+	its first input that takes it, as the Widget Blueprint editor connects them: an input the source converts to only through a
+	Blueprint autocast (e.g. an int32 source on a float input, as for Conv_DoubleToText's Value or Conv_SetScalarParameter's
+	Value) is used after one that takes it as is. Check with ListWidgetViewBindings or ListBindingConversionOptions'
+	ExpectedArgumentName which ArgumentName holds the source before setting the other inputs with SetConversionFunctionArgumentPath
 	or SetConversionFunctionArgumentLiteral. Only that input is tried: a later one that would take the source isn't.
 	Otherwise, if there is a type mismatch, an existing conversion function will try to be used. That inference needs a property
 	destination: a destination that is a setter function gets a conversion function only when ConversionName names it. If no
@@ -663,12 +800,12 @@ public:
 	created in, even when SetBindingMode is to make it OneWayToSource afterwards: for data that flows from DestinationPropertyPath
 	to SourcePropertyPath, swap the two paths (and their contexts) instead.
 
-	For a property destination the editor's UMVVMEditorSubsystem::TryAutoConvertBinding picks the conversion. With the project's
-	AllowedList conversion filter it doesn't find a conversion function whose input takes a base class of the source, because
+	Without ConversionName, the editor's UMVVMEditorSubsystem::TryAutoConvertBinding infers the conversion for a property
+	destination, with the MVVM runtime type rules only (no autocasts). With the project's AllowedList conversion filter it doesn't
+	find a conversion function whose input takes a base class of the source, because
 	UE::MVVM::ConversionFunctionLibrary::FCollection::GetFunctions tests the arguments against the source in the reverse
-	direction (an engine issue). Bind to the destination's setter instead (e.g. SetText), for which this tool tests the source
-	against the inputs itself. TryAutoConvertBinding also doesn't test a conversion node's result against a property
-	destination; this tool does for a setter.
+	direction (an engine issue); pass the conversion as ConversionName instead, for which this tool tests the source against the
+	inputs itself.
 
 	Property paths resolve against each segment's declared type, so a field that only exists on a subclass of an intermediate
 	object's declared type won't resolve. Bind to the intermediate object and cast inside a conversion function instead.
@@ -802,10 +939,41 @@ public:
 	@param WidgetBlueprint - WidgetBlueprint to use
 	@param Event - Event binding to change, from ListWidgetViewEventBindings
 	@param ArgumentName - ArgumentName from ListWidgetViewEventBindings
-	@param Value - Literal value (e.g. "true", "42", "0.5"); empty resets the pin to its default
+	@param Value - Literal value, in the forms SetConversionFunctionArgumentLiteral takes (e.g. "true", "42", "0.5", "Collapsed",
+		"(X=192,Y=24)"); empty resets the pin to its default
 	*/
 	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
 	static void SetEventBindingArgumentLiteral(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewEvent* Event, const FString& ArgumentName, const FString& Value);
+
+	/* SplitConversionFunctionArgumentPin for an input pin of an event binding (Event from ListWidgetViewEventBindings). */
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
+	static void SplitEventBindingArgumentPin(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewEvent* Event, const FString& ArgumentName);
+
+	/* RecombineConversionFunctionArgumentPin for an input pin of an event binding. */
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
+	static void RecombineEventBindingArgumentPin(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewEvent* Event, const FString& ArgumentName);
+
+	/* ResetOrphanedConversionFunctionArgumentPin for an input pin of an event binding. */
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
+	static void ResetOrphanedEventBindingArgumentPin(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewEvent* Event, const FString& ArgumentName);
+
+	/*
+	Removes an event binding (Event from ListWidgetViewEventBindings) from the WidgetBlueprint's view, then recompiles the
+	WidgetBlueprint. Not supported during PIE.
+	*/
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
+	static void RemoveViewEventBinding(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewEvent* Event);
+
+	/*
+	Compiles a Widget Blueprint or a ViewModel Blueprint and returns its compile errors and warnings, each prefixed with
+	"Error: " or "Warning: ". Use it after AddViewModelProperty, which doesn't compile the ViewModel, and to read the errors
+	of an edit whose recompile failed. Not supported during PIE.
+
+	@param Blueprint - Widget Blueprint, or Blueprint whose class derives from MVVMViewModelBase
+	@return the compile errors and warnings; empty when it compiled cleanly
+	*/
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
+	static TArray<FString> CompileMVVMBlueprint(UBlueprint* Blueprint);
 
 	/*
 	Binds an input pin of an event binding to a property path, so the event sends that property's value, then recompiles the

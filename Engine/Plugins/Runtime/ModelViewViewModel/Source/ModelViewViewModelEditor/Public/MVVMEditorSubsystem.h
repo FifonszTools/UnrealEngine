@@ -132,8 +132,9 @@ public:
 	UE_API void SetEventArgumentPath(UMVVMBlueprintViewEvent* Event, const FMVVMBlueprintPinId& PinId, const FMVVMBlueprintPropertyPath& PropertyPath) const;
 
 	/**
-	 * Sets the literal value of a bool, int, int64, float, name or string input pin of an event, as one undoable edit.
-	 * The value is validated by the K2 schema; an empty value resets the pin to its default. Does not recompile the blueprint.
+	 * Sets the literal value of a bool, byte, enum, int, int64, float, name, string or struct input pin of an event, as one
+	 * undoable edit. An enum takes an enumerator name, with or without its enum's qualifier; a struct takes its text form, e.g.
+	 * "(X=1,Y=2)". The value is validated by the K2 schema; an empty value resets the pin to its default. Does not recompile the blueprint.
 	 * @return true if the pin has the value, false with OutError set otherwise.
 	 */
 	UE_API bool SetEventArgumentLiteral(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewEvent* Event, const FString& PinName, const FString& Value, FText& OutError) const;
@@ -199,8 +200,10 @@ public:
 	UE_API UEdGraphPin* GetConversionFunctionArgumentPin(const UWidgetBlueprint* WidgetBlueprint, const FMVVMBlueprintViewBinding& Binding, const FMVVMBlueprintPinId& PinId, bool bSourceToDestination) const;
 
 	/**
-	 * Sets the literal value of a bool, int, int64, float, name or string input pin of a binding's conversion function, as one
-	 * undoable edit. The value is validated by the K2 schema; an empty value resets the pin to its default. Does not recompile the blueprint.
+	 * Sets the literal value of a bool, byte, enum, int, int64, float, name, string or struct input pin of a binding's
+	 * conversion function, as one undoable edit. An enum takes an enumerator name, with or without its enum's qualifier; a struct
+	 * takes its text form, e.g. "(X=1,Y=2)". The value is validated by the K2 schema; an empty value resets the pin to its default.
+	 * Does not recompile the blueprint.
 	 * @return true if the pin has the value, false with OutError set otherwise.
 	 */
 	UE_API bool SetConversionFunctionArgumentLiteral(UWidgetBlueprint* WidgetBlueprint, FGuid BindingId, const FString& PinName, const FString& Value, bool bSourceToDestination, FText& OutError) const;
