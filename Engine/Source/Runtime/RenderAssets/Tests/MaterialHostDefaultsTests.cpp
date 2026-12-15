@@ -7,7 +7,9 @@
 
 #if WITH_LOW_LEVEL_TESTS && UE_LLT_WITH_OWN_TEST_INITIALIZATION
 
+#include "Curves/CurveLinearColor.h"
 #include "Engine/Font.h"
+#include "Engine/Texture2D.h"
 #include "MaterialCacheDefinitions.h"
 #include "MaterialCachedData.h"
 #include "MaterialQualityLevel.h"
@@ -51,23 +53,6 @@ TEST_CASE("RenderAssets::MaterialHostDefaults::The hosts without Engine answer n
 	SECTION("Material host")
 	{
 		UE::Materials::IMaterialHost& Host = UE::Materials::GetMaterialHost();
-
-		// Even a real font is no font to a process without Engine.
-		CHECK(Host.CastToFont(Objects.Font.Get()) == nullptr);
-		CHECK(Host.CastToFont(&Material) == nullptr);
-		CHECK(Host.GetFontPageTexture(*Objects.Font, 0) == nullptr);
-
-#if WITH_EDITORONLY_DATA
-		// Curve soft pointers keep the path they were given, in both directions.
-		const FSoftObjectPath CurvePath(TEXT("/Game/MaterialHostDefaults/Curve.Curve"));
-		const FSoftObjectPath AtlasPath(TEXT("/Game/MaterialHostDefaults/Atlas.Atlas"));
-		const TSoftObjectPtr<UCurveLinearColor> Curve = Host.ToCurveLinearColorSoftPtr(TSoftObjectPtr<UObject>(CurvePath));
-		const TSoftObjectPtr<UCurveLinearColorAtlas> Atlas = Host.ToCurveLinearColorAtlasSoftPtr(TSoftObjectPtr<UObject>(AtlasPath));
-		CHECK(Curve.ToSoftObjectPath().ToString() == CurvePath.ToString());
-		CHECK(Atlas.ToSoftObjectPath().ToString() == AtlasPath.ToString());
-		CHECK(Host.FromCurveLinearColorSoftPtr(Curve).ToSoftObjectPath().ToString() == CurvePath.ToString());
-		CHECK(Host.FromCurveLinearColorAtlasSoftPtr(Atlas).ToSoftObjectPath().ToString() == AtlasPath.ToString());
-#endif
 
 		// The material cache has no tags and every field entry comes back zeroed.
 		const FGuid Tag = FGuid::NewGuid();
@@ -210,6 +195,47 @@ TEST_CASE("RenderAssets::MaterialHostDefaults::The hosts without Engine answer n
 		UE::Materials::SetMaterialEditorOnlyDataHost(nullptr);
 		CHECK(&UE::Materials::GetMaterialEditorOnlyDataHost() == &Host);
 	}
+#endif
+}
+
+TEST_CASE("RenderAssets::MaterialHostDefaults::Font and curve atlas parameters need no host", "[RenderAssets][MaterialHost]")
+{
+	FObjects Objects;
+	REQUIRE(Objects.Font);
+
+	// A font parameter's texture is the font's page; a font without that page has none.
+	CHECK(FMaterialParameterValue(Objects.Font.Get(), 0).AsTextureObject() == nullptr);
+	CHECK(FMaterialParameterValue(static_cast<UFont*>(nullptr), 0).AsTextureObject() == nullptr);
+	TStrongObjectPtr<UTexture2D> Page(NewObject<UTexture2D>(GetTransientPackage(), NAME_None, RF_Transient));
+	REQUIRE(Page);
+	Objects.Font->Textures.Add(Page.Get());
+	CHECK(FMaterialParameterValue(Objects.Font.Get(), 0).AsTextureObject() == Page.Get());
+	CHECK(FMaterialParameterValue(Objects.Font.Get(), 1).AsTextureObject() == nullptr);
+	CHECK(FMaterialParameterValue(Objects.Font.Get(), -1).AsTextureObject() == nullptr);
+
+#if WITH_EDITORONLY_DATA
+	// A scalar's curve and atlas keep their paths in the parameter metadata.
+	const FSoftObjectPath CurvePath(TEXT("/Game/MaterialHostDefaults/Curve.Curve"));
+	const FSoftObjectPath AtlasPath(TEXT("/Game/MaterialHostDefaults/Atlas.Atlas"));
+	FScalarParameterValue Scalar;
+	Scalar.AtlasData.bIsUsedAsAtlasPosition = true;
+	Scalar.AtlasData.Curve = TSoftObjectPtr<UObject>(CurvePath);
+	Scalar.AtlasData.Atlas = TSoftObjectPtr<UObject>(AtlasPath);
+	FMaterialParameterMetadata Meta;
+	Scalar.GetValue(Meta);
+	CHECK(Meta.bUsedAsAtlasPosition);
+	CHECK(Meta.ScalarCurve.ToSoftObjectPath().ToString() == CurvePath.ToString());
+	CHECK(Meta.ScalarAtlas.ToSoftObjectPath().ToString() == AtlasPath.ToString());
+
+	// A loaded curve is followed by reference, so the metadata has its current path after a rename.
+	TStrongObjectPtr<UCurveLinearColor> Curve(NewObject<UCurveLinearColor>(GetTransientPackage(), TEXT("MaterialHostDefaultsCurve"), RF_Transient));
+	REQUIRE(Curve);
+	Scalar.AtlasData.Curve = TSoftObjectPtr<UObject>(Curve.Get());
+	Curve->Rename(TEXT("MaterialHostDefaultsCurveRenamed"), nullptr, REN_DontCreateRedirectors | REN_NonTransactional);
+	FMaterialParameterMetadata RenamedMeta;
+	Scalar.GetValue(RenamedMeta);
+	CHECK(RenamedMeta.ScalarCurve.Get() == Curve.Get());
+	CHECK(RenamedMeta.ScalarCurve.ToSoftObjectPath().ToString() == FSoftObjectPath(Curve.Get()).ToString());
 #endif
 }
 

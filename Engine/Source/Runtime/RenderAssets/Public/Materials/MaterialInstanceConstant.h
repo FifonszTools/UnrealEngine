@@ -12,8 +12,6 @@
 
 #define UE_API RENDERASSETS_API
 
-class UPhysicalMaterialMask;
-
 /**
  * Material Instances may be used to change the appearance of a material without incurring an expensive recompilation of the material.
  * General modification of the material cannot be supported without recompilation, so the instances are limited to changing the values of

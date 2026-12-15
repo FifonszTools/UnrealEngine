@@ -50,6 +50,19 @@ namespace UE::MaterialInstance
 	};
 
 	UE_API EMIDRenderProxyCreationMode GetMIDRenderProxyCreationMode();
+
+	/** Narrows a soft pointer to T. A loaded object keeps its reference, so the result follows it if it was renamed. */
+	template <typename T>
+	TSoftObjectPtr<T> ToTypedSoftObjectPtr(const TSoftObjectPtr<UObject>& SoftPtr)
+	{
+		T* Loaded = Cast<T>(SoftPtr.Get());
+		return Loaded ? TSoftObjectPtr<T>(Loaded) : TSoftObjectPtr<T>(SoftPtr.ToSoftObjectPath());
+	}
+
+#if WITH_EDITOR
+	/** Sets each atlas-position scalar to its curve's row in the atlas on disk, loading the atlas and curve untracked. */
+	UE_API void UpdateAtlasPositionScalars(TArray<FScalarParameterValue>& ScalarParameterValues);
+#endif
 }
 
 /** Protects the members of a UMaterialInstanceConstant from re-entrance. */

@@ -3,14 +3,17 @@
 
 #include "MaterialCachedData.h"
 
+#include "Curves/CurveLinearColor.h"
+#include "Curves/CurveLinearColorAtlas.h"
+#include "Engine/Font.h"
 #include "Engine/Texture.h"
 #include "Engine/TextureCollection.h"
 #include "Engine/ToonProfile.h"
 #include "MaterialCache/MaterialCacheField.h"
 #include "MaterialQualityLevel.h"
 #include "Materials/IMaterialCompileHost.h"
-#include "Materials/IMaterialHost.h"
 #include "Materials/MaterialGrassDataProvider.h"
+#include "Materials/MaterialInstanceSupport.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
@@ -168,8 +171,8 @@ void FMaterialCachedExpressionData::FillParameterPropertiesByIndex(EMaterialPara
 				const TSoftObjectPtr<UObject>& Atlas = EditorOnlyData->ScalarCurveAtlasValues[ParameterIndex];
 				if (!Curve.IsNull() && !Atlas.IsNull())
 				{
-					OutResult.ScalarCurve = UE::Materials::GetMaterialHost().ToCurveLinearColorSoftPtr(Curve);
-					OutResult.ScalarAtlas = UE::Materials::GetMaterialHost().ToCurveLinearColorAtlasSoftPtr(Atlas);
+					OutResult.ScalarCurve = UE::MaterialInstance::ToTypedSoftObjectPtr<UCurveLinearColor>(Curve);
+					OutResult.ScalarAtlas = UE::MaterialInstance::ToTypedSoftObjectPtr<UCurveLinearColorAtlas>(Atlas);
 					OutResult.bUsedAsAtlasPosition = true;
 				}
 			}
@@ -237,7 +240,7 @@ void FMaterialCachedExpressionData::FillParameterValueByIndex(EMaterialParameter
 		OutResult.Value = MaterialCacheFieldValues[ParameterIndex].LoadSynchronous();
 		break;
 	case EMaterialParameterType::Font:
-		OutResult.Value = FMaterialParameterValue(UE::Materials::GetMaterialHost().CastToFont(FontValues[ParameterIndex].LoadSynchronous()), FontPageValues[ParameterIndex]);
+		OutResult.Value = FMaterialParameterValue(Cast<UFont>(FontValues[ParameterIndex].LoadSynchronous()), FontPageValues[ParameterIndex]);
 		break;
 	case EMaterialParameterType::StaticSwitch:
 		OutResult.Value = StaticSwitchValues[ParameterIndex];

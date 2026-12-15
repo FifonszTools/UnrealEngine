@@ -52,8 +52,6 @@ class FShaderPipelineType;
 class FShaderType;
 class FVertexFactoryType;
 class UMaterial;
-class UPhysicalMaterial;
-class UPhysicalMaterialMask;
 class USubsurfaceProfile;
 class USpecularProfile;
 class UNeuralProfile;

@@ -3,9 +3,10 @@
 
 #include "Materials/MaterialParameters.h"
 
+#include "Engine/Font.h"
 #include "Engine/Texture.h"
+#include "Engine/Texture2D.h"
 #include "Hash/xxhash.h"
-#include "Materials/IMaterialHost.h"
 #include "Serialization/ShaderKeyGenerator.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
 #include "UObject/Object.h"
@@ -68,9 +69,9 @@ UObject* FMaterialParameterValue::AsTextureObject() const
 	case EMaterialParameterType::RuntimeVirtualTexture: Result = RuntimeVirtualTexture; break;
 	case EMaterialParameterType::SparseVolumeTexture: Result = SparseVolumeTexture; break;
 	case EMaterialParameterType::Font:
-		if (Font.Value)
+		if (Font.Value && Font.Value->Textures.IsValidIndex(Font.Page))
 		{
-			Result = UE::Materials::GetMaterialHost().GetFontPageTexture(*Font.Value, Font.Page);
+			Result = Font.Value->Textures[Font.Page];
 		}
 		break;
 	default:

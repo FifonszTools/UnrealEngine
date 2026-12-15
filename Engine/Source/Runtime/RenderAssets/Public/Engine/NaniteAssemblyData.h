@@ -10,8 +10,6 @@
 
 #include "NaniteAssemblyData.generated.h"
 
-class UStaticMesh;
-
 /** A mapping of bone index and weight for bone attachment in Nanite Assemblies */
 USTRUCT(BlueprintType, ScriptPackage=Engine)
 struct FNaniteAssemblyBoneInfluence

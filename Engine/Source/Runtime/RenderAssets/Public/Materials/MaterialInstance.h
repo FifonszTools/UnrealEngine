@@ -20,7 +20,6 @@
 
 class ITargetPlatform;
 class UMaterialInstanceEditorOnlyData;
-class UPhysicalMaterial;
 class USubsurfaceProfile;
 class UTexture;
 class UTextureCollection;

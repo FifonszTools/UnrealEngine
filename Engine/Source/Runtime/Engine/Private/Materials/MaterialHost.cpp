@@ -8,8 +8,6 @@
 #include "Components/ComponentInterfaces.h"
 #include "Components/PrimitiveComponent.h"
 #include "ContentStreaming.h"
-#include "Curves/CurveLinearColor.h"
-#include "Curves/CurveLinearColorAtlas.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
 #include "Engine/NeuralProfile.h"
@@ -82,11 +80,9 @@
 #include "Editor/IEditorEngineProvider.h"
 #include "MaterialAsyncCacheTracker.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
-#include "Misc/PackageAccessTracking.h"
 #include "ObjectCacheEventSink.h"
 #include "Rendering/StaticLightingSystemInterface.h"
 #include "TextureCompiler.h"
-#include "UObject/ICookInfo.h"
 #endif
 
 extern TAutoConsoleVariable<int32> CVarStreamingUseMaterialData;
@@ -195,40 +191,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 		OutBorderSize = Resource.GetBorderSize();
 		OutSRGB = Resource.bSRGB;
 		OutSampler = Resource.SamplerStateRHI;
-	}
-
-	virtual UFont* CastToFont(UObject* Object) override
-	{
-		return Cast<UFont>(Object);
-	}
-
-#if WITH_EDITORONLY_DATA
-	virtual TSoftObjectPtr<UCurveLinearColor> ToCurveLinearColorSoftPtr(const TSoftObjectPtr<UObject>& SoftPtr) override
-	{
-		UCurveLinearColor* LoadedCurve = Cast<UCurveLinearColor>(SoftPtr.Get());
-		return LoadedCurve ? TSoftObjectPtr<UCurveLinearColor>(LoadedCurve) : TSoftObjectPtr<UCurveLinearColor>(SoftPtr.ToSoftObjectPath());
-	}
-
-	virtual TSoftObjectPtr<UCurveLinearColorAtlas> ToCurveLinearColorAtlasSoftPtr(const TSoftObjectPtr<UObject>& SoftPtr) override
-	{
-		UCurveLinearColorAtlas* LoadedAtlas = Cast<UCurveLinearColorAtlas>(SoftPtr.Get());
-		return LoadedAtlas ? TSoftObjectPtr<UCurveLinearColorAtlas>(LoadedAtlas) : TSoftObjectPtr<UCurveLinearColorAtlas>(SoftPtr.ToSoftObjectPath());
-	}
-
-	virtual TSoftObjectPtr<UObject> FromCurveLinearColorSoftPtr(const TSoftObjectPtr<UCurveLinearColor>& SoftPtr) override
-	{
-		return SoftPtr;
-	}
-
-	virtual TSoftObjectPtr<UObject> FromCurveLinearColorAtlasSoftPtr(const TSoftObjectPtr<UCurveLinearColorAtlas>& SoftPtr) override
-	{
-		return SoftPtr;
-	}
-#endif
-
-	virtual UTexture* GetFontPageTexture(const UFont& Font, int32 Page) override
-	{
-		return Font.Textures.IsValidIndex(Page) ? Font.Textures[Page].Get() : nullptr;
 	}
 
 	virtual FUintVector4 GetMaterialCacheTagUniformData(const FGuid& TagGuid) override
@@ -994,32 +956,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 		return OwningActor && OwningActor->IsRunningUserConstructionScript();
 	}
 
-	virtual void UpdateAtlasPositionScalars(TArray<FScalarParameterValue>& ScalarParameterValues) override
-	{
-		for (FScalarParameterValue& ScalarParam : ScalarParameterValues)
-		{
-			const FSoftObjectPath& AtlasPath = ScalarParam.AtlasData.Atlas.ToSoftObjectPath();
-			const FSoftObjectPath& CurvePath = ScalarParam.AtlasData.Curve.ToSoftObjectPath();
-			if (ScalarParam.AtlasData.bIsUsedAsAtlasPosition && !AtlasPath.IsNull() && !CurvePath.IsNull())
-			{
-				UE_COOK_DISABLE_PACKAGE_ACCESS_TRACKING_SCOPED();
-				FCookLoadScope EditorOnlyLoadScope(ECookLoadType::EditorOnly);
-				UCurveLinearColorAtlas* Atlas = Cast<UCurveLinearColorAtlas>(AtlasPath.TryLoad(nullptr, ELoadFlags(LOAD_NoWarn | LOAD_Quiet)));
-				UCurveLinearColor* Curve = Atlas ? Cast<UCurveLinearColor>(CurvePath.TryLoad(nullptr, ELoadFlags(LOAD_NoWarn | LOAD_Quiet))) : nullptr;
-				if (Curve && Atlas)
-				{
-					Curve->ConditionalPostLoad();
-					Atlas->ConditionalPostLoad();
-					int32 Index = INDEX_NONE;
-					if (Atlas->GetCurveIndex(Curve, Index))
-					{
-						ScalarParam.ParameterValue = (float)Index;
-					}
-				}
-			}
-		}
-	}
-
 	virtual void RecompileMaterialWithDependents(UMaterialInterface& Material) override
 	{
 		FMaterialUpdateContext UpdateContext;
@@ -1052,18 +988,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 		IEditorEngineProvider* EditorEngine = GetEditorEngineProvider();
 		return EditorEngine && EditorEngine->IsPlayingSessionInEditor();
 	}
-
-	virtual bool TryGetCurveAtlasIndex(UObject* AtlasObject, UObject* CurveObject, int32& OutIndex) override
-	{
-		UCurveLinearColorAtlas* Atlas = Cast<UCurveLinearColorAtlas>(AtlasObject);
-		UCurveLinearColor* Curve = Cast<UCurveLinearColor>(CurveObject);
-		if (Atlas && Curve)
-		{
-			return Atlas->GetCurveIndex(Curve, OutIndex);
-		}
-		return false;
-	}
-
 #endif
 } GEngineMaterialHost;
 

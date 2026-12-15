@@ -16,7 +16,6 @@
 #include "RHIDefinitions.h"
 #include "RHIFeatureLevel.h"
 #include "RHIShaderPlatform.h"
-#include "UObject/SoftObjectPtr.h"
 #include "VirtualTexturingFwd.h"
 
 #define UE_API RENDERASSETS_API
@@ -34,9 +33,6 @@ class FSceneView;
 class FString;
 class FVirtualTexture2DResource;
 class IAllocatedVirtualTexture;
-class UCurveLinearColor;
-class UCurveLinearColorAtlas;
-class UFont;
 class UMaterial;
 class UMaterialCacheField;
 class UMaterialInstance;
@@ -57,7 +53,6 @@ struct FMaterialParameterInfo;
 struct FMaterialParameterMetadata;
 struct FMemoryImageMaterialParameterInfo;
 struct FResourceSizeEx;
-struct FScalarParameterValue;
 
 namespace UE::MaterialInstance
 {
@@ -84,16 +79,6 @@ class IMaterialHost
 public:
 	// 1. Engine-owned Render Assets (SVT, VT2D, TextureCollection, MPC, MaterialCache)
 	virtual void GetVirtualTexture2DLayout(const FVirtualTexture2DResource& Resource, FVirtualTextureProducerHandle& OutProducer, uint32& OutTileSize, uint32& OutBorderSize, bool& OutSRGB, FRHISamplerState*& OutSampler) = 0;
-
-	virtual UFont* CastToFont(UObject* Object) = 0;
-#if WITH_EDITORONLY_DATA
-	virtual TSoftObjectPtr<UCurveLinearColor> ToCurveLinearColorSoftPtr(const TSoftObjectPtr<UObject>& SoftPtr) = 0;
-	virtual TSoftObjectPtr<UCurveLinearColorAtlas> ToCurveLinearColorAtlasSoftPtr(const TSoftObjectPtr<UObject>& SoftPtr) = 0;
-	virtual TSoftObjectPtr<UObject> FromCurveLinearColorSoftPtr(const TSoftObjectPtr<UCurveLinearColor>& SoftPtr) = 0;
-	virtual TSoftObjectPtr<UObject> FromCurveLinearColorAtlasSoftPtr(const TSoftObjectPtr<UCurveLinearColorAtlas>& SoftPtr) = 0;
-#endif
-
-	virtual UTexture* GetFontPageTexture(const UFont& Font, int32 Page) = 0;
 
 	virtual FUintVector4 GetMaterialCacheTagUniformData(const FGuid& TagGuid) = 0;
 	virtual FMaterialCacheTagBindingView GetMaterialCacheTagBindingData(const FGuid& TagGuid) = 0;
@@ -198,14 +183,12 @@ public:
 	virtual void FinishTextureCompilation(TArrayView<UTexture*> Textures) = 0;
 	virtual void SubmitRemainingJobsForWorld(UWorld* World, EMaterialShaderPrecompileMode CompileMode) = 0;
 	virtual bool IsRunningUserConstructionScript(const UObject& Outer) = 0;
-	virtual void UpdateAtlasPositionScalars(TArray<FScalarParameterValue>& ScalarParams) = 0;
 	virtual void RecompileMaterialWithDependents(UMaterialInterface& Material) = 0;
 	virtual void SwapEngineLayerParameterIndices(UMaterialInstance& Instance, int32 OriginalIndex, int32 NewIndex) = 0;
 	virtual void RemoveEngineLayerParameterIndex(UMaterialInstance& Instance, int32 Index) = 0;
 	virtual void RemapEngineLayerParameterIndices(UMaterialInstance& Instance, TArrayView<const int32> InRemapLayerIndices) = 0;
 	virtual void FixupLegacyFontParameterNames(UMaterialInstance& Instance) = 0;
 	virtual bool IsPlayingSessionInEditor() = 0;
-	virtual bool TryGetCurveAtlasIndex(UObject* AtlasObject, UObject* CurveObject, int32& OutIndex) = 0;
 #endif
 
 protected:

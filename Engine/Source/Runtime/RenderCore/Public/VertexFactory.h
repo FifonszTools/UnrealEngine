@@ -42,7 +42,6 @@ class FCbWriter;
 class FMaterial;
 class FMeshDrawSingleShaderBindings;
 class FMeshMaterialShader;
-class FPrimitiveSceneProxy;
 class FShaderParameterMap;
 struct FShaderCompilerEnvironment;
 struct FVertexFactoryShaderPermutationParameters;

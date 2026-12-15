@@ -16,7 +16,6 @@
 #include "RHI.h"
 #include "RHIStaticStates.h"
 #include "UObject/ObjectSaveContext.h"
-#include "UObject/SoftObjectPath.h"
 #include "UObject/UE5ReleaseStreamObjectVersion.h"
 #include "VirtualTexturing.h"
 #if WITH_EDITOR
@@ -37,16 +36,6 @@ static struct FDefaultMaterialHost final : IMaterialHost
 		OutSRGB = false;
 		OutSampler = nullptr;
 	}
-
-	virtual UFont* CastToFont(UObject*) override { return nullptr; }
-#if WITH_EDITORONLY_DATA
-	virtual TSoftObjectPtr<UCurveLinearColor> ToCurveLinearColorSoftPtr(const TSoftObjectPtr<UObject>& SoftPtr) override { return TSoftObjectPtr<UCurveLinearColor>(SoftPtr.ToSoftObjectPath()); }
-	virtual TSoftObjectPtr<UCurveLinearColorAtlas> ToCurveLinearColorAtlasSoftPtr(const TSoftObjectPtr<UObject>& SoftPtr) override { return TSoftObjectPtr<UCurveLinearColorAtlas>(SoftPtr.ToSoftObjectPath()); }
-	virtual TSoftObjectPtr<UObject> FromCurveLinearColorSoftPtr(const TSoftObjectPtr<UCurveLinearColor>& SoftPtr) override { return TSoftObjectPtr<UObject>(SoftPtr.ToSoftObjectPath()); }
-	virtual TSoftObjectPtr<UObject> FromCurveLinearColorAtlasSoftPtr(const TSoftObjectPtr<UCurveLinearColorAtlas>& SoftPtr) override { return TSoftObjectPtr<UObject>(SoftPtr.ToSoftObjectPath()); }
-#endif
-
-	virtual UTexture* GetFontPageTexture(const UFont&, int32) override { return nullptr; }
 
 	virtual FUintVector4 GetMaterialCacheTagUniformData(const FGuid&) override { return FUintVector4(ForceInitToZero); }
 	virtual FMaterialCacheTagBindingView GetMaterialCacheTagBindingData(const FGuid&) override { return FMaterialCacheTagBindingView(); }
@@ -158,14 +147,12 @@ static struct FDefaultMaterialHost final : IMaterialHost
 	virtual void FinishTextureCompilation(TArrayView<UTexture*>) override {}
 	virtual void SubmitRemainingJobsForWorld(UWorld*, EMaterialShaderPrecompileMode) override {}
 	virtual bool IsRunningUserConstructionScript(const UObject&) override { return false; }
-	virtual void UpdateAtlasPositionScalars(TArray<FScalarParameterValue>&) override {}
 	virtual void RecompileMaterialWithDependents(UMaterialInterface&) override {}
 	virtual void SwapEngineLayerParameterIndices(UMaterialInstance&, int32, int32) override {}
 	virtual void RemoveEngineLayerParameterIndex(UMaterialInstance&, int32) override {}
 	virtual void RemapEngineLayerParameterIndices(UMaterialInstance&, TArrayView<const int32>) override {}
 	virtual void FixupLegacyFontParameterNames(UMaterialInstance&) override {}
 	virtual bool IsPlayingSessionInEditor() override { return false; }
-	virtual bool TryGetCurveAtlasIndex(UObject*, UObject*, int32&) override { return false; }
 #endif
 } GDefaultMaterialHost;
 

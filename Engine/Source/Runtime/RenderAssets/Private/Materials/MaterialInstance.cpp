@@ -5,6 +5,8 @@
 
 #include "Async/SharedLock.h"
 #include "Async/UniqueLock.h"
+#include "Curves/CurveLinearColor.h"
+#include "Curves/CurveLinearColorAtlas.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "Engine/Texture.h"
 #include "HAL/LowLevelMemTracker.h"
@@ -52,7 +54,9 @@
 #include "Cooker/CookEvents.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Misc/DataValidation.h"
+#include "Misc/PackageAccessTracking.h"
 #include "UObject/AssetRegistryTagsContext.h"
+#include "UObject/ICookInfo.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialInstance)
@@ -77,11 +81,39 @@ void FScalarParameterValue::GetValue(FMaterialParameterMetadata& OutResult) cons
 	OutResult.Value = ParameterValue;
 #if WITH_EDITORONLY_DATA
 	OutResult.ExpressionGuid = ExpressionGUID;
-	OutResult.ScalarCurve = UE::Materials::GetMaterialHost().ToCurveLinearColorSoftPtr(AtlasData.Curve);
-	OutResult.ScalarAtlas = UE::Materials::GetMaterialHost().ToCurveLinearColorAtlasSoftPtr(AtlasData.Atlas);
+	OutResult.ScalarCurve = UE::MaterialInstance::ToTypedSoftObjectPtr<UCurveLinearColor>(AtlasData.Curve);
+	OutResult.ScalarAtlas = UE::MaterialInstance::ToTypedSoftObjectPtr<UCurveLinearColorAtlas>(AtlasData.Atlas);
 	OutResult.bUsedAsAtlasPosition = AtlasData.bIsUsedAsAtlasPosition;
 #endif // WITH_EDITORONLY_DATA
 }
+
+#if WITH_EDITOR
+void UE::MaterialInstance::UpdateAtlasPositionScalars(TArray<FScalarParameterValue>& ScalarParameterValues)
+{
+	for (FScalarParameterValue& ScalarParam : ScalarParameterValues)
+	{
+		const FSoftObjectPath& AtlasPath = ScalarParam.AtlasData.Atlas.ToSoftObjectPath();
+		const FSoftObjectPath& CurvePath = ScalarParam.AtlasData.Curve.ToSoftObjectPath();
+		if (ScalarParam.AtlasData.bIsUsedAsAtlasPosition && !AtlasPath.IsNull() && !CurvePath.IsNull())
+		{
+			UE_COOK_DISABLE_PACKAGE_ACCESS_TRACKING_SCOPED();
+			FCookLoadScope EditorOnlyLoadScope(ECookLoadType::EditorOnly);
+			UCurveLinearColorAtlas* Atlas = Cast<UCurveLinearColorAtlas>(AtlasPath.TryLoad(nullptr, ELoadFlags(LOAD_NoWarn | LOAD_Quiet)));
+			UCurveLinearColor* Curve = Atlas ? Cast<UCurveLinearColor>(CurvePath.TryLoad(nullptr, ELoadFlags(LOAD_NoWarn | LOAD_Quiet))) : nullptr;
+			if (Curve && Atlas)
+			{
+				Curve->ConditionalPostLoad();
+				Atlas->ConditionalPostLoad();
+				int32 Index = INDEX_NONE;
+				if (Atlas->GetCurveIndex(Curve, Index))
+				{
+					ScalarParam.ParameterValue = (float)Index;
+				}
+			}
+		}
+	}
+}
+#endif // WITH_EDITOR
 
 extern TAutoConsoleVariable<bool> CVarMaterialAutoEnableNaniteAssemblyUsage;
 
@@ -4117,7 +4149,7 @@ void UMaterialInstance::PostLoad()
 
 #if WITH_EDITOR
 	//recalculate any scalar params based on a curve position in an atlas in case the atlas changed
-	UE::Materials::GetMaterialHost().UpdateAtlasPositionScalars(ScalarParameterValues);
+	UE::MaterialInstance::UpdateAtlasPositionScalars(ScalarParameterValues);
 #endif // WITH_EDITOR
 
 	if (FApp::CanEverRender())
@@ -4764,8 +4796,8 @@ void UMaterialInstance::AddParameterValueInternal(const FMaterialParameterInfo& 
 		if (bUseAtlas)
 		{
 			AtlasData.bIsUsedAsAtlasPosition = Meta.bUsedAsAtlasPosition;
-			AtlasData.Atlas = UE::Materials::GetMaterialHost().FromCurveLinearColorAtlasSoftPtr(Meta.ScalarAtlas);
-			AtlasData.Curve = UE::Materials::GetMaterialHost().FromCurveLinearColorSoftPtr(Meta.ScalarCurve);
+			AtlasData.Atlas = Meta.ScalarAtlas;
+			AtlasData.Curve = Meta.ScalarCurve;
 		}
 #endif // WITH_EDITORONLY_DATA
 		ScalarParameterValues.Emplace(ParameterInfo, Value.AsScalar(), AtlasData);
@@ -4799,8 +4831,8 @@ void UMaterialInstance::SetParameterValueInternal(const FMaterialParameterInfo& 
 		if (bUseAtlas)
 		{
 			AtlasData.bIsUsedAsAtlasPosition = Meta.bUsedAsAtlasPosition;
-			AtlasData.Atlas = UE::Materials::GetMaterialHost().FromCurveLinearColorAtlasSoftPtr(Meta.ScalarAtlas);
-			AtlasData.Curve = UE::Materials::GetMaterialHost().FromCurveLinearColorSoftPtr(Meta.ScalarCurve);
+			AtlasData.Atlas = Meta.ScalarAtlas;
+			AtlasData.Curve = Meta.ScalarCurve;
 		}
 #endif // WITH_EDITORONLY_DATA
 		SetScalarParameterValueInternal(ParameterInfo, Value.AsScalar(), bUseAtlas, AtlasData);
@@ -4910,8 +4942,10 @@ void UMaterialInstance::SetScalarParameterValueInternal(const FMaterialParameter
 	if (bUseAtlas)
 	{
 #if WITH_EDITOR
+		UCurveLinearColorAtlas* Atlas = Cast<UCurveLinearColorAtlas>(AtlasData.Atlas.Get());
+		UCurveLinearColor* Curve = Cast<UCurveLinearColor>(AtlasData.Curve.Get());
 		int32 Index = INDEX_NONE;
-		if (UE::Materials::GetMaterialHost().TryGetCurveAtlasIndex(AtlasData.Atlas.Get(), AtlasData.Curve.Get(), Index))
+		if (Atlas && Curve && Atlas->GetCurveIndex(Curve, Index))
 		{
 			ValueToSet = (float)Index;
 		}

@@ -31,8 +31,6 @@ class ITargetPlatform;
 class UMaterialEditorOnlyData;
 class UMaterialExpression;
 class UMaterialFunctionInterface;
-class UPhysicalMaterial;
-class UPhysicalMaterialMask;
 class USubsurfaceProfile;
 class USpecularProfile;
 class UToonProfile;

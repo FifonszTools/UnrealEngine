@@ -11,12 +11,12 @@
 #include "HAL/FileManager.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
-#include "Materials/IMaterialHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialInstanceSupport.h"
 #include "Materials/MaterialInstanceUpdateParameterSet.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/CoreMisc.h"
@@ -112,7 +112,7 @@ bool FMaterialParameterCurveAtlasPositionIndependentOfAtlasLoadStateTest::RunTes
 	Parameter.AtlasData.bIsUsedAsAtlasPosition = true;
 	Parameter.AtlasData.Atlas = TSoftObjectPtr<UObject>(FSoftObjectPath(AtlasPath));
 	Parameter.AtlasData.Curve = TSoftObjectPtr<UObject>(FSoftObjectPath(PackageName + TEXT(".SecondCurve")));
-	UE::Materials::GetMaterialHost().UpdateAtlasPositionScalars(ScalarParameterValues);
+	UE::MaterialInstance::UpdateAtlasPositionScalars(ScalarParameterValues);
 
 	UTEST_EQUAL(TEXT("The atlas position is the curve's row in the atlas on disk"), ScalarParameterValues[0].ParameterValue, 1.0f);
 	return true;
