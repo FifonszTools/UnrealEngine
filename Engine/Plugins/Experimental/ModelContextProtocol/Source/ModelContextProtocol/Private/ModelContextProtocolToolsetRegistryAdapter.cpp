@@ -27,6 +27,7 @@
 #include "Tasks/Task.h"
 #include "ToolsetRegistry/ToolAccessMode.h"
 #include "ToolsetRegistry/ToolCallContext.h"
+#include "ToolsetRegistry/ToolCallRecorder.h"
 #include "ToolsetRegistry/Toolset.h"
 #include "ToolsetRegistry/ToolsetImage.h"
 #include "ToolsetRegistry/ToolsetRegistry.h"
@@ -37,6 +38,10 @@ namespace UE::ModelContextProtocol::Private
 	{
 		return UE::ToolsetRegistry::FToolsetRegistry::Get();
 	}
+
+	// MCP clients name no conversation, so every MCP tool call records into this one, which no
+	// AI Assistant conversation id can collide with.
+	const TCHAR* const AgentUndoConversationId = TEXT("mcp");
 
 	// Whether this server offers `Toolset` to its clients at all. Some toolsets answer only for the host that dispatched the call, reached through the id of the call that invoked them; our clients dispatch calls of their own carrying no such id, so every tool in one of those could only refuse. Those are left out of registration, of `list_toolsets`, of `describe_toolsets`, and of `describe_tools`, rather than offered as tools that cannot work.
 	bool IsOfferedToClients(const UE::ToolsetRegistry::FToolset& Toolset)
@@ -437,6 +442,19 @@ FToolsetRegistryToolAdapter::FToolsetRegistryToolAdapter(const FString& InToolNa
 {
 }
 
+FToolsetRegistryToolAdapter::~FToolsetRegistryToolAdapter()
+{
+	if (Recordings.IsEmpty() || IsInGameThread())
+	{
+		return;
+	}
+	// Destroying an open recording discards it, which only the game thread may do.
+	AsyncTask(ENamedThreads::GameThread, [OpenRecordings = MoveTemp(Recordings)]() mutable
+	{
+		OpenRecordings.Reset();
+	});
+}
+
 void FToolsetRegistryToolAdapter::RunAsync(const FModelContextProtocolToolRequestId& RequestId, const TSharedPtr<FJsonObject>& Params, const FResultCallback& OnComplete)
 {
 	RunAsync(RequestId, Params, FModelContextProtocolToolCallContext{}, OnComplete);
@@ -486,6 +504,18 @@ void FToolsetRegistryToolAdapter::RunAsync(const FModelContextProtocolToolReques
 	{
 		Context.Attribution = *CallContext.Attribution;
 	}
+	const TSharedPtr<UE::ToolsetRegistry::IToolCallRecorder> Recorder =
+		ToolsetRegistry->GetToolCallRecorder();
+	if (Recorder)
+	{
+		TUniquePtr<UE::ToolsetRegistry::IToolCallRecording> Recording = Recorder->BeginRecording(
+			UE::ModelContextProtocol::Private::AgentUndoConversationId, ToolName);
+		if (Recording)
+		{
+			Context.CaptureBuffer = Recording->GetCaptureBuffer();
+			Recordings.Add(RequestId, MoveTemp(Recording));
+		}
+	}
 	const TWeakPtr<FToolsetRegistryToolAdapter> WeakThis = StaticCastSharedRef<FToolsetRegistryToolAdapter>(AsShared());
 	ToolsetRegistry->ExecuteTool(DescriptorResult.GetValue(), ArgumentsJson, MoveTemp(Context)).Then([WeakThis, RequestId, OnComplete, ToolNameCopy = ToolName, OutputSchemaCopy = ToolsetOutputSchema, Version = CallContext.Version](TFuture<TValueOrError<FString, FString>> Future)
 	{
@@ -496,6 +526,15 @@ void FToolsetRegistryToolAdapter::RunAsync(const FModelContextProtocolToolReques
 			if (const TSharedPtr<FToolsetRegistryToolAdapter> Adapter = WeakThis.Pin())
 			{
 				Adapter->CancellationSources.Remove(RequestId);
+				// Discarded whatever the outcome. Nothing undoes the "mcp" conversation, and a
+				// kept entry would spend the recorder's queue budget, which evicts the oldest
+				// entries of every conversation. Discarding still keeps the call's edits out of
+				// the user's undo and stops an AI Assistant rollback from overwriting them.
+				TUniquePtr<UE::ToolsetRegistry::IToolCallRecording> Recording;
+				if (Adapter->Recordings.RemoveAndCopyValue(RequestId, Recording) && Recording)
+				{
+					Recording->Discard();
+				}
 			}
 			OnComplete(ToolResult);
 		};

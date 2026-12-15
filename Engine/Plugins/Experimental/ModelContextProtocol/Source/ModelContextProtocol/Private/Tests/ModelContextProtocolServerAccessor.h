@@ -89,6 +89,11 @@ namespace UE::ModelContextProtocol
 		// The DELETE handler's own HTTP response is discarded; per-request cancellation writes still reach the stored callbacks.
 		static MODELCONTEXTPROTOCOL_API void ProcessDeleteRequestForSession(FModelContextProtocolServer& Server, const FString& SessionId);
 
+		// Makes the adapter the server registers for one ToolsetRegistry tool, unregistered, so a
+		// test can run calls through it and control when it goes away.
+		static MODELCONTEXTPROTOCOL_API TSharedRef<IModelContextProtocolTool>
+			MakeToolsetToolAdapter(const FString& QualifiedToolName);
+
 		// Drive Server.Stop(); exposed only to keep the privates-touching test surface on one entry point.
 		static MODELCONTEXTPROTOCOL_API void StopServer(FModelContextProtocolServer& Server);
 

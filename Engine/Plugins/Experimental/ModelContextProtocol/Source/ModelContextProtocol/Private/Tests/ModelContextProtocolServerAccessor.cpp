@@ -10,6 +10,7 @@
 #include "ModelContextProtocol.h"
 #include "ModelContextProtocolServer.h"
 #include "ModelContextProtocolSession.h"
+#include "ModelContextProtocolToolsetRegistryAdapter.h"
 
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -159,6 +160,12 @@ namespace UE::ModelContextProtocol
 		FHttpResultCallback NoOp = [](TUniquePtr<FHttpServerResponse>&&) {};
 
 		Server.ProcessDeleteRequest(Request, NoOp);
+	}
+
+	TSharedRef<IModelContextProtocolTool> FServerAccessor::MakeToolsetToolAdapter(
+		const FString& QualifiedToolName)
+	{
+		return MakeShared<FToolsetRegistryToolAdapter>(QualifiedToolName, FString(), nullptr);
 	}
 
 	void FServerAccessor::StopServer(FModelContextProtocolServer& Server)

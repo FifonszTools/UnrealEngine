@@ -53,6 +53,7 @@ public class ModelContextProtocolEditorTests : ModuleRules
 			PrivateDependencyModuleNames.AddRange(
 				new string[]
 				{
+					"AsyncFunctionResult",
 					"UnrealEd",
 					"Slate",
 					"SlateCore",

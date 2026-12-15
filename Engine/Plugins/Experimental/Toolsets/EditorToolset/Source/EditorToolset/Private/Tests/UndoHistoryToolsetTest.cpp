@@ -59,6 +59,30 @@ END_DEFINE_SPEC(FUndoHistoryToolsetSpec)
 
 void FUndoHistoryToolsetSpec::Define()
 {
+	Describe(TEXT("AIAccessMode"), [this]()
+	{
+		It(TEXT("marks every tool as only reading, so agent undo skips its calls"), [this]()
+		{
+			const TCHAR* const ToolNames[] = {
+				TEXT("GetRecentTransactions"),
+				TEXT("SearchTransactions"),
+				TEXT("GetTransactionRecencyIndex"),
+				TEXT("GetTransactionDetails"),
+			};
+			for (const TCHAR* ToolName : ToolNames)
+			{
+				const UFunction* Function =
+					UUndoHistoryToolset::StaticClass()->FindFunctionByName(ToolName);
+				if (!TestNotNull(ToolName, Function))
+				{
+					continue;
+				}
+				TestEqual(ToolName, Function->GetMetaData(TEXT("AIAccessMode")),
+					FString(TEXT("Read")));
+			}
+		});
+	});
+
 	Describe(TEXT("GetRecentTransactions"), [this]()
 	{
 		It(TEXT("returns the newest transaction first"), [this]()

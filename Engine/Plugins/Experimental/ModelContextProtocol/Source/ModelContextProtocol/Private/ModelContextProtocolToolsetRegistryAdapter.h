@@ -8,8 +8,10 @@
 #include "ModelContextProtocolToolResults.h"
 #include "Containers/ArrayView.h"
 #include "Containers/Map.h"
+#include "Templates/UniquePtr.h"
 
 namespace UE::ToolsetRegistry { struct FToolDescriptor; struct FToolsetJsonSchema; }
+namespace UE::ToolsetRegistry { class IToolCallRecording; }
 namespace UE::Tasks { class FCancellationToken; }
 
 namespace UE::ModelContextProtocol::Private
@@ -24,6 +26,7 @@ namespace UE::ModelContextProtocol::Private
 struct FToolsetRegistryToolAdapter : IModelContextProtocolTool
 {
 	FToolsetRegistryToolAdapter(const FString& InToolName, const FString& InDescription, TSharedPtr<FJsonObject> InInputSchema, TSharedPtr<FJsonObject> InOutputSchema = nullptr, TSharedPtr<FJsonObject> InAnnotations = nullptr, bool bPublishOutputSchema = true);
+	virtual ~FToolsetRegistryToolAdapter() override;
 
 	virtual FString GetName() const override { return ToolName; }
 	virtual FString GetDescription() const override { return Description; }
@@ -44,6 +47,13 @@ private:
 	TSharedPtr<FJsonObject> McpOutputSchema;
 	TSharedPtr<FJsonObject> Annotations;
 	TMap<FModelContextProtocolToolRequestId, TSharedPtr<UE::Tasks::FCancellationToken>> CancellationSources;
+
+	/**
+	 * Agent undo recordings of the calls still running, kept when each call completes. Recordings
+	 * are only created, kept or destroyed on the game thread.
+	 */
+	TMap<FModelContextProtocolToolRequestId, TUniquePtr<UE::ToolsetRegistry::IToolCallRecording>>
+		Recordings;
 };
 
 /**

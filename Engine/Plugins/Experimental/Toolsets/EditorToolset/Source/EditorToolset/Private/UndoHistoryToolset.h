@@ -156,7 +156,7 @@ public:
 	 *   through the history; must not be negative. 0 starts at the most recent.
 	 * @return Up to Count transactions, newest first.
 	 */
-	UFUNCTION(meta = (AICallable), Category = "UndoHistory")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Read"), Category = "UndoHistory")
 	static TArray<FUndoHistoryTransaction> GetRecentTransactions(int32 Count = 15, int32 Offset = 0);
 
 	/**
@@ -170,7 +170,7 @@ public:
 	 *   results; must not be negative. 0 starts at the closest match.
 	 * @return Up to Count matching transactions, closest match first, ties broken by recency.
 	 */
-	UFUNCTION(meta = (AICallable), Category = "UndoHistory")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Read"), Category = "UndoHistory")
 	static TArray<FUndoHistoryTransactionMatch> SearchTransactions(const FString& Query, int32 Count = 15, int32 Offset = 0);
 
 	/**
@@ -180,7 +180,7 @@ public:
 	 * @return The newest-first index, or INDEX_NONE (-1) when no transaction with that id is in the
 	 *   undo buffer.
 	 */
-	UFUNCTION(meta = (AICallable), Category = "UndoHistory")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Read"), Category = "UndoHistory")
 	static int32 GetTransactionRecencyIndex(const FGuid& TransactionId);
 
 	/**
@@ -191,7 +191,7 @@ public:
 	 *   value to see more, or 0 to fetch only the count.
 	 * @return Details for that transaction.
 	 */
-	UFUNCTION(meta = (AICallable), Category = "UndoHistory")
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Read"), Category = "UndoHistory")
 	static FUndoHistoryTransactionDetails GetTransactionDetails(const FGuid& TransactionId, int32 MaxObjects = 25);
 
 	//~ Begin UToolsetDefinition Interface
