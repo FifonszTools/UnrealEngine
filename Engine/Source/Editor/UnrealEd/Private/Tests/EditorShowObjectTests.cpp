@@ -5,7 +5,9 @@
 
 #if WITH_AUTOMATION_TESTS
 
+#include "AssetDefinitionRegistry.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetToolsModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "ContentBrowserModule.h"
 #include "Containers/Ticker.h"
@@ -83,6 +85,16 @@ namespace UE::Editor::Tests
 		{
 			return !GIsBuildMachine && FApp::CanEverRender();
 		}
+
+		// The folders whose assets can be edited. A test denies one under PermissionOwner, and removes it again, to
+		// stand in for content that can't be edited, such as cooked content.
+		static FPathPermissionList& GetWritableFolders()
+		{
+			// Loaded by name, since UnrealEd doesn't link AssetTools.
+			return *FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools")).Get().GetWritableFolderPermissionList();
+		}
+
+		const FName PermissionOwner = TEXT("EditorShowObjectSpec");
 
 		// The Content Browser applies a sync's selection on a later tick, so this polls for it, then calls Done.
 		void TestSelectedInContentBrowser(const FAssetData& Asset, const FDoneDelegate& Done)
@@ -371,6 +383,195 @@ namespace UE::Editor::Tests
 				TestTrue(TEXT("revealed"), RevealObjectInContentBrowser(FSoftObjectPath(FSoftObjectPath(Curve).GetAssetPath(), TEXT("Missing"))));
 				TestNull(TEXT("no editor opened"), Subsystem->FindEditorForAsset(Curve, false));
 				TestSelectedInContentBrowser(FAssetData(Curve), Done);
+			});
+		});
+
+		Describe(TEXT("OpenObjectEditor"), [this]()
+		{
+			It(TEXT("fails for a path with no asset and for a native class"), [this]()
+			{
+				FString FailureReason;
+				TestFalse(TEXT("no asset"), OpenObjectEditor(FSoftObjectPath(TEXT("/Game/EditorShowObjectTests/Missing.Missing")), &FailureReason));
+				TestEqual(TEXT("no asset reason"), FailureReason, FString(TEXT("Asset not found at path: /Game/EditorShowObjectTests/Missing.Missing")));
+				TestFalse(TEXT("native class"), OpenObjectEditor(FSoftObjectPath(AActor::StaticClass()), &FailureReason));
+				TestEqual(TEXT("native class reason"), FailureReason, FString(TEXT("/Script/Engine.Actor is part of a native class, which has no editor.")));
+			});
+
+			It(TEXT("opens the editor of an asset that ShowObject only reveals"), [this]()
+			{
+				if (!CanShowEditorUI())
+				{
+					AddInfo(TEXT("Skipping: opening requires an active editor UI."));
+					return;
+				}
+				UAssetEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+				UCurveFloat* Curve = CreateFixtureAsset();
+				ON_SCOPE_EXIT { Subsystem->CloseAllEditorsForAsset(Curve); };
+
+				FString FailureReason;
+				TestTrue(TEXT("opened"), OpenObjectEditor(FSoftObjectPath(Curve), &FailureReason));
+				TestEqual(TEXT("reason"), FailureReason, FString());
+				const IAssetEditorInstance* Editor = Subsystem->FindEditorForAsset(Curve, false);
+				if (TestNotNull(TEXT("editor opened"), Editor))
+				{
+					TestTrue(TEXT("opened to edit"), Editor->GetOpenMethod() == EAssetOpenMethod::Edit);
+				}
+			});
+
+			It(TEXT("opens read-only an asset that can't be edited and whose type can be viewed"), [this]()
+			{
+				if (!CanShowEditorUI())
+				{
+					AddInfo(TEXT("Skipping: opening requires an active editor UI."));
+					return;
+				}
+				UAssetEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+				UObject* Texture = FSoftObjectPath(TEXT("/Engine/EngineResources/DefaultTexture.DefaultTexture")).TryLoad();
+				if (!TestNotNull(TEXT("texture"), Texture))
+				{
+					return;
+				}
+				// The editor a user has open for the shared texture would be focused, and must not be closed.
+				if (Subsystem->FindEditorForAsset(Texture, /*bFocusIfOpen=*/false))
+				{
+					AddInfo(TEXT("Skipping: an editor is already open for the texture."));
+					return;
+				}
+				const FString TexturePackage = Texture->GetPackage()->GetName();
+				GetWritableFolders().AddDenyListItem(PermissionOwner, TexturePackage);
+				ON_SCOPE_EXIT
+				{
+					Subsystem->CloseAllEditorsForAsset(Texture);
+					GetWritableFolders().RemoveDenyListItem(PermissionOwner, TexturePackage);
+				};
+
+				TestTrue(TEXT("opened"), OpenObjectEditor(FSoftObjectPath(Texture)));
+				const IAssetEditorInstance* Editor = Subsystem->FindEditorForAsset(Texture, false);
+				if (TestNotNull(TEXT("editor opened"), Editor))
+				{
+					TestTrue(TEXT("opened read-only"), Editor->GetOpenMethod() == EAssetOpenMethod::View);
+				}
+			});
+
+			LatentIt(TEXT("reveals in the Content Browser an asset that can't be edited and whose type can't be viewed"), FTimespan::FromSeconds(10.0), [this](const FDoneDelegate& Done)
+			{
+				if (!CanShowEditorUI())
+				{
+					AddInfo(TEXT("Skipping: opening requires an active editor UI."));
+					Done.Execute();
+					return;
+				}
+				UAssetEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+				UCurveFloat* Curve = CreateFixtureAsset();
+				GetWritableFolders().AddDenyListItem(PermissionOwner, Sandbox->Folder());
+				ON_SCOPE_EXIT
+				{
+					Subsystem->CloseAllEditorsForAsset(Curve);
+					GetWritableFolders().RemoveDenyListItem(PermissionOwner, Sandbox->Folder());
+				};
+
+				TestTrue(TEXT("revealed"), OpenObjectEditor(FSoftObjectPath(Curve)));
+				TestNull(TEXT("no editor opened"), Subsystem->FindEditorForAsset(Curve, false));
+				TestSelectedInContentBrowser(FAssetData(Curve), Done);
+			});
+
+			It(TEXT("opens the asset's editor and fails when the subobject is not in it"), [this]()
+			{
+				if (!CanShowEditorUI())
+				{
+					AddInfo(TEXT("Skipping: opening requires an active editor UI."));
+					return;
+				}
+				UAssetEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+				UCurveFloat* Curve = CreateFixtureAsset();
+				ON_SCOPE_EXIT { Subsystem->CloseAllEditorsForAsset(Curve); };
+				const FSoftObjectPath MissingSubobject(FSoftObjectPath(Curve).GetAssetPath(), TEXT("Missing"));
+
+				FString FailureReason;
+				TestFalse(TEXT("opened"), OpenObjectEditor(MissingSubobject, &FailureReason));
+				TestEqual(TEXT("reason"), FailureReason, TEXT("Subobject not found, so only its asset is open: ") + MissingSubobject.ToString());
+				TestNotNull(TEXT("editor opened"), Subsystem->FindEditorForAsset(Curve, false));
+			});
+
+			It(TEXT("opens a Blueprint's editor for a link to its class default object"), [this]()
+			{
+				if (!CanShowEditorUI())
+				{
+					AddInfo(TEXT("Skipping: opening requires an active editor UI."));
+					return;
+				}
+				UAssetEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+				UBlueprint* Blueprint = CreateFixtureBlueprint();
+				if (!TestNotNull(TEXT("Blueprint"), Blueprint) || !Blueprint
+					|| !TestNotNull(TEXT("generated class"), Blueprint->GeneratedClass.Get()))
+				{
+					return;
+				}
+				ON_SCOPE_EXIT { Subsystem->CloseAllEditorsForAsset(Blueprint); };
+
+				TestTrue(TEXT("opened"), OpenObjectEditor(FSoftObjectPath(Blueprint->GeneratedClass->GetDefaultObject())));
+				TestNotNull(TEXT("editor opened"), Subsystem->FindEditorForAsset(Blueprint, false));
+			});
+
+			LatentIt(TEXT("reveals a map in the Content Browser for a link to it, without loading it"), FTimespan::FromSeconds(10.0), [this](const FDoneDelegate& Done)
+			{
+				if (!CanShowEditorUI())
+				{
+					AddInfo(TEXT("Skipping: revealing requires an active editor UI."));
+					Done.Execute();
+					return;
+				}
+				const FSoftObjectPath MapPath(TEXT("/Engine/Maps/Templates/Template_Default.Template_Default"));
+				const FAssetData MapData = IAssetRegistry::GetChecked().GetAssetByObjectPath(MapPath);
+				if (!TestTrue(TEXT("map in registry"), MapData.IsValid()))
+				{
+					Done.Execute();
+					return;
+				}
+				const UWorld* EditorWorld = GEditor->GetEditorWorldContext().World();
+				const bool bMapWasLoaded = FindObject<UObject>(nullptr, *MapPath.ToString()) != nullptr;
+				// An earlier test can leave the map selected, which would pass the selection check without a reveal.
+				GEditor->SyncBrowserToObject(FAssetData(CreateFixtureAsset()));
+
+				TestTrue(TEXT("revealed"), OpenObjectEditor(MapPath));
+				if (!bMapWasLoaded)
+				{
+					TestNull(TEXT("map still not loaded"), FindObject<UObject>(nullptr, *MapPath.ToString()));
+				}
+				TestTrue(TEXT("editor world unchanged"), GEditor->GetEditorWorldContext().World() == EditorWorld);
+				TestSelectedInContentBrowser(MapData, Done);
+			});
+		});
+
+		Describe(TEXT("GetObjectEditorName"), [this]()
+		{
+			It(TEXT("names an asset's type as its asset definition does"), [this]()
+			{
+				const FSoftObjectPath MaterialPath(TEXT("/Engine/EngineMaterials/WorldGridMaterial.WorldGridMaterial"));
+				const FAssetData MaterialData = IAssetRegistry::GetChecked().GetAssetByObjectPath(MaterialPath);
+				const UAssetDefinition* Definition = UAssetDefinitionRegistry::Get()->GetAssetDefinitionForAsset(MaterialData);
+				if (!TestNotNull(TEXT("material definition"), Definition))
+				{
+					return;
+				}
+
+				const TOptional<FText> Name = GetObjectEditorName(MaterialPath);
+				if (TestTrue(TEXT("named"), Name.IsSet()))
+				{
+					TestEqual(TEXT("name"), Name->ToString(), Definition->GetAssetDisplayName().ToString());
+					TestFalse(TEXT("name not empty"), Name->IsEmpty());
+				}
+			});
+
+			It(TEXT("is unset for a map, for a path with no asset and for a native class"), [this]()
+			{
+				const FSoftObjectPath MapPath(TEXT("/Engine/Maps/Templates/Template_Default.Template_Default"));
+				if (TestTrue(TEXT("map in registry"), IAssetRegistry::GetChecked().GetAssetByObjectPath(MapPath).IsValid()))
+				{
+					TestFalse(TEXT("map"), GetObjectEditorName(MapPath).IsSet());
+				}
+				TestFalse(TEXT("no asset"), GetObjectEditorName(FSoftObjectPath(TEXT("/Game/EditorShowObjectTests/Missing.Missing"))).IsSet());
+				TestFalse(TEXT("native class"), GetObjectEditorName(FSoftObjectPath(AActor::StaticClass())).IsSet());
 			});
 		});
 	}

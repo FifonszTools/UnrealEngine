@@ -3,6 +3,7 @@
 
 #include "EditorShowObject.h"
 
+#include "AssetDefinitionRegistry.h"
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Editor.h"
@@ -121,6 +122,76 @@ namespace UE::Editor::Private
 			|| (bShowsWholeAsset && !Target.Data.IsInstanceOf<UBlueprint>());
 		return Target;
 	}
+
+	/**
+	 * Opens the editor of a target that ShowObject opens, and focuses in it the object the target names.
+	 * @param OutFailureReason If not null, set to the reason when the editor could not be opened or
+	 * the object was not found in it.
+	 */
+	bool OpenTargetEditor(const FShowTarget& Target, FString* OutFailureReason)
+	{
+		auto Fail = [OutFailureReason](FString&& Reason)
+		{
+			if (OutFailureReason)
+			{
+				*OutFailureReason = MoveTemp(Reason);
+			}
+			return false;
+		};
+		const FSoftObjectPath& ObjectPath = Target.ObjectPath;
+		const FAssetData& Data = Target.Data;
+		// Loading the asset to open its editor also lets the subobject be resolved.
+		UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+		UObject* Asset = Data.GetAsset();
+		// Opening can be refused, for example for an asset that can't be edited, while its editor is already open.
+		if (!Asset || (!AssetEditorSubsystem->OpenEditorForAsset(Asset) && !AssetEditorSubsystem->FindEditorForAsset(Asset, /*bFocusIfOpen=*/true)))
+		{
+			return Fail(FString::Printf(TEXT("Failed to open editor for asset: %s"),
+				*Data.GetObjectPathString()));
+		}
+		if (ObjectPath.GetSubPathString().IsEmpty())
+		{
+			return true;
+		}
+		// Loading the Blueprint loaded its class and default object too.
+		const UObject* Subobject = ObjectPath.ResolveObject();
+		if (!Subobject)
+		{
+			return Fail(FString::Printf(TEXT("Subobject not found, so only its asset is open: %s"),
+				*ObjectPath.ToString()));
+		}
+		// Focuses a Blueprint graph or node, as a Find in Blueprints result does. Other assets ignore
+		// it. What a class or default object owns is shown by the Blueprint's editor as a whole.
+		if (!Target.bIsInBlueprintClass)
+		{
+			GetBlueprintGraphBridge().BringKismetToFocusAttentionOnObject(Subobject);
+		}
+		return true;
+	}
+
+	/**
+	 * Opens an asset's editor, or opens it read-only if it can't be edited, as the Recent Assets menu
+	 * does, without the notification OpenEditorForAsset shows when it refuses. An editor already open
+	 * for the asset is focused instead.
+	 * @return False if the asset can be opened neither way.
+	 */
+	bool OpenEditorForAssetOrReadOnly(UObject& Asset)
+	{
+		UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+		if (AssetEditorSubsystem->FindEditorForAsset(&Asset, /*bFocusIfOpen=*/true))
+		{
+			return true;
+		}
+		for (const EAssetTypeActivationOpenedMethod OpenedMethod : { EAssetTypeActivationOpenedMethod::Edit, EAssetTypeActivationOpenedMethod::View })
+		{
+			if (AssetEditorSubsystem->CanOpenEditorForAsset(&Asset, OpenedMethod, /*OutErrorMsg=*/nullptr))
+			{
+				return AssetEditorSubsystem->OpenEditorForAsset(&Asset, EToolkitMode::Standalone,
+					/*OpenedFromLevelEditor=*/nullptr, /*bShowProgressWindow=*/true, OpenedMethod);
+			}
+		}
+		return false;
+	}
 }
 
 namespace UE::Editor
@@ -171,41 +242,60 @@ namespace UE::Editor
 		{
 			return Fail(MoveTemp(FailureReason));
 		}
-		const FSoftObjectPath& ObjectPath = Target->ObjectPath;
-		const FAssetData& Data = Target->Data;
-		const bool bHasSubobject = !ObjectPath.GetSubPathString().IsEmpty();
 		if (Target->bRevealInContentBrowser)
 		{
 			// Syncing from FAssetData does not load the asset.
-			GEditor->SyncBrowserToObject(Data);
+			GEditor->SyncBrowserToObject(Target->Data);
 			return true;
 		}
-		// Loading the asset to open its editor also lets the subobject be resolved.
-		UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
-		UObject* Asset = Data.GetAsset();
-		// Opening can be refused, for example for an asset that can't be edited, while its editor is already open.
-		if (!Asset || (!AssetEditorSubsystem->OpenEditorForAsset(Asset) && !AssetEditorSubsystem->FindEditorForAsset(Asset, /*bFocusIfOpen=*/true)))
+		return Private::OpenTargetEditor(*Target, OutFailureReason);
+	}
+
+	bool OpenObjectEditor(const FSoftObjectPath& ObjectPath, FString* OutFailureReason)
+	{
+		if (!GEditor)
 		{
-			return Fail(FString::Printf(TEXT("Failed to open editor for asset: %s"),
-				*Data.GetObjectPathString()));
+			if (OutFailureReason)
+			{
+				*OutFailureReason = TEXT("Editor not found.");
+			}
+			return false;
 		}
-		if (!bHasSubobject)
+		const TOptional<Private::FShowTarget> Target = Private::FindShowTarget(ObjectPath, OutFailureReason);
+		if (!Target)
 		{
-			return true;
+			return false;
 		}
-		// Loading the Blueprint loaded its class and default object too.
-		const UObject* Subobject = ObjectPath.ResolveObject();
-		if (!Subobject)
+		if (!Target->bRevealInContentBrowser)
 		{
-			return Fail(FString::Printf(TEXT("Subobject not found, so only its asset is open: %s"),
-				*ObjectPath.ToString()));
+			return Private::OpenTargetEditor(*Target, OutFailureReason);
 		}
-		// Focuses a Blueprint graph or node, as a Find in Blueprints result does. Other assets ignore
-		// it. What a class or default object owns is shown by the Blueprint's editor as a whole.
-		if (!Target->bIsInBlueprintClass)
+		if (!Target->Data.IsInstanceOf<UWorld>())
 		{
-			GetBlueprintGraphBridge().BringKismetToFocusAttentionOnObject(Subobject);
+			if (UObject* Asset = Target->Data.GetAsset(); Asset && Private::OpenEditorForAssetOrReadOnly(*Asset))
+			{
+				return true;
+			}
 		}
+		// Syncing from FAssetData does not load the asset.
+		GEditor->SyncBrowserToObject(Target->Data);
 		return true;
+	}
+
+	TOptional<FText> GetObjectEditorName(const FSoftObjectPath& ObjectPath)
+	{
+		const TOptional<Private::FShowTarget> Target = Private::FindShowTarget(ObjectPath, /*OutFailureReason=*/nullptr);
+		if (!Target || Target->Data.IsInstanceOf<UWorld>())
+		{
+			return {};
+		}
+		// The definition is found from the asset's native class, which is loaded even when the asset isn't.
+		const UAssetDefinition* AssetDefinition = UAssetDefinitionRegistry::Get()->GetAssetDefinitionForAsset(Target->Data);
+		if (!AssetDefinition)
+		{
+			return FText::GetEmpty();
+		}
+		const FText AssetName = AssetDefinition->GetAssetDisplayName(Target->Data);
+		return AssetName.IsEmpty() ? AssetDefinition->GetAssetDisplayName() : AssetName;
 	}
 }

@@ -4,6 +4,8 @@
 #pragma once
 
 #include "Containers/UnrealString.h"
+#include "Internationalization/Text.h"
+#include "Misc/Optional.h"
 
 struct FSoftObjectPath;
 
@@ -42,4 +44,29 @@ namespace UE::Editor
 	 * native class or its class default object.
 	 */
 	UNREALED_API bool RevealObjectInContentBrowser(const FSoftObjectPath& ObjectPath, FString* OutFailureReason = nullptr);
+
+	/**
+	 * Opens the asset that ShowObject would show in its editor, including an asset that ShowObject
+	 * only reveals in the Content Browser. An asset that can't be edited, such as cooked content,
+	 * opens read-only, as the Recent Assets menu opens it, and one that can't be opened at all is
+	 * revealed in the Content Browser instead. A map, or anything inside it, is only revealed,
+	 * because opening a map reloads the level without asking to save it. Anything else ShowObject
+	 * opens is shown as ShowObject shows it.
+	 * @param ObjectPath The object whose asset to open. Redirected paths are followed.
+	 * @param OutFailureReason If set, receives why nothing was opened or revealed.
+	 * @return False if there is no editor, if no asset was found at the path, or if the path is in a
+	 * native class or its class default object. Otherwise as ShowObject for an object it opens.
+	 */
+	UNREALED_API bool OpenObjectEditor(const FSoftObjectPath& ObjectPath, FString* OutFailureReason = nullptr);
+
+	/**
+	 * The name of the asset type whose editor OpenObjectEditor opens, such as "Canvas", decided
+	 * without loading the asset, so a link can name where it goes before it is followed. Whether the
+	 * asset can be edited or viewed is only known once it is loaded, so an asset that OpenObjectEditor
+	 * turns out to reveal instead, such as cooked content, is named too.
+	 * @param ObjectPath The object OpenObjectEditor would open. Redirected paths are followed.
+	 * @return Unset if OpenObjectEditor would only reveal the asset, as for a map, or would find no
+	 * asset at the path. Empty if the asset's type has no name.
+	 */
+	UNREALED_API TOptional<FText> GetObjectEditorName(const FSoftObjectPath& ObjectPath);
 }
