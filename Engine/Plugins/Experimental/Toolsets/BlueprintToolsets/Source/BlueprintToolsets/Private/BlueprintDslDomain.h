@@ -105,6 +105,9 @@ namespace UE::GraphDsl::BlueprintDsl
 		 *  that trigger none of these signals cannot be detected as stale. */
 		virtual uint64 GetChangeCounter(UObject* Asset) const override;
 
+		/** Keeps the events of a net-zero probe, such as a read of another dialect through this one, from staling sessions while it lives. */
+		[[nodiscard]] TGuardValue<bool> SuppressChangeTracking() const { return TGuardValue<bool>(bSuppressChangeTracking, true); }
+
 		// Unbind all engine delegates before this module unloads.
 		void UnsubscribeAll();
 

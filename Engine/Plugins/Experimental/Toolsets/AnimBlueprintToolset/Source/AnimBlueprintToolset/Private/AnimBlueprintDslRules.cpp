@@ -121,7 +121,7 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 			OutRule = FDslForm::MakeList(MoveTemp(Items));
 		}
 
-		bool LowerRuleOf(UEdGraph* RuleGraph, const FDslForm& RuleForm, FDiagnostics& Diagnostics, const FString& Context)
+		bool LowerRuleOf(UEdGraph* RuleGraph, const FDslForm& RuleForm, FDiagnostics& Diagnostics, const FString& Context, bool bReadableBefore)
 		{
 			if (RuleForm.Kind != EDslFormKind::List || RuleForm.Items.Num() < 2)
 			{
@@ -153,7 +153,8 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 			}
 
 			// A rule the dialect cannot read is never overwritten, since the write would delete its nodes without a trace in the text.
-			if (!Reading.IsReadable())
+			// A rule that read before this write, and reads a node that the write removed, is the rule the text replaces.
+			if (!Reading.IsReadable() && (!bReadableBefore || Reading.ResultNode == nullptr))
 			{
 				Diagnostics.Add(ErrorCodes::UnsupportedRule, EGraphDslErrorKind::ApplyFailed,
 					FString::Printf(TEXT("the current rule is %s (%s), so it is not overwritten. Change it in the editor first."), *Reading.OpaqueKind, *Reading.OpaqueReason),
@@ -163,10 +164,10 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 
 			// The pin takes false for a literal that is not a boolean, so the transition would never fire and the text would not say why.
 			const FDslForm& Final = RuleForm.Items.Last();
-			if (Final.Kind == EDslFormKind::Int || Final.Kind == EDslFormKind::Float || Final.Kind == EDslFormKind::String)
+			if (Final.Kind == EDslFormKind::Int || Final.Kind == EDslFormKind::Float || Final.Kind == EDslFormKind::String || Final.Kind == EDslFormKind::Array)
 			{
 				Diagnostics.Add(ErrorCodes::MalformedForm, EGraphDslErrorKind::BadArgs,
-					TEXT("a rule is one boolean expression, such as true or (> (`self.Speed`) 5.0). A number or a string is not one."), Context, Final.Line);
+					TEXT("a rule is one boolean expression, such as true or (> (`self.Speed`) 5.0). A number, a string or an array is not one."), Context, Final.Line);
 				return false;
 			}
 
@@ -230,13 +231,18 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 		RaiseRuleOf(RuleGraphOf(Conduit), OutRule);
 	}
 
-	bool LowerRule(UAnimStateTransitionNode& Transition, const FDslForm& RuleForm, FDiagnostics& Diagnostics, const FString& Context)
+	bool IsRuleReadable(UEdGraph* RuleGraph)
 	{
-		return LowerRuleOf(RuleGraphOf(Transition), RuleForm, Diagnostics, Context);
+		return ReadRule(RuleGraph).IsReadable();
 	}
 
-	bool LowerRule(UAnimStateConduitNode& Conduit, const FDslForm& RuleForm, FDiagnostics& Diagnostics, const FString& Context)
+	bool LowerRule(UAnimStateTransitionNode& Transition, const FDslForm& RuleForm, FDiagnostics& Diagnostics, const FString& Context, bool bReadableBefore)
 	{
-		return LowerRuleOf(RuleGraphOf(Conduit), RuleForm, Diagnostics, Context);
+		return LowerRuleOf(RuleGraphOf(Transition), RuleForm, Diagnostics, Context, bReadableBefore);
+	}
+
+	bool LowerRule(UAnimStateConduitNode& Conduit, const FDslForm& RuleForm, FDiagnostics& Diagnostics, const FString& Context, bool bReadableBefore)
+	{
+		return LowerRuleOf(RuleGraphOf(Conduit), RuleForm, Diagnostics, Context, bReadableBefore);
 	}
 }

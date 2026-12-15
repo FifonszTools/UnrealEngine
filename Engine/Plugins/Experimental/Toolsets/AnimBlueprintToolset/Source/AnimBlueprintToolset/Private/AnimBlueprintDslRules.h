@@ -8,6 +8,7 @@
 
 class UAnimStateConduitNode;
 class UAnimStateTransitionNode;
+class UEdGraph;
 
 /**
  * Transition and conduit rules. A rule graph is a pure data graph that ends in the transition result node, and it is
@@ -24,9 +25,12 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 	void RaiseRule(UAnimStateTransitionNode& Transition, FDslForm& OutRule);
 	void RaiseRule(UAnimStateConduitNode& Conduit, FDslForm& OutRule);
 
+	/** Whether Raise spells the rule of this rule graph as an expression, not as an opaque marker. */
+	bool IsRuleReadable(UEdGraph* RuleGraph);
+
 	/** Replaces a rule with a (rule ...) form. An (opaque ...) marker leaves the rule as it is, and has to match what
-	 *  Raise gives now. A rule that is opaque now is never overwritten by an expression. A rule the text leaves as it
-	 *  is keeps its nodes. */
-	[[nodiscard]] bool LowerRule(UAnimStateTransitionNode& Transition, const FDslForm& RuleForm, FDiagnostics& Diagnostics, const FString& Context);
-	[[nodiscard]] bool LowerRule(UAnimStateConduitNode& Conduit, const FDslForm& RuleForm, FDiagnostics& Diagnostics, const FString& Context);
+	 *  Raise gives now. A rule that is opaque now is never overwritten by an expression, unless bReadableBefore says that
+	 *  it read before this write changed the nodes it reads. A rule the text leaves as it is keeps its nodes. */
+	[[nodiscard]] bool LowerRule(UAnimStateTransitionNode& Transition, const FDslForm& RuleForm, FDiagnostics& Diagnostics, const FString& Context, bool bReadableBefore);
+	[[nodiscard]] bool LowerRule(UAnimStateConduitNode& Conduit, const FDslForm& RuleForm, FDiagnostics& Diagnostics, const FString& Context, bool bReadableBefore);
 }

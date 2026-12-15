@@ -3,6 +3,7 @@
 
 #include "BlueprintDslGraphExpression.h"
 
+#include "BlueprintDslDomain.h"
 #include "BlueprintDslDomainInternal.h"
 #include "BlueprintDslErrorCodes.h"
 #include "BlueprintDslLower.h"
@@ -1007,6 +1008,8 @@ namespace UE::GraphDsl::BlueprintDsl
 	bool RaiseExpressionInputs(UEdGraph& Graph, TArray<FBlueprintDslExpressionInput>& ExpressionInputs,
 		TArray<FDslForm>& OutBinds, FGraphDslError& OutError, const TArray<FBlueprintDslExpressionParameter>& Parameters)
 	{
+		// A read probes pin sets with a net-zero mutation, as the Blueprint dialect's own read does, so it must not stale its sessions.
+		const TGuardValue<bool> SuppressTracking = FBlueprintDslDomain::Get().SuppressChangeTracking();
 		FBlueprintDslRaise::FSetup Setup;
 		Setup.Ops = &NativeOps();
 		Setup.Graph = &Graph;

@@ -13,6 +13,7 @@
 #include "Algo/LevenshteinDistance.h"
 #include "Algo/StableSort.h"
 #include "Animation/AnimBlueprint.h"
+#include "Animation/AnimInstance.h"
 #include "BlueprintEditorLibrary.h"
 #include "BlueprintEditorLibrary/BlueprintGraphEditor.h"
 #include "BlueprintEditorLibrary/BlueprintGraphPin.h"
@@ -35,6 +36,7 @@
 #include "K2Node_DoOnceMultiInput.h"
 #include "K2Node_DynamicCast.h"
 #include "K2Node_EditablePinBase.h"
+#include "K2Node_Event.h"
 #include "K2Node_FormatText.h"
 #include "K2Node_FunctionEntry.h"
 #include "K2Node_FunctionResult.h"
@@ -844,6 +846,25 @@ namespace UE::GraphDsl::BlueprintDsl
 			Result.bSuccess = true;
 			return Result;
 		}
+
+		constexpr const TCHAR* AnimNotifyPrefix = TEXT("AnimNotify_");
+
+		// A user-defined AnimNotify event, as the editor makes it (UAnimNotifyEventNodeSpawner): a plain event named AnimNotify_<Name> on
+		// UAnimInstance, with no function to give it a signature. The reference grammar cannot name it, so the dialect spells it as the
+		// entry of its name. A write of that entry where the event is missing makes a custom event of the name, which the notify calls the
+		// same way. Returns that name, or None for any other node.
+		FName AnimNotifyEventName(const UEdGraphNode& Node)
+		{
+			const UK2Node_Event* Event = Cast<UK2Node_Event>(&Node);
+			const UClass* Owner = Event != nullptr ? Event->EventReference.GetMemberParentClass() : nullptr;
+			if (Owner == nullptr || Event->GetClass() != UK2Node_Event::StaticClass() || Event->bOverrideFunction || !Owner->IsChildOf<UAnimInstance>()
+				|| Event->EventReference.GetMemberName() != Event->CustomFunctionName || Event->FindEventSignatureFunction() != nullptr
+				|| !Event->CustomFunctionName.ToString().StartsWith(AnimNotifyPrefix, ESearchCase::CaseSensitive))
+			{
+				return NAME_None;
+			}
+			return Event->CustomFunctionName;
+		}
 	}
 
 	bool CallNodeRefusesPurityOverride(const UK2Node_CallFunction& Call)
@@ -1096,6 +1117,11 @@ namespace UE::GraphDsl::BlueprintDsl
 		if (!Reference.IsEmpty())
 		{
 			return Reference;
+		}
+		const FName AnimNotify = AnimNotifyEventName(*Node);
+		if (!AnimNotify.IsNone())
+		{
+			return UE::BlueprintReferences::MakeReference(UE::BlueprintReferences::EReferenceVerb::Entry, AnimNotify.ToString());
 		}
 		// A node the library cannot name reads as a bare-| marker: uncreatable by design, so a read refuses it as unresolved.
 		return TEXT("|") + Node->GetNodeTitle(ENodeTitleType::ListView).BuildSourceString();
@@ -2351,6 +2377,12 @@ namespace UE::GraphDsl::BlueprintDsl
 		if (!Blueprint)
 		{
 			Result.Error = TEXT("Graph has no owning Blueprint.");
+			return Result;
+		}
+		if (!Blueprint->ParentClass)
+		{
+			// The parent class did not load. A node create can assert on it (UK2Node_MacroInstance::CanPasteHere), so do not probe.
+			Result.Error = TEXT("The parent class of the Blueprint did not load.");
 			return Result;
 		}
 		auto TemplateInfo = [this](UEdGraphNode* Node)

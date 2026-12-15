@@ -13,6 +13,8 @@
 #include "Animation/AnimBlueprint.h"
 #include "AnimGraphNode_Base.h"
 #include "AnimGraphNode_BlendStackInput.h"
+#include "AnimGraphNode_CustomProperty.h"
+#include "AnimGraphNode_LinkedAnimGraphBase.h"
 #include "AnimGraphNode_LinkedAnimLayer.h"
 #include "AnimGraphNode_LinkedInputPose.h"
 #include "BlueprintEditorLibrary/BlueprintReferences.h"
@@ -50,6 +52,33 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 		const TCHAR* const CacheKeyword = TEXT("Cache");
 		// A node that saves a pose is named by its cache name, a property of the editor node and not of the anim node.
 		const TCHAR* const CacheNameKeyword = TEXT("CacheName");
+		// A Call Function node names the function it calls.
+		const TCHAR* const FunctionKeyword = TEXT("Function");
+		// The editor node, not its anim node struct, keeps the tag that anim node references name.
+		const TCHAR* const TagKeyword = TEXT("Tag");
+
+		// The functions the editor node calls as the anim node updates, such as UpdateFunction, which its details panel sets.
+		// An input pin of the same name reads under the keyword instead.
+		TArray<const FStructProperty*> NodeFunctionProperties(const UAnimGraphNode_Base& Node)
+		{
+			TArray<const FStructProperty*> Result;
+			for (TFieldIterator<FStructProperty> It(Node.GetClass()); It; ++It)
+			{
+				if (It->Struct == FMemberReference::StaticStruct() && It->HasAnyPropertyFlags(CPF_Edit) && It->HasMetaData(TEXT("FunctionReference"))
+					&& Node.FindPin(It->GetFName(), EGPD_Input) == nullptr)
+				{
+					Result.Add(*It);
+				}
+			}
+			return Result;
+		}
+
+		// A function of the Animation Blueprint is spelled by its name, and a library function as Class.Name.
+		FString FunctionReferenceText(const FMemberReference& Reference)
+		{
+			const UClass* Parent = Reference.IsSelfContext() ? nullptr : Reference.GetMemberParentClass();
+			return Parent != nullptr ? FString::Printf(TEXT("%s.%s"), *Parent->GetName(), *Reference.GetMemberName().ToString()) : Reference.GetMemberName().ToString();
+		}
 
 		// A node's pose output is its output pin of a pose type; most are named Pose, local-to-component is not.
 		UEdGraphPin* FindOutputPosePin(const UEdGraphNode& Node)
@@ -62,6 +91,20 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 				}
 			}
 			return nullptr;
+		}
+
+		// A Call Function node keeps its function in a private prototype call node. Null on any other node.
+		const FObjectProperty* CallPrototypeProperty(const UAnimGraphNode_Base& Node)
+		{
+			return FindFProperty<FObjectProperty>(Node.GetClass(), TEXT("CallFunctionPrototype"));
+		}
+
+		// The function a Call Function node calls, spelled as the Blueprint dialect spells a call to it. Empty when the node calls none.
+		FString CalledFunctionOf(const UAnimGraphNode_Base& Node)
+		{
+			const FObjectProperty* Property = CallPrototypeProperty(Node);
+			const UEdGraphNode* Prototype = Property != nullptr ? Cast<UEdGraphNode>(Property->GetObjectPropertyValue_InContainer(&Node)) : nullptr;
+			return Prototype != nullptr ? UE::BlueprintReferences::GetNodeReference(*Prototype) : FString();
 		}
 
 		// Follows reroute knots back to the pin that really feeds; null when a knot has no single source.
@@ -123,21 +166,62 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 		}
 
 		// A property shown as a pin keeps its value in the pin's default, not in the node's struct, so that is where it is read and written.
-		// Only scalar properties are covered.
-		const FProperty* ShownPinProperty(const UAnimGraphNode_Base* Node, const UEdGraphPin* Pin)
+		// Returns the property and where an instance of the node's struct holds the value: a scalar property, or one element of an array
+		// property, whose elements show as pins named <Property>_<Index>. Null when the pin shows no such value, or when the property is
+		// outside the dialect (a transient one), whose pin the text spells as a pin literal. With bShownOnly false, also for a pin that is not a data input.
+		const FProperty* ShownPinValue(const UAnimGraphNode_Base* Node, const UEdGraphPin* Pin, void* Instance, uint8*& OutValue, bool bShownOnly = true)
 		{
 			const FStructProperty* NodeProperty = Node->GetFNodeProperty();
-			if (NodeProperty == nullptr || !IsDataInput(*Node, *Pin))
+			if (NodeProperty == nullptr || (bShownOnly && !IsDataInput(*Node, *Pin)))
 			{
 				return nullptr;
 			}
-			const FProperty* Property = NodeProperty->Struct->FindPropertyByName(Pin->PinName);
-			if (Property == nullptr || Property->ArrayDim != 1 || CastField<FArrayProperty>(Property) != nullptr
-				|| CastField<FSetProperty>(Property) != nullptr || CastField<FMapProperty>(Property) != nullptr)
+			if (const FProperty* Property = NodeProperty->Struct->FindPropertyByName(Pin->PinName))
+			{
+				if (!Props::IsDialectProperty(Property) || CastField<FArrayProperty>(Property) != nullptr || CastField<FSetProperty>(Property) != nullptr
+					|| CastField<FMapProperty>(Property) != nullptr)
+				{
+					return nullptr;
+				}
+				OutValue = Property->ContainerPtrToValuePtr<uint8>(Instance);
+				return Property;
+			}
+			const FArrayProperty* Array = Pin->PinName.GetNumber() == NAME_NO_NUMBER_INTERNAL ? nullptr
+				: CastField<FArrayProperty>(NodeProperty->Struct->FindPropertyByName(FName(Pin->PinName, NAME_NO_NUMBER_INTERNAL)));
+			if (Array == nullptr || !Props::IsDialectProperty(Array))
 			{
 				return nullptr;
 			}
-			return Property;
+			FScriptArrayHelper Elements(Array, Array->ContainerPtrToValuePtr<void>(Instance));
+			const int32 Index = NAME_INTERNAL_TO_EXTERNAL(Pin->PinName.GetNumber());
+			if (!Elements.IsValidIndex(Index))
+			{
+				return nullptr;
+			}
+			OutValue = Elements.GetRawPtr(Index);
+			return Array->Inner;
+		}
+
+		// The element property when the pin is an element of an array property and is split, else null.
+		const FProperty* SplitArrayElement(const UAnimGraphNode_Base* Node, const UEdGraphPin* Pin, void* Instance, uint8*& OutValue)
+		{
+			const FProperty* Element = Pin->SubPins.IsEmpty() ? nullptr : ShownPinValue(Node, Pin, Instance, OutValue, /*bShownOnly*/ false);
+			return Element != nullptr && Element->GetOwner<FArrayProperty>() != nullptr ? Element : nullptr;
+		}
+
+		// Whether a property of the dialect holds the value of the pin, alone or as the element <Property>_<Index>.
+		// A Blueprint visible property that the details panel cannot edit also shows as a pin, and only that pin holds its value.
+		// So does an editable property that the dialect leaves out, such as a transient one.
+		bool NodePropertyHoldsPin(const UAnimGraphNode_Base& Node, FName PinName)
+		{
+			const FStructProperty* NodeProperty = Node.GetFNodeProperty();
+			if (NodeProperty == nullptr)
+			{
+				return false;
+			}
+			const FProperty* Property = NodeProperty->Struct->FindPropertyByName(PinName);
+			Property = Property != nullptr ? Property : CastField<FArrayProperty>(NodeProperty->Struct->FindPropertyByName(FName(PinName, NAME_NO_NUMBER_INTERNAL)));
+			return Property != nullptr && Props::IsDialectProperty(Property);
 		}
 
 		// Pushes the struct's values into the defaults of the pins that show them, except for the pins in Skip and the pins that are wired.
@@ -146,14 +230,14 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 		{
 			for (UEdGraphPin* Pin : Node->Pins)
 			{
-				const FProperty* Property = ShownPinProperty(Node, Pin);
-				// A property outside the dialect (a transient one) is never in the text, so its pin keeps what it has.
-				if (Property == nullptr || !Props::IsDialectProperty(Property) || !Pin->LinkedTo.IsEmpty() || Skip.Contains(Pin->PinName.ToString())
+				uint8* Value = nullptr;
+				const FProperty* Property = ShownPinValue(Node, Pin, Target.Instance, Value);
+				// A pin whose property is outside the dialect is a pin literal in the text, so the struct does not set it.
+				if (Property == nullptr || !Pin->LinkedTo.IsEmpty() || Skip.Contains(Pin->PinName.ToString())
 					|| (Only != nullptr && !Only->Contains(Pin->PinName.ToString())))
 				{
 					continue;
 				}
-				const uint8* Value = Property->ContainerPtrToValuePtr<uint8>(Target.Instance);
 				const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property);
 				if (ObjectProperty != nullptr && (Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object || Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Class
 					|| Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Interface))
@@ -288,6 +372,26 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 				Items.Add(Values::KeywordName(CacheNameKeyword));
 				Items.Add(FDslForm::MakeString(SaveNode->CacheName));
 			}
+			// An argument pin of the same name reads under the keyword instead.
+			if (const FString Function = CalledFunctionOf(*Node); !Function.IsEmpty() && Node->FindPin(FunctionKeyword, EGPD_Input) == nullptr)
+			{
+				Items.Add(Values::KeywordName(FunctionKeyword));
+				Items.Add(Values::GraphName(Function));
+			}
+			if (!Node->GetTag().IsNone() && Node->FindPin(TagKeyword, EGPD_Input) == nullptr)
+			{
+				Items.Add(Values::KeywordName(TagKeyword));
+				Items.Add(FDslForm::MakeString(Node->GetTag().ToString()));
+			}
+			for (const FStructProperty* Property : NodeFunctionProperties(*Node))
+			{
+				const FMemberReference* Reference = Property->ContainerPtrToValuePtr<FMemberReference>(Node);
+				if (!Reference->GetMemberName().IsNone())
+				{
+					Items.Add(Values::KeywordName(Property->GetName()));
+					Items.Add(Values::GraphName(FunctionReferenceText(*Reference)));
+				}
+			}
 			if (const UAnimGraphNode_UseCachedPose* UseNode = Cast<UAnimGraphNode_UseCachedPose>(Node))
 			{
 				if (UseNode->SaveCachedPoseNode.IsValid())
@@ -301,6 +405,12 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 			{
 				if (Pin->Direction != EGPD_Input)
 				{
+					continue;
+				}
+				// A split pin runs as its sub-pins, which read on their own; its own default is the value from before the split.
+				if (!Pin->SubPins.IsEmpty())
+				{
+					ConnectedDataPins.Add(Pin->PinName);
 					continue;
 				}
 				// A data pin with nothing wired to it can be bound to a property or function, which reads as its own expression.
@@ -322,6 +432,11 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 					continue;
 				}
 				const UEdGraphPin* Source = Pin->LinkedTo.Num() == 1 ? ResolveSource(Pin->LinkedTo[0]) : nullptr;
+				// A reroute chain that nothing feeds leaves the pose input unconnected, as the compiler sees it.
+				if (Source == nullptr && Pin->LinkedTo.Num() == 1)
+				{
+					continue;
+				}
 				const UAnimGraphNode_Base* SourceNode = Source != nullptr ? Cast<UAnimGraphNode_Base>(Source->GetOwningNode()) : nullptr;
 				if (SourceNode == nullptr || Source != FindOutputPosePin(*SourceNode))
 				{
@@ -342,10 +457,16 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 				CastChecked<UScriptStruct>(Target.Struct)->CopyScriptStruct(Scratch.GetStructMemory(), Target.Instance);
 				for (const UEdGraphPin* Pin : Node->Pins)
 				{
-					const FProperty* Property = ShownPinProperty(Node, Pin);
+					uint8* Value = nullptr;
+					const FProperty* Property = ShownPinValue(Node, Pin, Scratch.GetStructMemory(), Value);
 					if (Property != nullptr && Pin->LinkedTo.IsEmpty())
 					{
-						FBlueprintEditorUtils::PropertyValueFromString_Direct(Property, Pin->GetDefaultAsString(), Property->ContainerPtrToValuePtr<uint8>(Scratch.GetStructMemory()), Node);
+						FBlueprintEditorUtils::PropertyValueFromString_Direct(Property, Pin->GetDefaultAsString(), Value, Node);
+					}
+					// A split element of an array runs as its sub-pins; the compile copies the default from before the split into the struct.
+					else if (const FProperty* Element = SplitArrayElement(Node, Pin, Scratch.GetStructMemory(), Value))
+					{
+						Element->ClearValue(Value);
 					}
 				}
 				Target.Instance = Scratch.GetStructMemory();
@@ -482,6 +603,11 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 					if (TryMakeBoundForm(*Node, Pin->PinName, BoundForm))
 					{
 						OutExpressions.Add(PinKey(Node, Pin->PinName), MoveTemp(BoundForm));
+					}
+					// No property of the dialect holds the literal of a pin such as an argument of a called function, so the pin's default is its value.
+					else if (!Pin->bHidden && !Pin->bOrphanedPin && !Pin->DoesDefaultValueMatchAutogenerated() && !NodePropertyHoldsPin(*Node, Pin->PinName))
+					{
+						ExpressionInputs.Add(BlueprintDsl::FBlueprintDslExpressionInput{ Node, Pin->PinName.ToString() });
 					}
 				}
 			}
@@ -877,13 +1003,15 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 				// A (map ...) is how a map property is written, even when the node shows that property as a pin.
 				const bool bMapValue = Value.Kind == EDslFormKind::List && Value.Head().Equals(TEXT("map"), ESearchCase::CaseSensitive);
 				const bool bExpression = bNamesExpression || bMarker || (BlueprintDsl::IsExpressionForm(Value) && !bMapValue);
-				if (bExpression && CanTakeExpression(Spec.Node, Pair.Key))
+				// A literal for a pin that no property of the dialect holds, such as an argument of a called function, goes to the pin as well.
+				const bool bPinLiteral = !NodePropertyHoldsPin(*Spec.Node, FName(*Pair.Key, FNAME_Find));
+				if ((bExpression || bPinLiteral) && CanTakeExpression(Spec.Node, Pair.Key))
 				{
 					Spec.PinPairs.Add(Pair);
 				}
 				else
 				{
-					if (bExpression && HasHiddenDataPin(Spec.Node, Pair.Key))
+					if ((bExpression || bPinLiteral) && HasHiddenDataPin(Spec.Node, Pair.Key))
 					{
 						Spec.HiddenPinKeys.Add(Pair.Key);
 					}
@@ -892,7 +1020,7 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 			}
 			Spec.Pairs = MoveTemp(Rest);
 		}
-		// A pin or property named twice would silently keep the last.
+		// A pin or property named twice would silently keep the last, and a value for a split pin would not run (the compile takes its sub-pins).
 		for (const FBindSpec& Spec : Specs)
 		{
 			TSet<FString> Keys;
@@ -900,6 +1028,12 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 			{
 				for (const Props::FKeywordPair& Pair : *Group)
 				{
+					const UEdGraphPin* Pin = Spec.Node->FindPin(FName(*Pair.Key, FNAME_Find), EGPD_Input);
+					if (Pin != nullptr && !Pin->SubPins.IsEmpty())
+					{
+						Diagnostics.Add(ErrorCodes::PinValueRejected, EGraphDslErrorKind::BadArgs,
+							FString::Printf(TEXT(":`%s` of '%s' is a split pin; write its sub-pins."), *Pair.Key, *Spec.Name), Context, Pair.Line);
+					}
 					bool bAlready = false;
 					Keys.Add(Pair.Key, &bAlready);
 					if (bAlready)
@@ -1018,6 +1152,29 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 					(Spec.HiddenPinKeys.Contains(Pair.Key) ? HiddenPairs : PlainPairs).Add(Pair);
 				}
 				Props::Write(Target, TSet<FName>(), PlainPairs, Unmatched, Diagnostics, SpecContext);
+				// The Read spells a split element of an array at its cleared value, so the text cannot give it another one.
+				for (const UEdGraphPin* Pin : Spec.Node->Pins)
+				{
+					uint8* Value = nullptr;
+					const FProperty* Element = SplitArrayElement(Spec.Node, Pin, Target.Instance, Value);
+					if (Element == nullptr)
+					{
+						continue;
+					}
+					FString Written;
+					FString Cleared;
+					Element->ExportTextItem_Direct(Written, Value, nullptr, nullptr, PPF_None);
+					Element->ClearValue(Value);
+					Element->ExportTextItem_Direct(Cleared, Value, nullptr, nullptr, PPF_None);
+					const FString ArrayKey = Element->GetOwner<FArrayProperty>()->GetName();
+					const Props::FKeywordPair* Pair = PlainPairs.FindByPredicate([&ArrayKey](const Props::FKeywordPair& Candidate) { return Candidate.Key == ArrayKey; });
+					if (Pair != nullptr && Written != Cleared)
+					{
+						Diagnostics.Add(ErrorCodes::PinValueRejected, EGraphDslErrorKind::BadArgs,
+							FString::Printf(TEXT(":`%s` of '%s' gives a value to the split pin '%s'; write its sub-pins."), *ArrayKey, *Spec.Name, *Pin->PinName.ToString()),
+							SpecContext, Pair->Line);
+					}
+				}
 				MatchBlendTimesToPoses(Target);
 				if (!HiddenPairs.IsEmpty())
 				{
@@ -1069,7 +1226,8 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 				// A wired pin took no value above. The text does not feed it, so its wire is cut below and it needs its value then.
 				for (const UEdGraphPin* Pin : Spec.Node->Pins)
 				{
-					if (!Pin->LinkedTo.IsEmpty() && ShownPinProperty(Spec.Node, Pin) != nullptr && !ExpressionKeys.Contains(Pin->PinName.ToString()))
+					uint8* Value = nullptr;
+					if (!Pin->LinkedTo.IsEmpty() && ShownPinValue(Spec.Node, Pin, Target.Instance, Value) != nullptr && !ExpressionKeys.Contains(Pin->PinName.ToString()))
 					{
 						Spec.WiredPins.Add(Pin->PinName.ToString());
 					}
@@ -1084,8 +1242,97 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 				Unmatched = Spec.Pairs;
 			}
 
+			const TArray<const FStructProperty*> FunctionProperties = NodeFunctionProperties(*Spec.Node);
 			for (const Props::FKeywordPair& Pair : Unmatched)
 			{
+				// A property written above can make the pin, such as an input of the layer that a new linked layer node names.
+				const FName PinName(*Pair.Key, FNAME_Find);
+				if (!NodePropertyHoldsPin(*Spec.Node, PinName) && CanTakeExpression(Spec.Node, Pair.Key))
+				{
+					Spec.PinPairs.Add(Pair);
+					continue;
+				}
+				const FStructProperty* const* FunctionProperty = FunctionProperties.FindByPredicate([&Pair](const FStructProperty* Candidate) { return Candidate->GetName() == Pair.Key; });
+				if (Pair.Key == TagKeyword || FunctionProperty != nullptr)
+				{
+					FMemberReference* Reference = FunctionProperty != nullptr ? (*FunctionProperty)->ContainerPtrToValuePtr<FMemberReference>(Spec.Node) : nullptr;
+					FString Text;
+					FString ClassName;
+					FString FunctionName;
+					// A tag can be any name; a function name cannot start or end with the dot that splits a library function from its class.
+					const bool bNamed = Forms::TryNameText(*Pair.Value, Text) && !Text.IsEmpty() && (Reference == nullptr || (!Text.StartsWith(TEXT(".")) && !Text.EndsWith(TEXT("."))));
+					// The name becomes an FName, so it has to fit in one.
+					if (bNamed && !CheckNameLength(Text, 0, TEXT("a tag or function name"), Diagnostics, SpecContext, Pair.Line))
+					{
+						continue;
+					}
+					// A reference that the text spells as the node holds it is left as it is, so it keeps its guid.
+					if (Reference != nullptr && bNamed && FunctionReferenceText(*Reference) == Text)
+					{
+						continue;
+					}
+					const UClass* Library = Reference != nullptr && bNamed && Text.Split(TEXT("."), &ClassName, &FunctionName)
+						? FindFirstObject<UClass>(*ClassName, EFindFirstObjectOptions::NativeFirst) : nullptr;
+					const UClass* Self = Blueprint->SkeletonGeneratedClass;
+					const UFunction* Function = Reference == nullptr ? nullptr
+						: Library != nullptr ? Library->FindFunctionByName(*FunctionName) : Self != nullptr ? Self->FindFunctionByName(*Text) : nullptr;
+					if (!bNamed || (Reference != nullptr && Function == nullptr))
+					{
+						Diagnostics.Add(ErrorCodes::MalformedArguments, EGraphDslErrorKind::BadArgs, bNamed
+							? FString::Printf(TEXT(":`%s` names `%s`, which is not a function of this Animation Blueprint or of a library class."), *Pair.Key, *Text)
+							: FString::Printf(TEXT(":`%s` takes a name: a tag, a function of this Animation Blueprint, or Class.Function for a library function; found %s."), *Pair.Key, *DescribeForm(*Pair.Value)),
+							SpecContext, Pair.Line);
+					}
+					// FName compares ignore case, so a tag that only changes case is compared as text.
+					else if (Reference == nullptr && !Spec.Node->GetTag().ToString().Equals(Text, ESearchCase::CaseSensitive))
+					{
+						// The compiler refuses two nodes with one tag.
+						// A node of the text holds the tag its own text gives, so a tag can move from one node to another in one write.
+						TArray<UAnimGraphNode_Base*> Tagged;
+						FBlueprintEditorUtils::GetAllNodesOfClass(Blueprint, Tagged);
+						if (Tagged.ContainsByPredicate([&Specs, &Spec, &Text](const UAnimGraphNode_Base* Other)
+							{
+								const FBindSpec* Written = Specs.FindByPredicate([Other](const FBindSpec& Candidate) { return Candidate.Node == Other; });
+								if (Written == nullptr)
+								{
+									return Other->GetTag() == FName(*Text);
+								}
+								if (Written == &Spec)
+								{
+									return false;
+								}
+								const Props::FKeywordPair* WrittenTag = Written->Pairs.FindByPredicate([](const Props::FKeywordPair& Candidate) { return Candidate.Key == TagKeyword; });
+								FString WrittenText;
+								return WrittenTag != nullptr && Forms::TryNameText(*WrittenTag->Value, WrittenText) && FName(*WrittenText) == FName(*Text);
+							}))
+						{
+							Diagnostics.Add(ErrorCodes::DuplicateBindName, EGraphDslErrorKind::BadArgs,
+								FString::Printf(TEXT("another node of this Animation Blueprint already has the tag '%s'; tags are unique."), *Text), SpecContext, Pair.Line);
+							continue;
+						}
+						Spec.Node->SetTag(FName(*Text));
+					}
+					else if (Reference != nullptr)
+					{
+						// As the details panel does: the reference keeps the guid of the function, and the Blueprint refreshes the extensions that call it.
+						Reference->SetFromField<UFunction>(Function, Library == nullptr);
+						Blueprint->RequestRefreshExtensions();
+					}
+					continue;
+				}
+				// The editor sets the function when it places the node, and the setup is private, so a write keeps the function and changes none.
+				if (Pair.Key == FunctionKeyword && CallPrototypeProperty(*Spec.Node) != nullptr)
+				{
+					const FString Current = CalledFunctionOf(*Spec.Node);
+					FString Wanted;
+					if (Current.IsEmpty() || !Forms::TryNameText(*Pair.Value, Wanted) || Wanted != Current)
+					{
+						Diagnostics.Add(ErrorCodes::UnsupportedNode, EGraphDslErrorKind::ApplyFailed,
+							FString::Printf(TEXT(":`Function` names the function that this node calls (%s), which a write cannot set or change. Place the node in the editor."),
+								Current.IsEmpty() ? TEXT("none yet") : *Current), SpecContext, Pair.Line);
+					}
+					continue;
+				}
 				// The name of a cached pose is set for every saving node before the nodes that use one look for it.
 				if (Spec.Node->IsA<UAnimGraphNode_SaveCachedPose>() && Pair.Key == CacheNameKeyword)
 				{
@@ -1183,6 +1430,21 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 					FString::Printf(TEXT("`%s` has no pose input or property named '%s'. Pose inputs: %s. Properties: %s"),
 						*NodeTypeNameFor(Spec.NodeClass), *Pair.Key, *NameListText(PoseInputs), *NameListText(Properties)),
 					SpecContext, Pair.Line);
+			}
+			// A tag or a function that the text leaves out is cleared, as a property that the text leaves out goes back to its default.
+			const auto Mentions = [&Spec](const FString& Key) { return Spec.Pairs.ContainsByPredicate([&Key](const Props::FKeywordPair& Pair) { return Pair.Key == Key; }); };
+			if (!Mentions(TagKeyword) && !Spec.Node->GetTag().IsNone() && Spec.Node->FindPin(TagKeyword, EGPD_Input) == nullptr)
+			{
+				Spec.Node->SetTag(NAME_None);
+			}
+			for (const FStructProperty* Property : NodeFunctionProperties(*Spec.Node))
+			{
+				FMemberReference* Reference = Property->ContainerPtrToValuePtr<FMemberReference>(Spec.Node);
+				if (!Mentions(Property->GetName()) && !Reference->GetMemberName().IsNone())
+				{
+					*Reference = FMemberReference();
+					Blueprint->RequestRefreshExtensions();
+				}
 			}
 			ApplyNodeMeta(Spec.Node, Spec.Meta);
 		}
@@ -1359,11 +1621,29 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 						FAnimGraphEditorUtils::ClearPropertyBinding(*Spec.Node, Pin->PinName);
 					}
 				}
-				for (const UEdGraphPin* Pin : Spec.Node->Pins)
+				for (UEdGraphPin* Pin : Spec.Node->Pins)
 				{
-					if (IsDataInput(*Spec.Node, *Pin) && !Pin->LinkedTo.IsEmpty() && !Mentioned.Contains(Pin->PinName.ToString()))
+					if (!IsDataInput(*Spec.Node, *Pin) || Mentioned.Contains(Pin->PinName.ToString()))
+					{
+						continue;
+					}
+					if (!Pin->LinkedTo.IsEmpty())
 					{
 						ExpressionInputs.Add(BlueprintDsl::FBlueprintDslExpressionInput{ Spec.Node, Pin->PinName.ToString(), FDslForm(), false });
+					}
+					// A literal that the text leaves out goes back to its default, as a property that the text leaves out does.
+					// The sub-pins of a split pin are reset too: the compile makes their values into the value of the split pin.
+					// A sub-pin goes back to the default of its own type, as the editor's Reset to Default does, not to its part of the parent's default.
+					// A pin of a node that links to a class, such as a Control Rig node, starts at the value of that class but goes back to the type default too.
+					// Its autogenerated default is the type default, and the editor's Reset to Default and a reconstruct keep that value.
+					// Retarget Pose From Mesh makes its pins with no autogenerated default, and a reset would empty them.
+					// A Control Rig pin whose type default is empty looks the same, so both keep their value.
+					// Linked layer and graph pins always get the type default, so they are reset.
+					else if (!Pin->bHidden && !Pin->bOrphanedPin && !NodePropertyHoldsPin(*Spec.Node, Pin->PinName)
+						&& !(Pin->AutogeneratedDefaultValue.IsEmpty() && Spec.Node->IsA<UAnimGraphNode_CustomProperty>() && !Spec.Node->IsA<UAnimGraphNode_LinkedAnimGraphBase>())
+						&& !Pin->DoesDefaultValueMatchAutogenerated())
+					{
+						GetDefault<UEdGraphSchema_K2>()->ResetPinToAutogeneratedDefaultValue(Pin, /*bCallModifyCallbacks*/ false);
 					}
 				}
 			}
@@ -1398,12 +1678,19 @@ namespace UE::GraphDsl::AnimBlueprintDsl
 				}
 			}
 
-			// Reroute knots that no longer carry a link are dropped.
-			for (UEdGraphNode* GraphNode : TArray<UEdGraphNode*>(Graph->Nodes))
+			// Reroute knots that no longer feed anything are dropped, pass after pass, so a knot that fed only a dropped knot goes too.
+			for (bool bDropped = true; bDropped;)
 			{
-				if (GraphNode->IsA<UK2Node_Knot>() && !GraphNode->Pins.ContainsByPredicate([](const UEdGraphPin* Pin) { return !Pin->LinkedTo.IsEmpty(); }))
+				bDropped = false;
+				for (UEdGraphNode* GraphNode : TArray<UEdGraphNode*>(Graph->Nodes))
 				{
-					DestroyGraphNode(GraphNode);
+					const UK2Node_Knot* Knot = Cast<UK2Node_Knot>(GraphNode);
+					if (Knot != nullptr && Knot->GetOutputPin()->LinkedTo.IsEmpty())
+					{
+						DestroyGraphNode(GraphNode);
+						// A knot the destroy leaves in the graph would come back on every pass.
+						bDropped |= !Graph->Nodes.Contains(GraphNode);
+					}
 				}
 			}
 		}

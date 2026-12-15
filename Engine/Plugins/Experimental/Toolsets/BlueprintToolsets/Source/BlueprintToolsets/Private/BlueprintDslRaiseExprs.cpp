@@ -528,7 +528,8 @@ namespace UE::GraphDsl::BlueprintDsl
 			return FDslForm();
 		}
 		const TArray<const FBlueprintDslPinInfo*> Ins = DataIns(SrcInfo);
-		if (Ins.Num() < 2)
+		// Only A - 1 unwraps: a subtraction with more inputs subtracts more than the 1.
+		if (Ins.Num() != 2)
 		{
 			return FDslForm();
 		}

@@ -338,6 +338,51 @@ void FAnimBlueprintDslRuleSpec::Define()
 		ExpectCode(*this, StaleWrite, Codes::StaleRule, "a marker of another kind");
 	});
 
+	// UE-417394: the states are written before the rules, so the rule read the removed player and was refused as unspellable.
+	It("removes a sequence player and replaces the rule that reads it in one write", [this]()
+	{
+		const UAnimGraphNode_SequencePlayer* Player = Fixture->Player();
+		if (!TestNotNull(TEXT("the player"), Player) || Player == nullptr)
+		{
+			return;
+		}
+		const FString WithGetter = WithRules(*this, *Fixture, FString::Printf(TEXT("(< (`TransitionGetter|TimeRemaining@%s`) 0.2)"), *BindNameFor(Player)), TEXT("false"));
+		if (!WriteOk(*this, Fixture->Path, WithGetter))
+		{
+			return;
+		}
+		// The player's call form becomes an identity pose, so the bind keeps its name and its links but the player goes.
+		FString Text = WithRules(*this, *Fixture, TEXT("(> (`self.Speed`) 5.0)"), TEXT("false"));
+		const int32 At = Text.Find(TEXT("(`SequencePlayer`"), ESearchCase::CaseSensitive);
+		int32 End = At;
+		for (int32 Depth = 0; At != INDEX_NONE && End < Text.Len(); ++End)
+		{
+			Depth += Text[End] == TEXT('(') ? 1 : Text[End] == TEXT(')') ? -1 : 0;
+			if (Depth == 0)
+			{
+				break;
+			}
+		}
+		if (!TestTrue(TEXT("the text holds the player"), At != INDEX_NONE && End < Text.Len()))
+		{
+			return;
+		}
+		Text = Text.Left(At) + TEXT("(`IdentityPose`)") + Text.Mid(End + 1);
+		if (WriteOk(*this, Fixture->Path, Text))
+		{
+			TestNull(TEXT("the player is gone"), Fixture->Player());
+			const UAnimStateTransitionNode* Forward = Fixture->Transition(TEXT("Idle"), TEXT("Walk"));
+			TArray<UK2Node_TransitionRuleGetter*> Getters;
+			if (Forward != nullptr && Forward->BoundGraph != nullptr)
+			{
+				Forward->BoundGraph->GetNodesOfClass(Getters);
+			}
+			TestEqual(TEXT("the old getter of the player left the rule graph"), Getters.Num(), 0);
+			const FString After = RaisedText(*this, Fixture->Path, FString());
+			TestTrue(*FString::Printf(TEXT("the new rule reads back (got: %s)"), *After), After.Contains(TEXT("(rule (> (`self.Speed`) 5.0))")));
+		}
+	});
+
 	It("reads a rule bound to a property as a property access, and binds and unbinds it from the text", [this]()
 	{
 		UAnimStateTransitionNode* Forward = Fixture->Transition(TEXT("Idle"), TEXT("Walk"));

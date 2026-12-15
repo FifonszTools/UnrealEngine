@@ -27,6 +27,7 @@
 #include "K2Node_CustomEvent.h"
 #include "K2Node_Event.h"
 #include "K2Node_Literal.h"
+#include "K2Node_PromotableOperator.h"
 #include "K2Node_Tunnel.h"
 #include "K2Node_VariableGet.h"
 #include "Kismet/KismetSystemLibrary.h"
@@ -715,6 +716,43 @@ void FBlueprintDslReadFixesSpec::Define()
 		FKismetEditorUtilities::CompileBlueprint(&Blueprint);
 		ExpectContains(TEXT("the macro's read"), ReadText(Blueprint, TEXT("DslBare")), TEXT("(macro `DslBare`"));
 		ExpectNoOpWrite(Blueprint, *Macro, TEXT("DslBare"), TEXT("writing the pinless macro back"));
+	});
+
+	// A loop's last index of A - 1 reads as (range A), but a subtraction with a third input subtracts that too.
+	It(TEXT("ThreeInputSubtractKeepsItsInputs"), [this]()
+	{
+		UBlueprint& Blueprint = Make(TEXT("RangeSubtract"));
+		AddVariable(Blueprint, TEXT("DslCount"), IntType());
+		const FString Scope = EntryScope(TEXT("DslRangeSubtract"));
+		if (!WriteOk(Blueprint, TEXT(
+			"(event `DslRangeSubtract`\n"
+			"  (for _ (range (`self.DslCount`))\n"
+			"    (`KismetSystemLibrary.PrintString` \"x\")))\n"), Scope, TEXT("the seed")))
+		{
+			return;
+		}
+		UK2Node_PromotableOperator* Subtract = SoleNode<UK2Node_PromotableOperator>(*this, Blueprint);
+		if (!Subtract)
+		{
+			return;
+		}
+		Subtract->AddInputPin();
+		UEdGraphPin* Added = nullptr;
+		for (UEdGraphPin* Pin : Subtract->Pins)
+		{
+			if (Pin->Direction == EGPD_Input && Pin->PinType.PinCategory != UEdGraphSchema_K2::PC_Exec)
+			{
+				Added = Pin;
+			}
+		}
+		if (!TestEqual(TEXT("the subtraction has three inputs"), Subtract->Pins.FilterByPredicate([](const UEdGraphPin* Pin) { return Pin->Direction == EGPD_Input; }).Num(), 3))
+		{
+			return;
+		}
+		Added->DefaultValue = TEXT("3");
+		const FString Read = ReadText(Blueprint, Scope);
+		TestFalse(FString::Printf(TEXT("the read keeps the third input: %s"), *Read), Read.Contains(TEXT("(range (`self.DslCount`))")));
+		TestTrue(FString::Printf(TEXT("the read spells the third input: %s"), *Read), Read.Contains(TEXT(" 3)")));
 	});
 }
 } // namespace BlueprintDslReadFixesTestScope
