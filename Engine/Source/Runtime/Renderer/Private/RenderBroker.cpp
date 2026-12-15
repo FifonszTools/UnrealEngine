@@ -1300,13 +1300,34 @@ namespace UE::Renderer::Requests
 
 			// Copied unless the response can hold the buffer exclusively, as for textures.
 			FRDGBufferRef Buffer = Produced.Buffer;
+			// An acceleration structure can't leave the acceleration structure state, so it can be neither copied nor exported for reading.
+			if (EnumHasAnyFlags(Buffer->Desc.Usage, EBufferUsageFlags::AccelerationStructure))
+			{
+				FailSlot(Slot, EResultCode::NotImplemented, FText::Format(
+					LOCTEXT("AccelerationStructureOutput", "{0} of the {1} request is a ray tracing acceleration structure, which can't be read back."),
+					FText::FromName(Produced.Name),
+					FText::FromName(Request.Endpoint)));
+				return;
+			}
 			if (Request.OutputBudget && Buffer->HasPendingNumElementsCallback())
 			{
 				FailSlot(Slot, EResultCode::Unavailable,
 					LOCTEXT("DeferredBufferBudget", "Budgeted render responses require buffer sizes to be known when the producer answers."));
 				return;
 			}
-			const bool bCopyBuffer = Buffer->IsExternal() || EnumHasAnyFlags(Produced.Flags, EResourceExportFlags::Copy);
+			// Clients read responses back, which needs SourceCopy usage; a buffer created without it is copied into one that has it.
+			// Not when its size is still pending: the copy would be sized and copied from the initial descriptor. Such a buffer
+			// is exported without SourceCopy; GPU consumers can still use it, and clients that read back reject it.
+			const bool bCopyBuffer = Buffer->IsExternal() || EnumHasAnyFlags(Produced.Flags, EResourceExportFlags::Copy)
+				|| (!EnumHasAnyFlags(Buffer->Desc.Usage, EBufferUsageFlags::SourceCopy) && !Buffer->HasPendingNumElementsCallback());
+			if (bCopyBuffer && Buffer->HasPendingNumElementsCallback())
+			{
+				FailSlot(Slot, EResultCode::Unavailable, FText::Format(
+					LOCTEXT("DeferredBufferCopy", "{0} of the {1} request must be copied, but its size isn't known until the render graph compiles."),
+					FText::FromName(Produced.Name),
+					FText::FromName(Request.Endpoint)));
+				return;
+			}
 			const uint64 BufferBytes = uint64(Buffer->Desc.BytesPerElement) * Buffer->Desc.NumElements;
 			const uint32 NumBufferGPUs = FMath::Max<uint32>(FPlatformMath::CountBits(FRHIGPUMask::All().GetNative()), 1u);
 			if (BufferBytes > MAX_uint64 / NumBufferGPUs)
@@ -1320,7 +1341,9 @@ namespace UE::Renderer::Requests
 			}
 			if (bCopyBuffer)
 			{
-				FRDGBufferRef Copy = GraphBuilder.CreateBuffer(Buffer->Desc, TEXT("RenderResponse.Buffer"));
+				FRDGBufferDesc CopyDesc = Buffer->Desc;
+				CopyDesc.Usage |= EBufferUsageFlags::SourceCopy;
+				FRDGBufferRef Copy = GraphBuilder.CreateBuffer(CopyDesc, TEXT("RenderResponse.Buffer"));
 				AddCopyBufferPass(GraphBuilder, Copy, Buffer);
 				Buffer = Copy;
 			}

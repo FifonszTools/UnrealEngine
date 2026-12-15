@@ -220,7 +220,8 @@ namespace UE::Renderer::RDGEndpoints
 
 	void FResourceEndpointProvider::OnBufferWritten(FRDGBuilder& GraphBuilder, FRDGBufferRef Buffer)
 	{
-		if (!Buffer || !Buffer->Name)
+		// Acceleration structures are opaque, driver-specific data that can't leave the acceleration structure state to be copied or read.
+		if (!Buffer || !Buffer->Name || EnumHasAnyFlags(Buffer->Desc.Usage, EBufferUsageFlags::AccelerationStructure))
 		{
 			return;
 		}
