@@ -103,10 +103,6 @@ namespace VerseInputModule_Internal
 				{
 					return { FIrisRelevancyInfo::EStatus::NeverRelevant };
 				}
-				if (!FindNetRefHandle(PlayerInput, World).IsValid())
-				{
-					return { FIrisRelevancyInfo::EStatus::Pending };
-				}
 
 				return { FIrisRelevancyInfo::EStatus::Tracked, PlayerInput };
 			};

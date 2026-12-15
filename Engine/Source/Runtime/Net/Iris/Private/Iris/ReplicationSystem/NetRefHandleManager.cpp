@@ -1019,6 +1019,36 @@ bool FNetRefHandleManager::SetSubObjectNetCondition(FInternalNetRefIndex SubObje
 	return false;
 }
 
+FLifeTimeConditionStorage FNetRefHandleManager::GetSubObjectNetCondition(FInternalNetRefIndex SubObjectInternalIndex) const
+{
+	if (!IsValidIndex(SubObjectInternalIndex) || !IsSubObject(SubObjectInternalIndex))
+	{
+		return static_cast<FLifeTimeConditionStorage>(ELifetimeCondition::COND_None);
+	}
+
+	const FInternalNetRefIndex SubObjectParentIndex = ReplicatedObjectData[SubObjectInternalIndex].SubObjectParentIndex;
+	if (!IsValidIndex(SubObjectParentIndex))
+	{
+		return static_cast<FLifeTimeConditionStorage>(ELifetimeCondition::COND_None);
+	}
+
+	FChildSubObjectsInfo ChildSubObjectsInfo;
+	if (!SubObjects.GetChildSubObjects(SubObjectParentIndex, ChildSubObjectsInfo) || !ChildSubObjectsInfo.SubObjectLifeTimeConditions)
+	{
+		return static_cast<FLifeTimeConditionStorage>(ELifetimeCondition::COND_None);
+	}
+
+	for (uint32 ArrayIndex = 0; ArrayIndex < ChildSubObjectsInfo.NumSubObjects; ++ArrayIndex)
+	{
+		if (ChildSubObjectsInfo.ChildSubObjects[ArrayIndex] == SubObjectInternalIndex)
+		{
+			return ChildSubObjectsInfo.SubObjectLifeTimeConditions[ArrayIndex];
+		}
+	}
+
+	return static_cast<FLifeTimeConditionStorage>(ELifetimeCondition::COND_None);
+}
+
 FNetRefHandle FNetRefHandleManager::GetRootObjectOfAnyObject(FNetRefHandle NetRefHandle) const
 {
 	const FInternalNetRefIndex InternalIndex = GetInternalIndex(NetRefHandle);

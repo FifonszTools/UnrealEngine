@@ -80,6 +80,7 @@ public:
     void SetNeverRelevant(bool bValue) { bNeverRelevant = bValue; }
     void AssignIrisHandle();
     void RetireIrisHandle();
+    void RetireAndReassignSameIrisHandle();
     void AsyncStopIrisReplication();
     void CreateClientReplica(FVersePredictsNode Node, int64 Handle);
     void DestroyClientReplica(FVersePredictsNode Node, int64 Handle);

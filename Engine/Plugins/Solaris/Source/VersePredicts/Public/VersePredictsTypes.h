@@ -204,8 +204,8 @@ struct FIrisRelevancyInfo
 	};
 	EStatus Status;
 
-	// Optional Iris relevancy source for the managed object. Once associated with a source,
-	// subsequent queries must return the same source.
+	// Optional Iris relevancy source for a Tracked managed object (must be null for other statuses).
+	// Once associated with a source, subsequent queries must return the same source.
 	UObject* RelevancySource{nullptr};
 };
 

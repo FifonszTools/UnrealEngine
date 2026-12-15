@@ -68,14 +68,14 @@ namespace UE::CadenceSceneGraph::Private
 				Info.ManagedID << InputActionPath;
 			};
 
-			/** Pending until the host has a net handle, so no client is sent the events before it can resolve their host. */
+			/** Never relevant when no valid host exists; otherwise follow the host's Iris handle and scope. */
 			Handler.ServerGetIrisRelevancyInfo = [](UObject* Obj) -> FIrisRelevancyInfo
 			{
 				UVerseInputEventsBase* Events = Cast<UVerseInputEventsBase>(Obj);
 				verse::possessed_input_component* Host = Events ? ResolveOwningPossessedInput(Events) : nullptr;
-				if (Host == nullptr || !FindNetRefHandle(Host, Host->GetWorld()).IsValid())
+				if (!IsValid(Host))
 				{
-					return { FIrisRelevancyInfo::EStatus::Pending };
+					return { FIrisRelevancyInfo::EStatus::NeverRelevant };
 				}
 
 				return { FIrisRelevancyInfo::EStatus::Tracked, Host };

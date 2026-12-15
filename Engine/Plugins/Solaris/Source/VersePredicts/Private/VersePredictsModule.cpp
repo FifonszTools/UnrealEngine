@@ -441,6 +441,14 @@ struct FVObjectStubs
 };
 #endif
 
+static FIrisRelevancyInfo QueryIrisRelevancyInfo(const FVersePredictsManagedObjectHandler& Handler, UObject* Obj)
+{
+	const FIrisRelevancyInfo Info = Handler.ServerGetIrisRelevancyInfo(Obj);
+	checkf(Info.Status == FIrisRelevancyInfo::EStatus::Tracked || Info.RelevancySource == nullptr,
+		TEXT("RelevancySource is only valid for Tracked status"));
+	return Info;
+}
+
 struct IVersePredictsModule::FServerState final : public FGCObject
 {
 	explicit FServerState(IVersePredictsModule& Module);
@@ -468,37 +476,89 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 	using FIrisHandle = uint64;
 #endif
 
-	struct FIrisHandleRecord
+	// Lazily allocated paged array mapping UObject::GetUniqueID() (InternalIndex) -> IrisSources slot.
+	// OnIrisScopeChanged runs for every replicated object's scope edge; untracked objects miss with a
+	// shift and two loads, without touching GUObjectArray or probing a hash map. Hits are validated
+	// against IrisSources[Slot].Source.Get() == Obj to prevent InternalIndex reuse across GC.
+	struct FSourceSlotTable
 	{
-		// The handle the UObject was last seen replicating under. Invalid while that handle has been retired
-		// and no newer one is recorded.
+		static constexpr uint32 PageShift = 12;
+		static constexpr uint32 PageSize = 1u << PageShift;
+		static constexpr uint32 PageMask = PageSize - 1u;
+
+		TArray<TUniquePtr<int32[]>> Pages;
+
+		int32 Find(uint32 UniqueID) const
+		{
+			const uint32 PageIndex = UniqueID >> PageShift;
+			if (!Pages.IsValidIndex(static_cast<int32>(PageIndex)) || !Pages[PageIndex])
+			{
+				return INDEX_NONE;
+			}
+			return Pages[PageIndex][UniqueID & PageMask];
+		}
+
+		void Set(uint32 UniqueID, int32 Slot)
+		{
+			static_assert(INDEX_NONE == -1, "Memset 0xFF initialization expects INDEX_NONE == -1");
+			const uint32 PageIndex = UniqueID >> PageShift;
+			if (!Pages.IsValidIndex(static_cast<int32>(PageIndex)))
+			{
+				Pages.SetNum(static_cast<int32>(PageIndex) + 1);
+			}
+			if (!Pages[PageIndex])
+			{
+				Pages[PageIndex] = MakeUnique<int32[]>(PageSize);
+				FMemory::Memset(Pages[PageIndex].Get(), 0xFF, PageSize * sizeof(int32));
+			}
+			Pages[PageIndex][UniqueID & PageMask] = Slot;
+		}
+
+		void ClearIfEquals(uint32 UniqueID, int32 ExpectedSlot)
+		{
+			const uint32 PageIndex = UniqueID >> PageShift;
+			if (!Pages.IsValidIndex(static_cast<int32>(PageIndex)) || !Pages[PageIndex])
+			{
+				return;
+			}
+			int32& Entry = Pages[PageIndex][UniqueID & PageMask];
+			if (Entry == ExpectedSlot)
+			{
+				Entry = INDEX_NONE;
+			}
+		}
+
+		void Reset()
+		{
+			Pages.Reset();
+		}
+	};
+
+	using FNodeSet = VersePredictsNet::FNodeSet;
+
+	struct FIrisSource
+	{
+		TWeakObjectPtr<UObject> Source;
+		uint32 SourceUniqueID{0};
+		// The usable handle this source was last synced under; invalid when not replicating or COND_Never.
 		FIrisHandle Handle{};
-		// The UObject is directly tracked: its own object cell is built from Handle. False for a UObject
-		// recorded only as the source of followers.
+		// True when Source's own object cell is built from Handle; false when recorded only for followers.
 		bool bOwnCellTracked{false};
+		TArray<TWeakObjectPtr<UObject>, TInlineAllocator<4>> Followers;
+		// Clients that observed a scope change on this source since the last SyncIrisSources pass.
+		FNodeSet ClientsToCheck;
+		// Subset of ClientsToCheck reported leaving scope since the last pass; in scope at sync means re-entry.
+		FNodeSet ClientsScopedOut;
+		bool bQueued{false};
 	};
 
-	// A record for every relevancy source: a directly tracked UObject, or the UObject a follower names.
-	TWeakObjMap<UObject, FIrisHandleRecord> IrisHandleFromObject;
-	// Each valid recorded handle back to its UObject. A scope-out whose object no longer resolves carries
-	// the handle alone and finds the UObject here.
-	TMap<FIrisHandle, TWeakObjectPtr<UObject>> IrisObjectFromHandle;
-	// Sources the reachability walk saw replicating under a handle other than the recorded one. Their records
-	// are reconciled before the next walk: reconciling tears down cells, which a walk cannot do to the cells
-	// it is visiting.
-	TWeakObjSet<UObject> IrisSourcesToReconcile;
-
-	struct FRelevancySource
-	{
-		TWeakObjectPtr<UObject> Object;
-		int32 FollowerIndex{INDEX_NONE};
-	};
-
-	using FRelevancyFollowerList = TArray<TWeakObjectPtr<UObject>, TInlineAllocator<8>>;
-
-	TWeakObjMap<UObject, int32> RelevancyFollowersFromSource;
-	TSparseArray<FRelevancyFollowerList> RelevancyFollowers;
-	TWeakObjMap<UObject, FRelevancySource> RelevancySources;
+	TSparseArray<FIrisSource> IrisSources;
+	FSourceSlotTable SourceSlotByUniqueID;
+	// Valid recorded handles back to their IrisSources slot; read only on unresolved scope-outs.
+	TMap<FIrisHandle, int32> HandleToSourceSlot;
+	// Followers (e.g., input_events) to their source's IrisSources slot; never touched in OnIrisScopeChanged.
+	TWeakObjMap<UObject, int32> FollowerToSourceSlot;
+	TArray<int32> QueuedIrisSources;
 
 	TWeakObjMap<UObject, TWeakObjSet<UObject>> EventTriggerRoots;
 
@@ -551,8 +611,6 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 	TWeakObjectPtr<UReplicationSystem> IrisRepSystem;
 #endif
 
-	using FNodeSet = VersePredictsNet::FNodeSet;
-
 	static bool IsValidIrisHandle(FIrisHandle Handle)
 	{
 #if WITH_ENGINE
@@ -562,13 +620,26 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 #endif
 	}
 
-	// The handle Iris replicates Source under now; invalid when Source is not replicating.
-	FIrisHandle GetCurrentIrisHandle(UObject* Source)
+	// The usable Iris handle Source replicates under now; invalid when not replicating or COND_Never.
+	FIrisHandle GetUsableIrisHandle(UObject* Source)
 	{
+		if (!Source)
+		{
+			return FIrisHandle{};
+		}
 #if WITH_ENGINE
 		UReplicationSystem* RepSystem = IrisRepSystem.Get();
 		UObjectReplicationBridge* Bridge = RepSystem ? RepSystem->GetReplicationBridgeAs<UObjectReplicationBridge>() : nullptr;
-		return Bridge ? Bridge->GetReplicatedRefHandle(Source) : FIrisHandle{};
+		if (!Bridge)
+		{
+			return FIrisHandle{};
+		}
+		const FIrisHandle Handle = Bridge->GetReplicatedRefHandle(Source);
+		if (!Handle.IsValid() || Bridge->GetSubObjectNetCondition(Handle) == ELifetimeCondition::COND_Never)
+		{
+			return FIrisHandle{};
+		}
+		return Handle;
 #else
 		return Node.Module.DebugGetIrisHandle ? Node.Module.DebugGetIrisHandle(Source) : FIrisHandle{};
 #endif
@@ -582,17 +653,16 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 		UReplicationSystem* RepSystem = IrisRepSystem.Get();
 		check(RepSystem);
 
-		for (const auto& [ConnectionId, ClientNodes] : Rep()->GetNodesByConnectionID())
+		FVersePredictsReplication* Replication = Rep();
+		Clients.ForEach([&](FVersePredictsNode ClientNode)
 		{
-			for (FVersePredictsNode ClientNode : ClientNodes)
+			const uint32 ConnectionId = Replication->GetClientConnectionId(ClientNode);
+			if (ConnectionId != 0 && RepSystem->IsRelevantForConnection(
+				Handle, ConnectionId, UE::Net::ERelevancyQueryFlags::Scope))
 			{
-				if (Clients.Contains(ClientNode) && RepSystem->IsRelevantForConnection(
-					Handle, ConnectionId, UE::Net::ERelevancyQueryFlags::Scope))
-				{
-					ClientsInScope.Add(ClientNode);
-				}
+				ClientsInScope.Add(ClientNode);
 			}
-		}
+		});
 #else
 		if (Node.Module.DebugIsObjectRelevantForClient)
 		{
@@ -608,29 +678,56 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 		return ClientsInScope;
 	}
 
-	bool IsKnownAsTracked(const TWeakObjectPtr<UObject>& Obj) const
+	int32 FindIrisSourceSlot(const UObject* Source) const
 	{
-		if (RelevancySources.Contains(Obj))
+		if (!Source)
 		{
-			return true;
+			return INDEX_NONE;
 		}
-
-		const FIrisHandleRecord* Record = IrisHandleFromObject.Find(Obj);
-		return Record && Record->bOwnCellTracked;
+		const int32 Slot = SourceSlotByUniqueID.Find(Source->GetUniqueID());
+		if (Slot != INDEX_NONE && IrisSources.IsValidIndex(Slot) && IrisSources[Slot].Source.Get() == Source)
+		{
+			return Slot;
+		}
+		return INDEX_NONE;
 	}
 
-	// False for a tracked UObject while the record of its source holds no valid handle: the identity in its
-	// header would be built from an Iris handle that has ended.
-	bool CanHaveObjectCell(UObject* Obj) const
+	// Returns the IrisSources slot governing Obj (as a follower or as a directly tracked source), or INDEX_NONE.
+	int32 FindTrackedSourceSlot(const UObject* Obj) const
 	{
-		if (const FRelevancySource* Source = RelevancySources.Find(Obj))
+		if (!Obj)
 		{
-			const FIrisHandleRecord* SourceRecord = IrisHandleFromObject.Find(Source->Object);
-			return !SourceRecord || IsValidIrisHandle(SourceRecord->Handle);
+			return INDEX_NONE;
 		}
+		if (const int32* FollowerSlot = FollowerToSourceSlot.Find(Obj))
+		{
+			return IrisSources.IsValidIndex(*FollowerSlot) ? *FollowerSlot : INDEX_NONE;
+		}
+		const int32 OwnSlot = FindIrisSourceSlot(Obj);
+		if (OwnSlot != INDEX_NONE && IrisSources[OwnSlot].bOwnCellTracked)
+		{
+			return OwnSlot;
+		}
+		return INDEX_NONE;
+	}
 
-		const FIrisHandleRecord* Record = IrisHandleFromObject.Find(Obj);
-		return !Record || !Record->bOwnCellTracked || IsValidIrisHandle(Record->Handle);
+	void QueueIrisSourceSlot(int32 Slot, const FNodeSet& Clients = {}, bool bScopedOut = false)
+	{
+		if (!IrisSources.IsValidIndex(Slot))
+		{
+			return;
+		}
+		FIrisSource& Record = IrisSources[Slot];
+		Record.ClientsToCheck.Add(Clients);
+		if (bScopedOut)
+		{
+			Record.ClientsScopedOut.Add(Clients);
+		}
+		if (!Record.bQueued)
+		{
+			Record.bQueued = true;
+			QueuedIrisSources.Add(Slot);
+		}
 	}
 
 	void MarkDependentFieldsDirty(const TWeakObjectPtr<UObject>& Referenced, const FNodeSet& Clients)
@@ -664,15 +761,22 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 		}
 	}
 
-	// NetRelevancy.Changes is left alone: a client that was never told about a cell treats it as relevant.
-	// The cell's own header and fields are not marked either: they have been dirty for the client since the
-	// cell was created or the client became ready.
+	// Emits OOB irrelevancy notices on !bRelevant so clients receiving a field-lane reference to an out-of-scope
+	// cell apply null instead of holding the previous value waiting for a header that will never arrive.
+	// Relevant first decisions leave Changes alone: clients treat unseen cells as relevant, and the cell's own
+	// header and fields are already dirty since cell creation or client join.
 	void WriteFirstRelevancyDecision(FVersePredictsID ObjectCellID, const FNodeSet& Clients, bool bRelevant)
 	{
+		if (Clients.IsEmpty())
+		{
+			return;
+		}
+
 		const uint32 Slot = ObjectCellID.Seq();
 		NetRelevancy.MarkInitializedForClients(Slot, Clients);
 		if (!bRelevant)
 		{
+			NetRelevancy.AddChangeForClients(ObjectCellID, Clients);
 			return;
 		}
 
@@ -680,20 +784,63 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 		MarkDependentFieldsDirty(Node.Cells.FindChecked(ObjectCellID).Object.Obj, Clients);
 	}
 
+	int32 RegisterIrisTracking(UObject* Obj, UObject* RelevancySource)
+	{
+		UObject* Source = (RelevancySource && RelevancySource != Obj) ? RelevancySource : Obj;
+		check(IsValid(Source));
+
+		int32 Slot = FindIrisSourceSlot(Source);
+		if (Slot == INDEX_NONE)
+		{
+			const uint32 UniqueID = Source->GetUniqueID();
+			Slot = IrisSources.Emplace();
+			FIrisSource& NewRecord = IrisSources[Slot];
+			NewRecord.Source = Source;
+			NewRecord.SourceUniqueID = UniqueID;
+			SourceSlotByUniqueID.Set(UniqueID, Slot);
+
+			const FIrisHandle CurrentHandle = GetUsableIrisHandle(Source);
+			if (IsValidIrisHandle(CurrentHandle))
+			{
+				PREDICTS_LOG(Verbose, FVersePredictsNode::Server(), "%ls: iris handle recorded", *DebugStr(Source));
+				NewRecord.Handle = CurrentHandle;
+				HandleToSourceSlot.Add(CurrentHandle, Slot);
+			}
+		}
+
+		FIrisSource& Record = IrisSources[Slot];
+		if (Source != Obj)
+		{
+			if (const int32* ExistingSlot = FollowerToSourceSlot.Find(Obj))
+			{
+				check(*ExistingSlot == Slot);
+			}
+			else
+			{
+				Record.Followers.Add(Obj);
+				FollowerToSourceSlot.Add(Obj, Slot);
+			}
+		}
+		else
+		{
+			Record.bOwnCellTracked = true;
+		}
+		return Slot;
+	}
+
 	// Makes the first relevancy decision of the Undecided clients for a cell, or leaves them undecided.
 	void MakeFirstRelevancyDecisions(FVersePredictsID ObjectCellID, const FNodeSet& Undecided)
 	{
 		const FPredictsCell::FObject& ObjectEntry = Node.Cells.FindChecked(ObjectCellID).Object;
-		const TWeakObjectPtr<UObject> WeakObj = ObjectEntry.Obj;
-
-		if (!IsKnownAsTracked(WeakObj))
+		UObject* Obj = ObjectEntry.Obj.Get();
+		if (!Obj)
 		{
-			UObject* Obj = WeakObj.Get();
-			if (!Obj)
-			{
-				return;
-			}
+			return;
+		}
 
+		int32 TrackedSlot = FindTrackedSourceSlot(Obj);
+		if (TrackedSlot == INDEX_NONE)
+		{
 			const FVersePredictsManagedObjectHandler* Handler = ObjectEntry.ManagedHandler;
 			if (!Handler || !Handler->ServerGetIrisRelevancyInfo)
 			{
@@ -701,7 +848,7 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 				return;
 			}
 
-			const FIrisRelevancyInfo Info = Handler->ServerGetIrisRelevancyInfo(Obj);
+			const FIrisRelevancyInfo Info = QueryIrisRelevancyInfo(*Handler, Obj);
 
 			static const TCHAR* StatusNames[] = {
 				TEXT("AlwaysRelevant"), TEXT("NeverRelevant"), TEXT("Pending"), TEXT("Tracked")
@@ -723,40 +870,26 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 				return;
 
 			case FIrisRelevancyInfo::EStatus::Tracked:
-				if (Info.RelevancySource && Info.RelevancySource != Obj)
-				{
-					AddRelevancyFollower(Obj, Info.RelevancySource);
-					IrisHandleFromObject.FindOrAdd(Info.RelevancySource);
-				}
-				else
-				{
-					IrisHandleFromObject.FindOrAdd(Obj).bOwnCellTracked = true;
-				}
+				TrackedSlot = RegisterIrisTracking(Obj, Info.RelevancySource);
 				break;
 			}
 		}
 
-		// The UObject is known as tracked. Its handler is not asked again: what can change is the handle of
-		// its source, and Iris is what knows it.
-		const FRelevancySource* FollowedSource = RelevancySources.Find(WeakObj);
-		UObject* Source = FollowedSource ? FollowedSource->Object.Get() : WeakObj.Get();
-		const FIrisHandle CurrentHandle = Source ? GetCurrentIrisHandle(Source) : FIrisHandle{};
-		if (!IsValidIrisHandle(CurrentHandle))
+		FIrisSource& Record = IrisSources[TrackedSlot];
+		UObject* Source = Record.Source.Get();
+		if (!Source)
 		{
-			WriteFirstRelevancyDecision(ObjectCellID, Undecided, false);
+			QueueIrisSourceSlot(TrackedSlot);
+			ScheduleReplicationToClients();
 			return;
 		}
 
-		FIrisHandleRecord& Record = IrisHandleFromObject.FindChecked(Source);
-		if (!IsValidIrisHandle(Record.Handle))
+		const FIrisHandle CurrentHandle = GetUsableIrisHandle(Source);
+		if (!IsValidIrisHandle(Record.Handle) || Record.Handle != CurrentHandle)
 		{
-			ReconcileIrisHandle(Source, Record, CurrentHandle);
-		}
-		else if (Record.Handle != CurrentHandle)
-		{
-			// The recorded handle has ended and this cell was built from it. Reconciling the record tears this
-			// cell down, which the walk that is visiting it cannot do.
-			IrisSourcesToReconcile.Add(Source);
+			// Recorded handle ended, changed, or became COND_Never. SyncIrisSources tears down the cell
+			// before the next walk; leave Undecided untouched so no header goes out for a dead identity.
+			QueueIrisSourceSlot(TrackedSlot);
 			ScheduleReplicationToClients();
 			return;
 		}
@@ -917,17 +1050,51 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 			*IncompatibleNativeClass.GetName());
 	}
 
-	FVersePredictsID RegisterObject(UObject* Obj, bool bMarkDirty = true)
+	FVersePredictsID RegisterObject(UObject* Obj)
 	{
+		if (!QueuedIrisSources.IsEmpty() && SyncIrisSources())
+		{
+			ScheduleReplicationToClients();
+		}
+		return RegisterObjectForWalk(Obj);
+	}
+
+	FVersePredictsID RegisterObjectForWalk(UObject* Obj)
+	{
+		if (!IsValid(Obj))
+		{
+			return {};
+		}
+
 		if (const FVersePredictsID* ExistingID = Node.IDFromObject.Find(Obj))
 		{
 			PREDICTS_LOG(VeryVerbose, FVersePredictsNode::Server(), "%ls already registered", *DebugStr(Obj));
 			return *ExistingID;
 		}
 
-		if (!CanHaveObjectCell(Obj))
+		auto&& HasLiveUsableHandle = [this, Obj](int32 TrackedSlot) -> bool
 		{
-			PREDICTS_LOG(VeryVerbose, FVersePredictsNode::Server(), "%ls not registered: no iris handle recorded", *DebugStr(Obj));
+			const FIrisSource& Record = IrisSources[TrackedSlot];
+			if (!IsValidIrisHandle(Record.Handle))
+			{
+				PREDICTS_LOG(VeryVerbose, FVersePredictsNode::Server(), "%ls not registered: no live iris handle", *DebugStr(Obj));
+				return false;
+			}
+			UObject* Source = Record.Source.Get();
+			if (!Source || GetUsableIrisHandle(Source) != Record.Handle)
+			{
+				QueueIrisSourceSlot(TrackedSlot);
+				ScheduleReplicationToClients();
+				PREDICTS_LOG(VeryVerbose, FVersePredictsNode::Server(), "%ls not registered: stale iris handle", *DebugStr(Obj));
+				return false;
+			}
+			return true;
+		};
+
+		// Known tracked objects without a live usable handle short-circuit before scanning handlers.
+		int32 TrackedSlot = FindTrackedSourceSlot(Obj);
+		if (TrackedSlot != INDEX_NONE && !HasLiveUsableHandle(TrackedSlot))
+		{
 			return {};
 		}
 
@@ -940,6 +1107,29 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 			{
 				ObjHandlerContext = Context;
 				ObjHandler = Handler.Get();
+				break;
+			}
+		}
+
+		if (TrackedSlot == INDEX_NONE && ObjHandler && ObjHandler->ServerGetIrisRelevancyInfo)
+		{
+			const FIrisRelevancyInfo Info = QueryIrisRelevancyInfo(*ObjHandler, Obj);
+			switch (Info.Status)
+			{
+			case FIrisRelevancyInfo::EStatus::NeverRelevant:
+			case FIrisRelevancyInfo::EStatus::Pending:
+				PREDICTS_LOG(VeryVerbose, FVersePredictsNode::Server(), "%ls not registered: iris status prevents cell", *DebugStr(Obj));
+				return {};
+
+			case FIrisRelevancyInfo::EStatus::Tracked:
+				TrackedSlot = RegisterIrisTracking(Obj, Info.RelevancySource);
+				if (!HasLiveUsableHandle(TrackedSlot))
+				{
+					return {};
+				}
+				break;
+
+			case FIrisRelevancyInfo::EStatus::AlwaysRelevant:
 				break;
 			}
 		}
@@ -968,18 +1158,15 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 		FPredictsCell HeaderCell{FPredictsCell::FObjectHeader{ObjHandlerContext}};
 		if (VerseClass)
 		{
-			HeaderCell.ObjectHeader.ClassCellID = RegisterClass(VerseClass, bMarkDirty);
+			HeaderCell.ObjectHeader.ClassCellID = RegisterClass(VerseClass, /* bMarkDirty = */ true);
 		}
 		Node.Cells.Add(HeaderCellID, HeaderCell);
 
 		Node.AssociateObjectWithID(Obj, ObjectCellID, ObjHandler);
 
-		if (bMarkDirty)
-		{
-			MarkCellDirtyFor(FVersePredictsNode::Server(), HeaderCellID);
-			MarkCellDirtyFor(FVersePredictsNode::Server(), ObjectCellID);
-			ScheduleReplicationToClients();
-		}
+		MarkCellDirtyFor(FVersePredictsNode::Server(), HeaderCellID);
+		MarkCellDirtyFor(FVersePredictsNode::Server(), ObjectCellID);
+		ScheduleReplicationToClients();
 
 		return ObjectCellID;
 	}
@@ -1054,25 +1241,29 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 		return Header;
 	}
 
-	void ServerSetObjectRelevancy(FVersePredictsID CellID, FVersePredictsNode ClientNode, bool bRelevant)
+	bool ApplyClientRelevancy(FVersePredictsID CellID, FVersePredictsNode ClientNode, bool bRelevant, bool bResendIfUnchanged)
 	{
-		uint32 Slot = CellID.Seq();
-		bool bIsInitialized = NetRelevancy.IsInitialized(ClientNode.Value, Slot);
-		bool bWasRelevant = bIsInitialized && NetRelevancy.IsRelevant(ClientNode.Value, Slot);
+		const uint32 Slot = CellID.Seq();
+		const bool bIsInitialized = NetRelevancy.IsInitialized(ClientNode.Value, Slot);
+		const bool bWasRelevant = bIsInitialized && NetRelevancy.IsRelevant(ClientNode.Value, Slot);
 		if (!bIsInitialized)
 		{
 			NetRelevancy.MarkInitialized(ClientNode.Value, Slot);
 		}
-		if (bWasRelevant == bRelevant)
+
+		const bool bChanged = (bWasRelevant != bRelevant);
+		if (!bChanged && !(bRelevant && bResendIfUnchanged))
 		{
-			return;
+			return false;
 		}
 
-		PREDICTS_LOG(Verbose, FVersePredictsNode::Server(), "%ls: net relevancy of %ls changed to %d",
-			*DebugStr(ClientNode), *DebugStr(CellID), bRelevant);
-
-		NetRelevancy.SetRelevant(ClientNode.Value, Slot, bRelevant);
-		NetRelevancy.Changes.FindOrAdd(CellID).Add(ClientNode);
+		if (bChanged)
+		{
+			PREDICTS_LOG(Verbose, FVersePredictsNode::Server(), "%ls: net relevancy of %ls changed to %d",
+				*DebugStr(ClientNode), *DebugStr(CellID), bRelevant);
+			NetRelevancy.SetRelevant(ClientNode.Value, Slot, bRelevant);
+			NetRelevancy.ChangesByClient[ClientNode.Value].Add(CellID);
+		}
 
 		if (bRelevant)
 		{
@@ -1083,54 +1274,7 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 			MarkDependentFieldsDirty(Node.Cells.FindChecked(CellID).Object.Obj, Client);
 		}
 
-		ScheduleReplicationToClients();
-	}
-
-	void AddRelevancyFollower(UObject* Follower, UObject* Source)
-	{
-		check(IsValid(Source));
-		if (const FRelevancySource* Existing{RelevancySources.Find(Follower)})
-		{
-			check(Existing->Object == Source);
-			return;
-		}
-
-		int32& ListIndex{RelevancyFollowersFromSource.FindOrAdd(Source, INDEX_NONE)};
-		if (ListIndex == INDEX_NONE)
-		{
-			ListIndex = RelevancyFollowers.Add(FRelevancyFollowerList{});
-		}
-
-		const int32 FollowerIndex{RelevancyFollowers[ListIndex].Add(Follower)};
-		RelevancySources.Add(Follower, FRelevancySource{Source, FollowerIndex});
-	}
-
-	void RemoveRelevancyFollower(const TWeakObjectPtr<UObject>& Follower)
-	{
-		FRelevancySource Source;
-		if (!RelevancySources.RemoveAndCopyValue(Follower, Source))
-		{
-			return;
-		}
-
-		const int32* ListIndex{RelevancyFollowersFromSource.Find(Source.Object)};
-		if (!ListIndex)
-		{
-			return;
-		}
-
-		FRelevancyFollowerList& Followers{RelevancyFollowers[*ListIndex]};
-		check(Followers[Source.FollowerIndex].HasSameIndexAndSerialNumber(Follower));
-		Followers.RemoveAtSwap(Source.FollowerIndex);
-		if (Source.FollowerIndex < Followers.Num())
-		{
-			RelevancySources.FindChecked(Followers[Source.FollowerIndex]).FollowerIndex = Source.FollowerIndex;
-		}
-		if (Followers.IsEmpty())
-		{
-			RelevancyFollowers.RemoveAt(*ListIndex);
-			RelevancyFollowersFromSource.Remove(Source.Object);
-		}
+		return true;
 	}
 
 	// A function cell that names the object cell is left to UpdateFuncCells in the next replication pass.
@@ -1145,8 +1289,7 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 
 		DirtyCells.ClearForAllClients(ObjectCellID);
 		DirtyCells.ClearForAllClients(HeaderCellID);
-		NetRelevancy.ClearSlot(ObjectCellID.Seq());
-		NetRelevancy.Changes.Remove(ObjectCellID);
+		NetRelevancy.ClearSlot(ObjectCellID);
 		NativeFieldRoots.Remove(ObjectCellID);
 
 		DeadCells.Add(ObjectCellID);
@@ -1155,13 +1298,59 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 		Node.RemoveCell(ObjectCellID);
 	}
 
+	void UnlinkIrisHandle(int32 Slot)
+	{
+		FIrisHandle& Handle = IrisSources[Slot].Handle;
+		if (!IsValidIrisHandle(Handle))
+		{
+			return;
+		}
+		if (const int32* MappedSlot = HandleToSourceSlot.Find(Handle); MappedSlot && *MappedSlot == Slot)
+		{
+			HandleToSourceSlot.Remove(Handle);
+		}
+		Handle = FIrisHandle{};
+	}
+
+	void TearDownIrisSourceCells(FIrisSource& Record)
+	{
+		if (Record.bOwnCellTracked)
+		{
+			if (const FVersePredictsID* ObjectCellID = Node.IDFromObject.Find(Record.Source))
+			{
+				TearDownObjectCells(*ObjectCellID);
+			}
+		}
+
+		for (const TWeakObjectPtr<UObject>& Follower : Record.Followers)
+		{
+			if (const FVersePredictsID* FollowerCellID = Node.IDFromObject.Find(Follower))
+			{
+				TearDownObjectCells(*FollowerCellID);
+			}
+		}
+	}
+
+	void RemoveIrisSourceSlot(int32 Slot)
+	{
+		FIrisSource& Record = IrisSources[Slot];
+		SourceSlotByUniqueID.ClearIfEquals(Record.SourceUniqueID, Slot);
+		UnlinkIrisHandle(Slot);
+		TearDownIrisSourceCells(Record);
+		for (const TWeakObjectPtr<UObject>& Follower : Record.Followers)
+		{
+			FollowerToSourceSlot.Remove(Follower);
+		}
+		IrisSources.RemoveAt(Slot);
+	}
+
 	// Ends the identity clients were given for Obj: its object cells are torn down, and the next walk that
 	// reaches Obj gives it new ones, whose identity its handler is asked for then. Its handle record stays,
 	// so an object already followed by its Iris handle is not asked for its relevancy again. A follower is
-	// left alone: its identity is built from its source's handle, and RetireIrisHandle ends it with that handle.
+	// left alone: its identity is built from its source's handle, and SyncIrisSources ends it with that handle.
 	void UnregisterObject(UObject* Obj)
 	{
-		if (RelevancySources.Contains(Obj))
+		if (FollowerToSourceSlot.Contains(Obj))
 		{
 			return;
 		}
@@ -1178,139 +1367,125 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 		ScheduleReplicationToClients();
 	}
 
-	// Ends a recorded Iris handle: the cells whose identity was built from it are torn down, and their
-	// UObjects have no object cell until the source's record holds a handle again.
-	void RetireIrisHandle(FIrisHandle Handle)
+	// Single writer for Iris-derived handle and scope state. Reconciles every queued source against live Iris
+	// ground truth before a walk or outside-walk registration. Returns true if any state changed.
+	bool SyncIrisSources()
 	{
-		TWeakObjectPtr<UObject> Source;
-		if (!IrisObjectFromHandle.RemoveAndCopyValue(Handle, Source))
+		if (QueuedIrisSources.IsEmpty())
 		{
-			return;
+			return false;
 		}
 
-		PREDICTS_LOG(Verbose, FVersePredictsNode::Server(), "%ls: iris handle retired", *DebugStr(Source.Get()));
+		const TArray<int32> SlotsToSync = MoveTemp(QueuedIrisSources);
+		QueuedIrisSources.Reset();
 
-		FIrisHandleRecord& Record = IrisHandleFromObject.FindChecked(Source);
-		Record.Handle = FIrisHandle{};
-
-		if (Record.bOwnCellTracked)
+		bool bAnyChange = false;
+		for (const int32 Slot : SlotsToSync)
 		{
-			if (const FVersePredictsID* ObjectCellID = Node.IDFromObject.Find(Source))
+			if (!IrisSources.IsValidIndex(Slot))
 			{
-				TearDownObjectCells(*ObjectCellID);
+				continue;
 			}
-		}
-
-		if (const int32* ListIndex = RelevancyFollowersFromSource.Find(Source))
-		{
-			for (const TWeakObjectPtr<UObject>& Follower : RelevancyFollowers[*ListIndex])
+			FIrisSource& Record = IrisSources[Slot];
+			if (!Record.bQueued)
 			{
-				if (const FVersePredictsID* FollowerCellID = Node.IDFromObject.Find(Follower))
+				continue;
+			}
+			Record.bQueued = false;
+
+			const FNodeSet ClientsToCheck = Record.ClientsToCheck;
+			const FNodeSet ClientsScopedOut = Record.ClientsScopedOut;
+			Record.ClientsToCheck = {};
+			Record.ClientsScopedOut = {};
+
+			UObject* Source = Record.Source.Get();
+			if (!Source)
+			{
+				RemoveIrisSourceSlot(Slot);
+				bAnyChange = true;
+				continue;
+			}
+
+			const FIrisHandle CurrentHandle = GetUsableIrisHandle(Source);
+			const bool bHasRecorded = IsValidIrisHandle(Record.Handle);
+			const bool bHasCurrent = IsValidIrisHandle(CurrentHandle);
+			if (bHasRecorded != bHasCurrent || (bHasCurrent && Record.Handle != CurrentHandle))
+			{
+				if (bHasRecorded)
 				{
-					TearDownObjectCells(*FollowerCellID);
+					PREDICTS_LOG(Verbose, FVersePredictsNode::Server(), "%ls: iris handle retired", *DebugStr(Source));
+					UnlinkIrisHandle(Slot);
+					TearDownIrisSourceCells(Record);
+					bAnyChange = true;
+				}
+				if (bHasCurrent)
+				{
+					PREDICTS_LOG(Verbose, FVersePredictsNode::Server(), "%ls: iris handle recorded", *DebugStr(Source));
+					Record.Handle = CurrentHandle;
+					HandleToSourceSlot.Add(CurrentHandle, Slot);
+					bAnyChange = true;
+				}
+				continue;
+			}
+
+			if (!bHasCurrent || ClientsToCheck.IsEmpty())
+			{
+				continue;
+			}
+
+			TArray<FVersePredictsID, TInlineAllocator<8>> LiveCells;
+			if (Record.bOwnCellTracked)
+			{
+				if (const FVersePredictsID* OwnCellID = Node.IDFromObject.Find(Source))
+				{
+					LiveCells.Add(*OwnCellID);
 				}
 			}
-		}
-
-		ScheduleReplicationToClients();
-	}
-
-	// Makes the record of Source agree with CurrentHandle, the handle Iris reports for Source now. A recorded
-	// handle that CurrentHandle replaces is retired.
-	void ReconcileIrisHandle(UObject* Source, FIrisHandleRecord& Record, FIrisHandle CurrentHandle)
-	{
-		const bool bHasRecordedHandle = IsValidIrisHandle(Record.Handle);
-		const bool bHasCurrentHandle = IsValidIrisHandle(CurrentHandle);
-		if (bHasRecordedHandle == bHasCurrentHandle && (!bHasCurrentHandle || Record.Handle == CurrentHandle))
-		{
-			return;
-		}
-
-		if (bHasRecordedHandle)
-		{
-			RetireIrisHandle(Record.Handle);
-		}
-
-		if (bHasCurrentHandle)
-		{
-			PREDICTS_LOG(Verbose, FVersePredictsNode::Server(), "%ls: iris handle recorded", *DebugStr(Source));
-
-			Record.Handle = CurrentHandle;
-			IrisObjectFromHandle.Add(CurrentHandle, Source);
-
-			// A UObject that RegisterObject refused while the record held no handle gets its cell in a later pass.
-			ScheduleReplicationToClients();
-		}
-	}
-
-	void ReconcileQueuedIrisSources()
-	{
-		const TWeakObjSet<UObject> Sources = MoveTemp(IrisSourcesToReconcile);
-		IrisSourcesToReconcile.Reset();
-
-		for (const TWeakObjectPtr<UObject>& WeakSource : Sources)
-		{
-			UObject* Source = WeakSource.Get();
-			FIrisHandleRecord* Record = Source ? IrisHandleFromObject.Find(Source) : nullptr;
-			if (Record)
+			for (const TWeakObjectPtr<UObject>& Follower : Record.Followers)
 			{
-				ReconcileIrisHandle(Source, *Record, GetCurrentIrisHandle(Source));
+				if (const FVersePredictsID* FollowerCellID = Follower.IsValid() ? Node.IDFromObject.Find(Follower) : nullptr)
+				{
+					LiveCells.Add(*FollowerCellID);
+				}
 			}
-		}
-	}
-
-	// A scope-in that would have recorded a handle is dropped while its connection has no client node.
-	void RecordMissingIrisHandles()
-	{
-		for (auto& [WeakSource, Record] : IrisHandleFromObject)
-		{
-			UObject* Source = WeakSource.Get();
-			if (Source && !IsValidIrisHandle(Record.Handle))
+			if (LiveCells.IsEmpty())
 			{
-				ReconcileIrisHandle(Source, Record, GetCurrentIrisHandle(Source));
+				continue;
 			}
-		}
-	}
 
-	// An Iris scope change of one client for an Object that still resolves and replicates under Handle.
-	void OnRelevancyScopeChanged(UObject* Object, FIrisHandle Handle, FVersePredictsNode ClientNode, bool bInScope)
-	{
-		FIrisHandleRecord* Record = IrisHandleFromObject.Find(Object);
-		if (!Record)
-		{
-			return;
-		}
-
-		if (bInScope)
-		{
-			// An object that resolves replicates under a valid handle.
-			check(IsValidIrisHandle(Handle));
-			ReconcileIrisHandle(Object, *Record, Handle);
-		}
-
-		if (Record->bOwnCellTracked)
-		{
-			const FVersePredictsID* ObjectCellID = Node.IDFromObject.Find(Object);
-			if (ObjectCellID && NetRelevancy.IsInitialized(ClientNode.Value, ObjectCellID->Seq()))
+			FNodeSet DecidedCandidates;
+			ClientsToCheck.ForEach([&](FVersePredictsNode ClientNode)
 			{
-				ServerSetObjectRelevancy(*ObjectCellID, ClientNode, bInScope);
-			}
-		}
-
-		const int32* ListIndex{RelevancyFollowersFromSource.Find(Object)};
-		if (!ListIndex)
-		{
-			return;
-		}
-
-		for (const TWeakObjectPtr<UObject>& Follower : RelevancyFollowers[*ListIndex])
-		{
-			const FVersePredictsID* FollowerCellID = Follower.IsValid() ? Node.IDFromObject.Find(Follower) : nullptr;
-			if (FollowerCellID)
+				for (FVersePredictsID CellID : LiveCells)
+				{
+					if (NetRelevancy.IsInitialized(ClientNode.Value, CellID.Seq()))
+					{
+						DecidedCandidates.Add(ClientNode);
+						break;
+					}
+				}
+			});
+			if (DecidedCandidates.IsEmpty())
 			{
-				ServerSetObjectRelevancy(*FollowerCellID, ClientNode, bInScope);
+				continue;
 			}
+
+			const FNodeSet ClientsInScope = GetClientsWithIrisHandleInScope(Source, CurrentHandle, DecidedCandidates);
+			DecidedCandidates.ForEach([&](FVersePredictsNode ClientNode)
+			{
+				const bool bInScope = ClientsInScope.Contains(ClientNode);
+				const bool bResendOnReentry = ClientsScopedOut.Contains(ClientNode);
+				for (FVersePredictsID CellID : LiveCells)
+				{
+					if (NetRelevancy.IsInitialized(ClientNode.Value, CellID.Seq()))
+					{
+						bAnyChange |= ApplyClientRelevancy(CellID, ClientNode, bInScope, bResendOnReentry);
+					}
+				}
+			});
 		}
+
+		return bAnyChange;
 	}
 
 	void TombstoneFuncCell(FPredictsFuncSubscription& Subscription)
@@ -1330,58 +1505,35 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 	// and the subscription records hold about collected UObjects.
 	void RemoveDeadRelevancySources()
 	{
-		TArray<TWeakObjectPtr<UObject>> DeadFollowers;
-		for (const auto& [Follower, Source] : RelevancySources)
+		TArray<int32, TInlineAllocator<16>> SlotsToRemove;
+		for (TSparseArray<FIrisSource>::TIterator It{IrisSources.CreateIterator()}; It; ++It)
 		{
-			if (!Follower.IsValid())
+			const int32 Slot = It.GetIndex();
+			FIrisSource& Record = *It;
+			if (!Record.Source.IsValid())
 			{
-				DeadFollowers.Add(Follower);
-			}
-		}
-		for (const TWeakObjectPtr<UObject>& Follower : DeadFollowers)
-		{
-			RemoveRelevancyFollower(Follower);
-		}
-
-		for (TWeakObjMap<UObject, int32>::TIterator It{RelevancyFollowersFromSource.CreateIterator()}; It; ++It)
-		{
-			if (It.Key().IsValid())
-			{
+				SlotsToRemove.Add(Slot);
 				continue;
 			}
 
-			for (const TWeakObjectPtr<UObject>& Follower : RelevancyFollowers[It.Value()])
+			for (int32 FollowerIndex = Record.Followers.Num() - 1; FollowerIndex >= 0; --FollowerIndex)
 			{
-				const FVersePredictsID* FollowerCellID = Node.IDFromObject.Find(Follower);
-				if (!FollowerCellID)
+				if (!Record.Followers[FollowerIndex].IsValid())
 				{
-					continue;
-				}
-
-				for (int32 ClientIndex{0}; ClientIndex < VersePredictsNet::Config::MaxClients; ++ClientIndex)
-				{
-					if (NetRelevancy.IsInitialized(ClientIndex, FollowerCellID->Seq()))
-					{
-						ServerSetObjectRelevancy(*FollowerCellID, FVersePredictsNode{ClientIndex}, false);
-					}
+					FollowerToSourceSlot.Remove(Record.Followers[FollowerIndex]);
+					Record.Followers.RemoveAtSwap(FollowerIndex);
 				}
 			}
-			RelevancyFollowers.RemoveAt(It.Value());
-			It.RemoveCurrent();
+
+			if (!Record.bOwnCellTracked && Record.Followers.IsEmpty())
+			{
+				SlotsToRemove.Add(Slot);
+			}
 		}
 
-		for (TWeakObjMap<UObject, FIrisHandleRecord>::TIterator It{IrisHandleFromObject.CreateIterator()}; It; ++It)
+		for (const int32 Slot : SlotsToRemove)
 		{
-			if (It.Key().IsValid())
-			{
-				continue;
-			}
-
-			if (IsValidIrisHandle(It.Value().Handle))
-			{
-				IrisObjectFromHandle.Remove(It.Value().Handle);
-			}
-			It.RemoveCurrent();
+			RemoveIrisSourceSlot(Slot);
 		}
 
 		for (TWeakObjMap<UObject, TWeakObjSet<UObject>>::TIterator It{EventTriggerRoots.CreateIterator()}; It; ++It)
@@ -1420,15 +1572,6 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 		}
 	}
 
-	void ServerSetObjectRelevancy(UObject* Obj, FVersePredictsNode ClientNode, bool bRelevant)
-	{
-		const FVersePredictsID* CellID{Node.IDFromObject.Find(Obj)};
-		if (CellID)
-		{
-			ServerSetObjectRelevancy(*CellID, ClientNode, bRelevant);
-		}
-	}
-
 	void UnlinkAndGatherDeadObjects()
 	{
 		TArray<FVersePredictsID> DeadObjectCellIDs;
@@ -1461,6 +1604,11 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 
 	void Reset()
 	{
+		IrisSources.Reset();
+		SourceSlotByUniqueID.Reset();
+		HandleToSourceSlot.Reset();
+		FollowerToSourceSlot.Reset();
+		QueuedIrisSources.Reset();
 #if WITH_ENGINE
 		if (IrisScopeChangedHandle.IsValid())
 		{
@@ -1574,6 +1722,18 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 					CachedRepSystem->GetDelegates().OnConnectionObjectScopeChanged().Remove(IrisScopeChangedHandle);
 				}
 				IrisScopeChangedHandle.Reset();
+
+				HandleToSourceSlot.Reset();
+				for (TSparseArray<FIrisSource>::TIterator It{IrisSources.CreateIterator()}; It; ++It)
+				{
+					FIrisSource& Record = *It;
+					Record.Handle = FIrisHandle{};
+					Record.ClientsToCheck = {};
+					Record.ClientsScopedOut = {};
+					TearDownIrisSourceCells(Record);
+					QueueIrisSourceSlot(It.GetIndex());
+				}
+
 				IrisRepSystem = CurrentRepSystem;
 				IrisScopeChangedHandle = CurrentRepSystem->GetDelegates().OnConnectionObjectScopeChanged().Add(
 					UE::Net::FReplicationSystemDelegates::FConnectionObjectScopeChangedDelegate::FDelegate::CreateRaw(
@@ -1581,8 +1741,6 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 			}
 		}
 #endif
-
-		RecordMissingIrisHandles();
 
 		ScheduleReplicationToClients();
 	}
@@ -1594,44 +1752,55 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 		const UE::Net::FNetBitArrayView& NewlyOutOfScope,
 		UE::Net::FReplicationSystemDelegates::FResolveObjectFromIndex ResolveObject)
 	{
-		uint32 ConnectionId = ConnectionHandle.GetParentConnectionId();
-		const FVersePredictsReplication::FConnectionNodes* ClientNodes = Rep()->GetNodesByConnectionID().Find(ConnectionId);
-		if (!ClientNodes)
+		const uint32 ConnectionId = ConnectionHandle.GetParentConnectionId();
+		FNodeSet Nodes;
+		if (const FVersePredictsReplication::FConnectionNodes* ClientNodes = Rep()->GetNodesByConnectionID().Find(ConnectionId))
 		{
-			return;
+			// Iris scopes the parent connection, so splitscreen players on it gain and lose relevancy together.
+			for (FVersePredictsNode ClientNode : *ClientNodes)
+			{
+				Nodes.Add(ClientNode);
+			}
 		}
 
-		// Iris scopes the parent connection, so splitscreen players on it gain and lose relevancy together.
-		const FVersePredictsReplication::FConnectionNodes Nodes = *ClientNodes;
+		bool bTouchedAny = false;
 		NewlyOutOfScope.ForAllSetBits([&](uint32 Index)
 		{
 			const UE::Net::FReplicationSystemDelegates::FResolvedObject Resolved = ResolveObject(Index);
+			int32 Slot = INDEX_NONE;
 			if (Resolved.Object)
 			{
-				for (FVersePredictsNode ClientNode : Nodes)
+				Slot = FindIrisSourceSlot(Resolved.Object);
+			}
+			else if (IsValidIrisHandle(Resolved.Handle))
+			{
+				if (const int32* FoundSlot = HandleToSourceSlot.Find(Resolved.Handle))
 				{
-					OnRelevancyScopeChanged(Resolved.Object, Resolved.Handle, ClientNode, false);
+					Slot = *FoundSlot;
 				}
 			}
-			else
+			if (Slot != INDEX_NONE)
 			{
-				// The object no longer resolves: its handle has ended for every client, and this scope-out is
-				// the only notice of it.
-				RetireIrisHandle(Resolved.Handle);
+				QueueIrisSourceSlot(Slot, Nodes, /* bScopedOut = */ true);
+				bTouchedAny = true;
 			}
 		});
 
 		NewlyInScope.ForAllSetBits([&](uint32 Index)
 		{
 			const UE::Net::FReplicationSystemDelegates::FResolvedObject Resolved = ResolveObject(Index);
-			if (Resolved.Object)
+			const int32 Slot = FindIrisSourceSlot(Resolved.Object);
+			if (Slot != INDEX_NONE)
 			{
-				for (FVersePredictsNode ClientNode : Nodes)
-				{
-					OnRelevancyScopeChanged(Resolved.Object, Resolved.Handle, ClientNode, true);
-				}
+				QueueIrisSourceSlot(Slot, Nodes, /* bScopedOut = */ false);
+				bTouchedAny = true;
 			}
 		});
+
+		if (bTouchedAny)
+		{
+			ScheduleReplicationToClients();
+		}
 	}
 #endif
 
@@ -1697,7 +1866,12 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 	void AddExtraRoot(UObject* Obj)
 	{
 		RegisterObject(Obj);
-		ExtraRoots.Add(Obj);
+		bool bAlreadyRooted = false;
+		ExtraRoots.Add(Obj, &bAlreadyRooted);
+		if (!bAlreadyRooted)
+		{
+			ScheduleReplicationToClients();
+		}
 	}
 
 	void RemoveExtraRoot(UObject* Obj)
@@ -1841,6 +2015,11 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 		RepContext.ServerFindObjectID = [this](UObject* Obj) -> FVersePredictsID
 		{
 			check(Obj);
+			if (!IsValid(Obj))
+			{
+				return {};
+			}
+
 			FVersePredictsID SelfID;
 			if (FVersePredictsID* MaybeSelfID = Node.IDFromObject.Find(Obj))
 			{
@@ -1900,7 +2079,7 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 			bGCRan = false;
 		}
 
-		ReconcileQueuedIrisSources();
+		SyncIrisSources();
 
 #if WITH_VERSE_VM
 		VObjectStubs.LockRW([&](FVObjectStubs& Stubs)
@@ -2010,7 +2189,7 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 			}
 		}
 
-		NetRelevancy.Changes.Reset();
+		NetRelevancy.ResetChanges();
 	}
 };
 
@@ -2045,14 +2224,19 @@ void FPredictsReachabilityCollector::Visit(UObject* Object, FNodeSet IncomingCli
 		return;
 	}
 
-	const FVersePredictsID CellID = Server.RegisterObject(Object, /* bMarkDirty = */ true);
+	if (RefusedObjects.Contains(Object))
+	{
+		return;
+	}
+
+	const FVersePredictsID CellID = Server.RegisterObjectForWalk(Object);
 	if (!CellID.IsValid())
 	{
 		RefusedObjects.Add(Object);
 		return;
 	}
 
-	FNodeSet RelevantClients = Server.GetRelevantClients(CellID, AllClients);
+	FNodeSet RelevantClients = Server.GetRelevantClients(CellID, IncomingClients);
 	IncomingClients.Intersect(RelevantClients);
 
 	FNodeSet& AlreadyReachable = ReachablePerObject.FindOrAdd(CellID);
@@ -5290,28 +5474,65 @@ bool IVersePredictsModule::DebugClientIsObjectRelevant(const UObject* Object)
 
 int32 IVersePredictsModule::DebugNumRelevancyFollowers(UObject* Source)
 {
-	const int32* ListIndex{_Server ? _Server->RelevancyFollowersFromSource.Find(Source) : nullptr};
-	return ListIndex ? _Server->RelevancyFollowers[*ListIndex].Num() : 0;
+	if (!_Server)
+	{
+		return 0;
+	}
+	const int32 Slot = _Server->FindIrisSourceSlot(Source);
+	return Slot != INDEX_NONE ? _Server->IrisSources[Slot].Followers.Num() : 0;
 }
 
 int32 IVersePredictsModule::DebugNumRelevancySources()
 {
-	return _Server ? _Server->RelevancyFollowers.Num() : 0;
+	if (!_Server)
+	{
+		return 0;
+	}
+	int32 Count = 0;
+	for (const FServerState::FIrisSource& Record : _Server->IrisSources)
+	{
+		if (!Record.Followers.IsEmpty())
+		{
+			++Count;
+		}
+	}
+	return Count;
 }
 
 void IVersePredictsModule::DebugNotifyIrisScopeChanged(UObject* Source, uint64 IrisHandle, FVersePredictsNode ClientNode, bool bInScope)
 {
-	if (_Server)
+	if (!_Server)
 	{
-		_Server->OnRelevancyScopeChanged(Source, IrisHandle, ClientNode, bInScope);
+		return;
+	}
+	const int32 Slot = _Server->FindIrisSourceSlot(Source);
+	if (Slot != INDEX_NONE)
+	{
+		VersePredictsNet::FNodeSet Clients;
+		Clients.Add(ClientNode);
+		_Server->QueueIrisSourceSlot(Slot, Clients, /* bScopedOut = */ !bInScope);
+		_Server->ScheduleReplicationToClients();
 	}
 }
 
 void IVersePredictsModule::DebugNotifyIrisScopeOutUnresolved(uint64 IrisHandle)
 {
-	if (_Server)
+	if (!_Server)
 	{
-		_Server->RetireIrisHandle(IrisHandle);
+		return;
+	}
+	if (const int32* Slot = _Server->HandleToSourceSlot.Find(IrisHandle))
+	{
+		VersePredictsNet::FNodeSet ReadyClients;
+		if (_Server->_CachedRep)
+		{
+			_Server->_CachedRep->ForEachReadyClient([&ReadyClients](FVersePredictsNode ClientNode)
+			{
+				ReadyClients.Add(ClientNode);
+			});
+		}
+		_Server->QueueIrisSourceSlot(*Slot, ReadyClients, /* bScopedOut = */ true);
+		_Server->ScheduleReplicationToClients();
 	}
 }
 
@@ -5324,9 +5545,16 @@ FVersePredictsID IVersePredictsModule::DebugServerFuncCellID(FVersePredictsID Su
 
 void IVersePredictsModule::DebugSetObjectRelevancy(UObject* Obj, FVersePredictsNode ClientNode, bool bRelevant)
 {
-	if (_Server)
+	if (!_Server)
 	{
-		_Server->ServerSetObjectRelevancy(Obj, ClientNode, bRelevant);
+		return;
+	}
+	if (const FVersePredictsID* CellID = _Server->Node.IDFromObject.Find(Obj))
+	{
+		if (_Server->ApplyClientRelevancy(*CellID, ClientNode, bRelevant, /* bResendIfUnchanged = */ false))
+		{
+			_Server->ScheduleReplicationToClients();
+		}
 	}
 }
 

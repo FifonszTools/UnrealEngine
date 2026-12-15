@@ -41,6 +41,10 @@ class FVersePredictsReplication
 	/** The client nodes of each parent connection: splitscreen players share theirs. */
 	using FConnectionNodes = TArray<FVersePredictsNode, TInlineAllocator<2>>;
 	const TMap<uint32, FConnectionNodes>& GetNodesByConnectionID() const { return NodesByConnectionID; }
+	uint32 GetClientConnectionId(FVersePredictsNode ClientNode) const
+	{
+		return ClientNode.IsValid() && ClientNode.Value < VersePredictsNet::Config::MaxClients ? ConnectionIdByNode[ClientNode.Value] : 0;
+	}
 	VERSEPREDICTS_API bool HasClients();
 
 	/**
@@ -297,6 +301,7 @@ private:
 	bool bAllClientsHadInitialSync{true};
 	TMap<FVersePredictsNode, FClientInfo> AllClients;
 	TMap<uint32, FConnectionNodes> NodesByConnectionID;
+	uint32 ConnectionIdByNode[VersePredictsNet::Config::MaxClients] = {};
 	VersePredictsNet::FNodeSet FreeClientIDs = [] {
 		VersePredictsNet::FNodeSet S;
 		S.SetAll(true);

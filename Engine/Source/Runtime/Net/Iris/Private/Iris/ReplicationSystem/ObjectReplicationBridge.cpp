@@ -1403,6 +1403,17 @@ void UObjectReplicationBridge::SetSubObjectNetCondition(FNetRefHandle SubObjectR
 	}
 }
 
+ELifetimeCondition UObjectReplicationBridge::GetSubObjectNetCondition(FNetRefHandle SubObjectRefHandle) const
+{
+	using namespace UE::Net;
+	using namespace UE::Net::Private;
+
+	const FReplicationSystemInternal* ReplicationSystemInternal = GetReplicationSystem()->GetReplicationSystemInternal();
+	const FNetRefHandleManager& LocalNetRefHandleManager = ReplicationSystemInternal->GetNetRefHandleManager();
+	const FInternalNetRefIndex SubObjectInternalIndex = LocalNetRefHandleManager.GetInternalIndex(SubObjectRefHandle);
+	return static_cast<ELifetimeCondition>(LocalNetRefHandleManager.GetSubObjectNetCondition(SubObjectInternalIndex));
+}
+
 bool UObjectReplicationBridge::IsRootObject(FNetRefHandle RootObjectHandle) const
 {
 	return GetReplicationSystem()->GetReplicationSystemInternal()->GetNetRefHandleManager().IsRootObject(RootObjectHandle);

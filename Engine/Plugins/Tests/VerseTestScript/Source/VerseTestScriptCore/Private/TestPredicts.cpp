@@ -241,6 +241,11 @@ void managed_with_net_relevancy::RetireIrisHandle()
 {
     RaiseUnavailableWithEngine(TEXT("RetireIrisHandle"));
 }
+
+void managed_with_net_relevancy::RetireAndReassignSameIrisHandle()
+{
+    RaiseUnavailableWithEngine(TEXT("RetireAndReassignSameIrisHandle"));
+}
 #else
 void managed_with_net_relevancy::NotifyIrisScopeChangedForClient(int64 ClientID)
 {
@@ -277,13 +282,11 @@ void managed_with_net_relevancy::AsyncStopIrisReplication()
 
 void managed_with_net_relevancy::RetireIrisHandle()
 {
-    // Iris's immediate end of replication: the handle is gone at once. Each connection that had the
-    // object in scope destroys its replica and reports a scope-out whose object no longer resolves;
-    // with no such connection, nothing is reported.
+    // Iris's immediate end of replication: the handle is gone at once.
     const int64 RetiredHandle = IrisHandle;
+    IrisHandle = 0;
     const TSet<FVersePredictsNode> WasInScopeFor = MoveTemp(RelevantForNode);
     RelevantForNode.Reset();
-    IrisHandle = 0;
 
     for (FVersePredictsNode Node : WasInScopeFor)
     {
@@ -297,6 +300,15 @@ void managed_with_net_relevancy::RetireIrisHandle()
             VersePredicts().DebugNotifyIrisScopeOutUnresolved(uint64(RetiredHandle));
         }
     }
+}
+
+void managed_with_net_relevancy::RetireAndReassignSameIrisHandle()
+{
+    // Models Iris static handle reuse across same-frame remove + same-parent re-add: the old internal
+    // index leaves scope unresolved under Handle while the new live incarnation keeps the same Handle value.
+    const int64 ReusedHandle = IrisHandle;
+    RetireIrisHandle();
+    IrisHandle = ReusedHandle;
 }
 #endif
 
@@ -388,6 +400,16 @@ void ClientDiscardPendingPayload()
 void ServerAddEventTrigger(const FVerseValue& Root, const FVerseValue& Event)
 {
     VersePredicts().ServerAddEventTriggers(nullptr, Root.AsUObjectChecked(), {Event.AsUObjectChecked()});
+}
+
+void ServerAddExtraRoot(const FVerseValue& Object)
+{
+    VersePredicts().ServerAddExtraRoot(nullptr, Object.AsUObjectChecked());
+}
+
+bool RunPendingTickFunctions()
+{
+    return VersePredicts().DebugCallPendingTickFunctions();
 }
 
 bool ClientIsBoundObjectUsable(const FVerseValue& Object)
@@ -727,10 +749,14 @@ void Setup()
                 }
 
                 managed_with_net_relevancy* Source{Managed->RelevancySource.Get()};
-                const managed_with_net_relevancy* RelevancyObject{Source ? Source : Managed};
-                if (RelevancyObject->bIrisRelevancyPending || RelevancyObject->IrisHandle == 0)
+                if (Managed->FollowerIndex != INDEX_NONE && !Source)
                 {
-                    return {FIrisRelevancyInfo::EStatus::Pending, Source};
+                    return {FIrisRelevancyInfo::EStatus::NeverRelevant};
+                }
+                const managed_with_net_relevancy* RelevancyObject{Source ? Source : Managed};
+                if (RelevancyObject->bIrisRelevancyPending)
+                {
+                    return {FIrisRelevancyInfo::EStatus::Pending};
                 }
                 return {FIrisRelevancyInfo::EStatus::Tracked, Source};
             };

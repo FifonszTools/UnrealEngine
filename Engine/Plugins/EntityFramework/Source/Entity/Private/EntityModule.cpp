@@ -186,34 +186,17 @@ void FEntityModule::RegisterPredictsTypes()
 				return;
 			}
 
-			// An entity out of the scene has no world and so no Iris handle; its stable name still identifies it,
-			// and ServerGetIrisRelevancyInfo reports it AlwaysRelevant on that name alone.
 			UE::Net::FNetRefHandle NetRefHandle;
 			if (UWorld* World = GetWorldForEntityOrComponent(Obj))
 			{
 				NetRefHandle = FindNetRefHandle(Obj, World);
 			}
-
-			uint8 bHasNetRefHandle = NetRefHandle.IsValid();
-			// Full name: a stable name under a spawned outer is not a path a client can find.
-			uint8 bHasStableName = Obj->IsFullNameStableForNetworking();
-			if (!(bHasNetRefHandle || bHasStableName))
+			if (!ensure(NetRefHandle.IsValid()))
 			{
 				return;
 			}
 
-			Info.ManagedID << bHasNetRefHandle;
-			if (NetRefHandle.IsValid())
-			{
-				Info.ManagedID << NetRefHandle;
-			}
-
-			Info.ManagedID << bHasStableName;
-			if (bHasStableName)
-			{
-				FString StableName = Obj->GetPathName();
-				Info.ManagedID << StableName;
-			}
+			Info.ManagedID << NetRefHandle;
 		};
 
 		Handler.ServerGetIrisRelevancyInfo = [](UObject* Obj) -> FIrisRelevancyInfo
@@ -222,67 +205,35 @@ void FEntityModule::RegisterPredictsTypes()
 			{
 				return {FIrisRelevancyInfo::EStatus::NeverRelevant};
 			}
-			// Full name: an object under a spawned outer goes only to the clients Iris replicates it to.
-			if (Obj->IsFullNameStableForNetworking())
-			{
-				return {FIrisRelevancyInfo::EStatus::AlwaysRelevant};
-			}
-			UWorld* World = GetWorldForEntityOrComponent(Obj);
-			if (!World)
-			{
-				return {FIrisRelevancyInfo::EStatus::Pending};
-			}
-			UE::Net::FNetRefHandle NetRefHandle = FindNetRefHandle(Obj, World);
-			if (NetRefHandle.IsValid())
-			{
-				return {FIrisRelevancyInfo::EStatus::Tracked};
-			}
-			return {FIrisRelevancyInfo::EStatus::Pending};
+			return {FIrisRelevancyInfo::EStatus::Tracked};
 		};
 
 		Handler.ClientFindObjectWithID = [](FVersePredictsManagedObjectClient& Info) -> UObject*
 		{
-			uint8 bHasNetRefHandle{false};
-			Info.ManagedID << bHasNetRefHandle;
-			if (bHasNetRefHandle)
+			if (Info.ManagedID.TotalSize() == 0)
 			{
-				UE::Net::FNetRefHandle NetRefHandle;
-				Info.ManagedID << NetRefHandle;
-				if (NetRefHandle.IsValid())
-				{
-					if (UObjectReplicationBridge* Bridge = FindReplicationBridge(Info.WorldContext->GetWorld()))
-					{
-						if (UObject* Obj = Bridge->GetReplicatedObject(NetRefHandle);
-							IsValid(Obj))
-						{
-							return Obj;
-						}
-					}
-				}
+				return nullptr;
 			}
 
-			uint8 bHasStableName{false};
-			Info.ManagedID << bHasStableName;
-			if (bHasStableName)
+			UE::Net::FNetRefHandle NetRefHandle;
+			Info.ManagedID << NetRefHandle;
+			if (!NetRefHandle.IsValid() || !Info.WorldContext)
 			{
-				FString StableName;
-				Info.ManagedID << StableName;
+				return nullptr;
+			}
 
-				UObject* Obj = FindObject<UObject>(nullptr, *StableName);
-				if (!Obj)
-				{
-					return nullptr;
-				}
+			UWorld* World = Info.WorldContext->GetWorld();
+			if (!World)
+			{
+				return nullptr;
+			}
 
-				if (auto* Entity = Cast<verse::entity>(Obj);
-					IsValid(Entity))
+			if (UObjectReplicationBridge* Bridge = FindReplicationBridge(World))
+			{
+				if (UObject* Obj = Bridge->GetReplicatedObject(NetRefHandle);
+					IsValid(Obj))
 				{
-					return Entity;
-				}
-				else if (auto* Component = Cast<verse::component>(Obj);
-						 IsValid(Component))
-				{
-					return Component;
+					return Obj;
 				}
 			}
 

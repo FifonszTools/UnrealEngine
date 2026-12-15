@@ -331,6 +331,7 @@ public:
 	FInternalNetRefIndex GetRootObjectInternalIndexOfSubObject(FInternalNetRefIndex SubObjectIndex) const;
 
 	bool SetSubObjectNetCondition(FInternalNetRefIndex SubObjectInternalIndex, FLifeTimeConditionStorage SubObjectCondition, bool& bOutWasModified);
+	FLifeTimeConditionStorage GetSubObjectNetCondition(FInternalNetRefIndex SubObjectInternalIndex) const;
 
 	bool IsRootObject(FInternalNetRefIndex InternalIndex) const
 	{

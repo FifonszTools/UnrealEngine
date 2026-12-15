@@ -280,6 +280,44 @@ void FTransformOriginReplicationTests::Define()
 		TestLocationNear(TEXT("server entity sits at capsule ground"), ServerTransform->GetGlobalFTransformDirect().GetLocation(), ServerCapsuleLocation - FVector(0.0, 0.0, HalfHeight));
 		TestLocationNear(TEXT("with rollback off, client falls back to local Center default"), ClientTransform->GetGlobalFTransformDirect().GetLocation(), ClientCapsuleLocation);
 	});
+
+	It("rooting a COND_Never actor-bridged transform does not stall client predicts definitions", [this]()
+	{
+		Fixture.CVars.SetString(TEXT("Verse.Predicts.ReplicationDelaySeconds"), TEXT("0"));
+		if (!SetUpWorlds(Etransform_bridge_origin::Center, Etransform_bridge_origin::Center, /*bReplicateDefaultOrigin=*/true))
+		{
+			return;
+		}
+
+		verse::entity* ServerEntity = ServerInterop->GetRootEntity();
+		verse::entity* ClientEntity = ClientInterop->GetRootEntity();
+		if (!TestNotNull(TEXT("server character entity"), ServerEntity)
+			|| !TestNotNull(TEXT("client character entity"), ClientEntity)
+			|| !TestTrue(TEXT("bridged server transform keeps a live Iris handle despite COND_Never"), Fixture.TestWorld->IsServerObjectReplicated(ServerTransform))
+			|| !TestNull(TEXT("bridged server transform has no Iris replica on client"), Fixture.TestWorld->FindReplicatedObjectOnClient(ServerTransform, Fixture.ClientId)))
+		{
+			return;
+		}
+
+		{
+			UE::Cadence::Tests::FScopedGWorld Scope(Fixture.ServerContext.World);
+			VersePredicts().ServerAddExtraRoot(Fixture.ServerContext.World, ServerTransform);
+		}
+		Fixture.Tick(5);
+
+		TestFalse(TEXT("COND_Never transform does not acquire a Predicts cell"), VersePredicts().ObjectIdOf(ServerTransform).IsValid());
+
+		{
+			UE::Cadence::Tests::FScopedGWorld Scope(Fixture.ServerContext.World);
+			VersePredicts().ServerAddExtraRoot(Fixture.ServerContext.World, ServerEntity);
+		}
+
+		const bool bClientBound = Fixture.TickUntil([ClientEntity]()
+		{
+			return VersePredicts().IsClientObject(ClientEntity);
+		}, 120);
+		TestTrue(TEXT("unrelated character entity still binds on client without stalling"), bClientBound);
+	});
 }
 
 } // namespace CadenceSceneGraphTests

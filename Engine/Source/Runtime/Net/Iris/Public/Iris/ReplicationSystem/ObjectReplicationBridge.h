@@ -245,6 +245,9 @@ public:
 	 */
 	IRISCORE_API void SetSubObjectNetCondition(FNetRefHandle SubObjectHandle, ELifetimeCondition Condition);
 
+	/** Returns the NetCondition set on a replicated subobject, or COND_None for root objects, invalid handles, or unconditioned subobjects. */
+	IRISCORE_API ELifetimeCondition GetSubObjectNetCondition(FNetRefHandle SubObjectHandle) const;
+
 	/** Returns true if the handle is valid and associated with a root object */
 	IRISCORE_API bool IsRootObject(FNetRefHandle RootObjectHandle) const;
 

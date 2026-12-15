@@ -378,14 +378,21 @@ void FVersePredictsReplication::OnClientConnectionReady(AVersePredictsClientConn
 
 	if (UNetConnection* NetConn = Connection->GetNetConnection())
 	{
+		const uint32 ParentConnectionId = NetConn->GetConnectionHandle().GetParentConnectionId();
 		// Iris reuses connection IDs: a node whose client is gone belongs to an earlier connection on this ID.
-		FConnectionNodes& Nodes = NodesByConnectionID.FindOrAdd(NetConn->GetConnectionHandle().GetParentConnectionId());
+		FConnectionNodes& Nodes = NodesByConnectionID.FindOrAdd(ParentConnectionId);
 		Nodes.RemoveAll([this](FVersePredictsNode Node)
 		{
 			const FClientInfo* Other = AllClients.Find(Node);
-			return !Other || !Other->IsValid();
+			if (!Other || !Other->IsValid())
+			{
+				ConnectionIdByNode[Node.Value] = 0;
+				return true;
+			}
+			return false;
 		});
 		Nodes.AddUnique(Connection->NodeID());
+		ConnectionIdByNode[Connection->NodeID().Value] = ParentConnectionId;
 	}
 #endif
 }
@@ -523,17 +530,15 @@ void FVersePredictsReplication::ServerMakeOutgoingPayload(FOutgoingPayload& Payl
 		TArray<uint8> Uncompressed;
 		FMemoryWriter Writer{Uncompressed};
 
-		for (auto& [CellID, Nodes] : RepContext.NetRelevancyState->Changes)
+		TSet<FVersePredictsID>& ClientChanges = RepContext.NetRelevancyState->ChangesByClient[RepContext.ClientNode.Value];
+		for (FVersePredictsID CellID : ClientChanges)
 		{
-			if (!Nodes.Remove(RepContext.ClientNode))
-			{
-				continue;
-			}
-			uint32 Slot = CellID.Seq();
-			bool bRelevant = RepContext.NetRelevancyState->IsRelevant(RepContext.ClientNode.Value, Slot);
+			const uint32 Slot = CellID.Seq();
+			const bool bRelevant = RepContext.NetRelevancyState->IsRelevant(RepContext.ClientNode.Value, Slot);
 			FVersePredictsID WireID = bRelevant ? CellID : CellID.AsDead();
 			Writer << WireID.Value;
 		}
+		ClientChanges.Reset();
 
 		for (FVersePredictsID CellID : *RepContext.DeadCells)
 		{
@@ -610,6 +615,10 @@ void FVersePredictsReplication::ServerDetachClients(const VersePredictsNet::FNod
 {
 	OutgoingPayloads.RemoveAll([&Nodes](const FOutgoingPayload& Payload) { return Nodes.Contains(Payload.Node); });
 	// Scope changes on the connection would otherwise keep queuing relevancy changes for the nodes.
+	Nodes.ForEach([this](FVersePredictsNode Node)
+	{
+		ConnectionIdByNode[Node.Value] = 0;
+	});
 	for (auto MapIt = NodesByConnectionID.CreateIterator(); MapIt; ++MapIt)
 	{
 		Nodes.ForEach([&MapIt](FVersePredictsNode Node) { MapIt->Value.Remove(Node); });

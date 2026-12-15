@@ -31,6 +31,7 @@ TestPredictsManagedObjects<public> := module:
         SetNeverRelevant<public><native>(:logic)<transacts>:void
         AssignIrisHandle<public><native>()<transacts>:void
         RetireIrisHandle<public><native>()<transacts>:void
+        RetireAndReassignSameIrisHandle<public><native>()<transacts>:void
         AsyncStopIrisReplication<public><native>()<transacts>:void
         RegisterWithPredicts<public><native>()<transacts>:void
         UnregisterFromPredicts<public><native>()<transacts>:void
@@ -91,6 +92,9 @@ TestPredictsManagedObjects<public> := module:
     # sends an invalid packet through the receiver, discarding pending data and stopping the connection
     ClientDiscardPendingPayload<public><native>()<transacts>:void
     ServerAddEventTrigger<public><native>(Root:any, Event:any)<transacts>:void
+    ServerAddExtraRoot<public><native>(Object:any)<transacts>:void
+    # Runs already queued tick work for the current node and reports whether there was any.
+    RunPendingTickFunctions<public><native>()<transacts>:logic
     ClientIsBoundObjectUsable<public><native>(Object:any)<transacts>:logic
     # asks the public client access check from a client predicts context
     ClientIsObjectValid<public><native>(Object:any)<predicts>:logic

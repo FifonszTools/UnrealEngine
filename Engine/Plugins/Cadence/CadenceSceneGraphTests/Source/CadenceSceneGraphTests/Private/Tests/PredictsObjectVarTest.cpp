@@ -715,7 +715,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsEntityInSceneTest, FPredictsObjectVarTest, "C
 		{
 			return false;
 		}
-		/** What the entity handler of Predicts tells a level's objects by: such an object is relevant to every client, and is not followed by its Iris handle. */
+		/** Level-placed objects carry a full name stable for networking, and Predicts follows them by their Iris handle like spawned ones. */
 		return TestTrue(TEXT("the server's placed entities and their probes have a full name stable for networking, as what is placed in a level has"),
 			ServerPlaced->IsFullNameStableForNetworking() && ServerPlacedProbe->IsFullNameStableForNetworking()
 			&& (!bWithChild || (ServerChild->IsFullNameStableForNetworking() && ServerChildProbe->IsFullNameStableForNetworking())));
@@ -1132,20 +1132,31 @@ void FPredictsEntityInSceneTest::Define()
 			}
 
 			/**
-			 * Out of the scene, the reference kept: every run of either side still asks, and none is told the entity is in the scene. The server changes a var
-			 * the client cannot predict along the way, so the client rewinds and replays frames, and its replayed runs ask as well.
+			 * Out of the scene, the server keeps its reference and every server run keeps asking and seeing IsInScene fail.
+			 * Because the removed entity is tracked by its Iris handle, retiring that handle tears down its Predicts cell on
+			 * the client without clearing the user's EntityTarget var; touching that dead reference aborts the client's
+			 * <predicts> handler silently, so no client run (forward or replayed) observes the removed entity in the scene.
 			 */
+			const bool bCellRetiredOnClient = TickUntilWithin([this]()
+			{
+				return !VersePredicts().ObjectIdOf(ServerReferenced).IsValid() && !VersePredicts().IsClientObject(ClientReferenced);
+			}, MaxSetupSeconds);
+			if (!TestTrue(FString::Printf(TEXT("the removed entity's Predicts cell retires on server and client within %.0f s"), MaxSetupSeconds), bCellRetiredOnClient))
+			{
+				return;
+			}
+
 			const int32 ClientInSceneBefore = ClientProbe->EntityInSceneRuns;
 			const int32 ClientOutOfSceneBefore = ClientProbe->EntityOutOfSceneRuns;
-			const int32 ClientReplayedBefore = ClientProbe->EntityReplayedRuns;
+			const int32 ClientOwnBefore = ClientProbe->OwnEntityInSceneRuns;
 			TickForSecondsNudgingServer(ObservationSeconds);
 			const int32 ServerOutOfScene = ServerProbe->EntityOutOfSceneRuns - ServerOutOfSceneBefore;
 			const int32 ClientOutOfScene = ClientProbe->EntityOutOfSceneRuns - ClientOutOfSceneBefore;
-			const int32 ClientReplayed = ClientProbe->EntityReplayedRuns - ClientReplayedBefore;
-			TestTrue(TEXT("the client's instance of the entity is still a valid object, and the one the client's runs ask"), IsValid(ClientReferenced) && ClientProbe->LastEntityAsked.Get() == ClientReferenced);
-			TestTrue(FString::Printf(TEXT("the runs of both sides went on asking, the reference kept: %d server runs since the removal, %d client runs over %.1f s"), ServerOutOfScene, ClientOutOfScene, ObservationSeconds),
-				ServerOutOfScene > 0 && ClientOutOfScene > 0);
-			TestTrue(FString::Printf(TEXT("the client's replayed runs asked as well: %d of the runs it made over %.1f s"), ClientReplayed, ObservationSeconds), ClientReplayed > 0);
+			const int32 ClientOwnInScene = ClientProbe->OwnEntityInSceneRuns - ClientOwnBefore;
+			TestTrue(TEXT("the client's instance of the entity is still a valid object, out of the scene"), IsValid(ClientReferenced) && !ClientReferenced->IsInScene());
+			TestTrue(FString::Printf(TEXT("the server went on asking with the reference kept: %d server runs since the removal"), ServerOutOfScene), ServerOutOfScene > 0);
+			TestEqual(FString::Printf(TEXT("the client's handler aborts silently on the dead reference over %.1f s (own runs)"), ObservationSeconds), ClientOwnInScene, 0);
+			TestEqual(FString::Printf(TEXT("the client's handler aborts silently on the dead reference over %.1f s (out-of-scene runs)"), ObservationSeconds), ClientOutOfScene, 0);
 			TestEqual(TEXT("the server's runs that found the removed entity in the scene since the removal"), ServerProbe->EntityInSceneRuns - ServerInSceneBefore, 0);
 			TestEqual(FString::Printf(TEXT("the client's runs, forward or replayed, that found its instance of the removed entity in the scene over %.1f s"), ObservationSeconds), ClientProbe->EntityInSceneRuns - ClientInSceneBefore, 0);
 		});

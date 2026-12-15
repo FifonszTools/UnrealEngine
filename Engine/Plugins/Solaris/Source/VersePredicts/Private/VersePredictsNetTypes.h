@@ -776,10 +776,26 @@ namespace VersePredictsNet
 	{
 		UE::Net::FNetBitArray ObjectRelevancy[Config::MaxClients];
 		UE::Net::FNetBitArray InitializedRelevancy[Config::MaxClients];
-		TMap<FVersePredictsID, FNodeSet> Changes;
+		TSet<FVersePredictsID> ChangesByClient[Config::MaxClients];
 		// Referenced UObject -> referencing UObject -> the referencing UObject's fields that hold the reference.
 		// Keyed by UObject because the object cell ID of either one changes when its Iris handle does.
 		TWeakObjMap<UObject, TWeakObjMap<UObject, TSet<FAnsiString>>> Dependents;
+
+		void AddChangeForClients(FVersePredictsID CellID, const FNodeSet& Clients)
+		{
+			Clients.ForEach([&](FVersePredictsNode ClientNode)
+			{
+				ChangesByClient[ClientNode.Value].Add(CellID);
+			});
+		}
+
+		void ResetChanges()
+		{
+			for (int32 ClientIdx = 0; ClientIdx < Config::MaxClients; ++ClientIdx)
+			{
+				ChangesByClient[ClientIdx].Reset();
+			}
+		}
 
 		bool IsInitialized(int32 ClientIndex, uint32 Slot) const
 		{
@@ -821,8 +837,9 @@ namespace VersePredictsNet
 			});
 		}
 
-		void ClearSlot(uint32 Slot)
+		void ClearSlot(FVersePredictsID ObjectCellID)
 		{
+			const uint32 Slot = ObjectCellID.Seq();
 			for (int32 ClientIdx = 0; ClientIdx < Config::MaxClients; ++ClientIdx)
 			{
 				if (Slot < InitializedRelevancy[ClientIdx].GetNumBits())
@@ -833,6 +850,7 @@ namespace VersePredictsNet
 				{
 					ObjectRelevancy[ClientIdx].ClearBit(Slot);
 				}
+				ChangesByClient[ClientIdx].Remove(ObjectCellID);
 			}
 		}
 
@@ -840,13 +858,20 @@ namespace VersePredictsNet
 		{
 			ObjectRelevancy[ClientNode.Value].ClearAllBits();
 			InitializedRelevancy[ClientNode.Value].ClearAllBits();
+			ChangesByClient[ClientNode.Value].Empty();
 		}
 
 		bool HasSamePendingChanges(FVersePredictsNode Leader, FVersePredictsNode Follower) const
 		{
-			for (const TPair<FVersePredictsID, FNodeSet>& Change : Changes)
+			const TSet<FVersePredictsID>& LeaderChanges = ChangesByClient[Leader.Value];
+			const TSet<FVersePredictsID>& FollowerChanges = ChangesByClient[Follower.Value];
+			if (LeaderChanges.Num() != FollowerChanges.Num())
 			{
-				if (Change.Value.Contains(Leader) != Change.Value.Contains(Follower))
+				return false;
+			}
+			for (FVersePredictsID CellID : LeaderChanges)
+			{
+				if (!FollowerChanges.Contains(CellID))
 				{
 					return false;
 				}
@@ -857,10 +882,7 @@ namespace VersePredictsNet
 		/** Leaves Follower with exactly the relevancy changes Leader still has to send. */
 		void CopyPendingChanges(FVersePredictsNode Leader, FVersePredictsNode Follower)
 		{
-			for (TPair<FVersePredictsID, FNodeSet>& Change : Changes)
-			{
-				Change.Value.Set(Follower, Change.Value.Contains(Leader));
-			}
+			ChangesByClient[Follower.Value] = ChangesByClient[Leader.Value];
 		}
 
 		FNodeSet GetRelevantClients(uint32 Slot, const FNodeSet& Candidates) const
