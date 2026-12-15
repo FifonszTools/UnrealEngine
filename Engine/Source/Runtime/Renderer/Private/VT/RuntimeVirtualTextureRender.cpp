@@ -1718,6 +1718,7 @@ namespace RuntimeVirtualTexture
 		const auto PrimitiveSceneProxies = Scene->PrimitiveData.PrimitiveSceneProxies.GetReadView();
 		const auto StaticMeshes = StaticMeshExtension.GetStaticMeshes().GetReadView();
 		const auto StaticMeshCommandInfos = StaticMeshExtension.GetStaticMeshCommandInfos().GetReadView();
+		const auto LodInfos = SceneExtension->GetLodInfoReadView();
 
 		for (TIdBasedSetBitIterator<SceneData::FPrimitiveId, FDefaultBitArrayAllocator> BitIt(*PrimitiveSet); BitIt; ++BitIt)
  		{
@@ -1730,7 +1731,7 @@ namespace RuntimeVirtualTexture
 			}
 
 			// Cull primitives according to mip level or pixel coverage
-			const FPrimitiveRuntimeVirtualTextureLodInfo LodInfo = SceneExtension->GetLodInfo(ScenePrimitiveId);
+			const FPrimitiveRuntimeVirtualTextureLodInfo LodInfo = FRuntimeVirtualTextureSceneExtension::GetLodInfo(LodInfos, ScenePrimitiveId);
 			if (LodInfo.CullMethod == 0)
 			{
 				if (MaxLevel - vLevel < LodInfo.CullValue)

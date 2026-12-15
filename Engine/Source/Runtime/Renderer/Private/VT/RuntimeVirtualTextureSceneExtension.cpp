@@ -209,11 +209,16 @@ void FRuntimeVirtualTextureSceneExtension::AddUpdateLodInfoTask(FRDGBuilder& Gra
 	});
 }
 
-FPrimitiveRuntimeVirtualTextureLodInfo FRuntimeVirtualTextureSceneExtension::GetLodInfo(SceneData::FPrimitiveId ScenePrimitiveId) const
+FRuntimeVirtualTextureSceneExtension::FLodInfoReadView FRuntimeVirtualTextureSceneExtension::GetLodInfoReadView() const
 {
-	if (Data->LodInfo.Contains(ScenePrimitiveId))
+	return Data->LodInfo.GetReadView();
+}
+
+FPrimitiveRuntimeVirtualTextureLodInfo FRuntimeVirtualTextureSceneExtension::GetLodInfo(const FLodInfoReadView& LodInfos, SceneData::FPrimitiveId ScenePrimitiveId)
+{
+	if (LodInfos.Contains(ScenePrimitiveId))
 	{
-		return Data->LodInfo[ScenePrimitiveId];
+		return LodInfos[ScenePrimitiveId];
 	}
 
 	return FPrimitiveRuntimeVirtualTextureLodInfo();

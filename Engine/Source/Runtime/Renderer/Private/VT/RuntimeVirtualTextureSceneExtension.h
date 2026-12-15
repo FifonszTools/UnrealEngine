@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ScenePrimitiveId.h"
+#include "ScenePrimitiveDataEngine.h"
 #include "SceneExtensions.h"
 #include "ScenePrivateBase.h"  // FScenePrimitiveBitArray
 
@@ -81,8 +82,13 @@ public:
 	/** Launch a task that rebuilds the LodInfo for all primitives with pending static mesh builds. InAddStaticMeshesTask must build the static mesh relevances the LodInfo derives from. */
 	void AddUpdateLodInfoTask(FRDGBuilder& GraphBuilder, const UE::Tasks::FTask& InAddStaticMeshesTask);
 
+	using FLodInfoReadView = FScenePrimitiveData::TReadViewSparse<FPrimitiveRuntimeVirtualTextureLodInfo>;
+
+	/** Read view of the per-primitive LodInfo; syncs with the LodInfo update task, so take it once before iterating primitives. */
+	FLodInfoReadView GetLodInfoReadView() const;
+
 	/** Get the packed LodInfo for a primitive. Returns defaults for primitives without one. */
-	FPrimitiveRuntimeVirtualTextureLodInfo GetLodInfo(SceneData::FPrimitiveId ScenePrimitiveId) const;
+	static FPrimitiveRuntimeVirtualTextureLodInfo GetLodInfo(const FLodInfoReadView& LodInfos, SceneData::FPrimitiveId ScenePrimitiveId);
 
 private:
 	friend class FRuntimeVirtualTextureSceneExtensionUpdater;
