@@ -13,8 +13,13 @@ namespace UE::Mass
 
 	namespace Private
 	{
+		/** Stands in for FScopeCloseCallback in a traversal that has no use for scope results. */
+		struct FIgnoreScopeClose
+		{
+		};
+
 		/**
-		 * Internal traversal helper for TraverseExpression.
+		 * Internal traversal helper for TraverseExpression and TMassInstanceExpressionMatcher::RebuildCache.
 		 * All state — both permanent (expression, callback, slab pointers) and iteration
 		 * (token/offset/element cursors) — lives in the struct. MatchRange and ReadNextValue
 		 * operate directly on member state with no argument passing.
@@ -23,16 +28,24 @@ namespace UE::Mass
 		 * TResult is the return type that propagates through AND/OR/NOT.
 		 * Semantics are supplied by TResult itself via CMassExpressionResult.
 		 * For bool these collapse to the built-in operators with no overhead.
+		 *
+		 * FScopeCloseCallback is called when any scope closes, receiving the scope's ScopeTable index and boolean result.
+		 * Every scope closes exactly once per Match(), since no operand is skipped.
+		 * With FIgnoreScopeClose the traversal does no scope bookkeeping at all.
 		 */
-		template<CMassExpressionResult TResult, typename TExpression, typename FElementCheckCallback>
+		template<CMassExpressionResult TResult, typename TExpression, typename FElementCheckCallback, typename FScopeCloseCallback>
 			requires CMassExpressionElementCallback<FElementCheckCallback, TExpression, TResult>
 		struct TExpressionTraversal
 		{
 			using FElementBase = std::decay_t<decltype(std::declval<const TExpression&>().GetElement(0))>;
 
-			TExpressionTraversal(const TExpression& InExpression, FElementCheckCallback& InElementCheckCallback)
+			TExpressionTraversal(
+				const TExpression& InExpression,
+				FElementCheckCallback& InElementCheckCallback,
+				FScopeCloseCallback& InScopeCloseCallback)
 				: Expression(InExpression)
 				, ElementCheckCallback(InElementCheckCallback)
+				, ScopeCloseCallback(InScopeCloseCallback)
 				, SlabBase(InExpression.GetSlabBase())
 				, ElementOffsetsBase(InExpression.GetElementOffsets().GetData())
 			{
@@ -43,6 +56,7 @@ namespace UE::Mass
 				TokenIndex = 0;
 				OffsetCursor = ElementOffsetsBase;
 				ElementIndex = 0;
+				NextScopeIndex = 0;
 				return MatchRange();
 			}
 
@@ -50,6 +64,7 @@ namespace UE::Mass
 			// Permanent state — set at construction.
 			const TExpression& Expression;
 			FElementCheckCallback& ElementCheckCallback;
+			FScopeCloseCallback& ScopeCloseCallback;
 			const uint8* SlabBase;
 			const uint16* ElementOffsetsBase;
 
@@ -57,6 +72,7 @@ namespace UE::Mass
 			int32 TokenIndex = 0;
 			const uint16* OffsetCursor = nullptr;
 			int32 ElementIndex = 0;
+			int32 NextScopeIndex = 0;
 
 			TResult MatchRange()
 			{
@@ -110,7 +126,17 @@ namespace UE::Mass
 				if (TokenIndex < NumTokens && Tokens[TokenIndex] == EMassExpressionToken::ScopeOpen)
 				{
 					++TokenIndex;
-					Result = MatchRange();
+					if constexpr (std::is_same_v<FScopeCloseCallback, FIgnoreScopeClose>)
+					{
+						Result = MatchRange();
+					}
+					else
+					{
+						// Compile() numbers scopes in ScopeOpen token order and every ScopeOpen is read here, so the n-th one read is scope n
+						const int32 ScopeIndex = NextScopeIndex++;
+						Result = MatchRange();
+						ScopeCloseCallback(ScopeIndex, static_cast<bool>(Result));
+					}
 				}
 				else
 				{
@@ -368,8 +394,6 @@ namespace UE::Mass
 				if (Super::TokenIndex < NumTokens && Tokens[Super::TokenIndex] == EMassExpressionToken::ScopeOpen)
 				{
 					// FindScopeByOpenPosition returns -1 when this scope has no entry in the scope table.
-					// Passing -1 through to the callbacks is intentional: RecordScopeResult guards >= 0
-					// and ignores the sentinel, so no special handling is needed at this call site.
 					const int32 ScopeIndex = Super::FindScopeByOpenPosition(Super::TokenIndex);
 					if (ScopeIndex >= 0 && IsPureArchetypeScope(ScopeIndex))
 					{
@@ -667,8 +691,9 @@ namespace UE::Mass
 			return Expression.NumElements() != 1 || ElementCheckCallback(Expression.GetElement(0), 0);
 		}
 
-		return Private::TExpressionTraversal<bool, TExpression, FElementCheckCallback>(
-			Expression, ElementCheckCallback).Match();
+		Private::FIgnoreScopeClose IgnoreScopeClose;
+		return Private::TExpressionTraversal<bool, TExpression, FElementCheckCallback, Private::FIgnoreScopeClose>(
+			Expression, ElementCheckCallback, IgnoreScopeClose).Match();
 	}
 
 	// ---------------------------------------------------------------------------
@@ -703,9 +728,10 @@ namespace UE::Mass
 		else // Inclusive
 		{
 			// Inclusive: always-evaluate OR — all matching branches union their masks.
+			Private::FIgnoreScopeClose IgnoreScopeClose;
 			return Private::TExpressionTraversal<
-				FMassExpressionBitmaskResult, TExpression, FElementCheckCallback>(
-				Expression, ElementCheckCallback).Match();
+				FMassExpressionBitmaskResult, TExpression, FElementCheckCallback, Private::FIgnoreScopeClose>(
+				Expression, ElementCheckCallback, IgnoreScopeClose).Match();
 		}
 	}
 
@@ -928,48 +954,57 @@ namespace UE::Mass
 	void TMassInstanceExpressionMatcher<CompileArguments, MatchArguments, StreamArguments, Instance>::RebuildCache()
 	{
 		CachedInvariantResults = 0;
+		CachedScopeResults = 0;
 
-		// Pass 1: evaluate all non-narrowing elements via Match() and cache their results.
+		// Pass 1: evaluate all non-narrowing elements via Match() and cache their results, and the result of every pure-archetype scope.
 		// Short-circuit is intentionally absent here. Consider B(narrowing) || A(non-narrowing):
 		// if short-circuit were used, the narrowing callback for B would optimistically return true,
 		// causing OR to skip A without setting A's cache bit. Later, when B.MatchInstance() returns
 		// false in Match(), A is reached but CachedResultFor(A) returns 0 even if A matches — wrong.
-		TraverseExpression(*BoundExpression,
-			[&](const typename FDomain::FElementBase& Element, int32 ElementIndex) -> bool
-			{
-				bool bResult = true;
-				if (!SupportsNarrowing(ElementIndex))
-				{
-					bResult = Element.Match(*BoundArgs);
-					if (bResult)
-					{
-						CachedInvariantResults |= (1ULL << ElementIndex);
-					}
-				}
-				return bResult;
-			});
-
-		// Pass 2: simulate Match() using cached bits to compute CachedScopeResults and
-		// determine whether any narrowing element would need to be evaluated.
-		CachedScopeResults = 0;
-
-		TConstArrayView<EMassExpressionToken> Tokens = BoundExpression->GetTokens();
-		if (Tokens.IsEmpty())
+		// The same holds when A is a pure-archetype scope: Match() reads its cached result whenever B's answer leads there.
+		auto CacheElementResult = [&](const typename FDomain::FElementBase& Element, int32 ElementIndex) -> bool
 		{
-			bMatchUsesNarrowingElements = BoundExpression->NumElements() == 1
-				&& SupportsNarrowing(0);
-			return;
-		}
+			bool bResult = true;
+			if (!SupportsNarrowing(ElementIndex))
+			{
+				bResult = Element.Match(*BoundArgs);
+				if (bResult)
+				{
+					CachedInvariantResults |= (1ULL << ElementIndex);
+				}
+			}
+			return bResult;
+		};
 
-		bool bNarrowingReached = false;
-
+		// a pure-archetype scope holds no narrowing element, so what it closes with here is its result for every instance
 		auto RecordScopeResult = [&](int32 ScopeIndex, bool bResult)
 		{
-			if (ScopeIndex >= 0 && IsPureArchetypeScope(ScopeIndex) && bResult)
+			// a scope past the 64 bits of the pure-archetype mask has no bit to cache its result in
+			if (ScopeIndex >= 0 && ScopeIndex < 64 && IsPureArchetypeScope(ScopeIndex) && bResult)
 			{
 				CachedScopeResults |= (1ULL << ScopeIndex);
 			}
 		};
+
+		TConstArrayView<EMassExpressionToken> Tokens = BoundExpression->GetTokens();
+		if (Tokens.IsEmpty())
+		{
+			const bool bHasElement = BoundExpression->NumElements() == 1;
+			if (bHasElement)
+			{
+				CacheElementResult(BoundExpression->GetElement(0), 0);
+			}
+			bMatchUsesNarrowingElements = bHasElement && SupportsNarrowing(0);
+			return;
+		}
+
+		Private::TExpressionTraversal<bool, FExpression, decltype(CacheElementResult), decltype(RecordScopeResult)>(
+			*BoundExpression, CacheElementResult, RecordScopeResult).Match();
+
+		// Pass 2: simulate Match() using cached bits to determine whether any narrowing element would need to be evaluated.
+		bool bNarrowingReached = false;
+
+		auto NoOpScopeClose = [](int32 /*ScopeIndex*/, bool /*bResult*/) {};
 
 		auto ElementCallback = [&](const typename FDomain::FElementBase& /*Element*/, int32 ElementIndex) -> bool
 		{
@@ -982,9 +1017,9 @@ namespace UE::Mass
 		};
 
 		using FTraversal = Private::TShortCircuitExpressionTraversal<
-			bool, FExpression, decltype(ElementCallback), decltype(RecordScopeResult)>;
+			bool, FExpression, decltype(ElementCallback), decltype(NoOpScopeClose)>;
 
-		FTraversal(*BoundExpression, ElementCallback, RecordScopeResult).Match();
+		FTraversal(*BoundExpression, ElementCallback, NoOpScopeClose).Match();
 
 		bMatchUsesNarrowingElements = bNarrowingReached;
 	}

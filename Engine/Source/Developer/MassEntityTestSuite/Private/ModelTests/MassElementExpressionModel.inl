@@ -43,6 +43,7 @@
 //   what its sides need to be true, a disjunction takes the smaller
 // - TMassInstanceExpressionMatcher: narrowing is required when evaluating left to right, stopping at the first side that decides
 //   a conjunction or a disjunction and taking every per-instance element for passing, reaches a per-instance element;
+//   Match answers what the formula evaluates to for the instance, whether narrowing is required or not;
 //   the member BatchMatchInstances answers per instance when narrowing is required and passes every instance otherwise;
 //   the free BatchMatchInstances answers MatchExpression for every instance when narrowing is not required
 // - the text of an expression: an element by its own text, "!" in front of a negated operand, " && " and " || " between operands,
@@ -55,8 +56,7 @@
 //   than 32 scopes, for more than 64 elements and for more than 255 tokens; a text of whitespace alone gives the empty expression
 //
 // Behaviour the model pins is stated where it does so:
-// see FFormulaModel::ExpectInstanceMatch, FFormulaModel::EvaluateMask, FFormulaModel::IsOperandGrouped, FTextParser and
-// IsSpellingAccepted.
+// see FFormulaModel::EvaluateMask, FFormulaModel::IsOperandGrouped, FTextParser and IsSpellingAccepted.
 //
 // Not reached, the collector operators cannot build them: a negation directly in front of a scope that is skipped as a right operand,
 // && followed by || at one scope level, a scope without an entry in the scope table.
@@ -330,8 +330,11 @@ enum class EModelVariant : uint8
 	NarrowingRequiredByAnyInstanceElement,
 	/** Known-bad: the instance matcher takes every per-instance element for passing. */
 	InstanceMatchIgnoresInstance,
-	/** Known-bad: the instance matcher answers every scope by its elements. */
-	InstanceMatchWithoutScopeCache,
+	/**
+	 * Known-bad: the instance matcher takes a scope without per-instance elements for failing
+	 * when an evaluation that passes every per-instance element and stops at the first deciding side leaves the scope out.
+	 */
+	InstanceMatchFailsSkippedPureScope,
 	/** Known-bad: without narrowing the member BatchMatchInstances answers what MatchExpression does. */
 	MemberBatchFollowsMatch,
 	/** Known-bad: without narrowing the free BatchMatchInstances passes every instance. */
@@ -416,7 +419,7 @@ constexpr FKnownBadVariant KnownBadVariants[] = {
 	{ EModelVariant::NarrowingRequiredByAnyInstanceElement, TEXT("requiring narrowing for any per-instance element")
 		, EObservable::NarrowingRequired },
 	{ EModelVariant::InstanceMatchIgnoresInstance, TEXT("whose instance matcher ignores the instance"), EObservable::InstanceMatch },
-	{ EModelVariant::InstanceMatchWithoutScopeCache, TEXT("whose instance matcher answers every scope by its elements")
+	{ EModelVariant::InstanceMatchFailsSkippedPureScope, TEXT("whose instance matcher fails the scopes a deciding per-instance element hides")
 		, EObservable::InstanceMatch },
 	{ EModelVariant::MemberBatchFollowsMatch, TEXT("whose member batch answers the match without narrowing"), EObservable::MemberBatch },
 	{ EModelVariant::FreeBatchPassesAll, TEXT("whose free batch passes every instance without narrowing"), EObservable::FreeBatch },
@@ -1068,12 +1071,7 @@ struct FFormulaModel
 		return Walk(GetLeafValues(Assignment, /*bInstanceElementsPass=*/true)).bReachedInstanceElement;
 	}
 
-	/**
-	 * @return what TMassInstanceExpressionMatcher::Match answers for the instance and the set of types of the assignment.
-	 * Pinned: the matcher answers a scope without per-instance elements from a cache.
-	 * It fills the cache by one evaluation that takes every per-instance element for passing and stops at the first deciding side,
-	 * so a scope that evaluation did not enter is cached as failing, whatever its elements say.
-	 */
+	/** @return what TMassInstanceExpressionMatcher::Match answers for the instance and the set of types of the assignment. */
 	bool ExpectInstanceMatch(const EModelVariant Variant, const FAssignment Assignment) const
 	{
 		if (IsEmpty())
@@ -1085,12 +1083,12 @@ struct FFormulaModel
 			return Evaluate(GetLeafValues(Assignment, /*bInstanceElementsPass=*/true));
 		}
 		const FLeafValues Values = GetLeafValues(Assignment, /*bInstanceElementsPass=*/false);
-		if (Variant == EModelVariant::InstanceMatchWithoutScopeCache)
+		if (Variant == EModelVariant::InstanceMatchFailsSkippedPureScope)
 		{
-			return Evaluate(Values);
+			const FWalkRecord CacheWalk = Walk(GetLeafValues(Assignment, /*bInstanceElementsPass=*/true));
+			return EvaluateWithScopeCache(Formula.Root, Values, CacheWalk);
 		}
-		const FWalkRecord CacheWalk = Walk(GetLeafValues(Assignment, /*bInstanceElementsPass=*/true));
-		return EvaluateWithScopeCache(Formula.Root, Values, CacheWalk);
+		return Evaluate(Values);
 	}
 
 	/**
@@ -1948,8 +1946,8 @@ struct FCoverage
 	int32 NumNarrowingNotRequiredWithInstanceElements = 0;
 	int32 NumInstanceMatchesPassed = 0;
 	int32 NumInstanceMatchesFailed = 0;
-	/** Instance matches that differ from what the formula evaluates to, by the pinned scope cache. */
-	int32 NumInstanceMatchesOtherThanEvaluated = 0;
+	/** Instance matches that a model of InstanceMatchFailsSkippedPureScope answers otherwise. */
+	int32 NumInstanceMatchesOnSkippedPureScope = 0;
 	/** Instance matches with narrowing required of an expression that has a scope without per-instance elements. */
 	int32 NumInstanceMatchesWithPureScope = 0;
 	int32 NumEmptyBatches = 0;
@@ -1960,8 +1958,8 @@ struct FCoverage
 	int32 NumBatchesWithoutNarrowing = 0;
 	/** Batches with narrowing required of 32 or 64 instances. */
 	int32 NumNarrowedBatchesOfWholeWords = 0;
-	/** Batches with narrowing required and an instance the instance matcher answers otherwise for, by the pinned scope cache. */
-	int32 NumBatchesOtherThanInstanceMatch = 0;
+	/** Batches with narrowing required and an instance that a model of InstanceMatchFailsSkippedPureScope answers otherwise for. */
+	int32 NumNarrowedBatchesOnSkippedPureScope = 0;
 	int32 NumImports[NumImportSources][NumImportOutcomes] = {};
 	/** Elements of accepted texts, by their spelling. */
 	int32 NumAcceptedSpellings[NumElementSpellings] = {};
@@ -2085,8 +2083,8 @@ constexpr FPerSeedCoverageCheck PerSeedCoverageChecks[] = {
 		} },
 	{ TEXT("matches instances with narrowing required against an expression that has a scope without per-instance elements")
 		, [](const FElementExpressionRunResult& Result) { return Result.Coverage.NumInstanceMatchesWithPureScope > 0; } },
-	{ TEXT("has the scope cache of the instance matcher answer otherwise than the formula evaluates")
-		, [](const FElementExpressionRunResult& Result) { return Result.Coverage.NumInstanceMatchesOtherThanEvaluated > 0; } },
+	{ TEXT("matches instances whose answer hangs on a scope without per-instance elements that a deciding per-instance element hides")
+		, [](const FElementExpressionRunResult& Result) { return Result.Coverage.NumInstanceMatchesOnSkippedPureScope > 0; } },
 	{ TEXT("matches batches of no instance, batches without narrowing, and narrowed batches past one word, of whole words and of mixed answers")
 		, [](const FElementExpressionRunResult& Result)
 		{
@@ -2094,8 +2092,8 @@ constexpr FPerSeedCoverageCheck PerSeedCoverageChecks[] = {
 				&& Result.Coverage.NumNarrowedBatchesPastOneWord > 0 && Result.Coverage.NumNarrowedBatchesOfWholeWords > 0
 				&& Result.Coverage.NumNarrowedBatchesMixed > 0;
 		} },
-	{ TEXT("has a batch answer otherwise for an instance than the scope cache of the instance matcher does")
-		, [](const FElementExpressionRunResult& Result) { return Result.Coverage.NumBatchesOtherThanInstanceMatch > 0; } },
+	{ TEXT("has a narrowed batch hold an instance whose answer hangs on such a scope")
+		, [](const FElementExpressionRunResult& Result) { return Result.Coverage.NumNarrowedBatchesOnSkippedPureScope > 0; } },
 	{ TEXT("has texts of every source accepted and rejected")
 		, [](const FElementExpressionRunResult& Result)
 		{
@@ -3165,7 +3163,8 @@ private:
 		{
 			Coverage.NumInstanceMatchesPassed += bEngineInstanceMatch ? 1 : 0;
 			Coverage.NumInstanceMatchesFailed += bEngineInstanceMatch ? 0 : 1;
-			Coverage.NumInstanceMatchesOtherThanEvaluated += bEngineInstanceMatch != Model.EvaluateInstance(Bits) ? 1 : 0;
+			Coverage.NumInstanceMatchesOnSkippedPureScope
+				+= bEngineInstanceMatch != Model.ExpectInstanceMatch(EModelVariant::InstanceMatchFailsSkippedPureScope, Bits) ? 1 : 0;
 			Coverage.NumInstanceMatchesWithPureScope += bEngineNarrowingRequired && Model.HasPureScope() ? 1 : 0;
 		}
 
@@ -3198,16 +3197,16 @@ private:
 			Coverage.NumBatchesWithoutNarrowing += !bNarrowed && Handles.Num() > 0 ? 1 : 0;
 			Coverage.NumNarrowedBatchesPastOneWord += bNarrowed && Handles.Num() > NumBitsPerDWORD ? 1 : 0;
 			Coverage.NumNarrowedBatchesOfWholeWords += bNarrowed && Handles.Num() > 0 && Handles.Num() % NumBitsPerDWORD == 0 ? 1 : 0;
-			bool bOtherThanInstanceMatch = false;
+			bool bOnSkippedPureScope = false;
 			for (int32 InstanceIndex = 0; InstanceIndex < InstanceBits.Num(); ++InstanceIndex)
 			{
 				const FAssignment OfInstance = (Bits & AllTypeVariables)
 					| (static_cast<FAssignment>(InstanceBits[InstanceIndex]) << NumTypeVariables);
-				bOtherThanInstanceMatch = bOtherThanInstanceMatch
-					|| EngineMember[InstanceIndex] != Model.ExpectInstanceMatch(EModelVariant::Reference, OfInstance);
+				bOnSkippedPureScope = bOnSkippedPureScope
+					|| EngineMember[InstanceIndex] != Model.ExpectInstanceMatch(EModelVariant::InstanceMatchFailsSkippedPureScope, OfInstance);
 			}
 			// without narrowing every instance passes the batch, whatever the instance matcher says
-			Coverage.NumBatchesOtherThanInstanceMatch += bNarrowed && bOtherThanInstanceMatch ? 1 : 0;
+			Coverage.NumNarrowedBatchesOnSkippedPureScope += bNarrowed && bOnSkippedPureScope ? 1 : 0;
 			Coverage.NumNarrowedBatchesMixed += bNarrowed && EngineMember.Contains(true) && EngineMember.Contains(false) ? 1 : 0;
 		}
 

@@ -897,6 +897,67 @@ TEST_CASE("Mass::ElementMatcher::InstanceMatcher::ScopeCache::MixedEntersNarrowi
 	CHECK(EC.MatchInstanceCalls == 2);
 }
 
+TEST_CASE("Mass::ElementMatcher::InstanceMatcher::ScopeCache::ScopeBehindDecidingNarrowing", "[Mass][ElementExpression][Matcher]")
+{
+	// N is per-instance, (A&&B) is a pure-archetype scope.
+	// In every expression an N that passes decides the operator in front of the scope, and an N that fails leads into the scope.
+	const auto Narrowing = []() { return FTrackedTestElementBuilder(EPerInstanceNarrowing::Enabled); };
+	const auto Invariant = []() { return FTrackedTestElementBuilder(EPerInstanceNarrowing::Disabled); };
+
+	struct FCase
+	{
+		const TCHAR* Text;
+		FMassExpression Expression;
+		/** What the expression answers for an instance N fails, by what the scope evaluates to. */
+		bool bExpectedWithScopeTrue;
+		bool bExpectedWithScopeFalse;
+	};
+	FCase Cases[] = {
+		{ TEXT("N || (A && B)"), (Narrowing() || (Invariant() && Invariant())).Compile(FMassNoCompileArguments{}), true, false }, //-V501
+		{ TEXT("!N && (A && B)"), (!Narrowing() && (Invariant() && Invariant())).Compile(FMassNoCompileArguments{}), true, false }, //-V501
+		{ TEXT("N || !(A && B)"), (Narrowing() || !(Invariant() && Invariant())).Compile(FMassNoCompileArguments{}), false, true }, //-V501
+		{ TEXT("N || (N2 && (A && B))"), (Narrowing() || (Narrowing() && (Invariant() && Invariant()))).Compile(FMassNoCompileArguments{}) //-V501
+			, true, false },
+	};
+
+	TArray<TWeakObjectPtr<const UScriptStruct>> Empty = MakeAvailable<>();
+	FMassMatchContext Context{ Empty };
+	const TArray<FMassEntityHandle> Handles = MakeFakeHandles(3);
+
+	for (FCase& Case : Cases)
+	{
+		const int32 NumElements = Case.Expression.NumElements();
+		FTestElement& EN = GetTrackedElement(Case.Expression, 0);
+		FTestElement& EA = GetTrackedElement(Case.Expression, NumElements - 2);
+		FTestElement& EB = GetTrackedElement(Case.Expression, NumElements - 1);
+		EN.bInstanceResult = false;
+		if (NumElements == 4)
+		{
+			GetTrackedElement(Case.Expression, 1).bInstanceResult = true;
+		}
+
+		for (const bool bScopeResult : { true, false })
+		{
+			EB.bMatchResult = bScopeResult;
+			FInstanceMatcher Matcher(Case.Expression, Context);
+			const bool bExpected = bScopeResult ? Case.bExpectedWithScopeTrue : Case.bExpectedWithScopeFalse;
+			const int32 MatchCallsAfterConstruct = EA.MatchCalls + EB.MatchCalls;
+
+			INFO(TCHAR_TO_UTF8(Case.Text) << " with N failing and the scope " << (bScopeResult ? "holding" : "failing"));
+			CHECK(Matcher.IsNarrowingRequired());
+			CHECK(Matcher.Match(FMassEntityHandle{}) == bExpected);
+			INFO("Scope served from cache - no additional Match() calls");
+			CHECK(EA.MatchCalls + EB.MatchCalls == MatchCallsAfterConstruct);
+
+			TBitArray<> PassMask;
+			Matcher.BatchMatchInstances(PassMask, Handles);
+			REQUIRE(PassMask.Num() == Handles.Num());
+			INFO("BatchMatchInstances answers what Match does");
+			CHECK(PassMask.CountSetBits() == (bExpected ? Handles.Num() : 0));
+		}
+	}
+}
+
 TEST_CASE("Mass::ElementMatcher::InstanceMatcher::MixedScope", "[Mass][ElementExpression][Matcher]")
 {
 	// (A(non-narrowing) && B(narrowing)) || C(non-narrowing)
