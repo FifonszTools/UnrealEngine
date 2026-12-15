@@ -8,9 +8,8 @@
 /* RAII base for tests needing a writable, mounted content folder for fixture assets they create.
  * Fixtures live in /Automation/FolderName/, on the project's automation-transient dir, so a
  * toolset's ValidateAssetPath/CreateAsset checks resolve to a writable location. The folder is
- * deleted (via UEditorAssetSubsystem::DeleteDirectory, which re-resolves the directory's contents at
- * call time rather than holding a long-lived object list) on destruction. Nothing is saved unless a
- * test calls SaveDirtyPackages.
+ * deleted on destruction, along with every package in it, including ones that were never saved.
+ * Nothing is saved unless a test calls SaveDirtyPackages.
  *
  * /Automation/ is mounted on first use and never unmounted, since other tests share it. Content
  * under it belongs to the asset referencing AutomationDomain, which can reference and be referenced

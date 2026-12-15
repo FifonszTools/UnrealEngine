@@ -15,9 +15,9 @@
 #include "Misc/PackagePath.h"
 #include "Misc/Paths.h"
 #include "ObjectTools.h"
-#include "Subsystems/EditorAssetSubsystem.h"
 #include "Templates/UnrealTemplate.h"
 #include "UObject/Package.h"
+#include "UObject/UObjectGlobals.h"
 
 namespace UE::TestAssetSandbox::Private
 {
@@ -25,10 +25,8 @@ namespace UE::TestAssetSandbox::Private
 	// a nested root such as /Automation/Name/ makes the asset registry drop the assets it discovers.
 	constexpr const TCHAR* AutomationRoot = TEXT("/Automation/");
 
-	// FolderPath, plus the folders world partition puts external actor and object packages in for
-	// levels inside it. Those sit under the mount root (/Automation/__ExternalActors__/Name/...),
-	// not under FolderPath. They come first because deleting an unloaded actor loads it, which
-	// fails once its level has been deleted.
+	// Returns FolderPath and the folders that hold external actor and object packages for levels in
+	// it, external folders first so that no level is deleted before its actors.
 	TArray<FString> GetOwnedPaths(const FString& FolderPath)
 	{
 		const FString RelativeFolder = FolderPath.RightChop(FCString::Strlen(AutomationRoot));
@@ -39,24 +37,46 @@ namespace UE::TestAssetSandbox::Private
 		};
 	}
 
-	// What UEditorAssetSubsystem::DeleteDirectory does, minus removing the folder from the asset
-	// registry: for external package folders that fails, and logs a warning, even once every package
-	// in them has been deleted.
-	void DeleteExternalPackages(const FString& FolderPath)
+	// Deletes every package the asset registry lists under FolderPath, and then the folder on disk.
+	// Packages that are not in memory are deleted without being loaded.
+	void DeletePackages(const FString& FolderPath)
 	{
+		IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
+		const FString FolderPackagePath = FolderPath.LeftChop(1);
+		AssetRegistry.ScanPathsSynchronous({FolderPackagePath});
 		TArray<FAssetData> Assets;
-		IAssetRegistry::GetChecked().GetAssetsByPath(FName(FolderPath.LeftChop(1)), Assets, /*bRecursive=*/true);
-		TArray<UObject*> Objects;
+		AssetRegistry.GetAssetsByPath(FName(FolderPackagePath), Assets, /*bRecursive=*/true);
+
+		TArray<UObject*> LoadedObjects;
+		TArray<FString> UnloadedFilenames;
 		for (const FAssetData& Asset : Assets)
 		{
-			if (UObject* Object = Asset.GetAsset())
+			const FString PackageName = Asset.PackageName.ToString();
+			// Loading a level initializes its world, which is too slow to do only to delete it.
+			UObject* Object = FindPackage(nullptr, *PackageName) ? Asset.GetAsset() : nullptr;
+			FString Filename;
+			if (Object)
 			{
-				Objects.Add(Object);
+				LoadedObjects.Add(Object);
+			}
+			else if (FPackageName::DoesPackageExist(PackageName, &Filename))
+			{
+				UnloadedFilenames.AddUnique(FPaths::ConvertRelativePathToFull(Filename));
 			}
 		}
-		if (!Objects.IsEmpty())
+		if (!LoadedObjects.IsEmpty())
 		{
-			ObjectTools::ForceDeleteObjects(Objects, /*ShowConfirmation=*/false);
+			ObjectTools::ForceDeleteObjects(LoadedObjects, /*ShowConfirmation=*/false);
+		}
+		if (!UnloadedFilenames.IsEmpty())
+		{
+			for (const FString& Filename : UnloadedFilenames)
+			{
+				IFileManager::Get().Delete(
+					*Filename, /*RequireExists=*/false, /*EvenReadOnly=*/true);
+			}
+			// Drops the registry's entries for files that no longer exist.
+			AssetRegistry.ScanModifiedAssetFiles(UnloadedFilenames);
 		}
 
 		FString FolderDir;
@@ -90,24 +110,16 @@ FTestAssetSandbox::~FTestAssetSandbox()
 {
 	using namespace UE::TestAssetSandbox::Private;
 
-	// Re-resolves each folder's contents at call time (via IAssetRegistry::GetAssetsByPath
-	// + LoadAssetFromData for each result, including in-memory/unsaved assets) rather than
-	// deleting a long-held raw object list that GC could have invalidated out from under us.
-	if (UEditorAssetSubsystem* Eas = GEditor ? GEditor->GetEditorSubsystem<UEditorAssetSubsystem>() : nullptr)
+	if (GEditor)
 	{
-		// Keeps ForceDeleteObjects from prompting, as DeleteDirectory does.
+		// Keeps ForceDeleteObjects from prompting.
 		UE::FUnattendedScriptScope UnattendedScriptGuard;
 		for (const FString& Path : GetOwnedPaths(SandboxFolderPath))
 		{
-			if (Path == SandboxFolderPath)
-			{
-				Eas->DeleteDirectory(Path);
-			}
-			else
-			{
-				DeleteExternalPackages(Path);
-			}
+			DeletePackages(Path);
 		}
+		// Removing an external package folder from the asset registry fails with a warning.
+		IAssetRegistry::GetChecked().RemovePath(Folder());
 	}
 	// Collect the deleted packages now rather than leaving them loaded for whichever test runs next.
 	GEngine->ForceGarbageCollection(true);
