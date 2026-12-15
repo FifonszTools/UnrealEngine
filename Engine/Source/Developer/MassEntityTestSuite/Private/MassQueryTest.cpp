@@ -1170,6 +1170,45 @@ struct FQueryTest_IndirectFragmentAccess : FEntityTestBase
 };
 IMPLEMENT_AI_INSTANT_TEST(FQueryTest_IndirectFragmentAccess, "System.Mass.Query.IndirectFragmentAccess");
 
+struct FQueryTest_ClearRequirements : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		CA_ASSUME(EntityManager);
+		const int32 EntityCount = 10;
+		TArray<FMassEntityHandle> Entities;
+		EntityManager->BatchCreateEntities(FloatsArchetype, EntityCount, Entities);
+
+		FMassEntityQuery Query(EntityManager);
+		Query.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadOnly);
+		Query.AddLinkedEntityRequirement<FTestFragment_Int, FMassEntityLinkFragment>(EMassFragmentAccess::ReadOnly);
+		Query.AddIndirectFragmentRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadWrite);
+		Query.AddSharedRequirement<FTestSharedFragment_Int>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::All);
+		AITEST_TRUE("The query is expected to have linked entity requirements", Query.HasLinkedEntityRequirements());
+		AITEST_FALSE("The query is expected to have indirect read-only fragments", Query.GetIndirectReadOnlyFragments().IsEmpty());
+		AITEST_FALSE("The query is expected to have indirect read-write fragments", Query.GetIndirectReadWriteFragments().IsEmpty());
+		AITEST_TRUE("The query is expected to require game thread execution", Query.DoesRequireGameThreadExecution());
+
+		Query.Clear();
+
+		AITEST_FALSE("A cleared query is not expected to have linked entity requirements", Query.HasLinkedEntityRequirements());
+		AITEST_TRUE("A cleared query is not expected to have indirect read-only fragments", Query.GetIndirectReadOnlyFragments().IsEmpty());
+		AITEST_TRUE("A cleared query is not expected to have indirect read-write fragments", Query.GetIndirectReadWriteFragments().IsEmpty());
+		AITEST_FALSE("A cleared query is not expected to require game thread execution", Query.DoesRequireGameThreadExecution());
+
+		Query.AddRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadOnly);
+		int32 NumVisited = 0;
+		FMassExecutionContext ExecContext(*EntityManager.Get());
+		Query.ForEachEntityChunk(ExecContext, [&NumVisited](FMassExecutionContext& Context)
+			{
+				NumVisited += Context.GetNumEntities();
+			});
+		AITEST_EQUAL("Every entity matching the requirements added after clearing is expected to be visited", NumVisited, EntityCount);
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FQueryTest_ClearRequirements, "System.Mass.Query.ClearRequirements");
+
 } // FMassQueryTest
 
 #undef LOCTEXT_NAMESPACE

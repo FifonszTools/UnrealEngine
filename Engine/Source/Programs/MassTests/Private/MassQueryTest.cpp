@@ -1065,6 +1065,51 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::Query::IndirectFragmentAccess", "
 	CHECK(bAllMatch);
 }
 
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::Query::ClearRequirements", "[Mass][Query]")
+{
+	REQUIRE(EntityManager);
+	const int32 EntityCount = 10;
+	TArray<FMassEntityHandle> Entities;
+	EntityManager->BatchCreateEntities(FloatsArchetype, EntityCount, Entities);
+
+	FMassEntityQuery Query(EntityManager);
+	Query.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadOnly);
+	Query.AddLinkedEntityRequirement<FTestFragment_Int, FMassEntityLinkFragment>(EMassFragmentAccess::ReadOnly);
+	Query.AddIndirectFragmentRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadWrite);
+	Query.AddSharedRequirement<FTestSharedFragment_Int>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::All);
+	{
+		INFO("The query is expected to have linked, indirect and game thread requirements");
+		CHECK(Query.HasLinkedEntityRequirements());
+		CHECK_FALSE(Query.GetIndirectReadOnlyFragments().IsEmpty());
+		CHECK_FALSE(Query.GetIndirectReadWriteFragments().IsEmpty());
+		CHECK(Query.DoesRequireGameThreadExecution());
+	}
+
+	Query.Clear();
+
+	{
+		INFO("A cleared query is not expected to have indirect or game thread requirements");
+		CHECK(Query.GetIndirectReadOnlyFragments().IsEmpty());
+		CHECK(Query.GetIndirectReadWriteFragments().IsEmpty());
+		CHECK_FALSE(Query.DoesRequireGameThreadExecution());
+	}
+	{
+		INFO("A cleared query is not expected to have linked entity requirements");
+		// ForEachEntityChunk asserts (DO_CHECK) when a query with a linked entity requirement binds no FMassEntityLinkFragment
+		REQUIRE_FALSE(Query.HasLinkedEntityRequirements());
+	}
+
+	Query.AddRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadOnly);
+	int32 NumVisited = 0;
+	FMassExecutionContext ExecContext(*EntityManager.Get());
+	Query.ForEachEntityChunk(ExecContext, [&NumVisited](FMassExecutionContext& Context)
+		{
+			NumVisited += Context.GetNumEntities();
+		});
+	INFO("Every entity matching the requirements added after clearing is expected to be visited");
+	CHECK(NumVisited == EntityCount);
+}
+
 } // namespace UE::Mass::LLT
 
 UE_ENABLE_OPTIMIZATION_SHIP

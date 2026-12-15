@@ -442,7 +442,11 @@ void FMassFragmentRequirements::Reset()
 	RequiredAllConstSharedFragments.Reset();
 	RequiredOptionalConstSharedFragments.Reset();
 	RequiredNoneConstSharedFragments.Reset();
+	IndirectReadOnlyFragments.Reset();
+	IndirectReadWriteFragments.Reset();
+	LinkedEntityFragmentRequirements.Reset();
 
+	bRequiresGameThreadExecution = false;
 	IncrementalChangesCount = 0;
 
 	bPropertiesCached = false;
