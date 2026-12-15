@@ -1483,6 +1483,7 @@ protected:
 	friend class FStaticMeshCompilingManager;
 	friend class FStaticMeshAsyncBuildWorker;
 	friend struct FStaticMeshBuildEvents;
+	friend struct FStaticMeshEditorData;
 	friend struct FStaticMeshEngineData;
 	friend struct FStaticMeshUpdateContext;
 	friend class FStaticMeshUpdate;
@@ -1490,13 +1491,24 @@ protected:
 
 #if WITH_EDITORONLY_DATA
 	/**
-	 * The strip flags of the stream that Serialize reads or writes, for FStaticMeshEngineData::Serialize. Only set while Serialize runs;
+	 * The strip flags of the stream that Serialize reads or writes, for FStaticMeshEditorData::Serialize. Only set while Serialize runs;
 	 * the partial clears it when it takes them, so Serialize can tell that it ran.
 	 */
 	const FStripDataFlags* SerializeStripFlags = nullptr;
 #endif
 
 private:
+	/**
+	 * Writes the members of the stream that come between its flags and the source models: the collision and navigation data, the
+	 * lighting guid and the sockets. Editor.Meshes.StaticMesh.EngineDataSerialize pins their bytes.
+	 */
+	void SerializeEngineSlots(FArchive& Ar, const FStripDataFlags& StripFlags);
+
+#if WITH_EDITORONLY_DATA
+	/** Unique ID for tracking/caching this mesh during distributed lighting. Serialize writes it in every build; only the editor keeps it. */
+	FGuid LightingGuid;
+#endif
+
 	/** The values this mesh's vertex factories are set up with, read when its render data inits them. The mesh must not be null. */
 	static FStaticMeshVertexFactoryInitParams GetVertexFactoryInitParams(const UStaticMesh* StaticMesh);
 

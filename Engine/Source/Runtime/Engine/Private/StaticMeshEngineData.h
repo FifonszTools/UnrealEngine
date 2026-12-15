@@ -8,7 +8,6 @@
 
 #include "StaticMeshEngineData.generated.h"
 
-class FArchive;
 class UBodySetup;
 class UNavCollisionBase;
 struct FStaticMeshSection;
@@ -23,11 +22,7 @@ struct FStaticMeshSection;
  * The unversioned header counts transient properties too, so BodySetup needs a line although it isn't written. NavCollision was the
  * class's last property and is still last.
  *
- * Serialize writes the collision and navigation data, the lighting guid, the sockets and, in the editor, the source models.
- * UStaticMesh::Serialize forwards to it through UE::CoreUObject::Partials::Serialize between its stream flags and its render data, which
- * is where these were written before. Partials serialize in order of their names, so this must stay the only partial of UStaticMesh that
- * declares Serialize: another one would move the bytes. Editor.Meshes.StaticMesh.EngineDataSerialize pins the bytes, so it fails when
- * these move or another partial writes into the stream.
+ * This partial declares no Serialize: UStaticMesh::Serialize writes the collision and navigation data through the accessors.
  */
 UPARTIAL(UStaticMesh)
 struct FStaticMeshEngineData : public IInterface_CollisionDataProvider
@@ -37,8 +32,6 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider
 	// The interface's generated destructor is protected and not virtual. Partials are destroyed through their own type
 	// (FPartialClass::Destructor), so this only keeps the destructor consistent with the virtual functions (C4265).
 	virtual ~FStaticMeshEngineData() = default;
-
-	void Serialize(FArchive& Ar);
 
 	/**
 	 * Adds the collision tags (CollisionPrims, DefaultCollision, CollisionComplexity and, with editor-only data, PhysicsSize), the
@@ -105,7 +98,4 @@ private:
 	 */
 	TUniquePtr<FTriMeshCollisionData> CollisionDataForCookedCooker;
 #endif // WITH_EDITORONLY_DATA
-
-	/** Unique ID for tracking/caching this mesh during distributed lighting */
-	FGuid LightingGuid;
 };

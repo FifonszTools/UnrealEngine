@@ -23,12 +23,17 @@ class UThumbnailInfo;
  * in its property list, so [CookedPropertyOrder] in FortniteGame's DefaultEngine.ini keeps their unversioned order in saves that keep
  * editor data.
  *
- * This partial declares no Serialize: FStaticMeshEngineData::Serialize writes the bulk data of the source models.
+ * Serialize writes the bulk data of the source models. UStaticMesh::Serialize forwards to it through UE::CoreUObject::Partials::Serialize
+ * after the collision data, lighting guid and sockets that UStaticMesh::SerializeEngineSlots writes. Partials serialize in order of their
+ * names, so this must stay the only partial of UStaticMesh that declares Serialize: another one would move the bytes.
+ * Editor.Meshes.StaticMesh.EngineDataSerialize pins the bytes, so it fails when these move or another partial writes into the stream.
  */
 UPARTIAL(UStaticMesh)
 struct FStaticMeshEditorData
 {
 	GENERATED_BODY()
+
+	void Serialize(FArchive& Ar);
 
 	/** Importing data and options used for this mesh */
 	UPROPERTY(EditAnywhere, Instanced, Category=ImportSettings)

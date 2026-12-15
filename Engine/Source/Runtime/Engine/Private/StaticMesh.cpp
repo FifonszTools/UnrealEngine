@@ -4187,6 +4187,106 @@ FName UStaticMesh::GetLODPathName(const UStaticMesh* Mesh, int32 LODIndex)
 FUObjectAnnotationSparseBool UE::StaticMesh::Private::GStaticMeshesThatNeedMaterialFixup;
 #endif // #if WITH_EDITORONLY_DATA
 
+void UStaticMesh::SerializeEngineSlots(FArchive& Ar, const FStripDataFlags& StripFlags)
+{
+	UBodySetup* LocalBodySetup = GetBodySetup();
+	Ar << LocalBodySetup;
+	SetBodySetup(LocalBodySetup);
+
+	if (Ar.UEVer() >= VER_UE4_STATIC_MESH_STORE_NAV_COLLISION)
+	{
+		UNavCollisionBase* LocalNavCollision = GetNavCollision();
+		Ar << LocalNavCollision;
+		SetNavCollision(LocalNavCollision);
+
+#if WITH_EDITOR
+		if ((GetBodySetup() != nullptr) &&
+			bHasNavigationData &&
+			(GetNavCollision() == nullptr))
+		{
+			if (Ar.IsPersistent() && Ar.IsLoading() && (Ar.GetDebugSerializationFlags() & DSF_EnableCookerWarnings))
+			{
+				UE_LOGF(LogStaticMesh, Warning, "Serialized NavCollision but it was null (%ls) NavCollision will be created dynamicaly at cook time.  Please resave package %ls.", *GetName(), *GetOutermost()->GetPathName());
+			}
+		}
+#endif
+	}
+#if WITH_EDITOR
+	else if (bHasNavigationData && GetBodySetup() && (Ar.GetDebugSerializationFlags() & DSF_EnableCookerWarnings))
+	{
+		UE_LOGF(LogStaticMesh, Warning, "This StaticMeshes (%ls) NavCollision will be created dynamicaly at cook time.  Please resave %ls.", *GetName(), *GetOutermost()->GetPathName())
+	}
+#endif
+
+	if(Ar.IsLoading() && Ar.CustomVer(FFrameworkObjectVersion::GUID) < FFrameworkObjectVersion::UseBodySetupCollisionProfile && GetBodySetup())
+	{
+		GetBodySetup()->DefaultInstance.SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+	}
+
+#if WITH_EDITORONLY_DATA
+	if( !StripFlags.IsEditorDataStripped() && Ar.IsLoading() )
+	{
+		if ( Ar.UEVer() < VER_UE4_DEPRECATED_STATIC_MESH_THUMBNAIL_PROPERTIES_REMOVED )
+		{
+			FRotator DummyThumbnailAngle;
+			float DummyThumbnailDistance;
+			Ar << DummyThumbnailAngle;
+			Ar << DummyThumbnailDistance;
+		}
+
+		if (Ar.CustomVer(FRenderingObjectVersion::GUID) < FRenderingObjectVersion::DeprecatedHighResSourceMesh)
+		{
+			FString Deprecated_HighResSourceMeshName;
+			uint32 Deprecated_HighResSourceMeshCRC;
+
+			Ar << Deprecated_HighResSourceMeshName;
+			Ar << Deprecated_HighResSourceMeshCRC;
+		}
+	}
+#endif // #if WITH_EDITORONLY_DATA
+
+	if( Ar.IsCountingMemory() )
+	{
+		// Include collision as part of memory used
+		if (GetBodySetup())
+		{
+			GetBodySetup()->Serialize( Ar );
+		}
+
+		if ( GetNavCollision() )
+		{
+			GetNavCollision()->Serialize( Ar );
+		}
+
+		//TODO: Count these members when calculating memory used
+		//Ar << ReleaseResourcesFence;
+	}
+
+	FGuid LocalLightingGuid = GetLightingGuid();
+	Ar << LocalLightingGuid;
+	SetLightingGuid(LocalLightingGuid);
+	Ar << Sockets;
+}
+
+const FGuid& UStaticMesh::GetLightingGuid() const
+{
+#if WITH_EDITORONLY_DATA
+	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightingGuid);
+	return LightingGuid;
+#else
+	static constexpr FGuid NullGuid( 0, 0, 0, 0 );
+	return NullGuid;
+#endif // WITH_EDITORONLY_DATA
+}
+
+void UStaticMesh::SetLightingGuid(const FGuid& InLightingGuid)
+{
+#if WITH_EDITORONLY_DATA
+	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightingGuid);
+	LightingGuid = InLightingGuid;
+#endif // WITH_EDITORONLY_DATA
+}
+
 LLM_DEFINE_TAG(StaticMesh_Serialize); // This is an important test case for LLM_DEFINE_TAG
 
 /**
@@ -4247,16 +4347,17 @@ void UStaticMesh::Serialize(FArchive& Ar)
 	}
 #endif // #if WITH_EDITORONLY_DATA
 
-	// The Engine part of the stream, from the collision data to the source models, is serialized by its Engine partial
-	// (FStaticMeshEngineData). In the editor it takes the strip flags from the owner, which shows that it ran: a stream saved
-	// without that part couldn't be loaded.
+	SerializeEngineSlots(Ar, StripFlags);
+
+	// The source models' bulk data follows, written by the editor-data partial (FStaticMeshEditorData). It takes the strip flags from
+	// the owner, which shows that it ran: a stream saved without that part couldn't be loaded.
 #if WITH_EDITORONLY_DATA
 	const FStripDataFlags* OuterSerializeStripFlags = SerializeStripFlags;
 	SerializeStripFlags = &StripFlags;
 #endif
 	UE::CoreUObject::Partials::Serialize(*StaticClass(), *this, Ar);
 #if WITH_EDITORONLY_DATA
-	ensureMsgf(SerializeStripFlags == nullptr, TEXT("%s: the Engine partial of UStaticMesh didn't serialize its part of the stream"), *GetPathName());
+	ensureMsgf(SerializeStripFlags == nullptr, TEXT("%s: the editor-data partial of UStaticMesh didn't serialize the source models"), *GetPathName());
 	SerializeStripFlags = OuterSerializeStripFlags;
 #endif
 
