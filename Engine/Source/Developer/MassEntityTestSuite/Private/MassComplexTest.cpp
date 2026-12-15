@@ -716,6 +716,7 @@ struct FComplex_DestroyEntitiesDuringQuery : FProcessingPhasesTestBase
 
 	// Store the old CVar state to restore it later
 	bool bOldFullyParallel = true;
+	bool bChangedFullyParallel = false;
 
 	virtual bool PopulatePhasesConfig() override
 	{
@@ -725,10 +726,14 @@ struct FComplex_DestroyEntitiesDuringQuery : FProcessingPhasesTestBase
 	virtual bool SetUp() override
 	{
 		// 1. Force Mass to run synchronously via CVar before Super::SetUp initializes the PhaseManager.
-		if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("mass.FullyParallel")))
+		if (!bChangedFullyParallel)
 		{
-			bOldFullyParallel = CVar->GetBool();
-			CVar->Set(false, ECVF_SetByCode);
+			if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("mass.FullyParallel")))
+			{
+				bOldFullyParallel = CVar->GetBool();
+				CVar->Set(false, ECVF_SetByCode);
+				bChangedFullyParallel = true;
+			}
 		}
 
 		// Now initialize the environment (which reads the CVar)
@@ -791,16 +796,31 @@ struct FComplex_DestroyEntitiesDuringQuery : FProcessingPhasesTestBase
 		const int32 IntsCount = EntityManager->DebugGetArchetypeEntitiesCount(IntsArchetype);
 		AITEST_EQUAL_LATENT(TEXT("Expected IntsArchetype count to be 0 after synchronous destruction"), IntsCount, 0);
 #endif //WITH_MASSENTITY_DEBUG
+	}
 
-		PhaseManager->UnregisterDynamicProcessor(*DestroyEntitiesProcessor);
-		DestroyEntitiesProcessor->MarkAsGarbage();
-		DestroyEntitiesProcessor = nullptr;
-
-		// Restore the CVar to avoid side effects on other tests
-		if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("mass.FullyParallel")))
+	virtual void TearDown() override
+	{
+		if (DestroyEntitiesProcessor != nullptr)
 		{
-			CVar->Set(bOldFullyParallel, ECVF_SetByCode);
+			if (PhaseManager.IsValid())
+			{
+				PhaseManager->UnregisterDynamicProcessor(*DestroyEntitiesProcessor);
+			}
+			DestroyEntitiesProcessor->MarkAsGarbage();
+			DestroyEntitiesProcessor = nullptr;
 		}
+
+		// Restore the CVar in TearDown so assertion or setup failures cannot leak it to subsequent tests.
+		if (bChangedFullyParallel)
+		{
+			if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("mass.FullyParallel")))
+			{
+				CVar->Set(bOldFullyParallel, ECVF_SetByCode);
+			}
+			bChangedFullyParallel = false;
+		}
+
+		Super::TearDown();
 	}
 };
 IMPLEMENT_AI_LATENT_TEST(FComplex_DestroyEntitiesDuringQuery, "System.Mass.Complex.DestroyEntitiesDuringQuery");

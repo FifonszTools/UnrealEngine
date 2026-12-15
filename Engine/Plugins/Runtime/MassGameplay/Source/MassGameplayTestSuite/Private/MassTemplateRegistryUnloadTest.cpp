@@ -198,12 +198,17 @@ struct FTemplateRegistry_UnloadWithIncompleteAffectedSetsDropsDyingTemplates : F
 		// created after that and never broadcast as registered classifies as unseen and makes the affected sets
 		// incomplete
 		// the participant reports that state with a dedicated log line
-		const FName UnseenPackageName(TEXT("/Script/MassTemplateRegistryUnloadTestBogus"));
-		if (FindPackage(nullptr, *UnseenPackageName.ToString()) == nullptr)
+		static int32 UniqueSuffix = 0;
+		const FString UnseenPackagePath = FString::Printf(TEXT("/Script/MassTemplateRegistryUnloadTestBogus_%d"), UniqueSuffix++);
+		const FName UnseenPackageName(*UnseenPackagePath);
+		UPackage* UnseenPackage = CreatePackage(*UnseenPackagePath);
+		AITEST_NOT_NULL("The unseen package is expected to resolve", UnseenPackage);
+		ON_SCOPE_EXIT
 		{
-			CreatePackage(*UnseenPackageName.ToString());
-		}
-		AITEST_NOT_NULL("The unseen package is expected to resolve", FindPackage(nullptr, *UnseenPackageName.ToString()));
+			const FString RetiredName = FString::Printf(TEXT("/MassTemplateRegistryRetired%s"), *UnseenPackagePath.Replace(TEXT("/"), TEXT("_")));
+			UnseenPackage->Rename(*RetiredName, nullptr, REN_NonTransactional | REN_DontCreateRedirectors);
+			UnseenPackage->MarkAsGarbage();
+		};
 		GetTestRunner().AddExpectedMessagePlain(TEXT("packages the ledger never observed registering")
 			, EAutomationExpectedMessageFlags::Contains, -1);
 		FScopedLogLineCatcher IncompleteSetsCatcher(TEXT("affected sets incomplete; matching entity templates against the tracker's types"));
