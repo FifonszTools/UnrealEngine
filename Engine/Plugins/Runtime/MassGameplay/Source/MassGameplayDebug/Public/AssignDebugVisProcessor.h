@@ -13,8 +13,6 @@
 
 #define UE_API MASSGAMEPLAYDEBUG_API
 
-
-class UMassDebugVisualizationComponent;
 struct FSimDebugVisFragment;
 
 UCLASS(MinimalAPI)
@@ -23,6 +21,26 @@ class UAssignDebugVisProcessor : public UMassObserverProcessor
 	GENERATED_BODY()
 public:
 	UE_API UAssignDebugVisProcessor();
+
+#if WITH_MASSGAMEPLAY_DEBUG
+	UE_API virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
+	UE_API virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) override;
+
+protected:
+	FMassEntityQuery EntityQuery;
+#endif // WITH_MASSGAMEPLAY_DEBUG
+};
+
+/**
+ * Observes removal of FSimDebugVisFragment or FMassDebuggableTag, marks the affected visual type dirty on
+ * UMassDebuggerSubsystem, and queues a deferred flush. Unregistered no-op without WITH_MASSGAMEPLAY_DEBUG.
+ */
+UCLASS(MinimalAPI)
+class URemoveDebugVisProcessor : public UMassObserverProcessor
+{
+	GENERATED_BODY()
+public:
+	UE_API URemoveDebugVisProcessor();
 
 #if WITH_MASSGAMEPLAY_DEBUG
 	UE_API virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;

@@ -8,14 +8,13 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(DebugVisLocationProcessor)
 
 #if WITH_MASSGAMEPLAY_DEBUG
+#include "DrawDebugHelpers.h"
+#include "Engine/World.h"
 #include "MassDebuggerSubsystem.h"
-#include "MassDebugVisualizationComponent.h"
 #include "MassCommonFragments.h"
-#include "Components/InstancedStaticMeshComponent.h"
 #include "Mass/EntityManager.h"
 #include "Mass/ExecutionContext.h"
 #include "MassMovementFragments.h"
-#include "MassDebugDrawHelpers.h"
 
 namespace UE::Mass::Debug
 {
@@ -57,7 +56,9 @@ void UDebugVisLocationProcessor::ConfigureQueries(const TSharedRef<FMassEntityMa
 	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddRequirement<FSimDebugVisFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddTagRequirement<FMassDebuggableTag>(EMassFragmentPresence::All);
-	EntityQuery.AddSubsystemRequirement<UMassDebuggerSubsystem>(EMassFragmentAccess::ReadWrite);
+#if WITH_EDITORONLY_DATA
+	ProcessorRequirements.AddSubsystemRequirement<UMassDebuggerSubsystem>(EMassFragmentAccess::ReadWrite);
+#endif // WITH_EDITORONLY_DATA
 
 	AllLocationEntitiesQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
 }
@@ -69,79 +70,51 @@ void UDebugVisLocationProcessor::Execute(FMassEntityManager& EntityManager, FMas
 
 	if (UE::Mass::Debug::bDebugDrawAllEntities == false)
 	{
-		// MassDebugVisualization relies on an Actor/Component combo added to the world
-		// During world tear down those can be removed,
-		// and we don't want to try to access or recreate them.
 		const UWorld* World = Context.GetWorld();
 		if (World != nullptr
-			&& !World->bIsTearingDown)
+			&& !World->bIsTearingDown
+			&& World->GetNetMode() != NM_DedicatedServer)
 		{
-			EntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context)
-				{
-					UMassDebuggerSubsystem& Debugger = Context.GetMutableSubsystemChecked<UMassDebuggerSubsystem>();
-					UMassDebugVisualizationComponent* Visualizer = Debugger.GetVisualizationComponent();
-					check(Visualizer);
-					TArrayView<UInstancedStaticMeshComponent* const> VisualDataISMCs = Visualizer->GetVisualDataISMCs();
-					if (VisualDataISMCs.Num() > 0)
-					{
-						const int32 NumEntities = Context.GetNumEntities();
-						const TConstArrayView<FTransformFragment> LocationList = Context.GetFragmentView<FTransformFragment>();
-						const TConstArrayView<FSimDebugVisFragment> DebugVisList = Context.GetFragmentView<FSimDebugVisFragment>();
-
-						for (int32 i = 0; i < NumEntities; ++i)
-						{
-							const FSimDebugVisFragment& VisualComp = DebugVisList[i];
-
-							// @todo: remove this code once the asset is exported with correct alignment SM_Mannequin.uasset
-							FTransform SMTransform = LocationList[i].GetTransform();
-							FQuat FromEngineToSM(FVector::UpVector, -HALF_PI);
-							SMTransform.SetRotation(FromEngineToSM * SMTransform.GetRotation());
-
-							VisualDataISMCs[VisualComp.VisualType]->UpdateInstanceTransform(VisualComp.InstanceIndex, SMTransform, true);
-						}
-					}
-					else
-					{
-						UE_LOGF(LogMassDebug, Log, "UDebugVisLocationProcessor: Trying to update InstanceStaticMeshes while none created. Check your debug visualization setup");
-					}
-				});
-
-			UMassDebuggerSubsystem* Debugger = UWorld::GetSubsystem<UMassDebuggerSubsystem>(EntityManager.GetWorld());
-			if (ensure(Debugger))
+			UMassDebuggerSubsystem& Debugger = Context.GetMutableSubsystemChecked<UMassDebuggerSubsystem>();
+			if (Debugger.HasDebugVisTypes() && Debugger.GatherDebugVisTransforms(EntityQuery, Context))
 			{
-				Debugger->GetVisualizationComponent()->DirtyVisuals();
+				// Defer through Context.Defer() so parallel phases never write to EntityManager.Defer() concurrently.
+				Debugger.RequestDeferredDebugVisFlush(Context.Defer());
 			}
 		}
 	}
 #endif // WITH_EDITORONLY_DATA
+#if ENABLE_DRAW_DEBUG
 	if (UE::Mass::Debug::bDebugDrawAllEntities)
 	{
-		UWorld* World = UE::Mass::Debug::GetDebugDrawWorld(Context);
-
-		if (World && World->GetLineBatcher(UWorld::ELineBatcherType::World))
+		if (const UWorld* World = UE::Mass::Debug::GetDebugDrawWorld(Context))
 		{
-			UE::Mass::Debug::FLineBatcher LineBatcher = UE::Mass::Debug::FLineBatcher::MakeLineBatcher(World);
-
-			AllLocationEntitiesQuery.ForEachEntityChunk(Context, [&LineBatcher](const FMassExecutionContext& Context)
+			AllLocationEntitiesQuery.ForEachEntityChunk(Context, [World](const FMassExecutionContext& ChunkContext)
 				{
-					const FColor ArchetypeColor = Context.DebugGetArchetypeColor();
+					const FColor ArchetypeColor = ChunkContext.DebugGetArchetypeColor();
 
 					const FVector DebugDrawBoxExtent(20.);
 					constexpr float ArrowLength = 30.f;
+					constexpr float ArrowHeadLength = ArrowLength / 5.f;
+					constexpr float ArrowSize = ArrowHeadLength * ArrowHeadLength;
 
-					const TConstArrayView<FTransformFragment> LocationList = Context.GetFragmentView<FTransformFragment>();
+					const TConstArrayView<FTransformFragment> LocationList = ChunkContext.GetFragmentView<FTransformFragment>();
 
 					for (const FTransformFragment& LocationFragment : LocationList)
 					{
-						LineBatcher.DrawSolidBox(LocationFragment.GetTransform().GetLocation(), DebugDrawBoxExtent, ArchetypeColor);
-						if (LocationFragment.GetTransform().GetRotation().IsIdentity() == false)
+						const FTransform& Transform = LocationFragment.GetTransform();
+						const FVector Location = Transform.GetLocation();
+						DrawDebugSolidBox(World, Location, DebugDrawBoxExtent, ArchetypeColor);
+						if (!Transform.GetRotation().IsIdentity())
 						{
-							LineBatcher.DrawArrow(LocationFragment.GetTransform(), ArrowLength, ArchetypeColor);
+							const FVector ArrowEnd = Location + Transform.GetUnitAxis(EAxis::X) * ArrowLength;
+							DrawDebugDirectionalArrow(World, Location, ArrowEnd, ArrowSize, ArchetypeColor);
 						}
 					}
 				});
 		}
 	}
+#endif // ENABLE_DRAW_DEBUG
 }
 #endif // WITH_MASSGAMEPLAY_DEBUG
 

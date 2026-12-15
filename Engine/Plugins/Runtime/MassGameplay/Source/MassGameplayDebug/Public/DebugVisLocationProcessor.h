@@ -10,7 +10,6 @@
 
 #define UE_API MASSGAMEPLAYDEBUG_API
 
-class UMassDebugVisualizationComponent;
 struct FSimDebugVisFragment;
 
 UCLASS(MinimalAPI)

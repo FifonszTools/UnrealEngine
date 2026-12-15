@@ -51,7 +51,6 @@ USTRUCT()
 struct FSimDebugVisFragment : public FMassFragment
 {
 	GENERATED_BODY()
-	int32 InstanceIndex = INDEX_NONE;
 	int16 VisualType = INDEX_NONE;
 };
 

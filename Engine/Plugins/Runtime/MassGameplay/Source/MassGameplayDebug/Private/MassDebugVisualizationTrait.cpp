@@ -6,7 +6,6 @@
 
 #if WITH_MASSGAMEPLAY_DEBUG
 #include "MassDebuggerSubsystem.h"
-#include "MassDebugVisualizationComponent.h"
 #include "MassEntityTemplateRegistry.h"
 #include "MassCommonFragments.h"
 #include "Engine/World.h"
@@ -25,12 +24,7 @@ void UMassDebugVisualizationTrait::BuildTemplate(FMassEntityTemplateBuildContext
 			UMassDebuggerSubsystem* Debugger = World.GetSubsystem<UMassDebuggerSubsystem>();
 			if (ensure(Debugger))
 			{
-				UMassDebugVisualizationComponent* DebugVisComponent = Debugger->GetVisualizationComponent();
-				if (ensure(DebugVisComponent))
-				{
-					DebugVisFragment.VisualType = DebugVisComponent->AddDebugVisType(DebugShape);
-				}
-				// @todo this path requires a fragment destructor that will remove the mesh from the debugger.
+				DebugVisFragment.VisualType = Debugger->AddDebugVisType(DebugShape);
 			}
 		}
 	}

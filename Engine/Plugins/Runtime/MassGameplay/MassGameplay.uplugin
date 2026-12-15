@@ -111,6 +111,10 @@
 		{
 			"Name": "DataValidation",
 			"Enabled": true
+		},
+		{
+			"Name": "DebugDraw",
+			"Enabled": true
 		}
 	]
 }

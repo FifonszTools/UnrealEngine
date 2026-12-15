@@ -32,6 +32,12 @@ namespace UnrealBuildTool.Rules
 				}
 			);
 
+			PrivateDependencyModuleNames.AddRange(
+				new string[] {
+					"MassEngine",
+				}
+			);
+
 			if (Target.bBuildEditor == true)
 			{
 				PublicDependencyModuleNames.Add("MassEntityEditor");

@@ -8,10 +8,13 @@
 #include "EditorLevelUtils.h"
 #include "Engine/Level.h"
 #include "Engine/LevelStreamingAlwaysLoaded.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
-#include "GameFramework/Actor.h"
+#include "Mass/EntityFragments.h"
+#include "Mass/EntityManager.h"
 #include "MassDebuggerSubsystem.h"
-#include "MassDebugVisualizationComponent.h"
+#include "MassEntitySubsystem.h"
+#include "MassGameplayDebugTypes.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
 #include "Tests/AutomationEditorCommon.h"
@@ -19,10 +22,9 @@
 #include "UObject/WeakObjectPtr.h"
 
 /**
- * Regression test for the mass debug visualizer being spawned into the world's current level.
- * The current level can be a streamed-in level owned by a different world (e.g. a level instance
- * being edited); a visualizer cached from such a level keeps the foreign world alive after the
- * level gets discarded.
+ * Regression test verifying Mass debug visualization spawns no actor into the world's current level.
+ * The current level can belong to a foreign world when editing a level instance.
+ * Caching an actor in that level keeps the foreign world alive after it is discarded.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMassDebugVisualizerLevelTest, "System.Mass.Debug.VisualizerLevelPlacement",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -36,7 +38,15 @@ bool FMassDebugVisualizerLevelTest::RunTest(const FString& Parameters)
 	}
 
 	UMassDebuggerSubsystem* Debugger = World->GetSubsystem<UMassDebuggerSubsystem>();
-	if (!TestNotNull(TEXT("MassDebuggerSubsystem on the editor world"), Debugger))
+	UMassEntitySubsystem* EntitySubsystem = World->GetSubsystem<UMassEntitySubsystem>();
+	if (!TestNotNull(TEXT("MassDebuggerSubsystem on the editor world"), Debugger)
+		|| !TestNotNull(TEXT("MassEntitySubsystem on the editor world"), EntitySubsystem))
+	{
+		return false;
+	}
+
+	UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	if (!TestNotNull(TEXT("Cube mesh"), CubeMesh))
 	{
 		return false;
 	}
@@ -63,15 +73,33 @@ bool FMassDebugVisualizerLevelTest::RunTest(const FString& Parameters)
 		const TWeakObjectPtr<UWorld> SubLevelOuterWorld = SubLevel->GetTypedOuter<UWorld>();
 		TestTrue(TEXT("Sub-level is owned by a different world"), SubLevelOuterWorld.IsValid() && SubLevelOuterWorld.Get() != World);
 
-		UMassDebugVisualizationComponent* VisualizationComponent = Debugger->GetVisualizationComponent();
-		if (TestNotNull(TEXT("Visualization component"), VisualizationComponent))
+		const int32 SubLevelActorsBefore = SubLevel->Actors.Num();
+		const int32 PersistentActorsBefore = World->PersistentLevel->Actors.Num();
+
+		FAgentDebugVisualization VisualDesc;
+		VisualDesc.Mesh = CubeMesh;
+		const uint16 VisualType = Debugger->AddDebugVisType(VisualDesc);
+
+		FMassEntityManager& EntityManager = EntitySubsystem->GetMutableEntityManager();
+		FMassElementBitSet Composition;
+		Composition.Add<FTransformFragment>();
+		Composition.Add<FSimDebugVisFragment>();
+		Composition.Add<FMassDebuggableTag>();
+		const FMassArchetypeHandle Archetype = EntityManager.CreateArchetype(Composition);
+
+		TArray<FMassEntityHandle> SpawnedEntities;
 		{
-			const AActor* Visualizer = VisualizationComponent->GetOwner();
-			if (TestNotNull(TEXT("Visualizer actor"), Visualizer))
-			{
-				TestTrue(TEXT("Visualizer spawned in the persistent level"), Visualizer->GetLevel() == World->PersistentLevel);
-			}
+			TSharedRef<FMassEntityManager::FEntityCreationContext> CreationContext = EntityManager.BatchCreateEntities(Archetype, 1, SpawnedEntities);
+			EntityManager.GetFragmentDataChecked<FTransformFragment>(SpawnedEntities[0]).SetTransform(FTransform::Identity);
+			EntityManager.GetFragmentDataChecked<FSimDebugVisFragment>(SpawnedEntities[0]).VisualType = static_cast<int16>(VisualType);
 		}
+
+		TestEqual(TEXT("No actor spawned into current streamed sub-level"), SubLevel->Actors.Num(), SubLevelActorsBefore);
+		TestEqual(TEXT("No helper actor spawned into persistent level"), World->PersistentLevel->Actors.Num(), PersistentActorsBefore);
+		TestEqual(TEXT("MassEngine ISM group entity built without spawning an actor"), Debugger->GetDebugVisGroupEntityCount(), 1);
+
+		EntityManager.BatchDestroyEntities(SpawnedEntities);
+		TestEqual(TEXT("MassEngine ISM group entity destroyed on despawn"), Debugger->GetDebugVisGroupEntityCount(), 0);
 
 		World->SetCurrentLevel(World->PersistentLevel);
 		UEditorLevelUtils::RemoveLevelFromWorld(SubLevel);
