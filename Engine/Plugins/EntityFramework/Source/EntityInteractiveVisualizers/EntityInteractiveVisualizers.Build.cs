@@ -47,6 +47,11 @@ namespace UnrealBuildTool.Rules
 				"uLangCore",
 			}
 			);
+
+			// Editor modules in a plugin are uninstrumented by default. This one needs AutoRTFM: Verse spawning or
+			// destroying an actor inside a transaction broadcasts GEngine's OnLevelActorAdded/Deleted, which
+			// FDefaultComponentIconReconciler listens to.
+			AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
 		}
 	}
 }
