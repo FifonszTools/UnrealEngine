@@ -252,6 +252,13 @@ FD3D12Resource::~FD3D12Resource()
 		for (const TRefCountPtr<FD3D12Heap>& BackingHeap : ReservedResourceData->BackingHeaps)
 		{
 			DEC_MEMORY_STAT_BY(STAT_D3D12ReservedResourcePhysical, BackingHeap->GetHeapDesc().SizeInBytes);
+#if PLATFORM_WINDOWS
+			if (bBuffer)
+			{
+				LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelFree(ELLMTracker::Platform, BackingHeap->GetHeap()));
+				LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelFree(ELLMTracker::Default, BackingHeap->GetHeap()));
+			}
+#endif // PLATFORM_WINDOWS
 		}
 	}
 }
@@ -485,6 +492,13 @@ void FD3D12Resource::CommitReservedResource(ID3D12CommandQueue* D3DCommandQueue,
 			{
 				// All tiles from this heap were unmapped, so it can be dropped
 				DEC_MEMORY_STAT_BY(STAT_D3D12ReservedResourcePhysical, LastHeap->GetHeapDesc().SizeInBytes);
+#if PLATFORM_WINDOWS
+				if (bBuffer)
+				{
+					LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelFree(ELLMTracker::Platform, LastHeap->GetHeap()));
+					LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelFree(ELLMTracker::Default, LastHeap->GetHeap()));
+				}
+#endif // PLATFORM_WINDOWS
 				LastHeap->DeferDelete();
 				ReservedResourceData->BackingHeaps.Pop();
 				int32 NumResidencyHandles = ReservedResourceData->NumResidencyHandlesPerHeap.Last();
@@ -571,6 +585,16 @@ void FD3D12Resource::CommitReservedResource(ID3D12CommandQueue* D3DCommandQueue,
 
 				VERIFYD3D12RESULT(D3DDevice->CreateHeap(&NewHeapDesc, IID_PPV_ARGS(&D3DHeap)));
 				INC_MEMORY_STAT_BY(STAT_D3D12ReservedResourcePhysical, NewHeapDesc.SizeInBytes);
+
+#if PLATFORM_WINDOWS
+				if (bBuffer)
+				{
+					// On Windows there is no way to hook into the low level d3d allocations and frees, so track the backing heaps of
+					// reserved buffers here, in the commit LLM scope (reserved textures are tracked with their full size in FD3D12TextureStats).
+					LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelAlloc(ELLMTracker::Platform, D3DHeap, NewHeapDesc.SizeInBytes, ELLMTag::GraphicsPlatform));
+					LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelAlloc(ELLMTracker::Default, D3DHeap, NewHeapDesc.SizeInBytes));
+				}
+#endif // PLATFORM_WINDOWS
 
 				if (bHighPriorityResource)
 				{

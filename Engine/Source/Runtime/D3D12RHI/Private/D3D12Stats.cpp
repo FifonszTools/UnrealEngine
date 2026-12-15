@@ -38,6 +38,31 @@ void D3D12BufferStats::UpdateBufferStats(FD3D12Buffer& Buffer, bool bAllocating)
 	INC_MEMORY_STAT_BY_FName(GetD3D12BufferStat(BufferDesc).GetName(), RequestedSize);
 	INC_MEMORY_STAT_BY(STAT_D3D12MemoryCurrentTotal, RequestedSize);
 
+#if PLATFORM_WINDOWS && ENABLE_LOW_LEVEL_MEM_TRACKER
+	// On Windows there is no way to hook into the low level d3d allocations and frees, and the D3D12 allocators only track
+	// their unused memory (see FD3D12PoolAllocator and FD3D12BuddyAllocator), so buffers are tracked in LLM here, by their
+	// resource location, as textures are (see FD3D12TextureStats).
+	// Transient buffers are not passed to this function (the Platform tracker tracks their heaps, see FD3D12TransientHeap).
+	// Reserved buffers are skipped because their size is virtual: FD3D12Resource::CommitReservedResource tracks their backing heaps.
+	if (LLM_IS_ENABLED())
+	{
+		if (bAllocating)
+		{
+			const FD3D12Resource* Resource = Location.GetResource();
+			if (Resource && !Resource->IsReservedResource())
+			{
+				FLowLevelMemTracker::Get().OnLowLevelAlloc(ELLMTracker::Platform, Location.GetAddressForLLMTracking(), BufferSize, ELLMTag::GraphicsPlatform);
+				FLowLevelMemTracker::Get().OnLowLevelAlloc(ELLMTracker::Default, Location.GetAddressForLLMTracking(), BufferSize);
+			}
+		}
+		else
+		{
+			FLowLevelMemTracker::Get().OnLowLevelFree(ELLMTracker::Platform, Location.GetAddressForLLMTracking());
+			FLowLevelMemTracker::Get().OnLowLevelFree(ELLMTracker::Default, Location.GetAddressForLLMTracking());
+		}
+	}
+#endif // PLATFORM_WINDOWS && ENABLE_LOW_LEVEL_MEM_TRACKER
+
     // With D3D12RHI_PLATFORM_LOW_LEVEL_RES_TRACK=1, MemoryTrace_Alloc is called during resource allocation
 #if UE_MEMORY_TRACE_ENABLED  && (D3D12RHI_PLATFORM_LOW_LEVEL_RES_TRACK == 0)
 	const D3D12_GPU_VIRTUAL_ADDRESS GPUAddress = Location.GetGPUVirtualAddress();

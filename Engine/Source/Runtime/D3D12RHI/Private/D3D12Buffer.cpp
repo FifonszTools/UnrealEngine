@@ -358,6 +358,12 @@ void FD3D12Buffer::TakeOwnership(FD3D12Buffer& Other)
 	// Transfer ownership of Other's resources to this instance
 	FRHIBuffer::TakeOwnership(Other);
 	FD3D12ResourceLocation::TransferOwnership(ResourceLocation, Other.ResourceLocation);
+
+#if PLATFORM_WINDOWS
+	// Buffers are tracked in LLM by their resource location on Windows (see D3D12BufferStats::UpdateBufferStats), so move the tracking with the memory
+	LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelAllocMoved(ELLMTracker::Platform, ResourceLocation.GetAddressForLLMTracking(), Other.ResourceLocation.GetAddressForLLMTracking()));
+	LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelAllocMoved(ELLMTracker::Default, ResourceLocation.GetAddressForLLMTracking(), Other.ResourceLocation.GetAddressForLLMTracking()));
+#endif
 }
 
 void FD3D12Buffer::ReleaseOwnership()
@@ -432,11 +438,12 @@ void FD3D12Buffer::UpdateAllocationTags() const
 	{
 		auto ExecuteUpdateAllocationTags = [](uint64 LLMPtr, uint64 TracePtr, uint64 Size, bool bVideoMemory=true)
 		{
-            // PLATFORM_WINDOWS does not perform per buffer LLM tracking currently
-#if !PLATFORM_WINDOWS
-			LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelFree(ELLMTracker::Default, (const void*)LLMPtr));
-			LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelAlloc(ELLMTracker::Default, (const void*)LLMPtr, Size));
-#endif // #if !PLATFORM_WINDOWS
+			// LLMPtr is 0 for a buffer that LLM does not track
+			if (LLMPtr != 0)
+			{
+				LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelFree(ELLMTracker::Default, (const void*)LLMPtr));
+				LLM_IF_ENABLED(FLowLevelMemTracker::Get().OnLowLevelAlloc(ELLMTracker::Default, (const void*)LLMPtr, Size));
+			}
 
 #if D3D12RHI_PLATFORM_HAS_UNIFIED_MEMORY
 			bVideoMemory = false;
@@ -458,8 +465,13 @@ void FD3D12Buffer::UpdateAllocationTags() const
 		}
 		else
 		{
+#if PLATFORM_WINDOWS
+			// Windows tracks buffers in LLM by their resource location, except transient ones (see D3D12BufferStats::UpdateBufferStats)
+			uint64 AddressForLLM = ResourceLocation.IsTransient() ? 0 : (uint64)ResourceLocation.GetAddressForLLMTracking();
+#else
 			FD3D12ResourceLocation::EAllocatorType AllocatorType = ResourceLocation.GetAllocatorType();
 			uint64 AddressForLLM = (AllocatorType == FD3D12ResourceLocation::AT_Pool || AllocatorType == FD3D12ResourceLocation::AT_Default) ? (uint64)ResourceLocation.GetAddressForLLMTracking() : ResourceLocation.GetGPUVirtualAddress();
+#endif
 			ExecuteUpdateAllocationTags(AddressForLLM, (uint64)ResourceLocation.GetGPUVirtualAddress(), ResourceLocation.GetSize());
 		}
 	}
