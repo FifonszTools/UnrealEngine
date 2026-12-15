@@ -56,6 +56,8 @@ namespace UE::AdvancedPreviewScene
 
 /**
  * A default handler for `FAdvancedPreviewScene::OnProfileChanged()`. Syncs the profile to the provided client's show flags and other settings.
+ * The show flags are only copied on a full sync (PropertyName None, ProfileName or Profiles) or when PropertyName is one they come from
+ * (FPreviewSceneProfile::IsShowFlagProperty), so flags toggled in the viewport survive other profile changes.
  */
 ADVANCEDPREVIEWSCENE_API void DefaultOnSettingsChangedHandler(const FPreviewSceneProfile& Profile, FName PropertyName, TWeakPtr<FEditorViewportClient> Client);
 

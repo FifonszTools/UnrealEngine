@@ -71,11 +71,46 @@ void BindDefaultOnSettingsChangedHandler(const TSharedPtr<FAdvancedPreviewScene>
 	}
 }
 
+namespace Private
+{
+	/**
+	 * Whether a profile change should copy the profile's show flags to the viewport (see FPreviewSceneProfile::SetShowFlags).
+	 * Only a full sync (no property, a profile switch or the whole profile list) or a change to a setting the show flags come
+	 * from (FPreviewSceneProfile::IsShowFlagProperty) does. Anything else, such as turning the floor or environment on or off,
+	 * leaves the viewport's show flags alone, so flags toggled in the viewport (like Mesh Edges with Alt+9) stay as they are.
+	 */
+	static bool IsFullProfileSync(FName PropertyName)
+	{
+		return PropertyName.IsNone()
+			|| PropertyName == GET_MEMBER_NAME_CHECKED(FPreviewSceneProfile, ProfileName)
+			|| PropertyName == GET_MEMBER_NAME_CHECKED(UAssetViewerSettings, Profiles);
+	}
+
+	static bool ShouldApplyProfileShowFlags(FName PropertyName)
+	{
+		return IsFullProfileSync(PropertyName) || FPreviewSceneProfile::IsShowFlagProperty(PropertyName);
+	}
+}
+
 void DefaultOnSettingsChangedHandler(const FPreviewSceneProfile& Profile, FName PropertyName, TWeakPtr<FEditorViewportClient> Client)
 {
 	if (TSharedPtr<FEditorViewportClient> ViewportClient = Client.Pin())
 	{
-		Profile.SetShowFlags(ViewportClient->EngineShowFlags);
+		if (Private::ShouldApplyProfileShowFlags(PropertyName))
+		{
+			// SetShowFlags writes every profile flag at once. When only Post Processing or Tone Mapping changed, keep the
+			// viewport's Mesh Edges (it may have been toggled with Alt+9) instead of resetting it to the profile's value.
+			const bool bKeepMeshEdges = !Private::IsFullProfileSync(PropertyName)
+				&& PropertyName != GET_MEMBER_NAME_CHECKED(FPreviewSceneProfile, bShowMeshEdges);
+			const bool bMeshEdges = ViewportClient->EngineShowFlags.As<FEditorShowFlags>().MeshEdges;
+
+			Profile.SetShowFlags(ViewportClient->EngineShowFlags);
+
+			if (bKeepMeshEdges)
+			{
+				ViewportClient->EngineShowFlags.AsMutable<FEditorShowFlags>().SetMeshEdges(bMeshEdges);
+			}
+		}
 		
 		if (Profile.bRotateLightingRig && !ViewportClient->IsRealtime())
 		{

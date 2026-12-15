@@ -229,6 +229,17 @@ struct FPreviewSceneProfile
 		ShowFlags.AsMutable<FPostProcessShowFlags>().SetTonemapper(bEnableToneMapping);
 		ShowFlags.AsMutable<FEditorShowFlags>().SetMeshEdges(bShowMeshEdges);
 	}
+
+	/**
+	 * Whether a profile property is one SetShowFlags() reads. Changing one of these re-applies the show flags to the viewport;
+	 * other changes leave them alone (see UE::AdvancedPreviewScene::DefaultOnSettingsChangedHandler). Keep in sync with SetShowFlags().
+	 */
+	static bool IsShowFlagProperty(FName PropertyName)
+	{
+		return PropertyName == GET_MEMBER_NAME_CHECKED(FPreviewSceneProfile, bPostProcessingEnabled)
+			|| PropertyName == GET_MEMBER_NAME_CHECKED(FPreviewSceneProfile, bEnableToneMapping)
+			|| PropertyName == GET_MEMBER_NAME_CHECKED(FPreviewSceneProfile, bShowMeshEdges);
+	}
 	
 	/** Loads and returns the environment floor mesh */
 	UE_API UStaticMesh* GetEnvironmentFloorMesh() const;
