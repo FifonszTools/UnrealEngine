@@ -505,6 +505,7 @@ struct FRootModule : public FModule
 	FRootModule(
 		const CUTF8String& InPackageVersePath,
 		const uLang::TSet<uLang::CUTF8String>& InReservedWords,
+		const uLang::TSet<uLang::CUTF8String>& InDefinitionReservedWords,
 		TSet<uLang::CUTF8String>& OutUsingPaths,
 		TSet<uLang::CUTF8String>& OutDependencyPackages,
 		const uint32 InVerseUploadedAtFNVersion,
@@ -512,6 +513,7 @@ struct FRootModule : public FModule
 	) : FModule(this),
 		PackageVersePath(InPackageVersePath),
 		ReservedWords(InReservedWords),
+		DefinitionReservedWords(InDefinitionReservedWords),
 		UsingPaths(OutUsingPaths),
 		DependencyPackages(OutDependencyPackages),
 		VerseUploadedAtFNVersion(InVerseUploadedAtFNVersion),
@@ -569,6 +571,8 @@ struct FRootModule : public FModule
 
 	const uLang::CUTF8String& PackageVersePath;
 	const uLang::TSet<uLang::CUTF8String>& ReservedWords;
+	// Words that can't name a generated definition: ReservedWords without those only reserved in a later Verse version
+	const uLang::TSet<uLang::CUTF8String>& DefinitionReservedWords;
 
 	TSet<uLang::CUTF8String>& UsingPaths;
 	TSet<uLang::CUTF8String>& DependencyPackages;

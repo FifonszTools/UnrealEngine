@@ -76,6 +76,35 @@ FAutoConsoleVariableRef CVarEnableVerseExternalParentReflection(
 	TEXT("2 = Enabled when upload version is 44.00 or later")
 );
 
+// A word reserved only from a later Verse version still compiles as a definition name (with a warning).
+AUTORTFM_DISABLE static uLang::TSet<uLang::CUTF8String> GetDefinitionReservedWords(const uint32 VerseVersion, const uint32 UploadedAtFNVersion)
+{
+	uLang::TSet<uLang::CUTF8String> Result = uLang::GetReservedSymbols(VerseVersion, UploadedAtFNVersion);
+#define VISIT_RESERVED_SYMBOL(Name, Symbol, Reservation, SymbolVerseVersion, SymbolFNVersion) \
+	if (uLang::GetReservationForSymbol(uLang::EReservedSymbol::Name, VerseVersion, UploadedAtFNVersion) == uLang::EIsReservedSymbolResult::ReservedFuture) \
+	{ \
+		Result.Remove(uLang::CUTF8String(reinterpret_cast<const char*>(Symbol))); \
+	}
+	VERSE_ENUMERATE_RESERVED_SYMBOLS(VISIT_RESERVED_SYMBOL)
+#undef VISIT_RESERVED_SYMBOL
+	return Result;
+}
+
+// The asset name alone doesn't cover what an asset emits: an entity prefab is checked as `<Name>_asset` but also defines a class
+// named `<Name>`.  Each definition name has to be usable, or the asset digest package fails to compile.
+static bool HasValidDefinitionNames(const Verse::AssetReflection::FModuleAsset& Asset, const uLang::TSet<uLang::CUTF8String>& ReservedWords)
+{
+	for (const Verse::AssetReflection::FDefinition& Definition : Asset.Definitions)
+	{
+		if (!Definition.Name.IsEmpty()
+			&& (!UE::Core::FVersePath::IsValidIdent(*Definition.Name) || ReservedWords.Contains(FULangConversionUtils::FStringToULangStr(Definition.Name))))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 void Verse::AssetReflection::FModule::AddAsset(TArray<FString>& PathParts, FModuleAsset&& Asset)
 {
 	// Store asset info in the module that it belongs to
@@ -140,6 +169,11 @@ void Verse::AssetReflection::FModule::AddAsset(TArray<FString>& PathParts, FModu
 	else if(Module->Submodules.Contains(AssetName))
 	{
 		Asset.ValidationState = EAssetValidationState::ConflictingModules;
+	}
+	// Checked after the duplicate name check, so a rejected asset can't replace a valid one with the same name
+	else if (!Module->Assets.Contains(AssetName) && !HasValidDefinitionNames(Asset, RootModule->DefinitionReservedWords))
+	{
+		Asset.ValidationState = EAssetValidationState::InvalidIdentifiers;
 	}
 	else if (Module->Assets.Contains(AssetName) || !Module->ValidateAsset(Asset))
 	{
@@ -209,7 +243,7 @@ void Verse::AssetReflection::FRootModule::AddExternalParentAssets(const FString&
 	{
 		FString AssetName = ExternalParent.Asset.GetAssetName();
 		if (!UE::Core::FVersePath::IsValidIdent(*AssetName) || ReservedWords.Contains(FULangConversionUtils::FStringToULangStr(AssetName))
-			|| Module.Assets.Contains(AssetName) || !Module.ValidateAsset(ExternalParent))
+			|| !HasValidDefinitionNames(ExternalParent, DefinitionReservedWords) || Module.Assets.Contains(AssetName) || !Module.ValidateAsset(ExternalParent))
 		{
 			continue;
 		}
@@ -687,6 +721,7 @@ struct AUTORTFM_DISABLE FGeneratorContext
 		, bAllowRedirectorReflection(Settings._bEnableAssetRedirectorReflection)
 		, EffectiveVerseVersion(Settings._VerseVersion.Get(Verse::Version::Default))
 		, ReservedWords(uLang::GetReservedSymbols(EffectiveVerseVersion, VerseUploadedAtFNVersion))
+		, DefinitionReservedWords(GetDefinitionReservedWords(EffectiveVerseVersion, VerseUploadedAtFNVersion))
 		, PackageVersePath(Settings._VersePath)
 		, bIsSceneGraphEnabled(Settings._bEnableSceneGraph)
 		, bIsSceneGraphAnimationEnabled(Settings._bEnableSceneGraphAnimation)
@@ -709,6 +744,7 @@ struct AUTORTFM_DISABLE FGeneratorContext
 	const bool bAllowRedirectorReflection;
 	const uint32 EffectiveVerseVersion;
 	const uLang::TSet<uLang::CUTF8String> ReservedWords;
+	const uLang::TSet<uLang::CUTF8String> DefinitionReservedWords;
 	const CUTF8String& PackageVersePath;
 	const bool bIsSceneGraphEnabled;
 	const bool bIsSceneGraphAnimationEnabled;
@@ -1925,6 +1961,7 @@ FRootModule FKnownAssetTypesImpl::SplitAssetsIntoModules(
 	FRootModule RootModule(
 		Ctx.PackageVersePath,
 		Ctx.ReservedWords,
+		Ctx.DefinitionReservedWords,
 		Ctx.UsingPaths,
 		Ctx.OutDependencyPackages,
 		Ctx.VerseUploadedAtFNVersion,
