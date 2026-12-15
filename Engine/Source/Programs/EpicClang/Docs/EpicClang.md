@@ -686,6 +686,11 @@ separated by semicolons, which build with `-Compiler=EpicClang`. Submit needs
 at least one. The step fails if the agent's AutoSDK has a Win64 EpicClang,
 because UnrealBuildTool would build with that one instead.
 
+Every node after Build uses the build tree and deploy roots that the earlier
+nodes left in the agent's workspace. Horde runs a retried node in a fresh
+workspace, so a node after Build fails if it isn't running alongside the Build
+that it follows. Run the whole job again instead of retrying such a node.
+
 The Windows agent's AutoSDK doesn't carry the sysroot store, so its Acquire
 node copies the HostWin64 archive of each generation from the depot into
 `Engine/Intermediate/EpicClang/sysroot-store/Linux` and points
@@ -696,8 +701,9 @@ node copies the HostWin64 archive of each generation from the depot into
 A compiler or runtime change lands together with the binaries built from it,
 in one changelist. Developers don't check in binaries themselves.
 
-1. Build and test the change locally, then shelve it without the deploy roots
-   under `Engine/Binaries/*/EpicClang`.
+1. Build and test the change locally, then shelve it. The job ignores any
+   shelved files under the deploy roots in `Engine/Binaries/*/EpicClang`,
+   because the changelist takes the binaries that the job builds.
 2. Get the shelf reviewed in Swarm, so that its description carries the
    `#review-N` tag.
 3. Run the **Build and Submit EpicClang** template against the shelf, with
@@ -708,13 +714,18 @@ in one changelist. Developers don't check in binaries themselves.
 When every node passes, Submit unshelves the shelf into a new changelist and
 adds the signed binaries for every host. The build account submits that
 changelist with the shelf's description and a `#preflight` tag, then makes the
-shelf's author its owner. The `#review-N` tag links it to the review, and build
+shelf's author its owner. Submit also adds `public` to the description's
+`#okforgithub` tag, which engine changes in this stream need. If the
+description names anything that the server asks further `#okforgithub` values
+for, add them to the shelf's description before running the job, because the
+submit fails without them. The `#review-N` tag links it to the review, and build
 health tools attribute it to the author.
 
 The changelist holds exactly the source that the job built and tested, so the
 job fails without submitting anything in these cases:
 
-- The shelf contains EpicClang binaries, or files outside the stream.
+- The shelf contains files outside the stream, moves files in a deploy root,
+  or holds nothing outside the deploy roots.
 - The shelf changed after the job started. Each agent's first node checks that
   its workspace holds the shelf's current content and records the shelf, and
   Submit compares the shelf with those records.
