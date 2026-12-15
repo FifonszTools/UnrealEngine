@@ -29,6 +29,8 @@ template <uint32 InlineBufferSize> class TCbWriter;
 namespace UE::CompactBinary::Private
 {
 
+struct FCbWriterChunk;
+struct FCbWriterChunks;
 enum class ECbWriterStateFlags : uint8;
 
 class FCbWriterToken
@@ -258,10 +260,16 @@ public:
 	CORE_API void AddCustom(FUtf8StringView TypeName, FMemoryView Value);
 
 protected:
-	/** Reserve the specified size up front until the format is optimized. */
-	CORE_API FCbWriter(int64 InitialSize, UE::CompactBinary::Private::FCbWriterToken);
+	/**
+	 * Use the externally-owned memory as the first chunk of storage.
+	 *
+	 * The memory must remain valid until the writer is destroyed and is never freed by the writer.
+	 * The memory is ignored if it is too small to be useful as a chunk.
+	 */
+	CORE_API FCbWriter(void* ExternalBuffer, uint32 ExternalBufferSize, UE::CompactBinary::Private::FCbWriterToken);
 
 private:
+	using FChunk = UE::CompactBinary::Private::FCbWriterChunk;
 	using EStateFlags = UE::CompactBinary::Private::ECbWriterStateFlags;
 
 	/** Begin writing a field. May be called twice for named fields. */
@@ -276,11 +284,50 @@ private:
 	/** Inline implementation of setting the name of the next field to be written. */
 	void SetNameInline(FUtf8StringView Name);
 
-	/** Returns a view of the name of the active field, if any, otherwise the empty view. */
-	FUtf8StringView GetActiveName() const;
+	/** Add a field with the value of an existing field, referencing its buffer when owned and large. */
+	void AddFieldValue(const FCbFieldView& Value, const FSharedBuffer& OuterBuffer);
 
-	/** Remove field types after the first to make the sequence uniform. */
-	void MakeFieldsUniform(int64 FieldBeginOffset, int64 FieldEndOffset);
+	/** Begin an object or array field, reserving the size byte and, for an array, the count byte. */
+	void BeginObjectOrArray(EStateFlags Flags, uint32 ReservedSize);
+
+	/** End the object or array at the top of the stack by writing its size, count, and fixups. */
+	void EndObjectOrArray();
+
+	/** Write a hash field of the given type. */
+	void AddHashValue(const FIoHash& Value, ECbFieldType Type);
+
+	/** Write a field of the given type with a big-endian 64-bit value. */
+	void AddUInt64(uint64 Value, ECbFieldType Type);
+
+	/** Make the last chunk one that has capacity for at least MinCapacity contiguous bytes. */
+	void AddChunk(uint64 MinCapacity);
+
+	/** Point the data and fixup cursors at the unused region of the chunk, which becomes the last chunk. */
+	void SetChunkCursors(FChunk* Chunk);
+
+	/** Store the sizes that the cursors track into the last chunk, before it stops being the last. */
+	void FlushLastChunk();
+
+	/** A view of the chunks for the functions that read them. */
+	UE::CompactBinary::Private::FCbWriterChunks GetChunks() const;
+
+	/** Reserve a contiguous region of data in the last chunk and return a pointer to write to it. */
+	uint8* AppendData(uint64 Size);
+
+	/** Append data that may be split across multiple chunks. */
+	void AppendData(const void* Data, uint64 Size);
+
+	/** Append data that does not fit in the last chunk. */
+	void AppendDataAcrossChunks(const void* Data, uint64 Size);
+
+	/** Append a VarUInt encoding of the value to the data. */
+	void AppendVarUInt(uint64 Value);
+
+	/** Store references to the non-empty buffers along with a fixup to copy their contents on save. */
+	void AppendBufferReferences(TConstArrayView<FSharedBuffer> Buffers, uint64 TotalSize);
+
+	/** Append a fixup record with a head and a value, each encoded as a backward VarUInt. */
+	void AppendFixup(uint64 Head, uint64 Value);
 
 	/** State of the object, array, or top-level field being written. */
 	struct FState
@@ -288,28 +335,48 @@ private:
 		EStateFlags Flags{};
 		/** The type of the fields in the sequence if uniform, otherwise None. */
 		ECbFieldType UniformType{};
-		/** The offset of the start of the current field. */
-		int64 Offset{};
+		/** The reserved byte to write the type of the current field to, followed by its name, if any. */
+		uint8* FieldType{};
 		/** The number of fields written in this state. */
 		uint64 Count{};
+		/** The size on save of the fields written in this state, minus their stored size. */
+		int64 SaveSizeDelta{};
+		/** The reserved size byte of the object or array, followed by the reserved count byte of an array. */
+		uint8* SizeByte{};
+		/** The offset within the written data of the first field of the object or array. */
+		uint64 ValueOffset{};
 	};
 
-public:
-	static constexpr uint32 InlineDataBufferSize = 512;
-	using FDataArray = TArray<uint8, TInlineAllocator64<InlineDataBufferSize>>;
-	static constexpr uint32 InlineStatesBufferSize = 2;
-	using FStatesArray = TArray<FState, TInlineAllocator<InlineStatesBufferSize>>;
-
-private:
-	// This is a prototype-quality format for the writer. Using an array of bytes is inefficient,
-	// and will lead to many unnecessary copies and moves of the data to resize the array, insert
-	// object and array sizes, and remove field types for uniform objects and uniform arrays. The
-	// optimized format will be a list of power-of-two blocks and an optional first block that is
-	// provided externally, such as on the stack. That format will store the offsets that require
-	// object or array sizes to be inserted and field types to be removed, and will perform those
-	// operations only when saving to a buffer.
-	FDataArray Data;
-	FStatesArray States;
+	// Fields are stored as a sequence of bytes in a chain of chunks.
+	// Field data grows forward in each chunk and fixup data grows backward from the end.
+	// Fixups record object array sizes and array field counts that did not fit in their reserved byte,
+	// field types to remove from uniform objects and uniform arrays, and references to owned buffers
+	// that are stored within the field data.
+	// Fixups are applied when saving, allowing fields to be written sequentially with no reallocation
+	// and no moves of written data, other than within a small object or array when it ends,
+	// to make room for a size or count that does not fit in its reserved byte,
+	// and to remove the field types of one that is uniform.
+	FChunk* FirstChunk = nullptr;
+	FChunk* LastChunk = nullptr;
+	// The unused region of the last chunk, which data fills from the front and fixups from the back.
+	// Appending only touches these, and the sizes they track are stored into the chunk when the last
+	// chunk changes and before the chunks are read, which keeps the chunk header out of every write.
+	uint8* DataCursor = nullptr;
+	uint8* FixupCursor = nullptr;
+	/** The total size of the data stored in the chunks, prior to applying fixups. */
+	uint64 TotalDataSize = 0;
+	/** The total count of fixup records stored in the chunks. */
+	uint64 FixupCount = 0;
+	/** The total count of buffer reference fixup records stored in the chunks. */
+	uint64 BufferReferenceCount = 0;
+	/** The offset of the previous fixup, which fixup offsets are stored as a delta from. */
+	uint64 LastFixupOffset = 0;
+	/** The capacity of the next chunk to allocate. */
+	uint32 NextChunkCapacity = 0;
+	// Four inline states cover the top level plus three nested objects or arrays.
+	TArray<FState, TInlineAllocator<4>> States;
+	/** The last element of States, which every field access uses and which is never empty. */
+	FState* CurrentState = nullptr;
 
 public:
 	/** Write the field name if valid in this state, otherwise write the string value. */
@@ -501,7 +568,7 @@ class TCbWriter final : public FCbWriter
 {
 public:
 	inline TCbWriter()
-		: FCbWriter(InlineBufferSize, UE::CompactBinary::Private::FCbWriterToken())
+		: FCbWriter(Buffer, InlineBufferSize, UE::CompactBinary::Private::FCbWriterToken())
 	{
 	}
 
@@ -509,11 +576,8 @@ public:
 	TCbWriter& operator=(const TCbWriter&) = delete;
 
 private:
-	// Reserve the remaining inline buffer now even though we are unable to use it. This will avoid causing
-	// new stack overflows when this functionality is properly implemented in the future.
-	static constexpr uint32 RemainingReservedInlineBufferSize = InlineBufferSize - FMath::Min<uint32>(InlineBufferSize, FCbWriter::InlineDataBufferSize);
-	static constexpr uint32 ReservedInlineBufferSize = FMath::Max<uint32>(1, RemainingReservedInlineBufferSize);
-	uint8 Buffer[ReservedInlineBufferSize];
+	// An array cannot be empty. The writer is given the requested size and ignores the extra byte.
+	alignas(8) uint8 Buffer[InlineBufferSize > 0 ? InlineBufferSize : 1];
 };
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
