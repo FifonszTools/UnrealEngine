@@ -613,11 +613,21 @@ FOpResult VNativeRef::Set(FAllocationContext Context, VValue Value)
 		return {FOpResult::Error};
 	}
 	FOpResult Result = Set<EWriteMode::Transactional>(Context, BaseObject, BaseProperty, Container, Property, Value);
-	if (Result.IsReturn())
+	if (!Result.IsReturn())
 	{
-		NotifyPredictsWrite(Context, BaseObject, BaseProperty);
+		return Result;
 	}
-	return Result;
+
+	// Writing to a native property may invalidate VNativeRefs to its elements.
+	// The property itself and its ancestors remain valid, so their epochs can be updated.
+	for (VNativeRef* Parent = this; Parent; Parent = Parent->Base.Get().DynamicCast<VNativeRef>())
+	{
+		Parent->Epoch = Context.GetWriteEpoch();
+	}
+
+	NotifyPredictsWrite(Context, BaseObject, BaseProperty);
+
+	return {FOpResult::Return};
 }
 
 template FOpResult VNativeRef::Set<EWriteMode::Transactional>(FAllocationContext Context, UObject* Base, FProperty* BaseProperty, void* Container, FProperty* Property, VValue Value);
@@ -632,6 +642,41 @@ template FOpResult VNativeRef::Set<EWriteMode::NonTransactional>(FAllocationCont
 
 namespace
 {
+template <typename ContainerType, typename HelperType>
+struct TScopedScriptHelper
+{
+	ContainerType Container;
+	HelperType Helper;
+
+	TScopedScriptHelper(const auto* Property)
+		: Helper(Property, &Container)
+	{
+	}
+
+	~TScopedScriptHelper()
+	{
+		Helper.EmptyValues();
+	}
+
+	TAlignedBytes<sizeof(ContainerType), alignof(ContainerType)> Snapshot()
+	{
+		TAlignedBytes<sizeof(ContainerType), alignof(ContainerType)> Bytes;
+		FMemory::Memcpy(&Bytes, &Container, sizeof(Bytes));
+		return Bytes;
+	}
+};
+
+template <typename BaseType>
+AUTORTFM_DISABLE void BumpWriteEpoch(FAllocationContext Context, BaseType Base)
+{
+	Context.BumpWriteEpoch();
+}
+
+// Called when VNativeRef::Set is running on a local or temporary that no VNativeRefs have observed.
+AUTORTFM_DISABLE void BumpWriteEpoch(FAllocationContext Context, std::nullptr_t Base)
+{
+}
+
 AUTORTFM_DISABLE void* GetBaseContainer(UObject* Base)
 {
 	return Base;
@@ -864,6 +909,9 @@ FOpResult VNativeRef::Set(FAllocationContext Context, BaseType Base, FProperty* 
 		{
 			if (VerseStruct->IsTuple())
 			{
+				// Conservatively assume the tuple may contain a TArray or TMap.
+				BumpWriteEpoch(Context, Base);
+
 				VArrayBase& Array = Value.StaticCast<VArrayBase>();
 				return WriteStruct([Context, &Array, VerseStruct](void* Dest) -> FOpResult {
 					TFieldIterator<FProperty> Iterator(VerseStruct);
@@ -886,11 +934,11 @@ FOpResult VNativeRef::Set(FAllocationContext Context, BaseType Base, FProperty* 
 			Class = &ImportedType->StaticCast<VClass>();
 		}
 
+		// Conservatively assume the struct may contain a TArray or TMap.
+		BumpWriteEpoch(Context, Base);
+
 		if (Class->UsesNativeRepresentation())
 		{
-			// Conservatively assume the struct may contain a TArray or TMap.
-			Context.BumpWriteEpoch();
-
 			VNativeStruct& NativeStruct = Value.StaticCast<VNativeStruct>();
 			checkSlow(VNativeStruct::GetUScriptStruct(*NativeStruct.GetEmergentType()) == StructProperty->Struct);
 
@@ -919,22 +967,26 @@ FOpResult VNativeRef::Set(FAllocationContext Context, BaseType Base, FProperty* 
 		V_DIE_UNLESS(Value.IsCellOfType<VArrayBase>());
 		VArrayBase& Array = Value.StaticCast<VArrayBase>();
 
-		FScriptArray NativeValue;
-		FScriptArrayHelper Helper(ArrayProperty, &NativeValue);
-		FOpResult Result = WriteImpl<WriteMode>(Context, Base, BaseProperty, [&] { Helper.EmptyAndAddValues(Array.Num()); });
-		OP_RESULT_HELPER(Result);
+		TScopedScriptHelper<FScriptArray, FScriptArrayHelper> NativeValue(ArrayProperty);
+		NativeValue.Helper.EmptyAndAddValues(Array.Num());
 		for (int32 Index = 0; Index < Array.Num(); Index++)
 		{
-			FOpResult ElemResult = VNativeRef::Set<EWriteMode::NonTransactional>(Context, nullptr, nullptr, Helper.GetElementPtr(Index), ArrayProperty->Inner, Array.GetValue(Index));
+			FOpResult ElemResult = VNativeRef::Set<EWriteMode::NonTransactional>(Context, nullptr, nullptr, NativeValue.Helper.GetElementPtr(Index), ArrayProperty->Inner, Array.GetValue(Index));
 			OP_RESULT_HELPER(ElemResult);
 		}
 
 		// Overwriting a TArray may invalidate VNativeRefs to its elements.
-		Context.BumpWriteEpoch();
+		BumpWriteEpoch(Context, Base);
 
 		return WriteImpl<WriteMode>(Context, Base, BaseProperty, [ArrayProperty, Container, &NativeValue] {
+			TAlignedBytes<sizeof(FScriptArray), alignof(FScriptArray)> Snapshot = NativeValue.Snapshot();
+
 			FScriptArrayHelper_InContainer ValuePtr(ArrayProperty, Container);
-			ValuePtr.MoveAssign(&NativeValue);
+			ValuePtr.MoveAssign(&NativeValue.Container);
+
+			AutoRTFM::OnAbort<AutoRTFM::EOpenBehavior::Default>([ArrayProperty, Snapshot] mutable {
+				FScriptArrayHelper(ArrayProperty, &Snapshot.Pad).EmptyValues();
+			});
 		});
 	}
 	else if (FVerseStringProperty* StringProperty = CastField<FVerseStringProperty>(Property))
@@ -944,11 +996,18 @@ FOpResult VNativeRef::Set(FAllocationContext Context, BaseType Base, FProperty* 
 		OP_RESULT_HELPER(Result);
 
 		// Overwriting an FNativeString may invalidate VNativeRefs to its elements.
-		Context.BumpWriteEpoch();
+		BumpWriteEpoch(Context, Base);
 
 		return WriteImpl<WriteMode>(Context, Base, BaseProperty, [StringProperty, Container, &NativeString] {
+			TAlignedBytes<sizeof(FNativeString), alignof(FNativeString)> Snapshot;
+			FMemory::Memcpy(&Snapshot.Pad, &NativeString.Value, sizeof(Snapshot));
+
 			FNativeString* ValuePtr = StringProperty->ContainerPtrToValuePtr<FNativeString>(Container);
 			*ValuePtr = MoveTemp(NativeString.Value);
+
+			AutoRTFM::OnAbort<AutoRTFM::EOpenBehavior::Default>([Snapshot] mutable {
+				BitCast<FNativeString*>(&Snapshot.Pad)->~FNativeString();
+			});
 		});
 	}
 	else if (FMapProperty* MapProperty = CastField<FMapProperty>(Property))
@@ -957,26 +1016,30 @@ FOpResult VNativeRef::Set(FAllocationContext Context, BaseType Base, FProperty* 
 		V_DIE_UNLESS(Value.IsCellOfType<VMapBase>());
 		VMapBase& Map = Value.StaticCast<VMapBase>();
 
-		FScriptMap NativeValue;
-		FScriptMapHelper Helper(MapProperty, &NativeValue);
-		FOpResult Result = WriteImpl<WriteMode>(Context, Base, BaseProperty, [&] { Helper.EmptyValues(Map.Num()); });
-		OP_RESULT_HELPER(Result);
+		TScopedScriptHelper<FScriptMap, FScriptMapHelper> NativeValue(MapProperty);
+		NativeValue.Helper.EmptyValues(Map.Num());
 		for (TPair<VValue, VValue> Pair : Map)
 		{
-			int32 Index = Helper.AddDefaultValue_Invalid_NeedsRehash();
-			FOpResult KeyResult = VNativeRef::Set<EWriteMode::NonTransactional>(Context, nullptr, nullptr, Helper.GetPairPtr(Index), Helper.GetKeyProperty(), Pair.Key);
+			int32 Index = NativeValue.Helper.AddDefaultValue_Invalid_NeedsRehash();
+			FOpResult KeyResult = VNativeRef::Set<EWriteMode::NonTransactional>(Context, nullptr, nullptr, NativeValue.Helper.GetPairPtr(Index), NativeValue.Helper.GetKeyProperty(), Pair.Key);
 			OP_RESULT_HELPER(KeyResult);
-			FOpResult ValueResult = VNativeRef::Set<EWriteMode::NonTransactional>(Context, nullptr, nullptr, Helper.GetPairPtr(Index), Helper.GetValueProperty(), Pair.Value);
+			FOpResult ValueResult = VNativeRef::Set<EWriteMode::NonTransactional>(Context, nullptr, nullptr, NativeValue.Helper.GetPairPtr(Index), NativeValue.Helper.GetValueProperty(), Pair.Value);
 			OP_RESULT_HELPER(ValueResult);
 		}
-		Helper.Rehash();
+		NativeValue.Helper.Rehash();
 
 		// Overwriting a TMap may invalidate VNativeRefs to its elements.
-		Context.BumpWriteEpoch();
+		BumpWriteEpoch(Context, Base);
 
 		return WriteImpl<WriteMode>(Context, Base, BaseProperty, [MapProperty, Container, &NativeValue] {
+			TAlignedBytes<sizeof(FScriptMap), alignof(FScriptMap)> Snapshot = NativeValue.Snapshot();
+
 			FScriptMapHelper_InContainer ValuePtr(MapProperty, Container);
-			ValuePtr.MoveAssign(&NativeValue);
+			ValuePtr.MoveAssign(&NativeValue.Container);
+
+			AutoRTFM::OnAbort<AutoRTFM::EOpenBehavior::Default>([MapProperty, Snapshot] mutable {
+				FScriptMapHelper(MapProperty, &Snapshot.Pad).EmptyValues();
+			});
 		});
 	}
 	else if (FOptionalProperty* OptionProperty = CastField<FOptionalProperty>(Property))
@@ -999,7 +1062,7 @@ FOpResult VNativeRef::Set(FAllocationContext Context, BaseType Base, FProperty* 
 			V_DIE_UNLESS(Value == GlobalFalse());
 
 			// Unsetting a TOptional may invalidate VNativeRefs to its contents.
-			Context.BumpWriteEpoch();
+			BumpWriteEpoch(Context, Base);
 
 			return WriteImpl<WriteMode>(Context, Base, BaseProperty, [OptionProperty, Container] {
 				void* ValuePtr = OptionProperty->ContainerPtrToValuePtr<void>(Container);

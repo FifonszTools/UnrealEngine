@@ -18,6 +18,7 @@
 #include "VerseVM/Inline/VVMValueInline.h"
 #include "VerseVM/Inline/VVMVerseClassInline.h"
 #include "VerseVM/VVMCVars.h"
+#include "VerseVM/VVMFalse.h"
 #include "VerseVM/VVMFunction.h"
 #include "VerseVM/VVMNativeRef.h"
 #include "VerseVM/VVMOpResult.h"
@@ -635,6 +636,51 @@ void FVerseVMUObjectTestFixture::Define()
 					FScopedRuntimeErrorRecorder Recorder{};
 					TestTrue("LoadField reads uninitialized",
 						ElementRef.LoadField(Context, FieldName).IsUninitialized());
+				}
+			});
+		});
+	});
+
+	Describe("VNativeRef::Set", [this]() {
+		It("should refresh this ref's epoch on overwrite while invalidating sibling refs", [this]() {
+			Verse::WithRunningContextAndFrankenGC([this](Verse::FRunningContext Context) {
+				using namespace Verse;
+
+				UVVMValuePrintingTestObject* Object = NewObject<UVVMValuePrintingTestObject>(GetTransientPackage());
+				Object->Optionals.Add(TOptional<int64>(42));
+				FArrayProperty* Property = CastFieldChecked<FArrayProperty>(
+					UVVMValuePrintingTestObject::StaticClass()->FindPropertyByName(TEXT("Optionals")));
+
+				VNativeRef& ArrayRef = VNativeRef::New(Context, Object, Property, /*bInPredicts*/ false);
+				VNativeRef& ElementRef = ArrayRef.Call(Context, VValue::FromInt32(0), /*bSet*/ false).Value.StaticCast<VNativeRef>();
+				VNativeRef& SiblingRef = ArrayRef.Call(Context, VValue::FromInt32(0), /*bSet*/ false).Value.StaticCast<VNativeRef>();
+
+				// Unsetting a TOptional bumps WriteEpoch; ElementRef itself must stay valid while SiblingRef is invalidated.
+				auto SetUnset = [&] {
+					FTransaction Transaction;
+					Transaction.Start(Context);
+					TestTrue("Set to false succeeded", ElementRef.Set(Context, GlobalFalse()).IsReturn());
+					Transaction.Commit(Context);
+				};
+				if (AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled())
+				{
+					AutoRTFM::ETransactionResult TxRes = AutoRTFM::Transact([&] { AutoRTFM::Open(SetUnset); });
+					TestEqual("AutoRTFM tx committed", TxRes, AutoRTFM::ETransactionResult::Committed);
+				}
+				else
+				{
+					SetUnset();
+				}
+
+				{
+					FScopedRuntimeErrorRecorder Recorder{};
+					FOpResult GetResult = ElementRef.Get(Context);
+					TestTrue("ElementRef remains valid after Set", GetResult.IsReturn());
+					TestEqual("ElementRef reads back false", GetResult.Value, VValue(GlobalFalse()));
+				}
+				{
+					FScopedRuntimeErrorRecorder Recorder{ERuntimeDiagnostic::ErrRuntime_InvalidRef};
+					TestTrue("SiblingRef was invalidated by Set", SiblingRef.Get(Context).IsError());
 				}
 			});
 		});

@@ -41,6 +41,7 @@ native_deeply_mutable<public><native> := class:
     var MapArray<public><native><predicts>:[int][]int = map{}
     var MapMap<public><native><predicts>:[int][int]int = map{}
     var MapMapMap<public><native><predicts>:[int][int][int]int = map{}
+    var OptionMap<public><native>:[?int]int = map{}
     var StructStruct<public><native>:mutable_wrapper_struct = mutable_wrapper_struct{}
 
     # Observe native struct state that is not represented by a reflected field.

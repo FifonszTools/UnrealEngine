@@ -66,6 +66,7 @@ public:
     TPtr<TMap<int64, TArray<int64>>> MapArray;
     TPtr<TMap<int64, TMap<int64, int64>>> MapMap;
     TPtr<TMap<int64, TMap<int64, TMap<int64, int64>>>> MapMapMap;
+    TPtr<TMap<TOptional<int64>, int64>> OptionMap;
     TPtr<mutable_wrapper_struct> StructStruct;
 
     void MakeStructWithUnreflectedValue(int64 Value, mutable_struct& Result);

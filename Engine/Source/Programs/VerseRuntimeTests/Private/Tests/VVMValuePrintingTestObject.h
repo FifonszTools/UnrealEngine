@@ -17,4 +17,8 @@ public:
 	// A container for tests that need an element ref.
 	UPROPERTY()
 	TArray<int32> Numbers;
+
+	// A container of optionals for testing VNativeRef::Set epoch refresh when unsetting an element.
+	UPROPERTY()
+	TArray<TOptional<int64>> Optionals;
 };
