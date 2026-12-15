@@ -1289,6 +1289,13 @@ uint32 FSolarisIde::GetVerseUploadedAtFNVersion()
 	return static_cast<uint32>(SolarisIde_Impl::VerseUploadedAtFNVersion);
 }
 
+TGuardValue<int32> ISolarisModule::GuardUploadedAtFNVersionForFrameworkCompile(bool bForceCompileFramework)
+{
+	return TGuardValue<int32>(
+		SolarisIde_Impl::VerseUploadedAtFNVersion,
+		bForceCompileFramework ? static_cast<int32>(VerseFN::UploadedAtFNVersion::Latest) : SolarisIde_Impl::VerseUploadedAtFNVersion);
+}
+
 void FSolarisIde::EnsureDataSourcePackageExists()
 {
 	// For testing: if DataSourcePackageDir was supplied, pre-create the package as an in-memory

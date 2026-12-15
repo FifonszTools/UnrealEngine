@@ -261,6 +261,13 @@ public:
 	 */
 	DECLARE_DELEGATE_RetVal(TSharedPtr<FSolBuildResults>, FOnRequestVerseBuildDelegate);
 	virtual FOnRequestVerseBuildDelegate& OnRequestVerseBuild() = 0;
+
+	/**
+	 * Temporarily sets the Verse.UploadedAtFNVersion backing value to Latest when compiling framework
+	 * packages from source, without touching the CVar's priority flags so later project-setting
+	 * propagation still applies when unset.
+	 */
+	SOLARIS_API static TGuardValue<int32> GuardUploadedAtFNVersionForFrameworkCompile(bool bForceCompileFramework = true);
 #endif // WITH_VERSE_COMPILER
 
 	/**

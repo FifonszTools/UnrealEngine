@@ -643,15 +643,15 @@ bool FSolarisLoadCompilerModule::JitVniPackages(TArrayView<const FVniPackageDesc
 
 	ISolarisModule& SolarisModule = ISolarisModule::Get();
 
-	TOptional<TGuardConsoleVariable<int32>> MaybeGuardUploadedAtFNVersion;
-	if (Verse::CVarForceCompileFramework.GetValueOnAnyThread())
+	const bool bForceCompileFramework = Verse::CVarForceCompileFramework.GetValueOnAnyThread();
+	if (bForceCompileFramework)
 	{
 		for (const FVniPackageDesc* PackageDesc : PackageDescs)
 		{
 			check((PackageDesc->VerseScope != uLang::Cases<EVerseScope::PublicUser, EVerseScope::InternalUser>));
 		}
-		MaybeGuardUploadedAtFNVersion.Emplace(TEXT("Verse.UploadedAtFNVersion"), VerseFN::UploadedAtFNVersion::Latest);
 	}
+	TGuardValue<int32> GuardUploadedAtFNVersion = ISolarisModule::GuardUploadedAtFNVersionForFrameworkCompile(bForceCompileFramework);
 
 	bool bSuccess = true;
 	if (Task == IVerseNativeModule::EVniJitTask::Build)

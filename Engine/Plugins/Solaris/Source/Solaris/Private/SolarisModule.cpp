@@ -2016,7 +2016,7 @@ void FSolarisModule::TryHandlingDeferredPlugins(const TSharedPtr<IPlugin>& Maybe
 			}
 
 #if WITH_VERSE_COMPILER
-			TGuardConsoleVariable<int32> GuardUploadedAtFNVersion(TEXT("Verse.UploadedAtFNVersion"), VerseFN::UploadedAtFNVersion::Latest);
+			TGuardValue<int32> GuardUploadedAtFNVersion = ISolarisModule::GuardUploadedAtFNVersionForFrameworkCompile();
 			RequestVerseBuild();
 #endif
 		}
