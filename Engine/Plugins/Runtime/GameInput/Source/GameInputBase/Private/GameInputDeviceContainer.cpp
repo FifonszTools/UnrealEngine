@@ -22,6 +22,14 @@
 #include "GameInputSynchronization.h"
 #include "GameInputTouch.h"
 
+namespace GameInputDeviceContainerCVars
+{
+	static TAutoConsoleVariable<bool> CVarRecoverOnReferenceReadingTooOld(
+		TEXT("GameInput.Rollback.RecoverOnReferenceReadingTooOld"),
+		true,
+		TEXT("When true, recover same-frame via GetCurrentReading if GetNextReading returns GAMEINPUT_E_REFERENCE_READING_TOO_OLD instead of resetting LastReading and dropping the poll."));
+}
+
 FGameInputDeviceContainer::FGameInputDeviceContainer(
 	const TSharedRef<FGenericApplicationMessageHandler>& InMessageHandler,
 	IGameInputDevice* InDevice,
@@ -276,12 +284,49 @@ const GameInputKind FGameInputDeviceContainer::ProcessInput(IGameInput* GameInpu
 		HRESULT hr = GameInput->GetNextReading(LastReading.Get(), CurrentSupportedKind, Device, &Reading);
 		
 		// On the last reading of the frame for this device, there will not be a "next" reading.
-		const bool bIsLastReadingOfFrame = (hr == GAMEINPUT_E_READING_NOT_FOUND);
+		bool bIsLastReadingOfFrame = (hr == GAMEINPUT_E_READING_NOT_FOUND);
 
-		if (FAILED(hr))
+		if (FAILED(hr) && !bIsLastReadingOfFrame)
 		{
-			if (hr != GAMEINPUT_E_READING_NOT_FOUND)
+			if (hr == GAMEINPUT_E_REFERENCE_READING_TOO_OLD && GameInputDeviceContainerCVars::CVarRecoverOnReferenceReadingTooOld.GetValueOnAnyThread())
 			{
+				// Under NuGet GameInput v3, unchanged readings are suppressed, so LastReading can age out of
+				// the history buffer during idle/steady periods. Recover immediately in this same poll via
+				// GetCurrentReading instead of resetting LastReading and dropping a frame of input.
+				TComPtr<IGameInputReading> CurrentReading;
+				const HRESULT CurrentHr = GameInput->GetCurrentReading(CurrentSupportedKind, Device, &CurrentReading);
+				if (SUCCEEDED(CurrentHr) && CurrentReading.IsValid())
+				{
+					const uint64 LastTs = LastReading->GetTimestamp();
+					const uint64 CurrentTs = CurrentReading->GetTimestamp();
+					const bool bHasNewerReading = (CurrentTs > LastTs);
+
+					if (bHasNewerReading)
+					{
+						UE_LOGF(LogGameInput, Verbose, "Recovered newer reading same-frame after GAMEINPUT_E_REFERENCE_READING_TOO_OLD (lastTs=%llu, curTs=%llu, device=%ls)",
+							LastTs, CurrentTs, *UE::GameInput::LexToString(Device));
+						// Process the newer reading this frame, then continue draining from it.
+						Reading = CurrentReading;
+					}
+					else
+					{
+						UE_LOGF(LogGameInput, VeryVerbose, "Recovered unchanged reading same-frame after GAMEINPUT_E_REFERENCE_READING_TOO_OLD (ts=%llu, device=%ls)",
+							CurrentTs, *UE::GameInput::LexToString(Device));
+						// No newer reading exists yet; fall through to PostProcessInput for held state/repeats.
+						Reading.Reset();
+						bIsLastReadingOfFrame = true;
+					}
+				}
+				else
+				{
+					LastReading.Reset();
+					break;
+				}
+			}
+			else
+			{
+				UE_LOGF(LogGameInput, VeryVerbose, "GetNextReading failed with 0x%08X; resetting LastReading for next frame (device=%ls)",
+					static_cast<uint32>(hr), *UE::GameInput::LexToString(Device));
 				// unexpected error - start from scratch next frame
 				LastReading.Reset();
 				break;
