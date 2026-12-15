@@ -1615,7 +1615,6 @@ namespace FPCGAddVersePackedMeshTests
 				const FString PackageName = FString::Printf(TEXT("%sSavedPackedMesh_%d"), *MountPoint, SavedAssetCounter++);
 				const FString PackageFilename = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetAssetPackageExtension());
 				UPackage* AssetPackage = CreatePackage(*PackageName);
-				AssetPackage->MarkAsFullyLoaded();
 
 				ON_SCOPE_EXIT
 				{
@@ -1630,6 +1629,12 @@ namespace FPCGAddVersePackedMeshTests
 					IFileManager::Get().DeleteDirectory(*DiskRoot, false, true);
 					FPackageName::UnRegisterMountPoint(MountPoint, DiskRoot);
 				};
+
+				if (!TestNotNull(TEXT("Created asset package"), AssetPackage))
+				{
+					return;
+				}
+				AssetPackage->MarkAsFullyLoaded();
 
 				UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
 				FPackedMeshBuildInput BuildInput;
@@ -1698,8 +1703,6 @@ namespace FPCGAddVersePackedMeshTests
 
 				UPackage* OwnedPackage = CreatePackage(*OwnedPkgName);
 				UPackage* SharedPackage = CreatePackage(*SharedPkgName);
-				OwnedPackage->MarkAsFullyLoaded();
-				SharedPackage->MarkAsFullyLoaded();
 
 				ON_SCOPE_EXIT
 				{
@@ -1725,6 +1728,13 @@ namespace FPCGAddVersePackedMeshTests
 					IFileManager::Get().DeleteDirectory(*DiskRoot, false, true);
 					FPackageName::UnRegisterMountPoint(MountPoint, DiskRoot);
 				};
+
+				if (!TestNotNull(TEXT("Created owned package"), OwnedPackage) || !TestNotNull(TEXT("Created shared package"), SharedPackage))
+				{
+					return;
+				}
+				OwnedPackage->MarkAsFullyLoaded();
+				SharedPackage->MarkAsFullyLoaded();
 
 				UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
 				FPackedMeshBuildInput BuildInput;
