@@ -3,12 +3,12 @@
 
 #pragma once
 
-#include "HAL/Platform.h"
+#include "Delegates/Delegate.h"
 
 /**
  * Editor authoring capabilities. Ask these instead of checking for an editor profile.
  * Backed by the cvars Editor.Features.ActorAuthoring and Editor.Features.BlueprintAuthoring (default on).
- * The UE6 profile (-ue6) turns both off at startup. They are startup settings: read-only in the console, fixed for the session.
+ * Both are also off while the Editor.UE6 profile (also -ue6) is on, whatever those cvars say. Cheap; don't cache the result.
  */
 namespace UE::Editor::Features
 {
@@ -25,9 +25,15 @@ namespace UE::Editor::Features
 	EDITORFRAMEWORK_API bool IsBlueprintAuthoringEnabled();
 
 	/**
-	 * Whether startup asks for the UE6 profile: -ue6, or [EditorFeatures] bUE6Profile in the Editor ini. Fixed for the
-	 * session, and already valid in a PostConfigInit module. The profile turns both features off at startup. Only for
-	 * code that applies the profile itself; feature code asks the flags above.
+	 * Broadcast on the game thread when a feature cvar or Editor.UE6 is set. The answers above may be unchanged
+	 * (same value set again, or a flag set while the profile is on), so listeners ask them again.
+	 */
+	EDITORFRAMEWORK_API FSimpleMulticastDelegate& OnChanged();
+
+	/**
+	 * Whether startup asks for the Editor.UE6 profile: -ue6, or [ConsoleVariables] Editor.UE6 in the Engine or Editor ini.
+	 * Reads those sources directly, so it is already valid in a PostConfigInit module, before the ini console variables are applied.
+	 * A later change of Editor.UE6 is not followed. Only for code that applies the profile itself; feature code asks the flags above.
 	 */
 	EDITORFRAMEWORK_API bool IsUE6ProfileRequested();
 }
