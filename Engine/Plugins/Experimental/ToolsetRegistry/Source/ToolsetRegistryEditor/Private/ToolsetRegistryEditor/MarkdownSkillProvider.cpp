@@ -7,6 +7,7 @@
 #include "Engine/Engine.h"
 #include "HAL/IConsoleManager.h"
 #include "Interfaces/IPluginManager.h"
+#include "Misc/App.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/Paths.h"
 #include "Templates/UniquePtr.h"
@@ -23,12 +24,15 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogAgentMarkdownSkills, Log, All);
 
+// The project's skills share one source name in every project, as its content shares the /Game/ mount point, so their IDs survive a move between projects.
+static const TCHAR* const ProjectSkillSourceName = TEXT("Game");
+
 static TAutoConsoleVariable<bool> CVarAgentMarkdownSkillsEnabled(
 	TEXT("AgentMarkdownSkills.Enabled"),
 	true,
-	TEXT("Publishes the skills/<name>/SKILL.md bundles of mounted plugins as agent skills. A change takes effect immediately."));
+	TEXT("Publishes the skills/<name>/SKILL.md bundles of mounted plugins and of the project as agent skills. A change takes effect immediately."));
 
-/** Publishes the Markdown skills of mounted plugins while AgentMarkdownSkills.Enabled is on; all operations run on the game thread. */
+/** Publishes the Markdown skills of mounted plugins and of the project while AgentMarkdownSkills.Enabled is on; all operations run on the game thread. */
 class FMarkdownSkillProvider
 {
 public:
@@ -75,7 +79,7 @@ private:
 		bStopped = false;
 		Controller = MakeUnique<UE::AgentMarkdownSkills::Private::FScanController>();
 		MountStateHandle = IPluginManager::Get().OnPluginMountStateChanged().AddRaw(this, &FMarkdownSkillProvider::OnPluginMountStateChanged);
-		RefreshCommand = IConsoleManager::Get().RegisterConsoleCommand(TEXT("AgentMarkdownSkills.Refresh"), TEXT("Rescan enabled plugin Markdown skills."),
+		RefreshCommand = IConsoleManager::Get().RegisterConsoleCommand(TEXT("AgentMarkdownSkills.Refresh"), TEXT("Rescan the Markdown skills of enabled plugins and the project."),
 			FConsoleCommandDelegate::CreateRaw(this, &FMarkdownSkillProvider::Refresh), ECVF_Default);
 		TickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FMarkdownSkillProvider::Tick));
 		UE::ToolsetRegistry::SetAgentSkillSnapshotPublisher([this]() { PublishNow(); });
@@ -84,7 +88,8 @@ private:
 
 	void OnPluginMountStateChanged(IPlugin& Plugin)
 	{
-		if (!Plugin.IsMounted())
+		// A plugin that mounts under the project's source name takes over its IDs, so the project's skills go the same way.
+		if (!Plugin.IsMounted() || Plugin.GetName() == ProjectSkillSourceName)
 		{
 			// An unmounted plugin's skills stop being readable now, not when the rescan lands.
 			UE::ToolsetRegistry::RemoveAgentSkillSnapshotRecords(FString::Printf(TEXT("skill://%s/"), *Plugin.GetName()));
@@ -93,7 +98,7 @@ private:
 		Refresh();
 	}
 
-	/** Coalesces a rescan of the mounted plugins. The published skills stay readable until its result replaces them. */
+	/** Coalesces a rescan of the mounted plugins and the project. The published skills stay readable until its result replaces them. */
 	void Refresh()
 	{
 		check(IsInGameThread());
@@ -107,10 +112,53 @@ private:
 		{
 			Sources.Add({ Plugin->GetName(), Plugin->GetBaseDir() });
 		}
+
+		if (TOptional<UE::AgentCapability::FPluginSkillSource> ProjectSource = GetProjectSource())
+		{
+			Sources.Add(MoveTemp(*ProjectSource));
+		}
 #if WITH_DEV_AUTOMATION_TESTS
 		++ScanRequests;
 #endif
 		Controller->Request(MoveTemp(Sources));
+	}
+
+	/**
+	 * The project's own Skills directory, published as skill://Game/<bundle>.
+	 * Unset without a project, and while an enabled plugin is named Game: that plugin keeps the IDs.
+	 */
+	TOptional<UE::AgentCapability::FPluginSkillSource> GetProjectSource()
+	{
+		UE::AgentCapability::FPluginSkillSource Source;
+		if (FApp::HasProjectName() && FPaths::IsProjectFilePathSet())
+		{
+			Source = { ProjectSkillSourceName, FPaths::ProjectDir() };
+		}
+#if WITH_DEV_AUTOMATION_TESTS
+		if (TestProjectSource.IsSet())
+		{
+			Source = *TestProjectSource;
+		}
+#endif
+		if (Source.Name.IsEmpty())
+		{
+			return {};
+		}
+
+		const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindEnabledPlugin(Source.Name);
+		if (Plugin.IsValid() && Plugin->IsMounted())
+		{
+			// A rescan follows every plugin mount change, so the warning is logged once, not on every scan.
+			if (!bProjectNameCollisionLogged)
+			{
+				bProjectNameCollisionLogged = true;
+				UE_LOGF(LogAgentMarkdownSkills, Warning, "Skipping the project's Markdown skills: an enabled plugin is named '%ls', the name they are published under.", *Source.Name);
+			}
+
+			return {};
+		}
+
+		return Source;
 	}
 
 	TArray<TSharedRef<IPlugin>> GetSourcePlugins() const
@@ -212,10 +260,14 @@ private:
 	/** Warnings of the last published scan. */
 	TSet<FString> LoggedWarnings;
 	bool bStopped = true;
+	bool bProjectNameCollisionLogged = false;
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FMarkdownCodeOnlyUnmountTest;
 	friend class FMarkdownStopAndRestartTest;
+	friend class FMarkdownProjectRootTest;
 	TSet<FString> TestExcludedPlugins;
+	/** Stands in for the project. An empty name leaves the scan without a project source. */
+	TOptional<UE::AgentCapability::FPluginSkillSource> TestProjectSource;
 	int32 ScanRequests = 0;
 #endif
 };
@@ -280,8 +332,11 @@ bool FMarkdownCodeOnlyUnmountTest::RunTest(const FString& Parameters)
 	{
 		Provider.TestExcludedPlugins.Add(Plugin->GetName());
 	}
+	const TOptional<UE::AgentCapability::FPluginSkillSource> SavedTestProjectSource = Provider.TestProjectSource;
+	Provider.TestProjectSource = UE::AgentCapability::FPluginSkillSource();
 	ON_SCOPE_EXIT
 	{
+		Provider.TestProjectSource = SavedTestProjectSource;
 		Provider.TestExcludedPlugins = SavedTestExcludedPlugins;
 		UAgentSkillToolset::SetSkillPathPermissionList() = MoveTemp(SavedPermissions);
 		Provider.Refresh();
@@ -443,6 +498,109 @@ bool FMarkdownStopAndRestartTest::RunTest(const FString& Parameters)
 	const int32 RequestsBeforeRepeat = Provider.ScanRequests;
 	Provider.Start();
 	TestEqual(TEXT("Starting while running does not restart scanning"), Provider.ScanRequests, RequestsBeforeRepeat);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMarkdownProjectRootTest, "AIAssistant.AgentMarkdownSkills.ProjectRoot",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMarkdownProjectRootTest::RunTest(const FString& Parameters)
+{
+	if (!GMarkdownSkillProvider)
+	{
+		AddError(TEXT("The Markdown skill provider is not running."));
+		return false;
+	}
+
+	FMarkdownSkillProvider& Provider = *GMarkdownSkillProvider;
+	if (Provider.bStopped)
+	{
+		AddInfo(TEXT("Skipped: AgentMarkdownSkills.Enabled is off."));
+		return true;
+	}
+
+	const TSharedPtr<IPlugin> NamesakePlugin = IPluginManager::Get().FindEnabledPlugin(ProjectSkillSourceName);
+	if (NamesakePlugin.IsValid() && NamesakePlugin->IsMounted())
+	{
+		AddInfo(TEXT("Skipped: an enabled plugin has the name the project's skills are published under."));
+		return true;
+	}
+
+	const FString Name = TEXT("MarkdownProject") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	const FString Root = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::AutomationTransientDir(), Name));
+	const FString Bundle = FPaths::Combine(Root, TEXT("Skills/test"));
+	const FString Id = FString::Printf(TEXT("skill://%s/test"), ProjectSkillSourceName);
+
+	// A host may deny Markdown IDs through the path permission list, which would hide the fixture skill.
+	FPathPermissionList SavedPermissions = UAgentSkillToolset::GetSkillPathPermissionList();
+	UAgentSkillToolset::SetSkillPathPermissionList() = FPathPermissionList();
+	// Keep the assertions independent of the enabled plugins' skill content.
+	const TSet<FString> SavedTestExcludedPlugins = Provider.TestExcludedPlugins;
+	for (const TSharedRef<IPlugin>& Plugin : IPluginManager::Get().GetEnabledPlugins())
+	{
+		Provider.TestExcludedPlugins.Add(Plugin->GetName());
+	}
+	const TOptional<UE::AgentCapability::FPluginSkillSource> SavedTestProjectSource = Provider.TestProjectSource;
+	const bool bSavedProjectNameCollisionLogged = Provider.bProjectNameCollisionLogged;
+	ON_SCOPE_EXIT
+	{
+		Provider.bProjectNameCollisionLogged = bSavedProjectNameCollisionLogged;
+		Provider.TestProjectSource = SavedTestProjectSource;
+		Provider.TestExcludedPlugins = SavedTestExcludedPlugins;
+		UAgentSkillToolset::SetSkillPathPermissionList() = MoveTemp(SavedPermissions);
+		Provider.Refresh();
+		// Later readers get the real sources' skills, not the set published from the fixture.
+		Provider.PublishNow();
+		IFileManager::Get().DeleteDirectory(*Root, false, true);
+	};
+
+	if (!TestTrue(TEXT("Fixture project directory"), IFileManager::Get().MakeDirectory(*Root, true)))
+	{
+		return false;
+	}
+
+	auto IsAnyMarkdownSkillListed = []()
+	{
+		for (const TPair<FString, FString>& Skill : UAgentSkillToolset::ListSkills())
+		{
+			if (Skill.Key.StartsWith(TEXT("skill://")))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	};
+
+	Provider.TestProjectSource = UE::AgentCapability::FPluginSkillSource{ ProjectSkillSourceName, Root };
+	Provider.Refresh();
+	Provider.PublishNow();
+	// Any warning would fail the test, so this also shows that a missing Skills directory is not reported.
+	TestFalse(TEXT("A project without a Skills directory publishes no skill"), IsAnyMarkdownSkillListed());
+
+	if (!TestTrue(TEXT("Fixture bundle directory"), IFileManager::Get().MakeDirectory(*Bundle, true))
+		|| !TestTrue(TEXT("Fixture skill"), FFileHelper::SaveStringToFile(TEXT("---\nname: test\ndescription: Project fixture\n---\nProject body"), *FPaths::Combine(Bundle, TEXT("SKILL.md")))))
+	{
+		return false;
+	}
+
+	Provider.Refresh();
+	Provider.PublishNow();
+	TestEqual(TEXT("A project skill is listed under the shared project name"), UAgentSkillToolset::ListSkills().FindRef(Id), FString(TEXT("Project fixture")));
+	const FString Instructions = UAgentSkillToolset::GetSkills({ Id }).FindRef(Id).Instructions;
+	TestTrue(TEXT("A project skill is read with its file path"), Instructions.StartsWith(TEXT("Source file: ")) && Instructions.Contains(TEXT("/Skills/test/SKILL.md\n")) && Instructions.EndsWith(TEXT("\n\nProject body")));
+
+	// This module's own plugin is enabled and mounted whenever the test runs.
+	const FString PluginName = TEXT("ToolsetRegistry");
+	Provider.TestProjectSource = UE::AgentCapability::FPluginSkillSource{ PluginName, Root };
+	Provider.bProjectNameCollisionLogged = false;
+	AddExpectedError(TEXT("an enabled plugin is named 'ToolsetRegistry'"), EAutomationExpectedErrorFlags::Contains, 1);
+	Provider.Refresh();
+	Provider.PublishNow();
+	// The expected error above allows one occurrence, so a rescan that repeated the warning would fail here.
+	Provider.Refresh();
+	Provider.PublishNow();
+	TestFalse(TEXT("Project skills published under an enabled plugin's name are skipped"), IsAnyMarkdownSkillListed());
 	return true;
 }
 #endif
