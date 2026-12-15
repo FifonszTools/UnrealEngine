@@ -357,7 +357,7 @@ MTL::Device* GMetalDevice = nullptr;
 {
 	if (!bIsInitialized)
 	{
-		[self CalculateContentScaleFactor:FMath::TruncToInt(self.frame.size.width) ScreenHeight:FMath::TruncToInt(self.frame.size.height)];
+		[self CalculateContentScaleFactor:FMath::TruncToInt(self.bounds.size.width) ScreenHeight:FMath::TruncToInt(self.bounds.size.height)];
 		bIsInitialized = true;
 	}
 	return true;
@@ -381,14 +381,47 @@ MTL::Device* GMetalDevice = nullptr;
 {
 #if !PLATFORM_TVOS && !PLATFORM_VISIONOS
 	// IOSApplication::OrientationChange calls into Slate which issues rendering commands
-	if(![IOSAppDelegate GetDelegate].bIsSuspended)
+	IOSAppDelegate* AppDelegate = [IOSAppDelegate GetDelegate];
+	if (!AppDelegate.bIsSuspended)
 	{
-		UIInterfaceOrientation CurrentOrientation = [self.window.windowScene interfaceOrientation];
-		FIOSApplication::OrientationChanged(CurrentOrientation);
+		// As SyncToSceneGeometry reports it, so a turned view keeps its content's orientation rather than the scene's
+		const UIInterfaceOrientation SceneOrientation = [self.window.windowScene interfaceOrientation];
+		FIOSApplication::OrientationChanged([AppDelegate GetContentOrientationForSceneOrientation:SceneOrientation]);
 	}
 #endif
 }
 
+#if !PLATFORM_TVOS
+- (void)SetContentQuarterTurns:(int)QuarterTurns paneBounds:(CGRect)PaneBounds
+{
+	const bool bIsTurned = ContentQuarterTurns != 0;
+	if (QuarterTurns == 0 && !bIsTurned)
+	{
+		// An unturned view stays where autoresizing or an embedding host has put it, which need not fill the pane
+		return;
+	}
+
+	const CGAffineTransform Transform = QuarterTurns == 0 ? CGAffineTransformIdentity : CGAffineTransformMakeRotation(QuarterTurns * (CGFloat)UE_HALF_PI);
+	const CGSize ContentSize = QuarterTurns == 0 ? PaneBounds.size : CGSizeMake(PaneBounds.size.height, PaneBounds.size.width);
+	const CGPoint PaneCenter = CGPointMake(CGRectGetMidX(PaneBounds), CGRectGetMidY(PaneBounds));
+	if (ContentQuarterTurns == QuarterTurns && CGAffineTransformEqualToTransform(self.transform, Transform) && CGSizeEqualToSize(self.bounds.size, ContentSize) && CGPointEqualToPoint(self.center, PaneCenter))
+	{
+		return;
+	}
+
+	// A turned view cannot follow its superview through autoresizing, so it fills the pane by hand until the turn is undone
+	if (!bIsTurned)
+	{
+		UnturnedAutoresizingMask = self.autoresizingMask;
+	}
+	ContentQuarterTurns = QuarterTurns;
+	self.autoresizingMask = QuarterTurns == 0 ? UnturnedAutoresizingMask : UIViewAutoresizingNone;
+	self.transform = CGAffineTransformIdentity;
+	self.bounds = CGRectMake(0.0, 0.0, ContentSize.width, ContentSize.height);
+	self.center = PaneCenter;
+	self.transform = Transform;
+}
+#endif
 
 -(void)UpdateRenderWidth:(uint32)Width andHeight:(uint32)Height
 {
@@ -598,8 +631,9 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 		CGPoint Loc = [Touch locationInView:self];
 		CGPoint PrevLoc = [Touch previousLocationInView:self];
 		
-		// View may have been modified via Cvars ("r.mobile.DesiredResX/Y" or CommandLine "mcfs, mobileresx/y"
-		CGPoint ViewSizeModifier = CGPointMake(_ViewSize.width/self.frame.size.width, _ViewSize.height/self.frame.size.height);
+		// View may have been modified via Cvars ("r.mobile.DesiredResX/Y" or CommandLine "mcfs, mobileresx/y"). Bounds rather
+		// than frame: touch locations are in the view's own space, which is turned inside the scene in a Split View pane
+		CGPoint ViewSizeModifier = CGPointMake(_ViewSize.width/self.bounds.size.width, _ViewSize.height/self.bounds.size.height);
 		Loc.x *= ViewSizeModifier.x;
 		Loc.y *= ViewSizeModifier.y;
 		PrevLoc.x *= ViewSizeModifier.x;
@@ -1179,8 +1213,8 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 {
     CGPoint Translation = [Recognizer translationInView:self];
     // Apply same view size scaling as touch events
-    CGPoint ViewSizeModifier = CGPointMake(_ViewSize.width / self.frame.size.width,
-                                           _ViewSize.height / self.frame.size.height);
+    CGPoint ViewSizeModifier = CGPointMake(_ViewSize.width / self.bounds.size.width,
+                                           _ViewSize.height / self.bounds.size.height);
 
     TArray<GestureInput> Gestures;
     GestureInput G;
@@ -1258,8 +1292,8 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 	}
 
 	CGPoint Location = [Recognizer locationInView:self];
-	CGPoint ViewSizeModifier = CGPointMake(_ViewSize.width / self.frame.size.width,
-										   _ViewSize.height / self.frame.size.height);
+	CGPoint ViewSizeModifier = CGPointMake(_ViewSize.width / self.bounds.size.width,
+										   _ViewSize.height / self.bounds.size.height);
 	FVector2D ScreenLocation(Location.x * ViewSizeModifier.x, Location.y * ViewSizeModifier.y);
 
 	GestureInput Tap;
@@ -1276,8 +1310,8 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 - (void)HandleLongPressGesture:(UILongPressGestureRecognizer*)Recognizer
 {
 	CGPoint Location = [Recognizer locationInView:self];
-	CGPoint ViewSizeModifier = CGPointMake(_ViewSize.width / self.frame.size.width,
-										   _ViewSize.height / self.frame.size.height);
+	CGPoint ViewSizeModifier = CGPointMake(_ViewSize.width / self.bounds.size.width,
+										   _ViewSize.height / self.bounds.size.height);
 	FVector2D ScreenLocation(Location.x * ViewSizeModifier.x, Location.y * ViewSizeModifier.y);
 
 	bool bIsEnd = (Recognizer.state == UIGestureRecognizerStateEnded ||
@@ -1483,6 +1517,17 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 	return Result;
 }
 
+#if !PLATFORM_TVOS && !PLATFORM_VISIONOS
+- (void)viewDidLayoutSubviews
+{
+	[super viewDidLayoutSubviews];
+
+	// A turned game view doesn't autoresize, so a pane resize gives it no layout pass of its own; this one runs once the
+	// pane has its final bounds
+	[[IOSAppDelegate GetDelegate] SyncToSceneGeometry];
+}
+#endif
+
 - (void)viewWillTransitionToSize : (CGSize)size withTransitionCoordinator : (id<UIViewControllerTransitionCoordinator>)coordinator
 {
 #if IOS_ROTATION_DEBUG_LOGGING
@@ -1549,6 +1594,7 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 	RotationCover.backgroundColor = [UIColor blackColor];
 	RotationCover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 	RotationCover.userInteractionEnabled = NO;
+	Snapshot.transform = View.transform;
 	Snapshot.center = CGPointMake(CGRectGetMidX(RotationCover.bounds), CGRectGetMidY(RotationCover.bounds));
 	Snapshot.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
 	[RotationCover addSubview:Snapshot];

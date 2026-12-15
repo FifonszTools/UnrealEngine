@@ -132,8 +132,9 @@ void FIOSCursor::SetPosition(const int32 X, const int32 Y)
 		dispatch_async(dispatch_get_main_queue(), ^
 		{
 			FIOSView* IOSView = [IOSAppDelegate GetDelegate].IOSView;
-			double scaleX = IOSView.frame.size.width / IOSView.ViewSize.width;
-			double scaleY = IOSView.frame.size.height / IOSView.ViewSize.height;
+			// Bounds rather than frame: the image view is laid out in the game view's own space, which may be turned inside the scene
+			double scaleX = IOSView.bounds.size.width / IOSView.ViewSize.width;
+			double scaleY = IOSView.bounds.size.height / IOSView.ViewSize.height;
 			Cursor->ImageView.frame = CGRectMake((CursorPosition.X - Cursor->HotSpot.X) * scaleX, (CursorPosition.Y - Cursor->HotSpot.Y) * scaleY, Cursor->Width * scaleX, Cursor->Height * scaleY);
 		});		
 	}

@@ -55,6 +55,20 @@
  * for the first FIOSAccessibilityLeaf among its children and returns that to be focused.
  */
 
+/**
+ * Inverse of UIAccessibilityConvertFrameToScreenCoordinates for a point. UIKit only converts the other way, and deriving
+ * the mapping from it keeps hit tests in exactly the space the frames are reported in, wherever the view sits on screen
+ * and however it is turned inside its scene.
+ */
+static CGPoint ConvertPointFromAccessibilityScreenCoordinates(CGPoint ScreenPoint, UIView* View)
+{
+	const CGPoint Origin = UIAccessibilityConvertFrameToScreenCoordinates(CGRectMake(0.0, 0.0, 0.0, 0.0), View).origin;
+	const CGPoint UnitX = UIAccessibilityConvertFrameToScreenCoordinates(CGRectMake(1.0, 0.0, 0.0, 0.0), View).origin;
+	const CGPoint UnitY = UIAccessibilityConvertFrameToScreenCoordinates(CGRectMake(0.0, 1.0, 0.0, 0.0), View).origin;
+	const CGAffineTransform ViewToScreen = CGAffineTransformMake(UnitX.x - Origin.x, UnitX.y - Origin.y, UnitY.x - Origin.x, UnitY.y - Origin.y, Origin.x, Origin.y);
+	return CGPointApplyAffineTransform(ScreenPoint, CGAffineTransformInvert(ViewToScreen));
+}
+
 @implementation FIOSAccessibilityContainer
 @synthesize Leaf;
 
@@ -232,9 +246,12 @@ if (!_AccessibilityChildren)
 -(id)accessibilityHitTest:(CGPoint)point
 {
 	AccessibleWidgetId FoundId = IAccessibleWidget::InvalidAccessibleWidgetId;
-	const double Scale = [IOSAppDelegate GetDelegate].IOSView.contentScaleFactor;
-	const int32 X = FMath::TruncToInt(point.x * Scale);
-	const int32 Y = FMath::TruncToInt(point.y * Scale);
+	FIOSView* View = [IOSAppDelegate GetDelegate].IOSView;
+	// The point is in screen coordinates, like the frames VoiceOver is given
+	const CGPoint ViewPoint = ConvertPointFromAccessibilityScreenCoordinates(point, View);
+	const double Scale = View.contentScaleFactor;
+	const int32 X = FMath::TruncToInt(ViewPoint.x * Scale);
+	const int32 Y = FMath::TruncToInt(ViewPoint.y * Scale);
 	// Update the labels while we're on the game thread, since IOS is going to request them immediately.
 	FString TempLabel, TempHint, TempValue;
 	const AccessibleWidgetId TempId = self.Leaf.Id;
@@ -420,7 +437,11 @@ if (!_AccessibilityChildren)
 	// the IOS rect here. If we refactor the code to not using a polling-based cache,
 	// it may make more sense to change the Bounds property itself to a CGRect.
 	// @TODO: Investigate returning super's accessibility frame if the leaf is not visible
-	return CGRectMake(Bounds.Min.X, Bounds.Min.Y, Bounds.Max.X - Bounds.Min.X, Bounds.Max.Y - Bounds.Min.Y);
+	const CGRect ViewFrame = CGRectMake(Bounds.Min.X, Bounds.Min.Y, Bounds.Max.X - Bounds.Min.X, Bounds.Max.Y - Bounds.Min.Y);
+
+	// The bounds are in the game view's space, which is offset from the screen in a Split View pane and turned inside the
+	// scene when the app's orientation doesn't match the pane's shape
+	return UIAccessibilityConvertFrameToScreenCoordinates(ViewFrame, [IOSAppDelegate GetDelegate].IOSView);
 }
 
 -(bool)ShouldCacheStrings

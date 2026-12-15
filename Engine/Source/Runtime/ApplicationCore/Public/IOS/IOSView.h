@@ -89,6 +89,12 @@ APPLICATIONCORE_API
 
 #if !PLATFORM_TVOS
 	UIInterfaceOrientationMask SupportedInterfaceOrientations;
+	// Quarter turns the view is shown at inside its scene (1 clockwise, -1 anticlockwise) so that a landscape-only or
+	// portrait-only app keeps its aspect in a scene of the other shape, such as a Split View pane. Plain int: this header
+	// is also imported by Swift, where the UE integer types are not defined.
+	int ContentQuarterTurns;
+	// The autoresizing the view had before it was turned, given back when the turn is undone
+	UIViewAutoresizing UnturnedAutoresizingMask;
 #endif
 }
 
@@ -106,6 +112,13 @@ APPLICATIONCORE_API
 -(void)UpdateRenderWidth:(unsigned int)Width andHeight:(unsigned int)Height;
 -(void)CalculateContentScaleFactor:(int)ScreenWidth ScreenHeight:(int)ScreenHeight;
 -(void)forceLayoutSubviews;
+#if !PLATFORM_TVOS
+/**
+ * Shows the view turned by QuarterTurns (0, 1 clockwise or -1) inside PaneBounds, the superview's bounds. A turned view fills
+ * the pane with its bounds swapped; undoing a turn fills the pane unturned, and an unturned view is otherwise left as it is.
+ */
+-(void)SetContentQuarterTurns:(int)QuarterTurns paneBounds:(CGRect)PaneBounds;
+#endif
 
 - (void)SwapBuffers;
 
