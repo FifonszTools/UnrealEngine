@@ -15,6 +15,7 @@
 #include "ReRootSkeletonDataflowNode.h"
 #include "RemoveCollinearBonesDataflowNode.h"
 #include "AttachSkeletonToMeshBoneDataflowNode.h"
+#include "SkeletonToDataflowSkeletonDataflowNode.h"
 #include "MergeMeshesUsingSkeletonDataflowNode.h"
 #include "MergeSkeletalMeshesDataflowNode.h"
 #include "MergeUnderCommonRootDataflowNode.h"
@@ -56,4 +57,7 @@ void FDataflowSkeletonNodesModule::StartupModule()
 	UE::Dataflow::FNodeFactory::RegisterNodeFromType<FMergeMeshesUsingSkeletonDataflowNode>();
 	UE::Dataflow::FNodeFactory::RegisterNodeFromType<FOrganizeTreeSkeletonDataflowNode>();
 	UE::Dataflow::FNodeFactory::RegisterNodeFromType<FReRootSkeletalMeshDataflowNode>();
+
+	// Conversion nodes.
+	UE::Dataflow::FNodeFactory::RegisterNodeFromType<FSkeletonToDataflowSkeletonDataflowNode>();
 }
