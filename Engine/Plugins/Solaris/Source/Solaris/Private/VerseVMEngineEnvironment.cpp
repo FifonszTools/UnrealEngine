@@ -27,7 +27,7 @@
 #include "ISolarisModule.h"
 #include "SolarisRuntime.h"
 #include "SolarisLogging.h"
-#include "VerseBPVerseDialect.h"
+#include "SolarisCoreDelegates.h"
 #include "VerseVM/VVMVerse.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogVerseVMEnvironment, Log, All);
@@ -96,7 +96,10 @@ void FVerseVMEngineEnvironment::PostLoadVerseClass(UVerseClass* Class)
 	// A class loaded from a cooked _Verse package never goes through FUObjectGenerator::Link, which is where generated
 	// classes get the BPVerse dialect entry thunks. VCLASS_BPVerseDialect is serialized with SolClassFlags, so the
 	// same data-driven decision applies here; a no-op for any other class.
-	Verse::BPVerseDialect::InstallEntryThunks(Class);
+	if (!Verse::FBPVerseRuntimeDelegates::InstallEntryThunks.ExecuteIfBound(Class))
+	{
+		ensureMsgf(!Class->IsBPVerseDialect(), TEXT("FBPVerseRuntimeDelegates::InstallEntryThunks is not bound, so `%s` gets no BPVerse entry thunk."), *Class->GetPathName());
+	}
 }
 #endif
 #if !WITH_VERSE_BPVM || defined(__INTELLISENSE__)

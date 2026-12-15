@@ -22,10 +22,6 @@ namespace Verse::FallbackContentScope
 	void Startup();
 	void Shutdown();
 
-	// The scope BPVM-side Verse runs under: the active guard's scope, else the fallback resolved as above. Only valid
-	// until the next call that may make or end a scope.
-	const TSharedRef<verse::FContentScope>& GetActiveOrFallbackScope();
-
 	// For the dialect entry thunk: the scope Verse entered from the engine should run under, resolved as above for the
 	// object of the top script frame, or null when a scope guard is already active (a nested entry runs under the
 	// active guard's scope, as all Verse does). Only valid until the next call that may make or end a scope.

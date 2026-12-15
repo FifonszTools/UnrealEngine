@@ -12,11 +12,19 @@
 #include "UObject/Script.h"
 #include "UObject/Stack.h"
 #include "UObject/UnrealType.h"
+#include "SolarisCoreDelegates.h"
 #include "VerseActorContentScopes.h"
 #include "VerseTask.h"
 #include "VerseVM/VVMContentScope.h"
 #include "VerseVM/VVMVerseClass.h"
 #include "VerseVM/VVMVerseClassFlags.h"
+
+#if WITH_ENGINE
+#include "Engine/BlueprintGeneratedClass.h"
+#include "Engine/LatentActionManager.h"
+#include "GameFramework/Actor.h"
+#include "Net/NetPushModelHelpers.h"
+#endif
 
 namespace Verse::BPVerseDialect
 {
@@ -208,5 +216,43 @@ void InstallEntryThunks(UStruct* LinkedStruct)
 			}
 		}
 	}
+}
+
+namespace
+{
+	UScriptStruct* GetLatentActionInfoStruct()
+	{
+#if WITH_ENGINE
+		return FLatentActionInfo::StaticStruct();
+#else
+		return nullptr;
+#endif
+	}
+
+	void PopulateReplicatedPropertyPlan(const FProperty& Property, UFunction*& OutFlushNetDormancy, UFunction*& OutMarkPropertyDirty, UFunction*& OutRepNotify)
+	{
+#if WITH_ENGINE
+		if (UClass* Owner = Property.HasAnyPropertyFlags(CPF_Net) ? Property.GetOwnerClass() : nullptr)
+		{
+			if (Owner->IsChildOf<AActor>())
+			{
+				OutFlushNetDormancy = AActor::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(AActor, FlushNetDormancy));
+			}
+			OutMarkPropertyDirty = UNetPushModelHelpers::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UNetPushModelHelpers, MarkPropertyDirty));
+			if (Owner->GetClass()->IsChildOf(UBlueprintGeneratedClass::StaticClass()) && Property.GetRepNotifyFunc() != NAME_None)
+			{
+				UFunction* Candidate = Owner->FindFunctionByName(Property.GetRepNotifyFunc());
+				OutRepNotify = Candidate && Candidate->NumParms == 0 ? Candidate : nullptr;
+			}
+		}
+#endif
+	}
+}
+
+void BindRuntimeDelegates()
+{
+	FBPVerseRuntimeDelegates::InstallEntryThunks.BindStatic(&InstallEntryThunks);
+	FBPVerseRuntimeDelegates::GetLatentActionInfoStruct.BindStatic(&GetLatentActionInfoStruct);
+	FBPVerseRuntimeDelegates::PopulateReplicatedPropertyPlan.BindStatic(&PopulateReplicatedPropertyPlan);
 }
 }

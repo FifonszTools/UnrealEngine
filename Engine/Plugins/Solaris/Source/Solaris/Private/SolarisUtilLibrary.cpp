@@ -4,7 +4,7 @@
 // Must include its own header first
 #include "SolarisUtilLibrary.h"
 #include "VerseContentScope.h"
-#include "VerseFallbackContentScope.h"
+#include "SolarisCoreDelegates.h"
 #include "VerseVM/VVMContentScope.h"
 #include "VerseVM/VVMExecutionContext.h"
 #include "VerseStm.h"

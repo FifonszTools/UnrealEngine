@@ -40,7 +40,14 @@
 #include "Serialization/JsonSerializer.h"
 // For Verse runtime error reporting functionality
 #include "GenericPlatform/GenericPlatformCrashContext.h"
+#include "SolarisLatentTask.h"
+#include "SolarisCoreDelegates.h"
 #include "IVersePredictsModule.h"
+#include "VerseBPVerseDialect.h"
+#include "VerseVM/VVMTypeInitOrValidate.h"
+#if WITH_EDITOR
+#include "ObjectEditorUtils.h"
+#endif
 
 #include "PropertyReference.h"
 #include "UObject/CoreRedirects.h"
@@ -512,6 +519,37 @@ void FSolarisModule::StartupModule()
 	Verse::ScriptReflection::Startup();
 #endif
 	Verse::FallbackContentScope::Startup();
+	Verse::BPVerseDialect::BindRuntimeDelegates();
+#if WITH_EDITOR
+	Verse::FClassGeneratorDelegates::ApplyDevelopmentStatusMetaData.BindLambda([](const Verse::FInitOrValidateUField& InitOrValidate, bool bIsExperimental, bool bIsDeprecated)
+	{
+		const UValkyrieMetaData* ValkyrieMetaData = GetDefault<UValkyrieMetaData>();
+		InitOrValidate.SetMetaData(bIsExperimental, ValkyrieMetaData->DevelopmentStatusKey, *ValkyrieMetaData->DevelopmentStatusValue_Experimental);
+		InitOrValidate.SetMetaData(bIsDeprecated, ValkyrieMetaData->DeprecationStatusKey, *ValkyrieMetaData->DeprecationStatusValue_Deprecated);
+	});
+#endif
+#if WITH_VERSE_BPVM
+	Verse::FBPVerseRuntimeDelegates::GetLatentCallTaskClass.BindLambda([]() -> UClass*
+	{
+		return ULatentCallTask::StaticClass();
+	});
+	Verse::FBPVerseRuntimeDelegates::InitializeLatentCallTask.BindLambda([](UObject* Task, UFunction& Function, FName WorldContextParameterName)
+	{
+		CastChecked<ULatentCallTask>(Task)->Initialize(Function, WorldContextParameterName);
+	});
+	Verse::FBPVerseRuntimeDelegates::SetLatentCallTaskReceiver.BindLambda([](UObject* Task, UObject* Receiver)
+	{
+		CastChecked<ULatentCallTask>(Task)->SetReceiver(Receiver);
+	});
+	Verse::FBPVerseRuntimeDelegates::FindLatentCallTaskParameter.BindLambda([](const UObject* Task, FName Name, const FProperty** OutParameter) -> void*
+	{
+		if (const ULatentCallTask* LatentTask = Cast<ULatentCallTask>(Task))
+		{
+			return LatentTask->FindParameter(Name, OutParameter);
+		}
+		return nullptr;
+	});
+#endif
 
 	// Load the interop module
 	IVerseNativeModule& NativeModule = IVerseNativeModule::Get();
@@ -608,6 +646,10 @@ void FSolarisModule::ShutdownModule()
 	IVersePredictsModule::ClientGetRuntimeErrorCallstack.Unbind();
 #endif
 
+	// The FBPVerseRuntimeDelegates stay bound: classes and tasks that outlive the module still call them.
+#if WITH_EDITOR
+	Verse::FClassGeneratorDelegates::ApplyDevelopmentStatusMetaData.Unbind();
+#endif
 	Verse::FallbackContentScope::Shutdown();
 #if WITH_VERSE_COMPILER
 	Verse::ScriptReflection::Shutdown();

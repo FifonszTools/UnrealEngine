@@ -80,4 +80,7 @@ namespace Verse::BPVerseDialect
 		EEntryResult (*InnerEntry)(FNativeFuncPtr ReplacedFunc, UObject* Context, FFrame& Stack, RESULT_DECL) = nullptr;
 	};
 	BPVERSEINTEROP_API void SetEntryHooks(const FEntryHooks& Hooks);
+
+	/** Binds the Verse::FBPVerseRuntimeDelegates this module implements. */
+	BPVERSEINTEROP_API void BindRuntimeDelegates();
 }

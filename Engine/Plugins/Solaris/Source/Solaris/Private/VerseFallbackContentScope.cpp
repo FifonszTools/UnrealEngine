@@ -9,6 +9,7 @@
 #include "UObject/Stack.h"
 #include "VerseActorContentScopes.h"
 #include "VerseBPVerseDialect.h"
+#include "SolarisCoreDelegates.h"
 #include "VerseRenewableContentScope.h"
 #include "VerseVM/VVMContentScope.h"
 
@@ -82,11 +83,6 @@ namespace
 	}
 }
 
-const TSharedRef<verse::FContentScope>& GetActiveOrFallbackScope()
-{
-	return verse::FContentScopeGuard::IsActive() ? verse::FContentScopeGuard::GetActiveScope() : Resolve();
-}
-
 const TSharedRef<verse::FContentScope>* TryGetEntryScope()
 {
 	return verse::FContentScopeGuard::IsActive() ? nullptr : &Resolve();
@@ -99,6 +95,8 @@ void Startup()
 	// thunk installed on a class that outlives the module still reaches the process scope, as it did when it called this
 	// file directly.
 	BPVerseDialect::SetEntryHooks({ &TryGetEntryScope, &RunScriptFunction });
+	// Also kept past Shutdown, for BPVM task libraries that outlive the module.
+	Verse::FBPVerseRuntimeDelegates::ResolveFallbackScope.BindStatic(&Resolve);
 
 #if WITH_ENGINE
 	TickStartHandle = FWorldDelegates::OnWorldTickStart.AddLambda([](UWorld* World, ELevelTick, float)

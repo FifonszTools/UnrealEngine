@@ -11,9 +11,7 @@
 #include "UObject/TextProperty.h"
 #include "UObject/UnrealType.h"
 
-#if WITH_ENGINE
-#include "Engine/LatentActionManager.h"
-#endif
+#include "SolarisCoreDelegates.h"
 
 namespace Verse::BPVerseInterop
 {
@@ -222,11 +220,15 @@ bool IsDelegateOperationAllowed(const FMulticastDelegateProperty& Property, EDel
 const FStructProperty* FindLatentInfoParameter(const UFunction& Function)
 {
 #if WITH_ENGINE
-	for (TFieldIterator<FStructProperty> ParamIt(&Function, EFieldIterationFlags::None); ParamIt && ParamIt->HasAnyPropertyFlags(CPF_Parm); ++ParamIt)
+	const UScriptStruct* LatentInfoStruct = Verse::FBPVerseRuntimeDelegates::GetLatentActionInfoStruct.IsBound() ? Verse::FBPVerseRuntimeDelegates::GetLatentActionInfoStruct.Execute() : nullptr;
+	if (ensureMsgf(LatentInfoStruct, TEXT("FBPVerseRuntimeDelegates::GetLatentActionInfoStruct is not bound, so `%s` is treated as not latent."), *Function.GetPathName()))
 	{
-		if (!ParamIt->HasAnyPropertyFlags(CPF_ReturnParm) && ParamIt->Struct == FLatentActionInfo::StaticStruct())
+		for (TFieldIterator<FStructProperty> ParamIt(&Function, EFieldIterationFlags::None); ParamIt && ParamIt->HasAnyPropertyFlags(CPF_Parm); ++ParamIt)
 		{
-			return *ParamIt;
+			if (!ParamIt->HasAnyPropertyFlags(CPF_ReturnParm) && ParamIt->Struct == LatentInfoStruct)
+			{
+				return *ParamIt;
+			}
 		}
 	}
 #endif

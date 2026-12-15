@@ -12,7 +12,6 @@
 #include "SolarisArrayLibrary.h"
 #include "SolarisClassGenerator.h"
 #include "SolarisCoroutineLibrary.h"
-#include "SolarisLatentTask.h"
 #include "SolarisMapLibrary.h"
 #include "SolarisMathLibrary.h"
 #include "VerseStmLibrary.h"
@@ -41,7 +40,7 @@
 #include "BPVerseInteropBindingRules.h"
 #include "BPVerseInteropConversions.h"
 #include "BPVerseInteropPlans.h"
-#include "VerseScriptReflection.h"
+#include "SolarisCoreDelegates.h"
 #include "VerseUObjectGenerator.h"
 #include "VVMULangNames.h"
 #include "VVMULangUtils.h"
@@ -1613,7 +1612,8 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitIdentifierData(const uLang::CExp
 	{
 		// A value asset named in a content directory (`Cube` under `using { /Engine/BasicShapes }`) is the asset itself, a
 		// constant reference the saved bytecode imports. Its type `?t` is one object pointer, so the reference is the option.
-		if (UObject* Asset = Verse::ScriptReflection::FindReflectedObject(Expr->_DataDefinition))
+		UObject* Asset = Verse::FBPVerseCompilerDelegates::FindReflectedObject.IsBound() ? Verse::FBPVerseCompilerDelegates::FindReflectedObject.Execute(Expr->_DataDefinition) : nullptr;
+		if (Asset)
 		{
 			if (!ResultDestination)
 			{
@@ -2736,7 +2736,12 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitInvocationFunction(
 			CalleeBinding && CalleeBinding->bIsReflected)
 		{
 			// A reflected delegate type's extension method is bound with no UFunction; the provider that declared it says which operation it is.
-			if (TOptional<Verse::BPVerseInterop::EDelegateOperation> DelegateOperation = Verse::ScriptReflection::FindDelegateOperation(CalleeFunction))
+			TOptional<Verse::BPVerseInterop::EDelegateOperation> DelegateOperation;
+			if (Verse::FBPVerseCompilerDelegates::FindDelegateOperation.IsBound())
+			{
+				DelegateOperation = Verse::FBPVerseCompilerDelegates::FindDelegateOperation.Execute(CalleeFunction);
+			}
+			if (DelegateOperation)
 			{
 				return EmitDelegateOperation(Expr, *DelegateOperation, ResultDestination);
 			}
@@ -2991,7 +2996,7 @@ bool FCodeGenerator::ResolveNonProxyOptionOperand(const uLang::CExpressionBase& 
 	}
 
 	// A reflected value asset is read as a constant reference (EmitIdentifierData), not as a property to step to.
-	if (Verse::ScriptReflection::FindReflectedObject(DataDefinition))
+	if (Verse::FBPVerseCompilerDelegates::FindReflectedObject.IsBound() && Verse::FBPVerseCompilerDelegates::FindReflectedObject.Execute(DataDefinition))
 	{
 		return false;
 	}
@@ -4608,7 +4613,7 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitConvertVerseToUE(FProperty* UEPr
 	}
 	if (Entry->IsContainer())
 	{
-		const uLang::CTypeBase* VerseType = Verse::ScriptReflection::GetVerseType(*UEProperty);
+		const uLang::CTypeBase* VerseType = Verse::FBPVerseCompilerDelegates::GetVerseType.IsBound() ? Verse::FBPVerseCompilerDelegates::GetVerseType.Execute(*UEProperty) : nullptr;
 		ULANG_ASSERTF(VerseType, "A converted container was declared without a Verse type.");
 		return EmitConvertReflectedContainer(FindOrAddFPropertyForRuntimeType(VerseType, nullptr), CreateReflectedTemp(UEProperty), EmitVerseValue);
 	}
@@ -4630,7 +4635,7 @@ FCodeGenerator::EEmitResult FCodeGenerator::EmitConvertUEToVerse(FProperty* UEPr
 	}
 	if (Entry->IsContainer())
 	{
-		const uLang::CTypeBase* VerseType = Verse::ScriptReflection::GetVerseType(*UEProperty);
+		const uLang::CTypeBase* VerseType = Verse::FBPVerseCompilerDelegates::GetVerseType.IsBound() ? Verse::FBPVerseCompilerDelegates::GetVerseType.Execute(*UEProperty) : nullptr;
 		ULANG_ASSERTF(VerseType, "A converted container was declared without a Verse type.");
 		return EmitConvertReflectedContainer(UEProperty, CreateLocalTemp(VarNameReflectedTemp, VerseType), EmitUEValue);
 	}

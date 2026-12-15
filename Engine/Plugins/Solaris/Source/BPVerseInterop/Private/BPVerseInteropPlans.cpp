@@ -9,11 +9,7 @@
 #include "VerseVM/VVMVerseClass.h"
 #include "VerseVM/VVMVerseStruct.h"
 
-#if WITH_ENGINE
-#include "Engine/BlueprintGeneratedClass.h"
-#include "GameFramework/Actor.h"
-#include "Net/NetPushModelHelpers.h"
-#endif
+#include "SolarisCoreDelegates.h"
 
 namespace Verse::BPVerseInterop
 {
@@ -184,21 +180,12 @@ FReflectedPropertyPlan FReflectedPropertyPlan::Make(FProperty& Property)
 	Plan.Getter = FindBlueprintAccessor(Property, /*bSetter*/ false);
 	Plan.Setter = FindBlueprintAccessor(Property, /*bSetter*/ true);
 
-#if WITH_ENGINE
-	if (UClass* Owner = Property.HasAnyPropertyFlags(CPF_Net) ? Property.GetOwnerClass() : nullptr)
+	if (!Verse::FBPVerseRuntimeDelegates::PopulateReplicatedPropertyPlan.ExecuteIfBound(Property, Plan.FlushNetDormancy, Plan.MarkPropertyDirty, Plan.RepNotify))
 	{
-		if (Owner->IsChildOf<AActor>())
-		{
-			Plan.FlushNetDormancy = AActor::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(AActor, FlushNetDormancy));
-		}
-		Plan.MarkPropertyDirty = UNetPushModelHelpers::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UNetPushModelHelpers, MarkPropertyDirty));
-		if (Owner->GetClass()->IsChildOf(UBlueprintGeneratedClass::StaticClass()) && Property.GetRepNotifyFunc() != NAME_None)
-		{
-			UFunction* Candidate = Owner->FindFunctionByName(Property.GetRepNotifyFunc());
-			Plan.RepNotify = Candidate && Candidate->NumParms == 0 ? Candidate : nullptr;
-		}
-	}
+#if WITH_ENGINE
+		ensureMsgf(false, TEXT("FBPVerseRuntimeDelegates::PopulateReplicatedPropertyPlan is not bound, so writes to `%s` skip replication."), *Property.GetPathName());
 #endif
+	}
 
 	return Plan;
 }

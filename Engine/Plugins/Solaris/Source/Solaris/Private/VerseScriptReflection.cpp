@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "VerseScriptReflection.h"
+#include "SolarisCoreDelegates.h"
 
 #include "BPVerseInteropBindingRules.h"
 #include "HAL/IConsoleManager.h"
@@ -3563,10 +3564,16 @@ void Startup()
 	uLang::SetDefinitionProvider(&Private::GProvider);
 	Private::GIrFixupRegistration = MakeUnique<uLang::TModularFeatureRegHandle<Private::FStatelessIrFixup>>();
 	Private::GDumpRegistration = MakeUnique<uLang::TModularFeatureRegHandle<Private::FDumpInjection>>();
+	Verse::FBPVerseCompilerDelegates::FindReflectedObject.BindStatic(&FindReflectedObject);
+	Verse::FBPVerseCompilerDelegates::FindDelegateOperation.BindStatic(&FindDelegateOperation);
+	Verse::FBPVerseCompilerDelegates::GetVerseType.BindStatic(&GetVerseType);
 }
 
 void Shutdown()
 {
+	Verse::FBPVerseCompilerDelegates::FindReflectedObject.Unbind();
+	Verse::FBPVerseCompilerDelegates::FindDelegateOperation.Unbind();
+	Verse::FBPVerseCompilerDelegates::GetVerseType.Unbind();
 #if WITH_ENGINE && WITH_EDITOR
 	Private::GBindings.Reset();
 #endif

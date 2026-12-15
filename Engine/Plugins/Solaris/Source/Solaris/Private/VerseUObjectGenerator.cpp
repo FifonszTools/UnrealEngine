@@ -9,7 +9,7 @@
 #include "UObject/PropertyOptional.h"
 #include "UObject/PropertyTypeName.h"
 #include "VerseAsset.h"
-#include "VerseBPVerseDialect.h"
+#include "SolarisCoreDelegates.h"
 #include "VerseContentScope.h"
 #include "uLang/Semantics/SemanticClass.h"
 #include "uLang/Semantics/TypeAlias.h"
@@ -997,7 +997,12 @@ bool FUObjectGenerator::Link(FTaskInfo& TaskInfo, TArray<FDiagnostic>& OutDiagno
 
 		// Bind() gave every script function UObject::ProcessInternal; functions of BPVerse dialect classes (reflected
 		// engine ancestry, see VerseBPVerseDialect.h) get the entry thunk that runs them under the actor's content scope.
-		Verse::BPVerseDialect::InstallEntryThunks(AsStruct);
+		if (!Verse::FBPVerseRuntimeDelegates::InstallEntryThunks.ExecuteIfBound(AsStruct))
+		{
+			const UFunction* AsFunction = Cast<UFunction>(AsStruct);
+			const UVerseClass* OwnerClass = Cast<UVerseClass>(AsFunction ? AsFunction->GetOwnerClass() : AsStruct);
+			ensureMsgf(!OwnerClass || !OwnerClass->IsBPVerseDialect(), TEXT("FBPVerseRuntimeDelegates::InstallEntryThunks is not bound, so `%s` gets no BPVerse entry thunk."), *AsStruct->GetPathName());
+		}
 
 		// Apply the attributes
 		bool bPropertyHasAttributes = false;

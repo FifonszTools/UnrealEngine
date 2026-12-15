@@ -23,8 +23,6 @@
 #include "UObject/VerseStringProperty.h"
 #include "VerseUObjectGenerator.h"
 #include "VerseUObjectGenerator.inl"
-#include "SolarisIde.h"
-#include "SolarisLatentTask.h"
 #include "SolarisRuntime.h"
 #include "UObject/Class.h"
 #include "UObject/Package.h"
@@ -41,7 +39,7 @@
 #include "uLang/Semantics/SemanticEnumeration.h"
 #include "BPVerseInteropBindingRules.h"
 #include "BPVerseInteropPlans.h"
-#include "VerseScriptReflection.h"
+#include "SolarisCoreDelegates.h"
 #include "uLang/Semantics/TypeAlias.h"
 #include "uLang/Semantics/TypeVariable.h"
 #include "uLang/SourceProject/UploadedAtFNVersion.h"
@@ -56,10 +54,6 @@
 #include "VVMULangUtils.h"
 #include "VVMULangNames.h"
 #include "Misc/Paths.h"
-
-#if WITH_EDITOR
-#include "ObjectEditorUtils.h"
-#endif // WITH_EDITOR
 
 /* FSolClassGenerator
  *****************************************************************************/
@@ -922,9 +916,10 @@ void FSolClassGenerator::Prepare(const Verse::FInitOrValidateUVerseClass& InitOr
 
 #if WITH_EDITOR
 			// Splitting the development status from the engine as it is not as clean as expected. We seem to be using Experimental classes in UEFN.
-			const UValkyrieMetaData* ValkrieMetaData = GetDefault<UValkyrieMetaData>();
-			InitOrValidate.SetMetaData(Definition->IsExperimental(), ValkrieMetaData->DevelopmentStatusKey, *ValkrieMetaData->DevelopmentStatusValue_Experimental);
-			InitOrValidate.SetMetaData(Definition->IsDeprecated(), ValkrieMetaData->DeprecationStatusKey, *ValkrieMetaData->DeprecationStatusValue_Deprecated);
+			if (!Verse::FClassGeneratorDelegates::ApplyDevelopmentStatusMetaData.ExecuteIfBound(InitOrValidate, Definition->IsExperimental(), Definition->IsDeprecated()))
+			{
+				ensureMsgf(false, TEXT("FClassGeneratorDelegates::ApplyDevelopmentStatusMetaData is not bound, so `%s` gets no development status metadata."), *VerseClass->GetPathName());
+			}
 
 			const FString UnmangledClassName = FULangConversionUtils::ULangStrToFString(SemanticType->GetParametricTypeScope().GetScopeName().AsString());
 			InitOrValidate.SetMetaData(true, TEXT("DisplayName"), *UnmangledClassName);
@@ -1087,7 +1082,8 @@ FSolClassGenerator::EEnsure FSolClassGenerator::FindOrCreateType(const ULangSema
 	// Check to see if this is an import
 	if constexpr (FQuery::bIsClass || FQuery::bIsEnum || FQuery::bIsModule)
 	{
-		if (UObject* Reflected = Verse::ScriptReflection::FindReflectedObject(*FQuery::GetDefinition(SemanticType)))
+		UObject* Reflected = Verse::FBPVerseCompilerDelegates::FindReflectedObject.IsBound() ? Verse::FBPVerseCompilerDelegates::FindReflectedObject.Execute(*FQuery::GetDefinition(SemanticType)) : nullptr;
+		if (Reflected)
 		{
 			// Materialized from reflection at name lookup (VerseScriptReflection.cpp): the UE object is known, there is no
 			// `@import_as` attribute to resolve.
@@ -1396,7 +1392,7 @@ bool FSolClassGenerator::ShouldGenerateUClassForModule(const uLang::CModule* Mod
 				{
 					// A reflected value asset (VerseScriptReflection.cpp, DeclareValueAsset) has no property: the code generator
 					// emits the asset itself, and its content root's package has no UPackage to put a module class in.
-					if (Verse::ScriptReflection::FindReflectedObject(*Definition) == nullptr)
+					if (!Verse::FBPVerseCompilerDelegates::FindReflectedObject.IsBound() || Verse::FBPVerseCompilerDelegates::FindReflectedObject.Execute(*Definition) == nullptr)
 					{
 						return true;
 					}
@@ -1423,7 +1419,7 @@ bool FSolClassGenerator::ShouldGenerateUClassForModule(const uLang::CModule* Mod
 				{
 					// The module class hosts a struct's factory and init functions. A reflected struct has none, and its
 					// `/Script/` package has no UPackage to put a module class in.
-					if (Verse::ScriptReflection::FindReflectedObject(*Definition) == nullptr)
+					if (!Verse::FBPVerseCompilerDelegates::FindReflectedObject.IsBound() || Verse::FBPVerseCompilerDelegates::FindReflectedObject.Execute(*Definition) == nullptr)
 					{
 						return true;
 					}
@@ -1445,7 +1441,7 @@ void FSolClassGenerator::BindDelegateOperations(const uLang::CModule* Module, co
 			continue;
 		}
 		const uLang::CFunction& Function = Definition->AsChecked<uLang::CFunction>();
-		if (Verse::ScriptReflection::FindDelegateOperation(Function))
+		if (Verse::FBPVerseCompilerDelegates::FindDelegateOperation.IsBound() && Verse::FBPVerseCompilerDelegates::FindDelegateOperation.Execute(Function).IsSet())
 		{
 			FSolarisFunctionBindingData& Binding = FunctionBindingDatas.FindOrAdd(FFunctionBindingKey{&Function, &Function._EnclosingScope});
 			Binding.bIsNative = true;

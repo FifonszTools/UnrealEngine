@@ -26,6 +26,7 @@ public class BPVerseInterop : ModuleRules
 			new string[]
 			{
 				// verse::MakeContentScope and the verse::string conversions; kept out of the public headers.
+				"SolarisCore",
 				"VerseNative",
 			}
 		);
