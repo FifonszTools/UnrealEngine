@@ -700,8 +700,10 @@ in one changelist. Developers don't check in binaries themselves.
    under `Engine/Binaries/*/EpicClang`.
 2. Get the shelf reviewed in Swarm, so that its description carries the
    `#review-N` tag.
-3. Run the **Preflight and Submit EpicClang** template as a preflight of the
-   shelf. It passes `-SubmitShelf=true`.
+3. Run the **Build and Submit EpicClang** template against the shelf, with
+   **Submit on success** ticked. Leave Horde's own option to submit the shelf
+   unticked, because the job submits the shelf itself. Untick **Submit on
+   success** for a dry run that only builds and tests the shelf.
 
 When every node passes, Submit unshelves the shelf into a new changelist and
 adds the signed binaries for every host. The build account submits that
