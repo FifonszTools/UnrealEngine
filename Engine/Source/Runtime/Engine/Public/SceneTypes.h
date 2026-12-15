@@ -7,6 +7,7 @@
 #include "Templates/RefCounting.h"
 #include "Containers/List.h"
 
+#include "CustomPrimitiveData.h"
 #include "LightDefinitions.h"
 #include "MaterialQualityLevel.h"
 #include "Materials/MaterialProperty.h"
@@ -27,24 +28,6 @@ typedef TRefCountPtr<FLightMap> FLightMapRef;
 
 /** A reference to a shadow-map. */
 typedef TRefCountPtr<FShadowMap> FShadowMapRef;
-
-/** Custom primitive data payload. */
-USTRUCT()
-struct FCustomPrimitiveData
-{
-	GENERATED_USTRUCT_BODY()
-
-	inline bool operator==(const FCustomPrimitiveData& Other) const
-	{
-		return Data == Other.Data;
-	}
-
-	static constexpr int32 NumCustomPrimitiveDataFloat4s = FCustomPrimitiveDataLimits::NumCustomPrimitiveDataFloat4s;
-	static constexpr int32 NumCustomPrimitiveDataFloats = FCustomPrimitiveDataLimits::NumCustomPrimitiveDataFloats;
-
-	UPROPERTY(EditAnywhere, Category=Rendering)
-	TArray<float> Data;
-};
 
 /** Sequencer playback status. */
 enum ESequencerState

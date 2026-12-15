@@ -3,11 +3,11 @@
 
 #pragma once
 
+#include "CustomPrimitiveData.h"
 #include "EntityStateStream.h"
 #include "Math/BoxSphereBounds.h"
 #include "Math/Matrix.h"
 #include "PrimitiveComponentId.h"
-#include "SceneTypes.h"
 #include "Templates/SharedPointer.h"
 
 class FGPUSceneWriteDelegate;
