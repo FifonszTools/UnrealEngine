@@ -1,8 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-using System.IO;
-
 namespace UnrealBuildTool.Rules
 {
 	// DNA3Tools' library compiled from source at the revision DNA3VendoredRevisions.h records.
@@ -29,11 +27,8 @@ namespace UnrealBuildTool.Rules
 				}
 			);
 
-			// The format-order extension is authored against DNA3's extension tier, which reaches N2IO's internals.
-			string DNA3LibPath = Path.GetFullPath(Path.Combine(ModuleDirectory, "../DNA3Lib"));
-			CppCompileWarningSettings.ModuleIncludePrivateWarningLevel = WarningLevel.Off;
-			PrivateIncludePaths.Add(Path.Combine(ModuleDirectory, "Private", "src"));
-			PrivateIncludePaths.Add(Path.Combine(DNA3LibPath, "Private", "extension"));
+			// The format-order extension is authored against DNA3's extension tier, which DNA3Lib's Internal gives every module
+			// of the plugin that depends on it; its headers refuse a translation unit without this define.
 			PrivateDefinitions.Add("DNA3_EXTENSION_AUTHOR=1");
 
 			if (Target.LinkType != TargetLinkType.Monolithic)

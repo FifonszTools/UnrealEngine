@@ -1,8 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-using System.IO;
-
 namespace UnrealBuildTool.Rules
 {
 	// N2IO, DNA3 and DNA3Algo compiled from source at the revisions DNA3VendoredRevisions.h records.
@@ -25,10 +23,7 @@ namespace UnrealBuildTool.Rules
 				}
 			);
 
-			// The sources' own tier, then the extension root, which holds DNA3's extension-author tier and N2IO's internal headers: the library TUs' own,
-			// and DNA3ToolsLib's.
-			PrivateIncludePaths.Add(Path.Combine(ModuleDirectory, "Private", "src"));
-			PrivateIncludePaths.Add(Path.Combine(ModuleDirectory, "Private", "extension"));
+			// The library sources include DNA3's extension-author tier, in Internal, whose headers refuse a translation unit without it.
 			PrivateDefinitions.Add("DNA3_EXTENSION_AUTHOR=1");
 
 			if (Target.LinkType != TargetLinkType.Monolithic)
