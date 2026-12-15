@@ -907,7 +907,10 @@ public:
 	{
 		SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
 
-		UpdateLayout(AllottedGeometry.GetLocalSize().X);
+		const float Width = AllottedGeometry.GetLocalSize().X;
+		UpdateLayout(Width);
+		// Below this width New Branch, Merge From and Refresh View no longer fit with their labels
+		bIsToolbarCompact = Width < 620.f;
 	}
 
 	virtual FReply OnKeyUp(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override
@@ -1022,6 +1025,7 @@ private:
 
 		Layout = NewLayout;
 		UE_LOGF(LogLoreBranchExplorerWindow, Verbose, "Layout switched to %ls at width %.0f", Layout == ELoreBranchExplorerLayout::Vertical ? TEXT("vertical") : TEXT("horizontal"), InWidth);
+		RefreshToolbar();
 
 		if (Hooks != nullptr)
 		{
@@ -1047,6 +1051,35 @@ private:
 
 	TSharedRef<SWidget> MakeTopPanel()
 	{
+		ModuleSwitcher = MakeModuleSwitcher();
+		SAssignNew(BranchTree, SLoreSourceControlBranchTree)
+			.Controller(Controller)
+			.Panel(SharedThis(this));
+		SyncedBranchIndicator = MakeSyncedBranchIndicator();
+		ViewSwitcher = MakeViewSwitcher();
+		FilterDropDown = MakeFilterDropDown();
+		NewBranchButton = MakeNewBranchButton();
+		MergeBranchButton = MakeMergeBranchButton();
+		RefreshViewButton = MakeRefreshViewButton();
+		if (bIsDrawer)
+		{
+			DockInLayoutButton = MakeDockInLayoutButton();
+		}
+
+		TSharedRef<SWidget> TopPanel = SNew(SBorder)
+			.BorderImage(FAppStyle::Get().GetBrush("Brushes.Panel"))
+			.Padding(0.f)
+			[
+				SAssignNew(ToolbarContainer, SBox)
+			];
+
+		RefreshToolbar();
+		return TopPanel;
+	}
+
+	/** Lays the toolbar widgets out in one row, or in two in the vertical layout; the widgets are kept, only their rows are rebuilt */
+	void RefreshToolbar()
+	{
 		const auto AddSeparator = [](TSharedRef<SHorizontalBox> HorizontalBox)
 			{
 				HorizontalBox->AddSlot()
@@ -1060,36 +1093,97 @@ private:
 			};
 
 		// Buttons pad their content by 6, so a 2 slot padding keeps their content 8 away from the separators
-		TSharedRef<SHorizontalBox> HorizontalBox = SNew(SHorizontalBox);
-		HorizontalBox->AddSlot().AutoWidth().Padding(2.f, 0.f).VAlign(VAlign_Center)[MakeModuleSwitcher()];
-		AddSeparator(HorizontalBox);
-		HorizontalBox->AddSlot().AutoWidth().Padding(8.f, 0.f, 0.f, 0.f).VAlign(VAlign_Center)[SAssignNew(BranchTree, SLoreSourceControlBranchTree).Controller(Controller)];
-		HorizontalBox->AddSlot().FillWidth(1.f).Padding(8.f, 0.f).HAlign(HAlign_Left).VAlign(VAlign_Center)[MakeSyncedBranchIndicator()];
-		HorizontalBox->AddSlot().AutoWidth().Padding(8.f, 0.f).VAlign(VAlign_Center)[MakeViewSwitcher()];
-		HorizontalBox->AddSlot().AutoWidth().Padding(2.f, 0.f).VAlign(VAlign_Center)[MakeFilterDropDown()];
-		AddSeparator(HorizontalBox);
-		HorizontalBox->AddSlot().AutoWidth().Padding(2.f, 0.f).VAlign(VAlign_Center)[MakeNewBranchButton()];
-		AddSeparator(HorizontalBox);
-		HorizontalBox->AddSlot().AutoWidth().Padding(2.f, 0.f).VAlign(VAlign_Center)[MakeMergeBranchButton()];
-		AddSeparator(HorizontalBox);
-		HorizontalBox->AddSlot().AutoWidth().Padding(2.f, 0.f).VAlign(VAlign_Center)[MakeRefreshViewButton()];
-		AddSeparator(HorizontalBox);
+		const auto AddButton = [](TSharedRef<SHorizontalBox> HorizontalBox, const TSharedPtr<SWidget>& InButton)
+			{
+				HorizontalBox->AddSlot().AutoWidth().Padding(2.f, 0.f).VAlign(VAlign_Center)[InButton.ToSharedRef()];
+			};
 
-		if (bIsDrawer)
+		const auto AddBranchWidgets = [this, &AddButton, &AddSeparator](TSharedRef<SHorizontalBox> HorizontalBox)
+			{
+				AddButton(HorizontalBox, ModuleSwitcher);
+				AddSeparator(HorizontalBox);
+				HorizontalBox->AddSlot().AutoWidth().Padding(8.f, 0.f, 0.f, 0.f).VAlign(VAlign_Center)[BranchTree.ToSharedRef()];
+				HorizontalBox->AddSlot().FillWidth(1.f).Padding(8.f, 0.f).HAlign(HAlign_Left).VAlign(VAlign_Center)[SyncedBranchIndicator.ToSharedRef()];
+			};
+
+		const auto AddActionButtons = [this, &AddButton, &AddSeparator](TSharedRef<SHorizontalBox> HorizontalBox)
+			{
+				AddButton(HorizontalBox, FilterDropDown);
+				AddSeparator(HorizontalBox);
+				AddButton(HorizontalBox, NewBranchButton);
+				AddSeparator(HorizontalBox);
+				AddButton(HorizontalBox, MergeBranchButton);
+				AddSeparator(HorizontalBox);
+				AddButton(HorizontalBox, RefreshViewButton);
+			};
+
+		if (Layout == ELoreBranchExplorerLayout::Vertical)
 		{
-			HorizontalBox->AddSlot().AutoWidth().Padding(2.f, 0.f).VAlign(VAlign_Center)[MakeDockInLayoutButton()];
+			TSharedRef<SHorizontalBox> BranchRow = SNew(SHorizontalBox);
+			AddBranchWidgets(BranchRow);
+			if (DockInLayoutButton.IsValid())
+			{
+				AddButton(BranchRow, DockInLayoutButton);
+			}
+
+			// The view tabs take the free space, which keeps the buttons on the right edge
+			TSharedRef<SHorizontalBox> ActionRow = SNew(SHorizontalBox);
+			ActionRow->AddSlot().FillWidth(1.f).Padding(8.f, 0.f).HAlign(HAlign_Left).VAlign(VAlign_Center)[ViewSwitcher.ToSharedRef()];
+			AddActionButtons(ActionRow);
+
+			ToolbarContainer->SetContent(
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SNew(SBox)
+					.HeightOverride(36.f)
+					[
+						BranchRow
+					]
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SNew(SBox)
+					.HeightOverride(36.f)
+					[
+						ActionRow
+					]
+				]);
+			return;
 		}
 
-		return SNew(SBorder)
-			.BorderImage(FAppStyle::Get().GetBrush("Brushes.Panel"))
-			.Padding(0.f)
+		TSharedRef<SHorizontalBox> HorizontalBox = SNew(SHorizontalBox);
+		AddBranchWidgets(HorizontalBox);
+		HorizontalBox->AddSlot().AutoWidth().Padding(8.f, 0.f).VAlign(VAlign_Center)[ViewSwitcher.ToSharedRef()];
+		AddActionButtons(HorizontalBox);
+		AddSeparator(HorizontalBox);
+		if (DockInLayoutButton.IsValid())
+		{
+			AddButton(HorizontalBox, DockInLayoutButton);
+		}
+
+		ToolbarContainer->SetContent(
+			SNew(SBox)
+			.HeightOverride(40.f)
 			[
-				SNew(SBox)
-				.HeightOverride(40.f)
-				[
-					HorizontalBox
-				]
-			];
+				HorizontalBox
+			]);
+	}
+
+	/** Collapsed in a narrow toolbar, where the buttons show only their icons */
+	EVisibility GetToolbarButtonLabelVisibility() const
+	{
+		return bIsToolbarCompact ? EVisibility::Collapsed : EVisibility::Visible;
+	}
+
+	/** The button's description, led by its name while the toolbar shows only its icon */
+	FText GetToolbarButtonToolTip(const FText& InLabel, const FText& InDescription) const
+	{
+		return bIsToolbarCompact
+			? FText::Format(LOCTEXT("ToolbarButton_CompactTooltip", "{0}\n{1}"), InLabel, InDescription)
+			: InDescription;
 	}
 
 	TSharedRef<SWidget> MakeModuleSwitcher()
@@ -1198,6 +1292,7 @@ private:
 
 	TSharedRef<SWidget> MakeNewBranchButton()
 	{
+		const FText Label = LOCTEXT("NewBranchButton", "New Branch");
 		return SNew(SButton)
 			.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 			.IsEnabled_Lambda(
@@ -1212,20 +1307,7 @@ private:
 					}
 					return false;
 				})
-			.ToolTipText_Lambda(
-				[this]()
-				{
-					FText DisabledReason;
-					for (const FString& RepositoryRoot : Controller->GetRepositoryRoots())
-					{
-						if (Controller->CanCreateBranch(RepositoryRoot, &DisabledReason))
-						{
-							return LOCTEXT("NewBranchButton_Tooltip", "Create a new branch.");
-						}
-					}
-					return DisabledReason;
-					
-				})
+			.ToolTipText_Lambda([this, Label]() { return GetToolbarButtonToolTip(Label, LOCTEXT("NewBranchButton_Tooltip", "Create a new branch")); })
 			.OnClicked(this, &SLoreSourceControlBranchExplorerWidget::OnCreateBranchClicked)
 			[
 				SNew(SHorizontalBox)
@@ -1244,26 +1326,20 @@ private:
 				[
 					SNew(STextBlock)
 					.TextStyle(&FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText"))
-					.Text(LOCTEXT("NewBranchButton", "New Branch"))
+					.Text(Label)
+					.Visibility(this, &SLoreSourceControlBranchExplorerWidget::GetToolbarButtonLabelVisibility)
 				]
 			];
 	}
 
 	TSharedRef<SWidget> MakeMergeBranchButton()
 	{
+		const FText Label = LOCTEXT("MergeBranchButton", "Merge From");
 		return SNew(SButton)
 			.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 			.OnClicked(this, &SLoreSourceControlBranchExplorerWidget::OnMergeBranchClicked)
 			.IsEnabled_Lambda([this]() { return Controller->CanMergeBranch(nullptr); })
-			.ToolTipText_Lambda([this]() 
-				{
-					FText NewTooltip;
-					if (Controller->CanMergeBranch(nullptr, &NewTooltip))
-					{
-						NewTooltip = LOCTEXT("MergeBranchButton_Tooltip", "Merge changes from another branch into current branch.");
-					}
-					return NewTooltip;
-				})
+			.ToolTipText_Lambda([this, Label]() { return GetToolbarButtonToolTip(Label, LOCTEXT("MergeBranchButton_Tooltip", "Merge changes from another branch into current branch")); })
 			[
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot()
@@ -1281,24 +1357,21 @@ private:
 				[
 					SNew(STextBlock)
 					.TextStyle(&FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText"))
-					.Text(LOCTEXT("MergeBranchButton", "Merge From"))
+					.Text(Label)
+					.Visibility(this, &SLoreSourceControlBranchExplorerWidget::GetToolbarButtonLabelVisibility)
 				]
 			];
 	}
 
 	TSharedRef<SWidget> MakeRefreshViewButton()
 	{
+		const FText Label = LOCTEXT("RefreshViewButton", "Refresh View");
 		return SNew(SButton)
 			.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 			.OnClicked(this, &SLoreSourceControlBranchExplorerWidget::OnRefreshViewClicked)
 			// Disabled rather than hidden, so the toolbar doesn't shift when switching views
 			.IsEnabled_Lambda([this]() { return !IsRevisionHistoryShown(); })
-			.ToolTipText_Lambda([this]()
-				{
-					return IsRevisionHistoryShown()
-						? LOCTEXT("RefreshViewButton_DisabledTooltip", "Only the Branch Graph can be refreshed.")
-						: LOCTEXT("RefreshViewButton_Tooltip", "Refresh the graph view.");
-				})
+			.ToolTipText_Lambda([this, Label]() { return GetToolbarButtonToolTip(Label, LOCTEXT("RefreshViewButton_Tooltip", "Refresh the graph view")); })
 			[
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot()
@@ -1316,7 +1389,8 @@ private:
 				[
 					SNew(STextBlock)
 					.TextStyle(&FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText"))
-					.Text(LOCTEXT("RefreshViewButton", "Refresh View"))
+					.Text(Label)
+					.Visibility(this, &SLoreSourceControlBranchExplorerWidget::GetToolbarButtonLabelVisibility)
 				]
 			];
 	}
@@ -1325,6 +1399,8 @@ private:
 	{
 		return SNew(SComboButton)
 			.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+			// Only ever an icon, so its tooltip names it
+			.ToolTipText(LOCTEXT("FilterButton_Tooltip", "Filter"))
 			.ButtonContent()
 			[
 				SNew(SImage)
@@ -1509,39 +1585,53 @@ private:
 			NAME_None,
 			EUserInterfaceActionType::CollapsedButton);
 
-		MenuBuilder.AddSubMenu(
-			LOCTEXT("PersonalBranchShowAll_Label", "Show Personal Branches"),
-			SLoreSourceControlBranchTree::IsBranchListLocalOnly()
-				? LOCTEXT("PersonalBranchShowAll_LocalOnly_Tooltip", "Unavailable")
-				: LOCTEXT("PersonalBranchShowAll_Tooltip", "Show other team member's personal branches"),
-			FNewMenuDelegate::CreateSP(this, &SLoreSourceControlBranchExplorerWidget::GenerateUsersFilterSubmenu),
-			FUIAction(
-				FExecuteAction::CreateSPLambda(this, [this, ViewFilter, PersonalBranchOwners]()
+		// Built from the entry's parameters, as only a submenu that returns its own widget can be given a fixed width
+		FMenuEntryParams PersonalBranchesEntry;
+		PersonalBranchesEntry.LabelOverride = LOCTEXT("PersonalBranchShowAll_Label", "Show Personal Branches");
+		PersonalBranchesEntry.ToolTipOverride = SLoreSourceControlBranchTree::IsBranchListLocalOnly()
+			? LOCTEXT("PersonalBranchShowAll_LocalOnly_Tooltip", "Unavailable")
+			: LOCTEXT("PersonalBranchShowAll_Tooltip", "Show other team member's personal branches");
+		PersonalBranchesEntry.MenuBuilder = FOnGetContent::CreateSP(this, &SLoreSourceControlBranchExplorerWidget::MakeUsersFilterSubmenu);
+		PersonalBranchesEntry.bIsSubMenu = true;
+		PersonalBranchesEntry.UserInterfaceActionType = EUserInterfaceActionType::ToggleButton;
+		PersonalBranchesEntry.DirectActions = FUIAction(
+			FExecuteAction::CreateSPLambda(this, [this, ViewFilter, PersonalBranchOwners]()
+				{
+					ViewFilter->bShowAllPersonalBranches = !ViewFilter->bShowAllPersonalBranches;
+					ViewFilter->ShownPersonalBranchOwners.Empty();
+					OnViewFilterChanged();
+				}),
+			FCanExecuteAction::CreateSPLambda(this, []() { return !SLoreSourceControlBranchTree::IsBranchListLocalOnly(); }),
+			FGetActionCheckState::CreateSPLambda(this, [ViewFilter, PersonalBranchOwners]()
+				{
+					if (ViewFilter->bShowAllPersonalBranches)
 					{
-						ViewFilter->bShowAllPersonalBranches = !ViewFilter->bShowAllPersonalBranches;
-						ViewFilter->ShownPersonalBranchOwners.Empty();
-						OnViewFilterChanged();
-					}),
-				FCanExecuteAction::CreateSPLambda(this, []() { return !SLoreSourceControlBranchTree::IsBranchListLocalOnly(); }),
-				FGetActionCheckState::CreateSPLambda(this, [ViewFilter, PersonalBranchOwners]()
-					{ 
-						if (ViewFilter->bShowAllPersonalBranches)
-						{
-							return ECheckBoxState::Checked;
-						}
-						else if (ViewFilter->ShownPersonalBranchOwners.Num() > 0)
-						{
-							return ECheckBoxState::Undetermined;
-						}
-						return ECheckBoxState::Unchecked;
-					})
-			),
-			NAME_None,
-			EUserInterfaceActionType::ToggleButton);
+						return ECheckBoxState::Checked;
+					}
+					else if (ViewFilter->ShownPersonalBranchOwners.Num() > 0)
+					{
+						return ECheckBoxState::Undetermined;
+					}
+					return ECheckBoxState::Unchecked;
+				}));
+		MenuBuilder.AddMenuEntry(PersonalBranchesEntry);
 
 		MenuBuilder.EndSection();
 
 		return MenuBuilder.MakeWidget();
+	}
+
+	/** The Personal branches submenu, opening to the right where there is room and to the left otherwise */
+	TSharedRef<SWidget> MakeUsersFilterSubmenu()
+	{
+		FMenuBuilder MenuBuilder(/*bInShouldCloseWindowAfterMenuSelection=*/true, nullptr);
+		GenerateUsersFilterSubmenu(MenuBuilder);
+
+		return SNew(SBox)
+			.WidthOverride(180.f)
+			[
+				MenuBuilder.MakeWidget()
+			];
 	}
 
 	void GenerateUsersFilterSubmenu(FMenuBuilder& MenuBuilder)
@@ -2170,8 +2260,22 @@ private:
 	bool bIsDrawer = false;
 	ELoreBranchExplorerLayout Layout = ELoreBranchExplorerLayout::Horizontal;
 
+	/** Set below the width where the toolbar buttons show only their icons */
+	bool bIsToolbarCompact = false;
+
+	/** Holds the toolbar rows, rebuilt around the same widgets when the layout changes */
+	TSharedPtr<SBox> ToolbarContainer;
+	TSharedPtr<SWidget> ModuleSwitcher;
 	/** The Branch Selector in the toolbar */
 	TSharedPtr<SLoreSourceControlBranchTree> BranchTree;
+	TSharedPtr<SWidget> SyncedBranchIndicator;
+	TSharedPtr<SWidget> ViewSwitcher;
+	TSharedPtr<SWidget> FilterDropDown;
+	TSharedPtr<SWidget> NewBranchButton;
+	TSharedPtr<SWidget> MergeBranchButton;
+	TSharedPtr<SWidget> RefreshViewButton;
+	/** Only made in a drawer */
+	TSharedPtr<SWidget> DockInLayoutButton;
 	FHyperlinkStyle SyncedRevisionLinkStyle;
 
 	/** The main splitter which separates the graph area from the revision details */

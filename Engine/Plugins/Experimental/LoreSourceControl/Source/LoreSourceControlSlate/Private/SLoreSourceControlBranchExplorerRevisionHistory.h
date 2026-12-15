@@ -13,6 +13,7 @@
 #include "Widgets/Views/SListView.h"
 
 class ILoreSourceControlBranchExplorerController;
+class SHeaderRow;
 enum class ELoreBranchExplorerLayout : uint8;
 struct FLoreBranchExplorerRevisionData;
 
@@ -38,6 +39,8 @@ public:
 
 private:
 	bool IsShown() const;
+	/** Rebuilds the header for the current layout, as the vertical one drops the Graph column and shortens the revision header */
+	void RefreshColumns();
 	void SyncDetailsWithSelection();
 	TSharedRef<ITableRow> OnGenerateRow(TSharedPtr<FLoreBranchExplorerRevisionData> InItem, const TSharedRef<STableViewBase>& InOwnerTable);
 	void OnListViewScrolled(double InScrollOffset);
@@ -79,6 +82,9 @@ private:
 	FString ItemsBranchId;
 
 	TSharedPtr<SListView<TSharedPtr<FLoreBranchExplorerRevisionData>>> ListView;
+	TSharedPtr<SHeaderRow> HeaderRow;
+	/** Whether the columns were last built for the vertical layout */
+	bool bHasVerticalColumns = false;
 
 	FTableColumnHeaderStyle HeaderColumnStyle;
 	FHeaderRowStyle HeaderRowStyle;

@@ -184,6 +184,8 @@ public:
 		SLATE_ARGUMENT(FRevisionGraphRowData, Graph)
 		SLATE_ARGUMENT(FText, Message)
 		SLATE_ARGUMENT(FText, MessageToolTip)
+		/** The vertical layout has no Graph column, so the revision cell draws the whole rewound pill */
+		SLATE_ARGUMENT(bool, bIsGraphShown)
 		SLATE_STYLE_ARGUMENT(FTableRowStyle, Style)
 	SLATE_END_ARGS()
 
@@ -193,6 +195,7 @@ public:
 		Graph = InArgs._Graph;
 		Message = InArgs._Message;
 		MessageToolTip = InArgs._MessageToolTip;
+		bIsGraphShown = InArgs._bIsGraphShown;
 
 		SMultiColumnTableRow<TSharedPtr<FLoreBranchExplorerRevisionData>>::Construct(
 			FSuperRowType::FArguments()
@@ -215,7 +218,7 @@ public:
 		{
 			ColumnContent = MakeRevisionNumber(TextColor);
 			// Continues the rewound pill the graph cell starts
-			if (Graph.bIsRewound)
+			if (Graph.bIsRewound && bIsGraphShown)
 			{
 				CellPadding.Left = 0.f;
 			}
@@ -255,7 +258,8 @@ public:
 		{
 			ColumnContent = SNew(STextBlock)
 				.Text(FText::AsDateTime(Item->CreatedAt, EDateTimeStyle::Medium, EDateTimeStyle::Short))
-				.ColorAndOpacity(TextColor);
+				.ColorAndOpacity(TextColor)
+				.OverflowPolicy(ETextOverflowPolicy::Ellipsis);
 		}
 
 		return SNew(SBox)
@@ -392,13 +396,14 @@ private:
 		}
 
 		static const FSlateRoundedBoxBrush RewoundPillRightBrush(FStyleColors::Warning, FVector4(0.f, 9.5f, 9.5f, 0.f), FVector2f(1.f, 19.f));
+		static const FSlateRoundedBoxBrush RewoundPillBrush(FStyleColors::Warning, FVector4(9.5f, 9.5f, 9.5f, 9.5f), FVector2f(1.f, 19.f));
 		return SNew(SBox)
 			.HAlign(HAlign_Left)
 			.HeightOverride(19.f)
 			[
 				SNew(SBorder)
-				.BorderImage(&RewoundPillRightBrush)
-				.Padding(4.f, 0.f, 8.f, 0.f)
+				.BorderImage(bIsGraphShown ? &RewoundPillRightBrush : &RewoundPillBrush)
+				.Padding(bIsGraphShown ? 4.f : 8.f, 0.f, 8.f, 0.f)
 				.VAlign(VAlign_Center)
 				[
 					Number
@@ -410,6 +415,7 @@ private:
 	FRevisionGraphRowData Graph;
 	FText Message;
 	FText MessageToolTip;
+	bool bIsGraphShown = true;
 };
 
 void SLoreSourceControlBranchExplorerRevisionHistory::Construct(const FArguments& InArgs)
@@ -469,38 +475,8 @@ void SLoreSourceControlBranchExplorerRevisionHistory::Construct(const FArguments
 					.SelectionMode(ESelectionMode::Single)
 					.HeaderRow
 					(
-						SNew(SHeaderRow)
+						SAssignNew(HeaderRow, SHeaderRow)
 						.Style(&HeaderRowStyle)
-						+ SHeaderRow::Column(BranchExplorerRevisionHistoryDefs::ColumnID_Graph)
-						.FixedWidth(121.f)
-						.HeaderContent()
-						[
-							BranchExplorerRevisionHistoryDefs::MakeHeaderLabel(LOCTEXT("ColumnLabel_Graph", "Graph"))
-						]
-						+ SHeaderRow::Column(BranchExplorerRevisionHistoryDefs::ColumnID_Revision)
-						.FixedWidth(100.f)
-						.HeaderContent()
-						[
-							BranchExplorerRevisionHistoryDefs::MakeHeaderLabel(LOCTEXT("ColumnLabel_Revision", "Revision No."))
-						]
-						+ SHeaderRow::Column(BranchExplorerRevisionHistoryDefs::ColumnID_Comment)
-						.FillWidth(1.f)
-						.HeaderContent()
-						[
-							BranchExplorerRevisionHistoryDefs::MakeHeaderLabel(LOCTEXT("ColumnLabel_Comment", "Comment"))
-						]
-						+ SHeaderRow::Column(BranchExplorerRevisionHistoryDefs::ColumnID_Author)
-						.FixedWidth(160.f)
-						.HeaderContent()
-						[
-							BranchExplorerRevisionHistoryDefs::MakeHeaderLabel(LOCTEXT("ColumnLabel_Author", "Author"))
-						]
-						+ SHeaderRow::Column(BranchExplorerRevisionHistoryDefs::ColumnID_Date)
-						.FixedWidth(160.f)
-						.HeaderContent()
-						[
-							BranchExplorerRevisionHistoryDefs::MakeHeaderLabel(LOCTEXT("ColumnLabel_Date", "Date"))
-						]
 					)
 				]
 				+ SOverlay::Slot()
@@ -513,6 +489,8 @@ void SLoreSourceControlBranchExplorerRevisionHistory::Construct(const FArguments
 			]
 		]
 	];
+
+	RefreshColumns();
 }
 
 SLoreSourceControlBranchExplorerRevisionHistory::~SLoreSourceControlBranchExplorerRevisionHistory()
@@ -530,6 +508,13 @@ SLoreSourceControlBranchExplorerRevisionHistory::~SLoreSourceControlBranchExplor
 void SLoreSourceControlBranchExplorerRevisionHistory::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
 {
 	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+
+	// The rows are rebuilt too, as they draw the rewound pill differently without the Graph column
+	if ((Layout.Get() == ELoreBranchExplorerLayout::Vertical) != bHasVerticalColumns)
+	{
+		RefreshColumns();
+		ListView->RebuildList();
+	}
 
 	// Polled as no event reports conflicts or pending changes, the rows are rebuilt so the local revision's node follows
 	const bool bNewHasConflicts = Controller->GetNumConflictsRemaining() > 0;
@@ -638,6 +623,59 @@ bool SLoreSourceControlBranchExplorerRevisionHistory::IsShown() const
 	return Controller->GetCurrentView() == ELoreBranchExplorerView::RevisionHistory;
 }
 
+void SLoreSourceControlBranchExplorerRevisionHistory::RefreshColumns()
+{
+	using namespace BranchExplorerRevisionHistoryDefs;
+
+	bHasVerticalColumns = Layout.Get() == ELoreBranchExplorerLayout::Vertical;
+
+	HeaderRow->ClearColumns();
+	// The vertical layout is too narrow for the lanes
+	if (!bHasVerticalColumns)
+	{
+		HeaderRow->AddColumn(SHeaderRow::Column(ColumnID_Graph)
+			.FixedWidth(121.f)
+			.HeaderContent()
+			[
+				MakeHeaderLabel(LOCTEXT("ColumnLabel_Graph", "Graph"))
+			]);
+	}
+
+	HeaderRow->AddColumn(SHeaderRow::Column(ColumnID_Revision)
+		.FixedWidth(100.f)
+		.HeaderContentPadding(bHasVerticalColumns ? TOptional<FMargin>(FMargin(8.f, 0.f)) : TOptional<FMargin>())
+		.HeaderContent()
+		[
+			MakeHeaderLabel(bHasVerticalColumns ? LOCTEXT("ColumnLabel_RevisionShort", "Rev.") : LOCTEXT("ColumnLabel_Revision", "Revision No."))
+		]);
+
+	HeaderRow->AddColumn(SHeaderRow::Column(ColumnID_Comment)
+		.FillWidth(1.f)
+		.HeaderContent()
+		[
+			MakeHeaderLabel(LOCTEXT("ColumnLabel_Comment", "Comment"))
+		]);
+
+	// Rows keep fixed widths that the header squeezes, so in the narrower vertical layout these fill to stay aligned
+	const TOptional<float> DateAndAuthorFixedWidth = bHasVerticalColumns ? TOptional<float>() : TOptional<float>(160.f);
+
+	HeaderRow->AddColumn(SHeaderRow::Column(ColumnID_Date)
+		.FixedWidth(DateAndAuthorFixedWidth)
+		.FillWidth(0.5f)
+		.HeaderContent()
+		[
+			MakeHeaderLabel(LOCTEXT("ColumnLabel_Date", "Date"))
+		]);
+
+	HeaderRow->AddColumn(SHeaderRow::Column(ColumnID_Author)
+		.FixedWidth(DateAndAuthorFixedWidth)
+		.FillWidth(0.5f)
+		.HeaderContent()
+		[
+			MakeHeaderLabel(LOCTEXT("ColumnLabel_Author", "Author"))
+		]);
+}
+
 TSharedRef<ITableRow> SLoreSourceControlBranchExplorerRevisionHistory::OnGenerateRow(TSharedPtr<FLoreBranchExplorerRevisionData> InItem, const TSharedRef<STableViewBase>& InOwnerTable)
 {
 	using namespace BranchExplorerRevisionHistoryDefs;
@@ -739,6 +777,7 @@ TSharedRef<ITableRow> SLoreSourceControlBranchExplorerRevisionHistory::OnGenerat
 		.Graph(Graph)
 		.Message(Message)
 		.MessageToolTip(MessageToolTip)
+		.bIsGraphShown(!bHasVerticalColumns)
 		.Style(&RowStyle);
 }
 

@@ -35,6 +35,8 @@ class SLoreSourceControlBranchTree : public SCompoundWidget
 public:
 	SLATE_BEGIN_ARGS(SLoreSourceControlBranchTree) {}
 		SLATE_ARGUMENT(TSharedPtr<ILoreSourceControlBranchExplorerController>, Controller)
+		/** The panel holding the Branch Selector, whose right edge the popup stays within */
+		SLATE_ARGUMENT(TSharedPtr<SWidget>, Panel)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -72,6 +74,8 @@ private:
 	TSharedRef<SWidget> MakeBackupDot(const TAttribute<TSharedPtr<FLoreBranchExplorerBranchData>>& InBranch);
 	TSharedPtr<FLoreBranchExplorerBranchData> GetViewedBranch() const;
 	FText GetViewedBranchLabel();
+	/** Below the field, aligned to its right edge where the wider popup would run past the panel's */
+	EMenuPlacement GetBranchSelectorPlacement() const;
 	FReply OnBranchSelectorClicked();
 	FReply OpenBranchSelector();
 	void OnBranchSelectorOpenChanged(bool bInIsOpen);
@@ -129,6 +133,8 @@ private:
 	FSlateColor GetBranchNameColor(const TSharedPtr<FLoreBranchExplorerBranchData>& InBranchData);
 
 	TSharedPtr<ILoreSourceControlBranchExplorerController> Controller;
+	/** Weak, as the panel holds the Branch Selector */
+	TWeakPtr<SWidget> Panel;
 	/** If true it is currently updating the tree view */
 	bool bIsUpdatingTreeView = false;
 

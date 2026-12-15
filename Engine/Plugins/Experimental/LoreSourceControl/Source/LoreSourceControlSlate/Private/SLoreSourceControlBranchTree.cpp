@@ -33,6 +33,12 @@
 // The Branch Explorer's namespace, which these strings' translations are keyed under
 #define LOCTEXT_NAMESPACE "SLoreSourceControlBranchExplorer"
 
+namespace BranchTreeDefs
+{
+	/** Wider than the field, which decides where the popup must align to stay in the panel */
+	constexpr float BranchSelectorPopupWidth = 280.f;
+}
+
 /** One of the actions a Branch Selector row's chevron opens */
 struct FLoreBranchAction
 {
@@ -132,7 +138,7 @@ public:
 			.Padding(0.f, 8.f)
 			[
 				SNew(SBox)
-				.WidthOverride(280.f)
+				.WidthOverride(180.f)
 				[
 					ActionList
 				]
@@ -229,6 +235,7 @@ private:
 void SLoreSourceControlBranchTree::Construct(const FArguments& InArgs)
 {
 	Controller = InArgs._Controller;
+	Panel = InArgs._Panel;
 
 	// Like a menu, hovering a row highlights it as the selection does
 	const FSlateColorBrush SelectBrush(FStyleColors::Select);
@@ -374,7 +381,7 @@ TSharedRef<SWidget> SLoreSourceControlBranchTree::MakeBranchSelector()
 	const FComboButtonStyle& ComboButtonStyle = FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("ComboButton");
 
 	return SAssignNew(BranchSelector, SMenuAnchor)
-		.Placement(MenuPlacement_ComboBox)
+		.Placement(this, &SLoreSourceControlBranchTree::GetBranchSelectorPlacement)
 		.OnMenuOpenChanged(this, &SLoreSourceControlBranchTree::OnBranchSelectorOpenChanged)
 		.MenuContent(
 			SNew(SLoreKeyCharHandler)
@@ -385,7 +392,7 @@ TSharedRef<SWidget> SLoreSourceControlBranchTree::MakeBranchSelector()
 				.Padding(0.f, 8.f)
 				[
 					SNew(SBox)
-					.WidthOverride(280.f)
+					.WidthOverride(BranchTreeDefs::BranchSelectorPopupWidth)
 					.MaxDesiredHeight(448.f)
 					[
 						SNew(SVerticalBox)
@@ -399,7 +406,7 @@ TSharedRef<SWidget> SLoreSourceControlBranchTree::MakeBranchSelector()
 							.VAlign(VAlign_Center)
 							[
 								SAssignNew(BranchSearchBox, SSearchBox)
-								.HintText(LOCTEXT("BranchSelector_SearchHint", "Start typing to search"))
+								.HintText(LOCTEXT("BranchSelector_SearchHint", "Search"))
 								// Typing on a row hands its character over, which a selection would have the next one replace
 								.SelectAllTextWhenFocused(false)
 								.DelayChangeNotificationsWhileTyping(false)
@@ -559,6 +566,19 @@ FText SLoreSourceControlBranchTree::GetViewedBranchLabel()
 	return ViewedBranch->bDeletedRemote
 		? FText::Format(LOCTEXT("ArchivedBranchLabel", "[Archived] {0}"), GetBranchDisplayName(ViewedBranch))
 		: GetBranchDisplayName(ViewedBranch);
+}
+
+EMenuPlacement SLoreSourceControlBranchTree::GetBranchSelectorPlacement() const
+{
+	const TSharedPtr<SWidget> PinnedPanel = Panel.Pin();
+	if (!PinnedPanel.IsValid())
+	{
+		return MenuPlacement_ComboBox;
+	}
+
+	const float PopupRight = BranchSelector->GetTickSpaceGeometry().LocalToAbsolute(FVector2f(BranchTreeDefs::BranchSelectorPopupWidth, 0.f)).X;
+	const float PanelRight = PinnedPanel->GetTickSpaceGeometry().GetLayoutBoundingRect().Right;
+	return PopupRight > PanelRight ? MenuPlacement_ComboBoxRight : MenuPlacement_ComboBox;
 }
 
 FReply SLoreSourceControlBranchTree::OnBranchSelectorClicked()
@@ -1120,13 +1140,13 @@ TSharedPtr<SLoreBranchActionsMenu> SLoreSourceControlBranchTree::OpenBranchActio
 		.Actions(MakeBranchActions(InBranch.ToSharedRef()))
 		.OnBack(this, &SLoreSourceControlBranchTree::OnBranchActionsBack);
 
-	// A submenu opens past the anchor's right edge, or flips to end before its left one, so the anchor spans the popup plus the gap
+	// A submenu opens past the anchor's right edge, or flips to end before its left one, so an anchor inset by the 1px menu border lays the two borders over each other
 	const FGeometry& PopupGeometry = BranchSelectorPopup->GetTickSpaceGeometry();
 	const FSlateRect PopupRect = PopupGeometry.GetLayoutBoundingRect();
 	const FSlateRect RowRect = RowWidget->GetTickSpaceGeometry().GetLayoutBoundingRect();
-	const float Gap = 3.f * PopupGeometry.Scale;
-	const FVector2f AnchorPosition(PopupRect.Left - Gap, RowRect.Top);
-	const FVector2f AnchorSize(PopupRect.Right - PopupRect.Left + 2.f * Gap, RowRect.Bottom - RowRect.Top);
+	const float BorderWidth = PopupGeometry.Scale;
+	const FVector2f AnchorPosition(PopupRect.Left + BorderWidth, RowRect.Top);
+	const FVector2f AnchorSize(PopupRect.Right - PopupRect.Left - 2.f * BorderWidth, RowRect.Bottom - RowRect.Top);
 
 	const TSharedPtr<IMenu> Menu = FSlateApplication::Get().PushMenu(RowWidget, RowPath, Content, AnchorPosition,
 		FPopupTransitionEffect(FPopupTransitionEffect::SubMenu), /*bFocusImmediately*/ false, AnchorSize);

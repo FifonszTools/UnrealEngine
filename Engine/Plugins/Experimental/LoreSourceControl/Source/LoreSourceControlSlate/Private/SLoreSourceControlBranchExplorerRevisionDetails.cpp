@@ -53,6 +53,9 @@ namespace BranchExplorerRevisionDetailsDefs
 	const FName ColumnID_Asset("Asset");
 	const FName ColumnID_State("State");
 
+	/** Shared by the header and the file rows, which draw their own State cell */
+	constexpr float StateColumnWidth = 52.f;
+
 	/** Rows paint their own background, inset from the panel edges */
 	const FTableRowStyle& GetPlainRowStyle()
 	{
@@ -143,7 +146,7 @@ public:
 					.AutoWidth()
 					[
 						SNew(SBox)
-						.WidthOverride(98.f)
+						.WidthOverride(BranchExplorerRevisionDetailsDefs::StateColumnWidth)
 						.HAlign(HAlign_Center)
 						.VAlign(VAlign_Center)
 						[
@@ -1049,7 +1052,7 @@ TSharedRef<SWidget> SLoreSourceControlBranchExplorerRevisionDetails::MakeAssetTo
 						[
 							SAssignNew(SearchBox, SSearchBox)
 							.InitialText(SearchText)
-							.HintText(LOCTEXT("Search_Hint", "Start typing to search"))
+							.HintText(LOCTEXT("Search_Hint", "Search"))
 							.OnTextChanged(this, &SLoreSourceControlBranchExplorerRevisionDetails::OnSearchTextChanged)
 							.OnKeyDownHandler(this, &SLoreSourceControlBranchExplorerRevisionDetails::OnSearchKeyDown)
 						]
@@ -1112,7 +1115,7 @@ TSharedRef<SWidget> SLoreSourceControlBranchExplorerRevisionDetails::MakeAssetCo
 		.FillWidth(1.f)
 		+ SHeaderRow::Column(BranchExplorerRevisionDetailsDefs::ColumnID_State)
 		.DefaultLabel(LOCTEXT("ColumnLabel_State", "State"))
-		.FixedWidth(98.f)
+		.FixedWidth(BranchExplorerRevisionDetailsDefs::StateColumnWidth)
 		.HAlignHeader(HAlign_Center);
 }
 
