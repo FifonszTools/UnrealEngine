@@ -128,7 +128,7 @@ class FMobileDirectionalLightFunctionPS : public FMaterialShader
 	class FEnableSkyLight				: SHADER_PERMUTATION_BOOL("ENABLE_SKY_LIGHT");
 	class FEnableScreenSpaceShadowMask  : SHADER_PERMUTATION_BOOL("ENABLE_SHADOWMASKTEXTURE");
 	class FEnableCSM					: SHADER_PERMUTATION_BOOL("ENABLE_MOBILE_CSM");
-	class FShadowQuality				: SHADER_PERMUTATION_RANGE_INT("MOBILE_SHADOW_QUALITY", 1, 3); // not using Quality=0
+	class FShadowQuality				: SHADER_PERMUTATION_RANGE_INT("SHADOW_QUALITY", 2, 3); // 1x1, 3x3 and 5x5 PCF, see ManualPCF. Not using Quality=1, no filtering
 	class FEnableAmbientLightingVolume : SHADER_PERMUTATION_BOOL("ENABLE_AMBIENT_LIGHTING_VOLUME");   // Needed to fully remove the extra cost of ALV when non are present in the scene. This adds a few permutation for every light function materials.
 	class FLightFunctionAtlasDim		: SHADER_PERMUTATION_BOOL("MOBILE_USE_LIGHT_FUNCTION_ATLAS"); // Samples the light function atlas, only compiled for the default light function material.
 
@@ -173,7 +173,7 @@ class FMobileDirectionalLightFunctionPS : public FMaterialShader
 
 		if (PermutationVector.Get<FEnableCSM>() == false)
 		{
-			PermutationVector.Set<FShadowQuality>(1);
+			PermutationVector.Set<FShadowQuality>(2);
 		}
 
 		if (!MobileUsesGBufferCustomData(Platform))
@@ -242,7 +242,7 @@ class FMobileDirectionalLightFunctionPS : public FMaterialShader
 		PermutationVector.Set<FEnableSkyLight>(bEnableSkyLight);
 		PermutationVector.Set<FEnableScreenSpaceShadowMask>(bScreenSpaceShadowMask);
 		PermutationVector.Set<FEnableCSM>(ShadowQuality > 0);
-		PermutationVector.Set<FShadowQuality>(FMath::Clamp(ShadowQuality, 1, 3));
+		PermutationVector.Set<FShadowQuality>(FMath::Clamp(ShadowQuality, 2, 4));
 		PermutationVector.Set<FEnableAmbientLightingVolume>(bEnableALVs && ProjectSupportsAmbientLightingVolumes(ShaderPlatform));
 
 		// If Skylight is disabled, then Ambient Lighting Volume is disabled as well, since it is only used for Skylight.
@@ -311,8 +311,8 @@ public:
 	class FLightClipPlanesDim				: SHADER_PERMUTATION_BOOL("USE_LIGHT_CLIP_PLANES");
 	class FSimpleShadingDim					: SHADER_PERMUTATION_BOOL("MOBILE_LOCAL_LIGHT_SIMPLE_SHADING");
 	class FLightFunctionAtlasDim			: SHADER_PERMUTATION_BOOL("MOBILE_USE_LIGHT_FUNCTION_ATLAS"); // Samples the light function atlas, only compiled for the default light function material.
-	class FShadowHighQualityDim				: SHADER_PERMUTATION_BOOL("MOBILE_LOCAL_LIGHT_SHADOW_HIGH_QUALITY"); // Wider filter for shadows filtered in this shader, r.ShadowQuality 3 and above
-	using FPermutationDomain = TShaderPermutationDomain<FEnableShadingModelSupport, FRadialLightTypeDim, FIESProfileDim, FSupportRadialLightShadowDim, FCapsuleLightDim, FLightClipPlanesDim, FSimpleShadingDim, FLightFunctionAtlasDim, FShadowHighQualityDim>;
+	class FShadowQualityDim : SHADER_PERMUTATION_RANGE_INT("SHADOW_QUALITY", 2, 2); // Filter of shadows filtered in this shader, 3 at r.ShadowQuality 3 and above
+	using FPermutationDomain = TShaderPermutationDomain<FEnableShadingModelSupport, FRadialLightTypeDim, FIESProfileDim, FSupportRadialLightShadowDim, FCapsuleLightDim, FLightClipPlanesDim, FSimpleShadingDim, FLightFunctionAtlasDim, FShadowQualityDim>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT(FLightShaderParameters, Light)
@@ -378,7 +378,7 @@ public:
 		// The filter only exists for shadows filtered in this shader
 		if (!PermutationVector.Get<FSupportRadialLightShadowDim>() || GetMobileLocalLightShadowMethod(Platform) != EMobileLocalLightShadowMethod::Inline)
 		{
-			PermutationVector.Set<FShadowHighQualityDim>(false);
+			PermutationVector.Set<FShadowQualityDim>(2);
 		}
 
 		if (!MobileUsesGBufferCustomData(Platform))
@@ -1256,7 +1256,7 @@ static void CollectLocalLightDrawCommands(
 		PermutationVector.Set<FMobileRadialLightFunctionPS::FLightClipPlanesDim>(!PassParameters.Light.ClipAmountMax.IsZero() || !PassParameters.Light.ClipAmountMin.IsZero());
 		PermutationVector.Set<FMobileRadialLightFunctionPS::FSimpleShadingDim>(bSimplified);
 		PermutationVector.Set<FMobileRadialLightFunctionPS::FLightFunctionAtlasDim>(bUseLightFunctionAtlas);
-		PermutationVector.Set<FMobileRadialLightFunctionPS::FShadowHighQualityDim>(bHighQualityShadowFilter);
+		PermutationVector.Set<FMobileRadialLightFunctionPS::FShadowQualityDim>(bHighQualityShadowFilter ? 3 : 2);
 
 		FCachedLightMaterial LightMaterial;
 		GetLightMaterial(DefaultLightMaterial, LightFunctionMaterialProxy, PermutationVector.ToDimensionValueId(), LightMaterial, PixelShader[PassIndex]);
@@ -1545,7 +1545,7 @@ void FDeferredMobileLightMaterialPSOCollector::CollectPSOInitializersDirectional
 			PermutationVector.Set<FMobileDirectionalLightFunctionPS::FEnableSkyLight>(bEnableSkyLight);
 			PermutationVector.Set<FMobileDirectionalLightFunctionPS::FEnableScreenSpaceShadowMask>(bMobileUsesShadowMaskTexture);
 			PermutationVector.Set<FMobileDirectionalLightFunctionPS::FEnableCSM>(ShadowQuality > 0);
-			PermutationVector.Set<FMobileDirectionalLightFunctionPS::FShadowQuality>(FMath::Clamp(ShadowQuality, 1, 3));
+			PermutationVector.Set<FMobileDirectionalLightFunctionPS::FShadowQuality>(FMath::Clamp(ShadowQuality, 2, 4));
 			PermutationVector.Set<FMobileDirectionalLightFunctionPS::FEnableAmbientLightingVolume>(bEnableALVs);
 			PermutationVector.Set<FMobileDirectionalLightFunctionPS::FLightFunctionAtlasDim>(bLightFunctionAtlas);
 
@@ -1664,11 +1664,15 @@ void FDeferredMobileLightMaterialPSOCollector::CollectPSOInitializersDirectional
 			PSOInitializers.Add(MoveTemp(PSOPrecacheData));
 		};
 
+	// The filter in use, or the 3x3 one when shadows are currently disabled
+	const int32 CurrentShadowQuality = (int32)GetShadowQuality();
+	const int32 InlineShadowQuality = (CurrentShadowQuality > 0) ? CurrentShadowQuality : 3;
+
 	auto AddPSOInitializers = [&]()
 	{
 		// int32 PassIndex, bool bInlineReflectionAndSky, bool bOnlyDefaultLitInView, int32 ShadowQuality, bool bHasBoxSphere, bool bEnableALVs
-		AddPSOInitializer(0, true,	false,	3, true,	false);
-		AddPSOInitializer(1, true,	false,	3, true,	false);
+		AddPSOInitializer(0, true,	false,	InlineShadowQuality, true,	false);
+		AddPSOInitializer(1, true,	false,	InlineShadowQuality, true,	false);
 		AddPSOInitializer(0, false,	true,	0, false,	false);
 		AddPSOInitializer(0, true,	false,	0, false,	false);
 		AddPSOInitializer(1, true,	false,	0, false,	false);
@@ -1679,8 +1683,8 @@ void FDeferredMobileLightMaterialPSOCollector::CollectPSOInitializersDirectional
 		if (ProjectSupportsAmbientLightingVolumes(ShaderPlatform))
 		{
 			// Same as above but only when bInlineReflectionAndSky is true.
-			AddPSOInitializer(0, true,	false,	3, true,	true);
-			AddPSOInitializer(1, true,	false,	3, true,	true);
+			AddPSOInitializer(0, true,	false,	InlineShadowQuality, true,	true);
+			AddPSOInitializer(1, true,	false,	InlineShadowQuality, true,	true);
 			AddPSOInitializer(0, true,	false,	0, false,	true);
 			AddPSOInitializer(1, true,	false,	0, false,	true);
 			AddPSOInitializer(0, true,	true,	0, false,	true);
@@ -1733,7 +1737,7 @@ void FDeferredMobileLightMaterialPSOCollector::CollectPSOInitializersLocal(
 			PermutationVector.Set<FMobileRadialLightFunctionPS::FLightClipPlanesDim>(bClipPlanes);
 			PermutationVector.Set<FMobileRadialLightFunctionPS::FSimpleShadingDim>(bSimpleShading);
 			PermutationVector.Set<FMobileRadialLightFunctionPS::FLightFunctionAtlasDim>(bLightFunctionAtlas && !bSimpleShading);
-			PermutationVector.Set<FMobileRadialLightFunctionPS::FShadowHighQualityDim>(bHighQualityShadowFilter && bShouldCastShadow);
+			PermutationVector.Set<FMobileRadialLightFunctionPS::FShadowQualityDim>((bHighQualityShadowFilter && bShouldCastShadow) ? 3 : 2);
 			FMaterialShaderTypes ShaderTypesToGet;
 			ShaderTypesToGet.AddShaderType<FMobileRadialLightFunctionPS>(PermutationVector.ToDimensionValueId());
 

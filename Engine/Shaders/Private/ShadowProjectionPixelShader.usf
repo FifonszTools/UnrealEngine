@@ -84,9 +84,9 @@ float4 ModulatedShadowColor;
 float4 ShadowTileOffsetAndSize;
 
 #if USE_HARDWARE_PCF
-	// Keep the opt-in scoped to replacing the existing mobile 3x3 projection filter
-	#if !SHADING_PATH_MOBILE || MOBILE_SHADOW_QUALITY != 2
-		#error Hardware PCF replacement requires the existing mobile 3x3 projection filter.
+	// Keep the opt-in scoped to replacing the mobile 3x3 projection filter
+	#if !SHADING_PATH_MOBILE || SHADOW_QUALITY != 3
+		#error Hardware PCF replacement requires the mobile 3x3 projection filter.
 	#endif
 	SamplerComparisonState ShadowDepthComparisonSampler;
 #endif
@@ -261,8 +261,6 @@ void Main(
 		Settings.ProjectionDepthBiasParameters = 0;
 #if USE_HARDWARE_PCF
 		Shadow = HardwarePCF3x3(ShadowPosition.xy, Settings, ShadowDepthComparisonSampler);
-#elif SHADING_PATH_MOBILE
-		Shadow = MobileShadowPCF(ShadowPosition.xy, Settings);
 #else
 		Shadow = ManualPCF(ShadowPosition.xy, Settings);
 #endif

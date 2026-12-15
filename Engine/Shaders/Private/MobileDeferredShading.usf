@@ -93,19 +93,8 @@
 #define MOBILE_LOCAL_LIGHT_SHADOW_MASK 0
 #endif
 
-// Wider shadow filter, r.ShadowQuality 3 and above
-#ifndef MOBILE_LOCAL_LIGHT_SHADOW_HIGH_QUALITY
-#define MOBILE_LOCAL_LIGHT_SHADOW_HIGH_QUALITY 0
-#endif
-
-
+// Local light shadows filtered in this shader use SHADOW_QUALITY 2 or 3: 1x1 or 3x3 PCF for spot lights, 1 or 5 comparison taps for point lights
 #if SUPPORT_POINTLIGHTS_SHADOW && !MOBILE_LOCAL_LIGHT_SHADOW_MASK
-// Number of comparison taps taken by CubemapHardwarePCF: 5 or 1
-#if MOBILE_LOCAL_LIGHT_SHADOW_HIGH_QUALITY
-#define SHADOW_QUALITY 3
-#else
-#define SHADOW_QUALITY 2
-#endif
 #define NO_TRANSLUCENCY_AVAILABLE
 #include "ShadowProjectionCommon.ush"
 // x: DepthBias, y: SlopeDepthBias, z: MaxSlopeDepthBias
@@ -636,7 +625,7 @@ void MobileRadialLightPS(
 		Settings.SceneDepth = LightSpacePixelDepthForOpaque;
 		Settings.TransitionScale = SpotLightSoftTransitionScale * lerp(SpotLightReceiverDepthBias, 1.0, NoL);
 
-		Shadow = MobileShadowPCF(ShadowUVs, Settings);
+		Shadow = ManualPCF(ShadowUVs, Settings);
 		Shadow = saturate((Shadow - 0.5) * SpotLightShadowSharpen + 0.5f);
 		Shadow = lerp(1.0f, Square(Shadow), SpotLightFadeFraction);
 	}

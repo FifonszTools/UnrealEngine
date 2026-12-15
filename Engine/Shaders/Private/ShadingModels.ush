@@ -24,10 +24,6 @@
 #if SHADING_PATH_MOBILE
 #include "MobileGGX.ush"
 
-#ifndef MOBILE_SHADOW_QUALITY
-#define MOBILE_SHADOW_QUALITY 2
-#endif
-
 //It's always 0 in mobile deferred lighting shaders
 #ifndef FULLY_ROUGH
 #define FULLY_ROUGH 0

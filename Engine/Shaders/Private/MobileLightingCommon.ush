@@ -7,6 +7,11 @@
 #define SUPPORT_CONTACT_SHADOWS 0
 #endif
 
+// Shadow filter of shaders that do not select one: 3x3 PCF, see ManualPCF
+#ifndef SHADOW_QUALITY
+#define SHADOW_QUALITY 3
+#endif
+
 #include "ShadingModels.ush"
 #include "ReflectionEnvironmentShared.ush"
 #include "PlanarReflectionShared.ush"
@@ -114,23 +119,6 @@ bool IsCSMEnabled()
 #endif
 }
 
-half MobileShadowPCF(float2 ShadowUVs, FPCFSamplerSettings Settings)
-{
-#if MOBILE_SHADOW_QUALITY == 0
-	half ShadowMap = ManualNoFiltering(ShadowUVs, Settings);
-#elif MOBILE_SHADOW_QUALITY == 1
-	half ShadowMap = Manual1x1PCF(ShadowUVs, Settings);
-#elif MOBILE_SHADOW_QUALITY == 2
-	half ShadowMap = Manual3x3PCF(ShadowUVs, Settings);
-#elif MOBILE_SHADOW_QUALITY == 3
-	half ShadowMap = Manual5x5PCF(ShadowUVs, Settings);
-#else
-	#error Unsupported MOBILE_SHADOW_QUALITY value.
-#endif
-
-return ShadowMap;
-}
-
 // Add fading CSM plane:
 #define FADE_CSM 1
 
@@ -197,7 +185,7 @@ half MobileDirectionalLightCSM(float2 ScreenPosition, float SceneDepth, inout fl
 			float LightSpacePixelDepthForOpaque = min(ShadowZ, 0.99999f);
 			Settings.SceneDepth = LightSpacePixelDepthForOpaque;
 
-			ShadowMap = MobileShadowPCF(ShadowPosition.xy, Settings);
+			ShadowMap = ManualPCF(ShadowPosition.xy, Settings);
 
 		#if FADE_CSM
 			float Fade = saturate(SceneDepth * MobileDirectionalLight.DirectionalLightDistanceFadeMADAndSpecularScale.x + MobileDirectionalLight.DirectionalLightDistanceFadeMADAndSpecularScale.y);

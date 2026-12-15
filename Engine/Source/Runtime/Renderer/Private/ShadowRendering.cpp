@@ -634,14 +634,14 @@ static bool SupportsHardwarePCFShadowProjection(EShaderPlatform Platform)
 }
 
 template<bool bUseFadePlane>
-class THardwarePCFShadowProjectionPS : public TShadowProjectionPS<2, bUseFadePlane>
+class THardwarePCFShadowProjectionPS : public TShadowProjectionPS<3, bUseFadePlane>
 {
 	DECLARE_SHADER_TYPE(THardwarePCFShadowProjectionPS, Global);
 
 public:
 	THardwarePCFShadowProjectionPS() = default;
 	THardwarePCFShadowProjectionPS(const ShaderMetaType::CompiledShaderInitializerType& Initializer)
-		: TShadowProjectionPS<2, bUseFadePlane>(Initializer)
+		: TShadowProjectionPS<3, bUseFadePlane>(Initializer)
 	{
 		ShadowComparisonSampler.Bind(Initializer.ParameterMap, TEXT("ShadowDepthComparisonSampler"));
 	}
@@ -653,7 +653,7 @@ public:
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
 	{
-		TShadowProjectionPS<2, bUseFadePlane>::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+		TShadowProjectionPS<3, bUseFadePlane>::ModifyCompilationEnvironment(Parameters, OutEnvironment);
 		OutEnvironment.SetDefine(TEXT("USE_HARDWARE_PCF"), 1);
 	}
 
@@ -664,7 +664,7 @@ public:
 		const FProjectedShadowInfo* ShadowInfo,
 		bool bUseLightFunctionAtlas)
 	{
-		TShadowProjectionPS<2, bUseFadePlane>::SetParameters(BatchedParameters, ViewIndex, View, ShadowInfo, bUseLightFunctionAtlas);
+		TShadowProjectionPS<3, bUseFadePlane>::SetParameters(BatchedParameters, ViewIndex, View, ShadowInfo, bUseLightFunctionAtlas);
 		SetSamplerParameter(BatchedParameters, ShadowComparisonSampler,
 			TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp, 0, 0, 0, SCF_Less>::GetRHI());
 	}
@@ -737,7 +737,7 @@ static void BindShadowProjectionShaders(int32 Quality, FRHICommandList& RHICmdLi
 			else
 				BindShaderShaders<FShadowProjectionNoTransformVS, TDirectionalPercentageCloserShadowProjectionPS<5, false> >(RHICmdList, GraphicsPSOInit, ViewIndex, View, ShadowInfo, StencilRef);
 		}
-		else if (CVarShadowProjectionUseHardwarePCF3x3.GetValueOnRenderThread() && SupportsHardwarePCFShadowProjection(View.GetShaderPlatform()) && !ShadowInfo->bTransmission)
+		else if (Quality == 3 && CVarShadowProjectionUseHardwarePCF3x3.GetValueOnRenderThread() && SupportsHardwarePCFShadowProjection(View.GetShaderPlatform()) && !ShadowInfo->bTransmission)
 		{
 			if (ShadowInfo->CascadeSettings.FadePlaneLength > 0)
 			{
