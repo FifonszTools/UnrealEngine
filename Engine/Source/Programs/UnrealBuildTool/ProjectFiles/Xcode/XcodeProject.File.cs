@@ -194,6 +194,7 @@ namespace UnrealBuildTool.XcodeProjectXcconfig
 		internal Dictionary<XcodeSourceFile, Dictionary<UnrealTargetPlatform, FileReference>> _buildableFilesToResponseFile = [];
 		internal List<Tuple<XcodeSourceFile, string>> _buildableResourceFiles = [];
 		internal List<XcodeSourceFile> _allFiles = [];
+		private readonly Dictionary<string, XcodeFileGroup> _groupsByAbsolutePath = [];
 
 		private readonly List<ManualFileReference> _manualFiles = [];
 		private readonly Dictionary<string, string> _guidsForGroups = [];
@@ -239,32 +240,13 @@ namespace UnrealBuildTool.XcodeProjectXcconfig
 
 				if (IsSourceCode(fileExtension))
 				{
-					DirectoryReference? sourceDir = file.Reference.Directory;
 					int buildFileOffset = 0;
 					if (sourceToBuildFileMap != null)
 					{
-						if (!sourceToBuildFileMap.TryGetValue(sourceDir, out buildFileOffset))
-						{
-							while (sourceDir != null && !DirectoryReference.EnumerateFiles(sourceDir, "*.Build.cs").Any())
-							{
-								sourceDir = sourceDir.ParentDirectory!;
-							}
-
-							// if we didn't find a 
-							if (sourceDir != null)
-							{
-								buildFileOffset = sourceDir.FullName.Length;
-							}
-							else
-							{
-								// mark that we don't want to index this file, if we didn;t find a Build.cs file
-								buildFileOffset = -1;
-							}
-							sourceToBuildFileMap[file.Reference.Directory] = buildFileOffset;
-						}
+						buildFileOffset = GetBuildFileOffset(file.Reference.Directory, sourceToBuildFileMap, HasBuildFile);
 					}
 
-					if (buildFileOffset != -1)
+					if (buildFileOffset != NoBuildFileOffset)
 					{
 						// first find the build.cs file 
 						// look if it contains any of the excluded names, and is so, don't include it
@@ -571,6 +553,52 @@ namespace UnrealBuildTool.XcodeProjectXcconfig
 		}
 
 		/// <summary>
+		/// The build file offset of a directory that has no *.Build.cs file in it or above it
+		/// </summary>
+		internal const int NoBuildFileOffset = -1;
+
+		/// <summary>
+		/// Gets the length of the full name of the nearest directory at or above a directory that holds a *.Build.cs file
+		/// </summary>
+		/// <param name="directory">The directory of a source file</param>
+		/// <param name="directoryToOffset">The offsets of the directories that earlier walks visited</param>
+		/// <param name="hasBuildFile">Returns whether a directory holds a *.Build.cs file</param>
+		/// <returns>The length, or NoBuildFileOffset when no directory up to the root holds one</returns>
+		internal static int GetBuildFileOffset(DirectoryReference directory, Dictionary<DirectoryReference, int> directoryToOffset, Func<DirectoryReference, bool> hasBuildFile)
+		{
+			List<DirectoryReference> visited = [];
+			int offset = NoBuildFileOffset;
+			for (DirectoryReference? current = directory; current != null; current = current.ParentDirectory)
+			{
+				if (directoryToOffset.TryGetValue(current, out int knownOffset))
+				{
+					offset = knownOffset;
+					break;
+				}
+
+				visited.Add(current);
+				if (hasBuildFile(current))
+				{
+					offset = current.FullName.Length;
+					break;
+				}
+			}
+
+			foreach (DirectoryReference visitedDirectory in visited)
+			{
+				directoryToOffset[visitedDirectory] = offset;
+			}
+			return offset;
+		}
+
+		/// <summary>
+		/// Returns whether a directory holds a *.Build.cs file
+		/// </summary>
+		/// <param name="directory">The directory</param>
+		/// <returns>True if the directory holds at least one *.Build.cs file</returns>
+		private static bool HasBuildFile(DirectoryReference directory) => DirectoryReference.EnumerateFiles(directory, "*.Build.cs").Any();
+
+		/// <summary>
 		/// Cache the folders excluded by Mac
 		/// </summary>
 		static readonly string[] s_excludedFolders = PlatformExports.GetExcludedFolderNames(UnrealTargetPlatform.Mac);
@@ -582,6 +610,11 @@ namespace UnrealBuildTool.XcodeProjectXcconfig
 		internal XcodeFileGroup? FindGroupByAbsolutePath(DirectoryReference directoryPath)
 		{
 			string absolutePath = directoryPath.FullName;
+			if (_groupsByAbsolutePath.TryGetValue(absolutePath, out XcodeFileGroup? knownGroup))
+			{
+				return knownGroup;
+			}
+
 			string[] parts = absolutePath.Split(Path.DirectorySeparatorChar);
 			string currentPath = "/";
 			Dictionary<string, XcodeFileGroup> currentSubGroups = _groups;
@@ -620,6 +653,7 @@ namespace UnrealBuildTool.XcodeProjectXcconfig
 
 				if (currentPath == absolutePath)
 				{
+					_groupsByAbsolutePath.Add(absolutePath, currentGroup);
 					return currentGroup;
 				}
 

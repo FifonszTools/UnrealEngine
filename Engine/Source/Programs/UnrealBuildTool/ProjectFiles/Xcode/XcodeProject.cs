@@ -137,6 +137,60 @@ namespace UnrealBuildTool.XcodeProjectXcconfig
 		}
 	}
 
+	/// <summary>
+	/// Finds the batch of a source file among the batches of one platform: the first batch whose module contains the file
+	/// </summary>
+	class UnrealBatchedFilesLookup
+	{
+		private readonly List<UnrealBatchedFiles> _batches;
+		private readonly Dictionary<DirectoryReference, int> _directoryToFirstBatchIndex = [];
+		private readonly Dictionary<DirectoryReference, int> _sourceDirectoryToBatchIndex = [];
+
+		/// <summary>
+		/// Creates the lookup of the batches of one platform
+		/// </summary>
+		/// <param name="batches">The batches in their order</param>
+		public UnrealBatchedFilesLookup(List<UnrealBatchedFiles> batches)
+		{
+			_batches = batches;
+			for (int index = 0; index < batches.Count; index++)
+			{
+				UEBuildModuleCPP module = batches[index].Module;
+				foreach (DirectoryItem moduleDirectory in module.ModuleDirectories)
+				{
+					_directoryToFirstBatchIndex.TryAdd(moduleDirectory.Location, index);
+				}
+				if (module.GeneratedCodeDirectory != null)
+				{
+					_directoryToFirstBatchIndex.TryAdd(module.GeneratedCodeDirectory, index);
+				}
+			}
+		}
+
+		/// <summary>
+		/// Finds the batch of a file
+		/// </summary>
+		/// <param name="file">The file</param>
+		/// <returns>The first batch whose module contains the file, or null</returns>
+		public UnrealBatchedFiles? Find(FileReference file)
+		{
+			DirectoryReference directory = file.Directory;
+			if (!_sourceDirectoryToBatchIndex.TryGetValue(directory, out int batchIndex))
+			{
+				batchIndex = -1;
+				for (DirectoryReference? current = directory; current != null; current = current.ParentDirectory)
+				{
+					if (_directoryToFirstBatchIndex.TryGetValue(current, out int index) && (batchIndex == -1 || index < batchIndex))
+					{
+						batchIndex = index;
+					}
+				}
+				_sourceDirectoryToBatchIndex.Add(directory, batchIndex);
+			}
+			return batchIndex == -1 ? null : _batches[batchIndex];
+		}
+	}
+
 	enum MetadataPlatform
 	{
 		MacEditor,
@@ -3339,9 +3393,10 @@ namespace UnrealBuildTool.XcodeProjectXcconfig
 			_sharedFileCollection.MainGroupGuid = XcodeFileCollection.GetRootGroupGuid(_sharedFileCollection._groups, UnrealData.XcodeProjectFileLocation);
 
 			// filter each file into the appropriate batch
+			List<(UnrealTargetPlatform Platform, UnrealBatchedFilesLookup Lookup)> batchLookups = [.. UnrealData.BatchedFiles.Select(x => (x.Key, new UnrealBatchedFilesLookup(x.Value)))];
 			foreach (XcodeSourceFile file in _sharedFileCollection._buildableFilesToResponseFile.Keys)
 			{
-				AddFileToBatch(file, _sharedFileCollection);
+				AddFileToBatch(file, _sharedFileCollection, batchLookups);
 			}
 
 			// write out the response files for each batch now that everything is done
@@ -3354,18 +3409,15 @@ namespace UnrealBuildTool.XcodeProjectXcconfig
 			}
 		}
 
-		private void AddFileToBatch(XcodeSourceFile file, XcodeFileCollection fileCollection)
+		private static void AddFileToBatch(XcodeSourceFile file, XcodeFileCollection fileCollection, List<(UnrealTargetPlatform Platform, UnrealBatchedFilesLookup Lookup)> batchLookups)
 		{
-			foreach (KeyValuePair<UnrealTargetPlatform, List<UnrealBatchedFiles>> pair in UnrealData.BatchedFiles)
+			foreach ((UnrealTargetPlatform platform, UnrealBatchedFilesLookup lookup) in batchLookups)
 			{
-				foreach (UnrealBatchedFiles batch in pair.Value)
+				UnrealBatchedFiles? batch = lookup.Find(file.Reference);
+				if (batch != null)
 				{
-					if (batch.Module.ContainsFile(file.Reference))
-					{
-						batch.Files.Add(file);
-						fileCollection._buildableFilesToResponseFile[file][pair.Key] = batch.ResponseFile;
-						break;
-					}
+					batch.Files.Add(file);
+					fileCollection._buildableFilesToResponseFile[file][platform] = batch.ResponseFile;
 				}
 			}
 		}
