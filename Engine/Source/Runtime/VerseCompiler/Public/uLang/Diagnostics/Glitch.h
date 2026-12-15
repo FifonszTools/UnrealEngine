@@ -250,7 +250,7 @@ enum class EDiagnosticSeverity : uint8_t
     v(3660, Error,   ErrSemantic_LogicWithoutExpression,            "An empty `logic{}` requires at least one expression. Use `true` or `false` directly, or place a failable expression inside the braces.") \
     v(3661, Error,   ErrSemantic_AccessSpecifierNotAllowedOnLocal,  "Function local data definition '%s' is not allowed to use access level attributes (e.g. <public>, <internal>)") \
     v(3662, Error,   ErrSemantic_PersistableClassDataMemberNotPersistable, "") \
-    v(3663, Error,   ErrSemantic_PersistableClassMustBeFinal,       "`persistable` class must be `final`.") \
+    v(3663, Error,   ErrSemantic_PersistableClassMustBeFinal,       "Error deprecated in 45.00. Non-`final` is now allowed.") \
     v(3664, Error,   ErrSemantic_PersistableClassMustNotBeUnique,   "`persistable` class must not be `unique`.") \
     v(3665, Error,   ErrSemantic_PersistableClassMustNotInherit,    "") \
     v(3666, Error,   ErrSemantic_ScopedUsingIdentAlreadyPresent,    "") \
@@ -294,6 +294,9 @@ enum class EDiagnosticSeverity : uint8_t
     v(3704, Error,   ErrSemantic_InvalidRootModuleScope,              "A package root module scope path must name a module.") \
     v(3705, Error,   ErrSemantic_RootModuleScopeMismatch,             "Packages sharing a root module must not specify different root module scopes.") \
     v(3706, Error,   ErrSemantic_OverrideCantChangeDeprecation,       "") \
+    v(3707, Error,   ErrSemantic_PersistableClassFieldNameCollision, "") \
+    v(3708, Error,   ErrSemantic_PersistableClassSuperclassInOtherPackage, "") \
+    v(3709, Error,   ErrSemantic_PersistableClassSubclassMustBePersistable, "") \
     /* Assembler errors */ \
     v(9000, Error,   ErrAssembler_Internal,                         "Assembler encountered an internal error") \
     v(9001, Error,   ErrAssembler_Unsupported,                      "Assembler cannot generate code because target architecture does not allow it") \

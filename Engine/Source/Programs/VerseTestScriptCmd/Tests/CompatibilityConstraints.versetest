@@ -2546,3 +2546,300 @@ assert_valid:
             class2<public> := class(class1):
                 Data1<public>:float
                 Method1<public>():float = 1.0
+
+# `persistable` class inheritance: the direct superclass of a published `persistable` class is frozen.
+# Unchanged hierarchy
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base) {}
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base) {}
+
+# Changing the superclass
+assert_semantic_error(3648):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            other<public> := class<persistable>(base) {}
+            derived<public> := class<persistable>(base) {}
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            other<public> := class<persistable>(base) {}
+            derived<public> := class<persistable>(other) {}
+
+# Changing the superclass (soft constraint)
+assert_semantic_error(2008):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceSoftCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            other<public> := class<persistable>(base) {}
+            derived<public> := class<persistable>(base) {}
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            other<public> := class<persistable>(base) {}
+            derived<public> := class<persistable>(other) {}
+
+# Removing the superclass
+assert_semantic_error(3648):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base) {}
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable> {}
+
+# Adding a superclass to a published root class
+assert_semantic_error(3648):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable> {}
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base) {}
+
+# Concrete to abstract
+assert_semantic_error(3648):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<abstract><persistable>:
+                A<public>:int = 0
+
+# Abstract to concrete
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<abstract><persistable>:
+                A<public>:int = 0
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+
+# Final to non-final
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<final><persistable>:
+                A<public>:int = 0
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+
+# Removing a published persistable subclass
+assert_semantic_error(3643):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base) {}
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+
+# A published persistable subclass must stay persistable: saves held by fields of its superclasses name it.
+assert_semantic_error(3648):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base) {}
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class {}
+
+# Same, soft constraint
+assert_semantic_error(2008):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceSoftCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base) {}
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class {}
+
+# Dropping only `persistable` from a published subclass
+assert_semantic_error(3709, 3648):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base) {}
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class(base) {}
+
+# A new override in a published persistable subclass can't narrow the inherited field's type: saved instances of the
+# subclass hold values of the published type.
+assert_semantic_error(3645):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base) {}
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base):
+                A<override>:type{_X:int where 0 <= _X, _X <= 10} = 0
+
+assert_semantic_error(2007):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceSoftCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base) {}
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base):
+                A<override>:type{_X:int where 0 <= _X, _X <= 10} = 0
+
+assert_semantic_error(3645):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            item<public> := class<persistable> {}
+            special_item<public> := class<persistable>(item) {}
+            holder<public> := class<persistable>:
+                X<public>:item = item{}
+            derived<public> := class<persistable>(holder) {}
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            item<public> := class<persistable> {}
+            special_item<public> := class<persistable>(item) {}
+            holder<public> := class<persistable>:
+                X<public>:item = item{}
+            derived<public> := class<persistable>(holder):
+                X<override>:special_item = special_item{}
+
+# A new override in a published persistable subclass may change the default.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base) {}
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base):
+                A<override>:int = 5
+
+# A subclass that hasn't been published may narrow an override of a published class's field.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base):
+                A<override>:type{_X:int where 0 <= _X, _X <= 10} = 0
+
+# A new override in a published middle class is checked there, which also covers the published leaf that inherits it.
+assert_semantic_error(3645):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            middle<public> := class<persistable>(base) {}
+            leaf<public> := class<persistable>(middle) {}
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            middle<public> := class<persistable>(base):
+                A<override>:type{_X:int where 0 <= _X, _X <= 10} = 0
+            leaf<public> := class<persistable>(middle) {}
+
+# A published override can't be narrowed further.
+assert_semantic_error(3645):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base):
+                A<override>:type{_X:int where 0 <= _X, _X <= 10} = 0
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base):
+                A<override>:type{_X:int where 0 <= _X, _X <= 5} = 0
+
+# Removing a published override is reported as a missing definition, though it only widens the field back.
+assert_semantic_error(3643):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base):
+                A<override>:int = 5
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base) {}
+
+# A published root persistable class may still drop `persistable`: only fields of its own type can hold it.
+assert_valid:
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<final><persistable>:
+                A<public>:int = 0
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<final>:
+                A<public>:int = 0
+
+# Moving a field from a subclass to its superclass
+assert_semantic_error(3643):
+    vpackage(P0,/Verse.org/VerseTests/Module, ?Role:=PersistenceCompatConstraint, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+            derived<public> := class<persistable>(base):
+                B<public>:int = 0
+    vpackage(P1,/Verse.org/VerseTests/Module, ?Role:=Source, ?Scope:=InternalUser):
+        snippet:
+            base<public> := class<persistable>:
+                A<public>:int = 0
+                B<public>:int = 0
+            derived<public> := class<persistable>(base) {}
