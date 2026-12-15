@@ -501,7 +501,10 @@ bool UMassRelationRoleDestruction::ConfigureRelationObserver(UE::Mass::FTypeHand
 						ObjectEntities.Reset();
 						RelationManager.GetRoleEntities(ObjectHandles, ObjectEntities);
 
-						RelationManager.CreateRelationInstances(InRegisteredTypeHandle, MakeArrayView(SubjectEntities), MakeArrayView(ObjectEntities));
+						if (SubjectEntities.Num() > 0 && ObjectEntities.Num() > 0)
+						{
+							RelationManager.CreateRelationInstances(InRegisteredTypeHandle, MakeArrayView(SubjectEntities), MakeArrayView(ObjectEntities));
+						}
 					}
 				}
 			};

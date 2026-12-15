@@ -544,6 +544,47 @@ TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::Policy::SpliceMultipl
 	CHECK(FirstLeafsParents[0] == GrandParentEntity);
 }
 
+#if DO_ENSURE
+TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::Policy::SpliceOneSidedEntity", "[Mass][Relation]")
+{
+	const FMassArchetypeHandle OriginalArchetype = IntsArchetype;
+
+	FRelationTypeTraits LocalRelationTraits = CreateRelationTypeDescription("TestRelationSpliceOneSided");
+	LocalRelationTraits.RoleTraits[static_cast<int32>(ERelationRole::Subject)].DestructionPolicy = ERemovalPolicy::Splice;
+	LocalRelationTraits.RoleTraits[static_cast<int32>(ERelationRole::Object)].DestructionPolicy = ERemovalPolicy::Splice;
+	const FTypeHandle LocalRelationTypeHandle = EntityManager->GetTypeManager().RegisterType(MoveTemp(LocalRelationTraits));
+
+	{
+		const FMassEntityHandle ParentEntity = EntityManager->CreateEntity(OriginalArchetype);
+		const FMassEntityHandle LeafEntity = EntityManager->CreateEntity(OriginalArchetype);
+		RelationshipManagerPtr->CreateRelationInstance(LocalRelationTypeHandle, LeafEntity, ParentEntity);
+
+		FReArmedEnsureScope EnsureScope;
+		EntityManager->DestroyEntity(LeafEntity);
+		EntityManager->FlushCommands();
+
+		INFO("Splicing out an entity with no subjects is not expected to raise an ensure");
+		CHECK(EnsureScope.GetCount() == 0);
+		INFO("The parent is expected to outlive its only child");
+		CHECK(EntityManager->IsEntityValid(ParentEntity));
+	}
+	{
+		const FMassEntityHandle RootEntity = EntityManager->CreateEntity(OriginalArchetype);
+		const FMassEntityHandle ChildEntity = EntityManager->CreateEntity(OriginalArchetype);
+		RelationshipManagerPtr->CreateRelationInstance(LocalRelationTypeHandle, ChildEntity, RootEntity);
+
+		FReArmedEnsureScope EnsureScope;
+		EntityManager->DestroyEntity(RootEntity);
+		EntityManager->FlushCommands();
+
+		INFO("Splicing out an entity with no objects is not expected to raise an ensure");
+		CHECK(EnsureScope.GetCount() == 0);
+		INFO("The child is expected to outlive its parent");
+		CHECK(EntityManager->IsEntityValid(ChildEntity));
+	}
+}
+#endif // DO_ENSURE
+
 TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::Policy::DestroyEverything", "[Mass][Relation]")
 {
 	const FMassArchetypeHandle OriginalArchetype = IntsArchetype;

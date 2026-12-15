@@ -7,6 +7,7 @@
 #include "Mass/EntityBuilder.h"
 #include "Mass/RelationManager.h"
 #include "MassEntityTestTypes.h"
+#include "Tests/EnsureScope.h"
 #include "UObject/ObjectHandleTracking.h"
 #include "UObject/UObjectArray.h"
 
@@ -526,6 +527,52 @@ namespace UE::Mass::Test::Relations
 		}
 	};
 	IMPLEMENT_AI_INSTANT_TEST(FSpliceMultipleChildren, "System.Mass.Relations.Policy.SpliceMultipleChildren");
+
+#if DO_ENSURE
+	struct FSpliceOneSidedEntity : FRelationTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			const FMassArchetypeHandle OriginalArchetype = IntsArchetype;
+
+			FRelationTypeTraits LocalRelationTraits = CreateRelationTypeDescription("TestRelationSpliceOneSided");
+			LocalRelationTraits.RoleTraits[static_cast<int32>(ERelationRole::Subject)].DestructionPolicy = ERemovalPolicy::Splice;
+			LocalRelationTraits.RoleTraits[static_cast<int32>(ERelationRole::Object)].DestructionPolicy = ERemovalPolicy::Splice;
+			const FTypeHandle LocalRelationTypeHandle = EntityManager->GetTypeManager().RegisterType(MoveTemp(LocalRelationTraits));
+
+			{
+				const FMassEntityHandle ParentEntity = EntityManager->CreateEntity(OriginalArchetype);
+				const FMassEntityHandle LeafEntity = EntityManager->CreateEntity(OriginalArchetype);
+				RelationshipManagerPtr->CreateRelationInstance(LocalRelationTypeHandle, LeafEntity, ParentEntity);
+
+				// an ensure site that already fired in this process stays silent until re-armed
+				ResetEnsureState();
+				FEnsureScope EnsureScope;
+				EntityManager->DestroyEntity(LeafEntity);
+				EntityManager->FlushCommands();
+
+				AITEST_EQUAL("Splicing out an entity with no subjects is not expected to raise an ensure", EnsureScope.GetCount(), 0);
+				AITEST_TRUE("The parent is expected to outlive its only child", EntityManager->IsEntityValid(ParentEntity));
+			}
+			{
+				const FMassEntityHandle RootEntity = EntityManager->CreateEntity(OriginalArchetype);
+				const FMassEntityHandle ChildEntity = EntityManager->CreateEntity(OriginalArchetype);
+				RelationshipManagerPtr->CreateRelationInstance(LocalRelationTypeHandle, ChildEntity, RootEntity);
+
+				ResetEnsureState();
+				FEnsureScope EnsureScope;
+				EntityManager->DestroyEntity(RootEntity);
+				EntityManager->FlushCommands();
+
+				AITEST_EQUAL("Splicing out an entity with no objects is not expected to raise an ensure", EnsureScope.GetCount(), 0);
+				AITEST_TRUE("The child is expected to outlive its parent", EntityManager->IsEntityValid(ChildEntity));
+			}
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FSpliceOneSidedEntity, "System.Mass.Relations.Policy.SpliceOneSidedEntity");
+#endif // DO_ENSURE
 
 	struct FDestroyEverythingPolicy : FRelationTestBase
 	{
