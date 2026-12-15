@@ -191,6 +191,7 @@ void UDynamicMeshElementSelectionMechanic::Shutdown()
 	Selectables.Reset();
 	VisibilityBufferCache.Reset();
 	GroupTopology.Reset();
+	GroupTopologyFactory.Reset();
 	HoverDeviceRay.Reset();
 	DragState.Reset();
 	bIsShutdown = true;
@@ -215,6 +216,7 @@ void UDynamicMeshElementSelectionMechanic::Initialize(UDynamicMesh* InMesh, UWor
 	Selectables.Reset();
 	VisibilityBufferCache.Reset();
 	GroupTopology.Reset();
+	GroupTopologyFactory.Reset();
 	HoverDeviceRay.Reset();
 	DragState.Reset();
 	ResetClickedElements();
@@ -264,6 +266,16 @@ void UDynamicMeshElementSelectionMechanic::NotifyMeshChanged(const FDynamicMeshC
 	{
 		MarkVisualizerDirty(EGeometrySelectionVisualizerDirtyFlags::Hover | EGeometrySelectionVisualizerDirtyFlags::MarqueePreview);
 	}
+}
+
+void UDynamicMeshElementSelectionMechanic::SetGroupTopologyFactory(TFunction<TPimplPtr<FGroupTopology>(const FDynamicMesh3&)> InFactory)
+{
+	GroupTopologyFactory = MoveTemp(InFactory);
+
+	// Rebuild everything derived from the polygroup topology
+	FDynamicMeshChangeInfo TopologyChangeInfo;
+	TopologyChangeInfo.Type = EDynamicMeshChangeType::GeneralEdit;
+	NotifyMeshChanged(TopologyChangeInfo);
 }
 
 void UDynamicMeshElementSelectionMechanic::HandleMeshChanged(UDynamicMesh* InMesh, FDynamicMeshChangeInfo InChangeInfo)
@@ -1120,8 +1132,15 @@ const FGroupTopology* UDynamicMeshElementSelectionMechanic::GetGroupTopology()
 			return nullptr;
 		}
 
-		constexpr bool bAutoBuild = true;
-		GroupTopology = MakePimpl<FGroupTopology>(TargetMesh->GetMeshPtr(), bAutoBuild);
+		if (GroupTopologyFactory)
+		{
+			GroupTopology = GroupTopologyFactory(*TargetMesh->GetMeshPtr());
+		}
+		else
+		{
+			constexpr bool bAutoBuild = true;
+			GroupTopology = MakePimpl<FGroupTopology>(TargetMesh->GetMeshPtr(), bAutoBuild);
+		}
 	}
 
 	return GroupTopology.Get();
