@@ -143,6 +143,10 @@ struct FMVVMViewConditionDescription
 	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
 	float MaxValue = 0.0f;
 
+	/* One entry per destination input pin; a split struct pin is listed by its sub-pins. */
+	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
+	TArray<FMVVMViewBindingSource> Arguments;
+
 	/* Errors of the condition from the last compile of the widget blueprint. */
 	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
 	TArray<FString> CompileErrors;
@@ -926,6 +930,56 @@ public:
 	*/
 	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
 	static bool SetViewConditionOperation(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewCondition* Condition, EMVVMConditionOperation Operation, float Value, float MaxValue = 0.0f);
+
+	/*
+	Sets a literal value on an input pin of a condition's destination function, then recompiles the WidgetBlueprint if the
+	edit changed it. A pin bound to a property path is refused; remove the path with ClearViewConditionArgumentPath first. If
+	the recompile fails the value is kept; use CompileWidgetBlueprint to read the errors. Only bool, int, float, name and
+	string pins take a literal; bind other pins with SetViewConditionArgumentPath. Not supported during PIE.
+
+	@param WidgetBlueprint - WidgetBlueprint to use
+	@param Condition - Condition to change, from ListViewConditions
+	@param ArgumentName - ArgumentName from ListViewConditions
+	@param Value - Literal value (e.g. "true", "42", "0.5"); empty resets the pin to its default
+	*/
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
+	static void SetViewConditionArgumentLiteral(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewCondition* Condition, const FString& ArgumentName, const FString& Value);
+
+	/*
+	Binds an input pin of a condition's destination function to a property path, so the destination is called with that
+	property's value, then recompiles the WidgetBlueprint. Object pins are set this way, e.g. PlayAnimation's InAnimation to
+	the name of one of the widget blueprint's animations, with Context omitted. Refused, keeping the pin's current value or
+	path, when the path's type doesn't fit the pin; if the pin held a literal, the refusal also turns the condition's other
+	pins whose saved path no longer connects into literals. Refused before any change when the pin's own saved path no longer
+	connects; remove it with ClearViewConditionArgumentPath first. Compile changed ViewModels first: a refusal can't restore a
+	current path that compiling them breaks. If the recompile fails the path is kept; use CompileWidgetBlueprint to read the
+	errors. Not supported during PIE.
+
+	@param WidgetBlueprint - WidgetBlueprint to use
+	@param Condition - Condition to change, from ListViewConditions
+	@param ArgumentName - ArgumentName from ListViewConditions. A member of a split struct pin is 'Pin_Member', e.g. Translation_X.
+	@param PropertyPath - Property to pass. Contains a dot '.' separated path to the field (path.subfield)
+	@param Context - Object that contains the property.
+		Can be the following:
+		- UWidget: property is from a widget in this widget blueprint's widgettree. The widget must be a variable of the widget
+		  blueprint (Is Variable, or used by another binding).
+		- UClass: property is from a widget blueprint's ViewModel
+		- Omitted or null: property is from the widget blueprint itself, as of its last compile
+	*/
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
+	static void SetViewConditionArgumentPath(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewCondition* Condition, const FString& ArgumentName, const FString& PropertyPath, UObject* Context = nullptr);
+
+	/*
+	Removes the property path bound to an input pin of a condition's destination function, including a saved path that no
+	longer connects, then recompiles the WidgetBlueprint. Raises if the pin has no path. If the recompile fails the edit is
+	kept; use CompileWidgetBlueprint to read the errors. Not supported during PIE.
+
+	@param WidgetBlueprint - WidgetBlueprint to use
+	@param Condition - Condition to change, from ListViewConditions
+	@param ArgumentName - ArgumentName from ListViewConditions
+	*/
+	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
+	static void ClearViewConditionArgumentPath(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewCondition* Condition, const FString& ArgumentName);
 
 	/*
 	Removes a condition from the WidgetBlueprint's View. Not supported during PIE.

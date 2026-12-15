@@ -3857,7 +3857,7 @@ BEGIN_DEFINE_SPEC(FMVVMTest_Conditions,
 	int32 TestCounter = 0;
 	bool bAllowConditionBindingBefore = true;
 	TUniquePtr<UE::ToolsetRegistry::FToolCallExceptionHandler> Handler;
-	// Img (the root widget) and the variables bFlag (bool) and Label (string), compiled.
+	// Img (the root widget) and the variables bFlag (bool), Label (string) and Alpha (float), compiled.
 	UWidgetBlueprint* WidgetBlueprint = nullptr;
 	UWidget* Img = nullptr;
 
@@ -3869,6 +3869,22 @@ BEGIN_DEFINE_SPEC(FMVVMTest_Conditions,
 			Condition = UMVVMToolset::AddViewCondition(WidgetBlueprint, TEXT("bFlag"), TEXT("SetOpacity"), EMVVMConditionOperation::Equal, 1.0f, nullptr, Img);
 		});
 		return Condition;
+	}
+
+	// The argument ListViewConditions reports for the pin ArgumentName of Condition, if any.
+	TOptional<FMVVMViewBindingSource> FindConditionArgument(const UMVVMBlueprintViewCondition* Condition, const FString& ArgumentName)
+	{
+		for (const FMVVMViewConditionDescription& ConditionDescription : UMVVMToolset::ListViewConditions(WidgetBlueprint))
+		{
+			if (ConditionDescription.Condition == Condition)
+			{
+				if (const FMVVMViewBindingSource* Source = ConditionDescription.Arguments.FindByPredicate([&ArgumentName](const FMVVMViewBindingSource& Other) { return Other.ArgumentName == ArgumentName; }))
+				{
+					return *Source;
+				}
+			}
+		}
+		return {};
 	}
 END_DEFINE_SPEC(FMVVMTest_Conditions)
 
@@ -3905,6 +3921,10 @@ void FMVVMTest_Conditions::Define()
 		FEdGraphPinType StringType;
 		StringType.PinCategory = UEdGraphSchema_K2::PC_String;
 		FBlueprintEditorUtils::AddMemberVariable(WidgetBlueprint, TEXT("Label"), StringType);
+		FEdGraphPinType FloatType;
+		FloatType.PinCategory = UEdGraphSchema_K2::PC_Real;
+		FloatType.PinSubCategory = UEdGraphSchema_K2::PC_Float;
+		FBlueprintEditorUtils::AddMemberVariable(WidgetBlueprint, TEXT("Alpha"), FloatType);
 		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
 	});
 
@@ -4035,6 +4055,200 @@ void FMVVMTest_Conditions::Define()
 			UMVVMToolset::RemoveViewCondition(WidgetBlueprint, Condition);
 		});
 		TestTrue(TEXT("Remove error"), Handler->GetException().Contains(TEXT("is not in the MVVM View")));
+	});
+
+	It("SetViewConditionArgumentLiteral sets a literal that ListViewConditions reads back, undone in one step", [this]()
+	{
+		if (!TestNotNull(TEXT("WidgetBlueprint valid"), WidgetBlueprint))
+		{
+			return;
+		}
+
+		UMVVMBlueprintViewCondition* Condition = AddFlagCondition();
+		const TOptional<FMVVMViewBindingSource> Before = FindConditionArgument(Condition, TEXT("InOpacity"));
+		if (!TestTrue(TEXT("InOpacity listed before the set"), Before.IsSet()))
+		{
+			return;
+		}
+
+		Handler->CaptureErrorsIn([&]()
+		{
+			UMVVMToolset::SetViewConditionArgumentLiteral(WidgetBlueprint, Condition, TEXT("InOpacity"), TEXT("0.5"));
+		});
+		TestEqual(TEXT("Set raised no error"), Handler->GetException(), FString());
+
+		const TOptional<FMVVMViewBindingSource> After = FindConditionArgument(Condition, TEXT("InOpacity"));
+		if (TestTrue(TEXT("InOpacity listed after the set"), After.IsSet()))
+		{
+			TestTrue(TEXT("InOpacity is a literal"), After->bIsLiteralValue);
+			TestEqual(FString::Printf(TEXT("InOpacity read-back '%s'"), *After->Path), FCString::Atof(*After->Path), 0.5f);
+		}
+		TestTrue(TEXT("Widget blueprint compiles"), WidgetBlueprint->Status != BS_Error);
+
+		GEditor->UndoTransaction();
+		const TOptional<FMVVMViewBindingSource> Undone = FindConditionArgument(Condition, TEXT("InOpacity"));
+		if (TestTrue(TEXT("InOpacity listed after undo"), Undone.IsSet()))
+		{
+			TestEqual(TEXT("Undo restored the previous value"), Undone->Path, Before->Path);
+		}
+	});
+
+	It("SetViewConditionArgumentPath binds PlayAnimation's InAnimation to a widget animation, undone in one step", [this]()
+	{
+		if (!TestNotNull(TEXT("WidgetBlueprint valid"), WidgetBlueprint))
+		{
+			return;
+		}
+
+		UWidgetBlueprintEditorSubsystem* WidgetSubsystem = GEditor->GetEditorSubsystem<UWidgetBlueprintEditorSubsystem>();
+		if (!TestNotNull(TEXT("Animation created"), WidgetSubsystem->CreateWidgetAnimation(WidgetBlueprint, TEXT("FadeIn")).Animation.Get()))
+		{
+			return;
+		}
+		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
+
+		UMVVMBlueprintViewCondition* Condition = nullptr;
+		Handler->CaptureErrorsIn([&]()
+		{
+			Condition = UMVVMToolset::AddViewCondition(WidgetBlueprint, TEXT("bFlag"), TEXT("PlayAnimation"), EMVVMConditionOperation::Equal, 1.0f);
+		});
+		if (!TestNotNull(TEXT("PlayAnimation condition added"), Condition))
+		{
+			return;
+		}
+
+		UPackage* Package = WidgetBlueprint->GetPackage();
+		Package->SetDirtyFlag(false);
+		const TOptional<FMVVMViewBindingSource> Before = FindConditionArgument(Condition, TEXT("InAnimation"));
+		TestFalse(TEXT("ListViewConditions left the package clean"), Package->IsDirty());
+		if (!TestTrue(TEXT("InAnimation listed before the set"), Before.IsSet()))
+		{
+			return;
+		}
+		TestTrue(TEXT("InAnimation starts as a literal"), Before->bIsLiteralValue);
+
+		Handler->CaptureErrorsIn([&]()
+		{
+			UMVVMToolset::SetViewConditionArgumentPath(WidgetBlueprint, Condition, TEXT("InAnimation"), TEXT("FadeIn"));
+		});
+		TestEqual(TEXT("Set raised no error"), Handler->GetException(), FString());
+
+		const TOptional<FMVVMViewBindingSource> After = FindConditionArgument(Condition, TEXT("InAnimation"));
+		if (TestTrue(TEXT("InAnimation listed after the set"), After.IsSet()))
+		{
+			TestFalse(TEXT("InAnimation is a path"), After->bIsLiteralValue);
+			TestTrue(FString::Printf(TEXT("InAnimation read-back '%s' names FadeIn"), *After->Path), After->Path.Contains(TEXT("FadeIn")));
+		}
+		TestTrue(TEXT("Widget blueprint compiles"), WidgetBlueprint->Status != BS_Error);
+		const TArray<FMVVMViewConditionDescription> Descriptions = UMVVMToolset::ListViewConditions(WidgetBlueprint);
+		if (TestEqual(TEXT("One condition listed"), Descriptions.Num(), 1))
+		{
+			TestEqual(TEXT("No compile errors"), FString::Join(Descriptions[0].CompileErrors, TEXT(" ")), FString());
+		}
+
+		GEditor->UndoTransaction();
+		const TOptional<FMVVMViewBindingSource> Undone = FindConditionArgument(Condition, TEXT("InAnimation"));
+		if (TestTrue(TEXT("InAnimation listed after undo"), Undone.IsSet()))
+		{
+			TestTrue(TEXT("Undo made InAnimation a literal again"), Undone->bIsLiteralValue);
+		}
+	});
+
+	It("The condition argument tools refuse an unknown pin, a literal on a pin bound to a path, a property of the wrong type and clearing an unbound pin", [this]()
+	{
+		AddExpectedError(MVVMToolSetTest::ToolErrorPattern(TEXT("Failed to ")), EAutomationExpectedErrorFlags::Contains, -1);
+		if (!TestNotNull(TEXT("WidgetBlueprint valid"), WidgetBlueprint))
+		{
+			return;
+		}
+
+		UMVVMBlueprintViewCondition* Condition = AddFlagCondition();
+		UMVVMToolset::SetViewConditionArgumentLiteral(WidgetBlueprint, Condition, TEXT("InOpacity"), TEXT("0.25"));
+
+		Handler->CaptureErrorsIn([&]()
+		{
+			UMVVMToolset::SetViewConditionArgumentLiteral(WidgetBlueprint, Condition, TEXT("NoSuchPin"), TEXT("1"));
+		});
+		TestTrue(FString::Printf(TEXT("Literal on an unknown pin refused ('%s')"), *Handler->GetException()), Handler->GetException().Contains(TEXT("has no input pin")));
+
+		Handler = MakeUnique<UE::ToolsetRegistry::FToolCallExceptionHandler>();
+		// An FSlateBrush can't feed the float pin; a string could, through the K2 string to float conversion.
+		Handler->CaptureErrorsIn([&]()
+		{
+			UMVVMToolset::SetViewConditionArgumentPath(WidgetBlueprint, Condition, TEXT("InOpacity"), TEXT("Brush"), Img);
+		});
+		TestTrue(FString::Printf(TEXT("Brush path on a float pin refused ('%s')"), *Handler->GetException()), Handler->GetException().Contains(TEXT("couldn't connect")));
+		const TOptional<FMVVMViewBindingSource> AfterRefusedPath = FindConditionArgument(Condition, TEXT("InOpacity"));
+		if (TestTrue(TEXT("InOpacity is still a literal"), AfterRefusedPath.IsSet() && AfterRefusedPath->bIsLiteralValue))
+		{
+			TestEqual(TEXT("InOpacity keeps its literal"), FCString::Atof(*AfterRefusedPath->Path), 0.25f);
+		}
+
+		Handler = MakeUnique<UE::ToolsetRegistry::FToolCallExceptionHandler>();
+		Handler->CaptureErrorsIn([&]()
+		{
+			UMVVMToolset::ClearViewConditionArgumentPath(WidgetBlueprint, Condition, TEXT("InOpacity"));
+		});
+		TestTrue(FString::Printf(TEXT("Clear on a literal pin refused ('%s')"), *Handler->GetException()), Handler->GetException().Contains(TEXT("not bound to a property path")));
+
+		Handler = MakeUnique<UE::ToolsetRegistry::FToolCallExceptionHandler>();
+		Handler->CaptureErrorsIn([&]()
+		{
+			UMVVMToolset::ClearViewConditionArgumentPath(WidgetBlueprint, Condition, TEXT("NoSuchPin"));
+		});
+		TestTrue(FString::Printf(TEXT("Clear on an unknown pin refused ('%s')"), *Handler->GetException()), Handler->GetException().Contains(TEXT("has no such input pin")));
+
+		Handler = MakeUnique<UE::ToolsetRegistry::FToolCallExceptionHandler>();
+		Handler->CaptureErrorsIn([&]()
+		{
+			UMVVMToolset::SetViewConditionArgumentPath(WidgetBlueprint, Condition, TEXT("InOpacity"), TEXT("Alpha"));
+		});
+		TestEqual(TEXT("Float path on a float pin raised no error"), Handler->GetException(), FString());
+
+		Handler = MakeUnique<UE::ToolsetRegistry::FToolCallExceptionHandler>();
+		Handler->CaptureErrorsIn([&]()
+		{
+			UMVVMToolset::SetViewConditionArgumentLiteral(WidgetBlueprint, Condition, TEXT("InOpacity"), TEXT("0.5"));
+		});
+		TestTrue(FString::Printf(TEXT("Literal on a path-bound pin refused ('%s')"), *Handler->GetException()), Handler->GetException().Contains(TEXT("bound to a property path")));
+		const TOptional<FMVVMViewBindingSource> AfterRefusedLiteral = FindConditionArgument(Condition, TEXT("InOpacity"));
+		TestTrue(TEXT("InOpacity is still bound to Alpha"), AfterRefusedLiteral.IsSet() && !AfterRefusedLiteral->bIsLiteralValue && AfterRefusedLiteral->Path.Contains(TEXT("Alpha")));
+	});
+
+	It("ClearViewConditionArgumentPath turns a path-bound pin back into a literal that can be set, undone in one step", [this]()
+	{
+		if (!TestNotNull(TEXT("WidgetBlueprint valid"), WidgetBlueprint))
+		{
+			return;
+		}
+
+		UMVVMBlueprintViewCondition* Condition = AddFlagCondition();
+		UMVVMToolset::SetViewConditionArgumentPath(WidgetBlueprint, Condition, TEXT("InOpacity"), TEXT("Alpha"));
+
+		Handler->CaptureErrorsIn([&]()
+		{
+			UMVVMToolset::ClearViewConditionArgumentPath(WidgetBlueprint, Condition, TEXT("InOpacity"));
+		});
+		TestEqual(TEXT("Clear raised no error"), Handler->GetException(), FString());
+		const TOptional<FMVVMViewBindingSource> Cleared = FindConditionArgument(Condition, TEXT("InOpacity"));
+		TestTrue(TEXT("InOpacity is a literal after the clear"), Cleared.IsSet() && Cleared->bIsLiteralValue);
+
+		GEditor->UndoTransaction();
+		const TOptional<FMVVMViewBindingSource> Undone = FindConditionArgument(Condition, TEXT("InOpacity"));
+		TestTrue(TEXT("Undo binds InOpacity to Alpha again"), Undone.IsSet() && !Undone->bIsLiteralValue && Undone->Path.Contains(TEXT("Alpha")));
+
+		GEditor->RedoTransaction();
+		Handler = MakeUnique<UE::ToolsetRegistry::FToolCallExceptionHandler>();
+		Handler->CaptureErrorsIn([&]()
+		{
+			UMVVMToolset::SetViewConditionArgumentLiteral(WidgetBlueprint, Condition, TEXT("InOpacity"), TEXT("0.5"));
+		});
+		TestEqual(TEXT("Literal after the clear raised no error"), Handler->GetException(), FString());
+		const TOptional<FMVVMViewBindingSource> Literal = FindConditionArgument(Condition, TEXT("InOpacity"));
+		if (TestTrue(TEXT("InOpacity is a literal after the set"), Literal.IsSet() && Literal->bIsLiteralValue))
+		{
+			TestEqual(TEXT("InOpacity read-back"), FCString::Atof(*Literal->Path), 0.5f);
+		}
 	});
 }
 

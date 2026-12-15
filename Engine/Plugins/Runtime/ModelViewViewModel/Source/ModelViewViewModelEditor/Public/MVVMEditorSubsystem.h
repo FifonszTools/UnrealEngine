@@ -144,6 +144,14 @@ public:
 	UE_API void SetConditionPath(UMVVMBlueprintViewCondition* Condition, FMVVMBlueprintPropertyPath PropertyPath, bool bRequestBindingConversion);
 	UE_API void SetConditionDestinationPath(UMVVMBlueprintViewCondition* Condition, FMVVMBlueprintPropertyPath PropertyPath);
 	UE_API void SetConditionArgumentPath(UMVVMBlueprintViewCondition* Condition, const FMVVMBlueprintPinId& PinId, const FMVVMBlueprintPropertyPath& PropertyPath) const;
+
+	/**
+	 * Sets the literal value of a bool, int, int64, float, name or string input pin of a condition's destination, as one undoable edit.
+	 * The value is validated by the K2 schema; an empty value resets the pin to its default. Does not recompile the blueprint.
+	 * @return true if the pin has the value, false with OutError set otherwise.
+	 */
+	UE_API bool SetConditionArgumentLiteral(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewCondition* Condition, const FString& PinName, const FString& Value, FText& OutError) const;
+
 	UE_API void SetEnabledForCondition(UMVVMBlueprintViewCondition* Condition, bool bEnabled);
 	UE_API void SetCompileForCondition(UMVVMBlueprintViewCondition* Condition, bool bCompile);
 	UE_API void SetConditionOperation(UMVVMBlueprintViewCondition* Condition, EMVVMConditionOperation Operation);

@@ -3286,6 +3286,26 @@ TArray<FMVVMViewConditionDescription> UMVVMToolset::ListViewConditions(UWidgetBl
 		Description.Operation = Condition->GetOperation();
 		Description.Value = Condition->GetOperationValue();
 		Description.MaxValue = Condition->GetOperationMaxValue();
+		for (const FMVVMBlueprintPin& Pin : Condition->GetPins())
+		{
+			// A split struct pin carries no value of its own; its inputs are the sub-pins that follow it.
+			if (Pin.IsSplit())
+			{
+				continue;
+			}
+
+			FMVVMViewBindingSource& Source = Description.Arguments.Emplace_GetRef();
+			Source.ArgumentName = Pin.GetId().ToString();
+			if (Pin.UsedPathAsValue())
+			{
+				Source.Path = Pin.GetPath().ToString(WidgetBlueprint, false, false);
+			}
+			else
+			{
+				Source.Path = Pin.GetValueAsString(WidgetBlueprint->SkeletonGeneratedClass);
+				Source.bIsLiteralValue = true;
+			}
+		}
 
 		// The compiler appends a condition's messages on every compile without clearing them first.
 		for (const FText& Message : Condition->GetCompilationMessages(UMVVMBlueprintViewCondition::EMessageType::Error))
@@ -3338,6 +3358,204 @@ bool UMVVMToolset::SetViewConditionOperation(UWidgetBlueprint* WidgetBlueprint, 
 
 	FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
 	return true;
+}
+
+void UMVVMToolset::SetViewConditionArgumentLiteral(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewCondition* Condition, const FString& ArgumentName, const FString& Value)
+{
+	if (IsRefusedDuringPIE())
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("SetViewConditionArgumentLiteral: Not supported during PIE unless UMG.Editor.LiveEditInPIE is on."));
+
+		return;
+	}
+
+	const TCHAR* FailurePrefix = TEXT("Failed to set view condition argument");
+
+	UMVVMEditorSubsystem* MVVMEditorSubsystem = GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>();
+	if (!IsValid(MVVMEditorSubsystem))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s '%s'. UMVVMEditorSubsystem not loaded."), FailurePrefix, *ArgumentName));
+
+		return;
+	}
+
+	FText Error;
+	if (!MVVMEditorSubsystem->SetConditionArgumentLiteral(WidgetBlueprint, Condition, ArgumentName, Value, Error))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s '%s'. %s"), FailurePrefix, *ArgumentName, *Error.ToString()));
+
+		return;
+	}
+
+	// Only an edit marks the blueprint as modified. A failed compile keeps the edit; the caller reads the errors with CompileWidgetBlueprint.
+	if (!WidgetBlueprint->IsUpToDate())
+	{
+		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
+		if (WidgetBlueprint->Status == BS_Error)
+		{
+			UE_LOGF(LogMVVMToolset, Warning, "View condition argument '%ls' was edited, but widget blueprint '%ls' failed to compile. Use CompileWidgetBlueprint to read the errors.", *ArgumentName, *WidgetBlueprint->GetPathName());
+		}
+	}
+}
+
+void UMVVMToolset::SetViewConditionArgumentPath(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewCondition* Condition, const FString& ArgumentName, const FString& PropertyPath, UObject* Context)
+{
+	if (IsRefusedDuringPIE())
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("SetViewConditionArgumentPath: Not supported during PIE unless UMG.Editor.LiveEditInPIE is on."));
+
+		return;
+	}
+
+	const TCHAR* FailurePrefix = TEXT("Failed to set the path of view condition argument");
+
+	UMVVMEditorSubsystem* MVVMEditorSubsystem = GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>();
+	if (!IsValid(MVVMEditorSubsystem))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s '%s'. UMVVMEditorSubsystem not loaded."), FailurePrefix, *ArgumentName));
+
+		return;
+	}
+
+	if (!IsValid(WidgetBlueprint))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s '%s'. Invalid widget blueprint."), FailurePrefix, *ArgumentName));
+
+		return;
+	}
+
+	const UMVVMBlueprintView* View = MVVMEditorSubsystem->GetView(WidgetBlueprint);
+	if (View == nullptr || !IsValid(Condition) || !View->GetConditions().Contains(Condition))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s '%s'. The condition is not in the view of the widget blueprint."), FailurePrefix, *ArgumentName));
+
+		return;
+	}
+
+	// The same test as UMVVMEditorSubsystem::SetConditionArgumentLiteral: the destination's self and execute pins aren't arguments.
+	const FName PinName(*ArgumentName);
+	const FMVVMBlueprintPinId PinId(MakeArrayView(&PinName, 1));
+	const UEdGraphPin* Pin = Condition->GetOrCreateGraphPin(PinId);
+	if (Pin == nullptr || Pin->bOrphanedPin || !UE::MVVM::ConversionFunctionHelper::IsInputPin(Pin))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s '%s'. The condition has no such input pin."), FailurePrefix, *ArgumentName));
+
+		return;
+	}
+
+	// A refused path is undone by setting the previous path again, and the condition saves the path the graph connects. A saved
+	// path that no longer connects (e.g. after its property changed type) would be saved as empty, so refuse it before any change.
+	if (Pin->LinkedTo.IsEmpty() && Condition->GetPinPath(PinId).IsValid())
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s '%s'. The pin's saved path no longer connects (e.g. its property changed type), and this tool couldn't restore it if the path were refused. Remove it with ClearViewConditionArgumentPath first, or fix the property."), FailurePrefix, *ArgumentName));
+
+		return;
+	}
+
+	// After the check above. If compiling a ViewModel with uncompiled changes breaks the pin's current path (e.g. renames or
+	// retypes its property), a refused path can't restore it; the header says to compile changed ViewModels first.
+	const FMVVMBlueprintPropertyPath Path = ResolveArgumentPath(*MVVMEditorSubsystem, WidgetBlueprint, Context, PropertyPath, TEXT("SetViewConditionArgumentPath"), FString::Printf(TEXT("%s '%s'."), FailurePrefix, *ArgumentName));
+	if (!Path.IsValid())
+	{
+		return;
+	}
+
+	const FMVVMBlueprintPropertyPath PreviousPath = Condition->GetPinPath(PinId);
+	{
+		// One undo step, so undoing a refused path doesn't undo only its restore.
+		FScopedTransaction Transaction(NSLOCTEXT("MVVMToolset", "SetViewConditionArgumentPath", "MVVM Set Condition Argument Path"));
+		MVVMEditorSubsystem->SetConditionArgumentPath(Condition, PinId, Path);
+
+		// The editor removes the pin's previous path first, and saves an empty path when it can't connect the new one.
+		if (!Condition->GetPinPath(PinId).IsValid())
+		{
+			if (PreviousPath.IsValid())
+			{
+				MVVMEditorSubsystem->SetConditionArgumentPath(Condition, PinId, PreviousPath);
+			}
+			else
+			{
+				// The pin's literal value is still on the graph pin.
+				Condition->Modify();
+				Condition->UpdatePinValues();
+			}
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s '%s'. The editor couldn't connect '%s' to the pin; check that the property's type fits the pin's type."), FailurePrefix, *ArgumentName, *PropertyPath));
+
+			return;
+		}
+	}
+
+	// A failed compile keeps the edit; the caller reads the errors with CompileWidgetBlueprint.
+	if (!WidgetBlueprint->IsUpToDate())
+	{
+		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
+		if (WidgetBlueprint->Status == BS_Error)
+		{
+			UE_LOGF(LogMVVMToolset, Warning, "View condition argument '%ls' was bound to '%ls', but widget blueprint '%ls' failed to compile. Use CompileWidgetBlueprint to read the errors.", *ArgumentName, *PropertyPath, *WidgetBlueprint->GetPathName());
+		}
+	}
+}
+
+void UMVVMToolset::ClearViewConditionArgumentPath(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewCondition* Condition, const FString& ArgumentName)
+{
+	if (IsRefusedDuringPIE())
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("ClearViewConditionArgumentPath: Not supported during PIE unless UMG.Editor.LiveEditInPIE is on."));
+
+		return;
+	}
+
+	const TCHAR* FailurePrefix = TEXT("Failed to clear the path of view condition argument");
+
+	UMVVMEditorSubsystem* MVVMEditorSubsystem = GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>();
+	if (!IsValid(MVVMEditorSubsystem))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s '%s'. UMVVMEditorSubsystem not loaded."), FailurePrefix, *ArgumentName));
+
+		return;
+	}
+
+	if (!IsValid(WidgetBlueprint))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s '%s'. Invalid widget blueprint."), FailurePrefix, *ArgumentName));
+
+		return;
+	}
+
+	const UMVVMBlueprintView* View = MVVMEditorSubsystem->GetView(WidgetBlueprint);
+	if (View == nullptr || !IsValid(Condition) || !View->GetConditions().Contains(Condition))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s '%s'. The condition is not in the view of the widget blueprint."), FailurePrefix, *ArgumentName));
+
+		return;
+	}
+
+	const FName PinName(*ArgumentName);
+	const FMVVMBlueprintPinId PinId(MakeArrayView(&PinName, 1));
+	const UEdGraphPin* Pin = Condition->GetOrCreateGraphPin(PinId);
+	if (Pin == nullptr || Pin->bOrphanedPin || !UE::MVVM::ConversionFunctionHelper::IsInputPin(Pin))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s '%s'. The condition has no such input pin."), FailurePrefix, *ArgumentName));
+
+		return;
+	}
+
+	if (Pin->LinkedTo.IsEmpty() && !Condition->GetPinPath(PinId).IsValid())
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s '%s'. The pin is not bound to a property path."), FailurePrefix, *ArgumentName));
+
+		return;
+	}
+
+	// The same edit as clearing the path in the View Binding panel.
+	MVVMEditorSubsystem->SetConditionArgumentPath(Condition, PinId, FMVVMBlueprintPropertyPath());
+
+	// A failed compile keeps the edit; the caller reads the errors with CompileWidgetBlueprint.
+	FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
+	if (WidgetBlueprint->Status == BS_Error)
+	{
+		UE_LOGF(LogMVVMToolset, Warning, "View condition argument '%ls' was edited, but widget blueprint '%ls' failed to compile. Use CompileWidgetBlueprint to read the errors.", *ArgumentName, *WidgetBlueprint->GetPathName());
+	}
 }
 
 void UMVVMToolset::RemoveViewCondition(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintViewCondition* Condition)
