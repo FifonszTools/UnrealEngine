@@ -230,6 +230,8 @@ public:
 			return;
 		}
 		bManagerBound = true;
+		// A test matches this text, and checks it comes before the manager is ready
+		UE_LOGF(LogTexture, Log, "Texture LOD settings follow the device profile manager");
 		Manager->OnManagerUpdated().AddRaw(this, &FDeviceProfileTextureLODSettings::UpdateActive);
 		Manager->OnActiveDeviceProfileChanged().AddRaw(this, &FDeviceProfileTextureLODSettings::UpdateActive);
 #if ALLOW_OTHER_PLATFORM_CONFIG
@@ -354,10 +356,12 @@ private:
 	bool bManagerBound = false;
 };
 
-// Before any UObject exists, so before the manager creates a profile: Load must see each profile while the manager's
-// CreateProfile still has its ConfigPlatform set, or a non-confidential platform's settings would read the host's
-// hierarchy. Bind needs no UObject.
-static FDelayedAutoRegisterHelper GDeviceProfileTextureLODSettingsHelper(EDelayedRegisterRunPhase::PreObjectSystemReady,
+// At the first phase, so before the manager creates a profile in every host: Load must see each profile while the
+// manager's CreateProfile still has its ConfigPlatform set, or a non-confidential platform's settings would read the
+// host's hierarchy, and the active settings must be set when the manager sets its active profile, since the render
+// thread reads them. A host's startup can make UObjects, and with them the manager, before PreObjectSystemReady runs.
+// Bind needs no UObject.
+static FDelayedAutoRegisterHelper GDeviceProfileTextureLODSettingsHelper(EDelayedRegisterRunPhase::StartOfEnginePreInit,
 	[] { FDeviceProfileTextureLODSettings::Get().Bind(); });
 
 UTextureLODSettings* UTextureLODSettings::GetForDeviceProfile(const UDeviceProfile& Profile)

@@ -10,20 +10,23 @@
 #include "RenderingThread.h"
 #include "RHIStaticStates.h"
 
+FSharedSamplerStateSettings FSharedSamplerStateSettings::Read(const UTextureLODSettings* TextureLODSettings)
+{
+	check(IsInGameThread());
+	const FTextureLODGroup DefaultGroup;
+	const FTextureLODGroup& Group = TextureLODSettings ? TextureLODSettings->GetTextureLODGroup(TEXTUREGROUP_World) : DefaultGroup;
+
+	FSharedSamplerStateSettings Settings;
+	Settings.Filter = (ESamplerFilter)Group.Filter;
+	Settings.MaxAnisotropy = Group.MaxAniso;
+	Settings.MipBias = UTexture2D::GetGlobalMipMapLODBias();
+	return Settings;
+}
+
 void FSharedSamplerState::InitRHI(FRHICommandListBase&)
 {
-	const float MipMapBias = UTexture2D::GetGlobalMipMapLODBias();
-
-	const UTextureLODSettings* TextureLODSettings = UTextureLODSettings::GetActive();
-	FSamplerStateInitializerRHI SamplerStateInitializer
-	(
-	(ESamplerFilter)TextureLODSettings->GetSamplerFilter(TEXTUREGROUP_World),
-		bWrap ? AM_Wrap : AM_Clamp,
-		bWrap ? AM_Wrap : AM_Clamp,
-		bWrap ? AM_Wrap : AM_Clamp,
-		MipMapBias,
-		TextureLODSettings->GetTextureLODGroup(TEXTUREGROUP_World).MaxAniso
-	);
+	const ESamplerAddressMode AddressMode = bWrap ? AM_Wrap : AM_Clamp;
+	const FSamplerStateInitializerRHI SamplerStateInitializer(Settings.Filter, AddressMode, AddressMode, AddressMode, Settings.MipBias, Settings.MaxAnisotropy);
 	SamplerStateRHI = RHICreateSamplerState(SamplerStateInitializer);
 }
 
@@ -34,14 +37,44 @@ void InitializeSharedSamplerStates()
 {
 	if (!Wrap_WorldGroupSettings && FApp::CanEverRender())
 	{
-		Wrap_WorldGroupSettings = new FSharedSamplerState(true);
-		Clamp_WorldGroupSettings = new FSharedSamplerState(false);
+		const FSharedSamplerStateSettings Settings = FSharedSamplerStateSettings::Read(UTextureLODSettings::GetActive());
+		Wrap_WorldGroupSettings = new FSharedSamplerState(true, Settings);
+		Clamp_WorldGroupSettings = new FSharedSamplerState(false, Settings);
 		BeginInitResource(Wrap_WorldGroupSettings);
 		BeginInitResource(Clamp_WorldGroupSettings);
 	}
 }
 
 static FDelayedAutoRegisterHelper GInitializeSharedSamplerStates(EDelayedRegisterRunPhase::DeviceProfileManagerReady, [] { InitializeSharedSamplerStates(); });
+
+void RefreshSharedSamplerStates()
+{
+	FSharedSamplerState* WrapState = Wrap_WorldGroupSettings;
+	FSharedSamplerState* ClampState = Clamp_WorldGroupSettings;
+	if (!WrapState && !ClampState)
+	{
+		return;
+	}
+
+	// Before the RHI is up the states only take the settings, which their InitRHI uses once it is
+	const FSharedSamplerStateSettings Settings = FSharedSamplerStateSettings::Read(UTextureLODSettings::GetActive());
+	ENQUEUE_RENDER_COMMAND(RefreshSharedSamplerStatesCommand)(
+		[WrapState, ClampState, Settings](FRHICommandListImmediate& RHICmdList)
+	{
+		for (FSharedSamplerState* State : { WrapState, ClampState })
+		{
+			if (State)
+			{
+				State->Settings = Settings;
+				if (GDynamicRHI)
+				{
+					State->ReleaseRHI();
+					State->InitRHI(RHICmdList);
+				}
+			}
+		}
+	});
+}
 
 void GetWorldGroupSamplerStates(FRHISamplerState*& OutWrap, FRHISamplerState*& OutClamp)
 {

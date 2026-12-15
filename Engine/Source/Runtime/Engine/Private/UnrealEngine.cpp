@@ -210,6 +210,7 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "ComponentRecreateRenderStateContext.h"
 #include "ShaderCodeLibrary.h"
 #include "Materials/MaterialRenderProxy.h"
+#include "Materials/SharedSamplerStates.h"
 #include "Misc/TransactionCommon.h"
 
 #include "IMessageRpcClient.h"
@@ -1204,27 +1205,7 @@ void RefreshSamplerStatesCallback()
 		}
 
 		// The shared sampler states don't have an associated texture so must be manually refreshed
-		if (GDynamicRHI && (Wrap_WorldGroupSettings || Clamp_WorldGroupSettings))
-		{
-			FSharedSamplerState* WrapState = Wrap_WorldGroupSettings;
-			FSharedSamplerState* ClampState = Clamp_WorldGroupSettings;
-			ENQUEUE_RENDER_COMMAND(RefreshSharedSamplerStatesCommand)(
-				[WrapState, ClampState](FRHICommandListImmediate& RHICmdList)
-			{
-				if (WrapState)
-				{
-					WrapState->ReleaseRHI();
-					WrapState->InitRHI(RHICmdList);
-				}
-
-				if (ClampState)
-				{
-					ClampState->ReleaseRHI();
-					ClampState->InitRHI(RHICmdList);
-				}
-			}
-			);
-		}
+		RefreshSharedSamplerStates();
 
 		UMaterialInterface::RecacheAllMaterialUniformExpressions(false);
 	}
