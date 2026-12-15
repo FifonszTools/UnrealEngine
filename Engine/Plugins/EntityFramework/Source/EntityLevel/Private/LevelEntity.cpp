@@ -1975,6 +1975,14 @@ verse::simulation_entity* ALevelEntity::GetSimulationEntity(TNotNull<ULevel*> In
 	return nullptr;
 }
 
+#if WITH_EDITOR
+ALevelEntity::FOnEntityCreated& ALevelEntity::OnEntityCreated()
+{
+	static FOnEntityCreated EntityCreatedEvent;
+	return EntityCreatedEvent;
+}
+#endif // WITH_EDITOR
+
 TNotNull<verse::entity*> ALevelEntity::CreateEntity(const UE::SceneGraphUtil::FCreateEntityParams& InParams)
 {
 	verse::entity* ParentEntity = (IsValid(InParams.ParentEntity) ? InParams.ParentEntity : NotNullGet(GetLevelEntity()));
@@ -1991,6 +1999,7 @@ TNotNull<verse::entity*> ALevelEntity::CreateEntity(const UE::SceneGraphUtil::FC
 	}
 #if WITH_EDITOR
 	SyncEntityProxies();
+	OnEntityCreated().Broadcast(NewEntity);
 #endif // WITH_EDITOR
 	return NewEntity;
 }
@@ -2042,6 +2051,7 @@ TNotNull<verse::entity*> ALevelEntity::DuplicateEntity(TNotNull<const verse::ent
 
 #if WITH_EDITOR
 	SyncEntityProxies();
+	OnEntityCreated().Broadcast(NewEntity);
 #endif // WITH_EDITOR
 	return NewEntity;
 }
