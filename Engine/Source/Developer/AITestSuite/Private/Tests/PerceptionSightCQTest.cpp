@@ -14,6 +14,7 @@
 //  - Negative decisions: a target behind the observer (out of cone), beyond the sight radius (out of range),
 //    or behind a collision blocker (occluded LoS) is not perceived.
 //  - Transition: a target that starts out of view and then moves into view begins to be perceived.
+//  - Team change: AAIController::SetGenericTeamId regenerates its listener's sight queries under the new affiliation.
 
 // AITestSuite is PrecompileForTargets.Any, so this file also builds into targets that have no CQTest.
 #if WITH_AITESTSUITE_CQTEST
@@ -21,7 +22,9 @@
 #include "CQTest.h"
 #include "Components/ActorTestSpawner.h"
 
+#include "AIController.h"
 #include "AISystem.h"
+#include "Algo/Count.h"
 #include "Components/BoxComponent.h"
 #include "Components/SceneComponent.h"
 #include "Engine/EngineTypes.h"
@@ -75,6 +78,19 @@ namespace
 		bool Cached;
 	};
 
+	/** Sight queries from ObserverId to TargetId across the in-range, out-of-range and pending lists. */
+	int32 CountSightQueries(const UAISense_Sight& Sight, const FPerceptionListenerID ObserverId, const FAISightTarget::FTargetId TargetId)
+	{
+		int32 Count = 0;
+		for (const TArray<FAISightQuery>* Queries : { &Sight.SightQueriesInRange, &Sight.SightQueriesOutOfRange, &Sight.SightQueriesPending })
+		{
+			Count += int32(Algo::CountIf(*Queries, [ObserverId, TargetId](const FAISightQuery& Query)
+			{
+				return Query.ObserverId == ObserverId && Query.TargetId == TargetId;
+			}));
+		}
+		return Count;
+	}
 }
 
 TEST_CLASS(FPerceptionSightCQTest, "System.AI.Perception.Sight")
@@ -874,6 +890,62 @@ TEST_CLASS(FPerceptionSightCQTest, "System.AI.Perception.Sight")
 		ASSERT_THAT(IsTrue(Listener->ForgottenCount > 0));
 		ASSERT_THAT(IsTrue(Listener->LastForgotten.GetActor() == &ActorTarget));
 		ASSERT_THAT(IsNull(Listener->LastForgotten.GetPerceivable()));
+	}
+
+	// --- Team change: the listener caches its team, and sight filters affiliation only when it generates a query,
+	//     so AAIController::SetGenericTeamId must push a listener update for the new team to take effect. ---
+
+	TEST_METHOD(AIController_TeamChange_RegeneratesListenerSightQueries)
+	{
+		FScopedFrameCounter FrameCounterGuard;
+
+		UWorld& World = Spawner.GetWorld();
+		World.CreateAISystem();
+
+		// enemies-only sight on a team 1 controller: the team 4 target is hostile, so it gets a query
+		AAIController& Controller = Spawner.SpawnActor<AAIController>();
+		Controller.SetGenericTeamId(FGenericTeamId(1));
+		UAIPerceptionComponent* Perception = NewObject<UAIPerceptionComponent>(&Controller);
+		UAISenseConfig_Sight* SightConfig = NewObject<UAISenseConfig_Sight>(Perception);
+		SightConfig->DetectionByAffiliation = FAISenseAffiliationFilter(/*Enemies*/ true, /*Neutrals*/ false, /*Friendlies*/ false);
+		Perception->ConfigureSense(*SightConfig);
+		Controller.SetPerceptionComponent(*Perception);
+		Perception->RegisterComponent();
+
+		TStrongObjectPtr<UPerceptionSightTestTarget> Target(NewObject<UPerceptionSightTestTarget>());
+		Target->Init(&World, FVector(500.f, 0.f, 0.f));
+		Target->TeamId = FGenericTeamId(4);
+
+		UAIPerceptionSystem* PerceptionSystem = BeginPlayAndRegisterNonActorTarget(World, *Target);
+		ASSERT_THAT(IsNotNull(PerceptionSystem));
+		TickOneFrame(World, 0.1f);
+
+		const UAISense_Sight* Sight = PerceptionSystem->GetSenseInstance<UAISense_Sight>();
+		ASSERT_THAT(IsNotNull(Sight));
+		const FPerceptionListenerID ListenerId = Perception->GetListenerId();
+		ASSERT_THAT(IsTrue(ListenerId != FPerceptionListenerID::InvalidID()));
+		const FAISightTarget::FTargetId TargetId = FPerceptionTargetId(Target->GetUniqueID());
+		ASSERT_THAT(AreEqual(1, CountSightQueries(*Sight, ListenerId, TargetId)));
+
+		// joining the target's team makes it friendly, which the enemies-only filter rejects
+		Controller.SetGenericTeamId(FGenericTeamId(4));
+
+		bool bListenerFound = false;
+		int32 ListenerTeam = FGenericTeamId::NoTeam.GetId();
+		{
+			const FScopedListenerContainerAccess Listeners = PerceptionSystem->GetListenersScoped();
+			if (const FPerceptionListener* Listener = Listeners.Get().Find(ListenerId))
+			{
+				bListenerFound = true;
+				ListenerTeam = Listener->TeamIdentifier.GetId();
+			}
+		}
+		ASSERT_THAT(IsTrue(bListenerFound));
+		ASSERT_THAT(AreEqual(4, ListenerTeam));
+		ASSERT_THAT(AreEqual(0, CountSightQueries(*Sight, ListenerId, TargetId)));
+
+		Controller.SetGenericTeamId(FGenericTeamId(1));
+		ASSERT_THAT(AreEqual(1, CountSightQueries(*Sight, ListenerId, TargetId)));
 	}
 };
 
