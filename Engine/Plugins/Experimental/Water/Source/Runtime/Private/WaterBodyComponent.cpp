@@ -3,10 +3,14 @@
 
 
 #include "WaterBodyComponent.h"
+#include "CoreGlobals.h"
 #include "DynamicMesh/InfoTypes.h"
 #include "UObject/UObjectIterator.h"
 #include "EngineUtils.h"
+#include "Landscape.h"
+#include "LandscapeInfo.h"
 #include "LandscapeProxy.h"
+#include "LandscapeSubsystem.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "AI/NavigationSystemBase.h"
 #include "AI/Navigation/NavigationRelevantData.h"
@@ -97,6 +101,45 @@ static int32 GWaterBodiesPendingRenderDataPruneNum = 64;
 
 namespace UE::Water
 {
+	static TOptional<float> GetLandscapeHeightAtLocation(const UWaterBodyComponent& WaterBody, const FVector& Location)
+	{
+		SCOPE_CYCLE_COUNTER(STAT_WaterBody_ComputeLandscapeDepth);
+
+		const ALandscapeProxy* Landscape = WaterBody.FindLandscape();
+		TOptional<float> Height;
+		if (Landscape)
+		{
+			Height = Landscape->GetHeightAtLocation(Location);
+		}
+
+		// Streaming can change the landscape list while worker threads query waves.
+		if (Height.IsSet() || !IsInGameThread() || !WaterBody.Bounds.GetBox().IsInsideOrOnXY(Location))
+		{
+			return Height;
+		}
+
+		if (const ULandscapeSubsystem* Subsystem = UWorld::GetSubsystem<ULandscapeSubsystem>(WaterBody.GetWorld()))
+		{
+			Subsystem->ForEachLandscapeInfo([Landscape, &Location, &Height](ULandscapeInfo* Info)
+			{
+				// All proxies of a landscape share the same collision map.
+				if (Landscape && Info->LandscapeGuid == Landscape->GetLandscapeGuid())
+				{
+					return true;
+				}
+
+				if (const ALandscape* LandscapeActor = Info->LandscapeActor.Get())
+				{
+					Height = LandscapeActor->GetHeightAtLocation(Location);
+				}
+
+				return !Height.IsSet();
+			});
+		}
+
+		return Height;
+	}
+
 	static bool ShouldUpdateWaterMeshForPropertyChange(const FPropertyChangedEvent& InPropertyChangedEvent)
 	{
 #if WITH_EDITOR
@@ -776,12 +819,7 @@ FWaterBodyQueryResult UWaterBodyComponent::QueryWaterInfoClosestToWorldLocation(
 		}
 		else if (bTryUseLandscape)
 		{
-			TOptional<float> LandscapeHeightOptional;
-			if (ALandscapeProxy* LandscapePtr = FindLandscape())
-			{
-				SCOPE_CYCLE_COUNTER(STAT_WaterBody_ComputeLandscapeDepth);
-				LandscapeHeightOptional = LandscapePtr->GetHeightAtLocation(InWorldLocation);
-			}
+			const TOptional<float> LandscapeHeightOptional = UE::Water::GetLandscapeHeightAtLocation(*this, InWorldLocation);
 
 			bool bValidLandscapeData = LandscapeHeightOptional.IsSet();
 			if (bValidLandscapeData)
