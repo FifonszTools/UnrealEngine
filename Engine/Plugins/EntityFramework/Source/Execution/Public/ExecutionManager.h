@@ -92,6 +92,9 @@ struct FUpdateNodeBase
 	// Slot of this node's pending entry in FExecutionManager::SignaledConnectors, INDEX_NONE when
 	// none. Back-index for O(1) dedup/removal/membership of deferred signals (no linear scans).
 	int32							DeferredSignalIndex = INDEX_NONE;
+	// Slot of this node in FExecutionManager::UnassignedNodes, INDEX_NONE when placed or untracked.
+	// Back-index for O(1) dedup/removal when an unassigned node is released before AssignSubGraphs.
+	int32							UnassignedIndex = INDEX_NONE;
 	// Stamp of the last signal event delivered to this node, directly or through propagation; 0 = never signaled.
 	// Monotonic and never consumed by execution: readers compare it against a stored value to detect
 	// new signals (FExecutionManager::GetSignalSerial).
@@ -648,10 +651,15 @@ private:
 	UE_API void ExecutePendingOperations();
 	// Sole writer of FExecutionSubGraph::SuspendedNode; keeps NumSuspendedGraphs in step.
 	void SetSuspendedNode(FExecutionSubGraph& Graph, FUpdateNodeBase* Node);
-	// Sole path for dropping a graph from SubGraphs (which destroys it); settles its suspension.
+	// Sole paths for mutating SubGraphs / SignaledGraphs / NonSignalableGraphs / UnassignedNodes while keeping back-indices in step.
+	FExecutionSubGraph* AddSubGraph(TUniquePtr<FExecutionSubGraph> NewGraph);
 	void DestroySubGraph(FExecutionSubGraph* Graph);
-	// Batch form of DestroySubGraph: one pass over SubGraphs instead of one per graph.
-	void DestroySubGraphs(const TSet<FExecutionSubGraph*>& Graphs);
+	void AddToSignaledGraphs(FExecutionSubGraph& Graph);
+	void RemoveFromSignaledGraphs(FExecutionSubGraph& Graph);
+	void AddToNonSignalableGraphs(FExecutionSubGraph& Graph);
+	void RemoveFromNonSignalableGraphs(FExecutionSubGraph& Graph);
+	void AddUnassignedNode(FUpdateNodeBase& Node);
+	void RemoveUnassignedNode(FUpdateNodeBase& Node);
 #if DO_CHECK
 	void ValidateSuspendedGraphCount() const;
 #endif
@@ -668,6 +676,10 @@ private:
 	TArray<TUniquePtr<FExecutionSubGraph>> SubGraphs;
 	TArray<FExecutionSubGraph*> SignaledGraphs;
 	TArray<FExecutionSubGraph*> NonSignalableGraphs;
+
+	// Live nodes left unassigned (SubGraph == nullptr) by TryIncrementalInsert fallbacks, seeded
+	// into AssignSubGraphs alongside dirty subgraph nodes to avoid scanning all pools.
+	TArray<FUpdateNodeBase*> UnassignedNodes;
 
 	// Exact count of subgraphs holding a suspension, so Unregister need not walk SubGraphs. Kept
 	// exact by SetSuspendedNode plus DestroySubGraph; an over-count would make Unregister defer

@@ -53,6 +53,11 @@ struct FExecutionSubGraph
 	// in that call's TouchedSubGraphs (INDEX_NONE outside). Replaces per-call TMap lookups with a
 	// pointer deref; TryIncrementalInsert restores it on every exit path.
 	int32								TransientIndex = INDEX_NONE;
+	// Back-indices for O(1) swap-remove in FExecutionManager's SubGraphs, SignaledGraphs, and
+	// NonSignalableGraphs arrays (INDEX_NONE when not present).
+	int32								ArrayIndex = INDEX_NONE;
+	int32								SignaledGraphIndex = INDEX_NONE;
+	int32								NonSignalableGraphIndex = INDEX_NONE;
 	// Run-list membership (SignaledGraphs/NonSignalableGraphs) has been established at least
 	// once; lets ApplyGraphSignalability skip its list reshuffle when classification is unchanged.
 	bool								bListed = false;

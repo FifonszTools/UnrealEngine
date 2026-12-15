@@ -1096,17 +1096,16 @@ void FExecutionManager::ApplyGraphSignalability(FExecutionSubGraph& Graph)
 {
 	const bool bSignalable = Graph.NumNonSignalableHeads == 0;
 
-	// This runs on every incremental insert and removal, and the list maintenance below is
-	// linear in the number of graphs, so skip it when the graph is already listed under the same
-	// classification (nearly always). The one state that can still need repair without a
-	// classification change is a signalable graph carrying freshly transferred pending-signal
-	// state (a D-merge absorbing a signaled source); ensure its SignaledGraphs membership with a
-	// scan of that (small) list only.
+	// This runs on every incremental insert and removal, so skip the list reshuffle when the
+	// graph is already listed under the same classification (nearly always). The one state that
+	// can still need repair without a classification change is a signalable graph carrying freshly
+	// transferred pending-signal state (a D-merge absorbing a signaled source); ensure its
+	// SignaledGraphs membership in O(1) via SignaledGraphIndex.
 	if (Graph.bListed && Graph.bIsSignalable == bSignalable)
 	{
 		if (bSignalable && Graph.bIsSignaled)
 		{
-			SignaledGraphs.AddUnique(&Graph);
+			AddToSignaledGraphs(Graph);
 		}
 		return;
 	}
@@ -1115,16 +1114,16 @@ void FExecutionManager::ApplyGraphSignalability(FExecutionSubGraph& Graph)
 	Graph.bIsSignalable = bSignalable;
 	if (bSignalable)
 	{
-		NonSignalableGraphs.Remove(&Graph);
+		RemoveFromNonSignalableGraphs(Graph);
 		if (Graph.bIsSignaled)
 		{
-			SignaledGraphs.AddUnique(&Graph);
+			AddToSignaledGraphs(Graph);
 		}
 	}
 	else
 	{
-		SignaledGraphs.Remove(&Graph);
-		NonSignalableGraphs.AddUnique(&Graph);
+		RemoveFromSignaledGraphs(Graph);
+		AddToNonSignalableGraphs(Graph);
 		Graph.bIsSignaled = false;
 	}
 }
@@ -1308,6 +1307,7 @@ void FExecutionManager::Unregister(FUpdateConnector& Connector)
 		const bool bMarkRemovedEarly = UpdateNode->bPendingFinishRegister;
 		if (bMarkRemovedEarly)
 		{
+			RemoveUnassignedNode(*UpdateNode);
 			UpdateNode->bPendingRemove = true;
 		}
 
@@ -1521,6 +1521,7 @@ void FExecutionManager::Unregister(FUpdateConnector& Connector)
 
 	// Defer pool release to FlushPendingRemovals. For the incremental path this also defers subgraph
 	// compaction; for the non-incremental path the subgraph bookkeeping above is already complete.
+	RemoveUnassignedNode(*UpdateNode);
 	UpdateNode->bPendingRemove = true;
 	PendingRemovals.Add(UpdateNode);
 
@@ -1659,8 +1660,9 @@ void FExecutionManager::PropagateSignal(TNotNull<FUpdateNodeBase*> UpdateNode, u
 	{
 		if (!UpdateNode->SubGraph->bIsSignaled)
 		{
+			check(UpdateNode->SubGraph->SignaledGraphIndex == INDEX_NONE);
 			checkSlow(SignaledGraphs.Find(UpdateNode->SubGraph) == INDEX_NONE);
-			SignaledGraphs.Add(UpdateNode->SubGraph);
+			AddToSignaledGraphs(*UpdateNode->SubGraph);
 			UpdateNode->SubGraph->bIsSignaled = true;
 		}
 	}
@@ -1947,9 +1949,22 @@ void FExecutionManager::ConditionalValidate()
 void FExecutionManager::ValidateGraphStructures()
 {
 #if DO_CHECK
-	for (const TUniquePtr<FExecutionSubGraph>& OwnedGraph : SubGraphs)
+	for (int32 SubGraphIdx = 0; SubGraphIdx < SubGraphs.Num(); ++SubGraphIdx)
 	{
-		const FExecutionSubGraph& Graph = *OwnedGraph;
+		const FExecutionSubGraph& Graph = *SubGraphs[SubGraphIdx];
+
+		checkf(Graph.ArrayIndex == SubGraphIdx,
+			TEXT("SubGraph %p: ArrayIndex %d != SubGraphs slot %d"), &Graph, Graph.ArrayIndex, SubGraphIdx);
+		if (Graph.SignaledGraphIndex != INDEX_NONE)
+		{
+			checkf(SignaledGraphs.IsValidIndex(Graph.SignaledGraphIndex) && SignaledGraphs[Graph.SignaledGraphIndex] == &Graph,
+				TEXT("SubGraph %p: stale SignaledGraphIndex %d (SignaledGraphs.Num()=%d)"), &Graph, Graph.SignaledGraphIndex, SignaledGraphs.Num());
+		}
+		if (Graph.NonSignalableGraphIndex != INDEX_NONE)
+		{
+			checkf(NonSignalableGraphs.IsValidIndex(Graph.NonSignalableGraphIndex) && NonSignalableGraphs[Graph.NonSignalableGraphIndex] == &Graph,
+				TEXT("SubGraph %p: stale NonSignalableGraphIndex %d (NonSignalableGraphs.Num()=%d)"), &Graph, Graph.NonSignalableGraphIndex, NonSignalableGraphs.Num());
+		}
 
 		checkf(Graph.NumberOfNodes == static_cast<uint32>(Graph.Nodes.Num()),
 			TEXT("SubGraph %p: NumberOfNodes %u != Nodes.Num() %d"), &Graph, Graph.NumberOfNodes, Graph.Nodes.Num());
@@ -1990,6 +2005,25 @@ void FExecutionManager::ValidateGraphStructures()
 					TEXT("SubGraph %p: %s %s its gated bit"), &Graph, *Node->GetName(), IsSignalGatedNode(*Node) ? TEXT("is missing") : TEXT("wrongly holds"));
 			}
 		}
+	}
+	for (int32 i = 0; i < SignaledGraphs.Num(); ++i)
+	{
+		if (bFlushingSignaledGraphs && SignaledGraphs[i] == nullptr)
+		{
+			continue;
+		}
+		checkf(SignaledGraphs[i] && SignaledGraphs[i]->SignaledGraphIndex == i,
+			TEXT("SignaledGraphs[%d] (%p) has SignaledGraphIndex %d"), i, SignaledGraphs[i], SignaledGraphs[i] ? SignaledGraphs[i]->SignaledGraphIndex : INDEX_NONE);
+	}
+	for (int32 i = 0; i < NonSignalableGraphs.Num(); ++i)
+	{
+		checkf(NonSignalableGraphs[i] && NonSignalableGraphs[i]->NonSignalableGraphIndex == i,
+			TEXT("NonSignalableGraphs[%d] (%p) has NonSignalableGraphIndex %d"), i, NonSignalableGraphs[i], NonSignalableGraphs[i] ? NonSignalableGraphs[i]->NonSignalableGraphIndex : INDEX_NONE);
+	}
+	for (int32 i = 0; i < UnassignedNodes.Num(); ++i)
+	{
+		checkf(UnassignedNodes[i] && UnassignedNodes[i]->IsValid() && UnassignedNodes[i]->SubGraph == nullptr && UnassignedNodes[i]->UnassignedIndex == i,
+			TEXT("UnassignedNodes[%d] (%p) is invalid or has stale UnassignedIndex"), i, UnassignedNodes[i]);
 	}
 #endif // DO_CHECK
 }
@@ -2043,6 +2077,7 @@ void FExecutionManager::ValidateGraph()
 
 void FExecutionManager::ReleaseNodeResources(FUpdateNodeBase* Node)
 {
+	RemoveUnassignedNode(*Node);
 	IndexPool.ReleaseIndex(Node->Index);
 	--NumLiveNodes;
 
@@ -2119,8 +2154,6 @@ void FExecutionManager::FlushPendingRemovalsIncremental()
 		}
 	}
 
-	TSet<FExecutionSubGraph*> EmptiedGraphs;
-	EmptiedGraphs.Reserve(BySubGraph.Num());
 	for (auto& [Graph, RemovedNodes] : BySubGraph)
 	{
 		const int32 OldSize = Graph->Nodes.Num();
@@ -2178,7 +2211,7 @@ void FExecutionManager::FlushPendingRemovalsIncremental()
 
 			if (Graph->Nodes.IsEmpty())
 			{
-				EmptiedGraphs.Add(Graph);
+				DestroySubGraph(Graph);
 			}
 			else if (Graph->bStaging)
 			{
@@ -2246,7 +2279,7 @@ void FExecutionManager::FlushPendingRemovalsIncremental()
 
 		if (Graph->Nodes.IsEmpty())
 		{
-			EmptiedGraphs.Add(Graph);
+			DestroySubGraph(Graph);
 			continue;
 		}
 
@@ -2323,13 +2356,6 @@ void FExecutionManager::FlushPendingRemovalsIncremental()
 		// compaction above only moves entries, so there is nothing to recompute here.
 	}
 
-	if (!EmptiedGraphs.IsEmpty())
-	{
-		SignaledGraphs.RemoveAll([&EmptiedGraphs](FExecutionSubGraph* Graph) { return EmptiedGraphs.Contains(Graph); });
-		NonSignalableGraphs.RemoveAll([&EmptiedGraphs](FExecutionSubGraph* Graph) { return EmptiedGraphs.Contains(Graph); });
-		DestroySubGraphs(EmptiedGraphs);
-	}
-
 	// Validate before the pool release below wipes the removed nodes' fields, so an assert here
 	// still shows their pre-release TopologicalIndex/SubGraphIndex in the debugger.
 	ConditionalValidate();
@@ -2360,13 +2386,18 @@ void FExecutionManager::AssignSubGraphs()
 	// staging subgraphs whenever it dirtifies a non-staging subgraph, so no staging subgraph
 	// can have edges into the dirty set when AssignSubGraphs runs.
 	TArray<FUpdateNodeBase*> SignaledNodes;
+	TArray<FUpdateNodeBase*> NodesToAssign;
 	TArray<TUniquePtr<FExecutionSubGraph>> CleanSubGraphs;
+	CleanSubGraphs.Reserve(SubGraphs.Num());
 
 	for (TUniquePtr<FExecutionSubGraph>& OwnedGraph : SubGraphs)
 	{
 		FExecutionSubGraph* Graph = OwnedGraph.Get();
 		if (!Graph->bNeedReorder)
 		{
+			Graph->ArrayIndex = INDEX_NONE;
+			Graph->SignaledGraphIndex = INDEX_NONE;
+			Graph->NonSignalableGraphIndex = INDEX_NONE;
 			CleanSubGraphs.Add(MoveTemp(OwnedGraph));
 		}
 		else
@@ -2380,6 +2411,7 @@ void FExecutionManager::AssignSubGraphs()
 				if (bHasSignals && Graph->SignaledNode[Node->SubGraphIndex])
 					SignaledNodes.Add(Node);
 				Node->SubGraph = nullptr;
+				NodesToAssign.Add(Node);
 			}
 			// The rebuild discards any suspension; settle it before the graph goes away.
 			SetSuspendedNode(*Graph, nullptr);
@@ -2396,22 +2428,39 @@ void FExecutionManager::AssignSubGraphs()
 	// Re-register clean subgraphs and rebuild their slots in the signaled/non-signalable lists.
 	for (TUniquePtr<FExecutionSubGraph>& OwnedGraph : CleanSubGraphs)
 	{
-		FExecutionSubGraph* Graph = OwnedGraph.Get();
-		SubGraphs.Add(MoveTemp(OwnedGraph));
+		FExecutionSubGraph* Graph = AddSubGraph(MoveTemp(OwnedGraph));
 		if (Graph->bIsSignalable)
 		{
 			if (Graph->bIsSignaled)
-				SignaledGraphs.Add(Graph);
+				AddToSignaledGraphs(*Graph);
 		}
 		else
 		{
-			NonSignalableGraphs.Add(Graph);
+			AddToNonSignalableGraphs(*Graph);
 		}
 	}
 
-	// Flood fill from every node not yet assigned to a surviving clean subgraph.
-	ForAllNodes([this](FUpdateNodeBase& Node)
+	// Include any newly registered nodes that fell back to unassigned during TryIncrementalInsert.
+	if (!UnassignedNodes.IsEmpty())
 	{
+		NodesToAssign.Reserve(NodesToAssign.Num() + UnassignedNodes.Num());
+		for (FUpdateNodeBase* Node : UnassignedNodes)
+		{
+			Node->UnassignedIndex = INDEX_NONE;
+			NodesToAssign.Add(Node);
+		}
+		UnassignedNodes.Reset();
+	}
+
+	// Flood fill only from nodes cleared from dirty subgraphs and unassigned fallback nodes,
+	// avoiding a full-world ForAllNodes scan across all pools.
+	for (FUpdateNodeBase* SeedNode : NodesToAssign)
+	{
+		if (SeedNode->SubGraph != nullptr)
+		{
+			continue;
+		}
+
 		uint32 SubGraphIndex = 0;
 		FExecutionSubGraph* Graph = nullptr;
 
@@ -2445,22 +2494,18 @@ void FExecutionManager::AssignSubGraphs()
 			});
 		};
 
-		if (Node.SubGraph == nullptr)
-		{
-			TUniquePtr<FExecutionSubGraph> NewGraph = MakeUnique<FExecutionSubGraph>();
-			// Graph aliases the heap-allocated FExecutionSubGraph that's about to be owned by SubGraphs.
-			// TArray growth relocates the TUniquePtr handles, not the underlying FExecutionSubGraph,
-			// so this raw pointer (and FromNode.SubGraph assignments below it) remain valid.
-			Graph = NewGraph.Get();
-			SubGraphs.Add(MoveTemp(NewGraph));
-			FillFrom(FillFrom, Node);
+		TUniquePtr<FExecutionSubGraph> NewGraph = MakeUnique<FExecutionSubGraph>();
+		// Graph aliases the heap-allocated FExecutionSubGraph that's about to be owned by SubGraphs.
+		// TArray growth relocates the TUniquePtr handles, not the underlying FExecutionSubGraph,
+		// so this raw pointer (and FromNode.SubGraph assignments below it) remain valid.
+		Graph = AddSubGraph(MoveTemp(NewGraph));
+		FillFrom(FillFrom, *SeedNode);
 
-			Graph->SignaledNode.Init(false, SubGraphIndex);
-			Graph->GatedNode.Init(false, SubGraphIndex);
-			MarkSubGraphDirty(*Graph);
-			Graph->NumberOfNodes = SubGraphIndex;
-		}
-	});
+		Graph->SignaledNode.Init(false, SubGraphIndex);
+		Graph->GatedNode.Init(false, SubGraphIndex);
+		MarkSubGraphDirty(*Graph);
+		Graph->NumberOfNodes = SubGraphIndex;
+	}
 
 	for (FUpdateNodeBase* Node : SignaledNodes)
 	{
@@ -2468,6 +2513,17 @@ void FExecutionManager::AssignSubGraphs()
 		Node->SubGraph->bIsSignaled = true; // will be cleared by topological sort if graph is no longer signalable
 	}
 
+#if DO_CHECK
+	if (GValidateExecutionGraphsOnRegistration)
+	{
+		checkf(UnassignedNodes.IsEmpty(), TEXT("UnassignedNodes should be empty after AssignSubGraphs"));
+		ForAllNodes([](FUpdateNodeBase& LiveNode)
+		{
+			checkf(LiveNode.SubGraph != nullptr, TEXT("Live node '%s' was missed by AssignSubGraphs seed list"), *LiveNode.GetName());
+			checkf(LiveNode.UnassignedIndex == INDEX_NONE, TEXT("Live node '%s' still has UnassignedIndex %d after AssignSubGraphs"), *LiveNode.GetName(), LiveNode.UnassignedIndex);
+		});
+	}
+#endif
 }
 
 void FExecutionManager::AssignTopologicalIndices(FExecutionSubGraph& Graph)
@@ -2480,6 +2536,16 @@ void FExecutionManager::AssignTopologicalIndices(FExecutionSubGraph& Graph)
 
 void FExecutionManager::TryIncrementalInsert(FUpdateNodeBase& Node)
 {
+	// Track any node left unassigned by a fallback path so AssignSubGraphs can seed from it
+	// directly without scanning every pool via ForAllNodes.
+	ON_SCOPE_EXIT
+	{
+		if (!Node.SubGraph)
+		{
+			AddUnassignedNode(Node);
+		}
+	};
+
 	// Strategy dispatch for inserting a newly resolved node without a full Tarjan rebuild.
 	//
 	// A. No user deps: create a staging singleton. Root's subgraph is left untouched; staging
@@ -2612,8 +2678,7 @@ void FExecutionManager::TryIncrementalInsert(FUpdateNodeBase& Node)
 	if (TouchedSubGraphs.IsEmpty() || bOnlyRootAutoEdge)
 	{
 		TUniquePtr<FExecutionSubGraph> NewGraph = MakeUnique<FExecutionSubGraph>();
-		FExecutionSubGraph* Graph = NewGraph.Get();
-		SubGraphs.Add(MoveTemp(NewGraph));
+		FExecutionSubGraph* Graph = AddSubGraph(MoveTemp(NewGraph));
 		Graph->bStaging = true;
 		bMayHaveStagingSubGraphs = true;
 		Graph->Nodes.Add(&Node);
@@ -3080,8 +3145,6 @@ void FExecutionManager::TryIncrementalInsert(FUpdateNodeBase& Node)
 	for (int32 k = 1; k < NumGraphs; ++k)
 	{
 		FExecutionSubGraph* Absorbed = TouchedSubGraphs[SortedGraphIndices[k]];
-		SignaledGraphs.Remove(Absorbed);
-		NonSignalableGraphs.Remove(Absorbed);
 		DestroySubGraph(Absorbed);
 	}
 	TouchedSubGraphs.Reset();
@@ -3181,6 +3244,18 @@ void FExecutionManager::ReOrderNodesAndBreakCycles()
 				InsertDependencies(*Node);
 				if (Node->Dependencies.RunAfter.Num() == 0)
 					HeadNodes.Add(Node);
+			}
+
+			// TarjanDFS emits ReverseTSort which is reversed into UpdateNodeList, so the last
+			// visited head lands at UpdateNodeList[0]. Keep any stand-alone continuation head
+			// last so it is always first in UpdateNodeList regardless of flood-fill seed order.
+			for (int32 i = 0; i < HeadNodes.Num() - 1; ++i)
+			{
+				if (HeadNodes[i]->Type == FUpdateNodeBase::Continuation && static_cast<FContinuationNode*>(HeadNodes[i])->bStandAlone)
+				{
+					Swap(HeadNodes[i], HeadNodes.Last());
+					break;
+				}
 			}
 
 			// sentinel value to avoid boundary condition
@@ -3390,26 +3465,105 @@ void FExecutionManager::SetSuspendedNode(FExecutionSubGraph& Graph, FUpdateNodeB
 	Graph.SuspendedNode = Node;
 }
 
-void FExecutionManager::DestroySubGraph(FExecutionSubGraph* Graph)
+FExecutionSubGraph* FExecutionManager::AddSubGraph(TUniquePtr<FExecutionSubGraph> NewGraph)
 {
-	// Settle the suspension before the owning TUniquePtr releases.
-	SetSuspendedNode(*Graph, nullptr);
-	SubGraphs.RemoveAll([Graph](const TUniquePtr<FExecutionSubGraph>& G) { return G.Get() == Graph; });
+	FExecutionSubGraph* Graph = NewGraph.Get();
+	checkf(Graph && Graph->ArrayIndex == INDEX_NONE, TEXT("SubGraph %p is already registered at ArrayIndex %d"), Graph, Graph ? Graph->ArrayIndex : INDEX_NONE);
+	Graph->ArrayIndex = SubGraphs.Add(MoveTemp(NewGraph));
+	return Graph;
 }
 
-void FExecutionManager::DestroySubGraphs(const TSet<FExecutionSubGraph*>& Graphs)
+void FExecutionManager::AddToSignaledGraphs(FExecutionSubGraph& Graph)
 {
-	if (Graphs.IsEmpty())
+	if (Graph.SignaledGraphIndex == INDEX_NONE)
 	{
-		return;
+		checkSlow(SignaledGraphs.Find(&Graph) == INDEX_NONE);
+		Graph.SignaledGraphIndex = SignaledGraphs.Add(&Graph);
 	}
+}
 
-	for (FExecutionSubGraph* Graph : Graphs)
+void FExecutionManager::RemoveFromSignaledGraphs(FExecutionSubGraph& Graph)
+{
+	const int32 Index = Graph.SignaledGraphIndex;
+	if (Index != INDEX_NONE)
 	{
-		// Settle the suspension before the owning TUniquePtr releases.
-		SetSuspendedNode(*Graph, nullptr);
+		checkf(SignaledGraphs.IsValidIndex(Index) && SignaledGraphs[Index] == &Graph,
+			TEXT("SubGraph %p has stale SignaledGraphIndex %d (SignaledGraphs.Num()=%d)"), &Graph, Index, SignaledGraphs.Num());
+		SignaledGraphs.RemoveAtSwap(Index, EAllowShrinking::No);
+		if (Index < SignaledGraphs.Num())
+		{
+			SignaledGraphs[Index]->SignaledGraphIndex = Index;
+		}
+		Graph.SignaledGraphIndex = INDEX_NONE;
 	}
-	SubGraphs.RemoveAll([&Graphs](const TUniquePtr<FExecutionSubGraph>& Graph) { return Graphs.Contains(Graph.Get()); });
+}
+
+void FExecutionManager::AddToNonSignalableGraphs(FExecutionSubGraph& Graph)
+{
+	if (Graph.NonSignalableGraphIndex == INDEX_NONE)
+	{
+		checkSlow(NonSignalableGraphs.Find(&Graph) == INDEX_NONE);
+		Graph.NonSignalableGraphIndex = NonSignalableGraphs.Add(&Graph);
+	}
+}
+
+void FExecutionManager::RemoveFromNonSignalableGraphs(FExecutionSubGraph& Graph)
+{
+	const int32 Index = Graph.NonSignalableGraphIndex;
+	if (Index != INDEX_NONE)
+	{
+		checkf(NonSignalableGraphs.IsValidIndex(Index) && NonSignalableGraphs[Index] == &Graph,
+			TEXT("SubGraph %p has stale NonSignalableGraphIndex %d (NonSignalableGraphs.Num()=%d)"), &Graph, Index, NonSignalableGraphs.Num());
+		NonSignalableGraphs.RemoveAtSwap(Index, EAllowShrinking::No);
+		if (Index < NonSignalableGraphs.Num())
+		{
+			NonSignalableGraphs[Index]->NonSignalableGraphIndex = Index;
+		}
+		Graph.NonSignalableGraphIndex = INDEX_NONE;
+	}
+}
+
+void FExecutionManager::AddUnassignedNode(FUpdateNodeBase& Node)
+{
+	if (Node.UnassignedIndex == INDEX_NONE)
+	{
+		checkSlow(UnassignedNodes.Find(&Node) == INDEX_NONE);
+		Node.UnassignedIndex = UnassignedNodes.Add(&Node);
+	}
+}
+
+void FExecutionManager::RemoveUnassignedNode(FUpdateNodeBase& Node)
+{
+	const int32 Index = Node.UnassignedIndex;
+	if (Index != INDEX_NONE)
+	{
+		checkf(UnassignedNodes.IsValidIndex(Index) && UnassignedNodes[Index] == &Node,
+			TEXT("Node %s has stale UnassignedIndex %d (UnassignedNodes.Num()=%d)"), *Node.GetName(), Index, UnassignedNodes.Num());
+		UnassignedNodes.RemoveAtSwap(Index, EAllowShrinking::No);
+		if (Index < UnassignedNodes.Num())
+		{
+			UnassignedNodes[Index]->UnassignedIndex = Index;
+		}
+		Node.UnassignedIndex = INDEX_NONE;
+	}
+}
+
+void FExecutionManager::DestroySubGraph(FExecutionSubGraph* Graph)
+{
+	// Scrub run-list aliases and settle the suspension before the owning TUniquePtr releases.
+	RemoveFromSignaledGraphs(*Graph);
+	RemoveFromNonSignalableGraphs(*Graph);
+	SetSuspendedNode(*Graph, nullptr);
+
+	const int32 Index = Graph->ArrayIndex;
+	checkf(SubGraphs.IsValidIndex(Index) && SubGraphs[Index].Get() == Graph,
+		TEXT("SubGraph %p has stale ArrayIndex %d (SubGraphs.Num()=%d)"), Graph, Index, SubGraphs.Num());
+	Graph->ArrayIndex = INDEX_NONE;
+	SubGraphs.RemoveAtSwap(Index, EAllowShrinking::No);
+	if (Index < SubGraphs.Num())
+	{
+		SubGraphs[Index]->ArrayIndex = Index;
+	}
 }
 
 #if DO_CHECK
@@ -3789,15 +3943,20 @@ bool FExecutionManager::Execute(float DT)
 		DeliverDeferredSignals();
 	}
 
-	// 3. Now execute any signaled graphs. Continue refuses re-entry while this iterator is live
-	// (see bFlushingSignaledGraphs).
+	// 3. Now execute any signaled graphs. Continue refuses re-entry while this drain is live
+	// (see bFlushingSignaledGraphs). Compact survivors in place in O(N) instead of calling
+	// RemoveCurrent() per element, while still visiting graphs newly appended by PropagateSignal.
 	TGuardValue<bool> FlushGuard(bFlushingSignaledGraphs, true);
 	TArray<FExecutionSubGraph*, TInlineAllocator<4>> KeptSignaledGraphs;
-	int32 WriteIndex = 0;
-	for (int32 ReadIndex = 0; ReadIndex < SignaledGraphs.Num(); ++ReadIndex)
+	int32 WriteIdx = 0;
+	for (int32 ReadIdx = 0; ReadIdx < SignaledGraphs.Num(); ++ReadIdx)
 	{
-		FExecutionSubGraph* Graph = SignaledGraphs[ReadIndex];
+		FExecutionSubGraph* Graph = SignaledGraphs[ReadIdx];
+		// Clear slot and back-index before running so a later graph re-signaling a completed
+		// graph sees SignaledGraphIndex == INDEX_NONE and no stale entry in SignaledGraphs.
+		SignaledGraphs[ReadIdx] = nullptr;
 		checkf(Graph, TEXT("Expecting a valid graph"));
+		Graph->SignaledGraphIndex = INDEX_NONE;
 		checkf(Graph->bIsSignalable, TEXT("Not expecting a non signalable graph in the signaled list"));
 		checkf(!Graph->SuspendedNode, TEXT("Not expecting any suspended graph at this stage of the execution"));
 
@@ -3817,11 +3976,12 @@ bool FExecutionManager::Execute(float DT)
 		}
 		else
 		{
+			Graph->SignaledGraphIndex = WriteIdx;
+			SignaledGraphs[WriteIdx++] = Graph;
 			bAllGraphHaveFinishExecuting = false;
-			SignaledGraphs[WriteIndex++] = Graph;
 		}
 	}
-	SignaledGraphs.SetNum(WriteIndex, EAllowShrinking::No);
+	SignaledGraphs.SetNum(WriteIdx, EAllowShrinking::No);
 
 	if (bAllGraphHaveFinishExecuting)
 	{
@@ -3830,7 +3990,10 @@ bool FExecutionManager::Execute(float DT)
 
 	// Requeued for the next frame: the next drain's subgraph destruction scrubs this list,
 	// so kept graphs must already be back in it
-	SignaledGraphs.Append(KeptSignaledGraphs);
+	for (FExecutionSubGraph* KeptGraph : KeptSignaledGraphs)
+	{
+		AddToSignaledGraphs(*KeptGraph);
+	}
 
 	return bAllGraphHaveFinishExecuting;
 }
@@ -3921,6 +4084,7 @@ SIZE_T FExecutionManager::GetAllocatedSize() const
 		SubGraphs.GetAllocatedSize() +
 		SignaledGraphs.GetAllocatedSize() +
 		NonSignalableGraphs.GetAllocatedSize() +
+		UnassignedNodes.GetAllocatedSize() +
 		SignaledConnectors.GetAllocatedSize() +
 		PendingOperations.GetAllocatedSize() +
 		PendingRemovals.GetAllocatedSize() +
@@ -4015,19 +4179,27 @@ bool FExecutionManager::Continue(const FUpdateConnector& FromConnector, float DT
 		}
 	}
 
-	// 3. Continue on the signaled graphs. Continue refuses re-entry while this iterator is live
-	// (see bFlushingSignaledGraphs).
+	// 3. Continue on the signaled graphs. Continue refuses re-entry while this drain is live
+	// (see bFlushingSignaledGraphs). Compact survivors in place in O(N) instead of calling
+	// RemoveCurrent() per element, while still visiting graphs newly appended by PropagateSignal.
 	TGuardValue<bool> FlushGuard(bFlushingSignaledGraphs, true);
 	TArray<FExecutionSubGraph*, TInlineAllocator<4>> KeptSignaledGraphs;
-	for (TArray<FExecutionSubGraph*>::TIterator Itr(SignaledGraphs); Itr; ++Itr)
+	int32 WriteIdx = 0;
+	for (int32 ReadIdx = 0; ReadIdx < SignaledGraphs.Num(); ++ReadIdx)
 	{
-		FExecutionSubGraph* Graph = *Itr;
+		FExecutionSubGraph* Graph = SignaledGraphs[ReadIdx];
+		// Clear slot and back-index before running so a later graph re-signaling a completed
+		// graph sees SignaledGraphIndex == INDEX_NONE and no stale entry in SignaledGraphs.
+		SignaledGraphs[ReadIdx] = nullptr;
 		checkf(Graph, TEXT("Expecting a valid graph"));
+		Graph->SignaledGraphIndex = INDEX_NONE;
 		checkf(Graph->bIsSignalable, TEXT("Not expecting a non signalable graph in the signaled list"));
 
 		// Do not continue any suspended graph if it is not the one we were told to continue
 		if (Graph->SuspendedNode && Graph != FromGraph)
 		{
+			Graph->SignaledGraphIndex = WriteIdx;
+			SignaledGraphs[WriteIdx++] = Graph;
 			bAllGraphHaveFinishExecuting = false;
 			continue;
 		}
@@ -4036,6 +4208,8 @@ bool FExecutionManager::Continue(const FUpdateConnector& FromConnector, float DT
 		// of its nodes) must not be re-entered; the running frame finishes its bookkeeping
 		if (Graph->bIsRunning)
 		{
+			Graph->SignaledGraphIndex = WriteIdx;
+			SignaledGraphs[WriteIdx++] = Graph;
 			bAllGraphHaveFinishExecuting = false;
 			continue;
 		}
@@ -4054,15 +4228,17 @@ bool FExecutionManager::Continue(const FUpdateConnector& FromConnector, float DT
 			{
 				Graph->bIsSignaled = false;
 			}
-			Itr.RemoveCurrent();
 		}
 		else
 		{
+			Graph->SignaledGraphIndex = WriteIdx;
+			SignaledGraphs[WriteIdx++] = Graph;
 			bAllGraphHaveFinishExecuting = false;
 		}
 		FromGraph = nullptr;
 		FromNode = nullptr;
 	}
+	SignaledGraphs.SetNum(WriteIdx, EAllowShrinking::No);
 
 	if (bAllGraphHaveFinishExecuting)
 	{
@@ -4071,7 +4247,10 @@ bool FExecutionManager::Continue(const FUpdateConnector& FromConnector, float DT
 
 	// Requeued for the next frame: the next drain's subgraph destruction scrubs this list,
 	// so kept graphs must already be back in it
-	SignaledGraphs.Append(KeptSignaledGraphs);
+	for (FExecutionSubGraph* KeptGraph : KeptSignaledGraphs)
+	{
+		AddToSignaledGraphs(*KeptGraph);
+	}
 
 	checkf(!FromGraph, TEXT("Expecting to have found the node to continue by this time"));
 

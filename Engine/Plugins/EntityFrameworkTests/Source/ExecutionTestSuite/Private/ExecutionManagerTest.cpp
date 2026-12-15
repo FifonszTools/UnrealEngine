@@ -5641,6 +5641,428 @@ static int32 GetCVarInt(const TCHAR* Name)
 			});
 		});
 
+		Describe("ScalabilityAndIndices", [this]()
+		{
+			// Verifies O(N) in-place SignaledGraphs drain in both Execute() and Continue():
+			// - re-entrant PropagateSignal growing SignaledGraphs (including reallocation) mid-drain
+			// - a later graph re-signaling an already-completed graph in the same flush
+			// - self-resignaling kept for the next frame alongside suspended graphs
+			It("SignaledGraphsDrainWithReentrantGrowthAndReSignal", [this]()
+			{
+				FScopedCVar<int32> ValidateCVar(TEXT("EntityFrameWork.Execution.ValidateOnRegistration"), 1);
+
+				EXECUTION_MANAGER_TEST_HARNESS
+				FUpdateDependencies Deps;
+
+				// G0: runs once initially, then gets re-signaled by G1 in the same Execute() flush
+				int32 G0Runs = 0;
+				FUpdateConnector G0Head = ExecutionManager->RegisterSyncNode(FName("G0Head"), /*bSignalable*/true, Deps);
+				Deps.RunAfter.Add(G0Head);
+				FUpdateConnector G0Func = ExecutionManager->RegisterFunction([&G0Runs](float DT)
+				{
+					++G0Runs;
+				}, Deps);
+
+				// Batch of 64 downstream signalable graphs signaled by G1 mid-drain (forces SignaledGraphs growth)
+				constexpr int32 NumFanOut = 64;
+				TArray<FUpdateConnector> FanOutHeads;
+				TArray<FUpdateConnector> FanOutFuncs;
+				TArray<int32> FanOutRunCounts;
+				FanOutHeads.Reserve(NumFanOut);
+				FanOutFuncs.Reserve(NumFanOut);
+				FanOutRunCounts.Init(0, NumFanOut);
+				for (int32 i = 0; i < NumFanOut; ++i)
+				{
+					Deps.Clear();
+					FUpdateConnector Head = ExecutionManager->RegisterSyncNode(FName(*FString::Printf(TEXT("FanOutHead_%d"), i)), /*bSignalable*/true, Deps);
+					Deps.RunAfter.Add(Head);
+					FUpdateConnector Func = ExecutionManager->RegisterFunction([&FanOutRunCounts, i](float DT)
+					{
+						++FanOutRunCounts[i];
+					}, Deps);
+					FanOutHeads.Add(MoveTemp(Head));
+					FanOutFuncs.Add(MoveTemp(Func));
+				}
+
+				// G1: signals G0 again (already completed earlier in this flush) and all 64 FanOut graphs,
+				// and registers+unregisters a node mid-drain (exercises ConditionalValidate during bFlushingSignaledGraphs).
+				int32 G1Runs = 0;
+				Deps.Clear();
+				FUpdateConnector G1Head = ExecutionManager->RegisterSyncNode(FName("G1Head"), /*bSignalable*/true, Deps);
+				Deps.RunAfter.Add(G1Head);
+				FUpdateConnector G1Func = ExecutionManager->RegisterFunction([ExecutionManager, &G1Runs, &G0Head, &FanOutHeads](float DT)
+				{
+					++G1Runs;
+					FUpdateDependencies MidDrainDeps;
+					FUpdateConnector MidDrainNode = ExecutionManager->RegisterSyncNode(FName("MidDrainNode"), /*bSignalable*/true, MidDrainDeps);
+					ExecutionManager->Unregister(MidDrainNode);
+					ExecutionManager->Signal(G0Head);
+					for (FUpdateConnector& FanHead : FanOutHeads)
+					{
+						ExecutionManager->Signal(FanHead);
+					}
+				}, Deps);
+
+				// GSelf: re-signals its own head during its run so it is kept for the next frame
+				int32 GSelfRuns = 0;
+				Deps.Clear();
+				FUpdateConnector GSelfHead = ExecutionManager->RegisterSyncNode(FName("GSelfHead"), /*bSignalable*/true, Deps);
+				Deps.RunAfter.Add(GSelfHead);
+				FUpdateConnector GSelfFunc = ExecutionManager->RegisterFunction([ExecutionManager, &GSelfRuns, &GSelfHead](float DT)
+				{
+					++GSelfRuns;
+					if (GSelfRuns == 1 || GSelfRuns == 3)
+					{
+						ExecutionManager->Signal(GSelfHead);
+					}
+				}, Deps);
+
+				// GCont: signalable graph with a continuation to test Continue() drain + re-entrant signal
+				int32 GContBefore = 0;
+				int32 GContAfter = 0;
+				int32 GContTargetRuns = 0;
+				Deps.Clear();
+				FUpdateConnector GContTargetHead = ExecutionManager->RegisterSyncNode(FName("GContTargetHead"), /*bSignalable*/true, Deps);
+				Deps.RunAfter.Add(GContTargetHead);
+				FUpdateConnector GContTargetFunc = ExecutionManager->RegisterFunction([&GContTargetRuns](float DT)
+				{
+					++GContTargetRuns;
+				}, Deps);
+
+				Deps.Clear();
+				FUpdateConnector GContHead = ExecutionManager->RegisterSyncNode(FName("GContHead"), /*bSignalable*/true, Deps);
+				Deps.RunAfter.Add(GContHead);
+				FUpdateConnector GContPre = ExecutionManager->RegisterFunction([&GContBefore](float DT)
+				{
+					++GContBefore;
+				}, Deps);
+				Deps.Clear();
+				Deps.RunAfter.Add(GContPre);
+				FUpdateConnector GContNode = ExecutionManager->RegisterContinuation("GContNode", Deps);
+				Deps.Clear();
+				Deps.RunAfter.Add(GContNode);
+				FUpdateConnector GContPost = ExecutionManager->RegisterFunction([ExecutionManager, &GContAfter, &GContTargetHead](float DT)
+				{
+					++GContAfter;
+					ExecutionManager->Signal(GContTargetHead);
+				}, Deps);
+
+				// Build all graphs first
+				ExecutionManager->Execute();
+
+				// Signal G0, G1, GSelf, and GCont
+				ExecutionManager->Signal(G0Head);
+				ExecutionManager->Signal(G1Head);
+				ExecutionManager->Signal(GSelfHead);
+				ExecutionManager->Signal(GContHead);
+
+				const bool bFinishedExecute = ExecutionManager->Execute();
+				ENTITY_TEST_FALSE(TEXT("Expecting GCont suspension to leave Execute incomplete"), bFinishedExecute);
+				ENTITY_TEST_EQUAL(TEXT("Expecting G0 to run twice (initial + re-signaled by G1 in same drain)"), G0Runs, 2);
+				ENTITY_TEST_EQUAL(TEXT("Expecting G1 to run once"), G1Runs, 1);
+				for (int32 i = 0; i < NumFanOut; ++i)
+				{
+					ENTITY_TEST_EQUAL(TEXT("Expecting each fan-out graph signaled mid-drain to run once in same Execute"), FanOutRunCounts[i], 1);
+				}
+				ENTITY_TEST_EQUAL(TEXT("Expecting GSelf to run once this frame (re-signal kept for next frame)"), GSelfRuns, 1);
+				ENTITY_TEST_EQUAL(TEXT("Expecting GContPre to run once before suspending"), GContBefore, 1);
+				ENTITY_TEST_EQUAL(TEXT("Expecting GContPost not to have run yet"), GContAfter, 0);
+
+				// Continue GCont: GContPost signals GContTargetHead which must drain in the same Continue(),
+				// and GSelf (requeued from KeptSignaledGraphs after Execute) also drains here.
+				const bool bFinishedContinue = ExecutionManager->Continue(GContNode);
+				ENTITY_TEST_TRUE(TEXT("Expecting Continue to finish GCont, its newly signaled target, and GSelf"), bFinishedContinue);
+				ENTITY_TEST_EQUAL(TEXT("Expecting GContPost to run once"), GContAfter, 1);
+				ENTITY_TEST_EQUAL(TEXT("Expecting GContTarget to run in same Continue drain"), GContTargetRuns, 1);
+				ENTITY_TEST_EQUAL(TEXT("Expecting GSelf kept signal to drain during Continue"), GSelfRuns, 2);
+
+				// Also verify KeptSignaledGraphs carries directly into a subsequent Execute() without Continue()
+				ExecutionManager->Signal(GSelfHead);
+				ENTITY_TEST_TRUE(TEXT("Expecting Execute to finish cleanly"), ExecutionManager->Execute());
+				ENTITY_TEST_EQUAL(TEXT("Expecting GSelf to run once and keep its self-signal for next Execute"), GSelfRuns, 3);
+				ENTITY_TEST_TRUE(TEXT("Expecting next Execute to drain GSelf's kept signal"), ExecutionManager->Execute());
+				ENTITY_TEST_EQUAL(TEXT("Expecting GSelf kept signal to run on the following Execute"), GSelfRuns, 4);
+
+				for (int32 i = 0; i < NumFanOut; ++i)
+				{
+					ExecutionManager->Unregister(FanOutFuncs[i]);
+					ExecutionManager->Unregister(FanOutHeads[i]);
+				}
+				ExecutionManager->Unregister(GContPost);
+				ExecutionManager->Unregister(GContNode);
+				ExecutionManager->Unregister(GContPre);
+				ExecutionManager->Unregister(GContHead);
+				ExecutionManager->Unregister(GContTargetFunc);
+				ExecutionManager->Unregister(GContTargetHead);
+				ExecutionManager->Unregister(GSelfFunc);
+				ExecutionManager->Unregister(GSelfHead);
+				ExecutionManager->Unregister(G1Func);
+				ExecutionManager->Unregister(G1Head);
+				ExecutionManager->Unregister(G0Func);
+				ExecutionManager->Unregister(G0Head);
+			});
+
+			// Verifies O(1) swap-remove back-indices on SubGraphs, SignaledGraphs, and NonSignalableGraphs
+			// across front/middle/back removals, Strategy D merges, and mixed staging/clean/dirty graphs.
+			It("SubGraphSwapRemoveChurnAcrossRunLists", [this]()
+			{
+				FScopedCVar<int32> ValidateCVar(TEXT("EntityFrameWork.Execution.ValidateOnRegistration"), 1);
+
+				EXECUTION_MANAGER_TEST_HARNESS
+				constexpr int32 NumGroups = 60;
+
+				struct FGraphPair
+				{
+					FUpdateConnector Head;
+					FUpdateConnector Func;
+					int32 Runs = 0;
+				};
+				TArray<FGraphPair> SignalableGraphs;
+				TArray<FGraphPair> NonSignalablePairs;
+				SignalableGraphs.SetNum(NumGroups);
+				NonSignalablePairs.SetNum(NumGroups);
+
+				for (int32 i = 0; i < NumGroups; ++i)
+				{
+					FUpdateDependencies Deps;
+					SignalableGraphs[i].Head = ExecutionManager->RegisterSyncNode(FName(*FString::Printf(TEXT("SigHead_%d"), i)), /*bSignalable*/true, Deps);
+					Deps.RunAfter.Add(SignalableGraphs[i].Head);
+					SignalableGraphs[i].Func = ExecutionManager->RegisterFunction([&SignalableGraphs, i](float DT)
+					{
+						++SignalableGraphs[i].Runs;
+					}, Deps);
+
+					Deps.Clear();
+					NonSignalablePairs[i].Head = ExecutionManager->RegisterContinuation(FName(*FString::Printf(TEXT("NonSigHead_%d"), i)), Deps, /*bStandAlone*/true);
+					Deps.RunAfter.Add(NonSignalablePairs[i].Head);
+					NonSignalablePairs[i].Func = ExecutionManager->RegisterFunction([&NonSignalablePairs, i](float DT)
+					{
+						++NonSignalablePairs[i].Runs;
+					}, Deps);
+				}
+
+				ExecutionManager->Execute();
+
+				// Signal half the signalable graphs so they sit in SignaledGraphs before destruction
+				for (int32 i = 0; i < NumGroups; i += 2)
+				{
+					ExecutionManager->Signal(SignalableGraphs[i].Head);
+				}
+
+				// Destroy front, middle, and back subgraphs from both run lists
+				auto DestroyPair = [ExecutionManager](FGraphPair& Pair)
+				{
+					ExecutionManager->Unregister(Pair.Func);
+					ExecutionManager->Unregister(Pair.Head);
+				};
+				for (int32 i = 0; i < NumGroups; ++i)
+				{
+					if (i < 10 || (i >= 25 && i < 35) || i >= NumGroups - 10)
+					{
+						DestroyPair(SignalableGraphs[i]);
+						DestroyPair(NonSignalablePairs[i]);
+					}
+				}
+
+				// Also merge two surviving signalable graphs via Strategy D
+				FUpdateDependencies MergeDeps;
+				MergeDeps.RunAfter.Add(SignalableGraphs[12].Func);
+				MergeDeps.RunBefore.Add(SignalableGraphs[14].Head);
+				int32 BridgeRuns = 0;
+				FUpdateConnector Bridge = ExecutionManager->RegisterFunction([&BridgeRuns](float DT)
+				{
+					++BridgeRuns;
+				}, MergeDeps);
+
+				ExecutionManager->Execute();
+
+				// Surviving even signalable graphs that were signaled must have run
+				ENTITY_TEST_EQUAL(TEXT("Expecting surviving signaled graph 12 to run"), SignalableGraphs[12].Runs, 1);
+				ENTITY_TEST_EQUAL(TEXT("Expecting Strategy D bridge to run"), BridgeRuns, 1);
+				ENTITY_TEST_EQUAL(TEXT("Expecting surviving signaled graph 14 to run"), SignalableGraphs[14].Runs, 1);
+				ENTITY_TEST_EQUAL(TEXT("Expecting surviving signaled graph 40 to run"), SignalableGraphs[40].Runs, 1);
+				ENTITY_TEST_EQUAL(TEXT("Expecting destroyed graph 0 not to run"), SignalableGraphs[0].Runs, 0);
+
+				// Surviving non-signalable graphs must also remain runnable after swap-removals
+				ExecutionManager->RunStandAloneGraph(NonSignalablePairs[12].Head);
+				ExecutionManager->RunStandAloneGraph(NonSignalablePairs[40].Head);
+				ENTITY_TEST_EQUAL(TEXT("Expecting surviving non-signalable graph 12 to run"), NonSignalablePairs[12].Runs, 1);
+				ENTITY_TEST_EQUAL(TEXT("Expecting surviving non-signalable graph 40 to run"), NonSignalablePairs[40].Runs, 1);
+				ENTITY_TEST_EQUAL(TEXT("Expecting destroyed non-signalable graph 0 not to run"), NonSignalablePairs[0].Runs, 0);
+
+				// Clean up remaining survivors
+				ExecutionManager->Unregister(Bridge);
+				for (int32 i = 0; i < NumGroups; ++i)
+				{
+					if (!(i < 10 || (i >= 25 && i < 35) || i >= NumGroups - 10))
+					{
+						DestroyPair(SignalableGraphs[i]);
+						DestroyPair(NonSignalablePairs[i]);
+					}
+				}
+				ExecutionManager->Execute();
+			});
+
+			// Verifies AssignSubGraphs' seed list (dirty subgraph nodes + UnassignedNodes) handles:
+			// - newly registered unassigned nodes across pools (IncrementalNodeInserts=0)
+			// - unregistering a subset of unassigned nodes BEFORE AssignSubGraphs runs (no dangling pointers)
+			// - partial rebuilds leaving unrelated clean subgraphs intact
+			It("UnassignedNodesRemovedBeforeAssignSubGraphs", [this]()
+			{
+				FScopedCVar<int32> ValidateCVar(TEXT("EntityFrameWork.Execution.ValidateOnRegistration"), 1);
+				FScopedCVar<int32> IncCVar(TEXT("EntityFrameWork.Execution.IncrementalNodeInserts"), 1);
+				ENTITY_TEST_EQUAL(TEXT("Expecting IncrementalNodeInserts=1 for partial rebuild portion"), GetCVarInt(TEXT("EntityFrameWork.Execution.IncrementalNodeInserts")), 1);
+
+				EXECUTION_MANAGER_TEST_HARNESS
+				FUpdateDependencies Deps;
+
+				// Establish a clean subgraph first under incremental mode
+				int32 CleanRuns = 0;
+				FUpdateConnector CleanHead = ExecutionManager->RegisterSyncNode(FName("CleanHead"), /*bSignalable*/true, Deps);
+				Deps.RunAfter.Add(CleanHead);
+				FUpdateConnector CleanFunc = ExecutionManager->RegisterFunction([&CleanRuns](float DT)
+				{
+					++CleanRuns;
+				}, Deps);
+				ExecutionManager->Execute();
+
+				// Switch to non-incremental mode so newly registered nodes fall back to UnassignedNodes
+				{
+					FScopedCVar<int32> NonIncCVar(TEXT("EntityFrameWork.Execution.IncrementalNodeInserts"), 0);
+					ENTITY_TEST_EQUAL(TEXT("Expecting IncrementalNodeInserts=0 for unassigned-node removal portion"), GetCVarInt(TEXT("EntityFrameWork.Execution.IncrementalNodeInserts")), 0);
+					FExecutionManager* NonIncMgr = new FExecutionManager();
+					ON_SCOPE_EXIT{ delete NonIncMgr; };
+
+					int32 SurvivorFuncRuns = 0;
+					Obj->bHasRun = false;
+					Obj2->bHasRun = false;
+					FUpdateDependencies LocalDeps;
+					FUpdateConnector KeepSync = NonIncMgr->RegisterSyncNode(FName("KeepSync"), /*bSignalable*/true, LocalDeps);
+					FUpdateConnector DropSync = NonIncMgr->RegisterSyncNode(FName("DropSync"), /*bSignalable*/true, LocalDeps);
+					FUpdateConnector DropCont = NonIncMgr->RegisterContinuation("DropCont", LocalDeps, /*bStandAlone*/true);
+					FUpdateConnector KeepCont = NonIncMgr->RegisterContinuation("KeepCont", LocalDeps, /*bStandAlone*/true);
+
+					LocalDeps.RunAfter.Add(KeepSync);
+					FUpdateConnector KeepFunc = NonIncMgr->RegisterFunction([&SurvivorFuncRuns](float DT)
+					{
+						++SurvivorFuncRuns;
+					}, LocalDeps);
+					FUpdateConnector DropFunc = NonIncMgr->RegisterFunction([](float DT) {}, LocalDeps);
+
+					LocalDeps.Clear();
+					LocalDeps.RunAfter.Add(KeepSync);
+					FUpdateConnector KeepObj = NonIncMgr->RegisterObject(Obj, &UExecTestObject::Update, LocalDeps);
+					FUpdateConnector DropObj = NonIncMgr->RegisterObject(Obj2, &UExecTestObject::Update, LocalDeps);
+
+					LocalDeps.Clear();
+					LocalDeps.RunAfter.Add(KeepSync);
+					FUpdateConnector DropLink = NonIncMgr->RegisterGraphLink(FName("DropLink"), KeepCont, LocalDeps);
+
+					// Unregister half the unassigned nodes BEFORE AssignSubGraphs ever runs
+					NonIncMgr->Unregister(DropLink);
+					NonIncMgr->Unregister(DropObj);
+					NonIncMgr->Unregister(DropFunc);
+					NonIncMgr->Unregister(DropCont);
+					NonIncMgr->Unregister(DropSync);
+
+					// AssignSubGraphs must place all survivors cleanly without touching released pointers
+					NonIncMgr->Signal(KeepSync);
+					NonIncMgr->Execute();
+					ENTITY_TEST_EQUAL(TEXT("Expecting surviving unassigned function node to run"), SurvivorFuncRuns, 1);
+					ENTITY_TEST_TRUE(TEXT("Expecting surviving unassigned object node to run"), Obj->bHasRun);
+					ENTITY_TEST_FALSE(TEXT("Expecting dropped unassigned object node not to run"), Obj2->bHasRun);
+
+					NonIncMgr->Unregister(KeepObj);
+					NonIncMgr->Unregister(KeepFunc);
+					NonIncMgr->Unregister(KeepCont);
+					NonIncMgr->Unregister(KeepSync);
+					NonIncMgr->Execute();
+				}
+
+				// Also verify partial rebuild in incremental mode: trigger Strategy B WindowLo >= WindowHi ->
+				// Strategy E -> AddUnassignedNode -> AssignSubGraphs partial rebuild while CleanHead stays clean.
+				TArray<int32> DirtyOrder;
+				Deps.Clear();
+				FUpdateConnector DirtyA = ExecutionManager->RegisterSyncNode(FName("DirtyA"), /*bSignalable*/true, Deps);
+				Deps.RunAfter.Add(DirtyA);
+				FUpdateConnector Branch1 = ExecutionManager->RegisterFunction([&DirtyOrder](float DT)
+				{
+					DirtyOrder.Add(1);
+				}, Deps);
+				FUpdateConnector Branch2 = ExecutionManager->RegisterFunction([&DirtyOrder](float DT)
+				{
+					DirtyOrder.Add(2);
+				}, Deps);
+				ExecutionManager->Execute();
+
+				// Branch1 was inserted before Branch2 (Branch1.TopologicalIndex < Branch2.TopologicalIndex).
+				// Inserting ReorderBridge with RunAfter(Branch2) + RunBefore(Branch1) is acyclic but violates
+				// the current topological window (WindowLo >= WindowHi), forcing Strategy E fallback into
+				// UnassignedNodes and a partial AssignSubGraphs rebuild of DirtyA's subgraph only.
+				Deps.Clear();
+				Deps.RunAfter.Add(Branch2);
+				Deps.RunBefore.Add(Branch1);
+				FUpdateConnector ReorderBridge = ExecutionManager->RegisterFunction([&DirtyOrder](float DT)
+				{
+					DirtyOrder.Add(99);
+				}, Deps);
+
+				ExecutionManager->Signal(CleanHead);
+				ExecutionManager->Signal(DirtyA);
+				ExecutionManager->Execute();
+				ENTITY_TEST_EQUAL(TEXT("Expecting clean subgraph to survive partial rebuild and run"), CleanRuns, 1);
+				ENTITY_TEST_EQUAL(TEXT("Expecting all 3 dirty-subgraph nodes to run after partial rebuild"), DirtyOrder.Num(), 3);
+				if (DirtyOrder.Num() == 3)
+				{
+					ENTITY_TEST_EQUAL(TEXT("Expecting Branch2 first"), DirtyOrder[0], 2);
+					ENTITY_TEST_EQUAL(TEXT("Expecting ReorderBridge second"), DirtyOrder[1], 99);
+					ENTITY_TEST_EQUAL(TEXT("Expecting Branch1 third"), DirtyOrder[2], 1);
+				}
+
+				ExecutionManager->Unregister(ReorderBridge);
+				ExecutionManager->Unregister(Branch2);
+				ExecutionManager->Unregister(Branch1);
+				ExecutionManager->Unregister(DirtyA);
+				ExecutionManager->Unregister(CleanFunc);
+				ExecutionManager->Unregister(CleanHead);
+			});
+
+			// Verifies a stand-alone continuation stays at UpdateNodeList[0] during full rebuilds
+			// even when seeded before another head node (e.g. a signalable sync sharing a successor).
+			It("StandAloneContinuationRemainsFirstWithOtherHead", [this]()
+			{
+				FScopedCVar<int32> ValidateCVar(TEXT("EntityFrameWork.Execution.ValidateOnRegistration"), 1);
+				FScopedCVar<int32> NonIncCVar(TEXT("EntityFrameWork.Execution.IncrementalNodeInserts"), 0);
+				ENTITY_TEST_EQUAL(TEXT("Expecting IncrementalNodeInserts=0"), GetCVarInt(TEXT("EntityFrameWork.Execution.IncrementalNodeInserts")), 0);
+
+				FExecutionManager* NonIncMgr = new FExecutionManager();
+				ON_SCOPE_EXIT{ delete NonIncMgr; };
+
+				int32 FuncRuns = 0;
+				FUpdateDependencies Deps;
+				FUpdateConnector StandAloneHead = NonIncMgr->RegisterContinuation(FName("StandAloneHead"), Deps, /*bStandAlone*/true);
+				FUpdateConnector SignalHead = NonIncMgr->RegisterSyncNode(FName("SignalHead"), /*bSignalable*/true, Deps);
+				Deps.RunAfter.Add(StandAloneHead);
+				Deps.RunAfter.Add(SignalHead);
+				FUpdateConnector CombinedFunc = NonIncMgr->RegisterFunction([&FuncRuns](float DT)
+				{
+					++FuncRuns;
+				}, Deps);
+
+				// Triggers AssignSubGraphs (seeded from StandAloneHead first) + ReOrderNodesAndBreakCycles
+				NonIncMgr->Execute();
+				ENTITY_TEST_TRUE(TEXT("Expecting StandAloneHead to remain continuable at UpdateNodeList[0]"), NonIncMgr->CanBeContinued(StandAloneHead));
+
+				NonIncMgr->RunStandAloneGraph(StandAloneHead);
+				ENTITY_TEST_EQUAL(TEXT("Expecting CombinedFunc to run when StandAloneHead is entered"), FuncRuns, 1);
+
+				NonIncMgr->Unregister(CombinedFunc);
+				NonIncMgr->Unregister(SignalHead);
+				NonIncMgr->Unregister(StandAloneHead);
+				NonIncMgr->Execute();
+			});
+		});
+
 		//@todo-ec : Tests to write
 		// Multi object execution
 		// Multi object
