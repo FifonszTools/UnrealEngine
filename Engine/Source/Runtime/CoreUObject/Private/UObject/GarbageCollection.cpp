@@ -2038,7 +2038,16 @@ public:
 
 	FSuspendedStructBatch Suspend()
 	{
-		FSuspendedStructBatch SuspendData = { Wip, WipIt };
+		// An empty block would make the suspended batch look like it has structs left
+		FSuspendedStructBatch SuspendData;
+		if (CanPop())
+		{
+			SuspendData = { Wip, WipIt };
+		}
+		else
+		{
+			FreeBlock(Wip);
+		}
 		Wip = nullptr;
 		WipIt = nullptr;
 		return SuspendData;
@@ -2376,6 +2385,12 @@ public:
 		return nullptr;
 	}
 
+	// @return if no blocks are queued, counting a block that another consumer is stealing
+	bool IsEmptyForProducer() const
+	{
+		return Slots[Head % Capacity].load(std::memory_order_acquire) == FreeSlot;
+	}
+
 	// Called by other consumers, pops in FIFO order
 	FWorkBlock* Steal()
 	{
@@ -2454,6 +2469,12 @@ public:
 	FWorkBlock* Steal()
 	{
 		return SharedBlocks.Steal();
+	}
+
+	// @return if no blocks are queued, counting blocks that other workers are stealing
+	bool IsEmptyForOwner() const
+	{
+		return LocalBlocks.IsEmpty() && SharedBlocks.IsEmptyForProducer();
 	}
 
 	void CheckEmpty()
@@ -2580,6 +2601,11 @@ FWorkBlock* FWorkBlockifier::StealAsyncBlock() const
 	return GWorkstealingManager.Steal(AsyncQueue);
 }
 
+bool FWorkBlockifier::IsAsyncQueueEmpty() const
+{
+	return AsyncQueue->IsEmptyForOwner();
+}
+
 //////////////////////////////////////////////////////////////////////////
 
 struct FAROBlock
@@ -2613,6 +2639,7 @@ public:
 	[[nodiscard]] bool TryPush(UObject* Object);								// Called by the single producer thread
 	template<class Quantity> [[nodiscard]] TArrayView<UObject*> Pop();		// Called by the single producer thread
 	template<class Quantity> [[nodiscard]] TArrayView<UObject*> Steal();	// Called by other work-stealing threads 
+	bool IsEmptyForProducer() const { return Tail.load(std::memory_order_acquire) >= Head.load(std::memory_order_relaxed); } // @return if no calls are queued. Called by the single producer thread
 	
 private:
 	alignas(PLATFORM_CACHE_LINE_SIZE) std::atomic<uint32> Head;
@@ -2850,8 +2877,12 @@ public:
 		return GetQueue(AROIdx, WorkerIdx).TryPush(Object);
 	}
 
-	FORCEINLINE_DEBUGGABLE void DrainLocalUnbalancedQueues(FWorkerContext& Context, FReferenceCollector& Collector)
+	// @return if any calls were made
+	FORCEINLINE_DEBUGGABLE bool DrainLocalUnbalancedQueues(FWorkerContext& Context, FReferenceCollector& Collector)
 	{
+		AutoRTFM::UnreachableIfClosed();
+
+		bool bMadeCalls = false;
 		const int32 WorkerIdx = Context.GetWorkerIndex();
 		for (uint32 AROIdx : UnbalancedAROIndices)
 		{
@@ -2864,8 +2895,15 @@ public:
 					Context.ReferencingObject = Object;
 					ARO(Object, Collector);
 				}
+				bMadeCalls = true;
+
+				if (GReachabilityState.IsTimeLimitExceeded())
+				{
+					return bMadeCalls;
+				}
 			}
 		}
+		return bMadeCalls;
 	}
 
 	bool ProcessAllQueues(FWorkerContext& Context, FReferenceCollector& Collector)
@@ -2900,6 +2938,22 @@ public:
 	}
 
 	int32 NumAROs() const { return AROs.Num(); }
+
+	// @return if the worker's queues hold calls that no worker has made yet
+	bool HasQueuedCalls(int32 WorkerIdx)
+	{
+		if (WorkerIdx >= 0 && WorkerIdx < NumWorkers)
+		{
+			for (int32 AROIdx = 0, NumAROs = AROs.Num(); AROIdx < NumAROs; ++AROIdx)
+			{
+				if (!GetQueue(AROIdx, WorkerIdx).IsEmptyForProducer())
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
 
 private:
 	static constexpr int32 Capacity = 8;
@@ -3021,9 +3075,9 @@ bool FSlowARO::TryQueueCall(uint32 SlowAROIndex, UObject* Object, FWorkerContext
 	return GSlowARO.GetPostInit().QueueCall(SlowAROIndex, Context.GetWorkerIndex(), Object);
 }
 
-void FSlowARO::ProcessUnbalancedCalls(FWorkerContext& Context, FReferenceCollector& Collector)
+bool FSlowARO::ProcessUnbalancedCalls(FWorkerContext& Context, FReferenceCollector& Collector)
 {
-	GSlowARO.GetPostInit().DrainLocalUnbalancedQueues(Context, Collector);
+	return GSlowARO.GetPostInit().DrainLocalUnbalancedQueues(Context, Collector);
 }
 bool FSlowARO::ProcessAllCalls(FWorkerContext& Context, FReferenceCollector& Collector)
 {
@@ -3063,8 +3117,6 @@ constexpr FORCEINLINE EKillable MayKill(EOrigin Origin, bool bAllowKill)
 	// To avoid content changes, allow reference elimination inside of Blueprints
 	return (bAllowKill & (IsEliminatingGarbage(Options) || Origin == EOrigin::Blueprint)) ? EKillable::Yes : EKillable::No;
 }
-
-FReachabilityAnalysisState GReachabilityState;
 
 template <EGCOptions InOptions>
 class TReachabilityProcessor 
@@ -7558,9 +7610,11 @@ public:
 	}
 };
 
-void SuspendWork(FWorkerContext& Context)
+void SuspendWork(FWorkerContext& Context, bool bHasQueuedObjects)
 {
-	Context.bIsSuspended = true;
+	Context.bIsSuspended = bHasQueuedObjects
+		|| Context.IncrementalStructs.ContainsBatchData()
+		|| GSlowARO.GetPostInit().HasQueuedCalls(Context.GetWorkerIndex());
 	if (Context.Coordinator)
 	{
 		Context.Coordinator->Suspend();
@@ -7607,7 +7661,7 @@ ELoot StealWork(FWorkerContext& Context, FReferenceCollector& Collector, FWorkBl
 
 			if (GReachabilityState.IsTimeLimitExceeded())
 			{
-				SuspendWork(Context);
+				SuspendWork(Context, RemainingObjects.HasQueuedObjects<EGCOptions::Parallel>());
 				break;
 			}
 		}
