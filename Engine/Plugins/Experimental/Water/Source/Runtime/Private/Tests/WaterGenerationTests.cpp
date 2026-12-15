@@ -30,6 +30,7 @@
 #include "WaterRenderStageRegistry.h"
 #include "WaterSceneExtension.h"
 #include "WaterSubsystem.h"
+#include "WaterViewDataManager.h"
 #include "WaterZoneActor.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "Components/BoxComponent.h"
@@ -199,6 +200,129 @@ namespace WaterGenerationTests
 
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterViewStateTest, "Water.Generation.ViewState", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWaterViewStateTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+
+	if (World == nullptr)
+	{
+		AddError(TEXT("Could not create test world"));
+		return false;
+	}
+
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+
+	if (UWaterSubsystem::GetWaterBodyManager(World) == nullptr)
+	{
+		AddError(TEXT("The test world needs a water body manager"));
+		return false;
+	}
+
+	AWaterZone* FirstZone = World->SpawnActor<AWaterZone>(FVector(1000.0, 2000.0, 0.0), FRotator::ZeroRotator);
+	AWaterZone* MiddleZone = World->SpawnActor<AWaterZone>();
+	AWaterZone* LastZone = World->SpawnActor<AWaterZone>(FVector(5000.0, 6000.0, 0.0), FRotator::ZeroRotator);
+
+	if (FirstZone == nullptr || MiddleZone == nullptr || LastZone == nullptr)
+	{
+		AddError(TEXT("Could not create test zones"));
+		return false;
+	}
+
+	if (FirstZone->GetWaterZoneIndex() < 0 || MiddleZone->GetWaterZoneIndex() <= FirstZone->GetWaterZoneIndex() ||
+		LastZone->GetWaterZoneIndex() <= MiddleZone->GetWaterZoneIndex())
+	{
+		AddError(TEXT("The test requires three registered zones with increasing indices"));
+		return false;
+	}
+
+	FWaterViewDataManager ViewData;
+	ViewData.AddWaterZone(FirstZone);
+	ViewData.AddWaterZone(MiddleZone);
+
+	FSceneViewFamily Family(FSceneViewFamily::ConstructionValues(nullptr, World->Scene, FEngineShowFlags(ESFIM_Game)).SetTime(World->GetTime()));
+	FSceneViewInitOptions Options;
+	Options.ViewFamily = &Family;
+	Options.SetViewRectangle(FIntRect(0, 0, 64, 64));
+	Options.ViewRotationMatrix = FMatrix::Identity;
+	Options.ProjectionMatrix = FMatrix::Identity;
+
+	Options.PlayerIndex = 0;
+	FSceneView FirstView(Options);
+
+	Options.PlayerIndex = 3;
+	FSceneView SecondView(Options);
+
+	Family.Views = { &FirstView, &SecondView };
+	ViewData.UpdateViewLayout(World, Family);
+
+	// Register a zone after the layout is established, then leave a hole before its GPU records.
+	ViewData.AddWaterZone(LastZone);
+	ViewData.RemoveWaterZone(MiddleZone);
+	MiddleZone->UnregisterAllComponents();
+
+	Options.bIsSceneCapture = true;
+	Options.PlayerIndex = INDEX_NONE;
+	FSceneView Capture(Options);
+
+	Family.Views = { &Capture };
+	TestFalse(TEXT("A capture preserves the split-screen layout"), ViewData.UpdateViewLayout(World, Family));
+
+	const FWaterViewDataManager::FGPUUploadData Upload = ViewData.BuildGPUUploadData(World);
+	const TArray<FVector4f>& Data = Upload.WaterAuxDataBuffer;
+	TestEqual(TEXT("Controller zero maps to the first slot"), Upload.ViewLayout.PlayerIndices.Find(0), 0);
+	TestEqual(TEXT("Controller three maps to the second slot"), Upload.ViewLayout.PlayerIndices.Find(3), 1);
+
+	FWaterViewDataManager::FWaterZoneInfo LocalZone;
+	LocalZone.bLocalOnlyTessellation = true;
+	LocalZone.TextureSlices.AddDefaulted(2);
+
+	const int32 Players[] = { 0, 3 };
+	int32 SliceIndex;
+	TestNull(TEXT("A new texture has no scheduled slices"), LocalZone.GetTextureSlice(0, SliceIndex));
+	TestEqual(TEXT("The second player can update first on a new texture"), LocalZone.FindSliceForUpdate(Players, 1), 1);
+
+	LocalZone.TextureSlices[1].PlayerIndex = 3;
+	TestTrue(TEXT("An unprepared player uses a scheduled slice"), LocalZone.GetTextureSlice(0, SliceIndex) == &LocalZone.TextureSlices[1]);
+	TestEqual(TEXT("The published index matches the fallback slice"), SliceIndex, 1);
+
+	// Players 3 and 7 become 0 and 3. Player 0 renders first while player 3 still needs slice 0.
+	LocalZone.TextureSlices[0].PlayerIndex = 3;
+	LocalZone.TextureSlices[1].PlayerIndex = 7;
+	TestEqual(TEXT("The new player reuses the departed player's slice"), LocalZone.FindSliceForUpdate(Players, 0), 1);
+	LocalZone.TextureSlices[1].PlayerIndex = 0;
+	TestEqual(TEXT("The surviving player keeps its slice after moving slots"), LocalZone.FindSliceForUpdate(Players, 1), 0);
+	TestTrue(TEXT("The new player samples its own slice"), LocalZone.GetTextureSlice(0, SliceIndex) == &LocalZone.TextureSlices[1]);
+
+	const int32 ZoneCount = LastZone->GetWaterZoneIndex() + 1;
+	const int32 ViewDataOffset = 1 + ZoneCount * 2;
+	const int32 WaveDataOffset = ViewDataOffset + ZoneCount * 2;
+
+	if (Data.Num() < WaveDataOffset)
+	{
+		AddError(TEXT("The upload must include both views of the last registered zone despite the gap"));
+		return false;
+	}
+
+	TestEqual(TEXT("The upload header preserves the sparse zone range and two-view stride"), Data[0], FVector4f(1, WaveDataOffset, ViewDataOffset, 2));
+
+	for (const AWaterZone* Zone : { FirstZone, LastZone })
+	{
+		const int32 Offset = ViewDataOffset + Zone->GetWaterZoneIndex() * 2;
+		const FVector Center = Zone->GetActorLocation();
+		const FVector4f ExpectedView(static_cast<float>(Center.X), static_cast<float>(Center.Y), 0.0f, 0.0f);
+		TestEqual(TEXT("The first view starts at its zone center before texture preparation"), Data[Offset], ExpectedView);
+		TestEqual(TEXT("The second view also has initialized coordinates"), Data[Offset + 1], ExpectedView);
+	}
+
+	Family.Views = { &SecondView };
+	ViewData.UpdateViewLayout(World, Family);
+	const FWaterViewDataManager::FGPUUploadData SingleView = ViewData.BuildGPUUploadData(World);
+	TestEqual(TEXT("The surviving player moves to the first slot"), SingleView.ViewLayout.PlayerIndices.Find(3), 0);
+	TestEqual(TEXT("Removing a player reduces the upload by one record per zone slot"), SingleView.WaterAuxDataBuffer.Num(), Data.Num() - ZoneCount);
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterInputBoundsMappingTest, "Water.Generation.CoreInputs.InputBoundsMapping", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

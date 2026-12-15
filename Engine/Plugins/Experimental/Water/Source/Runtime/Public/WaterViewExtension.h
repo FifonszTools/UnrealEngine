@@ -4,7 +4,7 @@
 #pragma once
 
 #include "SceneViewExtension.h"
-#include "WaterInfoRendering.h"
+#include "WaterViewDataManager.h"
 #include "Misc/ScopeLock.h"
 
 
@@ -21,7 +21,6 @@ public:
 	void Deinitialize();
 
 	// FSceneViewExtensionBase implementation : 
-	virtual void SetupView(FSceneViewFamily& InViewFamily, FSceneView& InView) override;
 	virtual void SetupViewFamily(FSceneViewFamily& InViewFamily) override;
 	virtual void BeginRenderViewFamily(FSceneViewFamily& InViewFamily) override;
 	virtual void PreRenderViewFamily_RenderThread(FRDGBuilder& GraphBuilder, FSceneViewFamily& InViewFamily) override;
@@ -40,37 +39,19 @@ public:
 
 	void CreateSceneProxyQuadtrees(FWaterMeshSceneProxy* SceneProxy);
 
-	struct FWaterZoneInfo
-	{
-		UE::WaterInfo::FRenderingContext RenderContext;
+	using FWaterZoneInfo = FWaterViewDataManager::FWaterZoneInfo;
 
-		/**
-		 * For each water zone, per view: store the bounds of the tile from which the water zone was last rendered.
-		 * When the view location crosses the bounds, submit a new update to reflect the new active area
-		 */
-		struct FWaterZoneViewInfo
-		{
-			TOptional<FBox2D> UpdateBounds = FBox2D(ForceInit);
-			FVector Center = FVector(ForceInit);
-			FWaterMeshSceneProxy* OldSceneProxy = nullptr;
-			// bIsDirty is used to force water info texture update for this WaterZone
-			bool bIsDirty = true;
-			// bShouldUpdateQuadtree is set to true when the water info texture is update, 
-			// to make sure the quadtree for this WaterZone is also updated
-			bool bShouldUpdateQuadtree = false;
-		};
-		TArray<FWaterZoneViewInfo, TInlineAllocator<4>> ViewInfos;
-	};
-
-	const TWeakObjectPtrKeyMap<AWaterZone, FWaterZoneInfo>& GetWaterZoneInfos() const  { return WaterZoneInfos; };
+	const TWeakObjectPtrKeyMap<AWaterZone, FWaterZoneInfo>& GetWaterZoneInfos() const { return ViewData.GetZoneInfos(); }
 
 private:
-	int32 CurrentNumViews = 0;
-
-	TWeakObjectPtrKeyMap<AWaterZone, FWaterZoneInfo> WaterZoneInfos;
+	/** Owns game-thread zone/view preparation, texture scheduling and quadtree updates. */
+	FWaterViewDataManager ViewData;
 
 	struct FWaterGPUResources
 	{
+		/** Render-thread mapping published together with these buffers. */
+		FWaterViewDataManager::FWaterViewLayout ViewLayout;
+
 		FBufferRHIRef WaterBodyDataBuffer;
 		FShaderResourceViewRHIRef WaterBodyDataSRV;
 
@@ -80,40 +61,18 @@ private:
 
 	TSharedRef<FWaterGPUResources, ESPMode::ThreadSafe> WaterGPUData;
 
-	// Game-thread mapping, copied to the render thread in BeginRenderViewFamily.
-	TArray<int32, TInlineAllocator<4>> ViewPlayerIndices;
-	TArray<int32, TInlineAllocator<4>> ViewPlayerIndices_RenderThread;
-
 	TMap<FSceneViewStateInterface*, int32> NonDataViewsQuadtreeKeys;
 
-	bool bWaterInfoTextureRebuildPending = true;
-
-	bool bRebuildGPUData = true;
+	/** Prevents water-info rendering from recursively preparing this extension's views. */
+	bool bUpdatingWaterInfo = false;
 
 	bool bRequestForcedBoundsUpdate = false;
-	bool bForceBoundsUpdate = false;
-
-	// this flag lets us know if we can skip looping through water zones for quadtrees updates, as an optimization
-	bool bAnyQuadTreeUpdateRequired = false;
 
 	// store the locations of every active water mesh scene proxy quad tree based on the key
 	TMap<int32, FVector2D> QuadTreeKeyLocationMap;
 
+	/** Publishes all registered zone records and view entries together with their player mapping. */
 	void UpdateGPUBuffers();
-
-	void UpdateViewInfo(AWaterZone* WaterZone, const FSceneView& InView);
-	
-	void RenderWaterInfoTexture(FSceneViewFamily& InViewFamily, FSceneView& InView, const FWaterZoneInfo* WaterZoneInfo, FSceneInterface* Scene, const FVector& ZoneCenter);
-
-	// Returns the index in the views array corresponding to InView's PlayerIndex. If the index is not found it adds a new entry.
-	int32 GetOrAddViewindex(const FSceneView& InView);
-	// Returns the index in the views array corresponding to InView's PlayerIndex. INDEX_NONE if it doesn't find it
-	int32 GetViewIndex(int32 PlayerIndex) const;
-	int32 GetViewIndex(const FSceneView& InView) const;
-
-	bool ShouldHaveWaterZoneViewData(const FSceneView& InView) const;
-
-	void DrawDebugInfo(const FSceneView& InView, AWaterZone* WaterZone);
 
 	void OnWorldDestroyed(UWorld* InWorld);
 };

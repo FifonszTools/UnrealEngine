@@ -29,15 +29,11 @@ struct FRenderingContext
 	float CaptureZ;
 };
 
-void UpdateWaterInfoRendering2(
-	FSceneView& InView, 
-	const FRenderingContext& Context,
-	int32 RenderTargetArrayLayer,
-	const FVector& WaterInfoCenter);
-
-void UpdateWaterInfoRendering_CustomRenderPass(
-	FSceneInterface* Scene,
+/** Returns true once the update is queued. On failure the caller must retain the previous slice and center. */
+bool ScheduleWaterInfoTextureUpdate(
 	const FSceneViewFamily& ViewFamily,
+	FSceneView& View,
+	FSceneInterface* Scene,
 	const FRenderingContext& Context,
 	int32 TextureArraySlice,
 	const FVector& WaterInfoCenter);

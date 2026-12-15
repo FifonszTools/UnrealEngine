@@ -23,13 +23,23 @@
 #include "TextureResource.h"
 #include "WaterBodyComponent.h"
 #include "WaterBodyInfoMeshComponent.h"
+#include "WaterModule.h"
 #include "Containers/StridedView.h"
+#include "HAL/IConsoleManager.h"
 
 #include "RenderGraphBuilder.h"
 #include "SceneRenderTargetParameters.h"
 
 #include "SceneRendering.h"
 #include "Rendering/CustomRenderPass.h"
+
+extern void OnCVarWaterInfoSceneProxiesValueChanged(IConsoleVariable*);
+static TAutoConsoleVariable<int32> CVarWaterInfoRenderMethod(
+	TEXT("r.Water.WaterInfo.RenderMethod"),
+	2,
+	TEXT("1: Custom, 2: CustomRenderPasses"),
+	FConsoleVariableDelegate::CreateStatic(OnCVarWaterInfoSceneProxiesValueChanged),
+	ECVF_Default | ECVF_RenderThreadSafe);
 
 static int32 WaterInfoRenderLandscapeMinimumMipLevel = 0;
 static FAutoConsoleVariableRef CVarWaterInfoRenderLandscapeMinimumMipLevel(
@@ -307,14 +317,14 @@ static FMatrix BuildOrthoMatrix(float InOrthoWidth, float InOrthoHeight)
 
 // ---------------------------------------------------------------------------------------------------------------------
 
-void UpdateWaterInfoRendering2(FSceneView& InView, const FRenderingContext& Context, int32 RenderTargetArrayLayer, const FVector& WaterInfoCenter)
+static void UpdateWaterInfoRendering2(
+	FSceneView& InView,
+	const FRenderingContext& Context,
+	FTextureRenderTargetResource& RenderTargetResource,
+	int32 RenderTargetArrayLayer,
+	const FVector& WaterInfoCenter)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(WaterInfo::UpdateWaterInfoRendering2);
-
-	if (!IsValid(Context.TextureRenderTarget))
-	{
-		return;
-	}
 
 	const FVector ZoneExtent = Context.ZoneToRender->GetDynamicWaterInfoExtent();
 
@@ -327,7 +337,7 @@ void UpdateWaterInfoRendering2(FSceneView& InView, const FRenderingContext& Cont
 	const FVector LookAt = ViewLocation - FVector(0.f, 0.f, 1.f);
 
 	FSceneView::FWaterInfoTextureRenderingParams RenderingParams;
-	RenderingParams.RenderTarget = Context.TextureRenderTarget->GameThread_GetRenderTargetResource();
+	RenderingParams.RenderTarget = &RenderTargetResource;
 	RenderingParams.ViewLocation = ViewLocation;
 	RenderingParams.ViewRotationMatrix = FLookAtMatrix(ViewLocation, LookAt, FVector(0.f, -1.f, 0.f));
 	RenderingParams.ViewRotationMatrix = RenderingParams.ViewRotationMatrix.RemoveTranslation();
@@ -539,19 +549,15 @@ static TMap<uint32, int32> GatherLandscapeLODOverrides(const UWorld* World, cons
 	return LandscapeLODOverrides;
 }
 
-void UpdateWaterInfoRendering_CustomRenderPass(
+static void UpdateWaterInfoRendering_CustomRenderPass(
 	FSceneInterface* Scene,
 	const FSceneViewFamily& ViewFamily,
-	const WaterInfo::FRenderingContext& Context,
+	const FRenderingContext& Context,
+	FTextureRenderTargetResource& RenderTargetResource,
 	int32 TextureArraySlice,
 	const FVector& WaterInfoCenter)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(WaterInfo::UpdateWaterInfoRendering_CustomRenderPass);
-
-	if (!IsValid(Context.TextureRenderTarget) || Scene == nullptr)
-	{
-		return;
-	}
 
 	static auto* CVarRenderCaptureNextWaterInfoDraws = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Water.WaterInfo.RenderCaptureNextWaterInfoDraws"));
 	int32 RenderCaptureNextWaterInfoDraws = CVarRenderCaptureNextWaterInfoDraws ? CVarRenderCaptureNextWaterInfoDraws->AsVariableInt()->GetValueOnGameThread() : 0;
@@ -574,8 +580,6 @@ void UpdateWaterInfoRendering_CustomRenderPass(
 	const FVector LookAt = ViewLocation - FVector(0.f, 0.f, 1.f);
 
 	const FIntPoint RenderTargetSize(Context.TextureRenderTarget->GetSurfaceWidth(), Context.TextureRenderTarget->GetSurfaceHeight());
-
-	FTextureRenderTargetResource* TextureRenderTargetResource = Context.TextureRenderTarget->GameThread_GetRenderTargetResource();
 
 	FSceneInterface::FCustomRenderPassRendererInput PassInput;
 	PassInput.ViewLocation = ViewLocation;
@@ -647,7 +651,7 @@ void UpdateWaterInfoRendering_CustomRenderPass(
 	DilationPass->ColorPass = ColorPass;
 	DilationPass->Params = Params;
 	ENQUEUE_RENDER_COMMAND(CaptureWaterInfoRenderTargetRHI)(
-	[DilationPass, RTResource = Context.TextureRenderTarget->GameThread_GetRenderTargetResource()](FRHICommandListImmediate&)
+	[DilationPass, RTResource = &RenderTargetResource](FRHICommandListImmediate&)
 	{
 		DilationPass->WaterInfoRenderTargetRHI = RTResource->GetRenderTargetTexture();
 	});
@@ -662,4 +666,43 @@ void UpdateWaterInfoRendering_CustomRenderPass(
 	Scene->AddCustomRenderPass(&ViewFamily, PassInput);
 }
 
-} // namespace WaterInfo
+bool ScheduleWaterInfoTextureUpdate(
+	const FSceneViewFamily& ViewFamily,
+	FSceneView& View,
+	FSceneInterface* Scene,
+	const FRenderingContext& Context,
+	int32 TextureArraySlice,
+	const FVector& WaterInfoCenter)
+{
+	if (Scene == nullptr || !IsValid(Context.TextureRenderTarget) || TextureArraySlice < 0 || TextureArraySlice >= Context.TextureRenderTarget->Slices)
+	{
+		return false;
+	}
+
+	FTextureRenderTargetResource* RenderTargetResource = Context.TextureRenderTarget->GameThread_GetRenderTargetResource();
+
+	if (RenderTargetResource == nullptr)
+	{
+		return false;
+	}
+
+	const int32 WaterInfoRenderMethod = CVarWaterInfoRenderMethod.GetValueOnGameThread();
+
+	if (WaterInfoRenderMethod == 2)
+	{
+		UpdateWaterInfoRendering_CustomRenderPass(Scene, ViewFamily, Context, *RenderTargetResource, TextureArraySlice, WaterInfoCenter);
+	}
+	else if (WaterInfoRenderMethod == 1)
+	{
+		UpdateWaterInfoRendering2(View, Context, *RenderTargetResource, TextureArraySlice, WaterInfoCenter);
+	}
+	else
+	{
+		UE_LOGF(LogWater, Error, "Unsupported r.Water.WaterInfo.RenderMethod value %d. Expected 1 or 2.", WaterInfoRenderMethod);
+		return false;
+	}
+
+	return true;
+}
+
+} // namespace UE::WaterInfo

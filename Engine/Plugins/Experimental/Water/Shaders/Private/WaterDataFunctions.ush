@@ -79,11 +79,16 @@ bool IsWaterLocalTessellationEnabled(int InWaterZoneIndex)
 	return View.WaterData[WaterZoneOffset + 1].y > 0;
 }
 
+int GetWaterZoneViewDataIndex(int InWaterZoneIndex)
+{
+	const int ViewIndex = IsWaterLocalTessellationEnabled(InWaterZoneIndex) ? View.WaterInfoTextureViewIndex : 0;
+	return GetWaterZoneViewDataOffset() + (InWaterZoneIndex * GetNumWaterViewData() + ViewIndex) * PER_WATERZONEVIEW_DATA_SIZE;
+}
+
 int GetWaterInfoTextureViewIndex(int InWaterZoneIndex)
 {
-	int Index = IsWaterLocalTessellationEnabled(InWaterZoneIndex) ? View.WaterInfoTextureViewIndex : 0;
-	
-	return Index;
+	// Player slots can change before the zone's texture is rebuilt, so each record identifies its texture slice.
+	return (int)View.WaterData[GetWaterZoneViewDataIndex(InWaterZoneIndex)].z;
 }
 
 /** Function to decode the raw data from the water indirection buffer */
@@ -155,12 +160,7 @@ FWaterZoneData DecodeWaterZoneData(float2 Location, float4 Data0, float4 Data1)
 
 FWaterZoneViewData GetWaterZoneViewData(int InWaterZoneIndex)
 {
-	const int NumViews = GetNumWaterViewData();
-
-	const int ViewIndex = GetWaterInfoTextureViewIndex(InWaterZoneIndex);
-
-	const int WaterZoneViewDataBufferOffset = GetWaterZoneViewDataOffset();
-	const int WaterZoneViewOffset = WaterZoneViewDataBufferOffset + (InWaterZoneIndex * NumViews + ViewIndex) * PER_WATERZONEVIEW_DATA_SIZE;
+	const int WaterZoneViewOffset = GetWaterZoneViewDataIndex(InWaterZoneIndex);
 
 	FWaterZoneViewData WaterZoneViewData = (FWaterZoneViewData)0;
 	WaterZoneViewData.Location = View.WaterData[WaterZoneViewOffset].xy;
