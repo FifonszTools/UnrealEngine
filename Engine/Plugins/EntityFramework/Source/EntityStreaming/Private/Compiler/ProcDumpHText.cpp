@@ -17,9 +17,10 @@ bool FProcDumpHText::Execute(const FGraphCompiler& InCompiler, FGraphCompiler::F
 	{
 		FHierarchicalLogArchive HLogAr(*LogFileAr);
 
-		for (const FGraphCompiler::FCellNode& CellNode : InIGT)
+		for (int32 NodeIndex = 0; NodeIndex < InIGT.Num(); NodeIndex++)
 		{
-			FHierarchicalLogArchive::FIndentScope NodeIndentScope = HLogAr.PrintfIndent(TEXT("Node %s"), *CellNode.Guid.ToString());
+			const FGraphCompiler::FCellNode& CellNode = InIGT[NodeIndex];
+			FHierarchicalLogArchive::FIndentScope NodeIndentScope = HLogAr.PrintfIndent(TEXT("Node %d"), NodeIndex);
 			HLogAr.Printf(TEXT("Bounds: %s"), *CellNode.Bounds.ToString());
 			HLogAr.Printf(TEXT("IsSpatial: %s"), *LexToString(CellNode.bIsSpatial));
 			HLogAr.Printf(TEXT("StreamingDistance: %f"), CellNode.StreamingDistance);
@@ -90,7 +91,7 @@ bool FProcDumpHText::Execute(const FGraphCompiler& InCompiler, FGraphCompiler::F
 				FHierarchicalLogArchive::FIndentScope DependentsIndentScope = HLogAr.PrintIndent(TEXT("Dependents"));
 				for (int32 Dependent : CellNode.Dependents)
 				{
-					HLogAr.Printf(TEXT("%s"), *InIGT[Dependent].Guid.ToString());
+					HLogAr.Printf(TEXT("Node %d"), Dependent);
 				}
 			}
 
@@ -99,7 +100,7 @@ bool FProcDumpHText::Execute(const FGraphCompiler& InCompiler, FGraphCompiler::F
 				FHierarchicalLogArchive::FIndentScope PrerequisitesIndentScope = HLogAr.PrintIndent(TEXT("Prerequisites"));
 				for (int32 Prerequisite : CellNode.Prerequisites)
 				{
-					HLogAr.Printf(TEXT("%s"), *InIGT[Prerequisite].Guid.ToString());
+					HLogAr.Printf(TEXT("Node %d"), Prerequisite);
 				}
 			}
 		}

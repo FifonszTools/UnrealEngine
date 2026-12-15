@@ -84,7 +84,6 @@ bool FProcLHGrid::Execute(const FGraphCompiler& InCompiler, FGraphCompiler::FInt
 	{
 		const int32 PackedCellIndex = PackedCellNodes.Emplace();
 
-		FGuid CellGuid;
 		FBox CellBounds;
 		TOptional<bool> IsSpatial;
 		TArray<FGraphCompiler::FCellNode::FEntity> CellEntities;
@@ -109,7 +108,6 @@ bool FProcLHGrid::Execute(const FGraphCompiler& InCompiler, FGraphCompiler::FInt
 
 			if (bCellRootEntity)
 			{
-				CellGuid = FGuid::CombineValid(CellGuid, CellNode.Guid);
 				CellEntities += CellNode.Entities;
 			}
 			else
@@ -127,11 +125,9 @@ bool FProcLHGrid::Execute(const FGraphCompiler& InCompiler, FGraphCompiler::FInt
 
 			CellIndexRemap.Add(CellNodeIndex, PackedCellIndex);
 		}
-		check(CellGuid.IsValid());
 
 		FGraphCompiler::FCellNode& CellNode = PackedCellNodes[PackedCellIndex];
 
-		CellNode.Guid = CellGuid;
 		CellNode.Bounds = CellBounds;
 		CellNode.bIsSpatial = *IsSpatial;
 		CellNode.StreamingDistance = Cell.Key.Value.Size;

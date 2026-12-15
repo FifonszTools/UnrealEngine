@@ -38,7 +38,7 @@ public:
 	 * It does not depend on the order of the entities, of the prerequisites or of the cells in the graph, nor on the case of the names.
 	 * Bounds, distances, assets and dependents are saved in the map and are not hashed.
 	 */
-	static FBlake3Hash ComputeCellPackageGenerationHash(const FGraphCompiler::FIntermediateGraphTree& InIGT, int32 InCellIndex);
+	static FBlake3Hash ComputeCellPackageGenerationHash(const FGraphCompiler::FCompiledGraphTree& InCompiledGraphTree, int32 InCellIndex);
 
 	/** External packages of the root and inner entities of a cell, sorted and distinct. Entities saved in the map package are skipped. */
 	static TArray<FName> GetCellEntityPackages(const FGraphCompiler::FCellNode& InCellNode, FName InMapPackageName);
@@ -59,7 +59,7 @@ private:
 	//~End IEntityStreamingCellInterface interface
 
 	//~Begin FGraphCompiler::ILinker interface
-	virtual UEntityStreamingAssetUserData* Link(const FGraphCompiler::FIntermediateGraphTree& InIGT, EStreamingGenerationType InType) override;
+	virtual UEntityStreamingAssetUserData* Link(const FGraphCompiler::FCompiledGraphTree& InCompiledGraphTree, EStreamingGenerationType InType) override;
 	//~End FGraphCompiler::ILinker interface
 
 	//~Begin FWorldCookPackageSplitter::ISubSplitter interface
@@ -77,7 +77,7 @@ private:
 	ULevel* Level = nullptr;
 
 #if WITH_EDITOR
-	FGraphCompiler::FIntermediateGraphTree IGT;
+	FGraphCompiler::FCompiledGraphTree CompiledGraphTree;
 
 	TSet<TObjectPtr<UPackage>> CookEntitiesCellsPackages;
 	TArray<TObjectPtr<UEntityStreamingCellAsset>> CookCellAssets;

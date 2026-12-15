@@ -51,7 +51,6 @@ class FGraphCompiler
 public:
 	struct FCellNode
 	{
-		FGuid Guid;
 		FBox Bounds;
 		bool bIsSpatial;
 		double StreamingDistance;
@@ -106,7 +105,13 @@ public:
 		TArray<int32> Prerequisites;
 	};
 
+	struct FCompiledCellNode : public FCellNode
+	{
+		FGuid Guid;
+	};
+
 	using FIntermediateGraphTree = TArray<FCellNode>;
+	using FCompiledGraphTree = TArray<FCompiledCellNode>;
 
 	struct FIGTParserProfile
 	{
@@ -140,7 +145,7 @@ public:
 	class ILinker
 	{
 	public:
-		virtual UEntityStreamingAssetUserData* Link(const FIntermediateGraphTree& InIGT, EStreamingGenerationType InType) = 0;
+		virtual UEntityStreamingAssetUserData* Link(const FCompiledGraphTree& InCompiledGraphTree, EStreamingGenerationType InType) = 0;
 	};
 
 	struct FParams
@@ -153,7 +158,13 @@ public:
 
 	bool Compile();
 
-	const FIntermediateGraphTree& GetIntermediateGraphTree();
+	const FCompiledGraphTree& GetCompiledGraphTree() const;
+
+	/**
+	 * Computes the canonical, order-independent Guid of a cell from its root entities (FCellNode::Entities).
+	 * Called automatically once all processors have completed.
+	 */
+	ENTITYSTREAMING_API static FGuid ComputeCellGuid(const FCellNode& InCellNode);
 
 	TUniquePtr<FArchive> CreateLogFileArchive(const FString& LogName, const FString& LogExtension) const;
 
@@ -161,7 +172,19 @@ public:
 	 * Returns the indices of the nodes without prerequisites. There is one per entity container, each one the root of
 	 * an independent subtree. Processors must visit the graph from all of them, not only from node 0.
 	 */
-	static TArray<int32> GetRootNodeIndices(const FIntermediateGraphTree& InIGT);
+	template <typename TCellNode>
+	static TArray<int32> GetRootNodeIndices(const TArray<TCellNode>& InGraphTree)
+	{
+		TArray<int32> RootNodeIndices;
+		for (int32 NodeIndex = 0; NodeIndex < InGraphTree.Num(); NodeIndex++)
+		{
+			if (InGraphTree[NodeIndex].Prerequisites.IsEmpty())
+			{
+				RootNodeIndices.Add(NodeIndex);
+			}
+		}
+		return RootNodeIndices;
+	}
 
 	/**
 	 * Adds the group of filters an entity lists to the groups it got from the entities above it, and keeps them in
@@ -239,5 +262,6 @@ private:
 	const FParams Params;
 
 	FIntermediateGraphTree IGT;
+	FCompiledGraphTree CompiledGraphTree;
 };
 #endif // WITH_EDITOR

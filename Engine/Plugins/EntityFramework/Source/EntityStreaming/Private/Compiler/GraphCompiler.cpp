@@ -50,21 +50,29 @@ bool FGraphCompiler::Compile()
 	return ProcessIntermediateGraphTree();
 }
 
-TArray<int32> FGraphCompiler::GetRootNodeIndices(const FIntermediateGraphTree& InIGT)
+FGuid FGraphCompiler::ComputeCellGuid(const FCellNode& InCellNode)
 {
-	TArray<int32> RootNodeIndices;
-	for (int32 NodeIndex = 0; NodeIndex < InIGT.Num(); NodeIndex++)
+	// Sorted: FGuid::Combine depends on the order of its arguments, so sorting makes the cell Guid independent of visiting/entity order.
+	TArray<FGuid> RootEntityGuids;
+	RootEntityGuids.Reserve(InCellNode.Entities.Num());
+	for (const FCellNode::FEntity& Entity : InCellNode.Entities)
 	{
-		if (InIGT[NodeIndex].Prerequisites.IsEmpty())
-		{
-			RootNodeIndices.Add(NodeIndex);
-		}
+		RootEntityGuids.Add(UE::EntityStreaming::Private::MakeEntityNodeGuid(Entity.Path));
 	}
-	return RootNodeIndices;
+	RootEntityGuids.Sort();
+
+	FGuid CellGuid;
+	for (const FGuid& RootEntityGuid : RootEntityGuids)
+	{
+		CellGuid = FGuid::CombineValid(CellGuid, RootEntityGuid);
+	}
+	return CellGuid;
 }
 
 bool FGraphCompiler::ProcessIntermediateGraphTree()
 {
+	CompiledGraphTree.Reset();
+
 	if (IGT.IsEmpty())
 	{
 		return true;
@@ -75,45 +83,6 @@ bool FGraphCompiler::ProcessIntermediateGraphTree()
 		for (IProcessor* Processor : Params.Processors)
 		{
 			Processor->Execute(*this, IGT);
-		}
-	}
-
-	// Perform various, potentially slow but fatal validations
-	{
-		UE_SCOPED_TIMER(TEXT("FGraphCompiler::Compile::Validations"), LogEntityStreaming, Log);
-
-		for (int32 NodeIndex = 0; NodeIndex < IGT.Num(); NodeIndex++)
-		{
-			FGraphCompiler::FCellNode& CellNode = IGT[NodeIndex];
-
-			for (int32 DependentIndex : CellNode.Dependents)
-			{
-				check(!CellNode.Prerequisites.Contains(DependentIndex));
-				FGraphCompiler::FCellNode& CellDependentNode = IGT[DependentIndex];
-				check(!CellDependentNode.Dependents.Contains(NodeIndex));
-				check(CellDependentNode.Prerequisites.Contains(NodeIndex));
-				check(CellNode.Bounds.IsInsideOrOn(CellDependentNode.Bounds));
-				check(CellDependentNode.bIsSpatial || !CellNode.bIsSpatial);
-			}
-
-			// Every entity container is a root node
-			if (CellNode.Prerequisites.IsEmpty())
-			{
-				check(CellNode.Entities.Num() == 1);
-				check(CellNode.InnerEntities.IsEmpty());
-			}
-			else
-			{
-				for (int32 PrerequisiteIndex : CellNode.Prerequisites)
-				{
-					check(!CellNode.Dependents.Contains(PrerequisiteIndex));
-					FGraphCompiler::FCellNode& CellPrerequisiteNode = IGT[PrerequisiteIndex];
-					check(CellPrerequisiteNode.Dependents.Contains(NodeIndex));
-					check(!CellPrerequisiteNode.Prerequisites.Contains(NodeIndex));
-					check(CellPrerequisiteNode.Bounds.IsInsideOrOn(CellNode.Bounds));
-					check(CellNode.bIsSpatial || !CellPrerequisiteNode.bIsSpatial);
-				}
-			}
 		}
 	}
 
@@ -154,12 +123,70 @@ bool FGraphCompiler::ProcessIntermediateGraphTree()
 		}
 	}
 
+	{
+		UE_SCOPED_TIMER(TEXT("FGraphCompiler::Compile::ComputeCellGuids"), LogEntityStreaming, Log);
+		CompiledGraphTree.Reserve(IGT.Num());
+		for (FCellNode& CellNode : IGT)
+		{
+			FCompiledCellNode& CompiledNode = CompiledGraphTree.AddDefaulted_GetRef();
+			static_cast<FCellNode&>(CompiledNode) = MoveTemp(CellNode);
+			CompiledNode.Guid = ComputeCellGuid(CompiledNode);
+		}
+		IGT.Empty();
+	}
+
+	// Perform various, potentially slow but fatal validations
+	{
+		UE_SCOPED_TIMER(TEXT("FGraphCompiler::Compile::Validations"), LogEntityStreaming, Log);
+
+		TSet<FGuid> SeenGuids;
+		SeenGuids.Reserve(CompiledGraphTree.Num());
+
+		for (int32 NodeIndex = 0; NodeIndex < CompiledGraphTree.Num(); NodeIndex++)
+		{
+			const FCompiledCellNode& CellNode = CompiledGraphTree[NodeIndex];
+			check(CellNode.Guid.IsValid());
+			bool bDuplicateGuid = false;
+			SeenGuids.Add(CellNode.Guid, &bDuplicateGuid);
+			check(!bDuplicateGuid);
+
+			for (int32 DependentIndex : CellNode.Dependents)
+			{
+				check(!CellNode.Prerequisites.Contains(DependentIndex));
+				const FCompiledCellNode& CellDependentNode = CompiledGraphTree[DependentIndex];
+				check(!CellDependentNode.Dependents.Contains(NodeIndex));
+				check(CellDependentNode.Prerequisites.Contains(NodeIndex));
+				check(CellNode.Bounds.IsInsideOrOn(CellDependentNode.Bounds));
+				check(CellDependentNode.bIsSpatial || !CellNode.bIsSpatial);
+			}
+
+			// Every entity container is a root node
+			if (CellNode.Prerequisites.IsEmpty())
+			{
+				check(CellNode.Entities.Num() == 1);
+				check(CellNode.InnerEntities.IsEmpty());
+			}
+			else
+			{
+				for (int32 PrerequisiteIndex : CellNode.Prerequisites)
+				{
+					check(!CellNode.Dependents.Contains(PrerequisiteIndex));
+					const FCompiledCellNode& CellPrerequisiteNode = CompiledGraphTree[PrerequisiteIndex];
+					check(CellPrerequisiteNode.Dependents.Contains(NodeIndex));
+					check(!CellPrerequisiteNode.Prerequisites.Contains(NodeIndex));
+					check(CellPrerequisiteNode.Bounds.IsInsideOrOn(CellNode.Bounds));
+					check(CellNode.bIsSpatial || !CellPrerequisiteNode.bIsSpatial);
+				}
+			}
+		}
+	}
+
 	return true;
 }
 
-const FGraphCompiler::FIntermediateGraphTree& FGraphCompiler::GetIntermediateGraphTree()
+const FGraphCompiler::FCompiledGraphTree& FGraphCompiler::GetCompiledGraphTree() const
 {
-	return IGT;
+	return CompiledGraphTree;
 }
 
 bool FGraphCompiler::FFrontEnd::ParseGraph(FTopLevelAssetPath InWorld, const FParams& InParams)
@@ -412,6 +439,12 @@ int32 FGraphCompiler::FFrontEnd::ParseEntity(verse::entity* InEntity, int32 InPa
 		return true;
 	}, EGetObjectsFlags::None, /*ExclusionFlags=*/RF_MirroredGarbage);
 
+	// Sort children by name so sibling visiting order does not depend on UObject hash / loader order.
+	OwnedEntities.Sort([](const verse::entity& A, const verse::entity& B)
+	{
+		return A.GetFName().LexicalLess(B.GetFName());
+	});
+
 	// Register the current entity owned entity descriptors
 	for (verse::entity* OwnedEntity : OwnedEntities)
 	{
@@ -444,7 +477,6 @@ void FGraphCompiler::FFrontEnd::GenerateNodes()
 		const int32 EntityContainerNodeIndex =
 			CellNodes.AddElement(
 			{
-				.Guid = UE::EntityStreaming::Private::MakeEntityNodeGuid(EntityContainerDesc.EntityPath),
 				.bIsSpatial = false,
 				.StreamingDistance = StreamingDistance,
 				.Entities = { { EntityContainerDesc.EntityPackage, EntityContainerDesc.EntityPath, EntityContainerDesc.Assets, StreamingDistance, TArray<FEntityStreamingFilterGroup>(), EntityContainerDesc.EntityClass } },
@@ -493,7 +525,6 @@ void FGraphCompiler::FFrontEnd::GenerateNodesInternal(const FNodeState& InParent
 		{
 			const int32 SubNodeIndex = CellNodes.AddElement(
 			{
-				.Guid = UE::EntityStreaming::Private::MakeEntityNodeGuid(ChildEntityDesc.EntityPath),
 				.bIsSpatial = false,
 				.StreamingDistance = ChildEntityStreamingDistance,
 				.Entities = { { ChildEntityDesc.EntityPackage, ChildEntityDesc.EntityPath, ChildEntityDesc.Assets, ChildEntityStreamingDistance, ChildEntityDesc.Filters, ChildEntityDesc.EntityClass } },
@@ -523,7 +554,6 @@ void FGraphCompiler::FFrontEnd::GenerateNodesInternal(const FNodeState& InParent
 			{
 				const int32 SubNodeIndex = CellNodes.AddElement(
 				{
-					.Guid = UE::EntityStreaming::Private::MakeEntityNodeGuid(ChildEntityDesc.EntityPath),
 					.bIsSpatial = false,
 					.StreamingDistance = ChildEntityStreamingDistance,
 					.Entities = { { ChildEntityDesc.EntityPackage, ChildEntityDesc.EntityPath, ChildEntityDesc.Assets, ChildEntityStreamingDistance, ChildEntityDesc.Filters, ChildEntityDesc.EntityClass } },
@@ -572,7 +602,6 @@ void FGraphCompiler::FFrontEnd::GenerateNodesInternal(const FNodeState& InParent
 			{
 				const int32 SubNodeIndex = CellNodes.AddElement(
 				{
-					.Guid = UE::EntityStreaming::Private::MakeEntityNodeGuid(ChildEntityDesc.EntityPath),
 					.bIsSpatial = true,
 					.StreamingDistance = ChildEntityStreamingDistance,
 					.Entities = { { ChildEntityDesc.EntityPackage, ChildEntityDesc.EntityPath, ChildEntityDesc.Assets, ChildEntityStreamingDistance, ChildEntityDesc.Filters, ChildEntityDesc.EntityClass } },

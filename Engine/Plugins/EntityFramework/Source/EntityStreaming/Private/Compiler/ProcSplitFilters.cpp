@@ -159,8 +159,6 @@ bool FProcSplitFilters::Execute(const FGraphCompiler& InCompiler, FGraphCompiler
 			}
 			else
 			{
-				// From the full path of the entity, not its name: instances of the same prefab have children with the same names.
-				NewCell.Guid = FGuid::CombineValid(NewCell.Guid, FGuid::NewDeterministicGuid(Entity.Path.GetSubPathString()));
 				if (ParentCellIndex != INDEX_NONE)
 				{
 					NewCell.Prerequisites.AddUnique(ParentCellIndex);
@@ -168,7 +166,6 @@ bool FProcSplitFilters::Execute(const FGraphCompiler& InCompiler, FGraphCompiler
 				NewCell.Entities.Add(MoveTemp(Entity));
 			}
 		}
-		check(NewCell.Guid.IsValid());
 	}
 
 	// Rebuild the prerequisites that came from the graph
@@ -206,8 +203,9 @@ bool FProcSplitFilters::Execute(const FGraphCompiler& InCompiler, FGraphCompiler
 			// Never drop an edge of the graph: keep it for every new cell when no entity explains it.
 			if (!bFoundPrerequisite)
 			{
-				UE_LOGF(LogEntityStreaming, Warning, "Filter split: no entity of cell %ls has its parent in prerequisite cell %ls, the prerequisite is kept for every cell they were split into",
-					*Cell.Guid.ToString(), *InOutIGT[PrerequisiteIndex].Guid.ToString());
+				UE_LOGF(LogEntityStreaming, Warning, "Filter split: no entity of cell %d (%ls...) has its parent in prerequisite cell %d (%ls...), the prerequisite is kept for every cell they were split into",
+					CellIndex, Cell.Entities.Num() ? *Cell.Entities[0].Path.ToString() : TEXT(""),
+					PrerequisiteIndex, InOutIGT[PrerequisiteIndex].Entities.Num() ? *InOutIGT[PrerequisiteIndex].Entities[0].Path.ToString() : TEXT(""));
 
 				for (int32 NewCellIndex : CellNewIndices)
 				{

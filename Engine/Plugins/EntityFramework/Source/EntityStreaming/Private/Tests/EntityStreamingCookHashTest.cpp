@@ -23,8 +23,8 @@
 namespace EntityStreamingCookTests
 {
 
-using FIGT = FGraphCompiler::FIntermediateGraphTree;
-using FCellNode = FGraphCompiler::FCellNode;
+using FIGT = FGraphCompiler::FCompiledGraphTree;
+using FCellNode = FGraphCompiler::FCompiledCellNode;
 
 static const TCHAR* CookTestMapPackage = TEXT("/Game/CookTest/Map");
 

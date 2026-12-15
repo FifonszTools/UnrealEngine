@@ -23,7 +23,7 @@ struct FGraphCompilerTestAccess
 {
 	using FEntityDesc = FGraphCompiler::FEntityDesc;
 
-	static bool Compile(TArray<FEntityDesc> InEntityDescs, const TArray<FGraphCompiler::IProcessor*>& InProcessors, FGraphCompiler::FIntermediateGraphTree& OutIGT)
+	static bool Compile(TArray<FEntityDesc> InEntityDescs, const TArray<FGraphCompiler::IProcessor*>& InProcessors, FGraphCompiler::FCompiledGraphTree& OutIGT)
 	{
 		FGraphCompiler Compiler(FTopLevelAssetPath(TEXT("/Game/CompilerTest/Map.Map")), { .Type = EStreamingGenerationType::PlayInEditor, .Processors = InProcessors });
 
@@ -32,7 +32,7 @@ struct FGraphCompilerTestAccess
 		Compiler.IGT = FrontEnd.GetIntermediateGraphTree();
 
 		const bool bResult = Compiler.ProcessIntermediateGraphTree();
-		OutIGT = Compiler.GetIntermediateGraphTree();
+		OutIGT = Compiler.GetCompiledGraphTree();
 		return bResult;
 	}
 };
@@ -40,8 +40,8 @@ struct FGraphCompilerTestAccess
 namespace EntityStreamingCompilerTests
 {
 
-using FIGT = FGraphCompiler::FIntermediateGraphTree;
-using FCellNode = FGraphCompiler::FCellNode;
+using FIGT = FGraphCompiler::FCompiledGraphTree;
+using FCellNode = FGraphCompiler::FCompiledCellNode;
 using FEntityDesc = FGraphCompilerTestAccess::FEntityDesc;
 
 static const TCHAR* TestPackage = TEXT("/Game/CompilerTest/Map");
@@ -189,6 +189,25 @@ static FString GetEntityId(const FCellNode::FEntity& InEntity)
 static FGuid GetEntityGuid(const TCHAR* InEntityId)
 {
 	return FGuid::NewDeterministicGuid(FString(TEXT("PersistentLevel.")) + InEntityId);
+}
+
+/** Expected Guid of a cell with the given root entity ids: deterministic Guids sorted and folded with FGuid::CombineValid. */
+static FGuid GetCombinedEntityGuids(std::initializer_list<const TCHAR*> InEntityIds)
+{
+	TArray<FGuid> Guids;
+	Guids.Reserve(InEntityIds.size());
+	for (const TCHAR* EntityId : InEntityIds)
+	{
+		Guids.Add(GetEntityGuid(EntityId));
+	}
+	Guids.Sort();
+
+	FGuid Combined;
+	for (const FGuid& Guid : Guids)
+	{
+		Combined = FGuid::CombineValid(Combined, Guid);
+	}
+	return Combined;
 }
 
 /** Sorted, comma separated names of the given assets, duplicates included, e.g. "Shared,Shared". */
@@ -461,8 +480,8 @@ bool FEntityStreamingCompilerGridPacksSpatialSiblingsTest::RunTest(const FString
 
 	if (TestNotEqual(TEXT("A has a cell"), ACell, (int32)INDEX_NONE))
 	{
-		const FGuid ExpectedGuid = FGuid::CombineValid(FGuid::CombineValid(FGuid(), FGuid::NewDeterministicGuid(TEXT("PersistentLevel.Root.A"))), FGuid::NewDeterministicGuid(TEXT("PersistentLevel.Root.ANear")));
-		TestEqual(TEXT("A merged cell Guid combines the Guids of its root entities"), IGT[ACell].Guid, ExpectedGuid);
+		const FGuid ExpectedGuid = GetCombinedEntityGuids({ TEXT("Root.A"), TEXT("Root.ANear") });
+		TestEqual(TEXT("A merged cell Guid combines the sorted Guids of its root entities"), IGT[ACell].Guid, ExpectedGuid);
 	}
 
 	return true;
@@ -1852,7 +1871,7 @@ bool FEntityStreamingCompilerGridCousinsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("X and P.Near are the root entities of one cell"), GetEntityIds(IGT[SharedCell].Entities), FString(TEXT("Root.P.Near,Root.X")));
 	TestTrue(TEXT("The shared cell has no inner entities"), IGT[SharedCell].InnerEntities.IsEmpty());
 	TestEqual(TEXT("The shared cell has two prerequisites"), GetCellNames(IGT, IGT[SharedCell].Prerequisites), FString(TEXT("Root,Root.P")));
-	TestEqual(TEXT("The shared cell Guid combines its root entities in hierarchy order"), IGT[SharedCell].Guid, FGuid::CombineValid(GetEntityGuid(TEXT("Root.X")), GetEntityGuid(TEXT("Root.P.Near"))));
+	TestEqual(TEXT("The shared cell Guid combines its root entities in sorted order"), IGT[SharedCell].Guid, GetCombinedEntityGuids({ TEXT("Root.X"), TEXT("Root.P.Near") }));
 	TestEqual(TEXT("The container cell dependents"), GetCellNames(IGT, IGT[0].Dependents), FString(TEXT("Root.P,Root.P.Near+Root.X")));
 	TestEqual(TEXT("P's cell dependents"), GetCellNames(IGT, IGT[PCell].Dependents), FString(TEXT("Root.P.Near+Root.X,Root.P.Other")));
 	TestEqual(TEXT("P's cell bounds grow over X, an entity of another branch"), IGT[PCell].Bounds.Max.X, 750.0);
@@ -2256,9 +2275,8 @@ bool FEntityStreamingCompilerChildrenOrderTest::RunTest(const FString& Parameter
 	TestTrue(TEXT("The merged cell keeps its bounds"), ReorderedIGT[ReorderedMergedCell].Bounds.Equals(IGT[MergedCell].Bounds));
 	TestEqual(TEXT("The merged cell keeps its prerequisites"), GetCellNames(ReorderedIGT, ReorderedIGT[ReorderedMergedCell].Prerequisites), GetCellNames(IGT, IGT[MergedCell].Prerequisites));
 
-	TestEqual(TEXT("Merged cell Guid: A then ANear"), IGT[MergedCell].Guid, FGuid::CombineValid(GetEntityGuid(TEXT("Root.A")), GetEntityGuid(TEXT("Root.ANear"))));
-	TestEqual(TEXT("Reordered merged cell Guid: ANear then A"), ReorderedIGT[ReorderedMergedCell].Guid, FGuid::CombineValid(GetEntityGuid(TEXT("Root.ANear")), GetEntityGuid(TEXT("Root.A"))));
-	TestTrue(TEXT("The merged cell Guid depends on the order of its root entities"), ReorderedIGT[ReorderedMergedCell].Guid != IGT[MergedCell].Guid);
+	TestEqual(TEXT("The merged cell Guid combines its sorted root entity Guids"), IGT[MergedCell].Guid, GetCombinedEntityGuids({ TEXT("Root.A"), TEXT("Root.ANear") }));
+	TestEqual(TEXT("The merged cell Guid does not depend on the order of its root entities"), ReorderedIGT[ReorderedMergedCell].Guid, IGT[MergedCell].Guid);
 
 	return true;
 }

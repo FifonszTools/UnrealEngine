@@ -35,15 +35,28 @@ static FGraphCompiler::FCellNode::FEntity MakeEntity(const TCHAR* InSubPath, TAr
 	};
 }
 
-static FGuid MakeGuid(const TCHAR* InName)
-{
-	return FGuid::NewDeterministicGuid(InName);
-}
-
-/** The guid FProcSplitFilters gives a root entity: from its full path. */
+/** The guid FGraphCompiler::ComputeCellGuid gives a single root entity: from its full path. */
 static FGuid MakeEntityGuid(const TCHAR* InSubPath)
 {
 	return FGuid::NewDeterministicGuid(FString(TEXT("PersistentLevel.LevelEntity.")) + InSubPath);
+}
+
+static FGuid CombineSortedEntityGuids(std::initializer_list<const TCHAR*> InSubPaths)
+{
+	TArray<FGuid> Guids;
+	Guids.Reserve(InSubPaths.size());
+	for (const TCHAR* SubPath : InSubPaths)
+	{
+		Guids.Add(MakeEntityGuid(SubPath));
+	}
+	Guids.Sort();
+
+	FGuid Combined;
+	for (const FGuid& Guid : Guids)
+	{
+		Combined = FGuid::CombineValid(Combined, Guid);
+	}
+	return Combined;
 }
 
 static const FGraphCompiler::FCellNode* FindCellOfEntity(const FGraphCompiler::FIntermediateGraphTree& InIGT, const TCHAR* InName, bool bInRootEntity)
@@ -71,13 +84,13 @@ static FGraphCompiler::FIntermediateGraphTree MakeMixedGraph()
 	const FBox Bounds(FVector(0.0), FVector(100.0));
 
 	FGraphCompiler::FIntermediateGraphTree IGT;
-	IGT.Add({ .Guid = MakeGuid(TEXT("Root")), .Bounds = Bounds, .bIsSpatial = false, .StreamingDistance = 3200.0, .Entities = { MakeEntity(TEXT("Root")) }, .Dependents = { 1 } });
-	IGT.Add({ .Guid = FGuid::CombineValid(MakeGuid(TEXT("A")), MakeGuid(TEXT("B"))), .Bounds = Bounds, .bIsSpatial = true, .StreamingDistance = 3200.0,
+	IGT.Add({ .Bounds = Bounds, .bIsSpatial = false, .StreamingDistance = 3200.0, .Entities = { MakeEntity(TEXT("Root")) }, .Dependents = { 1 } });
+	IGT.Add({ .Bounds = Bounds, .bIsSpatial = true, .StreamingDistance = 3200.0,
 		.Entities = { MakeEntity(TEXT("Root.A")), MakeEntity(TEXT("Root.B"), { MakeGroup({ UObject::StaticClass() }) }) },
 		.InnerEntities = { MakeEntity(TEXT("Root.A.C"), { MakeGroup({ UObject::StaticClass() }) }), MakeEntity(TEXT("Root.A.D")) },
 		.Dependents = { 2, 3 }, .Prerequisites = { 0 } });
-	IGT.Add({ .Guid = MakeGuid(TEXT("E")), .Bounds = Bounds, .bIsSpatial = true, .StreamingDistance = 3200.0, .Entities = { MakeEntity(TEXT("Root.A.C.E"), { MakeGroup({ UClass::StaticClass() }), MakeGroup({ UObject::StaticClass() }) }) }, .Prerequisites = { 1 } });
-	IGT.Add({ .Guid = MakeGuid(TEXT("F")), .Bounds = Bounds, .bIsSpatial = true, .StreamingDistance = 3200.0, .Entities = { MakeEntity(TEXT("Root.A.F")) }, .Prerequisites = { 1 } });
+	IGT.Add({ .Bounds = Bounds, .bIsSpatial = true, .StreamingDistance = 3200.0, .Entities = { MakeEntity(TEXT("Root.A.C.E"), { MakeGroup({ UClass::StaticClass() }), MakeGroup({ UObject::StaticClass() }) }) }, .Prerequisites = { 1 } });
+	IGT.Add({ .Bounds = Bounds, .bIsSpatial = true, .StreamingDistance = 3200.0, .Entities = { MakeEntity(TEXT("Root.A.F")) }, .Prerequisites = { 1 } });
 	return IGT;
 }
 
@@ -105,7 +118,7 @@ bool FProcSplitFiltersTest::RunTest(const FString& Parameters)
 		ProcSplitFilters.Execute(Compiler, IGT);
 
 		TestEqual(TEXT("Cells of a graph without a mixed cell"), IGT.Num(), 4);
-		TestTrue(TEXT("Guid of cell 1 of a graph without a mixed cell"), IGT[1].Guid == FGuid::CombineValid(MakeGuid(TEXT("A")), MakeGuid(TEXT("B"))));
+		TestTrue(TEXT("Guid of cell 1 of a graph without a mixed cell"), FGraphCompiler::ComputeCellGuid(IGT[1]) == CombineSortedEntityGuids({ TEXT("Root.A"), TEXT("Root.B") }));
 		TestTrue(TEXT("Dependents of cell 1 of a graph without a mixed cell"), IGT[1].Dependents == TArray<int32>({ 2, 3 }));
 		TestTrue(TEXT("Filters of cell 1 of a graph without a mixed cell"), IGT[1].Filters == TArray<FEntityStreamingFilterGroup>({ MakeGroup({ UObject::StaticClass() }) }));
 	}
@@ -130,8 +143,8 @@ bool FProcSplitFiltersTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Entities of the cell of A"), IGT[1].Entities.Num() + IGT[1].InnerEntities.Num(), 2);
 	TestEqual(TEXT("Entities of the cell of B"), IGT[2].Entities.Num() + IGT[2].InnerEntities.Num(), 2);
 
-	TestTrue(TEXT("Guid of the cell of A"), IGT[1].Guid == MakeEntityGuid(TEXT("Root.A")));
-	TestTrue(TEXT("Guid of the cell of B"), IGT[2].Guid == FGuid::CombineValid(MakeEntityGuid(TEXT("Root.B")), MakeEntityGuid(TEXT("Root.A.C"))));
+	TestTrue(TEXT("Guid of the cell of A"), FGraphCompiler::ComputeCellGuid(IGT[1]) == MakeEntityGuid(TEXT("Root.A")));
+	TestTrue(TEXT("Guid of the cell of B"), FGraphCompiler::ComputeCellGuid(IGT[2]) == CombineSortedEntityGuids({ TEXT("Root.B"), TEXT("Root.A.C") }));
 
 	TestTrue(TEXT("Nothing filters the container cell"), IGT[0].Filters.IsEmpty());
 	TestTrue(TEXT("Nothing filters the cell of A"), IGT[1].Filters.IsEmpty());
@@ -151,11 +164,55 @@ bool FProcSplitFiltersTest::RunTest(const FString& Parameters)
 	// Two entities with the same classes grouped differently are not filtered the same way: (L or M) is not (L) and (M)
 	{
 		FGraphCompiler::FIntermediateGraphTree GroupedIGT;
-		GroupedIGT.Add({ .Guid = MakeGuid(TEXT("G")), .Bounds = FBox(FVector(0.0), FVector(100.0)), .bIsSpatial = true, .StreamingDistance = 3200.0,
+		GroupedIGT.Add({ .Bounds = FBox(FVector(0.0), FVector(100.0)), .bIsSpatial = true, .StreamingDistance = 3200.0,
 			.Entities = { MakeEntity(TEXT("G"), { MakeGroup({ UClass::StaticClass(), UObject::StaticClass() }) }), MakeEntity(TEXT("H"), { MakeGroup({ UClass::StaticClass() }), MakeGroup({ UObject::StaticClass() }) }) } });
 		ProcSplitFilters.Execute(Compiler, GroupedIGT);
 		TestEqual(TEXT("Cells of two entities with the same classes grouped differently"), GroupedIGT.Num(), 2);
 	}
+
+	return true;
+}
+
+/** A grid cell that mixes A and B, which list filter L (the class UObject), with C, which lists none. A and B come in the given order. */
+static FGraphCompiler::FIntermediateGraphTree MakeTwoRootEntitiesGraph(bool bInAFirst)
+{
+	const FBox Bounds(FVector(0.0), FVector(100.0));
+	const TArray<FEntityStreamingFilterGroup> FilterL = { MakeGroup({ UObject::StaticClass() }) };
+
+	FGraphCompiler::FIntermediateGraphTree IGT;
+	IGT.Add({ .Bounds = Bounds, .bIsSpatial = false, .StreamingDistance = 3200.0, .Entities = { MakeEntity(TEXT("Root")) }, .Dependents = { 1 } });
+	IGT.Add({ .Bounds = Bounds, .bIsSpatial = true, .StreamingDistance = 3200.0,
+		.Entities = { MakeEntity(bInAFirst ? TEXT("Root.A") : TEXT("Root.B"), FilterL), MakeEntity(bInAFirst ? TEXT("Root.B") : TEXT("Root.A"), FilterL), MakeEntity(TEXT("Root.C")) },
+		.Prerequisites = { 0 } });
+	return IGT;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProcSplitFiltersCellGuidOrderTest, TEST_NAME_ROOT ".Compiler.Determinism.SplitFiltersCellGuidIgnoresRootEntityOrder", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FProcSplitFiltersCellGuidOrderTest::RunTest(const FString& Parameters)
+{
+	FGraphCompiler Compiler{ FTopLevelAssetPath(), FGraphCompiler::FParams() };
+	FProcSplitFilters ProcSplitFilters;
+
+	FGraphCompiler::FIntermediateGraphTree CellsAB = MakeTwoRootEntitiesGraph(/*bInAFirst=*/true);
+	FGraphCompiler::FIntermediateGraphTree CellsBA = MakeTwoRootEntitiesGraph(/*bInAFirst=*/false);
+	ProcSplitFilters.Execute(Compiler, CellsAB);
+	ProcSplitFilters.Execute(Compiler, CellsBA);
+
+	const FGraphCompiler::FCellNode* CellAB = FindCellOfEntity(CellsAB, TEXT("A"), /*bInRootEntity=*/true);
+	const FGraphCompiler::FCellNode* CellBA = FindCellOfEntity(CellsBA, TEXT("A"), /*bInRootEntity=*/true);
+	if (!TestNotNull(TEXT("Cell of A, order A then B"), CellAB) || !TestNotNull(TEXT("Cell of A, order B then A"), CellBA))
+	{
+		return false;
+	}
+
+	TestTrue(TEXT("A and B are the root entities of one cell, order A then B"), CellAB == FindCellOfEntity(CellsAB, TEXT("B"), /*bInRootEntity=*/true) && CellAB->Entities.Num() == 2);
+	TestTrue(TEXT("A and B are the root entities of one cell, order B then A"), CellBA == FindCellOfEntity(CellsBA, TEXT("B"), /*bInRootEntity=*/true) && CellBA->Entities.Num() == 2);
+	if (CellAB->Entities.Num() == 2 && CellBA->Entities.Num() == 2)
+	{
+		TestNotEqual(TEXT("The two splits see the root entities in opposite orders"), CellAB->Entities[0].Path, CellBA->Entities[0].Path);
+	}
+	TestEqual(TEXT("The split cell Guid does not depend on the order of its root entities"), FGraphCompiler::ComputeCellGuid(*CellBA), FGraphCompiler::ComputeCellGuid(*CellAB));
 
 	return true;
 }
@@ -175,9 +232,9 @@ bool FProcMergeAssetsFiltersTest::RunTest(const FString& Parameters)
 	auto MakeGraph = [](TArray<FTopLevelAssetPath> InAssets1, TArray<FEntityStreamingFilterGroup> InFilters1, TArray<FTopLevelAssetPath> InAssets2, TArray<FEntityStreamingFilterGroup> InFilters2)
 	{
 		FGraphCompiler::FIntermediateGraphTree IGT;
-		IGT.Add({ .Guid = MakeGuid(TEXT("Root")), .Entities = { MakeEntity(TEXT("Root")) }, .Dependents = { 1, 2 } });
-		IGT.Add({ .Guid = MakeGuid(TEXT("A")), .Entities = { MakeEntity(TEXT("Root.A"), InFilters1) }, .Assets = MoveTemp(InAssets1), .Filters = InFilters1, .Prerequisites = { 0 } });
-		IGT.Add({ .Guid = MakeGuid(TEXT("B")), .Entities = { MakeEntity(TEXT("Root.B"), InFilters2) }, .Assets = MoveTemp(InAssets2), .Filters = InFilters2, .Prerequisites = { 0 } });
+		IGT.Add({ .Entities = { MakeEntity(TEXT("Root")) }, .Dependents = { 1, 2 } });
+		IGT.Add({ .Entities = { MakeEntity(TEXT("Root.A"), InFilters1) }, .Assets = MoveTemp(InAssets1), .Filters = InFilters1, .Prerequisites = { 0 } });
+		IGT.Add({ .Entities = { MakeEntity(TEXT("Root.B"), InFilters2) }, .Assets = MoveTemp(InAssets2), .Filters = InFilters2, .Prerequisites = { 0 } });
 		return IGT;
 	};
 

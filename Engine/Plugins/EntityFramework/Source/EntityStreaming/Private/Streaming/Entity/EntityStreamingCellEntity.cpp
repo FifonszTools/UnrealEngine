@@ -21,7 +21,7 @@ FEntityStreamingCellEntity::FEntityStreamingCellEntity(ULevel* InLevel)
 {}
 
 #if WITH_EDITOR
-FBlake3Hash FEntityStreamingCellEntity::ComputeCellPackageGenerationHash(const FGraphCompiler::FIntermediateGraphTree& InIGT, int32 InCellIndex)
+FBlake3Hash FEntityStreamingCellEntity::ComputeCellPackageGenerationHash(const FGraphCompiler::FCompiledGraphTree& InCompiledGraphTree, int32 InCellIndex)
 {
 	FBlake3 Hasher;
 	const uint32 Version = CellPackageGenerationVersion;
@@ -46,8 +46,8 @@ FBlake3Hash FEntityStreamingCellEntity::ComputeCellPackageGenerationHash(const F
 			Hasher.Update(*Key, (Key.Len() + 1) * sizeof(TCHAR));
 		}
 	};
-	HashEntities(InIGT[InCellIndex].Entities);
-	HashEntities(InIGT[InCellIndex].InnerEntities);
+	HashEntities(InCompiledGraphTree[InCellIndex].Entities);
+	HashEntities(InCompiledGraphTree[InCellIndex].InnerEntities);
 
 	struct FPrerequisiteEntityInfo
 	{
@@ -58,7 +58,7 @@ FBlake3Hash FEntityStreamingCellEntity::ComputeCellPackageGenerationHash(const F
 	TArray<FGuid> PrerequisiteGuids;
 	TMap<FString, FPrerequisiteEntityInfo> PrerequisiteEntities;
 	TSet<int32> Visited;
-	TArray<int32> Stack = InIGT[InCellIndex].Prerequisites;
+	TArray<int32> Stack = InCompiledGraphTree[InCellIndex].Prerequisites;
 	while (!Stack.IsEmpty())
 	{
 		const int32 PrerequisiteIndex = Stack.Pop(EAllowShrinking::No);
@@ -66,7 +66,7 @@ FBlake3Hash FEntityStreamingCellEntity::ComputeCellPackageGenerationHash(const F
 		Visited.Add(PrerequisiteIndex, &bAlreadyVisited);
 		if (!bAlreadyVisited)
 		{
-			const FGraphCompiler::FCellNode& PrerequisiteCell = InIGT[PrerequisiteIndex];
+			const FGraphCompiler::FCompiledCellNode& PrerequisiteCell = InCompiledGraphTree[PrerequisiteIndex];
 			PrerequisiteGuids.Add(PrerequisiteCell.Guid);
 
 			for (const FGraphCompiler::FCellNode::FEntity& Entity : PrerequisiteCell.Entities)
@@ -95,7 +95,7 @@ FBlake3Hash FEntityStreamingCellEntity::ComputeCellPackageGenerationHash(const F
 	// ancestor; unrelated entities in a prerequisite cell do not affect the hash.
 	TArray<FString> ImportedOuterKeys;
 	TSet<FString> VisitedAncestorPaths;
-	for (const FGraphCompiler::FCellNode::FEntity& Entity : InIGT[InCellIndex].Entities)
+	for (const FGraphCompiler::FCellNode::FEntity& Entity : InCompiledGraphTree[InCellIndex].Entities)
 	{
 		FString AncestorPath = Entity.Path.ToString().ToLower();
 		int32 LastDotIndex = INDEX_NONE;
@@ -177,11 +177,11 @@ FName FEntityStreamingCellEntity::GetPackageOnDiskName(const UPackage* InPackage
 		: InPackage->GetFName();
 }
 
-UEntityStreamingAssetUserData* FEntityStreamingCellEntity::Link(const FGraphCompiler::FIntermediateGraphTree& InIGT, EStreamingGenerationType InType)
+UEntityStreamingAssetUserData* FEntityStreamingCellEntity::Link(const FGraphCompiler::FCompiledGraphTree& InCompiledGraphTree, EStreamingGenerationType InType)
 {
 	UEntityStreamingAssetUserDataEntity* EntityStreamingAssetUserData = nullptr;
 
-	IGT = InIGT;
+	CompiledGraphTree = InCompiledGraphTree;
 
 	if (InType == EStreamingGenerationType::PlayInEditor || InType == EStreamingGenerationType::EditorGame || InType == EStreamingGenerationType::Cooking)
 	{
@@ -191,14 +191,14 @@ UEntityStreamingAssetUserData* FEntityStreamingCellEntity::Link(const FGraphComp
 		if (InType != EStreamingGenerationType::Cooking)
 		{
 			EntityStreamingAssetUserData->UncookedContext = MakeUnique<UEntityStreamingAssetUserData::FUncookedContext>();
-			EntityStreamingAssetUserData->UncookedContext->CellEntityMap.Reserve(IGT.Num());
+			EntityStreamingAssetUserData->UncookedContext->CellEntityMap.Reserve(CompiledGraphTree.Num());
 			EntityStreamingAssetUserData->InstancingContext = MakeUnique<FLinkerInstancingContext>();
 
 			// Reserve space for entity cells
-			EntityStreamingAssetUserData->StreamingCells.Reserve(IGT.Num());
+			EntityStreamingAssetUserData->StreamingCells.Reserve(CompiledGraphTree.Num());
 
 			// Add entity cells
-			for (const FGraphCompiler::FCellNode& CellNode : IGT)
+			for (const FGraphCompiler::FCompiledCellNode& CellNode : CompiledGraphTree)
 			{
 				FEntityStreamingCell& EntityStreamingCell = EntityStreamingAssetUserData->StreamingCells.Add_GetRef(
 				{
@@ -276,7 +276,7 @@ UEntityStreamingAssetUserData* FEntityStreamingCellEntity::Link(const FGraphComp
 					EntityPackages.Add(Entity.Package);
 				}
 			};
-			for (const FGraphCompiler::FCellNode& CellNode : IGT)
+			for (const FGraphCompiler::FCompiledCellNode& CellNode : CompiledGraphTree)
 			{
 				Algo::ForEach(CellNode.Entities, AddEntity);
 				Algo::ForEach(CellNode.InnerEntities, AddEntity);
@@ -306,11 +306,11 @@ TArray<ICookPackageSplitter::FGeneratedPackage> FEntityStreamingCellEntity::GetG
 	TArray<ICookPackageSplitter::FGeneratedPackage> GeneratedPackages;
 
 	// Reserve space for entity cells
-	GeneratedPackages.Reserve(IGT.Num());
+	GeneratedPackages.Reserve(CompiledGraphTree.Num());
 
 	auto CreatedGeneratedCellPackage = [this, &GeneratedPackages, &OwnerPackage](int32 CellIndex) -> UPackage*
 	{
-		const FGraphCompiler::FCellNode& CellNode = IGT[CellIndex];
+		const FGraphCompiler::FCompiledCellNode& CellNode = CompiledGraphTree[CellIndex];
 
 		ICookPackageSplitter::FGeneratedPackage GeneratedPackage;
 		GeneratedPackage.GeneratedRootPath = OwnerPackage->GetName();
@@ -322,7 +322,7 @@ TArray<ICookPackageSplitter::FGeneratedPackage> FEntityStreamingCellEntity::GetG
 		// (external entity packages are not in NeverCookPackageList).
 		TArray<FName> EntityPackages = GetCellEntityPackages(CellNode, GetPackageOnDiskName(OwnerPackage));
 		GeneratedPackage.PackageDependencies = GetCellPackageDependencies(EntityPackages);
-		GeneratedPackage.GenerationHash = ComputeCellPackageGenerationHash(IGT, CellIndex);
+		GeneratedPackage.GenerationHash = ComputeCellPackageGenerationHash(CompiledGraphTree, CellIndex);
 
 		GeneratedPackages.Add(GeneratedPackage);
 
@@ -334,10 +334,10 @@ TArray<ICookPackageSplitter::FGeneratedPackage> FEntityStreamingCellEntity::GetG
 		return CookGeneratedPackage;
 	};
 
-	// Process entity cells from IGT - declare packages for cells with prerequisites
-	for (int32 CellIndex = 0; CellIndex < IGT.Num(); CellIndex++)
+	// Process entity cells from CompiledGraphTree - declare packages for cells with prerequisites
+	for (int32 CellIndex = 0; CellIndex < CompiledGraphTree.Num(); CellIndex++)
 	{
-		const FGraphCompiler::FCellNode& CellNode = IGT[CellIndex];
+		const FGraphCompiler::FCompiledCellNode& CellNode = CompiledGraphTree[CellIndex];
 		if (CellNode.Prerequisites.Num())
 		{
 			UPackage* CookGeneratedPackage = CreatedGeneratedCellPackage(CellIndex);
@@ -419,10 +419,10 @@ bool FEntityStreamingCellEntity::PopulateGeneratorPackage(ICookPackageSplitter::
 	}
 
 	// Reserve space for entity cells
-	EntityStreamingAssetUserData->StreamingCells.Reserve(IGT.Num());
+	EntityStreamingAssetUserData->StreamingCells.Reserve(CompiledGraphTree.Num());
 
 	// Add entity cells
-	for (const FGraphCompiler::FCellNode& CellNode : IGT)
+	for (const FGraphCompiler::FCompiledCellNode& CellNode : CompiledGraphTree)
 	{
 		FEntityStreamingCell& EntityStreamingCell = EntityStreamingAssetUserData->StreamingCells.Add_GetRef(
 		{

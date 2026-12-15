@@ -785,7 +785,7 @@ UEntityStreamingSubsystem::FContainerInstance UEntityStreamingSubsystem::Generat
 		FContainerInstance ContainerInstance;
 		ContainerInstance.CellInterface = MakeUnique<FEntityStreamingCellEntity>(InLevel);
 
-		UEntityStreamingAssetUserData* EntityStreamingAssetUserData = ContainerInstance.CellInterface->Link(GraphCompiler.GetIntermediateGraphTree(), InType);
+		UEntityStreamingAssetUserData* EntityStreamingAssetUserData = ContainerInstance.CellInterface->Link(GraphCompiler.GetCompiledGraphTree(), InType);
 
 		ContainerInstance.ContainerInterface = MakeUnique<FEntityStreamingContainerSpatialIndex>(EntityStreamingAssetUserData);
 
