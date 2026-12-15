@@ -8,6 +8,7 @@
 #include "ConversionUtils/DynamicMeshViaMeshDescriptionUtil.h"
 #include "DynamicMesh/DynamicMesh3.h"
 #include "Engine/StaticMesh.h"
+#include "Interfaces/Interface_CollisionDataProvider.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "ToolTargets/StaticMeshToolTarget.h"

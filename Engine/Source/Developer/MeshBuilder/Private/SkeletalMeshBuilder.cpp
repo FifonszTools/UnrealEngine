@@ -2574,6 +2574,11 @@ public:
 		bool bBuildSucceeded;
 		if (bBuildNaniteResources)
 		{
+		#if WITH_EDITORONLY_DATA
+			// Diagnostic byte breakdown (in-memory only; read by DumpNaniteMeshStats after a rebuild).
+			// Only a resource build fills it. Each one starts from a new breakdown, so a failed build leaves no data from an earlier one.
+			OutRenderData.NaniteMeshDataStats = MakePimpl<Nanite::FNaniteMeshDataStats>();
+		#endif
 			bBuildSucceeded = NaniteBuilder->Build(
 				NaniteResources,
 				InputMeshData,
@@ -2583,8 +2588,7 @@ public:
 				NaniteSettings,
 				IsNaniteAssemblyBuild() ? &NaniteAssemblyData : nullptr,
 			#if WITH_EDITORONLY_DATA
-				// Diagnostic byte breakdown (in-memory only; read by DumpNaniteMeshStats after a rebuild).
-				&OutRenderData.NaniteMeshDataStats);
+				OutRenderData.NaniteMeshDataStats.Get());
 			#else
 				nullptr);
 			#endif

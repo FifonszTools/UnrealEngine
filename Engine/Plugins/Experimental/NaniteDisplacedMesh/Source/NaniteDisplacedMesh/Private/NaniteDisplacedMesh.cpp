@@ -31,6 +31,7 @@
 #include "NaniteBuilder.h"
 #include "NaniteDisplacedMeshAlgo.h"
 #include "NaniteDisplacedMeshCompiler.h"
+#include "NaniteMeshDataStatsTrailer.h"
 #include "Serialization/MemoryHasher.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
@@ -130,17 +131,36 @@ namespace UE::NaniteDisplacedMesh::Private
 	}
 }
 
-// Version tag for the optional diagnostic byte-breakdown trailer appended to the displaced-mesh DDC
-// value (see the FNaniteBuildAsyncCacheTask read/write paths below). The trailer is diagnostic-only and
-// is NOT part of the DDC key, so a format change cannot be caught by CreateDerivedDataKeyHash — the
-// reader instead validates this version tag (and the serialized size) and treats any mismatch as
-// "no stats" (empty), which is harmless because the breakdown is only ever used for reporting.
-//
-// A size check alone does NOT detect size-preserving layout changes to FNaniteMeshDataStats (reordering
-// members, or swapping two uint32s for a uint64), so BUMP THIS VERSION whenever that struct's layout
-// changes in ANY way, not only when its size changes. Old records then fail the version check and read
-// back as empty rather than deserializing bytes into the wrong fields.
-static constexpr uint32 NaniteMeshDataStatsTrailerVersion = 1;
+void UE::NaniteDisplacedMesh::Private::WriteMeshDataStatsTrailer(FArchive& Ar, const Nanite::FNaniteMeshDataStats* MeshDataStats)
+{
+	Nanite::FNaniteMeshDataStats Stats = MeshDataStats ? *MeshDataStats : Nanite::FNaniteMeshDataStats();
+	uint32 TrailerVersion = NaniteMeshDataStatsTrailerVersion;
+	int32 StatsSize = (int32)sizeof(Nanite::FNaniteMeshDataStats);
+	Ar << TrailerVersion;
+	Ar << StatsSize;
+	Ar.Serialize(&Stats, StatsSize);
+}
+
+TPimplPtr<Nanite::FNaniteMeshDataStats> UE::NaniteDisplacedMesh::Private::ReadMeshDataStatsTrailer(FArchive& Ar)
+{
+	if (Ar.AtEnd())
+	{
+		return nullptr;
+	}
+
+	uint32 TrailerVersion = 0;
+	int32 StatsSize = 0;
+	Ar << TrailerVersion;
+	Ar << StatsSize;
+	if (Ar.IsError() || TrailerVersion != NaniteMeshDataStatsTrailerVersion || StatsSize != (int32)sizeof(Nanite::FNaniteMeshDataStats))
+	{
+		return nullptr;
+	}
+
+	TPimplPtr<Nanite::FNaniteMeshDataStats> Stats = MakePimpl<Nanite::FNaniteMeshDataStats>();
+	Ar.Serialize(Stats.Get(), StatsSize);
+	return Ar.IsError() ? nullptr : MoveTemp(Stats);
+}
 
 class FNaniteDisplacedMeshAsyncBuildWorker : public FNonAbandonableTask
 {
@@ -455,25 +475,7 @@ void FNaniteBuildAsyncCacheTask::EndCache(UE::DerivedData::FCacheGetValueRespons
 				Ar << SMSections;
 				Data->MeshSections = Nanite::BuildMeshSections(SMSections);
 
-				// Optional diagnostic byte-breakdown trailer. Records written before this existed have no
-				// trailer (AtEnd), and the version tag + size guard reject any format we don't recognize —
-				// a version bump (see NaniteMeshDataStatsTrailerVersion) or a size mismatch both read as
-				// empty. The size check does not catch size-preserving layout changes; the version tag is
-				// the intended guard for those, so it must be bumped when the struct layout changes.
-				Data->MeshDataStats = Nanite::FNaniteMeshDataStats();
-				if (!Ar.AtEnd())
-				{
-					uint32 TrailerVersion = 0;
-					int32 StatsSize = 0;
-					Ar << TrailerVersion;
-					Ar << StatsSize;
-					if (!Ar.IsError()
-						&& TrailerVersion == NaniteMeshDataStatsTrailerVersion
-						&& StatsSize == (int32)sizeof(Nanite::FNaniteMeshDataStats))
-					{
-						Ar.Serialize(&Data->MeshDataStats, StatsSize);
-					}
-				}
+				Data->MeshDataStats = UE::NaniteDisplacedMesh::Private::ReadMeshDataStatsTrailer(Ar);
 
 				// The initialization of the resources is done by FNaniteDisplacedMeshCompilingManager to avoid race conditions
 			}
@@ -501,12 +503,7 @@ void FNaniteBuildAsyncCacheTask::EndCache(UE::DerivedData::FCacheGetValueRespons
 				FStaticMeshSectionArray SMSections = Nanite::BuildStaticMeshSections(Data->MeshSections);
 				Ar << SMSections;
 
-				// Diagnostic byte-breakdown trailer (see the read side for the version/size compat guard).
-				uint32 TrailerVersion = NaniteMeshDataStatsTrailerVersion;
-				int32 StatsSize = (int32)sizeof(Nanite::FNaniteMeshDataStats);
-				Ar << TrailerVersion;
-				Ar << StatsSize;
-				Ar.Serialize(&Data->MeshDataStats, StatsSize);
+				UE::NaniteDisplacedMesh::Private::WriteMeshDataStatsTrailer(Ar, Data->MeshDataStats.Get());
 
 				GetCache().PutValue({ {Name, Key, FValue::Compress(MakeSharedBufferFromArray(MoveTemp(RecordData)))} }, Owner);
 
@@ -730,6 +727,7 @@ bool FNaniteBuildAsyncCacheTask::BuildData(const UE::FSharedString& Name, const 
 	}
 
 	// Pass displaced mesh over to Nanite to build the bulk data
+	Data->MeshDataStats = MakePimpl<Nanite::FNaniteMeshDataStats>();
 	if (!NaniteBuilderModule.Build(
 			*Data->ResourcesPtr.Get(),
 			InputMeshData,
@@ -738,7 +736,7 @@ bool FNaniteBuildAsyncCacheTask::BuildData(const UE::FSharedString& Name, const 
 			nullptr, // RayTracingFallbackBuildSettings
 			NaniteSettings,
 			nullptr, // AssemblyData
-			&Data->MeshDataStats) // diagnostic byte breakdown, carried through the DDC value below
+			Data->MeshDataStats.Get()) // diagnostic byte breakdown, carried through the DDC value below
 		)
 	{
 		UE_LOGF(LogNaniteDisplacedMesh, Error, "Failed to build Nanite for displaced mesh asset.");

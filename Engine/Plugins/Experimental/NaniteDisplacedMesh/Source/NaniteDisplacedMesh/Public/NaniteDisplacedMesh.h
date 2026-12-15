@@ -22,6 +22,7 @@ class FNaniteBuildAsyncCacheTask;
 class UNaniteDisplacedMesh;
 class UStaticMesh;
 class UTexture;
+namespace Nanite { struct FNaniteMeshDataStats; }
 namespace UE::RenderCore { struct FOnRenderingAvailableRegistration; }
 
 USTRUCT(BlueprintType)
@@ -194,7 +195,8 @@ struct FNaniteData
 
 	// Diagnostic per-category byte breakdown of the built Nanite data (see Nanite::FNaniteMeshDataStats).
 	// Populated by the build and carried through the displaced-mesh DDC value; editor-only.
-	Nanite::FNaniteMeshDataStats MeshDataStats;
+	// Null when there is no breakdown, for example a DDC record written before it existed.
+	TPimplPtr<Nanite::FNaniteMeshDataStats> MeshDataStats;
 #endif
 };
 

@@ -14,6 +14,7 @@ class USkeletalMesh;
 class USkinnedAsset;
 struct FSkeletalMaterial;
 struct FResourceSizeEx;
+namespace Nanite { struct FNaniteMeshDataStats; }
 
 class FSkeletalMeshRenderData
 {
@@ -25,8 +26,8 @@ public:
 	TPimplPtr<Nanite::FResources> NaniteResourcesPtr;
 
 #if WITH_EDITORONLY_DATA
-	/** Diagnostic per-category GPU byte breakdown of the built Nanite data. */
-	Nanite::FNaniteMeshDataStats NaniteMeshDataStats;
+	/** Diagnostic per-category GPU byte breakdown of the built Nanite data. Null when the build didn't fill it, for example after a DDC load. */
+	TPimplPtr<Nanite::FNaniteMeshDataStats> NaniteMeshDataStats;
 #endif
 
 	/** True if rhi resources are initialized */

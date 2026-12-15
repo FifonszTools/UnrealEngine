@@ -959,8 +959,11 @@ namespace UE::NaniteDisplacedMesh::Private::DumpMeshStats
 			}
 
 #if WITH_EDITORONLY_DATA
-			Out.ByteStats       = PlatformData->MeshDataStats;
-			Out.bStatsPopulated = !PlatformData->MeshDataStats.IsEmpty();
+			if (const Nanite::FNaniteMeshDataStats* Stats = PlatformData->MeshDataStats.Get())
+			{
+				Out.ByteStats       = *Stats;
+				Out.bStatsPopulated = !Stats->IsEmpty();
+			}
 #endif
 			FinalizeNaniteSplit(Out);
 			return Out.bHasNaniteResources;
@@ -1061,8 +1064,11 @@ namespace UE::NaniteDisplacedMesh::Private::DumpMeshStats
 					CollectResourceScalars(*Res, Out);
 				}
 #if WITH_EDITORONLY_DATA
-				Out.ByteStats       = ScopedData->NaniteMeshDataStats;
-				Out.bStatsPopulated = !ScopedData->NaniteMeshDataStats.IsEmpty();
+				if (const Nanite::FNaniteMeshDataStats* Stats = ScopedData->NaniteMeshDataStats.Get())
+				{
+					Out.ByteStats       = *Stats;
+					Out.bStatsPopulated = !Stats->IsEmpty();
+				}
 #endif
 				CollectSkeletalMeshLodFallbackTypeAndSettings(*SkeletalMesh, *ScopedData, Out);
 				FinalizeNaniteSplit(Out);
@@ -1085,8 +1091,11 @@ namespace UE::NaniteDisplacedMesh::Private::DumpMeshStats
 			}
 
 #if WITH_EDITORONLY_DATA
-			Out.ByteStats       = RenderData->NaniteMeshDataStats;
-			Out.bStatsPopulated = !RenderData->NaniteMeshDataStats.IsEmpty();
+			if (const Nanite::FNaniteMeshDataStats* Stats = RenderData->NaniteMeshDataStats.Get())
+			{
+				Out.ByteStats       = *Stats;
+				Out.bStatsPopulated = !Stats->IsEmpty();
+			}
 #endif
 
 			CollectSkeletalMeshLodFallbackTypeAndSettings(*SkeletalMesh, *RenderData, Out);
