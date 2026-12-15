@@ -317,7 +317,7 @@ FGuidePointData UnpackGuidePointData(ByteAddressBuffer InBuffer, uint InPointInd
 		// [    uint 32bits   ][    uint 32bits   ] ...
 		// [ Point0 ][ Point1 ][ Point2 ][ Point3 ] ...
 		const uint AddressInBytes = InPointIndex * HAIR_INTERPOLATION_POINT_STRIDE;
-		const uint AlignedAddressInBytes = AddressInBytes & 0xFFFFFFFE;
+		const uint AlignedAddressInBytes = AddressInBytes & ~3u;
 		uint Data = InBuffer.Load(AlignedAddressInBytes);
 		Data = InPointIndex & 1 ? (Data>>16u) : Data;
 		
