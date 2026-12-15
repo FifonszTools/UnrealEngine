@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "Containers/Map.h"
+#include "CoreTypes.h"
 #include "TakeRecorderActorSource.h"
 #include "TakeRecorderSources.h"
 #include "TakesUtils.h"
@@ -14,6 +16,7 @@
 #include "LevelSequence.h"
 
 #include "ITakeRecorderSourcesManager.h"
+#include "UObject/NameTypes.h"
 
 #include "GameFramework/Actor.h"
 
@@ -27,6 +30,25 @@ class UMovieScene;
 
 namespace TakeRecorderSourcesUtils
 {
+	/**
+	* Finds the first rule set name that is not a key of InRuleSets, trying RuleSet_1, RuleSet_2 and so on in order.
+	*
+	* @param  InRuleSets	Rule sets keyed by name.
+	* @return The first unused name of the form RuleSet_N.
+	*/
+	template <typename ValueType>
+	FName MakeUniqueRuleSetName(const TMap<FName, ValueType>& InRuleSets)
+	{
+		for (int32 Suffix = 1; ; ++Suffix)
+		{
+			const FName Candidate("RuleSet", NAME_EXTERNAL_TO_INTERNAL(Suffix));
+			if (!InRuleSets.Contains(Candidate))
+			{
+				return Candidate;
+			}
+		}
+	}
+
 	/*
 	* Get the first PIE world, or first world from the actor sources, or the first world
 	*/

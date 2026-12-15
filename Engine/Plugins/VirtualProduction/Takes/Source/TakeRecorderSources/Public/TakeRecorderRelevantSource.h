@@ -198,8 +198,9 @@ protected:
 	 * Independent groups of evaluators. An actor is relevant if any rule set accepts it, and a rule set accepts it only if every
 	 * evaluator in it does. No evaluators in any rule set means actor relevancy is decided by the value of bRelevantWhenNoEvaluators.
 	 * Rule sets and evaluators added or removed during a take apply from the next take.
+	 * A rule set added in the editor is named RuleSet_1, RuleSet_2 and so on, using the first name not already in use.
 	 */
-	UPROPERTY(EditAnywhere, Category = "Relevancy")
+	UPROPERTY(EditAnywhere, Category = "Relevancy", meta = (GetNextKey = "GetNextLocalRuleSetName"))
 	TMap<FName, FTakeRecorderRelevancyRuleSet> LocalRuleSets;
 
 	/** When true, every rule set actor in the recorded world is used for relevancy and RuleSetActors is ignored. Applies from the next take. */
@@ -270,6 +271,12 @@ protected:
 	UE_API TArray<FText> GatherRuleSetWarnings() const;
 
 private:
+#if WITH_EDITOR
+	/** @return The first unused name of the form RuleSet_N. Called by the details panel to name an entry added to LocalRuleSets. */
+	UFUNCTION()
+	FName GetNextLocalRuleSetName() const;
+#endif // WITH_EDITOR
+
 	/**
 	 * Evaluates relevancy for this frame. Bound to FCoreDelegates::OnEndFrame while recording, so it runs after world ticking
 	 * and the level streaming update: actors spawned, streamed in or moved before that point are detected this frame, and

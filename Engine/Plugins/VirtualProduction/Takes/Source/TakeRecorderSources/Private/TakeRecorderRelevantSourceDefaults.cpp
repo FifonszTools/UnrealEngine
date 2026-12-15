@@ -4,6 +4,7 @@
 #include "TakeRecorderRelevantSourceDefaults.h"
 
 #if WITH_EDITOR
+#include "TakeRecorderSourcesUtils.h"
 #include "UObject/UnrealType.h"
 #endif // WITH_EDITOR
 
@@ -27,5 +28,10 @@ void UTakeRecorderRelevantSourceDefaults::PostEditChangeChainProperty(FPropertyC
 	{
 		TryUpdateDefaultConfigFile();
 	}
+}
+
+FName UTakeRecorderRelevantSourceDefaults::GetNextDefaultRuleSetName() const
+{
+	return TakeRecorderSourcesUtils::MakeUniqueRuleSetName(DefaultRuleSets);
 }
 #endif // WITH_EDITOR

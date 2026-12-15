@@ -34,8 +34,11 @@ public:
 #endif // WITH_EDITOR
 	//~ End UObject
 
-	/** Rule sets a new source starts with. An actor is relevant if any rule set accepts it. */
-	UPROPERTY(Config, EditAnywhere, Category = "Relevancy")
+	/**
+	 * Rule sets a new source starts with. An actor is relevant if any rule set accepts it.
+	 * A rule set added in the editor is named RuleSet_1, RuleSet_2 and so on, using the first name not already in use.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Relevancy", meta = (GetNextKey = "GetNextDefaultRuleSetName"))
 	TMap<FName, FTakeRecorderRelevancyRuleSetDefinition> DefaultRuleSets;
 
 	/** Whether all rule set actors should be gathered by default or not. */
@@ -49,6 +52,13 @@ public:
 	/** How a new source records an actor once relevant. */
 	UPROPERTY(Config, EditAnywhere, Category = "Relevancy")
 	ETakeRecorderRelevancyMode RelevancyMode = ETakeRecorderRelevancyMode::EveryChange;
+
+private:
+#if WITH_EDITOR
+	/** @return The first unused name of the form RuleSet_N. Called by the details panel to name an entry added to DefaultRuleSets. */
+	UFUNCTION()
+	FName GetNextDefaultRuleSetName() const;
+#endif // WITH_EDITOR
 };
 
 #undef UE_API

@@ -108,6 +108,11 @@ void UTakeRecorderRelevantSource::PostEditChangeProperty(FPropertyChangedEvent& 
 	Super::PostEditChangeProperty(InPropertyChangedEvent);
 	++PreviewRevision;
 }
+
+FName UTakeRecorderRelevantSource::GetNextLocalRuleSetName() const
+{
+	return TakeRecorderSourcesUtils::MakeUniqueRuleSetName(LocalRuleSets);
+}
 #endif // WITH_EDITOR
 
 FTakeRecorderRelevancyRuleSet& UTakeRecorderRelevantSource::AddOrFindRuleSet(FName InName)
