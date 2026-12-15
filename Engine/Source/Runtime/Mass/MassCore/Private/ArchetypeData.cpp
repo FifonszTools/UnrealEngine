@@ -1451,7 +1451,7 @@ void FMassArchetypeData::ExecuteFunction(FMassExecutionContext& RunContext, cons
 
 	if (ExecutionLimiter)
 	{
-		ExecutionLimiter->ChunkIndex = ++ChunkIndex;
+		ExecutionLimiter->ChunkIndex = ChunkIndex;
 		ExecutionLimiter->EntityCountRemaining = EntityCountRemaining;
 	}
 }

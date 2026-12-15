@@ -43,7 +43,9 @@ namespace UE::Mass
 	UE_API void SetDefaultChunkMemorySize(uint32 InChunkMemorySize);
 
 	/**
-	 * FExecutionLimiter is used to limit the execution of a query to a set entity count.
+	 * Cursor that FMassEntityQuery::ForEachEntityChunk advances across calls and wraps around the query's archetypes.
+	 * EntityLimit is a per-call budget; the overshoot of the chunk that exhausts it is not carried into the next call.
+	 * The budget counts entities passed to the execute function, or every entity of each queued chunk on the processing-queue path.
 	 */
 	struct FExecutionLimiter
 	{
