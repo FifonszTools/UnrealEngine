@@ -4,14 +4,10 @@
 #include "Validation/DisplayClusterConfigurationValidator_Projection.h"
 
 #include "Blueprints/DisplayClusterBlueprint.h"
-#include "Blueprints/DisplayClusterBlueprintGeneratedClass.h"
-#include "Components/ActorComponent.h"
+#include "ClusterConfiguration/DisplayClusterConfiguratorComponentUtils.h"
 #include "Containers/DisplayClusterWarpContainers.h"
 #include "DisplayClusterConfigurationTypes.h"
 #include "DisplayClusterProjectionStrings.h"
-#include "Engine/SCS_Node.h"
-#include "Engine/SimpleConstructionScript.h"
-#include "GameFramework/Actor.h"
 #include "IDisplayClusterProjection.h"
 #include "IDisplayClusterWarp.h"
 #include "Kismet2/CompilerResultsLog.h"
@@ -28,38 +24,7 @@ namespace UE::DisplayClusterConfigurator::ProjectionValidation
 	/** Parameter key of the 'simple' policy that names its screen component */
 	static constexpr const TCHAR* SimpleScreenKey = TEXT("screen");
 
-	/** Parameter keys that name a component of the Blueprint, per policy type */
-	static TArray<const TCHAR*> GetComponentKeys(const FString& PolicyType)
-	{
-		using namespace DisplayClusterProjectionStrings;
-
-		if (PolicyType.Equals(projection::Mesh, ESearchCase::IgnoreCase))
-		{
-			return { cfg::mesh::Component };
-		}
-		if (PolicyType.Equals(projection::Camera, ESearchCase::IgnoreCase))
-		{
-			return { cfg::camera::Component };
-		}
-		if (PolicyType.Equals(projection::MPCDI, ESearchCase::IgnoreCase))
-		{
-			return { cfg::mpcdi::Component, cfg::mpcdi::Origin };
-		}
-		if (PolicyType.Equals(projection::EasyBlend, ESearchCase::IgnoreCase))
-		{
-			return { cfg::easyblend::Origin };
-		}
-		if (PolicyType.Equals(projection::VIOSO, ESearchCase::IgnoreCase))
-		{
-			return { cfg::VIOSO::Origin };
-		}
-		if (PolicyType.Equals(projection::Domeprojection, ESearchCase::IgnoreCase))
-		{
-			return { cfg::domeprojection::Origin };
-		}
-
-		return {};
-	}
+	using UE::DisplayClusterConfiguratorComponentUtils::GetComponentKeys;
 
 	/** Parameter keys that name a file, per policy type */
 	static TArray<const TCHAR*> GetFileKeys(const FString& PolicyType)
@@ -259,38 +224,14 @@ void UDisplayClusterConfigurationValidator_Projection::Validate_Viewport(const U
 
 bool UDisplayClusterConfigurationValidator_Projection::DoesComponentExist(const UDisplayClusterBlueprint* DCBlueprint, const FString& ComponentName)
 {
-	const FName Name(*ComponentName);
+	// Find only: a name that isn't in the name table can't name a component
+	const FName Name(*ComponentName, FNAME_Find);
 
-	// Components added in this Blueprint or a parent Blueprint
-	UBlueprintGeneratedClass* GeneratedClass = DCBlueprint->GetGeneratedClass();
-	for (UBlueprintGeneratedClass* Class = GeneratedClass; Class != nullptr; Class = Cast<UBlueprintGeneratedClass>(Class->GetSuperClass()))
-	{
-		if (Class->SimpleConstructionScript != nullptr && Class->SimpleConstructionScript->FindSCSNode(Name) != nullptr)
-		{
-			return true;
-		}
-	}
+	USCS_Node* Node = nullptr;
+	const UActorComponent* Template = UE::DisplayClusterConfiguratorComponentUtils::FindComponentTemplate(DCBlueprint, Name, &Node);
 
-	if (DCBlueprint->SimpleConstructionScript != nullptr && DCBlueprint->SimpleConstructionScript->FindSCSNode(Name) != nullptr)
-	{
-		return true;
-	}
-
-	// Native components of the root actor class
-	const UClass* ActorClass = GeneratedClass ? static_cast<const UClass*>(GeneratedClass) : DCBlueprint->ParentClass.Get();
-	const AActor* DefaultActor = ActorClass ? Cast<AActor>(ActorClass->GetDefaultObject(false)) : nullptr;
-	if (DefaultActor != nullptr)
-	{
-		for (const UActorComponent* Component : DefaultActor->GetComponents())
-		{
-			if (Component != nullptr && Component->GetFName() == Name)
-			{
-				return true;
-			}
-		}
-	}
-
-	return false;
+	// A node whose template failed to load still names a component
+	return Template != nullptr || Node != nullptr;
 }
 
 #undef LOCTEXT_NAMESPACE

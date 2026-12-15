@@ -8,6 +8,8 @@
 #include "Blueprints/DisplayClusterBlueprintGeneratedClass.h"
 #include "Containers/DisplayClusterWarpContainers.h"
 #include "DisplayClusterConfigurationTypes.h"
+#include "DisplayClusterConfiguratorEditorSubsystemScript.h"
+#include "DisplayClusterConfiguratorFactory.h"
 #include "DisplayClusterConfiguratorUtils.h"
 #include "DisplayClusterRootActor.h"
 #include "Engine/SimpleConstructionScript.h"
@@ -18,7 +20,9 @@
 #include "Interfaces/IPv4/IPv4Address.h"
 #include "MPCDI/DisplayClusterConfiguratorMPCDIImporter.h"
 #include "Misc/DisplayClusterHelpers.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "ObjectTools.h"
 #include "ScopedTransaction.h"
 #include "UObject/Package.h"
 #include "Validation/DisplayClusterConfigEditorValidator.h"
@@ -156,6 +160,64 @@ namespace UE::DisplayClusterConfigurator::AssetScript
 		const FString Trimmed = ComponentName.TrimStartAndEnd();
 		return Trimmed.IsEmpty() ? NAME_None : FName(*Trimmed);
 	}
+}
+
+UDisplayClusterBlueprint* UDisplayClusterConfiguratorEditorSubsystem::CreateConfigAsset(const FString& AssetPath)
+{
+	using namespace UE::DisplayClusterConfigurator::AssetScript;
+
+	// "/Game/Folder/Name" or its object path "/Game/Folder/Name.Name"
+	const FString TrimmedPath = AssetPath.TrimStartAndEnd();
+	const FString PackageName = FPackageName::ObjectPathToPackageName(TrimmedPath);
+
+	FText Reason;
+	if (TrimmedPath.IsEmpty() || !FPackageName::IsValidLongPackageName(PackageName, false, &Reason))
+	{
+		RaiseError(FString::Printf(TEXT("CreateConfigAsset: '%s' is not an asset path like /Game/Folder/NDC_Name (%s)"), *AssetPath, *Reason.ToString()));
+		return nullptr;
+	}
+
+	const FString AssetName = FPackageName::GetLongPackageAssetName(PackageName);
+	const FString FolderPath = FPackageName::GetLongPackagePath(PackageName);
+	const FString SanitizedName = ObjectTools::SanitizeObjectName(AssetName);
+	if (AssetName.IsEmpty() || !SanitizedName.Equals(AssetName, ESearchCase::CaseSensitive))
+	{
+		RaiseError(FString::Printf(TEXT("CreateConfigAsset: '%s' is not a valid asset name (a valid name would be '%s')"), *AssetName, *SanitizedName));
+		return nullptr;
+	}
+
+	if (!IAssetTools::Get().AllPassWritableFolderFilter({ PackageName }))
+	{
+		RaiseError(FString::Printf(TEXT("CreateConfigAsset: the folder %s isn't writable"), *FolderPath));
+		return nullptr;
+	}
+
+	// AssetTools would ask in a dialog whether to replace an existing asset
+	const FString ObjectPath = PackageName + TEXT(".") + AssetName;
+	if (const UObject* ExistingObject = FindObject<UObject>(nullptr, *ObjectPath))
+	{
+		const FString What = ExistingObject->IsA<UDisplayClusterBlueprint>() ? FString(TEXT("a config asset")) : FString::Printf(TEXT("a %s"), *ExistingObject->GetClass()->GetName());
+		RaiseError(FString::Printf(TEXT("CreateConfigAsset: %s already exists at %s (saved or not); choose another path"), *What, *PackageName));
+		return nullptr;
+	}
+
+	if (FPackageName::DoesPackageExist(PackageName))
+	{
+		RaiseError(FString::Printf(TEXT("CreateConfigAsset: an asset is saved at %s; choose another path"), *PackageName));
+		return nullptr;
+	}
+
+	// Without the Content Browser's configure step, the factory creates the default asset instead of opening its dialog
+	UDisplayClusterConfiguratorFactory* Factory = NewObject<UDisplayClusterConfiguratorFactory>();
+	UE::DisplayClusterConfigurator::SkipDefaultComponents(Factory);
+	UDisplayClusterBlueprint* Blueprint = Cast<UDisplayClusterBlueprint>(IAssetTools::Get().CreateAsset(AssetName, FolderPath, UDisplayClusterBlueprint::StaticClass(), Factory));
+	if (Blueprint == nullptr)
+	{
+		RaiseError(FString::Printf(TEXT("CreateConfigAsset: creating %s failed (see the log)"), *PackageName));
+		return nullptr;
+	}
+
+	return Blueprint;
 }
 
 void UDisplayClusterConfiguratorEditorSubsystem::ExportConfig(UDisplayClusterBlueprint* Blueprint, const FString& FilePath)

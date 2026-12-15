@@ -13,6 +13,7 @@
 #define UE_API DISPLAYCLUSTERCONFIGURATOR_API
 
 class ADisplayClusterRootActor;
+class UActorComponent;
 class UMediaOutput;
 class UMediaSource;
 class UDisplayClusterBlueprint;
@@ -25,7 +26,7 @@ class UDisplayClusterConfigurationViewport;
  * Script API for authoring nDisplay config assets (nDisplay Blueprints) and keeping placed stages in sync with them.
  *
  * Identifiers: a cluster node is its node id (the key in Cluster.Nodes); a viewport is its viewport id, which is unique
- * across the whole cluster; a host is the host address string used by ClusterNode.Host.
+ * across the whole cluster; a host is the host address string used by ClusterNode.Host; a component is its name.
  *
  * Failures raise (RuntimeError in Python), including a null asset or stage argument.
  *
@@ -76,20 +77,18 @@ public:
 	UE_API UDisplayClusterConfigurationClusterNode* RenameClusterNode(UDisplayClusterBlueprint* Blueprint, const FString& NodeId, const FString& NewNodeId);
 
 	/** Copies a node and its viewports. Copied viewports get unique ids made from the originals (VP_0 -> VP_1 ...);
-	 *  read them with node.get_viewport_ids(). The copy is not primary and is not added to any reference list.
+	 *  read them with get_viewport_ids(Blueprint, NewNodeId). The copy is not primary and is not added to any reference list.
 	 *  Raises like RenameClusterNode. */
 	UFUNCTION(meta = (PythonCallable))
 	UE_API UDisplayClusterConfigurationClusterNode* DuplicateClusterNode(UDisplayClusterBlueprint* Blueprint, const FString& NodeId, const FString& NewNodeId);
 
-	/** Raises if the node doesn't exist. Read with config.get_primary_node(). */
+	/** Raises if the node doesn't exist. Read with get_primary_node_id(). */
 	UFUNCTION(meta = (PythonCallable))
 	UE_API void SetPrimaryNode(UDisplayClusterBlueprint* Blueprint, const FString& NodeId);
 
 	/** Adds a viewport covering the node's whole window. Raises if the node doesn't exist, or ViewportId is empty,
 	 *  invalid, or used by any viewport in the cluster.
-	 *  The viewport gets the default projection policy with no parameters (no screen or mesh), so it doesn't render
-	 *  until its projection policy is set up in a separate step, whose type and parameters depend on the policy: set
-	 *  them on a copy of viewport.projection_policy with set_editor_property, then set the copy back on the viewport. */
+	 *  The viewport gets the default policy with no parameters, so it doesn't render until set_viewport_property sets its ProjectionPolicy. */
 	UFUNCTION(meta = (PythonCallable))
 	UE_API UDisplayClusterConfigurationViewport* AddViewport(UDisplayClusterBlueprint* Blueprint, const FString& NodeId, const FString& ViewportId);
 
@@ -105,9 +104,25 @@ public:
 	UFUNCTION(meta = (PythonCallable))
 	UE_API UDisplayClusterConfigurationViewport* MoveViewport(UDisplayClusterBlueprint* Blueprint, const FString& ViewportId, const FString& NewNodeId);
 
-	/** Finds a viewport by id alone. Raises if no node has it. Its node is viewport.get_outer(). */
+	/** Finds a viewport by id alone. Raises if no node has it; find_viewport tests whether it exists. Its node is viewport.get_outer(). */
 	UFUNCTION(meta = (PythonCallable))
 	UE_API UDisplayClusterConfigurationViewport* GetViewport(UDisplayClusterBlueprint* Blueprint, const FString& ViewportId);
+
+	/** Like GetViewport, but returns None without raising or logging when no node has ViewportId. */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API UDisplayClusterConfigurationViewport* FindViewport(UDisplayClusterBlueprint* Blueprint, const FString& ViewportId);
+
+	/** Node ids in cluster order. */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API TArray<FString> GetClusterNodeIds(UDisplayClusterBlueprint* Blueprint);
+
+	/** Empty when the cluster has no valid primary node. */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API FString GetPrimaryNodeId(UDisplayClusterBlueprint* Blueprint);
+
+	/** Viewport ids of NodeId, or of every node (in node order) when NodeId is empty. Raises if NodeId is set and doesn't exist. */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API TArray<FString> GetViewportIds(UDisplayClusterBlueprint* Blueprint, const FString& NodeId = TEXT(""));
 
 	/** Distinct host addresses of the cluster's nodes, in node order. */
 	UFUNCTION(meta = (PythonCallable))
@@ -187,7 +202,41 @@ public:
 	UE_API void SetStageComponentProperty(ADisplayClusterRootActor* RootActor, const FString& ComponentName, const FString& PropertyPath, const FString& Value);
 
 public:
+	// Components (DisplayClusterConfiguratorEditorSubsystem_Components.cpp). These don't compile the asset: placed stages
+	// get the change through their construction scripts; compile the asset before handing it back.
+
+	/** Returns the new component's template, or None if it raised. A scene component attaches to ParentComponentName, or the
+	 *  root if empty. Raises if Blueprints can't add ComponentClass, ComponentName is invalid or used, or the parent is
+	 *  missing or has no transform. */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API UActorComponent* AddComponent(UDisplayClusterBlueprint* Blueprint, TSubclassOf<UActorComponent> ComponentClass,
+		const FString& ComponentName, const FString& ParentComponentName = TEXT(""));
+
+	/** Renames a component added in this asset, and the policy parameters, view points, display devices, output remapping
+	 *  meshes and visibility lists that name it, on the asset and placed stages. Returns the paths of the asset's changed
+	 *  values other than visibility lists (as get_stage_config_overrides writes them). Raises if the component is native,
+	 *  inherited or missing, or NewName is invalid or used. */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API TArray<FString> RenameComponent(UDisplayClusterBlueprint* Blueprint, const FString& ComponentName, const FString& NewName);
+
+	/** Removes a component added in this asset; its children move to its parent and visibility lists drop it. Raises if it
+	 *  is native, inherited or missing, or a policy parameter, view point, display device or output remapping mesh of the
+	 *  asset or a placed stage names it (the message lists them). */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API void RemoveComponent(UDisplayClusterBlueprint* Blueprint, const FString& ComponentName);
+
+	/** Names of the asset's components of ComponentClass (all when None), native first. These are the names config values accept. */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API TArray<FString> GetComponentNames(UDisplayClusterBlueprint* Blueprint, TSubclassOf<UActorComponent> ComponentClass = nullptr);
+
+public:
 	// Asset I/O, validation, MPCDI (DisplayClusterConfiguratorEditorSubsystem_Assets.cpp)
+
+	/** Creates an unsaved config asset at AssetPath (/Game/Folder/Name) with no nodes or screens, nvidia render sync
+	 *  and a 0.66 outer viewport buffer ratio. Not undoable.
+	 *  Raises if the path is invalid or not writable, or holds an asset, saved or not. */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API UDisplayClusterBlueprint* CreateConfigAsset(const FString& AssetPath);
 
 	/** Writes the asset as an .ndisplay file (JSON 5.00) and records FilePath as the asset's export path
 	 *  (config.path_to_config). The format carries topology, scene components, sync, network, failover, projection
