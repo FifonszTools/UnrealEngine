@@ -95,6 +95,10 @@ UE_API void BuildBinaryOperatorWithDefaults(FMaterialEmitter& Em, MIR::EOperator
 // Outputs the ternary Op applied to the values of the inputs A, B and C, with ConstA, ConstB and ConstC standing in for an input that is not connected.
 UE_API void BuildTernaryOperatorWithDefaults(FMaterialEmitter& Em, MIR::EOperator Op, const FExpressionInput* A, float ConstA, const FExpressionInput* B, float ConstB, const FExpressionInput* C, float ConstC);
 
+// Gets the value of Input, checked to be arithmetic, for a trigonometric function with the given Period: the value scaled by
+// 2 * Pi / Period, or unscaled when Period is not positive.
+UE_API MIR::FValueRef GetTrigonometricInputWithPeriod(FMaterialEmitter& Em, const FExpressionInput* Input, float Period);
+
 } // namespace MaterialTranslation
 
 #undef UE_API

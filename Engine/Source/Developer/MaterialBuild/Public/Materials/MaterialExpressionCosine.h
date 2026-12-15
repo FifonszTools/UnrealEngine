@@ -7,22 +7,29 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #if WITH_EDITOR
+#include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
 #endif // WITH_EDITOR
-#include "MaterialExpressionPixelNormalWS.generated.h"
+#include "MaterialExpressionCosine.generated.h"
 
 #if WITH_EDITOR
-UCLASS(MinimalAPI, collapsecategories, hidecategories=Object)
-class UMaterialExpressionPixelNormalWS : public UMaterialExpression
+UCLASS(MinimalAPI, collapsecategories, hidecategories=Object, Partial, ScriptPackage=Engine)
+class UMaterialExpressionCosine : public UMaterialExpression
 {
 	GENERATED_BODY()
 
 public:
 
+	UPROPERTY()
+	FExpressionInput Input;
+
+	UPROPERTY(EditAnywhere, Category=MaterialExpressionCosine, Meta = (ShowAsInputPin = "Advanced"))
+	float Period = 1.0f;
+
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	virtual FText GetKeywords() const override {return FText::FromString(TEXT("cos"));}
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

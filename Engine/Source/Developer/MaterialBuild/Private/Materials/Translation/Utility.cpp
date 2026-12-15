@@ -188,6 +188,17 @@ void MaterialTranslation::BuildTernaryOperatorWithDefaults(FMaterialEmitter& Em,
 	Em.Output(0, Em.Operator(Op, AVal, BVal, CVal));
 }
 
+MIR::FValueRef MaterialTranslation::GetTrigonometricInputWithPeriod(FMaterialEmitter& Em, const FExpressionInput* Input, float Period)
+{
+	// Get input after checking it has primitive type.
+	MIR::FValueRef Value = Em.CheckIsArithmetic(Em.Input(Input));
+	if (Period > 0.0f)
+	{
+		Value = Em.Multiply(Value, Em.ConstantFloat(2.0f * (float)UE_PI / Period));
+	}
+	return Value;
+}
+
 ERHIFeatureLevel::Type MaterialTranslation::GetFeatureLevelToCompile(EShaderPlatform ShaderPlatform, ERHIFeatureLevel::Type FeatureLevel)
 {
 	// Preview platforms use their parent's material logic.

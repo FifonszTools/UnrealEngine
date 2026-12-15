@@ -13,7 +13,7 @@
 #include "MaterialExpressionSmoothStep.generated.h"
 
 #if WITH_EDITOR
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionSmoothStep : public UMaterialExpression
 {
 	GENERATED_BODY()
@@ -44,7 +44,6 @@ public:
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FText GetKeywords() const override { return FText::FromString(TEXT("SmoothStep")); }
 	virtual FText GetCreationName() const override { return FText::FromString(TEXT("SmoothStep")); }

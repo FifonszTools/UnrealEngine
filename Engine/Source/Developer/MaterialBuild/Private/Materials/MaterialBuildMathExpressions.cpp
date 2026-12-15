@@ -1,23 +1,35 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-// The arithmetic, vector and clamp expression classes the cooker of a game without Engine loads. Their legacy translation is
+// The arithmetic, vector, clamp, trigonometric, time and shading-vector expression classes the cooker of a game without Engine loads. Their legacy translation is
 // in Engine, in overrides of FMaterialExpressionTranslation.
 
 #include "Materials/MaterialExpressionAbs.h"
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionAppendVector.h"
+#include "Materials/MaterialExpressionCameraVectorWS.h"
 #include "Materials/MaterialExpressionClamp.h"
 #include "Materials/MaterialExpressionComponentMask.h"
+#include "Materials/MaterialExpressionCosine.h"
 #include "Materials/MaterialExpressionDivide.h"
 #include "Materials/MaterialExpressionDotProduct.h"
 #include "Materials/MaterialExpressionFloor.h"
 #include "Materials/MaterialExpressionFrac.h"
+#include "Materials/MaterialExpressionFresnel.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
+#include "Materials/MaterialExpressionMax.h"
+#include "Materials/MaterialExpressionMin.h"
+#include "Materials/MaterialExpressionNormalize.h"
 #include "Materials/MaterialExpressionOneMinus.h"
+#include "Materials/MaterialExpressionPanner.h"
+#include "Materials/MaterialExpressionPixelNormalWS.h"
 #include "Materials/MaterialExpressionPower.h"
 #include "Materials/MaterialExpressionSaturate.h"
+#include "Materials/MaterialExpressionSine.h"
+#include "Materials/MaterialExpressionSmoothStep.h"
+#include "Materials/MaterialExpressionStep.h"
 #include "Materials/MaterialExpressionSubtract.h"
+#include "Materials/MaterialExpressionTime.h"
 
 #if WITH_EDITOR
 #include "MaterialValueType.h"
@@ -287,5 +299,199 @@ void UMaterialExpressionSubtract::GetCaption(TArray<FString>& OutCaptions) const
 void UMaterialExpressionSubtract::Build(FMaterialEmitter& Em)
 {
 	MaterialTranslation::BuildBinaryOperatorWithDefaults(Em, MIR::BO_Subtract, &A, ConstA, &B, ConstB);
+}
+
+void UMaterialExpressionCosine::GetCaption(TArray<FString>& OutCaptions) const
+{
+	OutCaptions.Add(TEXT("Cosine"));
+}
+
+void UMaterialExpressionCosine::Build(FMaterialEmitter& Em)
+{
+	Em.Output(0, Em.Cos(MaterialTranslation::GetTrigonometricInputWithPeriod(Em, &Input, Period)));
+}
+
+void UMaterialExpressionSine::GetCaption(TArray<FString>& OutCaptions) const
+{
+	OutCaptions.Add(TEXT("Sine"));
+}
+
+void UMaterialExpressionSine::Build(FMaterialEmitter& Em)
+{
+	Em.Output(0, Em.Sin(MaterialTranslation::GetTrigonometricInputWithPeriod(Em, &Input, Period)));
+}
+
+void UMaterialExpressionMax::GetCaption(TArray<FString>& OutCaptions) const
+{
+	OutCaptions.Add(TEXT("Max"));
+}
+
+void UMaterialExpressionMax::Build(FMaterialEmitter& Em)
+{
+	MaterialTranslation::BuildBinaryOperatorWithDefaults(Em, MIR::BO_Max, &A, ConstA, &B, ConstB);
+}
+
+void UMaterialExpressionMin::GetCaption(TArray<FString>& OutCaptions) const
+{
+	OutCaptions.Add(TEXT("Min"));
+}
+
+void UMaterialExpressionMin::Build(FMaterialEmitter& Em)
+{
+	MaterialTranslation::BuildBinaryOperatorWithDefaults(Em, MIR::BO_Min, &A, ConstA, &B, ConstB);
+}
+
+void UMaterialExpressionStep::GetCaption(TArray<FString>& OutCaptions) const
+{
+	OutCaptions.Add(TEXT("Step"));
+}
+
+void UMaterialExpressionStep::Build(FMaterialEmitter& Em)
+{
+	MaterialTranslation::BuildBinaryOperatorWithDefaults(Em, MIR::BO_Step, &Y, ConstY, &X, ConstX);
+}
+
+void UMaterialExpressionSmoothStep::GetCaption(TArray<FString>& OutCaptions) const
+{
+	OutCaptions.Add(TEXT("SmoothStep"));
+}
+
+void UMaterialExpressionSmoothStep::Build(FMaterialEmitter& Em)
+{
+	MaterialTranslation::BuildTernaryOperatorWithDefaults(Em, MIR::TO_Smoothstep, &Min, ConstMin, &Max, ConstMax, &Value, ConstValue);
+}
+
+void UMaterialExpressionTime::GetCaption(TArray<FString>& OutCaptions) const
+{
+	if (bOverride_Period)
+	{
+		if (Period == 0.0f)
+		{
+			OutCaptions.Add(TEXT("Time (Stopped)"));
+		}
+		else
+		{
+			OutCaptions.Add(FString::Printf(TEXT("Time (Period of %.2f)"), Period));
+		}
+	}
+	else
+	{
+		OutCaptions.Add(TEXT("Time"));
+	}
+}
+
+void UMaterialExpressionTime::Build(FMaterialEmitter& Em)
+{
+	// When pausing the game is ignored for this time expression, use real-time instead of game-time.
+	if (!bOverride_Period)
+	{
+		// Note the time externs are emitted with EPrecisionFlags::Unbounded set (see EmitGameTime/EmitRealTime), which
+		// keeps any downstream subexpression that depends on them at full precision until a bounded-output op is reached.
+		Em.Output(0, bIgnorePause ? Em.RealTime() : Em.GameTime());
+	}
+	else if (Period == 0.0f)
+	{
+		Em.Output(0, Em.ConstantFloat(0.0f));
+	}
+	else
+	{
+		// The "Unbounded" flag demotes the output to MaterialFloat (half when half precision is enabled) everywhere in the
+		// graph automatically, so a standard Fmod is enough here.
+		MIR::FValueRef TimeValue = bIgnorePause ? Em.RealTime() : Em.GameTime();
+		MIR::FValueRef PeriodValue = Em.ConstantFloat(Period);
+		Em.Output(0, Em.Fmod(TimeValue, PeriodValue));
+	}
+}
+
+UMaterialExpressionPanner::UMaterialExpressionPanner(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+	bCollapsed = true;
+}
+
+void UMaterialExpressionPanner::GetCaption(TArray<FString>& OutCaptions) const
+{
+	OutCaptions.Add(TEXT("Panner"));
+}
+
+void UMaterialExpressionPanner::Build(FMaterialEmitter& Em)
+{
+	MIR::FValueRef TimeArg = Em.TryInput(&Time);
+	if (TimeArg)
+	{
+		TimeArg = Em.Cast(TimeArg, MIR::FType::MakeFloatScalar());
+	}
+	else if (!Em.IsCompatibilityMode() || !Em.IsInputConnected(&Time))
+	{
+		// In the compatibility mode a connected time input with no value gives no value, matching the legacy translation.
+		TimeArg = Em.GameTime();
+	}
+
+	MIR::FValueRef SpeedVectorArg = Em.InputDefaultFloat2(&Speed, FVector2f(SpeedX, SpeedY));
+
+	// TODO:  When preshaders get implemented, the legacy translation generates a unique "PeriodicHint" preshader op for this expression,
+	//        which attempts to do math at higher precision to avoid accuracy issues as GameTime increases.  We'll want to add that logic here,
+	//        or consider making preshader math involving game time automatically run at high precision across the board (naturally solving
+	//        precision issues even outside this specific expression).
+
+	SpeedVectorArg = Em.Multiply(TimeArg, SpeedVectorArg);
+	if (bFractionalPart)
+	{
+		SpeedVectorArg = Em.Frac(SpeedVectorArg);
+	}
+
+	MIR::FValueRef TexCoordArg = Em.InputDefault(&Coordinate, [&Em, this]
+	{
+		return Em.TexCoord((int32)ConstCoordinate);
+	});
+
+	Em.Output(0, Em.Add(SpeedVectorArg, TexCoordArg));
+}
+
+void UMaterialExpressionCameraVectorWS::GetCaption(TArray<FString>& OutCaptions) const
+{
+	OutCaptions.Add(TEXT("Camera Vector"));
+}
+
+void UMaterialExpressionPixelNormalWS::GetCaption(TArray<FString>& OutCaptions) const
+{
+	OutCaptions.Add(TEXT("PixelNormalWS"));
+}
+
+void UMaterialExpressionPixelNormalWS::Build(FMaterialEmitter& Em)
+{
+	Em.Output(0, Em.PixelNormalWS());
+}
+
+void UMaterialExpressionNormalize::Build(FMaterialEmitter& Em)
+{
+	MIR::FValueRef InputValue = Em.Input(&VectorInput);
+	if (!InputValue)
+	{
+		return;
+	}
+	if (InputValue->Type.IsScalar())
+	{
+		Em.Output(0, Em.ConstantOne(MIR::EScalarKind::Float));
+	}
+	else
+	{
+		Em.Output(0, Em.Normalize(InputValue));
+	}
+}
+
+void UMaterialExpressionFresnel::Build(FMaterialEmitter& Em)
+{
+	MIR::FValueRef NormalValue = Em.TryInput(&Normal);	// null when unconnected -> pixel normal
+
+	// In the compatibility mode a connected normal with no value gives no value, matching the legacy translation.
+	if (Em.IsValueMissing(&Normal, NormalValue))
+	{
+		return;
+	}
+
+	Em.Output(0, Em.Fresnel(NormalValue,
+		Em.InputDefaultFloat(&ExponentIn, Exponent),
+		Em.InputDefaultFloat(&BaseReflectFractionIn, BaseReflectFraction)));
 }
 #endif // WITH_EDITOR

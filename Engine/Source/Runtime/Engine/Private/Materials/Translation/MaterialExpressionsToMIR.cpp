@@ -309,6 +309,7 @@ using MaterialTranslation::BuildBinaryOperatorWithDefaults;
 using MaterialTranslation::BuildParameterValue;
 using MaterialTranslation::BuildTernaryOperatorWithDefaults;
 using MaterialTranslation::GetMaterialExpressionParameterMetadata;
+using MaterialTranslation::GetTrigonometricInputWithPeriod;
 
 /* Material builtin values emission */
 
@@ -1089,23 +1090,6 @@ void UMaterialExpressionLength::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Length(Em.Input(&Input)));
 }
 
-void UMaterialExpressionNormalize::Build(FMaterialEmitter& Em)
-{
-	FValueRef InputValue = Em.Input(&VectorInput);
-	if (!InputValue)
-	{
-		return;
-	}
-	if (InputValue->Type.IsScalar())
-	{
-		Em.Output(0, Em.ConstantOne(MIR::EScalarKind::Float));
-	}
-	else
-	{
-		Em.Output(0, Em.Normalize(InputValue));
-	}
-}
-
 void UMaterialExpressionRound::Build(FMaterialEmitter& Em)
 {
 	Em.Output(0, Em.Round(Em.Input(&Input)));
@@ -1171,27 +1155,6 @@ void UMaterialExpressionArctangentFast::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Operator(MIR::UO_ATanFast, Em.Input(&Input)));
 }
 
-static FValueRef GetTrigonometricInputWithPeriod(FMaterialEmitter& Em, const FExpressionInput* Input, float Period)
-{
-	// Get input after checking it has primitive type.
-	FValueRef Value = Em.CheckIsArithmetic(Em.Input(Input));
-	if (Period > 0.0f)
-	{
-		Value = Em.Multiply(Value, Em.ConstantFloat(2.0f * (float)UE_PI / Period));
-	}
-	return Value;
-}
-
-void UMaterialExpressionCosine::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Cos(GetTrigonometricInputWithPeriod(Em, &Input, Period)));
-}
-
-void UMaterialExpressionSine::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Sin(GetTrigonometricInputWithPeriod(Em, &Input, Period)));
-}
-
 void UMaterialExpressionTangent::Build(FMaterialEmitter& Em)
 {
 	Em.Output(0, Em.Tan(GetTrigonometricInputWithPeriod(Em, &Input, Period)));
@@ -1248,24 +1211,9 @@ void UMaterialExpressionFmod::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Fmod(Em.Input(&A), Em.Input(&B)));
 }
 
-void UMaterialExpressionMax::Build(FMaterialEmitter& Em)
-{
-	BuildBinaryOperatorWithDefaults(Em, MIR::BO_Max, &A, ConstA, &B, ConstB);
-}
-
-void UMaterialExpressionMin::Build(FMaterialEmitter& Em)
-{ 
-	BuildBinaryOperatorWithDefaults(Em, MIR::BO_Min, &A, ConstA, &B, ConstB);
-}
-
 void UMaterialExpressionModulo::Build(FMaterialEmitter& Em)
 {
 	Em.Output(0, Em.Operator(MIR::BO_Modulo, Em.Input(&A), Em.Input(&B)));
-}
-
-void UMaterialExpressionStep::Build(FMaterialEmitter& Em)
-{
-	BuildBinaryOperatorWithDefaults(Em, MIR::BO_Step, &Y, ConstY, &X, ConstX);
 }
 
 void UMaterialExpressionCrossProduct::Build(FMaterialEmitter& Em)
@@ -2416,30 +2364,6 @@ void UMaterialExpressionRecordTextureStreamingInfo::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.SideEffect(TextureValue, StoreScaleValue));
 }
 
-void UMaterialExpressionTime::Build(FMaterialEmitter& Em)
-{
-	// When pausing the game is ignored for this time expression, use real-time instead of game-time.
-	if (!bOverride_Period)
-	{
-		// Note the time externs are emitted with EPrecisionFlags::Unbounded set (see EmitGameTime/EmitRealTime), which
-		// keeps any downstream subexpression that depends on them at full precision until a bounded-output op is reached.
-		Em.Output(0, bIgnorePause ? Em.RealTime() : Em.GameTime());
-	}
-	else if (Period == 0.0f)
-	{
-		Em.Output(0, Em.ConstantFloat(0.0f));
-	}
-	else
-	{
-		// Originally a forced full float precision fmod was emitted as HLSL here, with the output implicitly demoted to
-		// MaterialFloat (half when half precision is enabled).  The "Unbounded" flag now makes this sort of demotion
-		// happen everywhere in the graph automatically, so we can use a standard Fmod.
-		FValueRef TimeValue = bIgnorePause ? Em.RealTime() : Em.GameTime();
-		FValueRef PeriodValue = Em.ConstantFloat(Period);
-		Em.Output(0, Em.Fmod(TimeValue, PeriodValue));
-	}
-}
-
 static void BuildTransformVector(
 	FMaterialEmitter& Em, const FExpressionInput* Input, EMaterialCommonBasis TransformSourceBasis, EMaterialCommonBasis TransformDestBasis,
 	bool bIsPositionTransform, MIR::FValueRef PeriodicWorldTileSizeValue, MIR::FValueRef FirstPersonInterpolationAlphaValue)
@@ -2682,11 +2606,6 @@ void UMaterialExpressionInverseLinearInterpolate::Build(FMaterialEmitter& Em)
 	Em.Output(0, Result);
 }
 
-void UMaterialExpressionSmoothStep::Build(FMaterialEmitter& Em)
-{
-	BuildTernaryOperatorWithDefaults(Em, MIR::TO_Smoothstep, &Min, ConstMin, &Max, ConstMax, &Value, ConstValue);
-}
-
 void UMaterialExpressionConvert::Build(FMaterialEmitter& Em)
 {
 	TArray<FValueRef, TInlineAllocator<8>> InputValues;
@@ -2813,11 +2732,6 @@ void UMaterialExpressionSceneTexelSize::Build(FMaterialEmitter& Em)
 void UMaterialExpressionCameraPositionWS::Build(FMaterialEmitter& Em)
 {
 	Em.Output(0, Em.ViewProperty(MEVP_WorldSpaceCameraPosition));
-}
-
-void UMaterialExpressionPixelNormalWS::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.PixelNormalWS());
 }
 
 // Compatibility mode: the legacy translator silently passes through a disconnected input.
@@ -3900,21 +3814,6 @@ void UMaterialExpressionDistanceToNearestSurface::Build(FMaterialEmitter& Em)
 	EmitDistanceFieldExpression(Em, Position, WorldPositionOriginType, &MaterialTranslation::EmitDistanceToNearestSurface);
 }
 
-void UMaterialExpressionFresnel::Build(FMaterialEmitter& Em)
-{
-	FValueRef NormalValue = Em.TryInput(&Normal);	// null when unconnected -> pixel normal
-
-	// Compatibility mode: a connected normal with no value gives no value, like legacy INDEX_NONE.
-	if (Em.IsValueMissing(&Normal, NormalValue))
-	{
-		return;
-	}
-
-	Em.Output(0, Em.Fresnel(NormalValue,
-		Em.InputDefaultFloat(&ExponentIn, Exponent),
-		Em.InputDefaultFloat(&BaseReflectFractionIn, BaseReflectFraction)));
-}
-
 void UMaterialExpressionReflectionVectorWS::Build(FMaterialEmitter& Em)
 {
 	FValueRef NormalValue = Em.TryInput(&CustomWorldNormal);
@@ -4497,40 +4396,6 @@ void UMaterialExpressionVectorNoise::Build(FMaterialEmitter& Em)
 	}
 
 	Em.Output(0, MaterialTranslation::EmitVectorNoise(Em, PositionInput, NoiseFunction, Quality, bTiling, static_cast<float>(TileSize)));
-}
-
-void UMaterialExpressionPanner::Build(FMaterialEmitter& Em)
-{
-	FValueRef TimeArg = Em.TryInput(&Time);
-	if (TimeArg)
-	{
-		TimeArg = Em.Cast(TimeArg, MIR::FType::MakeFloatScalar());
-	}
-	else if (!Em.IsCompatibilityMode() || !Em.IsInputConnected(&Time))
-	{
-		// A connected time with no value keeps no value in the compatibility mode, like legacy INDEX_NONE.
-		TimeArg = Em.GameTime();
-	}
-
-	FValueRef SpeedVectorArg = Em.InputDefaultFloat2(&Speed, FVector2f(SpeedX, SpeedY));
-
-	// TODO:  When preshaders get implemented, the original translator generates a unique "PeriodicHint" preshader op for this expression,
-	//        which attempts to do math at higher precision to avoid accuracy issues as GameTime increases.  We'll want to add that logic here,
-	//        or consider making preshader math involving game time automatically run at high precision across the board (naturally solving
-	//        precision issues even outside this specific expression).
-
-	SpeedVectorArg = Em.Multiply(TimeArg, SpeedVectorArg);
-	if (bFractionalPart)
-	{
-		SpeedVectorArg = Em.Frac(SpeedVectorArg);
-	}
-
-	FValueRef TexCoordArg = Em.InputDefault(&Coordinate, [&Em, this]
-	{
-		return Em.TexCoord((int32)ConstCoordinate);
-	});
-
-	Em.Output(0, Em.Add(SpeedVectorArg, TexCoordArg));
 }
 
 void UMaterialExpressionParticlePositionWS::Build(FMaterialEmitter& Em)
