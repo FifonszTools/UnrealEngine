@@ -14,6 +14,7 @@
 #include "UObject/GCObject.h"
 #include "UObject/ObjectKey.h"
 #include "Containers/StripedMap.h"
+#include "Containers/StripedSet.h"
 #include "Templates/Function.h"
 
 #include <atomic>
@@ -481,6 +482,12 @@ public:
 	/** Called when an asset that is registered with the type registry is deleted (or unloaded). Retires its type as an empty stub and frees its name for reuse */
 	void RemoveGenerateWrappedTypeForDelete(const FSoftObjectPath& InTypeRegistryName);
 
+	/** Called when a wrapped Blueprint class is reparented onto a class defined in Python, which it can't keep its own type under. Retires its type as an empty stub, so it uses its Python parent's type */
+	void RetireWrappedClassTypeForPythonParent(const FSoftObjectPath& InTypeRegistryName);
+
+	/** Called when a Blueprint class is compiled, as the compile may fix what made its type fail to generate. Lets it try again */
+	void ForgetFailedWrappedClassType(const FSoftObjectPath& InTypeRegistryName);
+
 	/** Generate a wrapped type for the given object (if it's a valid type to be wrapped) */
 	PyTypeObject* GenerateWrappedTypeForObject(const UObject* InObj, FGeneratedWrappedTypeReferences& OutGeneratedWrappedTypeReferences, TSet<FName>& OutDirtyModules, const EPyTypeGenerationFlags InGenerationFlags = EPyTypeGenerationFlags::None);
 
@@ -635,6 +642,9 @@ private:
 
 	/** Map from the Unreal type name to the generated Python type data */
 	TStripedMap<StripeCount, FSoftObjectPath, TSharedPtr<PyGenUtil::FGeneratedWrappedType>> GeneratedWrappedTypes;
+
+	/** Blueprint classes whose type failed to generate, so converting their objects doesn't generate and report it again */
+	TStripedSet<StripeCount, FSoftObjectPath> FailedWrappedClasses;
 
 	/** Map from the Unreal module name to its generated type names (names are the Unreal names) */
 	TStripedMultiMap<StripeCount, FName, FSoftObjectPath> GeneratedWrappedTypesForModule;

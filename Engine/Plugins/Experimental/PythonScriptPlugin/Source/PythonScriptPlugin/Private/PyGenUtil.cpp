@@ -8,6 +8,7 @@
 #include "PyWrapperBase.h"
 #include "PyWrapperEnum.h"
 #include "PyWrapperName.h"
+#include "PyWrapperObject.h"
 #include "PyWrapperStruct.h"
 #include "PyWrapperText.h"
 #include "PyWrapperTypeRegistry.h"
@@ -2214,12 +2215,26 @@ bool IsBlueprintLevelScriptClass(const UClass* InClass)
 	return InClass->ClassGeneratedBy && InClass->ClassGeneratedBy->IsA<ULevelScriptBlueprint>();
 }
 
+bool HasPythonGeneratedSuperClass(const UClass* InClass)
+{
+	for (const UClass* SuperClass = InClass->GetSuperClass(); SuperClass; SuperClass = SuperClass->GetSuperClass())
+	{
+		if (Cast<UPythonGeneratedClass>(SuperClass))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 bool ShouldWrapBlueprintClass(const UClass* InClass)
 {
+	// Python refuses a static type deriving from a type defined in Python, so those keep the type of their Python parent
 	return IsBlueprintGeneratedClass(InClass)
 		&& !IsBlueprintSkeletonClass(InClass)
 		&& !IsBlueprintLevelScriptClass(InClass)
-		&& !InClass->HasAnyClassFlags(CLASS_NewerVersionExists);
+		&& !InClass->HasAnyClassFlags(CLASS_NewerVersionExists)
+		&& !HasPythonGeneratedSuperClass(InClass);
 }
 
 bool IsBlueprintGeneratedStruct(const UScriptStruct* InStruct)
