@@ -873,6 +873,14 @@ namespace UnrealBuildTool
 		}
 
 		/// <summary>
+		/// If this platform supports context-sensitive PGO (-CSPGOProfile and -CSPGOOptimize)
+		/// </summary>
+		public virtual bool SupportsContextSensitivePGO()
+		{
+			return false;
+		}
+
+		/// <summary>
 		/// Provides a set of SN-DBS tool templates for builds on this platform. The dictionary key is the name of the tool, such as "clang.exe", and the value is the template contents.
 		/// </summary>
 		/// <returns>Dictionary of tool templates or null if there are none.</returns>

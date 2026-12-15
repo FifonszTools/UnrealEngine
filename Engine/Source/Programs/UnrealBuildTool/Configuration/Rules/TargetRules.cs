@@ -2625,6 +2625,25 @@ namespace UnrealBuildTool
 		public bool bPGOOptimize { get; set; }
 
 		/// <summary>
+		/// Add context-sensitive instrumentation for a second training run. Requires -PGOOptimize and instrumented PGO with Clang.
+		/// </summary>
+		[RequiresUniqueBuildEnvironment]
+		[CommandLine("-CSPGOProfile", Value = "true")]
+		public bool bCSPGOProfile { get; set; }
+
+		/// <summary>
+		/// Apply context-sensitive profile records at link time. Requires -PGOOptimize and a merged context-sensitive profile.
+		/// </summary>
+		[RequiresUniqueBuildEnvironment]
+		[CommandLine("-CSPGOOptimize", Value = "true")]
+		public bool bCSPGOOptimize { get; set; }
+
+		/// <summary>
+		/// Whether this build collects PGO data, including a context-sensitive training run.
+		/// </summary>
+		public bool bPGOTrainingBuild => bPGOProfile || bCSPGOProfile;
+
+		/// <summary>
 		/// Directory with the PGO profile data of this target, in place of (project)/Platforms/(platform)/Build/PGO.
 		/// A build can then use profiles that are not in the workspace.
 		/// </summary>

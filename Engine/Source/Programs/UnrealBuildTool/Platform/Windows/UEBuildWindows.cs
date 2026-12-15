@@ -1401,6 +1401,20 @@ namespace UnrealBuildTool
 				}
 			}
 
+			if (target.bCSPGOProfile || target.bCSPGOOptimize)
+			{
+				if (!target.WindowsPlatform.Compiler.IsClang())
+				{
+					throw new BuildException("Context-sensitive PGO requires a Clang compiler.");
+				}
+				if (target.WindowsPlatform.bSampleBasedPGO)
+				{
+					throw new BuildException("Context-sensitive PGO requires instrumented PGO and cannot be combined with -SampleBasedPGO.");
+				}
+				// Context-sensitive PGO cannot fall back to LTCG, so an unusable first-pass profile fails the build.
+				target.CppCompileWarningSettings.UnusablePGODataWarningLevel = WarningLevel.Error;
+			}
+
 			// RadLink does not support linking LTCG targets (todo is to implement llvm ltcg but not supported yet. msvc format is not open)
 			if (target.bAllowLTCG || target.bPGOProfile || target.bPGOOptimize || !target.Architecture.bIsX64)
 			{
@@ -1805,6 +1819,15 @@ namespace UnrealBuildTool
 		public override bool ShouldCreateImportLibrariesSeparately()
 		{
 			return true;
+		}
+
+		/// <summary>
+		/// If this platform supports context-sensitive PGO (-CSPGOProfile and -CSPGOOptimize)
+		/// </summary>
+		public override bool SupportsContextSensitivePGO()
+		{
+			// Platforms derived from Windows need their own profile runtime link setup for context-sensitive training.
+			return Platform == UnrealTargetPlatform.Win64;
 		}
 
 		/// <summary>

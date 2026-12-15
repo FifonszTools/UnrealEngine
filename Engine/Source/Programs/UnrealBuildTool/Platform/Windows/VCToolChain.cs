@@ -234,6 +234,14 @@ namespace UnrealBuildTool
 				{
 					lines.Add($"  {pgoInput}");
 				}
+				if (Target.bCSPGOProfile)
+				{
+					lines.Add("Using Context-Sensitive Profile Guided Instrumentation (CS-PGI)");
+				}
+				else if (Target.bCSPGOOptimize)
+				{
+					lines.Add("Using Context-Sensitive Profile Guided Optimization (CS-PGO)");
+				}
 			}
 			else if (Target.bPGOProfile)
 			{
@@ -1142,6 +1150,11 @@ namespace UnrealBuildTool
 					else
 					{
 						arguments.Add($"-fprofile-use=\"{profDataFilename}\"");
+
+						if (Target.bCSPGOProfile)
+						{
+							arguments.Add("-fcs-profile-generate");
+						}
 					}
 				}
 			}
@@ -3768,7 +3781,7 @@ namespace UnrealBuildTool
 				linkAction.CanExecuteRemotely = false;
 			}
 
-			if (EnvVars.Compiler.IsClang() && Target.WindowsPlatform.bSampleBasedPGO && linkEnvironment.PGOOptimize)
+			if (EnvVars.Compiler.IsClang() && (Target.WindowsPlatform.bSampleBasedPGO || Target.bCSPGOOptimize) && linkEnvironment.PGOOptimize)
 			{
 				linkAction.PrerequisiteItems.Add(FileItem.GetItemByFileReference(linkEnvironment.PGOProfileFile));
 			}
@@ -3956,6 +3969,15 @@ namespace UnrealBuildTool
 								// lld only requests loop interchange from LLVM 23, where the pipeline enables it by default.
 								remoteCompilerArguments.Add("/clang:-floop-interchange");
 							}
+							// lld does not pass its context-sensitive PGO options to distributed backends.
+							if (pgoOptimize && Target.bCSPGOProfile)
+							{
+								remoteCompilerArguments.Add("-fcs-profile-generate");
+							}
+							else if (pgoOptimize && Target.bCSPGOOptimize)
+							{
+								remoteCompilerArguments.Add($"-fprofile-use=\"{NormalizeCommandLinePath(linkEnvironment.PGOProfileFile, linkEnvironment.RootPaths)}\"");
+							}
 							AddThinLTODistributorArguments(arguments, EnvVars.CompilerPath, linkEnvironment.RootPaths, lldLink: true, remoteCompilerArguments);
 
 							if (Target.bMergeModules)
@@ -4023,6 +4045,21 @@ namespace UnrealBuildTool
 			arguments.RemoveAll(argument => argument.StartsWith("/INCLUDE:IMPLEMENT_MODULE_", StringComparison.Ordinal));
 
 			AddPGOLinkArguments(linkEnvironment, arguments);
+
+			// Library tools do not accept lld's context-sensitive PGO options.
+			if (linkEnvironment.PGOOptimize && !linkEnvironment.IsBuildingLibrary && !buildImportLibraryOnly)
+			{
+				if (Target.bCSPGOProfile)
+				{
+					arguments.Add("/lto-cs-profile-generate");
+					// Keep the profile runtime: ThinLTO inserts CS instrumentation after its compile-time reference is removed.
+					arguments.Add("/include:__llvm_profile_runtime");
+				}
+				else if (Target.bCSPGOOptimize)
+				{
+					arguments.Add($"/lto-cs-profile-file:\"{linkEnvironment.PGOProfileFile}\"");
+				}
+			}
 		}
 
 		private static void ExportObjectFilePaths(LinkEnvironment linkEnvironment, string fileName, VCEnvironment envVars)

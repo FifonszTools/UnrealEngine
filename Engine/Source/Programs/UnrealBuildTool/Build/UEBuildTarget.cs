@@ -8086,7 +8086,7 @@ namespace UnrealBuildTool
 				throw new BuildException("bPGOProfile and bPGOOptimize are mutually exclusive.");
 			}
 
-			if (Rules.bPGOProfile)
+			if (Rules.bPGOTrainingBuild)
 			{
 				globalCompileEnvironment.Definitions.Add("ENABLE_PGO_PROFILE=1");
 			}

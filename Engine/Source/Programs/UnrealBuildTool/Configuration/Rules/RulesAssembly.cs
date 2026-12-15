@@ -888,6 +888,23 @@ namespace UnrealBuildTool
 			if (validateTarget)
 			{
 				UEBuildPlatform platform = UEBuildPlatform.GetBuildPlatform(rules.Platform);
+
+				if (rules.bCSPGOProfile || rules.bCSPGOOptimize)
+				{
+					if (!platform.SupportsContextSensitivePGO())
+					{
+						throw new BuildException("Context-sensitive PGO (-CSPGOProfile, -CSPGOOptimize) is not supported on {0}.", rules.Platform);
+					}
+					if (!rules.bPGOOptimize)
+					{
+						throw new BuildException("-CSPGOProfile and -CSPGOOptimize require -PGOOptimize.");
+					}
+					if (rules.bCSPGOProfile && rules.bCSPGOOptimize)
+					{
+						throw new BuildException("-CSPGOProfile and -CSPGOOptimize are mutually exclusive.");
+					}
+				}
+
 				platform.ValidateTarget(rules);
 
 				// Resolve PGO availability after ValidateTarget (so the compiler is finalized)
