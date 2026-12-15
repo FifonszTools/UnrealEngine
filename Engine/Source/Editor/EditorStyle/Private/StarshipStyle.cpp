@@ -1754,7 +1754,25 @@ void FStarshipEditorStyle::FStyle::SetupGeneralStyles()
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR || (IS_PROGRAM && WITH_UNREAL_DEVELOPER_TOOLS)
-	// Mode ToolPalette 
+	// Toolbar after the main menu in the window title bar
+	{
+		FToolBarStyle TitleBarToolBarStyle = FStarshipCoreStyle::GetCoreStyle().GetWidgetStyle<FToolBarStyle>("SlimToolBar");
+		TitleBarToolBarStyle.SetBackground(FSlateNoResource());
+		TitleBarToolBarStyle.SetBackgroundPadding(FMargin(0.0f));
+		TitleBarToolBarStyle.SetBlockPadding(FMargin(0.0f));
+		TitleBarToolBarStyle.SetIndentedBlockPadding(FMargin(0.0f));
+		TitleBarToolBarStyle.SetButtonPadding(FMargin(0.0f));
+		TitleBarToolBarStyle.SetIconSize(Icon16x16);
+		// Look like the menu bar's items
+		const FMargin MenuBarPadding = FStarshipCoreStyle::GetCoreStyle().GetMargin("WindowMenuBar.MenuBar.Padding");
+		TitleBarToolBarStyle.SetButtonStyle(FButtonStyle(FStarshipCoreStyle::GetCoreStyle().GetWidgetStyle<FButtonStyle>("WindowMenuBar.Button"))
+			.SetNormalPadding(MenuBarPadding)
+			.SetPressedPadding(MenuBarPadding));
+		TitleBarToolBarStyle.SetLabelStyle(FStarshipCoreStyle::GetCoreStyle().GetWidgetStyle<FTextBlockStyle>("WindowMenuBar.Label"));
+		Set("MainFrame.TitleBar", TitleBarToolBarStyle);
+	}
+
+	// Mode ToolPalette
 	{
 
 		FToolBarStyle PaletteToolBarStyle = FStarshipCoreStyle::GetCoreStyle().GetWidgetStyle<FToolBarStyle>("SlimToolBar");

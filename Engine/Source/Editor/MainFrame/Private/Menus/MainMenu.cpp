@@ -34,6 +34,7 @@
 #include "LauncherPlatformModule.h"
 #include "MainFrameLog.h"
 #include "RevisionControlStyle/RevisionControlStyle.h"
+#include "Widgets/SBoxPanel.h"
 
 #define LOCTEXT_NAMESPACE "MainFileMenu"
 
@@ -428,14 +429,38 @@ TSharedRef<SWidget> FMainMenu::MakeMainMenu(const TSharedPtr<FTabManager>& TabMa
 
 	// Create the menu bar!
 	TSharedRef<SWidget> MenuBarWidget = UToolMenus::Get()->GenerateWidget(MenuName, ToolMenuContext);
-	if (MenuBarWidget != SNullWidget::NullWidget)
+	if (MenuBarWidget == SNullWidget::NullWidget)
 	{
-		// Tell tab-manager about the multi-box for platforms with a global menu bar
-		TSharedRef<SMultiBoxWidget> MultiBoxWidget = StaticCastSharedRef<SMultiBoxWidget>(MenuBarWidget);
-		TabManager->SetMenuMultiBox(ConstCastSharedRef<FMultiBox>(MultiBoxWidget->GetMultiBox()), MultiBoxWidget);
+		return MenuBarWidget;
 	}
 
-	return MenuBarWidget;
+	// Buttons that aren't menus (e.g. search) go in a toolbar right after the menus.
+	static const FName TitleBarName("MainFrame.TitleBar");
+	if (!UToolMenus::Get()->IsMenuRegistered(TitleBarName))
+	{
+		UToolMenu* TitleBar = UToolMenus::Get()->RegisterMenu(TitleBarName, NAME_None, EMultiBoxType::SlimHorizontalToolBar);
+		TitleBar->StyleName = TitleBarName;
+	}
+
+	TSharedRef<SWidget> TitleBarAndMenu = SNew(SHorizontalBox)
+		.Visibility(EVisibility::SelfHitTestInvisible)
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		[
+			MenuBarWidget
+		]
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		[
+			UToolMenus::Get()->GenerateWidget(TitleBarName, ToolMenuContext)
+		];
+
+	// The tab manager shows this in its window's title bar while its tab is in front.
+	TSharedRef<SMultiBoxWidget> MultiBoxWidget = StaticCastSharedRef<SMultiBoxWidget>(MenuBarWidget);
+	TabManager->SetMenuMultiBox(ConstCastSharedRef<FMultiBox>(MultiBoxWidget->GetMultiBox()), TitleBarAndMenu);
+
+	return TitleBarAndMenu;
 }
 
 void FMainMenu::RegisterMainMenu()
