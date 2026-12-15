@@ -1,0 +1,43 @@
+Subject: Make UBSan CXX runtime CRT-agnostic on Windows
+
+compiler-rt builds the Windows UBSan runtimes with /MT. The standalone
+runtimes use /Zl to suppress compiler-generated default-library directives
+so the link can use the target's CRT.
+
+The C++ runtime gets std::type_info and its name() member from
+<vcruntime_typeinfo.h> without pulling in the MSVC STL's CRT linkage
+directives.
+---
+ compiler-rt/lib/ubsan/CMakeLists.txt          | 2 ++
+ compiler-rt/lib/ubsan/ubsan_type_hash_win.cpp | 4 +++-
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/compiler-rt/lib/ubsan/CMakeLists.txt b/compiler-rt/lib/ubsan/CMakeLists.txt
+--- a/compiler-rt/lib/ubsan/CMakeLists.txt
++++ b/compiler-rt/lib/ubsan/CMakeLists.txt
+@@ -53,9 +53,11 @@ append_rtti_flag(OFF UBSAN_CFLAGS)
+ append_list_if(COMPILER_RT_HAS_WNO_FORMAT -Wno-format UBSAN_CFLAGS)
+ 
+ set(UBSAN_STANDALONE_CFLAGS ${SANITIZER_COMMON_CFLAGS})
++append_list_if(MSVC /Zl UBSAN_STANDALONE_CFLAGS)
+ append_rtti_flag(OFF UBSAN_STANDALONE_CFLAGS)
+ 
+ set(UBSAN_CXXFLAGS ${SANITIZER_COMMON_CFLAGS})
++append_list_if(MSVC /Zl UBSAN_CXXFLAGS)
+ append_rtti_flag(ON UBSAN_CXXFLAGS)
+ 
+ # Silence warnings in system headers with MSVC.
+diff --git a/compiler-rt/lib/ubsan/ubsan_type_hash_win.cpp b/compiler-rt/lib/ubsan/ubsan_type_hash_win.cpp
+--- a/compiler-rt/lib/ubsan/ubsan_type_hash_win.cpp
++++ b/compiler-rt/lib/ubsan/ubsan_type_hash_win.cpp
+@@ -17,7 +17,9 @@
+ 
+ #include "sanitizer_common/sanitizer_common.h"
+ 
+-#include <typeinfo>
++// Use the VCRuntime header for std::type_info because <typeinfo> adds STL
++// directives that select a CRT.
++#include <vcruntime_typeinfo.h>
+ 
+ struct CompleteObjectLocator {
+   int is_image_relative;
