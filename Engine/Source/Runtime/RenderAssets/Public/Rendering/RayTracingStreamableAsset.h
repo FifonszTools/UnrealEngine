@@ -22,7 +22,8 @@ public:
 	virtual bool AreBuffersStreamedIn() const = 0;
 	virtual bool IsBVHStreamedIn() const = 0;
 
-	virtual void IssueRequest(FBulkDataBatchRequest& Request, FIoBuffer& RequestBuffer, EAsyncIOPriorityAndFlags Priority, bool bBuffersOnly = false) = 0;
+	/** ExtraIOLatencyMs: a delay the IO callback adds outside shipping builds, to test the timing of canceled requests. */
+	virtual void IssueRequest(FBulkDataBatchRequest& Request, FIoBuffer& RequestBuffer, EAsyncIOPriorityAndFlags Priority, bool bBuffersOnly = false, uint32 ExtraIOLatencyMs = 0) = 0;
 	virtual void InitWithStreamedData(FRHICommandListBase& RHICmdList, FMemoryView StreamedData, bool bBuffersOnly = false) = 0;
 	virtual void ReleaseForStreaming(FRHIResourceReplaceBatcher& Batcher) = 0;
 	virtual void ReleaseBVHForStreaming(FRHIResourceReplaceBatcher& Batcher) = 0;

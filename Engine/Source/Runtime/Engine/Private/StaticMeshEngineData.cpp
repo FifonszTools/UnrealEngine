@@ -381,10 +381,10 @@ bool FStaticMeshEngineData::GetPhysicsTriMeshDataCheckComplex(struct FTriMeshCol
 #endif // #if !WITH_EDITORONLY_DATA
 
 #if WITH_EDITORONLY_DATA
-	// if we're a cooked cooker, just use the canned data
-	if (UNLIKELY(Mesh.GetRenderData() && Mesh.GetRenderData()->CollisionDataForCookedCooker))
+	// if we're a cooked cooker, just use the canned data. GetRenderData waits for an async build, which replaces it along with the render data.
+	if (UNLIKELY(Mesh.GetRenderData() && CollisionDataForCookedCooker))
 	{
-		*CollisionData = *Mesh.GetRenderData()->CollisionDataForCookedCooker;
+		*CollisionData = *CollisionDataForCookedCooker;
 	}
 	else
 	{
@@ -530,10 +530,10 @@ bool FStaticMeshEngineData::ContainsPhysicsTriMeshDataCheckComplex(bool bInUseAl
 #endif // #if WITH_EDITORONLY_DATA
 
 #if WITH_EDITORONLY_DATA
-	// if we're a cooked cooker, just use the canned data
-	if (UNLIKELY(Mesh.GetRenderData() && Mesh.GetRenderData()->CollisionDataForCookedCooker))
+	// if we're a cooked cooker, just use the canned data. GetRenderData waits for an async build, which replaces it along with the render data.
+	if (UNLIKELY(Mesh.GetRenderData() && CollisionDataForCookedCooker))
 	{
-		return !Mesh.GetRenderData()->CollisionDataForCookedCooker->Vertices.IsEmpty();
+		return !CollisionDataForCookedCooker->Vertices.IsEmpty();
 	}
 #endif // #if !WITH_EDITORONLY_DATA
 

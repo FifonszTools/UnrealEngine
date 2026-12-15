@@ -33,6 +33,7 @@
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshCompiler.h"
 #include "StaticMeshDescription.h"
+#include "StaticMeshEngineRenderData.h"
 #include "StaticMeshResources.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/DevObjectVersion.h"
@@ -1148,7 +1149,7 @@ bool FStaticMeshBuildHostCallsTest::RunTest(const FString& Parameters)
 	const bool bHasFallback = StaticMesh->HasNaniteFallbackMesh(GMaxRHIShaderPlatform);
 	UTEST_EQUAL(TEXT("HasNaniteFallbackMesh: one FindBuildData"), Host.NumFindBuildData.load(), NumFindBuildDataBefore + 1);
 	UTEST_EQUAL(TEXT("HasNaniteFallbackMesh: the answer of the render data with its build data"), bHasFallback,
-		StaticMesh->GetRenderData()->HasNaniteFallbackMesh(GMaxRHIShaderPlatform, StaticMesh->GetPartial<FStaticMeshBuildEvents>().FindBuildData(*StaticMesh->GetRenderData())));
+		UE::StaticMesh::FRenderDataEngine::HasNaniteFallbackMesh(*StaticMesh->GetRenderData(), GMaxRHIShaderPlatform, StaticMesh->GetPartial<FStaticMeshBuildEvents>().FindBuildData(*StaticMesh->GetRenderData())));
 
 	const int32 NumResourceSizeBefore = Host.NumGetCachedPlatformRenderDataResourceSizeEx.load();
 	StaticMesh->GetResourceSizeBytes(EResourceSizeMode::EstimatedTotal);
@@ -1204,7 +1205,7 @@ bool FStaticMeshDefaultBuildHostTest::RunTest(const FString& Parameters)
 		&UStaticMesh::GetPlatformStaticMeshRenderData(StaticMesh, GetTargetPlatformManagerRef().GetRunningTargetPlatform()) == StaticMesh->GetRenderData());
 	UTEST_TRUE(TEXT("The mesh has Nanite data"), StaticMesh->HasValidNaniteData());
 	UTEST_EQUAL(TEXT("HasNaniteFallbackMesh asks the render data without build data"), StaticMesh->HasNaniteFallbackMesh(GMaxRHIShaderPlatform),
-		StaticMesh->GetRenderData()->HasNaniteFallbackMesh(GMaxRHIShaderPlatform, nullptr));
+		UE::StaticMesh::FRenderDataEngine::HasNaniteFallbackMesh(*StaticMesh->GetRenderData(), GMaxRHIShaderPlatform, nullptr));
 
 	FStaticMeshPostLoadContext Context;
 	DefaultHost.BeginPostLoad(*StaticMesh, Context);

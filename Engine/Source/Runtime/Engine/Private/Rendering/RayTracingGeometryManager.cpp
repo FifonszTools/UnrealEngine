@@ -17,6 +17,7 @@
 #include "RenderUtils.h"
 
 #include "Rendering/RayTracingStreamableAsset.h"
+#include "Streaming/TextureStreamingHelpers.h"
 
 #include "Math/UnitConversion.h"
 
@@ -2042,7 +2043,13 @@ bool FRayTracingGeometryManager::RequestRayTracingGeometryStreamIn(FRHICommandLi
 
 		EAsyncIOPriorityAndFlags Priority = RegisteredGeometry.bAlwaysResident ? AIOP_Normal : AIOP_Low;
 
-		RegisteredGeometry.StreamableAsset->IssueRequest(StreamingRequest.Request, StreamingRequest.RequestBuffer, Priority, StreamingRequest.bBuffersOnly);
+		// A delay the IO callback adds to test the timing of canceled requests; never in shipping builds.
+#if UE_BUILD_SHIPPING
+		const uint32 ExtraIOLatencyMs = 0;
+#else
+		const uint32 ExtraIOLatencyMs = (uint32)FMath::Max(FRenderAssetStreamingSettings::ExtraIOLatencyRayTracing, 0);
+#endif
+		RegisteredGeometry.StreamableAsset->IssueRequest(StreamingRequest.Request, StreamingRequest.RequestBuffer, Priority, StreamingRequest.bBuffersOnly, ExtraIOLatencyMs);
 
 		TotalStreamingSize += StreamingRequest.GeometrySize;
 		InflightStreamingDataSize += StreamableDataSize;

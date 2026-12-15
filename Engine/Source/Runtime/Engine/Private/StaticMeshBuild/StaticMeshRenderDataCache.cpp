@@ -15,6 +15,7 @@
 #include "Serialization/LargeMemoryWriter.h"
 #include "Serialization/MemoryReader.h"
 #include "StaticMeshDescription.h"
+#include "StaticMeshEngineRenderData.h"
 #include "StaticMeshLODGroup.h"
 #include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
@@ -37,12 +38,12 @@
 
 #if WITH_EDITOR
 
-void FStaticMeshRenderData::ComputeUVDensities(UStaticMesh* Mesh)
+void UE::StaticMesh::FRenderDataEngine::ComputeUVDensities(FStaticMeshRenderData& RenderData, UStaticMesh* Mesh)
 {
 #if WITH_EDITORONLY_DATA
-	for (int32 LODIndex = 0; LODIndex < LODResources.Num(); ++LODIndex)
+	for (int32 LODIndex = 0; LODIndex < RenderData.LODResources.Num(); ++LODIndex)
 	{
-		FStaticMeshLODResources& LODModel = LODResources[LODIndex];
+		FStaticMeshLODResources& LODModel = RenderData.LODResources[LODIndex];
 		const int32 NumTexCoords = FMath::Min<int32>(LODModel.GetNumTexCoords(), MAX_STATIC_TEXCOORDS);
 
 		for (FStaticMeshSection& SectionInfo : LODModel.Sections)
@@ -190,22 +191,6 @@ void FStaticMeshRenderData::ComputeUVDensities(UStaticMesh* Mesh)
 		}
 	}
 #endif // WITH_EDITORONLY_DATA
-}
-
-void FStaticMeshRenderData::BuildAreaWeighedSamplingData()
-{
-	for (FStaticMeshLODResources& LODModel : LODResources)
-	{
-		for (FStaticMeshSection& SectionInfo : LODModel.Sections)
-		{
-			LODModel.AreaWeightedSectionSamplers.SetNum(LODModel.Sections.Num());
-			for (int32 i = 0; i < LODModel.Sections.Num(); ++i)
-			{
-				LODModel.AreaWeightedSectionSamplers[i].Init(&LODModel, i);
-			}
-			LODModel.AreaWeightedSampler.Init(&LODModel);
-		}
-	}
 }
 
 UE_TRACE_EVENT_BEGIN(Cpu, StaticMeshCache, NoSync)
@@ -384,6 +369,8 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 		// partially built LOD set survives into the render data the asset ends up with.
 		auto ResetRenderData = [&RenderData, &BuildData, bForceGenerateNaniteFallbackMesh]()
 		{
+			// The vertex factories first (the render data's and the proxy's): FreeLODResources and the proxy delete don't free them
+			UE::StaticMesh::FRenderDataEngine::FreeVertexFactories(RenderData);
 			RenderData.FreeLODResources();
 			if (RenderData.RayTracingProxy != nullptr)
 			{
@@ -393,14 +380,14 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 			// Replaces the object the NaniteResources reference was bound to; the rebuild path
 			// below must use NaniteData->Resources rather than that now-stale reference. The build
 			// output goes with it, so the discarded record's estimates and cache state do not survive.
-			RenderData.ResetNaniteData(BuildData);
+			UE::StaticMesh::FRenderDataEngine::ResetNaniteData(RenderData, BuildData);
 			BuildData.NaniteBuildData->bForceGenerateNaniteFallbackMesh = bForceGenerateNaniteFallbackMesh;
 		};
 		bool bDiscardedEmptyLOD0 = false;
 		if (!MeshDataBuffer.IsNull() && bNaniteRecordComplete)
 		{
 			FMemoryReaderView Ar(MeshDataBuffer.GetView(), /*bIsPersistent=*/ true);
-			RenderData.Serialize(Ar, Owner, /*bCooked=*/ false);
+			UE::StaticMesh::FRenderDataEngine::Serialize(RenderData, Ar, Owner, /*bCooked=*/ false);
 
 			if (bUsesNaniteBuild)
 			{
@@ -606,7 +593,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 				// section info map, and any subsequent key computation must see the same state.
 				Owner->ApplyBuildOutputs(BuildOutputs);
 
-				RenderData.ComputeUVDensities(Owner);
+				UE::StaticMesh::FRenderDataEngine::ComputeUVDensities(RenderData, Owner);
 
 				if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
 				{
@@ -652,7 +639,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 
 			RenderData.bLODsShareStaticLighting = Owner->CanLODsShareStaticLighting();
 			FLargeMemoryWriter Ar(0, /*bIsPersistent=*/ true);
-			RenderData.Serialize(Ar, Owner, /*bCooked=*/ false);
+			UE::StaticMesh::FRenderDataEngine::Serialize(RenderData, Ar, Owner, /*bCooked=*/ false);
 
 			// In per-LOD-record framing each non-inlined LOD's buffers are stored in their own
 			// record (keyed by the per-LOD derived data key, which the framing token folds into
@@ -785,13 +772,13 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 							UE::FAssetLog(Owner), CacheKey);
 
 						FMemoryReaderView ReadAr(MeshDataBuffer.GetView(), /*bIsPersistent=*/ true);
-						RenderData.Serialize(ReadAr, Owner, /*bCooked=*/ false);
+						UE::StaticMesh::FRenderDataEngine::Serialize(RenderData, ReadAr, Owner, /*bCooked=*/ false);
 
 						if (RenderData.NaniteData->HasValidNaniteData() && (RenderData.LODResources.IsEmpty() || RenderData.LODResources[0].Sections.IsEmpty()))
 						{
 							UE_LOGFMT(LogStaticMesh, Warning, "Cached render data has an empty Nanite fallback LOD0, keeping the freshly built data instead. Asset: {Asset}. Cache Key: {CacheKey}", UE::FAssetLog(Owner), CacheKey);
 							FMemoryReaderView FreshAr(MakeMemoryView(Ar.GetData(), Ar.TotalSize()), /*bIsPersistent=*/ true);
-							RenderData.Serialize(FreshAr, Owner, /*bCooked=*/ false);
+							UE::StaticMesh::FRenderDataEngine::Serialize(RenderData, FreshAr, Owner, /*bCooked=*/ false);
 						}
 					}
 				}

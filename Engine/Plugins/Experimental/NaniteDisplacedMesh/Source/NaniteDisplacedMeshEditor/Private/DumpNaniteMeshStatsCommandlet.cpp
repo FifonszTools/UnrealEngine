@@ -35,6 +35,7 @@
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "SkinnedAssetCompiler.h"
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
+#include "StaticMeshEngineRenderData.h"
 #include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "Serialization/JsonSerializer.h"
@@ -745,7 +746,7 @@ namespace UE::NaniteDisplacedMesh::Private::DumpMeshStats
 		// Fallback presence is emulated per shader platform in editor.
 		if (RenderData.HasValidNaniteData())
 		{
-			Out.bHasNaniteFallbackMesh = RenderData.HasNaniteFallbackMesh(GMaxRHIShaderPlatform, StaticMesh.GetPartial<FStaticMeshBuildEvents>().FindBuildData(RenderData));
+			Out.bHasNaniteFallbackMesh = UE::StaticMesh::FRenderDataEngine::HasNaniteFallbackMesh(RenderData, GMaxRHIShaderPlatform, StaticMesh.GetPartial<FStaticMeshBuildEvents>().FindBuildData(RenderData));
 		}
 
 		// Non-Nanite LOD buffer stats + fallback byte cost (LOD0 vertex+index buffers).

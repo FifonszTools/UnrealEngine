@@ -34,6 +34,7 @@
 #include "RenderUtils.h"
 #include "Serialization/MemoryWriter.h"
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
+#include "StaticMeshEngineRenderData.h"
 #include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshResources.h"
@@ -490,7 +491,7 @@ namespace UE::NaniteDisplacedMesh::Private::DumpFingerprint
 	{
 		TArray64<uint8> Buffer;
 		FMemoryWriter64 Ar(Buffer, /*bIsPersistent=*/ true);
-		RenderData.Serialize(Ar, StaticMesh, /*bCooked=*/ false);
+		UE::StaticMesh::FRenderDataEngine::Serialize(RenderData, Ar, StaticMesh, /*bCooked=*/ false);
 		OutBytes = Buffer.Num();
 		OutCrc = OutBytes > 0 ? FCrc::MemCrc32(Buffer.GetData(), static_cast<int32>(Buffer.Num())) : 0;
 	}

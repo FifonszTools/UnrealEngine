@@ -59,6 +59,14 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider
 	virtual void GetMeshId(FString& OutMeshId) override;
 	//~ End Interface_CollisionDataProvider Interface
 
+#if WITH_EDITORONLY_DATA
+	/** Keeps the collision data a cooked cooker loads with the cooked render data, which physics gets instead of building it from the LODs. */
+	void SetCollisionDataForCookedCooker(TUniquePtr<FTriMeshCollisionData> InCollisionData)
+	{
+		CollisionDataForCookedCooker = MoveTemp(InCollisionData);
+	}
+#endif
+
 private:
 	friend class UStaticMesh;
 
@@ -89,6 +97,13 @@ private:
 	/** If the user has modified collision in any way or has custom collision imported. Used for determining if to auto generate collision on import */
 	UPROPERTY(EditAnywhere, Category = Collision)
 	bool bCustomizedCollision = false;
+
+	/**
+	 * The collision data a static mesh cooked for the cooked cooker platform (see TCookedCookerTargetPlatform) carries with its render
+	 * data. The cooked cooker can cook a new spline mesh that deforms a cooked static mesh, so it asks for the mesh's collision data.
+	 * Null everywhere else.
+	 */
+	TUniquePtr<FTriMeshCollisionData> CollisionDataForCookedCooker;
 #endif // WITH_EDITORONLY_DATA
 
 	/** Unique ID for tracking/caching this mesh during distributed lighting */

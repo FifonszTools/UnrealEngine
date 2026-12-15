@@ -52,6 +52,7 @@ struct FStaticMeshLODResources;
 class IStaticMeshComponent;
 struct FStaticMeshRenderDataBuildData;
 struct FStaticMeshSection;
+namespace UE::StaticMesh { struct FRenderDataEngine; }
 
 /*-----------------------------------------------------------------------------
 	Async Static Mesh Compilation
@@ -1485,8 +1486,7 @@ protected:
 	friend struct FStaticMeshEngineData;
 	friend struct FStaticMeshUpdateContext;
 	friend class FStaticMeshUpdate;
-	friend class FStaticMeshRenderData;
-	friend struct FStaticMeshRayTracingProxy;
+	friend struct UE::StaticMesh::FRenderDataEngine;
 
 #if WITH_EDITORONLY_DATA
 	/**

@@ -18,6 +18,7 @@
 #include "Rendering/NaniteResources.h"
 #include "RenderingThread.h"
 #include "StaticMeshBuild/StaticMeshDerivedDataKey.h"
+#include "StaticMeshEngineRenderData.h"
 #include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshResources.h"
@@ -118,6 +119,14 @@ void FStaticMeshBuildEvents::ClearAllCachedCookedPlatformData()
 {
 	UStaticMesh& Mesh = GetOwner();
 
+	// The render data of the cached platforms die with the array: free their vertex factories first
+	for (FStaticMeshPlatformRenderData& Cached : CachedPlatformRenderData)
+	{
+		if (Cached.RenderData)
+		{
+			UE::StaticMesh::FRenderDataEngine::FreeVertexFactories(*Cached.RenderData);
+		}
+	}
 	CachedPlatformRenderData.Empty();
 	Nanite::DropBulkData(*Mesh.GetRenderData()->GetNaniteResources());
 	RunningBuildData.NumCacheAttempts = 0;
@@ -167,6 +176,7 @@ bool FStaticMeshBuildEvents::IsCachedCookedPlatformDataLoaded(const ITargetPlatf
 		RetryBuildData.CopyCacheRetryData(PlatformBuildData);
 		PlatformBuildData = MoveTemp(RetryBuildData);
 
+		UE::StaticMesh::FRenderDataEngine::FreeVertexFactories(PlatformRenderData);
 		PlatformRenderData.~FStaticMeshRenderData();
 		new (&PlatformRenderData) FStaticMeshRenderData();
 
@@ -251,7 +261,7 @@ void FStaticMeshBuildEvents::CacheDerivedData()
 	{
 		// on the game thread, this might use batching but on any other thread
 		// it will send render commands to release the resource
-		OldMeshRenderData->ReleaseResources();
+		UE::StaticMesh::FRenderDataEngine::ReleaseResources(*OldMeshRenderData);
 
 		if (IsInGameThread())
 		{
@@ -260,6 +270,9 @@ void FStaticMeshBuildEvents::CacheDerivedData()
 			// so we need to use a fence and wait.
 			Mesh.ReleaseResourcesFence.BeginFence();
 			Mesh.ReleaseResourcesFence.Wait();
+
+			// The release has completed: free the vertex factories before the render data is destroyed
+			UE::StaticMesh::FRenderDataEngine::FreeVertexFactories(*OldMeshRenderData);
 		}
 		else
 		{
@@ -268,6 +281,8 @@ void FStaticMeshBuildEvents::CacheDerivedData()
 			ENQUEUE_RENDER_COMMAND(DestroyOldMeshRenderData)(
 				[OldMeshRenderData = MoveTemp(OldMeshRenderData)](FRHICommandListBase&) mutable
 				{
+					// Runs after the release commands queued above: free the vertex factories before the render data is destroyed
+					UE::StaticMesh::FRenderDataEngine::FreeVertexFactories(*OldMeshRenderData);
 				});
 		}
 	}

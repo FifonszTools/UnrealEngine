@@ -21,6 +21,11 @@ class FDistanceFieldVolumeData;
 struct FResourceSizeEx;
 struct FStaticMeshLODResources;
 
+namespace UE::StaticMesh
+{
+	struct FRenderDataEngine;
+}
+
 #if WITH_EDITOR
 class FStaticMeshLODSettings;
 class FStaticMeshRenderData;
@@ -396,6 +401,7 @@ private:
 	friend class FStaticMeshStreamIn;
 	friend class FStaticMeshStreamIn_IO;
 	friend class FStaticMeshStreamOut;
+	friend struct UE::StaticMesh::FRenderDataEngine;
 #if WITH_EDITOR
 	friend bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData&, FStaticMeshRenderDataBuildData&, const ITargetPlatform*, UStaticMesh*, const FStaticMeshLODSettings&);
 #endif

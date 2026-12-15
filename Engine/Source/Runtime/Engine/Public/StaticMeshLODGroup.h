@@ -10,6 +10,7 @@
 #include "Misc/AssertionMacros.h"
 #include "Misc/CoreMiscDefines.h"
 #include "MeshReductionSettings.h"
+#include "StaticMeshMaxLODs.h"
 #include "Containers/CompactSet.h"
 #include "Containers/CompactSetBase.h"
 #include "Containers/ContainerAllocationPolicies.h"
@@ -24,8 +25,6 @@
 #include "UObject/UnrealNames.h"
 
 class ITargetPlatform;
-
-#define MAX_STATIC_MESH_LODS 8
 
 /**
  * The LOD settings to use for a group of static meshes.
