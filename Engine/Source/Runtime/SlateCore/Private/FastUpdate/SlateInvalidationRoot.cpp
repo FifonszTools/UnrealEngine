@@ -335,16 +335,15 @@ void FSlateInvalidationRoot::InvalidateWidget(FWidgetProxy& Proxy, EInvalidateWi
 		{
 			WidgetsNeedingPostUpdate->PushBackOrHeapUnique(Proxy);
 		}
-
-		{
-			SWidget* WidgetPtr = Proxy.GetWidget();
-#if WITH_SLATE_DEBUGGING
-			FSlateDebugging::BroadcastWidgetInvalidate(WidgetPtr, nullptr, InvalidateReason);
-#endif
-			UE::SlateCore::Private::BroadcastWidgetInvalidated({ WidgetPtr, nullptr, InvalidateReason });
-			UE_TRACE_SLATE_WIDGET_INVALIDATED(WidgetPtr, nullptr, InvalidateReason);
-		}
 	}
+
+	// A root on the slow path repaints everything without recording the widget, but the invalidation is still reported.
+	SWidget* WidgetPtr = Proxy.GetWidget();
+#if WITH_SLATE_DEBUGGING
+	FSlateDebugging::BroadcastWidgetInvalidate(WidgetPtr, nullptr, InvalidateReason);
+#endif
+	UE::SlateCore::Private::BroadcastWidgetInvalidated({ WidgetPtr, nullptr, InvalidateReason });
+	UE_TRACE_SLATE_WIDGET_INVALIDATED(WidgetPtr, nullptr, InvalidateReason);
 }
 
 void FSlateInvalidationRoot::InvalidateScreenPosition(const SWidget* Investigator)
