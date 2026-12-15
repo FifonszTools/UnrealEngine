@@ -34,6 +34,7 @@ namespace verse
 
 	void packed_mesh::SetInlinedPackedMesh(UPackedMesh* InPackedMesh)
 	{
+		checkf(InPackedMesh == nullptr, TEXT("packed_mesh::SetInlinedPackedMesh: inlined packed meshes are not supported ('%s'); store UPackedMesh in its own UPackage and use SetAssetPath"), *GetPathName());
 		InlinedPackedMesh = InPackedMesh;
 		// SetAssetPath only runs when there's a path to drop, since it dirty-marks the path and runs PostSetAssetPath even
 		// when the path is unchanged.
@@ -48,16 +49,14 @@ namespace verse
 
 	TSharedPtr<FStreamableHandle> packed_mesh::AsyncLoad(FStreamableDelegate DelegateToCall)
 	{
-		WarnIfArchetypeHoldsInlinedPackedMesh();
-		if (InlinedPackedMesh == nullptr)
+		if (InlinedPackedMesh != nullptr)
 		{
-			return Super::AsyncLoad(MoveTemp(DelegateToCall));
+			UE_LOGF(LogPackedMesh, Error, "packed_mesh::AsyncLoad: inlined packed meshes are no longer supported ('%ls'); clearing inlined reference.", *GetPathName());
+			ensureMsgf(false, TEXT("packed_mesh::AsyncLoad: inlined packed meshes are no longer supported ('%s')"), *GetPathName());
+			InlinedPackedMesh = nullptr;
 		}
-
-		// The object is already in memory, so the request completes on the spot, and the caller still gets a handle and
-		// its delegate on the streamable manager's usual schedule. The path is only the request key, never recorded.
-		Object = InlinedPackedMesh;
-		return UAssetManager::GetStreamableManager().RequestAsyncLoad(FSoftObjectPath(InlinedPackedMesh), MoveTemp(DelegateToCall));
+		WarnIfArchetypeHoldsInlinedPackedMesh();
+		return Super::AsyncLoad(MoveTemp(DelegateToCall));
 	}
 
 	void packed_mesh::WarnIfArchetypeHoldsInlinedPackedMesh()
@@ -82,16 +81,17 @@ namespace verse
 		Super::Serialize(Ar);
 
 		Ar << InlinedPackedMesh;
+		if (InlinedPackedMesh != nullptr)
+		{
+			UE_LOGF(LogPackedMesh, Error, "packed_mesh::Serialize: inlined packed meshes are no longer supported ('%ls'); clearing inlined reference. Reconvert or regenerate the owning asset.", *GetPathName());
+			ensureMsgf(false, TEXT("packed_mesh::Serialize: inlined packed meshes are no longer supported ('%s')"), *GetPathName());
+			InlinedPackedMesh = nullptr;
+		}
 
 		if (Ar.IsLoading())
 		{
-			// The base synced the cached asset before InlinedPackedMesh was read, so it's synced again against the loaded state. A
-			// loaded inlined packed mesh is known, so it's cached as SetInlinedPackedMesh caches it.
+			// The base synced the cached asset before InlinedPackedMesh was read, so it's synced again against the loaded state.
 			SyncAssetPath(/*bReportToSnapshotConsumers*/ false);
-			if (InlinedPackedMesh != nullptr)
-			{
-				Object = InlinedPackedMesh;
-			}
 		}
 	}
 
@@ -99,14 +99,11 @@ namespace verse
 	{
 		Super::PostLoad();
 
-		// An inlined packed mesh is resolved through InlinedPackedMesh alone, never through a soft path. Clear any path found
-		// here so the wrapper always matches the state SetInlinedPackedMesh itself produces.
 		if (InlinedPackedMesh != nullptr)
 		{
-			if (!GetSoftObjectPath().IsNull())
-			{
-				SetAssetPath(FString());
-			}
+			UE_LOGF(LogPackedMesh, Error, "packed_mesh::PostLoad: inlined packed meshes are no longer supported ('%ls'); clearing inlined reference.", *GetPathName());
+			ensureMsgf(false, TEXT("packed_mesh::PostLoad: inlined packed meshes are no longer supported ('%s')"), *GetPathName());
+			InlinedPackedMesh = nullptr;
 		}
 	}
 
@@ -143,28 +140,8 @@ namespace verse
 			return;
 		}
 
-		// Every object of a pasted entity is created before any property is imported, so the pasted packed mesh already
-		// exists even when its own block comes later in the text.
-		UPackedMesh* PackedMesh = nullptr;
-		int32 OuterDepth = 0;
-		FString RelativePath;
-		if (FParse::Value(SourceText, TEXT("OuterDepth="), OuterDepth) && FParse::Value(SourceText, TEXT("Path="), RelativePath) && OuterDepth > 0)
-		{
-			UObject* CommonOuter = this;
-			for (int32 Depth = 0; Depth < OuterDepth && CommonOuter != nullptr; ++Depth)
-			{
-				CommonOuter = CommonOuter->GetOuter();
-			}
-			if (CommonOuter != nullptr && !CommonOuter->IsA<UPackage>())
-			{
-				PackedMesh = FindObject<UPackedMesh>(CommonOuter, *RelativePath);
-			}
-		}
-
-		// Whatever else the pasted text could resolve (a path carried in AssetForEditor) names another entity's packed mesh,
-		// usually the source's; resolving nothing is safer than drawing it and saving a reference to it.
-		UE_CLOGF(PackedMesh == nullptr, LogPackedMesh, Warning, "'%ls': the inlined packed mesh was not found in the pasted entity, so the packed mesh reference is cleared", *GetPathName());
-		SetInlinedPackedMesh(PackedMesh);
+		UE_LOGF(LogPackedMesh, Error, "packed_mesh::ImportCustomProperties: inlined packed meshes are no longer supported ('%ls'); ignoring legacy property.", *GetPathName());
+		ensureMsgf(false, TEXT("packed_mesh::ImportCustomProperties: inlined packed meshes are no longer supported ('%s')"), *GetPathName());
 	}
 
 	void packed_mesh::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
@@ -179,8 +156,9 @@ namespace verse
 	{
 		if (InlinedPackedMesh != nullptr)
 		{
-			Object = InlinedPackedMesh;
-			return Object;
+			UE_LOGF(LogPackedMesh, Error, "packed_mesh::Load: inlined packed meshes are no longer supported ('%ls'); clearing inlined reference.", *GetPathName());
+			ensureMsgf(false, TEXT("packed_mesh::Load: inlined packed meshes are no longer supported ('%s')"), *GetPathName());
+			InlinedPackedMesh = nullptr;
 		}
 
 		WarnIfArchetypeHoldsInlinedPackedMesh();

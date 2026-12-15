@@ -23,6 +23,7 @@
 #include "MetaData/MeshComponentMetaDataMaterialsInternal.h"
 #include "MetaData/Record/EntityMetaDataAssetPaths.h"
 #include "MeshEntityComponent.h"
+#include "VerseVM/VVMNames.h"
 
 namespace UE::EntityMetaData
 {
@@ -172,16 +173,40 @@ bool Read::BuildMeshComponentCollision(const FEntityMetaDataComposedRecord& InRe
 
 FSoftObjectPath Read::GetMeshAssetPathFromRecord(const FEntityMetaDataComposedRecord& InRecord)
 {
-	// The mesh follows from the component's class: Verse generates one class per mesh asset and Mesh is not a var, so no level can change
-	// it in place; replacing the mesh replaces the component.
-	//   - read as the path the class default's mesh wrapper stands for, without loading the mesh (GetUEAsset would, UVerseAssetPtr::Get);
-	//   - a class drawing a mesh of its own (DrawsMeshAsset) has no asset path: its wrapper's asset is not what it draws.
-	// @todo_sg_metadata
-	// An instance holding a mesh wrapper of its own (not its class default's) reads its class default's asset, or none: the rules do not
-	// record Mesh, and the record cannot tell that instance from a component of the same class that draws no mesh.
+	// A class drawing a mesh of its own (DrawsMeshAsset false) has no asset path: its wrapper's asset is not what it draws.
+	// Otherwise read the composed Mesh subobject's AssetForEditor path (which covers both generated mesh_component subclasses
+	// seeded from CDO defaults and plain mesh_component instances whose Mesh wrapper points to a standalone UPackedMesh or UStaticMesh).
 	const FEntityMetaDataComposedComponent* Component = InRecord.FindComponentOfKeyType<verse::mesh_component>();
 	const verse::mesh_component* Defaults = Component != nullptr && Component->Class != nullptr ? Cast<verse::mesh_component>(Component->Class->GetDefaultObject()) : nullptr;
-	if (Defaults == nullptr || !DoesClassDrawMeshAsset(*Defaults) || !Defaults->Mesh.Get().IsInitialized())
+	if (Defaults == nullptr || !DoesClassDrawMeshAsset(*Defaults))
+	{
+		return FSoftObjectPath();
+	}
+	if (Component->Payload.GetScriptStruct() != nullptr)
+	{
+		const FProperty* MeshProperty = Component->Class->FindPropertyByName(::Verse::Names::VersePropToUEFName(TEXT("Mesh")));
+		if (MeshProperty == nullptr)
+		{
+			MeshProperty = Component->Class->FindPropertyByName(GET_MEMBER_NAME_CHECKED(verse::mesh_component, Mesh));
+		}
+		if (MeshProperty != nullptr)
+		{
+			const FEntityMetaDataRecordPath MeshPath(MeshProperty->GetFName());
+			const UScriptStruct* WrapperType = nullptr;
+			if (const void* WrapperValue = Component->FindSubObjectValue(MeshPath, &WrapperType))
+			{
+				if (WrapperType != nullptr)
+				{
+					const FSoftObjectPath RecordedPath = Record::GetAssetPathValue(*WrapperType, WrapperValue);
+					if (!RecordedPath.IsNull())
+					{
+						return RecordedPath;
+					}
+				}
+			}
+		}
+	}
+	if (!Defaults->Mesh.Get().IsInitialized())
 	{
 		return FSoftObjectPath();
 	}
@@ -192,14 +217,20 @@ FSoftObjectPath Read::GetMeshAssetPathFromRecord(const FEntityMetaDataComposedRe
  * Where the FEntityMetaDataMeshComponentValues field InField is read from.
  *
  * Results:
- *   - OutSources: the mesh_component property of the field's name, which the "MeshComponentVisualization" payload mapping copies;
- *   - bOutFromClass: for a field the mapping excludes (MeshAsset), read from the component's class.
+ *   - OutSources: the mesh_component property of the field's name (Mesh for MeshAsset; otherwise the property copied by
+ *     the "MeshComponentVisualization" payload mapping);
+ *   - bOutFromClass: false for MeshAsset (Mesh is recorded in the payload), true only for any other excluded field.
  */
 static void GetMeshFieldSources(FStringView InField, TArray<FName>& OutSources, bool& bOutFromClass)
 {
 	OutSources.Reset();
 	bOutFromClass = false;
 	const FName FieldName(InField);
+	if (FieldName == GET_MEMBER_NAME_CHECKED(FEntityMetaDataMeshComponentValues, MeshAsset))
+	{
+		OutSources.Add(GET_MEMBER_NAME_CHECKED(verse::mesh_component, Mesh));
+		return;
+	}
 	if (const Rules::FPayloadMapping* Mapping = Rules::FindPayloadMapping(Rules::GetMeshVisualizationMappingName()))
 	{
 		if (Mapping->ExcludedFields.Contains(FieldName))

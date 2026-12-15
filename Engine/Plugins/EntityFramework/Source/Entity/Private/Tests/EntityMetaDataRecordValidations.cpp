@@ -114,13 +114,20 @@ static void ValidateType(const UScriptStruct& InType, const FString& InContext, 
  */
 static void ValidateGeneratedStruct(const UClass& InComponentClass, const FEntityMetaDataComponentHeader& InHeader, const UClass& InClass, const FEntityMetaDataRecordPath& InSubObjectPropertyPath, const UScriptStruct& InType, TArray<FString>& OutErrors)
 {
+	const Rules::FComponentRecordRulesFactory* MakeRules = nullptr;
+	Rules::FindComponentRecordRulesClass(InComponentClass, &MakeRules);
+	const UObject* ComponentDefaults = InComponentClass.GetDefaultObject();
+	const TOptional<Rules::FComponentRecordRules> RecordRules = (MakeRules != nullptr && ComponentDefaults != nullptr) ? TOptional<Rules::FComponentRecordRules>((*MakeRules)(*ComponentDefaults)) : TOptional<Rules::FComponentRecordRules>();
+	const UObject* ClassDefaults = InClass.GetDefaultObject();
+
 	const TArray<const FProperty*> Recorded = Generated::GetRecordedProperties(InComponentClass, InClass, InSubObjectPropertyPath);
 	for (const FProperty* Property : Recorded)
 	{
 		// A record keeps the editable values its level saved without recording them, to notice when the rules start recording one
-		// (FEntityMetaDataSavedComponentHeader::UnrecordedSavedValues); a property the rules record must be one of those. The asset path is
-		// recorded in every record written since the first, so it never starts being recorded.
-		if (!Property->HasAnyPropertyFlags(CPF_Edit) && Property->GetFName() != Generated::GetAssetPathFieldName())
+		// (FEntityMetaDataSavedComponentHeader::UnrecordedSavedValues); a property the rules record must be one of those, unless the
+		// rules explicitly opt it out (e.g. mesh_component::Mesh). The asset path is recorded in every record written since the first.
+		const bool bAllowedNonEditable = RecordRules.IsSet() && RecordRules->AllowNonEditable && ClassDefaults != nullptr && RecordRules->AllowNonEditable(*ClassDefaults, *Property);
+		if (!Property->HasAnyPropertyFlags(CPF_Edit) && Property->GetFName() != Generated::GetAssetPathFieldName() && !bAllowedNonEditable)
 		{
 			OutErrors.Add(FString::Printf(TEXT("%s.%s is recorded but not editable: records written before the rules recorded it could not tell a value saved for it"), *InClass.GetName(), *Property->GetName()));
 		}

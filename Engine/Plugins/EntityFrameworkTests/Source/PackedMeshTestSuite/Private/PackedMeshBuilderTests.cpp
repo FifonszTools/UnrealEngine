@@ -841,7 +841,7 @@ namespace FPackedMeshBuilderTests
 					World->DestroyWorld(false);
 					GEngine->DestroyWorldContext(World);
 				};
-				UObject* Outer = World->PersistentLevel;
+				UObject* Outer = WorldPackage;
 				ENTITY_TEST_FALSE(TEXT("Nothing in the outer chain is transient"), Outer->HasAnyFlags(RF_Transient) || World->HasAnyFlags(RF_Transient) || WorldPackage->HasAnyFlags(RF_Transient));
 
 				UMaterialInstanceDynamic* TransientOverride = UMaterialInstanceDynamic::Create(DefaultSurface, TestPackage);

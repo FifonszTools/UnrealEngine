@@ -4,6 +4,8 @@
 #pragma once
 
 #include "Containers/Array.h"
+#include "Containers/StringView.h"
+#include "Containers/UnrealString.h"
 #include "ISMPartition/ISMComponentDescriptor.h"
 #include "Math/Transform.h"
 #include "PackedMesh.h"
@@ -75,11 +77,18 @@ class FPackedMeshBuilder
 {
 public:
 	/**
-	 * Returns nullptr when no instance has a valid mesh. Outer is the owning entity for inlined packed meshes or a package for
-	 * standalone ones. Always creates a new object: it also returns nullptr, with an error, when Outer already holds an
+	 * Returns nullptr when no instance has a valid mesh. Outer must be a UPackage (inlined packed meshes are not supported).
+	 * Always creates a new object: it also returns nullptr, with an error, when Outer already holds an
 	 * object named Name. Use RebuildInPlace to replace the content of an existing packed mesh.
 	 */
 	[[nodiscard]] static UE_API UPackedMesh* Build(const FPackedMeshBuildInput& Input, TNotNull<UObject*> Outer, FName Name = NAME_None);
+
+	/**
+	 * Builds the long package name for an entity-owned standalone UPackedMesh asset associated with MapPackageName:
+	 * - Persistent maps (e.g. "/Plugin/Maps/MyMap"): "<MapDir>/PackedMeshes/<MapName>/<SanitizedEntityName>[_<Suffix>]_PackedMesh"
+	 * - Transient or /Temp/ maps: "/Temp/PackedMeshes/<SanitizedEntityName>[_<Suffix>]_PackedMesh"
+	 */
+	static UE_API FString MakeEntityOwnedPackageName(const FString& MapPackageName, FStringView EntityName, FStringView UniqueSuffix = FStringView());
 
 #if WITH_EDITOR
 	/**

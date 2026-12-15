@@ -84,6 +84,9 @@ namespace verse {
 
 	static TMap<FName, mesh_component::FImplementationFactory> GMeshEntityComponentImplementationsMap;
 	static TMap<FName, mesh_component::FPhysicsImplementationFactory> GMeshEntityComponentPhysicsImplementationsMap;
+#if WITH_EDITOR
+	static TMap<FName, mesh_component::FEditorDestroyHandler> GMeshEntityComponentEditorDestroyHandlersMap;
+#endif // WITH_EDITOR
 
 	namespace
 	{
@@ -2338,6 +2341,31 @@ namespace verse {
 	{
 		GMeshEntityComponentPhysicsImplementationsMap.Remove(InAssetClassName);
 	}
+
+#if WITH_EDITOR
+	void mesh_component::RegisterEditorDestroyHandler(FName InAssetClassName, FEditorDestroyHandler InHandler)
+	{
+		GMeshEntityComponentEditorDestroyHandlersMap.Add(InAssetClassName, MoveTemp(InHandler));
+	}
+
+	void mesh_component::UnregisterEditorDestroyHandler(FName InAssetClassName)
+	{
+		GMeshEntityComponentEditorDestroyHandlersMap.Remove(InAssetClassName);
+	}
+
+	void mesh_component::OnEditorDestroy()
+	{
+		Super::OnEditorDestroy();
+
+		if (UObject* Asset = GetUEAsset(); IsValid(Asset))
+		{
+			if (const FEditorDestroyHandler* Handler = GMeshEntityComponentEditorDestroyHandlersMap.Find(Asset->GetClass()->GetFName()))
+			{
+				(*Handler)(*this, *Asset);
+			}
+		}
+	}
+#endif // WITH_EDITOR
 } // verse
 
 // SceneGraphAPI

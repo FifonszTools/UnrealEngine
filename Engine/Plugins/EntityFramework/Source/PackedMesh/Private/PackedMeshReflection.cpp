@@ -115,6 +115,13 @@ namespace verse::MeshReflection
 			return;
 		}
 
+		// Entity-owned packed meshes are internal assets produced for a specific entity (e.g. MapConverter or PCG) and must not be reflected into Verse.
+		FString OwnerEntityTag;
+		if (Input.Asset.Data.GetTagValue(UPackedMesh::OwnerEntityTagName, OwnerEntityTag) && !OwnerEntityTag.IsEmpty())
+		{
+			return;
+		}
+
 		MeshInstancedReflection::QueryInstancedAsset(Output, Input);
 	}
 

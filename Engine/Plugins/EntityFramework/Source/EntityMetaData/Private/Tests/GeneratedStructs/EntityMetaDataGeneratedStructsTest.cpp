@@ -435,7 +435,7 @@ bool FEntityMetaDataGeneratedStructsShapeTest::RunTest(const FString& Parameters
 	FindObjectProperties(*MeshPayload, TEXT("mesh payload."), ObjectProperties);
 	TestEqual(TEXT("No object property in a generated struct"), FString::Join(ObjectProperties, TEXT(", ")), FString());
 
-	// Every recorded subobject field of every mesh class is a material slot, and every material slot the rules record is one
+	// Every recorded subobject field of every mesh class is either a material slot or mesh_component::Mesh, and every such recorded field is a subobject field
 	int32 NumMeshClasses = 0;
 	for (TObjectIterator<UClass> It; It; ++It)
 	{
@@ -446,7 +446,9 @@ bool FEntityMetaDataGeneratedStructsShapeTest::RunTest(const FString& Parameters
 		++NumMeshClasses;
 		for (const FProperty* Property : UE::EntityMetaData::Generated::GetRecordedProperties(**It))
 		{
-			TestEqual(*FString::Printf(TEXT("%s.%s: subobject field iff material slot"), *It->GetName(), *Property->GetName()), IsSubObjectField(**It, *Property), UE::SceneGraph::MeshMaterialSlots::IsSlotField(*Property));
+			const bool bExpectedSubObjectField = UE::SceneGraph::MeshMaterialSlots::IsSlotField(*Property)
+				|| UE::EntityMetaData::Rules::GetVerseNameOfRecordKey(Property->GetFName()) == GET_MEMBER_NAME_CHECKED(verse::mesh_component, Mesh);
+			TestEqual(*FString::Printf(TEXT("%s.%s: subobject field iff material slot or Mesh"), *It->GetName(), *Property->GetName()), IsSubObjectField(**It, *Property), bExpectedSubObjectField);
 		}
 	}
 	AddInfo(FString::Printf(TEXT("Subobject field detection checked on %d mesh classes."), NumMeshClasses));

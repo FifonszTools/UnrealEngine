@@ -42,8 +42,16 @@ public:
 	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = GeneratedData)
 	TArray<TSoftObjectPtr<UObject>> GeneratedEntities; // change to verse::entity when that's possible
 
+	/** Standalone assets generated alongside GeneratedEntities (such as entity-owned UPackedMesh assets) and cleaned up on Release. */
+	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = GeneratedData)
+	TArray<TSoftObjectPtr<UObject>> GeneratedAssets;
+
 	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = GeneratedData)
 	TSoftObjectPtr<UObject> RootEntity; // change to verse::entity when that's possible
+
+	/** When true, soft Release marks this resource unused so a subsequent execute can reuse its entities and standalone assets in place instead of recreating them. */
+	UPROPERTY(VisibleAnywhere, Category = GeneratedData)
+	bool bSupportsReset = false;
 };
 
 /** Entities spawned by Spawn Static Mesh Entities, with the record that maps each one back to the input point it came from. */

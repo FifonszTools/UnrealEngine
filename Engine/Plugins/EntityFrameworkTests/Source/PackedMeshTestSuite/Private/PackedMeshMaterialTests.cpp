@@ -231,7 +231,7 @@ namespace FPackedMeshMaterialTests
 			Overridden.Mesh = LoadCube();
 			Overridden.Transform = FTransform(FQuat::Identity, FVector(300.0, 0.0, 0.0));
 			Overridden.MaterialOverrides.Add(OverrideMaterial);
-			UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, World);
+			UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, GetTransientPackage());
 			Subject = MakePackedMeshEntity(*World, PackedMesh);
 			ENTITY_TEST_NOT_NULL(TEXT("The packed mesh entity is created"), Subject.MeshComponent);
 

@@ -319,7 +319,7 @@ namespace FPackedMeshRenderTests
 				Instance.Mesh = SphereMesh;
 				Instance.Transform = FTransform(FQuat::Identity, FVector(0.0, 200.0 * Index, 0.0));
 			}
-			return FPackedMeshBuilder::Build(Input, Outer);
+			return FPackedMeshBuilder::Build(Input, (Outer != nullptr && Outer->IsA<UPackage>()) ? Outer : GetTransientPackage());
 		}
 
 		/**
@@ -337,14 +337,7 @@ namespace FPackedMeshRenderTests
 			verse::transform_component* TransformComponent = NewObject<verse::transform_component>(Entity, NAME_None, RF_Transient);
 			verse::mesh_component* MeshComponent = NewObject<verse::mesh_component>(Entity, NAME_None, RF_Transient);
 			verse::packed_mesh* Wrapper = NewObject<verse::packed_mesh>(MeshComponent, NAME_None, RF_Transient);
-			if (PackedMesh->GetOuter() == Entity)
-			{
-				Wrapper->SetInlinedPackedMesh(PackedMesh);
-			}
-			else
-			{
-				Wrapper->SetAssetPath(PackedMesh->GetPathName());
-			}
+			Wrapper->SetAssetPath(PackedMesh->GetPathName());
 			MeshComponent->Mesh.Init(Wrapper, MeshComponent);
 
 			TArray<TNotNull<verse::component*>, TInlineAllocator<2>> Components;
@@ -380,7 +373,7 @@ namespace FPackedMeshRenderTests
 			FSoftISMComponentDescriptor NotCastingDescriptor = FPackedMeshBuildInput::MakeDefaultDescriptor();
 			NotCastingDescriptor.bCastShadow = false;
 			NotCasting.DescriptorIndex = Input.AddDescriptor(NotCastingDescriptor);
-			OutPackedMesh = FPackedMeshBuilder::Build(Input, World);
+			OutPackedMesh = FPackedMeshBuilder::Build(Input, GetTransientPackage());
 			return AttachMeshComponent(OutPackedMesh);
 		}
 
@@ -400,7 +393,7 @@ namespace FPackedMeshRenderTests
 				Instance.DescriptorIndex = DescriptorIndex;
 				Instance.CustomData.Init(static_cast<float>(Index + 1), NumCustomDataFloats);
 			}
-			OutPackedMesh = FPackedMeshBuilder::Build(Input, World);
+			OutPackedMesh = FPackedMeshBuilder::Build(Input, GetTransientPackage());
 			return AttachMeshComponent(OutPackedMesh);
 		}
 
@@ -580,12 +573,12 @@ namespace FPackedMeshRenderTests
 
 		Describe("Wrapper", [this]()
 		{
-			It("ReportsThePackedMeshClassAndResolvesAnInlinedAssetAcrossInitialization", [this]()
+			It("ReportsThePackedMeshClassAndResolvesAStandaloneAssetAcrossInitialization", [this]()
 			{
-				// The state producers create: the packed mesh lives under the entity and the wrapper holds it by reference with
-				// no path, so it keeps resolving after initializing re-outers the detached entity under the simulation entity.
+				// The state producers create: the packed mesh lives in its own package and the wrapper holds its asset path,
+				// so it keeps resolving after initializing re-outers the detached entity under the simulation entity.
 				Entity = NewObject<verse::entity>(World, NAME_None, RF_Transient);
-				UPackedMesh* PackedMesh = BuildPackedMesh(Entity, 2, 0);
+				UPackedMesh* PackedMesh = BuildPackedMesh(GetTransientPackage(), 2, 0);
 				ENTITY_TEST_NOT_NULL(TEXT("Packed mesh built"), PackedMesh);
 				verse::mesh_component* MeshComponent = AttachMeshComponent(PackedMesh);
 				ENTITY_TEST_NOT_NULL(TEXT("The packed mesh entity is created"), MeshComponent);
@@ -593,11 +586,12 @@ namespace FPackedMeshRenderTests
 				verse::packed_mesh* Wrapper = Cast<verse::packed_mesh>(MeshComponent->Mesh.Get().Get());
 				ENTITY_TEST_NOT_NULL(TEXT("Mesh holds a packed_mesh"), Wrapper);
 				ENTITY_TEST_TRUE(TEXT("Static class is UPackedMesh"), Wrapper->GetAssetStaticClass() == UPackedMesh::StaticClass());
-				ENTITY_TEST_TRUE(TEXT("The wrapper holds the packed mesh inlined"), Wrapper->GetInlinedPackedMesh() == PackedMesh);
-				ENTITY_TEST_TRUE(TEXT("Asset resolves to the inlined packed mesh before initialization"), MeshComponent->GetUEAsset() == PackedMesh);
+				ENTITY_TEST_NULL(TEXT("The wrapper holds no inlined packed mesh"), Wrapper->GetInlinedPackedMesh());
+				ENTITY_TEST_EQUAL(TEXT("The wrapper records the standalone packed mesh path"), FSoftObjectPath(PackedMesh), Wrapper->GetSoftObjectPath());
+				ENTITY_TEST_TRUE(TEXT("Asset resolves to the standalone packed mesh before initialization"), MeshComponent->GetUEAsset() == PackedMesh);
 
 				AddToScene();
-				ENTITY_TEST_TRUE(TEXT("Asset still resolves to the inlined packed mesh once initialized and in the scene"), MeshComponent->GetUEAsset() == PackedMesh);
+				ENTITY_TEST_TRUE(TEXT("Asset still resolves to the standalone packed mesh once initialized and in the scene"), MeshComponent->GetUEAsset() == PackedMesh);
 				ENTITY_TEST_EQUAL(TEXT("One primitive per batch"), PackedMesh->Batches.Num(), CountPrimitives(*MeshComponent));
 			});
 		});
@@ -821,7 +815,7 @@ namespace FPackedMeshRenderTests
 				FPackedMeshBuildInput::FInstance& InstanceB = Input.Instances.AddDefaulted_GetRef();
 				InstanceB.Mesh = CubeMesh;
 				InstanceB.Transform = FTransform(FQuat::Identity, FVector(200.0, 0.0, 0.0), FVector(2.0, 1.0, 1.0));
-				UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, World);
+				UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, GetTransientPackage());
 				verse::mesh_component* MeshComponent = AttachMeshComponent(PackedMesh);
 				ENTITY_TEST_NOT_NULL(TEXT("The packed mesh entity is created"), MeshComponent);
 
@@ -854,7 +848,7 @@ namespace FPackedMeshRenderTests
 				FPackedMeshBuildInput::FInstance& Instance = Input.Instances.AddDefaulted_GetRef();
 				Instance.Mesh = CubeMesh;
 				Instance.Transform = FTransform(FQuat::Identity, FVector::ZeroVector, FVector(2.0, 1.0, 1.0));
-				UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, World);
+				UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, GetTransientPackage());
 				verse::mesh_component* MeshComponent = AttachMeshComponent(PackedMesh);
 				ENTITY_TEST_NOT_NULL(TEXT("The packed mesh entity is created"), MeshComponent);
 				AddToScene();
@@ -1024,6 +1018,29 @@ namespace FPackedMeshRenderTests
 				ENTITY_TEST_FALSE(TEXT("VisibleInRayTracing left its class default"), UE::SceneGraph::PackedMesh::IsComponentPropertyAtClassDefault(*MeshComponent, FName("VisibleInRayTracing")));
 				UE::SceneGraph::PackedMesh::ComputeEffectiveDescriptor(*MeshComponent, TracedBatch, Effective);
 				ENTITY_TEST_FALSE(TEXT("Component override takes a traced batch out of ray tracing"), Effective.bVisibleInRayTracing);
+			});
+
+			It("LetsAChangedEvaluateWorldPositionOffsetOverrideEveryBatch", [this]()
+			{
+				UPackedMesh* PackedMesh = nullptr;
+				verse::mesh_component* MeshComponent = MakePackedMeshEntity(1, 0, PackedMesh);
+				ENTITY_TEST_NOT_NULL(TEXT("The packed mesh entity is created"), MeshComponent);
+				FSoftISMComponentDescriptor FalseWPOBatch;
+				FalseWPOBatch.bEvaluateWorldPositionOffset = false;
+				FSoftISMComponentDescriptor WPOBatch;
+				WPOBatch.bEvaluateWorldPositionOffset = true;
+				FSoftISMComponentDescriptor Effective;
+
+				UE::SceneGraph::PackedMesh::ComputeEffectiveDescriptor(*MeshComponent, FalseWPOBatch, Effective);
+				ENTITY_TEST_FALSE(TEXT("False batch value wins over true component class default"), Effective.bEvaluateWorldPositionOffset);
+
+				UE::SceneGraph::PackedMesh::ComputeEffectiveDescriptor(*MeshComponent, WPOBatch, Effective);
+				ENTITY_TEST_TRUE(TEXT("True batch value stays true while the component is at its class default"), Effective.bEvaluateWorldPositionOffset);
+
+				MeshComponent->SetEvaluateWorldPositionOffset(false);
+				ENTITY_TEST_FALSE(TEXT("EvaluateWorldPositionOffset left its class default"), UE::SceneGraph::PackedMesh::IsComponentPropertyAtClassDefault(*MeshComponent, FName("EvaluateWorldPositionOffset")));
+				UE::SceneGraph::PackedMesh::ComputeEffectiveDescriptor(*MeshComponent, WPOBatch, Effective);
+				ENTITY_TEST_FALSE(TEXT("Component override disables WPO evaluation on a batch"), Effective.bEvaluateWorldPositionOffset);
 			});
 
 			It("TakesEveryBatchOutOfRayTracingWhenTheComponentLeavesIt", [this]()

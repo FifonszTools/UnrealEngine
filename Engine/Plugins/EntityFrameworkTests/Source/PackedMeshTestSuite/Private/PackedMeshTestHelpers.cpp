@@ -67,7 +67,8 @@ namespace UE::PackedMeshTests
 			Instance.Transform = Transform;
 			Instance.MaterialOverrides.Append(MaterialOverrides.GetData(), MaterialOverrides.Num());
 		}
-		return FPackedMeshBuilder::Build(Input, Outer);
+		UObject* PackageOuter = (Outer != nullptr && Outer->IsA<UPackage>()) ? Outer : GetTransientPackage();
+		return FPackedMeshBuilder::Build(Input, PackageOuter);
 	}
 
 	FPackedMeshEntity MakePackedMeshEntity(UWorld& World, UPackedMesh* PackedMesh)
@@ -89,16 +90,7 @@ namespace UE::PackedMeshTests
 		verse::transform_component* TransformComponent = NewObject<verse::transform_component>(Result.Entity, NAME_None, RF_Transient);
 		Result.MeshComponent = NewObject<verse::mesh_component>(Result.Entity, NAME_None, RF_Transient);
 		verse::packed_mesh* Wrapper = NewObject<verse::packed_mesh>(Result.MeshComponent, NAME_None, RF_Transient);
-		// A packed mesh the entity outers is inlined, and producers hold an inlined packed mesh by reference: a path recorded
-		// now would go stale once initializing re-outers the detached entity.
-		if (PackedMesh->GetOuter() == Result.Entity)
-		{
-			Wrapper->SetInlinedPackedMesh(PackedMesh);
-		}
-		else
-		{
-			Wrapper->SetAssetPath(PackedMesh->GetPathName());
-		}
+		Wrapper->SetAssetPath(PackedMesh->GetPathName());
 		Result.MeshComponent->Mesh.Init(Wrapper, Result.MeshComponent);
 
 		TArray<TNotNull<verse::component*>, TInlineAllocator<2>> Components;
@@ -242,7 +234,7 @@ namespace UE::PackedMeshTests
 		Instance.Transform = FTransform::Identity;
 		Instance.MaterialOverrides.SetNum(Mesh->GetStaticMaterials().Num());
 		Instance.MaterialOverrides[SlotIndex] = Material;
-		return FPackedMeshBuilder::Build(Input, &World);
+		return FPackedMeshBuilder::Build(Input, GetTransientPackage());
 	}
 
 	void ReassignSlotMaterial(UStaticMesh* Mesh, int32 SlotIndex, UMaterialInterface* Material)

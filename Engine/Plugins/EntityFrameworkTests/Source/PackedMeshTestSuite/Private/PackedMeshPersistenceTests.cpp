@@ -27,6 +27,7 @@
 //
 // ============================================================================================================================================================================================
 
+#include "AssetRegistry/AssetData.h"
 #include "Assets/AssetTypes.h"
 #include "CollisionQueryParams.h"
 #include "CollisionShape.h"
@@ -105,34 +106,6 @@ namespace FPackedMeshPersistenceTests
 			return PackedMeshEntity;
 		}
 
-		/**
-		 * Same shape as the PCG node's output: a packed mesh entity (see ConstructPackedMeshEntity), a packed mesh inlined in it and a
-		 * mesh_component whose packed_mesh wrapper holds that packed mesh.
-		 */
-		verse::entity* MakeInlinedPackedMeshEntity(int32 NumInstances)
-		{
-			verse::entity* PackedMeshEntity = ConstructPackedMeshEntity();
-
-			TArray<FTransform> Transforms;
-			for (int32 Index = 0; Index < NumInstances; ++Index)
-			{
-				Transforms.Add(FTransform(FQuat::Identity, FVector(200.0 * Index, 0.0, 0.0)));
-			}
-			UPackedMesh* PackedMesh = UE::PackedMeshTests::BuildPackedMesh(PackedMeshEntity, CubeMesh, Transforms);
-			if (PackedMesh == nullptr)
-			{
-				return nullptr;
-			}
-
-			verse::mesh_component* MeshComponent = NewObject<verse::mesh_component>(PackedMeshEntity, NAME_None, RF_Transactional);
-			verse::packed_mesh* Wrapper = NewObject<verse::packed_mesh>(MeshComponent, NAME_None, RF_Transactional);
-			Wrapper->SetInlinedPackedMesh(PackedMesh);
-			MeshComponent->Mesh.Init(Wrapper, MeshComponent);
-			TestTrue(TEXT("Mesh component resolves the inlined packed mesh before the save"), MeshComponent->GetUEAsset() == PackedMesh);
-			UE::SceneGraphAPI::AddComponent(PackedMeshEntity, MeshComponent);
-			return PackedMeshEntity;
-		}
-
 		/** A standalone packed mesh of one cube in its own package, as a Content Browser asset is; kept in memory only. */
 		UPackedMesh* MakeStandalonePackedMesh()
 		{
@@ -181,48 +154,6 @@ namespace FPackedMeshPersistenceTests
 				}
 			}, EGetObjectsFlags::None);
 			return Found;
-		}
-
-		static int32 CountInlinedPackedMeshes(verse::entity* Entity)
-		{
-			int32 Count = 0;
-			ForEachObjectWithOuter(Entity, [&Count](UObject* Object)
-			{
-				if (Object->IsA<UPackedMesh>())
-				{
-					++Count;
-				}
-			}, EGetObjectsFlags::IncludeNestedObjects);
-			return Count;
-		}
-
-		/**
-		 * An inlined packed mesh is a subobject of its entity, not an asset, so the wrapper carries no soft path for it: the
-		 * path would name a subobject of the entity's own package, which generic asset walks either ensure on
-		 * (verse::Assets::CollectReferencedAssets, feeding Entity Streaming) or report as a self-dependency. The component
-		 * still resolves the packed mesh through the wrapper's hard reference, which is where its render and physics states
-		 * get it from.
-		 */
-		void TestResolvesWithoutASoftPath(verse::mesh_component* MeshComponent, const UPackedMesh* PackedMesh)
-		{
-			verse::packed_mesh* Wrapper = Cast<verse::packed_mesh>(MeshComponent->Mesh.Get().Get());
-			if (!TestNotNull(TEXT("packed_mesh wrapper"), Wrapper))
-			{
-				return;
-			}
-			TestTrue(TEXT("Wrapper holds the inlined packed mesh"), Wrapper->GetInlinedPackedMesh() == PackedMesh);
-			TestTrue(TEXT("Mesh component resolves the inlined packed mesh"), MeshComponent->GetUEAsset() == PackedMesh);
-			TestTrue(TEXT("Wrapper records no asset path"), Wrapper->GetSoftObjectPath().IsNull());
-			TestTrue(TEXT("Wrapper soft pointer is null"), Wrapper->GetSoftObjectPtr().IsNull());
-
-			// CollectReferencedAssets only adds a wrapper whose soft path is non-null; an inlined packed mesh's null path
-			// means it is never considered in the first place, so the walk collects nothing rather than filtering it out.
-			TArray<TObjectPtr<UVerseAssetPtr>> ReferencedAssets;
-			verse::Assets::CollectReferencedAssets(MeshComponent, ReferencedAssets);
-			TestEqual(TEXT("The inlined packed mesh's wrapper is never collected"), ReferencedAssets.Num(), 0);
-
-			// Reading the null path above must not drop the cached inlined packed mesh, which no path resolves to.
-			TestTrue(TEXT("Wrapper keeps the inlined packed mesh cached after its path is read"), Wrapper->Get(false) == PackedMesh);
 		}
 
 		/** Sweeps a 10 cm sphere straight down through the origin against Channel; unlike the shared SweepDownAt, the channel is not fixed to ECC_WorldStatic. */
@@ -307,130 +238,6 @@ namespace FPackedMeshPersistenceTests
 			}
 		});
 
-		It("KeepsAnInlinedPackedMeshAcrossAMapSaveAndReload", [this]()
-		{
-			verse::entity* PackedMeshEntity = MakeInlinedPackedMeshEntity(3);
-			if (!TestNotNull(TEXT("Packed mesh entity with an inlined packed mesh"), PackedMeshEntity))
-			{
-				return;
-			}
-			TestEqual(TEXT("Authored packed mesh entity owns one packed mesh"), CountInlinedPackedMeshes(PackedMeshEntity), 1);
-			verse::mesh_component* MeshComponent = PackedMeshEntity->GetComponentByType<verse::mesh_component>();
-			if (!TestNotNull(TEXT("Authored mesh component"), MeshComponent))
-			{
-				return;
-			}
-			TestResolvesWithoutASoftPath(MeshComponent, Cast<UPackedMesh>(MeshComponent->GetUEAsset()));
-
-			if (!TestTrue(TEXT("Map saved"), SaveWorld()))
-			{
-				return;
-			}
-			const ALevelEntity* LevelEntityActor = ALevelEntity::GetLevelEntityActor(PackedMeshEntity->GetParentNative());
-			TestFalse(TEXT("Level entity actor holding a persistent entity is saved with the map"), LevelEntityActor == nullptr || LevelEntityActor->HasAnyFlags(RF_Transient));
-			if (!TestTrue(TEXT("Authored world unloaded"), UnloadAuthoredWorld()))
-			{
-				return;
-			}
-
-			ReloadedPackage = LoadPackage(nullptr, *Filename, LOAD_None);
-			if (!TestNotNull(TEXT("Map reloaded"), ReloadedPackage))
-			{
-				return;
-			}
-			UWorld* ReloadedWorld = UWorld::FindWorldInPackage(ReloadedPackage);
-			if (!TestNotNull(TEXT("Reloaded world"), ReloadedWorld))
-			{
-				return;
-			}
-			const ULevel* ReloadedLevel = ReloadedWorld->PersistentLevel;
-			ALevelEntity* ReloadedLevelEntityActor = ALevelEntity::GetLevelEntityActor(ReloadedLevel);
-			if (!TestNotNull(TEXT("Reloaded level entity actor"), ReloadedLevelEntityActor))
-			{
-				return;
-			}
-			verse::entity* ReloadedEntity = FindPackedMeshEntity(ReloadedLevelEntityActor->GetLevelEntity());
-			if (!TestNotNull(TEXT("Reloaded packed mesh entity"), ReloadedEntity))
-			{
-				return;
-			}
-
-			// Nothing has resolved the wrapper yet, so only its serialized hard reference can keep the packed mesh alive here.
-			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
-
-			TestEqual(TEXT("Reloaded packed mesh entity still owns its inlined packed mesh"), CountInlinedPackedMeshes(ReloadedEntity), 1);
-
-			verse::mesh_component* ReloadedMeshComponent = ReloadedEntity->GetComponentByType<verse::mesh_component>();
-			if (!TestNotNull(TEXT("Reloaded mesh component"), ReloadedMeshComponent))
-			{
-				return;
-			}
-			UPackedMesh* ReloadedPackedMesh = Cast<UPackedMesh>(ReloadedMeshComponent->GetUEAsset());
-			if (!TestNotNull(TEXT("Reloaded mesh component resolves its packed mesh"), ReloadedPackedMesh))
-			{
-				return;
-			}
-			TestTrue(TEXT("Resolved packed mesh is the one inlined in the reloaded packed mesh entity"), ReloadedPackedMesh->IsIn(ReloadedEntity));
-			TestEqual(TEXT("Resolved packed mesh kept its instances"), ReloadedPackedMesh->GetNumInstances(), 3);
-			TestResolvesWithoutASoftPath(ReloadedMeshComponent, ReloadedPackedMesh);
-		});
-
-		It("KeepsResolvingAnInlinedPackedMeshWhoseEntityWasRenamedBeforeTheSave", [this]()
-		{
-			verse::entity* PackedMeshEntity = MakeInlinedPackedMeshEntity(3);
-			if (!TestNotNull(TEXT("Packed mesh entity with an inlined packed mesh"), PackedMeshEntity))
-			{
-				return;
-			}
-			// A paste renames the entity tree after the wrapper was bound, which moves the inlined packed mesh with it.
-			if (!TestTrue(TEXT("Packed mesh entity renamed"), PackedMeshEntity->Rename(TEXT("PackedMeshEntityRenamed"), nullptr, REN_DontCreateRedirectors | REN_NonTransactional)))
-			{
-				return;
-			}
-
-			if (!TestTrue(TEXT("Map saved"), SaveWorld()))
-			{
-				return;
-			}
-			if (!TestTrue(TEXT("Authored world unloaded"), UnloadAuthoredWorld()))
-			{
-				return;
-			}
-
-			ReloadedPackage = LoadPackage(nullptr, *Filename, LOAD_None);
-			if (!TestNotNull(TEXT("Map reloaded"), ReloadedPackage))
-			{
-				return;
-			}
-			UWorld* ReloadedWorld = UWorld::FindWorldInPackage(ReloadedPackage);
-			if (!TestNotNull(TEXT("Reloaded world"), ReloadedWorld))
-			{
-				return;
-			}
-			ALevelEntity* ReloadedLevelEntityActor = ALevelEntity::GetLevelEntityActor(ReloadedWorld->PersistentLevel);
-			if (!TestNotNull(TEXT("Reloaded level entity actor"), ReloadedLevelEntityActor))
-			{
-				return;
-			}
-			verse::entity* ReloadedEntity = FindPackedMeshEntity(ReloadedLevelEntityActor->GetLevelEntity());
-			if (!TestNotNull(TEXT("Reloaded packed mesh entity"), ReloadedEntity))
-			{
-				return;
-			}
-			verse::mesh_component* ReloadedMeshComponent = ReloadedEntity->GetComponentByType<verse::mesh_component>();
-			if (!TestNotNull(TEXT("Reloaded mesh component"), ReloadedMeshComponent))
-			{
-				return;
-			}
-			UPackedMesh* ReloadedPackedMesh = Cast<UPackedMesh>(ReloadedMeshComponent->GetUEAsset());
-			if (!TestNotNull(TEXT("Reloaded mesh component resolves its packed mesh"), ReloadedPackedMesh))
-			{
-				return;
-			}
-			TestTrue(TEXT("Resolved packed mesh is the one inlined in the renamed packed mesh entity"), ReloadedPackedMesh->IsIn(ReloadedEntity));
-			TestResolvesWithoutASoftPath(ReloadedMeshComponent, ReloadedPackedMesh);
-		});
-
 		It("KeepsTheAssetPathOfAStandalonePackedMeshAcrossAMapSaveAndReload", [this]()
 		{
 			UPackedMesh* PackedMesh = MakeStandalonePackedMesh();
@@ -493,176 +300,10 @@ namespace FPackedMeshPersistenceTests
 			TestEqual(TEXT("Reloaded wrapper records the standalone asset path"), ReloadedWrapper->GetSoftObjectPath().ToString(), PackedMesh->GetPathName());
 			TestTrue(TEXT("Reloaded mesh component resolves the standalone packed mesh"), ReloadedMeshComponent->GetUEAsset() == PackedMesh);
 
-			// Unlike an inlined packed mesh, a standalone one is an external dependency that streaming must preload.
+			// A standalone packed mesh is an external dependency that streaming must preload.
 			TArray<TObjectPtr<UVerseAssetPtr>> ReferencedAssets;
 			verse::Assets::CollectReferencedAssets(ReloadedMeshComponent, ReferencedAssets);
 			TestTrue(TEXT("The standalone packed mesh is reported as a referenced asset"), ReferencedAssets.Contains(ReloadedWrapper));
-		});
-
-		It("DropsAStandaloneAssetPathWhenAnInlinedPackedMeshIsSetAndKeepsItDroppedWhenCleared", [this]()
-		{
-			UPackedMesh* StandalonePackedMesh = MakeStandalonePackedMesh();
-			verse::entity* PackedMeshEntity = ConstructPackedMeshEntity();
-			UPackedMesh* InlinedPackedMesh = UE::PackedMeshTests::BuildPackedMesh(PackedMeshEntity, CubeMesh, { FTransform::Identity });
-			if (!TestNotNull(TEXT("Standalone packed mesh"), StandalonePackedMesh) || !TestNotNull(TEXT("Inlined packed mesh"), InlinedPackedMesh))
-			{
-				return;
-			}
-			verse::mesh_component* MeshComponent = NewObject<verse::mesh_component>(PackedMeshEntity, NAME_None, RF_Transactional);
-			verse::packed_mesh* Wrapper = NewObject<verse::packed_mesh>(MeshComponent, NAME_None, RF_Transactional);
-			Wrapper->SetAssetPath(StandalonePackedMesh->GetPathName());
-			MeshComponent->Mesh.Init(Wrapper, MeshComponent);
-			if (!TestTrue(TEXT("Mesh component resolves the standalone packed mesh first"), MeshComponent->GetUEAsset() == StandalonePackedMesh))
-			{
-				return;
-			}
-
-			Wrapper->SetInlinedPackedMesh(InlinedPackedMesh);
-			TestResolvesWithoutASoftPath(MeshComponent, InlinedPackedMesh);
-
-			// Clearing the inlined packed mesh must not bring any path back.
-			Wrapper->SetInlinedPackedMesh(nullptr);
-			TestNull(TEXT("A cleared wrapper resolves nothing"), MeshComponent->GetUEAsset());
-			TestTrue(TEXT("A cleared wrapper records no asset path"), Wrapper->GetSoftObjectPath().IsNull());
-		});
-
-		It("ClearsARecordedPathOnAnInlinedWrapperOnLoad", [this]()
-		{
-			// SetAssetPath after SetInlinedPackedMesh puts the wrapper into a state SetInlinedPackedMesh itself never produces
-			// on its own: an inlined packed mesh and a recorded path at once. PostLoad must heal that back to a path-free
-			// wrapper, so an inlined packed mesh is always resolved through InlinedPackedMesh alone.
-			UPackedMesh* StandalonePackedMesh = MakeStandalonePackedMesh();
-			verse::entity* PackedMeshEntity = ConstructPackedMeshEntity();
-			UPackedMesh* InlinedPackedMesh = UE::PackedMeshTests::BuildPackedMesh(PackedMeshEntity, CubeMesh, { FTransform::Identity });
-			if (!TestNotNull(TEXT("Standalone packed mesh"), StandalonePackedMesh) || !TestNotNull(TEXT("Inlined packed mesh"), InlinedPackedMesh))
-			{
-				return;
-			}
-			verse::mesh_component* MeshComponent = NewObject<verse::mesh_component>(PackedMeshEntity, NAME_None, RF_Transactional);
-			verse::packed_mesh* Wrapper = NewObject<verse::packed_mesh>(MeshComponent, NAME_None, RF_Transactional);
-			Wrapper->SetInlinedPackedMesh(InlinedPackedMesh);
-			Wrapper->SetAssetPath(StandalonePackedMesh->GetPathName());
-			if (!TestFalse(TEXT("Stale path recorded before PostLoad"), Wrapper->GetSoftObjectPath().IsNull()))
-			{
-				return;
-			}
-
-			Wrapper->PostLoad();
-			TestTrue(TEXT("PostLoad clears the stale path"), Wrapper->GetSoftObjectPath().IsNull());
-			TestTrue(TEXT("Inlined packed mesh survives PostLoad"), Wrapper->GetInlinedPackedMesh() == InlinedPackedMesh);
-			MeshComponent->Mesh.Init(Wrapper, MeshComponent);
-			TestTrue(TEXT("Mesh component resolves the inlined packed mesh after the heal"), MeshComponent->GetUEAsset() == InlinedPackedMesh);
-		});
-
-		It("DropsTheCachedInlinedPackedMeshWhenAStandaloneStateIsLoadedOverIt", [this]()
-		{
-			// Load, copies and undo write a serialized state into an existing wrapper, so a cached inlined packed mesh must not
-			// outlive the InlinedPackedMesh it was resolved from.
-			UPackedMesh* StandalonePackedMesh = MakeStandalonePackedMesh();
-			verse::entity* PackedMeshEntity = ConstructPackedMeshEntity();
-			UPackedMesh* InlinedPackedMesh = UE::PackedMeshTests::BuildPackedMesh(PackedMeshEntity, CubeMesh, { FTransform::Identity });
-			if (!TestNotNull(TEXT("Standalone packed mesh"), StandalonePackedMesh) || !TestNotNull(TEXT("Inlined packed mesh"), InlinedPackedMesh))
-			{
-				return;
-			}
-			verse::packed_mesh* StandaloneWrapper = NewObject<verse::packed_mesh>(GetTransientPackage(), NAME_None, RF_Transient);
-			StandaloneWrapper->SetAssetPath(StandalonePackedMesh->GetPathName());
-			// Copied as a load reads it: a persistent archive leaves the transient cached object behind, so the wrapper keeps its own
-			// cached inlined packed mesh through the copy and only the loaded state can drop it.
-			TArray<uint8> StandaloneState;
-			{
-				FObjectWriter Writer(StandaloneState);
-				Writer.SetIsPersistent(true);
-				StandaloneWrapper->Serialize(Writer);
-			}
-
-			verse::packed_mesh* Wrapper = NewObject<verse::packed_mesh>(PackedMeshEntity, NAME_None, RF_Transient);
-			Wrapper->SetInlinedPackedMesh(InlinedPackedMesh);
-			if (!TestTrue(TEXT("Wrapper caches the inlined packed mesh first"), Wrapper->Get(/*bLoadIfNotFound=*/false) == InlinedPackedMesh))
-			{
-				return;
-			}
-
-			{
-				FObjectReader Reader(StandaloneState);
-				Reader.SetIsPersistent(true);
-				Wrapper->Serialize(Reader);
-			}
-			TestNull(TEXT("The loaded state holds no inlined packed mesh"), Wrapper->GetInlinedPackedMesh());
-			TestTrue(TEXT("The loaded state records the standalone path"), Wrapper->GetSoftObjectPath() == FSoftObjectPath(StandalonePackedMesh));
-			TestTrue(TEXT("The previous inlined packed mesh is no longer cached"), Wrapper->Get(/*bLoadIfNotFound=*/false) != InlinedPackedMesh);
-			TestTrue(TEXT("The wrapper resolves the standalone packed mesh"), Wrapper->Get(/*bLoadIfNotFound=*/true) == StandalonePackedMesh);
-		});
-
-		It("DropsACachedStandalonePackedMeshWhenAnInlinedStateIsLoadedOverIt", [this]()
-		{
-			// An inlined packed mesh is resolved through InlinedPackedMesh alone, so a cached standalone packed mesh must not
-			// outlive a load of an inlined state, even one that still records the standalone path until PostLoad clears it.
-			UPackedMesh* StandalonePackedMesh = MakeStandalonePackedMesh();
-			verse::entity* PackedMeshEntity = ConstructPackedMeshEntity();
-			UPackedMesh* InlinedPackedMesh = UE::PackedMeshTests::BuildPackedMesh(PackedMeshEntity, CubeMesh, { FTransform::Identity });
-			if (!TestNotNull(TEXT("Standalone packed mesh"), StandalonePackedMesh) || !TestNotNull(TEXT("Inlined packed mesh"), InlinedPackedMesh))
-			{
-				return;
-			}
-			verse::packed_mesh* InlinedWrapper = NewObject<verse::packed_mesh>(PackedMeshEntity, NAME_None, RF_Transient);
-			InlinedWrapper->SetInlinedPackedMesh(InlinedPackedMesh);
-			InlinedWrapper->SetAssetPath(StandalonePackedMesh->GetPathName());
-			// Copied as a load reads it, so the wrapper's own cached standalone packed mesh survives the copy and only the loaded state
-			// can drop it.
-			TArray<uint8> InlinedState;
-			{
-				FObjectWriter Writer(InlinedState);
-				Writer.SetIsPersistent(true);
-				InlinedWrapper->Serialize(Writer);
-			}
-
-			verse::packed_mesh* Wrapper = NewObject<verse::packed_mesh>(GetTransientPackage(), NAME_None, RF_Transient);
-			Wrapper->SetAssetPath(StandalonePackedMesh->GetPathName());
-			if (!TestTrue(TEXT("Wrapper caches the standalone packed mesh first"), Wrapper->Get(/*bLoadIfNotFound=*/true) == StandalonePackedMesh))
-			{
-				return;
-			}
-
-			{
-				FObjectReader Reader(InlinedState);
-				Reader.SetIsPersistent(true);
-				Wrapper->Serialize(Reader);
-			}
-			TestTrue(TEXT("The loaded state holds the inlined packed mesh"), Wrapper->GetInlinedPackedMesh() == InlinedPackedMesh);
-			TestTrue(TEXT("The standalone packed mesh is no longer cached"), Wrapper->Get(/*bLoadIfNotFound=*/false) != StandalonePackedMesh);
-			TestTrue(TEXT("The wrapper resolves the inlined packed mesh"), Wrapper->Get(/*bLoadIfNotFound=*/true) == InlinedPackedMesh);
-		});
-
-		// InlinedPackedMesh is carried by Serialize alone, not by property copy, so a wrapper created from an archetype starts
-		// without the packed mesh its archetype holds; nothing produces such a wrapper yet, and the warning marks the gap.
-		It("WarnsWhenAWrapperIsCreatedFromAnArchetypeHoldingAnInlinedPackedMesh", [this]()
-		{
-			verse::packed_mesh* Archetype = NewObject<verse::packed_mesh>(GetTransientPackage(), NAME_None, RF_Transient);
-			TArray<FTransform> Transforms;
-			Transforms.Add(FTransform::Identity);
-			UPackedMesh* PackedMesh = UE::PackedMeshTests::BuildPackedMesh(Archetype, CubeMesh, Transforms);
-			if (!TestNotNull(TEXT("Packed mesh built"), PackedMesh))
-			{
-				return;
-			}
-			Archetype->SetInlinedPackedMesh(PackedMesh);
-
-			verse::packed_mesh* Instance = NewObject<verse::packed_mesh>(GetTransientPackage(), NAME_None, RF_Transient);
-			FEditorCacheArchetypeManager::Get().CacheArchetype(Instance, Archetype);
-			ON_SCOPE_EXIT
-			{
-				FEditorCacheArchetypeManager::Get().ResetCacheArchetype(Instance);
-			};
-			if (!TestTrue(TEXT("The instance is built from the archetype"), Instance->GetArchetype() == Archetype))
-			{
-				return;
-			}
-			TestNull(TEXT("The instance does not carry its archetype's inlined packed mesh"), Instance->GetInlinedPackedMesh());
-
-			// The wrapper has nothing to load, which is where the missing packed mesh is noticed.
-			AddExpectedMessage(TEXT("archetype holds an inlined packed mesh"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
-			Instance->AsyncLoad();
 		});
 
 		It("DoesNotWarnForAWrapperCreatedFromItsClassDefaults", [this]()
@@ -677,69 +318,61 @@ namespace FPackedMeshPersistenceTests
 			TestEqual(TEXT("Loading a wrapper whose archetype is its class defaults does not warn"), Counter.GetCount(), 0);
 		});
 
-		It("CompletesAnAsyncLoadOfAnInlinedPackedMesh", [this]()
+		It("KeepsOwnerEntityAndAssetRegistryTagAcrossAnAssetSaveAndReload", [this]()
 		{
-			verse::entity* PackedMeshEntity = MakeInlinedPackedMeshEntity(1);
-			if (!TestNotNull(TEXT("Packed mesh entity with an inlined packed mesh"), PackedMeshEntity))
-			{
-				return;
-			}
-			verse::mesh_component* MeshComponent = PackedMeshEntity->GetComponentByType<verse::mesh_component>();
-			if (!TestNotNull(TEXT("Mesh component"), MeshComponent))
-			{
-				return;
-			}
-			verse::packed_mesh* Wrapper = Cast<verse::packed_mesh>(MeshComponent->Mesh.Get().Get());
-			if (!TestNotNull(TEXT("packed_mesh wrapper"), Wrapper))
-			{
-				return;
-			}
-			UPackedMesh* PackedMesh = Wrapper->GetInlinedPackedMesh();
+			const FString AssetPackageName = FString::Printf(TEXT("/Temp/PackedMeshPersistence/OwnerAsset_%s"), *FGuid::NewGuid().ToString());
+			AssetFilename = FPackageName::LongPackageNameToFilename(AssetPackageName, TEXT(".uasset"));
+			IFileManager::Get().Delete(*AssetFilename, false, true, true);
 
-			// The completion delegate normally lands a frame later even for an asset already in memory; running it
-			// inline here lets WaitUntilComplete cover the delegate too, not just the handle's own completion flag.
-			IConsoleVariable* DelayFramesCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("s.StreamableDelegateDelayFrames"));
-			const int32 OriginalDelayFrames = DelayFramesCVar ? DelayFramesCVar->GetInt() : 0;
-			const EConsoleVariableFlags OriginalDelayFramesSetBy = DelayFramesCVar ? static_cast<EConsoleVariableFlags>(DelayFramesCVar->GetFlags() & ECVF_SetByMask) : ECVF_SetByConstructor;
-			if (DelayFramesCVar)
-			{
-				DelayFramesCVar->Set(0, ECVF_SetByCode);
-			}
-			ON_SCOPE_EXIT
-			{
-				// Setting the previous value back would leave the variable at code priority, above any later ini or
-				// scalability value, for the rest of the session. Unsetting the code tier lets value and priority fall
-				// back through the variable's history instead; that tier holds a single value, so the one it had before
-				// is put back.
-				if (DelayFramesCVar)
-				{
-					DelayFramesCVar->Unset(ECVF_SetByCode);
-					if (OriginalDelayFramesSetBy == ECVF_SetByCode)
-					{
-						DelayFramesCVar->Set(OriginalDelayFrames, ECVF_SetByCode);
-					}
-				}
-			};
+			AssetPackage = CreatePackage(*AssetPackageName);
+			AssetPackage->MarkAsFullyLoaded();
 
-			// Counted through a shared counter rather than a stack variable: if a higher-priority tier keeps the cvar
-			// above 0, the delegate fires on a later frame, after this lambda and its stack have already returned.
-			const TSharedRef<int32> DelegateCallCount = MakeShared<int32>(0);
-			const TSharedPtr<FStreamableHandle> Handle = Wrapper->AsyncLoad(FStreamableDelegate::CreateLambda([DelegateCallCount]()
+			FPackedMeshBuildInput Input;
+			FPackedMeshBuildInput::FInstance& Instance = Input.Instances.AddDefaulted_GetRef();
+			Instance.Mesh = CubeMesh;
+			Instance.Transform = FTransform::Identity;
+			UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, AssetPackage, TEXT("OwnerAsset"));
+			if (!TestNotNull(TEXT("Packed mesh built"), PackedMesh))
 			{
-				++*DelegateCallCount;
-			}));
-			if (TestTrue(TEXT("Async load returns a handle"), Handle.IsValid()))
-			{
-				// Bounded, so a load that never completes fails the test instead of stalling the whole run.
-				const EAsyncPackageState::Type WaitResult = Handle->WaitUntilComplete(10.0f);
-				if (!TestTrue(TEXT("Async load completed within 10 seconds"), WaitResult == EAsyncPackageState::Complete && Handle->HasLoadCompleted()))
-				{
-					return;
-				}
-				TestTrue(TEXT("Async load loaded the inlined packed mesh"), Handle->GetLoadedAsset() == PackedMesh);
-				TestTrue(TEXT("Wrapper resolved the inlined packed mesh"), Wrapper->Get(/*bLoadIfNotFound=*/false) == PackedMesh);
-				TestEqual(TEXT("Completion delegate fired exactly once"), *DelegateCallCount, 1);
+				return;
 			}
+			const FSoftObjectPath ExpectedOwner(TEXT("/Game/Maps/TestMap.TestMap:PersistentLevel.LevelEntity.MyPackedEntity"));
+			PackedMesh->OwnerEntity = ExpectedOwner;
+
+			FSavePackageArgs SaveArgs;
+			SaveArgs.TopLevelFlags = RF_Standalone;
+			SaveArgs.bSlowTask = false;
+			SaveArgs.bWarnOfLongFilename = false;
+			IFileManager::Get().MakeDirectory(*FPaths::GetPath(AssetFilename), true);
+			if (!TestTrue(TEXT("Packed mesh asset saved"), UPackage::Save(AssetPackage, PackedMesh, *AssetFilename, SaveArgs).IsSuccessful()))
+			{
+				return;
+			}
+
+			FText UnloadError;
+			if (!TestTrue(TEXT("Packed mesh asset unloaded"), UPackageTools::UnloadPackages({ AssetPackage }, UnloadError, /*bUnloadDirtyPackages*/ true)))
+			{
+				return;
+			}
+			AssetPackage = nullptr;
+
+			AssetPackage = LoadPackage(nullptr, *AssetFilename, LOAD_None);
+			if (!TestNotNull(TEXT("Packed mesh asset reloaded"), AssetPackage))
+			{
+				return;
+			}
+			UPackedMesh* ReloadedPackedMesh = FindObject<UPackedMesh>(AssetPackage, TEXT("OwnerAsset"));
+			if (!TestNotNull(TEXT("Reloaded packed mesh found"), ReloadedPackedMesh))
+			{
+				return;
+			}
+			TestTrue(TEXT("Reloaded packed mesh reports IsEntityOwned"), ReloadedPackedMesh->IsEntityOwned());
+			TestEqual(TEXT("OwnerEntity survives save and reload"), ReloadedPackedMesh->OwnerEntity, ExpectedOwner);
+
+			const FAssetData AssetData(ReloadedPackedMesh);
+			FString OwnerTagValue;
+			TestTrue(TEXT("OwnerEntity AssetRegistry tag is emitted"), AssetData.GetTagValue(UPackedMesh::OwnerEntityTagName, OwnerTagValue));
+			TestEqual(TEXT("OwnerEntity tag matches OwnerEntity path"), OwnerTagValue, ExpectedOwner.ToString());
 		});
 
 		It("KeepsABatchsPawnIgnoringCollisionResponseAcrossAnAssetSaveAndReload", [this]()

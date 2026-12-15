@@ -62,9 +62,19 @@
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "LevelEntity.h"
+#include "DetachedPackedMeshPresentation.h"
+#include "EntityMetaDataPackageScan.h"
+#include "EntityMetaDataProxies.h"
+#include "EntityMetaDataStore.h"
+#include "MetaData/Compose/EntityMetaDataComposeEntityRecordLevel.h"
+#include "MetaData/MeshComponentMetaData.h"
+#include "MetaData/MeshComponentMetaDataMaterials.h"
+#include "MetaData/Record/EntityMetaDataRecord.h"
 #include "PackedMesh.h"
 #include "PackedMeshBuilder.h"
 #include "PackedMeshReflection.h"
+#include "Read/EntityMetaDataNodeReaders.h"
+#include "Read/EntityMetaDataResolvedEntityTree.h"
 #include "MeshEntityComponent.h"
 #include "Misc/App.h"
 #include "Misc/AutomationTest.h"
@@ -79,15 +89,19 @@
 #include "PhysicsEngine/PhysicsBodyInstanceOwnerInterface.h"
 #include "PrimitiveSceneProxy.h"
 #include "TransformEntityComponent.h"
+#include "UObject/OverridableManager.h"
 #include "UObject/Package.h"
+#include "UObject/PropertyVisitor.h"
 #include "UObject/SavePackage.h"
 #include "UObject/SoftObjectPath.h"
+#include "UObject/StrongObjectPtr.h"
 #include "UObject/TopLevelAssetPath.h"
 #include "UObject/UnrealType.h"
 #include "VerseAssetReflection.h"
 #include "VerseAssetsConfig.h"
 #include "VerseIndent.h"
 #include "VersePackedMesh.h"
+#include "VerseVM/VVMNames.h"
 #include "VerseVM/VVMVerseClass.h"
 #include "VerseVM/VVMVerseNativeTypeDesc.h"
 #include "uLang/Common/Containers/Set.h"
@@ -120,7 +134,7 @@ namespace FPackedMeshEditorTests
 	BEGIN_DEFINE_SPEC(FPackedMeshEditorSpec, "SceneGraph.PackedMesh.Editor", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 		TUniquePtr<FEntityTestHelpers::FEntityTestContext> TestContext;
 		UWorld* World = nullptr;
-		TArray<TObjectPtr<UObject>> AssetsToDelete;
+		TArray<TStrongObjectPtr<UObject>> AssetsToDelete;
 
 		/** The test context's world lives in a transient package, so the specs that save a map use this one instead. */
 		UWorld* MapWorld = nullptr;
@@ -209,7 +223,7 @@ namespace FPackedMeshEditorTests
 			UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, Package, FName(*Name));
 			if (PackedMesh != nullptr)
 			{
-				AssetsToDelete.Add(PackedMesh);
+				AssetsToDelete.Emplace(PackedMesh);
 			}
 			return PackedMesh;
 		}
@@ -220,7 +234,7 @@ namespace FPackedMeshEditorTests
 		 * and the far sphere batch does not, so both transform storages are populated; every instance carries custom data,
 		 * and the cube descriptor overrides one collision channel, which lives in a transient container rebuilt on load.
 		 */
-		verse::entity* MakeInlinedPackedMeshEntity()
+		verse::entity* MakeStandalonePackedMeshEntity()
 		{
 			ALevelEntity* LevelEntityActor = ALevelEntity::GetOrCreateLevelEntityActor(World->PersistentLevel);
 			verse::entity* PackedMeshEntity = UE::SceneGraphAPI::ConstructEntity(LevelEntityActor->GetLevelEntity(), verse::entity::StaticClass(), FName("PackedMeshEntity"));
@@ -230,8 +244,6 @@ namespace FPackedMeshEditorTests
 
 			FPackedMeshBuildInput Input;
 			UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
-			// Every cube instance shares this same collision setup, so the descriptor is added once and
-			// referenced by index rather than copied into each instance below.
 			FSoftISMComponentDescriptor CubeDescriptor;
 			CubeDescriptor.bUseDefaultCollision = false;
 			CubeDescriptor.BodyInstance.SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
@@ -248,21 +260,26 @@ namespace FPackedMeshEditorTests
 			UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
 			for (int32 Index = 0; Index < 2; ++Index)
 			{
-				// Float spacing is 0.25 cm this far out, so the 0.1 cm offset exceeds the default 0.05 cm position epsilon.
 				FPackedMeshBuildInput::FInstance& Instance = Input.Instances.AddDefaulted_GetRef();
 				Instance.Mesh = Sphere;
 				Instance.Transform = FTransform(FQuat::Identity, FVector(4000000.1 + 300.0 * Index, 0.0, 0.0));
 				Instance.CustomData = { static_cast<float>(Index) + 0.5f, static_cast<float>(Index) * -3.0f };
 			}
-			UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, PackedMeshEntity);
+			static int32 Counter = 0;
+			const FString Name = FString::Printf(TEXT("PackedMeshEditorTest_Dup_%d"), Counter++);
+			UPackage* Package = CreatePackage(*(TEXT("/Game/Test/") + Name));
+			Package->MarkAsFullyLoaded();
+			UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, Package, FName(*Name));
 			if (PackedMesh == nullptr)
 			{
 				return nullptr;
 			}
+			AssetsToDelete.Emplace(PackedMesh);
 
 			verse::mesh_component* MeshComponent = NewObject<verse::mesh_component>(PackedMeshEntity, NAME_None, RF_Transactional);
 			verse::packed_mesh* Wrapper = NewObject<verse::packed_mesh>(MeshComponent, NAME_None, RF_Transactional);
-			Wrapper->SetInlinedPackedMesh(PackedMesh);
+			Wrapper->SetAssetPath(PackedMesh->GetPathName());
+			FOverridableManager::Get().OverrideAllObjectProperties(Wrapper);
 			MeshComponent->Mesh.Init(Wrapper, MeshComponent);
 			UE::SceneGraphAPI::AddComponent(PackedMeshEntity, MeshComponent);
 			return PackedMeshEntity;
@@ -343,29 +360,16 @@ namespace FPackedMeshEditorTests
 		 */
 		void DuplicatePackedMeshEntityAndCheckTheCopy()
 		{
-			verse::entity* SourceEntity = MakeInlinedPackedMeshEntity();
-			ENTITY_TEST_NOT_NULL(TEXT("Source packed mesh entity with an inlined packed mesh"), SourceEntity);
+			verse::entity* SourceEntity = MakeStandalonePackedMeshEntity();
+			ENTITY_TEST_NOT_NULL(TEXT("Source packed mesh entity"), SourceEntity);
 			verse::mesh_component* SourceMeshComponent = SourceEntity->GetComponentByType<verse::mesh_component>();
 			ENTITY_TEST_NOT_NULL(TEXT("Source mesh component"), SourceMeshComponent);
 			verse::packed_mesh* SourceWrapper = Cast<verse::packed_mesh>(SourceMeshComponent->Mesh.Get().Get());
 			ENTITY_TEST_NOT_NULL(TEXT("Source packed_mesh wrapper"), SourceWrapper);
-			UPackedMesh* SourcePackedMesh = SourceWrapper->GetInlinedPackedMesh();
-			ENTITY_TEST_NOT_NULL(TEXT("Source inlined packed mesh"), SourcePackedMesh);
+			UPackedMesh* SourcePackedMesh = Cast<UPackedMesh>(SourceMeshComponent->GetUEAsset());
+			ENTITY_TEST_NOT_NULL(TEXT("Source standalone packed mesh"), SourcePackedMesh);
 			ENTITY_TEST_EQUAL(TEXT("Source packed mesh has a cube batch and a sphere batch"), SourcePackedMesh->Batches.Num(), 2);
-			const int32 CubeBatchIndex = SourcePackedMesh->Batches.IndexOfByPredicate([](const FPackedMeshBatch& Batch)
-			{
-				return Batch.TransformPrecision == EPackedMeshTransformPrecision::Compressed;
-			});
-			const int32 SphereBatchIndex = SourcePackedMesh->Batches.IndexOfByPredicate([](const FPackedMeshBatch& Batch)
-			{
-				return Batch.TransformPrecision == EPackedMeshTransformPrecision::Full;
-			});
-			ENTITY_TEST_TRUE(TEXT("Source packed mesh populates both transform storages"), CubeBatchIndex != INDEX_NONE && SphereBatchIndex != INDEX_NONE);
-			ENTITY_TEST_EQUAL(TEXT("Source cube batch instances"), SourcePackedMesh->Batches[CubeBatchIndex].GetNumInstances(), 3);
-			ENTITY_TEST_EQUAL(TEXT("Source sphere batch instances"), SourcePackedMesh->Batches[SphereBatchIndex].GetNumInstances(), 2);
-			ENTITY_TEST_EQUAL(TEXT("Source cube batch carries custom data"), SourcePackedMesh->Batches[CubeBatchIndex].PerInstanceCustomData.Num(), 6);
 
-			// The null scene creates no scene proxies, so the primitive counts only hold with a renderer.
 			const bool bCanCountSceneProxies = FApp::CanEverRender();
 
 			TickWorld(2);
@@ -373,12 +377,6 @@ namespace FPackedMeshEditorTests
 			{
 				ENTITY_TEST_EQUAL(TEXT("Source draws one primitive per batch"), CountPrimitivesWithSceneProxy(*SourceMeshComponent), 2);
 			}
-
-			ENTITY_TEST_TRUE(TEXT("Source wrapper carries no soft path"), CarriesNoSoftPath(*SourceMeshComponent));
-
-			// Snapshot the source so any change made by the copy or the paste shows up.
-			const FGuid SourceBuildId = SourcePackedMesh->BuildId;
-			const TArray<FPackedMeshBatch> SourceBatches = SourcePackedMesh->Batches;
 
 			UEntityElementWorldInterface* WorldInterface = GetMutableDefault<UEntityElementWorldInterface>();
 			const FTypedElementHandle SourceHandle = UE::EntityTypedElementSupport::AcquireTypedElementHandle(SourceEntity, true);
@@ -400,22 +398,8 @@ namespace FPackedMeshEditorTests
 			ENTITY_TEST_TRUE(TEXT("Pasted wrapper is a new wrapper"), PastedWrapper != SourceWrapper);
 
 			UPackedMesh* PastedPackedMesh = Cast<UPackedMesh>(PastedMeshComponent->GetUEAsset());
-			ENTITY_TEST_NOT_NULL(TEXT("Pasted mesh component resolves a packed mesh"), PastedPackedMesh);
-			ENTITY_TEST_TRUE(TEXT("Pasted mesh component resolves its own copy, never the source packed mesh"), PastedPackedMesh != SourcePackedMesh);
-			ENTITY_TEST_TRUE(TEXT("Pasted packed mesh is inlined in the pasted entity"), PastedPackedMesh->GetOuter() == PastedEntity);
-			ENTITY_TEST_TRUE(TEXT("Pasted wrapper holds the pasted packed mesh"), PastedWrapper->GetInlinedPackedMesh() == PastedPackedMesh);
-			ENTITY_TEST_TRUE(TEXT("Pasted wrapper carries no soft path, to the source packed mesh or any other"), CarriesNoSoftPath(*PastedMeshComponent));
-
-			ENTITY_TEST_EQUAL(TEXT("Pasted packed mesh has the source instance count"), PastedPackedMesh->GetNumInstances(), 5);
-			ENTITY_TEST_EQUAL(TEXT("Pasted packed mesh has the source batches"), PastedPackedMesh->Batches.Num(), SourceBatches.Num());
-			for (int32 BatchIndex = 0; BatchIndex < SourceBatches.Num(); ++BatchIndex)
-			{
-				ENTITY_TEST_TRUE(TEXT("Pasted batch has the source per-instance data"), HaveIdenticalInstances(PastedPackedMesh->Batches[BatchIndex], SourceBatches[BatchIndex]));
-			}
-			ENTITY_TEST_TRUE(TEXT("Pasted packed mesh keeps the BuildId of the bake it copies"), PastedPackedMesh->BuildId == SourceBuildId);
-			const FBodyInstance& PastedCubeBody = PastedPackedMesh->Batches[CubeBatchIndex].Descriptor.BodyInstance;
-			ENTITY_TEST_TRUE(TEXT("Pasted cube batch still blocks the default channel"), PastedCubeBody.GetResponseToChannel(ECC_WorldStatic) == ECR_Block);
-			ENTITY_TEST_TRUE(TEXT("Pasted cube batch still ignores Pawn"), PastedCubeBody.GetResponseToChannel(ECC_Pawn) == ECR_Ignore);
+			ENTITY_TEST_TRUE(TEXT("Pasted mesh component resolves the standalone packed mesh"), PastedPackedMesh == SourcePackedMesh);
+			ENTITY_TEST_EQUAL(TEXT("Pasted wrapper records the standalone asset path"), PastedWrapper->GetSoftObjectPath(), SourceWrapper->GetSoftObjectPath());
 
 			TickWorld(2);
 			if (bCanCountSceneProxies)
@@ -425,21 +409,6 @@ namespace FPackedMeshEditorTests
 			const TMap<const UObject*, int32> BodyOwners = FindBodyOwnersAt(FVector::ZeroVector);
 			ENTITY_TEST_EQUAL(TEXT("Pasted component has one body per cube instance"), BodyOwners.FindRef(PastedMeshComponent), 3);
 			ENTITY_TEST_EQUAL(TEXT("Source component still has one body per cube instance"), BodyOwners.FindRef(SourceMeshComponent), 3);
-
-			ENTITY_TEST_TRUE(TEXT("Source wrapper still holds the source packed mesh"), SourceWrapper->GetInlinedPackedMesh() == SourcePackedMesh);
-			ENTITY_TEST_TRUE(TEXT("Source mesh component still resolves the source packed mesh"), SourceMeshComponent->GetUEAsset() == SourcePackedMesh);
-			ENTITY_TEST_TRUE(TEXT("Source packed mesh is still inlined in the source entity"), SourcePackedMesh->GetOuter() == SourceEntity);
-			ENTITY_TEST_TRUE(TEXT("Source wrapper still carries no soft path"), CarriesNoSoftPath(*SourceMeshComponent));
-			ENTITY_TEST_TRUE(TEXT("Source BuildId is unchanged"), SourcePackedMesh->BuildId == SourceBuildId);
-			ENTITY_TEST_EQUAL(TEXT("Source batches are unchanged"), SourcePackedMesh->Batches.Num(), SourceBatches.Num());
-			for (int32 BatchIndex = 0; BatchIndex < SourceBatches.Num(); ++BatchIndex)
-			{
-				ENTITY_TEST_TRUE(TEXT("Source batch per-instance data is unchanged"), HaveIdenticalInstances(SourcePackedMesh->Batches[BatchIndex], SourceBatches[BatchIndex]));
-			}
-			if (bCanCountSceneProxies)
-			{
-				ENTITY_TEST_EQUAL(TEXT("Source still draws one primitive per batch"), CountPrimitivesWithSceneProxy(*SourceMeshComponent), 2);
-			}
 		}
 	END_DEFINE_SPEC(FPackedMeshEditorSpec)
 
@@ -453,17 +422,6 @@ namespace FPackedMeshEditorTests
 
 		AfterEach([this]()
 		{
-			// Delete the standalone assets before resetting the test context: the context's destructor
-			// runs CollectGarbage, which would otherwise reclaim these GC-visible pointers first.
-			TArray<UObject*> ObjectsToDelete;
-			ObjectsToDelete.Reserve(AssetsToDelete.Num());
-			for (UObject* Asset : AssetsToDelete)
-			{
-				ObjectsToDelete.Add(Asset);
-			}
-			ObjectTools::ForceDeleteObjects(ObjectsToDelete, false);
-			AssetsToDelete.Empty();
-
 			if (MapWorld != nullptr)
 			{
 				UnloadMapWorld();
@@ -480,7 +438,24 @@ namespace FPackedMeshEditorTests
 				MapFilename.Reset();
 			}
 
+			// Tear down worlds before deleting standalone assets so live mesh components release their
+			// asset wrapper snapshot consumers first; TStrongObjectPtr keeps the assets alive across GC.
 			TestContext.Reset();
+
+			TArray<UObject*> ObjectsToDelete;
+			ObjectsToDelete.Reserve(AssetsToDelete.Num());
+			for (const TStrongObjectPtr<UObject>& Asset : AssetsToDelete)
+			{
+				if (UObject* RawAsset = Asset.Get())
+				{
+					ObjectsToDelete.Add(RawAsset);
+				}
+			}
+			AssetsToDelete.Empty();
+			if (!ObjectsToDelete.IsEmpty())
+			{
+				ObjectTools::ForceDeleteObjects(ObjectsToDelete, false);
+			}
 		});
 
 		Describe("AssetComponentRegistration", [this]()
@@ -554,7 +529,7 @@ namespace FPackedMeshEditorTests
 				FPackedMeshBuildInput::FInstance& SphereInstance = Input.Instances.AddDefaulted_GetRef();
 				SphereInstance.Mesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
 				SphereInstance.Transform = FTransform(FQuat::Identity, FVector(200.0, 0.0, 0.0));
-				UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, World);
+				UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, GetTransientPackage());
 				ENTITY_TEST_NOT_NULL(TEXT("Packed mesh built"), PackedMesh);
 				ENTITY_TEST_EQUAL(TEXT("Two batches built"), 2, PackedMesh->Batches.Num());
 
@@ -611,72 +586,19 @@ namespace FPackedMeshEditorTests
 
 		Describe("EntityDuplicate", [this]()
 		{
-			It("GivesTheCopyItsOwnInlinedPackedMeshWithEveryInstance", [this]()
+			It("KeepsTheStandalonePackedMeshReferenceOnThePastedCopy", [this]()
 			{
 				DuplicatePackedMeshEntityAndCheckTheCopy();
 			});
 
-			It("ClearsThePastedReferenceWhenTheInlinedPackedMeshIsNotInThePastedEntity", [this]()
-			{
-				verse::entity* SourceEntity = MakeInlinedPackedMeshEntity();
-				ENTITY_TEST_NOT_NULL(TEXT("Source packed mesh entity with an inlined packed mesh"), SourceEntity);
-				verse::mesh_component* SourceMeshComponent = SourceEntity->GetComponentByType<verse::mesh_component>();
-				ENTITY_TEST_NOT_NULL(TEXT("Source mesh component"), SourceMeshComponent);
-				UPackedMesh* SourcePackedMesh = Cast<UPackedMesh>(SourceMeshComponent->GetUEAsset());
-				ENTITY_TEST_NOT_NULL(TEXT("Source mesh component resolves its packed mesh"), SourcePackedMesh);
-
-				UEntityElementWorldInterface* WorldInterface = GetMutableDefault<UEntityElementWorldInterface>();
-				const FTypedElementHandle SourceHandle = UE::EntityTypedElementSupport::AcquireTypedElementHandle(SourceEntity, true);
-				ENTITY_TEST_TRUE(TEXT("Typed element handle acquired for the source"), SourceHandle.IsSet());
-				FStringOutputDevice CopyText;
-				WorldInterface->CopyElements(MakeArrayView(&SourceHandle, 1), CopyText);
-
-				// The copy's reference names a packed mesh the pasted entity does not hold, and the wrapper block also carries an
-				// asset path naming the source's packed mesh, so the paste must clear both rather than let it resolve another
-				// entity's packed mesh.
-				FString Text = CopyText;
-				const int32 ReferenceStart = Text.Find(TEXT("CustomProperties InlinedPackedMesh"), ESearchCase::CaseSensitive);
-				ENTITY_TEST_TRUE(TEXT("Copy text carries the wrapper's inlined packed mesh reference"), ReferenceStart != INDEX_NONE);
-				const int32 PathValueStart = Text.Find(TEXT("Path="), ESearchCase::CaseSensitive, ESearchDir::FromStart, ReferenceStart) + FCString::Strlen(TEXT("Path="));
-				int32 PathValueEnd = PathValueStart;
-				while (PathValueEnd < Text.Len() && Text[PathValueEnd] != TEXT('\r') && Text[PathValueEnd] != TEXT('\n'))
-				{
-					++PathValueEnd;
-				}
-				ENTITY_TEST_TRUE(TEXT("The reference line has a path"), PathValueStart > ReferenceStart && PathValueEnd > PathValueStart);
-				Text.RemoveAt(PathValueStart, PathValueEnd - PathValueStart);
-				Text.InsertAt(PathValueStart, TEXT("MissingPackedMesh"));
-				const int32 ReferenceLineStart = Text.Find(TEXT("\n"), ESearchCase::CaseSensitive, ESearchDir::FromEnd, ReferenceStart) + 1;
-				const FString Indent = Text.Mid(ReferenceLineStart, ReferenceStart - ReferenceLineStart);
-				Text.InsertAt(ReferenceLineStart, FString::Printf(TEXT("%sAssetForEditor=\"%s\"\r\n"), *Indent, *FSoftObjectPath(SourcePackedMesh).ToString()));
-
-				AddExpectedMessage(TEXT("the inlined packed mesh was not found in the pasted entity"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
-				TSharedPtr<FWorldElementPasteImporter> Importer = WorldInterface->GetPasteImporter();
-				FWorldElementPasteImporter::FContext Context;
-				Context.World = World;
-				Context.Text = FStringView(Text);
-				Importer->Import(Context);
-				const TArray<FTypedElementHandle> NewElements = Importer->GetImportedElements();
-				ENTITY_TEST_EQUAL(TEXT("Paste creates one entity"), NewElements.Num(), 1);
-				verse::entity* PastedEntity = UE::EntityTypedElementSupport::GetEntity(NewElements[0]);
-				ENTITY_TEST_NOT_NULL(TEXT("Pasted entity"), PastedEntity);
-				verse::mesh_component* PastedMeshComponent = PastedEntity->GetComponentByType<verse::mesh_component>();
-				ENTITY_TEST_NOT_NULL(TEXT("Pasted mesh component"), PastedMeshComponent);
-				verse::packed_mesh* PastedWrapper = Cast<verse::packed_mesh>(PastedMeshComponent->Mesh.Get().Get());
-				ENTITY_TEST_NOT_NULL(TEXT("Pasted packed_mesh wrapper"), PastedWrapper);
-
-				ENTITY_TEST_NULL(TEXT("Pasted wrapper holds no inlined packed mesh"), PastedWrapper->GetInlinedPackedMesh());
-				ENTITY_TEST_NULL(TEXT("Pasted mesh component resolves nothing, never the source packed mesh"), PastedMeshComponent->GetUEAsset());
-				ENTITY_TEST_TRUE(TEXT("Pasted wrapper records no asset path"), PastedWrapper->GetSoftObjectPath().IsNull());
-				ENTITY_TEST_TRUE(TEXT("Source mesh component still resolves the source packed mesh"), SourceMeshComponent->GetUEAsset() == SourcePackedMesh);
-			});
-
-			It("KeepsThePastedCopyWithItsOwnPackedMeshAcrossAMapSaveAndReload", [this]()
+			It("KeepsTheStandalonePackedMeshReferenceAcrossAMapSaveAndReload", [this]()
 			{
 				UseNewMapWorld();
-				verse::entity* SourceEntity = MakeInlinedPackedMeshEntity();
-				ENTITY_TEST_NOT_NULL(TEXT("Source packed mesh entity with an inlined packed mesh"), SourceEntity);
+				verse::entity* SourceEntity = MakeStandalonePackedMeshEntity();
+				ENTITY_TEST_NOT_NULL(TEXT("Source packed mesh entity"), SourceEntity);
 				const FString SourceEntityPath = SourceEntity->GetPathName();
+				UPackedMesh* ExpectedPackedMesh = Cast<UPackedMesh>(SourceEntity->GetComponentByType<verse::mesh_component>()->GetUEAsset());
+				ENTITY_TEST_NOT_NULL(TEXT("Expected standalone packed mesh"), ExpectedPackedMesh);
 
 				FString PastedEntityPath;
 				{
@@ -688,11 +610,6 @@ namespace FPackedMeshEditorTests
 					ENTITY_TEST_EQUAL(TEXT("Duplicate pastes one entity"), NewElements.Num(), 1);
 					verse::entity* PastedEntity = UE::EntityTypedElementSupport::GetEntity(NewElements[0]);
 					ENTITY_TEST_NOT_NULL(TEXT("Pasted entity"), PastedEntity);
-					verse::mesh_component* PastedMeshComponent = PastedEntity->GetComponentByType<verse::mesh_component>();
-					ENTITY_TEST_NOT_NULL(TEXT("Pasted mesh component"), PastedMeshComponent);
-					UPackedMesh* PastedPackedMesh = Cast<UPackedMesh>(PastedMeshComponent->GetUEAsset());
-					ENTITY_TEST_NOT_NULL(TEXT("Pasted mesh component resolves a packed mesh"), PastedPackedMesh);
-					ENTITY_TEST_TRUE(TEXT("Pasted packed mesh is inlined in the pasted entity"), PastedPackedMesh->GetOuter() == PastedEntity);
 					PastedEntityPath = PastedEntity->GetPathName();
 				}
 
@@ -705,20 +622,13 @@ namespace FPackedMeshEditorTests
 				ENTITY_TEST_NOT_NULL(TEXT("Reloaded copy"), ReloadedCopy);
 				verse::mesh_component* CopyMeshComponent = ReloadedCopy->GetComponentByType<verse::mesh_component>();
 				ENTITY_TEST_NOT_NULL(TEXT("Reloaded copy's mesh component"), CopyMeshComponent);
-				UPackedMesh* CopyPackedMesh = Cast<UPackedMesh>(CopyMeshComponent->GetUEAsset());
-				ENTITY_TEST_NOT_NULL(TEXT("Reloaded copy resolves a packed mesh"), CopyPackedMesh);
-				ENTITY_TEST_TRUE(TEXT("Reloaded copy resolves the packed mesh inlined in itself"), CopyPackedMesh->GetOuter() == ReloadedCopy);
-				ENTITY_TEST_EQUAL(TEXT("Reloaded copy kept every pasted instance"), CopyPackedMesh->GetNumInstances(), 5);
-				ENTITY_TEST_TRUE(TEXT("Reloaded copy's wrapper carries no soft path"), CarriesNoSoftPath(*CopyMeshComponent));
+				ENTITY_TEST_TRUE(TEXT("Reloaded copy resolves the standalone packed mesh"), CopyMeshComponent->GetUEAsset() == ExpectedPackedMesh);
 
 				verse::entity* ReloadedSource = FindObject<verse::entity>(nullptr, *SourceEntityPath);
 				ENTITY_TEST_NOT_NULL(TEXT("Reloaded source"), ReloadedSource);
 				verse::mesh_component* SourceMeshComponent = ReloadedSource->GetComponentByType<verse::mesh_component>();
 				ENTITY_TEST_NOT_NULL(TEXT("Reloaded source's mesh component"), SourceMeshComponent);
-				UPackedMesh* SourcePackedMesh = Cast<UPackedMesh>(SourceMeshComponent->GetUEAsset());
-				ENTITY_TEST_NOT_NULL(TEXT("Reloaded source resolves a packed mesh"), SourcePackedMesh);
-				ENTITY_TEST_TRUE(TEXT("Reloaded source resolves its own packed mesh, not the copy's"), SourcePackedMesh->GetOuter() == ReloadedSource && SourcePackedMesh != CopyPackedMesh);
-				ENTITY_TEST_EQUAL(TEXT("Reloaded source kept its instances"), SourcePackedMesh->GetNumInstances(), 5);
+				ENTITY_TEST_TRUE(TEXT("Reloaded source resolves the standalone packed mesh"), SourceMeshComponent->GetUEAsset() == ExpectedPackedMesh);
 			});
 		});
 
@@ -729,6 +639,22 @@ namespace FPackedMeshEditorTests
 				const UAssetDefinition* Definition = UAssetDefinitionRegistry::Get()->GetAssetDefinitionForClass(UPackedMesh::StaticClass());
 				ENTITY_TEST_NOT_NULL(TEXT("Asset definition registered"), Definition);
 				ENTITY_TEST_EQUAL(TEXT("Display name"), FString(TEXT("Packed Mesh")), Definition->GetAssetDisplayName().ToString());
+			});
+
+			It("DisplaysTheOwningEntityLeafNameInAssetDescription", [this]()
+			{
+				const UAssetDefinition* Definition = UAssetDefinitionRegistry::Get()->GetAssetDefinitionForClass(UPackedMesh::StaticClass());
+				ENTITY_TEST_NOT_NULL(TEXT("Asset definition registered"), Definition);
+
+				FAssetDataTagMap Tags;
+				Tags.Add(UPackedMesh::OwnerEntityTagName, TEXT("/Game/Maps/MyMap.MyMap:PersistentLevel.LevelEntity.MyOwnedEntity_42"));
+				Tags.Add(UPackedMesh::NumBatchesTagName, TEXT("1"));
+				Tags.Add(UPackedMesh::NumInstancesTagName, TEXT("5"));
+				const FAssetData OwnedAssetData(FName(TEXT("/Game/Maps/PackedMeshes/MyMap/MyOwnedEntity_42_PackedMesh")), FName(TEXT("/Game/Maps/PackedMeshes/MyMap")), FName(TEXT("MyOwnedEntity_42_PackedMesh")), UPackedMesh::StaticClass()->GetClassPathName(), Tags);
+
+				const FString Description = Definition->GetAssetDescription(OwnedAssetData).ToString();
+				ENTITY_TEST_TRUE(TEXT("Description names the owning entity leaf"), Description.Contains(TEXT("MyOwnedEntity_42")));
+				ENTITY_TEST_FALSE(TEXT("Description does not mistake the map name for the entity"), Description.Contains(TEXT("MyMap")));
 			});
 		});
 
@@ -963,8 +889,260 @@ namespace FPackedMeshEditorTests
 					ENTITY_TEST_EQUAL(TEXT("The reported bad identifier is the Mesh slot"), FString(TEXT("Mesh")), BadIdentifierName);
 				}
 			});
+
+			It("SkipsEntityOwnedPackedMeshes", [this]()
+			{
+				UVerseClass* WrapperClass = Cast<UVerseClass>(verse::packed_mesh::StaticClass());
+				UVerseClass* PublifiedClass = Cast<UVerseClass>(verse::mesh::StaticClass());
+				const FVniTypeDesc* ClassDesc = WrapperClass != nullptr ? WrapperClass->GetNativeTypeDesc() : nullptr;
+				const FVniTypeDesc* PublifiedClassDesc = PublifiedClass != nullptr ? PublifiedClass->GetNativeTypeDesc() : nullptr;
+				ENTITY_TEST_NOT_NULL(TEXT("Wrapper type description"), ClassDesc);
+				ENTITY_TEST_NOT_NULL(TEXT("Mesh type description"), PublifiedClassDesc);
+
+				FAssetDataTagMap Tags;
+				Tags.Add(UPackedMesh::OwnerEntityTagName, TEXT("/Game/Maps/MyMap.MyMap:PersistentLevel.LevelEntity.MyEntity"));
+				const FAssetData OwnedAssetData(FName(TEXT("/Game/Maps/PackedMeshes/MyMap/MyEntity_PackedMesh")), FName(TEXT("/Game/Maps/PackedMeshes/MyMap")), FName(TEXT("MyEntity_PackedMesh")), UPackedMesh::StaticClass()->GetClassPathName(), Tags);
+
+				const Verse::AssetReflection::FAssetType AssetType{ .ClassDesc = *ClassDesc, .PublifiedClassDesc = *PublifiedClassDesc, .bIsInternal = true };
+				UVerseAssetsConfig* AssetsConfig = NewObject<UVerseAssetsConfig>(GetTransientPackage());
+				const Verse::AssetReflection::FAsset Asset{ .Data = OwnedAssetData, .Type = AssetType, .RedirectorTarget = FAssetData(), .AssetTypeConfig = AssetsConfig->GetAssetConfig(AssetType.ClassDesc.UEName) };
+				const Verse::AssetReflection::FInstancedAssetQueryInput Input{ .Asset = Asset, .AssetsConfig = *AssetsConfig, .bIsSceneGraphEnabled = true, .bProjectRequiresInternalAPI = true, .VerseUploadedAtFNVersion = 4410 };
+				const verse::MeshReflection::PackedMeshInstancedReflection Reflector(verse::packed_mesh::StaticClass()->GetName());
+
+				TSet<FString> LoadingAssets;
+				TArray<int> LoadingAssetIds;
+				Verse::AssetReflection::FInstancedAssetQueryOutput Output(LoadingAssets, LoadingAssetIds);
+				Reflector.Query(Output, Input);
+				TestTrue(TEXT("Entity-owned packed mesh emits no Verse definition"), Output.Definitions.IsEmpty());
+			});
 		});
 #endif // WITH_VERSE_COMPILER
+
+		Describe("DetachedPresentation", [this]()
+		{
+			It("AddsMovesAndRemovesDetachedPackedMeshRenderStatesAndPhysicsBodies", [this]()
+			{
+				FPackedMeshBuildInput Input;
+				UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+				UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+				for (int32 Index = 0; Index < 2; ++Index)
+				{
+					FPackedMeshBuildInput::FInstance& Instance = Input.Instances.AddDefaulted_GetRef();
+					Instance.Mesh = Cube;
+					Instance.Transform = FTransform(FQuat::Identity, FVector(200.0 * Index, 0.0, 0.0));
+				}
+				{
+					FPackedMeshBuildInput::FInstance& Instance = Input.Instances.AddDefaulted_GetRef();
+					Instance.Mesh = Sphere;
+					Instance.Transform = FTransform(FQuat::Identity, FVector(0.0, 300.0, 0.0));
+				}
+				UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, GetTransientPackage());
+				ENTITY_TEST_NOT_NULL(TEXT("Packed mesh built"), PackedMesh);
+
+				UE::SceneGraph::PackedMesh::FDetachedPackedMeshDesc Desc;
+				Desc.PackedMesh = PackedMesh;
+				Desc.bCollidable = true;
+				Desc.bQueryable = true;
+
+				UE::SceneGraph::PackedMesh::FDetachedPackedMeshInstance Instance(*World, Desc, FTransform(FQuat::Identity, FVector(0.0, 0.0, 0.0)));
+				Instance.AddToWorld();
+
+				if (FApp::CanEverRender() && World->Scene != nullptr)
+				{
+					ENTITY_TEST_EQUAL(TEXT("Detached instance registered both batch render states"), 2, Instance.GetNumActiveRenderStates());
+				}
+				ENTITY_TEST_EQUAL(TEXT("Detached instance created physics bodies for all 3 instances"), 3, Instance.GetNumPhysicsBodies());
+
+				// Verify collision query hits at origin, then moves with UpdateTransform.
+				const FCollisionQueryParams Params(SCENE_QUERY_STAT(PackedMeshDetachedTest), false);
+				FHitResult Hit;
+				ENTITY_TEST_TRUE(TEXT("Sweep hits detached cube at initial location"), World->SweepSingleByChannel(Hit, FVector(0.0, 0.0, 200.0), FVector(0.0, 0.0, -200.0), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(10.0f), Params));
+
+				const FVector MovedOffset(5000.0, 0.0, 0.0);
+				Instance.UpdateTransform(FTransform(FQuat::Identity, MovedOffset));
+				ENTITY_TEST_FALSE(TEXT("Old location no longer blocks sweep after move"), World->SweepSingleByChannel(Hit, FVector(0.0, 0.0, 200.0), FVector(0.0, 0.0, -200.0), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(10.0f), Params));
+				ENTITY_TEST_TRUE(TEXT("Moved location blocks sweep after move"), World->SweepSingleByChannel(Hit, MovedOffset + FVector(0.0, 0.0, 200.0), MovedOffset + FVector(0.0, 0.0, -200.0), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(10.0f), Params));
+
+				Instance.RemoveFromWorld();
+				ENTITY_TEST_EQUAL(TEXT("Render states removed"), 0, Instance.GetNumActiveRenderStates());
+				ENTITY_TEST_EQUAL(TEXT("Physics bodies removed"), 0, Instance.GetNumPhysicsBodies());
+				ENTITY_TEST_FALSE(TEXT("Moved location no longer blocks sweep after removal"), World->SweepSingleByChannel(Hit, MovedOffset + FVector(0.0, 0.0, 200.0), MovedOffset + FVector(0.0, 0.0, -200.0), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(10.0f), Params));
+			});
+
+			It("ReadsPackedMeshEntityMetaDataAndPresentsItUnloadedThroughProxies", [this]()
+			{
+				IConsoleVariable* OffsetTableCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("save.PackageOffsetTableEnabled"));
+				IConsoleVariable* StructuredMetadataCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Entity.PackageStructuredMetadataEnabled"));
+				ENTITY_TEST_NOT_NULL(TEXT("save.PackageOffsetTableEnabled CVar exists"), OffsetTableCVar);
+				ENTITY_TEST_NOT_NULL(TEXT("Entity.PackageStructuredMetadataEnabled CVar exists"), StructuredMetadataCVar);
+				const bool bPrevOffsetTable = OffsetTableCVar->GetBool();
+				const bool bPrevStructuredMetadata = StructuredMetadataCVar->GetBool();
+				OffsetTableCVar->Set(true, ECVF_SetByCode);
+				StructuredMetadataCVar->Set(true, ECVF_SetByCode);
+				ON_SCOPE_EXIT
+				{
+					StructuredMetadataCVar->Set(bPrevStructuredMetadata, ECVF_SetByCode);
+					OffsetTableCVar->Set(bPrevOffsetTable, ECVF_SetByCode);
+				};
+
+				// Build a standalone packed mesh in its own package and place an entity referencing it in a saved map.
+				UseNewMapWorld();
+				const FVector EntityLocation(1200.0, 0.0, 0.0);
+
+				ALevelEntity* LevelEntityActor = ALevelEntity::GetOrCreateLevelEntityActor(MapWorld->PersistentLevel);
+				verse::entity* PackedMeshEntity = UE::SceneGraphAPI::ConstructEntity(LevelEntityActor->GetLevelEntity(), verse::entity::StaticClass(), FName("UnloadedPackedMeshEntity"));
+				const FTransform EntityLocalTransform(FQuat::Identity, EntityLocation);
+				UE::SceneGraphAPI::AddTransformComponent(PackedMeshEntity, &EntityLocalTransform);
+				LevelEntityActor->AddEntity(PackedMeshEntity);
+
+				FPackedMeshBuildInput Input;
+				UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+				UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+				for (int32 Index = 0; Index < 2; ++Index)
+				{
+					FPackedMeshBuildInput::FInstance& Instance = Input.Instances.AddDefaulted_GetRef();
+					Instance.Mesh = Cube;
+					Instance.Transform = FTransform(FQuat::Identity, FVector(200.0 * Index, 0.0, 0.0));
+				}
+				{
+					FPackedMeshBuildInput::FInstance& Instance = Input.Instances.AddDefaulted_GetRef();
+					Instance.Mesh = Sphere;
+					Instance.Transform = FTransform(FQuat::Identity, FVector(0.0, 300.0, 0.0));
+				}
+
+				const FString PackedMeshName = FString::Printf(TEXT("PackedMeshProxyTest_%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits));
+				UPackage* PackedMeshPackage = CreatePackage(*(TEXT("/Temp/PackedMeshEditorTests/") + PackedMeshName));
+				PackedMeshPackage->MarkAsFullyLoaded();
+				UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, PackedMeshPackage, FName(*PackedMeshName));
+				ENTITY_TEST_NOT_NULL(TEXT("Standalone packed mesh built"), PackedMesh);
+				AssetsToDelete.Emplace(PackedMesh);
+
+				verse::mesh_component* MeshComponent = UE::SceneGraphAPI::ConstructComponent<verse::mesh_component>(PackedMeshEntity);
+				ENTITY_TEST_NOT_NULL(TEXT("Plain mesh_component constructed"), MeshComponent);
+				verse::packed_mesh* Wrapper = NewObject<verse::packed_mesh>(MeshComponent, NAME_None, RF_Transactional);
+				Wrapper->SetAssetPath(PackedMesh->GetPathName());
+				FOverridableManager::Get().OverrideAllObjectProperties(Wrapper);
+				MeshComponent->Mesh.Init(Wrapper, MeshComponent);
+				const FProperty* MeshField = MeshComponent->GetClass()->FindPropertyByName(::Verse::Names::VersePropToUEFName(TEXT("Mesh")));
+				if (MeshField == nullptr)
+				{
+					MeshField = MeshComponent->GetClass()->FindPropertyByName(TEXT("Mesh"));
+				}
+				if (MeshField != nullptr)
+				{
+					FPropertyVisitorPath MeshFieldPath;
+					MeshFieldPath.Push(FPropertyVisitorInfo(MeshField));
+					FOverridableManager::Get().OverrideProperty(MeshComponent, MeshFieldPath);
+				}
+				MeshComponent->SetIsVisible(Eaccessor{}, true);
+				MeshComponent->SetHiddenInGame(false);
+				MeshComponent->SetCollidable(Eaccessor{}, true);
+				MeshComponent->SetQueryable(Eaccessor{}, true);
+				ENTITY_TEST_TRUE(TEXT("Mesh component added to entity"), UE::SceneGraphAPI::AddComponent(PackedMeshEntity, MeshComponent));
+
+				const FSoftObjectPath SavedEntityPath(PackedMeshEntity);
+				const FSoftObjectPath SavedPackedMeshPath(PackedMesh);
+				const FName SavedMapPackageName = MapPackage->GetFName();
+				const FString SavedMapFilename = MapFilename;
+
+				ENTITY_TEST_TRUE(TEXT("Map saved with entity metadata"), SaveMapWorld());
+				ENTITY_TEST_TRUE(TEXT("Map unloaded so entity is no longer in memory"), UnloadMapWorld());
+				ENTITY_TEST_NULL(TEXT("Packed mesh entity is unloaded"), FindObject<UObject>(nullptr, *SavedEntityPath.ToString()));
+
+				// Scan the saved map header-only (without loading the entity) and compose its metadata store.
+				UE::EntityMetaData::FEntityMetaDataStore Store;
+				UE::EntityMetaData::FScanOptions ScanOptions;
+				UE::EntityMetaData::FScanResult ScanResult;
+				ENTITY_TEST_TRUE(TEXT("Package metadata scanned from disk"), UE::EntityMetaData::ScanPackageMetaData(SavedMapFilename, SavedMapPackageName, ScanOptions, Store, &ScanResult));
+				ENTITY_TEST_TRUE(TEXT("Root package has entity metadata"), ScanResult.bRootPackageRead && ScanResult.bRootPackageHasEntityMetaData);
+
+				TArray<UE::EntityMetaData::FEntityMetaDataId> DirtyIds;
+				Store.TakeEntitiesToCompose(DirtyIds);
+				for (const UE::EntityMetaData::FEntityMetaDataId Id : DirtyIds)
+				{
+					if (const UE::EntityMetaData::FMetadataRef* RecordRef = Store.FindSavedRecordRef(Id))
+					{
+						if (const FEntityMetaDataSavedRecord* SavedRecord = Store.FindMetadata<FEntityMetaDataSavedRecord>(Id))
+						{
+							FEntityMetaDataComposedRecord& ComposedRecord = Store.GetMutableComposedRecord(*RecordRef);
+							UE::EntityMetaData::Compose::ComposeEntityRecordLevel(nullptr, *SavedRecord, ComposedRecord);
+						}
+					}
+					Store.ClearComposeDirty(Id);
+				}
+
+				UE::EntityMetaData::Read::FResolvedEntityTree Tree(Store, /*InClassMetaData=*/nullptr);
+				UE::EntityMetaData::Read::FResolvedEntityTreeOwnerAccess::Build(Tree);
+				const UE::EntityMetaData::Read::FResolvedEntityId Node = Tree.FindByPath(SavedEntityPath);
+				ENTITY_TEST_TRUE(TEXT("Resolved tree contains the unloaded packed mesh entity"), Tree.IsValid(Node));
+
+				// Verify EntityMetaData readers extract the standalone UPackedMesh path and do not treat Mesh as a material slot.
+				FEntityMetaDataMeshComponentValues MeshValues;
+				const UE::EntityMetaData::Read::FReadResult ValuesResult = UE::EntityMetaData::Read::ReadComponentValues(Tree, Node, MeshValues);
+				ENTITY_TEST_TRUE(TEXT("Mesh component values read cleanly"), ValuesResult.Status == UE::EntityMetaData::Read::EReadStatus::Valid);
+				ENTITY_TEST_EQUAL(TEXT("MeshAsset matches the standalone UPackedMesh path"), SavedPackedMeshPath, MeshValues.MeshAsset);
+				ENTITY_TEST_TRUE(TEXT("MeshValues preserves Enabled"), MeshValues.Enabled);
+				ENTITY_TEST_TRUE(TEXT("MeshValues preserves VisibleInternal"), MeshValues.VisibleInternal);
+
+				FEntityMetaDataMeshComponentCollision CollisionValues;
+				const UE::EntityMetaData::Read::FReadResult CollisionResult = UE::EntityMetaData::Read::ReadComponentValues(Tree, Node, CollisionValues);
+				ENTITY_TEST_TRUE(TEXT("Mesh component collision values read cleanly"), CollisionResult.Status == UE::EntityMetaData::Read::EReadStatus::Valid);
+				ENTITY_TEST_TRUE(TEXT("CollisionValues preserves CollidableInternal"), CollisionValues.CollidableInternal);
+				ENTITY_TEST_TRUE(TEXT("CollisionValues preserves QueryableInternal"), CollisionValues.QueryableInternal);
+
+				FEntityMetaDataMeshComponentMaterials MaterialValues;
+				const UE::EntityMetaData::Read::FReadResult MaterialsResult = UE::EntityMetaData::Read::ReadComponentValues(Tree, Node, MaterialValues);
+				ENTITY_TEST_TRUE(TEXT("Mesh component materials read cleanly"), MaterialsResult.Status == UE::EntityMetaData::Read::EReadStatus::Valid);
+				ENTITY_TEST_TRUE(TEXT("Mesh field is not misread as a material slot"), MaterialValues.Slots.IsEmpty());
+
+				// Present the unloaded entity in TestContext->TestWorld through FEntityMetaDataProxies using a synchronous loader.
+				const FCollisionQueryParams SweepParams(SCENE_QUERY_STAT(PackedMeshProxyEndToEndTest), false);
+				FHitResult Hit;
+				{
+					UE::EntityMetaData::FEntityMetaDataProxies Proxies(
+						*World,
+						Tree,
+						[](TConstArrayView<FSoftObjectPath> AssetPaths, TFunction<void()> OnLoaded) -> TUniquePtr<UE::EntityMetaData::IProxyAssetRequest>
+						{
+							for (const FSoftObjectPath& Path : AssetPaths)
+							{
+								Path.TryLoad();
+							}
+							if (OnLoaded)
+							{
+								OnLoaded();
+							}
+							return nullptr;
+						});
+
+					Proxies.Tick();
+
+					ENTITY_TEST_TRUE(TEXT("Proxy state is Built"), Proxies.GetProxyState(Node) == UE::EntityMetaData::FEntityMetaDataProxies::EProxyState::Built);
+					ENTITY_TEST_FALSE(TEXT("Packed mesh proxy does not allocate a static-mesh Mass entity"), Proxies.GetProxyMassEntity(Node).IsSet());
+					const UE::SceneGraph::PackedMesh::FDetachedPackedMeshInstance* Detached = Proxies.GetProxyPackedMesh(Node);
+					ENTITY_TEST_NOT_NULL(TEXT("Packed mesh proxy owns a detached packed mesh presentation"), Detached);
+					if (Detached != nullptr)
+					{
+						if (FApp::CanEverRender() && World->Scene != nullptr)
+						{
+							ENTITY_TEST_EQUAL(TEXT("Detached proxy registered render states for both batches"), 2, Detached->GetNumActiveRenderStates());
+						}
+						ENTITY_TEST_EQUAL(TEXT("Detached proxy created physics bodies for all 3 instances"), 3, Detached->GetNumPhysicsBodies());
+					}
+					ENTITY_TEST_EQUAL(TEXT("Proxies reports 1 node with physics bodies"), 1, Proxies.NumBodies());
+
+					ENTITY_TEST_TRUE(
+						TEXT("Sweep hits the unloaded packed mesh proxy at its saved world location"),
+						World->SweepSingleByChannel(Hit, EntityLocation + FVector(0.0, 0.0, 200.0), EntityLocation + FVector(0.0, 0.0, -200.0), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(10.0f), SweepParams));
+					ENTITY_TEST_NULL(TEXT("Detached proxy hit has no owning actor"), Hit.GetActor());
+					ENTITY_TEST_NULL(TEXT("Detached proxy hit has no owning component"), Hit.GetComponent());
+				}
+
+				ENTITY_TEST_FALSE(
+					TEXT("Sweep no longer hits after FEntityMetaDataProxies is destroyed"),
+					World->SweepSingleByChannel(Hit, EntityLocation + FVector(0.0, 0.0, 200.0), EntityLocation + FVector(0.0, 0.0, -200.0), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(10.0f), SweepParams));
+			});
+		});
 	}
 }
 

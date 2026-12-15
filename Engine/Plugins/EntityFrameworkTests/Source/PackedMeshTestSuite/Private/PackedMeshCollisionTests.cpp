@@ -313,7 +313,7 @@ namespace FPackedMeshCollisionTests
 				Instance.Transform = FTransform(FQuat::Identity, FVector(CubeIndex * 200.0, 0.0, 0.0), bZeroScale ? FVector::ZeroVector : FVector::OneVector);
 				Instance.DescriptorIndex = DescriptorIndex;
 			}
-			Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, World));
+			Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, GetTransientPackage()));
 			ENTITY_TEST_NOT_NULL(TEXT("The packed mesh entity is created"), Subject.MeshComponent);
 		}
 
@@ -379,7 +379,7 @@ namespace FPackedMeshCollisionTests
 			GhostDescriptor.bUseDefaultCollision = false;
 			GhostDescriptor.BodyInstance.SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
 			Ghost.DescriptorIndex = Input.AddDescriptor(GhostDescriptor);
-			Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, World));
+			Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, GetTransientPackage()));
 			ENTITY_TEST_NOT_NULL(TEXT("The packed mesh entity is created"), Subject.MeshComponent);
 		}
 
@@ -394,7 +394,7 @@ namespace FPackedMeshCollisionTests
 			Descriptor.bUseDefaultCollision = false;
 			Descriptor.BodyInstance.SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
 			Instance.DescriptorIndex = Input.AddDescriptor(Descriptor);
-			Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, World));
+			Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, GetTransientPackage()));
 			ENTITY_TEST_NOT_NULL(TEXT("The packed mesh entity is created"), Subject.MeshComponent);
 		}
 
@@ -412,7 +412,7 @@ namespace FPackedMeshCollisionTests
 			SetQueryAndPhysicsBlockAll(Descriptor);
 			Descriptor.BodyInstance.SetPhysMaterialOverride(OverrideMaterial);
 			Instance.DescriptorIndex = Input.AddDescriptor(Descriptor);
-			Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, World));
+			Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, GetTransientPackage()));
 			return OverrideMaterial;
 		}
 
@@ -521,7 +521,7 @@ namespace FPackedMeshCollisionTests
 			Sphere.Mesh = LoadSphere();
 			Sphere.Transform = FTransform(FQuat::Identity, FVector(600.0, 0.0, 0.0));
 			Sphere.DescriptorIndex = DescriptorIndex;
-			Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, Outer));
+			Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, (Outer != nullptr && Outer->IsA<UPackage>()) ? Outer : GetTransientPackage()));
 			ENTITY_TEST_NOT_NULL(TEXT("The packed mesh entity is created"), Subject.MeshComponent);
 		}
 
@@ -537,7 +537,7 @@ namespace FPackedMeshCollisionTests
 			Custom.Mesh = LoadCube();
 			Custom.Transform = FTransform(FQuat::Identity, FVector(600.0, 0.0, 0.0));
 			Custom.DescriptorIndex = AddNavigationDescriptor(Input, ConfigureDescriptor);
-			Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, World));
+			Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, GetTransientPackage()));
 			ENTITY_TEST_NOT_NULL(TEXT("The packed mesh entity is created"), Subject.MeshComponent);
 		}
 
@@ -549,7 +549,7 @@ namespace FPackedMeshCollisionTests
 			Instance.Mesh = LoadCube();
 			Instance.Transform = FTransform(FQuat::Identity, FVector(0.0, 0.0, 0.0));
 			Instance.DescriptorIndex = AddNavigationDescriptor(Input, ConfigureDescriptor);
-			Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, World));
+			Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, GetTransientPackage()));
 			ENTITY_TEST_NOT_NULL(TEXT("The packed mesh entity is created"), Subject.MeshComponent);
 		}
 
@@ -1270,7 +1270,7 @@ namespace FPackedMeshCollisionTests
 				Blocking.Mesh = LoadSphere();
 				Blocking.Transform = FTransform(FQuat::Identity, FVector(600.0, 0.0, 0.0));
 				Blocking.DescriptorIndex = Input.AddDescriptor(BlockingDescriptor);
-				Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, World));
+				Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, GetTransientPackage()));
 				ENTITY_TEST_NOT_NULL(TEXT("The packed mesh entity is created"), Subject.MeshComponent);
 				ENTITY_TEST_EQUAL(TEXT("Two batches"), 2, Subject.PackedMesh->Batches.Num());
 				ENTITY_TEST_EQUAL(TEXT("The first batch has no collision"), ECollisionEnabled::NoCollision, Subject.PackedMesh->Batches[0].Descriptor.BodyInstance.GetCollisionEnabled());
@@ -1770,7 +1770,7 @@ namespace FPackedMeshCollisionTests
 				Instance.Mesh = Part;
 				Instance.Transform = FTransform::Identity;
 				Instance.DescriptorIndex = AddNavigationDescriptor(Input);
-				Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, World));
+				Subject = MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, GetTransientPackage()));
 				ENTITY_TEST_NOT_NULL(TEXT("The packed mesh entity is created"), Subject.MeshComponent);
 				AddToScene(Subject, *World);
 				TickWorld(*World, 2);

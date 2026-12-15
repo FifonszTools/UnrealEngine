@@ -26,6 +26,7 @@ namespace UnrealBuildTool.Rules
 					"Entity", // Detached Mass entities, and the loaded entities the proxies are relative to
 					"MassEngine",
 					"MassEntity",
+					"PackedMesh", // Detached packed mesh render & static physics presentation
 					"VerseNative", // Entity's public headers expand Verse interop macros that call VERSENATIVE_API functions
 				});
 

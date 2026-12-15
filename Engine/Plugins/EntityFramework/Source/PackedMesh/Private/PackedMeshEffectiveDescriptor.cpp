@@ -329,11 +329,16 @@ namespace UE::SceneGraph::PackedMesh
 		OutProxyDesc.RuntimeVirtualTextures = ScratchRuntimeVirtualTextures;
 	}
 
+	ECollisionEnabled::Type ComputeGatedCollisionEnabled(bool bComponentCollidable, bool bComponentQueryable, ECollisionEnabled::Type DescriptorCollisionEnabled)
+	{
+		const bool bCollidable = bComponentCollidable && verse::ExtractIsCollidable(DescriptorCollisionEnabled);
+		const bool bQueryable = bComponentQueryable && verse::ExtractIsQueryable(DescriptorCollisionEnabled);
+		return verse::MakeCollisionEnabled(bCollidable, bQueryable);
+	}
+
 	ECollisionEnabled::Type ComputeGatedCollisionEnabled(const verse::mesh_component& Component, ECollisionEnabled::Type DescriptorCollisionEnabled)
 	{
-		const bool bCollidable = Component.IsCollidable() && verse::ExtractIsCollidable(DescriptorCollisionEnabled);
-		const bool bQueryable = Component.IsQueryable(Eaccessor{}) && verse::ExtractIsQueryable(DescriptorCollisionEnabled);
-		return verse::MakeCollisionEnabled(bCollidable, bQueryable);
+		return ComputeGatedCollisionEnabled(Component.IsCollidable(), Component.IsQueryable(Eaccessor{}), DescriptorCollisionEnabled);
 	}
 
 	ECollisionEnabled::Type GetBatchDescriptorCollisionEnabled(const FPackedMeshBatch& Batch)

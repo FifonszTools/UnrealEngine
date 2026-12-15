@@ -3,6 +3,7 @@
 
 #include "EntityMetaDataProxies.h"
 
+#include "DetachedPackedMeshPresentation.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Entity.h"
@@ -15,12 +16,16 @@
 #include "Mass/EntityManager.h"
 #include "MassEntitySubsystem.h"
 #include "Materials/MaterialInterface.h"
+#include "Math/NumericLimits.h"
 #include "MeshBodyInstance.h"
 #include "MeshEntityComponent.h"
 #include "MeshMassPresentation.h"
 #include "MetaData/GeneratedStructs/EntityMetaDataGeneratedStructsInvalidation.h"
 #include "MetaData/MeshComponentMetaData.h"
 #include "MetaData/MeshComponentMetaDataMaterials.h"
+#include "MetaData/MeshComponentMetaDataReaders.h"
+#include "PackedMesh.h"
+#include "PackedMeshEffectiveDescriptor.h"
 #include "Physics/MassEnginePhysicsFragments.h"
 #include "Physics/VerseRigidBody.h"
 #include "PhysicsEngine/BodyInstance.h"
@@ -51,6 +56,70 @@ namespace UE::EntityMetaData
 		{
 			return A.CollidableInternal == B.CollidableInternal && A.QueryableInternal == B.QueryableInternal && A.CanAffectNavigationInternal == B.CanAffectNavigationInternal;
 		}
+
+		/**
+		 * Mirrors UE::SceneGraph::PackedMesh::ComputeEffectiveDescriptorComponentInputs from recorded metadata values,
+		 * comparing each property against the component class's CDO defaults so untouched fields let each batch descriptor win.
+		 */
+		static void BuildEffectiveDescriptorComponentInputs(
+			const FEntityMetaDataMeshComponentValues& Values,
+			const FTopLevelAssetPath& MeshClassPath,
+			UE::SceneGraph::PackedMesh::FEffectiveDescriptorComponentInputs& OutInputs)
+		{
+			OutInputs = UE::SceneGraph::PackedMesh::FEffectiveDescriptorComponentInputs();
+
+			const UClass* MeshClass = MeshClassPath.IsValid() ? FindObject<UClass>(MeshClassPath) : nullptr;
+			if (MeshClass == nullptr || !MeshClass->IsChildOf(verse::mesh_component::StaticClass()))
+			{
+				MeshClass = verse::mesh_component::StaticClass();
+			}
+			const verse::mesh_component* ClassDefaults = Cast<verse::mesh_component>(MeshClass->GetDefaultObject());
+			FEntityMetaDataMeshComponentValues Defaults;
+			if (ClassDefaults != nullptr)
+			{
+				Read::ReadLiveMeshComponentValues(*ClassDefaults, Defaults);
+			}
+
+			OutInputs.bVisible = Values.VisibleInternal;
+			OutInputs.bHiddenInGame = Values.HiddenInGame;
+
+			if (Values.CastShadow != Defaults.CastShadow) { OutInputs.CastShadow = Values.CastShadow; }
+			if (Values.CastShadowAsTwoSided != Defaults.CastShadowAsTwoSided) { OutInputs.CastShadowAsTwoSided = Values.CastShadowAsTwoSided; }
+			if (Values.CastHiddenShadow != Defaults.CastHiddenShadow) { OutInputs.CastHiddenShadow = Values.CastHiddenShadow; }
+			if (Values.CastFarShadow != Defaults.CastFarShadow) { OutInputs.CastFarShadow = Values.CastFarShadow; }
+			if (Values.CastInsetShadow != Defaults.CastInsetShadow) { OutInputs.CastInsetShadow = Values.CastInsetShadow; }
+			if (Values.CastContactShadow != Defaults.CastContactShadow) { OutInputs.CastContactShadow = Values.CastContactShadow; }
+			if (Values.AffectDynamicIndirectLighting != Defaults.AffectDynamicIndirectLighting) { OutInputs.AffectDynamicIndirectLighting = Values.AffectDynamicIndirectLighting; }
+			if (Values.AffectIndirectLightingWhileHidden != Defaults.AffectIndirectLightingWhileHidden) { OutInputs.AffectDynamicIndirectLightingWhileHidden = Values.AffectIndirectLightingWhileHidden; }
+			if (Values.ReceivesDecals != Defaults.ReceivesDecals) { OutInputs.ReceivesDecals = Values.ReceivesDecals; }
+			if (Values.RenderCustomDepth != Defaults.RenderCustomDepth) { OutInputs.RenderCustomDepth = Values.RenderCustomDepth; }
+			if (Values.CustomDepthStencilValue != Defaults.CustomDepthStencilValue) { OutInputs.CustomDepthStencilValue = static_cast<int32>(Values.CustomDepthStencilValue); }
+			if (Values.TranslucencySortPriority != Defaults.TranslucencySortPriority) { OutInputs.TranslucencySortPriority = static_cast<int32>(Values.TranslucencySortPriority); }
+			if (Values.VisibleInReflections != Defaults.VisibleInReflections) { OutInputs.VisibleInReflections = Values.VisibleInReflections; }
+			if (Values.VisibleInRayTracing != Defaults.VisibleInRayTracing) { OutInputs.VisibleInRayTracing = Values.VisibleInRayTracing; }
+			if (Values.EvaluateWorldPositionOffset != Defaults.EvaluateWorldPositionOffset) { OutInputs.EvaluateWorldPositionOffset = Values.EvaluateWorldPositionOffset; }
+
+			const bool bChannelsAtDefault = Values.AffectedByLightingChannel0 == Defaults.AffectedByLightingChannel0
+				&& Values.AffectedByLightingChannel1 == Defaults.AffectedByLightingChannel1
+				&& Values.AffectedByLightingChannel2 == Defaults.AffectedByLightingChannel2;
+			if (!bChannelsAtDefault)
+			{
+				OutInputs.LightingChannels = Values.GetLightingChannels();
+			}
+
+			if (Values.DetailMode != Defaults.DetailMode)
+			{
+				OutInputs.DetailMode = Values.DetailMode;
+			}
+
+			const float MaxDrawDistance = Values.GetMaxDrawDistance();
+			if (MaxDrawDistance > 0.0f)
+			{
+				OutInputs.MaxInstanceEndCullDistance = static_cast<int32>(FMath::CeilToDouble(FMath::Min(static_cast<double>(MaxDrawDistance), static_cast<double>(MAX_int32))));
+			}
+
+			OutInputs.bNeverDistanceCull = Values.NeverDistanceCull != Defaults.NeverDistanceCull && Values.NeverDistanceCull;
+		}
 	}
 
 	/** The default FRequestProxyAssets (EntityMetaDataProxyAssets.cpp). */
@@ -60,6 +129,7 @@ namespace UE::EntityMetaData
 	struct FEntityMetaDataProxies::FPendingProxy
 	{
 		FResolvedEntityId Node;
+		FTopLevelAssetPath MeshClass;
 		FEntityMetaDataMeshComponentValues Values;
 		FEntityMetaDataMeshComponentMaterials Materials;
 		FEntityMetaDataMeshComponentCollision Collision;
@@ -81,11 +151,16 @@ namespace UE::EntityMetaData
 	struct FEntityMetaDataProxies::FPresentation
 	{
 		/** What it was made from, to find it again. */
+		FTopLevelAssetPath MeshClass;
 		FEntityMetaDataMeshComponentValues Values;
 		FEntityMetaDataMeshComponentMaterials Materials;
 		FEntityMetaDataMeshComponentCollision Collision;
 
+		/** Set for UStaticMesh presentations (presented through detached Mass entities). */
 		TSharedPtr<const UE::SceneGraphAPI::Mass::FDetachedMassEntitySharedDesc> Desc;
+
+		/** Set for UPackedMesh presentations (presented through detached instanced batch primitives & static bodies). */
+		TOptional<UE::SceneGraph::PackedMesh::FDetachedPackedMeshDesc> PackedMeshDesc;
 
 		/** The collision mode of the bodies of its proxies: NoCollision for none. */
 		ECollisionEnabled::Type CollisionEnabled = ECollisionEnabled::NoCollision;
@@ -271,12 +346,24 @@ namespace UE::EntityMetaData
 		return Proxy && Proxy->State == EProxyState::Built ? Proxy->BodyInstance.Get() : nullptr;
 	}
 
+	const UE::SceneGraph::PackedMesh::FDetachedPackedMeshInstance* FEntityMetaDataProxies::GetProxyPackedMesh(FResolvedEntityId Node) const
+	{
+		const FProxy* Proxy = FindProxy(Node);
+		return Proxy && Proxy->State == EProxyState::Built ? Proxy->PackedMeshInstance.Get() : nullptr;
+	}
+
 	int32 FEntityMetaDataProxies::NumBodies() const
 	{
 		int32 Num = 0;
 		for (const FProxy& Proxy : Proxies)
 		{
-			Num += Proxy.Serial != 0 && Proxy.State == EProxyState::Built && Proxy.BodyInstance ? 1 : 0;
+			if (Proxy.Serial != 0 && Proxy.State == EProxyState::Built)
+			{
+				if (Proxy.BodyInstance || (Proxy.PackedMeshInstance && Proxy.PackedMeshInstance->GetNumPhysicsBodies() > 0))
+				{
+					++Num;
+				}
+			}
 		}
 		return Num;
 	}
@@ -424,10 +511,9 @@ namespace UE::EntityMetaData
 			return false;
 		}
 
-		// The record does not hold the mesh: it is read from the component's class. A component of the plain class draws the mesh its
-		// instance was given (a packed mesh for one), which the class default's mesh is not
-		FTopLevelAssetPath MeshClass;
-		if (!Read::GetMeshComponentClass(Tree, Node, MeshClass).HasOutput() || MeshClass == FTopLevelAssetPath(verse::mesh_component::StaticClass()))
+		// Record the mesh component class so packed mesh presentations can compare component properties against class defaults.
+		// Plain verse::mesh_component is supported because Mesh is recorded in the metadata.
+		if (!Read::GetMeshComponentClass(Tree, Node, OutPending.MeshClass).HasOutput())
 		{
 			return false;
 		}
@@ -490,7 +576,8 @@ namespace UE::EntityMetaData
 		// An update of a presented entity is most often a move: presented with the same values, its proxy only has to move
 		FPendingProxy Pending;
 		const bool bPresented = ReadPendingProxy(Node, Pending);
-		if (bPresented && ProxiesPrivate::AreEqual(Pending.Values, Proxy->Presentation->Values) && ProxiesPrivate::AreEqual(Pending.Materials, Proxy->Presentation->Materials)
+		if (bPresented && Pending.MeshClass == Proxy->Presentation->MeshClass
+			&& ProxiesPrivate::AreEqual(Pending.Values, Proxy->Presentation->Values) && ProxiesPrivate::AreEqual(Pending.Materials, Proxy->Presentation->Materials)
 			&& ProxiesPrivate::AreEqual(Pending.Collision, Proxy->Presentation->Collision))
 		{
 			DirtyTransforms.Add(Node.Index);
@@ -600,11 +687,21 @@ namespace UE::EntityMetaData
 		// Building the material instances can load, which can change the metadata: what that defers runs once the proxies are built
 		const FMetaDataUseScope UseScope;
 
-		// The loaded batches in one call: the proxies are grouped by what they are presented with, not by batch
+		// The loaded batches in one call: static mesh proxies are grouped by presentation for Mass; packed mesh proxies build
+		// detached instanced batch primitives directly.
 		TArray<UE::SceneGraphAPI::Mass::FDetachedMassEntityDesc> Descs;
 		TArray<FResolvedEntityId> DescNodes;
 		TArray<FTransform> DescTransforms;
 		TArray<TSharedPtr<FPresentation>> DescPresentations;
+
+		struct FPackedMeshToBuild
+		{
+			FResolvedEntityId Node;
+			FTransform WorldTransform;
+			TSharedPtr<FPresentation> Presentation;
+		};
+		TArray<FPackedMeshToBuild> PackedMeshesToBuild;
+
 		TArray<int32> BuiltBatchIndices;
 		for (int32 BatchIndex = 0; BatchIndex < Batches.Num(); ++BatchIndex)
 		{
@@ -628,10 +725,17 @@ namespace UE::EntityMetaData
 				FTransform WorldTransform;
 				if (Tree.IsValid(Pending.Node) && MakeProxyDesc(Pending, Desc, *Proxy, WorldTransform))
 				{
-					Descs.Add(MoveTemp(Desc));
-					DescNodes.Add(Pending.Node);
-					DescTransforms.Add(WorldTransform);
-					DescPresentations.Add(Proxy->Presentation);
+					if (Proxy->Presentation && Proxy->Presentation->PackedMeshDesc.IsSet())
+					{
+						PackedMeshesToBuild.Add({ Pending.Node, WorldTransform, Proxy->Presentation });
+					}
+					else
+					{
+						Descs.Add(MoveTemp(Desc));
+						DescNodes.Add(Pending.Node);
+						DescTransforms.Add(WorldTransform);
+						DescPresentations.Add(Proxy->Presentation);
+					}
 				}
 				else
 				{
@@ -641,6 +745,7 @@ namespace UE::EntityMetaData
 		}
 
 		TArray<FMassEntityHandle> MassEntities;
+		if (!Descs.IsEmpty())
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(FEntityMetaDataProxies::CreateProxies);
 			if (!UE::SceneGraphAPI::Mass::CreateDetachedMassEntities(WorldPtr, Descs, MassEntities))
@@ -677,6 +782,20 @@ namespace UE::EntityMetaData
 			CreateBody(*Proxy, DescTransforms[DescIndex]);
 		}
 
+		for (const FPackedMeshToBuild& PackedItem : PackedMeshesToBuild)
+		{
+			FProxy* Proxy = FindProxy(PackedItem.Node);
+			if (!Proxy || Proxy->State != EProxyState::WaitingForAssets || !PackedItem.Presentation || !PackedItem.Presentation->PackedMeshDesc.IsSet())
+			{
+				continue;
+			}
+
+			Proxy->PackedMeshInstance = MakeUnique<UE::SceneGraph::PackedMesh::FDetachedPackedMeshInstance>(*WorldPtr, *PackedItem.Presentation->PackedMeshDesc, PackedItem.WorldTransform);
+			Proxy->PackedMeshInstance->AddToWorld();
+			Proxy->State = EProxyState::Built;
+			Proxy->Batch = nullptr;
+		}
+
 		// The batches still loading stay. Last to first, so the indices stay good
 		for (int32 Index = BuiltBatchIndices.Num() - 1; Index >= 0; --Index)
 		{
@@ -708,7 +827,8 @@ namespace UE::EntityMetaData
 			{
 				It.RemoveCurrent();
 			}
-			else if (ProxiesPrivate::AreEqual(Presentation->Values, Pending.Values) && ProxiesPrivate::AreEqual(Presentation->Materials, Pending.Materials)
+			else if (Presentation->MeshClass == Pending.MeshClass
+				&& ProxiesPrivate::AreEqual(Presentation->Values, Pending.Values) && ProxiesPrivate::AreEqual(Presentation->Materials, Pending.Materials)
 				&& ProxiesPrivate::AreEqual(Presentation->Collision, Pending.Collision))
 			{
 				return Presentation;
@@ -728,7 +848,41 @@ namespace UE::EntityMetaData
 			return nullptr;
 		}
 
-		// Only static meshes are presented through Mass, for loaded entities as well
+		if (UPackedMesh* PackedMesh = Cast<UPackedMesh>(MeshAsset))
+		{
+			TArray<TObjectPtr<UMaterialInterface>> OverrideMaterials;
+			if (!Read::BuildMaterialInstances(Pending.Materials, *PackedMesh, /*InMIDOuter*/ nullptr, OverrideMaterials))
+			{
+				OverrideMaterials.Reset();
+			}
+
+			UE::SceneGraph::PackedMesh::FDetachedPackedMeshDesc PackedMeshDesc;
+			PackedMeshDesc.PackedMesh = PackedMesh;
+			ProxiesPrivate::BuildEffectiveDescriptorComponentInputs(Pending.Values, Pending.MeshClass, PackedMeshDesc.ComponentInputs);
+			PackedMeshDesc.ComponentOverrideMaterials = OverrideMaterials;
+			PackedMeshDesc.bCollidable = Pending.Collision.IsCollidable();
+			PackedMeshDesc.bQueryable = Pending.Collision.IsQueryable();
+
+			const TSharedRef<FPresentation> Presentation = MakeShared<FPresentation>();
+			Presentation->MeshClass = Pending.MeshClass;
+			Presentation->Values = Pending.Values;
+			Presentation->Materials = Pending.Materials;
+			Presentation->Collision = Pending.Collision;
+			Presentation->PackedMeshDesc = MoveTemp(PackedMeshDesc);
+			Presentation->Assets.Add(PackedMesh);
+			for (const TObjectPtr<UMaterialInterface>& Material : OverrideMaterials)
+			{
+				if (Material)
+				{
+					Presentation->Assets.Add(Material);
+				}
+			}
+
+			Presentations.Add(Hash, Presentation);
+			return Presentation;
+		}
+
+		// Static meshes are presented through Mass, for loaded entities as well
 		UStaticMesh* StaticMesh = Cast<UStaticMesh>(MeshAsset);
 		if (!StaticMesh)
 		{
@@ -761,6 +915,7 @@ namespace UE::EntityMetaData
 		}
 
 		const TSharedRef<FPresentation> Presentation = MakeShared<FPresentation>();
+		Presentation->MeshClass = Pending.MeshClass;
 		Presentation->Values = Pending.Values;
 		Presentation->Materials = Pending.Materials;
 		Presentation->Collision = Pending.Collision;
@@ -793,10 +948,13 @@ namespace UE::EntityMetaData
 			return false;
 		}
 
-		OutDesc.Shared = Presentation->Desc;
-		OutDesc.Fragments.Add(FInstancedStruct::Make(FTransformFragment(OutWorldTransform)));
+		if (!Presentation->PackedMeshDesc.IsSet())
+		{
+			OutDesc.Shared = Presentation->Desc;
+			OutDesc.Fragments.Add(FInstancedStruct::Make(FTransformFragment(OutWorldTransform)));
+		}
 
-		// The fragments reference the mesh and the materials weakly: the proxy keeps them in memory through its presentation
+		// The fragments / packed mesh instance reference the mesh and the materials weakly: the proxy keeps them in memory through its presentation
 		InOutProxy.Presentation = Presentation;
 		return true;
 	}
@@ -922,6 +1080,7 @@ namespace UE::EntityMetaData
 
 		TArray<TPair<FMassEntityHandle, FTransform>> Transforms;
 		TArray<int32> Slots;
+		TArray<TPair<int32, FTransform>> PackedMeshTransforms;
 		Transforms.Reserve(DirtyTransforms.Num());
 		Slots.Reserve(DirtyTransforms.Num());
 		for (const int32 Slot : DirtyTransforms)
@@ -936,12 +1095,19 @@ namespace UE::EntityMetaData
 			FTransform WorldTransform;
 			if (Tree.IsValid(Node) && ComputeProxyWorldTransform(Node, &Proxies[Slot], WorldTransform))
 			{
-				Transforms.Emplace(Proxies[Slot].MassEntity, WorldTransform);
-				Slots.Add(Slot);
+				if (Proxies[Slot].PackedMeshInstance)
+				{
+					PackedMeshTransforms.Emplace(Slot, WorldTransform);
+				}
+				else
+				{
+					Transforms.Emplace(Proxies[Slot].MassEntity, WorldTransform);
+					Slots.Add(Slot);
+				}
 			}
 		}
 
-		if (!UE::SceneGraphAPI::Mass::SetDetachedMassEntityTransforms(WorldPtr, Transforms))
+		if (!Transforms.IsEmpty() && !UE::SceneGraphAPI::Mass::SetDetachedMassEntityTransforms(WorldPtr, Transforms))
 		{
 			// Mass is processing: the transforms stay flagged for the next Tick
 			return false;
@@ -950,6 +1116,14 @@ namespace UE::EntityMetaData
 		for (int32 Index = 0; Index < Slots.Num(); ++Index)
 		{
 			MoveBody(Proxies[Slots[Index]], Transforms[Index].Value);
+		}
+
+		for (const TPair<int32, FTransform>& PackedMove : PackedMeshTransforms)
+		{
+			if (Proxies[PackedMove.Key].PackedMeshInstance)
+			{
+				Proxies[PackedMove.Key].PackedMeshInstance->UpdateTransform(PackedMove.Value);
+			}
 		}
 
 		DirtyTransforms.Reset();
@@ -967,6 +1141,11 @@ namespace UE::EntityMetaData
 			{
 				ReleasedPresentations.Add(Proxy.Presentation);
 			}
+		}
+		if (Proxy.PackedMeshInstance)
+		{
+			Proxy.PackedMeshInstance->RemoveFromWorld();
+			Proxy.PackedMeshInstance.Reset();
 		}
 		DestroyBody(Proxy);
 

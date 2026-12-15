@@ -5,6 +5,7 @@
 
 #include "AutoRTFM.h"
 #include "Components/ComponentInterfaces.h"
+#include "DetachedPackedMeshPresentation.h"
 #include "MeshEntityComponent.h"
 #include "MeshEntityComponentImpl_PackedMesh.h"
 #include "MeshEntityComponentPhysicsImpl_PackedMesh.h"
@@ -16,6 +17,59 @@
 
 #if WITH_EDITORONLY_DATA
 #include "MetaData/MeshMaterialSlots.h"
+#endif // WITH_EDITORONLY_DATA
+
+#if WITH_EDITOR
+#include "Entity.h"
+
+/**
+ * True when OwnerEntity identifies Entity as the owner of a standalone packed mesh.
+ * Accounts for entity::NotifyEditorDestroy renaming Entity to TRASH_<OldName>[_<N>] right before
+ * notifying its components.
+ */
+static bool DoesEntityOwnPackedMesh(const verse::entity& Entity, const FSoftObjectPath& OwnerEntity)
+{
+	if (!OwnerEntity.IsValid())
+	{
+		return false;
+	}
+
+	if (OwnerEntity == FSoftObjectPath(&Entity))
+	{
+		return true;
+	}
+
+	// Verify the entity lives in the same top-level asset (map/prefab) as OwnerEntity.
+	const UObject* OutermostObject = Entity.GetOutermostObject();
+	if (OutermostObject == nullptr || OwnerEntity.GetAssetPath() != FTopLevelAssetPath(OutermostObject))
+	{
+		return false;
+	}
+
+	const FString& SubPath = OwnerEntity.GetSubPathString();
+	int32 LastDotIndex = INDEX_NONE;
+	const FString OwnerLeafName = SubPath.FindLastChar(TEXT('.'), LastDotIndex) ? SubPath.Mid(LastDotIndex + 1) : SubPath;
+	if (OwnerLeafName.IsEmpty())
+	{
+		return false;
+	}
+
+	const FString EntityName = Entity.GetName();
+	if (EntityName == OwnerLeafName)
+	{
+		return true;
+	}
+
+	// MakeUniqueObjectName replaces any trailing _<number> FName suffix with _0 when renaming to TRASH_<Name>,
+	// so compare the plain (number-stripped) FName base which still carries the entity's unique identifier.
+	const FString OwnerPlainName = FName(*OwnerLeafName).GetPlainNameString();
+	const FString EntityPlainName = FName(*EntityName).GetPlainNameString();
+	const FString TrashPlainName = FString::Printf(TEXT("TRASH_%s"), *OwnerPlainName);
+	return EntityPlainName == TrashPlainName;
+}
+#endif // WITH_EDITOR
+
+#if WITH_EDITORONLY_DATA
 
 /**
  * The slot reader of UPackedMesh, registered under the key of its implementation factory: the material slots are the packed mesh's unique
@@ -78,6 +132,21 @@ void FPackedMeshModule::StartupModule()
 #if WITH_EDITORONLY_DATA
 	UE::SceneGraph::MeshMaterialSlots::RegisterSlotReader(PackedMeshImplKey, MakePackedMeshSlotReader());
 #endif // WITH_EDITORONLY_DATA
+#if WITH_EDITOR
+	verse::mesh_component::RegisterEditorDestroyHandler(PackedMeshImplKey, [](verse::mesh_component& Component, UObject& Asset)
+	{
+		UPackedMesh* PackedMesh = Cast<UPackedMesh>(&Asset);
+		const verse::entity* OwnerEntity = Component.GetEntity();
+		if (OwnerEntity == nullptr)
+		{
+			OwnerEntity = Cast<verse::entity>(Component.GetOuter());
+		}
+		if (PackedMesh != nullptr && PackedMesh->IsEntityOwned() && OwnerEntity != nullptr && DoesEntityOwnPackedMesh(*OwnerEntity, PackedMesh->OwnerEntity))
+		{
+			UPackedMesh::DeferDeleteEntityOwnedAsset(*PackedMesh, { &Component });
+		}
+	});
+#endif // WITH_EDITOR
 
 	// The batch render states are the component's primitives; Component resolves the single-primitive implementations.
 	UClass* MeshComponentClass = verse::mesh_component::StaticClass();
@@ -141,8 +210,12 @@ void FPackedMeshModule::ShutdownModule()
 	// Also unregisters the per-frame release, which calls into this module, and keeps a component that uninitializes later
 	// from registering it again.
 	UE::SceneGraph::PackedMesh::ShutdownRetiredBatchRenderStates();
+	UE::SceneGraph::PackedMesh::ShutdownRetiredDetachedBatchRenderStates();
 	UE::SceneGraph::PackedMesh::ShutdownRetiredBodyInstanceOwners();
 
+#if WITH_EDITOR
+	verse::mesh_component::UnregisterEditorDestroyHandler(PackedMeshImplKey);
+#endif // WITH_EDITOR
 #if WITH_EDITORONLY_DATA
 	UE::SceneGraph::MeshMaterialSlots::UnregisterSlotReader(PackedMeshImplKey);
 #endif // WITH_EDITORONLY_DATA

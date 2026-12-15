@@ -248,6 +248,17 @@ public:
 	UPROPERTY()
 	uint64 SourceHash = 0;
 
+#if WITH_EDITORONLY_DATA
+	/**
+	 * Owning entity for entity-owned standalone packed meshes (produced by SceneGraphMapConverter or PCG).
+	 * Empty for standalone reusable packed meshes; when set, Verse asset reflection skips this asset.
+	 */
+	UPROPERTY(VisibleAnywhere, DuplicateTransient, Category = "Packed Mesh")
+	FSoftObjectPath OwnerEntity;
+
+	bool IsEntityOwned() const { return OwnerEntity.IsValid(); }
+#endif // WITH_EDITORONLY_DATA
+
 	UE_API int32 GetNumInstances() const;
 	UE_API int32 GetUniqueMaterialSlotIndex(FName SlotName) const;
 
@@ -308,12 +319,21 @@ public:
 	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	UE_API virtual void PreEditUndo() override;
 	UE_API virtual void PostEditUndo() override;
+
+	/**
+	 * Cleans up an entity-owned standalone asset (such as a UPackedMesh) when its owning entity or PCG resource
+	 * is destroyed in the editor. Saved on-disk assets have RF_Public | RF_Standalone cleared inside a transactional
+	 * FSwapChange and their package marked dirty so FileHelpers deletes the .uasset on Save while Ctrl+Z / Ctrl+Y
+	 * remain intact. Unsaved or transient assets are discarded immediately in memory.
+	 */
+	static UE_API void DeferDeleteEntityOwnedAsset(UObject& Asset, TConstArrayView<const UObject*> IgnoredReferencers = {});
 #endif // WITH_EDITOR
 	//~ End UObject interface
 
 	static UE_API const FName NumBatchesTagName;
 	static UE_API const FName NumInstancesTagName;
 	static UE_API const FName UniqueMaterialsTagName;
+	static UE_API const FName OwnerEntityTagName;
 
 	/**
 	 * Writes the UniqueMaterials tag value from (slot name, material path) pairs: "Slot=/Path.Asset;Slot_1=/Path.Asset".

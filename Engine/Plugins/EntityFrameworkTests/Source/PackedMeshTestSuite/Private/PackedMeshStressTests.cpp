@@ -204,7 +204,7 @@ namespace FPackedMeshStressTests
 			const double HashSeconds = FPlatformTime::Seconds() - HashStart;
 
 			const double BuildStart = FPlatformTime::Seconds();
-			UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, World);
+			UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, GetTransientPackage());
 			const double BuildSeconds = FPlatformTime::Seconds() - BuildStart;
 
 			FDescriptorTableResult Result;

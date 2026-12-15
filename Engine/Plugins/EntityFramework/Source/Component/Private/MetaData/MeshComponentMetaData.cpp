@@ -122,6 +122,12 @@ namespace verse
 			return Properties;
 		}
 
+		/** The property the component's mesh wrapper is stored in (for plain mesh_component instances such as packed meshes). */
+		static FName GetMeshProperty()
+		{
+			return GET_MEMBER_NAME_CHECKED(mesh_component, Mesh);
+		}
+
 		/** The property the component's visibility is stored in; a hidden mesh draws nothing, whatever its visualization settings say. */
 		static FName GetVisibilityProperty()
 		{
@@ -198,10 +204,16 @@ static Rules::FComponentRecordRules MakeMeshComponentRecordRules()
 				return Property.HasAnyPropertyFlags(CPF_Edit);
 			}
 			const FName VerseName = Rules::GetVerseNameOfRecordKey(Property.GetFName());
-			return verse::FMeshComponentRecordMappings::GetRecordedVisualizationProperties().Contains(VerseName)
+			return VerseName.IsEqual(verse::FMeshComponentRecordMappings::GetMeshProperty(), ENameCase::CaseSensitive)
+				|| verse::FMeshComponentRecordMappings::GetRecordedVisualizationProperties().Contains(VerseName)
 				|| verse::FMeshComponentRecordMappings::GetRecordedCollisionProperties().Contains(VerseName);
 		}
 		return Object.IsA<verse::material>() && MaterialReflectionMirror::IsMaterialParameterProperty(Property);
+	};
+	RecordRules.AllowNonEditable = [](const UObject& Object, const FProperty& Property)
+	{
+		return Object.IsA<verse::mesh_component>()
+			&& Rules::GetVerseNameOfRecordKey(Property.GetFName()).IsEqual(verse::FMeshComponentRecordMappings::GetMeshProperty(), ENameCase::CaseSensitive);
 	};
 	return RecordRules;
 }
@@ -240,7 +252,9 @@ FName Rules::GetMeshVisualizationMappingName()
 
 bool Read::IsMeshVisualizationField(FName InField)
 {
-	return verse::FMeshComponentRecordMappings::GetRecordedVisualizationProperties().Contains(Rules::GetVerseNameOfRecordKey(InField));
+	const FName VerseName = Rules::GetVerseNameOfRecordKey(InField);
+	return VerseName.IsEqual(verse::FMeshComponentRecordMappings::GetMeshProperty(), ENameCase::CaseSensitive)
+		|| verse::FMeshComponentRecordMappings::GetRecordedVisualizationProperties().Contains(VerseName);
 }
 
 bool Rules::IsMeshCollisionMappingUsable()

@@ -198,7 +198,7 @@ namespace FPackedMeshStalenessTests
 				Instance.Mesh = Mesh;
 				Instance.Transform = FTransform::Identity;
 			}
-			return FPackedMeshBuilder::Build(Input, World);
+			return FPackedMeshBuilder::Build(Input, GetTransientPackage());
 		}
 
 		/** Index of the live slot named SlotName, or INDEX_NONE if the mesh no longer has one. */
@@ -1154,7 +1154,7 @@ namespace FPackedMeshStalenessTests
 				FPackedMeshBuildInput::FInstance& InstanceB = Input.Instances.AddDefaulted_GetRef();
 				InstanceB.Mesh = MeshB;
 				InstanceB.Transform = FTransform(FQuat::Identity, FVector(500.0, 0.0, 0.0));
-				UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, World);
+				UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, GetTransientPackage());
 				ENTITY_TEST_NOT_NULL(TEXT("Packed mesh built"), PackedMesh);
 				ENTITY_TEST_EQUAL(TEXT("Two batches"), 2, PackedMesh->Batches.Num());
 
@@ -1725,7 +1725,7 @@ namespace FPackedMeshStalenessTests
 				FPackedMeshBuildInput::FInstance& IdleInstance = Input.Instances.AddDefaulted_GetRef();
 				IdleInstance.Mesh = IdleMesh;
 				IdleInstance.Transform = FTransform(FQuat::Identity, FVector(1000.0, 0.0, 0.0));
-				UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, World);
+				UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, GetTransientPackage());
 				ENTITY_TEST_NOT_NULL(TEXT("Packed mesh built"), PackedMesh);
 				ENTITY_TEST_EQUAL(TEXT("One batch per part"), 2, PackedMesh->Batches.Num());
 				const int32 CompilingBatchIndex = PackedMesh->Batches[0].Mesh == CompilingMesh ? 0 : 1;
@@ -1928,7 +1928,7 @@ namespace FPackedMeshStalenessTests
 				Instance.Mesh = Mesh;
 				Instance.Transform = FTransform::Identity;
 				Instance.DescriptorIndex = Input.AddDescriptor(Descriptor);
-				UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, World);
+				UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, GetTransientPackage());
 				ENTITY_TEST_NOT_NULL(TEXT("Packed mesh built"), PackedMesh);
 				const FBox BakedBounds = PackedMesh->LocalBounds;
 				PackedMeshEntity = MakePackedMeshEntity(*World, PackedMesh);

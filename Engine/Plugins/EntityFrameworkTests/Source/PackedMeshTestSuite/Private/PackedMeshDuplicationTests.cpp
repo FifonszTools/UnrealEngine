@@ -40,6 +40,7 @@
 #include "UObject/NameTypes.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
+#include "UObject/OverridableManager.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UObjectHash.h"
@@ -60,12 +61,10 @@ namespace FPackedMeshDuplicationTests
 		UWorld* World = nullptr;
 		UPackage* DuplicatePackage = nullptr;
 		UWorld* DuplicateWorld = nullptr;
+		UPackage* AssetPackage = nullptr;
 
-		/**
-		 * Same shape as the PCG node's output: a packed mesh entity under the level entity, a packed mesh inlined in that entity
-		 * and a mesh_component whose packed_mesh wrapper holds that packed mesh.
-		 */
-		verse::entity* MakeInlinedPackedMeshEntity(int32 NumInstances)
+		/** A packed mesh entity under the level entity referencing a standalone UPackedMesh asset. */
+		verse::entity* MakeStandalonePackedMeshEntity(int32 NumInstances)
 		{
 			ULevel* Level = World->PersistentLevel;
 			ALevelEntity* LevelEntityActor = ALevelEntity::GetOrCreateLevelEntityActor(Level);
@@ -75,12 +74,15 @@ namespace FPackedMeshDuplicationTests
 			UE::SceneGraphAPI::AddTransformComponent(PackedMeshEntity, &EntityLocalTransform);
 			LevelEntityActor->AddEntity(PackedMeshEntity);
 
+			AssetPackage = CreatePackage(*(PackageName + TEXT("_PackedMeshAsset")));
+			AssetPackage->MarkAsFullyLoaded();
+
 			TArray<FTransform> Transforms;
 			for (int32 Index = 0; Index < NumInstances; ++Index)
 			{
 				Transforms.Add(FTransform(FQuat::Identity, FVector(200.0 * Index, 0.0, 0.0)));
 			}
-			UPackedMesh* PackedMesh = UE::PackedMeshTests::BuildPackedMesh(PackedMeshEntity, CubeMesh, Transforms);
+			UPackedMesh* PackedMesh = UE::PackedMeshTests::BuildPackedMesh(AssetPackage, CubeMesh, Transforms);
 			if (PackedMesh == nullptr)
 			{
 				return nullptr;
@@ -88,17 +90,14 @@ namespace FPackedMeshDuplicationTests
 
 			verse::mesh_component* MeshComponent = NewObject<verse::mesh_component>(PackedMeshEntity, NAME_None, RF_Transactional);
 			verse::packed_mesh* Wrapper = NewObject<verse::packed_mesh>(MeshComponent, NAME_None, RF_Transactional);
-			Wrapper->SetInlinedPackedMesh(PackedMesh);
+			Wrapper->SetAssetPath(PackedMesh->GetPathName());
+			FOverridableManager::Get().OverrideAllObjectProperties(Wrapper);
 			MeshComponent->Mesh.Init(Wrapper, MeshComponent);
 			UE::SceneGraphAPI::AddComponent(PackedMeshEntity, MeshComponent);
 			return PackedMeshEntity;
 		}
 
-		/**
-		 * Same shape as MakeInlinedPackedMeshEntity, but the batch descriptor carries an explicit per-channel
-		 * collision override instead of the default so the duplication path has a non-default transient response
-		 * container to lose.
-		 */
+		/** Same shape as MakeStandalonePackedMeshEntity, with an explicit per-channel collision override. */
 		verse::entity* MakeCollisionPackedMeshEntity()
 		{
 			ULevel* Level = World->PersistentLevel;
@@ -109,6 +108,9 @@ namespace FPackedMeshDuplicationTests
 			UE::SceneGraphAPI::AddTransformComponent(PackedMeshEntity, &EntityLocalTransform);
 			LevelEntityActor->AddEntity(PackedMeshEntity);
 
+			AssetPackage = CreatePackage(*(PackageName + TEXT("_CollisionPackedMeshAsset")));
+			AssetPackage->MarkAsFullyLoaded();
+
 			FPackedMeshBuildInput Input;
 			FPackedMeshBuildInput::FInstance& Instance = Input.Instances.AddDefaulted_GetRef();
 			Instance.Mesh = CubeMesh;
@@ -118,7 +120,7 @@ namespace FPackedMeshDuplicationTests
 			Descriptor.BodyInstance.SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
 			Descriptor.BodyInstance.SetResponseToChannel(ECC_Pawn, ECR_Ignore);
 			Instance.DescriptorIndex = Input.AddDescriptor(Descriptor);
-			UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, PackedMeshEntity);
+			UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, AssetPackage);
 			if (PackedMesh == nullptr)
 			{
 				return nullptr;
@@ -126,7 +128,8 @@ namespace FPackedMeshDuplicationTests
 
 			verse::mesh_component* MeshComponent = NewObject<verse::mesh_component>(PackedMeshEntity, NAME_None, RF_Transactional);
 			verse::packed_mesh* Wrapper = NewObject<verse::packed_mesh>(MeshComponent, NAME_None, RF_Transactional);
-			Wrapper->SetInlinedPackedMesh(PackedMesh);
+			Wrapper->SetAssetPath(PackedMesh->GetPathName());
+			FOverridableManager::Get().OverrideAllObjectProperties(Wrapper);
 			MeshComponent->Mesh.Init(Wrapper, MeshComponent);
 			UE::SceneGraphAPI::AddComponent(PackedMeshEntity, MeshComponent);
 			return PackedMeshEntity;
@@ -246,6 +249,10 @@ namespace FPackedMeshDuplicationTests
 			{
 				PackagesToUnload.Add(DuplicatePackage);
 			}
+			if (AssetPackage != nullptr)
+			{
+				PackagesToUnload.Add(AssetPackage);
+			}
 			if (!PackagesToUnload.IsEmpty())
 			{
 				FText ErrorMessage;
@@ -253,17 +260,18 @@ namespace FPackedMeshDuplicationTests
 			}
 			WorldPackage = nullptr;
 			DuplicatePackage = nullptr;
+			AssetPackage = nullptr;
 		});
 
-		It("CopiesThePackedMeshForAPIEDuplicate", [this]()
+		It("ResolvesTheStandalonePackedMeshForAPIEDuplicate", [this]()
 		{
-			verse::entity* PackedMeshEntity = MakeInlinedPackedMeshEntity(3);
-			if (!TestNotNull(TEXT("Packed mesh entity with an inlined packed mesh"), PackedMeshEntity))
+			verse::entity* PackedMeshEntity = MakeStandalonePackedMeshEntity(3);
+			if (!TestNotNull(TEXT("Packed mesh entity referencing a standalone packed mesh"), PackedMeshEntity))
 			{
 				return;
 			}
 			const UPackedMesh* EditorPackedMesh = ResolvePackedMesh(PackedMeshEntity);
-			if (!TestNotNull(TEXT("Editor mesh component resolves its inlined packed mesh"), EditorPackedMesh))
+			if (!TestNotNull(TEXT("Editor mesh component resolves its standalone packed mesh"), EditorPackedMesh))
 			{
 				return;
 			}
@@ -278,26 +286,25 @@ namespace FPackedMeshDuplicationTests
 				return;
 			}
 
-			TestEqual(TEXT("PIE packed mesh entity owns its own packed mesh"), CountInlinedPackedMeshes(PIEPackedMeshEntity), 1);
+			TestEqual(TEXT("PIE packed mesh entity owns no inlined packed mesh"), CountInlinedPackedMeshes(PIEPackedMeshEntity), 0);
 			const UPackedMesh* PIEPackedMesh = ResolvePackedMesh(PIEPackedMeshEntity);
-			if (!TestNotNull(TEXT("PIE mesh component resolves a packed mesh"), PIEPackedMesh))
+			if (!TestNotNull(TEXT("PIE mesh component resolves the standalone packed mesh"), PIEPackedMesh))
 			{
 				return;
 			}
-			TestTrue(TEXT("PIE mesh component resolves the copy, not the source"), PIEPackedMesh != EditorPackedMesh && PIEPackedMesh->IsIn(PIEPackedMeshEntity));
-			TestEqual(TEXT("PIE packed mesh copy kept its instances"), PIEPackedMesh->GetNumInstances(), 3);
-			TestEqual(TEXT("Editor packed mesh entity still owns its packed mesh"), CountInlinedPackedMeshes(PackedMeshEntity), 1);
+			TestTrue(TEXT("PIE mesh component resolves the standalone asset"), PIEPackedMesh == EditorPackedMesh && PIEPackedMesh->GetOuter()->IsA<UPackage>());
+			TestEqual(TEXT("PIE packed mesh kept its instances"), PIEPackedMesh->GetNumInstances(), 3);
 		});
 
-		It("CopiesThePackedMeshForAnEditorDuplicate", [this]()
+		It("ResolvesTheStandalonePackedMeshForAnEditorDuplicate", [this]()
 		{
-			verse::entity* PackedMeshEntity = MakeInlinedPackedMeshEntity(3);
-			if (!TestNotNull(TEXT("Packed mesh entity with an inlined packed mesh"), PackedMeshEntity))
+			verse::entity* PackedMeshEntity = MakeStandalonePackedMeshEntity(3);
+			if (!TestNotNull(TEXT("Packed mesh entity referencing a standalone packed mesh"), PackedMeshEntity))
 			{
 				return;
 			}
 			const UPackedMesh* EditorPackedMesh = ResolvePackedMesh(PackedMeshEntity);
-			if (!TestNotNull(TEXT("Editor mesh component resolves its inlined packed mesh"), EditorPackedMesh))
+			if (!TestNotNull(TEXT("Editor mesh component resolves its standalone packed mesh"), EditorPackedMesh))
 			{
 				return;
 			}
@@ -312,14 +319,14 @@ namespace FPackedMeshDuplicationTests
 				return;
 			}
 
-			TestEqual(TEXT("Duplicated packed mesh entity owns its own packed mesh"), CountInlinedPackedMeshes(DuplicatePackedMeshEntity), 1);
+			TestEqual(TEXT("Duplicated packed mesh entity owns no inlined packed mesh"), CountInlinedPackedMeshes(DuplicatePackedMeshEntity), 0);
 			const UPackedMesh* DuplicatePackedMesh = ResolvePackedMesh(DuplicatePackedMeshEntity);
-			if (!TestNotNull(TEXT("Duplicated mesh component resolves a packed mesh"), DuplicatePackedMesh))
+			if (!TestNotNull(TEXT("Duplicated mesh component resolves the standalone packed mesh"), DuplicatePackedMesh))
 			{
 				return;
 			}
-			TestTrue(TEXT("Duplicated mesh component resolves the copy, not the source"), DuplicatePackedMesh != EditorPackedMesh && DuplicatePackedMesh->IsIn(DuplicatePackedMeshEntity));
-			TestEqual(TEXT("Copied packed mesh kept its instances"), DuplicatePackedMesh->GetNumInstances(), 3);
+			TestTrue(TEXT("Duplicated mesh component resolves the standalone asset"), DuplicatePackedMesh == EditorPackedMesh && DuplicatePackedMesh->GetOuter()->IsA<UPackage>());
+			TestEqual(TEXT("Standalone packed mesh kept its instances"), DuplicatePackedMesh->GetNumInstances(), 3);
 		});
 
 		It("KeepsABatchsPawnIgnoringCollisionResponseAcrossAnEditorDuplicate", [this]()

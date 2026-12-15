@@ -11,6 +11,11 @@
 #include "Algo/AnyOf.h"
 #include "UObject/ObjectKey.h"
 
+#if WITH_EDITOR
+#include "Misc/PackageName.h"
+#include "PackedMesh.h"
+#endif
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGEntityManagedResource)
 
 namespace PCGEntityManagedResource
@@ -56,30 +61,88 @@ bool UPCGManagedEntities::Release(bool bHardRelease, TSet<TSoftObjectPtr<AActor>
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGManagedEntities::Release);
 
+	const bool bShouldRelease = bHardRelease || !bSupportsReset;
+	if (!Super::Release(bShouldRelease, OutActorsToDelete))
+	{
+		return false;
+	}
+
 #if WITH_EDITOR
 	FPCGEntityChangeOriginScope ChangeOrigin(GetOuter());
 #endif
 
 	verse::entity* OwningEntity = CastChecked<verse::entity>(RootEntity.Get(), ECastCheckedType::NullAllowed);
+	const bool bCanReleaseAssets = OwningEntity != nullptr || GeneratedEntities.IsEmpty();
+	TArray<const UObject*> DetachedEntities;
 
-	if (!OwningEntity)
+	if (OwningEntity != nullptr)
 	{
-		return true;
-	}
+		UE::SceneGraphAPI::FBatchOperationScope BatchOperationScope(OwningEntity);
 
-	UE::SceneGraphAPI::FBatchOperationScope BatchOperationScope(OwningEntity);
-
-	for (TSoftObjectPtr<UObject> EntitySoftPtr : GeneratedEntities)
-	{
-		verse::entity* Entity = CastChecked<verse::entity>(EntitySoftPtr.Get(), ECastCheckedType::NullAllowed);
-
-		if (Entity)
+		DetachedEntities.Reserve(GeneratedEntities.Num());
+		for (TSoftObjectPtr<UObject> EntitySoftPtr : GeneratedEntities)
 		{
-			UE::SceneGraphAPI::RemoveOwnedEntity(OwningEntity, Entity);
+			verse::entity* Entity = CastChecked<verse::entity>(EntitySoftPtr.Get(), ECastCheckedType::NullAllowed);
+
+			if (Entity)
+			{
+				DetachedEntities.Add(Entity);
+				UE::SceneGraphAPI::RemoveOwnedEntity(OwningEntity, Entity);
+			}
 		}
+
+		GeneratedEntities.Reset();
 	}
 
-	GeneratedEntities.Reset();
+#if WITH_EDITOR
+	if (bCanReleaseAssets)
+	{
+		for (const TSoftObjectPtr<UObject>& AssetSoftPtr : GeneratedAssets)
+		{
+			if (AssetSoftPtr.IsNull())
+			{
+				continue;
+			}
+
+			const FSoftObjectPath AssetPath = AssetSoftPtr.ToSoftObjectPath();
+			const FString PackageName = AssetPath.GetLongPackageName();
+			const bool bIsPersistentPackage = !PackageName.IsEmpty()
+				&& PackageName != TEXT("/Engine/Transient")
+				&& !PackageName.StartsWith(TEXT("/Engine/Transient/"))
+				&& !PackageName.StartsWith(TEXT("/Temp/"));
+			const bool bExistsOnDisk = bIsPersistentPackage && FPackageName::DoesPackageExist(PackageName);
+
+			if (bExistsOnDisk)
+			{
+				// Resources marked transient on load must preserve persistent assets on disk.
+				if (!IsMarkedTransientOnLoad())
+				{
+					if (UObject* Asset = AssetSoftPtr.LoadSynchronous())
+					{
+						UPackedMesh::DeferDeleteEntityOwnedAsset(*Asset, DetachedEntities);
+					}
+				}
+			}
+			else if (UObject* Asset = AssetSoftPtr.Get())
+			{
+				UPackedMesh::DeferDeleteEntityOwnedAsset(*Asset, DetachedEntities);
+			}
+		}
+		GeneratedAssets.Reset();
+	}
+#else
+	if (bCanReleaseAssets)
+	{
+		for (const TSoftObjectPtr<UObject>& AssetSoftPtr : GeneratedAssets)
+		{
+			if (UObject* Asset = AssetSoftPtr.Get())
+			{
+				Asset->ClearFlags(RF_Standalone);
+			}
+		}
+		GeneratedAssets.Reset();
+	}
+#endif // WITH_EDITOR
 
 	return true;
 }
@@ -148,7 +211,7 @@ int32 UPCGManagedEntities::FindGeneratedEntityIndex(const verse::entity& Entity)
 
 bool UPCGManagedEntities::ReleaseIfUnused(TSet<TSoftObjectPtr<AActor>>& OutActorsToDelete)
 {
-	return GeneratedEntities.IsEmpty() && Super::ReleaseIfUnused(OutActorsToDelete);
+	return Super::ReleaseIfUnused(OutActorsToDelete) || (GeneratedEntities.IsEmpty() && GeneratedAssets.IsEmpty());
 }
 
 bool UPCGManagedEntities::MoveResource(const FPCGMoveResourceParams& Params)
@@ -162,7 +225,6 @@ bool UPCGManagedEntities::MoveResource(const FPCGMoveResourceParams& Params)
 void UPCGManagedEntities::MarkAsUsed()
 {
 	Super::MarkAsUsed();
-	ensure(0);
 }
 
 #if WITH_EDITOR

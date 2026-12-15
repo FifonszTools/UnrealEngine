@@ -192,7 +192,7 @@ namespace UE::SceneGraph::PackedMeshStress
 				Instance.Mesh = Cube;
 				Instance.Transform = Transform;
 			}
-			UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, Entity);
+			UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, GetTransientPackage());
 			if (PackedMesh == nullptr)
 			{
 				OutputDevice.Log(ELogVerbosity::Error, TEXT("SceneGraph packed mesh stress: failed to build the packed mesh."));
@@ -204,8 +204,7 @@ namespace UE::SceneGraph::PackedMeshStress
 			verse::transform_component* TransformComponent = NewObject<verse::transform_component>(Entity, NAME_None, RF_Transient);
 			verse::mesh_component* MeshComponent = NewObject<verse::mesh_component>(Entity, NAME_None, RF_Transient);
 			verse::packed_mesh* Wrapper = NewObject<verse::packed_mesh>(MeshComponent, NAME_None, RF_Transient);
-			// The packed mesh is inlined in Entity, so the wrapper binds it by reference rather than by a path that would name a subobject of Entity's own package.
-			Wrapper->SetInlinedPackedMesh(PackedMesh);
+			Wrapper->SetAssetPath(PackedMesh->GetPathName());
 			MeshComponent->Mesh.Init(Wrapper, MeshComponent);
 			TArray<TNotNull<verse::component*>, TInlineAllocator<2>> Components;
 			Components.Add(TransformComponent);

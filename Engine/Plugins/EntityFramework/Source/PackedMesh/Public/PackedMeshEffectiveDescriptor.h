@@ -100,6 +100,9 @@ namespace UE::SceneGraph::PackedMesh
 	/** The descriptor's physics and query bits ANDed with the component's Collidable and Queryable gates. */
 	UE_API ECollisionEnabled::Type ComputeGatedCollisionEnabled(const verse::mesh_component& Component, ECollisionEnabled::Type DescriptorCollisionEnabled);
 
+	/** The descriptor's physics and query bits ANDed with explicit Collidable and Queryable gates (for detached presentations). */
+	UE_API ECollisionEnabled::Type ComputeGatedCollisionEnabled(bool bComponentCollidable, bool bComponentQueryable, ECollisionEnabled::Type DescriptorCollisionEnabled);
+
 	/** The collision mode a batch's own descriptor asks for, before any carrying-component gate: its body, or the mesh's default instance when it defers via bUseDefaultCollision. NoCollision when the mesh has no body setup. */
 	UE_API ECollisionEnabled::Type GetBatchDescriptorCollisionEnabled(const FPackedMeshBatch& Batch);
 

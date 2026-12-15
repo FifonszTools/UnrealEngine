@@ -357,7 +357,12 @@ FMeshEntityComponentImpl_PackedMesh::~FMeshEntityComponentImpl_PackedMesh()
 UPackedMesh* FMeshEntityComponentImpl_PackedMesh::GetPackedMesh() const
 {
 	const verse::mesh_component* MeshComponent = GetMeshComponent();
-	return MeshComponent ? Cast<UPackedMesh>(MeshComponent->GetUEAsset()) : nullptr;
+	UPackedMesh* PackedMesh = MeshComponent ? Cast<UPackedMesh>(MeshComponent->GetUEAsset()) : nullptr;
+	if (PackedMesh != nullptr)
+	{
+		checkf(PackedMesh->GetOuter()->IsA<UPackage>(), TEXT("FMeshEntityComponentImpl_PackedMesh: packed mesh '%s' is inlined inside '%s'; packed meshes must be outered to a UPackage"), *PackedMesh->GetPathName(), *PackedMesh->GetOuter()->GetPathName());
+	}
+	return PackedMesh;
 }
 
 void FMeshEntityComponentImpl_PackedMesh::OnInitialized()

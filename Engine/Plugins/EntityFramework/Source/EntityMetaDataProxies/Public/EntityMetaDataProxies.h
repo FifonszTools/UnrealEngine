@@ -30,6 +30,11 @@ namespace UE::SceneGraphAPI::Mass
 	struct FDetachedMassEntityDesc;
 }
 
+namespace UE::SceneGraph::PackedMesh
+{
+	class FDetachedPackedMeshInstance;
+}
+
 namespace UE::EntityMetaData
 {
 	/** A request for asset packages in flight. Destroying it gives up on the request: its completion is not called anymore. */
@@ -118,6 +123,9 @@ namespace UE::EntityMetaData
 		/** The body the node's entity is collided with, null when it has none. */
 		UE_API const FBodyInstance* GetProxyBodyInstance(Read::FResolvedEntityId Node) const;
 
+		/** The detached packed mesh presentation for the node's entity, null unless it is a Built packed mesh proxy. */
+		UE_API const UE::SceneGraph::PackedMesh::FDetachedPackedMeshInstance* GetProxyPackedMesh(Read::FResolvedEntityId Node) const;
+
 		/** Number of nodes in the given state. */
 		UE_API int32 Num(EProxyState State) const;
 
@@ -154,6 +162,9 @@ namespace UE::EntityMetaData
 
 			/** While Built: the body it is collided with, when its mesh collides with something. */
 			TSharedPtr<FBodyInstance> BodyInstance;
+
+			/** While Built (for UPackedMesh): the detached instanced batch render & physics presentation. */
+			TUniquePtr<UE::SceneGraph::PackedMesh::FDetachedPackedMeshInstance> PackedMeshInstance;
 		};
 
 		void OnTreeChanged(const Read::FResolvedEntityTree& InTree, const Read::FResolvedEntityTreeChanges& Changes);

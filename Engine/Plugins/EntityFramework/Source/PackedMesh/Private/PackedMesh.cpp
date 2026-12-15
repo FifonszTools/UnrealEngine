@@ -25,6 +25,16 @@
 #include "UObject/UObjectBaseUtility.h"
 #include "VT/RuntimeVirtualTexture.h"
 
+#if WITH_EDITOR
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#include "MeshEntityComponent.h"
+#include "Misc/Change.h"
+#include "Misc/ITransaction.h"
+#include "Misc/PackageName.h"
+#include "UObject/UObjectIterator.h"
+#endif // WITH_EDITOR
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PackedMesh)
 
 DEFINE_LOG_CATEGORY(LogPackedMesh);
@@ -32,6 +42,7 @@ DEFINE_LOG_CATEGORY(LogPackedMesh);
 const FName UPackedMesh::NumBatchesTagName("NumBatches");
 const FName UPackedMesh::NumInstancesTagName("NumInstances");
 const FName UPackedMesh::UniqueMaterialsTagName("UniqueMaterials");
+const FName UPackedMesh::OwnerEntityTagName("OwnerEntity");
 
 int32 FPackedMeshBatch::GetNumInstances() const
 {
@@ -711,6 +722,12 @@ void UPackedMesh::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 		Slots.Emplace(SlotName, GetPathNameSafe(UniqueMaterials[MaterialIndex]));
 	}
 	Context.AddTag(FAssetRegistryTag(UniqueMaterialsTagName, EncodeUniqueMaterialsTag(Slots), FAssetRegistryTag::TT_Hidden));
+#if WITH_EDITORONLY_DATA
+	if (OwnerEntity.IsValid())
+	{
+		Context.AddTag(FAssetRegistryTag(OwnerEntityTagName, OwnerEntity.ToString(), FAssetRegistryTag::TT_Alphabetical));
+	}
+#endif // WITH_EDITORONLY_DATA
 }
 
 void UPackedMesh::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)
@@ -738,3 +755,137 @@ bool UE::SceneGraph::PackedMesh::ShouldCreateRenderStates(ENetMode NetMode)
 {
 	return NetMode != NM_DedicatedServer;
 }
+
+#if WITH_EDITOR
+namespace UE::SceneGraph::PackedMesh::Private
+{
+	class FDeferredAssetDeleteChange final : public FSwapChange
+	{
+	public:
+		explicit FDeferredAssetDeleteChange(bool bInRestoring)
+			: bRestoring(bInRestoring)
+		{
+		}
+
+		virtual TUniquePtr<FChange> Execute(UObject* Object) override
+		{
+			if (Object != nullptr)
+			{
+				UPackage* Package = Object->GetPackage();
+				if (bRestoring)
+				{
+					Object->SetFlags(RF_Public | RF_Standalone);
+					FAssetRegistryModule::AssetCreated(Object);
+				}
+				else
+				{
+					// Notify Asset Registry before clearing RF_Public: UAssetRegistryImpl::AssetDeleted requires IsAsset() (RF_Public).
+					FAssetRegistryModule::AssetDeleted(Object);
+					Object->ClearFlags(RF_Public | RF_Standalone);
+					if (Package != nullptr)
+					{
+						Package->MarkPackageDirty();
+					}
+				}
+			}
+			return MakeUnique<FDeferredAssetDeleteChange>(!bRestoring);
+		}
+
+		virtual FString ToString() const override
+		{
+			return bRestoring ? TEXT("Restore Deferred-Deleted Packed Mesh") : TEXT("Defer-Delete Packed Mesh");
+		}
+
+	private:
+		bool bRestoring = true;
+	};
+}
+
+void UPackedMesh::DeferDeleteEntityOwnedAsset(UObject& Asset, TConstArrayView<const UObject*> IgnoredReferencers)
+{
+	if (!Asset.HasAnyFlags(RF_Public | RF_Standalone))
+	{
+		return;
+	}
+
+	// Do not delete an entity-owned packed mesh while another live loaded mesh_component (e.g. from entity duplication)
+	// still references it.
+	for (TObjectIterator<verse::mesh_component> It; It; ++It)
+	{
+		const verse::mesh_component* MeshComp = *It;
+		if (MeshComp != nullptr
+			&& !IgnoredReferencers.Contains(MeshComp)
+			&& !IgnoredReferencers.Contains(MeshComp->GetOuter())
+			&& IsValid(MeshComp)
+			&& !MeshComp->HasAnyFlags(RF_ClassDefaultObject))
+		{
+			if (MeshComp->GetUEAsset() == &Asset)
+			{
+				return;
+			}
+		}
+	}
+
+	UPackage* Package = Asset.GetPackage();
+	const FString PackageName = Package != nullptr ? Package->GetName() : FString();
+	const bool bIsPersistentPackage = !PackageName.IsEmpty()
+		&& PackageName != TEXT("/Engine/Transient")
+		&& !PackageName.StartsWith(TEXT("/Engine/Transient/"))
+		&& !PackageName.StartsWith(TEXT("/Temp/"));
+	const bool bExistsOnDisk = bIsPersistentPackage && FPackageName::DoesPackageExist(PackageName);
+
+	if (bExistsOnDisk && Package != nullptr)
+	{
+		// Also guard against unloaded external entities (e.g. duplicated entities on disk) still referencing this package.
+		if (IAssetRegistry* AssetRegistry = IAssetRegistry::Get())
+		{
+			FName OwnerPackageName = NAME_None;
+			if (const UPackedMesh* PackedMesh = Cast<UPackedMesh>(&Asset))
+			{
+				if (PackedMesh->OwnerEntity.IsValid())
+				{
+					OwnerPackageName = FName(*PackedMesh->OwnerEntity.GetLongPackageName());
+				}
+			}
+
+			TArray<FName> Referencers;
+			AssetRegistry->GetReferencers(Package->GetFName(), Referencers, UE::AssetRegistry::EDependencyCategory::Package);
+			for (const FName Referencer : Referencers)
+			{
+				if (Referencer != Package->GetFName() && Referencer != OwnerPackageName)
+				{
+					return;
+				}
+			}
+		}
+	}
+
+	if (bExistsOnDisk)
+	{
+		if (GUndo != nullptr)
+		{
+			GUndo->StoreUndo(&Asset, MakeUnique<UE::SceneGraph::PackedMesh::Private::FDeferredAssetDeleteChange>(/*bInRestoring=*/true));
+		}
+		// Notify Asset Registry before clearing RF_Public: UAssetRegistryImpl::AssetDeleted requires IsAsset() (RF_Public).
+		FAssetRegistryModule::AssetDeleted(&Asset);
+		Asset.ClearFlags(RF_Public | RF_Standalone);
+		if (Package != nullptr)
+		{
+			Package->MarkPackageDirty();
+		}
+	}
+	else
+	{
+		if (bIsPersistentPackage)
+		{
+			FAssetRegistryModule::AssetDeleted(&Asset);
+		}
+		Asset.ClearFlags(RF_Public | RF_Standalone);
+		Asset.MarkAsGarbage();
+		if (Package != nullptr)
+		{
+			Package->SetDirtyFlag(false);
+		}
+	}
+}
+#endif // WITH_EDITOR

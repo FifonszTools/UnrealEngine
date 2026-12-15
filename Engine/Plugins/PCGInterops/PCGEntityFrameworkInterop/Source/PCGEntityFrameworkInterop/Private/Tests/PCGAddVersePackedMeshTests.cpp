@@ -135,6 +135,7 @@
 #include "RenderingThread.h"
 #include "SceneGraphEditorUtil.h"
 #include "SceneGraphUtil.h"
+#include "ScopedTransaction.h"
 #include "SceneInterface.h"
 #include "StateStream/StateStreamGameInterface.h"
 #include "StaticMeshCompiler.h"
@@ -506,7 +507,7 @@ namespace FPCGAddVersePackedMeshTests
 
 		Describe("Generation", [this]()
 		{
-			It("GeneratesOneChildWithAnInlinedPackedMeshHoldingEveryPoint", [this]()
+			It("GeneratesOneChildWithAStandalonePackedMeshHoldingEveryPoint", [this]()
 			{
 				TArray<FVector> Locations;
 				for (int32 Index = 0; Index < 25; ++Index)
@@ -524,9 +525,7 @@ namespace FPCGAddVersePackedMeshTests
 				}
 				TestTrue(TEXT("Child is parented to the level entity"), Children[0]->GetParentNative() == LevelEntity());
 
-				// An inlined packed mesh is reachable only through its packed_mesh wrapper, never through its outer
-				// chain. Collecting before anything here touches the packed mesh means only the node itself can have
-				// left the live reference that keeps it alive.
+				// Standalone generated packed mesh stays alive across GC via RF_Standalone until Release cleans it up.
 				CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
 
 				UPackedMesh* PackedMesh = PackedMeshOf(Children[0]);
@@ -537,7 +536,8 @@ namespace FPCGAddVersePackedMeshTests
 				}
 				TestTrue(TEXT("Surviving packed mesh is valid"), IsValid(PackedMesh));
 				TestEqual(TEXT("Every point became an instance"), PackedMesh->GetNumInstances(), 25);
-				TestTrue(TEXT("Packed mesh is inlined in the child entity"), PackedMesh->GetOuter() == Children[0]);
+				TestTrue(TEXT("Packed mesh is stored in its own UPackage, not inlined in the child entity"), PackedMesh->GetOuter()->IsA<UPackage>());
+				TestEqual(TEXT("Packed mesh records the child entity as its OwnerEntity"), PackedMesh->OwnerEntity, FSoftObjectPath(Children[0]));
 			});
 
 			// The node does not split its output: however far apart the points are and however many inputs carry them,
@@ -785,14 +785,15 @@ namespace FPCGAddVersePackedMeshTests
 				TestTrue(TEXT("Child is parented to the external root"), Children[0]->GetParentNative() == RootEntityForParenting);
 				TestTrue(TEXT("Child lives in its own external package"), Children[0]->IsPackageExternal());
 				const UPackedMesh* PackedMesh = PackedMeshOf(Children[0]);
-				TestNotNull(TEXT("Child resolves its inlined packed mesh"), PackedMesh);
+				TestNotNull(TEXT("Child resolves its standalone packed mesh"), PackedMesh);
 				if (PackedMesh != nullptr)
 				{
-					TestTrue(TEXT("Inlined packed mesh is saved in the child's package"), PackedMesh->GetPackage() == Children[0]->GetExternalPackage());
+					TestTrue(TEXT("Standalone packed mesh lives in its own UPackage outside the child's package"), PackedMesh->GetOuter()->IsA<UPackage>() && PackedMesh->GetPackage() != Children[0]->GetExternalPackage());
+					TestEqual(TEXT("Standalone packed mesh records the external child entity as its OwnerEntity"), PackedMesh->OwnerEntity, FSoftObjectPath(Children[0]));
 				}
 
-				// Entity Streaming preloads what CollectReferencedAssets reports for each entity before loading it, and
-				// an inlined packed mesh is part of the entity, not a dependency of it.
+				// Entity Streaming preloads what CollectReferencedAssets reports for each entity before loading it;
+				// a standalone packed mesh is a soft asset reference so it is recorded and collected.
 				verse::mesh_component* MeshComponent = Children[0]->GetComponentByType<verse::mesh_component>();
 				verse::packed_mesh* Wrapper = MeshComponent != nullptr ? Cast<verse::packed_mesh>(MeshComponent->Mesh.Get().Get()) : nullptr;
 				TestNotNull(TEXT("Child's packed_mesh wrapper"), Wrapper);
@@ -800,12 +801,10 @@ namespace FPCGAddVersePackedMeshTests
 				{
 					return;
 				}
-				TestTrue(TEXT("Child's wrapper records no asset path"), Wrapper->GetSoftObjectPath().IsNull() && Wrapper->GetSoftObjectPtr().IsNull());
-				// CollectReferencedAssets only adds a wrapper whose soft path is non-null; an inlined packed mesh's null path
-				// means it is never considered in the first place, so the walk collecting nothing is the expected outcome.
+				TestFalse(TEXT("Child's wrapper records the standalone packed mesh asset path"), Wrapper->GetSoftObjectPath().IsNull());
 				TArray<TObjectPtr<UVerseAssetPtr>> ReferencedAssets;
 				verse::Assets::CollectReferencedAssets(MeshComponent, ReferencedAssets);
-				TestTrue(TEXT("Child's inlined packed mesh is never collected as an asset to preload"), ReferencedAssets.IsEmpty());
+				TestTrue(TEXT("Child's standalone packed mesh is collected as a referenced asset"), ReferencedAssets.Contains(Wrapper));
 			});
 		});
 
@@ -1529,6 +1528,269 @@ namespace FPCGAddVersePackedMeshTests
 				// There is no per-batch flag for this one. Check the component flag, and that the descriptor sets no cull distance.
 				TestEqual(TEXT("Never distance cull"), MeshComponent->GetNeverDistanceCull(), StaticMeshDefaults.bNeverDistanceCull);
 				TestTrue(TEXT("No instance cull distance"), Effective.InstanceStartCullDistance == 0 && Effective.InstanceEndCullDistance == 0);
+			});
+		});
+
+		Describe("AssetLifecycle", [this]()
+		{
+			It("SoftRegenerateReusesTheExistingEntityAndPackedMeshPackageInPlace", [this]()
+			{
+				AddCubePoints({ FVector(0.0), FVector(200.0, 0.0, 0.0), FVector(400.0, 0.0, 0.0) });
+				Execute();
+
+				TArray<verse::entity*> FirstEntities = GeneratedEntities();
+				UPackedMesh* FirstPackedMesh = FirstEntities.Num() == 1 ? PackedMeshOf(FirstEntities[0]) : nullptr;
+				if (!TestNotNull(TEXT("First packed mesh"), FirstPackedMesh))
+				{
+					return;
+				}
+				UPackage* FirstPackage = FirstPackedMesh->GetPackage();
+				const FGuid FirstBuildId = FirstPackedMesh->BuildId;
+
+				// Simulate PCG's regenerate cycle: soft cleanup -> execute with updated points -> cleanup unused.
+				FPCGManagedResourceContainerHelper Helper(TestData->TestPCGComponent);
+				Helper.Cleanup(/*bReleaseManagedResources=*/false);
+				const TArray<UPCGManagedEntities*> AfterSoftCleanup = ManagedEntities();
+				if (TestEqual(TEXT("Soft cleanup keeps the managed resource for reuse"), AfterSoftCleanup.Num(), 1))
+				{
+					TestTrue(TEXT("Managed resource is marked unused during regenerate"), AfterSoftCleanup[0]->IsMarkedUnused());
+				}
+
+				TestData->InputData.TaggedData.RemoveAll([](const FPCGTaggedData& Tagged) { return Tagged.Pin == PCGPinConstants::DefaultInputLabel; });
+				AddCubePoints({ FVector(1000.0, 0.0, 0.0), FVector(1400.0, 0.0, 0.0) });
+				Execute();
+				Helper.CleanupUnusedManagedResources();
+
+				TArray<verse::entity*> SecondEntities = GeneratedEntities();
+				UPackedMesh* SecondPackedMesh = SecondEntities.Num() == 1 ? PackedMeshOf(SecondEntities[0]) : nullptr;
+				TestEqual(TEXT("Still one managed resource after regenerate"), ManagedEntities().Num(), 1);
+				TestFalse(TEXT("Reused resource is no longer marked unused"), ManagedEntities()[0]->IsMarkedUnused());
+				TestEqual(TEXT("Same entity reused in place"), SecondEntities.Num() == 1 ? SecondEntities[0] : nullptr, FirstEntities[0]);
+				TestEqual(TEXT("Same UPackedMesh object rebuilt in place"), SecondPackedMesh, FirstPackedMesh);
+				TestEqual(TEXT("Same UPackage reused in place"), SecondPackedMesh ? SecondPackedMesh->GetPackage() : nullptr, FirstPackage);
+				if (SecondPackedMesh != nullptr)
+				{
+					TestEqual(TEXT("Updated instance count baked in place"), SecondPackedMesh->GetNumInstances(), 2);
+					TestNotEqual(TEXT("RebuildInPlace assigns a fresh BuildId"), SecondPackedMesh->BuildId, FirstBuildId);
+				}
+				const FVector NewEntityLocation = UE::SceneGraphAPI::GetGlobalFTransform(SecondEntities[0]).GetLocation();
+				TestTrue(TEXT("Reused entity moved to the new bounds center"), NewEntityLocation.Equals(FVector(1200.0, 0.0, 0.0), 1.0));
+			});
+
+			It("SoftRegenerateWithNothingToBakeReleasesTheUnusedResource", [this]()
+			{
+				AddCubePoints({ FVector(0.0), FVector(200.0, 0.0, 0.0) });
+				Execute();
+				TestEqual(TEXT("One child initially"), GeneratedEntities().Num(), 1);
+
+				FPCGManagedResourceContainerHelper Helper(TestData->TestPCGComponent);
+				Helper.Cleanup(/*bReleaseManagedResources=*/false);
+
+				TestData->InputData.TaggedData.RemoveAll([](const FPCGTaggedData& Tagged) { return Tagged.Pin == PCGPinConstants::DefaultInputLabel; });
+				AddCubePoints({ FVector(0.0) });
+				TemplateDescriptor().bIsEditorOnly = true;
+				AddExpectedMessage(TEXT("nothing to build"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+				AddExpectedMessage(TEXT("No instance can be baked into a packed mesh"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+				Execute();
+				Helper.CleanupUnusedManagedResources();
+
+				TestEqual(TEXT("Unused managed resource removed after cleanup"), ManagedEntities().Num(), 0);
+				TestEqual(TEXT("Generated entity removed from managed list"), GeneratedEntities().Num(), 0);
+				TestEqual(TEXT("Generated entity removed from level"), LevelEntity()->GetEntities().Num(), 0);
+			});
+
+			It("HardReleaseOnSavedAssetDefersDeletionToSaveAndSupportsUndo", [this]()
+			{
+				if (!FParse::Param(FCommandLine::Get(), TEXT("Unattended")))
+				{
+					AddInfo(TEXT("Skipped outside an unattended run: this spec resets the undo history"));
+					return;
+				}
+				const FString MountPoint = TEXT("/PCGPackedMeshLifecycleTest/");
+				const FString DiskRoot = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Temp/PCGPackedMeshLifecycleTest/"));
+				IFileManager::Get().MakeDirectory(*DiskRoot, true);
+				FPackageName::RegisterMountPoint(MountPoint, DiskRoot);
+
+				static int32 SavedAssetCounter = 0;
+				const FString PackageName = FString::Printf(TEXT("%sSavedPackedMesh_%d"), *MountPoint, SavedAssetCounter++);
+				const FString PackageFilename = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetAssetPackageExtension());
+				UPackage* AssetPackage = CreatePackage(*PackageName);
+				AssetPackage->MarkAsFullyLoaded();
+
+				ON_SCOPE_EXIT
+				{
+					GEditor->ResetTransaction(FText::FromString(TEXT("PCGAddVersePackedMeshTests")));
+					if (AssetPackage != nullptr)
+					{
+						AssetPackage->SetDirtyFlag(false);
+						FText UnloadError;
+						UPackageTools::UnloadPackages({ AssetPackage }, UnloadError, /*bUnloadDirtyPackages=*/true);
+					}
+					IFileManager::Get().Delete(*PackageFilename, false, true, true);
+					IFileManager::Get().DeleteDirectory(*DiskRoot, false, true);
+					FPackageName::UnRegisterMountPoint(MountPoint, DiskRoot);
+				};
+
+				UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+				FPackedMeshBuildInput BuildInput;
+				FPackedMeshBuildInput::FInstance& Instance = BuildInput.Instances.AddDefaulted_GetRef();
+				Instance.Mesh = CubeMesh;
+				Instance.Transform = FTransform::Identity;
+
+				UPackedMesh* SavedPackedMesh = FPackedMeshBuilder::Build(BuildInput, AssetPackage, *FPackageName::GetShortName(PackageName));
+				if (!TestNotNull(TEXT("Built saved packed mesh"), SavedPackedMesh))
+				{
+					return;
+				}
+				SavedPackedMesh->SetFlags(RF_Public | RF_Standalone);
+
+				FSavePackageArgs SaveArgs;
+				SaveArgs.TopLevelFlags = RF_Standalone;
+				SaveArgs.bSlowTask = false;
+				SaveArgs.bWarnOfLongFilename = false;
+				if (!TestTrue(TEXT("Saved packed mesh to disk"), UPackage::Save(AssetPackage, SavedPackedMesh, *PackageFilename, SaveArgs).IsSuccessful()))
+				{
+					return;
+				}
+				AssetPackage->SetDirtyFlag(false);
+
+				UPCGManagedEntities* Managed = NewObject<UPCGManagedEntities>(TestData->TestPCGComponent);
+				Managed->RootEntity = LevelEntity();
+				Managed->GeneratedAssets.Emplace(SavedPackedMesh);
+
+				{
+					FScopedTransaction Transaction(FText::FromString(TEXT("PCG Release Saved PackedMesh")));
+					TSet<TSoftObjectPtr<AActor>> UnusedActors;
+					Managed->Release(/*bHardRelease=*/true, UnusedActors);
+				}
+
+				TestTrue(TEXT("Saved .uasset remains on disk until Save"), FPackageName::DoesPackageExist(PackageName));
+				TestTrue(TEXT("Package is marked dirty for Save to delete"), AssetPackage->IsDirty());
+				TestTrue(TEXT("Package is empty so FileHelpers will delete it on Save"), UPackage::IsEmptyPackage(AssetPackage));
+
+				TestTrue(TEXT("Undo succeeded"), GEditor->UndoTransaction());
+				TestFalse(TEXT("Undo restores the packed mesh so the package is no longer empty"), UPackage::IsEmptyPackage(AssetPackage));
+				TestTrue(TEXT("Undo restores RF_Public and RF_Standalone"), SavedPackedMesh->HasAllFlags(RF_Public | RF_Standalone));
+
+				TestTrue(TEXT("Redo succeeded"), GEditor->RedoTransaction());
+				TestTrue(TEXT("Redo re-empties the package for Save deletion"), UPackage::IsEmptyPackage(AssetPackage));
+				TestTrue(TEXT("Redo keeps package dirty"), AssetPackage->IsDirty());
+			});
+
+			It("EditorDeleteOfEntityDefersDeletionOfOwnedPackedMeshAndLeavesSharedUntouched", [this]()
+			{
+				if (!FParse::Param(FCommandLine::Get(), TEXT("Unattended")))
+				{
+					AddInfo(TEXT("Skipped outside an unattended run: this spec resets the undo history"));
+					return;
+				}
+				const FString MountPoint = TEXT("/PCGPackedMeshEntityDeleteTest/");
+				const FString DiskRoot = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Temp/PCGPackedMeshEntityDeleteTest/"));
+				IFileManager::Get().MakeDirectory(*DiskRoot, true);
+				FPackageName::RegisterMountPoint(MountPoint, DiskRoot);
+
+				static int32 DeleteTestCounter = 0;
+				const int32 RunId = DeleteTestCounter++;
+				const FString OwnedPkgName = FString::Printf(TEXT("%sOwnedPackedMesh_%d"), *MountPoint, RunId);
+				const FString SharedPkgName = FString::Printf(TEXT("%sSharedPackedMesh_%d"), *MountPoint, RunId);
+				const FString OwnedFilename = FPackageName::LongPackageNameToFilename(OwnedPkgName, FPackageName::GetAssetPackageExtension());
+				const FString SharedFilename = FPackageName::LongPackageNameToFilename(SharedPkgName, FPackageName::GetAssetPackageExtension());
+
+				UPackage* OwnedPackage = CreatePackage(*OwnedPkgName);
+				UPackage* SharedPackage = CreatePackage(*SharedPkgName);
+				OwnedPackage->MarkAsFullyLoaded();
+				SharedPackage->MarkAsFullyLoaded();
+
+				ON_SCOPE_EXIT
+				{
+					GEditor->ResetTransaction(FText::FromString(TEXT("PCGAddVersePackedMeshTests")));
+					TArray<UPackage*> PackagesToUnload;
+					if (OwnedPackage != nullptr)
+					{
+						OwnedPackage->SetDirtyFlag(false);
+						PackagesToUnload.Add(OwnedPackage);
+					}
+					if (SharedPackage != nullptr)
+					{
+						SharedPackage->SetDirtyFlag(false);
+						PackagesToUnload.Add(SharedPackage);
+					}
+					if (!PackagesToUnload.IsEmpty())
+					{
+						FText UnloadError;
+						UPackageTools::UnloadPackages(PackagesToUnload, UnloadError, /*bUnloadDirtyPackages=*/true);
+					}
+					IFileManager::Get().Delete(*OwnedFilename, false, true, true);
+					IFileManager::Get().Delete(*SharedFilename, false, true, true);
+					IFileManager::Get().DeleteDirectory(*DiskRoot, false, true);
+					FPackageName::UnRegisterMountPoint(MountPoint, DiskRoot);
+				};
+
+				UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+				FPackedMeshBuildInput BuildInput;
+				FPackedMeshBuildInput::FInstance& Instance = BuildInput.Instances.AddDefaulted_GetRef();
+				Instance.Mesh = CubeMesh;
+				Instance.Transform = FTransform::Identity;
+
+				UPackedMesh* OwnedPackedMesh = FPackedMeshBuilder::Build(BuildInput, OwnedPackage, *FPackageName::GetShortName(OwnedPkgName));
+				UPackedMesh* SharedPackedMesh = FPackedMeshBuilder::Build(BuildInput, SharedPackage, *FPackageName::GetShortName(SharedPkgName));
+				if (!TestNotNull(TEXT("Built owned packed mesh"), OwnedPackedMesh) || !TestNotNull(TEXT("Built shared packed mesh"), SharedPackedMesh))
+				{
+					return;
+				}
+				OwnedPackedMesh->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+				SharedPackedMesh->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+
+				auto SpawnEntityWithPackedMesh = [this](FName Name, UPackedMesh* PackedMesh) -> verse::entity*
+				{
+					verse::entity* Entity = UE::SceneGraphUtil::CreateEntity(UE::SceneGraphUtil::FCreateEntityParams(GenerationWorld).SetEntityName(Name));
+					verse::mesh_component* MeshComp = UE::SceneGraphAPI::ConstructComponent<verse::mesh_component>(Entity);
+					verse::packed_mesh* Wrapper = NewObject<verse::packed_mesh>(MeshComp, NAME_None, RF_Transactional);
+					Wrapper->SetAssetPath(PackedMesh->GetPathName());
+					MeshComp->Mesh.Init(Wrapper, MeshComp);
+					UE::SceneGraphAPI::AddComponent(Entity, MeshComp);
+					return Entity;
+				};
+
+				verse::entity* OwnedEntity = SpawnEntityWithPackedMesh(TEXT("OwnedPackedMeshEntity"), OwnedPackedMesh);
+				verse::entity* SharedEntity = SpawnEntityWithPackedMesh(TEXT("SharedPackedMeshEntity"), SharedPackedMesh);
+
+				OwnedPackedMesh->OwnerEntity = FSoftObjectPath(OwnedEntity);
+				// SharedPackedMesh->OwnerEntity stays empty (reusable asset).
+
+				FSavePackageArgs SaveArgs;
+				SaveArgs.TopLevelFlags = RF_Standalone;
+				SaveArgs.bSlowTask = false;
+				SaveArgs.bWarnOfLongFilename = false;
+				if (!TestTrue(TEXT("Saved owned packed mesh"), UPackage::Save(OwnedPackage, OwnedPackedMesh, *OwnedFilename, SaveArgs).IsSuccessful())
+					|| !TestTrue(TEXT("Saved shared packed mesh"), UPackage::Save(SharedPackage, SharedPackedMesh, *SharedFilename, SaveArgs).IsSuccessful()))
+				{
+					return;
+				}
+				OwnedPackage->SetDirtyFlag(false);
+				SharedPackage->SetDirtyFlag(false);
+
+				{
+					FScopedTransaction Transaction(FText::FromString(TEXT("Delete PackedMesh Entities")));
+					TArray<TNotNull<verse::entity*>> ToDelete = { OwnedEntity, SharedEntity };
+					UE::SceneGraphEditorUtil::FDeleteEntitiesActionOptions Options;
+					Options.bWarnAboutReferences = false;
+					TestTrue(TEXT("Delete action succeeded"), UE::SceneGraphEditorUtil::DeleteEntities_UIAction(ToDelete, Options));
+				}
+
+				TestTrue(TEXT("Owned .uasset remains on disk until Save"), FPackageName::DoesPackageExist(OwnedPkgName));
+				TestTrue(TEXT("Owned package is marked dirty for Save deletion"), OwnedPackage->IsDirty());
+				TestTrue(TEXT("Owned package is empty so FileHelpers deletes it on Save"), UPackage::IsEmptyPackage(OwnedPackage));
+
+				TestFalse(TEXT("Shared packed mesh package is NOT emptied"), UPackage::IsEmptyPackage(SharedPackage));
+				TestTrue(TEXT("Shared packed mesh keeps RF_Public and RF_Standalone"), SharedPackedMesh->HasAllFlags(RF_Public | RF_Standalone));
+
+				TestTrue(TEXT("Undo succeeded"), GEditor->UndoTransaction());
+				TestFalse(TEXT("Undo restores owned packed mesh so package is no longer empty"), UPackage::IsEmptyPackage(OwnedPackage));
+				TestTrue(TEXT("Undo restores RF_Public and RF_Standalone on owned packed mesh"), OwnedPackedMesh->HasAllFlags(RF_Public | RF_Standalone));
+
+				TestTrue(TEXT("Redo succeeded"), GEditor->RedoTransaction());
+				TestTrue(TEXT("Redo re-empties owned package"), UPackage::IsEmptyPackage(OwnedPackage));
 			});
 		});
 	}

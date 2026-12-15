@@ -16,6 +16,7 @@
 #include "MeshEntityComponent.h"
 #include "MeshEntityComponentImpl_Mass.h"
 #include "MetaData/GeneratedStructs/EntityMetaDataGeneratedStructs.h"
+#include "MetaData/MeshMaterialSlots.h"
 #include "MetaData/Record/EntityMetaDataRecord.h"
 #include "MetaData/Rules/EntityMetaDataRecordRules.h"
 #include "MetaData/MeshComponentMetaDataMaterialsInternal.h"
@@ -42,6 +43,10 @@ void Read::BuildLiveMeshComponentMaterials(TNotNull<const verse::mesh_component*
 	const verse::mesh_component* Mesh = InComponent;
 	for (const FProperty* SlotField : Generated::GetSubObjectFields(*Mesh->GetClass()))
 	{
+		if (!UE::SceneGraph::MeshMaterialSlots::IsSlotField(*SlotField))
+		{
+			continue;
+		}
 		const FObjectProperty* ObjectField = CastField<FObjectProperty>(SlotField);
 		const verse::material* Wrapper = ObjectField != nullptr ? Cast<verse::material>(ObjectField->GetObjectPropertyValue_InContainer(Mesh)) : nullptr;
 		if (Wrapper == nullptr)

@@ -388,13 +388,12 @@ bool FEntityEQSReproPackedMeshIgnoreListTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	// The packed mesh is outered to the entity and bound by reference, so initializing the entity cannot invalidate it.
 	verse::entity* Entity = NewObject<verse::entity>(RootEntity, NAME_None, RF_Transient);
 	FPackedMeshBuildInput Input;
 	FPackedMeshBuildInput::FInstance& BuildInstance = Input.Instances.AddDefaulted_GetRef();
 	BuildInstance.Mesh = CubeMesh;
 	BuildInstance.Transform = FTransform::Identity;
-	UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, Entity);
+	UPackedMesh* PackedMesh = FPackedMeshBuilder::Build(Input, GetTransientPackage());
 	if (!PackedMesh)
 	{
 		AddError(TEXT("Failed to build the packed mesh"));
@@ -404,7 +403,7 @@ bool FEntityEQSReproPackedMeshIgnoreListTest::RunTest(const FString& Parameters)
 	verse::transform_component* TransformComponent = NewObject<verse::transform_component>(Entity, NAME_None, RF_Transient);
 	verse::mesh_component* MeshComponent = NewObject<verse::mesh_component>(Entity, NAME_None, RF_Transient);
 	verse::packed_mesh* Wrapper = NewObject<verse::packed_mesh>(MeshComponent, NAME_None, RF_Transient);
-	Wrapper->SetInlinedPackedMesh(PackedMesh);
+	Wrapper->SetAssetPath(PackedMesh->GetPathName());
 	MeshComponent->Mesh.Init(Wrapper, MeshComponent);
 
 	TArray<TNotNull<verse::component*>, TInlineAllocator<2>> Components;

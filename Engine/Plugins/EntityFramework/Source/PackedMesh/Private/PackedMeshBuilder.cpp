@@ -14,6 +14,8 @@
 #include "InstanceData/InstanceDataHelpers.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshEntityComponent.h"
+#include "Misc/Char.h"
+#include "Misc/PackageName.h"
 #include "PackedMeshEffectiveDescriptor.h"
 #include "PackedMeshLog.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -175,6 +177,13 @@ namespace UE::PackedMeshBuilder::Private
 			return true;
 		}
 		const UWorld* World = Outer.GetWorld();
+		if (World == nullptr)
+		{
+			if (const UPackage* Package = Cast<UPackage>(&Outer))
+			{
+				World = UWorld::FindWorldInPackage(const_cast<UPackage*>(Package));
+			}
+		}
 		return World != nullptr && World->IsGameWorld();
 #else
 		return true;
@@ -759,10 +768,59 @@ UPackedMesh* FPackedMeshBuilder::Build(const FPackedMeshBuildInput& Input, TNotN
 		}
 	}
 
-	// A standalone packed mesh is a top-level asset; an inlined one is an ordinary sub-object that undo tracks like its siblings.
-	// Both are transactional so that refreshing them from their parts can be undone.
-	const EObjectFlags Flags = Outer->IsA<UPackage>() ? (RF_Public | RF_Standalone | RF_Transactional) : RF_Transactional;
-	return BuildInto(Input, IsNeverSaved(*Outer), [Outer, Name, Flags]() -> UPackedMesh& { return *NewObject<UPackedMesh>(Outer, Name, Flags); });
+	checkf(Outer->IsA<UPackage>(), TEXT("FPackedMeshBuilder::Build: packed meshes cannot be inlined inside '%s'; Outer must be a UPackage"), *Outer->GetPathName());
+
+	// Standalone persistent packed meshes are top-level assets (RF_Public | RF_Standalone | RF_Transactional).
+	// Transient or non-saved packages omit RF_Standalone so garbage collection can reclaim runtime/test/preview assets.
+	const bool bNeverSaved = IsNeverSaved(*Outer);
+	const EObjectFlags Flags = bNeverSaved ? (RF_Public | RF_Transactional) : (RF_Public | RF_Standalone | RF_Transactional);
+	return BuildInto(Input, bNeverSaved, [Outer, Name, Flags]() -> UPackedMesh& { return *NewObject<UPackedMesh>(Outer, Name, Flags); });
+}
+
+FString FPackedMeshBuilder::MakeEntityOwnedPackageName(const FString& MapPackageName, FStringView EntityName, FStringView UniqueSuffix)
+{
+	auto SanitizeSegment = [](FStringView Raw, const TCHAR* Fallback) -> FString
+	{
+		FString Result;
+		Result.Reserve(Raw.Len());
+		for (const TCHAR Ch : Raw)
+		{
+			if (FChar::IsAlnum(Ch) || Ch == TEXT('_') || Ch == TEXT('-'))
+			{
+				Result.AppendChar(Ch);
+			}
+			else
+			{
+				Result.AppendChar(TEXT('_'));
+			}
+		}
+		if (Result.IsEmpty())
+		{
+			Result = Fallback;
+		}
+		return Result;
+	};
+
+	const FString SafeEntityName = SanitizeSegment(EntityName, TEXT("Entity"));
+	const FString SafeSuffix = UniqueSuffix.IsEmpty() ? FString() : SanitizeSegment(UniqueSuffix, TEXT(""));
+	const FString AssetName = SafeSuffix.IsEmpty()
+		? FString::Printf(TEXT("%s_PackedMesh"), *SafeEntityName)
+		: FString::Printf(TEXT("%s_%s_PackedMesh"), *SafeEntityName, *SafeSuffix);
+
+	const bool bIsPersistentMap = !MapPackageName.IsEmpty()
+		&& MapPackageName != TEXT("/Engine/Transient")
+		&& !MapPackageName.StartsWith(TEXT("/Engine/Transient/"))
+		&& !MapPackageName.StartsWith(TEXT("/Temp/"))
+		&& FPackageName::IsValidLongPackageName(MapPackageName);
+
+	if (bIsPersistentMap)
+	{
+		const FString MapDir = FPackageName::GetLongPackagePath(MapPackageName);
+		const FString MapName = SanitizeSegment(FPackageName::GetShortName(MapPackageName), TEXT("Map"));
+		return FString::Printf(TEXT("%s/PackedMeshes/%s/%s"), *MapDir, *MapName, *AssetName);
+	}
+
+	return FString::Printf(TEXT("/Temp/PackedMeshes/%s"), *AssetName);
 }
 
 #if WITH_EDITOR

@@ -28,6 +28,7 @@ public class PackedMesh : ModuleRules
 				"Entity",
 				"RenderCore",
 				"RHI",
+				"StateStream",
 			});
 
 		SetupModulePhysicsSupport(Target);

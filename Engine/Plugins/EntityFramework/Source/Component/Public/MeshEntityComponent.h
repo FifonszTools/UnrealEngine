@@ -351,6 +351,18 @@ namespace verse {
 		// Unregister a physics implementation factory, previously registered via RegisterDefaultPhysicsImplementation
 		UE_API static void UnregisterDefaultPhysicsImplementation(FName InAssetClassName);
 
+#if WITH_EDITOR
+		using FEditorDestroyHandler = TFunction<void(verse::mesh_component&, UObject&)>;
+
+		// Register a handler notified when a mesh_component referencing an asset of InAssetClassName is destroyed in the editor
+		UE_API static void RegisterEditorDestroyHandler(FName InAssetClassName, FEditorDestroyHandler InHandler);
+
+		// Unregister an editor destroy handler previously registered via RegisterEditorDestroyHandler
+		UE_API static void UnregisterEditorDestroyHandler(FName InAssetClassName);
+
+		UE_API virtual void OnEditorDestroy() override;
+#endif // WITH_EDITOR
+
 		// Return the implementation when it is, or derives from, a T declared with UE_MESH_ENTITY_COMPONENT_IMPL_TYPE, nullptr otherwise
 		template<typename T>
 		T* GetImplementationAs()

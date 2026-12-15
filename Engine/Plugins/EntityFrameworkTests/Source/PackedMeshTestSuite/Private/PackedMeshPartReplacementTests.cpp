@@ -85,8 +85,9 @@ namespace FPackedMeshPartReplacementTests
 		TArray<FString> TempPackageNames;
 		TArray<FString> PartFilenames;
 
-		/** Every replacement collects garbage, and nothing else references a detached entity. */
+		/** Every replacement collects garbage, and nothing else references a detached entity or its transient packed mesh. */
 		TStrongObjectPtr<verse::entity> SubjectEntity;
+		TStrongObjectPtr<UPackedMesh> SubjectPackedMesh;
 		UE::PackedMeshTests::FPackedMeshEntity Subject;
 
 		/** A copy of Source as the only asset of a new /Temp package, also written to disk when bSave so that a reload has a file to read. */
@@ -143,7 +144,6 @@ namespace FPackedMeshPartReplacementTests
 		/** One blocking cube at the origin whose descriptor body overrides the physical material, in the scene and in the physics scene. */
 		bool PlaceSubjectWithPhysicalMaterialOverride(UPhysicalMaterial* PhysicalMaterial)
 		{
-			SubjectEntity.Reset(NewObject<verse::entity>(World, NAME_None, RF_Transient));
 			FPackedMeshBuildInput Input;
 			FSoftISMComponentDescriptor Descriptor(Input.DescriptorTable[0]);
 			Descriptor.bUseDefaultCollision = false;
@@ -152,8 +152,9 @@ namespace FPackedMeshPartReplacementTests
 			FPackedMeshBuildInput::FInstance& Instance = Input.Instances.AddDefaulted_GetRef();
 			Instance.Mesh = UE::PackedMeshTests::LoadCube();
 			Instance.DescriptorIndex = Input.AddDescriptor(Descriptor);
-			// Inlined in the rooted entity so that it stays reachable through the entity.
-			Subject = UE::PackedMeshTests::MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, SubjectEntity.Get()));
+			Subject = UE::PackedMeshTests::MakePackedMeshEntity(*World, FPackedMeshBuilder::Build(Input, GetTransientPackage()));
+			SubjectEntity.Reset(Subject.Entity);
+			SubjectPackedMesh.Reset(Subject.PackedMesh);
 			if (!TestNotNull(TEXT("Subject placed"), Subject.MeshComponent))
 			{
 				return false;
@@ -166,10 +167,10 @@ namespace FPackedMeshPartReplacementTests
 		/** One instance of PartMesh at the origin, its slots overridden with MaterialOverrides when given, in the scene and in the physics scene. */
 		bool PlaceSubject(UStaticMesh* PartMesh, TConstArrayView<TObjectPtr<UMaterialInterface>> MaterialOverrides = TConstArrayView<TObjectPtr<UMaterialInterface>>())
 		{
-			SubjectEntity.Reset(NewObject<verse::entity>(World, NAME_None, RF_Transient));
-			// Inlined in the rooted entity so that it stays reachable through the entity.
-			UPackedMesh* PackedMesh = UE::PackedMeshTests::BuildPackedMesh(SubjectEntity.Get(), PartMesh, { FTransform::Identity }, MaterialOverrides);
+			UPackedMesh* PackedMesh = UE::PackedMeshTests::BuildPackedMesh(GetTransientPackage(), PartMesh, { FTransform::Identity }, MaterialOverrides);
 			Subject = UE::PackedMeshTests::MakePackedMeshEntity(*World, PackedMesh);
+			SubjectEntity.Reset(Subject.Entity);
+			SubjectPackedMesh.Reset(Subject.PackedMesh);
 			if (!TestNotNull(TEXT("Subject placed"), Subject.MeshComponent))
 			{
 				return false;
@@ -295,6 +296,7 @@ namespace FPackedMeshPartReplacementTests
 				UE::PackedMeshTests::Shutdown(Subject, *World);
 			}
 			SubjectEntity.Reset();
+			SubjectPackedMesh.Reset();
 			World = nullptr;
 			TestContext.Reset();
 

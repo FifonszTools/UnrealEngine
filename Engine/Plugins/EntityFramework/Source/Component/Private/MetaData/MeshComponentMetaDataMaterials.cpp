@@ -296,6 +296,10 @@ bool Read::BuildMeshComponentMaterials(const FEntityMetaDataComposedRecord& InRe
 	const FName AssetPathField = Generated::GetAssetPathFieldName();
 	for (const FProperty* SlotField : Generated::GetSubObjectFields(*Component->Class))
 	{
+		if (!UE::SceneGraph::MeshMaterialSlots::IsSlotField(*SlotField))
+		{
+			continue;
+		}
 		// The slot's wrapper is the subobject at the slot field's path; an empty slot has none
 		const FEntityMetaDataRecordPath SlotPath(SlotField->GetFName());
 		const UScriptStruct* WrapperType = nullptr;
@@ -336,6 +340,10 @@ void Read::GetUnrecordedMaterialParameterFields(const FEntityMetaDataComposedRec
 	TArray<FName> BundleFields;
 	for (const FProperty* SlotField : Generated::GetSubObjectFields(*Component->Class))
 	{
+		if (!UE::SceneGraph::MeshMaterialSlots::IsSlotField(*SlotField))
+		{
+			continue;
+		}
 		// The slot's wrapper, as BuildMeshComponentMaterials finds it; an empty slot has none
 		const FEntityMetaDataRecordPath SlotPath(SlotField->GetFName());
 		const UScriptStruct* WrapperType = nullptr;

@@ -43,6 +43,12 @@ struct FComponentRecordRules
 	 * references an instanced subobject, descended into.
 	 */
 	TFunction<bool(const UObject& Object, const FProperty& Property)> ShouldRecord;
+
+	/**
+	 * Optional: properties that are intentionally recorded despite lacking CPF_Edit (e.g. verse::mesh_component::Mesh, which producers
+	 * write on plain mesh_component instances rather than users editing it directly in Details). Checked by ValidateGeneratedStruct.
+	 */
+	TFunction<bool(const UObject& Object, const FProperty& Property)> AllowNonEditable;
 };
 
 /**
