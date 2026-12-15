@@ -159,6 +159,15 @@ export interface CanvasSize {
 /** WebGPU's guaranteed maxTextureDimension2D: a denser canvas stays within it, or the engine's viewport check fails. */
 const MAX_CANVAS_PIXELS = 8192;
 
+/** The canvas buffer for a new CSS size at the density the canvas started with; the scene's share stays as it was. */
+export function fitCanvas(start: CanvasSize, cssWidth: number, cssHeight: number): { width: number; height: number } {
+  const limit = MAX_CANVAS_PIXELS / Math.max(cssWidth, cssHeight, 1);
+  // A CSS size beyond the limit shrinks below 1x: a floor of 1 would hand the engine a canvas it cannot create a surface for
+  const dpr = Math.min(start.canvasScale, limit);
+  const fit = (css: number) => Math.min(MAX_CANVAS_PIXELS, Math.max(1, Math.round(css * dpr)));
+  return { width: fit(cssWidth), height: fit(cssHeight) };
+}
+
 export function canvasSize(i: CanvasInputs): CanvasSize {
   // A ratio within float noise of a whole number (as an emulated screen reports) snaps to it; zoom ratios keep theirs
   const raw = i.devicePixelRatio || 1;

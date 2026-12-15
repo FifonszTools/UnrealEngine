@@ -110,6 +110,13 @@ struct CORE_API FWasmMisc : public FGenericPlatformMisc
 		return false;
 	}
 
+	/** True when the browser reports a touch screen (navigator.maxTouchPoints), read once on the main browser thread */
+	static bool SupportsTouchInput()
+	{
+		static const bool bSupportsTouch = MAIN_THREAD_EM_ASM_INT({ return (navigator.maxTouchPoints > 0) ? 1 : 0; }) != 0;
+		return bSupportsTouch;
+	}
+
 	static bool DesktopTouchScreen()
 	{
 		return true;

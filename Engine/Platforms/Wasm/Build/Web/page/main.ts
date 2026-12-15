@@ -22,7 +22,9 @@ const params = readConfig(configSources).params;
 const pageLog = new PageLog();
 const forwarder = params.session ? sessionForwarder() : null;
 captureConsole();
-if (params.harness) document.documentElement.classList.add("any-orientation");
+const pageSettings = readConfig(configSources).settings;
+if (params.harness || pageSettings["ue-orientation"] === "any")
+  document.documentElement.classList.add("any-orientation");
 if (/Android/.test(navigator.userAgent)) document.documentElement.classList.add("android");
 // Safari zooms the page on a pinch, which the game's own touch input should get.
 for (const type of ["gesturestart", "gesturechange", "gestureend"])
@@ -290,6 +292,13 @@ const host: Host = {
   sizeCanvas: (width, height) => {
     canvas.width = width;
     canvas.height = height;
+  },
+  onCanvasResize: (listener) => {
+    const report = (): void => {
+      listener(canvas.clientWidth, canvas.clientHeight);
+    };
+    new ResizeObserver(report).observe(canvas);
+    return report;
   },
   publish: (globals) => {
     Object.assign(window, globals);

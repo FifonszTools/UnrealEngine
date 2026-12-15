@@ -22,6 +22,7 @@ THIRD_PARTY_INCLUDES_END
 
 FCriticalSection FWasmInputInterface::EventSection;
 TArray<FWasmInputInterface::FMouseEvent> FWasmInputInterface::MouseEvents;
+TArray<FWasmInputInterface::FTouchEvent> FWasmInputInterface::TouchEvents;
 FWasmInputInterface::FGamepadSample FWasmInputInterface::GamepadSample;
 TArray<int> FWasmInputInterface::KeyboardEventTypes;
 TArray<EmscriptenKeyboardEvent> FWasmInputInterface::KeyboardEvents;
@@ -41,10 +42,16 @@ TArray<EmscriptenKeyboardEvent> FWasmInputInterface::KeyboardEvents;
 static bool bResetRawMouseBaseline = true;
 static bool bLastPointerLocked = false;
 
-// Event coordinates are CSS pixels; the canvas is sized in device pixels
-static double CanvasPixelsPerCssPixel()
+// Event coordinates are CSS pixels; the canvas is sized in device pixels, and a stretched canvas scales each axis on its own
+static double CanvasPixelsPerCssPixel(bool bVertical)
 {
-	return EM_ASM_DOUBLE({ var C = Module['canvas']; return (C && C.clientWidth > 0 && C.width > 0) ? C.width / C.clientWidth : 1.0; });
+	return EM_ASM_DOUBLE({
+		var C = Module['canvas'];
+		if (!C) { return 1.0; }
+		var Css = $0 ? C.clientHeight : C.clientWidth;
+		var Pixels = $0 ? C.height : C.width;
+		return (Css > 0 && Pixels > 0) ? Pixels / Css : 1.0;
+	}, bVertical ? 1 : 0);
 }
 
 
@@ -62,6 +69,10 @@ static void StopBrowserInput(void*)
 	emscripten_set_mouseup_callback("#canvas", nullptr, 0, nullptr);
 	emscripten_set_mousemove_callback("#canvas", nullptr, 0, nullptr);
 	emscripten_set_mouseenter_callback("#canvas", nullptr, 0, nullptr);
+	emscripten_set_touchstart_callback("#canvas", nullptr, 0, nullptr);
+	emscripten_set_touchmove_callback("#canvas", nullptr, 0, nullptr);
+	emscripten_set_touchend_callback("#canvas", nullptr, 0, nullptr);
+	emscripten_set_touchcancel_callback("#canvas", nullptr, 0, nullptr);
 	emscripten_set_wheel_callback("#canvas", nullptr, 0, nullptr);
 	emscripten_set_pointerlockchange_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, nullptr, true, nullptr);
 	emscripten_set_click_callback("#fullscreen_request", nullptr, 0, nullptr);
@@ -78,6 +89,11 @@ void FWasmInputInterface::InitializeBrowserThread(void* This)
 	emscripten_set_mouseup_callback("#canvas", This, 0, MouseCallbackBrowserThread);
 	emscripten_set_mousemove_callback("#canvas", This, 0, MouseCallbackBrowserThread);
 	emscripten_set_mouseenter_callback("#canvas", This, 0, MouseEnterCallbackBrowserThread);
+
+	emscripten_set_touchstart_callback("#canvas", This, 0, TouchCallbackBrowserThread);
+	emscripten_set_touchmove_callback("#canvas", This, 0, TouchCallbackBrowserThread);
+	emscripten_set_touchend_callback("#canvas", This, 0, TouchCallbackBrowserThread);
+	emscripten_set_touchcancel_callback("#canvas", This, 0, TouchCallbackBrowserThread);
 
 	emscripten_set_wheel_callback("#canvas", This, 0, WheelCallbackBrowserThread);
 
@@ -199,12 +215,15 @@ void FWasmInputInterface::SetMessageHandler( const TSharedRef< FGenericApplicati
 void FWasmInputInterface::Tick( float DeltaTime)
 {
 	TArray<FMouseEvent> LocalMouseEvents;
+	TArray<FTouchEvent> LocalTouchEvents;
 	TArray<int> LocalKeyboardEventTypes;
 	TArray<EmscriptenKeyboardEvent> LocalKeyboardEvents;
 	
 	{
 		FScopeLock Lock(&EventSection);
 		
+		LocalTouchEvents = MoveTemp(TouchEvents);
+		TouchEvents.Reset();
 		LocalMouseEvents = MoveTemp(MouseEvents);
 		MouseEvents.Reset();
 		
@@ -218,6 +237,11 @@ void FWasmInputInterface::Tick( float DeltaTime)
 	for (int Index = 0; Index < LocalMouseEvents.Num(); Index++)
 	{
 		OnMouseEvent(LocalMouseEvents[Index]);
+	}
+
+	for (const FTouchEvent& TouchEvent : LocalTouchEvents)
+	{
+		OnTouchEvent(TouchEvent);
 	}
 
 	// After the events that were queued when high-precision mode ended, so a newer free move wins
@@ -234,6 +258,83 @@ void FWasmInputInterface::Tick( float DeltaTime)
 	for (int Index = 0; Index < LocalKeyboardEvents.Num(); Index++)
 	{
 		OnKeyEvent(LocalKeyboardEventTypes[Index], &LocalKeyboardEvents[Index]);
+	}
+}
+
+// This function runs on the main browser thread, do not synchronously call into any engine data structures, it would not be thread safe.
+EM_BOOL FWasmInputInterface::TouchCallbackBrowserThread(int eventType, const EmscriptenTouchEvent *e, void *userData)
+{
+	const double ScaleX = CanvasPixelsPerCssPixel(false);
+	const double ScaleY = CanvasPixelsPerCssPixel(true);
+	{
+		FScopeLock Lock(&EventSection);
+		for (int Index = 0; Index < e->numTouches; ++Index)
+		{
+			const EmscriptenTouchPoint& Point = e->touches[Index];
+			if (!Point.isChanged)
+			{
+				continue;
+			}
+			FTouchEvent Event;
+			Event.Type = eventType;
+			Event.Identifier = Point.identifier;
+			Event.X = float(double(Point.targetX) * ScaleX);
+			Event.Y = float(double(Point.targetY) * ScaleY);
+			TouchEvents.Add(Event);
+		}
+	}
+	// The canvas owns its touches: no scrolling, zooming or emulated mouse events from them
+	return EM_TRUE;
+}
+
+void FWasmInputInterface::OnTouchEvent(const FTouchEvent& TouchEvent)
+{
+	const FInputDeviceId DeviceId = IPlatformInputDeviceMapper::Get().GetDefaultInputDevice();
+	const FPlatformUserId UserId = IPlatformInputDeviceMapper::Get().GetUserForInputDevice(DeviceId);
+	const FVector2D Location(TouchEvent.X, TouchEvent.Y);
+	UE_LOGF(LogWasmInput, Verbose, "Touch type %d finger %d at (%.0f, %.0f)", TouchEvent.Type, TouchEvent.Identifier, TouchEvent.X, TouchEvent.Y);
+
+	const int32 Found = TouchSlots.IndexOfByPredicate([&TouchEvent](const FTouchSlot& Slot) { return Slot.bActive && Slot.Identifier == TouchEvent.Identifier; });
+	if (TouchEvent.Type == EMSCRIPTEN_EVENT_TOUCHSTART)
+	{
+		int32 TouchIndex = Found;
+		if (TouchIndex == INDEX_NONE)
+		{
+			TouchIndex = TouchSlots.IndexOfByPredicate([](const FTouchSlot& Slot) { return !Slot.bActive; });
+			if (TouchIndex == INDEX_NONE)
+			{
+				TouchIndex = TouchSlots.AddDefaulted();
+			}
+			TouchSlots[TouchIndex] = FTouchSlot{ TouchEvent.Identifier, true, false };
+		}
+		else
+		{
+			// A repeated start for a finger that is down begins that touch again
+			TouchSlots[TouchIndex].bMoved = false;
+		}
+		MessageHandler->OnTouchStarted(nullptr, Location, TouchEvent.Force, TouchIndex, UserId, DeviceId);
+	}
+	else if (Found != INDEX_NONE)
+	{
+		if (TouchEvent.Type == EMSCRIPTEN_EVENT_TOUCHMOVE)
+		{
+			// The first movement of a touch is its own event, as on the other touch platforms
+			if (!TouchSlots[Found].bMoved)
+			{
+				TouchSlots[Found].bMoved = true;
+				MessageHandler->OnTouchFirstMove(Location, TouchEvent.Force, Found, UserId, DeviceId);
+			}
+			else
+			{
+				MessageHandler->OnTouchMoved(Location, TouchEvent.Force, Found, UserId, DeviceId);
+			}
+		}
+		else
+		{
+			// End and cancel both release the finger
+			TouchSlots[Found].bActive = false;
+			MessageHandler->OnTouchEnded(Location, Found, UserId, DeviceId);
+		}
 	}
 }
 
@@ -477,12 +578,13 @@ EM_BOOL FWasmInputInterface::MouseCallbackBrowserThread(int eventType, const Ems
 			bResetRawMouseBaseline = true;
 		}
 
-		const double Scale = CanvasPixelsPerCssPixel();
+		const double ScaleX = CanvasPixelsPerCssPixel(false);
+		const double ScaleY = CanvasPixelsPerCssPixel(true);
 		FMouseEvent Event;
 		Event.Type = eventType;
 		Event.Button = e->button;
-		Event.X = float(double(e->targetX) * Scale);
-		Event.Y = float(double(e->targetY) * Scale);
+		Event.X = float(double(e->targetX) * ScaleX);
+		Event.Y = float(double(e->targetY) * ScaleY);
 		// Movement stays in CSS pixels, so mouse-look speed doesn't change with the canvas's density
 		Event.DX = float(e->movementX);
 		Event.DY = float(e->movementY);
@@ -597,11 +699,12 @@ EM_BOOL FWasmInputInterface::WheelCallbackBrowserThread(int eventType, const Ems
 	if (processingBehavior != WASM_INPUT_EVENT_DISCARD_SUPPRESS_ACTION_DEFAULT)
 	{
 		// Queued with the mouse events so the game thread sees wheel, moves and clicks in browser order
-		const double Scale = CanvasPixelsPerCssPixel();
+		const double ScaleX = CanvasPixelsPerCssPixel(false);
+		const double ScaleY = CanvasPixelsPerCssPixel(true);
 		FMouseEvent Event;
 		Event.Type = eventType;
-		Event.X = float(double(e->mouse.targetX) * Scale);
-		Event.Y = float(double(e->mouse.targetY) * Scale);
+		Event.X = float(double(e->mouse.targetX) * ScaleX);
+		Event.Y = float(double(e->mouse.targetY) * ScaleY);
 		Event.bPointerLocked = pointerlockStatus.isActive && strcmp(pointerlockStatus.id, "canvas") == 0;
 		// One notch: 100 pixels (Chrome's DOM_DELTA_PIXEL step), 3 lines or one page; up is positive in UE
 		const double Notches = e->deltaMode == DOM_DELTA_PIXEL ? e->deltaY / 100.0 : (e->deltaMode == DOM_DELTA_LINE ? e->deltaY / 3.0 : e->deltaY);

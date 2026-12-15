@@ -95,6 +95,29 @@ private:
 	static FCriticalSection EventSection;
 	
 	static TArray<FMouseEvent> MouseEvents;
+
+	/** A changed touch point in canvas pixels; Type is the EMSCRIPTEN_EVENT_TOUCH* code and Identifier the browser's id for the finger */
+	struct FTouchEvent
+	{
+		int32 Type = 0;
+		int32 Identifier = 0;
+		float X = 0.0f, Y = 0.0f;
+		float Force = 1.0f;
+	};
+
+	static EM_BOOL TouchCallbackBrowserThread(int eventType, const EmscriptenTouchEvent *e, void *userData);
+	void OnTouchEvent(const FTouchEvent& TouchEvent);
+	static TArray<FTouchEvent> TouchEvents;
+
+	/** A message-handler touch index: the browser finger on it, while there is one, and whether that finger has moved yet */
+	struct FTouchSlot
+	{
+		int32 Identifier = 0;
+		bool bActive = false;
+		bool bMoved = false;
+	};
+	/** Touch indices stay small and are reused once their finger is up */
+	TArray<FTouchSlot> TouchSlots;
 	
 	static TArray<int> KeyboardEventTypes;
 	static TArray<EmscriptenKeyboardEvent> KeyboardEvents;

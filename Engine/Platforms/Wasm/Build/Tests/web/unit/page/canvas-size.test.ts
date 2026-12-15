@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canvasSize, type CanvasInputs } from "../../../../Web/page/cmdline.ts";
+import { canvasSize, fitCanvas, type CanvasInputs } from "../../../../Web/page/cmdline.ts";
 
 const base: CanvasInputs = { devicePixelRatio: 2, maxDpr: 1, maxCanvasDpr: 2, cssWidth: 800, cssHeight: 400 };
 const ROWS: [string, Partial<CanvasInputs>, number, number, number | null][] = [
@@ -21,5 +21,21 @@ for (const [name, change, width, scale, scene] of ROWS) {
   test(`canvas: ${name}`, () => {
     const c = canvasSize({ ...base, ...change });
     assert.deepEqual([c.width, c.canvasScale, c.sceneScale], [width, scale, scene]);
+  });
+}
+
+const FIT_ROWS: [string, number, number, number, number, number][] = [
+  ["a turned phone keeps the canvas density", 2, 400, 800, 800, 1600],
+  ["a 1x canvas follows the CSS size", 1, 500, 800, 500, 800],
+  ["a denser canvas stays within the texture limit", 2, 5120, 400, 8192, 640],
+  ["a collapsed canvas keeps one pixel", 1, 0, 0, 1, 1],
+  ["a CSS width over 8192 stays within the texture limit (fitCanvas floored the density at 1 and returned 10000)", 1, 10000, 400, 8192, 328],
+  ["a CSS height over 8192 stays within the texture limit on a dense canvas (fitCanvas returned 9000 high)", 2, 400, 9000, 364, 8192],
+];
+for (const [name, scale, cssWidth, cssHeight, width, height] of FIT_ROWS) {
+  test(`fit: ${name}`, () => {
+    const start = canvasSize({ ...base, devicePixelRatio: scale, maxCanvasDpr: scale });
+    const c = fitCanvas(start, cssWidth, cssHeight);
+    assert.deepEqual([c.width, c.height], [width, height]);
   });
 }

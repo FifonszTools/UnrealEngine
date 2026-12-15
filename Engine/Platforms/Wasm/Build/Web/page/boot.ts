@@ -3,6 +3,7 @@
 import type { CacheEntry } from "../shared/manifest.ts";
 import {
   canvasSize,
+  fitCanvas,
   type CanvasSize,
   buildCommandLine,
   extraArgs,
@@ -291,6 +292,14 @@ async function startGame(
   rt.binaries = s.files.filter((f) => f.url.includes("/Binaries/Wasm/")).map((f) => ({ url: f.url, sha256: f.sha256 }));
   rt.moduleUrl = wasm?.url ?? "";
   h.sizeCanvas(s.canvas.width, s.canvas.height);
+  if (rt.config.settings["ue-canvas-fit"] === "window") {
+    const refit = h.onCanvasResize((cssWidth, cssHeight) => {
+      const size = fitCanvas(s.canvas, cssWidth, cssHeight);
+      h.sizeCanvas(size.width, size.height);
+    });
+    // The engine sets the canvas to its own start-up size, so the window's size is applied again once it draws
+    h.on("ue-first-frame", refit);
+  }
   if (!rt.cache) rt.step("download", "active");
   rt.show({ type: "stage", text: rt.t(rt.cache ? "Downloading..." : "Downloading the game..."), fraction: 0.02 });
   const compiled = wasm ? loadCode(rt, wasm) : null;

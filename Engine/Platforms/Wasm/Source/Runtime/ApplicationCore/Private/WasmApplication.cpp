@@ -6,6 +6,7 @@
 #include "WasmInputInterface.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/OutputDevices.h"
+#include "HAL/PlatformTime.h"
 
 #ifdef WASM_USE_SDL2
 #include "SDL_opengl.h"
@@ -30,7 +31,8 @@ FWasmApplication* FWasmApplication::CreateWasmApplication()
 }
 
 // The page owns the canvas size; the engine follows the canvas's render target size, not its CSS size.
-static volatile bool canvas_size_changed = false;
+// The size is read ten times a second, as each read waits for the browser's main thread.
+static constexpr double CanvasPollInterval = 0.1;
 
 // Browser main thread: the scene's share of the canvas resolution the page chose (Module.sceneScale), or 0 when the scene
 // renders at the canvas's full resolution.
@@ -170,6 +172,12 @@ FWasmApplication::FWasmApplication()
 //	emscripten_set_blur_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, this, 1, focus_callback);
 
 //	emscripten_set_click_callback("fullscreen_request", this, 0, request_fullscreen_callback_browser_thread);
+	// The size the window was made at; a later change of the canvas is a resize
+	int StartWidth = 0, StartHeight = 0;
+	emscripten_get_canvas_element_size("#canvas", &StartWidth, &StartHeight);
+	CanvasWidth = StartWidth;
+	CanvasHeight = StartHeight;
+
 	em_proxying_queue* SystemQueue = emscripten_proxy_get_system_queue();
 	pthread_t MainThreadId = emscripten_main_runtime_thread_id();
 
@@ -226,13 +234,21 @@ void FWasmApplication::PollGameDeviceState( const float TimeDelta )
 */
 
 	// If the WebGL canvas has changed its size, pick up the changes and propagate the viewport
-	// resize throughout the engine.
-	if (canvas_size_changed)
+	// resize throughout the engine. This ends the function: it returns early between polls.
+	const double Now = FPlatformTime::Seconds();
+	if (Now < NextCanvasPollTime)
 	{
-		canvas_size_changed = false;
+		return;
+	}
+	NextCanvasPollTime = Now + CanvasPollInterval;
 
-		int canvas_w, canvas_h;
-		emscripten_get_canvas_element_size("#canvas", &canvas_w, &canvas_h);
+	int canvas_w = 0, canvas_h = 0;
+	emscripten_get_canvas_element_size("#canvas", &canvas_w, &canvas_h);
+	const bool bChanged = canvas_w != CanvasWidth || canvas_h != CanvasHeight;
+	if (canvas_w > 0 && canvas_h > 0 && bChanged)
+	{
+		CanvasWidth = canvas_w;
+		CanvasHeight = canvas_h;
 
 		UE_LOGF(LogWasmApplication, Display, "Canvas size changed: New size: %dx%d", canvas_w, canvas_h);
 

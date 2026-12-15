@@ -158,6 +158,8 @@ public class WasmPlatform : Platform
 		("FirefoxArgs", "ue-args-firefox", x => x),
 		("MaxDevicePixelRatio", "ue-max-dpr", x => x),
 		("MaxCanvasDevicePixelRatio", "ue-max-canvas-dpr", x => x),
+		("Orientation", "ue-orientation", x => x.ToLowerInvariant()),
+		("CanvasFit", "ue-canvas-fit", x => x.ToLowerInvariant()),
 		("StartMode", "ue-start", x => x.ToLowerInvariant()),
 		("KeyHint", "ue-hint", x => x),
 		("EndLinkUrl", "ue-end-link", x => x),

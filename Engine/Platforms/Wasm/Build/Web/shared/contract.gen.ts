@@ -130,6 +130,22 @@ export const PAGE_SETTINGS = {
     "setting": "MaxCanvasDevicePixelRatio",
     "default": "0"
   },
+  "ue-orientation": {
+    "setting": "Orientation",
+    "default": "landscape",
+    "values": [
+      "landscape",
+      "any"
+    ]
+  },
+  "ue-canvas-fit": {
+    "setting": "CanvasFit",
+    "default": "fixed",
+    "values": [
+      "fixed",
+      "window"
+    ]
+  },
   "ue-start": {
     "setting": "StartMode",
     "default": "auto"

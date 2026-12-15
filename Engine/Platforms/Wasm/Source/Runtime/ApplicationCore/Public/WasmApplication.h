@@ -51,4 +51,9 @@ private:
 
 	/** Game thread: the page's scene scale has been handed to the renderer (it is set once, on the first poll). */
 	bool bSceneScaleApplied = false;
+
+	/** Game thread: the canvas's drawing-buffer size the window was made at, then at the last read, and when it is read next */
+	int32 CanvasWidth = 0;
+	int32 CanvasHeight = 0;
+	double NextCanvasPollTime = 0.0;
 };
