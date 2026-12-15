@@ -146,6 +146,10 @@ struct FInstallBundleContentState
 	EInstallBundleInstallState State = EInstallBundleInstallState::NotInstalled;
 	float Weight = 0.0f;
 	TMap<FInstallBundleSourceType, FString> Version;
+	// True if the platform transfers this bundle's bytes (e.g. platform DLC or chunk install) rather than a transport
+	// the bundle source runs itself. The bundle is still requested through its source, which may support pause, resume,
+	// cancel and priority.
+	bool bSystemManaged = false;
 };
 
 struct FInstallBundleContentSize

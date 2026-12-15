@@ -346,6 +346,7 @@ void FInstallBundleSourcePlatformDLC::GetContentState(TArrayView<const FName> Bu
 		if (BundleInfo != nullptr)
 		{
 			FInstallBundleContentState& IndividualBundleState = State.IndividualBundleStates.Add(BundleName);
+			IndividualBundleState.bSystemManaged = true;
 			const bool bIsMounted = PlatformDLC->GetState(BundleInfo->DLCName) == IPlatformDLC::EState::Mounted;
 			if (bIsMounted)
 			{

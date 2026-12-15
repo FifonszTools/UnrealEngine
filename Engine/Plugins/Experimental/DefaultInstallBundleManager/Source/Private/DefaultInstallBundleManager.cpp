@@ -615,6 +615,12 @@ void FDefaultInstallBundleManager::TickGetContentState()
 					{
 						BundleState = &State.IndividualBundleStates.Add(StatePair.Key);
 						BundleState->State = EInstallBundleInstallState::UpToDate;
+						BundleState->bSystemManaged = true;
+					}
+					// System-managed only if every source with something to download for the bundle leaves it to the platform.
+					if (StatePair.Value.State != EInstallBundleInstallState::UpToDate)
+					{
+						BundleState->bSystemManaged &= StatePair.Value.bSystemManaged;
 					}
 					// The least installed state across sources wins, matching how UpdateBundleInfo folds per-source states
 					// for GetInstallState. Promoting NotInstalled to NeedsUpdate when another source answers differently

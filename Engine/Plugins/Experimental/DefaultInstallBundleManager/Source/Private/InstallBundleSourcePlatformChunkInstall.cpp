@@ -441,6 +441,7 @@ void FInstallBundleSourcePlatformChunkInstall::GetContentState(TArrayView<const 
 			bool bHasChunkStatus = PlatformChunkInstall->GetNamedChunkInstallationStatus( BundleInfo->NamedChunk, ChunkStatusDetail );
 
 			FInstallBundleContentState& IndividualBundleState = State.IndividualBundleStates.Add(BundleName);
+			IndividualBundleState.bSystemManaged = true;
 			if (bHasChunkStatus && ChunkStatusDetail.bIsInstalled)
 			{
 				IndividualBundleState.State = EInstallBundleInstallState::UpToDate;
