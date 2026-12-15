@@ -93,7 +93,7 @@ void FNiagaraParameterDefinitionsAssetOperationsSpec::Define()
 
 	It("Adds to and removes from an emitter, which holds its own subscriptions", [this]()
 	{
-		UNiagaraEmitter* Emitter = System->GetEmitterHandles().Num() > 0 ? System->GetEmitterHandles()[0].GetInstance().Emitter : nullptr;
+		UNiagaraEmitter* Emitter = System->GetEmitterHandles().Num() > 0 ? System->GetEmitterHandles()[0].GetInstance().Emitter.Get() : nullptr;
 		if (Emitter == nullptr)
 		{
 			AddError(TEXT("Expected the system's emitter"));
