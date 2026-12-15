@@ -5,6 +5,7 @@
 
 #include "DistanceFieldVolumeData.h"
 #include "Engine/StaticMaterial.h"
+#include "Engine/StaticMeshConsoleVariables.h"
 #include "MeshCardRepresentation.h"
 #include "Misc/EnumClassFlags.h"
 #include "ProfilingDebugging/IoStoreTrace.h"
@@ -18,6 +19,11 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "StaticMeshNaniteData.h"
+
+TAutoConsoleVariable<int32> UE::StaticMesh::Private::CVarStaticMeshKeepMobileMinLODSettingOnDesktop(
+	TEXT("r.StaticMesh.KeepMobileMinLODSettingOnDesktop"),
+	0,
+	TEXT("If non-zero, mobile setting for MinLOD will be stored in the cooked data for desktop platforms"));
 
 /*------------------------------------------------------------------------------
 	FStaticMeshRayTracingProxyLOD

@@ -7,13 +7,13 @@
 
 #include "AI/Navigation/NavCollisionBase.h"
 #include "Async/Async.h"
-#include "Engine/Engine.h"
+#include "Engine/StaticMeshMinLODSettings.h"
 #include "Engine/StaticMeshSourceData.h"
 #include "EngineLogs.h"
 #include "Logging/MessageLog.h"
 #include "Logging/TokenizedMessage.h"
+#include "MaterialSlotNames.h"
 #include "MeshBudgetProjectSettings.h"
-#include "MeshUtilities.h"
 #include "Misc/DataDrivenPlatformInfoRegistry.h"
 #include "Misc/UObjectToken.h"
 #include "Modules/ModuleManager.h"
@@ -131,9 +131,11 @@ void FStaticMeshBuildEvents::BeginPostLoad(FStaticMeshPostLoadContext& Context)
 			Mesh.SetLODGroup(Mesh.GetLODGroup());
 		}
 
+		// The async part of the load may build the mesh, which uses these modules, and modules can only be loaded on the
+		// game thread: load them here, where nothing else in post-load needs them.
 		FModuleManager::Get().LoadModule("NaniteBuilder");
-		IMeshUtilities& MeshUtilities = FModuleManager::Get().LoadModuleChecked<IMeshUtilities>("MeshUtilities");
-		MeshUtilities.FixupMaterialSlotNames(&Mesh);
+		FModuleManager::Get().LoadModuleChecked<IModuleInterface>("MeshUtilities");
+		UE::MeshBuild::FMaterialSlotNames::Fixup(Mesh.GetStaticMaterials());
 
 		const int32 CustomVersion = Mesh.GetLinkerCustomVersion(FReleaseObjectVersion::GUID);
 		if (Mesh.GetLinkerUEVersion() < VER_UE4_STATIC_MESH_EXTENDED_BOUNDS || CustomVersion < FReleaseObjectVersion::StaticMeshExtendedBoundsFix)
@@ -267,7 +269,7 @@ bool FStaticMeshBuildEvents::ExecutePostLoad(FStaticMeshPostLoadContext& Context
 		// Also test default value, since PerPLatformData can have Default !=0 and no PerPlaform data overrides.
 		bool bConvertMinLODData = (PerQualityLevelData.PerQuality.Num() == 0 && PerQualityLevelData.Default == 0) && (PerPlatformData.PerPlatform.Num() != 0 || PerPlatformData.Default != 0);
 
-		if (GEngine && GEngine->UseStaticMeshMinLODPerQualityLevels && bConvertMinLODData)
+		if (UE::StaticMesh::FStaticMeshMinLODSettings::UsePerQualityLevel() && bConvertMinLODData)
 		{
 			// get the platform groups
 			const TArray<FName>& PlatformGroupNameArray = PlatformInfo::GetAllPlatformGroupNames();

@@ -102,6 +102,7 @@
 
 #if WITH_EDITORONLY_DATA
 #include "DerivedDataCacheKey.h"
+#include "StaticMeshBuildGlobals.h"
 #include "Streaming/UVChannelDensity.h"
 #endif
 
@@ -185,9 +186,6 @@ const FString USkeletalMesh::MorphNamesTagDelimiter(TEXT(";"));
 const FName USkeletalMesh::MaterialParamNamesTag("MaterialParamNames");
 const FString USkeletalMesh::MaterialParamNamesTagDelimiter(TEXT(";"));
 #endif
-
-// re-use this method from static meshes
-bool ShouldUseSourceMeshForUVDensity(const FMeshNaniteSettings& NaniteSettings);
 
 /*-----------------------------------------------------------------------------
 FGPUSkinVertexBase
@@ -6868,8 +6866,8 @@ void USkeletalMesh::UpdateMaterialUVChannelData(FMeshUVChannelInfo& UVChannelDat
 	// Override the parent implementation to use source data for Nanite meshes with voxels enabled. This is necessary at the moment
 	// because triangles generated from voxel data have a UV area of zero, and we need a good approximation from the source triangles
 	// for derivatives in voxels
-	if (ShouldUseSourceMeshForUVDensity(NaniteSettings))
-	{		
+	if (UE::MeshBuild::FNaniteBuildSettings::ShouldUseSourceMeshForUVDensity(NaniteSettings))
+	{
 		TStaticArray<float, MAX_TEXCOORDS> WeightedUVDensities = {0.0f, 0.0f, 0.0f, 0.0f};
 		TStaticArray<float, MAX_TEXCOORDS> Weights = {0.0f, 0.0f, 0.0f, 0.0f};
 		
@@ -7108,7 +7106,7 @@ FString USkeletalMesh::BuildDerivedDataKey(const ITargetPlatform* TargetPlatform
 			ByteToHex(SettingsAsBytes[ByteIndex], KeySuffix);
 		}
 
-		if (ShouldUseSourceMeshForUVDensity(NaniteSettings))
+		if (UE::MeshBuild::FNaniteBuildSettings::ShouldUseSourceMeshForUVDensity(NaniteSettings))
 		{
 			KeySuffix += TEXT("_SMUVD_");
 		}

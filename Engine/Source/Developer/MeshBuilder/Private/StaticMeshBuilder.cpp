@@ -35,6 +35,7 @@
 #include "Serialization/LargeMemoryWriter.h"
 #include "Serialization/MemoryReader.h"
 #include "StaticMeshNaniteBuildData.h"
+#include "StaticMeshNaniteCacheIds.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshNaniteDataCache.h"
 

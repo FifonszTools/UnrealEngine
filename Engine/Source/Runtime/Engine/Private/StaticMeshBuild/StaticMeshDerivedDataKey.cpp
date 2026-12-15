@@ -26,6 +26,7 @@
 #include "StaticMeshBuildDDCKey.h"
 #include "StaticMeshDescriptionCache.h"
 #include "StaticMeshLODGroup.h"
+#include "StaticMeshNaniteCacheIds.h"
 #include "StaticMeshNaniteDataCache.h"
 #endif // WITH_EDITOR
 
@@ -245,7 +246,7 @@ static void AppendNaniteMeshKeyInputs(UE::DerivedData::FCacheKeyBuilder& Key, co
 	Key << bUsesRayTracingProxy;
 	if (bUsesRayTracingProxy)
 	{
-		SerializeRayTracingProxySettingsForDDC(Key, MutableMesh->GetRayTracingProxySettings());
+		UE::MeshBuild::SerializeRayTracingProxySettingsForDDC(Key, MutableMesh->GetRayTracingProxySettings());
 		int32 LOD1MaxNumOfTriangles = UE::StaticMesh::Private::CVarStaticMeshRayTracingProxiesLOD1MaxNumOfTriangles.GetValueOnAnyThread();
 		Key << LOD1MaxNumOfTriangles;
 	}
@@ -377,7 +378,7 @@ FString BuildStaticMeshDerivedDataKeySuffix(const ITargetPlatform* TargetPlatfor
 			KeySuffix += TEXT("NFMSV2");
 		}
 
-		if (ShouldUseSourceMeshForUVDensity(Mesh->GetNaniteSettings()))
+		if (UE::MeshBuild::FNaniteBuildSettings::ShouldUseSourceMeshForUVDensity(Mesh->GetNaniteSettings()))
 		{
 			KeySuffix += TEXT("_SMUVD_");
 		}
@@ -463,7 +464,7 @@ FString BuildStaticMeshDerivedDataKeySuffix(const ITargetPlatform* TargetPlatfor
 		{
 			TempBytes.Reset();
 			FMemoryWriter Ar(TempBytes, /*bIsPersistent=*/ true);
-			SerializeRayTracingProxySettingsForDDC(Ar, Mesh->GetRayTracingProxySettings());
+			UE::MeshBuild::SerializeRayTracingProxySettingsForDDC(Ar, Mesh->GetRayTracingProxySettings());
 
 			const uint8* SettingsAsBytes = TempBytes.GetData();
 			KeySuffix.Reserve(KeySuffix.Len() + TempBytes.Num() + 1);

@@ -7,8 +7,17 @@ skinned meshes later: the skeletal mesh builder moves here the same way as the s
 - `IEditorMeshBuilderProvider` (Public/Editor): the interface Engine calls to build mesh render data. MeshBuilder
   implements it and registers it when it starts; `GetEditorMeshBuilderProvider` loads MeshBuilder by name if no
   provider is set.
-- `UE::MeshBuild::SerializeReductionSettingsForDDC` (StaticMeshBuildDDCKey.h): the reduction settings' part of
-  the static mesh derived data key. Tests/StaticMeshBuildDDCKeyTests.cpp pins its bytes.
+- `UE::MeshBuild::SerializeReductionSettingsForDDC` and `SerializeRayTracingProxySettingsForDDC`
+  (StaticMeshBuildDDCKey.h): the reduction and ray tracing proxy settings' parts of the static mesh derived data key.
+  Tests/StaticMeshBuildDDCKeyTests.cpp pins their bytes.
+- The console variables and cook stats the static mesh build and its key read, and
+  `UE::MeshBuild::FNaniteBuildSettings` (StaticMeshBuildGlobals.h). Only builds with editor-only data link this
+  module, so only they register these console variables. Tests/StaticMeshBuildHelpersTests.cpp covers
+  `FNaniteBuildSettings`.
+- The static mesh cache record layout: the Nanite record's bucket and value ids (StaticMeshNaniteCacheIds.h; Engine's
+  StaticMeshNaniteDataCache.h makes its key), and the per-LOD render buffer record (StaticMeshLODCache.h).
+- `UE::MeshBuild::FMaterialSlotNames` (MaterialSlotNames.h): unique, non-empty material slot names, for static
+  and skeletal mesh material slots. Tests/StaticMeshBuildHelpersTests.cpp pins them.
 - `UE::MeshBuild::GetBuildVersionString` (StaticMeshBuildVersion.h): the static mesh build version in every static
   mesh derived data key. Tests/StaticMeshBuildVersionTests.cpp pins it.
 - `BuildOptimizationThirdParty::CacheOptimizeIndexBuffer` (IndexBufferOptimization.h): the post-transform cache order
@@ -36,7 +45,9 @@ skinned meshes later: the skeletal mesh builder moves here the same way as the s
 
 ## Not here yet
 The derived data key and the render data cache still take UStaticMesh and FStaticMeshRenderData, which are in Engine.
-They move here after those types move to RenderAssets. The static and skeletal mesh builders are still in MeshBuilder.
+They move here after those types move to RenderAssets. SerializeNaniteSettingsForDDC (Engine's EngineTypes.h) reads
+the displacement textures' source ids, which are in RenderCooker. The static and skeletal mesh builders are still in
+MeshBuilder.
 IMeshReduction::ReduceSkeletalMesh still takes a USkeletalMesh and an ITargetPlatform, which it only forward-declares.
 
 ## Dependencies

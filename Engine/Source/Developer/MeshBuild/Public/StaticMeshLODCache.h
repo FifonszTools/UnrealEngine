@@ -12,6 +12,8 @@
 #include "DerivedDataValueId.h"
 #include "Memory/SharedBuffer.h"
 
+#define UE_API MESHBUILD_API
+
 namespace UE::DerivedData { class IRequestOwner; }
 
 namespace UE::StaticMesh
@@ -24,10 +26,10 @@ namespace UE::StaticMesh
  * is folded in here. Recomputed, never stored — keeping the record key and the LOD's
  * DerivedDataKey in lockstep by construction.
  */
-ENGINE_API DerivedData::FCacheKey MakeStaticMeshLODCacheKey(const FString& LODDerivedDataKey);
+UE_API DerivedData::FCacheKey MakeStaticMeshLODCacheKey(const FString& LODDerivedDataKey);
 
 /** The bucket holding per-LOD render-buffer records. */
-ENGINE_API const DerivedData::FCacheBucket& GetStaticMeshLODCacheBucket();
+UE_API const DerivedData::FCacheBucket& GetStaticMeshLODCacheBucket();
 
 /**
  * The record's single value: one LOD's serialized render buffers (the
@@ -36,7 +38,7 @@ ENGINE_API const DerivedData::FCacheBucket& GetStaticMeshLODCacheBucket();
  * recovered by the consumer directly from SerializeBuffers, and record metadata must not be relied
  * upon to read back from a build pipeline.
  */
-ENGINE_API const DerivedData::FValueId& GetStaticMeshLODBuffersValueId();
+UE_API const DerivedData::FValueId& GetStaticMeshLODBuffersValueId();
 
 /**
  * Stores one non-inlined LOD's render buffers as a content-addressed record. Probes for an
@@ -44,7 +46,7 @@ ENGINE_API const DerivedData::FValueId& GetStaticMeshLODBuffersValueId();
  * request owner (pass a Blocking owner and Wait() for deterministic completion, or KeepAlive()
  * for fire-and-forget). Captures only the provided owned buffer.
  */
-ENGINE_API void PutStaticMeshLODCacheRecord(
+UE_API void PutStaticMeshLODCacheRecord(
 	DerivedData::IRequestOwner& Owner,
 	const FSharedString& Name,
 	const FString& LODDerivedDataKey,
@@ -54,5 +56,7 @@ ENGINE_API void PutStaticMeshLODCacheRecord(
 	uint32 ReversedIBsSize);
 
 } // namespace UE::StaticMesh
+
+#undef UE_API
 
 #endif // WITH_EDITOR

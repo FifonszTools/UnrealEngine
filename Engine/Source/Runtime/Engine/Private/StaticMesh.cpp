@@ -36,6 +36,7 @@
 #include "Engine/AssetUserData.h"
 #include "Engine/IStaticMeshBuildHost.h"
 #include "Engine/StaticMeshExtension.h"
+#include "Engine/StaticMeshMinLODSettings.h"
 #include "Engine/StaticMeshRenderResources.h"
 #include "StaticMeshDescription.h"
 #include "StaticMeshOperations.h"
@@ -138,24 +139,6 @@ DECLARE_FLOAT_ACCUMULATOR_STAT(TEXT("UStaticMesh_SerializeParent"), STAT_StaticM
 DECLARE_FLOAT_ACCUMULATOR_STAT(TEXT("UStaticMesh_RenderDataLoad"), STAT_StaticMesh_RenderData, STATGROUP_LoadTime);
 DECLARE_FLOAT_ACCUMULATOR_STAT(TEXT("UStaticMesh_RenderDataFixup"), STAT_StaticMesh_RenderDataFixup, STATGROUP_LoadTime);
 
-#if WITH_EDITORONLY_DATA
-int32 UE::StaticMesh::Private::GUpdateMeshLODGroupSettingsAtLoad = 0;
-static FAutoConsoleVariableRef CVarStaticMeshUpdateMeshLODGroupSettingsAtLoad(
-	TEXT("r.StaticMesh.UpdateMeshLODGroupSettingsAtLoad"),
-	UE::StaticMesh::Private::GUpdateMeshLODGroupSettingsAtLoad,
-	TEXT("If set, LODGroup settings for static meshes will be applied at load time."));
-#endif
-
-TAutoConsoleVariable<int32> UE::StaticMesh::Private::CVarStripMinLodDataDuringCooking(
-	TEXT("r.StaticMesh.StripMinLodDataDuringCooking"),
-	0,
-	TEXT("If non-zero, data for Static Mesh LOD levels below MinLOD will be discarded at cook time"));
-
-TAutoConsoleVariable<int32> UE::StaticMesh::Private::CVarStaticMeshKeepMobileMinLODSettingOnDesktop(
-	TEXT("r.StaticMesh.KeepMobileMinLODSettingOnDesktop"),
-	0,
-	TEXT("If non-zero, mobile setting for MinLOD will be stored in the cooked data for desktop platforms"));
-
 const TCHAR* GMinLodQualityLevelCVarName = TEXT("r.StaticMesh.MinLodQualityLevel");
 const TCHAR* GMinLodQualityLevelScalabilitySection = TEXT("ViewDistanceQuality");
 int32 GMinLodQualityLevel = -1;
@@ -177,43 +160,6 @@ static TAutoConsoleVariable<bool> CVarStaticMeshDefaultMeshPaintTextureSupport(
 	true,
 	TEXT("Default setting for whether static mesh assets support mesh paint textures."),
 	ECVF_Default);
-
-TAutoConsoleVariable<bool> UE::StaticMesh::Private::CVarStaticMeshRayTracingProxies(
-	TEXT("r.StaticMesh.RayTracingProxies"),
-	true,
-	TEXT("Whether to use dedicated ray tracing LODs."),
-	ECVF_ReadOnly);
-
-TAutoConsoleVariable<bool> UE::StaticMesh::Private::CVarStaticMeshPerLODCacheRecords(
-	TEXT("r.StaticMesh.PerLODCacheRecords"),
-	true,
-	TEXT("Store each non-inlined (streamed) static mesh LOD's render buffers as its own derived data cache record\n")
-	TEXT("instead of appending them into the monolithic render data record. The framing is folded into the derived\n")
-	TEXT("data key, so toggling this never corrupts the cache — it re-keys and rebuilds."),
-	ECVF_ReadOnly);
-
-TAutoConsoleVariable<int32> UE::StaticMesh::Private::CVarStaticMeshRayTracingProxiesLOD1MaxNumOfTriangles(
-	TEXT("r.StaticMesh.RayTracingProxies.LOD1MaxNumOfTriangles"),
-	64,
-	TEXT("Maximum number of triangles used for Ray Tracing Proxy LOD 1."),
-	ECVF_ReadOnly);
-
-static TAutoConsoleVariable<bool> CVarNaniteVoxelsUseSourceMeshUVDensity(
-	TEXT("r.Nanite.Voxels.UseSourceMeshUVDensity"),
-	1,
-	TEXT("Use source mesh data when calculating UV densities for Nanite meshes that simplify into voxels."),
-	ECVF_ReadOnly);
-
-#if ENABLE_COOK_STATS
-namespace StaticMeshCookStats
-{
-	FCookStats::FDDCResourceUsageStats UsageStats;
-	static FCookStatsManager::FAutoRegisterCallback RegisterCookStats([](FCookStatsManager::AddStatFuncRef AddStat)
-	{
-		UsageStats.LogStats(AddStat, TEXT("StaticMesh.Usage"), TEXT(""));
-	});
-}
-#endif
 
 #if WITH_EDITOR
 
@@ -240,13 +186,6 @@ static void FillMaterialName(const TArray<FStaticMaterial>& StaticMaterials, TMa
 		}
 		OutMaterialMap.Add(MaterialIndex, MaterialName);
 	}
-}
-
-bool ShouldUseSourceMeshForUVDensity(const FMeshNaniteSettings& NaniteSettings)
-{
-	return NaniteSettings.bEnabled &&
-		NaniteSettings.ShapePreservation == ENaniteShapePreservation::Voxelize &&
-		CVarNaniteVoxelsUseSourceMeshUVDensity.GetValueOnAnyThread();
 }
 
 void ShowNaniteAssembliesDisabledWarningNotification()
@@ -3996,7 +3935,7 @@ ENGINE_API void UStaticMesh::SetMinLODIdx(int32 InMinLOD)
 /** Check the QualitLevel property is enabled for MinLod. */
 bool UStaticMesh::IsMinLodQualityLevelEnable() const
 {
-	return (GEngine && GEngine->UseStaticMeshMinLODPerQualityLevels);
+	return UE::StaticMesh::FStaticMeshMinLODSettings::UsePerQualityLevel();
 }
 
 void UStaticMesh::SetQualityLevelMinLOD(FPerQualityLevelInt InMinLOD)
@@ -4062,7 +4001,7 @@ void UStaticMesh::OnMobileLODBiasOnDesktopChanged()
 
 void UStaticMesh::OnLodStrippingQualityLevelChanged(IConsoleVariable* Variable){
 #if WITH_EDITOR || PLATFORM_DESKTOP
-	if (GEngine && GEngine->UseStaticMeshMinLODPerQualityLevels)
+	if (UE::StaticMesh::FStaticMeshMinLODSettings::UsePerQualityLevel())
 	{
 		TArray<UStaticMesh*> StaticMeshes;
 		for (TObjectIterator<UStaticMesh> It; It; ++It)

@@ -32,7 +32,7 @@
 #include "StaticMeshLODCache.h"
 #include "StaticMeshLODGroup.h"
 #include "StaticMeshNaniteBuildData.h"
-#include "StaticMeshNaniteDataCache.h"
+#include "StaticMeshNaniteCacheIds.h"
 #include "Streaming/UVChannelDensity.h"
 #endif // WITH_EDITOR
 
@@ -52,7 +52,7 @@ void UE::StaticMesh::FRenderDataEngine::ComputeUVDensities(FStaticMeshRenderData
 			FMemory::Memzero(SectionInfo.Weights);
 
 			bool bComputedFromSourceModel = false;
-			if (LODIndex == 0 && ShouldUseSourceMeshForUVDensity(Mesh->GetNaniteSettings()))
+			if (LODIndex == 0 && UE::MeshBuild::FNaniteBuildSettings::ShouldUseSourceMeshForUVDensity(Mesh->GetNaniteSettings()))
 			{
 				if (FMeshDescription* MeshDescription = Mesh->GetMeshDescription(0))
 				{
@@ -392,7 +392,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 			if (bUsesNaniteBuild)
 			{
 				FMemoryReaderView ResourcesAr(NaniteResourcesBuffer.GetView(), /*bIsPersistent=*/ true);
-				Nanite::SerializeResources(ResourcesAr, NaniteResources, Owner, /*bCooked=*/ false);
+				NaniteResources.Serialize(ResourcesAr, Owner, /*bCooked=*/ false, /*bCookStreamablePagesAsOptional=*/ false);
 
 				BuildData.NaniteBuildData->ReadBuildInfo(FCbObject(NaniteBuildInfoBuffer));
 			}

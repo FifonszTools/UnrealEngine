@@ -81,6 +81,7 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshMinLODSettings.h"
 #include "DistanceFieldVolumeData.h"
 #include "ScopedDeferMaterialQualityRecache.h"
 #include "SystemSettings.h"
@@ -4349,6 +4350,18 @@ void UEngine::InitializePortalServices()
 	}
 }
 
+void UEngine::PostInitProperties()
+{
+	Super::PostInitProperties();
+
+	if (!HasAnyFlags(RF_ClassDefaultObject))
+	{
+		// Static meshes below Engine read the MinLOD mode through this. Set here rather than in Init, which some engines
+		// override without calling the base, so it is in place before the engine loads any mesh.
+		UE::StaticMesh::FStaticMeshMinLODSettings::SetPerQualityLevelSetting(&UseStaticMeshMinLODPerQualityLevels);
+	}
+}
+
 //
 // Exit the engine.
 //
@@ -4361,6 +4374,7 @@ void UEngine::FinishDestroy()
 	{
 		// shut down all subsystems.
 		GEngine = NULL;
+		UE::StaticMesh::FStaticMeshMinLODSettings::ClearPerQualityLevelSetting(&UseStaticMeshMinLODPerQualityLevels);
 		ReleaseAudioDeviceManager();
 
 		FURL::StaticExit();

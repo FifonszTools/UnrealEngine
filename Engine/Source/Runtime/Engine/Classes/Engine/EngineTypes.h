@@ -3694,6 +3694,5 @@ ENUM_CLASS_FLAGS(EPackageAutoSaveType);
 #if WITH_EDITOR
 
 ENGINE_API void SerializeNaniteSettingsForDDC(FArchive& Ar, FMeshNaniteSettings& NaniteSettings, bool bIsNaniteForceEnabled);
-ENGINE_API void SerializeRayTracingProxySettingsForDDC(FArchive& Ar, FMeshRayTracingProxySettings& Settings);
 
 #endif

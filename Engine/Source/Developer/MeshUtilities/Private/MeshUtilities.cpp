@@ -32,6 +32,7 @@
 #include "RawMesh.h"
 #include "StaticMeshResources.h"
 #include "StaticMeshLODGroup.h"
+#include "MaterialSlotNames.h"
 #include "MeshBuild.h"
 #include "IMeshReduction.h"
 #include "IndexBufferOptimization.h"
@@ -3210,55 +3211,14 @@ private:
 	UStaticMesh* StaticMesh;
 };
 
-template<class MaterialSlotType>
-void FixupMaterialSlotNames_Implementation(TArray<MaterialSlotType>& MaterialSlots)
-{
-	TArray<FName> UniqueMImportedaterialSlotName;
-
-	//Make sure we have non empty imported material slot names
-	for (MaterialSlotType& MaterialSlot : MaterialSlots)
-	{
-		if (MaterialSlot.ImportedMaterialSlotName == NAME_None)
-		{
-			if (MaterialSlot.MaterialSlotName != NAME_None)
-			{
-				MaterialSlot.ImportedMaterialSlotName = MaterialSlot.MaterialSlotName;
-			}
-			else if (MaterialSlot.MaterialInterface != nullptr)
-			{
-				MaterialSlot.ImportedMaterialSlotName = MaterialSlot.MaterialInterface->GetFName();
-			}
-			else
-			{
-				MaterialSlot.ImportedMaterialSlotName = FName(TEXT("MaterialSlot"));
-			}
-		}
-
-		FString BaseMaterialSlotName = MaterialSlot.ImportedMaterialSlotName.ToString();
-		FString UniqueName = BaseMaterialSlotName;
-		int32 UniqueIndex = 1;
-		while (UniqueMImportedaterialSlotName.Contains(FName(*UniqueName)))
-		{
-			UniqueName = FString::Printf(TEXT("%s_%d"), *BaseMaterialSlotName, UniqueIndex);
-			UniqueIndex++;
-		}
-		MaterialSlot.ImportedMaterialSlotName = FName(*UniqueName);
-		UniqueMImportedaterialSlotName.Add(MaterialSlot.ImportedMaterialSlotName);
-		if (MaterialSlot.MaterialSlotName == NAME_None)
-		{
-			MaterialSlot.MaterialSlotName = MaterialSlot.ImportedMaterialSlotName;
-		}
-	}
-}
-
 void FMeshUtilities::FixupMaterialSlotNames(UStaticMesh* StaticMesh) const
 {
-	FixupMaterialSlotNames_Implementation(StaticMesh->GetStaticMaterials());
+	UE::MeshBuild::FMaterialSlotNames::Fixup(StaticMesh->GetStaticMaterials());
 }
 
 void FMeshUtilities::FixupMaterialSlotNames(USkeletalMesh* SkeletalMesh) const
 {
-	FixupMaterialSlotNames_Implementation(SkeletalMesh->GetMaterials());
+	UE::MeshBuild::FMaterialSlotNames::Fixup(SkeletalMesh->GetMaterials());
 }
 
 bool FMeshUtilities::BuildStaticMesh(FStaticMeshRenderData& OutRenderData, UStaticMesh* StaticMesh, const FStaticMeshLODGroup& LODGroup)

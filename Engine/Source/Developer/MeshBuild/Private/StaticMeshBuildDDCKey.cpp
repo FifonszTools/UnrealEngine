@@ -2,8 +2,18 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "StaticMeshBuildDDCKey.h"
+#include "Engine/MeshNaniteSettings.h"
 #include "MeshReductionSettings.h"
 #include "Serialization/Archive.h"
+
+void UE::MeshBuild::SerializeRayTracingProxySettingsForDDC(FArchive& Ar, FMeshRayTracingProxySettings& Settings)
+{
+	FArchive_Serialize_BitfieldBool(Ar, Settings.bEnabled);
+	Ar << Settings.FallbackTarget;
+	Ar << Settings.FallbackPercentTriangles;
+	Ar << Settings.FallbackRelativeError;
+	Ar << Settings.FoliageOverOcclusionBias;
+}
 
 void UE::MeshBuild::SerializeReductionSettingsForDDC(FArchive& Ar, FMeshReductionSettings& ReductionSettings)
 {

@@ -6,52 +6,33 @@
 #include "CoreMinimal.h"
 #include "EngineLogs.h"
 #include "Engine/StaticMesh.h"
-#include "HAL/IConsoleManager.h"
+#include "Engine/StaticMeshConsoleVariables.h"
 #include "Misc/ScopedSlowTask.h"
-#include "ProfilingDebugging/CookStats.h"
 #include "UObject/UObjectAnnotation.h"
+
+#if WITH_EDITORONLY_DATA
+#include "StaticMeshBuildGlobals.h"
+#endif
 
 namespace UE::DerivedData { struct FCacheKey; }
 
 class FArchive;
 class ITargetPlatform;
-struct FMeshNaniteSettings;
 
+#if WITH_EDITORONLY_DATA
 namespace UE::StaticMesh::Private
 {
 
-/** The r.StaticMesh.StripMinLodDataDuringCooking console variable, defined in StaticMesh.cpp. */
-extern TAutoConsoleVariable<int32> CVarStripMinLodDataDuringCooking;
-
-/** The r.StaticMesh.KeepMobileMinLODSettingOnDesktop console variable, defined in StaticMesh.cpp. */
-extern TAutoConsoleVariable<int32> CVarStaticMeshKeepMobileMinLODSettingOnDesktop;
-
-/** The r.StaticMesh.RayTracingProxies console variable, defined in StaticMesh.cpp. */
-extern TAutoConsoleVariable<bool> CVarStaticMeshRayTracingProxies;
-
-/** The r.StaticMesh.PerLODCacheRecords console variable, defined in StaticMesh.cpp. */
-extern TAutoConsoleVariable<bool> CVarStaticMeshPerLODCacheRecords;
-
-/** The r.StaticMesh.RayTracingProxies.LOD1MaxNumOfTriangles console variable, defined in StaticMesh.cpp. */
-extern TAutoConsoleVariable<int32> CVarStaticMeshRayTracingProxiesLOD1MaxNumOfTriangles;
-
-#if WITH_EDITORONLY_DATA
-/** The value of the r.StaticMesh.UpdateMeshLODGroupSettingsAtLoad console variable, defined in StaticMesh.cpp. */
-extern int32 GUpdateMeshLODGroupSettingsAtLoad;
-
 /** The static meshes loaded from a package that predates the removal of zero triangle sections, defined in StaticMesh.cpp. */
 extern FUObjectAnnotationSparseBool GStaticMeshesThatNeedMaterialFixup;
-#endif
 
 } // namespace UE::StaticMesh::Private
+#endif
 
 #if WITH_EDITOR
 
 /** Returns the version string that every static mesh derived data key starts with. */
 const FString& GetStaticMeshDerivedDataVersion();
-
-/** Returns whether the UV densities of a mesh with these Nanite settings are computed from its source mesh. */
-bool ShouldUseSourceMeshForUVDensity(const FMeshNaniteSettings& NaniteSettings);
 
 /** Shows the editor notification that a Nanite assembly was found while Nanite assemblies are disabled. */
 void ShowNaniteAssembliesDisabledWarningNotification();
@@ -64,14 +45,6 @@ namespace StaticMeshDerivedDataTimings
 	/** Cycles spent building static mesh render data that was not in the derived data cache. */
 	extern int64 BuildCycles;
 }
-
-#if ENABLE_COOK_STATS
-namespace StaticMeshCookStats
-{
-	/** Derived data cache hit and miss stats of the static mesh render data, defined in StaticMesh.cpp. */
-	extern FCookStats::FDDCResourceUsageStats UsageStats;
-}
-#endif
 
 namespace UE::StaticMesh::Private
 {

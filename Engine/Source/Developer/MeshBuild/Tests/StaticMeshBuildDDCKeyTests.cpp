@@ -4,6 +4,7 @@
 #if WITH_LOW_LEVEL_TESTS
 
 #include "StaticMeshBuildDDCKey.h"
+#include "Engine/MeshNaniteSettings.h"
 #include "MeshReductionSettings.h"
 #include "Serialization/MemoryWriter.h"
 
@@ -20,7 +21,54 @@ static TArray<uint8> SerializeForKey(FMeshReductionSettings Settings)
 	return Bytes;
 }
 
+static TArray<uint8> SerializeForKey(FMeshRayTracingProxySettings Settings)
+{
+	TArray<uint8> Bytes;
+	FMemoryWriter Writer(Bytes, /*bIsPersistent=*/ true); // as in Engine's key code
+	SerializeRayTracingProxySettingsForDDC(Writer, Settings);
+	return Bytes;
+}
+
 } // namespace UE::MeshBuild::Tests
+
+// Catches: any change to the bytes the ray tracing proxy settings put in the static mesh derived data key, which would
+// change the key of every mesh that builds a ray tracing proxy. Not covered here: whether the key includes them, which
+// Engine's key code decides (StaticMeshDerivedDataKey.cpp).
+TEST_CASE("MeshBuild::StaticMeshDDCKey::The ray tracing proxy settings key bytes are stable", "[MeshBuild][DDCKey]")
+{
+	using UE::MeshBuild::Tests::SerializeForKey;
+
+	SECTION("Default settings")
+	{
+		const TArray<uint8> Expected = {
+			0x00, 0x00, 0x00, 0x00, // bEnabled: false, as a 32-bit bool
+			0x00,                   // FallbackTarget: Auto
+			0x00, 0x00, 0x80, 0x3F, // FallbackPercentTriangles: 1.0
+			0x00, 0x00, 0x00, 0x40, // FallbackRelativeError: 2.0
+			0x00, 0x00, 0x00, 0x00, // FoliageOverOcclusionBias: 0.0
+		};
+		CHECK(SerializeForKey(FMeshRayTracingProxySettings()) == Expected);
+	}
+
+	SECTION("Every field set")
+	{
+		FMeshRayTracingProxySettings Settings;
+		Settings.bEnabled = true;
+		Settings.FallbackTarget = ENaniteFallbackTarget::RelativeError;
+		Settings.FallbackPercentTriangles = 0.5f;
+		Settings.FallbackRelativeError = 4.0f;
+		Settings.FoliageOverOcclusionBias = 0.25f;
+
+		const TArray<uint8> Expected = {
+			0x01, 0x00, 0x00, 0x00,
+			0x02,
+			0x00, 0x00, 0x00, 0x3F,
+			0x00, 0x00, 0x80, 0x40,
+			0x00, 0x00, 0x80, 0x3E,
+		};
+		CHECK(SerializeForKey(Settings) == Expected);
+	}
+}
 
 // Catches: any change to the bytes the reduction settings put in the static mesh derived data key (field order, field
 // types, a field added or dropped), which would change every static mesh key. The default settings section also fails

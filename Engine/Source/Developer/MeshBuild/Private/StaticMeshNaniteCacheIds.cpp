@@ -1,16 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "StaticMeshNaniteDataCache.h"
+#include "StaticMeshNaniteCacheIds.h"
 
 #if WITH_EDITOR
 
 namespace UE::StaticMesh
 {
-
-// TryMakeNaniteMeshCacheKey is implemented in StaticMesh.cpp alongside the monolithic key
-// construction: the two share the bUsesNaniteBuild gate and the file-local settings serializers,
-// and must not drift.
 
 const DerivedData::FCacheBucket& GetNaniteMeshCacheBucket()
 {

@@ -7,6 +7,7 @@
 #include "DistanceFieldAtlas.h"
 #include "Editor.h"
 #include "Editor/IEditorMeshBuilderProvider.h"
+#include "Engine/Engine.h"
 #include "Engine/IStaticMeshBuildHost.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -1356,6 +1357,39 @@ bool FStaticMeshSocketFunctionsTest::RunTest(const FString& Parameters)
 	AStaticMeshActor* OwningActor = Scene.PreviewScene.GetWorld()->SpawnActor<AStaticMeshActor>();
 	UTEST_NOT_NULL(TEXT("Spawned an owning actor"), OwningActor);
 	UTEST_FALSE(TEXT("AttachActor: not to a component of the actor itself"), FStaticMeshSocketFunctions::AttachActor(*Socket, *OwningActor, *OwningActor->GetStaticMeshComponent()));
+
+	return true;
+}
+
+/**
+ * A static mesh picks its MinLOD per quality level when the engine's UseStaticMeshMinLODPerQualityLevels is set, and per
+ * platform otherwise. The mesh must follow the live engine setting: a change to the property, as a config reload or a
+ * hotfix makes, takes effect at once.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshMinLODPerQualityLevelSettingTest, "Editor.Meshes.StaticMesh.MinLODPerQualityLevelSetting", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FStaticMeshMinLODPerQualityLevelSettingTest::RunTest(const FString& Parameters)
+{
+	UTEST_NOT_NULL(TEXT("The engine exists"), GEngine);
+
+	// Mesh post-load reads the setting, possibly off the game thread: let pending loads and compiles finish before changing it.
+	FlushAsyncLoading();
+	FAssetCompilingManager::Get().FinishAllCompilation();
+
+	const bool bSavedSetting = GEngine->UseStaticMeshMinLODPerQualityLevels;
+	ON_SCOPE_EXIT { GEngine->UseStaticMeshMinLODPerQualityLevels = bSavedSetting; };
+
+	UStaticMesh* StaticMesh = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient);
+	StaticMesh->SetMinLOD(FPerPlatformInt(1));
+	StaticMesh->SetQualityLevelMinLOD(FPerQualityLevelInt(2));
+
+	GEngine->UseStaticMeshMinLODPerQualityLevels = true;
+	UTEST_EQUAL(TEXT("Setting on: the quality level MinLOD"), StaticMesh->GetMinLODIdx(/*bForceLowestLODIdx=*/ true), 2);
+
+	GEngine->UseStaticMeshMinLODPerQualityLevels = false;
+	UTEST_EQUAL(TEXT("Setting off: the platform MinLOD"), StaticMesh->GetMinLODIdx(/*bForceLowestLODIdx=*/ true), 1);
+
+	GEngine->UseStaticMeshMinLODPerQualityLevels = true;
+	UTEST_EQUAL(TEXT("Setting on again: the quality level MinLOD"), StaticMesh->GetMinLODIdx(/*bForceLowestLODIdx=*/ true), 2);
 
 	return true;
 }
