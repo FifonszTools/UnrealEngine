@@ -113,7 +113,7 @@ inline FString DescribeWhyNotOfTrace(const FNumberShrinkResult& Result, const FT
 	for (int32 Index = 0; Index < Result.Steps.Num(); ++Index)
 	{
 		const int32 Original = Result.OriginalIndices[Index];
-		if (!Trace.IsValidIndex(Original) || Trace[Original] != Result.Steps[Index] || (Index > 0 && Result.OriginalIndices[Index - 1] >= Original))
+		if (!Trace.IsValidIndex(Original) || (Index > 0 && Result.OriginalIndices[Index - 1] >= Original) || Trace[Original] != Result.Steps[Index])
 		{
 			return FString::Printf(TEXT("step %d of the result is not the step of the input at index %d, or the indices do not ascend"), Index
 				, Original);
