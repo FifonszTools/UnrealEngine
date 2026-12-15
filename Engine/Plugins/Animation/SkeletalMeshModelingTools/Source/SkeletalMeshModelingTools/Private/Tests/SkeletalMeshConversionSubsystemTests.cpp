@@ -257,7 +257,6 @@ bool FSkeletalMeshConversionPermissionsTest::RunTest(const FString& Parameters)
 	{
 		AssetTools.GetFolderPermissionList()->UnregisterOwner(PermissionOwner);
 		AssetTools.GetWritableFolderPermissionList()->UnregisterOwner(PermissionOwner);
-		AssetTools.UnregisterIsObjectPathAllowedDelegate(PermissionOwner);
 		AssetTools.GetAssetClassPathPermissionList(EAssetClassAction::CreateAsset)->UnregisterOwner(PermissionOwner);
 		GEditor->OnMakeAssetReferenceFilter() = PreviousFilter;
 		DeleteAssets({ StaticMesh->GetPathName(), Converted.SkeletalMesh, Converted.Skeleton });
@@ -280,17 +279,11 @@ bool FSkeletalMeshConversionPermissionsTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("A read-only static mesh is converted"), FromReadOnly.SkeletalMesh.IsEmpty());
 	AssetTools.GetWritableFolderPermissionList()->UnregisterOwner(PermissionOwner);
 
-	// A hidden static mesh, or a path the editor does not allow, is reported as not found
+	// A hidden static mesh is reported as not found
 	AssetTools.GetFolderPermissionList()->AddDenyListItem(PermissionOwner, FStringView(Folder));
-	AddExpectedErrorPlain(TEXT("[NotFound:StaticMesh]"), EAutomationExpectedErrorFlags::Contains, 2);
+	AddExpectedErrorPlain(TEXT("[NotFound:StaticMesh]"), EAutomationExpectedErrorFlags::Contains, 1);
 	TestTrue(TEXT("A hidden static mesh is not converted"), Subsystem->ConvertStaticMeshToSkeletalMesh(StaticMesh, Writable).SkeletalMesh.IsEmpty());
 	AssetTools.GetFolderPermissionList()->UnregisterOwner(PermissionOwner);
-	AssetTools.RegisterIsObjectPathAllowedDelegate(PermissionOwner, FIsObjectPathAllowed::CreateLambda([Folder](const FString& ObjectPath, FText* OutErrorMessage)
-	{
-		return !ObjectPath.StartsWith(Folder);
-	}));
-	TestTrue(TEXT("A static mesh at a path the editor does not allow is not converted"), Subsystem->ConvertStaticMeshToSkeletalMesh(StaticMesh, Writable).SkeletalMesh.IsEmpty());
-	AssetTools.UnregisterIsObjectPathAllowedDelegate(PermissionOwner);
 
 	// Asset classes the project does not allow creating
 	const TSharedRef<FPathPermissionList>& CreateAssetPermissionList = AssetTools.GetAssetClassPathPermissionList(EAssetClassAction::CreateAsset);

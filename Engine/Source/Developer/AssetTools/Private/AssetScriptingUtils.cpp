@@ -123,10 +123,6 @@ namespace AssetScriptingUtils
 	EAssetAccess GetAssetAccess(const UObject& Asset, bool bRequireWritable)
 	{
 		const IAssetTools& AssetTools = IAssetTools::Get();
-		if (!AssetTools.IsObjectPathAllowed(Asset.GetPathName()))
-		{
-			return EAssetAccess::PathNotAllowed;
-		}
 		// Visibility and writability only consult the class and package path, so registry tags are not needed
 		const FAssetData AssetData(&Asset, FAssetData::ECreationFlags::SkipAssetRegistryTagsGathering);
 		if (!AssetTools.IsAssetVisible(AssetData))
@@ -143,10 +139,6 @@ namespace AssetScriptingUtils
 	EAssetAccess GetAssetAccess(const FSoftObjectPath& ObjectPath, bool bRequireWritable)
 	{
 		const IAssetTools& AssetTools = IAssetTools::Get();
-		if (!AssetTools.IsObjectPathAllowed(ObjectPath.ToString()))
-		{
-			return EAssetAccess::PathNotAllowed;
-		}
 		FAssetData AssetData;
 		{
 			// The registry finds loaded objects, which asserts during a save. The result is only read, never serialized into the saving package.

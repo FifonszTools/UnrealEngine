@@ -23,7 +23,7 @@ namespace AssetScriptingUtils
 	enum class EAssetAccess : uint8
 	{
 		Allowed,
-		/** IAssetTools::IsObjectPathAllowed refuses the asset path. */
+		/** IAssetTools::IsObjectPathAllowed refuses the path of a new asset. */
 		PathNotAllowed,
 		/** The asset, or the folder of a new asset, is hidden from the user (folder or class permission lists). */
 		NotVisible,
@@ -36,7 +36,7 @@ namespace AssetScriptingUtils
 
 	/**
 	 * GetAssetAccess for an asset given by path, read from its asset registry entry so that it is not loaded.
-	 * An asset the registry does not know is only checked against IAssetTools::IsObjectPathAllowed.
+	 * An asset the registry does not know is allowed.
 	 */
 	ASSETTOOLS_API EAssetAccess GetAssetAccess(const FSoftObjectPath& ObjectPath, bool bRequireWritable);
 

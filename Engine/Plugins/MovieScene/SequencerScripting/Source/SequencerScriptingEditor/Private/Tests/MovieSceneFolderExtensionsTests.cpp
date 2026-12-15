@@ -63,7 +63,6 @@ namespace UE::SequencerScripting::Tests
 
 		~FFolderPermissionFixture()
 		{
-			AssetTools.UnregisterIsObjectPathAllowedDelegate(Owner);
 			AssetTools.GetFolderPermissionList()->UnregisterOwner(Owner);
 			AssetTools.GetWritableFolderPermissionList()->UnregisterOwner(Owner);
 			Sequence->ClearFlags(RF_Public | RF_Standalone);
@@ -483,49 +482,6 @@ void FMovieSceneFolderExtensionsSpec::Define()
 			TestTrue(TEXT("Bindings unchanged"), Restricted.Folder->GetChildObjectBindings().IsEmpty());
 		});
 	}
-
-	It("enforces the owning asset object-path policy on reads and writes", [this]()
-	{
-		UE::SequencerScripting::Tests::FFolderPermissionFixture Restricted;
-		const FString AssetPath = Restricted.Sequence->GetPathName();
-		bool bAllowPath = true;
-		int32 CheckedPathCount = 0;
-		Restricted.AssetTools.RegisterIsObjectPathAllowedDelegate(Restricted.Owner,
-			FIsObjectPathAllowed::CreateLambda([&](const FString& FullPathWithName, FText*)
-			{
-				if (FullPathWithName == AssetPath)
-				{
-					++CheckedPathCount;
-					return bAllowPath;
-				}
-				return true;
-			}));
-
-		UE::SequencerScripting::InvalidateAssetAccessCache();
-		const TArray<FString> AllowedErrors = UE::SequencerScripting::Tests::CaptureScriptErrors([&]()
-		{
-			TestTrue(TEXT("Allowed path permits write"), UMovieSceneFolderExtensions::SetFolderName(Restricted.Folder.Get(), FName("Allowed")));
-			TestEqual(TEXT("Allowed path permits read"), UMovieSceneFolderExtensions::GetFolderName(Restricted.Folder.Get()), FName("Allowed"));
-		});
-		TestEqual(TEXT("Allowed path raises nothing"), AllowedErrors.Num(), 0);
-		TestTrue(TEXT("Canonical path delegate consulted"), CheckedPathCount >= 2);
-
-		bAllowPath = false;
-		UE::SequencerScripting::InvalidateAssetAccessCache();
-		const TArray<FString> DeniedErrors = UE::SequencerScripting::Tests::CaptureScriptErrors([&]()
-		{
-			TestTrue(TEXT("Denied path hides read"), UMovieSceneFolderExtensions::GetFolderName(Restricted.Folder.Get()).IsNone());
-			TestFalse(TEXT("Denied path refuses write"), UMovieSceneFolderExtensions::SetFolderName(Restricted.Folder.Get(), FName("Denied")));
-		});
-		TestEqual(TEXT("Read and write report path denial"), DeniedErrors.Num(), 2);
-		TestTrue(TEXT("Path policy diagnostic"), UE::SequencerScripting::Tests::AllErrorsContain(DeniedErrors, TEXT("The owning asset path is not allowed in this editor")));
-		TestEqual(TEXT("Denied write leaves name unchanged"), Restricted.Folder->GetFolderName(), FName("Allowed"));
-
-		bAllowPath = true;
-		UE::SequencerScripting::InvalidateAssetAccessCache();
-		TestEqual(TEXT("Restored path permits read"), UMovieSceneFolderExtensions::GetFolderName(Restricted.Folder.Get()), FName("Allowed"));
-		Restricted.AssetTools.UnregisterIsObjectPathAllowedDelegate(Restricted.Owner);
-	});
 
 	It("rejects existing cycles before traversing folders for additions", [this]()
 	{

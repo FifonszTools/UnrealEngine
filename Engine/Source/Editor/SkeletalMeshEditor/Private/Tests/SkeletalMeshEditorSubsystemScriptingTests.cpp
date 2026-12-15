@@ -538,7 +538,7 @@ bool FSkeletalMeshEditorScriptingPermissionsTest::RunTest(const FString& Paramet
 	Subsystem->CreatePhysicsAssetAtPath(NewTestMesh(), Folder / TEXT("PA_ReadOnly"));
 	AssetTools.GetWritableFolderPermissionList()->UnregisterOwner(PermissionOwner);
 
-	// A hidden folder, or a path the editor does not allow, is reported as not found
+	// A hidden folder is reported as not found
 	AssetTools.GetFolderPermissionList()->AddDenyListItem(PermissionOwner, FStringView(Folder));
 	AddExpectedErrorPlain(TEXT("[NotFound:SkeletalMesh]"), EAutomationExpectedErrorFlags::Contains, 1);
 	Subsystem->GetMeshInfo(Asset);
@@ -557,8 +557,6 @@ bool FSkeletalMeshEditorScriptingPermissionsTest::RunTest(const FString& Paramet
 	{
 		return !ObjectPath.StartsWith(Folder);
 	}));
-	AddExpectedErrorPlain(TEXT("[NotFound:SkeletalMesh]"), EAutomationExpectedErrorFlags::Contains, 1);
-	Subsystem->GetMeshInfo(Asset);
 	AddExpectedErrorPlain(TEXT("[InvalidArgument:AssetPath] Asset path"), EAutomationExpectedErrorFlags::Contains, 1);
 	Subsystem->CreatePhysicsAssetAtPath(NewTestMesh(), Folder / TEXT("PA_NotAllowed"));
 	AssetTools.UnregisterIsObjectPathAllowedDelegate(PermissionOwner);

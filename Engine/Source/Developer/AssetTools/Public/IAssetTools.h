@@ -1092,9 +1092,9 @@ public:
 	/** Remove a previously-set global name filter */
 	virtual void UnregisterIsNameAllowedDelegate(const FName OwnerName) = 0;
 
-	/** Returns true if IsObjectPathAllowedDelegate is not set, or if the name passes the filter function */
+	/** Whether a new asset may be created at the path: true unless a registered delegate refuses it. (Not for reading or editing) */
 	virtual bool IsObjectPathAllowed(const FString& FullObjectPathWithName, FText* OutErrorMessage = nullptr) const = 0;
-	/** Allows setting of a global name filter that is applied to assets and folders */
+	/** Registers a rule on where a new asset may be created. The rules are not meant to be asked about an existing asset. */
 	virtual void RegisterIsObjectPathAllowedDelegate(const FName OwnerName, FIsObjectPathAllowed Delegate) = 0;
 	/** Remove a previously-set global name filter */
 	virtual void UnregisterIsObjectPathAllowedDelegate(const FName OwnerName) = 0;

@@ -129,9 +129,6 @@ namespace
 	{
 		switch (AssetScriptingUtils::GetAssetAccess(Asset, bRequireWritable))
 		{
-		case AssetScriptingUtils::EAssetAccess::PathNotAllowed:
-			OutError = TEXT("The owning asset path is not allowed in this editor");
-			return false;
 		case AssetScriptingUtils::EAssetAccess::NotVisible:
 			OutError = TEXT("The owning asset is not visible in this editor");
 			return false;
@@ -159,9 +156,6 @@ namespace
 
 			switch (AssetScriptingUtils::GetAssetAccess(*ReferencedAsset, /* bRequireWritable */ false))
 			{
-			case AssetScriptingUtils::EAssetAccess::PathNotAllowed:
-				OutError = FString::Printf(TEXT("The path of %s is not allowed in this editor"), *ReferencedAsset->GetName());
-				return false;
 			case AssetScriptingUtils::EAssetAccess::NotVisible:
 				OutError = FString::Printf(TEXT("%s is not visible in this editor"), *ReferencedAsset->GetName());
 				return false;

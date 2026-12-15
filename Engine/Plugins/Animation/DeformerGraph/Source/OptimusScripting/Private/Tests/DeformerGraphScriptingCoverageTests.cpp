@@ -235,8 +235,8 @@ bool FDeformerGraphScriptingCoverageValidationTest::RunTest(const FString& Param
 	TestNull(TEXT("Nothing is created in a read-only folder"), Subsystem->CreateDeformer(Folder / TEXT("DG_ReadOnly")));
 	AssetTools.GetWritableFolderPermissionList()->UnregisterOwner(PermissionOwner);
 
-	// A hidden folder, or a path the editor does not allow, is reported as not found: one error for each GetDeformerInfo(Asset) below.
-	AddExpectedErrorPlain(TEXT("[NotFound:Deformer]"), EAutomationExpectedErrorFlags::Contains, 2);
+	// A hidden folder is reported as not found.
+	AddExpectedErrorPlain(TEXT("[NotFound:Deformer]"), EAutomationExpectedErrorFlags::Contains, 1);
 	AssetTools.GetFolderPermissionList()->AddDenyListItem(PermissionOwner, FStringView(Folder));
 	Subsystem->GetDeformerInfo(Asset);
 	AddExpectedErrorPlain(TEXT("[NotFound:AssetPath]"), EAutomationExpectedErrorFlags::Contains, 1);
@@ -247,7 +247,6 @@ bool FDeformerGraphScriptingCoverageValidationTest::RunTest(const FString& Param
 	{
 		return !ObjectPath.StartsWith(Folder);
 	}));
-	Subsystem->GetDeformerInfo(Asset);
 	AddExpectedErrorPlain(TEXT("[InvalidArgument:AssetPath] Asset path"), EAutomationExpectedErrorFlags::Contains, 1);
 	TestNull(TEXT("Nothing is created at a path the editor does not allow"), Subsystem->CreateDeformer(Folder / TEXT("DG_NotAllowed")));
 	AssetTools.UnregisterIsObjectPathAllowedDelegate(PermissionOwner);

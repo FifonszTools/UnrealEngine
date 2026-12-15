@@ -1096,42 +1096,31 @@ void FMovieSceneSectionExtensionsSpec::Define()
 		AnimPackage->SetDirtyFlag(false);
 	});
 
-	It("reports a missing or path-denied skeletal animation without mutation", [this]()
+	It("reports a missing skeletal animation without mutation", [this]()
 	{
 		UE::SequencerScripting::Tests::FSectionAssetFixture Asset;
 		UMovieSceneSkeletalAnimationTrack* SkeletalTrack = Asset.Sequence->GetMovieScene()->AddTrack<UMovieSceneSkeletalAnimationTrack>();
 		UMovieSceneSkeletalAnimationSection* SkeletalSection = CastChecked<UMovieSceneSkeletalAnimationSection>(SkeletalTrack->CreateNewSection());
 		SkeletalTrack->AddSection(*SkeletalSection);
-		UPackage* DeniedPackage = CreatePackage(*(Asset.FolderPath + TEXT("/PathDeniedAnim")));
-		const TStrongObjectPtr<UAnimSequence> Denied(NewObject<UAnimSequence>(DeniedPackage, TEXT("PathDeniedAnim"), RF_Public | RF_Standalone));
+		UPackage* MissingAnimPackage = CreatePackage(*(Asset.FolderPath + TEXT("/MissingAnimPackage")));
+		const TStrongObjectPtr<UAnimSequence> ExistingAnimation(NewObject<UAnimSequence>(MissingAnimPackage, TEXT("MissingAnimPackage"), RF_Public | RF_Standalone));
 		Asset.Sequence->GetOutermost()->SetDirtyFlag(false);
 
 		AddExpectedErrorPlain(TEXT("Failed to find object"), EAutomationExpectedErrorFlags::Contains, -1);
 		AddExpectedErrorPlain(TEXT("Failed to load"), EAutomationExpectedErrorFlags::Contains, -1);
 		const TArray<FString> MissingErrors = UE::SequencerScripting::Tests::CaptureScriptErrors([&Asset, SkeletalSection]()
 		{
-			UMovieSceneSectionExtensions::SetSkeletalAnimation(SkeletalSection, Asset.FolderPath + TEXT("/PathDeniedAnim.MissingAnim"));
+			UMovieSceneSectionExtensions::SetSkeletalAnimation(SkeletalSection, Asset.FolderPath + TEXT("/MissingAnimPackage.MissingAnim"));
 			UMovieSceneSectionExtensions::SetSkeletalAnimation(SkeletalSection, FString());
 		});
 		TestEqual(TEXT("Missing and empty paths raise"), MissingErrors.Num(), 2);
 		TestTrue(TEXT("Not-found diagnostic"), UE::SequencerScripting::Tests::HasError(MissingErrors, TEXT("Animation not found")));
 		TestTrue(TEXT("Empty-path diagnostic"), UE::SequencerScripting::Tests::HasError(MissingErrors, TEXT("Animation asset path is empty")));
 
-		const FString DeniedPrefix = Asset.FolderPath + TEXT("/PathDeniedAnim");
-		IAssetTools::Get().RegisterIsObjectPathAllowedDelegate(Asset.Owner, FIsObjectPathAllowed::CreateLambda(
-			[DeniedPrefix](const FString& Path, FText*) { return !Path.StartsWith(DeniedPrefix); }));
-		UE::SequencerScripting::InvalidateAssetAccessCache();
-		const TArray<FString> DeniedErrors = UE::SequencerScripting::Tests::CaptureScriptErrors([SkeletalSection, &Denied]()
-		{
-			UMovieSceneSectionExtensions::SetSkeletalAnimation(SkeletalSection, Denied->GetPathName());
-		});
-		IAssetTools::Get().UnregisterIsObjectPathAllowedDelegate(Asset.Owner);
-		UE::SequencerScripting::InvalidateAssetAccessCache();
-		TestTrue(TEXT("Path diagnostic"), UE::SequencerScripting::Tests::IsSingleError(DeniedErrors, TEXT("Animation asset path is not allowed in this editor")));
 		TestNull(TEXT("No animation assigned"), SkeletalSection->Params.Animation.Get());
 		TestFalse(TEXT("Package stays clean"), Asset.Sequence->GetOutermost()->IsDirty());
-		Denied->ClearFlags(RF_Public | RF_Standalone);
-		DeniedPackage->SetDirtyFlag(false);
+		ExistingAnimation->ClearFlags(RF_Public | RF_Standalone);
+		MissingAnimPackage->SetDirtyFlag(false);
 	});
 
 	It("moves single bounds and seconds-based ranges to the requested times", [this]()

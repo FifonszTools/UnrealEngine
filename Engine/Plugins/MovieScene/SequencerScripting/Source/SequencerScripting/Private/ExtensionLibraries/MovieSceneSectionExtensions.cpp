@@ -870,9 +870,6 @@ void UMovieSceneSectionExtensions::SetSkeletalAnimation(UMovieSceneSkeletalAnima
 	// Reject a hidden asset from its registry entry, so it is never loaded into memory.
 	switch (AssetScriptingUtils::GetAssetAccess(FSoftObjectPath(ObjectPath), /* bRequireWritable */ false))
 	{
-	case AssetScriptingUtils::EAssetAccess::PathNotAllowed:
-		UE::SequencerScripting::RaiseScriptingChannelError(TEXT("Animation asset path is not allowed in this editor"));
-		return;
 	case AssetScriptingUtils::EAssetAccess::NotVisible:
 		UE::SequencerScripting::RaiseScriptingChannelError(TEXT("The animation asset is not visible in this editor"));
 		return;

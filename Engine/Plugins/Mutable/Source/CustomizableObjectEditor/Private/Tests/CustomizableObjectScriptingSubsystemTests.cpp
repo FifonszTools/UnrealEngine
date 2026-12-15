@@ -1274,7 +1274,7 @@ void FCustomizableObjectScriptingSubsystemSpec::Define()
 			TestTrue(TEXT("Texture set once visible"), GetPropertyValue(Scripting->GetNodeInfo(Object, Node.Name), TEXT("Texture")).Contains(Texture->GetPathName()));
 		});
 
-		It(TEXT("does not find or create assets at paths the project's object path filter refuses"), [this]()
+		It(TEXT("does not create assets at paths the project's object path filter refuses"), [this]()
 		{
 			using namespace UE::CustomizableObjectScripting::Tests;
 
@@ -1286,9 +1286,6 @@ void FCustomizableObjectScriptingSubsystemSpec::Define()
 
 			{
 				FScopedRefusedObjectPaths Refused(TEXT("RefusedPath"));
-				AddExpectedErrorPlain(TEXT("[NotFound:ObjectOrMacro]"));
-				TestEqual(TEXT("Graph not read"), Scripting->GetGraphInfo(Object).Nodes.Num(), 0);
-
 				AddExpectedErrorPlain(TEXT("[InvalidArgument:AssetPath] Path '"));
 				TestNull(TEXT("Object not created at a refused path"), Scripting->CreateCustomizableObject(Folder / TEXT("CO_RefusedPathNew")));
 			}
@@ -1300,7 +1297,7 @@ void FCustomizableObjectScriptingSubsystemSpec::Define()
 				TestNull(TEXT("Object not created at a refused package name"), Scripting->CreateCustomizableObject(Folder / TEXT("CO_RefusedPackageName")));
 			}
 
-			TestEqual(TEXT("Read once allowed again"), Scripting->GetGraphInfo(Object).Nodes.Num(), 1);
+			TestEqual(TEXT("Read after the refused creations"), Scripting->GetGraphInfo(Object).Nodes.Num(), 1);
 		});
 
 		It(TEXT("does not list, read or set a property the project's property permission list hides, as Python does not"), [this]()
@@ -1724,18 +1721,11 @@ void FCustomizableObjectScriptingSubsystemSpec::Define()
 				{ { TEXT("AnimClass"), OtherObjectPath } }, FVector2D(-400, 0));
 			TestTrue(TEXT("Set once the asset is visible again"), GetPropertyValue(Node, TEXT("AnimClass")).Contains(OtherObjectPath));
 
-			// A path of no asset, e.g. of an asset not made yet: its folder is visible, but the object path filter refuses the path
+			// A path of no asset, e.g. of an asset not made yet: its folder is visible
 			const FString NoAssetPath = Folder / TEXT("BP_NotMadeYet.BP_NotMadeYet_C");
-			{
-				FScopedRefusedObjectPaths Refused(TEXT("BP_NotMadeYet"));
-				AddExpectedErrorPlain(TEXT("No asset at '"));
-				TestTrue(TEXT("Not set to a refused path of no asset"), Scripting->AddNode(Object, TEXT("UCONodeAnimClassConstant"),
-					{ { TEXT("AnimClass"), NoAssetPath } }, FVector2D(-400, 200)).Name.IsEmpty());
-			}
-
 			const FCustomizableObjectScriptingNodeInfo NoAssetNode = Scripting->AddNode(Object, TEXT("UCONodeAnimClassConstant"),
 				{ { TEXT("AnimClass"), NoAssetPath } }, FVector2D(-400, 200));
-			TestTrue(TEXT("Set to a path of no asset once the path is allowed"), GetPropertyValue(NoAssetNode, TEXT("AnimClass")).Contains(NoAssetPath));
+			TestTrue(TEXT("Set to a path of no asset"), GetPropertyValue(NoAssetNode, TEXT("AnimClass")).Contains(NoAssetPath));
 		});
 
 		It(TEXT("deletes an asset by its virtual path"), [this]()

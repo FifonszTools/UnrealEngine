@@ -663,24 +663,6 @@ void FConversationEditingSubsystemSpec::Define()
 			{
 				FSubsystem::RecompileDatabase(nullptr);
 			});
-			{
-				// a project-level object path filter, the first of GetAssetAccess's checks
-				const FName Owner(*FGuid::NewGuid().ToString());
-				const FString Denied = Database->GetPathName();
-				IAssetTools::Get().RegisterIsObjectPathAllowedDelegate(Owner
-					, FIsObjectPathAllowed::CreateLambda([Denied](const FString& Path, FText*)
-				{
-					return Path != Denied;
-				}));
-				ON_SCOPE_EXIT
-				{
-					IAssetTools::Get().UnregisterIsObjectPathAllowedDelegate(Owner);
-				};
-				ExpectRaise(TEXT("Disallowed path"), TEXT("does not allow editing"), [this]()
-				{
-					FSubsystem::RecompileDatabase(Database);
-				});
-			}
 			TestEqual(TEXT("No refusal compiled"), CompiledVersionOf(*Database), (int32)INDEX_NONE);
 			ExpectNoRaise(TEXT("Allowed again"), [this]()
 			{
@@ -904,20 +886,6 @@ void FConversationEditingSubsystemSpec::Define()
 			const TArray<FString> Found = FSubsystem::FindOutOfDateDatabases();
 			TestTrue(TEXT("Out-of-date database listed by virtual path"), ContainsInternalPath(Found, Database->GetPathName()));
 			TestFalse(TEXT("Hidden database not listed"), ContainsInternalPath(Found, Hidden->GetPathName()));
-			{
-				const FName PathOwner(*FGuid::NewGuid().ToString());
-				const FString Denied = Database->GetPathName();
-				IAssetTools::Get().RegisterIsObjectPathAllowedDelegate(PathOwner
-					, FIsObjectPathAllowed::CreateLambda([Denied](const FString& Path, FText*)
-				{
-					return Path != Denied;
-				}));
-				ON_SCOPE_EXIT
-				{
-					IAssetTools::Get().UnregisterIsObjectPathAllowedDelegate(PathOwner);
-				};
-				TestFalse(TEXT("A database on a disallowed path is not listed"), ContainsInternalPath(FSubsystem::FindOutOfDateDatabases(), Denied));
-			}
 
 			const TArray<UConversationDatabase*> Recompiled = FSubsystem::RecompileOutOfDateDatabases();
 			TestTrue(TEXT("Recompiled"), Recompiled.Contains(Database));
