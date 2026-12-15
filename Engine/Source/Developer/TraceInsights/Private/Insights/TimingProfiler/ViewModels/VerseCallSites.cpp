@@ -34,6 +34,22 @@ constexpr FStringView BytecodeLeafName = TEXTVIEW(">bytecode");
 
 constexpr int32 MaxMenuCallSites = 20;
 
+void SortVerseCallSites(TArray<FVerseCallSite>& CallSites)
+{
+	CallSites.Sort([](const FVerseCallSite& A, const FVerseCallSite& B)
+	{
+		if (A.SampleCount != B.SampleCount)
+		{
+			return A.SampleCount > B.SampleCount;
+		}
+		if (A.CallerTimerId != B.CallerTimerId)
+		{
+			return A.CallerTimerId < B.CallerTimerId;
+		}
+		return A.Line < B.Line;
+	});
+}
+
 struct FVerseSourceMenuRow
 {
 	FString CallerName;
@@ -189,7 +205,7 @@ void AddVerseCallSiteMenuEntries(FMenuBuilder& MenuBuilder, uint32 NativeTimerId
 	const int32 NumMore = CallSites.Num() - Rows.Num();
 	MenuBuilder.AddSubMenu(
 		LOCTEXT("OpenCallSite", "Open Call Site"),
-		FText::Format(LOCTEXT("OpenCallSite_Desc", "The lines that called {0} in the selected range, most sampled first."), FText::FromString(NativeName)),
+		FText::Format(LOCTEXT("OpenCallSite_Desc", "The lines that called {0}, most sampled first."), FText::FromString(NativeName)),
 		FNewMenuDelegate::CreateLambda([Rows = MoveTemp(Rows), NumMore](FMenuBuilder& SubMenuBuilder)
 		{
 			// The rows can come from many files, so they are looked up only when the submenu opens.
@@ -241,18 +257,7 @@ FVerseCallSiteTable FVerseCallSiteTable::Build(const TraceServices::ITimingProfi
 
 	for (TPair<uint32, TArray<FVerseCallSite>>& Pair : Table.CallSitesByNative)
 	{
-		Pair.Value.Sort([](const FVerseCallSite& A, const FVerseCallSite& B)
-		{
-			if (A.SampleCount != B.SampleCount)
-			{
-				return A.SampleCount > B.SampleCount;
-			}
-			if (A.CallerTimerId != B.CallerTimerId)
-			{
-				return A.CallerTimerId < B.CallerTimerId;
-			}
-			return A.Line < B.Line;
-		});
+		SortVerseCallSites(Pair.Value);
 	}
 
 	return Table;
@@ -273,6 +278,27 @@ TArray<uint32> FVerseCallSiteTable::GetNativeTimerIds() const
 	TArray<uint32> NativeTimerIds;
 	CallSitesByNative.GenerateKeyArray(NativeTimerIds);
 	return NativeTimerIds;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+TArray<FVerseCallSite> MakeVerseCallSites(const TraceServices::ITimingProfilerProvider& Provider, TConstArrayView<TraceServices::FVerseNativeCallSiteSampleCount> Counts)
+{
+	TArray<FVerseCallSite> CallSites;
+	CallSites.Reserve(Counts.Num());
+	for (const TraceServices::FVerseNativeCallSiteSampleCount& Count : Counts)
+	{
+		if (const TraceServices::FVerseNativeCallSite* CallSite = Provider.GetVerseNativeCallSite(Count.CallSiteId))
+		{
+			CallSites.Add(FVerseCallSite{
+				.CallerTimerId = CallSite->CallerTimerId,
+				.Line = CallSite->Line,
+				.SampleCount = Count.SampleCount,
+			});
+		}
+	}
+	SortVerseCallSites(CallSites);
+	return CallSites;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

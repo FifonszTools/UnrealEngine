@@ -118,6 +118,13 @@ struct FTimingProfilerButterflyNode
 	TArray<FTimingProfilerButterflyNode*> Children;
 };
 
+/** The native samples of one call site in a butterfly row, see ITimingProfilerButterfly::GetVerseNativeCallSiteCounts. */
+struct FVerseNativeCallSiteSampleCount
+{
+	uint32 CallSiteId = ~0u;
+	uint32 SampleCount = 0;
+};
+
 // The params of an aggregation that an ITimingProfilerAggregation can keep a copy of.
 struct FAggregationParams
 {
@@ -244,6 +251,13 @@ public:
 	// butterfly was aggregated over.
 	// Unset means the butterfly was not aggregated per frame (instance mode).
 	virtual TOptional<uint32> GetFrameCount() const { return TOptional<uint32>(); }
+
+	/**
+	 * Sample counts per call site (see ITimingProfilerProvider::GetVerseNativeCallSite) for a native's row in a callees tree, a
+	 * native callers root, or the first level of a ">native" callers tree; empty for other rows. Counted like the Count of the
+	 * native's ">native" leaves. Valid as long as the butterfly.
+	 */
+	virtual TConstArrayView<FVerseNativeCallSiteSampleCount> GetVerseNativeCallSiteCounts(const FTimingProfilerButterflyNode& Node) const { return {}; }
 };
 
 class ITimingProfilerTimerReader

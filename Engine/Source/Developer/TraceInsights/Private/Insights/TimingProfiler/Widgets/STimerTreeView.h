@@ -78,9 +78,9 @@ public:
 
 	void Reset();
 
-	// InFrameCount: unset means the butterfly was aggregated per-instance (averages are Total / Count);
-	// when set, the butterfly was aggregated per frame and averages are computed as Total / FrameCount.
-	void SetTree(const TraceServices::FTimingProfilerButterflyNode& Root, TOptional<uint32> InFrameCount = TOptional<uint32>());
+	// Root is a tree of Butterfly. A butterfly aggregated per-instance has averages of Total / Count; one aggregated per frame
+	// (with a frame count) has averages of Total / FrameCount.
+	void SetTree(const TraceServices::ITimingProfilerButterfly& Butterfly, const TraceServices::FTimingProfilerButterflyNode& Root);
 
 	TArray<FTimerNodePtr>& GetTreeNodes() { return TreeNodes; };
 
@@ -99,7 +99,8 @@ public:
 private:
 	void InitCommandList();
 
-	FTimerNodePtr CreateTimerNodeRec(const TraceServices::FTimingProfilerButterflyNode& Node, const TraceServices::ITimingProfilerProvider& TimingProfilerProvider);
+	FTimerNodePtr CreateTimerNodeRec(const TraceServices::FTimingProfilerButterflyNode& Node, const TraceServices::ITimingProfilerProvider& TimingProfilerProvider,
+		const TraceServices::ITimingProfilerButterfly& Butterfly);
 	void ExpandNodesRec(FTimerNodePtr NodePtr, int32 Depth);
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////

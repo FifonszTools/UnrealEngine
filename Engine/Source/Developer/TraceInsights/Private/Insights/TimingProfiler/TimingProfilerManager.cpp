@@ -340,7 +340,7 @@ void FTimingProfilerManager::FinishTimerButterflyAggregation()
 		{
 			TraceServices::ITimingProfilerButterfly* TimingProfilerButterfly = TimerButterflyAggregator->GetResultButterfly();
 			const TraceServices::FTimingProfilerButterflyNode& Callers = TimingProfilerButterfly->GenerateCallersTree(SelectedTimerId);
-			CallersTreeView->SetTree(Callers, TimingProfilerButterfly->GetFrameCount());
+			CallersTreeView->SetTree(*TimingProfilerButterfly, Callers);
 		}
 
 		TSharedPtr<STimerTreeView> CalleesTreeView = Wnd->GetCalleesTreeView();
@@ -348,7 +348,7 @@ void FTimingProfilerManager::FinishTimerButterflyAggregation()
 		{
 			TraceServices::ITimingProfilerButterfly* TimingProfilerButterfly = TimerButterflyAggregator->GetResultButterfly();
 			const TraceServices::FTimingProfilerButterflyNode& Callees = TimingProfilerButterfly->GenerateCalleesTree(SelectedTimerId);
-			CalleesTreeView->SetTree(Callees, TimingProfilerButterfly->GetFrameCount());
+			CalleesTreeView->SetTree(*TimingProfilerButterfly, Callees);
 		}
 	}
 

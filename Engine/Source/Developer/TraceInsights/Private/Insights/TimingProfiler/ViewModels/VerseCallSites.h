@@ -52,6 +52,9 @@ private:
 	TMap<uint32, TArray<FVerseCallSite>> CallSitesByNative;
 };
 
+/** A Callers or Callees row's call sites from the butterfly's counts, most samples first. Call it in a session read scope. */
+TArray<FVerseCallSite> MakeVerseCallSites(const TraceServices::ITimingProfilerProvider& Provider, TConstArrayView<TraceServices::FVerseNativeCallSiteSampleCount> Counts);
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /** The call site of a Timing view event: that of its first native sample. */
