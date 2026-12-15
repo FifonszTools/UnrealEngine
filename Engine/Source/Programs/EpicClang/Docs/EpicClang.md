@@ -713,13 +713,13 @@ in one changelist. Developers don't check in binaries themselves.
 
 When every node passes, Submit unshelves the shelf into a new changelist and
 adds the signed binaries for every host. The build account submits that
-changelist with the shelf's description and a `#preflight` tag, then makes the
-shelf's author its owner. Submit also adds `public` to the description's
-`#okforgithub` tag, which engine changes in this stream need. If the
-description names anything that the server asks further `#okforgithub` values
-for, add them to the shelf's description before running the job, because the
-submit fails without them. The `#review-N` tag links it to the review, and build
-health tools attribute it to the author.
+changelist and owns it. It takes the shelf's description as it was when the job
+started, so finish editing the description first, and it adds a `#preflight`
+tag. The `#review-N` tag links the changelist to the review. Submit also adds
+`public` to the description's `#okforgithub` tag, which engine changes in this
+stream need. If the description names anything that the server asks further
+`#okforgithub` values for, add them to the shelf's description before running
+the job, because the submit fails without them.
 
 The changelist holds exactly the source that the job built and tested, so the
 job fails without submitting anything in these cases:
