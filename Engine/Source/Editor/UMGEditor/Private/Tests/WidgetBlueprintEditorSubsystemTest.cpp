@@ -1872,6 +1872,99 @@ void FWidgetBlueprintEditorSubsystemSpec_ToggleWidgetAsVariable::Define()
 }
 
 // ============================================================================
+// SetWidgetVariableCategory
+// ============================================================================
+
+BEGIN_DEFINE_SPEC(FWidgetBlueprintEditorSubsystemSpec_SetWidgetVariableCategory,
+	"Editor.UMG.WidgetBlueprint.EditorSubsystem.SetWidgetVariableCategory", UE::UMGEditor::Tests::Flags)
+END_DEFINE_SPEC(FWidgetBlueprintEditorSubsystemSpec_SetWidgetVariableCategory)
+
+void FWidgetBlueprintEditorSubsystemSpec_SetWidgetVariableCategory::Define()
+{
+	BeforeAll([this]()
+	{
+		UE::UMGEditor::Tests::RegisterTestMountPoint();
+	});
+
+	AfterAll([this]()
+	{
+		UE::UMGEditor::Tests::UnregisterTestMountPoint();
+	});
+
+	It("sets the category, reports it in the widget info and the compiled variable, and clears it", [this]()
+	{
+		UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(TEXT("VariableCategory"));
+		UWidget* Root = OpTest::AddNamed(Blueprint, UCanvasPanel::StaticClass(), TEXT("Root"), nullptr);
+		UWidget* Text = OpTest::AddNamed(Blueprint, UTextBlock::StaticClass(), TEXT("Text"), Root);
+		OpTest::Utils()->ToggleWidgetAsVariable(Blueprint, Text, true);
+
+		OpTest::Utils()->SetWidgetVariableCategory(Blueprint, Text, TEXT("  Bind Widgets  "));
+		TestEqual(TEXT("widget holds the trimmed category"), Text->GetCategoryName(), FString(TEXT("Bind Widgets")));
+		const FUMGWidgetTreeInfo Tree = OpTest::Utils()->GetWidgets(Blueprint);
+		const FUMGWidgetInfo* TextInfo = Tree.Widgets.FindByPredicate([Text](const FUMGWidgetInfo& Info) { return Info.Widget == Text; });
+		if (TestNotNull(TEXT("widget listed"), TextInfo))
+		{
+			TestEqual(TEXT("widget info reports the category"), TextInfo->VariableCategory, FString(TEXT("Bind Widgets")));
+		}
+
+		FKismetEditorUtilities::CompileBlueprint(Blueprint);
+		const FProperty* Property = FindFProperty<FProperty>(Blueprint->GeneratedClass, TEXT("Text"));
+		TestEqual(TEXT("compiled variable is filed under the category"), Property ? Property->GetMetaData(TEXT("Category")) : FString(), FString(TEXT("Bind Widgets")));
+
+		OpTest::Utils()->SetWidgetVariableCategory(Blueprint, Text, FString());
+		TestEqual(TEXT("empty clears the category"), Text->GetCategoryName(), FString());
+		FKismetEditorUtilities::CompileBlueprint(Blueprint);
+		Property = FindFProperty<FProperty>(Blueprint->GeneratedClass, TEXT("Text"));
+		TestEqual(TEXT("cleared variable is filed under the blueprint's name"), Property ? Property->GetMetaData(TEXT("Category")) : FString(), Blueprint->GetName());
+	});
+
+	It("records one undo entry that restores the previous category", [this]()
+	{
+		UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(TEXT("VariableCategoryUndo"));
+		UWidget* Root = OpTest::AddNamed(Blueprint, UCanvasPanel::StaticClass(), TEXT("Root"), nullptr);
+		UWidget* Text = OpTest::AddNamed(Blueprint, UTextBlock::StaticClass(), TEXT("Text"), Root);
+		OpTest::Utils()->ToggleWidgetAsVariable(Blueprint, Text, true);
+		OpTest::ResetUndo();
+		const OpTest::FUndoProbe Probe;
+
+		OpTest::Utils()->SetWidgetVariableCategory(Blueprint, Text, TEXT("Bind Widgets"));
+		TestEqual(TEXT("undo entries"), Probe.NewEntries(), 1);
+		OpTest::Utils()->SetWidgetVariableCategory(Blueprint, Text, TEXT("Bind Widgets"));
+		TestEqual(TEXT("setting the same category again adds no entry"), Probe.NewEntries(), 1);
+		TestTrue(TEXT("undo"), GEditor->UndoTransaction());
+		TestEqual(TEXT("undo restores the previous category"), Text->GetCategoryName(), FString());
+	});
+
+	It("raises a script error and changes nothing for a widget from another blueprint", [this]()
+	{
+		UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(TEXT("VariableCategoryOwner"));
+		UWidgetBlueprint* Other = OpTest::CreateBlueprint(TEXT("VariableCategoryOther"));
+		OpTest::AddNamed(Blueprint, UCanvasPanel::StaticClass(), TEXT("Root"), nullptr);
+		UWidget* OtherRoot = OpTest::AddNamed(Other, UCanvasPanel::StaticClass(), TEXT("OtherRoot"), nullptr);
+
+		UE::UMGEditor::Tests::FScriptCall SetCategory(OpTest::Utils(), TEXT("SetWidgetVariableCategory"));
+		SetCategory.Param<UWidgetBlueprint*>(TEXT("WidgetBlueprint")) = Blueprint;
+		SetCategory.Param<UWidget*>(TEXT("Widget")) = OtherRoot;
+		SetCategory.Param<FString>(TEXT("Category")) = TEXT("Bind Widgets");
+		TestTrue(TEXT("names the widget"), SetCategory.CallAndCaptureErrors().Contains(TEXT("does not belong to WidgetBlueprint")));
+		TestEqual(TEXT("other widget unchanged"), OtherRoot->GetCategoryName(), FString());
+	});
+
+	It("raises a script error and changes nothing for a category too long for a name", [this]()
+	{
+		UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(TEXT("VariableCategoryTooLong"));
+		UWidget* Root = OpTest::AddNamed(Blueprint, UCanvasPanel::StaticClass(), TEXT("Root"), nullptr);
+
+		UE::UMGEditor::Tests::FScriptCall SetCategory(OpTest::Utils(), TEXT("SetWidgetVariableCategory"));
+		SetCategory.Param<UWidgetBlueprint*>(TEXT("WidgetBlueprint")) = Blueprint;
+		SetCategory.Param<UWidget*>(TEXT("Widget")) = Root;
+		SetCategory.Param<FString>(TEXT("Category")) = FString::ChrN(NAME_SIZE, TEXT('C'));
+		TestTrue(TEXT("names the limit"), SetCategory.CallAndCaptureErrors().Contains(TEXT("a category can hold at most")));
+		TestEqual(TEXT("widget unchanged"), Root->GetCategoryName(), FString());
+	});
+}
+
+// ============================================================================
 // GetBindWidgetRequirements
 // ============================================================================
 

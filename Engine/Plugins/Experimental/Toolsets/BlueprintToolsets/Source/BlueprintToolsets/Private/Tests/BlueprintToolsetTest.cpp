@@ -3406,6 +3406,140 @@ void FBlueprintToolsetSpec::Define()
 			UBlueprintToolset::SetVariableInstanceEditable(Blueprint, TEXT("MyInt"), false);
 		});
 
+		It(TEXT("variable instance editable reads back what was set, through its own tools and the variable flags"), [this]()
+		{
+			UBlueprint* Blueprint = CreateActorBlueprint();
+			UBlueprintToolset::AddVariable(Blueprint, TEXT("MyInt"), TEXT("int"), {});
+			UBlueprintToolset::CompileBlueprint(Blueprint, false);
+			TestFalse(TEXT("Not instance editable by default"), UBlueprintToolset::GetVariableInstanceEditable(Blueprint, TEXT("MyInt")));
+			TestFalse(TEXT("Flags agree by default"), UBlueprintToolset::GetVariableFlags(Blueprint, TEXT("MyInt")).bInstanceEditable.Get(true));
+
+			UBlueprintToolset::SetVariableInstanceEditable(Blueprint, TEXT("MyInt"), true);
+			TestTrue(TEXT("Instance editable after set"), UBlueprintToolset::GetVariableInstanceEditable(Blueprint, TEXT("MyInt")));
+			TestTrue(TEXT("Flags read it"), UBlueprintToolset::GetVariableFlags(Blueprint, TEXT("MyInt")).bInstanceEditable.Get(false));
+
+			FBlueprintVariableFlags Flags;
+			Flags.bInstanceEditable = false;
+			TestEqual(TEXT("Flags set it without raising"), CaptureError([Blueprint, Flags]() { UBlueprintToolset::SetVariableFlags(Blueprint, TEXT("MyInt"), Flags); }), FString());
+			TestFalse(TEXT("Not instance editable after clearing the flag"), UBlueprintToolset::GetVariableInstanceEditable(Blueprint, TEXT("MyInt")));
+			UBlueprintToolset::CompileBlueprint(Blueprint, false);
+			const FProperty* Property = FindFProperty<FProperty>(Blueprint->GeneratedClass, TEXT("MyInt"));
+			TestTrue(TEXT("Compiled property is not editable on instances"), Property && Property->HasAnyPropertyFlags(CPF_DisableEditOnInstance));
+
+			const FString Error = CaptureError([Blueprint]() { UBlueprintToolset::GetVariableInstanceEditable(Blueprint, TEXT("DoesNotExist")); });
+			TestTrue(TEXT("Get on missing name raises"), Error.Contains(TEXT("\"DoesNotExist\" not found")));
+		});
+
+		It(TEXT("bFieldNotify round-trips on a Widget Blueprint variable and is refused on a Blueprint that cannot broadcast it"), [this]()
+		{
+			UWidgetBlueprint* WidgetBlueprint = CreateTestWidgetBlueprint(UUserWidget::StaticClass(), {});
+			if (!TestNotNull(TEXT("Widget Blueprint"), WidgetBlueprint))
+			{
+				return;
+			}
+			UBlueprintToolset::AddVariable(WidgetBlueprint, TEXT("Score"), TEXT("int"), {});
+			UBlueprintToolset::CompileBlueprint(WidgetBlueprint, false);
+			TestFalse(TEXT("Not field notify by default"), UBlueprintToolset::GetVariableFlags(WidgetBlueprint, TEXT("Score")).bFieldNotify.Get(true));
+
+			FBlueprintVariableFlags On;
+			On.bFieldNotify = true;
+			TestEqual(TEXT("Sets without raising"), CaptureError([WidgetBlueprint, On]() { UBlueprintToolset::SetVariableFlags(WidgetBlueprint, TEXT("Score"), On); }), FString());
+			TestTrue(TEXT("Reads back"), UBlueprintToolset::GetVariableFlags(WidgetBlueprint, TEXT("Score")).bFieldNotify.Get(false));
+			UBlueprintToolset::CompileBlueprint(WidgetBlueprint, false);
+			const FProperty* Property = FindFProperty<FProperty>(WidgetBlueprint->GeneratedClass, TEXT("Score"));
+			TestTrue(TEXT("Compiled property is field notify"), Property && Property->HasMetaData(FBlueprintMetadata::MD_FieldNotify));
+
+			FBlueprintVariableFlags Off;
+			Off.bFieldNotify = false;
+			UBlueprintToolset::SetVariableFlags(WidgetBlueprint, TEXT("Score"), Off);
+			TestFalse(TEXT("Cleared"), UBlueprintToolset::GetVariableFlags(WidgetBlueprint, TEXT("Score")).bFieldNotify.Get(true));
+
+			UBlueprint* ActorBlueprint = CreateActorBlueprint();
+			UBlueprintToolset::AddVariable(ActorBlueprint, TEXT("Score"), TEXT("int"), {});
+			const FString Error = CaptureError([ActorBlueprint, On]() { UBlueprintToolset::SetVariableFlags(ActorBlueprint, TEXT("Score"), On); });
+			TestTrue(TEXT("Refused on an actor Blueprint, naming the interface"), Error.Contains(TEXT("NotifyFieldValueChanged")));
+			TestFalse(TEXT("Actor variable is unchanged"), UBlueprintToolset::GetVariableFlags(ActorBlueprint, TEXT("Score")).bFieldNotify.Get(true));
+		});
+
+		It(TEXT("variable default value is set before and after the first compile, reaches the class default object, and survives compiles"), [this]()
+		{
+			UBlueprint* Blueprint = CreateActorBlueprint();
+			UBlueprintToolset::AddVariable(Blueprint, TEXT("Count"), TEXT("int"), {});
+			TestEqual(TEXT("Sets before compiling"), CaptureError([Blueprint]() { UBlueprintToolset::SetVariableDefaultValue(Blueprint, TEXT("Count"), TEXT("5")); }), FString());
+			TestEqual(TEXT("Reads the pending value"), UBlueprintToolset::GetVariableDefaultValue(Blueprint, TEXT("Count")), FString(TEXT("5")));
+			UBlueprintToolset::CompileBlueprint(Blueprint, false);
+			const FIntProperty* Count = FindFProperty<FIntProperty>(Blueprint->GeneratedClass, TEXT("Count"));
+			if (!TestNotNull(TEXT("Count property"), Count))
+			{
+				return;
+			}
+			TestEqual(TEXT("Class default object took the value"), Count->GetPropertyValue_InContainer(Blueprint->GeneratedClass->GetDefaultObject()), 5);
+			TestEqual(TEXT("Reads the compiled value"), UBlueprintToolset::GetVariableDefaultValue(Blueprint, TEXT("Count")), FString(TEXT("5")));
+
+			UBlueprintToolset::SetVariableDefaultValue(Blueprint, TEXT("Count"), TEXT("9"));
+			TestEqual(TEXT("Class default object takes a new value at once"), Count->GetPropertyValue_InContainer(Blueprint->GeneratedClass->GetDefaultObject()), 9);
+			UBlueprintToolset::CompileBlueprint(Blueprint, false);
+			Count = FindFProperty<FIntProperty>(Blueprint->GeneratedClass, TEXT("Count"));
+			TestEqual(TEXT("The value survives a compile"), Count ? Count->GetPropertyValue_InContainer(Blueprint->GeneratedClass->GetDefaultObject()) : -1, 9);
+			TestEqual(TEXT("Reads it after the compile"), UBlueprintToolset::GetVariableDefaultValue(Blueprint, TEXT("Count")), FString(TEXT("9")));
+		});
+
+		It(TEXT("variable default value takes enumerators and object paths, and refuses text its type cannot read"), [this]()
+		{
+			UBlueprint* Blueprint = CreateActorBlueprint();
+			UBlueprintToolset::AddVariable(Blueprint, TEXT("Channel"), TEXT("/Script/Engine.ECollisionChannel"), {});
+			UBlueprintToolset::AddVariable(Blueprint, TEXT("Icon"), TEXT("Texture2D Object Reference"), {});
+			UBlueprintToolset::AddVariable(Blueprint, TEXT("Count"), TEXT("int"), {});
+			UBlueprintToolset::AddEventDispatcher(Blueprint, TEXT("OnChanged"));
+			UBlueprintToolset::CompileBlueprint(Blueprint, false);
+
+			TestEqual(TEXT("Enumerator sets"), CaptureError([Blueprint]() { UBlueprintToolset::SetVariableDefaultValue(Blueprint, TEXT("Channel"), TEXT("ECC_Camera")); }), FString());
+			TestEqual(TEXT("Object path sets"), CaptureError([Blueprint]()
+			{
+				UBlueprintToolset::SetVariableDefaultValue(Blueprint, TEXT("Icon"), TEXT("/Engine/EngineResources/DefaultTexture.DefaultTexture"));
+			}), FString());
+			UBlueprintToolset::CompileBlueprint(Blueprint, false);
+			const UObject* DefaultObject = Blueprint->GeneratedClass->GetDefaultObject();
+			const FByteProperty* Channel = FindFProperty<FByteProperty>(Blueprint->GeneratedClass, TEXT("Channel"));
+			const FObjectProperty* Icon = FindFProperty<FObjectProperty>(Blueprint->GeneratedClass, TEXT("Icon"));
+			if (!TestNotNull(TEXT("Channel property"), Channel) || !TestNotNull(TEXT("Icon property"), Icon))
+			{
+				return;
+			}
+			TestEqual(TEXT("Enum default compiled"), static_cast<int32>(Channel->GetPropertyValue_InContainer(DefaultObject)), static_cast<int32>(ECC_Camera));
+			const UObject* IconValue = Icon->GetObjectPropertyValue_InContainer(DefaultObject);
+			TestEqual(TEXT("Object default compiled"), GetPathNameSafe(IconValue), FString(TEXT("/Engine/EngineResources/DefaultTexture.DefaultTexture")));
+
+			FString Error = CaptureError([Blueprint]() { UBlueprintToolset::SetVariableDefaultValue(Blueprint, TEXT("Channel"), TEXT("NotAChannel")); });
+			TestTrue(TEXT("Unknown enumerator refused"), Error.Contains(TEXT("does not suit variable \"Channel\"")));
+			Error = CaptureError([Blueprint]() { UBlueprintToolset::SetVariableDefaultValue(Blueprint, TEXT("Count"), TEXT("lots")); });
+			TestTrue(TEXT("Non-number refused for an int"), Error.Contains(TEXT("does not suit variable \"Count\"")));
+			Error = CaptureError([Blueprint]() { UBlueprintToolset::SetVariableDefaultValue(Blueprint, TEXT("Icon"), TEXT("/Game/DoesNotExist/Nothing.Nothing")); });
+			TestTrue(TEXT("Missing object refused"), Error.Contains(TEXT("does not name an object")));
+			Error = CaptureError([Blueprint]() { UBlueprintToolset::SetVariableDefaultValue(Blueprint, TEXT("OnChanged"), TEXT("1")); });
+			TestTrue(TEXT("Event dispatcher refused"), Error.Contains(TEXT("event dispatcher")));
+			TestEqual(TEXT("Refused values change nothing"), UBlueprintToolset::GetVariableDefaultValue(Blueprint, TEXT("Channel")), FString(TEXT("ECC_Camera")));
+		});
+
+		It(TEXT("variable default value refuses struct text it cannot read and leaves the class default object as it was"), [this]()
+		{
+			UBlueprint* Blueprint = CreateActorBlueprint();
+			// The schema checks the text of a few structs such as Vector itself, so use one it leaves to the import.
+			UBlueprintToolset::AddVariable(Blueprint, TEXT("Offset"), TEXT("IntPoint"), {});
+			FString Error = CaptureError([Blueprint]() { UBlueprintToolset::SetVariableDefaultValue(Blueprint, TEXT("Offset"), TEXT("NotAStruct")); });
+			TestTrue(TEXT("Unreadable text refused before the first compile"), Error.Contains(TEXT("could not be read")));
+			UBlueprintToolset::CompileBlueprint(Blueprint, false);
+			UBlueprintToolset::SetVariableDefaultValue(Blueprint, TEXT("Offset"), TEXT("(X=1,Y=2)"));
+			Error = CaptureError([Blueprint]() { UBlueprintToolset::SetVariableDefaultValue(Blueprint, TEXT("Offset"), TEXT("NotAStruct")); });
+			TestTrue(TEXT("Unreadable text refused once compiled"), Error.Contains(TEXT("could not be read")));
+			const FStructProperty* Offset = FindFProperty<FStructProperty>(Blueprint->GeneratedClass, TEXT("Offset"));
+			if (TestNotNull(TEXT("Offset property"), Offset))
+			{
+				const FIntPoint* Value = Offset->ContainerPtrToValuePtr<FIntPoint>(Blueprint->GeneratedClass->GetDefaultObject());
+				TestEqual(TEXT("Class default object keeps the last good value"), *Value, FIntPoint(1, 2));
+			}
+		});
+
 		It(TEXT("variable read-only round-trips, gates writability, can be set on creation, and rejects locals and missing names"), [this]()
 		{
 			UBlueprint* Blueprint = CreateActorBlueprint();
@@ -6275,6 +6409,11 @@ void FBlueprintToolsetSpec::Define()
 			{
 				return VariableScenario([](UBlueprint* Blueprint) { UBlueprintToolset::SetVariableInstanceEditable(Blueprint, TEXT("Existing"), true); },
 					[](UBlueprint* Blueprint) { return !(Blueprint->NewVariables[0].PropertyFlags & CPF_DisableEditOnInstance); });
+			});
+			Add(UNDO_TOOL(SetVariableDefaultValue), [VariableScenario]()
+			{
+				return VariableScenario([](UBlueprint* Blueprint) { UBlueprintToolset::SetVariableDefaultValue(Blueprint, TEXT("Existing"), TEXT("7")); },
+					[](UBlueprint* Blueprint) { return UBlueprintToolset::GetVariableDefaultValue(Blueprint, TEXT("Existing")) == TEXT("7"); });
 			});
 			Add(UNDO_TOOL(SetVariableReadOnly), [VariableScenario]()
 			{

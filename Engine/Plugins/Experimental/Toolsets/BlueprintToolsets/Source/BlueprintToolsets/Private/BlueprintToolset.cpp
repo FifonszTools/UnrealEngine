@@ -34,6 +34,7 @@
 #include "GraphDiffControl.h"
 #include "GraphDsl/DslNames.h"
 #include "IAssetTools.h"
+#include "INotifyFieldValueChanged.h"
 #include "Internationalization/Text.h"
 #include "K2Node_BaseMCDelegate.h"
 #include "K2Node_CallFunction.h"
@@ -4705,6 +4706,146 @@ bool UBlueprintToolset::GetVariableInstanceEditable(UBlueprint* Blueprint, const
 	return (Blueprint->NewVariables[VariableIndex].PropertyFlags & CPF_DisableEditOnInstance) == 0;
 }
 
+FBPVariableDescription* UBlueprintToolset::DefaultableMemberVariable(UBlueprint* Blueprint, const FString& VariableName)
+{
+	if (!Blueprint)
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("Blueprint must not be null."));
+		return nullptr;
+	}
+	if (!AssertVariableExists(Blueprint, VariableName))
+	{
+		return nullptr;
+	}
+	const int32 VarIndex = FBlueprintEditorUtils::FindNewVariableIndex(Blueprint, FName(*VariableName));
+	if (VarIndex == INDEX_NONE)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT(
+			"\"%s\" is not a member variable declared by %s, so it has no default value here. Pass a member variable from ListVariables."),
+			*VariableName, *Blueprint->GetName()));
+		return nullptr;
+	}
+	FBPVariableDescription& Variable = Blueprint->NewVariables[VarIndex];
+	if (Variable.VarType.PinCategory == UEdGraphSchema_K2::PC_MCDelegate)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT(
+			"\"%s\" in \"%s\" is an event dispatcher, which has no default value."), *VariableName, *Blueprint->GetName()));
+		return nullptr;
+	}
+	return &Variable;
+}
+
+FString UBlueprintToolset::GetVariableDefaultValue(UBlueprint* Blueprint, const FString& VariableName)
+{
+	const FBPVariableDescription* Variable = DefaultableMemberVariable(Blueprint, VariableName);
+	if (!Variable)
+	{
+		return FString();
+	}
+	// A value set since the last full compile has not reached the class default object yet.
+	if (!Variable->DefaultValue.IsEmpty())
+	{
+		return Variable->DefaultValue;
+	}
+	UClass* GeneratedClass = Blueprint->GeneratedClass;
+	const FProperty* Property = GeneratedClass ? FindFProperty<FProperty>(GeneratedClass, Variable->VarName) : nullptr;
+	UObject* DefaultObject = GeneratedClass ? GeneratedClass->GetDefaultObject(false) : nullptr;
+	FString Value;
+	if (Property && DefaultObject && Property->GetOwnerClass() == GeneratedClass)
+	{
+		FBlueprintEditorUtils::PropertyValueToString(Property, reinterpret_cast<const uint8*>(DefaultObject), Value, DefaultObject);
+	}
+	return Value;
+}
+
+void UBlueprintToolset::SetVariableDefaultValue(UBlueprint* Blueprint, const FString& VariableName, const FString& DefaultValue)
+{
+	const FScopedTransaction Transaction(LOCTEXT("SetVariableDefaultValue", "Set Variable Default Value"));
+	FBPVariableDescription* Variable = DefaultableMemberVariable(Blueprint, VariableName);
+	if (!Variable)
+	{
+		return;
+	}
+	// The schema checks a hard object or class reference by the object it names rather than by its path.
+	const FName Category = Variable->VarType.PinCategory;
+	const bool bHardReference = !Variable->VarType.IsContainer()
+		&& (Category == UEdGraphSchema_K2::PC_Object || Category == UEdGraphSchema_K2::PC_Class || Category == UEdGraphSchema_K2::PC_Interface);
+	UObject* ReferencedObject = nullptr;
+	if (bHardReference && !DefaultValue.IsEmpty() && DefaultValue != TEXT("None"))
+	{
+		if (!CheckNameFits(DefaultValue, TEXT("DefaultValue")))
+		{
+			return;
+		}
+		ReferencedObject = StaticLoadObject(UObject::StaticClass(), nullptr, DefaultValue, {}, LOAD_NoWarn | LOAD_Quiet);
+		if (!ReferencedObject)
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT(
+				"Default value \"%s\" of variable \"%s\" does not name an object. Pass an object path such as \"/Game/Folder/Asset.Asset\", or \"None\" to clear the reference."),
+				*DefaultValue, *VariableName));
+			return;
+		}
+	}
+	FString Problem;
+	if (!GetDefault<UEdGraphSchema_K2>()->DefaultValueSimpleValidation(Variable->VarType, Variable->VarName, bHardReference ? FString() : DefaultValue,
+		ReferencedObject, FText::GetEmpty(), &Problem))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Default value \"%s\" does not suit variable \"%s\" of type %s: %s"),
+			*DefaultValue, *VariableName, *PinTypeLabel(Variable->VarType), *Problem));
+		return;
+	}
+
+	// The class default object holds the value once the variable is compiled, and is what the details panel edits. Before the
+	// first compile only the skeleton class has the property, which still reads the text the compiler will import.
+	UClass* GeneratedClass = Blueprint->GeneratedClass;
+	const FProperty* CompiledProperty = GeneratedClass ? FindFProperty<FProperty>(GeneratedClass, Variable->VarName) : nullptr;
+	if (CompiledProperty && CompiledProperty->GetOwnerClass() != GeneratedClass)
+	{
+		CompiledProperty = nullptr;
+	}
+	UObject* DefaultObject = CompiledProperty ? GeneratedClass->GetDefaultObject(false) : nullptr;
+	const FProperty* Property = CompiledProperty ? CompiledProperty
+		: Blueprint->SkeletonGeneratedClass ? FindFProperty<FProperty>(Blueprint->SkeletonGeneratedClass, Variable->VarName) : nullptr;
+	if (Property)
+	{
+		// Read the text into a scratch value first: a failed import can leave its destination partly written, and the schema
+		// does not check the text of every type, such as a struct's.
+		void* Scratch = Property->AllocateAndInitializeValue();
+		ON_SCOPE_EXIT { Property->DestroyAndFreeValue(Scratch); };
+		// The import initializes a struct other than these in place, so leave it uninitialized to keep its members from leaking.
+		if (const FStructProperty* StructProperty = CastField<FStructProperty>(Property);
+			StructProperty && StructProperty->Struct
+			&& StructProperty->Struct != TBaseStructure<FVector>::Get() && StructProperty->Struct != TBaseStructure<FRotator>::Get()
+			&& StructProperty->Struct != TBaseStructure<FTransform>::Get() && StructProperty->Struct != TBaseStructure<FLinearColor>::Get())
+		{
+			Property->DestroyValue(Scratch);
+		}
+		if (!FBlueprintEditorUtils::PropertyValueFromString_Direct(Property, DefaultValue, static_cast<uint8*>(Scratch), DefaultObject))
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Default value \"%s\" could not be read as variable \"%s\" of type %s."),
+				*DefaultValue, *VariableName, *PinTypeLabel(Variable->VarType)));
+			return;
+		}
+		if (DefaultObject)
+		{
+			// A class default object is not transactional until something edits it, so mark it as the details panel does for undo
+			// to restore the old value.
+			if (!DefaultObject->HasAnyFlags(RF_Transactional))
+			{
+				DefaultObject->SetFlags(RF_Transactional);
+			}
+			DefaultObject->Modify();
+			Property->CopyCompleteValue(Property->ContainerPtrToValuePtr<void>(DefaultObject), Scratch);
+		}
+	}
+
+	// The compiler copies the old class default object into the new one, then applies this, so the value survives a compile
+	// whether or not the variable had been compiled before.
+	Blueprint->Modify();
+	Variable->DefaultValue = DefaultValue;
+	FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
+}
+
 bool UBlueprintToolset::GetVariableReadOnly(UBlueprint* Blueprint, const FString& VariableName)
 {
 	if (!Blueprint)
@@ -4800,6 +4941,8 @@ FBlueprintVariableFlags UBlueprintToolset::GetVariableFlags(UBlueprint* Blueprin
 		const int32 Index = Variable.FindMetaDataEntryIndexForKey(Key);
 		return Index == INDEX_NONE ? FString() : Variable.MetaDataArray[Index].DataValue;
 	};
+	Flags.bInstanceEditable = (Variable.PropertyFlags & CPF_DisableEditOnInstance) == 0;
+	Flags.bFieldNotify = Variable.HasMetaData(FBlueprintMetadata::MD_FieldNotify);
 	Flags.bExposeOnSpawn = MetaData(FBlueprintMetadata::MD_ExposeOnSpawn) == TEXT("true");
 	Flags.bPrivate = MetaData(FBlueprintMetadata::MD_Private) == TEXT("true");
 	Flags.bExposeToCinematics = (Variable.PropertyFlags & CPF_Interp) != 0;
@@ -4826,7 +4969,7 @@ FBlueprintVariableFlags UBlueprintToolset::GetVariableFlags(UBlueprint* Blueprin
 		FBlueprintMetadata::MD_ExposeOnSpawn, FBlueprintMetadata::MD_Private, FBlueprintMetadata::MD_DeprecationMessage,
 		VariableFlagKeys::SliderMin, VariableFlagKeys::SliderMax, VariableFlagKeys::ValueMin, VariableFlagKeys::ValueMax,
 		VariableFlagKeys::Units, FBlueprintMetadata::MD_Bitmask, FBlueprintMetadata::MD_BitmaskEnum,
-		FBlueprintMetadata::MD_GetOptions, VariableFlagKeys::MultiLine, FBlueprintMetadata::MD_Tooltip,
+		FBlueprintMetadata::MD_GetOptions, VariableFlagKeys::MultiLine, FBlueprintMetadata::MD_Tooltip, FBlueprintMetadata::MD_FieldNotify,
 	};
 	TArray<FBlueprintMetaDataEntry> OtherMetaData;
 	for (const FBPVariableMetaDataEntry& Entry : Variable.MetaDataArray)
@@ -4975,6 +5118,15 @@ bool UBlueprintToolset::AssertVariableFlagsApply(UBlueprint* Blueprint, const FP
 			return false;
 		}
 	}
+	// Matches the details panel, which offers Field Notify only on a Blueprint whose class implements the interface that broadcasts it.
+	if (Flags.bFieldNotify.Get(false) && !FBlueprintEditorUtils::ImplementsInterface(Blueprint, true, UNotifyFieldValueChanged::StaticClass()))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT(
+			"bFieldNotify does not apply to variable \"%s\": %s does not implement NotifyFieldValueChanged, so nothing would broadcast it. "
+			"Field Notify applies to variables of ViewModels, Widget Blueprints and other Blueprints whose class implements that interface."),
+			*Name, *Blueprint->GetName()));
+		return false;
+	}
 	// Matches the editor, which follows the header tool in refusing Config on object properties.
 	const bool bConfigurable = Property.IsA<FClassProperty>() || Property.IsA<FSoftClassProperty>() || Property.IsA<FSoftObjectProperty>()
 		|| (!Property.IsA<FObjectPropertyBase>() && !Property.IsA<FInterfaceProperty>());
@@ -5020,6 +5172,24 @@ void UBlueprintToolset::SetVariableFlags(UBlueprint* Blueprint, const FString& V
 			SetMetaData(Key, Value.GetValue() ? TEXT("true") : FString());
 		}
 	};
+	if (Flags.bInstanceEditable.IsSet())
+	{
+		FBlueprintEditorUtils::SetBlueprintOnlyEditableFlag(Blueprint, VarName, !Flags.bInstanceEditable.GetValue());
+	}
+	if (Flags.bFieldNotify.IsSet())
+	{
+		if (Flags.bFieldNotify.GetValue())
+		{
+			// The editor stores the Field Notify flag as a key with an empty value.
+			FBlueprintEditorUtils::SetBlueprintVariableMetaData(Blueprint, VarName, nullptr, FBlueprintMetadata::MD_FieldNotify, FString());
+		}
+		else
+		{
+			// As the details panel does, also drop the variable from the field-notify lists of the functions that name it.
+			FBlueprintEditorUtils::RemoveFieldNotifyFromAllMetadata(Blueprint, VarName);
+			FBlueprintEditorUtils::RemoveBlueprintVariableMetaData(Blueprint, VarName, nullptr, FBlueprintMetadata::MD_FieldNotify);
+		}
+	}
 	SetMetaDataFlag(FBlueprintMetadata::MD_ExposeOnSpawn, Flags.bExposeOnSpawn);
 	SetMetaDataFlag(FBlueprintMetadata::MD_Private, Flags.bPrivate);
 	SetMetaDataFlag(VariableFlagKeys::MultiLine, Flags.bMultiLine);

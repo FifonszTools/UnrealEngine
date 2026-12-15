@@ -1036,6 +1036,56 @@ void UWidgetBlueprintEditorSubsystem::ToggleWidgetAsVariable(UWidgetBlueprint* W
 	}
 }
 
+namespace UE::UMGEditor::Private
+{
+	bool IsParentClassPropertyName(UWidgetBlueprint* BP, FName WidgetName);
+}
+
+void UWidgetBlueprintEditorSubsystem::SetWidgetVariableCategory(UWidgetBlueprint* WidgetBlueprint, UWidget* Widget, const FString& Category)
+{
+	if (!WidgetBlueprint || !Widget)
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("SetWidgetVariableCategory: WidgetBlueprint and Widget are required."));
+		return;
+	}
+
+	if (!WidgetBlueprint->WidgetTree || WidgetBlueprint->WidgetTree->FindWidget(Widget->GetFName()) != Widget)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(
+			TEXT("SetWidgetVariableCategory: Widget '%s' does not belong to WidgetBlueprint '%s'. The passed widget must be in the widget blueprint's tree."), *GetNameSafe(Widget), *WidgetBlueprint->GetName()));
+		return;
+	}
+
+	// The compiler generates no variable for a widget bound to a parent class property, which keeps the parent's category.
+	if (UE::UMGEditor::Private::IsParentClassPropertyName(WidgetBlueprint, Widget->GetFName()))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(
+			TEXT("SetWidgetVariableCategory: Widget '%s' binds to the property of the same name on parent class '%s', so its variable is that property and keeps the category the parent class gives it."),
+			*Widget->GetName(), *GetNameSafe(WidgetBlueprint->ParentClass)));
+		return;
+	}
+
+	const FString NewCategory = Category.TrimStartAndEnd();
+	// The editor reads the category back as a name, and building a name longer than NAME_SIZE is a fatal error.
+	if (NewCategory.Len() >= NAME_SIZE)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(
+			TEXT("SetWidgetVariableCategory: Category is %d characters long; a category can hold at most %d. Pass a shorter category."), NewCategory.Len(), NAME_SIZE - 1));
+		return;
+	}
+	if (Widget->GetCategoryName().Equals(NewCategory, ESearchCase::CaseSensitive))
+	{
+		return;
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("SetWidgetVariableCategory", "Set Widget Variable Category"));
+	WidgetBlueprint->Modify();
+	Widget->Modify();
+	// The widget blueprint compiler files the widget's variable under this category, or under the blueprint's name when it is empty.
+	Widget->SetCategoryName(NewCategory);
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WidgetBlueprint);
+}
+
 bool UWidgetBlueprintEditorSubsystem::BindToEventProperty(UWidgetBlueprint* WidgetBlueprint, FName EventName, FName PropertyName, UClass* PropertyClass, bool bShouldJumpToNode, FText& OutErrorMessage)
 {
 	if (!WidgetBlueprint)
@@ -2840,6 +2890,7 @@ void CollectWidgets(UWidget* Widget, UPanelWidget* Parent, UWidget* NamedSlotHos
 	Info.WidgetName = Widget->GetFName();
 	Info.bInherited = IsInheritedWidget(BP, Widget);
 	Info.bIsVariable = Widget->bIsVariable;
+	Info.VariableCategory = Widget->GetCategoryName();
 	OutWidgets.Add(MoveTemp(Info));
 
 	if (Widget->IsA<UNamedSlot>())
@@ -3281,12 +3332,13 @@ TArray<FName> UWidgetBlueprintEditorSubsystem::GetToolsToHide_Implementation(con
 		return {};
 	}
 
-	// The first two are Blueprint-graph authoring affordances - variable exposure and delegate event
-	// nodes - that a restricted host shouldn't offer. BindToEventProperty has a deprecated overload, so
+	// The first three are Blueprint-graph authoring affordances - variable exposure and categories, and delegate
+	// event nodes - that a restricted host shouldn't offer. BindToEventProperty has a deprecated overload, so
 	// its name cannot be checked at compile time. The analysis tools read assets without folder
 	// permission checks (GetViewModelConnectionMap searches every Widget Blueprint), so they stay hidden.
 	return {
 		GET_FUNCTION_NAME_CHECKED(UWidgetBlueprintEditorSubsystem, ToggleWidgetAsVariable),
+		GET_FUNCTION_NAME_CHECKED(UWidgetBlueprintEditorSubsystem, SetWidgetVariableCategory),
 		FName(TEXT("BindToEventProperty")),
 		GET_FUNCTION_NAME_CHECKED(UWidgetBlueprintEditorSubsystem, DescribeWidget),
 		GET_FUNCTION_NAME_CHECKED(UWidgetBlueprintEditorSubsystem, GetWidgetTreeDepth),
@@ -3310,6 +3362,7 @@ FUMGWidgetInfo UWidgetBlueprintEditorSubsystem::GetWidgetInfo(UWidget* Widget, U
 	Info.WidgetClassPath = UE::UMGEditor::Private::GetResolvableClassPath(Widget->GetClass());
 	Info.WidgetName = Widget->GetFName();
 	Info.bIsVariable = Widget->bIsVariable;
+	Info.VariableCategory = Widget->GetCategoryName();
 	Info.bInherited = false;
 	return Info;
 }
@@ -3809,6 +3862,7 @@ FUMGWidgetTreeInfo UWidgetBlueprintEditorSubsystem::GetWidgets(UWidgetBlueprint*
 			Info.WidgetName = Widget->GetFName();
 			Info.bInherited = UE::UMGEditor::Private::IsInheritedWidget(WidgetBlueprint, Widget);
 			Info.bIsVariable = Widget->bIsVariable;
+			Info.VariableCategory = Widget->GetCategoryName();
 			Result.Widgets.Add(MoveTemp(Info));
 		}
 	});

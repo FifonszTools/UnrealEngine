@@ -715,6 +715,17 @@ struct FBlueprintVariableFlags
 {
 	GENERATED_BODY()
 
+	/** Editable on each instance, such as an actor placed in a level, rather than only in the Blueprint's defaults. */
+	UPROPERTY(BlueprintReadWrite, Category = "BlueprintToolset")
+	TOptional<bool> bInstanceEditable;
+
+	/**
+	 * Broadcasts a Field Notification when the value changes, so MVVM bindings and other field-notify listeners see it.
+	 * Can only be set on Blueprints that implement NotifyFieldValueChanged, such as ViewModels and Widget Blueprints.
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "BlueprintToolset")
+	TOptional<bool> bFieldNotify;
+
 	/** Shown as an input pin on the nodes that spawn or construct the Blueprint. */
 	UPROPERTY(BlueprintReadWrite, Category = "BlueprintToolset")
 	TOptional<bool> bExposeOnSpawn;
@@ -1763,6 +1774,28 @@ public:
 	static void SetVariableInstanceEditable(UBlueprint* Blueprint, const FString& VariableName, bool bInstanceEditable);
 
 	/**
+	 * Gets the default value of a member variable this Blueprint declares, as the text SetVariableDefaultValue takes.
+	 * @param Blueprint The Blueprint that declares the variable.
+	 * @param VariableName The name of the member variable to query.
+	 * @return The default value: one set since the last compile, else the value of the class default object. Empty when the
+	 *         variable has never been compiled and has no default set.
+	 */
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Read", PythonCallable), Category = "BlueprintToolset")
+	static FString GetVariableDefaultValue(UBlueprint* Blueprint, const FString& VariableName);
+
+	/**
+	 * Sets the default value of a member variable this Blueprint declares, as the Default Value field of the details panel does.
+	 * The class default object takes the value at once when the Blueprint has been compiled since the variable was added, and
+	 * the Blueprint keeps it on every later compile.
+	 * @param Blueprint The Blueprint that declares the variable.
+	 * @param VariableName The name of the member variable to modify. Event dispatchers and components have no default value.
+	 * @param DefaultValue The value, as text a pin of the variable's type accepts: "42", "0.5", "true", an enumerator name
+	 *        such as "Visible", "(X=1.0,Y=2.0,Z=3.0)" for a struct, or an asset path for an object reference.
+	 */
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Write", PythonCallable), Category = "BlueprintToolset")
+	static void SetVariableDefaultValue(UBlueprint* Blueprint, const FString& VariableName, const FString& DefaultValue);
+
+	/**
 	 * Gets whether a member variable is Blueprint Read Only (graphs can read but not write it).
 	 * @param Blueprint The Blueprint containing the variable.
 	 * @param VariableName The name of the member variable to query.
@@ -2141,6 +2174,9 @@ private:
 
 	/** Raises and returns false if a set field of Flags does not apply to the member Property of Blueprint. */
 	static bool AssertVariableFlagsApply(UBlueprint* Blueprint, const FProperty& Property, const FBlueprintVariableFlags& Flags);
+
+	/** Raises and returns null unless VariableName is a member variable Blueprint declares that can hold a default value. */
+	static FBPVariableDescription* DefaultableMemberVariable(UBlueprint* Blueprint, const FString& VariableName);
 
 	/** Raises and returns null unless EventNode is a custom event node whose replication may be changed. */
 	static UK2Node_CustomEvent* ReplicableCustomEvent(UEdGraphNode* EventNode, bool bForWrite);

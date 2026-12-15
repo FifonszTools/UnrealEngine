@@ -42,6 +42,8 @@ public class BlueprintToolsets : ModuleRules
 				"AssetTools",
 				"BlueprintEditorLibrary",
 				"BlueprintGraph",
+				// Field Notify can only be set on a Blueprint that implements INotifyFieldValueChanged.
+				"FieldNotification",
 				"GraphEditor",
 				/** Conformance tests register a native tag to exercise gameplay-tag switches.
 				 *  The product code touches tag switches only through reflection. */

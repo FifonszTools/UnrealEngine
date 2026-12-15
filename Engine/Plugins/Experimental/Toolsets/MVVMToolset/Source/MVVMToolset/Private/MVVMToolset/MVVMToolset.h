@@ -340,7 +340,15 @@ struct FMVVMConversionOptionDescription
 	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
 	FString FunctionCategory;
 
-	/* Populated only for function-backed options (bIsFunction true); empty for node-backed ones. */
+	/* Name of the parameter CreateViewBinding binds the source to when this option is passed as ConversionName. That is
+	   the first parameter that takes the source's type, which isn't always the value being converted: an int32 source has
+	   no implicit conversion to float, so on Conv_DoubleToText it binds to MinimumIntegralDigits and Value keeps its
+	   default. Empty for node-backed options (bIsFunction false), and for a function-backed one whose Name
+	   CreateViewBinding resolves to an earlier option of the same Name that is a node or doesn't take the source. */
+	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
+	FString ExpectedArgumentName;
+
+	/* C++ type of the ExpectedArgumentName parameter; empty when ExpectedArgumentName is. */
 	UPROPERTY(BlueprintReadOnly, Category = "MVVM")
 	FString ExpectedArgumentType;
 
@@ -433,14 +441,18 @@ public:
 	static UBlueprint* CreateViewModel(const FString& ViewModelName, const FString& PackagePath, UClass* ParentClass = nullptr);
 
 	/*
-	Add a property to an existing ViewModel.
+	Add a Field Notify property to an existing ViewModel.
 	The ViewModel is compiled automatically when it is next added to a widget or used in a binding.
 
 	@param ViewModel - Blueprint ViewModel to add the property to, e.g. one created with CreateViewModel. Must be a Blueprint Class
 		whose parent class derives from UMVVMViewModelBase; other Blueprints, such as Widget Blueprints or macro libraries, are rejected.
 	@param PropertyName - Desired name of the new property
-	@param PropertyType - Desired type of the new property. Corresponds with PinType
-	@param DefaultValue - If a default property is desired, string representation of the value
+	@param PropertyType - Desired type of the new property: a basic type (bool, byte, int, int64, float, double, name, string, text);
+		the name or object path of a BlueprintType enum, struct or class, such as "ESlateVisibility", "/Game/UI/E_Team.E_Team",
+		"Vector" or "Actor" (a class gives an object reference); or a type worded as the Blueprint editor words it, such as
+		"EMyEnum Enum", "Actor Object Reference", "Actor Class Reference" or "Array of Integer".
+	@param DefaultValue - If a default property is desired, string representation of the value, as a pin of the type accepts it
+		(e.g. "42", "true", an enumerator name such as "Visible", or "(X=1.0,Y=2.0,Z=3.0)"). A value the type cannot take is rejected.
 	*/
 	UFUNCTION(BlueprintCallable, meta = (Experimental, AICallable, AIAccessMode = "Write"), Category = "MVVM")
 	static void AddViewModelProperty(UBlueprint* ViewModel, const FString& PropertyName, const FString& PropertyType, const FString& DefaultValue);

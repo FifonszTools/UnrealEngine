@@ -92,6 +92,10 @@ struct FUMGWidgetInfo
 	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
 	bool bIsVariable = false;
 
+	/** Category the widget's variable is filed under in the My Blueprint panel. Empty files it under the blueprint's name. */
+	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
+	FString VariableCategory;
+
 	/** True if this widget is inherited: declared by the C++ parent class, or part of a parent Widget Blueprint's tree. */
 	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
 	bool bInherited = false;
@@ -502,6 +506,17 @@ public:
 	 */
 	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Write"), Category = "UMG|Modification")
 	UE_API void ToggleWidgetAsVariable(UWidgetBlueprint* WidgetBlueprint, UWidget* Widget, bool bIsVariable, bool bMarkBlueprintModified = true);
+
+	/**
+	 * Sets the category a widget's variable is filed under in the My Blueprint panel, as the variable's Category field in the editor does.
+	 * Read it back from the VariableCategory of the widget's info. Applies while the widget is a variable; see ToggleWidgetAsVariable.
+	 * The blueprint is marked as structurally modified but is not compiled.
+	 * @param WidgetBlueprint The widget blueprint to modify.
+	 * @param Widget The widget to update. Must be in WidgetBlueprint's tree.
+	 * @param Category The category, such as "Bind Widgets", with "|" separating subcategories. Empty files the variable under the blueprint's name.
+	 */
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Write"), Category = "UMG|Modification")
+	UE_API void SetWidgetVariableCategory(UWidgetBlueprint* WidgetBlueprint, UWidget* Widget, const FString& Category);
 
 	/**
 	 * Removes a widget instance that was freshly added to the tree. Use RemoveWidget for any delete operations after a widget has been added.

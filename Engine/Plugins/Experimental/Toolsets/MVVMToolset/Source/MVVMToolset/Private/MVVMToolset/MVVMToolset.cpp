@@ -7,6 +7,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "BlueprintEditorLibrary.h"
+#include "BlueprintEditorLibrary/BlueprintReferences.h"
 #include "Bindings/MVVMBindingHelper.h"
 #include "Bindings/MVVMConversionFunctionHelper.h"
 #include "Bindings/MVVMFieldPathHelper.h"
@@ -95,6 +96,163 @@ namespace
 		}
 
 		return View;
+	}
+
+	// The pin type of a variable holding Type: the enum, struct or object reference type, or an error saying why Type cannot be one.
+	TOptional<FEdGraphPinType> PinTypeForTypeObject(UObject* Type, FString& OutError)
+	{
+		if (const UBlueprint* Blueprint = Cast<UBlueprint>(Type))
+		{
+			Type = Blueprint->GeneratedClass;
+		}
+		else if (UClass* Class = Cast<UClass>(Type))
+		{
+			// FindFirstObject can return the SKEL_ or REINST_ class of a Blueprint, which a variable must not reference.
+			if (const UBlueprint* OwningBlueprint = UBlueprint::GetBlueprintFromClass(Class))
+			{
+				Type = OwningBlueprint->GeneratedClass;
+			}
+		}
+
+		bool bAllowed = false;
+		FEdGraphPinType PinType;
+		if (const UEnum* Enum = Cast<UEnum>(Type))
+		{
+			bAllowed = UEdGraphSchema_K2::IsAllowableBlueprintVariableType(Enum);
+			PinType.PinCategory = UEdGraphSchema_K2::PC_Byte;
+		}
+		else if (const UScriptStruct* Struct = Cast<UScriptStruct>(Type))
+		{
+			bAllowed = UEdGraphSchema_K2::IsAllowableBlueprintVariableType(Struct);
+			PinType.PinCategory = UEdGraphSchema_K2::PC_Struct;
+		}
+		else if (const UClass* Class = Cast<UClass>(Type))
+		{
+			bAllowed = UEdGraphSchema_K2::IsAllowableBlueprintVariableType(Class);
+			// An interface class gives an interface reference, as the editor's type picker makes one.
+			PinType.PinCategory = Class->HasAnyClassFlags(CLASS_Interface) ? UEdGraphSchema_K2::PC_Interface : UEdGraphSchema_K2::PC_Object;
+		}
+		else
+		{
+			OutError = FString::Printf(TEXT("'%s' is a %s, not an enum, struct or class."), *GetPathNameSafe(Type), Type ? *Type->GetClass()->GetName() : TEXT("null"));
+			return {};
+		}
+
+		if (!bAllowed)
+		{
+			OutError = FString::Printf(TEXT("'%s' cannot be the type of a Blueprint variable; it is not marked BlueprintType."), *Type->GetPathName());
+			return {};
+		}
+		PinType.PinSubCategoryObject = Type;
+		return PinType;
+	}
+
+	// Resolves the type text AddViewModelProperty takes: a basic type name ("int", "float", "string", ...), the name or object path of an
+	// enum, struct or class (a class gives an object reference), or a type worded as the Blueprint editor words it ("EMyEnum Enum",
+	// "Actor Object Reference", "Array of Integer"). Fills OutError and returns nothing when the text names no type a variable can have.
+	TOptional<FEdGraphPinType> ResolveViewModelPropertyType(const FString& TypeText, FString& OutError)
+	{
+		const FString Trimmed = TypeText.TrimStartAndEnd();
+		if (Trimmed.IsEmpty())
+		{
+			OutError = TEXT("Pass a type such as 'int', 'float', 'string', an enum, struct or class name or object path, or 'Array of Integer'.");
+			return {};
+		}
+		// Building a name longer than NAME_SIZE is a fatal error, and no type has one.
+		if (Trimmed.Len() >= NAME_SIZE)
+		{
+			OutError = FString::Printf(TEXT("A type name can hold at most %d characters."), NAME_SIZE - 1);
+			return {};
+		}
+
+		// FName comparison ignores case, so "Float" and "float" both name the basic type.
+		const FName TypeName(*Trimmed);
+		static const FName BasicTypes[] = {
+			UEdGraphSchema_K2::PC_Boolean,
+			UEdGraphSchema_K2::PC_Byte,
+			UEdGraphSchema_K2::PC_Int,
+			UEdGraphSchema_K2::PC_Int64,
+			UEdGraphSchema_K2::PC_Name,
+			UEdGraphSchema_K2::PC_String,
+			UEdGraphSchema_K2::PC_Text,
+		};
+		for (const FName& BasicType : BasicTypes)
+		{
+			if (TypeName == BasicType)
+			{
+				FEdGraphPinType PinType;
+				PinType.PinCategory = BasicType;
+				return PinType;
+			}
+		}
+		// PC_Real is the pin category of floating-point values, and float or double the subcategory.
+		if (TypeName == UEdGraphSchema_K2::PC_Float || TypeName == UEdGraphSchema_K2::PC_Double || TypeName == UEdGraphSchema_K2::PC_Real)
+		{
+			FEdGraphPinType PinType;
+			PinType.PinCategory = UEdGraphSchema_K2::PC_Real;
+			PinType.PinSubCategory = TypeName == UEdGraphSchema_K2::PC_Float ? UEdGraphSchema_K2::PC_Float : UEdGraphSchema_K2::PC_Double;
+			return PinType;
+		}
+
+		// An object path of a native or asset type, such as "/Script/Engine.ECollisionChannel" or "/Game/UI/E_Team.E_Team".
+		if (Trimmed.StartsWith(TEXT("/")))
+		{
+			if (UObject* Loaded = StaticLoadObject(UObject::StaticClass(), nullptr, Trimmed, {}, LOAD_NoWarn | LOAD_Quiet))
+			{
+				return PinTypeForTypeObject(Loaded, OutError);
+			}
+		}
+		// A bare type name, such as "ESlateVisibility", "Vector", "Actor" or a loaded user-defined enum or struct.
+		else if (FName::IsValidXName(Trimmed, INVALID_OBJECTNAME_CHARACTERS))
+		{
+			if (UEnum* Enum = FindFirstObject<UEnum>(*Trimmed, EFindFirstObjectOptions::NativeFirst))
+			{
+				return PinTypeForTypeObject(Enum, OutError);
+			}
+			if (UScriptStruct* Struct = FindFirstObject<UScriptStruct>(*Trimmed, EFindFirstObjectOptions::NativeFirst))
+			{
+				return PinTypeForTypeObject(Struct, OutError);
+			}
+			if (UClass* Class = FindFirstObject<UClass>(*Trimmed, EFindFirstObjectOptions::NativeFirst))
+			{
+				return PinTypeForTypeObject(Class, OutError);
+			}
+
+			// A user-defined enum or struct that is not loaded yet.
+			IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+			for (const TCHAR* AssetClassName : { TEXT("UserDefinedEnum"), TEXT("UserDefinedStruct") })
+			{
+				TArray<FAssetData> Assets;
+				AssetRegistry.GetAssetsByClass(FTopLevelAssetPath(TEXT("/Script/Engine"), AssetClassName), Assets);
+				for (const FAssetData& Asset : Assets)
+				{
+					if (Asset.AssetName == TypeName)
+					{
+						if (UObject* Loaded = Asset.GetAsset())
+						{
+							return PinTypeForTypeObject(Loaded, OutError);
+						}
+					}
+				}
+			}
+		}
+
+		FEdGraphPinType PinType;
+		FString WordingError;
+		if (UE::BlueprintReferences::PinTypeFromText(Trimmed, PinType, WordingError))
+		{
+			if (PinType.bIsReference)
+			{
+				OutError = TEXT("A ViewModel property cannot be a reference; spell the type without ' (by ref)'.");
+				return {};
+			}
+			return PinType;
+		}
+
+		OutError = FString::Printf(TEXT("Pass a basic type (bool, byte, int, int64, float, double, name, string, text), the name or object path of a "
+			"BlueprintType enum, struct or class (a class gives an object reference), or a type as the Blueprint editor words it, such as "
+			"'EMyEnum Enum', 'Actor Object Reference', 'Actor Class Reference' or 'Array of Integer'. Reading it as type words: %s"), *WordingError);
+		return {};
 	}
 
 	// A ViewModel inherited from a parent Widget Blueprint is only found through the view, which a child without a
@@ -796,26 +954,28 @@ void UMVVMToolset::AddViewModelProperty(UBlueprint* ViewModel, const FString& Pr
 		return;
 	}
 
-	FName PinTypeCategory = *PropertyType;
-	FName PinTypeSubCategory = NAME_None;
-
-	// Add support for float/double. PC_Real is the pin category, Float and Double are the SubCategory
-	if (PropertyType == UEdGraphSchema_K2::PC_Float || PropertyType == UEdGraphSchema_K2::PC_Double)
+	FString TypeError;
+	const TOptional<FEdGraphPinType> MaybePinType = ResolveViewModelPropertyType(PropertyType, TypeError);
+	if (!MaybePinType.IsSet())
 	{
-		PinTypeCategory = UEdGraphSchema_K2::PC_Real;
-		PinTypeSubCategory = *PropertyType;
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Failed to add ViewModel property '%s' on ViewModel '%s'. Unsupported property type '%s'. %s"),
+			*PropertyName, *ViewModel->GetPathName(), *PropertyType, *TypeError));
+		return;
 	}
+	const FEdGraphPinType& PinType = MaybePinType.GetValue();
 
-	FEdGraphPinType PinType = UBlueprintEditorLibrary::GetBasicTypeByName(PinTypeCategory);
-	if (!PinTypeSubCategory.IsNone())
+	// AddMemberVariable stores any text as the default, and the compiler later drops one the type cannot read, so the property
+	// would silently get the type's zero value instead. The schema checks the text of scalar values; a hard reference it checks
+	// by the object rather than by its path, and a container or struct it does not check, so those are read below.
+	const FName Category = PinType.PinCategory;
+	const bool bReadAfterAdding = PinType.IsContainer() || Category == UEdGraphSchema_K2::PC_Struct
+		|| Category == UEdGraphSchema_K2::PC_Object || Category == UEdGraphSchema_K2::PC_Class || Category == UEdGraphSchema_K2::PC_Interface;
+	FString DefaultValueProblem;
+	if (!DefaultValue.IsEmpty() && !bReadAfterAdding
+		&& !GetDefault<UEdGraphSchema_K2>()->DefaultValueSimpleValidation(PinType, FName(*PropertyName), DefaultValue, nullptr, FText::GetEmpty(), &DefaultValueProblem))
 	{
-		PinType.PinSubCategory = PinTypeSubCategory;
-	}
-	
-	// GetBasicTypeByName defaults to int. If int was not provided, fail
-	if (PinType.PinCategory == UEdGraphSchema_K2::PC_Int && PropertyType != UEdGraphSchema_K2::PC_Int)
-	{
-		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Failed to add ViewModel property '%s' on ViewModel '%s'. Unsupported property type '%s'"), *PropertyName, *ViewModel->GetPathName(), *PropertyType));
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Failed to add ViewModel property '%s' on ViewModel '%s'. Default value '%s' does not suit type '%s': %s"),
+			*PropertyName, *ViewModel->GetPathName(), *DefaultValue, *UE::BlueprintReferences::PinTypeToText(PinType), *DefaultValueProblem));
 		return;
 	}
 
@@ -823,6 +983,34 @@ void UMVVMToolset::AddViewModelProperty(UBlueprint* ViewModel, const FString& Pr
 	{
 		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Failed to add ViewModel property '%s' on ViewModel '%s'."), *PropertyName, *ViewModel->GetPathName()));
 		return;
+	}
+
+	// Adding the variable regenerated the skeleton class, whose property reads the text as the compiler will.
+	if (!DefaultValue.IsEmpty() && bReadAfterAdding)
+	{
+		const FProperty* Property = ViewModel->SkeletonGeneratedClass ? FindFProperty<FProperty>(ViewModel->SkeletonGeneratedClass, *PropertyName) : nullptr;
+		bool bRead = false;
+		if (Property)
+		{
+			void* Scratch = Property->AllocateAndInitializeValue();
+			// The import initializes a struct other than these in place, so leave it uninitialized to keep its members from leaking.
+			if (const FStructProperty* StructProperty = CastField<FStructProperty>(Property);
+				StructProperty && StructProperty->Struct
+				&& StructProperty->Struct != TBaseStructure<FVector>::Get() && StructProperty->Struct != TBaseStructure<FRotator>::Get()
+				&& StructProperty->Struct != TBaseStructure<FTransform>::Get() && StructProperty->Struct != TBaseStructure<FLinearColor>::Get())
+			{
+				Property->DestroyValue(Scratch);
+			}
+			bRead = FBlueprintEditorUtils::PropertyValueFromString_Direct(Property, DefaultValue, static_cast<uint8*>(Scratch));
+			Property->DestroyAndFreeValue(Scratch);
+		}
+		if (!bRead)
+		{
+			FBlueprintEditorUtils::RemoveMemberVariable(ViewModel, *PropertyName);
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Failed to add ViewModel property '%s' on ViewModel '%s'. Default value '%s' does not suit type '%s': it could not be read as a value of that type."),
+				*PropertyName, *ViewModel->GetPathName(), *DefaultValue, *UE::BlueprintReferences::PinTypeToText(PinType)));
+			return;
+		}
 	}
 
 	// Mark variable with FieldNotify metadata
@@ -2098,6 +2286,14 @@ FMVVMBindingConversionResult UMVVMToolset::ListBindingConversionOptions(UWidgetB
 	const TArray<UE::MVVM::FConversionFunctionValue> ConversionFunctions = MVVMEditorSubsystem->GetConversionFunctions(WidgetBlueprint, SourceProperty, DestinationProperty);
 	Result.AvailableConversionOptionCount = ConversionFunctions.Num();
 
+	// TryAutoConvertBinding takes the first conversion of a name (another allowed library can have one too).
+	TMap<FName, int32> FirstConversionFunctionIndexByName;
+	FirstConversionFunctionIndexByName.Reserve(ConversionFunctions.Num());
+	for (int32 Index = 0; Index < ConversionFunctions.Num(); ++Index)
+	{
+		FirstConversionFunctionIndexByName.FindOrAdd(ConversionFunctions[Index].GetFName(), Index);
+	}
+
 	Result.ConversionOptions.Reserve(ConversionFunctions.Num());
 	for (const UE::MVVM::FConversionFunctionValue& ConversionFunction : ConversionFunctions)
 	{
@@ -2112,17 +2308,26 @@ FMVVMBindingConversionResult UMVVMToolset::ListBindingConversionOptions(UWidgetB
 		// deliberately, not a gap.
 		if (Description.bIsFunction)
 		{
-			// Use the first argument actually compatible with SourceProperty -- a multi-arg function's
-			// first parameter isn't always the source-bound one.
-			const TValueOrError<TArray<const FProperty*>, FText> ArgumentsResult = UE::MVVM::BindingHelper::TryGetArgumentsForConversionFunction(ConversionFunction.GetFunction());
-			if (ArgumentsResult.HasValue())
+			// Report the pin TryAutoConvertBinding binds the source to for this ConversionName, so the option describes the
+			// binding CreateViewBinding would make. That can be an option parameter rather than the converted value: the
+			// collection lists a function for any parameter compatible with the source, and an int32 source has no
+			// implicit conversion to float, so Conv_DoubleToText is listed (and bound) through MinimumIntegralDigits.
+			const UE::MVVM::FConversionFunctionValue& BoundConversionFunction = ConversionFunctions[FirstConversionFunctionIndexByName.FindChecked(ConversionFunction.GetFName())];
+			if (BoundConversionFunction.IsFunction())
 			{
-				for (const FProperty* ArgumentProperty : ArgumentsResult.GetValue())
+				const TArray<FMVVMBlueprintPinId> ArgumentPins = MVVMEditorSubsystem->GetConversionFunctionPins(WidgetBlueprint, BoundConversionFunction, SourceProperty);
+				const TValueOrError<TArray<const FProperty*>, FText> ArgumentsResult = UE::MVVM::BindingHelper::TryGetArgumentsForConversionFunction(BoundConversionFunction.GetFunction());
+				if (!ArgumentPins.IsEmpty() && ArgumentPins[0].GetNames().Num() == 1 && ArgumentsResult.HasValue())
 				{
-					if (UE::MVVM::BindingHelper::ArePropertiesCompatible(ArgumentProperty, SourceProperty))
+					const FName ArgumentName = ArgumentPins[0].GetNames()[0];
+					for (const FProperty* ArgumentProperty : ArgumentsResult.GetValue())
 					{
-						Description.ExpectedArgumentType = GetFullCPPTypeName(ArgumentProperty);
-						break;
+						if (ArgumentProperty->GetFName() == ArgumentName)
+						{
+							Description.ExpectedArgumentName = ArgumentName.ToString();
+							Description.ExpectedArgumentType = GetFullCPPTypeName(ArgumentProperty);
+							break;
+						}
 					}
 				}
 			}

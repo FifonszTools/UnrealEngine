@@ -17,6 +17,7 @@
 #include "EdGraph/EdGraphPin.h"
 #include "EdGraph/EdGraphSchema.h"
 #include "EdGraphSchema_K2.h"
+#include "Engine/Texture2D.h"
 #include "Editor.h"
 #include "Editor/Transactor.h"
 #include "GameFramework/Actor.h"
@@ -42,6 +43,7 @@
 #include "ScopedTransaction.h"
 #include "ToolsetRegistry/Tests/TestAssetSandbox.h"
 #include "Serialization/ObjectWriter.h"
+#include "UObject/EnumProperty.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
 #include "UObject/UnrealType.h"
@@ -183,6 +185,87 @@ void FMVVMTest_WorkingPath::Define()
 			UMVVMToolset::AddViewModelProperty(ViewModel, TEXT("Shield"),  TEXT("float"), TEXT(""));
 		});
 		TestTrue(TEXT("Properties added"), Handler->GetException().IsEmpty());
+	});
+
+	It("AddViewModelProperty adds Field Notify enum, struct, object and container properties", [this]()
+	{
+		if (!TestNotNull(TEXT("ViewModel valid"), ViewModel))
+		{
+			return;
+		}
+
+		struct FCase
+		{
+			const TCHAR* Name;
+			const TCHAR* Type;
+			const TCHAR* DefaultValue;
+			FName Category;
+			const UObject* SubCategoryObject;
+			bool bArray;
+		};
+		const FCase Cases[] = {
+			{ TEXT("Visibility"), TEXT("ESlateVisibility"), TEXT("Collapsed"), UEdGraphSchema_K2::PC_Byte, StaticEnum<ESlateVisibility>(), false },
+			{ TEXT("Channel"), TEXT("/Script/Engine.ECollisionChannel"), TEXT(""), UEdGraphSchema_K2::PC_Byte, StaticEnum<ECollisionChannel>(), false },
+			{ TEXT("ChannelWords"), TEXT("ECollisionChannel Enum"), TEXT(""), UEdGraphSchema_K2::PC_Byte, StaticEnum<ECollisionChannel>(), false },
+			{ TEXT("Position"), TEXT("/Script/CoreUObject.Vector"), TEXT("(X=1.0,Y=2.0,Z=3.0)"), UEdGraphSchema_K2::PC_Struct, TBaseStructure<FVector>::Get(), false },
+			{ TEXT("Owner"), TEXT("Actor"), TEXT(""), UEdGraphSchema_K2::PC_Object, AActor::StaticClass(), false },
+			{ TEXT("Icon"), TEXT("Texture2D"), TEXT("/Engine/EngineResources/DefaultTexture.DefaultTexture"), UEdGraphSchema_K2::PC_Object, UTexture2D::StaticClass(), false },
+			{ TEXT("Scores"), TEXT("Array of Integer"), TEXT(""), UEdGraphSchema_K2::PC_Int, nullptr, true },
+		};
+		for (const FCase& Case : Cases)
+		{
+			Handler->CaptureErrorsIn([&]()
+			{
+				UMVVMToolset::AddViewModelProperty(ViewModel, Case.Name, Case.Type, Case.DefaultValue);
+			});
+			TestEqual(FString::Printf(TEXT("%s: no script error"), Case.Type), Handler->GetException(), FString());
+			const int32 VarIndex = FBlueprintEditorUtils::FindNewVariableIndex(ViewModel, Case.Name);
+			if (!TestTrue(FString::Printf(TEXT("%s: property added"), Case.Type), VarIndex != INDEX_NONE))
+			{
+				continue;
+			}
+			const FBPVariableDescription& Variable = ViewModel->NewVariables[VarIndex];
+			TestEqual(FString::Printf(TEXT("%s: pin category"), Case.Type), Variable.VarType.PinCategory, Case.Category);
+			TestTrue(FString::Printf(TEXT("%s: type object"), Case.Type), Variable.VarType.PinSubCategoryObject.Get() == Case.SubCategoryObject);
+			TestEqual(FString::Printf(TEXT("%s: container"), Case.Type), Variable.VarType.IsArray(), Case.bArray);
+			TestTrue(FString::Printf(TEXT("%s: Field Notify"), Case.Type), Variable.HasMetaData(FBlueprintMetadata::MD_FieldNotify));
+		}
+
+		FKismetEditorUtilities::CompileBlueprint(ViewModel);
+		// ESlateVisibility is an enum class, which a Blueprint variable holds in an FEnumProperty.
+		const FEnumProperty* Visibility = FindFProperty<FEnumProperty>(ViewModel->GeneratedClass, TEXT("Visibility"));
+		if (TestNotNull(TEXT("Compiled enum property"), Visibility))
+		{
+			const void* Value = Visibility->ContainerPtrToValuePtr<void>(ViewModel->GeneratedClass->GetDefaultObject());
+			TestEqual(TEXT("Enum default kept"), Visibility->GetUnderlyingProperty()->GetSignedIntPropertyValue(Value),
+				static_cast<int64>(ESlateVisibility::Collapsed));
+		}
+	});
+
+	It("AddViewModelProperty refuses a default value its type cannot take and adds no property", [this]()
+	{
+		AddExpectedError(MVVMToolSetTest::ToolErrorPattern(TEXT("does not suit type")), EAutomationExpectedErrorFlags::Contains, 0);
+		if (!TestNotNull(TEXT("ViewModel valid"), ViewModel))
+		{
+			return;
+		}
+
+		Handler->CaptureErrorsIn([&]()
+		{
+			UMVVMToolset::AddViewModelProperty(ViewModel, TEXT("Visibility"), TEXT("ESlateVisibility"), TEXT("NotAVisibility"));
+		});
+		TestTrue(TEXT("Script error names the default"), Handler->GetException().Contains(TEXT("does not suit type")));
+		TestEqual(TEXT("No property added"), FBlueprintEditorUtils::FindNewVariableIndex(ViewModel, TEXT("Visibility")), INDEX_NONE);
+
+		// A container's text is read once the property exists, which is then removed again.
+		Handler->CaptureErrorsIn([&]()
+		{
+			UMVVMToolset::AddViewModelProperty(ViewModel, TEXT("Scores"), TEXT("Array of Integer"), TEXT("NotAnArray"));
+		});
+		// The handler keeps the earlier error, so look for text only the container's error carries.
+		TestTrue(TEXT("Script error names the container default"), Handler->GetException().Contains(TEXT("property 'Scores'"))
+			&& Handler->GetException().Contains(TEXT("could not be read as a value of that type")));
+		TestEqual(TEXT("No container property left behind"), FBlueprintEditorUtils::FindNewVariableIndex(ViewModel, TEXT("Scores")), INDEX_NONE);
 	});
 
 	It("AddViewModelProperty accepts a const ViewModel created by CreateViewModel", [this]()
@@ -1766,6 +1849,60 @@ void FMVVMTest_WorkingPath::Define()
 		}
 		TestTrue(TEXT("At least one function-backed option was found to type-check"), bFoundAtLeastOneFunctionBackedOption);
 		TestEqual(TEXT("AvailableConversionOptionCount matches ConversionOptions.Num()"), Result.AvailableConversionOptionCount, Result.ConversionOptions.Num());
+	});
+
+	// An int32 has no implicit conversion to float, so Conv_DoubleToText is listed for an int32 source only through its int32
+	// MinimumIntegralDigits parameter, which is also what CreateViewBinding binds the source to.
+	It("ListBindingConversionOptions names the parameter the source binds to and reports that parameter's type", [this]()
+	{
+		TestNotNull(TEXT("WidgetBlueprint valid"), WidgetBlueprint);
+		TestNotNull(TEXT("ViewModel valid"), ViewModel);
+		if (!IsValid(WidgetBlueprint) || !IsValid(ViewModel) || !IsValid(ViewModel->SkeletonGeneratedClass))
+		{
+			AddInfo(TEXT("Skipped: [Invalid test fixtures]"));
+			return;
+		}
+
+		UMVVMToolset::AddViewModelProperty(ViewModel, TEXT("Count"), TEXT("int"), TEXT(""));
+		UMVVMToolset::AddViewModelToWidget(WidgetBlueprint, UMVVMTestBindableFieldsViewModel::StaticClass());
+
+		auto ListOptions = [this](const TCHAR* SourcePropertyPath, UClass* SourceContext)
+		{
+			FMVVMBindingConversionResult Result;
+			Handler->CaptureErrorsIn([this, &Result, SourcePropertyPath, SourceContext]()
+			{
+				Result = UMVVMToolset::ListBindingConversionOptions(WidgetBlueprint, SourcePropertyPath, TEXT("NotifyText"), SourceContext, UMVVMTestBindableFieldsViewModel::StaticClass());
+			});
+			TestTrue(FString::Printf(TEXT("Listing from %s raised no error"), SourcePropertyPath), Handler->GetException().IsEmpty());
+			TestTrue(FString::Printf(TEXT("Listing from %s has no ErrorMessage"), SourcePropertyPath), Result.ErrorMessage.IsEmpty());
+			return Result;
+		};
+		auto FindOption = [](const FMVVMBindingConversionResult& Result, const TCHAR* Name)
+		{
+			return Result.ConversionOptions.FindByPredicate([Name](const FMVVMConversionOptionDescription& Option) { return Option.Name == Name; });
+		};
+
+		const FMVVMBindingConversionResult IntResult = ListOptions(TEXT("Count"), ViewModel->SkeletonGeneratedClass);
+		const FMVVMConversionOptionDescription* IntDoubleToText = FindOption(IntResult, TEXT("Conv_DoubleToText"));
+		if (TestNotNull(TEXT("Conv_DoubleToText is listed for an int32 source"), IntDoubleToText))
+		{
+			TestEqual(TEXT("An int32 source binds to Conv_DoubleToText's MinimumIntegralDigits"), IntDoubleToText->ExpectedArgumentName, FString(TEXT("MinimumIntegralDigits")));
+			TestEqual(TEXT("Conv_DoubleToText's type for an int32 source is MinimumIntegralDigits' type"), IntDoubleToText->ExpectedArgumentType, FString(TEXT("int32")));
+		}
+		const FMVVMConversionOptionDescription* IntInt64ToText = FindOption(IntResult, TEXT("Conv_Int64ToText"));
+		if (TestNotNull(TEXT("Conv_Int64ToText is listed for an int32 source"), IntInt64ToText))
+		{
+			TestEqual(TEXT("An int32 source binds to Conv_Int64ToText's Value"), IntInt64ToText->ExpectedArgumentName, FString(TEXT("Value")));
+			TestEqual(TEXT("Conv_Int64ToText's Value is an int64"), IntInt64ToText->ExpectedArgumentType, FString(TEXT("int64")));
+		}
+
+		const FMVVMBindingConversionResult FloatResult = ListOptions(TEXT("PlainFloat"), UMVVMTestBindableFieldsViewModel::StaticClass());
+		const FMVVMConversionOptionDescription* FloatDoubleToText = FindOption(FloatResult, TEXT("Conv_DoubleToText"));
+		if (TestNotNull(TEXT("Conv_DoubleToText is listed for a float source"), FloatDoubleToText))
+		{
+			TestEqual(TEXT("A float source binds to Conv_DoubleToText's Value"), FloatDoubleToText->ExpectedArgumentName, FString(TEXT("Value")));
+			TestEqual(TEXT("Conv_DoubleToText's Value is a double"), FloatDoubleToText->ExpectedArgumentType, FString(TEXT("double")));
+		}
 	});
 
 	It("ListBindingConversionOptions reports direct compatibility for matching float types", [this]()
