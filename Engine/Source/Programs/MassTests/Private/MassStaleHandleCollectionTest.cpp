@@ -51,6 +51,65 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::ArchetypeEntityCollection::Create
 	CHECK(MultiElementCollection.GetRanges().Num() == 0);
 }
 
+#if DO_ENSURE
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::ArchetypeEntityCollection::Create::StaleHandleOfReusedIndexIsReported"
+	, "[Mass][Entity][EntityCollection]")
+{
+	REQUIRE(EntityManager);
+
+	const FMassEntityHandle LiveHandle = EntityManager->CreateEntity(FloatsArchetype);
+	const FMassEntityHandle StaleHandle = EntityManager->CreateEntity(FloatsArchetype);
+	EntityManager->DestroyEntity(StaleHandle);
+	const FMassEntityHandle ReusingHandle = EntityManager->CreateEntity(FloatsArchetype);
+	// without an entity of the archetype at the destroyed entity's index there is nothing to report
+	INFO("The entity created after the destruction reuses the destroyed entity's index under another serial number");
+	REQUIRE((ReusingHandle.Index == StaleHandle.Index && ReusingHandle.SerialNumber != StaleHandle.SerialNumber));
+
+	const FString ReportText = FString::Printf(TEXT("Building an entity collection from a stale entity handle (index %d, serial number %d)")
+		, StaleHandle.Index, StaleHandle.SerialNumber);
+	const TCHAR* const Report = *ReportText;
+	TArray<FMassEntityHandle> SingleHandleEntities;
+	int32 NumSingleHandleRanges = 0;
+	int32 NumSingleHandleReports = 0;
+	{
+		FReArmedEnsureScope EnsureScope(EnsureMessageContains(Report));
+		const FMassArchetypeEntityCollection Collection(FloatsArchetype, StaleHandle);
+		NumSingleHandleRanges = Collection.GetRanges().Num();
+		Collection.ExportEntityHandles(SingleHandleEntities);
+		NumSingleHandleReports = EnsureScope.GetCount();
+	}
+	INFO("A stale handle whose index is reused still produces the range of the entity reusing it");
+	CHECK((NumSingleHandleRanges == 1 && SingleHandleEntities.Num() == 1 && SingleHandleEntities[0] == ReusingHandle));
+	INFO("The single-handle constructor reports the stale handle");
+	CHECK(NumSingleHandleReports == 1);
+
+	TArray<FMassEntityHandle> ArrayEntities;
+	int32 NumArrayReports = 0;
+	{
+		FReArmedEnsureScope EnsureScope(EnsureMessageContains(Report));
+		const FMassEntityHandle Handles[] = { StaleHandle, LiveHandle };
+		const FMassArchetypeEntityCollection Collection(FloatsArchetype, Handles, FMassArchetypeEntityCollection::NoDuplicates);
+		Collection.ExportEntityHandles(ArrayEntities);
+		NumArrayReports = EnsureScope.GetCount();
+	}
+	INFO("The multi-element path covers the entity reusing the stale handle's index along with the live one");
+	CHECK((ArrayEntities.Num() == 2 && ArrayEntities.Contains(ReusingHandle) && ArrayEntities.Contains(LiveHandle)));
+	INFO("The multi-element path reports the stale handle and not the live one");
+	CHECK(NumArrayReports == 1);
+
+	int32 NumLiveHandleReports = 0;
+	{
+		FReArmedEnsureScope EnsureScope(EnsureMessageContains(TEXT("Building an entity collection from a stale entity handle")));
+		const FMassArchetypeEntityCollection SingleCollection(FloatsArchetype, ReusingHandle);
+		const FMassEntityHandle Handles[] = { ReusingHandle, LiveHandle };
+		const FMassArchetypeEntityCollection ArrayCollection(FloatsArchetype, Handles, FMassArchetypeEntityCollection::NoDuplicates);
+		NumLiveHandleReports = EnsureScope.GetCount();
+	}
+	INFO("Handles of live entities are not reported, the one reusing an index included");
+	CHECK(NumLiveHandleReports == 0);
+}
+#endif // DO_ENSURE
+
 TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::ArchetypeEntityCollection::Create::SingleEntityArchetypeHandleMove", "[Mass][Entity]")
 {
 	REQUIRE(EntityManager);

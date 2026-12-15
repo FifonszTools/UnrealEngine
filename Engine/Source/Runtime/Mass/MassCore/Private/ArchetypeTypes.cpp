@@ -45,6 +45,25 @@ bool FMassArchetypeVersionedHandle::IsUpToDate() const
 //-----------------------------------------------------------------------------
 // FMassArchetypeEntityCollection
 //-----------------------------------------------------------------------------
+#if DO_ENSURE
+namespace UE::Mass::Private
+{
+	/**
+	 * Reports a handle a collection is being built from whose serial number differs from that of the entity the archetype keeps at its index.
+	 * @param StoredHandle The handle of the entity the archetype keeps at GivenHandle's index.
+	 * @param GivenHandle The handle the collection is being built from.
+	 */
+	static void ReportStaleEntityHandle(const FMassEntityHandle StoredHandle, const FMassEntityHandle GivenHandle)
+	{
+		testableEnsureMsgf(StoredHandle.SerialNumber == GivenHandle.SerialNumber
+			, "Building an entity collection from a stale entity handle (index %d, serial number %d)."
+			" The entity it named was destroyed and its index is reused by an entity of the archetype (serial number %d),"
+			" which the collection covers in its place, so whatever is run over the collection affects an entity the caller did not name."
+			, GivenHandle.Index, GivenHandle.SerialNumber, StoredHandle.SerialNumber);
+	}
+}
+#endif // DO_ENSURE
+
 FORCEINLINE FMassArchetypeEntityCollection::FArchetypeEntityRange FMassArchetypeEntityCollection::CreateRangeForEntity(const FMassArchetypeHandle& InArchetype, const FMassEntityHandle EntityHandle)
 {
 	if (UNLIKELY(EntityHandle.IsValid() == false))
@@ -65,6 +84,10 @@ FORCEINLINE FMassArchetypeEntityCollection::FArchetypeEntityRange FMassArchetype
 		const int32 NumEntitiesPerChunk = ArchetypeData->GetNumEntitiesPerChunk();
 		const int32 ChunkIndex = TrueIndex / NumEntitiesPerChunk;
 		const int32 SubchunkStart = TrueIndex - (NumEntitiesPerChunk * ChunkIndex);
+#if DO_ENSURE
+		UE::Mass::Private::ReportStaleEntityHandle(
+			ArchetypeData->Chunks[ChunkIndex].GetEntityArray(ArchetypeData->EntityListOffsetWithinChunk)[SubchunkStart], EntityHandle);
+#endif // DO_ENSURE
 		return FArchetypeEntityRange(ChunkIndex, SubchunkStart, 1);
 	}
 
@@ -96,12 +119,22 @@ FMassArchetypeEntityCollection::FMassArchetypeEntityCollection(const FMassArchet
 	int32 NumValidEntities = 0;
 	if (ArchetypeData)
 	{
+#if DO_ENSURE
+		const int32 NumEntitiesPerChunk = ArchetypeData->GetNumEntitiesPerChunk();
+#endif // DO_ENSURE
 		for (const FMassEntityHandle& Entity : InEntities)
 		{
 			if (Entity.IsValid())
 			{
 				if (const int32* TrueIndex = ArchetypeData->GetInternalIndexForEntity(Entity.Index))
 				{
+#if DO_ENSURE
+					const int32 ChunkIndex = *TrueIndex / NumEntitiesPerChunk;
+					UE::Mass::Private::ReportStaleEntityHandle(
+						ArchetypeData->Chunks[ChunkIndex].GetEntityArray(ArchetypeData->EntityListOffsetWithinChunk)
+							[*TrueIndex - ChunkIndex * NumEntitiesPerChunk]
+						, Entity);
+#endif // DO_ENSURE
 					TrueIndices[NumValidEntities++] = *TrueIndex;
 				}
 			}

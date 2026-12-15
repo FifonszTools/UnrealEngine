@@ -48,6 +48,53 @@ struct FSingleEntityCollection_StaleAndForeignHandles : FEntityTestBase
 };
 IMPLEMENT_AI_INSTANT_TEST(FSingleEntityCollection_StaleAndForeignHandles, "System.Mass.ArchetypeEntityCollection.Create.SingleEntityStaleHandles");
 
+// the count below needs a report per stale handle, which MASS_SCOPED_ENSURE_TEST gives only where it raises TestsInProgress
+#if DO_ENSURE && !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+struct FEntityCollection_StaleHandleOfReusedIndexIsReported : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		const FMassEntityHandle LiveHandle = EntityManager->CreateEntity(FloatsArchetype);
+		const FMassEntityHandle StaleHandle = EntityManager->CreateEntity(FloatsArchetype);
+		EntityManager->DestroyEntity(StaleHandle);
+		const FMassEntityHandle ReusingHandle = EntityManager->CreateEntity(FloatsArchetype);
+		// without an entity of the archetype at the destroyed entity's index there is nothing to report
+		AITEST_TRUE("The entity created after the destruction reuses the destroyed entity's index under another serial number"
+			, ReusingHandle.Index == StaleHandle.Index && ReusingHandle.SerialNumber != StaleHandle.SerialNumber);
+
+		// one report by the single-handle constructor and one by the multi-element path: a report naming another handle is unexpected
+		const FString Report = FString::Printf(TEXT("Building an entity collection from a stale entity handle (index %d, serial number %d)")
+			, StaleHandle.Index, StaleHandle.SerialNumber);
+		MASS_SCOPED_ENSURE_TEST(*Report, 2);
+
+		const FMassArchetypeEntityCollection StaleCollection(FloatsArchetype, StaleHandle);
+		TArray<FMassEntityHandle> StaleEntities;
+		StaleCollection.ExportEntityHandles(StaleEntities);
+		AITEST_TRUE("A stale handle whose index is reused still produces the range of the entity reusing it"
+			, StaleCollection.GetRanges().Num() == 1 && StaleEntities.Num() == 1 && StaleEntities[0] == ReusingHandle);
+
+		const FMassEntityHandle StaleAndLive[] = { StaleHandle, LiveHandle };
+		const FMassArchetypeEntityCollection StaleAndLiveCollection(FloatsArchetype, StaleAndLive, FMassArchetypeEntityCollection::NoDuplicates);
+		TArray<FMassEntityHandle> StaleAndLiveEntities;
+		StaleAndLiveCollection.ExportEntityHandles(StaleAndLiveEntities);
+		AITEST_TRUE("The multi-element path covers the entity reusing the stale handle's index along with the live one"
+			, StaleAndLiveEntities.Num() == 2 && StaleAndLiveEntities.Contains(ReusingHandle) && StaleAndLiveEntities.Contains(LiveHandle));
+
+		const FMassArchetypeEntityCollection LiveCollection(FloatsArchetype, ReusingHandle);
+		AITEST_EQUAL("The handle of the entity reusing the index produces a single range", LiveCollection.GetRanges().Num(), 1);
+		const FMassEntityHandle LiveHandles[] = { ReusingHandle, LiveHandle };
+		const FMassArchetypeEntityCollection LiveArrayCollection(FloatsArchetype, LiveHandles, FMassArchetypeEntityCollection::NoDuplicates);
+		TArray<FMassEntityHandle> LiveEntities;
+		LiveArrayCollection.ExportEntityHandles(LiveEntities);
+		AITEST_EQUAL("The multi-element path covers both live entities", LiveEntities.Num(), 2);
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FEntityCollection_StaleHandleOfReusedIndexIsReported
+	, "System.Mass.ArchetypeEntityCollection.Create.StaleHandleOfReusedIndexIsReported");
+#endif // DO_ENSURE && !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+
 struct FSingleEntityCollection_ArchetypeHandleMove : FEntityTestBase
 {
 	virtual bool InstantTest() override

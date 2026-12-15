@@ -3,14 +3,18 @@
 // Compiled into the MassTests program and into MassEntityTestSuite: include it after the suite's header of test types.
 
 #include "Algo/Sort.h"
+#include "HAL/PlatformTLS.h"
 #include "Mass/ArchetypeTypes.h"
 #include "Mass/EntityCollection.h"
 #include "Mass/EntityManager.h"
 #include "Mass/EntityQuery.h"
 #include "Mass/EntityUtils.h"
 #include "Mass/ExecutionContext.h"
+#include "Mass/TestableEnsures.h"
 #include "MassArchetypeData.h"
 #include "Math/RandomStream.h"
+#include "Misc/Optional.h"
+#include "Tests/WarnFilterScope.h"
 
 //-----------------------------------------------------------------------------
 // Model-based test of entity collections: of the ranges FMassArchetypeEntityCollection builds from entity handles,
@@ -25,10 +29,13 @@
 // The model is given where each archetype keeps its entities, read from the archetype's index of them, and the capacity and number of
 // its chunks, and the order a collection of handles stores its handles in, once it stores the handles the model expects.
 // It takes nothing else from the entity manager, and never asks a collection what it covers.
+// The driver counts the stale handles a collection reports from the warnings the reports are logged as inside a test scope.
 //
 // The rules the model states, for a collection of one archetype:
 // - built from handles, it covers the entities of the archetype that the set handles name by their index, a handle of a destroyed
 //   entity whose index another entity of the archetype reuses included, and drops every other handle
+// - where DO_ENSURE is set, building it from handles reports every handle of a destroyed entity whose index an entity of the archetype
+//   reuses, once each time it is given, and no other handle
 // - when duplicates are folded, an entity named more than once is covered once
 // - its ranges are the longest runs of entities at consecutive places of one chunk, sorted by chunk and place, none empty
 // - built to gather all, it has one range per chunk of the archetype, each open ended
@@ -60,6 +67,20 @@
 // ConsumeArchetypeCollections, parallel execution, archetype groups, shared fragments, sparse elements,
 // compactions that run out of time part-way.
 //-----------------------------------------------------------------------------
+/**
+ * Whether the reports of stale handles can be counted, which is when the model is held to them.
+ * The report is compiled in where DO_ENSURE is set.
+ * Where neither UE_BUILD_SHIPPING nor UE_BUILD_TEST is set, a test scope turns it into a warning per report, which the driver counts.
+ * In the other builds it stays an ensure, which reports once per process.
+ */
+#define UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS (DO_ENSURE && !UE_BUILD_SHIPPING && !UE_BUILD_TEST)
+/**
+ * Whether the driver builds no collection from a handle the model says is reported as stale.
+ * Where the report is compiled in and cannot be counted it is an ensure, which fails the test that raises it.
+ * The driver then gives the handle of the entity that reuses the index in its place, which gives the same collection.
+ */
+#define UE_MASS_ENTITY_COLLECTION_MODEL_REPLACES_STALE_HANDLES (DO_ENSURE && !UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS)
+
 namespace UE::Mass::ModelTests::EntityCollectionModel
 {
 
@@ -326,6 +347,12 @@ enum class EEntityCollectionModelVariant : uint8
 	QueryVisitsWholeArchetype,
 	/** Known-bad: a query run over a collection hands an entity at the end of one range to the call made for the next range, or the reverse. */
 	QueryVisitsSplitElsewhere,
+#if UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
+	/** Known-bad: building a collection from a handle of a destroyed entity whose index an entity of the archetype reuses reports nothing. */
+	StaleHandlesGoUnreported,
+	/** Known-bad: building a collection reports every handle of a destroyed entity, one whose index names no entity of the archetype included. */
+	DroppedHandlesReported,
+#endif // UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
 	MAX
 };
 
@@ -350,6 +377,12 @@ constexpr const TCHAR* MismatchDestroyedEntity = TEXT("entity state: expected a 
 constexpr const TCHAR* MismatchExtraVisit = TEXT("visited entities: visits an entity the model does not expect");
 constexpr const TCHAR* MismatchMissingVisit = TEXT("visited entities: does not visit an entity the model expects");
 constexpr const TCHAR* MismatchInVisitSplit = TEXT("visited entities: expected call ");
+#if UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
+constexpr const TCHAR* MismatchUnexpectedStaleReports = TEXT("stale handle reports: more than the model expects");
+constexpr const TCHAR* MismatchMissingStaleReports = TEXT("stale handle reports: fewer than the model expects");
+/** How the report of a stale handle starts. */
+constexpr const TCHAR* StaleHandleReportStart = TEXT("Building an entity collection from a stale entity handle");
+#endif // UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
 constexpr FKnownBadVariant KnownBadVariants[] = {
 	{ EEntityCollectionModelVariant::FoldKeepsDuplicates, TEXT("covering an entity once per handle that names it"), MismatchInBuiltRanges },
 	{ EEntityCollectionModelVariant::RangesCrossChunkEnds, TEXT("whose ranges go on into the next chunk"), MismatchInBuiltRanges },
@@ -381,6 +414,12 @@ constexpr FKnownBadVariant KnownBadVariants[] = {
 		, MismatchMissingVisit },
 	{ EEntityCollectionModelVariant::QueryVisitsSplitElsewhere, TEXT("whose query runs split the entities between their calls elsewhere")
 		, MismatchInVisitSplit },
+#if UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
+	{ EEntityCollectionModelVariant::StaleHandlesGoUnreported, TEXT("reporting no handle of a destroyed entity whose index is reused")
+		, MismatchUnexpectedStaleReports },
+	{ EEntityCollectionModelVariant::DroppedHandlesReported, TEXT("reporting the handles of destroyed entities whose index names no entity")
+		, MismatchMissingStaleReports },
+#endif // UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
 };
 constexpr bool AreKnownBadVariantsInEnumOrder()
 {
@@ -434,6 +473,17 @@ struct FEntityCollectionCoverage
 	 * with no handle of their own among the handles it was built from.
 	 */
 	int32 NumDestroyedHandlesNamingAnotherEntity = 0;
+	/**
+	 * Collections built from one handle, by a constructor that takes one or from an array of one,
+	 * which is of a destroyed entity whose index an entity of the archetype reuses.
+	 */
+	int32 NumBuildsOfOneStaleHandle = 0;
+	/** Collections built from several handles of which one or more are of destroyed entities whose index an entity of the archetype reuses. */
+	int32 NumBuildsOfSeveralHandlesWithStale = 0;
+	/** Like NumBuildsOfSeveralHandlesWithStale, for two such handles or more. */
+	int32 NumBuildsWithSeveralStaleHandles = 0;
+	/** Collections built from handles that cover an entity, with no handle of a destroyed entity whose index an entity of the archetype reuses. */
+	int32 NumBuildsCoveringWithoutStaleHandle = 0;
 	/** Collections built to gather all of an archetype that has entities. */
 	int32 NumGatherAllBuilds = 0;
 	/** Collections appended to a collection of the same archetype that has ranges. */
@@ -649,6 +699,36 @@ struct FEntityCollectionModel
 		, const bool bFoldDuplicates) const
 	{
 		return MakeCollection(ArchetypeIndex, Handles, bFoldDuplicates, Variant);
+	}
+
+	/**
+	 * @return the number of handles that building a collection of the archetype from Handles reports as stale, by the rules of RuleVariant:
+	 *	a handle given more than once counts each time.
+	 */
+	int32 CountStaleHandles(const int32 ArchetypeIndex, const TConstArrayView<FMassEntityHandle> Handles
+		, const EEntityCollectionModelVariant RuleVariant) const
+	{
+		bool bReportsReusedIndices = true;
+		bool bReportsDroppedHandles = false;
+#if UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
+		bReportsReusedIndices = RuleVariant != EEntityCollectionModelVariant::StaleHandlesGoUnreported;
+		bReportsDroppedHandles = RuleVariant == EEntityCollectionModelVariant::DroppedHandlesReported;
+#endif // UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
+		int32 NumStaleHandles = 0;
+		for (const FMassEntityHandle Handle : Handles)
+		{
+			if (Handle.IsSet() && !LiveEntities.Contains(Handle))
+			{
+				const bool bIndexIsReused = Archetypes[ArchetypeIndex].Layout.Positions.Contains(Handle.Index);
+				NumStaleHandles += (bIndexIsReused ? bReportsReusedIndices : bReportsDroppedHandles) ? 1 : 0;
+			}
+		}
+		return NumStaleHandles;
+	}
+
+	int32 CountStaleHandles(const int32 ArchetypeIndex, const TConstArrayView<FMassEntityHandle> Handles) const
+	{
+		return CountStaleHandles(ArchetypeIndex, Handles, Variant);
 	}
 
 	/** @return the collection built to gather all of the archetype. */
@@ -1074,8 +1154,22 @@ constexpr FPerSeedCoverageCheck PerSeedCoverageChecks[] = {
 		, [](const FEntityCollectionRunResult& Result) { return Result.Coverage.NumBuildsFoldingDuplicates > 0; } },
 	{ TEXT("builds a collection from handles that name an entity three times or more")
 		, [](const FEntityCollectionRunResult& Result) { return Result.Coverage.NumBuildsFoldingRepeatedDuplicates > 0; } },
+#if !UE_MASS_ENTITY_COLLECTION_MODEL_REPLACES_STALE_HANDLES
 	{ TEXT("builds a collection from a handle of a destroyed entity whose index an entity of the archetype reuses, and no handle of that entity")
 		, [](const FEntityCollectionRunResult& Result) { return Result.Coverage.NumDestroyedHandlesNamingAnotherEntity > 0; } },
+#endif // !UE_MASS_ENTITY_COLLECTION_MODEL_REPLACES_STALE_HANDLES
+#if UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
+	{ TEXT("builds a collection from one handle that it reports as stale, and one from several handles, one or more of which it reports as stale")
+		, [](const FEntityCollectionRunResult& Result)
+		{
+			return Result.Coverage.NumBuildsOfOneStaleHandle > 0 && Result.Coverage.NumBuildsOfSeveralHandlesWithStale > 0;
+		} },
+	{ TEXT("builds a collection from handles of which it reports several as stale, and one that covers an entity and reports no handle")
+		, [](const FEntityCollectionRunResult& Result)
+		{
+			return Result.Coverage.NumBuildsWithSeveralStaleHandles > 0 && Result.Coverage.NumBuildsCoveringWithoutStaleHandle > 0;
+		} },
+#endif // UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
 	{ TEXT("builds collections from handles of another archetype, of destroyed entities, and handles that are not set, along with others")
 		, [](const FEntityCollectionRunResult& Result)
 		{
@@ -1697,28 +1791,86 @@ private:
 			+= (NumEntities > 0 && NumEntities < GetSteeringModel().Archetypes[Steering.ArchetypeIndex].Layout.Positions.Num()) ? 1 : 0;
 	}
 
-	/** Builds a collection of the archetype and compares its ranges with the model. */
-	FBuiltCollection BuildCollection(const int32 ArchetypeIndex, const EBuildKind Kind, const TConstArrayView<FMassEntityHandle> Handles
+#if UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
+	/** @return whether building the collection reported as many stale handles as the model states. */
+	bool CompareStaleHandleReports(const int32 ArchetypeIndex, const TConstArrayView<FMassEntityHandle> Handles, const int32 NumReported)
+	{
+		const int32 NumExpected = GetExpectingModel().CountStaleHandles(ArchetypeIndex, Handles);
+		if (NumReported != NumExpected)
+		{
+			Fail(FString::Printf(TEXT("%s, %d against %d, for a collection of archetype %d built from %d handles")
+				, NumReported > NumExpected ? MismatchUnexpectedStaleReports : MismatchMissingStaleReports, NumReported, NumExpected
+				, ArchetypeIndex, Handles.Num()));
+			return false;
+		}
+		return true;
+	}
+#endif // UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
+
+#if UE_MASS_ENTITY_COLLECTION_MODEL_REPLACES_STALE_HANDLES
+	/** @return Handles with every handle the model says a build reports as stale replaced by the handle of the entity that reuses its index. */
+	TArray<FMassEntityHandle> ReplaceStaleHandles(const int32 ArchetypeIndex, const TConstArrayView<FMassEntityHandle> Handles) const
+	{
+		const FArchetypeLayout& Layout = GetSteeringModel().Archetypes[ArchetypeIndex].Layout;
+		TArray<FMassEntityHandle> LiveHandlesOfIndices(Handles);
+		for (FMassEntityHandle& Handle : LiveHandlesOfIndices)
+		{
+			if (GetSteeringModel().CountStaleHandles(ArchetypeIndex, MakeArrayView(&Handle, 1)) > 0)
+			{
+				Handle = Layout.Entities.FindChecked(Layout.Positions.FindChecked(Handle.Index));
+			}
+		}
+		return LiveHandlesOfIndices;
+	}
+#endif // UE_MASS_ENTITY_COLLECTION_MODEL_REPLACES_STALE_HANDLES
+
+	/** Builds a collection of the archetype and compares its ranges, and the stale handles it reports, with the model. */
+	FBuiltCollection BuildCollection(const int32 ArchetypeIndex, const EBuildKind Kind, const TConstArrayView<FMassEntityHandle> InHandles
 		, const bool bFoldDuplicates)
 	{
+#if UE_MASS_ENTITY_COLLECTION_MODEL_REPLACES_STALE_HANDLES
+		// the collection and both models are given the same handles, so everything but the report is compared as elsewhere
+		const TArray<FMassEntityHandle> HandlesWithoutStale = ReplaceStaleHandles(ArchetypeIndex, InHandles);
+		const TConstArrayView<FMassEntityHandle> Handles = HandlesWithoutStale;
+#else
+		const TConstArrayView<FMassEntityHandle> Handles = InHandles;
+#endif // UE_MASS_ENTITY_COLLECTION_MODEL_REPLACES_STALE_HANDLES
 		FBuiltCollection Built;
 		const FMassArchetypeHandle& Archetype = Archetypes[ArchetypeIndex];
 		bool bMovedArchetype = false;
-		switch (Kind)
+#if UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
+		// a report counted before the build was made outside the building of a collection, where the model expects none
+		const int32 NumReportedOutsideBuild = StaleReportCapture.TakeNumReported();
+		if (NumReportedOutsideBuild != 0)
 		{
-		case EBuildKind::GatherAll:
-			Built.Collection = FMassArchetypeEntityCollection(Archetype);
-			break;
-		case EBuildKind::SingleHandle:
-			bMovedArchetype = Roll(MoveCollectionShare);
-			Built.Collection = bMovedArchetype ? FMassArchetypeEntityCollection(FMassArchetypeHandle(Archetype), Handles[0])
-				: FMassArchetypeEntityCollection(Archetype, Handles[0]);
-			break;
-		default:
-			Built.Collection = FMassArchetypeEntityCollection(Archetype, Handles, bFoldDuplicates
-				? FMassArchetypeEntityCollection::FoldDuplicates : FMassArchetypeEntityCollection::NoDuplicates);
-			break;
+			Fail(FString::Printf(TEXT("stale handle reports: %d made outside the building of a collection"), NumReportedOutsideBuild));
+			return Built;
 		}
+#endif // UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
+		{
+#if UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
+			// the report of a stale handle is a warning, which StaleReportCapture counts, only inside a test scope
+			const UE::Mass::Test::FInProgressTestScope ReportByWarning;
+#endif // UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
+			switch (Kind)
+			{
+			case EBuildKind::GatherAll:
+				Built.Collection = FMassArchetypeEntityCollection(Archetype);
+				break;
+			case EBuildKind::SingleHandle:
+				bMovedArchetype = Roll(MoveCollectionShare);
+				Built.Collection = bMovedArchetype ? FMassArchetypeEntityCollection(FMassArchetypeHandle(Archetype), Handles[0])
+					: FMassArchetypeEntityCollection(Archetype, Handles[0]);
+				break;
+			default:
+				Built.Collection = FMassArchetypeEntityCollection(Archetype, Handles, bFoldDuplicates
+					? FMassArchetypeEntityCollection::FoldDuplicates : FMassArchetypeEntityCollection::NoDuplicates);
+				break;
+			}
+		}
+#if UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
+		const int32 NumStaleHandlesReported = StaleReportCapture.TakeNumReported();
+#endif // UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
 		for (int32 ModelIndex = 0; ModelIndex < NumModels; ++ModelIndex)
 		{
 			Built.Expected[ModelIndex] = Kind == EBuildKind::GatherAll ? Models[ModelIndex].MakeGatherAllCollection(ArchetypeIndex)
@@ -1735,6 +1887,12 @@ private:
 		{
 			return Built;
 		}
+#if UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
+		if (!CompareStaleHandleReports(ArchetypeIndex, Handles, NumStaleHandlesReported))
+		{
+			return Built;
+		}
+#endif // UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
 		CountBuild(ArchetypeIndex, Kind, bMovedArchetype, Handles, bFoldDuplicates, Built.Expected[SteeringModelIndex]);
 		return Built;
 	}
@@ -1779,6 +1937,11 @@ private:
 			}
 		}
 		Coverage.NumDestroyedHandlesNamingAnotherEntity += IndicesOfDestroyedHandles.Difference(IndicesOfLiveHandles).Num();
+		const int32 NumStaleHandles = Model.CountStaleHandles(ArchetypeIndex, Handles);
+		Coverage.NumBuildsOfOneStaleHandle += (Handles.Num() == 1 && NumStaleHandles == 1) ? 1 : 0;
+		Coverage.NumBuildsOfSeveralHandlesWithStale += (Handles.Num() > 1 && NumStaleHandles > 0) ? 1 : 0;
+		Coverage.NumBuildsWithSeveralStaleHandles += NumStaleHandles > 1 ? 1 : 0;
+		Coverage.NumBuildsCoveringWithoutStaleHandle += (Expected.Entities.Num() > 0 && NumStaleHandles == 0) ? 1 : 0;
 		if (Kind == EBuildKind::SingleHandle)
 		{
 			Coverage.NumSingleHandleBuildsKept[bMovedArchetype ? 1 : 0] += Expected.Ranges.Num();
@@ -2721,6 +2884,64 @@ private:
 		}
 	}
 
+#if UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
+	/**
+	 * Counts the stale handles reported on this thread from the warnings the reports are logged as inside a test scope,
+	 * and keeps those warnings out of the log output.
+	 * A warning is counted on the thread that logs it, before the call that logs it returns.
+	 */
+	struct FStaleHandleReportCapture
+	{
+		FStaleHandleReportCapture()
+			: ThreadId(FPlatformTLS::GetCurrentThreadId())
+			, PreviousVerbosity(LogMassTestableEnsures.GetVerbosity())
+		{
+			// the low-level tests run with the category below Warning, which drops the report before anything can count it
+			if (PreviousVerbosity < ELogVerbosity::Warning)
+			{
+				LogMassTestableEnsures.SetVerbosity(ELogVerbosity::Warning);
+			}
+			Filter.Emplace([this](const TCHAR* Message, const ELogVerbosity::Type Verbosity, const FName& Category)
+				{
+					// a warning another thread logs is not about the driver's collections
+					if (Category != LogMassTestableEnsures.GetCategoryName() || FPlatformTLS::GetCurrentThreadId() != ThreadId
+						|| FCString::Strstr(Message, StaleHandleReportStart) == nullptr)
+					{
+						return false;
+					}
+					++NumReported;
+					return true;
+				});
+		}
+
+		~FStaleHandleReportCapture()
+		{
+			Filter.Reset();
+			// setting a verbosity clears the category's break-on-log request, so it is set only to undo the constructor's change
+			if (LogMassTestableEnsures.GetVerbosity() != PreviousVerbosity)
+			{
+				LogMassTestableEnsures.SetVerbosity(PreviousVerbosity);
+			}
+		}
+
+		/** @return the number of stale handles reported since the last call. */
+		int32 TakeNumReported()
+		{
+			const int32 NumTaken = NumReported;
+			NumReported = 0;
+			return NumTaken;
+		}
+
+	private:
+		TOptional<FWarnFilterScope> Filter;
+		/** The thread the capture was made on, the only one whose warnings it counts and keeps out of the log output. */
+		const uint32 ThreadId;
+		int32 NumReported = 0;
+		const ELogVerbosity::Type PreviousVerbosity;
+	};
+
+	FStaleHandleReportCapture StaleReportCapture;
+#endif // UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
 	const TSharedRef<FMassEntityManager> EntityManager;
 	const UScriptStruct* TagTypes[NumTags];
 	/** The archetype of each set of tags, indexed by the set as a mask of tag indices. */
@@ -2752,3 +2973,6 @@ static TConstArrayView<int32> GetSeedsToRun()
 }
 
 } // namespace UE::Mass::ModelTests::EntityCollectionModel
+
+#undef UE_MASS_ENTITY_COLLECTION_MODEL_REPLACES_STALE_HANDLES
+#undef UE_MASS_ENTITY_COLLECTION_MODEL_COUNTS_STALE_REPORTS
