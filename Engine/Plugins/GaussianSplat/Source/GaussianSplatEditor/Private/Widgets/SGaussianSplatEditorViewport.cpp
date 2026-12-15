@@ -266,7 +266,10 @@ TSharedPtr<SWidget> SGaussianSplatEditorViewport::BuildViewportToolbar()
 
 			// Add the "Camera" submenu.
 			{
-				RightSection.AddEntry(UE::UnrealEd::CreateCameraSubmenu(UE::UnrealEd::FViewportCameraMenuOptions().ShowLensControls()));
+				RightSection.AddEntry(UE::UnrealEd::CreateCameraSubmenu(
+					UE::UnrealEd::FViewportCameraMenuOptions()
+					.ShowCameraMovement()
+					.ShowLensControls()));
 			}
 
 			// Add the "View Modes" sub menu.
