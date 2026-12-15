@@ -127,6 +127,59 @@ namespace UE::MeshModelingToolsEditorOnly::SelectionUtils
 		return VertexSelection;
 	}
 
+	static TPimplPtr<UE::Geometry::FGroupTopology> MakeGroupTopology(const UE::Geometry::FDynamicMesh3& InMesh, const TSet<int32>& InExtraCornerVertexIDs)
+	{
+		using namespace UE::Geometry;
+
+		const bool bAutoBuild = InExtraCornerVertexIDs.IsEmpty();
+		TPimplPtr<FGroupTopology> GroupTopology = MakePimpl<FGroupTopology>(&InMesh, bAutoBuild);
+		if (bAutoBuild == false)
+		{
+			GroupTopology->RebuildTopologyWithSpecificExtraCorners(InExtraCornerVertexIDs);
+		}
+		return GroupTopology;
+	}
+
+	/** @return the polygroup corners of the base mesh as submesh vertex IDs, which the border of InSubmesh would otherwise lose */
+	static TSet<int32> GetBaseMeshCorners(const UE::Geometry::FDynamicSubmesh3& InSubmesh)
+	{
+		using namespace UE::Geometry;
+
+		TSet<int32> SubmeshCornerVertexIDs;
+		if (InSubmesh.GetBaseMesh() == nullptr)
+		{
+			return SubmeshCornerVertexIDs;
+		}
+
+		const TPimplPtr<FGroupTopology> BaseMeshTopology = MakeGroupTopology(*InSubmesh.GetBaseMesh(), TSet<int32>());
+		SubmeshCornerVertexIDs.Reserve(BaseMeshTopology->Corners.Num());
+		for (const FGroupTopology::FCorner& Corner : BaseMeshTopology->Corners)
+		{
+			const int32 SubmeshVertexID = InSubmesh.MapVertexToSubmesh(Corner.VertexID);
+			if (SubmeshVertexID != IndexConstants::InvalidID)
+			{
+				SubmeshCornerVertexIDs.Add(SubmeshVertexID);
+			}
+		}
+		return SubmeshCornerVertexIDs;
+	}
+
+	/** Edit InMesh with its polygroup topology for selection. InIsolationSubmesh is the submesh that InMesh is, or null for the full mesh. */
+	static void SetEditedMesh(USkinWeightsPaintTool& InOutTool, const UE::Geometry::FDynamicMesh3& InMesh, const UE::Geometry::FDynamicSubmesh3* InIsolationSubmesh)
+	{
+		using namespace UE::Geometry;
+
+		if (UDynamicMeshElementSelectionMechanic* SelectionMechanic = InOutTool.GetMainSelectionMechanic())
+		{
+			TSet<int32> ExtraCornerVertexIDs = InIsolationSubmesh != nullptr ? GetBaseMeshCorners(*InIsolationSubmesh) : TSet<int32>();
+			SelectionMechanic->SetGroupTopologyFactory([ExtraCornerVertexIDs = MoveTemp(ExtraCornerVertexIDs)](const FDynamicMesh3& InTopologyMesh)
+			{
+				return MakeGroupTopology(InTopologyMesh, ExtraCornerVertexIDs);
+			});
+		}
+		InOutTool.UpdateCurrentlyEditedMesh(InMesh);
+	}
+
 	static void UpdateSelectionWithVertices(
 		UDynamicMeshElementSelectionMechanic& InOutSelectionMechanic,
 		const UE::Geometry::FDynamicMesh3& InMesh,
@@ -145,13 +198,8 @@ namespace UE::MeshModelingToolsEditorOnly::SelectionUtils
 		FGeometrySelection NewSelection = InOutSelectionMechanic.GetSelection();
 		FGeometrySelection ConvertedSelection;
 		ConvertedSelection.InitializeTypes(NewSelection);
-		TUniquePtr<FGroupTopology> GroupTopology;
-		if (NewSelection.TopologyType == EGeometryTopologyType::Polygroup)
-		{
-			constexpr bool bAutoBuild = true;
-			GroupTopology = MakeUnique<FGroupTopology>(&InMesh, bAutoBuild);
-		}
-		ConvertSelection(InMesh, GroupTopology.Get(), VertexSelection, ConvertedSelection, EEnumerateSelectionConversionParams::ContainSelection);
+		const FGroupTopology* GroupTopology = NewSelection.TopologyType == EGeometryTopologyType::Polygroup ? InOutSelectionMechanic.GetGroupTopology() : nullptr;
+		ConvertSelection(InMesh, GroupTopology, VertexSelection, ConvertedSelection, EEnumerateSelectionConversionParams::ContainSelection);
 
 		const EGeometrySelectionCombineModes CombineMode = InChangeType == EGeometrySelectionChangeType::Add
 			? EGeometrySelectionCombineModes::Add
@@ -2583,7 +2631,7 @@ void USkinWeightsPaintTool::Setup()
 	}
 	else
 	{
-		UpdateCurrentlyEditedMesh(EditedMesh);
+		UE::MeshModelingToolsEditorOnly::SelectionUtils::SetEditedMesh(*this, EditedMesh, nullptr);
 	}
 
 	// Best-effort recovery of the per-mesh lock cache against the now-initialized
@@ -5616,7 +5664,7 @@ void UWeightToolSelectionIsolator::RestoreFullMesh()
  
 	// reinitialize with full mesh
 	// this resizes Weights to the full mesh size
-	WeightTool->UpdateCurrentlyEditedMesh(FullMesh);
+	SetEditedMesh(*WeightTool, FullMesh, nullptr);
 
 	PartialSubMesh = {};
 	CurrentlyIsolatedTriangles.Reset();
@@ -5689,7 +5737,7 @@ void UWeightToolSelectionIsolator::CreatePartialMesh()
 	PartialSubMesh = UE::Geometry::FDynamicSubmesh3(&FullMesh, CurrentlyIsolatedTriangles);
 
 	// reinitialize all mesh data structures
-	WeightTool->UpdateCurrentlyEditedMesh(PartialSubMesh.GetSubmesh());
+	SetEditedMesh(*WeightTool, PartialSubMesh.GetSubmesh(), &PartialSubMesh);
 }
 
 

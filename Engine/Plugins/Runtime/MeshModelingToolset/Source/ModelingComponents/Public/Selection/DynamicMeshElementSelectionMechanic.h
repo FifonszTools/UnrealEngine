@@ -11,6 +11,7 @@
 #include "InteractiveToolChange.h"
 #include "Selection/GeometrySelectionVisualizer.h"
 #include "Selections/GeometrySelection.h"
+#include "Templates/Function.h"
 #include "Templates/PimplPtr.h"
 #include "Templates/SharedPointer.h"
 #include "ToolContextInterfaces.h"
@@ -30,6 +31,7 @@ struct FDynamicMeshChangeInfo;
 
 namespace UE::Geometry
 {
+	class FDynamicMesh3;
 	class FDynamicMeshSelectables;
 	class FDynamicMeshSelectionVisibilityBufferCache;
 	class FGroupTopology;
@@ -85,6 +87,15 @@ public:
 
 	/** Handle a mesh change that was not broadcast through UDynamicMesh::OnMeshChanged. */
 	UE_API void NotifyMeshChanged(const FDynamicMeshChangeInfo& InChangeInfo);
+
+	/**
+	 * Build the polygroup topology of the mesh with InFactory instead of auto building it from the mesh polygroups.
+	 * Setting it clears the selection, like a mesh topology change. Pass an empty function to auto build again; Initialize also clears it.
+	 */
+	UE_API void SetGroupTopologyFactory(TFunction<TPimplPtr<UE::Geometry::FGroupTopology>(const UE::Geometry::FDynamicMesh3&)> InFactory);
+
+	/** @return the polygroup topology of the mesh, which the polygroup selection IDs refer to. Valid until the mesh changes. */
+	UE_API const UE::Geometry::FGroupTopology* GetGroupTopology();
 
 	UE_API void SetLocalToWorld(const FTransform& InLocalToWorld);
 	const FTransform& GetLocalToWorld() const { return LocalToWorld; }
@@ -184,7 +195,6 @@ private:
 
 	UE::Geometry::FDynamicMeshSelectables& GetSelectables();
 	TSharedRef<UE::Geometry::FDynamicMeshSelectionVisibilityBufferCache, ESPMode::ThreadSafe> GetVisibilityBufferCache();
-	const UE::Geometry::FGroupTopology* GetGroupTopology();
 	const UE::Geometry::FGroupTopology* GetGroupTopologyFor(const UE::Geometry::FGeometrySelection& InSelection);
 
 	void CreateVisualizer(UWorld* InWorld);
@@ -263,6 +273,8 @@ private:
 	// Last two distinct elements selected by clicks, which a loop selection runs between
 	TOptional<uint64> LastClickedElement;
 	TOptional<uint64> PreviousClickedElement;
+
+	TFunction<TPimplPtr<UE::Geometry::FGroupTopology>(const UE::Geometry::FDynamicMesh3&)> GroupTopologyFactory;
 };
 
 class UE_EXPERIMENTAL(5.9, "The dynamic mesh element selection mechanic is experimental while the API is under active development.") FDynamicMeshElementSelectionMechanicCommandChange : public FToolCommandChange
