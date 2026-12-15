@@ -305,37 +305,6 @@ static TError<FString> EnumeratePackagesInDirectory(const FString& AnyDirectoryP
 	return MakeValue();
 }
 
-static bool DeleteEmptyDirectoryFromDisk(const FString& LongPackagePath)
-{
-	struct FEmptyDirectoryVisitor : public IPlatformFile::FDirectoryVisitor
-	{
-		bool bIsEmpty = true;
-
-		virtual bool Visit(const TCHAR*, bool bIsDirectory) override
-		{
-			if (!bIsDirectory)
-			{
-				bIsEmpty = false;
-				return false; // abort searching
-			}
-			return true; // continue searching
-		}
-	};
-	
-	if (FString PathToDeleteOnDisk = UPackageTools::PackageNameToFilename(LongPackagePath); !PathToDeleteOnDisk.IsEmpty())
-	{
-		// Look for files on disk in case the directory contains things not tracked by the asset registry
-		FEmptyDirectoryVisitor EmptyDirectoryVisitor;
-		IFileManager::Get().IterateDirectoryRecursively(*PathToDeleteOnDisk, EmptyDirectoryVisitor);
-
-		if (EmptyDirectoryVisitor.bIsEmpty)
-		{
-			return IFileManager::Get().DeleteDirectory(*PathToDeleteOnDisk, false, true);
-		}
-	}
-	return false;
-}
-
 struct FDirectoryRenamePaths
 {
 	FString SourceDirectoryPath;
@@ -1052,7 +1021,7 @@ bool UEditorAssetSubsystem::DeleteDirectory(const FString& DirectoryPath)
 	}
 
 	// Delete the directory from the drive
-	if (!UE::EditorAssetUtils::DeleteEmptyDirectoryFromDisk(ValidDirectoryPath))
+	if (!ObjectTools::DeleteEmptyFolderFromDisk(ValidDirectoryPath))
 	{
 		UE_LOGF(LogEditorAssetSubsystem, Warning, "DeleteDirectory: Could not remove the directory but its contained assets have been removed.");
 		return false;
@@ -1352,7 +1321,7 @@ bool UEditorAssetSubsystem::RenameDirectory(const FString& SourceDirectoryPath, 
 	}
 
 	// Delete the old directory
-	if (!UE::EditorAssetUtils::DeleteEmptyDirectoryFromDisk(PathsResult.GetValue().SourceDirectoryPath))
+	if (!ObjectTools::DeleteEmptyFolderFromDisk(PathsResult.GetValue().SourceDirectoryPath))
 	{
 		UE_LOGF(LogEditorAssetSubsystem, Warning, "RenameDirectory: Could not delete the original directory but the assets have been renamed.");
 	}

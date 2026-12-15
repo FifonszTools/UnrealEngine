@@ -25,6 +25,7 @@
 #include "Misc/App.h"
 #include "Misc/FileHelper.h"
 #include "Misc/NamePermissionList.h"
+#include "Misc/PackageName.h"
 #include "Misc/StringOutputDevice.h"
 #include "Modules/ModuleManager.h"
 #include "UObject/UObjectHash.h"
@@ -3297,6 +3298,24 @@ namespace ObjectTools
 		return DeleteItems(Options).ObjectsDeleted;
 	}
 	
+	bool DeleteEmptyFolderFromDisk(const FString& InPathToDelete)
+	{
+		FString PathToDeleteOnDisk;
+		if (!FPackageName::TryConvertLongPackageNameToFilename(InPathToDelete, PathToDeleteOnDisk))
+		{
+			return false;
+		}
+
+		bool bHasFiles = false;
+		IFileManager::Get().IterateDirectoryRecursively(*PathToDeleteOnDisk, [&bHasFiles](const TCHAR*, bool bIsDirectory)
+			{
+				bHasFiles = !bIsDirectory;
+				return !bHasFiles;
+			});
+
+		return !bHasFiles && IFileManager::Get().DeleteDirectory(*PathToDeleteOnDisk, /** RequireExists */false, /** Tree */true);
+	}
+
 	FDeleteItemsResult DeleteItems(const FDeleteItemsParameters& InOptions)
 	{
 		auto DeleteObjects = [&InOptions](TArray<UObject*> ObjectsToDelete, bool& bCancelled) -> TValueOrError<int32, EDeleteError>
@@ -3453,24 +3472,6 @@ namespace ObjectTools
 		
 		if (!bCancelled)
 		{
-			// Look for files on disk in case the folder contains things not tracked by the asset registry
-			auto DeleteEmptyFolderFromDisk = [](const FString& InPathToDelete)->bool
-				{
-					FString PathToDeleteOnDisk;
-					if (FPackageName::TryConvertLongPackageNameToFilename(InPathToDelete, PathToDeleteOnDisk))
-					{
-						TArray<FString> FileNames;
-						IFileManager::Get().FindFilesRecursive(FileNames, *PathToDeleteOnDisk, TEXT(""), /** Files */true, /** Directory */false);
-
-						if (FileNames.IsEmpty())
-						{
-							return IFileManager::Get().DeleteDirectory(*PathToDeleteOnDisk, /** RequireExists */false, /** Tree */true);
-						}
-					}
-			
-					return false;
-				};
-
 			// Remove folders specified only if they are empty (no files)
 			const FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
 			for (const FString& PathToDelete : InOptions.FoldersToDelete)

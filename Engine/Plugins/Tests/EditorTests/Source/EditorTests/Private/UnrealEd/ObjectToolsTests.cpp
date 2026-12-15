@@ -11,6 +11,10 @@
 #include "Misc/ScopeExit.h"
 #include "Editor.h"
 #include "Editor/Transactor.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Guid.h"
+#include "Misc/PackageName.h"
 #include "ObjectTools.h"
 #include "PackageTools.h"
 #include "UObject/Package.h"
@@ -793,6 +797,52 @@ bool FObjectToolsTests_DeleteObjectsUnchecked_RejectedBatch::RunTest(const FStri
 	TestEqual(TEXT("DeleteObjectsUnchecked should still delete the objects that are individually allowed to be deleted"), ObjectTools::DeleteObjectsUnchecked(Assets), NumAssets);
 	TestFalse(TEXT("The deleted assets should be gone"), AnyValid(WeakAssets));
 	TestEqual(TEXT("DeleteObjectsUnchecked should ask about the batch, then about each object"), Recorder.NumQueries, 1 + NumAssets);
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FObjectToolsTests_DeleteEmptyFolderFromDisk,
+	"Editor.ObjectTools.DeleteEmptyFolderFromDisk",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter);
+
+bool FObjectToolsTests_DeleteEmptyFolderFromDisk::RunTest(const FString&)
+{
+	// A transient mount keeps the test's files out of the project's content
+	const FString MountRoot = TEXT("/ObjectToolsTests/");
+	const FString MountOnDisk = FPaths::AutomationTransientDir() / FString::Printf(TEXT("ObjectToolsTests_%s/"), *FGuid::NewGuid().ToString());
+	IFileManager& FileManager = IFileManager::Get();
+	FPackageName::RegisterMountPoint(MountRoot, MountOnDisk);
+	ON_SCOPE_EXIT
+	{
+		FPackageName::UnRegisterMountPoint(MountRoot, MountOnDisk);
+		FileManager.DeleteDirectory(*MountOnDisk, /** RequireExists */false, /** Tree */true);
+	};
+
+	const FString FolderPath = MountRoot + TEXT("Folder");
+	FString FolderOnDisk;
+	if (!TestTrue(TEXT("The folder should map to a directory on disk"), FPackageName::TryConvertLongPackageNameToFilename(FolderPath, FolderOnDisk)))
+	{
+		return false;
+	}
+
+	const FString FilePath = FolderOnDisk / TEXT("Subfolder/Notes.txt");
+	if (!TestTrue(TEXT("The file that isn't an asset should be written"), FFileHelper::SaveStringToFile(TEXT("Not an asset"), *FilePath)))
+	{
+		return false;
+	}
+
+	TestFalse(TEXT("DeleteEmptyFolderFromDisk should not delete a folder holding a file that isn't an asset"), ObjectTools::DeleteEmptyFolderFromDisk(FolderPath));
+
+	ObjectTools::FDeleteItemsParameters Parameters;
+	Parameters.FoldersToDelete = { FolderPath };
+	Parameters.bShowConfirmation = false;
+	TestEqual(TEXT("DeleteItems should not delete a folder holding a file that isn't an asset"), ObjectTools::DeleteItems(Parameters).FoldersDeleted, 0);
+	TestTrue(TEXT("The file should still be on disk"), FileManager.FileExists(*FilePath));
+
+	FileManager.Delete(*FilePath);
+	TestEqual(TEXT("DeleteItems should delete a folder holding only empty subfolders"), ObjectTools::DeleteItems(Parameters).FoldersDeleted, 1);
+	TestFalse(TEXT("The folder should be gone from disk"), FileManager.DirectoryExists(*FolderOnDisk));
 
 	return true;
 }

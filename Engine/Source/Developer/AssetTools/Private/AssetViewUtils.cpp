@@ -68,9 +68,6 @@ namespace AssetViewUtils
 	/** Keep a map of all the paths that have custom colors, so updating the color in one location updates them all */
 	static TMap< FString, FLinearColor > PathColors;
 
-	/** Internal function to delete a folder from disk, but only if it is empty. InPathToDelete is in FPackageName format. */
-	bool DeleteEmptyFolderFromDisk(const FString& InPathToDelete);
-
 	/** Get all the objects in a list of asset data with optional load of all external packages */
 	void GetObjectsInAssetData(const TArray<FAssetData>& AssetList, TArray<UObject*>& OutDroppedObjects, bool bLoadAllExternalObjects);
 }
@@ -530,45 +527,6 @@ bool AssetViewUtils::DeleteFolders(const FDeleteFolderParameters& InOptions)
 	return bSuccess;
 }
 
-bool AssetViewUtils::DeleteEmptyFolderFromDisk(const FString& InPathToDelete)
-{
-	struct FEmptyFolderVisitor : public IPlatformFile::FDirectoryVisitor
-	{
-		bool bIsEmpty;
-
-		FEmptyFolderVisitor()
-			: bIsEmpty(true)
-		{
-		}
-
-		virtual bool Visit(const TCHAR* FilenameOrDirectory, bool bIsDirectory) override
-		{
-			if (!bIsDirectory)
-			{
-				bIsEmpty = false;
-				return false; // abort searching
-			}
-
-			return true; // continue searching
-		}
-	};
-
-	FString PathToDeleteOnDisk;
-	if (FPackageName::TryConvertLongPackageNameToFilename(InPathToDelete, PathToDeleteOnDisk))
-	{
-		// Look for files on disk in case the folder contains things not tracked by the asset registry
-		FEmptyFolderVisitor EmptyFolderVisitor;
-		IFileManager::Get().IterateDirectoryRecursively(*PathToDeleteOnDisk, EmptyFolderVisitor);
-
-		if (EmptyFolderVisitor.bIsEmpty)
-		{
-			return IFileManager::Get().DeleteDirectory(*PathToDeleteOnDisk, false, true);
-		}
-	}
-
-	return false;
-}
-
 void AssetViewUtils::GetAssetsInPaths(const TArray<FString>& InPaths, TArray<FAssetData>& OutAssetDataList)
 {
 	// Load the asset registry module
@@ -830,7 +788,7 @@ bool AssetViewUtils::MoveFolders(const TArray<FString>& InSourcePathNames, const
 		PathsToRescan.Add(Destination);
 
 		// Attempt to remove the old path
-		if (DeleteEmptyFolderFromDisk(SourcePath))
+		if (ObjectTools::DeleteEmptyFolderFromDisk(SourcePath))
 		{
 			AssetRegistryModule.Get().RemovePath(SourcePath);
 		}

@@ -376,6 +376,13 @@ namespace ObjectTools
 	UNREALED_API FDeleteItemsResult DeleteItems(const FDeleteItemsParameters& InOptions);
 
 	/**
+	 * Deletes a content folder and its subfolders from disk if no file of any kind is left in them. Doesn't update the asset registry.
+	 * @param InPathToDelete The folder as a long package path, e.g. /Game/MyFolder
+	 * @return True if the folder was deleted or doesn't exist on disk
+	 */
+	UNREALED_API bool DeleteEmptyFolderFromDisk(const FString& InPathToDelete);
+
+	/**
 	* Privatizes the list of objects (marks their packages as NotExternallyReferencable)
 	* 
 	* @param InObjectsToPrivatize The list of objects to privatize
