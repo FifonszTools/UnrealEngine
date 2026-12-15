@@ -16,7 +16,7 @@ Take a UI bug report (ticket text or repro steps), reproduce it in PIE, and retu
 This skill diagnoses bugs. Do not edit source or save assets. Writes to the live PIE session
 (activating widgets, setting properties, injecting input) are only for testing hypotheses.
 
-Toolsets: CommonUIToolset, UMGDebuggerSubsystem, SlateInspectorToolset, WidgetFinderToolset,
+Toolsets: CommonUIToolset, UMGDebuggerSubsystem, WidgetFinderSubsystem, WidgetExecutorSubsystem,
 SlateDebuggerSubsystem, WidgetStaticAnalysisToolset, an MVVM inspector toolset if one is
 registered, plus the editor (PIE), cheats, console and logs toolsets. Use describe_toolsets for
 signatures.
@@ -70,11 +70,12 @@ unreal.SystemLibrary.execute_console_command with the PIE world.
 
 ## 3. Reproduce
 - Locate widgets with WidgetFinder (read the query grammar first if you don't know it). Each
-  result carries a Ref for the SlateInspector action tools. Use its wait tool to wait for UI to
+  result carries a Ref for the WidgetExecutor tools. Use its wait tool to wait for UI to
   appear or disappear instead of polling.
-- Drive input with SlateInspector: Click, PressKey (gamepad keys such as Gamepad_DPad_Down,
+- Drive input with WidgetExecutor: Click, PressKey (gamepad keys such as Gamepad_DPad_Down,
   Gamepad_FaceButton_Bottom), AnalogInput, Type, touch. For spam-click bugs, call Click or
   PressKey several times in a row; RepeatCount simulates holding a key, not separate presses.
+  Read each call's Result: Refused means nothing was sent, and its ErrorMessage says why.
 - CommonUI switches to gamepad mode only on a gamepad key press. Stick input alone never switches
   it, and focus outlines only draw in gamepad mode. Press one gamepad key before testing
   navigation; click or press a keyboard key to switch back for device-switch bugs.
@@ -83,9 +84,10 @@ unreal.SystemLibrary.execute_console_command with the PIE world.
 
 ## 4. Inspect when the bug shows
 - WidgetFinder query: visible flag and the on-screen rect (DPI-scaled, desktop space).
-- SlateInspector Snapshot of the viewport subtree: [focused]/[disabled], pos (desktop) and size
-  (local, unscaled), the [umg=...] owner. It omits Collapsed and Hidden widgets, so a missing line
-  means the widget isn't visible, not that it doesn't exist.
+- WidgetFinder query of the viewport subtree, under(ref(q_12)), with the focused, enabled,
+  localwidth and localheight fields: focus, disabled state and the local, unscaled size.
+  Collapsed and Hidden widgets keep their rows with visible false, so add visible(true) to see
+  only what is drawn.
 - WidgetFinder UMG fields on the same query (umgname, umgclassname, umgassetname,
   umgsrcobjpath): the UWidget, its class and the Widget Blueprint that declares it. A query does
   not return them by default, so name them in the request's fields list.
@@ -222,8 +224,8 @@ text), UPanelWidget::RemoveChild (removal during iteration or during the owner's
   TraceWidgetPropertyOverrides on it lists every static
   write to a property (graph nodes, defaults, bindings) and which one wins. The connection map
   shows unconnected or misconfigured bindings and event hookups.
-- Logger callstacks (Activated/Deactivated, FocusReceived) name the C++ caller. Snapshot with
-  source locations gives the file and line where a Slate widget was created.
+- Logger callstacks (Activated/Deactivated, FocusReceived) name the C++ caller. WidgetFinder's
+  src field gives the file and line where a Slate widget was created (empty in Test and Shipping).
 - Read the code, then name the function and the exact change. A fix that only changes the symptom
   (for example forcing Visibility) is a workaround; say so.
 
