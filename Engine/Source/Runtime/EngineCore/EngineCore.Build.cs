@@ -20,11 +20,7 @@ public class EngineCore : ModuleRules
 		// IDeviceProfileSelectorModule.h): EngineCore sits below RHI and links nothing of it
 		PublicIncludePathModuleNames.Add("RHI");
 
-		// Scalability::BenchmarkQualityLevels reads FSynthBenchmarkResults (GenericPlatformSurvey.h)
-		PrivateDependencyModuleNames.Add("ApplicationCore");
-
-		PrivateIncludePathModuleNames.AddRange(["TargetPlatform", "SynthBenchmark"]);
-		DynamicallyLoadedModuleNames.Add("SynthBenchmark");
+		PrivateIncludePathModuleNames.Add("TargetPlatform");
 	}
 
 	// The tests create objects, in the process Tests/EngineCoreTestSetup.cpp starts

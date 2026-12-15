@@ -26,6 +26,7 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "Engine/PendingNetGame.h"
 #include "Misc/FileHelper.h"
 #include "EngineGlobals.h"
+#include "EngineRuntimeScalability.h"
 #include "Containers/Ticker.h"
 #include "Misc/FrameValue.h"
 #include "FramePro/FramePro.h"
@@ -5967,7 +5968,7 @@ bool UEngine::Exec( UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Ar )
 
 	else if ( FParse::Command(&Cmd,TEXT("SCALABILITY")) )
 	{
-		Scalability::ProcessCommand(Cmd, Ar);
+		UE::EngineRuntime::ProcessScalabilityCommand(Cmd, Ar);
 		return true;
 	}
 	else if(IConsoleManager::Get().ProcessUserConsoleInput(Cmd, Ar, InWorld))

@@ -2,12 +2,10 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Scalability.h"
-#include "GenericPlatform/GenericPlatformSurvey.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ConfigUtilities.h"
 #include "HAL/IConsoleManager.h"
 #include "RHIShaderPlatform.h"
-#include "SynthBenchmark.h"
 #include "Misc/App.h"
 #include "Misc/DelayedAutoRegister.h"
 #include "ProfilingDebugging/MetricsTrace.h"
@@ -23,20 +21,6 @@ Scalability::FOnScalabilitySettingsChanged Scalability::OnScalabilitySettingsCha
 
 #if WITH_EDITOR
 bool (*Scalability::IsPreviewPlatformActive)() = nullptr;
-#endif
-
-#if !UE_BUILD_SHIPPING
-
-static TAutoConsoleVariable<float> CVarTestCPUPerfIndexOverride(
-	TEXT("sg.Test.CPUPerfIndexOverride"), 0.0f,
-	TEXT("Custom override for the CPU perf index returned by the GPU benchmark."),
-	ECVF_Default);
-
-static TAutoConsoleVariable<float> CVarTestGPUPerfIndexOverride(
-	TEXT("sg.Test.GPUPerfIndexOverride"), 0.0f,
-	TEXT("Custom override for the GPU perf index returned by the GPU benchmark."),
-	ECVF_Default);
-
 #endif
 
 static TAutoConsoleVariable<float> CVarResolutionQuality(
@@ -761,40 +745,6 @@ ENGINECORE_API FQualityLevels ComputeQualityLevelsFromPerfIndex(float CPUPerfInd
 	return Results;
 }
 
-FQualityLevels BenchmarkQualityLevels(uint32 WorkScale, float CPUMultiplier, float GPUMultiplier)
-{
-	ensure((CPUMultiplier > 0.0f) && (GPUMultiplier > 0.0f));
-
-	// benchmark the system
-
-	TArray<float> CPUBenchmarkSteps;
-	TArray<float> GPUBenchmarkSteps;
-
-	FSynthBenchmarkResults SynthBenchmark;
-	ISynthBenchmark::Get().Run(SynthBenchmark, true, WorkScale);
-
-	float CPUPerfIndex = SynthBenchmark.ComputeCPUPerfIndex(/*out*/ &CPUBenchmarkSteps) * CPUMultiplier;
-	float GPUPerfIndex = SynthBenchmark.ComputeGPUPerfIndex(/*out*/ &GPUBenchmarkSteps) * GPUMultiplier;
-
-#if !UE_BUILD_SHIPPING
-	if (CVarTestCPUPerfIndexOverride.GetValueOnAnyThread() > 0.0f)
-	{
-		CPUPerfIndex = CVarTestCPUPerfIndexOverride.GetValueOnAnyThread();
-	}
-	if (CVarTestGPUPerfIndexOverride.GetValueOnAnyThread() > 0.0f)
-	{
-		GPUPerfIndex = CVarTestGPUPerfIndexOverride.GetValueOnAnyThread();
-	}
-#endif
-
-	// decide on the actual quality needed
-	FQualityLevels Results = ComputeQualityLevelsFromPerfIndex(CPUPerfIndex, GPUPerfIndex);
-	Results.CPUBenchmarkSteps = MoveTemp(CPUBenchmarkSteps);
-	Results.GPUBenchmarkSteps = MoveTemp(GPUBenchmarkSteps);
-
-	return Results;
-}
-
 static void PrintGroupInfo(const TCHAR* InGroupName, bool bInInfoMode)
 {
 	int32 QualityLevel = -1;
@@ -817,30 +767,43 @@ static void PrintGroupInfo(const TCHAR* InGroupName, bool bInInfoMode)
 	}
 }
 
+void LogCurrentSettings(float CPUBenchmarkValue, float GPUBenchmarkValue)
+{
+	UE_LOGF(LogConsoleResponse, Display, "Current Scalability Settings:");
+
+	PrintGroupInfo(TEXT("ResolutionQuality"), false);
+	PrintGroupInfo(TEXT("ViewDistanceQuality"), false);
+	PrintGroupInfo(TEXT("AntiAliasingQuality"), false);
+	PrintGroupInfo(TEXT("ShadowQuality"), false);
+	PrintGroupInfo(TEXT("GlobalIlluminationQuality"), false);
+	PrintGroupInfo(TEXT("ReflectionQuality"), false);
+	PrintGroupInfo(TEXT("PostProcessQuality"), false);
+	PrintGroupInfo(TEXT("TextureQuality"), false);
+	PrintGroupInfo(TEXT("EffectsQuality"), false);
+	PrintGroupInfo(TEXT("FoliageQuality"), false);
+	PrintGroupInfo(TEXT("ShadingQuality"), false);
+
+	if (CPUBenchmarkValue >= 0.0f)
+	{
+		UE_LOGF(LogConsoleResponse, Display, "CPU benchmark value: %f", CPUBenchmarkValue);
+	}
+	if (GPUBenchmarkValue >= 0.0f)
+	{
+		UE_LOGF(LogConsoleResponse, Display, "GPU benchmark value: %f", GPUBenchmarkValue);
+	}
+}
+
 void ProcessCommand(const TCHAR* Cmd, FOutputDevice& Ar)
 {
 	bool bPrintUsage = true;
 	bool bPrintCurrentSettings = true;
-	bool bInfoMode = false;
-	FString Token;	
+	FString Token;
 
-	float CPUBenchmarkValue = -1.0f;
-	float GPUBenchmarkValue = -1.0f;
-
-	// Parse command line
+	// Parse command line. "auto" runs the synthetic benchmark, which EngineRuntime owns: its
+	// UE::EngineRuntime::ProcessScalabilityCommand handles that token and passes the others here.
 	if (FParse::Token(Cmd, Token, true))
 	{
-		if (Token == TEXT("auto"))
-		{
-			FQualityLevels State = Scalability::BenchmarkQualityLevels();
-			Scalability::SetQualityLevels(State);
-			Scalability::SaveState(GIsEditor ? GEditorSettingsIni : GGameUserSettingsIni);
-			bPrintUsage = false;
-			bPrintCurrentSettings = true;
-			CPUBenchmarkValue = State.CPUBenchmarkResults;
-			GPUBenchmarkValue = State.GPUBenchmarkResults;
-		}
-		else if (Token == TEXT("reapply"))
+		if (Token == TEXT("reapply"))
 		{
 			FQualityLevels State = Scalability::GetQualityLevels();
 			Scalability::SetQualityLevels(State);
@@ -884,28 +847,7 @@ void ProcessCommand(const TCHAR* Cmd, FOutputDevice& Ar)
 
 	if (bPrintCurrentSettings)
 	{
-		UE_LOGF(LogConsoleResponse, Display, "Current Scalability Settings:");
-
-		PrintGroupInfo(TEXT("ResolutionQuality"), bInfoMode);
-		PrintGroupInfo(TEXT("ViewDistanceQuality"), bInfoMode);
-		PrintGroupInfo(TEXT("AntiAliasingQuality"), bInfoMode);
-		PrintGroupInfo(TEXT("ShadowQuality"), bInfoMode);
-		PrintGroupInfo(TEXT("GlobalIlluminationQuality"), bInfoMode);
-		PrintGroupInfo(TEXT("ReflectionQuality"), bInfoMode);
-		PrintGroupInfo(TEXT("PostProcessQuality"), bInfoMode);
-		PrintGroupInfo(TEXT("TextureQuality"), bInfoMode);
-		PrintGroupInfo(TEXT("EffectsQuality"), bInfoMode);
-		PrintGroupInfo(TEXT("FoliageQuality"), bInfoMode);
-		PrintGroupInfo(TEXT("ShadingQuality"), bInfoMode);
-
-		if (CPUBenchmarkValue >= 0.0f)
-		{
-			UE_LOGF(LogConsoleResponse, Display, "CPU benchmark value: %f", CPUBenchmarkValue);
-		}
-		if (GPUBenchmarkValue >= 0.0f)
-		{
-			UE_LOGF(LogConsoleResponse, Display, "GPU benchmark value: %f", GPUBenchmarkValue);
-		}
+		LogCurrentSettings();
 	}
 }
 

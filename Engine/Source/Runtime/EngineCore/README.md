@@ -21,16 +21,16 @@ Engine.
 - Asset types: they go in RenderAssets.
 - The runtime loop and the wiring that updates game, render and IO each frame, and code that reads
   the RHI or the renderer: they go in EngineRuntime (see its README.md), which passes what
-  EngineCore needs down to it. The global shader cache loader is there.
+  EngineCore needs down to it. The global shader cache loader is there, and so is the synthetic
+  benchmark run (`Scalability::BenchmarkQualityLevels`); EngineCore keeps the mapping from perf
+  indices to quality levels (`ComputeQualityLevelsFromPerfIndex`).
 - Editor UI.
 
-Dependencies: Core and CoreUObject (public), ApplicationCore (private, for the synthetic benchmark
-results that `Scalability::BenchmarkQualityLevels` reads). EngineCore sits below RHI and RenderCore: it
-links neither, and RHI is a public include path only for the `EShaderPlatform` type (`RHIShaderPlatform.h`).
+Dependencies: Core and CoreUObject (public). EngineCore sits below RHI and RenderCore: it links
+neither, and RHI is a public include path only for the `EShaderPlatform` type (`RHIShaderPlatform.h`).
 Anything that needs more goes into EngineRuntime and is passed in. RenderAssets depends on
-EngineCore, never the other way round. The TargetPlatform and
-SynthBenchmark include paths and the SynthBenchmark dynamic load are existing exceptions, not a
-pattern to follow.
+EngineCore, never the other way round. The TargetPlatform include path is an existing exception, not
+a pattern to follow.
 
 ## Where does my code go?
 | Code | Module |

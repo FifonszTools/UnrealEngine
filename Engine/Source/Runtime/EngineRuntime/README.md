@@ -23,6 +23,10 @@ it.
   that adds those, with or without Engine, and wait out of the plan in a loop that does not, such as
   a cook. No host includes an EngineRuntime header or calls EngineRuntime for them. MainLoop's own
   step tables stay free of them, so a cook host can use those tables without EngineRuntime.
+- The synthetic benchmark run (`EngineRuntimeScalability.h`): `Scalability::BenchmarkQualityLevels`
+  runs SynthBenchmark and hands the perf indices to EngineCore's `ComputeQualityLevelsFromPerfIndex`,
+  and `UE::EngineRuntime::ProcessScalabilityCommand` is the `scalability` console command, with
+  `auto` here and every other token in EngineCore.
 - Loop and update wiring for game, render and IO.
 
 ## What does not belong here
@@ -33,8 +37,9 @@ it.
 - Shader compiling and cooking: ShaderCompiling and RenderCooker. They never depend on
   EngineRuntime: EngineRuntime calls into ShaderCompiling, never the other way.
 
-Dependencies: Core, CoreUObject, EngineCore, MainLoop, RenderCore and RHI (public), ShaderCompiling
-(private). EngineRuntime never depends on Engine, Renderer or RenderCooker.
+Dependencies: Core, CoreUObject, EngineCore, InputCore, MainLoop, RenderCore and RHI (public),
+ShaderCompiling and ApplicationCore (private), SynthBenchmark (include path, loaded by name).
+EngineRuntime never depends on Engine, Renderer or RenderCooker.
 
 ## Where does my code go?
 | Code | Module |

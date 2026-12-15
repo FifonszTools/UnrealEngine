@@ -4,6 +4,7 @@
 #include "Settings/EditorSettings.h"
 
 #include "CoreGlobals.h"
+#include "EngineRuntimeScalability.h"
 #include "HAL/FileManager.h"
 #include "HAL/Platform.h"
 #include "HAL/PlatformMisc.h"

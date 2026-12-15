@@ -130,6 +130,7 @@ public class UnrealEd : ModuleRules
 				"Zen",
 				"DesktopPlatform",
 				"LauncherPlatform",
+				"EngineRuntime", // Scalability::BenchmarkQualityLevels (EditorSettings.cpp)
 				"EngineSettings",
 				"IESFile",
 				"ImageWrapper",

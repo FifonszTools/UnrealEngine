@@ -225,11 +225,13 @@ namespace Scalability
 	/** Compute scalability quality levels from existing CPU and GPU perf indices **/
 	UE_API FQualityLevels ComputeQualityLevelsFromPerfIndex(float CPUPerfIndex, float GPUPerfIndex);
 	
-	/** Run synthbenchmark and configure scalability based on results **/
-	UE_API FQualityLevels BenchmarkQualityLevels(uint32 WorkScale=10, float CPUMultiplier = 1.0f, float GPUMultiplier = 1.0f);
+	// BenchmarkQualityLevels runs the synthetic benchmark, so it is in EngineRuntime: EngineRuntimeScalability.h
 
-	/** Process a console command line **/
+	/** Process a console command line; "auto" is EngineRuntime's (UE::EngineRuntime::ProcessScalabilityCommand) **/
 	UE_API void ProcessCommand(const TCHAR* Cmd, FOutputDevice& Ar);
+
+	/** Logs every group's current quality level, then the benchmark values that are not negative **/
+	UE_API void LogCurrentSettings(float CPUBenchmarkValue = -1.0f, float GPUBenchmarkValue = -1.0f);
 
 	/** Returns the number of steps for each quality level */
 	UE_API FQualityLevels GetQualityLevelCounts();

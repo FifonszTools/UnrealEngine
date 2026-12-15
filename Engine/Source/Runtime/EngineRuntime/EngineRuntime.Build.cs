@@ -23,6 +23,11 @@ public class EngineRuntime : ModuleRules
 
 		// The cooked global shader map loader plugs into the global shader map compile
 		PrivateDependencyModuleNames.Add("ShaderCompiling");
+
+		// Scalability::BenchmarkQualityLevels runs SynthBenchmark (loaded by name) and reads its FSynthBenchmarkResults
+		PrivateDependencyModuleNames.Add("ApplicationCore");
+		PrivateIncludePathModuleNames.Add("SynthBenchmark");
+		DynamicallyLoadedModuleNames.Add("SynthBenchmark");
 	}
 
 	// The tests read shader platform data, in the process Tests/EngineRuntimeTestSetup.cpp starts
