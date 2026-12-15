@@ -134,7 +134,7 @@ private:
 	static constexpr uint32				MaxNumerals = 65536;
 	FNumerals*							GrowNumerals(uint32 N);
 	std::atomic<FNumerals*>				Numerals = nullptr;
-	FRWLock								NumeralsLock;
+	::UE::FSharedMutex					NumeralsLock;
 };
 
 template<class NameType>

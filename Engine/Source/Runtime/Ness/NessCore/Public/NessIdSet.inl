@@ -4,6 +4,7 @@
 #pragma once
 
 #include "NessIdSet.h"
+#include "Async/UniqueLock.h"
 
 namespace Ness
 {
@@ -71,7 +72,7 @@ uint32 TIdSet<T>::FindOrAdd(const T& Value)
 		}
 	}
 
-	FRWScopeLock Lock(WriteLock, SLT_Write);
+	::UE::TUniqueLock Lock(WriteLock);
 
 	// Someone else might have added the value
 	FIndexTable* Current = Table.load(std::memory_order_relaxed);

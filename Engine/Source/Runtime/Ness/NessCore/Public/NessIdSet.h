@@ -4,8 +4,8 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Async/SharedMutex.h"
 #include "Math/UnrealMathUtility.h"
-#include "Misc/ScopeRWLock.h"
 
 #include <atomic>
 
@@ -90,7 +90,7 @@ private:
 
 	TIndexData<T>			Values;
 	std::atomic<FIndexTable*> Table = nullptr;
-	FRWLock					WriteLock;
+	::UE::FSharedMutex		WriteLock;
 
 private:
 	UE_NONCOPYABLE(TIdSet);

@@ -3,6 +3,7 @@
 
 #include "NessIndex.h"
 #include "NessIdSet.inl"
+#include "Async/UniqueLock.h"
 #include "Hash/xxhash.h"
 
 namespace Ness
@@ -279,7 +280,7 @@ FLiteralIndexerBase::FNumerals* FLiteralIndexerBase::GrowNumerals(uint32 N)
 	static constexpr uint32 MinNumerals = 256;
 	static constexpr uint32 GrowthFactor = 4;
 
-	FRWScopeLock Lock(NumeralsLock, SLT_Write);
+	::UE::TUniqueLock Lock(NumeralsLock);
 
 	// Someone else might have grown the numerals
 	FNumerals* Current = Numerals.load(std::memory_order_relaxed);
