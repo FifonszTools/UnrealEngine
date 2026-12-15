@@ -122,7 +122,13 @@ namespace
 			TimeoutMs = uint32(TestMs);
 		}
 #endif
-		if (Landing.ResolvedThrough.load() < Wanted)
+		// Inline, this thread is the executor and the maps resolve on its event loop: take what landed before this frame
+		const bool bInline = WebGPUIsInline();
+		if (bInline)
+		{
+			TimeoutMs = 0;
+		}
+		if (Landing.ResolvedThrough.load() < Wanted && !bInline)
 		{
 			// The deadline is a safety net, not a protocol step: WebGPU resolves every map (an aborted one too, on destroy). A copy
 			// whose map never resolved would hold ResolvedThrough below it, so every later lock or map of this destination would
@@ -186,7 +192,8 @@ namespace
 #endif
 		if (Resolved < Wanted)
 		{
-			if (!Landing.bWarnedTimeout)
+			// inline, an unresolved copy is the normal case: it lands on the event loop after this frame
+			if (!bInline && !Landing.bWarnedTimeout)
 			{
 				Landing.bWarnedTimeout = true;
 #if !UE_BUILD_SHIPPING

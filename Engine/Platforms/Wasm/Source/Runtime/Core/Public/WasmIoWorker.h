@@ -12,6 +12,18 @@ namespace UE::WasmIoWorker
 	/** Starts the IO worker once and waits for it (any thread but the browser main thread); false if it did not start */
 	CORE_API bool Start();
 
+	/** No IO worker (-WasmInline, the WeChat mini game): the reads are synchronous on the calling thread. LaunchWasm's main()
+	 *  sets this before the file systems are mounted, when the command line does not exist yet */
+	CORE_API void SetInline(bool bInline);
+
+	/** Whether SetInline turned the IO worker off: the engine runs on the browser main thread, which never waits on the event loop */
+	CORE_API bool IsInline();
+
+	/** Inline, the RHI's frames-in-flight bound: LaunchWasm skips a tick while IsBehind says the GPU is too far behind, since
+	 *  the completions it waits for arrive on the event loop the skipped tick returns to */
+	CORE_API void SetInlineFrameGate(bool (*IsBehind)());
+	CORE_API bool IsInlineFrameBehind();
+
 	/**
 	 * Starts NumRanges HTTP range fetches on the IO worker and returns. Ranges and Dests are WasmPlatformIoDispatcher.cpp's
 	 * FRange and FDest arrays; each range's result (1 read, -1 failed: read it from the file) goes to Results, and the last to

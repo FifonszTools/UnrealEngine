@@ -959,7 +959,7 @@ namespace UnrealBuildTool
 			List<string> Arguments =
 			[
 				"-pthread",
-				"-sPROXY_TO_PTHREAD",
+				..(Rules.bProxyToPthread ? new string[] { "-sPROXY_TO_PTHREAD" } : Array.Empty<string>()),
 				$"-sPTHREAD_POOL_SIZE={QuoteForResponseFile(Rules.PthreadPoolSize)}",
 				"-sALLOW_MEMORY_GROWTH=1",
 				$"-sINITIAL_MEMORY={Rules.InitialMemoryMB}MB",
@@ -1037,7 +1037,13 @@ namespace UnrealBuildTool
 			{
 				// -O1 skips most Binaryen work at link time (the code is already optimized per object)
 				Arguments.Add(String.IsNullOrEmpty(LinkOpt) ? "-O1" : LinkOpt);
-				Arguments.Add("-sASSERTIONS=1");
+				// Without PROXY_TO_PTHREAD (-NoWasmProxyToPthread, the mini game) the game thread is the main thread, and the
+				// platform's emscripten_proxy_sync calls to the main thread target the calling thread: emscripten's assertion
+				// aborts on that, while without it the task runs in the wait (as in Shipping). So no ASSERTIONS there
+				if (Rules.bProxyToPthread)
+				{
+					Arguments.Add("-sASSERTIONS=1");
+				}
 				// Opt-in: merge identical functions (Binaryen DFE). A large game's -O1 link can
 				// pass the browser's 1,000,000-function limit
 				if (Rules.bDuplicateFunctionElimination)

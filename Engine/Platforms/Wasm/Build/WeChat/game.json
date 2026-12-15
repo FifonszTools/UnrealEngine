@@ -1,0 +1,9 @@
+{
+  "deviceOrientation": "landscape",
+  "subpackages": [
+    {
+      "name": "ue",
+      "root": "ue/"
+    }
+  ]
+}
