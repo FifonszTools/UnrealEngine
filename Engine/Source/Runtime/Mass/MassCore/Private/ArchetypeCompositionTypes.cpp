@@ -393,6 +393,12 @@ int32 FMassArchetypeSharedFragmentValues::Remove(const FMassElementBitSet& Eleme
 				ConstSharedFragments[ConstRegularFragmentIndex].Reset();
 				++RemovedCount;
 			}
+			else
+			{
+				testableEnsureMsgf(false
+					, "Mismatch between shared fragment bitset and stored values, %ls is in the bitset but in neither container"
+					, *GetNameSafe(StructType));
+			}
 		}
 
 		++It;
@@ -405,9 +411,10 @@ int32 FMassArchetypeSharedFragmentValues::Remove(const FMassElementBitSet& Eleme
 		ConstSharedFragments.RemoveAll(RemoveInvalidPredicate);
 		SharedFragments.RemoveAll(RemoveInvalidPredicate);
 
-		StoredElementsBitSet -= CommonFragments;
 		DirtyHashCacheKeepingOrder();
 	}
+	// outside the RemovedCount branch so that the bit of a type stored in neither container goes too
+	StoredElementsBitSet -= CommonFragments;
 	return RemovedCount;
 }
 

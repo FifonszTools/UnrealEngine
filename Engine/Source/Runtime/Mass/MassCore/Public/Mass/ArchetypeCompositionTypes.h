@@ -317,6 +317,7 @@ struct FMassArchetypeSharedFragmentValues
 		, ConstSharedFragments(MoveTemp(Other.ConstSharedFragments))
 		, SharedFragments(MoveTemp(Other.SharedFragments))
 	{
+		Other.MarkEmptiedByMove();
 	}
 
 	FMassArchetypeSharedFragmentValues& operator=(const FMassArchetypeSharedFragmentValues& Other)
@@ -352,6 +353,7 @@ struct FMassArchetypeSharedFragmentValues
 			SharedFragments = MoveTemp(Other.SharedFragments);
 			HashCache = Other.HashCache;
 			bSorted = Other.bSorted;
+			Other.MarkEmptiedByMove();
 		}
 		return *this;
 	}
@@ -498,6 +500,11 @@ struct FMassArchetypeSharedFragmentValues
 	 */
 	UE_API int32 Append(const FMassArchetypeSharedFragmentValues& Other);
 
+	/**
+	 * Removes the stored values of the types in ElementBitSet, and those types from the bitset.
+	 * A type present in the bitset but stored in neither container fails an ensure, and is dropped from the bitset.
+	 * @return number of stored values removed
+	 */
 	UE_API int32 Remove(const FMassElementBitSet& ElementBitSet);
 
 	/**
@@ -742,6 +749,16 @@ private:
 	}
 
 	/**
+	 * Gives a moved-from instance, whose arrays and bitset the move emptied, the hash state of an empty set.
+	 * Takes no lock: the caller moving from the instance has exclusive access to it.
+	 */
+	void MarkEmptiedByMove()
+	{
+		HashCache = UINT32_MAX;
+		bSorted = true;
+	}
+
+	/**
 	 * Guards HashCache, bSorted, StoredElementsBitSet, and the fragment arrays, and only in the members named in the next sentence.
 	 * Those are CacheHash, IsSorted, Sort, DirtyHashCache, DirtyHashCacheKeepingOrder, Reset, the copy constructor, and copy and move assignment.
 	 * Copy assignment holds both instances' locks in address order.
@@ -749,6 +766,7 @@ private:
 	 * Add*, Append, Remove, and ReplaceSharedFragments take it only through DirtyHashCache or DirtyHashCacheKeepingOrder.
 	 * They never hold it across their own array edits.
 	 * Callers of those need exclusive access to the instance.
+	 * So does moving from an instance: the move constructor and move assignment write the source without taking its lock.
 	 */
 	mutable UE::FTransactionallySafeSharedMutex HashLock;
 };

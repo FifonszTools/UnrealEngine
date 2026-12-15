@@ -386,6 +386,35 @@ struct FSharedValues_AppendRepairsBitSetMismatch : FEntityTestBase
 };
 IMPLEMENT_AI_INSTANT_TEST(FSharedValues_AppendRepairsBitSetMismatch, "System.Mass.Coverage.SharedFragmentValues.AppendRepairsBitSetMismatch");
 
+struct FSharedValues_RemoveClearsValuelessBit : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		// violates CreateCombined's precondition on purpose: Float joins the composition without a value, so it is in the bitset only
+		FMassArchetypeSharedFragmentValues Original;
+		Original.Add(FSharedStruct::Make<FTestSharedFragment_Int>(17));
+
+		FMassElementBitSet NewComposition;
+		NewComposition.Add(FTestSharedFragment_Int::StaticStruct());
+		NewComposition.Add(FTestSharedFragment_Float::StaticStruct());
+		FMassArchetypeSharedFragmentValues Values = FMassArchetypeSharedFragmentValues::CreateCombined(Original, NewComposition, nullptr);
+		AITEST_TRUE("The bitset claims the value-less type", Values.ContainsType(FTestSharedFragment_Float::StaticStruct()));
+
+		FMassElementBitSet ToRemove;
+		ToRemove.Add(FTestSharedFragment_Float::StaticStruct());
+
+		MASS_SCOPED_ENSURE_TEST("TestSharedFragment_Float is in the bitset", 1);
+		const int32 RemovedCount = Values.Remove(ToRemove);
+		AITEST_EQUAL("No value is removed for a type that has none", RemovedCount, 0);
+		AITEST_FALSE("The value-less type's bit is cleared", Values.ContainsType(FTestSharedFragment_Float::StaticStruct()));
+		AITEST_TRUE("The other type's bit stays", Values.ContainsType(FTestSharedFragment_Int::StaticStruct()));
+		AITEST_EQUAL("The other type's value stays", Values.GetSharedFragments().Num(), 1);
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FSharedValues_RemoveClearsValuelessBit, "System.Mass.Coverage.SharedFragmentValues.RemoveClearsValuelessBit");
+
 struct FSharedValues_DoesMatchComposition : FEntityTestBase
 {
 	virtual bool InstantTest() override
@@ -533,6 +562,71 @@ struct FSharedValues_ResetLeavesSortedState : FEntityTestBase
 	}
 };
 IMPLEMENT_AI_INSTANT_TEST(FSharedValues_ResetLeavesSortedState, "System.Mass.Coverage.SharedFragmentValues.ResetLeavesSortedState");
+
+struct FSharedValues_MoveLeavesEmptyHashState : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		const auto AddTwoValues = [](FMassArchetypeSharedFragmentValues& Values)
+		{
+			Values.Add(FSharedStruct::Make<FTestSharedFragment_Int>(10));
+			Values.Add(FConstSharedStruct::Make<FTestConstSharedFragment_Float>(3.14f));
+		};
+		const uint32 EmptyHash = GetTypeHash(FMassArchetypeSharedFragmentValues());
+		{
+			FMassArchetypeSharedFragmentValues Source;
+			AddTwoValues(Source);
+			Source.Sort();
+			const uint32 SourceHash = GetTypeHash(Source);
+			AITEST_NOT_EQUAL("The populated set's cached hash differs from the empty set's", SourceHash, EmptyHash);
+
+			const FMassArchetypeSharedFragmentValues Target(MoveTemp(Source));
+			AITEST_EQUAL("The move-constructed set hashes as the source did", GetTypeHash(Target), SourceHash);
+			AITEST_TRUE("Move construction empties the source's bitset", Source.GetBitSet().IsEmpty());
+			AITEST_EQUAL("Move construction empties the source's shared values", Source.GetSharedFragments().Num(), 0);
+			AITEST_EQUAL("Move construction empties the source's const shared values", Source.GetConstSharedFragments().Num(), 0);
+			AITEST_EQUAL("A set emptied by move construction hashes as an empty one", GetTypeHash(Source), EmptyHash);
+		}
+		{
+			FMassArchetypeSharedFragmentValues Source;
+			AddTwoValues(Source);
+			Source.Sort();
+			const uint32 SourceHash = GetTypeHash(Source);
+			AITEST_NOT_EQUAL("The populated set's cached hash differs from the empty set's", SourceHash, EmptyHash);
+
+			FMassArchetypeSharedFragmentValues Target;
+			Target = MoveTemp(Source);
+			AITEST_EQUAL("The move-assigned set hashes as the source did", GetTypeHash(Target), SourceHash);
+			AITEST_TRUE("Move assignment empties the source's bitset", Source.GetBitSet().IsEmpty());
+			AITEST_EQUAL("Move assignment empties the source's shared values", Source.GetSharedFragments().Num(), 0);
+			AITEST_EQUAL("Move assignment empties the source's const shared values", Source.GetConstSharedFragments().Num(), 0);
+			AITEST_EQUAL("A set emptied by move assignment hashes as an empty one", GetTypeHash(Source), EmptyHash);
+		}
+		// two values added without Sort(): a moved-from set that kept the unsorted flag would trip the unsorted-hash ensure when hashed
+		{
+			FMassArchetypeSharedFragmentValues Source;
+			AddTwoValues(Source);
+			AITEST_FALSE("Two values added without Sort() are flagged unsorted", Source.IsSorted());
+
+			const FMassArchetypeSharedFragmentValues Target(MoveTemp(Source));
+			AITEST_FALSE("Move construction carries the unsorted flag over", Target.IsSorted());
+			AITEST_TRUE("A set emptied by move construction is sorted", Source.IsSorted());
+		}
+		{
+			FMassArchetypeSharedFragmentValues Source;
+			AddTwoValues(Source);
+			AITEST_FALSE("Two values added without Sort() are flagged unsorted", Source.IsSorted());
+
+			FMassArchetypeSharedFragmentValues Target;
+			Target = MoveTemp(Source);
+			AITEST_FALSE("Move assignment carries the unsorted flag over", Target.IsSorted());
+			AITEST_TRUE("A set emptied by move assignment is sorted", Source.IsSorted());
+		}
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FSharedValues_MoveLeavesEmptyHashState, "System.Mass.Coverage.SharedFragmentValues.MoveLeavesEmptyHashState");
 
 struct FSharedValues_MutableSharedFragmentViews : FEntityTestBase
 {

@@ -394,6 +394,39 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::Coverage::SharedFragmentValues::A
 	}
 }
 
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::Coverage::SharedFragmentValues::RemoveClearsValuelessBit"
+	, "[Mass][Coverage][SharedFragmentValues]")
+{
+	// violates CreateCombined's precondition on purpose: Float joins the composition without a value, so it is in the bitset only
+	FMassArchetypeSharedFragmentValues Original;
+	Original.Add(FSharedStruct::Make<FTestSharedFragment_Int>(17));
+
+	FMassElementBitSet NewComposition;
+	NewComposition.Add(FTestSharedFragment_Int::StaticStruct());
+	NewComposition.Add(FTestSharedFragment_Float::StaticStruct());
+	FMassArchetypeSharedFragmentValues Values = FMassArchetypeSharedFragmentValues::CreateCombined(Original, NewComposition, nullptr);
+	INFO("The bitset claims the value-less type");
+	CHECK(Values.ContainsType(FTestSharedFragment_Float::StaticStruct()));
+
+	FMassElementBitSet ToRemove;
+	ToRemove.Add(FTestSharedFragment_Float::StaticStruct());
+
+	FReArmedEnsureScope EnsureScope(EnsureMessageContains(TEXT("TestSharedFragment_Float is in the bitset")));
+	const int32 RemovedCount = Values.Remove(ToRemove);
+#if DO_ENSURE
+	INFO("The bitset mismatch is reported once");
+	CHECK(EnsureScope.GetCount() == 1);
+#endif // DO_ENSURE
+	INFO("No value is removed for a type that has none");
+	CHECK(RemovedCount == 0);
+	INFO("The value-less type's bit is cleared");
+	CHECK_FALSE(Values.ContainsType(FTestSharedFragment_Float::StaticStruct()));
+	INFO("The other type's bit stays");
+	CHECK(Values.ContainsType(FTestSharedFragment_Int::StaticStruct()));
+	INFO("The other type's value stays");
+	CHECK(Values.GetSharedFragments().Num() == 1);
+}
+
 TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::Coverage::SharedFragmentValues::DoesMatchComposition", "[Mass][Coverage][SharedFragmentValues]")
 {
 	FMassArchetypeSharedFragmentValues SharedValues;
@@ -526,6 +559,83 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::Coverage::SharedFragmentValues::R
 	// the sorted flag matters beyond hashing: IsSorted() gates the DO_CHECK sortedness check on entity creation
 	INFO("An emptied value set hashes as an empty one");
 	CHECK(GetTypeHash(SharedValues) == GetTypeHash(FMassArchetypeSharedFragmentValues()));
+}
+
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::Coverage::SharedFragmentValues::MoveLeavesEmptyHashState", "[Mass][Coverage][SharedFragmentValues]")
+{
+	const auto AddTwoValues = [](FMassArchetypeSharedFragmentValues& Values)
+	{
+		Values.Add(FSharedStruct::Make<FTestSharedFragment_Int>(10));
+		Values.Add(FConstSharedStruct::Make<FTestConstSharedFragment_Float>(3.14f));
+	};
+	const uint32 EmptyHash = GetTypeHash(FMassArchetypeSharedFragmentValues());
+	{
+		FMassArchetypeSharedFragmentValues Source;
+		AddTwoValues(Source);
+		Source.Sort();
+		const uint32 SourceHash = GetTypeHash(Source);
+		INFO("The populated set's cached hash differs from the empty set's");
+		CHECK(SourceHash != EmptyHash);
+
+		const FMassArchetypeSharedFragmentValues Target(MoveTemp(Source));
+		INFO("The move-constructed set hashes as the source did");
+		CHECK(GetTypeHash(Target) == SourceHash);
+		INFO("Move construction empties the source's bitset");
+		CHECK(Source.GetBitSet().IsEmpty());
+		INFO("Move construction empties the source's shared values");
+		CHECK(Source.GetSharedFragments().Num() == 0);
+		INFO("Move construction empties the source's const shared values");
+		CHECK(Source.GetConstSharedFragments().Num() == 0);
+		INFO("A set emptied by move construction hashes as an empty one");
+		CHECK(GetTypeHash(Source) == EmptyHash);
+	}
+	{
+		FMassArchetypeSharedFragmentValues Source;
+		AddTwoValues(Source);
+		Source.Sort();
+		const uint32 SourceHash = GetTypeHash(Source);
+		INFO("The populated set's cached hash differs from the empty set's");
+		CHECK(SourceHash != EmptyHash);
+
+		FMassArchetypeSharedFragmentValues Target;
+		Target = MoveTemp(Source);
+		INFO("The move-assigned set hashes as the source did");
+		CHECK(GetTypeHash(Target) == SourceHash);
+		INFO("Move assignment empties the source's bitset");
+		CHECK(Source.GetBitSet().IsEmpty());
+		INFO("Move assignment empties the source's shared values");
+		CHECK(Source.GetSharedFragments().Num() == 0);
+		INFO("Move assignment empties the source's const shared values");
+		CHECK(Source.GetConstSharedFragments().Num() == 0);
+		INFO("A set emptied by move assignment hashes as an empty one");
+		CHECK(GetTypeHash(Source) == EmptyHash);
+	}
+	// two values added without Sort(): a moved-from set that kept the unsorted flag would trip the unsorted-hash ensure when hashed
+	{
+		FMassArchetypeSharedFragmentValues Source;
+		AddTwoValues(Source);
+		INFO("Two values added without Sort() are flagged unsorted");
+		CHECK_FALSE(Source.IsSorted());
+
+		const FMassArchetypeSharedFragmentValues Target(MoveTemp(Source));
+		INFO("Move construction carries the unsorted flag over");
+		CHECK_FALSE(Target.IsSorted());
+		INFO("A set emptied by move construction is sorted");
+		CHECK(Source.IsSorted());
+	}
+	{
+		FMassArchetypeSharedFragmentValues Source;
+		AddTwoValues(Source);
+		INFO("Two values added without Sort() are flagged unsorted");
+		CHECK_FALSE(Source.IsSorted());
+
+		FMassArchetypeSharedFragmentValues Target;
+		Target = MoveTemp(Source);
+		INFO("Move assignment carries the unsorted flag over");
+		CHECK_FALSE(Target.IsSorted());
+		INFO("A set emptied by move assignment is sorted");
+		CHECK(Source.IsSorted());
+	}
 }
 
 TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::Coverage::SharedFragmentValues::MutableSharedFragmentViews", "[Mass][Coverage][SharedFragmentValues]")
