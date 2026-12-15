@@ -11,6 +11,8 @@
 #include "Misc/Guid.h"
 #include "UObject/NameTypes.h"
 
+#define UE_API NIAGARAEDITOR_API
+
 class UNiagaraEmitter;
 class UNiagaraSystem;
 
@@ -66,13 +68,13 @@ namespace UE::Niagara::AssetOperations
 
 	/** False with a reason for empty text, text too long to become an FName, a reserved parameter namespace the emitter's own parameters alias to, or an HLSL keyword. Trailing _N numbers are ignored, as adding an emitter drops them. */
 	bool ValidateEmitterName(const FString& Name, FText& OutError);
-	NIAGARAEDITOR_API bool ValidateEmitterName(FName Name, FText& OutError);
+	UE_API bool ValidateEmitterName(FName Name, FText& OutError);
 
 	/** For names picked on the caller's behalf (asset names, copied legacy names): suffixes one ValidateEmitterName refuses instead of failing. */
 	FName MakeAllowedEmitterName(FName BaseName);
 
 	/** The handle is matched to the system's by id. Missing handles and unchanged values return false without a transaction or notification. */
-	NIAGARAEDITOR_API bool SetEmitterEnabled(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, bool bEnabled, bool bRequestRecompile = true, bool bShouldTransact = true);
+	UE_API bool SetEmitterEnabled(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, bool bEnabled, bool bRequestRecompile = true, bool bShouldTransact = true);
 
 	/**
 	 * Whether RenameEmitter would give the emitter NewName: ValidateEmitterName must allow it, and it must not clash with another emitter's name. Emitter names are compared
@@ -86,7 +88,7 @@ namespace UE::Niagara::AssetOperations
 	 * Returns false for a missing handle, a case-sensitive match to the requested name before sanitization, or a name CanRenameEmitter refuses.
 	 * A name made unique against a reserved one (System001 when System001 is taken) is suffixed as MakeAllowedEmitterName does.
 	 */
-	NIAGARAEDITOR_API bool RenameEmitter(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, FName NewName, bool bShouldTransact = true);
+	UE_API bool RenameEmitter(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, FName NewName, bool bShouldTransact = true);
 
 	/**
 	 * Adds a stateless emitter handle, ready to author: a unique name, one spawn info, the default template and a
@@ -94,7 +96,7 @@ namespace UE::Niagara::AssetOperations
 	 * moment it is added, as it is in the System Overview. Without defaults it has the template only, for callers that build the spawn infos and renderers themselves.
 	 * Returns the new handle's id, or an invalid guid if CanAddEmitters is false, the requested name is refused or the handle did not register.
 	 */
-	NIAGARAEDITOR_API FGuid AddStatelessEmitter(UNiagaraSystem& System, FName RequestedName, bool bShouldTransact = true, bool bWithDefaults = true);
+	UE_API FGuid AddStatelessEmitter(UNiagaraSystem& System, FName RequestedName, bool bShouldTransact = true, bool bWithDefaults = true);
 
 	/**
 	 * Duplicates a handle into a target system, preserving its mode. The two systems may be the same.
@@ -138,3 +140,5 @@ namespace UE::Niagara::AssetOperations
 	/** Rejects missing parameters and incompatible payloads before mutation. Positions accept FVector or FNiagaraPosition bytes without coordinate rebasing. */
 	bool SetUserParameterDefaultValue(UNiagaraSystem& System, const FNiagaraVariableBase& UserParameter, const FNiagaraVariant& DefaultValue, bool bShouldTransact = true);
 }
+
+#undef UE_API

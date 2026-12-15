@@ -9,6 +9,8 @@
 #include "Layout/Visibility.h"
 #include "StructUtils/InstancedStruct.h"
 
+#define UE_API NIAGARAEDITOR_API
+
 struct FAssetData;
 class FAssetThumbnailPool;
 class FDetailWidgetRow;
@@ -25,7 +27,7 @@ struct FNiagaraParameterBindingInterface;
 class FNiagaraParameterBindingInterfaceCustomization : public IPropertyTypeCustomization
 {
 public:
-	static NIAGARAEDITOR_API TSharedRef<IPropertyTypeCustomization> MakeInstance();
+	static UE_API TSharedRef<IPropertyTypeCustomization> MakeInstance();
 
 	virtual void CustomizeHeader(TSharedRef<IPropertyHandle> InPropertyHandle, FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& CustomizationUtils) override;
 	virtual void CustomizeChildren(TSharedRef<IPropertyHandle> InPropertyHandle, IDetailChildrenBuilder& ChildBuilder, IPropertyTypeCustomizationUtils& CustomizationUtils) override {}
@@ -84,3 +86,5 @@ private:
 	/** A constant value or object editor was built, so an unbound binding shows it. */
 	bool bHasConstantEditor = false;
 };
+
+#undef UE_API

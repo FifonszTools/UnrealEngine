@@ -12,6 +12,8 @@
 #include "NiagaraTypes.h"
 #include "UObject/NameTypes.h"
 
+#define UE_API NIAGARAEDITOR_API
+
 class UClass;
 class UEdGraph;
 class UEdGraphNode;
@@ -94,44 +96,44 @@ struct FNiagaraAuthoringSelectorOptions
 namespace FNiagaraGraphAuthoringUtilities
 {
 	/** Loads the plugin assets of a class that the add menus offer, so generation sees modules that were never opened. */
-	NIAGARAEDITOR_API void PreloadSelectablePluginAssetsByClass(UClass* InClass);
+	UE_API void PreloadSelectablePluginAssetsByClass(UClass* InClass);
 
 	/** Drops the cached script asset data, which still describes the signature a regenerated module had before it changed. */
-	NIAGARAEDITOR_API void InvalidateCachedScriptAssetData();
+	UE_API void InvalidateCachedScriptAssetData();
 
 	/** Re-resolves every script that calls into the given script, so callers pick up its regenerated signature. */
-	NIAGARAEDITOR_API void RefreshAllScriptsFromExternalChanges(UNiagaraScript& OriginatingScript, UNiagaraGraph& OriginatingGraph);
+	UE_API void RefreshAllScriptsFromExternalChanges(UNiagaraScript& OriginatingScript, UNiagaraGraph& OriginatingGraph);
 
 	/**
 	 * Collects the parameter map histories for one usage of a module graph. BuildParameterMaps is not used because it
 	 * hardcodes the compilation filter, which folds every static switch to its unset default and so hides the branches
 	 * a translation keeps as inputs; driving the output node directly sees the whole graph.
 	 */
-	NIAGARAEDITOR_API void BuildParameterMapHistories(UNiagaraNodeOutput& OutputNode, ENiagaraScriptUsage Usage, TArray<FNiagaraParameterMapHistory>& OutHistories);
+	UE_API void BuildParameterMapHistories(UNiagaraNodeOutput& OutputNode, ENiagaraScriptUsage Usage, TArray<FNiagaraParameterMapHistory>& OutHistories);
 
 	/**
 	 * Removes emitters the way the editor does: the overview nodes, and the handle view models and sequencer tracks that
 	 * a raw handle removal would leave pointing at deleted data.
 	 */
-	NIAGARAEDITOR_API void RemoveEmittersFromSystem(UNiagaraSystem& System, const TSet<FGuid>& EmitterHandleIds);
+	UE_API void RemoveEmittersFromSystem(UNiagaraSystem& System, const TSet<FGuid>& EmitterHandleIds);
 
-	NIAGARAEDITOR_API void RelayoutGraph(UEdGraph& Graph);
+	UE_API void RelayoutGraph(UEdGraph& Graph);
 
-	NIAGARAEDITOR_API void NotifyGraphNeedsRecompile(UNiagaraGraph& Graph);
+	UE_API void NotifyGraphNeedsRecompile(UNiagaraGraph& Graph);
 
 	/** Returns the module nodes feeding the output node in the order they execute. */
-	NIAGARAEDITOR_API void GetOrderedModuleNodes(UNiagaraNodeOutput& OutputNode, TArray<UNiagaraNodeFunctionCall*>& OutModuleNodes);
+	UE_API void GetOrderedModuleNodes(UNiagaraNodeOutput& OutputNode, TArray<UNiagaraNodeFunctionCall*>& OutModuleNodes);
 
-	NIAGARAEDITOR_API bool RemoveModuleFromStack(UNiagaraScript& OwningScript, UNiagaraNodeFunctionCall& ModuleNode);
+	UE_API bool RemoveModuleFromStack(UNiagaraScript& OwningScript, UNiagaraNodeFunctionCall& ModuleNode);
 
 	/** Removes the nodes that supplied an overridden module input, leaving the override pin itself for the caller. */
-	NIAGARAEDITOR_API void RemoveNodesForStackFunctionInputOverridePin(UEdGraphPin& StackFunctionInputOverridePin);
+	UE_API void RemoveNodesForStackFunctionInputOverridePin(UEdGraphPin& StackFunctionInputOverridePin);
 
-	NIAGARAEDITOR_API FNiagaraVariable CreateRapidIterationParameter(const FString& UniqueEmitterName, ENiagaraScriptUsage ScriptUsage, const FName& AliasedInputName, const FNiagaraTypeDefinition& InputType);
+	UE_API FNiagaraVariable CreateRapidIterationParameter(const FString& UniqueEmitterName, ENiagaraScriptUsage ScriptUsage, const FName& AliasedInputName, const FNiagaraTypeDefinition& InputType);
 
-	NIAGARAEDITOR_API ENiagaraAuthoringNodeKind GetNodeKind(const UEdGraphNode& Node);
+	UE_API ENiagaraAuthoringNodeKind GetNodeKind(const UEdGraphNode& Node);
 
-	NIAGARAEDITOR_API void GetConvertConnections(const UNiagaraNode& ConvertNode, TArray<FNiagaraAuthoringConvertConnection>& OutConnections);
+	UE_API void GetConvertConnections(const UNiagaraNode& ConvertNode, TArray<FNiagaraAuthoringConvertConnection>& OutConnections);
 
 	/**
 	 * Recovers the option layout a select or static switch presents for one of its output pins, which is knowledge of
@@ -139,48 +141,50 @@ namespace FNiagaraGraphAuthoringUtilities
 	 * does not line up returns false rather than guessing, so the caller can report the node instead of miswiring it.
 	 * A usage selector gives one option per script group, valued by the Script.Context static switch value of that group.
 	 */
-	NIAGARAEDITOR_API bool GetSelectorOptions(const UNiagaraNode& SelectorNode, const UEdGraphPin& OutputPin, FNiagaraAuthoringSelectorOptions& OutOptions);
+	UE_API bool GetSelectorOptions(const UNiagaraNode& SelectorNode, const UEdGraphPin& OutputPin, FNiagaraAuthoringSelectorOptions& OutOptions);
 
-	NIAGARAEDITOR_API UNiagaraNodeWithDynamicPins* CreateParameterMapGetNode(UNiagaraGraph& Graph);
+	UE_API UNiagaraNodeWithDynamicPins* CreateParameterMapGetNode(UNiagaraGraph& Graph);
 
-	NIAGARAEDITOR_API UNiagaraNodeWithDynamicPins* CreateParameterMapSetNode(UNiagaraGraph& Graph);
+	UE_API UNiagaraNodeWithDynamicPins* CreateParameterMapSetNode(UNiagaraGraph& Graph);
 
 	/** Returns the input pin holding the default value a parameter map get falls back to for one of its output pins. */
-	NIAGARAEDITOR_API UEdGraphPin* GetParameterMapGetDefaultPin(const UNiagaraNode& GetNode, const UEdGraphPin& OutputPin);
+	UE_API UEdGraphPin* GetParameterMapGetDefaultPin(const UNiagaraNode& GetNode, const UEdGraphPin& OutputPin);
 
 	/** Adds a typed pin to a node that takes them, which is how a generated node gets the pins its signature calls for. */
-	NIAGARAEDITOR_API UEdGraphPin* AddTypedPin(UNiagaraNodeWithDynamicPins& Node, EEdGraphPinDirection Direction, const FNiagaraTypeDefinition& Type, FName PinName);
+	UE_API UEdGraphPin* AddTypedPin(UNiagaraNodeWithDynamicPins& Node, EEdGraphPinDirection Direction, const FNiagaraTypeDefinition& Type, FName PinName);
 
 	/** True for the trailing pin a dynamic pin node offers to add through, which carries no value of its own. */
-	NIAGARAEDITOR_API bool IsAddPin(const UEdGraphPin* Pin);
+	UE_API bool IsAddPin(const UEdGraphPin* Pin);
 
 	/**
 	 * Offers a UNiagaraNodeCustomHlsl subclass in the graph add menu. Registered by whoever can author the node's body
 	 * rather than found by walking subclasses, so a node is only offered while the plugin that compiles it is loaded.
 	 */
-	NIAGARAEDITOR_API void RegisterCustomCodeNodeClass(UClass& NodeClass);
-	NIAGARAEDITOR_API void UnregisterCustomCodeNodeClass(UClass& NodeClass);
+	UE_API void RegisterCustomCodeNodeClass(UClass& NodeClass);
+	UE_API void UnregisterCustomCodeNodeClass(UClass& NodeClass);
 
 	/** The registered classes that are still live, so a caller never sees one whose module unloaded without unregistering. */
 	TArray<UClass*> GetCustomCodeNodeClasses();
 	/** Fills the selector part of the options for a static switch (its type, the module input or constant it branches on, whether a pin sets it) without needing one of its output pins. False for any other node. */
-	NIAGARAEDITOR_API bool GetStaticSwitchSelector(const UEdGraphNode& Node, FNiagaraAuthoringSelectorOptions& OutOptions);
+	UE_API bool GetStaticSwitchSelector(const UEdGraphNode& Node, FNiagaraAuthoringSelectorOptions& OutOptions);
 	/**
 	 * Creates a static switch of the selector type (bool, int or an enum) on a module input, or on a compile time constant
 	 * when SwitchConstant is set, with one output per Outputs entry. GetSelectorOptions then gives its option pins.
 	 */
-	NIAGARAEDITOR_API UNiagaraNode* CreateStaticSwitchNode(UNiagaraGraph& Graph, FName InputParameterName, const FNiagaraTypeDefinition& SelectorType, FName SwitchConstant, const TArray<FNiagaraVariable>& Outputs, int32 NumIntegerOptions = 2, bool bExposeAsPin = false);
+	UE_API UNiagaraNode* CreateStaticSwitchNode(UNiagaraGraph& Graph, FName InputParameterName, const FNiagaraTypeDefinition& SelectorType, FName SwitchConstant, const TArray<FNiagaraVariable>& Outputs, int32 NumIntegerOptions = 2, bool bExposeAsPin = false);
 	/** The hlsl body of a custom code node: what was written for hand written hlsl, the last compiled output for any other language. */
-	NIAGARAEDITOR_API const FString& GetCustomHlsl(const UNiagaraNodeCustomCode& Node);
-	NIAGARAEDITOR_API void SetCustomHlsl(UNiagaraNodeCustomCode& Node, const FString& Hlsl);
+	UE_API const FString& GetCustomHlsl(const UNiagaraNodeCustomCode& Node);
+	UE_API void SetCustomHlsl(UNiagaraNodeCustomCode& Node, const FString& Hlsl);
 	/** Names a function call node as the stack shows it. The graph keeps names unique, so the result can carry a number. */
-	NIAGARAEDITOR_API void SetFunctionCallName(UNiagaraNodeFunctionCall& Node, const FString& Name);
+	UE_API void SetFunctionCallName(UNiagaraNodeFunctionCall& Node, const FString& Name);
 	/** The graph's script variable for a parameter, added when the graph has none (a parameter only written by a map set pin added in code has none). */
-	NIAGARAEDITOR_API UNiagaraScriptVariable* FindOrAddScriptVariable(UNiagaraGraph& Graph, const FNiagaraVariable& Parameter);
+	UE_API UNiagaraScriptVariable* FindOrAddScriptVariable(UNiagaraGraph& Graph, const FNiagaraVariable& Parameter);
 	/** The hlsl format of one output of an op node ({0}, {1}... stand for the inputs), and how it picks a numeric output type. */
-	NIAGARAEDITOR_API bool GetOpHlsl(FName OpName, int32 OutputIndex, int32 NumInputs, FString& OutHlsl, ENiagaraNumericOutputTypeSelectionMode& OutNumericMode);
+	UE_API bool GetOpHlsl(FName OpName, int32 OutputIndex, int32 NumInputs, FString& OutHlsl, ENiagaraNumericOutputTypeSelectionMode& OutNumericMode);
 	/** The hlsl format of every output of every op. */
-	NIAGARAEDITOR_API void GetAllOpHlsl(TArray<FString>& OutHlsl);
+	UE_API void GetAllOpHlsl(TArray<FString>& OutHlsl);
 	/** The value of a static op (Logic OR (Static), ...) for static input values, as the compiler resolves it. False for an op with no static form. */
-	NIAGARAEDITOR_API bool EvaluateStaticOp(FName OpName, const TArray<int32>& InputValues, int32& OutValue);
+	UE_API bool EvaluateStaticOp(FName OpName, const TArray<int32>& InputValues, int32& OutValue);
 }
+
+#undef UE_API

@@ -6,6 +6,8 @@
 #include "CoreTypes.h"
 #include "NiagaraEmitter.h"
 
+#define UE_API NIAGARAEDITOR_API
+
 class FText;
 
 /** An emitter asset's versions, as its version panel edits them, and the parent it inherits from, as its Parent menu sets and removes it. */
@@ -21,7 +23,7 @@ namespace UE::Niagara::AssetOperations
 	bool CanAddEmitterVersion(const UNiagaraEmitter& Emitter, int32 Major, int32 Minor, const FGuid& VersionId, FText& OutReason);
 
 	/** Adds Major.Minor as a copy of the latest version before it, unexposed, with id VersionId or a new one. Invalid, with nothing changed and OutReason saying why, when refused. */
-	NIAGARAEDITOR_API FGuid AddEmitterVersion(UNiagaraEmitter& Emitter, int32 Major, int32 Minor, const FGuid& VersionId = FGuid(), FText* OutReason = nullptr, bool bShouldTransact = true);
+	UE_API FGuid AddEmitterVersion(UNiagaraEmitter& Emitter, int32 Major, int32 Minor, const FGuid& VersionId = FGuid(), FText* OutReason = nullptr, bool bShouldTransact = true);
 
 	/** Whether ExposeEmitterVersion would expose Version: one of the emitter's, other than the exposed one, with versioning on. */
 	bool CanExposeEmitterVersion(const UNiagaraEmitter& Emitter, const FGuid& Version, FText& OutReason);
@@ -51,3 +53,5 @@ namespace UE::Niagara::AssetOperations
 	/** Stops Emitter inheriting, keeping what it inherited as its own. False, with nothing changed and OutReason saying why, for a version that does not exist or has no parent. */
 	bool RemoveEmitterParent(const FVersionedNiagaraEmitter& Emitter, FText* OutReason = nullptr, bool bShouldTransact = true);
 }
+
+#undef UE_API

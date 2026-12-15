@@ -14,6 +14,8 @@
 
 #include "NiagaraNodeCustomVerse.generated.h"
 
+#define UE_API NIAGARAEDITOR_API
+
 struct FNiagaraFunctionSignature;
 
 // Binds a node's pins to the Verse the body is written against: the declarations it compiles in, the structs it
@@ -61,8 +63,8 @@ public:
 		TArray<FText>& OutErrors) const = 0;
 
 	// Kept on the interface rather than on the editor module, since the node below is its only consumer.
-	static NIAGARAEDITOR_API void Register(TSharedRef<INiagaraVerseNodeCompiler> InCompiler);
-	static NIAGARAEDITOR_API void Unregister(TSharedRef<INiagaraVerseNodeCompiler> InCompiler);
+	static UE_API void Register(TSharedRef<INiagaraVerseNodeCompiler> InCompiler);
+	static UE_API void Unregister(TSharedRef<INiagaraVerseNodeCompiler> InCompiler);
 	static TSharedPtr<INiagaraVerseNodeCompiler> Get();
 };
 
@@ -77,18 +79,18 @@ class UNiagaraNodeCustomVerse : public UNiagaraNodeCustomHlsl
 
 public:
 	const FString& GetCustomVerse() const { return CustomVerse; }
-	NIAGARAEDITOR_API void SetCustomVerse(const FString& InCustomVerse);
+	UE_API void SetCustomVerse(const FString& InCustomVerse);
 
 	// Has to be set before the body, since setting the body is what compiles it.
-	NIAGARAEDITOR_API void SetStructContext(const FNiagaraVerseNodeStructContext& InStructContext);
+	UE_API void SetStructContext(const FNiagaraVerseNodeStructContext& InStructContext);
 
 	// Compiles CustomVerse to HLSL and stores it in the inherited CustomHlsl body. Game thread only.
 	void RecompileVerse();
 
 	// The HLSL the last compile produced, which is what the node contributes to the translated script.
-	NIAGARAEDITOR_API const FString& GetGeneratedHlsl() const;
+	UE_API const FString& GetGeneratedHlsl() const;
 
-	NIAGARAEDITOR_API void SetFunctionName(const FString& InName);
+	UE_API void SetFunctionName(const FString& InName);
 
 	const TArray<FText>& GetLastCompileErrors() const { return LastCompileErrors; }
 
@@ -154,3 +156,5 @@ private:
 	// Surfaces a stale or failed compile on the node itself, since the body it disagrees with still looks translatable.
 	void UpdateVerseErrorMessage();
 };
+
+#undef UE_API

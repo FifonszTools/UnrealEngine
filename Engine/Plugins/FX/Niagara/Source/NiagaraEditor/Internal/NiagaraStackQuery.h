@@ -8,6 +8,8 @@
 #include "Templates/SharedPointer.h"
 #include "ViewModels/Stack/NiagaraStackEntry.h"
 
+#define UE_API NIAGARAEDITOR_API
+
 class FNiagaraSystemViewModel;
 class UNiagaraStackEntry;
 class UNiagaraStackFunctionInput;
@@ -78,7 +80,7 @@ public:
 	FNiagaraStackObjectQuery(UNiagaraStackObject& InStackEntry) : TNiagaraStackQueryBase<UNiagaraStackObject>(InStackEntry) { }
 	FNiagaraStackObjectQuery(FText InErrorMessage) : TNiagaraStackQueryBase<UNiagaraStackObject>(InErrorMessage) { }
 
-	FNiagaraStackPropertyRowQuery NIAGARAEDITOR_API FindPropertyRow(FName PropertyName) const;
+	FNiagaraStackPropertyRowQuery UE_API FindPropertyRow(FName PropertyName) const;
 };
 
 class FNiagaraStackFunctionInputQuery : public TNiagaraStackQueryBase<UNiagaraStackFunctionInput>
@@ -87,7 +89,7 @@ public:
 	FNiagaraStackFunctionInputQuery(UNiagaraStackFunctionInput& InStackEntry)	: TNiagaraStackQueryBase<UNiagaraStackFunctionInput>(InStackEntry) { }
 	FNiagaraStackFunctionInputQuery(FText InErrorMessage) : TNiagaraStackQueryBase<UNiagaraStackFunctionInput>(InErrorMessage) { }
 
-	FNiagaraStackObjectQuery NIAGARAEDITOR_API FindObjectValue() const;
+	FNiagaraStackObjectQuery UE_API FindObjectValue() const;
 };
 
 class FNiagaraStackModuleItemQuery : public TNiagaraStackQueryBase<UNiagaraStackModuleItem>
@@ -96,7 +98,7 @@ public:
 	FNiagaraStackModuleItemQuery(UNiagaraStackModuleItem& InStackEntry) : TNiagaraStackQueryBase<UNiagaraStackModuleItem>(InStackEntry) { }
 	FNiagaraStackModuleItemQuery(FText InErrorMessage) : TNiagaraStackQueryBase<UNiagaraStackModuleItem>(InErrorMessage) { }
 
-	FNiagaraStackFunctionInputQuery NIAGARAEDITOR_API FindFunctionInput(FName InputName) const;
+	FNiagaraStackFunctionInputQuery UE_API FindFunctionInput(FName InputName) const;
 };
 
 class FNiagaraStackScriptItemGroupQuery : public TNiagaraStackQueryBase<UNiagaraStackScriptItemGroup>
@@ -105,8 +107,8 @@ public:
 	FNiagaraStackScriptItemGroupQuery(UNiagaraStackScriptItemGroup& InStackEntry) : TNiagaraStackQueryBase<UNiagaraStackScriptItemGroup>(InStackEntry) { }
 	FNiagaraStackScriptItemGroupQuery(FText InErrorMessage) : TNiagaraStackQueryBase<UNiagaraStackScriptItemGroup>(InErrorMessage) { }
 
-	FNiagaraStackModuleItemQuery NIAGARAEDITOR_API FindSetParametersItem(FName ParameterName) const;
-	FNiagaraStackModuleItemQuery NIAGARAEDITOR_API FindModuleItem(const FString& ModuleName) const;
+	FNiagaraStackModuleItemQuery UE_API FindSetParametersItem(FName ParameterName) const;
+	FNiagaraStackModuleItemQuery UE_API FindModuleItem(const FString& ModuleName) const;
 };
 
 class FNiagaraStackRootQuery : public TNiagaraStackQueryBase<UNiagaraStackRoot>
@@ -114,11 +116,13 @@ class FNiagaraStackRootQuery : public TNiagaraStackQueryBase<UNiagaraStackRoot>
 public:
 	static FNiagaraStackRootQuery SystemStackRootEntry(TSharedRef<FNiagaraSystemViewModel> InSystemViewModel);
 
-	static FNiagaraStackRootQuery NIAGARAEDITOR_API EmitterStackRootEntry(TSharedRef<FNiagaraSystemViewModel> InSystemViewModel, FName EmitterName);
+	static FNiagaraStackRootQuery UE_API EmitterStackRootEntry(TSharedRef<FNiagaraSystemViewModel> InSystemViewModel, FName EmitterName);
 
-	FNiagaraStackScriptItemGroupQuery NIAGARAEDITOR_API FindScriptGroup(ENiagaraScriptUsage ScriptUsage, FGuid ScriptUsageId) const;
+	FNiagaraStackScriptItemGroupQuery UE_API FindScriptGroup(ENiagaraScriptUsage ScriptUsage, FGuid ScriptUsageId) const;
 
 private:
 	FNiagaraStackRootQuery(UNiagaraStackRoot& InStackEntry) : TNiagaraStackQueryBase<UNiagaraStackRoot>(InStackEntry) { }
 	FNiagaraStackRootQuery(FText InErrorMessage) : TNiagaraStackQueryBase<UNiagaraStackRoot>(InErrorMessage) { }
 };
+
+#undef UE_API

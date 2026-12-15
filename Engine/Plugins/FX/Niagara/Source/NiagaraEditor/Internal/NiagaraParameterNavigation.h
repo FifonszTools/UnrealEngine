@@ -11,6 +11,8 @@
 #include "Templates/SharedPointer.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+#define UE_API NIAGARAEDITOR_API
+
 class FMenuBuilder;
 class FNiagaraSystemViewModel;
 class UNiagaraStackEntry;
@@ -47,13 +49,15 @@ namespace FNiagaraParameterNavigation
 	TArray<FNiagaraVariableBase> GetParametersForSelection(TConstArrayView<UNiagaraStackEntry*> SelectedEntries);
 
 	/** Adds "Jump to X" for a single parameter, otherwise "Jump To" with a submenu per parameter. */
-	NIAGARAEDITOR_API void BuildSelectionJumpMenu(FMenuBuilder& MenuBuilder, TConstArrayView<UNiagaraStackEntry*> SelectedEntries);
+	UE_API void BuildSelectionJumpMenu(FMenuBuilder& MenuBuilder, TConstArrayView<UNiagaraStackEntry*> SelectedEntries);
 
-	NIAGARAEDITOR_API bool CanJumpToUsage(TConstArrayView<UNiagaraStackEntry*> SelectedEntries);
+	UE_API bool CanJumpToUsage(TConstArrayView<UNiagaraStackEntry*> SelectedEntries);
 
 	/** Selects the first write without asking, for the unmodified chord. */
-	NIAGARAEDITOR_API void JumpToFirstWrite(TConstArrayView<UNiagaraStackEntry*> SelectedEntries);
+	UE_API void JumpToFirstWrite(TConstArrayView<UNiagaraStackEntry*> SelectedEntries);
 
 	/** Opens the usage menu at the cursor so the user picks which usage to jump to. */
-	NIAGARAEDITOR_API void JumpToUsage(TConstArrayView<UNiagaraStackEntry*> SelectedEntries);
+	UE_API void JumpToUsage(TConstArrayView<UNiagaraStackEntry*> SelectedEntries);
 }
+
+#undef UE_API
