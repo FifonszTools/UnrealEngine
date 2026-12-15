@@ -411,6 +411,9 @@ static bool Writer_FlushSendBuffer()
 			Writer_CloseNoFlush(); // Don't flush or we'll recurse
 			return false;
 		}
+#if TRACE_PRIVATE_STATISTICS
+		AtomicAddRelaxed(&GTraceStatistics.BytesSent, uint64(GSendBufferCursor - GSendBuffer));
+#endif
 		GSendBufferCursor = GSendBuffer;
 	}
 	return true;
@@ -422,10 +425,6 @@ static bool Writer_FlushSendBuffer() { return true; }
 ////////////////////////////////////////////////////////////////////////////////
 static void Writer_SendDataImplNoInstr(const void* Data, uint32 Size)
 {
-#if TRACE_PRIVATE_STATISTICS
-	FPlatformAtomics::AtomicStore_Relaxed((int64*)&GTraceStatistics.BytesSent, FPlatformAtomics::AtomicRead_Relaxed((int64*)&GTraceStatistics.BytesSent) + Size);
-#endif
-
 #if TRACE_PRIVATE_BUFFER_SEND
 	// If there's not enough space for this data, flush
 	if (GSendBufferCursor + Size > GSendBuffer + GSendBufferSize)
@@ -442,7 +441,11 @@ static void Writer_SendDataImplNoInstr(const void* Data, uint32 Size)
 		if (!GWriterState.Write(GDataHandle, Data, Size))
 		{
 			Writer_CloseNoFlush();
+			return;
 		}
+#if TRACE_PRIVATE_STATISTICS
+		AtomicAddRelaxed(&GTraceStatistics.BytesSent, uint64(Size));
+#endif
 	}
 	// Otherwise append to the buffer
 	else
@@ -455,7 +458,11 @@ static void Writer_SendDataImplNoInstr(const void* Data, uint32 Size)
 	{
 		UE_TRACE_ERRORMESSAGE(WriteError, GetLastErrorCode());
 		Writer_CloseNoFlush();
+		return;
 	}
+#if TRACE_PRIVATE_STATISTICS
+	AtomicAddRelaxed(&GTraceStatistics.BytesSent, uint64(Size));
+#endif
 #endif
 }
 

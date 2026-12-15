@@ -12,7 +12,11 @@
 #if UE_TRACE_ENABLED && UE_TRACE_STATISTICS_ENABLED
 
 #include "Async/ParallelFor.h"
+#include "HAL/PlatformProcess.h"
+#include "HAL/PlatformTime.h"
 #include "Trace/Trace.inl"
+
+#include <atomic>
 
 UE_TRACE_CHANNEL_DEFINE(TraceLogStatisticsTestChannel)
 
@@ -66,6 +70,76 @@ bool FTraceLogStatisticsSharedBufferBytesEmittedTest::RunTest(const FString& Par
 	const uint64 BytesEmitted = After.BytesEmitted - Before.BytesEmitted;
 	TestTrue(FString::Printf(TEXT("BytesEmitted grew by %llu bytes: at least the %llu payload bytes written, less the head buffer"), BytesEmitted, PayloadBytes), BytesEmitted + MaxBytesInHeadBuffer >= PayloadBytes);
 	TestTrue(FString::Printf(TEXT("BytesEmitted grew by %llu bytes: at most %llu, half again the %llu bytes the events can take, so no buffer is counted twice"), BytesEmitted, MaxBytesEmitted, MaxEventBytes), BytesEmitted <= MaxBytesEmitted);
+	return true;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+namespace TraceLogStatisticsTestHelpers
+{
+	constexpr int32 SessionPrologueWriteCount = 2;
+	constexpr int32 AcceptedWriteCount = SessionPrologueWriteCount + 2;
+
+	static std::atomic<int32> WriteCount{0};
+	static std::atomic<uint64> BytesAccepted{0};
+	static std::atomic<int32> CloseCount{0};
+
+	static bool RejectingWrite(UPTRINT Handle, const void* Data, uint32 Size)
+	{
+		const int32 WriteIndex = WriteCount.fetch_add(1);
+		if (WriteIndex >= AcceptedWriteCount)
+		{
+			return false;
+		}
+		if (WriteIndex >= SessionPrologueWriteCount)
+		{
+			BytesAccepted += Size;
+		}
+		return true;
+	}
+
+	static void CountingClose(UPTRINT Handle)
+	{
+		++CloseCount;
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTraceLogStatisticsBytesSentRejectedWriteTest, "UnrealInsights.UnitTest.TraceLog.Statistics.BytesSentRejectedWrite", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProgramContext | EAutomationTestFlags::EngineFilter)
+bool FTraceLogStatisticsBytesSentRejectedWriteTest::RunTest(const FString& Parameters)
+{
+	using namespace TraceLogStatisticsTestHelpers;
+
+	if (IsTracing())
+	{
+		AddInfo(TEXT("This process traces already; the test, which relays a trace of its own, does not apply."));
+		return true;
+	}
+
+	AddExpectedErrorPlain(TEXT("(error code "), EAutomationExpectedErrorFlags::Contains, 0);
+
+	WriteCount = 0;
+	BytesAccepted = 0;
+	CloseCount = 0;
+
+	if (!RelayTo(UPTRINT(1), &RejectingWrite, &CountingClose))
+	{
+		AddInfo(TEXT("This process's TraceLog takes no relay connection; the test does not apply."));
+		return true;
+	}
+
+	const double Start = FPlatformTime::Seconds();
+	while ((CloseCount.load() == 0 || IsTracing()) && FPlatformTime::Seconds() - Start < 5.0)
+	{
+		Update();
+		FPlatformProcess::Sleep(0.01f);
+	}
+
+	FStatistics After;
+	GetStatistics(After);
+
+	TestEqual(TEXT("The endpoint is closed once a write fails"), CloseCount.load(), 1);
+	TestTrue(FString::Printf(TEXT("The endpoint rejected a write after accepting %d"), AcceptedWriteCount), WriteCount.load() > AcceptedWriteCount);
+	TestEqual(TEXT("BytesSent counts the bytes the endpoint accepted after the session prologue, and none it rejected"), After.BytesSent, BytesAccepted.load());
 	return true;
 }
 
