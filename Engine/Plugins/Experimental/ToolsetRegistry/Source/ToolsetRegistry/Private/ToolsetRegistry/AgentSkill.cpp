@@ -35,6 +35,8 @@ namespace UE::ToolsetRegistry
 
 		TFunction<void()> PublishSkillSnapshotNow;
 
+		FAgentSkillFileWriter SkillFileWriter;
+
 		/** The view is invalidated by any publication or removal, so it must not be held across code that can cause either. */
 		TConstArrayView<FAgentSkillSnapshot> GetPublishedSnapshots()
 		{
@@ -94,6 +96,21 @@ namespace UE::ToolsetRegistry
 		Private::PublishSkillSnapshotNow = MoveTemp(PublishNow);
 	}
 
+	void PublishAgentSkillSnapshotNow()
+	{
+		check(IsInGameThread());
+		if (Private::PublishSkillSnapshotNow)
+		{
+			Private::PublishSkillSnapshotNow();
+		}
+	}
+
+	void SetAgentSkillFileWriter(FAgentSkillFileWriter Writer)
+	{
+		check(IsInGameThread());
+		Private::SkillFileWriter = MoveTemp(Writer);
+	}
+
 #if WITH_DEV_AUTOMATION_TESTS
 	// The publisher is set aside so a read inside the scope cannot pull in the real published set.
 	FScopedAgentSkillSnapshotRestore::FScopedAgentSkillSnapshotRestore()
@@ -120,6 +137,7 @@ namespace UE::ToolsetRegistry
 }
 
 FPathPermissionList UAgentSkillToolset::SkillPathPermissions;
+FPathPermissionList UAgentSkillToolset::SkillWritePathPermissions;
 
 const FPathPermissionList& UAgentSkillToolset::GetSkillPathPermissionList()
 {
@@ -129,6 +147,16 @@ const FPathPermissionList& UAgentSkillToolset::GetSkillPathPermissionList()
 FPathPermissionList& UAgentSkillToolset::SetSkillPathPermissionList()
 {
 	return SkillPathPermissions;
+}
+
+const FPathPermissionList& UAgentSkillToolset::GetSkillWritePathPermissionList()
+{
+	return SkillWritePathPermissions;
+}
+
+FPathPermissionList& UAgentSkillToolset::SetSkillWritePathPermissionList()
+{
+	return SkillWritePathPermissions;
 }
 
 TMap<FString, FString> UAgentSkillToolset::ListSkills()
@@ -253,6 +281,23 @@ FString UAgentSkillToolset::CreateSkill(
 		return FString();
 	}
 
+	if (FolderPath.Contains(TEXT("://")))
+	{
+		FString Error = FString::Printf(TEXT("%s cannot be written: no writer of file-backed skills is registered."), *FolderPath);
+		FString SkillId;
+		if (UE::ToolsetRegistry::Private::SkillFileWriter.Create)
+		{
+			SkillId = UE::ToolsetRegistry::Private::SkillFileWriter.Create(FolderPath, AssetName, Description, Details.Instructions, Error);
+		}
+
+		if (SkillId.IsEmpty())
+		{
+			UE::ToolsetRegistry::RaiseScriptError(Error);
+		}
+
+		return SkillId;
+	}
+
 	if (FolderPath.IsEmpty() || FolderPath[0] != '/')
 	{
 		UE::ToolsetRegistry::RaiseScriptError(
@@ -295,6 +340,26 @@ bool UAgentSkillToolset::UpdateSkill(
 	const FString& SkillPath, TOptional<FString> Description, TOptional<FAgentSkillDetails> Details)
 {
 #if WITH_EDITOR
+	// As in GetSkills, a URI must never reach class loading.
+	if (SkillPath.Contains(TEXT("://")))
+	{
+		FString Error = FString::Printf(TEXT("%s cannot be written: no writer of file-backed skills is registered."), *SkillPath);
+		TOptional<FString> Instructions;
+		if (Details.IsSet())
+		{
+			Instructions = Details->Instructions;
+		}
+
+		const bool bUpdated = UE::ToolsetRegistry::Private::SkillFileWriter.Update
+			&& UE::ToolsetRegistry::Private::SkillFileWriter.Update(SkillPath, Description, Instructions, Error);
+		if (!bUpdated)
+		{
+			UE::ToolsetRegistry::RaiseScriptError(Error);
+		}
+
+		return bUpdated;
+	}
+
 	UClass* AgentSkillClass = LoadObject<UClass>(nullptr, SkillPath);
 	if (!AgentSkillClass)
 	{

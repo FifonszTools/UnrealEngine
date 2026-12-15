@@ -80,6 +80,23 @@ namespace UE::ToolsetRegistry
 	 * published calls it, so the first answer is complete. Pass an empty function to unregister.
 	 */
 	UE_API void SetAgentSkillSnapshotPublisher(TFunction<void()> PublishNow);
+	/** Completes the publication in flight through the registered publisher, whether or not a set is already published. */
+	UE_API void PublishAgentSkillSnapshotNow();
+
+	/**
+	 * How CreateSkill and UpdateSkill write file-backed skills, registered by the module that owns the files.
+	 * Both run on the game thread and return only once the published set reflects the change. A failure sets OutError and leaves the files as they were.
+	 */
+	struct FAgentSkillFileWriter
+	{
+		/** Creates the skill Name under Location, the part of a skill ID that precedes the name, and returns its ID; empty on failure. */
+		TFunction<FString(const FString& Location, const FString& Name, const FString& Description, const FString& Instructions, FString& OutError)> Create;
+		/** Replaces the parts of the skill that are set and keeps the others. */
+		TFunction<bool(const FString& Id, const TOptional<FString>& Description, const TOptional<FString>& Instructions, FString& OutError)> Update;
+	};
+
+	/** Registers the writer of file-backed skills. Pass a default-constructed writer to unregister. */
+	UE_API void SetAgentSkillFileWriter(FAgentSkillFileWriter Writer);
 
 #if WITH_DEV_AUTOMATION_TESTS
 	/** Lets a test publish its own records, restoring the published set and the registered publisher on destruction. */
@@ -125,11 +142,13 @@ public:
 	/**
 	 * Creates a new AgentSkill.
 	 * This should ONLY be called after getting explicit direction or permission from the user.
-	 * @param FolderPath The folder in which to create the skill. i.e. /Game/Skills/.
-	 * @param AssetName The name of the skill to create i.e. MySkill.
+	 * Prefer a Markdown skill: pass skill://<PluginName> as FolderPath to write Skills/<AssetName>/SKILL.md in that enabled plugin.
+	 * A content folder path creates a Blueprint skill asset instead.
+	 * @param FolderPath skill://<PluginName> for a Markdown skill, or the content folder for a Blueprint skill i.e. /Game/Skills/.
+	 * @param AssetName The name of the skill to create i.e. my-skill. A Markdown skill name allows only letters, digits, '-' and '_'.
 	 * @param Description The brief description of the skill.
 	 * @param Details Detailed information about how to use the skill.
-	 * @return The path for the created Skill class. Empty if unsuccessful.
+	 * @return The skill:// ID of the created Markdown skill, or the path for the created Skill class. Empty if unsuccessful.
 	 */
 	UFUNCTION(meta = (AICallable, AIAccessMode = "Write"), Category = "Agent Skill")
 	static UE_API FString CreateSkill(
@@ -138,7 +157,8 @@ public:
 	/**
 	 * Updates an existing AgentSkill.
 	 * This should ONLY be called after getting explicit direction or permission from the user.
-	 * @param SkillPath The full path to the skill to modify i.e. /Game/Skills/MySkill.MySkill_C.
+	 * A Markdown skill's SKILL.md is rewritten in place, keeping its other front matter.
+	 * @param SkillPath The skill:// ID of a Markdown skill as listed by ListSkills, or the full path to a Blueprint skill i.e. /Game/Skills/MySkill.MySkill_C.
 	 * @param Description The brief description of the skill. If not set, the current one is kept.
 	 * @param Details Detailed information about how to use the skill. If not set, the current details are kept.
 	 * @return True if the skill was updated.
@@ -158,8 +178,19 @@ public:
 	 */
 	static UE_API FPathPermissionList& SetSkillPathPermissionList();
 
+	/** Returns the additional path permissions applied to the Markdown skills CreateSkill and UpdateSkill write. */
+	static UE_API const FPathPermissionList& GetSkillWritePathPermissionList();
+
+	/**
+	 * Mutable access to the additional path permissions applied to the Markdown skills CreateSkill and UpdateSkill write.
+	 * Entries are Markdown skill IDs or prefixes of them. A written skill must also pass the permissions applied to reads.
+	 * Modify on the game thread. Use an explicit owner and unregister it when the owning system shuts down.
+	 */
+	static UE_API FPathPermissionList& SetSkillWritePathPermissionList();
+
 private:
 	static FPathPermissionList SkillPathPermissions;
+	static FPathPermissionList SkillWritePathPermissions;
 };
 
 #undef UE_API
