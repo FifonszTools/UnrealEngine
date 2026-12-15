@@ -16,6 +16,7 @@
 #include "DynamicData/WaterStageDisplacement.h"
 #include "Engine/Engine.h"
 #include "Inputs/WaterInputBounds.h"
+#include "Inputs/WaterWaveInputContext.h"
 #include "Math/RandomStream.h"
 #include "Misc/LargeWorldRenderPosition.h"
 
@@ -25,7 +26,7 @@
 
 void FGerstnerWave::Recompute()
 {
-	const float Gravity = 980.0f;
+	const float Gravity = 980.0f; // TODO connect to UI
 	const float Dispersion = 2.0f * PI / WaveLength;
 	WaveVector = FVector2D(Direction.X, Direction.Y) * Dispersion;
 	WaveSpeed = FMath::Sqrt(Dispersion * Gravity);
@@ -44,9 +45,11 @@ public:
 
 	class FRadial : SHADER_PERMUTATION_BOOL("GERSTNER_RADIAL");
 	class FPackedDisplacement : SHADER_PERMUTATION_BOOL("WATER_PACKED_DISPLACEMENT");
-	using FPermutationDomain = TShaderPermutationDomain<FRadial, FPackedDisplacement>;
+	class FFoam : SHADER_PERMUTATION_BOOL("WATER_INPUT_FOAM");
+	using FPermutationDomain = TShaderPermutationDomain<FFoam, FRadial, FPackedDisplacement>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_STRUCT_INCLUDE(FWaterWaveFoamParameters, Foam)
 		RDG_BUFFER_ACCESS(GenerateArgsBuffer, ERHIAccess::IndirectArgs)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint32>, InPageIndicesPerInput)
 		SHADER_PARAMETER(uint32, InPageListIndex)
@@ -97,8 +100,8 @@ public:
 	};
 	static_assert(sizeof(FGerstnerWaveData) == 2 * sizeof(FVector4f));
 
-	FWaterInputGerstnerProxy(const TArray<FGerstnerWave>& InWaves)
-		: FWaterInputWavesProxy()
+	FWaterInputGerstnerProxy(const TArray<FGerstnerWave>& InWaves, float InGravity)
+		: FWaterInputWavesProxy(), Gravity(InGravity)
 	{
 		Waves.Reserve(InWaves.Num());
 
@@ -116,9 +119,8 @@ public:
 
 	virtual void Generate_RenderThread(FRDGBuilder& InGraphBuilder, const FWaterInputDispatchData& Dispatch) const override
 	{
-		const FWaterDisplacementInputDispatchData& DisplacementDispatch = Dispatch.Get<FWaterDisplacementInputDispatchData>();
-		const FWaterInputGenerateData& GenerateData = DisplacementDispatch.GenerateData;
-		const FWaterDataAtlasData& AtlasData = GenerateData.GetAtlasData();
+		const FWaterWaveInputContext WaveContext(Dispatch);
+		const FWaterGlobalStaticInfo& GlobalInfo = *WaveContext.Global;
 
 		if (!ensureMsgf(DirectionMode == EWaterWaveDirectionMode::Directional || DirectionMode == EWaterWaveDirectionMode::Radial,
 			TEXT("Gerstner atlas inputs support only directional and radial wave directions.")))
@@ -132,7 +134,7 @@ public:
 		InGraphBuilder.QueueBufferUpload(WaveDataBuffer, MakeArrayView(Waves));
 
 		const bool bRadial = DirectionMode == EWaterWaveDirectionMode::Radial;
-		const WaterAtlasLayout::FWaterLadderGridAnchors& GridAnchors = AtlasData.LadderGridAnchors;
+		const WaterAtlasLayout::FWaterLadderGridAnchors& GridAnchors = WaveContext.Atlas->LadderGridAnchors;
 		constexpr int32 NumAnchorLODs = WATER_MAX_ANCHOR_LODS;
 		FWaterInputGerstnerCS::FParameters* Parameters = InGraphBuilder.AllocParameters<FWaterInputGerstnerCS::FParameters>();
 		TArray<float> WaveAngles;
@@ -176,18 +178,7 @@ public:
 		FRDGBufferRef WaveAnglesBuffer = InGraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(sizeof(float), WaveAngles.Num()), TEXT("FWaterInputGerstnerProxy::WaveAngles"));
 		InGraphBuilder.QueueBufferUpload(WaveAnglesBuffer, MakeArrayView(WaveAngles));
 
-		Parameters->GenerateArgsBuffer = GenerateData.GenerateArgsBuffer;
-		Parameters->InPageIndicesPerInput = GenerateData.PageIndicesPerInputSRV;
-		Parameters->InPageListIndex = GenerateData.PageListIndex;
-		Parameters->InPageListStride = GenerateData.PageListStride;
-		Parameters->InPageResTotal = AtlasData.PageResTotal;
-		Parameters->InPageLadderClipmapRes = GenerateData.GetPageLadderClipmapRes();
-		Parameters->WaterInput = CreateWaterInputUniformBuffer(InGraphBuilder, GenerateData);
-		Parameters->WaterInputBounds = CreateWaterInputBoundsUniformBuffer(InGraphBuilder, AtlasData.PreViewTranslation, GenerateData.InputWeight);
-		Parameters->InHashTablePayload = InGraphBuilder.CreateSRV(FRDGBufferSRVDesc(AtlasData.HashTablePayloadBuffer));
-		Parameters->InSlotToAtlasPage = AtlasData.SlotToAtlasPageSRV;
-		Parameters->InPageExtentLOD0 = AtlasData.Ladder.AnchorPageExtent;
-		Parameters->OutDisplacements = GenerateData.OutDisplacementsUAV;
+		WaveContext.SetParameters(InGraphBuilder, *this, FoamGenerationStrength, *Parameters);
 
 		Parameters->InWaves = InGraphBuilder.CreateSRV(WaveDataBuffer);
 		Parameters->InWaveAnglesAtGridCenter = InGraphBuilder.CreateSRV(FRDGBufferSRVDesc(WaveAnglesBuffer, PF_R32_FLOAT));
@@ -201,28 +192,33 @@ public:
 		{
 			Parameters->InTargetPositionAndDirection = FVector4f(Center.X, Center.Y, Center.Z, bFlipDirection ? -1.0f : 1.0f);
 		}
-		Parameters->InTime = DisplacementDispatch.GlobalInfo.Time;
+
+		Parameters->InTime = GlobalInfo.Time;
 		Parameters->InGravity = Gravity;
 
+		const bool bFoam = WaveContext.Foam != nullptr;
 		FWaterInputGerstnerCS::FPermutationDomain PermutationDomain;
-		PermutationDomain.Set<FWaterInputGerstnerCS::FPackedDisplacement>(GenerateData.IsNormalsPhase());
+		PermutationDomain.Set<FWaterInputGerstnerCS::FFoam>(bFoam);
+		PermutationDomain.Set<FWaterInputGerstnerCS::FPackedDisplacement>(WaveContext.Displacement && WaveContext.Displacement->IsNormalsPhase());
 		PermutationDomain.Set<FWaterInputGerstnerCS::FRadial>(bRadial);
 		TShaderMapRef<FWaterInputGerstnerCS> ComputeShader(ShaderMap, PermutationDomain);
+
+		// Foam dispatches a single tile list. Displacement dispatches one of the atlas page lists.
+		FRDGBufferRef GenerateArgs = bFoam ? Parameters->Foam.Tiles.GenerateArgs.GetBuffer() : Parameters->GenerateArgsBuffer.GetBuffer();
+		const uint32 PageListIndex = bFoam ? 0u : Parameters->InPageListIndex;
 		FComputeShaderUtils::AddPass(
 			InGraphBuilder,
-			RDG_EVENT_NAME("WaterInputGerstner (PageList %u)", GenerateData.PageListIndex),
+			RDG_EVENT_NAME("WaterInputGerstner (PageList %u)", PageListIndex),
 			ComputeShader,
 			Parameters,
-			GenerateData.GenerateArgsBuffer,
-			GenerateData.PageListIndex * 4 * 4
+			GenerateArgs,
+			PageListIndex * 4 * 4
 		);
 	}
 
-	void SetGravity(float InGravity) { Gravity = InGravity; }
-
 private:
 	TArray<FGerstnerWaveData> Waves;
-	float Gravity = 980.0f;
+	float Gravity;
 };
 
 UGerstnerWaterWaves::UGerstnerWaterWaves()
@@ -243,9 +239,8 @@ FWaterInputWavesProxy* UGerstnerWaterWaves::CreateRenderProxy() const
 		return nullptr;
 	}
 
-	FWaterInputGerstnerProxy* Proxy = new FWaterInputGerstnerProxy(GerstnerWaves);
+	FWaterInputGerstnerProxy* Proxy = new FWaterInputGerstnerProxy(GerstnerWaves, Gravity);
 	Proxy->SetWeight(Weight);
-	Proxy->SetGravity(Gravity);
 
 	return Proxy;
 }

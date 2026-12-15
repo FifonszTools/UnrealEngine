@@ -47,6 +47,9 @@
 #define WATER_PAGE_KIND_NORMALS 1u
 #define WATER_PAGE_KIND_COUNT   2u
 
+// Number of quantized wave-direction brackets.
+#define WATER_NUM_BRACKETS 20
+
 // Upper bound on water info slices (one per local player view).
 #define WATER_INFO_MAX_SLICES 4
 
@@ -62,3 +65,4 @@
 #define WATER_PAYLOAD_LOD_MASK 0xFFu
 #define WATER_PAYLOAD_ZONE_SHIFT 8u
 #define WATER_PAYLOAD_ZONE_MASK 0xFFu
+

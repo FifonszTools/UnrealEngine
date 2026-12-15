@@ -7,6 +7,7 @@
 #include "Templates/SharedPointer.h"
 #include "WaterBodyComponent.h"
 #include "WaterZoneActor.h"
+#include "UObject/WeakObjectPtrTemplates.h"
 
 #define UE_API WATER_API
 
@@ -40,8 +41,8 @@ public:
 	/** Recomputes wave-related data whenever it changes on one of water bodies. */
 	UE_API void RequestWaveDataRebuild();
 
-	/** Returns the maximum of all MaxWaveHeight : */
-	float GetGlobalMaxWaveHeight() const { return GlobalMaxWaveHeight; }
+	/** Game thread. Largest individual wave height in cm across water bodies and standalone inputs. Overlapping waves and simulated ripples can exceed it. */
+	UE_API float GetGlobalMaxWaveHeight() const;
 
 	/** Execute a predicate function on each valid water body. Predicate should return false for early exit. */
 	UE_API void ForEachWaterBodyComponent (TFunctionRef<bool(UWaterBodyComponent*)> Pred) const;
@@ -78,7 +79,9 @@ private:
 	/** List of Water zones registered to this manager. */
 	TSparseArray<TWeakObjectPtr<AWaterZone>> WaterZones;
 
-	float GlobalMaxWaveHeight = 0.0f;
+	TWeakObjectPtr<UWorld> OwningWorld;
+
+	float MaxWaterBodyWaveHeight = 0.0f;
 
 	TSharedPtr<FWaterViewExtension, ESPMode::ThreadSafe> WaterViewExtension;
 };

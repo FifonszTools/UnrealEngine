@@ -1,0 +1,56 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#include "/Engine/Private/Common.ush"
+
+RWTexture2DArray<float> OutFoamTexture;
+
+Texture2DArray<float> InPreviousFoamTexture;
+SamplerState InFoamSampler;
+uint InFoamSliceIndex;
+
+// Sim center in translated world.
+float2 InCurrentPositionTranslated;
+float InWorldExtent;
+uint InSimResolution;
+
+// Previous frame's sim center, re-expressed in the current frame's translated space.
+float2 InPreviousPositionTranslated;
+float InPreviousWorldExtent;
+
+float InDeltaTime;
+float InFoamFadeRate;
+float2 FoamTexelToTranslatedWorld(uint2 TexelCoord)
+{
+	return InCurrentPositionTranslated + ((float2(TexelCoord) + 0.5f) / float(InSimResolution) - 0.5f) * InWorldExtent;
+}
+
+float2 TranslatedWorldToFoamUV(float2 PosTranslated, float2 CenterPosTranslated, float Extent)
+{
+	float2 LocalPos = PosTranslated - CenterPosTranslated;
+	float2 UV = (LocalPos / Extent) + 0.5;
+	return UV;
+}
+
+[numthreads(THREADGROUP_SIZE, THREADGROUP_SIZE, 1)]
+void MainCS(uint2 ThreadCoords : SV_DispatchThreadID)
+{
+	if (any(ThreadCoords >= InSimResolution))
+	{
+		return;
+	}
+
+	const float2 PosTranslatedXY = FoamTexelToTranslatedWorld(ThreadCoords);
+
+	const float2 PreviousUV = TranslatedWorldToFoamUV(PosTranslatedXY, InPreviousPositionTranslated, InPreviousWorldExtent);
+	float PreviousFoam = 0.0;
+
+	if (all(PreviousUV >= 0.0) && all(PreviousUV <= 1.0))
+	{
+		PreviousFoam = InPreviousFoamTexture.SampleLevel(InFoamSampler, float3(PreviousUV, InFoamSliceIndex), 0);
+	}
+
+	const float FadedFoam = max(0.0, PreviousFoam - InFoamFadeRate * InDeltaTime);
+
+	OutFoamTexture[uint3(ThreadCoords, InFoamSliceIndex)] = saturate(FadedFoam);
+}

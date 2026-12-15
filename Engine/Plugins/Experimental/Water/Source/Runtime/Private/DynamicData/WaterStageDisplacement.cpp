@@ -10,18 +10,25 @@
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
 #include "RHI.h"
+#include "WaterBodyManager.h"
 #include "WaterCommon.h"
+#include "WaterInputsSubsystem.h"
+#include "WaterMeshComponent.h"
 #include "WaterModule.h"
 #include "WaterSceneExtension.h"
 #include "RenderingThread.h"
 #include "WaterViewDataDefinitions.h"
+#include "WaterZoneActor.h"
 #include "DynamicData/WaterDataAtlas.h"
 #include "DynamicData/WaterInputsProxy.h"
+#include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 #include "Inputs/WaterInputProxy.h"
 #include "Inputs/WaterInputTileCull.h"
+#include "Math/Box2D.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/RealtimeGPUProfiler.h"
+#include "UObject/SoftObjectPath.h"
 
 // Log every CPU input cull: each input's visible/culled verdict and why (view frustum / request position /
 // beyond MaxDistance), plus the cull parameters. Logs every frame while enabled.
@@ -223,48 +230,29 @@ FBox FWaterStageDisplacement::FInputList::GetBounds() const
 
 void FWaterStageDisplacement::FInputList::Initialize(TConstArrayView<const FWaterInputProxy*> InInputs)
 {
-	// An input only ever affects one zone; inputs without one are neither culled nor generated.
+	FWaterZoneCullBounds BoundsByZone[WATER_MAX_ZONES];
 	Inputs.Reset(InInputs.Num());
 	for (const FWaterInputProxy* Input : InInputs)
 	{
-		if ((Input->GetZoneIndex() >= 0 && Input->GetZoneIndex() < WATER_MAX_ZONES))
+		const int32 ZoneIndex = Input->GetZoneIndex();
+		if (WaterAtlasLayout::IsAtlasZoneIndex(ZoneIndex))
 		{
 			Inputs.Add(Input);
+			FWaterZoneCullBounds& Zone = BoundsByZone[ZoneIndex];
+			Zone.ZoneIndex = ZoneIndex;
+			Zone.Bounds += Input->GetBoundsAABB();
 		}
 	}
 
-	// Cache each input's effective Z band: its own band unioned with every XY-overlapping input's of the same zone
-	// (other zones' displacements land in other pages and cannot move this input's surface).
-	// TODO: Account for summed additive displacement in input and zone Z bounds; unions can underestimate combined wave heights.
-	EffectiveZBands.SetNum(Inputs.Num());
-	for (int32 InputIndex = 0; InputIndex < Inputs.Num(); ++InputIndex)
-	{
-		FVector2d Band(Inputs[InputIndex]->GetBoundsAABB().Min.Z, Inputs[InputIndex]->GetBoundsAABB().Max.Z);
-		for (int32 OtherIndex = 0; OtherIndex < Inputs.Num(); ++OtherIndex)
-		{
-			if (OtherIndex != InputIndex && WaterStageDisplacement::InputsConflict(*Inputs[InputIndex], *Inputs[OtherIndex]))
-			{
-				Band.X = FMath::Min(Band.X, Inputs[OtherIndex]->GetBoundsAABB().Min.Z);
-				Band.Y = FMath::Max(Band.Y, Inputs[OtherIndex]->GetBoundsAABB().Max.Z);
-			}
-		}
-
-		EffectiveZBands[InputIndex] = Band;
-	}
-
-	// Per-zone XY/Z input bounds for the per-zone page culls.
+	// Page culling expects a compact list in zone index order.
 	ZoneBounds.Reset();
-	for (const FWaterInputProxy* Input : Inputs)
+	for (const FWaterZoneCullBounds& Zone : BoundsByZone)
 	{
-		FWaterZoneCullBounds* Entry = ZoneBounds.FindByPredicate([Input](const FWaterZoneCullBounds& Zone) { return Zone.ZoneIndex == Input->GetZoneIndex(); });
-		if (!Entry)
+		if (Zone.ZoneIndex != INDEX_NONE)
 		{
-			Entry = &ZoneBounds.AddDefaulted_GetRef();
-			Entry->ZoneIndex = Input->GetZoneIndex();
+			ZoneBounds.Add(Zone);
 		}
-		Entry->Bounds += Input->GetBoundsAABB();
 	}
-	ZoneBounds.Sort([](const FWaterZoneCullBounds& A, const FWaterZoneCullBounds& B) { return A.ZoneIndex < B.ZoneIndex; });
 }
 
 // Descs for the two data atlas instances. The atlas classes are data-agnostic; these supply the naming,
@@ -330,6 +318,13 @@ void FWaterStageDisplacement::UpdateViewData_RenderThread(const FWaterDisplaceme
 		return;
 	}
 
+	// Keep the current atlas allocation until the mesh provides valid sizing.
+	const FWaterDisplacementZoneSettings& Zones = ViewData.ZoneSettings;
+	if (Zones.GeometryQuadEdgeLength <= 0.0f || Zones.LOD0Distance <= 0.0f || Zones.GeometryMaxLOD < 0)
+	{
+		return;
+	}
+
 	if (!DisplacementAtlas)
 	{
 		DisplacementAtlas = MakeUnique<FWaterDataAtlas>(GWaterDisplacementAtlasDesc);
@@ -340,8 +335,8 @@ void FWaterStageDisplacement::UpdateViewData_RenderThread(const FWaterDisplaceme
 		}
 	}
 
-	DisplacementAtlas->UpdateForViews_RenderThread(ViewData.ViewParams, ViewData.GeometryQuadEdgeLength, ViewData.LOD0Distance, ViewData.GeometryMaxLOD, ViewData.MaxStackedZones, ViewData.DebugWorld);
-	NormalsAtlas->UpdateForViews_RenderThread(ViewData.ViewParams, ViewData.GeometryQuadEdgeLength, ViewData.LOD0Distance, ViewData.GeometryMaxLOD, ViewData.MaxStackedZones, ViewData.DebugWorld);
+	DisplacementAtlas->UpdateForViews_RenderThread(ViewData.ViewParams, Zones.GeometryQuadEdgeLength, Zones.LOD0Distance, Zones.GeometryMaxLOD, Zones.MaxStackedZones, ViewData.DebugWorld);
+	NormalsAtlas->UpdateForViews_RenderThread(ViewData.ViewParams, Zones.GeometryQuadEdgeLength, Zones.LOD0Distance, Zones.GeometryMaxLOD, Zones.MaxStackedZones, ViewData.DebugWorld);
 }
 
 void FWaterStageDisplacement::RegisterPageRequestor_RenderThread(IWaterDataAtlasPageRequestor* Requestor)
@@ -956,6 +951,13 @@ void FWaterStageDisplacement::FFrame::CullInputs(const FInputList& InputList, co
 		ObserverPositions.Add(View.ObserverPosition);
 	}
 
+	// Other inputs can move the surface vertically. Use the zone's page culling height range while retaining each input's XY footprint.
+	FVector2d ZoneZBands[WATER_MAX_ZONES];
+	for (const FWaterZoneCullBounds& Zone : InputList.GetZoneBounds())
+	{
+		ZoneZBands[Zone.ZoneIndex] = FVector2d(Zone.Bounds.Min.Z, Zone.Bounds.Max.Z);
+	}
+
 	// Matches the horizontal displacement expansion in the GPU shape page cull: displaced geometry can
 	// be pulled horizontally into view from just outside a footprint. The tighter normals page cull needs
 	// no extra margin here - a normals page only exists where a resident shape page was sampled, so this
@@ -983,7 +985,6 @@ void FWaterStageDisplacement::FFrame::CullInputs(const FInputList& InputList, co
 		const int32 InputZoneIndex = Inputs[InputIndex]->GetZoneIndex();
 		const FVector2d BoundsMin(Bounds.Min.X - HorizontalDisplacementMargin, Bounds.Min.Y - HorizontalDisplacementMargin);
 		const FVector2d BoundsMax(Bounds.Max.X + HorizontalDisplacementMargin, Bounds.Max.Y + HorizontalDisplacementMargin);
-		const FVector2d ZBand = InputList.EffectiveZBands.IsValidIndex(InputIndex) ? InputList.EffectiveZBands[InputIndex] : FVector2d(Bounds.Min.Z, Bounds.Max.Z);
 
 		bool bVisible = !bViewCull;
 #if WATER_CULLING_LOG
@@ -993,6 +994,7 @@ void FWaterStageDisplacement::FFrame::CullInputs(const FInputList& InputList, co
 
 		if (bViewCull)
 		{
+			const FVector2d ZBand = ZoneZBands[InputZoneIndex];
 			for (int32 ViewIndex = 0; ViewIndex < InCullData.Views.Num(); ++ViewIndex)
 			{
 				const FWaterInputsCullData::FView& View = InCullData.Views[ViewIndex];
@@ -1012,6 +1014,7 @@ void FWaterStageDisplacement::FFrame::CullInputs(const FInputList& InputList, co
 
 				const FVector Center(0.5 * (ClippedMin.X + ClippedMax.X), 0.5 * (ClippedMin.Y + ClippedMax.Y), 0.5 * (ZBand.X + ZBand.Y));
 				const FVector Extent(0.5 * (ClippedMax.X - ClippedMin.X), 0.5 * (ClippedMax.Y - ClippedMin.Y), 0.5 * (ZBand.Y - ZBand.X));
+
 				if (View.Frustum.IntersectBox(Center, Extent))
 				{
 					bVisible = true;
@@ -1092,6 +1095,7 @@ void FWaterStageDisplacement::AssignOverlapBatches(TConstArrayView<const FWaterI
 
 	int32 CurrentBatch = 0;
 	int32 CurrentBatchFirstInput = 0;
+
 	for (int32 InputIndex = 0; InputIndex < InInputs.Num(); ++InputIndex)
 	{
 		for (int32 MemberIndex = CurrentBatchFirstInput; MemberIndex < InputIndex; ++MemberIndex)
@@ -1122,4 +1126,140 @@ TRDGUniformBufferRef<FWaterInputUniformParameters> FWaterInputProxy::CreateWater
 	}
 
 	return InGraphBuilder.CreateUniformBuffer(Parameters);
+}
+
+/** Each zone needs its own page for the same XY tile. Even a small overlap can increase capacity for the whole atlas. */
+static int32 ComputeMaxStackedZones(TConstArrayView<FBox2D> Bounds)
+{
+	// Each overlap starts at a pair of lower edges. Half-open bounds exclude zones that only touch.
+	int32 MaxStacked = 0;
+	for (const FBox2D& X : Bounds)
+	{
+		for (const FBox2D& Y : Bounds)
+		{
+			const FVector2D Corner(X.Min.X, Y.Min.Y);
+			int32 Depth = 0;
+			for (const FBox2D& Zone : Bounds)
+			{
+				if (Corner.X >= Zone.Min.X && Corner.X < Zone.Max.X && Corner.Y >= Zone.Min.Y && Corner.Y < Zone.Max.Y)
+				{
+					++Depth;
+				}
+			}
+
+			MaxStacked = FMath::Max(MaxStacked, Depth);
+		}
+	}
+
+	return MaxStacked;
+}
+
+/** Zone notifications can arrive in batches while a level streams. Recompute once when the atlas next needs the count. */
+struct FWaterStageDisplacement::FZoneOverlapCache
+{
+	void OnWaterZonesChanged(bool, const FSoftObjectPath&) { MaxStackedZones = INDEX_NONE; }
+
+	/** Zero is a valid result for an empty world. */
+	int32 MaxStackedZones = INDEX_NONE;
+};
+
+FWaterDisplacementZoneSettings FWaterStageDisplacement::GetZoneSettings_GameThread(UWorld* World)
+{
+	check(IsInGameThread());
+
+	if (!ZoneOverlapCache)
+	{
+		if (UWaterInputsSubsystem* Inputs = UWorld::GetSubsystem<UWaterInputsSubsystem>(World))
+		{
+			ZoneOverlapCache = MakeShared<FZoneOverlapCache, ESPMode::ThreadSafe>();
+			Inputs->OnWaterZonesChanged.AddSP(ZoneOverlapCache.ToSharedRef(), &FZoneOverlapCache::OnWaterZonesChanged);
+		}
+	}
+
+	// Mesh detail can change independently of the zone bounds, for example when scalability changes.
+	FWaterDisplacementZoneSettings Settings;
+	const bool bUpdateOverlap = !ZoneOverlapCache || ZoneOverlapCache->MaxStackedZones == INDEX_NONE;
+	TArray<FBox2D, TInlineAllocator<WATER_MAX_ZONES>> Bounds;
+	int32 NumZones = 0;
+	int32 NumZonesWithMesh = 0;
+
+	FWaterBodyManager::ForEachWaterZone(World, [&Settings, &Bounds, bUpdateOverlap, &NumZones, &NumZonesWithMesh](AWaterZone* WaterZone)
+	{
+		if (!WaterAtlasLayout::IsAtlasZoneIndex(WaterZone->GetWaterZoneIndex()))
+		{
+			return true;
+		}
+
+		++NumZones;
+
+		if (bUpdateOverlap)
+		{
+			const FBox2D ZoneBounds = WaterZone->GetZoneBounds2D();
+			if (ZoneBounds.bIsValid)
+			{
+				Bounds.Add(ZoneBounds);
+			}
+		}
+
+		// Take all three LOD settings from the finest mesh so the atlas follows that mesh's detail transitions.
+		if (const UWaterMeshComponent* WaterMesh = WaterZone->GetWaterMeshComponent())
+		{
+			++NumZonesWithMesh;
+			const float EdgeLength = WaterMesh->GetLOD0QuadEdgeLength();
+
+			if (EdgeLength > 0.0f && (Settings.GeometryQuadEdgeLength == 0.0f || EdgeLength < Settings.GeometryQuadEdgeLength))
+			{
+				Settings.GeometryQuadEdgeLength = EdgeLength;
+				Settings.LOD0Distance = WaterMesh->GetLOD0Distance();
+				// The mesh caps its vertical LOD at the last level of its quadtree.
+				Settings.GeometryMaxLOD = WaterMesh->GetWaterQuadTreeBuilder().GetTreeDepth() - 1;
+			}
+		}
+
+		return true;
+	});
+
+	Settings.MaxStackedZones = bUpdateOverlap ? ComputeMaxStackedZones(Bounds) : ZoneOverlapCache->MaxStackedZones;
+
+	if (bUpdateOverlap && ZoneOverlapCache)
+	{
+		ZoneOverlapCache->MaxStackedZones = Settings.MaxStackedZones;
+	}
+
+#if !NO_LOGGING
+	// A zero edge length is expected until the first registered zone has built its mesh.
+	static float LastLoggedQuadEdgeLength = -1.0f;
+	if (Settings.GeometryQuadEdgeLength != LastLoggedQuadEdgeLength)
+	{
+		UE_LOGF(LogWater, VeryVerbose, "Water geometry densest (LOD0) non-diagonal quad edge length = %.2f cm (LOD0 geometry used out to %.1f cm; %d supported water zones, %d with a water mesh). Atlas min shape texel size follows this unless r.Water.Atlas.Displacement.OverrideMinTexelSize is set.",
+			Settings.GeometryQuadEdgeLength, Settings.LOD0Distance, NumZones, NumZonesWithMesh);
+		LastLoggedQuadEdgeLength = Settings.GeometryQuadEdgeLength;
+	}
+#endif
+
+	return Settings;
+}
+
+void FWaterStageDisplacement::Update_GameThread(const FWaterStageUpdateContext& Context)
+{
+	check(IsInGameThread());
+
+	FWaterDisplacementViewData ViewData;
+	ViewData.bEnabled = WaterAtlasLayout::IsAtlasEnabled() && !Context.ViewParams.IsEmpty();
+
+	if (ViewData.bEnabled)
+	{
+		ViewData.DebugWorld = Context.World;
+		ViewData.ViewParams = Context.ViewParams;
+		ViewData.ZoneSettings = GetZoneSettings_GameThread(Context.World);
+	}
+
+	// Disabled updates must still reach the render thread so it can release the previous family's atlases.
+	ENQUEUE_RENDER_COMMAND(UpdateWaterDisplacementViewData)([SceneInterface = Context.Scene, ViewData = MoveTemp(ViewData)](FRHICommandListImmediate&)
+	{
+		if (FWaterStageDisplacement* Stage = FWaterStageDisplacement::Get(SceneInterface))
+		{
+			Stage->UpdateViewData_RenderThread(ViewData);
+		}
+	});
 }

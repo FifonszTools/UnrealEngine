@@ -1,0 +1,49 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+// Adds ripple simulation heights to the displacement atlas as vertical displacement, fading out at the simulation boundary.
+
+#include "../DynamicData/WaterPageHashTable.ush"
+
+#include "/Engine/Private/Common.ush"
+
+Buffer<uint> InPageIndicesPerInput;
+Buffer<uint> InSlotToAtlasPage;
+uint InPageListIndex;
+uint InPageListStride;
+StructuredBuffer<uint4> InHashTablePayload;
+float InPageExtentLOD0;
+uint InPageResTotal;
+
+#include "WaterInputCommon.ush"
+
+Texture2DArray<float2> HeightfieldTexture;
+SamplerState HeightfieldSampler;
+// This input owns one view's simulation: xy = translated center, z = world extent, w = texture slice.
+float4 Domain;
+float SimResolution;
+
+float SampleHeight(float2 Position)
+{
+	const float2 UV = (Position - Domain.xy) / Domain.z + 0.5f;
+	const float Edge = min(min(UV.x, UV.y), min(1.0f - UV.x, 1.0f - UV.y));
+	return HeightfieldTexture.SampleLevel(HeightfieldSampler, float3(UV, Domain.w), 0).x * smoothstep(0.0f, 0.05f, Edge);
+}
+
+[numthreads(WATER_ATLAS_THREADS_PER_GROUP, 1, 1)]
+void MainCS(const uint2 GroupID : SV_GroupID, const uint GroupThreadID : SV_GroupThreadID)
+{
+	const FWaterInputData InputData = WaterResolveInputData(GroupID, GroupThreadID);
+	if (!InputData.bValid)
+	{
+		return;
+	}
+
+	const float2 Position = InputData.PosViewRelativeXY;
+	if (any(abs(Position - Domain.xy) >= Domain.z * 0.5f))
+	{
+		return;
+	}
+
+	StoreWaterDisplacement(InputData.OutputCoords, LoadWaterDisplacement(InputData.OutputCoords) + float4(0, 0, SampleHeight(Position), 0));
+}

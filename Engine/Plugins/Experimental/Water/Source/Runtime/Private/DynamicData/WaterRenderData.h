@@ -7,12 +7,16 @@
 #include "Containers/StaticArray.h"
 #include "ConvexVolume.h"
 #include "CoreMinimal.h"
+#include "Math/Box.h"
+#include "Math/Interval.h"
 #include "PixelFormat.h"
 #include "RenderGraphFwd.h"
 #include "RHI.h"
 #include "ShaderParameterMacros.h"
 #include "Templates/SharedPointer.h"
+#include "UObject/ObjectKey.h"
 #include "WaterViewDataDefinitions.h"
+
 
 enum class EWaterPageKind : uint32
 {
@@ -23,6 +27,8 @@ enum class EWaterPageKind : uint32
 // Atlas layout constants; the shared C++/shader ones live in WaterViewDataDefinitions.h.
 namespace WaterAtlasLayout
 {
+	inline bool IsAtlasZoneIndex(int32 ZoneIndex) { return ZoneIndex >= 0 && ZoneIndex < WATER_MAX_ZONES; }
+
 	static constexpr EPixelFormat DisplacementAtlasFormat = PF_FloatRGBA;
 	static constexpr EPixelFormat NormalsAtlasFormat = PF_A2B10G10R10;
 	static constexpr EPixelFormat NormalsDisplacementFormat = PF_R32G32_UINT;
@@ -32,6 +38,8 @@ namespace WaterAtlasLayout
 
 	// MaxLODCount must cover the shape rings for FarDistance plus the normals ladder offset below them.
 	static constexpr uint32 MaxLODCount = 15;
+	static constexpr uint32 NumPagesLOD0 = WATER_SHAPE_PAGES_PER_RING_SIDE * WATER_SHAPE_PAGES_PER_RING_SIDE;
+	static constexpr uint32 NumPagesLOD1 = 3u * NumPagesLOD0 / 4u;
 	// Provisional capacity heuristic; revisit during atlas sizing validation.
 	static constexpr float  AllocateProportion = 0.8f;
 
@@ -48,6 +56,16 @@ namespace WaterAtlasLayout
 	// Height-derived LOD0 page extent. Steps in powers of two on the geometry LOD ladder: texel size = quad edge * 2^k while height is within LOD0Distance * 2^k,
 	// capped at the geometry's coarsest LOD (GeometryMaxLOD; -1 = not yet reported).
 	float GetShapePageExtentLOD0(double ObserverZ, double WaterZ, uint32 PageResTotal, float MinShapeTexelSize, float LOD0Distance, int32 GeometryMaxLOD);
+
+	// Blend factor (0..1) towards the next GetShapePageExtentLOD0 ladder step for the current viewer height.
+	// Mirrors the geometry's HeightLODFactor so shading normals can transition smoothly when the extent doubles.
+	float GetShapeHeightLODAlpha(double ObserverZ, double WaterZ, uint32 PageResTotal, float MinShapeTexelSize, float LOD0Distance, int32 GeometryMaxLOD);
+
+	// Screen-density texel-size target at the viewer's height above water.
+	float GetNormalsTargetTexelSize(double ObserverZ, double WaterZ, float ScreenWidth, float TanHalfFovH, float InNormalsPixelsPerTexel);
+
+	// Far viewing distance used to determine active LOD count (r.Water.Atlas.FarDistance).
+	float GetFarDistance();
 
 	// Number of active shape LODs needed to cover FarDistance with the given PageExtentLOD0, clamped to MaxLODs.
 	uint32 ComputeNumActiveShapeLODs(float PageExtentLOD0, float FarDistance, uint32 MaxNumLODs);
@@ -295,29 +313,54 @@ struct FWaterDataAtlasPrevFrameData
 // Static water info of one zone. Slices are per-view windows within this zone.
 struct FWaterZoneStaticInfo
 {
+	// Actor identity distinguishes a replacement zone reusing the same index for temporal simulations.
+	FObjectKey ZoneObjectKey;
+	// Zone footprint at the water bodies' surface heights, available before the water info texture is ready.
+	FBox SurfaceBounds = FBox(ForceInit);
 	FTextureRHIRef TextureArray = nullptr;
 	// Per-slice XY coverage window (MinX, MinY, MaxX, MaxY) in world space; with local-only tessellation each slice is a sliding window around its view.
 	FVector4d SliceAABBs[WATER_INFO_MAX_SLICES] = { FVector4d(0, 0, 0, 0), FVector4d(0, 0, 0, 0), FVector4d(0, 0, 0, 0), FVector4d(0, 0, 0, 0) };
 	int32 NumSlices = 0;
 	FVector2f HeightExtents = FVector2f::ZeroVector;
+	// World-space Z (cm) at normalized ground height 0 in the water info texture; height 1 maps to HeightExtents.Y.
+	float GroundZMin = 0;
+
+	// False while the zone's info texture is not ready (streaming in, async compile). Inputs of such a zone still generate,
+	// without depth attenuation; the zone gets no normals pages until its info is ready.
+	bool IsReady() const { return TextureArray.IsValid(); }
 };
 
 // Frame-global static info, independent of zones.
 struct FWaterGlobalStaticInfo
 {
 	float Time = 0.0f;
+	float MaxWaveHeight = 0.0f;
 };
 
-// Static water info supplied by the caller for this generation. No zone lookup or publication is performed here.
+// Game-thread snapshot of the registered zones, including zones with a pending texture update.
+struct FWaterZoneStaticInfoUpdate
+{
+	struct FEntry
+	{
+		int32 ZoneIndex = INDEX_NONE;
+		FWaterZoneStaticInfo Info;
+	};
+
+	TArray<FEntry> Entries;
+};
+
 struct FWaterStaticInfoData
 {
 	FWaterGlobalStaticInfo Global;
-
-	/** Indexed by zone index; absent or unavailable zones have no texture. */
 	TArray<FWaterZoneStaticInfo, TInlineAllocator<4>> Zones;
 
-	/** Returns an empty entry for invalid or unknown zone indices. */
+	void UpdateZones(const FWaterZoneStaticInfoUpdate& Update);
+
+	// Returns a shared empty entry for unknown indices.
 	WATER_API const FWaterZoneStaticInfo& GetZone(int32 InZoneIndex) const;
+
+	// Returns an invalid interval if neither the water info texture nor the water bodies provide surface heights.
+	FFloatInterval GetZoneSurfaceZRange(int32 InZoneIndex) const;
 };
 
 /** Per-frame CPU data for culling water inputs before generation. */

@@ -11,6 +11,7 @@
 #include "Containers/Set.h"
 #include "Inputs/WaterInputRegistration.h"
 #include "Math/Box.h"
+#include "Misc/Optional.h"
 #include "Stats/Stats.h"
 #include "Templates/UniquePtr.h"
 #include "Subsystems/WorldSubsystem.h"
@@ -23,6 +24,7 @@
 
 class FWaterInputProxy;
 class UWaterInputComponent;
+class UWaterInputWavesComponent;
 struct FResourceSizeEx;
 
 DECLARE_MULTICAST_DELEGATE_TwoParams(FWaterInputZonesChanged, bool /* bReassign */, const FSoftObjectPath& /* DeletedZone */);
@@ -38,6 +40,9 @@ public:
 	/** Shared Details-panel condition for properties used only by the water atlas. */
 	UFUNCTION()
 	static bool IsWaterAtlasEnabled();
+
+	/** Queue the input's proxy for recreation and defer reading the edited wave height until the next query. */
+	void NotifyWaveSourceChanged(const UWaterInputWavesComponent* Input);
 #endif
 
 	// Begin UObject interface
@@ -63,13 +68,15 @@ public:
 	WATER_API void UnregisterAllWaterInputs();
 
 	/** Mark all registered inputs for proxy recreation on the next enabled publication update. Game thread only. */
-	void DirtyRenderState() { check(IsInGameThread()); bAllInputsDirty = true; }
+	void DirtyRenderState() { check(IsInGameThread()); bAllInputsDirty = true; MaxStandaloneWaveHeight.Reset(); }
 
 	/** Mark a registered input for proxy recreation; unregistered objects are ignored. Game thread only. */
 	WATER_API void DirtyRenderState(const UObject* Input);
 
-	/** Availability only dirties publication; authored zone edits also request assignment updates after the edit completes. */
+	/** Refresh input proxies and notify listeners. Authored zone edits can also request reassignment after the edit completes. */
 	void NotifyWaterZoneChanged(bool bReassign, const FSoftObjectPath& DeletedZone = {});
+
+	/** Broadcast on the game thread when a zone registers, unregisters, moves or changes its bounds or priority. */
 	FWaterInputZonesChanged OnWaterZonesChanged;
 
 	/** Delay ownership updates until actor registration or the current authoring edit has finished. */
@@ -81,6 +88,9 @@ public:
 
 	/** Inputs last observed as ready. Borrow on the game thread until membership changes; recheck readiness before creating proxies. */
 	TConstArrayView<TObjectPtr<const UObject>> GetInputs() const { check(IsInGameThread()); return Inputs; }
+
+	/** Game thread. Maximum weighted height in cm from registered UWaterInputWavesComponent instances, including those awaiting resources. */
+	float GetMaxStandaloneWaveHeight();
 
 private:
 	friend class FWaterGameThreadInputRegistrationTest;
@@ -96,6 +106,9 @@ private:
 	/** Remove the input only if the supplied registration is still current. */
 	void UnregisterWaterInput(FObjectKey InputKey, uint64 RegistrationId);
 
+	/** Update an initialized maximum from one input. If the largest contribution shrinks, the next query must scan all inputs. */
+	void UpdateMaxWaveHeight(FObjectKey InputKey, const UObject* Input);
+
 	/** Transfer a proxy to the render thread, or queue removal for null. Unpublished IDs need no removal command. */
 	void QueueInputProxyUpdate(uint64 RegistrationId, TUniquePtr<FWaterInputProxy> Proxy);
 
@@ -103,6 +116,12 @@ private:
 
 	/** Current registration ID for each input, used to reject stale handles. */
 	TMap<FObjectKey, uint64> RegistrationIds;
+
+	/** Unset when the next query needs to scan the registered inputs. */
+	TOptional<float> MaxStandaloneWaveHeight;
+
+	/** Identifies the input that supplied the cached maximum so we can invalidate it if its height decreases or it unregisters. */
+	FObjectKey MaxWaveInput;
 
 	/** Never reset when clearing membership, so outstanding handles cannot alias later registrations. */
 	uint64 NextRegistrationId = 1;

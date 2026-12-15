@@ -17,9 +17,15 @@
 #include "ShaderCompilerCore.h"
 #include "RHIGPUReadback.h"
 #include "WaterGeneration.h"
+#include "Sim/WaterHeightfieldSimulation.h"
+#include "Sim/WaterFoamSimulation.h"
+#include "DynamicData/WaterRenderTargetInputs.h"
+#include "RHICommandList.h"
+#include "CoreGlobals.h"
 #include "WaterBodyCustomActor.h"
 #include "WaterBodyCustomComponent.h"
 #include "WaterBodyLakeActor.h"
+#include "WaterBodyManager.h"
 #include "WaterBodyOceanActor.h"
 #include "WaterBodyOceanComponent.h"
 #include "WaterBodyRiverActor.h"
@@ -39,6 +45,8 @@
 #include "Containers/Array.h"
 #include "DynamicData/WaterInputsProxy.h"
 #include "DynamicData/WaterInputWavesProxy.h"
+#include "DynamicData/WaterRenderData.h"
+#include "DynamicData/WaterStageDisplacement.h"
 #include "DynamicMesh/DynamicMesh3.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
@@ -53,14 +61,19 @@
 #include "Inputs/WaterOccupancyMask.h"
 #include "Materials/Material.h"
 #include "Math/Float16Color.h"
+#include "Math/Interval.h"
 #include "Math/Rotator.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/CoreDelegates.h"
 #include "Misc/ScopeExit.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 #include "Sim/WaterFixedStepClock.h"
 #include "Tests/EnsureScope.h"
 #include "Tests/WaterGenerationTestTypes.h"
 #include "UObject/GarbageCollection.h"
+#include "UObject/ObjectKey.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Utils/WaterMipGeneration.h"
 
@@ -1774,6 +1787,67 @@ bool FWaterGenerationContextTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterViewSnapshotTest, "Water.Generation.ViewSnapshot", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWaterViewSnapshotTest::RunTest(const FString& Parameters)
+{
+	auto MakeSnapshot = [](uint64 FrameCounter, uint32 ViewKey, double WaterLevelZ, int32 ZoneIndex = INDEX_NONE)
+	{
+		FWaterViewSnapshot Snapshot;
+		Snapshot.FrameCounter = FrameCounter;
+		Snapshot.ViewKeys.Add(ViewKey);
+		FWaterAtlasViewParams& Params = Snapshot.ViewParams.AddDefaulted_GetRef();
+		Params.WaterLevelZAtView = WaterLevelZ;
+		Params.ZoneIndex = ZoneIndex;
+		return Snapshot;
+	};
+
+	FWaterViewSnapshot Snapshot;
+	Snapshot.Merge(MakeSnapshot(10, 42, 100.0));
+	Snapshot.Merge(MakeSnapshot(10, 84, 200.0, 2));
+	TestEqual(TEXT("Both families remain available before either renders"), Snapshot.ViewKeys.Num(), 2);
+	if (Snapshot.ViewKeys.Num() != 2 || Snapshot.ViewParams.Num() != 2)
+	{
+		return false;
+	}
+
+	TestEqual(TEXT("First family's view key is retained"), Snapshot.ViewKeys[0], 42u);
+	TestEqual(TEXT("Second family's view key is retained"), Snapshot.ViewKeys[1], 84u);
+	TestEqual(TEXT("First family keeps its own water parameters"), Snapshot.ViewParams[0].WaterLevelZAtView, 100.0);
+	TestEqual(TEXT("Second family keeps its own water parameters"), Snapshot.ViewParams[1].WaterLevelZAtView, 200.0);
+	TestEqual(TEXT("An unassigned view has no simulation zone"), Snapshot.ViewParams[0].ZoneIndex, INDEX_NONE);
+
+	Snapshot.Merge(MakeSnapshot(10, 42, 300.0, 3));
+	TestEqual(TEXT("Repeated views do not grow the snapshot"), Snapshot.ViewKeys.Num(), 2);
+	if (Snapshot.ViewKeys.Num() != 2 || Snapshot.ViewParams.Num() != 2)
+	{
+		return false;
+	}
+
+	TestEqual(TEXT("Repeated views refresh their parameters"), Snapshot.ViewParams[0].WaterLevelZAtView, 300.0);
+	TestEqual(TEXT("Refreshing one view preserves the other family"), Snapshot.ViewParams[1].WaterLevelZAtView, 200.0);
+
+	TestEqual(TEXT("A refreshed view uses its new zone"), Snapshot.ViewParams[0].ZoneIndex, 3);
+	TestEqual(TEXT("The other view retains its own zone"), Snapshot.ViewParams[1].ZoneIndex, 2);
+
+	Snapshot.Merge(MakeSnapshot(11, 126, 400.0));
+	TestEqual(TEXT("Next frame discards previous families"), Snapshot.ViewKeys.Num(), 1);
+	TestFalse(TEXT("Previous first family has expired"), Snapshot.ViewKeys.Contains(42));
+	TestFalse(TEXT("Previous second family has expired"), Snapshot.ViewKeys.Contains(84));
+	TestTrue(TEXT("Current family remains available"), Snapshot.ViewKeys.Contains(126));
+	TestEqual(TEXT("Snapshot records the current frame"), Snapshot.FrameCounter, uint64(11));
+
+	FWaterViewSnapshot Disabled;
+	Disabled.FrameCounter = 11;
+	Snapshot.Merge(MoveTemp(Disabled));
+	TestTrue(TEXT("Disabling clears all view keys in the same frame"), Snapshot.ViewKeys.IsEmpty());
+	TestTrue(TEXT("Disabling clears all view parameters in the same frame"), Snapshot.ViewParams.IsEmpty());
+	Snapshot.Merge(MakeSnapshot(11, 42, 500.0));
+	TestEqual(TEXT("Re-enabling in the same frame starts fresh"), Snapshot.ViewKeys.Num(), 1);
+	TestTrue(TEXT("Re-enabling restores the current view"), Snapshot.ViewKeys.Contains(42));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterFixedStepClockTest, "Water.Generation.FixedStepClock", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FWaterFixedStepClockTest::RunTest(const FString& Parameters)
@@ -1795,6 +1869,26 @@ bool FWaterFixedStepClockTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("A rounded step boundary advances three times"), Clock.Accumulate(6, 0.049999999999999996, StepTime, 3), 3);
 	TestEqual(TEXT("Subtraction round-off cannot produce negative steps"), Clock.Accumulate(7, 0.0, StepTime, 3), 0);
 	TestEqual(TEXT("Subtraction round-off cannot create an extra step"), Clock.Accumulate(8, 1e-17, StepTime, 3), 0);
+
+	FWaterFixedStepClock WaterClock;
+	constexpr double WaterStepTime = 0.125;
+	TestEqual(TEXT("First water timestamp establishes a baseline"), WaterClock.AccumulateTime(1, 10.0, WaterStepTime, 2), 0);
+	TestEqual(TEXT("Unchanged water time schedules no steps"), WaterClock.AccumulateTime(2, 10.0, WaterStepTime, 2), 0);
+	TestEqual(TEXT("Advancing water time retains a partial step"), WaterClock.AccumulateTime(3, 10.0625, WaterStepTime, 2), 0);
+	TestEqual(TEXT("Pausing retains the partial step without advancing"), WaterClock.AccumulateTime(4, 10.0625, WaterStepTime, 2), 0);
+	TestEqual(TEXT("Resuming completes the partial step"), WaterClock.AccumulateTime(5, 10.125, WaterStepTime, 2), 1);
+	TestEqual(TEXT("Another family cannot consume more time in the same frame"), WaterClock.AccumulateTime(5, 10.25, WaterStepTime, 2), 0);
+	TestEqual(TEXT("A duplicate family does not change the time baseline"), WaterClock.AccumulateTime(6, 10.25, WaterStepTime, 2), 1);
+	TestEqual(TEXT("Forward time jumps respect the catch-up limit"), WaterClock.AccumulateTime(7, 11.3125, WaterStepTime, 2), 2);
+	TestEqual(TEXT("Pausing after a jump does not replay discarded steps"), WaterClock.AccumulateTime(8, 11.3125, WaterStepTime, 2), 0);
+	TestEqual(TEXT("Backward time jumps schedule no steps"), WaterClock.AccumulateTime(9, 5.0, WaterStepTime, 2), 0);
+	TestEqual(TEXT("Backward jumps discard the previous fractional remainder"), WaterClock.AccumulateTime(10, 5.0625, WaterStepTime, 2), 0);
+	TestEqual(TEXT("Time advances normally after a backward jump"), WaterClock.AccumulateTime(11, 5.125, WaterStepTime, 2), 1);
+	WaterClock.Reset();
+	TestEqual(TEXT("Reset cannot advance time twice in one frame"), WaterClock.AccumulateTime(11, 20.0, WaterStepTime, 2), 0);
+	TestEqual(TEXT("The frame after a same-frame reset counts time from the reset"), WaterClock.AccumulateTime(12, 20.125, WaterStepTime, 2), 1);
+	TestEqual(TEXT("A reset clock stays paused at a fixed timestamp"), WaterClock.AccumulateTime(13, 20.125, WaterStepTime, 2), 0);
+	TestEqual(TEXT("A reset clock resumes when water time advances"), WaterClock.AccumulateTime(14, 20.25, WaterStepTime, 2), 1);
 	return true;
 }
 
@@ -1803,6 +1897,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterWavesComponentTest, "Water.Generation.Wav
 bool FWaterWavesComponentTest::RunTest(const FString& Parameters)
 {
 	using namespace WaterGenerationTests;
+	if (GEngine == nullptr)
+	{
+		AddError(TEXT("The test world requires an engine context."));
+		return false;
+	}
+
 	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
 	if (World == nullptr)
 	{
@@ -1810,7 +1910,9 @@ bool FWaterWavesComponentTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	ON_SCOPE_EXIT { World->DestroyWorld(false); FlushRenderingCommands(); };
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); FlushRenderingCommands(); };
+
 	UWaterInputsSubsystem* Subsystem = World->GetSubsystem<UWaterInputsSubsystem>();
 	if (Subsystem == nullptr)
 	{
@@ -1876,7 +1978,7 @@ bool FWaterWavesComponentTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Wave height bounds are independent of actor height"), Proxy->GetBoundsAABB().Min.Z, -50.0);
 	TestEqual(TEXT("Wave height upper bound"), Proxy->GetBoundsAABB().Max.Z, 50.0);
 	const TConstArrayView<FWaterStageTypeId> Stages = Proxy->GetSupportedStages();
-	TestTrue(TEXT("Wave proxies route only to displacement"), Stages.Num() == 1 && Stages[0] == GetWaterStageTypeId<FWaterStageDisplacement>());
+	TestTrue(TEXT("Wave proxies route to displacement and foam"), Stages.Num() == 2 && Stages.Contains(GetWaterStageTypeId<FWaterStageDisplacement>()) && Stages.Contains(GetWaterStageTypeId<FWaterStageFoam>()));
 
 	Component->GetTestDirection().DirectionMode = EWaterWaveDirectionMode::Radial;
 	Component->GetTestDirection().bFlipDirection = true;
@@ -1927,8 +2029,17 @@ bool FWaterWavesComponentTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("A custom body without a mesh uses its fallback surface minimum plus waves"), CustomFallbackBounds.Min.Z, 50.0);
 	TestEqual(TEXT("A custom body without a mesh uses its fallback surface maximum plus waves"), CustomFallbackBounds.Max.Z, 150.0);
 
+	const FWaterBodyManager* Manager = UWaterSubsystem::GetWaterBodyManager(World);
+	if (Manager == nullptr)
+	{
+		AddError(TEXT("Missing water body manager."));
+		return false;
+	}
+
 	const int32 BeforeRegistration = FactoryCalls.Get();
+	TestEqual(TEXT("Unregistered waves do not affect the maximum"), Manager->GetGlobalMaxWaveHeight(), 0.0f);
 	Component->RegisterComponent();
+	TestEqual(TEXT("Registration includes standalone waves before proxy publication"), Manager->GetGlobalMaxWaveHeight(), 50.0f);
 	TestEqual(TEXT("Component registration adds exactly one input"), Subsystem->GetInputs().Num(), 1);
 	TestEqual(TEXT("Registration alone does not publish or render"), FactoryCalls.Get(), BeforeRegistration);
 	Subsystem->Tick(0.0f);
@@ -1952,11 +2063,14 @@ bool FWaterWavesComponentTest::RunTest(const FString& Parameters)
 #endif
 	const int32 BeforeSetters = FactoryCalls.Get();
 	Component->SetWeight(0.25f);
+	TestEqual(TEXT("The maximum follows the component weight"), Manager->GetGlobalMaxWaveHeight(), 12.5f);
 	Subsystem->UpdateRenderState(true);
 	TestEqual(TEXT("Runtime weight setter republishes the input"), FactoryCalls.Get(), BeforeSetters + 1);
 	Component->SetWaterWaves(nullptr);
+	TestEqual(TEXT("Removing the source clears its contribution"), Manager->GetGlobalMaxWaveHeight(), 0.0f);
 	Subsystem->UpdateRenderState(true);
 	Component->SetWaterWaves(Waves);
+	TestEqual(TEXT("Restoring the source restores its weighted height"), Manager->GetGlobalMaxWaveHeight(), 12.5f);
 	Subsystem->UpdateRenderState(true);
 	TestEqual(TEXT("Runtime source setter republishes the input"), FactoryCalls.Get(), BeforeSetters + 2);
 
@@ -2010,7 +2124,97 @@ bool FWaterWavesComponentTest::RunTest(const FString& Parameters)
 	Subsystem->UpdateRenderState(true);
 	TestEqual(TEXT("Removing a water body republishes existing inputs"), FactoryCalls.Get(), BeforeWaterBodyChanges + 3);
 
+	UWaterBodyComponent* CustomComponent = CustomBody->GetWaterBodyComponent();
+	if (CustomComponent == nullptr)
+	{
+		AddError(TEXT("Missing custom water body component."));
+		return false;
+	}
+
+	CustomBody->UnregisterAllComponents();
+	CustomComponent->MaxWaveHeightOffset = 75.0f;
+	CustomBody->RegisterAllComponents();
+	TestEqual(TEXT("Adding a taller body replaces the standalone maximum"), Manager->GetGlobalMaxWaveHeight(), 75.0f);
+	CustomBody->UnregisterAllComponents();
+	TestEqual(TEXT("Removing the tallest body restores the standalone maximum"), Manager->GetGlobalMaxWaveHeight(), 12.5f);
+
+	UWaterInputWavesComponent* Second = NewObject<UWaterInputWavesComponent>(Actor);
+	if (Second == nullptr)
+	{
+		AddError(TEXT("Could not create a second wave input."));
+		return false;
+	}
+
+	Second->SetWaterWaves(Waves);
+	Second->SetWeight(2.0f);
+	Second->RegisterComponent();
+	TestEqual(TEXT("The tallest standalone input wins without summing waves"), Manager->GetGlobalMaxWaveHeight(), 100.0f);
+	Second->SetWeight(0.0f);
+	TestEqual(TEXT("Zero weight exposes the next largest input"), Manager->GetGlobalMaxWaveHeight(), 12.5f);
+	Second->SetWeight(1.0f);
+	TestEqual(TEXT("Increasing the weight updates the cached maximum"), Manager->GetGlobalMaxWaveHeight(), 50.0f);
+#if WITH_EDITOR
+	Waves->SetWeight(0.5f);
+	TestEqual(TEXT("Editing a shared wave source updates both inputs"), Manager->GetGlobalMaxWaveHeight(), 25.0f);
+	Waves->SetWeight(1.0f);
+
+	UGerstnerWaterWaves* Gerstner = NewObject<UGerstnerWaterWaves>(Second);
+	if (Gerstner == nullptr)
+	{
+		AddError(TEXT("Could not create Gerstner waves."));
+		return false;
+	}
+
+	UGerstnerWaterWaveGeneratorSimple* Generator = Cast<UGerstnerWaterWaveGeneratorSimple>(Gerstner->GerstnerWaveGenerator);
+	if (Generator == nullptr)
+	{
+		AddError(TEXT("Expected the default simple Gerstner generator."));
+		return false;
+	}
+
+	Generator->NumWaves = 1;
+	Generator->Randomness = 0.0f;
+	Generator->MaxAmplitude = 50.0f;
+	Gerstner->RecomputeWaves(false);
+	Second->SetWaterWaves(Gerstner);
+	TestEqual(TEXT("The cached maximum includes the generated wave"), Manager->GetGlobalMaxWaveHeight(), 50.0f);
+
+	Generator->MaxAmplitude = 100.0f;
+	Gerstner->PostEditChange();
+	TestEqual(TEXT("The maximum follows the regenerated amplitude after an edit"), Manager->GetGlobalMaxWaveHeight(), 100.0f);
+
+	Generator->MaxAmplitude = 50.0f;
+	Gerstner->PostEditUndo();
+	TestEqual(TEXT("The maximum follows the restored amplitude after undo"), Manager->GetGlobalMaxWaveHeight(), 50.0f);
+#endif
+
+	Second->UnregisterComponent();
+	TestEqual(TEXT("Removing the tallest input restores the remaining height"), Manager->GetGlobalMaxWaveHeight(), 12.5f);
+
+	FSceneInterface* Scene = World->Scene;
+	FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene);
+	if (Scene == nullptr || Extension == nullptr)
+	{
+		AddError(TEXT("Missing water scene extension."));
+		return false;
+	}
+
+	FSceneViewFamilyContext ViewFamily(FSceneViewFamily::ConstructionValues(nullptr, Scene, FEngineShowFlags(ESFIM_Game)));
+	const FWaterStageUpdateContext Update{ World, Scene, ViewFamily, {} };
+	Extension->UpdateStages_GameThread(Update);
+	TSharedRef<float, ESPMode::ThreadSafe> PublishedHeight = MakeShared<float, ESPMode::ThreadSafe>(-1.0f);
+	ENQUEUE_RENDER_COMMAND(ReadWaterMaxWaveHeight)([Scene, PublishedHeight](FRHICommandListImmediate&)
+	{
+		if (const FWaterSceneExtension* RenderExtension = FWaterSceneExtension::Get(Scene))
+		{
+			PublishedHeight.Get() = RenderExtension->GetStaticInfo_RenderThread().Global.MaxWaveHeight;
+		}
+	});
+
 	Component->UnregisterComponent();
+	FlushRenderingCommands();
+	TestEqual(TEXT("The render thread receives the height captured before removal"), PublishedHeight.Get(), 12.5f);
+	TestEqual(TEXT("Removing all waves clears the maximum"), Manager->GetGlobalMaxWaveHeight(), 0.0f);
 	TestTrue(TEXT("Unregistering releases input membership"), Subsystem->GetInputs().IsEmpty());
 #if WITH_EDITOR
 	Component->PostEditUndo();
@@ -2335,7 +2539,6 @@ bool FWaterDisplacementStorageTest::RunTest(const FString& Parameters)
 }
 
 
-
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterGerstnerWavelengthValidationTest, "Water.Generation.GerstnerWavelengthValidation", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FWaterGerstnerWavelengthValidationTest::RunTest(const FString& Parameters)
@@ -2475,7 +2678,10 @@ bool FWaterConcreteInputsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Source weight reaches the generator"), WaveProxy->GetWeight(), 0.25f);
 	TestFalse(TEXT("Waves use additive compositing"), WaveProxy->UsesBlend(GetWaterStageTypeId<FWaterStageDisplacement>()));
 	const TConstArrayView<FWaterStageTypeId> Stages = WaveProxy->GetSupportedStages();
-	TestTrue(TEXT("Gerstner routes only to displacement"), Stages.Num() == 1 && Stages[0] == GetWaterStageTypeId<FWaterStageDisplacement>());
+	TestTrue(TEXT("Gerstner routes to displacement and foam"), Stages.Num() == 2 && Stages.Contains(GetWaterStageTypeId<FWaterStageDisplacement>()) && Stages.Contains(GetWaterStageTypeId<FWaterStageFoam>()));
+	WaveProxy->FoamGenerationStrength = 0.0f;
+	const TConstArrayView<FWaterStageTypeId> NoFoamStages = WaveProxy->GetSupportedStages();
+	TestTrue(TEXT("Disabling foam routes only to displacement"), NoFoamStages.Num() == 1 && NoFoamStages[0] == GetWaterStageTypeId<FWaterStageDisplacement>());
 	Waves->SetWeight(0.0f);
 	TUniquePtr<FWaterInputWavesProxy> DisabledWave(Waves->CreateRenderProxy());
 	TestFalse(TEXT("Zero source weight suppresses generation"), DisabledWave.IsValid());
@@ -3385,5 +3591,771 @@ bool FWaterBodyWaveBoundsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("A missing custom mesh falls back to the body's surface maximum"), FallbackSurfaceZ.Max, CustomComponent->GetConstantSurfaceZ());
 	return true;
 }
+
+#if WITH_EDITOR
+namespace WaterGenerationTests
+{
+	struct FMultiTargetSimulation : FWaterViewSimulation
+	{
+		FWaterPlacedRenderTarget Targets[3];
+		TSharedPtr<int32> Lifetime;
+	};
+
+	class FMultiTargetSimulationStage final : public TWaterViewCentricSimulationStage<FMultiTargetSimulationStage, FMultiTargetSimulation>
+	{
+	public:
+		static const FWaterStageType& StaticType() { static const FWaterStageType Type(TEXT("MultiTargetSimulationTest")); return Type; }
+		static constexpr int32 Order = 0;
+		virtual void Render_RenderThread(FRDGBuilder&, const FWaterGenerationContext&, TConstArrayView<FWaterZoneViewVisibility>) override {}
+
+		using TWaterViewCentricSimulationStage::EndFrame_RenderThread;
+		using TWaterViewCentricSimulationStage::FindOrAddSimulation;
+		using TWaterViewCentricSimulationStage::PruneSimulations;
+		using TWaterViewCentricSimulationStage::ResetSimulations;
+		using TWaterViewCentricSimulationStage::Simulations;
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterSimulationLifetimeTest, "Water.Generation.SimulationLifetime", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWaterSimulationLifetimeTest::RunTest(const FString& Parameters)
+{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	const FObjectKey OriginalZoneKey(NewObject<UWaterGenerationTestInput>());
+	const FObjectKey ReplacementZoneKey(NewObject<UWaterGenerationTestInput>());
+#else
+	// Model reuse of one UObject index without depending on the allocator or forcing garbage collection.
+	auto MakeZoneKey = [](int32 SerialNumber)
+	{
+		TArray<uint8> Bytes;
+		FMemoryWriter Writer(Bytes);
+		int32 ObjectIndex = 10;
+		Writer << ObjectIndex << SerialNumber;
+
+		FObjectKey Key;
+		FMemoryReader Reader(Bytes);
+		Reader << Key;
+		return Key;
+	};
+	const FObjectKey OriginalZoneKey = MakeZoneKey(1);
+	const FObjectKey ReplacementZoneKey = MakeZoneKey(2);
+#endif
+
+	struct FResults
+	{
+		bool bRetainsOtherFamily = false;
+		bool bRetainsExpiryBoundary = false;
+		bool bReleasesExpiredView = false;
+		bool bReleasesReplacedZone = false;
+		bool bReleasesRemovedZone = false;
+		bool bResetsAllViews = false;
+		bool bTracksLastWriter = false;
+		bool bExpiresWithoutViews = false;
+	};
+	TSharedRef<FResults, ESPMode::ThreadSafe> Results = MakeShared<FResults, ESPMode::ThreadSafe>();
+	ENQUEUE_RENDER_COMMAND(TestWaterSimulationLifetime)([Results, OriginalZoneKey, ReplacementZoneKey](FRHICommandListImmediate&)
+	{
+		WaterGenerationTests::FMultiTargetSimulationStage Stage;
+		FWaterStaticInfoData StaticInfo;
+		StaticInfo.Zones.SetNum(2);
+		StaticInfo.Zones[0].ZoneObjectKey = OriginalZoneKey;
+		StaticInfo.Zones[1].ZoneObjectKey = ReplacementZoneKey;
+		TWeakPtr<int32> Lifetimes[4];
+		for (uint32 Index = 0; Index < 4; ++Index)
+		{
+			WaterGenerationTests::FMultiTargetSimulation& Simulation = Stage.FindOrAddSimulation(Index + 1, GFrameNumberRenderThread - 10);
+			Simulation.ZoneIndex = 0;
+			Simulation.ZoneObjectKey = OriginalZoneKey;
+			Simulation.Lifetime = MakeShared<int32>(0);
+			Lifetimes[Index] = Simulation.Lifetime;
+		}
+
+		Stage.Simulations.FindChecked(2).LastSeenFrame = GFrameNumberRenderThread - 60;
+		Stage.Simulations.FindChecked(3).ZoneIndex = 1;
+		Stage.Simulations.FindChecked(4).ZoneIndex = 2;
+		Stage.PruneSimulations(StaticInfo);
+		Results->bRetainsOtherFamily = Stage.Simulations.Num() == 2 && Lifetimes[0].IsValid();
+		Results->bRetainsExpiryBoundary = Lifetimes[1].IsValid();
+		Results->bReleasesReplacedZone = !Lifetimes[2].IsValid();
+		Results->bReleasesRemovedZone = !Lifetimes[3].IsValid();
+
+		WaterGenerationTests::FMultiTargetSimulation* Simulation = Stage.Simulations.Find(2);
+		if (Simulation == nullptr)
+		{
+			return;
+		}
+
+		Simulation->LastSeenFrame = GFrameNumberRenderThread - 61;
+		Stage.PruneSimulations(StaticInfo);
+		Results->bReleasesExpiredView = !Lifetimes[1].IsValid();
+		Stage.ResetSimulations();
+		Results->bResetsAllViews = Stage.Simulations.IsEmpty() && !Lifetimes[0].IsValid() && !FCoreDelegates::OnEndFrameRT.IsBoundToObject(&Stage);
+
+		// Exercise only this stage's end-of-frame callback, without broadcasting to other engine systems.
+		Stage.FindOrAddSimulation(1, GFrameNumberRenderThread - 61);
+		Stage.FindOrAddSimulation(2, GFrameNumberRenderThread - 60);
+		Stage.EndFrame_RenderThread();
+		Results->bTracksLastWriter = Stage.Simulations.Contains(2) && FCoreDelegates::OnEndFrameRT.IsBoundToObject(&Stage);
+
+		Stage.ResetSimulations();
+		Stage.FindOrAddSimulation(1, GFrameNumberRenderThread - 61);
+		Stage.EndFrame_RenderThread();
+		Results->bExpiresWithoutViews = Stage.Simulations.IsEmpty() && !FCoreDelegates::OnEndFrameRT.IsBoundToObject(&Stage);
+	});
+	FlushRenderingCommands();
+
+	TestTrue(TEXT("A view retains its simulation across ten skipped render frames"), Results->bRetainsOtherFamily);
+	TestTrue(TEXT("A view retains its simulation through sixty inactive render frames"), Results->bRetainsExpiryBoundary);
+	TestTrue(TEXT("Expired views release their simulation state"), Results->bReleasesExpiredView);
+	TestTrue(TEXT("Replacement zone identities cannot retain old simulation state even when object indices are reused"), Results->bReleasesReplacedZone);
+	TestTrue(TEXT("Removed zones release their simulation state"), Results->bReleasesRemovedZone);
+	TestTrue(TEXT("Reset releases every simulation, including stages owning three targets"), Results->bResetsAllViews);
+	TestTrue(TEXT("The most recent writer keeps the stage active through sixty frames"), Results->bTracksLastWriter);
+	TestTrue(TEXT("An idle stage releases its last view and unregisters without another water update"), Results->bExpiresWithoutViews);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterDisplacementZoneSettingsTest, "Water.Generation.DisplacementZoneSettings", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWaterDisplacementZoneSettingsTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (World == nullptr)
+	{
+		AddError(TEXT("Could not create test world"));
+		return false;
+	}
+
+	ON_SCOPE_EXIT { World->DestroyWorld(false); FlushRenderingCommands(); };
+	UWaterInputsSubsystem* Inputs = World->GetSubsystem<UWaterInputsSubsystem>();
+	AWaterZone* First = World->SpawnActor<AWaterZone>();
+	AWaterZone* Second = World->SpawnActor<AWaterZone>();
+	if (Inputs == nullptr || First == nullptr || Second == nullptr)
+	{
+		AddError(TEXT("Requires the water inputs subsystem and two zones"));
+		return false;
+	}
+
+	First->SetZoneExtent(FVector2D(2000.0));
+	Second->SetZoneExtent(FVector2D(2000.0));
+
+	FWaterStageDisplacement Stage;
+	TestEqual(TEXT("Both registered zones occupy the same tiles"), Stage.GetZoneSettings_GameThread(World).MaxStackedZones, 2);
+	TestTrue(TEXT("The overlap cache listens for zone changes"), Stage.ZoneOverlapCache && Inputs->OnWaterZonesChanged.IsBoundToObject(Stage.ZoneOverlapCache.Get()));
+
+	Second->SetActorLocation(FVector(2000.0, 0.0, 0.0));
+	TestEqual(TEXT("Touching edges do not count as overlap"), Stage.GetZoneSettings_GameThread(World).MaxStackedZones, 1);
+
+	Second->SetZoneExtent(FVector2D(2400.0));
+	TestEqual(TEXT("Resizing a zone restores the overlap"), Stage.GetZoneSettings_GameThread(World).MaxStackedZones, 2);
+
+	// Leave a gap in the manager's zone indices.
+	First->UnregisterAllComponents();
+	TestEqual(TEXT("The second zone still counts after the first unregisters"), Stage.GetZoneSettings_GameThread(World).MaxStackedZones, 1);
+
+	First->RegisterAllComponents();
+	TestEqual(TEXT("Registering the zone restores the overlap"), Stage.GetZoneSettings_GameThread(World).MaxStackedZones, 2);
+
+	UWaterMeshComponent* Mesh = First->GetWaterMeshComponent();
+	if (Mesh == nullptr)
+	{
+		AddError(TEXT("Missing water mesh"));
+		return false;
+	}
+
+	Mesh->SetTileSize(1000.0f);
+	Mesh->Update();
+	const FWaterDisplacementZoneSettings Settings = Stage.GetZoneSettings_GameThread(World);
+	TestEqual(TEXT("Rebuilding the mesh refreshes quad spacing"), Settings.GeometryQuadEdgeLength, Mesh->GetLOD0QuadEdgeLength());
+	TestEqual(TEXT("The detail transition follows the rebuilt mesh"), Settings.LOD0Distance, Mesh->GetLOD0Distance());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterZoneSurfaceBoundsTest, "Water.Generation.ZoneSurfaceBounds", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWaterZoneSurfaceBoundsTest::RunTest(const FString& Parameters)
+{
+	FWaterStaticInfoData StaticInfo;
+	FWaterZoneStaticInfoUpdate Update;
+	FWaterZoneStaticInfoUpdate::FEntry& Entry = Update.Entries.AddDefaulted_GetRef();
+	Entry.ZoneIndex = 2;
+	Entry.Info.ZoneObjectKey = FObjectKey(NewObject<UWaterGenerationTestInput>());
+	StaticInfo.UpdateZones(Update);
+	TestFalse(TEXT("Unknown heights do not imply a surface at zero"), StaticInfo.GetZoneSurfaceZRange(2).IsValid());
+
+	Entry.Info.SurfaceBounds = FBox(FVector(-1000000.0, -1000000.0, 100.0), FVector(1000000.0, 1000000.0, 250.0));
+	StaticInfo.UpdateZones(Update);
+	const FFloatInterval LoadingRange = StaticInfo.GetZoneSurfaceZRange(2);
+	TestEqual(TEXT("Before the texture loads, ripple bounds use the lowest body surface"), LoadingRange.Min, 100.0f);
+	TestEqual(TEXT("Before the texture loads, ripple bounds use the highest body surface"), LoadingRange.Max, 250.0f);
+	TestFalse(TEXT("Unused zone indices have no surface"), StaticInfo.GetZoneSurfaceZRange(1).IsValid());
+
+	Entry.Info = FWaterZoneStaticInfo();
+	Entry.Info.ZoneObjectKey = FObjectKey(NewObject<UWaterGenerationTestInput>());
+	StaticInfo.UpdateZones(Update);
+	TestFalse(TEXT("A replacement zone cannot inherit the previous surface range"), StaticInfo.GetZoneSurfaceZRange(2).IsValid());
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterInputComponentLifetimeTest, "Water.Generation.InputComponentLifetime", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
+
+bool FWaterInputComponentLifetimeTest::RunTest(const FString& Parameters)
+{
+	IConsoleVariable* AtlasEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Water.Atlas.Enable"));
+	if (AtlasEnabled == nullptr)
+	{
+		AddError(TEXT("Missing atlas enable cvar."));
+		return false;
+	}
+
+	const int32 PreviousAtlasEnabled = AtlasEnabled->GetInt();
+	AtlasEnabled->ReplaceCurrentPriorityAndTag(1);
+	FlushRenderingCommands();
+	ON_SCOPE_EXIT { AtlasEnabled->ReplaceCurrentPriorityAndTag(PreviousAtlasEnabled); FlushRenderingCommands(); };
+
+	if (!WaterAtlasLayout::IsAtlasEnabled())
+	{
+		AddInfo(TEXT("Skipped: the active RHI does not support the water atlas formats."));
+		return true;
+	}
+
+	if (GEngine == nullptr)
+	{
+		AddError(TEXT("The test world requires an engine context."));
+		return false;
+	}
+
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (World == nullptr)
+	{
+		AddError(TEXT("Could not create a test world."));
+		return false;
+	}
+
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT
+	{
+		if (World)
+		{
+			GEngine->DestroyWorldContext(World);
+			World->DestroyWorld(false);
+			FlushRenderingCommands();
+		}
+	};
+
+	UWaterInputsSubsystem* Subsystem = World->GetSubsystem<UWaterInputsSubsystem>();
+	FSceneInterface* Scene = World->Scene;
+	if (Subsystem == nullptr || Scene == nullptr || FWaterSceneExtension::Get(Scene) == nullptr)
+	{
+		AddError(TEXT("Requires a world with the Water subsystem and scene extension."));
+		return false;
+	}
+
+	AActor* Actor = World->SpawnActor<AActor>();
+	if (Actor == nullptr)
+	{
+		AddError(TEXT("Could not spawn the test actor."));
+		return false;
+	}
+
+	UWaterInputFlattenComponent* First = NewObject<UWaterInputFlattenComponent>(Actor);
+	UWaterInputFlattenComponent* Second = NewObject<UWaterInputFlattenComponent>(Actor);
+	if (First == nullptr || Second == nullptr)
+	{
+		AddError(TEXT("Could not create test inputs."));
+		return false;
+	}
+
+	Actor->AddInstanceComponent(First);
+	Actor->AddInstanceComponent(Second);
+	AWaterZone* Zone = World->SpawnActor<AWaterZone>();
+	if (Zone == nullptr)
+	{
+		AddError(TEXT("Could not spawn the test zone."));
+		return false;
+	}
+
+	Zone->SetZoneExtent(FVector2D(200000.0));
+
+	struct FResults
+	{
+		TWeakPtr<FWaterInputProxy> FirstProxy;
+		TWeakPtr<FWaterInputProxy> SecondProxy;
+		TWeakPtr<FWaterInputsProxy> Manager;
+		bool bAddedIndependently = false;
+		bool bReplacedIndependently = false;
+		bool bRemovedIndependently = false;
+		bool bQueuedRemoval = false;
+		bool bDisabled = false;
+		bool bEnabled = false;
+		bool bZoneRemoved = false;
+		bool bTeardown = false;
+	};
+	TSharedRef<FResults, ESPMode::ThreadSafe> Results = MakeShared<FResults, ESPMode::ThreadSafe>();
+
+	First->RegisterComponent();
+	Subsystem->Tick(0.0f);
+	Subsystem->UpdateRenderState(WaterAtlasLayout::IsAtlasEnabled());
+	ENQUEUE_RENDER_COMMAND(CaptureFirstWaterInput)([Scene, Results](FRHICommandListImmediate&)
+	{
+		if (FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene))
+		{
+			Results->Manager = Extension->WaterInputsProxy;
+			if (Extension->WaterInputsProxy->RegisteredInputs.Num() == 1)
+			{
+				Results->FirstProxy = Extension->WaterInputsProxy->RegisteredInputs[0].Input;
+			}
+		}
+	});
+	Second->RegisterComponent();
+	Subsystem->Tick(0.0f);
+	Subsystem->UpdateRenderState(WaterAtlasLayout::IsAtlasEnabled());
+	ENQUEUE_RENDER_COMMAND(CheckAddedWaterInput)([Scene, Results](FRHICommandListImmediate&)
+	{
+		if (FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene))
+		{
+			Results->bAddedIndependently = Results->FirstProxy.IsValid() && Extension->WaterInputsProxy->RegisteredInputs.Num() == 2
+				&& Extension->WaterInputsProxy->RegisteredInputs[0].Input->GetZoneIndex() != INDEX_NONE
+				&& Extension->WaterInputsProxy->RegisteredInputs[1].Input->GetZoneIndex() != INDEX_NONE;
+			if (Results->bAddedIndependently)
+			{
+				Results->SecondProxy = Extension->WaterInputsProxy->RegisteredInputs[1].Input;
+			}
+		}
+	});
+	First->SetWorldLocation(FVector(100.0, 0.0, 0.0));
+	Subsystem->Tick(0.0f);
+	Subsystem->UpdateRenderState(WaterAtlasLayout::IsAtlasEnabled());
+	ENQUEUE_RENDER_COMMAND(CheckChangedWaterInput)([Scene, Results](FRHICommandListImmediate&)
+	{
+		if (FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene))
+		{
+			Results->bReplacedIndependently = !Results->FirstProxy.IsValid() && Results->SecondProxy.IsValid()
+				&& Extension->WaterInputsProxy->GetAllInputs().Num() == 2;
+		}
+	});
+	First->UnregisterComponent();
+	ENQUEUE_RENDER_COMMAND(CheckRemovedWaterInput)([Scene, Results](FRHICommandListImmediate&)
+	{
+		if (FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene))
+		{
+			Results->bRemovedIndependently = Results->SecondProxy.IsValid() && Extension->WaterInputsProxy->GetAllInputs().Num() == 1;
+		}
+	});
+
+	// Publish and remove again without flushing: queued creation must not outlive its component registration.
+	First->RegisterComponent();
+	Subsystem->Tick(0.0f);
+	Subsystem->UpdateRenderState(WaterAtlasLayout::IsAtlasEnabled());
+	First->UnregisterComponent();
+	ENQUEUE_RENDER_COMMAND(CheckQueuedWaterInputRemoval)([Scene, Results](FRHICommandListImmediate&)
+	{
+		if (FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene))
+		{
+			Results->bQueuedRemoval = Results->SecondProxy.IsValid() && Extension->WaterInputsProxy->GetAllInputs().Num() == 1;
+		}
+	});
+
+	AtlasEnabled->ReplaceCurrentPriorityAndTag(0);
+	FlushRenderingCommands();
+	Subsystem->Tick(0.0f);
+	Subsystem->UpdateRenderState(WaterAtlasLayout::IsAtlasEnabled());
+	ENQUEUE_RENDER_COMMAND(CheckDisabledWaterInputs)([Scene, Results](FRHICommandListImmediate&)
+	{
+		if (FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene))
+		{
+			Results->bDisabled = !Results->SecondProxy.IsValid() && Extension->WaterInputsProxy->GetAllInputs().IsEmpty();
+		}
+	});
+	AtlasEnabled->ReplaceCurrentPriorityAndTag(1);
+	FlushRenderingCommands();
+	Subsystem->Tick(0.0f);
+	Subsystem->UpdateRenderState(WaterAtlasLayout::IsAtlasEnabled());
+	ENQUEUE_RENDER_COMMAND(CheckEnabledWaterInputs)([Scene, Results](FRHICommandListImmediate&)
+	{
+		if (FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene))
+		{
+			Results->bEnabled = Extension->WaterInputsProxy->GetAllInputs().Num() == 1;
+		}
+	});
+	World->DestroyActor(Zone);
+	Subsystem->DirtyRenderState();
+	Subsystem->UpdateRenderState(WaterAtlasLayout::IsAtlasEnabled());
+	ENQUEUE_RENDER_COMMAND(CheckWaterInputZoneRemoval)([Scene, Results](FRHICommandListImmediate&)
+	{
+		if (FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene))
+		{
+			Results->bZoneRemoved = Extension->WaterInputsProxy->GetAllInputs().IsEmpty();
+		}
+	});
+
+	Subsystem->Tick(0.0f);
+	Subsystem->UpdateRenderState(WaterAtlasLayout::IsAtlasEnabled());
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
+	World = nullptr;
+	CollectGarbage(RF_NoFlags);
+	ENQUEUE_RENDER_COMMAND(CheckWaterInputWorldTeardown)([Results](FRHICommandListImmediate&)
+	{
+		Results->bTeardown = !Results->Manager.IsValid();
+		Results->FirstProxy.Reset();
+		Results->SecondProxy.Reset();
+		Results->Manager.Reset();
+	});
+	FlushRenderingCommands();
+
+	TestTrue(TEXT("Registering a component preserves existing proxies"), Results->bAddedIndependently);
+	TestTrue(TEXT("Moving a component replaces only its proxy"), Results->bReplacedIndependently);
+	TestTrue(TEXT("Unregistering a component preserves other proxies"), Results->bRemovedIndependently);
+	TestTrue(TEXT("Removal follows an unflushed proxy creation"), Results->bQueuedRemoval);
+	TestTrue(TEXT("Disabling the atlas releases authored proxies"), Results->bDisabled);
+	TestTrue(TEXT("Enabling the atlas recreates registered inputs"), Results->bEnabled);
+	TestTrue(TEXT("Removing the input's zone releases its proxy"), Results->bZoneRemoved);
+	TestTrue(TEXT("World teardown releases the manager after queued updates"), Results->bTeardown);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterQueuedRegistrationTest, "Water.Runtime.QueuedStageRegistration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
+
+bool FWaterQueuedRegistrationTest::RunTest(const FString& Parameters)
+{
+	using namespace WaterGenerationTests;
+	UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+	FSceneInterface* Scene = World ? World->Scene : nullptr;
+	if (Scene == nullptr || FWaterSceneExtension::Get(Scene) == nullptr)
+	{
+		AddError(TEXT("Requires an editor world with the Water scene extension."));
+		return false;
+	}
+
+	struct FState
+	{
+		bool bReplacementPresent = false;
+		bool bReplacementRemoved = false;
+	};
+
+	TSharedRef<FState, ESPMode::ThreadSafe> State = MakeShared<FState, ESPMode::ThreadSafe>();
+	const FWaterStageRegistrationHandle Original = WaterGeneration::RegisterStage<FFirstStage>(*Scene);
+	WaterGeneration::UnregisterStage(*Scene, Original);
+	const FWaterStageRegistrationHandle Replacement = WaterGeneration::RegisterStage<FFirstStage>(*Scene);
+	WaterGeneration::UnregisterStage(*Scene, Original);
+	ENQUEUE_RENDER_COMMAND(CheckWaterStageReplacement)([Scene, State](FRHICommandListImmediate&)
+	{
+		const FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene);
+		if (Extension == nullptr)
+		{
+			return;
+		}
+
+		State->bReplacementPresent = Extension->FindStage_RT<FFirstStage>() != nullptr;
+	});
+	WaterGeneration::UnregisterStage(*Scene, Replacement);
+	ENQUEUE_RENDER_COMMAND(CheckWaterStageRemoval)([Scene, State](FRHICommandListImmediate&)
+	{
+		const FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene);
+		if (Extension == nullptr)
+		{
+			return;
+		}
+
+		State->bReplacementRemoved = Extension->FindStage_RT<FFirstStage>() == nullptr;
+	});
+	FlushRenderingCommands();
+
+	TestTrue(TEXT("Queued replacement survives stale unregister"), State->bReplacementPresent);
+	TestTrue(TEXT("Queued replacement is removed by its own handle"), State->bReplacementRemoved);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterRenderTargetViewRoutingTest, "Water.Generation.RenderTargetViewRouting", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
+
+bool FWaterRenderTargetViewRoutingTest::RunTest(const FString& Parameters)
+{
+	if (!IsFeatureLevelSupported(GMaxRHIShaderPlatform, ERHIFeatureLevel::SM5))
+	{
+		AddInfo(TEXT("Render target view routing test skipped: this shader platform does not support SM5."));
+		return true;
+	}
+
+	struct FResults
+	{
+		bool bFirstView = false;
+		bool bSecondView = false;
+		bool bOtherView = false;
+	};
+	TSharedRef<FResults, ESPMode::ThreadSafe> Results = MakeShared<FResults, ESPMode::ThreadSafe>();
+	ENQUEUE_RENDER_COMMAND(TestWaterRenderTargetViewRouting)([Results](FRHICommandListImmediate& RHICmdList)
+	{
+		WaterGenerationTests::FTileCullInput Inputs[3];
+		for (WaterGenerationTests::FTileCullInput& Input : Inputs)
+		{
+			Input.SetZoneIndex(0);
+			Input.SetBounds(UE::Geometry::FOrientedBox3d(FVector::ZeroVector, FVector(10000)));
+		}
+
+		Inputs[0].SetOwnerViewKey(42);
+		Inputs[2].SetOwnerViewKey(84);
+		const FWaterInputProxy* InputList[] = {&Inputs[0], &Inputs[1], &Inputs[2]};
+		FRDGBuilder GraphBuilder(RHICmdList);
+		const FWaterRenderTargetPlacement Placement{FVector2D::ZeroVector, 320, 0};
+		const TArray<FWaterRenderTargetVisibleInput> FirstView = BuildWaterRenderTargetInputs(GraphBuilder, Placement, 32, 42, InputList, {});
+		const TArray<FWaterRenderTargetVisibleInput> SecondView = BuildWaterRenderTargetInputs(GraphBuilder, Placement, 32, 84, InputList, {});
+		const TArray<FWaterRenderTargetVisibleInput> OtherView = BuildWaterRenderTargetInputs(GraphBuilder, Placement, 32, 126, InputList, {});
+		Results->bFirstView = FirstView.Num() == 2 && FirstView[0].Proxy == &Inputs[0] && FirstView[1].Proxy == &Inputs[1];
+		Results->bSecondView = SecondView.Num() == 2 && SecondView[0].Proxy == &Inputs[1] && SecondView[1].Proxy == &Inputs[2];
+		Results->bOtherView = OtherView.Num() == 1 && OtherView[0].Proxy == &Inputs[1];
+		GraphBuilder.Execute();
+	});
+	FlushRenderingCommands();
+
+	TestTrue(TEXT("First view receives its own and shared inputs in order"), Results->bFirstView);
+	TestTrue(TEXT("Second view receives shared and its own inputs in order"), Results->bSecondView);
+	TestTrue(TEXT("An unrelated view receives only shared inputs"), Results->bOtherView);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterWaveFoamTest, "Water.Generation.WaveFoam", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
+
+bool FWaterWaveFoamTest::RunTest(const FString& Parameters)
+{
+	if (!IsFeatureLevelSupported(GMaxRHIShaderPlatform, ERHIFeatureLevel::SM5))
+	{
+		AddInfo(TEXT("Wave foam test skipped: this shader platform does not support SM5."));
+		return true;
+	}
+
+	UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+	FSceneInterface* Scene = World ? World->Scene : nullptr;
+	if (Scene == nullptr || FWaterSceneExtension::Get(Scene) == nullptr)
+	{
+		AddError(TEXT("Requires an editor world with the Water scene extension."));
+		return false;
+	}
+
+	TStrongObjectPtr<UGerstnerWaterWaves> Gerstner(NewObject<UGerstnerWaterWaves>());
+	TArray<TUniquePtr<FWaterInputWavesProxy>> Proxies;
+	Proxies.Emplace(Gerstner->CreateRenderProxy());
+	for (const TUniquePtr<FWaterInputWavesProxy>& Proxy : Proxies)
+	{
+		if (Proxy == nullptr)
+		{
+			AddError(TEXT("Missing wave render proxy."));
+			return false;
+		}
+
+		TestTrue(TEXT("Waves register for foam"), Proxy->GetSupportedStages().Contains(GetWaterStageTypeId<FWaterStageFoam>()));
+		Proxy->FoamGenerationStrength = 0.0f;
+		TestFalse(TEXT("Zero strength excludes foam"), Proxy->GetSupportedStages().Contains(GetWaterStageTypeId<FWaterStageFoam>()));
+		Proxy->FoamGenerationStrength = 1.0f;
+		Proxy->SetZoneIndex(0);
+		Proxy->SetBounds(UE::Geometry::FOrientedBox3d(FVector::ZeroVector, FVector(10000)));
+		Proxy->SetFeather(0.0f);
+	}
+
+	struct FResults
+	{
+		TArray<float> Maxima;
+	};
+	TSharedRef<FResults, ESPMode::ThreadSafe> Results = MakeShared<FResults, ESPMode::ThreadSafe>();
+	ENQUEUE_RENDER_COMMAND(TestWaterWaveFoam)([Scene, Results, Proxies = MoveTemp(Proxies)](FRHICommandListImmediate& RHICmdList)
+	{
+		FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene);
+		if (Extension == nullptr)
+		{
+			return;
+		}
+
+		FWaterStaticInfoData StaticInfo;
+		FWaterDataAtlasData Atlas;
+		Atlas.UsableRes = 32;
+		Atlas.Ladder = {320.0f, 4, 1};
+		// No atlas texture or page-table resources: foam must evaluate the wave itself.
+		for (int32 Case = 0; Case < Proxies.Num(); ++Case)
+		{
+			FRDGBuilder GraphBuilder(RHICmdList);
+			FWaterGenerationContext Context({}, StaticInfo, {}, nullptr, *Extension, FWaterGenerationContext::EPhase::Generate);
+			FWaterFoamInputDispatchData Dispatch(Context);
+			Dispatch.ShapeAtlas = &Atlas;
+			Dispatch.ZoneIndex = 0;
+			Dispatch.GenerationStrength = 1.0f;
+			Dispatch.DeltaTime = 0.25f;
+			Dispatch.PinchThreshold = 0.0f;
+			const FWaterInputProxy* InputList[] = {Proxies[Case].Get()};
+			const TArray<FWaterRenderTargetVisibleInput> Visible = BuildWaterRenderTargetInputs(GraphBuilder, {FVector2D::ZeroVector, 320, 0}, 32, 42, InputList, {});
+			if (Visible.Num() != 1)
+			{
+				GraphBuilder.Execute();
+				return;
+			}
+
+			FRDGTextureRef Output = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2DArray(FIntPoint(32), PF_R8,
+				FClearValueBinding::Black, TexCreate_UAV | TexCreate_ShaderResource, 1), TEXT("WaterTest.Foam"));
+			Dispatch.RenderTarget = Visible[0].RenderTarget;
+			Dispatch.RenderTarget.OutputUAV = GraphBuilder.CreateUAV(Output);
+			Dispatch.RenderTarget.WorldExtent = 320;
+			AddClearUAVPass(GraphBuilder, Dispatch.RenderTarget.OutputUAV, 0.0f);
+			for (int32 Step = 0; Step < 1; ++Step)
+			{
+				Proxies[Case]->PrepareGenerate_RenderThread(GraphBuilder, Dispatch);
+				Proxies[Case]->Generate_RenderThread(GraphBuilder, Dispatch);
+			}
+
+			FRHIGPUTextureReadback Readback(TEXT("WaterTest.Foam"));
+			AddEnqueueCopyPass(GraphBuilder, &Readback, Output);
+			GraphBuilder.Execute();
+			RHICmdList.SubmitAndBlockUntilGPUIdle();
+			RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
+			if (!Readback.IsReady())
+			{
+				return;
+			}
+
+			int32 RowPitch = 0;
+			const uint8* Data = static_cast<const uint8*>(Readback.Lock(RowPitch));
+			if (Data == nullptr)
+			{
+				return;
+			}
+
+			uint8 Maximum = 0;
+			for (int32 Y = 0; Y < 32; ++Y)
+			{
+				for (int32 X = 0; X < 32; ++X)
+				{
+					Maximum = FMath::Max(Maximum, Data[Y * RowPitch + X]);
+				}
+			}
+
+			Readback.Unlock();
+			Results->Maxima.Add(Maximum / 255.0f);
+		}
+	});
+	FlushRenderingCommands();
+	if (Results->Maxima.Num() != 1)
+	{
+		AddError(TEXT("Foam GPU readback failed."));
+		return false;
+	}
+
+	TestTrue(TEXT("Gerstner generates foam without a displacement atlas"), Results->Maxima[0] > 0.0f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWaterFoamDisableTest, "Water.Generation.FoamDisable", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
+
+bool FWaterFoamDisableTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (World == nullptr)
+	{
+		AddError(TEXT("Could not create a test world."));
+		return false;
+	}
+
+	ON_SCOPE_EXIT { World->DestroyWorld(false); FlushRenderingCommands(); };
+	FSceneInterface* Scene = World->Scene;
+	IConsoleVariable* Enabled = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Water.Foam.Enable"));
+	IConsoleVariable* AtlasEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Water.Atlas.Enable"));
+	if (Scene == nullptr || FWaterSceneExtension::Get(Scene) == nullptr || Enabled == nullptr || AtlasEnabled == nullptr)
+	{
+		AddError(TEXT("Requires the Water scene extension and foam enable CVar."));
+		return false;
+	}
+
+	const int32 PreviousEnabled = Enabled->GetInt();
+	const int32 PreviousAtlasEnabled = AtlasEnabled->GetInt();
+	AtlasEnabled->ReplaceCurrentPriorityAndTag(1);
+	Enabled->ReplaceCurrentPriorityAndTag(0);
+	ON_SCOPE_EXIT
+	{
+		Enabled->ReplaceCurrentPriorityAndTag(PreviousEnabled);
+		AtlasEnabled->ReplaceCurrentPriorityAndTag(PreviousAtlasEnabled);
+		FlushRenderingCommands();
+	};
+
+	FlushRenderingCommands();
+	if (!WaterAtlasLayout::IsAtlasEnabled())
+	{
+		AddInfo(TEXT("Skipped: the active RHI does not support the water atlas formats."));
+		return true;
+	}
+
+	TestEqual(TEXT("Foam is disabled while water remains enabled"), Enabled->GetInt(), 0);
+	TestEqual(TEXT("Water atlas remains enabled"), AtlasEnabled->GetInt(), 1);
+	struct FResults
+	{
+		bool bAllocated = false;
+		bool bReleased = false;
+		bool bFreshHistory = false;
+	};
+	TSharedRef<FResults, ESPMode::ThreadSafe> Results = MakeShared<FResults, ESPMode::ThreadSafe>();
+	ENQUEUE_RENDER_COMMAND(AllocateWaterFoamForDisableTest)([Scene, Results](FRHICommandListImmediate& RHICmdList)
+	{
+		FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene);
+		FWaterStageFoam* Stage = Extension ? Extension->FindStage_RT<FWaterStageFoam>() : nullptr;
+		if (Stage == nullptr)
+		{
+			return;
+		}
+
+		FWaterRenderTargetDesc Desc;
+		Desc.Name = TEXT("WaterTest.FoamDisable");
+		Desc.Resolution = 32;
+		Desc.bHistory = true;
+		FRDGBuilder GraphBuilder(RHICmdList);
+		FWaterFoamViewSimulation& Simulation = Stage->FindOrAddSimulation(1, GFrameNumberRenderThread);
+		Simulation.Target.Configure(Desc);
+		Simulation.Target.PrepareOutput(GraphBuilder, {FVector2D::ZeroVector, 320, 0}, 0, true);
+		Results->bAllocated = Simulation.Target.GetOutput().Texture != nullptr;
+		GraphBuilder.Execute();
+	});
+	FlushRenderingCommands();
+
+	FSceneViewFamilyContext ViewFamily(FSceneViewFamily::ConstructionValues(nullptr, Scene, FEngineShowFlags(ESFIM_Game)));
+	const FWaterStageUpdateContext UpdateContext{ World, Scene, ViewFamily, {} };
+	FWaterStageFoam Controller;
+	Controller.Update_GameThread(UpdateContext);
+	ENQUEUE_RENDER_COMMAND(CheckWaterFoamDisabled)([Scene, Results](FRHICommandListImmediate& RHICmdList)
+	{
+		FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene);
+		FWaterStageFoam* Stage = Extension ? Extension->FindStage_RT<FWaterStageFoam>() : nullptr;
+		if (Stage == nullptr)
+		{
+			return;
+		}
+
+		Results->bReleased = Stage->Simulations.IsEmpty() && Stage->Simulations.GetAllocatedSize() == 0;
+
+	});
+	FlushRenderingCommands();
+	Enabled->ReplaceCurrentPriorityAndTag(1);
+	TestEqual(TEXT("Foam re-enables"), Enabled->GetInt(), 1);
+	Controller.Update_GameThread(UpdateContext);
+	ENQUEUE_RENDER_COMMAND(CheckWaterFoamFreshHistory)([Scene, Results](FRHICommandListImmediate&)
+	{
+		FWaterSceneExtension* Extension = FWaterSceneExtension::Get(Scene);
+		FWaterStageFoam* Stage = Extension ? Extension->FindStage_RT<FWaterStageFoam>() : nullptr;
+		if (Stage == nullptr)
+		{
+			return;
+		}
+
+		FWaterRenderTargetDesc Desc;
+		Desc.Name = TEXT("WaterTest.FoamReenabled");
+		Desc.Resolution = 32;
+		Desc.bHistory = true;
+		FWaterFoamViewSimulation& Fresh = Stage->FindOrAddSimulation(1, GFrameNumberRenderThread);
+		Results->bFreshHistory = Fresh.Target.Configure(Desc) && Fresh.Target.GetNumPendingUpdates() == 0 && Fresh.Target.GetPreviousPlacement().ZoneIndex == INDEX_NONE;
+		// Leave the active simulation registered for scene teardown.
+	});
+	FlushRenderingCommands();
+	TestTrue(TEXT("Test allocated simulation textures"), Results->bAllocated);
+	TestTrue(TEXT("Disabling releases all simulation textures and view state"), Results->bReleased);
+	TestTrue(TEXT("Recreated foam starts with fresh history"), Results->bFreshHistory);
+	return true;
+}
+
+#endif // WITH_EDITOR
 
 #endif // WITH_DEV_AUTOMATION_TESTS

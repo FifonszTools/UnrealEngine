@@ -18,7 +18,6 @@
 #include "Templates/UniquePtr.h"
 #include "Templates/UnrealTemplate.h"
 
-class AWaterZone;
 class FSceneInterface;
 class FSceneViewFamily;
 class UWorld;
@@ -55,7 +54,9 @@ private:
 namespace WaterStageOrder
 {
 	// Lower orders run first; values do not identify stage types.
+	inline constexpr int32 Heightfield = 500;
 	inline constexpr int32 Displacement = 1000;
+	inline constexpr int32 Foam = 2000;
 }
 
 /** Per-view zone visibility supplied by renderer integrations. */
@@ -80,7 +81,7 @@ public:
 	/** Water time snapshotted on the game thread before this family. */
 	WATER_API float GetTime() const;
 
-	/** Observer parameters in GetWriterViews() order, including each view's water height. */
+	/** Observer parameters in GetWriterViews() order, including each view's zone and water height. */
 	TConstArrayView<FWaterAtlasViewParams> GetViewParams() const { return ViewParams; }
 
 	/** Static zone data borrowed for this hook; supplied by the caller. */
@@ -106,6 +107,7 @@ public:
 private:
 	friend class FWaterSceneExtension;
 	friend class FWaterGenerationContextTest;
+	friend class FWaterWaveFoamTest;
 	enum class EPhase : uint8 { Prepare, Generate };
 
 	WATER_API IWaterRenderStage* FindStageByType(FWaterStageTypeId StageType) const;
@@ -140,7 +142,9 @@ struct FWaterStageUpdateContext
 	UWorld* World = nullptr;
 	FSceneInterface* Scene = nullptr;
 	const FSceneViewFamily& ViewFamily;
-	TConstArrayView<AWaterZone*> Zones;
+
+	/** Per-view heights, projection settings and zone assignments. An empty list disables displacement atlas generation for this update. */
+	TConstArrayView<FWaterAtlasViewParams> ViewParams;
 };
 
 /** One step in water generation, such as displacement or foam, that prepares resources and generates output for rendering.

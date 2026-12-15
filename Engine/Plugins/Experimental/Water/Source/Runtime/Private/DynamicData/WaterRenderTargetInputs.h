@@ -26,10 +26,11 @@ struct FWaterRenderTargetVisibleInput
 	FWaterRenderTargetInputDispatchData RenderTarget;
 };
 
-/** Cull ordered inputs to the world coverage and build their tile lists; preserves the supplied compositing order. */
+/** Builds tile lists for inputs visible in the target view and zone, preserving compositing order. */
 TArray<FWaterRenderTargetVisibleInput> BuildWaterRenderTargetInputs(
 	FRDGBuilder& GraphBuilder,
 	const FWaterRenderTargetPlacement& Placement,
 	uint32 Resolution,
+	uint32 ViewKey,
 	TConstArrayView<const FWaterInputProxy*> Inputs,
 	TConstArrayView<FVector> ObserverPositions);

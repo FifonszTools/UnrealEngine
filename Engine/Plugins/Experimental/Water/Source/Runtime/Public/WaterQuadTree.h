@@ -213,6 +213,9 @@ struct FWaterQuadTree
 	/** Calculate the world distance to a LOD */
 	static float GetLODDistance(int32 InLODLevel, float InLODScale) { return FMath::Pow(2.0f, (float)(InLODLevel + 1)) * InLODScale; }
 
+	/** Fractional lowest water mesh LOD in use at a given height above the water surface, including the morph slack. Unclamped against tree depth. */
+	static float GetFloatLODForHeight(float HeightAboveWater, float InLODScale) { return FMath::Log2(FMath::Max(FMath::Max(HeightAboveWater / InLODScale - 2.0f, 0.0f) * 2.0f, 1.0f)); }
+
 	/** Total memory dynamically allocated by this object */
 	uint32 GetAllocatedSize() const { return NodeData.GetAllocatedSize() + WaterMaterials.GetAllocatedSize() + WaterBodyRasterInfos.GetAllocatedSize() + BreadthFirstOrder.GetAllocatedSize() + FarMeshData.GetAllocatedSize(); }
 

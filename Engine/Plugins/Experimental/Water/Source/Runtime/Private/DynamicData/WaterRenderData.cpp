@@ -7,7 +7,10 @@
 #include "HAL/IConsoleManager.h"
 #include "PixelFormat.h"
 #include "RHIGlobals.h"
+#include "UObject/UObjectIterator.h"
+#include "WaterMeshComponent.h"
 #include "WaterModule.h"
+#include "WaterQuadTree.h"
 
 IMPLEMENT_GLOBAL_SHADER_PARAMETER_STRUCT(FWaterInputUniformParameters, "WaterInput");
 
@@ -44,7 +47,7 @@ namespace WaterAtlasLayout
 	static FAutoConsoleVariableRef CVarAtlasEnable(
 		TEXT("r.Water.Atlas.Enable"),
 		GAtlasEnable,
-		TEXT("Enable water atlas allocation and frame preparation. Rendering integration is provided by the atlas owner."),
+		TEXT("Enable the water displacement atlas. Mobile is not currently supported."),
 		ECVF_RenderThreadSafe);
 
 	static bool GEnableNormalsPages = true;
@@ -54,11 +57,30 @@ namespace WaterAtlasLayout
 		TEXT("Normals pages (pixel-rate shading normals, RGB10A2 world normals atlas). When off, the whole normals ladder is disabled - no allocation, page culling, generation, or sampling (vertex normals everywhere) - bounding the entire normals-page cost for profiling. Changing this reallocates the atlas."),
 		ECVF_RenderThreadSafe);
 
+	// Recreates the water mesh proxies so their construction-time velocity opt-in re-evaluates.
+	static void RefreshWaterMeshRenderState(IConsoleVariable*)
+	{
+		// Ini-time cvar application can run before UObject init or off the game thread; proxies created later pick the value up anyway.
+		if (!UObjectInitialized() || !IsInGameThread())
+		{
+			return;
+		}
+
+		for (TObjectIterator<UWaterMeshComponent> It; It; ++It)
+		{
+			if (IsValid(*It) && It->IsRegistered())
+			{
+				It->MarkRenderStateDirty();
+			}
+		}
+	}
+
 	static bool GMotionVectorsEnable = true;
 	static FAutoConsoleVariableRef CVarMotionVectors(
 		TEXT("r.Water.Atlas.MotionVectors"),
 		GMotionVectorsEnable,
-		TEXT("Retain the previous frame for atlas instances that request history. Doubles their atlas allocation."),
+		TEXT("Water surface motion vectors: retains the previous frame's shape atlas and finite-differences it in the velocity pass, so inputs need not author velocity. Doubles the shape atlas allocation."),
+		FConsoleVariableDelegate::CreateStatic(&RefreshWaterMeshRenderState),
 		ECVF_RenderThreadSafe);
 
 	static float GZoneOverlapHeadroom = 0.5f;
@@ -171,10 +193,32 @@ namespace WaterAtlasLayout
 		// The mesh clamps its own LOD selection to its quadtree depth, so the extent ladder stops exactly where the geometry stops coarsening.
 		const int32 MaxSteps = GeometryMaxLOD >= 0 ? GeometryMaxLOD : (int32)MaxLODCount;
 		const int32 Steps = GeometryLODScale > 0.0f
-			? FMath::Clamp(FMath::FloorToInt(FMath::Log2(FMath::Max(FMath::Max((float)Height / GeometryLODScale - 2.0f, 0.0f) * 2.0f, 1.0f))), 0, MaxSteps)
+			? FMath::Clamp(FMath::FloorToInt(FWaterQuadTree::GetFloatLODForHeight((float)Height, GeometryLODScale)), 0, MaxSteps)
 			: 0;
 
 		return MinPageExtent * FMath::Pow(2.0f, (float)Steps);
+	}
+
+	float GetShapeHeightLODAlpha(double ObserverZ, double WaterZ, uint32 PageResTotal, float MinShapeTexelSize, float LOD0Distance, int32 GeometryMaxLOD)
+	{
+		const float MinPageExtent = GetMinShapePageExtent(PageResTotal, MinShapeTexelSize);
+		const double Height = FMath::Abs(ObserverZ - WaterZ);
+		const float EffectiveLOD0Distance = LOD0Distance > 0.0f ? LOD0Distance : (WATER_SHAPE_PAGES_PER_RING_SIDE / 2.0f) * MinPageExtent;
+		const float GeometryLODScale = EffectiveLOD0Distance * 0.5f;
+		if (GeometryLODScale <= 0.0f)
+		{
+			return 0.0f;
+		}
+
+		const float FloatLOD = FWaterQuadTree::GetFloatLODForHeight((float)Height, GeometryLODScale);
+		// No blend once the ladder is clamped at the geometry's coarsest LOD - there is no next step to blend towards.
+		const int32 MaxSteps = GeometryMaxLOD >= 0 ? GeometryMaxLOD : (int32)MaxLODCount;
+		if (FloatLOD >= (float)MaxSteps)
+		{
+			return 0.0f;
+		}
+
+		return FMath::Frac(FMath::Max(FloatLOD, 0.0f));
 	}
 
 	// Continuous screen-density target at a given height: one texel spans PixelsPerTexel screen pixels on water at the viewer's distance (rung quantization happens separately, purely for stability).
@@ -187,6 +231,11 @@ namespace WaterAtlasLayout
 
 		const float Target = Height * 2.0f * TanHalfFovH * PixelsPerTexel / ScreenWidth;
 		return FMath::Max(Target, MinTexelSizeFloorWorld);
+	}
+
+	float GetNormalsTargetTexelSize(double ObserverZ, double WaterZ, float ScreenWidth, float TanHalfFovH, float InNormalsPixelsPerTexel)
+	{
+		return GetNormalsTargetTexelSizeForHeight((float)FMath::Abs(ObserverZ - WaterZ), ScreenWidth, TanHalfFovH, InNormalsPixelsPerTexel);
 	}
 
 	FWaterAtlasSettings ReadWaterAtlasSettings()
@@ -207,6 +256,11 @@ namespace WaterAtlasLayout
 	{
 		// No pow2 rounding so LOD0 texels exactly match the water geometry grid edge length.
 		return MinShapeTexelSize * (float)(PageResTotal - WATER_SHAPE_PAGE_GUTTER);
+	}
+
+	float GetFarDistance()
+	{
+		return GFarDistance;
 	}
 
 	uint32 ComputeNumActiveShapeLODs(float PageExtentLOD0, float FarDistance, uint32 MaxNumLODs)
@@ -393,8 +447,44 @@ void SetWaterLadderGridAnchorParameters(FWaterLadderGridAnchorParameters& OutPar
 	OutParameters.InLadderObserverTranslated = FVector4f(InGridAnchors.ObserverTranslatedSpace.X, InGridAnchors.ObserverTranslatedSpace.Y, (float)InGridAnchors.NumLODs, 0.0f);
 }
 
+void FWaterStaticInfoData::UpdateZones(const FWaterZoneStaticInfoUpdate& Update)
+{
+	TArray<FWaterZoneStaticInfo, TInlineAllocator<4>> NewZones;
+	for (const FWaterZoneStaticInfoUpdate::FEntry& Entry : Update.Entries)
+	{
+		if (!WaterAtlasLayout::IsAtlasZoneIndex(Entry.ZoneIndex))
+		{
+			continue;
+		}
+
+		if (NewZones.Num() <= Entry.ZoneIndex)
+		{
+			NewZones.SetNum(Entry.ZoneIndex + 1);
+		}
+
+		// A pending texture update can reuse the previous texture only while the same actor owns this index.
+		const FWaterZoneStaticInfo& Previous = GetZone(Entry.ZoneIndex);
+		FWaterZoneStaticInfo& Zone = NewZones[Entry.ZoneIndex];
+		Zone = !Entry.Info.IsReady() && Previous.ZoneObjectKey == Entry.Info.ZoneObjectKey ? Previous : Entry.Info;
+		Zone.SurfaceBounds = Entry.Info.SurfaceBounds;
+	}
+
+	Zones = MoveTemp(NewZones);
+}
+
 const FWaterZoneStaticInfo& FWaterStaticInfoData::GetZone(int32 InZoneIndex) const
 {
 	static const FWaterZoneStaticInfo NotReady;
 	return Zones.IsValidIndex(InZoneIndex) ? Zones[InZoneIndex] : NotReady;
+}
+
+FFloatInterval FWaterStaticInfoData::GetZoneSurfaceZRange(int32 InZoneIndex) const
+{
+	const FWaterZoneStaticInfo& Zone = GetZone(InZoneIndex);
+	if (Zone.IsReady())
+	{
+		return FFloatInterval(Zone.HeightExtents.X, Zone.HeightExtents.Y);
+	}
+
+	return Zone.SurfaceBounds.IsValid ? FFloatInterval(float(Zone.SurfaceBounds.Min.Z), float(Zone.SurfaceBounds.Max.Z)) : FFloatInterval();
 }

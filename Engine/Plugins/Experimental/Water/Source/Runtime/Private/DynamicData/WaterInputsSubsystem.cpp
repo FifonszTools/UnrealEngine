@@ -17,9 +17,12 @@
 #include "HAL/IConsoleManager.h"
 #include "Inputs/IWaterInput.h"
 #include "Inputs/Components/WaterInputComponent.h"
+#include "Inputs/Components/WaterInputWavesComponent.h"
 #include "Inputs/WaterInputProxy.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/ResourceSize.h"
+#include "Sim/WaterFoamSimulation.h"
+#include "Sim/WaterHeightfieldSimulation.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
 namespace WaterInputsSubsystem
@@ -50,6 +53,14 @@ bool UWaterInputsSubsystem::IsWaterAtlasEnabled()
 {
 	static const IConsoleVariable* AtlasEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Water.Atlas.Enable"));
 	return AtlasEnabled && AtlasEnabled->GetBool();
+}
+
+void UWaterInputsSubsystem::NotifyWaveSourceChanged(const UWaterInputWavesComponent* Input)
+{
+	check(IsInGameThread());
+	// Gerstner broadcasts the edit before it regenerates the waves, so the old height is still visible here.
+	MaxStandaloneWaveHeight.Reset();
+	DirtyRenderState(Input);
 }
 #endif
 
@@ -170,6 +181,11 @@ void UWaterInputsSubsystem::UnregisterWaterInput(FObjectKey InputKey, uint64 Reg
 	}
 
 	RegistrationIds.Remove(InputKey);
+	if (InputKey == MaxWaveInput)
+	{
+		MaxStandaloneWaveHeight.Reset();
+	}
+
 	DirtyInputs.Remove(InputKey);
 	QueueInputProxyUpdate(RegistrationId, nullptr);
 
@@ -188,6 +204,7 @@ void UWaterInputsSubsystem::UnregisterAllWaterInputs()
 	}
 
 	RegistrationIds.Reset();
+	MaxStandaloneWaveHeight.Reset();
 	DirtyInputs.Reset();
 	NotReadyInputs.Empty();
 
@@ -202,10 +219,51 @@ void UWaterInputsSubsystem::UnregisterAllWaterInputs()
 void UWaterInputsSubsystem::DirtyRenderState(const UObject* Input)
 {
 	check(IsInGameThread());
-	if (Input && RegistrationIds.Contains(FObjectKey(Input)))
+	const FObjectKey InputKey(Input);
+	if (!Input || !RegistrationIds.Contains(InputKey))
 	{
-		DirtyInputs.Add(FObjectKey(Input));
+		return;
 	}
+
+	DirtyInputs.Add(InputKey);
+	if (MaxStandaloneWaveHeight.IsSet())
+	{
+		UpdateMaxWaveHeight(InputKey, Input);
+	}
+}
+
+void UWaterInputsSubsystem::UpdateMaxWaveHeight(FObjectKey InputKey, const UObject* Input)
+{
+	if (const UWaterInputWavesComponent* Waves = Cast<UWaterInputWavesComponent>(Input))
+	{
+		const float Height = Waves->GetMaxWaveHeight();
+		if (Height > MaxStandaloneWaveHeight.GetValue())
+		{
+			MaxStandaloneWaveHeight = Height;
+			MaxWaveInput = InputKey;
+		}
+		else if (InputKey == MaxWaveInput && Height < MaxStandaloneWaveHeight.GetValue())
+		{
+			MaxStandaloneWaveHeight.Reset();
+		}
+	}
+}
+
+float UWaterInputsSubsystem::GetMaxStandaloneWaveHeight()
+{
+	check(IsInGameThread());
+	if (!MaxStandaloneWaveHeight.IsSet())
+	{
+		MaxStandaloneWaveHeight = 0.0f;
+		MaxWaveInput = FObjectKey();
+
+		for (const TPair<FObjectKey, uint64>& Registration : RegistrationIds)
+		{
+			UpdateMaxWaveHeight(Registration.Key, Registration.Key.ResolveObjectPtr());
+		}
+	}
+
+	return MaxStandaloneWaveHeight.GetValue();
 }
 
 void UWaterInputsSubsystem::NotifyWaterZoneChanged(bool bReassign, const FSoftObjectPath& DeletedZone)
@@ -247,7 +305,11 @@ TUniquePtr<FWaterInputProxy> UWaterInputsSubsystem::CreateInputProxy(const UObje
 	}
 
 	Proxy->SetDebugLabel(WaterInputsSubsystem::GetOwnerLabel(InputObject));
-	if (!Proxy->GetSupportedStages().Contains(GetWaterStageTypeId<FWaterStageDisplacement>()))
+
+	const TConstArrayView<FWaterStageTypeId> Stages = Proxy->GetSupportedStages();
+	if (!Stages.Contains(GetWaterStageTypeId<FWaterStageDisplacement>())
+		&& !Stages.Contains(GetWaterStageTypeId<FWaterStageFoam>())
+		&& !Stages.Contains(GetWaterStageTypeId<FWaterStageHeightfield>()))
 	{
 		return Proxy;
 	}

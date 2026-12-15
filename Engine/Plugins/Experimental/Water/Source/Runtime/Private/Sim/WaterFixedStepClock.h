@@ -6,12 +6,32 @@
 #include "CoreTypes.h"
 #include "Math/UnrealMathUtility.h"
 #include "Misc/AssertionMacros.h"
+#include "Misc/Optional.h"
 
 /** Fixed-step scheduling independent of storage. A stage supplies its rate and catch-up limit. */
 struct FWaterFixedStepClock
 {
 	/** Drop fractional time on a history reset, without advancing twice if another family already scheduled this frame. */
-	void Reset() { AccumulatedTime = 0.0; }
+	void Reset() { AccumulatedTime = 0.0; PreviousTime.Reset(); }
+
+	/** Returns the number of steps due at the given water time. The first sample and any backward jump yield zero steps. */
+	int32 AccumulateTime(uint64 FrameNumber, double Time, double StepTime, int32 MaxSteps)
+	{
+		// After a same-frame reset, record the new baseline. Accumulate still prevents a second update.
+		if (LastFrame == FrameNumber && PreviousTime.IsSet())
+		{
+			return 0;
+		}
+
+		const double DeltaTime = PreviousTime.IsSet() ? Time - PreviousTime.GetValue() : 0.0;
+		if (DeltaTime < 0.0)
+		{
+			Reset();
+		}
+
+		PreviousTime = Time;
+		return Accumulate(FrameNumber, DeltaTime, StepTime, MaxSteps);
+	}
 
 	int32 Accumulate(uint64 FrameNumber, double DeltaTime, double StepTime, int32 MaxSteps)
 	{
@@ -31,6 +51,7 @@ struct FWaterFixedStepClock
 	}
 
 private:
+	TOptional<double> PreviousTime;
 	double AccumulatedTime = 0.0;
 	uint64 LastFrame = MAX_uint64;
 };

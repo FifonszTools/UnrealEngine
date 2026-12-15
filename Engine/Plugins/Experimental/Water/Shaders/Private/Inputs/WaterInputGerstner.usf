@@ -33,7 +33,7 @@ float4 InTargetPositionAndDirection;
 float InTime;
 float InPageExtentLOD0;
 uint InPageResTotal;
-// Gravity in cm/s^2.
+// Gravity in cm/s^2; the FFT path works in m/s^2.
 float InGravity;
 // Pages per ring side of the ladder this phase writes (shape ClipmapRes or NormalsLadder.ClipmapRes), for
 // the ring-edge footprint/step blend in GetTexelSizeWithLOD.
@@ -44,7 +44,12 @@ float InPageLadderClipmapRes;
 float4 InRadialGridCenterOffsets[WATER_MAX_ANCHOR_LODS];
 #endif
 
+#if WATER_INPUT_FOAM
+#include "WaterWaveFoam.ush"
+#include "WaterInputBounds.ush"
+#else
 #include "WaterInputCommon.ush"
+#endif
 
 #if !GERSTNER_RADIAL
 float3 ComputeSingleGerstnerWave(float2 InPosGridLocalXY, float InTime, float2 InWindDir, FGerstnerWaveData InWaveData, float InAngleAtGridCenter)
@@ -110,11 +115,20 @@ float3 ComputeAllGerstnerWaves(float2 InPosGridLocalXY, uint InLodIndex, float I
 }
 #endif
 
-// Generates displacement atlas texels for one input's page list; dispatched per input and kind.
+// Evaluate the same waves into either foam simulation tiles or displacement-atlas pages.
+#if WATER_INPUT_FOAM
+[numthreads(64, 1, 1)]
+#else
 [numthreads(WATER_ATLAS_THREADS_PER_GROUP, 1, 1)]
-void MainCS(const uint2 GroupID : SV_GroupID, const uint GroupThreadID : SV_GroupThreadID)
+#endif
+void MainCS(const uint3 GroupID : SV_GroupID, const uint GroupThreadID : SV_GroupThreadID)
 {
-	const FWaterInputData InputData = WaterResolveInputData(GroupID, GroupThreadID);
+#if WATER_INPUT_FOAM
+	const FWaterWaveFoamInputData InputData = ResolveWaterWaveFoamInputData(GroupID, GroupThreadID);
+#else
+	const FWaterInputData InputData = WaterResolveInputData(GroupID.xy, GroupThreadID);
+#endif
+
 	if (!InputData.bValid)
 	{
 		return;
@@ -132,7 +146,17 @@ void MainCS(const uint2 GroupID : SV_GroupID, const uint GroupThreadID : SV_Grou
 #else
 	const float2 WindDir = normalize(InTargetPositionAndDirection.xy);
 #endif
+#if WATER_INPUT_FOAM
+	// Forward differences share the center sample between both axes.
+	const float2 Center = ComputeAllGerstnerWaves(InputData.PosGridLocalXY, 0, InTime, WindDir).xy;
+	const float2 StepX = float2(FoamTexelSize, 0.0f);
+	const float2 StepY = StepX.yx;
+	const float2 Dx = (ComputeAllGerstnerWaves(InputData.PosGridLocalXY + StepX, 0, InTime, WindDir).xy - Center) / FoamTexelSize;
+	const float2 Dy = (ComputeAllGerstnerWaves(InputData.PosGridLocalXY + StepY, 0, InTime, WindDir).xy - Center) / FoamTexelSize;
+	StoreWaterWaveFoam(InputData.OutputCoords, InputData.SourceIndex, WaterWaveFoamSource(Weight * float4(Dx, Dy)));
+#else
 	const float3 Disp = ComputeAllGerstnerWaves(InputData.PosGridLocalXY, InputData.LodIndex, InTime, WindDir);
 
 	StoreWaterDisplacement(InputData.OutputCoords, LoadWaterDisplacement(InputData.OutputCoords) + float4(Weight * Disp, 0.0f));
+#endif
 }

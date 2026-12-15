@@ -22,6 +22,9 @@ public:
 	UFUNCTION(BlueprintSetter, Category = "Waves")
 	WATER_API void SetWaterWaves(UWaterWavesBase* InWaterWaves);
 
+	/** Estimated vertical displacement in cm at full influence, before distance and edge fades. */
+	float GetMaxWaveHeight() const;
+
 #if WITH_EDITOR
 	/** Details dropdown restrictions for the selected wave source. */
 	UFUNCTION()
@@ -51,6 +54,10 @@ protected:
 protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, BlueprintSetter = SetWaterWaves, Instanced, Interp, Category = "Waves", DisplayName = "Waves Source")
 	TObjectPtr<UWaterWavesBase> WaterWaves = nullptr;
+
+	/** Foam generation multiplier for this wave input. Zero disables its foam contribution. */
+	UPROPERTY(EditAnywhere, Category = "Foam", meta = (ClampMin = "0.0"))
+	float FoamGenerationStrength = 1.0f;
 
 	UPROPERTY(EditAnywhere, Category = "Waves", meta = (ShowOnlyInnerProperties))
 	FWaterInputDirectionSettings WaveDirection;

@@ -1,0 +1,46 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#pragma once
+
+#include "../DynamicData/WaterRenderTargetTiles.ush"
+
+Buffer<float> FoamSourceTiles;
+RWTexture2DArray<float> OutputFoam;
+float2 FoamCenterTranslated;
+float2 FoamGridCenterTranslated;
+float FoamWorldExtent;
+float FoamTexelSize;
+float FoamGenerationAmount;
+float FoamPinchThreshold;
+
+// Coordinates for wave evaluation into a foam simulation tile, independent of displacement-atlas pages.
+struct FWaterWaveFoamInputData
+{
+	float2 PosViewRelativeXY;
+	float2 PosGridLocalXY;
+	uint2 OutputCoords;
+	uint SourceIndex;
+	bool bValid;
+};
+
+FWaterWaveFoamInputData ResolveWaterWaveFoamInputData(uint3 GroupID, uint GroupThreadID)
+{
+	FWaterWaveFoamInputData Out = (FWaterWaveFoamInputData)0;
+	Out.bValid = GetWaterRenderTargetTexel(GroupID, GroupThreadID, Out.OutputCoords, Out.SourceIndex);
+	Out.PosViewRelativeXY = FoamCenterTranslated + ((float2(Out.OutputCoords) + 0.5f) / float(Resolution) - 0.5f) * FoamWorldExtent;
+	Out.PosGridLocalXY = Out.PosViewRelativeXY - FoamGridCenterTranslated;
+	return Out;
+}
+
+// Derivatives are evaluated before bounds/feather weighting, so the edge of an input cannot create whitecaps.
+float WaterWaveFoamSource(float4 Derivatives)
+{
+	const float Jacobian = (1.0f + Derivatives.x) * (1.0f + Derivatives.w) - Derivatives.y * Derivatives.z;
+	return max(saturate(1.0f - Jacobian) - FoamPinchThreshold, 0.0f);
+}
+
+void StoreWaterWaveFoam(uint2 TexelCoord, uint SourceIndex, float Source)
+{
+	OutputFoam[uint3(TexelCoord, SliceIndex)] = saturate(FoamSourceTiles[SourceIndex] + Source * FoamGenerationAmount);
+}

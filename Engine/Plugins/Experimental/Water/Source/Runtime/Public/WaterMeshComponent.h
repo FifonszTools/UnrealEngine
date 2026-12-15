@@ -65,6 +65,12 @@ public:
 
 	float GetLODScale() const { return LODScale + LODScaleBiasScalability; }
 
+	/** Non-diagonal edge length (world units) of one quad of the densest (LOD0) water geometry grid, including scalability biases. */
+	UE_API float GetLOD0QuadEdgeLength() const;
+
+	/** Distance (world units) from the observer out to which the densest (LOD0) water geometry is used. */
+	UE_API float GetLOD0Distance() const;
+
 	UE_API FIntPoint GetExtentInTiles() const;
 
 	UE_DEPRECATED(5.5, "It is no longer possible to manually set the dynamic mesh center. This is controlled per view by the water view extension.")

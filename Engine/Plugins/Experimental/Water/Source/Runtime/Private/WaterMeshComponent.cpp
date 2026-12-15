@@ -4,6 +4,7 @@
 #include "WaterMeshComponent.h"
 #include "EngineUtils.h"
 #include "MaterialDomain.h"
+#include "PSOPrecache.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/Material.h"
 #include "PhysicsEngine/BodySetup.h"
@@ -214,6 +215,21 @@ FVector2D UWaterMeshComponent::GetGlobalWaterMeshCenter() const
 	const float EffectiveTileSize = TileSize / LODCountBiasFactor;
 	FVector2D Result = FVector2D(FMath::GridSnap<FVector::FReal>(GetComponentLocation().X, EffectiveTileSize), FMath::GridSnap<FVector::FReal>(GetComponentLocation().Y, EffectiveTileSize));
 	return Result;
+}
+
+float UWaterMeshComponent::GetLOD0QuadEdgeLength() const
+{
+	// Use the rebuilt mesh's leaf size, including any adjustment for MaxDimensionInTiles.
+	const float LeafSize = WaterQuadTreeBuilder.GetLeafSize();
+	const int32 NumQuadsLOD0 = 1 << GetTessellationFactor();
+	return LeafSize / (float)NumQuadsLOD0;
+}
+
+float UWaterMeshComponent::GetLOD0Distance() const
+{
+	// Mirrors FWaterMeshSceneProxy which computes the world-space LOD scale as LeafSize * Max(LODScale, 0.5).
+	const float LeafSize = WaterQuadTreeBuilder.GetLeafSize();
+	return FWaterQuadTree::GetLODDistance(0, LeafSize * FMath::Max(GetLODScale(), 0.5f));
 }
 
 bool UWaterMeshComponent::IsLocalOnlyTessellationEnabled() const

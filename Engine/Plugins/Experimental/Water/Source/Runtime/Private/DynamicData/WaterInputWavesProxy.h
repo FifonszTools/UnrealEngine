@@ -7,6 +7,7 @@
 #include "RHI.h"
 #include "RHITextureReference.h"
 #include "WaterCommon.h"
+#include "Sim/WaterFoamSimulation.h"
 #include "DynamicData/WaterStageDisplacement.h"
 #include "Inputs/WaterInputProxy.h"
 #include "Templates/SharedPointer.h"
@@ -15,11 +16,15 @@
 class FWaterInputWavesProxy : public FWaterInputProxy
 {
 public:
-	virtual TConstArrayView<FWaterStageTypeId> GetSupportedStages() const override { return GetWaterStageTypes<FWaterStageDisplacement>(); }
+	virtual TConstArrayView<FWaterStageTypeId> GetSupportedStages() const override { return FoamGenerationStrength > 0.0f ? GetWaterStageTypes<FWaterStageDisplacement, FWaterStageFoam>() : GetWaterStageTypes<FWaterStageDisplacement>(); }
 	virtual bool UsesBlend(FWaterStageTypeId StageType) const override { return false; }
 
 	void SetCenter(const FVector& InCenter) { Center = InCenter; }
 	void SetFlipDirection(bool bInFlipDirection) { bFlipDirection = bInFlipDirection; }
+
+public:
+	/** Zero excludes this wave input from foam generation. */
+	float FoamGenerationStrength = 1.0f;
 
 	/** How the generator obtains its wave direction. */
 	EWaterWaveDirectionMode DirectionMode = EWaterWaveDirectionMode::Directional;

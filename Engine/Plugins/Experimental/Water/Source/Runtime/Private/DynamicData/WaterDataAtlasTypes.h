@@ -95,6 +95,7 @@ struct FWaterAtlasViewParams
 	double WaterLevelZAtView = 0.0; // Water surface height under the view.
 	float ScreenWidth = 0.0f;       // Unscaled viewport width in pixels.
 	float TanHalfFovH = 1.0f;       // Horizontal half-FOV tangent (1 / ProjectionMatrix.M[0][0]).
+	int32 ZoneIndex = INDEX_NONE;   // Zone assigned to this view on the game thread.
 };
 
 // Persistent (non-RDG) SRVs for sampling an atlas from passes outside the water render flow (e.g. the

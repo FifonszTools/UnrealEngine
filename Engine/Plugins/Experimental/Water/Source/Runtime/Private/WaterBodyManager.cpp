@@ -12,6 +12,7 @@ void FWaterBodyManager::Initialize(UWorld* World)
 {
 	if (World != nullptr)
 	{
+		OwningWorld = World;
 		WaterViewExtension = FSceneViewExtensions::NewExtension<FWaterViewExtension>(World);
 		WaterViewExtension->Initialize();
 	}
@@ -21,13 +22,14 @@ void FWaterBodyManager::Deinitialize()
 {
 	WaterViewExtension->Deinitialize();
 	WaterViewExtension.Reset();
+	OwningWorld.Reset();
 }
 
 int32 FWaterBodyManager::AddWaterBodyComponent(UWaterBodyComponent* InWaterBodyComponent)
 {
-	RequestWaveDataRebuild();
 	int32 LowestFreeIndex = 0;
 	const int32 WaterIndex = WaterBodyComponents.EmplaceAtLowestFreeIndex(LowestFreeIndex, InWaterBodyComponent);
+	RequestWaveDataRebuild();
 
 	if (UWaterInputsSubsystem* InputsSubsystem = UWorld::GetSubsystem<UWaterInputsSubsystem>(InWaterBodyComponent->GetWorld()))
 	{
@@ -40,8 +42,8 @@ int32 FWaterBodyManager::AddWaterBodyComponent(UWaterBodyComponent* InWaterBodyC
 
 void FWaterBodyManager::RemoveWaterBodyComponent(UWaterBodyComponent* InWaterBodyComponent)
 {
-	RequestWaveDataRebuild();
 	WaterBodyComponents.RemoveAt(InWaterBodyComponent->GetWaterBodyIndex());
+	RequestWaveDataRebuild();
 
 	if (UWaterInputsSubsystem* InputsSubsystem = UWorld::GetSubsystem<UWaterInputsSubsystem>(InWaterBodyComponent->GetWorld()))
 	{
@@ -90,13 +92,23 @@ void FWaterBodyManager::RequestWaveDataRebuild()
 {
 	RequestGPUDataRebuild();
 
-	// Recompute the maximum of all MaxWaveHeight : 
-	GlobalMaxWaveHeight = 0.0f;
+	MaxWaterBodyWaveHeight = 0.0f;
 	ForEachWaterBodyComponent([this](UWaterBodyComponent* WaterBodyComponent)
 	{
-		GlobalMaxWaveHeight = FMath::Max(GlobalMaxWaveHeight, WaterBodyComponent->GetMaxWaveHeight());
+		MaxWaterBodyWaveHeight = FMath::Max(MaxWaterBodyWaveHeight, WaterBodyComponent->GetMaxWaveHeight());
 		return true;
 	});
+}
+
+float FWaterBodyManager::GetGlobalMaxWaveHeight() const
+{
+	check(IsInGameThread());
+	if (UWaterInputsSubsystem* Inputs = UWorld::GetSubsystem<UWaterInputsSubsystem>(OwningWorld.Get()))
+	{
+		return FMath::Max(MaxWaterBodyWaveHeight, Inputs->GetMaxStandaloneWaveHeight());
+	}
+
+	return MaxWaterBodyWaveHeight;
 }
 
 void FWaterBodyManager::ForEachWaterBodyComponent(TFunctionRef<bool(UWaterBodyComponent*)> Pred) const

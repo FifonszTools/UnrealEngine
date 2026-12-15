@@ -32,6 +32,17 @@ bool UWaterInputWavesComponent::IsReady() const
 	return Super::IsReady() && WaveDirection.IsReady();
 }
 
+float UWaterInputWavesComponent::GetMaxWaveHeight() const
+{
+	const UWaterWaves* Source = WaterWaves ? WaterWaves->GetWaterWaves() : nullptr;
+	if (!bActive || !Source || Weight <= UE_KINDA_SMALL_NUMBER || Source->GetWeight() <= UE_KINDA_SMALL_NUMBER)
+	{
+		return 0.0f;
+	}
+
+	return Source->GetMaxWaveHeight() * Source->GetWeight() * Weight;
+}
+
 FFloatInterval UWaterInputWavesComponent::GetDisplacementZRange() const
 {
 	const float H = WaterWaves ? WaterWaves->GetMaxWaveHeight() : 0.0f;
@@ -54,6 +65,7 @@ FWaterInputProxy* UWaterInputWavesComponent::CreateWaterInputProxy() const
 		return nullptr;
 	}
 
+	Proxy->FoamGenerationStrength = FMath::Max(0.0f, FoamGenerationStrength);
 	Proxy->ScaleWeight(ComponentWeight);
 	Proxy->SetFeather(Feather);
 	Proxy->SetMaxDistance(bUseMaxDistance ? MaxDistance : -1.0f);
@@ -138,7 +150,10 @@ void UWaterInputWavesComponent::OnWavesDataUpdated(UWaterWavesBase* InWaterWaves
 {
 	if (WaterWaves && WaterWaves == InWaterWaves)
 	{
-		DirtyRenderState();
+		if (UWaterInputsSubsystem* Inputs = UWorld::GetSubsystem<UWaterInputsSubsystem>(GetWorld()))
+		{
+			Inputs->NotifyWaveSourceChanged(this);
+		}
 	}
 }
 #endif

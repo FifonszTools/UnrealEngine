@@ -70,6 +70,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Waves")
 	UE_API void SetWeight(float InWeight);
 
+	float GetWeight() const { return Weight; }
+
 protected:
 	/** Notifies editor listeners after a setter changes wave data; no proxy refresh in packaged builds. */
 	UE_API void BroadcastDataUpdate();

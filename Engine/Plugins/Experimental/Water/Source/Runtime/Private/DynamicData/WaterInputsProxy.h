@@ -42,6 +42,7 @@ public:
 private:
 	friend class FWaterStageInputRoutingTest;
 	friend class FWaterSceneExtension;
+	friend class FWaterInputComponentLifetimeTest;
 	friend class FWaterInputPublicationTest;
 
 	void SortInputs() const;

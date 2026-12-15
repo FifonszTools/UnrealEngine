@@ -1,0 +1,59 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#include "/Engine/Private/Common.ush"
+
+Texture2DArray<float2> InPreviousHeightfieldTexture;
+SamplerState InHeightfieldSampler;
+RWTexture2DArray<float2> OutHeightfieldTexture;
+float2 InPositionDelta;
+float InWorldExtent;
+float InPreviousWorldExtent;
+uint InSimResolution;
+float InDeltaTime;
+float InWaveSpeedSquared;
+float InDamping;
+
+float2 ReadHistory(float2 Position)
+{
+	const float2 UV = (Position + InPositionDelta) / InPreviousWorldExtent + 0.5f;
+	if (any(UV < 0.0f) || any(UV > 1.0f))
+	{
+		return 0.0f;
+	}
+
+	return InPreviousHeightfieldTexture.SampleLevel(InHeightfieldSampler, float3(UV, 0), 0);
+}
+
+[numthreads(8, 8, 1)]
+void MainCS(uint3 ThreadId : SV_DispatchThreadID)
+{
+	if (any(ThreadId.xy >= InSimResolution))
+	{
+		return;
+	}
+
+	const float TexelSize = InWorldExtent / float(InSimResolution);
+	const float2 UV = (float2(ThreadId.xy) + 0.5f) / float(InSimResolution);
+	const float2 Position = (UV - 0.5f) * InWorldExtent;
+
+	float2 State = ReadHistory(Position);
+
+	const float Laplacian =
+		(ReadHistory(Position + float2(TexelSize, 0)).x
+		+ ReadHistory(Position - float2(TexelSize, 0)).x
+		+ ReadHistory(Position + float2(0, TexelSize)).x
+		+ ReadHistory(Position - float2(0, TexelSize)).x
+		- 4.0f * State.x) / (TexelSize * TexelSize);
+
+	// Velocity first (semi-implicit Euler). CPU limits c*dt/dx below the 2D CFL limit of 1/sqrt(2).
+	State.y = (State.y + InDeltaTime * InWaveSpeedSquared * Laplacian) / (1.0f + InDamping * InDeltaTime);
+	State.x += InDeltaTime * State.y;
+
+	// A sponge at the moving domain boundary reduces reflections and fades uncovered history.
+	const float EdgeDistance = min(min(UV.x, UV.y), min(1.0f - UV.x, 1.0f - UV.y));
+	const float Sponge = saturate(1.0f - EdgeDistance / 0.1f);
+	State *= exp(-20.0f * InDeltaTime * Sponge * Sponge);
+
+	OutHeightfieldTexture[uint3(ThreadId.xy, 0)] = State;
+}

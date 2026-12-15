@@ -27,16 +27,32 @@ class IWaterDataAtlasPageRequestor;
 
 class UWorld;
 
+/** Mesh detail and zone overlap used to size the atlases for a view family. */
+struct FWaterDisplacementZoneSettings
+{
+	/** Smallest LOD0 quad edge in cm across rebuilt zone meshes, or zero until a mesh is ready. */
+	float GeometryQuadEdgeLength = 0.0f;
+
+	/** Distance in cm at which the selected mesh transitions out of LOD0. */
+	float LOD0Distance = 0.0f;
+
+	/** Coarsest LOD supported by the selected mesh, or -1 before its quadtree is built. */
+	int32 GeometryMaxLOD = -1;
+
+	/** Maximum number of zones covering the same XY position, used to size the atlas. */
+	int32 MaxStackedZones = 0;
+};
+
 /** Atlas configuration supplied by the caller before preparing the corresponding view family. */
 struct FWaterDisplacementViewData
 {
 	TArray<FWaterAtlasViewParams> ViewParams;
 	TWeakObjectPtr<UWorld> DebugWorld;
-	float GeometryQuadEdgeLength = 0.0f;
-	float LOD0Distance = 0.0f;
-	int32 GeometryMaxLOD = -1;
-	// Most registered zones whose XY bounds stack at one point; drives the atlas capacity headroom.
-	int32 MaxStackedZones = 0;
+
+	/** Copied for this family so later changes on the game thread cannot affect queued work. */
+	FWaterDisplacementZoneSettings ZoneSettings;
+
+	/** False releases both atlases, including when the family has no observers. */
 	bool bEnabled = false;
 };
 
@@ -65,6 +81,9 @@ public:
 	FWaterStageDisplacement();
 	virtual ~FWaterStageDisplacement() override;
 
+	/** Queue the current family's observer data and atlas sizing, or release the atlases when generation is disabled. */
+	virtual void Update_GameThread(const FWaterStageUpdateContext& Context) override;
+
 	static constexpr uint32 InlineInputCapacity = 32;
 
 	/** Cached culling data, refreshed when input membership, bounds or zones change. Owns no proxies or graph resources. */
@@ -81,8 +100,6 @@ public:
 	private:
 		friend class FWaterStageDisplacement;
 		TArray<const FWaterInputProxy*> Inputs;
-		// Union with XY-overlapping inputs of the same zone, whose displacements can move this input's visible surface in Z.
-		TArray<FVector2d> EffectiveZBands;
 		TArray<FWaterZoneCullBounds> ZoneBounds;
 	};
 
@@ -109,6 +126,16 @@ public:
 	static void AssignOverlapBatches(TConstArrayView<const FWaterInputProxy*> InInputs, TArray<int32, TInlineAllocator<InlineInputCapacity>>& OutBatchIndices);
 
 private:
+	friend class FWaterDisplacementZoneSettingsTest;
+
+	/** Match the finest registered water mesh and reuse the world's overlap count until a zone changes. */
+	FWaterDisplacementZoneSettings GetZoneSettings_GameThread(UWorld* World);
+
+	struct FZoneOverlapCache;
+
+	/** The game-thread delegate holds a weak reference so the render thread can release the stage safely. */
+	TSharedPtr<FZoneOverlapCache, ESPMode::ThreadSafe> ZoneOverlapCache;
+
 	struct FFrame
 	{
 		/** Orchestrate this family: populate view and query pages, generate both atlases, then queue readbacks. */

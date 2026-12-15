@@ -49,6 +49,7 @@ TArray<FWaterRenderTargetVisibleInput> BuildWaterRenderTargetInputs(
 	FRDGBuilder& GraphBuilder,
 	const FWaterRenderTargetPlacement& Placement,
 	uint32 Resolution,
+	uint32 ViewKey,
 	TConstArrayView<const FWaterInputProxy*> Inputs,
 	TConstArrayView<FVector> ObserverPositions)
 {
@@ -61,8 +62,7 @@ TArray<FWaterRenderTargetVisibleInput> BuildWaterRenderTargetInputs(
 
 	for (const FWaterInputProxy* Input : Inputs)
 	{
-		// Each placed render target contains values for one zone only.
-		if (Input->GetZoneIndex() != Placement.ZoneIndex)
+		if (!Input->AppliesToView(ViewKey) || Input->GetZoneIndex() != Placement.ZoneIndex)
 		{
 			continue;
 		}

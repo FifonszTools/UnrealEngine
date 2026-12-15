@@ -107,7 +107,7 @@ public:
 	UE_API void DrawOccupancy(const FVector& ViewPosition, FPrimitiveDrawInterface* PDI) const;
 
 	/** Details dropdown restrictions for the selected wave source. */
-	UFUNCTION()
+	UFUNCTION(CallInEditor)
 	TArray<FString> GetRestrictedWaveDirectionModes() const;
 #endif // WITH_EDITOR
 	
