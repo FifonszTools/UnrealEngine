@@ -36,12 +36,14 @@ namespace UE::ChaosMover::Utils
 			{
 				const FHitResult& Hit = Hits[Idx];
 
-				if (Hit.Component.IsValid())
+				// Pin the component: this runs on the physics thread, where a weak pointer may only be dereferenced under a GC guard
+				if (const TStrongObjectPtr<UPrimitiveComponent> HitComponent = Hit.Component.Pin())
 				{
-					if (AActor* Actor = Hit.Component->GetOwner())
+					if (AActor* Actor = HitComponent->GetOwner())
 					{
 						if (Actor->IsA(AWaterBody::StaticClass()))
 						{
+							// pt-gt-ok: Actor is the pinned component's owner (its typed outer), which the pin keeps alive
 							AWaterBody* WaterBody = Cast<AWaterBody>(Actor);
 
 							OutWaterResult.HitResult = Hit;

@@ -6,6 +6,7 @@
 #include "ChaosMover/ChaosMoverLog.h"
 #include "MoverComponent.h"
 #include "PBDRigidsSolver.h"
+#include "Physics/NetworkPhysicsSettingsComponent.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosMoverBackendComponent)
 
@@ -76,6 +77,13 @@ void UChaosMoverBackendComponent::BeginPlay()
 	Super::BeginPlay();
 	if (InnerBackend)
 	{
+		// The backend does not look for network physics settings; without this it schedules events with the project-wide delay
+		const AActor* Owner = GetOwner();
+		if (const UNetworkPhysicsSettingsComponent* SettingsComponent = Owner ? Owner->FindComponentByClass<UNetworkPhysicsSettingsComponent>() : nullptr)
+		{
+			InnerBackend->SetEventSchedulingMinDelaySeconds(SettingsComponent->GetSettings().GeneralSettings.EventSchedulingMinDelaySeconds);
+		}
+
 		InnerBackend->StartBackend();
 	}
 }

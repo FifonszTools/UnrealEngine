@@ -41,6 +41,8 @@ public:
 	CHAOSMOVER_API virtual bool IsAsync() const override;
 	CHAOSMOVER_API virtual bool IsFixedDt() const override;
 	CHAOSMOVER_API virtual bool ShouldResim() const override;
+	// Game thread. The delay given to SetEventSchedulingMinDelaySeconds, or the project's MaxSupportedLatencyPrediction
+	// when none was given.
 	CHAOSMOVER_API virtual float GetEventSchedulingMinDelaySeconds() const override;
 	CHAOSMOVER_API virtual FMoverTime GetScheduledNetworkTime(const FMoverTime& Time) const override;
 	CHAOSMOVER_API virtual double GetCurrentSimTimeMs() override;
@@ -93,6 +95,12 @@ public:
 	// Call to directly establish what the simulation controls (in cases where it's not the MoverComponent's UpdatedComponent)
 	CHAOSMOVER_API void SetUpdatedObjectOverride(const TScriptInterface<IPhysicsBodyInstanceOwnerResolver>& InUpdatedObjectOverride);
 
+	// Game thread. Sets the delay scheduled events get (see GetEventSchedulingMinDelaySeconds). The backend does not
+	// look for network physics settings itself: whoever owns it knows where they live and passes the value in. On the
+	// actor path UChaosMoverBackendComponent reads it from its owner's UNetworkPhysicsSettingsComponent in BeginPlay.
+	// The value is kept as given: call again if the settings change.
+	CHAOSMOVER_API void SetEventSchedulingMinDelaySeconds(float InDelaySeconds);
+
 	// Tells the backend which UMoverComponent it serves. Must be called before InitializeBackend: that is where the
 	// simulation is created and handed to the mover, and GetMoverComponent() checks for a valid pointer. On the actor
 	// path UChaosMoverBackendComponent finds the mover on its owner and calls this from InitializeComponent; on the
@@ -108,6 +116,12 @@ public:
 	CHAOSMOVER_API UChaosMoverSimulation* GetSimulation();
 	CHAOSMOVER_API const UChaosMoverSimulation* GetSimulation() const;
 
+	// Game thread. Whether this backend still has what its per frame calls need. The backend stays registered with
+	// UChaosMoverSubsystem from StartBackend to StopBackend, and what it serves can be destroyed in between: while
+	// this returns false, ProduceInputData only honours a pending simulation destroy request and FinalizeFrame does
+	// nothing. The base implementation requires a valid mover component; a backend that does not serve one overrides this.
+	CHAOSMOVER_API virtual bool CanTick() const;
+
 	CHAOSMOVER_API virtual void ProduceInputData(int32 PhysicsStep, int32 NumSteps, const FMoverTimeStep& TimeStep, UE::ChaosMover::FSimulationInputData& InputData);
 	CHAOSMOVER_API virtual void ConsumeOutputData(const FMoverTimeStep& TimeStep, const UE::ChaosMover::FSimulationOutputData& OutputData);
 	CHAOSMOVER_API virtual void FinalizeFrame(double ResultsTimeInMs);
@@ -122,7 +136,8 @@ public:
 
 	CHAOSMOVER_API virtual UWorld* GetWorld() const override;
 
-	// Game-thread access to the controlled body's owner, including any updated object override.
+	// Game-thread access to the controlled body's owner, including any updated object override. Null when there is
+	// no override and the mover component is gone.
 	CHAOSMOVER_API IPhysicsBodyInstanceOwner* GetPhysicsBodyInstanceOwner() const;
 
 	const FMoverTimeStep& GetPreRollbackTimeStep() const { return PreRollbackTimeStep; }
@@ -175,8 +190,9 @@ protected:
 	CHAOSMOVER_API virtual void GenerateInput(const FMoverTimeStep& TimeStep, UE::ChaosMover::FSimulationInputData& InputData);
 	CHAOSMOVER_API virtual void GenerateServerInput(const FMoverTimeStep& TimeStep, UE::ChaosMover::FSimulationInputData& InputData);
 
-	// The mover this backend serves. Required (checked) from SetMoverComponent through every init and per-step call;
-	// only StopBackend and UninitializeBackend tolerate it being gone, by reading MoverComponent directly.
+	// The mover this backend serves. Required (checked) from SetMoverComponent through every init call, and in the
+	// per frame calls once CanTick() has returned true. StopBackend, UninitializeBackend, GetWorld and
+	// GetPhysicsBodyInstanceOwner tolerate it being gone, by reading MoverComponent directly.
 	CHAOSMOVER_API UMoverComponent& GetMoverComponent() const;
 	CHAOSMOVER_API Chaos::FPhysicsSolver* GetPhysicsSolver() const;
 	CHAOSMOVER_API Chaos::FPhysicsObject* GetPhysicsObject() const;
@@ -191,6 +207,9 @@ protected:
 
 	// Mover Component this backend is associated with.
 	TWeakObjectPtr<UMoverComponent> MoverComponent;
+
+	// Set by SetEventSchedulingMinDelaySeconds; unset means the project's MaxSupportedLatencyPrediction is used.
+	TOptional<float> EventSchedulingMinDelaySeconds;
 
 	TSubclassOf<UChaosMoverSimulation> SimulationClass;
 

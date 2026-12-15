@@ -190,6 +190,12 @@ void UChaosMoverSimulation::Init(const FInitParams& InitParams)
 
 	for (const TWeakObjectPtr<UBaseMovementModeTransition>& Transition : InitParams.TransitionsToRegister)
 	{
+		if (Transition.Get() == nullptr)
+		{
+			UE_LOGF(LogChaosMover, Warning, "Invalid global movement mode transition detected. Mover actor will not function correctly.");
+			continue;
+		}
+
 		if (UChaosMovementModeTransition* ChaosTransition = Cast<UChaosMovementModeTransition>(Transition.Get()))
 		{
 			ChaosTransition->SetSimulation(this);
@@ -546,18 +552,17 @@ void UChaosMoverSimulation::OnOperationalModeChanged(EMoverOperationalMode OldMo
 	AActor* OwningActor = nullptr;
 	UPrimitiveComponent* OwningPrimComp = nullptr;
 
-	if (PhysicsObject)
+	// Use ControlledParticleProxyHandle so calls during Init() (e.g. from OnRegistered) still apply,
+	// while calls before Init(), after Deinit(), or after proxy teardown do not dereference a freed PhysicsObject.
+	if (const IPhysicsProxyBase* Proxy = ControlledParticleProxyHandle.Get())
 	{
-		if (const IPhysicsProxyBase* Proxy = PhysicsObject->PhysicsProxy())
+		if (UObject* OwnerAsUObj = Proxy->GetOwner())
 		{
-			if (UObject* OwnerAsUObj = Proxy->GetOwner())
-			{
-				OwningPrimComp = Cast<UPrimitiveComponent>(OwnerAsUObj);
+			OwningPrimComp = Cast<UPrimitiveComponent>(OwnerAsUObj);
 
-				if (OwningPrimComp)
-				{
-					OwningActor = OwningPrimComp->GetOwner();
-				}
+			if (OwningPrimComp)
+			{
+				OwningActor = OwningPrimComp->GetOwner();
 			}
 		}
 	}

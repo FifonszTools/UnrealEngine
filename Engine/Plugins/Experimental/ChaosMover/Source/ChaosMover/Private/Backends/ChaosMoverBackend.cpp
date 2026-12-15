@@ -512,6 +512,11 @@ void UChaosMoverBackend::SetUpdatedObjectOverride(const TScriptInterface<IPhysic
 	UpdatedObjectOverride = InUpdatedObjectOverride;
 }
 
+void UChaosMoverBackend::SetEventSchedulingMinDelaySeconds(float InDelaySeconds)
+{
+	EventSchedulingMinDelaySeconds = InDelaySeconds;
+}
+
 void UChaosMoverBackend::StartBackend()
 {
 	if (UWorld* World = GetWorld(); World && World->IsGameWorld())
@@ -611,20 +616,8 @@ FMoverTickFunctionRef UChaosMoverBackend::FindTickFunction(EMoverTickPhase Mover
 
 float UChaosMoverBackend::GetEventSchedulingMinDelaySeconds() const
 {
-	// The event scheduling falls back to using MaxSupportedLatencyPrediction, but this is usually quite high (e.g. 1 second by default, 0.6 seconds on Fortnite)
-	// We expect this function to only be called once on init of the mover component, so we can bear the cost of calling FindComponentByClass here.
-	float EventSchedulingMinDelaySeconds = 0.3f;
-	const AActor* Owner = GetMoverComponent().GetOwner();
-	if (UNetworkPhysicsSettingsComponent* NetworkPhysicsSettingsComponent = Owner ? Owner->FindComponentByClass<UNetworkPhysicsSettingsComponent>() : nullptr)
-	{
-		EventSchedulingMinDelaySeconds = NetworkPhysicsSettingsComponent->GetSettings().GeneralSettings.EventSchedulingMinDelaySeconds;
-	}
-	else
-	{
-		EventSchedulingMinDelaySeconds = UPhysicsSettings::Get()->PhysicsPrediction.MaxSupportedLatencyPrediction;
-	}
-
-	return EventSchedulingMinDelaySeconds;
+	// The project-wide value is usually quite high (e.g. 1 second by default, 0.6 seconds on Fortnite)
+	return EventSchedulingMinDelaySeconds.Get(UPhysicsSettings::Get()->PhysicsPrediction.MaxSupportedLatencyPrediction);
 }
 
 FMoverTime UChaosMoverBackend::GetScheduledNetworkTime(const FMoverTime& Time) const
@@ -667,6 +660,11 @@ const UChaosMoverSimulation* UChaosMoverBackend::GetSimulation() const
 	return Simulation;
 }
 
+bool UChaosMoverBackend::CanTick() const
+{
+	return MoverComponent.IsValid();
+}
+
 void UChaosMoverBackend::ProduceInputData(int32 PhysicsStep, int32 NumSteps, const FMoverTimeStep& TimeStep, UE::ChaosMover::FSimulationInputData& InputData)
 {
 	Chaos::EnsureIsInGameThreadContext();
@@ -677,6 +675,13 @@ void UChaosMoverBackend::ProduceInputData(int32 PhysicsStep, int32 NumSteps, con
 		DeinitSimulation();
 		return;
 	}
+
+	// Checked after the destroy request: a simulation whose body is gone has to be torn down whatever else is missing
+	if (!CanTick())
+	{
+		return;
+	}
+
 	if (bWantsCreateSim)
 	{
 		InitSimulation();
@@ -1078,7 +1083,10 @@ IPhysicsBodyInstanceOwner* UChaosMoverBackend::GetPhysicsBodyInstanceOwner() con
 	IPhysicsBodyInstanceOwnerResolver* Resolver = UpdatedObjectOverride.GetInterface();
 	if (!Resolver)
 	{
-		Resolver = Cast<UPrimitiveComponent>(GetMoverComponent().GetUpdatedComponent());
+		if (const UMoverComponent* Mover = MoverComponent.Get())
+		{
+			Resolver = Cast<UPrimitiveComponent>(Mover->GetUpdatedComponent());
+		}
 	}
 
 	if (Resolver)
@@ -1266,7 +1274,7 @@ void UChaosMoverBackend::FinalizeFrame(double ResultsTimeInMs)
 {
 	Chaos::EnsureIsInGameThreadContext();
 
-	if (bWantsCreateSim)
+	if (bWantsCreateSim || !CanTick())
 	{
 		return;
 	}
