@@ -37,6 +37,12 @@ public:
 	/** Sets a number of standard predefined variables such as build version, CPU information, etc. */
 	static APPLICATIONCORE_API void SetStandardPredefinedVars();
 
+	/**
+	 * Sets predefined variables describing the GPU the RHI is expected to use, such as its vendor and device IDs.
+	 * Creates D3D12 or D3D11 devices to find them.
+	 */
+	static APPLICATIONCORE_API void SetExpectedGPUPredefinedVars();
+
 	/** 
 	 * Sets a number of RHI-specific predefined variables such as adapter name, driver version, etc.
 	 * Requires the global GRHIAdapterName to be set by the time this is called.

@@ -1475,6 +1475,10 @@ FDynamicRHI* PlatformCreateDynamicRHI()
 			SCOPED_BOOT_TIMING("ApplyWindowsCompatConfigRules");
 			FWindowsPlatformMisc::ApplyWindowsCompatConfigRules();
 		}
+		{
+			SCOPED_BOOT_TIMING("ApplyWindowsEnvironmentConfigRules");
+			FWindowsPlatformMisc::ApplyWindowsEnvironmentConfigRules();
+		}
 #endif // WITH_WINDOWS_CONFIGRULES
 	
 		// Create the dynamic RHI.

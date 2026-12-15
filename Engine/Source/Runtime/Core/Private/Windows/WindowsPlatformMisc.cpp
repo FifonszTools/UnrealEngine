@@ -23,7 +23,10 @@
 #include "Misc/CString.h"
 #include "Tasks/Task.h"
 #include "Misc/Parse.h"
+#include "String/ParseTokens.h"
 #include "Misc/MessageDialog.h"
+#include "Containers/ArrayView.h"
+#include "Misc/Optional.h"
 #include "Containers/StringConv.h"
 #include "Containers/UnrealString.h"
 #include "CoreGlobals.h"
@@ -1087,6 +1090,20 @@ void FWindowsPlatformMisc::PlatformPreInit()
 		SCOPED_BOOT_TIMING("FWindowsConfigRules::Parse");
 		FWindowsConfigRules::SetStandardPredefinedVars();
 		FWindowsConfigRules::Parse();
+	}
+	{
+		// SetExpectedGPUPredefinedVars creates a probe device, so some environment variables may need to be set before it.
+		SCOPED_BOOT_TIMING("ApplyWindowsEnvironmentConfigRules");
+		ApplyWindowsEnvironmentConfigRules();
+	}
+	{
+		SCOPED_BOOT_TIMING("FWindowsConfigRules::Parse");
+		FWindowsConfigRules::SetExpectedGPUPredefinedVars();
+		FWindowsConfigRules::Parse();
+	}
+	{
+		SCOPED_BOOT_TIMING("ApplyWindowsEnvironmentConfigRules");
+		ApplyWindowsEnvironmentConfigRules();
 	}
 #endif // WITH_APPLICATION_CORE && WITH_WINDOWS_CONFIGRULES
 
@@ -5046,6 +5063,147 @@ const FPlatformDriveStats* FWindowsPlatformMisc::GetDriveStats(WIDECHAR DriveLet
 		}
 	}
 	return nullptr;
+}
+
+#if WITH_APPLICATION_CORE && WITH_WINDOWS_CONFIGRULES
+namespace UE::Core::Private
+{
+	enum class EEnvironmentVarListAppendResult : uint8
+	{
+		Appended,
+		AlreadyListed,
+		TooLong,
+		SetFailed,
+	};
+
+	/**
+	 * Appends Value to the list held in the environment variable VariableName, keeping any entries already there.
+	 * Entries are separated by any of Delimiters, and Delimiters[0] is used to append. Leaves the variable unchanged if
+	 * the list already has an entry equal to Value, if the new list would be longer than MaxLength characters, or if
+	 * Windows can't set it.
+	 */
+	static EEnvironmentVarListAppendResult AppendToEnvironmentVarList(const TCHAR* VariableName, FStringView Value, TConstArrayView<TCHAR> Delimiters, int32 MaxLength)
+	{
+		FString List = FPlatformMisc::GetEnvironmentVariable(VariableName);
+
+		bool bAlreadyListed = false;
+		UE::String::ParseTokensMultiple(List, Delimiters, [Value, &bAlreadyListed](FStringView Entry)
+		{
+			bAlreadyListed = bAlreadyListed || Entry.Equals(Value, ESearchCase::CaseSensitive);
+		});
+		if (bAlreadyListed)
+		{
+			return EEnvironmentVarListAppendResult::AlreadyListed;
+		}
+
+		if (!List.IsEmpty() && !Delimiters.Contains(List[List.Len() - 1]))
+		{
+			List += Delimiters[0];
+		}
+		List += Value;
+		if (List.Len() > MaxLength)
+		{
+			return EEnvironmentVarListAppendResult::TooLong;
+		}
+
+		// Not FPlatformMisc::SetEnvironmentVar, which logs the whole value on failure.
+		if (!::SetEnvironmentVariableW(VariableName, *List))
+		{
+			return EEnvironmentVarListAppendResult::SetFailed;
+		}
+		return EEnvironmentVarListAppendResult::Appended;
+	}
+}
+#endif // WITH_APPLICATION_CORE && WITH_WINDOWS_CONFIGRULES
+
+/**
+ * Appends to environment variables as config rules ask:
+ * - WindowsAppendEnv.<Name>: entries to append to the variable <Name>, separated by any of its delimiters.
+ * - WindowsAppendEnvDelimiters.<Name>: the characters that separate entries in <Name>. The first one is used to
+ *   append. Defaults to ','.
+ * - WindowsAppendEnvMaxLength.<Name>: the longest value that <Name>'s reader accepts. An entry that would make the
+ *   value longer is skipped. Defaults to the longest value Windows can store.
+ * Runs after every config rules parse, and appends are never undone. Within one parse, when several rules set the same
+ * variable, the last one wins. Across parses, the result is every entry that any parse appended, and entries already
+ * listed are skipped. The early parses run before the expected-GPU and RHI predefined variables are set, and a
+ * condition on a missing variable is false. So rules that set these variables must not depend on those predefined
+ * variables in any way, including through else branches or $(...) references. Set a variable's delimiters and max
+ * length under the same conditions as its entries.
+ */
+void FWindowsPlatformMisc::ApplyWindowsEnvironmentConfigRules()
+{
+#if WITH_APPLICATION_CORE && WITH_WINDOWS_CONFIGRULES
+	const TMap<FString, FString>& ConfigRuleVars = GetConfigRuleVars();
+	constexpr FStringView WindowsAppendEnv = TEXTVIEW("WindowsAppendEnv.");
+	for (const TTuple<FString, FString>& Pair : ConfigRuleVars)
+	{
+		if (!Pair.Key.StartsWith(WindowsAppendEnv))
+		{
+			continue;
+		}
+
+		const FString VariableName = Pair.Key.RightChop(WindowsAppendEnv.Len());
+		if (VariableName.IsEmpty())
+		{
+			continue;
+		}
+
+		const FString Delimiters = [&ConfigRuleVars, &VariableName]() -> FString
+		{
+			const FString* DelimitersValue = ConfigRuleVars.Find(TEXT("WindowsAppendEnvDelimiters.") + VariableName);
+			if (!DelimitersValue)
+			{
+				return TEXT(",");
+			}
+			if (DelimitersValue->IsEmpty())
+			{
+				UE_LOGF(LogConfigRules, Warning, "Not appending to %ls: its delimiter list is empty", *VariableName);
+			}
+			return *DelimitersValue;
+		}();
+
+		const TOptional<int32> MaxLength = [&ConfigRuleVars, &VariableName]() -> TOptional<int32>
+		{
+			const FString* MaxLengthValue = ConfigRuleVars.Find(TEXT("WindowsAppendEnvMaxLength.") + VariableName);
+			if (!MaxLengthValue)
+			{
+				constexpr int32 WindowsMaxEnvironmentVarLength = 32767;
+				return WindowsMaxEnvironmentVarLength;
+			}
+			int32 ParsedMaxLength = 0;
+			if (!LexTryParseString(ParsedMaxLength, **MaxLengthValue) || ParsedMaxLength <= 0)
+			{
+				UE_LOGF(LogConfigRules, Warning, "Not appending to %ls: its max length '%ls' isn't a positive integer", *VariableName, **MaxLengthValue);
+				return {};
+			}
+			return ParsedMaxLength;
+		}();
+
+		if (Delimiters.IsEmpty() || !MaxLength)
+		{
+			continue;
+		}
+
+		const TConstArrayView<TCHAR> DelimiterChars(*Delimiters, Delimiters.Len());
+		UE::String::ParseTokensMultiple(Pair.Value, DelimiterChars, [&VariableName, DelimiterChars, &MaxLength](FStringView Entry)
+		{
+			switch (UE::Core::Private::AppendToEnvironmentVarList(*VariableName, Entry, DelimiterChars, *MaxLength))
+			{
+			case UE::Core::Private::EEnvironmentVarListAppendResult::Appended:
+				UE_LOGF(LogConfigRules, Log, "Appended %.*ls to environment variable %ls", Entry.Len(), Entry.GetData(), *VariableName);
+				break;
+			case UE::Core::Private::EEnvironmentVarListAppendResult::TooLong:
+				UE_LOGF(LogConfigRules, Warning, "Not appending %.*ls to %ls: the value would be longer than %d characters", Entry.Len(), Entry.GetData(), *VariableName, *MaxLength);
+				break;
+			case UE::Core::Private::EEnvironmentVarListAppendResult::SetFailed:
+				UE_LOGF(LogConfigRules, Warning, "Failed to append %.*ls to environment variable %ls (error %u)", Entry.Len(), Entry.GetData(), *VariableName, ::GetLastError());
+				break;
+			case UE::Core::Private::EEnvironmentVarListAppendResult::AlreadyListed:
+				break;
+			}
+		}, UE::String::EParseTokensOptions::SkipEmpty | UE::String::EParseTokensOptions::Trim);
+	}
+#endif // WITH_APPLICATION_CORE && WITH_WINDOWS_CONFIGRULES
 }
 
 void FWindowsPlatformMisc::ApplyWindowsCompatConfigRules(void)

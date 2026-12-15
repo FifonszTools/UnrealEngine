@@ -451,6 +451,7 @@ struct FWindowsPlatformMisc
 	static CORE_API const FPlatformDriveStats* GetDriveStats(WIDECHAR DriveLetter);
 
 	static CORE_API void ApplyWindowsCompatConfigRules(void);
+	static CORE_API void ApplyWindowsEnvironmentConfigRules();
 	static CORE_API const TMap<FString, FString>& GetConfigRuleVars();
 };
 

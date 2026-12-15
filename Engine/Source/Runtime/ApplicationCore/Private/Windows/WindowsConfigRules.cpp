@@ -594,7 +594,10 @@ void FWindowsConfigRules::SetStandardPredefinedVars()
 
 	// Per-experiment buckets for the SRC_ABBucket_* names used by the rules. Relies on Init() having loaded ConfigRulesBytes.
 	UE::WindowsConfigRules::Private::AddABBucketVars(ConfigRulesBytes, LoginId, PredefinedConfigRuleVars);
+}
 
+void FWindowsConfigRules::SetExpectedGPUPredefinedVars()
+{
 	const FWindowsGPUInfo GPUInfo = FWindowsD3D::GetExpectedGPUInfo();
 	PredefinedConfigRuleVars.Emplace(TEXT("SRC_ExpectedGPUVendorId"), FString::Printf(TEXT("%u"), GPUInfo.VendorId));
 	PredefinedConfigRuleVars.Emplace(TEXT("SRC_ExpectedGPUDeviceId"), FString::Printf(TEXT("%u"), GPUInfo.DeviceId));
