@@ -2701,31 +2701,103 @@ bool UUAFRigVMAssetEditorData::AddCategory(const FString& CategoryName, bool bIn
 
 bool UUAFRigVMAssetEditorData::RenameCategory(const FString& OldName, const FString& NewName, bool bInSetupUndoRedo, bool bPrintPythonCommand)
 {
-	const int32 CategoryIndex = VariableAndFunctionCategories.IndexOfByKey(OldName);
-	if (CategoryIndex == INDEX_NONE)
+	if (NewName.IsEmpty())
 	{
-		ReportError(*FString::Printf(TEXT("UUAFRigVMAssetEditorDataUUAFRigVMAssetEditorData::RenameCategory: Invalid existing category name provided (not found).")));
+		ReportError(TEXT("UUAFRigVMAssetEditorData::RenameCategory: Invalid empty category name provided."));
 		return false;
 	}
-	
+
+	if (!VariableAndFunctionCategories.Contains(OldName))
+	{
+		ReportError(TEXT("UUAFRigVMAssetEditorData::RenameCategory: Invalid existing category name provided (not found)."));
+		return false;
+	}
+
+	// A rename that changes only the capitalization still applies
+	if (OldName.Equals(NewName, ESearchCase::CaseSensitive))
+	{
+		return true;
+	}
+
+	// Remap nested categories to renamed parent category chain
+	const FString OldChildPrefix = OldName + TEXT("|");
+	auto RemapCategory = [&OldName, &NewName, &OldChildPrefix](const FString& InCategory, FString& OutCategory)
+	{
+		if (InCategory == OldName)
+		{
+			OutCategory = NewName;
+			return true;
+		}
+
+		if (InCategory.StartsWith(OldChildPrefix, ESearchCase::IgnoreCase))
+		{
+			OutCategory = NewName + InCategory.RightChop(OldName.Len());
+			return true;
+		}
+
+		return false;
+	};
+
+	// Check if InCategory exists in the list and is not OldName or one of its descendants (those get renamed too)
+	auto IsCategoryOutsideRenamedTree = [this, &RemapCategory](const FString& InCategory)
+	{
+		FString Unused;
+		return VariableAndFunctionCategories.Contains(InCategory) && !RemapCategory(InCategory, Unused);
+	};
+
+	// Reject the rename (no changes) if OldName or any descendant would be renamed to a category that already exists
+	for (const FString& Category : VariableAndFunctionCategories)
+	{
+		FString RemappedCategory;
+		if (RemapCategory(Category, RemappedCategory) && IsCategoryOutsideRenamedTree(RemappedCategory))
+		{
+			ReportError(*FString::Printf(TEXT("UUAFRigVMAssetEditorData::RenameCategory: Already contains category with name %s."), *RemappedCategory));
+			return false;
+		}
+	}
+
+	UUAFRigVMAsset* Asset = UE::UAF::UncookedOnly::FUtils::GetAsset<UUAFRigVMAsset>(this);
+	UE::UAF::UncookedOnly::FCompilationScope CompileScope(LOCTEXT("ModifiedAssetsRenameCategory", "Rename Category"), Asset);
+
 	if (bInSetupUndoRedo)
 	{
 		Modify();
 	}
 
-	VariableAndFunctionCategories[CategoryIndex] = NewName;
-
-	for(UUAFRigVMAssetEntry* Entry : Entries)
+	for (FString& Category : VariableAndFunctionCategories)
 	{
-		if(UAnimNextVariableEntry* VariableEntry = Cast<UAnimNextVariableEntry>(Entry))
+		RemapCategory(FString(Category), Category);
+	}
+
+	for (UUAFRigVMAssetEntry* Entry : Entries)
+	{
+		if (UAnimNextVariableEntry* VariableEntry = Cast<UAnimNextVariableEntry>(Entry))
 		{
-			if (VariableEntry->GetVariableCategory() == OldName)
+			FString RemappedCategory;
+			if (RemapCategory(FString(VariableEntry->GetVariableCategory()), RemappedCategory))
 			{
-				VariableEntry->SetVariableCategory(NewName, bInSetupUndoRedo);
+				VariableEntry->SetVariableCategory(RemappedCategory, bInSetupUndoRedo);
 			}
 		}
 	}
-	
+
+	// Categories are shared with functions, which store theirs on the function library nodes
+	if (URigVMFunctionLibrary* FunctionLibrary = GetLocalFunctionLibrary())
+	{
+		if (URigVMController* Controller = GetOrCreateController(FunctionLibrary))
+		{
+			for (URigVMLibraryNode* FunctionNode : FunctionLibrary->GetFunctions())
+			{
+				URigVMCollapseNode* CollapseNode = Cast<URigVMCollapseNode>(FunctionNode);
+				FString RemappedCategory;
+				if (CollapseNode && RemapCategory(CollapseNode->GetNodeCategory(), RemappedCategory))
+				{
+					Controller->SetNodeCategory(CollapseNode, RemappedCategory, bInSetupUndoRedo, false, false);
+				}
+			}
+		}
+	}
+
 	BroadcastModified(EAnimNextEditorDataNotifType::CategoryChanged, this);
 
 	if (bPrintPythonCommand)
