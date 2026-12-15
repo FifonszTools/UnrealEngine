@@ -183,7 +183,7 @@ FAVResult TVideoEncoderVT<TResource>::ConfigureCompressionSession(FVideoEncoderC
     int32_t MaxQP = (1.0f - (Config.MinQuality / 100.0f)) * 51.0f;
     VTSessionHelpers::SetVTSessionProperty(Encoder, kVTCompressionPropertyKey_MaxAllowedFrameQP, MaxQP);
 
-    if (Config.Codec == kCMVideoCodecType_H264)
+    if (Config.Codec == kCMVideoCodecType_H264 && Config.EntropyCodingMode != nullptr)
     {
         VTSessionHelpers::SetVTSessionProperty(Encoder, kVTCompressionPropertyKey_H264EntropyMode, Config.EntropyCodingMode);
     }
