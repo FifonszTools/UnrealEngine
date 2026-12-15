@@ -197,7 +197,7 @@ void FAIAssistantExternalAgentTest::Define()
 			const TPair<EAIAssistantExternalAgent, FString> Cases[] = {
 				{EAIAssistantExternalAgent::ClaudeCode, TEXT("claude-agent-acp []")},
 				{EAIAssistantExternalAgent::Codex, TEXT("codex-acp []")},
-				{EAIAssistantExternalAgent::Cursor, TEXT("agent [acp]")},
+				{EAIAssistantExternalAgent::Cursor, TEXT("agent [--trust, acp]")},
 				{EAIAssistantExternalAgent::OpenCode, TEXT("opencode [acp]")},
 				{EAIAssistantExternalAgent::Antigravity, TEXT("agy [acp]")},
 			};
@@ -473,7 +473,7 @@ void FAIAssistantExternalAgentTest::Define()
 			FFakeEnvironment Fake;
 			Fake.Programs.Add(TEXT("agent"), FPaths::Combine(Programs.Directory, TEXT("AGENT.CMD")));
 			Settings->ExternalAgent = EAIAssistantExternalAgent::Cursor;
-			Settings->CustomAgentArguments = {TEXT("acp")};
+			Settings->CustomAgentArguments = {TEXT("--trust"), TEXT("acp")};
 			FString Typed = Program.ToLower();
 			Typed.ReplaceCharInline(TEXT('/'), TEXT('\\'));
 
@@ -590,14 +590,16 @@ void FAIAssistantExternalAgentTest::Define()
 #if PLATFORM_WINDOWS
 			const FString WithNode = TEXT(" If the program is in another directory and PATH has node, select Custom and enter the full path of its .cmd file.");
 			const FString WithArguments = TEXT(" If the program is in another directory, select Custom, add acp to its arguments, and enter the program's full path with its file extension.");
+			const FString WithSeparateArguments = TEXT(" If the program is in another directory, select Custom and enter the program's full path with its file extension. Enter each of these in its own argument entry: \"--trust\", \"acp\".");
 #else
 			const FString WithNode = TEXT(" If the program is in another directory and PATH has node, select Custom and enter its full path.");
 			const FString WithArguments = TEXT(" If the program is in another directory, select Custom, add acp to its arguments, and enter the program's full path.");
+			const FString WithSeparateArguments = TEXT(" If the program is in another directory, select Custom and enter the program's full path. Enter each of these in its own argument entry: \"--trust\", \"acp\".");
 #endif
 			const TPair<EAIAssistantExternalAgent, FString> Cases[] = {
 				{EAIAssistantExternalAgent::ClaudeCode, MissingProgramStatus(TEXT("claude-agent-acp"), TEXT("Install it with \"npm install -g @agentclientprotocol/claude-agent-acp\", then restart the editor.")) + WithNode},
 				{EAIAssistantExternalAgent::Codex, MissingProgramStatus(TEXT("codex-acp"), TEXT("Install it with \"npm install -g @agentclientprotocol/codex-acp\", then restart the editor.")) + WithNode},
-				{EAIAssistantExternalAgent::Cursor, MissingProgramStatus(TEXT("agent"), TEXT("Install the Cursor CLI, then restart the editor.")) + WithArguments},
+				{EAIAssistantExternalAgent::Cursor, MissingProgramStatus(TEXT("agent"), TEXT("Install the Cursor CLI, then restart the editor.")) + WithSeparateArguments},
 				{EAIAssistantExternalAgent::OpenCode, MissingProgramStatus(TEXT("opencode"), TEXT("Install the OpenCode CLI, then restart the editor.")) + WithArguments},
 				{EAIAssistantExternalAgent::Antigravity, MissingProgramStatus(TEXT("agy"), TEXT("Install the Antigravity CLI, then restart the editor.")) + WithArguments}};
 			for (const TPair<EAIAssistantExternalAgent, FString>& Case : Cases)
@@ -611,10 +613,10 @@ void FAIAssistantExternalAgentTest::Define()
 		It(TEXT("Shows the full command line before and after approval"), [this]() -> void
 		{
 			FFakeEnvironment Fake;
-			const FExternalAgentLaunch Agent{FakeProgram(TEXT("Program Files/agent.exe")), {TEXT("acp")}};
+			const FExternalAgentLaunch Agent{FakeProgram(TEXT("Program Files/agent.exe")), {TEXT("--trust"), TEXT("acp")}};
 			Fake.Programs.Add(TEXT("agent"), Agent.Command);
 			Settings->ExternalAgent = EAIAssistantExternalAgent::Cursor;
-			const FString Quoted = TEXT("\"") + Agent.Command + TEXT("\" acp");
+			const FString Quoted = TEXT("\"") + Agent.Command + TEXT("\" --trust acp");
 			TestEqual(
 				TEXT("Before"), DescribeExternalAgentStatus(*Settings, Fake.Make(), FString()),
 				TEXT("Asks to run ") + Quoted + TEXT(" when the assistant panel opens."));

@@ -354,7 +354,9 @@ namespace UE::AIAssistant
 			case EAIAssistantExternalAgent::Codex:
 				return FExternalAgentLaunch{TEXT("codex-acp"), {}};
 			case EAIAssistantExternalAgent::Cursor:
-				return FExternalAgentLaunch{TEXT("agent"), {TEXT("acp")}};
+				// The editor requests approval of this command line for the project. --trust skips Cursor's workspace
+				// trust check for every session in this process. Tool-call permissions still apply.
+				return FExternalAgentLaunch{TEXT("agent"), {TEXT("--trust"), TEXT("acp")}};
 			case EAIAssistantExternalAgent::OpenCode:
 				return FExternalAgentLaunch{TEXT("opencode"), {TEXT("acp")}};
 			case EAIAssistantExternalAgent::Antigravity:
@@ -495,6 +497,25 @@ namespace UE::AIAssistant
 #endif
 			}
 			const FText Arguments = FText::FromString(FString::Join(Resolved.Agent.Arguments, TEXT(" ")));
+			// Each Custom argument entry is passed verbatim, including any spaces, so the text quotes each entry.
+			if (Resolved.Agent.Arguments.Num() > 1)
+			{
+				TArray<FString> QuotedEntries;
+				for (const FString& Argument : Resolved.Agent.Arguments)
+				{
+					QuotedEntries.Add(FString::Printf(TEXT("\"%s\""), *Argument));
+				}
+				const FText Entries = FText::FromString(FString::Join(QuotedEntries, TEXT(", ")));
+#if PLATFORM_WINDOWS
+				return FText::Format(
+					LOCTEXT("StatusUseCustomWithSeparateArgumentsWindows", "{0} If the program is in another directory, select {1} and enter the program's full path with its file extension. Enter each of these in its own argument entry: {2}."),
+					Message, Custom, Entries);
+#else
+				return FText::Format(
+					LOCTEXT("StatusUseCustomWithSeparateArguments", "{0} If the program is in another directory, select {1} and enter the program's full path. Enter each of these in its own argument entry: {2}."),
+					Message, Custom, Entries);
+#endif
+			}
 #if PLATFORM_WINDOWS
 			return FText::Format(
 				LOCTEXT("StatusUseCustomWithArgumentsWindows", "{0} If the program is in another directory, select {1}, add {2} to its arguments, and enter the program's full path with its file extension."),

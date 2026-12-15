@@ -23,7 +23,7 @@ enum class EAIAssistantExternalAgent : uint8
 	ClaudeCode UMETA(DisplayName = "Claude Code"),
 	/** Runs codex-acp, from the @agentclientprotocol/codex-acp npm package. */
 	Codex UMETA(DisplayName = "Codex"),
-	/** Runs "agent acp", from the Cursor CLI. */
+	/** Runs the Cursor CLI as "agent --trust acp", skipping workspace trust checks for the process. */
 	Cursor UMETA(DisplayName = "Cursor"),
 	/** Runs "opencode acp", from the OpenCode CLI. */
 	OpenCode UMETA(DisplayName = "OpenCode"),
