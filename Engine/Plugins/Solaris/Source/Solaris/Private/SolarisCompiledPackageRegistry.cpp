@@ -1192,6 +1192,30 @@ bool FCompiledPackageRegistry::SetPackageDependencies(const FName VersePackageNa
 	return bDidPackageExist;
 }
 
+bool FCompiledPackageRegistry::GetPackageUsedVniPackages(const FName VersePackageName, TArray<FName>& OutVniPackageNames) const
+{
+	const FCompiledPackage* CompiledPackage = Packages.Find(VersePackageName);
+	if (!CompiledPackage)
+	{
+		return false;
+	}
+	OutVniPackageNames = CompiledPackage->UsedVniPackages;
+	return true;
+}
+
+bool FCompiledPackageRegistry::SetPackageUsedVniPackages(const FName VersePackageName, const TArray<FName>& VniPackageNames)
+{
+	bool bDidPackageExist = true;
+	FCompiledPackage* CompiledPackage = Packages.Find(VersePackageName);
+	if (!CompiledPackage)
+	{
+		CompiledPackage = &Packages.Add(VersePackageName);
+		bDidPackageExist = false;
+	}
+	CompiledPackage->UsedVniPackages = VniPackageNames;
+	return bDidPackageExist;
+}
+
 bool FCompiledPackageRegistry::GetPackageExportedMetadata(const FName VersePackageName, uLang::TArray<uLang::SExportedMetadata>& OutEntries)
 {
 	if (const FCompiledPackage* CompiledPackage = Packages.Find(VersePackageName))

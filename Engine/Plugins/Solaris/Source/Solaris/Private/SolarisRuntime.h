@@ -101,6 +101,8 @@ public:
 	virtual void GetAllCompiledPackageNames(TArray<FName>& OutPackageNames) override;
 	virtual bool GetPackagePluginDependencies(const FName VersePackageName, TArray<FName>& OutPluginDependencies) override;
 	virtual bool SetPackagePluginDependencies(const FName VersePackageName, const TArray<FName>& PluginDependencies) override;
+	virtual bool GetPackageUsedVniPackages(const FName VersePackageName, TArray<FName>& OutVniPackageNames) override;
+	virtual bool SetPackageUsedVniPackages(const FName VersePackageName, const TArray<FName>& VniPackageNames) override;
 
 	/** Call when build succeeds.  Any staged usages become source of truth. */
 	void CommitStagedAssetUsage();

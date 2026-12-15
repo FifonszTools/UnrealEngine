@@ -521,6 +521,20 @@ bool FSolarisRuntime::SetPackagePluginDependencies(const FName VersePackageName,
 	return CompiledPackageRegistry->SetPackageDependencies(VersePackageName, PluginDependencies);
 }
 
+bool FSolarisRuntime::GetPackageUsedVniPackages(const FName VersePackageName, TArray<FName>& OutVniPackageNames)
+{
+	AutoRTFM::UnreachableIfClosed();
+	EnsureCompiledPackageRegistryExists();
+	return CompiledPackageRegistry->GetPackageUsedVniPackages(VersePackageName, OutVniPackageNames);
+}
+
+bool FSolarisRuntime::SetPackageUsedVniPackages(const FName VersePackageName, const TArray<FName>& VniPackageNames)
+{
+	AutoRTFM::UnreachableIfClosed();
+	EnsureCompiledPackageRegistryExists();
+	return CompiledPackageRegistry->SetPackageUsedVniPackages(VersePackageName, VniPackageNames);
+}
+
 bool FSolarisRuntime::GetPackageExportedMetadata(const FName VersePackageName, uLang::TArray<uLang::SExportedMetadata>& OutEntries)
 {
 	AutoRTFM::UnreachableIfClosed();

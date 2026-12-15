@@ -961,6 +961,7 @@ void FSolarisIde::UpdateUsedPluginDependencies()
 			const FString PluginName = Verse::FPackageName::GetMountPointName(*PackageName);
 			TArray<FName> UsedPluginDependencies;
 			UsedPluginDependencies.Reserve(Entry._UsedDependencies.Num());
+			TArray<FName> UsedVniPackages;
 			for (const uLang::CUTF8String& UsedDependency : Entry._UsedDependencies)
 			{
 				const FString UsedDependencyName = FULangConversionUtils::ULangStrToFString(UsedDependency);
@@ -968,6 +969,10 @@ void FSolarisIde::UpdateUsedPluginDependencies()
 				if (UsedDependencyPackageType == uLang::Cases<EVersePackageType::Content, EVersePackageType::VNI>)
 				{
 					UsedPluginDependencies.Emplace(Verse::FPackageName::GetMountPointName(*UsedDependencyName));
+					if (UsedDependencyPackageType == EVersePackageType::VNI)
+					{
+						UsedVniPackages.Emplace(UsedDependencyName);
+					}
 				}
 				else if (UsedDependencyPackageType == EVersePackageType::Assets)
 				{
@@ -980,6 +985,7 @@ void FSolarisIde::UpdateUsedPluginDependencies()
 				}
 			}
 			SolarisRuntime->SetPackagePluginDependencies(PackageFName, UsedPluginDependencies);
+			SolarisRuntime->SetPackageUsedVniPackages(PackageFName, UsedVniPackages);
 		}
 	}
 }

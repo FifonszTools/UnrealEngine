@@ -116,6 +116,12 @@ struct FCompiledPackageRegistry : FGCObject
 	// Returns `true` if the entry was created, `false` otherwise.
 	AUTORTFM_DISABLE bool SetPackageDependencies(const FName VersePackageName, const TArray<FName>& PackageDependencies);
 
+	// Returns `true` if the entry exists, `false` otherwise.
+	bool GetPackageUsedVniPackages(const FName VersePackageName, TArray<FName>& OutVniPackageNames) const;
+
+	// Returns `true` if the entry was created, `false` otherwise.
+	AUTORTFM_DISABLE bool SetPackageUsedVniPackages(const FName VersePackageName, const TArray<FName>& VniPackageNames);
+
 	/**
 	 * The `@preload` primary assets reachable from the package's code. Returns `false` if the package is unknown.
 	 * Precondition: the AssetRegistry has processed the package's plugin and that plugin's dependencies. A preload it
@@ -239,6 +245,9 @@ private:
 		// We also cache the per-package dependencies here because we don't want to have to look these up and at the
 		// time of the build itself, these are up-to-date.
 		TArray<FName> PackageDependencies;
+
+		// Full VNI package names used by the package; `PackageDependencies` only keeps their plugin names.
+		TArray<FName> UsedVniPackages;
 
 		/// Records package usages that reference any definitions with the `@export_metadata` attribute.
 		uLang::TArray<uLang::SExportedMetadata> PackageExportedMetadataMap;

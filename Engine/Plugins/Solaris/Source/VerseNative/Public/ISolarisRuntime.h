@@ -189,6 +189,10 @@ public:
 	virtual bool GetPackagePluginDependencies(const FName VersePackageName, TArray<FName>& OutPluginDependencies) = 0;
 	virtual bool SetPackagePluginDependencies(const FName VersePackageName, const TArray<FName>& PluginDependencies) = 0;
 
+	/** Full VNI package names (`MountPoint/CppModule`) the package's code used in its last source build. */
+	virtual bool GetPackageUsedVniPackages(const FName VersePackageName, TArray<FName>& OutVniPackageNames) = 0;
+	virtual bool SetPackageUsedVniPackages(const FName VersePackageName, const TArray<FName>& VniPackageNames) = 0;
+
 	virtual bool GetPackageExportedMetadata(const FName VersePackageName, uLang::TArray<uLang::SExportedMetadata>& OutEntries) = 0;
 
 	/**
