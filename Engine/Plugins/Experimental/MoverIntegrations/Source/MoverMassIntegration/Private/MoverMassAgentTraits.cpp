@@ -45,7 +45,8 @@ void UMoverMassAgentTrait::BuildTemplate(FMassEntityTemplateBuildContext& BuildC
 	BuildContext.AddFragment<FMassVelocityFragment>();
 	BuildContext.AddFragment<FTransformFragment>();
 	
-	BuildContext.GetMutableObjectFragmentInitializers().Add([this](UObject& Owner, FMassEntityView& EntityView, const EMassTranslationDirection CurrentDirection)
+	// the initializer can run after this trait is destroyed
+	BuildContext.GetMutableObjectFragmentInitializers().Add([bSyncTransform = bSyncTransform](UObject& Owner, FMassEntityView& EntityView, const EMassTranslationDirection CurrentDirection)
 	{
 		if (UNavMoverComponent* NavMoverComponent = UE::Mass::Mover::Private::AsComponent<UNavMoverComponent>(Owner))
 		{

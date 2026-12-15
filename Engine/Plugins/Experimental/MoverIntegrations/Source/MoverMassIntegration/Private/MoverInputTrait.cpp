@@ -40,7 +40,7 @@ void UMoverInputTrait::BuildTemplate(FMassEntityTemplateBuildContext& BuildConte
 	BuildContext.AddFragment<FLightweightMoverInputWrapperFragment>();
 	BuildContext.AddFragment<FMoverWrapperFragment>();
 
-	BuildContext.GetMutableObjectFragmentInitializers().Add([this](UObject& Owner, const FMassEntityView& EntityView, const EMassTranslationDirection CurrentDirection)
+	BuildContext.GetMutableObjectFragmentInitializers().Add([](UObject& Owner, const FMassEntityView& EntityView, const EMassTranslationDirection CurrentDirection)
 		{
 			if (UMassMoverInputComponent* MoverInputComponent = AsComponent<UMassMoverInputComponent>(Owner))
 			{
