@@ -100,7 +100,9 @@ void UMassVisualizationTrait::BuildTemplate(FMassEntityTemplateBuildContext& Bui
 		RepresentationFragment.LowResTemplateActorIndex = LowResTemplateActor.Get() ? RepresentationSubsystem->FindOrAddTemplateActor(LowResTemplateActor.Get()) : INDEX_NONE;
 	}
 
-	bool bStaticMeshDescriptionValid = StaticMeshInstanceDesc.IsValid();
+	bool bStaticMeshDescriptionValid = bRegisterWithSubsystem
+		? RepresentationSubsystem->IsStaticMeshDescValid(StaticMeshInstanceDesc)
+		: StaticMeshInstanceDesc.IsValid();
 	if (bStaticMeshDescriptionValid && bRegisterWithSubsystem)
 	{
 		if (bRegisterStaticMeshDesc)

@@ -14,6 +14,10 @@
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Mass/EntityManager.h"
+#include "MassEntitySubsystem.h"
+#include "Mesh/MassEngineDynamicISMGroupUtils.h"
+#include "Mesh/MassEngineISMGroupUtils.h"
 #include "RenderUtils.h"
 #include "SceneInterface.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
@@ -219,6 +223,19 @@ namespace UE::Mass::Representation
 	int32 GCallUpdateInstances = 1;
 	FAutoConsoleVariableRef  CVarCallUpdateInstances(TEXT("Mass.CallUpdateInstances"), GCallUpdateInstances, TEXT("Toggle between UpdateInstances and BatchUpdateTransform."));
 
+	static bool bUseMassEngineISM = false;
+	static FAutoConsoleVariableRef CVarUseMassEngineISM(
+		TEXT("mass.representation.UseMassEngineISM")
+		, bUseMassEngineISM
+		, TEXT("When enabled, Mass-owned static-mesh visualization renders through MassEngine dynamic ISM group entities ")
+		TEXT("instead of creating UInstancedStaticMeshComponent instances. Latched per UMassVisualizationComponent at initialization. ")
+		TEXT("External ISMCs registered via AddVisualDescWithISMComponent(s) and custom ISMComponentClass subclasses are unaffected."));
+
+	bool ShouldUseMassEngineISM()
+	{
+		return bUseMassEngineISM;
+	}
+
 	static float GISKMTrackReleaseDelaySeconds = 0.5f;
 	static FAutoConsoleVariableRef CVarISKMTrackReleaseDelaySeconds(
 		TEXT("mass.representation.ISKM.TrackReleaseDelaySeconds"),
@@ -384,11 +401,82 @@ namespace UE::Mass::Representation::Private
 		}
 		return SocketLocalOffset * SocketOffset;
 	}
+
+	static void DeduplicateExternalIDTrackingAdds(FMassISMCSharedData& SharedData
+		, TArray<Experimental::FHashElementId>& OutElementIds, int32& OutNumCustomDataFloatsPerInstance)
+	{
+		const int32 InitialCount = SharedData.GetUpdateInstanceIds().Num();
+		OutElementIds.Reset();
+		OutNumCustomDataFloatsPerInstance = 0;
+		if (InitialCount == 0)
+		{
+			return;
+		}
+
+		OutNumCustomDataFloatsPerInstance = SharedData.GetStaticMeshInstanceCustomFloats().Num() / InitialCount;
+		INC_DWORD_STAT_BY(STAT_Mass_VisualizationComponent_InstancesAddedNum, InitialCount);
+
+		FMassISMCSharedData::FEntityToPrimitiveIdMap& SharedIdMap = SharedData.GetMutableEntityPrimitiveToIdMap();
+		OutElementIds.SetNumUninitialized(InitialCount);
+		for (int32 IDIndex = InitialCount - 1; IDIndex >= 0; --IDIndex)
+		{
+			bool bWasAlreadyInMap = false;
+			const Experimental::FHashElementId ElementId = SharedIdMap.FindOrAddId(SharedData.GetUpdateInstanceIds()[IDIndex]
+				, FPrimitiveInstanceId{ INDEX_NONE }, bWasAlreadyInMap);
+			if (bWasAlreadyInMap)
+			{
+				SharedData.RemoveUpdatedInstanceIdsAtSwap(IDIndex, OutNumCustomDataFloatsPerInstance);
+				OutElementIds.RemoveAtSwap(IDIndex, EAllowShrinking::No);
+			}
+			else
+			{
+				OutElementIds[IDIndex] = ElementId;
+			}
+		}
+	}
+
+	static void ExtractRemovedPrimitiveIds(FMassISMCSharedData& SharedData
+		, TArray<FPrimitiveInstanceId>& OutRemovedPrimitiveIds
+		, TArray<TPair<FMassEntityHandle, FPrimitiveInstanceId>>* OutRemovedEntries = nullptr)
+	{
+		const TConstArrayView<FMassEntityHandle> RemoveHandles = SharedData.GetRemoveInstanceIds();
+		if (RemoveHandles.IsEmpty())
+		{
+			return;
+		}
+
+		INC_DWORD_STAT_BY(STAT_Mass_VisualizationComponent_InstancesRemovedNum, RemoveHandles.Num());
+		FMassISMCSharedData::FEntityToPrimitiveIdMap& SharedIdMap = SharedData.GetMutableEntityPrimitiveToIdMap();
+		OutRemovedPrimitiveIds.Reserve(OutRemovedPrimitiveIds.Num() + RemoveHandles.Num());
+		if (OutRemovedEntries != nullptr)
+		{
+			OutRemovedEntries->Reserve(OutRemovedEntries->Num() + RemoveHandles.Num());
+		}
+
+		for (const FMassEntityHandle MassInstanceId : RemoveHandles)
+		{
+			const Experimental::FHashElementId ElementId = SharedIdMap.FindId(MassInstanceId);
+			if (ElementId.IsValid())
+			{
+				const FPrimitiveInstanceId InstanceId = SharedIdMap.GetByElementId(ElementId).Value;
+				check(InstanceId.IsValid());
+				SharedIdMap.RemoveByElementId(ElementId);
+				OutRemovedPrimitiveIds.Add(InstanceId);
+				if (OutRemovedEntries != nullptr)
+				{
+					OutRemovedEntries->Emplace(MassInstanceId, InstanceId);
+				}
+			}
+		}
+	}
 }  // UE::Mass::Representation::Private
 
-UMassVisualizationComponent::FMeshDescBackendKey::FMeshDescBackendKey(const FMassStaticMeshInstanceVisualizationMeshDesc& MeshDesc)
+UMassVisualizationComponent::FMeshDescBackendKey::FMeshDescBackendKey(const FMassStaticMeshInstanceVisualizationMeshDesc& MeshDesc
+	, const bool bUseMassEngine)
 	: Mesh(MeshDesc.Mesh.Get())
-	, ISMComponentClass(MeshDesc.ISMComponentClass.Get())
+	, ISMComponentClass((bUseMassEngine && MeshDesc.ISMComponentClass == nullptr)
+		? UInstancedStaticMeshComponent::StaticClass()
+		: MeshDesc.ISMComponentClass.Get())
 	, Mobility(MeshDesc.Mobility)
 	, bCastShadows(MeshDesc.bCastShadows)
 	, bRequiresExternalInstanceIDTracking(MeshDesc.bRequiresExternalInstanceIDTracking)
@@ -423,9 +511,13 @@ UMassVisualizationComponent::FMeshDescBackendKey::FMeshDescBackendKey(const FMas
 void UMassVisualizationComponent::PostInitProperties()
 {
 	Super::PostInitProperties();
-	if (HasAnyFlags(RF_ClassDefaultObject) == false && GetOuter())
+	if (HasAnyFlags(RF_ClassDefaultObject) == false)
 	{
-		ensureMsgf(GetOuter()->GetClass()->IsChildOf(AMassVisualizer::StaticClass()), TEXT("UMassVisualizationComponent should only be added to AMassVisualizer-like instances"));
+		bUseMassEngineISM = UE::Mass::Representation::ShouldUseMassEngineISM();
+		if (GetOuter())
+		{
+			ensureMsgf(GetOuter()->GetClass()->IsChildOf(AMassVisualizer::StaticClass()), TEXT("UMassVisualizationComponent should only be added to AMassVisualizer-like instances"));
+		}
 	}
 }
 
@@ -454,18 +546,18 @@ FStaticMeshInstanceVisualizationDescHandle UMassVisualizationComponent::FindOrAd
 	FStaticMeshInstanceVisualizationDescHandle VisualDescHandle(InstancedStaticMeshInfos.IndexOfByPredicate([&Desc](const FMassInstancedStaticMeshInfo& Info) { return Info.GetDesc() == Desc; }));
 	if (!VisualDescHandle.IsValid())
 	{
-		if (Desc.IsValid())
+		if (Desc.IsValidForBackend(bUseMassEngineISM))
 		{
 			for (const FMassStaticMeshInstanceVisualizationMeshDesc& MeshDesc : Desc.Meshes)
 			{
-				if (MeshDesc.Mesh && MeshDesc.ISMComponentClass)
+				if (MeshDesc.Mesh && (bUseMassEngineISM || MeshDesc.ISMComponentClass))
 				{
 					// if we've already encountered MeshDesc in the past MeshDescToISMCMap already contains information
 					// about actual ISMC used to represent it, and at the same time indicates the ISMCSharedData data
 					// tied to it. Regardless we need to process all MeshDesc instances here so that we have all the 
 					// data ready when InstancedSMComponentsRequiringConstructing gets processed next time
 					// UMassVisualizationComponent::ConstructStaticMeshComponents gets called.
-					MeshDescToISMCMap.FindOrAdd(FMeshDescBackendKey(MeshDesc), FISMCSharedDataKey());
+					MeshDescToISMCMap.FindOrAdd(FMeshDescBackendKey(MeshDesc, bUseMassEngineISM), FISMCSharedDataKey());
 				}
 			}
 
@@ -499,7 +591,7 @@ FStaticMeshInstanceVisualizationDescHandle UMassVisualizationComponent::AddVisua
 
 	// 0. Iterate over all meshes in the visualization desc. Each mesh is a descriptor.
 	FStaticMeshInstanceVisualizationDescHandle VisualHandle;
-	TArray<UInstancedStaticMeshComponent*> ISMComponentsUsed;
+	TArray<FISMCSharedDataKey> ISMComponentKeysUsed;
 	for (int32 EntryIndex = 0; EntryIndex < Desc.Meshes.Num(); ++EntryIndex)
 	{
 		const FMassStaticMeshInstanceVisualizationMeshDesc& MeshDesc = Desc.Meshes[EntryIndex];
@@ -519,19 +611,22 @@ FStaticMeshInstanceVisualizationDescHandle UMassVisualizationComponent::AddVisua
 
 		// 2. Stores one FMassISMCSharedData for each ISMC in ISMCSharedData
 		// NOTE: FMassISMCSharedData stores a reference to an ISMC and instance transform updates performed in the current frame.
-		FMassISMCSharedData& NewData = ISMCSharedData.FindOrAdd(ISMComponents[EntryIndex], FMassISMCSharedData(ISMComponents[EntryIndex], /*bInRequiresExternalInstanceIDTracking=*/true, /*InTransformOffset=*/MeshDesc.LocalTransform));
+		const FISMCSharedDataKey ISMCKey(ISMComponents[EntryIndex]);
+		FMassISMCSharedData& NewData = ISMCSharedData.FindOrAdd(ISMCKey
+			, FMassISMCSharedData(ISMComponents[EntryIndex], /*bInRequiresExternalInstanceIDTracking=*/true
+				, /*InTransformOffset=*/MeshDesc.LocalTransform));
 		// 3. Stores the newly created FMassISMCSharedData in a VisualHandle -> FMassISMCSharedData array
 		// NOTE: This means that one VisualHandle may reference multiple FMassISMCSharedData
 		InstancedStaticMeshInfos[VisualHandle.ToIndex()].AddISMComponent(NewData);
 		// 4. Stores an ISMC -> VisualHandle map, which allows us to later on use an ISMC to query for its FMassISMCSharedData
-		ISMComponentMap.Add(ISMComponents[EntryIndex], VisualHandle);
+		ISMComponentMap.Add(ISMCKey, VisualHandle);
 
-		ISMComponentsUsed.Add(ISMComponents[EntryIndex]);
+		ISMComponentKeysUsed.Add(ISMCKey);
 	}
 
 	if (VisualHandle.IsValid())
 	{
-		BuildLODSignificanceForInfo(InstancedStaticMeshInfos[VisualHandle.ToIndex()], ISMComponentsUsed);
+		BuildLODSignificanceForInfo(InstancedStaticMeshInfos[VisualHandle.ToIndex()], ISMComponentKeysUsed);
 	}
 
 	return VisualHandle;
@@ -544,7 +639,62 @@ const FMassISMCSharedData* UMassVisualizationComponent::GetISMCSharedDataForDesc
 
 const FMassISMCSharedData* UMassVisualizationComponent::GetISMCSharedDataForInstancedStaticMesh(const UInstancedStaticMeshComponent* ISMC) const
 {
-	return ISMCSharedData.GetDataForKey(ISMC);
+	return ISMCSharedData.GetDataForKey(FISMCSharedDataKey(ISMC));
+}
+
+void UMassVisualizationComponent::ForEachVisibleStaticMeshVisual(const TFunctionRef<void(const UStaticMesh&, int32)> Callback) const
+{
+	UE_MT_SCOPED_READ_ACCESS(InstancedStaticMeshInfosDetector);
+
+	const UWorld* World = GetWorld();
+	if (World == nullptr)
+	{
+		return;
+	}
+
+	const FMassEntityManager* EntityManager = ISMCSharedData.IsEmpty() ? nullptr : GetMassEntityManager();
+	for (int32 SharedDataIndex = 0; SharedDataIndex < ISMCSharedData.Num(); ++SharedDataIndex)
+	{
+		const FMassISMCSharedData* SharedData = ISMCSharedData.GetDataForIndex(SharedDataIndex);
+		if (SharedData == nullptr)
+		{
+			continue;
+		}
+
+		if (SharedData->IsMassEngineGroup())
+		{
+			if (EntityManager == nullptr)
+			{
+				continue;
+			}
+
+			UE::MassEngine::Mesh::FMassISMGroupVisualInfo VisualInfo;
+			if (!UE::MassEngine::Mesh::TryGetISMGroupVisualInfo(*EntityManager, SharedData->GetMassISMGroupEntity(), VisualInfo)
+				|| !VisualInfo.bIsVisibleInGame
+				|| !IsValid(VisualInfo.StaticMesh))
+			{
+				continue;
+			}
+
+			Callback(*VisualInfo.StaticMesh, VisualInfo.NumLiveInstances);
+		}
+		else
+		{
+			const UInstancedStaticMeshComponent* ISMC = SharedData->GetISMComponent();
+			if (!IsValid(ISMC) || ISMC->GetWorld() != World || !ISMC->IsRegistered() || !ISMC->IsVisible() || ISMC->bHiddenInGame)
+			{
+				continue;
+			}
+
+			const UStaticMesh* StaticMesh = ISMC->GetStaticMesh();
+			if (!IsValid(StaticMesh))
+			{
+				continue;
+			}
+
+			Callback(*StaticMesh, ISMC->GetInstanceCount());
+		}
+	}
 }
 
 void UMassVisualizationComponent::RemoveVisualDesc(const FStaticMeshInstanceVisualizationDescHandle VisualizationHandle)
@@ -557,34 +707,59 @@ void UMassVisualizationComponent::RemoveVisualDesc(const FStaticMeshInstanceVisu
 	}
 
 	FMassInstancedStaticMeshInfo& Info = InstancedStaticMeshInfos[VisualizationHandle.ToIndex()];
-	if (Info.IsValid())
+	if (Info.IsValid() || !Info.ISMCSharedDataKeys.IsEmpty())
 	{
-		for (TWeakObjectPtr<UInstancedStaticMeshComponent>& ISMComponent : InstancedStaticMeshInfos[VisualizationHandle.ToIndex()].InstancedStaticMeshComponents)
+		FMassEntityManager* EntityManager = ISMCSharedData.Num() > 0 ? GetMassEntityManager() : nullptr;
+		for (const FISMCSharedDataKey& SharedKey : Info.ISMCSharedDataKeys)
 		{
-			if (!ISMComponent.IsValid())
-			{
-				// Component was already GC'd - skip cleanup for this entry
-				continue;
-			}
-
-			FMassISMCSharedData* SharedData = ISMCSharedData.Find(ISMComponent.Get());
-			const int32 RemainingRefs = SharedData != nullptr ? SharedData->OnISMComponentReferenceReleased() : 0;
-			if (RemainingRefs > 0)
+			if (!SharedKey.IsValid())
 			{
 				continue;
 			}
 
-			const bool bValidKey = ISMComponentMap.Contains(ISMComponent.Get());
-			checkf(bValidKey, TEXT("Failed to find ISMC in ISMComponentMap, path: %s"), *ISMComponent->GetPathName());
-			if (bValidKey)
+			if (SharedKey.IsMassEntity())
 			{
-				ISMComponentMap.Remove(ISMComponent.Get());
+				FMassISMCSharedData* SharedData = ISMCSharedData.Find(SharedKey);
+				const int32 RemainingRefs = SharedData != nullptr ? SharedData->OnISMComponentReferenceReleased() : 0;
+				if (RemainingRefs > 0)
+				{
+					continue;
+				}
+
+				// Issue destroy for live MassEngine group entities before Info.Reset() drops UStaticMesh and material references.
+				if (EntityManager != nullptr)
+				{
+					UE::MassEngine::Mesh::DestroyISMGroupEntity(*EntityManager, SharedKey.GetMassEntity());
+				}
+				ISMComponentMap.Remove(SharedKey);
+			}
+			else
+			{
+				UInstancedStaticMeshComponent* ISMComponent = SharedKey.ResolveObjectPtrEvenIfGarbage();
+				if (!IsValid(ISMComponent))
+				{
+					continue;
+				}
+
+				FMassISMCSharedData* SharedData = ISMCSharedData.Find(SharedKey);
+				const int32 RemainingRefs = SharedData != nullptr ? SharedData->OnISMComponentReferenceReleased() : 0;
+				if (RemainingRefs > 0)
+				{
+					continue;
+				}
+
+				const bool bValidKey = ISMComponentMap.Contains(SharedKey);
+				checkf(bValidKey, TEXT("Failed to find ISMC in ISMComponentMap, path: %s"), *ISMComponent->GetPathName());
+				if (bValidKey)
+				{
+					ISMComponentMap.Remove(SharedKey);
+				}
 			}
 
-			ISMCSharedData.Remove(ISMComponent.Get());
+			ISMCSharedData.Remove(SharedKey);
 			for (auto MeshMapIt = MeshDescToISMCMap.CreateIterator(); MeshMapIt; ++MeshMapIt)
 			{
-				if (MeshMapIt.Value() == ISMComponent.Get())
+				if (MeshMapIt.Value() == SharedKey)
 				{
 					MeshMapIt.RemoveCurrent();
 				}
@@ -593,7 +768,10 @@ void UMassVisualizationComponent::RemoveVisualDesc(const FStaticMeshInstanceVisu
 	}
 	else
 	{
-		ensureMsgf(Info.GetDesc().Meshes.Num() == 0, TEXT("Trying to remove visualization data that has already been cleaned"));
+		const UWorld* World = GetWorld();
+		const bool bSkippedOnDedicatedServer = bUseMassEngineISM && World != nullptr && World->GetNetMode() == NM_DedicatedServer;
+		ensureMsgf(Info.GetDesc().Meshes.Num() == 0 || bSkippedOnDedicatedServer
+			, TEXT("Trying to remove visualization data that has already been cleaned"));
 	}
 
 	// Always Reset - even if !IsValid() (components not constructed), the Desc can still hold
@@ -602,12 +780,30 @@ void UMassVisualizationComponent::RemoveVisualDesc(const FStaticMeshInstanceVisu
 	InstancedStaticMeshInfosFreeIndices.Add(VisualizationHandle);
 }
 
+FMassEntityManager* UMassVisualizationComponent::GetMassEntityManager() const
+{
+	const UWorld* World = GetWorld();
+	if (World == nullptr)
+	{
+		return nullptr;
+	}
+	if (UMassEntitySubsystem* EntitySubsystem = World->GetSubsystem<UMassEntitySubsystem>())
+	{
+		// Check subsystem initialization rather than World->bIsTearingDown so EndPlay still destroys MassEngine groups.
+		// Deinitialize calls running after UMassEntitySubsystem::Deinitialize return nullptr cleanly.
+		if (EntitySubsystem->GetInitializationState().bInitializeCalled)
+		{
+			return &EntitySubsystem->GetMutableEntityManager();
+		}
+	}
+	return nullptr;
+}
+
 void UMassVisualizationComponent::ConstructStaticMeshComponents()
 {
-	AActor* ActorOwner = GetOwner();
-	check(ActorOwner);
-	
-	TArray<UInstancedStaticMeshComponent*> TransientISMCs;
+	FMassEntityManager* EntityManager = bUseMassEngineISM ? GetMassEntityManager() : nullptr;
+
+	TArray<FISMCSharedDataKey> TransientKeys;
 
 	UE_MT_SCOPED_WRITE_ACCESS(InstancedStaticMeshInfosDetector);
 	for (const FStaticMeshInstanceVisualizationDescHandle VisualDescHandle : InstancedSMComponentsRequiringConstructing)
@@ -622,7 +818,7 @@ void UMassVisualizationComponent::ConstructStaticMeshComponents()
 		FMassInstancedStaticMeshInfo& Info = InstancedStaticMeshInfos[VisualDescHandle.ToIndex()];
 
 		// Check if it is already created
-		if (!Info.InstancedStaticMeshComponents.IsEmpty())
+		if (Info.IsValid())
 		{
 			continue;
 		}
@@ -634,75 +830,153 @@ void UMassVisualizationComponent::ConstructStaticMeshComponents()
 			continue;
 		}
 
-		TransientISMCs.Reset();
+		TransientKeys.Reset(Info.Desc.Meshes.Num());
+		bool bAnyValidKey = false;
 		for (const FMassStaticMeshInstanceVisualizationMeshDesc& MeshDesc : Info.Desc.Meshes)
 		{
-			// MeshDescToISMCMap here lets us figure out whether for the given MeshDesc we need to create a new ISM component
-			// or a one has already been created in the past. Note that we only need this intermediate map for 
-			// FMassStaticMeshInstanceVisualizationMeshDesc that has been added to the system without specifying an
-			// ISM component to handle the instances (i.e. added via FindOrAddVisualDesc rather than AddVisualDescWithISMComponents).
-			// This is the only kind of FMassStaticMeshInstanceVisualizationMeshDesc were processing here. 
-			FISMCSharedDataKey& ISMCKey = MeshDescToISMCMap.FindOrAdd(FMeshDescBackendKey(MeshDesc), FISMCSharedDataKey());
-			FMassISMCSharedData* SharedData = ISMCSharedData.Find(ISMCKey);
-			UInstancedStaticMeshComponent* ISMC = SharedData ? SharedData->GetMutableISMComponent() : nullptr;
-
-			if (ISMC == nullptr)
+			if (MeshDesc.Mesh == nullptr)
 			{
-				ISMC = NewObject<UInstancedStaticMeshComponent>(ActorOwner, MeshDesc.ISMComponentClass);	
-				CA_ASSUME(ISMC);
-				REDIRECT_OBJECT_TO_VLOG(ISMC, this);
-
-				// note that ISMCKey is a reference, so the assignment below actually sets a value in MeshDescToISMCMap
-				// and all subsequent handling of a given MeshDesc configuration (i.e. containing same values) will 
-				// result in referring to the ISMC we just created.
-				ISMCKey = ISMC;
-
-				ISMC->SetStaticMesh(MeshDesc.Mesh);
-				for (int32 ElementIndex = 0; ElementIndex < MeshDesc.MaterialOverrides.Num(); ++ElementIndex)
-				{
-					if (UMaterialInterface* MaterialOverride = MeshDesc.MaterialOverrides[ElementIndex])
-					{
-						ISMC->SetMaterial(ElementIndex, MaterialOverride);
-					}
-				}
-				ISMC->SetCullDistances(0, 1000000); // @todo: Need to figure out what to do here, either LOD or cull distances.
-				ISMC->SetupAttachment(ActorOwner->GetRootComponent());
-				ISMC->SetCanEverAffectNavigation(false);
-				ISMC->SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
-				ISMC->SetCastShadow(MeshDesc.bCastShadows);
-				ISMC->Mobility = MeshDesc.Mobility;
-				ISMC->SetReceivesDecals(false);
-				ISMC->RegisterComponent();
-
-				if (SharedData == nullptr)
-				{
-					SharedData = &ISMCSharedData.Add(ISMC, FMassISMCSharedData(ISMC, MeshDesc.bRequiresExternalInstanceIDTracking, MeshDesc.LocalTransform));
-				}
-				else
-				{
-					SharedData->SetISMComponent(*ISMC);
-				}
-
-				ensureMsgf(ISMComponentMap.Find(ISMC) == nullptr, TEXT("We've just created the ISMC that's being used here, so this check failing indicates hash-clash."));
-				ISMComponentMap.Add(ISMC, VisualDescHandle); 
+				UE_LOGF(LogMassRepresentation, Warning, "%s: skipping mesh entry with null StaticMesh.", __FUNCTION__);
+				TransientKeys.AddDefaulted();
+				continue;
 			}
 
-			TransientISMCs.Add(ISMC);
+			// MeshDescToISMCMap tracks whether this MeshDesc already has a backend entry.
+			// Only descriptors registered via FindOrAddVisualDesc (without an external ISMC) use this map.
+			const FMeshDescBackendKey BackendKey(MeshDesc, bUseMassEngineISM);
+			FISMCSharedDataKey& ISMCKey = MeshDescToISMCMap.FindOrAdd(BackendKey, FISMCSharedDataKey());
+			FMassISMCSharedData* SharedData = ISMCKey.IsValid() ? ISMCSharedData.Find(ISMCKey) : nullptr;
 
+			const bool bUseMassEngineForMesh = bUseMassEngineISM
+				&& (MeshDesc.ISMComponentClass == nullptr || MeshDesc.ISMComponentClass == UInstancedStaticMeshComponent::StaticClass());
+			if (bUseMassEngineForMesh)
+			{
+				if (EntityManager == nullptr)
+				{
+					UE_LOGF(LogMassRepresentation, Warning
+						, "%s: skipping MassEngine ISM group for mesh '%ls' because no initialized FMassEntityManager is available."
+						, __FUNCTION__, *GetNameSafe(MeshDesc.Mesh));
+					TransientKeys.AddDefaulted();
+					continue;
+				}
+
+				if (SharedData == nullptr
+					|| !SharedData->IsMassEngineGroup()
+					|| !EntityManager->IsEntityValid(SharedData->GetMassISMGroupEntity())
+					|| SharedData->RequiresExternalInstanceIDTracking() != MeshDesc.bRequiresExternalInstanceIDTracking)
+				{
+					const uint32 MeshDescHash = GetTypeHash(BackendKey);
+					UE::MassEngine::Mesh::FMassDynamicISMGroupCreationParams GroupParams;
+					GroupParams.StaticMesh = MeshDesc.Mesh;
+					GroupParams.VisualizationFlags.CastShadow = MeshDesc.bCastShadows;
+					GroupParams.VisualizationFlags.Mobility = MeshDesc.Mobility;
+					GroupParams.VisualizationFlags.ReceivesDecals = false;
+					GroupParams.InstancingRandomSeed = MeshDescHash != 0 ? static_cast<int32>(MeshDescHash) : 1;
+					GroupParams.InstanceStartCullDistance = 0;
+					GroupParams.InstanceEndCullDistance = 1000000;
+					GroupParams.bUseDeltaManager = MeshDesc.bRequiresExternalInstanceIDTracking;
+					GroupParams.OverrideMaterials.Reserve(MeshDesc.MaterialOverrides.Num());
+					for (UMaterialInterface* MaterialOverride : MeshDesc.MaterialOverrides)
+					{
+						GroupParams.OverrideMaterials.Add(MaterialOverride);
+					}
+
+					const FMassEntityHandle GroupEntity = UE::MassEngine::Mesh::CreateDynamicISMGroupEntity(*EntityManager, MoveTemp(GroupParams));
+					if (!GroupEntity.IsValid())
+					{
+						TransientKeys.AddDefaulted();
+						continue;
+					}
+
+					ISMCKey = FISMCSharedDataKey::FromMassEntity(GroupEntity);
+					SharedData = &ISMCSharedData.Add(ISMCKey
+						, FMassISMCSharedData(GroupEntity, MeshDesc.Mesh, MeshDesc.bRequiresExternalInstanceIDTracking, MeshDesc.LocalTransform));
+					ISMComponentMap.Add(ISMCKey, VisualDescHandle);
+				}
+			}
+			else
+			{
+				if (bUseMassEngineISM)
+				{
+					UE_LOGF(LogMassRepresentation, Verbose
+						, "%s: falling back to legacy ISMC for mesh '%ls' because custom ISMComponentClass '%ls' is requested."
+						, __FUNCTION__, *GetNameSafe(MeshDesc.Mesh), *GetNameSafe(MeshDesc.ISMComponentClass));
+				}
+
+				AActor* ActorOwner = GetOwner();
+				check(ActorOwner);
+
+				if (SharedData != nullptr && SharedData->IsMassEngineGroup())
+				{
+					SharedData = nullptr;
+				}
+				UInstancedStaticMeshComponent* ISMC = SharedData ? SharedData->GetMutableISMComponent() : nullptr;
+
+				if (ISMC == nullptr)
+				{
+					if (!MeshDesc.ISMComponentClass)
+					{
+						UE_LOGF(LogMassRepresentation, Warning, "%s: skipping legacy ISMC creation for mesh '%ls' because ISMComponentClass is null."
+							, __FUNCTION__, *GetNameSafe(MeshDesc.Mesh));
+						TransientKeys.AddDefaulted();
+						continue;
+					}
+					ISMC = NewObject<UInstancedStaticMeshComponent>(ActorOwner, MeshDesc.ISMComponentClass);
+					CA_ASSUME(ISMC);
+					REDIRECT_OBJECT_TO_VLOG(ISMC, this);
+
+					ISMCKey = FISMCSharedDataKey(ISMC);
+
+					ISMC->SetStaticMesh(MeshDesc.Mesh);
+					for (int32 ElementIndex = 0; ElementIndex < MeshDesc.MaterialOverrides.Num(); ++ElementIndex)
+					{
+						if (UMaterialInterface* MaterialOverride = MeshDesc.MaterialOverrides[ElementIndex])
+						{
+							ISMC->SetMaterial(ElementIndex, MaterialOverride);
+						}
+					}
+					ISMC->SetCullDistances(0, 1000000); // @todo: Need to figure out what to do here, either LOD or cull distances.
+					ISMC->SetupAttachment(ActorOwner->GetRootComponent());
+					ISMC->SetCanEverAffectNavigation(false);
+					ISMC->SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
+					ISMC->SetCastShadow(MeshDesc.bCastShadows);
+					ISMC->Mobility = MeshDesc.Mobility;
+					ISMC->SetReceivesDecals(false);
+					ISMC->RegisterComponent();
+
+					if (SharedData == nullptr)
+					{
+						SharedData = &ISMCSharedData.Add(ISMCKey
+							, FMassISMCSharedData(ISMC, MeshDesc.bRequiresExternalInstanceIDTracking, MeshDesc.LocalTransform));
+					}
+					else
+					{
+						SharedData->SetISMComponent(*ISMC);
+					}
+
+					ensureMsgf(ISMComponentMap.Find(ISMCKey) == nullptr
+						, TEXT("We've just created the ISMC that's being used here, so this check failing indicates hash-clash."));
+					ISMComponentMap.Add(ISMCKey, VisualDescHandle);
+				}
+			}
+
+			TransientKeys.Add(ISMCKey);
+			bAnyValidKey = true;
 			check(SharedData);
-			Info.AddISMComponent(*SharedData);
+			Info.AddSharedDataKey(ISMCKey, *SharedData);
 		}
 
 		// Build the LOD significance ranges
-		if (TransientISMCs.Num())
+		if (bAnyValidKey)
 		{
 			check(Info.LODSignificanceRanges.Num() == 0);
-			BuildLODSignificanceForInfo(Info, TransientISMCs);
+			BuildLODSignificanceForInfo(Info, TransientKeys);
 		}
 	}
 }
 
-void UMassVisualizationComponent::BuildLODSignificanceForInfo(FMassInstancedStaticMeshInfo& Info, TConstArrayView<UInstancedStaticMeshComponent*> StaticMeshRefKeys)
+void UMassVisualizationComponent::BuildLODSignificanceForInfo(FMassInstancedStaticMeshInfo& Info
+	, const TConstArrayView<FISMCSharedDataKey> StaticMeshRefKeys)
 {
 	TArray<float> AllLODSignificances;
 	auto UniqueInsertOrdered = [&AllLODSignificances](const float Significance)
@@ -722,8 +996,13 @@ void UMassVisualizationComponent::BuildLODSignificanceForInfo(FMassInstancedStat
 		}
 		AllLODSignificances.Insert(Significance, i);
 	};
-	for (const FMassStaticMeshInstanceVisualizationMeshDesc& MeshDesc : Info.Desc.Meshes)
+	for (int32 MeshIndex = 0; MeshIndex < Info.Desc.Meshes.Num(); ++MeshIndex)
 	{
+		if (!StaticMeshRefKeys.IsValidIndex(MeshIndex) || !StaticMeshRefKeys[MeshIndex].IsValid())
+		{
+			continue;
+		}
+		const FMassStaticMeshInstanceVisualizationMeshDesc& MeshDesc = Info.Desc.Meshes[MeshIndex];
 		UniqueInsertOrdered(MeshDesc.MinLODSignificance);
 		UniqueInsertOrdered(MeshDesc.MaxLODSignificance);
 	}
@@ -740,13 +1019,16 @@ void UMassVisualizationComponent::BuildLODSignificanceForInfo(FMassInstancedStat
 
 			for (int MeshIndex = 0; MeshIndex < Info.Desc.Meshes.Num(); ++MeshIndex)
 			{
+				// Invalid keys mark skipped mesh entries; AddUnique deduplicates entries that resolve to the same shared backend key.
+				if (!StaticMeshRefKeys.IsValidIndex(MeshIndex) || !StaticMeshRefKeys[MeshIndex].IsValid())
+				{
+					continue;
+				}
 				const FMassStaticMeshInstanceVisualizationMeshDesc& MeshDesc = Info.Desc.Meshes[MeshIndex];
 				const bool bAddMeshInRange = (Range.MinSignificance >= MeshDesc.MinLODSignificance && Range.MinSignificance < MeshDesc.MaxLODSignificance);
 				if (bAddMeshInRange)
 				{
-					checkf(StaticMeshRefKeys.IsValidIndex(MeshIndex) && StaticMeshRefKeys[MeshIndex]
-						, TEXT("We don't expect receiving null ISMCs at this point"));
-					Range.StaticMeshRefs.Add(StaticMeshRefKeys[MeshIndex]);
+					Range.StaticMeshRefs.AddUnique(StaticMeshRefKeys[MeshIndex]);
 				}
 			}
 		}
@@ -756,20 +1038,32 @@ void UMassVisualizationComponent::BuildLODSignificanceForInfo(FMassInstancedStat
 void UMassVisualizationComponent::ClearAllVisualInstances()
 {
 	UE_MT_SCOPED_WRITE_ACCESS(InstancedStaticMeshInfosDetector);
-	
+
+	FMassEntityManager* EntityManager = ISMCSharedData.Num() > 0 ? GetMassEntityManager() : nullptr;
 	for (int32 SharedDataIndex = 0; SharedDataIndex < ISMCSharedData.Num(); ++SharedDataIndex)
 	{
-		if (UInstancedStaticMeshComponent* InstancedStaticMeshComponent = ISMCSharedData.GetAtIndex(SharedDataIndex).GetMutableISMComponent())
+		FMassISMCSharedData& SharedData = ISMCSharedData.GetAtIndex(SharedDataIndex);
+		if (SharedData.IsMassEngineGroup())
+		{
+			// Issue destroy for live MassEngine group entities before InstancedStaticMeshInfos.Reset() drops UStaticMesh and material references.
+			if (EntityManager != nullptr)
+			{
+				UE::MassEngine::Mesh::DestroyISMGroupEntity(*EntityManager, SharedData.GetMassISMGroupEntity());
+			}
+		}
+		else if (UInstancedStaticMeshComponent* InstancedStaticMeshComponent = SharedData.GetMutableISMComponent())
 		{
 			InstancedStaticMeshComponent->ClearInstances();
 			InstancedStaticMeshComponent->DestroyComponent();
 		}
 	}
 
+	ISMComponentMap.Reset();
 	MeshDescToISMCMap.Reset();
 	ISMCSharedData.Reset();
 	InstancedSMComponentsRequiringConstructing.Reset();
 	InstancedStaticMeshInfos.Reset();
+	InstancedStaticMeshInfosFreeIndices.Reset();
 
 	UE_MT_SCOPED_WRITE_ACCESS(InstancedSkinnedMeshInfosDetector);
 
@@ -802,6 +1096,18 @@ void UMassVisualizationComponent::DirtyVisuals()
 			if (InstancedStaticMeshComponent.IsValid())
 			{
 				InstancedStaticMeshComponent->MarkRenderStateDirty();
+			}
+		}
+	}
+
+	if (FMassEntityManager* EntityManager = GetMassEntityManager())
+	{
+		for (int32 SharedDataIndex = 0; SharedDataIndex < ISMCSharedData.Num(); ++SharedDataIndex)
+		{
+			const FMassISMCSharedData& SharedData = ISMCSharedData.GetAtIndex(SharedDataIndex);
+			if (SharedData.IsMassEngineGroup())
+			{
+				UE::MassEngine::Mesh::InvalidateDynamicISMGroupRenderState(*EntityManager, SharedData.GetMassISMGroupEntity());
 			}
 		}
 	}
@@ -857,28 +1163,10 @@ void UMassVisualizationComponent::HandleChangesWithExternalIDTracking(UInstanced
 	TArray<FMassEntityHandle>& EntityHandles = SharedData.UpdateInstanceIds;
 	if (!EntityHandles.IsEmpty())
 	{
-		INC_DWORD_STAT_BY(STAT_Mass_VisualizationComponent_InstancesAddedNum, EntityHandles.Num());
-
-		const int32 NumCustomDataFloatsPerInstance = SharedData.GetStaticMeshInstanceCustomFloats().Num() / EntityHandles.Num();
 		FMassISMCSharedData::FEntityToPrimitiveIdMap& SharedIdMap = SharedData.GetMutableEntityPrimitiveToIdMap();
 		TArray<Experimental::FHashElementId> ElementIds;
-		ElementIds.SetNumUninitialized(EntityHandles.Num());
-		// Filter out all updates & duplicate adds
-		for (int32 IDIndex = EntityHandles.Num() - 1; IDIndex >= 0; --IDIndex)
-		{
-			bool bWasAlreadyInMap = false;
-			Experimental::FHashElementId ElementId = SharedIdMap.FindOrAddId(EntityHandles[IDIndex], FPrimitiveInstanceId{INDEX_NONE}, bWasAlreadyInMap);
-
-			if (bWasAlreadyInMap)
-			{
-				SharedData.RemoveUpdatedInstanceIdsAtSwap(IDIndex, NumCustomDataFloatsPerInstance);
-				ElementIds.RemoveAtSwap(IDIndex, EAllowShrinking::No);
-			}
-			else
-			{
-				ElementIds[IDIndex] = ElementId;
-			}
-		}
+		int32 NumCustomDataFloatsPerInstance = 0;
+		UE::Mass::Representation::Private::DeduplicateExternalIDTrackingAdds(SharedData, ElementIds, NumCustomDataFloatsPerInstance);
 
 		// it's possible the loop above removed all the data, so we do one last check
 		if (!EntityHandles.IsEmpty())
@@ -917,31 +1205,87 @@ void UMassVisualizationComponent::HandleChangesWithExternalIDTracking(UInstanced
 	}
 }
 
+bool UMassVisualizationComponent::HandleMassEngineChangesWithExternalIDTracking(FMassEntityManager& EntityManager, FMassISMCSharedData& SharedData)
+{
+	if (!SharedData.HasUpdatesToApply())
+	{
+		return true;
+	}
+
+	const FMassEntityHandle GroupEntity = SharedData.GetMassISMGroupEntity();
+	if (!EntityManager.IsEntityValid(GroupEntity))
+	{
+		if (!SharedData.bInvalidMassEngineGroupLogged)
+		{
+			SharedData.bInvalidMassEngineGroupLogged = true;
+			UE_LOGF(LogMassRepresentation, Warning
+				, "%s: dropping pending updates for mesh '%ls' because its MassEngine ISM group entity (%d:%d) is no longer valid."
+				, __FUNCTION__, *GetNameSafe(SharedData.GetGroupStaticMesh()), GroupEntity.Index, GroupEntity.SerialNumber);
+		}
+		SharedData.GetMutableEntityPrimitiveToIdMap().Empty();
+		return true;
+	}
+	if (!EntityManager.IsEntityBuilt(GroupEntity))
+	{
+		return false;
+	}
+
+	SCOPE_CYCLE_COUNTER(STAT_Mass_VisualizationComponent_HandleChangesWithExternalIDTracking);
+
+	FMassISMCSharedData::FEntityToPrimitiveIdMap& SharedIdMap = SharedData.GetMutableEntityPrimitiveToIdMap();
+
+	TArray<FPrimitiveInstanceId> RemovePrimitiveIds;
+	TArray<TPair<FMassEntityHandle, FPrimitiveInstanceId>> RemovedEntries;
+	UE::Mass::Representation::Private::ExtractRemovedPrimitiveIds(SharedData, RemovePrimitiveIds, &RemovedEntries);
+
+	TArray<FMassEntityHandle>& EntityHandles = SharedData.UpdateInstanceIds;
+	TArray<Experimental::FHashElementId> AddedElementIds;
+	int32 NumCustomDataFloatsPerInstance = 0;
+	UE::Mass::Representation::Private::DeduplicateExternalIDTrackingAdds(SharedData, AddedElementIds, NumCustomDataFloatsPerInstance);
+
+	if (RemovePrimitiveIds.IsEmpty() && EntityHandles.IsEmpty())
+	{
+		return true;
+	}
+
+	TArray<FPrimitiveInstanceId> AddedPrimitiveIds;
+	UE::MassEngine::Mesh::FMassISMDeltaBatchUpdate Delta;
+	Delta.RemoveIds = RemovePrimitiveIds;
+	Delta.AddTransforms = SharedData.GetStaticMeshInstanceTransforms();
+	Delta.AddCustomDataFloats = SharedData.GetStaticMeshInstanceCustomFloats();
+	Delta.NumCustomDataFloatsPerInstance = NumCustomDataFloatsPerInstance;
+
+	if (!UE::MassEngine::Mesh::ApplyDynamicISMGroupDelta(EntityManager, GroupEntity, Delta, &AddedPrimitiveIds))
+	{
+		for (const Experimental::FHashElementId ElementId : AddedElementIds)
+		{
+			SharedIdMap.RemoveByElementId(ElementId);
+		}
+		for (const TPair<FMassEntityHandle, FPrimitiveInstanceId>& RemovedEntry : RemovedEntries)
+		{
+			SharedIdMap.FindOrAdd(RemovedEntry.Key, RemovedEntry.Value);
+		}
+		return false;
+	}
+
+	if (ensure(AddedElementIds.Num() == AddedPrimitiveIds.Num()))
+	{
+		for (int32 AddedIndex = 0; AddedIndex < AddedElementIds.Num(); ++AddedIndex)
+		{
+			SharedIdMap.GetByElementId(AddedElementIds[AddedIndex]).Value = AddedPrimitiveIds[AddedIndex];
+		}
+	}
+	return true;
+}
+
 
 void UMassVisualizationComponent::ProcessRemoves(UInstancedStaticMeshComponent& ISMComponent, FMassISMCSharedData& SharedData, const bool bUpdateNavigation /*= true*/)
 {
 	if (!SharedData.GetRemoveInstanceIds().IsEmpty())
 	{
-		FMassISMCSharedData::FEntityToPrimitiveIdMap& SharedIdMap = SharedData.GetMutableEntityPrimitiveToIdMap();
-		INC_DWORD_STAT_BY(STAT_Mass_VisualizationComponent_InstancesRemovedNum, SharedData.GetRemoveInstanceIds().Num());
-
 		TConstArrayView<FMassEntityHandle> EntityHandles = SharedData.GetRemoveInstanceIds();
-
 		TArray<FPrimitiveInstanceId> ISMInstanceIds;
-		ISMInstanceIds.Reserve(EntityHandles.Num());
-		
-		// Translate Mass IDs to ISMC IDs
-		for (const FMassEntityHandle MassInstanceId : EntityHandles)
-		{
-			Experimental::FHashElementId ElementId = SharedIdMap.FindId(MassInstanceId);
-			if (ElementId.IsValid())
-			{
-				FPrimitiveInstanceId InstanceId = SharedIdMap.GetByElementId(ElementId).Value;
-				check(InstanceId.IsValid());
-				SharedIdMap.RemoveByElementId(ElementId);
-				ISMInstanceIds.Add(InstanceId);
-			}
-		}
+		UE::Mass::Representation::Private::ExtractRemovedPrimitiveIds(SharedData, ISMInstanceIds);
 
 		if (SharedData.SubInstanceToPrimitiveIdMap.Num() > 0)
 		{
@@ -988,10 +1332,103 @@ void UMassVisualizationComponent::EndVisualChanges()
 	}
 #endif // STATS
 
+	if (InstancedSMComponentsRequiringConstructing.Num())
+	{
+		ConstructStaticMeshComponents();
+		InstancedSMComponentsRequiringConstructing.Reset();
+	}
+
+	FMassEntityManager* EntityManager = ISMCSharedData.Num() > 0 ? GetMassEntityManager() : nullptr;
+
 	// Batch update gathered instance transforms
 	for (FMassISMCSharedDataMap::FDirtyIterator It(ISMCSharedData); It; ++It)
 	{
 		FMassISMCSharedData& SharedData = *It;
+
+		if (SharedData.IsMassEngineGroup())
+		{
+			if (EntityManager != nullptr)
+			{
+				if (SharedData.RequiresExternalInstanceIDTracking())
+				{
+					if (HandleMassEngineChangesWithExternalIDTracking(*EntityManager, SharedData))
+					{
+						It.ClearDirtyFlag();
+						++SharedData.ComponentInstanceIdTouchCounter;
+						SharedData.ResetAccumulatedData();
+					}
+					continue;
+				}
+
+				const FMassEntityHandle GroupEntity = SharedData.GetMassISMGroupEntity();
+				if (!EntityManager->IsEntityValid(GroupEntity))
+				{
+					if (!SharedData.bInvalidMassEngineGroupLogged)
+					{
+						SharedData.bInvalidMassEngineGroupLogged = true;
+						UE_LOGF(LogMassRepresentation, Warning
+							, "%s: dropping dense updates for mesh '%ls' because its MassEngine ISM group entity (%d:%d) is no longer valid."
+							, __FUNCTION__, *GetNameSafe(SharedData.GetGroupStaticMesh()), GroupEntity.Index, GroupEntity.SerialNumber);
+					}
+					SharedData.bHasLiveMassEngineInstances = false;
+					It.ClearDirtyFlag();
+					SharedData.ResetAccumulatedData();
+					continue;
+				}
+
+				const int32 NumInstances = SharedData.StaticMeshInstanceTransforms.Num();
+				if (NumInstances == 0)
+				{
+					if (SharedData.bHasLiveMassEngineInstances)
+					{
+						UE::MassEngine::Mesh::FMassISMDenseBatchUpdate EmptyBatch;
+						if (UE::MassEngine::Mesh::UpdateDynamicISMGroupDense(*EntityManager, GroupEntity, EmptyBatch))
+						{
+							SharedData.bHasLiveMassEngineInstances = false;
+							++SharedData.ComponentInstanceIdTouchCounter;
+							It.ClearDirtyFlag();
+						}
+					}
+					else
+					{
+						It.ClearDirtyFlag();
+					}
+				}
+				else
+				{
+					const int32 NumCustomDataFloats = SharedData.StaticMeshInstanceCustomFloats.Num() / NumInstances;
+					ensure(NumCustomDataFloats == 0 || (SharedData.StaticMeshInstanceCustomFloats.Num() == NumCustomDataFloats * NumInstances));
+
+					const FBoxSphereBounds Bounds = UE::MassEngine::Mesh::ComputeInstanceGroupBounds(
+						SharedData.GetGroupStaticMesh(), SharedData.StaticMeshInstanceTransforms);
+					UE::MassEngine::Mesh::FMassISMDenseBatchUpdate Batch;
+					Batch.Transforms = MoveTemp(SharedData.StaticMeshInstanceTransforms);
+					Batch.PrevTransforms = MoveTemp(SharedData.StaticMeshInstancePrevTransforms);
+					Batch.CustomDataFloats = MoveTemp(SharedData.StaticMeshInstanceCustomFloats);
+					Batch.InstanceEntityHandles = MoveTemp(SharedData.UpdateInstanceIds);
+					Batch.InstanceSubIndices = MoveTemp(SharedData.UpdateSubInstanceIds);
+					Batch.NumCustomDataFloats = NumCustomDataFloats;
+					Batch.LocalBounds = Bounds;
+					Batch.WorldBounds = Bounds;
+
+					if (UE::MassEngine::Mesh::UpdateDynamicISMGroupDense(*EntityManager, GroupEntity, Batch))
+					{
+						SharedData.bHasLiveMassEngineInstances = true;
+						++SharedData.ComponentInstanceIdTouchCounter;
+					}
+					// Keep any unused arrays' warm capacity back on SharedData (worker only moved arrays needed for this batch).
+					SharedData.StaticMeshInstanceTransforms = MoveTemp(Batch.Transforms);
+					SharedData.StaticMeshInstancePrevTransforms = MoveTemp(Batch.PrevTransforms);
+					SharedData.StaticMeshInstanceCustomFloats = MoveTemp(Batch.CustomDataFloats);
+					SharedData.UpdateInstanceIds = MoveTemp(Batch.InstanceEntityHandles);
+					SharedData.UpdateSubInstanceIds = MoveTemp(Batch.InstanceSubIndices);
+					// Keep dirty flag set while live so a subsequent frame with 0 batched entities sends the clear-to-0 update.
+				}
+			}
+
+			SharedData.ResetAccumulatedData();
+			continue;
+		}
 
 		UInstancedStaticMeshComponent* ISMComponent = SharedData.GetMutableISMComponent();
 		// @todo need to check validity this way since Mass used to rely on the assumption that all the ISM components used were

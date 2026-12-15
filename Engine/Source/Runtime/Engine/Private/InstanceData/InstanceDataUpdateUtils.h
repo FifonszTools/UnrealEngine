@@ -418,15 +418,15 @@ void DispatchInstanceDataUpdateTask(bool bIsUnattached, const TSharedPtr<ProxyTy
 	else
 	{
 		// Mutating an existing data, must dispatch from RT (such that it does not happen mid-frame).
-		// (One could imagine other scheduling mechanisms)
+		// Keep InstanceDataProxy alive across the render command until BeginInstanceDataUpdateTask finishes assigning UpdateTaskHandle.
 		ENQUEUE_RENDER_COMMAND(UpdateInstanceProxyData)(
-			[InstanceDataUpdateTaskInfo, 
-			InstanceDataBufferHeader, 
+			[InstanceDataProxy = InstanceDataProxy,
+			InstanceDataBufferHeader,
 			OuterTaskLambda = MoveTemp(OuterTaskLambda)](FRHICommandList& RHICmdList) mutable
 		{
-			if (InstanceDataUpdateTaskInfo)
+			if (FInstanceDataUpdateTaskInfo* TaskInfo = InstanceDataProxy->GetUpdateTaskInfo())
 			{
-				BeginInstanceDataUpdateTask(*InstanceDataUpdateTaskInfo, MoveTemp(OuterTaskLambda), InstanceDataBufferHeader);
+				BeginInstanceDataUpdateTask(*TaskInfo, MoveTemp(OuterTaskLambda), InstanceDataBufferHeader);
 			}
 			else
 			{

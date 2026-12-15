@@ -135,7 +135,10 @@ namespace UE::MassEngine::Mesh
 		FMassRenderPrimitiveFragment& RenderPrimitiveFragment = GroupView.GetFragmentData<FMassRenderPrimitiveFragment>();
 
 		// The world bounds sit where the group is rendered.
-		CalculateInstancedStaticMeshBounds(FTransformFragment(GetMeshRenderTransform(GroupView)), ISMDescFragment, RenderPrimitiveFragment.LocalBounds
+		const FTransform GroupTransform = GroupView.GetFragmentDataPtr<FTransformFragment>() != nullptr
+			? GetMeshRenderTransform(GroupView)
+			: ISMDescFragment.GroupTransform;
+		CalculateInstancedStaticMeshBounds(FTransformFragment(GroupTransform), ISMDescFragment, RenderPrimitiveFragment.LocalBounds
 			, RenderPrimitiveFragment.WorldBounds);
 	}
 }
@@ -170,23 +173,26 @@ void UMassInstantiateStaticMeshAndCreateISMRenderStateProcessor::ConfigureQuerie
 	EntityQuery.AddConstSharedRequirement<FMassISMGroupingFragment>(EMassFragmentPresence::Optional);
 
 	using UE::MassEngine::Mesh::CreateISMGroupArchetype;
+	using UE::MassEngine::Mesh::EISMGroupArchetypeFlags;
 	using UE::MassEngine::Mesh::MakeISMGroupComposition;
 
-	ISMEntityComposition = MakeISMGroupComposition(/*bWithMaterialOverrides*/false, /*bWithEditorMesh*/false);
-	ISMEntityArchetype = CreateISMGroupArchetype(*EntityManager, /*bWithMaterialOverrides*/false, /*bWithEditorMesh*/false);
+	ISMEntityComposition = MakeISMGroupComposition(EISMGroupArchetypeFlags::None);
+	ISMEntityArchetype = CreateISMGroupArchetype(*EntityManager, EISMGroupArchetypeFlags::None);
 	ProcessorEntityCreationRequirements.AddCreatedArchetype(ISMEntityComposition);
 
-	ISMEntityCompositionWithMaterialOverrides = MakeISMGroupComposition(/*bWithMaterialOverrides*/true, /*bWithEditorMesh*/false);
-	ISMEntityArchetypeWithMaterialOverrides = CreateISMGroupArchetype(*EntityManager, /*bWithMaterialOverrides*/true, /*bWithEditorMesh*/false);
+	ISMEntityCompositionWithMaterialOverrides = MakeISMGroupComposition(EISMGroupArchetypeFlags::MaterialOverrides);
+	ISMEntityArchetypeWithMaterialOverrides = CreateISMGroupArchetype(*EntityManager, EISMGroupArchetypeFlags::MaterialOverrides);
 	ProcessorEntityCreationRequirements.AddCreatedArchetype(ISMEntityCompositionWithMaterialOverrides);
 
 #if WITH_EDITOR
-	ISMEntityCompositionWithEditorMesh = MakeISMGroupComposition(/*bWithMaterialOverrides*/false, /*bWithEditorMesh*/true);
-	ISMEntityArchetypeWithEditorMesh = CreateISMGroupArchetype(*EntityManager, /*bWithMaterialOverrides*/false, /*bWithEditorMesh*/true);
+	ISMEntityCompositionWithEditorMesh = MakeISMGroupComposition(EISMGroupArchetypeFlags::EditorMesh);
+	ISMEntityArchetypeWithEditorMesh = CreateISMGroupArchetype(*EntityManager, EISMGroupArchetypeFlags::EditorMesh);
 	ProcessorEntityCreationRequirements.AddCreatedArchetype(ISMEntityCompositionWithEditorMesh);
 
-	ISMEntityCompositionWithMaterialOverridesAndEditorMesh = MakeISMGroupComposition(/*bWithMaterialOverrides*/true, /*bWithEditorMesh*/true);
-	ISMEntityArchetypeWithMaterialOverridesAndEditorMesh = CreateISMGroupArchetype(*EntityManager, /*bWithMaterialOverrides*/true, /*bWithEditorMesh*/true);
+	const EISMGroupArchetypeFlags MaterialOverridesAndEditorMesh =
+		EISMGroupArchetypeFlags::MaterialOverrides | EISMGroupArchetypeFlags::EditorMesh;
+	ISMEntityCompositionWithMaterialOverridesAndEditorMesh = MakeISMGroupComposition(MaterialOverridesAndEditorMesh);
+	ISMEntityArchetypeWithMaterialOverridesAndEditorMesh = CreateISMGroupArchetype(*EntityManager, MaterialOverridesAndEditorMesh);
 	ProcessorEntityCreationRequirements.AddCreatedArchetype(ISMEntityCompositionWithMaterialOverridesAndEditorMesh);
 #endif // WITH_EDITOR
 }
@@ -461,14 +467,14 @@ void UMassInstantiateStaticMeshAndCreateISMRenderStateProcessor::Execute(FMassEn
 			const FMassEntityHandle ISMEntityHandle = Batch.CreatedEntities[i];
 			const FMassEntityView ISMEntityView(EntityManager, ISMEntityHandle);
 
-			FTransformFragment& TransformFragment = ISMEntityView.GetFragmentData<FTransformFragment>();
 			FMassRenderPrimitiveFragment& RenderPrimitiveFragment = ISMEntityView.GetFragmentData<FMassRenderPrimitiveFragment>();
 			FMassRenderISMFragment& ISMDescFragment = ISMEntityView.GetFragmentData<FMassRenderISMFragment>();
 			FMassPrimitiveRenderStateFragment& RenderStateFragment = ISMEntityView.GetFragmentData<FMassPrimitiveRenderStateFragment>();
 
-
 			checkf(ISMDescFragment.InstancedStaticMeshSceneProxyDesc, TEXT("Expecting a valid proxy desc"));
-			UE::MassEngine::Mesh::InitializeInstanceStaticMeshSceneProxyDescFromFragment(ISMInfo.StaticMeshFragment, ISMInfo.MeshFragment, TransformFragment, *ISMDescFragment.InstancedStaticMeshSceneProxyDesc);
+			const FTransformFragment GroupTransformFragment(ISMDescFragment.GroupTransform);
+			UE::MassEngine::Mesh::InitializeInstanceStaticMeshSceneProxyDescFromFragment(ISMInfo.StaticMeshFragment, ISMInfo.MeshFragment
+				, GroupTransformFragment, *ISMDescFragment.InstancedStaticMeshSceneProxyDesc);
 			// The group transform is identity, so the per-primitive determinant flip a mirrored static mesh component gets
 			// for free never happens here; the mirrored group reverses the draw's cull mode instead.
 			ISMDescFragment.InstancedStaticMeshSceneProxyDesc->bReverseCulling = ISMInfo.bMirrored;
@@ -539,8 +545,7 @@ void UMassDirtyRenderISMInstanceProcessor::ConfigureQueries(const TSharedRef<FMa
 	EntityQuery.AddLinkedEntityRequirement<FMassPrimitiveRenderStateFragment, FMassRenderISMLinkFragment>(EMassFragmentAccess::ReadWrite);
 	// Declared for the bounds rebuild in the drain below. FMassEntityView bypasses requirement checking, so nothing would assert,
 	// but the write only stays safe while these processors are kept off each other's threads.
-	// The rebuild also reads the group's render offset and mesh render transform override, whose types the render pose requirements above declare.
-	EntityQuery.AddLinkedEntityRequirement<FTransformFragment, FMassRenderISMLinkFragment>(EMassFragmentAccess::ReadOnly);
+	// Auto-ISM group entities omit FTransformFragment and read FMassRenderISMFragment::GroupTransform instead.
 	EntityQuery.AddLinkedEntityRequirement<FMassRenderPrimitiveFragment, FMassRenderISMLinkFragment>(EMassFragmentAccess::ReadWrite);
 }
 

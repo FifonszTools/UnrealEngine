@@ -5,6 +5,8 @@
 
 #include "CoreTypes.h"
 #include "RenderTransform.h"
+#include "Templates/Function.h"
+#include "Templates/SharedPointer.h"
 
 #if WITH_EDITOR
 #include "InstanceDataSceneProxy.h"
@@ -12,6 +14,9 @@
 #include "Math/Vector.h"
 #endif
 
+class FInstanceDataSceneProxy;
+class FInstanceDataUpdateTaskInfo;
+struct FInstanceDataBufferHeader;
 struct FInstancedStaticMeshRandomSeed;
 
 /**
@@ -41,6 +46,25 @@ public:
 	 * @see GenerateInstanceRandomIDs(int32, const TArray<FInstancedStaticMeshRandomSeed>&, TArrayView<float>)
 	 */
 	ENGINE_API static TArray<float> GenerateInstanceRandomIDs(int32 InstanceCount, int32 InstancingRandomSeed, const TArray<FInstancedStaticMeshRandomSeed>& AdditionalRandomSeeds);
+
+	/**
+	 * Initializes the cached header on a newly constructed, unattached FInstanceDataUpdateTaskInfo.
+	 * Asserts (where DO_CHECK is enabled) that no update task has been launched yet.
+	 */
+	ENGINE_API static void InitializeUpdateTaskHeader(FInstanceDataUpdateTaskInfo& TaskInfo, const FInstanceDataBufferHeader& InHeader);
+
+	/**
+	 * Dispatches an async instance buffer update task for InDataProxy while retaining a strong proxy reference across the RT handoff and worker task.
+	 */
+	ENGINE_API static void DispatchInstanceDataUpdateTask(bool bIsUnattached
+		, const TSharedRef<FInstanceDataSceneProxy, ESPMode::ThreadSafe>& InDataProxy
+		, const FInstanceDataBufferHeader& InHeader, TUniqueFunction<void()>&& TaskFunc);
+
+	/**
+	 * Reads the construction-immutable GPU-only flag from InDataProxy without synchronizing in-flight update tasks.
+	 * Safe to call from the game thread during proxy construction while an async update task may be queued or running.
+	 */
+	ENGINE_API static bool IsInstanceDataGPUOnly(const FInstanceDataSceneProxy& InDataProxy);
 
 #if WITH_EDITOR
 	/** Result of BuildSpatialHashData, containing the compressed spatial hashes and the instance reorder table. */

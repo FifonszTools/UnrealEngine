@@ -36,6 +36,12 @@ namespace UnrealBuildTool.Rules
 					"ZoneGraph",
 				}
 			);
+
+			PrivateDependencyModuleNames.AddRange(
+				new string[] {
+					"MassEngine",
+				}
+			);
 		}
 	}
 }

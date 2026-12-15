@@ -8,6 +8,7 @@
 #include "Components/ActorComponent.h"
 #include "Containers/ArrayView.h"
 #include "Misc/MTAccessDetector.h"
+#include "Templates/Function.h"
 #include "UObject/ObjectKey.h"
 #include "MassVisualizationComponent.generated.h"
 
@@ -15,6 +16,7 @@ class UAnimSequenceTransformProviderDataInstance;
 class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 class UStaticMesh;
+struct FMassEntityManager;
 
 /** 
  * This component handles all the static mesh instances for a MassRepresentationProcessor and is an actor component off a MassVisualizer actor.
@@ -55,6 +57,20 @@ public:
 	 * Fetches FMassISMCSharedData indicated by an ISMC, or nullptr if the ISMC is not represented by any shared data.
 	 */
 	MASSREPRESENTATION_API const FMassISMCSharedData* GetISMCSharedDataForInstancedStaticMesh(const UInstancedStaticMeshComponent* ISMC) const;
+
+	/**
+	 * Visits each in-game visible static-mesh visual owned by this component across ISMC and MassEngine dynamic ISM backends.
+	 * Invokes Callback with the mesh and live instance count, including 0-instance renderers.
+	 * Holds UE_MT_SCOPED_READ_ACCESS on InstancedStaticMeshInfosDetector (checked where ENABLE_MT_DETECTOR is enabled)
+	 * and iterates ISMCSharedData by index, so Callback must not call mutating visual-desc APIs on this component.
+	 */
+	MASSREPRESENTATION_API void ForEachVisibleStaticMeshVisual(TFunctionRef<void(const UStaticMesh&, int32)> Callback) const;
+
+	/** Returns whether this component latched the MassEngine dynamic ISM backend on initialization. */
+	bool UsesMassEngineISM() const
+	{
+		return bUseMassEngineISM;
+	}
 
 	/**
 	 * Removes all data associated with a given VisualizationIndex. Note that this is safe to do only if there are no
@@ -99,6 +115,12 @@ protected:
 	 */
 	MASSREPRESENTATION_API void HandleChangesWithExternalIDTracking(UInstancedStaticMeshComponent& ISMComponent, FMassISMCSharedData& SharedData);
 
+	/** Applies accumulated add/remove deltas on a MassEngine DynamicManagedGroup entity without a UInstancedStaticMeshComponent. */
+	MASSREPRESENTATION_API bool HandleMassEngineChangesWithExternalIDTracking(FMassEntityManager& EntityManager, FMassISMCSharedData& SharedData);
+
+	/** Resolves the world's FMassEntityManager when available. */
+	MASSREPRESENTATION_API FMassEntityManager* GetMassEntityManager() const;
+
 	/** Recreate all the static mesh components from the InstancedStaticMeshInfos */
 	MASSREPRESENTATION_API void ConstructStaticMeshComponents();
 
@@ -110,7 +132,8 @@ protected:
 	 * @param ForcedStaticMeshRefKeys if not empty will be used when adding individual FMassStaticMeshInstanceVisualizationMeshDesc
 	 *	instances to LOD significance ranges.
 	 */	
-	MASSREPRESENTATION_API void BuildLODSignificanceForInfo(FMassInstancedStaticMeshInfo& Info, TConstArrayView<UInstancedStaticMeshComponent*> StaticMeshRefKeys);
+	MASSREPRESENTATION_API void BuildLODSignificanceForInfo(FMassInstancedStaticMeshInfo& Info
+		, TConstArrayView<FISMCSharedDataKey> StaticMeshRefKeys);
 
 	/** Either adds an element to InstancedStaticMeshInfos or reuses an existing entry based on InstancedStaticMeshInfosFreeIndices*/
 	MASSREPRESENTATION_API FStaticMeshInstanceVisualizationDescHandle AddInstancedStaticMeshInfo(const FStaticMeshInstanceVisualizationDesc& Desc);
@@ -144,7 +167,7 @@ private:
 		bool bRequiresExternalInstanceIDTracking = false;
 
 		FMeshDescBackendKey() = default;
-		explicit FMeshDescBackendKey(const FMassStaticMeshInstanceVisualizationMeshDesc& MeshDesc);
+		FMeshDescBackendKey(const FMassStaticMeshInstanceVisualizationMeshDesc& MeshDesc, bool bUseMassEngine);
 
 		bool operator==(const FMeshDescBackendKey& Other) const
 		{
@@ -181,6 +204,9 @@ private:
 	 * Note that FMassStaticMeshInstanceVisualizationMeshDesc added via AddVisualDescWithISMComponents never enter this map.
 	 */
 	TMap<FMeshDescBackendKey, FISMCSharedDataKey> MeshDescToISMCMap;
+
+	/** Latched value of mass.representation.UseMassEngineISM captured at component init so mid-session toggles cannot mix backends. */
+	bool bUseMassEngineISM = false;
 
 protected:
 	/** Indices to InstancedStaticMeshInfos that need their SMComponent constructed */

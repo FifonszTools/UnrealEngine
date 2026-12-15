@@ -5,6 +5,7 @@
 #include "MassRepresentationUtils.h"
 #include "Mass/CommandBuffer.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MassRepresentationTypes)
 
@@ -92,12 +93,41 @@ default: \
 } // UE::Mass::Representation
 
 //-----------------------------------------------------------------------------
+// FISMCSharedDataKey
+//-----------------------------------------------------------------------------
+FString FISMCSharedDataKey::GetDebugName() const
+{
+	if (EntityHandle.IsValid())
+	{
+		return EntityHandle.DebugGetDescription();
+	}
+	return GetNameSafe(ObjectKey.ResolveObjectPtrEvenIfGarbage());
+}
+
+//-----------------------------------------------------------------------------
+// FMassISMCSharedData
+//-----------------------------------------------------------------------------
+FMassISMCSharedData::FMassISMCSharedData(const FMassEntityHandle InMassISMGroupEntity, const UStaticMesh* InGroupStaticMesh
+	, const bool bInRequiresExternalInstanceIDTracking, const FTransform& InTransformOffset)
+	: LocalTransform(InTransformOffset)
+	, MassISMGroupEntity(InMassISMGroupEntity)
+	, GroupStaticMesh(InGroupStaticMesh)
+	, bRequiresExternalInstanceIDTracking(bInRequiresExternalInstanceIDTracking)
+{
+}
+
+const UStaticMesh* FMassISMCSharedData::GetGroupStaticMesh() const
+{
+	return GroupStaticMesh.Get();
+}
+
+//-----------------------------------------------------------------------------
 // FMassInstancedStaticMeshInfo
 //-----------------------------------------------------------------------------
 FMassISMCSharedData* FMassISMCSharedDataMap::GetAndMarkDirty(const FISMCSharedDataKey OwnerKey)
 {
 	const int32* DataIndex = Map.Find(OwnerKey);
-	if (ensureMsgf(DataIndex, TEXT("%hs Failed to find OwnerKey %s"), __FUNCTION__, *GetNameSafe(OwnerKey.ResolveObjectPtrEvenIfGarbage())))
+	if (ensureMsgf(DataIndex, TEXT("%hs Failed to find OwnerKey %s"), __FUNCTION__, *OwnerKey.GetDebugName()))
 	{
 		DirtyData[*DataIndex] = true;
 		return &Data[*DataIndex];
@@ -109,7 +139,19 @@ void FMassInstancedStaticMeshInfo::AddISMComponent(FMassISMCSharedData& SharedDa
 {
 	if (ensure(SharedData.GetISMComponent()))
 	{
-		InstancedStaticMeshComponents.Add(SharedData.GetMutableISMComponent());
+		AddSharedDataKey(FISMCSharedDataKey(SharedData.GetISMComponent()), SharedData);
+	}
+}
+
+void FMassInstancedStaticMeshInfo::AddSharedDataKey(const FISMCSharedDataKey& Key, FMassISMCSharedData& SharedData)
+{
+	if (ensure(Key.IsValid()))
+	{
+		if (UInstancedStaticMeshComponent* ISMC = SharedData.GetMutableISMComponent())
+		{
+			InstancedStaticMeshComponents.Add(ISMC);
+		}
+		ISMCSharedDataKeys.Add(Key);
 		SharedData.OnISMComponentReferenceStored();
 	}
 }
@@ -118,12 +160,14 @@ void FMassInstancedStaticMeshInfo::ClearVisualInstance(UInstancedStaticMeshCompo
 {
 	if (InstancedStaticMeshComponents.RemoveSingleSwap(&ISMComponent, EAllowShrinking::No))
 	{
+		ISMCSharedDataKeys.RemoveSingleSwap(FISMCSharedDataKey(&ISMComponent), EAllowShrinking::No);
 		ISMComponent.ClearInstances();
 		ISMComponent.DestroyComponent();
 	}
 	else
 	{
 		InstancedStaticMeshComponents.Reset();
+		ISMCSharedDataKeys.Reset();
 		LODSignificanceRanges.Reset();
 	}
 }
@@ -132,6 +176,7 @@ void FMassInstancedStaticMeshInfo::Reset()
 {
 	Desc.Reset();
 	InstancedStaticMeshComponents.Reset();
+	ISMCSharedDataKeys.Reset();
 	LODSignificanceRanges.Reset();
 }
 
@@ -148,9 +193,14 @@ FMassStaticMeshInstanceVisualizationMeshDesc::FMassStaticMeshInstanceVisualizati
 //-----------------------------------------------------------------------------
 bool FStaticMeshInstanceVisualizationDesc::IsValid() const
 {
+	return IsValidForBackend(UE::Mass::Representation::ShouldUseMassEngineISM());
+}
+
+bool FStaticMeshInstanceVisualizationDesc::IsValidForBackend(const bool bUseMassEngine) const
+{
 	for (const FMassStaticMeshInstanceVisualizationMeshDesc& MeshDesc : Meshes)
 	{
-		if (MeshDesc.Mesh && MeshDesc.ISMComponentClass)
+		if (MeshDesc.Mesh && (bUseMassEngine || MeshDesc.ISMComponentClass))
 		{
 			return true;
 		}

@@ -32,7 +32,65 @@ namespace UE::Mass::ProcessorGroupNames
 }
 
 class UInstancedStaticMeshComponent;
-using FISMCSharedDataKey = TObjectKey<UInstancedStaticMeshComponent>;
+
+/** Key identifying an FMassISMCSharedData entry backed by either a UInstancedStaticMeshComponent or a MassEngine ISM group entity. */
+struct FISMCSharedDataKey
+{
+	FISMCSharedDataKey() = default;
+
+	explicit FISMCSharedDataKey(const UInstancedStaticMeshComponent* InISMC)
+		: ObjectKey(InISMC)
+	{
+	}
+
+	static FISMCSharedDataKey FromMassEntity(const FMassEntityHandle InEntityHandle)
+	{
+		FISMCSharedDataKey Key;
+		Key.EntityHandle = InEntityHandle;
+		return Key;
+	}
+
+	bool IsValid() const
+	{
+		return ObjectKey != TObjectKey<UInstancedStaticMeshComponent>() || EntityHandle.IsValid();
+	}
+
+	bool IsMassEntity() const
+	{
+		return EntityHandle.IsValid();
+	}
+
+	FMassEntityHandle GetMassEntity() const
+	{
+		return EntityHandle;
+	}
+
+	UInstancedStaticMeshComponent* ResolveObjectPtrEvenIfGarbage() const
+	{
+		return ObjectKey.ResolveObjectPtrEvenIfGarbage();
+	}
+
+	UE_API FString GetDebugName() const;
+
+	bool operator==(const FISMCSharedDataKey& Other) const
+	{
+		return ObjectKey == Other.ObjectKey && EntityHandle == Other.EntityHandle;
+	}
+
+	bool operator!=(const FISMCSharedDataKey& Other) const
+	{
+		return !(*this == Other);
+	}
+
+	friend uint32 GetTypeHash(const FISMCSharedDataKey& Key)
+	{
+		return HashCombine(GetTypeHash(Key.ObjectKey), GetTypeHash(Key.EntityHandle));
+	}
+
+private:
+	TObjectKey<UInstancedStaticMeshComponent> ObjectKey;
+	FMassEntityHandle EntityHandle;
+};
 
 UENUM()
 enum class EMassRepresentationType : uint8
@@ -62,6 +120,9 @@ namespace UE::Mass::Representation
 	 * when adding an enum value, insert its color at that value's index.
 	 */
 	extern UE_API const FColor RepresentationTypeColors[];
+
+	/** True when Mass-owned static-mesh visualization renders through MassEngine dynamic ISM groups instead of UInstancedStaticMeshComponent. */
+	UE_API bool ShouldUseMassEngineISM();
 }
 
 enum class EMassActorEnabledType : uint8
@@ -200,6 +261,9 @@ struct FStaticMeshInstanceVisualizationDesc : public FTableRowBase
 
 	/** @return whether any of descriptions in Meshes is valid. This implies that empty Meshes will be treated as not valid.*/
 	UE_API bool IsValid() const;
+
+	/** @return whether any mesh description is valid for the specified backend (MassEngine allows null ISMComponentClass). */
+	UE_API bool IsValidForBackend(bool bUseMassEngine) const;
 };
 
 /** Handle for FStaticMeshInstanceVisualizationDesc's registered with UMassRepresentationSubsystem */
@@ -269,6 +333,9 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	{
 	}
 
+	UE_API explicit FMassISMCSharedData(FMassEntityHandle InMassISMGroupEntity, const UStaticMesh* InGroupStaticMesh
+		, bool bInRequiresExternalInstanceIDTracking = false, const FTransform& InTransformOffset = FTransform::Identity);
+
 	FMassISMCSharedData(const FMassISMCSharedData& Other) = default;
 	FMassISMCSharedData& operator=(const FMassISMCSharedData& Other) = default;
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
@@ -279,8 +346,20 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		ISMC = &InISMC;
 	}
 
+	/** Returns the backing ISMC, or nullptr when this entry is backed by a MassEngine ISM group (IsMassEngineGroup() == true). */
 	UInstancedStaticMeshComponent* GetMutableISMComponent() { return ISMC; }
+
+	/** Returns the backing ISMC, or nullptr when this entry is backed by a MassEngine ISM group (IsMassEngineGroup() == true). */
 	const UInstancedStaticMeshComponent* GetISMComponent() const { return ISMC; }
+	FMassEntityHandle GetMassISMGroupEntity() const
+	{
+		return MassISMGroupEntity;
+	}
+	bool IsMassEngineGroup() const
+	{
+		return MassISMGroupEntity.IsValid();
+	}
+	UE_API const UStaticMesh* GetGroupStaticMesh() const;
 	int32 OnISMComponentReferenceStored() { return ++ISMComponentReferencesCount; }
 	int32 OnISMComponentReferenceReleased() { ensure(ISMComponentReferencesCount >= 0); return --ISMComponentReferencesCount; }
 
@@ -370,6 +449,8 @@ protected:
 	int32 WriteIterator = 0;
 
 	UInstancedStaticMeshComponent* ISMC = nullptr;
+	FMassEntityHandle MassISMGroupEntity;
+	TWeakObjectPtr<const UStaticMesh> GroupStaticMesh;
 	int32 ISMComponentReferencesCount = 0;
 
 	/** 
@@ -379,6 +460,12 @@ protected:
 	 *	instance ID logic. WIP as of Jun 17th 2023 
 	 */
 	uint8 bRequiresExternalInstanceIDTracking : 1;
+
+	/** Tracks whether a DynamicDenseGroup held instances on the previous frame so empty frames clear once and then sleep. */
+	uint8 bHasLiveMassEngineInstances : 1 = false;
+
+	/** Ensures an externally destroyed MassEngine group logs its warning once instead of every frame. */
+	uint8 bInvalidMassEngineGroupLogged : 1 = false;
 	
 private:
 	struct FMassISMSubInstanceKey
@@ -770,12 +857,13 @@ public:
 	}
 
 	UE_API void AddISMComponent(FMassISMCSharedData& SharedData);
+	UE_API void AddSharedDataKey(const FISMCSharedDataKey& Key, FMassISMCSharedData& SharedData);
 
 	int32 GetLODSignificanceRangesNum() const { return LODSignificanceRanges.Num(); }
 
 	bool IsValid() const
 	{
-		return Desc.Meshes.Num() && InstancedStaticMeshComponents.Num() && LODSignificanceRanges.Num();
+		return Desc.Meshes.Num() && (InstancedStaticMeshComponents.Num() || ISMCSharedDataKeys.Num()) && LODSignificanceRanges.Num();
 	}
 
 protected:
@@ -790,6 +878,9 @@ protected:
 	/** The components handling these instances */
 	UPROPERTY(VisibleAnywhere, Category = "Mass/Debug")
 	TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> InstancedStaticMeshComponents;
+
+	/** Backend-agnostic shared-data keys for all meshes in Desc (ISMC or MassEngine group entity). */
+	TArray<FISMCSharedDataKey> ISMCSharedDataKeys;
 
 	UPROPERTY(VisibleAnywhere, Category = "Mass/Debug")
 	TArray<FMassLODSignificanceRange> LODSignificanceRanges;

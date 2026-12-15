@@ -90,23 +90,23 @@ public:
 	 * Tracking functions that mirror what is done to each instance in the source instance data array.
 	 */
 
-	FPrimitiveInstanceId Add(int32 InInstanceAddAtIndex);
-	void RemoveAtSwap(int32 InstanceIndex);
+	ENGINE_API FPrimitiveInstanceId Add(int32 InInstanceAddAtIndex);
+	ENGINE_API void RemoveAtSwap(int32 InstanceIndex);
 	void RemoveAt(int32 InstanceIndex);
 
-	void TransformChanged(int32 InstanceIndex);
-	void TransformChanged(FPrimitiveInstanceId InstanceId);
+	ENGINE_API void TransformChanged(int32 InstanceIndex);
+	ENGINE_API void TransformChanged(FPrimitiveInstanceId InstanceId);
 	void TransformsChangedAll();
 	void LocalBoundsChanged();
 
-	void CustomDataChanged(int32 InstanceIndex);
+	ENGINE_API void CustomDataChanged(int32 InstanceIndex);
 
 	void SkinningDataChanged(int32 InstanceIndex);
 
 	void BakedLightingDataChanged(int32 InstanceIndex);
 	void BakedLightingDataChangedAll();
 
-	void NumCustomDataChanged();
+	ENGINE_API void NumCustomDataChanged();
 
 #if WITH_EDITOR
 	void EditorDataChangedAll();
@@ -114,7 +114,7 @@ public:
 
 	void PrimitiveTransformChanged();
 
-	void ClearInstances();
+	ENGINE_API void ClearInstances();
 
 	ENGINE_API bool HasAnyInstanceChanges() const;
 
@@ -133,7 +133,7 @@ public:
 	/**
 	 * Clear all tracked changes (will result in a full update when next one is flushed)
 	 */
-	void ClearChangeTracking();
+	ENGINE_API void ClearChangeTracking();
 
 	int32 GetMaxAllocatedInstanceId() const;
 

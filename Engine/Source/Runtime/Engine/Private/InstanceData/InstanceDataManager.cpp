@@ -235,7 +235,9 @@ FInstanceDataManager::FInstanceDataManager(UPrimitiveComponent* InPrimitiveCompo
 	{
 		TrackingState = ETrackingState::Disabled;
 	}
-	LOG_INST_DATA(TEXT("FInstanceDataManager %s, TrackingState=%s"), *PrimitiveComponent->GetFullName(), TrackingState == ETrackingState::Disabled ? TEXT("Disabled") : TEXT("Initial"));
+	LOG_INST_DATA(TEXT("FInstanceDataManager %s, TrackingState=%s"),
+		PrimitiveComponent.IsValid() ? *PrimitiveComponent->GetFullName() : TEXT("None"),
+		TrackingState == ETrackingState::Disabled ? TEXT("Disabled") : TEXT("Initial"));
 }
 
 FPrimitiveInstanceId FInstanceDataManager::Add(int32 InInstanceAddAtIndex)
@@ -648,6 +650,11 @@ bool FInstanceDataManager::FlushChanges(FInstanceDataManagerSourceDataDesc&& Com
 	FChangeDesc2 ChangeDesc;
 	ChangeDesc.bUntrackedState = GetState() != ETrackingState::Tracked && GetState() != ETrackingState::Optimized;
 
+	if (NumCustomDataFloats != ComponentData.NumCustomDataFloats)
+	{
+		bNumCustomDataChanged = true;
+	}
+
 	// Figure out the deltas.
 	if (!ChangeDesc.bUntrackedState)
 	{
@@ -659,6 +666,11 @@ bool FInstanceDataManager::FlushChanges(FInstanceDataManagerSourceDataDesc&& Com
 		ChangeDesc.bMaxDisplacementChanged = AbsMaxDisplacement != NewAbsMaxDisplacement;
 		ChangeDesc.bStaticMeshBoundsChanged = !MeshBounds.Equals(ComponentData.MeshBounds);
 		ChangeDesc.ChangedFlags.Packed = Flags.Packed ^ ComponentData.Flags.Packed;
+		if (bNumCustomDataChanged && (Flags.bHasPerInstanceCustomData || ComponentData.Flags.bHasPerInstanceCustomData))
+		{
+			ChangeDesc.ChangedFlags.bHasPerInstanceCustomData = true;
+			ChangeDesc.bMaterialUsageFlagsChanged = true;
+		}
 		if (bLocalBoundsChanged)
 		{
 			ChangeDesc.ChangedFlags.bHasPerInstanceLocalBounds = true;
@@ -673,8 +685,6 @@ bool FInstanceDataManager::FlushChanges(FInstanceDataManagerSourceDataDesc&& Com
 	AbsMaxDisplacement = NewAbsMaxDisplacement;
 	MeshBounds = ComponentData.MeshBounds;
 	Flags = ComponentData.Flags;
-
-	// TODO: detect change and toggle full update
 	NumCustomDataFloats = ComponentData.NumCustomDataFloats;
 
 	if (!ChangeDesc.HasAnyChange())
@@ -739,7 +749,8 @@ bool FInstanceDataManager::FlushChanges(FInstanceDataManagerSourceDataDesc&& Com
 
 
 		// If we have per-instance previous local to world, they are expected to be in the local space of the _previous_ local to world. If they are in fact not (e.g., if someone sets them explicitly from world space) then, well, this won't be correct
-		if (ChangeSet.Flags.bHasPerInstanceDynamicData)
+		// Component-free managers have no USceneComponent to query FMotionVectorSimulation for previous primitive transforms.
+		if (ChangeSet.Flags.bHasPerInstanceDynamicData && PrimitiveComponent.IsValid())
 		{
 			// TODO: move supplying this out to the ComponentData desc.
 			TOptional<FTransform> PreviousTransform = FMotionVectorSimulation::Get().GetPreviousTransform(PrimitiveComponent.Get());

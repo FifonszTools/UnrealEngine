@@ -85,6 +85,9 @@ protected:
 
 	/** One per binding, in GetBindings order, on the binding's render-state fragment. */
 	TStaticArray<FMassEntityQuery, UE::MassEngine::RenderState::MaxBindings> BindingQueries;
+
+	/** Dedicated ISM group query without mandatory FTransformFragment so synthetic ISM groups do not need one. */
+	FMassEntityQuery ISMGroupQuery;
 };
 
 /**
@@ -120,6 +123,9 @@ protected:
 	 * The entries past the table's size stay unregistered.
 	 */
 	TStaticArray<FMassEntityQuery, UE::MassEngine::RenderState::MaxBindings - 1> ExtraBindingQueries;
+
+	/** Dedicated ISM group query without mandatory FTransformFragment so synthetic ISM groups do not need one. */
+	FMassEntityQuery ISMGroupQuery;
 };
 
 /**

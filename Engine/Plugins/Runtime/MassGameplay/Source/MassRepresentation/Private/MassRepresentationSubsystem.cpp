@@ -77,6 +77,23 @@ const FMassISMCSharedData* UMassRepresentationSubsystem::GetISMCSharedDataForIns
 	return nullptr;
 }
 
+bool UMassRepresentationSubsystem::IsStaticMeshDescValid(const FStaticMeshInstanceVisualizationDesc& Desc) const
+{
+	if (const UMassVisualizationComponent* VisComp = GetVisualizationComponent())
+	{
+		return Desc.IsValidForBackend(VisComp->UsesMassEngineISM());
+	}
+	return Desc.IsValid();
+}
+
+void UMassRepresentationSubsystem::ForEachVisibleStaticMeshVisual(const TFunctionRef<void(const UStaticMesh&, int32)> Callback) const
+{
+	if (const UMassVisualizationComponent* VisComp = GetVisualizationComponent(); LIKELY(VisComp != nullptr))
+	{
+		VisComp->ForEachVisibleStaticMeshVisual(Callback);
+	}
+}
+
 void UMassRepresentationSubsystem::RemoveVisualDesc(const FStaticMeshInstanceVisualizationDescHandle VisualizationHandle)
 {
 	if (UMassVisualizationComponent* VisComp = GetVisualizationComponent(); LIKELY(VisComp != nullptr))

@@ -3,11 +3,11 @@
 
 #include "InstanceData/InstanceDataHelpers.h"
 #include "Engine/InstancedStaticMesh.h"
+#include "InstanceData/InstanceDataUpdateUtils.h"
 #include "Math/UnrealMathUtility.h"
 #include "Templates/TypeHash.h"
 
 #if WITH_EDITOR
-#include "InstanceData/InstanceDataUpdateUtils.h"
 #include "SceneDefinitions.h"
 #endif
 
@@ -46,6 +46,31 @@ TArray<float> FInstanceDataHelpers::GenerateInstanceRandomIDs(int32 InstanceCoun
 	RandomIDs.SetNumUninitialized(InstanceCount);
 	GenerateInstanceRandomIDs(InstancingRandomSeed, AdditionalRandomSeeds, RandomIDs);
 	return RandomIDs;
+}
+
+void FInstanceDataHelpers::InitializeUpdateTaskHeader(FInstanceDataUpdateTaskInfo& TaskInfo, const FInstanceDataBufferHeader& InHeader)
+{
+	check(!TaskInfo.UpdateTaskHandle.IsValid());
+	TaskInfo.InstanceDataBufferHeader = InHeader;
+}
+
+void FInstanceDataHelpers::DispatchInstanceDataUpdateTask(const bool bIsUnattached
+	, const TSharedRef<FInstanceDataSceneProxy, ESPMode::ThreadSafe>& InDataProxy
+	, const FInstanceDataBufferHeader& InHeader
+	, TUniqueFunction<void()>&& TaskFunc)
+{
+	const TSharedPtr<FInstanceDataSceneProxy, ESPMode::ThreadSafe> ProxyPtr = InDataProxy;
+	::DispatchInstanceDataUpdateTask(bIsUnattached, ProxyPtr, InHeader
+		, [ProxyPtr, InnerTaskFunc = MoveTemp(TaskFunc)]() mutable
+		{
+			InnerTaskFunc();
+		});
+}
+
+bool FInstanceDataHelpers::IsInstanceDataGPUOnly(const FInstanceDataSceneProxy& InDataProxy)
+{
+	const FInstanceSceneDataBuffers* Buffers = InDataProxy.GeInstanceSceneDataBuffers();
+	return ensure(Buffers != nullptr) && Buffers->bInstanceDataIsGPUOnly;
 }
 
 #if WITH_EDITOR

@@ -156,7 +156,10 @@ namespace UE::MassEngine::Mesh
 	UE_API bool SetISMGroupTransform(FMassEntityManager& EntityManager, FMassEntityHandle GroupEntity, const FTransform& GroupTransform);
 
 	/**
-	 * Destroys a group created by CreateISMGroupEntity, releasing its proxy through the render-state destroy observer.
+	 * Destroys an ISM group entity created by CreateISMGroupEntity or CreateDynamicISMGroupEntity (Internal/Mesh/MassEngineDynamicISMGroupUtils.h),
+	 * releasing its proxy through the render-state destroy observer.
+	 * Do not call on auto-ISM batching groups while their instance entities hold live slots; those instances bind the group via a linked-entity
+	 * requirement and would stop updating if the group is destroyed underneath them.
 	 * Deferred to the next command flush while Mass is processing or while the group's build is still pending, immediate otherwise.
 	 * Safe on a handle whose entity is already gone.
 	 * Game thread only.

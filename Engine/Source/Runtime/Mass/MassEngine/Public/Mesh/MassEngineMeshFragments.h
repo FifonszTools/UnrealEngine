@@ -331,6 +331,18 @@ private:
 #endif // WITH_EDITOR
 
 /**
+ * Authoring and update mode for an ISM group entity.
+ * SlotBacked reads PerInstanceSMData (auto-batched instances and pre-populated static groups).
+ * Dynamic modes back MassRepresentation batches without UInstancedStaticMeshComponent.
+ */
+enum class EMassISMGroupMode : uint8
+{
+	SlotBacked,
+	DynamicDense,
+	DynamicManaged,
+};
+
+/**
  * Fragment holding rendering information for a instanced static mesh
  */
 USTRUCT()
@@ -338,11 +350,11 @@ struct FMassRenderISMFragment : public FMassFragment
 {
 	GENERATED_BODY()
 
-	FMassRenderISMFragment();
-	explicit FMassRenderISMFragment(const TSharedRef<FInstancedStaticMeshSceneProxyDesc>& InInstancedStaticMeshSceneProxyDesc);
+	UE_API FMassRenderISMFragment();
+	UE_API explicit FMassRenderISMFragment(const TSharedRef<FInstancedStaticMeshSceneProxyDesc>& InInstancedStaticMeshSceneProxyDesc);
 
-	UStaticMesh* GetStaticMesh();
-	const UStaticMesh* GetStaticMesh() const;
+	UE_API UStaticMesh* GetStaticMesh();
+	UE_API const UStaticMesh* GetStaticMesh() const;
 
 #if WITH_EDITOR
 	TSparseArray<TRefCountPtr<HTypeElementHandleHitProxy>> PerInstanceHitProxy;
@@ -354,16 +366,25 @@ struct FMassRenderISMFragment : public FMassFragment
 	TSharedPtr<FInstancedStaticMeshSceneProxyDesc> InstancedStaticMeshSceneProxyDesc = nullptr;
 	int32 InstancingRandomSeed = 0;
 
-	// Number of instances whose PerInstanceSMData slot is not tombstoned.
-	// The group entity destroys itself when this reaches zero, so an all-tombstone array is never used to rebuild a zombie SceneProxy.
-	// INVARIANT: PerInstanceSMData must never get a hole - GPU instance ordinals derive from the array's iteration order
-	// while FMassRenderISMInstanceFragment::InstanceIndex stores the slot index.
-	// Never RemoveAt; removed slots are tombstoned in place (UE::MassEngine::Mesh::GetTombstoneMatrix) and this count tracks the live remainder.
+	// Live instance count for this group.
+	// In SlotBacked mode: counts non-tombstoned PerInstanceSMData slots, and the group entity destroys itself at zero so an all-tombstone
+	// array is never used to rebuild a zombie SceneProxy. INVARIANT (SlotBacked): PerInstanceSMData must never get a hole - GPU instance
+	// ordinals derive from the array's iteration order while FMassRenderISMInstanceFragment::InstanceIndex stores the slot index
+	// (never RemoveAt; tombstone dead slots via UE::MassEngine::Mesh::GetTombstoneMatrix).
+	// In DynamicDense and DynamicManaged modes: tracks live dynamic instances while PerInstanceSMData stays empty, and the group entity
+	// persists across zero-instance frames (gating proxy creation via ShouldCreateRenderState).
 	int32 NumLiveInstances = 0;
 
-	// Set when the producer handed over the group-local bounds with its instances, so the proxy build takes FMassRenderPrimitiveFragment::LocalBounds as they stand instead of walking the slots.
-	// Only a group whose slot set never changes after creation may carry it.
+	// Set when the producer maintains FMassRenderPrimitiveFragment::LocalBounds directly instead of deriving them from PerInstanceSMData.
 	bool bBoundsAuthored = false;
+
+	// Controls how the group entity's render-state helper manages proxy creation, updates, and empty-group lifetime.
+	EMassISMGroupMode GroupMode = EMassISMGroupMode::SlotBacked;
+
+	// Fallback world transform used by FMassISMRenderStateHelperBase::GetRenderPose when the entity has no FTransformFragment.
+	// Set at build time for DynamicDense/DynamicManaged groups, kept in sync by SetISMGroupTransform for authored SlotBacked groups,
+	// and stays Identity for auto-ISM groups.
+	FTransform GroupTransform = FTransform::Identity;
 
 	// Authored per-instance random values in slot order, which the proxy build takes when they cover every slot.
 	// The seeds above generate them otherwise.

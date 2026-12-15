@@ -1204,7 +1204,8 @@ void FInstancedStaticMeshSceneProxy::SetupProxy(const FInstancedStaticMeshSceneP
 		WPOInputs.bEvaluateWorldPositionOffsetInRayTracing = InProxyDesc.bEvaluateWorldPositionOffsetInRayTracing;
 
 		// TODO: Update FInstancedStaticMeshSceneProxy to make it compatible with GPU Scene when using WPO materials.
-		WPOInputs.bSupportsPerInstanceDynamicGeometry = !GetInstanceSceneDataBuffers()->IsInstanceDataGPUOnly();
+		// Read the construction-immutable GPU-only flag directly so GT proxy creation does not synchronize against in-flight RT/worker updates.
+		WPOInputs.bSupportsPerInstanceDynamicGeometry = !FInstanceDataHelpers::IsInstanceDataGPUOnly(*InstanceDataSceneProxy);
 
 		const FRayTracingWPOConfig WPOConfig = ResolveRayTracingWPOConfig(WPOInputs);
 

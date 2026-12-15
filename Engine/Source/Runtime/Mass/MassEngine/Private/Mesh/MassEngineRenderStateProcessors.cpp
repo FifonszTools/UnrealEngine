@@ -4,11 +4,13 @@
 #include "Mesh/MassEngineRenderStateProcessors.h"
 
 #include "Mass/CommandBuffer.h"
+#include "Mass/EntityFragments.h"
 #include "Mass/ExecutionContext.h"
 #include "Mass/ObserverProcessor.h"
 #include "MassCreateRenderStateContext.h"
 #include "MassDestroyRenderStateContext.h"
 #include "MassEndOfFrameSubsystem.h"
+#include "MassEngineRenderPoseFragments.h"
 #include "MassEngineRenderPoseUtils.h"
 #include "MassEngineSceneUtils.h"
 #include "MassEngineTypes.h"
@@ -16,9 +18,11 @@
 #include "MassRenderStateCreatedTagCommands.h"
 #include "MassSignalSubsystem.h"
 #include "MassUpdateRenderStateContext.h"
+#include "Mesh/MassEngineMeshFragments.h"
 #include "Mesh/MassEngineMeshRenderPoseUtils.h"
 #include "Mesh/MassEngineMeshUtils.h"
 #include "Mesh/MassRenderStateHelper.h"
+#include "Mesh/MassStaticMeshRenderStateBinding.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/Optional.h"
 #include "RenderDeferredCleanup.h"
@@ -160,6 +164,16 @@ namespace UE::MassEngine::RenderState::Private
 				, TEXT("Binding %s must list its render-state fragment among its derived types, or the strip pass never removes it"), *Bindings[BindingIndex].Name.ToString());
 			Processor.RegisterQuery(Queries[BindingIndex - FirstBindingIndex]);
 		}
+	}
+
+	static void ConfigureISMGroupQuery(FMassEntityQuery& Query)
+	{
+		Query.AddRequirement<FMassPrimitiveRenderStateFragment>(EMassFragmentAccess::ReadWrite);
+		Query.AddRequirement<FMassRenderISMFragment>(EMassFragmentAccess::ReadWrite);
+		Query.AddRequirement<FMassRenderPrimitiveFragment>(EMassFragmentAccess::ReadWrite);
+		Query.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+		Query.AddRequirement<FMassRenderOffsetFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+		UE::MassEngine::Mesh::AddMeshRenderTransformOverrideRequirement(Query);
 	}
 
 	// One batched command per command buffer: its runtime-typed AddElements and RemoveElements push one command per call.
@@ -342,6 +356,7 @@ UMassCreateRenderStateProcessor::UMassCreateRenderStateProcessor(const FObjectIn
 	ExecutionOrder.ExecuteAfter.Add(UE::Mass::ProcessorGroupNames::UpdateRenderState);
 
 	UE::MassEngine::RenderState::Private::RegisterBindingQueries(*this, BindingQueries);
+	RegisterQuery(ISMGroupQuery);
 }
 
 void UMassCreateRenderStateProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
@@ -351,12 +366,20 @@ void UMassCreateRenderStateProcessor::ConfigureQueries(const TSharedRef<FMassEnt
 	{
 		FMassEntityQuery& Query = BindingQueries[BindingIndex];
 		Query.AddRequirement(Bindings[BindingIndex].RenderStateFragmentType, EMassFragmentAccess::ReadWrite);
-		// Every kind's helper reads the entity transform, and the primitive helper's GetTransform asserts on it.
+		if (Bindings[BindingIndex].RenderStateFragmentType == FMassPrimitiveRenderStateFragment::StaticStruct())
+		{
+			// ISM group entities are handled by ISMGroupQuery below so synthetic groups do not require FTransformFragment.
+			Query.AddRequirement<FMassRenderISMFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
+		}
+		// Every non-ISM kind's helper reads the entity transform, and the primitive helper's GetTransform asserts on it.
 		// Requiring it here keeps an entity whose transform was stripped ahead of its deferred render-fragment removal out of the pass.
 		UE::MassEngine::RenderPose::AddRequirements(Query);
 		UE::MassEngine::Mesh::AddMeshRenderTransformOverrideRequirement(Query);
 		Query.AddTagRequirement(Bindings[BindingIndex].SceneProxyCreatedTagType, EMassFragmentPresence::None);
 	}
+
+	UE::MassEngine::RenderState::Private::ConfigureISMGroupQuery(ISMGroupQuery);
+	ISMGroupQuery.AddTagRequirement<FMassSceneProxyCreatedTag>(EMassFragmentPresence::None);
 }
 
 bool UMassCreateRenderStateProcessor::HasPendingWork(const FMassEntityManager& EntityManager)
@@ -388,6 +411,12 @@ void UMassCreateRenderStateProcessor::Execute(FMassEntityManager& EntityManager,
 			});
 	}
 
+	const FMassRenderStateBinding& StaticMeshBinding = UE::MassEngine::RenderState::GetStaticMeshBinding();
+	ISMGroupQuery.ForEachEntityChunk(ExecutionContext, [&StaticMeshBinding, &CreateContext, &CreatedEntitiesScratch](FMassExecutionContext& Context)
+		{
+			UE::MassEngine::RenderState::Private::CreateChunk(Context, StaticMeshBinding, CreateContext, CreatedEntitiesScratch);
+		});
+
 	const bool bAddedPrimitives = CreateContext.HasPrimitiveContext();
 	CreateContext.Process();
 
@@ -416,6 +445,7 @@ UMassRenderStateDirtyUpdateProcessor::UMassRenderStateDirtyUpdateProcessor(const
 
 	// The base class registered EntityQuery, which serves the first binding.
 	UE::MassEngine::RenderState::Private::RegisterBindingQueries(*this, ExtraBindingQueries, /*FirstBindingIndex*/1);
+	RegisterQuery(ISMGroupQuery);
 }
 
 FMassEntityQuery& UMassRenderStateDirtyUpdateProcessor::GetBindingQuery(const int32 BindingIndex)
@@ -446,11 +476,18 @@ void UMassRenderStateDirtyUpdateProcessor::ConfigureQueries(const TSharedRef<FMa
 	{
 		FMassEntityQuery& Query = GetBindingQuery(BindingIndex);
 		Query.AddRequirement(Bindings[BindingIndex].RenderStateFragmentType, EMassFragmentAccess::ReadWrite);
+		if (Bindings[BindingIndex].RenderStateFragmentType == FMassPrimitiveRenderStateFragment::StaticStruct())
+		{
+			// ISM group entities are handled by ISMGroupQuery below so synthetic groups do not require FTransformFragment.
+			Query.AddRequirement<FMassRenderISMFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
+		}
 		// As in the create pass: the helpers read the transform with checked accessors,
 		// and the light and sprite kinds keep their render state past a transform removal until their own fragments go.
 		UE::MassEngine::RenderPose::AddRequirements(Query);
 		UE::MassEngine::Mesh::AddMeshRenderTransformOverrideRequirement(Query);
 	}
+
+	UE::MassEngine::RenderState::Private::ConfigureISMGroupQuery(ISMGroupQuery);
 }
 
 void UMassRenderStateDirtyUpdateProcessor::SignalEntities(FMassEntityManager& EntityManager, FMassExecutionContext& ExecutionContext, FMassSignalNameLookup& EntitySignals)
@@ -473,6 +510,14 @@ void UMassRenderStateDirtyUpdateProcessor::SignalEntities(FMassEntityManager& En
 				UE::MassEngine::RenderState::Private::ApplyChangesChunk(Context, Binding, EntitySignals, SignalsScratch, UpdateContext, RebuiltEntitiesScratch);
 			});
 	}
+
+	const FMassRenderStateBinding& StaticMeshBinding = UE::MassEngine::RenderState::GetStaticMeshBinding();
+	ISMGroupQuery.ForEachEntityChunk(ExecutionContext
+		, [&StaticMeshBinding, &EntitySignals, &SignalsScratch, &UpdateContext, &RebuiltEntitiesScratch](FMassExecutionContext& Context)
+		{
+			UE::MassEngine::RenderState::Private::ApplyChangesChunk(Context, StaticMeshBinding, EntitySignals, SignalsScratch
+				, UpdateContext, RebuiltEntitiesScratch);
+		});
 	// The context flushes as it goes out of scope, on the game thread the pass runs on.
 }
 

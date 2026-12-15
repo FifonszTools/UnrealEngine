@@ -11,10 +11,12 @@
 #include "MassSubsystemBase.h"
 #include "Mass/ExternalSubsystemTraits.h"
 #include "MassSystem.h"
+#include "Templates/Function.h"
 #include "MassRepresentationSubsystem.generated.h"
 
 class UMassVisualizationComponent;
 class AMassVisualizer;
+class UStaticMesh;
 struct FStaticMeshInstanceVisualizationDesc;
 struct FMassInstancedStaticMeshInfo;
 struct FMassActorSpawnRequestHandle;
@@ -40,6 +42,9 @@ public:
 	 */
 	MASSREPRESENTATION_API FStaticMeshInstanceVisualizationDescHandle FindOrAddStaticMeshDesc(const FStaticMeshInstanceVisualizationDesc& Desc);
 
+	/** Returns whether Desc is valid for this subsystem's latched visualization backend. */
+	MASSREPRESENTATION_API bool IsStaticMeshDescValid(const FStaticMeshInstanceVisualizationDesc& Desc) const;
+
 	/**
 	 * Creates a dedicated visual type described by host Desc and ties ISMComponent to it.
 	 * @note this is a helper function for a common "single ISMComponent" case. Calls AddVisualDescWithISMComponents under the hood.
@@ -62,6 +67,16 @@ public:
 	 * Fetches FMassISMCSharedData indicated by an ISMC, or nullptr if the ISMC is not represented by any shared data.
 	 */
 	MASSREPRESENTATION_API const FMassISMCSharedData* GetISMCSharedDataForInstancedStaticMesh(const UInstancedStaticMeshComponent* ISMC) const;
+
+	/**
+	 * Visits each in-game visible static-mesh visual owned by this subsystem's visualization component
+	 * across ISMC and MassEngine dynamic ISM backends.
+	 * Invokes Callback with the mesh and live instance count, including 0-instance renderers.
+	 * Delegates to the visualization component, which holds UE_MT_SCOPED_READ_ACCESS on its InstancedStaticMeshInfosDetector
+	 * (checked where ENABLE_MT_DETECTOR is enabled) and iterates ISMCSharedData by index, so Callback must not call mutating
+	 * visual-desc APIs on this subsystem or its visualization component.
+	 */
+	MASSREPRESENTATION_API void ForEachVisibleStaticMeshVisual(TFunctionRef<void(const UStaticMesh&, int32)> Callback) const;
 
 	/** 
 	 * Removes all data associated with a given VisualizationIndex. Note that this is safe to do only if there are no

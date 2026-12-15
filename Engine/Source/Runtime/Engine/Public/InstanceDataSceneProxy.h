@@ -392,8 +392,10 @@ protected:
 	int32 NumPayloadExtensionFloat4s = 0;
 	FInstanceDataFlags Flags;
 
-	/** Instance data stored only in GPUScene, not stored in the above arrays in CPU memory. */
-	bool bInstanceDataIsGPUOnly : 1 = false;
+	/** Instance data stored only in GPUScene, not stored in the above arrays in CPU memory. Immutable after construction. */
+	const bool bInstanceDataIsGPUOnly = false;
+
+	friend class FInstanceDataHelpers;
 
 #if DO_CHECK
 	struct FCurrentWriterTag
@@ -464,6 +466,8 @@ public:
 	ENGINE_API void WaitForUpdateCompletion();
 
 private:
+	friend class FInstanceDataHelpers;
+
 	template <typename TaskLambdaType>
 	friend void BeginInstanceDataUpdateTask(FInstanceDataUpdateTaskInfo& InstanceDataUpdateTaskInfo, TaskLambdaType&& TaskLambda, const FInstanceDataBufferHeader& InInstanceDataBufferHeader);
 
