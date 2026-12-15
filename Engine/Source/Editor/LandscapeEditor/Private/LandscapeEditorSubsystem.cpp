@@ -94,7 +94,9 @@ namespace UE::Landscape::EditorSubsystem::Private
 	FSuccessOrScriptError DeleteExistingExportFile(const FString& FilePath)
 	{
 		IFileManager& FileManager = IFileManager::Get();
-		if (!FileManager.Delete(*FilePath, /*RequireExists = */false, /*EvenReadOnly = */false, /*Quiet = */true) && FileManager.FileExists(*FilePath))
+		// Only Windows refuses to delete a read-only file: elsewhere the delete takes write access to the folder, not to the file.
+		const bool bIsReadOnly = FileManager.IsReadOnly(*FilePath);
+		if (bIsReadOnly || (!FileManager.Delete(*FilePath, /*RequireExists = */false, /*EvenReadOnly = */false, /*Quiet = */true) && FileManager.FileExists(*FilePath)))
 		{
 			return FScriptError(FString::Printf(TEXT("'%s' already exists and can't be replaced: it is read-only or in use."), *FilePath));
 		}
