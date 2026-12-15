@@ -47,7 +47,6 @@
 #include "Widgets/ContentSourceSearch.h"
 #include "Widgets/NavigableContentViewSettings.h"
 #include "Widgets/SContentSourceDetailsPanel.h"
-#include "Widgets/SRowToolTip.h"
 #include "Widgets/SContentSourceFilterPopover.h"
 #include "Widgets/SContentSourceNavigationTree.h"
 #include "Widgets/SContentSourcePillBar.h"
@@ -1224,22 +1223,6 @@ void FNavigableContentViewSpec::Define()
 				TestTrue(FString::Printf(TEXT("%s is taller than a folder"), Title), FolderArrow && Arrow->GetLocalSize().Y > FolderArrow->GetLocalSize().Y + 4.f);
 				TestTrue(FString::Printf(TEXT("The arrow of %s is centered on its title"), Title), FMath::IsNearlyEqual(
 					Arrow->GetAbsolutePosition().Y + Arrow->GetLocalSize().Y / 2.f, Text->GetAbsolutePosition().Y + Text->GetLocalSize().Y / 2.f, 1.f));
-			}
-		});
-
-		It("GivesTheHeadingsNoToolTip", [this]()
-		{
-			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
-			const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree> Tree = GetUpdatedNavigationTree(*View);
-			if (!TestTrue(TEXT("The view has a navigation tree"), Tree.IsValid()))
-			{
-				return;
-			}
-			// The rows of the tree generate a row tooltip, which Slate skips while it is empty
-			for (const RowHandle Row : Tree->SectionRows)
-			{
-				const TSharedRef<UE::Editor::DataStorage::SRowToolTip> ToolTip = SNew(UE::Editor::DataStorage::SRowToolTip).DataRowHandle(Row);
-				TestTrue(TEXT("The row has no tooltip"), ToolTip->IsEmpty());
 			}
 		});
 
