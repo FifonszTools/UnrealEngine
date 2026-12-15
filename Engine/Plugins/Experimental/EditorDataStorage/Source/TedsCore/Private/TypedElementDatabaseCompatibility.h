@@ -188,6 +188,8 @@ private:
 		int32 Num() const;
 		
 		void ForEachAddress(const TFunctionRef<void(AddressType&)>& Callback);
+		// Removes the entries the callback returns true for. The callback gets the address and the reserved row of each entry.
+		void RemoveEntriesIf(const TFunctionRef<bool(const AddressType&, UE::Editor::DataStorage::RowHandle)>& ShouldRemove);
 		// Processes the entries and return the entries remaining in the list. They will be at the back of the list
 		// Once this returns, the list will contain only entries that were not processed
 		void ProcessEntries(UE::Editor::DataStorage::ICoreProvider& Storage, UEditorDataStorageCompatibility& Compatibility,

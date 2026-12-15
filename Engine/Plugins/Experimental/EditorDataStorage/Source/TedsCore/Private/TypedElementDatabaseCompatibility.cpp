@@ -886,6 +886,19 @@ void UEditorDataStorageCompatibility::PendingRegistration<AddressType>::ForEachA
 }
 
 template<typename AddressType>
+void UEditorDataStorageCompatibility::PendingRegistration<AddressType>::RemoveEntriesIf(const TFunctionRef<bool(const AddressType&, UE::Editor::DataStorage::RowHandle)>& ShouldRemove)
+{
+	// Thread-safe as it's only called from functions that already lock using.
+	for (auto It = Entries.CreateIterator(); It; ++It)
+	{
+		if (ShouldRemove(It->Address, It->Row))
+		{
+			It.RemoveCurrentSwap();
+		}
+	}
+}
+
+template<typename AddressType>
 void UEditorDataStorageCompatibility::PendingRegistration<AddressType>::ProcessEntries(UE::Editor::DataStorage::ICoreProvider& StorageInterface,
 	UEditorDataStorageCompatibility& Compatibility, const TFunctionRef<void(UE::Editor::DataStorage::RowHandle, const AddressType&)>& SetupRowCallback)
 {
@@ -924,6 +937,15 @@ void UEditorDataStorageCompatibility::PendingRegistration<AddressType>::ProcessE
 
 		if (!bIsValid)
 		{
+			if constexpr (std::is_same_v<AddressType, TWeakObjectPtr<UObject>>)
+			{
+				// The row of an object that is gone or is garbage will never be assigned. The row is released, because objects are found by
+				// their address: a new object created at the same address would otherwise be taken for registered.
+				if (!It->Address.IsValid() && StorageInterface.IsRowAvailable(It->Row) && !StorageInterface.IsRowAssigned(It->Row))
+				{
+					StorageInterface.RemoveRow(It->Row);
+				}
+			}
 			It.RemoveCurrentSwap();
 		}
 	}
@@ -1453,6 +1475,22 @@ void UEditorDataStorageCompatibility::OnPostGcUnreachableAnalysis()
 				}
 			}
 			Storage->BatchRemoveRows(Rows.GetRows());
+
+			// A registration that is still pending has no row in a table yet, so the query above does not find it. Its reserved row is
+			// released here, before the address of the object can be given to a new object.
+			UObjectsPendingRegistration.RemoveEntriesIf(
+				[this](const TWeakObjectPtr<UObject>& Object, RowHandle Row)
+				{
+					if (Object.IsValid())
+					{
+						return false;
+					}
+					if (Storage->IsRowAvailable(Row) && !Storage->IsRowAssigned(Row))
+					{
+						Storage->RemoveRow(Row);
+					}
+					return true;
+				});
 		}
 	}
 }

@@ -19,6 +19,7 @@
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UnrealType.h"
+#include "UObject/UObjectGlobals.h"
 
 namespace UE::Editor::DataStorage::Tests
 {
@@ -93,6 +94,17 @@ namespace UE::Editor::DataStorage::Tests
 			if (bUsesCommandBuffer)
 			{
 				AddWarning(TEXT("TEDS.Feature.UseCommandBufferInCompat is enabled, so sync requests don't go through TickObjectSync."));
+			}
+			return !bUsesCommandBuffer;
+		}
+
+		// With the command buffer a registration waits in the command buffer, not in the list of pending registrations.
+		bool CanTestPendingRegistration()
+		{
+			const bool bUsesCommandBuffer = Compatibility->SupportsExtension(FName("CompatiblityUsesCommandBuffer"));
+			if (bUsesCommandBuffer)
+			{
+				AddWarning(TEXT("TEDS.Feature.UseCommandBufferInCompat is enabled, so registrations don't go through the list of pending registrations."));
 			}
 			return !bUsesCommandBuffer;
 		}
@@ -219,6 +231,65 @@ namespace UE::Editor::DataStorage::Tests
 						TestTrue(TEXT("The object column should point to the object"), ObjectColumn->Object.Get() == Object);
 					}
 					TestTrue(TEXT("The row should have been tagged for sync"), SyncedRows.Contains(Row));
+				}
+			});
+
+			It("releases the row reserved for an object that is collected before the tick", [this]()
+			{
+				if (CanTestPendingRegistration())
+				{
+					// Nothing references these objects, so the collection destroys them while their registration is still pending.
+					TArray<const UObject*> CollectedAddresses;
+					TArray<RowHandle> CollectedRows;
+					for (int32 Index = 0; Index < 64; ++Index)
+					{
+						UObject* Object = NewObject<UTedsTestObject>(GetTransientPackage());
+						CollectedAddresses.Add(Object);
+						CollectedRows.Add(Compatibility->AddCompatibleObject(Object));
+					}
+					TestTrue(TEXT("An object should have a reserved row before the tick"), TedsInterface->IsRowAvailable(CollectedRows[0]) && !TedsInterface->IsRowAssigned(CollectedRows[0]));
+
+					CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+
+					int32 NumRowsLeft = 0;
+					for (const RowHandle Row : CollectedRows)
+					{
+						NumRowsLeft += TedsInterface->IsRowAvailable(Row) ? 1 : 0;
+					}
+					TestEqual(TEXT("No row reserved for a collected object should be left"), NumRowsLeft, 0);
+
+					// The allocator can give the address of a collected object to a new object. That object is registered before the tick.
+					UObject* ObjectAtCollectedAddress = nullptr;
+					for (int32 Index = 0; Index < 4096 && !ObjectAtCollectedAddress; ++Index)
+					{
+						// Every object is kept, so the allocator does not give the same address twice.
+						UObject* Candidate = CreateObject();
+						ObjectAtCollectedAddress = CollectedAddresses.Contains(Candidate) ? Candidate : nullptr;
+					}
+					if (ObjectAtCollectedAddress)
+					{
+						Compatibility->AddCompatibleObject(ObjectAtCollectedAddress);
+						TickAndCollectSyncedRows();
+						TestTrue(TEXT("An object created at the address of a collected object should have an assigned row"), TedsInterface->IsRowAssigned(FindRow(ObjectAtCollectedAddress)));
+					}
+					else
+					{
+						AddInfo(TEXT("No object was created at the address of a collected object, so its registration was not checked."));
+					}
+				}
+			});
+
+			It("releases the row reserved for an object that is marked as garbage before the tick", [this]()
+			{
+				if (CanTestPendingRegistration())
+				{
+					UObject* Object = CreateObject();
+					const RowHandle Row = Compatibility->AddCompatibleObject(Object);
+					TestTrue(TEXT("The object should have a reserved row before the tick"), TedsInterface->IsRowAvailable(Row) && !TedsInterface->IsRowAssigned(Row));
+					Object->MarkAsGarbage();
+					TickAndCollectSyncedRows();
+
+					TestFalse(TEXT("The row reserved for the garbage object should be released"), TedsInterface->IsRowAvailable(Row));
 				}
 			});
 
