@@ -44,6 +44,7 @@
 #include "Widgets/Layout/SSplitter.h"
 #include "Widgets/NavigationTreeRowWidget.h"
 #include "Widgets/ContentSourceFavorites.h"
+#include "Widgets/SRowToolTip.h"
 #include "Widgets/ContentSourceSearch.h"
 #include "Widgets/NavigableContentViewSettings.h"
 #include "Widgets/SContentSourceDetailsPanel.h"
@@ -3155,6 +3156,28 @@ void FNavigableContentViewSpec::Define()
 			View->ToggleFavorite(Apple);
 			TestTrue(TEXT("No favorite after a second click on each"), View->GetFavoriteRows().IsEmpty());
 			TestFalse(TEXT("No tag after the removal"), IsTaggedFavorite(Apple));
+		});
+
+		It("GivesAFavoriteTheToolTipOfItsItem", [this]()
+		{
+			const RowHandle Fruits = Fixture->AddFolder(TEXT("Fruits"), Fixture->Root);
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			View->ToggleFavorite(Fruits);
+			if (!TestEqual(TEXT("A favorite row"), View->GetFavoriteEntryRows().Num(), 1))
+			{
+				return;
+			}
+			// The favorite row has none of the columns of its item, so the tooltip factory of the favorites matches it
+			bool bMatchesFavoriteToolTip = false;
+			StorageUi->CreateWidgetConstructors(StorageUi->FindPurpose(UE::Editor::DataStorage::SRowToolTip::RowToolTipPurposeID),
+				UE::Editor::DataStorage::IUiProvider::EMatchApproach::LongestMatch, View->GetFavoriteEntryRows()[0],
+				FGenericMetaDataView(UE::Editor::DataStorage::FMetaData()),
+				[&bMatchesFavoriteToolTip](UE::Editor::DataStorage::IUiProvider::FWidgetConstructorPtr Constructor, TConstArrayView<TWeakObjectPtr<const UScriptStruct>>)
+				{
+					bMatchesFavoriteToolTip |= Constructor && Constructor->GetTypeInfo() == FContentSourceFavoriteToolTipWidgetConstructor::StaticStruct();
+					return true;
+				});
+			TestTrue(TEXT("The favorite has the tooltip of the favorites"), bMatchesFavoriteToolTip);
 		});
 
 		It("SharesTheFavoritesWithEachViewOfTheContentSource", [this]()

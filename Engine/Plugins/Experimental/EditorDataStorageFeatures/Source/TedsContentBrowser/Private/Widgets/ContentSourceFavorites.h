@@ -10,6 +10,7 @@
 #include "DataStorage/Handles.h"
 #include "Elements/Interfaces/TypedElementDataStorageFactory.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
+#include "Elements/Interfaces/TypedElementDataStorageUiInterface.h"
 #include "UObject/NameTypes.h"
 #include "UObject/ObjectMacros.h"
 
@@ -45,6 +46,27 @@ public:
 	virtual void RegisterTables(UE::Editor::DataStorage::ICoreProvider& DataStorage) override;
 
 	virtual void RegisterQueries(UE::Editor::DataStorage::ICoreProvider& DataStorage) override;
+
+	virtual void RegisterWidgetConstructors(UE::Editor::DataStorage::ICoreProvider& DataStorage,
+		UE::Editor::DataStorage::IUiProvider& DataStorageUi) const override;
+};
+
+/** The row tooltip of a favorite row: the row tooltip of its item, as the favorite row has none of the columns of its item */
+USTRUCT()
+struct FContentSourceFavoriteToolTipWidgetConstructor : public FSimpleWidgetConstructor
+{
+	GENERATED_BODY()
+
+public:
+	FContentSourceFavoriteToolTipWidgetConstructor();
+	~FContentSourceFavoriteToolTipWidgetConstructor() override = default;
+
+	virtual TSharedPtr<SWidget> CreateWidget(
+		UE::Editor::DataStorage::ICoreProvider* DataStorage,
+		UE::Editor::DataStorage::IUiProvider* DataStorageUi,
+		UE::Editor::DataStorage::RowHandle TargetRow,
+		UE::Editor::DataStorage::RowHandle WidgetRow,
+		const UE::Editor::DataStorage::FMetaDataView& Arguments) override;
 };
 
 /**

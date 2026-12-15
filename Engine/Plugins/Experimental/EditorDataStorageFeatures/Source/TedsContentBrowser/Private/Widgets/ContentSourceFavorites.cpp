@@ -9,8 +9,11 @@
 #include "IContentBrowserSingleton.h"
 #include "DataStorage/MapKey.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
+#include "Elements/Columns/TypedElementTypeInfoColumns.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "NavigableContentViewSettings.h"
+#include "TedsTableViewerUtils.h"
+#include "Widgets/SRowToolTip.h"
 #include "Palettes/ContentSourcePalettes.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ContentSourceFavorites)
@@ -295,4 +298,48 @@ void UContentSourceFavoritesFactory::RegisterQueries(UE::Editor::DataStorage::IC
 		.Where()
 			.All<FContentSourceFavoriteColumn, FFavoriteTag>()
 		.Compile());
+}
+
+void UContentSourceFavoritesFactory::RegisterWidgetConstructors(UE::Editor::DataStorage::ICoreProvider& DataStorage,
+	UE::Editor::DataStorage::IUiProvider& DataStorageUi) const
+{
+	using namespace UE::Editor::DataStorage;
+	using namespace UE::Editor::DataStorage::Queries;
+
+	DataStorageUi.RegisterWidgetFactory<FContentSourceFavoriteToolTipWidgetConstructor>(
+		DataStorageUi.FindPurpose(SRowToolTip::RowToolTipPurposeID),
+		TColumn<FContentSourceFavoriteColumn>() && TColumn<FTypedElementRowReferenceColumn>());
+}
+
+FContentSourceFavoriteToolTipWidgetConstructor::FContentSourceFavoriteToolTipWidgetConstructor()
+	: FSimpleWidgetConstructor(StaticStruct())
+{
+}
+
+TSharedPtr<SWidget> FContentSourceFavoriteToolTipWidgetConstructor::CreateWidget(
+	UE::Editor::DataStorage::ICoreProvider* DataStorage,
+	UE::Editor::DataStorage::IUiProvider* DataStorageUi,
+	UE::Editor::DataStorage::RowHandle TargetRow,
+	UE::Editor::DataStorage::RowHandle WidgetRow,
+	const UE::Editor::DataStorage::FMetaDataView& Arguments)
+{
+	using namespace UE::Editor::DataStorage;
+
+	const FTypedElementRowReferenceColumn* Reference = DataStorage->GetColumn<FTypedElementRowReferenceColumn>(TargetRow);
+	if (!Reference || !DataStorage->IsRowAvailable(Reference->Row) || !DataStorageUi)
+	{
+		return nullptr;
+	}
+	// The widget row of the item tooltip is set up as SRowToolTip sets up its own, under this one
+	return DataStorageUi->ConstructWidget(DataStorageUi->FindPurpose(SRowToolTip::RowToolTipPurposeID), IUiProvider::EMatchApproach::LongestMatch,
+		Reference->Row, Arguments,
+		[DataStorage, WidgetRow](const FTypedElementWidgetConstructor& Constructor, RowHandle ItemWidgetRow,
+			TConstArrayView<TWeakObjectPtr<const UScriptStruct>> MatchedColumns)
+		{
+			if (MatchedColumns.Num() > 0 && Constructor.GetAdditionalColumnsList().Contains(FTypedElementScriptStructTypeInfoColumn::StaticStruct()))
+			{
+				DataStorage->AddColumn(ItemWidgetRow, FTypedElementScriptStructTypeInfoColumn{ .TypeInfo = MatchedColumns[0] });
+			}
+			DataStorage->SetParentRow(DataStorage->FindHierarchyByName(TableViewerUtils::GetWidgetHierarchyName()), ItemWidgetRow, WidgetRow);
+		});
 }
