@@ -10,6 +10,7 @@
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Misc/CoreMisc.h"
+#include "StaticMeshLODGroup.h"
 #include "StaticMeshResources.h"
 
 #define LOCTEXT_NAMESPACE "MeshBudget"

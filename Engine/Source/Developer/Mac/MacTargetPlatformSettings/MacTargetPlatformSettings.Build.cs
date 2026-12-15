@@ -33,6 +33,7 @@ public class MacTargetPlatformSettings : ModuleRules
             PublicDependencyModuleNames.AddRange(
                 new string[] {
                     "CookedEditor",
+					"MeshBuild", // FStaticMeshLODSettings, held and initialized in GenericMacTargetPlatformSettings.h
 					"RHI",
                 }
             );

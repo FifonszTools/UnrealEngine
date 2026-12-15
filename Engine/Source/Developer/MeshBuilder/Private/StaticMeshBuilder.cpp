@@ -15,6 +15,7 @@
 #include "Modules/ModuleManager.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshLODGroup.h"
 #include "StaticMeshOperations.h"
 #include "StaticMeshResources.h"
 #include "Math/Bounds.h"

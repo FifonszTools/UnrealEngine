@@ -23,6 +23,7 @@ public class IOSTargetPlatformSettings : ModuleRules
 		);
 		if (Target.bCompileAgainstEngine)
 		{
+			PrivateDependencyModuleNames.Add("MeshBuild"); // FStaticMeshLODSettings, held in IOSTargetPlatformSettings.h
 			PrivateDependencyModuleNames.Add("Engine");
 		}
 	}

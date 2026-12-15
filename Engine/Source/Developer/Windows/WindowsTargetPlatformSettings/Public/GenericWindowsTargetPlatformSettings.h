@@ -7,6 +7,7 @@
 #include "Common/TargetPlatformSettingsBase.h"
 #include "Misc/ConfigCacheIni.h"
 #if WITH_ENGINE
+	#include "StaticMeshLODGroup.h"
 	#include "StaticMeshResources.h"
 	#include "RHI.h"
 	#include "DataDrivenShaderPlatformInfo.h"

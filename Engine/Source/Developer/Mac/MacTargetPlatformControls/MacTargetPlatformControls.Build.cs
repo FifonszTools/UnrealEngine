@@ -34,6 +34,7 @@ public class MacTargetPlatformControls : ModuleRules
 		if (Target.bCompileAgainstEngine)
 		{
             PublicIncludePathModuleNames.Add("Engine");
+            PublicDependencyModuleNames.Add("MeshBuild"); // FStaticMeshLODSettings, held in GenericMacTargetPlatformControls.h
             PrivateDependencyModuleNames.AddRange(
                 new string[] {
                     "Engine",

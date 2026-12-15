@@ -16,7 +16,6 @@
 #include "Serialization/MemoryReader.h"
 #include "StaticMeshDescription.h"
 #include "StaticMeshEngineRenderData.h"
-#include "StaticMeshLODGroup.h"
 #include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshResources.h"
@@ -32,6 +31,7 @@
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshDescriptionCache.h"
 #include "StaticMeshLODCache.h"
+#include "StaticMeshLODGroup.h"
 #include "StaticMeshNaniteDataCache.h"
 #include "Streaming/UVChannelDensity.h"
 #endif // WITH_EDITOR

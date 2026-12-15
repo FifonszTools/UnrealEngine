@@ -38,6 +38,7 @@
 #include "StaticMeshAttributes.h"
 #include "StaticMeshBuilder.h"
 #include "StaticMeshCompiler.h"
+#include "StaticMeshLODGroup.h"
 #include "Misc/ScopeRWLock.h"
 #endif
 

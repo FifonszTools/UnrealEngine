@@ -34,6 +34,7 @@
 #include "StaticMeshCompiler.h"
 #include "StaticMeshDescription.h"
 #include "StaticMeshEngineRenderData.h"
+#include "StaticMeshLODGroup.h"
 #include "StaticMeshResources.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/DevObjectVersion.h"

@@ -9,7 +9,6 @@
 #include "MeshDescription.h"
 #include "Modules/ModuleManager.h"
 #include "RenderUtils.h"
-#include "StaticMeshLODGroup.h"
 #include "StaticMeshResources.h"
 #include "UObject/DevObjectVersion.h"
 
@@ -26,6 +25,7 @@
 #include "Serialization/MemoryWriter.h"
 #include "StaticMeshBuildDDCKey.h"
 #include "StaticMeshDescriptionCache.h"
+#include "StaticMeshLODGroup.h"
 #include "StaticMeshNaniteDataCache.h"
 #endif // WITH_EDITOR
 

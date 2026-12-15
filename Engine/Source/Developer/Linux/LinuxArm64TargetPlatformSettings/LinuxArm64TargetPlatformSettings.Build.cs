@@ -22,6 +22,7 @@ public class LinuxArm64TargetPlatformSettings : ModuleRules
 
         if (Target.bCompileAgainstEngine)
         {
+            PrivateDependencyModuleNames.Add("MeshBuild"); // FStaticMeshLODSettings, held in LinuxTargetPlatformSettings.h
             PrivateDependencyModuleNames.AddRange(new string[] {
 					"Engine"
 				}

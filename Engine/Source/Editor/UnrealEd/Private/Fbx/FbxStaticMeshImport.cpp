@@ -26,6 +26,7 @@
 #include "Subsystems/AssetEditorSubsystem.h"
 
 #include "StaticMeshResources.h"
+#include "StaticMeshLODGroup.h"
 #include "ObjectTools.h"
 #include "PackageTools.h"
 #include "Logging/TokenizedMessage.h"

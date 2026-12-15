@@ -31,6 +31,7 @@
 #include "Materials/Material.h"
 #include "RawMesh.h"
 #include "StaticMeshResources.h"
+#include "StaticMeshLODGroup.h"
 #include "MeshBuild.h"
 #include "IMeshReduction.h"
 #include "IndexBufferOptimization.h"

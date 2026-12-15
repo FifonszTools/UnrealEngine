@@ -19,6 +19,7 @@
 #include "RenderingThread.h"
 #include "StaticMeshBuild/StaticMeshDerivedDataKey.h"
 #include "StaticMeshEngineRenderData.h"
+#include "StaticMeshLODGroup.h"
 #include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshResources.h"

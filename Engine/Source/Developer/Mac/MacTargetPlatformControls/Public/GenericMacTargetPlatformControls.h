@@ -13,6 +13,7 @@
 #include "LocalMacTargetDevice.h"
 #include "AnalyticsEventAttribute.h"
 #if WITH_ENGINE
+#include "StaticMeshLODGroup.h"
 #include "StaticMeshResources.h"
 #include "TextureResource.h"
 #endif

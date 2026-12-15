@@ -10,6 +10,7 @@
 #include "CoreMinimal.h"
 #include "Common/TargetPlatformSettingsBase.h"
 #if WITH_ENGINE
+#include "StaticMeshLODGroup.h"
 #include "StaticMeshResources.h"
 #endif // WITH_ENGINE
 #include "Linux/LinuxPlatformProperties.h" // IWYU pragma: export

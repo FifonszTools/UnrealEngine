@@ -23,6 +23,7 @@
 #include "StaticMeshCompiler.h"
 #include "StaticMeshComponentLODInfo.h"
 #include "StaticMeshEngineRenderData.h"
+#include "StaticMeshLODGroup.h"
 #include "StaticMeshResources.h"
 #include "UObject/ArchiveCookContext.h"
 #include "UObject/ObjectSaveContext.h"

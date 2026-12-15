@@ -28,6 +28,7 @@
 #include "PhysicsEngine/ConvexElem.h"
 #include "PhysicsEngine/SphereElem.h"
 #include "PhysicsEngine/SphylElem.h"
+#include "StaticMeshLODGroup.h"
 #include "UObject/MetaData.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogStaticMeshImportUtils, Log, All);

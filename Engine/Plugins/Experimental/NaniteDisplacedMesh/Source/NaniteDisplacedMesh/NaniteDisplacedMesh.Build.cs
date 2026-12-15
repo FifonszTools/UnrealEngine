@@ -35,6 +35,7 @@ namespace UnrealBuildTool.Rules
 						"AssetTools",
 						"DerivedDataCache",
 						"ImageCore",
+						"MeshBuild", // FStaticMeshLODSettings (NaniteDisplacedMesh.cpp)
 						"MeshBuilder",
 						"MeshBuilderCommon",
 						"MeshDescription",

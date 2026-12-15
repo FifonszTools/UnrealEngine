@@ -46,7 +46,6 @@
 
 #include <atomic>
 #include "StaticMeshVertexBuffers.h"
-#include "StaticMeshLODGroup.h"
 #include "StaticMeshLODResources.h"
 #include "StaticMeshRenderData.h"
 #include "StaticMeshSection.h"

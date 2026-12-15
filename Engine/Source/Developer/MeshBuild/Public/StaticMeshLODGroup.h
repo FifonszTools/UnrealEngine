@@ -11,6 +11,7 @@
 #include "Misc/CoreMiscDefines.h"
 #include "MeshReductionSettings.h"
 #include "StaticMeshMaxLODs.h"
+#include "Containers/ArrayView.h"
 #include "Containers/CompactSet.h"
 #include "Containers/CompactSetBase.h"
 #include "Containers/ContainerAllocationPolicies.h"
@@ -24,7 +25,10 @@
 #include "UObject/NameTypes.h"
 #include "UObject/UnrealNames.h"
 
+#define UE_API MESHBUILD_API
+
 class ITargetPlatform;
+class ITargetPlatformSettings;
 
 /**
  * The LOD settings to use for a group of static meshes.
@@ -86,7 +90,7 @@ public:
 	}
 
 	/** Applies global settings tweaks for the specified LOD. */
-	ENGINE_API FMeshReductionSettings GetSettings(const FMeshReductionSettings& InSettings, int32 LODIndex) const;
+	UE_API FMeshReductionSettings GetSettings(const FMeshReductionSettings& InSettings, int32 LODIndex) const;
 
 private:
 	/** FStaticMeshLODSettings initializes group entries. */
@@ -120,12 +124,12 @@ class FStaticMeshLODSettings
 {
 public:
 
-	/**
-	 * Initializes LOD settings by reading them from the passed in config file section.
-	 * @param IniFile Preloaded ini file object to load from
-	 */
-	ENGINE_API void Initialize(const ITargetPlatform* TargetPlatform);
-	ENGINE_API void Initialize(const class ITargetPlatformSettings* TargetPlatform);
+	/** Initializes LOD settings from the [StaticMeshLODSettings] section of the platform's engine config. */
+	UE_API void Initialize(const ITargetPlatform* TargetPlatform);
+	UE_API void Initialize(const ITargetPlatformSettings* TargetPlatform);
+
+	/** Initializes LOD settings from [StaticMeshLODSettings] entries, each a group name and its settings string, in config order. */
+	UE_API void Initialize(TConstArrayView<TPair<FName, FString>> SectionEntries);
 
 	/** Retrieve the settings for the specified LOD group. */
 	const FStaticMeshLODGroup& GetLODGroup(FName LODGroup) const
@@ -146,10 +150,10 @@ public:
 	}
 
 	/** Retrieve the names of all defined LOD groups. */
-	void GetLODGroupNames(TArray<FName>& OutNames) const;
+	UE_API void GetLODGroupNames(TArray<FName>& OutNames) const;
 
 	/** Retrieves the localized display names of all LOD groups. */
-	void GetLODGroupDisplayNames(TArray<FText>& OutDisplayNames) const;
+	UE_API void GetLODGroupDisplayNames(TArray<FText>& OutDisplayNames) const;
 
 private:
 	/** Reads an entry from the INI to initialize settings for an LOD group. */
@@ -159,3 +163,5 @@ private:
 	/** For fast index lookup. Must not change after initialization */
 	TMap<FName, int32> GroupName2Index;
 };
+
+#undef UE_API

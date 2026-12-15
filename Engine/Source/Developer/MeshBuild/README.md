@@ -24,6 +24,9 @@ skinned meshes later: the skeletal mesh builder moves here the same way as the s
   static and skeletal mesh builds use, after the fallback target is resolved and assembly parts inherit their parent's.
   Tests/NaniteHelperTests.cpp pins the inherited settings. `CorrectFallbackSettings` needs the r.Nanite.Builder.*
   console variables, which NaniteBuilder registers when it loads.
+- `FStaticMeshLODSettings` and `FStaticMeshLODGroup` (StaticMeshLODGroup.h): the per-group LOD defaults each target
+  platform reads from [StaticMeshLODSettings] in its engine config. Tests/StaticMeshLODGroupTests.cpp pins how entries
+  are read; Editor.Meshes.StaticMesh.LODGroupSettings reads them from a platform's config.
 
 ## Not here yet
 The derived data key and the render data cache still take UStaticMesh and FStaticMeshRenderData, which are in Engine.
@@ -31,6 +34,8 @@ They move here after those types move to RenderAssets. The static and skeletal m
 IMeshReduction::ReduceSkeletalMesh still takes a USkeletalMesh and an ITargetPlatform, which it only forward-declares.
 
 ## Dependencies
-Core and MeshDescription (public); CoreUObject, RenderAssets, StaticMeshDescription, nvTriStrip and ForsythTriOptimizer
-(private). It doesn't depend on Engine or MeshBuilder. Engine depends on it where editor-only data is built; MeshBuilder
-depends on it publicly, so game targets that reach MeshBuilder's include path see its headers too.
+Core, MeshDescription and RenderAssets (public); CoreUObject, StaticMeshDescription, TargetPlatform, nvTriStrip and
+ForsythTriOptimizer (private). It doesn't depend on Engine or MeshBuilder. Engine depends on it where editor-only data
+is built; MeshBuilder depends on it publicly, so game targets that reach MeshBuilder's include path see its headers too.
+The target platform settings and controls modules that hold an FStaticMeshLODSettings depend on it where they compile
+against Engine.

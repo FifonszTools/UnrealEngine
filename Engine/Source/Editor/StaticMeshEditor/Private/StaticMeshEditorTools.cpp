@@ -26,6 +26,7 @@
 #include "MeshUtilities.h"
 #include "StaticMeshResources.h"
 #include "StaticMeshEditor.h"
+#include "StaticMeshLODGroup.h"
 #include "PropertyCustomizationHelpers.h"
 #include "MaterialList.h"
 #include "PhysicsEngine/BodySetup.h"

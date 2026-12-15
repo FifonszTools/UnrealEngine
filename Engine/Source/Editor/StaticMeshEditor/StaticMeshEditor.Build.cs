@@ -41,6 +41,7 @@ public class StaticMeshEditor : ModuleRules
 				"TargetPlatform",
 				"RawMesh",
                 "PropertyEditor",
+				"MeshBuild", // FStaticMeshLODSettings (StaticMeshEditorTools.cpp)
 				"MeshUtilities",
 				"NaniteUtilities",
                 "Json",
