@@ -18,7 +18,12 @@ class UMassEnvQueryProcessorBase : public UMassProcessor
 
 protected:
 	UE_API virtual void InitializeInternal(UObject& Owner, const TSharedRef<FMassEntityManager>& EntityManager) override;
-	
+	// Request consumers drain UMassEQSSubsystem in Execute even when no archetypes match their queries.
+	virtual bool ShouldAllowQueryBasedPruning(const bool bRuntimeMode = true) const override
+	{
+		return false;
+	}
+
 	TSubclassOf<UEnvQueryNode> CorrespondingRequestClass;
 	int32 CachedRequestQueryIndex = -1;
 };

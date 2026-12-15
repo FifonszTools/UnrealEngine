@@ -15,11 +15,11 @@ EQS runs synchronously on the game thread and cannot address Mass entity data. T
 - The handshake lives in `IMassEQSRequestInterface::FMassEQSRequestHandler::SendOrReceiveRequest`, called on each query-update tick: the first call pushes the request, later calls try to acquire results or cancel after `MaxRequestTime` (default 5s). EQS sees the node as still-running via `IsCurrentlyRunningAsync` until results land; the handler's destructor cancels any in-flight request.
 - Async requests are inert in a non-PIE editor world (`SendOrReceiveRequest` warns and no-ops under `WITH_EDITOR`); these nodes only do work while the game is simulating.
 - `UEnvQueryItemType_MassEntityHandle` carries a transform cached at generation time so it satisfies `UEnvQueryItemType_VectorBase`; downstream tests/scoring see that snapshot, not the entity's live position. Use `UMassEQSBlueprintLibrary::GetCurrentEntityPosition` when the live value is needed.
-- A test processor that filters items must set `ShouldAllowQueryBasedPruning` to false (as the tag-filter test does), or Mass may prune entities the EQS test still needs.
+- `UMassEnvQueryProcessorBase` overrides `ShouldAllowQueryBasedPruning` to false so every request-consuming processor stays scheduled and drains `UMassEQSSubsystem` even when zero archetypes match its queries.
 
 ## Testing
 
-No automation tests. Do not mistake the `Public/Tests/` and `Private/Tests/` folders for test code: they hold EQS *test nodes* (`UMassEnvQueryTest*`), a runtime gameplay feature, not a harness. Behavior is validated only by authoring EQS assets that use these nodes against a running (PIE/game) Mass simulation.
+Automation tests live in `Private/MassEQSScriptAccessTest.cpp` (`System.AI.Mass.EQS.ScriptAccess`) and `MassGameplayTestSuite/Private/MassEQSISMExclusionTests.cpp` (`System.AI.Mass.EQS.Generator.*`). Do not mistake the `Public/Tests/` and `Private/Tests/` folders for test code: they hold EQS *test nodes* (`UMassEnvQueryTest*`), a runtime gameplay feature, not a harness.
 
 ## Dependencies
 
