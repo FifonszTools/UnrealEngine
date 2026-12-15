@@ -614,8 +614,8 @@ FString URewindDebuggerToolset::ListObjects(const FString& ClassName)
 		Entry->SetNumberField(TEXT("ObjectId"), static_cast<double>(Info.GetUObjectId()));
 		Entry->SetStringField(TEXT("Name"), FString(Info.Name));
 		Entry->SetStringField(TEXT("ClassName"), ObjectClassName);
-		Entry->SetNumberField(TEXT("LifetimeStart"), Lifetime.HasLowerBound() ? Lifetime.GetLowerBoundValue() : 0.0);
-		Entry->SetNumberField(TEXT("LifetimeEnd"), Lifetime.HasUpperBound() ? Lifetime.GetUpperBoundValue() : 0.0);
+		Entry->SetNumberField(TEXT("LifetimeStart"), Lifetime.HasLowerBound() && FMath::IsFinite(Lifetime.GetLowerBoundValue()) ? Lifetime.GetLowerBoundValue() : 0.0);
+		Entry->SetNumberField(TEXT("LifetimeEnd"), Lifetime.HasUpperBound() && FMath::IsFinite(Lifetime.GetUpperBoundValue()) ? Lifetime.GetUpperBoundValue() : 0.0);
 
 		ObjectArray.Add(MakeShared<FJsonValueObject>(Entry));
 	});
