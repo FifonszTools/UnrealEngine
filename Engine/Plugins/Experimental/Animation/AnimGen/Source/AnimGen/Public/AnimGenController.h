@@ -435,22 +435,6 @@ public:
 	int32 BatchSize = 512;
 
 	/**
-	 * The scale of noise to apply to the pose encoding at the start of training. The pose noise scale is linearly interpolated from this value
-	 * down to MinPoseNoiseScale over the course of training. Larger values may allow the character to transition better between motions at the
-	 * expense of making the result more noisy with less motion fidelity.
-	 */
-	UPROPERTY(EditAnywhere, Category = "Training", meta = (ClampMin = "0.0", UIMin = "0.0", UIMax = "1.0"))
-	float MaxPoseNoiseScale = 0.25f;
-
-	/**
-	 * The scale of noise to apply to the pose encoding at the end of training. The pose noise scale is linearly interpolated from
-	 * MaxPoseNoiseScale down to this value over the course of training. Larger values may allow the character to transition better between
-	 * motions at the expense of making the result more noisy with less motion fidelity.
-	 */
-	UPROPERTY(EditAnywhere, Category = "Training", meta = (ClampMin = "0.0", UIMin = "0.0", UIMax = "1.0"))
-	float MinPoseNoiseScale = 0.1f;
-
-	/**
 	 * Rate at which to sample random previous poses during the flow-matching phase of training. Setting this to a value larger than zero can greatly help the character 
 	 * transition between motions when the control input changes. However this can also cause the character to randomly transition at undesiable
 	 * times too so you may want to set this to zero this if you prefer more strict pose continuity such for an idle controller.
