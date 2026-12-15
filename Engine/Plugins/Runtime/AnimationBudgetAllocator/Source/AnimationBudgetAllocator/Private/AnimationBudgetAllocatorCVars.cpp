@@ -52,6 +52,15 @@ static FAutoConsoleVariableRef CVarAnimBudget_EmergencyReduceWorkDisabled(
 	TEXT("Controls whether the emergency reduce work option is disabled."),
 	ECVF_Scalability);
 
+bool GAnimationBudgetCostAware = false;
+
+static FAutoConsoleVariableRef CVarAnimBudget_CostAware(
+	TEXT("a.Budget.CostAware"),
+	GAnimationBudgetCostAware,
+	TEXT("If enabled, tick rates are fitted to a.Budget.BudgetMs using each component's measured cost.\n")
+	TEXT("If disabled, they are fitted using the average cost of all components."),
+	ECVF_Scalability);
+
 #if ENABLE_DRAW_DEBUG
 
 int32 GAnimationBudgetDebugEnabled = 0;

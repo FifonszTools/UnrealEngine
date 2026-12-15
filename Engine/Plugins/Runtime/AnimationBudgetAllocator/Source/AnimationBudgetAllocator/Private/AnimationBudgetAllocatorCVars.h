@@ -19,6 +19,9 @@ extern int32 GAnimationBudgetForceTickWhenComponentExitsOffScreen;
 /* Controls whether the emergency reduce work option is disabled. */
 extern int32 GAnimationBudgetEmergencyReduceWorkDisabled;
 
+/* Assign tick rates from each component's measured cost. */
+extern bool GAnimationBudgetCostAware;
+
 #if ENABLE_DRAW_DEBUG
 
 /** Debug rendering flag */

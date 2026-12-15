@@ -25,6 +25,7 @@ DECLARE_DWORD_COUNTER_STAT(TEXT("Interpolated"), STAT_AnimationBudgetAllocator_I
 DECLARE_FLOAT_COUNTER_STAT(TEXT("SmoothedBudgetPressure"), STAT_AnimationBudgetAllocator_SmoothedBudgetPressure, STATGROUP_AnimationBudgetAllocator);
 
 CSV_DEFINE_CATEGORY(AnimationBudget, true);
+CSV_DEFINE_CATEGORY(AnimationBudgetVerbose, false);
 
 bool FAnimationBudgetAllocator::bCachedEnabled = false;
 
@@ -199,6 +200,14 @@ void FAnimationBudgetAllocator::QueueSortedComponentIndices(float InDeltaSeconds
 			NumComponentsToNotThrottle++;
 		}
 
+		if (InComponentData.bQueuedLastFrame)
+		{
+			constexpr float CostSmoothing = 0.1f;
+			const float SampleMs = InComponentData.GameThreadLastTickTimeMs + InComponentData.GameThreadLastCompletionTimeMs;
+			float& CostMs = InComponentData.bFullUpdateLastFrame ? InComponentData.FullUpdateCostMs : InComponentData.InterpolatedCostMs;
+			CostMs = CostMs < 0.0f ? SampleMs : FMath::Lerp(CostMs, SampleMs, CostSmoothing);
+		}
+
 		// Accumulate average tick time
 		TotalEstimatedTickTimeMs += InComponentData.GameThreadLastTickTimeMs + InComponentData.GameThreadLastCompletionTimeMs;
 		NumWorkUnitsForAverage += 1.0f;
@@ -234,6 +243,7 @@ void FAnimationBudgetAllocator::QueueSortedComponentIndices(float InDeltaSeconds
 	{
 		InComponentData.SkippedTicks = 0;
 		InComponentData.AccumulatedDeltaTime = 0.0f;
+		InComponentData.bQueuedLastFrame = false;
 
 		// Re-distribute frame offsets for components that wont be ticked, to try to 'level' the distribution
 		InComponentData.FrameOffset = CurrentFrameOffset++;
@@ -481,6 +491,8 @@ int32 FAnimationBudgetAllocator::CalculateWorkDistributionAndQueue(float InDelta
 			InComponentData.AccumulatedDeltaTime = bTickThisFrame ? 0.0f : InComponentData.AccumulatedDeltaTime;
 
 			TickEnableHelper(InComponentData.Component, true);
+			InComponentData.bQueuedLastFrame = true;
+			InComponentData.bFullUpdateLastFrame = bTickThisFrame;
 
 			// Only switch to desired tick rate when we actually tick (throttled)
 			if(bTickThisFrame && InComponentData.StateChangeThrottle < 0)
@@ -498,6 +510,7 @@ int32 FAnimationBudgetAllocator::CalculateWorkDistributionAndQueue(float InDelta
 			InComponentData.Component->EnableExternalUpdate(false);
 
 			TickEnableHelper(InComponentData.Component, false);
+			InComponentData.bQueuedLastFrame = false;
 		}
 	};
 
@@ -608,43 +621,50 @@ int32 FAnimationBudgetAllocator::CalculateWorkDistributionAndQueue(float InDelta
 			const float MaxThrottleRate = FMath::Min(FMath::CeilToFloat(FMath::Max(1.0f, RemainingWorkUnitsToRun / ThrottleRateDenominator) * 2.0f), (float)Parameters.MaxTickRate);
 			const float ThrottleDenominator = RemainingWorkUnitsToRun > 0.0f ? RemainingWorkUnitsToRun : 1.0f;
 
-			// Bucket 1: always ticked
-			for (SortedComponentIndex = 0; SortedComponentIndex < FullIndexEnd; ++SortedComponentIndex)
+			if (GAnimationBudgetCostAware)
 			{
-				FAnimBudgetAllocatorComponentData& ComponentData = AllComponentData[AllSortedComponentData[SortedComponentIndex]];
-
-				// not skipping frames here as we can either match demand or these components need a full update
-				ComponentData.TickRate = 1;
-				ComponentData.DesiredTickRate = 1;
-				ComponentData.bInterpolate = false;
+				AssignCostAwareTickRates(AvailableBudget);
 			}
-
-			// Bucket 2: interpolated
-			int32 NumInterpolated = 0;
-			for (SortedComponentIndex = FullIndexEnd; SortedComponentIndex < InterpolationIndexEnd; ++SortedComponentIndex)
+			else
 			{
-				FAnimBudgetAllocatorComponentData& ComponentData = AllComponentData[AllSortedComponentData[SortedComponentIndex]];
+				// Bucket 1: always ticked
+				for (SortedComponentIndex = 0; SortedComponentIndex < FullIndexEnd; ++SortedComponentIndex)
+				{
+					FAnimBudgetAllocatorComponentData& ComponentData = AllComponentData[AllSortedComponentData[SortedComponentIndex]];
 
-				const float Alpha = (((float)SortedComponentIndex - FullIndexEnd) / WorkUnitsToInterpolate);
-				ComponentData.DesiredTickRate = FMath::Min((int32)FMath::FloorToFloat(FMath::Lerp(2.0f, MaxInterpolationRate, Alpha) + 0.5f), 255);
-				ComponentData.bInterpolate = true;
-				NumInterpolated++;
+					// not skipping frames here as we can either match demand or these components need a full update
+					ComponentData.TickRate = 1;
+					ComponentData.DesiredTickRate = 1;
+					ComponentData.bInterpolate = false;
+				}
+
+				// Bucket 2: interpolated
+				int32 NumInterpolated = 0;
+				for (SortedComponentIndex = FullIndexEnd; SortedComponentIndex < InterpolationIndexEnd; ++SortedComponentIndex)
+				{
+					FAnimBudgetAllocatorComponentData& ComponentData = AllComponentData[AllSortedComponentData[SortedComponentIndex]];
+
+					const float Alpha = (((float)SortedComponentIndex - FullIndexEnd) / WorkUnitsToInterpolate);
+					ComponentData.DesiredTickRate = FMath::Min((int32)FMath::FloorToFloat(FMath::Lerp(2.0f, MaxInterpolationRate, Alpha) + 0.5f), 255);
+					ComponentData.bInterpolate = true;
+					NumInterpolated++;
+				}
+
+				// Bucket 3: Rate limited
+				int32 NumThrottled = 0;
+				for (SortedComponentIndex = InterpolationIndexEnd; SortedComponentIndex < TotalIdealWorkUnits; ++SortedComponentIndex)
+				{
+					FAnimBudgetAllocatorComponentData& ComponentData = AllComponentData[AllSortedComponentData[SortedComponentIndex]];
+
+					const float Alpha = (((float)SortedComponentIndex - InterpolationIndexEnd) / ThrottleDenominator);
+					ComponentData.DesiredTickRate = FMath::Min((int32)FMath::FloorToFloat(FMath::Lerp(2.0f, MaxThrottleRate, Alpha) + 0.5f), 255);
+					ComponentData.bInterpolate = false;
+					NumThrottled++;
+				}
+
+				BUDGET_CSV_STAT(AnimationBudget, NumInterpolated, NumInterpolated, ECsvCustomStatOp::Set);
+				BUDGET_CSV_STAT(AnimationBudget, NumThrottled, RemainingWorkUnitsToRun, ECsvCustomStatOp::Set);
 			}
-
-			// Bucket 3: Rate limited
-			int32 NumThrottled = 0;
-			for (SortedComponentIndex = InterpolationIndexEnd; SortedComponentIndex < TotalIdealWorkUnits; ++SortedComponentIndex)
-			{
-				FAnimBudgetAllocatorComponentData& ComponentData = AllComponentData[AllSortedComponentData[SortedComponentIndex]];
-
-				const float Alpha = (((float)SortedComponentIndex - InterpolationIndexEnd) / ThrottleDenominator);
-				ComponentData.DesiredTickRate = FMath::Min((int32)FMath::FloorToFloat(FMath::Lerp(2.0f, MaxThrottleRate, Alpha) + 0.5f), 255);
-				ComponentData.bInterpolate = false;
-				NumThrottled++;
-			}
-
-			BUDGET_CSV_STAT(AnimationBudget, NumInterpolated, NumInterpolated, ECsvCustomStatOp::Set);
-			BUDGET_CSV_STAT(AnimationBudget, NumThrottled, RemainingWorkUnitsToRun, ECsvCustomStatOp::Set);
 
 			const float BudgetPressure = (float)TotalIdealWorkUnits / WorkUnitBudget;
 			SmoothedBudgetPressure = FMath::FInterpTo(SmoothedBudgetPressure, BudgetPressure, InDeltaSeconds, Parameters.BudgetPressureSmoothingSpeed);
@@ -793,6 +813,116 @@ int32 FAnimationBudgetAllocator::CalculateWorkDistributionAndQueue(float InDelta
 	}
 
 	return NumTicked;
+}
+
+void FAnimationBudgetAllocator::AssignCostAwareTickRates(float InBudgetMs)
+{
+	// Note: an unsampled interpolation cost must stay below the full cost, or interpolation is never picked and so never sampled.
+	constexpr float DefaultInterpolatedCostFraction = 0.3f;
+
+	const int32 NumComponents = AllComponentData.Num();
+	CostAwareGroupLeaders.Init(INDEX_NONE, NumComponents);
+	CostAwareGroups.Reset();
+	CostAwareGroups.SetNum(NumComponents);
+	for (int32 Handle : AllSortedComponentData)
+	{
+		CostAwareGroupLeaders[Handle] = Handle;
+	}
+
+	// Dependents tick in step with their root prerequisite, so cost is summed and the rate decided per root.
+	for (int32 Handle : AllSortedComponentData)
+	{
+		const FAnimBudgetAllocatorComponentData& ComponentData = AllComponentData[Handle];
+		const int32 RootHandle = ComponentData.RootPrerequisite != nullptr ? ComponentData.RootPrerequisite->GetAnimationBudgetHandle() : INDEX_NONE;
+		const int32 Leader = (RootHandle != INDEX_NONE && CostAwareGroupLeaders[RootHandle] == RootHandle) ? RootHandle : Handle;
+		CostAwareGroupLeaders[Handle] = Leader;
+
+		const float FullMs = ComponentData.FullUpdateCostMs >= 0.0f ? ComponentData.FullUpdateCostMs : Parameters.InitialEstimatedWorkUnitTimeMs;
+		FCostAwareGroup& Group = CostAwareGroups[Leader];
+		Group.FullMs += FullMs;
+		Group.InterpolatedMs += ComponentData.InterpolatedCostMs >= 0.0f ? ComponentData.InterpolatedCostMs : FullMs * DefaultInterpolatedCostFraction;
+		Group.bAlwaysTick |= ComponentData.bAlwaysTick;
+		Group.bNeverThrottle |= ComponentData.bNeverThrottle;
+	}
+
+	const int32 MaxRate = FMath::Clamp(Parameters.MaxTickRate, 1, 255);
+	const int32 MaxInterpolationRate = FMath::Clamp(Parameters.InterpolationMaxRate, 1, MaxRate);
+
+	// Reserve every group's slowest-rate cost up front, so earlier groups can't starve later ones.
+	float ReservedMs = 0.0f;
+	for (int32 Handle : AllSortedComponentData)
+	{
+		if (CostAwareGroupLeaders[Handle] == Handle)
+		{
+			ReservedMs += CostAwareGroups[Handle].FullMs / MaxRate;
+		}
+	}
+
+	float SpentMs = 0.0f;
+	int32 NumGroups = 0;
+	int32 FastestReducedRate = 0;
+	int32 SlowestReducedRate = 0;
+
+	// In significance order, each group takes the fastest rate that fits: full, then interpolated, then throttled.
+	for (int32 Handle : AllSortedComponentData)
+	{
+		FCostAwareGroup& Group = CostAwareGroups[CostAwareGroupLeaders[Handle]];
+		if (Group.TickRate != 0)
+		{
+			continue;
+		}
+
+		ReservedMs -= Group.FullMs / MaxRate;
+		const float AvailableMs = InBudgetMs - SpentMs - ReservedMs;
+
+		int32 Rate = 1;
+		float CostMs = Group.FullMs;
+		if (!Group.bAlwaysTick && CostMs > AvailableMs)
+		{
+			// Solves (Full + Interpolated * (Rate - 1)) / Rate <= Available for the lowest rate.
+			const int32 InterpolationRate = AvailableMs > Group.InterpolatedMs
+				? FMath::Max(FMath::CeilToInt32((Group.FullMs - Group.InterpolatedMs) / (AvailableMs - Group.InterpolatedMs)), 2)
+				: MAX_int32;
+			// Note: never-throttle groups may interpolate up to the max tick rate, and are only throttled if even that doesn't fit.
+			Group.bInterpolate = InterpolationRate <= (Group.bNeverThrottle ? MaxRate : MaxInterpolationRate);
+			if (Group.bInterpolate)
+			{
+				Rate = InterpolationRate;
+				CostMs = (Group.FullMs + Group.InterpolatedMs * (Rate - 1)) / Rate;
+			}
+			else
+			{
+				const int32 ThrottleRate = AvailableMs > 0.0f ? FMath::CeilToInt32(Group.FullMs / AvailableMs) : MaxRate;
+				Rate = FMath::Min(FMath::Max(ThrottleRate, 2), MaxRate);
+				CostMs = Group.FullMs / Rate;
+			}
+
+			FastestReducedRate = FastestReducedRate == 0 ? Rate : FMath::Min(FastestReducedRate, Rate);
+			SlowestReducedRate = FMath::Max(SlowestReducedRate, Rate);
+		}
+
+		Group.TickRate = (uint8)Rate;
+		SpentMs += CostMs;
+		++NumGroups;
+	}
+
+	for (int32 Handle : AllSortedComponentData)
+	{
+		const FCostAwareGroup& Group = CostAwareGroups[CostAwareGroupLeaders[Handle]];
+		FAnimBudgetAllocatorComponentData& ComponentData = AllComponentData[Handle];
+		ComponentData.DesiredTickRate = Group.TickRate;
+		ComponentData.bInterpolate = Group.bInterpolate;
+		if (Group.TickRate == 1)
+		{
+			// Full updates take effect immediately rather than waiting for the next throttled tick.
+			ComponentData.TickRate = 1;
+		}
+	}
+
+	CSV_CUSTOM_STAT(AnimationBudgetVerbose, CostAwareEstimatedMs, SpentMs, ECsvCustomStatOp::Set);
+	CSV_CUSTOM_STAT(AnimationBudgetVerbose, CostAwareNumGroups, NumGroups, ECsvCustomStatOp::Set);
+	CSV_CUSTOM_STAT(AnimationBudgetVerbose, CostAwareFastestReducedRate, FastestReducedRate, ECsvCustomStatOp::Set);
+	CSV_CUSTOM_STAT(AnimationBudgetVerbose, CostAwareSlowestReducedRate, SlowestReducedRate, ECsvCustomStatOp::Set);
 }
 
 void FAnimationBudgetAllocator::OnWorldPreActorTick(UWorld* InWorld, ELevelTick InLevelTick, float InDeltaSeconds)

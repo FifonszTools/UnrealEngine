@@ -141,6 +141,13 @@ public:
 
 	/** Whether we are allowing interpolation on this component (i.e. we dont just reduce tick rate). This is intended to allow higher-quality animation. */
 	uint8 bNeverThrottle : 1;
+
+	/** Smoothed cost of a full update and of an interpolated tick, for a.Budget.CostAware.*/
+	float FullUpdateCostMs = -1.0f;
+	float InterpolatedCostMs = -1.0f;
+
+	bool bQueuedLastFrame = false;
+	bool bFullUpdateLastFrame = false;
 };
 
 class FAnimationBudgetAllocator : public IAnimationBudgetAllocator, public FGCObject
@@ -204,6 +211,24 @@ protected:
 	 * determines appropriate tick rates to suit the requested time budget.
 	 */
 	UE_API int32 CalculateWorkDistributionAndQueue(float InDeltaSeconds, float& OutAverageTickRate);
+
+	/** Overrides the bucketed tick rates using each component's measured cost (a.Budget.CostAware). */
+	UE_API void AssignCostAwareTickRates(float InBudgetMs);
+
+	/** A root prerequisite and its dependents, which tick in step. */
+	struct FCostAwareGroup
+	{
+		float FullMs = 0.0f;
+		float InterpolatedMs = 0.0f;
+		uint8 TickRate = 0;
+		bool bInterpolate = false;
+		bool bAlwaysTick = false;
+		bool bNeverThrottle = false;
+	};
+
+	/** Per-frame scratch for AssignCostAwareTickRates, indexed by component handle. Groups are only valid at their leader's handle. */
+	TArray<int32> CostAwareGroupLeaders;
+	TArray<FCostAwareGroup> CostAwareGroups;
 
 	/** Helper function for keeping handle indices in sync */
 	UE_API void RemoveHelper(int32 Index, USkeletalMeshComponentBudgeted* InExpectedComponent);
