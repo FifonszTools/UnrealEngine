@@ -3733,6 +3733,16 @@ TValueOrError<FInstallBundleRequestInfo, EInstallBundleResult> FDefaultInstallBu
 
 		LOG_INSTALL_BUNDLE_MAN_OVERRIDE(LogVerbosityOverride, Display, "Requesting Bundle %ls", *BundleInfo->BundleNameString);
 
+		// Strip BandwidthThrottledDownload when a non-throttled caller coalesces onto an active request so
+		// unthrottled/mount work is not held behind an earlier throttled download's gameplay deferral.
+		if (ActiveQueuedRequest &&
+			EnumHasAnyFlags(ActiveQueuedRequest->Flags, EInstallBundleRequestFlags::BandwidthThrottledDownload) &&
+			!EnumHasAnyFlags(Flags, EInstallBundleRequestFlags::BandwidthThrottledDownload))
+		{
+			ActiveQueuedRequest->Flags &= ~EInstallBundleRequestFlags::BandwidthThrottledDownload;
+			UpdateContentRequestFlags(MakeArrayView(&BundleName, 1), EInstallBundleRequestFlags::None, EInstallBundleRequestFlags::BandwidthThrottledDownload);
+		}
+
 		// If there is an active Request with SkipMount and This request doesn't have skip mount
 		if (ActiveQueuedRequest &&
 			EnumHasAnyFlags(ActiveQueuedRequest->Flags, EInstallBundleRequestFlags::SkipMount) &&
@@ -4758,6 +4768,25 @@ EInstallBundleRequestFlags FDefaultInstallBundleManager::GetModifyableContentReq
 
 void FDefaultInstallBundleManager::UpdateContentRequestFlags(TArrayView<const FName> BundleNames, EInstallBundleRequestFlags AddFlags, EInstallBundleRequestFlags RemoveFlags)
 {
+	const EInstallBundleRequestFlags ModifyableFlags = GetModifyableContentRequestFlags();
+	const EInstallBundleRequestFlags EffectiveAdd = AddFlags & ModifyableFlags;
+	const EInstallBundleRequestFlags EffectiveRemove = RemoveFlags & ModifyableFlags;
+	if (EffectiveAdd != EInstallBundleRequestFlags::None || EffectiveRemove != EInstallBundleRequestFlags::None)
+	{
+		// Keep active FContentRequest::Flags in sync for requests not yet dispatched to bundle sources.
+		for (const FName& BundleName : BundleNames)
+		{
+			IterateContentRequestsForBundle(BundleName, [EffectiveAdd, EffectiveRemove](const FContentRequestRef& Request)
+			{
+				if (!Request->bIsCanceled)
+				{
+					Request->Flags = (Request->Flags | EffectiveAdd) & ~EffectiveRemove;
+				}
+				return true;
+			});
+		}
+	}
+
 	for (const TPair<FInstallBundleSourceType, TSharedPtr<IInstallBundleSource>>& Pair : BundleSources)
 	{
 		EInstallBundleRequestFlags AllowedFlags = Pair.Value->GetModifyableContentRequestFlags();

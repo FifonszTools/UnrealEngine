@@ -40,6 +40,7 @@ public:
 	
 	BACKGROUNDHTTP_API virtual int GetMaxActiveDownloads() const override;
 	BACKGROUNDHTTP_API virtual void SetMaxActiveDownloads(int MaxActiveDownloads) override;
+	BACKGROUNDHTTP_API virtual bool HasDownloadRequests() const override;
 
 	
 	BACKGROUNDHTTP_API virtual FString GetTempFileLocationForURL(const FString& URL, const FString& RequestID) override;
@@ -92,8 +93,9 @@ protected:
 	TArray<FBackgroundHttpRequestPtr> ActiveRequests;
 	mutable FRWLock ActiveRequestLock;
 
-	/** Count of how many requests we have active **/
-	volatile int NumCurrentlyActiveRequests;
+	/** Count of how many requests are active **/
+	TAtomic<int> NumTotalRequests;
+	TAtomic<int> NumCurrentlyActiveRequests;
 	TAtomic<int> MaxActiveDownloads;
 	
 private:

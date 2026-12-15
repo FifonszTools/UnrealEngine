@@ -377,55 +377,53 @@ void FAndroidPlatformBackgroundHttpManager::ActivatePendingRequests()
 			//Build a list of requests we need to translate to JSON and send down to Java for our UEDownloadWorker to process
 			TArray<FAndroidBackgroundHttpRequestPtr> RequestsToSendToJavaLayer;
 			{
+				// Hold both locks in the canonical order (ActiveRequestLock then PendingRequestLock) so
+				// HasDownloadRequests() cannot observe both lists empty mid-transfer.
+				FRWScopeLock ActiveScopeLock(ActiveRequestLock, SLT_Write);
+				FRWScopeLock PendingScopeLock(PendingRequestLock, SLT_Write);
+
 				//All PendingStartRequests should be in the list
+				for (FBackgroundHttpRequestPtr& Request : PendingStartRequests)
 				{
-					FRWScopeLock ScopeLock(PendingRequestLock, SLT_Write);
-					for (FBackgroundHttpRequestPtr& Request : PendingStartRequests)
+					FAndroidBackgroundHttpRequestPtr AndroidRequest = StaticCastSharedPtr<FAndroidPlatformBackgroundHttpRequest>(Request);
+					if (ensureAlwaysMsgf(AndroidRequest.IsValid(), TEXT("Unexpected illegal non-Android request in PendingStartRequests!")))
 					{
-						FAndroidBackgroundHttpRequestPtr AndroidRequest = StaticCastSharedPtr<FAndroidPlatformBackgroundHttpRequest>(Request);
-						if (ensureAlwaysMsgf(AndroidRequest.IsValid(), TEXT("Unexpected illegal non-Android request in PendingStartRequests!")))
-						{
-							RequestsToSendToJavaLayer.Add(AndroidRequest);
-						}
+						RequestsToSendToJavaLayer.Add(AndroidRequest);
 					}
-
-					//Now clear all PendingStartRequests now that they will be processed
-					PendingStartRequests.Empty();
-
-					UE_LOGF(LogBackgroundHttpManager, Display, "Adding %d PendingStartRequests to RequestsToSendToJavaLayer", RequestsToSendToJavaLayer.Num());
 				}
-				
+
+				//Now clear all PendingStartRequests now that they will be processed
+				PendingStartRequests.Empty();
+
+				UE_LOGF(LogBackgroundHttpManager, Display, "Adding %d PendingStartRequests to RequestsToSendToJavaLayer", RequestsToSendToJavaLayer.Num());
 
 				//Now go through and re-add any existing ActiveRequests to our list
 				//This is needed so they are in the new UEDownloadWorker's requests and still get completed
+				UE_LOGF(LogBackgroundHttpManager, Display, "Adding %d currently ActiveRequests back to RequestsToSendToJavaLayer", ActiveRequests.Num());
+
+				for (const FBackgroundHttpRequestPtr& Request : ActiveRequests)
 				{
-					FRWScopeLock ScopeLock(ActiveRequestLock, SLT_Write);
-					
-					UE_LOGF(LogBackgroundHttpManager, Display, "Adding %d currently ActiveRequests back to RequestsToSendToJavaLayer", ActiveRequests.Num());
-
-					for (const FBackgroundHttpRequestPtr& Request : ActiveRequests)
+					FAndroidBackgroundHttpRequestPtr AndroidRequest = StaticCastSharedPtr<FAndroidPlatformBackgroundHttpRequest>(Request);
+					if (ensureAlwaysMsgf(AndroidRequest.IsValid(), TEXT("Unexpected illegal non-Android request in ActiveRequests!")))
 					{
-						FAndroidBackgroundHttpRequestPtr AndroidRequest = StaticCastSharedPtr<FAndroidPlatformBackgroundHttpRequest>(Request);
-						if (ensureAlwaysMsgf(AndroidRequest.IsValid(), TEXT("Unexpected illegal non-Android request in ActiveRequests!")))
-						{
-							RequestsToSendToJavaLayer.Add(AndroidRequest);
-						}
+						RequestsToSendToJavaLayer.Add(AndroidRequest);
 					}
-
-					//Empty active requests and rebuild it with the RequestsToSendToJavaLayer list as that will be the ActiveRequests list once we re-queue
-					{
-						ActiveRequests.Empty();
-
-						for (FAndroidBackgroundHttpRequestPtr& AndroidRequest : RequestsToSendToJavaLayer)
-						{
-							ActiveRequests.Add(AndroidRequest);
-						}
-					}
-
-					//Fix up NumCurrentlyActiveRequests
-					NumCurrentlyActiveRequests = ActiveRequests.Num();
-					UE_LOGF(LogBackgroundHttpManager, VeryVerbose, "New ActiveRequests list size: %d", NumCurrentlyActiveRequests);
 				}
+
+				//Empty active requests and rebuild it with the RequestsToSendToJavaLayer list as that will be the ActiveRequests list once we re-queue
+				ActiveRequests.Empty();
+
+				for (FAndroidBackgroundHttpRequestPtr& AndroidRequest : RequestsToSendToJavaLayer)
+				{
+					ActiveRequests.Add(AndroidRequest);
+				}
+
+				//Fix up NumCurrentlyActiveRequests and NumTotalRequests while holding both locks so
+				// lock-free HasDownloadRequests() never observes 0 mid-transfer.
+				const int NewActiveCount = ActiveRequests.Num();
+				NumCurrentlyActiveRequests.Store(NewActiveCount);
+				NumTotalRequests.Store(NewActiveCount);
+				UE_LOGF(LogBackgroundHttpManager, VeryVerbose, "New ActiveRequests list size: %d", NumCurrentlyActiveRequests.Load());
 			}
 
 			//Go through and convert these requests to a JSON blob representing a DownloadDescription and attach it to our DownloadDescription list

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "CoreTypes.h"
 #include "IBackgroundHttpRequest.h"
 
 typedef TSharedPtr<class IBackgroundHttpManager, ESPMode::ThreadSafe> FBackgroundHttpManagerPtr;
@@ -116,4 +117,46 @@ protected:
 	* @return bool - true if we found an existing request and associated with it. false otherwise.
 	*/
 	virtual bool AssociateWithAnyExistingRequest(const FBackgroundHttpRequestPtr Request) = 0;
+
+public:
+	/** Whether aggregate bandwidth limiting, including a zero budget, is supported. Defaults to unsupported. Game thread only. */
+	virtual bool SupportsDownloadBandwidthLimiting() const
+	{
+		return false;
+	}
+
+	/**
+	 * Sets the aggregate limit for existing and future downloads, in bytes/second.
+	 * Zero stops download traffic without cancelling requests; -1 removes the limit.
+	 * Called on the game thread. Returns false if the platform cannot accept the limit.
+	 */
+	virtual bool SetDownloadBandwidthLimit(int64 BytesPerSecond)
+	{
+		return false;
+	}
+
+	/**
+	 * Gets the configured aggregate download bandwidth limit in bytes/second.
+	 * Returns 0 if download traffic is suspended, > 0 for an active cap, or -1 if unlimited or unsupported.
+	 */
+	virtual int64 GetDownloadBandwidthLimit() const
+	{
+		return -1;
+	}
+
+	/**
+	 * Monotonic network bytes received by this manager in this process, including retries but excluding
+	 * cached files and bytes downloaded before this process. Platforms supporting limiting must implement this.
+	 * Called on the game thread; the implementation must safely snapshot any worker-thread counters.
+	 */
+	virtual uint64 GetTotalDownloadedBytes() const
+	{
+		return 0;
+	}
+
+	/** Includes queued requests and requests held by a zero budget, so they can receive a future allocation. Required for supported backends. */
+	virtual bool HasDownloadRequests() const
+	{
+		return false;
+	}
 };

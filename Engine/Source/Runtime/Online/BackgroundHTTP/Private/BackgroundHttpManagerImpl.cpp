@@ -29,6 +29,7 @@ FBackgroundHttpManagerImpl::FBackgroundHttpManagerImpl()
 	, PendingRequestLock()
 	, ActiveRequests()
 	, ActiveRequestLock()
+	, NumTotalRequests(0)
 	, NumCurrentlyActiveRequests(0)
 	, MaxActiveDownloads(4)
 	, FileHashHelper(MakeShared<FBackgroundHttpFileHashHelper, ESPMode::ThreadSafe>())
@@ -54,18 +55,20 @@ void FBackgroundHttpManagerImpl::Initialize(bool bClearPreExistingRequestsAtStar
 
 void FBackgroundHttpManagerImpl::Shutdown()
 {
-	//Pending Requests Clear
+	// Clear both lists under canonical lock order so NumTotalRequests resets consistently.
 	{
-		FRWScopeLock ScopeLock(PendingRequestLock, SLT_Write);
+		FRWScopeLock ActiveScopeLock(ActiveRequestLock, SLT_Write);
+		FRWScopeLock PendingScopeLock(PendingRequestLock, SLT_Write);
 		PendingStartRequests.Empty();
-	}
-
-	//Active Requests Clear
-	{
-		FRWScopeLock ScopeLock(ActiveRequestLock, SLT_Write);
 		ActiveRequests.Empty();
-		NumCurrentlyActiveRequests = 0;
+		NumCurrentlyActiveRequests.Store(0);
+		NumTotalRequests.Store(0);
 	}
+}
+
+bool FBackgroundHttpManagerImpl::HasDownloadRequests() const
+{
+	return NumTotalRequests.Load() > 0 || NumCurrentlyActiveRequests.Load() > 0;
 }
 
 void FBackgroundHttpManagerImpl::DeleteStaleTempFiles()
@@ -315,6 +318,7 @@ void FBackgroundHttpManagerImpl::AddRequest(const FBackgroundHttpRequestPtr Requ
 	{
 		FRWScopeLock ScopeLock(PendingRequestLock, SLT_Write);
 		PendingStartRequests.Add(Request);
+		++NumTotalRequests;
 
 		UE_LOGF(LogBackgroundHttpManager, Verbose, "Adding BackgroundHttpRequest to PendingStartRequests - RequestID:%ls", *Request->GetRequestID());
 	}
@@ -332,7 +336,11 @@ void FBackgroundHttpManagerImpl::RemoveRequest(const FBackgroundHttpRequestPtr R
 		//If we removed an active request, lets decrement the NumCurrentlyActiveRequests accordingly
 		if (NumRequestsRemoved != 0)
 		{
-			NumCurrentlyActiveRequests = NumCurrentlyActiveRequests - NumRequestsRemoved;
+			NumCurrentlyActiveRequests -= NumRequestsRemoved;
+			int ExpectedTotal = NumTotalRequests.Load();
+			while (ExpectedTotal > 0 && !NumTotalRequests.CompareExchange(ExpectedTotal, FMath::Max(0, ExpectedTotal - NumRequestsRemoved)))
+			{
+			}
 		}
 	}
 
@@ -341,9 +349,16 @@ void FBackgroundHttpManagerImpl::RemoveRequest(const FBackgroundHttpRequestPtr R
 	{
 		FRWScopeLock ScopeLock(PendingRequestLock, SLT_Write);
 		NumRequestsRemoved = PendingStartRequests.Remove(Request);
+		if (NumRequestsRemoved != 0)
+		{
+			int ExpectedTotal = NumTotalRequests.Load();
+			while (ExpectedTotal > 0 && !NumTotalRequests.CompareExchange(ExpectedTotal, FMath::Max(0, ExpectedTotal - NumRequestsRemoved)))
+			{
+			}
+		}
 	}
 	
-	UE_LOGF(LogBackgroundHttpManager, Verbose, "FGenericPlatformBackgroundHttpManager::RemoveRequest Called - RequestID:%ls | NumRequestsActuallyRemoved:%d | NumCurrentlyActiveRequests:%d", *Request->GetRequestID(), NumRequestsRemoved, NumCurrentlyActiveRequests);
+	UE_LOGF(LogBackgroundHttpManager, Verbose, "FGenericPlatformBackgroundHttpManager::RemoveRequest Called - RequestID:%ls | NumRequestsActuallyRemoved:%d | NumCurrentlyActiveRequests:%d", *Request->GetRequestID(), NumRequestsRemoved, NumCurrentlyActiveRequests.Load());
 }
 
 void FBackgroundHttpManagerImpl::CleanUpDataAfterCompletingRequest(const FBackgroundHttpRequestPtr Request)
@@ -458,7 +473,7 @@ void FBackgroundHttpManagerImpl::ActivatePendingRequests()
 		{
 			if (PendingStartRequests.Num() > 0)
 			{
-				UE_LOGF(LogBackgroundHttpManager, Verbose, "Populating Requests to Start from PendingStartRequests - MaxActiveDownloads:%d | NumCurrentlyActiveRequests:%d | NumPendingStartRequests:%d", MaxActiveDownloads.Load(), NumCurrentlyActiveRequests, PendingStartRequests.Num());
+				UE_LOGF(LogBackgroundHttpManager, Verbose, "Populating Requests to Start from PendingStartRequests - MaxActiveDownloads:%d | NumCurrentlyActiveRequests:%d | NumPendingStartRequests:%d", MaxActiveDownloads.Load(), NumCurrentlyActiveRequests.Load(), PendingStartRequests.Num());
 
 				HighestPriorityRequestToStart = PendingStartRequests[0];
 				HighestRequestPriority = HighestPriorityRequestToStart.IsValid() ? HighestPriorityRequestToStart->GetRequestPriority() : EBackgroundHTTPPriority::Num;

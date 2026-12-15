@@ -96,6 +96,9 @@ namespace InstallBundleUtil
 		if (EnumHasAnyFlags(Flags, EInstallBundlePauseFlags::OnLimitedDataNetwork))
 			return TEXT("OnLimitedDataNetwork");
 
+		if (EnumHasAnyFlags(Flags, EInstallBundlePauseFlags::BandwidthLimitRequired))
+			return TEXT("BandwidthLimitRequired");
+
 		return TEXT("");
 	}
 
