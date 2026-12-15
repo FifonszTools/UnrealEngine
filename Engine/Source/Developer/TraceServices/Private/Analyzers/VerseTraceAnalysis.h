@@ -9,7 +9,6 @@
 #include "Containers/ArrayView.h"
 #include "Containers/Map.h"
 #include "Containers/StringView.h"
-#include "Templates/Tuple.h"
 
 #include "Trace/Analyzer.h"
 
@@ -65,11 +64,6 @@ public:
 	// How many outer frames two consecutive samples that share a stack have in common.
 	static int32 ComputeSharedStackSize(TArrayView<const uint32> PreviousStack, TArrayView<const uint32> NextStack);
 
-	// The metadata timer id of a ">bytecode" or ">native" sample leaf: a CBOR map {Offset, Line}. Samples with the same leaf
-	// timer, call site, offset and line share one. A ">native" leaf's id is mapped to its call site in the provider.
-	// NativeCallSiteId is invalid for ">bytecode" leaves. Call it in an edit scope.
-	uint32 GetOrAddSampleMetadata(uint32 LeafTimerId, uint32 NativeCallSiteId, int32 Offset, int32 Line);
-
 private:
 	uint32 GetOrAddVerseTimerId(uint32 StringId);
 	uint32 GetVerseBytecodeTimerId();
@@ -86,8 +80,6 @@ private:
 	int32 MaxStackSize = 0;
 
 	TMap<uint32, uint32> Timers; // string id -> timer id
-	using FSampleMetadataKey = TTuple<uint32, uint32, int32, int32>; // leaf timer, call site, offset, line
-	TMap<FSampleMetadataKey, uint32> SampleMetadataIds;
 	uint32 BytecodeTimerId = 0;
 	uint32 NativeTimerId = 0;
 	uint32 NumVerseTimers = 0;

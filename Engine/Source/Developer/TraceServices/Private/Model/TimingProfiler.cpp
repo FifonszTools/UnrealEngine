@@ -951,13 +951,6 @@ uint32 FTimingProfilerProvider::AddVerseNativeCallSite(const FVerseNativeCallSit
 	return VerseNativeCallSites.FindOrAdd(CallSite);
 }
 
-void FTimingProfilerProvider::SetVerseNativeCallSiteOfMetadata(uint32 MetadataTimerId, uint32 CallSiteId)
-{
-	Session.WriteAccessCheck();
-
-	VerseNativeCallSites.SetCallSiteOfMetadata(MetadataTimerId, GetOriginalTimerIdFromMetadata(MetadataTimerId), CallSiteId);
-}
-
 bool FTimingProfilerProvider::ReadTimeline(uint32 Index, TFunctionRef<void(const Timeline &)> Callback) const
 {
 	Session.ReadAccessCheck();
@@ -1225,8 +1218,6 @@ public:
 
 	virtual TOptional<uint32> GetFrameCount() const override { return FrameCount; }
 
-	virtual TConstArrayView<FVerseNativeCallSiteSampleCount> GetVerseNativeCallSiteCounts(const FTimingProfilerButterflyNode& Node) const override;
-
 private:
 	void CreateCallersTreeRecursive(const FTimingProfilerButterflyNode* TimerNode, const FTimingProfilerButterflyNode* RootNode, FTimingProfilerButterflyNode* OutputParent);
 	void CreateCalleesTreeRecursive(const FTimingProfilerButterflyNode* TimerNode, FTimingProfilerButterflyNode* OutputParent);
@@ -1236,8 +1227,6 @@ private:
 	TArray<TArray<FTimingProfilerButterflyNode*>> TimerCallstacksMap;
 	TMap<uint32, FTimingProfilerButterflyNode*> CachedCallerTrees;
 	TMap<uint32, FTimingProfilerButterflyNode*> CachedCalleeTrees;
-
-	FVerseNativeCallSiteCounts VerseNativeCallSiteCounts;
 
 	// The params the butterfly was aggregated with.
 	FButterflyParams Params;
@@ -1252,11 +1241,6 @@ FTimingProfilerButterfly::FTimingProfilerButterfly()
 	: Allocator(2 << 20)
 	, Nodes(Allocator, 1024)
 {
-}
-
-TConstArrayView<FVerseNativeCallSiteSampleCount> FTimingProfilerButterfly::GetVerseNativeCallSiteCounts(const FTimingProfilerButterflyNode& Node) const
-{
-	return VerseNativeCallSiteCounts.GetRowCounts(Node);
 }
 
 void FTimingProfilerButterfly::CreateCallersTreeRecursive(const FTimingProfilerButterflyNode* TimerNode, const FTimingProfilerButterflyNode* RootNode, FTimingProfilerButterflyNode* OutputParent)
@@ -1286,12 +1270,6 @@ void FTimingProfilerButterfly::CreateCallersTreeRecursive(const FTimingProfilerB
 	AggregatedChildNode->ExclusiveTime += RootNode->ExclusiveTime;
 	AggregatedChildNode->Count += RootNode->Count;
 
-	if (TimerNode == RootNode->Parent)
-	{
-		// First level only: in a ">native" callers tree, this row is the native the root leaf sampled; the rows above are its callers.
-		VerseNativeCallSiteCounts.MergeLeafIntoRow(RootNode, AggregatedChildNode);
-	}
-
 	CreateCallersTreeRecursive(TimerNode->Parent, RootNode, AggregatedChildNode);
 }
 
@@ -1310,11 +1288,6 @@ const FTimingProfilerButterflyNode& FTimingProfilerButterfly::GenerateCallersTre
 		Root->InclusiveTime += TimerNode->InclusiveTime;
 		Root->ExclusiveTime += TimerNode->ExclusiveTime;
 		Root->Count += TimerNode->Count;
-
-		for (const FTimingProfilerButterflyNode* ChildNode : TimerNode->Children)
-		{
-			VerseNativeCallSiteCounts.MergeLeafIntoRow(ChildNode, Root);
-		}
 
 		CreateCallersTreeRecursive(TimerNode->Parent, TimerNode, Root);
 	}
@@ -1345,9 +1318,6 @@ void FTimingProfilerButterfly::CreateCalleesTreeRecursive(const FTimingProfilerB
 		AggregatedChildNode->InclusiveTime += ChildNode->InclusiveTime;
 		AggregatedChildNode->ExclusiveTime += ChildNode->ExclusiveTime;
 		AggregatedChildNode->Count += ChildNode->Count;
-
-		// A ">native" leaf's call sites go to its native's row.
-		VerseNativeCallSiteCounts.MergeLeafIntoRow(ChildNode, OutputParent);
 
 		CreateCalleesTreeRecursive(ChildNode, AggregatedChildNode);
 	}
@@ -1468,10 +1438,6 @@ ITimingProfilerButterfly* FTimingProfilerProvider::CreateButterflyInternal(TArra
 	Butterfly->Params = Params;
 	Butterfly->TimerCallstacksMap.AddDefaulted(Timers.Num());
 
-	const TOptional<uint32> VerseNativeLeafTimerId = VerseNativeCallSites.GetLeafTimerId();
-	const FTimingProfilerTimer* VerseNativeLeafTimer = VerseNativeLeafTimerId.IsSet() ? GetTimer(*VerseNativeLeafTimerId) : nullptr;
-	Butterfly->VerseNativeCallSiteCounts = FVerseNativeCallSiteCounts(VerseNativeLeafTimer);
-
 	FTimingProfilerCallstackKey CurrentCallstackKey;
 	CurrentCallstackKey.TimerStack.Reserve(1024);
 
@@ -1482,7 +1448,6 @@ ITimingProfilerButterfly* FTimingProfilerProvider::CreateButterflyInternal(TArra
 		double ExclusiveTime = 0.0;
 		uint32 CurrentCallstackHash = 0;
 		bool bIsRecursive = false;
-		uint32 VerseNativeCallSiteId = FVerseSamplePoint::InvalidNativeCallSiteId;
 	};
 
 	TArray<FLocalStackEntry> CurrentCallstack;
@@ -1494,7 +1459,7 @@ ITimingProfilerButterfly* FTimingProfilerProvider::CreateButterflyInternal(TArra
 	// splitting the open call stack at each frame boundary so scopes are not bridged across frames (matching
 	// FTimelineStatistics::CreateFrameStatsAggregation, but without re-enumerating per frame). Instance mode
 	// passes a single frame spanning the whole interval, making the boundary loop a no-op.
-	auto ProcessFrames = [this, &IncludedTimelines, &CurrentCallstackKey, &CurrentCallstack, &CallstackNodeMap, Butterfly, VerseNativeLeafTimer]
+	auto ProcessFrames = [this, &IncludedTimelines, &CurrentCallstackKey, &CurrentCallstack, &CallstackNodeMap, Butterfly]
 		(const TArray<FFrameData>& Frames)
 	{
 		if (Frames.Num() == 0)
@@ -1512,16 +1477,9 @@ ITimingProfilerButterfly* FTimingProfilerProvider::CreateButterflyInternal(TArra
 
 			int32 FrameIndex = 0;
 			double LastTime = RangeStart;
-			auto AddVerseNativeCallSiteSample = [Butterfly](const FLocalStackEntry& StackEntry)
-			{
-				if (StackEntry.VerseNativeCallSiteId != FVerseSamplePoint::InvalidNativeCallSiteId)
-				{
-					Butterfly->VerseNativeCallSiteCounts.AddLeafSample(StackEntry.Node, StackEntry.VerseNativeCallSiteId);
-				}
-			};
 
 			Timeline->EnumerateEvents(RangeStart, RangeEnd,
-				[this, RangeStart, RangeEnd, &Frames, &FrameIndex, &CurrentCallstackKey, &CurrentCallstack, &CallstackNodeMap, &LastTime, Butterfly, VerseNativeLeafTimer, &AddVerseNativeCallSiteSample]
+				[this, RangeStart, RangeEnd, &Frames, &FrameIndex, &CurrentCallstackKey, &CurrentCallstack, &CallstackNodeMap, &LastTime, Butterfly]
 				(bool IsEnter, double Time, const FTimingProfilerEvent& Event)
 				{
 					Time = FMath::Clamp(Time, RangeStart, RangeEnd);
@@ -1545,7 +1503,6 @@ ITimingProfilerButterfly* FTimingProfilerProvider::CreateButterflyInternal(TArra
 							}
 							StackEntry.Node->ExclusiveTime += StackEntry.ExclusiveTime;
 							++StackEntry.Node->Count;
-							AddVerseNativeCallSiteSample(StackEntry);
 
 							// Reopen the scope at the start of the next frame.
 							StackEntry.StartTime = NextStart;
@@ -1583,10 +1540,6 @@ ITimingProfilerButterfly* FTimingProfilerProvider::CreateButterflyInternal(TArra
 						FLocalStackEntry& StackEntry = CurrentCallstack.AddDefaulted_GetRef();
 						StackEntry.StartTime = Time;
 						StackEntry.CurrentCallstackHash = ParentCallstackHash * 17 + Timer->Id;
-						if (Timer == VerseNativeLeafTimer)
-						{
-							StackEntry.VerseNativeCallSiteId = VerseNativeCallSites.FindCallSiteIdOfMetadata(Event.TimerIndex);
-						}
 
 						CurrentCallstackKey.TimerStack.Push(Timer->Id);
 						CurrentCallstackKey.Hash = StackEntry.CurrentCallstackHash;
@@ -1645,7 +1598,6 @@ ITimingProfilerButterfly* FTimingProfilerProvider::CreateButterflyInternal(TArra
 							}
 							StackEntry.Node->ExclusiveTime += StackEntry.ExclusiveTime;
 							++StackEntry.Node->Count;
-							AddVerseNativeCallSiteSample(StackEntry);
 						}
 
 						CurrentCallstack.Pop(EAllowShrinking::No);

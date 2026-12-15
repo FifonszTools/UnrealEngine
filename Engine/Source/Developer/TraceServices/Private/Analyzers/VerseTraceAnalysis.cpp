@@ -59,11 +59,9 @@ void FVerseAnalyzer::OnAnalysisEnd()
 		LastSampleStack.Reset();
 	}
 	Timers.Reset();
-	const int32 NumSampleMetadata = SampleMetadataIds.Num();
-	SampleMetadataIds.Empty();
 
-	UE_LOGF(LogTraceServices, Log, "[Verse] Analysis completed (%u timers, %u samples, %u native samples, %u native call sites, %d sample metadata; max stack size = %d).",
-		NumVerseTimers, NumSamples, NumNativeSamples, NumNativeCallSites, NumSampleMetadata, MaxStackSize);
+	UE_LOGF(LogTraceServices, Log, "[Verse] Analysis completed (%u timers, %u samples, %u native samples, %u native call sites; max stack size = %d).",
+		NumVerseTimers, NumSamples, NumNativeSamples, NumNativeCallSites, MaxStackSize);
 }
 
 bool FVerseAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventContext& Context)
@@ -241,9 +239,21 @@ bool FVerseAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventContext
 				}
 				if (RouteId == RouteId_BytecodeSample || Line != 0)
 				{
+					TArray<uint8> CborData;
+					{
+						CborData.Reserve(32);
+						FMemoryWriter MemoryWriter(CborData, false, true);
+						FCborWriter CborWriter(&MemoryWriter, ECborEndianness::StandardCompliant);
+						CborWriter.WriteContainerStart(ECborCode::Map, 2); // 2 is the FieldCount
+						CborWriter.WriteValue("Offset", 6);
+						CborWriter.WriteValue((int64)Offset);
+						CborWriter.WriteValue("Line", 4);
+						CborWriter.WriteValue((int64)Line);
+					}
+
 					const uint32 MarkerTimerId = (RouteId == RouteId_BytecodeSample) ? GetVerseBytecodeTimerId() : GetVerseNativeTimerId();
 					FTimingProfilerEvent Event;
-					Event.TimerIndex = GetOrAddSampleMetadata(MarkerTimerId, SamplePoint.NativeCallSiteId, Offset, Line);
+					Event.TimerIndex = TimingProfilerProvider.AddMetadata(MarkerTimerId, MoveTemp(CborData));
 					Timeline->AppendBeginEvent(StartTime, Event);
 				}
 				else
@@ -320,35 +330,6 @@ FVerseAnalyzer::FSampleGap FVerseAnalyzer::ComputeSampleGap(const FSampleTiming*
 double FVerseAnalyzer::ComputeLastSampleEndTime(const FSampleTiming& Last)
 {
 	return Last.bHasRunningSince ? Last.Time : Last.Time + MaxSampleDuration / 2.0;
-}
-
-uint32 FVerseAnalyzer::GetOrAddSampleMetadata(uint32 LeafTimerId, uint32 NativeCallSiteId, int32 Offset, int32 Line)
-{
-	const FSampleMetadataKey Key(LeafTimerId, NativeCallSiteId, Offset, Line);
-	if (const uint32* MetadataTimerId = SampleMetadataIds.Find(Key))
-	{
-		return *MetadataTimerId;
-	}
-
-	TArray<uint8> CborData;
-	{
-		CborData.Reserve(32);
-		FMemoryWriter MemoryWriter(CborData, false, true);
-		FCborWriter CborWriter(&MemoryWriter, ECborEndianness::StandardCompliant);
-		CborWriter.WriteContainerStart(ECborCode::Map, 2); // 2 is the FieldCount
-		CborWriter.WriteValue("Offset", 6);
-		CborWriter.WriteValue((int64)Offset);
-		CborWriter.WriteValue("Line", 4);
-		CborWriter.WriteValue((int64)Line);
-	}
-
-	const uint32 MetadataTimerId = TimingProfilerProvider.AddMetadata(LeafTimerId, MoveTemp(CborData));
-	if (NativeCallSiteId != FVerseSamplePoint::InvalidNativeCallSiteId)
-	{
-		TimingProfilerProvider.SetVerseNativeCallSiteOfMetadata(MetadataTimerId, NativeCallSiteId);
-	}
-	SampleMetadataIds.Add(Key, MetadataTimerId);
-	return MetadataTimerId;
 }
 
 uint32 FVerseAnalyzer::GetOrAddVerseTimerId(uint32 StringId)
