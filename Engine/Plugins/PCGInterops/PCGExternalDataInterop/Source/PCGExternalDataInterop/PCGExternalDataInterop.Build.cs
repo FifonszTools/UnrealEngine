@@ -20,6 +20,10 @@ namespace UnrealBuildTool.Rules
 
 			if (Target.bBuildEditor == true)
 			{
+				// The Alembic SDK uses C++ exceptions for errors, and its header templates catch these exceptions.
+				// Because these templates compile into this module, this module must set bEnableExceptions.
+				bEnableExceptions = true;
+
 				PrivateDependencyModuleNames.AddRange(
 					new string[]
 					{

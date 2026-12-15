@@ -147,11 +147,16 @@ EAbcImportError FAbcFile::Open()
 		Hash = FString::Printf(TEXT("%s;%s"), *FPaths::GetBaseFilename(FilePath), *DateWritten);
 	}
 
-	Alembic::Abc::IBox3dProperty ArchiveBoundsProperty = Alembic::AbcGeom::GetIArchiveBounds(Archive, Alembic::Abc::ErrorHandler::kQuietNoopPolicy);
-
-	if (ArchiveBoundsProperty.valid())
+	// The archive bounds are optional. If they are not in the file, the Alembic SDK throws a C++ exception
+	// in GetIArchiveBounds and catches it again. This check prevents that exception.
+	if (Properties.getPropertyHeader(".childBnds"))
 	{
-		ArchiveBounds = AbcImporterUtilities::ExtractBounds(ArchiveBoundsProperty);
+		Alembic::Abc::IBox3dProperty ArchiveBoundsProperty = Alembic::AbcGeom::GetIArchiveBounds(Archive, Alembic::Abc::ErrorHandler::kQuietNoopPolicy);
+
+		if (ArchiveBoundsProperty.valid())
+		{
+			ArchiveBounds = AbcImporterUtilities::ExtractBounds(ArchiveBoundsProperty);
+		}
 	}
 
 	const int32 TimeSamplingIndex = Archive.getNumTimeSamplings() > 1 ? 1 : 0;
