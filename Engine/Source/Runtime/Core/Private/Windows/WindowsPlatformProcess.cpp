@@ -1928,12 +1928,12 @@ void FWindowsPlatformProcess::SetCurrentWorkingDirectoryToBaseDir()
 	// Ideally we would log the following errors but this is most likely to fail right at the start of the 
 	// program and any call to UE_LOGF at this point will not actually result in anything being written to disk.
 #if DO_CHECK
-	TCHAR SystemError[1024];
+	TCHAR SystemErrorBuffer[1024];
 #endif //DO_CHECK
 	
 	verifyf(::SetCurrentDirectoryW(BaseDir()),	TEXT("Failed to set the working directory to '%s' (%s)"), 
 												BaseDir(), 
-												FWindowsPlatformMisc::GetSystemErrorMessage(SystemError, UE_ARRAY_COUNT(SystemError), 0));
+												FWindowsPlatformMisc::GetSystemErrorMessage(SystemErrorBuffer, UE_ARRAY_COUNT(SystemErrorBuffer), 0));
 #endif //DISABLE_CWD_CHANGES
 }
 
