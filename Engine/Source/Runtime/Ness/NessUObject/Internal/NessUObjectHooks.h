@@ -25,7 +25,7 @@ enum class EHookMode : uint8 { None, All, Bind, Load, Save };
 bool IsNessCommandlineEnabled();
 
 #if UE_WITH_NESS
-void SetEngineHooks(EHookMode Mode);
+NESSUOBJECT_API void SetEngineHooks(EHookMode Mode);
 #endif
 
 #if UE_NESS_HOOKS_REPORT

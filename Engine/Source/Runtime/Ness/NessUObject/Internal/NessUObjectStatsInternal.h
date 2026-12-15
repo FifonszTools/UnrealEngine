@@ -86,4 +86,7 @@ struct FUObjectPacketReport
 	TMap<FBindId, FClassCounts>			ClassCounts;
 };
 
+NESSUOBJECT_API void SetObjectPacketReportEnabled(bool bEnabled);
+NESSUOBJECT_API FUObjectPacketReport SnapshotObjectPacketReport();
+
 } // namespace Ness::UE

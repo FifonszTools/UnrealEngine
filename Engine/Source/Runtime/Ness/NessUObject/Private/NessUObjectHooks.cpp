@@ -384,12 +384,36 @@ static bool SerializeObject(const FSerializeOverrideContext& Context)
 	return Hooks->OnSerializeObject(*Linker, Object);
 }
 
+static bool GObjectPacketReportEnabled = false;
+static FCriticalSection GObjectPacketReportLock;
+static FUObjectPacketReport GObjectPacketReport;
+
+void SetObjectPacketReportEnabled(bool bEnabled)
+{
+	GObjectPacketReportEnabled = bEnabled;
+}
+
+FUObjectPacketReport SnapshotObjectPacketReport()
+{
+	FScopeLock ScopeLock(&GObjectPacketReportLock);
+	return GObjectPacketReport;
+}
+
 static void SerializeSave(const FSerializeOverrideContext& Context)
 {
 	FLinkerSave* Linker = Context.LinkerSave;
 	check(Linker != nullptr);
 
-	FUObjectPacket Packet = SaveUObjectPacket(*Linker);
+	FUObjectPacket Packet;
+	if (GObjectPacketReportEnabled)
+	{
+		FScopeLock ScopeLock(&GObjectPacketReportLock);
+		Packet = SaveUObjectPacket(*Linker, &GObjectPacketReport);
+	}
+	else
+	{
+		Packet = SaveUObjectPacket(*Linker);
+	}
 	if (!Packet.IsValid())
 	{
 		return;
@@ -460,6 +484,24 @@ void SetEngineHooks(EHookMode Mode)
 		};
 	}
 #endif // WITH_EDITOR
+}
+
+} // namespace Ness::UE
+
+#else // UE_WITH_NESS
+
+#include "NessUObjectStatsInternal.h"
+
+namespace Ness::UE
+{
+
+void SetObjectPacketReportEnabled(bool bEnabled)
+{
+}
+
+FUObjectPacketReport SnapshotObjectPacketReport()
+{
+	return FUObjectPacketReport();
 }
 
 } // namespace Ness::UE

@@ -66,6 +66,7 @@ struct FLinkerDiffSettings
 
 using FDropPackagesFunc = void (*)(TArray<UPackage*>&&, int32);
 
+UE_API TArray<UPackage*> GatherLoadedPackages(TConstArrayView<UObject*> Objects, TConstArrayView<FName> SkipPackages);
 UE_API int32 ResavePackages(TConstArrayView<UObject*> Objects, TConstArrayView<FName> SkipPackages, EPrint PrintFlags);
 UE_API int32 RoundtripViaPlainBatch(TConstArrayView<UObject*> Objects, TConstArrayView<FName> SkipPackages, ERoundtrip RoundtripFlags, EPrint PrintFlags);
 

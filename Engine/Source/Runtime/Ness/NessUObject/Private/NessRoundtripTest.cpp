@@ -1938,9 +1938,8 @@ static void PrintPackage(FLinkerLoad& Linker, EPrint PrintFlags)
 	}
 }
 
-int32 ResavePackages(TConstArrayView<UObject*> Objects, TConstArrayView<FName> SkipPackages, EPrint PrintFlags)
+TArray<UPackage*> GatherLoadedPackages(TConstArrayView<UObject*> Objects, TConstArrayView<FName> SkipPackages)
 {
-	PrintFlags = WithTextSupport(PrintFlags);
 	const TSet<FName> SkipPackageSet(SkipPackages);
 
 	TArray<UObject*> GatheredObjects;
@@ -1970,10 +1969,7 @@ int32 ResavePackages(TConstArrayView<UObject*> Objects, TConstArrayView<FName> S
 		GetObjectsOfClass(UPackage::StaticClass(), AllPackages);
 	}
 
-	TRACE_CPUPROFILER_EVENT_SCOPE(ResavePackages);
-
-	FPinnedMap PackagePins;
-	TSet<UPackage*> Packages;
+	TArray<UPackage*> Packages;
 	for (UObject* PackageAsObject : AllPackages)
 	{
 		UPackage* Package = Cast<UPackage>(PackageAsObject);
@@ -1984,8 +1980,21 @@ int32 ResavePackages(TConstArrayView<UObject*> Objects, TConstArrayView<FName> S
 		if (Package->HasAnyFlags(RF_HasExternalPackage|RF_WasLoaded))
 		{
 			Packages.Add(Package);
-			PinPackage(Package, PackagePins);
 		}
+	}
+	return Packages;
+}
+
+int32 ResavePackages(TConstArrayView<UObject*> Objects, TConstArrayView<FName> SkipPackages, EPrint PrintFlags)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(ResavePackages);
+
+	PrintFlags = WithTextSupport(PrintFlags);
+	const TArray<UPackage*> Packages = GatherLoadedPackages(Objects, SkipPackages);
+	FPinnedMap PackagePins;
+	for (UPackage* Package : Packages)
+	{
+		PinPackage(Package, PackagePins);
 	}
 
 	UE_LOGFMT(LogNessUObject, Display, "Saving {Num} packages...", Packages.Num());
