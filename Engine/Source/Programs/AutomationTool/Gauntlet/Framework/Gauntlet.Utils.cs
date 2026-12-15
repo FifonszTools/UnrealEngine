@@ -1735,6 +1735,33 @@ namespace Gauntlet
 			/// <param name="bForce">If true, a second attempt will me made at file deletion after setting file attributes to normal</param>
 			public static void Delete(DirectoryInfo Directory, bool bRecursive, bool bForce = false)
 			{
+				// .NET's recursive Directory.Delete builds child paths with Path.Combine(Parent, Name). A rooted entry name
+				// (e.g. a folder literally named "d:" on a device file system mounted on the host) makes Path.Combine return
+				// the name alone, so the recursion would continue on a host drive. Refuse those entries before recursing.
+				// A root that is itself a link is left to Directory.Delete, which removes the link without following it.
+				Directory.Refresh();
+				if (bRecursive && Directory.Exists && !Directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
+				{
+					List<string> UnsafeEntries = FindUnsafeEntries(Directory);
+					if (UnsafeEntries.Count > 0)
+					{
+						Log.Warning("Directory {Directory} contains {Count} entries whose names are not safe to delete recursively from this host: {Entries}. "
+							+ "Deleting everything else and leaving them in place. Remove them from the device side.",
+							Directory, UnsafeEntries.Count, string.Join(", ", UnsafeEntries));
+						if (!DeleteSkippingUnsafeEntries(Directory, bForce))
+						{
+							if (bForce)
+							{
+								// Same contract as the forced path below: report failure to callers that rely on an exception
+								throw new IOException(string.Format("Failed to fully delete directory {0}: entries with unsafe names were left in place ({1}).",
+									Directory.FullName, string.Join(", ", UnsafeEntries)));
+							}
+							Log.Warning("Failed to fully delete directory {Directory}!", Directory);
+						}
+						return;
+					}
+				}
+
 				try
 				{
 					Log.Info("Deleting directory {Directory}.", Directory);
@@ -1814,6 +1841,246 @@ namespace Gauntlet
 					else
 					{
 						Log.Warning("Failed to delete directory {Directory}!", Directory);
+					}
+				}
+			}
+
+			/// <summary>
+			/// Whether a directory entry name returned by the file system would leave its parent when combined with it.
+			/// Remote or device file systems can return names that the host file system would never create (e.g. "d:").
+			/// </summary>
+			public static bool IsUnsafeEntryName(string Name)
+			{
+				if (string.IsNullOrEmpty(Name) || Name == "." || Name == "..")
+				{
+					return true;
+				}
+				if (Path.IsPathRooted(Name) || Name.IndexOf(Path.DirectorySeparatorChar) >= 0 || Name.IndexOf(Path.AltDirectorySeparatorChar) >= 0)
+				{
+					return true;
+				}
+				// On Windows ':' is a volume separator (or an NTFS stream marker); it never appears in a regular entry name.
+				return OperatingSystem.IsWindows() && Name.IndexOf(':') >= 0;
+			}
+
+			/// <summary>
+			/// Walks the directory tree without following reparse points and returns the full paths of entries with unsafe names.
+			/// </summary>
+			private static List<string> FindUnsafeEntries(DirectoryInfo Root)
+			{
+				List<string> UnsafeEntries = new List<string>();
+				Stack<DirectoryInfo> Pending = new Stack<DirectoryInfo>();
+				Pending.Push(Root);
+				while (Pending.Count > 0)
+				{
+					DirectoryInfo Current = Pending.Pop();
+					IEnumerable<FileSystemInfo> Entries;
+					try
+					{
+						// Same single retry on transient device file system errors as the other SystemHelpers wrappers
+						Entries = GetFileSystemInfos(Current, "*", SearchOption.TopDirectoryOnly);
+					}
+					catch (Exception Ex)
+					{
+						// Can't inspect this directory: treat it as unsafe rather than letting a blind recursive delete into it.
+						Log.Warning("Could not enumerate {Directory}: {Error}", Current.FullName, Ex.Message);
+						UnsafeEntries.Add(Current.FullName);
+						continue;
+					}
+					foreach (FileSystemInfo Entry in Entries)
+					{
+						if (IsUnsafeEntryName(Entry.Name))
+						{
+							UnsafeEntries.Add(Entry.FullName);
+						}
+						else if (Entry is DirectoryInfo SubDirectory && !SubDirectory.Attributes.HasFlag(FileAttributes.ReparsePoint))
+						{
+							Pending.Push(SubDirectory);
+						}
+					}
+				}
+				return UnsafeEntries;
+			}
+
+			/// <summary>
+			/// Deletes a directory tree entry by entry, building child paths from the parent's full path (never Path.Combine
+			/// with a raw name), skipping unsafe names, and removing reparse points without following them.
+			/// Each entry gets the same handling as Delete(DirectoryInfo, ...): a single retry on "A retry should be performed"
+			/// and, with bForce, normal attributes, retries on locked files and an extended-length path retry. Without bForce,
+			/// failures are logged and the walk continues; with bForce, an entry that still can't be deleted throws.
+			/// Returns true if the directory itself was deleted.
+			/// </summary>
+			private static bool DeleteSkippingUnsafeEntries(DirectoryInfo Directory, bool bForce)
+			{
+				bool bAllDeleted = true;
+				FileSystemInfo[] Entries;
+				try
+				{
+					Entries = GetFileSystemInfos(Directory, "*", SearchOption.TopDirectoryOnly);
+				}
+				catch (Exception Ex)
+				{
+					Log.Warning("Could not enumerate {Directory}: {Error}", Directory.FullName, Ex.Message);
+					return false;
+				}
+
+				foreach (FileSystemInfo Entry in Entries)
+				{
+					if (IsUnsafeEntryName(Entry.Name))
+					{
+						Log.Warning("Skipping {Entry}: its name is not safe to delete from this host.", Entry.FullName);
+						bAllDeleted = false;
+						continue;
+					}
+					try
+					{
+						if (Entry is DirectoryInfo SubDirectory)
+						{
+							if (SubDirectory.Attributes.HasFlag(FileAttributes.ReparsePoint))
+							{
+								// Removes the link only, never its target
+								DeleteEmptyDirectoryEntry(SubDirectory, bForce);
+							}
+							else if (!DeleteSkippingUnsafeEntries(SubDirectory, bForce))
+							{
+								bAllDeleted = false;
+							}
+						}
+						else
+						{
+							DeleteFileEntry(Entry, bForce);
+						}
+					}
+					catch (Exception Ex) when (!bForce)
+					{
+						Log.Warning("Failed to delete {Entry}: {Error}", Entry.FullName, Ex.Message);
+						bAllDeleted = false;
+					}
+				}
+
+				if (!bAllDeleted)
+				{
+					return false;
+				}
+				try
+				{
+					DeleteEmptyDirectoryEntry(Directory, bForce);
+					return true;
+				}
+				catch (Exception Ex) when (!bForce)
+				{
+					Log.Warning("Failed to delete {Directory}: {Error}", Directory.FullName, Ex.Message);
+					return false;
+				}
+			}
+
+			/// <summary>
+			/// Removes an empty directory (or a directory link, without following it), retrying once on
+			/// "A retry should be performed" and, with bForce, once more after resetting its attributes. Throws on failure.
+			/// </summary>
+			private static void DeleteEmptyDirectoryEntry(DirectoryInfo Directory, bool bForce)
+			{
+				try
+				{
+					Directory.Delete(false);
+					return;
+				}
+				catch (Exception Ex) when (Ex.ToString().Contains("A retry should be performed"))
+				{
+					Log.Info("Retrying deletion of {Directory} once.", Directory.FullName);
+					try
+					{
+						Directory.Delete(false);
+						return;
+					}
+					catch (Exception) when (bForce)
+					{
+						// Fall through to the forced attempt
+					}
+				}
+				catch (Exception) when (bForce)
+				{
+					// Fall through to the forced attempt
+				}
+
+				Log.Info("Setting {Directory} to have normal attributes and retrying deletion.", Directory.FullName);
+				Directory.Attributes = FileAttributes.Normal;
+				Directory.Delete(false);
+			}
+
+			/// <summary>
+			/// Deletes one file entry with the same handling as Delete(DirectoryInfo, ...): a single retry on
+			/// "A retry should be performed"; with bForce, then normal attributes, up to 3 attempts while the file is locked
+			/// by another process, and an extended-length path for names Windows rejects. Throws on failure.
+			/// </summary>
+			private static void DeleteFileEntry(FileSystemInfo Info, bool bForce)
+			{
+				try
+				{
+					Info.Delete();
+					return;
+				}
+				catch (Exception Ex) when (Ex.ToString().Contains("A retry should be performed"))
+				{
+					Log.Info("Retrying deletion of {File} once.", Info.FullName);
+					try
+					{
+						Info.Delete();
+						return;
+					}
+					catch (Exception) when (bForce)
+					{
+						// Fall through to the forced attempt
+					}
+				}
+				catch (Exception) when (bForce)
+				{
+					// Fall through to the forced attempt
+				}
+
+				Log.Info("Deleting file after attributes change: {FileName}", Info.FullName);
+				try
+				{
+					Info.Attributes = FileAttributes.Normal;
+				}
+				catch (ArgumentException ArgEx)
+				{
+					Log.Warning("Could not set attributes for {File}. Error: {Error}", Info.FullName, ArgEx.Message);
+					// Continue to deletion attempt - we'll try using extended-length path
+				}
+
+				for (int Attempt = 0; ; Attempt++)
+				{
+					try
+					{
+						Info.Delete();
+						return;
+					}
+					catch (System.IO.IOException IoEx) when (IoEx.Message.Contains("because it is being used by another process"))
+					{
+						if (Attempt >= 2)
+						{
+							throw;
+						}
+						Log.Info("File {File} is locked. Forcing garbage collection and retrying... (Attempt {Attempt}/3)", Info.FullName, Attempt + 1);
+						// Force garbage collection to run finalizers that might be holding file handles
+						System.GC.Collect();
+						System.GC.WaitForPendingFinalizers();
+						System.GC.Collect();
+						// Wait a bit for the OS to release the file handle
+						System.Threading.Thread.Sleep(500);
+					}
+					catch (Exception)
+					{
+						// Handle files with invalid Windows filenames using extended-length path
+						if (Info.FullName.StartsWith(@"\\"))
+						{
+							// Network or already an extended-length path
+							throw;
+						}
+						Log.Warning("Attempting deletion with extended-length path: {File}", Info.FullName);
+						System.IO.File.Delete(@"\\?\" + Info.FullName);
+						return;
 					}
 				}
 			}
