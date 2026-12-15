@@ -194,7 +194,7 @@ void UChaosCharacterSimpleWalkingSource::GenerateMove_Async(
 	}
 
 	// Special case: standing on a rotating platform with no input -- snap small errors to zero.
-	if ((GroundDynamicsInfo.AngularVelocityDegrees.Dot(UpDirection) > 1.0f) && CharacterInputs->GetMoveInput_WorldSpace().IsNearlyZero())
+	if ((FMath::Abs(GroundDynamicsInfo.AngularVelocityDegrees.Dot(UpDirection)) > 1.0f) && CharacterInputs->GetMoveInput_WorldSpace().IsNearlyZero())
 	{
 		const float ErrorLimit = MaxMoveSpeed * 0.1f;
 		if (OutProposedMove.LinearVelocity.SizeSquared() < ErrorLimit * ErrorLimit)

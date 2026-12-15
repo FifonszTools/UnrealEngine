@@ -198,7 +198,7 @@ void UChaosCharacterWalkingSource::GenerateMove_Async(
 
 	// Special case for standing on a rotating platform: snap to zero if no input and the
 	// proposed move is small enough
-	if ((GroundDynamicsInfo.AngularVelocityDegrees.Dot(DefaultSimInputs->UpDir) > 1.0f) && CharacterInputs->GetMoveInput_WorldSpace().IsNearlyZero())
+	if ((FMath::Abs(GroundDynamicsInfo.AngularVelocityDegrees.Dot(DefaultSimInputs->UpDir)) > 1.0f) && CharacterInputs->GetMoveInput_WorldSpace().IsNearlyZero())
 	{
 		const float ErrorLimit = GetMaxSpeed() * 0.1f;
 		if (OutProposedMove.LinearVelocity.SizeSquared() < ErrorLimit * ErrorLimit)

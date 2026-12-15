@@ -170,7 +170,7 @@ void UChaosSimpleWalkingMode::GenerateMove_Implementation(const FMoverSimContext
 	}
 
 	// Special case for standing on a rotating platform: if there is no input and the proposed move is small enough, snap it to zero.
-	if ((GroundDynamicsInfo.AngularVelocityDegrees.Dot(UpDirection) > 1.0f) && CharacterInputs->GetMoveInput_WorldSpace().IsNearlyZero())
+	if ((FMath::Abs(GroundDynamicsInfo.AngularVelocityDegrees.Dot(UpDirection)) > 1.0f) && CharacterInputs->GetMoveInput_WorldSpace().IsNearlyZero())
 	{
 		const float ErrorLimit = MaxMoveSpeed * 0.1f;
 		if (OutProposedMove.LinearVelocity.SizeSquared() < ErrorLimit * ErrorLimit)
