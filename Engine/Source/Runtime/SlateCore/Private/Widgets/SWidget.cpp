@@ -1022,7 +1022,12 @@ void SWidget::UpdateFastPathRenderTransform_Widget(const FSlateRenderTransform& 
 	const bool bMayNeedCullRepaint = bHasNoChildren && !PersistentState.CachedElementHandle.HasCachedElements();
 	const FSlateRect PreDeltaRect = bMayNeedCullRepaint ? PersistentState.AllottedGeometry.GetRenderBoundingRect() : FSlateRect();
 
+	// The desktop geometry is the window geometry moved by the window's desktop position. Keep that offset.
+	const FSlateLayoutTransform WindowToDesktop(PersistentState.DesktopGeometry.GetAccumulatedLayoutTransform().GetTranslation() - PersistentState.AllottedGeometry.GetAccumulatedLayoutTransform().GetTranslation());
+
 	PersistentState.AllottedGeometry.AppendAccumulatedRenderTransform(Delta);
+	PersistentState.DesktopGeometry = PersistentState.AllottedGeometry;
+	PersistentState.DesktopGeometry.AppendTransform(WindowToDesktop);
 
 	// If the culling rect didn't intersect before but does now, we need to repaint next frame.
 	if (bMayNeedCullRepaint
@@ -2115,6 +2120,10 @@ void SWidget::Prepass_ChildLoop(float InLayoutScaleMultiplier, FChildren* MyChil
 			FSlateAttributeMetaData::UpdateOnlyVisibilityAttributes(Child, FSlateAttributeMetaData::EInvalidationPermission::AllowInvalidationIfConstructed);
 		}
 
+		// Inherit project-content status by default.  Children can opt out (overwrite) in custom prepass.
+		// Collapsed children too: a child shown later can be prepassed without its parent.
+		Child.bIsProjectContent = Self->bIsProjectContent || Self->bIsProjectContentParent;
+
 		if (Child.GetVisibility() != EVisibility::Collapsed)
 		{
 			if (bUpdateAttributes)
@@ -2135,9 +2144,6 @@ void SWidget::Prepass_ChildLoop(float InLayoutScaleMultiplier, FChildren* MyChil
 			const float ChildLayoutScaleMultiplier = Self->bHasRelativeLayoutScale
 				? InLayoutScaleMultiplier * Self->GetRelativeLayoutScale(ChildIndex, InLayoutScaleMultiplier)
 				: InLayoutScaleMultiplier;
-
-			// Inherit project-content status by default.  Children can opt out (overwrite) in custom prepass.
-			Child.bIsProjectContent = Self->bIsProjectContent || Self->bIsProjectContentParent;
 
 			// Recur: Descend down the widget tree.
 			Child.Prepass_Internal(ChildLayoutScaleMultiplier);
