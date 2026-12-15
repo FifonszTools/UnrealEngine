@@ -10,7 +10,7 @@ static float FDelayInitialAllocationSecondsCVar = -1.0f;
 FAutoConsoleVariableRef CVarFDelayInitialAllocationSeconds(
 	TEXT("au.DSP.InitialFDelayAllocationSeconds"),
 	FDelayInitialAllocationSecondsCVar,
-	TEXT("Override the inital delay line allocation in seconds, it will grow up to InBufferLengthSec.\n"),
+	TEXT("Override the initial delay line allocation in seconds, it will grow up to InBufferLengthSec.\n"),
 	//TEXT("The default is -1.  A value less than zero will allocate the full InBufferLengthSec\n"),
 	ECVF_Default);
 	
@@ -185,13 +185,6 @@ namespace Audio
 	{
 		const float DesiredDelayInSamples = InDelayMsec * SampleRate * 0.001f;
 		const float TargetDelayInSamples = FMath::Min(DesiredDelayInSamples, MaxBufferLengthSamples - 1);
-
-		if (FMath::IsNearlyEqual(TargetDelayInSamples, DesiredDelayInSamples))
-		{
-			SetDelaySamples(TargetDelayInSamples);
-			return;
-		}
-		
 		ResizeIfNeeded(TargetDelayInSamples);
 
 		EaseDelayMsec.SetValue(InDelayMsec, bIsInit);

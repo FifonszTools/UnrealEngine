@@ -173,7 +173,7 @@ namespace Audio::Tests
 	}
 
 	// SetEasedDelayMsec with bIsInit=true must produce output identical to SetDelaySamples
-	// for the equivalent delay, since for in-range values it resolves to an immediate set.
+	// for the equivalent delay, since init skips the ease.
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 		FDelaySetEasedInitMatchesSetDelaySamples,
 		"System.SignalProcessing.Delay.SetEasedInitMatchesSetDelaySamples",
@@ -338,6 +338,101 @@ namespace Audio::Tests
 				return false;
 			}
 		}
+		return true;
+	}
+
+	static float SineAt(const int32 InSampleIndex, const float InFrequency, const float InSampleRate)
+	{
+		return FMath::Sin(UE_TWO_PI * InFrequency * static_cast<float>(InSampleIndex) / InSampleRate);
+	}
+
+	// A delay time that moves a little every block, as a delay node driven by an interpolated float sees it, must
+	// glide. Jumping the read position once per block clicks at the block rate.
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FDelayEasedDelayChangeIsContinuous,
+		"System.SignalProcessing.Delay.EasedDelayChangeIsContinuous",
+		EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+	bool FDelayEasedDelayChangeIsContinuous::RunTest(const FString&)
+	{
+		constexpr float SampleRate = 48000.0f;
+		constexpr float Frequency = 1000.0f;
+		constexpr int32 BlockSize = 479;
+		constexpr int32 NumBlocks = 40;
+		constexpr float StartDelayMsec = 10.0f;
+		constexpr float DelayStepPerBlockMsec = 0.05f;
+
+		FDelay Delay;
+		Delay.Init(SampleRate, 0.1f);
+		Delay.SetEasedDelayMsec(StartDelayMsec, /*bIsInit=*/true);
+
+		// Fill the line so every read lands on the sine rather than the silence it started with.
+		int32 SampleIndex = 0;
+		for (; SampleIndex < 2 * BlockSize; ++SampleIndex)
+		{
+			Delay.ProcessAudioSample(SineAt(SampleIndex, Frequency, SampleRate));
+		}
+
+		TArray<float> Input;
+		TArray<float> Output;
+		Input.SetNumUninitialized(BlockSize);
+		Output.SetNumUninitialized(BlockSize);
+
+		float PreviousOutput = Delay.ProcessAudioSample(SineAt(SampleIndex++, Frequency, SampleRate));
+		float LargestStep = 0.0f;
+		for (int32 Block = 1; Block <= NumBlocks; ++Block)
+		{
+			Delay.SetEasedDelayMsec(StartDelayMsec + DelayStepPerBlockMsec * static_cast<float>(Block));
+			for (float& Sample : Input)
+			{
+				Sample = SineAt(SampleIndex++, Frequency, SampleRate);
+			}
+			Delay.ProcessAudioBuffer(Input.GetData(), BlockSize, Output.GetData());
+			for (const float Sample : Output)
+			{
+				LargestStep = FMath::Max(LargestStep, FMath::Abs(Sample - PreviousOutput));
+				PreviousOutput = Sample;
+			}
+		}
+
+		// A unit sine never moves further than this between two samples; a 2.4-sample jump on a 1 kHz sine moves up to ~0.3.
+		const float SteepestSineStep = UE_TWO_PI * Frequency / SampleRate;
+		UTEST_TRUE(*FString::Printf(TEXT("Largest step %.4f stays within the sine's own %.4f"), LargestStep, SteepestSineStep),
+			LargestStep <= 1.05f * SteepestSineStep);
+		return true;
+	}
+
+	// Easing toward zero approaches it without reaching it. The line must then read the input, not the oldest sample
+	// in the buffer, or a delay eased to zero plays a whole buffer late.
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FDelayEasedToZeroReadsInput,
+		"System.SignalProcessing.Delay.EasedToZeroReadsInput",
+		EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+	bool FDelayEasedToZeroReadsInput::RunTest(const FString&)
+	{
+		constexpr float SampleRate = 48000.0f;
+		constexpr float Frequency = 100.0f;
+		constexpr int32 SettleSamples = 200000;
+
+		FDelay Delay;
+		Delay.Init(SampleRate, 0.1f);
+		Delay.SetEasedDelayMsec(0.5f, /*bIsInit=*/true);
+		Delay.SetEasedDelayMsec(0.0f);
+
+		int32 SampleIndex = 0;
+		for (; SampleIndex < SettleSamples; ++SampleIndex)
+		{
+			Delay.ProcessAudioSample(SineAt(SampleIndex, Frequency, SampleRate));
+		}
+
+		float LargestError = 0.0f;
+		for (int32 Count = 0; Count < 480; ++Count, ++SampleIndex)
+		{
+			const float Input = SineAt(SampleIndex, Frequency, SampleRate);
+			LargestError = FMath::Max(LargestError, FMath::Abs(Delay.ProcessAudioSample(Input) - Input));
+		}
+
+		UTEST_TRUE(*FString::Printf(TEXT("Eased to zero, the output follows the input (largest error %.6f)"), LargestError),
+			LargestError < 1e-3f);
 		return true;
 	}
 
