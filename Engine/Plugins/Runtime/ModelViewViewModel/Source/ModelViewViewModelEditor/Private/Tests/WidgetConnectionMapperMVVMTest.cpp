@@ -1160,6 +1160,64 @@ void FWidgetConnectionMapperMVVMTest::Define()
 				TestFalse(TEXT("each loaded widget has a real WidgetPath"), WidgetConnections.WidgetPath.IsEmpty());
 			}
 		});
+
+		It("finds a Widget Blueprint that uses a native ViewModel class, and skips widgets that only reference the class's module", [this]()
+		{
+			UMVVMEditorSubsystem* Subsystem = GetMVVMSubsystem();
+			TestNotNull(TEXT("MVVM editor subsystem available"), Subsystem);
+			if (!Subsystem)
+			{
+				return;
+			}
+
+			// Only UMG widgets, so the native ViewModel is this widget's one reference to the fixture module.
+			TestBP = WidgetAnalysisMVVMTest::MakeEmptyWidgetBlueprintForTest(TEXT("WBP_ConnMapperTest_NativeVM_"), TestCounter);
+			UWidgetBlueprint* ModuleOnlyBP = WidgetAnalysisMVVMTest::MakeEmptyWidgetBlueprintForTest(TEXT("WBP_ConnMapperTest_ModuleOnly_"), TestCounter);
+			TestNotNull(TEXT("TestBP created"), TestBP);
+			TestNotNull(TEXT("ModuleOnlyBP created"), ModuleOnlyBP);
+			if (!TestBP || !ModuleOnlyBP)
+			{
+				return;
+			}
+			TestBP->WidgetTree->RootWidget = TestBP->WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("Solo"));
+			Subsystem->RequestView(TestBP);
+			Subsystem->AddViewModel(TestBP, UWidgetConnectionMapperTestViewModel::StaticClass());
+			FKismetEditorUtilities::CompileBlueprint(TestBP);
+			FAssetRegistryModule::AssetCreated(TestBP);
+
+			// References the fixture module through a widget class, but has no ViewModel.
+			ModuleOnlyBP->WidgetTree->RootWidget = ModuleOnlyBP->WidgetTree->ConstructWidget<UWidgetConnectionMapperTestWidget>(
+				UWidgetConnectionMapperTestWidget::StaticClass(), TEXT("Solo"));
+			FKismetEditorUtilities::CompileBlueprint(ModuleOnlyBP);
+			FAssetRegistryModule::AssetCreated(ModuleOnlyBP);
+
+			TArray<FString> SavedFilePaths;
+			SaveTestPackage(TestBP, SavedFilePaths);
+			SaveTestPackage(ModuleOnlyBP, SavedFilePaths);
+			TestEqual(TEXT("both packages saved"), SavedFilePaths.Num(), 2);
+			if (SavedFilePaths.Num() != 2)
+			{
+				return;
+			}
+			IAssetRegistry::Get()->ScanFilesSynchronous(SavedFilePaths, /*bForceRescan=*/true);
+
+			const FViewModelConnectionMapResult Result = UWidgetBlueprintEditorSubsystem::Get()->GetViewModelConnectionMap(UWidgetConnectionMapperTestViewModel::StaticClass());
+			const FString NativeUserPath = FSoftObjectPath(TestBP).ToString();
+			const FString ModuleOnlyPath = FSoftObjectPath(ModuleOnlyBP).ToString();
+			const FViewModelWidgetConnections* NativeUser = Result.Widgets.FindByPredicate([&NativeUserPath](const FViewModelWidgetConnections& Widget)
+			{
+				return Widget.WidgetPath == NativeUserPath;
+			});
+			TestNotNull(TEXT("the widget that uses the native ViewModel is found"), NativeUser);
+			if (NativeUser)
+			{
+				TestFalse(TEXT("its rows are the native ViewModel's fields"), NativeUser->Connections.IsEmpty());
+			}
+			TestFalse(TEXT("a widget that does not use the ViewModel is not returned"), Result.Widgets.ContainsByPredicate([&ModuleOnlyPath](const FViewModelWidgetConnections& Widget)
+			{
+				return Widget.WidgetPath == ModuleOnlyPath;
+			}));
+		});
 	});
 }
 

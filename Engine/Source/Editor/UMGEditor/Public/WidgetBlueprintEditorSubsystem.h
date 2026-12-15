@@ -1299,11 +1299,13 @@ public:
 		const FString& ScopeFilter = TEXT(""));
 
 	/**
-	 * Reverse-searches every Widget Blueprint whose MVVM View references ViewModelClass, and returns
+	 * Reverse-searches every saved Widget Blueprint whose MVVM View declares ViewModelClass, and returns
 	 * each one's own connection map grouped per widget. Each widget's rows are narrowed to just the
 	 * VMFieldBinding bindings to that exact ViewModelClass; call GetWidgetConnectionMap directly for
-	 * a widget's whole map. Native (non-Blueprint) ViewModel classes never surface here, since they
-	 * have no on-disk package identity for the reverse search to find.
+	 * a widget's whole map. Native (C++) ViewModel classes are found too, except classes declared in
+	 * CoreUObject, Engine, BlueprintGraph or UnrealEd, whose packages the asset registry does not track.
+	 * For a native class, every saved Widget Blueprint that uses a type of the class's module is loaded
+	 * to check it, which can be slow for large modules.
 	 *
 	 * @param ViewModelClass  The ViewModel class to search for. Needs the ModelViewViewModel plugin; without it, or for a class that is not a ViewModel, this raises a script error.
 	 * @param ScopeFilter     Same substring-match semantics as GetWidgetConnectionMap's ScopeFilter.

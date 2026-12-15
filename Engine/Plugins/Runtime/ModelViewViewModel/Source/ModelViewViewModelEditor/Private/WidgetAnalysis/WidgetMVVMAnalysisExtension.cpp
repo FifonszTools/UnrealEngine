@@ -389,6 +389,26 @@ namespace
 		return Narrowed;
 	}
 
+	// Whether WidgetBlueprint's MVVM View has a ViewModelClass context, including one inherited from a parent Widget Blueprint
+	// as NarrowToViewModelClass does.
+	bool DeclaresViewModelClass(const UWidgetBlueprint* WidgetBlueprint, const UClass* ViewModelClass)
+	{
+		UMVVMBlueprintView* View = FWidgetMVVMBindingUtils::FindView(WidgetBlueprint);
+		if (!View)
+		{
+			return false;
+		}
+
+		for (const TPair<FGuid, FViewModelIdentity>& IdAndIdentity : FWidgetMVVMBindingUtils::BuildViewModelIdentitiesById(View))
+		{
+			if (IdAndIdentity.Value.Class == ViewModelClass)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	// Always reported: an MVVM binding can apply after Construct.
 	void ReadBindingOrigins(const UWidgetBlueprint& WidgetBlueprint, const FStringView PropertyNameFilter, TArray<FWidgetPropertyOverrideEntry>& OutOrigins)
 	{
@@ -474,7 +494,8 @@ namespace
 		AppendUnconnectedVmFields(OutConnections, &WidgetBlueprint);
 	}
 
-	// Native ViewModel classes have no on-disk asset, so GetReferencers finds nothing for them.
+	// For a native class the package is its module's script package, so referencers include widgets that only use other
+	// types of that module; the View check below drops them.
 	bool MapViewModelConnections(const UClass& ViewModelClass, TArray<FViewModelWidgetConnections>& OutWidgets)
 	{
 		if (!ViewModelClass.IsChildOf<UMVVMViewModelBase>())
@@ -509,7 +530,7 @@ namespace
 				}
 
 				const UWidgetBlueprint* ReferencingWidgetBlueprint = Cast<UWidgetBlueprint>(Asset.GetAsset());
-				if (!ReferencingWidgetBlueprint)
+				if (!ReferencingWidgetBlueprint || !DeclaresViewModelClass(ReferencingWidgetBlueprint, &ViewModelClass))
 				{
 					continue;
 				}
