@@ -233,6 +233,24 @@ EMovieGraphValueType UMovieGraphValueContainer::GetValueType() const
 	return MultiValueContainer->GetValueType(PropertyName);
 }
 
+void UMovieGraphValueContainer::InitializeValueType(EMovieGraphValueType ValueType, FName InPropertyName, EMovieGraphContainerType ContainerType)
+{
+	if (HasAnyFlags(RF_ClassDefaultObject))
+	{
+		return;
+	}
+
+	// Build the final descriptor in one step. The editing setters call Modify() even when no property change is broadcast.
+	if (const FPropertyBagPropertyDesc* Desc = MultiValueContainer->Values.FindPropertyDescByName(PropertyName))
+	{
+		const FName Name = InPropertyName.IsNone() ? PropertyName : InPropertyName;
+		FPropertyBagPropertyDesc DefaultDesc(Name, static_cast<EPropertyBagContainerType>(ContainerType), static_cast<EPropertyBagPropertyType>(ValueType));
+		DefaultDesc.ID = Desc->ID;
+		MultiValueContainer->Values.MigrateToNewBagStruct(UPropertyBag::GetOrCreateFromDescs({ DefaultDesc }));
+		PropertyName = Name;
+	}
+}
+
 void UMovieGraphValueContainer::SetValueType(EMovieGraphValueType ValueType, UObject* InValueTypeObject)
 {
 	return MultiValueContainer->SetValueType(PropertyName, ValueType, InValueTypeObject);

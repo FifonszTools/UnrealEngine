@@ -3,12 +3,9 @@
 
 #include "Graph/Nodes/MovieGraphSubgraphNode.h"
 
-#include "Containers/Ticker.h"
-#include "CoreGlobals.h"
 #include "MovieRenderPipelineCoreModule.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/Package.h"
-#include "UObject/WeakObjectPtrTemplates.h"
 
 #if WITH_EDITOR
 #include "Framework/Notifications/NotificationManager.h"
@@ -40,14 +37,6 @@ namespace UE::MovieGraph::Private
 			});
 
 		return PinProperties;
-	}
-}
-
-UMovieGraphSubgraphNode::UMovieGraphSubgraphNode()
-{
-	if (!HasAnyFlags(RF_ClassDefaultObject))
-	{
-		RefreshOnSubgraphAssetSaved();
 	}
 }
 
@@ -277,21 +266,12 @@ UMovieGraphConfig* UMovieGraphSubgraphNode::GetSubgraphAsset() const
 	return SubgraphAsset.LoadSynchronous();
 }
 
-void UMovieGraphSubgraphNode::RefreshOnSubgraphAssetSaved()
+void UMovieGraphSubgraphNode::RegisterDelegates()
 {
-	// UPackage::PackageSavedWithContextEvent is not thread safe, and a node in a graph that is being loaded is constructed on the async loading thread.
-	// The registration is deferred to the game thread's next tick, so the node misses a save of its subgraph asset that happens in the same frame
-	// that the node is loaded in.
-	// @todo Register from an override of RegisterDelegates() instead, which PostLoad() calls on the game thread, so that no save is missed.
-	if (!IsInGameThread())
+	Super::RegisterDelegates();
+
+	if (UPackage::PackageSavedWithContextEvent.IsBoundToObject(this))
 	{
-		ExecuteOnGameThread(UE_SOURCE_LOCATION, [WeakThis = MakeWeakObjectPtr(this)]()
-		{
-			if (UMovieGraphSubgraphNode* This = WeakThis.Get())
-			{
-				This->RefreshOnSubgraphAssetSaved();
-			}
-		});
 		return;
 	}
 

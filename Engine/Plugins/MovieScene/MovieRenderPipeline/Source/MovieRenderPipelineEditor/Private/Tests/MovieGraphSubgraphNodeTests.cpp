@@ -12,8 +12,13 @@
 #include "CoreGlobals.h"
 #include "Delegates/IDelegateInstance.h"
 #include "Graph/MovieGraphConfig.h"
+#include "Graph/Nodes/MovieGraphInputNode.h"
+#include "Graph/Nodes/MovieGraphOutputNode.h"
+#include "Graph/Nodes/MovieGraphSelectNode.h"
 #include "Graph/Nodes/MovieGraphSubgraphNode.h"
+#include "Graph/Nodes/MovieGraphVariableNode.h"
 #include "HAL/FileManager.h"
+#include "HAL/PlatformProcess.h"
 #include "Internationalization/Text.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/CoreDelegates.h"
@@ -103,19 +108,24 @@ private:
 };
 }
 
-/**
- * 1) Construct a subgraph node on another thread, as the async loading thread does for the nodes of a graph that it loads
- * 2) Verify the node isn't registered for package saves on that thread, and is registered on the game thread's next tick
- */
+/** A worker-created node binds at PostLoad if loading, or on the next game thread tick if fresh. */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMovieGraphSubgraphRegistrationThreadTest, "VirtualProduction.MovieGraph.Subgraph.RegistersForSavesOnGameThread", SubgraphTestFlags);
 bool FMovieGraphSubgraphRegistrationThreadTest::RunTest(const FString& Parameters)
 {
+	if (!FPlatformProcess::SupportsMultithreading())
+	{
+		return true;
+	}
+
 	UMovieGraphSubgraphNode* SubgraphNode = nullptr;
+	UMovieGraphSubgraphNode* LoadingNode = nullptr;
 	bool bConstructedOffGameThread = false;
-	Async(EAsyncExecution::Thread, [&SubgraphNode, &bConstructedOffGameThread]()
+	Async(EAsyncExecution::Thread, [&SubgraphNode, &LoadingNode, &bConstructedOffGameThread]()
 	{
 		bConstructedOffGameThread = !IsInGameThread();
 		SubgraphNode = NewObject<UMovieGraphSubgraphNode>(GetTransientPackage());
+		// Exercise the loading path on a worker even when the editor's async loading thread is disabled.
+		LoadingNode = NewObject<UMovieGraphSubgraphNode>(GetTransientPackage(), NAME_None, RF_NeedPostLoad);
 	}).Wait();
 
 	if (!TestNotNull(TEXT("The subgraph node is constructed"), SubgraphNode))
@@ -127,10 +137,15 @@ bool FMovieGraphSubgraphRegistrationThreadTest::RunTest(const FString& Parameter
 	ON_SCOPE_EXIT
 	{
 		SubgraphNode->AtomicallyClearInternalFlags(EInternalObjectFlags::Async);
+		LoadingNode->AtomicallyClearInternalFlags(EInternalObjectFlags::Async);
 	};
 
 	TestTrue(TEXT("The subgraph node is constructed on another thread"), bConstructedOffGameThread);
 	TestFalse(TEXT("The other thread doesn't register the node for package saves"), UPackage::PackageSavedWithContextEvent.IsBoundToObject(SubgraphNode));
+
+	TestFalse(TEXT("A loading node waits for PostLoad"), UPackage::PackageSavedWithContextEvent.IsBoundToObject(LoadingNode));
+	LoadingNode->ConditionalPostLoad();
+	TestTrue(TEXT("PostLoad binds immediately"), UPackage::PackageSavedWithContextEvent.IsBoundToObject(LoadingNode));
 
 	FTSTicker::GetCoreTicker().Tick(0.0f);
 	TestTrue(TEXT("The node is registered for package saves on the game thread's next tick"), UPackage::PackageSavedWithContextEvent.IsBoundToObject(SubgraphNode));
@@ -224,6 +239,98 @@ bool FMovieGraphSubgraphSaveRefreshesPinsTest::RunTest(const FString& Parameters
 	}
 	TestNotNull(TEXT("The subgraph node has a pin for the new input after the save"), SubgraphNode->GetInputPin(NewInputPinName));
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMovieGraphLoadedNodeTest, "VirtualProduction.MovieGraph.Subgraph.LoadedNodeInitialization", SubgraphTestFlags);
+bool FMovieGraphLoadedNodeTest::RunTest(const FString& Parameters)
+{
+	SetupTest(this, /* bSuppressLogWarnings= */ true, /* bSuppressLogErrors= */ false);
+
+	const FSavableGraph Source(TEXT("NodeInitialization"));
+	UMovieGraphSubgraphNode* Subgraph = Source.GetGraph()->ConstructRuntimeNode<UMovieGraphSubgraphNode>();
+	UMovieGraphSelectNode* Select = Source.GetGraph()->ConstructRuntimeNode<UMovieGraphSelectNode>();
+	TestTrue(TEXT("A fresh node binds immediately"), UPackage::PackageSavedWithContextEvent.IsBoundToObject(Subgraph));
+	Select->SetDataType(EMovieGraphValueType::Int32);
+	Select->SetOptions({ TEXT("17"), TEXT("42") });
+	Select->SetSelectedOption(TEXT("42"));
+
+	// Simulate a graph saved before the old deferred type initialization ran.
+	UMovieGraphVariable* ShotName = Source.GetGraph()->GetVariableByName(TEXT("shot_name"));
+	if (!TestNotNull(TEXT("The source graph has a shot name"), ShotName))
+	{
+		return false;
+	}
+	ShotName->SetValueType(EMovieGraphValueType::Double);
+	UMovieGraphVariableNode* ShotNode = Source.GetGraph()->ConstructRuntimeNode<UMovieGraphVariableNode>();
+	ShotNode->SetVariable(ShotName);
+	const FName ShotPinName(ShotName->GetMemberName());
+	const UMovieGraphPin* SourcePin = ShotNode->GetOutputPin(ShotPinName);
+	if (!TestNotNull(TEXT("The source variable has a pin"), SourcePin))
+	{
+		return false;
+	}
+	TestEqual(TEXT("The saved pin has the old type"), SourcePin->Properties.Type, EMovieGraphValueType::Double);
+
+	if (!TestTrue(TEXT("The graph is saved"), Source.Save()))
+	{
+		return false;
+	}
+
+	// Load a distinct package so the loader must construct the nodes.
+	const FString PackageName = Source.GetGraph()->GetPackage()->GetName();
+	const FString CopyName = PackageName + TEXT("_Copy");
+	const FString Filename = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetAssetPackageExtension());
+	const FString CopyFilename = FPackageName::LongPackageNameToFilename(CopyName, FPackageName::GetAssetPackageExtension());
+	if (!TestTrue(TEXT("The package is copied"), IFileManager::Get().Copy(*CopyFilename, *Filename) == COPY_OK))
+	{
+		return false;
+	}
+
+	FlushAsyncLoading(LoadPackageAsync(CopyName));
+	UPackage* Copy = FindPackage(nullptr, *CopyName);
+	ON_SCOPE_EXIT
+	{
+		if (Copy)
+		{
+			ResetLoaders(Copy);
+			ForEachObjectWithPackage(Copy, [](UObject* Object)
+			{
+				Object->ClearFlags(RF_Standalone);
+				return true;
+			});
+		}
+		IFileManager::Get().Delete(*CopyFilename);
+	};
+
+	UMovieGraphConfig* Loaded = Copy ? FindObject<UMovieGraphConfig>(Copy, TEXT("NodeInitialization")) : nullptr;
+	if (!TestNotNull(TEXT("The graph is loaded"), Loaded))
+	{
+		return false;
+	}
+
+	UMovieGraphSubgraphNode* LoadedSubgraph = FindObject<UMovieGraphSubgraphNode>(Loaded, *Subgraph->GetName());
+	UMovieGraphSelectNode* LoadedSelect = FindObject<UMovieGraphSelectNode>(Loaded, *Select->GetName());
+	if (!TestNotNull(TEXT("The subgraph node is loaded"), LoadedSubgraph) || !TestNotNull(TEXT("The select node is loaded"), LoadedSelect))
+	{
+		return false;
+	}
+
+	const UMovieGraphVariable* LoadedShotName = Loaded->GetVariableByName(TEXT("shot_name"));
+	if (TestNotNull(TEXT("The shot name is loaded"), LoadedShotName))
+	{
+		TestEqual(TEXT("The fixed global type is restored"), LoadedShotName->GetValueType(), EMovieGraphValueType::String);
+	}
+	const UMovieGraphVariableNode* LoadedShotNode = FindObject<UMovieGraphVariableNode>(Loaded, *ShotNode->GetName());
+	const UMovieGraphPin* LoadedPin = LoadedShotNode ? LoadedShotNode->GetOutputPin(ShotPinName) : nullptr;
+	if (TestNotNull(TEXT("The variable pin is loaded"), LoadedPin))
+	{
+		TestEqual(TEXT("The saved pin matches the repaired global type"), LoadedPin->Properties.Type, EMovieGraphValueType::String);
+	}
+	TestTrue(TEXT("The loaded input node is bound"), Loaded->OnGraphInputAddedDelegate.IsBoundToObject(Loaded->GetInputNode()));
+	TestTrue(TEXT("The loaded output node is bound"), Loaded->OnGraphOutputAddedDelegate.IsBoundToObject(Loaded->GetOutputNode()));
+	TestTrue(TEXT("The loaded node binds before the next tick"), UPackage::PackageSavedWithContextEvent.IsBoundToObject(LoadedSubgraph));
+	TestEqual(TEXT("The serialized selection survives loading"), LoadedSelect->GetSelectedOption(), FString(TEXT("42")));
 	return true;
 }
 

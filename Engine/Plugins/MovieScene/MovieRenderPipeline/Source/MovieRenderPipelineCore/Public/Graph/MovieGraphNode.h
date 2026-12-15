@@ -487,6 +487,7 @@ public:
 #endif
 
 	//~ Begin UObject Interface
+	MOVIERENDERPIPELINECORE_API virtual void PostInitProperties() override;
 	MOVIERENDERPIPELINECORE_API virtual void PostLoad() override;
 	MOVIERENDERPIPELINECORE_API virtual void PostDuplicate(EDuplicateMode::Type DuplicateMode) override;
 	MOVIERENDERPIPELINECORE_API virtual void PostEditImport() override;
@@ -536,8 +537,11 @@ protected:
 	/** Gets the pin properties for all properties which have been exposed on the node. */
 	MOVIERENDERPIPELINECORE_API virtual TArray<FMovieGraphPinProperties> GetExposedPinProperties() const;
 
-	/** Register any delegates that need to be set up on the node. Called in PostLoad(). */
+	/** Bind global delegates on the game thread. Graph-local input and output bindings run on the constructing thread. Rebinding must be idempotent. */
 	virtual void RegisterDelegates() { }
+
+private:
+	void RegisterDelegatesIfReady();
 
 protected:
 	UPROPERTY()

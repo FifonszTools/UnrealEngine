@@ -16,8 +16,6 @@ class UMovieGraphOutputNode : public UMovieGraphNode
 	GENERATED_BODY()
 
 public:
-	UE_API UMovieGraphOutputNode();
-	
 	UE_API virtual TArray<FMovieGraphPinProperties> GetInputPinProperties() const override;
 	UE_API virtual bool CanBeDisabled() const override;
 	

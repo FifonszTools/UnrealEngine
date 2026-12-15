@@ -228,6 +228,18 @@ public:
 	UE_API virtual bool IsDeletable() const override;
 	UE_API virtual bool CanRename(const FText& InNewName, FText& OutError) const override;
 	//~ End UMovieGraphMember interface
+
+protected:
+	/** Set the built-in variable's fixed type during construction, before its saved value is loaded. */
+	void InitializeGlobalType(EMovieGraphValueType InType);
+
+	//~ Begin UObject interface
+	UE_API virtual void PostLoad() override;
+	//~ End UObject interface
+
+private:
+	/** The type declared by the constructor, kept separate from the serialized bag so PostLoad can repair old graphs. */
+	EMovieGraphValueType GlobalType = EMovieGraphValueType::None;
 };
 
 UCLASS()

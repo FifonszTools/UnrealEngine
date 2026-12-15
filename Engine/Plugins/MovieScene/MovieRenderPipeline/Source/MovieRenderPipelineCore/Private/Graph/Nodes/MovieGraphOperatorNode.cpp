@@ -603,8 +603,7 @@ void UMovieGraphOperatorNode::CreateDefaultOperands(const int32 InNumOperands, c
 	for (int32 Index = 0; Index < InNumOperands; ++Index)
 	{
 		UMovieGraphValueContainer* Operand = CreateDefaultSubobject<UMovieGraphValueContainer>(*FString::Printf(TEXT("Operand%d"), Index));
-		Operand->SetValueType(InValueType);
-		Operand->SetPropertyName(GetOperandPinNameForIndex(Index));
+		Operand->InitializeValueType(InValueType, GetOperandPinNameForIndex(Index));
 		Operands.Add(Operand);
 	}
 }

@@ -14,8 +14,6 @@
 UMovieGraphCollectionNode::UMovieGraphCollectionNode()
 {
 	Collection = CreateDefaultSubobject<UMovieGraphCollection>(TEXT("Collection"));
-
-	RegisterDelegates();
 }
 
 #if WITH_EDITOR
@@ -68,6 +66,7 @@ void UMovieGraphCollectionNode::RegisterDelegates()
 #if WITH_EDITOR
 	if (Collection)
 	{
+		Collection->OnCollectionNameChangedDelegate.RemoveAll(this);
 		Collection->OnCollectionNameChangedDelegate.AddWeakLambda(this, [this](UMovieGraphCollection* ChangedCollection)
 		{
 			OnNodeChangedDelegate.Broadcast(this);

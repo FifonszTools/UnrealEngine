@@ -11,14 +11,6 @@
 
 #define LOCTEXT_NAMESPACE "MovieGraphNode"
 
-void UMovieGraphVariableNode::PostEditImport()
-{
-	Super::PostEditImport();
-
-	// Allow pasted/duplicated nodes to register delegates
-	RegisterDelegates();
-}
-
 bool UMovieGraphVariableNode::CanBeCopiedToGraph(const UMovieGraphConfig* InSourceGraph, const UMovieGraphConfig* InTargetGraph, FText& OutReason) const
 {
 	// The variable belongs to the source graph, so a copy elsewhere would reference a variable the target graph does not own
@@ -114,6 +106,12 @@ void UMovieGraphVariableNode::SetVariable(UMovieGraphVariable* InVariable)
 {
 	if (InVariable)
 	{
+#if WITH_EDITOR
+		if (GraphVariable && GraphVariable != InVariable)
+		{
+			GraphVariable->OnMovieGraphVariableChangedDelegate.RemoveAll(this);
+		}
+#endif
 		GraphVariable = InVariable;
 
 		// Update the output pin to reflect the new variable, and update the pin whenever the variable changes
@@ -167,6 +165,22 @@ FSlateIcon UMovieGraphVariableNode::GetIconAndTint(FLinearColor& OutColor) const
 	return VariableIcon;
 }
 #endif // WITH_EDITOR
+
+void UMovieGraphVariableNode::PostLoad()
+{
+	Super::PostLoad();
+
+	// Global variables repair legacy types during PostLoad. The node and its variable can load in either order.
+	if (UMovieGraphGlobalVariable* Global = Cast<UMovieGraphGlobalVariable>(GraphVariable))
+	{
+		Global->ConditionalPostLoad();
+		if (!OutputPins.IsEmpty() && OutputPins[0] && (OutputPins[0]->Properties.Type != Global->GetValueType()
+			|| OutputPins[0]->Properties.TypeObject != Global->GetValueTypeObject()))
+		{
+			UpdateOutputPin(Global);
+		}
+	}
+}
 
 void UMovieGraphVariableNode::RegisterDelegates()
 {

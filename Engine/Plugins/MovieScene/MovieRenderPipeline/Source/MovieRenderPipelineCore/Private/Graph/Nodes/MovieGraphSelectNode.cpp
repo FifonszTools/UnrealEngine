@@ -24,13 +24,10 @@ UMovieGraphSelectNode::UMovieGraphSelectNode()
 	if (!HasAnyFlags(RF_ClassDefaultObject))
 	{
 		SelectOptions = CreateDefaultSubobject<UMovieGraphValueContainer>(TEXT("SelectOptions"));
-		SelectOptions->SetValueContainerType(EMovieGraphContainerType::Array);
-		SelectOptions->SetValueType(EMovieGraphValueType::String);
-		SelectOptions->SetPropertyName(FName(TEXT("Options")));
+		SelectOptions->InitializeValueType(EMovieGraphValueType::String, "Options", EMovieGraphContainerType::Array);
 
 		SelectedOption = CreateDefaultSubobject<UMovieGraphValueContainer>(TEXT("SelectedOption"));
-		SelectedOption->SetValueType(EMovieGraphValueType::String);
-		SelectedOption->SetPropertyName(FName(TEXT("Selection")));
+		SelectedOption->InitializeValueType(EMovieGraphValueType::String, "Selection");
 	}
 }
 

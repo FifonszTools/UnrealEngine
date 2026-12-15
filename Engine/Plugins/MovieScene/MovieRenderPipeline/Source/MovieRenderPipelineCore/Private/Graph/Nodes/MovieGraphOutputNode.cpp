@@ -8,14 +8,6 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MovieGraphOutputNode)
 
-UMovieGraphOutputNode::UMovieGraphOutputNode()
-{
-	if (!HasAnyFlags(RF_ClassDefaultObject))
-	{
-		RegisterDelegates();
-	}
-}
-
 TArray<FMovieGraphPinProperties> UMovieGraphOutputNode::GetInputPinProperties() const
 {
 	TArray<FMovieGraphPinProperties> Properties;

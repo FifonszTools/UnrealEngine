@@ -187,6 +187,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category="Config")
 	UE_API void SetValueType(EMovieGraphValueType ValueType, UObject* InValueTypeObject = nullptr);
 
+	/** For construction and load repair only. Resets the property type without recording undo or notifying editor listeners. */
+	void InitializeValueType(EMovieGraphValueType ValueType, FName InPropertyName = NAME_None, EMovieGraphContainerType ContainerType = EMovieGraphContainerType::None);
+
 	/** Gets the object that defines the enum, struct, or class. */
 	UFUNCTION(BlueprintCallable, Category="Config")
 	UE_API const UObject* GetValueTypeObject() const;
@@ -225,9 +228,10 @@ public:
 	//~ End UObject interface
 #endif
 
-private:
+protected:
 	virtual void PostLoad() override;
-	
+
+private:
 	/**
 	 * Sets the configuration of this container from a property desc. This is less safe than the strongly-typed methods,
 	 * and is reserved only for UMovieJobVariableAssignmentContainer to call. The serialized representation of the value

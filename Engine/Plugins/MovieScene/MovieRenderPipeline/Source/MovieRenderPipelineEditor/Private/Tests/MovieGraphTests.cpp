@@ -11,14 +11,17 @@
 #include "Graph/MovieGraphRenderDataIdentifier.h"
 #include "Graph/MovieGraphRenderLayerSubsystem.h"
 #include "Graph/MovieGraphTraversalContext.h"
+#include "Graph/MovieGraphValueContainer.h"
 #include "Graph/MovieGraphValueView.h"
 #include "Graph/Nodes/MovieGraphApplyCVarPresetNode.h"
+#include "Graph/Nodes/MovieGraphBooleanNodes.h"
 #include "Graph/Nodes/MovieGraphBranchNode.h"
 #include "Graph/Nodes/MovieGraphCollectionNode.h"
 #include "Graph/Nodes/MovieGraphDeferredPanoramicPassNode.h"
 #include "Graph/Nodes/MovieGraphDeferredPassNode.h"
 #include "Graph/Nodes/MovieGraphGlobalOutputSettingNode.h"
 #include "Graph/Nodes/MovieGraphInputNode.h"
+#include "Graph/Nodes/MovieGraphMaterialParameterCollectionModifierNode.h"
 #include "Graph/Nodes/MovieGraphModifierNode.h"
 #include "Graph/Nodes/MovieGraphOutputNode.h"
 #include "Graph/Nodes/MovieGraphPathTracerPassNode.h"
@@ -30,13 +33,17 @@
 
 #include "Algo/AllOf.h"
 #include "Algo/RemoveIf.h"
+#include "Async/Async.h"
 #include "Editor.h"
+#include "HAL/PlatformProcess.h"
 #include "Misc/AutomationTest.h"
 #include "MoviePipelineUtils.h"
 #include "ScopedTransaction.h"
 #include "UObject/Class.h"
 #include "UObject/NameTypes.h"
 #include "UObject/Package.h"
+#include "UObject/UObjectGlobals.h"
+#include "UObject/UObjectHash.h"
 
 namespace UE::MovieGraph::Private::Tests
 {
@@ -217,6 +224,102 @@ namespace UE::MovieGraph::Private::Tests
 			}
 		}
 	};
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMovieGraphNodeDefaultsTest, "VirtualProduction.MovieGraph.NodeDefaults", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter);
+	bool FMovieGraphNodeDefaultsTest::RunTest(const FString& Parameters)
+	{
+		UMovieGraphConfig* Graph = NewObject<UMovieGraphConfig>();
+		int32 Notifications = 0;
+		const FDelegateHandle Handle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddLambda(
+			[Graph, &Notifications](UObject* Object, FPropertyChangedEvent&)
+			{
+				if (Object && Object->IsA<UMovieGraphValueContainer>() && Object->IsIn(Graph))
+				{
+					++Notifications;
+				}
+			});
+
+		NewObject<UMovieGraphSelectNode>(Graph);
+		NewObject<UMovieGraphAndNode>(Graph);
+		FCoreUObjectDelegates::OnObjectPropertyChanged.Remove(Handle);
+		TestEqual(TEXT("Constructing Select and operator nodes does not report edits"), Notifications, 0);
+
+		for (const TCHAR* Name : { TEXT("shot_name"), TEXT("seq_name"), TEXT("camera_name"), TEXT("frame_num") })
+		{
+			const UMovieGraphVariable* Variable = Graph->GetVariableByName(Name);
+			if (TestNotNull(Name, Variable))
+			{
+				const EMovieGraphValueType ExpectedType = FCString::Strcmp(Name, TEXT("frame_num")) == 0 ? EMovieGraphValueType::Int32 : EMovieGraphValueType::String;
+				TestEqual(Name, Variable->GetValueType(), ExpectedType);
+			}
+		}
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMovieGraphWorkerGraphTest, "VirtualProduction.MovieGraph.WorkerGraphBindings", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter);
+	bool FMovieGraphWorkerGraphTest::RunTest(const FString& Parameters)
+	{
+		if (!FPlatformProcess::SupportsMultithreading())
+		{
+			return true;
+		}
+
+		UMovieGraphConfig* Graph = Async(EAsyncExecution::Thread, []()
+		{
+			return NewObject<UMovieGraphConfig>();
+		}).Get();
+
+		// Release the worker's GC protection on the graph and all of its subobjects.
+		ForEachObjectWithOuter(Graph, [](UObject* Object)
+		{
+			Object->AtomicallyClearInternalFlags(EInternalObjectFlags::Async);
+		}, EGetObjectsFlags::IncludeNestedObjects);
+		Graph->AtomicallyClearInternalFlags(EInternalObjectFlags::Async);
+
+		TestTrue(TEXT("The input node is bound before the next tick"), Graph->OnGraphInputAddedDelegate.IsBoundToObject(Graph->GetInputNode()));
+		TestTrue(TEXT("The output node is bound before the next tick"), Graph->OnGraphOutputAddedDelegate.IsBoundToObject(Graph->GetOutputNode()));
+
+		UMovieGraphInput* Input = Graph->AddInput();
+		UMovieGraphOutput* Output = Graph->AddOutput();
+		Input->SetMemberName(TEXT("RenamedInput"));
+		Output->SetMemberName(TEXT("RenamedOutput"));
+		TestNotNull(TEXT("The input rename updates the pin immediately"), Graph->GetInputNode()->GetOutputPin("RenamedInput"));
+		TestNotNull(TEXT("The output rename updates the pin immediately"), Graph->GetOutputNode()->GetInputPin("RenamedOutput"));
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMovieGraphNodeDelegateTest, "VirtualProduction.MovieGraph.NodeDelegates", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter);
+	bool FMovieGraphNodeDelegateTest::RunTest(const FString& Parameters)
+	{
+		UMovieGraphConfig* Graph = NewObject<UMovieGraphConfig>();
+		UMovieGraphMaterialParameterCollectionModifierNode* Modifier = Graph->ConstructRuntimeNode<UMovieGraphMaterialParameterCollectionModifierNode>();
+		UMovieGraphEvaluatedConfig* Evaluated = NewObject<UMovieGraphEvaluatedConfig>();
+		UMovieGraphMaterialParameterCollectionModifierNode* Flattened = NewObject<UMovieGraphMaterialParameterCollectionModifierNode>(Evaluated);
+		TestTrue(TEXT("An editable modifier tracks property changes"), FCoreUObjectDelegates::OnObjectPropertyChanged.IsBoundToObject(Modifier));
+		TestFalse(TEXT("A flattened modifier does not register"), FCoreUObjectDelegates::OnObjectPropertyChanged.IsBoundToObject(Flattened));
+
+		UMovieGraphVariableNode* VariableNode = Graph->ConstructRuntimeNode<UMovieGraphVariableNode>();
+		UMovieGraphVariable* First = Graph->AddVariable(TEXT("First"));
+		UMovieGraphVariable* Second = Graph->AddVariable(TEXT("Second"));
+		VariableNode->SetVariable(First);
+		VariableNode->SetVariable(Second);
+		TestFalse(TEXT("The previous variable is unbound"), First->OnMovieGraphVariableChangedDelegate.IsBoundToObject(VariableNode));
+		TestTrue(TEXT("The new variable is bound"), Second->OnMovieGraphVariableChangedDelegate.IsBoundToObject(VariableNode));
+
+		UMovieGraphCollectionNode* Original = Graph->ConstructRuntimeNode<UMovieGraphCollectionNode>();
+		UMovieGraphCollectionNode* Duplicate = DuplicateObject(Original, Graph);
+		Duplicate->PostEditImport();
+
+		int32 ChangeCount = 0;
+		const FDelegateHandle Handle = Duplicate->OnNodeChangedDelegate.AddLambda([&ChangeCount](const UMovieGraphNode*)
+		{
+			++ChangeCount;
+		});
+		Duplicate->Collection->SetCollectionName(TEXT("Renamed"));
+		Duplicate->OnNodeChangedDelegate.Remove(Handle);
+		TestEqual(TEXT("Rebinding after duplication and paste delivers a single change"), ChangeCount, 1);
+		return true;
+	}
 
 	/**
 	* 1) Add a null node, verify that NumNodes == 0

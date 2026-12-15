@@ -393,6 +393,23 @@ UMovieGraphGlobalVariable::UMovieGraphGlobalVariable()
 	bIsEditable = false;
 }
 
+void UMovieGraphGlobalVariable::InitializeGlobalType(EMovieGraphValueType InType)
+{
+	GlobalType = InType;
+	InitializeValueType(GlobalType);
+}
+
+void UMovieGraphGlobalVariable::PostLoad()
+{
+	Super::PostLoad();
+
+	// Older graphs could be saved before the deferred initialization changed the default double type.
+	if (GlobalType != EMovieGraphValueType::None && !HasAnyFlags(RF_ClassDefaultObject) && GetValueType() != GlobalType)
+	{
+		InitializeValueType(GlobalType);
+	}
+}
+
 bool UMovieGraphGlobalVariable::IsDeletable() const
 {
 	return false;
@@ -407,57 +424,25 @@ bool UMovieGraphGlobalVariable::CanRename(const FText& InNewName, FText& OutErro
 UMovieGraphGlobalVariable_ShotName::UMovieGraphGlobalVariable_ShotName()
 {
 	Name = FString(TEXT("shot_name"));
-
-	// SetValueType() will result in a PostEditChangeProperty call; ensure it's only called on the game thread
-	AsyncTask(ENamedThreads::GameThread, [WeakThis = TWeakObjectPtr(this)]()
-	{
-		if (UMovieGraphGlobalVariable_ShotName* ShotVariable = WeakThis.Get())
-		{
-			ShotVariable->SetValueType(EMovieGraphValueType::String);
-		}
-	});
+	InitializeGlobalType(EMovieGraphValueType::String);
 }
 
 UMovieGraphGlobalVariable_SequenceName::UMovieGraphGlobalVariable_SequenceName()
 {
 	Name = FString(TEXT("seq_name"));
-
-	// SetValueType() will result in a PostEditChangeProperty call; ensure it's only called on the game thread
-	AsyncTask(ENamedThreads::GameThread, [WeakThis = TWeakObjectPtr(this)]()
-	{
-		if (UMovieGraphGlobalVariable_SequenceName* SequenceVariable = WeakThis.Get())
-		{
-			SequenceVariable->SetValueType(EMovieGraphValueType::String);
-		}
-	});
+	InitializeGlobalType(EMovieGraphValueType::String);
 }
 
 UMovieGraphGlobalVariable_FrameNumber::UMovieGraphGlobalVariable_FrameNumber()
 {
 	Name = FString(TEXT("frame_num"));
-
-	// SetValueType() will result in a PostEditChangeProperty call; ensure it's only called on the game thread
-	AsyncTask(ENamedThreads::GameThread, [WeakThis = TWeakObjectPtr(this)]()
-	{
-		if (UMovieGraphGlobalVariable_FrameNumber* FrameVariable = WeakThis.Get())
-		{
-			FrameVariable->SetValueType(EMovieGraphValueType::Int32);
-		}
-	});
+	InitializeGlobalType(EMovieGraphValueType::Int32);
 }
 
 UMovieGraphGlobalVariable_CameraName::UMovieGraphGlobalVariable_CameraName()
 {
 	Name = FString(TEXT("camera_name"));
-
-	// SetValueType() will result in a PostEditChangeProperty call; ensure it's only called on the game thread
-	AsyncTask(ENamedThreads::GameThread, [WeakThis = TWeakObjectPtr(this)]()
-	{
-		if (UMovieGraphGlobalVariable_CameraName* CameraVariable = WeakThis.Get())
-		{
-			CameraVariable->SetValueType(EMovieGraphValueType::String);
-		}
-	});
+	InitializeGlobalType(EMovieGraphValueType::String);
 }
 
 void UMovieGraphGlobalVariable_ShotName::UpdateValue(const FMovieGraphTraversalContext* InTraversalContext, const UMovieGraphPipeline* InPipeline)

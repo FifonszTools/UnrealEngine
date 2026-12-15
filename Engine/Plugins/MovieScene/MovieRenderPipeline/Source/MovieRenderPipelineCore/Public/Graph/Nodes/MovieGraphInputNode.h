@@ -16,8 +16,6 @@ class UMovieGraphInputNode : public UMovieGraphNode
 	GENERATED_BODY()
 
 public:
-	UE_API UMovieGraphInputNode();
-
 	//~ Begin UMovieGraphNode interface
 	UE_API virtual TArray<FMovieGraphPinProperties> GetOutputPinProperties() const override;
 	UE_API virtual TArray<UMovieGraphPin*> EvaluatePinsToFollow(FMovieGraphEvaluationContext& InContext) const override;

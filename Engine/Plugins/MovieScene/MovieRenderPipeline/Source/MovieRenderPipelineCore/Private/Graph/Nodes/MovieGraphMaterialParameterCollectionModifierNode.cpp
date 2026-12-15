@@ -72,14 +72,23 @@ void UMovieGraphMaterialParameterCollectionModifierNode::PostEditChangeProperty(
 	}
 }
 
+void UMovieGraphMaterialParameterCollectionModifierNode::RegisterDelegates()
+{
+	Super::RegisterDelegates();
+
+	// Flattened render settings are short-lived and do not track editor changes.
+	if (GetGraph() && !FCoreUObjectDelegates::OnObjectPropertyChanged.IsBoundToObject(this))
+	{
+		FCoreUObjectDelegates::OnObjectPropertyChanged.AddUObject(this, &UMovieGraphMaterialParameterCollectionModifierNode::OnObjectPropertyChanged);
+	}
+}
+
 void UMovieGraphMaterialParameterCollectionModifierNode::PostLoad()
 {
 	Super::PostLoad();
 
 	if (!HasAnyFlags(RF_ClassDefaultObject))
 	{
-		// Update the node's dynamic properties if any properties within the MPC asset changes (its scalar/vector parameters).
-		FCoreUObjectDelegates::OnObjectPropertyChanged.AddUObject(this, &UMovieGraphMaterialParameterCollectionModifierNode::OnObjectPropertyChanged);
 		UpdateDynamicProperties();
 	}
 }

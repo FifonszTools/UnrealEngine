@@ -22,7 +22,7 @@ public:
 	UMovieGraphVariableNode() = default;
 
 	//~ Begin UObject interface
-	UE_API virtual void PostEditImport() override;
+	UE_API virtual void PostLoad() override;
 	//~ End UObject interface
 
 	UE_API virtual bool CanBeCopiedToGraph(const UMovieGraphConfig* InSourceGraph, const UMovieGraphConfig* InTargetGraph, FText& OutReason) const override;

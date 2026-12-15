@@ -3,12 +3,17 @@
 
 #include "Graph/MovieGraphNode.h"
 
+#include "Containers/Ticker.h"
+#include "CoreGlobals.h"
 #include "Graph/IMovieGraphEditorBridge.h"
 #include "Graph/MovieGraphConfig.h"
 #include "Graph/MovieGraphUtils.h"
 #include "Graph/MovieGraphValueContainer.h"
+#include "Graph/Nodes/MovieGraphInputNode.h"
+#include "Graph/Nodes/MovieGraphOutputNode.h"
 #include "Graph/Nodes/MovieGraphRerouteNode.h"
 #include "UObject/Stack.h"
+#include "UObject/WeakObjectPtrTemplates.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MovieGraphNode)
 
@@ -588,11 +593,58 @@ TArray<TPair<FName, UClass*>> UMovieGraphNode::GetHiddenProperties() const
 }
 #endif // WITH_EDITOR
 
+void UMovieGraphNode::RegisterDelegatesIfReady()
+{
+	// Loaded nodes bind in PostLoad, once their serialized references are available.
+	if (IsTemplate() || HasAnyFlags(RF_NeedLoad | RF_NeedPostLoad))
+	{
+		return;
+	}
+
+	if (IsInGameThread())
+	{
+		RegisterDelegates();
+	}
+	else
+	{
+		// A fresh node constructed on a worker won't receive PostLoad.
+		ExecuteOnGameThread(UE_SOURCE_LOCATION, [WeakThis = MakeWeakObjectPtr(this)]()
+		{
+			if (UMovieGraphNode* Node = WeakThis.Get())
+			{
+				Node->RegisterDelegatesIfReady();
+			}
+		});
+	}
+}
+
+void UMovieGraphNode::PostInitProperties()
+{
+	Super::PostInitProperties();
+
+	// The graph creates its input and output subobjects before the loader flags their exports.
+	if (HasAnyFlags(RF_DefaultSubObject) && (IsA<UMovieGraphInputNode>() || IsA<UMovieGraphOutputNode>()))
+	{
+		if (const UMovieGraphConfig* Graph = GetGraph())
+		{
+			// These bindings are local to the graph. Bind on its constructing thread before it adds
+			// members, so a queued callback can't enumerate the member arrays while they're being built.
+			if (!IsTemplate() && !Graph->HasAnyFlags(RF_NeedLoad | RF_NeedPostLoad) && !HasAnyFlags(RF_NeedLoad | RF_NeedPostLoad))
+			{
+				RegisterDelegates();
+			}
+			return;
+		}
+	}
+
+	RegisterDelegatesIfReady();
+}
+
 void UMovieGraphNode::PostLoad()
 {
 	Super::PostLoad();
 
-	RegisterDelegates();
+	RegisterDelegatesIfReady();
 }
 
 void UMovieGraphNode::PostDuplicate(EDuplicateMode::Type DuplicateMode)
@@ -600,12 +652,14 @@ void UMovieGraphNode::PostDuplicate(EDuplicateMode::Type DuplicateMode)
 	Super::PostDuplicate(DuplicateMode);
 
 	// New graphs are typically created by duplicating a template. Make sure the nodes in the template have their delegates registered.
-	RegisterDelegates();
+	RegisterDelegatesIfReady();
 }
 
 void UMovieGraphNode::PostEditImport()
 {
 	Super::PostEditImport();
+
+	RegisterDelegatesIfReady();
 
 	// Text import is how the editor pastes nodes, and the paste buffer carries the source's GUID. Nodes such as SetCVarValue use the
 	// GUID as their identity when the graph is flattened, so a pasted node needs its own.

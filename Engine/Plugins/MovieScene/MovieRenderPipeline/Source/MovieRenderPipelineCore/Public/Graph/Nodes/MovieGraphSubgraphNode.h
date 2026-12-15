@@ -21,8 +21,6 @@ class UMovieGraphSubgraphNode : public UMovieGraphNode
 	GENERATED_BODY()
 
 public:
-	UE_API UMovieGraphSubgraphNode();
-
 	//~ Begin UMovieGraphNode interface
 	UE_API virtual TArray<FMovieGraphPinProperties> GetInputPinProperties() const override;
 	UE_API virtual TArray<FMovieGraphPinProperties> GetOutputPinProperties() const override;
@@ -51,9 +49,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category="Graph")
 	UE_API UMovieGraphConfig* GetSubgraphAsset() const;
 
-private:
-	/** Update the subgraph to reflect the subgraph asset when the subgraph asset is saved. */
-	UE_API void RefreshOnSubgraphAssetSaved();
+protected:
+	UE_API virtual void RegisterDelegates() override;
 
 private:
 	UPROPERTY(EditAnywhere, Category="Graph")

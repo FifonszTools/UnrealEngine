@@ -3,11 +3,14 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Async/Async.h"
 #include "Graph/MovieGraphMultiValueContainer.h"
 #include "Graph/MovieGraphValueContainer.h"
+#include "HAL/PlatformProcess.h"
 #include "Misc/AutomationTest.h"
 #include "StructUtils/PropertyBag.h"
 #include "UObject/Package.h"
+#include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealType.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMovieGraphValueContainerDefaultPropertyIdTest, "MovieRenderPipeline.Graph.ValueContainer.DefaultPropertyIdIsFixed",
@@ -44,5 +47,50 @@ bool FMovieGraphValueContainerDefaultPropertyIdTest::RunTest(const FString& Para
 	}
 	return true;
 }
+
+#if WITH_EDITOR
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMovieGraphValueTypeNotificationTest, "VirtualProduction.MovieGraph.ValueTypeNotifications", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter);
+bool FMovieGraphValueTypeNotificationTest::RunTest(const FString& Parameters)
+{
+	UMovieGraphValueContainer* Value = NewObject<UMovieGraphValueContainer>();
+	bool bContainerNotified = false;
+	bool bOwnerNotified = false;
+	const FDelegateHandle Handle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddLambda(
+		[Value, &bContainerNotified, &bOwnerNotified](UObject* Object, FPropertyChangedEvent&)
+		{
+			if (Object == Value)
+			{
+				bOwnerNotified = true;
+			}
+			else if (Object && Object->GetOuter() == Value)
+			{
+				bContainerNotified = true;
+			}
+		});
+
+	// Async runs inline on platforms without multithreading.
+	if (FPlatformProcess::SupportsMultithreading())
+	{
+		Async(EAsyncExecution::Thread, [Value]()
+		{
+			Value->InitializeValueType(EMovieGraphValueType::String);
+		}).Wait();
+
+		TestEqual(TEXT("The type is initialized off the game thread"), Value->GetValueType(), EMovieGraphValueType::String);
+		TestFalse(TEXT("Initialization skips the container notification"), bContainerNotified);
+		TestFalse(TEXT("Initialization skips the owner notification"), bOwnerNotified);
+	}
+
+	Value->InitializeValueType(EMovieGraphValueType::Int32);
+	TestFalse(TEXT("Game thread initialization skips the container notification"), bContainerNotified);
+	TestFalse(TEXT("Game thread initialization skips the owner notification"), bOwnerNotified);
+
+	Value->SetValueType(EMovieGraphValueType::Bool);
+	FCoreUObjectDelegates::OnObjectPropertyChanged.Remove(Handle);
+	TestTrue(TEXT("A game thread edit notifies the container"), bContainerNotified);
+	TestTrue(TEXT("A game thread edit notifies the owner"), bOwnerNotified);
+	return true;
+}
+#endif // WITH_EDITOR
 
 #endif // WITH_DEV_AUTOMATION_TESTS

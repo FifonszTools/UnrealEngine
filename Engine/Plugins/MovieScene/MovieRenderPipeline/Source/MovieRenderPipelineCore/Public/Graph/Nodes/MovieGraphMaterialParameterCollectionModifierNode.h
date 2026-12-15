@@ -64,6 +64,10 @@ public:
 	TSoftObjectPtr<UMaterialParameterCollection> MaterialParameterCollection;
 
 private:
+#if WITH_EDITOR
+	UE_API virtual void RegisterDelegates() override;
+#endif
+
 	void OnObjectPropertyChanged(UObject* ObjectBeingModified, FPropertyChangedEvent& PropertyChangedEvent);
 	
 	// These should really be defined somewhere outside of MRG, but they don't appear to be.
