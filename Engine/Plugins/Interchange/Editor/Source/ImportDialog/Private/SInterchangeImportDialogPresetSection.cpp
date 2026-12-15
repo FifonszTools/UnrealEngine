@@ -812,10 +812,10 @@ namespace UE::Interchange::ImportDialog
 
 						// Standalone keeps it alive, and it would stay at that path for the next Save As to run into
 						auto DiscardNewPresetAsset = [NewPresetAsset]()
-							{
-								NewPresetAsset->ClearFlags(RF_Standalone | RF_Public);
-								NewPresetAsset->MarkAsGarbage();
-							};
+						{
+							NewPresetAsset->ClearFlags(RF_Standalone | RF_Public);
+							NewPresetAsset->MarkAsGarbage();
+						};
 
 						if (!ensure(NewPresetAsset->DeepCopy(PresetAsset.Get())))
 						{
@@ -832,11 +832,21 @@ namespace UE::Interchange::ImportDialog
 
 							FAssetData NewAssetData = AssetRegistry.GetAssetByObjectPath(FSoftObjectPath(NewPresetAsset));
 
-							FNotificationInfo Info(FText::Format(
-								NSLOCTEXT("ImportDialogPresetSection", "PresetSavedNotification", "Preset saved: {0}"),
-								FText::FromString(NewPresetAsset->GetPathName())));
-							Info.ExpireDuration = 5.0f;
-							FSlateNotificationManager::Get().AddNotification(Info);
+							auto IsPresetAssetInternalOnly = []()
+							{
+								const IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Interchange.FeatureFlags.PresetAsset.InternalOnly"));
+								return CVar && CVar->GetBool();
+							};
+
+							// Hide the notification for UEFN
+							if (!IsPresetAssetInternalOnly())
+							{
+								FNotificationInfo Info(FText::Format(
+									NSLOCTEXT("ImportDialogPresetSection", "PresetSavedNotification", "Preset saved: {0}"),
+									FText::FromString(NewPresetAsset->GetPathName())));
+								Info.ExpireDuration = 5.0f;
+								FSlateNotificationManager::Get().AddNotification(Info);
+							}
 
 							OwnerWidget->SavedPresetAssets.Add(NewAssetData);
 
