@@ -159,7 +159,7 @@ bool FStaticMeshBuildEvents::ExecutePostLoad(FStaticMeshPostLoadContext& Context
 	if (!Context.bIsCookedForEditor)
 	{
 		// Generate and cache render data
-		Mesh.CacheDerivedData();
+		CacheDerivedData();
 		if (Mesh.IsNaniteAssembly())
 		{
 			Mesh.CalculateExtendedBounds(); // in case of changes due to references
@@ -430,7 +430,7 @@ void FStaticMeshBuildEvents::FinishExecutePostLoad(FStaticMeshPostLoadContext& C
 	// the one the cooker will generate during save.
 	if (!Context.bIsCookedForEditor)
 	{
-		Mesh.PrepareDerivedDataForActiveTargetPlatforms();
+		PrepareDerivedDataForActiveTargetPlatforms();
 	}
 
 	Mesh.ReleaseAsyncProperty(EStaticMeshAsyncProperties::SectionInfoMap);

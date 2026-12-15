@@ -5,6 +5,7 @@
 
 #include "AI/Navigation/NavCollisionBase.h"
 #include "DistanceFieldAtlas.h"
+#include "Engine/IStaticMeshBuildHost.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshSourceData.h"
 #include "EngineLogs.h"
@@ -26,9 +27,11 @@
 #include "MeshUtilities.h"
 #include "MeshUtilitiesCommon.h"
 #include "Misc/PackageAccessTracking.h"
+#include "Misc/PackageAccessTrackingOps.h"
 #include "Misc/ScopedSlowTask.h"
 #include "ObjectCacheContext.h"
 #include "RenderingThread.h"
+#include "Serialization/MemoryHasher.h"
 #include "StaticMeshBuild/StaticMeshDerivedDataKey.h"
 #include "StaticMeshCompiler.h"
 #endif // WITH_EDITOR
@@ -435,14 +438,14 @@ bool FStaticMeshBuildEvents::ExecuteBuild(const UStaticMesh::FBuildParameters& B
 	FString ExistingDerivedDataKey = GetRenderDataDerivedDataKey();
 
 	// Free existing render data and recache.
-	Mesh.CacheDerivedData();
+	CacheDerivedData();
 
 	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
 	{
 		return false;
 	}
 
-	Mesh.PrepareDerivedDataForActiveTargetPlatforms();
+	PrepareDerivedDataForActiveTargetPlatforms();
 
 	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
 	{
@@ -586,7 +589,7 @@ bool FStaticMeshBuildEvents::ExecuteBuild(const UStaticMesh::FBuildParameters& B
 			}
 		}
 
-		ensureMsgf(Mesh.ComputeDeterministicLightingGuid(),
+		ensureMsgf(ComputeDeterministicLightingGuid(),
 			TEXT("ComputeDeterministicLightingGuid failed for %s immediately after render data build (missing RenderData or empty DerivedDataKey); LightingGuid may be stale/non-deterministic."),
 			*Mesh.GetPathName());
 	}
@@ -597,10 +600,75 @@ bool FStaticMeshBuildEvents::ExecuteBuild(const UStaticMesh::FBuildParameters& B
 		// still have occurred. Recompute here, on the build path where the render data is already in hand, so that
 		// callers (PostEditChangeProperty, PostDuplicate) do not have to recompute it themselves and force a
 		// blocking wait on the async build to keep the guid current (which hangs the editor during interactive edits).
-		Mesh.ComputeDeterministicLightingGuid();
+		ComputeDeterministicLightingGuid();
 	}
 
 	return bHasRenderDataChanged;
+}
+
+bool FStaticMeshBuildEvents::ComputeDeterministicLightingGuid()
+{
+	UStaticMesh& Mesh = GetOwner();
+	FStaticMeshRenderData* LocalRenderData = Mesh.GetRenderData();
+	const FString& RenderDataDerivedDataKey = GetRenderDataDerivedDataKey();
+	if (!LocalRenderData || RenderDataDerivedDataKey.IsEmpty())
+	{
+		UE_LOGF(LogStaticMesh, Verbose, "ComputeDeterministicLightingGuid: render data unavailable for %ls; keeping existing LightingGuid %ls",
+			*Mesh.GetPathName(), *Mesh.GetLightingGuid().ToString());
+		return false;
+	}
+
+	// Deterministic content hash of the inputs that should invalidate static lighting
+	FMemoryHasherBlake3 Hasher;
+	Hasher << const_cast<FString&>(RenderDataDerivedDataKey);
+	int32 LocalLightMapCoordinate = Mesh.GetLightMapCoordinateIndex();
+	int32 LocalLightMapResolution = Mesh.GetLightMapResolution();
+	Hasher << LocalLightMapCoordinate;
+	Hasher << LocalLightMapResolution;
+
+	for (int32 LODIndex = 0; LODIndex < LocalRenderData->LODResources.Num(); ++LODIndex)
+	{
+		// Same generated-LOD rule as FStaticMeshRenderData::ResolveSectionInfo: generated LODs inherit the
+		// base LOD's section flags, so their SectionInfoMap entries (seeded only on a DDC miss) do not apply.
+		const bool bIsGeneratedLOD = LODIndex > 0 && (!Mesh.IsMeshDescriptionValid(LODIndex) || Mesh.IsReductionActive(LODIndex));
+		const int32 FlagLODIndex = bIsGeneratedLOD ? 0 : LODIndex;
+
+		const FStaticMeshLODResources& LOD = LocalRenderData->LODResources[LODIndex];
+		for (int32 SectionIndex = 0; SectionIndex < LOD.Sections.Num(); ++SectionIndex)
+		{
+			uint8 bSectionCastShadow = Mesh.GetSectionInfoMap().Get(FlagLODIndex, SectionIndex).bCastShadow ? 1 : 0;
+			Hasher << bSectionCastShadow;
+		}
+	}
+
+	Mesh.SetLightingGuid(FGuid::NewGuidFromHash(Hasher.Finalize()));
+	return true;
+}
+
+void FStaticMeshBuildEvents::OnNaniteAssemblyReferenceBuilt()
+{
+	UStaticMesh& Mesh = GetOwner();
+
+	// Called from another mesh's notification; what the rebuild reads is a build input of this mesh's package.
+	UE_TRACK_REFERENCING_PACKAGE_SCOPED(&Mesh, PackageAccessTrackingOps::NAME_CookerBuildObject);
+	if (!Mesh.IsCompiling())
+	{
+		// Check to see if we need to rebuild and recache render data for the running platform
+		const ITargetPlatform* TargetPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
+		const FStaticMeshLODGroup& PlatformLODGroup = TargetPlatform->GetStaticMeshLODSettings().GetLODGroup(Mesh.GetLODGroup());
+		FString CurrentDDCKey = UE::Private::StaticMesh::BuildStaticMeshDerivedDataKey(TargetPlatform, &Mesh, PlatformLODGroup);
+		bool bHasRenderDataForKey = GetRenderDataDerivedDataKey() == CurrentDDCKey;
+		ForEachCachedPlatformRenderData([this, &CurrentDDCKey, &bHasRenderDataForKey](FStaticMeshRenderData& PlatformRenderData)
+		{
+			const FStaticMeshRenderDataBuildData* PlatformBuildData = FindBuildData(PlatformRenderData);
+			bHasRenderDataForKey |= PlatformBuildData && PlatformBuildData->DerivedDataKey == CurrentDDCKey;
+		});
+
+		if (!bHasRenderDataForKey)
+		{
+			Mesh.Build();
+		}
+	}
 }
 
 void FStaticMeshBuildEvents::FinishBuild(const TArray<IStaticMeshComponent*>& InAffectedComponents, bool bHasRenderDataChanged, bool bShouldComputeExtendedBounds)
@@ -826,6 +894,63 @@ void FStaticMeshBuildEvents::AppendToClassSchema(FAppendToClassSchemaContext& Co
 
 	AppendMeshCardConstantsToClassSchema(Context);
 	AppendDistanceFieldConstantsToClassSchema(Context);
+}
+
+namespace UE::StaticMesh::Private
+{
+	/** Engine's editor build of static meshes: forwards each step to the mesh's FStaticMeshBuildEvents. */
+	static struct FStaticMeshBuildHost final : IStaticMeshBuildHost
+	{
+		FStaticMeshBuildHost()
+		{
+			UStaticMesh::SetBuildHost(this);
+		}
+
+		~FStaticMeshBuildHost()
+		{
+			UStaticMesh::SetBuildHost(nullptr);
+		}
+
+		virtual void BeginPostLoad(UStaticMesh& Mesh, FStaticMeshPostLoadContext& Context) override
+		{
+			Mesh.GetPartial<FStaticMeshBuildEvents>().BeginPostLoad(Context);
+		}
+
+		virtual bool ExecutePostLoad(UStaticMesh& Mesh, FStaticMeshPostLoadContext& Context) override
+		{
+			return Mesh.GetPartial<FStaticMeshBuildEvents>().ExecutePostLoad(Context);
+		}
+
+		virtual void FinishExecutePostLoad(UStaticMesh& Mesh, FStaticMeshPostLoadContext& Context) override
+		{
+			Mesh.GetPartial<FStaticMeshBuildEvents>().FinishExecutePostLoad(Context);
+		}
+
+		virtual void ResetRunningRenderDataBuildData(UStaticMesh& Mesh) override
+		{
+			Mesh.GetPartial<FStaticMeshBuildEvents>().ResetRunningRenderDataBuildData();
+		}
+
+		virtual void GetCachedPlatformRenderDataResourceSizeEx(const UStaticMesh& Mesh, FResourceSizeEx& CumulativeResourceSize) override
+		{
+			Mesh.GetPartial<FStaticMeshBuildEvents>().GetCachedPlatformRenderDataResourceSizeEx(CumulativeResourceSize);
+		}
+
+		virtual const FStaticMeshRenderDataBuildData* FindBuildData(const UStaticMesh& Mesh, const FStaticMeshRenderData& RenderData) override
+		{
+			return Mesh.GetPartial<FStaticMeshBuildEvents>().FindBuildData(RenderData);
+		}
+
+		virtual FStaticMeshRenderData& GetPlatformStaticMeshRenderData(UStaticMesh& Mesh, const ITargetPlatform* Platform) override
+		{
+			return Mesh.GetPartial<FStaticMeshBuildEvents>().GetPlatformStaticMeshRenderData(Platform);
+		}
+
+		virtual void OnNaniteAssemblyReferenceBuilt(UStaticMesh& Mesh) override
+		{
+			Mesh.GetPartial<FStaticMeshBuildEvents>().OnNaniteAssemblyReferenceBuilt();
+		}
+	} GStaticMeshBuildHost;
 }
 
 #undef LOCTEXT_NAMESPACE

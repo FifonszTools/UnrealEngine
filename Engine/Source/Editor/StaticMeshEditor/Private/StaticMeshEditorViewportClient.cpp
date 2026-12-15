@@ -16,6 +16,7 @@
 #include "Engine/Canvas.h"
 #include "ThumbnailRendering/SceneThumbnailInfo.h"
 #include "Engine/StaticMeshSocket.h"
+#include "Engine/StaticMeshSocketFunctions.h"
 #include "Utils.h"
 #include "IStaticMeshEditor.h"
 #include "UnrealEngine.h"
@@ -452,8 +453,7 @@ FVector FStaticMeshEditorViewportClient::GetWidgetLocation() const
 	else if (StaticMeshEditorPtr.Pin()->HasSelectedSockets())
 	{
 		const UStaticMeshSocket* SelectedSocket = StaticMeshEditorPtr.Pin()->GetSelectedSockets()[0];
-		FMatrix SocketTM;
-		SelectedSocket->GetSocketMatrix(SocketTM, StaticMeshComponent);
+		const FMatrix SocketTM = FStaticMeshSocketFunctions::GetSocketMatrix(*SelectedSocket, *StaticMeshComponent);
 
 		return SocketTM.GetOrigin();
 	}
@@ -646,8 +646,7 @@ void FStaticMeshEditorViewportClient::Draw(const FSceneView* View,FPrimitiveDraw
 			{
 				const bool bIsSocketSelected = StaticMeshEditor->GetSelectedSockets().Contains(Socket);
 
-				FMatrix SocketTM;
-				Socket->GetSocketMatrix(SocketTM, StaticMeshComponent);
+				const FMatrix SocketTM = FStaticMeshSocketFunctions::GetSocketMatrix(*Socket, *StaticMeshComponent);
 				PDI->SetHitProxy( new HSMESocketProxy(i) );
 				DrawWireDiamond(PDI, SocketTM, 5.f, bIsSocketSelected ? SelectedSocketColor : UnselectedSocketColor, SDPG_Foreground);
 				PDI->SetHitProxy( NULL );
@@ -812,8 +811,7 @@ void FStaticMeshEditorViewportClient::DrawCanvas(FViewport& InViewport, FSceneVi
 			UStaticMeshSocket* Socket = StaticMesh->Sockets[i];
 			if (Socket != nullptr)
 			{
-				FMatrix SocketTM;
-				Socket->GetSocketMatrix(SocketTM, StaticMeshComponent);
+				const FMatrix SocketTM = FStaticMeshSocketFunctions::GetSocketMatrix(*Socket, *StaticMeshComponent);
 				const FVector SocketPos = SocketTM.GetOrigin();
 				const FPlane proj = View.Project(SocketPos);
 				if (proj.W > 0.f)

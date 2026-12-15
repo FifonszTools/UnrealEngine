@@ -36,6 +36,7 @@
 #include "UObject/ICookInfo.h"
 #include "EngineUtils.h"
 #include "Engine/AssetUserData.h"
+#include "Engine/IStaticMeshBuildHost.h"
 #include "StaticMeshDescription.h"
 #include "StaticMeshOperations.h"
 #include "Rendering/NaniteResources.h"
@@ -2688,46 +2689,6 @@ bool UStaticMesh::GetEnableLODStreaming(const ITargetPlatform* TargetPlatform) c
 	}
 }
 
-#if WITH_EDITOR
-bool UStaticMesh::ComputeDeterministicLightingGuid()
-{
-	FStaticMeshRenderData* LocalRenderData = GetRenderData();
-	const FString& RenderDataDerivedDataKey = GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
-	if (!LocalRenderData || RenderDataDerivedDataKey.IsEmpty())
-	{
-		UE_LOGF(LogStaticMesh, Verbose, "ComputeDeterministicLightingGuid: render data unavailable for %ls; keeping existing LightingGuid %ls",
-			*GetPathName(), *GetLightingGuid().ToString());
-		return false;
-	}
-
-	// Deterministic content hash of the inputs that should invalidate static lighting
-	FMemoryHasherBlake3 Hasher;
-	Hasher << const_cast<FString&>(RenderDataDerivedDataKey);
-	int32 LocalLightMapCoordinate = GetLightMapCoordinateIndex();
-	int32 LocalLightMapResolution = GetLightMapResolution();
-	Hasher << LocalLightMapCoordinate;
-	Hasher << LocalLightMapResolution;
-
-	for (int32 LODIndex = 0; LODIndex < LocalRenderData->LODResources.Num(); ++LODIndex)
-	{
-		// Same generated-LOD rule as FStaticMeshRenderData::ResolveSectionInfo: generated LODs inherit the
-		// base LOD's section flags, so their SectionInfoMap entries (seeded only on a DDC miss) do not apply.
-		const bool bIsGeneratedLOD = LODIndex > 0 && (!IsMeshDescriptionValid(LODIndex) || IsReductionActive(LODIndex));
-		const int32 FlagLODIndex = bIsGeneratedLOD ? 0 : LODIndex;
-
-		const FStaticMeshLODResources& LOD = LocalRenderData->LODResources[LODIndex];
-		for (int32 SectionIndex = 0; SectionIndex < LOD.Sections.Num(); ++SectionIndex)
-		{
-			uint8 bSectionCastShadow = GetSectionInfoMap().Get(FlagLODIndex, SectionIndex).bCastShadow ? 1 : 0;
-			Hasher << bSectionCastShadow;
-		}
-	}
-
-	SetLightingGuid(FGuid::NewGuidFromHash(Hasher.Finalize()));
-	return true;
-}
-#endif // WITH_EDITOR
-
 #endif // #if WITH_EDITOR
 
 /*-----------------------------------------------------------------------------
@@ -2868,7 +2829,7 @@ void UStaticMesh::SetRenderData(TUniquePtr<class FStaticMeshRenderData>&& InRend
 
 #if WITH_EDITOR
 	// Before the old render data goes: its build data may be loading Nanite streaming pages into it.
-	GetPartial<FStaticMeshBuildEvents>().ResetRunningRenderDataBuildData();
+	GetBuildHost().ResetRunningRenderDataBuildData(*this);
 #endif
 
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -2982,7 +2943,7 @@ void UStaticMesh::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)
 
 #if WITH_EDITOR
 	// When render data for other platforms is loaded, count it too.
-	GetPartial<FStaticMeshBuildEvents>().GetCachedPlatformRenderDataResourceSizeEx(CumulativeResourceSize);
+	GetBuildHost().GetCachedPlatformRenderDataResourceSizeEx(*this, CumulativeResourceSize);
 #endif
 }
 
@@ -3133,7 +3094,7 @@ bool UStaticMesh::HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform) const
 	if (const FStaticMeshRenderData* SMRenderData = GetRenderData())
 	{
 #if WITH_EDITOR
-		return SMRenderData->HasNaniteFallbackMesh(ShaderPlatform, GetPartial<FStaticMeshBuildEvents>().FindBuildData(*SMRenderData));
+		return SMRenderData->HasNaniteFallbackMesh(ShaderPlatform, GetBuildHost().FindBuildData(*this, *SMRenderData));
 #else
 		return SMRenderData->HasNaniteFallbackMesh(ShaderPlatform);
 #endif
@@ -4457,7 +4418,64 @@ void UStaticMesh::RegisterMeshAttributes(FMeshDescription& MeshDescription)
 #if WITH_EDITOR
 FStaticMeshRenderData& UStaticMesh::GetPlatformStaticMeshRenderData(UStaticMesh* Mesh, const ITargetPlatform* Platform)
 {
-	return Mesh->GetPartial<FStaticMeshBuildEvents>().GetPlatformStaticMeshRenderData(Platform);
+	return GetBuildHost().GetPlatformStaticMeshRenderData(*Mesh, Platform);
+}
+
+namespace UE::Private::StaticMesh
+{
+	/** The build host UStaticMesh uses while none is registered: it builds nothing and keeps no build data. */
+	struct FDefaultBuildHost final : IStaticMeshBuildHost
+	{
+		virtual void BeginPostLoad(UStaticMesh& Mesh, FStaticMeshPostLoadContext& Context) override
+		{
+		}
+
+		virtual bool ExecutePostLoad(UStaticMesh& Mesh, FStaticMeshPostLoadContext& Context) override
+		{
+			return true;
+		}
+
+		virtual void FinishExecutePostLoad(UStaticMesh& Mesh, FStaticMeshPostLoadContext& Context) override
+		{
+		}
+
+		virtual void ResetRunningRenderDataBuildData(UStaticMesh& Mesh) override
+		{
+		}
+
+		virtual void GetCachedPlatformRenderDataResourceSizeEx(const UStaticMesh& Mesh, FResourceSizeEx& CumulativeResourceSize) override
+		{
+		}
+
+		virtual const FStaticMeshRenderDataBuildData* FindBuildData(const UStaticMesh& Mesh, const FStaticMeshRenderData& RenderData) override
+		{
+			return nullptr;
+		}
+
+		virtual FStaticMeshRenderData& GetPlatformStaticMeshRenderData(UStaticMesh& Mesh, const ITargetPlatform* Platform) override
+		{
+			FStaticMeshRenderData* RenderData = Mesh.GetRenderData();
+			checkf(RenderData, TEXT("%s has no render data and no build host is registered to build it."), *Mesh.GetPathName());
+			return *RenderData;
+		}
+
+		virtual void OnNaniteAssemblyReferenceBuilt(UStaticMesh& Mesh) override
+		{
+		}
+	};
+
+	static FDefaultBuildHost GDefaultBuildHost;
+	static IStaticMeshBuildHost* GBuildHost = &GDefaultBuildHost;
+}
+
+void UStaticMesh::SetBuildHost(IStaticMeshBuildHost* Host)
+{
+	UE::Private::StaticMesh::GBuildHost = Host ? Host : &UE::Private::StaticMesh::GDefaultBuildHost;
+}
+
+IStaticMeshBuildHost& UStaticMesh::GetBuildHost()
+{
+	return *UE::Private::StaticMesh::GBuildHost;
 }
 
 void UStaticMesh::WillNeverCacheCookedPlatformDataAgain()
@@ -4936,16 +4954,6 @@ int32 UStaticMesh::GetNumUVChannels(int32 LODIndex) const
 	}
 #endif
 	return NumUVChannels;
-}
-
-void UStaticMesh::CacheDerivedData()
-{
-	GetPartial<FStaticMeshBuildEvents>().CacheDerivedData();
-}
-
-void UStaticMesh::PrepareDerivedDataForActiveTargetPlatforms()
-{
-	GetPartial<FStaticMeshBuildEvents>().PrepareDerivedDataForActiveTargetPlatforms();
 }
 
 #endif // #if WITH_EDITORONLY_DATA
@@ -5512,7 +5520,7 @@ void UStaticMesh::BeginPostLoadInternal(FStaticMeshPostLoadContext& Context)
 #if WITH_EDITOR
 	TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMesh::BeginPostLoadInternal);
 
-	GetPartial<FStaticMeshBuildEvents>().BeginPostLoad(Context);
+	GetBuildHost().BeginPostLoad(*this, Context);
 #endif
 	
 #if WITH_EDITORONLY_DATA
@@ -5653,7 +5661,7 @@ void UStaticMesh::ExecutePostLoadInternal(FStaticMeshPostLoadContext& Context)
 #if WITH_EDITOR
 	TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMesh::ExecutePostLoadInternal)
 
-	if (!GetPartial<FStaticMeshBuildEvents>().ExecutePostLoad(Context))
+	if (!GetBuildHost().ExecutePostLoad(*this, Context))
 	{
 		return;
 	}
@@ -5669,7 +5677,7 @@ void UStaticMesh::ExecutePostLoadInternal(FStaticMeshPostLoadContext& Context)
 	EnforceLightmapRestrictions();
 
 #if WITH_EDITOR
-	GetPartial<FStaticMeshBuildEvents>().FinishExecutePostLoad(Context);
+	GetBuildHost().FinishExecutePostLoad(*this, Context);
 #endif // #if WITH_EDITOR
 }
 
@@ -7770,27 +7778,7 @@ void UStaticMesh::ClearCachedNaniteAssemblyReferences()
 
 void UStaticMesh::OnNaniteAssemblyReferenceBuilt(UStaticMesh* Reference)
 {
-	// Called from another mesh's notification; what the rebuild reads is a build input of this mesh's package.
-	UE_TRACK_REFERENCING_PACKAGE_SCOPED(this, PackageAccessTrackingOps::NAME_CookerBuildObject);
-	if (!IsCompiling())
-	{
-		// Check to see if we need to rebuild and recache render data for the running platform
-		const ITargetPlatform* TargetPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
-		const FStaticMeshLODGroup& PlatformLODGroup = TargetPlatform->GetStaticMeshLODSettings().GetLODGroup(GetLODGroup());
-		FString CurrentDDCKey = UE::Private::StaticMesh::BuildStaticMeshDerivedDataKey(TargetPlatform, this, PlatformLODGroup);
-		FStaticMeshBuildEvents& BuildEvents = GetPartial<FStaticMeshBuildEvents>();
-		bool bHasRenderDataForKey = BuildEvents.GetRenderDataDerivedDataKey() == CurrentDDCKey;
-		BuildEvents.ForEachCachedPlatformRenderData([&BuildEvents, &CurrentDDCKey, &bHasRenderDataForKey](FStaticMeshRenderData& PlatformRenderData)
-		{
-			const FStaticMeshRenderDataBuildData* PlatformBuildData = BuildEvents.FindBuildData(PlatformRenderData);
-			bHasRenderDataForKey |= PlatformBuildData && PlatformBuildData->DerivedDataKey == CurrentDDCKey;
-		});
-
-		if (!bHasRenderDataForKey)
-		{
-			Build();
-		}
-	}
+	GetBuildHost().OnNaniteAssemblyReferenceBuilt(*this);
 }
 
 #endif
@@ -7854,90 +7842,6 @@ bool UStaticMesh::CanMeshPaintTextureColors() const
 		return CVarStaticMeshDefaultMeshPaintTextureSupport.GetValueOnGameThread();
 	}
 	return StaticMeshPaintSupport != EStaticMeshPaintSupport::Disabled;
-}
-
-/*-----------------------------------------------------------------------------
-UStaticMeshSocket
------------------------------------------------------------------------------*/
-
-UStaticMeshSocket::UStaticMeshSocket(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	RelativeScale = FVector(1.0f, 1.0f, 1.0f);
-#if WITH_EDITORONLY_DATA
-	bSocketCreatedAtImport = false;
-#endif
-}
-
-/** Utility that returns the current matrix for this socket. */
-bool UStaticMeshSocket::GetSocketMatrix(FMatrix& OutMatrix, UStaticMeshComponent const* MeshComp) const
-{
-	check( MeshComp );
-	OutMatrix = FScaleRotationTranslationMatrix( RelativeScale, RelativeRotation, RelativeLocation ) * MeshComp->GetComponentTransform().ToMatrixWithScale();
-	return true;
-}
-
-bool UStaticMeshSocket::GetSocketTransform(FTransform& OutTransform, class UStaticMeshComponent const* MeshComp) const
-{
-	check( MeshComp );
-	OutTransform = FTransform(RelativeRotation, RelativeLocation, RelativeScale) * MeshComp->GetComponentTransform();
-	return true;
-}
-
-bool UStaticMeshSocket::AttachActor(AActor* Actor,  UStaticMeshComponent* MeshComp) const
-{
-	bool bAttached = false;
-
-	// Don't support attaching to own socket
-	if (Actor != MeshComp->GetOwner() && Actor->GetRootComponent())
-	{
-		FMatrix SocketTM;
-		if( GetSocketMatrix( SocketTM, MeshComp ) )
-		{
-			Actor->Modify();
-
-			Actor->SetActorLocation(SocketTM.GetOrigin(), false);
-			Actor->SetActorRotation(SocketTM.Rotator());
-			Actor->GetRootComponent()->AttachToComponent(MeshComp, FAttachmentTransformRules::SnapToTargetNotIncludingScale, SocketName);
-
-#if WITH_EDITOR
-			if (GIsEditor)
-			{
-				Actor->PreEditChange(NULL);
-				Actor->PostEditChange();
-			}
-#endif // WITH_EDITOR
-
-			bAttached = true;
-		}
-	}
-	return bAttached;
-}
-
-#if WITH_EDITOR
-void UStaticMeshSocket::PostEditChangeProperty( FPropertyChangedEvent& PropertyChangedEvent )
-{
-	Super::PostEditChangeProperty( PropertyChangedEvent );
-
-	if( PropertyChangedEvent.Property )
-	{
-		ChangedEvent.Broadcast( this, PropertyChangedEvent.MemberProperty );
-	}
-}
-#endif
-
-void UStaticMeshSocket::Serialize(FArchive& Ar)
-{
-	Super::Serialize(Ar);
-
-	Ar.UsingCustomVersion(FFrameworkObjectVersion::GUID);
-
-	if(Ar.CustomVer(FFrameworkObjectVersion::GUID) < FFrameworkObjectVersion::MeshSocketScaleUtilization)
-	{
-		// Set the relative scale to 1.0. As it was not used before this should allow existing data
-		// to work as expected.
-		RelativeScale = FVector(1.0f, 1.0f, 1.0f);
-	}
 }
 
 FStaticMeshCompilationContext::FStaticMeshCompilationContext() 

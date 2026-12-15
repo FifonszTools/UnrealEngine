@@ -86,7 +86,8 @@ struct FStaticMeshPlatformRenderData
  *
  * UStaticMesh's editor functions forward here through UE::CoreUObject::Partials: PreEditChange, PostEditChangeProperty,
  * IsReadyForFinishDestroy, the cooked platform data functions and AppendToClassSchema. PostInitProperties is called after the
- * owner's.
+ * owner's. The UStaticMesh functions that need the build in the middle of their own work, such as the post load steps, reach
+ * it through IStaticMeshBuildHost, which Engine registers with UStaticMesh::SetBuildHost.
  *
  * It also holds the build data of the owner's running render data and the render data cached for cook platforms. Both belong
  * to the running render data they were made with: UStaticMesh::SetRenderData drops them before it replaces it.
@@ -150,13 +151,23 @@ struct FStaticMeshBuildEvents
 	bool IsCachedCookedPlatformDataLoaded(const ITargetPlatform* TargetPlatform);
 
 	/** Caches the owner's render data for the running platform, replacing and releasing the previous render data. */
-	void CacheDerivedData();
+	UE_API void CacheDerivedData();
 
 	/** Caches the owner's current running render data for the platform, through the derived data cache, and keeps its build data. The render data is expected to be new and empty. */
 	UE_API void CacheRunningRenderData(const ITargetPlatform* TargetPlatform, const FStaticMeshLODSettings& LODSettings);
 
 	/** Caches the owner's render data for every active target platform other than the running one, then frees it again to save memory. */
-	void PrepareDerivedDataForActiveTargetPlatforms();
+	UE_API void PrepareDerivedDataForActiveTargetPlatforms();
+
+	/**
+	 * Sets the owner's LightingGuid to a hash of the inputs of its static lighting: the key of its running render data, its light
+	 * map settings and the shadow casting of its sections. Returns false and keeps the guid when the owner has no render data
+	 * cached through the derived data cache. Exported for EditorTests.
+	 */
+	UE_API bool ComputeDeterministicLightingGuid();
+
+	/** Rebuilds the owner when it has no render data for its current key; called when a mesh it references as a Nanite assembly part was built. */
+	void OnNaniteAssemblyReferenceBuilt();
 
 	/** First step of the owner's post load, on the game thread: locks the async properties, applies the legacy build setting fixes and caches what the async post load needs in the context. */
 	void BeginPostLoad(FStaticMeshPostLoadContext& Context);

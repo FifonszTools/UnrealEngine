@@ -25,6 +25,7 @@
 #include "LevelEditorViewport.h"
 #include "Engine/MapBuildDataRegistry.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshComponentLODInfo.h"
 #include "StaticMeshOperations.h"
 #include "MeshMergeModule.h"
@@ -69,7 +70,7 @@ namespace InternalEditorMeshLibrary
 			// If RenderData has not been computed yet, do it
 			if (!StaticMesh->GetRenderData())
 			{
-				StaticMesh->CacheDerivedData();
+				StaticMesh->GetPartial<FStaticMeshBuildEvents>().CacheDerivedData();
 			}
 
 		const FStaticMeshLODResources& LODModel = StaticMesh->GetRenderData()->LODResources[0];

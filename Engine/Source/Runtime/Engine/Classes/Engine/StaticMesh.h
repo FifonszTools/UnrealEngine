@@ -1098,6 +1098,13 @@ private:
 #endif
 #if WITH_EDITOR
 	void OnNaniteAssemblyReferenceBuilt(UStaticMesh* Reference);
+
+public:
+	/** Registers the editor build of static meshes. Null restores the default host, which builds nothing. */
+	static UE_API void SetBuildHost(class IStaticMeshBuildHost* Host);
+
+	/** Returns the registered editor build of static meshes, or the default host when none is registered. */
+	static UE_API class IStaticMeshBuildHost& GetBuildHost();
 #endif
 
 public:
@@ -1385,16 +1392,6 @@ public:
 	/** The lighting guid, a unique ID for tracking/caching this mesh during distributed lighting. Null without editor-only data. */
 	UE_API const FGuid& GetLightingGuid() const;
 	UE_API void SetLightingGuid(const FGuid& InLightingGuid = FGuid::NewGuid());
-
-#if WITH_EDITOR
-	/**
-	 * Sets LightingGuid to a deterministic content hash of the static-lighting build inputs.
-	 *
-	 * @return true if the guid was recomputed; false if it was left unchanged because render data (and its
-	 *         DerivedDataKey) is not available yet.
-	 */
-	UE_API bool ComputeDeterministicLightingGuid();
-#endif // WITH_EDITOR
 
 	/**
 	 *	Array of named socket locations, set up in editor and used as a shortcut instead of specifying
@@ -2381,11 +2378,6 @@ private:
 #endif
 
 public:
-	/**
-	 * Caches derived renderable data.
-	 */
-	UE_API void CacheDerivedData();
-
 #if WITH_EDITOR
 	/**
 	 * Commits the outputs of a static mesh build back onto this asset. This is the single
@@ -2400,11 +2392,6 @@ public:
 	 * Get an estimate of the peak amount of memory required to build this mesh.
 	 */
 	UE_API int64 GetBuildRequiredMemoryEstimate() const;
-
-	/**
-	 * Caches derived renderable for cooked platforms currently active.
-	 */
-	UE_API void PrepareDerivedDataForActiveTargetPlatforms();
 
 private:
 	// Filled at CommitDescription time and reused during build
@@ -2449,7 +2436,8 @@ private:
 class FStaticMeshCompilationContext
 {
 public:
-	FStaticMeshCompilationContext();
+	/** Exported for EditorTests. */
+	UE_API FStaticMeshCompilationContext();
 	// Non-copyable
 	FStaticMeshCompilationContext(const FStaticMeshCompilationContext&) = delete;
 	FStaticMeshCompilationContext& operator=(const FStaticMeshCompilationContext&) = delete;

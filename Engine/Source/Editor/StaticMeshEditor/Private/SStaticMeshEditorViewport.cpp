@@ -27,6 +27,7 @@
 #include "EngineAnalytics.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Engine/StaticMeshSocket.h"
+#include "Engine/StaticMeshSocketFunctions.h"
 #include "SEditorViewportToolBarMenu.h"
 #include "Editor.h"
 #include "PreviewProfileController.h"
@@ -1129,8 +1130,7 @@ void SStaticMeshEditorViewport::OnFocusViewportToSelection()
 
 	if (SelectedSockets.Num() && PreviewMeshComponent)
 	{
-		FTransform SocketTransform;
-		SelectedSockets[0]->GetSocketTransform(SocketTransform, PreviewMeshComponent);
+		FTransform SocketTransform = FStaticMeshSocketFunctions::GetSocketTransform(*SelectedSockets[0], *PreviewMeshComponent);
 
 		const FVector Origin = SocketTransform.GetLocation();
 
@@ -1138,7 +1138,7 @@ void SStaticMeshEditorViewport::OnFocusViewportToSelection()
 
 		for (const UStaticMeshSocket* Socket : SelectedSockets)
 		{
-			Socket->GetSocketTransform(SocketTransform, PreviewMeshComponent);
+			SocketTransform = FStaticMeshSocketFunctions::GetSocketTransform(*Socket, *PreviewMeshComponent);
 
 			Box.Max.X = FMath::Max(SocketTransform.GetLocation().X, Box.Max.X);
 			Box.Max.Y = FMath::Max(SocketTransform.GetLocation().Y, Box.Max.Y);

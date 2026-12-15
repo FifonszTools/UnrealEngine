@@ -83,6 +83,7 @@ namespace StaticMeshComponentCookHelpers
 #include "AI/Navigation/NavAreaBase.h"
 #include "AI/Navigation/NavCollisionBase.h"
 #include "Engine/StaticMeshSocket.h"
+#include "Engine/StaticMeshSocketFunctions.h"
 #include "AI/NavigationSystemBase.h"
 #include "AI/Navigation/NavigationRelevantData.h"
 #include "PhysicsEngine/BodySetup.h"
@@ -1492,27 +1493,24 @@ FTransform UStaticMeshComponent::GetSocketTransform(FName InSocketName, ERelativ
 		UStaticMeshSocket const* const Socket = GetSocketByName(InSocketName);
 		if (Socket)
 		{
-			FTransform SocketWorldTransform;
-			if ( Socket->GetSocketTransform(SocketWorldTransform, this) )
+			const FTransform SocketWorldTransform = FStaticMeshSocketFunctions::GetSocketTransform(*Socket, *this);
+			switch(TransformSpace)
 			{
-				switch(TransformSpace)
+				case RTS_World:
 				{
-					case RTS_World:
+					return SocketWorldTransform;
+				}
+				case RTS_Actor:
+				{
+					if( const AActor* Actor = GetOwner() )
 					{
-						return SocketWorldTransform;
+						return SocketWorldTransform.GetRelativeTransform( Actor->GetTransform() );
 					}
-					case RTS_Actor:
-					{
-						if( const AActor* Actor = GetOwner() )
-						{
-							return SocketWorldTransform.GetRelativeTransform( Actor->GetTransform() );
-						}
-						break;
-					}
-					case RTS_Component:
-					{
-						return SocketWorldTransform.GetRelativeTransform(GetComponentTransform());
-					}
+					break;
+				}
+				case RTS_Component:
+				{
+					return SocketWorldTransform.GetRelativeTransform(GetComponentTransform());
 				}
 			}
 		}

@@ -976,14 +976,14 @@ namespace UE::NaniteDisplacedMesh::Private::DumpMeshStats
 			FStaticMeshRenderData* RenderData = nullptr;
 			if (bRunningPlatform)
 			{
-				StaticMesh->CacheDerivedData();
+				StaticMesh->GetPartial<FStaticMeshBuildEvents>().CacheDerivedData();
 				RenderData = StaticMesh->GetRenderData();
 			}
 			else
 			{
 				if (!StaticMesh->GetRenderData())
 				{
-					StaticMesh->CacheDerivedData();
+					StaticMesh->GetPartial<FStaticMeshBuildEvents>().CacheDerivedData();
 				}
 				StaticMesh->ClearAllCachedCookedPlatformData();
 				RenderData = &UStaticMesh::GetPlatformStaticMeshRenderData(StaticMesh, &TargetPlatform);

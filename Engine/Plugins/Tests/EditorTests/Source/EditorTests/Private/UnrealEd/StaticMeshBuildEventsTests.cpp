@@ -7,11 +7,16 @@
 #include "DistanceFieldAtlas.h"
 #include "Editor.h"
 #include "Editor/IEditorMeshBuilderProvider.h"
+#include "Engine/IStaticMeshBuildHost.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/StaticMeshSocket.h"
+#include "Engine/StaticMeshSocketFunctions.h"
 #include "Hash/Blake3.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Materials/Material.h"
+#include "Math/ScaleRotationTranslationMatrix.h"
 #include "MaterialDomain.h"
 #include "MeshCardBuild.h"
 #include "MeshDescription.h"
@@ -29,6 +34,8 @@
 #include "StaticMeshResources.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/Package.h"
+
+#include <atomic>
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -451,7 +458,7 @@ bool FStaticMeshCookedPlatformDataTest::RunTest(const FString& Parameters)
 	}
 
 	// PrepareDerivedDataForActiveTargetPlatforms caches render data for every active platform.
-	StaticMesh->PrepareDerivedDataForActiveTargetPlatforms();
+	StaticMesh->GetPartial<FStaticMeshBuildEvents>().PrepareDerivedDataForActiveTargetPlatforms();
 	for (const ITargetPlatform* Platform : TargetPlatformManager.GetActiveTargetPlatforms())
 	{
 		UTEST_TRUE(*FString::Printf(TEXT("Active platform %s has render data"), *Platform->PlatformName()),
@@ -460,7 +467,7 @@ bool FStaticMeshCookedPlatformDataTest::RunTest(const FString& Parameters)
 
 	// CacheDerivedData rebuilds the editor render data with the same key.
 	const FString KeyBefore = GetRenderDataKey(StaticMesh);
-	StaticMesh->CacheDerivedData();
+	StaticMesh->GetPartial<FStaticMeshBuildEvents>().CacheDerivedData();
 	FStaticMeshCompilingManager::Get().FinishCompilation({ StaticMesh });
 	UTEST_TRUE(TEXT("CacheDerivedData: render data was built"), HasBuiltRenderData(StaticMesh));
 	UTEST_EQUAL(TEXT("CacheDerivedData: same key"), GetRenderDataKey(StaticMesh), KeyBefore);
@@ -950,6 +957,322 @@ bool FStaticMeshPostInitPropertiesTest::RunTest(const FString& Parameters)
 	UStaticMesh* StaticMesh = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient);
 	UTEST_NOT_NULL(TEXT("A new mesh has import data"), StaticMesh->GetAssetImportData());
 	UTEST_TRUE(TEXT("A new mesh has no render data key yet"), GetRenderDataKey(StaticMesh).IsEmpty());
+
+	return true;
+}
+
+namespace UE::Private::StaticMeshBuildEventsTest
+{
+
+// Registers itself as the static mesh build host while it lives, counts the calls UStaticMesh makes on it for one mesh and
+// forwards every call to the host that was registered before it.
+struct FRecordingBuildHost final : IStaticMeshBuildHost
+{
+	IStaticMeshBuildHost& Inner;
+	const UStaticMesh* Watched = nullptr;
+	std::atomic<int32> NumBeginPostLoad = 0;
+	std::atomic<int32> NumExecutePostLoad = 0;
+	std::atomic<int32> NumFinishExecutePostLoad = 0;
+	std::atomic<int32> NumResetRunningRenderDataBuildData = 0;
+	std::atomic<int32> NumGetCachedPlatformRenderDataResourceSizeEx = 0;
+	std::atomic<int32> NumFindBuildData = 0;
+	std::atomic<int32> NumGetPlatformStaticMeshRenderData = 0;
+
+	explicit FRecordingBuildHost(const UStaticMesh* InWatched)
+		: Inner(UStaticMesh::GetBuildHost())
+		, Watched(InWatched)
+	{
+		// No async post load or build may be calling the host while it changes.
+		FAssetCompilingManager::Get().FinishAllCompilation();
+		UStaticMesh::SetBuildHost(this);
+	}
+
+	~FRecordingBuildHost()
+	{
+		FAssetCompilingManager::Get().FinishAllCompilation();
+		UStaticMesh::SetBuildHost(&Inner);
+	}
+
+	void Count(const UStaticMesh& Mesh, std::atomic<int32>& Counter)
+	{
+		if (&Mesh == Watched)
+		{
+			++Counter;
+		}
+	}
+
+	virtual void BeginPostLoad(UStaticMesh& Mesh, FStaticMeshPostLoadContext& Context) override
+	{
+		Count(Mesh, NumBeginPostLoad);
+		Inner.BeginPostLoad(Mesh, Context);
+	}
+
+	virtual bool ExecutePostLoad(UStaticMesh& Mesh, FStaticMeshPostLoadContext& Context) override
+	{
+		Count(Mesh, NumExecutePostLoad);
+		return Inner.ExecutePostLoad(Mesh, Context);
+	}
+
+	virtual void FinishExecutePostLoad(UStaticMesh& Mesh, FStaticMeshPostLoadContext& Context) override
+	{
+		Count(Mesh, NumFinishExecutePostLoad);
+		Inner.FinishExecutePostLoad(Mesh, Context);
+	}
+
+	virtual void ResetRunningRenderDataBuildData(UStaticMesh& Mesh) override
+	{
+		Count(Mesh, NumResetRunningRenderDataBuildData);
+		Inner.ResetRunningRenderDataBuildData(Mesh);
+	}
+
+	virtual void GetCachedPlatformRenderDataResourceSizeEx(const UStaticMesh& Mesh, FResourceSizeEx& CumulativeResourceSize) override
+	{
+		Count(Mesh, NumGetCachedPlatformRenderDataResourceSizeEx);
+		Inner.GetCachedPlatformRenderDataResourceSizeEx(Mesh, CumulativeResourceSize);
+	}
+
+	virtual const FStaticMeshRenderDataBuildData* FindBuildData(const UStaticMesh& Mesh, const FStaticMeshRenderData& RenderData) override
+	{
+		Count(Mesh, NumFindBuildData);
+		return Inner.FindBuildData(Mesh, RenderData);
+	}
+
+	virtual FStaticMeshRenderData& GetPlatformStaticMeshRenderData(UStaticMesh& Mesh, const ITargetPlatform* Platform) override
+	{
+		Count(Mesh, NumGetPlatformStaticMeshRenderData);
+		return Inner.GetPlatformStaticMeshRenderData(Mesh, Platform);
+	}
+
+	virtual void OnNaniteAssemblyReferenceBuilt(UStaticMesh& Mesh) override
+	{
+		Inner.OnNaniteAssemblyReferenceBuilt(Mesh);
+	}
+};
+
+} // namespace UE::Private::StaticMeshBuildEventsTest
+
+/**
+ * The UStaticMesh functions that need the editor build in the middle of their own work call the registered build host, once
+ * each, with the mesh: the three post load steps, SetRenderData, GetResourceSizeEx, HasNaniteFallbackMesh and
+ * GetPlatformStaticMeshRenderData. Engine registers its host at startup, and a host registered later takes its place.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshBuildHostCallsTest, "Editor.Meshes.StaticMesh.BuildHostCalls", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStaticMeshBuildHostCallsTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Private::StaticMeshBuildEventsTest;
+
+	UStaticMesh* StaticMesh = CreateCubeMesh();
+	// Nanite, so that HasNaniteFallbackMesh has Nanite data to ask about.
+	StaticMesh->GetNaniteSettings().bEnabled = true;
+	TArray<FText> Errors;
+	StaticMesh->Build(/*bInSilent*/ true, &Errors);
+	UTEST_TRUE(TEXT("Render data was built"), HasBuiltRenderData(StaticMesh));
+	const FString Key = GetRenderDataKey(StaticMesh);
+
+	FRecordingBuildHost Host(StaticMesh);
+	UTEST_TRUE(TEXT("The registered host is the one GetBuildHost returns"), &UStaticMesh::GetBuildHost() == &Host);
+
+	StaticMesh->SetFlags(RF_NeedPostLoad);
+	StaticMesh->ConditionalPostLoad();
+	FStaticMeshCompilingManager::Get().FinishCompilation({ StaticMesh });
+	UTEST_EQUAL(TEXT("PostLoad: one BeginPostLoad"), Host.NumBeginPostLoad.load(), 1);
+	UTEST_EQUAL(TEXT("PostLoad: one ExecutePostLoad"), Host.NumExecutePostLoad.load(), 1);
+	UTEST_EQUAL(TEXT("PostLoad: one FinishExecutePostLoad"), Host.NumFinishExecutePostLoad.load(), 1);
+	UTEST_TRUE(TEXT("PostLoad: the host's steps left the mesh built"), HasBuiltRenderData(StaticMesh));
+	UTEST_EQUAL(TEXT("PostLoad: same key"), GetRenderDataKey(StaticMesh), Key);
+
+	UTEST_TRUE(TEXT("The mesh has Nanite data"), StaticMesh->HasValidNaniteData());
+	const int32 NumFindBuildDataBefore = Host.NumFindBuildData.load();
+	const bool bHasFallback = StaticMesh->HasNaniteFallbackMesh(GMaxRHIShaderPlatform);
+	UTEST_EQUAL(TEXT("HasNaniteFallbackMesh: one FindBuildData"), Host.NumFindBuildData.load(), NumFindBuildDataBefore + 1);
+	UTEST_EQUAL(TEXT("HasNaniteFallbackMesh: the answer of the render data with its build data"), bHasFallback,
+		StaticMesh->GetRenderData()->HasNaniteFallbackMesh(GMaxRHIShaderPlatform, StaticMesh->GetPartial<FStaticMeshBuildEvents>().FindBuildData(*StaticMesh->GetRenderData())));
+
+	const int32 NumResourceSizeBefore = Host.NumGetCachedPlatformRenderDataResourceSizeEx.load();
+	StaticMesh->GetResourceSizeBytes(EResourceSizeMode::EstimatedTotal);
+	UTEST_EQUAL(TEXT("GetResourceSizeEx: one GetCachedPlatformRenderDataResourceSizeEx"), Host.NumGetCachedPlatformRenderDataResourceSizeEx.load(), NumResourceSizeBefore + 1);
+
+	const ITargetPlatform* RunningPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
+	const int32 NumPlatformRenderDataBefore = Host.NumGetPlatformStaticMeshRenderData.load();
+	FStaticMeshRenderData& RunningRenderData = UStaticMesh::GetPlatformStaticMeshRenderData(StaticMesh, RunningPlatform);
+	UTEST_EQUAL(TEXT("GetPlatformStaticMeshRenderData: one call"), Host.NumGetPlatformStaticMeshRenderData.load(), NumPlatformRenderDataBefore + 1);
+	UTEST_TRUE(TEXT("GetPlatformStaticMeshRenderData: the render data has LODs"), RunningRenderData.LODResources.Num() > 0);
+	UTEST_TRUE(TEXT("GetPlatformStaticMeshRenderData: a second request returns the same render data"), &UStaticMesh::GetPlatformStaticMeshRenderData(StaticMesh, RunningPlatform) == &RunningRenderData);
+
+	// SetRenderData drops the build data before it replaces the render data, so the old render data's build data is gone.
+	FinishDistanceFieldAndMeshCardWork(StaticMesh);
+	StaticMesh->ReleaseResources();
+	FlushRenderingCommands();
+	const int32 NumResetBefore = Host.NumResetRunningRenderDataBuildData.load();
+	StaticMesh->SetRenderData(MakeUnique<FStaticMeshRenderData>());
+	UTEST_EQUAL(TEXT("SetRenderData: one ResetRunningRenderDataBuildData"), Host.NumResetRunningRenderDataBuildData.load(), NumResetBefore + 1);
+	UTEST_TRUE(TEXT("SetRenderData: the build data was dropped"), GetRenderDataKey(StaticMesh).IsEmpty());
+
+	return true;
+}
+
+/**
+ * The default build host, which UStaticMesh uses when SetBuildHost is given null: it keeps no build data, lets the post
+ * load run without the build steps and returns the running render data for every platform. Registering Engine's host again
+ * brings the build data back.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshDefaultBuildHostTest, "Editor.Meshes.StaticMesh.DefaultBuildHost", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStaticMeshDefaultBuildHostTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Private::StaticMeshBuildEventsTest;
+
+	UStaticMesh* StaticMesh = CreateCubeMesh();
+	StaticMesh->GetNaniteSettings().bEnabled = true;
+	TArray<FText> Errors;
+	StaticMesh->Build(/*bInSilent*/ true, &Errors);
+	UTEST_TRUE(TEXT("Render data was built"), HasBuiltRenderData(StaticMesh));
+
+	IStaticMeshBuildHost& EngineHost = UStaticMesh::GetBuildHost();
+	UTEST_NOT_NULL(TEXT("Engine's host has build data for the running render data"), EngineHost.FindBuildData(*StaticMesh, *StaticMesh->GetRenderData()));
+
+	// No async post load or build may be calling the host while it changes.
+	FAssetCompilingManager::Get().FinishAllCompilation();
+	UStaticMesh::SetBuildHost(nullptr);
+	ON_SCOPE_EXIT{ UStaticMesh::SetBuildHost(&EngineHost); };
+	IStaticMeshBuildHost& DefaultHost = UStaticMesh::GetBuildHost();
+	UTEST_TRUE(TEXT("Null restores a host other than Engine's"), &DefaultHost != &EngineHost);
+	UTEST_NULL(TEXT("The default host has no build data"), DefaultHost.FindBuildData(*StaticMesh, *StaticMesh->GetRenderData()));
+	UTEST_TRUE(TEXT("The default host gives every platform the running render data"),
+		&UStaticMesh::GetPlatformStaticMeshRenderData(StaticMesh, GetTargetPlatformManagerRef().GetRunningTargetPlatform()) == StaticMesh->GetRenderData());
+	UTEST_TRUE(TEXT("The mesh has Nanite data"), StaticMesh->HasValidNaniteData());
+	UTEST_EQUAL(TEXT("HasNaniteFallbackMesh asks the render data without build data"), StaticMesh->HasNaniteFallbackMesh(GMaxRHIShaderPlatform),
+		StaticMesh->GetRenderData()->HasNaniteFallbackMesh(GMaxRHIShaderPlatform, nullptr));
+
+	FStaticMeshPostLoadContext Context;
+	DefaultHost.BeginPostLoad(*StaticMesh, Context);
+	UTEST_TRUE(TEXT("The default host never cancels the post load"), DefaultHost.ExecutePostLoad(*StaticMesh, Context));
+	DefaultHost.FinishExecutePostLoad(*StaticMesh, Context);
+
+	UStaticMesh::SetBuildHost(&EngineHost);
+	UTEST_TRUE(TEXT("Registering Engine's host again makes it current"), &UStaticMesh::GetBuildHost() == &EngineHost);
+	UTEST_NOT_NULL(TEXT("Engine's host still has the build data"), EngineHost.FindBuildData(*StaticMesh, *StaticMesh->GetRenderData()));
+
+	return true;
+}
+
+/**
+ * The rebuild that a Nanite assembly runs when one of its part meshes was built, through the build host: the mesh is not
+ * rebuilt while its render data has its current key, and is rebuilt, once, when a setting that is part of its key changed.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshAssemblyReferenceBuiltTest, "Editor.Meshes.StaticMesh.AssemblyReferenceBuilt", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStaticMeshAssemblyReferenceBuiltTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Private::StaticMeshBuildEventsTest;
+
+	const FString EditedKey = GetFreshBuildKey([](UStaticMesh& Mesh) { Mesh.GetNaniteSettings().bEnabled = true; });
+	UTEST_FALSE(TEXT("The edited mesh builds"), EditedKey.IsEmpty());
+
+	UStaticMesh* StaticMesh = CreateCubeMesh();
+	TArray<FText> Errors;
+	StaticMesh->Build(/*bInSilent*/ true, &Errors);
+	UTEST_TRUE(TEXT("Render data was built"), HasBuiltRenderData(StaticMesh));
+	UTEST_NOT_EQUAL(TEXT("The Nanite setting is part of the key"), GetRenderDataKey(StaticMesh), EditedKey);
+
+	FBuildNotificationCounter Counter;
+	Counter.Watch(StaticMesh);
+
+	UStaticMesh::GetBuildHost().OnNaniteAssemblyReferenceBuilt(*StaticMesh);
+	FStaticMeshCompilingManager::Get().FinishCompilation({ StaticMesh });
+	UTEST_EQUAL(TEXT("Current key: no rebuild"), Counter.NumPreBuild, 0);
+
+	StaticMesh->GetNaniteSettings().bEnabled = true;
+	UStaticMesh::GetBuildHost().OnNaniteAssemblyReferenceBuilt(*StaticMesh);
+	FStaticMeshCompilingManager::Get().FinishCompilation({ StaticMesh });
+	UTEST_EQUAL(TEXT("Stale key: one rebuild"), Counter.NumPreBuild, 1);
+	UTEST_EQUAL(TEXT("Stale key: one post-build notification"), Counter.NumPostBuild, 1);
+	UTEST_EQUAL(TEXT("Stale key: the render data has the new key"), GetRenderDataKey(StaticMesh), EditedKey);
+
+	return true;
+}
+
+/**
+ * The lighting guid that the build sets from the inputs of the static lighting: two builds of the same mesh get the same
+ * guid, and a different light map resolution gives a different one.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshDeterministicLightingGuidTest, "Editor.Meshes.StaticMesh.DeterministicLightingGuid", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStaticMeshDeterministicLightingGuidTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Private::StaticMeshBuildEventsTest;
+
+	auto BuildGuid = [](int32 LightMapResolution)
+	{
+		UStaticMesh* StaticMesh = CreateCubeMesh();
+		StaticMesh->SetLightMapResolution(LightMapResolution);
+		TArray<FText> Errors;
+		StaticMesh->Build(/*bInSilent*/ true, &Errors);
+		return StaticMesh->GetLightingGuid();
+	};
+
+	const FGuid First = BuildGuid(64);
+	const FGuid Second = BuildGuid(64);
+	const FGuid Other = BuildGuid(128);
+	UTEST_TRUE(TEXT("The build sets a guid"), First.IsValid());
+	UTEST_EQUAL(TEXT("Same inputs: same guid"), First, Second);
+	UTEST_NOT_EQUAL(TEXT("Other light map resolution: other guid"), First, Other);
+
+	UStaticMesh* Unbuilt = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient);
+	const FGuid UnbuiltGuid = Unbuilt->GetLightingGuid();
+	UTEST_FALSE(TEXT("Without render data the guid is not computed"), Unbuilt->GetPartial<FStaticMeshBuildEvents>().ComputeDeterministicLightingGuid());
+	UTEST_EQUAL(TEXT("Without render data the guid is kept"), Unbuilt->GetLightingGuid(), UnbuiltGuid);
+
+	return true;
+}
+
+/**
+ * The socket functions of FStaticMeshSocketFunctions on a component in a scene: the matrix and the transform are the socket's
+ * relative transform followed by the component's, and AttachActor moves the actor to the socket and attaches it there,
+ * but not to a component the actor owns.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshSocketFunctionsTest, "Editor.Meshes.StaticMesh.SocketFunctions", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStaticMeshSocketFunctionsTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Private::StaticMeshBuildEventsTest;
+
+	UStaticMesh* StaticMesh = CreateCubeMesh();
+	UStaticMeshSocket* Socket = NewObject<UStaticMeshSocket>(StaticMesh);
+	Socket->SocketName = TEXT("TestSocket");
+	Socket->RelativeLocation = FVector(10.0, 20.0, 30.0);
+	Socket->RelativeRotation = FRotator(0.0, 90.0, 0.0);
+	Socket->RelativeScale = FVector(2.0);
+	StaticMesh->AddSocket(Socket);
+	UTEST_EQUAL(TEXT("The socket script path is unchanged"), UStaticMeshSocket::StaticClass()->GetPathName(), FString(TEXT("/Script/Engine.StaticMeshSocket")));
+
+	FMeshInPreviewScene Scene(StaticMesh);
+	const FTransform ComponentTransform(FRotator(0.0, 0.0, 45.0), FVector(100.0, 0.0, 0.0), FVector(3.0));
+	Scene.Component->SetWorldTransform(ComponentTransform);
+
+	const FTransform ExpectedTransform = FTransform(Socket->RelativeRotation, Socket->RelativeLocation, Socket->RelativeScale) * ComponentTransform;
+	const FTransform SocketTransform = FStaticMeshSocketFunctions::GetSocketTransform(*Socket, *Scene.Component);
+	UTEST_TRUE(TEXT("GetSocketTransform: socket then component"), SocketTransform.Equals(ExpectedTransform, UE_KINDA_SMALL_NUMBER));
+	UTEST_TRUE(TEXT("GetSocketTransform: the component's socket query agrees"), Scene.Component->GetSocketTransform(Socket->SocketName).Equals(SocketTransform, UE_KINDA_SMALL_NUMBER));
+	UTEST_TRUE(TEXT("GetSocketTransform: in component space it is the socket's relative transform"),
+		Scene.Component->GetSocketTransform(Socket->SocketName, RTS_Component).Equals(FTransform(Socket->RelativeRotation, Socket->RelativeLocation, Socket->RelativeScale), UE_KINDA_SMALL_NUMBER));
+
+	const FMatrix ExpectedMatrix = FScaleRotationTranslationMatrix(Socket->RelativeScale, Socket->RelativeRotation, Socket->RelativeLocation) * ComponentTransform.ToMatrixWithScale();
+	UTEST_TRUE(TEXT("GetSocketMatrix: socket then component"), FStaticMeshSocketFunctions::GetSocketMatrix(*Socket, *Scene.Component).Equals(ExpectedMatrix, UE_KINDA_SMALL_NUMBER));
+
+	AActor* Actor = Scene.PreviewScene.GetWorld()->SpawnActor<AStaticMeshActor>();
+	UTEST_NOT_NULL(TEXT("Spawned an actor"), Actor);
+	// A static root can't attach to the movable component.
+	Actor->GetRootComponent()->SetMobility(EComponentMobility::Movable);
+	UTEST_TRUE(TEXT("AttachActor: attached"), FStaticMeshSocketFunctions::AttachActor(*Socket, *Actor, *Scene.Component));
+	UTEST_TRUE(TEXT("AttachActor: the root is attached to the component"), Actor->GetRootComponent()->GetAttachParent() == Scene.Component);
+	UTEST_EQUAL(TEXT("AttachActor: at the socket"), Actor->GetRootComponent()->GetAttachSocketName(), Socket->SocketName);
+	UTEST_TRUE(TEXT("AttachActor: moved to the socket"), Actor->GetActorLocation().Equals(ExpectedMatrix.GetOrigin(), UE_KINDA_SMALL_NUMBER));
+
+	AStaticMeshActor* OwningActor = Scene.PreviewScene.GetWorld()->SpawnActor<AStaticMeshActor>();
+	UTEST_NOT_NULL(TEXT("Spawned an owning actor"), OwningActor);
+	UTEST_FALSE(TEXT("AttachActor: not to a component of the actor itself"), FStaticMeshSocketFunctions::AttachActor(*Socket, *OwningActor, *OwningActor->GetStaticMeshComponent()));
 
 	return true;
 }

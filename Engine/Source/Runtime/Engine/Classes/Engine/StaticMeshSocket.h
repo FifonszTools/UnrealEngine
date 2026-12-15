@@ -9,9 +9,9 @@
 #include "UObject/Object.h"
 #include "StaticMeshSocket.generated.h"
 
-class AActor;
 struct FPropertyChangedEvent;
 
+/** A named location on a static mesh. FStaticMeshSocketFunctions places it on a component that renders the mesh. */
 UCLASS(hidecategories=Object, hidecategories=Actor, MinimalAPI)
 class UStaticMeshSocket : public UObject
 {
@@ -46,22 +46,6 @@ class UStaticMeshSocket : public UObject
 	UPROPERTY()
 	bool bSocketCreatedAtImport;
 #endif // WITH_EDITORONLY_DATA
-
-	/** Utility that returns the current matrix for this socket. Returns false if socket was not valid */
-	ENGINE_API bool GetSocketMatrix(FMatrix& OutMatrix, class UStaticMeshComponent const* MeshComp) const;
-
-	/** Utility that returns the current transform for this socket. Returns false if socket was not valid */
-	ENGINE_API bool GetSocketTransform(FTransform& OutTransform, class UStaticMeshComponent const* MeshComp) const;
-
-	/** 
-	 *	Utility to associate an actor with a socket
-	 *	
-	 *	@param	Actor			The actor to attach to the socket
-	 *	@param	MeshComp		The static mesh component associated with this socket.
-	 *
-	 *	@return	bool			true if successful, false if not
-	 */
-	ENGINE_API bool AttachActor(AActor* Actor, class UStaticMeshComponent* MeshComp) const;
 
 	virtual void Serialize(FArchive& Ar) override;
 
