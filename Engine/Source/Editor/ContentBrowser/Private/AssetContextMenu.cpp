@@ -698,16 +698,19 @@ bool FAssetContextMenu::AddPublicStateMenuOptions(UToolMenu* Menu)
 		{
 			if (bCanExecuteBulkSetPublicAsset || bCanExecuteBulkSetEpicInternalAsset || bCanExecuteBulkSetPrivateAsset)
 			{
-				Section.AddMenuEntry(
-					"MarkSelectedAsPublic",
-					LOCTEXT("MarkSelectedAsPublic", "Mark Selected As Public"),
-					LOCTEXT("MarkSelectedAsPublicTooltip", "Sets all selected assets to be publicly available for reference by other plugins"),
-					FSlateIcon(UE::ContentBrowser::Private::FContentBrowserStyle::Get().GetStyleSetName(), "ContentBrowser.AssetActions.PublicAssetToggle"),
-					FUIAction(
-						FExecuteAction::CreateSP(this, &FAssetContextMenu::ExecuteBulkSetAssetAccessSpecifier, EAssetAccessSpecifier::Public),
-						FCanExecuteAction::CreateSP(this, &FAssetContextMenu::CanExecuteBulkSetAssetAccessSpecifier, EAssetAccessSpecifier::Public)
-					)
-				);
+				if (bCanExecuteBulkSetPublicAsset)
+				{
+					Section.AddMenuEntry(
+						"MarkSelectedAsPublic",
+						LOCTEXT("MarkSelectedAsPublic", "Mark Selected As Public"),
+						LOCTEXT("MarkSelectedAsPublicTooltip", "Sets all selected assets to be publicly available for reference by other plugins"),
+						FSlateIcon(UE::ContentBrowser::Private::FContentBrowserStyle::Get().GetStyleSetName(), "ContentBrowser.AssetActions.PublicAssetToggle"),
+						FUIAction(
+							FExecuteAction::CreateSP(this, &FAssetContextMenu::ExecuteBulkSetAssetAccessSpecifier, EAssetAccessSpecifier::Public),
+							FCanExecuteAction::CreateSP(this, &FAssetContextMenu::CanExecuteBulkSetAssetAccessSpecifier, EAssetAccessSpecifier::Public)
+						)
+					);
+				}
 
 				if (bCanExecuteBulkSetEpicInternalAsset)
 				{
@@ -723,16 +726,19 @@ bool FAssetContextMenu::AddPublicStateMenuOptions(UToolMenu* Menu)
 					);
 				}
 
-				Section.AddMenuEntry(
-					"MarkSelectedAsPrivate",
-					LOCTEXT("MarkSelectedAsPrivate", "Mark Selected As Private"),
-					LOCTEXT("MarkSelectedAsPrivateTooltip", "Sets all selected assets to be private and unavailable for reference by other plugins"),
-					FSlateIcon(UE::ContentBrowser::Private::FContentBrowserStyle::Get().GetStyleSetName(), "ContentBrowser.AssetActions.PublicAssetToggle"),
-					FUIAction(
-						FExecuteAction::CreateSP(this, &FAssetContextMenu::ExecuteBulkSetAssetAccessSpecifier, EAssetAccessSpecifier::Private),
-						FCanExecuteAction::CreateSP(this, &FAssetContextMenu::CanExecuteBulkSetAssetAccessSpecifier, EAssetAccessSpecifier::Private)
-					)
-				);
+				if (bCanExecuteBulkSetPrivateAsset)
+				{
+					Section.AddMenuEntry(
+						"MarkSelectedAsPrivate",
+						LOCTEXT("MarkSelectedAsPrivate", "Mark Selected As Private"),
+						LOCTEXT("MarkSelectedAsPrivateTooltip", "Sets all selected assets to be private and unavailable for reference by other plugins"),
+						FSlateIcon(UE::ContentBrowser::Private::FContentBrowserStyle::Get().GetStyleSetName(), "ContentBrowser.AssetActions.PublicAssetToggle"),
+						FUIAction(
+							FExecuteAction::CreateSP(this, &FAssetContextMenu::ExecuteBulkSetAssetAccessSpecifier, EAssetAccessSpecifier::Private),
+							FCanExecuteAction::CreateSP(this, &FAssetContextMenu::CanExecuteBulkSetAssetAccessSpecifier, EAssetAccessSpecifier::Private)
+						)
+					);
+				}
 			}
 		}
 	}
@@ -1647,7 +1653,11 @@ void FAssetContextMenu::CacheCanExecuteVars()
 						{
 							bCanExecuteBulkSetEpicInternalAsset = true;
 						}
-						if (!bCanExecuteBulkSetPrivateAsset && AssetTools.CanSetAssetAccessTo(Params, EAssetAccessSpecifier::Private, nullptr))
+						// Offer bulk Private as soon as any selected asset is not already Private, even when nothing
+						// in the selection can be made Public (e.g. asset classes that don't support Public).
+						if (!bCanExecuteBulkSetPrivateAsset
+							&& AssetData.GetAssetAccessSpecifier() != EAssetAccessSpecifier::Private
+							&& AssetTools.CanSetAssetAccessTo(Params, EAssetAccessSpecifier::Private, nullptr))
 						{
 							bCanExecuteBulkSetPrivateAsset = true;
 						}
@@ -1656,11 +1666,10 @@ void FAssetContextMenu::CacheCanExecuteVars()
 			}
 		}
 
-		// If nothing in the selection can be made public, hide the bulk entries entirely.
+		// Epic Internal is a non-private scope, so it is only offered when something in the selection can be made Public.
 		if (!bCanExecuteBulkSetPublicAsset)
 		{
 			bCanExecuteBulkSetEpicInternalAsset = false;
-			bCanExecuteBulkSetPrivateAsset = false;
 		}
 	}
 
