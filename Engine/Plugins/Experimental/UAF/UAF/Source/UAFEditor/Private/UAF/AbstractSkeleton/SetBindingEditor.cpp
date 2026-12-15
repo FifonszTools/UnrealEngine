@@ -27,6 +27,9 @@
 #include "ContentBrowserDataSource.h"
 #include "IPersonaPreviewScene.h"
 #include "Engine/SkeletalMesh.h"
+#include "Editor.h"
+#include "IDetailsView.h"
+#include "Subsystems/AssetEditorSubsystem.h"
 
 #define LOCTEXT_NAMESPACE "UE::UAF::FAbstractSkeletonEditor"
 
@@ -44,7 +47,11 @@ namespace UE::UAF::Editor
 
 	FSetBindingEditor::~FSetBindingEditor()
 	{
-		SetBinding->UnregisterOnSkeletonChanged(OnSkeletonChangedDelegateHandle);
+		if (GEditor)
+		{
+			GEditor->UnregisterForUndo(this);
+		}
+
 		SetBinding->UnregisterOnBindingsChanged(BindingsChangedHandle);
 	}
 
@@ -109,6 +116,34 @@ namespace UE::UAF::Editor
 
 		ExtendToolbar();
 		RegenerateMenusAndToolbars();
+
+		GEditor->RegisterForUndo(this);
+	}
+
+	void FSetBindingEditor::PostUndo(bool bSuccess)
+	{
+		ReopenIfSkeletonReplaced();
+	}
+
+	void FSetBindingEditor::PostRedo(bool bSuccess)
+	{
+		ReopenIfSkeletonReplaced();
+	}
+
+	void FSetBindingEditor::ReopenIfSkeletonReplaced()
+	{
+		// The Persona toolkit and viewports are not well suited to having the skeleton changed.
+		// Like the other Persona editors, reopen the editor for the new skeleton.
+		if (SetBinding->GetSkeleton() == PersonaToolkit->GetSkeleton())
+		{
+			return;
+		}
+
+		// Closing the editor destroys this object, so keep the asset in a local.
+		UAbstractSkeletonSetBinding* const AssetToReopen = SetBinding;
+		UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+		AssetEditorSubsystem->CloseAllEditorsForAsset(AssetToReopen);
+		AssetEditorSubsystem->OpenEditorForAsset(AssetToReopen);
 	}
 
 	void FSetBindingEditor::RegisterTabSpawners(const TSharedRef<class FTabManager>& InTabManager)
@@ -121,14 +156,6 @@ namespace UE::UAF::Editor
 
 		WorkspaceMenuCategory = InTabManager->AddLocalWorkspaceMenuCategory(LOCTEXT("WorkspaceMenuCategory", "Set Binding"));
 
-		OnSkeletonChangedDelegateHandle = SetBinding->RegisterOnSkeletonChanged(FSimpleMulticastDelegate::FDelegate::CreateLambda([SetBinding = this->SetBinding]()
-			{
-				// The Persona toolkit and viewports are not well suited to having the skeleton changed.
-				// We should follow what the other editors do and reopen the editor when the skeleton changes.
-				GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->CloseAllEditorsForAsset(SetBinding);
-				GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(SetBinding);
-			}));
-		
 		PersonaToolkit->GetPreviewScene()->RegisterOnSelectedBonesChanged(FOnSelectedBonesChanged::CreateLambda([this](const TArray<FName>& SelectedBoneNames, ESelectInfo::Type)
 			{
 				SkeletonTreeWidget->SetSelection(SelectedBoneNames);
@@ -208,6 +235,12 @@ namespace UE::UAF::Editor
 				TSharedRef<IDetailsView> DetailsView = PropertyEditorModule.CreateDetailView(DetailsArgs);
 
 				DetailsView->SetObject(SetBinding);
+
+				// The details view ends its own transaction before it fires this, so the new editor is not recorded in it.
+				DetailsView->OnFinishedChangingProperties().AddSPLambda(this, [this](const FPropertyChangedEvent&)
+					{
+						ReopenIfSkeletonReplaced();
+					});
 
 				return SNew(SDockTab)
 					[
