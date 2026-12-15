@@ -60,6 +60,11 @@ namespace
 		{
 			return View.PrevViewInfo.ThirdPartyTemporalUpscalerHistory->GetGPUSizeBytes();
 		}
+		if (TAAConfig == EMainTAAPassConfig::MobileTSR)
+		{
+			// Mobile TSR's output is its next history, and TemporalAAHistory.RT[0] is the same texture
+			return View.PrevViewInfo.MobileTSRHistory.GetGPUSizeBytes(/* bLogSizes = */ false) * PingPongHistorySizeMultiplier;
+		}
 		return 0;
 	}
 }
@@ -69,13 +74,13 @@ void UE::Renderer::TemporalUpscaler::RespondToEndpointRequests(FRDGBuilder& Grap
 	using namespace UE::Renderer::Requests;
 
 	static const FText Description = INVTEXT(
-		"The inputs and output of the main temporal upscaler (TAA, TSR or a third party upscaler), as it ran this frame.\n"
+		"The inputs and output of the main temporal upscaler (TAA, TSR, mobile TSR or a third party upscaler), as it ran this frame.\n"
 		"SceneDepth: scene depth at the render resolution (device Z).\n"
 		"SceneColor: the upscaler's scene color input at the render resolution, pre-exposed linear, before the tonemapper.\n"
 		"Translucency: TSR only, the translucency rendered after depth of field that TSR composes, at its resolution; color premultiplied,\n"
 		"alpha the transmittance. Missing without such translucency.\n"
 		"FlickeringLuma: TSR only, the luma TSR's anti-flickering heuristic measures. Missing when TSR doesn't measure it.\n"
-		"Output: the upscaled scene color at the secondary resolution, pre-exposed linear, before the tonemapper.\n"
+		"Output: the upscaled scene color at the secondary resolution, pre-exposed linear, before the tonemapper. Mobile TSR keeps depth in its alpha.\n"
 		"Data: the upscaler, the resolution and format of its scene color input and output, its history's memory, alpha support and the\n"
 		"pre-exposure.\n"
 		"Fails when the view has no temporal upscaler.");
@@ -125,6 +130,7 @@ void UE::Renderer::TemporalUpscaler::RespondToEndpointRequests(FRDGBuilder& Grap
 	FTemporalUpscalerVisualizationResponseData Data;
 	Data.Upscaler = Inputs->TAAConfig == EMainTAAPassConfig::TSR ? ETemporalUpscalerVisualizationType::TSR
 		: Inputs->TAAConfig == EMainTAAPassConfig::ThirdParty ? ETemporalUpscalerVisualizationType::ThirdParty
+		: Inputs->TAAConfig == EMainTAAPassConfig::MobileTSR ? ETemporalUpscalerVisualizationType::MobileTSR
 		: ETemporalUpscalerVisualizationType::TAA;
 	if (Inputs->TAAConfig == EMainTAAPassConfig::ThirdParty)
 	{
@@ -245,7 +251,9 @@ namespace UE::Renderer::TemporalUpscaler::ViewModes
 			{
 				static const IConsoleVariable* CVarAntiAliasingQuality = IConsoleManager::Get().FindConsoleVariable(TEXT("sg.AntiAliasingQuality"));
 				const int32 AntiAliasingQuality = CVarAntiAliasingQuality ? CVarAntiAliasingQuality->GetInt() : 0;
-				const TCHAR* UpscalerName = Data.Upscaler == ETemporalUpscalerVisualizationType::TSR ? TEXT("TSR") : TEXT("TAA");
+				const TCHAR* UpscalerName = Data.Upscaler == ETemporalUpscalerVisualizationType::TSR ? TEXT("TSR")
+					: Data.Upscaler == ETemporalUpscalerVisualizationType::MobileTSR ? TEXT("Mobile TSR")
+					: TEXT("TAA");
 				Lines.Add(FString::Printf(TEXT("TemporalUpscaler: %s (sg.AntiAliasingQuality=%d)"), UpscalerName, AntiAliasingQuality));
 			}
 
@@ -260,7 +268,9 @@ namespace UE::Renderer::TemporalUpscaler::ViewModes
 			}
 			Lines.Add(PreExposure);
 
-			const TCHAR* AlphaSetting = Data.Upscaler == ETemporalUpscalerVisualizationType::TSR ? TEXT("r.TSR.AlphaChannel") : TEXT("r.PostProcessing.PropagateAlpha");
+			const TCHAR* AlphaSetting = Data.Upscaler == ETemporalUpscalerVisualizationType::TSR ? TEXT("r.TSR.AlphaChannel")
+				: Data.Upscaler == ETemporalUpscalerVisualizationType::MobileTSR ? TEXT("mobile TSR keeps depth in alpha")
+				: TEXT("r.PostProcessing.PropagateAlpha");
 			const FString Alpha = Data.Upscaler == ETemporalUpscalerVisualizationType::ThirdParty ? FString(TEXT("Unknown"))
 				: FString::Printf(TEXT("%s (%s)"), Data.bSupportsAlpha ? TEXT("Yes") : TEXT("No"), AlphaSetting);
 			Lines.Add(FString::Printf(TEXT("Support Alpha: %s"), *Alpha));

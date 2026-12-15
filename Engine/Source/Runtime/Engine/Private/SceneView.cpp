@@ -911,7 +911,7 @@ void FSceneView::SetupAntiAliasingMethod()
 		else if (AntiAliasingMethod == AAM_TSR)
 		{
 			// TODO(TSR): Support TSR with bRealtimeUpdate
-			if (!Family->EngineShowFlags.As<FPostProcessShowFlags>().TemporalAA || !Family->bRealtimeUpdate || !SupportsTSR(GetShaderPlatform()))
+			if (!Family->EngineShowFlags.As<FPostProcessShowFlags>().TemporalAA || !Family->bRealtimeUpdate || !SupportsAnyTSR(GetShaderPlatform()))
 			{
 				AntiAliasingMethod = AAM_FXAA;
 			}

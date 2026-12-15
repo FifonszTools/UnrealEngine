@@ -29,6 +29,7 @@ enum class ETemporalUpscalerVisualizationType : uint8
 	TAA,
 	TSR,
 	ThirdParty,
+	MobileTSR,
 };
 
 /** FResponse::Data of PostProcess.TemporalUpscaler. */

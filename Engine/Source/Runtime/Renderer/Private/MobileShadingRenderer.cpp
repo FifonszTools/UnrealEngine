@@ -824,7 +824,7 @@ void FMobileSceneRenderer::InitViews(
 		bDistortionRequiresSceneDepth ||
 		(bDeferredShading && bPostProcessUsesSceneDepth) ||
 		(bDeferredShading && bSceneDepthCapture) ||
-		Views[0].AntiAliasingMethod == AAM_TemporalAA ||
+		IsTemporalAccumulationBasedMethod(Views[0].AntiAliasingMethod) ||
 		bRequireSeparateViewPass ||
 		bIsFullDepthPrepassEnabled ||
 		HZBDepthDecision.RequiresStoredDepth() ||
