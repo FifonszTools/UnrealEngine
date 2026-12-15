@@ -11,7 +11,7 @@
 #include "PrimitiveUniformShaderParameters.h"
 #include "RHIStaticStates.h"
 #include "EngineModule.h"
-#include "MeshPassProcessor.h"
+#include "MeshPassProcessorRenderState.h"
 #include "RenderGraphUtils.h"
 #include "SceneView.h"
 #include "StaticMeshResources.h"

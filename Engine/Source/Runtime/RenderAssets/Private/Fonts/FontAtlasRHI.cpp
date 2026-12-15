@@ -11,10 +11,11 @@
 namespace UE::RenderAssets::Private
 {
 
-// The threads that own the font cache's pages: the game thread, or the Slate loading thread while it runs
+// The threads that own the font cache's pages: the game thread, the Slate loading thread while it runs, or the
+// rendering thread for a font cache it owns (ETextureAtlasThreadId::Render, as in Layer1Project)
 static bool IsThreadSafeForFontRendering()
 {
-	return GSlateLoadingThreadId != 0 || IsInGameThread();
+	return GSlateLoadingThreadId != 0 || IsInGameThread() || IsInRenderingThread();
 }
 
 // Hands the resource to the rendering thread, which releases and deletes it after the commands queued before it,
