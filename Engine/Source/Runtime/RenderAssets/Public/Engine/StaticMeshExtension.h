@@ -32,9 +32,10 @@ class UStaticMeshExtension : public UInterface
 };
 
 /**
- * What a module that extends UStaticMesh is told about the mesh, at the points where its data is serialized and where the mesh
- * is loaded and built. A partial of UStaticMesh implements it, and UStaticMesh reaches it with Cast<IStaticMeshExtension>(Mesh).
- * Without one, the mesh skips the calls, except at the points of its stream that hold the extension's data (see SerializeExtension).
+ * What a module that extends UStaticMesh is told about the mesh, at the points where its data is serialized, where its render data is
+ * replaced and where it is built from mesh descriptions: the points no partial hook reaches. A partial of UStaticMesh implements it,
+ * and UStaticMesh reaches it with Cast<IStaticMeshExtension>(Mesh). Without one, the mesh skips the calls, except at the points of its
+ * stream that hold the extension's data (see SerializeExtension).
  */
 class IStaticMeshExtension
 {
@@ -47,14 +48,12 @@ public:
 	 */
 	virtual void SerializeExtension(FArchive& Ar, EStaticMeshSerializePoint Point) = 0;
 
-	/** The post load of the mesh, on the game thread, before any of its work can run on another thread. */
-	virtual void OnBeginPostLoad() = 0;
-
-	/** The fast path of UStaticMesh::BuildFromMeshDescriptions built the render data and its bounds. */
-	virtual void OnRenderDataBuiltFromMeshDescriptions(const FStaticMeshBuildMeshDescriptionsParams& Params) = 0;
-
-	/** UStaticMesh::BuildFromMeshDescriptions finished. bHadRenderResources: the mesh's render resources were initialized before. */
-	virtual void OnBuiltFromMeshDescriptions(bool bHadRenderResources) = 0;
+	/**
+	 * UStaticMesh::BuildFromMeshDescriptions built the mesh with Params and updated its section info. The render data was built by the
+	 * fast path when Params.bFastBuild is set, which builds without editor-only data always do; otherwise UStaticMesh::Build built it.
+	 * bHadRenderResources: the mesh's render resources were initialized before the build.
+	 */
+	virtual void OnBuiltFromMeshDescriptions(const FStaticMeshBuildMeshDescriptionsParams& Params, bool bHadRenderResources) = 0;
 
 #if WITH_EDITORONLY_DATA
 	/**
@@ -63,10 +62,5 @@ public:
 	 * describes the render data.
 	 */
 	virtual void OnRenderDataReplaced() = 0;
-#endif
-
-#if WITH_EDITOR
-	/** UStaticMesh::SetMaterial changed the material of a slot. */
-	virtual void OnMaterialChanged(int32 MaterialIndex) = 0;
 #endif
 };

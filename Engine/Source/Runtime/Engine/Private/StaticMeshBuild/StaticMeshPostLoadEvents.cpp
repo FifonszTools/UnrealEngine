@@ -22,6 +22,7 @@
 #include "PlatformInfo.h"
 #include "RawMesh.h"
 #include "StaticMeshBuild/StaticMeshDerivedDataKey.h"
+#include "StaticMeshEngineData.h"
 #include "StaticMeshResources.h"
 #include "Tasks/Task.h"
 #include "UObject/ObjectVersion.h"
@@ -150,6 +151,9 @@ void FStaticMeshBuildEvents::BeginPostLoad(FStaticMeshPostLoadContext& Context)
 
 	Context.bIsCookedForEditor = Mesh.GetOutermost()->bIsCookedForEditor;
 	Context.bNeedsMaterialFixup = UE::StaticMesh::Private::GStaticMeshesThatNeedMaterialFixup.Get(&Mesh);
+
+	// The async post load uses them, and they can only be created on the game thread
+	Mesh.GetPartial<FStaticMeshEngineData>().CreateCollisionObjects();
 }
 
 bool FStaticMeshBuildEvents::ExecutePostLoad(FStaticMeshPostLoadContext& Context)

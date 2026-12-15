@@ -1511,6 +1511,9 @@ private:
 	/** Reads or writes the extension's data at a point of the stream. Fails when the mesh has no extension to do it. */
 	void SerializeExtension(FArchive& Ar, EStaticMeshSerializePoint Point);
 
+	/** The partial that does the work on the mesh's render data. Fails when the mesh has none: its render data can't be loaded or drawn without it. */
+	class IStaticMeshRenderResources& GetRenderResources() const;
+
 #if WITH_EDITORONLY_DATA
 	/** Unique ID for tracking/caching this mesh during distributed lighting. Serialize writes it in every build; only the editor keeps it. */
 	FGuid LightingGuid;

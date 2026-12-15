@@ -169,8 +169,14 @@ struct FStaticMeshBuildEvents
 	/** Rebuilds the owner when it has no render data for its current key; called when a mesh it references as a Nanite assembly part was built. */
 	void OnNaniteAssemblyReferenceBuilt();
 
-	/** First step of the owner's post load, on the game thread: locks the async properties, applies the legacy build setting fixes and caches what the async post load needs in the context. */
+	/**
+	 * First step of the owner's post load, on the game thread: locks the async properties, applies the legacy build setting fixes, caches
+	 * what the async post load needs in the context and creates the body setup and navigation collision the async post load uses.
+	 */
 	void BeginPostLoad(FStaticMeshPostLoadContext& Context);
+
+	/** First step of the owner's BuildFromMeshDescriptions: cancels the distance field and mesh card builds, which read the render data it replaces. */
+	void BeginBuildFromMeshDescriptions();
 
 	/** Async step of the owner's post load: caches the render data, compacts the materials and fixes the min LOD values. Returns false when the work was canceled, in which case the rest of the post load must be skipped. */
 	bool ExecutePostLoad(FStaticMeshPostLoadContext& Context);

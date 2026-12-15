@@ -36,6 +36,12 @@ public:
 	/** Last editor-only part of the mesh's async post load, after UStaticMesh enforced its light map restrictions. */
 	virtual void FinishExecutePostLoad(UStaticMesh& Mesh, FStaticMeshPostLoadContext& Context) = 0;
 
+	/**
+	 * First step of UStaticMesh::BuildFromMeshDescriptions on the game thread, after the mesh's compilation finished: cancels the async
+	 * work that reads the render data the build replaces.
+	 */
+	virtual void BeginBuildFromMeshDescriptions(UStaticMesh& Mesh) = 0;
+
 	/** Drops the build data of the mesh's running render data and its cook platform render data, before UStaticMesh::SetRenderData replaces the running render data. */
 	virtual void ResetRunningRenderDataBuildData(UStaticMesh& Mesh) = 0;
 

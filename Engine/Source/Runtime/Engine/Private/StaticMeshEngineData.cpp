@@ -20,6 +20,7 @@
 
 #if WITH_EDITOR
 #include "StaticMeshBuild/StaticMeshBuildEvents.h"
+#include "UObject/UnrealType.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMeshEngineData)
@@ -535,7 +536,43 @@ void FStaticMeshEngineData::SerializeExtension(FArchive& Ar, EStaticMeshSerializ
 	}
 }
 
-void FStaticMeshEngineData::OnBeginPostLoad()
+void FStaticMeshEngineData::Serialize(FArchive& Ar)
+{
+#if WITH_EDITORONLY_DATA
+	if (Ar.IsLoading() && !Ar.IsTransacting())
+	{
+		CollisionDataForCookedCooker.Reset();
+	}
+#endif
+}
+
+void FStaticMeshEngineData::PostLoad()
+{
+#if WITH_EDITOR
+	// The editor build's post load created the objects before its async step, which owns them until it finishes: reading them here
+	// would wait for it.
+	if (GetOwner().IsCompiling())
+	{
+		return;
+	}
+#endif
+	CreateCollisionObjects();
+}
+
+#if WITH_EDITOR
+void FStaticMeshEngineData::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+	if (PropertyChangedEvent.GetPropertyName() == UStaticMesh::GetStaticMaterialsName())
+	{
+		if (UBodySetup* MeshBodySetup = GetOwner().GetBodySetup())
+		{
+			MeshBodySetup->CreatePhysicsMeshes();
+		}
+	}
+}
+#endif
+
+void FStaticMeshEngineData::CreateCollisionObjects()
 {
 	UStaticMesh& Mesh = GetOwner();
 
@@ -545,7 +582,6 @@ void FStaticMeshEngineData::OnBeginPostLoad()
 		Mesh.CreateBodySetup();
 	}
 
-	// Make sure the object is created on the game-thread before going async
 	if (Mesh.bHasNavigationData && Mesh.GetBodySetup() != nullptr)
 	{
 		if (Mesh.GetNavCollision() == nullptr)
@@ -555,35 +591,36 @@ void FStaticMeshEngineData::OnBeginPostLoad()
 	}
 }
 
-void FStaticMeshEngineData::OnRenderDataBuiltFromMeshDescriptions(const FStaticMeshBuildMeshDescriptionsParams& Params)
+void FStaticMeshEngineData::OnBuiltFromMeshDescriptions(const FStaticMeshBuildMeshDescriptionsParams& Params, bool bHadRenderResources)
 {
 	UStaticMesh& Mesh = GetOwner();
 
-	// Set up physics-related data
-	Mesh.CreateBodySetup();
-	check(Mesh.GetBodySetup());
-	Mesh.GetBodySetup()->InvalidatePhysicsData();
-
-	if (Params.bBuildSimpleCollision)
+#if WITH_EDITOR
+	if (Params.bFastBuild)
+#endif
 	{
-		FKBoxElem BoxElem;
-		BoxElem.Center = Mesh.GetRenderData()->Bounds.Origin;
-		BoxElem.X = Mesh.GetRenderData()->Bounds.BoxExtent.X * 2.0f;
-		BoxElem.Y = Mesh.GetRenderData()->Bounds.BoxExtent.Y * 2.0f;
-		BoxElem.Z = Mesh.GetRenderData()->Bounds.BoxExtent.Z * 2.0f;
-		Mesh.GetBodySetup()->AggGeom.BoxElems.Add(BoxElem);
-		Mesh.GetBodySetup()->CreatePhysicsMeshes();
-	}
-}
+		// Set up physics-related data
+		Mesh.CreateBodySetup();
+		check(Mesh.GetBodySetup());
+		Mesh.GetBodySetup()->InvalidatePhysicsData();
 
-void FStaticMeshEngineData::OnBuiltFromMeshDescriptions(bool bHadRenderResources)
-{
+		if (Params.bBuildSimpleCollision)
+		{
+			FKBoxElem BoxElem;
+			BoxElem.Center = Mesh.GetRenderData()->Bounds.Origin;
+			BoxElem.X = Mesh.GetRenderData()->Bounds.BoxExtent.X * 2.0f;
+			BoxElem.Y = Mesh.GetRenderData()->Bounds.BoxExtent.Y * 2.0f;
+			BoxElem.Z = Mesh.GetRenderData()->Bounds.BoxExtent.Z * 2.0f;
+			Mesh.GetBodySetup()->AggGeom.BoxElems.Add(BoxElem);
+			Mesh.GetBodySetup()->CreatePhysicsMeshes();
+		}
+	}
+
 	if (!bHadRenderResources)
 	{
 		return;
 	}
 
-	UStaticMesh& Mesh = GetOwner();
 	for (FThreadSafeObjectIterator Iter(UStaticMeshComponent::StaticClass()); Iter; ++Iter)
 	{
 		UStaticMeshComponent* StaticMeshComponent = Cast<UStaticMeshComponent>(*Iter);
@@ -602,16 +639,6 @@ void FStaticMeshEngineData::OnBuiltFromMeshDescriptions(bool bHadRenderResources
 void FStaticMeshEngineData::OnRenderDataReplaced()
 {
 	CollisionDataForCookedCooker.Reset();
-}
-#endif
-
-#if WITH_EDITOR
-void FStaticMeshEngineData::OnMaterialChanged(int32 MaterialIndex)
-{
-	if (UBodySetup* MeshBodySetup = GetOwner().GetBodySetup())
-	{
-		MeshBodySetup->CreatePhysicsMeshes();
-	}
 }
 #endif
 

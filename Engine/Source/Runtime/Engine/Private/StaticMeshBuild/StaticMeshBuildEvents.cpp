@@ -721,6 +721,21 @@ void FStaticMeshBuildEvents::PostInitProperties()
 	}
 }
 
+void FStaticMeshBuildEvents::BeginBuildFromMeshDescriptions()
+{
+	UStaticMesh& Mesh = GetOwner();
+
+	// The render data is released and replaced, but async distance field and card representation tasks reference it from worker threads
+	if (GDistanceFieldAsyncQueue)
+	{
+		GDistanceFieldAsyncQueue->CancelBuild(&Mesh);
+	}
+	if (GCardRepresentationAsyncQueue)
+	{
+		GCardRepresentationAsyncQueue->CancelBuild(&Mesh);
+	}
+}
+
 void FStaticMeshBuildEvents::PreEditChange(FProperty* PropertyAboutToChange)
 {
 	UStaticMesh& Mesh = GetOwner();
@@ -925,6 +940,11 @@ namespace UE::StaticMesh::Private
 		virtual void FinishExecutePostLoad(UStaticMesh& Mesh, FStaticMeshPostLoadContext& Context) override
 		{
 			Mesh.GetPartial<FStaticMeshBuildEvents>().FinishExecutePostLoad(Context);
+		}
+
+		virtual void BeginBuildFromMeshDescriptions(UStaticMesh& Mesh) override
+		{
+			Mesh.GetPartial<FStaticMeshBuildEvents>().BeginBuildFromMeshDescriptions();
 		}
 
 		virtual void ResetRunningRenderDataBuildData(UStaticMesh& Mesh) override

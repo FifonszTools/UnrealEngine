@@ -1036,6 +1036,7 @@ struct FRecordingBuildHost final : IStaticMeshBuildHost
 	std::atomic<int32> NumBeginPostLoad = 0;
 	std::atomic<int32> NumExecutePostLoad = 0;
 	std::atomic<int32> NumFinishExecutePostLoad = 0;
+	std::atomic<int32> NumBeginBuildFromMeshDescriptions = 0;
 	std::atomic<int32> NumResetRunningRenderDataBuildData = 0;
 	std::atomic<int32> NumGetCachedPlatformRenderDataResourceSizeEx = 0;
 	std::atomic<int32> NumFindBuildData = 0;
@@ -1082,6 +1083,12 @@ struct FRecordingBuildHost final : IStaticMeshBuildHost
 		Inner.FinishExecutePostLoad(Mesh, Context);
 	}
 
+	virtual void BeginBuildFromMeshDescriptions(UStaticMesh& Mesh) override
+	{
+		Count(Mesh, NumBeginBuildFromMeshDescriptions);
+		Inner.BeginBuildFromMeshDescriptions(Mesh);
+	}
+
 	virtual void ResetRunningRenderDataBuildData(UStaticMesh& Mesh) override
 	{
 		Count(Mesh, NumResetRunningRenderDataBuildData);
@@ -1116,8 +1123,8 @@ struct FRecordingBuildHost final : IStaticMeshBuildHost
 
 /**
  * The UStaticMesh functions that need the editor build in the middle of their own work call the registered build host, once
- * each, with the mesh: the three post load steps, SetRenderData, GetResourceSizeEx, HasNaniteFallbackMesh and
- * GetPlatformStaticMeshRenderData. Engine registers its host at startup, and a host registered later takes its place.
+ * each, with the mesh: the three post load steps, SetRenderData, GetResourceSizeEx, HasNaniteFallbackMesh,
+ * GetPlatformStaticMeshRenderData and BuildFromMeshDescriptions. Engine registers its host at startup, and a host registered later takes its place.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshBuildHostCallsTest, "Editor.Meshes.StaticMesh.BuildHostCalls", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -1172,6 +1179,17 @@ bool FStaticMeshBuildHostCallsTest::RunTest(const FString& Parameters)
 	UTEST_EQUAL(TEXT("SetRenderData: one ResetRunningRenderDataBuildData"), Host.NumResetRunningRenderDataBuildData.load(), NumResetBefore + 1);
 	UTEST_TRUE(TEXT("SetRenderData: the build data was dropped"), GetRenderDataKey(StaticMesh).IsEmpty());
 
+	// BuildFromMeshDescriptions lets the host cancel the async work on the render data it replaces, once, before it builds.
+	const FMeshDescription* SourceDescription = StaticMesh->GetMeshDescription(0);
+	UTEST_NOT_NULL(TEXT("The mesh has a mesh description"), SourceDescription);
+	const FMeshDescription Description = *SourceDescription;
+	UStaticMesh::FBuildMeshDescriptionsParams Params;
+	Params.bMarkPackageDirty = false;
+	Params.bFastBuild = true;
+	const int32 NumBeginBuildBefore = Host.NumBeginBuildFromMeshDescriptions.load();
+	UTEST_TRUE(TEXT("BuildFromMeshDescriptions: the mesh builds"), StaticMesh->BuildFromMeshDescriptions({ &Description }, Params));
+	UTEST_EQUAL(TEXT("BuildFromMeshDescriptions: one BeginBuildFromMeshDescriptions"), Host.NumBeginBuildFromMeshDescriptions.load(), NumBeginBuildBefore + 1);
+
 	return true;
 }
 
@@ -1212,6 +1230,8 @@ bool FStaticMeshDefaultBuildHostTest::RunTest(const FString& Parameters)
 	DefaultHost.BeginPostLoad(*StaticMesh, Context);
 	UTEST_TRUE(TEXT("The default host never cancels the post load"), DefaultHost.ExecutePostLoad(*StaticMesh, Context));
 	DefaultHost.FinishExecutePostLoad(*StaticMesh, Context);
+	DefaultHost.BeginBuildFromMeshDescriptions(*StaticMesh);
+	UTEST_TRUE(TEXT("The default host's build start leaves the render data"), HasBuiltRenderData(StaticMesh));
 
 	UStaticMesh::SetBuildHost(&EngineHost);
 	UTEST_TRUE(TEXT("Registering Engine's host again makes it current"), &UStaticMesh::GetBuildHost() == &EngineHost);

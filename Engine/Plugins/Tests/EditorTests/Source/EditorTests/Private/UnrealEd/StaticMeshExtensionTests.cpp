@@ -3,12 +3,16 @@
 
 #include "AI/Navigation/NavCollisionBase.h"
 #include "AI/NavigationSystemBase.h"
+#include "AssetCompilingManager.h"
 #include "Components/StaticMeshComponent.h"
 #include "CoreMinimal.h"
 #include "DistanceFieldAtlas.h"
 #include "Engine/CollisionProfile.h"
+#include "Engine/IStaticMeshBuildHost.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshExtension.h"
+#include "Engine/StaticMeshRenderResources.h"
+#include "HAL/IConsoleManager.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Interfaces/Interface_CollisionDataProvider.h"
@@ -16,6 +20,7 @@
 #include "Materials/Material.h"
 #include "MeshCardBuild.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "PhysicsEngine/BoxElem.h"
 #include "PreviewScene.h"
@@ -35,6 +40,7 @@
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/ObjectVersion.h"
 #include "UObject/Package.h"
+#include "UObject/UnrealType.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -343,8 +349,9 @@ bool FStaticMeshExtensionNavCollisionTest::RunTest(const FString& Parameters)
 }
 
 /**
- * The post load tells the extension before it can go async: it creates the body setup of a mesh that has none, and the navigation
- * collision of a mesh with navigation data.
+ * The post load creates the body setup of a mesh that has none, and the navigation collision of a mesh with navigation data: the editor
+ * build's first step does it before the async step that reads them, and without the editor build or an async step, as in a game, the
+ * mesh's partial post load does.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshExtensionPostLoadTest, "Editor.Meshes.StaticMesh.Extension.PostLoad", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -352,52 +359,96 @@ bool FStaticMeshExtensionPostLoadTest::RunTest(const FString& Parameters)
 {
 	using namespace UE::Private::StaticMeshExtensionTest;
 
-	// Directly
+	auto PostLoad = [](UStaticMesh* StaticMesh)
 	{
+		StaticMesh->SetFlags(RF_NeedPostLoad);
+		StaticMesh->ConditionalPostLoad();
+		FStaticMeshCompilingManager::Get().FinishCompilation({ StaticMesh });
+	};
+
+	// Without the editor build, as in a game: the mesh's partial post load creates the objects
+	{
+		// A game's post load runs on the game thread, with no async step
+		IConsoleVariable* AsyncCompilation = IConsoleManager::Get().FindConsoleVariable(TEXT("Editor.AsyncStaticMeshCompilation"));
+		UTEST_NOT_NULL(TEXT("The async static mesh compilation setting"), AsyncCompilation);
+		const int32 AsyncCompilationBefore = AsyncCompilation->GetInt();
+
+		IStaticMeshBuildHost& EngineHost = UStaticMesh::GetBuildHost();
+		// No async post load or build may be calling the host while it changes.
+		FAssetCompilingManager::Get().FinishAllCompilation();
+		UStaticMesh::SetBuildHost(nullptr);
+		AsyncCompilation->Set(0, ECVF_SetByCode);
+		ON_SCOPE_EXIT
+		{
+			AsyncCompilation->Set(AsyncCompilationBefore, ECVF_SetByCode);
+			FAssetCompilingManager::Get().FinishAllCompilation();
+			UStaticMesh::SetBuildHost(&EngineHost);
+		};
+
+		UTEST_FALSE(TEXT("No async static mesh compilation"), FStaticMeshCompilingManager::Get().IsAsyncStaticMeshCompilationEnabled());
+
 		UStaticMesh* StaticMesh = CreateMesh();
 		UTEST_TRUE(TEXT("A new mesh has navigation data"), (bool)StaticMesh->bHasNavigationData);
 		UTEST_NULL(TEXT("A new mesh has no body setup"), StaticMesh->GetBodySetup());
-		Cast<IStaticMeshExtension>(StaticMesh)->OnBeginPostLoad();
-		UTEST_NOT_NULL(TEXT("OnBeginPostLoad: body setup"), StaticMesh->GetBodySetup());
-		UTEST_TRUE(TEXT("OnBeginPostLoad: BlockAll profile"), StaticMesh->GetBodySetup()->DefaultInstance.GetCollisionProfileName() == UCollisionProfile::BlockAll_ProfileName);
-		UTEST_NOT_NULL(TEXT("OnBeginPostLoad: navigation collision"), StaticMesh->GetNavCollision());
+		PostLoad(StaticMesh);
+		UTEST_NOT_NULL(TEXT("No editor build: body setup"), StaticMesh->GetBodySetup());
+		UTEST_TRUE(TEXT("No editor build: BlockAll profile"), StaticMesh->GetBodySetup()->DefaultInstance.GetCollisionProfileName() == UCollisionProfile::BlockAll_ProfileName);
+		UTEST_NOT_NULL(TEXT("No editor build: navigation collision"), StaticMesh->GetNavCollision());
 
 		UBodySetup* BodySetup = StaticMesh->GetBodySetup();
 		UNavCollisionBase* NavCollision = StaticMesh->GetNavCollision();
-		Cast<IStaticMeshExtension>(StaticMesh)->OnBeginPostLoad();
-		UTEST_TRUE(TEXT("OnBeginPostLoad again: the body setup stays"), StaticMesh->GetBodySetup() == BodySetup);
-		UTEST_TRUE(TEXT("OnBeginPostLoad again: the navigation collision stays"), StaticMesh->GetNavCollision() == NavCollision);
+		PostLoad(StaticMesh);
+		UTEST_TRUE(TEXT("No editor build, loaded again: the body setup stays"), StaticMesh->GetBodySetup() == BodySetup);
+		UTEST_TRUE(TEXT("No editor build, loaded again: the navigation collision stays"), StaticMesh->GetNavCollision() == NavCollision);
+
+		UStaticMesh* NoNavigation = CreateMesh();
+		NoNavigation->bHasNavigationData = false;
+		PostLoad(NoNavigation);
+		UTEST_NOT_NULL(TEXT("No navigation data: body setup"), NoNavigation->GetBodySetup());
+		UTEST_NULL(TEXT("No navigation data: no navigation collision"), NoNavigation->GetNavCollision());
 	}
 
-	// Without navigation data
-	{
-		UStaticMesh* StaticMesh = CreateMesh();
-		StaticMesh->bHasNavigationData = false;
-		Cast<IStaticMeshExtension>(StaticMesh)->OnBeginPostLoad();
-		UTEST_NOT_NULL(TEXT("No navigation data: body setup"), StaticMesh->GetBodySetup());
-		UTEST_NULL(TEXT("No navigation data: no navigation collision"), StaticMesh->GetNavCollision());
-	}
-
-	// Through the post load
+	// With the editor build, which reads them in its async step: its first step creates them
 	{
 		UStaticMesh* StaticMesh = CreateBuiltCube(50.0);
 		StaticMesh->SetBodySetup(nullptr);
 		StaticMesh->SetNavCollision(nullptr);
 		// The post load builds the mesh again, which the distance field and card builds of the first build may still be reading
 		FinishDistanceFieldAndMeshCardWork(StaticMesh);
+		// UStaticMesh::PostLoad alone, without the partial post loads that ConditionalPostLoad runs after it: the objects must exist when
+		// it returns, before its async step runs.
+		StaticMesh->PostLoad();
+		const bool bHasBodySetup = StaticMesh->GetBodySetup() != nullptr;
+		const bool bHasNavCollision = StaticMesh->GetNavCollision() != nullptr;
+		FStaticMeshCompilingManager::Get().FinishCompilation({ StaticMesh });
+		UTEST_TRUE(TEXT("PostLoad: body setup before the async step"), bHasBodySetup);
+		UTEST_TRUE(TEXT("PostLoad: navigation collision before the async step"), bHasNavCollision);
+
+		StaticMesh->SetBodySetup(nullptr);
+		StaticMesh->SetNavCollision(nullptr);
+		FinishDistanceFieldAndMeshCardWork(StaticMesh);
 		StaticMesh->SetFlags(RF_NeedPostLoad);
 		StaticMesh->ConditionalPostLoad();
+		if (FStaticMeshCompilingManager::Get().IsAsyncStaticMeshCompilationEnabled())
+		{
+			// The partial post loads that follow UStaticMesh::PostLoad leave the async step running: reading the objects would wait for it
+			UTEST_TRUE(TEXT("ConditionalPostLoad: the async step is still running"), StaticMesh->IsCompiling());
+		}
+		else
+		{
+			AddInfo(TEXT("Async static mesh compilation is off: the post load has no async step to leave running."));
+		}
 		FStaticMeshCompilingManager::Get().FinishCompilation({ StaticMesh });
-		UTEST_NOT_NULL(TEXT("PostLoad: body setup"), StaticMesh->GetBodySetup());
-		UTEST_NOT_NULL(TEXT("PostLoad: navigation collision"), StaticMesh->GetNavCollision());
+		UTEST_NOT_NULL(TEXT("ConditionalPostLoad: body setup"), StaticMesh->GetBodySetup());
+		UTEST_NOT_NULL(TEXT("ConditionalPostLoad: navigation collision"), StaticMesh->GetNavCollision());
 	}
 	return true;
 }
 
 /**
- * The fast build from mesh descriptions tells the extension, which gives the mesh a fresh body setup with one box around the render bounds
- * when asked for simple collision. A rebuild of a mesh that had render resources tells it too, and it recreates the physics state of the
- * components that use the mesh.
+ * The build from mesh descriptions tells the extension. After the fast path it gives the mesh a fresh body setup with one box around the
+ * render bounds when asked for simple collision; after UStaticMesh::Build it keeps the body setup. For a mesh that had render resources it
+ * recreates the physics state of the components that use the mesh.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshExtensionBuildTest, "Editor.Meshes.StaticMesh.Extension.Build", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -443,10 +494,14 @@ bool FStaticMeshExtensionBuildTest::RunTest(const FString& Parameters)
 	};
 	UTEST_FALSE(TEXT("Before: the body doesn't have the far box"), BodyHasFarBox());
 
+	// A build by UStaticMesh::Build keeps the body setup and its boxes
 	IStaticMeshExtension* Extension = Cast<IStaticMeshExtension>(StaticMesh);
-	Extension->OnBuiltFromMeshDescriptions(/*bHadRenderResources*/ false);
+	const UStaticMesh::FBuildMeshDescriptionsParams BuildParams;
+	UBodySetup* BuiltBodySetup = StaticMesh->GetBodySetup();
+	Extension->OnBuiltFromMeshDescriptions(BuildParams, /*bHadRenderResources*/ false);
 	UTEST_FALSE(TEXT("A new mesh: the physics state stays"), BodyHasFarBox());
-	Extension->OnBuiltFromMeshDescriptions(/*bHadRenderResources*/ true);
+	UTEST_TRUE(TEXT("Built by Build: the body setup stays"), StaticMesh->GetBodySetup() == BuiltBodySetup);
+	Extension->OnBuiltFromMeshDescriptions(BuildParams, /*bHadRenderResources*/ true);
 	UTEST_TRUE(TEXT("A rendered mesh: the physics state is created again, with the far box"), BodyHasFarBox());
 
 	// A rebuild through BuildFromMeshDescriptions does the same for a mesh whose render resources are initialized. The rebuild keeps the
@@ -472,7 +527,8 @@ bool FStaticMeshExtensionBuildTest::RunTest(const FString& Parameters)
 }
 
 /**
- * SetMaterial tells the extension, which rebuilds the physics meshes of the body setup: a material change can change which sections collide.
+ * A change of the static materials, which SetMaterial makes, rebuilds the physics meshes of the body setup: a material change can change
+ * which sections collide.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshExtensionMaterialChangedTest, "Editor.Meshes.StaticMesh.Extension.MaterialChanged", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -492,13 +548,23 @@ bool FStaticMeshExtensionMaterialChangedTest::RunTest(const FString& Parameters)
 	FStaticMeshCompilingManager::Get().FinishCompilation({ StaticMesh });
 	UTEST_TRUE(TEXT("SetMaterial: the physics meshes are created"), BodySetup->bCreatedPhysicsMeshes);
 
-	BodySetup->InvalidatePhysicsData();
-	Cast<IStaticMeshExtension>(StaticMesh)->OnMaterialChanged(0);
-	UTEST_TRUE(TEXT("OnMaterialChanged: the physics meshes are created"), BodySetup->bCreatedPhysicsMeshes);
+	// A material change on a mesh with no source model to build: the body setup rebuilds its physics meshes all the same
+	FProperty* StaticMaterialsProperty = UStaticMesh::StaticClass()->FindPropertyByName(UStaticMesh::GetStaticMaterialsName());
+	UTEST_NOT_NULL(TEXT("The static materials property"), StaticMaterialsProperty);
+	{
+		UStaticMesh* Unbuilt = CreateMesh();
+		UBodySetup* UnbuiltBodySetup = NewObject<UBodySetup>(Unbuilt);
+		Unbuilt->SetBodySetup(UnbuiltBodySetup);
+		UnbuiltBodySetup->InvalidatePhysicsData();
+		FPropertyChangedEvent Event(StaticMaterialsProperty);
+		Unbuilt->PostEditChangeProperty(Event);
+		UTEST_TRUE(TEXT("Static materials changed: the physics meshes are created"), UnbuiltBodySetup->bCreatedPhysicsMeshes);
+	}
 
 	// A mesh without a body setup has nothing to rebuild
 	UStaticMesh* NoBodySetup = CreateMesh();
-	Cast<IStaticMeshExtension>(NoBodySetup)->OnMaterialChanged(0);
+	FPropertyChangedEvent Event(StaticMaterialsProperty);
+	NoBodySetup->PostEditChangeProperty(Event);
 	UTEST_NULL(TEXT("No body setup: none is created"), NoBodySetup->GetBodySetup());
 	return true;
 }
@@ -506,7 +572,7 @@ bool FStaticMeshExtensionMaterialChangedTest::RunTest(const FString& Parameters)
 /**
  * The collision data a cooked cooker keeps with the cooked render data is the extension's CookedPlatformData: what one mesh saves, another
  * loads and then gives physics instead of its own triangles, until the render data is replaced. A stream cooked for a platform that strips
- * the data needed for cooking has none, and loads to its end.
+ * the data needed for cooking has none, and loads to its end; a whole mesh loaded from such a stream drops the data it kept.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshExtensionCookedCookerCollisionTest, "Editor.Meshes.StaticMesh.Extension.CookedCookerCollision", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -572,15 +638,6 @@ bool FStaticMeshExtensionCookedCookerCollisionTest::RunTest(const FString& Param
 	CookedForEditorPackage->SetFlags(RF_Transient);
 	CookedForEditorPackage->bIsCookedForEditor = true;
 	UStaticMesh* CookedForEditorMesh = NewObject<UStaticMesh>(CookedForEditorPackage, NAME_None, RF_Transient);
-	{
-		// The mesh keeps loaded data, which the stripped stream replaces with none. The kept data is used only beside render data: with
-		// render data that has no LODs, the mesh has triangles only while it keeps it.
-		CookedForEditorMesh->SetRenderData(MakeUnique<FStaticMeshRenderData>());
-		FMemoryReader Reader(Bytes);
-		Cast<IStaticMeshExtension>(CookedForEditorMesh)->SerializeExtension(Reader, EStaticMeshSerializePoint::CookedPlatformData);
-		UTEST_TRUE(TEXT("Before the cooked load: the mesh keeps collision data"), CookedForEditorMesh->ContainsPhysicsTriMeshData(/*bInUseAllTriData*/ true));
-	}
-
 	FStaticMeshRenderData CookedLoaded;
 	FMemoryReader CookReader(CookedBytes, /*bIsPersistent=*/ true);
 	CookReader.SetFilterEditorOnly(true);
@@ -588,7 +645,43 @@ bool FStaticMeshExtensionCookedCookerCollisionTest::RunTest(const FString& Param
 	UTEST_FALSE(TEXT("The cooked render data loads"), CookReader.IsError());
 	UTEST_TRUE(TEXT("The whole cooked stream is read"), CookReader.AtEnd());
 	UTEST_EQUAL(TEXT("Same LOD count"), CookedLoaded.LODResources.Num(), CookedRenderData.LODResources.Num());
-	UTEST_FALSE(TEXT("The stripped stream drops the kept collision data"), CookedForEditorMesh->ContainsPhysicsTriMeshData(/*bInUseAllTriData*/ true));
+
+	// A whole mesh cooked for Windows loads without collision data: the mesh drops what it kept, which a bigger cube's triangles show
+	UStaticMesh* BigCube = CreateBuiltCube(100.0);
+	const FTriMeshCollisionData BigCubeData = GetTriMeshData(*BigCube);
+	TArray<uint8> BigCubeBytes;
+	{
+		FMemoryWriter BigCubeWriter(BigCubeBytes);
+		Cast<IStaticMeshExtension>(BigCube)->SerializeExtension(BigCubeWriter, EStaticMeshSerializePoint::CookedPlatformData);
+	}
+	{
+		TArray<uint8> CookedMeshBytes;
+		{
+			FObjectWriter MeshWriter(CookedMeshBytes);
+			MeshWriter.SetFilterEditorOnly(true);
+			UPackage* Package = Saved->GetPackage();
+			FObjectSaveContextData SaveContextData(Package, TargetPlatform, TEXT(""), SAVE_None);
+			FObjectSavePackageSerializeContext SerializeContext(SaveContextData);
+			FArchiveCookContext CookContext(Package, UE::Cook::ECookType::ByTheBook, UE::Cook::ECookingDLC::No, TargetPlatform, nullptr);
+			FArchiveSavePackageData SavePackageData(SerializeContext, TargetPlatform, &CookContext);
+			MeshWriter.SetSavePackageData(&SavePackageData);
+			Saved->Serialize(MeshWriter);
+		}
+		UStaticMesh* WindowsMesh = NewObject<UStaticMesh>(CookedForEditorPackage, NAME_None, RF_Transient);
+		WindowsMesh->SetRenderData(MakeUnique<FStaticMeshRenderData>());
+		{
+			FMemoryReader BigCubeReader(BigCubeBytes);
+			Cast<IStaticMeshExtension>(WindowsMesh)->SerializeExtension(BigCubeReader, EStaticMeshSerializePoint::CookedPlatformData);
+		}
+		UTEST_TRUE(TEXT("Before the Windows load: the mesh gives the bigger cube's triangles"), GivesTriMesh(*WindowsMesh, BigCubeData));
+		FObjectReader MeshReader(CookedMeshBytes);
+		MeshReader.SetFilterEditorOnly(true);
+		WindowsMesh->Serialize(MeshReader);
+		UTEST_FALSE(TEXT("Windows mesh: the stream loads"), MeshReader.IsError());
+		UTEST_TRUE(TEXT("Windows mesh: the whole stream is read"), MeshReader.AtEnd());
+		UTEST_NOT_NULL(TEXT("Windows mesh: render data"), WindowsMesh->GetRenderData());
+		UTEST_FALSE(TEXT("Windows mesh: the kept collision data is dropped"), GivesTriMesh(*WindowsMesh, BigCubeData));
+	}
 
 	// A cook for a platform that can cook packages (WindowsEditor) keeps the data needed for cooking: a whole mesh cooked for it loads with
 	// the saved mesh's collision data, which the swap to the loaded render data keeps.
@@ -599,12 +692,7 @@ bool FStaticMeshExtensionCookedCookerCollisionTest::RunTest(const FString& Param
 		return true;
 	}
 	// The saved mesh keeps a bigger cube's collision data, so the loaded data differs from what the loaded render data gives
-	UStaticMesh* BigCube = CreateBuiltCube(100.0);
-	const FTriMeshCollisionData BigCubeData = GetTriMeshData(*BigCube);
 	{
-		TArray<uint8> BigCubeBytes;
-		FMemoryWriter BigCubeWriter(BigCubeBytes);
-		Cast<IStaticMeshExtension>(BigCube)->SerializeExtension(BigCubeWriter, EStaticMeshSerializePoint::CookedPlatformData);
 		FMemoryReader BigCubeReader(BigCubeBytes);
 		Cast<IStaticMeshExtension>(Saved)->SerializeExtension(BigCubeReader, EStaticMeshSerializePoint::CookedPlatformData);
 	}
@@ -631,6 +719,91 @@ bool FStaticMeshExtensionCookedCookerCollisionTest::RunTest(const FString& Param
 	}
 	UTEST_NOT_NULL(TEXT("Cooked mesh: render data"), CookedMesh->GetRenderData());
 	UTEST_TRUE(TEXT("Cooked mesh: the collision data loaded with the render data is kept"), GivesTriMesh(*CookedMesh, BigCubeData));
+	return true;
+}
+
+/**
+ * Every static mesh has an IStaticMeshRenderResources, which Engine implements in its own partial of UStaticMesh: it serializes the render
+ * data as the Engine render data code does, initializes and releases its resources and frees the vertex factories. The Engine render
+ * data code resolves the section info.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshRenderResourcesTest, "Editor.Meshes.StaticMesh.RenderResources", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStaticMeshRenderResourcesTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Private::StaticMeshExtensionTest;
+
+	UStaticMesh* StaticMesh = CreateBuiltCube(50.0);
+	IStaticMeshRenderResources* RenderResources = Cast<IStaticMeshRenderResources>(StaticMesh);
+	UTEST_NOT_NULL(TEXT("The mesh has render resources"), RenderResources);
+	UTEST_TRUE(TEXT("The render resources aren't the extension"), static_cast<void*>(RenderResources) != static_cast<void*>(Cast<IStaticMeshExtension>(StaticMesh)));
+	FStaticMeshRenderData* RenderData = StaticMesh->GetRenderData();
+	UTEST_NOT_NULL(TEXT("Render data"), RenderData);
+	// The render thread may still be initializing the render data the test serializes
+	FlushRenderingCommands();
+
+	// Serialize writes what the Engine render data code writes
+	TArray<uint8> InterfaceBytes;
+	{
+		FMemoryWriter Writer(InterfaceBytes);
+		RenderResources->SerializeRenderData(*RenderData, Writer, /*bCooked*/ false);
+	}
+	TArray<uint8> EngineBytes;
+	{
+		FMemoryWriter Writer(EngineBytes);
+		UE::StaticMesh::FRenderDataEngine::Serialize(*RenderData, Writer, StaticMesh, /*bCooked*/ false);
+	}
+	UTEST_TRUE(TEXT("Serialize: some bytes"), InterfaceBytes.Num() > 0);
+	UTEST_TRUE(TEXT("Serialize: the Engine render data's bytes"), InterfaceBytes == EngineBytes);
+	{
+		FStaticMeshRenderData Loaded;
+		FMemoryReader Reader(InterfaceBytes);
+		RenderResources->SerializeRenderData(Loaded, Reader, /*bCooked*/ false);
+		UTEST_TRUE(TEXT("Serialize: the whole stream is read"), Reader.AtEnd());
+		UTEST_EQUAL(TEXT("Serialize: same LOD count"), Loaded.LODResources.Num(), RenderData->LODResources.Num());
+	}
+
+	// FRenderDataEngine::ResolveSectionInfo, which the cook's post load calls directly
+	UTEST_TRUE(TEXT("The render data has a LOD"), RenderData->LODResources.Num() > 0);
+	const float ScreenSize = RenderData->ScreenSize[0].Default;
+	RenderData->ScreenSize[0].Default = -1.0f;
+	UE::StaticMesh::FRenderDataEngine::ResolveSectionInfo(*RenderData, StaticMesh);
+	UTEST_EQUAL(TEXT("ResolveSectionInfo: the first LOD's screen size is set again"), RenderData->ScreenSize[0].Default, ScreenSize);
+
+	// Release and init
+	FinishDistanceFieldAndMeshCardWork(StaticMesh);
+	if (!StaticMesh->AreRenderingResourcesInitialized())
+	{
+		AddInfo(TEXT("The mesh's rendering resources aren't initialized (no RHI): init, release and the vertex factories aren't checked."));
+		return true;
+	}
+	RenderResources->ReleaseRenderResources(*RenderData);
+	FlushRenderingCommands();
+	UTEST_FALSE(TEXT("ReleaseRenderResources: the render data isn't initialized"), RenderData->IsInitialized());
+	RenderResources->InitRenderResources(*RenderData, GMaxRHIFeatureLevel);
+	FlushRenderingCommands();
+	UTEST_TRUE(TEXT("InitRenderResources: the render data is initialized"), RenderData->IsInitialized());
+	UTEST_TRUE(TEXT("InitRenderResources: vertex factories"), UE::StaticMesh::GetLODVertexFactories(*RenderData).Num() > 0);
+
+	// FreeVertexFactories, on released render data
+	RenderResources->ReleaseRenderResources(*RenderData);
+	FlushRenderingCommands();
+	RenderResources->FreeVertexFactories(*RenderData);
+	UTEST_EQUAL(TEXT("FreeVertexFactories: none"), UE::StaticMesh::GetLODVertexFactories(*RenderData).Num(), 0);
+	// The mesh still counts its resources as initialized and releases them when it is destroyed
+	RenderResources->InitRenderResources(*RenderData, GMaxRHIFeatureLevel);
+	FlushRenderingCommands();
+	UTEST_TRUE(TEXT("InitRenderResources after FreeVertexFactories: the vertex factories are made again"), UE::StaticMesh::GetLODVertexFactories(*RenderData).Num() > 0);
+
+	// The garbage collector destroys a mesh with vertex factories: the partial frees them before the render data goes with the mesh. The
+	// freed memory can't be read after the mesh is gone, so only the destruction itself is checked.
+	TWeakObjectPtr<UStaticMesh> Destroyed = CreateBuiltCube(50.0);
+	FinishDistanceFieldAndMeshCardWork(Destroyed.Get());
+	UTEST_TRUE(TEXT("Destroyed mesh: vertex factories before"), UE::StaticMesh::GetLODVertexFactories(*Destroyed->GetRenderData()).Num() > 0);
+	Destroyed->MarkAsGarbage();
+	UTEST_TRUE(TEXT("Destroyed mesh: still there before the garbage collection"), Destroyed.IsValid(/*bEvenIfGarbage*/ true));
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	UTEST_FALSE(TEXT("Destroyed mesh: gone"), Destroyed.IsValid(/*bEvenIfGarbage*/ true));
 	return true;
 }
 
