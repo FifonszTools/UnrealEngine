@@ -1318,6 +1318,12 @@ FNaniteGeometryCollectionSceneProxy::FNaniteGeometryCollectionSceneProxy(UGeomet
 	// Nanite always uses GPUScene, so we can skip expensive primitive uniform buffer updates.
 	bVFRequiresPrimitiveUniformBuffer = false;
 
+	// Nanite::FSceneProxyBase opts into proxy-side streamable asset gathering, but this proxy never fills
+	// FMaterialSection::LocalUVDensities (default 1.0) and doesn't apply the component scale, so the simple streamable
+	// asset manager registered its textures with a texel factor of ~1/SamplingScale (far too low mips). Use the component
+	// fallback instead (UPrimitiveComponent::GetStreamingRenderAssetInfo on the game thread), like the legacy streamer.
+	bImplementsStreamableAssetGathering = false;
+
 	const TSharedPtr<FGeometryCollection, ESPMode::ThreadSafe> Collection = GeometryCollection->GetGeometryCollection();
 	const TManagedArray<int32>& TransformToGeometryIndices = Collection->TransformToGeometryIndex;
 	const TManagedArray<int32>& SimulationType = Collection->SimulationType;
