@@ -307,6 +307,8 @@ public:
 
 	/*
 	 * Reports a given Verse runtime error to the Crash Reporter service.
+	 * The upload runs in the background, so this returns whether the report was generated and handed off.
+	 * With Verse.Diagnostics.UploadVerseRuntimeErrorReportsInBackground off, it waits for the upload and returns whether it succeeded.
 	 */
 	virtual bool ReportVerseRuntimeErrorToCrashReporter(
 		const Verse::ERuntimeDiagnostic Diagnostic,
@@ -315,7 +317,7 @@ public:
 		const TArray<TPair<FString, FString>>& AdditionalRuntimeSections,
 		const TArray<TPair<FString, FString>>& AdditionalGameDataProperties,
 		const TArray<TPair<FString, FString>>& AdditionalGameDataSections,
-		const FString& RuntimeErrorText) const = 0;
+		const FString& RuntimeErrorText) = 0;
 
 	/**
 	 * Adds a plugin to the deny list so it is excluded from verse compilation

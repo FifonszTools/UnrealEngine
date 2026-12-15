@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #include "SolarisModule.h"
 #include "Algo/Transform.h"
+#include "Async/Fundamental/Oversubscription.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AutoRTFM.h"
@@ -659,6 +660,7 @@ void FSolarisModule::ShutdownModule()
 	}
 
 #if WITH_VERSE_COMPILER
+	RuntimeErrorReportPipe.WaitUntilEmpty();
 	KnownAssetTypes.Reset();
 	ToolchainPasses.Reset();
 #endif // WITH_VERSE_COMPILER
@@ -1256,6 +1258,82 @@ bool FSolarisModule::GetDebugCallstack(
 
 #endif
 
+#if WITH_VERSE_COMPILER
+/** Runs CrashReportClient on the report in LogStorageTempFolder, waits for it to finish, then deletes the folder. Returns whether the report was sent. */
+static bool UploadVerseRuntimeErrorReport(const FString& LogStorageTempFolder, const FString& ReportGuid, const FString& ReportAsXmlString)
+{
+	IFileManager& FileManager = IFileManager::Get();
+
+	// NOTE: (yiliang.siew) If you're debugging the Crash Reporter client itself, you might need to change the enum to point at your build flavour of Crash Reporter.
+#if PLATFORM_WINDOWS	// On Windows, we don't have the `-Shipping` suffix, so we do this custom logic here. Refer to `WindowsPlatformCrashContext.cpp`.
+	const FString PlatformName = FPlatformProcess::GetBinariesSubdirectory();
+	FString CrashReportClientPath = FPaths::EngineDir() / FString::Printf(TEXT("Binaries/%s/%s"), *PlatformName, TEXT("CrashReportClient"));
+	CrashReportClientPath = FPaths::ConvertRelativePathToFull(CrashReportClientPath);
+	FPaths::MakePlatformFilename(CrashReportClientPath);
+	CrashReportClientPath += TEXT(".exe");
+#else
+	// This follows what we ship. Refer to `UnixPlatformCrashContext.cpp`.
+	FString CrashReportClientPath = FPaths::ConvertRelativePathToFull(FPlatformProcess::GenerateApplicationPath(TEXT("CrashReportClient"), EBuildConfiguration::Development));
+#endif  // PLATFORM_WINDOWS
+	// NOTE: (yiliang.siew) No need to send `CrashGUID`/`AppName` since we're manually writing in the report that we're sending.
+	const FString CrashReportClientArgs = FString::Printf(TEXT("-NoAnalytics -ImplicitSend -Unattended -CleanCrashReports -nullrhi \"%s\""), *LogStorageTempFolder);
+	UE_LOGF(LogSolaris, Verbose, "Submitting Verse runtime error crash report: %ls %ls...", *CrashReportClientPath, *CrashReportClientArgs);
+	FProcHandle CrashReporterProcHandle = FPlatformProcess::CreateProc(*CrashReportClientPath, *CrashReportClientArgs, true, false, false, nullptr, 0, nullptr, nullptr);
+	bool bReported = false;
+	if (CrashReporterProcHandle.IsValid())
+	{
+		constexpr double CrashReporterTimeoutSeconds = 60.0;
+		constexpr double CrashReporterPollIntervalSeconds = 0.05;
+		// Let the scheduler run another background worker while this one waits on CrashReportClient.
+		LowLevelTasks::FOversubscriptionScope OversubscriptionScope;
+		const bool bExited = FPlatformProcess::WaitForProcWithTimeout(CrashReporterProcHandle, CrashReporterTimeoutSeconds, CrashReporterPollIntervalSeconds);
+		int32 CrashReporterReturnCode = 0;
+		if (!bExited)
+		{
+			UE_LOGF(LogSolaris, Warning, "CrashReportClient did not finish within %g seconds; terminating it. The Verse runtime error event may not have been reported.", CrashReporterTimeoutSeconds);
+			FPlatformProcess::TerminateProc(CrashReporterProcHandle, /*KillTree*/ true);
+		}
+		else if (!FPlatformProcess::GetProcReturnCode(CrashReporterProcHandle, &CrashReporterReturnCode))
+		{
+			UE_LOGF(LogSolaris, Warning, "CrashReportClient finished but its exit code could not be retrieved; the Verse runtime error event is not considered reported.");
+		}
+		else if (CrashReporterReturnCode != 0)
+		{
+			UE_LOGF(LogSolaris, Warning, "CrashReportClient finished with exit code %d; the Verse runtime error event may not have been reported.", CrashReporterReturnCode);
+		}
+		else
+		{
+			bReported = true;
+			UE_LOGF(LogSolaris, Verbose, "Successfully reported Verse runtime error event to Crash Reporter.");
+		}
+
+		if (!bReported)
+		{
+			UE_LOGF(LogSolaris, Warning, "Verse runtime error report:\n"
+				"--------------------------------------------------------------------------------\n"
+				"Report GUID: %ls\n"
+				"CrashReportClient invocation: %ls %ls\n"
+				"\n"
+				"%ls\n"
+				"--------------------------------------------------------------------------------",
+				*ReportGuid, *CrashReportClientPath, *CrashReportClientArgs, *ReportAsXmlString);
+		}
+		FPlatformProcess::CloseProc(CrashReporterProcHandle);
+	}
+	else
+	{
+		UE_LOGF(LogSolaris, Warning, "Could not start crash report client using: %ls %ls; skipping reporting of Verse runtime error event!", *CrashReportClientPath, *CrashReportClientArgs);
+	}
+
+	if (!FileManager.DeleteDirectory(*LogStorageTempFolder, /*bRequireExists*/ false, /*bTree*/ true))
+	{
+		UE_LOGF(LogSolaris, Warning, "Failed to clean up temporary directory: %ls!", *LogStorageTempFolder);
+	}
+
+	return bReported;
+}
+#endif // WITH_VERSE_COMPILER
+
 bool FSolarisModule::ReportVerseRuntimeErrorToCrashReporter(
 	const Verse::ERuntimeDiagnostic Diagnostic,
 	const FText& Message,
@@ -1263,8 +1341,15 @@ bool FSolarisModule::ReportVerseRuntimeErrorToCrashReporter(
 	const TArray<TPair<FString, FString>>& AdditionalRuntimeSections,
 	const TArray<TPair<FString, FString>>& AdditionalGameDataProperties,
 	const TArray<TPair<FString, FString>>& AdditionalGameDataSections,
-	const FString& RuntimeErrorText) const
+	const FString& RuntimeErrorText)
 {
+	// This writes files and launches CrashReportClient, which can't be rolled back, so it must run in the open.
+	if (AutoRTFM::IsClosed())
+	{
+		UE_LOGF(LogSolaris, Warning, "A Verse runtime error report was requested inside a transaction; skipping reporting to Crash Reporter.");
+		return false;
+	}
+
 	// NOTE: (yiliang.siew) If a debugger is attached, presume that a developer is currently debugging the server
 	// in a non-production environment and thus we don't want to spam analytics/Crash Reporter with spurious reports,
 	// potentially muddling our analytics.
@@ -1291,6 +1376,15 @@ bool FSolarisModule::ReportVerseRuntimeErrorToCrashReporter(
 	}
 
 #if WITH_VERSE_COMPILER
+	const bool bUploadInBackground = Verse::CVarUploadVerseRuntimeErrorReportsInBackground.GetValueOnAnyThread();
+	const int32 MaxPendingReports = Verse::CVarMaxPendingVerseRuntimeErrorReports.GetValueOnAnyThread();
+	if (ReportVerseRuntimeErrors != ISolarisModule::EReportVerseRuntimeErrors::GenerateCrashReportOnly
+		&& bUploadInBackground && MaxPendingReports > 0 && NumPendingRuntimeErrorReports.load() >= MaxPendingReports)
+	{
+		UE_LOGF(LogSolaris, Warning, "%d Verse runtime error reports are already waiting to upload; skipping reporting of this one to Crash Reporter.", MaxPendingReports);
+		return false;
+	}
+
 	// This should be the same as the FN release version in the format: `++Fortnite+Release-28.20-CL-31373665`.
 	// We log the CL number too since it might be helpful for reproducing a runtime error from a specific version
 	// of the Verse compiler.
@@ -1482,70 +1576,19 @@ bool FSolarisModule::ReportVerseRuntimeErrorToCrashReporter(
 		return true;
 	}
 
-	// NOTE: (yiliang.siew) If you're debugging the Crash Reporter client itself, you might need to change the enum to point at your build flavour of Crash Reporter.
-#if PLATFORM_WINDOWS	// On Windows, we don't have the `-Shipping` suffix, so we do this custom logic here. Refer to `WindowsPlatformCrashContext.cpp`.
-	const FString PlatformName = FPlatformProcess::GetBinariesSubdirectory();
-	FString CrashReportClientPath = FPaths::EngineDir() / FString::Printf(TEXT("Binaries/%s/%s"), *PlatformName, TEXT("CrashReportClient"));
-	CrashReportClientPath = FPaths::ConvertRelativePathToFull(CrashReportClientPath);
-	FPaths::MakePlatformFilename(CrashReportClientPath);
-	CrashReportClientPath += TEXT(".exe");
-#else
-	// This follows what we ship. Refer to `UnixPlatformCrashContext.cpp`.
-	FString CrashReportClientPath = FPaths::ConvertRelativePathToFull(FPlatformProcess::GenerateApplicationPath(TEXT("CrashReportClient"), EBuildConfiguration::Development));
-#endif  // PLATFORM_WINDOWS
-	// NOTE: (yiliang.siew) No need to send `CrashGUID`/`AppName` since we're manually writing in the report that we're sending.
-	const FString CrashReportClientArgs = FString::Printf(TEXT("-NoAnalytics -ImplicitSend -Unattended -CleanCrashReports -nullrhi \"%s\""), *LogStorageTempFolder);
-	UE_LOGF(LogSolaris, Verbose, "Submitting Verse runtime error crash report: %ls %ls...", *CrashReportClientPath, *CrashReportClientArgs);
-	FProcHandle CrashReporterProcHandle = FPlatformProcess::CreateProc(*CrashReportClientPath, *CrashReportClientArgs, true, false, false, nullptr, 0, nullptr, nullptr);
-	bool bReported = false;
-	if (CrashReporterProcHandle.IsValid())
+	if (!bUploadInBackground)
 	{
-		constexpr double CrashReporterTimeoutSeconds = 60.0;
-		constexpr double CrashReporterPollIntervalSeconds = 0.05;
-		const bool bExited = FPlatformProcess::WaitForProcWithTimeout(CrashReporterProcHandle, CrashReporterTimeoutSeconds, CrashReporterPollIntervalSeconds);
-		int32 CrashReporterReturnCode = 0;
-		if (!bExited)
-		{
-			UE_LOGF(LogSolaris, Warning, "CrashReportClient did not finish within %g seconds; terminating it. The Verse runtime error event may not have been reported.", CrashReporterTimeoutSeconds);
-			FPlatformProcess::TerminateProc(CrashReporterProcHandle, /*KillTree*/ true);
-		}
-		else if (!FPlatformProcess::GetProcReturnCode(CrashReporterProcHandle, &CrashReporterReturnCode))
-		{
-			UE_LOGF(LogSolaris, Warning, "CrashReportClient finished but its exit code could not be retrieved; the Verse runtime error event is not considered reported.");
-		}
-		else if (CrashReporterReturnCode != 0)
-		{
-			UE_LOGF(LogSolaris, Warning, "CrashReportClient finished with exit code %d; the Verse runtime error event may not have been reported.", CrashReporterReturnCode);
-		}
-		else
-		{
-			bReported = true;
-			UE_LOGF(LogSolaris, Verbose, "Successfully reported Verse runtime error event to Crash Reporter.");
-		}
-
-		if (!bReported)
-		{
-			UE_LOGF(LogSolaris, Warning, "Verse runtime error report:\n"
-				"--------------------------------------------------------------------------------\n"
-				"Report GUID: %ls\n"
-				"CrashReportClient invocation: %ls %ls\n"
-				"\n"
-				"%ls\n"
-				"--------------------------------------------------------------------------------",
-				*ReportGuid, *CrashReportClientPath, *CrashReportClientArgs, *ReportAsXmlString);
-		}
-		FPlatformProcess::CloseProc(CrashReporterProcHandle);
-	}
-	else
-	{
-		UE_LOGF(LogSolaris, Warning, "Could not start crash report client using: %ls %ls; skipping reporting of Verse runtime error event!", *CrashReportClientPath, *CrashReportClientArgs);
+		return UploadVerseRuntimeErrorReport(LogStorageTempFolder, ReportGuid, ReportAsXmlString);
 	}
 
-	if (!FileManager.DeleteDirectory(*LogStorageTempFolder, /*bRequireExists*/ false, /*bTree*/ true))
+	// Upload on a background task so the caller doesn't wait on CrashReportClient.
+	++NumPendingRuntimeErrorReports;
+	RuntimeErrorReportPipe.Launch(TEXT("UploadVerseRuntimeErrorReport"), [this, LogStorageTempFolder, ReportGuid, ReportAsXmlString = MoveTemp(ReportAsXmlString)]()
 	{
-		UE_LOGF(LogSolaris, Warning, "Failed to clean up temporary directory: %ls!", *LogStorageTempFolder);
-	}
-	return bReported;
+		UploadVerseRuntimeErrorReport(LogStorageTempFolder, ReportGuid, ReportAsXmlString);
+		--NumPendingRuntimeErrorReports;
+	}, UE::Tasks::ETaskPriority::BackgroundNormal);
+	return true;
 #else  // No Verse compiler, can't report Verse runtime errors!
 	UE_LOGF(LogSolaris, Warning, "A Verse runtime error occurred: %ls. No other information was available; skipping reporting of event to Crash Reporter!", *Verse::AsFormattedString(Diagnostic, Message));
 	return false;

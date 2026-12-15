@@ -8,6 +8,7 @@
 #include "AutoRTFM/Defines.h"
 #include "Misc/Optional.h"
 #include "SolarisStringKey.h"
+#include "Tasks/Pipe.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/ICookInfo.h"
 #include "UObject/StrongObjectPtr.h"
@@ -224,7 +225,7 @@ private:
 		const TArray<TPair<FString, FString>>& AdditionalRuntimeSections,
 		const TArray<TPair<FString, FString>>& AdditionalGameDataProperties,
 		const TArray<TPair<FString, FString>>& AdditionalGameDataSections,
-		const FString& RuntimeErrorText) const override;
+		const FString& RuntimeErrorText) override;
 
 	AUTORTFM_DISABLE virtual void AllowDebugging(bool bAllow) override;
 	virtual bool IsDebuggingAllowed() const override;
@@ -436,6 +437,11 @@ private:
 #endif // WITH_ENGINE
 
 	FString CurrentGameSessionId;
+
+	/// Uploads Verse runtime error reports one at a time, in order, so the caller never waits on CrashReportClient.
+	UE::Tasks::FPipe RuntimeErrorReportPipe{TEXT("VerseRuntimeErrorReports")};
+	/// Reports launched on RuntimeErrorReportPipe that haven't finished uploading.
+	std::atomic<int32> NumPendingRuntimeErrorReports{0};
 
 	bool bAllModuleLoadingPhasesComplete = false;
 	bool bShouldGatherCookedVersePackagesForHotReload = false;

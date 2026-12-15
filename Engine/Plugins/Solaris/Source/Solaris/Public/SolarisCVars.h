@@ -21,6 +21,8 @@ SOLARIS_API extern TAutoConsoleVariable<bool> CVarLogAssetManifest;
 SOLARIS_API extern TAutoConsoleVariable<bool> CVarWriteAssetManifest;
 
 SOLARIS_API extern TAutoConsoleVariable<int32> CVarReportVerseRuntimeErrors;
+SOLARIS_API extern TAutoConsoleVariable<bool> CVarUploadVerseRuntimeErrorReportsInBackground;
+SOLARIS_API extern TAutoConsoleVariable<int32> CVarMaxPendingVerseRuntimeErrorReports;
 
 SOLARIS_API extern bool bPersistableObjectTransientPackageOuter;
 SOLARIS_API extern FAutoConsoleVariableRef CVarPersistableObjectTransientPackageOuter;

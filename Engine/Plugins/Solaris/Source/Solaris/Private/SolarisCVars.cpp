@@ -38,6 +38,16 @@ TAutoConsoleVariable<int32> Verse::CVarReportVerseRuntimeErrors(
 	/*DefaultValue*/static_cast<int32_t>(ISolarisModule::EReportVerseRuntimeErrors::Always),
 	TEXT("Controls reporting of every Verse runtime error to both analytics and Crash Reporter."));
 
+TAutoConsoleVariable<bool> Verse::CVarUploadVerseRuntimeErrorReportsInBackground(
+	TEXT("Verse.Diagnostics.UploadVerseRuntimeErrorReportsInBackground"),
+	true,
+	TEXT("If true, Verse runtime error reports are uploaded to Crash Reporter on a background task. If false, restores the old behavior of uploading on the calling thread."));
+
+TAutoConsoleVariable<int32> Verse::CVarMaxPendingVerseRuntimeErrorReports(
+	TEXT("Verse.Diagnostics.MaxPendingVerseRuntimeErrorReports"),
+	200,
+	TEXT("Maximum number of Verse runtime error reports waiting to upload in the background. Further reports are skipped until the queue drains. 0 means no limit."));
+
 TAutoConsoleVariable<bool> Verse::CVarForceCompileVniPackages(
 	TEXT("Verse.ForceCompileVniPackages"),
 	false,
