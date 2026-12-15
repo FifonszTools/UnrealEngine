@@ -10,10 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cond_expr.h"
-#include "stb_common.h"
+#include "rad_common.h"
 
-#include "stb_alloc.h"
-#include "stb_ds.h"
+#include "rad_alloc.h"
+#include "rad_ds.h"
 
 #ifndef PREPROCESSOR_USE_SSE4_2
 // User did not explicitly request or disable SSE4.2 support, ask compiler if it is available.
@@ -179,7 +179,7 @@ static custommacro_end_callback_func custommacro_end;
 typedef struct
 {
 	table_entry* table;	   // rad_pp_malloc
-	hashtable_pair* pair;  // stb_ds array
+	hashtable_pair* pair;  // rad_ds array
 	int first_unused_pair;
 	uint32 table_size;
 	uint32 table_mask;
@@ -2010,7 +2010,7 @@ static char* copy_line_without_comments(char* buffer, size_t buffer_size, const 
 	// if we reach here, the copy above overflowed the buffer
 	{
 		size_t length = out - buffer;
-		out = NULL;	 // stb_ds array
+		out = NULL;	 // rad_ds array
 		arrinitlen(out, length);
 		memcpy(out, buffer, length);
 

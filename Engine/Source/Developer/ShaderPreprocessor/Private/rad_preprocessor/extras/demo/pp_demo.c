@@ -1,15 +1,15 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-// Small command line demo of the stb_preprocess public API.
+// Small command line demo of the rad_preprocessor public API.
 //
 //    pp_demo [-Dname[=value]]... [-Idir]... file
 //
 // Preprocesses 'file', writing the result to stdout and any diagnostics to stderr. Build it from
 // this directory with, for example:
 //
-//    clang -O2 -msse4.2 -I../.. pp_demo.c ../../preprocessor.c ../../cond_expr.c ../../stb_ds.c ../../stb_alloc.c -o pp_demo
-//    cl /O2 /I..\.. pp_demo.c ..\..\preprocessor.c ..\..\cond_expr.c ..\..\stb_ds.c ..\..\stb_alloc.c
+//    clang -O2 -msse4.2 -I../.. pp_demo.c ../../preprocessor.c ../../cond_expr.c ../../rad_ds.c ../../rad_alloc.c -o pp_demo
+//    cl /O2 /I..\.. pp_demo.c ..\..\preprocessor.c ..\..\cond_expr.c ..\..\rad_ds.c ..\..\rad_alloc.c
 //
 // and try it on the included sample:
 //
@@ -22,8 +22,8 @@
 #include <string.h>
 
 #include "preprocessor.h"
-#include "stb_alloc.h"
-#include "stb_ds.h"
+#include "rad_alloc.h"
+#include "rad_ds.h"
 
 #define MAX_INCLUDE_DIRS 16
 
@@ -224,7 +224,7 @@ int main(int argc, char** argv)
 
 	demo_context ctx = { 0 };
 	struct rad_arena macro_arena = { 0 };
-	struct macro_definition** macros = NULL;  // stb_ds array
+	struct macro_definition** macros = NULL;  // rad_ds array
 	const char* filename = NULL;
 	pp_diagnostic* pd = NULL;
 	int num_pd = 0;

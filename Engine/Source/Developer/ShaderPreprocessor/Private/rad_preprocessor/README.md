@@ -1,20 +1,26 @@
-# stb_preprocess
+# rad_preprocessor
 
-A fast, self-contained C preprocessor written in plain C in the stb library style. Unreal
-Engine's `ShaderPreprocessor` module uses it to preprocess HLSL shader source. It is being open-sourced
-to provide a shader compiler independent preprocessor which can be customized and slotted into existing
-shader compilation pipelines with minimal effort.
+rad_preprocessor is a fast, self-contained C preprocessor written in plain C in the stb library style. It was originally
+developed by Sean Barrett at RAD Game Tools as part of a C compiler project. It has since evolved into a standalone
+library for preprocessing text in the C language family, in particular for shading languages such as HLSL or GLSL.
+
+Unreal Engine's `ShaderPreprocessor` module uses it to preprocess HLSL shader source before handing it to platform
+specific compilers. It is published as a standalone library to provide a shader compiler independent preprocessor
+which can be customized and slotted into existing shader compilation pipelines with minimal effort.
 
 It handles the standard C preprocessor language: `#include`, `#define`/`#undef` (object-like,
 function-like and variadic macros, with `#` and `##`), `#if`/`#ifdef`/`#ifndef`/`#elif`/`#else`/`#endif`,
 `#line`, `#error` and `#warning`. It also provides `__FILE__`, `__LINE__`, `__COUNTER__` and `defined`.
 The output is a single expanded string with `#line` markers, so later diagnostics can be mapped
 back to the original files. Comments outside directives are copied to the output unchanged, and
-macros are not expanded inside them. Compilation phases such as replacing comments by whitespace or
-processing line continuations are intentionally _not_ included here. The preprocessor tries to be
-functional even if those steps are not performed. For example line continuations inside macro
-definitions are supported, but esoteric uses (such as line continuations in the middle of keywords)
-are not.
+macros are not expanded inside them. For efficiency, there is an optional method to prepare files
+prior to invoking the preprocessor that performs some of the phases of compilation that conceptually
+happen _before_ preprocessing in the C standard: newline normalization, line continuation and comment replacement
+by a single space. This preparation method is optional in that the preprocessor mostly runs correctly without it,
+but it can provide flexibility and improve performance by handing fewer bytes to the preprocessor. Because these
+phases are independent of the preprocessor context, they are safe to apply immediately upon loading the file data
+and can be cached. The preprocessor is expected to be functional even if those steps are not performed but some
+corner cases may be affected.
 
 Main design points:
 
@@ -35,9 +41,9 @@ Main design points:
 |------|---------|
 | `preprocessor.h` / `preprocessor.c` | The preprocessor itself; `preprocessor.h` is the public API. |
 | `cond_expr.h` / `cond_expr.c` | Evaluates integer constant expressions for `#if` / `#elif`. |
-| `stb_ds.h` / `stb_ds.c` | Dynamic arrays and hash maps (a modified version of `stb_ds`). The returned output string and diagnostic arrays are `stb_ds` arrays. |
-| `stb_alloc.h` / `stb_alloc.c` | A simple arena allocator (`stb_arena`), used for macro definitions. |
-| `stb_common.h` | Shared configuration hooks for memory allocation and asserts. |
+| `rad_ds.h` / `rad_ds.c` | Dynamic arrays and hash maps (a modified version of Sean Barrett's `stb_ds`; see [Third-party notices](#third-party-notices)). The returned output string and diagnostic arrays are `rad_ds` arrays. |
+| `rad_alloc.h` / `rad_alloc.c` | A simple arena allocator (`rad_arena`), used for macro definitions. |
+| `rad_common.h` | Shared configuration hooks for memory allocation and asserts. |
 | `extras/demo/` | A small command line program showing the public API; see [Demo](#demo). |
 | `extras/tests/` | A self-contained test suite; see [Tests](#tests). |
 | `extras/bench/` | A benchmark that preprocesses a list of files; see [Benchmark](#benchmark). |
@@ -48,10 +54,10 @@ The library is plain C with no external dependencies. Compile the four `.c` file
 project:
 
 ```
-preprocessor.c  cond_expr.c  stb_ds.c  stb_alloc.c
+preprocessor.c  cond_expr.c  rad_ds.c  rad_alloc.c
 ```
 
-Unlike the original single-header stb libraries, `stb_ds` and `stb_alloc` each have their own
+Unlike the original single-header stb libraries, `rad_ds` and `rad_alloc` each have their own
 `.c` file. You do not need to define `STB_DS_IMPLEMENTATION` or `STB_ALLOC_IMPLEMENTATION` in your
 own code.
 
@@ -60,24 +66,24 @@ from C++ directly.
 
 ### Configuration
 
-All configuration goes through `stb_common.h`. The simplest approach is to define `STB_CONFIG`
+All configuration goes through `rad_common.h`. The simplest approach is to define `RAD_CONFIG`
 as the path of a header you write, which is then included before the defaults are applied.
 For example:
 
 ```
-cc -DSTB_CONFIG="MyStbConfig.h" ...
+cc -DRAD_CONFIG="MyRadConfig.h" ...
 ```
 
 That header can define:
 
 | Macro(s) | Purpose | Default |
 |----------|---------|---------|
-| `STB_COMMON_MALLOC`, `STB_COMMON_REALLOC`, `STB_COMMON_FREE`, `STB_COMMON_STRDUP` | Memory allocation. Define all four or none. | `malloc` / `realloc` / `free` / `strdup` |
-| `STB_COMMON_ASSERT(expr)`, `STB_COMMON_ASSERTF(expr, fmt, ...)` | Assert handling for internal invariants. Define both or neither. | `<assert.h>`; the format string is discarded |
-| `STB_LCG_NEXT()` | Returns a `size_t` seed for `stb_ds` hash maps. | A fixed seed |
+| `RAD_COMMON_MALLOC`, `RAD_COMMON_REALLOC`, `RAD_COMMON_FREE`, `RAD_COMMON_STRDUP` | Memory allocation. Define all four or none. | `malloc` / `realloc` / `free` / `strdup` |
+| `RAD_COMMON_ASSERT(expr)`, `RAD_COMMON_ASSERTF(expr, fmt, ...)` | Assert handling for internal invariants. Define both or neither. | `<assert.h>`; the format string is discarded |
+| `RAD_LCG_NEXT()` | Returns a `size_t` seed for `rad_ds` hash maps. | A fixed seed |
 
 The fixed default seed is deterministic and thread safe. If the input could be adversarial
-(crafted to cause hash collisions), define `STB_LCG_NEXT()` to return random values instead.
+(crafted to cause hash collisions), define `RAD_LCG_NEXT()` to return random values instead.
 
 Asserts only catch programming errors in the host or library, such as a malformed predefined
 macro string. They are never triggered by problems in the source being preprocessed, which are
@@ -87,7 +93,7 @@ reported as diagnostics instead.
 
 - The preprocessor uses **SSE 4.2** when the compiler targets it, and a scalar fallback otherwise.
   For compilers that are not included in the automatic detection, you can define `PREPROCESSOR_USE_SSE4_2` to `1`,
-  either on the command line or in the `STB_CONFIG` header. Define it to `0` to force the scalar
+  either on the command line or in the `RAD_CONFIG` header. Define it to `0` to force the scalar
   code. With gcc and clang the instructions must also be enabled, or the intrinsics won't compile.
 - Because of the SSE reads, **every text buffer passed into the preprocessor must be readable for
   15 bytes past its NUL terminator.** This covers file contents returned from the load callback and
@@ -136,6 +142,59 @@ typedef void (*custommacro_end_callback_func)(const char* original_text, void* c
 `custom_context` is the pointer you pass to `preprocess_file`, handed back unchanged to each
 callback. Use it to carry per-invocation state.
 
+### Preparing source text
+
+```c
+size_t preprocess_file_prepare(char* text, size_t length);
+```
+
+This optional pass carries out the first three translation phases of the C standard in place, on
+text you have just loaded:
+
+1. **Newlines.** `\r\n` and lone `\r` become `\n`.
+2. **Line splices.** Every backslash immediately followed by a newline is removed, wherever it
+   appears, including in the middle of an identifier or number.
+3. **Comments.** A `/* */` comment becomes a single space and a `//` comment is removed up to the end
+   of its line. Text inside string literals and character constants is left alone, so
+   `'/* not a comment */'` survives. An unclosed `/*` is kept, so that preprocessing reports it.
+
+`length` is the text length, not counting the NUL terminator. The return value is the new length,
+which is never more than `length`. The bytes freed at the end are zeroed, so the text stays
+NUL-terminated and the padding required of loaded files (see the load callback) is preserved. The
+function needs no context and doesn't depend on `init_preprocessor`.
+
+Line numbers in the output still match the source. Each newline removed by a splice or a multi-line
+comment is reinserted after the end of that logical line, so every following line keeps its number.
+A line containing splices or a multi-line comment is reported at the line where it starts.
+
+`preprocess_file` handles most splices and comments without this pass, but preparing the text first
+fixes the cases it can't handle:
+
+- A splice in the middle of a token, such as `__LI\` followed by `NE__` on the next line.
+- A `//` comment continued onto the next line by a splice. Without this pass, the next line is
+  processed as code (such as a `#define` that should have been commented out) and the comment's text
+  is copied to the output.
+
+Since every file goes through the load callback, including those reached through `#include`, that's
+the place to call it. Prepare the buffer before returning it, and return the new length:
+
+```c
+static const char* load_file(const char* filename, void* custom_context, size_t* out_length)
+{
+    size_t size;
+    char* data = read_whole_file(filename, &size);  // NUL-terminated, plus 15 bytes of zeroed padding
+    if (data == NULL)
+        return NULL;
+    *out_length = preprocess_file_prepare(data, size);
+    return data;
+}
+```
+
+The pass makes an extra trip through the text, which is the main cost of using it. If you cache
+loaded files across calls, prepare each one when it's first loaded, not on every call.
+`extras/demo/pp_demo.c` prepares every file, and `extras/bench/pp_bench.c` does too unless run
+with `-k`.
+
 ### Preprocessing a file
 
 ```c
@@ -158,7 +217,7 @@ char* preprocess_file(
   output, which avoids heap allocations for typical file sizes. If the output outgrows it, the
   output moves to the heap automatically. Pass `NULL` to always use the heap.
 
-The return value is the preprocessed text, NUL-terminated. It is an `stb_ds` array, so its
+The return value is the preprocessed text, NUL-terminated. It is a `rad_ds` array, so its
 length is available as described below. It is `NULL` if the root file couldn't be loaded or a
 fatal error stopped processing. Even when output is returned, check the diagnostics for
 `PP_RESULT_MODE_error` entries before using it.
@@ -185,14 +244,14 @@ is already allocated. Use the returned pointer afterwards, because the buffer ma
 ### Defining macros
 
 ```c
-struct macro_definition* pp_define(struct stb_arena* a, const char* def);
+struct macro_definition* pp_define(struct rad_arena* a, const char* def);
 ```
 
 Creates a predefined macro from a string written as the body of a `#define` line, for example
 `"FOO 1"`, `"EMPTY"` or `"MAX(a,b) ((a)>(b)?(a):(b))"`. The definition is allocated from the
-arena `a` (see `stb_alloc.h`). The arena must outlive every `preprocess_file` call that uses
-the definition. Free it with `stb_arena_free`. A malformed definition string triggers
-`STB_COMMON_ASSERTF`, because it is a host-side mistake rather than a shader author's.
+arena `a` (see `rad_alloc.h`). The arena must outlive every `preprocess_file` call that uses
+the definition. Free it with `rad_arena_free`. A malformed definition string triggers
+`RAD_COMMON_ASSERTF`, because it is a host-side mistake rather than a shader author's.
 
 **Create these definitions for each `preprocess_file` call; don't reuse them in a later call.**
 Despite the name, `pp_define` doesn't mark its definitions as protected the way the built-in
@@ -201,7 +260,7 @@ the expansion of any function-like definition, so using one in a second call cra
 definitions in an arena per call to avoid this. See [Known issues](#known-issues).
 
 ```c
-struct macro_definition* pp_define_custom_macro(struct stb_arena* a, const char* identifier,
+struct macro_definition* pp_define_custom_macro(struct rad_arena* a, const char* identifier,
                                                 unsigned char preprocess_args_first);
 ```
 
@@ -250,7 +309,7 @@ typedef struct
     char*     message;          // formatted, human-readable text
     int       diagnostic_code;  // a PP_RESULT_* value
     int       error_level;      // a PP_RESULT_MODE_* value
-    pp_where* where;            // stb_ds array of locations, or NULL
+    pp_where* where;            // rad_ds array of locations, or NULL
 } pp_diagnostic;
 ```
 
@@ -331,8 +390,8 @@ It writes the preprocessed `file` to stdout and the diagnostics to stderr. It sh
 Build it from the `extras/demo` directory. It uses the default configuration:
 
 ```
-clang -O2 -msse4.2 -I../.. pp_demo.c ../../preprocessor.c ../../cond_expr.c ../../stb_ds.c ../../stb_alloc.c -o pp_demo
-cl /O2 /I..\.. pp_demo.c ..\..\preprocessor.c ..\..\cond_expr.c ..\..\stb_ds.c ..\..\stb_alloc.c
+clang -O2 -msse4.2 -I../.. pp_demo.c ../../preprocessor.c ../../cond_expr.c ../../rad_ds.c ../../rad_alloc.c -o pp_demo
+cl /O2 /I..\.. pp_demo.c ..\..\preprocessor.c ..\..\cond_expr.c ..\..\rad_ds.c ..\..\rad_alloc.c
 ```
 
 Then run it on the sample, which uses most of the supported features:
@@ -394,7 +453,7 @@ is defined first.
 has no dependencies beyond the C runtime and the operating system's high-resolution timer.
 
 ```
-pp_bench [-n runs] [-I dir]... [-D name[=value]]... [-k] file...
+pp_bench [-n runs] [-I dir]... [-D name[=value]]... [-k] [-p] [-s] file...
 ```
 
 | Option | Meaning |
@@ -402,7 +461,9 @@ pp_bench [-n runs] [-I dir]... [-D name[=value]]... [-k] file...
 | `-n runs` | Number of timed runs (default 200). Each run preprocesses every file once. |
 | `-I dir` | Directory to search for includes, after the including file's directory. May be repeated. |
 | `-D def` | Predefined macro, as `NAME` or `NAME=VALUE`. May be repeated. |
-| `-k` | Keep comments. By default they are stripped while loading, as Unreal does. |
+| `-k` | Keep comments. By default they are stripped while loading. |
+| `-p` | Time `preprocess_file_prepare` instead of `preprocess_file` (see below). |
+| `-s` | Skip the per-file summary at the end of the report. |
 
 Each file is preprocessed with its own `preprocess_file` call, and each call is timed. A few
 untimed warm-up runs come first:
@@ -412,40 +473,55 @@ untimed warm-up runs come first:
 - **Unresolved includes are served empty.** An include that can't be found relative to the
   including file or in an `-I` directory, such as `<stdio.h>`, resolves to an empty file, so the
   output doesn't depend on the machine's headers. The report says how many there were.
-- **Comments.** Stripping them matches Unreal's input. It also avoids a known issue in SSE 4.2 builds
-  with comments in skipped `#if` blocks, which `-k` exposes.
+- **Comments.** Removed with preprocess_file_prepare to minimize the input size. Use `-k` to skip
+  this step and compare the influence on speed.
 - **Defines.** `-D` definitions are recreated outside the timed region before each call, because
   definitions from `pp_define` can't be reused across calls (another known issue).
 
-The report gives the input and output sizes, the minimum, maximum and average time per run, and the
-output throughput in MB/s (10^6 bytes) for the average and the best run. With more than one file, it
-also lists each file's output size, its minimum and average time, and its average throughput.
+With `-p`, `preprocess_file_prepare` is timed instead. Each file is loaded without being prepared,
+and every run prepares a fresh copy of it, made outside the timed region, since preparing text a
+second time does nothing. Only the files on the command line are loaded, because preparing a file
+doesn't follow its includes, so `-I` and `-D` have no effect. The output size is the prepared size.
+
+The report gives the input and output sizes and the number of diagnostics per run, the minimum,
+maximum and average time per run, and the throughput in MB/s (10^6 bytes) of input for the average
+and the best run. The input of a `preprocess_file` call is every file it reads, including each
+`#include`, so a header included by several files counts once for each. With more than one file, the
+report also lists each file's input and output sizes, its number of diagnostics, its minimum and
+average time, and its average throughput, unless `-s` is given.
+
+Files that produce diagnostics are still timed, so the cost of error paths can be measured too. An
+error that stops preprocessing leaves no output, which counts as 0 bytes. With a single file, its
+diagnostics are printed before the report; with more than one, only the counts are shown.
 
 Build it from the `extras/bench` directory:
 
 ```
-clang -O2 -msse4.2 -I../.. pp_bench.c ../../preprocessor.c ../../cond_expr.c ../../stb_ds.c ../../stb_alloc.c -o pp_bench
-cl /O2 /arch:SSE4.2 /DPREPROCESSOR_USE_SSE4_2=1 /I..\.. pp_bench.c ..\..\preprocessor.c ..\..\cond_expr.c ..\..\stb_ds.c ..\..\stb_alloc.c
+clang -O2 -msse4.2 -I../.. pp_bench.c ../../preprocessor.c ../../cond_expr.c ../../rad_ds.c ../../rad_alloc.c -o pp_bench
+cl /O2 /arch:SSE4.2 /DPREPROCESSOR_USE_SSE4_2=1 /I..\.. pp_bench.c ..\..\preprocessor.c ..\..\cond_expr.c ..\..\rad_ds.c ..\..\rad_alloc.c
 ```
 
 Then run it on the library's own source from the `extras/bench` directory:
 
 ```
-pp_bench ../../preprocessor.c ../../cond_expr.c ../../stb_ds.c ../../stb_alloc.c
+pp_bench ../../preprocessor.c ../../cond_expr.c ../../rad_ds.c ../../rad_alloc.c
 ```
 
 ## Known issues
 
 These are covered by `PP_KNOWN_ISSUE` tests in `extras/tests/pp_tests.c`:
 
-- In SSE 4.2 builds, comments aren't recognized inside skipped `#if` blocks, so a lone `'` or `"`
-  in a comment there (such as an apostrophe in "don't") is taken as the start of a literal and hides
-  the closing `#endif`. The scalar code handles this correctly, so this test only counts as a known
-  issue in SSE 4.2 builds. Unreal isn't affected because it strips comments first.
 - `pp_define` definitions aren't protected from `#undef`, and a function-like one is freed at the
   end of each `preprocess_file` call, so reusing it in a later call crashes.
 - When a custom macro handler echoes its input, `custommacro_end` can receive an internal buffer as
   `substitution_text` instead of the pointer the handler returned.
+
+Currently unsupported:
+
+- Character constants such as `'a'` can't be used in `#if` and `#elif` expressions. C allows them
+  there as integer constants, but the evaluator doesn't recognize them, so `#if 's' == 115` reports
+  a syntax error while evaluating the constant expression. Character constants elsewhere, including
+  in macro arguments and with `#`, are handled normally.
 
 ## Usage guidelines
 
@@ -466,5 +542,29 @@ These are covered by `PP_KNOWN_ISSUE` tests in `extras/tests/pp_tests.c`:
 - **Arena lifetime.** Macros from `pp_define` / `pp_define_custom_macro` live in your arena. Keep
   the arena alive until every `preprocess_file` call using them has returned. Create `pp_define`
   definitions afresh for each call.
-- **Third-party style.** This directory follows its own stb-derived C conventions rather than the
-  Unreal coding standard. Keep changes consistent with the surrounding code.
+- **Third-party style.** This directory follows its own stb-derived C conventions. Keep changes
+  consistent with the surrounding code.
+
+## Contributing
+
+Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow,
+including the Developer Certificate of Origin sign-off required on every commit, and read the
+[Code of Conduct](CODE_OF_CONDUCT.md). For anything beyond a small fix, open an issue first so the
+change can be discussed before you invest significant effort.
+
+## Security
+
+To report a vulnerability, follow the instructions in [SECURITY.md](SECURITY.md). Please do not file
+security reports as public issues.
+
+## License
+
+rad_preprocessor is released under the MIT License. See [LICENSE](LICENSE) for the full text.
+Copyright (c) 2026 Epic Games, Inc.
+
+### Third-party notices
+
+`rad_ds` is derived from Sean Barrett's `stb_ds.h`, which is dual licensed under the MIT License and the
+Unlicense (public domain). The original license text is preserved in the source files and reproduced in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+

@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-// Benchmark for stb_preprocess.
+// Benchmark for rad_preprocessor.
 //
 //    pp_bench [-n runs] [-I dir]... [-D name[=value]]... [-k] [-p] [-s] file...
 //
@@ -17,12 +17,12 @@
 //
 // Build it from this directory with, for example:
 //
-//    clang -O2 -msse4.2 -I../.. pp_bench.c ../../preprocessor.c ../../cond_expr.c ../../stb_ds.c ../../stb_alloc.c -o pp_bench
-//    cl /O2 /arch:SSE4.2 /DPREPROCESSOR_USE_SSE4_2=1 /I..\.. pp_bench.c ..\..\preprocessor.c ..\..\cond_expr.c ..\..\stb_ds.c ..\..\stb_alloc.c
+//    clang -O2 -msse4.2 -I../.. pp_bench.c ../../preprocessor.c ../../cond_expr.c ../../rad_ds.c ../../rad_alloc.c -o pp_bench
+//    cl /O2 /arch:SSE4.2 /DPREPROCESSOR_USE_SSE4_2=1 /I..\.. pp_bench.c ..\..\preprocessor.c ..\..\cond_expr.c ..\..\rad_ds.c ..\..\rad_alloc.c
 //
 // and run it on the library's own source:
 //
-//    pp_bench ../../preprocessor.c ../../cond_expr.c ../../stb_ds.c ../../stb_alloc.c
+//    pp_bench ../../preprocessor.c ../../cond_expr.c ../../rad_ds.c ../../rad_alloc.c
 
 #define _CRT_SECURE_NO_WARNINGS
 #include <stdio.h>
@@ -30,8 +30,8 @@
 #include <string.h>
 
 #include "preprocessor.h"
-#include "stb_alloc.h"
-#include "stb_ds.h"
+#include "rad_alloc.h"
+#include "rad_ds.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -86,8 +86,8 @@ typedef struct
 
 typedef struct
 {
-	cached_file* files;	 // stb_ds array
-	path_entry* paths;	 // stb_ds string hash map; its keys are the file names handed to the preprocessor
+	cached_file* files;	 // rad_ds array
+	path_entry* paths;	 // rad_ds string hash map; its keys are the file names handed to the preprocessor
 	size_t total_length;
 	int strip;
 	const char* include_dirs[MAX_INCLUDE_DIRS];
@@ -265,9 +265,9 @@ int main(int argc, char** argv)
 {
 	bench_context ctx;
 	struct rad_arena macro_arena;
-	struct macro_definition** macros = NULL;  // stb_ds array, rebuilt before every preprocess_file call
-	const char** defines = NULL;			  // stb_ds array of "NAME VALUE" strings
-	input_stats* inputs = NULL;				  // stb_ds array
+	struct macro_definition** macros = NULL;  // rad_ds array, rebuilt before every preprocess_file call
+	const char** defines = NULL;			  // rad_ds array of "NAME VALUE" strings
+	input_stats* inputs = NULL;				  // rad_ds array
 	char* scratch = NULL;					  // with -p, the copy of each file that gets prepared
 	int prepare_only = 0;
 	int per_file_summary = 1;

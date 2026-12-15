@@ -3,7 +3,7 @@
 
 #if WITH_LOW_LEVEL_TESTS
 
-#include "stb_preprocess/preprocessor.h"
+#include "rad_preprocessor/preprocessor.h"
 #include "Templates/UniquePtr.h"
 #include "TestHarness.h"
 #include "Tests/CheckScope.h"
@@ -41,10 +41,10 @@ static void SetRadTestCallbacks(const FRadTestCallbacks& Callbacks)
 	GRadTestCallbacks = Callbacks;
 }
 
-// The standalone test suite (stb_preprocess/extras/tests/pp_tests.c) compiles as part of this file. It detects the
+// The standalone test suite (rad_preprocessor/extras/tests/pp_tests.c) compiles as part of this file. It detects the
 // CHECK macro from TestHarness.h, reports through Catch2 instead of its own harness, and tests this module's build
-// of the library, with StbConfig.h routing library asserts to checkf.
-#include "stb_preprocess/extras/tests/pp_tests.c"
+// of the library, with RadConfig.h routing library asserts to checkf.
+#include "rad_preprocessor/extras/tests/pp_tests.c"
 
 // Library asserts the standalone suite expects are captured with an FCheckScope
 static TUniquePtr<FCheckScope> GStandaloneExpectedAsserts;

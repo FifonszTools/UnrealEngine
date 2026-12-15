@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-// Self-contained test suite for stb_preprocess. All input comes from in-memory strings.
+// Self-contained test suite for rad_preprocessor. All input comes from in-memory strings.
 //
 // The library sources are compiled into this file, so it builds with a single command from this directory:
 //
@@ -41,15 +41,15 @@ static void test_assert_failed(const char* file, int line, const char* expressio
 
 #include "../../preprocessor.c"
 #include "../../cond_expr.c"
-#include "../../stb_ds.c"
-#include "../../stb_alloc.c"
+#include "../../rad_ds.c"
+#include "../../rad_alloc.c"
 
 #else
 
 #include "../../preprocessor.h"
 #include "../../cond_expr.h"
-#include "../../stb_alloc.h"
-#include "../../stb_ds.h"
+#include "../../rad_alloc.h"
+#include "../../rad_ds.h"
 
 #endif
 

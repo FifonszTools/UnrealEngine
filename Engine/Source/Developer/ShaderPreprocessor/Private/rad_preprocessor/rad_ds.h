@@ -26,7 +26,7 @@ COMPILE-TIME OPTIONS
 
 	 This flag needs to be set globally.
 
-	 By default stb_ds exposes shorter function names that are not qualified
+	 By default rad_ds exposes shorter function names that are not qualified
 	 with the "radds_" prefix. If these names conflict with the names in your
 	 code, define this flag.
 
@@ -127,7 +127,7 @@ DOCUMENTATION
 
   String hash maps
 
-	This copy of stb_ds only supports hash maps keyed by strings (the binary-key
+	This copy of rad_ds only supports hash maps keyed by strings (the binary-key
 	hm* API of upstream stb_ds has been removed). Given T is a structure type:
 	struct { char* key; TV value; }.
 
@@ -234,7 +234,7 @@ NOTES - HASH MAP
 	not consistent between different platforms.
 
   * If adversarial input is a serious concern, ensure values returned by the
-	RAD_LCG_NEXT implementation are strong random numbers (see stb_common.h).
+	RAD_LCG_NEXT implementation are strong random numbers (see rad_common.h).
 
   * The default value for the hash table is stored in foo[-1], so if you
 	use code like 'shgetp(T,k)->value = 5' you can accidentally overwrite
@@ -266,7 +266,7 @@ CREDITS
 #include <stdint.h>
 #include <string.h>
 
-#include "stb_common.h"
+#include "rad_common.h"
 
 #ifndef RADDS_NO_SHORT_NAMES
 #define arrlen radds_arrlen

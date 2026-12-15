@@ -8,9 +8,9 @@
 #include "Modules/ModuleManager.h"
 #include "PreprocessorPrivate.h"
 #include "ShaderCompilerDefinitions.h"
-#include "stb_preprocess/preprocessor.h"
-#include "stb_preprocess/stb_alloc.h"
-#include "stb_preprocess/stb_ds.h"
+#include "rad_preprocessor/preprocessor.h"
+#include "rad_preprocessor/rad_alloc.h"
+#include "rad_preprocessor/rad_ds.h"
 
 static TAutoConsoleVariable<int32> CVarShaderCompilerThreadLocalPreprocessBuffer(
 	TEXT("r.ShaderCompiler.ThreadLocalPreprocessBuffer"),
@@ -139,7 +139,7 @@ extern "C"
 			FCStringAnsi::GetVarArgs(Message, UE_ARRAY_COUNT(Message), Format, Args);
 			va_end(Args);
 		}
-		checkf(false, TEXT("[stb_preprocess] %hs(%d): assert(%hs)%s%hs"),
+		checkf(false, TEXT("[rad_preprocessor] %hs(%d): assert(%hs)%s%hs"),
 			File ? File : "<unknown>",
 			Line,
 			Expression ? Expression : "",

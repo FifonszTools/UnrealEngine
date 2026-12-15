@@ -3,7 +3,7 @@
 
 using UnrealBuildTool;
 
-[FileSetWatch("ShaderCacheCode", "**/*.h", "**/*.cpp", "Private/stb_preprocess/*.c")]
+[FileSetWatch("ShaderCacheCode", "**/*.h", "**/*.cpp", "Private/rad_preprocessor/*.c")]
 public class ShaderPreprocessor : ModuleRules
 {
 	public ShaderPreprocessor(ReadOnlyTargetRules Target) : base(Target)
@@ -15,9 +15,9 @@ public class ShaderPreprocessor : ModuleRules
 			}
 		);
 
-		PrivateDefinitions.Add("RAD_CONFIG=../StbConfig.h");
+		PrivateDefinitions.Add("RAD_CONFIG=../RadConfig.h");
 
-		// TODO: Disable SN-DBS distribution until ../StbConfig.h include from RAD_CONFIG can be resolved correctly
+		// TODO: Disable SN-DBS distribution until ../RadConfig.h include from RAD_CONFIG can be resolved correctly
 		bBuildLocallyWithSNDBS = true;
 	}
 }

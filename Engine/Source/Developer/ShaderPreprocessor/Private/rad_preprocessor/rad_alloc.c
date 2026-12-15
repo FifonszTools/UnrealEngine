@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "stb_alloc.h"
+#include "rad_alloc.h"
 #include <string.h>
 
 void* rad_arena_alloc_aligned(struct rad_arena* a, size_t size, size_t align)
