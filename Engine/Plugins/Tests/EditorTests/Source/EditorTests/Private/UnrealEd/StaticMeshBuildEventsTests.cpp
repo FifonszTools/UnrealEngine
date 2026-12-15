@@ -21,7 +21,9 @@
 #include "MeshCardBuild.h"
 #include "MeshDescription.h"
 #include "MeshUtilities.h"
+#include "Misc/App.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Misc/ScopeExit.h"
 #include "Modules/ModuleManager.h"
 #include "NaniteBuilder.h"
@@ -33,6 +35,7 @@
 #include "StaticMeshDescription.h"
 #include "StaticMeshResources.h"
 #include "UObject/AssetRegistryTagsContext.h"
+#include "UObject/DevObjectVersion.h"
 #include "UObject/Package.h"
 
 #include <atomic>
@@ -256,28 +259,79 @@ bool FStaticMeshDerivedDataKeyIsStableTest::RunTest(const FString& Parameters)
 }
 
 /**
- * The class schema hash of UStaticMesh, which decides when cooked static mesh packages are invalidated, pinned so that any
- * change to its inputs fails here: the render data version, the Nanite builder version and the mesh card and distance field
- * constants. A version bump fails too: update the string with the new hash then. The string is a Win64 capture.
+ * The class schema hash of UStaticMesh decides when cooked static mesh packages are invalidated. Its code adds, after its
+ * parent's code, the render data version (with the mesh utilities version, which names the project's mesh reduction module),
+ * the Nanite builder version (a guid, then suffixes from the project's Nanite console variables), and the mesh card and
+ * distance field constants, which come from console variables that a project's ini files can set; the editor ini's
+ * [AppendToClassSchema] text for the class and its parents follows. The test rebuilds the hash from those inputs, and pins
+ * only the render data version guid and the Nanite builder guid, which no project setting changes. A version bump fails the
+ * pin: update the string then.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshClassSchemaIsStableTest, "Editor.Meshes.StaticMesh.ClassSchemaIsStable", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FStaticMeshClassSchemaIsStableTest::RunTest(const FString& Parameters)
 {
-	FBlake3 Hasher;
-	FAppendToClassSchemaContext Context(&Hasher);
-	UStaticMesh::StaticClass()->CallAppendToClassSchema(Context);
-	const FString Hash = LexToString(Hasher.Finalize());
+	const auto HashOf = [](TFunctionRef<void(FAppendToClassSchemaContext&)> Append) -> FString
+	{
+		FBlake3 Hasher;
+		FAppendToClassSchemaContext Context(&Hasher);
+		Append(Context);
+		return LexToString(Hasher.Finalize());
+	};
+
+	const FString Hash = HashOf([](FAppendToClassSchemaContext& Context) { UStaticMesh::StaticClass()->CallAppendToClassSchema(Context); });
 	AddInfo(FString::Printf(TEXT("Static mesh class schema hash: %s"), *Hash));
 
-	// The static mesh appends its own inputs after its parent's.
-	FBlake3 ParentHasher;
-	FAppendToClassSchemaContext ParentContext(&ParentHasher);
-	UStaticMesh::StaticClass()->GetSuperClass()->CallAppendToClassSchema(ParentContext);
-	UTEST_NOT_EQUAL(TEXT("The static mesh adds to its parent's class schema"), LexToString(ParentHasher.Finalize()), Hash);
+	IEditorMeshBuilderProvider* Provider = GetEditorMeshBuilderProvider();
+	UTEST_NOT_NULL(TEXT("A mesh builder provider is registered"), Provider);
 
+	FString StaticMeshVersion = FDevSystemGuids::GetSystemGuid(FDevSystemGuids::Get().STATICMESH_DERIVEDDATA_VER).ToString() + TEXT("_");
+	Provider->AppendToDDCKey(nullptr, StaticMeshVersion, EMeshBuilderDDCKeyFlags::StaticMeshBuildVersion);
+	FString NaniteBuilderVersion;
+	Provider->AppendToDDCKey(nullptr, NaniteBuilderVersion, EMeshBuilderDDCKeyFlags::NaniteBuildVersion);
+
+	const auto AppendVersions = [&StaticMeshVersion, &NaniteBuilderVersion](FAppendToClassSchemaContext& Context)
+	{
+		UStaticMesh::Super::AppendToClassSchema(Context);
+		Context.Update(*StaticMeshVersion, StaticMeshVersion.Len() * sizeof(TCHAR));
+		Context.Update(*NaniteBuilderVersion, NaniteBuilderVersion.Len() * sizeof(TCHAR));
+	};
+	const auto AppendCode = [&AppendVersions](FAppendToClassSchemaContext& Context)
+	{
+		AppendVersions(Context);
+		AppendMeshCardConstantsToClassSchema(Context);
+		AppendDistanceFieldConstantsToClassSchema(Context);
+	};
+
+	// The class's code adds exactly these inputs, in this order, after its parent's.
+	const FString CodeHash = HashOf([](FAppendToClassSchemaContext& Context) { UStaticMesh::AppendToClassSchema(Context); });
+	UTEST_EQUAL(TEXT("The class's code adds the versions and the mesh card and distance field constants after its parent's"), HashOf(AppendCode), CodeHash);
+	UTEST_NOT_EQUAL(TEXT("The static mesh adds to its parent's class schema"), HashOf([](FAppendToClassSchemaContext& Context) { UStaticMesh::Super::AppendToClassSchema(Context); }), CodeHash);
+	UTEST_NOT_EQUAL(TEXT("The mesh card and distance field constants are in the class schema"), HashOf(AppendVersions), CodeHash);
+
+	// The class schema is the code's inputs, then the [AppendToClassSchema] editor ini text of the class and of each parent.
+	const FString ExpectedHash = HashOf([&AppendCode](FAppendToClassSchemaContext& Context)
+	{
+		AppendCode(Context);
+		for (const UClass* Class = UStaticMesh::StaticClass(); Class; Class = Class->GetSuperClass())
+		{
+			FString AppendText;
+			if (GConfig->GetString(TEXT("AppendToClassSchema"), *Class->GetPathName(), AppendText, GEditorIni))
+			{
+				AppendText.TrimStartAndEndInline();
+				if (!AppendText.IsEmpty())
+				{
+					Context.Update(*AppendText, AppendText.Len() * sizeof(TCHAR));
+				}
+			}
+		}
+	});
+	UTEST_EQUAL(TEXT("The class schema is the code's inputs, then the classes' ini text"), ExpectedHash, Hash);
+
+	AddInfo(FString::Printf(TEXT("Static mesh class schema versions: %s %s"), *StaticMeshVersion, *NaniteBuilderVersion));
 #if PLATFORM_WINDOWS
-	UTEST_EQUAL(TEXT("Static mesh class schema hash"), Hash, FString(TEXT("9a5ec00365efdf01da47485570e63a730ce66405fd8402b24d011446aafcc367")));
+	UTEST_EQUAL(TEXT("Static mesh render data version"), FDevSystemGuids::GetSystemGuid(FDevSystemGuids::Get().STATICMESH_DERIVEDDATA_VER).ToString(), FString(TEXT("47F54CF146E94856A4B2088595534812")));
+	UTEST_TRUE(TEXT("Nanite builder version guid"), NaniteBuilderVersion.StartsWith(TEXT("B17DEE07-8E78-0119-69D6-481510F8F497_"), ESearchCase::CaseSensitive));
 #endif // PLATFORM_WINDOWS
 
 	return true;
@@ -626,6 +680,13 @@ struct FMeshInPreviewScene
 	{
 		return Component->IsRenderStateCreated() && Component->SceneProxy != nullptr;
 	}
+
+	// Whether a built mesh initializes its rendering resources and a component that draws it has a scene proxy: not under
+	// -nullrhi, where nothing renders.
+	static bool CanRender()
+	{
+		return FApp::CanEverRender();
+	}
 };
 
 // Whether the mesh holds built, initialized render data with the given key, and the component draws it.
@@ -638,8 +699,8 @@ bool HasRebuiltRenderData(FAutomationTestBase& Test, const TCHAR* Step, UStaticM
 	bResult &= Test.TestFalse(*FString::Printf(TEXT("%s: the mesh is not left compiling"), Step), StaticMesh->IsCompiling());
 	bResult &= Test.TestTrue(*FString::Printf(TEXT("%s: render data was built"), Step), HasBuiltRenderData(StaticMesh));
 	bResult &= Test.TestEqual(*FString::Printf(TEXT("%s: the render data key"), Step), GetRenderDataKey(StaticMesh), ExpectedKey);
-	bResult &= Test.TestTrue(*FString::Printf(TEXT("%s: the rendering resources are initialized"), Step), StaticMesh->AreRenderingResourcesInitialized());
-	bResult &= Test.TestTrue(*FString::Printf(TEXT("%s: the component has a scene proxy"), Step), Scene.HasSceneProxy());
+	bResult &= Test.TestEqual(*FString::Printf(TEXT("%s: the rendering resources are initialized where it can render"), Step), StaticMesh->AreRenderingResourcesInitialized(), FMeshInPreviewScene::CanRender());
+	bResult &= Test.TestEqual(*FString::Printf(TEXT("%s: the component has a scene proxy where it can render"), Step), Scene.HasSceneProxy(), FMeshInPreviewScene::CanRender());
 	return bResult;
 }
 
@@ -678,7 +739,7 @@ bool FStaticMeshEditForwardsTest::RunTest(const FString& Parameters)
 	UTEST_TRUE(TEXT("Render data was built"), HasBuiltRenderData(StaticMesh));
 
 	FMeshInPreviewScene Scene(StaticMesh);
-	UTEST_TRUE(TEXT("The component has a scene proxy"), Scene.HasSceneProxy());
+	UTEST_EQUAL(TEXT("The component has a scene proxy where it can render"), Scene.HasSceneProxy(), FMeshInPreviewScene::CanRender());
 
 	int32 NumMeshChanged = 0;
 	StaticMesh->GetOnMeshChanged().AddLambda([&NumMeshChanged]() { ++NumMeshChanged; });
@@ -724,7 +785,7 @@ bool FStaticMeshEditForwardsTest::RunTest(const FString& Parameters)
  * Editing a mesh property in a transaction, then undoing and redoing it. PreEditChange runs before the owner's Modify records
  * the mesh, PostEditChangeProperty rebuilds it, and undo and redo go through the same pair. After each step the property has
  * the step's value, the render data is rebuilt with the key of a fresh build of that value, the rendering resources are
- * initialized, and the component that draws the mesh has a scene proxy again.
+ * initialized, and the component that draws the mesh has a scene proxy again where it can render (not under -nullrhi).
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshEditUndoRedoTest, "Editor.Meshes.StaticMesh.EditUndoRedo", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
