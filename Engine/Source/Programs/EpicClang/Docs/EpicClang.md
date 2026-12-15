@@ -60,6 +60,7 @@ tree are in [StyleGuide.md](StyleGuide.md).
     - [What the Build Does](#what-the-build-does)
     - [Building on a Mac](#building-on-a-mac)
     - [Building on Horde](#building-on-horde)
+      - [Landing a compiler change](#landing-a-compiler-change)
     - [Directory Layout](#directory-layout)
     - [PGO (Profile-Guided Optimization)](#pgo-profile-guided-optimization)
     - [Working on LLVM Source Changes](#working-on-llvm-source-changes)
@@ -676,12 +677,52 @@ agent builds, tests and deploys the Windows and Linux hosts and signs the
 Windows binaries, and a Mac agent builds, deploys and signs the macOS hosts.
 The Windows agent's Submit node receives the signed macOS binaries from the
 Mac agent and reconciles all three deploy roots into one changelist. The
-deploy, sign and submit steps run only with `-DeliverBinariesOnSuccess=true`.
+submit step runs only with `-DeliverBinariesOnSuccess=true`.
+
+After signing, the Windows agent builds AutoRTFMTests and AutoRTFMEngineTests
+for Win64 with the deployed toolchain and runs them, and Submit waits for them
+to pass. `-AutoRTFMTestTargets=` replaces that list with other targets,
+separated by semicolons, which build with `-Compiler=EpicClang`. Submit needs
+at least one. The step fails if the agent's AutoSDK has a Win64 EpicClang,
+because UnrealBuildTool would build with that one instead.
 
 The Windows agent's AutoSDK doesn't carry the sysroot store, so its Acquire
 node copies the HostWin64 archive of each generation from the depot into
 `Engine/Intermediate/EpicClang/sysroot-store/Linux` and points
 `UE_SYSROOTS_ROOT` there.
+
+#### Landing a compiler change
+
+A compiler or runtime change lands together with the binaries built from it,
+in one changelist. Developers don't check in binaries themselves.
+
+1. Build and test the change locally, then shelve it without the deploy roots
+   under `Engine/Binaries/*/EpicClang`.
+2. Get the shelf reviewed in Swarm, so that its description carries the
+   `#review-N` tag.
+3. Run the **Preflight and Submit EpicClang** template as a preflight of the
+   shelf. It passes `-SubmitShelf=true`.
+
+When every node passes, Submit unshelves the shelf into a new changelist and
+adds the signed binaries for every host. The build account submits that
+changelist with the shelf's description and a `#preflight` tag, then makes the
+shelf's author its owner. The `#review-N` tag links it to the review, and build
+health tools attribute it to the author.
+
+The changelist holds exactly the source that the job built and tested, so the
+job fails without submitting anything in these cases:
+
+- The shelf contains EpicClang binaries, or files outside the stream.
+- The shelf changed after the job started. Each agent's first node checks that
+  its workspace holds the shelf's current content and records the shelf, and
+  Submit compares the shelf with those records.
+- A shelved file has a newer depot revision than the one the shelf is based
+  on. Sync, resolve and reshelve, then run the preflight again.
+
+The shelf's own pending changelist stays behind, so revert and delete it once
+the job has submitted. A change that other streams also need has to be landed
+in each of them the same way, because merging a compiler change doesn't rebuild
+its binaries.
 
 ### Directory Layout
 
