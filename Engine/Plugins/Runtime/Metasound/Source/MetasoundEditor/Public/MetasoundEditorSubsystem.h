@@ -846,6 +846,19 @@ public:
 	static UE_API void RemoveNode(UObject* MetaSound, FName PageName, const FString& Node);
 
 	/**
+	 * Moves Node to Location on PageName's canvas, as dragging it there does. Moves only a node the canvas draws, one
+	 * GetNodes lists with bHasLocation True. Raises if the MetaSound has no graph for PageName or Node names no node
+	 * there. Raises on a graph input's own node, which the editor doesn't draw. Move its canvas input node instead.
+	 * Raises on a graph output's node with no location on the page. Call AddGraphOutputNode first. Raises on any other
+	 * node with no location. Call PlaceUnplacedNodes first. Raises if X or Y isn't finite or is outside int32.
+	 *
+	 * @param Node A Ref or NodeID from GetNodes, or a graph input or output name.
+	 * @param Location Canvas position, as GetNodes' Location reads back.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
+	static UE_API void MoveNode(UObject* MetaSound, FName PageName, const FString& Node, FVector2D Location);
+
+	/**
 	 * Connects FromNode's output FromPin to ToNode's input ToPin on PageName, replacing the input's existing edge.
 	 * Raises if a node or pin is missing or the pins differ in data type. Also raises if a constructor input would
 	 * read a non-constructor output, or the edge would make a loop. Also raises if FromNode is a graph input's own

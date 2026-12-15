@@ -1159,6 +1159,46 @@ namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private
 		return MakeValue(Resolved);
 	}
 
+	TValueOrError<FGuid, FString> FindCanvasLocationKey(const FMetaSoundFrontendDocumentBuilder& DocBuilder, const FGuid& PageID, FName PageName, const FMetaSoundNodeInstance& Node)
+	{
+		const FMetasoundFrontendNode* FrontendNode = DocBuilder.FindNode(Node.NodeID, &PageID);
+		check(FrontendNode);
+		const FMetasoundFrontendClass* Class = DocBuilder.FindDependency(FrontendNode->ClassID);
+		const EMetasoundFrontendClassType ClassType = Class ? Class->Metadata.GetType() : EMetasoundFrontendClassType::Invalid;
+		if (ClassType == EMetasoundFrontendClassType::Input)
+		{
+			return MakeError(FString::Printf(TEXT("'%s' is the node of graph input '%s', which the editor doesn't draw. Move its canvas input node instead. GetNodes lists those with MemberName '%s'"),
+				*Node.Ref, *Node.MemberName.ToString(), *Node.MemberName.ToString()));
+		}
+		if (!FrontendNode->Style.Display.Locations.IsEmpty())
+		{
+			return MakeValue(FrontendNode->Style.Display.Locations.CreateConstIterator()->Key);
+		}
+		if (ClassType == EMetasoundFrontendClassType::Output)
+		{
+			return MakeError(FString::Printf(TEXT("Graph output '%s' has no location on page '%s'. Call AddGraphOutputNode first"),
+				*Node.MemberName.ToString(), *PageName.ToString()));
+		}
+		return MakeError(FString::Printf(TEXT("'%s' has no location on page '%s', so the editor doesn't draw it. Call PlaceUnplacedNodes first"),
+			*Node.Ref, *PageName.ToString()));
+	}
+
+	TValueOrError<void, FString> CheckCanvasLocation(const FVector2D& Location)
+	{
+		if (!FMath::IsFinite(Location.X) || !FMath::IsFinite(Location.Y))
+		{
+			return MakeError(FString::Printf(TEXT("Location (%s) must be finite"), *Location.ToString()));
+		}
+		constexpr double Lowest = TNumericLimits<int32>::Lowest();
+		constexpr double Highest = TNumericLimits<int32>::Max();
+		if (Location.X < Lowest || Location.X > Highest || Location.Y < Lowest || Location.Y > Highest)
+		{
+			return MakeError(FString::Printf(TEXT("Location (%s) is off the canvas. X and Y must be within int32, %d to %d"),
+				*Location.ToString(), TNumericLimits<int32>::Lowest(), TNumericLimits<int32>::Max()));
+		}
+		return MakeValue();
+	}
+
 	void MarkNodesModified(UObject& MetaSound, const TSet<FGuid>& NodeIDs)
 	{
 		if (FMetasoundAssetBase* AssetBase = Metasound::IMetasoundUObjectRegistry::Get().GetObjectAsAssetBase(&MetaSound))
@@ -4395,6 +4435,48 @@ void UMetaSoundEditorSubsystem::RemoveNode(UObject* MetaSound, FName PageName, c
 	MetaSound->Modify();
 	DocBuilder.RemoveNode(NodeID, &Page.PageID);
 	FinishNodeEdit(*MetaSound, ModifiedNodeIDs);
+}
+
+void UMetaSoundEditorSubsystem::MoveNode(UObject* MetaSound, FName PageName, const FString& Node, FVector2D Location)
+{
+	using namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private;
+
+	const TCHAR* FunctionName = TEXT("MoveNode");
+	const FPageAccess Page = FindPage(FunctionName, MetaSound, PageName, EAssetAccess::Write);
+	if (!Page.IsValid())
+	{
+		return;
+	}
+	FMetaSoundFrontendDocumentBuilder& DocBuilder = Page.Builder->GetBuilder();
+	const FNodeIndex Index(DocBuilder, Page.PageID);
+	FString ResolveError;
+	const FMetaSoundNodeInstance* Resolved = Index.ResolveNode(Node, ResolveError);
+	if (!Resolved)
+	{
+		RaiseError(FunctionName, ResolveError);
+		return;
+	}
+	const TValueOrError<FGuid, FString> LocationKey = FindCanvasLocationKey(DocBuilder, Page.PageID, PageName, *Resolved);
+	if (LocationKey.HasError())
+	{
+		RaiseError(FunctionName, LocationKey.GetError());
+		return;
+	}
+	const TValueOrError<void, FString> LocationCheck = CheckCanvasLocation(Location);
+	if (LocationCheck.HasError())
+	{
+		RaiseError(FunctionName, LocationCheck.GetError());
+		return;
+	}
+	if (Resolved->Location == Location)
+	{
+		return;
+	}
+
+	const FScopedTransaction Transaction(FText::Format(LOCTEXT("MoveNode", "Move MetaSound Node '{0}'"), FText::FromString(Resolved->Ref)));
+	MetaSound->Modify();
+	DocBuilder.SetNodeLocation(Resolved->NodeID, Location, &LocationKey.GetValue(), &Page.PageID);
+	MarkNodesModified(*MetaSound, { Resolved->NodeID });
 }
 
 void UMetaSoundEditorSubsystem::ConnectNodes(UObject* MetaSound, FName PageName, const FString& FromNode, FName FromPin, const FString& ToNode, FName ToPin)

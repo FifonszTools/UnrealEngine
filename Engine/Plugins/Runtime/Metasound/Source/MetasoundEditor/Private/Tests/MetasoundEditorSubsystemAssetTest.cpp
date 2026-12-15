@@ -5161,6 +5161,160 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			TestEqual(TEXT("Editor keeps the text"), EditorNode->NodeComment, FString(TEXT("Carrier")));
 		});
 	});
+	Describe(TEXT("MoveNode"), [this]()
+	{
+		It(TEXT("MoveNode moves a node by Ref or NodeID and GetNodes reads it back"), [this]()
+		{
+			const FMetaSoundNodeInstance Sine = AddNode();
+			const TMap<FGuid, FVector2D> LocationsBefore = ReadLocations().FindRef(Sine.NodeID);
+			ExpectNoRaise([this, &Sine]() { UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), DefaultPage, Sine.Ref, FVector2D(800.0, -300.0)); });
+			FMetaSoundNodeInstance Read = ReadNode(Sine.NodeID);
+			TestEqual(TEXT("Location by Ref"), Read.Location, FVector2D(800.0, -300.0));
+			TestTrue(TEXT("Has a location"), Read.bHasLocation);
+
+			ExpectNoRaise([this, &Sine]() { UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), DefaultPage, Sine.NodeID.ToString(), FVector2D(-200.0, 150.0)); });
+			Read = ReadNode(Sine.NodeID);
+			TestEqual(TEXT("Location by NodeID"), Read.Location, FVector2D(-200.0, 150.0));
+			TestTrue(TEXT("Still has a location"), Read.bHasLocation);
+			const TMap<FGuid, FVector2D> LocationsAfter = ReadLocations().FindRef(Sine.NodeID);
+			if (TestEqual(TEXT("One location entry"), LocationsAfter.Num(), 1) && TestEqual(TEXT("One location entry before"), LocationsBefore.Num(), 1))
+			{
+				TestEqual(TEXT("Same location key"), LocationsAfter.CreateConstIterator()->Key, LocationsBefore.CreateConstIterator()->Key);
+			}
+		});
+
+		It(TEXT("MoveNode moves a canvas input node and a placed output node"), [this]()
+		{
+			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
+			PlaceUnplacedNodes();
+			const FGuid LevelID = AssetBuilder().GetConstBuilder().FindGraphOutputNode("Level")->GetID();
+			ExpectNoRaise([this, &InputNode]() { UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), DefaultPage, InputNode.Ref, FVector2D(400.0, 400.0)); });
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), DefaultPage, TEXT("Level"), FVector2D(1000.0, 50.0)); });
+			TestEqual(TEXT("Canvas input node location"), ReadNode(InputNode.NodeID).Location, FVector2D(400.0, 400.0));
+			TestEqual(TEXT("Output node location"), ReadNode(LevelID).Location, FVector2D(1000.0, 50.0));
+		});
+
+		It(TEXT("MoveNode on a second page leaves the Default page's location alone"), [this]()
+		{
+			const FMetaSoundNodeInstance Sine = AddNode();
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::AddGraphPage(MetaSound.Get(), LowPage); });
+			ExpectNoRaise([this, &Sine]() { UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), LowPage, Sine.NodeID.ToString(), FVector2D(800.0, -300.0)); });
+			const TArray<FMetaSoundNodeInstance> LowNodes = GetNodes(LowPage);
+			const FMetaSoundNodeInstance* LowSine = FindListed(LowNodes, Sine.NodeID);
+			if (TestNotNull(TEXT("Node on the second page"), LowSine))
+			{
+				TestEqual(TEXT("Second page location"), LowSine->Location, FVector2D(800.0, -300.0));
+			}
+			TestEqual(TEXT("Default page location"), ReadNode(Sine.NodeID).Location, Sine.Location);
+		});
+
+		It(TEXT("MoveNode marks the node modified and undoes in one step"), [this]()
+		{
+			const FMetaSoundNodeInstance Sine = AddNode();
+			AssetBaseChecked().GetModifyContext().Reset();
+			ExpectNoRaise([this, &Sine]() { UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), DefaultPage, Sine.Ref, FVector2D(800.0, -300.0)); });
+			TestTrue(TEXT("Marked the node"), AssetBaseChecked().GetConstModifyContext().GetNodeIDsModified().Contains(Sine.NodeID));
+			Undo();
+			const FMetaSoundNodeInstance Read = ReadNode(Sine.NodeID);
+			TestEqual(TEXT("Location after undo"), Read.Location, Sine.Location);
+			TestTrue(TEXT("Location kept after undo"), Read.bHasLocation);
+		});
+
+		It(TEXT("MoveNode to the current location leaves no undo entry"), [this]()
+		{
+			const FMetaSoundNodeInstance Sine = AddNode();
+			const int32 QueueLength = GetUndoQueueLength();
+			ExpectNoRaise([this, &Sine]() { UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), DefaultPage, Sine.Ref, Sine.Location); });
+			TestEqual(TEXT("Undo queue length"), GetUndoQueueLength(), QueueLength);
+		});
+
+		It(TEXT("MoveNode moves the node in an open editor graph"), [this]()
+		{
+			const FMetaSoundNodeInstance Sine = AddNode();
+			UMetasoundEditorGraph* Graph = SyncEditorGraph();
+			UMetasoundEditorGraphNode* EditorNode = Graph ? FindEditorNode(*Graph, Sine.NodeID) : nullptr;
+			if (!TestNotNull(TEXT("Editor node"), EditorNode))
+			{
+				return;
+			}
+			ExpectNoRaise([this, &Sine]() { UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), DefaultPage, Sine.Ref, FVector2D(800.0, -300.0)); });
+			Metasound::Editor::FGraphBuilder::SynchronizeGraph(AssetBuilder().GetBuilder(), *Graph);
+			TestEqual(TEXT("Editor node X"), EditorNode->NodePosX, 800);
+			TestEqual(TEXT("Editor node Y"), EditorNode->NodePosY, -300);
+		});
+
+		It(TEXT("MoveNode raises on a page with no graph"), [this]()
+		{
+			ExpectRaise(FString::Printf(TEXT("has no graph for page '%s'"), *LowPage.ToString()),
+				[this]() { UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), LowPage, TEXT("Level"), FVector2D(0.0, 0.0)); });
+		});
+
+		It(TEXT("MoveNode raises on an unknown node, listing the page's refs"), [this]()
+		{
+			AddNode();
+			const FString Refs = FString::JoinBy(GetNodes(), TEXT(", "), [](const FMetaSoundNodeInstance& Node) { return Node.Ref; });
+			ExpectRaise(FString::Printf(TEXT("MoveNode: No node 'Missing' on this page. Nodes: %s"), *Refs),
+				[this]() { UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), DefaultPage, TEXT("Missing"), FVector2D(0.0, 0.0)); });
+		});
+
+		It(TEXT("MoveNode raises on a non-finite X"), [this]()
+		{
+			const FMetaSoundNodeInstance Sine = AddNode();
+			ExpectRaise(TEXT("must be finite"), [this, &Sine]()
+			{
+				UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), DefaultPage, Sine.Ref, FVector2D(std::numeric_limits<double>::quiet_NaN(), 0.0));
+			});
+			TestEqual(TEXT("Location unchanged"), ReadNode(Sine.NodeID).Location, Sine.Location);
+		});
+
+		It(TEXT("MoveNode raises on a non-finite Y"), [this]()
+		{
+			const FMetaSoundNodeInstance Sine = AddNode();
+			ExpectRaise(TEXT("must be finite"), [this, &Sine]()
+			{
+				UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), DefaultPage, Sine.Ref, FVector2D(0.0, std::numeric_limits<double>::infinity()));
+			});
+			TestEqual(TEXT("Location unchanged"), ReadNode(Sine.NodeID).Location, Sine.Location);
+		});
+
+		It(TEXT("MoveNode raises on a finite X or Y outside int32"), [this]()
+		{
+			const FMetaSoundNodeInstance Sine = AddNode();
+			ExpectRaise(TEXT("MoveNode: Location (X=3000000000.000 Y=0.000) is off the canvas. X and Y must be within int32"), [this, &Sine]()
+			{
+				UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), DefaultPage, Sine.Ref, FVector2D(3.0e9, 0.0));
+			});
+			ExpectRaise(TEXT("MoveNode: Location (X=0.000 Y=-3000000000.000) is off the canvas"), [this, &Sine]()
+			{
+				UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), DefaultPage, Sine.Ref, FVector2D(0.0, -3.0e9));
+			});
+			TestEqual(TEXT("Location unchanged"), ReadNode(Sine.NodeID).Location, Sine.Location);
+		});
+
+		It(TEXT("MoveNode raises on a graph input's own node"), [this]()
+		{
+			ExpectRaise(FString::Printf(TEXT("MoveNode: '%s' is the node of graph input '%s', which the editor doesn't draw. Move its canvas input node instead"), *InputName.ToString(), *InputName.ToString()),
+				[this]() { UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), DefaultPage, InputName.ToString(), FVector2D(0.0, 0.0)); });
+		});
+
+		It(TEXT("MoveNode raises on a graph output with no location on the page"), [this]()
+		{
+			PlaceUnplacedNodes();
+			RemoveGraphOutputNode("Level");
+			ExpectRaise(TEXT("MoveNode: Graph output 'Level' has no location on page 'Default'. Call AddGraphOutputNode first"),
+				[this]() { UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), DefaultPage, TEXT("Level"), FVector2D(0.0, 0.0)); });
+		});
+
+		It(TEXT("MoveNode raises on another node with no location, naming PlaceUnplacedNodes"), [this]()
+		{
+			const FGuid UnplacedID = AddSineNode();
+			const FMetaSoundNodeInstance Unplaced = ReadNode(UnplacedID);
+			TestFalse(TEXT("Unplaced"), Unplaced.bHasLocation);
+			ExpectRaise(FString::Printf(TEXT("MoveNode: '%s' has no location on page 'Default', so the editor doesn't draw it. Call PlaceUnplacedNodes first"), *Unplaced.Ref),
+				[this, &Unplaced]() { UMetaSoundEditorSubsystem::MoveNode(MetaSound.Get(), DefaultPage, Unplaced.Ref, FVector2D(0.0, 0.0)); });
+			TestFalse(TEXT("Still unplaced"), ReadNode(UnplacedID).bHasLocation);
+		});
+	});
 	Describe(TEXT("Interfaces"), [this]()
 	{
 		const FName Attenuation = Audio::AttenuationInterface::Name;
