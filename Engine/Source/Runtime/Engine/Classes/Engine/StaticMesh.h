@@ -1703,8 +1703,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category="StaticMesh")
 	UE_API void BuildFromStaticMeshDescriptions(const TArray<UStaticMeshDescription*>& StaticMeshDescriptions, bool bBuildSimpleCollision = false, bool bFastBuild = true);
 
-	/** Return a new StaticMeshDescription referencing the MeshDescription of the given LOD */
-	UFUNCTION(BlueprintCallable, Category="StaticMesh")
+	/**
+	 * Return a new StaticMeshDescription referencing the MeshDescription of the given LOD. Null without the editor.
+	 * Blueprint and Python call it through FStaticMeshEngineData::GetStaticMeshDescription, a function of UStaticMesh for them.
+	 */
 	UE_API UStaticMeshDescription* GetStaticMeshDescription(int32 LODIndex);
 
 	using FBuildMeshDescriptionsLODParams = FStaticMeshBuildMeshDescriptionsLODParams;
@@ -1779,7 +1781,7 @@ public:
 	//SourceModels API
 	UE_API FStaticMeshSourceModel& AddSourceModel();
 
-	UFUNCTION(BlueprintCallable, Category="StaticMesh")
+	/** Blueprint and Python call it through FStaticMeshSourceModelFunctions::SetNumSourceModels, a function of UStaticMesh for them. */
 	UE_API void SetNumSourceModels(int32 Num);
 
 	UE_API void RemoveSourceModel(int32 Index);

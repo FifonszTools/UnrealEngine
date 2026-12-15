@@ -11,6 +11,7 @@
 
 class UBodySetup;
 class UNavCollisionBase;
+class UStaticMeshDescription;
 struct FStaticMeshSection;
 
 /**
@@ -65,6 +66,13 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider, public I
 	 * forwards here only when the mesh isn't compiling.
 	 */
 	void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const;
+
+	// A function of UStaticMesh for Blueprint and Python, in games too. Calls UStaticMesh::GetStaticMeshDescription, which reads the source
+	// models, so its body lives with them in Engine.
+
+	/** Return a new StaticMeshDescription referencing the MeshDescription of the given LOD */
+	UFUNCTION(BlueprintCallable, Category="StaticMesh")
+	UStaticMeshDescription* GetStaticMeshDescription(int32 LODIndex);
 
 	//~ Begin Interface_CollisionDataProvider Interface
 	virtual bool GetPhysicsTriMeshData(struct FTriMeshCollisionData* CollisionData, bool InUseAllTriData) override;
