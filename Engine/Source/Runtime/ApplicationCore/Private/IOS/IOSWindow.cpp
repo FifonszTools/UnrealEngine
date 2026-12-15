@@ -99,9 +99,9 @@ void FIOSWindow::OnScaleFactorChanged(IConsoleVariable* CVar)
 	// Load the latest Cvars that might affect screen size
 	[AppDelegate LoadScreenResolutionModifiers];
 		
-	// Force a re-layout of our views as the size has probably changed
-	CGRect Frame = [View frame];
-	[View CalculateContentScaleFactor:FMath::TruncToInt(Frame.size.width) ScreenHeight:FMath::TruncToInt(Frame.size.height)];
+	// Force a re-layout of our views as the size has probably changed; bounds, as the view may be turned inside its scene
+	CGRect Bounds = [View bounds];
+	[View CalculateContentScaleFactor:FMath::TruncToInt(Bounds.size.width) ScreenHeight:FMath::TruncToInt(Bounds.size.height)];
 	[View forceLayoutSubviews];
 }
 
@@ -113,9 +113,9 @@ void FIOSWindow::OnConsoleResolutionChanged(IConsoleVariable* CVar)
 	// Load the latest Cvars that might affect screen size
 	[AppDelegate LoadScreenResolutionModifiers];
 		
-	// Force a re-layout of our views as the size has probably changed
-	CGRect Frame = [View frame];
-	[View CalculateContentScaleFactor:FMath::TruncToInt(Frame.size.width) ScreenHeight:FMath::TruncToInt(Frame.size.height)];
+	// Force a re-layout of our views as the size has probably changed; bounds, as the view may be turned inside its scene
+	CGRect Bounds = [View bounds];
+	[View CalculateContentScaleFactor:FMath::TruncToInt(Bounds.size.width) ScreenHeight:FMath::TruncToInt(Bounds.size.height)];
 	[View forceLayoutSubviews];
 }
 
@@ -128,13 +128,14 @@ FPlatformRect FIOSWindow::GetScreenRect()
 	FPlatformRect ScreenRect;
 	if (View != nil)
 	{
-		CGRect Frame = [View frame];
+		// bounds rather than frame: the view may be shown a quarter turn inside its scene, and the engine renders the turned size
+		CGRect Bounds = [View bounds];
 		CGFloat Scale = View.contentScaleFactor;
 		
-		ScreenRect.Top = FMath::TruncToInt(Frame.origin.y * Scale);
-		ScreenRect.Left = FMath::TruncToInt(Frame.origin.x * Scale);
-		ScreenRect.Bottom = FMath::TruncToInt((Frame.origin.y + Frame.size.height) * Scale);
-		ScreenRect.Right = FMath::TruncToInt((Frame.origin.x + Frame.size.width) * Scale);
+		ScreenRect.Top = FMath::TruncToInt(Bounds.origin.y * Scale);
+		ScreenRect.Left = FMath::TruncToInt(Bounds.origin.x * Scale);
+		ScreenRect.Bottom = FMath::TruncToInt((Bounds.origin.y + Bounds.size.height) * Scale);
+		ScreenRect.Right = FMath::TruncToInt((Bounds.origin.x + Bounds.size.width) * Scale);
 
 		// see QuantizeSceneBufferSize
 		const uint32 DividableBy = 4;

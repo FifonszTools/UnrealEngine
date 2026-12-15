@@ -461,6 +461,15 @@ EDeviceScreenOrientation FIOSPlatformMisc::GetDeviceOrientation()
 {
 #if WITH_APPLICATION_CORE && !PLATFORM_TVOS && !PLATFORM_VISIONOS
 	IOSAppDelegate* AppDelegate = [IOSAppDelegate GetDelegate];
+
+	// Agrees with the orientation change notifications, which carry the content's orientation while the game view is turned
+	// inside the scene
+	const UIInterfaceOrientation ContentOrientation = AppDelegate.ContentOrientation;
+	if (ContentOrientation != UIInterfaceOrientationUnknown)
+	{
+		return [IOSAppDelegate ConvertFromUIInterfaceOrientation:ContentOrientation];
+	}
+
 	if (AppDelegate.InterfaceOrientation == UIInterfaceOrientationUnknown)
 	{
 		AppDelegate.InterfaceOrientation = [[[[[UIApplication sharedApplication] delegate] window] windowScene] interfaceOrientation];

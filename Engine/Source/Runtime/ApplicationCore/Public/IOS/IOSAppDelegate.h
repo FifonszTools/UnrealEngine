@@ -213,6 +213,16 @@ APPLICATIONCORE_API
 
 #if !PLATFORM_TVOS
 @property (assign) UIInterfaceOrientation InterfaceOrientation;
+/** Quarter turns the game view is shown at inside the scene (1 clockwise, -1 anticlockwise); see -[FIOSView SetContentQuarterTurns:paneBounds:] */
+@property (assign) int ContentQuarterTurns;
+/**
+ * The orientation the engine was last told about (see GetContentOrientationForSceneOrientation), which differs from
+ * InterfaceOrientation while the game view is turned. Readable from any thread; unknown until the first scene sync.
+ */
+@property (assign) UIInterfaceOrientation ContentOrientation;
+
+/** The window's safe area insets expressed in the game view's coordinate space, which may be turned inside the scene */
+-(UIEdgeInsets)ContentSafeAreaInsets;
 #endif
 
 /** initial launch options */
@@ -294,6 +304,13 @@ APPLICATIONCORE_API
    * queued to the game thread.
    */
   -(bool)SyncToSceneGeometry;
+
+  /**
+   * The orientation the engine is told about for a scene in SceneOrientation. It is the device pose the game view's content
+   * is upright in, not the content's shape: the scene's own unless the view is turned inside the scene, even when the pane
+   * is the other shape, and otherwise the orientation of the turned content.
+   */
+  -(UIInterfaceOrientation)GetContentOrientationForSceneOrientation:(UIInterfaceOrientation)SceneOrientation;
 
   /** Asks the system to keep the scene at the size of its screen when SceneRequiresFullScreen is true */
   -(void)ApplyFullScreenSizeRestrictions;

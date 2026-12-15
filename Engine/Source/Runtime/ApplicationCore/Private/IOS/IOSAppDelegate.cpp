@@ -270,6 +270,8 @@ bool FIOSCoreDelegates::PassesPushNotificationFilters(NSDictionary* Payload)
 	NSTimer* InterfaceOrientationRelockTimer;
 	// Set when the allowed set changes, so the rotation UIKit makes to comply is not mistaken for a pose-driven one
 	bool bMaskDrivenRotationPending;
+	// Turn the engine was last brought in line with, so a turn alone still reaches it
+	int32 LastContentQuarterTurns;
 }
 #endif
 
@@ -277,6 +279,7 @@ bool FIOSCoreDelegates::PassesPushNotificationFilters(NSDictionary* Payload)
 #if !PLATFORM_TVOS && !PLATFORM_VISIONOS
 - (void)RequestAllowedInterfaceOrientationIfNeeded;
 - (void)AllowedInterfaceOrientationsDidChange;
+- (int32)DetermineContentQuarterTurnsForPaneSize:(CGSize)PaneSize sceneOrientation:(UIInterfaceOrientation)SceneOrientation;
 - (void)LearnScreenOrientationOffset:(bool)bPoseDriven;
 - (void)InterfaceOrientationDidSettle;
 - (void)ConsiderInterfaceOrientationFlip;
@@ -1592,6 +1595,20 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 #endif
 }
 
+#if !PLATFORM_TVOS
+- (UIEdgeInsets)ContentSafeAreaInsets
+{
+	const UIEdgeInsets PaneInsets = [self.Window safeAreaInsets];
+	switch (self.ContentQuarterTurns)
+	{
+		// Content turned clockwise has its top along the pane's right edge and its left edge along the pane's top
+		case 1: return UIEdgeInsetsMake(PaneInsets.right, PaneInsets.top, PaneInsets.left, PaneInsets.bottom);
+		case -1: return UIEdgeInsetsMake(PaneInsets.left, PaneInsets.bottom, PaneInsets.right, PaneInsets.top);
+		default: return PaneInsets;
+	}
+}
+#endif
+
 #if !PLATFORM_TVOS && !PLATFORM_VISIONOS
 - (bool)SyncToSceneGeometry
 {
@@ -1614,16 +1631,33 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 	// a quarter turn from the chassis, and a scene can change size without any rotation (fold, unfold, Split View, external
 	// display), so everything is read back from UIKit
 	const UIInterfaceOrientation NewOrientation = [WindowScene interfaceOrientation];
-	const CGSize NewSize = View.bounds.size;
 	UIScreen* NewScreen = [IOSAppDelegate GetScreen];
 
-	// The first sync adopts the geometry the view was created with; PlatformInit has already sized the engine to it
+	// A landscape-only or portrait-only app given a scene of the other shape (a Split View pane) is shown a quarter turn
+	// inside it, so the engine keeps rendering its own aspect at the turned size
+	const CGRect PaneBounds = View.superview != nil ? View.superview.bounds : View.bounds;
+	const int32 QuarterTurns = [self DetermineContentQuarterTurnsForPaneSize:PaneBounds.size sceneOrientation:NewOrientation];
+	[View SetContentQuarterTurns:QuarterTurns paneBounds:PaneBounds];
+	self.ContentQuarterTurns = QuarterTurns;
+	const CGSize NewSize = View.bounds.size;
+
+	// The engine is told the pose its content is upright in, which motion input and AR are mapped by, not the content's
+	// shape: an unturned view keeps the scene's orientation even in a pane of the other shape
+	const UIInterfaceOrientation ContentOrientation = [self GetContentOrientationForSceneOrientation:NewOrientation];
+
+	// The first sync adopts the geometry the view was created with; PlatformInit has already sized the engine to it, unless
+	// the view has just been turned
 	const bool bFirstSync = LastSceneScreen == nil;
 	const bool bScreenChanged = !bFirstSync && (NewScreen != LastSceneScreen || (float)NewScreen.nativeScale != self.NativeScale);
-	const bool bSizeChanged = !bFirstSync && !CGSizeEqualToSize(NewSize, LastSceneSize);
+	const bool bTurnChanged = QuarterTurns != LastContentQuarterTurns;
+	const bool bSizeChanged = (!bFirstSync && !CGSizeEqualToSize(NewSize, LastSceneSize)) || bTurnChanged;
 	const bool bOrientationChanged = NewOrientation != self.InterfaceOrientation;
+	// Turned portrait content takes whichever portrait orientation is allowed, so a new allowed set can change it alone
+	const bool bContentOrientationChanged = !bFirstSync && ContentOrientation != self.ContentOrientation;
 	LastSceneScreen = NewScreen;
 	LastSceneSize = NewSize;
+	LastContentQuarterTurns = QuarterTurns;
+	self.ContentOrientation = ContentOrientation;
 
 	if (bFirstSync && !bOrientationChanged)
 	{
@@ -1631,14 +1665,14 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 		[self InterfaceOrientationDidSettle];
 	}
 
-	if (!bScreenChanged && !bSizeChanged && !bOrientationChanged)
+	if (!bScreenChanged && !bSizeChanged && !bOrientationChanged && !bContentOrientationChanged)
 	{
 		return false;
 	}
 
 #if IOS_ROTATION_DEBUG_LOGGING
-	FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] SyncToSceneGeometry orientation %d -> %d, size %.0fx%.0f, screen changed %d (native %.0fx%.0f, scale %.2f)\n"),
-		(int)self.InterfaceOrientation, (int)NewOrientation, NewSize.width, NewSize.height, bScreenChanged,
+	FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] SyncToSceneGeometry orientation %d -> %d, content %d, size %.0fx%.0f, turn %d, screen changed %d (native %.0fx%.0f, scale %.2f)\n"),
+		(int)self.InterfaceOrientation, (int)NewOrientation, (int)ContentOrientation, NewSize.width, NewSize.height, QuarterTurns, bScreenChanged,
 		NewScreen.nativeBounds.size.width, NewScreen.nativeBounds.size.height, NewScreen.nativeScale);
 #endif
 
@@ -1655,7 +1689,6 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 	}
 
 	self.InterfaceOrientation = NewOrientation;
-	self.bDeviceInPortraitMode = UIInterfaceOrientationIsPortrait(NewOrientation);
 	if (bOrientationChanged)
 	{
 		// UIKit has just chosen this orientation. The choice reflects the pose unless it complies with a new allowed set or
@@ -1670,10 +1703,12 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 	}
 	[self RequestAllowedInterfaceOrientationIfNeeded];
 
+	self.bDeviceInPortraitMode = UIInterfaceOrientationIsPortrait(ContentOrientation);
+
 	FIOSApplication* Application = self.IOSApplication;
-	FFunctionGraphTask::CreateAndDispatchWhenReady([NewOrientation, Application]()
+	FFunctionGraphTask::CreateAndDispatchWhenReady([ContentOrientation, Application]()
 	{
-		Application->OrientationChanged(NewOrientation);
+		Application->OrientationChanged(ContentOrientation);
 	}, TStatId(), NULL, ENamedThreads::GameThread);
 	return true;
 }
@@ -1810,6 +1845,73 @@ static FScreenOrientationRecord GetScreenOrientationRecord(UIScreen* Screen)
 {
 	LoadScreenOrientationRecords();
 	return GScreenOrientationRecords.FindRef(GetScreenKey(Screen));
+}
+
+- (int32)DetermineContentQuarterTurnsForPaneSize:(CGSize)PaneSize sceneOrientation:(UIInterfaceOrientation)SceneOrientation
+{
+	const UIInterfaceOrientationMask PortraitMask = UIInterfaceOrientationMaskPortrait | UIInterfaceOrientationMaskPortraitUpsideDown;
+	const UIInterfaceOrientationMask AllowedMask = [self.IOSController supportedInterfaceOrientations_Internal];
+	const bool bLandscapeOnly = AllowedMask != 0 && (AllowedMask & ~UIInterfaceOrientationMaskLandscape) == 0;
+	const bool bPortraitOnly = AllowedMask != 0 && (AllowedMask & ~PortraitMask) == 0;
+	const bool bPaneIsPortrait = PaneSize.height > PaneSize.width;
+	const bool bPaneIsLandscape = PaneSize.width > PaneSize.height;
+	if (!(bLandscapeOnly && bPaneIsPortrait) && !(bPortraitOnly && bPaneIsLandscape))
+	{
+		return 0;
+	}
+
+	// A single allowed landscape fixes the direction. Otherwise follow the device once it has turned a quarter from the
+	// pose that goes with the scene's orientation (content turned the other way is upright), keep the current direction
+	// while it has not, and start from the preferred landscape orientation.
+	if (AllowedMask == UIInterfaceOrientationMaskLandscapeLeft)
+	{
+		return -1;
+	}
+	if (AllowedMask == UIInterfaceOrientationMaskLandscapeRight)
+	{
+		return 1;
+	}
+
+	int32 QuarterTurns = LastContentQuarterTurns;
+	const int32 InterfaceIndex = GetInterfaceOrientationIndex(SceneOrientation);
+	const int32 DeviceIndex = GetDeviceOrientationIndex([UIDevice currentDevice].orientation);
+	if (InterfaceIndex != INDEX_NONE && DeviceIndex != INDEX_NONE)
+	{
+		const int32 Offset = GetScreenOrientationRecord([IOSAppDelegate GetScreen]).QuarterTurns;
+		const int32 UprightDeviceIndex = (InterfaceIndex - Offset + 4) % 4;
+		const int32 DeviceTurn = (DeviceIndex - UprightDeviceIndex + 4) % 4;
+		if (DeviceTurn == 1)
+		{
+			QuarterTurns = -1;
+		}
+		else if (DeviceTurn == 3)
+		{
+			QuarterTurns = 1;
+		}
+	}
+	if (QuarterTurns == 0)
+	{
+		FString PreferredLandscapeOrientation;
+		GConfig->GetString(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("PreferredLandscapeOrientation"), PreferredLandscapeOrientation, GEngineIni);
+		QuarterTurns = (bLandscapeOnly && PreferredLandscapeOrientation.Equals(TEXT("LandscapeRight"))) ? 1 : -1;
+	}
+	return QuarterTurns;
+}
+
+- (UIInterfaceOrientation)GetContentOrientationForSceneOrientation:(UIInterfaceOrientation)SceneOrientation
+{
+	if (self.ContentQuarterTurns == 0)
+	{
+		return SceneOrientation;
+	}
+	// Content turned anticlockwise has its top along the pane's left edge, which is up once the device has turned clockwise:
+	// the home indicator then sits on the left, UIKit's LandscapeLeft. Portrait content is upright either way.
+	const UIInterfaceOrientationMask AllowedMask = [self.IOSController supportedInterfaceOrientations_Internal];
+	if ((AllowedMask & UIInterfaceOrientationMaskLandscape) != 0)
+	{
+		return self.ContentQuarterTurns < 0 ? UIInterfaceOrientationLandscapeLeft : UIInterfaceOrientationLandscapeRight;
+	}
+	return (AllowedMask & UIInterfaceOrientationMaskPortrait) != 0 ? UIInterfaceOrientationPortrait : UIInterfaceOrientationPortraitUpsideDown;
 }
 
 - (bool)ShouldLockInterfaceOrientation

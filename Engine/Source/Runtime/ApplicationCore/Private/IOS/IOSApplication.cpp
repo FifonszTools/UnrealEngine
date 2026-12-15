@@ -130,7 +130,17 @@ void FIOSApplication::HandlePhysicalMouseConnectionChanged()
 
 void FIOSApplication::HandleMouseMovement(FIntVector2 MovementDelta)
 {
-	const FVector2D TargetPos = Cursor->GetPosition() + FVector2D(MovementDelta);
+	FVector2D CursorDelta(MovementDelta);
+#if !PLATFORM_TVOS
+	// The mouse moves the system pointer across the scene, but the cursor lives in the game view's own space, which may be
+	// turned inside the scene; undo the turn so the cursor goes the way the pointer would
+	const int32 QuarterTurns = [IOSAppDelegate GetDelegate].ContentQuarterTurns;
+	if (QuarterTurns != 0)
+	{
+		CursorDelta = FVector2D(QuarterTurns * MovementDelta.Y, -QuarterTurns * MovementDelta.X);
+	}
+#endif
+	const FVector2D TargetPos = Cursor->GetPosition() + CursorDelta;
 	Cursor->SetPosition(FMath::TruncToInt(TargetPos.X), FMath::TruncToInt(TargetPos.Y));
 }
 
@@ -300,8 +310,7 @@ void FIOSApplication::CacheDisplayMetrics(UIInterfaceOrientation Orientation)
 	
 	// Read as laid out for the orientation the window has now; after a rotation the transition completion refreshes them
 	// through UpdateSafeZoneAfterRotation once the final layout is in
-	UIWindow* Window = [[[UIApplication sharedApplication] delegate] window];
-	CachedInsets = [Window safeAreaInsets];
+	CachedInsets = [[IOSAppDelegate GetDelegate] ContentSafeAreaInsets];
 
 #if IOS_ROTATION_DEBUG_LOGGING
 	FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] CachedInsets top:%f left:%f bottom:%f right:%f\n"), CachedInsets.top, CachedInsets.left, CachedInsets.bottom, CachedInsets.right);
@@ -354,8 +363,7 @@ void FIOSApplication::OrientationChanged(UIInterfaceOrientation NewOrientation)
 void FIOSApplication::UpdateSafeZoneAfterRotation()
 {
 	// this function is called from the UI thread
-	UIWindow* Window = [[[UIApplication sharedApplication] delegate] window];
-	CachedInsets = [Window safeAreaInsets];
+	CachedInsets = [[IOSAppDelegate GetDelegate] ContentSafeAreaInsets];
 
 	// notify the game thread of the safe zone change
 	[FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
