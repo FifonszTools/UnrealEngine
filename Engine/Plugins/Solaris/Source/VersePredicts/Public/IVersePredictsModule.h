@@ -312,6 +312,19 @@ public:
 		FVersePredictsClientStats Stats;
 	};
 	TMap<int32, FCutOffClient> _CutOffClients;
+	/** Client: one frame's <predicts> values, summed over the process's client states, for the per-frame CSV stats and trace counters. */
+	struct FClientFrameStats
+	{
+		double ExecutionMs = 0.0;
+		uint64 BytesReceived = 0;
+		uint64 Invokes = 0;
+		int32 OverBudgetClients = 0;
+		uint64 Trips = 0;
+		double BreakerLevel = 0.0;
+		bool bHasEndedClients = false;
+	};
+	/** Client: the values of client states a server cut-off ended during the frame, kept until the frame's stats are recorded. */
+	FClientFrameStats _EndedClientFrameStats;
 	/** The client state of a node the server cut off ends once the call that learned of the cut-off has unwound. */
 	void ClientEndCutOffState(FVersePredictsNode Node);
 #if WITH_ENGINE

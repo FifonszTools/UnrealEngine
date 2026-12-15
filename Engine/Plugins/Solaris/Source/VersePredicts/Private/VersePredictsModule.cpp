@@ -74,6 +74,10 @@ static IVersePredictsModule* GVersePredictsModule;
 CSV_DEFINE_CATEGORY(VersePredicts, true);
 TRACE_DECLARE_FLOAT_COUNTER(VersePredictsClientExecutionMs, TEXT("VersePredicts/ClientExecutionMs"));
 TRACE_DECLARE_INT_COUNTER(VersePredictsClientBytesReceived, TEXT("VersePredicts/ClientBytesReceived"));
+TRACE_DECLARE_INT_COUNTER(VersePredictsClientInvokes, TEXT("VersePredicts/ClientInvokes"));
+TRACE_DECLARE_INT_COUNTER(VersePredictsClientOverBudgetFrames, TEXT("VersePredicts/ClientOverBudgetFrames"));
+TRACE_DECLARE_INT_COUNTER(VersePredictsClientBreakerTrips, TEXT("VersePredicts/ClientBreakerTrips"));
+TRACE_DECLARE_FLOAT_COUNTER(VersePredictsClientBreakerLevel, TEXT("VersePredicts/ClientBreakerLevel"));
 
 FServerOnPredictsClientRuntimeErrorReport IVersePredictsModule::ServerOnPredictsClientRuntimeErrorReport;
 FClientOnPredictsFieldsReceived IVersePredictsModule::ClientOnFieldsReceived;
@@ -2428,6 +2432,12 @@ struct FClientCircuitBreaker
 	bool IsTripped() const { return bTripped; }
 	void Reset() { *this = {}; }
 	double GetExecutionTimeThisFrame() const { return ExecutionTimeThisFrame; }
+	/** The bucket leaked to this moment. */
+	double GetLevel() const
+	{
+		const double Elapsed = FPlatformTime::Seconds() - LastUpdateTime;
+		return (LastUpdateTime > 0.0 && Elapsed > 0.0) ? FMath::Max(0.0, Level - Elapsed * Verse::CVarPredictsCircuitBreakerLeakRate.GetValueOnAnyThread()) : Level;
+	}
 
 	/** The breaker as it stands now, the bucket leaked to this moment; reads only. */
 	void GetState(verse::FClientCircuitBreakerState& Out) const
@@ -2437,8 +2447,7 @@ struct FClientCircuitBreaker
 		Out.RemainingSeconds = FMath::Max(RemainingExecutionTime(), 0.0);
 		Out.Capacity = Verse::CVarPredictsCircuitBreakerCapacity.GetValueOnAnyThread();
 		Out.LeakRate = Verse::CVarPredictsCircuitBreakerLeakRate.GetValueOnAnyThread();
-		const double Elapsed = FPlatformTime::Seconds() - LastUpdateTime;
-		Out.Level = (LastUpdateTime > 0.0 && Elapsed > 0.0) ? FMath::Max(0.0, Level - Elapsed * Out.LeakRate) : Level;
+		Out.Level = GetLevel();
 		Out.bAbortedThisFrame = bAbortedThisFrame;
 		Out.bTripped = bTripped;
 	}
@@ -2601,6 +2610,55 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 	FClientCircuitBreaker CircuitBreaker;
 	FVersePredictsClientStats Stats;
 	uint64 BytesReceivedAtFrameStart = 0;
+	uint64 InvokesAtFrameStart = 0;
+	uint64 TripsAtFrameStart = 0;
+	/**
+	 * This frame's breaker values that a breaker reset during the frame would otherwise lose: an execution-limit abort,
+	 * the execution time spent before the reset, and the fullest the bucket was when it was reset.
+	 */
+	bool bBreakerAbortThisFrame = false;
+	double ExecutionSecondsBeforeResetThisFrame = 0.0;
+	double PeakLevelBeforeResetThisFrame = 0.0;
+
+	/** Records an abort that counts toward the breaker; returns true when it trips the breaker. */
+	bool RecordBreakerAbort()
+	{
+		bBreakerAbortThisFrame = true;
+		return CircuitBreaker.RecordAbort();
+	}
+
+	/** Resets the breaker, keeping what it recorded this frame for the frame's stats. */
+	void ResetCircuitBreaker()
+	{
+		ExecutionSecondsBeforeResetThisFrame += CircuitBreaker.GetExecutionTimeThisFrame();
+		PeakLevelBeforeResetThisFrame = FMath::Max(PeakLevelBeforeResetThisFrame, CircuitBreaker.GetLevel());
+		CircuitBreaker.Reset();
+	}
+
+	/** Starts the per-frame counts from the counters as they are now. */
+	void RebaseFrameStats()
+	{
+		BytesReceivedAtFrameStart = Stats.BytesReceived;
+		InvokesAtFrameStart = Stats.NumInvokes;
+		TripsAtFrameStart = Stats.NumCircuitBreakerTrips;
+	}
+
+	/** Adds this client's values since the last frame start to Out, then starts the next frame. */
+	void TakeFrameStats(FClientFrameStats& Out)
+	{
+		const double ExecutionSeconds = ExecutionSecondsBeforeResetThisFrame + CircuitBreaker.GetExecutionTimeThisFrame();
+		const bool bOverBudget = bBreakerAbortThisFrame || ExecutionSeconds > static_cast<double>(Verse::CVarPredictsClientPerTickBudgetSeconds.GetValueOnAnyThread());
+		Out.ExecutionMs += ExecutionSeconds * 1000.0;
+		Out.BytesReceived += Stats.BytesReceived - BytesReceivedAtFrameStart;
+		Out.Invokes += Stats.NumInvokes - InvokesAtFrameStart;
+		Out.OverBudgetClients += bOverBudget ? 1 : 0;
+		Out.Trips += Stats.NumCircuitBreakerTrips - TripsAtFrameStart;
+		Out.BreakerLevel = FMath::Max3(Out.BreakerLevel, PeakLevelBeforeResetThisFrame, CircuitBreaker.GetLevel());
+		bBreakerAbortThisFrame = false;
+		ExecutionSecondsBeforeResetThisFrame = 0.0;
+		PeakLevelBeforeResetThisFrame = 0.0;
+		RebaseFrameStats();
+	}
 	FDelegateHandle _OnScriptExceptionHandle;
 
 	/**
@@ -2626,7 +2684,7 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 			return;
 		}
 		[[maybe_unused]] const bool bWasTripped = CircuitBreaker.IsTripped();
-		CircuitBreaker.Reset();
+		ResetCircuitBreaker();
 #if WITH_ENGINE
 		if (const UObject* Context = WorldContext.Get(); Context && bWasTripped)
 		{
@@ -2696,7 +2754,7 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 #if WITH_ENGINE
 			ShowWarnOnlyTripOnScreen();
 #endif
-			CircuitBreaker.Reset();
+			ResetCircuitBreaker();
 			return;
 		}
 
@@ -2786,7 +2844,7 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 #endif
 		++Stats.NumAborts;
 		// A runtime error or access violation aborts only the call that raised it; only execution-limit aborts count toward the breaker.
-		if (ExceptionInfo.GetType() == EBlueprintExceptionType::InfiniteLoop && CircuitBreaker.RecordAbort())
+		if (ExceptionInfo.GetType() == EBlueprintExceptionType::InfiniteLoop && RecordBreakerAbort())
 		{
 			ReportCircuitBreakerTrip(&Frame, EClientCircuitBreakerTripReason::ExecutionFailures);
 		}
@@ -2798,7 +2856,7 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 		TestEnv::bClientAborted = true;
 #endif
 		++Stats.NumAborts;
-		if (CircuitBreaker.RecordAbort())
+		if (RecordBreakerAbort())
 		{
 			ReportCircuitBreakerTrip(nullptr, EClientCircuitBreakerTripReason::ExecutionFailures);
 		}
@@ -4182,6 +4240,7 @@ void IVersePredictsModule::ResetAllDataAndCallbacks()
 	_Clients = {};
 	_FuncRegListeners.Empty();
 	_CutOffClients.Empty();
+	_EndedClientFrameStats = {};
 
 #if !WITH_ENGINE
 	TestEnv::NodeID = FVersePredictsNode::Server();
@@ -4196,26 +4255,32 @@ void IVersePredictsModule::ResetAllDataAndCallbacks()
 
 void IVersePredictsModule::ResetClientExecutionBudgets()
 {
-	double ExecutionMs = 0.0;
-	uint64 BytesReceived = 0;
+	FClientFrameStats Frame = _EndedClientFrameStats;
+	_EndedClientFrameStats = {};
 	for (auto&& [NodeID, Client] : _Clients.Nodes)
 	{
 		if (Client)
 		{
-			ExecutionMs += Client->CircuitBreaker.GetExecutionTimeThisFrame() * 1000.0;
-			BytesReceived += Client->Stats.BytesReceived - Client->BytesReceivedAtFrameStart;
-			Client->BytesReceivedAtFrameStart = Client->Stats.BytesReceived;
+			Client->TakeFrameStats(Frame);
 			Client->CircuitBreaker.ResetExecutionBudget();
 		}
 	}
 
-	if (!_Clients.Nodes.IsEmpty())
+	if (!_Clients.Nodes.IsEmpty() || Frame.bHasEndedClients)
 	{
 		// Recorded at the start of the next frame, so each value belongs to the frame before the one it is logged in.
-		CSV_CUSTOM_STAT(VersePredicts, ClientExecutionMs, static_cast<float>(ExecutionMs), ECsvCustomStatOp::Set);
-		CSV_CUSTOM_STAT(VersePredicts, ClientBytesReceived, static_cast<int32>(BytesReceived), ECsvCustomStatOp::Set);
-		TRACE_COUNTER_SET(VersePredictsClientExecutionMs, ExecutionMs);
-		TRACE_COUNTER_SET(VersePredictsClientBytesReceived, BytesReceived);
+		CSV_CUSTOM_STAT(VersePredicts, ClientExecutionMs, static_cast<float>(Frame.ExecutionMs), ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(VersePredicts, ClientBytesReceived, static_cast<int32>(Frame.BytesReceived), ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(VersePredicts, ClientInvokes, static_cast<int32>(Frame.Invokes), ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(VersePredicts, ClientOverBudgetFrames, Frame.OverBudgetClients, ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(VersePredicts, ClientBreakerTrips, static_cast<int32>(Frame.Trips), ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(VersePredicts, ClientBreakerLevel, static_cast<float>(Frame.BreakerLevel), ECsvCustomStatOp::Set);
+		TRACE_COUNTER_SET(VersePredictsClientExecutionMs, Frame.ExecutionMs);
+		TRACE_COUNTER_SET(VersePredictsClientBytesReceived, Frame.BytesReceived);
+		TRACE_COUNTER_SET(VersePredictsClientInvokes, Frame.Invokes);
+		TRACE_COUNTER_SET(VersePredictsClientOverBudgetFrames, Frame.OverBudgetClients);
+		TRACE_COUNTER_SET(VersePredictsClientBreakerTrips, Frame.Trips);
+		TRACE_COUNTER_SET(VersePredictsClientBreakerLevel, Frame.BreakerLevel);
 	}
 }
 
@@ -4526,7 +4591,7 @@ FVersePredictsClientStats IVersePredictsModule::ConsumeLocalClientStats()
 		{
 			Result.Accumulate(Client->Stats);
 			Client->Stats = FVersePredictsClientStats{};
-			Client->BytesReceivedAtFrameStart = 0;
+			Client->RebaseFrameStats();
 		}
 	}
 	for (auto& [NodeID, CutOff] : _CutOffClients)
@@ -5437,6 +5502,8 @@ void IVersePredictsModule::OnClientConnectionReady(FVersePredictsNode CallerNode
 		{
 			CarriedStats = ClientState->Stats;
 		}
+		ClientState->TakeFrameStats(_EndedClientFrameStats);
+		_EndedClientFrameStats.bHasEndedClients = true;
 		*Slot = nullptr;
 		delete ClientState;
 	}
@@ -5458,11 +5525,13 @@ void IVersePredictsModule::OnClientConnectionReady(FVersePredictsNode CallerNode
 		if (Pair.Value != nullptr && !Pair.Value->WorldContext.IsValid())
 		{
 			Pair.Value->Stats = FVersePredictsClientStats{};
+			Pair.Value->RebaseFrameStats();
 		}
 	}
 
 	FClientState* ClientState = GetOrCreateClient(CallerNodeID);
 	ClientState->Stats = CarriedStats;
+	ClientState->RebaseFrameStats();
 	ClientState->OnConnectionReady(World, Connection);
 }
 
@@ -5611,6 +5680,8 @@ void IVersePredictsModule::ClientEndCutOffState(FVersePredictsNode Node)
 		return;
 	}
 	Connection->ClientStopApplyingServerData();
+	Client->TakeFrameStats(_EndedClientFrameStats);
+	_EndedClientFrameStats.bHasEndedClients = true;
 	FCutOffClient& CutOff = _CutOffClients.FindOrAdd(Node.Value);
 	CutOff.Connection = Connection;
 	CutOff.Stats.Accumulate(Client->Stats);
