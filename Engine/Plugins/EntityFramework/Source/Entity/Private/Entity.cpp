@@ -982,6 +982,7 @@ namespace UE::Entity::Private
 
 	static void CleanupComponents(TNotNull<verse::entity*> Entity)
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(entity::CleanupComponents);
 		if (CleanupComponentsImplementation == 1)
 		{
 			CleanupComponentsKeyTypeArray(Entity);
@@ -1768,6 +1769,7 @@ struct FScopedEntityOperation
 		, PreviousNotificationState(Entity->NotificationState)
 		, NotificationStateForReentranceToRestore(Entity->NotificationStateForReentrance)
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FScopedEntityOperation::Begin);
 		OldGPendingOperations = GEntityOperationLists;
 		GEntityOperationLists = GEntityOperationLists ? GEntityOperationLists : &PendingOperations;
 		Indent = GEntityOperationLists->GetOrCreateOperationListForEntity(Entity).OpenScopeCount++;
@@ -1797,6 +1799,7 @@ struct FScopedEntityOperation
 
 	~FScopedEntityOperation()
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FScopedEntityOperation::End);
 		UE_LOGF(LogEntity, Verbose, "Entity '%ls(0x%p)' -->%*ls%ls",
 			*Entity->GetName(), static_cast<entity*>(Entity), Indent*NumSpacesPerIndent, TEXT(" "), Entity->NotificationState == ScopeEndState
 			? *FString::Printf(TEXT("EndOp: %s"), *UEnum::GetValueAsString(Entity->NotificationState))

@@ -432,6 +432,7 @@ void component::AddReferencedObjects(UObject* InThis, FReferenceCollector& Colle
 
 bool component::NotifyInitialized(TNotNull<entity*> InEntity)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(component::NotifyInitialized);
 	UE_LOGF(LogEntity, VeryVerbose, "%s: '%ls(0x%p)'", __FUNCTION__, *GetName(), this);
 
 	// TEMP HACK! Entity should have already been set at this point. We're clearly missing a path to ensure this pointer is valid before entering this state.
@@ -512,6 +513,7 @@ bool component::NotifyInitialized(TNotNull<entity*> InEntity)
 
 void component::NotifyUninitializing()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(component::NotifyUninitializing);
 	UE_LOGF(LogEntity, VeryVerbose, "%s: '%ls(0x%p)'", __FUNCTION__, *GetName(), this);
 
 	// This object was reinstantiated, nothing to do here
@@ -545,6 +547,7 @@ void component::NotifyUninitializing()
 
 void component::NotifyAddedToScene(TNotNull<UWorld*> World)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(component::NotifyAddedToScene);
 	UE_LOGF(LogEntity, VeryVerbose, "%s: '%ls(0x%p)'", __FUNCTION__, *GetName(), this);
 
 	// Check if the component is already added to scene (can be caused by calling GetComponentByType during initialization)
@@ -587,6 +590,7 @@ void component::NotifyAddedToScene(TNotNull<UWorld*> World)
 
 void component::NotifyRemovingFromScene(TNotNull<UWorld*> World)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(component::NotifyRemovingFromScene);
 	UE_LOGF(LogEntity, VeryVerbose, "%s: '%ls(0x%p)'", __FUNCTION__, *GetName(), this);
 
 	// This object was reinstantiated, nothing to do here
@@ -629,6 +633,7 @@ void component::NotifyRemovingFromScene(TNotNull<UWorld*> World)
 
 void component::NotifyBeginSimulation()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(component::NotifyBeginSimulation);
 	UE_LOGF(LogEntity, VeryVerbose, "%s: '%ls(0x%p)'", __FUNCTION__, *GetName(), this);
 
 	// Check if the component is already begun simulation (can be caused by calling GetComponentByType during initialization)
@@ -691,6 +696,7 @@ void component::NotifyBeginSimulation()
 
 void component::NotifyEndSimulation()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(component::NotifyEndSimulation);
 	UE_LOGF(LogEntity, VeryVerbose, "%s: '%ls(0x%p)'", __FUNCTION__, *GetName(), this);
 
 	// This object was reinstantiated, nothing to do here

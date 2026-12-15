@@ -102,6 +102,7 @@ namespace UE::SceneGraphAPI
 		const UWorld* World /*= nullptr*/)
 		: PreviousActiveContext(GActiveSceneGraphContext)
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FSceneGraphScope::FSceneGraphScope);
 		const UWorld* CurrentWorld = (World ? World : Entity->GetWorld());
 
 		if (!IsCachingEnabled())

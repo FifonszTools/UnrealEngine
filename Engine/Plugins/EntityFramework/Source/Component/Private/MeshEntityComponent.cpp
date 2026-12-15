@@ -319,6 +319,7 @@ namespace verse {
 
 	void mesh_component::OnUninitializingInternal()
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(mesh_component::OnUninitializingInternal);
 		UnregisterMeshChangedConnector();
 
 #if WITH_VERSE_ASSET_PATH_CHECKS
@@ -342,6 +343,7 @@ namespace verse {
 
 	void mesh_component::OnAddedToSceneInternal()
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(mesh_component::OnAddedToSceneInternal);
 		Super::OnAddedToSceneInternal();
 
 		// The rigid-body push, gated on the transform-changed connector's signal, runs in its own stand-alone graph
@@ -388,6 +390,7 @@ namespace verse {
 
 	void mesh_component::OnRemovingFromSceneInternal()
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(mesh_component::OnRemovingFromSceneInternal);
 		// Only signal when the entity stays in the scene, so removing whole entities stays cheap.
 		if (Entity->IsRemovingComponent())
 		{
@@ -465,6 +468,7 @@ namespace verse {
 
 	void mesh_component::OnBeginSimulationInternal()
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(mesh_component::OnBeginSimulationInternal);
 		Super::OnBeginSimulationInternal();
 
 		// Do the initial setup of the overlap connector
@@ -524,6 +528,7 @@ namespace verse {
 
 	void mesh_component::OnEndSimulationInternal()
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(mesh_component::OnEndSimulationInternal);
 		if (Impl)
 		{
 			Impl->EndSimulation();
@@ -743,6 +748,7 @@ namespace verse {
 
 	void mesh_component::PushPhysicsTransform()
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(mesh_component::PushPhysicsTransform);
 		if (PhysicsImpl)
 		{
 			PhysicsImpl->SetTransform(GetTransform());

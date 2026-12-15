@@ -600,6 +600,7 @@ FForEachEntityHelper::EControlFlow UEntityRegistry::TryVisitDescendantEntityRegi
 
 void UEntityRegistry::RegisterInternal(TNonNullPtr<verse::entity> Entity)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UEntityRegistry::RegisterEntity);
 #if WITH_SERVER_CODE
 	// TODO: Generalize even more so that we can have an entity registry for other entity types than simulation_entity
 	// Perhaps define entity types in some ini file or explicitly add this component to root entities in the editor or something. 
@@ -627,6 +628,7 @@ void UEntityRegistry::RegisterInternal(TNonNullPtr<verse::entity> Entity)
 
 void UEntityRegistry::UnregisterInternal(TNonNullPtr<verse::entity> Entity)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UEntityRegistry::UnregisterEntity);
 	if (!EntityRegistry::IsEntityRegisterable(Entity))
 	{
 		ENTITYREGISTRY_SERVER_ONLY_LOGF(Log, "Entity %ls is not valid for unregistration since it either is in an invalid state or has no parent entity.", *Entity->GetName());
@@ -645,6 +647,7 @@ void UEntityRegistry::UnregisterInternal(TNonNullPtr<verse::entity> Entity)
 
 void UEntityRegistry::RegisterInternal(TNonNullPtr<verse::component> Component, TNonNullPtr<verse::entity> Entity)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UEntityRegistry::RegisterComponent);
 	if (!EntityRegistry::IsEntityRegisterable(Entity))
 	{
 		ENTITYREGISTRY_SERVER_ONLY_LOGF(Log, "Entity %ls is not valid for registration since it either is in an invalid state or has no parent entity.", *Entity->GetName());
@@ -663,6 +666,7 @@ void UEntityRegistry::RegisterInternal(TNonNullPtr<verse::component> Component, 
 
 void UEntityRegistry::UnregisterInternal(TNonNullPtr<verse::component> Component, TNonNullPtr<verse::entity> Entity)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UEntityRegistry::UnregisterComponent);
 	if (!EntityRegistry::IsEntityRegisterable(Entity))
 	{
 		ENTITYREGISTRY_SERVER_ONLY_LOGF(Log, "Entity %ls is not valid for unregistration since it either is in an invalid state or has no parent entity.", *Entity->GetName());

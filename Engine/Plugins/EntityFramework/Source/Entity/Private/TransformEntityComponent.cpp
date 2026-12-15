@@ -631,6 +631,7 @@ void transform_component::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceS
 
 void transform_component::OnInitializedInternal()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(transform_component::OnInitializedInternal);
 	Super::OnInitializedInternal();
 
 	InitializeTransformDependency();
@@ -655,6 +656,7 @@ FName transform_component::GetOriginVerseName()
 
 void transform_component::OnUninitializingInternal()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(transform_component::OnUninitializingInternal);
 	// Pending composition only: a component removed and re-added before the entity is built
 	// stages its current transform instead of colliding with the stale one.
 	// A live entity keeps the fragment: the contributors that read it release their own fragments through deferred commands,
