@@ -84,11 +84,6 @@ namespace WaveTable::Editor
 	{
 	}
 
-	FBankEditorBase::~FBankEditorBase()
-	{
-		FCoreUObjectDelegates::OnObjectPropertyChanged.Remove(ObjectPropertyChangedHandle);
-	}
-
 	void FBankEditorBase::RegisterTabSpawners(const TSharedRef<FTabManager>& InTabManager)
 	{
 		WorkspaceMenuCategory = InTabManager->AddLocalWorkspaceMenuCategory(LOCTEXT("WorkspaceMenu_WaveTableEditor", "WaveTable Editor"));
@@ -131,9 +126,6 @@ namespace WaveTable::Editor
 		// Support undo/redo
 		InParentObject->SetFlags(RF_Transactional);
 		GEditor->RegisterForUndo(this);
-
-		// Script and other external edits only reach this editor through this delegate.
-		ObjectPropertyChangedHandle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddSP(this, &FBankEditorBase::OnObjectPropertyChanged);
 
 		FDetailsViewArgs Args;
 		Args.bHideSelectionTip = true;
@@ -442,15 +434,6 @@ namespace WaveTable::Editor
 			];
 
 			return NewDockTab;
-	}
-
-	void FBankEditorBase::OnObjectPropertyChanged(UObject* InObject, FPropertyChangedEvent& InPropertyChangedEvent)
-	{
-		// The curve panel's own key edits report no property and refresh themselves.
-		if (InObject && InObject == GetEditingObject() && CurveEditor.IsValid() && InPropertyChangedEvent.Property && InPropertyChangedEvent.ChangeType != EPropertyChangeType::Interactive)
-		{
-			NotifyPostChange(InPropertyChangedEvent, InPropertyChangedEvent.Property);
-		}
 	}
 
 	void FBankEditorBase::PostUndo(bool bSuccess)

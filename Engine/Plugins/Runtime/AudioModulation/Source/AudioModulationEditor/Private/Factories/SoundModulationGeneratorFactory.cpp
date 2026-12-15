@@ -4,7 +4,6 @@
 #include "SoundModulationGeneratorFactory.h"
 
 #include "AudioAnalytics.h"
-#include "AudioEditorScriptingUtils.h"
 #include "ClassViewerFilter.h"
 #include "ClassViewerModule.h"
 #include "Kismet2/SClassPickerDialog.h"
@@ -78,12 +77,10 @@ bool USoundModulationGeneratorFactory::ConfigureProperties()
 
 UObject* USoundModulationGeneratorFactory::FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags, UObject* Context, FFeedbackContext* Warn)
 {
-	UClass* ClassToCreate = GeneratorClass ? GeneratorClass.Get() : InClass;
-	if (ClassToCreate && ClassToCreate->IsChildOf<USoundModulationGenerator>() && !ClassToCreate->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists)
-		&& UE::Audio::EditorScripting::CheckCanCreateAssetClass(TEXT("SoundModulationGeneratorFactory"), ClassToCreate))
+	if (GeneratorClass)
 	{
 		Audio::Analytics::RecordEvent_Usage(TEXT("AudioModulation.ModulationGeneratorCreated"));
-		return NewObject<USoundModulationGenerator>(InParent, ClassToCreate, InName, Flags);
+		return NewObject<USoundModulationGenerator>(InParent, GeneratorClass, InName, Flags);
 	}
 
 	return nullptr;
