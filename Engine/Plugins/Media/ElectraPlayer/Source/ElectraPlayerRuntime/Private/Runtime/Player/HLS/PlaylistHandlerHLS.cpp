@@ -2761,6 +2761,16 @@ void FPlaylistHandlerHLS::AssignResolutionAndFrameRateToCodecs(TSharedPtr<FMulti
 						vid.FrameRate.Numerator = 30;
 						vid.FrameRate.Denominator = 1;
 					}
+					// Adjust the decoder profile level if necessary.
+					const int32 CodecProfileResult = ElectraDecodersUtil::ValidateAndFixCodecProfileLevel(si.ParsedCodecs[j], true);
+					if (CodecProfileResult < 0)
+					{
+						LogMessage(IInfoLog::ELevel::Warning, FString::Printf(TEXT("Failed to correct an improper codec profile level. Playback may not work correctly.")));
+					}
+					else if (CodecProfileResult > 0)
+					{
+						LogMessage(IInfoLog::ELevel::Info, FString::Printf(TEXT("Adjusted incorrect codec profile level to match resolution and framerate.")));
+					}
 				}
 			}
 		}

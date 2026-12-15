@@ -20,6 +20,11 @@ namespace ElectraDecodersUtil
 	{
 		namespace H264
 		{
+			// Returns the minimum level (*10, so level 4.2 is returned as 42, level 1b as 9) for the profile_idc, visible size, framerate (0 = 30fps) and bitrate in bps (<0 = ignored), or 0 if none fits.
+			// The coded picture size is not normally given in the container or playlist so this method can only operate on the visible dimensions.
+			// If coded picture size is available it should be passed for accuracy.
+			int32 ELECTRADECODERS_API CalcMinimumProfileLevel(int32 InProfileIDC, int32 InWidth, int32 InHeight, float InFrameRate, int32 InBitrate);
+
 			struct FNaluInfo
 			{
 				uint64 Offset;		// Offset into the bitstream where the startcode begins
@@ -642,7 +647,7 @@ namespace ElectraDecodersUtil
 				{ return 8+ BitDepthChromaMinus8; }
 
 				inline FString GetCodecSpecifierRFC6381(const TCHAR* InPrefix) const
-				{ return FString::Printf(TEXT("%s.%02x%02x%02x"), InPrefix, GetAVCProfileIndication(), GetProfileCompatibility(), GetAVCLevelIndication()); }
+				{ return FString::Printf(TEXT("%s.%02X%02X%02X"), InPrefix, GetAVCProfileIndication(), GetProfileCompatibility(), GetAVCLevelIndication()); }
 
 				ELECTRADECODERS_API FString GetFormatInfo() const;
 

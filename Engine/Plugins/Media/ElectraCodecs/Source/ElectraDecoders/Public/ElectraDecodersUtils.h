@@ -68,6 +68,8 @@ namespace ElectraDecodersUtil
 
 	ELECTRADECODERS_API	bool PrepareCodecTypeFormat(Electra::FCodecTypeFormat& InOutCodecTypeFormat);
 
+	ELECTRADECODERS_API	int32 ValidateAndFixCodecProfileLevel(Electra::FCodecTypeFormat& InOutCodecTypeFormat, bool bIgnoreBitrate);
+
 	ELECTRADECODERS_API int64  GetVariantValueSafeI64(const TMap<FString, FVariant>& InFromMap, const FString& InName, int64 InDefaultValue=0);
 	ELECTRADECODERS_API uint64 GetVariantValueSafeU64(const TMap<FString, FVariant>& InFromMap, const FString& InName, uint64 InDefaultValue=0);
 	ELECTRADECODERS_API double GetVariantValueSafeDouble(const TMap<FString, FVariant>& InFromMap, const FString& InName, double InDefaultValue=0.0);

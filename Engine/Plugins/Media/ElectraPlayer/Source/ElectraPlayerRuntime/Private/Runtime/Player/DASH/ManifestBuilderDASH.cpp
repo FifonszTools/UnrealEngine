@@ -2313,6 +2313,18 @@ void FManifestDASHInternal::PreparePeriodAdaptationSets(TSharedPtrTS<FPeriod> Pe
 						cvid.AspectRatioH = static_cast<uint32>(MPDAdaptationSet->GetSAR().GetDenominator());
 					}
 
+					// Adjust the decoder profile level if necessary.
+					const int32 CodecProfileResult = ElectraDecodersUtil::ValidateAndFixCodecProfileLevel(Representation->CodecTypeFormat, true);
+					if (CodecProfileResult < 0)
+					{
+						LogMessage(PlayerSessionServices, IInfoLog::ELevel::Warning, FString::Printf(TEXT("Video representation \"%s\" in Period \"%s\" has bad codec profile level, ignoring this Representation."), *MPDRepresentation->GetID(), *Period->GetID()));
+						continue;
+					}
+					else if (CodecProfileResult > 0)
+					{
+						LogMessage(PlayerSessionServices, IInfoLog::ELevel::Info, FString::Printf(TEXT("Video representation \"%s\" in Period \"%s\" gave improper codec profile level \"%s\". Adjusted to \"%s\"."), *MPDRepresentation->GetID(), *Period->GetID(), *MPDCodecs[0], *Representation->CodecTypeFormat.RFC6381));
+					}
+
 					// Can be used?
 					if (StreamFilter && !StreamFilter->CanDecode(Representation->CodecTypeFormat))
 					{

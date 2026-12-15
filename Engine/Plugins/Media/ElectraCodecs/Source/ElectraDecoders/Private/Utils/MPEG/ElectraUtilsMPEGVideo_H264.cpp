@@ -12,6 +12,92 @@ namespace ElectraDecodersUtil
 	{
 		namespace H264
 		{
+			// Rec. ITU-T H.264 (08/2021) Table A-1 in ascending capability order, MaxBR in 1000 bits/s, level 1b as 9
+			struct FLevelLimits
+			{
+				int32 Level;
+				int32 MaxMBPS;
+				int32 MaxFS;
+				int32 MaxBR;
+			};
+			static const FLevelLimits LevelLimits[] =
+			{
+				{ 10,     1485,     99,     64 },
+				{  9,     1485,     99,    128 },
+				{ 11,     3000,    396,    192 },
+				{ 12,     6000,    396,    384 },
+				{ 13,    11880,    396,    768 },
+				{ 20,    11880,    396,   2000 },
+				{ 21,    19800,    792,   4000 },
+				{ 22,    20250,   1620,   4000 },
+				{ 30,    40500,   1620,  10000 },
+				{ 31,   108000,   3600,  14000 },
+				{ 32,   216000,   5120,  20000 },
+				{ 40,   245760,   8192,  20000 },
+				{ 41,   245760,   8192,  50000 },
+				{ 42,   522240,   8704,  50000 },
+				{ 50,   589824,  22080, 135000 },
+				{ 51,   983040,  36864, 240000 },
+				{ 52,  2073600,  36864, 240000 },
+				{ 60,  4177920, 139264, 240000 },
+				{ 61,  8355840, 139264, 480000 },
+				{ 62, 16711680, 139264, 800000 }
+			};
+
+			// Rec. ITU-T H.264 (08/2021) Table A-2 cpbBrVclFactor, unknown profiles use the Baseline/Main value.
+			static int32 GetCpbBrVclFactor(int32 InProfileIDC)
+			{
+				switch(InProfileIDC)
+				{
+					case 100:
+					{
+						return 1250;
+					}
+					case 110:
+					{
+						return 3000;
+					}
+					case 122:
+					case 244:
+					case 44:
+					{
+						return 4000;
+					}
+					default:
+					{
+						return 1000;
+					}
+				}
+			}
+
+			int32 CalcMinimumProfileLevel(int32 InProfileIDC, int32 InWidth, int32 InHeight, float InFrameRate, int32 InBitrate)
+			{
+				if (InWidth <= 0 || InHeight <= 0)
+				{
+					return 0;
+				}
+				const int64 CpbBrVclFactor = GetCpbBrVclFactor(InProfileIDC);
+				const double FrameRate = InFrameRate > 0.0f ? (double)InFrameRate : 30.0;
+				const int32 WidthMbs = (InWidth + 15) / 16;
+				const int32 HeightMbs = (InHeight + 15) / 16;
+				const int32 FrameSizeMbs = WidthMbs * HeightMbs;
+				const double MbsPerSec = (double)FrameSizeMbs * FrameRate;
+				for(const FLevelLimits& Limits : LevelLimits)
+				{
+					// A.3.1: each dimension must not exceed sqrt(8 * MaxFS) macroblocks
+					const double MaxDimMbs = FMath::Sqrt((double)(Limits.MaxFS * 8));
+					if (FrameSizeMbs <= Limits.MaxFS &&
+						(double)WidthMbs <= MaxDimMbs &&
+						(double)HeightMbs <= MaxDimMbs &&
+						MbsPerSec <= (double)Limits.MaxMBPS &&
+						(InBitrate < 0 || InBitrate <= Limits.MaxBR * CpbBrVclFactor))
+					{
+						return Limits.Level;
+					}
+				}
+				return 0;
+			}
+
 			// Rec. ITU-T H.264 (08/2021) Tables 7-3 and 7-4 (scaling-list scan order)
 			static const uint8 Default_4x4_Intra[16] = { 6, 13, 13, 20, 20, 20, 28, 28, 28, 28, 32, 32, 32, 37, 37, 42 };
 			static const uint8 Default_4x4_Inter[16] = { 10, 14, 14, 20, 20, 20, 24, 24, 24, 24, 27, 27, 27, 30, 30, 34 };
@@ -388,16 +474,21 @@ namespace ElectraDecodersUtil
 
 			FString FSequenceParameterSet::GetFormatInfo() const
 			{
-				return GetFormatInfo(profile_idc, level_idc, constraint_set0_flag | (constraint_set1_flag <<1) | (constraint_set2_flag << 2) | (constraint_set3_flag << 3) | (constraint_set4_flag << 4) | (constraint_set5_flag << 5));
+				return GetFormatInfo(profile_idc, level_idc, (constraint_set0_flag << 7) | (constraint_set1_flag << 6) | (constraint_set2_flag << 5) | (constraint_set3_flag << 4) | (constraint_set4_flag << 3) | (constraint_set5_flag << 2));
 			}
+			// Constraint flags are given in the profile_compatibility byte layout, so constraint_set0_flag is the MSB.
 			FString FSequenceParameterSet::GetFormatInfo(uint32 InProfileIDC, uint32 InLevelIDC, uint32 InConstraintFlags)
 			{
+				const bool bSet1 = (InConstraintFlags & 0x40) != 0;
+				const bool bSet3 = (InConstraintFlags & 0x10) != 0;
+				const bool bSet4 = (InConstraintFlags & 0x08) != 0;
+				const bool bSet5 = (InConstraintFlags & 0x04) != 0;
 				FString fi;
 				if (InProfileIDC == 44)
 				{
 					fi = TEXT("CAVLC 4:4:4 Intra");
 				}
-				else if (InProfileIDC == 66 && (InConstraintFlags & 2) == 2)
+				else if (InProfileIDC == 66 && bSet1)
 				{
 					fi = TEXT("Constrained Baseline");
 				}
@@ -409,7 +500,7 @@ namespace ElectraDecodersUtil
 				{
 					fi = TEXT("Main");
 				}
-				else if (InProfileIDC == 83 && (InConstraintFlags & 32) == 32)
+				else if (InProfileIDC == 83 && bSet5)
 				{
 					fi = TEXT("Scalable Constrained Baseline");
 				}
@@ -417,11 +508,11 @@ namespace ElectraDecodersUtil
 				{
 					fi = TEXT("Scalable Baseline");
 				}
-				else if (InProfileIDC == 86 && (InConstraintFlags & 32) == 32)
+				else if (InProfileIDC == 86 && bSet5)
 				{
 					fi = TEXT("Scalable Constrained High");
 				}
-				else if (InProfileIDC == 86 && (InConstraintFlags & 8) == 8)
+				else if (InProfileIDC == 86 && bSet3)
 				{
 					fi = TEXT("Scalable High Intra");
 				}
@@ -433,11 +524,11 @@ namespace ElectraDecodersUtil
 				{
 					fi = TEXT("Extended");
 				}
-				else if (InProfileIDC == 100 && (InConstraintFlags & 48) == 48)
+				else if (InProfileIDC == 100 && bSet4 && bSet5)
 				{
 					fi = TEXT("Constrained High");
 				}
-				else if (InProfileIDC == 100 && (InConstraintFlags & 16) == 16)
+				else if (InProfileIDC == 100 && bSet4)
 				{
 					fi = TEXT("Progressive High");
 				}
@@ -445,7 +536,7 @@ namespace ElectraDecodersUtil
 				{
 					fi = TEXT("High");
 				}
-				else if (InProfileIDC == 110 && (InConstraintFlags & 8) == 8)
+				else if (InProfileIDC == 110 && bSet3)
 				{
 					fi = TEXT("High 10 Intra");
 				}
@@ -457,7 +548,7 @@ namespace ElectraDecodersUtil
 				{
 					fi = TEXT("Multiview High");
 				}
-				else if (InProfileIDC == 122 && (InConstraintFlags & 8) == 8)
+				else if (InProfileIDC == 122 && bSet3)
 				{
 					fi = TEXT("High 4:2:2 Intra");
 				}
@@ -485,7 +576,7 @@ namespace ElectraDecodersUtil
 				{
 					fi = TEXT("Enhanced Multiview Depth High");
 				}
-				else if (InProfileIDC == 244 && (InConstraintFlags & 8) == 8)
+				else if (InProfileIDC == 244 && bSet3)
 				{
 					fi = TEXT("High 4:4:4 Intra");
 				}
@@ -495,10 +586,15 @@ namespace ElectraDecodersUtil
 				}
 				else
 				{
-					fi = TEXT("Unkown");
+					fi = TEXT("Unknown");
 				}
 				fi.Append(TEXT(" Profile"));
-				if (InLevelIDC)
+				// Level 1b is level_idc 9, or 11 with constraint_set3_flag in Baseline, Main and Extended.
+				if (InLevelIDC == 9 || (InLevelIDC == 11 && bSet3 && (InProfileIDC == 66 || InProfileIDC == 77 || InProfileIDC == 88)))
+				{
+					fi.Append(TEXT(", level 1b"));
+				}
+				else if (InLevelIDC)
 				{
 					fi.Append(FString::Printf(TEXT(", level %d.%d"), InLevelIDC/10, InLevelIDC%10));
 				}
@@ -2535,7 +2631,7 @@ namespace ElectraDecodersUtil
 			FString FAVCDecoderConfigurationRecord::GetFormatInfo() const
 			{
 				FString fi(TEXT("AVC, "));
-				fi.Append(FSequenceParameterSet::GetFormatInfo(AVCProfileIndication, AVCLevelIndication, 0));
+				fi.Append(FSequenceParameterSet::GetFormatInfo(AVCProfileIndication, AVCLevelIndication, ProfileCompatibility));
 				return fi;
 			}
 
