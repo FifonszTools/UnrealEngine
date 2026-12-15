@@ -71,6 +71,9 @@ struct FEntityBuilder
 	/** Copy constructor - copies-create a new instance that represents a new entity and does not carry over reserved handle. */
 	UE_API FEntityBuilder(const FEntityBuilder& Other);
 
+	/** Move constructor - takes over all the data from Other, including its reserved entity handle and internal state, and leaves Other invalid. */
+	UE_API FEntityBuilder(FEntityBuilder&& Other);
+
 	/** Assignment operator - copies represent new entities, with no carryover of reserved handle from the original. */
 	UE_API FEntityBuilder& operator=(const FEntityBuilder& Other);
 
@@ -110,10 +113,18 @@ struct FEntityBuilder
 	 * A wrapper for "Commit" call that, once that's done, prepares the builder for another commit, forgetting the
 	 * handle for the entity just created, and reverting the state back to "ReadyToCommit"
 	 * @see Commit
+	 * @see Reprepare
 	 */
 	UE_API FMassEntityHandle CommitAndReprepare();
 
-	/** if the builder is in "Committed" state it will roll back to ReadyToSubmit and reset the stored entity handle */
+	/**
+	 * Forgets the handle of the entity just committed and reverts the state to "ReadyToCommit", so that the next Commit creates a new entity.
+	 * Adding to a committed builder, copying or appending entity data into it, resetting it and handing it a reserved entity handle do the same,
+	 * and also make the next Commit resolve the shared fragment values again.
+	 * Reprepare keeps the shared fragment values the last Commit resolved:
+	 * a value written through a reference the builder returned is not picked up until a shared fragment is added or set through the builder.
+	 * Expected to be called only on a committed builder.
+	 */
 	UE_API void Reprepare();
 
 	/**
@@ -125,7 +136,8 @@ struct FEntityBuilder
 	/**
 	 * Stores ReservedEntityHandle as the cached EntityHandle. The ReservedEntityHandle is expected to be valid
 	 * and represent a reserved entity. These expectations will be checked via ensures.
-	 * If the existing EntityHandle also represents a valid, reserved entity, that handle will be released.
+	 * If the existing EntityHandle represents a reserved entity the builder has not committed, that handle will be released.
+	 * Handing the builder the handle it already holds changes nothing, and is refused once the builder has committed that entity.
 	 * @return whether the ReservedEntityHandle has been stored.
 	 */
 	UE_API bool SetReservedEntityHandle(const FMassEntityHandle ReservedEntityHandle);
@@ -331,6 +343,20 @@ private:
 
 	void CacheEntityHandle();
 
+	/**
+	 * Makes a committed builder start a new entity: the committed entity's handle is dropped, never released.
+	 * The shared fragment values are resolved again on the next Commit, since they may have been written through a reference the builder returned.
+	 */
+	void ForgetCommittedEntity()
+	{
+		if (State == EState::Committed)
+		{
+			EntityHandle.Reset();
+			State = EState::ReadyToCommit;
+			CachedSharedFragmentValues.Reset();
+		}
+	}
+
 	static void CreateEntityImpl(FMassEntityManager& EntityManager, FMassEntityHandle EntityHandle, const FMassArchetypeHandle& ArchetypeHandle
 		, const FMassArchetypeSharedFragmentValues& SharedFragmentValues, TConstArrayView<FInstancedStruct> Fragments, TConstArrayView<FPendingRelationParams> RelationsParams
 		, const FMassElementBitSet& CompositionBitSet);
@@ -375,6 +401,7 @@ struct FScopedEntityBuilder : FEntityBuilder
 template<CTag T>
 FEntityBuilder& FEntityBuilder::Add()
 {
+	ForgetCommittedEntity();
 	Composition.Add<T>();
 	State = EState::ReadyToCommit;
 	CachedArchetypeHandle = FMassArchetypeHandle();
@@ -384,6 +411,7 @@ FEntityBuilder& FEntityBuilder::Add()
 template<CChunkFragment T>
 FEntityBuilder& FEntityBuilder::Add()
 {
+	ForgetCommittedEntity();
 	Composition.Add<T>();
 	State = EState::ReadyToCommit;
 	CachedArchetypeHandle = FMassArchetypeHandle();
@@ -400,6 +428,7 @@ FEntityBuilder& FEntityBuilder::Add(TArgs&&... InArgs) requires (CElement<T> && 
 template<typename T, typename... TArgs>
 T& FEntityBuilder::Add_GetRef(TArgs&&... InArgs) requires (CElement<T> && !(CTag<T> || CChunkFragment<T>))
 {
+	ForgetCommittedEntity();
 	State = EState::ReadyToCommit;
 
 	if (ensureMsgf(Composition.GetElementsBitSet().Contains<T>() == false, TEXT("Element of type %s has already been added"), *T::StaticStruct()->GetName()))
@@ -417,6 +446,7 @@ T& FEntityBuilder::Add_GetRef(TArgs&&... InArgs) requires (CElement<T> && !(CTag
 template<typename T, typename... TArgs>
 T& FEntityBuilder::GetOrCreate(TArgs&&... InArgs) requires (CElement<T> && !(CTag<T> || CChunkFragment<T>))
 {
+	ForgetCommittedEntity();
 	State = EState::ReadyToCommit;
 
 	FInstancedStruct* ElementFound = nullptr;

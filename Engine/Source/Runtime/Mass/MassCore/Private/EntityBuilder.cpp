@@ -148,6 +148,13 @@ FEntityBuilder::FEntityBuilder(const FEntityBuilder& Other)
 	*this = Other;
 }
 
+FEntityBuilder::FEntityBuilder(FEntityBuilder&& Other)
+	: EntityManager(Other.EntityManager)
+	, bForceDeferred(Other.bForceDeferred)
+{
+	*this = MoveTemp(Other);
+}
+
 FEntityBuilder& FEntityBuilder::operator=(const FEntityBuilder& Other)
 {
 	if (testableEnsureMsgf(Other.IsValid(), "Copying an invalid entity builder instance (moved-from, or one whose entity reservation failed) is not supported"))
@@ -162,9 +169,9 @@ FEntityBuilder& FEntityBuilder::operator=(const FEntityBuilder& Other)
 		}
 		// we also reset the handle if this builder has already committed its entity - the entity needs to
 		// be forgotten by this builder, it's "out in the wild" now and should be safe from accidental destruction.
-		else if (State == EState::Committed)
+		else
 		{
-			EntityHandle.Reset();
+			ForgetCommittedEntity();
 		}
 
 		Composition = Other.Composition;
@@ -257,6 +264,7 @@ FEntityBuilder FEntityBuilder::Make(const TSharedRef<FMassEntityManager>& InEnti
 	Builder.Fragments = InitialFragmentValues;
 	Builder.SharedFragments = SharedFragments;
 	Builder.ConstSharedFragments = ConstSharedFragments;
+	Builder.State = Composition.IsEmpty() ? EState::Empty : EState::ReadyToCommit;
 
 	return Builder;
 }
@@ -281,6 +289,7 @@ FEntityBuilder FEntityBuilder::Make(const TSharedRef<FMassEntityManager>& InEnti
 	Builder.Fragments = InitialFragmentValues;
 	Builder.SharedFragments.Append(Forward<TArray<FSharedStruct>>(SharedFragments));
 	Builder.ConstSharedFragments.Append(Forward<TArray<FConstSharedStruct>>(ConstSharedFragments));
+	Builder.State = Composition.IsEmpty() ? EState::Empty : EState::ReadyToCommit;
 
 	return Builder;
 }
@@ -385,6 +394,7 @@ void FEntityBuilder::Reprepare()
 {
 	if (ensureMsgf(State == EState::Committed, TEXT("Expected to be called only on Committed builders")))
 	{
+		// unlike ForgetCommittedEntity this keeps CachedSharedFragmentValues, so that repeated commits reuse the resolved shared fragments
 		EntityHandle.Reset();
 		State = EState::ReadyToCommit;
 	}
@@ -392,6 +402,8 @@ void FEntityBuilder::Reprepare()
 
 void FEntityBuilder::Reset(const bool bReleaseEntityHandleIfReserved)
 {
+	ForgetCommittedEntity();
+
 	if (bReleaseEntityHandleIfReserved)
 	{
 		ConditionallyReleaseEntityHandle();
@@ -418,6 +430,14 @@ bool FEntityBuilder::SetReservedEntityHandle(const FMassEntityHandle ReservedEnt
 		return false;
 	}
 
+	if (ReservedEntityHandle == EntityHandle)
+	{
+		// the handle is already this builder's: reserved for it, or handed over to its pending deferred creation
+		return testableEnsureMsgf(State != EState::Committed, "ReservedEntityHandle is the entity this builder has already committed");
+	}
+
+	ForgetCommittedEntity();
+
 	if (EntityHandle.IsValid() && EntityManager->IsEntityReserved(EntityHandle))
 	{
 		checkf(IsCommitted() == false, TEXT("We only expect to be here when the entity builder has not been `Committed` yet"));
@@ -440,6 +460,8 @@ bool FEntityBuilder::AppendDataFromEntity(const FMassEntityHandle SourceEntityHa
 	{
 		return false;
 	}
+	ForgetCommittedEntity();
+
 	if (State == EState::Empty)
 	{
 		// copying is significantly more efficient (no lookups for existing data)
@@ -642,6 +664,7 @@ FEntityBuilder& FEntityBuilder::AddInternal(TInstancedStruct&& ElementInstance)
 
 		if (TargetContainer)
 		{
+			ForgetCommittedEntity();
 			State = EState::ReadyToCommit;
 			if (bAlreadyInComposition == false)
 			{
@@ -684,6 +707,7 @@ FEntityBuilder& FEntityBuilder::Add(TNotNull<const UScriptStruct*> ElementType)
 {
 	if (UE::Mass::IsA<FMassElement>(ElementType))
 	{
+		ForgetCommittedEntity();
 		Composition.GetElementsBitSet().Add(ElementType);
 		State = EState::ReadyToCommit;
 		CachedArchetypeHandle = FMassArchetypeHandle();
@@ -694,6 +718,7 @@ FEntityBuilder& FEntityBuilder::Add(TNotNull<const UScriptStruct*> ElementType)
 
 FEntityBuilder& FEntityBuilder::AddRelation(const FTypeHandle RelationTypeHandle, const FMassEntityHandle OtherEntity, const ERelationRole InputEntityRole)
 {
+	ForgetCommittedEntity();
 	RelationsParams.Add({RelationTypeHandle, OtherEntity, InputEntityRole});
 	return *this;
 }

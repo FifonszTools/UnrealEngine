@@ -811,6 +811,287 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::EntityBuilder::MoveAssignComposit
 	CHECK(EntityManager->GetArchetypeForEntity(CreatedEntity) == FloatsArchetype);
 }
 
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::EntityBuilder::MoveConstructReservedEntity", "[Mass][EntityBuilder]")
+{
+	REQUIRE(EntityManager);
+
+	FEntityBuilder SourceBuilder(*EntityManager.Get());
+	SourceBuilder.SetForceDeferredCommit(false)
+		.Add<FTestFragment_Float>();
+	const FMassEntityHandle ReservedEntity = SourceBuilder.GetOrReserveEntityHandle();
+
+	FEntityBuilder TargetBuilder(MoveTemp(SourceBuilder));
+	INFO("The moved-from builder is invalid");
+	CHECK_FALSE(SourceBuilder.IsValid());
+	INFO("The move-constructed builder holds a reserved entity");
+	CHECK(TargetBuilder.HasReservedEntityHandle());
+	INFO("The move-constructed builder holds the entity the source reserved");
+	CHECK(TargetBuilder.GetOrReserveEntityHandle() == ReservedEntity);
+
+	const FMassEntityHandle CreatedEntity = TargetBuilder.Commit();
+	INFO("The move-constructed builder commits the entity the source reserved");
+	CHECK(CreatedEntity == ReservedEntity);
+	INFO("The committed entity is active");
+	CHECK(EntityManager->IsEntityActive(CreatedEntity));
+	INFO("The created entity's archetype matches the source builder's composition");
+	CHECK(EntityManager->GetArchetypeForEntity(CreatedEntity) == FloatsArchetype);
+}
+
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::EntityBuilder::MutateAfterCommitThenDestroy", "[Mass][EntityBuilder]")
+{
+	REQUIRE(EntityManager);
+
+	FMassEntityHandle CommittedEntity;
+	{
+		FEntityBuilder Builder(*EntityManager.Get());
+		Builder.SetForceDeferredCommit(false)
+			.Add<FTestFragment_Float>();
+		CommittedEntity = Builder.Commit();
+
+		Builder.Add<FTestFragment_Int>();
+		INFO("A builder added to after Commit does not hold the committed entity");
+		REQUIRE_FALSE(Builder.HasReservedEntityHandle());
+	}
+	INFO("The committed entity outlives the builder");
+	CHECK(EntityManager->IsEntityActive(CommittedEntity));
+	INFO("The committed entity keeps its archetype");
+	CHECK(EntityManager->GetArchetypeForEntity(CommittedEntity) == FloatsArchetype);
+
+	{
+		FEntityBuilder Builder(*EntityManager.Get());
+		Builder.SetForceDeferredCommit(false)
+			.Add<FTestFragment_Float>();
+		CommittedEntity = Builder.Commit();
+
+		Builder.Reset(/*bReleaseEntityHandleIfReserved=*/false);
+		INFO("A builder reset after Commit does not hold the committed entity");
+		REQUIRE_FALSE(Builder.HasReservedEntityHandle());
+	}
+	INFO("The committed entity outlives the reset builder");
+	CHECK(EntityManager->IsEntityActive(CommittedEntity));
+
+	{
+		FEntityBuilder Builder(*EntityManager.Get());
+		Builder.SetForceDeferredCommit(false)
+			.Add<FTestFragment_Float>();
+		CommittedEntity = Builder.Commit();
+
+		// the relation is never committed, so its type and the other entity do not need to be valid
+		Builder.AddRelation(FTypeHandle(), FMassEntityHandle());
+		INFO("A builder given a relation after Commit does not hold the committed entity");
+		REQUIRE_FALSE(Builder.GetOrReserveEntityHandle() == CommittedEntity);
+	}
+	INFO("The committed entity outlives the builder given a relation");
+	CHECK(EntityManager->IsEntityActive(CommittedEntity));
+}
+
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::EntityBuilder::MutateAfterCommitThenCommit", "[Mass][EntityBuilder]")
+{
+	REQUIRE(EntityManager);
+
+	const FMassEntityHandle SourceEntity = EntityManager->CreateEntity(IntsArchetype);
+
+	auto CommitsNewEntity = [this](TFunctionRef<void(FEntityBuilder&)> Mutate)
+	{
+		FEntityBuilder Builder(*EntityManager.Get());
+		Builder.SetForceDeferredCommit(false)
+			.Add<FTestFragment_Float>();
+		const FMassEntityHandle FirstEntity = Builder.Commit();
+
+		Mutate(Builder);
+		INFO("The mutated builder does not hold the committed entity");
+		REQUIRE_FALSE(Builder.GetOrReserveEntityHandle() == FirstEntity);
+
+		const FMassEntityHandle SecondEntity = Builder.Commit();
+		INFO("The second Commit creates a new entity");
+		CHECK_FALSE(SecondEntity == FirstEntity);
+		INFO("The second entity is active");
+		CHECK(EntityManager->IsEntityActive(SecondEntity));
+		INFO("The first entity is still active");
+		CHECK(EntityManager->IsEntityActive(FirstEntity));
+		INFO("The first entity keeps its archetype");
+		CHECK(EntityManager->GetArchetypeForEntity(FirstEntity) == FloatsArchetype);
+	};
+
+	SECTION("Adding a tag after Commit starts a new entity")
+	{
+		CommitsNewEntity([&](FEntityBuilder& Builder) { Builder.Add<FTestTag_A>(); });
+	}
+	SECTION("Adding a chunk fragment after Commit starts a new entity")
+	{
+		CommitsNewEntity([&](FEntityBuilder& Builder) { Builder.Add<FTestChunkFragment_Int>(); });
+	}
+	SECTION("Adding a fragment after Commit starts a new entity")
+	{
+		CommitsNewEntity([&](FEntityBuilder& Builder) { Builder.Add<FTestFragment_Int>(); });
+	}
+	SECTION("GetOrCreate after Commit starts a new entity")
+	{
+		CommitsNewEntity([&](FEntityBuilder& Builder) { Builder.GetOrCreate<FTestFragment_Float>(); });
+	}
+	SECTION("Adding a fragment instance after Commit starts a new entity")
+	{
+		CommitsNewEntity([&](FEntityBuilder& Builder) { Builder.Add(FInstancedStruct::Make<FTestFragment_Int>()); });
+	}
+	SECTION("Adding a fragment type after Commit starts a new entity")
+	{
+		CommitsNewEntity([&](FEntityBuilder& Builder) { Builder.Add(FTestFragment_Int::StaticStruct()); });
+	}
+	SECTION("AppendDataFromEntity after Commit starts a new entity")
+	{
+		CommitsNewEntity([&](FEntityBuilder& Builder) { Builder.AppendDataFromEntity(SourceEntity); });
+	}
+	SECTION("CopyDataFromEntity after Commit starts a new entity")
+	{
+		CommitsNewEntity([&](FEntityBuilder& Builder) { Builder.CopyDataFromEntity(SourceEntity); });
+	}
+	SECTION("SetReservedEntityHandle after Commit commits the entity handed in")
+	{
+		FEntityBuilder Builder(*EntityManager.Get());
+		Builder.SetForceDeferredCommit(false)
+			.Add<FTestFragment_Float>();
+		const FMassEntityHandle FirstEntity = Builder.Commit();
+		const FMassEntityHandle ReservedEntity = EntityManager->ReserveEntity();
+		INFO("A committed builder accepts a reserved entity");
+		REQUIRE(Builder.SetReservedEntityHandle(ReservedEntity));
+		const FMassEntityHandle SecondEntity = Builder.Commit();
+		INFO("The second Commit uses the entity handed in");
+		CHECK(SecondEntity == ReservedEntity);
+		INFO("The entity handed in is active");
+		CHECK(EntityManager->IsEntityActive(ReservedEntity));
+		INFO("The first entity is still active after the handed in one is committed");
+		CHECK(EntityManager->IsEntityActive(FirstEntity));
+	}
+}
+
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::EntityBuilder::MutateAfterDeferredCommit", "[Mass][EntityBuilder]")
+{
+	REQUIRE(EntityManager);
+
+	FEntityBuilder Builder(*EntityManager.Get());
+	Builder.SetForceDeferredCommit(true)
+		.Add<FTestFragment_Float>();
+	const FMassEntityHandle FirstEntity = Builder.Commit();
+
+	{
+		FReArmedEnsureScope EnsureScope(EnsureMessageContains(TEXT("the entity this builder has already committed")));
+		INFO("A builder refuses the entity whose deferred creation it has committed");
+		CHECK_FALSE(Builder.SetReservedEntityHandle(FirstEntity));
+		INFO("The refusal is reported once");
+		CHECK(EnsureScope.GetCount() == 1);
+	}
+
+	Builder.Add<FTestFragment_Int>();
+	const FMassEntityHandle SecondEntity = Builder.Commit();
+	INFO("Adding after a deferred Commit starts a new entity");
+	REQUIRE_FALSE(SecondEntity == FirstEntity);
+
+	const FMassEntityHandle ReservedEntity = EntityManager->ReserveEntity();
+	INFO("A builder with a deferred Commit accepts a reserved entity");
+	REQUIRE(Builder.SetReservedEntityHandle(ReservedEntity));
+	const FMassEntityHandle ThirdEntity = Builder.Commit();
+	INFO("The third Commit uses the entity handed in");
+	CHECK(ThirdEntity == ReservedEntity);
+
+	EntityManager->FlushCommands();
+
+	INFO("The first entity is built");
+	CHECK(EntityManager->IsEntityBuilt(FirstEntity));
+	INFO("The second entity is built");
+	CHECK(EntityManager->IsEntityBuilt(SecondEntity));
+	INFO("The third entity is built");
+	CHECK(EntityManager->IsEntityBuilt(ThirdEntity));
+	INFO("The first entity has the composition of the first Commit");
+	CHECK(EntityManager->GetArchetypeForEntity(FirstEntity) == FloatsArchetype);
+	INFO("The second entity has the composition of the second Commit");
+	CHECK(EntityManager->GetArchetypeForEntity(SecondEntity) == FloatsIntsArchetype);
+}
+
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::EntityBuilder::MutateAfterDeferredCommitThenDestroy", "[Mass][EntityBuilder]")
+{
+	REQUIRE(EntityManager);
+
+	FMassEntityHandle CommittedEntity;
+	{
+		FEntityBuilder Builder(*EntityManager.Get());
+		Builder.SetForceDeferredCommit(true)
+			.Add<FTestFragment_Float>();
+		CommittedEntity = Builder.Commit();
+
+		Builder.Add<FTestFragment_Int>();
+	}
+	EntityManager->FlushCommands();
+
+	INFO("The entity of a deferred Commit is built after its builder was changed and destroyed");
+	REQUIRE(EntityManager->IsEntityBuilt(CommittedEntity));
+	INFO("The entity has the composition of the Commit");
+	CHECK(EntityManager->GetArchetypeForEntity(CommittedEntity) == FloatsArchetype);
+}
+
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::EntityBuilder::MutateAfterCommitSharedValues", "[Mass][EntityBuilder]")
+{
+	REQUIRE(EntityManager);
+
+	const float FirstSharedValue = 1.f;
+	const float SecondSharedValue = 2.f;
+	const int32 FirstConstSharedValue = 3;
+	const int32 SecondConstSharedValue = 4;
+
+	FEntityBuilder Builder(*EntityManager.Get());
+	Builder.SetForceDeferredCommit(false)
+		.Add<FTestFragment_Float>();
+	FTestSharedFragment_Float& SharedFragment = Builder.Add_GetRef<FTestSharedFragment_Float>(FirstSharedValue);
+	FTestConstSharedFragment_Int& ConstSharedFragment = Builder.Add_GetRef<FTestConstSharedFragment_Int>(FirstConstSharedValue);
+	const FMassEntityHandle FirstEntity = Builder.Commit();
+
+	SharedFragment.Value = SecondSharedValue;
+	ConstSharedFragment.Value = SecondConstSharedValue;
+	Builder.Add<FTestFragment_Int>();
+	const FMassEntityHandle SecondEntity = Builder.Commit();
+
+	const FTestSharedFragment_Float* FirstShared = EntityManager->GetSharedFragmentDataPtr<FTestSharedFragment_Float>(FirstEntity);
+	const FTestSharedFragment_Float* SecondShared = EntityManager->GetSharedFragmentDataPtr<FTestSharedFragment_Float>(SecondEntity);
+	REQUIRE(FirstShared != nullptr);
+	REQUIRE(SecondShared != nullptr);
+	INFO("The first entity keeps the shared value of its Commit");
+	CHECK(FirstShared->Value == FirstSharedValue);
+	INFO("The second entity gets the shared value written after the first Commit");
+	CHECK(SecondShared->Value == SecondSharedValue);
+
+	const FTestConstSharedFragment_Int* FirstConstShared = EntityManager->GetConstSharedFragmentDataPtr<FTestConstSharedFragment_Int>(FirstEntity);
+	const FTestConstSharedFragment_Int* SecondConstShared = EntityManager->GetConstSharedFragmentDataPtr<FTestConstSharedFragment_Int>(SecondEntity);
+	REQUIRE(FirstConstShared != nullptr);
+	REQUIRE(SecondConstShared != nullptr);
+	INFO("The first entity keeps the const shared value of its Commit");
+	CHECK(FirstConstShared->Value == FirstConstSharedValue);
+	INFO("The second entity gets the const shared value written after the first Commit");
+	CHECK(SecondConstShared->Value == SecondConstSharedValue);
+}
+
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::EntityBuilder::MakeThenReset", "[Mass][EntityBuilder]")
+{
+	REQUIRE(EntityManager);
+
+	const FMassArchetypeCompositionDescriptor& FloatsComposition = EntityManager->GetArchetypeComposition(FloatsArchetype);
+
+	FEntityBuilder ViewBuilder = FEntityBuilder::Make(EntityManager.ToSharedRef(), FloatsComposition);
+	ViewBuilder.Reset();
+	const FMassEntityHandle ViewEntity = ViewBuilder.SetForceDeferredCommit(false)
+		.Add<FTestFragment_Int>()
+		.Commit();
+	INFO("Reset discards the composition Make was given as views");
+	CHECK(EntityManager->GetArchetypeForEntity(ViewEntity) == IntsArchetype);
+
+	FEntityBuilder ArrayBuilder = FEntityBuilder::Make(EntityManager.ToSharedRef(), FloatsComposition
+		, TArray<FInstancedStruct>(), TArray<FConstSharedStruct>(), TArray<FSharedStruct>());
+	ArrayBuilder.Reset();
+	const FMassEntityHandle ArrayEntity = ArrayBuilder.SetForceDeferredCommit(false)
+		.Add<FTestFragment_Int>()
+		.Commit();
+	INFO("Reset discards the composition Make was given as arrays");
+	CHECK(EntityManager->GetArchetypeForEntity(ArrayEntity) == IntsArchetype);
+}
+
 } // namespace UE::Mass::LLT
 
 UE_ENABLE_OPTIMIZATION_SHIP
