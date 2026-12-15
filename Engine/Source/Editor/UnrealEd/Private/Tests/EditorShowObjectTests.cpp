@@ -94,6 +94,13 @@ namespace UE::Editor::Tests
 			return *FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools")).Get().GetWritableFolderPermissionList();
 		}
 
+		// The folders the Content Browser shows. A test denies one under PermissionOwner, and removes it again, to
+		// stand in for content the Content Browser hides, such as Fortnite's own content in UEFN.
+		static FPathPermissionList& GetVisibleFolders()
+		{
+			return *FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools")).Get().GetFolderPermissionList();
+		}
+
 		const FName PermissionOwner = TEXT("EditorShowObjectSpec");
 
 		// The Content Browser applies a sync's selection on a later tick, so this polls for it, then calls Done.
@@ -143,6 +150,17 @@ namespace UE::Editor::Tests
 			FString FailureReason;
 			TestFalse(TEXT("shown"), ShowObject(FSoftObjectPath(Transient), &FailureReason));
 			TestTrue(TEXT("reason"), FailureReason.StartsWith(TEXT("Asset not found at path:")));
+		});
+
+		It(TEXT("fails for an asset that it reveals and that the Content Browser hides"), [this]()
+		{
+			UCurveFloat* Curve = CreateFixtureAsset();
+			GetVisibleFolders().AddDenyListItem(PermissionOwner, Sandbox->Folder());
+			ON_SCOPE_EXIT { GetVisibleFolders().RemoveDenyListItem(PermissionOwner, Sandbox->Folder()); };
+
+			FString FailureReason;
+			TestFalse(TEXT("shown"), ShowObject(FSoftObjectPath(Curve), &FailureReason));
+			TestEqual(TEXT("reason"), FailureReason, TEXT("The Content Browser hides ") + FSoftObjectPath(Curve).ToString() + TEXT(", so it can't be shown to the user; refer to it by path instead."));
 		});
 
 		LatentIt(TEXT("reveals an asset in the Content Browser without opening its editor"), FTimespan::FromSeconds(10.0), [this](const FDoneDelegate& Done)
@@ -327,6 +345,15 @@ namespace UE::Editor::Tests
 					ShowsObjectInContentBrowser(FSoftObjectPath(Blueprint->GeneratedClass->GetDefaultObject())));
 			});
 
+			It(TEXT("is false for an asset that the Content Browser hides"), [this]()
+			{
+				UCurveFloat* Curve = CreateFixtureAsset();
+				GetVisibleFolders().AddDenyListItem(PermissionOwner, Sandbox->Folder());
+				ON_SCOPE_EXIT { GetVisibleFolders().RemoveDenyListItem(PermissionOwner, Sandbox->Folder()); };
+
+				TestFalse(TEXT("in the Content Browser"), ShowsObjectInContentBrowser(FSoftObjectPath(Curve)));
+			});
+
 			It(TEXT("is false for a path with no asset and for a native class"), [this]()
 			{
 				TestFalse(TEXT("no asset"), ShowsObjectInContentBrowser(FSoftObjectPath(TEXT("/Game/EditorShowObjectTests/Missing.Missing"))));
@@ -336,6 +363,17 @@ namespace UE::Editor::Tests
 
 		Describe(TEXT("RevealObjectInContentBrowser"), [this]()
 		{
+			It(TEXT("fails for an asset that the Content Browser hides"), [this]()
+			{
+				UCurveFloat* Curve = CreateFixtureAsset();
+				GetVisibleFolders().AddDenyListItem(PermissionOwner, Sandbox->Folder());
+				ON_SCOPE_EXIT { GetVisibleFolders().RemoveDenyListItem(PermissionOwner, Sandbox->Folder()); };
+
+				FString FailureReason;
+				TestFalse(TEXT("revealed"), RevealObjectInContentBrowser(FSoftObjectPath(Curve), &FailureReason));
+				TestEqual(TEXT("reason"), FailureReason, TEXT("The Content Browser hides ") + FSoftObjectPath(Curve).ToString() + TEXT(", so it can't be shown to the user; refer to it by path instead."));
+			});
+
 			It(TEXT("fails for a path with no asset and for a native class"), [this]()
 			{
 				FString FailureReason;
@@ -451,6 +489,50 @@ namespace UE::Editor::Tests
 				{
 					TestTrue(TEXT("opened read-only"), Editor->GetOpenMethod() == EAssetOpenMethod::View);
 				}
+			});
+
+			It(TEXT("opens the editor of an asset that the Content Browser hides"), [this]()
+			{
+				if (!CanShowEditorUI())
+				{
+					AddInfo(TEXT("Skipping: opening requires an active editor UI."));
+					return;
+				}
+				UAssetEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+				UCurveFloat* Curve = CreateFixtureAsset();
+				GetVisibleFolders().AddDenyListItem(PermissionOwner, Sandbox->Folder());
+				ON_SCOPE_EXIT
+				{
+					Subsystem->CloseAllEditorsForAsset(Curve);
+					GetVisibleFolders().RemoveDenyListItem(PermissionOwner, Sandbox->Folder());
+				};
+
+				TestTrue(TEXT("opened"), OpenObjectEditor(FSoftObjectPath(Curve)));
+				TestNotNull(TEXT("editor opened"), Subsystem->FindEditorForAsset(Curve, false));
+			});
+
+			It(TEXT("fails for an asset that can't be opened and that the Content Browser hides"), [this]()
+			{
+				if (!CanShowEditorUI())
+				{
+					AddInfo(TEXT("Skipping: opening requires an active editor UI."));
+					return;
+				}
+				UAssetEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+				UCurveFloat* Curve = CreateFixtureAsset();
+				GetWritableFolders().AddDenyListItem(PermissionOwner, Sandbox->Folder());
+				GetVisibleFolders().AddDenyListItem(PermissionOwner, Sandbox->Folder());
+				ON_SCOPE_EXIT
+				{
+					Subsystem->CloseAllEditorsForAsset(Curve);
+					GetVisibleFolders().RemoveDenyListItem(PermissionOwner, Sandbox->Folder());
+					GetWritableFolders().RemoveDenyListItem(PermissionOwner, Sandbox->Folder());
+				};
+
+				FString FailureReason;
+				TestFalse(TEXT("opened or revealed"), OpenObjectEditor(FSoftObjectPath(Curve), &FailureReason));
+				TestEqual(TEXT("reason"), FailureReason, TEXT("The Content Browser hides ") + FSoftObjectPath(Curve).ToString() + TEXT(", so it can't be shown to the user; refer to it by path instead."));
+				TestNull(TEXT("no editor opened"), Subsystem->FindEditorForAsset(Curve, false));
 			});
 
 			LatentIt(TEXT("reveals in the Content Browser an asset that can't be edited and whose type can't be viewed"), FTimespan::FromSeconds(10.0), [this](const FDoneDelegate& Done)

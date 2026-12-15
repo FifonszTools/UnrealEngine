@@ -21,8 +21,9 @@ namespace UE::Editor
 	 * @param ObjectPath The object to show. Redirected paths are followed.
 	 * @param OutFailureReason If set, receives why the object was not shown.
 	 * @return False if no asset was found at the path, if the path is in a native class or its
-	 * class default object, if the asset's editor could not be opened, or if it opened but the
-	 * object was not found in it.
+	 * class default object, if the asset's editor could not be opened, if it opened but the
+	 * object was not found in it, or if the asset is revealed but the Content Browser hides it, for
+	 * example because its folder or class permission lists exclude it.
 	 */
 	UNREALED_API bool ShowObject(const FSoftObjectPath& ObjectPath, FString* OutFailureReason = nullptr);
 
@@ -30,7 +31,8 @@ namespace UE::Editor
 	 * Whether ShowObject reveals the object in the Content Browser rather than opening an editor,
 	 * decided without loading anything, so a link can say where it goes before it is followed.
 	 * @param ObjectPath The object ShowObject would show. Redirected paths are followed.
-	 * @return False if ShowObject would open an editor or would find no asset at the path.
+	 * @return False if ShowObject would open an editor, would find no asset at the path, or would
+	 * reveal an asset the Content Browser hides.
 	 */
 	UNREALED_API bool ShowsObjectInContentBrowser(const FSoftObjectPath& ObjectPath);
 
@@ -40,8 +42,8 @@ namespace UE::Editor
 	 * generated class or class default object.
 	 * @param ObjectPath The object whose asset to reveal. Redirected paths are followed.
 	 * @param OutFailureReason If set, receives why nothing was revealed.
-	 * @return False if there is no editor, if no asset was found at the path, or if the path is in a
-	 * native class or its class default object.
+	 * @return False if there is no editor, if no asset was found at the path, if the path is in a
+	 * native class or its class default object, or if the Content Browser hides the asset.
 	 */
 	UNREALED_API bool RevealObjectInContentBrowser(const FSoftObjectPath& ObjectPath, FString* OutFailureReason = nullptr);
 
@@ -54,8 +56,9 @@ namespace UE::Editor
 	 * opens is shown as ShowObject shows it.
 	 * @param ObjectPath The object whose asset to open. Redirected paths are followed.
 	 * @param OutFailureReason If set, receives why nothing was opened or revealed.
-	 * @return False if there is no editor, if no asset was found at the path, or if the path is in a
-	 * native class or its class default object. Otherwise as ShowObject for an object it opens.
+	 * @return False if there is no editor, if no asset was found at the path, if the path is in a
+	 * native class or its class default object, or if the asset is to be revealed and the Content
+	 * Browser hides it. Otherwise as ShowObject for an object it opens.
 	 */
 	UNREALED_API bool OpenObjectEditor(const FSoftObjectPath& ObjectPath, FString* OutFailureReason = nullptr);
 

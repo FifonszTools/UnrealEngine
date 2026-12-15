@@ -6,6 +6,7 @@
 #include "AssetDefinitionRegistry.h"
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "AssetToolsModule.h"
 #include "Editor.h"
 #include "Engine/Blueprint.h"
 #include "Engine/World.h"
@@ -192,6 +193,31 @@ namespace UE::Editor::Private
 		}
 		return false;
 	}
+
+	/** Whether the Content Browser shows an asset, which it doesn't when its permission lists hide the asset's folder, package or class. */
+	bool IsShownInContentBrowser(const FAssetData& Data)
+	{
+		return FAssetToolsModule::GetModule().Get().IsAssetVisible(Data);
+	}
+
+	/**
+	 * Selects a target's asset in the Content Browser, without loading it.
+	 * @param OutFailureReason If not null, set to the reason when the Content Browser hides the asset.
+	 */
+	bool SyncBrowserToTarget(const FShowTarget& Target, FString* OutFailureReason)
+	{
+		if (!IsShownInContentBrowser(Target.Data))
+		{
+			if (OutFailureReason)
+			{
+				*OutFailureReason = FString::Printf(TEXT("The Content Browser hides %s, so it can't be shown to the user; refer to it by path instead."), *Target.Data.GetObjectPathString());
+			}
+			return false;
+		}
+		// Syncing from FAssetData does not load the asset.
+		GEditor->SyncBrowserToObject(Target.Data);
+		return true;
+	}
 }
 
 namespace UE::Editor
@@ -199,7 +225,7 @@ namespace UE::Editor
 	bool ShowsObjectInContentBrowser(const FSoftObjectPath& ObjectPath)
 	{
 		const TOptional<Private::FShowTarget> Target = Private::FindShowTarget(ObjectPath, /*OutFailureReason=*/nullptr);
-		return Target && Target->bRevealInContentBrowser;
+		return Target && Target->bRevealInContentBrowser && Private::IsShownInContentBrowser(Target->Data);
 	}
 
 	bool RevealObjectInContentBrowser(const FSoftObjectPath& ObjectPath, FString* OutFailureReason)
@@ -217,9 +243,7 @@ namespace UE::Editor
 		{
 			return false;
 		}
-		// Syncing from FAssetData does not load the asset.
-		GEditor->SyncBrowserToObject(Target->Data);
-		return true;
+		return Private::SyncBrowserToTarget(*Target, OutFailureReason);
 	}
 
 	bool ShowObject(const FSoftObjectPath& LinkedPath, FString* OutFailureReason)
@@ -244,9 +268,7 @@ namespace UE::Editor
 		}
 		if (Target->bRevealInContentBrowser)
 		{
-			// Syncing from FAssetData does not load the asset.
-			GEditor->SyncBrowserToObject(Target->Data);
-			return true;
+			return Private::SyncBrowserToTarget(*Target, OutFailureReason);
 		}
 		return Private::OpenTargetEditor(*Target, OutFailureReason);
 	}
@@ -277,9 +299,7 @@ namespace UE::Editor
 				return true;
 			}
 		}
-		// Syncing from FAssetData does not load the asset.
-		GEditor->SyncBrowserToObject(Target->Data);
-		return true;
+		return Private::SyncBrowserToTarget(*Target, OutFailureReason);
 	}
 
 	TOptional<FText> GetObjectEditorName(const FSoftObjectPath& ObjectPath)
