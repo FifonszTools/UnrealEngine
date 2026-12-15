@@ -74,11 +74,19 @@ UE_TRACE_EVENT_BEGIN(PlatformEvent, ContextSwitch, NoSync)
 	UE_TRACE_EVENT_FIELD(uint64, EndTime)
 	UE_TRACE_EVENT_FIELD(uint32, ThreadId) // system thread id
 	UE_TRACE_EVENT_FIELD(uint8, CoreNumber)
+	UE_TRACE_EVENT_FIELD(uint8, Reason) // EContextSwitchReason: why the thread stopped running at EndTime
 UE_TRACE_EVENT_END()
 
 // Represents call stack addresses in Stack Sampling
 UE_TRACE_EVENT_BEGIN(PlatformEvent, StackSample, NoSync)
 	UE_TRACE_EVENT_FIELD(uint64, Time)
+	UE_TRACE_EVENT_FIELD(uint32, ThreadId) // system thread id
+	UE_TRACE_EVENT_FIELD(uint64[], Addresses)
+UE_TRACE_EVENT_END()
+
+// Represents call stack of a thread when it is switched in (where it waited or was preempted); needs Trace.ContextSwitchStacks
+UE_TRACE_EVENT_BEGIN(PlatformEvent, ContextSwitchStack, NoSync)
+	UE_TRACE_EVENT_FIELD(uint64, Time) // the StartTime of the thread's next ContextSwitch event
 	UE_TRACE_EVENT_FIELD(uint32, ThreadId) // system thread id
 	UE_TRACE_EVENT_FIELD(uint64[], Addresses)
 UE_TRACE_EVENT_END()
@@ -106,13 +114,14 @@ void FPlatformEventsTrace::OutputSettings(uint32 SamplingIntervalUsec)
 
 /////////////////////////////////////////////////////////////////////
 
-void FPlatformEventsTrace::OutputContextSwitch(uint64 StartTime, uint64 EndTime, uint32 ThreadId, uint8 CoreNumber)
+void FPlatformEventsTrace::OutputContextSwitch(uint64 StartTime, uint64 EndTime, uint32 ThreadId, uint8 CoreNumber, EContextSwitchReason Reason)
 {
 	UE_TRACE_LOG(PlatformEvent, ContextSwitch, ContextSwitchChannel)
 		<< ContextSwitch.StartTime(StartTime)
 		<< ContextSwitch.EndTime(EndTime)
 		<< ContextSwitch.ThreadId(ThreadId)
-		<< ContextSwitch.CoreNumber(CoreNumber);
+		<< ContextSwitch.CoreNumber(CoreNumber)
+		<< ContextSwitch.Reason(static_cast<uint8>(Reason));
 }
 
 /////////////////////////////////////////////////////////////////////
@@ -123,6 +132,16 @@ void FPlatformEventsTrace::OutputStackSample(uint64 Time, uint32 ThreadId, const
 		<< StackSample.Time(Time)
 		<< StackSample.ThreadId(ThreadId)
 		<< StackSample.Addresses(Addresses, AddressCount);
+}
+
+/////////////////////////////////////////////////////////////////////
+
+void FPlatformEventsTrace::OutputContextSwitchStack(uint64 Time, uint32 ThreadId, const uint64* Addresses, uint32 AddressCount)
+{
+	UE_TRACE_LOG(PlatformEvent, ContextSwitchStack, ContextSwitchChannel)
+		<< ContextSwitchStack.Time(Time)
+		<< ContextSwitchStack.ThreadId(ThreadId)
+		<< ContextSwitchStack.Addresses(Addresses, AddressCount);
 }
 
 /////////////////////////////////////////////////////////////////////

@@ -8,6 +8,7 @@
 #include "HAL/PlatformProcess.h"
 #include "Logging/LogMacros.h"
 #include "Experimental/Containers/SherwoodHashTable.h"
+#include "HAL/IConsoleManager.h"
 #include "Trace/Trace.h"
 
 #if PLATFORM_SUPPORTS_PLATFORM_EVENTS
@@ -51,6 +52,7 @@ public:
 	bool CanEnable(FPlatformEventsTrace::EEventType Event, const TCHAR** OutReason);
 	void Enable(FPlatformEventsTrace::EEventType Event);
 	void Disable(FPlatformEventsTrace::EEventType Event);
+	void OnContextSwitchStacksChanged();
 
 private:
 	virtual uint32 Run() override;
@@ -58,6 +60,7 @@ private:
 
 	bool StartETW();
 	void StopETW();
+	bool UpdateStackTracing();
 
 	static void WINAPI TraceEventCallback(PEVENT_RECORD Event);
 	static uint32 CurrentProcessId;
@@ -77,13 +80,77 @@ private:
 	};
 
 	TRACEHANDLE TraceHandle = INVALID_PROCESSTRACE_HANDLE;
+	TRACEHANDLE SessionHandle = 0;
 	FTrace Trace;
 
 	// timestamp for each core when thread start executing on it
 	uint64 ContexSwitchStart[256];
 
+	// thread that started executing on each core at ContexSwitchStart
+	uint32 ContextSwitchThread[256];
+
 	// thread ids that have their info already sent
 	Experimental::TSherwoodSet<uint32> ThreadNameSet;
+};
+
+// https://docs.microsoft.com/en-us/windows/win32/etw/cswitch
+enum class EKThreadState : uint8
+{
+	Initialized = 0,
+	Ready = 1,
+	Running = 2,
+	Standby = 3,
+	Terminated = 4,
+	Waiting = 5,
+	Transition = 6,
+	DeferredReady = 7,
+};
+
+// https://docs.microsoft.com/en-us/windows/win32/etw/cswitch, and KWAIT_REASON in wdm.h from WrAlertByThreadId on
+enum class EKWaitReason : uint8
+{
+	Executive = 0,
+	FreePage = 1,
+	PageIn = 2,
+	PoolAllocation = 3,
+	DelayExecution = 4,
+	Suspended = 5,
+	UserRequest = 6,
+	WrExecutive = 7,
+	WrFreePage = 8,
+	WrPageIn = 9,
+	WrPoolAllocation = 10,
+	WrDelayExecution = 11,
+	WrSuspended = 12,
+	WrUserRequest = 13,
+	WrEventPair = 14,
+	WrQueue = 15,
+	WrLpcReceive = 16,
+	WrLpcReply = 17,
+	WrVirtualMemory = 18,
+	WrPageOut = 19,
+	WrRendezvous = 20,
+	WrKeyedEvent = 21,
+	WrTerminated = 22,
+	WrProcessInSwap = 23,
+	WrCpuRateControl = 24,
+	WrCalloutStack = 25,
+	WrKernel = 26,
+	WrResource = 27,
+	WrPushLock = 28,
+	WrMutex = 29,
+	WrQuantumEnd = 30,
+	WrDispatchInt = 31,
+	WrPreempted = 32,
+	WrYieldExecution = 33,
+	WrFastMutex = 34,
+	WrGuardedMutex = 35,
+	WrRundown = 36,
+	WrAlertByThreadId = 37,
+	WrDeferredPreempt = 38,
+	WrPhysicalFault = 39,
+	WrIoRing = 40,
+	WrMdlCache = 41,
 };
 
 // https://docs.microsoft.com/en-us/windows/win32/etw/cswitch
@@ -120,11 +187,91 @@ struct FStackWalkEvent
 	uint64 Stack[];
 };
 
+EContextSwitchReason GetContextSwitchReason(const FContextSwitchEvent& Event)
+{
+	switch (static_cast<EKThreadState>(Event.OldThreadState))
+	{
+	case EKThreadState::Ready:
+	case EKThreadState::Running:
+	case EKThreadState::Standby:
+	case EKThreadState::DeferredReady:
+		return EContextSwitchReason::Preemption;
+	case EKThreadState::Transition:
+		return EContextSwitchReason::Memory;
+	case EKThreadState::Waiting:
+		break;
+	default:
+		return EContextSwitchReason::Unknown;
+	}
+
+	switch (static_cast<EKWaitReason>(Event.OldThreadWaitReason))
+	{
+	case EKWaitReason::Executive:
+	case EKWaitReason::WrIoRing:
+		return EContextSwitchReason::IO;
+
+	case EKWaitReason::FreePage:
+	case EKWaitReason::PageIn:
+	case EKWaitReason::PoolAllocation:
+	case EKWaitReason::WrFreePage:
+	case EKWaitReason::WrPageIn:
+	case EKWaitReason::WrPoolAllocation:
+	case EKWaitReason::WrVirtualMemory:
+	case EKWaitReason::WrPageOut:
+	case EKWaitReason::WrPhysicalFault:
+	case EKWaitReason::WrMdlCache:
+		return EContextSwitchReason::Memory;
+
+	case EKWaitReason::DelayExecution:
+	case EKWaitReason::WrDelayExecution:
+		return EContextSwitchReason::Sleep;
+
+	case EKWaitReason::UserRequest:
+	case EKWaitReason::WrUserRequest:
+	case EKWaitReason::WrEventPair:
+	case EKWaitReason::WrRendezvous:
+	case EKWaitReason::WrKeyedEvent:
+	case EKWaitReason::WrResource:
+	case EKWaitReason::WrPushLock:
+	case EKWaitReason::WrMutex:
+	case EKWaitReason::WrFastMutex:
+	case EKWaitReason::WrGuardedMutex:
+	case EKWaitReason::WrAlertByThreadId: // SRW locks, critical sections, WaitOnAddress
+		return EContextSwitchReason::Synchronization;
+
+	case EKWaitReason::WrCpuRateControl:
+	case EKWaitReason::WrQuantumEnd:
+	case EKWaitReason::WrDispatchInt:
+	case EKWaitReason::WrPreempted:
+	case EKWaitReason::WrYieldExecution:
+	case EKWaitReason::WrDeferredPreempt:
+		return EContextSwitchReason::Preemption;
+
+	case EKWaitReason::WrQueue: // IO completion ports and thread pools waiting for work
+		return EContextSwitchReason::Idle;
+
+	default:
+		return EContextSwitchReason::Unknown;
+	}
+}
+
 } // namespace
 
 /////////////////////////////////////////////////////////////////////
 
 static FPlatformEvents* GPlatformEvents;
+
+static TAutoConsoleVariable<bool> CVarTraceContextSwitchStacks(
+	TEXT("Trace.ContextSwitchStacks"),
+	false,
+	TEXT("Trace the call stack of each context switch (where a thread waited or was preempted). Needs the ContextSwitch trace channel."),
+	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable*)
+	{
+		if (GPlatformEvents)
+		{
+			GPlatformEvents->OnContextSwitchStacksChanged();
+		}
+	}));
 
 /////////////////////////////////////////////////////////////////////
 
@@ -158,7 +305,7 @@ void FPlatformEvents::TraceEventCallback(PEVENT_RECORD Event)
 
 			if (ThreadId != 0)
 			{
-				FPlatformEventsTrace::OutputContextSwitch(StartTime, EndTime, ThreadId, CoreNumber);
+				FPlatformEventsTrace::OutputContextSwitch(StartTime, EndTime, ThreadId, CoreNumber, GetContextSwitchReason(*Payload));
 
 				bool bAlreadyAdded = false;
 				GPlatformEvents->ThreadNameSet.Add(ThreadId, &bAlreadyAdded);
@@ -197,6 +344,7 @@ void FPlatformEvents::TraceEventCallback(PEVENT_RECORD Event)
 		}
 
 		GPlatformEvents->ContexSwitchStart[CoreNumber] = EndTime;
+		GPlatformEvents->ContextSwitchThread[CoreNumber] = Payload->NewThreadId;
 	}
 	else if (Opcode == FStackWalkEvent::Type)
 	{
@@ -230,7 +378,17 @@ void FPlatformEvents::TraceEventCallback(PEVENT_RECORD Event)
 		}
 		if (bValid)
 		{
-			FPlatformEventsTrace::OutputStackSample(Payload->TimeStamp, Payload->ThreadId, Payload->Stack, Count);
+			// ETW gives the stack walk of a context switch the time stamp of the switch and the thread switched in.
+			uint8 CoreNumber = Event->BufferContext.ProcessorNumber;
+			if (Payload->TimeStamp == GPlatformEvents->ContexSwitchStart[CoreNumber] &&
+				Payload->ThreadId == GPlatformEvents->ContextSwitchThread[CoreNumber])
+			{
+				FPlatformEventsTrace::OutputContextSwitchStack(Payload->TimeStamp, Payload->ThreadId, Payload->Stack, Count);
+			}
+			else
+			{
+				FPlatformEventsTrace::OutputStackSample(Payload->TimeStamp, Payload->ThreadId, Payload->Stack, Count);
+			}
 		}
 	}
 }
@@ -242,6 +400,7 @@ FPlatformEvents::FPlatformEvents(uint32 SamplingIntervalUsec)
 	, SamplingIntervalUsec(SamplingIntervalUsec)
 {
 	ZeroMemory(ContexSwitchStart, sizeof(ContexSwitchStart));
+	ZeroMemory(ContextSwitchThread, sizeof(ContextSwitchThread));
 	CurrentProcessId = ::GetCurrentProcessId();
 
 	ReadyEvent->Trigger();
@@ -329,7 +488,8 @@ void FPlatformEvents::Enable(FPlatformEventsTrace::EEventType Event)
 		return;
 	}
 
-	if (TraceHandle == INVALID_PROCESSTRACE_HANDLE)
+	const bool bIsRunning = (TraceHandle != INVALID_PROCESSTRACE_HANDLE);
+	if (!bIsRunning)
 	{
 		// in case ETW is not started, start it now
 		ReadyEvent->Reset();
@@ -359,6 +519,11 @@ void FPlatformEvents::Enable(FPlatformEventsTrace::EEventType Event)
 	}
 
 	EnumAddFlags(EnabledEvents, Event);
+
+	if (bIsRunning)
+	{
+		UpdateStackTracing();
+	}
 }
 
 /////////////////////////////////////////////////////////////////////
@@ -410,6 +575,20 @@ void FPlatformEvents::Disable(FPlatformEventsTrace::EEventType Event)
 		{
 			UE_LOGF(LogPlatformEvents, Error, "Unable to update ETW trace: 0x%08x", Status);
 		}
+
+		UpdateStackTracing();
+	}
+}
+
+/////////////////////////////////////////////////////////////////////
+
+void FPlatformEvents::OnContextSwitchStacksChanged()
+{
+	ReadyEvent->Wait(MAX_uint32);
+
+	if (TraceHandle != INVALID_PROCESSTRACE_HANDLE)
+	{
+		UpdateStackTracing();
 	}
 }
 
@@ -458,11 +637,33 @@ void FPlatformEvents::Stop()
 
 /////////////////////////////////////////////////////////////////////
 
-bool FPlatformEvents::StartETW()
+bool FPlatformEvents::UpdateStackTracing()
 {
 	// explicitly define GUIDs to simplify dependency on special defines in windows headers
 	// https://docs.microsoft.com/en-us/windows/win32/etw/nt-kernel-logger-constants
 	static const GUID ETW_PerfInfoGuid = { 0xce1dbfb4, 0x137e, 0x4da6, { 0x87, 0xb0, 0x3f, 0x59, 0xaa, 0x10, 0x2c, 0xbc } };
+	static const GUID ETW_ThreadGuid = { 0x3d6fa8d1, 0xfe05, 0x11d0, { 0x9d, 0xda, 0x00, 0xc0, 0x4f, 0xd7, 0xba, 0x7c } };
+
+	// select for which events ETW should collect stack (StackWalkEvent), this is harmless if stack sampling is not enabled
+	// 0x2e -> PERFINFO_LOG_TYPE_SAMPLED_PROFILE, 0x24 -> CSwitch (only with Trace.ContextSwitchStacks and context switches)
+	CLASSIC_EVENT_ID Events[] = { { ETW_PerfInfoGuid, 0x2e }, { ETW_ThreadGuid, FContextSwitchEvent::Type } };
+	const ULONG NumEvents = (CVarTraceContextSwitchStacks.GetValueOnAnyThread() && EnumHasAnyFlags(EnabledEvents, FPlatformEventsTrace::EEventType::ContextSwitch)) ? 2 : 1;
+
+	ULONG Status = ::TraceSetInformation(SessionHandle, TraceStackTracingInfo, Events, NumEvents * sizeof(CLASSIC_EVENT_ID));
+	if (Status != ERROR_SUCCESS)
+	{
+		UE_LOGF(LogPlatformEvents, Error, "Cannot enable stack tracing for ETW: 0x%08x", Status);
+		return false;
+	}
+	return true;
+}
+
+/////////////////////////////////////////////////////////////////////
+
+bool FPlatformEvents::StartETW()
+{
+	// explicitly define GUIDs to simplify dependency on special defines in windows headers
+	// https://docs.microsoft.com/en-us/windows/win32/etw/nt-kernel-logger-constants
 	static const GUID ETW_SystemTraceControlGuid = { 0x9e814aad, 0x3204, 0x11d2, { 0x9a, 0x82, 0x00, 0x60, 0x08, 0xa8, 0x69, 0x39 } };
 
 	typedef struct
@@ -569,17 +770,10 @@ bool FPlatformEvents::StartETW()
 		}
 	}
 
-	// select for which events ETW should collect stack (StackWalkEvent), this is harmless if stack sampling is not enabled
+	SessionHandle = Session;
+	if (!UpdateStackTracing())
 	{
-		// 0x2e -> PERFINFO_LOG_TYPE_SAMPLED_PROFILE
-		CLASSIC_EVENT_ID Events[] = { { ETW_PerfInfoGuid, 0x2e } };
-
-		ULONG Status = ::TraceSetInformation(Session, TraceStackTracingInfo, Events, sizeof(Events));
-		if (Status != ERROR_SUCCESS)
-		{
-			UE_LOGF(LogPlatformEvents, Error, "Cannot enable stack tracing for ETW: 0x%08x", Status);
-			return false;
-		}
+		return false;
 	}
 
 	// open trace for receiving callbacks
