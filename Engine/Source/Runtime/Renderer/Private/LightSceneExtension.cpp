@@ -99,8 +99,6 @@ const FLightSceneChangeSet& FLightSceneExtension::UpdateSceneLights(FRDGBuilder&
 	ChangeSetAlloc.PostUpdateChangeSet.RemovedLightIds = ChangeSetAlloc.RemovedLightIds;
 
 	SceneExtensionsUpdaters.PreLightsUpdate(GraphBuilder, ChangeSetAlloc.PreUpdateChangeSet);
-	// This can't access the scene light data if done async since it happens before the actual removals.
-	Scene.OnPreLightSceneInfoUpdate.Broadcast(GraphBuilder, ChangeSetAlloc.PreUpdateChangeSet);
 
 	LightSceneData.EndPreUpdate();
 

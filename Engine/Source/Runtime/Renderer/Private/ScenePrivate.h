@@ -895,24 +895,6 @@ public:
 	class FInstanceCullingOcclusionQueryRenderer* InstanceCullingOcclusionQueryRenderer = nullptr;
 
 	/**
-	 * Light scene change delegates, may be used to hook in subsystems that need to respond to light scene changes.
-	 * Note, all the light scene changes are applied _before_ all the primitive scene infos are updated.
-	 */
-	DECLARE_MULTICAST_DELEGATE_TwoParams(FSceneLightSceneInfoUpdateDelegate, FRDGBuilder& , const FLightSceneChangeSet&);
-	/**
-	 * This delegate is invoked during the scene update phase _before_ the scene has had any light changes applied.
-	 * Thus, AddedLightIds is not valid in the change set as the added lights do not have assigned IDs yet.
-	 * IF using this to drive an async task, care must be taken as the (light) scene will be modified directly after.
-	 */
-	FSceneLightSceneInfoUpdateDelegate OnPreLightSceneInfoUpdate;
-	/**
-	 * This delegate is invoked during the scene update phase _after_ all light changes are applied.
-	 * Thus, RemovedLightIds may contain ID's that are no longer valid or are now referencing newly added lights.
-	 * IF using this to drive an async task, the core light scene info may be used, but primitive scene updates will still be ongoing (e.g., light/primitive interactions may change).
-	 */
-	FSceneLightSceneInfoUpdateDelegate OnPostLightSceneInfoUpdate;
-
-	/**
 	 * Retrieves the lights interacting with the passed in primitive and adds them to the out array.
 	 * Render thread version of function.
 	 * @param	PrimitiveSceneProxy		Proxy of Primitive to retrieve interacting lights for

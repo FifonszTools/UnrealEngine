@@ -2680,7 +2680,6 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 		{
 			RendererModuleExtensions->PostSceneLightsUpdate(*this, GraphBuilder);
 		}
-		OnPostLightSceneInfoUpdate.Broadcast(GraphBuilder, LightChangeSet);
 		GPUScene.OnPostLightSceneInfoUpdate(GraphBuilder, LightChangeSet);
 	}
 
