@@ -20,7 +20,8 @@
 #define TRACESERVICES_PAGED_ARRAY_ITERATOR_DEBUG_ENABLED 0
 #endif
 
-namespace TraceServices {
+namespace TraceServices
+{
 
 template<typename ItemType>
 struct TPagedArrayPage
@@ -65,6 +66,18 @@ class TPagedArray;
 
 #if !TRACESERVICES_PAGED_ARRAY_ITERATOR_V2
 
+/**
+ * Iterates the items of a TPagedArray, in both directions.
+ *
+ * An iterator that is not on an item is either at the end (after the last item) or before the first item.
+ * In both cases it is not valid (operator bool), its current item is null and it compares equal to end().
+ * Moving forward from the last item (or page) puts it at the end; moving forward again does nothing.
+ * Moving backward from the first item (or page) puts it before the first item; moving backward again does nothing.
+ * The iterator of an empty array is at the end.
+ *
+ * An iterator is not valid after items are added to the array (PushBack, EmplaceBack, PushBackUninitialized, Insert).
+ * It keeps the last item of its page, so it would not see the items added to that page.
+ */
 template<typename ItemType, typename PageType>
 class TPagedArrayIterator
 {
@@ -105,7 +118,7 @@ public:
 		if (ItemIndex >= Outer->Num()) // end()
 		{
 			ItemIndex = Outer->Num();
-			CurrentPageIndex = ItemIndex / Outer->PageSize;
+			CurrentPageIndex = Outer->PagesArray.Num();
 			CurrentPageFirstItem = nullptr;
 			CurrentPageLastItem = nullptr;
 			CurrentItemIndex = ItemIndex;
@@ -127,11 +140,17 @@ public:
 		}
 	}
 
+	/**
+	 * Moves to the last item of the previous page; from the end, to the last item of the last page.
+	 * @returns The page, or null if there is no such page.
+	 */
 	const PageType* PrevPage()
 	{
 		DebugCheckState();
+		// At the end the page index is the number of pages, so the previous page is the last one.
 		if (CurrentPageIndex == 0)
 		{
+			// On the first page or before the first item (also the end of an empty array).
 			CurrentItem = nullptr;
 			CurrentPageFirstItem = nullptr;
 			CurrentPageLastItem = nullptr;
@@ -147,11 +166,19 @@ public:
 		return GetCurrentPage();
 	}
 
+	/**
+	 * Moves to the first item of the next page; from before the first item, to the first item of the first page.
+	 * @returns The page, or null if there is no such page.
+	 */
 	const PageType* NextPage()
 	{
 		DebugCheckState();
-		if (CurrentPageIndex == Outer->PagesArray.Num() - 1)
+		// An iterator that is not on an item is before the first item (page index 0), so the next page is the first one,
+		// or at the end (the page index is the number of pages).
+		const uint64 NextPageIndex = CurrentItem ? CurrentPageIndex + 1 : CurrentPageIndex;
+		if (NextPageIndex >= static_cast<uint64>(Outer->PagesArray.Num()))
 		{
+			CurrentPageIndex = Outer->PagesArray.Num();
 			CurrentItem = nullptr;
 			CurrentPageFirstItem = nullptr;
 			CurrentPageLastItem = nullptr;
@@ -159,7 +186,7 @@ public:
 			DebugCheckState();
 			return nullptr;
 		}
-		++CurrentPageIndex;
+		CurrentPageIndex = NextPageIndex;
 		OnCurrentPageChanged();
 		CurrentItemIndex = CurrentPageIndex * Outer->PageSize;
 		CurrentItem = CurrentPageFirstItem;
@@ -188,10 +215,15 @@ public:
 		return CurrentItem;
 	}
 
+	/**
+	 * Moves to the previous item; from the end, to the last item.
+	 * @returns The item, or null if there is no such item.
+	 */
 	const ItemType* PrevItem()
 	{
 		if (CurrentItem == CurrentPageFirstItem)
 		{
+			// On the first item of a page, or not on an item.
 			if (!PrevPage())
 			{
 				return nullptr;
@@ -208,10 +240,15 @@ public:
 		return CurrentItem;
 	}
 
+	/**
+	 * Moves to the next item; from before the first item, to the first item.
+	 * @returns The item, or null if there is no such item.
+	 */
 	const ItemType* NextItem()
 	{
 		if (CurrentItem == CurrentPageLastItem)
 		{
+			// On the last item of a page, or not on an item.
 			if (!NextPage())
 			{
 				return nullptr;
@@ -294,6 +331,7 @@ private:
 
 		if (InItemIndex == Outer->Num()) // end()
 		{
+			CurrentPageIndex = Outer->PagesArray.Num();
 			CurrentPageFirstItem = nullptr;
 			CurrentPageLastItem = nullptr;
 			CurrentItem = nullptr;
@@ -329,7 +367,8 @@ private:
 			{
 				check(CurrentItem == nullptr);
 
-				check(CurrentPageIndex <= TotalPageCount);
+				// The end, or before the first item.
+				check(CurrentPageIndex == TotalPageCount || CurrentPageIndex == 0);
 				check(CurrentPageFirstItem == nullptr);
 				check(CurrentPageLastItem == nullptr);
 			}
@@ -370,6 +409,7 @@ private:
 
 private:
 	const TPagedArray<ItemType, PageType>* Outer = nullptr;
+	// The index of the current page. An end iterator has the number of pages here; an iterator before the first item has 0.
 	uint64 CurrentPageIndex = 0;
 	const ItemType* CurrentPageFirstItem = nullptr;
 	const ItemType* CurrentPageLastItem = nullptr;
@@ -383,6 +423,12 @@ private:
 
 #else // TRACESERVICES_PAGED_ARRAY_ITERATOR_V2
 
+/**
+ * A simpler implementation of the iterator, for debug purposes.
+ * It keeps only the index of the current item and looks up the page and the item on each call.
+ * It moves and reports its position like the default implementation.
+ * As with the default implementation, an iterator is not valid after items are added to the array.
+ */
 template<typename ItemType, typename PageType>
 class TPagedArrayIterator
 {
@@ -393,8 +439,8 @@ public:
 
 	TPagedArrayIterator(const TPagedArray<ItemType, PageType>& InOuter, uint64 InItemIndex)
 		: Outer(&InOuter)
-		, CurrentItemIndex(InItemIndex)
 	{
+		SetPositionInternal(InItemIndex);
 	}
 
 	//////////////////////////////////////////////////
@@ -402,49 +448,58 @@ public:
 
 	uint64 GetCurrentPageIndex() const
 	{
-		return CurrentItemIndex / Outer->PageSize;
+		if (IsOnItem())
+		{
+			return CurrentItemIndex / Outer->PageSize;
+		}
+		return bIsBeforeFirst ? 0 : Outer->NumPages();
 	}
 
 	const PageType* GetCurrentPage() const
 	{
-		return Outer->FirstPage + CurrentItemIndex / Outer->PageSize;
+		return Outer->FirstPage + GetCurrentPageIndex();
 	}
 
 	const PageType* SetCurrentPage(uint64 PageIndex)
 	{
-		CurrentItemIndex = PageIndex * Outer->PageSize;
-		return Outer->FirstPage + PageIndex;
+		const uint64 ItemIndex = PageIndex * Outer->PageSize;
+		if (ItemIndex >= Outer->Num()) // end()
+		{
+			SetPositionInternal(Outer->Num());
+			return nullptr;
+		}
+		SetPositionInternal(ItemIndex);
+		return GetCurrentPage();
 	}
 
+	/**
+	 * Moves to the last item of the previous page; from the end, to the last item of the last page.
+	 * @returns The page, or null if there is no such page.
+	 */
 	const PageType* PrevPage()
 	{
-		uint64 PageIndex = CurrentItemIndex / Outer->PageSize;
-		if (PageIndex > 0)
+		const uint64 PageIndex = GetCurrentPageIndex();
+		if (PageIndex == 0)
 		{
-			--PageIndex;
-			CurrentItemIndex = PageIndex * Outer->PageSize;
-			return Outer->FirstPage + PageIndex;
-		}
-		else
-		{
+			// On the first page or before the first item (also the end of an empty array).
 			CurrentItemIndex = Outer->Num();
+			bIsBeforeFirst = true;
 			return nullptr;
 		}
+		const PageType* Page = Outer->FirstPage + (PageIndex - 1);
+		SetPositionInternal((PageIndex - 1) * Outer->PageSize + Page->Count - 1);
+		return Page;
 	}
 
+	/**
+	 * Moves to the first item of the next page; from before the first item, to the first item of the first page.
+	 * @returns The page, or null if there is no such page.
+	 */
 	const PageType* NextPage()
 	{
-		uint64 PageIndex = CurrentItemIndex / Outer->PageSize + 1;
-		if (PageIndex < Outer->NumPages())
-		{
-			CurrentItemIndex = PageIndex * Outer->PageSize;
-			return Outer->FirstPage + PageIndex;
-		}
-		else
-		{
-			CurrentItemIndex = Outer->Num();
-			return nullptr;
-		}
+		// An iterator that is not on an item has the page index 0 before the first item and the number of pages at the end.
+		const uint64 PageIndex = GetCurrentPageIndex();
+		return SetCurrentPage(IsOnItem() ? PageIndex + 1 : PageIndex);
 	}
 
 	//////////////////////////////////////////////////
@@ -457,40 +512,47 @@ public:
 
 	const ItemType* GetCurrentItem() const
 	{
-		return &(*Outer)[CurrentItemIndex];
+		return IsOnItem() ? &(*Outer)[CurrentItemIndex] : nullptr;
 	}
 
-	const ItemType* SetPosition(uint64 Index)
+	const ItemType* SetPosition(uint64 InItemIndex)
 	{
-		CurrentItemIndex = Index;
+		SetPositionInternal(InItemIndex);
 		return GetCurrentItem();
 	}
 
+	/**
+	 * Moves to the previous item; from the end, to the last item.
+	 * @returns The item, or null if there is no such item.
+	 */
 	const ItemType* PrevItem()
 	{
-		if (CurrentItemIndex > 0)
+		if (bIsBeforeFirst || CurrentItemIndex == 0)
 		{
-			--CurrentItemIndex;
-			return GetCurrentItem();
-		}
-		else
-		{
+			// On the first item or before it (also the end of an empty array).
+			CurrentItemIndex = Outer->Num();
+			bIsBeforeFirst = true;
 			return nullptr;
 		}
+		--CurrentItemIndex;
+		return GetCurrentItem();
 	}
 
+	/**
+	 * Moves to the next item; from before the first item, to the first item.
+	 * @returns The item, or null if there is no such item.
+	 */
 	const ItemType* NextItem()
 	{
-		if (CurrentItemIndex + 1 < Outer->Num())
+		if (bIsBeforeFirst)
+		{
+			SetPositionInternal(0);
+		}
+		else if (IsOnItem())
 		{
 			++CurrentItemIndex;
-			return GetCurrentItem();
 		}
-		else
-		{
-			CurrentItemIndex = Outer->Num();
-			return nullptr;
-		}
+		return GetCurrentItem();
 	}
 
 	//////////////////////////////////////////////////
@@ -503,41 +565,54 @@ public:
 
 	const ItemType* operator->() const
 	{
-		return &(*Outer)[CurrentItemIndex];
+		return GetCurrentItem();
 	}
 
 	explicit operator bool() const
 	{
-		return CurrentItemIndex < Outer->Num();
+		return IsOnItem();
 	}
 
 	TPagedArrayIterator& operator++()
 	{
-		++CurrentItemIndex;
+		NextItem();
 		return *this;
 	}
 
 	TPagedArrayIterator operator++(int)
 	{
 		TPagedArrayIterator Tmp(*this);
-		++CurrentItemIndex;
+		NextItem();
 		return Tmp;
 	}
 
 	TPagedArrayIterator& operator--()
 	{
-		--CurrentItemIndex;
+		PrevItem();
 		return *this;
 	}
 
 	TPagedArrayIterator operator--(int)
 	{
 		TPagedArrayIterator Tmp(*this);
-		--CurrentItemIndex;
+		PrevItem();
 		return Tmp;
 	}
 
 private:
+	bool IsOnItem() const
+	{
+		// A default constructed iterator has no array and is not on an item.
+		return Outer && !bIsBeforeFirst && CurrentItemIndex < Outer->Num();
+	}
+
+	void SetPositionInternal(uint64 InItemIndex)
+	{
+		check(InItemIndex <= Outer->Num());
+		CurrentItemIndex = InItemIndex;
+		bIsBeforeFirst = false;
+	}
+
 	FORCEINLINE friend bool operator!=(const TPagedArrayIterator& Lhs, const TPagedArrayIterator& Rhs)
 	{
 		checkSlow(Lhs.Outer == Rhs.Outer); // Needs to be iterators of the same array
@@ -545,7 +620,10 @@ private:
 	}
 
 	const TPagedArray<ItemType, PageType>* Outer = nullptr;
+	// The index of the current item. An iterator that is not on an item has the number of items here.
 	uint64 CurrentItemIndex = 0;
+	// True when the iterator moved back from the first item and is now before it.
+	bool bIsBeforeFirst = false;
 };
 
 #endif // TRACESERVICES_PAGED_ARRAY_ITERATOR_V2
@@ -562,6 +640,7 @@ public:
 		: Allocator(InAllocator)
 		, PageSize(InPageSize)
 	{
+		check(InPageSize > 0);
 	}
 
 	// A copy would share the pages of its source and destroy the items a second time.
@@ -612,7 +691,11 @@ public:
 		return PagesArray.Num();
 	}
 
-	ItemType& PushBack()
+	/**
+	 * Adds the memory of one more item at the end and returns it. The item is not constructed.
+	 * The caller must construct an item in that memory before anything else uses the array.
+	 */
+	ItemType* PushBackUninitialized()
 	{
 		if (!LastPage || LastPage->Count == PageSize)
 		{
@@ -621,47 +704,47 @@ public:
 			LastPage->Items = reinterpret_cast<ItemType*>(Allocator.Allocate(PageSize * sizeof(ItemType)));
 		}
 		++TotalItemCount;
-		ItemType* ItemPtr = LastPage->Items + LastPage->Count;
-		new (ItemPtr) ItemType();
-		++LastPage->Count;
-		return *ItemPtr;
+		return LastPage->Items + LastPage->Count++;
+	}
+
+	ItemType& PushBack()
+	{
+		return *new (PushBackUninitialized()) ItemType();
 	}
 
 	template <typename... ArgsType>
 	ItemType& EmplaceBack(ArgsType&&... Args)
 	{
-		if (!LastPage || LastPage->Count == PageSize)
-		{
-			LastPage = &PagesArray.AddDefaulted_GetRef();
-			FirstPage = PagesArray.GetData();
-			LastPage->Items = reinterpret_cast<ItemType*>(Allocator.Allocate(PageSize * sizeof(ItemType)));
-		}
-		++TotalItemCount;
-		ItemType* ItemPtr = LastPage->Items + LastPage->Count;
-		new (ItemPtr) ItemType(Forward<ArgsType>(Args)...);
-		++LastPage->Count;
-		return *ItemPtr;
+		return *new (PushBackUninitialized()) ItemType(Forward<ArgsType>(Args)...);
 	}
 
+	/**
+	 * Inserts a default constructed item at the given index. The items from that index on move one position up.
+	 * An index past the last item adds the item at the end.
+	 * The items are moved as raw memory, as TArray does.
+	 */
 	ItemType& Insert(uint64 Index)
 	{
 		if (Index >= TotalItemCount)
 		{
 			return PushBack();
 		}
-		PushBack();
+		// Make room at the end. The last item is moved into it.
+		PushBackUninitialized();
 		uint64 PageIndex = Index / PageSize;
 		uint64 PageItemIndex = Index % PageSize;
+		// The casts to void* say that moving the items as raw memory is intended, also for an item type that is not trivially copyable.
 		for (uint64 CurrentPageIndex = PagesArray.Num() - 1; CurrentPageIndex > PageIndex; --CurrentPageIndex)
 		{
 			PageType* CurrentPage = FirstPage + CurrentPageIndex;
-			memmove(CurrentPage->Items + 1, CurrentPage->Items, sizeof(ItemType) * (CurrentPage->Count - 1));
+			memmove(static_cast<void*>(CurrentPage->Items + 1), CurrentPage->Items, sizeof(ItemType) * (CurrentPage->Count - 1));
 			PageType* PrevPage = CurrentPage - 1;
-			memcpy(CurrentPage->Items, PrevPage->Items + PrevPage->Count - 1, sizeof(ItemType));
+			memcpy(static_cast<void*>(CurrentPage->Items), PrevPage->Items + PrevPage->Count - 1, sizeof(ItemType));
 		}
 		PageType* Page = FirstPage + PageIndex;
-		memmove(Page->Items + PageItemIndex + 1, Page->Items + PageItemIndex, sizeof(ItemType) * (Page->Count - PageItemIndex - 1));
-		return Page->Items[PageItemIndex];
+		memmove(static_cast<void*>(Page->Items + PageItemIndex + 1), Page->Items + PageItemIndex, sizeof(ItemType) * (Page->Count - PageItemIndex - 1));
+		// The item that was at this index is now one position up. Its old place gets a new item.
+		return *new (Page->Items + PageItemIndex) ItemType();
 	}
 
 	PageType* GetLastPage()
@@ -676,22 +759,26 @@ public:
 
 	PageType* GetPage(uint64 PageIndex)
 	{
+		checkSlow(PageIndex < NumPages());
 		return FirstPage + PageIndex;
 	}
 
 	const PageType* GetPage(uint64 PageIndex) const
 	{
+		checkSlow(PageIndex < NumPages());
 		return FirstPage + PageIndex;
 	}
 
 	PageType* GetItemPage(uint64 ItemIndex)
 	{
+		checkSlow(ItemIndex < TotalItemCount);
 		uint64 PageIndex = ItemIndex / PageSize;
 		return FirstPage + PageIndex;
 	}
 
 	const PageType* GetItemPage(uint64 ItemIndex) const
 	{
+		checkSlow(ItemIndex < TotalItemCount);
 		uint64 PageIndex = ItemIndex / PageSize;
 		return FirstPage + PageIndex;
 	}
@@ -718,6 +805,7 @@ public:
 
 	ItemType& operator[](uint64 Index)
 	{
+		checkSlow(Index < TotalItemCount);
 		uint64 PageIndex = Index / PageSize;
 		uint64 IndexInPage = Index % PageSize;
 		PageType* Page = FirstPage + PageIndex;
@@ -732,24 +820,28 @@ public:
 
 	ItemType& First()
 	{
+		checkSlow(TotalItemCount > 0);
 		ItemType* Item = FirstPage->Items;
 		return *Item;
 	}
 
 	const ItemType& First() const
 	{
+		checkSlow(TotalItemCount > 0);
 		const ItemType* Item = FirstPage->Items;
 		return *Item;
 	}
 
 	ItemType& Last()
 	{
+		checkSlow(TotalItemCount > 0);
 		ItemType* Item = LastPage->Items + LastPage->Count - 1;
 		return *Item;
 	}
 
 	const ItemType& Last() const
 	{
+		checkSlow(TotalItemCount > 0);
 		const ItemType* Item = LastPage->Items + LastPage->Count - 1;
 		return *Item;
 	}
@@ -852,7 +944,7 @@ FInt32Interval GetElementRangeOverlappingGivenRange(const TPagedArray<ItemType, 
 	EndPageIndex += StartPageIndex;
 
 	// past the end means we still have to search the last page, so no early out here
-	check(EndPageIndex > 0)
+	check(EndPageIndex > 0);
 	// find the page before the first page that outside the range (thus -1)
 	EndPageIndex -= 1;
 
@@ -889,7 +981,7 @@ namespace PagedArrayAlgoImpl
  *
  * @returns The position of the first element with projected value >= Value; may be == Num.
  */
-template<typename SizeType, typename ItemType, typename PageType, typename ValueType, typename ProjectionType, typename SortPredicateType = TLess<>()>
+template<typename SizeType, typename ItemType, typename PageType, typename ValueType, typename ProjectionType, typename SortPredicateType = TLess<>>
 FORCEINLINE SizeType LowerBoundInternal(const TPagedArray<ItemType, PageType>& PagedArray, const ValueType& Value, ProjectionType Projection, SortPredicateType SortPredicate)
 {
 	TArrayView<const PageType, int32> Pages = MakeArrayView(PagedArray.GetPages(), (int32)PagedArray.NumPages());
@@ -930,7 +1022,7 @@ FORCEINLINE SizeType LowerBoundInternal(const TPagedArray<ItemType, PageType>& P
  *
  * @returns The position of the first element with projected value > Value; may be == Num.
  */
-template<typename SizeType, typename ItemType, typename PageType, typename ValueType, typename ProjectionType, typename SortPredicateType = TLess<>()>
+template<typename SizeType, typename ItemType, typename PageType, typename ValueType, typename ProjectionType, typename SortPredicateType = TLess<>>
 FORCEINLINE SizeType UpperBoundInternal(const TPagedArray<ItemType, PageType>& PagedArray, const ValueType& Value, ProjectionType Projection, SortPredicateType SortPredicate)
 {
 	TArrayView<const PageType, int32> Pages = MakeArrayView(PagedArray.GetPages(), (int32)PagedArray.NumPages());
@@ -971,7 +1063,7 @@ FORCEINLINE SizeType UpperBoundInternal(const TPagedArray<ItemType, PageType>& P
  *
  * @returns The position of the first element with projected value closest to Value; == 0 if Num == 0, otherwise is a value in range [0 .. Num-1].
  */
-template<typename SizeType, typename ItemType, typename PageType, UE::CArithmetic ValueType, typename ProjectionType, typename SortPredicateType = TLess<>()>
+template<typename SizeType, typename ItemType, typename PageType, UE::CArithmetic ValueType, typename ProjectionType, typename SortPredicateType = TLess<>>
 FORCEINLINE SizeType BinarySearchClosestInternal(const TPagedArray<ItemType, PageType>& PagedArray, ValueType Value, ProjectionType Projection, SortPredicateType SortPredicate)
 {
 	if (PagedArray.Num() <= 1)
