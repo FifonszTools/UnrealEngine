@@ -10,6 +10,7 @@
 #include "HAL/PlatformTime.h"
 #include "Math/Vector.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopedCVar.h"
 #include "Misc/Optional.h"
 #include "UObject/NameTypes.h"
 
@@ -738,6 +739,75 @@ bool FAsyncInputConsumerDrainStampConcurrentReadTest::RunTest(const FString& /*P
 	TestEqual(TEXT("Stamps that mix the fields of two drains"), Result.MixedStampCount, uint64(0));
 	TestEqual(TEXT("Stamps older than one the reader already saw"), Result.BackwardStampCount, uint64(0));
 	TestEqual(TEXT("The last stamp is the last drain"), Consumer.GetLastDrainStamp().DrainSequence, DrainCount);
+	return true;
+}
+
+// With OS timestamps, the press that wakes a controller happened before its connect was reported, so it carries an
+// earlier time than the connect's notify stamp. It must still resolve to the user the connect maps the device to.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAsyncInputConsumerConnectBarrierTest,
+	"System.Runtime.ApplicationCore.AsyncInputConsumer.OSTimestamps.InputAfterConnectResolvesToConnectedUser",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProgramContext | EAutomationTestFlags::EngineFilter)
+
+bool FAsyncInputConsumerConnectBarrierTest::RunTest(const FString& /*Parameters*/)
+{
+	FScopedCVar<bool> EnableOSTimestamps(TEXT("Input.UseOSEventTimestamps"), true);
+
+	FRecordingConsumer Consumer(/*bInCoalesceAnalog*/ false);
+	const FInputDeviceId Device = MakeDevice(1);
+	const FPlatformUserId UserA = FPlatformUserId::CreateFromInternalId(0);
+	const FName Axis(TEXT("Gamepad_LeftTriggerAxis"));
+
+	Consumer.ProcessQueuedEvents();
+	Consumer.NotifyDeviceMappingChanged(Device, PLATFORMUSERID_NONE, UserA, EInputDeviceConnectionState::Disconnected);
+	Consumer.ProcessQueuedEvents();
+
+	const uint64 PressTime = FPlatformTime::Cycles64() - 1000;
+	Consumer.NotifyDeviceMappingChanged(Device, UserA, PLATFORMUSERID_NONE, EInputDeviceConnectionState::Connected);
+	EnqueueAnalog(Consumer, Axis, Device, 1.0f, PressTime);
+	Consumer.ProcessQueuedEvents();
+
+	if (TestEqual(TEXT("The press dispatches"), Consumer.Analogs.Num(), 1))
+	{
+		TestTrue(TEXT("The press resolves to the connected user despite its earlier timestamp"), Consumer.Analogs[0].ResolvedUser == UserA);
+	}
+	return true;
+}
+
+// Release-before-remap on disconnect still holds with OS timestamps, and input around the remap is still time-sorted.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAsyncInputConsumerDisconnectBarrierTest,
+	"System.Runtime.ApplicationCore.AsyncInputConsumer.OSTimestamps.ReleaseBeforeDisconnectKeepsUser",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProgramContext | EAutomationTestFlags::EngineFilter)
+
+bool FAsyncInputConsumerDisconnectBarrierTest::RunTest(const FString& /*Parameters*/)
+{
+	FScopedCVar<bool> EnableOSTimestamps(TEXT("Input.UseOSEventTimestamps"), true);
+
+	FRecordingConsumer Consumer(/*bInCoalesceAnalog*/ false);
+	const FInputDeviceId Device = MakeDevice(1);
+	const FPlatformUserId UserA = FPlatformUserId::CreateFromInternalId(0);
+	const FName Axis(TEXT("Gamepad_LeftTriggerAxis"));
+
+	Consumer.ProcessQueuedEvents();
+	Consumer.NotifyDeviceMappingChanged(Device, UserA, PLATFORMUSERID_NONE, EInputDeviceConnectionState::Connected);
+	Consumer.ProcessQueuedEvents();
+
+	const uint64 Now = FPlatformTime::Cycles64();
+	EnqueueKeyDown(Consumer, /*KeyCode*/ 2, Now - 1000);
+	EnqueueKeyDown(Consumer, /*KeyCode*/ 1, Now - 2000);
+	EnqueueAnalog(Consumer, Axis, Device, 0.0f, Now - 1500);
+	Consumer.NotifyDeviceMappingChanged(Device, PLATFORMUSERID_NONE, UserA, EInputDeviceConnectionState::Disconnected);
+	Consumer.ProcessQueuedEvents();
+
+	if (TestEqual(TEXT("The final zero dispatches"), Consumer.Analogs.Num(), 1))
+	{
+		TestTrue(TEXT("The final zero resolves to the user it was produced for"), Consumer.Analogs[0].ResolvedUser == UserA);
+	}
+	FString Order;
+	for (TCHAR Kind : Consumer.Order)
+	{
+		Order.AppendChar(Kind);
+	}
+	TestEqual(TEXT("Events before the remap are still sorted by time"), Order, FString(TEXT("KAK")));
 	return true;
 }
 

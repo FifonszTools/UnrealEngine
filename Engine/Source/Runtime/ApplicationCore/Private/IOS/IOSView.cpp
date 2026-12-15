@@ -554,7 +554,7 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 }
 
 
--(void)HandleTouchAtLoc:(CGPoint)Loc PrevLoc:(CGPoint)PrevLoc TouchIndex:(int)TouchIndex Force:(float)Force Type:(TouchType)Type TouchesArray:(TArray<TouchInput>&)TouchesArray
+-(void)HandleTouchAtLoc:(CGPoint)Loc PrevLoc:(CGPoint)PrevLoc TouchIndex:(int)TouchIndex Force:(float)Force Type:(TouchType)Type EventCycles:(uint64)EventCycles TouchesArray:(TArray<TouchInput>&)TouchesArray
 {
 	// init some things on begin
 	if (Type == TouchBegan)
@@ -572,6 +572,7 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 	TouchMessage.Position = FVector2D(FMath::Min<double>(_ViewSize.width - 1, Loc.x), FMath::Min<double>(_ViewSize.height - 1, Loc.y));
 	TouchMessage.LastPosition = FVector2D(FMath::Min<double>(_ViewSize.width - 1, PrevLoc.x), FMath::Min<double>(_ViewSize.height - 1, PrevLoc.y));
 	TouchMessage.Force = Type != TouchEnded ? Force : 0.0f;
+	TouchMessage.EventCycles = EventCycles;
 	
 	// skip moves that didn't actually move - this will help input handling to skip over the first
 	// move since it is likely a big pop from the TouchBegan location (iOS filters out small movements
@@ -656,7 +657,8 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 			Force = 1.0;
 		}
 
-		[self  HandleTouchAtLoc:Loc PrevLoc:PrevLoc TouchIndex:TouchIndex Force:(float)Force Type:Type TouchesArray:TouchesArray];
+		const uint64 EventCycles = FPlatformTime::SystemUptimeToCycles64(Touch.timestamp);
+		[self  HandleTouchAtLoc:Loc PrevLoc:PrevLoc TouchIndex:TouchIndex Force:(float)Force Type:Type EventCycles:EventCycles TouchesArray:TouchesArray];
 	}
 
 	FIOSInputInterface::QueueTouchInput(TouchesArray);

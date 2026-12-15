@@ -4,6 +4,7 @@
 #include "GenericPlatform/GameThreadInputEventConsumer.h"
 
 #include "GenericPlatform/GenericApplicationMessageHandler.h"
+#include "GenericPlatform/InputEventTimestamp.h"
 #include "Logging/LogMacros.h"
 #include "Misc/TVariant.h"
 
@@ -31,6 +32,9 @@ void FGameThreadInputEventConsumer::HandleInputEvent(const FGenericPlatformInput
 	check(IsInGameThread());
 
 	FGenericApplicationMessageHandler& Handler = InnerHandler.Get();
+
+	// The events Slate builds from this replay carry the producer's timestamp, not the drain time.
+	FInputEventTimestampScope TimestampScope(InEvent.EventTimestamp);
 
 	::Visit([this, &Handler](const auto& Payload)
 	{

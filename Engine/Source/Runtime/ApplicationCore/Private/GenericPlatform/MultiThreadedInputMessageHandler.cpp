@@ -5,6 +5,7 @@
 
 #include "GenericPlatform/GenericPlatformInputPump.h"
 #include "GenericPlatform/GenericPlatformInputEvent.h"
+#include "GenericPlatform/InputEventTimestamp.h"
 #include "HAL/PlatformTime.h"
 #include "Math/Vector.h"
 #include "Math/Vector2D.h"
@@ -19,7 +20,7 @@ namespace UE::MultiThreadedInputMessageHandler::Private
 	FORCEINLINE void PropagateEventToConsumers(ArgTs&&... Args)
 	{
 		FGenericPlatformInputEvent Event;
-		Event.EventTimestamp = FPlatformTime::Cycles64();
+		Event.EventTimestamp = FInputEventTimestampScope::GetTimestampForNewEvent();
 		Event.Channel        = FGenericPlatformInputPump::GetCurrentChannel();
 		Event.Payload.template Emplace<PayloadT>(PayloadT{ Forward<ArgTs>(Args)... });
 		FGenericPlatformInputPump::Get().EnqueueToAllConsumers(Event);

@@ -39,6 +39,15 @@ struct FApplePlatformTime : public FGenericPlatformTime
 
 	static CORE_API uint64 Cycles64();
 
+	/**
+	 * Converts seconds since boot on the mach_absolute_time clock, such as UITouch.timestamp, UIPress.timestamp and
+	 * NSEvent.timestamp, to the Cycles64() clock.
+	 */
+	static inline uint64 SystemUptimeToCycles64(double UptimeSeconds)
+	{
+		return UptimeSeconds > 0.0 ? (uint64)(UptimeSeconds / GetSecondsPerCycle64()) : 0;
+	}
+
 	static CORE_API FCPUTime GetCPUTime();
 
 	static inline double GetSecondsTimeOffset()

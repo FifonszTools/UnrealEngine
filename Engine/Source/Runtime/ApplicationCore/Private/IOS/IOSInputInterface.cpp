@@ -5,6 +5,7 @@
 #include "IOS/IOSAppDelegate.h"
 #include "IOS/IOSApplication.h"
 #include "GenericPlatform/GenericPlatformInputDeviceMapper.h"
+#include "GenericPlatform/InputEventTimestamp.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ScopeLock.h"
@@ -200,6 +201,7 @@ void FIOSInputInterface::ProcessTouchesAndKeys(uint32 ControllerId, const TArray
     for(int i = 0; i < InTouchInputStack.Num(); ++i)
     {
         const TouchInput& Touch = InTouchInputStack[i];
+        FInputEventTimestampScope TimestampScope(Touch.EventCycles);
         
 		///The FInputDeviceScope::HardwareDeviceIdentifier has to be one of values in UInputPlatformSettings::HardwareDevices.
 		// This is a temp solution with a hardcoded string which can be mapped to FHardwareDeviceIdentifier::DefaultMobileTouch.

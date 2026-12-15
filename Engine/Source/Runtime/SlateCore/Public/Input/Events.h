@@ -126,7 +126,7 @@ public:
 		, UserIndex(0)
 		, InputDeviceId(INPUTDEVICEID_NONE)
 		, EventPath(nullptr)
-		, EventTimestamp(FPlatformTime::Cycles64())	/* Initialize the timestamp of the input event to the current CPU cycle */
+		, EventTimestamp(GetTimestampForNewEvent())
 	{ }
 
 	/**
@@ -141,7 +141,7 @@ public:
 		, UserIndex(InUserIndex)
 		, InputDeviceId(FInputDeviceId::CreateFromInternalId(InUserIndex))
 		, EventPath(nullptr)
-		, EventTimestamp(FPlatformTime::Cycles64())	/* Initialize the timestamp of the input event to the current CPU cycle */
+		, EventTimestamp(GetTimestampForNewEvent())
 	{ }
 
 	FInputEvent(const FModifierKeysState& InModifierKeys, const FInputDeviceId InDeviceId, const bool bInIsRepeat)
@@ -149,7 +149,7 @@ public:
 		, bIsRepeat(bInIsRepeat)
 		, InputDeviceId(InDeviceId)
 		, EventPath(nullptr)
-		, EventTimestamp(FPlatformTime::Cycles64())	/* Initialize the timestamp of the input event to the current CPU cycle */
+		, EventTimestamp(GetTimestampForNewEvent())
 	{
 		// Set the User Index to the PlatformUser ID by default for backwards compatibility
 		UserIndex = GetPlatformUserId().GetInternalId();
@@ -168,7 +168,7 @@ public:
 		, InputDeviceId(InDeviceId)
 		, PlatformUserId(InPlatformUserId)
 		, EventPath(nullptr)
-		, EventTimestamp(FPlatformTime::Cycles64())	/* Initialize the timestamp of event input event to the current CPU cycle */
+		, EventTimestamp(GetTimestampForNewEvent())
 	{
 		// Set the User Index to the PlatformUser ID by default for backwards compatibility
 		UserIndex = GetPlatformUserId().GetInternalId();
@@ -330,7 +330,7 @@ public:
 	UE_API FPlatformUserId GetPlatformUserId() const;
 
 	/**
-	 * @return The CPU cycle timestamp of when this input event was created.  
+	 * @return The FPlatformTime::Cycles64() time the input happened; see EventTimestamp.
 	 */
 	uint64 GetEventTimestamp() const
 	{
@@ -338,7 +338,7 @@ public:
 	}
 
 	/**
-	 * @return The amount of time in milliseconds which have passes since this input event was constructed
+	 * @return The amount of time in milliseconds which have passed since the input happened
 	 */
 	double GetMillisecondsSinceEvent() const
 	{
@@ -390,10 +390,12 @@ protected:
 	// Events are sent along paths. See (GetEventPath).
 	const FWidgetPath* EventPath;
 
-	// The timestamp of when this input event was recorded. This is the
-	// cycle at which this event was recorded, populated by FPlatformTime::Cycles64()
-	// at the time of construction.
+	// When the input happened, on the FPlatformTime::Cycles64() clock: the OS event time when the platform provided
+	// one (see FInputEventTimestampScope), otherwise the time of construction.
 	uint64 EventTimestamp;
+
+private:
+	static SLATECORE_API uint64 GetTimestampForNewEvent();
 };
 
 template<>

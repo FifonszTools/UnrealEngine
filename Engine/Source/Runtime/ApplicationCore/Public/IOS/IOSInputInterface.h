@@ -73,6 +73,8 @@ struct TouchInput
 	FVector2D LastPosition;
 	FVector2D Position;
 	float Force;
+	/** When the OS recorded the touch, on the FPlatformTime::Cycles64() clock; 0 if unknown. */
+	uint64 EventCycles = 0;
 };
 
 struct GestureInput

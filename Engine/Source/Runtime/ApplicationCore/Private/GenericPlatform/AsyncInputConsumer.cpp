@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "GenericPlatform/AsyncInputConsumer.h"
+#include "GenericPlatform/InputEventTimestamp.h"
 
 #include "Containers/Map.h"
 #include "HAL/PlatformTLS.h"
@@ -167,10 +168,30 @@ void FAsyncInputConsumer::ProcessQueuedEvents()
 	}
 	// Taken after the snapshot, so everything this drain delivers was enqueued before it.
 	const uint64 DrainCycles = FPlatformTime::Cycles64();
-	Events.StableSort([](const FGenericPlatformInputEvent& A, const FGenericPlatformInputEvent& B)
+	auto ByTimestamp = [](const FGenericPlatformInputEvent& A, const FGenericPlatformInputEvent& B)
 	{
 		return A.EventTimestamp < B.EventTimestamp;
-	});
+	};
+	if (!FInputEventTimestampScope::IsEnabled())
+	{
+		Events.StableSort(ByTimestamp);
+	}
+	else
+	{
+		// A mapping change must take effect where its producer enqueued it: after a disconnecting device's final
+		// releases, before a connecting device's first input. Its notify-time stamp only guarantees that while input is
+		// stamped at capture too; an OS time can predate the connect it follows (e.g. the press that woke the device),
+		// so sort only between mapping changes. The producer enqueues both on its own thread, so FIFO holds across them.
+		int32 SegmentStart = 0;
+		for (int32 Index = 0; Index <= Events.Num(); ++Index)
+		{
+			if (Index == Events.Num() || Events[Index].Payload.IsType<FInputEventDeviceMappingChange>())
+			{
+				MakeArrayView(Events).Slice(SegmentStart, Index - SegmentStart).StableSort(ByTimestamp);
+				SegmentStart = Index + 1;
+			}
+		}
+	}
 
 	// Newest device input event. Markers do not count (see IsInBandMarker).
 	uint64 NewestEventCycles = 0;

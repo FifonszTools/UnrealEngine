@@ -8,6 +8,7 @@
 #include "CoreGlobals.h"
 #include "GenericPlatform/GenericPlatformInputDeviceMapper.h"
 #include "GenericPlatform/InputDeviceRegistry.h"
+#include "GenericPlatform/InputEventTimestamp.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/ScopeExit.h"
@@ -621,7 +622,7 @@ void FAndroidMessageInputDevice::ResolveTouchEvents(TArray<FResolvedTouch>& OutT
 		IPlatformInputDeviceMapper& DeviceMapper = IPlatformInputDeviceMapper::Get();
 		FPlatformUserId PlatformUserId = DeviceMapper.GetUserForInputDevice(TouchInputDeviceId);
 
-		OutTouches.Add({ MoveTemp(TouchWindow), Touch.Position, Touch.Handle, PlatformUserId, TouchInputDeviceId, Touch.Type });
+		OutTouches.Add({ MoveTemp(TouchWindow), Touch.Position, Touch.Handle, PlatformUserId, TouchInputDeviceId, Touch.Type, Touch.EventCycles });
 	}
 
 	FAndroidInputInterface::TouchInputStack.Empty(0);
@@ -631,6 +632,8 @@ void FAndroidMessageInputDevice::DispatchTouchEvents(TConstArrayView<FResolvedTo
 {
 	for (const FResolvedTouch& Touch : Touches)
 	{
+		FInputEventTimestampScope TimestampScope(Touch.EventCycles);
+
 		// The Started event carries the window, and Slate uses it for the touch-down hit-test. There is no
 		// ambient touched-window state to update.
 		switch (Touch.Type)
@@ -890,6 +893,8 @@ void FAndroidMessageInputDevice::DispatchKeyEvents(TConstArrayView<FDeferredAndr
 {
 	for (const FDeferredAndroidMessage& DeferredMessage : KeyMessages)
 	{
+		FInputEventTimestampScope TimestampScope(DeferredMessage.EventCycles);
+
 		const TCHAR Char = DeferredMessage.KeyEventData.modifier & AMETA_SHIFT_ON ? CharMapShift[DeferredMessage.KeyEventData.keyId] : CharMap[DeferredMessage.KeyEventData.keyId];
 		const bool bModKey = DeferredMessage.KeyEventData.modifier & (AMETA_CTRL_ON | AMETA_ALT_ON | AMETA_META_ON);  // Windows / Command key
 

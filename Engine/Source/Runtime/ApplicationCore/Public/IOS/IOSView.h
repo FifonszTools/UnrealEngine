@@ -124,7 +124,7 @@ APPLICATIONCORE_API
 -(TWeakPtr<FAppleKeyboardController>) GetKeyboardController;
 
 // callable from outside to fake locations
--(void)HandleTouchAtLoc:(CGPoint)Loc PrevLoc:(CGPoint)PrevLoc TouchIndex:(int)TouchIndex Force:(float)Force Type:(TouchType)Type TouchesArray:(TArray<TouchInput>&)TouchesArray;
+-(void)HandleTouchAtLoc:(CGPoint)Loc PrevLoc:(CGPoint)PrevLoc TouchIndex:(int)TouchIndex Force:(float)Force Type:(TouchType)Type EventCycles:(uint64)EventCycles TouchesArray:(TArray<TouchInput>&)TouchesArray;
 #endif
 
 #if BUILD_EMBEDDED_APP

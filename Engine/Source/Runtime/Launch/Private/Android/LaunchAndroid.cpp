@@ -1159,6 +1159,7 @@ struct FAndroidInputEventCopy
 	int32 Type;
 	int32 Source;
 	int32 DeviceId;
+	int64 EventTimeNanos;	// CLOCK_MONOTONIC, when the OS recorded the event
 	int32 Action;
 	int32 Flags;
 	int32 KeyCode;
@@ -1203,6 +1204,7 @@ static void CopyInputEvent(const AInputEvent* event, FAndroidInputEventCopy& Out
 
 	if (Out.Type == AINPUT_EVENT_TYPE_KEY)
 	{
+		Out.EventTimeNanos = AKeyEvent_getEventTime(event);
 		Out.Action = AKeyEvent_getAction(event);
 		Out.Flags = AKeyEvent_getFlags(event);
 		Out.KeyCode = AKeyEvent_getKeyCode(event);
@@ -1215,6 +1217,8 @@ static void CopyInputEvent(const AInputEvent* event, FAndroidInputEventCopy& Out
 		return;
 	}
 
+	// The newest sample's time; the batched historical samples are not read (see the getHistorical todos below).
+	Out.EventTimeNanos = AMotionEvent_getEventTime(event);
 	Out.Action = AMotionEvent_getAction(event);
 	Out.Flags = AMotionEvent_getFlags(event);
 	Out.MetaState = AMotionEvent_getMetaState(event);
@@ -1611,6 +1615,7 @@ static void ProcessInput_EventThread(const FAndroidInputEventCopy& Event)
 				TouchMessage.Type = type;
 				TouchMessage.Position = FVector2D(x, y);
 				TouchMessage.LastPosition = FVector2D(x, y);		//@todo android: AMotionEvent_getHistoricalRawX
+				TouchMessage.EventCycles = FPlatformTime::MonotonicNanosToCycles64(Event.EventTimeNanos);
 				TouchesArray.Add(TouchMessage);
 			}
 			else
@@ -1632,6 +1637,7 @@ static void ProcessInput_EventThread(const FAndroidInputEventCopy& Event)
 					TouchMessage.Type = type;
 					TouchMessage.Position = FVector2D(x, y);
 					TouchMessage.LastPosition = FVector2D(x, y);		//@todo android: AMotionEvent_getHistoricalRawX
+					TouchMessage.EventCycles = FPlatformTime::MonotonicNanosToCycles64(Event.EventTimeNanos);
 					TouchesArray.Add(TouchMessage);
 				}
 			}
@@ -1694,6 +1700,7 @@ static void ProcessInput_EventThread(const FAndroidInputEventCopy& Event)
 				Message.KeyEventData.keyId = keyCode;
 				Message.KeyEventData.modifier = Event.MetaState;
 				Message.KeyEventData.isRepeat = Event.Action == AKEY_EVENT_ACTION_MULTIPLE;
+				Message.EventCycles = FPlatformTime::MonotonicNanosToCycles64(Event.EventTimeNanos);
 				FAndroidInputInterface::DeferMessage(Message);
 			}
 		}

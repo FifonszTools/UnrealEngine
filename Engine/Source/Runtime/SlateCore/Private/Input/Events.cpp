@@ -7,6 +7,9 @@
 #include "Widgets/SWindow.h"
 #include "GenericPlatform/GenericApplicationMessageHandler.h"
 #include "Layout/WidgetPath.h"
+#if WITH_APPLICATION_CORE
+#include "GenericPlatform/InputEventTimestamp.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(Events)
 
@@ -31,6 +34,15 @@ FPlatformUserId FInputEvent::GetPlatformUserId() const
 		return PlatformUserId;
 	}
 	return IPlatformInputDeviceMapper::Get().GetUserForInputDevice(InputDeviceId);
+}
+
+uint64 FInputEvent::GetTimestampForNewEvent()
+{
+#if WITH_APPLICATION_CORE
+	return FInputEventTimestampScope::GetTimestampForNewEvent();
+#else
+	return FPlatformTime::Cycles64();
+#endif
 }
 
 FGeometry FInputEvent::FindGeometry(const TSharedRef<SWidget>& WidgetToFind) const

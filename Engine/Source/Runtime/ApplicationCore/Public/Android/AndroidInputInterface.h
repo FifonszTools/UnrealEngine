@@ -145,6 +145,8 @@ struct TouchInput
 	 */
 	FInputDeviceId InputDeviceId;
 	TouchType Type;
+	/** When the OS recorded the touch, on the FPlatformTime::Cycles64() clock; 0 if unknown. */
+	uint64 EventCycles = 0;
 };
 
 struct GestureInput
@@ -225,6 +227,8 @@ struct FDeferredAndroidMessage
 	FDeferredAndroidMessage() {}
 
 	FAndroidMessageType messageType;
+	/** When the OS recorded the key, on the FPlatformTime::Cycles64() clock; 0 if unknown. */
+	uint64 EventCycles = 0;
 	union
 	{
 		struct

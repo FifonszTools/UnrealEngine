@@ -61,6 +61,7 @@ private:
 		FPlatformUserId UserId;
 		FInputDeviceId InputDeviceId;
 		TouchType Type;
+		uint64 EventCycles;
 	};
 
 	/** A queued native gesture with its device and user resolved and its delta converted, ready to dispatch. */

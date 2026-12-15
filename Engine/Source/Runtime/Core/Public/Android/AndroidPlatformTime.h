@@ -38,6 +38,12 @@ struct FAndroidTime : public FGenericPlatformTime
 		clock_gettime(CLOCK_MONOTONIC, &ts);
 		return ((((uint64)ts.tv_sec) * 1000000ULL) + (((uint64)ts.tv_nsec) / 1000ULL));
 	}
+
+	/** Converts a CLOCK_MONOTONIC time in nanoseconds, such as AInputEvent and MotionEvent times, to the Cycles64() clock. */
+	static inline uint64 MonotonicNanosToCycles64(int64 MonotonicNanos)
+	{
+		return MonotonicNanos > 0 ? ((uint64)MonotonicNanos) / 1000ULL : 0;
+	}
 };
 
 typedef FAndroidTime FPlatformTime;
