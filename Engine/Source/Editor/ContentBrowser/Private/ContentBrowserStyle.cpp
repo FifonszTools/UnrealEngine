@@ -453,8 +453,11 @@ namespace UE::ContentBrowser::Private
 				.SetUndeterminedHoveredImage(FSlateNoResource())
 				.SetUndeterminedPressedImage(FSlateNoResource());
 			Set("ClippingVerticalBox.Check", OverflowCheckStyle);
-			Set("ContentBrowser.Sources.PanelIcon.Opened", new CORE_IMAGE_BRUSH_SVG("Starship/Common/SidePanelLeft", DefaultIconSize));
-			Set("ContentBrowser.Sources.PanelIcon.Closed", new CORE_IMAGE_BRUSH_SVG("Starship/Common/SidePanelLeftClosed", DefaultIconSize));
+			Set("ContentBrowser.Sources.PanelIcon.Opened", new CORE_IMAGE_BRUSH_SVG("Starship/SourceControl/RC_SidePanelLeftClose", CoreStyleConstants::Icon16x16));
+			Set("ContentBrowser.Sources.PanelIcon.Closed", new CORE_IMAGE_BRUSH_SVG("Starship/SourceControl/RC_SidePanelLeftOpen", CoreStyleConstants::Icon16x16));
+			Set("ContentBrowser.Details.PanelIcon.Opened", new CORE_IMAGE_BRUSH_SVG("Starship/SourceControl/RC_SidePanelRightOpen", CoreStyleConstants::Icon16x16));
+			Set("ContentBrowser.Details.PanelIcon.Closed", new CORE_IMAGE_BRUSH_SVG("Starship/SourceControl/RC_SidePanelRightClose", CoreStyleConstants::Icon16x16));
+			Set("ContentBrowser.GridViewIcon", new CORE_IMAGE_BRUSH_SVG("Starship/Common/layout-header-body", CoreStyleConstants::Icon16x16));
 			Set("ContentBrowser.Sources.ProjectIcon", new CORE_IMAGE_BRUSH_SVG("Starship/Common/folder-closed", DefaultIconSize));
 			Set("ContentBrowser.Sources.CreateIcon", new IMAGE_BRUSH_SVG("Starship/Common/PlaceActors", DefaultIconSize));
 		}

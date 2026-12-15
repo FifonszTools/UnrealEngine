@@ -3,7 +3,6 @@
 
 #include "SNavigableContentView.h"
 
-#include "Brushes/SlateImageBrush.h"
 #include "QueryStack/AllLevelQueryResultsNode.h"
 #include "QueryStack/ChangedRowsNode.h"
 #include "QueryStack/FolderRowsNode.h"
@@ -56,7 +55,6 @@
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "HAL/PlatformTime.h"
-#include "Misc/Paths.h"
 #include "Styling/AppStyle.h"
 #include "Styling/SlateTypes.h"
 #include "Styling/StyleColors.h"
@@ -110,6 +108,13 @@ namespace TedsContentBrowser::Private
 			: &FAppStyle::Get().GetWidgetStyle<FSplitterStyle>("Splitter");
 	}
 
+	// A brush of the style of SContentBrowser
+	static const FSlateBrush* GetContentBrowserBrush(FName Name)
+	{
+		const ISlateStyle* ContentBrowserStyle = FSlateStyleRegistry::FindSlateStyle("ContentBrowser");
+		return ContentBrowserStyle ? ContentBrowserStyle->GetBrush(Name) : FAppStyle::GetNoBrush();
+	}
+
 	// The smallest sizes which decide where the details go and which their size keeps: the width of the details right of the items,
 	// the width of the items, and the height of the details below the items, as the details beside their preview
 	constexpr float DetailsMinWidth = 250.f;
@@ -121,13 +126,6 @@ namespace TedsContentBrowser::Private
 
 	// The most entries NavigationHistory keeps, the limit of FHistoryManager
 	constexpr int32 MaxHistoryEntries = 300;
-
-	// No style registers this Starship icon
-	static const FSlateBrush* GetGridViewIcon()
-	{
-		static const FSlateVectorImageBrush Icon(FPaths::EngineContentDir() / TEXT("Slate/Starship/Common/layout-header-body.svg"), FVector2f(16.f, 16.f));
-		return &Icon;
-	}
 
 	// Returns true for a view type which the view shows: Tile, List or Column
 	static bool IsShownViewType(EAssetViewType::Type ViewType)
@@ -3475,11 +3473,6 @@ TSharedRef<SWidget> SNavigableContentView::MakeContentPanel()
 		// The toggles of the Sources and Details panels
 		if (bShowViewSettings && HasFiltersPanel())
 		{
-			// No style registers these Starship icons. Each shows what a click does
-			static const FSlateVectorImageBrush SourcesHideIcon(FPaths::EngineContentDir() / TEXT("Slate/Starship/SourceControl/RC_SidePanelLeftClose.svg"), FVector2f(16.f, 16.f));
-			static const FSlateVectorImageBrush SourcesShowIcon(FPaths::EngineContentDir() / TEXT("Slate/Starship/SourceControl/RC_SidePanelLeftOpen.svg"), FVector2f(16.f, 16.f));
-			static const FSlateVectorImageBrush DetailsHideIcon(FPaths::EngineContentDir() / TEXT("Slate/Starship/SourceControl/RC_SidePanelRightOpen.svg"), FVector2f(16.f, 16.f));
-			static const FSlateVectorImageBrush DetailsShowIcon(FPaths::EngineContentDir() / TEXT("Slate/Starship/SourceControl/RC_SidePanelRightClose.svg"), FVector2f(16.f, 16.f));
 			auto AddPanelToggle = [this, &Toolbar](const FSlateBrush* HideIcon, const FSlateBrush* ShowIcon, TFunction<bool()> IsShown, TFunction<void()> Toggle, FText HideToolTip, FText ShowToolTip)
 			{
 				Toolbar->AddSlot()
@@ -3507,12 +3500,12 @@ TSharedRef<SWidget> SNavigableContentView::MakeContentPanel()
 						]
 					];
 			};
-			AddPanelToggle(&SourcesHideIcon, &SourcesShowIcon,
+			AddPanelToggle(TedsContentBrowser::Private::GetContentBrowserBrush("ContentBrowser.Sources.PanelIcon.Opened"), TedsContentBrowser::Private::GetContentBrowserBrush("ContentBrowser.Sources.PanelIcon.Closed"),
 				[this]() { return ShowsSourcesPanel(); },
 				[this]() { ToggleSourcesPanel(); },
 				LOCTEXT("HideSourcesPanelToolTip", "Hide Sources panel"),
 				LOCTEXT("ShowSourcesPanelToolTip", "Show Sources panel"));
-			AddPanelToggle(&DetailsHideIcon, &DetailsShowIcon,
+			AddPanelToggle(TedsContentBrowser::Private::GetContentBrowserBrush("ContentBrowser.Details.PanelIcon.Opened"), TedsContentBrowser::Private::GetContentBrowserBrush("ContentBrowser.Details.PanelIcon.Closed"),
 				[this]() { return ShowsDetailsPanel(); },
 				[this]() { ToggleDetailsPanel(); },
 				LOCTEXT("HideDetailsPanelToolTip", "Hide Details panel"),
@@ -3667,7 +3660,7 @@ TSharedRef<SWidget> SNavigableContentView::MakeSearchButtons()
 				SNew(SImage)
 				.Image_Lambda([this]()
 				{
-					return ViewType == EAssetViewType::Tile ? FAppStyle::GetBrush("DetailsView.EditRawProperties") : TedsContentBrowser::Private::GetGridViewIcon();
+					return ViewType == EAssetViewType::Tile ? FAppStyle::GetBrush("DetailsView.EditRawProperties") : TedsContentBrowser::Private::GetContentBrowserBrush("ContentBrowser.GridViewIcon");
 				})
 				.ColorAndOpacity(FSlateColor::UseForeground())
 			]
