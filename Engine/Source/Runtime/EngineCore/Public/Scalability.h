@@ -195,6 +195,9 @@ namespace Scalability
 	/** Are active scalability settings a temporary override. */
 	UE_API bool IsTemporaryQualityLevelActive();
 
+	/** Gets the levels the active temporary override holds. Negative values mark groups left to the regular levels. Only meaningful while IsTemporaryQualityLevelActive(). */
+	ENGINE_API FQualityLevels GetTemporaryQualityLevelsOverride();
+
 	/** Gets the effects quality directly for the passed thread.
 	*
 	* @param bGameThread	If true, the game thread value for the CVar is returned, otherwise the render thread value is returned. Useful when accessing the CVar from a game task.

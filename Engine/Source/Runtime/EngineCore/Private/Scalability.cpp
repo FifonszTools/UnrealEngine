@@ -899,30 +899,52 @@ void SetQualityLevels(const FQualityLevels& QualityLevels, bool bForce/* = false
 	ClampedLevels.SetShadingQuality(QualityLevels.ShadingQuality);
 	ClampedLevels.SetLandscapeQuality(QualityLevels.LandscapeQuality);
 
-	if (GScalabilityUsingTemporaryQualityLevels && !bForce)
+	// During temporary overrides, GetQualityLevels() reads the backup updated below.
+	const bool bLevelsChanged = GetQualityLevels() != ClampedLevels;
+
+	const bool bTemporaryUpdate = GScalabilityUsingTemporaryQualityLevels && !bForce;
+	const FQualityLevels PreviousBackupLevels = GScalabilityBackupQualityLevels;
+	if (bTemporaryUpdate)
 	{
-		// When temporary scalability is active, non-temporary sets are
-		// applied to the backup levels so we can restore them later
+		// Save requested levels for restoration when the override ends.
 		GScalabilityBackupQualityLevels = ClampedLevels;
 	}
 
-	//Skip the broadcast and assignations if the levels were the same.
-	if (GetQualityLevels() != ClampedLevels || bForce || !bIsInitialized)
-	{
-		SetQualityLevelCVar(CVarResolutionQuality, ClampedLevels.ResolutionQuality, GScalabilityQualityLevelsOverride.ResolutionQuality, bForce);
-		SetQualityLevelCVar(CVarViewDistanceQuality, ClampedLevels.ViewDistanceQuality, GScalabilityQualityLevelsOverride.ViewDistanceQuality, bForce);
-		SetQualityLevelCVar(CVarAntiAliasingQuality, ClampedLevels.AntiAliasingQuality, GScalabilityQualityLevelsOverride.AntiAliasingQuality, bForce);
-		SetQualityLevelCVar(CVarShadowQuality, ClampedLevels.ShadowQuality, GScalabilityQualityLevelsOverride.ShadowQuality, bForce);
-		SetQualityLevelCVar(CVarGlobalIlluminationQuality, ClampedLevels.GlobalIlluminationQuality, GScalabilityQualityLevelsOverride.GlobalIlluminationQuality, bForce);
-		SetQualityLevelCVar(CVarReflectionQuality, ClampedLevels.ReflectionQuality, GScalabilityQualityLevelsOverride.ReflectionQuality, bForce);
-		SetQualityLevelCVar(CVarPostProcessQuality, ClampedLevels.PostProcessQuality, GScalabilityQualityLevelsOverride.PostProcessQuality, bForce);
-		SetQualityLevelCVar(CVarTextureQuality, ClampedLevels.TextureQuality, GScalabilityQualityLevelsOverride.TextureQuality, bForce);
-		SetQualityLevelCVar(CVarEffectsQuality, ClampedLevels.EffectsQuality, GScalabilityQualityLevelsOverride.EffectsQuality, bForce);
-		SetQualityLevelCVar(CVarFoliageQuality, ClampedLevels.FoliageQuality, GScalabilityQualityLevelsOverride.FoliageQuality, bForce);
-		SetQualityLevelCVar(CVarShadingQuality, ClampedLevels.ShadingQuality, GScalabilityQualityLevelsOverride.ShadingQuality, bForce);
-		SetQualityLevelCVar(CVarLandscapeQuality, ClampedLevels.LandscapeQuality, GScalabilityQualityLevelsOverride.LandscapeQuality, bForce);
+	// A regular update during an override broadcasts only when a changed group the override does not hold is eligible to be applied.
+	bool bBroadcastChange = !bTemporaryUpdate;
 
-		OnScalabilitySettingsChanged.Broadcast(ClampedLevels);
+	// A regular update during an override writes only the groups it changes, so direct writes to the other groups survive.
+	auto SetGroupCVar = [&](auto& CVarToEdit, auto FQualityLevels::* Group)
+	{
+		if (!bTemporaryUpdate || ClampedLevels.*Group != PreviousBackupLevels.*Group)
+		{
+			if (GScalabilityQualityLevelsOverride.*Group < 0)
+			{
+				bBroadcastChange = true;
+			}
+			SetQualityLevelCVar(CVarToEdit, ClampedLevels.*Group, GScalabilityQualityLevelsOverride.*Group, bForce);
+		}
+	};
+
+	if (bLevelsChanged || bForce || !bIsInitialized)
+	{
+		SetGroupCVar(CVarResolutionQuality, &FQualityLevels::ResolutionQuality);
+		SetGroupCVar(CVarViewDistanceQuality, &FQualityLevels::ViewDistanceQuality);
+		SetGroupCVar(CVarAntiAliasingQuality, &FQualityLevels::AntiAliasingQuality);
+		SetGroupCVar(CVarShadowQuality, &FQualityLevels::ShadowQuality);
+		SetGroupCVar(CVarGlobalIlluminationQuality, &FQualityLevels::GlobalIlluminationQuality);
+		SetGroupCVar(CVarReflectionQuality, &FQualityLevels::ReflectionQuality);
+		SetGroupCVar(CVarPostProcessQuality, &FQualityLevels::PostProcessQuality);
+		SetGroupCVar(CVarTextureQuality, &FQualityLevels::TextureQuality);
+		SetGroupCVar(CVarEffectsQuality, &FQualityLevels::EffectsQuality);
+		SetGroupCVar(CVarFoliageQuality, &FQualityLevels::FoliageQuality);
+		SetGroupCVar(CVarShadingQuality, &FQualityLevels::ShadingQuality);
+		SetGroupCVar(CVarLandscapeQuality, &FQualityLevels::LandscapeQuality);
+
+		if (bBroadcastChange)
+		{
+			OnScalabilitySettingsChanged.Broadcast(ClampedLevels);
+		}
 	}
 
 #if WITH_EDITOR
@@ -1024,11 +1046,21 @@ void ToggleTemporaryQualityLevels(bool bEnable, const FQualityLevels& QualityLev
 			SetQualityLevels(GScalabilityBackupQualityLevels, true);
 		}
 	}
+	else if (bEnable)
+	{
+		// Switching overrides keeps the backup of the regular levels.
+		GScalabilityQualityLevelsOverride = QualityLevelsOverride;
+	}
 }
 
 bool IsTemporaryQualityLevelActive()
 {
 	return GScalabilityUsingTemporaryQualityLevels;
+}
+
+FQualityLevels GetTemporaryQualityLevelsOverride()
+{
+	return GScalabilityQualityLevelsOverride;
 }
 
 int32 GetEffectsQualityDirect(bool bGameThread)
