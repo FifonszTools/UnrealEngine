@@ -119,7 +119,18 @@ public:
 	 * Skips CDOs and archetypes.
 	 */
 	UE_API virtual void PreSave(FObjectPreSaveContext SaveContext) override;
-	
+
+#if WITH_EDITOR
+	/** Records the order of ImportPipelines before it is edited in the details panel. */
+	UE_API virtual void PreEditChange(FProperty* PropertyAboutToChange) override;
+
+	/**
+	 * Keeps ImportPipelineClassPaths and CachedPipelines in the same order as ImportPipelines
+	 * when the user reorders the latter in the details panel (EPropertyChangeType::ArrayMove).
+	 */
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+#endif
+
 	UE_API virtual void Serialize(FArchive& Ar) override;
 	// End UObject interface
 
@@ -337,7 +348,20 @@ private:
 	 * Validates that all three parallel arrays have matching counts.
 	 */
 	void CachePipelineObjects();
-	
+
+#if WITH_EDITOR
+	/**
+	 * Reorders ImportPipelineClassPaths and CachedPipelines to follow the order of ImportPipelines.
+	 * Entries are matched by pipeline object identity against ImportPipelinesBeforeEdit, because
+	 * several pipeline objects can share the same class (e.g. Python pipelines).
+	 * Leaves all arrays untouched and logs a warning if an entry cannot be matched.
+	 */
+	void ReorderCachesToMatchImportPipelines();
+
+	/** Order of ImportPipelines recorded by PreEditChange, consumed by the next ArrayMove. */
+	TArray<TWeakObjectPtr<UObject>> ImportPipelinesBeforeEdit;
+#endif
+
 	/**
 	 * Reconstructs ImportPipelines from CachedPipelines strings. Handles partial failures
 	 * gracefully — if some pipelines can't be loaded, sets them to nullptr but continues.

@@ -675,6 +675,68 @@ void UInterchangeImportPresetAsset::PreSave(FObjectPreSaveContext SaveContext)
 	CachePipelineObjects();
 }
 
+#if WITH_EDITOR
+void UInterchangeImportPresetAsset::PreEditChange(FProperty* PropertyAboutToChange)
+{
+	Super::PreEditChange(PropertyAboutToChange);
+
+	ImportPipelinesBeforeEdit.Reset();
+	if (PropertyAboutToChange && PropertyAboutToChange->GetFName() == GET_MEMBER_NAME_CHECKED(UInterchangeImportPresetAsset, ImportPipelines))
+	{
+		ImportPipelinesBeforeEdit.Reserve(ImportPipelines.Num());
+		for (const TObjectPtr<UObject>& PipelineObject : ImportPipelines)
+		{
+			ImportPipelinesBeforeEdit.Add(PipelineObject.Get());
+		}
+	}
+}
+
+void UInterchangeImportPresetAsset::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+
+	if (PropertyChangedEvent.ChangeType == EPropertyChangeType::ArrayMove
+		&& PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UInterchangeImportPresetAsset, ImportPipelines))
+	{
+		ReorderCachesToMatchImportPipelines();
+	}
+
+	ImportPipelinesBeforeEdit.Reset();
+}
+
+void UInterchangeImportPresetAsset::ReorderCachesToMatchImportPipelines()
+{
+	if (!CheckPipelineCacheValidity() || ImportPipelinesBeforeEdit.Num() != ImportPipelines.Num())
+	{
+		UE_LOGF(LogInterchangeEngine, Warning, "Cannot reorder pipeline caches: mismatching number of pipeline classes, cached strings and pipeline objects");
+		return;
+	}
+
+	const int32 PipelineCount = ImportPipelines.Num();
+	TArray<FSoftClassPath> ReorderedClassPaths;
+	TArray<FString> ReorderedCachedPipelines;
+	ReorderedClassPaths.Reserve(PipelineCount);
+	ReorderedCachedPipelines.Reserve(PipelineCount);
+
+	for (const TObjectPtr<UObject>& PipelineObject : ImportPipelines)
+	{
+		const int32 PreviousIndex = PipelineObject ? ImportPipelinesBeforeEdit.IndexOfByKey(PipelineObject.Get()) : INDEX_NONE;
+
+		if (PreviousIndex == INDEX_NONE)
+		{
+			UE_LOGF(LogInterchangeEngine, Warning, "Cannot reorder pipeline caches: a pipeline object is null or was not part of the array before the move");
+			return;
+		}
+
+		ReorderedClassPaths.Add(ImportPipelineClassPaths[PreviousIndex]);
+		ReorderedCachedPipelines.Add(CachedPipelines[PreviousIndex]);
+	}
+
+	ImportPipelineClassPaths = MoveTemp(ReorderedClassPaths);
+	CachedPipelines = MoveTemp(ReorderedCachedPipelines);
+}
+#endif
+
 void UInterchangeImportPresetAsset::LoadTranslatorSettingsFromCache()
 {
 	using namespace UE::Interchange;
