@@ -21,6 +21,7 @@
 #include "Engine/World.h"
 #include "Exporters/Exporter.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "IAssetTools.h"
 #include "IMeshReductionManagerModule.h"
 #include "MeshDescription.h"
@@ -33,6 +34,7 @@
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "ReferenceSkeleton.h"
+#include "ScopedTransaction.h"
 #include "SkeletalMeshAttributes.h"
 #include "SkeletalMeshEditorSubsystem.h"
 #include "SkeletalMeshTypes.h"
@@ -167,6 +169,22 @@ namespace UE::SkeletalMeshEditorScripting::Tests
 	bool IsMeshReductionAvailable()
 	{
 		return FModuleManager::Get().LoadModuleChecked<IMeshReductionManagerModule>(TEXT("MeshReductionInterface")).GetSkeletalMeshReductionInterface() != nullptr;
+	}
+
+	/** A transient skeleton with these bones, each the child of the previous one. */
+	USkeleton* NewTestSkeleton(TConstArrayView<FName> BoneNames)
+	{
+		USkeleton* Skeleton = NewObject<USkeleton>(GetTransientPackage(), NAME_None, RF_Transient | RF_Transactional);
+		{
+			FReferenceSkeletonModifier Modifier(Skeleton);
+			for (int32 BoneIndex = 0; BoneIndex < BoneNames.Num(); ++BoneIndex)
+			{
+				Modifier.Add(FMeshBoneInfo(BoneNames[BoneIndex], BoneNames[BoneIndex].ToString(), BoneIndex - 1), FTransform::Identity);
+			}
+		}
+		// Merging bones into a skeleton without a bone tree recreates it from the mesh instead
+		Skeleton->EnsureBoneTreeMatchesReferenceSkeleton();
+		return Skeleton;
 	}
 
 	void DeleteAsset(UObject* Asset)
@@ -378,6 +396,99 @@ bool FSkeletalMeshEditorScriptingConvertToStaticMeshTest::RunTest(const FString&
 	Actor->GetSkeletalMeshComponent()->SetVisibility(false);
 	AddExpectedErrorPlain(TEXT("[OperationFailed:Actors] The meshes of the actors have nothing to convert"), EAutomationExpectedErrorFlags::Contains, 1);
 	Subsystem->ConvertActorsToStaticMesh({ Actor }, TestFolder / TEXT("SM_Hidden"));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSkeletalMeshEditorScriptingSkeletonTest, "Editor.SkeletalMeshEditor.Scripting.Skeleton", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSkeletalMeshEditorScriptingSkeletonTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::SkeletalMeshEditorScripting::Tests;
+	USkeletalMeshEditorSubsystem* Subsystem = GetSubsystem();
+	if (!TestNotNull(TEXT("Subsystem"), Subsystem))
+	{
+		return false;
+	}
+	USkeletalMesh* Mesh = NewTestMesh();
+	USkeleton* PreviousSkeleton = Mesh->GetSkeleton();
+	const FName Root(TEXT("Root"));
+	const FName Spine(TEXT("Spine"));
+	const FName Head(TEXT("Head"));
+
+	USkeleton* Complete = NewTestSkeleton({ Root, Spine, Head });
+	TestEqual(TEXT("AssignSkeleton adds no bone to a skeleton that has them all"), Subsystem->AssignSkeleton(Mesh, Complete->GetPathName(), false), TArray<FString>());
+	TestEqual(TEXT("AssignSkeleton assigns the skeleton"), Mesh->GetSkeleton(), Complete);
+	GEditor->UndoTransaction();
+	TestEqual(TEXT("AssignSkeleton is one undo step"), Mesh->GetSkeleton(), PreviousSkeleton);
+
+	USkeleton* WithVirtualBone = NewTestSkeleton({ Root, Spine, Head });
+	FName VirtualBoneName;
+	TestTrue(TEXT("The test skeleton has a virtual bone"), WithVirtualBone->AddNewVirtualBone(Spine, Head, VirtualBoneName));
+	Subsystem->AssignSkeleton(Mesh, WithVirtualBone->GetPathName());
+	TestTrue(TEXT("AssignSkeleton gives the mesh the virtual bones of the skeleton"), Mesh->GetRefSkeleton().FindBoneIndex(VirtualBoneName) != INDEX_NONE);
+	GEditor->UndoTransaction();
+
+	USkeleton* Partial = NewTestSkeleton({ Root, Spine });
+	// As skeleton assets often are
+	Partial->ClearFlags(RF_Transactional);
+	TestEqual(TEXT("AssignSkeleton returns the bones it adds"), Subsystem->AssignSkeleton(Mesh, Partial->GetPathName()), TArray<FString>({ TEXT("Head") }));
+	TestEqual(TEXT("AssignSkeleton assigns the skeleton it adds bones to"), Mesh->GetSkeleton(), Partial);
+	TestEqual(TEXT("AssignSkeleton adds the missing bones to the skeleton"), Partial->GetReferenceSkeleton().GetRawBoneNum(), 3);
+	TestEqual(TEXT("The added bone keeps its parent"), Partial->GetReferenceSkeleton().GetRawParentIndex(Partial->GetReferenceSkeleton().FindRawBoneIndex(Head)),
+		Partial->GetReferenceSkeleton().FindRawBoneIndex(Spine));
+	GEditor->UndoTransaction();
+	TestEqual(TEXT("Undoing AssignSkeleton removes the added bones from a skeleton that was not transactional"), Partial->GetReferenceSkeleton().GetRawBoneNum(), 2);
+	TestEqual(TEXT("Undoing AssignSkeleton restores the skeleton of the mesh"), Mesh->GetSkeleton(), PreviousSkeleton);
+	GEditor->RedoTransaction();
+	TestEqual(TEXT("Redoing AssignSkeleton adds the bones again"), Partial->GetReferenceSkeleton().GetRawBoneNum(), 3);
+	TestEqual(TEXT("Redoing AssignSkeleton assigns the skeleton again"), Mesh->GetSkeleton(), Partial);
+
+	AddExpectedErrorPlain(TEXT("[NotFound:SkeletonPath] No Skeleton at"), EAutomationExpectedErrorFlags::Contains, 1);
+	Subsystem->AssignSkeleton(Mesh, TestFolder / TEXT("NotASkeleton"));
+
+	USkeleton* Lacking = NewTestSkeleton({ Root, Spine });
+	AddExpectedErrorPlain(TEXT("[InvalidArgument:bMergeMissingBones] The skeleton lacks bones of the mesh: Head."), EAutomationExpectedErrorFlags::Contains, 1);
+	Subsystem->AssignSkeleton(Mesh, Lacking->GetPathName(), false);
+	TestEqual(TEXT("A skeleton lacking bones is not edited without a merge"), Lacking->GetReferenceSkeleton().GetRawBoneNum(), 2);
+	TestEqual(TEXT("A skeleton lacking bones is not assigned without a merge"), Mesh->GetSkeleton(), Partial);
+
+	// Spine is the child of Head here, of Root in the mesh. Refused whatever a.Skeleton.AllowIncompatibleSkeletalMeshMerge
+	// says, as nothing is merged.
+	USkeleton* Reordered = NewTestSkeleton({ Root, Head, Spine });
+	AddExpectedErrorPlain(TEXT("[OperationFailed:SkeletonPath] The hierarchy of the mesh does not match"), EAutomationExpectedErrorFlags::Contains, 1);
+	Subsystem->AssignSkeleton(Mesh, Reordered->GetPathName());
+	TestEqual(TEXT("A skeleton of another hierarchy is not assigned"), Mesh->GetSkeleton(), Partial);
+
+	// The merge refuses a bone inserted in the hierarchy unless this allows it
+	IConsoleVariable* AllowIncompatibleMerge = IConsoleManager::Get().FindConsoleVariable(TEXT("a.Skeleton.AllowIncompatibleSkeletalMeshMerge"));
+	if (!TestNotNull(TEXT("a.Skeleton.AllowIncompatibleSkeletalMeshMerge exists"), AllowIncompatibleMerge))
+	{
+		return false;
+	}
+	const bool bWasIncompatibleMergeAllowed = AllowIncompatibleMerge->GetBool();
+	AllowIncompatibleMerge->Set(false, ECVF_SetByCode);
+	ON_SCOPE_EXIT
+	{
+		AllowIncompatibleMerge->Set(bWasIncompatibleMergeAllowed, ECVF_SetByCode);
+	};
+
+	// Spine is the child of an extra bone here, so the missing Head cannot be merged
+	USkeleton* Inserted = NewTestSkeleton({ Root, TEXT("Inserted"), Spine });
+	AddExpectedErrorPlain(TEXT("[OperationFailed:SkeletonPath] Could not add the bones"), EAutomationExpectedErrorFlags::Contains, 1);
+	Subsystem->AssignSkeleton(Mesh, Inserted->GetPathName());
+	TestEqual(TEXT("A skeleton the bones cannot be merged into is not edited"), Inserted->GetReferenceSkeleton().GetRawBoneNum(), 3);
+	TestEqual(TEXT("A skeleton the bones cannot be merged into is not assigned"), Mesh->GetSkeleton(), Partial);
+
+	// A failed merge in a transaction the caller opened leaves that transaction, and the caller's edits in it, undoable
+	{
+		FScopedTransaction CallerTransaction(INVTEXT("Caller edit"));
+		Mesh->Modify();
+		Mesh->SetPositiveBoundsExtension(FVector(1.0, 2.0, 3.0));
+		AddExpectedErrorPlain(TEXT("[OperationFailed:SkeletonPath] Could not add the bones"), EAutomationExpectedErrorFlags::Contains, 1);
+		Subsystem->AssignSkeleton(Mesh, Inserted->GetPathName());
+	}
+	GEditor->UndoTransaction();
+	TestEqual(TEXT("A failed merge does not cancel the transaction of the caller"), Mesh->GetPositiveBoundsExtension(), FVector::ZeroVector);
 	return true;
 }
 

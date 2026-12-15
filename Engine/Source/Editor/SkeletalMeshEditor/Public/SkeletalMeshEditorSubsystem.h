@@ -549,6 +549,18 @@ public:
 	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Write"), Category = "Skeletal Mesh Editor")
 	UE_API FString ConvertActorsToStaticMesh(const TArray<AActor*>& Actors, const FString& AssetPath);
 
+	/**
+	 * Makes the mesh use a skeleton, as Assign Skeleton in the content browser does with all the bones checked. The bones
+	 * of the mesh the skeleton lacks are added to it, with their parents. Raises if the hierarchies do not match, e.g. a
+	 * bone inserted between two bones of the skeleton. The skeleton is edited only when bones are added to it.
+	 * @param SkeletalMesh The mesh to edit.
+	 * @param SkeletonPath The skeleton, "/Path/Name".
+	 * @param bMergeMissingBones Whether the bones of the mesh the skeleton lacks are added to it. If false, raises when it lacks any.
+	 * @return The bones added to the skeleton.
+	 */
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Write"), Category = "Skeletal Mesh Editor")
+	UE_API TArray<FString> AssignSkeleton(USkeletalMesh* SkeletalMesh, const FString& SkeletonPath, bool bMergeMissingBones = true);
+
 	// Bones
 
 	/**

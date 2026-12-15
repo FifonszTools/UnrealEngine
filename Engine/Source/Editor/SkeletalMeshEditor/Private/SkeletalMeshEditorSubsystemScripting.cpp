@@ -1088,6 +1088,95 @@ FString USkeletalMeshEditorSubsystem::ConvertActorsToStaticMesh(const TArray<AAc
 	return GetObjectPath(StaticMesh);
 }
 
+TArray<FString> USkeletalMeshEditorSubsystem::AssignSkeleton(USkeletalMesh* SkeletalMesh, const FString& SkeletonPath, bool bMergeMissingBones)
+{
+	using namespace UE::SkeletalMeshEditorScripting::Private;
+	constexpr bool bForWrite = true;
+	if (!ValidateMesh(SkeletalMesh, bForWrite, BusyMeshes))
+	{
+		return {};
+	}
+	USkeleton* Skeleton = LoadAsset<USkeleton>(SkeletonPath, TEXT("SkeletonPath"));
+	if (!Skeleton || !ValidateReference(SkeletalMesh, Skeleton, TEXT("SkeletonPath")))
+	{
+		return {};
+	}
+	// As the editor refuses it: cooked animations of the skeleton could not follow a change of its hierarchy
+	if (Skeleton->GetPackage()->bIsCookedForEditor)
+	{
+		RaiseError(ErrorCode::ReadOnly, TEXT("SkeletonPath"), FString::Printf(TEXT("Skeleton '%s' is cooked."), *GetObjectPath(Skeleton)));
+		return {};
+	}
+
+	const FReferenceSkeleton& MeshRefSkeleton = SkeletalMesh->GetRefSkeleton();
+	const FReferenceSkeleton& SkeletonRefSkeleton = Skeleton->GetReferenceSkeleton();
+	TArray<FString> MissingBoneNames;
+	for (const FMeshBoneInfo& BoneInfo : MeshRefSkeleton.GetRawRefBoneInfo())
+	{
+		if (SkeletonRefSkeleton.FindRawBoneIndex(BoneInfo.Name) == INDEX_NONE)
+		{
+			MissingBoneNames.Add(BoneInfo.Name.ToString());
+		}
+	}
+	if (!MissingBoneNames.IsEmpty() && !bMergeMissingBones)
+	{
+		RaiseError(ErrorCode::InvalidArgument, TEXT("bMergeMissingBones"), FString::Printf(TEXT("The skeleton lacks bones of the mesh: %s."), *JoinNames(MissingBoneNames)));
+		return {};
+	}
+	if (!MissingBoneNames.IsEmpty() && !ValidateAsset(Skeleton, TEXT("SkeletonPath"), bForWrite))
+	{
+		return {};
+	}
+	// The merge checks the hierarchies itself, and may reparent bones of the skeleton when
+	// a.Skeleton.AllowIncompatibleSkeletalMeshMerge allows it. A skeleton that is not edited must match exactly.
+	constexpr bool bDoParentChainCheck = true;
+	if (MissingBoneNames.IsEmpty() && !Skeleton->IsCompatibleMesh(SkeletalMesh, bDoParentChainCheck))
+	{
+		RaiseError(ErrorCode::OperationFailed, TEXT("SkeletonPath"), TEXT("The hierarchy of the mesh does not match the one of the skeleton."));
+		return {};
+	}
+
+	// Canceling cancels the whole transaction, so only one this call opened
+	const bool bOwnsTransaction = !GUndo;
+	FScopedTransaction Transaction(LOCTEXT("AssignSkeleton", "Assign Skeleton"));
+	if (!MissingBoneNames.IsEmpty())
+	{
+		UPackage* SkeletonPackage = Skeleton->GetPackage();
+		const bool bWasSkeletonPackageDirty = SkeletonPackage->IsDirty();
+		// Skeleton assets are not always transactional, and Modify records nothing for them otherwise
+		Skeleton->SetFlags(RF_Transactional);
+		Skeleton->Modify();
+		constexpr bool bShowProgress = false;
+		if (!Skeleton->MergeAllBonesToBoneTree(SkeletalMesh, bShowProgress))
+		{
+			if (bOwnsTransaction)
+			{
+				Transaction.Cancel();
+			}
+			// The failed merge left the skeleton as it was
+			if (!bWasSkeletonPackageDirty)
+			{
+				SkeletonPackage->SetDirtyFlag(false);
+			}
+			RaiseError(ErrorCode::OperationFailed, TEXT("SkeletonPath"), TEXT("Could not add the bones of the mesh to the skeleton: the hierarchy of the mesh does not match the one of the skeleton, e.g. a bone was inserted between two bones."));
+			return {};
+		}
+	}
+	if (SkeletalMesh->GetSkeleton() != Skeleton)
+	{
+		FProperty* SkeletonProperty = FindFProperty<FProperty>(USkeletalMesh::StaticClass(), USkeletalMesh::GetSkeletonMemberName());
+		check(SkeletonProperty);
+		SkeletalMesh->Modify();
+		FScopedPropertyEdit Edit(SkeletalMesh, { SkeletonProperty }, {});
+		SkeletalMesh->SetSkeleton(Skeleton);
+		// The reference skeleton of the mesh holds the virtual bones of its skeleton, which the setter does not update
+		// (only loading and undo do), before the post edit change builds the mesh
+		constexpr bool bRebuildNameMap = true;
+		SkeletalMesh->GetRefSkeleton().RebuildRefSkeleton(Skeleton, bRebuildNameMap);
+	}
+	return MissingBoneNames;
+}
+
 // Bones
 
 TArray<FSkeletalMeshEditorBoneInfo> USkeletalMeshEditorSubsystem::ListBones(USkeletalMesh* SkeletalMesh) const
