@@ -189,6 +189,33 @@ static void RunCacheWithoutWait(EWithoutWaitCase Case)
 	FlushRenderingCommands();
 }
 
+struct FRHIThreadReadResult
+{
+	std::atomic<bool> bRead = false;
+	bool bGateOpened = false;
+	bool bTexture = false;
+	bool bSampler = false;
+};
+
+// Queues an RHI thread command that waits for Gate, then reads Texture's texture and sampler into Result.
+// Outside the test bodies, which are AUTORTFM_DISABLE: the RHI command's lambda would inherit that mode and conflict with
+// the AUTORTFM_ENABLE base virtual it overrides.
+static void EnqueueRHIThreadRead(FTextureResource* Texture, FEvent* Gate, const TSharedRef<FRHIThreadReadResult>& Result)
+{
+	ENQUEUE_RENDER_COMMAND(FontAtlasRHITestRead)([Texture, Gate, Result](FRHICommandListImmediate& RHICmdList)
+	{
+		RHICmdList.EnqueueLambda(TEXT("FontAtlasRHITestRead"), [Texture, Gate, Result](FRHICommandListBase&)
+		{
+			// Timed, so a wait on the RHI thread elsewhere fails the test instead of hanging it
+			Result->bGateOpened = Gate->Wait(FTimespan::FromSeconds(30));
+			Result->bTexture = Texture->TextureRHI.IsValid();
+			Result->bSampler = Texture->SamplerStateRHI.IsValid();
+			Result->bRead = true;
+		});
+		RHICmdList.ImmediateFlush(EImmediateFlushType::DispatchToRHIThread);
+	});
+}
+
 } // namespace Private
 
 // A renderer without Slate has no release listener that waits for the rendering thread. Flushing its cache while page
@@ -240,14 +267,7 @@ TEST_CASE_NAMED(FontAtlasRHIFlushWhileRHIThreadReads, "UE::Engine::Fonts::AtlasR
 	FlushRenderingCommands();
 	REQUIRE(Texture->TextureRHI.IsValid());
 
-	struct FReadResult
-	{
-		std::atomic<bool> bRead = false;
-		bool bGateOpened = false;
-		bool bTexture = false;
-		bool bSampler = false;
-	};
-	const TSharedRef<FReadResult> Result = MakeShared<FReadResult>();
+	const TSharedRef<Private::FRHIThreadReadResult> Result = MakeShared<Private::FRHIThreadReadResult>();
 
 	// Holds the RHI thread before it reads the page, until the rendering thread has run the commands the flush queues
 	FEvent* RHIThreadGate = FPlatformProcess::GetSynchEventFromPool(true);
@@ -257,18 +277,7 @@ TEST_CASE_NAMED(FontAtlasRHIFlushWhileRHIThreadReads, "UE::Engine::Fonts::AtlasR
 		FlushRenderingCommands();
 		FPlatformProcess::ReturnSynchEventToPool(RHIThreadGate);
 	};
-	ENQUEUE_RENDER_COMMAND(FontAtlasRHITestRead)([Texture, RHIThreadGate, Result](FRHICommandListImmediate& RHICmdList)
-	{
-		RHICmdList.EnqueueLambda(TEXT("FontAtlasRHITestRead"), [Texture, RHIThreadGate, Result](FRHICommandListBase&)
-		{
-			// Timed, so a wait on the RHI thread elsewhere fails the test instead of hanging it
-			Result->bGateOpened = RHIThreadGate->Wait(FTimespan::FromSeconds(30));
-			Result->bTexture = Texture->TextureRHI.IsValid();
-			Result->bSampler = Texture->SamplerStateRHI.IsValid();
-			Result->bRead = true;
-		});
-		RHICmdList.ImmediateFlush(EImmediateFlushType::DispatchToRHIThread);
-	});
+	Private::EnqueueRHIThreadRead(Texture, RHIThreadGate, Result);
 
 	// The flush drops the page while the command above still waits to read it
 	FontCache->RequestFlushCache(TEXT("FlushWhileRHIThreadReads test"));
