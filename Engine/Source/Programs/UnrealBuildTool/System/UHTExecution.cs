@@ -396,8 +396,12 @@ namespace UnrealBuildTool
 
 				return module.Rules._plugin.Name;
 			}
+			// TEMP UE-422976: Add an exception for VerseNative being a module that can hold Verse.
+			// This move has to happen before the rest of the changes to support verse source in engine modules lands.
+			bool isVerseNative = module.Name == "VerseNative";
+
 			// We currently allow Verse only in plugins and programs
-			if (module.HasVerse && module.Rules.Context.DefaultUHTModuleType.GetValueOrDefault(UHTModuleType.Program) != UHTModuleType.Program)
+			if (module.HasVerse && !isVerseNative && module.Rules.Context.DefaultUHTModuleType.GetValueOrDefault(UHTModuleType.Program) != UHTModuleType.Program)
 			{
 				throw new BuildException("Module '{0}' has an associated Verse directory but it is neither in a plugin nor program.", module.Name);
 			}

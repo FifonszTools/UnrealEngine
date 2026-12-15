@@ -44,7 +44,7 @@
 			"PlatformDenyList": [ "TVOS" ]
 		},
 		{
-			"Name": "VerseNative",
+			"Name": "VerseNativeLoader",
 			"Type": "Runtime",
 			"LoadingPhase": "EarliestPossible"
 		},

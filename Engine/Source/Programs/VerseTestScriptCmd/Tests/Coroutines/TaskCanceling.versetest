@@ -2,7 +2,7 @@
 # Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 # `task.Canceling[]` succeeds only while a task is executing a cancel. Per the phase rules documented on
-# `task` (Engine/Plugins/Solaris/Source/VerseNative/Verse/Concurrency/Task.native.verse): an active task is
+# `task` (Engine/Source/Runtime/Solaris/VerseNative/Verse/Concurrency/Task.native.verse): an active task is
 # not canceling, and a task canceled with no `defer` code skips the "Canceling" phase and goes straight to
 # "Canceled". SpawnAndTask.versetest covers the other phase queries.
 

@@ -1253,6 +1253,11 @@ TOptional<TArray<TOptional<FVerseValue>>> Persona::FromJson(const string& Arg, c
 
 TOptional<FVerseValue> Persona::Cast(const FVerseValue& Arg, type Type)
 {
+	if (Type.IsParametric())
+	{
+		return {};
+	}
+
 #if WITH_VERSE_VM_LAYOUT
 	Verse::VCell* Cell = Arg.GetValue().ExtractCell();
 	if (!Cell)

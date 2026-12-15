@@ -563,7 +563,6 @@ namespace UnrealBuildTool
 			switch (moduleName)
 			{
 				case "Solaris":
-				case "VerseNative":
 				case "VersePredicts":
 				case "SolarisRuntimeTests":
 					return false;

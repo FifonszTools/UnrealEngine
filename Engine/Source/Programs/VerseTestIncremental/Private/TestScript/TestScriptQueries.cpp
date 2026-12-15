@@ -212,7 +212,7 @@ static TArray<FGlitchRecord> ParseAssertText(IQueryContext& Context, const TQuer
 // A package every assert's package depends on, as _BuiltInPackageNames of the legacy build context
 static bool IsBuiltInPackage(const uLang::CUTF8String& Name)
 {
-	return Name == "Solaris/VerseNative";
+	return Name == "Engine/VerseNative";
 }
 
 // The name of a macro whose name is an identifier, else null

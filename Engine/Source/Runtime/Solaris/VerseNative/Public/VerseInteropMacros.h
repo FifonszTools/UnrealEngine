@@ -17,12 +17,16 @@
 #include "VerseFunctionReport.h" // IWYU pragma: keep
 #include "VerseRuntimeType.h"
 #include "VerseInteropStatics.h" // IWYU pragma: keep
+#include "VerseVM/VVMNativeTuple.h"
+#include "VerseVM/VVMNativeType.h"
+#include "VerseVM/VVMRuntimeError.h"
 #include "VerseVM/VVMVerseClass.h"
 #include "VerseVM/VVMVerseNativeTypeDesc.h" // IWYU pragma: keep
 #include "VerseScope.h" // IWYU pragma: keep
 
 #include <memory> // For `std::addressof`, needed to take the address of template instantiations of incomplete types
 #include <type_traits> // For `std::void_t`
+#include <utility> // For `std::index_sequence`
 
 #if !WITH_VERSE_BPVM
 #include "VerseVM/VVMContext.h"
@@ -263,9 +267,112 @@
 #define V_REQUIRE_CONCRETE_EFFECT_TOKEN
 #define V_BUMP_NATIVE_WRITE_EPOCH
 
+namespace _Verse_Private___
+{
+	template <typename ParamType, typename = void>
+	struct TCastableNativeTypeValidator
+	{
+		static constexpr bool bNeedsValidation = false;
+
+		static bool HasParametricType(const ParamType&)
+		{
+			return false;
+		}
+	};
+
+	template <typename ParamType>
+	struct TCastableNativeTypeValidator<ParamType, std::enable_if_t<std::is_convertible_v<ParamType*, ::Verse::FNativeCastableType*>>>
+	{
+		static constexpr bool bNeedsValidation = true;
+
+		static bool HasParametricType(const ParamType& Value)
+		{
+			return Value.IsParametric();
+		}
+	};
+
+	template <typename ElementType, typename AllocatorType>
+	struct TCastableNativeTypeValidator<TArray<ElementType, AllocatorType>>
+	{
+		static constexpr bool bNeedsValidation = TCastableNativeTypeValidator<ElementType>::bNeedsValidation;
+
+		static bool HasParametricType(const TArray<ElementType, AllocatorType>& Array)
+		{
+			for (const ElementType& Element : Array)
+			{
+				if (TCastableNativeTypeValidator<ElementType>::HasParametricType(Element))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+	};
+
+	template <typename ValueType>
+	struct TCastableNativeTypeValidator<TOptional<ValueType>>
+	{
+		static constexpr bool bNeedsValidation = TCastableNativeTypeValidator<ValueType>::bNeedsValidation;
+
+		static bool HasParametricType(const TOptional<ValueType>& Option)
+		{
+			return Option.IsSet() && TCastableNativeTypeValidator<ValueType>::HasParametricType(Option.GetValue());
+		}
+	};
+
+	template <typename KeyType, typename ValueType, typename SetAllocator, typename KeyFuncs>
+	struct TCastableNativeTypeValidator<TMap<KeyType, ValueType, SetAllocator, KeyFuncs>>
+	{
+		static constexpr bool bNeedsValidation =
+			TCastableNativeTypeValidator<KeyType>::bNeedsValidation || TCastableNativeTypeValidator<ValueType>::bNeedsValidation;
+
+		static bool HasParametricType(const TMap<KeyType, ValueType, SetAllocator, KeyFuncs>& Map)
+		{
+			for (const auto& [Key, Value] : Map)
+			{
+				if (TCastableNativeTypeValidator<KeyType>::HasParametricType(Key)
+					|| TCastableNativeTypeValidator<ValueType>::HasParametricType(Value))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+	};
+
+	template <typename... ElementTypes>
+	struct TCastableNativeTypeValidator<::Verse::TNativeTuple<ElementTypes...>>
+	{
+		static constexpr bool bNeedsValidation = (TCastableNativeTypeValidator<ElementTypes>::bNeedsValidation || ...);
+
+		template <size_t... Indices>
+		static bool HasParametricTypeImpl(const ::Verse::TNativeTuple<ElementTypes...>& Tuple, std::index_sequence<Indices...>)
+		{
+			return (TCastableNativeTypeValidator<ElementTypes>::HasParametricType(Tuple.template Get<Indices>()) || ...);
+		}
+
+		static bool HasParametricType(const ::Verse::TNativeTuple<ElementTypes...>& Tuple)
+		{
+			return HasParametricTypeImpl(Tuple, std::index_sequence_for<ElementTypes...>{});
+		}
+	};
+} // namespace _Verse_Private___
+
+#define V_VALIDATE_MARSHALLED_PARAM(ParamName) \
+	if constexpr (::_Verse_Private___::TCastableNativeTypeValidator<std::decay_t<decltype(ParamName)>>::bNeedsValidation) \
+	{ \
+		if (UNLIKELY(::_Verse_Private___::TCastableNativeTypeValidator<std::decay_t<decltype(ParamName)>>::HasParametricType(ParamName))) \
+		{ \
+			RAISE_VERSE_RUNTIME_ERROR(::Verse::ERuntimeDiagnostic::ErrRuntime_GeneratedNativeInternal, TEXT("Attempted to pass a parametric type as a castable type parameter.")); \
+			P_FINISH; \
+			return; \
+		} \
+	}
+
 #define V_MARSHAL_PARAM_TYPED(ParamName, CppType) \
 	CppType& ParamName = *reinterpret_cast<CppType*>(V_PARAM + static_cast<const FProperty*>(V_CURRENT_FIELD)->GetOffset_ForUFunction()); \
-	V_CURRENT_FIELD = V_CURRENT_FIELD->Next;
+	V_CURRENT_FIELD = V_CURRENT_FIELD->Next; \
+	V_VALIDATE_MARSHALLED_PARAM(ParamName)
 
 /// @see P_GET_UBOOL
 #define V_MARSHAL_PARAM_BOOL(ParamName) \
@@ -295,7 +402,8 @@
 
 #define V_MARSHAL_PARAM_NAMED(ValueType, ParamName) \
 	ValueType& ParamName = reinterpret_cast<TOptional<ValueType>*>(V_PARAM + static_cast<const FProperty*>(V_CURRENT_FIELD)->GetOffset_ForUFunction())->GetValue(); \
-	V_CURRENT_FIELD = V_CURRENT_FIELD->Next;
+	V_CURRENT_FIELD = V_CURRENT_FIELD->Next; \
+	V_VALIDATE_MARSHALLED_PARAM(ParamName)
 
 #define V_MARSHALLING_PARAM_BEGIN \
 	const _Verse_Private___::FCons<const FField*>* V_FIELD_LIST = nullptr; \

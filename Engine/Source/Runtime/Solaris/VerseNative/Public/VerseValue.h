@@ -188,7 +188,7 @@ struct FVerseValue
 	{
 		if (LIKELY(IsUObject()))
 		{
-			return AsUObjectChecked()->IsA(Type.AsUEClassCheckedUnsafeDoNotUse());
+			return Type.IsTypeOf(AsUObjectChecked());
 		}
 		return false;
 	}
@@ -326,7 +326,7 @@ private:
 		}
 		if (LIKELY(IsUObject()))
 		{
-			return AsUObjectChecked()->IsA(Type.AsUEClassCheckedUnsafeDoNotUse());
+			return Type.IsTypeOf(AsUObjectChecked());
 		}
 		return false;
 	}

@@ -45,6 +45,7 @@ VERSENATIVE_API UE::Verse::FRuntimeType& GetRuntimeTypeFromProperty(FProperty* P
 #if WITH_VERSE_VM
 AUTORTFM_DISABLE VERSENATIVE_API UE::Verse::FRuntimeType* GetRuntimeTypeForVValue(::Verse::FAllocationContext Context, ::Verse::VValue Value);
 #endif
+VERSENATIVE_API bool DoesClassObjectFitProperty(const FProperty& DestProperty, const UObject* RawObj);
 VERSENATIVE_API void operator<<(FStructuredArchive::FSlot Slot, FRuntimeType*& Type);
 VERSENATIVE_API UE::Verse::FRuntimeType* ImportRuntimeTypeFromText(const TCHAR*& InputCursor, FOutputDevice* ErrorText);
 VERSENATIVE_API void ExportRuntimeTypeToText(FString& OutputString, UE::Verse::FRuntimeType& Type);
@@ -89,18 +90,27 @@ namespace Private
 		{
 			new(Data) CType();
 		}
-		virtual void InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const override
+		virtual bool TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty = nullptr) const override
 		{
-			if (this == &SourceType)
+			const FRuntimeType* UnwrappedType = &SourceType;
+			while (UnwrappedType->Kind == FRuntimeType::EKind::Dynamic)
+			{
+				const FDynamicallyTypedValue* SourceValue = static_cast<const FDynamicallyTypedValue*>(SourceData);
+				if (&SourceValue->GetType() == &FDynamicallyTypedValue::NullType())
+				{
+					InitializeValue(DestData);
+					return false;
+				}
+				SourceData = SourceValue->GetDataPointer();
+				UnwrappedType = &static_cast<const FRuntimeType&>(SourceValue->GetType());
+			}
+			if (this == UnwrappedType)
 			{
 				new(DestData) CType(*static_cast<const CType*>(SourceData));
+				return true;
 			}
-			else
-			{
-				check(SourceType.Kind == FRuntimeType::EKind::Dynamic);
-				const FDynamicallyTypedValue* SourceValue = static_cast<const FDynamicallyTypedValue*>(SourceData);
-				InitializeValueFrom(DestData, SourceValue->GetDataPointer(), static_cast<const FRuntimeType&>(SourceValue->GetType()));
-			}
+			InitializeValue(DestData);
+			return false;
 		}
 		virtual void DestroyValue(void* Data) const override
 		{
@@ -237,6 +247,8 @@ namespace Private
 		Collector.AddReferencedObject(Object);
 	}
 	template<>
+	VERSENATIVE_API bool TRuntimeTypeFromCType<TObjectPtr<UObject>>::TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty) const;
+	template<>
 	void TRuntimeTypeFromCType<TObjectPtr<UObject>>::InstanceSubobjects(TObjectPtr<UObject>& Object, const TObjectPtr<UObject>* DefaultData, TNotNull<UObject*> Owner, FObjectInstancingGraph* InstanceGraph) const;
 #if WITH_VERSE_VM
 	template<>
@@ -328,6 +340,7 @@ struct FRuntimeTypeClass : FRuntimeTypeObject
 {
 	static VERSENATIVE_API FRuntimeTypeClass& Get();
 
+	VERSENATIVE_API virtual bool TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty = nullptr) const override;
 #if WITH_VERSE_VM
 	AUTORTFM_DISABLE VERSENATIVE_API virtual ::Verse::VValue ToVValue(::Verse::FAllocationContext Context, const void* Data) const override;
 	AUTORTFM_DISABLE VERSENATIVE_API virtual bool InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const override;
@@ -354,7 +367,7 @@ struct FRuntimeTypeLogic : Private::TRuntimeTypeFromCType<bool>
 {
 	static VERSENATIVE_API FRuntimeTypeLogic& Get();
 
-	VERSENATIVE_API void InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const override;
+	VERSENATIVE_API virtual bool TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty = nullptr) const override;
 
 	VERSENATIVE_API virtual uint32 GetValueHash(const void* Data) const override;
 
@@ -391,6 +404,8 @@ struct FRuntimeTypeRational : Private::TRuntimeTypeFromCType<FVerseRational>
 {
 	static VERSENATIVE_API FRuntimeTypeRational& Get();
 
+	VERSENATIVE_API virtual bool TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty = nullptr) const override;
+
 	VERSENATIVE_API virtual bool AreEquivalent(const void* DataA, const FRuntimeType& TypeB, const void* DataB) const override;
 
 	VERSENATIVE_API virtual void ExportValueToText(FString& OutputString, const void* Data, const void* DefaultData, UObject* Parent, UObject* ExportRootScope) const override;
@@ -406,6 +421,8 @@ VERSE_DEFINE_NONPARAMETRIC_RUNTIME_TYPE(FRuntimeTypeRational, FVerseRational);
 struct FRuntimeTypeString : Private::TRuntimeTypeFromCType<verse::string>
 {
 	static VERSENATIVE_API FRuntimeTypeString& Get();
+
+	VERSENATIVE_API virtual bool TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty = nullptr) const override;
 
 	VERSENATIVE_API virtual bool AreEquivalent(const void* DataA, const FRuntimeType& TypeB, const void* DataB) const override;
 
@@ -473,7 +490,7 @@ struct FRuntimeTypeOption : FRuntimeType
 	VERSENATIVE_API virtual void MarkValueReachable(void* Data, FReferenceCollector& Collector) const override;
 
 	VERSENATIVE_API virtual void InitializeValue(void* Data) const override;
-	VERSENATIVE_API virtual void InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const override;
+	VERSENATIVE_API virtual bool TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty = nullptr) const override;
 	VERSENATIVE_API virtual void DestroyValue(void* Data) const override;
 
 #if WITH_VERSE_VM
@@ -535,7 +552,7 @@ struct FRuntimeTypeReference : FRuntimeType
 
 	VERSENATIVE_API virtual void InitializeValue(void* Data) const override;
 
-	VERSENATIVE_API virtual void InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const override;
+	VERSENATIVE_API virtual bool TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty = nullptr) const override;
 
 	VERSENATIVE_API virtual void DestroyValue(void* Data) const override;
 
@@ -600,7 +617,7 @@ struct FRuntimeTypeArray : FRuntimeType
 	VERSENATIVE_API virtual void MarkValueReachable(void* Data, FReferenceCollector& Collector) const override;
 
 	VERSENATIVE_API virtual void InitializeValue(void* Data) const override;
-	VERSENATIVE_API virtual void InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const override;
+	VERSENATIVE_API virtual bool TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty = nullptr) const override;
 	VERSENATIVE_API virtual void DestroyValue(void* Data) const override;
 
 #if WITH_VERSE_VM
@@ -656,7 +673,7 @@ struct FRuntimeTypeMap : FRuntimeType
 	VERSENATIVE_API virtual void MarkValueReachable(void* Data, FReferenceCollector& Collector) const override;
 
 	VERSENATIVE_API virtual void InitializeValue(void* Data) const override;
-	VERSENATIVE_API virtual void InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const override;
+	VERSENATIVE_API virtual bool TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty = nullptr) const override;
 	VERSENATIVE_API virtual void DestroyValue(void* Data) const override;
 
 #if WITH_VERSE_VM
@@ -716,7 +733,7 @@ struct FRuntimeTypeTuple : FRuntimeType
 	VERSENATIVE_API virtual void MarkValueReachable(void* Data, FReferenceCollector& Collector) const override;
 
 	VERSENATIVE_API virtual void InitializeValue(void* Data) const override;
-	VERSENATIVE_API virtual void InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const override;
+	VERSENATIVE_API virtual bool TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty = nullptr) const override;
 	VERSENATIVE_API virtual void DestroyValue(void* Data) const override;
 
 #if WITH_VERSE_VM
@@ -771,6 +788,7 @@ struct FRuntimeTypeStruct : FRuntimeType
 	{
 		FString Name;
 		FRuntimeType& Type;
+		const FProperty* Property;
 		int32 Offset;
 	};
 
@@ -785,7 +803,7 @@ struct FRuntimeTypeStruct : FRuntimeType
 	VERSENATIVE_API virtual void MarkValueReachable(void* Data, FReferenceCollector& Collector) const override;
 
 	VERSENATIVE_API virtual void InitializeValue(void* Data) const override;
-	VERSENATIVE_API virtual void InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const override;
+	VERSENATIVE_API virtual bool TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty = nullptr) const override;
 	VERSENATIVE_API virtual void DestroyValue(void* Data) const override;
 
 #if WITH_VERSE_VM
@@ -825,6 +843,7 @@ struct FRuntimeTypeEnum : Private::TRuntimeTypeFromCType<EVerseAnyEnum>
 
 	VERSENATIVE_API virtual void AppendDiagnosticString(FUtf8StringBuilderBase& Builder, const void* Data, uint32 RecursionDepth) const override;
 	VERSENATIVE_API virtual void MarkReachable(FReferenceCollector& Collector) override;
+	VERSENATIVE_API virtual bool TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty = nullptr) const override;
 
 #if WITH_VERSE_VM
 	AUTORTFM_DISABLE VERSENATIVE_API virtual ::Verse::VValue ToVValue(::Verse::FAllocationContext Context, const void* Data) const override;

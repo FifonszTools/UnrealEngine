@@ -4,7 +4,7 @@ using { /Verse.org/Persona }
 using { /Verse.org/Tests/VerseTestScriptCmd }
 
 # The sparse-array overload of Persona FromJson given text that is not a sparse array.
-# Persona.native.verse (Engine/Plugins/Solaris/Source/VerseNative/Verse) documents the overload as:
+# Persona.native.verse (Engine/Source/Runtime/Solaris/VerseNative/Verse) documents the overload as:
 #   @doc("From a JSON string representing a sparse array where each element, if it exists, conforms to the
 #         corresponding type element, produce array of optional values.")
 # and the schema of a sparse array (the ToJson(:[]type) overload) as:

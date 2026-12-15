@@ -81,6 +81,6 @@ bytecode code generator and debugger, and the higher-level C++ value API are sib
 ## See also
 
 - `../../README.md` - parent CoreUObject module.
-- `Engine/Plugins/Solaris/Source/VerseNative` - module hosting the higher-level C++ API for Verse values.
+- `Engine/Source/Runtime/Solaris/VerseNative` - module hosting the higher-level C++ API for Verse values.
 - `Engine/Plugins/VerseVM` - plugin hosting uLang-to-bytecode code generation and the socket debugger.
 - `Engine/Source/Runtime/VerseCompiler` - the compiler front end, independent of the VM by design.

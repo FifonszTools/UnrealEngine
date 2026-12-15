@@ -11,6 +11,7 @@
 #include "Misc/StructBuilder.h"
 #include "UObject/ObjectInstancingGraph.h"
 #include "UObject/PropertyOptional.h"
+#include "UObject/VerseClassProperty.h"
 #include "UObject/VerseStringProperty.h"
 #include "Serialization/StructuredArchive.h"
 #include "Templates/UniquePtr.h"
@@ -24,6 +25,7 @@
 #include "VerseVM/VVMTextPrinting.h"
 #include "VerseVM/VVMUnreachable.h"
 #include "VerseVM/VVMValuePrinting.h"
+#include "VerseVM/VVMVerseClass.h"
 #include "VerseVM/VVMVerseEnum.h"
 #include "VerseVM/VVMVerseStruct.h"
 #include "VerseString.h"
@@ -64,6 +66,68 @@
 DEFINE_LOG_CATEGORY_STATIC(LogVerseRuntimeType, Display, All);
 
 namespace {
+bool UnwrapDynamicSource(const void*& InOutSourceData, const UE::Verse::FRuntimeType*& InOutSourceType)
+{
+	while (InOutSourceType->Kind == UE::Verse::FRuntimeType::EKind::Dynamic)
+	{
+		const UE::FDynamicallyTypedValue* SourceValue = static_cast<const UE::FDynamicallyTypedValue*>(InOutSourceData);
+		if (&SourceValue->GetType() == &UE::FDynamicallyTypedValue::NullType())
+		{
+			return false;
+		}
+		InOutSourceData = SourceValue->GetDataPointer();
+		InOutSourceType = &static_cast<const UE::Verse::FRuntimeType&>(SourceValue->GetType());
+	}
+	return true;
+}
+
+bool IsTupleStruct(const UScriptStruct* Struct)
+{
+	const UVerseStruct* VerseStruct = Cast<UVerseStruct>(Struct);
+	return VerseStruct && VerseStruct->IsTuple();
+}
+
+bool IsEmptyTupleStruct(const UE::Verse::FRuntimeTypeStruct& StructType)
+{
+	const UScriptStruct* Struct = StructType.GetStruct();
+	if (!IsTupleStruct(Struct))
+	{
+		return false;
+	}
+	const int32 NumFields = StructType.GetFields().Num();
+	if (NumFields == 0)
+	{
+		return true;
+	}
+	return NumFields == 1
+		&& Struct->ChildProperties
+		&& Struct->ChildProperties->GetFName() == UVerseClass::StructPaddingDummyName
+		&& Struct->ChildProperties->Next == nullptr;
+}
+
+bool DoesObjectFitProperty(const FProperty& DestProperty, const UObject* Obj)
+{
+	const FObjectProperty* ObjProp = CastField<FObjectProperty>(&DestProperty);
+	if (!ObjProp)
+	{
+		return false;
+	}
+	if (!Obj)
+	{
+		return !ObjProp->HasAnyPropertyFlags(CPF_NonNullable);
+	}
+	const UClass* ExpectedClass = ObjProp->PropertyClass;
+	if (!ExpectedClass)
+	{
+		return false;
+	}
+	if (ExpectedClass->HasAnyClassFlags(CLASS_Interface))
+	{
+		return Obj->GetClass()->ImplementsInterface(ExpectedClass);
+	}
+	return Obj->IsA(ExpectedClass);
+}
+
 struct FVerseRuntimeTypeCache
 {
 	template<typename KeyType, typename ValueType>
@@ -212,7 +276,20 @@ FStructBuilder CalcTupleNumBytesAndAlignment(const TArray<UE::Verse::FRuntimeTyp
 	{
 		StructBuilder.AddMember(CoerceSizeToInt32(ElementType->GetNumBytes()), ElementType->GetMinAlignment());
 	}
+	if (ElementTypes.IsEmpty())
+	{
+		// Empty tuple occupies one padding byte, matching its reflected struct layout.
+		StructBuilder.AddMember(1, 1);
+	}
 	return StructBuilder;
+}
+
+void InitializeEmptyTuplePadding(const TArray<UE::Verse::FRuntimeType*>& ElementTypes, void* Data)
+{
+	if (ElementTypes.IsEmpty())
+	{
+		*static_cast<uint8*>(Data) = 0;
+	}
 }
 
 SIZE_T CalcTupleNumBytes(const TArray<UE::Verse::FRuntimeType*>& ElementTypes)
@@ -619,6 +696,43 @@ UE::Verse::FRuntimeType* UE::Verse::ImportRuntimeTypeFromText(const TCHAR*& Inpu
 
 namespace UE::Verse {
 
+bool DoesClassObjectFitProperty(const FProperty& DestProperty, const UObject* RawObj)
+{
+	if (const FClassProperty* ClassProp = CastField<FClassProperty>(&DestProperty))
+	{
+		if (!RawObj)
+		{
+			return !CastField<FVerseClassProperty>(ClassProp)
+				&& !ClassProp->HasAnyPropertyFlags(CPF_NonNullable);
+		}
+		const UClass* ClassObj = Cast<UClass>(RawObj);
+		if (!ClassObj)
+		{
+			return false;
+		}
+		if (const UClass* MetaClass = ClassProp->MetaClass)
+		{
+			const bool bMatchesMeta = MetaClass->HasAnyClassFlags(CLASS_Interface)
+				? (ClassObj == MetaClass || ClassObj->ImplementsInterface(MetaClass))
+				: ClassObj->IsChildOf(MetaClass);
+			if (!bMatchesMeta)
+			{
+				return false;
+			}
+		}
+		if (const FVerseClassProperty* VerseClassProp = CastField<FVerseClassProperty>(ClassProp))
+		{
+			if ((VerseClassProp->bRequiresConcrete && !FVerseClassProperty::StaticIsClassConcrete(ClassObj))
+				|| (VerseClassProp->bRequiresCastable && !FVerseClassProperty::StaticIsClassCastable(ClassObj)))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+	return DoesObjectFitProperty(DestProperty, RawObj);
+}
+
 UE::Verse::FRuntimeType& GetRuntimeTypeFromProperty(FProperty* Property)
 {
 	using namespace UE::Verse;
@@ -638,13 +752,14 @@ UE::Verse::FRuntimeType& GetRuntimeTypeFromProperty(FProperty* Property)
 	{
 		return FRuntimeTypeLogic::Get();
 	}
-	else if (CastField<FObjectProperty>(Property))
+	else if (FObjectProperty* ObjectProperty = CastField<FObjectProperty>(Property))
 	{
+		if (CastField<FClassProperty>(ObjectProperty)
+			|| (ObjectProperty->PropertyClass && ObjectProperty->PropertyClass->IsChildOf<UStruct>()))
+		{
+			return FRuntimeTypeClass::Get();
+		}
 		return FRuntimeTypeObject::Get();
-	}
-	else if (CastField<FClassProperty>(Property))
-	{
-		return FRuntimeTypeClass::Get();
 	}
 	else if (FEnumProperty* EnumProperty = CastField<FEnumProperty>(Property))
 	{
@@ -1171,6 +1286,32 @@ bool FRuntimeTypeInt64::ImportValueFromText(const TCHAR*& InputCursor, void* Dat
 	return ImportIntegerValueFromText(InputCursor, Value);
 }
 
+bool FRuntimeTypeRational::TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty) const
+{
+	const FRuntimeType* UnwrappedType = &SourceType;
+	if (!UnwrapDynamicSource(SourceData, UnwrappedType))
+	{
+		InitializeValue(DestData);
+		return false;
+	}
+
+	if (this == UnwrappedType
+		|| (UnwrappedType->Kind == EKind::Struct
+			&& static_cast<const FRuntimeTypeStruct*>(UnwrappedType)->GetStruct() == FVerseRational::StaticStruct()))
+	{
+		new(DestData) FVerseRational(*static_cast<const FVerseRational*>(SourceData));
+		return true;
+	}
+	if (UnwrappedType->Kind == EKind::Int64)
+	{
+		new(DestData) FVerseRational{*static_cast<const int64*>(SourceData), 1};
+		return true;
+	}
+
+	InitializeValue(DestData);
+	return false;
+}
+
 bool FRuntimeTypeRational::AreEquivalent(const void* DataA, const FRuntimeType& TypeB, const void* DataB) const
 {
 	if (TypeB.Kind == EKind::Int64)
@@ -1275,6 +1416,23 @@ void FRuntimeTypeObject::ForEachSubobject(const void* Data, TFunctionRef<void(co
 }
 
 template<>
+bool UE::Verse::Private::TRuntimeTypeFromCType<TObjectPtr<UObject>>::TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty) const
+{
+	const FRuntimeType* UnwrappedType = &SourceType;
+	if (UnwrapDynamicSource(SourceData, UnwrappedType) && this == UnwrappedType)
+	{
+		const TObjectPtr<UObject>& SourceObj = *static_cast<const TObjectPtr<UObject>*>(SourceData);
+		if (!DestProperty || DoesObjectFitProperty(*DestProperty, SourceObj))
+		{
+			new(DestData) TObjectPtr<UObject>(SourceObj);
+			return true;
+		}
+	}
+	InitializeValue(DestData);
+	return false;
+}
+
+template<>
 void UE::Verse::Private::TRuntimeTypeFromCType<TObjectPtr<UObject>>::InstanceSubobjects(TObjectPtr<UObject>& Object, const TObjectPtr<UObject>* DefaultData, TNotNull<UObject*> Owner, FObjectInstancingGraph* InstanceGraph) const
 {
 	UObject* InstancedObject = InstanceGraph->InstancePropertyValue(DefaultData ? *DefaultData : nullptr, Object, Owner, EInstancePropertyValueFlags::CausesInstancing | EInstancePropertyValueFlags::AllowSelfReference);
@@ -1365,6 +1523,38 @@ bool FRuntimeTypeClass::InitializeFromVValue(::Verse::FAllocationContext Context
 }
 #endif
 
+bool FRuntimeTypeClass::TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty) const
+{
+	const FRuntimeType* UnwrappedType = &SourceType;
+	if (!UnwrapDynamicSource(SourceData, UnwrappedType))
+	{
+		InitializeValue(DestData);
+		return false;
+	}
+
+	if (this == UnwrappedType)
+	{
+		const TObjectPtr<UObject>& SourceObj = *static_cast<const TObjectPtr<UObject>*>(SourceData);
+		if (!DestProperty || DoesClassObjectFitProperty(*DestProperty, SourceObj))
+		{
+			new(DestData) TObjectPtr<UObject>(SourceObj);
+			return true;
+		}
+	}
+	else if (UnwrappedType->Kind == EKind::Object)
+	{
+		const TObjectPtr<UObject>& SourceObj = *static_cast<const TObjectPtr<UObject>*>(SourceData);
+		if ((!SourceObj || SourceObj->IsA<UStruct>()) && (!DestProperty || DoesClassObjectFitProperty(*DestProperty, SourceObj)))
+		{
+			new(DestData) TObjectPtr<UObject>(SourceObj);
+			return true;
+		}
+	}
+
+	InitializeValue(DestData);
+	return false;
+}
+
 bool FRuntimeTypeClass::HasIntrusiveUnsetOptionalState() const
 {
 	return false;
@@ -1372,27 +1562,36 @@ bool FRuntimeTypeClass::HasIntrusiveUnsetOptionalState() const
 
 void FRuntimeTypeClass::InitializeIntrusiveUnsetOptionalValue(void* Data) const
 {
-	check(false);
+	VERSE_UNREACHABLE();
 }
 
 bool FRuntimeTypeClass::IsIntrusiveOptionalValueSet(const void* Data) const
 {
-	check(false);
-	return true;
+	VERSE_UNREACHABLE();
 }
 
-void FRuntimeTypeLogic::InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const
+bool FRuntimeTypeLogic::TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty) const
 {
-	if (this == &SourceType)
+	const FRuntimeType* UnwrappedType = &SourceType;
+	if (!UnwrapDynamicSource(SourceData, UnwrappedType))
+	{
+		InitializeValue(DestData);
+		return false;
+	}
+
+	if (this == UnwrappedType)
 	{
 		new(DestData) uint8((*static_cast<const uint8*>(SourceData)) & 1);
+		return true;
 	}
-	else
+	if (UnwrappedType->Kind == EKind::Tuple && static_cast<const FRuntimeTypeTuple*>(UnwrappedType)->NumElements() == 0)
 	{
-		check(SourceType.Kind == FRuntimeType::EKind::Dynamic);
-		const FDynamicallyTypedValue* SourceValue = static_cast<const FDynamicallyTypedValue*>(SourceData);
-		InitializeValueFrom(DestData, SourceValue->GetDataPointer(), static_cast<const FRuntimeType&>(SourceValue->GetType()));
+		new(DestData) uint8(0);
+		return true;
 	}
+
+	InitializeValue(DestData);
+	return false;
 }
 
 uint32 FRuntimeTypeLogic::GetValueHash(const void* Data) const
@@ -1439,6 +1638,90 @@ bool FRuntimeTypeLogic::ImportValueFromText(const TCHAR*& InputCursor, void* Dat
 	{
 		return false;
 	}
+}
+
+bool FRuntimeTypeString::TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty) const
+{
+	const FRuntimeType* UnwrappedType = &SourceType;
+	if (!UnwrapDynamicSource(SourceData, UnwrappedType))
+	{
+		InitializeValue(DestData);
+		return false;
+	}
+
+	if (this == UnwrappedType)
+	{
+		new(DestData) verse::string(*static_cast<const verse::string*>(SourceData));
+		return true;
+	}
+
+	const FRuntimeType& Char8Type = FRuntimeTypeChar8::Get();
+	if (UnwrappedType->Kind == EKind::Tuple)
+	{
+		const FRuntimeTypeTuple& SourceTypeTuple = static_cast<const FRuntimeTypeTuple&>(*UnwrappedType);
+		const int32 NumChars = SourceTypeTuple.NumElements();
+		TArray<UTF8CHAR, TInlineAllocator<64>> Chars;
+		Chars.Reserve(NumChars);
+
+		FStructBuilder SourceStructBuilder;
+		const uint8* SourceElementsData = static_cast<const uint8*>(SourceData);
+		for (int32 Index = 0; Index < NumChars; ++Index)
+		{
+			const FRuntimeType& SourceElementType = SourceTypeTuple[Index];
+			const int32 SourceElementOffset = SourceStructBuilder.AddMember(
+				CoerceSizeToInt32(SourceElementType.GetNumBytes()),
+				SourceElementType.GetMinAlignment());
+			verse::char8 CharValue = 0;
+			if (!Char8Type.TryInitializeValueFrom(&CharValue, SourceElementsData + SourceElementOffset, SourceElementType))
+			{
+				InitializeValue(DestData);
+				return false;
+			}
+			Chars.Add(CharValue);
+		}
+		new(DestData) verse::string(FUtf8String::ConstructFromPtrSize(Chars.GetData(), NumChars));
+		return true;
+	}
+	if (UnwrappedType->Kind == EKind::Array)
+	{
+		const FRuntimeTypeArray& SourceTypeArray = static_cast<const FRuntimeTypeArray&>(*UnwrappedType);
+		const FScriptArray* SourceArray = static_cast<const FScriptArray*>(SourceData);
+		const int32 NumChars = SourceArray->Num();
+		const FRuntimeType& SourceElementType = SourceTypeArray.GetElementType();
+		if (SourceElementType.Kind == EKind::Char8)
+		{
+			const UTF8CHAR* SourceChars = static_cast<const UTF8CHAR*>(SourceArray->GetData());
+			new(DestData) verse::string(FUtf8String::ConstructFromPtrSize(SourceChars, NumChars));
+			return true;
+		}
+		if (SourceElementType.Kind == EKind::Dynamic)
+		{
+			TArray<UTF8CHAR, TInlineAllocator<64>> Chars;
+			Chars.Reserve(NumChars);
+			const SIZE_T SourceElementNumBytes = SourceElementType.GetNumBytes();
+			const uint8* SourceElementData = static_cast<const uint8*>(SourceArray->GetData());
+			for (int32 Index = 0; Index < NumChars; ++Index)
+			{
+				verse::char8 CharValue = 0;
+				if (!Char8Type.TryInitializeValueFrom(&CharValue, SourceElementData + Index * SourceElementNumBytes, SourceElementType))
+				{
+					InitializeValue(DestData);
+					return false;
+				}
+				Chars.Add(CharValue);
+			}
+			new(DestData) verse::string(FUtf8String::ConstructFromPtrSize(Chars.GetData(), NumChars));
+			return true;
+		}
+		if (NumChars == 0 && SourceElementType.Kind == EKind::Logic)
+		{
+			InitializeValue(DestData);
+			return true;
+		}
+	}
+
+	InitializeValue(DestData);
+	return false;
 }
 
 bool FRuntimeTypeString::AreEquivalent(const void* DataA, const FRuntimeType& TypeB, const void* DataB) const
@@ -1699,7 +1982,10 @@ void FRuntimeTypeOption::DestroyValue(void* Data) const
 {
 	if (bValueHasIntrusiveUnsetOptionalState)
 	{
-		ValueType.DestroyValue(Data);
+		if (ValueType.IsIntrusiveOptionalValueSet(Data))
+		{
+			ValueType.DestroyValue(Data);
+		}
 	}
 	else
 	{
@@ -1714,44 +2000,59 @@ void FRuntimeTypeOption::DestroyValue(void* Data) const
 
 void FRuntimeTypeOption::InitializeValue(void* Data) const
 {
-	memset(Data, 0, GetNumBytes());
-}
-
-void FRuntimeTypeOption::InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const
-{
-	if (SourceType.Kind == FRuntimeType::EKind::Option)
+	if (bValueHasIntrusiveUnsetOptionalState)
 	{
-		const FRuntimeTypeOption& SourceTypeOption = static_cast<const FRuntimeTypeOption&>(SourceType);
-		bool SourceIsSet = SourceTypeOption.bValueHasIntrusiveUnsetOptionalState?
-			SourceTypeOption.ValueType.IsIntrusiveOptionalValueSet(SourceData) :
-			*reinterpret_cast<const bool*>(reinterpret_cast<const uint8*>(SourceData) + SourceTypeOption.ValueType.GetNumBytes());
-		if (bValueHasIntrusiveUnsetOptionalState)
-		{
-			if (SourceIsSet)
-			{
-				ValueType.InitializeValueFrom(DestData, SourceData, SourceTypeOption.ValueType);
-			}
-			else
-			{
-				ValueType.InitializeIntrusiveUnsetOptionalValue(DestData);
-			}
-		}
-		else
-		{
-			bool* DestIsSetPointer = reinterpret_cast<bool*>(reinterpret_cast<uint8*>(DestData) + ValueType.GetNumBytes());
-			*DestIsSetPointer = SourceIsSet;
-			if (SourceIsSet)
-			{
-				ValueType.InitializeValueFrom(DestData, SourceData, SourceTypeOption.ValueType);
-			}
-		}
+		ValueType.InitializeIntrusiveUnsetOptionalValue(Data);
 	}
 	else
 	{
-		check(SourceType.Kind == FRuntimeType::EKind::Dynamic);
-		const FDynamicallyTypedValue* SourceValue = static_cast<const FDynamicallyTypedValue*>(SourceData);
-		InitializeValueFrom(DestData, SourceValue->GetDataPointer(), static_cast<const FRuntimeType&>(SourceValue->GetType()));
+		memset(Data, 0, GetNumBytes());
 	}
+}
+
+bool FRuntimeTypeOption::TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty) const
+{
+	const FRuntimeType* UnwrappedType = &SourceType;
+	if (UnwrapDynamicSource(SourceData, UnwrappedType) && UnwrappedType->Kind == FRuntimeType::EKind::Option)
+	{
+		const FOptionalProperty* DestOptionProp = DestProperty ? CastField<FOptionalProperty>(DestProperty) : nullptr;
+		const FProperty* DestInnerProp = DestOptionProp ? DestOptionProp->GetValueProperty() : nullptr;
+		const FRuntimeTypeOption& SourceTypeOption = static_cast<const FRuntimeTypeOption&>(*UnwrappedType);
+		const bool SourceIsSet = SourceTypeOption.IsSet(SourceData);
+		if (bValueHasIntrusiveUnsetOptionalState)
+		{
+			if (!SourceIsSet)
+			{
+				ValueType.InitializeIntrusiveUnsetOptionalValue(DestData);
+				return true;
+			}
+			if (ValueType.TryInitializeValueFrom(DestData, SourceData, SourceTypeOption.ValueType, DestInnerProp))
+			{
+				return true;
+			}
+			ValueType.DestroyValue(DestData);
+			ValueType.InitializeIntrusiveUnsetOptionalValue(DestData);
+			return false;
+		}
+
+		bool* DestIsSetPointer = reinterpret_cast<bool*>(reinterpret_cast<uint8*>(DestData) + ValueType.GetNumBytes());
+		if (!SourceIsSet)
+		{
+			InitializeValue(DestData);
+			return true;
+		}
+		if (ValueType.TryInitializeValueFrom(DestData, SourceData, SourceTypeOption.ValueType, DestInnerProp))
+		{
+			*DestIsSetPointer = true;
+			return true;
+		}
+		ValueType.DestroyValue(DestData);
+		*DestIsSetPointer = false;
+		return false;
+	}
+
+	InitializeValue(DestData);
+	return false;
 }
 
 #if WITH_VERSE_VM
@@ -1886,40 +2187,18 @@ bool FRuntimeTypeOption::ImportValueFromText(const TCHAR*& InputCursor, void* Da
 
 uint32 FRuntimeTypeOption::GetValueHash(const void* Data) const
 {
-	if (bValueHasIntrusiveUnsetOptionalState)
-	{
-		return ValueType.GetValueHash(Data);
-	}
-	else
-	{
-		const bool* IsSetPointer = reinterpret_cast<const bool*>(reinterpret_cast<const uint8*>(Data) + ValueType.GetNumBytes());
-		return *IsSetPointer ? ValueType.GetValueHash(Data) : 0;
-	}
+	return IsSet(Data) ? ValueType.GetValueHash(Data) : 0;
 }
 
 bool FRuntimeTypeOption::AreIdentical(const void* DataA, const void* DataB) const
 {
-	if (bValueHasIntrusiveUnsetOptionalState)
+	const bool bIsSetA = IsSet(DataA);
+	const bool bIsSetB = IsSet(DataB);
+	if (bIsSetA != bIsSetB)
 	{
-		return ValueType.AreIdentical(DataA, DataB);
+		return false;
 	}
-	else
-	{
-		const bool* IsSetPointerA = reinterpret_cast<const bool*>(reinterpret_cast<const uint8*>(DataA) + ValueType.GetNumBytes());
-		const bool* IsSetPointerB = reinterpret_cast<const bool*>(reinterpret_cast<const uint8*>(DataB) + ValueType.GetNumBytes());
-		if (*IsSetPointerA != *IsSetPointerB)
-		{
-			return false;
-		}
-		else if (*IsSetPointerA)
-		{
-			return ValueType.AreIdentical(DataA, DataB);
-		}
-		else
-		{
-			return true;
-		}
-	}
+	return !bIsSetA || ValueType.AreIdentical(DataA, DataB);
 }
 
 bool FRuntimeTypeOption::AreEquivalent(const void* DataA, const FRuntimeType& TypeB, const void* DataB) const
@@ -2068,20 +2347,16 @@ void FRuntimeTypeReference::InitializeValue(void* Data) const
 	memset(Data, 0, GetNumBytes());
 }
 
-void FRuntimeTypeReference::InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const
+bool FRuntimeTypeReference::TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty) const
 {
-	if (this == &SourceType)
+	const FRuntimeType* UnwrappedType = &SourceType;
+	if (UnwrapDynamicSource(SourceData, UnwrappedType) && this == UnwrappedType)
 	{
-		auto* DestValue = static_cast<FReferencePropertyValue*>(DestData);
-		const auto* SrcValue = static_cast<const FReferencePropertyValue*>(SourceData);
-		*DestValue = *SrcValue;
+		*static_cast<FReferencePropertyValue*>(DestData) = *static_cast<const FReferencePropertyValue*>(SourceData);
+		return true;
 	}
-	else
-	{
-		check(SourceType.Kind == FRuntimeType::EKind::Dynamic);
-		const FDynamicallyTypedValue* SourceValue = static_cast<const FDynamicallyTypedValue*>(SourceData);
-		InitializeValueFrom(DestData, SourceValue->GetDataPointer(), static_cast<const FRuntimeType&>(SourceValue->GetType()));
-	}
+	InitializeValue(DestData);
+	return false;
 }
 
 void FRuntimeTypeReference::DestroyValue(void* Data) const
@@ -2315,44 +2590,121 @@ void FRuntimeTypeArray::InitializeValue(void* Data) const
 	new(Data) FScriptArray;
 }
 
-void FRuntimeTypeArray::InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const
+bool FRuntimeTypeArray::TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty) const
 {
-	if (SourceType.Kind == FRuntimeType::EKind::Array)
+	const FRuntimeType* UnwrappedType = &SourceType;
+	if (!UnwrapDynamicSource(SourceData, UnwrappedType))
 	{
-		const FRuntimeTypeArray& SourceTypeArray = static_cast<const FRuntimeTypeArray&>(SourceType);
+		InitializeValue(DestData);
+		return false;
+	}
 
+	const FArrayProperty* DestArrayProp = DestProperty ? CastField<FArrayProperty>(DestProperty) : nullptr;
+	const FProperty* DestInnerProp = DestArrayProp ? DestArrayProp->Inner : nullptr;
+	const int32 ElementBytes = IntCastChecked<int32>(ElementType.GetNumBytes());
+	const uint32 ElementAlignment = ElementType.GetMinAlignment();
+	// TryInitializeValueFrom leaves the failed slot default-initialized, so destroy [0 .. FailedIndex] inclusive.
+	auto&& DestroyInitializedThrough = [this, ElementBytes, ElementAlignment](FScriptArray* DestArray, int32 FailedIndex)
+	{
+		uint8* DestElementData = static_cast<uint8*>(DestArray->GetData());
+		const SIZE_T ElementNumBytes = ElementType.GetNumBytes();
+		for (int32 CleanupIndex = 0; CleanupIndex <= FailedIndex; ++CleanupIndex)
+		{
+			ElementType.DestroyValue(DestElementData + CleanupIndex * ElementNumBytes);
+		}
+		DestArray->Empty(0, ElementBytes, ElementAlignment);
+	};
+
+	if (UnwrappedType->Kind == FRuntimeType::EKind::Array)
+	{
+		const FRuntimeTypeArray& SourceTypeArray = static_cast<const FRuntimeTypeArray&>(*UnwrappedType);
 		const FScriptArray* SourceArray = static_cast<const FScriptArray*>(SourceData);
-
-		// Initialize the destination array.
 		FScriptArray* DestArray = new(DestData) FScriptArray;
 
-		// Allocate the elements in the destination array.
 		const int32 Num = SourceArray->Num();
-		DestArray->Add(Num, IntCastChecked<int32>(ElementType.GetNumBytes()), ElementType.GetMinAlignment());
-
+		DestArray->Add(Num, ElementBytes, ElementAlignment);
 		if (Num)
 		{
-			// Copy the elements from the source array.
-			auto ElementNumBypes = ElementType.GetNumBytes();
+			const SIZE_T ElementNumBytes = ElementType.GetNumBytes();
 			const FRuntimeType& SourceElementType = SourceTypeArray.ElementType;
-			auto SourceElementNumBytes = SourceElementType.GetNumBytes();
-			uint8* SourceElementData = (uint8*)SourceArray->GetData();
-			uint8* DestElementData = (uint8*)DestArray->GetData();
+			const SIZE_T SourceElementNumBytes = SourceElementType.GetNumBytes();
+			const uint8* SourceElementData = static_cast<const uint8*>(SourceArray->GetData());
+			uint8* DestElementData = static_cast<uint8*>(DestArray->GetData());
 			for (int32 Index = 0; Index < Num; ++Index)
 			{
-				ElementType.InitializeValueFrom(
-					DestElementData + Index * ElementNumBypes,
-					SourceElementData + Index * SourceElementNumBytes,
-					SourceElementType);
+				uint8* DestElem = DestElementData + Index * ElementNumBytes;
+				if (!ElementType.TryInitializeValueFrom(DestElem, SourceElementData + Index * SourceElementNumBytes, SourceElementType, DestInnerProp))
+				{
+					DestroyInitializedThrough(DestArray, Index);
+					return false;
+				}
 			}
 		}
+		return true;
 	}
-	else
+	if (UnwrappedType->Kind == FRuntimeType::EKind::Tuple)
 	{
-		check(SourceType.Kind == FRuntimeType::EKind::Dynamic);
-		const FDynamicallyTypedValue* SourceValue = static_cast<const FDynamicallyTypedValue*>(SourceData);
-		InitializeValueFrom(DestData, SourceValue->GetDataPointer(), static_cast<const FRuntimeType&>(SourceValue->GetType()));
+		const FRuntimeTypeTuple& SourceTypeTuple = static_cast<const FRuntimeTypeTuple&>(*UnwrappedType);
+		FScriptArray* DestArray = new(DestData) FScriptArray;
+
+		const int32 Num = SourceTypeTuple.NumElements();
+		DestArray->Add(Num, ElementBytes, ElementAlignment);
+		if (Num)
+		{
+			FStructBuilder SourceStructBuilder;
+			const SIZE_T ElementNumBytes = ElementType.GetNumBytes();
+			const uint8* SourceElementsData = static_cast<const uint8*>(SourceData);
+			uint8* DestElementData = static_cast<uint8*>(DestArray->GetData());
+			for (int32 Index = 0; Index < Num; ++Index)
+			{
+				const FRuntimeType& SourceElementType = SourceTypeTuple[Index];
+				const int32 SourceElementOffset = SourceStructBuilder.AddMember(
+					CoerceSizeToInt32(SourceElementType.GetNumBytes()),
+					SourceElementType.GetMinAlignment());
+				uint8* DestElem = DestElementData + Index * ElementNumBytes;
+				if (!ElementType.TryInitializeValueFrom(DestElem, SourceElementsData + SourceElementOffset, SourceElementType, DestInnerProp))
+				{
+					DestroyInitializedThrough(DestArray, Index);
+					return false;
+				}
+			}
+		}
+		return true;
 	}
+	if (UnwrappedType->Kind == FRuntimeType::EKind::String
+		&& (ElementType.Kind == EKind::Char8 || ElementType.Kind == EKind::Dynamic))
+	{
+		const verse::string* SourceString = static_cast<const verse::string*>(SourceData);
+		FScriptArray* DestArray = new(DestData) FScriptArray;
+
+		const int32 Num = SourceString->Len();
+		DestArray->Add(Num, ElementBytes, ElementAlignment);
+		if (Num)
+		{
+			const verse::char8* SourceChars = **SourceString;
+			if (ElementType.Kind == EKind::Char8)
+			{
+				FMemory::Memcpy(DestArray->GetData(), SourceChars, Num);
+				return true;
+			}
+			const SIZE_T ElementNumBytes = ElementType.GetNumBytes();
+			uint8* DestElementData = static_cast<uint8*>(DestArray->GetData());
+			const FRuntimeType& Char8Type = FRuntimeTypeChar8::Get();
+			for (int32 Index = 0; Index < Num; ++Index)
+			{
+				uint8* DestElem = DestElementData + Index * ElementNumBytes;
+				if (!ElementType.TryInitializeValueFrom(DestElem, SourceChars + Index, Char8Type, DestInnerProp))
+				{
+					DestroyInitializedThrough(DestArray, Index);
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	InitializeValue(DestData);
+	return false;
 }
 
 #if WITH_VERSE_VM
@@ -2753,11 +3105,15 @@ void FRuntimeTypeMap::InitializeValue(void* Data) const
 	new(Data) FScriptMap;
 }
 
-void FRuntimeTypeMap::InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const
+bool FRuntimeTypeMap::TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty) const
 {
-	if (SourceType.Kind == FRuntimeType::EKind::Map)
+	const FRuntimeType* UnwrappedType = &SourceType;
+	if (UnwrapDynamicSource(SourceData, UnwrappedType) && UnwrappedType->Kind == FRuntimeType::EKind::Map)
 	{
-		const FRuntimeTypeMap& SourceTypeMap = static_cast<const FRuntimeTypeMap&>(SourceType);
+		const FMapProperty* DestMapProp = DestProperty ? CastField<FMapProperty>(DestProperty) : nullptr;
+		const FProperty* DestKeyProp = DestMapProp ? DestMapProp->KeyProp : nullptr;
+		const FProperty* DestValueProp = DestMapProp ? DestMapProp->ValueProp : nullptr;
+		const FRuntimeTypeMap& SourceTypeMap = static_cast<const FRuntimeTypeMap&>(*UnwrappedType);
 		const FScriptMapLayout SourceMapLayout = CalcMapLayout(SourceTypeMap);
 		const FScriptMapLayout MapLayout = CalcMapLayout(*this);
 		const FScriptMap* SourceMap = static_cast<const FScriptMap*>(SourceData);
@@ -2766,6 +3122,19 @@ void FRuntimeTypeMap::InitializeValueFrom(void* DestData, const void* SourceData
 		if (NumPairs)
 		{
 			DestMap->Empty(NumPairs, MapLayout);
+			int32 InitializedPairs = 0;
+			// TryInitializeValueFrom leaves a failed key/value default-initialized, so cleanup destroys it too.
+			auto&& DestroyInitializedPairs = [this, &MapLayout, DestMap](int32 Count)
+			{
+				for (int32 CleanupIndex = 0; CleanupIndex < Count; ++CleanupIndex)
+				{
+					uint8* PairData = static_cast<uint8*>(DestMap->GetData(CleanupIndex, MapLayout));
+					KeyType.DestroyValue(PairData);
+					ValueType.DestroyValue(PairData + MapLayout.ValueOffset);
+				}
+				DestMap->Empty(0, MapLayout);
+			};
+
 			for (int32 Index = 0, MaxIndex = SourceMap->GetMaxIndex(); Index != MaxIndex; ++Index)
 			{
 				if (SourceMap->IsValidIndex(Index))
@@ -2774,11 +3143,22 @@ void FRuntimeTypeMap::InitializeValueFrom(void* DestData, const void* SourceData
 					const uint8* SourceKeyData = SourcePairData;
 					const uint8* SourceValueData = SourcePairData + SourceMapLayout.ValueOffset;
 					const int32 DestIndex = DestMap->AddUninitialized(MapLayout);
+					check(DestIndex == InitializedPairs);
 					uint8* DestPairData = static_cast<uint8*>(DestMap->GetData(DestIndex, MapLayout));
 					uint8* DestKeyData = DestPairData;
 					uint8* DestValueData = DestPairData + MapLayout.ValueOffset;
-					KeyType.InitializeValueFrom(DestKeyData, SourceKeyData, SourceTypeMap.KeyType);
-					ValueType.InitializeValueFrom(DestValueData, SourceValueData, SourceTypeMap.ValueType);
+					if (!KeyType.TryInitializeValueFrom(DestKeyData, SourceKeyData, SourceTypeMap.KeyType, DestKeyProp))
+					{
+						KeyType.DestroyValue(DestKeyData);
+						DestroyInitializedPairs(InitializedPairs);
+						return false;
+					}
+					if (!ValueType.TryInitializeValueFrom(DestValueData, SourceValueData, SourceTypeMap.ValueType, DestValueProp))
+					{
+						DestroyInitializedPairs(InitializedPairs + 1);
+						return false;
+					}
+					++InitializedPairs;
 				}
 			}
 
@@ -2787,13 +3167,11 @@ void FRuntimeTypeMap::InitializeValueFrom(void* DestData, const void* SourceData
 				return KeyType.GetValueHash(KeyData);
 			});
 		}
+		return true;
 	}
-	else
-	{
-		check(SourceType.Kind == FRuntimeType::EKind::Dynamic);
-		const FDynamicallyTypedValue* SourceValue = static_cast<const FDynamicallyTypedValue*>(SourceData);
-		InitializeValueFrom(DestData, SourceValue->GetDataPointer(), static_cast<const FRuntimeType&>(SourceValue->GetType()));
-	}
+
+	InitializeValue(DestData);
+	return false;
 }
 
 #if WITH_VERSE_VM
@@ -3312,6 +3690,7 @@ void FRuntimeTypeTuple::DestroyValue(void* Data) const
 
 void FRuntimeTypeTuple::InitializeValue(void* Data) const
 {
+	InitializeEmptyTuplePadding(ElementTypes, Data);
 	FStructBuilder StructBuilder;
 	uint8* ElementsData = static_cast<uint8*>(Data);
 	for (FRuntimeType* ElementType : ElementTypes)
@@ -3321,39 +3700,56 @@ void FRuntimeTypeTuple::InitializeValue(void* Data) const
 	}
 }
 
-void FRuntimeTypeTuple::InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const
+bool FRuntimeTypeTuple::TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty) const
 {
-	if (SourceType.Kind == FRuntimeType::EKind::Tuple)
+	const FRuntimeType* UnwrappedType = &SourceType;
+	if (UnwrapDynamicSource(SourceData, UnwrappedType) && UnwrappedType->Kind == FRuntimeType::EKind::Tuple)
 	{
-		const FRuntimeTypeTuple& SourceTypeTuple = static_cast<const FRuntimeTypeTuple&>(SourceType);
+		const FRuntimeTypeTuple& SourceTypeTuple = static_cast<const FRuntimeTypeTuple&>(*UnwrappedType);
+		const int32 NumElements = ElementTypes.Num();
+		if (NumElements != SourceTypeTuple.ElementTypes.Num())
+		{
+			InitializeValue(DestData);
+			return false;
+		}
+		InitializeEmptyTuplePadding(ElementTypes, DestData);
 		FStructBuilder StructBuilder;
 		FStructBuilder SourceStructBuilder;
 		const uint8* SourceElementsData = static_cast<const uint8*>(SourceData);
 		uint8* DestElementsData = static_cast<uint8*>(DestData);
-		auto NumElements = ElementTypes.Num();
-		check(NumElements == SourceTypeTuple.ElementTypes.Num());
-		for (decltype(NumElements) I = 0; I != NumElements; ++I)
+		for (int32 ElementIndex = 0; ElementIndex != NumElements; ++ElementIndex)
 		{
-			const FRuntimeType* ElementType = ElementTypes[I];
+			const FRuntimeType* ElementType = ElementTypes[ElementIndex];
 			const int32 ElementOffset = StructBuilder.AddMember(
 				CoerceSizeToInt32(ElementType->GetNumBytes()),
 				ElementType->GetMinAlignment());
-			const FRuntimeType* SourceElementType = SourceTypeTuple.ElementTypes[I];
+			const FRuntimeType* SourceElementType = SourceTypeTuple.ElementTypes[ElementIndex];
 			const int32 SourceElementOffset = SourceStructBuilder.AddMember(
 				CoerceSizeToInt32(SourceElementType->GetNumBytes()),
 				SourceElementType->GetMinAlignment());
-			ElementType->InitializeValueFrom(
+			if (!ElementType->TryInitializeValueFrom(
 				DestElementsData + ElementOffset,
 				SourceElementsData + SourceElementOffset,
-				*SourceElementType);
+				*SourceElementType))
+			{
+				FStructBuilder CleanupBuilder;
+				for (int32 CleanupIndex = 0; CleanupIndex <= ElementIndex; ++CleanupIndex)
+				{
+					const FRuntimeType* CleanupType = ElementTypes[CleanupIndex];
+					const int32 CleanupOffset = CleanupBuilder.AddMember(
+						CoerceSizeToInt32(CleanupType->GetNumBytes()),
+						CleanupType->GetMinAlignment());
+					CleanupType->DestroyValue(DestElementsData + CleanupOffset);
+				}
+				InitializeValue(DestData);
+				return false;
+			}
 		}
+		return true;
 	}
-	else
-	{
-		check(SourceType.Kind == FRuntimeType::EKind::Dynamic);
-		const FDynamicallyTypedValue* SourceValue = static_cast<const FDynamicallyTypedValue*>(SourceData);
-		InitializeValueFrom(DestData, SourceValue->GetDataPointer(), static_cast<const FRuntimeType&>(SourceValue->GetType()));
-	}
+
+	InitializeValue(DestData);
+	return false;
 }
 
 #if WITH_VERSE_VM
@@ -3405,6 +3801,10 @@ bool FRuntimeTypeTuple::InitializeFromVValue(::Verse::FAllocationContext Context
 void FRuntimeTypeTuple::SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const
 {
 	FStructuredArchiveStream StructuredArchiveStream = Slot.EnterStream();
+	if (Slot.GetUnderlyingArchive().IsLoading())
+	{
+		InitializeEmptyTuplePadding(ElementTypes, Data);
+	}
 
 	FStructBuilder StructBuilder;
 	uint8* ElementsData = static_cast<uint8*>(Data);
@@ -3448,6 +3848,7 @@ void FRuntimeTypeTuple::ExportValueToText(FString& OutputString, const void* Dat
 
 bool FRuntimeTypeTuple::ImportValueFromText(const TCHAR*& InputCursor, void* Data, UObject* Parent, FOutputDevice* ErrorText) const
 {
+	InitializeEmptyTuplePadding(ElementTypes, Data);
 	FStructBuilder StructBuilder;
 	uint8* ElementsData = static_cast<uint8*>(Data);
 
@@ -3489,6 +3890,11 @@ uint32 FRuntimeTypeTuple::GetValueHash(const void* Data) const
 	FStructBuilder StructBuilder;
 	const uint8* ElementsData = static_cast<const uint8*>(Data);
 	uint32 CombinedHash = 0;
+	if (ElementTypes.IsEmpty())
+	{
+		// Match UVerseStruct::GetStructTypeHash, which hashes the empty tuple's padding byte.
+		CombinedHash = HashCombineFast(CombinedHash, GetTypeHash(*ElementsData));
+	}
 	for (FRuntimeType* ElementType : ElementTypes)
 	{
 		const int32 ElementOffset = StructBuilder.AddMember(CoerceSizeToInt32(ElementType->GetNumBytes()), ElementType->GetMinAlignment());
@@ -3673,7 +4079,7 @@ FRuntimeTypeStruct& FRuntimeTypeStruct::Get(UScriptStruct* Struct)
 					ContainsReferences = EContainsReferences::Maybe;
 				}
 				const FString VerseName = ::Verse::Names::UEPropToVerseName(FieldIt->GetFName());
-				TempFields.Add(FField{ VerseName, FieldType, FieldIt->GetOffset_ForInternal() });
+				TempFields.Add(FField{ VerseName, FieldType, *FieldIt, FieldIt->GetOffset_ForInternal() });
 			}
 			FRuntimeTypeStruct& NewType = *new FRuntimeTypeStruct(Struct, MoveTemp(TempFields), ContainsReferences);
 			Cache.StructTypes.Add(Struct, NewType);
@@ -3752,26 +4158,47 @@ void FRuntimeTypeStruct::InitializeValue(void* Data) const
 	Struct->InitializeStruct(Data);
 }
 
-void FRuntimeTypeStruct::InitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType) const
+bool FRuntimeTypeStruct::TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty) const
 {
-	if (this == &SourceType)
+	const FRuntimeType* UnwrappedType = &SourceType;
+	if (!UnwrapDynamicSource(SourceData, UnwrappedType))
+	{
+		InitializeValue(DestData);
+		return false;
+	}
+
+	if (this == UnwrappedType)
 	{
 		// UStruct::CopyScriptStruct unfortunately requires that the destination is initialized first
 		Struct->InitializeStruct(DestData);
 		Struct->CopyScriptStruct(DestData, SourceData);
+		return true;
 	}
-	else if (SourceType.Kind == FRuntimeType::EKind::Tuple)
+	if (Struct == FVerseRational::StaticStruct()
+		&& (UnwrappedType->Kind == FRuntimeType::EKind::Rational || UnwrappedType->Kind == FRuntimeType::EKind::Int64))
+	{
+		return FRuntimeTypeRational::Get().TryInitializeValueFrom(DestData, SourceData, *UnwrappedType, DestProperty);
+	}
+	if (UnwrappedType->Kind == FRuntimeType::EKind::Tuple && IsTupleStruct(Struct))
 	{
 		// A tuple type reached through UE reflection is a generated tuple UScriptStruct (this type),
 		// while a tuple value wrapped in an FVerseValue carries FRuntimeTypeTuple
 		// (TRuntimeTypeTraits<verse::tuple>). Convert element-wise, pairing struct fields with tuple
-		// elements by index; each pair converts through the field type's own InitializeValueFrom.
-		const UVerseStruct* VerseStruct = Cast<UVerseStruct>(Struct);
-		ULANG_ASSERT(VerseStruct && VerseStruct->IsTuple());
+		// elements by index; each pair converts through the field type's own TryInitializeValueFrom.
+		const FRuntimeTypeTuple& SourceTypeTuple = static_cast<const FRuntimeTypeTuple&>(*UnwrappedType);
+		if (IsEmptyTupleStruct(*this))
+		{
+			InitializeValue(DestData);
+			return SourceTypeTuple.NumElements() == 0;
+		}
+		if (Fields.Num() != SourceTypeTuple.NumElements())
+		{
+			InitializeValue(DestData);
+			return false;
+		}
 
-		const FRuntimeTypeTuple& SourceTypeTuple = static_cast<const FRuntimeTypeTuple&>(SourceType);
-		ULANG_ASSERT(Fields.Num() == SourceTypeTuple.NumElements());
-
+		// Zero inter-field alignment padding since the loop below only writes each field's offset.
+		FMemory::Memzero(DestData, GetNumBytes());
 		FStructBuilder SourceStructBuilder;
 		const uint8* SourceElementsData = static_cast<const uint8*>(SourceData);
 		uint8* DestFieldsData = static_cast<uint8*>(DestData);
@@ -3782,18 +4209,25 @@ void FRuntimeTypeStruct::InitializeValueFrom(void* DestData, const void* SourceD
 				CoerceSizeToInt32(SourceElementType.GetNumBytes()),
 				SourceElementType.GetMinAlignment());
 			const FField& Field = Fields[ElementIndex];
-			Field.Type.InitializeValueFrom(
+			if (!Field.Type.TryInitializeValueFrom(
 				DestFieldsData + Field.Offset,
 				SourceElementsData + SourceElementOffset,
-				SourceElementType);
+				SourceElementType,
+				DestProperty ? Field.Property : nullptr))
+			{
+				for (int32 CleanupIndex = 0; CleanupIndex <= ElementIndex; ++CleanupIndex)
+				{
+					Fields[CleanupIndex].Type.DestroyValue(DestFieldsData + Fields[CleanupIndex].Offset);
+				}
+				InitializeValue(DestData);
+				return false;
+			}
 		}
+		return true;
 	}
-	else
-	{
-		check(SourceType.Kind == FRuntimeType::EKind::Dynamic);
-		const FDynamicallyTypedValue* SourceValue = static_cast<const FDynamicallyTypedValue*>(SourceData);
-		InitializeValueFrom(DestData, SourceValue->GetDataPointer(), static_cast<const FRuntimeType&>(SourceValue->GetType()));
-	}
+
+	InitializeValue(DestData);
+	return false;
 }
 
 #if WITH_VERSE_VM
@@ -3944,6 +4378,22 @@ void FRuntimeTypeEnum::MarkReachable(FReferenceCollector& Collector)
 		FRuntimeType::MarkReachable(Collector);
 		Collector.AddReferencedObject<UEnum>(Enum);
 	}
+}
+
+bool FRuntimeTypeEnum::TryInitializeValueFrom(void* DestData, const void* SourceData, const FRuntimeType& SourceType, const FProperty* DestProperty) const
+{
+	const FRuntimeType* UnwrappedType = &SourceType;
+	if (UnwrapDynamicSource(SourceData, UnwrappedType) && this == UnwrappedType)
+	{
+		const EVerseAnyEnum EnumValue = *static_cast<const EVerseAnyEnum*>(SourceData);
+		if (!DestProperty || Enum->IsValidEnumValue(static_cast<int64>(EnumValue)))
+		{
+			new(DestData) EVerseAnyEnum(EnumValue);
+			return true;
+		}
+	}
+	InitializeValue(DestData);
+	return false;
 }
 
 #if WITH_VERSE_VM

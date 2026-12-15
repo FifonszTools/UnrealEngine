@@ -203,7 +203,7 @@ struct SBuildContext
     /// Additional API injections for the individual build pass only
     SToolchainInjections _AddedInjections;
     /// Name of package providing built-in functionality
-    TArray<CUTF8String> _BuiltInPackageNames = {"Solaris/VerseNative"}; // HACK for now, at least just in one place :-)
+    TArray<CUTF8String> _BuiltInPackageNames = {"Engine/VerseNative"}; // HACK for now, at least just in one place :-)
     /// Optional database of dependencies actually used by packages
     TUPtr<SPackageUsage> _PackageUsage;
     /// Params passed into the Build command

@@ -3,7 +3,7 @@
 
 # Several tasks await the same task, and the one in the middle is canceled before the awaited task
 # completes. `Await` on a task suspends until the task completes and gives its result
-# (`task(t)` is an `awaitable(t)`, Engine/Plugins/Solaris/Source/VerseNative/Verse/Concurrency/Task.native.verse),
+# (`task(t)` is an `awaitable(t)`, Engine/Source/Runtime/Solaris/VerseNative/Verse/Concurrency/Task.native.verse),
 # and canceling a task ends it in the "Canceled" phase (the phase comments in the same file;
 # Coroutines/TaskCanceling.versetest). The waiters before and after the canceled one must still
 # receive the result, and the canceled one must not.
