@@ -4088,6 +4088,17 @@ void USkinWeightsPaintTool::ExternalUpdateSkinWeightLayer(const FName InSkinWeig
 	}
 }
 
+namespace SkinWeightsPaintTool::Private
+{
+	// absorbs float noise on authored center lines
+	constexpr double MirrorPlaneTolerance = 1.e-3;
+
+	static bool IsPointOnMirrorPlane(const FVector& InPoint, EAxis::Type InMirrorAxis)
+	{
+		return FMath::Abs(InPoint[InMirrorAxis - 1]) <= MirrorPlaneTolerance;
+	}
+}
+
 void FSkinMirrorData::EnsureMirrorDataIsUpdated(
     const TArray<FName>& BoneNames,
     const TMap<FName, BoneIndex>& BoneNameToIndexMap,
@@ -4161,6 +4172,11 @@ void FSkinMirrorData::EnsureMirrorDataIsUpdated(
 				[&RefPoseVertices, MirroredPosition](int32 VID)
 				{
 					return FVector3f::DistSquared(FVector3f(RefPoseVertices[VID]), MirroredPosition);
+				},
+				// near the mirror plane, the nearest target side vertex can be the vertex itself
+				[this, &RefPoseVertices](int32 VertexID)
+				{
+					return IsPointOnTargetMirrorSide(RefPoseVertices[VertexID]);
 				});
 			
 			SearchRadius += HashGridCellSize;
@@ -4170,16 +4186,6 @@ void FSkinMirrorData::EnsureMirrorDataIsUpdated(
 			if (SearchRadius >= MaxSearchRadius)
 			{
 				break;
-			}
-		}
-		
-		// disallow copying from vertices that are on the target side of the mirror plane
-		if (ClosestMirroredPoint.Key != INDEX_NONE)
-		{
-			const FVector& SourcePointPosition = RefPoseVertices[ClosestMirroredPoint.Key];
-			if (IsPointOnTargetMirrorSide(SourcePointPosition))
-			{
-				ClosestMirroredPoint.Key = INDEX_NONE;	
 			}
 		}
 		
@@ -4198,6 +4204,10 @@ const TMap<int32, int32>& FSkinMirrorData::GetVertexMap() const
 
 bool FSkinMirrorData::IsPointOnTargetMirrorSide(const FVector& InPoint) const
 {
+	if (SkinWeightsPaintTool::Private::IsPointOnMirrorPlane(InPoint, Axis))
+	{
+		return false; // points on the mirror plane are their own mirror
+	}
 	if (Direction == EMirrorDirection::PositiveToNegative && InPoint[Axis-1] >= 0.f)
 	{
 		return false; // target is negative side, but point is on positive side
@@ -4241,9 +4251,16 @@ void USkinWeightsPaintTool::MirrorWeights(EAxis::Type Axis, EMirrorDirection Dir
 	// if a vertex is already on the target side, great
 	// if the user selected vertices on the source side, we convert them to the mirrored equivalent on the target side
 	TSet<VertexIndex> TargetVertices;
+	TSet<VertexIndex> CenterVertices;
 	TArray<VertexIndex> MissingVertices;
 	for (const VertexIndex SelectedVertex : SelectedVertices)
 	{
+		if (SkinWeightsPaintTool::Private::IsPointOnMirrorPlane(RefPoseVertices[SelectedVertex], Axis))
+		{
+			CenterVertices.Add(SelectedVertex);
+			continue;
+		}
+
 		int32 TargetVertexID = INDEX_NONE;
 		const bool bIsOnTargetSide = VertexMirrorMap.Contains(SelectedVertex);
 		
@@ -4325,6 +4342,33 @@ void USkinWeightsPaintTool::MirrorWeights(EAxis::Type Axis, EMirrorDirection Dir
 			const float NewWeight = NewBoneWeight.Value;
 			static bool bPruneInfluence = false;
 			WeightEditsFromMirroring.MergeSingleEdit(BoneID, TargetVertexID, NewWeight, bPruneInfluence, Weights.PreChangeWeights);
+		}
+	}
+
+	// symmetrize vertices on the mirror plane by splitting each influence between its bone and the mirrored bone
+	for (const VertexIndex CenterVertexID : CenterVertices)
+	{
+		for (const FVertexBoneWeight& CenterBoneWeight : Weights.PreChangeWeights[CenterVertexID])
+		{
+			constexpr bool bPruneInfluence = true;
+			constexpr float ZeroWeight = 0.f;
+			WeightEditsFromMirroring.MergeSingleEdit(CenterBoneWeight.BoneID, CenterVertexID, ZeroWeight, bPruneInfluence, Weights.PreChangeWeights);
+		}
+
+		NewBoneWeights.Reset();
+		for (const FVertexBoneWeight& CenterBoneWeight : Weights.PreChangeWeights[CenterVertexID])
+		{
+			const float HalfWeight = CenterBoneWeight.Weight * 0.5f;
+			NewBoneWeights.FindOrAdd(CenterBoneWeight.BoneID, 0.0f) += HalfWeight;
+			NewBoneWeights.FindOrAdd(BoneMap[CenterBoneWeight.BoneID], 0.0f) += HalfWeight;
+		}
+		TruncateWeightMap(NewBoneWeights);
+		NormalizeWeightMap(NewBoneWeights);
+
+		for (const TPair<BoneIndex, float>& NewBoneWeight : NewBoneWeights)
+		{
+			constexpr bool bPruneInfluence = false;
+			WeightEditsFromMirroring.MergeSingleEdit(NewBoneWeight.Key, CenterVertexID, NewBoneWeight.Value, bPruneInfluence, Weights.PreChangeWeights);
 		}
 	}
 
