@@ -1877,7 +1877,10 @@ TSharedPtr<SDockTab> FTabManager::InvokeTab_Internal(const FTabId& TabId, bool b
 	{
 		if (!Tab)
 		{
-			Tab = SpawnTab(TabId, GetPrivateApi().GetParentWindow());
+			// Give the spawner the window the tab opens in, as RestoreArea does. For a stack in a floating window, it is not this tab manager's window.
+			const TSharedPtr<SDockingArea> DockArea = StackToSpawnIn->GetDockArea();
+			const TSharedPtr<SWindow> DockAreaWindow = DockArea.IsValid() ? DockArea->GetParentWindow() : TSharedPtr<SWindow>();
+			Tab = SpawnTab(TabId, DockAreaWindow.IsValid() ? DockAreaWindow : GetPrivateApi().GetParentWindow());
 		}
 		else
 		{
@@ -1983,6 +1986,44 @@ TSharedPtr<SDockingTabStack> FTabManager::AttemptToOpenTab( const FTabId& Closed
 	{
 		// Search among the LIVE AREAS
 		StackWithClosedTab = FindTabInLiveAreas( TabMatcher );
+	}
+
+	// A nomad tab invoked from another tab manager is left to the global tab manager.
+	if ( !StackWithClosedTab.IsValid() && (FGlobalTabmanager::Get() == SharedThis(this) || !NomadTabSpawner->Contains(ClosedTabId.TabType)) )
+	{
+		// Search among the INVALID AREAS: their tabs could not spawn when the layout was restored (e.g., their spawner was missing or its CanSpawnTab returned false).
+		// Reuse the area rather than open the tab in a new one, which would leave this area in the saved layout as a duplicate.
+		const FTabMatcher InvalidTabMatcher( ClosedTabId, ETabState::InvalidTab );
+		const int32 InvalidAreaWithMatchingTabIndex = InvalidDockAreas.IndexOfByPredicate([&InvalidTabMatcher](const TSharedRef<FTabManager::FArea>& InvalidArea)
+		{
+			// A primary area that failed to restore is kept here too, but it has no window of its own to reopen in.
+			return InvalidArea->WindowPlacement != FArea::EWindowPlacementInternal::Placement_NoWindow
+				&& InvalidArea->WindowPlacement != FArea::EWindowPlacementInternal::Placement_ParentSpecified
+				&& FindTabUnderNode(InvalidTabMatcher, InvalidArea).IsValid();
+		});
+
+		if ( InvalidAreaWithMatchingTabIndex != INDEX_NONE )
+		{
+			// Leave the area invalid while the tab still cannot spawn, rather than reopen it as an empty window.
+			const TSharedPtr<FTabSpawnerEntry> Spawner = FindTabSpawnerFor(ClosedTabId.TabType);
+			// The area's window doesn't exist until RestoreArea creates it, so this asks with no window, as the Window menu's check does. SpawnTab then gets the restored window.
+			if ( Spawner.IsValid() && (!Spawner->CanSpawnTab.IsBound() || Spawner->CanSpawnTab.Execute(FSpawnTabArgs(TSharedPtr<SWindow>(), ClosedTabId))) )
+			{
+				const TSharedRef<FTabManager::FArea> InvalidAreaWithMatchingTab = InvalidDockAreas[InvalidAreaWithMatchingTabIndex];
+				InvalidDockAreas.RemoveAt(InvalidAreaWithMatchingTabIndex);
+
+				// Invalid tabs were open when they failed to spawn, so reopen them, except this one, which the caller spawns into the returned stack.
+				const TSharedPtr<FTabManager::FStack> StackWithInvalidTab = FindTabUnderNode(InvalidTabMatcher, InvalidAreaWithMatchingTab);
+				StackWithInvalidTab->Tabs[StackWithInvalidTab->Tabs.IndexOfByPredicate(InvalidTabMatcher)].TabState = ETabState::ClosedTab;
+				SetTabsTo(InvalidAreaWithMatchingTab, ETabState::OpenedTab, ETabState::InvalidTab);
+
+				TSharedPtr<SDockingArea> RestoredArea = RestoreArea(InvalidAreaWithMatchingTab, GetPrivateApi().GetParentWindow(), false, EOutputCanBeNullptr::Never, bForceOpenWindowIfNeeded);
+				if (RestoredArea.IsValid())
+				{
+					StackWithClosedTab = FindTabInLiveArea(TabMatcher, RestoredArea.ToSharedRef());
+				}
+			}
+		}
 	}
 
 	return StackWithClosedTab;

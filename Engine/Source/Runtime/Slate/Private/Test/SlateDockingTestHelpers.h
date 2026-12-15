@@ -11,7 +11,7 @@
 #include "Widgets/Docking/SDockTab.h"
 #include "Widgets/Layout/SBox.h"
 
-/** Helpers shared by the Slate docking automation tests (SlateDockTabSidebarTest.cpp, SlateDockingTabWellTest.cpp). */
+/** Helpers shared by the Slate docking automation tests (SlateDockTabSidebarTest.cpp, SlateDockingTabWellTest.cpp, SlateDockingLayoutTest.cpp). */
 namespace UE::Slate::Test::DockingHelpers
 {
 	/**
