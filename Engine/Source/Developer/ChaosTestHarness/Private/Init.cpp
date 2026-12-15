@@ -9,6 +9,7 @@
 #include "TestCommon/Initialization.h"
 
 // Pull in the log category declarations for below overrides
+#include "Fonts/FontCoreGlobals.h"
 #include "SlateGlobals.h"
 #include "Styling/SlateWidgetStyleContainerBase.h"
 
@@ -24,6 +25,7 @@ GROUP_BEFORE_GLOBAL(Catch::DefaultGroup)
 	UE::Geometry::ExactPredicates::GlobalInit();
 
 	// Temporarily disable warnings during init
+	LOG_SCOPE_VERBOSITY_OVERRIDE(LogFontCore, ELogVerbosity::Error);
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogSlate, ELogVerbosity::Error);
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogSlateStyle, ELogVerbosity::Error);
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogStreaming, ELogVerbosity::Error);
