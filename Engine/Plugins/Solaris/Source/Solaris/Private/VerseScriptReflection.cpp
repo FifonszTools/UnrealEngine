@@ -2,7 +2,6 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "VerseScriptReflection.h"
-#include "SolarisCoreDelegates.h"
 
 #include "BPVerseInteropBindingRules.h"
 #include "HAL/IConsoleManager.h"
@@ -30,7 +29,7 @@
 #include "VerseSoftReferenceStorage.h"
 #include "VerseTextStorage.h"
 #if WITH_ENGINE && WITH_EDITOR
-#include "Engine/Blueprint.h"
+#include "ISolarisEngineHooks.h"
 #include "ISolarisModule.h"
 #include "Misc/Crc.h"
 #include "SolarisRuntime.h"
@@ -2715,7 +2714,6 @@ namespace Private
 
 	static FString DescribeLoadedClass(const UClass& Class)
 	{
-		const UBlueprint* Blueprint = Cast<UBlueprint>(Class.ClassGeneratedBy);
 		int32 NumFunctions = 0;
 		for (TFieldIterator<UFunction> It(&Class, EFieldIterationFlags::None); It; ++It)
 		{
@@ -2726,7 +2724,7 @@ namespace Private
 		{
 			++NumProperties;
 		}
-		return FString::Printf(TEXT("status %d, %d functions, %d properties"), Blueprint ? static_cast<int32>(Blueprint->Status) : -1, NumFunctions, NumProperties);
+		return FString::Printf(TEXT("status %d, %d functions, %d properties"), Verse::ISolarisEngineHooks::Get().GetBlueprintStatus(Class), NumFunctions, NumProperties);
 	}
 #else
 	static void BindBlueprint(const UClass&, const TArray<FName>*) {}
@@ -3564,16 +3562,10 @@ void Startup()
 	uLang::SetDefinitionProvider(&Private::GProvider);
 	Private::GIrFixupRegistration = MakeUnique<uLang::TModularFeatureRegHandle<Private::FStatelessIrFixup>>();
 	Private::GDumpRegistration = MakeUnique<uLang::TModularFeatureRegHandle<Private::FDumpInjection>>();
-	Verse::FBPVerseCompilerDelegates::FindReflectedObject.BindStatic(&FindReflectedObject);
-	Verse::FBPVerseCompilerDelegates::FindDelegateOperation.BindStatic(&FindDelegateOperation);
-	Verse::FBPVerseCompilerDelegates::GetVerseType.BindStatic(&GetVerseType);
 }
 
 void Shutdown()
 {
-	Verse::FBPVerseCompilerDelegates::FindReflectedObject.Unbind();
-	Verse::FBPVerseCompilerDelegates::FindDelegateOperation.Unbind();
-	Verse::FBPVerseCompilerDelegates::GetVerseType.Unbind();
 #if WITH_ENGINE && WITH_EDITOR
 	Private::GBindings.Reset();
 #endif

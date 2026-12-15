@@ -3,13 +3,14 @@
 
 // Must include its own header first
 #include "SolarisCoroutineLibrary.h"
-#include "SolarisCoreDelegates.h"
+#include "VerseFallbackContentScope.h"
 #include "VerseVM/VVMContentScope.h"
 #include "VerseVM/VVMExecutionContext.h"
 #include "VerseVM/VVMVerseClass.h"
 #include "Internationalization/Text.h"
 #include "AutoRTFM.h"
 #include "Templates/UnrealTemplate.h"
+#include "SolarisLatentTask.h"
 #include "BPVerseInteropBindingRules.h"
 #include "VerseVM/VVMRuntimeError.h"
 
@@ -51,16 +52,15 @@ UObject* USolarisCoroutineLibrary::TaskMake(UClass* Type, UObject* Caller, int64
 UObject* USolarisCoroutineLibrary::TaskMakeLatent(UFunction* Function, FName WorldContextParameter, UObject* Caller, int64 CallerResumeState, int64 CallerCancelState)
 {
 #if WITH_VERSE_BPVM
-	UClass* LatentTaskClass = Verse::FBPVerseRuntimeDelegates::GetLatentCallTaskClass.IsBound() ? Verse::FBPVerseRuntimeDelegates::GetLatentCallTaskClass.Execute() : nullptr;
-	if (!Function || !LatentTaskClass || !Verse::FBPVerseRuntimeDelegates::InitializeLatentCallTask.IsBound() || !Verse::BPVerseInterop::IsLatentFunction(*Function))
+	if (!Function || !Verse::BPVerseInterop::IsLatentFunction(*Function))
 	{
 		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_NativeInternal, TEXT("Could not make the latent call task for `%s`."), *GetNameSafe(Function));
 		return nullptr;
 	}
-	UObject* Task = TaskMake(LatentTaskClass, Caller, CallerResumeState, CallerCancelState);
+	ULatentCallTask* Task = Cast<ULatentCallTask>(TaskMake(ULatentCallTask::StaticClass(), Caller, CallerResumeState, CallerCancelState));
 	if (Task)
 	{
-		Verse::FBPVerseRuntimeDelegates::InitializeLatentCallTask.Execute(Task, *Function, WorldContextParameter);
+		Task->Initialize(*Function, WorldContextParameter);
 	}
 	return Task;
 #else
@@ -77,7 +77,7 @@ DEFINE_FUNCTION(USolarisCoroutineLibrary::execTaskMakeLatent)
 	P_GET_PROPERTY(FInt64Property, CallerCancelState);
 
 #if WITH_VERSE_BPVM
-	UObject* Task = Function ? TaskMakeLatent(Function, WorldContextParameter, Caller, CallerResumeState, CallerCancelState) : nullptr;
+	ULatentCallTask* Task = Function ? Cast<ULatentCallTask>(TaskMakeLatent(Function, WorldContextParameter, Caller, CallerResumeState, CallerCancelState)) : nullptr;
 
 	// Steps the next input through zeroed scratch of the parameter's type (raw storage for the receiver) into the
 	// task's parameter block. Without a task the value is dropped, so the rest of the bytecode is still consumed.
@@ -125,9 +125,9 @@ DEFINE_FUNCTION(USolarisCoroutineLibrary::execTaskMakeLatent)
 		if (!Function->HasAnyFunctionFlags(FUNC_Static))
 		{
 			void* Scratch = StepInput(nullptr, nullptr);
-			if (Task && Verse::FBPVerseRuntimeDelegates::SetLatentCallTaskReceiver.IsBound())
+			if (Task)
 			{
-				Verse::FBPVerseRuntimeDelegates::SetLatentCallTaskReceiver.Execute(Task, *static_cast<UObject**>(Scratch));
+				Task->SetReceiver(*static_cast<UObject**>(Scratch));
 			}
 			FMemory::Free(Scratch);
 		}
@@ -140,10 +140,7 @@ DEFINE_FUNCTION(USolarisCoroutineLibrary::execTaskMakeLatent)
 				&& (WorldContextParameter.IsNone() || Parameter->GetFName() != WorldContextParameter)
 				&& Verse::BPVerseInterop::GetHiddenParameter(*Function, *Parameter) != Verse::BPVerseInterop::EHiddenParameter::LatentInfo)
 			{
-				void* ParamDst = (Task && Verse::FBPVerseRuntimeDelegates::FindLatentCallTaskParameter.IsBound())
-					? Verse::FBPVerseRuntimeDelegates::FindLatentCallTaskParameter.Execute(Task, Parameter->GetFName(), nullptr)
-					: nullptr;
-				FMemory::Free(StepInput(Parameter, ParamDst));
+				FMemory::Free(StepInput(Parameter, Task ? Task->FindParameter(Parameter->GetFName()) : nullptr));
 			}
 		}
 	}
@@ -164,9 +161,9 @@ DEFINE_FUNCTION(USolarisCoroutineLibrary::execTaskGetLatentResult)
 	const FProperty* ResultProperty = nullptr;
 	void* ResultAddress = nullptr;
 #if WITH_VERSE_BPVM
-	if (Task && Verse::FBPVerseRuntimeDelegates::FindLatentCallTaskParameter.IsBound())
+	if (const ULatentCallTask* LatentTask = Cast<ULatentCallTask>(Task))
 	{
-		ResultAddress = Verse::FBPVerseRuntimeDelegates::FindLatentCallTaskParameter.Execute(Task, ResultName, &ResultProperty);
+		ResultAddress = LatentTask->FindParameter(ResultName, &ResultProperty);
 	}
 #endif // WITH_VERSE_BPVM
 	if (ResultAddress == nullptr)

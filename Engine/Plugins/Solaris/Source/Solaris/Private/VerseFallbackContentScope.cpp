@@ -7,28 +7,17 @@
 #include "Templates/SharedPointer.h"
 #include "UObject/Package.h"
 #include "UObject/Stack.h"
-#include "VerseActorContentScopes.h"
 #include "VerseBPVerseDialect.h"
-#include "SolarisCoreDelegates.h"
+#include "IBPVerseEngineHooks.h"
+#include "ISolarisEngineHooks.h"
 #include "VerseRenewableContentScope.h"
 #include "VerseVM/VVMContentScope.h"
-
-#if WITH_ENGINE
-#include "Engine/World.h"
-#endif
 
 namespace Verse::FallbackContentScope
 {
 namespace
 {
 	FRenewableContentScope ProcessScope;
-
-#if WITH_ENGINE
-	UWorld* TickingWorld = nullptr;
-	FDelegateHandle TickStartHandle;
-	FDelegateHandle TickEndHandle;
-	FDelegateHandle CleanupHandle;
-#endif
 
 	// Why a fallback remains now that dialect classes carry an entry thunk and the Blueprint VM reaches it from
 	// script-to-script calls as well: the thunk is only installed on dialect classes (by the UObject generator, or on
@@ -41,17 +30,19 @@ namespace
 #if WITH_ENGINE
 		if (IsInGameThread())
 		{
+			BPVerseInterop::IBPVerseEngineHooks& BPVerseEngineHooks = BPVerseInterop::IBPVerseEngineHooks::Get();
+			ISolarisEngineHooks& SolarisEngineHooks = ISolarisEngineHooks::Get();
 			if (const FFrame* Frame = FFrame::GetThreadLocalTopStackFrame(); Frame && Frame->Object)
 			{
 				UObject* FrameObject = Frame->Object;
 				if (BPVerseDialect::AreActorScopesEnabled() && BPVerseDialect::IsBPVerseDialectClass(FrameObject->GetClass()))
 				{
-					if (const TSharedRef<verse::FContentScope>* ActorScope = ActorContentScopes::FindScopeForObject(FrameObject))
+					if (const TSharedRef<verse::FContentScope>* ActorScope = BPVerseEngineHooks.FindScopeForObject(FrameObject))
 					{
 						return *ActorScope;
 					}
 				}
-				else if (const TSharedRef<verse::FContentScope>* WorldScope = ActorContentScopes::FindWorldScope(FrameObject->GetWorld()))
+				else if (const TSharedRef<verse::FContentScope>* WorldScope = SolarisEngineHooks.FindWorldScope(FrameObject->GetWorld()))
 				{
 					return *WorldScope;
 				}
@@ -59,7 +50,7 @@ namespace
 
 			// No script frame with a world: outside a tick the global world still names the right one, play-in-editor
 			// switches it before BeginPlay.
-			if (const TSharedRef<verse::FContentScope>* WorldScope = ActorContentScopes::FindWorldScope(TickingWorld ? TickingWorld : GWorld.GetReference()))
+			if (const TSharedRef<verse::FContentScope>* WorldScope = SolarisEngineHooks.FindWorldScope(SolarisEngineHooks.GetFallbackWorld()))
 			{
 				return *WorldScope;
 			}
@@ -83,6 +74,11 @@ namespace
 	}
 }
 
+const TSharedRef<verse::FContentScope>& GetActiveOrFallbackScope()
+{
+	return verse::FContentScopeGuard::IsActive() ? verse::FContentScopeGuard::GetActiveScope() : Resolve();
+}
+
 const TSharedRef<verse::FContentScope>* TryGetEntryScope()
 {
 	return verse::FContentScopeGuard::IsActive() ? nullptr : &Resolve();
@@ -90,43 +86,14 @@ const TSharedRef<verse::FContentScope>* TryGetEntryScope()
 
 void Startup()
 {
-	ActorContentScopes::Startup();
 	// The dialect entry thunk resolves its scope here and runs the Blueprint VM's inner entry. Kept past Shutdown: a
 	// thunk installed on a class that outlives the module still reaches the process scope, as it did when it called this
 	// file directly.
 	BPVerseDialect::SetEntryHooks({ &TryGetEntryScope, &RunScriptFunction });
-	// Also kept past Shutdown, for BPVM task libraries that outlive the module.
-	Verse::FBPVerseRuntimeDelegates::ResolveFallbackScope.BindStatic(&Resolve);
-
-#if WITH_ENGINE
-	TickStartHandle = FWorldDelegates::OnWorldTickStart.AddLambda([](UWorld* World, ELevelTick, float)
-	{
-		TickingWorld = World;
-	});
-	TickEndHandle = FWorldDelegates::OnWorldTickEnd.AddLambda([](UWorld*, ELevelTick, float)
-	{
-		TickingWorld = nullptr;
-	});
-	CleanupHandle = FWorldDelegates::OnWorldCleanup.AddLambda([](UWorld* World, bool, bool)
-	{
-		if (TickingWorld == World)
-		{
-			TickingWorld = nullptr;
-		}
-	});
-#endif
 }
 
 void Shutdown()
 {
-#if WITH_ENGINE
-	FWorldDelegates::OnWorldTickStart.Remove(TickStartHandle);
-	FWorldDelegates::OnWorldTickEnd.Remove(TickEndHandle);
-	FWorldDelegates::OnWorldCleanup.Remove(CleanupHandle);
-	TickingWorld = nullptr;
-#endif
-
 	ProcessScope.Terminate();
-	ActorContentScopes::Shutdown();
 }
 }

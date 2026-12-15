@@ -10,16 +10,12 @@
 #include "UObject/ObjectKey.h"
 #include "VerseRenewableContentScope.h"
 #include "VerseVM/VVMContentScope.h"
-
-#if WITH_ENGINE
 #include "Components/ActorComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#endif
 
 namespace Verse::ActorContentScopes
 {
-#if WITH_ENGINE
 namespace
 {
 	/** The scopes of one world: one per owner (actor), plus the world's own. */
@@ -114,11 +110,9 @@ namespace
 		return Entry.Get();
 	}
 }
-#endif // WITH_ENGINE
 
 void Startup()
 {
-#if WITH_ENGINE
 	GCleanupHandle = FWorldDelegates::OnWorldCleanup.AddLambda([](UWorld* World, bool, bool)
 	{
 		// The world is going away: end every task still running on behalf of its actors, then the world's own scope.
@@ -128,20 +122,16 @@ void Startup()
 			Entry.Reset();
 		}
 	});
-#endif
 }
 
 void Shutdown()
 {
-#if WITH_ENGINE
 	FWorldDelegates::OnWorldCleanup.Remove(GCleanupHandle);
 	GWorlds.Empty();
-#endif
 }
 
 UObject* ResolveScopeOwner(UObject* Object)
 {
-#if WITH_ENGINE
 	if (Object == nullptr || Object->IsA<AActor>())
 	{
 		return Object;
@@ -157,13 +147,11 @@ UObject* ResolveScopeOwner(UObject* Object)
 	{
 		return OuterActor;
 	}
-#endif
 	return Object;
 }
 
 const TSharedRef<verse::FContentScope>* FindScopeForObject(UObject* Object)
 {
-#if WITH_ENGINE
 	if (Object == nullptr || Object->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
 	{
 		return nullptr;
@@ -172,18 +160,15 @@ const TSharedRef<verse::FContentScope>* FindScopeForObject(UObject* Object)
 	{
 		return &Scopes->GetScopeForOwner(ResolveScopeOwner(Object));
 	}
-#endif
 	return nullptr;
 }
 
 const TSharedRef<verse::FContentScope>* FindWorldScope(UWorld* World)
 {
-#if WITH_ENGINE
 	if (FWorldScopes* Scopes = FindOrAddWorld(World))
 	{
 		return &Scopes->GetWorldScope();
 	}
-#endif
 	return nullptr;
 }
 }

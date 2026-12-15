@@ -27,36 +27,36 @@ namespace verse
  * Verse.org/Simulation's Sleep calls GetWorld() on it to reach the timer manager.
  *
  * Scopes are kept per world, for any world Verse runs in (Editor, PIE and Game alike: Verse also runs in a plain editor
- * map). This is a plain registry rather than a UWorldSubsystem because Solaris also builds without the Engine module
- * and UHT does not allow a UCLASS inside `#if WITH_ENGINE`; actor lifetimes are observed through the world's native
- * OnActorDestroyed and OnActorRemovedFromWorld delegates and FWorldDelegates::OnWorldCleanup instead of AActor::OnEndPlay.
+ * map), in a plain registry; actor lifetimes are observed through the world's native OnActorDestroyed and
+ * OnActorRemovedFromWorld delegates and FWorldDelegates::OnWorldCleanup instead of AActor::OnEndPlay.
  *
- * Scopes are handed out by Verse::FallbackContentScope (Solaris), both to the BPVerse entry thunk (Verse::BPVerseDialect,
- * through its entry hooks) and to Verse reached without passing a UFunction boundary.
+ * Solaris and BPVerseInterop reach the scopes through their engine hooks, which SolarisEngine implements with these:
+ * Verse::FallbackContentScope (Solaris) hands them to the BPVerse entry thunk (Verse::BPVerseDialect, through its entry
+ * hooks) and to Verse reached without passing a UFunction boundary.
  */
 namespace Verse::ActorContentScopes
 {
-	/** Installs the world delegates. Called from Verse::FallbackContentScope's startup and shutdown. */
-	BPVERSEINTEROP_API void Startup();
-	BPVERSEINTEROP_API void Shutdown();
+	/** Installs the world delegates. Called from SolarisEngine's startup and shutdown. */
+	void Startup();
+	void Shutdown();
 
 	/**
 	 * The object whose scope a script object runs under: the object itself if it is an actor, the owner of an actor
 	 * component, otherwise the nearest actor in the outer chain, else the object itself.
 	 */
-	BPVERSEINTEROP_API UObject* ResolveScopeOwner(UObject* Object);
+	UObject* ResolveScopeOwner(UObject* Object);
 
 	/**
 	 * The live scope of the actor (or other owner, see ResolveScopeOwner) that Object belongs to, in Object's world.
 	 * Renewed if the previous one was terminated. Null if Object has no world (a class default object, an object
 	 * outside any world) or Verse is not on the game thread. Only valid until the next call that may make or end a scope.
 	 */
-	BPVERSEINTEROP_API const TSharedRef<verse::FContentScope>* FindScopeForObject(UObject* Object);
+	const TSharedRef<verse::FContentScope>* FindScopeForObject(UObject* Object);
 
 	/**
 	 * One renewable scope on the world itself: what Verse of non-dialect classes entered from the engine in this world
 	 * runs under (what every such entry got before per-actor scopes), and every entry when `verse.BPVerse.ActorScopes`
 	 * is off. Null if World is null.
 	 */
-	BPVERSEINTEROP_API const TSharedRef<verse::FContentScope>* FindWorldScope(UWorld* World);
+	const TSharedRef<verse::FContentScope>* FindWorldScope(UWorld* World);
 }

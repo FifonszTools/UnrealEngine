@@ -12,7 +12,6 @@ class FProperty;
 class FReferenceCollector;
 class UFunction;
 class UObject;
-class UWorld;
 
 namespace Verse::BPVerseInterop
 {
@@ -118,7 +117,7 @@ namespace Verse::BPVerseInterop
 		/** Function's parameter block, until FreeParameters. */
 		uint8* Parms = nullptr;
 		/** The world whose latent action manager holds the action, and the callback target it is registered for (the owner). */
-		TWeakObjectPtr<UWorld> World;
+		TWeakObjectPtr<UObject> World;
 		UObject* CallbackTarget = nullptr;
 		int32 UUID = 0;
 		bool bCalled = false;

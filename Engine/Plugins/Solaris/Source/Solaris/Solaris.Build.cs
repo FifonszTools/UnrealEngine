@@ -21,7 +21,6 @@ public class Solaris : ModuleRules
 				// NOTE: We explicitly exclude the Engine module, to facilitate the tLangVPL program dependency
 				//"Engine",
 				"VerseNative",
-				"SolarisCore",
 				"VerseVMCodeGen",
 				"SolarisBridge",
 				"VerseCompiler",
@@ -39,12 +38,6 @@ public class Solaris : ModuleRules
 				"uLangUE"
 			}
 		);
-
-		if (Target.bCompileAgainstEngine)
-		{
-			PublicDependencyModuleNames.Add("GameFeatures");
-			PrivateDependencyModuleNames.Add("Engine");
-		}
 
 		if (Target.bBuildWithEditorOnlyData)
 		{

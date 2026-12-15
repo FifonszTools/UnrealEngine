@@ -23,7 +23,7 @@ namespace verse
  * Blueprint classes (bound at name lookup by Verse::ScriptReflection through `using { /Script/<Module> }` or
  * `using { /<Root>/<Dir> }`) and overrides engine events such as ReceiveBeginPlay. Such classes are entered by the
  * engine through UObject::ProcessEvent with no Verse content scope guard active, and the dialect gives them one scope
- * per actor (Verse::ActorContentScopes).
+ * per actor (Verse::BPVerseInterop::IBPVerseEngineHooks::FindScopeForObject).
  *
  * A package is compiled as BPVerse when it reaches UE reflection: it imports a `/Script/` module or a content path, or
  * depends on a package that does (CSourceProject::ApplyPackageDialects, once the project has turned on the
@@ -80,7 +80,4 @@ namespace Verse::BPVerseDialect
 		EEntryResult (*InnerEntry)(FNativeFuncPtr ReplacedFunc, UObject* Context, FFrame& Stack, RESULT_DECL) = nullptr;
 	};
 	BPVERSEINTEROP_API void SetEntryHooks(const FEntryHooks& Hooks);
-
-	/** Binds the Verse::FBPVerseRuntimeDelegates this module implements. */
-	BPVERSEINTEROP_API void BindRuntimeDelegates();
 }

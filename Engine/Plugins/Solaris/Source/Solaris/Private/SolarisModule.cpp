@@ -40,21 +40,18 @@
 #include "Serialization/JsonSerializer.h"
 // For Verse runtime error reporting functionality
 #include "GenericPlatform/GenericPlatformCrashContext.h"
-#include "SolarisLatentTask.h"
-#include "SolarisCoreDelegates.h"
-#include "VerseBPVerseDialect.h"
 
 #include "PropertyReference.h"
 #include "UObject/CoreRedirects.h"
 #include "UObject/VerseStringProperty.h"
 #include "SolarisCVars.h"
-#include "SolarisGameFeatureObserver.h"
 #include "SolarisLeaderboards.h"
 #include "SolarisPersistence.h"
 #include "SolarisRuntime.h"
 #include "SolarisSettings.h"
 #include "SolarisUtilLibrary.h"
 #include "SolBuildDiagnostic_Internal.h"
+#include "ISolarisEngineHooks.h"
 #include "VerseFallbackContentScope.h"
 #include "VersePackagePaths.h"
 #include "VerseProjectTypes.h"
@@ -114,24 +111,19 @@
 #include "ULangUEUtils.h"
 #include "SolarisLogging.h"
 
-#include UE_INLINE_GENERATED_CPP_BY_NAME(SolarisGameFeatureObserver)
-
 CSV_DEFINE_CATEGORY(Verse, true);
 
-#if WITH_ENGINE
-#include "GameFeaturesSubsystem.h"
-
-void USolarisGameFeatureObserver::OnGameFeaturePreMounting(const FString& PluginName, const FGameFeaturePluginIdentifier& PluginIdentifier, FGameFeaturePreMountingContext& Context)
+void FSolarisModule::NotifyGameFeaturePluginPreMounting(const FString& PluginName)
 {
-	FSolarisModule::Get().MountingGameFeaturePlugins.Add(PluginName);
+	MountingGameFeaturePlugins.Add(PluginName);
 }
 
-void USolarisGameFeatureObserver::OnGameFeaturePostMounting(const FString& PluginName, const FGameFeaturePluginIdentifier& PluginIdentifier, FGameFeaturePostMountingContext& Context)
+void FSolarisModule::NotifyGameFeaturePluginPostMounting(const FString& PluginName)
 {
-	FSolarisModule::Get().MountingGameFeaturePlugins.Remove(PluginName);
+	MountingGameFeaturePlugins.Remove(PluginName);
 }
 
-void USolarisGameFeatureObserver::OnGameFeatureRegistering(const UGameFeatureData* GameFeatureData, const FString& PluginName, const FString& PluginURL)
+void FSolarisModule::NotifyGameFeaturePluginRegistering(const FString& PluginName)
 {
 	// A Game Feature Plugin's config is layered in while it mounts, which is over by the time it registers, and
 	// registering is where its Verse gets compiled. Reading the allowlist any later than this misses it entirely.
@@ -140,19 +132,18 @@ void USolarisGameFeatureObserver::OnGameFeatureRegistering(const UGameFeatureDat
 	TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(PluginName);
 	if (ensureMsgf(Plugin.IsValid(), TEXT("%s was not a valid plugin!"), *PluginName))
 	{
-		FSolarisModule& SolarisModule = FSolarisModule::Get();
-		checkf(!SolarisModule.MountingGameFeaturePlugins.Contains(PluginName), TEXT("A GameFeaturePlugin: %s is currently being registered, but we have not yet finished mounting it!"), *PluginName);
-		SolarisModule.OnNewPluginMounted(*Plugin);
+		checkf(!MountingGameFeaturePlugins.Contains(PluginName), TEXT("A GameFeaturePlugin: %s is currently being registered, but we have not yet finished mounting it!"), *PluginName);
+		OnNewPluginMounted(*Plugin);
 	}
 }
 
-void USolarisGameFeatureObserver::OnGameFeatureUnregistering(const UGameFeatureData* GameFeatureData, const FString& PluginName, const FString& PluginURL)
+void FSolarisModule::NotifyGameFeaturePluginUnregistering(const FString& PluginName)
 {
 	using namespace ::Verse::Names;
 
 	AutoRTFM::UnreachableIfClosed();
 
-	TSharedRef<ISolarisRuntime> SolarisRuntime = ISolarisModule::Get().GetRuntime();
+	TSharedRef<ISolarisRuntime> SolarisRuntime = GetRuntime();
 	FStringView PluginNameView(PluginName);
 
 	// The plugin's content package can refer to its VNI and assets packages, so they are all released together
@@ -181,17 +172,6 @@ void USolarisGameFeatureObserver::OnGameFeatureUnregistering(const UGameFeatureD
 
 	SolarisRuntime->ReleasePackage(VersePackageNames);
 }
-
-void USolarisVniGameFeatureObserver::OnGameFeaturePreMounting(const FString& PluginName, const FGameFeaturePluginIdentifier& PluginIdentifier, FGameFeaturePreMountingContext& Context)
-{
-	IVerseNativeModule::Get().DeferVniPackageBuilds(FName(*PluginName));
-}
-
-void USolarisVniGameFeatureObserver::OnGameFeatureRegistering(const UGameFeatureData* GameFeatureData, const FString& PluginName, const FString& PluginURL)
-{
-	IVerseNativeModule::Get().ReleaseVniPackageBuilds(FName(*PluginName));
-}
-#endif
 
 #if WITH_VERSE_COMPILER
 /* FSolarisUEToolchain
@@ -514,29 +494,6 @@ void FSolarisModule::StartupModule()
 	Verse::ScriptReflection::Startup();
 #endif
 	Verse::FallbackContentScope::Startup();
-	Verse::BPVerseDialect::BindRuntimeDelegates();
-#if WITH_VERSE_BPVM
-	Verse::FBPVerseRuntimeDelegates::GetLatentCallTaskClass.BindLambda([]() -> UClass*
-	{
-		return ULatentCallTask::StaticClass();
-	});
-	Verse::FBPVerseRuntimeDelegates::InitializeLatentCallTask.BindLambda([](UObject* Task, UFunction& Function, FName WorldContextParameterName)
-	{
-		CastChecked<ULatentCallTask>(Task)->Initialize(Function, WorldContextParameterName);
-	});
-	Verse::FBPVerseRuntimeDelegates::SetLatentCallTaskReceiver.BindLambda([](UObject* Task, UObject* Receiver)
-	{
-		CastChecked<ULatentCallTask>(Task)->SetReceiver(Receiver);
-	});
-	Verse::FBPVerseRuntimeDelegates::FindLatentCallTaskParameter.BindLambda([](const UObject* Task, FName Name, const FProperty** OutParameter) -> void*
-	{
-		if (const ULatentCallTask* LatentTask = Cast<ULatentCallTask>(Task))
-		{
-			return LatentTask->FindParameter(Name, OutParameter);
-		}
-		return nullptr;
-	});
-#endif
 
 	// Load the interop module
 	IVerseNativeModule& NativeModule = IVerseNativeModule::Get();
@@ -600,12 +557,6 @@ void FSolarisModule::StartupModule()
 	PluginManager.OnNewPluginContentMounted().AddRaw(this, &FSolarisModule::OnNewPluginMounted);
 	PluginManager.OnPluginUnmounted().AddRaw(this, &FSolarisModule::OnPluginUnmounted);
 
-	FCoreDelegates::GetOnPostEngineInit().AddRaw(this, &FSolarisModule::OnPostEngineInit);
-#if WITH_ENGINE
-	UGameFeaturesSubsystem::OnGameFeaturePolicyPreInit.AddRaw(this, &FSolarisModule::OnGameFeaturePolicyPreInit);
-	FCoreDelegates::OnEnginePreExit.AddRaw(this, &FSolarisModule::OnEnginePreExit);
-#endif
-
 #if WITH_EDITOR
 	UE::Cook::FDelegates::ModifyCook.AddRaw(this, &FSolarisModule::ModifyCook);
 #endif
@@ -621,7 +572,6 @@ void FSolarisModule::StartupModule()
 
 void FSolarisModule::ShutdownModule()
 {
-	// The FBPVerseRuntimeDelegates stay bound: classes and tasks that outlive the module still call them.
 	Verse::FallbackContentScope::Shutdown();
 #if WITH_VERSE_COMPILER
 	Verse::ScriptReflection::Shutdown();
@@ -655,10 +605,6 @@ void FSolarisModule::ShutdownModule()
 	FCoreUObjectDelegates::GetPostGarbageCollect().Remove(PostGarbageCollectDelegateHandle);
 #endif
 	FCoreDelegates::GameSessionIDChanged.RemoveAll(this);
-#if WITH_ENGINE
-	UGameFeaturesSubsystem::OnGameFeaturePolicyPreInit.RemoveAll(this);
-	FCoreDelegates::OnEnginePreExit.RemoveAll(this);
-#endif
 
 #if WITH_VERSE_BPVM
 	Verse::FDiagnosticDelegates::CallstackProvider.Unbind();
@@ -688,9 +634,6 @@ void FSolarisModule::ShutdownModule()
 	Leaderboards.Reset();
 
 	Persistence.Reset();
-
-	// No need to remove from root set. The engine will (or maybe already has) destroy this object on exit
-	GFPObserver = nullptr;
 
 	// Deinitialize uLang core
 	uLangUE::DeInitialize();
@@ -1865,35 +1808,6 @@ TSharedRef<FSolarisModule::FVersePackages> FSolarisModule::GetAllVersePackages(c
 	});
 }
 
-void FSolarisModule::OnGameFeaturePolicyPreInit()
-{
-#if WITH_ENGINE
-	VniGFPObserver = TStrongObjectPtr<USolarisVniGameFeatureObserver>(NewObject<USolarisVniGameFeatureObserver>());
-	UGameFeaturesSubsystem::Get().AddObserver(VniGFPObserver.Get(), UGameFeaturesSubsystem::EObserverPluginStateUpdateMode::CurrentAndFuture);
-#endif
-}
-
-void FSolarisModule::OnEnginePreExit()
-{
-#if WITH_ENGINE
-	if (VniGFPObserver.IsValid())
-	{
-		UGameFeaturesSubsystem::Get().RemoveObserver(VniGFPObserver.Get());
-	}
-	VniGFPObserver.Reset();
-#endif
-}
-
-void FSolarisModule::OnPostEngineInit()
-{
-#if WITH_ENGINE
-	checkf(!GFPObserver, TEXT("Trying to initialize Game Feature Plugin Observer multiple times."));
-	GFPObserver = NewObject<USolarisGameFeatureObserver>();
-	GFPObserver->AddToRoot();
-	UGameFeaturesSubsystem::Get().AddObserver(GFPObserver, UGameFeaturesSubsystem::EObserverPluginStateUpdateMode::CurrentAndFuture);
-#endif
-}
-
 void FSolarisModule::OnAllModuleLoadingPhasesComplete()
 {
 	bAllModuleLoadingPhasesComplete = true;
@@ -2463,9 +2377,7 @@ TArray<FVersePackageDesc> FSolarisModule::GatherAllVersePackages(const FVersePro
 	}
 
 	TSet<FString> GFPsToCook;
-#if WITH_ENGINE
-	UGameFeaturesSubsystem::GetPluginsToCook(GFPsToCook);
-#endif
+	Verse::ISolarisEngineHooks::Get().GetPluginsToCook(GFPsToCook);
 	if (GFPsToCook.Num())
 	{
 		bHasDLCOrFastCook = true;

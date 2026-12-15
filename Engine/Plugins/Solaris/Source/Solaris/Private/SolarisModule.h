@@ -39,8 +39,6 @@
 
 class FSolarisRuntime;
 class SDockTab;
-class USolarisGameFeatureObserver;
-class USolarisVniGameFeatureObserver;
 enum class EVersePackageType : uint8;
 struct ISolarisIdeDiagnostics;
 
@@ -247,9 +245,11 @@ private:
 	virtual FString GetPluginPublishedVerseFilesDir(const TSharedRef<IPlugin>& Plugin) const override;
 	virtual FOnGetPluginPublishedVerseFilesDir& OnGetPluginPublishedVerseFilesDir() override;
 	virtual const FString& GetCurrentSessionId() override;
+	virtual void NotifyGameFeaturePluginPreMounting(const FString& PluginName) override;
+	virtual void NotifyGameFeaturePluginPostMounting(const FString& PluginName) override;
+	virtual void NotifyGameFeaturePluginRegistering(const FString& PluginName) override;
+	virtual void NotifyGameFeaturePluginUnregistering(const FString& PluginName) override;
 	//~ End ISolarisModule interface
-
-	friend USolarisGameFeatureObserver;
 
 	bool IsExperimentalAllowed(bool bIsExperimentalPluginVersion, EVerseScope::Type PluginVerseScope) const;
 
@@ -352,9 +352,6 @@ private:
 	void UpdateTotalPackageSizeCsvStats(TConstArrayView<TSharedRef<IPlugin>> ChangedPlugins, bool bMounted) const;
 	void OnNewPluginMounted(IPlugin& Plugin);
 	void OnPluginUnmounted(IPlugin& Plugin);
-	void OnPostEngineInit();
-	void OnGameFeaturePolicyPreInit();
-	void OnEnginePreExit();
 	AUTORTFM_DISABLE void OnAllModuleLoadingPhasesComplete();
 	AUTORTFM_DISABLE void OnGameSessionIDChanged(const FString& SessionId);
 
@@ -429,12 +426,6 @@ private:
 	// plugin manager. If we try to process the plugin's cooked assets before this point (i.e. at mounting time), we
 	// will not get the correct result from the asset registry.
 	TSet<FString> MountingGameFeaturePlugins;
-
-	USolarisGameFeatureObserver* GFPObserver = nullptr;
-
-#if WITH_ENGINE
-	TStrongObjectPtr<USolarisVniGameFeatureObserver> VniGFPObserver;
-#endif // WITH_ENGINE
 
 	FString CurrentGameSessionId;
 

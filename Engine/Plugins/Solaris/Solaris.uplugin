@@ -38,6 +38,12 @@
 			"PlatformDenyList": [ "TVOS" ]
 		},
 		{
+			"Name": "SolarisEngine",
+			"Type": "Runtime",
+			"LoadingPhase": "PreDefault",
+			"PlatformDenyList": [ "TVOS" ]
+		},
+		{
 			"Name": "VerseNative",
 			"Type": "Runtime",
 			"LoadingPhase": "EarliestPossible"

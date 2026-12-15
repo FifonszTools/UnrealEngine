@@ -354,6 +354,14 @@ public:
 	virtual bool IsValidVerseDirectory(const FString& DirectoryPath) const = 0;
 
 	/**
+	 * A game feature plugin's lifecycle, reported by the SolarisEngine module, which observes the game features subsystem.
+	 */
+	virtual void NotifyGameFeaturePluginPreMounting(const FString& PluginName) = 0;
+	virtual void NotifyGameFeaturePluginPostMounting(const FString& PluginName) = 0;
+	virtual void NotifyGameFeaturePluginRegistering(const FString& PluginName) = 0;
+	virtual void NotifyGameFeaturePluginUnregistering(const FString& PluginName) = 0;
+
+	/**
 	   Delegate for querying whether the current UEFN project allows experimental features in user code.
 	*/
 	virtual FOnIsExperimentalAllowed& OnIsExperimentalAllowed() = 0;

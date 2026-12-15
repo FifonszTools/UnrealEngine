@@ -9,7 +9,7 @@
 #include "VerseVM/VVMVerseClass.h"
 #include "VerseVM/VVMVerseStruct.h"
 
-#include "SolarisCoreDelegates.h"
+#include "IBPVerseEngineHooks.h"
 
 namespace Verse::BPVerseInterop
 {
@@ -180,11 +180,9 @@ FReflectedPropertyPlan FReflectedPropertyPlan::Make(FProperty& Property)
 	Plan.Getter = FindBlueprintAccessor(Property, /*bSetter*/ false);
 	Plan.Setter = FindBlueprintAccessor(Property, /*bSetter*/ true);
 
-	if (!Verse::FBPVerseRuntimeDelegates::PopulateReplicatedPropertyPlan.ExecuteIfBound(Property, Plan.FlushNetDormancy, Plan.MarkPropertyDirty, Plan.RepNotify))
+	if (UClass* Owner = Property.HasAnyPropertyFlags(CPF_Net) ? Property.GetOwnerClass() : nullptr)
 	{
-#if WITH_ENGINE
-		ensureMsgf(false, TEXT("FBPVerseRuntimeDelegates::PopulateReplicatedPropertyPlan is not bound, so writes to `%s` skip replication."), *Property.GetPathName());
-#endif
+		IBPVerseEngineHooks::Get().PopulateReplicatedPropertyPlan(*Owner, Property, Plan.FlushNetDormancy, Plan.MarkPropertyDirty, Plan.RepNotify);
 	}
 
 	return Plan;

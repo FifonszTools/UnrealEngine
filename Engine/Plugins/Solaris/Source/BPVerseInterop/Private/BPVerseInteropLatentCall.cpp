@@ -8,13 +8,8 @@
 #include "UObject/GarbageCollection.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealType.h"
+#include "IBPVerseEngineHooks.h"
 #include "VerseVM/VVMRuntimeError.h"
-
-#if WITH_ENGINE
-#include "Engine/Engine.h"
-#include "Engine/LatentActionManager.h"
-#include "Engine/World.h"
-#endif
 
 namespace Verse::BPVerseInterop
 {
@@ -79,8 +74,9 @@ FLatentCall::EStartResult FLatentCall::Start(UObject& CallbackTargetObject, ILat
 		return EStartResult::Completed;
 	}
 
+	IBPVerseEngineHooks& EngineHooks = IBPVerseEngineHooks::Get();
 	UObject* WorldSource = (WorldContextParameter || !bIsInstanceMethod) ? ScopeContext : Receiver.Get();
-	UWorld* WorldPtr = (WorldSource && GEngine) ? GEngine->GetWorldFromContextObject(WorldSource, EGetWorldErrorMode::LogAndReturnNull) : nullptr;
+	UObject* WorldPtr = WorldSource ? EngineHooks.GetWorldFromContextObject(WorldSource) : nullptr;
 	if (WorldPtr == nullptr)
 	{
 		RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_NativeInternal, TEXT("The latent function `%s` was called with no world to run in."), *Function->GetName());
@@ -99,7 +95,7 @@ FLatentCall::EStartResult FLatentCall::Start(UObject& CallbackTargetObject, ILat
 	UUID = (++NextUUID > 0) ? NextUUID : (NextUUID = 1); // Never INDEX_NONE (FLatentActionInfo's "no node").
 	if (const FStructProperty* LatentInfoParameter = FindLatentInfoParameter(*Function))
 	{
-		*LatentInfoParameter->ContainerPtrToValuePtr<FLatentActionInfo>(Parms) = FLatentActionInfo(/*Linkage*/ 0, UUID, *CompletedFunctionName.ToString(), &CallbackTargetObject);
+		EngineHooks.WriteLatentActionInfo(LatentInfoParameter->ContainerPtrToValuePtr<void>(Parms), /*Linkage*/ 0, UUID, *CompletedFunctionName.ToString(), &CallbackTargetObject);
 	}
 
 	// Pending across the call, so that freeing the waiter from inside it removes whatever got registered.
@@ -117,7 +113,7 @@ FLatentCall::EStartResult FLatentCall::Start(UObject& CallbackTargetObject, ILat
 	{
 		return EStartResult::Completed;
 	}
-	if (WorldPtr->GetLatentActionManager().GetNumActionsForObject(&CallbackTargetObject) > 0)
+	if (EngineHooks.GetNumLatentActionsForObject(WorldPtr, &CallbackTargetObject) > 0)
 	{
 		return EStartResult::Pending;
 	}
@@ -146,12 +142,12 @@ void FLatentCall::RemovePendingAction()
 	if (bPending)
 	{
 		bPending = false;
-		if (UWorld* WorldPtr = World.Get())
+		if (UObject* WorldPtr = World.Get())
 		{
 			// Only queued: the manager drops the action at the start of its next pass. Until then it may still run
 			// (when the cancel came from another action's callback in the same pass) and write an output into the
 			// parameter block, which lives until FreeParameters.
-			WorldPtr->GetLatentActionManager().RemoveActionsForObject(CallbackTarget);
+			IBPVerseEngineHooks::Get().RemoveLatentActionsForObject(WorldPtr, CallbackTarget);
 		}
 	}
 #endif

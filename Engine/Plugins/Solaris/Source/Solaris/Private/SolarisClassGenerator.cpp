@@ -39,8 +39,8 @@
 #include "uLang/Semantics/SemanticEnumeration.h"
 #include "BPVerseInteropBindingRules.h"
 #include "BPVerseInteropPlans.h"
-#include "SolarisCoreDelegates.h"
 #include "ValkyrieMetaData.h"
+#include "VerseScriptReflection.h"
 #include "uLang/Semantics/TypeAlias.h"
 #include "uLang/Semantics/TypeVariable.h"
 #include "uLang/SourceProject/UploadedAtFNVersion.h"
@@ -1082,8 +1082,7 @@ FSolClassGenerator::EEnsure FSolClassGenerator::FindOrCreateType(const ULangSema
 	// Check to see if this is an import
 	if constexpr (FQuery::bIsClass || FQuery::bIsEnum || FQuery::bIsModule)
 	{
-		UObject* Reflected = Verse::FBPVerseCompilerDelegates::FindReflectedObject.IsBound() ? Verse::FBPVerseCompilerDelegates::FindReflectedObject.Execute(*FQuery::GetDefinition(SemanticType)) : nullptr;
-		if (Reflected)
+		if (UObject* Reflected = Verse::ScriptReflection::FindReflectedObject(*FQuery::GetDefinition(SemanticType)))
 		{
 			// Materialized from reflection at name lookup (VerseScriptReflection.cpp): the UE object is known, there is no
 			// `@import_as` attribute to resolve.
@@ -1392,7 +1391,7 @@ bool FSolClassGenerator::ShouldGenerateUClassForModule(const uLang::CModule* Mod
 				{
 					// A reflected value asset (VerseScriptReflection.cpp, DeclareValueAsset) has no property: the code generator
 					// emits the asset itself, and its content root's package has no UPackage to put a module class in.
-					if (!Verse::FBPVerseCompilerDelegates::FindReflectedObject.IsBound() || Verse::FBPVerseCompilerDelegates::FindReflectedObject.Execute(*Definition) == nullptr)
+					if (Verse::ScriptReflection::FindReflectedObject(*Definition) == nullptr)
 					{
 						return true;
 					}
@@ -1419,7 +1418,7 @@ bool FSolClassGenerator::ShouldGenerateUClassForModule(const uLang::CModule* Mod
 				{
 					// The module class hosts a struct's factory and init functions. A reflected struct has none, and its
 					// `/Script/` package has no UPackage to put a module class in.
-					if (!Verse::FBPVerseCompilerDelegates::FindReflectedObject.IsBound() || Verse::FBPVerseCompilerDelegates::FindReflectedObject.Execute(*Definition) == nullptr)
+					if (Verse::ScriptReflection::FindReflectedObject(*Definition) == nullptr)
 					{
 						return true;
 					}
@@ -1441,7 +1440,7 @@ void FSolClassGenerator::BindDelegateOperations(const uLang::CModule* Module, co
 			continue;
 		}
 		const uLang::CFunction& Function = Definition->AsChecked<uLang::CFunction>();
-		if (Verse::FBPVerseCompilerDelegates::FindDelegateOperation.IsBound() && Verse::FBPVerseCompilerDelegates::FindDelegateOperation.Execute(Function).IsSet())
+		if (Verse::ScriptReflection::FindDelegateOperation(Function))
 		{
 			FSolarisFunctionBindingData& Binding = FunctionBindingDatas.FindOrAdd(FFunctionBindingKey{&Function, &Function._EnclosingScope});
 			Binding.bIsNative = true;
