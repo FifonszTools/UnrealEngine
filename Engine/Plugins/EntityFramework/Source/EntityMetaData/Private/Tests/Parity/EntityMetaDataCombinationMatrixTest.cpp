@@ -2702,10 +2702,13 @@ bool FEntityMetaDataIncrementalComposeNestedTest::RunTest(const FString& Paramet
 
 /**
  * A drop of every cached class lists the old paths of the renamed prefabs read so far, by which instances saved before the rename name them.
- * Content: a prefab IC_Lorry, saved and left loaded, and the package IC_Truck as renaming IC_Truck to IC_Lorry leaves it: a redirector of the
- * asset to IC_Lorry and one of the class to IC_Lorry's class. IC_Truck's class path is read (FindOrLoad follows the redirector to IC_Lorry's
- * class and keeps the redirect), then a property redirect is registered (FScopedSortRemovedRedirect) and what composing reads is synced
- * (UEntityClassMetaData::SyncComposeInputs): IC_Lorry, composed under the inputs before the redirect, is dropped with every cached class.
+ * Content: a prefab IC_Lorry whose template has a mesh component, saved and left loaded, and the package IC_Truck as renaming IC_Truck to
+ * IC_Lorry leaves it: a redirector of the asset to IC_Lorry and one of the class to IC_Lorry's class. IC_Truck's class path is read (FindOrLoad
+ * follows the redirector to IC_Lorry's class and keeps the redirect; reading the mesh record makes the generated struct of the mesh component),
+ * then a redirect of the mesh component's sort property is registered (FScopedSortRemovedRedirect) and what composing reads is synced
+ * (UEntityClassMetaData::SyncComposeInputs): the redirect is mirrored onto that generated struct, the record read revision moves, and IC_Lorry,
+ * composed under the inputs before the redirect, is dropped with every cached class. Without a generated struct of the mesh component the
+ * redirect changes nothing composing reads and nothing is dropped, which is why the template has a mesh.
  *
  * Outcome: the drop's OnClassesInvalidated lists IC_Lorry's class path and IC_Truck's old class path. A world store holding an instance saved
  * before the rename names IC_Truck's path (the scan applies core redirects only) and finds the instance by that path only
@@ -2733,6 +2736,9 @@ bool FEntityMetaDataIncrementalComposeDropListsRedirectsTest::RunTest(const FStr
 	const FString Folder = TestContent.GetPackagePath();
 	UEntityPrefab* Lorry = UE::SceneGraphUtil::CreatePrefabOfType(TSubclassOf<verse::entity>(verse::entity::StaticClass()), TEXT("IC_Lorry"), Folder / TEXT("IC_Lorry"));
 	UTEST_NOT_NULL("IC_Lorry created", Lorry);
+	verse::entity* LorryTemplate = TemplateOf(*Lorry);
+	UTEST_NOT_NULL("IC_Lorry's template", LorryTemplate);
+	UTEST_NOT_NULL("IC_Lorry's template has a mesh", AddMesh(3, *LorryTemplate));
 	UTEST_TRUE("IC_Lorry saved", UE::EntityMetaData::Tests::Utils::SavePrefab(*Lorry));
 	const FTopLevelAssetPath ClassLorry(Lorry->GeneratedClass->GetPathName());
 	const FString PackageNameTruck = Folder / TEXT("IC_Truck");
@@ -2763,9 +2769,12 @@ bool FEntityMetaDataIncrementalComposeDropListsRedirectsTest::RunTest(const FStr
 		ClassMetaData->OnClassesInvalidated().Remove(Handle);
 	};
 	{
+		const uint32 RevisionBefore = UE::EntityMetaData::Generated::GetRecordReadRevision();
 		const FScopedSortRemovedRedirect Redirect;
 		UTEST_FALSE("The sort redirect is registered", Redirect.Redirects.IsEmpty());
 		ClassMetaData->SyncComposeInputs();
+		// The redirect changes what composing reads only once a generated struct of the mesh component exists: reading IC_Lorry made it
+		TestNotEqual(TEXT("The sort redirect changes what IC_Lorry's mesh record reads (the record read revision moves)"), UE::EntityMetaData::Generated::GetRecordReadRevision(), RevisionBefore);
 		TArray<FString> Names;
 		for (const FTopLevelAssetPath& Path : Dropped)
 		{
