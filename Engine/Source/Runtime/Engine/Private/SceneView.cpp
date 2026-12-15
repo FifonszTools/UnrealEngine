@@ -31,7 +31,7 @@
 #include "SceneInterface.h"
 #include "SceneManagement.h"
 #include "SceneRelativeViewMatrices.h"
-#include "SceneViewHost.h"
+#include "ISceneViewHost.h"
 #include "SceneViewStateSystemMemory.h"
 #include "ShaderCore.h"
 #include "Slate/SceneViewport.h"
