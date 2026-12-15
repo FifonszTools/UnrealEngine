@@ -33,6 +33,7 @@ public:
 	virtual NVENC_API ~FNVENC() override;
 
 	NVENC_API virtual bool IsValid() const override;
+	NVENC_API virtual FString GetName() const override;
 
 	NVENC_API FString GetErrorString(void* Encoder, NVENCSTATUS ForStatus) const;
 

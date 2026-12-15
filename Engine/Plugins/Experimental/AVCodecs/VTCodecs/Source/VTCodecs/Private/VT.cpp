@@ -54,3 +54,8 @@ bool FVT::IsValid() const
 {
 	return bHasCompatibleGPU && bIsIoSurfaceAvailable;
 }
+
+FString FVT::GetName() const
+{
+	return TEXT("VideoToolbox");
+}

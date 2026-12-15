@@ -23,6 +23,9 @@ THIRD_PARTY_INCLUDES_END
 template <typename TResource>
 class TVideoEncoderVT : public TVideoEncoder<TResource, FVideoEncoderConfigVT>
 {
+public:
+	using APIType = FVT;
+
 private:
 	VTCompressionSessionRef Encoder = nullptr;
 
@@ -56,7 +59,6 @@ public:
 	virtual bool IsOpen() const override;
 	virtual FAVResult Open(TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance) override;
 	virtual void Close() override;
-	virtual FString GetBackendName() const override { return TEXT("VideoToolbox"); }
 
 	bool IsInitialized() const;
 

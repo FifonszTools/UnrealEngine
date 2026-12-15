@@ -28,6 +28,7 @@ public:
 	FLibVpx() = default;
 
 	UE_API virtual bool IsValid() const override;
+	UE_API virtual FString GetName() const override;
 };
 
 DECLARE_TYPEID(FLibVpx, LIBVPXCODECS_API);

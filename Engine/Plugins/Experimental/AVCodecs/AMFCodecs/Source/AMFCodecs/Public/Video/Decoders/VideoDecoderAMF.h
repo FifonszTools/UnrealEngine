@@ -14,6 +14,9 @@
 template <typename TResource>
 class TVideoDecoderAMF : public TVideoDecoder<TResource, FVideoDecoderConfigAMF>
 {
+public:
+	using APIType = FAMF;
+
 private:
 	amf::AMFComponentPtr Decoder = nullptr;
 

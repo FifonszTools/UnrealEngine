@@ -39,6 +39,7 @@ public:
 	AMFCODECS_API FAMF();
 
 	AMFCODECS_API virtual bool IsValid() const override;
+	AMFCODECS_API virtual FString GetName() const override;
 
 	amf::AMFFactory* GetFactory() const { return Factory; }
 

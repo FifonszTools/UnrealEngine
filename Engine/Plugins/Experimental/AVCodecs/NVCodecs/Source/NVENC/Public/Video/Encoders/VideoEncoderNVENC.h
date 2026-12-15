@@ -74,6 +74,9 @@ protected:
  **/
 class FVideoEncoderNVENCCUDA : public TVideoEncoder<FVideoResourceCUDA, FVideoEncoderConfigNVENC>, public FEncoderNVENC
 {
+public:
+	using APIType = FNVENC;
+
 private:
 	NV_ENC_OUTPUT_PTR Buffer = nullptr;
 
@@ -101,7 +104,6 @@ public:
 	// Begin TVideoEncoder interface
 	NVENC_API virtual FAVResult Open(TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance) override;
 	NVENC_API virtual void Close() override;
-	virtual FString GetBackendName() const override { return TEXT("NVENC"); }
 	NVENC_API virtual bool IsOpen() const override;
 	NVENC_API virtual FAVResult ApplyConfig() override;
 	NVENC_API virtual FAVResult SendFrame(TSharedPtr<FVideoResourceCUDA> const& Resource, uint32 Timestamp, bool bForceKeyframe = false) override;
@@ -129,6 +131,9 @@ private:
  **/
 class FVideoEncoderNVENCD3D11 : public TVideoEncoder<FVideoResourceD3D11, FVideoEncoderConfigNVENC>, public FEncoderNVENC
 {
+public:
+	using APIType = FNVENC;
+
 private:
 	TRefCountPtr<ID3D11Device> EncoderDevice;
 	TRefCountPtr<ID3D11DeviceContext> EncoderDeviceContext;
@@ -142,7 +147,6 @@ public:
 	// Begin TVideoEncoder interface
 	NVENC_API virtual FAVResult Open(TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance) override;
 	NVENC_API virtual void Close() override;
-	virtual FString GetBackendName() const override { return TEXT("NVENC"); }
 	NVENC_API virtual bool IsOpen() const override;
 	NVENC_API virtual FAVResult ApplyConfig() override;
 	NVENC_API virtual FAVResult SendFrame(TSharedPtr<FVideoResourceD3D11> const& Resource, uint32 Timestamp, bool bForceKeyframe = false) override;
@@ -160,6 +164,9 @@ public:
  **/
 class FVideoEncoderNVENCD3D12 : public TVideoEncoder<FVideoResourceD3D12, FVideoEncoderConfigNVENC>, public FEncoderNVENC
 {
+public:
+	using APIType = FNVENC;
+
 private:
 	TRefCountPtr<ID3D12Fence> InputFence;
 	int64 InputFenceVal = 0;
@@ -176,7 +183,6 @@ public:
 	// Begin TVideoEncoder interface
 	NVENC_API virtual FAVResult Open(TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance) override;
 	NVENC_API virtual void Close() override;
-	virtual FString GetBackendName() const override { return TEXT("NVENC"); }
 	NVENC_API virtual bool IsOpen() const override;
 	NVENC_API virtual FAVResult ApplyConfig() override;
 	NVENC_API virtual FAVResult SendFrame(TSharedPtr<FVideoResourceD3D12> const& Resource, uint32 Timestamp, bool bForceKeyframe = false) override;

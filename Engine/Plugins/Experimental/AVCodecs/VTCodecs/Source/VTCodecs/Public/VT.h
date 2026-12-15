@@ -21,6 +21,7 @@ public:
 	FVT();
 
 	virtual bool IsValid() const override;
+	virtual FString GetName() const override;
 private:
 	bool bIsIoSurfaceAvailable;
 };

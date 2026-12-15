@@ -8,6 +8,7 @@
 #include "AVExtension.h"
 #include "AVResource.h"
 #include "AVResult.h"
+#include "AVUtility.h"
 
 #define UE_API AVCODECSCORE_API
 
@@ -100,6 +101,7 @@ public:
 
 	/**
 	 * Name of the implementation that does the work, e.g. "NVENC", "AMF", "VideoToolbox", "libvpx", "WMF" or "libopus".
+	 * The factory sets it from the FAPI named by the coder's APIType, @see TAVCoder::Register.
 	 * Wrappers report their child's name, so callers learn which backend a factory picked.
 	 */
 	virtual FString GetBackendName() const = 0;
@@ -355,6 +357,8 @@ public:
 	 * Register a fully type-complete coder with the domain factory.
 	 *
 	 * @tparam TCoder Fully type-complete (ie. FVideoEncoderNVENC : TVideoEncoder<FVideoResourceCUDA, FVideoConfigNVENC>) coder to be created by the factory. Must have a valid default constructor. Must be assignable to the base domain with the filter types below.
+	 *                Must declare the FAPI that it uses with 'using APIType = ...;'. The factory gets the backend name from this FAPI.
+	 *                A wrapper that forwards to a child coder declares 'using APIType = void;'. The wrapper must override GetBackendName.
 	 * @tparam TResource Type of AVResource to filter by when requested.
 	 * @tparam TConfig Type of AVConfig to to filter by when requested.
 	 * @param IsCompatible Optional delegate to further filter this coder.
@@ -363,6 +367,8 @@ public:
 	template <typename TCoder, typename TResource, typename TConfig>
 	static TFactory<TResource, TConfig>& Register(FIsCompatible const& IsCompatible = nullptr)
 	{
+		static_assert(requires { typename TCoder::APIType; }, "Coders must declare the FAPI they run on with 'using APIType = ...;'. Coders that forward to a child coder declare 'using APIType = void;'.");
+
 		return GetFactories<TResource, TConfig>().Emplace_GetRef(
 			[IsCompatible](TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance)
 			{
@@ -370,7 +376,13 @@ public:
 			},
 			[]()
 			{
-				return Wrap<TResource, TConfig, TCoder>(MakeShared<TCoder>()).ToSharedRef();
+				TSharedRef<TCoder> const Coder = MakeShared<TCoder>();
+				if constexpr (!std::is_void_v<typename TCoder::APIType>)
+				{
+					Coder->BackendName = FAPI::Get<typename TCoder::APIType>().GetName();
+				}
+
+				return Wrap<TResource, TConfig, TCoder>(Coder).ToSharedRef();
 			});
 	}
 
@@ -590,6 +602,11 @@ private:
 	 */
 	TSharedPtr<FAVInstance> Instance;
 
+	/**
+	 * Name of the FAPI this coder runs on. Register sets it from the coder's APIType. Coders created outside the factory keep the default.
+	 */
+	FString BackendName = TEXT("Unknown");
+
 public:
 	/**
 	 * @return Get the physical device this coder runs on.
@@ -624,7 +641,7 @@ public:
 
 	virtual FString GetBackendName() const override
 	{
-		return TEXT("Unknown");
+		return BackendName;
 	}
 };
 

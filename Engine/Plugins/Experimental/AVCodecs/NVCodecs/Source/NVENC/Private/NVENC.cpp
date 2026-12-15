@@ -110,6 +110,11 @@ bool FNVENC::IsValid() const
 	return DllHandle != nullptr && bHasCompatibleGPU;
 }
 
+FString FNVENC::GetName() const
+{
+	return TEXT("NVENC");
+}
+
 FString FNVENC::GetErrorString(void* Encoder, NVENCSTATUS ForStatus) const
 {
 	char const* LastError = nvEncGetLastErrorString(Encoder);

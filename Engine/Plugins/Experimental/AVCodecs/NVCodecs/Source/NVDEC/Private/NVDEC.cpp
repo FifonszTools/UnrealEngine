@@ -127,6 +127,11 @@ bool FNVDEC::IsValid() const
 	return DllHandle != nullptr && bHasCompatibleGPU;
 }
 
+FString FNVDEC::GetName() const
+{
+	return TEXT("NVDEC");
+}
+
 FString FNVDEC::GetErrorString(CUresult ErrorCode) const
 {
 	char const* LastError = nullptr;

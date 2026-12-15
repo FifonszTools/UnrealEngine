@@ -17,6 +17,9 @@
 
 class FVideoDecoderNVDEC : public TVideoDecoder<FVideoResourceCUDA, FVideoDecoderConfigNVDEC>
 {
+public:
+	using APIType = FNVDEC;
+
 private:
 	uint8 bIsOpen : 1;
 	CUvideodecoder Decoder = nullptr;

@@ -16,9 +16,13 @@ THIRD_PARTY_INCLUDES_END
 #include "Audio/AudioEncoder.h"
 #include "Audio/Encoders/Configs/AudioEncoderConfigWMF.h"
 #include "Audio/Resources/AudioResourceCPU.h"
+#include "WMF.h"
 
 class FAudioEncoderWMF : public TAudioEncoder<FAudioResourceCPU, FAudioEncoderConfigWMF>
 {
+public:
+	using APIType = FWMF;
+
 private:
 	TRefCountPtr<IMFTransform> Encoder = nullptr;
 	MFT_INPUT_STREAM_INFO InputStreamInfo;
@@ -37,7 +41,6 @@ public:
 	WMFCODECS_API virtual bool IsOpen() const override;
 	WMFCODECS_API virtual FAVResult Open(TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance) override;
 	WMFCODECS_API virtual void Close() override;
-	virtual FString GetBackendName() const override { return TEXT("WMF"); }
 
 	WMFCODECS_API bool IsInitialized() const;
 

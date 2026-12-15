@@ -64,6 +64,11 @@ public:
 		}
 	}
 
+	virtual FString GetBackendName() const override
+	{
+		return Child.IsValid() ? Child->GetBackendName() : TVideoDecoder<TResource>::GetBackendName();
+	}
+
 	virtual FVideoDecoderConfig GetMinimalConfig() override
 	{
 		if (this->IsOpen())

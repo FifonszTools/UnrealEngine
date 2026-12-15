@@ -21,6 +21,9 @@ template <typename TConfig>
 class TVideoDecoderRHI : public TVideoDecoder<FVideoResourceRHI, TConfig>
 {
 public:
+	// This wrapper has no API of its own. It creates a child coder for the current RHI and returns the child's backend name.
+	using APIType = void;
+
 	template <typename TChildConfig>
 	static FVideoDecoder::TFactory<FVideoResourceRHI, TConfig>& Register()
 	{
@@ -91,6 +94,11 @@ public:
 		{
 			Child.Reset();
 		}
+	}
+
+	virtual FString GetBackendName() const override
+	{
+		return Child.IsValid() ? Child->GetBackendName() : FString(TEXT("RHI"));
 	}
 
 	virtual FAVResult ApplyConfig() override

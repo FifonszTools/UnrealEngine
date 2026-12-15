@@ -14,6 +14,9 @@
 template <typename TResource>
 class TVideoDecoderLibVpxVP8 : public TVideoDecoder<TResource, FVideoDecoderConfigLibVpx>
 {
+public:
+	using APIType = FLibVpx;
+
 private:
 	uint8			 bInitialized : 1;
 	uint64			 FrameCount = 0;

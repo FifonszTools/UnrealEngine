@@ -4,6 +4,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Async/Mutex.h"
+#include "Async/UniqueLock.h"
 
 #define UE_API AVCODECSCORE_API
 
@@ -315,16 +317,23 @@ private:
 	 */
 	static UE_API TTypeMap<FAPI> Singletons;
 
+	/**
+	 * Guards Singletons. Coders on different threads call Get, and the first call for an API adds it to the map.
+	 */
+	static UE_API UE::FMutex SingletonsMutex;
+
 public:
 	/**
-	 * Gets or creates an API of a specific type.
+	 * Gets or creates an API of a specific type. Safe to call from any thread.
 	 *
 	 * @tparam TAPI Type of API to find, which must inherit from FAPI.
-	 * @return Direct reference to the typed API.
+	 * @return Direct reference to the typed API. It stays valid after the lock is released, until Shutdown is called for this API.
 	 */
 	template <typename TAPI UE_REQUIRES(std::is_base_of_v<FAPI, TAPI>)>
 	static TAPI const& Get()
 	{
+		UE::TUniqueLock Lock(SingletonsMutex);
+
 		TSharedPtr<TAPI>& Singleton = Singletons.Edit<TAPI>();
 		if (!Singleton.IsValid())
 		{
@@ -342,7 +351,13 @@ public:
 	template <typename TAPI UE_REQUIRES(std::is_base_of_v<FAPI, TAPI>)>
 	static void Shutdown()
 	{
-		Singletons.Edit<TAPI>().Reset();
+		TSharedPtr<TAPI> Singleton;
+		{
+			UE::TUniqueLock Lock(SingletonsMutex);
+			Singleton = MoveTemp(Singletons.Edit<TAPI>());
+		}
+
+		// The API is destroyed here, outside the lock, so its destructor does not block other threads that call Get.
 	}
 
 	/**
@@ -351,6 +366,11 @@ public:
 	 * @return True if the API is valid.
 	 */
 	virtual bool IsValid() const = 0;
+
+	/**
+	 * @return Name of the implementation behind this API, e.g. "NVENC". Coders that run on this API report it from IAVCoder::GetBackendName.
+	 */
+	virtual FString GetName() const = 0;
 
 protected:
 	FAPI() = default;

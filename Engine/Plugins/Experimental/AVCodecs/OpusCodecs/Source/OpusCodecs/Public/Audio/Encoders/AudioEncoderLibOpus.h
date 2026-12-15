@@ -8,6 +8,7 @@
 #include "Audio/Resources/AudioResourceCPU.h"
 #include "Containers/Array.h"
 #include "Containers/Queue.h"
+#include "LibOpus.h"
 
 struct OpusEncoder;
 
@@ -18,13 +19,14 @@ struct OpusEncoder;
 class FAudioEncoderLibOpus : public TAudioEncoder<FAudioResourceCPU, FAudioEncoderConfigLibOpus>
 {
 public:
+	using APIType = FLibOpus;
+
 	FAudioEncoderLibOpus() = default;
 	virtual ~FAudioEncoderLibOpus() override;
 
 	virtual bool IsOpen() const override;
 	virtual FAVResult Open(TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance) override;
 	virtual void Close() override;
-	virtual FString GetBackendName() const override { return TEXT("libopus"); }
 
 	virtual FAVResult ApplyConfig() override;
 

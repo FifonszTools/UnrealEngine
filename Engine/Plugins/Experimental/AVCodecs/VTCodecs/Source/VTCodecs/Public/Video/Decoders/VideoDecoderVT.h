@@ -19,6 +19,9 @@ THIRD_PARTY_INCLUDES_END
 
 class FVideoDecoderVT : public TVideoDecoder<FVideoResourceMetal, FVideoDecoderConfigVT>
 {
+public:
+	using APIType = FVT;
+
 private:
     VTDecompressionSessionRef Decoder = nullptr;
     CVMetalTextureCacheRef TextureCache = nullptr;

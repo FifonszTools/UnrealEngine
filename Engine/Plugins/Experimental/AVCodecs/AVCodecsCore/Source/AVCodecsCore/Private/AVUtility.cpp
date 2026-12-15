@@ -4,3 +4,4 @@
 #include "AVUtility.h"
 
 TTypeMap<FAPI> FAPI::Singletons;
+UE::FMutex FAPI::SingletonsMutex;

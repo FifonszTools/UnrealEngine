@@ -14,6 +14,9 @@
 template <typename TResource>
 class TVideoEncoderAMF : public TVideoEncoder<TResource, FVideoEncoderConfigAMF>
 {
+public:
+	using APIType = FAMF;
+
 private:
 	amf::AMFComponentPtr Encoder = nullptr;
 	uint8 bInitialized : 1;
@@ -31,7 +34,6 @@ public:
 	virtual bool IsOpen() const override;
 	virtual FAVResult Open(TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance) override;
 	virtual void Close() override;
-	virtual FString GetBackendName() const override { return TEXT("AMF"); }
 
 	bool IsInitialized() const;
 

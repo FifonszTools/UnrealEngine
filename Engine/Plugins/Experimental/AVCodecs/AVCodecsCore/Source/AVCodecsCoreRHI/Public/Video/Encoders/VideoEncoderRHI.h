@@ -20,6 +20,9 @@ template <typename TConfig>
 class TVideoEncoderRHI : public TVideoEncoder<FVideoResourceRHI, TConfig>
 {
 public:
+	// This wrapper has no API of its own. It creates a child coder for the current RHI and returns the child's backend name.
+	using APIType = void;
+
 	template <typename TChildConfig>
 	static FVideoEncoder::TFactory<FVideoResourceRHI, TConfig>& Register()
 	{

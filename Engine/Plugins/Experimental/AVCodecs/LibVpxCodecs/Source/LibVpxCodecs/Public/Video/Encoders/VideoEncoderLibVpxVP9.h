@@ -17,6 +17,9 @@
 template <typename TResource>
 class TVideoEncoderLibVpxVP9 : public TVideoEncoder<TResource, FVideoEncoderConfigLibVpx>
 {
+public:
+	using APIType = FLibVpx;
+
 private:
 	uint64 FrameCount = 0;
 
@@ -31,7 +34,6 @@ public:
 	virtual bool	  IsOpen() const override;
 	virtual FAVResult Open(TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance) override;
 	virtual void	  Close() override;
-	virtual FString GetBackendName() const override { return TEXT("libvpx"); }
 
 	bool IsInitialized() const;
 

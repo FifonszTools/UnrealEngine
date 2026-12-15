@@ -9,3 +9,8 @@ bool FLibVpx::IsValid() const
 {
 	return true;
 }
+
+FString FLibVpx::GetName() const
+{
+	return TEXT("libvpx");
+}

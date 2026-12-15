@@ -47,3 +47,8 @@ bool FAMF::IsValid() const
 {
 	return DllHandle != nullptr && bHasCompatibleGPU;
 }
+
+FString FAMF::GetName() const
+{
+	return TEXT("AMF");
+}
