@@ -688,6 +688,9 @@ TEST_CASE("Partials PropertyMerging", "[CoreUObject][Partials][UHT]")
 	}
 }
 
+// Some build targets aren't configured to support UPS in low-level test runs and will assert at runtime.
+extern bool CanUseUnversionedPropertySerialization(const ITargetPlatform* Target);
+
 TEST_CASE("Partials ObjectDuplication", "[CoreUObject][Partials][UHT]")
 {
 	UTestPartialObject* SourceObj = NewObject<UTestPartialObject>(GetTransientPackage(), "SourceObject");
@@ -702,6 +705,12 @@ TEST_CASE("Partials ObjectDuplication", "[CoreUObject][Partials][UHT]")
 	FTestObjectPartial& DupPartial = DuplicatedObj->GetPartial<FTestObjectPartial>();
 	DupPartial.PartialValue = SourcePartial.PartialValue;
 	DupPartial.PartialString = SourcePartial.PartialString;
+
+	// DuplicateObject uses UPS
+	if (!CanUseUnversionedPropertySerialization(nullptr))
+	{
+		SKIP("This target has unversioned property serialization off.");
+	}
 
 	SECTION("DuplicateObject copies partial properties")
 	{
@@ -762,14 +771,11 @@ TEST_CASE("Partials InheritanceWithoutPartialAttribute", "[CoreUObject][Partials
 	}
 }
 
-// Some build targets aren't configured to support UPS in low-level test runs and will assert at runtime.
-extern bool CanUseUnversionedPropertySerialization(const ITargetPlatform* Target);
-
 TEST_CASE("Partials PartialProperties", "[CoreUObject][Serialization][Partials]")
 {
 	if (!CanUseUnversionedPropertySerialization(nullptr))
 	{
-		return;
+		SKIP("This target has unversioned property serialization off.");
 	}
 
 	USerializationTestObject* OriginalObj = NewObject<USerializationTestObject>();
@@ -846,7 +852,7 @@ TEST_CASE("Partials InheritedPartialProperties", "[CoreUObject][Serialization][P
 {
 	if (!CanUseUnversionedPropertySerialization(nullptr))
 	{
-		return;
+		SKIP("This target has unversioned property serialization off.");
 	}
 
 	SECTION("Derived class serializes both base and derived partial properties")
@@ -875,7 +881,7 @@ TEST_CASE("Partials GetDefaultValue_NegativeOffset", "[CoreUObject][Serializatio
 {
 	if (!CanUseUnversionedPropertySerialization(nullptr))
 	{
-		return;
+		SKIP("This target has unversioned property serialization off.");
 	}
 
 	USerializationTestObject* Obj = NewObject<USerializationTestObject>();
