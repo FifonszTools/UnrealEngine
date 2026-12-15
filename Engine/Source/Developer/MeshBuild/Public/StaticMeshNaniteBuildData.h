@@ -7,7 +7,7 @@
 
 #if WITH_EDITORONLY_DATA
 
-#include "Rendering/NaniteResources.h"
+#include "Nanite/NaniteMeshDataStats.h"
 
 #if WITH_EDITOR
 #include "DerivedDataCacheKeyProxy.h"
@@ -16,11 +16,13 @@
 #include <atomic>
 #endif
 
-#define UE_API ENGINE_API
+#define UE_API MESHBUILD_API
 
 class FCbObjectView;
 
 #if WITH_EDITOR
+class UObject;
+namespace Nanite { struct FResources; }
 namespace UE::DerivedData { class FRequestOwner; }
 
 /**
@@ -30,8 +32,8 @@ namespace UE::DerivedData { class FRequestOwner; }
 class FStaticMeshNaniteEditorData
 {
 public:
-	FStaticMeshNaniteEditorData();
-	~FStaticMeshNaniteEditorData();
+	UE_API FStaticMeshNaniteEditorData();
+	UE_API ~FStaticMeshNaniteEditorData();
 
 	FStaticMeshNaniteEditorData(const FStaticMeshNaniteEditorData&) = delete;
 	FStaticMeshNaniteEditorData& operator=(const FStaticMeshNaniteEditorData&) = delete;
@@ -50,10 +52,10 @@ public:
 	 * Returns true when the operation is complete and the streaming data is safe to access, false while it is pending.
 	 * bFailed tells whether the operation failed.
 	 */
-	bool RebuildBulkDataFromCacheAsync(Nanite::FResources& Resources, const UObject* Owner, bool& bFailed);
+	UE_API bool RebuildBulkDataFromCacheAsync(Nanite::FResources& Resources, const UObject* Owner, bool& bFailed);
 
 	UE_API bool HasBuildFromDDCError() const;
-	void SetHasBuildFromDDCError(bool bHasError);
+	UE_API void SetHasBuildFromDDCError(bool bHasError);
 
 private:
 	enum class ERebuildState : uint8

@@ -18,6 +18,7 @@ namespace UnrealBuildTool.Rules
 					"Engine",
 					"GeometryCore",
 					"ImageCore",
+					"MeshBuild", // FNaniteMeshDataStats (Encode/NaniteEncode.cpp)
 					"RenderCore",
 					"NaniteUtilities",
 					"QuadricMeshReduction"

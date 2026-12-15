@@ -27,6 +27,7 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
+#include "Nanite/NaniteMeshDataStats.h"
 #include "NaniteDisplacedMesh.h"
 #include "ProfilingDebugging/ResourceSize.h"
 #include "RHIShaderPlatform.h"

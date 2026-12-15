@@ -20,6 +20,7 @@ namespace UnrealBuildTool.Rules
 					"Engine",
 					"Json",
 					"Landscape",
+					"MeshBuild", // FNaniteMeshDataStats, FStaticMeshNaniteBuildData (Dump*Commandlet.cpp)
 					"MeshDescription",
 					"Projects",
 					"PropertyEditor",

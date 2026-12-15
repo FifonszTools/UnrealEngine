@@ -6,6 +6,7 @@
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "Nanite/NaniteMeshDataStats.h"
 #include "Rendering/NaniteResources.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "RenderUtils.h"

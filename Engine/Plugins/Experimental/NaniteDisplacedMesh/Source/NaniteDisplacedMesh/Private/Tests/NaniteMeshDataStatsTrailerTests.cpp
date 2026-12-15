@@ -3,11 +3,12 @@
 
 #include "NaniteMeshDataStatsTrailer.h"
 #include "Misc/AutomationTest.h"
-#include "Rendering/NaniteResources.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR && WITH_EDITORONLY_DATA
+
+#include "Nanite/NaniteMeshDataStats.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FNaniteMeshDataStatsTrailerTest,

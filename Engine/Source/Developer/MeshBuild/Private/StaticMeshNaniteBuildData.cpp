@@ -11,6 +11,7 @@
 #if WITH_EDITOR
 #include "DerivedDataCache.h"
 #include "DerivedDataRequestOwner.h"
+#include "Rendering/NaniteResourceData.h"
 #endif
 
 #if WITH_EDITOR

@@ -27,6 +27,12 @@ skinned meshes later: the skeletal mesh builder moves here the same way as the s
 - `FStaticMeshLODSettings` and `FStaticMeshLODGroup` (StaticMeshLODGroup.h): the per-group LOD defaults each target
   platform reads from [StaticMeshLODSettings] in its engine config. Tests/StaticMeshLODGroupTests.cpp pins how entries
   are read; Editor.Meshes.StaticMesh.LODGroupSettings reads them from a platform's config.
+- `FStaticMeshNaniteBuildData` and `FStaticMeshNaniteEditorData` (StaticMeshNaniteBuildData.h, editor-only data): a
+  static mesh's Nanite build output. It holds the cache state of the streaming pages and the request that loads them
+  back, the size estimates, and the byte breakdown that ReadBuildInfo reads from a Nanite cache record.
+- `Nanite::FNaniteMeshDataStats` and `FNaniteMeshDataStatsPageClass` (Nanite/NaniteMeshDataStats.h): the byte breakdown
+  of a built Nanite mesh. The cache build info and the displaced mesh's cache trailer store it as raw bytes, so
+  Tests/NaniteMeshDataStatsTests.cpp pins its layout.
 
 ## Not here yet
 The derived data key and the render data cache still take UStaticMesh and FStaticMeshRenderData, which are in Engine.
@@ -35,7 +41,8 @@ IMeshReduction::ReduceSkeletalMesh still takes a USkeletalMesh and an ITargetPla
 
 ## Dependencies
 Core, MeshDescription and RenderAssets (public); CoreUObject, StaticMeshDescription, TargetPlatform, nvTriStrip and
-ForsythTriOptimizer (private). It doesn't depend on Engine or MeshBuilder. Engine depends on it where editor-only data
-is built; MeshBuilder depends on it publicly, so game targets that reach MeshBuilder's include path see its headers too.
+ForsythTriOptimizer (private), plus DerivedDataCache (private, editor only). It doesn't depend on Engine or
+MeshBuilder. Engine depends on it where editor-only data is built; MeshBuilder depends on it publicly, so game targets
+that reach MeshBuilder's include path see its headers too.
 The target platform settings and controls modules that hold an FStaticMeshLODSettings depend on it where they compile
 against Engine.

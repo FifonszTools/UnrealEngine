@@ -6,6 +6,7 @@
 #include "Components.h"
 #include "StaticMeshResources.h"
 #include "Rendering/NaniteResources.h"
+#include "Nanite/NaniteMeshDataStats.h"
 #include "Hash/CityHash.h"
 #include "Cluster.h"
 #include "ClusterDAG.h"

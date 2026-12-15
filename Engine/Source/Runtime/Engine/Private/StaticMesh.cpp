@@ -99,7 +99,6 @@
 #endif // #if WITH_EDITOR
 
 #include "MaterialCachedData.h"
-#include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshEngineData.h"
 #include "StaticMeshEngineRenderData.h"
@@ -126,6 +125,7 @@
 
 #if WITH_EDITORONLY_DATA
 #include "Materials/Material.h"
+#include "StaticMeshNaniteBuildData.h"
 #endif
 
 #define LOCTEXT_NAMESPACE "StaticMesh"
