@@ -5,6 +5,7 @@
 
 #include "CoreMinimal.h"
 #include "LaunchEngineLoop.h"
+#include "Misc/CommandLine.h"
 
 THIRD_PARTY_INCLUDES_START
 #include <emscripten/emscripten.h>
@@ -27,7 +28,7 @@ extern void EngineTick();
 extern void EngineExit();
 
 FEngineLoop GEngineLoop;
-static TCHAR GCmdLine[2048];
+static TCHAR GCmdLine[FCommandLine::MaxCommandLineSize];
 
 #if !WITH_ENGINE
 // Standalone MainLoop owns the result. Notify the page only after native teardown.
@@ -109,10 +110,10 @@ int main(int ArgC, char** ArgV)
 	// UTF-8 aware wide printf: without it non-ASCII characters fail to print, and the log cannot cope with that failure
 	setlocale(LC_ALL, "C.UTF-8");
 
-	FCString::Strcpy(GCmdLine, TEXT(""));
+	FString CommandLine;
 	for (int32 Index = 1; Index < ArgC; ++Index)
 	{
-		FCString::StrncatTruncateDest(GCmdLine, UE_ARRAY_COUNT(GCmdLine), TEXT(" "));
+		CommandLine += TEXT(" ");
 		// The page passes each argument as it was given, quotes taken off: one with a space is quoted again, as -Key="a b" or
 		// "a b", the way the desktop launchers do, so -ExecCmds="r.X 1" or a path with a space stays one argument
 		const FString Arg = UTF8_TO_TCHAR(ArgV[Index]);
@@ -124,11 +125,16 @@ int main(int ArgC, char** ArgV)
 				? Arg.Left(Equals + 1) + TEXT("\"") + Arg.Mid(Equals + 1) + TEXT("\"")
 				: TEXT("\"") + Arg + TEXT("\"");
 		}
-		FCString::StrncatTruncateDest(GCmdLine, UE_ARRAY_COUNT(GCmdLine), *Quoted);
+		CommandLine += Quoted;
 	}
 #if ENABLE_WEBGPU_DEVTOOLS
-	FCString::StrncatTruncateDest(GCmdLine, UE_ARRAY_COUNT(GCmdLine), TEXT(" -nosound -onethread"));
+	CommandLine += TEXT(" -nosound -onethread");
 #endif
+	FCString::Strncpy(GCmdLine, *CommandLine, UE_ARRAY_COUNT(GCmdLine));
+	if (CommandLine.Len() >= int32(UE_ARRAY_COUNT(GCmdLine)))
+	{
+		UE_LOGF(LogWasmLaunch, Warning, "Command line is %d characters; only the first %d are used", CommandLine.Len(), int32(UE_ARRAY_COUNT(GCmdLine) - 1));
+	}
 	UE_LOGF(LogWasmLaunch, Display, "Command line:%ls", GCmdLine);
 
 	WasmInit();
