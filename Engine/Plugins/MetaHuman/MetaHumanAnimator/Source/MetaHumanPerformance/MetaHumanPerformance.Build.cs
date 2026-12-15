@@ -15,6 +15,7 @@ public class MetaHumanPerformance : ModuleRules
 			"Engine",
 			"MetaHumanCaptureData",
 			"MetaHumanPipelineCore",
+			"MetaHumanPipelineNodes",
 			"MetaHumanPipeline",
 			"MetaHumanCoreTech",
 			"MetaHumanCoreTechLib",

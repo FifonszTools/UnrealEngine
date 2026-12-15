@@ -7,37 +7,18 @@ public class MetaHumanPipelineCore : ModuleRules
 {
 	public MetaHumanPipelineCore(ReadOnlyTargetRules Target) : base(Target)
 	{
-		bool bUseOpenCV = false;
-
-		PublicDependencyModuleNames.AddRange(new string[] {
-			"Eigen",
-		});
+		PublicDependencyModuleNames.Add("MetaHumanCoreTech");
 
 		PrivateDependencyModuleNames.AddRange(new string[] {
 			"Core",
 			"CoreUObject",
 			"Engine",
-			"EventLoop",
 			"ModelingOperators",
-			"NNE",
-			"SpeechAnimationSolver",
-			"AudioPlatformConfiguration",
-			"CaptureDataCore",
-			"MetaHumanCoreTech",
-			"MetaHumanCaptureData",
-			"Projects"
 		});
 
 		if (Target.Type == TargetType.Editor)
 		{
 			PrivateDependencyModuleNames.Add("UnrealEd");
-		}
-
-		if (bUseOpenCV)
-		{
-			PrivateDefinitions.Add("USE_OPENCV");
-			PrivateDependencyModuleNames.Add("OpenCVHelper");
-			PrivateDependencyModuleNames.Add("OpenCV");
 		}
 	}
 }

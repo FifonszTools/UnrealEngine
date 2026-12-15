@@ -40,6 +40,7 @@ public class MetaHumanAnimatorScripting : ModuleRules
 			"MetaHumanCore",
 			"MetaHumanCoreTech",
 			"MetaHumanCoreTechLib",
+			"MetaHumanPipelineNodes",
 			"MetaHumanFaceAnimationSolver",
 			"MetaHumanFaceContourTracker",
 			"MetaHumanFaceFittingSolver",

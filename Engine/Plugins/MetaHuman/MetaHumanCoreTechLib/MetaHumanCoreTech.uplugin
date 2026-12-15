@@ -42,6 +42,11 @@
 			"LoadingPhase": "Default"
 		},
 		{
+			"Name": "MetaHumanPipelineNodes",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
 			"Name": "MetaHumanBodyTrackerInterface",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"

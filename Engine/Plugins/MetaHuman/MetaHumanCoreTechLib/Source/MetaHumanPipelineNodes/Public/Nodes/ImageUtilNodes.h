@@ -7,7 +7,7 @@
 #include "Pipeline/Node.h"
 #include "Pipeline/PipelineData.h"
 
-#define UE_API METAHUMANPIPELINECORE_API
+#define UE_API METAHUMANPIPELINENODES_API
 
 class UTextureRenderTarget2D;
 

@@ -12,6 +12,7 @@ public class MetaHumanLocalLiveLinkSource : ModuleRules
 	
 		PublicDependencyModuleNames.AddRange(new string[] {
 			"MetaHumanLiveLinkSource",
+			"MetaHumanPipelineNodes",
 		});
 			
 		PrivateDependencyModuleNames.AddRange(new string[] {

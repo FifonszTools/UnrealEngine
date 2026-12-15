@@ -7,7 +7,7 @@
 #include "Pipeline/PipelineData.h"
 #include "MetaHumanRealtimeSmoothing.h"
 
-#define UE_API METAHUMANPIPELINECORE_API
+#define UE_API METAHUMANPIPELINENODES_API
 
 
 

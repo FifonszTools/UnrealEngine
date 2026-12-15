@@ -11,7 +11,7 @@
 #include "HAL/ThreadSafeBool.h"
 #include "HyprsenseRealtimeNode.generated.h"
 
-#define UE_API METAHUMANPIPELINECORE_API
+#define UE_API METAHUMANPIPELINENODES_API
 
 namespace UE::NNE
 {

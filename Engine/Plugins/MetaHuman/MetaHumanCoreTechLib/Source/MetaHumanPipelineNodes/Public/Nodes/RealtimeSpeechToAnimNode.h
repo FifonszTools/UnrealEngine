@@ -8,7 +8,7 @@
 
 #include "AudioDrivenAnimationMood.h"
 
-#define UE_API METAHUMANPIPELINECORE_API
+#define UE_API METAHUMANPIPELINENODES_API
 
 class FSpeechAnimationSolverV4;
 

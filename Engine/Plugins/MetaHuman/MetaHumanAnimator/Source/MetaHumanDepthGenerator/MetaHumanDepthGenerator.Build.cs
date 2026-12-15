@@ -20,6 +20,7 @@ public class MetaHumanDepthGenerator : ModuleRules
 			"Slate",
 			"MetaHumanCore",
 			"MetaHumanPipelineCore",
+			"MetaHumanPipelineNodes",
 			"MetaHumanPipeline",
 			"MetaHumanCaptureSource",
 			"CameraCalibrationCore",

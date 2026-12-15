@@ -39,6 +39,7 @@ public class MetaHumanIdentity : ModuleRules
 			"MetaHumanFaceAnimationSolver",
 			"MetaHumanConfig",
 			"MetaHumanPipeline",
+			"MetaHumanPipelineNodes",
 			"CameraCalibrationCore",
 			"InterchangeDNA",
 			"CaptureDataCore",

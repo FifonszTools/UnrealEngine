@@ -8,7 +8,7 @@
 #include "AudioResampler.h"
 #include "Sound/SoundWave.h"
 
-#define UE_API METAHUMANPIPELINECORE_API
+#define UE_API METAHUMANPIPELINENODES_API
 
 namespace UE::MetaHuman::Pipeline
 {

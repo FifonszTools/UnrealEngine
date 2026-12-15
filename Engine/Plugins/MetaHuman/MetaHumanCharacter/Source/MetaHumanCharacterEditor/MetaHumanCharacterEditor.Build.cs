@@ -101,6 +101,7 @@ public class MetaHumanCharacterEditor : ModuleRules
 			"MetaHumanCore",
 			"MetaHumanPipeline",
 			"MetaHumanPipelineCore",
+			"MetaHumanPipelineNodes",
 			"MetaHumanFaceContourTracker",
 			"MetaHumanCharacterPalette",
 			"MetaHumanCharacterPaletteEditor",

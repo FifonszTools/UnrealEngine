@@ -32,6 +32,7 @@ public class MetaHumanCaptureSource : ModuleRules
 			"MetaHumanCore",
 			"MetaHumanCoreEditor",
 			"MetaHumanPipelineCore",
+			"MetaHumanPipelineNodes",
 			"MetaHumanPipeline",
 			"MetaHumanCaptureProtocolStack",
 			"ImageWriteQueue",

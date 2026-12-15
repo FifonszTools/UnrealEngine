@@ -7,7 +7,7 @@
 #include "Pipeline/PipelineData.h"
 #include "HAL/ThreadSafeBool.h"
 
-#define UE_API METAHUMANPIPELINECORE_API
+#define UE_API METAHUMANPIPELINENODES_API
 
 
 

@@ -28,7 +28,8 @@ public class MetaHumanTechLandmarkTracking : ModuleRules
 			"Json",
 			"RHI",
 			"RenderCore",
-			"GeometryCore"
+			"GeometryCore",
+			"MetaHumanPipelineNodes"
 		});
 	}
 }
