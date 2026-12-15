@@ -305,6 +305,10 @@
 #ifndef PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
 	#define PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS (__cplusplus >= 202002L)
 #endif
+// Whether the compiler honors #pragma float_control; one that ignores it warns at each use
+#ifndef PLATFORM_COMPILER_HAS_FLOAT_CONTROL_PRAGMA
+	#define PLATFORM_COMPILER_HAS_FLOAT_CONTROL_PRAGMA	1
+#endif
 // Feature test macro for constexpr __builtin_FILE() and __builtin_LINE()
 #define PLATFORM_COMPILER_SUPPORTS_CONSTEXPR_BUILTIN_FILE_AND_LINE UE_DEPRECATED_MACRO(5.7, "PLATFORM_COMPILER_SUPPORTS_CONSTEXPR_BUILTIN_FILE_AND_LINE has been deprecated and should be replaced with 1.") 1
 #ifndef PLATFORM_COMPILER_SUPPORTS_BUILTIN_BITCAST
