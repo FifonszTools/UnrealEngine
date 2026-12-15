@@ -313,8 +313,10 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
     SetMaxAngularVelocityField<private>(:accessor, In:float)<transacts>:void = SetMaxAngularVelocity(In)
 
 # Temp workaround for no support for <native> interface members:
+# Not final, so a mesh_part whose bodies are simulated outside the scene graph, such as the body of an actor it stands for,
+# can override these for its own bodies.
 @available{MinUploadedAtFNVersion := 4100}
-has_dynamics_impl<epic_internal><native> := class<final><epic_internal>():
+has_dynamics_impl<epic_internal><native> := class<epic_internal>():
     # The mesh_part that owns this impl, set by mesh_part's field initializer with InitializerSelf(mesh_part)
     @allow_self_reference
     @experimental
