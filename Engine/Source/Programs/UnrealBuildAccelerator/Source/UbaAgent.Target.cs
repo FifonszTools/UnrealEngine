@@ -120,14 +120,6 @@ public class UbaAgentTarget : TargetRules
 
 		if (Target.Platform.IsInGroup(UnrealPlatformGroup.Apple))
 		{
-			if (!Rules.Architectures.Contains(UnrealArch.X64))
-			{
-				Rules.Architectures.Architectures.Add(UnrealArch.X64);
-			}
-			if (!Rules.Architectures.Contains(UnrealArch.Arm64))
-			{
-				Rules.Architectures.Architectures.Add(UnrealArch.Arm64);
-			}
 			if (Rules.LaunchModuleName != "UbaVisualizer") // Revisit this. UbaVisualizer fails packaging if name is changed
 			{
 				string BinaryPrefix = Rules.bShouldCompileAsDLL ? "lib" : string.Empty;

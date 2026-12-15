@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using EpicGames.Core;
 using Microsoft.Extensions.Logging;
@@ -155,7 +156,7 @@ namespace UnrealBuildTool
 		// Remap of config names/sections
 		private static readonly Dictionary<string, string> s_sectionNameRemap = [];
 		private static readonly Dictionary<string, Dictionary<string, string>> s_sectionKeyRemap = [];
-		private static readonly HashSet<string> s_warnedKeys = new(StringComparer.InvariantCultureIgnoreCase);
+		private static readonly ConcurrentDictionary<string, byte> s_warnedKeys = new(StringComparer.InvariantCultureIgnoreCase);
 
 		private static string RemapSectionOrKey(Dictionary<string, string>? remap, string key, string context)
 		{
@@ -164,7 +165,7 @@ namespace UnrealBuildTool
 				string? remapped;
 				if (remap.TryGetValue(key, out remapped))
 				{
-					if (s_warnedKeys.Add(key))
+					if (s_warnedKeys.TryAdd(key, 0))
 					{
 						Log.Logger.LogWarning(
 							"DEPRECATION: '{Key}', {Context}, has been deprecated. Using '{Remapped}' instead. It is recommended you update your .ini files as soon as possible, and replace {Key} with {Remapped}",
