@@ -9,6 +9,7 @@ import { keepRightClick, makePageHook } from "./input.ts";
 import { languagesOf, makeTranslate } from "./messages.ts";
 import type { EngineModule } from "./module-loader.ts";
 import { PageLog } from "./page-wiring.ts";
+import { bumpSafeInsetEpoch, SAFE_INSET_PROBES } from "./safe-insets.ts";
 import { keepSessionOpen, LOG_HEADERS, LogForwarder, logLine, type EventSourceLike } from "./session.ts";
 import { PageView } from "./view.ts";
 
@@ -294,11 +295,20 @@ const host: Host = {
     canvas.height = height;
   },
   onCanvasResize: (listener) => {
-    const report = (): void => {
+    new ResizeObserver(() => {
       listener(canvas.clientWidth, canvas.clientHeight);
-    };
-    new ResizeObserver(report).observe(canvas);
-    return report;
+    }).observe(canvas);
+  },
+  watchSafeInsets: () => {
+    for (const style of SAFE_INSET_PROBES) {
+      const probe = document.createElement("div");
+      probe.setAttribute("aria-hidden", "true");
+      probe.style.cssText = style;
+      document.body.appendChild(probe);
+      new ResizeObserver(() => {
+        bumpSafeInsetEpoch(window as unknown as Record<string, unknown>);
+      }).observe(probe);
+    }
   },
   publish: (globals) => {
     Object.assign(window, globals);

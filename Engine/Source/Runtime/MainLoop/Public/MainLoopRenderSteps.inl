@@ -89,11 +89,11 @@ static void InitWindowStep(FContext& Context)
 	FDisplayMetrics::RebuildDisplayMetrics(DisplayMetrics);
 	const FPlatformRect& WorkArea = DisplayMetrics.PrimaryDisplayWorkAreaRect;
 
-	// Without windowed mode the window and its back buffers cover the display
-	if (!FPlatformProperties::SupportsWindowedMode())
-	{
-		RenderWindow.Settings.Size = { WorkArea.Right - WorkArea.Left, WorkArea.Bottom - WorkArea.Top };
-	}
+	// Without windowed mode, or when the host sizes the window, the window and its back buffers cover the display
+	RenderWindow.Settings.Size = GetWindowSize(
+		RenderWindow.Settings,
+		{ WorkArea.Right - WorkArea.Left, WorkArea.Bottom - WorkArea.Top },
+		!FPlatformProperties::SupportsWindowedMode() || FPlatformProperties::IsWindowSizedByHost());
 
 	TSharedRef<FGenericWindowDefinition> Definition = MakeShared<FGenericWindowDefinition>();
 	Definition->WidthDesiredOnScreen = float(RenderWindow.Settings.Size.X);

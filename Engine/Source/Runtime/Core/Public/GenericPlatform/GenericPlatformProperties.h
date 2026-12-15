@@ -211,6 +211,15 @@ struct FGenericPlatformProperties
 	}
 
 	/**
+	 * Whether the host environment, not the application, decides the size of the window, as a browser page does for its canvas.
+	 * The application then takes the size of the display it is given instead of asking for one.
+	 */
+	static constexpr UE_FORCEINLINE_HINT bool IsWindowSizedByHost()
+	{
+		return false;
+	}
+
+	/**
 	 * Whether this platform wants to allow framerate smoothing or not.
 	 */
 	static constexpr UE_FORCEINLINE_HINT bool AllowsFramerateSmoothing()

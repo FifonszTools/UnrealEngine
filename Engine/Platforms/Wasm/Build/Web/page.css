@@ -13,6 +13,11 @@
   --cover-top: #26292d;
   --cover-bottom: #17191b;
   --title: #e9e6df;
+  /* The parts of the window a phone covers (notch, rounded corners, home bar). The engine reads them for the game's margins. */
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 html,
 body {

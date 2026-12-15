@@ -171,6 +171,7 @@
       },
       "ue-canvas-fit": {
         "setting": "CanvasFit",
+        "description": "window: the canvas follows the page window, so the engine's window must take its size from the host (FPlatformProperties::IsWindowSizedByHost, which MainLoop does); a project that sizes its own window from its settings keeps the startup size",
         "default": "fixed",
         "values": ["fixed", "window"]
       },

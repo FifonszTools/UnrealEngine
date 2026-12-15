@@ -56,4 +56,6 @@ private:
 	int32 CanvasWidth = 0;
 	int32 CanvasHeight = 0;
 	double NextCanvasPollTime = 0.0;
+	// The page's count of safe-area inset changes (Build/Web/page/safe-insets.ts) at the last poll
+	int32 SafeInsetEpoch = 0;
 };

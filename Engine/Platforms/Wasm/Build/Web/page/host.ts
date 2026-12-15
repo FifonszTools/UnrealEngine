@@ -93,11 +93,10 @@ export interface Host {
   instantiate: (module: WebAssembly.Module, imports: WebAssembly.Imports) => Promise<WebAssembly.Instance>;
   /** The canvas's drawing buffer, in device pixels. */
   sizeCanvas: (width: number, height: number) => void;
-  /**
-   * Calls the listener with the canvas's CSS size whenever it changes (a resized window, a turned phone). Returns a
-   * function that calls it again with the size now, for when the engine has set the canvas size itself.
-   */
-  onCanvasResize: (listener: (cssWidth: number, cssHeight: number) => void) => () => void;
+  /** Calls the listener with the canvas's CSS size whenever it changes (a resized window, a turned phone). */
+  onCanvasResize: (listener: (cssWidth: number, cssHeight: number) => void) => void;
+  /** Counts the changes of the device's safe-area insets on the page global SAFE_INSET_EPOCH, which the engine polls. */
+  watchSafeInsets: () => void;
   /** Runs the glue (a classic script defining createUEModule) from a Blob URL and starts the engine with this Module. */
   startEngine: (glue: string, module: EngineModule) => Promise<void>;
   /** What the glue reads before it makes its pthread pool (globalThis.ueProfile), and the engine's hooks. */

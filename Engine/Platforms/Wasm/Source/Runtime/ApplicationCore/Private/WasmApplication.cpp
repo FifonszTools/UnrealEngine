@@ -34,6 +34,14 @@ FWasmApplication* FWasmApplication::CreateWasmApplication()
 // The size is read ten times a second, as each read waits for the browser's main thread.
 static constexpr double CanvasPollInterval = 0.1;
 
+// Main thread: the page counts the changes of the device's safe-area insets on a global (Build/Web/page/safe-insets.ts)
+static int32 WasmApplication_GetSafeInsetEpoch()
+{
+	return MAIN_THREAD_EM_ASM_INT({
+		return window["ueSafeInsetEpoch"] | 0;
+	});
+}
+
 // Browser main thread: the scene's share of the canvas resolution the page chose (Module.sceneScale), or 0 when the scene
 // renders at the canvas's full resolution.
 EM_JS(double, WasmApplication_GetSceneScale, (), {
@@ -245,18 +253,25 @@ void FWasmApplication::PollGameDeviceState( const float TimeDelta )
 	int canvas_w = 0, canvas_h = 0;
 	emscripten_get_canvas_element_size("#canvas", &canvas_w, &canvas_h);
 	const bool bChanged = canvas_w != CanvasWidth || canvas_h != CanvasHeight;
-	if (canvas_w > 0 && canvas_h > 0 && bChanged)
+	// A device's insets can change while the canvas keeps its size, such as a bar the page shows or hides
+	const int32 InsetEpoch = WasmApplication_GetSafeInsetEpoch();
+	const bool bInsetsChanged = InsetEpoch != SafeInsetEpoch;
+	if (canvas_w > 0 && canvas_h > 0 && (bChanged || bInsetsChanged))
 	{
+		SafeInsetEpoch = InsetEpoch;
 		CanvasWidth = canvas_w;
 		CanvasHeight = canvas_h;
 
-		UE_LOGF(LogWasmApplication, Display, "Canvas size changed: New size: %dx%d", canvas_w, canvas_h);
+		UE_LOGF(LogWasmApplication, Display, "Canvas size or insets changed: New size: %dx%d (insets changed: %d)", canvas_w, canvas_h, bInsetsChanged ? 1 : 0);
 
 		FDisplayMetrics DisplayMetrics;
 		FDisplayMetrics::RebuildDisplayMetrics(DisplayMetrics);
 
-		MessageHandler->OnSizeChanged(ApplicationWindow,canvas_w,canvas_h, false);
-		MessageHandler->OnResizingWindow(ApplicationWindow);
+		if (bChanged)
+		{
+			MessageHandler->OnSizeChanged(ApplicationWindow,canvas_w,canvas_h, false);
+			MessageHandler->OnResizingWindow(ApplicationWindow);
+		}
 		BroadcastDisplayMetricsChanged(DisplayMetrics);
 	}
 }
@@ -289,6 +304,22 @@ FPlatformRect FWasmApplication::GetWorkArea( const FPlatformRect& CurrentWindow 
 	return FWasmWindow::GetScreenRect();
 }
 
+// The part of the page the device covers on one side (0 left, 1 top, 2 right, 3 bottom), in canvas pixels. The page publishes
+// env(safe-area-inset-*) as the custom properties --safe-left, --safe-top, --safe-right and --safe-bottom of its root. The
+// canvas may be scaled to the window, so the CSS pixels are scaled as the input's positions are.
+static double WasmApplication_GetSafeInset(int Side)
+{
+	return MAIN_THREAD_EM_ASM_DOUBLE({
+		var Names = "--safe-left|--safe-top|--safe-right|--safe-bottom".split("|");
+		var Css = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(Names[$0])) || 0;
+		var C = Module["canvas"];
+		var Vertical = $0 & 1;
+		var ClientSize = C ? (Vertical ? C.clientHeight : C.clientWidth) : 0;
+		var Pixels = C ? (Vertical ? C.height : C.width) : 0;
+		return (ClientSize > 0 && Pixels > 0) ? Css * Pixels / ClientSize : Css;
+	}, Side);
+}
+
 void FDisplayMetrics::RebuildDisplayMetrics(FDisplayMetrics& OutDisplayMetrics)
 {
 	OutDisplayMetrics.PrimaryDisplayWorkAreaRect = FWasmWindow::GetScreenRect();
@@ -299,6 +330,14 @@ void FDisplayMetrics::RebuildDisplayMetrics(FDisplayMetrics& OutDisplayMetrics)
 
 	// Apply the debug safe zones
 	OutDisplayMetrics.ApplyDefaultSafeZones();
+
+	// A device that covers part of the page, such as a phone's notch, gives its insets; the debug safe zones stand when it doesn't
+	const FVector4 Insets(WasmApplication_GetSafeInset(0), WasmApplication_GetSafeInset(1), WasmApplication_GetSafeInset(2), WasmApplication_GetSafeInset(3));
+	if (Insets.X > 0.0 || Insets.Y > 0.0 || Insets.Z > 0.0 || Insets.W > 0.0)
+	{
+		OutDisplayMetrics.TitleSafePaddingSize = Insets;
+		OutDisplayMetrics.ActionSafePaddingSize = Insets;
+	}
 }
 
 TSharedRef< FGenericWindow > FWasmApplication::MakeWindow()

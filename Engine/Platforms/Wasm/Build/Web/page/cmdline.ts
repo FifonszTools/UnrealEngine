@@ -176,9 +176,13 @@ export function canvasSize(i: CanvasInputs): CanvasSize {
   const dense = i.maxCanvasDpr > scene && i.cssWidth > 0 && i.cssHeight > 0;
   const fits = MAX_CANVAS_PIXELS / Math.max(i.cssWidth, i.cssHeight);
   const dpr = dense ? Math.max(scene, Math.min(device, i.maxCanvasDpr, fits)) : scene;
+  // The engine's window takes the canvas size, so the first canvas stays within the texture limit as a resized one does
+  // Both sides shrink together, so the picture keeps its aspect ratio and the input's scale is the same on both axes
+  const shrink = Math.min(1, MAX_CANVAS_PIXELS / Math.max(i.cssWidth * dpr, i.cssHeight * dpr, 1));
+  const fit = (css: number) => Math.round(css * dpr * shrink);
   return {
-    width: Math.round(i.cssWidth * dpr),
-    height: Math.round(i.cssHeight * dpr),
+    width: fit(i.cssWidth),
+    height: fit(i.cssHeight),
     canvasScale: dpr,
     sceneScale: dpr > scene ? scene / dpr : null,
   };

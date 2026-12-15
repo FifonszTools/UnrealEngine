@@ -26,4 +26,11 @@ struct FWindowSettings
 	TFunction<void(FRHICommandListImmediate&, FIntPoint ViewportSize)> Draw;
 };
 
+// The client size the window is made at: what Settings ask for, or the whole display when the platform's display decides it
+// (no windowed mode, or a host such as a browser page that sizes the window).
+inline FIntPoint GetWindowSize(const FWindowSettings& Settings, const FIntPoint& DisplaySize, bool bDisplayDecidesSize)
+{
+	return bDisplayDecidesSize ? DisplaySize : Settings.Size;
+}
+
 }

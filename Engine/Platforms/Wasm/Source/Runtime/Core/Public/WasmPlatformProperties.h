@@ -73,6 +73,11 @@ struct FWasmPlatformProperties
 		return true;
 	}
 
+	static constexpr inline bool IsWindowSizedByHost()
+	{
+		return true;
+	}
+
 	static constexpr inline bool SupportsAudioStreaming()
 	{
 		return true;

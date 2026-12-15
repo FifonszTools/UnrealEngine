@@ -71,7 +71,7 @@ FPlatformRect FWasmWindow::GetScreenRect()
 	emscripten_get_canvas_element_size("#canvas", &Width, &Height);
 	UE_LOGF(LogWasmWindow, Verbose, "emscripten_get_canvas_element_size: Width:%d, Height:%d", Width, Height);
 
-	CalculateSurfaceSize(NULL,Width,Height);
+	// The exact canvas size: the page sized the canvas, and the engine's window and back buffers follow it
 	ScreenRect.Right = Width;
 	ScreenRect.Bottom = Height;
 	return ScreenRect;
