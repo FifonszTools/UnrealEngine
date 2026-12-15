@@ -37,6 +37,7 @@
 #include "SkeletalRenderPublic.h"
 #include "StateStream/StateStreamGameInterface.h"
 #include "Tests/AutomationCommon.h"
+#include "Tests/OptimusComponentSourceTestTypes.h"
 #include "UObject/UnrealType.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOptimusSkinnedMeshComponentSourceRenderLodTest, "System.Plugins.DeformerGraph.ComponentSource.SkinnedMeshUsesRenderLOD",
@@ -797,6 +798,8 @@ bool FOptimusSkinnedMeshReadAfterWriteFlipTest::RunTest(const FString& Parameter
 	TGuardValue<uint64> FrameCounterGuard(GFrameCounter, GFrameCounter);
 	USkeletalMeshComponent* Component = NewObject<USkeletalMeshComponent>(World, NAME_None, RF_Transient);
 	Component->SetSkeletalMeshAsset(SkeletalMesh);
+	// A mesh object only gets the vertex factory that MarkDeformed binds the position buffer to when its owner runs a deformer.
+	Component->SetMeshDeformer(NewObject<UOptimusTestPositionDeformer>(GetTransientPackage(), NAME_None, RF_Transient));
 	Component->RegisterComponentWithWorld(World);
 	ON_SCOPE_EXIT
 	{
