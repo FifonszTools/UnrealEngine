@@ -389,6 +389,7 @@ public:
 	 *
 	 * @param Value In the format FMetaSoundGraphInputPageDefault::Value uses. Empty stores an empty string on a String
 	 *              variable and no object on an object variable. It raises on other types that take a value.
+	 *              An enum takes an entry name from GetDataTypeInfo or its integer value.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API void SetGraphVariableDefault(UObject* MetaSound, FName PageName, FName VariableName, const FString& Value);
@@ -513,6 +514,7 @@ public:
 	 * can't be read as the input's data type. On a preset, raises where SetGraphInputOverridesDefault raises.
 	 *
 	 * @param Value As FMetaSoundGraphInputPageDefault::Value reads back. Empty stores no value, so the data type's default plays.
+	 *              An enum takes an entry name from GetDataTypeInfo or its integer value.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API void SetGraphInputPageDefault(UObject* MetaSound, FName PageName, FName InputName, const FString& Value);
@@ -858,6 +860,7 @@ public:
 	 * value, such as Audio. Raises on an enum value the enum doesn't define.
 	 *
 	 * @param Value As FMetaSoundNodeInstancePin::Value reads back. Empty stores an empty string on a String input and raises on others.
+	 *              An enum takes an entry name from GetDataTypeInfo or its integer value.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API void SetNodeInputDefault(UObject* MetaSound, FName PageName, const FString& Node, FName PinName, const FString& Value);

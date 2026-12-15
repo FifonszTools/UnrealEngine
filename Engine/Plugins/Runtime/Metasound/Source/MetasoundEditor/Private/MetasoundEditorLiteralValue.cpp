@@ -6,6 +6,7 @@
 #include "AudioEditorScriptingUtils.h"
 #include "Dom/JsonValue.h"
 #include "MetasoundDataReference.h"
+#include "MetasoundEnum.h"
 #include "MetasoundFrontendDataTypeRegistry.h"
 #include "MetasoundFrontendDocument.h"
 #include "MetasoundFrontendLiteral.h"
@@ -16,6 +17,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "Templates/SharedPointer.h"
+#include "Templates/ValueOrError.h"
 #include "UObject/UObjectGlobals.h"
 
 namespace Metasound::Editor::LiteralValuePrivate
@@ -120,6 +122,23 @@ namespace Metasound::Editor::LiteralValuePrivate
 			return false;
 		}
 		return true;
+	}
+
+	static TValueOrError<int32, FString> ParseEnumValue(const FString& Trimmed, FName DataType,
+		const Metasound::Frontend::IEnumDataTypeInterface& Enum)
+	{
+		const bool bIsInteger = IsNumberString(Trimmed) && !Trimmed.Contains(TEXT("."));
+		const TOptional<Metasound::FEnumEntry> Entry = bIsInteger
+			? Enum.FindByValue(FCString::Atoi(*Trimmed))
+			: Enum.FindByName(FName(*Trimmed, FNAME_Find));
+		if (Entry.IsSet())
+		{
+			return MakeValue(Entry->Value);
+		}
+		const FString Values = FString::JoinBy(Enum.GetAllEntries(), TEXT(", "),
+			[](const Metasound::FEnumEntry& Each) { return FString::Printf(TEXT("%d (%s)"), Each.Value, *Each.Name.ToString()); });
+		const FString Shown = bIsInteger ? Trimmed : FString::Printf(TEXT("'%s'"), *Trimmed);
+		return MakeError(FString::Printf(TEXT("%s isn't a %s value. Values: %s"), *Shown, *DataType.ToString(), *Values));
 	}
 }
 
@@ -249,6 +268,17 @@ bool Metasound::Editor::TryParseLiteralValue(const FString& Value, FName DataTyp
 		}
 		case EMetasoundFrontendLiteralType::Integer:
 		{
+			if (const TSharedPtr<const IEnumDataTypeInterface> Enum = Registry.GetEnumInterfaceForDataType(DataType))
+			{
+				const TValueOrError<int32, FString> EnumValue = LiteralValuePrivate::ParseEnumValue(Trimmed, DataType, *Enum);
+				if (EnumValue.HasError())
+				{
+					OutError = EnumValue.GetError();
+					return false;
+				}
+				OutLiteral.Set(EnumValue.GetValue());
+				return true;
+			}
 			// A decimal point would be silently truncated by Atoi.
 			if (!LiteralValuePrivate::IsNumberString(Trimmed) || Trimmed.Contains(TEXT(".")))
 			{

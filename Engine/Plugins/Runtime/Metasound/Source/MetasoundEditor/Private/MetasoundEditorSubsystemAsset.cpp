@@ -229,21 +229,6 @@ namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private
 		return false;
 	}
 
-	bool RaiseIfUndefinedEnumValue(const TCHAR* FunctionName, FName DataType, const FMetasoundFrontendLiteral& Literal)
-	{
-		using namespace Metasound;
-		const TSharedPtr<const Frontend::IEnumDataTypeInterface> Enum = Frontend::IDataTypeRegistry::Get().GetEnumInterfaceForDataType(DataType);
-		int32 EnumValue = 0;
-		if (Enum && Literal.TryGet(EnumValue) && !Enum->FindByValue(EnumValue).IsSet())
-		{
-			const FString Values = FString::JoinBy(Enum->GetAllEntries(), TEXT(", "),
-				[](const FEnumEntry& Entry) { return FString::Printf(TEXT("%d (%s)"), Entry.Value, *Entry.Name.ToString()); });
-			RaiseError(FunctionName, FString::Printf(TEXT("%d isn't a %s value. Values: %s"), EnumValue, *DataType.ToString(), *Values));
-			return true;
-		}
-		return false;
-	}
-
 	// As the editor's Members panel decides it: a declared interface has a member of the same name and type.
 	FName FindOwningInterface(
 		const FMetasoundFrontendDocument& Document,
@@ -3151,10 +3136,6 @@ void UMetaSoundEditorSubsystem::SetGraphVariableDefault(UObject* MetaSound, FNam
 			return;
 		}
 	}
-	if (RaiseIfUndefinedEnumValue(FunctionName, DataType, Literal))
-	{
-		return;
-	}
 	if (!Registry.IsLiteralTypeSupported(DataType, Literal.GetType()))
 	{
 		RaiseError(FunctionName, FString::Printf(TEXT("'%s' can't be the default of variable '%s', a %s variable"), *Value, *VariableName.ToString(), *DataType.ToString()));
@@ -3578,10 +3559,6 @@ void UMetaSoundEditorSubsystem::SetGraphInputPageDefault(UObject* MetaSound, FNa
 	{
 		RaiseError(FunctionName, FString::Printf(TEXT("'%s' can't be the default of '%s', a %s input: %s"),
 			*Value, *InputName.ToString(), *Input->TypeName.ToString(), *ParseError));
-		return;
-	}
-	if (RaiseIfUndefinedEnumValue(FunctionName, Input->TypeName, Literal))
-	{
 		return;
 	}
 	if (!Metasound::Frontend::IDataTypeRegistry::Get().IsLiteralTypeSupported(Input->TypeName, Literal.GetType()))
@@ -4578,10 +4555,6 @@ void UMetaSoundEditorSubsystem::SetNodeInputDefault(UObject* MetaSound, FName Pa
 				*Resolved->Ref, *Input->Name.ToString(), *Input->TypeName.ToString()));
 			return;
 		}
-	}
-	if (RaiseIfUndefinedEnumValue(FunctionName, Input->TypeName, Literal))
-	{
-		return;
 	}
 
 	const FScopedTransaction Transaction(FText::Format(LOCTEXT("SetNodeInputDefault", "Set MetaSound Node '{0}' Input '{1}' Value"), FText::FromString(Resolved->Ref), FText::FromName(Input->Name)));

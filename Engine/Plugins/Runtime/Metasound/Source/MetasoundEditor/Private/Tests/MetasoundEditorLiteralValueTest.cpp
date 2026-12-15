@@ -7,6 +7,8 @@
 
 #include "IAssetTools.h"
 #include "MetasoundEditorLiteralValue.h"
+#include "MetasoundEnum.h"
+#include "MetasoundFrontendDataTypeRegistry.h"
 #include "MetasoundFrontendLiteral.h"
 #include "MetasoundSettings.h"
 #include "MetasoundSource.h"
@@ -37,6 +39,38 @@ BEGIN_DEFINE_SPEC(
 		{
 			TestTrue(FString::Printf(TEXT("Error '%s' names the reason"), *Error), Error.Contains(ExpectedError));
 		}
+	}
+
+	static FName FindEnumDataType()
+	{
+		using namespace Metasound::Frontend;
+		const IDataTypeRegistry& Registry = IDataTypeRegistry::Get();
+		TArray<FName> DataTypes;
+		Registry.GetRegisteredDataTypeNames(DataTypes);
+		const FName* Found = DataTypes.FindByPredicate([&Registry](FName DataType)
+		{
+			const TSharedPtr<const IEnumDataTypeInterface> Enum = Registry.GetEnumInterfaceForDataType(DataType);
+			return Enum.IsValid() && Enum->GetAllEntries().Num() > 1;
+		});
+		return Found ? *Found : NAME_None;
+	}
+
+	void ExpectEnumValue(const FString& Value, FName DataType, int32 ExpectedValue)
+	{
+		FMetasoundFrontendLiteral Literal;
+		FString Error;
+		int32 Parsed = 0;
+		if (TestTrue(FString::Printf(TEXT("'%s' parses"), *Value), Metasound::Editor::TryParseLiteralValue(Value, DataType, Literal, Error))
+			&& TestTrue(FString::Printf(TEXT("'%s' is an integer"), *Value), Literal.TryGet(Parsed)))
+		{
+			TestEqual(Value, Parsed, ExpectedValue);
+		}
+	}
+
+	FString FormatEnumValues(FName DataType)
+	{
+		return FString::JoinBy(Metasound::Frontend::IDataTypeRegistry::Get().GetEnumInterfaceForDataType(DataType)->GetAllEntries(), TEXT(", "),
+			[](const Metasound::FEnumEntry& Entry) { return FString::Printf(TEXT("%d (%s)"), Entry.Value, *Entry.Name.ToString()); });
 	}
 
 	TStrongObjectPtr<USoundWave> Wave;
@@ -139,6 +173,81 @@ void FMetaSoundEditorLiteralValueSpec::Define()
 			{
 				ExpectRejected(Value, IntType);
 			}
+		});
+
+		It(TEXT("reads an enum entry name as the entry's value"), [this]()
+		{
+			const FName EnumType = FindEnumDataType();
+			if (!TestFalse(TEXT("Found an enum type"), EnumType.IsNone()))
+			{
+				return;
+			}
+			for (const Metasound::FEnumEntry& Entry : Metasound::Frontend::IDataTypeRegistry::Get().GetEnumInterfaceForDataType(EnumType)->GetAllEntries())
+			{
+				ExpectEnumValue(Entry.Name.ToString(), EnumType, Entry.Value);
+			}
+		});
+
+		It(TEXT("reads an enum entry's integer value"), [this]()
+		{
+			const FName EnumType = FindEnumDataType();
+			if (!TestFalse(TEXT("Found an enum type"), EnumType.IsNone()))
+			{
+				return;
+			}
+			const Metasound::FEnumEntry& Entry = Metasound::Frontend::IDataTypeRegistry::Get().GetEnumInterfaceForDataType(EnumType)->GetAllEntries().Last();
+			ExpectEnumValue(LexToString(Entry.Value), EnumType, Entry.Value);
+			ExpectEnumValue(FString::Printf(TEXT(" %d "), Entry.Value), EnumType, Entry.Value);
+		});
+
+		It(TEXT("rejects an unknown enum entry name with the enum's values"), [this]()
+		{
+			const FName EnumType = FindEnumDataType();
+			if (!TestFalse(TEXT("Found an enum type"), EnumType.IsNone()))
+			{
+				return;
+			}
+			ExpectRejected(TEXT("Bogus"), EnumType,
+				FString::Printf(TEXT("'Bogus' isn't a %s value. Values: %s"), *EnumType.ToString(), *FormatEnumValues(EnumType)));
+			ExpectRejected(TEXT("1.5"), EnumType, FString::Printf(TEXT("'1.5' isn't a %s value. Values: "), *EnumType.ToString()));
+		});
+
+		It(TEXT("rejects an enum entry name longer than an FName holds with the enum's values"), [this]()
+		{
+			const FName EnumType = FindEnumDataType();
+			if (!TestFalse(TEXT("Found an enum type"), EnumType.IsNone()))
+			{
+				return;
+			}
+			const FString LongName = FString::ChrN(1100, TEXT('x'));
+			ExpectRejected(LongName, EnumType,
+				FString::Printf(TEXT("'%s' isn't a %s value. Values: %s"), *LongName, *EnumType.ToString(), *FormatEnumValues(EnumType)));
+		});
+
+		It(TEXT("rejects an enum integer the enum doesn't define with the enum's values"), [this]()
+		{
+			const FName EnumType = FindEnumDataType();
+			if (!TestFalse(TEXT("Found an enum type"), EnumType.IsNone()))
+			{
+				return;
+			}
+			ExpectRejected(TEXT("9999"), EnumType,
+				FString::Printf(TEXT("9999 isn't a %s value. Values: %s"), *EnumType.ToString(), *FormatEnumValues(EnumType)));
+		});
+
+		It(TEXT("reports whether an enum entry name matches in another case"), [this]()
+		{
+			const FName EnumType = FindEnumDataType();
+			if (!TestFalse(TEXT("Found an enum type"), EnumType.IsNone()))
+			{
+				return;
+			}
+			const Metasound::FEnumEntry& Entry = Metasound::Frontend::IDataTypeRegistry::Get().GetEnumInterfaceForDataType(EnumType)->GetAllEntries()[0];
+			const FString Lowered = Entry.Name.ToString().ToLower();
+			FMetasoundFrontendLiteral Literal;
+			FString Error;
+			const bool bAccepted = Metasound::Editor::TryParseLiteralValue(Lowered, EnumType, Literal, Error);
+			AddInfo(FString::Printf(TEXT("Lower-cased enum entry name '%s' %s"), *Lowered, bAccepted ? TEXT("is accepted") : *FString::Printf(TEXT("is rejected: %s"), *Error)));
 		});
 	});
 }

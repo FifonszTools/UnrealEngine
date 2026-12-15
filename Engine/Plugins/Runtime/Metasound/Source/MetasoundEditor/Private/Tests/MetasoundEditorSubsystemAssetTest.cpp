@@ -2101,6 +2101,39 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			TestEqual(TEXT("Defaults after the raise"), UMetaSoundEditorSubsystem::GetGraphInputPageDefaults(MetaSound.Get(), "Mode").Num(), 1);
 		});
 
+		It(TEXT("SetGraphInputPageDefault stores an enum value given by entry name or integer"), [this]()
+		{
+			const FName EnumType = FindEnumDataType(false);
+			if (!TestFalse(TEXT("Found an enum type"), EnumType.IsNone()) || !AddInput("Mode", EnumType))
+			{
+				return;
+			}
+			const TArrayView<const Metasound::FEnumEntry> Entries = Metasound::Frontend::IDataTypeRegistry::Get().GetEnumInterfaceForDataType(EnumType)->GetAllEntries();
+			auto ReadDefault = [this]()
+			{
+				const TArray<FMetaSoundGraphInputPageDefault> Defaults = UMetaSoundEditorSubsystem::GetGraphInputPageDefaults(MetaSound.Get(), "Mode");
+				const FMetaSoundGraphInputPageDefault* Default = Defaults.FindByPredicate([this](const FMetaSoundGraphInputPageDefault& Each) { return Each.PageName == DefaultPage; });
+				return Default ? Default->Value : FString();
+			};
+			const FString EntryName = Entries.Last().Name.ToString();
+			ExpectNoRaise([this, &EntryName]() { UMetaSoundEditorSubsystem::SetGraphInputPageDefault(MetaSound.Get(), DefaultPage, "Mode", EntryName); });
+			TestEqual(TEXT("Default after the entry name"), ReadDefault(), LexToString(Entries.Last().Value));
+			const FString FirstValue = LexToString(Entries[0].Value);
+			ExpectNoRaise([this, &FirstValue]() { UMetaSoundEditorSubsystem::SetGraphInputPageDefault(MetaSound.Get(), DefaultPage, "Mode", FirstValue); });
+			TestEqual(TEXT("Default after the integer"), ReadDefault(), FirstValue);
+		});
+
+		It(TEXT("SetGraphInputPageDefault raises on an enum entry name the enum doesn't define"), [this]()
+		{
+			const FName EnumType = FindEnumDataType(false);
+			if (!TestFalse(TEXT("Found an enum type"), EnumType.IsNone()) || !AddInput("Mode", EnumType))
+			{
+				return;
+			}
+			ExpectRaise(FString::Printf(TEXT("SetGraphInputPageDefault: 'Bogus' can't be the default of 'Mode', a %s input: 'Bogus' isn't a %s value. Values: "), *EnumType.ToString(), *EnumType.ToString()),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphInputPageDefault(MetaSound.Get(), DefaultPage, "Mode", TEXT("Bogus")); });
+		});
+
 		It(TEXT("SetGraphInputPageDefault raises on a Trigger input"), [this]()
 		{
 			if (!AddInput("Play", "Trigger"))
@@ -2819,8 +2852,23 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			{
 				return;
 			}
-			ExpectRaise(FString::Printf(TEXT("SetGraphVariableDefault: 9999 isn't a %s value. Values: "), *EnumType.ToString()),
+			ExpectRaise(FString::Printf(TEXT("SetGraphVariableDefault: '9999' can't be the default of variable 'Mode', a %s variable: 9999 isn't a %s value. Values: "), *EnumType.ToString(), *EnumType.ToString()),
 				[this]() { UMetaSoundEditorSubsystem::SetGraphVariableDefault(MetaSound.Get(), DefaultPage, "Mode", TEXT("9999")); });
+			ExpectRaise(FString::Printf(TEXT("'Bogus' isn't a %s value. Values: "), *EnumType.ToString()),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphVariableDefault(MetaSound.Get(), DefaultPage, "Mode", TEXT("Bogus")); });
+		});
+
+		It(TEXT("SetGraphVariableDefault stores an enum value given by entry name"), [this]()
+		{
+			const FName EnumType = FindEnumDataType(false);
+			if (!TestFalse(TEXT("Found an enum type"), EnumType.IsNone()) || !AddVariable("Mode", EnumType))
+			{
+				return;
+			}
+			const Metasound::FEnumEntry& Entry = Metasound::Frontend::IDataTypeRegistry::Get().GetEnumInterfaceForDataType(EnumType)->GetAllEntries().Last();
+			const FString EntryName = Entry.Name.ToString();
+			ExpectNoRaise([this, &EntryName]() { UMetaSoundEditorSubsystem::SetGraphVariableDefault(MetaSound.Get(), DefaultPage, "Mode", EntryName); });
+			TestEqual(TEXT("Default after the entry name"), UMetaSoundEditorSubsystem::GetGraphVariableDefault(MetaSound.Get(), DefaultPage, "Mode"), LexToString(Entry.Value));
 		});
 	});
 
@@ -3457,6 +3505,36 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			const FName PinName = EnumPin->Name;
 			ExpectRaise(FString::Printf(TEXT("9999 isn't a %s value. Values: "), *EnumPin->DataType.ToString()),
 				[this, &Sine, PinName]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, Sine.Ref, PinName, TEXT("9999")); });
+			ExpectRaise(FString::Printf(TEXT("'Bogus' isn't a %s value. Values: "), *EnumPin->DataType.ToString()),
+				[this, &Sine, PinName]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, Sine.Ref, PinName, TEXT("Bogus")); });
+		});
+
+		It(TEXT("SetNodeInputDefault stores an enum value given by entry name or integer"), [this]()
+		{
+			const FMetaSoundNodeInstance Sine = AddNode();
+			const FMetaSoundNodeInstancePins Pins = GetNodePins(Sine.Ref);
+			const FMetaSoundNodeInstancePin* EnumPin = Pins.Inputs.FindByPredicate([](const FMetaSoundNodeInstancePin& Pin)
+			{
+				return Metasound::Frontend::IDataTypeRegistry::Get().GetEnumInterfaceForDataType(Pin.DataType).IsValid();
+			});
+			if (!TestNotNull(TEXT("Sine has an enum input"), EnumPin))
+			{
+				return;
+			}
+			const FName PinName = EnumPin->Name;
+			const TArrayView<const Metasound::FEnumEntry> Entries = Metasound::Frontend::IDataTypeRegistry::Get().GetEnumInterfaceForDataType(EnumPin->DataType)->GetAllEntries();
+			auto ReadValue = [this, &Sine, PinName]()
+			{
+				const FMetaSoundNodeInstancePins Read = GetNodePins(Sine.Ref);
+				const FMetaSoundNodeInstancePin* Pin = FindPin(Read.Inputs, PinName);
+				return Pin ? Pin->Value : FString();
+			};
+			const FString EntryName = Entries.Last().Name.ToString();
+			ExpectNoRaise([this, &Sine, PinName, &EntryName]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, Sine.Ref, PinName, EntryName); });
+			TestEqual(TEXT("Value after the entry name"), ReadValue(), LexToString(Entries.Last().Value));
+			const FString FirstValue = LexToString(Entries[0].Value);
+			ExpectNoRaise([this, &Sine, PinName, &FirstValue]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, Sine.Ref, PinName, FirstValue); });
+			TestEqual(TEXT("Value after the integer"), ReadValue(), FirstValue);
 		});
 
 		It(TEXT("pin functions skip the pins the editor doesn't draw"), [this]()
