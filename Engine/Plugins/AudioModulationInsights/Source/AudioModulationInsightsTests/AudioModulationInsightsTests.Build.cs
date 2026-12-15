@@ -7,6 +7,9 @@ public class AudioModulationInsightsTests : ModuleRules
 {
 	public AudioModulationInsightsTests(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// This module enables AutoRTFM for callbacks bound to FBlueprintCoreDelegates::OnScriptException.
+		AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
+
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
 
 		PrivateDependencyModuleNames.AddRange
