@@ -24,6 +24,11 @@ FPersonaAssetFamily::FPersonaAssetFamily(const UObject* InFromObject)
 		{
 			continue;
 		}
+		// A reload leaves old class default objects alive, some of them marked as garbage
+		if (*ExtensionIterator != ExtensionIterator->GetClass()->GetDefaultObject(false))
+		{
+			continue;
+		}
 		FExtenderObjects& Extender = Extenders.AddDefaulted_GetRef();
 		Extender.Extension = *ExtensionIterator;
 		Extender.Asset = nullptr;
