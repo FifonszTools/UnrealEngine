@@ -11,27 +11,30 @@
 #endif // WITH_EDITOR
 #include "MaterialExpressionTextureSampleParameterCube.generated.h"
 
+#define UE_API MATERIALBUILD_API
+
 class UTexture;
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionTextureSampleParameterCube : public UMaterialExpressionTextureSampleParameter
 {
 	GENERATED_UCLASS_BODY()
 
 	//~ Begin UMaterialExpression Interface
-	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
 	//~ End UMaterialExpression Interface
 
 	//~ Begin UMaterialExpressionTextureSampleParameter Interface
-	virtual bool TextureIsValid(UTexture* InTexture, FString& OutMessage) override;
-	virtual void SetDefaultTexture() override;
+	UE_API virtual bool TextureIsValid(UTexture* InTexture, FString& OutMessage) override;
+	UE_API virtual void SetDefaultTexture() override;
 	//~ End UMaterialExpressionTextureSampleParameter Interface
 
 	//~ Begin UMaterialExpressionTextureBase Interface
-	virtual bool IsAllowedTextureAsset(const FAssetData& AssetData) const override;
+	UE_API virtual bool IsAllowedTextureAsset(const FAssetData& AssetData) const override;
 	//~ End UMaterialExpressionTextureBase Interface
 };
 #endif // WITH_EDITOR
+
+#undef UE_API

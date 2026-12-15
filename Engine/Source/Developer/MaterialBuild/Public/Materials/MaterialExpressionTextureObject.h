@@ -15,24 +15,23 @@
 #endif
 #include "MaterialExpressionTextureObject.generated.h"
 
+#define UE_API MATERIALBUILD_API
+
 struct FPropertyChangedEvent;
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionTextureObject : public UMaterialExpressionTextureBase
 {
 	GENERATED_UCLASS_BODY()
 
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	//~ Begin UMaterialExpression Interface
-	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual int32 CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
+	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
+	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	UE_API virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR
 
-
-
+#undef UE_API

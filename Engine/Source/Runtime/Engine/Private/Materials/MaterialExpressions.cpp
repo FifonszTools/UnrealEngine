@@ -81,6 +81,7 @@
 #include "Materials/MaterialBuildExpressionTranslation.h"
 #include "Materials/MaterialExpressionAbs.h"
 #include "Materials/MaterialExpressionAdd.h"
+#include "Materials/MaterialExpressionAntialiasedTextureMask.h"
 #include "Materials/MaterialExpressionAppendVector.h"
 #include "Materials/MaterialExpressionClamp.h"
 #include "Materials/MaterialExpressionComment.h"
@@ -109,8 +110,13 @@
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureBase.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionTextureObject.h"
+#include "Materials/MaterialExpressionTextureObjectParameter.h"
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/MaterialExpressionTextureSampleParameter.h"
+#include "Materials/MaterialExpressionTextureSampleParameter2D.h"
+#include "Materials/MaterialExpressionTextureSampleParameterCube.h"
+#include "Materials/MaterialExpressionTextureSampleParameterSubUV.h"
 #include "Materials/MaterialExpressionTextureSampleTranslation.h"
 #include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
@@ -292,18 +298,12 @@
 #include "Materials/MaterialExpressionTangent.h"
 #include "Materials/MaterialExpressionTangentOutput.h"
 #include "Materials/MaterialExpressionTemporalSobol.h"
-#include "Materials/MaterialExpressionTextureObject.h"
 #include "Materials/MaterialExpressionSwitch.h"
 #include "Materials/MaterialExpressionParticleSubUV.h"
 #include "Materials/MaterialExpressionParticleSubUVProperties.h"
 #include "Materials/MaterialExpressionTextureCollection.h"
 #include "Materials/MaterialExpressionTextureCollectionParameter.h"
 #include "Materials/MaterialExpressionTextureObjectFromCollection.h"
-#include "Materials/MaterialExpressionTextureObjectParameter.h"
-#include "Materials/MaterialExpressionTextureSampleParameter2D.h"
-#include "Materials/MaterialExpressionAntialiasedTextureMask.h"
-#include "Materials/MaterialExpressionTextureSampleParameterSubUV.h"
-#include "Materials/MaterialExpressionTextureSampleParameterCube.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2DArray.h"
 #include "Materials/MaterialExpressionTextureSampleParameterCubeArray.h"
 #include "Materials/MaterialExpressionTextureSampleParameterVolume.h"
@@ -1696,52 +1696,14 @@ int32 FMaterialExpressionTextureSampleParameterTranslation::Compile(class FMater
 //
 //  UMaterialExpressionTextureObjectParameter
 //
-UMaterialExpressionTextureObjectParameter::UMaterialExpressionTextureObjectParameter(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionTextureObjectParameterTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	// Structure to hold one-time initialization
-	struct FConstructorStatics
-	{
-		ConstructorHelpers::FObjectFinder<UTexture2D> DefaultTexture2D;
-		FConstructorStatics()
-			: DefaultTexture2D(TEXT("/Engine/EngineResources/DefaultTexture"))
-		{
-		}
-	};
-	static FConstructorStatics ConstructorStatics;
+	UMaterialExpressionTextureObjectParameter& Parameter = GetOwner();
 
-	Texture = ConstructorStatics.DefaultTexture2D.Object;
-
-	Outputs.Empty();
-	Outputs.Add(FExpressionOutput(TEXT("")));
-
-	// Hide the texture coordinate input
-	CachedInputs.Empty();
-}
-
-bool UMaterialExpressionTextureObjectParameter::TextureIsValid(UTexture* InTexture, FString& OutMessage)
-{
-	if (!InTexture)
-	{
-		OutMessage = TEXT("Requires valid texture");
-		return false;
-	}
-
-	return true;
-}
-
-void UMaterialExpressionTextureObjectParameter::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Param Tex Object")); 
-	OutCaptions.Add(FString::Printf(TEXT("'%s'"), *ParameterName.ToString()));
-}
-
-int32 UMaterialExpressionTextureObjectParameter::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
 	FString ErrorMessage;
-	if (!TextureIsValid(Texture, ErrorMessage))
+	if (!Parameter.TextureIsValid(Parameter.Texture, ErrorMessage))
 	{
-		return UE::Materials::CompilerError(*this, Compiler, *ErrorMessage);
+		return UE::Materials::CompilerError(Parameter, Compiler, *ErrorMessage);
 	}
 
 	// It seems like this error should be checked here, but this can break existing materials, see https://jira.it.epicgames.net/browse/UE-68862
@@ -1750,70 +1712,33 @@ int32 UMaterialExpressionTextureObjectParameter::Compile(class FMaterialCompiler
 		return INDEX_NONE;
 	}*/
 
-	return SamplerType == SAMPLERTYPE_External ? Compiler->ExternalTextureParameter(ParameterName, Texture) : Compiler->TextureParameter(ParameterName, Texture, SamplerType);
+	return Parameter.SamplerType == SAMPLERTYPE_External ? Compiler->ExternalTextureParameter(Parameter.ParameterName, Parameter.Texture) : Compiler->TextureParameter(Parameter.ParameterName, Parameter.Texture, Parameter.SamplerType);
 }
 
-int32 UMaterialExpressionTextureObjectParameter::CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionTextureObjectParameterTranslation::CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	UMaterialExpressionTextureObjectParameter& Parameter = GetOwner();
+
 	FString ErrorMessage;
-	if (!TextureIsValid(Texture, ErrorMessage))
+	if (!Parameter.TextureIsValid(Parameter.Texture, ErrorMessage))
 	{
-		return UE::Materials::CompilerError(*this, Compiler, *ErrorMessage);
+		return UE::Materials::CompilerError(Parameter, Compiler, *ErrorMessage);
 	}
 
 	// Preview the texture object by actually sampling it
-	return CompileTextureSample(Compiler, Texture, Compiler->TextureCoordinate(0, false, false), SamplerType, ParameterName);
+	return CompileTextureSample(Compiler, Parameter.Texture, Compiler->TextureCoordinate(0, false, false), Parameter.SamplerType, Parameter.ParameterName);
 }
 
 //
 //  UMaterialExpressionTextureObject
 //
-UMaterialExpressionTextureObject::UMaterialExpressionTextureObject(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionTextureObjectTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	// Structure to hold one-time initialization
-	struct FConstructorStatics
+	UMaterialExpressionTextureObject& TextureObject = GetOwner();
+
+	if (!TextureObject.Texture)
 	{
-		ConstructorHelpers::FObjectFinder<UTexture2D> Object0;
-		FConstructorStatics()
-			: Object0(TEXT("/Engine/EngineResources/DefaultTexture"))
-		{
-		}
-	};
-	static FConstructorStatics ConstructorStatics;
-
-	Texture = ConstructorStatics.Object0.Object;
-
-	Outputs.Empty();
-	Outputs.Add(FExpressionOutput(TEXT("")));
-
-	bCollapsed = false;
-}
-
-void UMaterialExpressionTextureObject::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
-{
-	Super::PostEditChangeProperty( PropertyChangedEvent );
-
-	if ( PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_STRING_CHECKED(ThisClass, Texture) )
-	{
-		if ( Texture )
-		{
-			AutoSetSampleType();
-			FEditorSupportDelegates::ForcePropertyWindowRebuild.Broadcast(this);
-		}
-	}
-}
-
-void UMaterialExpressionTextureObject::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Texture Object")); 
-}
-
-int32 UMaterialExpressionTextureObject::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	if (!Texture)
-	{
-		return UE::Materials::CompilerError(*this, Compiler, TEXT("Requires valid texture"));
+		return UE::Materials::CompilerError(TextureObject, Compiler, TEXT("Requires valid texture"));
 	}
 
 	// It seems like this error should be checked here, but this can break existing materials, see https://jira.it.epicgames.net/browse/UE-68862
@@ -1822,41 +1747,19 @@ int32 UMaterialExpressionTextureObject::Compile(class FMaterialCompiler* Compile
 		return INDEX_NONE;
 	}*/
 
-	return SamplerType == SAMPLERTYPE_External ? Compiler->ExternalTexture(Texture) : Compiler->Texture(Texture, SamplerType);
+	return TextureObject.SamplerType == SAMPLERTYPE_External ? Compiler->ExternalTexture(TextureObject.Texture) : Compiler->Texture(TextureObject.Texture, TextureObject.SamplerType);
 }
 
-int32 UMaterialExpressionTextureObject::CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionTextureObjectTranslation::CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	if (!Texture)
+	UMaterialExpressionTextureObject& TextureObject = GetOwner();
+
+	if (!TextureObject.Texture)
 	{
-		return UE::Materials::CompilerError(*this, Compiler, TEXT("Requires valid texture"));
+		return UE::Materials::CompilerError(TextureObject, Compiler, TEXT("Requires valid texture"));
 	}
 
-	return CompileTextureSample(Compiler, Texture, Compiler->TextureCoordinate(0, false, false), UE::Textures::GetSamplerTypeForTexture( Texture ));
-}
-
-EMaterialValueType UMaterialExpressionTextureObject::GetOutputValueType(int32 OutputIndex)
-{
-	if (Cast<UTextureCube>(Texture) != nullptr)
-	{
-		return MCT_TextureCube;
-	}
-	else if (Cast<UTexture2DArray>(Texture) != nullptr)
-	{
-		return MCT_Texture2DArray;
-	}
-	else if (Cast<UTextureCubeArray>(Texture) != nullptr)
-	{
-		return MCT_TextureCubeArray;
-	}
-	else if (Cast<UVolumeTexture>(Texture) != nullptr)
-	{
-		return MCT_VolumeTexture;
-	}
-	else
-	{
-		return MCT_Texture2D;
-	}
+	return CompileTextureSample(Compiler, TextureObject.Texture, Compiler->TextureCoordinate(0, false, false), UE::Textures::GetSamplerTypeForTexture(TextureObject.Texture));
 }
 
 //
@@ -1960,137 +1863,18 @@ bool UMaterialExpressionTextureProperty::MatchesSearchQuery(const TCHAR* SearchQ
 }
 
 //
-//  UMaterialExpressionTextureSampleParameter2D
-//
-UMaterialExpressionTextureSampleParameter2D::UMaterialExpressionTextureSampleParameter2D(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	// Structure to hold one-time initialization
-	struct FConstructorStatics
-	{
-		ConstructorHelpers::FObjectFinder<UTexture2D> DefaultTexture;
-		FConstructorStatics()
-			: DefaultTexture(TEXT("/Engine/EngineResources/DefaultTexture"))
-		{
-		}
-	};
-	static FConstructorStatics ConstructorStatics;
-
-	Texture = ConstructorStatics.DefaultTexture.Object;
-}
-
-void UMaterialExpressionTextureSampleParameter2D::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Param2D"));
-	OutCaptions.Add(FString::Printf(TEXT("'%s'"), *ParameterName.ToString()));
-}
-
-bool UMaterialExpressionTextureSampleParameter2D::TextureIsValid(UTexture* InTexture, FString& OutMessage)
-{
-	const bool bRequiresVirtualTexture = IsVirtualSamplerType(SamplerType);
-	if (!InTexture)
-	{
-		OutMessage = TEXT("Found NULL, requires Texture2D");
-		return false;
-	}
-	else if (!(InTexture->GetMaterialType() & (MCT_Texture2D | MCT_TextureExternal | MCT_TextureVirtual)))
-	{
-		OutMessage = FString::Printf(TEXT("Found %s, requires Texture2D"), *InTexture->GetClass()->GetName());
-		return false;
-	}
-	else if (bRequiresVirtualTexture && !InTexture->VirtualTextureStreaming)
-	{
-		OutMessage = TEXT("Sampler requires VirtualTexture");
-		return false;
-	}
-	else if (!bRequiresVirtualTexture && InTexture->VirtualTextureStreaming)
-	{
-		OutMessage = TEXT("Sampler requires non-VirtualTexture");
-		return false;
-	}
-
-	return true;
-}
-
-void UMaterialExpressionTextureSampleParameter2D::SetDefaultTexture()
-{
-	Texture = LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EngineResources/DefaultTexture.DefaultTexture"), nullptr, LOAD_None, nullptr);
-}
-
-bool UMaterialExpressionTextureSampleParameter2D::IsAllowedTextureAsset(const FAssetData& AssetData) const
-{
-	// There are potentially other UTexture derived class that we don't have knowledge of that we need to keep in the filter (i.e. UMediaTexture)
-	// So we can't simply filter all non-UTexture2D classes here, instead we are going to remove those that we know should never pass the test
-	return
-		!AssetData.IsInstanceOf(UTexture2DArray::StaticClass()) &&
-		!AssetData.IsInstanceOf(UTextureCube::StaticClass()) &&
-		!AssetData.IsInstanceOf(UTextureCubeArray::StaticClass()) &&
-		!AssetData.IsInstanceOf(UVolumeTexture::StaticClass())  &&
-		!AssetData.IsInstanceOf(UTextureRenderTarget2DArray::StaticClass()) &&
-		!AssetData.IsInstanceOf(UTextureRenderTargetCube::StaticClass()) &&
-		!AssetData.IsInstanceOf(UTextureRenderTargetVolume::StaticClass());
-}
-
-//
 //  UMaterialExpressionTextureSampleParameterCube
 //
-UMaterialExpressionTextureSampleParameterCube::UMaterialExpressionTextureSampleParameterCube(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionTextureSampleParameterCubeTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	// Structure to hold one-time initialization
-	struct FConstructorStatics
-	{
-		ConstructorHelpers::FObjectFinder<UTextureCube> DefaultTextureCube;
-		FConstructorStatics()
-			: DefaultTextureCube(TEXT("/Engine/EngineResources/DefaultTextureCube"))
-		{
-		}
-	};
-	static FConstructorStatics ConstructorStatics;
+	UMaterialExpressionTextureSampleParameterCube& Parameter = GetOwner();
 
-	Texture = ConstructorStatics.DefaultTextureCube.Object;
-}
-
-int32 UMaterialExpressionTextureSampleParameterCube::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	if (!Coordinates.GetTracedInput().Expression)
+	if (!Parameter.Coordinates.GetTracedInput().Expression)
 	{
-		return UE::Materials::CompilerError(*this, Compiler, TEXT("Cube sample needs UV input"));
+		return UE::Materials::CompilerError(Parameter, Compiler, TEXT("Cube sample needs UV input"));
 	}
 
-	return GetPartial<FMaterialExpressionTextureSampleParameterTranslation>().FMaterialExpressionTextureSampleParameterTranslation::Compile(Compiler, OutputIndex);
-}
-
-void UMaterialExpressionTextureSampleParameterCube::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("ParamCube")); 
-	OutCaptions.Add(FString::Printf(TEXT("'%s'"), *ParameterName.ToString()));
-}
-
-bool UMaterialExpressionTextureSampleParameterCube::TextureIsValid(UTexture* InTexture, FString& OutMessage)
-{
-	if (!InTexture)
-	{
-		OutMessage = TEXT("Found NULL, requires TextureCube");
-		return false;
-	}
-	else if (!(InTexture->GetMaterialType() & MCT_TextureCube))
-	{
-		OutMessage = FString::Printf(TEXT("Found %s, requires TextureCube"), *InTexture->GetClass()->GetName());
-		return false;
-	}
-
-	return true;
-}
-
-void UMaterialExpressionTextureSampleParameterCube::SetDefaultTexture()
-{
-	Texture = LoadObject<UTextureCube>(nullptr, TEXT("/Engine/EngineResources/DefaultTextureCube.DefaultTextureCube"), nullptr, LOAD_None, nullptr);
-}
-
-bool UMaterialExpressionTextureSampleParameterCube::IsAllowedTextureAsset(const FAssetData& AssetData) const
-{
-	return AssetData.IsInstanceOf(UTextureCube::StaticClass()) || AssetData.IsInstanceOf(UTextureRenderTargetCube::StaticClass());
+	return FMaterialExpressionTextureSampleParameterTranslation::Compile(Compiler, OutputIndex);
 }
 #endif // WITH_EDITOR
 
@@ -2281,16 +2065,18 @@ static int32 ParticleSubUV(
 /** 
  *	UMaterialExpressionTextureSampleParameterSubUV
  */
-int32 UMaterialExpressionTextureSampleParameterSubUV::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionTextureSampleParameterSubUVTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	UMaterialExpressionTextureSampleParameterSubUV& Parameter = GetOwner();
+
 	FString ErrorMessage;
-	if (!TextureIsValid(Texture, ErrorMessage))
+	if (!Parameter.TextureIsValid(Parameter.Texture, ErrorMessage))
 	{
-		return UE::Materials::CompilerError(*this, Compiler, *ErrorMessage);
+		return UE::Materials::CompilerError(Parameter, Compiler, *ErrorMessage);
 	}
 
 	FString SamplerTypeError;
-	if (! MaterialExpressionUtils::VerifySamplerType(Compiler->GetShaderPlatform(), Compiler->GetTargetPlatform(), Texture, SamplerType, SamplerTypeError))
+	if (! MaterialExpressionUtils::VerifySamplerType(Compiler->GetShaderPlatform(), Compiler->GetTargetPlatform(), Parameter.Texture, Parameter.SamplerType, SamplerTypeError))
 	{
 		return Compiler->Errorf(TEXT("%s"), *SamplerTypeError);
 	}
@@ -2300,19 +2086,8 @@ int32 UMaterialExpressionTextureSampleParameterSubUV::Compile(class FMaterialCom
 	// the use of the first texture slot
 	Compiler->TextureCoordinate(0 /*Explit dependency on the 1st uv channel*/, false, false);
 
-	int32 TextureCodeIndex = Compiler->TextureParameter(ParameterName, Texture, SamplerType);
-	FMaterialExpressionTextureSampleTranslation& Translation = GetPartial<FMaterialExpressionTextureSampleTranslation>();
-	return ParticleSubUV(Compiler, TextureCodeIndex, SamplerType, Translation.CompileMipValue0(Compiler), Translation.CompileMipValue1(Compiler), MipValueMode,	bBlend);
-}
-
-void UMaterialExpressionTextureSampleParameterSubUV::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Parameter SubUV"));
-}
-
-bool UMaterialExpressionTextureSampleParameterSubUV::TextureIsValid(UTexture* InTexture, FString& OutMessage)
-{
-	return UMaterialExpressionTextureSampleParameter2D::TextureIsValid(InTexture, OutMessage);
+	int32 TextureCodeIndex = Compiler->TextureParameter(Parameter.ParameterName, Parameter.Texture, Parameter.SamplerType);
+	return ParticleSubUV(Compiler, TextureCodeIndex, Parameter.SamplerType, CompileMipValue0(Compiler), CompileMipValue1(Compiler), Parameter.MipValueMode, Parameter.bBlend);
 }
 
 int32 FMaterialExpressionAddTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
@@ -14590,98 +14365,46 @@ void UMaterialExpressionPerInstanceCustomData3Vector::AnalyzeCachedData(IMateria
 ///////////////////////////////////////////////////////////////////////////////
 
 #if WITH_EDITOR
-UMaterialExpressionAntialiasedTextureMask::UMaterialExpressionAntialiasedTextureMask(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionAntialiasedTextureMaskTranslation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-#if WITH_EDITORONLY_DATA
-	// Structure to hold one-time initialization
-	struct FConstructorStatics
-	{
-		ConstructorHelpers::FObjectFinder<UTexture2D> DefaultTexture;
-		FConstructorStatics()
-			: DefaultTexture(TEXT("/Engine/EngineResources/DefaultTexture"))
-		{
-		}
-	};
-	static FConstructorStatics ConstructorStatics;
+	UMaterialExpressionAntialiasedTextureMask& Mask = GetOwner();
 
-	Texture = ConstructorStatics.DefaultTexture.Object;
-#endif
-
-	ParameterName = NAME_None;
-
-#if WITH_EDITORONLY_DATA
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 0, 0, 0));
-#endif
-}
-
-int32 UMaterialExpressionAntialiasedTextureMask::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	if(!Texture)
+	if(!Mask.Texture)
 	{
 		return Compiler->Errorf(TEXT("UMaterialExpressionAntialiasedTextureMask> Missing input texture"));
 	}
 
-	if (Texture->GetMaterialType() == MCT_TextureVirtual)
+	if (Mask.Texture->GetMaterialType() == MCT_TextureVirtual)
 	{
 		return Compiler->Errorf(TEXT("UMaterialExpressionAntialiasedTextureMask> Virtual textures are not supported"));
 	}
 
-	int32 ArgCoord = Coordinates.Expression ? Coordinates.Compile(Compiler) : Compiler->TextureCoordinate(ConstCoordinate, false, false);
+	int32 ArgCoord = Mask.Coordinates.Expression ? Mask.Coordinates.Compile(Compiler) : Compiler->TextureCoordinate(Mask.ConstCoordinate, false, false);
 
 	FString ErrorMessage;
-	if (!TextureIsValid(Texture, ErrorMessage))
+	if (!Mask.TextureIsValid(Mask.Texture, ErrorMessage))
 	{
-		return UE::Materials::CompilerError(*this, Compiler, *ErrorMessage);
+		return UE::Materials::CompilerError(Mask, Compiler, *ErrorMessage);
 	}
 
 	int32 TextureCodeIndex;
 
-	if (!ParameterName.IsValid() || ParameterName.IsNone())
+	if (!Mask.ParameterName.IsValid() || Mask.ParameterName.IsNone())
 	{
-		TextureCodeIndex = Compiler->Texture(Texture, SamplerType);
+		TextureCodeIndex = Compiler->Texture(Mask.Texture, Mask.SamplerType);
 	}
 	else
 	{
-		TextureCodeIndex = Compiler->TextureParameter(ParameterName, Texture, SamplerType);
+		TextureCodeIndex = Compiler->TextureParameter(Mask.ParameterName, Mask.Texture, Mask.SamplerType);
 	}
 
 	FString SamplerTypeError;
-	if (! MaterialExpressionUtils::VerifySamplerType(Compiler->GetShaderPlatform(), Compiler->GetTargetPlatform(), Texture, SamplerType, SamplerTypeError))
+	if (! MaterialExpressionUtils::VerifySamplerType(Compiler->GetShaderPlatform(), Compiler->GetTargetPlatform(), Mask.Texture, Mask.SamplerType, SamplerTypeError))
 	{
 		return Compiler->Errorf(TEXT("%s"), *SamplerTypeError);
 	}
 
-	return Compiler->AntialiasedTextureMask(TextureCodeIndex,ArgCoord,Threshold,Channel);
-}
-
-void UMaterialExpressionAntialiasedTextureMask::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("AAMasked Param2D")); 
-	OutCaptions.Add(FString::Printf(TEXT("'%s'"), *ParameterName.ToString()));
-}
-
-bool UMaterialExpressionAntialiasedTextureMask::TextureIsValid(UTexture* InTexture, FString& OutMessage)
-{
-	if (!InTexture)
-	{
-		OutMessage = TEXT("Found NULL, requires Texture2D");
-		return false;
-	}
-	// Doesn't allow virtual/external textures here
-	else if (!(InTexture->GetMaterialType() & MCT_Texture2D))
-	{
-		OutMessage = FString::Printf(TEXT("Found %s, requires Texture2D"), *InTexture->GetClass()->GetName());
-		return false;
-	}
-	
-	return true;
-}
-
-void UMaterialExpressionAntialiasedTextureMask::SetDefaultTexture()
-{
-	Texture = LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EngineResources/DefaultTexture.DefaultTexture"), nullptr, LOAD_None, nullptr);
+	return Compiler->AntialiasedTextureMask(TextureCodeIndex, ArgCoord, Mask.Threshold, Mask.Channel);
 }
 
 //

@@ -91,6 +91,7 @@ public:
 	}
 	virtual bool IsMaterialFunctionBoundary(const UMaterialExpression& Expression) const override { return Inner.IsMaterialFunctionBoundary(Expression); }
 	virtual UTexture* GetDefaultTexture() const override { return Inner.GetDefaultTexture(); }
+	virtual UTexture* GetMaterialExpressionDefaultTexture(EMaterialExpressionDefaultTexture Kind) override { return Inner.GetMaterialExpressionDefaultTexture(Kind); }
 	virtual bool TranslateMaterialToHLSLLegacy(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment, bool& bOutWasCacheHit) override
 	{
 		return Inner.TranslateMaterialToHLSLLegacy(Params, OutCompilationOutput, OutMaterialEnvironment, bOutWasCacheHit);

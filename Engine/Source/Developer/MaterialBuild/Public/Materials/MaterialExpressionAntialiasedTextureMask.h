@@ -6,12 +6,16 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
+#endif
 #include "MaterialExpressionAntialiasedTextureMask.generated.h"
+
+#define UE_API MATERIALBUILD_API
 
 class UTexture;
 
-UENUM()
+UENUM(ScriptPackage=Engine)
 enum ETextureColorChannel : int
 {
 	TCC_Red,
@@ -22,7 +26,7 @@ enum ETextureColorChannel : int
 };
 
 #if WITH_EDITOR
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionAntialiasedTextureMask : public UMaterialExpressionTextureSampleParameter2D
 {
 	GENERATED_UCLASS_BODY()
@@ -34,17 +38,15 @@ class UMaterialExpressionAntialiasedTextureMask : public UMaterialExpressionText
 	TEnumAsByte<enum ETextureColorChannel> Channel = TCC_Alpha;
 
 	//~ Begin UMaterialExpressionTextureSampleParameter Interface
-	virtual bool TextureIsValid(UTexture* InTexture, FString& OutMessage) override;
-	virtual void SetDefaultTexture() override;
+	UE_API virtual bool TextureIsValid(UTexture* InTexture, FString& OutMessage) override;
+	UE_API virtual void SetDefaultTexture() override;
 	//~ End UMaterialExpressionTextureSampleParameter Interface
 
 	//~ Begin UMaterialExpression Interface
-	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
+	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR
 
-
-
+#undef UE_API

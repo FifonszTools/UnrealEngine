@@ -2,7 +2,11 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #pragma once
 
+#include "CoreMinimal.h"
+#include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
+#endif
 #include "MaterialExpressionTextureSampleParameterBlur.generated.h"
 
 UENUM()

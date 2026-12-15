@@ -8,6 +8,7 @@
 #if WITH_EDITOR
 #include "Materials/MaterialExpressionAbs.h"
 #include "Materials/MaterialExpressionAdd.h"
+#include "Materials/MaterialExpressionAntialiasedTextureMask.h"
 #include "Materials/MaterialExpressionAppendVector.h"
 #include "Materials/MaterialExpressionClamp.h"
 #include "Materials/MaterialExpressionComponentMask.h"
@@ -31,7 +32,11 @@
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionTextureObject.h"
+#include "Materials/MaterialExpressionTextureObjectParameter.h"
 #include "Materials/MaterialExpressionTextureSampleParameter.h"
+#include "Materials/MaterialExpressionTextureSampleParameterCube.h"
+#include "Materials/MaterialExpressionTextureSampleParameterSubUV.h"
 #include "Materials/MaterialExpressionTextureSampleTranslation.h"
 #include "Materials/MaterialExpressionTranslation.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
@@ -281,12 +286,56 @@ struct FMaterialExpressionTextureCoordinateTranslation : public FMaterialExpress
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 };
 
+UPARTIAL(UMaterialExpressionTextureObject)
+struct FMaterialExpressionTextureObjectTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
 /**
  * The legacy translation of UMaterialExpressionTextureSampleParameter and its subclasses. The subclasses' own Compile
  * overrides check their inputs and then call this one.
  */
 UPARTIAL(UMaterialExpressionTextureSampleParameter)
 struct FMaterialExpressionTextureSampleParameterTranslation : public FMaterialExpressionTextureSampleTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+// The subclasses of UMaterialExpressionTextureSampleParameter, after the translation they override.
+
+UPARTIAL(UMaterialExpressionAntialiasedTextureMask)
+struct FMaterialExpressionAntialiasedTextureMaskTranslation : public FMaterialExpressionTextureSampleParameterTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionTextureObjectParameter)
+struct FMaterialExpressionTextureObjectParameterTranslation : public FMaterialExpressionTextureSampleParameterTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionTextureSampleParameterCube)
+struct FMaterialExpressionTextureSampleParameterCubeTranslation : public FMaterialExpressionTextureSampleParameterTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionTextureSampleParameterSubUV)
+struct FMaterialExpressionTextureSampleParameterSubUVTranslation : public FMaterialExpressionTextureSampleParameterTranslation
 {
 	GENERATED_BODY()
 

@@ -13,12 +13,12 @@
 
 #include "MaterialExpressionTextureSampleParameter2D.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 class UTexture;
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionTextureSampleParameter2D : public UMaterialExpressionTextureSampleParameter
 {
 	GENERATED_UCLASS_BODY()
@@ -26,7 +26,7 @@ class UMaterialExpressionTextureSampleParameter2D : public UMaterialExpressionTe
 	//~ Begin UMaterialExpression Interface
 	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
-	
+
 	//~ Begin UMaterialExpressionTextureSampleParameter Interface
 	UE_API virtual bool TextureIsValid(UTexture* InTexture, FString& OutMessage) override;
 	UE_API virtual void SetDefaultTexture() override;

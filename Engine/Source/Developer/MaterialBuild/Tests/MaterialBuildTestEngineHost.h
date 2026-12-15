@@ -35,6 +35,10 @@ public:
 	int32 NumRecreatedNodes = 0;
 	int32 NumPropertyWindowRebuilds = 0;
 	UTexture* DefaultTexture = nullptr;
+	// What GetMaterialExpressionDefaultTexture returns for each kind, and the kinds it was asked for.
+	UTexture* ExpressionDefaultTexture2D = nullptr;
+	UTexture* ExpressionDefaultTextureCube = nullptr;
+	TArray<EMaterialExpressionDefaultTexture> ExpressionDefaultTextureKinds;
 
 	// What the legacy translations return, how many ran, and whether the last one was asked for the new HLSL generator.
 	bool bLegacyTranslationSucceeds = true;
@@ -102,6 +106,11 @@ public:
 	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression&, uint64&) const override { return false; }
 	virtual bool IsMaterialFunctionBoundary(const UMaterialExpression& Expression) const override { return Expression.IsA<UMaterialExpressionMaterialFunctionCall>(); }
 	virtual UTexture* GetDefaultTexture() const override { return DefaultTexture; }
+	virtual UTexture* GetMaterialExpressionDefaultTexture(EMaterialExpressionDefaultTexture Kind) override
+	{
+		ExpressionDefaultTextureKinds.Add(Kind);
+		return Kind == EMaterialExpressionDefaultTexture::TextureCube ? ExpressionDefaultTextureCube : ExpressionDefaultTexture2D;
+	}
 	virtual bool TranslateMaterialToHLSLLegacy(const FTranslateMaterialParams& Params, FMaterialCompilationOutput&, TRefCountPtr<FSharedShaderCompilerEnvironment>&, bool& bOutWasCacheHit) override
 	{
 		++NumLegacyTranslations;

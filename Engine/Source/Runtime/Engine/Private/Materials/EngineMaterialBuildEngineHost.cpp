@@ -9,6 +9,8 @@
 #include "EditorSupportDelegates.h"
 #include "Engine/Engine.h"
 #include "Engine/Texture.h"
+#include "Engine/Texture2D.h"
+#include "Engine/TextureCube.h"
 #include "EngineModule.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "MaterialCache/MaterialCacheMaterial.h"
@@ -39,6 +41,7 @@
 #include "RendererInterface.h"
 #include "ShaderCompiler.h"
 #include "Styling/CoreStyle.h"
+#include "UObject/ConstructorHelpers.h"
 #include "Widgets/Notifications/SNotificationList.h"
 
 #define LOCTEXT_NAMESPACE "MaterialExpression"
@@ -254,6 +257,19 @@ public:
 	virtual UTexture* GetDefaultTexture() const override
 	{
 		return GEngine ? GEngine->DefaultTexture.Get() : nullptr;
+	}
+
+	virtual UTexture* GetMaterialExpressionDefaultTexture(EMaterialExpressionDefaultTexture Kind) override
+	{
+		// FObjectFinder may only run while an object is being constructed, so call this only from constructors. Each static
+		// loads its texture once, on the first call.
+		if (Kind == EMaterialExpressionDefaultTexture::TextureCube)
+		{
+			static ConstructorHelpers::FObjectFinder<UTextureCube> DefaultTextureCube(TEXT("/Engine/EngineResources/DefaultTextureCube"));
+			return DefaultTextureCube.Object;
+		}
+		static ConstructorHelpers::FObjectFinder<UTexture2D> DefaultTexture2D(TEXT("/Engine/EngineResources/DefaultTexture"));
+		return DefaultTexture2D.Object;
 	}
 
 	// FHLSLMaterialTranslator is single-use: after Translate() returns RetryWithoutDDC, a fresh instance is placement-newed

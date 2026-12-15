@@ -42,6 +42,13 @@ enum class EMaterialOutputExpression : uint8
 	AbsorptionMedium,
 };
 
+/** The default textures that new texture expressions start with. */
+enum class EMaterialExpressionDefaultTexture : uint8
+{
+	Texture2D,
+	TextureCube,
+};
+
 /**
  * The editor and world services the material build uses. The module that owns the worlds and the material editors
  * implements it and installs it with UE::MaterialBuild::SetEngineHost. Without one, the build runs as if no world
@@ -130,6 +137,13 @@ public:
 
 	/** The texture that stands in for one that can't be used, such as a font page with no texture. Null without Engine. */
 	virtual UTexture* GetDefaultTexture() const = 0;
+
+	/**
+	 * The texture a new texture expression of kind Kind starts with, on its class default object and on every new object:
+	 * the engine's default 2D or cube texture. Saved expressions only write a texture that differs from it, so it must stay
+	 * the same texture for content to load the same. Loads it, so call it from expression constructors only. Null without Engine.
+	 */
+	virtual UTexture* GetMaterialExpressionDefaultTexture(EMaterialExpressionDefaultTexture Kind) = 0;
 
 	/**
 	 * Translates the material of Params to HLSL with the legacy translator, which stays in Engine, for the material translation

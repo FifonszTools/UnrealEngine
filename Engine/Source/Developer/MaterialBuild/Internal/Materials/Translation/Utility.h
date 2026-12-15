@@ -17,11 +17,14 @@
 
 class FMaterialEmitter;
 class UMaterialExpression;
+class UMaterialExpressionTextureSample;
 class UMaterialFunctionInterface;
 class UObject;
 enum class EMaterialExpressionPrecision : uint8;
+enum EMaterialSamplerType : int;
 struct FExpressionInput;
 struct FMaterialModuleParams;
+struct FMaterialParameterMetadata;
 
 #define UE_API MATERIALBUILD_API
 
@@ -77,6 +80,14 @@ UE_API ERHIShadingPath::Type GetShadingPathToCompile(EShaderPlatform ShaderPlatf
 // Emits the value of the material parameter Expr is, with the metadata of the parameter and Options. Reports an error
 // and returns it when Expr has no parameter value.
 UE_API MIR::FValueRef BuildParameterValue(FMaterialEmitter& Em, UMaterialExpression* Expr, const FMaterialEmitter::FParameterParams& Options = {});
+
+// Gets the metadata of the material parameter Expr is into OutMetadata, with the overrides of the parameter applied.
+// Reports an error and returns it when Expr has no parameter value, otherwise returns an invalid value.
+UE_API MIR::FValueRef GetMaterialExpressionParameterMetadata(FMaterialEmitter& Em, UMaterialExpression* Expr, FMaterialParameterMetadata& OutMetadata);
+
+// Outputs the particle SubUV sample of TextureValue for Expr: a sample at the first sub-image's coordinates, blended
+// with a sample at the second's when bBlend. DummyDependency, when valid, is a value the first coordinates depend on.
+UE_API void BuildParticleSubUV(FMaterialEmitter& Em, UMaterialExpressionTextureSample* Expr, MIR::FValueRef TextureValue, EMaterialSamplerType SamplerType, bool bBlend, MIR::FValueRef DummyDependency);
 
 // Outputs Op applied to the values of the inputs A and B, whose constants ConstA and ConstB stand in for an input that is not connected.
 UE_API void BuildBinaryOperatorWithDefaults(FMaterialEmitter& Em, MIR::EOperator Op, const FExpressionInput* A, float ConstA, const FExpressionInput* B, float ConstB);

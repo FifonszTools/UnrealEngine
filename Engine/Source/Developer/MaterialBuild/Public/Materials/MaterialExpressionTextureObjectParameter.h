@@ -18,25 +18,24 @@
 
 #include "MaterialExpressionTextureObjectParameter.generated.h"
 
+#define UE_API MATERIALBUILD_API
+
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=(Object, MaterialExpressionTextureSample), MinimalAPI)
+UCLASS(collapsecategories, hidecategories=(Object, MaterialExpressionTextureSample), MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionTextureObjectParameter : public UMaterialExpressionTextureSampleParameter
 {
 	GENERATED_UCLASS_BODY()
-	
+
 	//~ Begin UMaterialExpressionTextureSampleParameter Interface
-	virtual bool TextureIsValid(UTexture* InTexture, FString& OutMessage) override;
+	UE_API virtual bool TextureIsValid(UTexture* InTexture, FString& OutMessage) override;
 	//~ End UMaterialExpressionTextureSampleParameter Interface
 
 	//~ Begin UMaterialExpression Interface
-	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual void GetCaption(TArray<FString>& OutCaptions) const override;	
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual int32 CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
+	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual EMaterialValueType GetOutputValueType(int32 InputIndex) override {return MCT_Texture;}
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR
 
-
-
+#undef UE_API

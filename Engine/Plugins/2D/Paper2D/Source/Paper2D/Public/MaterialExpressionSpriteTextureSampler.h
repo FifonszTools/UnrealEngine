@@ -3,7 +3,11 @@
 
 #pragma once
 
+#include "CoreMinimal.h"
+#include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
+#endif
 #include "MaterialExpressionSpriteTextureSampler.generated.h"
 
 #define UE_API PAPER2D_API

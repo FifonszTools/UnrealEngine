@@ -12,9 +12,12 @@
 #include "Materials/MaterialAttributeDefinitions.h"
 #include "Materials/MaterialAttributesAggregate.h"
 #include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/MaterialFunctionInterface.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialLayersFunctions.h"
+#include "Materials/MaterialParameters.h"
+#include "Materials/Translation/MaterialBuiltinNames.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #include "Materials/Translation/MaterialModuleData.h"
 #include "MIR/MIREmitter.h"
@@ -127,6 +130,47 @@ MIR::FValueRef MaterialTranslation::BuildParameterValue(FMaterialEmitter& Em, UM
 	FMaterialEmitter::FParameterParams ExpressionOptions = Options;
 	ExpressionOptions.SourceExpression = Expr;
 	return Em.Parameter(Expr->GetParameterName(), Metadata, ExpressionOptions);
+}
+
+MIR::FValueRef MaterialTranslation::GetMaterialExpressionParameterMetadata(FMaterialEmitter& Em, UMaterialExpression* Expr, FMaterialParameterMetadata& OutMetadata)
+{
+	if (!Expr->GetParameterValue(OutMetadata))
+	{
+		return Em.Errorf(TEXT("Could not get parameter value from expression '%s'."), *Expr->GetName());
+	}
+
+	Em.ApplyParameterOverrides(Expr->GetParameterName(), OutMetadata);
+	return {};
+}
+
+void MaterialTranslation::BuildParticleSubUV(FMaterialEmitter& Em, UMaterialExpressionTextureSample* Expr, MIR::FValueRef TextureValue, EMaterialSamplerType SamplerType, bool bBlend, MIR::FValueRef DummyDependency)
+{
+	// Although the parent UMaterialExpressionTextureSample class includes an automatic view mip bias flag, it is specifically ignored by ParticleSubUV.
+	const bool bAutomaticViewMipBias = false;
+
+	MIR::FValueRef TexCoords0 = DummyDependency
+		? Em.Builtin(MaterialBuiltins::ParticleSubUVCoords0, { DummyDependency })
+		: Em.Builtin(MaterialBuiltins::ParticleSubUVCoords0);
+
+	MIR::FValueRef Sample0 = Expr->BuildTextureSample(Em, TextureValue, SamplerType, TexCoords0, bAutomaticViewMipBias);
+
+	if (bBlend)
+	{
+		MIR::FValueRef TexCoords1 = Em.Builtin(MaterialBuiltins::ParticleSubUVCoords1);
+		MIR::FValueRef Sample1 = Expr->BuildTextureSample(Em, TextureValue, SamplerType, TexCoords1, bAutomaticViewMipBias);
+
+		MIR::FValueRef SubImageLerp = Em.Builtin(MaterialBuiltins::ParticleSubUVLerp);
+
+		Sample0 = Em.Lerp(Sample0, Sample1, SubImageLerp);
+	}
+
+	// Same outputs as UMaterialExpressionTextureSample
+	Em.Output(0, Em.Swizzle(Sample0, MIR::FSwizzleMask::XYZ()));
+	Em.Output(1, Em.Subscript(Sample0, 0));
+	Em.Output(2, Em.Subscript(Sample0, 1));
+	Em.Output(3, Em.Subscript(Sample0, 2));
+	Em.Output(4, Em.Subscript(Sample0, 3));
+	Em.Output(5, Sample0);
 }
 
 void MaterialTranslation::BuildBinaryOperatorWithDefaults(FMaterialEmitter& Em, MIR::EOperator Op, const FExpressionInput* A, float ConstA, const FExpressionInput* B, float ConstB)

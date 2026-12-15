@@ -7,13 +7,20 @@
 #if WITH_LOW_LEVEL_TESTS && UE_LLT_WITH_OWN_TEST_INITIALIZATION && WITH_EDITOR
 
 #include "Engine/Texture2D.h"
+#include "Engine/TextureCube.h"
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialAggregate.h"
 #include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionAntialiasedTextureMask.h"
 #include "Materials/MaterialExpressionFunctionInput.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
+#include "Materials/MaterialExpressionTextureObject.h"
+#include "Materials/MaterialExpressionTextureObjectParameter.h"
+#include "Materials/MaterialExpressionTextureSampleParameter2D.h"
+#include "Materials/MaterialExpressionTextureSampleParameterCube.h"
+#include "Materials/MaterialExpressionTextureSampleParameterSubUV.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialProperty.h"
 #include "Materials/MaterialUpdateScope.h"
@@ -175,6 +182,37 @@ TEST_CASE("MaterialBuild::FunctionExpressions::PathsInputsAndHost", "[MaterialBu
 	FirstInput->PostEditChangeProperty(DescriptionEdit);
 	CHECK(Recording.NumPropertyWindowRebuilds == 1);
 	CHECK(Recording.NumRecreatedNodes == 1);
+}
+
+TEST_CASE("MaterialBuild::EngineHost::TextureExpressionsStartWithTheHostTexture", "[MaterialBuild][EngineHost]")
+{
+	// Without a host, nothing loads the engine's textures and texture expressions start without one.
+	CHECK(NewObject<UMaterialExpressionTextureSampleParameter2D>(GetTransientPackage())->Texture == nullptr);
+	CHECK(GetEngineHost().GetMaterialExpressionDefaultTexture(EMaterialExpressionDefaultTexture::Texture2D) == nullptr);
+	CHECK(GetEngineHost().GetMaterialExpressionDefaultTexture(EMaterialExpressionDefaultTexture::TextureCube) == nullptr);
+
+	FRecordingHost Recording;
+	Recording.ExpressionDefaultTexture2D = NewObject<UTexture2D>(GetTransientPackage());
+	Recording.ExpressionDefaultTextureCube = NewObject<UTextureCube>(GetTransientPackage());
+	SetEngineHost(&Recording);
+	ON_SCOPE_EXIT { SetEngineHost(nullptr); };
+
+	using EKind = EMaterialExpressionDefaultTexture;
+	auto CheckStartTexture = [&Recording](UClass* Class, EKind ExpectedKind)
+	{
+		INFO(Class->GetName());
+		Recording.ExpressionDefaultTextureKinds.Reset();
+		UMaterialExpressionTextureBase* Expression = NewObject<UMaterialExpressionTextureBase>(GetTransientPackage(), Class);
+		UTexture* Expected = ExpectedKind == EKind::TextureCube ? Recording.ExpressionDefaultTextureCube : Recording.ExpressionDefaultTexture2D;
+		CHECK(Expression->Texture == Expected);
+		CHECK(Recording.ExpressionDefaultTextureKinds.Contains(ExpectedKind));
+	};
+	CheckStartTexture(UMaterialExpressionTextureSampleParameter2D::StaticClass(), EKind::Texture2D);
+	CheckStartTexture(UMaterialExpressionTextureSampleParameterSubUV::StaticClass(), EKind::Texture2D);
+	CheckStartTexture(UMaterialExpressionAntialiasedTextureMask::StaticClass(), EKind::Texture2D);
+	CheckStartTexture(UMaterialExpressionTextureObject::StaticClass(), EKind::Texture2D);
+	CheckStartTexture(UMaterialExpressionTextureObjectParameter::StaticClass(), EKind::Texture2D);
+	CheckStartTexture(UMaterialExpressionTextureSampleParameterCube::StaticClass(), EKind::TextureCube);
 }
 
 } // namespace UE::MaterialBuild::Tests

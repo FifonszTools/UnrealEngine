@@ -49,6 +49,9 @@ public:
 
 	virtual UTexture* GetDefaultTexture() const override { return nullptr; }
 
+	// Without Engine, texture expressions start without a texture, and nothing loads the engine's textures.
+	virtual UTexture* GetMaterialExpressionDefaultTexture(EMaterialExpressionDefaultTexture) override { return nullptr; }
+
 	// Like the legacy translator, reports the error on the material, and in Params' error list when it has its own.
 	virtual bool TranslateMaterialToHLSLLegacy(const FTranslateMaterialParams& Params, FMaterialCompilationOutput&, TRefCountPtr<FSharedShaderCompilerEnvironment>&, bool& bOutWasCacheHit) override
 	{
