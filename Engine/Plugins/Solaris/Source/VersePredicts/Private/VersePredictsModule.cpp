@@ -17,6 +17,7 @@
 #include "Misc/ScopeExit.h"
 #include "Modules/ModuleManager.h"
 #include "ProfilingDebugging/CountersTrace.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
@@ -4786,6 +4787,65 @@ FVersePredictsClientStats IVersePredictsModule::ConsumeLocalClientStats()
 	return Result;
 }
 
+FVersePredictsClientStats IVersePredictsModule::PeekLocalClientStats() const
+{
+	check(IsInGameThread());
+	FVersePredictsClientStats Result;
+	for (const TPair<int32, FClientState*>& Pair : _Clients.Nodes)
+	{
+		if (const FClientState* Client = Pair.Value)
+		{
+			Result.Accumulate(Client->Stats);
+		}
+	}
+	for (const TPair<int32, FCutOffClient>& CutOff : _CutOffClients)
+	{
+		Result.Accumulate(CutOff.Value.Stats);
+	}
+	return Result;
+}
+
+FVersePredictsServerStats IVersePredictsModule::PeekServerStats() const
+{
+	check(IsInGameThread());
+	return ReadServerStats();
+}
+
+FVersePredictsServerStats IVersePredictsModule::ReadServerStats() const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(IVersePredictsModule::ReadServerStats);
+	if (_Server == nullptr)
+	{
+		return FVersePredictsServerStats{};
+	}
+	FVersePredictsServerStats Stats = _Server->Stats;
+	/** Each class holds only the declarations it owns, and only the concrete classes of registered objects are in the table, so walk the hierarchy and count a shared base once. */
+	TSet<const UVerseClass*> CountedClasses;
+	for (const VersePredictsNet::TCellTable<FPredictsCell>::FKindEntry Entry : _Server->Node.Cells.OfKind(EPredictsKind::Class))
+	{
+		if (const UVerseClass* VerseClass = Cast<UVerseClass>(Entry.Value.Class.Ptr.Get()))
+		{
+			VerseClass->ForEachClassInHierarchy([&CountedClasses, &Stats](const UVerseClass* Class)
+			{
+				bool bAlreadyCounted = false;
+				CountedClasses.Add(Class, &bAlreadyCounted);
+				if (!bAlreadyCounted)
+				{
+					Stats.NumPredictsFunctionsLoaded += Class->PredictsFunctionNames.Num();
+					/** An <override> is listed on the overriding class but resolves to the property its declaring superclass owns. */
+					for (const TPair<FAnsiString, FPredictsVarInfo>& Var : Class->PredictsVars)
+					{
+						const FProperty* Property = Class->FindPropertyByName(Var.Value.PropertyName);
+						Stats.NumPredictsVarsLoaded += (Property != nullptr && Property->GetOwnerStruct() == Class) ? 1 : 0;
+					}
+				}
+				return true;
+			});
+		}
+	}
+	return Stats;
+}
+
 void IVersePredictsModule::ClientAbortCurrentPredictsContext()
 {
 	check(Verse::CVarPredictsEnabled.GetValueOnAnyThread());
@@ -5786,36 +5846,10 @@ void PredictsHooks::ServerAppendNetAnalytics(TArray<FAnalyticsEventAttribute>& O
 {
 	IVersePredictsModule::FServerState* Server = GVersePredictsModule ? GVersePredictsModule->_Server : nullptr;
 	FVersePredictsServerStats Stats;
-	uint32 NumPredictsFunctionsLoaded = 0;
-	uint32 NumPredictsVarsLoaded = 0;
 	if (Server != nullptr)
 	{
-		Stats = Server->Stats;
+		Stats = GVersePredictsModule->ReadServerStats();
 		Server->Stats = FVersePredictsServerStats{};
-		/** Each class holds only the declarations it owns, and only the concrete classes of registered objects are in the table, so walk the hierarchy and count a shared base once. */
-		TSet<const UVerseClass*> CountedClasses;
-		for (const VersePredictsNet::TCellTable<FPredictsCell>::FKindEntry Entry : Server->Node.Cells.OfKind(EPredictsKind::Class))
-		{
-			if (const UVerseClass* VerseClass = Cast<UVerseClass>(Entry.Value.Class.Ptr.Get()))
-			{
-				VerseClass->ForEachClassInHierarchy([&CountedClasses, &NumPredictsFunctionsLoaded, &NumPredictsVarsLoaded](const UVerseClass* Class)
-				{
-					bool bAlreadyCounted = false;
-					CountedClasses.Add(Class, &bAlreadyCounted);
-					if (!bAlreadyCounted)
-					{
-						NumPredictsFunctionsLoaded += Class->PredictsFunctionNames.Num();
-						/** An <override> is listed on the overriding class but resolves to the property its declaring superclass owns. */
-						for (const TPair<FAnsiString, FPredictsVarInfo>& Var : Class->PredictsVars)
-						{
-							const FProperty* Property = Class->FindPropertyByName(Var.Value.PropertyName);
-							NumPredictsVarsLoaded += (Property != nullptr && Property->GetOwnerStruct() == Class) ? 1 : 0;
-						}
-					}
-					return true;
-				});
-			}
-		}
 	}
 
 	AppendAnalyticsEventAttributeArray(OutAttributes,
@@ -5829,10 +5863,67 @@ void PredictsHooks::ServerAppendNetAnalytics(TArray<FAnalyticsEventAttribute>& O
 		TEXT("ClientsCutOff"), Stats.NumClientsCutOff,
 		TEXT("NetworkTrips"), Stats.NumNetworkTrips,
 		TEXT("InitialSyncOverflows"), Stats.NumInitialSyncOverflows,
-		TEXT("PredictsFunctionsLoaded"), NumPredictsFunctionsLoaded,
-		TEXT("PredictsVarsLoaded"), NumPredictsVarsLoaded
+		TEXT("PredictsFunctionsLoaded"), Stats.NumPredictsFunctionsLoaded,
+		TEXT("PredictsVarsLoaded"), Stats.NumPredictsVarsLoaded
 	);
 }
+#endif
+
+#if !UE_BUILD_SHIPPING
+FString PredictsHooks::FormatClientStatsLine(int32 NodeID, const FVersePredictsClientStats& Stats)
+{
+	const auto& [NumInvokes, NumAborts, NumCircuitBreakerTrips, BytesReceived, NumFullFieldRecordsReceived, NumResentFieldRecordsReceived] = Stats;
+	return FString::Printf(TEXT("VERSEPREDICTSSTATS|side=client|node=%d|NumInvokes=%llu|NumAborts=%llu|NumCircuitBreakerTrips=%llu|BytesReceived=%llu|NumFullFieldRecordsReceived=%llu|NumResentFieldRecordsReceived=%llu"),
+		NodeID, NumInvokes, NumAborts, NumCircuitBreakerTrips, BytesReceived, NumFullFieldRecordsReceived, NumResentFieldRecordsReceived);
+}
+
+FString PredictsHooks::FormatServerStatsLine(int32 NodeID, const FVersePredictsServerStats& Stats)
+{
+	const auto& [NumFuncCellsRegistered, NumObjectsRegistered, NumFieldDirtyMarks, NumPayloads, BytesSent, NumClientErrorReports, PeakClients, NumClientsCutOff, NumNetworkTrips, NumInitialSyncOverflows, NumPredictsFunctionsLoaded, NumPredictsVarsLoaded] = Stats;
+	return FString::Printf(TEXT("VERSEPREDICTSSTATS|side=server|node=%d|NumFuncCellsRegistered=%llu|NumObjectsRegistered=%llu|NumFieldDirtyMarks=%llu|NumPayloads=%llu|BytesSent=%llu|NumClientErrorReports=%llu|PeakClients=%d|NumClientsCutOff=%llu|NumNetworkTrips=%llu|NumInitialSyncOverflows=%llu|NumPredictsFunctionsLoaded=%u|NumPredictsVarsLoaded=%u"),
+		NodeID, NumFuncCellsRegistered, NumObjectsRegistered, NumFieldDirtyMarks, NumPayloads, BytesSent, NumClientErrorReports, PeakClients, NumClientsCutOff, NumNetworkTrips, NumInitialSyncOverflows, NumPredictsFunctionsLoaded, NumPredictsVarsLoaded);
+}
+
+void PredictsHooks::DumpStats()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(PredictsHooks::DumpStats);
+	check(IsInGameThread());
+	if (!GVersePredictsModule)
+	{
+		return;
+	}
+	const IVersePredictsModule& Module = *GVersePredictsModule;
+	TMap<int32, FVersePredictsClientStats> ClientStats;
+	for (const TPair<int32, IVersePredictsModule::FClientState*>& Pair : Module._Clients.Nodes)
+	{
+		const IVersePredictsModule::FClientState* Client = Pair.Value;
+		if (Client && !Client->WorldContext.IsStale())
+		{
+			ClientStats.FindOrAdd(Pair.Key).Accumulate(Client->Stats);
+		}
+	}
+	for (const TPair<int32, IVersePredictsModule::FCutOffClient>& CutOff : Module._CutOffClients)
+	{
+		if (!CutOff.Value.Connection.IsStale())
+		{
+			ClientStats.FindOrAdd(CutOff.Key).Accumulate(CutOff.Value.Stats);
+		}
+	}
+	ClientStats.KeySort(TLess<int32>());
+	for (const TPair<int32, FVersePredictsClientStats>& Pair : ClientStats)
+	{
+		UE_LOGF(LogVersePredicts, Display, "%ls", *FormatClientStatsLine(Pair.Key, Pair.Value));
+	}
+	if (Module._Server != nullptr)
+	{
+		UE_LOGF(LogVersePredicts, Display, "%ls", *FormatServerStatsLine(FVersePredictsNode::ServerID, Module.ReadServerStats()));
+	}
+}
+
+static FAutoConsoleCommand GVersePredictsDumpStatsCommand(
+	TEXT("Verse.Predicts.DumpStats"),
+	TEXT("Logs the <predicts> counters without resetting them: one VERSEPREDICTSSTATS line per client node whose session is still running and one for the server node of this process."),
+	FConsoleCommandDelegate::CreateStatic(&PredictsHooks::DumpStats));
 #endif
 
 void PredictsHooks::ClientOnDataStreamDesync(FVersePredictsNode ClientNode)

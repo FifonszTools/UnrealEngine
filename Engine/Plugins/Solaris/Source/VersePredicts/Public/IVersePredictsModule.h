@@ -94,6 +94,10 @@ public:
 
 	/// Returns the counters of every client node in this process summed (one on a game client) and zeroes them, so a caller reporting once per session sees that session only.
 	UE_API FVersePredictsClientStats ConsumeLocalClientStats();
+	/// Returns the counters of every client node in this process summed, cut-off nodes included, and leaves them as they are.
+	UE_API FVersePredictsClientStats PeekLocalClientStats() const;
+	/// Server: the counters the next "VersePredicts.ServerStats" net analytics event would send, left as they are; zeros when this process has no server state.
+	UE_API FVersePredictsServerStats PeekServerStats() const;
 
 	/// UE hookups
 	UE_API void ServerOnPlayerJoined(APlayerController*);
@@ -301,6 +305,8 @@ public:
 	struct FNodeState* FindNodeState(FVersePredictsNode NodeID);
 
 	FServerState* _Server{nullptr};
+	/** Server: _Server's counters with the loaded declaration counts filled in; zeros when this process has no server state. */
+	FVersePredictsServerStats ReadServerStats() const;
 	TOnePerNode<FClientState*> _Clients;
 	using FFuncRegListenerDelegate = TMulticastDelegate<void(const FPredictsFuncRegistration&)>;
 	/** Client: per node and context cell, the function registration listeners. They outlive the node's client state, which a cut-off ends. */

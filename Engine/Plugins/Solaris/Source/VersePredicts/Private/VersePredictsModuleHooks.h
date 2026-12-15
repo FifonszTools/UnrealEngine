@@ -59,4 +59,12 @@ struct PredictsHooks
 
 	/** The server's replication, or nullptr when this process isn't a predicts server or has no clients yet. */
 	static class FVersePredictsReplication* GetServerReplication();
+
+#if !UE_BUILD_SHIPPING
+	/** One VERSEPREDICTSSTATS line: the side, the node id and each counter of Stats as Name=number, separated by '|'. */
+	static FString FormatClientStatsLine(int32 NodeID, const FVersePredictsClientStats& Stats);
+	static FString FormatServerStatsLine(int32 NodeID, const FVersePredictsServerStats& Stats);
+	/** Logs the stats line of each client node whose session is still running, cut-off ones included, and of the server node, without changing any counter. A later session can reuse an ended one's node ID, so the ended session's line would read as the new one's. */
+	static void DumpStats();
+#endif
 };

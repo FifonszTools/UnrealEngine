@@ -310,7 +310,7 @@ struct FPredictsReceivedField
 /** Client: one object's received fields before they are written; ServerFrame is the server simulation frame the values start at (0 without a world tick driver); Value is only valid during the broadcast. */
 DECLARE_MULTICAST_DELEGATE_FourParams(FClientOnPredictsFieldsReceived, const UObject* /*WorldContext*/, UObject& /*Object*/, TArrayView<FPredictsReceivedField> /*Fields*/, uint64 /*ServerFrame*/);
 
-/** Server <predicts> runtime counters, plain increments on the registration and replication paths; reset each time the "VersePredicts.ServerStats" net analytics event is sent. */
+/** Server <predicts> runtime counters, plain increments on the registration and replication paths; reset each time the "VersePredicts.ServerStats" net analytics event is sent. The loaded declaration counts are computed when the stats are read, never stored. */
 struct FVersePredictsServerStats
 {
 	/** Function cells created by `<predicts>` subscriptions, and objects first registered. */
@@ -328,6 +328,9 @@ struct FVersePredictsServerStats
 	uint64 NumNetworkTrips = 0;
 	/** Connections cut off because the definitions stream couldn't take a player's initial sync. */
 	uint64 NumInitialSyncOverflows = 0;
+	/** `<predicts>` functions and vars declared by the still-loaded UVerseClasses of every object the server registered, inherited ones included, a shared base and a var <override> counted once. */
+	uint32 NumPredictsFunctionsLoaded = 0;
+	uint32 NumPredictsVarsLoaded = 0;
 };
 
 /** Client <predicts> runtime counters for one client node (IVersePredictsModule::ConsumeLocalClientStats). */
