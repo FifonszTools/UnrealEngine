@@ -560,7 +560,8 @@ void FPlayCheckRealtimeRecorder::OpenRecorderSession(const FIntPoint& Size)
 		if (RecorderSession.IsValid())
 		{
 			RecorderEncodeSize = Settings.EncodeSize;
-			bSoftwareEncode = RecorderSession->GetVideoCodec() == EVideoCodec::VP9;
+			// The published manifest uses "nvenc_h264" for hardware H.264 across backends.
+			CodecLabel = RecorderSession->GetVideoCodec() == EVideoCodec::VP9 ? TEXT("vp9") : TEXT("nvenc_h264");
 		}
 		else
 		{
@@ -1277,8 +1278,6 @@ void FPlayCheckRealtimeRecorder::Stop()
 	DeckTexture.Reset();
 	HandedDeckResource = nullptr;
 
-	// Kept for the status below: an encoder that opened and muxed nothing is a failure, not a missing encoder.
-	const bool bEncoderWasOpen = bEncoderOpen;
 	bEncoderOpen = false;
 	FinishMp4();
 	FNoFootageFacts Facts;
@@ -1300,7 +1299,7 @@ void FPlayCheckRealtimeRecorder::Stop()
 
 	UE_LOGF(LogPlayCheck, Log,
 		"FPlayCheckRealtimeRecorder::Stop: tag=%ls source=%ls encoder=%ls target_draws=%d rect_unresolved=%d warmup_skipped=%d fed_frames=%d encoded_frames=%d size_skipped=%d before_input_display=%d muxed_packets=%d recorder_dropped=%lld recorder_errors=%lld encoder_dropped=%d encoder_dropped_at_end=%d encoder_fence_timeouts=%d mp4_status=%ls%ls%ls",
-		*ActiveTag, Options.bFilmRenderTarget ? TEXT("render_target") : TEXT("backbuffer"), bSoftwareEncode ? TEXT("software") : bEncoderWasOpen ? TEXT("hardware") : TEXT("none"),
+		*ActiveTag, Options.bFilmRenderTarget ? TEXT("render_target") : TEXT("backbuffer"), GetEncoderBackend(),
 		TargetDrawCount, RectUnresolvedSkipCount, WarmupSkipCount,
 		FedFrameCount, EncodedFrameCount, SizeSkippedFrameCount,
 		BeforeFirstFrameSkippedCount, MuxedPacketCount, RecorderResult.Counters.FramesDropped, RecorderResult.Counters.EncoderErrors, EncoderDroppedFrameCount, EncoderTailDroppedFrameCount, EncoderFenceTimeoutCount, *Mp4Status,

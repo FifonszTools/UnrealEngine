@@ -1135,7 +1135,7 @@ void FPlayCheckBurstManager::StopPacedRecorders()
 			FilmedClient.Player.Number, FilmedClient.DeliveredFrameCount, FilmedClient.FrameSize.X, FilmedClient.FrameSize.Y, *FilmedClient.FrameSource,
 			*FilmedClient.RealtimeMp4Status, Stats.EncoderWaits,
 			Stats.EncoderWaitSecondsMax * 1000.0, FilmedClient.ReadbackWaits, FilmedClient.ReadbackWaitSecondsMax * 1000.0, FilmedClient.ReadbackDropped,
-			FilmedClient.bRealtimeSoftwareEncode ? TEXT("software") : TEXT("hardware or none"), ActiveRunToken);
+			FilmedClient.Recorder->GetEncoderBackend(), ActiveRunToken);
 		FilmedClient.Recorder.Reset();
 	}
 }
@@ -1916,7 +1916,6 @@ uint64 FPlayCheckBurstManager::Begin(const FString& Tag, const FPlayCheckBurstOp
 
 		RecorderOptions.WarmupFrames = FMath::Max(0, ActiveOptions.WarmupFrames);
 		RecorderOptions.bFilmRenderTarget = !ActiveOptions.bShowUI;
-		Mp4CodecLabelOverride = TEXT("nvenc_h264");
 
 		// One recorder per filmed client, each on its own game viewport's window and writing its mp4
 		// into that client's folder. A level-viewport client's window is the main editor window, and the
@@ -2008,7 +2007,6 @@ uint64 FPlayCheckBurstManager::Begin(const FString& Tag, const FPlayCheckBurstOp
 		RecorderOptions.RecordFps = RecorderFps;
 		RecorderOptions.BitrateKbps = FMath::Max(1000, ActiveOptions.BitrateKbps);
 		RecorderOptions.bFilmRenderTarget = !ActiveOptions.bShowUI || !FSlateApplication::IsInitialized();
-		Mp4CodecLabelOverride = TEXT("nvenc_h264");
 		for (FPlayCheckFilmedClient& FilmedClient : FilmedClients)
 		{
 			FilmedClient.bRecorderRows = true;
@@ -2644,7 +2642,7 @@ void FPlayCheckBurstManager::Tick(const float /*DeltaTime*/)
 					PendingFrameNumber = RequestedFrameCount;
 					if (IsPlayCheckRecorderEvenlyTimed(ActiveOptions))
 					{
-						PendingFrameTimeHns = (static_cast<int64>(RequestedFrameCount) * 10000000 + RecorderFps / 2) / RecorderFps;
+						PendingFrameTimeHns = FPlayCheckRealtimeRecorder::GetFrameTimeHns(RequestedFrameCount, RecorderFps);
 					}
 					else
 					{
@@ -4277,13 +4275,9 @@ void FPlayCheckBurstManager::LaunchMp4Encode()
 FString FPlayCheckBurstManager::ResolveMp4CodecLabel() const
 {
 	// Each client of a Realtime run chose its own encoder.
-	if (UsesRecorders() && FilmedClients.IsValidIndex(PipelineClientIndex))
+	if (UsesRecorders())
 	{
-		return PipelineClient().bRealtimeSoftwareEncode ? TEXT("vp9") : TEXT("nvenc_h264");
-	}
-	if (!Mp4CodecLabelOverride.IsEmpty())
-	{
-		return Mp4CodecLabelOverride;
+		return FilmedClients.IsValidIndex(PipelineClientIndex) ? PipelineClient().RealtimeCodecLabel : TEXT("none");
 	}
 	return bMp4EncodeAttempted ? TEXT("h264_mf") : TEXT("none");
 }
@@ -4858,7 +4852,7 @@ bool FPlayCheckBurstManager::WriteManifestV2()
 	// second of wall clock. A number in this key on that path would be a different unit wearing the
 	// same name. A Realtime run's mp4_frames.jsonl marks each keyframe instead.
 	const bool bKeyframeIntervalIsInSourceFrames =
-		Mp4CodecLabelOverride.IsEmpty()
+		!UsesRecorders()
 		&& bMp4EncodeAttempted
 		&& Mp4StatusDuringRun == TEXT("ok");
 	if (bKeyframeIntervalIsInSourceFrames)
@@ -5768,7 +5762,7 @@ void FPlayCheckBurstManager::TakeRecorderMp4(FPlayCheckFilmedClient& FilmedClien
 	const bool bRealtimeEncoderOpened = Recorder.GetEncodeSize() != FIntPoint::ZeroValue;
 	FilmedClient.RealtimeEncoderDroppedFrames = bRealtimeEncoderOpened ? Recorder.GetEncoderDroppedFrameCount() : -1;
 	FilmedClient.RealtimeEncoderFenceTimeouts = bRealtimeEncoderOpened ? Recorder.GetEncoderFenceTimeoutCount() : -1;
-	FilmedClient.bRealtimeSoftwareEncode = Recorder.IsSoftwareEncode();
+	FilmedClient.RealtimeCodecLabel = Recorder.GetCodecLabel();
 	FilmedClient.Mp4Size = FilmedClient.RealtimeMp4Status == TEXT("ok") ? Recorder.GetEncodeSize() : FIntPoint::ZeroValue;
 }
 
@@ -6120,6 +6114,4 @@ void FPlayCheckBurstManager::ResetActiveRunState()
 	Mp4NoteDuringRun.Reset();
 	ResolvedPlaybackFpsRequested = 0;
 	ResolvedPlaybackFpsUsed = 0;
-
-	Mp4CodecLabelOverride.Reset();
 }

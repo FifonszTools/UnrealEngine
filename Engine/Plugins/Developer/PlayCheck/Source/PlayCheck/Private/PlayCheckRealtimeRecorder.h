@@ -216,8 +216,17 @@ public:
 	// Why no mp4 came out, from what the recorder saw of its window or viewport; empty when one did.
 	// Read after Stop.
 	const FString& GetNoFootageCause() const { return NoFootageCause; }
-	// Whether the shared session selected CPU VP9. Read after Stop.
-	bool IsSoftwareEncode() const { return bSoftwareEncode; }
+	// Read after Stop. A failed open leaves the label at "none".
+	const FString& GetCodecLabel() const { return CodecLabel; }
+	// Diagnostics use the actual backend, independent of the legacy manifest labels.
+	const TCHAR* GetEncoderBackend() const { return RecorderResult.VideoBackend.IsEmpty() ? TEXT("none") : *RecorderResult.VideoBackend; }
+
+	// Round each frame's absolute time to 100 ns so rounding never accumulates.
+	static int64 GetFrameTimeHns(int32 FrameNumber, int32 Fps)
+	{
+		check(Fps > 0);
+		return (static_cast<int64>(FrameNumber) * ETimespan::TicksPerSecond + Fps / 2) / Fps;
+	}
 
 	static constexpr double KeyframeIntervalSeconds = 1.0;
 
@@ -414,7 +423,7 @@ private:
 	// Presented frames still to discard before the clip starts (opts.warmup_frames). Counts down on
 	// the render thread; the first kept frame becomes the PTS baseline so playback starts at t=0.
 	int32 WarmupRemaining = 0;
-	bool bSoftwareEncode = false;
+	FString CodecLabel = TEXT("none");
 
 	// Cross-thread queues (render produces, game consumes).
 	FCriticalSection QueueCS;

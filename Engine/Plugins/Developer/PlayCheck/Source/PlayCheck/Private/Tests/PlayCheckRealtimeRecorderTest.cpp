@@ -32,6 +32,7 @@ bool FPlayCheckRealtimeKeyframeCadenceTest::RunTest(const FString& Parameters)
 	FPlayCheckRealtimeRecordOptions Options;
 	Options.RecordFps = 144;
 	FPlayCheckRealtimeRecorder Recorder;
+	UTEST_EQUAL("no codec before a session opens", Recorder.GetCodecLabel(), FString(TEXT("none")));
 	Recorder.StartPacedForTest(Directory, Tag, Options);
 	constexpr int32 Count = 320;
 	for (int32 Index = 0; Index < Count; ++Index)
@@ -39,12 +40,13 @@ bool FPlayCheckRealtimeKeyframeCadenceTest::RunTest(const FString& Parameters)
 		FPlayCheckPacedFrame Frame;
 		Frame.EngineFrame = Index;
 		Frame.Key = FString::FromInt(Index);
-		Frame.TimeHns = (static_cast<int64>(Index) * 10000000 + 72) / 144;
+		Frame.TimeHns = FPlayCheckRealtimeRecorder::GetFrameTimeHns(Index, Options.RecordFps);
 		Recorder.FilmCpuFrameForTest(MoveTemp(Frame), Size, Pixels);
 	}
 	Recorder.Stop();
 	UTEST_EQUAL("recording finalized", Recorder.GetMp4Status(), FString(TEXT("ok")));
-	UTEST_TRUE("VP9 selected", Recorder.IsSoftwareEncode());
+	UTEST_EQUAL("VP9 selected", Recorder.GetCodecLabel(), FString(TEXT("vp9")));
+	UTEST_EQUAL("actual backend for diagnostics", FString(Recorder.GetEncoderBackend()), FString(TEXT("libvpx")));
 	const TArray<FPlayCheckMuxedFrame>& Frames = Recorder.GetMuxedFrames();
 	UTEST_EQUAL("all paced frames retained", Frames.Num(), Count);
 	UTEST_TRUE("first sample is a keyframe", Frames[0].bKeyframe);

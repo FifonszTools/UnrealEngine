@@ -864,6 +864,11 @@ bool FPlayCheckPacingTimingMapsTest::RunTest(const FString& Parameters)
 		{
 			TestEqual(FString::Printf(TEXT("%s: timing_mode"), Case.TimingMode), Manifest->GetStringField(TEXT("timing_mode")), FString(Case.TimingMode));
 			TestEqual(FString::Printf(TEXT("%s: pacing"), Case.TimingMode), Manifest->GetStringField(TEXT("pacing")), FString(Case.Pacing));
+			if (Burst.bRealtime)
+			{
+				TestEqual(TEXT("no recorder opened in the viewportless world"), Result.Mp4CodecUsed, FString(TEXT("none")));
+				TestEqual(TEXT("manifest has no codec"), Manifest->GetStringField(TEXT("mp4_codec_used")), FString(TEXT("none")));
+			}
 		}
 	}
 	return true;

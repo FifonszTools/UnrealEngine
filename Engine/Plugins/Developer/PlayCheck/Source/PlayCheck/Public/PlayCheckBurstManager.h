@@ -552,8 +552,8 @@ struct FPlayCheckFilmedClient
 	// encoder opened or on a screenshot-path run.
 	int32 RealtimeEncoderDroppedFrames = -1;
 	int32 RealtimeEncoderFenceTimeouts = -1;
-	// Whether this client's Realtime mp4 was encoded in software because no hardware encoder exists (mp4_codec_used vp9).
-	bool bRealtimeSoftwareEncode = false;
+	// The encoder selected for this client, retained after the recorder is released.
+	FString RealtimeCodecLabel = TEXT("none");
 	// Each Realtime still's engine frame, the one it was rendered from, by clean filename, and the engine frame of the last
 	// frame the mp4 holds (-1 for none, or an mp4 that did not come out). They place shot ends, and are kept for every
 	// still, including one no readings were taken for, whose row then carries no engine clock.
@@ -922,8 +922,8 @@ private:
 	// cvar per run.
 	void ReassertFrameLimits();
 
-	// Codec label for the manifest/result: a Realtime run's pipeline client's recorder's ("nvenc_h264", or "vp9" in
-	// software); else Mp4CodecLabelOverride when set; else "h264_mf" once the in-process encode was attempted, else "none".
+	// Live capture reports the pipeline client's codec, or "none" if no session opened.
+	// Offline capture reports "h264_mf" once encoding was attempted.
 	FString ResolveMp4CodecLabel() const;
 
 	// manifest.json's timing_mode for a set of options: "realtime" | "fixed" | "dilation". Three
@@ -1351,10 +1351,6 @@ private:
 	bool bLightingSettleWarned = false;
 	// LightingSettle::IsRecipeSuppressed as filming ended or was aborted.
 	bool bLightingRecipeSuppressedAtEnd = false;
-
-	// Realtime NVENC->mp4 path: each filmed client holds its own recorder (FPlayCheckFilmedClient::Recorder).
-	// When set, Mp4CodecLabelOverride supersedes the in-process codec label in the manifest/result.
-	FString Mp4CodecLabelOverride;
 
 	// The in-flight H.264 encode task and its cancel flag. Non-null only in EncodingMp4; every exit
 	// from that state cancels or collects it and resets this before the run state goes.
