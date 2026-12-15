@@ -101,6 +101,11 @@ namespace Metasound::Engine
 			
 			BuilderRegistry.ReloadBuilder(ClassName);
 
+			if (!InDocInterface.GetObject()->IsAsset())
+			{
+				return;
+			}
+
 			FMetaSoundFrontendDocumentBuilder& Builder = BuilderRegistry.FindOrBeginBuilding(InDocInterface);
 
 #if WITH_EDITORONLY_DATA
