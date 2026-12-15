@@ -131,6 +131,26 @@ namespace UE::Editor
 		return Target && Target->bRevealInContentBrowser;
 	}
 
+	bool RevealObjectInContentBrowser(const FSoftObjectPath& ObjectPath, FString* OutFailureReason)
+	{
+		if (!GEditor)
+		{
+			if (OutFailureReason)
+			{
+				*OutFailureReason = TEXT("Editor not found.");
+			}
+			return false;
+		}
+		const TOptional<Private::FShowTarget> Target = Private::FindShowTarget(ObjectPath, OutFailureReason);
+		if (!Target)
+		{
+			return false;
+		}
+		// Syncing from FAssetData does not load the asset.
+		GEditor->SyncBrowserToObject(Target->Data);
+		return true;
+	}
+
 	bool ShowObject(const FSoftObjectPath& LinkedPath, FString* OutFailureReason)
 	{
 		auto Fail = [OutFailureReason](FString&& Reason)

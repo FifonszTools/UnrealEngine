@@ -321,6 +321,58 @@ namespace UE::Editor::Tests
 				TestFalse(TEXT("native class"), ShowsObjectInContentBrowser(FSoftObjectPath(AActor::StaticClass())));
 			});
 		});
+
+		Describe(TEXT("RevealObjectInContentBrowser"), [this]()
+		{
+			It(TEXT("fails for a path with no asset and for a native class"), [this]()
+			{
+				FString FailureReason;
+				TestFalse(TEXT("no asset"), RevealObjectInContentBrowser(FSoftObjectPath(TEXT("/Game/EditorShowObjectTests/Missing.Missing")), &FailureReason));
+				TestEqual(TEXT("no asset reason"), FailureReason, FString(TEXT("Asset not found at path: /Game/EditorShowObjectTests/Missing.Missing")));
+				TestFalse(TEXT("native class"), RevealObjectInContentBrowser(FSoftObjectPath(AActor::StaticClass()), &FailureReason));
+				TestEqual(TEXT("native class reason"), FailureReason, FString(TEXT("/Script/Engine.Actor is part of a native class, which has no editor.")));
+			});
+
+			LatentIt(TEXT("reveals a Blueprint without opening its editor"), FTimespan::FromSeconds(10.0), [this](const FDoneDelegate& Done)
+			{
+				if (!CanShowEditorUI())
+				{
+					AddInfo(TEXT("Skipping: revealing requires an active editor UI."));
+					Done.Execute();
+					return;
+				}
+				UAssetEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+				UBlueprint* Blueprint = CreateFixtureBlueprint();
+				if (!TestNotNull(TEXT("Blueprint"), Blueprint) || !Blueprint
+					|| !TestNotNull(TEXT("generated class"), Blueprint->GeneratedClass.Get()))
+				{
+					Done.Execute();
+					return;
+				}
+				ON_SCOPE_EXIT { Subsystem->CloseAllEditorsForAsset(Blueprint); };
+
+				TestTrue(TEXT("revealed"), RevealObjectInContentBrowser(FSoftObjectPath(Blueprint->GeneratedClass->GetDefaultObject())));
+				TestNull(TEXT("no editor opened"), Subsystem->FindEditorForAsset(Blueprint, false));
+				TestSelectedInContentBrowser(FAssetData(Blueprint), Done);
+			});
+
+			LatentIt(TEXT("reveals the asset an object is inside without opening its editor"), FTimespan::FromSeconds(10.0), [this](const FDoneDelegate& Done)
+			{
+				if (!CanShowEditorUI())
+				{
+					AddInfo(TEXT("Skipping: revealing requires an active editor UI."));
+					Done.Execute();
+					return;
+				}
+				UAssetEditorSubsystem* Subsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+				UCurveFloat* Curve = CreateFixtureAsset();
+				ON_SCOPE_EXIT { Subsystem->CloseAllEditorsForAsset(Curve); };
+
+				TestTrue(TEXT("revealed"), RevealObjectInContentBrowser(FSoftObjectPath(FSoftObjectPath(Curve).GetAssetPath(), TEXT("Missing"))));
+				TestNull(TEXT("no editor opened"), Subsystem->FindEditorForAsset(Curve, false));
+				TestSelectedInContentBrowser(FAssetData(Curve), Done);
+			});
+		});
 	}
 }
 

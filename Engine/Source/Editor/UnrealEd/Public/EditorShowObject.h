@@ -31,4 +31,15 @@ namespace UE::Editor
 	 * @return False if ShowObject would open an editor or would find no asset at the path.
 	 */
 	UNREALED_API bool ShowsObjectInContentBrowser(const FSoftObjectPath& ObjectPath);
+
+	/**
+	 * Reveals in the Content Browser the asset that ShowObject would show, without opening an editor
+	 * or loading the asset: the asset itself, the asset an object is inside, or the Blueprint of a
+	 * generated class or class default object.
+	 * @param ObjectPath The object whose asset to reveal. Redirected paths are followed.
+	 * @param OutFailureReason If set, receives why nothing was revealed.
+	 * @return False if there is no editor, if no asset was found at the path, or if the path is in a
+	 * native class or its class default object.
+	 */
+	UNREALED_API bool RevealObjectInContentBrowser(const FSoftObjectPath& ObjectPath, FString* OutFailureReason = nullptr);
 }
