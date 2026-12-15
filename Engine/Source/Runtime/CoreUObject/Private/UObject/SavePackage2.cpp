@@ -3331,7 +3331,8 @@ ESavePackageResult WriteExports(FStructuredArchive::FRecord& StructuredArchiveRo
 
 			IPackageWriter::FPackageTrailerInfo TrailerInfo;
 			TrailerInfo.PackageName = SaveContext.GetPackage()->GetFName();
-			PackageWriter->WritePackageTrailer(TrailerInfo, FIoBuffer(FIoBuffer::AssumeOwnership, TrailerData.ReleaseOwnership(), TrailerData.TotalSize()));
+			const int64 TrailerSize = TrailerData.TotalSize();
+			PackageWriter->WritePackageTrailer(TrailerInfo, FIoBuffer(FIoBuffer::AssumeOwnership, TrailerData.ReleaseOwnership(), TrailerSize));
 		}
 
 		SaveContext.GetLinker()->PackageTrailerBuilder.Reset();
