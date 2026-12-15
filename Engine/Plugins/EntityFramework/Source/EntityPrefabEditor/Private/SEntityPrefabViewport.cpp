@@ -14,6 +14,7 @@
 #include "Entity.h" // Needed for the compatibility provider.
 #include "EntityPrefabEditorViewportClient.h"
 #include "EntityPrefabToolkit.h"
+#include "EntityPrefabViewportExtensions.h"
 #include "EntityPrefabViewportLayout.h"
 #include "Framework/Application/SlateApplication.h"
 #include "ViewportToolbar/UnrealEdViewportToolbar.h"
@@ -297,6 +298,17 @@ void SEntityPrefabViewport::PopulateViewportOverlays(TSharedRef<SOverlay> Overla
 		[
 			Toolkit->MakeAccessPreviewBanner()
 		];
+	}
+
+	if (const TSharedPtr<FEditorViewportClient> EditorViewportClient = GetViewportClient())
+	{
+		const UE::EntityPrefabEditor::FViewportOverlayContext Context{
+			.Overlay = Overlay,
+			.Viewport = SharedThis(this),
+			.ViewportClient = EditorViewportClient.ToSharedRef(),
+			.Toolkit = AssetEditorToolkitPtr
+		};
+		UE::EntityPrefabEditor::OnPopulateViewportOverlay().Broadcast(Context);
 	}
 }
 
