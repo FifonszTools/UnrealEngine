@@ -272,11 +272,22 @@ void GAMEFEATURES_API LexFromString(EGameFeatureTargetState& Value, const TCHAR*
 #	define TO_PLUGIN_STRING(x) x
 #endif
 
+// FGameFeaturePluginReferenceDetails::PluginName is an FName by default. A project that still reads it as an FPluginString
+// can set this to 0 in its target while it migrates; the FPluginString layout will be removed in a later release.
+#ifndef UE_GAME_FEATURE_PLUGIN_REFERENCE_NAME_IS_FNAME
+#	define UE_GAME_FEATURE_PLUGIN_REFERENCE_NAME_IS_FNAME 1
+#endif
+
 struct FGameFeaturePluginReferenceDetails
 {
+#if UE_GAME_FEATURE_PLUGIN_REFERENCE_NAME_IS_FNAME
+	/** An FName because every cached plugin's details hold one per dependency, and the same few thousand names repeat across them. Resolve it with UGameFeaturesSubsystem::GetPluginURLByPluginName. */
+	FName PluginName;
+#else
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FPluginString PluginName;
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif
 	bool bShouldActivate = false;
 };
 
@@ -698,6 +709,8 @@ public:
 	 */
 	UE_API bool GetPluginURLByName(FStringView PluginName, FString& OutPluginURL) const;
 	UE_API bool GetPluginURLByName(FUtf8StringView PluginName, FString& OutPluginURL) const;
+	/** Not an overload of GetPluginURLByName: FName converts implicitly from a string literal, which would make those calls ambiguous. */
+	UE_API bool GetPluginURLByPluginName(FName PluginName, FString& OutPluginURL) const;
 
 	/** Get the plugin path from the plugin URL */
 	UE_API FString GetPluginFilenameFromPluginURL(const FString& PluginURL) const;
@@ -1111,7 +1124,8 @@ private:
 	mutable FTransactionallySafeRWLock GameFeaturePluginNameToPathMapLock;
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	mutable TMap<FString, TSharedRef<const FGameFeaturePluginDetails>> CachedPluginDetailsByFilename;
+	/** Keyed by FName rather than FString: descriptor paths are long, and the name table stores ASCII at one byte per char. Holds every built-in plugin's details for the session. */
+	mutable TMap<FName, TSharedRef<const FGameFeaturePluginDetails>> CachedPluginDetailsByFilename;
 	mutable FTransactionallySafeRWLock CachedGameFeaturePluginDetailsLock;
 
 	UPROPERTY()

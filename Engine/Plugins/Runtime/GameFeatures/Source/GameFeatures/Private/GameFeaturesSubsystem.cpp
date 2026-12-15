@@ -34,6 +34,7 @@
 #include "Logging/StructuredLog.h"
 #include "Misc/App.h"
 #include "Misc/CoreDelegates.h"
+#include "Misc/Crc.h"
 #include "Misc/EnumClassFlags.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
@@ -65,6 +66,31 @@ FSimpleMulticastDelegate UGameFeaturesSubsystem::OnGameFeaturePolicyPostInit;
 namespace UE::GameFeatures
 {
 	static const FString SubsystemErrorNamespace(TEXT("GameFeaturePlugin.Subsystem."));
+
+	namespace Private
+	{
+#if UE_GAME_FEATURE_PLUGIN_REFERENCE_NAME_IS_FNAME
+		static FName MakeReferencePluginName(FStringView Name)
+		{
+			return FName(Name);
+		}
+
+		static void GetReferencePluginName(const FGameFeaturePluginReferenceDetails& Reference, FString& OutName)
+		{
+			Reference.PluginName.ToString(OutName);
+		}
+#else
+		static FPluginString MakeReferencePluginName(FStringView Name)
+		{
+			return FPluginString(Name);
+		}
+
+		static void GetReferencePluginName(const FGameFeaturePluginReferenceDetails& Reference, FString& OutName)
+		{
+			OutName = FString(Reference.PluginName);
+		}
+#endif
+	}
 
 	namespace PluginURLStructureInfo
 	{
@@ -3162,7 +3188,7 @@ void UGameFeaturesSubsystem::BuildActivateDependencyAutoStateOverrides(TConstArr
 		{
 			if (Dep.bShouldActivate)
 			{
-				Stack.Add(FString(Dep.PluginName));
+				UE::GameFeatures::Private::GetReferencePluginName(Dep, Stack.AddDefaulted_GetRef());
 			}
 		}
 
@@ -3183,7 +3209,7 @@ void UGameFeaturesSubsystem::BuildActivateDependencyAutoStateOverrides(TConstArr
 				{
 					if (NextDep.bShouldActivate)
 					{
-						Stack.Add(FString(NextDep.PluginName));
+						UE::GameFeatures::Private::GetReferencePluginName(NextDep, Stack.AddDefaulted_GetRef());
 					}
 				}
 			}
@@ -3645,6 +3671,22 @@ bool UGameFeaturesSubsystem::GetPluginURLByName(FUtf8StringView PluginName, FStr
 	return false;
 }
 
+bool UGameFeaturesSubsystem::GetPluginURLByPluginName(FName PluginName, FString& OutPluginURL) const
+{
+	if (PluginName.IsNone())
+	{
+		return false;
+	}
+
+#if UE_GAME_FEATURE_PLUGIN_DETAILS_USE_UTF8_STRING
+	TUtf8StringBuilder<128> NameBuilder;
+#else
+	TStringBuilder<128> NameBuilder;
+#endif
+	PluginName.AppendString(NameBuilder);
+	return GetPluginURLByName(NameBuilder.ToView(), OutPluginURL);
+}
+
 FString UGameFeaturesSubsystem::GetPluginFilenameFromPluginURL(const FString& PluginURL) const
 {
 	FString PluginFilename;
@@ -3806,8 +3848,10 @@ UE::Tasks::TTask<TSharedPtr<const FGameFeaturePluginDetails>> UGameFeaturesSubsy
 	}
 
 	{
+		// FNAME_Find: a descriptor that was never cached has no name entry, and a miss must not add one.
+		const FName CacheKey(*PluginDescriptorFilename, FNAME_Find);
 		UE::TReadScopeLock ReadLock(CachedGameFeaturePluginDetailsLock);
-		if (TSharedRef<const FGameFeaturePluginDetails>* PluginDetails = CachedPluginDetailsByFilename.Find(PluginDescriptorFilename))
+		if (TSharedRef<const FGameFeaturePluginDetails>* PluginDetails = CacheKey.IsNone() ? nullptr : CachedPluginDetailsByFilename.Find(CacheKey))
 		{
 			return MakeCompletedTask<TSharedPtr<const FGameFeaturePluginDetails>>(*PluginDetails);
 		}
@@ -3847,8 +3891,9 @@ UE::Tasks::TTask<TSharedPtr<const FGameFeaturePluginDetails>> UGameFeaturesSubsy
 		{
 			if (Result)
 			{ 
+				const FName CacheKey(*PluginDescriptorFilename);
 				UE::TWriteScopeLock Lock(CachedGameFeaturePluginDetailsLock);
-				CachedPluginDetailsByFilename.Add(PluginDescriptorFilename, Result.ToSharedRef());
+				CachedPluginDetailsByFilename.Add(CacheKey, Result.ToSharedRef());
 			}
 			return MakeCompletedTask<TSharedPtr<const FGameFeaturePluginDetails>>(Result);
 		};
@@ -3927,8 +3972,9 @@ UE::Tasks::TTask<TSharedPtr<const FGameFeaturePluginDetails>> UGameFeaturesSubsy
 				TSharedPtr<const FGameFeaturePluginDetails> Details = ParseGameFeaturePluginDetails(PluginDescriptorFilename, Result.GetValue());
 				if (Details)
 				{
+					const FName CacheKey(*PluginDescriptorFilename);
 					UE::TWriteScopeLock Lock(CachedGameFeaturePluginDetailsLock);
-					CachedPluginDetailsByFilename.Add(PluginDescriptorFilename, Details.ToSharedRef());
+					CachedPluginDetailsByFilename.Add(CacheKey, Details.ToSharedRef());
 				}
 				return Details; 
 			}
@@ -3977,6 +4023,63 @@ namespace UE::GameFeatures::Private
 		static const TSharedPtr<FJsonValue> UnsetValue = MakeShared<FJsonValueString>(FString());
 		return UnsetValue;
 	}
+
+	struct FCaseSensitiveMetadataStringKeyFuncs : BaseKeyFuncs<TPair<FString, TSharedPtr<FJsonValue>>, FString, false>
+	{
+		static const FString& GetSetKey(const TPair<FString, TSharedPtr<FJsonValue>>& Element)
+		{
+			return Element.Key;
+		}
+		static bool Matches(const FString& A, const FString& B)
+		{
+			return A.Equals(B, ESearchCase::CaseSensitive);
+		}
+		static uint32 GetKeyHash(const FString& Key)
+		{
+			return FCrc::StrCrc32(*Key);
+		}
+	};
+
+	/**
+	 * Returns a value equal to InValue that is shared by every plugin setting it. Plugins set few distinct metadata values
+	 * (NoCode=true, a handful of release versions), and every built-in plugin's details stay cached for the session.
+	 * Only booleans and strings are shared: FJsonValue offers no way to modify them, so sharing cannot leak a change across plugins.
+	 * THREAD SAFETY: Any thread, descriptors are parsed in parallel tasks.
+	 */
+	static TSharedPtr<FJsonValue> ShareAdditionalMetadataValue(TSharedPtr<FJsonValue> InValue)
+	{
+		if (!InValue.IsValid())
+		{
+			return InValue;
+		}
+
+		if (InValue->Type == EJson::Boolean)
+		{
+			static const TSharedPtr<FJsonValue> TrueValue = MakeShared<FJsonValueBoolean>(true);
+			static const TSharedPtr<FJsonValue> FalseValue = MakeShared<FJsonValueBoolean>(false);
+			return InValue->AsBool() ? TrueValue : FalseValue;
+		}
+
+		if (InValue->Type != EJson::String)
+		{
+			return InValue;
+		}
+
+		static FTransactionallySafeRWLock SharedStringValuesLock;
+		static TMap<FString, TSharedPtr<FJsonValue>, FDefaultSetAllocator, FCaseSensitiveMetadataStringKeyFuncs> SharedStringValues;
+
+		FString StringValue = InValue->AsString();
+		{
+			UE::TReadScopeLock ReadLock(SharedStringValuesLock);
+			if (const TSharedPtr<FJsonValue>* SharedValue = SharedStringValues.Find(StringValue))
+			{
+				return *SharedValue;
+			}
+		}
+
+		UE::TWriteScopeLock WriteLock(SharedStringValuesLock);
+		return SharedStringValues.FindOrAdd(MoveTemp(StringValue), MoveTemp(InValue));
+	}
 }
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -4008,7 +4111,7 @@ TSharedPtr<const FGameFeaturePluginDetails> UGameFeaturesSubsystem::ParseGameFea
 		UE::Json::FValue::ConstMemberIterator Field = InObject.FindMember(*ExtraKey);
 		if (Field != InObject.MemberEnd())
 		{
-			PluginDetails.AdditionalMetadata.Add(TO_PLUGIN_STRING(ExtraKey), UE::Json::ConvertRapidJsonToSharedJsonValue(Field->value));
+			PluginDetails.AdditionalMetadata.Add(TO_PLUGIN_STRING(ExtraKey), UE::GameFeatures::Private::ShareAdditionalMetadataValue(UE::Json::ConvertRapidJsonToSharedJsonValue(Field->value)));
 		}
 		else if (Settings->bStoreUnsetAdditionalPluginMetadataKeys)
 		{
@@ -4049,7 +4152,7 @@ TSharedPtr<const FGameFeaturePluginDetails> UGameFeaturesSubsystem::ParseGameFea
 			bool bElementActivate = UE::Json::GetBoolField(ElementObject, ActivateField).Get(false);
 
 			FGameFeaturePluginReferenceDetails& RefDetails = PluginDetails.PluginDependencies.Emplace_GetRef();
-			RefDetails.PluginName = TO_PLUGIN_STRING(DependencyName);
+			RefDetails.PluginName = UE::GameFeatures::Private::MakeReferencePluginName(DependencyName);
 			RefDetails.bShouldActivate = bElementActivate;
 		}
 	}
@@ -4128,7 +4231,7 @@ TSharedPtr<const FGameFeaturePluginDetails> UGameFeaturesSubsystem::ParseGameFea
 			ElementObject->TryGetBoolField(ActivateField, bElementActivate);
 
 			FGameFeaturePluginReferenceDetails& RefDetails = PluginDetails.PluginDependencies.Emplace_GetRef();
-			RefDetails.PluginName = TO_PLUGIN_STRING(DependencyName);
+			RefDetails.PluginName = UE::GameFeatures::Private::MakeReferencePluginName(DependencyName);
 			RefDetails.bShouldActivate = bElementActivate;
 		}
 	}
@@ -4138,8 +4241,13 @@ TSharedPtr<const FGameFeaturePluginDetails> UGameFeaturesSubsystem::ParseGameFea
 
 void UGameFeaturesSubsystem::PruneCachedGameFeaturePluginDetails(const FString& PluginURL, const FString& PluginDescriptorFilename) const
 {
+	const FName CacheKey(*PluginDescriptorFilename, FNAME_Find);
+	if (CacheKey.IsNone())
+	{
+		return;
+	}
 	UE::TWriteScopeLock WriteLock(CachedGameFeaturePluginDetailsLock);
-	CachedPluginDetailsByFilename.Remove(PluginDescriptorFilename);
+	CachedPluginDetailsByFilename.Remove(CacheKey);
 }
 
 struct FGameFeaturePluginPredownloadContext : public FGameFeaturePluginPredownloadHandle
@@ -5458,7 +5566,7 @@ bool UGameFeaturesSubsystem::FindOrCreatePluginDependencyStateMachines(const FSt
 		FString DependencyName;
 		for (const FGameFeaturePluginReferenceDetails& PluginDependency : Details->PluginDependencies)
 		{
-			DependencyName = FString(PluginDependency.PluginName);
+			UE::GameFeatures::Private::GetReferencePluginName(PluginDependency, DependencyName);
 			FPluginDependencyDetails DependencyDetails;
 			TValueOrError<FString, FString> DependencyURLInfo = GameSpecificPolicies->ResolvePluginDependency(PluginURL, DependencyName, DependencyDetails);
 			if (DependencyURLInfo.HasError())
@@ -5638,7 +5746,7 @@ bool UGameFeaturesSubsystem::EnumeratePluginDependenciesWithShouldActivate(const
 		{
 			if (PluginDependency.bShouldActivate)
 			{
-				DependencyName = FString(PluginDependency.PluginName);
+				UE::GameFeatures::Private::GetReferencePluginName(PluginDependency, DependencyName);
 				TValueOrError<FString, FString> DependencyURLInfo = GameSpecificPolicies->ResolvePluginDependency(PluginURL, DependencyName);
 				if (DependencyURLInfo.HasError())
 				{

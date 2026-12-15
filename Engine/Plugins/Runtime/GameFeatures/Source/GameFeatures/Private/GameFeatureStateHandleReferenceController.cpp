@@ -224,7 +224,11 @@ static TMap<FString, EGameFeaturePluginState> CollectDependencies(const FString&
 		for (const FGameFeaturePluginReferenceDetails& Dependency : PluginDetails->PluginDependencies)
 		{
 			FString DependsPluginURL;
+#if UE_GAME_FEATURE_PLUGIN_REFERENCE_NAME_IS_FNAME
+			if (GameFeatures.GetPluginURLByPluginName(Dependency.PluginName, DependsPluginURL))
+#else
 			if (GameFeatures.GetPluginURLByName(Dependency.PluginName, DependsPluginURL))
+#endif
 			{
 				if (TSharedPtr<const FGameFeaturePluginDetails> DependsPluginDetails = GameFeatures.GetGameFeaturePluginDetails(DependsPluginURL))
 				{
