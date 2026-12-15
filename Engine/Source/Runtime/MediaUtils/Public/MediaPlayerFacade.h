@@ -20,6 +20,7 @@
 #include "Math/Range.h"
 #include "Math/RangeSet.h"
 #include "Math/Rotator.h"
+#include "MediaErrorInfo.h"
 #include "MediaPlayerOptions.h"
 #include "MediaSampleSink.h"
 #include "MediaSampleSinks.h"
@@ -583,6 +584,23 @@ public:
 	MEDIAUTILS_API bool HasError() const;
 
 	/**
+	 * Get the errors reported for the current media since its open started: why it could not be opened, and errors the
+	 * player reported while connecting or playing. Close and the next open clear them.
+	 *
+	 * @return The errors, oldest first.
+	 * @see HasError, HasOpenFailed
+	 */
+	MEDIAUTILS_API TArray<FMediaErrorInfo> GetErrors() const;
+
+	/**
+	 * Check whether the current open failed, before the player started it or with a MediaOpenFailed. Unlike HasError, this
+	 * does not depend on the player's state, and the failure of an open that a later one replaced does not count.
+	 *
+	 * @see GetErrors, HasError
+	 */
+	MEDIAUTILS_API bool HasOpenFailed() const;
+
+	/**
 	 * Whether the player is currently buffering data.
 	 *
 	 * @return true if buffering, false otherwise.
@@ -1023,6 +1041,7 @@ protected:
 	//~ IMediaEventSink interface
 
 	MEDIAUTILS_API void ReceiveMediaEvent(EMediaEvent Event) override;
+	MEDIAUTILS_API void ReceiveMediaError(const FMediaErrorInfo& InError) override;
 
 private:
 	friend class FMediaPlayerLifecycleManagerDelegateControl;
@@ -1182,8 +1201,12 @@ private:
 	/** Number of audio output channels last passed to the player (-1 = not yet passed). */
 	int32 LastNumberOfAudioOutputChannels = -1;
 
-	/** Media player event queue. */
-	TQueue<EMediaEvent, EQueueMode::Mpsc> QueuedEvents;
+	/** Internal state, defined in the implementation. */
+	struct FInternalState;
+	TPimplPtr<FInternalState> InternalState;
+
+	/** Dequeues the next player event. A MediaOpenFailed received during the current open marks the open failed. */
+	bool DequeuePlayerEvent(EMediaEvent& OutEvent);
 
 	/** Queue to hold events that we could not broadcast yet. */
 	TQueue<EMediaEvent, EQueueMode::Spsc> QueuedEventBroadcasts;

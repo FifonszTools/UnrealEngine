@@ -4,27 +4,36 @@
 #include "MediaPlayer.h"
 #include "MediaAssetsPrivate.h"
 
+#include "AsyncFunctionResult/AsyncFunctionResultVoid.h"
+#include "Containers/Ticker.h"
 #include "Engine/Engine.h"
 #include "IMediaClock.h"
 #include "IMediaControls.h"
+#include "IMediaEventSink.h"
 #include "IMediaModule.h"
 #include "IMediaPlayer.h"
 #include "IMediaPlayerFactory.h"
 #include "IMediaTicker.h"
+#include "IMediaTimeSource.h"
 #include "IMediaTracks.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "LatentActions.h"
+#include "Math/Range.h"
 #include "MediaClockBinding.h"
-#include "MediaPlayerPlaybackInfo.h"
+#include "MediaHelpers.h"
 #include "MediaPlayerFacade.h"
 #include "MediaPlayerOptions.h"
-#include "MediaHelpers.h"
+#include "MediaPlayerPlaybackInfo.h"
 #include "Misc/App.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
 #include "Modules/ModuleManager.h"
 #include "UObject/Package.h"
+#include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
+#include "UObject/WeakObjectPtrTemplates.h"
+
+#include <atomic>
 
 #include "MediaPlaylist.h"
 #include "MediaSource.h"
@@ -46,6 +55,451 @@ FLazyName UMediaPlayer::MediaInfoNameVideoDecoderProvider(TEXT("VideoDecoderProv
 FLazyName UMediaPlayer::MediaInfoNameAudioDecoderProvider(TEXT("AudioDecoderProvider"));
 
 
+namespace UE::MediaAssets::Private
+{
+	/** One line per error, each with the name of the player that reported it. URLs are redacted, as the text can reach the log. */
+	FString FormatErrors(TConstArrayView<FMediaErrorInfo> InErrors)
+	{
+		TArray<FString> Lines;
+		for (const FMediaErrorInfo& Error : InErrors)
+		{
+			const FString Message = MediaUtils::RedactURLSubstrings(Error.Message);
+			Lines.Add(Error.PlayerName.IsNone() ? Message : FString::Printf(TEXT("%s: %s"), *Error.PlayerName.ToString(), *Message));
+		}
+		return FString::Join(Lines, TEXT("\n"));
+	}
+
+	/** Base class for an async call waiting to complete. Completes its result from the core ticker, never from inside a media event. */
+	class FPendingCall
+	{
+	public:
+		/**
+		 * @param InMediaPlayer The player the call was made on.
+		 * @param InResult The result to complete.
+		 * @param InClosedError The error to fail with if the media is closed or replaced before the call completes.
+		 */
+		FPendingCall(UMediaPlayer& InMediaPlayer, UAsyncFunctionResultVoid& InResult, const TCHAR* InClosedError)
+			: ClosedError(InClosedError)
+			, MediaPlayer(&InMediaPlayer)
+			, Result(&InResult)
+		{
+		}
+
+		virtual ~FPendingCall() = default;
+
+		/** Call with each media event the player broadcasts. */
+		virtual void HandleMediaEvent(EMediaEvent InEvent)
+		{
+		}
+
+		/** Call when the player closes its media, which every open does first. */
+		void HandleClose()
+		{
+			FailUnlessFailed(ClosedError);
+		}
+
+		/** Call before the player is asked to seek again. */
+		virtual void HandleSeekRequest(UMediaPlayer& InPlayer)
+		{
+		}
+
+		/** Call once the player accepted a later seek. */
+		virtual void HandleLaterSeek()
+		{
+		}
+
+		/**
+		 * Completes the result once the call has succeeded or failed; called from the core ticker.
+		 *
+		 * @return false once the result is complete.
+		 */
+		bool Tick()
+		{
+			UMediaPlayer* Player = MediaPlayer.Get();
+			FString CurrentError = GetError();
+			if (CurrentError.IsEmpty())
+			{
+				bool bSucceeded = false;
+				if (Player == nullptr)
+				{
+					FailUnlessFailed(TEXT("The media player was destroyed before the call completed."));
+				}
+				else if (Result->IsCanceled())
+				{
+					FailUnlessFailed(TEXT("The call was canceled."));
+				}
+				else
+				{
+					bSucceeded = Update(*Player);
+				}
+
+				CurrentError = GetError();
+				if (CurrentError.IsEmpty() && !bSucceeded)
+				{
+					return true;
+				}
+			}
+
+			if (Player != nullptr)
+			{
+				Player->OnMediaEvent().Remove(MediaEventHandle);
+			}
+			if (CurrentError.IsEmpty())
+			{
+				Result->SetCompleted();
+			}
+			else
+			{
+				Result->SetError(CurrentError);
+			}
+			return false;
+		}
+
+		/** @return true once the call has failed. */
+		bool HasFailed() const
+		{
+			FScopeLock Lock(&ErrorLock);
+			return !Reasons.IsEmpty();
+		}
+
+		/** The binding to the player's OnMediaEvent, removed when the result completes. */
+		FDelegateHandle MediaEventHandle;
+
+	protected:
+		/** @return true once the call has succeeded. Fails the call to stop it. */
+		virtual bool Update(UMediaPlayer& InPlayer) = 0;
+
+		/** Adds the reasons in InReasons, one per line, that the call has not failed with yet. Can be called from a media event on any thread. */
+		void Fail(const FString& InReasons)
+		{
+			TArray<FString> Lines;
+			InReasons.ParseIntoArrayLines(Lines);
+			FScopeLock Lock(&ErrorLock);
+			for (FString& Line : Lines)
+			{
+				Reasons.AddUnique(MoveTemp(Line));
+			}
+		}
+
+		/** Fails the call with InConsequence, such as the media closing, unless it failed already: a consequence of the failure is not one of its reasons. */
+		void FailUnlessFailed(const FString& InConsequence)
+		{
+			FScopeLock Lock(&ErrorLock);
+			if (Reasons.IsEmpty())
+			{
+				Reasons.Add(InConsequence);
+			}
+		}
+
+		/** @return Why the call failed, first reason first, one per line; empty while it has not failed. */
+		FString GetError() const
+		{
+			FScopeLock Lock(&ErrorLock);
+			return FString::Join(Reasons, TEXT("\n"));
+		}
+
+		/** @return The player the call was made on, or null once it is destroyed. */
+		UMediaPlayer* GetMediaPlayer() const
+		{
+			return MediaPlayer.Get();
+		}
+
+		/** The error to fail with if the media is closed or replaced before the call completes. */
+		const TCHAR* ClosedError;
+
+	private:
+		/** The player the call was made on. */
+		TWeakObjectPtr<UMediaPlayer> MediaPlayer;
+
+		/** The result to complete, kept alive until then. */
+		TStrongObjectPtr<UAsyncFunctionResultVoid> Result;
+
+		/** Why the call failed, first reason first; empty while it has not failed. */
+		TArray<FString> Reasons;
+
+		/** Guards Reasons, which media events can add to from any thread. */
+		mutable FCriticalSection ErrorLock;
+	};
+
+	/** A SeekAsync call waiting for the seek to land. */
+	class FPendingSeek : public FPendingCall
+	{
+	public:
+		/** @param InUrl URL of the media open when the seek is issued. The other parameters are as for FPendingCall. */
+		FPendingSeek(UMediaPlayer& InMediaPlayer, UAsyncFunctionResultVoid& InResult, const FString& InUrl)
+			: FPendingCall(InMediaPlayer, InResult, TEXT("The media was closed or replaced before the seek landed."))
+			, Url(InUrl)
+			, NumErrorsBeforeSeek(InMediaPlayer.GetPlayerFacade()->GetErrors().Num())
+		{
+		}
+
+		/** Call once the seek is issued, with the sequence index the facade gives its samples. */
+		void SetSequenceIndex(int32 InSequenceIndex)
+		{
+			SequenceIndex = InSequenceIndex;
+		}
+
+		virtual void HandleSeekRequest(UMediaPlayer& InPlayer) override
+		{
+			// The flush of the later seek hides whether this one landed.
+			if (CheckSampleLanding(InPlayer) == ESampleLanding::Landed)
+			{
+				bLandedBeforeLaterSeek = true;
+			}
+		}
+
+		virtual void HandleLaterSeek() override
+		{
+			// Some players cancel a seek in flight when another is issued, and the later seek may never present a sample that
+			// shows this one was replaced.
+			if (!bLandedBeforeLaterSeek)
+			{
+				FailUnlessFailed(TEXT("A later seek was issued before this one landed."));
+			}
+		}
+
+	protected:
+		virtual bool Update(UMediaPlayer& InPlayer) override
+		{
+			if (bLandedBeforeLaterSeek)
+			{
+				return true;
+			}
+			if (InPlayer.GetUrl() != Url)
+			{
+				FailUnlessFailed(ClosedError);
+				return false;
+			}
+			if (InPlayer.HasError())
+			{
+				const TArray<FMediaErrorInfo> Errors = InPlayer.GetPlayerFacade()->GetErrors();
+				const int32 NumEarlierErrors = FMath::Min(NumErrorsBeforeSeek, Errors.Num());
+				Fail(TEXT("The player stopped with an error before the seek landed."));
+				Fail(FormatErrors(MakeArrayView(Errors).Slice(NumEarlierErrors, Errors.Num() - NumEarlierErrors)));
+				return false;
+			}
+			switch (CheckSampleLanding(InPlayer))
+			{
+			case ESampleLanding::Landed:
+				return true;
+			case ESampleLanding::Superseded:
+				FailUnlessFailed(TEXT("A later seek landed before this one."));
+				return false;
+			default:
+				return false;
+			}
+		}
+
+	private:
+		/** What the samples the facade presented show about the seek. */
+		enum class ESampleLanding : uint8
+		{
+			/** Not yet whether the seek landed. */
+			Pending,
+
+			/** The seek landed. */
+			Landed,
+
+			/** A later seek landed first. */
+			Superseded,
+		};
+
+		/** @return What the samples the facade presented show about the seek. */
+		ESampleLanding CheckSampleLanding(const UMediaPlayer& InPlayer) const
+		{
+			// Each seek gives its samples a new sequence index and empties the processed video range, so a processed
+			// video sample was presented after the seek. Its index is lower when a flush after the seek restarted the
+			// player's numbering, which keeps the sought position.
+			const TSharedRef<FMediaPlayerFacade, ESPMode::ThreadSafe> Facade = InPlayer.GetPlayerFacade();
+			const TRange<FMediaTimeStamp> ProcessedVideo = Facade->GetLastProcessedVideoSampleTimeRange();
+			const FMediaTimeStamp Presented = ProcessedVideo.IsEmpty() ? Facade->GetTimeStamp() : ProcessedVideo.GetLowerBoundValue();
+			if (!Presented.IsValid())
+			{
+				return ESampleLanding::Pending;
+			}
+			if (Presented.GetSequenceIndex() > SequenceIndex)
+			{
+				return ESampleLanding::Superseded;
+			}
+			if (!ProcessedVideo.IsEmpty() || Presented.GetSequenceIndex() == SequenceIndex)
+			{
+				return ESampleLanding::Landed;
+			}
+			// A lower index is a sample from before the seek while the facade still waits for the seek target. A flush
+			// that restarts the numbering also drops the target: with video, the next processed sample then shows the
+			// landing; without video, nothing does.
+			if (Facade->GetSeekTarget().IsValid() || Facade->GetSelectedTrack(EMediaTrackType::Video) != INDEX_NONE)
+			{
+				return ESampleLanding::Pending;
+			}
+			return ESampleLanding::Landed;
+		}
+
+		/** URL of the media open when the seek was issued; another URL means the media was replaced. */
+		FString Url;
+
+		/** Errors reported before the seek; the later ones explain why it failed. */
+		int32 NumErrorsBeforeSeek;
+
+		/** Sequence index of the seek's samples. */
+		int32 SequenceIndex = 0;
+
+		/** Whether the seek landed before a later seek was issued, as the later seek's flush hides the landing. */
+		bool bLandedBeforeLaterSeek = false;
+	};
+
+	/** An OpenSourceAsync or OpenSourceWithOptionsAsync call waiting for the media to open. */
+	class FPendingOpen : public FPendingCall
+	{
+	public:
+		/** @param InUrl URL of the media to open. The other parameters are as for FPendingCall. */
+		FPendingOpen(UMediaPlayer& InMediaPlayer, UAsyncFunctionResultVoid& InResult, const FString& InUrl)
+			: FPendingCall(InMediaPlayer, InResult, TEXT("The media was closed or another was opened before it finished opening."))
+			, Url(InUrl)
+		{
+		}
+
+		virtual void HandleMediaEvent(EMediaEvent InEvent) override
+		{
+			if (InEvent == EMediaEvent::MediaOpened)
+			{
+				bMediaOpenedReceived = true;
+			}
+			else if (InEvent == EMediaEvent::MediaOpenFailed)
+			{
+				// Take the reason now: a playlist may move on to its next item before the next tick. The event can come
+				// on any thread, so the reason is read from the facade.
+				if (const UMediaPlayer* Player = GetMediaPlayer())
+				{
+					const TSharedRef<FMediaPlayerFacade, ESPMode::ThreadSafe> Facade = Player->GetPlayerFacade();
+					if (Facade->HasOpenFailed())
+					{
+						FailWithErrors(*Facade);
+					}
+					else
+					{
+						// A failure queued from an earlier open still clears the media URL, so this open cannot complete.
+						FailUnlessFailed(TEXT("The failure of an earlier open interrupted this one."));
+					}
+				}
+			}
+		}
+
+	protected:
+		virtual bool Update(UMediaPlayer& InPlayer) override
+		{
+			if (InPlayer.GetPlayerFacade()->HasOpenFailed())
+			{
+				FailWithErrors(*InPlayer.GetPlayerFacade());
+				return false;
+			}
+
+			// The URL stays empty while a player lifecycle manager defers the open; closing the media fails the call directly,
+			// and the player may still be in the error state of the previous media.
+			const FString CurrentUrl = InPlayer.GetUrl();
+			if (CurrentUrl.IsEmpty())
+			{
+				return false;
+			}
+			if (InPlayer.HasError())
+			{
+				FailWithErrors(*InPlayer.GetPlayerFacade());
+				return false;
+			}
+			if (CurrentUrl != Url)
+			{
+				FailUnlessFailed(ClosedError);
+				return false;
+			}
+
+			// The player must also be ready: a MediaOpened can still be queued from the media this open replaced. Players
+			// that report readiness only through their state are open once ready on two consecutive ticks, as the facade
+			// ticks in between and would have delivered a MediaOpened they queued.
+			const bool bReadyOnPreviousTick = bReadyOnLastTick;
+			bReadyOnLastTick = InPlayer.IsReady();
+			return bReadyOnLastTick && (bMediaOpenedReceived.load() || bReadyOnPreviousTick);
+		}
+
+	private:
+		/** Fails with a summary, then each error reported for the open. */
+		void FailWithErrors(const FMediaPlayerFacade& InFacade)
+		{
+			const FName PlayerName = InFacade.GetPlayerName();
+			const FString RedactedUrl = MediaUtils::RedactURL(Url);
+			const FString Summary = PlayerName.IsNone() ? FString::Printf(TEXT("Could not open %s."), *RedactedUrl)
+				: FString::Printf(TEXT("%s could not open %s."), *PlayerName.ToString(), *RedactedUrl);
+			// One call, so that the ticker never sees the summary without the reasons.
+			Fail(Summary + TEXT("\n") + FormatErrors(InFacade.GetErrors()));
+		}
+
+		/** URL of the media to open. */
+		FString Url;
+
+		/** Whether the player sent MediaOpened since the call started; set from media events. */
+		std::atomic<bool> bMediaOpenedReceived = false;
+
+		/** Whether the player was ready on the previous Update. */
+		bool bReadyOnLastTick = false;
+	};
+
+	/** Routes the player's media events to InPendingCall for as long as it lives. */
+	FDelegateHandle ListenToMediaEvents(UMediaPlayer& InMediaPlayer, const TSharedRef<FPendingCall>& InPendingCall)
+	{
+		return InMediaPlayer.OnMediaEvent().AddLambda([WeakPendingCall = TWeakPtr<FPendingCall>(InPendingCall)](EMediaEvent Event)
+			{
+				// Once failed, a call stays bound until its next tick, and later events belong to whatever replaced it.
+				const TSharedPtr<FPendingCall> Pinned = WeakPendingCall.Pin();
+				if (Pinned.IsValid() && !Pinned->HasFailed())
+				{
+					Pinned->HandleMediaEvent(Event);
+				}
+			});
+	}
+
+	/** Internal state of UMediaPlayer: the async calls and source errors of the media open now, reset when it is closed or replaced. */
+	struct FMediaPlayerInternalState
+	{
+		/** Ticks InPendingCall until it completes, and fails it if the media is closed first. */
+		void AddPendingCall(const TSharedRef<FPendingCall>& InPendingCall)
+		{
+			PendingCalls.RemoveAll([](const TWeakPtr<FPendingCall>& Pending) { return !Pending.IsValid(); });
+			PendingCalls.Add(InPendingCall);
+			FTSTicker::GetCoreTicker().AddTicker(TEXT("MediaPlayerPendingCall"), 0.0f, [InPendingCall](float)
+				{
+					return InPendingCall->Tick();
+				});
+		}
+
+		/** Calls InFunction with each pending call that is still alive. */
+		template <typename FunctionType>
+		void ForEachPendingCall(FunctionType&& InFunction) const
+		{
+			for (const TWeakPtr<FPendingCall>& Pending : PendingCalls)
+			{
+				if (const TSharedPtr<FPendingCall> PendingCall = Pending.Pin())
+				{
+					InFunction(*PendingCall);
+				}
+			}
+		}
+
+		/** Fails the pending calls and forgets the source errors, as the current media is closed or replaced. */
+		void HandleMediaClosed()
+		{
+			ForEachPendingCall([](FPendingCall& PendingCall) { PendingCall.HandleClose(); });
+			PendingCalls.Reset();
+			SourceErrors.Empty();
+		}
+
+		/** Why the most recent OpenSource rejected its source before the player facade; empty otherwise. */
+		TArray<FMediaErrorInfo> SourceErrors;
+
+	private:
+		/** Async calls still waiting to complete. */
+		TArray<TWeakPtr<FPendingCall>> PendingCalls;
+	};
+}
+
 /* UMediaPlayer structors
  *****************************************************************************/
 
@@ -65,6 +519,7 @@ UMediaPlayer::UMediaPlayer(const FObjectInitializer& ObjectInitializer)
 	, ViewRotation(FRotator::ZeroRotator)
 	, PlayerGuid(IsTemplate() ? FGuid() : FGuid::NewGuid())
 	, PlayOnNext(false)
+	, InternalState(MakePimpl<UE::MediaAssets::Private::FMediaPlayerInternalState>())
 #if WITH_EDITORONLY_DATA
 	, AffectedByPIEHandling(true)
 	, WasPlayingInPIE(false)
@@ -144,6 +599,8 @@ void UMediaPlayer::Close()
 {
 	UE_LOGF(LogMediaAssets, VeryVerbose, "%ls.Close", *GetFName().ToString());
 
+	InternalState->HandleMediaClosed();
+
 	PlayerFacade->Close();
 
 	SetPlaylistInternal(nullptr);
@@ -168,6 +625,7 @@ void UMediaPlayer::CleanUpBeforeDestroy()
 			MediaModule->GetTicker().RemoveTickable(PlayerFacade.ToSharedRef());
 		}
 
+		InternalState->HandleMediaClosed();
 		PlayerFacade->Close();
 	}
 }
@@ -580,6 +1038,14 @@ bool UMediaPlayer::HasError() const
 }
 
 
+TArray<FMediaErrorInfo> UMediaPlayer::GetMediaErrors() const
+{
+	TArray<FMediaErrorInfo> Errors = InternalState->SourceErrors;
+	Errors.Append(PlayerFacade->GetErrors());
+	return Errors;
+}
+
+
 bool UMediaPlayer::IsBuffering() const
 {
 	return PlayerFacade->IsBuffering();
@@ -653,12 +1119,16 @@ bool UMediaPlayer::Next()
 			: Playlist->GetNext(PlaylistIndex);
 
 		const bool bValidSource = (NextSource != nullptr) && NextSource->Validate();
-		if (bValidSource && PlayerFacade->Open(NextSource->GetUrl(), NextSource))
+		if (bValidSource)
 		{
-			return true;
+			// The current media is replaced from here on.
+			InternalState->HandleMediaClosed();
+			if (PlayerFacade->Open(NextSource->GetUrl(), NextSource))
+			{
+				return true;
+			}
 		}
-
-		if (!bValidSource)
+		else
 		{
 			UE_LOGF(LogMediaAssets, Warning, "Skipped invalid playlist entry (Index=%d, Player=%ls)", PlaylistIndex, *GetGuid().ToString());
 		}
@@ -737,14 +1207,27 @@ bool UMediaPlayer::OpenSourceInternal(UMediaSource* MediaSource, const FMediaPla
 	if (MediaSource == nullptr)
 	{
 		UE_LOGF(LogMediaAssets, Warning, "%ls.OpenSource called with null MediaSource", *GetFName().ToString());
+		InternalState->SourceErrors = { FMediaErrorInfo(EMediaErrorCode::InvalidSettings, TEXT("No media source was given.")) };
 		return false;
 	}
 
 	UE_LOGF(LogMediaAssets, Verbose, "Opening media source asset (Source=%ls, SourceClass=%ls, Player=%ls)",
 		*MediaSource->GetFName().ToString(), *MediaSource->GetClass()->GetName(), *GetGuid().ToString());
 
-	if (!MediaSource->Validate())
+	if (TArray<FMediaErrorInfo> ValidationErrors; !MediaSource->ValidateWithErrors(ValidationErrors))
 	{
+		if (ValidationErrors.IsEmpty())
+		{
+			ValidationErrors.Emplace(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("Media source %s is not valid, and gave no reason."), *MediaSource->GetName()));
+		}
+		for (FMediaErrorInfo& Error : ValidationErrors)
+		{
+			if (Error.Url.IsEmpty())
+			{
+				Error.Url = MediaSource->GetUrl();
+			}
+		}
+		InternalState->SourceErrors = MoveTemp(ValidationErrors);
 		UE_LOGF(LogMediaAssets, Error, "Failed to validate media source %ls (%ls)", *MediaSource->GetName(), *MediaUtils::RedactURL(MediaSource->GetUrl()));
 		return false;
 	}
@@ -754,6 +1237,8 @@ bool UMediaPlayer::OpenSourceInternal(UMediaSource* MediaSource, const FMediaPla
 	if (Playlist == nullptr)
 	{
 		UE_LOGF(LogMediaAssets, Error, "Failed to create playlist on opening media source %ls (%ls)", *MediaSource->GetName(), *MediaUtils::RedactURL(MediaSource->GetUrl()));
+		InternalState->SourceErrors.Emplace_GetRef(EMediaErrorCode::Unknown, FString::Printf(TEXT("Could not create a playlist for media source %s."),
+			*MediaSource->GetName())).Url = MediaSource->GetUrl();
 		return false;
 	}
 
@@ -852,9 +1337,14 @@ bool UMediaPlayer::Previous()
 			? Playlist->GetRandom(PlaylistIndex)
 			: Playlist->GetPrevious(PlaylistIndex);
 
-		if ((PrevSource != nullptr) && PrevSource->Validate() && PlayerFacade->Open(PrevSource->GetUrl(), PrevSource))
+		if ((PrevSource != nullptr) && PrevSource->Validate())
 		{
-			return true;
+			// The current media is replaced from here on.
+			InternalState->HandleMediaClosed();
+			if (PlayerFacade->Open(PrevSource->GetUrl(), PrevSource))
+			{
+				return true;
+			}
 		}
 	}
 
@@ -883,7 +1373,90 @@ bool UMediaPlayer::Rewind()
 bool UMediaPlayer::Seek(const FTimespan& Time)
 {
 	UE_LOGF(LogMediaAssets, VeryVerbose, "%ls.Seek %ls", *GetFName().ToString(), *Time.ToString(TEXT("%h:%m:%s.%t")));
-	return PlayerFacade->Seek(Time);
+	using UE::MediaAssets::Private::FPendingCall;
+	InternalState->ForEachPendingCall([this](FPendingCall& PendingCall) { PendingCall.HandleSeekRequest(*this); });
+	if (!PlayerFacade->Seek(Time))
+	{
+		return false;
+	}
+	InternalState->ForEachPendingCall([](FPendingCall& PendingCall) { PendingCall.HandleLaterSeek(); });
+	return true;
+}
+
+UAsyncFunctionResultVoid* UMediaPlayer::SeekAsync(const FTimespan& InTime)
+{
+	using namespace UE::MediaAssets::Private;
+
+	// The native player outlives Close(), so its name does not tell whether media is open.
+	if (GetUrl().IsEmpty())
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Media player %s has no media open."), *GetPathName()));
+		return nullptr;
+	}
+
+	if (!SupportsSeeking())
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("The media open in %s (media player %s) does not support seeking."),
+			*GetPlayerName().ToString(), *GetPathName()));
+		return nullptr;
+	}
+
+	// Only the sequence index on samples shows that a seek landed: some players send SeekCompleted as soon as they accept a seek.
+	const TSharedPtr<IMediaPlayer, ESPMode::ThreadSafe> NativePlayer = PlayerFacade->GetPlayer();
+	if (!NativePlayer.IsValid() || !NativePlayer->GetPlayerFeatureFlag(IMediaPlayer::EFeatureFlag::UsePlaybackTimingV2))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s does not report when a seek lands (media player %s); use Seek instead."),
+			*GetPlayerName().ToString(), *GetPathName()));
+		return nullptr;
+	}
+
+	UAsyncFunctionResultVoid* Result = NewObject<UAsyncFunctionResultVoid>();
+	const TSharedRef<FPendingSeek> PendingSeek = MakeShared<FPendingSeek>(*this, *Result, GetUrl());
+
+	if (!Seek(InTime))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s refused the seek to %s (media player %s)."),
+			*GetPlayerName().ToString(), *InTime.ToString(TEXT("%h:%m:%s.%t")), *GetPathName()));
+		return nullptr;
+	}
+
+	PendingSeek->SetSequenceIndex(PlayerFacade->GetSeekTarget().GetSequenceIndex());
+	InternalState->AddPendingCall(PendingSeek);
+	return Result;
+}
+
+UAsyncFunctionResultVoid* UMediaPlayer::OpenSourceAsync(UMediaSource* InMediaSource)
+{
+	return OpenSourceAsyncInternal(InMediaSource, nullptr);
+}
+
+UAsyncFunctionResultVoid* UMediaPlayer::OpenSourceWithOptionsAsync(UMediaSource* InMediaSource, const FMediaPlayerOptions& InOptions)
+{
+	return OpenSourceAsyncInternal(InMediaSource, &InOptions);
+}
+
+UAsyncFunctionResultVoid* UMediaPlayer::OpenSourceAsyncInternal(UMediaSource* InMediaSource, const FMediaPlayerOptions* InPlayerOptions)
+{
+	using namespace UE::MediaAssets::Private;
+
+	UAsyncFunctionResultVoid* Result = NewObject<UAsyncFunctionResultVoid>();
+	const TSharedRef<FPendingOpen> PendingOpen = MakeShared<FPendingOpen>(*this, *Result, InMediaSource != nullptr ? InMediaSource->GetUrl() : FString());
+
+	// Listen before opening, in case the player reports the outcome before Open returns. The call joins the pending
+	// calls only afterwards, as opening closes the current media and fails those.
+	PendingOpen->MediaEventHandle = ListenToMediaEvents(*this, PendingOpen);
+
+	if (!OpenSourceInternal(InMediaSource, InPlayerOptions))
+	{
+		OnMediaEvent().Remove(PendingOpen->MediaEventHandle);
+		const FString Reasons = FormatErrors(GetMediaErrors());
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Media player %s could not open %s.\n%s"), *GetPathName(),
+			InMediaSource != nullptr ? *InMediaSource->GetPathName() : TEXT("None"), Reasons.IsEmpty() ? TEXT("No reason was given.") : *Reasons));
+		return nullptr;
+	}
+
+	InternalState->AddPendingCall(PendingOpen);
+	return Result;
 }
 
 bool UMediaPlayer::Scrub(const FTimespan& Time)

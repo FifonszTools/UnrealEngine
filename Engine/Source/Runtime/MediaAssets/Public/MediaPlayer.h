@@ -11,6 +11,7 @@
 #include "IMediaControls.h"
 #include "Math/Quat.h"
 #include "Math/Rotator.h"
+#include "Templates/PimplPtr.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/Object.h"
@@ -19,6 +20,7 @@
 #include "Misc/Variant.h"
 #include "Misc/Timecode.h"
 #include "Engine/LatentActionManager.h"
+#include "MediaErrorInfo.h"
 #include "MediaPlayerOptions.h"
 #include "MediaPlayerPlaybackInfo.h"
 #include "IMediaTimeSource.h"
@@ -32,9 +34,15 @@ class IMediaClock;
 class IMediaPlayer;
 class IMediaModule;
 class IMediaMetadataItem;
+class UAsyncFunctionResultVoid;
 class UMediaPlaylist;
 class UMediaSource;
 class UMediaPlayer;
+
+namespace UE::MediaAssets::Private
+{
+	struct FMediaPlayerInternalState;
+}
 
 enum class EMediaEvent;
 
@@ -182,9 +190,15 @@ class UMediaTimeStampInfo
 public:
 	UMediaTimeStampInfo() : Time(FTimespan::Zero()), SequenceIndex(0) {}
 
+	/** Playback time of the sample the player currently presents. */
 	UPROPERTY(BlueprintReadOnly, Category = "Media|Time")
 	FTimespan Time;
 
+	/**
+	 * Seek count in the upper 32 bits and loop count in the lower 32 bits: the value changes when a sample from a new
+	 * seek or a new loop is presented, and can restart from zero when the player is flushed (for example on a track
+	 * change). Zero for players that report their time without sample timestamps.
+	 */
 	UPROPERTY(BlueprintReadOnly, Category = "Media|Time")
 	int64 SequenceIndex;
 };
@@ -482,7 +496,7 @@ public:
 	 * Get the media's current playback timestamp.
 	 *
 	 * @return Playback timestamp.
-	 * @see GetDuration, Seek
+	 * @see GetDuration, Seek, SeekAsync
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlayer")
 	MEDIAASSETS_API UMediaTimeStampInfo* GetTimeStamp() const;
@@ -657,6 +671,16 @@ public:
 	MEDIAASSETS_API bool HasError() const;
 
 	/**
+	 * Get the errors reported for the media opened most recently, from the start of its open until Close or the next
+	 * open: why it could not be opened, and errors the player reported while connecting or playing.
+	 *
+	 * @return The errors, oldest first; empty if there are none.
+	 * @see HasError, OpenSourceAsync
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media|MediaPlayer")
+	MEDIAASSETS_API TArray<FMediaErrorInfo> GetMediaErrors() const;
+
+	/**
 	 * Check whether playback is buffering data.
 	 *
 	 * @return true if looping, false otherwise.
@@ -797,6 +821,18 @@ public:
 	MEDIAASSETS_API bool OpenSource(UMediaSource* MediaSource);
 
 	/**
+	 * Opens the specified media source, like OpenSource, and completes once the media is open.
+	 * Raises a script error with the reason if the open cannot start, for example when no player can play the source.
+	 *
+	 * @param InMediaSource The media source to open.
+	 * @return Completes when the media is open. Fails if the player cannot open the media, with a summary and then each error
+	 *   reported for the open on its own line, or if it is closed or another is opened first. Null when a script error is raised.
+	 * @see OpenSource, GetMediaErrors, SeekAsync
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media|MediaPlayer")
+	MEDIAASSETS_API UAsyncFunctionResultVoid* OpenSourceAsync(UMediaSource* InMediaSource);
+
+	/**
 	 * Open the specified media source with supplied options applied.
 	 *
 	 * A return value of true indicates that the player will attempt to open
@@ -811,6 +847,19 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category="Media|MediaPlayer")
 	MEDIAASSETS_API bool OpenSourceWithOptions(UMediaSource* MediaSource, const FMediaPlayerOptions& Options);
+
+	/**
+	 * Opens the specified media source with options, like OpenSourceWithOptions, and completes once the media is open.
+	 * Raises and fails as OpenSourceAsync does. A start time in InOptions can still be landing on completion: use SeekAsync to
+	 * wait for a position.
+	 *
+	 * @param InMediaSource The media source to open.
+	 * @param InOptions The media player options to apply.
+	 * @return Completes when the media is open. Null when a script error is raised.
+	 * @see OpenSourceAsync, OpenSourceWithOptions
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media|MediaPlayer")
+	MEDIAASSETS_API UAsyncFunctionResultVoid* OpenSourceWithOptionsAsync(UMediaSource* InMediaSource, const FMediaPlayerOptions& InOptions);
 
 	/**
 	 * Open the specified media source with options using a latent action.
@@ -905,10 +954,23 @@ public:
 	 *
 	 * @param Time The playback time to set.
 	 * @return true on success, false otherwise.
-	 * @see GetTime, Rewind
+	 * @see GetTime, Rewind, SeekAsync
 	 */
 	UFUNCTION(BlueprintCallable, Category="Media|MediaPlayer")
 	MEDIAASSETS_API bool Seek(const FTimespan& Time);
+
+	/**
+	 * Seeks to the specified playback time, like Seek, and completes once the player presents a sample from the new position.
+	 * Raises a script error if no media is open, the media does not support seeking, the player refuses the seek, or the player
+	 * does not timestamp its samples per seek (players that report only their own playback time cannot tell when a seek lands).
+	 *
+	 * @param InTime The playback time to set.
+	 * @return Completes when the seek has landed; GetTimeStamp then gives the time of the presented sample. Fails if the media
+	 *   is closed or a later seek supersedes it. Null when a script error is raised.
+	 * @see Seek, GetTimeStamp
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Media|MediaPlayer")
+	MEDIAASSETS_API UAsyncFunctionResultVoid* SeekAsync(const FTimespan& InTime);
 
 	/**
 	 * Seeks to the specified playback time as soon as possible.
@@ -1706,6 +1768,12 @@ private:
 
 	/** Proxy instance for integration with Metasound */
 	FMediaPlayerProxyPtr Proxy;
+
+	/** Internal state, defined in the implementation. */
+	TPimplPtr<UE::MediaAssets::Private::FMediaPlayerInternalState> InternalState;
+
+	/** OpenSourceAsync with optional player options. */
+	UAsyncFunctionResultVoid* OpenSourceAsyncInternal(UMediaSource* InMediaSource, const FMediaPlayerOptions* InPlayerOptions);
 
 #if WITH_EDITORONLY_DATA
 public:

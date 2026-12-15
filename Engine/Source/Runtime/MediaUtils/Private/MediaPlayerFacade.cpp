@@ -19,6 +19,7 @@
 #include "IMediaTracks.h"
 #include "IMediaView.h"
 #include "IMediaTicker.h"
+#include "MediaErrorInfo.h"
 #include "MediaFrameRateMonitor.h"
 #include "MediaPlayerPlaybackInfo.h"
 #include "MediaPlayerOptions.h"
@@ -27,6 +28,7 @@
 #include "Misc/ScopeLock.h"
 #include "Misc/ScopeTryLock.h"
 #include "Modules/ModuleManager.h"
+#include "UObject/Class.h"
 
 #include "MediaClockBinding.h"
 #include "MediaHelpers.h"
@@ -37,6 +39,7 @@
 #include "Async/Async.h"
 
 #include <algorithm>
+#include <atomic>
 
 #define MEDIAPLAYERFACADE_DISABLE_BLOCKING 0
 #define MEDIAPLAYERFACADE_TRACE_SINKOVERFLOWS 0
@@ -120,6 +123,80 @@ static FAutoConsoleVariableRef CVarMediaUtilsBlockOnFetchTimeout(
 	TEXT("Maximum time that TickInput/Fetch will block waiting for samples (in seconds).\n")
 );
 
+FName GetRequestedPlayerName(FName InDesiredPlayerName, const IMediaOptions* InOptions)
+{
+	if (InDesiredPlayerName != NAME_None)
+	{
+		return InDesiredPlayerName;
+	}
+	return InOptions != nullptr ? InOptions->GetDesiredPlayerName() : NAME_None;
+}
+
+FString JoinPlayerNames(const TArray<IMediaPlayerFactory*>& InPlayerFactories)
+{
+	TArray<FString> Names;
+	for (const IMediaPlayerFactory* Factory : InPlayerFactories)
+	{
+		Names.Add(Factory->GetPlayerName().ToString());
+	}
+	return FString::Join(Names, TEXT(", "));
+}
+
+/** Adds what InFactory reports about why it cannot play InUrl to OutErrors, if it cannot. */
+void AddFactoryErrors(const IMediaPlayerFactory& InFactory, const FString& InUrl, const IMediaOptions* InOptions, TArray<FMediaErrorInfo>& OutErrors)
+{
+	TArray<FText> FactoryErrors;
+	if (InFactory.CanPlayUrl(InUrl, InOptions, nullptr, &FactoryErrors))
+	{
+		return;
+	}
+	if (FactoryErrors.IsEmpty())
+	{
+		FactoryErrors.Add(FText::FromString(TEXT("The player cannot play this URL.")));
+	}
+	for (const FText& FactoryError : FactoryErrors)
+	{
+		FMediaErrorInfo& Error = OutErrors.Emplace_GetRef(EMediaErrorCode::UnsupportedMedia, FactoryError.ToString());
+		Error.PlayerName = InFactory.GetPlayerName();
+	}
+}
+
+/** Why no player factory was found for a URL; follows the choices of FMediaPlayerFacade::GetPlayerFactoryForUrl. */
+TArray<FMediaErrorInfo> DescribeMissingPlayerFactory(IMediaModule* InMediaModule, FName InPlayerName, const FString& InUrl, const IMediaOptions* InOptions)
+{
+	if (InMediaModule == nullptr)
+	{
+		return { FMediaErrorInfo(EMediaErrorCode::NoPlayer, TEXT("The Media module is not loaded.")) };
+	}
+	const TArray<IMediaPlayerFactory*>& PlayerFactories = InMediaModule->GetPlayerFactories();
+	if (PlayerFactories.IsEmpty())
+	{
+		return { FMediaErrorInfo(EMediaErrorCode::NoPlayer, TEXT("No media player plugin is enabled in this project.")) };
+	}
+	if (InPlayerName != NAME_None)
+	{
+		return { FMediaErrorInfo(EMediaErrorCode::NoPlayer, FString::Printf(TEXT("There is no media player named %s (enabled players: %s)."),
+			*InPlayerName.ToString(), *JoinPlayerNames(PlayerFactories))) };
+	}
+
+	TArray<FMediaErrorInfo> Errors = { FMediaErrorInfo(EMediaErrorCode::NoPlayer, FString::Printf(TEXT("None of the enabled media players (%s) can play this media."),
+		*JoinPlayerNames(PlayerFactories))) };
+
+	// The players that take the URL's scheme give the most useful reasons, e.g. a runtime library that is not loaded.
+	FString Scheme;
+	if (InUrl.Split(TEXT("://"), &Scheme, nullptr))
+	{
+		for (const IMediaPlayerFactory* Factory : PlayerFactories)
+		{
+			if (Factory->GetSupportedUriSchemes().Contains(Scheme))
+			{
+				AddFactoryErrors(*Factory, InUrl, InOptions, Errors);
+			}
+		}
+	}
+	return Errors;
+}
+
 }
 
 /* Local helpers
@@ -187,6 +264,126 @@ static bool IsDurationValidAndFinite(FTimespan Duration)
 /* FMediaPlayerFacade structors
 *****************************************************************************/
 
+/** Internal state of FMediaPlayerFacade: the player events, errors and outcome of the open in progress or done most recently. */
+struct FMediaPlayerFacade::FInternalState
+{
+	/** A player event, and the open during which it was received. */
+	struct FQueuedEvent
+	{
+		/** The player event. */
+		EMediaEvent Event;
+
+		/** OpenGeneration when the event was received. */
+		uint32 OpenGeneration;
+	};
+
+	/** Player events not yet dispatched, from any thread, oldest first. */
+	TQueue<FQueuedEvent, EQueueMode::Mpsc> Events;
+
+	/** Counts the opens and closes, so that the failure of an earlier open still queued does not count as the current one's. */
+	std::atomic<uint32> OpenGeneration = 0;
+
+	/** Errors reported for the current media since its open started, oldest first. */
+	TArray<FMediaErrorInfo> Errors;
+
+	/** Whether the current open failed. */
+	bool bOpenFailed = false;
+
+	/** Player of the current open, given to the errors that name none. */
+	FName PlayerName;
+
+	/** URL of the current open, given to the errors that name none. */
+	FString Url;
+
+	/** Guards Errors, bOpenFailed, PlayerName and Url. */
+	mutable FCriticalSection ErrorLock;
+
+	/** Forgets the errors of the current open; a failure of an earlier open still queued no longer counts. */
+	void Reset()
+	{
+		FScopeLock Lock(&ErrorLock);
+		Errors.Empty();
+		bOpenFailed = false;
+		PlayerName = NAME_None;
+		Url.Empty();
+		++OpenGeneration;
+	}
+
+	/** Sets the player and URL given to the errors that name none. */
+	void SetMedia(FName InPlayerName, const FString& InUrl)
+	{
+		FScopeLock Lock(&ErrorLock);
+		PlayerName = InPlayerName;
+		Url = InUrl;
+	}
+
+	/** Adds InError, with the current player and URL where it names none, unless the same error was reported already. */
+	void AddError(const FMediaErrorInfo& InError)
+	{
+		FScopeLock Lock(&ErrorLock);
+		AddErrorLocked(InError);
+	}
+
+	/** Marks the current open failed with InErrors, or with InFallback if no error was reported for it. */
+	void Fail(TConstArrayView<FMediaErrorInfo> InErrors, const FMediaErrorInfo& InFallback)
+	{
+		FScopeLock Lock(&ErrorLock);
+		FailLocked(InErrors, InFallback);
+	}
+
+	/** Fail with ErrorLock held. */
+	void FailLocked(TConstArrayView<FMediaErrorInfo> InErrors, const FMediaErrorInfo& InFallback)
+	{
+		bOpenFailed = true;
+		for (const FMediaErrorInfo& Error : InErrors)
+		{
+			AddErrorLocked(Error);
+		}
+		if (Errors.IsEmpty())
+		{
+			AddErrorLocked(InFallback);
+		}
+	}
+
+	/** @return Whether the current open failed. */
+	bool HasFailed() const
+	{
+		FScopeLock Lock(&ErrorLock);
+		return bOpenFailed;
+	}
+
+	/** @return The errors reported for the current media since its open started, oldest first. */
+	TArray<FMediaErrorInfo> GetErrors() const
+	{
+		FScopeLock Lock(&ErrorLock);
+		return Errors;
+	}
+
+private:
+	/** AddError with ErrorLock held. */
+	void AddErrorLocked(FMediaErrorInfo InError)
+	{
+		if (InError.PlayerName.IsNone())
+		{
+			InError.PlayerName = PlayerName;
+		}
+		if (InError.Url.IsEmpty())
+		{
+			InError.Url = Url;
+		}
+		const bool bIsKnown = Errors.ContainsByPredicate([&InError](const FMediaErrorInfo& Known)
+			{
+				return Known.Code == InError.Code && Known.PlayerName == InError.PlayerName && Known.Message == InError.Message
+					&& Known.Url == InError.Url;
+			});
+		if (!bIsKnown)
+		{
+			Errors.Add(MoveTemp(InError));
+		}
+	}
+};
+
+
 FMediaPlayerFacade::FMediaPlayerFacade(TWeakObjectPtr<UMediaPlayer> InMediaPlayer)
 	: TimeDelay(FTimespan::Zero())
 	, BlockOnRange(this)
@@ -196,6 +393,7 @@ FMediaPlayerFacade::FMediaPlayerFacade(TWeakObjectPtr<UMediaPlayer> InMediaPlaye
 	, bHaveActiveAudio(false)
 	, VideoSampleAvailability(-1)
 	, AudioSampleAvailability(-1)
+	, InternalState(MakePimpl<FInternalState>())
 	, VideoFrameRateMonitor(MakePimpl<FMediaFrameRateMonitor>())
 	, bAreEventsSafeForAnyThread(false)
 	, MediaPlayer(InMediaPlayer)
@@ -359,6 +557,7 @@ void FMediaPlayerFacade::Close()
 
 	if (CurrentUrl.IsEmpty())
 	{
+		InternalState->Reset();
 		return;
 	}
 
@@ -371,6 +570,9 @@ void FMediaPlayerFacade::Close()
 		}
 		NotifyLifetimeManagerDelegate_PlayerClosed();
 	}
+
+	// After the player has closed: events and errors it sends while closing belong to the media being closed.
+	InternalState->Reset();
 
 	Flush();
 	ReInit();
@@ -862,6 +1064,18 @@ bool FMediaPlayerFacade::HasError() const
 }
 
 
+bool FMediaPlayerFacade::HasOpenFailed() const
+{
+	return InternalState->HasFailed();
+}
+
+
+TArray<FMediaErrorInfo> FMediaPlayerFacade::GetErrors() const
+{
+	return InternalState->GetErrors();
+}
+
+
 bool FMediaPlayerFacade::IsBuffering() const
 {
 	TSharedPtr<IMediaPlayer, ESPMode::ThreadSafe> CurrentPlayer(Player);
@@ -1020,7 +1234,7 @@ private:
 class FMediaPlayerLifecycleManagerDelegateControl : public IMediaPlayerLifecycleManagerDelegate::IControl, public TSharedFromThis<FMediaPlayerLifecycleManagerDelegateControl, ESPMode::ThreadSafe>
 {
 public:
-	FMediaPlayerLifecycleManagerDelegateControl(TWeakPtr<FMediaPlayerFacade, ESPMode::ThreadSafe> InFacade) : Facade(InFacade), InstanceID(~0), SubmittedRequest(false) {}
+	FMediaPlayerLifecycleManagerDelegateControl(TWeakPtr<FMediaPlayerFacade, ESPMode::ThreadSafe> InFacade, uint32 InOpenGeneration) : Facade(InFacade), InstanceID(~0), OpenGeneration(InOpenGeneration), SubmittedRequest(false) {}
 
 	virtual ~FMediaPlayerLifecycleManagerDelegateControl()
 	{
@@ -1028,7 +1242,8 @@ public:
 		{
 			if (TSharedPtr<FMediaPlayerFacade, ESPMode::ThreadSafe> PinnedFacade = Facade.Pin())
 			{
-				PinnedFacade->ReceiveMediaEvent(EMediaEvent::MediaOpenFailed);
+				// The delegate may release the control after a later open started: the failure is not the later open's.
+				PinnedFacade->InternalState->Events.Enqueue({ EMediaEvent::MediaOpenFailed, OpenGeneration });
 			}
 		}
 	}
@@ -1037,6 +1252,20 @@ public:
 	{
 		if (TSharedPtr<FMediaPlayerFacade, ESPMode::ThreadSafe> PinnedFacade = Facade.Pin())
 		{
+			// The media was closed or another open started while the delegate held this one: opening it would replace the
+			// newer media. The delegate is told the open failed, so that it frees what it reserved for it.
+			if (OpenGeneration != PinnedFacade->InternalState->OpenGeneration.load())
+			{
+				UE_LOGF(LogMediaUtils, Log, "Player open dropped (Reason=Superseded, Instance=%llu, Player=%ls)",
+					(unsigned long long)InstanceID, *PinnedFacade->PlayerGuid.ToString());
+				SubmittedRequest = true;
+				if (IMediaPlayerLifecycleManagerDelegate* Delegate = PinnedFacade->MediaModule->GetPlayerLifecycleManagerDelegate())
+				{
+					Delegate->OnMediaPlayerCreateFailed(AsShared());
+				}
+				return true;
+			}
+
 			const FMediaPlayerLifecycleManagerDelegateOpenRequest* OR = static_cast<const FMediaPlayerLifecycleManagerDelegateOpenRequest*>(OpenRequest.Get());
 			if (PinnedFacade->ContinueOpen(AsShared(), OR->GetUrl(), OR->GetOptions(), OR->GetPlayerOptions(), OR->GetPlayerFactory(), OR->GetReusedPlayer(), OR->WillCreateNewPlayer(), InstanceID))
 			{
@@ -1072,6 +1301,10 @@ public:
 private:
 	TWeakPtr<FMediaPlayerFacade, ESPMode::ThreadSafe> Facade;
 	uint64 InstanceID;
+
+	/** The facade's open generation when this open started, given to the failure the delegate causes. */
+	uint32 OpenGeneration;
+
 	bool SubmittedRequest;
 };
 
@@ -1083,7 +1316,7 @@ bool FMediaPlayerFacade::NotifyLifetimeManagerDelegate_PlayerOpen(IMediaPlayerLi
 
 	if (IMediaPlayerLifecycleManagerDelegate* Delegate = MediaModule->GetPlayerLifecycleManagerDelegate())
 	{
-		NewLifecycleManagerDelegateControl = MakeShared<FMediaPlayerLifecycleManagerDelegateControl, ESPMode::ThreadSafe>(AsShared());
+		NewLifecycleManagerDelegateControl = MakeShared<FMediaPlayerLifecycleManagerDelegateControl, ESPMode::ThreadSafe>(AsShared(), InternalState->OpenGeneration.load());
 		if (NewLifecycleManagerDelegateControl.IsValid())
 		{
 			// Set instance ID we will use for a new player if we get the go-ahead to create it (old ID if player is about to be reused)
@@ -1225,13 +1458,18 @@ bool FMediaPlayerFacade::Open(const FString& Url, const IMediaOptions* Options, 
 
 	if (IsRunningDedicatedServer())
 	{
+		InternalState->Reset();
+		InternalState->SetMedia(NAME_None, Url);
+		InternalState->Fail({}, FMediaErrorInfo(EMediaErrorCode::NoPlayer, TEXT("Media playback is not available on a dedicated server.")));
 		return false;
 	}
 
 	Close();
+	InternalState->SetMedia(NAME_None, Url);
 
 	if (Url.IsEmpty())
 	{
+		InternalState->Fail({}, FMediaErrorInfo(EMediaErrorCode::InvalidSettings, TEXT("The media URL is empty.")));
 		return false;
 	}
 
@@ -1241,6 +1479,8 @@ bool FMediaPlayerFacade::Open(const FString& Url, const IMediaOptions* Options, 
 	IMediaPlayerFactory* PlayerFactory = GetPlayerFactoryForUrl(Url, Options);
 	if (PlayerFactory == nullptr)
 	{
+		InternalState->Fail(UE::MediaUtils::Private::DescribeMissingPlayerFactory(MediaModule, UE::MediaUtils::Private::GetRequestedPlayerName(DesiredPlayerName, Options), Url, Options),
+			FMediaErrorInfo(EMediaErrorCode::NoPlayer, TEXT("No media player can play this URL.")));
 		return false;
 	}
 
@@ -1333,6 +1573,9 @@ bool FMediaPlayerFacade::ContinueOpen(IMediaPlayerLifecycleManagerDelegate::ICon
 	{
 		UE_LOGF(LogMediaUtils, Warning, "Player open rejected (Reason=CreateFailed, Factory=%ls, Instance=%llu, Player=%ls)",
 			PlayerFactory ? *PlayerFactory->GetPlayerName().ToString() : TEXT("None"), (unsigned long long)NewPlayerInstanceID, *PlayerGuid.ToString());
+		FMediaErrorInfo CreateError(EMediaErrorCode::NoPlayer, TEXT("The player could not be created."));
+		CreateError.PlayerName = PlayerFactory ? PlayerFactory->GetPlayerName() : NAME_None;
+		InternalState->Fail(MakeArrayView(&CreateError, 1), CreateError);
 		NotifyLifetimeManagerDelegate_PlayerCreateFailed();
 		// Make sure we don't get called from the "tickable" thread anymore - no need as we have no player
 		MediaModule->GetTicker().RemoveTickable(AsShared());
@@ -1354,6 +1597,7 @@ bool FMediaPlayerFacade::ContinueOpen(IMediaPlayerLifecycleManagerDelegate::ICon
 	}
 
 	CurrentUrl = Url;
+	InternalState->SetMedia(PlayerFactory ? PlayerFactory->GetPlayerName() : NAME_None, Url);
 
 	if (PlayerOptions)
 	{
@@ -1365,6 +1609,13 @@ bool FMediaPlayerFacade::ContinueOpen(IMediaPlayerLifecycleManagerDelegate::ICon
 	{
 		UE_LOGF(LogMediaUtils, Warning, "Player open rejected (Reason=PlayerOpenFailed, Factory=%ls, Instance=%llu, Player=%ls)",
 			PlayerFactory ? *PlayerFactory->GetPlayerName().ToString() : TEXT("None"), (unsigned long long)NewPlayerInstanceID, *PlayerGuid.ToString());
+		// Errors the player reported while opening come first.
+		TArray<FMediaErrorInfo> FactoryErrors;
+		if (PlayerFactory)
+		{
+			UE::MediaUtils::Private::AddFactoryErrors(*PlayerFactory, Url, Options, FactoryErrors);
+		}
+		InternalState->Fail(FactoryErrors, FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The player could not open the media and gave no reason.")));
 		NotifyLifetimeManagerDelegate_PlayerCreateFailed();
 		CurrentUrl.Empty();
 		ActivePlayerOptions.Reset();
@@ -2134,20 +2385,7 @@ bool FMediaPlayerFacade::GetAudioTrackFormat(int32 TrackIndex, int32 FormatIndex
 
 IMediaPlayerFactory* FMediaPlayerFacade::GetPlayerFactoryForUrl(const FString& Url, const IMediaOptions* Options) const
 {
-	FName PlayerName;
-
-	if (DesiredPlayerName != NAME_None)
-	{
-		PlayerName = DesiredPlayerName;
-	}
-	else if (Options != nullptr)
-	{
-		PlayerName = Options->GetDesiredPlayerName();
-	}
-	else
-	{
-		PlayerName = NAME_None;
-	}
+	const FName PlayerName = UE::MediaUtils::Private::GetRequestedPlayerName(DesiredPlayerName, Options);
 
 	if (MediaModule == nullptr)
 	{
@@ -2547,7 +2785,7 @@ void FMediaPlayerFacade::TickInput(FTimespan DeltaTime, FTimespan Timecode)
 					MediaEvent.Broadcast(Event);
 				}
 			}
-			while(QueuedEvents.Dequeue(Event))
+			while(DequeuePlayerEvent(Event))
 			{
 				ProcessEvent(Event, bIsBroadcastAllowed);
 			}
@@ -2607,7 +2845,7 @@ void FMediaPlayerFacade::TickInput(FTimespan DeltaTime, FTimespan Timecode)
 
 				// Process deferred events & check for events that break the block
 				bool bEventCancelsBlock = false;
-				while(QueuedEvents.Dequeue(Event))
+				while(DequeuePlayerEvent(Event))
 				{
 					if (Event == EMediaEvent::MediaClosed || Event == EMediaEvent::MediaOpenFailed)
 					{
@@ -2695,7 +2933,7 @@ void FMediaPlayerFacade::TickFetch(FTimespan DeltaTime, FTimespan Timecode)
 		}
 
 		// process deferred events
-		while(QueuedEvents.Dequeue(Event))
+		while(DequeuePlayerEvent(Event))
 		{
 			ProcessEvent(Event, bIsBroadcastAllowed);
 		}
@@ -2714,7 +2952,7 @@ void FMediaPlayerFacade::TickFetch(FTimespan DeltaTime, FTimespan Timecode)
 		{
 			// process deferred events
 			EMediaEvent Event;
-			while(QueuedEvents.Dequeue(Event))
+			while(DequeuePlayerEvent(Event))
 			{
 				ProcessEvent(Event, true);
 			}
@@ -4116,8 +4354,41 @@ void FMediaPlayerFacade::ReceiveMediaEvent(EMediaEvent Event)
 	else
 	{
 		UE_LOGF(LogMediaUtils, VeryVerbose, "PlayerFacade: Received media event %ls", *MediaUtils::EventToString(Event));
-		QueuedEvents.Enqueue(Event);
+		InternalState->Events.Enqueue({ Event, InternalState->OpenGeneration.load() });
 	}
+}
+
+
+void FMediaPlayerFacade::ReceiveMediaError(const FMediaErrorInfo& InError)
+{
+	UE_LOGF(LogMediaUtils, Verbose, "Media error reported (Code=%ls, Message='%ls', Player=%ls)",
+		*StaticEnum<EMediaErrorCode>()->GetNameStringByValue(static_cast<int64>(InError.Code)), *MediaUtils::RedactURLSubstrings(InError.Message),
+		*PlayerGuid.ToString());
+	InternalState->AddError(InError);
+}
+
+
+bool FMediaPlayerFacade::DequeuePlayerEvent(EMediaEvent& OutEvent)
+{
+	FInternalState::FQueuedEvent QueuedEvent;
+	if (!InternalState->Events.Dequeue(QueuedEvent))
+	{
+		return false;
+	}
+	OutEvent = QueuedEvent.Event;
+
+	if (OutEvent == EMediaEvent::MediaOpenFailed)
+	{
+		FScopeLock Lock(&InternalState->ErrorLock);
+		if (QueuedEvent.OpenGeneration == InternalState->OpenGeneration.load())
+		{
+			// The URL is set only once the open is not deferred any more.
+			InternalState->FailLocked({}, CurrentUrl.IsEmpty()
+				? FMediaErrorInfo(EMediaErrorCode::OpenDenied, TEXT("The media player lifecycle manager did not let the open start."))
+				: FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The player could not open the media and gave no reason.")));
+		}
+	}
+	return true;
 }
 
 void FMediaPlayerFacade::ReInit()

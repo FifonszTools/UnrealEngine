@@ -3,6 +3,8 @@
 
 #pragma once
 
+struct FMediaErrorInfo;
+
 
 /**
  * Enumerates media player related events.
@@ -82,6 +84,17 @@ public:
 	 * @note Implementors must be thread-safe as this method may be called from arbitrary worker threads.
 	 */
 	virtual void ReceiveMediaEvent(EMediaEvent Event) = 0;
+
+	/**
+	 * Receive an error the player ran into, for example why it cannot open the media. Players send it before the
+	 * MediaOpenFailed event or the error state it explains. The player name and URL are filled in by the receiver.
+	 *
+	 * @param InError The error to receive.
+	 * @note Implementors must be thread-safe as this method may be called from arbitrary worker threads.
+	 */
+	virtual void ReceiveMediaError(const FMediaErrorInfo& InError)
+	{
+	}
 
 public:
 
