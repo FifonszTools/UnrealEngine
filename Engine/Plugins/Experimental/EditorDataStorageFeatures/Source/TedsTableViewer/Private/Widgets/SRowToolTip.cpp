@@ -54,7 +54,34 @@ namespace UE::Editor::DataStorage
 			return true;
 		}
 
-		return !DataStorage->IsRowAvailable(DataStorageUi->FindPurpose(RowToolTipPurposeID));
+		const RowHandle PurposeRow = DataStorageUi->FindPurpose(RowToolTipPurposeID);
+		if (!DataStorage->IsRowAvailable(PurposeRow))
+		{
+			return true;
+		}
+
+		// Slate skips an empty tooltip before OnOpening, so a row no factory matches shows none. The factories match the columns
+		// of the row, so the result holds until they change
+		uint32 ColumnsHash = 0;
+		DataStorage->ListColumns(DataRowHandle, [&ColumnsHash](const UScriptStruct& ColumnType)
+		{
+			ColumnsHash ^= ::GetTypeHash(&ColumnType);
+		});
+		if (!bHasMatchingWidget.IsSet() || MatchedColumnsHash != ColumnsHash)
+		{
+			MatchedColumnsHash = ColumnsHash;
+			static const FMetaData EmptyToolTipMetaData;
+			bool bMatches = false;
+			DataStorageUi->CreateWidgetConstructors(PurposeRow, IUiProvider::EMatchApproach::LongestMatch, DataRowHandle,
+				FGenericMetaDataView(EmptyToolTipMetaData),
+				[&bMatches](IUiProvider::FWidgetConstructorPtr, TConstArrayView<TWeakObjectPtr<const UScriptStruct>>)
+				{
+					bMatches = true;
+					return false;
+				});
+			bHasMatchingWidget = bMatches;
+		}
+		return !*bHasMatchingWidget;
 	}
 
 	void SRowToolTip::OnOpening()

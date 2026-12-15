@@ -6,6 +6,7 @@
 #include "DataStorage/Handles.h"
 #include "Elements/Interfaces/TypedElementDataStorageFactory.h"
 #include "Elements/Interfaces/TypedElementDataStorageUiInterface.h"
+#include "Misc/Optional.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "Widgets/SToolTip.h"
@@ -84,6 +85,10 @@ namespace UE::Editor::DataStorage
 
 		/** UI rows allocated in the widget table during BuildContent; released when the tooltip closes, before the next build, and on dtor. */
 		TArray<RowHandle> CreatedWidgetRows;
+
+		/** Whether a tooltip factory matches the data row, as IsEmpty last found for the columns of MatchedColumnsHash. */
+		mutable TOptional<bool> bHasMatchingWidget;
+		mutable uint32 MatchedColumnsHash = 0;
 	};
 } // namespace UE::Editor::DataStorage
 
