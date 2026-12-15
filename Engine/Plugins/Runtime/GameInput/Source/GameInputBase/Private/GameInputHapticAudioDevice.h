@@ -157,6 +157,7 @@ private:
 
 	int32                       NumChannels   = 2;
 	uint32                      SampleRate    = 48000;
+	uint32                      DeviceSampleRate = 0;
 	uint32                      BlockAlign    = sizeof(float) * 2;
 	// Written on the audio thread, read on the audio render thread.
 	std::atomic<float>          OutputGain    { 1.f };

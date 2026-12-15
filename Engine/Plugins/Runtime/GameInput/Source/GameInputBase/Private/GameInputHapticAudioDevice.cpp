@@ -165,8 +165,8 @@ bool FGameInputHapticAudioDevice::Initialize(const FString& AudioEndpointId, TAr
 	bIsSetup.store(true, std::memory_order_release);
 
 	UE_LOGF(LogGameInput, Log,
-		"FGameInputHapticAudioDevice: Initialized (endpoint='%ls', locations=%d, channels=%d, rate=%u)",
-		*AudioEndpointId, HapticLocations.Num(), NumChannels, SampleRate);
+		"FGameInputHapticAudioDevice: Initialized (endpoint='%ls', locations=%d, channels=%d, rate=%u, device rate=%u)",
+		*AudioEndpointId, HapticLocations.Num(), NumChannels, SampleRate, DeviceSampleRate);
 
 	return true;
 }
@@ -226,9 +226,9 @@ bool FGameInputHapticAudioDevice::InitializeInternal()
 		ChannelMask = SPEAKER_FRONT_LEFT;
 	}
 
-	// Pull the device's sample rate from GetMixFormat so the endpoint does not have
-	// to resample from an arbitrary rate. AUTOCONVERTPCM below still handles any
-	// mismatch, but matching the device rate avoids extra conversion latency.
+	// The device rate is only logged. The client stream is declared at the rate the mixer renders the endpoint submix
+	// at (FGameInputHapticEndpoint::GetSampleRate), and AUTOCONVERTPCM makes WASAPI resample it to the device rate.
+	// Declaring the device rate instead plays the mixer's samples at the wrong speed when the two differ.
 	WAVEFORMATEX* DeviceMixFormat = nullptr;
 	hr = AudioClient->GetMixFormat(&DeviceMixFormat);
 	if (FAILED(hr) || !DeviceMixFormat)
@@ -236,7 +236,7 @@ bool FGameInputHapticAudioDevice::InitializeInternal()
 		UE_LOGF(LogGameInput, Warning, "FGameInputHapticAudioDevice: GetMixFormat failed (hr=0x%X)", hr);
 		return false;
 	}
-	const uint32 DeviceSampleRate = DeviceMixFormat->nSamplesPerSec;
+	DeviceSampleRate = DeviceMixFormat->nSamplesPerSec;
 	::CoTaskMemFree(DeviceMixFormat);
 
 	// Allocate MixFormat through CoTaskMemAlloc so ShutdownInternal's CoTaskMemFree
@@ -251,7 +251,7 @@ bool FGameInputHapticAudioDevice::InitializeInternal()
 
 	Wfx->Format.wFormatTag          = WAVE_FORMAT_EXTENSIBLE;
 	Wfx->Format.nChannels           = ActiveChannels;
-	Wfx->Format.nSamplesPerSec      = DeviceSampleRate;
+	Wfx->Format.nSamplesPerSec      = UE::GameInput::EHapticAudioDefaults::HapticSampleRate;
 	Wfx->Format.wBitsPerSample      = 32;
 	Wfx->Format.nBlockAlign         = (WORD)(ActiveChannels * (Wfx->Format.wBitsPerSample / 8));
 	Wfx->Format.nAvgBytesPerSec     = Wfx->Format.nSamplesPerSec * Wfx->Format.nBlockAlign;
@@ -265,7 +265,8 @@ bool FGameInputHapticAudioDevice::InitializeInternal()
 	const DWORD Flags =
 		AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
 		AUDCLNT_STREAMFLAGS_NOPERSIST |
-		AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
+		AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+		AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 
 	hr = AudioClient->Initialize(AUDCLNT_SHAREMODE_SHARED, Flags, 0, 0, MixFormat, nullptr);
 	if (FAILED(hr))
