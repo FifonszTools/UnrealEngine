@@ -11,6 +11,7 @@
 #include "RenderUtils.h"
 #include "Async/InheritedContext.h"
 #include "Async/Mutex.h"
+#include "HAL/PlatformProcess.h"
 #include "Misc/GeneratedTypeName.h"
 #include "Misc/SourceLocation.h"
 
@@ -594,6 +595,33 @@ public:
 		}
 	}
 
+	/** Clears every bit that is not set in Keep, keeping the summary and count exact. Not allowed during parallel marking. */
+	template <typename KeepAllocatorType>
+	void ClearBitsNotIn(const TChunkBitMask<KeepAllocatorType>& Keep)
+	{
+		CheckNotParallelMarking();
+		if (IsEmpty())
+		{
+			return;
+		}
+		// The iterator loads a whole summary word before visiting its bits, so clearing the visited bit is safe.
+		for (typename TChunkBitMask<AllocatorType>::FSetBitIterator SummaryIt(ChunkSummary); SummaryIt; ++SummaryIt)
+		{
+			const int32 ChunkIndex = SummaryIt.GetIndex();
+			uint64& DestWord = Bits.Words[ChunkIndex];
+			const uint64 RemovedBits = DestWord & ~Keep.GetChunkWord(ChunkIndex);
+			if (RemovedBits != 0ULL)
+			{
+				DestWord &= ~RemovedBits;
+				Count -= (int32)FPlatformMath::CountBits64(RemovedBits);
+				if (DestWord == 0ULL)
+				{
+					ChunkSummary.ClearBit(ChunkIndex);
+				}
+			}
+		}
+	}
+
 	/**
 	 * Switches to bits-only marking so per-chunk-exclusive parallel workers can SetBit concurrently.
 	 * Every read that depends on the summary or count (IsEmpty, GetCount, GetChunkSummary, iteration) is invalid until EndParallelMarking runs.
@@ -863,6 +891,152 @@ public:
 		AllocatedChunkInfo[ChunkIndex] = FAllocateChunkInfo{};
 	}
 
+	/** Deferred mode: reserves a pending id. The committed state (AllocatedIdMask, AllocatedChunkMask, NumAllocatedIds) changes only in CommitDeferred. */
+	int32 Reserve(int32 TypeId, FChunkBitMask& Pending, FChunkBitMask& PendingChunks)
+	{
+		check(!bShouldConsolidate);
+
+		TypeAllocators.PadToNum(TypeId + 1, FTypeAllocator{});
+		FTypeAllocator& TypeAlloc = TypeAllocators[TypeId];
+
+		for (FTypeAllocator::FChunkInfo& ChunkInfo : TypeAlloc.ChunkInfos)
+		{
+			const int32 ChunkIndex = int32(ChunkInfo.Index);
+			const uint64 Occupied = AllocatedIdMask.GetChunkWord(ChunkIndex) | Pending.GetChunkWord(ChunkIndex) | HoleMask.GetChunkWord(ChunkIndex);
+			if (int32(ChunkInfo.Count) < ChunkSize && int32(ChunkInfo.Count) == int32(FMath::CountBits64(Occupied)))
+			{
+				const int32 ResultId = ChunkIndex * ChunkSize + int32(FMath::CountTrailingZeros64(~Occupied));
+				++ChunkInfo.Count;
+				SetPendingBit(ResultId, Pending, PendingChunks);
+				return ResultId;
+			}
+		}
+
+		const int32 LocalChunkIndex = TypeAlloc.ChunkInfos.Num();
+		int32 ChunkIndex = INDEX_NONE;
+		for (int32 CandidateIndex = 0; CandidateIndex < AllocatedChunkInfo.Num(); ++CandidateIndex)
+		{
+			// Only Consolidate unclaims a chunk, and only once its commit left it without committed or pending ids.
+			if (AllocatedChunkInfo[CandidateIndex].TypeId == INDEX_NONE)
+			{
+				check(!(AllocatedChunkMask.IsValidIndex(CandidateIndex) && AllocatedChunkMask[CandidateIndex]));
+				check(!(PendingChunks.IsValidIndex(CandidateIndex) && PendingChunks[CandidateIndex]));
+				ChunkIndex = CandidateIndex;
+				break;
+			}
+		}
+		if (ChunkIndex == INDEX_NONE)
+		{
+			ChunkIndex = AllocatedChunkInfo.Emplace(TypeId, LocalChunkIndex);
+		}
+		else
+		{
+			AllocatedChunkInfo[ChunkIndex] = FAllocateChunkInfo { TypeId, LocalChunkIndex };
+		}
+		TypeAlloc.ChunkInfos.Emplace(ChunkIndex, 1u);
+
+		const int32 ResultId = ChunkIndex * ChunkSize;
+		SetPendingBit(ResultId, Pending, PendingChunks);
+		return ResultId;
+	}
+
+	/** Deferred mode: frees a live id (committed xor pending). A committed id becomes pending delete; a reserved one becomes a hole, still counted until the commit. */
+	void ReleaseDeferred(int32 Id, FChunkBitMask& Pending, FChunkBitMask& PendingChunks)
+	{
+		const bool bCommitted = AllocatedIdMask.IsValidIndex(Id) && AllocatedIdMask[Id];
+		if (bCommitted)
+		{
+			SetPendingBit(Id, Pending, PendingChunks);
+		}
+		else
+		{
+			Pending.ClearBit(Id);
+			HoleMask.PadToNum(Align(Id + 1, ChunkSize), false);
+			HoleMask.SetBit(Id);
+			SetPendingChunkBit(Id / ChunkSize, PendingChunks);
+		}
+	}
+
+	/**
+	 * Deferred mode: commits the pending state of every chunk in PendingChunks.
+	 * Reservations become committed and are added to Added, the ids in Deleted (a subset of the committed-and-freed ids) are returned, holes are released and frees made after Deleted was captured stay pending.
+	 * Chunks left empty are freed by the next Consolidate.
+	 */
+	void CommitDeferred(FChunkBitMask& Pending, FChunkBitMask& PendingChunks, const FHierarchicalDirtyMask& Deleted, FHierarchicalDirtyMask& Added)
+	{
+		const int32 NumChunks = AllocatedChunkInfo.Num();
+		AllocatedChunkMask.PadToNum(NumChunks, false);
+		AllocatedIdMask.PadToNum(NumChunks * ChunkSize, false);
+
+		const FChunkBitMask& DeletedBits = Deleted.GetBits();
+#if DO_CHECK
+		int32 NumDeleted = 0;
+#endif
+		for (FChunkBitMask::FSetBitIterator ChunkIt(PendingChunks); ChunkIt; ++ChunkIt)
+		{
+			const int32 ChunkIndex = ChunkIt.GetIndex();
+			check(Pending.Words.IsValidIndex(ChunkIndex));
+			const uint64 CommittedWord = AllocatedIdMask.Words[ChunkIndex];
+			const uint64 PendingWord = Pending.Words[ChunkIndex];
+			const uint64 DeletedWord = DeletedBits.GetChunkWord(ChunkIndex);
+			check((DeletedWord & ~(CommittedWord & PendingWord)) == 0ULL);
+
+			const uint64 AddedWord = PendingWord & ~CommittedWord;
+			const uint64 NewCommittedWord = (CommittedWord & ~DeletedWord) | AddedWord;
+			const uint64 NewPendingWord = PendingWord & CommittedWord & ~DeletedWord;
+			AllocatedIdMask.Words[ChunkIndex] = NewCommittedWord;
+			Pending.Words[ChunkIndex] = NewPendingWord;
+			if (HoleMask.Words.IsValidIndex(ChunkIndex))
+			{
+				HoleMask.Words[ChunkIndex] = 0ULL;
+			}
+			if (AddedWord != 0ULL)
+			{
+				Added.PadToNum(NumChunks * ChunkSize);
+				Added.SetChunkWord(ChunkIndex, AddedWord);
+			}
+#if DO_CHECK
+			NumDeleted += int32(FMath::CountBits64(DeletedWord));
+#endif
+			NumAllocatedIds += int32(FMath::CountBits64(AddedWord)) - int32(FMath::CountBits64(DeletedWord));
+
+			const FAllocateChunkInfo& ChunkOwner = AllocatedChunkInfo[ChunkIndex];
+			FTypeAllocator::FChunkInfo& ChunkInfo = TypeAllocators[ChunkOwner.TypeId].ChunkInfos[ChunkOwner.LocalChunkIndex];
+			check(int32(ChunkInfo.Index) == ChunkIndex);
+			ChunkInfo.Count = uint32(FMath::CountBits64(NewCommittedWord));
+			if (NewCommittedWord != 0ULL)
+			{
+				AllocatedChunkMask.SetBit(ChunkIndex);
+			}
+			else
+			{
+				bShouldConsolidate = true;
+			}
+
+			// The iterator has already loaded this chunk's summary word, so clearing its bit here is safe.
+			if (NewPendingWord == 0ULL)
+			{
+				PendingChunks.ClearBit(ChunkIndex);
+			}
+		}
+#if DO_CHECK
+		checkf(NumDeleted == Deleted.GetCount(), TEXT("Deferred deletes outside the pending chunks."));
+#endif
+	}
+
+	static void SetPendingChunkBit(int32 ChunkIndex, FChunkBitMask& PendingChunks)
+	{
+		PendingChunks.PadToNum(ChunkIndex + 1, false);
+		PendingChunks.SetBit(ChunkIndex);
+	}
+
+	static void SetPendingBit(int32 Id, FChunkBitMask& Pending, FChunkBitMask& PendingChunks)
+	{
+		Pending.PadToNum(Align(Id + 1, ChunkSize), false);
+		Pending.SetBit(Id);
+		SetPendingChunkBit(Id / ChunkSize, PendingChunks);
+	}
+
 	int32 GetMaxAllocatedIdChunked() const
 	{
 		//
@@ -899,11 +1073,13 @@ public:
 
 	SIZE_T GetAllocatedSize() const 
 	{
-		return AllocatedIdMask.GetAllocatedSize() + TypeAllocators.GetAllocatedSize();
+		return AllocatedIdMask.GetAllocatedSize() + HoleMask.GetAllocatedSize() + TypeAllocators.GetAllocatedSize();
 	}
 
 
 	FChunkBitMask AllocatedIdMask;
+	/** Deferred mode: ids reserved and freed since the last commit, still counted in their chunk; not reusable until the commit, which destructs their Immediate elements. */
+	FChunkBitMask HoleMask;
 
 	int32 NumAllocatedIds = 0;
 	bool bShouldConsolidate = false;
@@ -911,6 +1087,23 @@ public:
 };
 
 class FBaseDataManager;
+
+/** When Allocate and Free take effect, see TDataManager. */
+enum class EAllocationMode : uint8
+{
+	/** Allocate and Free only between UnlockAllocations and LockAllocations; the id's data exists at once. */
+	Windowed,
+	/**
+	 * Allocate and Free at any time.
+	 * The allocator state is a tracked resource: the render thread syncs with tasks that declared it (FParameters::Allocations, ReadAllocations), and a task must declare it, also to read it (IsValidIndex, IsLiveIndex, id views).
+	 * Allocate, Free and the commit also write every Immediate array of the manager.
+	 * The committed ids (IsValidIndex, views, the other arrays) change only at LockAllocations.
+	 * A reserved id is committed and marked added at the next LockAllocations.
+	 * A freed committed id is marked deleted at the next BeginPreUpdate and returned at the LockAllocations after it; a reserved id freed before any commit is released at the next LockAllocations.
+	 * An id is live (IsLiveIndex) from Allocate to Free, see EMapping::Immediate.
+	 */
+	Deferred,
+};
 
 /** What happens to marks made after LockDirty, see TBaseDataArray::LockDirty. */
 enum class EDirtyLockMode : uint8
@@ -1078,8 +1271,9 @@ class FBaseDataManager
 {
 public:
 	class FBaseDirtyState;
-	explicit FBaseDataManager(FLifetimeDomain& InLifetimeDomain)
+	explicit FBaseDataManager(FLifetimeDomain& InLifetimeDomain, EAllocationMode InAllocationMode = EAllocationMode::Windowed)
 		: LifetimeDomain(InLifetimeDomain)
+		, AllocationMode(InAllocationMode)
 	{
 	}
 	FBaseDataManager(const FBaseDataManager&) = delete;
@@ -1163,13 +1357,22 @@ public:
 			Mask.SetBit(ElementIndex);
 		}
 
+		/** Sizes the per-member state ahead of the first LockAllocations, for arrays the commit marks before LockAllocations sizes it. Construction time only. */
+		void EnsureMemberCount(int32 NumMembers)
+		{
+			DirtyMasks.SetNum(FMath::Max(DirtyMasks.Num(), NumMembers));
+			NextDirtyMasks.SetNum(FMath::Max(NextDirtyMasks.Num(), NumMembers));
+			LockStates.SetNum(FMath::Max(LockStates.Num(), NumMembers));
+		}
+
 		/** Parallel marking: BeginParallelMarking pre-sized the mask and switched it to bits-only mode (checked), so there is no PadToNum here. */
 		void MarkDirtyParallel(int32 MemberId, int32 ElementIndex)
 		{
 			ResolveMaskForMarking(MemberId).SetBitParallel(ElementIndex);
 		}
 
-		void MarkAllDirty(int32 MemberId)
+		/** ElementMask: sparse storage passes its valid mask, so that only constructed elements are marked. */
+		void MarkAllDirty(int32 MemberId, const FChunkBitMask* ElementMask = nullptr)
 		{
 			FHierarchicalDirtyMask& Mask = ResolveMaskForMarking(MemberId);
 			Mask.PadToNum(Owner->IdAllocator.GetMaxAllocatedIdChunked());
@@ -1178,7 +1381,32 @@ public:
 			for (FChunkBitMask::FSetBitIterator ChunkIt(Owner->IdAllocator.AllocatedChunkMask); ChunkIt; ++ChunkIt)
 			{
 				const int32 ChunkIndex = ChunkIt.GetIndex();
-				Mask.SetChunkWord(ChunkIndex, AllocatedMask.GetChunkWord(ChunkIndex));
+				const uint64 Word = AllocatedMask.GetChunkWord(ChunkIndex) & (ElementMask ? ElementMask->GetChunkWord(ChunkIndex) : ~0ULL);
+				if (Word != 0ULL)
+				{
+					Mask.SetChunkWord(ChunkIndex, Word);
+				}
+			}
+		}
+
+		/** Deferred commit, Immediate members: every element of an id this commit added is dirty in this update, whether it was written before or after the reserve was committed. */
+		void MarkAddedElementsDirty(int32 MemberId, const FChunkBitMask& ElementMask)
+		{
+			if (AddedMask.IsEmpty())
+			{
+				return;
+			}
+			FHierarchicalDirtyMask& Mask = DirtyMasks[MemberId];
+			Mask.PadToNum(Owner->IdAllocator.GetMaxAllocatedIdChunked());
+			const FChunkBitMask& AddedBits = AddedMask.GetBits();
+			for (FChunkBitMask::FSetBitIterator ChunkIt(AddedMask.GetChunkSummary()); ChunkIt; ++ChunkIt)
+			{
+				const int32 ChunkIndex = ChunkIt.GetIndex();
+				const uint64 Word = AddedBits.GetChunkWord(ChunkIndex) & ElementMask.GetChunkWord(ChunkIndex);
+				if (Word != 0ULL)
+				{
+					Mask.SetChunkWord(ChunkIndex, Word);
+				}
 			}
 		}
 
@@ -1239,6 +1467,16 @@ public:
 			{
 				NextDirtyMasks[MemberId].Reset();
 			}
+		}
+
+		/**
+		 * Deferred commit, Immediate members: drops the marks at ids the commit left uncommitted, i.e. released holes and returned ids, so a mark never outlives its element.
+		 * Covers the accumulate-mode mask, which ClearDeletedMarks leaves alone.
+		 */
+		void ClearUncommittedMarks(int32 MemberId, const FChunkBitMask& CommittedMask)
+		{
+			DirtyMasks[MemberId].ClearBitsNotIn(CommittedMask);
+			NextDirtyMasks[MemberId].ClearBitsNotIn(CommittedMask);
 		}
 
 		/** Removes this update's deleted IDs from every member's dirty marks; dead IDs stay visible only in the deleted mask. */
@@ -1330,6 +1568,91 @@ public:
 		}
 	};
 
+	EAllocationMode GetAllocationMode() const { return AllocationMode; }
+
+protected:
+	friend class FParameters;
+	template <typename DataType, typename StorageType, typename ManagerType> friend struct TDataArrayImpl;
+
+	/** Deferred mode: the tracked resource covering the allocator state (committed ids, PendingMask, PendingChunks, chunk infos). */
+	int32 GetAllocationResourceId() const { return AllocationResourceId; }
+
+	/** Construction time only. */
+	void RegisterImmediateArray(FBaseDataArray& Array)
+	{
+		ImmediateArrays.Add(&Array);
+	}
+
+	/** Write access to the allocator state: the allocation resource and every Immediate array, so their accesses order against the write. */
+	struct FAllocatorWriteScope
+	{
+		FAllocatorWriteScope(const FBaseDataManager& InManager, FBaseAccessContext& InContext)
+			: Manager(InManager)
+			, Context(InContext)
+		{
+			Context.BeginWriteAccess(Manager.AllocationResourceId);
+			for (const FBaseDataArray* Array : Manager.ImmediateArrays)
+			{
+				Context.BeginWriteAccess(Array->GetResourceId());
+			}
+		}
+
+		~FAllocatorWriteScope()
+		{
+			for (const FBaseDataArray* Array : Manager.ImmediateArrays)
+			{
+				Context.EndWriteAccess(Array->GetResourceId());
+			}
+			Context.EndWriteAccess(Manager.AllocationResourceId);
+		}
+
+		UE_NONCOPYABLE(FAllocatorWriteScope);
+
+		const FBaseDataManager& Manager;
+		FBaseAccessContext& Context;
+	};
+
+	/** Deferred mode: reservations or frees are waiting for the next update. Caller holds read access to the allocation resource. */
+	bool HasDeferredAllocationsInternal() const
+	{
+		return PendingChunks.FindFrom(true, 0) != INDEX_NONE;
+	}
+
+	/** Deferred mode: Index is allocated and not freed (committed xor pending). Unvalidated; caller holds access to the allocation resource or to an Immediate array (see TDataManager::IsLiveIndex). */
+	SCENE_DATA_FORCEINLINE bool IsLiveIndexInternal(int32 Index) const
+	{
+		const bool bCommitted = IdAllocator.AllocatedIdMask.IsValidIndex(Index) && IdAllocator.AllocatedIdMask[Index];
+		const bool bPending = PendingMask.IsValidIndex(Index) && PendingMask[Index];
+		return bCommitted != bPending;
+	}
+
+	SCENE_DATA_FORCEINLINE void CheckLiveIndexInternal(int32 Index) const
+	{
+		checkf(IsLiveIndexInternal(Index), TEXT("Accessing id %d of %s, which is not allocated or was freed."), Index, DebugTypeName);
+	}
+
+	/** BeginPreUpdate, deferred mode: the committed ids freed so far are marked deleted, to be returned at the next LockAllocations. */
+	void CaptureDeferredDeletes(FBaseDirtyState& DirtyState)
+	{
+		checkf(DirtyState.DeletedMask.IsEmpty(), TEXT("%s: deletes marked outside the deferred commit."), DebugTypeName);
+		bool bPadded = false;
+		for (FChunkBitMask::FSetBitIterator ChunkIt(PendingChunks); ChunkIt; ++ChunkIt)
+		{
+			const int32 ChunkIndex = ChunkIt.GetIndex();
+			const uint64 FreedWord = IdAllocator.AllocatedIdMask.GetChunkWord(ChunkIndex) & PendingMask.GetChunkWord(ChunkIndex);
+			if (FreedWord != 0ULL)
+			{
+				if (!bPadded)
+				{
+					DirtyState.DeletedMask.PadToNum(IdAllocator.GetMaxAllocatedIdChunked());
+					bPadded = true;
+				}
+				DirtyState.DeletedMask.SetChunkWord(ChunkIndex, FreedWord);
+			}
+		}
+	}
+
+public:
 	int32 RegisterDataArray(FBaseDataArray* Array)
 	{
 		int32 RegistrationId = DataArrays.Num();
@@ -1361,7 +1684,7 @@ public:
 
 	SIZE_T GetAllocatedSize() const
 	{
-		SIZE_T Total = IdAllocator.GetAllocatedSize();
+		SIZE_T Total = IdAllocator.GetAllocatedSize() + PendingMask.GetAllocatedSize() + PendingChunks.GetAllocatedSize();
 		for (FBaseDataArray* Array : DataArrays)
 		{
 			Total += Array->GetAllocatedSize();
@@ -1410,10 +1733,21 @@ protected:
 	void SetProcessingStage(EProcessingStage NewStage);
 
 	FLifetimeDomain& LifetimeDomain;
+	/** The committed ids, which the data arrays are sized and iterated by. */
 	FIdAllocator IdAllocator;
 	TArray<FBaseDataArray*> DataArrays;
 	bool bLocked = true;
 	const TCHAR* DebugTypeName = TEXT("");
+
+	EAllocationMode AllocationMode = EAllocationMode::Windowed;
+	/** Deferred mode only: orders access to the allocator state (committed and pending), Allocate/Free and the commit. */
+	int32 AllocationResourceId = INDEX_NONE;
+	/** Deferred mode only: the Immediate arrays, which Allocate, Free and the commit write as well (they read the pending state). */
+	TArray<FBaseDataArray*, TInlineAllocator<4>> ImmediateArrays;
+	/** Deferred mode: one bit per id that flips at the next commit (reserved, or committed and freed). */
+	FChunkBitMask PendingMask;
+	/** Deferred mode: one bit per chunk touched by a deferred op since the last commit, or holding a pending bit. Conservative. */
+	FChunkBitMask PendingChunks;
 };
 
 template <typename ManagerType>
@@ -1459,7 +1793,7 @@ public:
 
 	bool IsValidId(FDataManager::FId Id) const
 	{
-		return DataManager.IsValidIndex(Id);
+		return DataManager.IsValidIndex(Id, *this);
 	}
 
 	bool AreAnyDirty() const
@@ -1541,6 +1875,16 @@ enum class EMapping
 	Direct,
 	Sparse,
 	DirtyFlag, // Implies no actual data storage.
+	/**
+	 * Sparse elements living from Allocate to Free on a deferred-mode manager, uncommitted ids included.
+	 * Tracked under a resource of their own, which Allocate, Free and the commit write as well, so access is ordered with them; declaring the array covers its liveness checks (Contains, element access), not the manager's allocator queries.
+	 * The first write constructs an element; after Free, accessing the id is an error, Contains is false and iteration skips it; the element is destructed at the LockAllocations that returns the id.
+	 * No copy-on-write or parallel access.
+	 * Id views and filters yield committed ids, which include ids freed since the last commit: guard element access with Contains.
+	 * Num() and GetValidMask() count the elements of freed ids too, until the commit destructs them.
+	 * Only committed ids are marked dirty: every element of an id a commit adds is dirty in that update, whenever it was written, and dirty marks at ids the commit returns are cleared there.
+	 */
+	Immediate,
 	NUM
 };
 
@@ -1655,15 +1999,27 @@ public:
 
 		SCENE_DATA_FORCEINLINE FIterator& operator++()
 		{
-			CurrentIndex = View.GetValidMask().FindFrom(true, CurrentIndex + 1);
+			CurrentIndex = View.FindNextElement(CurrentIndex + 1);
 			return *this;
 		}
 	};
 
-	SCENE_DATA_FORCEINLINE FIterator begin() { return FIterator(*this, GetValidMask().FindFrom(true, 0)); }
+	SCENE_DATA_FORCEINLINE FIterator begin() { return FIterator(*this, FindNextElement(0)); }
 	SCENE_DATA_FORCEINLINE FIterator end()   { return FIterator(*this, INDEX_NONE); }
 
 private:
+	SCENE_DATA_FORCEINLINE int32 FindNextElement(int32 Start) const
+	{
+		if constexpr (ArrayType::SceneDataMapping == EMapping::Immediate)
+		{
+			return Array.FindNextLive(Start);
+		}
+		else
+		{
+			return GetValidMask().FindFrom(true, Start);
+		}
+	}
+
 	ArrayType& Array;
 	EProcessingStage ProcessingStage;
 	uint16 DebugIdCached;
@@ -1765,15 +2121,28 @@ public:
 
 		SCENE_DATA_FORCEINLINE FIterator& operator++()
 		{
-			CurrentIndex = View.GetValidMask().FindFrom(true, CurrentIndex + 1);
+			CurrentIndex = View.FindNextElement(CurrentIndex + 1);
 			return *this;
 		}
 	};
 
-	SCENE_DATA_FORCEINLINE FIterator begin() const { return FIterator(*this, IsValid() ? GetValidMask().FindFrom(true, 0) : INDEX_NONE); }
+	SCENE_DATA_FORCEINLINE FIterator begin() const { return FIterator(*this, IsValid() ? FindNextElement(0) : INDEX_NONE); }
 	SCENE_DATA_FORCEINLINE FIterator end()   const { return FIterator(*this, INDEX_NONE); }
 
 private:
+	SCENE_DATA_FORCEINLINE int32 FindNextElement(int32 Start) const
+	{
+		if constexpr (ArrayType::SceneDataMapping == EMapping::Immediate)
+		{
+			check(IsValid());
+			return Array->FindNextLive(Start);
+		}
+		else
+		{
+			return GetValidMask().FindFrom(true, Start);
+		}
+	}
+
 	const ArrayType* Array = nullptr;
 	EProcessingStage ProcessingStage = EProcessingStage::MAX;
 	uint16 DebugIdCached = 0;
@@ -1982,11 +2351,12 @@ struct TDenseStorage
  * ValidMask tracks constructedness; chunks are allocated lazily on first write and reclaimed in
  * UpdateAllocations when they become empty.
  */
-template <typename DataType>
+template <typename DataType, bool bInImmediate = false>
 struct TSparseStorage
 {
-	static constexpr EMapping Mapping   = EMapping::Sparse;
-	static constexpr int32    ChunkSize = FIdAllocator::ChunkSize;
+	static constexpr bool     bImmediate = bInImmediate;
+	static constexpr EMapping Mapping    = bImmediate ? EMapping::Immediate : EMapping::Sparse;
+	static constexpr int32    ChunkSize  = FIdAllocator::ChunkSize;
 
 	SCENE_DATA_FORCEINLINE DataType&       ElementAt(int32 Index)       { return Chunks.ElementAt(Index); }
 	SCENE_DATA_FORCEINLINE const DataType& ElementAt(int32 Index) const { return Chunks.ElementAt(Index); }
@@ -2058,19 +2428,49 @@ struct TSparseStorage
 		return ValidChunkSummary;
 	}
 
+	/**
+	 * Immediate, at the deferred commit: destructs the elements whose ids are not committed, i.e. returned or released holes.
+	 * The commit leaves pending only frees of committed ids, so every element left is at a committed id.
+	 */
+	void DestructUncommitted(const FChunkBitMask& CommittedMask)
+	{
+		static_assert(bImmediate);
+		check(!bParallelAccess);
+		for (FChunkBitMask::FSetBitIterator ChunkIt(ValidChunkSummary); ChunkIt; ++ChunkIt)
+		{
+			const int32 ChunkIndex = ChunkIt.GetIndex();
+			uint64 KillWord = ValidMask.GetChunkWord(ChunkIndex) & ~CommittedMask.GetChunkWord(ChunkIndex);
+			if (KillWord == 0ULL)
+			{
+				continue;
+			}
+			ValidMask.Words[ChunkIndex] &= ~KillWord;
+			while (KillWord != 0ULL)
+			{
+				const int32 Index = ChunkIndex * ChunkSize + int32(FMath::CountTrailingZeros64(KillWord));
+				KillWord &= KillWord - 1ULL;
+				DestructItem(&Chunks.ElementAt(Index));
+			}
+		}
+	}
+
 	void UpdateAllocations(int32 NewNum, const FChunkBitMask& DeletedMask, const FChunkBitMask& AddedMask)
 	{
 		check(!bParallelAccess);
-		check(DeletedMask.IsEmpty() || DeletedMask.Num() == ValidMask.Num());
 
-		// Destruct freed elements in Storage.
-		for (FChunkBitMask::FSetBitIterator It(DeletedMask); It; ++It)
+		if constexpr (!bImmediate)
 		{
-			const int32 Index = It.GetIndex();
-			if (ValidMask.IsValidIndex(Index) && ValidMask[Index])
+			check(DeletedMask.IsEmpty() || DeletedMask.Num() == ValidMask.Num());
+
+			// Destruct freed elements in Storage.
+			for (FChunkBitMask::FSetBitIterator It(DeletedMask); It; ++It)
 			{
-				DestructItem(&Chunks.ElementAt(Index));
-				ValidMask.ClearBit(Index);
+				const int32 Index = It.GetIndex();
+				if (ValidMask.IsValidIndex(Index) && ValidMask[Index])
+				{
+					DestructItem(&Chunks.ElementAt(Index));
+					ValidMask.ClearBit(Index);
+				}
 			}
 		}
 
@@ -2167,9 +2567,18 @@ struct TDataArrayImpl : public TBaseDataArray<ManagerType>
 	using FId = typename FDataManager::FId;
 	using FAccessContext = typename FDataManager::FAccessContext;
 
+	static constexpr bool bImmediate = SceneDataMapping == EMapping::Immediate;
+
 	explicit TDataArrayImpl(ManagerType& InDataManager)
 		: TBaseDataArray<ManagerType>(InDataManager, GetGeneratedTypeName<DataType>())
-	{}
+	{
+		if constexpr (bImmediate)
+		{
+			checkf(InDataManager.GetAllocationMode() == EAllocationMode::Deferred, TEXT("Immediate-mapped array %s on %s, which is not in deferred allocation mode."), this->GetDataTypeName(), InDataManager.GetDebugTypeName());
+			InDataManager.DirtyState.EnsureMemberCount(GetRegistrationId() + 1);
+			InDataManager.RegisterImmediateArray(*this);
+		}
+	}
 
 	using TBaseDataArray<ManagerType>::DataManager;
 	using TBaseDataArray<ManagerType>::GetRegistrationId;
@@ -2189,19 +2598,46 @@ struct TDataArrayImpl : public TBaseDataArray<ManagerType>
 	 *  always true for any allocated Id; for Sparse it reflects the per-slot validity mask. */
 	SCENE_DATA_FORCEINLINE bool Contains(FId Id) const
 	{
-		return Live.IsConstructedAt(DataManager.IdToIndex(Id));
+		if constexpr (bImmediate)
+		{
+			// The pending state is written only under this array's resource as well, so declaring the array covers the liveness read.
+#if SCENE_DATA_VALIDATE_ACCESS_CONTEXT
+			FBaseAccessContext::FReadScope Scope(DataManager.ResolveAccessContext(), this->GetResourceId(), FBaseAccessContext::ESyncMode::ValidateOnly);
+#endif
+			return DataManager.IsLiveIndexInternal(Id.GetIndex()) && Live.IsConstructedAt(Id.GetIndex());
+		}
+		else
+		{
+			return Live.IsConstructedAt(ToIndex(Id));
+		}
 	}
 
 	/**
 	 * Marks an element dirty without writing it, for the cases where the value is unchanged but a consumer still needs to reconsider the element.
-	 * The element must exist: consumers filtering on Dirty(Array) index the array directly, 
+	 * The element must exist: consumers filtering on Dirty(Array) index the array directly,
 	 * so for sparse mapping a dirty-but-unconstructed slot turns into a read of a slot that was never built.
 	 * Writing through GetWriteReference/GetWriteView constructs the slot first, so only bare marks can reach that state.
 	 */
 	SCENE_DATA_FORCEINLINE void MarkDirty(FId Id)
 	{
 		checkf(Contains(Id), TEXT("Marking %s dirty at an Id that holds no constructed element."), this->GetDataTypeName());
-		TBaseDataArray<ManagerType>::MarkDirty(Id);
+		if constexpr (bImmediate)
+		{
+#if SCENE_DATA_VALIDATE_ACCESS_CONTEXT
+			FBaseAccessContext::FWriteScope Scope(DataManager.ResolveAccessContext(), this->GetResourceId(), FBaseAccessContext::ESyncMode::ValidateOnly);
+#endif
+			MarkDirtyInternal(Id);
+		}
+		else
+		{
+			TBaseDataArray<ManagerType>::MarkDirty(Id);
+		}
+	}
+
+	void EnableCopyOnWrite()
+	{
+		static_assert(!bImmediate, "Immediate-mapped arrays have no copy-on-write: uncommitted ids have no previous value.");
+		TBaseDataArray<ManagerType>::EnableCopyOnWrite();
 	}
 
 	/**
@@ -2263,6 +2699,7 @@ struct TDataArrayImpl : public TBaseDataArray<ManagerType>
 	 */
 	void BeginParallelAccessInternal()
 	{
+		checkf(!bImmediate, TEXT("Parallel access to the immediate-mapped array %s is not supported."), this->GetDataTypeName());
 		TBaseDataArray<ManagerType>::BeginParallelAccessInternal();
 		Live.BeginParallelAccess(DataManager.GetMaxId());
 		if (bEnableCopyOnWrite)
@@ -2328,8 +2765,26 @@ struct TDataArrayImpl : public TBaseDataArray<ManagerType>
 	/** One bit per valid-mask chunk word; see TSparseStorage::ValidChunkSummary. */
 	SCENE_DATA_FORCEINLINE const FChunkBitMask& GetValidChunkSummary() const
 	{
-		static_assert(SceneDataMapping == EMapping::Sparse, "The valid-mask chunk summary only exists for sparse storage");
+		static_assert(SceneDataMapping == EMapping::Sparse || bImmediate, "The valid-mask chunk summary only exists for sparse storage");
 		return Live.GetValidChunkSummary();
+	}
+
+	/**
+	 * Marks every element dirty, for the cases where a global input invalidates all elements at once.
+	 * Sparse storage marks only constructed elements, see MarkDirty.
+	 * Being a bulk-operation it automatically syncs if performed on the render thread.
+	 */
+	void MarkAllDirty()
+	{
+		if constexpr (SceneDataMapping == EMapping::Direct)
+		{
+			TBaseDataArray<ManagerType>::MarkAllDirty();
+		}
+		else
+		{
+			FBaseAccessContext::FWriteScope Scope(DataManager.ResolveAccessContext(), this->GetResourceId());
+			DataManager.DirtyState.MarkAllDirty(GetRegistrationId(), &GetValidMask());
+		}
 	}
 
 	/**
@@ -2360,24 +2815,67 @@ struct TDataArrayImpl : public TBaseDataArray<ManagerType>
 		SCENE_DATA_FORCEINLINE const DataType& operator*() const { return Array[FId{CurrentIndex}]; }
 		SCENE_DATA_FORCEINLINE FIterator& operator++()
 		{
-			CurrentIndex = Array.GetValidMask().FindFrom(true, CurrentIndex + 1);
+			if constexpr (bImmediate)
+			{
+				CurrentIndex = Array.FindNextLive(CurrentIndex + 1);
+			}
+			else
+			{
+				CurrentIndex = Array.GetValidMask().FindFrom(true, CurrentIndex + 1);
+			}
 			return *this;
 		}
 	};
 
-	SCENE_DATA_FORCEINLINE FIterator begin() const { return FIterator(*this, GetValidMask().FindFrom(true, 0)); }
+	SCENE_DATA_FORCEINLINE FIterator begin() const
+	{
+		if constexpr (bImmediate)
+		{
+			return FIterator(*this, FindNextLive(0));
+		}
+		else
+		{
+			return FIterator(*this, GetValidMask().FindFrom(true, 0));
+		}
+	}
 	SCENE_DATA_FORCEINLINE FIterator end()   const { return FIterator(*this, INDEX_NONE); }
 
 protected:
 	template <typename> friend class TDataArrayReadView;
 	template <typename> friend class TDataArrayWriteView;
 
-	/**
-	 */
+	/** Immediate: the next constructed element from Start whose id is live; freed ones remain constructed until the commit. */
+	int32 FindNextLive(int32 Start) const
+	{
+		static_assert(bImmediate);
+		const FChunkBitMask& ValidMask = GetValidMask();
+		int32 Index = ValidMask.FindFrom(true, Start);
+		while (Index != INDEX_NONE && !DataManager.IsLiveIndexInternal(Index))
+		{
+			Index = ValidMask.FindFrom(true, Index + 1);
+		}
+		return Index;
+	}
+
+	/** Immediate: any live id (allocated, not freed); otherwise a committed one. */
+	SCENE_DATA_FORCEINLINE int32 ToIndex(FId Id) const
+	{
+		if constexpr (bImmediate)
+		{
+			check(Id.IsValid());
+			DataManager.CheckLiveIndexInternal(Id.GetIndex());
+			return Id.GetIndex();
+		}
+		else
+		{
+			return DataManager.IdToIndex(Id);
+		}
+	}
+
 	SCENE_DATA_FORCEINLINE const DataType& GetReadReferenceInternal(FId Id, EProcessingStage ProcessingStage) const
 	{
 		// TODO: ProcessingStage?
-		const int32 Index = DataManager.IdToIndex(Id);
+		const int32 Index = ToIndex(Id);
 		check(Live.IsConstructedAt(Index));
 		return Live.ElementAt(Index);
 	}
@@ -2401,47 +2899,70 @@ protected:
 	template <bool bParallelAccess>
 	SCENE_DATA_FORCEINLINE DataType& GetWriteReferenceInternal(FId Id, EProcessingStage ProcessingStage)
 	{
-		const int32 Index = DataManager.IdToIndex(Id);
-		Live.EnsureAllocated(Index);                // no-op for dense; allocates chunk for sparse
-		DataType& Elem = Live.ElementAt(Index);
-
-		// An item has a previous value iff it's already constructed AND was not just-added in this cycle.
-		// Dense: IsConstructedAt is always true once the slot is allocated, so the predicate reduces to !bWasAdded.
-		// Sparse: IsConstructedAt reflects ValidMask, so a not-yet-Set just-added slot correctly skips CoW.
-		const bool bWasAdded =
-			DataManager.DirtyState.AddedMask.IsValidIndex(Index) &&
-			DataManager.DirtyState.AddedMask[Index];
-		const bool bHasPreviousValue = Live.IsConstructedAt(Index) && !bWasAdded;
-
-		if (ProcessingStage != EProcessingStage::None && bEnableCopyOnWrite && bHasPreviousValue)
+		if constexpr (bImmediate)
 		{
-			// Prevent writes that trigger CoW during the locked phase
-			check(DataManager.AreAllocationsLocked());
-			CopyOnWrite(Index, MoveTemp(Elem));
-		}
-
-		if (UNLIKELY(SceneData::FBaseDataManager::bLogOutsideUpdateWrites) && ProcessingStage == EProcessingStage::None)
-		{
-			FDebug::DumpStackTraceToLog(TEXT("TDataArray: write outside update window"), ELogVerbosity::Warning);
-		}
-
-		Live.MarkConstructedIfNeeded(Index);        // no-op for dense; lazy default-construct + valid-flag for sparse
-		if constexpr (bParallelAccess)
-		{
-			MarkDirtyInternalParallel(Id);
+			const int32 Index = ToIndex(Id);
+			Live.EnsureAllocated(Index);
+			Live.MarkConstructedIfNeeded(Index);
+			MarkDirtyInternal(Id);
+			return Live.ElementAt(Index);
 		}
 		else
 		{
-			MarkDirtyInternal(Id);
+			const int32 Index = DataManager.IdToIndex(Id);
+			Live.EnsureAllocated(Index);                // no-op for dense; allocates chunk for sparse
+			DataType& Elem = Live.ElementAt(Index);
+
+			// An item has a previous value iff it's already constructed AND was not just-added in this cycle.
+			// Dense: IsConstructedAt is always true once the slot is allocated, so the predicate reduces to !bWasAdded.
+			// Sparse: IsConstructedAt reflects ValidMask, so a not-yet-Set just-added slot correctly skips CoW.
+			const bool bWasAdded =
+				DataManager.DirtyState.AddedMask.IsValidIndex(Index) &&
+				DataManager.DirtyState.AddedMask[Index];
+			const bool bHasPreviousValue = Live.IsConstructedAt(Index) && !bWasAdded;
+
+			if (ProcessingStage != EProcessingStage::None && bEnableCopyOnWrite && bHasPreviousValue)
+			{
+				// Prevent writes that trigger CoW during the locked phase
+				check(DataManager.AreAllocationsLocked());
+				CopyOnWrite(Index, MoveTemp(Elem));
+			}
+
+			if (UNLIKELY(SceneData::FBaseDataManager::bLogOutsideUpdateWrites) && ProcessingStage == EProcessingStage::None)
+			{
+				FDebug::DumpStackTraceToLog(TEXT("TDataArray: write outside update window"), ELogVerbosity::Warning);
+			}
+
+			Live.MarkConstructedIfNeeded(Index);        // no-op for dense; lazy default-construct + valid-flag for sparse
+			if constexpr (bParallelAccess)
+			{
+				MarkDirtyInternalParallel(Id);
+			}
+			else
+			{
+				MarkDirtyInternal(Id);
+			}
+			return Elem;
 		}
-		return Elem;
 	}
 
 	/** Raw mark for callers already inside an access scope; keeps the constructed-element contract of MarkDirty. */
 	SCENE_DATA_FORCEINLINE void MarkDirtyInternal(FId Id)
 	{
 		checkf(Contains(Id), TEXT("Marking %s dirty at an Id that holds no constructed element."), this->GetDataTypeName());
-		TBaseDataArray<ManagerType>::MarkDirtyInternal(Id);
+		if constexpr (bImmediate)
+		{
+			// An uncommitted id is marked by the commit that adds it, see UpdateAllocations.
+			const FChunkBitMask& CommittedMask = DataManager.GetAllocatedIdMask();
+			if (CommittedMask.IsValidIndex(Id.GetIndex()) && CommittedMask[Id.GetIndex()])
+			{
+				DataManager.DirtyState.MarkDirty(GetRegistrationId(), Id.GetIndex());
+			}
+		}
+		else
+		{
+			TBaseDataArray<ManagerType>::MarkDirtyInternal(Id);
+		}
 	}
 
 	/** As MarkDirtyInternal, from per-chunk-exclusive parallel workers. The mask must be in parallel-marking mode (checked). */
@@ -2484,7 +3005,15 @@ protected:
 		// the previous update window, and writes outside that window (stage == None) skip CoW.
 		check(CopyOnWriteMask.IsEmpty());
 
+		if constexpr (bImmediate)
+		{
+			Live.DestructUncommitted(DataManager.GetAllocatedIdMask());
+		}
 		Live.UpdateAllocations(NewNum, DeletedMask, AddedMask);
+		if constexpr (bImmediate)
+		{
+			DataManager.DirtyState.MarkAddedElementsDirty(GetRegistrationId(), Live.GetValidMask(DataManager));
+		}
 	}
 
 	virtual void CommitCoWWrites() override
@@ -2612,6 +3141,15 @@ struct TDataArray<DataType, EMapping::Sparse, ManagerType>
     : public TDataArrayImpl<DataType, TSparseStorage<DataType>, ManagerType>
 {
 	using Base = TDataArrayImpl<DataType, TSparseStorage<DataType>, ManagerType>;
+	using Base::Base;
+};
+
+/** Specialization for immediate mapping, see EMapping::Immediate. */
+template <typename DataType, typename ManagerType>
+struct TDataArray<DataType, EMapping::Immediate, ManagerType>
+    : public TDataArrayImpl<DataType, TSparseStorage<DataType, /*bImmediate*/ true>, ManagerType>
+{
+	using Base = TDataArrayImpl<DataType, TSparseStorage<DataType, /*bImmediate*/ true>, ManagerType>;
 	using Base::Base;
 };
 
@@ -3219,6 +3757,59 @@ inline FBaseDataArray::~FBaseDataArray()
 }
 
 /**
+ * An owned resource ID without data, with the rules of any resource: registered during setup, released on the render thread outside any sync scope.
+ * A TResource constructed from it uses its ID, so the resource can live for less than the handle, e.g. between two points inside a sync scope: destroying it frees no ID.
+ * At most one TResource is bound to a handle at a time.
+ */
+class FResourceHandle
+{
+public:
+	FResourceHandle(FLifetimeDomain& InLifetimeDomain, const TCHAR* OwnerTypeName, const TCHAR* DataTypeName)
+		: LifetimeDomain(InLifetimeDomain)
+		, ResourceId(InLifetimeDomain.RegisterResource(OwnerTypeName, DataTypeName, INDEX_NONE))
+	{
+	}
+
+	~FResourceHandle()
+	{
+#if DO_CHECK
+		checkf(!bBound, TEXT("A SceneData resource handle is destroyed while a resource is bound to it."));
+#endif
+		LifetimeDomain.UnregisterResource(ResourceId);
+	}
+
+	UE_NONCOPYABLE(FResourceHandle);
+
+	int32 GetResourceId() const { return ResourceId; }
+	FLifetimeDomain& GetLifetimeDomain() const { return LifetimeDomain; }
+
+private:
+	template <typename DataType> friend class TResource;
+
+	void Bind()
+	{
+#if DO_CHECK
+		checkf(!bBound, TEXT("A SceneData resource handle is bound to a second resource while the first is alive."));
+		bBound = true;
+#endif
+	}
+
+	void Unbind()
+	{
+#if DO_CHECK
+		check(bBound);
+		bBound = false;
+#endif
+	}
+
+	FLifetimeDomain& LifetimeDomain;
+	int32 ResourceId = INDEX_NONE;
+#if DO_CHECK
+	bool bBound = false;
+#endif
+};
+
+/**
  * Declares an arbitrary piece of data a tracked resource, registered with a lifetime domain. 
  * Reads and writes go through RAII views that are thin reference wrappers with the same validation and root-context sync semantics as the data-array views.
  */
@@ -3240,9 +3831,30 @@ public:
 	{
 	}
 
-	/** Returns the resource ID to the domain; render thread, outside any sync scope (see FDependencyManager::FreeResourceId). */
+	/** Uses the handle's ID, registering none; the handle must outlive the resource. */
+	template <typename... ArgTypes>
+	explicit TResource(FResourceHandle& InHandle, ArgTypes&&... Args)
+		: Data(Forward<ArgTypes>(Args)...)
+		, LifetimeDomain(InHandle.GetLifetimeDomain())
+		, ResourceId(InHandle.GetResourceId())
+		, Handle(&InHandle)
+	{
+		InHandle.Bind();
+	}
+
+	/**
+	 * Returns the resource ID to the domain; render thread, outside any sync scope (see FDependencyManager::FreeResourceId).
+	 * A resource bound to a handle frees no ID, so it may be destroyed inside a sync scope; it first waits for the tasks that declared it, so none outlives its data.
+	 */
 	~TResource()
 	{
+		if (Handle != nullptr)
+		{
+			check(IsInRenderingThread());
+			LifetimeDomain.GetDependencyManager().WaitForResoureWrite(ResourceId);
+			Handle->Unbind();
+			return;
+		}
 		LifetimeDomain.UnregisterResource(ResourceId);
 	}
 
@@ -3321,6 +3933,7 @@ private:
 	DataType Data;
 	FLifetimeDomain& LifetimeDomain;
 	int32 ResourceId = INDEX_NONE;
+	FResourceHandle* Handle = nullptr;
 };
 
 
@@ -3343,6 +3956,9 @@ public:
 	// Sparse array: only a subset of IDs carry data; elements are constructed lazily on first write.
 	template <typename DataType>
 	using TDataArraySparse = SceneData::TDataArray<DataType, SceneData::EMapping::Sparse, FDataManager>;
+	// Deferred allocation mode only: elements live from Allocate to Free, see EMapping::Immediate.
+	template <typename DataType>
+	using TDataArrayImmediate = SceneData::TDataArray<DataType, SceneData::EMapping::Immediate, FDataManager>;
 	// Defined as what GetReadView/GetWriteView actually return so specializations resolve too: the general
 	// arrays inherit the views from TDataArrayImpl, while e.g. TDataArray<bool> provides its own view type.
 	template <typename DataType>
@@ -3390,20 +4006,39 @@ public:
 		return GetProcessingStage(ResolveAccessContext(), EAccessContextValidationMode::RequireValidContext);
 	}
 
+	/** Element access: ordered against the commit by the array's own declaration, so the committed-state read is not validated separately. */
 	int32 IdToIndex(FId Id) const
 	{
-		check(IsValidIndex(Id));
+		check(IsValidIndexInternal(Id));
 		return Id.GetIndex();
 	}
 
-	explicit TDataManager(FLifetimeDomain& InLifetimeDomain)
-		: FBaseDataManager(InLifetimeDomain)
+	explicit TDataManager(FLifetimeDomain& InLifetimeDomain, EAllocationMode InAllocationMode = EAllocationMode::Windowed)
+		: FBaseDataManager(InLifetimeDomain, InAllocationMode)
 		, DirtyState(this)
 	{
 		DebugTypeName = GetGeneratedTypeName<TDataManager>();
+		if (AllocationMode == EAllocationMode::Deferred)
+		{
+			AllocationResourceId = InLifetimeDomain.RegisterResource(DebugTypeName, TEXT("DeferredAllocations"), INDEX_NONE);
+		}
 	}
 
-	~TDataManager() = default;
+	~TDataManager()
+	{
+		if (AllocationResourceId != INDEX_NONE)
+		{
+			LifetimeDomain.UnregisterResource(AllocationResourceId);
+		}
+	}
+
+	/** Deferred mode: reservations or frees are waiting for the next update. Render thread (syncs), or a task that declared ReadAllocations or Allocations. */
+	bool HasDeferredAllocations() const
+	{
+		check(AllocationMode == EAllocationMode::Deferred);
+		FBaseAccessContext::FReadScope Scope(ResolveAccessContext(), AllocationResourceId);
+		return HasDeferredAllocationsInternal();
+	}
 
 	/**
 	 */
@@ -3411,6 +4046,11 @@ public:
 	{
 		check(CurrentProcessingStage == EProcessingStage::None || CurrentProcessingStage == EProcessingStage::ReadOnlyUntracked);
 		SetProcessingStage(EProcessingStage::PreUpdate);
+		if (AllocationMode == EAllocationMode::Deferred)
+		{
+			FBaseAccessContext::FWriteScope Scope(ResolveAccessContext(), AllocationResourceId);
+			CaptureDeferredDeletes(DirtyState);
+		}
 	}
 
 	/**
@@ -3433,19 +4073,79 @@ public:
 	/** */
 	FParameters MakeParameters(UE::FSourceLocation DeclarationSite = UE::FSourceLocation::Current());
 
+	/** The id is committed. Deferred mode: render thread, or a task that declared ReadAllocations or Allocations (validated). */
 	bool IsValidIndex(FId Id) const
 	{
-		return Id.IsValid() && IdAllocator.AllocatedIdMask.IsValidIndex(Id.GetIndex()) && IdAllocator.AllocatedIdMask[Id.GetIndex()];
+		ValidateAllocatorRead(EAllocatorRead::Committed);
+		return IsValidIndexInternal(Id);
 	}
 
+	/**
+	 * IsValidIndex asked through one of the manager's data arrays (IsValidId, IsDirty, Contains).
+	 * Deferred mode: a task that declared the array may ask without declaring the allocations, as it may access the array's elements.
+	 * The committed ids change only in LockAllocations, with every array held for write since UnlockAllocations.
+	 */
+	bool IsValidIndex(FId Id, [[maybe_unused]] const FBaseDataArray& Array) const
+	{
+#if SCENE_DATA_VALIDATE_ACCESS_CONTEXT
+		if (AllocationMode == EAllocationMode::Deferred)
+		{
+			ValidateDeferredArrayIdRead(Array.GetResourceId());
+		}
+#endif
+		return IsValidIndexInternal(Id);
+	}
+
+	/** Deferred mode: the id is allocated and not freed. Render thread (syncs), or a task that declared ReadAllocations or Allocations (validated). */
+	SCENE_DATA_FORCEINLINE bool IsLiveIndex(FId Id) const
+	{
+		if (AllocationMode == EAllocationMode::Deferred)
+		{
+			FBaseAccessContext& AccessContext = ResolveAccessContext();
+			if (AccessContext.IsRoot() && IsInRenderingThread())
+			{
+				FBaseAccessContext::FReadScope Scope(AccessContext, AllocationResourceId);
+				return IsLiveIndexInternal(Id.GetIndex());
+			}
+		}
+		ValidateAllocatorRead(EAllocatorRead::Pending);
+		return IsLiveIndexInternal(Id.GetIndex());
+	}
+
+	/** Number of committed ids. Deferred mode: as IsValidIndex. */
+	int32 Num() const
+	{
+		ValidateAllocatorRead(EAllocatorRead::Committed);
+		return FBaseDataManager::Num();
+	}
+
+	/**
+	 * Windowed mode: allocation window only.
+	 * Deferred mode: any time, on the render thread (waits for the tasks using the allocator state or an Immediate array) or in a task that declared Allocations; the id has data from the next LockAllocations.
+	 */
 	FId Allocate(int32 TypeId)
 	{
+		if (AllocationMode == EAllocationMode::Deferred)
+		{
+			checkf(!IsParallelAccess(), TEXT("Allocate on %s from a parallel body; the allocator state is shared by the whole declared access."), DebugTypeName);
+			FAllocatorWriteScope Scope(*this, ResolveAccessContext());
+			return FId(IdAllocator.Reserve(TypeId, PendingMask, PendingChunks));
+		}
 		return FId(AllocateInternal(TypeId, DirtyState));
 	}
 
+	/** Windowed mode: allocation window only, after MarkDeleted. Deferred mode: as Allocate; takes effect at the next update. */
 	void Free(FId Id)
 	{
 		check(Id.IsValid());
+		if (AllocationMode == EAllocationMode::Deferred)
+		{
+			checkf(!IsParallelAccess(), TEXT("Free on %s from a parallel body; the allocator state is shared by the whole declared access."), DebugTypeName);
+			FAllocatorWriteScope Scope(*this, ResolveAccessContext());
+			CheckLiveIndexInternal(Id.GetIndex());
+			IdAllocator.ReleaseDeferred(Id.GetIndex(), PendingMask, PendingChunks);
+			return;
+		}
 		// Make sure we're not deleting something that was not marked for delete.
 		check(DirtyState.IsDeleted(Id));
 		FreeInternal(Id.GetIndex(), DirtyState);
@@ -3460,8 +4160,10 @@ public:
 			return *this;
 		}
 
-		template <typename DataType>
-		FFilter& Any(const TDataArray<DataType, EMapping::Sparse>& Array)
+		/** Existence term for sparse and Immediate arrays: only ids with a constructed element. Immediate: freed ids keep their element until the commit, see EMapping::Immediate. */
+		template <typename DataType, EMapping Mapping>
+		requires (Mapping == EMapping::Sparse || Mapping == EMapping::Immediate)
+		FFilter& Any(const TDataArray<DataType, Mapping>& Array)
 		{
 			AnyItems.Emplace(FItem{ &Array.GetValidMask(), &Array.GetValidChunkSummary() });
 			return *this;
@@ -3509,9 +4211,10 @@ public:
 			return *this;
 		}
 
-		/** Existence term for sparse arrays: only IDs with an allocated element (ANDed with the other terms). */
-		template <typename DataType>
-		FFilter& All(const TDataArray<DataType, EMapping::Sparse>& Array)
+		/** Existence term for sparse and Immediate arrays: only IDs with an allocated element (ANDed with the other terms). */
+		template <typename DataType, EMapping Mapping>
+		requires (Mapping == EMapping::Sparse || Mapping == EMapping::Immediate)
+		FFilter& All(const TDataArray<DataType, Mapping>& Array)
 		{
 			AllItems.Emplace(FItem{ &Array.GetValidMask(), &Array.GetValidChunkSummary() });
 			return *this;
@@ -3649,6 +4352,7 @@ public:
 		TFilteredIdView(const FFilter& Filter, const TDataManager& InSceneData)
 			: SceneData(InSceneData)
 		{
+			SceneData.ValidateAllocatorRead(EAllocatorRead::Committed);
 			AllocatedMask = &SceneData.IdAllocator.AllocatedIdMask;
 			const int32 NumChunks = AllocatedMask->NumChunks();
 
@@ -3949,9 +4653,89 @@ public:
 			Array->EndWrite(DebugId);
 			AccessContext.EndWriteAccess(Array->GetResourceId());
 		}
-		LockAllocationsInternal(DirtyState.DeletedMask.GetBits(), DirtyState.AddedMask.GetBits());
-		DirtyState.LockAllocations(DataArrays.Num());
+		if (AllocationMode == EAllocationMode::Deferred)
+		{
+			// Held across the array updates too: the immediate-mapped ones read the pending state.
+			FAllocatorWriteScope Scope(*this, AccessContext);
+			IdAllocator.CommitDeferred(PendingMask, PendingChunks, DirtyState.DeletedMask, DirtyState.AddedMask);
+			LockAllocationsInternal(DirtyState.DeletedMask.GetBits(), DirtyState.AddedMask.GetBits());
+			DirtyState.LockAllocations(DataArrays.Num());
+			for (const FBaseDataArray* Array : ImmediateArrays)
+			{
+				DirtyState.ClearUncommittedMarks(Array->GetRegistrationId(), IdAllocator.AllocatedIdMask);
+			}
+		}
+		else
+		{
+			LockAllocationsInternal(DirtyState.DeletedMask.GetBits(), DirtyState.AddedMask.GetBits());
+			DirtyState.LockAllocations(DataArrays.Num());
+		}
 	}
+
+private:
+	/** As IsValidIndex, unvalidated. */
+	bool IsValidIndexInternal(FId Id) const
+	{
+		return Id.IsValid() && IdAllocator.AllocatedIdMask.IsValidIndex(Id.GetIndex()) && IdAllocator.AllocatedIdMask[Id.GetIndex()];
+	}
+
+	enum class EAllocatorRead : uint8
+	{
+		/** The committed ids: in deferred mode written by the render thread's LockAllocations alone. */
+		Committed,
+		/** The pending state too, which Allocate and Free also write from declared tasks. */
+		Pending,
+	};
+
+	/**
+	 * Validation builds, deferred mode: in a task, the allocation resource must be declared (ReadAllocations or Allocations).
+	 * On the render thread, committed-state reads need no sync; pending-state reads must not race a declared writer.
+	 */
+	SCENE_DATA_FORCEINLINE void ValidateAllocatorRead([[maybe_unused]] EAllocatorRead Read) const
+	{
+#if SCENE_DATA_VALIDATE_ACCESS_CONTEXT
+		if (AllocationMode == EAllocationMode::Deferred)
+		{
+			ValidateDeferredAllocatorRead(Read);
+		}
+#endif
+	}
+
+#if SCENE_DATA_VALIDATE_ACCESS_CONTEXT
+	FORCENOINLINE void ValidateDeferredAllocatorRead(EAllocatorRead Read) const
+	{
+		FBaseAccessContext& AccessContext = ResolveAccessContext();
+		if (AccessContext.IsRoot())
+		{
+			if (!IsInRenderingThread() && !IsParallelAccess())
+			{
+				ensureMsgf(false, TEXT("SceneData: allocator state of %s read from a task that declares no access to it; declare FParameters::ReadAllocations."), DebugTypeName);
+				return;
+			}
+			if (Read == EAllocatorRead::Committed)
+			{
+				return;
+			}
+		}
+		FBaseAccessContext::FReadScope Scope(AccessContext, AllocationResourceId, FBaseAccessContext::ESyncMode::ValidateOnly);
+	}
+
+	/** As ValidateDeferredAllocatorRead for the committed ids, except that a task may have declared the array instead of the allocations. */
+	FORCENOINLINE void ValidateDeferredArrayIdRead(int32 ArrayResourceId) const
+	{
+		FBaseAccessContext& AccessContext = ResolveAccessContext();
+		if (!AccessContext.IsRoot())
+		{
+			const FTaskAccessRights& AccessRights = *AccessContext.AccessRights;
+			if (!AccessRights.EnabledReaders[AllocationResourceId] && !AccessRights.EnabledWriters[AllocationResourceId])
+			{
+				FBaseAccessContext::FReadScope Scope(AccessContext, ArrayResourceId, FBaseAccessContext::ESyncMode::ValidateOnly);
+				return;
+			}
+		}
+		ValidateDeferredAllocatorRead(EAllocatorRead::Committed);
+	}
+#endif
 };
 
 /**
@@ -4022,11 +4806,18 @@ public:
 		{
 			ReadDependencies.Emplace(DataArray->GetResourceId(), Flags);
 		}
+		if (DataManager.GetAllocationMode() == EAllocationMode::Deferred)
+		{
+			ReadDependencies.Emplace(DataManager.GetAllocationResourceId(), Flags);
+		}
 		AddManager<ManagerType>(DataManager);
 		return *this;
 	}
 
-	/** Declares write access to EVERY data array in the manager - a full barrier against all other access to them. Intended for manager-lifecycle work (e.g. EndUpdate); prefer declaring the specific arrays the task writes. */
+	/**
+	 * Declares write access to EVERY data array in the manager, and in deferred allocation mode its Allocations - a full barrier against all other access to them.
+	 * Intended for manager-lifecycle work (e.g. EndUpdate); prefer declaring the specific arrays the task writes.
+	 */
 	template <typename ManagerType>
 	requires std::is_base_of_v<FBaseDataManager, ManagerType>
 	FParameters& WriteAll(ManagerType& DataManager, EAccessFlags Flags = EAccessFlags::Default)
@@ -4036,6 +4827,45 @@ public:
 		{
 			WriteDependencies.Emplace(DataArray->GetResourceId(), Flags);
 		}
+		if (DataManager.GetAllocationMode() == EAllocationMode::Deferred)
+		{
+			WriteDependencies.Emplace(DataManager.GetAllocationResourceId(), Flags);
+		}
+		AddManager<ManagerType>(DataManager);
+		return *this;
+	}
+
+	/**
+	 * Declares Allocate and Free on a manager in deferred allocation mode (its reservations and queued frees).
+	 * They write the pending state, which every Immediate array of the manager reads, so this declares writing those arrays too.
+	 */
+	template <typename ManagerType>
+	requires std::is_base_of_v<FBaseDataManager, ManagerType>
+	FParameters& Allocations(ManagerType& DataManager, EAccessFlags Flags = EAccessFlags::Default)
+	{
+		CheckSameDomain(DataManager.GetDependencyManager());
+		checkf(DataManager.GetAllocationMode() == EAllocationMode::Deferred, TEXT("Declaring allocations of %s, which is not in deferred allocation mode."), DataManager.GetDebugTypeName());
+		WriteDependencies.Emplace(DataManager.GetAllocationResourceId(), Flags);
+		for (const FBaseDataArray* Array : DataManager.ImmediateArrays)
+		{
+			WriteDependencies.Emplace(Array->GetResourceId(), Flags);
+		}
+		AddManager<ManagerType>(DataManager);
+		return *this;
+	}
+
+	/**
+	 * Declares reading the allocator state of a manager in deferred allocation mode: IsValidIndex, IsLiveIndex, id views and filters.
+	 * Orders the task after the Allocate, Free and commit before it, and those after it.
+	 * Implied by Allocations, WriteAll and ReadAll; not by access to an Immediate array, which covers only that array's own liveness checks.
+	 */
+	template <typename ManagerType>
+	requires std::is_base_of_v<FBaseDataManager, ManagerType>
+	FParameters& ReadAllocations(ManagerType& DataManager, EAccessFlags Flags = EAccessFlags::Default)
+	{
+		CheckSameDomain(DataManager.GetDependencyManager());
+		checkf(DataManager.GetAllocationMode() == EAllocationMode::Deferred, TEXT("Declaring allocator reads of %s, which is not in deferred allocation mode."), DataManager.GetDebugTypeName());
+		ReadDependencies.Emplace(DataManager.GetAllocationResourceId(), Flags);
 		AddManager<ManagerType>(DataManager);
 		return *this;
 	}
@@ -4092,7 +4922,8 @@ namespace Detail
 	 */
 	inline bool ShouldRunAsync(const FDependencyManager& DependencyManager, bool bWantsAsync, const TCHAR* TaskDebugName)
 	{
-		if (!bWantsAsync)
+		// Without multithreading (-nothreading) nothing runs async, so subsystems that are only safe from one thread (e.g. IoDispatcher issue) are not called concurrently.
+		if (!bWantsAsync || !FPlatformProcess::SupportsMultithreading())
 		{
 			return false;
 		}
@@ -4358,6 +5189,8 @@ inline void TDataManager<InDataTraitsType>::EndUpdate()
 template <typename InDataTraitsType>
 inline void TDataManager<InDataTraitsType>::BeginReadOnlyUntracked()
 {
+	// Deferred Allocate and Free may run at any time and write the pending state that untracked Immediate-array reads use.
+	checkf(AllocationMode != EAllocationMode::Deferred, TEXT("%s: a deferred-allocation manager cannot enter ReadOnlyUntracked."), DebugTypeName);
 	// Add a write dep for all arrays to enforce a barrier.
 	auto Params = MakeParameters().WriteAll(*this);
 	AddProcessingTask(Params, [this]()
