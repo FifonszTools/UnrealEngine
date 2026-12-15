@@ -21,8 +21,6 @@ class FVertexFactoryType;
 class ITargetPlatform;
 class UMaterialInterface;
 struct FDebugShaderTypeInfo;
-struct FExpressionInput;
-struct FPackageFileVersion;
 
 #if WITH_EDITOR
 /**
@@ -62,9 +60,6 @@ UE_API EMaterialQualityLevel::Type GetMaterialQualityLevelForCooking(
 	UMaterialInterface* InShaderMapOwner,
 	const EShaderPlatform InShaderPlatform,
 	const EMaterialQualityLevel::Type InQualityLevel);
-
-/** TODO - This can be removed whenever VER_UE4_MATERIAL_ATTRIBUTES_REORDERING is no longer relevant. */
-UE_API void DoMaterialAttributeReorder(FExpressionInput* Input, const FPackageFileVersion&, int32 RenderObjVer, int32 UE5MainVer);
 #endif // WITH_EDITOR
 
 #undef UE_API

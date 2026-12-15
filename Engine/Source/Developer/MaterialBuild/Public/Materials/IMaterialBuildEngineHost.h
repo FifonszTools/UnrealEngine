@@ -162,8 +162,9 @@ public:
 	virtual bool TranslateMaterialToHLSLLegacy(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment, bool& bOutWasCacheHit) = 0;
 
 	/**
-	 * The load fixups below need expression classes that Engine has, and do nothing without it. Each runs at most once per
-	 * material load, and only for content whose version or Substrate setting needs it.
+	 * Load fixups. Each runs at most once per material load, and only for content whose version or Substrate setting needs it.
+	 * The default host runs the reordering, the SM6 fix and the refraction check; the others need expression classes that
+	 * Engine has, and do nothing without it.
 	 */
 
 	/** Applies the reordering of material attribute pins since the version Material was saved with to its legacy and current inputs. */

@@ -60,7 +60,6 @@ struct FMaterialAttributesInput;
 struct FMaterialInstanceBasePropertyOverrides;
 struct FMaterialParameterInfo;
 struct FMaterialShaderParameters;
-struct FPackageFileVersion;
 struct FPreshaderStats;
 struct FPropertyChangedEvent;
 struct FShaderCompilerEnvironment;
@@ -110,12 +109,6 @@ public:
 	virtual void MaterialInterface_AnalyzeMaterialCompilationInCallback(UMaterialInterface& Material, TFunctionRef<void(FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult) = 0;
 	virtual void MaterialInterface_AnalyzeMaterialCustomOutput(UMaterialInterface& Material, UMaterialExpressionCustomOutput* InCustomOutput, int32 InOutputIndex, FMaterialAnalysisResult& OutResult) = 0;
 	virtual void MaterialInterface_AnalyzeMaterialPropertyEx(UMaterialInterface& Material, EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult) = 0;
-
-	/**
-	 * Fixes up the connections of Expression's inputs to Break Material Attributes expressions in data saved before the
-	 * attribute order changed.
-	 */
-	virtual void MaterialExpression_ReorderMaterialAttributeInputs(UMaterialExpression& Expression, const FPackageFileVersion& UEVer, int32 RenderObjVer, int32 UE5MainVer) = 0;
 
 	// UMaterialFunction hooks that need Engine: the preview material, the editor's graph and the legacy compile. MaterialBuild's
 	// FMaterialFunctionEditorEvents reads the rest of the function's graph.

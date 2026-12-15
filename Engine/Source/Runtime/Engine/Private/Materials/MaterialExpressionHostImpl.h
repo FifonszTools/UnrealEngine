@@ -13,7 +13,6 @@ class UMaterialExpression;
 struct FExpressionInput;
 struct FGuid;
 struct FMaterialAttributesInput;
-struct FPackageFileVersion;
 struct FPropertyChangedEvent;
 struct FSubstrateOperator;
 
@@ -23,7 +22,6 @@ struct FSubstrateOperator;
 namespace UE::Materials::Private
 {
 #if WITH_EDITOR
-	void MaterialExpression_ReorderMaterialAttributeInputsImpl(UMaterialExpression& Expression, const FPackageFileVersion& UEVer, int32 RenderObjVer, int32 UE5MainVer);
 	int32 MaterialCompiler_ErrorImpl(FMaterialCompiler& Compiler, const TCHAR* Message);
 	FSubstrateOperator* MaterialExpression_SubstrateTopologyFromCompilerImpl(UMaterialExpression& Expression, FMaterialCompiler& Compiler, UMaterialExpression* Parent, int32 OutputIndex);
 	void MaterialExpression_BuildUnsupportedImpl(UMaterialExpression& Expression, FMaterialEmitter& Emitter);

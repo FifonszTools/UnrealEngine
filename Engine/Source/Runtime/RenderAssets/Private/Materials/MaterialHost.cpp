@@ -170,8 +170,6 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	virtual void MaterialInterface_AnalyzeMaterialCustomOutput(UMaterialInterface&, UMaterialExpressionCustomOutput*, int32, FMaterialAnalysisResult&) override {}
 	virtual void MaterialInterface_AnalyzeMaterialPropertyEx(UMaterialInterface&, EMaterialProperty, FMaterialAnalysisResult&) override {}
 
-	virtual void MaterialExpression_ReorderMaterialAttributeInputs(UMaterialExpression&, const FPackageFileVersion&, int32, int32) override {}
-
 	virtual void MaterialFunction_PostEditChangeProperty(UMaterialFunction&, FPropertyChangedEvent&) override {}
 	virtual UMaterialInterface* MaterialFunction_GetPreviewMaterial(UMaterialFunction&) override { return nullptr; }
 	virtual bool MaterialFunction_ValidateFunctionUsage(UMaterialFunction&, FMaterialCompiler*, const FFunctionExpressionOutput&) override { return true; }

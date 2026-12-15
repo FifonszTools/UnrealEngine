@@ -8,6 +8,7 @@
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
 #include "Templates/Casts.h"
+#include "Templates/Function.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
 class UClass;
@@ -46,9 +47,17 @@ public:
 		return Cast<T>(SaveAndReload(Package, ObjectName));
 	}
 
+	// As SaveAndReload, but EditSavedFile gets the file name of the saved package before the load, to change the file as an
+	// older version of the asset would have it.
+	template <typename T>
+	T* SaveEditAndReload(UPackage& Package, const TCHAR* ObjectName, TFunctionRef<void(const FString& Filename)> EditSavedFile)
+	{
+		return Cast<T>(SaveAndReload(Package, ObjectName, &EditSavedFile));
+	}
+
 private:
 	UObject* NewAsset(UClass* Class, UPackage& Package, const TCHAR* Name);
-	UObject* SaveAndReload(UPackage& Package, const TCHAR* ObjectName);
+	UObject* SaveAndReload(UPackage& Package, const TCHAR* ObjectName, TFunctionRef<void(const FString&)>* EditSavedFile = nullptr);
 
 	FString RootDir;
 	FString ContentDir;

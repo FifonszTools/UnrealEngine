@@ -10,6 +10,7 @@
 #include "MaterialShared.h"
 #include "Materials/IMaterialBuildHost.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialBuildLoadFixups.h"
 #include "Materials/MaterialCookDeterminism.h"
 #include "Materials/MaterialExpressionTranslation.h"
 #include "Materials/MaterialFunction.h"
@@ -328,7 +329,11 @@ void UMaterialExpression::Serialize(FStructuredArchive::FRecord Record)
 	const int32 RenderVer = Archive.CustomVer(FRenderingObjectVersion::GUID);
 	const int32 UE5Ver = Archive.CustomVer(FUE5MainStreamObjectVersion::GUID);
 
-	UE::Materials::GetMaterialBuildHost().MaterialExpression_ReorderMaterialAttributeInputs(*this, UEVer, RenderVer, UE5Ver);
+	// Reorders the output index of every input connected to a Break Material Attributes node, for the pin order of the saved version.
+	for (FExpressionInputIterator It{ this }; It; ++It)
+	{
+		UE::MaterialBuild::ReorderMaterialAttributeInput(It.Input, UEVer, RenderVer, UE5Ver);
+	}
 #endif // WITH_EDITOR
 }
 

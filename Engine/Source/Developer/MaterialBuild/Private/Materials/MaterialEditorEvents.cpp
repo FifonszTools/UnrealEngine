@@ -248,7 +248,7 @@ void FMaterialEditorEvents::PostLoadEditorOnlyPre()
 		MoveExpressionInput(LegacyData.CustomizedUVs_DEPRECATED[i], EditorOnly->CustomizedUVs[i]);
 	}
 
-	// Only inputs from Break Material Attributes expressions need reordering, and that expression class is Engine's.
+	// Only inputs from Break Material Attributes expressions need reordering.
 	UE::MaterialBuild::GetEngineHost().ReorderMaterialAttributeInputs(Material);
 
 	if (LegacyData.ParameterGroupData_DEPRECATED.Num() > 0)

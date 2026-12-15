@@ -1296,31 +1296,6 @@ bool FMaterialBuildEngineData::CheckInValidStateForCompilation(class FMaterialCo
 
 #endif // WITH_EDITOR
 
-#if WITH_EDITOR
-bool UE::MaterialBuild::FixFeatureLevelNodesForSM6(TConstArrayView<TObjectPtr<UMaterialExpression>> InExpressions)
-{
-	bool bRequiredChange = false;
-	for (int32 ExpressionIndex = 0; ExpressionIndex < InExpressions.Num(); ExpressionIndex++)
-	{
-		UMaterialExpressionFeatureLevelSwitch* Expression = Cast<UMaterialExpressionFeatureLevelSwitch>(InExpressions[ExpressionIndex]);
-		if (Expression != nullptr)
-		{
-			FExpressionInput const& ExpressionSM5 = Expression->Inputs[ERHIFeatureLevel::SM5];
-			FExpressionInput& ExpressionSM6 = Expression->Inputs[ERHIFeatureLevel::SM6];
-
-			if (ExpressionSM5.IsConnected() && !ExpressionSM6.IsConnected())
-			{
-				ExpressionSM6.Connect(ExpressionSM5.OutputIndex, ExpressionSM5.Expression);
-				bRequiredChange = true;
-			}
-		}
-	}
-
-	return bRequiredChange;
-}
-#endif // WITH_EDITOR
-
-
 namespace UE::Materials::Private
 {
 
@@ -1335,49 +1310,6 @@ struct FMaterialBuildAccess
 	static void GatherExpressionsForCustomInterpolators(const FMaterialResource& Resource, TArray<UMaterialExpression*>& OutExpressions)
 	{
 		Resource.Material->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsForCustomInterpolators(OutExpressions);
-	}
-
-	// Applies the reordering of material attribute pins since the version Material was saved with. See IMaterialBuildEngineHost::ReorderMaterialAttributeInputs.
-	static void ReorderMaterialAttributeInputs(UMaterial& Material)
-	{
-	UMaterialEditorOnlyData* EditorOnly = Material.GetEditorOnlyData();
-	check(EditorOnly != nullptr);
-	FMaterialLegacyBuildData& LegacyData = Material.GetPartial<FMaterialLegacyBuildData>();
-
-	const int32 UE5MainVer = Material.GetLinkerCustomVersion(FUE5MainStreamObjectVersion::GUID);
-	const FPackageFileVersion UEVer = Material.GetLinkerUEVersion();
-	const int32 RenderObjVer = Material.GetLinkerCustomVersion(FRenderingObjectVersion::GUID);
-	DoMaterialAttributeReorder(&LegacyData.DiffuseColor_DEPRECATED, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&LegacyData.SpecularColor_DEPRECATED, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->BaseColor, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->Metallic, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->Specular, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->Roughness, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->Anisotropy, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->Normal, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->Tangent, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->EmissiveColor, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->Opacity, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->OpacityMask, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->WorldPositionOffset, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->SubsurfaceColor, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->ClearCoat, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->ClearCoatRoughness, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->AmbientOcclusion, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->Refraction, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->CustomizedUVs[0], UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->CustomizedUVs[1], UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->CustomizedUVs[2], UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->CustomizedUVs[3], UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->CustomizedUVs[4], UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->CustomizedUVs[5], UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->CustomizedUVs[6], UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->CustomizedUVs[7], UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->PixelDepthOffset, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->ShadingModelFromMaterialExpression, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->FrontMaterial, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->SurfaceThickness, UEVer, RenderObjVer, UE5MainVer);
-	DoMaterialAttributeReorder(&EditorOnly->Displacement, UEVer, RenderObjVer, UE5MainVer);
 	}
 
 	static int32 CompilePropertyAndSetMaterialProperty(const FMaterialResource& Resource, EMaterialProperty Property, FMaterialCompiler* Compiler, EShaderFrequency OverrideShaderFrequency, bool bUsePreviousFrameTime)
@@ -1776,11 +1708,6 @@ struct FMaterialBuildAccess
 };
 
 #if WITH_EDITOR
-void FMaterialBuildEngineFixups::ReorderMaterialAttributeInputs(UMaterial& Material)
-{
-	FMaterialBuildAccess::ReorderMaterialAttributeInputs(Material);
-}
-
 void FMaterialBuildEngineFixups::ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix)
 {
 	FMaterialBuildAccess::ApplyLegacyPostLoadFixups(Material, bNeedsDecalFix);

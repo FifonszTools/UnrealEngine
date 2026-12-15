@@ -64,7 +64,7 @@ UObject* FMaterialCookFixture::NewAsset(UClass* Class, UPackage& Package, const 
 	return NewObject<UObject>(&Package, Class, Name, RF_Public | RF_Standalone);
 }
 
-UObject* FMaterialCookFixture::SaveAndReload(UPackage& Package, const TCHAR* ObjectName)
+UObject* FMaterialCookFixture::SaveAndReload(UPackage& Package, const TCHAR* ObjectName, TFunctionRef<void(const FString&)>* EditSavedFile)
 {
 	const FString PackageName = Package.GetName();
 	const FString Filename = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetAssetPackageExtension());
@@ -82,6 +82,11 @@ UObject* FMaterialCookFixture::SaveAndReload(UPackage& Package, const TCHAR* Obj
 	if (Saved.IsValid(/*bEvenIfGarbage*/ true))
 	{
 		return nullptr;
+	}
+
+	if (EditSavedFile)
+	{
+		(*EditSavedFile)(Filename);
 	}
 
 	UObject* Loaded = StaticLoadObject(UObject::StaticClass(), nullptr, *(PackageName + TEXT(".") + ObjectName));

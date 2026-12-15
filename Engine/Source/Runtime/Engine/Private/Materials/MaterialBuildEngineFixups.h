@@ -51,8 +51,7 @@ struct FMaterialBuildEngineFixups
 	static bool ShouldForcePlanePreview(UMaterial& Material);
 	static bool IsRefractionPinPluggedIn(UMaterial& Material, const UMaterialEditorOnlyData* EditorOnly);
 
-	/** The Engine load steps of IMaterialBuildEngineHost: attribute pin reorder, legacy content fixups, and the post-propagate Substrate and volumetric cloud fixups. */
-	static void ReorderMaterialAttributeInputs(UMaterial& Material);
+	/** The Engine load steps of IMaterialBuildEngineHost: legacy content fixups, and the post-propagate Substrate and volumetric cloud fixups. */
 	static void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix);
 	static void ApplyPostPropagateFixups(UMaterial& Material);
 

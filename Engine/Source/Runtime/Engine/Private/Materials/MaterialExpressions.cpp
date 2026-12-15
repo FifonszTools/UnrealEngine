@@ -2856,7 +2856,7 @@ int32 FMaterialExpressionMakeMaterialAttributesTranslation::Compile(FMaterialCom
  	static_assert(MP_MAX == 35, 
 		"New material properties should be added to the end of the inputs for this expression. \
 		The order of properties here should match the material results pins, the make material attriubtes node inputs and the mapping of IO indices to properties in GetMaterialPropertyFromInputOutputIndex().\
-		Insertions into the middle of the properties or a change in the order of properties will also require that existing data is fixed up in DoMaterialAttributeReorder().\
+		Insertions into the middle of the properties or a change in the order of properties will also require that existing data is fixed up in UE::MaterialBuild::ReorderMaterialAttributeInput().\
 		");
 
 	EMaterialProperty Property = FMaterialAttributeDefinitionMap::GetProperty(Compiler->GetMaterialAttribute());

@@ -4,6 +4,7 @@
 #include "Materials/IMaterialBuildEngineHost.h"
 
 #include "Materials/Material.h"
+#include "Materials/MaterialBuildLoadFixups.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialUpdateScope.h"
 
@@ -103,18 +104,20 @@ public:
 		return false;
 	}
 
-	virtual void ReorderMaterialAttributeInputs(UMaterial&) override {}
+	virtual void ReorderMaterialAttributeInputs(UMaterial& Material) override { UE::MaterialBuild::ReorderMaterialAttributeInputs(Material); }
 	virtual void ApplyLegacyPostLoadFixups(UMaterial&, bool) override {}
 	virtual void ApplyPostPropagateFixups(UMaterial&) override {}
-	virtual bool FixFeatureLevelNodesForSM6(TConstArrayView<TObjectPtr<UMaterialExpression>>) override { return false; }
+	virtual bool FixFeatureLevelNodesForSM6(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions) override { return UE::MaterialBuild::FixFeatureLevelNodesForSM6(Expressions); }
 
-	// Without the material attributes nodes, only the material's own refraction input can set refraction: an expression,
-	// or a constant other than the default of 1.
+	// Without Engine, refraction comes from the refraction input or from Make Material Attributes nodes in the material and the
+	// functions it calls; Set Material Attributes nodes and layers need Engine.
 	virtual bool IsRefractionPinPluggedIn(UMaterial& Material) override
 	{
 		const UMaterialEditorOnlyData* EditorOnly = Material.GetEditorOnlyData();
-		return EditorOnly && (EditorOnly->Refraction.Expression
-			|| (EditorOnly->Refraction.UseConstant && FMath::Abs(EditorOnly->Refraction.Constant - 1.0f) >= UE_KINDA_SMALL_NUMBER));
+		return EditorOnly && UE::MaterialBuild::IsRefractionPinPluggedIn(*EditorOnly, [&Material](TFunctionRef<bool(UMaterialExpression*)> Predicate)
+		{
+			UE::MaterialBuild::ForEachExpressionInMaterialAndFunctionCalls(Material, Predicate);
+		});
 	}
 
 	virtual void UpdateSubstratePropertyConnectedMask(UMaterialEditorOnlyData&, FMaterialCachedExpressionData&) override {}

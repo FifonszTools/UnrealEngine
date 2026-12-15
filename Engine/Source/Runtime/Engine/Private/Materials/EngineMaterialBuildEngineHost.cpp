@@ -22,6 +22,7 @@
 #include "Materials/MaterialAggregate.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialBuildEngineFixups.h"
+#include "Materials/MaterialBuildLoadFixups.h"
 #include "Materials/MaterialEditorBridge.h"
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
@@ -319,7 +320,7 @@ public:
 
 	virtual void ReorderMaterialAttributeInputs(UMaterial& Material) override
 	{
-		FMaterialBuildEngineFixups::ReorderMaterialAttributeInputs(Material);
+		UE::MaterialBuild::ReorderMaterialAttributeInputs(Material);
 	}
 
 	virtual void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix) override

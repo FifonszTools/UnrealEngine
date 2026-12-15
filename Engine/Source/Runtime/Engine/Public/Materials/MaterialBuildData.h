@@ -86,9 +86,6 @@ namespace UE::MaterialBuild
 	 */
 	UE_API bool IsDynamicParameter(const UMaterialExpression* Expression);
 
-	/** Fixup feature level nodes that haven't set the SM6 pin. Returns true if a fixup was needed. */
-	UE_API bool FixFeatureLevelNodesForSM6(TConstArrayView<TObjectPtr<UMaterialExpression>> InExpressions);
-
 	struct FLayersInterfaces
 	{
 		TConstArrayView<UMaterialFunctionInterface*> Layers;

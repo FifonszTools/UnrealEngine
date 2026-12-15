@@ -35,12 +35,12 @@
 
 #if WITH_EDITOR
 #include "Materials/MaterialAttributeDefinitionMap.h"
+#include "Materials/MaterialBuildLoadFixups.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionClearCoatNormalCustomOutput.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
-#include "Materials/MaterialExpressionMakeMaterialAttributes.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureOutput.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
@@ -1884,33 +1884,20 @@ bool FMaterialBuildEngineFixups::ShouldForcePlanePreview(UMaterial& Material)
 
 bool FMaterialBuildEngineFixups::IsRefractionPinPluggedIn(UMaterial& Material, const UMaterialEditorOnlyData* EditorOnly)
 {
-	// check for a distortion value
-	if (EditorOnly->Refraction.Expression
-		|| (EditorOnly->Refraction.UseConstant && FMath::Abs(EditorOnly->Refraction.Constant - 1.0f) >= UE_KINDA_SMALL_NUMBER))
+	// The refraction input and the Make Material Attributes nodes, which MaterialBuild checks, through every function and layer.
+	if (UE::MaterialBuild::IsRefractionPinPluggedIn(*EditorOnly, [&Material](TFunctionRef<bool(UMaterialExpression*)> Predicate)
+		{
+			Material.GetPartial<FMaterialBuildEngineData>().ForEachExpressionInMaterialAndFunctions(Predicate);
+		}))
 	{
 		return true;
 	}
 
-	// check the material attributes for refraction expressions as well
+	// check the Set Material Attributes nodes, which only Engine has, for refraction as well
 	if (EditorOnly->MaterialAttributes.Expression)
 	{
 		// The node that possibly sets the refraction attribute can be anywhere in the sub-graph that eventually connects
-		// to the material output expression. We need to look for any node of type [Make/Set]MaterialAttributes in this subgraph
-		// and check whether it writes to the Refraction attribute.
-
-		// For that we use GetAllExpressionsInMaterialAndFunctionsOfType which truly parse all functions.
-		// It however do not check if the node is really connected to the graph so it can be over conservative.
-
-		TArray<UMaterialExpressionMakeMaterialAttributes*> MakeAttributeExpressions;
-		Material.GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionMakeMaterialAttributes>(MakeAttributeExpressions);
-		for (UMaterialExpressionMakeMaterialAttributes* MakeAttributeExpression : MakeAttributeExpressions)
-		{
-			if (MakeAttributeExpression && MakeAttributeExpression->Refraction.Expression)
-			{
-				return true;
-			}
-		}
-
+		// to the material output expression. It however does not check if the node is really connected to the graph so it can be over conservative.
 		TArray<UMaterialExpressionSetMaterialAttributes*> SetMaterialAttributesExpressions;
 		Material.GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionSetMaterialAttributes>(SetMaterialAttributesExpressions);
 		for (UMaterialExpressionSetMaterialAttributes* SetMaterialAttributesExpression : SetMaterialAttributesExpressions)
