@@ -516,11 +516,11 @@ void FSlateDebuggerSubsystemTest::Define()
 				FScopedScriptExceptionCapture Capture;
 				FScopedScriptExceptionCapture::CallWithinScriptContext([]()
 				{
-					USlateDebuggerSubsystem::Get()->GetFocusEvents(TEXT(""), TEXT("FocusReceived"));
+					USlateDebuggerSubsystem::Get()->GetFocusEvents(TEXT(""), TEXT("NotAnEventType"));
 				});
 				EventTypeMessage = Capture.GetCapturedMessage();
 			}
-			TestTrue(TEXT("Misspelled event type raises"), EventTypeMessage.Contains(TEXT("Unknown EventTypeFilter 'FocusReceived'")));
+			TestTrue(TEXT("An unknown event type raises"), EventTypeMessage.Contains(TEXT("Unknown EventTypeFilter 'NotAnEventType'")));
 
 			FString CauseMessage;
 			{
