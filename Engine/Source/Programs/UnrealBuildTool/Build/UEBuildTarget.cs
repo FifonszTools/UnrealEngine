@@ -8882,6 +8882,8 @@ namespace UnrealBuildTool
 				return;
 			}
 
+			globalCompileEnvironment.HasUndeclaredGeneratedCPPFiles = true;
+
 			UhtTables tables = new();
 			tables.AddPlugins(makefile.EnabledUhtPlugins.Select(x => x.FullName));
 

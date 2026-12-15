@@ -739,6 +739,11 @@ namespace UnrealBuildTool
 		public List<string> ExtraGeneratedCPPFileTypes;
 
 		/// <summary>
+		/// Whether UHT plugins can write generated CPP files that are not declared before UHT runs
+		/// </summary>
+		public bool HasUndeclaredGeneratedCPPFiles;
+
+		/// <summary>
 		/// The C++ preprocessor definitions to use.
 		/// </summary>
 		public List<string> Definitions;
@@ -1024,6 +1029,7 @@ namespace UnrealBuildTool
 			ForceIncludeFiles = [.. other.ForceIncludeFiles];
 			AdditionalPrerequisites = [.. other.AdditionalPrerequisites];
 			ExtraGeneratedCPPFileTypes = other.ExtraGeneratedCPPFileTypes;
+			HasUndeclaredGeneratedCPPFiles = other.HasUndeclaredGeneratedCPPFiles;
 			FileInlineSourceMap = new(other.FileInlineSourceMap);
 			HeaderCppGeneratedCppMap = other.HeaderCppGeneratedCppMap; // Shared, not copied: it is only read after the module has filled it in
 			Definitions = [.. other.Definitions];

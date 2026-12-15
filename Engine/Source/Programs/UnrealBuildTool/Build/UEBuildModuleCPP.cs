@@ -123,7 +123,15 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <param name="Directory">The directory</param>
 		/// <param name="ExpectedFiles">Files the generator will write. Not exhaustive</param>
-		public record class GeneratedCppDirectory(DirectoryItem Directory, List<FileItem> ExpectedFiles);
+		public record class GeneratedCppDirectory(DirectoryItem Directory, List<FileItem> ExpectedFiles)
+		{
+			/// <summary>
+			/// Gets the generated files to compile
+			/// </summary>
+			/// <param name="includeUndeclaredFiles">Whether to add the files in the directory that were not declared</param>
+			/// <returns>The declared files, and the other files in the directory if requested</returns>
+			public IEnumerable<FileItem> GetFiles(bool includeUndeclaredFiles) => includeUndeclaredFiles ? ExpectedFiles.Concat(Directory.EnumerateFiles()).Distinct() : ExpectedFiles;
+		}
 
 		/// <summary>
 		/// Directories containing *.gen.cpp files for this module.  If this is null then this module doesn't have any generated code.
@@ -730,7 +738,8 @@ namespace UnrealBuildTool
 				{
 					string prefix = generatedDir.Directory.Name + '/'; // "UHT/" or "VNI/"
 
-					foreach (FileItem file in generatedDir.ExpectedFiles.Concat(generatedDir.Directory.EnumerateFiles()).Distinct())
+					// Without UHT plugins, code generation can still be running here, and the directory can hold outputs that it has yet to delete
+					foreach (FileItem file in generatedDir.GetFiles(generatedCPPCompileEnvironment.HasUndeclaredGeneratedCPPFiles))
 					{
 						string fileName = file.Name;
 						if (fileName.EndsWith(".gen.cpp", System.StringComparison.Ordinal))
