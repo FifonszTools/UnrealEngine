@@ -2288,7 +2288,11 @@ bool FFontCache::FlushCache()
 		TRACE_BOOKMARK(TEXT("Slate::FontCacheFlushed"));
 
 		FlushData();
-		ReleaseResources();
+
+		// The textures are not released here: emptying AllFontTextures below destroys them, and each one hands its
+		// rendering resources to its renderer to release once nothing in flight still reads them (FontAtlasRHI retires
+		// them behind an RHI thread fence). Releasing them now would leave commands recorded earlier with no texture.
+		OnReleaseResourcesDelegate.Broadcast(*this);
 
 		SET_DWORD_STAT(STAT_SlateNumFontAtlases, 0);
 		SET_DWORD_STAT(STAT_SlateNumFontNonAtlasedTextures, 0);

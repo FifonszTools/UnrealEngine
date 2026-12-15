@@ -8,15 +8,24 @@
 #include "Fonts/FontAtlasRHI.h"
 #include "Fonts/FontCache.h"
 #include "Fonts/SlateFontInfo.h"
+#include "Framework/Application/SlateApplication.h"
 #include "HAL/Event.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/App.h"
+#include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
+#include "RenderCommandFence.h"
+#include "Rendering/SlateRenderer.h"
 #include "RenderingThread.h"
+#include "RenderResource.h"
+#include "RHICommandList.h"
+#include "Tests/AutomationCommon.h"
 #include "Tests/TestHarnessAdapter.h"
 #include "TextureResource.h"
+
+#include <atomic>
 
 namespace UE::Engine::Fonts::Private
 {
@@ -195,6 +204,163 @@ TEST_CASE_NAMED(FontAtlasRHIDestroyWithoutWait, "UE::Engine::Fonts::AtlasRHI::De
 {
 	Private::RunCacheWithoutWait(Private::EWithoutWaitCase::Destroy);
 }
+
+// RDG passes and RHI thread commands recorded before a flush can run after the rendering thread has run the flush's commands.
+// They must still find the texture and samplers of a page the flush dropped.
+// Catches the RHI thread crash on consoles after Slate.FlushFontCache: the page was released and deleted while an RHI thread
+// command still read it.
+TEST_CASE_NAMED(FontAtlasRHIFlushWhileRHIThreadReads, "UE::Engine::Fonts::AtlasRHI::FlushWhileRHIThreadReads", "[Engine][Fonts][EngineFilter]")
+{
+	if (!FApp::CanEverRender() || !IsRunningRHIInSeparateThread())
+	{
+		WARN(TEXT("Needs an RHI thread: run with -rhithread and without -nullrhi."));
+		return;
+	}
+
+	const FString FontFilename = FPaths::EngineContentDir() / TEXT("Slate/Fonts/Roboto-Regular.ttf");
+	if (!IFileManager::Get().FileExists(*FontFilename))
+	{
+		WARN(TEXT("Missing test font Slate/Fonts/Roboto-Regular.ttf in the engine content."));
+		return;
+	}
+	const TSharedRef<FStandaloneCompositeFont> CompositeFont = MakeShared<FStandaloneCompositeFont>(TEXT("Regular"), FontFilename, EFontHinting::Default, EFontLoadingPolicy::LazyLoad);
+
+	const TSharedRef<FFontAtlasRHIFactory> Factory = MakeShared<FFontAtlasRHIFactory>(FFontAtlasSizes{ 256, 256, 256 }, false);
+	const TSharedRef<FFontCache> FontCache = MakeShared<FFontCache>(Factory, ETextureAtlasThreadId::Game);
+
+	IFontTexture* const Page = Private::CacheGlyph(*FontCache, CompositeFont);
+	if (Page == nullptr)
+	{
+		WARN(TEXT("The test font could not render 'A'."));
+		return;
+	}
+	FTextureResource* const Texture = Page->GetEngineTexture();
+	REQUIRE(Texture != nullptr);
+	FontCache->UpdateCache();
+	FlushRenderingCommands();
+	REQUIRE(Texture->TextureRHI.IsValid());
+
+	struct FReadResult
+	{
+		std::atomic<bool> bRead = false;
+		bool bGateOpened = false;
+		bool bTexture = false;
+		bool bSampler = false;
+	};
+	const TSharedRef<FReadResult> Result = MakeShared<FReadResult>();
+
+	// Holds the RHI thread before it reads the page, until the rendering thread has run the commands the flush queues
+	FEvent* RHIThreadGate = FPlatformProcess::GetSynchEventFromPool(true);
+	ON_SCOPE_EXIT
+	{
+		RHIThreadGate->Trigger();
+		FlushRenderingCommands();
+		FPlatformProcess::ReturnSynchEventToPool(RHIThreadGate);
+	};
+	ENQUEUE_RENDER_COMMAND(FontAtlasRHITestRead)([Texture, RHIThreadGate, Result](FRHICommandListImmediate& RHICmdList)
+	{
+		RHICmdList.EnqueueLambda(TEXT("FontAtlasRHITestRead"), [Texture, RHIThreadGate, Result](FRHICommandListBase&)
+		{
+			// Timed, so a wait on the RHI thread elsewhere fails the test instead of hanging it
+			Result->bGateOpened = RHIThreadGate->Wait(FTimespan::FromSeconds(30));
+			Result->bTexture = Texture->TextureRHI.IsValid();
+			Result->bSampler = Texture->SamplerStateRHI.IsValid();
+			Result->bRead = true;
+		});
+		RHICmdList.ImmediateFlush(EImmediateFlushType::DispatchToRHIThread);
+	});
+
+	// The flush drops the page while the command above still waits to read it
+	FontCache->RequestFlushCache(TEXT("FlushWhileRHIThreadReads test"));
+	CHECK(FontCache->ConditionalFlushCache());
+
+	FRenderCommandFence RenderingThreadFence;
+	RenderingThreadFence.BeginFence();
+	RenderingThreadFence.Wait();
+
+	RHIThreadGate->Trigger();
+	FlushRenderingCommands();
+	CHECK(Result->bRead);
+	CHECK(Result->bGateOpened);
+	CHECK(Result->bTexture);
+	CHECK(Result->bSampler);
+
+	FontCache->FlushCompositeFont(*CompositeFont);
+}
+
+// A cache destroyed while the game thread batches resource releases (as garbage collection does). The release of its pages
+// waits in the batch until EndBatchedRelease, so the pages must not be deleted before it runs.
+// Catches a use after free, or the batch's state check failing, on the rendering thread.
+TEST_CASE_NAMED(FontAtlasRHIDestroyInBatchedRelease, "UE::Engine::Fonts::AtlasRHI::DestroyInBatchedRelease", "[Engine][Fonts][EngineFilter]")
+{
+	const FString FontFilename = FPaths::EngineContentDir() / TEXT("Slate/Fonts/Roboto-Regular.ttf");
+	if (!IFileManager::Get().FileExists(*FontFilename))
+	{
+		WARN(TEXT("Missing test font Slate/Fonts/Roboto-Regular.ttf in the engine content."));
+		return;
+	}
+	const TSharedRef<FStandaloneCompositeFont> CompositeFont = MakeShared<FStandaloneCompositeFont>(TEXT("Regular"), FontFilename, EFontHinting::Default, EFontLoadingPolicy::LazyLoad);
+
+	const TSharedRef<FFontAtlasRHIFactory> Factory = MakeShared<FFontAtlasRHIFactory>(FFontAtlasSizes{ 256, 256, 256 }, false);
+	TSharedPtr<FFontCache> FontCache = MakeShared<FFontCache>(Factory, ETextureAtlasThreadId::Game);
+
+	IFontTexture* const Page = Private::CacheGlyph(*FontCache, CompositeFont);
+	if (Page == nullptr)
+	{
+		WARN(TEXT("The test font could not render 'A'."));
+		return;
+	}
+	FontCache->UpdateCache();
+	FlushRenderingCommands();
+
+	StartBatchedRelease();
+	FontCache->ReleaseResources();
+	FontCache->FlushCompositeFont(*CompositeFont);
+	FontCache.Reset();
+	EndBatchedRelease();
+	FlushRenderingCommands();
+
+	// Reaching here without a fatal error on the rendering thread is the pass
+	CHECK(!FontCache.IsValid());
+}
+
+} // namespace UE::Engine::Fonts
+
+// Flushes Slate's font cache every frame for 120 frames while Slate and canvas text keep drawing (for example in
+// -game with stat fps on), so each frame's draw still uses the pages the flush drops. Proves something only with an RHI
+// thread and RHI validation, which catches a null texture or sampler binding: -rhithread -rhivalidation, on each RHI.
+// Catches the RHI thread crash on consoles after Slate.FlushFontCache.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFontAtlasRHIFlushEveryFrameTest, "UE.Engine.Fonts.AtlasRHI.FlushEveryFrame",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FFontAtlasRHIFlushEveryFrameTest::RunTest(const FString& Parameters)
+{
+	if (!FApp::CanEverRender() || !FSlateApplication::IsInitialized() || FSlateApplication::Get().GetRenderer() == nullptr)
+	{
+		AddWarning(TEXT("Needs Slate drawing with an RHI: run without -nullrhi."));
+		return true;
+	}
+	if (!IsRunningRHIInSeparateThread())
+	{
+		AddWarning(TEXT("Runs without an RHI thread, so commands cannot outlive a flush: run with -rhithread."));
+	}
+
+	const TSharedRef<int32> FramesLeft = MakeShared<int32>(120);
+	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([FramesLeft]()
+	{
+		if (FSlateApplication::IsInitialized())
+		{
+			if (FSlateRenderer* Renderer = FSlateApplication::Get().GetRenderer())
+			{
+				Renderer->FlushFontCache(TEXT("FlushEveryFrame test"));
+			}
+		}
+		return --(*FramesLeft) <= 0;
+	}));
+	return true;
+}
+
+namespace UE::Engine::Fonts
+{
 
 // The engine's runtime font cache, made by the Slate RHI renderer, hands out pages that hold an RHI texture once the cache updates.
 // Catches the Slate renderer's wrapper losing the RHI texture that canvas text draws with.

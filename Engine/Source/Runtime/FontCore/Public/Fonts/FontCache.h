@@ -911,7 +911,8 @@ public:
 	AUTORTFM_OPEN UE_API void ReleaseResources();
 
 	/**
-	 * Event called after releasing the rendering resources in ReleaseResources
+	 * Event called after releasing the rendering resources in ReleaseResources, and by FlushCache just before it drops the
+	 * textures, which their renderer releases once nothing in flight reads them
 	 */
 	FOnReleaseFontResources& OnReleaseResources() { return OnReleaseResourcesDelegate; }
 

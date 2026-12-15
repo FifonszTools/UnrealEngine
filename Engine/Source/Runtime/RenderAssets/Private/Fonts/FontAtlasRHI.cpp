@@ -4,6 +4,8 @@
 #include "Fonts/FontAtlasRHI.h"
 #include "CoreGlobals.h"
 #include "HAL/PlatformMisc.h"
+#include "Misc/CoreDelegates.h"
+#include "Misc/DelayedAutoRegister.h"
 #include "RenderingThread.h"
 #include "RHICommandList.h"
 #include "RHIGlobals.h"
@@ -18,19 +20,120 @@ static bool IsThreadSafeForFontRendering()
 	return GSlateLoadingThreadId != 0 || IsInGameThread() || IsInRenderingThread();
 }
 
-// Hands the resource to the rendering thread, which releases and deletes it after the commands queued before it,
-// so no queued init, upload or release outlives it
-static void DeleteOnRenderingThread(TUniquePtr<FFontAtlasTextureResource>&& Resource)
+/**
+ * Font textures that no page or texture uses any more, waiting to be released and deleted.
+ *
+ * RDG passes that run in parallel tasks and RHI thread commands can read a page's texture resource (TextureRHI, the
+ * samplers) after the rendering thread has moved past the commands that recorded them. A retired resource keeps its
+ * texture and samplers until the RHI thread has passed a fence queued after those commands, and at least until the
+ * end of the frame it was retired in; then the rendering thread releases and deletes it.
+ *
+ * The fence covers what reads the resource itself: RDG pass lambdas and RHI thread lambdas, which the RHI thread runs
+ * only after their recording has finished. Translated RHI commands hold the FRHITexture, whose deletion the RHI defers.
+ *
+ * Rendering thread only, apart from Retire and the binding to OnEndFrameRT. Resources still waiting when the RHI shuts
+ * down are released by FRenderResource::ReleaseRHIForAllResources and not deleted.
+ */
+class FRetiredFontTextures
 {
-	if (Resource)
+public:
+	/** Hands Resource over; any thread. The command runs after every command queued before it that uses Resource. */
+	static void Retire(TUniquePtr<FFontAtlasTextureResource>&& Resource)
 	{
-		ENQUEUE_RENDER_COMMAND(DeleteFontTextureResource)(
-			[Resource = MoveTemp(Resource)](FRHICommandListImmediate&) mutable
-			{
-				Resource->ReleaseResource();
-				Resource.Reset();
-			});
+		if (Resource)
+		{
+			ENQUEUE_RENDER_COMMAND(RetireFontTexture)(
+				[Resource = MoveTemp(Resource)](FRHICommandListImmediate& RHICmdList) mutable
+				{
+					Get().Add(MoveTemp(Resource), RHICmdList);
+				});
+		}
 	}
+
+private:
+	struct FEntry
+	{
+		TUniquePtr<FFontAtlasTextureResource> Resource;
+		/** Null without an RHI thread */
+		FGraphEventRef RHIThreadFence;
+		uint64 RetiredFrame = 0;
+	};
+
+	/** Never destroyed: it may still hold resources when the process exits, and those must not be deleted then */
+	static FRetiredFontTextures& Get()
+	{
+		static FRetiredFontTextures& Instance = *new FRetiredFontTextures();
+		return Instance;
+	}
+
+	void Add(TUniquePtr<FFontAtlasTextureResource>&& Resource, FRHICommandListImmediate& RHICmdList)
+	{
+		check(IsInRenderingThread());
+
+		Entries.Add({ MoveTemp(Resource), RHICmdList.RHIThreadFence(), GFrameCounterRenderThread });
+
+		// No rendering thread runs ahead of the RHI thread, or no more frames end: wait for the fence and release now.
+		// Otherwise also release what has passed, so the queue stays short while no frame ends (a render-thread client that keeps drawing during a blocking load).
+		Release(!GIsThreadedRendering || IsEngineExitRequested() ? EReleaseMode::All : EReleaseMode::Passed);
+	}
+
+public:
+	/** OnEndFrameRT, bound on the game thread before the rendering thread starts */
+	static void OnEndFrame()
+	{
+		Get().Release(IsEngineExitRequested() ? EReleaseMode::All : EReleaseMode::Passed);
+	}
+
+private:
+
+	enum class EReleaseMode
+	{
+		/** The resources retired in an earlier frame whose fence the RHI thread has passed */
+		Passed,
+		/** Every resource, waiting for the RHI thread to pass their fences */
+		All,
+	};
+
+	void Release(EReleaseMode Mode)
+	{
+		for (int32 Index = 0; Index < Entries.Num();)
+		{
+			FEntry& Entry = Entries[Index];
+			const bool bFencePassed = !Entry.RHIThreadFence.IsValid() || Entry.RHIThreadFence->IsComplete();
+			if (Mode == EReleaseMode::All || (bFencePassed && Entry.RetiredFrame < GFrameCounterRenderThread))
+			{
+				if (!bFencePassed)
+				{
+					FRHICommandListExecutor::WaitOnRHIThreadFence(Entry.RHIThreadFence);
+				}
+				Entry.Resource->ReleaseResource();
+				Entries.RemoveAtSwap(Index, EAllowShrinking::No);
+			}
+			else
+			{
+				++Index;
+			}
+		}
+	}
+
+	TArray<FEntry> Entries;
+};
+
+static FDelayedAutoRegisterHelper GRetiredFontTexturesEndFrame(EDelayedRegisterRunPhase::StartOfEnginePreInit, []()
+{
+	FCoreDelegates::OnEndFrameRT.AddStatic(&FRetiredFontTextures::OnEndFrame);
+});
+
+// Releases Resource on the rendering thread, in order with the commands queued before it. Not BeginReleaseResource:
+// inside StartBatchedRelease/EndBatchedRelease that waits in a batch, and a later retire of the same resource could
+// delete it first.
+static void ReleaseOnRenderingThread(FFontAtlasTextureResource* Resource)
+{
+	ENQUEUE_RENDER_COMMAND(ReleaseFontTexture)(
+		[Resource](FRHICommandListImmediate&)
+		{
+			Resource->ReleaseResource();
+		});
 }
 
 } // namespace UE::RenderAssets::Private
@@ -177,14 +280,14 @@ FFontAtlasRHI::FFontAtlasRHI(uint32 Width, uint32 Height, EFontAtlasContentType 
 
 FFontAtlasRHI::~FFontAtlasRHI()
 {
-	UE::RenderAssets::Private::DeleteOnRenderingThread(MoveTemp(FontTexture));
+	UE::RenderAssets::Private::FRetiredFontTextures::Retire(MoveTemp(FontTexture));
 }
 
 void FFontAtlasRHI::ReleaseResources()
 {
 	checkSlow( UE::RenderAssets::Private::IsThreadSafeForFontRendering() );
 
-	BeginReleaseResource( FontTexture.Get() );
+	UE::RenderAssets::Private::ReleaseOnRenderingThread(FontTexture.Get());
 
 	// The texture loses its contents, so the next upload must be the whole atlas. This can run on the game thread for a
 	// page the rendering thread owns (FSlateFontServices::ReleaseResources), so it only raises a flag: the owning thread
@@ -293,7 +396,7 @@ void FFontTextureRHI::InitTexture(const uint32 InWidth, const uint32 InHeight, c
 
 FFontTextureRHI::~FFontTextureRHI()
 {
-	UE::RenderAssets::Private::DeleteOnRenderingThread(MoveTemp(FontTexture));
+	UE::RenderAssets::Private::FRetiredFontTextures::Retire(MoveTemp(FontTexture));
 }
 
 void FFontTextureRHI::GetAtlasDataCopy(TArray<uint8>& OutData) const
@@ -306,7 +409,7 @@ void FFontTextureRHI::ReleaseResources()
 {
 	checkSlow(UE::RenderAssets::Private::IsThreadSafeForFontRendering());
 
-	BeginReleaseResource(FontTexture.Get());
+	UE::RenderAssets::Private::ReleaseOnRenderingThread(FontTexture.Get());
 }
 
 FFontAtlasRHIFactory::FFontAtlasRHIFactory(const FFontAtlasSizes& InSizes, bool bInAllowNonAtlasedTextures)

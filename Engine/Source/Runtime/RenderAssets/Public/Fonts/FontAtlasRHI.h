@@ -98,7 +98,7 @@ protected:
 	FFontAtlasTextureResource* GetFontTexture() const { return FontTexture.Get(); }
 
 private:
-	/** Render commands use it until the destructor's own command deletes it, so they never use the atlas */
+	/** Commands use it, never this object. The destructor retires it: it is released and deleted once the RHI thread has passed the commands queued before */
 	TUniquePtr<FFontAtlasTextureResource> FontTexture;
 
 	/** Set by ReleaseResources, which may run on a thread that does not own the atlas; the next upload is the whole atlas */
@@ -137,7 +137,7 @@ protected:
 private:
 	void InitTexture(const uint32 InWidth, const uint32 InHeight, const TArray<uint8>& InRawData);
 
-	/** Render commands use it until the destructor's own command deletes it, so they never use this object */
+	/** Commands use it, never this object. The destructor retires it: it is released and deleted once the RHI thread has passed the commands queued before */
 	TUniquePtr<FFontAtlasTextureResource> FontTexture;
 };
 
