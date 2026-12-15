@@ -3747,7 +3747,7 @@ TEST_CASE("IoStore::OnDemand::JournaledCache::EvictPartialRace", "[IoStoreOnDema
 		{
 			FIoBuffer Data(EntrySize);
 			FMemory::Memset(Data.GetData(), uint8(Round), EntrySize);
-			REQUIRE(Cache.Put(Key, Data));
+			REQUIRE(Cache.Put(Key, Data) == EPutResult::Ok);
 		}
 
 		REQUIRE(Cache.WriteMemToDisk(int32(WriteAllowance)) == WriteAllowance);
