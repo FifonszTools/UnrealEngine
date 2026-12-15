@@ -600,6 +600,46 @@ struct FSharedFragment_AddToEntity : FEntityTestBase
 };
 IMPLEMENT_AI_INSTANT_TEST(FSharedFragment_AddToEntity, "System.Mass.SharedFragments.AddToEntity");
 
+struct FSharedFragment_AddUnregisteredToEntity : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		const FMassEntityHandle EntityHandle = EntityManager->CreateEntity(FloatsArchetype);
+
+		MASS_SCOPED_ENSURE_TEST("shared struct requires to be registered first", 1);
+		const FSharedStruct UnregisteredSharedFragmentInstance = FSharedStruct::Make<FTestSharedFragment_Int>(1023);
+		AITEST_FALSE("Adding a shared fragment struct of a type the manager never created should fail"
+			, EntityManager->AddSharedFragmentToEntity(EntityHandle, UnregisteredSharedFragmentInstance));
+		AITEST_NULL("The entity is not expected to have the shared fragment after the refused add"
+			, EntityManager->GetSharedFragmentDataPtr<FTestSharedFragment_Int>(EntityHandle));
+		AITEST_EQUAL("The refused add is expected to leave the entity in its archetype"
+			, EntityManager->GetArchetypeForEntity(EntityHandle), FloatsArchetype);
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FSharedFragment_AddUnregisteredToEntity, "System.Mass.SharedFragments.AddUnregisteredToEntity");
+
+struct FConstSharedFragment_SwapUnregisteredForEntity : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		const FMassEntityHandle EntityHandle = EntityManager->CreateEntity(FloatsArchetype);
+
+		MASS_SCOPED_ENSURE_TEST("shared struct requires to be registered first", 1);
+		const FConstSharedStruct UnregisteredSharedFragmentInstance = FConstSharedStruct::Make<FTestConstSharedFragment_Int>(1023);
+		AITEST_FALSE("Swapping in a const shared fragment struct of a type the manager never created should fail"
+			, EntityManager->SwapConstSharedFragmentForEntity(EntityHandle, UnregisteredSharedFragmentInstance));
+		AITEST_NULL("The entity is not expected to have the const shared fragment after the refused swap"
+			, EntityManager->GetConstSharedFragmentDataPtr<FTestConstSharedFragment_Int>(EntityHandle));
+		AITEST_EQUAL("The refused swap is expected to leave the entity in its archetype"
+			, EntityManager->GetArchetypeForEntity(EntityHandle), FloatsArchetype);
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FConstSharedFragment_SwapUnregisteredForEntity, "System.Mass.ConstSharedFragments.SwapUnregisteredForEntity");
+
 struct FConstSharedFragment_RemoveFromEntity : FEntityTestBase
 {
 	virtual bool InstantTest() override

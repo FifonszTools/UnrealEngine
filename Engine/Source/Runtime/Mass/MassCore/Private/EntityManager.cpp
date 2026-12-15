@@ -2039,9 +2039,11 @@ bool FMassEntityManager::SwapConstSharedFragmentForEntity(const FMassEntityHandl
 		return false;
 	}
 
-	testableCheckfReturn(ConstSharedFragmentsContainer.Find(InConstSharedFragment.GetScriptStruct()) != nullptr
-		, return false
-		, "Provided shared struct requires to be registered first (i.e., GetGetOrCreateConstSharedFragment)");
+	if (!testableEnsureMsgf(ConstSharedFragmentsContainer.Find(InConstSharedFragment.GetScriptStruct()) != nullptr
+		, "Provided shared struct requires to be registered first (i.e., GetOrCreateConstSharedFragment)"))
+	{
+		return false;
+	}
 
 	CheckIfEntityIsActive(Entity);
 
@@ -2079,9 +2081,11 @@ bool FMassEntityManager::AddConstSharedFragmentToEntity(const FMassEntityHandle 
 		return false;
 	}
 
-	testableCheckfReturn(ConstSharedFragmentsContainer.Find(InConstSharedFragment.GetScriptStruct()) != nullptr
-		, return false
-		, "Provided shared struct requires to be registered first (i.e., GetGetOrCreateConstSharedFragment)");
+	if (!testableEnsureMsgf(ConstSharedFragmentsContainer.Find(InConstSharedFragment.GetScriptStruct()) != nullptr
+		, "Provided shared struct requires to be registered first (i.e., GetOrCreateConstSharedFragment)"))
+	{
+		return false;
+	}
 
 	CheckIfEntityIsActive(Entity);
 
@@ -2190,9 +2194,11 @@ bool FMassEntityManager::AddSharedFragmentToEntity(const FMassEntityHandle Entit
 		return false;
 	}
 
-	testableCheckfReturn(SharedFragmentsContainer.Find(InSharedFragment.GetScriptStruct()) != nullptr
-		, return false
-		, "Provided shared struct requires to be registered first (i.e., GetGetOrCreateSharedFragment)");
+	if (!testableEnsureMsgf(SharedFragmentsContainer.Find(InSharedFragment.GetScriptStruct()) != nullptr
+		, "Provided shared struct requires to be registered first (i.e., GetOrCreateSharedFragment)"))
+	{
+		return false;
+	}
 
 	CheckIfEntityIsActive(Entity);
 

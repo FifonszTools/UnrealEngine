@@ -602,10 +602,14 @@ TEST_CASE_METHOD(FMassLLTSharedFragmentFixture, "Mass::ConstSharedFragments::Add
 	INFO("Initially the entity is not expected to have the shared fragment");
 	CHECK(EntitySharedFragment == nullptr);
 
-	// Note: the automation original also asserts that adding an UNregistered const shared struct fails.
-	// That path is a `testableCheckfReturn` (MassEntityManager.cpp AddConstSharedFragmentToEntity) which
-	// crashes outside the automation framework (TestsInProgress==0 -> real checkf, no recovery), so it is
-	// not reproduced here. The registered add + change-value sub-scenarios below port cleanly.
+	{
+		FReArmedEnsureScope EnsureScope(EnsureMessageContains(TEXT("shared struct requires to be registered first")));
+		const FConstSharedStruct UnregisteredSharedFragmentInstance = FConstSharedStruct::Make(FragmentInstance);
+		INFO("Adding unregistered const shared fragment struct should fail");
+		CHECK_FALSE(EntityManager->AddConstSharedFragmentToEntity(EntityHandle, UnregisteredSharedFragmentInstance));
+		INFO("The refusal is reported once");
+		CHECK(EnsureScope.GetCount() == 1);
+	}
 
 	{
 		const FConstSharedStruct& RegisteredSharedFragmentInstance = EntityManager->GetOrCreateConstSharedFragment(FragmentInstance);
@@ -674,6 +678,42 @@ TEST_CASE_METHOD(FMassLLTSharedFragmentFixture, "Mass::SharedFragments::AddToEnt
 		INFO("Adding existing shared fragment type should fail");
 		CHECK_FALSE(bSuccessfullyAddedSharedFragment);
 	}
+}
+
+TEST_CASE_METHOD(FMassLLTSharedFragmentFixture, "Mass::SharedFragments::AddUnregisteredToEntity", "[Mass][SharedFragments]")
+{
+	REQUIRE(EntityManager);
+
+	const FMassEntityHandle EntityHandle = EntityManager->CreateEntity(FloatsArchetype);
+
+	FReArmedEnsureScope EnsureScope(EnsureMessageContains(TEXT("shared struct requires to be registered first")));
+	const FSharedStruct UnregisteredSharedFragmentInstance = FSharedStruct::Make<FTestSharedFragment_Int>(1023);
+	INFO("Adding a shared fragment struct of a type the manager never created should fail");
+	CHECK_FALSE(EntityManager->AddSharedFragmentToEntity(EntityHandle, UnregisteredSharedFragmentInstance));
+	INFO("The refusal is reported once");
+	CHECK(EnsureScope.GetCount() == 1);
+	INFO("The entity is not expected to have the shared fragment after the refused add");
+	CHECK(EntityManager->GetSharedFragmentDataPtr<FTestSharedFragment_Int>(EntityHandle) == nullptr);
+	INFO("The refused add is expected to leave the entity in its archetype");
+	CHECK(EntityManager->GetArchetypeForEntity(EntityHandle) == FloatsArchetype);
+}
+
+TEST_CASE_METHOD(FMassLLTSharedFragmentFixture, "Mass::ConstSharedFragments::SwapUnregisteredForEntity", "[Mass][SharedFragments]")
+{
+	REQUIRE(EntityManager);
+
+	const FMassEntityHandle EntityHandle = EntityManager->CreateEntity(FloatsArchetype);
+
+	FReArmedEnsureScope EnsureScope(EnsureMessageContains(TEXT("shared struct requires to be registered first")));
+	const FConstSharedStruct UnregisteredSharedFragmentInstance = FConstSharedStruct::Make<FTestConstSharedFragment_Int>(1023);
+	INFO("Swapping in a const shared fragment struct of a type the manager never created should fail");
+	CHECK_FALSE(EntityManager->SwapConstSharedFragmentForEntity(EntityHandle, UnregisteredSharedFragmentInstance));
+	INFO("The refusal is reported once");
+	CHECK(EnsureScope.GetCount() == 1);
+	INFO("The entity is not expected to have the const shared fragment after the refused swap");
+	CHECK(EntityManager->GetConstSharedFragmentDataPtr<FTestConstSharedFragment_Int>(EntityHandle) == nullptr);
+	INFO("The refused swap is expected to leave the entity in its archetype");
+	CHECK(EntityManager->GetArchetypeForEntity(EntityHandle) == FloatsArchetype);
 }
 
 TEST_CASE_METHOD(FMassLLTSharedFragmentFixture, "Mass::ConstSharedFragments::RemoveFromEntity", "[Mass][SharedFragments]")
