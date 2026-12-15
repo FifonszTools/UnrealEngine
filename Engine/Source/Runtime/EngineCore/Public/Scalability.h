@@ -196,7 +196,7 @@ namespace Scalability
 	UE_API bool IsTemporaryQualityLevelActive();
 
 	/** Gets the levels the active temporary override holds. Negative values mark groups left to the regular levels. Only meaningful while IsTemporaryQualityLevelActive(). */
-	ENGINE_API FQualityLevels GetTemporaryQualityLevelsOverride();
+	UE_API FQualityLevels GetTemporaryQualityLevelsOverride();
 
 	/** Gets the effects quality directly for the passed thread.
 	*
