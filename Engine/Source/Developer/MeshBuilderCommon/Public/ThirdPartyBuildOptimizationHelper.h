@@ -9,13 +9,11 @@
 #include "Rendering/StaticMeshVertexBuffer.h"
 #include "Rendering/SkeletalMeshLODModel.h"
 
+// Index buffer cache optimization (CacheOptimizeIndexBuffer) is in MeshBuild's IndexBufferOptimization.h.
 namespace BuildOptimizationThirdParty
 {
-	MESHBUILDERCOMMON_API void CacheOptimizeIndexBuffer(TArray<uint16>& Indices);
-	MESHBUILDERCOMMON_API void CacheOptimizeIndexBuffer(TArray<uint32>& Indices);
-
 	/*------------------------------------------------------------------------------
-	NVTriStrip for cache optimizing index buffers.
+	NVIDIA tessellation library adjacency index buffers.
 	------------------------------------------------------------------------------*/
 
 	namespace NvTriStripHelper

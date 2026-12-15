@@ -45,7 +45,7 @@
 #include "SkeletalMeshOperations.h"
 #include "StaticMeshOperations.h"
 #include "Tasks/Task.h"
-#include "ThirdPartyBuildOptimizationHelper.h"
+#include "IndexBufferOptimization.h"
 #include "Logging/StructuredLog.h"
 #include "Rendering/NaniteResources.h"
 #include "RenderUtils.h"

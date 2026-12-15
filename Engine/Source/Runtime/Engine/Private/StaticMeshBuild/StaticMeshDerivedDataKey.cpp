@@ -18,8 +18,8 @@
 #include "DerivedDataCacheKey.h"
 #include "DerivedDataCacheKeyBuilder.h"
 #include "Editor/IEditorMeshBuilderProvider.h"
+#include "IndexBufferOptimization.h"
 #include "Interfaces/ITargetPlatform.h"
-#include "MeshUtilities.h"
 #include "MeshUtilitiesCommon.h"
 #include "PlatformInfo.h"
 #include "RawMesh.h"
@@ -489,33 +489,23 @@ FString BuildStaticMeshDerivedDataKeySuffix(const ITargetPlatform* TargetPlatfor
 		KeySuffix += TEXT("_FB");
 	}
 
-	// Value of this CVar affects index buffer <-> painted vertex color correspondence (see UE-51421).
-	static const TConsoleVariableData<int32>* CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.TriangleOrderOptimization"));
-
-	// depending on module loading order this might be called too early on Linux (possibly other platforms too?)
-	if (CVar == nullptr)
+	// Value of r.TriangleOrderOptimization affects index buffer <-> painted vertex color correspondence (see UE-51421).
+	// MeshBuild registers it; Engine links MeshBuild wherever this code is built.
+	const int32 TriangleOrderOptimization = UE::MeshBuild::GetTriangleOrderOptimization();
+	switch (TriangleOrderOptimization)
 	{
-		FModuleManager::Get().LoadModuleChecked<IMeshUtilities>(TEXT("MeshUtilities"));
-		CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.TriangleOrderOptimization"));
-	}
-
-	if (CVar)
-	{
-		switch (CVar->GetValueOnAnyThread())
-		{
-			case 2:
-				KeySuffix += TEXT("_NoTOO");
-				break;
-			case 0:
-				KeySuffix += TEXT("_NVTS");
-				break;
-			case 1:
-				// intentional - default value will not influence DDC to avoid unnecessary invalidation
-				break;
-			default:
-				KeySuffix += FString::Printf(TEXT("_TOO%d"), CVar->GetValueOnAnyThread());	//	 allow unknown values transparently
-				break;
-		}
+		case 2:
+			KeySuffix += TEXT("_NoTOO");
+			break;
+		case 0:
+			KeySuffix += TEXT("_NVTS");
+			break;
+		case 1:
+			// intentional - default value will not influence DDC to avoid unnecessary invalidation
+			break;
+		default:
+			KeySuffix += FString::Printf(TEXT("_TOO%d"), TriangleOrderOptimization);	//	 allow unknown values transparently
+			break;
 	}
 
 	// A mesh cooks offline BVH only when it has an RT representation (dedicated or bUsingRenderingLODs proxy,

@@ -32,6 +32,8 @@
 #include "RawMesh.h"
 #include "StaticMeshResources.h"
 #include "MeshBuild.h"
+#include "IndexBufferOptimization.h"
+#include "StaticMeshBuildVersion.h"
 #include "ThirdPartyBuildOptimizationHelper.h"
 #include "SkeletalMeshTools.h"
 #include "Engine/SkeletalMesh.h"
@@ -136,12 +138,6 @@ DEFINE_LOG_CATEGORY(LogMeshUtilities);
 /*------------------------------------------------------------------------------
 MeshUtilities module.
 ------------------------------------------------------------------------------*/
-
-// The version string is a GUID. If you make a change to mesh utilities that
-// causes meshes to be rebuilt you MUST generate a new GUID and replace this
-// string with it.
-
-#define MESH_UTILITIES_VER TEXT("228332BAE0224DD294E232B87D83948F")
 
 #define LOCTEXT_NAMESPACE "MeshUtils"
 
@@ -5298,23 +5294,11 @@ void FMeshUtilities::StartupModule()
 	PropertyEditorModule.RegisterCustomClassLayout("SkeletalMeshSimplificationSettings", FOnGetDetailCustomizationInstance::CreateStatic(&FSkeletalMeshSimplificationSettingsCustomization::MakeInstance));
 	PropertyEditorModule.RegisterCustomClassLayout("ProxyLODMeshSimplificationSettings", FOnGetDetailCustomizationInstance::CreateStatic(&FProxyLODMeshSimplificationSettingsCustomization::MakeInstance));
 
-	static const TConsoleVariableData<int32>* CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.TriangleOrderOptimization"));
-
-	bDisableTriangleOrderOptimization = (CVar->GetValueOnGameThread() == 2);
-
-	bUsingNvTriStrip = !bDisableTriangleOrderOptimization && (CVar->GetValueOnGameThread() == 0);
-
 	IMeshReductionManagerModule& Module = FModuleManager::Get().LoadModuleChecked<IMeshReductionManagerModule>("MeshReductionInterface");
 	IMeshReduction* StaticMeshReduction = Module.GetStaticMeshReductionInterface();
 
-
 	// Construct and cache the version string for the mesh utilities module.
-	VersionString = FString::Printf(
-		TEXT("%s%s%s"),
-		MESH_UTILITIES_VER,
-		StaticMeshReduction ? *StaticMeshReduction->GetVersionString() : TEXT(""),
-		bUsingNvTriStrip ? TEXT("_NvTriStrip") : TEXT("")
-		);
+	VersionString = UE::MeshBuild::GetBuildVersionString(StaticMeshReduction ? StaticMeshReduction->GetVersionString() : FString());
 
 	// hook up level editor extension for skeletal mesh conversion
 	ModuleLoadedDelegateHandle = FModuleManager::Get().OnModulesChanged().AddLambda([this](FName InModuleName, EModuleChangeReason InChangeReason)

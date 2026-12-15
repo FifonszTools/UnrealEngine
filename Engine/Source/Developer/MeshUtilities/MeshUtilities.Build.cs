@@ -43,6 +43,7 @@ public class MeshUtilities : ModuleRules
 				"SkeletalMeshUtilitiesCommon",
 				"ClothingSystemRuntimeCommon",
 				"Persona",
+				"MeshBuild", // CacheOptimizeIndexBuffer, GetBuildVersionString
 			}
 		);
 
@@ -71,8 +72,6 @@ public class MeshUtilities : ModuleRules
             }
         );
 
-        AddEngineThirdPartyPrivateStaticDependencies(Target, "nvTriStrip");
-        AddEngineThirdPartyPrivateStaticDependencies(Target, "ForsythTriOptimizer");
         AddEngineThirdPartyPrivateStaticDependencies(Target, "QuadricMeshReduction");
         AddEngineThirdPartyPrivateStaticDependencies(Target, "MikkTSpace");
 		AddEngineThirdPartyPrivateStaticDependencies(Target, "nvTessLib");

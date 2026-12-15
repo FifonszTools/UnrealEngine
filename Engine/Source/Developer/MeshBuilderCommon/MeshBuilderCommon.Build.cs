@@ -25,8 +25,6 @@ namespace UnrealBuildTool.Rules
 			]);
 
             AddEngineThirdPartyPrivateStaticDependencies(Target,
-                "nvTriStrip",
-                "ForsythTriOptimizer",
                 "nvTessLib"
                 );
        }

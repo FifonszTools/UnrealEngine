@@ -5,8 +5,8 @@
 #include "CoreMinimal.h"
 #include "CoreTypes.h"
 #include "Components.h"
+#include "IndexBufferOptimization.h"
 #include "StaticMeshResources.h"
-#include "ThirdPartyBuildOptimizationHelper.h"
 
 class BuildOptimizationHelper
 {

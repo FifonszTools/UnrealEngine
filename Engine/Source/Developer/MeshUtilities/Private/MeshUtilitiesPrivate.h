@@ -21,10 +21,6 @@ class FMeshUtilities : public IMeshUtilities
 private:
 	/** Cached version string. */
 	FString VersionString;
-	/** True if NvTriStrip is being used for tri order optimization. */
-	bool bUsingNvTriStrip;
-	/** True if we disable triangle order optimization.  For debugging purposes only */
-	bool bDisableTriangleOrderOptimization;
 
 	// IMeshUtilities interface.
 	virtual const FString& GetVersionString() const override
