@@ -18,6 +18,12 @@ using UnrealBuildTool;
 
 		bWithLowLevelTestsOverride = true;
 
+		// Only compile the Tests folders of Chaos modules; respect an explicit -SelectModules or -ExclusiveTestModules
+		if (ExclusiveTestModuleNames.Count == 0)
+		{
+			ExclusiveTestModuleNames = [.. ChaosTestHarnessTarget.ChaosTestModuleNames];
+		}
+
 		// Enable the new API
 		GlobalDefinitions.Add("UE_RIGIDPHYSICS_API_ENABLED=1");
 
