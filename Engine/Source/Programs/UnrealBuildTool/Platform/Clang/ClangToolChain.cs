@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using EpicGames.Core;
 using Microsoft.Extensions.Logging;
@@ -174,6 +175,11 @@ namespace UnrealBuildTool
 			readonly Lazy<HashSet<string>> _lazyValidAnalyzerCheckers;
 
 			/// <summary>
+			/// The --version output of each compiler and archiver path
+			/// </summary>
+			static readonly ConcurrentDictionary<FileReference, Lazy<string>> s_versionStrings = [];
+
+			/// <summary>
 			/// Constructor for ClangToolChainInfo
 			/// </summary>
 			/// <param name="basePath">The base path to the clang sdk root, if available</param>
@@ -212,13 +218,20 @@ namespace UnrealBuildTool
 			/// Lazily query the clang version output. Will only be executed once.
 			/// </summary>
 			/// <returns>The standard output when running Clang --version</returns>
-			protected virtual string QueryClangVersionString() => Utils.RunLocalProcessAndReturnStdOut(Clang.FullName, "--version", null);
+			protected virtual string QueryClangVersionString() => QueryVersionString(Clang);
 
 			/// <summary>
 			/// Lazily query the archiver version output. Will only be executed once.
 			/// </summary>
 			/// <returns>The standard output when running Archiver --version</returns>
-			protected virtual string QueryArchiverVersionString() => Utils.RunLocalProcessAndReturnStdOut(Archiver.FullName, "--version", null);
+			protected virtual string QueryArchiverVersionString() => QueryVersionString(Archiver);
+
+			/// <summary>
+			/// Runs a tool with --version once per process
+			/// </summary>
+			/// <param name="tool">The compiler or archiver</param>
+			/// <returns>The standard output when running the tool with --version</returns>
+			static string QueryVersionString(FileReference tool) => s_versionStrings.GetOrAdd(tool, toolPath => new Lazy<string>(() => Utils.RunLocalProcessAndReturnStdOut(toolPath.FullName, "--version", null))).Value;
 
 			/// <summary>
 			/// Regex to parse clang version from console output

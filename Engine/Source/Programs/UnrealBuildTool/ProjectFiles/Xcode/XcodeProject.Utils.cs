@@ -1,6 +1,7 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+using System.Collections.Concurrent;
 using System.Text;
 using EpicGames.Core;
 
@@ -113,14 +114,25 @@ namespace UnrealBuildTool.XcodeProjectXcconfig
 			return arches;
 		}
 
+		/// <summary>
+		/// The PlistBuddy output of each plist file and key that FindPlistId reads. The key holds the size and write time of the file, so a rewritten plist is read again.
+		/// </summary>
+		static readonly ConcurrentDictionary<(FileReference File, long Length, DateTime LastWriteTimeUtc, string Key), Lazy<string>> s_plistIds = [];
+
 		public static void FindPlistId(MetadataItem plistItem, string key, ref string? bundleId)
 		{
-			if (plistItem.File == null || !FileReference.Exists(plistItem.File) || new FileInfo(plistItem.File.FullName).Length == 0)
+			if (plistItem.File == null)
 			{
 				return;
 			}
 
-			string identifier = Plist($"Print :{key}", plistItem.File.FullName);
+			FileInfo plistFileInfo = plistItem.File.ToFileInfo();
+			if (!plistFileInfo.Exists || plistFileInfo.Length == 0)
+			{
+				return;
+			}
+
+			string identifier = s_plistIds.GetOrAdd((plistItem.File, plistFileInfo.Length, plistFileInfo.LastWriteTimeUtc, key), x => new Lazy<string>(() => Plist($"Print :{x.Key}", x.File.FullName))).Value;
 
 			// handle error
 			if (String.IsNullOrEmpty(identifier) || identifier.StartsWith("Print:", StringComparison.Ordinal))

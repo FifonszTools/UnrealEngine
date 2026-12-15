@@ -24,7 +24,7 @@ namespace UnrealBuildTool
 		public static DirectoryReference DeveloperDir => s_developerDir.Value!;
 
 		// the version of Xcode that is installed, not any of the SDKs inside
-		public static Lazy<string?> InstalledXcodeVersion => new(() => GetInstalledXcodeVersion());
+		public static Lazy<string?> InstalledXcodeVersion { get; } = new(() => GetInstalledXcodeVersion());
 
 		public static DirectoryReference GetToolchainDirectory()
 		{
@@ -125,7 +125,7 @@ namespace UnrealBuildTool
 		
 		protected override string? GetInstalledSDKVersion()
 		{
-			return GetInstalledXcodeVersion();
+			return InstalledXcodeVersion.Value;
 		}
 
 		private static string? GetInstalledXcodeVersion()
