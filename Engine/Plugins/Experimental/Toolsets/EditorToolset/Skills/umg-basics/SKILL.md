@@ -10,6 +10,18 @@ PROPERTY NAMES
 - The Slot pointer on a widget carries its layout (padding, alignment, anchors);
   read and write it the same way.
 
+LISTS AND REPEATED CONTENT
+- One entry widget per item of a data array goes in a ListView (TileView for a grid,
+  TreeView for a hierarchy), not in a VerticalBox/HorizontalBox/WrapBox filled from the
+  graph with CreateWidget + AddChild in a loop. List views virtualize and pool entries,
+  handle scrolling and selection, and take an array of items or ViewModels directly.
+- Create the entry Widget Blueprint first; it must implement the User Object List Entry
+  interface. Set it as the list view's Entry Widget Class.
+- Space entries with the list view's entry spacing properties (e.g. VerticalEntrySpacing),
+  not by setting padding on each entry.
+- Use a plain panel only for a small, fixed set of children authored in the tree.
+- For ViewModel-driven lists, follow the mvvm-widget-binding skill (Viewmodel Extension).
+
 TREE VS. NAMED SLOTS
 - CreateAndAddWidget places a widget as a panel child. Named slot content is separate from
   the tree hierarchy - use SetNamedSlotContent for it.

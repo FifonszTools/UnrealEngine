@@ -17,8 +17,10 @@ Pick the first option that works:
    Sources; to pass a fixed value instead, set that argument's literal. The destination can also be a setter function with one argument
    (e.g. a function on the widget Blueprint that applies the value); its argument's type is the destination type, and its conversion must
    be named, as it isn't inferred for a setter.
-3. Viewmodel Extension: for collections (an empty panel such as a VerticalBox or WrapBox, or a list/tile view, driven by an array of
-   ViewModels), add a Viewmodel Extension so each entry widget gets its ViewModel, instead of spawning entries in a graph. Give it the entry
+3. Viewmodel Extension: for collections driven by an array of ViewModels, add a Viewmodel Extension so each entry widget gets its
+   ViewModel, instead of spawning entries in a graph. Prefer a list/tile/tree view with the list view extension
+   (AddListViewViewModelExtension); it virtualizes and scrolls. Use an empty panel such as a VerticalBox or WrapBox with the panel
+   extension (AddPanelViewModelExtension) only for a small, fixed-size set that must not scroll or virtualize. Give it the entry
    widget and the entry widget's ViewModel (a list view uses its own Entry Widget Class), then bind the ViewModel array to the list view's
    BP_SetListItems, or, after a compile, to the panel's <Panel>_Viewmodel_Extension.BP_SetItems on the widget Blueprint itself. Compile.
    An entry gets its ViewModel only if it has an MVVM view at runtime: a binding, event or condition of its own, or
