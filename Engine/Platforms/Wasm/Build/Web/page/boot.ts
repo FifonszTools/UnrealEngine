@@ -8,6 +8,7 @@ import {
   extraArgs,
   languageArgs,
   linkArgs,
+  profileArgs,
   splitArgs,
   stagedArgs,
 } from "./cmdline.ts";
@@ -250,7 +251,9 @@ async function commandLine(
     ...threads.args,
   ];
   const stagedList = stagedArgs(staged, rt.config.game);
+  const extra = extraArgs(h.extraArgs());
   page.push(...languageArgs(h.facts.language, [...link.kept, ...stagedList, ...page]));
+  page.push(...profileArgs(rt.device, [...link.kept, ...stagedList, ...extra, ...page]));
   const canvas = canvasSize({
     devicePixelRatio: h.facts.devicePixelRatio,
     maxDpr: numberOf(s, "ue-max-dpr"),
@@ -263,7 +266,7 @@ async function commandLine(
   const built = buildCommandLine({
     link: link.kept,
     staged: stagedList,
-    extra: extraArgs(h.extraArgs()),
+    extra,
     page,
     picked,
     canvas,

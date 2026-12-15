@@ -6,10 +6,13 @@ import {
   isMap,
   languageArgs,
   linkArgs,
+  profileArgs,
   splitArgs,
   stagedArgs,
   type CommandLineSources,
 } from "../../../../Web/page/cmdline.ts";
+import { describeDevice } from "../../../../Web/page/device.ts";
+import { UA } from "./fixtures.ts";
 
 test("arguments split as a shell splits them", () => {
   assert.deepEqual(splitArgs(' /Game/Map  -ExecCmds="stat fps, stat unit" -x'), [
@@ -99,6 +102,37 @@ test("the browser language goes as -WebBrowserLang unless a -culture is given", 
   assert.deepEqual(languageArgs("fr-CA", []), ["-WebBrowserLang=fr-CA"]);
   assert.deepEqual(languageArgs("fr-CA", ["-culture=de"]), []);
   assert.deepEqual(languageArgs("x;y", []), []);
+});
+
+const CHROMEOS =
+  "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+const PROFILE_ROWS: readonly (readonly [string, string, number, string])[] = [
+  ["iPhone", UA.iphone, 5, "Wasm_IOS"],
+  ["iPad asking for the desktop site", UA.safariMac, 5, "Wasm_IOS"],
+  ["Android phone", UA.pixel, 5, "Wasm_Android"],
+  ["Android tablet", UA.androidTablet, 5, "Wasm_Android"],
+  ["Windows", UA.chromeWin, 0, "Wasm_Windows"],
+  ["Mac", UA.safariMac, 0, "Wasm_Mac"],
+  ["Linux", UA.firefoxLinux, 0, "Wasm_Linux"],
+  ["ChromeOS", CHROMEOS, 0, "Wasm_Linux"],
+  ["an unknown desktop", "Mozilla/5.0 (Unknown) Gecko/20100101 Firefox/141.0", 0, "Wasm_Desktop"],
+  ["an unknown mobile", "Mozilla/5.0 (Unknown; Mobile) Gecko/20100101 Firefox/141.0", 5, "Wasm_Mobile"],
+];
+for (const [name, userAgent, maxTouchPoints, profile] of PROFILE_ROWS)
+  test(`${name} gets the ${profile} device profile`, () => {
+    assert.deepEqual(profileArgs(describeDevice({ userAgent, maxTouchPoints }), []), [`-WebBrowserProfile=${profile}`]);
+  });
+
+test("a -dp or -DeviceProfile given anywhere keeps the page's device profile out", () => {
+  const device = describeDevice({ userAgent: UA.chromeWin, maxTouchPoints: 0 });
+  assert.deepEqual(profileArgs(device, ["-dp=Wasm_Mobile"]), []);
+  assert.deepEqual(profileArgs(device, ["-DeviceProfile=Wasm"]), []);
+  assert.deepEqual(profileArgs(device, ["-WebBrowserLang=en"]), ["-WebBrowserProfile=Wasm_Windows"]);
+});
+
+test("the device profile switch is not one the engine would take as -dp or -DeviceProfile", () => {
+  const [arg = ""] = profileArgs(describeDevice({ userAgent: UA.chromeWin, maxTouchPoints: 0 }), []);
+  assert.ok(arg && !/deviceprofile=|dp=/i.test(arg), arg);
 });
 
 test("a string window.ueExtraArgs is one argument", () => {

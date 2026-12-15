@@ -1,6 +1,7 @@
 // The engine's command line. UE takes the map from the first word and reads a switch's first occurrence, so the order of
 // the sources decides which value wins: the map, the link, the staged command line, the page script, the page settings.
 import { SAFE_ARGS } from "../shared/contract.gen.ts";
+import type { Device } from "./device.ts";
 import { dropRaisingSwitches } from "./tier.ts";
 
 /** Splits as a shell does: whitespace separates, double quotes group and are removed. */
@@ -106,6 +107,26 @@ export const stagedArgs = (text: string, game: string): string[] =>
 export function languageArgs(language: string, others: readonly string[]): string[] {
   if (others.some((a) => /^-culture=/i.test(a))) return [];
   return /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/.test(language) ? ["-WebBrowserLang=" + language] : [];
+}
+
+/** The device profile for each kind of device, first match wins; BaseWasmDeviceProfiles.ini holds the tree. */
+const PROFILES: readonly (readonly [string, (d: Pick<Device, "os" | "mobile">) => boolean])[] = [
+  ["Wasm_IOS", (d) => d.os === "iOS"],
+  ["Wasm_Android", (d) => d.os === "Android"],
+  ["Wasm_Mobile", (d) => d.mobile],
+  ["Wasm_Windows", (d) => d.os === "Windows"],
+  ["Wasm_Mac", (d) => d.os === "macOS"],
+  ["Wasm_Linux", (d) => d.os === "Linux" || d.os === "ChromeOS"],
+];
+
+export const deviceProfileOf = (d: Pick<Device, "os" | "mobile">): string =>
+  PROFILES.find(([, matches]) => matches(d))?.[0] ?? "Wasm_Desktop";
+
+/** The profile goes as -WebBrowserProfile (the engine's selector reads it), unless a -dp or -DeviceProfile is given.
+ *  Its name must not contain "DeviceProfile=" or "DP=": the engine finds those anywhere in the command line. */
+export function profileArgs(device: Pick<Device, "os" | "mobile">, others: readonly string[]): string[] {
+  if (others.some((a) => /^-(dp|DeviceProfile)=/i.test(a))) return [];
+  return ["-WebBrowserProfile=" + deviceProfileOf(device)];
 }
 
 /** window.ueExtraArgs: a string is one argument, a list is taken as is. */

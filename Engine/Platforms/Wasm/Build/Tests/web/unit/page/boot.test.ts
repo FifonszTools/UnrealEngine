@@ -159,6 +159,7 @@ test("a forward-only stage starts the engine with the staged map and the page's 
     "-resx=1280",
     "-UERunTimeOrigin=1000.500",
     "-WebBrowserLang=en-US",
+    "-WebBrowserProfile=Wasm_Windows",
   ])
     assert.ok(m.arguments.includes(a), a);
   assert.ok(!m.arguments.includes("-project=x"));
