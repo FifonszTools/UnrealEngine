@@ -29,6 +29,7 @@
 #include "LocalizationContext.h"
 #include "Localization/VerseLocalizationProcessor.h"
 #include "Localization/VerseMessage.h"
+#include "UObject/StrongObjectPtr.h"
 #endif
 
 #if !WITH_VERSE_BPVM
@@ -279,6 +280,23 @@ ExecuteFunctionResult ExecuteFunctionCommand::InvokeFunction(const CmdRunner::Fu
 
 #if WITH_VERSE_BPVM
 
+// Runs the calls that suspended code queued until none are left. Returns false if a runtime error ended the content scope.
+AUTORTFM_DISABLE static bool RunQueuedCalls(FTickQueue& CallsToTick, const TSharedRef<verse::FContentScope>& ContentScope)
+{
+    TVerseCall<void> Call;
+    while (CallsToTick.Dequeue(Call))
+    {
+        BeginGCIfNeededOrContinueAnIncrementalTick();
+        Call.Return(verse::FExecutionContext::GetActiveContext());
+        if (ContentScope->WasTerminated())
+        {
+            CallsToTick.Empty();
+            return false;
+        }
+    }
+    return true;
+}
+
 ExecuteFunctionResult ExecuteFunctionCommand::InvokeFunctionWithContentScope(TSharedRef<verse::FContentScope> ContentScope,
                                                                              const CmdRunner::FunctionToCall& VerseFunction,
                                                                              const uLang::TArray<CmdRunner::VerseArgument>& Arguments)
@@ -286,6 +304,14 @@ ExecuteFunctionResult ExecuteFunctionCommand::InvokeFunctionWithContentScope(TSh
     using ReturnCode = ExecuteFunctionReturnCode;
     uLang::CUTF8StringBuilder ResultStringBuilder;
     uLang::CUTF8String DecoratedString = BuildDecoratedFunctionName(VerseFunction, Arguments);
+
+    // The BPVM path can't pass arguments yet (see the TODO in TriggerRetFunction).
+    if (Arguments.Num() != 0)
+    {
+        ResultStringBuilder.AppendFormat("Skip a function: passing arguments is not supported on the BPVM yet: %s",
+                                         DecoratedString.AsCString());
+        return {ReturnCode::ErrorInvalidTarget, ResultStringBuilder.ToStringView()};
+    }
 
     const UClass* PackageClass = FindObject<UClass>(nullptr, *GetFunctionAssetPath(VerseFunction));
     if (PackageClass == nullptr)
@@ -310,7 +336,50 @@ ExecuteFunctionResult ExecuteFunctionCommand::InvokeFunctionWithContentScope(TSh
     }
 
     TriggerResult Result;
-    if (CmdRunner::TriggerFunctionPtr TriggerFunction = CmdRunner::FindTriggerFunction(VerseFunction.ReturnType))
+    const bool bSuspends = VerseFunction.Effects.ContainsByPredicate(
+        [](const uLang::CUTF8String& Effect) { return Effect == "suspends"; });
+    if (bSuspends)
+    {
+        FAutoScopedDurationTimer Timer;
+
+        // Calling a <suspends> function's UFunction directly only creates its task, so start it the way spawn does.
+        FVerseTask Task;
+        {
+            verse::FContentScopeGuard ContentScopeGuard(ContentScope);
+            TVerseFunction<FVerseResult(TVerseCall<void>)> Coroutine(PackageClass->GetDefaultObject(false), UFunctionToCall->GetFName());
+
+            const AutoRTFM::ETransactionResult TransactionResult =
+                AutoRTFM::Transact([&] { Task = Coroutine(verse::FExecutionContext::GetActiveContext()); });
+
+            if (AutoRTFM::ETransactionResult::Committed != TransactionResult)
+            {
+                ResultStringBuilder.AppendFormat("Runtime error occurred in %s", VerseFunction.Name.AsCString());
+                return {ReturnCode::ErrorInRuntime, ResultStringBuilder.ToStringView()};
+            }
+        }
+
+        // Keep the task alive through garbage collection while the queued calls run.
+        TStrongObjectPtr<verse::task> TaskRoot(Task._Task.Get());
+
+        if (!RunQueuedCalls(CallsToTick, ContentScope))
+        {
+            ResultStringBuilder.AppendFormat("Runtime error occurred in %s", VerseFunction.Name.AsCString());
+            return {ReturnCode::ErrorInRuntime, ResultStringBuilder.ToStringView()};
+        }
+        LogRunStats(Timer.GetTime());
+
+        if (!Task || !Task.Completed().IsSet())
+        {
+            ResultStringBuilder.AppendFormat("%s did not complete", VerseFunction.Name.AsCString());
+            return {ReturnCode::ErrorInRuntime, ResultStringBuilder.ToStringView()};
+        }
+
+        Result.StringResult = VerseFunction.ReturnType == "void"
+                            ? VerseDataTypeTraits<void>::ToString()
+                            : uLang::CUTF8String{"Return argument type is not supported yet: %s", VerseFunction.ReturnType.AsCString()};
+        Result.IsRuntimeError = false;
+    }
+    else if (CmdRunner::TriggerFunctionPtr TriggerFunction = CmdRunner::FindTriggerFunction(VerseFunction.ReturnType))
     {
         FAutoScopedDurationTimer Timer;
 
@@ -328,17 +397,10 @@ ExecuteFunctionResult ExecuteFunctionCommand::InvokeFunctionWithContentScope(TSh
             }
         }
 
-        TVerseCall<void> Call;
-        while (CallsToTick.Dequeue(Call))
+        if (!RunQueuedCalls(CallsToTick, ContentScope))
         {
-            BeginGCIfNeededOrContinueAnIncrementalTick();
-            Call.Return(verse::FExecutionContext::GetActiveContext());
-            if (ContentScope->WasTerminated()) 
-            {
-                CallsToTick.Empty();
-                ResultStringBuilder.AppendFormat("Runtime error occurred in %s", VerseFunction.Name.AsCString());
-                return {ReturnCode::ErrorInRuntime, ResultStringBuilder.ToStringView()};
-            }
+            ResultStringBuilder.AppendFormat("Runtime error occurred in %s", VerseFunction.Name.AsCString());
+            return {ReturnCode::ErrorInRuntime, ResultStringBuilder.ToStringView()};
         }
         LogRunStats(Timer.GetTime());
     }
