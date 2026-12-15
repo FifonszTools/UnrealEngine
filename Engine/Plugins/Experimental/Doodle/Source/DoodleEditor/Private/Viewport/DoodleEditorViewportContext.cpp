@@ -9,7 +9,9 @@
 #include "Containers/ArrayView.h"
 #include "Containers/Map.h"
 #include "Containers/UnrealString.h"
+#include "CoreGlobals.h"
 #include "Debug/DebugDrawService.h"
+#include "DoodleSlateViewportFunctions.h"
 #include "EditorViewportClient.h"
 #include "Engine/Engine.h"
 #include "Engine/EngineTypes.h"
@@ -26,6 +28,7 @@
 #include "Math/Color.h"
 #include "Math/IntPoint.h"
 #include "Math/IntRect.h"
+#include "Misc/DoodleEditorCaptureFunctions.h"
 #include "Model.h"
 #include "RenderingThread.h"
 #include "RHICommandList.h"
@@ -37,7 +40,6 @@
 #include "Templates/Tuple.h"
 #include "TextureResource.h"
 #include "UObject/Package.h"
-#include "Viewport/DoodleEditorViewportFunctions.h"
 #include "ViewportToolbar/UnrealEdViewportToolbarContext.h"
 
 namespace UE::Doodle
@@ -212,14 +214,38 @@ ESizeMode FViewportContext::GetSizeMode() const
 			ViewportClient->GetViewportDimensions(ViewportOrigin, ViewportSize);
 		}
 	}
+
+	// The drawings are placed in the camera frame when the viewport shows one
+	if (const TOptional<FIntRect> CameraFrame = GetCameraFrame())
+	{
+		ViewportSize = CameraFrame->Size();
+	}
 	return GetViewportSizeMode(AxisConstraint, ViewportSize);
+}
+
+TOptional<FViewRect> FViewportContext::GetViewRect() const
+{
+	const TSharedPtr<FSceneViewport> SceneViewport = GetSceneViewport();
+	const TOptional<FIntRect> CameraFrame = GetCameraFrame();
+	if (!SceneViewport.IsValid() || !CameraFrame.IsSet())
+	{
+		return {};
+	}
+
+	const FVector2f ViewportSize(SceneViewport->GetSizeXY());
+	return FViewRect
+		{
+			.Position = FVector2f(CameraFrame->Min) / ViewportSize,
+			.Size = FVector2f(CameraFrame->Size()) / ViewportSize,
+		};
 }
 
 TOptional<FIntPoint> FViewportContext::GetCaptureSize() const
 {
 	if (const TSharedPtr<FSceneViewport> SceneViewport = GetSceneViewport())
 	{
-		return SceneViewport->GetSizeXY();
+		const TOptional<FIntRect> CameraFrame = GetCameraFrame();
+		return CameraFrame.IsSet() ? CameraFrame->Size() : SceneViewport->GetSizeXY();
 	}
 	return FIntPoint::ZeroValue;
 }
@@ -253,7 +279,15 @@ bool FViewportContext::CaptureImage(TFunctionRef<void(FImageView)> InFunc) const
 		}
 	}
 
-	InFunc(FImageView(Pixels.GetData(), Size.X, Size.Y, EGammaSpace::sRGB));
+	FIntPoint CaptureSize = Size;
+	if (const TOptional<FIntRect> CameraFrame = GetCameraFrame())
+	{
+		// A capture is the camera frame, without the black bars around it
+		Pixels = CropPixels(Pixels, Size.X, *CameraFrame);
+		CaptureSize = CameraFrame->Size();
+	}
+
+	InFunc(FImageView(Pixels.GetData(), CaptureSize.X, CaptureSize.Y, EGammaSpace::sRGB));
 	return true;
 }
 
@@ -281,6 +315,22 @@ bool FViewportContext::VisitCoveredObjects(TConstArrayView<FPixelMask> InMasks, 
 	if (!ensure(HitProxyColors.Num() == ViewportRect.Area()))
 	{
 		return false;
+	}
+
+	// The masks are in the pixels of a capture, which is the camera frame when the viewport shows one
+	FIntRect CaptureRect = ViewportRect;
+	TArray<FColor> CameraFrameColors;
+	TConstArrayView<FColor> CaptureColors = HitProxyColors;
+	if (const TOptional<FIntRect> CameraFrame = GetCameraFrame())
+	{
+		CaptureRect = FIntRect(FIntPoint::ZeroValue, CameraFrame->Size());
+		CameraFrameColors = CropPixels(HitProxyColors, ViewportRect.Width(), *CameraFrame);
+		CaptureColors = CameraFrameColors;
+	}
+
+	if (CaptureRect.Area() <= 0)
+	{
+		return true;
 	}
 
 	// One object can have several hit proxies, for example one for each section of a mesh
@@ -313,9 +363,9 @@ bool FViewportContext::VisitCoveredObjects(TConstArrayView<FPixelMask> InMasks, 
 		};
 
 	// Neighbor pixels mostly show the same hit proxy, so the object of the last one is kept
-	FColor LastColor = HitProxyColors[0];
+	FColor LastColor = CaptureColors[0];
 	int32 LastObjectIndex = FindObjectIndex(LastColor);
-	for (const FColor& Color : HitProxyColors)
+	for (const FColor& Color : CaptureColors)
 	{
 		if (Color != LastColor)
 		{
@@ -334,7 +384,7 @@ bool FViewportContext::VisitCoveredObjects(TConstArrayView<FPixelMask> InMasks, 
 	{
 		const FPixelMask& Mask = InMasks[MaskIndex];
 		FIntRect Rect = Mask.Rect;
-		Rect.Clip(ViewportRect);
+		Rect.Clip(CaptureRect);
 
 		PixelCounts.Init(0, Objects.Num());
 		for (int32 Y = Rect.Min.Y; Y < Rect.Max.Y; ++Y)
@@ -346,7 +396,7 @@ bool FViewportContext::VisitCoveredObjects(TConstArrayView<FPixelMask> InMasks, 
 					continue;
 				}
 
-				const FColor Color = HitProxyColors[Y * ViewportRect.Width() + X];
+				const FColor Color = CaptureColors[Y * CaptureRect.Width() + X];
 				if (Color != LastColor)
 				{
 					LastColor = Color;
@@ -380,6 +430,53 @@ TSharedPtr<FSceneViewport> FViewportContext::GetSceneViewport() const
 		return Viewport->GetSceneViewport();
 	}
 	return nullptr;
+}
+
+TOptional<FIntRect> FViewportContext::GetCameraFrame() const
+{
+	const TSharedPtr<SEditorViewport> Viewport = ViewportWeak.Pin();
+	if (!Viewport.IsValid())
+	{
+		return {};
+	}
+
+	const TSharedPtr<FEditorViewportClient> ViewportClient = Viewport->GetViewportClient();
+	const TSharedPtr<FSceneViewport> SceneViewport = Viewport->GetSceneViewport();
+	if (!ViewportClient.IsValid() || !SceneViewport.IsValid() || !ViewportClient->IsAspectRatioConstrained())
+	{
+		return {};
+	}
+
+	const FIntRect ViewportRect(FIntPoint::ZeroValue, SceneViewport->GetSizeXY());
+	if (ViewportRect.Area() <= 0)
+	{
+		return {};
+	}
+
+	// The frame is asked for several times in each frame, and a scene view costs too much to make each time
+	if (CameraFrameCache.FrameCounter == GFrameCounter && CameraFrameCache.ViewportSize == ViewportRect.Size())
+	{
+		return CameraFrameCache.CameraFrame;
+	}
+
+	FSceneViewFamilyContext ViewFamily(FSceneViewFamily::ConstructionValues(SceneViewport.Get(), ViewportClient->GetScene(), ViewportClient->EngineShowFlags)
+		.SetRealtimeUpdate(ViewportClient->IsRealtime()));
+	const FSceneView* const View = ViewportClient->CalcSceneView(&ViewFamily);
+	if (!View)
+	{
+		return {};
+	}
+
+	// The viewport renders the camera in the constrained rect of its view
+	FIntRect CameraFrame = View->UnscaledViewRect;
+	CameraFrame.Clip(ViewportRect);
+	CameraFrameCache = FCameraFrameCache
+		{
+			.FrameCounter = GFrameCounter,
+			.ViewportSize = ViewportRect.Size(),
+			.CameraFrame = CameraFrame,
+		};
+	return CameraFrame;
 }
 
 FString FViewportContext::GetDescription() const

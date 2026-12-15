@@ -4,16 +4,13 @@
 #pragma once
 
 #include "Delegates/Delegate.h"
-#include "DoodleView.h"
 #include "HAL/Platform.h"
-#include "Math/IntPoint.h"
 #include "Templates/SharedPointer.h"
 
 #define UE_API DOODLEEDITOR_API
 
 class SEditorViewport;
 class UObject;
-enum EAspectRatioAxisConstraint : int;
 
 namespace UE::Doodle
 {
@@ -75,9 +72,6 @@ UE_API TSharedPtr<SEditorViewport> FindEditorViewport(const FShareRequest& InReq
 
 /** Finds the editor viewport associated with the given editor context, if any. */
 UE_API TSharedPtr<SEditorViewport> FindEditorViewport(const IEditorContext& InContext);
-
-/** Returns how a viewport with the given axis constraint and size fits drawings, so that they stay on what they are drawn over when the viewport is resized */
-UE_API ESizeMode GetViewportSizeMode(EAspectRatioAxisConstraint InAxisConstraint, FIntPoint InViewportSize);
 
 } // UE::Doodle
 

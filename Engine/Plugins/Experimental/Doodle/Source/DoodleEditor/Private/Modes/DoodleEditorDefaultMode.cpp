@@ -215,27 +215,6 @@ bool FDefaultMode::DrawsScene(const UDoodleSceneObject* InSceneObject) const
 		});
 }
 
-FViewTransform FDefaultMode::MakeCanvasTransform(FVector2f InCanvasSize) const
-{
-	// The transform uses the view box, view rect and size mode that the draw canvas gets from the context
-	const TOptional<FViewRect> ViewRect = bCapturing || !OverlayContext.IsValid()
-		? TOptional<FViewRect>()
-		: OverlayContext->GetViewRect();
-
-	FViewport Viewport{ .Position = FVector2f::ZeroVector, .Size = InCanvasSize };
-	if (ViewRect.IsSet())
-	{
-		Viewport = FViewport{ .Position = ViewRect->Position * InCanvasSize, .Size = ViewRect->Size * InCanvasSize };
-	}
-
-	return FViewTransform(
-		{
-			.ViewBox = OverlayContext.IsValid() ? OverlayContext->GetViewBox().Get(SSlateCanvas::GetDefaultViewBox()) : SSlateCanvas::GetDefaultViewBox(),
-			.Viewport = Viewport,
-			.SizeMode = OverlayContext.IsValid() ? OverlayContext->GetSizeMode() : ESizeMode::Stretch,
-		});
-}
-
 void FDefaultMode::OnEnter()
 {
 	FSceneProviderRegistry& SceneProviderRegistry = FSceneProviderRegistry::Get();

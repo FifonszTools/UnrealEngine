@@ -20,6 +20,7 @@
 #include "ImageUtils.h"
 #include "Layout/Geometry.h"
 #include "Math/IntPoint.h"
+#include "Math/IntRect.h"
 #include "Misc/NotNull.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
@@ -483,6 +484,23 @@ bool SaveImageAsTexture(FImageView InImageView, FString InAssetPath, TOptional<F
 		InAssetName = TEXT("T_") + FDateTime::UtcNow().ToString(TEXT("%Y%m%d%H%M%S_")) + FPlatformProcess::UserName();
 	}
 	return Private::CreateAsset(InImageView, MoveTemp(InAssetPath), *InAssetName);
+}
+
+TArray<FColor> CropPixels(TConstArrayView<FColor> InPixels, int32 InWidth, FIntRect InRect)
+{
+	TArray<FColor> Pixels;
+	if (InWidth <= 0)
+	{
+		return Pixels;
+	}
+
+	InRect.Clip(FIntRect(0, 0, InWidth, InPixels.Num() / InWidth));
+	Pixels.Reserve(InRect.Area());
+	for (int32 Y = InRect.Min.Y; Y < InRect.Max.Y; ++Y)
+	{
+		Pixels.Append(InPixels.Slice(Y * InWidth + InRect.Min.X, InRect.Width()));
+	}
+	return Pixels;
 }
 
 } // UE::Doodle

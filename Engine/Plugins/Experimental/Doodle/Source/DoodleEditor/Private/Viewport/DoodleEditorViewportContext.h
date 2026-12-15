@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "Math/IntPoint.h"
+#include "Math/IntRect.h"
 #include "Misc/Optional.h"
 #include "Modes/DoodleEditorContext.h"
 #include "Templates/SharedPointer.h"
@@ -28,6 +30,7 @@ public:
 	//~ Begin IEditorContext
 	virtual UObject* GetProviderScope() const override;
 	virtual ESizeMode GetSizeMode() const override;
+	virtual TOptional<FViewRect> GetViewRect() const override;
 	virtual TOptional<FIntPoint> GetCaptureSize() const override;
 	virtual bool CaptureImage(TFunctionRef<void(FImageView)> InFunc) const override;
 	virtual bool VisitCoveredObjects(TConstArrayView<FPixelMask> InMasks, TFunctionRef<void(int32, const FEditorContextCoveredObject&)> InFunc) const override;
@@ -42,6 +45,25 @@ protected:
 private:
 	/** Returns the scene viewport of the viewport the overlay is in, or null */
 	TSharedPtr<FSceneViewport> GetSceneViewport() const;
+
+	/** Returns the pixels of the viewport that show the camera it looks through, between the black bars. Unset if the viewport does not constrain the aspect ratio. */
+	TOptional<FIntRect> GetCameraFrame() const;
+
+	/** Camera frame made on one frame, for one viewport size */
+	struct FCameraFrameCache
+	{
+		/** Value of GFrameCounter when the camera frame was made */
+		uint64 FrameCounter = 0;
+
+		/** Size of the viewport the camera frame was made for */
+		FIntPoint ViewportSize = FIntPoint::ZeroValue;
+
+		/** The camera frame, in viewport pixels */
+		FIntRect CameraFrame;
+	};
+
+	/** The last camera frame made, used again until the frame or the viewport size changes */
+	mutable FCameraFrameCache CameraFrameCache;
 
 	/** The viewport toolbar context this context wraps, kept alive with the overlay */
 	TStrongObjectPtr<UUnrealEdViewportToolbarContext> ViewportToolbarContext;

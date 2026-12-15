@@ -6,6 +6,7 @@
 #include "Camera/CameraTypes.h"
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
+#include "DoodleSlateViewportFunctions.h"
 #include "DoodleView.h"
 #include "Engine/EngineTypes.h"
 #include "ImageCore.h"
@@ -20,7 +21,6 @@
 #include "Modes/DoodleEditorContext.h"
 #include "Scripting/DoodleScriptTypes.h"
 #include "Templates/Function.h"
-#include "Viewport/DoodleEditorViewportFunctions.h"
 #include "Viewport/DoodleEditorViewportRayFunctions.h"
 
 namespace UE::Doodle::Tests
@@ -156,7 +156,36 @@ bool FDoodleViewportRayCaptureTransformTest::RunTest(const FString& InParameters
 		TestTrue(FString::Printf(TEXT("Size mode %d places the view box over the whole capture"), static_cast<int32>(SizeMode)), MakeCaptureTransform(Context, CaptureSize).Equals(Expected));
 	}
 
-	// The right half of the capture
+	// The view rect is the right half of the overlay
+	const FViewRect ViewRect{ .Position = FVector2f(0.5f, 0.f), .Size = FVector2f(0.5f, 1.f) };
+	const FViewTransform ExpectedWithRect(
+		{
+			.ViewBox = Private::TestViewBox,
+			.Viewport = { .Position = FVector2f::ZeroVector, .Size = CaptureSize },
+			.SizeMode = ESizeMode::Fit,
+		});
+
+	const Private::FRayTestContext ContextWithRect(ESizeMode::Fit, ViewRect);
+	TestTrue(TEXT("The view rect doesn't apply to a capture"), MakeCaptureTransform(ContextWithRect, CaptureSize).Equals(ExpectedWithRect));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDoodleViewportRayViewportTransformTest, "VirtualProduction.Doodle.ViewportRays.ViewportTransform", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FDoodleViewportRayViewportTransformTest::RunTest(const FString& InParameters)
+{
+	const FVector2f ViewportSize(200.f, 100.f);
+
+	const FViewTransform ExpectedWithoutRect(
+		{
+			.ViewBox = Private::TestViewBox,
+			.Viewport = { .Position = FVector2f::ZeroVector, .Size = ViewportSize },
+			.SizeMode = ESizeMode::Fit,
+		});
+
+	const Private::FRayTestContext ContextWithoutRect(ESizeMode::Fit, /*ViewRect*/{});
+	TestTrue(TEXT("Without a view rect, the view box covers the whole viewport"), MakeViewportTransform(ContextWithoutRect, ViewportSize).Equals(ExpectedWithoutRect));
+
+	// The view rect is the right half of the viewport
 	const FViewRect ViewRect{ .Position = FVector2f(0.5f, 0.f), .Size = FVector2f(0.5f, 1.f) };
 	const FViewTransform ExpectedInRect(
 		{
@@ -166,7 +195,7 @@ bool FDoodleViewportRayCaptureTransformTest::RunTest(const FString& InParameters
 		});
 
 	const Private::FRayTestContext ContextInRect(ESizeMode::Fit, ViewRect);
-	TestTrue(TEXT("The view rect places the view box in a part of the capture"), MakeCaptureTransform(ContextInRect, CaptureSize).Equals(ExpectedInRect));
+	TestTrue(TEXT("The view rect places the view box in a part of the viewport"), MakeViewportTransform(ContextInRect, ViewportSize).Equals(ExpectedInRect));
 	return true;
 }
 

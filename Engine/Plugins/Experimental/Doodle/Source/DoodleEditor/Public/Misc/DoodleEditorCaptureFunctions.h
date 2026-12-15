@@ -3,8 +3,12 @@
 
 #pragma once
 
+#include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "Containers/UnrealString.h"
 #include "HAL/Platform.h"
+#include "Math/Color.h"
+#include "Math/IntRect.h"
 #include "Misc/OptionalFwd.h"
 #include "Templates/FunctionFwd.h"
 
@@ -67,6 +71,9 @@ UE_API bool SaveImageAsPNG(FImageView InImageView, FString InFilepath, TOptional
 
 /** Exports the scene image as a Texture. Returns true if operation succeeded. */
 UE_API bool SaveImageAsTexture(FImageView InImageView, FString InAssetPath, TOptional<FString> InAssetName);
+
+/** Returns the pixels of a rect of an image, row by row. The image is stored row by row and has the given width. The rect is clipped to the image. */
+[[nodiscard]] UE_API TArray<FColor> CropPixels(TConstArrayView<FColor> InPixels, int32 InWidth, FIntRect InRect);
 
 } // UE::Doodle
 

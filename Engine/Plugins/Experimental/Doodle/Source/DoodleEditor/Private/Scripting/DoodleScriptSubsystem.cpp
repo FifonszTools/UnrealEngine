@@ -553,11 +553,8 @@ enum class ECoveredObjectsError : uint8
 	NotVisited,
 };
 
-/**
- * Finds the objects that the host of the context shows under the primitives with the given ids, in the order of the ids.
- * InMakeTransform makes the transform from the scene's view box space to the host's pixels of the given size.
- */
-ECoveredObjectsError FindObjectsUnderPrimitives(const IEditorContext& InContext, const FDoodleScene& InScene, TConstArrayView<FGuid> InPrimitiveIds, TFunctionRef<FViewTransform(FVector2f)> InMakeTransform, TArray<FDoodleScriptPrimitiveObjects>& OutObjects)
+/** Finds the objects that the host of the context shows under the primitives with the given ids, in the order of the ids. */
+ECoveredObjectsError FindObjectsUnderPrimitives(const IEditorContext& InContext, const FDoodleScene& InScene, TConstArrayView<FGuid> InPrimitiveIds, TArray<FDoodleScriptPrimitiveObjects>& OutObjects)
 {
 	OutObjects.Reset();
 
@@ -573,7 +570,7 @@ ECoveredObjectsError FindObjectsUnderPrimitives(const IEditorContext& InContext,
 		return ECoveredObjectsError::NoCoverages;
 	}
 
-	const FViewTransform Transform = InMakeTransform(FVector2f(*CaptureSize));
+	const FViewTransform Transform = MakeCaptureTransform(InContext, FVector2f(*CaptureSize));
 
 	struct FMaskEntry
 	{
@@ -1252,14 +1249,8 @@ TArray<FDoodleScriptPrimitiveObjects> UDoodleScriptSubsystem::GetObjectsUnderPri
 		return {};
 	}
 
-	// The canvas covers the viewport, so the canvas at the size of the viewport's pixels places the scene on them
 	TArray<FDoodleScriptPrimitiveObjects> Results;
-	const Private::ECoveredObjectsError Error = Private::FindObjectsUnderPrimitives(*Overlay->GetOverlayContext(), Scene->GetScene(), PrimitiveIds,
-		[&DefaultMode](FVector2f InCaptureSize)
-		{
-			return DefaultMode->MakeCanvasTransform(InCaptureSize);
-		},
-		Results);
+	const Private::ECoveredObjectsError Error = Private::FindObjectsUnderPrimitives(*Overlay->GetOverlayContext(), Scene->GetScene(), PrimitiveIds, Results);
 
 	switch (Error)
 	{
@@ -1283,12 +1274,7 @@ TArray<FDoodleScriptPrimitiveObjects> UDoodleScriptSubsystem::GetObjectsUnderPri
 
 bool GetObjectsUnderPrimitives(const IEditorContext& InContext, const FDoodleScene& InScene, TConstArrayView<FGuid> InPrimitiveIds, TArray<FDoodleScriptPrimitiveObjects>& OutObjects)
 {
-	const Private::ECoveredObjectsError Error = Private::FindObjectsUnderPrimitives(InContext, InScene, InPrimitiveIds,
-		[&InContext](FVector2f InCaptureSize)
-		{
-			return MakeCaptureTransform(InContext, InCaptureSize);
-		},
-		OutObjects);
+	const Private::ECoveredObjectsError Error = Private::FindObjectsUnderPrimitives(InContext, InScene, InPrimitiveIds, OutObjects);
 	return Error == Private::ECoveredObjectsError::None;
 }
 

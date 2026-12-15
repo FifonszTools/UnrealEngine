@@ -6,8 +6,6 @@
 #include "DoodleEditorToolboxContext.h"
 #include "DoodleEditorViewportContext.h"
 #include "DoodleEditorViewportIntegration.h"
-#include "Engine/EngineTypes.h"
-#include "Misc/AssertionMacros.h"
 #include "Modes/DoodleEditorContext.h"
 #include "Modes/DoodleEditorDefaultMode.h"
 #include "Modules/ModuleManager.h"
@@ -126,29 +124,6 @@ TSharedPtr<SEditorViewport> FindEditorViewport(const IEditorContext& InContext)
 		return ViewportContext->Viewport.Pin();
 	}
 	return nullptr;
-}
-
-ESizeMode GetViewportSizeMode(EAspectRatioAxisConstraint InAxisConstraint, FIntPoint InViewportSize)
-{
-	switch (InAxisConstraint)
-	{
-	case AspectRatio_MaintainYFOV:
-		return ESizeMode::FitHeight;
-
-	case AspectRatio_MaintainXFOV:
-		return ESizeMode::FitWidth;
-
-	case AspectRatio_MajorAxisFOV:
-		return InViewportSize.X > InViewportSize.Y
-			? ESizeMode::FitWidth
-			: ESizeMode::FitHeight;
-
-	default:
-		break;
-	}
-
-	ensureMsgf(0, TEXT("Unable to determine the Doodle Canvas size mode. Is there an unhandled AspectRatioAxisConstraint entry?"));
-	return ESizeMode::Fit;
 }
 
 } // UE::Doodle

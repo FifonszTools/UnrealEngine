@@ -61,9 +61,6 @@ public:
 	/** Returns whether the canvas draws the given scene */
 	bool DrawsScene(const UDoodleSceneObject* InSceneObject) const;
 
-	/** Makes the transform from the scenes' view box space to a canvas of the given size, as the canvas places the scenes */
-	FViewTransform MakeCanvasTransform(FVector2f InCanvasSize) const;
-
 protected:
 	//~ Begin FGCObject
 	virtual FString GetReferencerName() const override;

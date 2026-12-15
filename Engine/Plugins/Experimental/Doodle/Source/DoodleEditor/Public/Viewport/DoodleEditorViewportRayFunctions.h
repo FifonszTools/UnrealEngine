@@ -37,7 +37,10 @@ struct FViewportRayView
 	FMatrix InvViewProjectionMatrix;
 };
 
-/** Makes the transform from view box space to the pixels of a capture of the given size, as the overlay of the context places its drawings */
+/** Makes the transform from view box space to the pixels of the context's viewport, which has the given size. The view rect of the context applies. */
+UE_API FViewTransform MakeViewportTransform(const IEditorContext& InContext, FVector2f InViewportSize);
+
+/** Makes the transform from view box space to the pixels of a capture of the given size. The view rect of the context doesn't apply to a capture. */
 UE_API FViewTransform MakeCaptureTransform(const IEditorContext& InContext, FVector2f InCaptureSize);
 
 /** Makes the view that the viewport of the context shows now. Unset if the context is not that of an editor viewport, if the viewport has no pixels, or if it renders in stereo. */

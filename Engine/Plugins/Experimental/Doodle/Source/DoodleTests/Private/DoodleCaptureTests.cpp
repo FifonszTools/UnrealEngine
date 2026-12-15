@@ -7,7 +7,9 @@
 #include "Containers/Array.h"
 #include "DoodleScene.h"
 #include "ImageCore.h"
+#include "Math/Color.h"
 #include "Math/IntPoint.h"
+#include "Math/IntRect.h"
 #include "Misc/App.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/DoodleEditorCaptureFunctions.h"
@@ -155,6 +157,34 @@ bool FDoodleCaptureContextTest::RunTest(const FString& InParameters)
 		TestEqual(TEXT("A filled rectangle is opaque over the context"), CenterPixel.A, uint8(255));
 	}
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDoodleCaptureCropPixelsTest, "VirtualProduction.Doodle.Capture.CropPixels", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FDoodleCaptureCropPixelsTest::RunTest(const FString& InParameters)
+{
+	// Each pixel of the 4x3 image holds its own coordinates in red and green
+	constexpr int32 Width = 4;
+	constexpr int32 Height = 3;
+	TArray<FColor> Image;
+	Image.Reserve(Width * Height);
+	for (int32 Y = 0; Y < Height; ++Y)
+	{
+		for (int32 X = 0; X < Width; ++X)
+		{
+			Image.Add(FColor(static_cast<uint8>(X), static_cast<uint8>(Y), 0));
+		}
+	}
+
+	const TArray<FColor> ExpectedInside = { FColor(1, 1, 0), FColor(2, 1, 0), FColor(1, 2, 0), FColor(2, 2, 0) };
+	TestTrue(TEXT("Crops a rect inside the image, row by row"), CropPixels(Image, Width, FIntRect(1, 1, 3, 3)) == ExpectedInside);
+
+	const TArray<FColor> ExpectedClipped = { FColor(2, 0, 0), FColor(3, 0, 0), FColor(2, 1, 0), FColor(3, 1, 0) };
+	TestTrue(TEXT("Clips a rect that goes past the image"), CropPixels(Image, Width, FIntRect(2, -1, 6, 2)) == ExpectedClipped);
+
+	TestTrue(TEXT("Crops the whole image to itself"), CropPixels(Image, Width, FIntRect(0, 0, Width, Height)) == Image);
+	TestTrue(TEXT("Returns no pixels for a rect outside the image"), CropPixels(Image, Width, FIntRect(5, 5, 6, 6)).IsEmpty());
+	TestTrue(TEXT("Returns no pixels for an image with no width"), CropPixels(Image, 0, FIntRect(0, 0, 2, 2)).IsEmpty());
 	return true;
 }
 

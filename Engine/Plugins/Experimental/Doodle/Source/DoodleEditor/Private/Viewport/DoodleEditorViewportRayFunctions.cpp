@@ -3,6 +3,7 @@
 
 #include "Viewport/DoodleEditorViewportRayFunctions.h"
 #include "Camera/CameraTypes.h"
+#include "DoodleSlateViewportFunctions.h"
 #include "EditorViewportClient.h"
 #include "Engine/Engine.h"
 #include "Engine/EngineTypes.h"
@@ -21,18 +22,28 @@
 namespace UE::Doodle
 {
 
-FViewTransform MakeCaptureTransform(const IEditorContext& InContext, FVector2f InCaptureSize)
+FViewTransform MakeViewportTransform(const IEditorContext& InContext, FVector2f InViewportSize)
 {
-	FViewport Viewport{ .Position = FVector2f::ZeroVector, .Size = InCaptureSize };
+	FViewport Viewport{ .Position = FVector2f::ZeroVector, .Size = InViewportSize };
 	if (const TOptional<FViewRect> ViewRect = InContext.GetViewRect())
 	{
-		Viewport = FViewport{ .Position = ViewRect->Position * InCaptureSize, .Size = ViewRect->Size * InCaptureSize };
+		Viewport = FViewport{ .Position = ViewRect->Position * InViewportSize, .Size = ViewRect->Size * InViewportSize };
 	}
 
 	return FViewTransform(
 		{
 			.ViewBox = InContext.GetViewBox().Get(SSlateCanvas::GetDefaultViewBox()),
 			.Viewport = Viewport,
+			.SizeMode = InContext.GetSizeMode(),
+		});
+}
+
+FViewTransform MakeCaptureTransform(const IEditorContext& InContext, FVector2f InCaptureSize)
+{
+	return FViewTransform(
+		{
+			.ViewBox = InContext.GetViewBox().Get(SSlateCanvas::GetDefaultViewBox()),
+			.Viewport = { .Position = FVector2f::ZeroVector, .Size = InCaptureSize },
 			.SizeMode = InContext.GetSizeMode(),
 		});
 }
@@ -78,7 +89,7 @@ TOptional<FViewportRayView> MakeViewportRayView(const IEditorContext& InContext)
 
 	return FViewportRayView
 		{
-			.Transform = MakeCaptureTransform(InContext, FVector2f(Size)),
+			.Transform = MakeViewportTransform(InContext, FVector2f(Size)),
 			.ViewRect = View->UnscaledViewRect,
 			.InvViewProjectionMatrix = View->ViewMatrices.GetClipToWorld(),
 		};
