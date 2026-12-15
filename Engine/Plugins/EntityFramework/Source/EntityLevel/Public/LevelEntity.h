@@ -211,6 +211,13 @@ public:
 
 #if WITH_EDITOR
 public:
+	/**
+	 * Broadcast when CreateEntity or DuplicateEntity adds a new entity to a level: placement, duplication, paste and new
+	 * child entities. Not for entities that are loaded or restored by undo. Lets editor tools set up the entities users make.
+	 */
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnEntityCreated, verse::entity* /*Entity*/);
+	static UE_API FOnEntityCreated& OnEntityCreated();
+
 	UE_API AEntityProxyActor* GetEntityProxyFromEntity(TNotNull<const verse::entity*> Entity);
 
 	/** Retrieves the name for the table in the data storage that holds the core entity information. */
