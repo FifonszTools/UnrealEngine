@@ -137,6 +137,8 @@ public:
 	 * Add pre-quantized assets as one queued command. Records identical to their cached copy are skipped, so
 	 * re-adding records the search cache already holds (the shipped index on every launch) costs a cache read
 	 * instead of a replacement each.
+	 * Background producers may wait for the worker to catch up. Calls from the game thread or from a consumer-thread
+	 * callback never wait for queue space.
 	 */
 	SEMANTICSEARCH_API void AddQuantizedBatch(TArray<FQuantizedAssetRecord> Records, uint32 IndexId);
 

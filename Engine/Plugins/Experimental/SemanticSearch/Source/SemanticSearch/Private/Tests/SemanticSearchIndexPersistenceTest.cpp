@@ -1035,7 +1035,8 @@ namespace UE::SemanticSearch::Private::Tests
 		}
 		const FAssetData Cube = GetBasicShapeAsset(TEXT("Cube"));
 		const FAssetData Sphere = GetBasicShapeAsset(TEXT("Sphere"));
-		if (!IndexPersistenceShapesAreUsable(*this, {Cube, Sphere}))
+		const FAssetData Cone = GetBasicShapeAsset(TEXT("Cone"));
+		if (!IndexPersistenceShapesAreUsable(*this, {Cube, Sphere, Cone}))
 		{
 			return !HasAnyErrors();
 		}
@@ -1053,6 +1054,24 @@ namespace UE::SemanticSearch::Private::Tests
 		const TOptional<TArray<FHybridSearchResult>> Results = Fixture.Search(TEXT("quantbatch"), {1.0f, 0.0f}, 4);
 		TestTrue(TEXT("Search finds the cube from the batch"), IndexPersistenceResultsContain(Results, GetAssetIndexID(Cube)));
 		TestTrue(TEXT("Search finds the sphere from the batch"), IndexPersistenceResultsContain(Results, GetAssetIndexID(Sphere)));
+
+		// A second source replaces one record, adds another and leaves the cube untouched.
+		TArray<FQuantizedAssetRecord> Overlapping;
+		Overlapping.Add(MakeIndexPersistenceRecord(Sphere, Quantized.Quantize({0.0f, 1.0f}), TEXT("updatedsphere"), GetIndexPersistenceSavedHash(Sphere)));
+		Overlapping.Add(MakeIndexPersistenceRecord(Cone, Quantized.Quantize({0.5f, 0.5f}), TEXT("addedcone"), GetIndexPersistenceSavedHash(Cone)));
+		Index.AddQuantizedBatch(MoveTemp(Overlapping), Index.GetIndexId());
+		if (!TestTrue(TEXT("The two batches have three distinct assets"), Fixture.WaitForVectorCount(3)))
+		{
+			return false;
+		}
+		TestEqual(TEXT("A replacement keeps one text document per asset"), Index.GetCachedIndexStats().BM25Count, 3);
+		const TOptional<TArray<FHybridSearchResult>> Merged = Fixture.Search(TEXT("updatedsphere"), {1.0f, 0.0f}, 6);
+		TestTrue(TEXT("The earlier cube stays searchable"), IndexPersistenceResultsContain(Merged, GetAssetIndexID(Cube)));
+		TestTrue(TEXT("The new cone is searchable"), IndexPersistenceResultsContain(Merged, GetAssetIndexID(Cone)));
+		TestTrue(TEXT("The changed caption finds the sphere"), Merged && Merged->ContainsByPredicate([SphereID = GetAssetIndexID(Sphere)](const FHybridSearchResult& Hit)
+		{
+			return Hit.ID == SphereID && Hit.BM25Score >= 0.0f;
+		}));
 		return true;
 	}
 
@@ -1172,6 +1191,48 @@ namespace UE::SemanticSearch::Private::Tests
 		TestTrue(TEXT("Search finds the record whose package version is current"), IndexPersistenceResultsContain(Results, GetAssetIndexID(Cube)));
 		TestFalse(TEXT("A record whose package version no longer matches the registry is dropped"),
 			IndexPersistenceResultsContain(Results, GetAssetIndexID(Sphere)));
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSemanticSearchIndexPersistenceBatchFromConsumerTest,
+		"System.SemanticSearch.Index.Quantized.AddQuantizedBatchFromConsumerCallbackDoesNotWait",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+	bool FSemanticSearchIndexPersistenceBatchFromConsumerTest::RunTest(const FString& Parameters)
+	{
+		FScopedSemanticSearchIndexFixture Fixture(*this);
+		FScopedIndexPersistencePQ Quantized(*this, Fixture);
+		if (!Fixture.IsReady() || !Quantized.IsReady())
+		{
+			return false;
+		}
+		const FAssetData Cube = GetBasicShapeAsset(TEXT("Cube"));
+		if (!IndexPersistenceShapesAreUsable(*this, {Cube}))
+		{
+			return !HasAnyErrors();
+		}
+
+		const FQuantizedAssetRecord Record =
+			MakeIndexPersistenceRecord(Cube, Quantized.Quantize({1.0f, 0.0f}), TEXT("consumer cube"), GetIndexPersistenceSavedHash(Cube));
+		const uint32 IndexId = Fixture.GetIndex().GetIndexId();
+		const TSharedRef<std::atomic<bool>> bDone = MakeShared<std::atomic<bool>>(false);
+		// The consumer is the only thread that dequeues batches, so waiting for queue space here would never end.
+		FHybridSearchIndex::Get().QuantizeAsync({1.0f, 0.0f}, [Record, IndexId, bDone](TArray<uint8>&&, bool)
+		{
+			// More batches than the queue holds before a background producer is made to wait.
+			constexpr int32 NumBatches = 16;
+			for (int32 BatchIndex = 0; BatchIndex < NumBatches; ++BatchIndex)
+			{
+				FHybridSearchIndex::Get().AddQuantizedBatch({Record}, IndexId);
+			}
+			bDone->store(true);
+		});
+		if (!TestTrue(TEXT("Batches queued from a consumer-thread callback do not wait for queue space"),
+			PumpGameThreadUntil([bDone]() { return bDone->load(); })))
+		{
+			return false;
+		}
+		TestTrue(TEXT("The batches queued from the callback are applied"), Fixture.WaitForVectorCount(1));
 		return true;
 	}
 

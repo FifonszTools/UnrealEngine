@@ -5,10 +5,16 @@
 
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
+#include "Containers/StringView.h"
 #include "Containers/UnrealString.h"
 #include "IO/IoHash.h"
 #include "Tasks/Task.h"
+#include "Templates/UniquePtr.h"
 
+class IFileHandle;
+class IMappedFileHandle;
+class IMappedFileRegion;
+struct FSoftObjectPath;
 struct FAssetData;
 
 namespace UE::SemanticSearch::Private
@@ -19,8 +25,10 @@ namespace UE::SemanticSearch::Private
  * without indexing them locally. The SemanticSearchIndex commandlet writes it from DDC
  * (-ExportShippedIndex), and the module adds its records to FHybridSearchIndex on startup.
  *
- * The file holds records, not a serialized FAISS or BM25 index, so a release that changes a few assets
- * changes only a few byte ranges of the file. Launcher patches then download only those ranges.
+ * The file holds records, not a serialized FAISS or BM25 index. Records are sorted by object path, and each field
+ * has its own section: object paths and text in small Oodle blocks, PQ codes uncompressed. A load holds one block of
+ * each at a time, and reading one asset's caption decompresses one block. Every export rewrites most of the
+ * compressed bytes, so a launcher patch downloads most of the file whatever the record order.
  */
 struct FShippedIndexHeader
 {
@@ -44,23 +52,111 @@ struct FShippedIndexRecord
 /** <ProjectConfigDir>/SemanticSearch/ShippedSearchIndex.bin */
 FString GetShippedIndexPath();
 
-/** Byte range of one record in the file. */
-struct FShippedIndexRecordRange
+/**
+ * Writes the current format. Records can be in any order; the file has them sorted by object path. Fails if a
+ * record's codes aren't Header.CodeSize bytes.
+ */
+bool WriteShippedIndex(const FString& Path, const FShippedIndexHeader& Header, TConstArrayView<FShippedIndexRecord> Records);
+
+/** Reads a shipped index of the current format into memory, in file order. */
+bool ReadShippedIndex(const FString& Path, FShippedIndexHeader& OutHeader, TArray<FShippedIndexRecord>& OutRecords);
+
+/** The compressed blocks of one section of a shipped index file. */
+struct FShippedIndexBlocks
 {
-	int64 Offset = 0;
-	int32 Size = 0;
+	/** File offset of the first block. */
+	int64 DataOffset = 0;
+	int32 RecordsPerBlock = 0;
+	/** Records in the file. The last block can hold fewer than RecordsPerBlock. */
+	int32 NumRecords = 0;
+	/** Seeds the block hashes, so a block read from a file with other content fails its check. */
+	uint64 ContentId = 0;
+	/** Offset of each block from DataOffset, then the end of the last block. */
+	TArray<uint32> Offsets;
+	TArray<uint32> RawSizes;
+	TArray<uint64> Hashes;
 };
 
-bool WriteShippedIndex(const FString& Path, const FShippedIndexHeader& Header, TConstArrayView<FShippedIndexRecord> Records);
-/** @param OutRecordRanges Optional. Receives the byte range of each record, in the order of OutRecords. */
-bool ReadShippedIndex(const FString& Path, FShippedIndexHeader& OutHeader, TArray<FShippedIndexRecord>& OutRecords,
-	TArray<FShippedIndexRecordRange>* OutRecordRanges = nullptr);
+/**
+ * Reads one record's caption and keywords from the text blocks FShippedIndexReader found, decompressing one block.
+ * Fails if the file no longer holds the content it had then. Any thread.
+ */
+bool ReadShippedIndexText(const FString& Path, const FShippedIndexBlocks& TextBlocks, int32 RecordIndex, FString& OutCaption,
+	TArray<FString>& OutKeywords);
 
 /**
- * Orders records so the file keeps the byte layout of the previous export: records already in Previous
- * keep their relative order, and new records go at the end sorted by object path.
+ * Reads a file of the current format a section at a time, so a load never holds the whole file. Every read checks the
+ * bytes it reads, and returns false if the file is truncated or corrupt.
  */
-void OrderLikePreviousIndex(TConstArrayView<FShippedIndexRecord> Previous, TArray<FShippedIndexRecord>& InOutRecords);
+class FShippedIndexReader
+{
+public:
+	FShippedIndexReader();
+	~FShippedIndexReader();
+
+	/** Reads the header, the section directory and the block tables. Fails for a corrupt file or another version. Call once. */
+	bool Open(const FString& Path);
+
+	const FShippedIndexHeader& GetHeader() const
+	{
+		return Header;
+	}
+
+	int32 Num() const
+	{
+		return RecordCount;
+	}
+
+	const FShippedIndexBlocks& GetTextBlocks() const
+	{
+		return TextBlocks;
+	}
+
+	/** Validates all codes before use. The returned view is owned by the reader. Call once. */
+	bool ReadCodes(TConstArrayView<uint8>& OutCodes);
+
+	/** Reads the next object path for an asset registry lookup. */
+	bool ReadNextAssetPath(FSoftObjectPath& OutAssetPath);
+
+	/** Reads the object path of the next record, from record 0 on. The view is valid until the next call. */
+	bool ReadNextObjectPath(FStringView& OutObjectPath);
+
+	/** Reads a record's caption and keywords. Reads in increasing record order decompress each block once. */
+	bool ReadText(int32 RecordIndex, FString& OutCaption, TArray<FString>& OutKeywords);
+
+	/** A decompressed block, and where the next record starts in it. */
+	struct FBlock
+	{
+		int32 Index = INDEX_NONE;
+		int32 NextRecord = 0;
+		int64 Position = 0;
+		TArray<uint8> Raw;
+	};
+
+private:
+	bool ReadAt(int64 Offset, void* Destination, int64 Size);
+	bool ReadBlockTable(int64 Offset, int64 Size, FShippedIndexBlocks& OutBlocks);
+	bool ReadVectorSetHeader(int64 Offset, int64 Size);
+
+	TUniquePtr<IFileHandle> File;
+	FString FilePath;
+	TUniquePtr<IMappedFileHandle> MappedFile;
+	TUniquePtr<IMappedFileRegion> MappedCodes;
+	TArray<uint8> BufferedCodes;
+	FShippedIndexHeader Header;
+	int32 RecordCount = 0;
+	uint64 ContentId = 0;
+	int64 CodesOffset = 0;
+	uint64 VectorSetHash = 0;
+	FShippedIndexBlocks PathBlocks;
+	FShippedIndexBlocks TextBlocks;
+	FBlock PathBlock;
+	FBlock TextBlock;
+	TArray<uint8> Compressed;
+	int32 NextPathRecord = 0;
+	FString ObjectPath;
+	FString PathSuffix;
+};
 
 /**
  * Starts adding the records of the shipped index file to FHybridSearchIndex on a worker thread, once Prerequisite

@@ -13,8 +13,14 @@
 #include "AssetVisibilityFilter.h"
 #include "Algo/BinarySearch.h"
 #include "Algo/Unique.h"
+#include "Templates/Less.h"
+#include "Templates/UnrealTemplate.h"
 #include "Misc/ScopeLock.h"
 #include "Async/Async.h"
+#include "Async/EventCount.h"
+#include "HAL/PlatformProcess.h"
+#include "HAL/PlatformTLS.h"
+#include "Misc/MonotonicTime.h"
 #include "Async/ParallelFor.h"
 #include "Tasks/Task.h"
 #include "Hash/Blake3.h"
@@ -442,11 +448,47 @@ struct FCommandQueueData
 {
 	TArray<TSharedRef<FRetiredSearchCache, ESPMode::ThreadSafe>> RetiredCaches;
 	TQueue<FPendingMutation, EQueueMode::Mpsc> PendingMutations;
+	std::atomic<int32> QueuedBatches{0};
+	FEventCount BatchDequeued;
+
+	// Count discarded batches too, including those drained during shutdown.
+	bool DequeueMutation(FPendingMutation& OutMutation)
+	{
+		if (!PendingMutations.Dequeue(OutMutation))
+		{
+			return false;
+		}
+		if (OutMutation.IsType<FMutationAddQuantizedBatch>())
+		{
+			QueuedBatches.fetch_sub(1, std::memory_order_relaxed);
+			BatchDequeued.Notify();
+		}
+		return true;
+	}
+
 	FCriticalSection SearchSubmissionLock;
 	TQueue<FPendingQuery, EQueueMode::Mpsc> PendingQueries;
 	TArray<FPendingQuery> DeferredSearches;
 	std::atomic<bool> bTaskInFlight{false};
+	/**
+	 * Thread running ProcessCommandBatch, or 0. Callbacks it invokes must not wait on this queue.
+	 * Relaxed is enough: a thread only ever compares against its own ID, and the bTaskInFlight release/acquire
+	 * orders one batch's clear before the next batch's set.
+	 */
+	std::atomic<uint32> ConsumerThreadId{0};
 	std::atomic<bool> bShutdownRequested{false};
+
+	bool IsConsumerThread() const
+	{
+		return ConsumerThreadId.load(std::memory_order_relaxed) == FPlatformTLS::GetCurrentThreadId();
+	}
+
+	/** Clears the consumer before the next batch can start, since a batch's tail still runs after this. */
+	void ReleaseTaskInFlight()
+	{
+		ConsumerThreadId.store(0, std::memory_order_relaxed);
+		bTaskInFlight.store(false, std::memory_order_release);
+	}
 	/** EnsureProcessingTask calls in progress plus launched batches that haven't returned. StopCommandQueue waits for zero. */
 	std::atomic<int32> ActiveUsers{0};
 	/** FMutationDiscardMarker entries still in PendingMutations. */
@@ -660,7 +702,7 @@ bool FHybridSearchIndex::Unload()
 	++CacheGeneration;
 
 	FPendingMutation Mutation;
-	while (QueueData->PendingMutations.Dequeue(Mutation))
+	while (QueueData->DequeueMutation(Mutation))
 	{
 	}
 	for (FPendingQuery& Deferred : QueueData->DeferredSearches)
@@ -1006,8 +1048,24 @@ void FHybridSearchIndex::AddQuantizedBatch(TArray<FQuantizedAssetRecord> Records
 		Batch.Records.Add(FMutationAddQuantized{MoveTemp(Record.Asset), MoveTemp(Record.Codes), MoveTemp(Record.Caption),
 			MoveTemp(Record.Keywords), Record.PackageHash, InIndexId, nullptr});
 	}
+	QueueData->QueuedBatches.fetch_add(1, std::memory_order_relaxed);
 	QueueData->PendingMutations.Enqueue(FPendingMutation(TInPlaceType<FMutationAddQuantizedBatch>{}, MoveTemp(Batch)));
 	EnsureProcessingTask();
+
+	// Keep the background file reader from queuing the entire index while the worker is busy.
+	// Game-thread callers must remain asynchronous, and the worker cannot wait for its own dequeue.
+	// Recheck cancellation even if the worker stops.
+	constexpr int32 MaxQueuedBatches = 8;
+	if (!IsInGameThread() && !QueueData->IsConsumerThread() && FPlatformProcess::SupportsMultithreading())
+	{
+		FEventCountToken Token = QueueData->BatchDequeued.PrepareWait();
+		while (QueueData->QueuedBatches.load(std::memory_order_relaxed) >= MaxQueuedBatches
+			&& InIndexId == GetIndexId() && !QueueData->bShutdownRequested.load(std::memory_order_acquire) && !IsEngineExitRequested())
+		{
+			QueueData->BatchDequeued.WaitFor(Token, FMonotonicTimeSpan::FromSeconds(0.05));
+			Token = QueueData->BatchDequeued.PrepareWait();
+		}
+	}
 }
 
 void FHybridSearchIndex::ShrinkAfterBulkAdd()
@@ -1574,6 +1632,9 @@ TSharedPtr<const TArray<int64>> FHybridSearchIndex::BuildVisibleAssetIDs(
 	}
 
 	IDs->Sort();
+	// The base cache is not filtered by project ownership, so it can repeat an asset that a mounted project cache also holds.
+	// Membership checks and the incremental merge of visibility updates both rely on each ID appearing once.
+	IDs->SetNum(Algo::Unique(*IDs), EAllowShrinking::No);
 	return IDs;
 }
 
@@ -1849,29 +1910,26 @@ void FHybridSearchIndex::ApplyAssetVisibilityUpdates()
 	LoadCachedAssets(Added);
 	TSharedRef<TArray<int64>> IDs = MakeShared<TArray<int64>>();
 	IDs->Reserve(VisibleAssetIDs->Num() + PendingVisibilityUpdates.Num());
-	for (int64 ID : *VisibleAssetIDs)
-	{
-		const bool* bVisible = PendingVisibilityUpdates.Find(ID);
-		if (!bVisible || *bVisible)
-		{
-			IDs->Add(ID);
-		}
-	}
 
-	bool bAddedVisibleID = false;
+	// Merge only the changed IDs into the sorted snapshot. Other files and in-flight searches
+	// can still rely on every unaffected ID and on the previous snapshot remaining immutable.
+	PendingVisibilityUpdates.KeySort(TLess<int64>());
+	TConstArrayView<int64> Remaining = *VisibleAssetIDs;
 	for (const TPair<int64, bool>& Update : PendingVisibilityUpdates)
 	{
-		if (Update.Value && Algo::BinarySearch(*VisibleAssetIDs, Update.Key) == INDEX_NONE)
+		const int32 Before = Algo::LowerBound(Remaining, Update.Key);
+		IDs->Append(Remaining.Left(Before));
+		Remaining.RightChopInline(Before);
+		while (!Remaining.IsEmpty() && Remaining[0] == Update.Key)
+		{
+			Remaining.RightChopInline(1);
+		}
+		if (Update.Value)
 		{
 			IDs->Add(Update.Key);
-			bAddedVisibleID = true;
 		}
 	}
-
-	if (bAddedVisibleID)
-	{
-		IDs->Sort();
-	}
+	IDs->Append(Remaining);
 
 	VisibleAssetIDs = MoveTemp(IDs);
 	PublishVisibleAssetIDs();
@@ -2058,16 +2116,17 @@ void FHybridSearchIndex::DiscardPendingMutations()
 void FHybridSearchIndex::ProcessCommandBatch()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FHybridSearchIndex::ProcessCommandBatch);
+	QueueData->ConsumerThreadId.store(FPlatformTLS::GetCurrentThreadId(), std::memory_order_relaxed);
 
 	if (QueueData->bShutdownRequested.load(std::memory_order_acquire) || IsEngineExitRequested())
 	{
 		// Unload completes pending searches after the consumer has stopped.
 		FPendingMutation DiscardedMutation;
-		while (QueueData->PendingMutations.Dequeue(DiscardedMutation))
+		while (QueueData->DequeueMutation(DiscardedMutation))
 		{
 		}
 		QueueData->QueuedDiscardMarkers.store(0, std::memory_order_release);
-		QueueData->bTaskInFlight.store(false, std::memory_order_release);
+		QueueData->ReleaseTaskInFlight();
 		return;
 	}
 
@@ -2077,7 +2136,7 @@ void FHybridSearchIndex::ProcessCommandBatch()
 		{
 			if (QueueData->bShutdownRequested.load(std::memory_order_acquire))
 			{
-				QueueData->bTaskInFlight.store(false, std::memory_order_release);
+				QueueData->ReleaseTaskInFlight();
 				return;
 			}
 			FPlatformProcess::SleepNoStats(0.001f);
@@ -2266,7 +2325,7 @@ void FHybridSearchIndex::ProcessCommandBatch()
 			}
 			else if (FPendingIsFailed* IsFailedReq = Query.TryGet<FPendingIsFailed>())
 			{
-				// Returns the UNION of retryable and pre-processor failed IDs — used by skip-on-retry
+				// Returns the UNION of retryable and pre-processor failed IDs - used by skip-on-retry
 				// paths that treat any failure as "don't attempt again during this session".
 				TSet<int64> FailedIDs;
 				for (int64 ID : IsFailedReq->IDs)
@@ -2375,7 +2434,7 @@ void FHybridSearchIndex::ProcessCommandBatch()
 		TArray<FPendingMutation, TInlineAllocator<64>> Mutations;
 		{
 			FPendingMutation Mutation;
-			while (Mutations.Num() < 256 && QueueData->PendingMutations.Dequeue(Mutation))
+			while (Mutations.Num() < 256 && QueueData->DequeueMutation(Mutation))
 			{
 				if (Mutation.IsType<FMutationDiscardMarker>())
 				{
@@ -2791,7 +2850,7 @@ void FHybridSearchIndex::ProcessCommandBatch()
 		&& AppliedVisibilityRevision == VisibilityRevision.load(std::memory_order_acquire);
 
 	// Release the in-flight flag before checking for new work
-	QueueData->bTaskInFlight.store(false, std::memory_order_release);
+	QueueData->ReleaseTaskInFlight();
 
 	// If new work arrived while we were processing, or a priority boost was requested, re-launch
 	if (!QueueData->PendingMutations.IsEmpty() || !QueueData->PendingQueries.IsEmpty() || bBoost
@@ -3649,7 +3708,7 @@ void FHybridSearchIndex::SearchDirect(
 
 		if (N1 == 0)
 		{
-			// Nothing to do — MergeAndRank will rebuild Results from second list.
+			// Nothing to do - MergeAndRank will rebuild Results from second list.
 			State->FusionTableSeededEvent->DispatchSubsequents();
 			return;
 		}
@@ -3862,7 +3921,7 @@ void FHybridSearchIndex::SearchDirect(
 
 		if (State->NumDispatch == 1)
 		{
-			// Only one source dispatched — single-source fast path, no fusion.
+			// Only one source dispatched - single-source fast path, no fusion.
 			EmitSingleSourceResults(State);
 			return;
 		}

@@ -6,24 +6,34 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AssetRegistry/AssetData.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#include "AssetSearchCache.h"
 #include "AssetVisibilityFilter.h"
+#include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Containers/UnrealString.h"
 #include "ContentBrowserDataSubsystem.h"
 #include "CoreGlobals.h"
 #include "Delegates/Delegate.h"
+#include "HAL/FileManager.h"
+#include "HybridSearchIndex.h"
 #include "IAssetTools.h"
 #include "IContentBrowserDataModule.h"
 #include "IContentBrowserSingleton.h"
 #include "ISemanticSearchModule.h"
 #include "Misc/AssetAccessRestrictions.h"
+#include "Misc/Guid.h"
 #include "Misc/NamePermissionList.h"
+#include "Misc/Optional.h"
 #include "Misc/PackageName.h"
+#include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
+#include "Settings/SemanticSearchSettings.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/UnrealTemplate.h"
 #include "Tests/SemanticSearchTestAliasDataSource.h"
 #include "Tests/SemanticSearchTestUtils.h"
+#include "TextIndex/BM25Index.h"
 #include "UObject/NameTypes.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/Package.h"
@@ -657,6 +667,114 @@ bool FSemanticSearchAssetVisibilitySnapshotTest::RunTest(const FString& Paramete
 	const TSharedRef<const FAssetVisibilityFilter> After = ISemanticSearchModule::GetAssetVisibilityFilter();
 	TestTrue(TEXT("Removing the entry makes the module capture another copy"), &After.Get() != &During.Get());
 	TestEqual(TEXT("The copy captured after the entry is removed shows the asset as before"), After->IsVisible(Asset), bBefore);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSemanticSearchAssetVisibilityDuplicateRecordTest,
+	"System.SemanticSearch.AssetVisibility.GrantRestoresAssetCachedInBaseAndProject",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSemanticSearchAssetVisibilityDuplicateRecordTest::RunTest(const FString& Parameters)
+{
+	if (AssetVisibilityTest::SkipInCommandlet(*this))
+	{
+		return true;
+	}
+	const AssetVisibilityTest::FLists Lists = AssetVisibilityTest::GetLists();
+	if (!TestNotNull(TEXT("The Content Browser has a private content list"), Lists.ShowPrivateContent.Get()))
+	{
+		return false;
+	}
+	const FAssetData Cube = GetBasicShapeAsset(TEXT("Cube"));
+	if (!TestTrue(TEXT("The fixture asset is registered"), Cube.IsValid()))
+	{
+		return false;
+	}
+	if (SkipIfAssetsHidden(*this, {Cube}))
+	{
+		return true;
+	}
+	const TOptional<FAssetPackageData> CubePackage = IAssetRegistry::GetChecked().GetAssetPackageDataCopy(Cube.PackageName);
+	if (!TestTrue(TEXT("The fixture package has a saved version"), CubePackage && !CubePackage->GetPackageSavedHash().IsZero()))
+	{
+		return false;
+	}
+
+	const FString ProjectPath = FPaths::ProjectIntermediateDir() / TEXT("SemanticSearchTests") / (FGuid::NewGuid().ToString() + TEXT(".cache"));
+	// Deleted after the fixture, whose teardown waits for the index to release the file.
+	ON_SCOPE_EXIT
+	{
+		IFileManager::Get().Delete(*ProjectPath);
+	};
+	FScopedSemanticSearchIndexFixture Fixture(*this);
+	if (!Fixture.IsReady())
+	{
+		return false;
+	}
+	FHybridSearchIndex& Index = Fixture.GetIndex();
+
+	// The deny entry hides the cube only once its metadata is marked private, as access metadata updates do.
+	AssetVisibilityTest::FScopedDenyOwner Owner(Lists.ShowPrivateContent, TEXT("SemanticSearchAssetVisibilityTest.DuplicateRecord"));
+	Owner.Deny(*Cube.PackageName.ToString());
+	FAssetData PrivateCube = Cube;
+	PrivateCube.PackageFlags |= PKG_NotExternallyReferenceable;
+	const TSharedRef<const FAssetVisibilityFilter> Filter = ISemanticSearchModule::GetAssetVisibilityFilter();
+	if (!TestTrue(TEXT("The deny entry hides only the private cube"), Filter->IsVisible(Cube) && !Filter->IsVisible(PrivateCube)))
+	{
+		return false;
+	}
+	Index.SetAssetVisibilityFilter(Filter);
+
+	Fixture.Add(Cube, {1.0f, 0.0f}, TEXT("duplicate cube"));
+	if (!TestTrue(TEXT("The base cache record becomes resident"), Fixture.WaitForVectorCount(1)))
+	{
+		return false;
+	}
+
+	// A project cache that also holds the cube, as when the base cache indexed it before the project owned its root.
+	{
+		FAssetSearchCachePolicy Policy;
+		Policy.IndexType = static_cast<uint8>(ESemanticSearchIndexType::Flat);
+		Policy.Dimension = Fixture.GetDimension();
+		Policy.VectorBytes = Fixture.GetDimension() * sizeof(float);
+		FAssetSearchCache Cache;
+		Cache.Create(ProjectPath, Policy);
+		const float Vector[] = {1.0f, 0.0f};
+		FAssetSearchCacheRecord Record;
+		Record.ID = GetAssetIndexID(Cube);
+		Record.AssetPath = Cube.GetObjectPathString();
+		Record.PackageHash = CubePackage->GetPackageSavedHash();
+		Record.Vector.Append(reinterpret_cast<const uint8*>(Vector), sizeof(Vector));
+		Record.Text = FBM25Index::BuildDocument(Record.AssetPath, TEXT("duplicate cube"), {});
+		if (!TestTrue(TEXT("Save the project cache fixture"), Cache.Put(Record) && Cache.Save(ProjectPath)))
+		{
+			return false;
+		}
+	}
+	ISemanticSearchModule& Module = ISemanticSearchModule::Get();
+	ON_SCOPE_EXIT
+	{
+		Module.UnmountProjectCache(ProjectPath);
+		Fixture.Flush();
+	};
+	const TArray<FString> Roots = {TEXT("/Engine/BasicShapes")};
+	Module.MountProjectCache(ProjectPath, Roots);
+	if (!TestTrue(TEXT("The mount and its visibility refresh complete"), Fixture.Flush() && PumpGameThreadUntil([&Index]()
+		{
+			const FSemanticSearchIndexStats Stats = Index.GetCachedIndexStats();
+			return !Stats.bIsLoading && Stats.VectorCount == 1;
+		})))
+	{
+		return false;
+	}
+
+	Index.UpdateAssetMetadata({PrivateCube});
+	TestTrue(TEXT("Revoking access evicts the cube"), Fixture.WaitForVectorCount(0));
+	// A search submitted after the update waits for it, so the grant has been applied when the results arrive.
+	Index.UpdateAssetMetadata({Cube});
+	const TOptional<TArray<FHybridSearchResult>> Results = Fixture.Search(TEXT("duplicate cube"), {1.0f, 0.0f}, 2);
+	TestTrue(TEXT("The cube is found once after access is granted again"),
+		Results && Results->Num() == 1 && (*Results)[0].ID == GetAssetIndexID(Cube));
 	return true;
 }
 }

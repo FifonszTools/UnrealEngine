@@ -8,10 +8,12 @@
 #include "Algo/Sort.h"
 #include "Async/ParallelFor.h"
 #include "Async/TaskGraphInterfaces.h"
+#include "Containers/ContainerAllocationPolicies.h"
 #include "Containers/HashTable.h"
 #include "Implementations/SemanticSearchImplementationUtils.h"
 #include "Misc/Crc.h"
 #include "Misc/Char.h"
+#include "Misc/StringBuilder.h"
 
 namespace UE::SemanticSearch
 {
@@ -462,14 +464,12 @@ void SplitCamelCase(FStringView Part, TArray<uint32>& OutHashes, const TSet<uint
 		{
 			return;
 		}
-		// Build lowercase token and hash it
-		FString Lower;
-		Lower.Reserve(TokenEnd - TokenStart);
+		TStringBuilder<64> Lower;
 		for (int32 j = TokenStart; j < TokenEnd; ++j)
 		{
 			Lower.AppendChar(FChar::ToLower(Data[j]));
 		}
-		uint32 Hash = HashToken(Lower);
+		const uint32 Hash = HashToken(FStringView(Lower.ToString(), Lower.Len()));
 		if (!StopHashes.Contains(Hash))
 		{
 			OutHashes.Add(Hash);
@@ -512,9 +512,8 @@ void SplitCamelCase(FStringView Part, TArray<uint32>& OutHashes, const TSet<uint
 	}
 }
 
-TArray<uint32> Tokenize(FStringView Text)
+static void AppendTokens(FStringView Text, TArray<uint32>& OutTokenHashes)
 {
-	TArray<uint32> TokenHashes;
 	const TSet<uint32>& StopHashes = GetStopWordHashes();
 
 	const int32 Len = Text.Len();
@@ -536,11 +535,16 @@ TArray<uint32> Tokenize(FStringView Text)
 		else if (Start >= 0)
 		{
 			// Phase 2: CamelCase split this part
-			SplitCamelCase(FStringView(Data + Start, i - Start), TokenHashes, StopHashes);
+			SplitCamelCase(FStringView(Data + Start, i - Start), OutTokenHashes, StopHashes);
 			Start = -1;
 		}
 	}
+}
 
+TArray<uint32> Tokenize(FStringView Text)
+{
+	TArray<uint32> TokenHashes;
+	AppendTokens(Text, TokenHashes);
 	return TokenHashes;
 }
 
@@ -601,52 +605,54 @@ void FBM25Index::GetMergedPostingList(uint32 TokenHash, FMergedPostingSet& OutEn
 
 TArray<uint8> FBM25Index::BuildDocument(FStringView AssetPath, FStringView Caption, TConstArrayView<FString> Keywords)
 {
-	TArray<uint32> Tokens = Tokenizer::Tokenize(AssetPath);
-	Tokens.Append(Tokenizer::Tokenize(Caption));
+	TArray<uint32> Tokens;
+	Tokens.Reserve(64);
+	Tokenizer::AppendTokens(AssetPath, Tokens);
+	Tokenizer::AppendTokens(Caption, Tokens);
 	for (const FString& Keyword : Keywords)
 	{
-		Tokens.Append(Tokenizer::Tokenize(Keyword));
+		Tokenizer::AppendTokens(Keyword, Tokens);
 	}
 	if (Tokens.IsEmpty())
 	{
 		return {};
 	}
-	TMap<uint32, uint8> Frequencies;
-	for (uint32 Token : Tokens)
-	{
-		uint8& Frequency = Frequencies.FindOrAdd(Token);
-		Frequency += Frequency < MAX_uint8 ? 1 : 0;
-	}
-	Frequencies.KeySort([](uint32 Left, uint32 Right) { return Left < Right; });
-	const int32 TermCount = Frequencies.Num();
+
+	// The cache stores unique hashes in order, but the document length includes repetitions.
+	Tokens.Sort();
+	TArray<uint8, TInlineAllocator<64>> Frequencies;
 	int32 ExceptionCount = 0;
-	for (const TPair<uint32, uint8>& Term : Frequencies)
+	for (int32 Begin = 0; Begin < Tokens.Num();)
 	{
-		ExceptionCount += Term.Value != 1;
+		int32 End = Begin + 1;
+		while (End < Tokens.Num() && Tokens[End] == Tokens[Begin])
+		{
+			++End;
+		}
+		Tokens[Frequencies.Num()] = Tokens[Begin];
+		Frequencies.Add(static_cast<uint8>(FMath::Min(End - Begin, int32(MAX_uint8))));
+		ExceptionCount += End - Begin > 1;
+		Begin = End;
 	}
+	const int32 TermCount = Frequencies.Num();
 	uint8 PackedCount[5];
 	const uint32 CountBytes = WriteVarUInt(uint32(TermCount), PackedCount);
 	const int32 MaskOffset = sizeof(uint16) + CountBytes + TermCount * sizeof(uint32);
-	const int32 MaskBytes = (TermCount + 7) / 8;
-	int32 FrequencyOffset = MaskOffset + MaskBytes;
+	int32 FrequencyOffset = MaskOffset + (TermCount + 7) / 8;
 	TArray<uint8> Document;
 	Document.SetNumZeroed(FrequencyOffset + ExceptionCount);
 	FMemoryWriter Ar(Document);
 	uint16 Length = static_cast<uint16>(FMath::Min(Tokens.Num(), int32(MAX_uint16)));
 	Ar << Length;
 	Ar.Serialize(PackedCount, CountBytes);
-	int32 TermIndex = 0;
-	for (const TPair<uint32, uint8>& Term : Frequencies)
+	Ar.Serialize(Tokens.GetData(), TermCount * sizeof(uint32));
+	for (int32 TermIndex = 0; TermIndex < TermCount; ++TermIndex)
 	{
-		uint32 Hash = Term.Key;
-		Ar << Hash;
-		// Most terms occur once. Only exceptions need an explicit frequency byte.
-		if (Term.Value != 1)
+		if (Frequencies[TermIndex] != 1)
 		{
 			Document[MaskOffset + TermIndex / 8] |= uint8(1 << (TermIndex % 8));
-			Document[FrequencyOffset++] = Term.Value;
+			Document[FrequencyOffset++] = Frequencies[TermIndex];
 		}
-		++TermIndex;
 	}
 	return Document;
 }
@@ -1247,22 +1253,6 @@ void FBM25Index::Compact()
 	TArray<uint8> NewPostingData;
 	TMap<uint32, FPostingListRef> NewPostingIndex;
 
-	/**
-	 * Size the output buffer against the actual work : preserved compacted bytes
-	 * + ~10 bytes per staging entry (varint worst case) + ~16 bytes of per-token
-	 * header overhead.
-	 */
-	int64 TotalStagingEntries = 0;
-	for (const TPair<uint32, TArray<FPostingEntry>>& StagingPair : StagingPostings)
-	{
-		TotalStagingEntries += StagingPair.Value.Num();
-	}
-	const int64 DesiredBytes = static_cast<int64>(PostingData.Num())
-		+ TotalStagingEntries * 10
-		+ static_cast<int64>(StagingPostings.Num()) * 16;
-
-	NewPostingData.Reserve(DesiredBytes);
-
 	const bool bHasRemovals = RemovedIDs.Num() > 0;
 
 	// One work item per token. Per-item Entries and Output are owned by the struct
@@ -1351,9 +1341,12 @@ void FBM25Index::Compact()
 		FEncodeWork& Work = WorkItems.AddDefaulted_GetRef();
 		Work.Hash = Hash;
 
-		// MoveTemp the TArray out of the map. StagingPostings is Reset() at the end of Compact
+		// MoveTemp the TArray out of the map. StagingPostings is reset before encoding
 		Work.Entries = MoveTemp(Staging);
 	}
+
+	StagingPostings.Reset();
+	StagingPostingBytes = 0;
 
 	// Phase 2 (parallel): Encodings, each worker gets their own scratch buffer to save time, Unbalanced to allow work stealing.
 	// It might be slower in some small data set but it is worth it for the large wall time gains in larger datasets
@@ -1373,8 +1366,18 @@ void FBM25Index::Compact()
 				return;
 			}
 			PostingCodec::Encode(Work.Output, Work.Entries, Context.SortScratch, Context.RadixScratch);
+			Work.Entries.Empty();
 		},
 		EParallelForFlags::Unbalanced);
+
+	// Release the per-worker scratch buffers before allocating the final posting data.
+	TaskContexts.Empty();
+	int64 EncodedBytes = 0;
+	for (const FEncodeWork& Work : WorkItems)
+	{
+		EncodedBytes += Work.bFastCopy ? Work.FastCopyLength : Work.Output.Num();
+	}
+	NewPostingData.Reserve(EncodedBytes);
 
 	// Phase 3 (serial): concatenate per-token outputs into NewPostingData and build the final index. 
 	NewPostingIndex.Reserve(WorkItems.Num());
@@ -1404,8 +1407,6 @@ void FBM25Index::Compact()
 
 	PostingData = MoveTemp(NewPostingData);
 	PostingIndex = MoveTemp(NewPostingIndex);
-	StagingPostings.Reset();
-	StagingPostingBytes = 0;
 	StagedDocIDs.Reset();
 	RemovedIDs.Reset();
 }

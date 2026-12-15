@@ -16,6 +16,8 @@
 #include "AssetCompilingManager.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Async/TaskGraphInterfaces.h"
+#include "Containers/StringView.h"
+#include "Containers/UnrealString.h"
 #include "HAL/ConsoleManager.h"
 #include "HAL/PlatformProcess.h"
 #include "HttpManager.h"
@@ -245,23 +247,68 @@ static int32 ExportShippedIndex(const FString& Params, const FString& OutputPath
 	}
 	Header.CodeSize = Records[0].Codes.Num();
 
-	FShippedIndexHeader PreviousHeader;
-	TArray<FShippedIndexRecord> PreviousRecords;
-	if (ReadShippedIndex(OutputPath, PreviousHeader, PreviousRecords))
-	{
-		OrderLikePreviousIndex(PreviousRecords, Records);
-	}
-	else
-	{
-		OrderLikePreviousIndex({}, Records);
-	}
-
 	if (!WriteShippedIndex(OutputPath, Header, Records))
 	{
 		UE_LOGF(LogSemanticSearchCommandlet, Error, "Failed to write %ls", *OutputPath);
 		return 1;
 	}
 	UE_LOGF(LogSemanticSearchCommandlet, Log, "Wrote %d assets to %ls", Records.Num(), *OutputPath);
+	return 0;
+}
+
+/** Appends a CSV field, quoted when it holds a separator, a quote or a line break. */
+static void AppendCsvField(FString& Csv, FStringView Field)
+{
+	bool bQuoted = false;
+	for (TCHAR Char : Field)
+	{
+		bQuoted |= Char == TEXT(',') || Char == TEXT('"') || Char == TEXT('\n') || Char == TEXT('\r');
+	}
+	if (!bQuoted)
+	{
+		Csv += Field;
+		return;
+	}
+	Csv.AppendChar(TEXT('"'));
+	for (TCHAR Char : Field)
+	{
+		if (Char == TEXT('"'))
+		{
+			Csv.AppendChar(TEXT('"'));
+		}
+		Csv.AppendChar(Char);
+	}
+	Csv.AppendChar(TEXT('"'));
+}
+
+/** Writes the records of a shipped index of the current format to a UTF-8 CSV file, for reviews of what a cooked editor ships. */
+static int32 DumpShippedIndex(const FString& IndexPath, const FString& CsvPath)
+{
+	FShippedIndexHeader Header;
+	TArray<FShippedIndexRecord> Records;
+	if (!ReadShippedIndex(IndexPath, Header, Records))
+	{
+		UE_LOGF(LogSemanticSearchCommandlet, Error, "Failed to read shipped index %ls", *IndexPath);
+		return 1;
+	}
+	FString Csv = TEXT("Index,ObjectPath,Caption,KeywordCount,Keywords\r\n");
+	for (int32 RecordIndex = 0; RecordIndex < Records.Num(); ++RecordIndex)
+	{
+		const FShippedIndexRecord& Record = Records[RecordIndex];
+		Csv.Appendf(TEXT("%d,"), RecordIndex);
+		AppendCsvField(Csv, Record.ObjectPath);
+		Csv.AppendChar(TEXT(','));
+		AppendCsvField(Csv, Record.Caption);
+		Csv.Appendf(TEXT(",%d,"), Record.Keywords.Num());
+		AppendCsvField(Csv, FString::Join(Record.Keywords, TEXT(";")));
+		Csv += TEXT("\r\n");
+	}
+	if (!FFileHelper::SaveStringToFile(Csv, *CsvPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+	{
+		UE_LOGF(LogSemanticSearchCommandlet, Error, "Failed to write %ls", *CsvPath);
+		return 1;
+	}
+	UE_LOGF(LogSemanticSearchCommandlet, Log, "Wrote %d records of %ls to %ls", Records.Num(), *IndexPath, *CsvPath);
 	return 0;
 }
 
@@ -283,6 +330,15 @@ USemanticSearchIndexCommandlet::USemanticSearchIndexCommandlet()
 
 int32 USemanticSearchIndexCommandlet::Main(const FString& Params)
 {
+	// Reads a file only, so it needs neither the asset registry nor an enabled module
+	FString DumpPath;
+	if (FParse::Value(*Params, TEXT("-DumpShippedIndex="), DumpPath))
+	{
+		FString CsvPath = FPaths::ChangeExtension(DumpPath, TEXT("csv"));
+		FParse::Value(*Params, TEXT("-Csv="), CsvPath);
+		return UE::SemanticSearch::Private::DumpShippedIndex(DumpPath, CsvPath);
+	}
+
 	if (!UE::SemanticSearch::ISemanticSearchModule::IsEnabled())
 	{
 		UE_LOGF(LogSemanticSearchCommandlet, Error, "Semantic search is disabled.");

@@ -25,10 +25,14 @@
  *     -AllowedAssetList=<text file, one object path per line> [-MinCoverage=<0..1>] [-MinRegistryCoverage=<0..1>]
  *     [-Timeout=<seconds>]
  *
- * Only assets in the allowed asset list are exported. If <file> already exists, records keep its
- * order so the new file differs from it in as few places as possible. The commandlet fails without writing
- * when the fraction of allowed assets found in the asset registry is below -MinRegistryCoverage, or the fraction of
- * indexable allowed assets with cached data is below -MinCoverage.
+ * Only assets in the allowed asset list are exported, sorted by object path. An existing <file> is replaced whole:
+ * its compressed bytes change with any export, so keeping its record order wouldn't make launcher patches smaller.
+ * The commandlet fails without writing when the fraction of allowed assets found in the asset registry is below
+ * -MinRegistryCoverage, or the fraction of indexable allowed assets with cached data is below -MinCoverage.
+ *
+ * Dump mode writes the records of a shipped index of the current format to a UTF-8 CSV file with the columns
+ * Index,ObjectPath,Caption,KeywordCount,Keywords (keywords joined with ';'), for reviews of what a cooked editor ships:
+ *   UnrealEditor-Cmd <Project> -run=SemanticSearchIndex -DumpShippedIndex=<file> [-Csv=<output file, default <file>.csv>]
  */
 UCLASS()
 class USemanticSearchIndexCommandlet : public UCommandlet
