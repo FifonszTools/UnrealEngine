@@ -1288,7 +1288,7 @@ bool FIoStoreShaderLibraryProcessor::ConvertToIoStoreShaderLibrary(FContainerTar
 	if (CurrentColdContainer && CodeIoChunkIsCold.Contains(true))
 	{
 		const int32 NumWords = FMath::DivideAndRoundUp(GroupCount, 32);
-		FIoBuffer Table(uint64(8 + NumWords * 4));
+		FIoBuffer Table(8 + uint64(NumWords) * 4);
 		uint32* Words = reinterpret_cast<uint32*>(Table.GetData());
 		FMemory::Memzero(Words, Table.DataSize());
 		Words[0] = ShaderCodeArchive::ColdGroupTableMagic;
