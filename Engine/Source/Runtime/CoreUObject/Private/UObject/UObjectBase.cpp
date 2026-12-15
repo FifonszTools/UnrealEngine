@@ -1554,10 +1554,10 @@ TArray<UPackage*> GetScriptPackagesFromModuleNames(TConstArrayView<FName> InModu
 {
 	TArray<UPackage*> Packages;
 
-	Packages.Reserve(3 * InModuleNames.Num());
+	Packages.Reserve(4 * InModuleNames.Num());
 	if (OutPackageNames)
 	{
-		OutPackageNames->Reserve(3 * InModuleNames.Num());
+		OutPackageNames->Reserve(4 * InModuleNames.Num());
 	}
 
 	for (const FName ModuleName : InModuleNames)
@@ -1584,11 +1584,19 @@ TArray<UPackage*> GetScriptPackagesFromModuleNames(TConstArrayView<FName> InModu
 			Packages.Add(Package);
 		}
 
+		// Identify Verse packages of engine modules that are not in a plugin. The expected package name is '/Engine/_Verse/VNI/ModuleName'.
+		const FName EngineVersePackageName = WriteToString<256>(TEXT("/Engine/_Verse/VNI/"), ModuleName).ToString();
+		if (UPackage* Package = FindObjectFast<UPackage>(/* Outer */ nullptr, EngineVersePackageName))
+		{
+			Packages.AddUnique(Package);
+		}
+
 		if (OutPackageNames)
 		{
 			OutPackageNames->Add(ModulePackageName);
 			OutPackageNames->AddUnique(PluginPackageName);
 			OutPackageNames->Add(VersePackageName);
+			OutPackageNames->AddUnique(EngineVersePackageName);
 		}
 	}
 
