@@ -20,6 +20,34 @@
 	// against the in-memory fixture, so the panel can be evaluated without a
 	// live server. Anything not matched falls through to a real request.
 	(function () {
+		const defaultOps = ['pause', 'unpause', 'retry', 'acknowledge', 'unacknowledge'];
+		const ops = (prefix, group, names) => names.map(n => ({ action: prefix + ':' + n, group, description: n, byDefault: defaultOps.includes(n) || undefined }));
+		window.__mockAgentAllowlist = {
+			actions: [
+				...ops('node_op', 'Node operations', ['pause', 'unpause', 'retry', 'reconsider', 'acknowledge', 'unacknowledge']),
+				...ops('edge_op', 'Edge operations', ['pause', 'unpause', 'retry', 'reconsider', 'acknowledge', 'unacknowledge', 'skip',
+					'set_last_cl', 'set_gate_cl', 'set_temp_gate', 'remove_temp_gate', 'bypassgatewindow']),
+				{ action: 'execute_stomp', group: 'Conflicts', description: 'stomp a conflict' },
+				{ action: 'execute_unlock', group: 'Conflicts', description: 'unlock exclusive checkouts' },
+				{ action: 'create_shelf', group: 'Conflicts', description: 'shelve a conflict', byDefault: true },
+				{ action: 'approve', group: 'Conflicts', description: 'approve and submit' },
+				{ action: 'submit_shelf', group: 'Shelves', description: 'submit a shelf for a blockage' },
+				{ action: 'submit_shelf_as', group: 'Shelves', description: 'submit a shelf as another user', privileged: true },
+				{ action: 'schedule_shelves', group: 'Shelves', description: 'schedule shelves', privileged: true },
+				{ action: 'unschedule_shelves', group: 'Shelves', description: 'unschedule shelves', privileged: true },
+				{ action: 'execute_backout', group: 'Backout', description: 'back out a changelist' },
+				{ action: 'start_bots', group: 'Control', description: 'start the bot process after an emergency stop' },
+				{ action: 'stop_bots', group: 'Control', description: 'emergency stop of the bot process' },
+				{ action: 'restart_bot', group: 'Control', description: 'restart one bot' },
+				{ action: 'set_verbose', group: 'Control', description: 'turn verbose logging on or off' }
+			],
+			entries: [
+				{ user: 'resolver.svc', actions: ['edge_op:acknowledge', 'edge_op:reconsider', 'submit_shelf', 'schedule_shelves', 'unschedule_shelves'],
+					by: 'mock.admin', at: new Date(Date.now() - 3 * 24 * 3600 * 1000).toISOString() },
+				{ user: 'arcade', actions: ['execute_backout'], by: 'mock.admin', at: new Date(Date.now() - 3600 * 1000).toISOString() },
+				{ user: 'jane.doe', actions: [], by: 'mock.admin', at: new Date(Date.now() - 600 * 1000).toISOString() }
+			]
+		};
 		const origAjax = $.ajax.bind($);
 		$.ajax = function (settings) {
 			if (typeof settings === 'string') settings = { url: settings };
@@ -34,6 +62,58 @@
 			if (url === '/api/branches') return reply(window.__mockBranchData);
 			if (url === '/api/admin/tweakables') return reply(window.__mockTweakables);
 			if (url === '/api/admin/backout-restore-log') return reply(window.__mockBackoutLog);
+			if (url.startsWith('/api/admin/caller-stats')) return reply(window.__mockCallerStats);
+			if (url === '/api/admin/integration-collision-log') return reply(window.__mockCollisionLog);
+
+			// Caller timeouts, behaving as src/robo/caller-timeouts.ts does: GET lists the active ones,
+			// POST ?user=&agent=&minutes=|permanent=true&reason= sets one, POST /lift?user=&agent= lifts one
+			const timeoutMatch = url.match(/^\/api\/admin\/caller-timeouts(\/lift)?(?:\?(.*))?$/);
+			if (timeoutMatch) {
+				const refuse = (status, text) => $.Deferred().reject({ status, statusText: String(status), responseText: text }).promise();
+				const now = Date.now();
+				let list = window.__mockCallerTimeouts = window.__mockCallerTimeouts.filter(t => t.until === null || Date.parse(t.until) > now);
+				if ((settings.type || settings.method || 'GET').toUpperCase() === 'GET') return reply(list);
+				const q = new URLSearchParams(timeoutMatch[2] || '');
+				const clean = v => { const p = (v || '').trim().replace(/[^A-Za-z0-9._@*?-]/g, '_').replace(/\*+/g, '*').slice(0, 64); return p === '*' ? '' : p; };
+				const user = clean(q.get('user')), agent = clean(q.get('agent'));
+				const same = t => t.user.toLowerCase() === user.toLowerCase() && t.agent.toLowerCase() === agent.toLowerCase();
+				if (timeoutMatch[1]) {
+					if (!list.some(same)) return refuse(404, 'No such timeout');
+					list = list.filter(t => !same(t));
+				}
+				else {
+					const every = p => p === '' || (/^[*?]+$/.test(p) && p.includes('*'));
+					if (every(user) && every(agent)) return refuse(400, 'A user or an agent is needed: a timeout cannot cover every agent of every user');
+					const minutes = Number(q.get('minutes'));
+					const until = q.get('permanent') === 'true' ? null : now + minutes * 60 * 1000;
+					if (until !== null && !(minutes > 0 && isFinite(new Date(until).getTime()))) {
+						return refuse(400, 'The duration must be a number of minutes above 0 that ends at a real date, or permanent');
+					}
+					list = list.filter(t => !same(t));
+					list.push({ user, agent, reason: (q.get('reason') || '').trim(), by: 'mock.admin', at: new Date(now).toISOString(),
+						until: until === null ? null : new Date(until).toISOString() });
+				}
+				window.__mockCallerTimeouts = list;
+				return reply({ statusCode: 200, message: 'OK', data: list });
+			}
+
+			// Agent allowlist, as src/robo/agent-allowlist.ts: GET lists, POST ?user=&actions=a,b sets, POST ?user=&reset=true removes
+			const allowMatch = url.match(/^\/api\/admin\/agent-allowlist(?:\?(.*))?$/);
+			if (allowMatch) {
+				const state = window.__mockAgentAllowlist;
+				if ((settings.type || settings.method || 'GET').toUpperCase() !== 'GET') {
+					const q = new URLSearchParams(allowMatch[1] || '');
+					const user = (q.get('user') || '').trim();
+					if (!user) return $.Deferred().reject({ status: 400, statusText: '400', responseText: 'A user is needed' }).promise();
+					const wanted = (q.get('actions') || '').split(',').filter(Boolean);
+					state.entries = state.entries.filter(e => e.user.toLowerCase() !== user.toLowerCase());
+					if (q.get('reset') !== 'true') {
+						state.entries.push({ user, actions: state.actions.map(a => a.action).filter(a => wanted.includes(a)), by: 'mock.admin', at: new Date().toISOString() });
+					}
+					return reply({ statusCode: 200, message: 'OK', data: state });
+				}
+				return reply(state);
+			}
 
 			// POST /api/admin/tweakables/<key>?value=<v> -- mutate the fixture so
 			// the drift badge and value update live, mirroring the real handler
@@ -65,7 +145,7 @@
 
 <div class="mock-banner">
 	<strong>MOCK &middot; /admin</strong>
-	<span>&mdash; preview of the admin tweakables panel with canned data. Changes here only affect this page.</span>
+	<span>&mdash; preview of the admin page (tweakables, diagnostics, caller activity, agent allowlist) with canned data. Changes here only affect this page.</span>
 	<a href="/mocks/">dashboard</a>
 	<a href="/mocks/approve.html">approve</a>
 	<a href="/mocks/allbots.html">allbots</a>
@@ -79,16 +159,24 @@
 <div class="text">
 	<h1>Admin</h1>
 
-	<div class="alert alert-warning" role="alert" style="margin-top: 1em;">
+	<div id="adminMessage" style="margin-bottom: 1em;"></div>
+
+	<ul class="nav nav-tabs" role="tablist" style="margin-bottom: 1em;">
+		<li class="nav-item"><a class="nav-link active" id="tweakables-tab" data-toggle="tab" href="#tweakablesPane" role="tab" aria-controls="tweakablesPane" aria-selected="true">Tweakables</a></li>
+		<li class="nav-item"><a class="nav-link" id="diagnostics-tab" data-toggle="tab" href="#diagnosticsPane" role="tab" aria-controls="diagnosticsPane" aria-selected="false">Diagnostics</a></li>
+		<li class="nav-item"><a class="nav-link" id="callers-tab" data-toggle="tab" href="#callersPane" role="tab" aria-controls="callersPane" aria-selected="false">Caller activity</a></li>
+		<li class="nav-item"><a class="nav-link" id="allowlist-tab" data-toggle="tab" href="#allowlistPane" role="tab" aria-controls="allowlistPane" aria-selected="false">Agent allowlist</a></li>
+	</ul>
+
+	<div class="tab-content">
+	<div class="tab-pane show active" id="tweakablesPane" role="tabpanel" aria-labelledby="tweakables-tab">
+	<div class="alert alert-warning" role="alert">
 		<strong>Changes here are live but ephemeral.</strong>
 		They take effect immediately, but reset to the deployed configuration on
 		restart. To make a change permanent, set the listed environment variable
 		in the deployment. Each change is broadcast to the admin Slack channel.
 	</div>
 
-	<div id="adminMessage" style="margin-bottom: 1em;"></div>
-
-	<h2 style="margin-top: 1em;">Tweakables</h2>
 	<table class="table" id="tweakablesTable">
 		<thead>
 			<tr>
@@ -101,8 +189,10 @@
 		</thead>
 		<tbody id="tweakablesBody"></tbody>
 	</table>
+	</div>
 
-	<h2 style="margin-top: 2em;">Recent stomp backout-restore decisions</h2>
+	<div class="tab-pane" id="diagnosticsPane" role="tabpanel" aria-labelledby="diagnostics-tab">
+	<h2>Recent stomp backout-restore decisions</h2>
 	<p>The most recent auto-restore outcomes. Use this to judge whether the
 	backout-restore logic is behaving before deciding to pull its kill switch.
 	This list is in-memory and resets on restart.</p>
@@ -120,6 +210,128 @@
 		</thead>
 		<tbody id="backoutLogBody"></tbody>
 	</table>
+
+	<h2 style="margin-top: 2em;">Recent swallowed integration collisions</h2>
+	<p>'Already integrated in pending changelist' collisions that RoboMerge swallowed:
+	it reclaimed the stranded changelist and let the merge retry, instead of raising a
+	false "Integration error" block and paging people. Watch this after a deploy --
+	repeated entries for the same edge mean a stranded changelist keeps being created
+	and warrant investigation. In-memory; resets on restart.</p>
+	<table class="table" id="collisionLogTable">
+		<thead>
+			<tr>
+				<th>Time</th>
+				<th>Edge</th>
+				<th>Source CL</th>
+				<th>Colliding CL</th>
+				<th>Files</th>
+				<th>Outcome</th>
+				<th>Detail</th>
+			</tr>
+		</thead>
+		<tbody id="collisionLogBody"></tbody>
+	</table>
+	</div>
+
+	<div class="tab-pane" id="callersPane" role="tabpanel" aria-labelledby="callers-tab">
+	<details id="callerTimeoutsSection" style="margin-bottom: 1em;">
+	<summary><h5 style="display: inline;">Timeouts <span id="callerTimeoutsCount" class="text-muted"></span></h5></summary>
+	<p>Use Time out on an api or mcp row in the activity table below, or Add timeout at the bottom of this
+	list for one no row offers, such as an agent whoever runs it. An agent on a timeout gets HTTP 429 for every
+	request it makes with a Bearer token until the time runs out. The same person in a browser or Slack is never
+	affected. A timeout can cover all of a user's agents, since an agent picks its own name and could get round a
+	timeout on one name by changing it. In Add timeout, user and agent match the whole name, ignoring case:
+	* is any run of characters and ? any one, so <code>claude*</code> covers claude-code and claude-desktop.
+	Kept across restarts.</p>
+	<table class="table table-sm" id="callerTimeoutsTable">
+		<thead>
+			<tr>
+				<th>User</th>
+				<th>Agent</th>
+				<th>Until</th>
+				<th>Reason</th>
+				<th>Set by</th>
+				<th>Set at</th>
+				<th></th>
+			</tr>
+		</thead>
+		<tbody id="callerTimeoutsBody"></tbody>
+	</table>
+	</details>
+
+	<h5>Activity</h5>
+	<p>What each caller asked the bot process for and the p4 commands that ran for it.
+	<em>core</em> is RoboMerge's own work. A queued merge (reconsider, stomp, approve, shelf)
+	counts against whoever asked for it. Web page loads and refreshes that ran no p4 commands,
+	mostly the dashboard polling, are counted together under <em>(all users, dashboard refresh)</em>;
+	actions (pause, skip, reconsider, ...) and reads that run p4 are counted under the user.
+	Requests from people not signed in (e.g. /preview) show as <em>(not signed in)</em>. Agent is the name a
+	client gives itself, so it is not checked. Click a row for its operations and p4 commands.
+	Group by agent sums each agent's callers into one row; click it for the users under it.
+	Operations picks which operations are counted; <em>getMcpMode</em>, asked before every MCP request,
+	starts unticked. In-memory; resets on restart.</p>
+	<div class="form-inline" style="margin-bottom: 0.5em;">
+		<label for="callerWindow" style="margin-right: 0.5em;">Window</label>
+		<select id="callerWindow" class="form-control form-control-sm">
+			<option value="1h">Last hour</option>
+			<option value="24h">Last 24 hours</option>
+			<option value="all">Since restart</option>
+		</select>
+		<button id="callerRefresh" class="btn btn-sm btn-secondary" style="margin-left: 0.5em;">Refresh</button>
+		<span id="callerSince" class="text-muted" style="margin-left: 1em;"></span>
+	</div>
+	<div class="form-inline" style="margin-bottom: 0.5em;">
+		<span style="margin-right: 0.5em;">Channels</span>
+		<details id="callerChannelMenu" class="level-menu" style="margin-right: 1.5em;">
+			<summary id="callerChannelSummary" class="form-control form-control-sm"></summary>
+			<div id="callerChannels" class="level-list"></div>
+		</details>
+		<span style="margin-right: 0.5em;">Columns</span>
+		<details id="callerColumnMenu" class="level-menu" style="margin-right: 1.5em;">
+			<summary id="callerColumnSummary" class="form-control form-control-sm"></summary>
+			<div id="callerColumns" class="level-list"></div>
+		</details>
+		<span style="margin-right: 0.5em;">Operations</span>
+		<details id="callerOpMenu" class="level-menu" style="margin-right: 1.5em;">
+			<summary id="callerOpSummary" class="form-control form-control-sm"></summary>
+			<div id="callerOps" class="level-list"></div>
+		</details>
+		<label for="callerUserFilter" style="margin-right: 0.5em;">User</label>
+		<input type="text" id="callerUserFilter" class="form-control form-control-sm" placeholder="e.g. jane or j*doe" style="margin-right: 1em;">
+		<label for="callerAgentFilter" style="margin-right: 0.5em;">Agent</label>
+		<input type="text" id="callerAgentFilter" class="form-control form-control-sm" placeholder="e.g. claude" style="margin-right: 1em;">
+		<label style="margin-right: 1em;"><input type="checkbox" id="callerGroupByAgent" style="margin-right: 0.3em;">Group by agent</label>
+		<span id="callerShown" class="text-muted"></span>
+	</div>
+	<table class="table" id="callerStatsTable">
+		<thead id="callerStatsHead"></thead>
+		<tbody id="callerStatsBody"></tbody>
+	</table>
+	</div>
+
+	<div class="tab-pane" id="allowlistPane" role="tabpanel" aria-labelledby="allowlist-tab">
+	<div id="allowlistDisabled" class="alert alert-warning" style="display: none;">The allowlist is turned off on this
+	instance (ROBO_AGENT_ALLOWLIST), so no one is limited. Changes here are kept and apply once it is turned on.</div>
+	<p>The write actions independent agents may take. An independent agent is an identity in any group ldap.cfg.json marks
+	<code>"agent": true</code> (the agent read, write and privileged groups), whatever other groups it is in. Everyone
+	else is never limited. An agent with no row here gets the defaults; one with a row gets exactly
+	what is ticked on it. It is refused any other write action, over MCP and the REST routes alike, and its MCP tool
+	list says which actions are allowed. Reading is never limited. Actions marked <span class="badge badge-warning">privileged</span> also need the privileged tag, which this
+	list does not give; so do silent operations and a reconsider's shelf in someone else's workspace. Kept across restarts.</p>
+	<table class="table table-sm">
+		<thead>
+			<tr>
+				<th>User</th>
+				<th>Allowed actions</th>
+				<th>Set by</th>
+				<th>Set at</th>
+				<th></th>
+			</tr>
+		</thead>
+		<tbody id="allowlistBody"></tbody>
+	</table>
+	</div>
+	</div>
 
 	<button id="returnbutton" class="btn btn-lg btn-block btn-info" style="margin-top: 2em;" onclick="window.location.href='/mocks/'">Return to RoboMerge homepage</button>
 </div>
@@ -164,6 +376,23 @@
 	.tweak-switch-label { font-weight: 500; white-space: nowrap; }
 	.tweak-switch[aria-checked="true"] .tweak-switch-track { background: #4a7eb5; }
 	.tweak-switch[aria-checked="true"] .tweak-switch-thumb { left: 18px; }
+
+	/* Channel and column dropdowns: the same checkbox menu as the log page's level filter */
+	.level-menu { position: relative; min-width: 11rem; }
+	.level-menu summary { position: relative; display: block; padding-right: 1.8em; cursor: pointer; user-select: none; list-style: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+	.level-menu summary::-webkit-details-marker { display: none; }
+	.level-menu summary::after { content: ""; position: absolute; right: 0.75em; top: 50%; width: 0.4em; height: 0.4em; margin-top: -0.35em; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+	.level-menu[open] summary::after { margin-top: -0.1em; transform: rotate(225deg); }
+	.level-list { position: absolute; z-index: 20; top: 100%; left: 0; min-width: 100%; margin-top: 2px; padding: 0.4em 0.7em; white-space: nowrap;
+		border: 1px solid var(--rm-table-border, #ccc); border-radius: 4px; background: var(--rm-card-bg, #fff); box-shadow: 0 2px 6px rgba(0,0,0,0.2); }
+	.level-shortcuts { display: flex; gap: 0.9em; padding-bottom: 0.3em; margin-bottom: 0.3em; border-bottom: 1px solid var(--rm-table-border, #ddd); font-size: 0.8rem; }
+	.level-list .level-chip { display: flex; align-items: center; justify-content: flex-start; gap: 0.3em; margin: 0; padding: 0.1em 0; font-size: 0.85rem; cursor: pointer; }
+
+	/* Caller table: tighter than bootstrap's .table; headers wrap, values don't */
+	#callerStatsTable th, #callerStatsTable td { padding: 0.3rem 0.5rem; }
+	#callerStatsTable th { vertical-align: bottom; }
+	#callerStatsTable tr.caller-row > td { white-space: nowrap; }
+	#callerStatsTable tr.caller-row > td.caller-timeout { white-space: normal; }
 </style>
 
 </body>

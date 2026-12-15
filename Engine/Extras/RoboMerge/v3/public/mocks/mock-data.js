@@ -29,7 +29,7 @@
 			if (gateMap[target]) props.lastGoodCLPath = gateMap[target];
 			return [target, props];
 		});
-		// forceFlowTo / defaultFlow / blockAssetTargets all reference targets
+		// forceFlowTo / blockAssetTargets both reference targets
 		// that get compared against flowsTo's uppercase entries downstream
 		// (flow.graph.js builds Sets keyed by `name + '->' + targetId`, where
 		// targetId comes from the uppercase alias). Normalize here so the
@@ -45,7 +45,6 @@
 			blockAssetTargets: (opts.blockAssetTargets || []).map(([k, v]) => [upper(k), v]),
 			bot,
 			config: opts.config || {},
-			defaultFlow: (opts.defaultFlow || []).map(upper),
 			graphFilteredTargets: [],
 			flowsTo,
 			forceFlowTo: (opts.forceFlowTo || []).map(upper),
@@ -88,15 +87,13 @@
 	// ------------------------------------------------------------------
 	const testBranches = [
 		// 1. Plain running branch with two healthy edges. Dev-Staging is
-		//    force-flowed (auto-merge / solid arrow), Dev-Beta is only listed
-		//    in defaultFlow (blue solid "Default flow" arrow).
+		//    force-flowed (auto-merge / solid arrow), Dev-Beta is on request.
 		{
 			bot: 'TEST',
 			branch_spec_cl: 51_700_000,
 			def: makeDef('TEST', 'Main', {
 				flowsTo: ['Dev-Staging', 'Dev-Beta'],
-				forceFlowTo: ['Dev-Staging'],
-				defaultFlow: ['Dev-Beta']
+				forceFlowTo: ['Dev-Staging']
 			}),
 			display_name: 'Main',
 			last_cl: 51_360_138,
@@ -410,6 +407,33 @@
 			}
 		},
 
+		// 10b. Gated branch whose gate file can't be read — the edge stops
+		//      merging and shows the error triangle with the reason.
+		{
+			bot: 'TEST2',
+			branch_spec_cl: 51_900_000,
+			def: makeDef('TEST2', 'Unreadable-Gate-Branch', {
+				flowsTo: ['Gated-Target'],
+				forceFlowTo: ['Gated-Target'],
+				gates: { 'GATED-TARGET': '//Depot/Test2/gates/broken.json' }
+			}),
+			display_name: 'Unreadable-Gate-Branch',
+			last_cl: 53_446_010,
+			swarmURL: SWARM,
+			is_active: false, is_available: true, is_blocked: false, is_paused: false,
+			queue: [], conflicts: [], tick_count: 60,
+			edges: {
+				'GATED-TARGET': makeEdge('TEST2', 'Unreadable-Gate-Branch', 'Gated-Target', {
+					num_changes_remaining: 3,
+					gateClosedMessage: 'gate file unreadable: it is not valid JSON',
+					gateUnreadable: 'it is not valid JSON',
+					lastGoodCL: 53_446_000,
+					lastGoodCLPath: '//Depot/Test2/gates/broken.json',
+					lastGoodCLDate: hoursAgo(3)
+				})
+			}
+		},
+
 		// Leaf branch — Gated-Target is referenced by Gated-Branch's flowsTo.
 		{
 			bot: 'TEST2',
@@ -442,7 +466,7 @@
 		branches,
 		botStates: [
 			['TEST',  { isRunningBots: true,  lastBranchspecCl: 51_700_000, aliases: ['T1'] }],
-			['TEST2', { isRunningBots: true,  lastBranchspecCl: 51_900_000, aliases: ['T2'] }],
+			['TEST2', { isRunningBots: true,  lastBranchspecCl: 51_900_000, pendingBranchspec: { cl: 51_950_000, swarmURL: SWARM }, aliases: ['T2'] }],
 			['TEST3', { isRunningBots: false, lastError: {
 				nodeBot: 'TEST3',
 				error: 'Bot crashed during graph compilation:\n  TypeError: Cannot read property "edges" of undefined\n  at NodeBot.tick (src/robo/nodebot.ts:512:18)'
@@ -513,4 +537,81 @@
 		{ time: new Date(hoursAgo(9)).toISOString(),  target: 'Dev-Pootle', sourceCl: 53120010, newCl: 0,        outcome: 'redundant', fileCount: 0, detail: '', swarmURL: SWARM },
 		{ time: new Date(hoursAgo(26)).toISOString(), target: 'Dev-Beta',   sourceCl: 52990777, newCl: 52990801, outcome: 'restored',  fileCount: 1, detail: '', swarmURL: SWARM }
 	];
+
+	// Admin swallowed-integration-collision fixtures. Shape matches src/robo/integration-collision-log.ts.
+	window.__mockCollisionLog = [
+		{ time: new Date(hoursAgo(2)).toISOString(), edge: 'Main -> Dev-Perkin', sourceCl: 53190011, collidingCl: 53190040, fileCount: 3,
+			outcome: 'reclaimed-retry-pending', detail: 'Merging CL 53190011 from Main', swarmURL: SWARM }
+	];
+
+	// Admin caller-timeout fixtures. Shape matches CallerTimeout in src/robo/caller-timeouts.ts.
+	window.__mockCallerTimeouts = [
+		{ user: 'jane.doe', agent: 'claude-code', until: new Date(Date.now() + 45 * 60 * 1000).toISOString(),
+			reason: 'track_change in a tight loop', by: 'some.admin', at: new Date(Date.now() - 15 * 60 * 1000).toISOString() },
+		{ user: 'build.bot', agent: '', until: null, reason: '', by: 'some.admin', at: hoursAgo(30) },
+		{ user: '', agent: 'python-*', until: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString(),
+			reason: 'unattended scripts: give your agent a name', by: 'some.admin', at: hoursAgo(2) }
+	];
+
+	// Admin caller-activity fixtures. Shape matches CallerStats.view() in src/common/caller-stats.ts.
+	const counts = (requests, requestMs, requestFailures, p4Commands, p4Ms, p4Failures) =>
+		({ requests, requestMs, requestFailures, p4Commands, p4Ms, p4Failures });
+	window.__mockCallerStats = {
+		since: hoursAgo(1),
+		now: Date.now(),
+		rows: [
+			{ channel: 'core', user: '', agent: '', lastSeen: Date.now() - 20 * 1000,
+				totals: counts(0, 0, 0, 5120, 2_410_000, 34),
+				ops: { merge: counts(0, 0, 0, 2400, 1_640_000, 34), nodePoll: counts(0, 0, 0, 2300, 610_000, 0),
+					gateCheck: counts(0, 0, 0, 120, 60_000, 0) },
+				commands: { changes: counts(0, 0, 0, 2300, 610_000, 0), integrate: counts(0, 0, 0, 410, 980_000, 22),
+					describe: counts(0, 0, 0, 1900, 260_000, 0), submit: counts(0, 0, 0, 90, 400_000, 12),
+					fstat: counts(0, 0, 0, 120, 60_000, 0), login: counts(0, 0, 0, 300, 100_000, 0) },
+				opCommands: {
+					merge: { submit: counts(0, 0, 0, 90, 400_000, 12), integrate: counts(0, 0, 0, 410, 980_000, 22),
+						describe: counts(0, 0, 0, 1900, 260_000, 0) },
+					nodePoll: { changes: counts(0, 0, 0, 2300, 610_000, 0) },
+					gateCheck: { fstat: counts(0, 0, 0, 120, 60_000, 0) },
+					'': { login: counts(0, 0, 0, 300, 100_000, 0) } } },
+			{ channel: 'mcp', user: 'jane.doe', agent: 'claude-code', lastSeen: Date.now() - 3 * 60 * 1000,
+				totals: counts(424, 909_000, 4, 3380, 1_120_000, 61),
+				ops: { track_change: counts(140, 820_000, 2, 3100, 1_050_000, 58), get_branches: counts(70, 21_000, 0, 0, 0, 0),
+					'edge_op.reconsider': counts(2, 64_000, 2, 280, 70_000, 3), getMcpMode: counts(212, 4_000, 0, 0, 0, 0) },
+				commands: { describe: counts(0, 0, 0, 1400, 300_000, 0), integrated: counts(0, 0, 0, 1210, 640_000, 40),
+					changes: counts(0, 0, 0, 770, 180_000, 21) },
+				opCommands: {
+					track_change: { describe: counts(0, 0, 0, 1350, 290_000, 0), integrated: counts(0, 0, 0, 1210, 640_000, 40),
+						changes: counts(0, 0, 0, 540, 120_000, 18) },
+					'edge_op.reconsider': { describe: counts(0, 0, 0, 50, 10_000, 0), changes: counts(0, 0, 0, 230, 60_000, 3) } } },
+			{ channel: 'api', user: 'sam.lee', agent: 'claude-code', lastSeen: Date.now() - 7 * 60 * 1000,
+				totals: counts(30, 140_000, 1, 410, 160_000, 2),
+				ops: { track_change: counts(30, 140_000, 1, 410, 160_000, 2) },
+				commands: { describe: counts(0, 0, 0, 250, 70_000, 0), integrated: counts(0, 0, 0, 160, 90_000, 2) },
+				opCommands: { track_change: { describe: counts(0, 0, 0, 250, 70_000, 0), integrated: counts(0, 0, 0, 160, 90_000, 2) } } },
+			{ channel: 'mcp', user: 'sam.lee', agent: 'cursor', lastSeen: Date.now() - 90 * 1000,
+				totals: counts(48, 61_000, 0, 120, 44_000, 1),
+				ops: { track_change: counts(12, 52_000, 0, 120, 44_000, 1), get_branches: counts(36, 9_000, 0, 0, 0, 0) },
+				commands: { describe: counts(0, 0, 0, 80, 20_000, 0), integrated: counts(0, 0, 0, 40, 24_000, 1) },
+				opCommands: { track_change: { describe: counts(0, 0, 0, 80, 20_000, 0), integrated: counts(0, 0, 0, 40, 24_000, 1) } } },
+			{ channel: 'api', user: 'build.bot', agent: 'python-requests', lastSeen: Date.now() - 11 * 60 * 1000,
+				totals: counts(36, 52_000, 0, 72, 31_000, 0),
+				ops: { submitShelfAs: counts(36, 52_000, 0, 72, 31_000, 0) },
+				commands: { describe: counts(0, 0, 0, 36, 9_000, 0), unshelve: counts(0, 0, 0, 36, 22_000, 0) },
+				opCommands: { submitShelfAs: { describe: counts(0, 0, 0, 36, 9_000, 0), unshelve: counts(0, 0, 0, 36, 22_000, 0) } } },
+			{ channel: 'web', user: '*', agent: '', lastSeen: Date.now() - 5 * 1000,
+				totals: counts(41_300, 620_000, 12, 0, 0, 0),
+				ops: { getBranches: counts(38_900, 580_000, 10, 0, 0, 0), getBranch: counts(2_400, 40_000, 2, 0, 0, 0) },
+				commands: {}, opCommands: {} },
+			{ channel: 'web', user: '', agent: '', lastSeen: Date.now() - 2 * 60 * 60 * 1000,
+				totals: counts(14, 6_200, 0, 42, 5_100, 0),
+				ops: { preview: counts(14, 6_200, 0, 42, 5_100, 0) },
+				commands: { print: counts(0, 0, 0, 42, 5_100, 0) },
+				opCommands: { preview: { print: counts(0, 0, 0, 42, 5_100, 0) } } },
+			{ channel: 'web', user: 'john.smith', agent: '', lastSeen: Date.now() - 40 * 60 * 1000,
+				totals: counts(5, 3_700, 1, 9, 4_000, 0),
+				ops: { stompchanges: counts(3, 3_500, 1, 9, 4_000, 0), pause: counts(2, 200, 0, 0, 0, 0) },
+				commands: { where: counts(0, 0, 0, 6, 2_500, 0), opened: counts(0, 0, 0, 3, 1_500, 0) },
+				opCommands: { stompchanges: { where: counts(0, 0, 0, 6, 2_500, 0), opened: counts(0, 0, 0, 3, 1_500, 0) } } }
+		]
+	};
 })();

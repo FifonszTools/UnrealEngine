@@ -14,6 +14,55 @@ export function makeRegexFromPerforcePath(path: string) {
 	return new RegExp(`^${path}$`)
 }
 
+// Undo Perforce's encoding of @ # * % in a depot path. Needed for commands that take
+// literal filenames (p4 add -f), which would otherwise encode the % again.
+const P4_ENCODED_CHARS: {[code: string]: string} = { '%40': '@', '%23': '#', '%2A': '*', '%25': '%' }
+export function decodeP4Path(path: string) {
+	return path.replace(/%(40|23|2A|25)/g, code => P4_ENCODED_CHARS[code])
+}
+
+// Split a list of file arguments so a single p4 invocation never overflows the
+// command line. Chunking by character length (not file count) is required
+// because depot paths vary wildly in length -- a fixed count overflows the
+// Windows ~32KB limit for long paths (the ENAMETOOLONG case). Windows keeps well
+// under 32KB to leave room for the p4 command prefix; Linux allows 2MB of
+// arguments, and fewer, larger commands are faster.
+export const MAX_ARG_CHARS = process.platform === 'win32' ? 16000 : 120000
+
+// The chunks are about the same length: as many as filling each to the limit takes, but with the arguments
+// spread evenly, so chunks run at once finish together rather than one waiting on a full chunk.
+export function chunkByArgLength(args: string[]): string[][] {
+	const filled = fillChunks(args, MAX_ARG_CHARS)
+	if (filled.length < 2) {
+		return filled
+	}
+	const total = args.reduce((sum, a) => sum + a.length + 1, 0)
+	const even = fillChunks(args, MAX_ARG_CHARS, Math.ceil(total / filled.length))
+	// arguments too long to spread evenly under the limit keep the filled chunks
+	return even.length <= filled.length ? even : filled
+}
+
+// Chunks no longer than max characters; with a target, each closes once it reaches the target
+function fillChunks(args: string[], max: number, target = max) {
+	const out: string[][] = []
+	let cur: string[] = []
+	let curLen = 0
+	for (const a of args) {
+		const len = a.length + 1 // + separating space
+		if (cur.length > 0 && (curLen >= target || curLen + len > max)) {
+			out.push(cur)
+			cur = []
+			curLen = 0
+		}
+		cur.push(a)
+		curLen += len
+	}
+	if (cur.length > 0) {
+		out.push(cur)
+	}
+	return out
+}
+
 const USER_WORKSPACE_EXCLUDE_PATTERNS: (RegExp | string)[] = [
 	'horde-p4bridge-',
 	'swarm-'
@@ -65,7 +114,7 @@ export async function cleanWorkspace(logger: ContextualLogger, p4: PerforceConte
 }
 
 async function cleanPendingChangesAndReset(logger: ContextualLogger, p4: PerforceContext, workspace: Workspace, workspaceRoot: string, edgeServerAddress?: string) {
-	const changes = await p4.get_pending_changes(workspace.name) as Change[]
+	const changes = await p4.get_pending_changes(workspace.name, edgeServerAddress) as Change[]
 
 	// Diagnostic: a client booting with leftover pending changelists is the fingerprint
 	// of a stranded-CL wedge that outlived the previous process. Log which ones up front.
@@ -79,10 +128,10 @@ async function cleanPendingChangesAndReset(logger: ContextualLogger, p4: Perforc
 		if (change.shelved !== undefined) {
 			logger.info(`Attempting to delete shelved files in ${changeStr}`)
 			try {
-				await p4.delete_shelved(workspace, change.change)
+				await p4.delete_shelved(workspace, change.change, edgeServerAddress)
 			}
 			catch (err) {
-				// ignore delete errors on startup (as long as delete works, we're good)
+				// the delete below then fails and says so
 				logger.error(`Delete shelved failed. Will try revert anyway: ${err}`)
 			}
 		}
@@ -91,7 +140,7 @@ async function cleanPendingChangesAndReset(logger: ContextualLogger, p4: Perforc
 			await p4.revert(workspace, change.change, [], edgeServerAddress)
 		}
 		catch (err) {
-			// ignore revert errors on startup (As long as delete works, we're good)
+			// the delete below then fails if files are still open, and says so
 			logger.error(`Revert failed. Will try delete anyway: ${err}`)
 		}
 
@@ -104,8 +153,49 @@ async function cleanPendingChangesAndReset(logger: ContextualLogger, p4: Perforc
 		}
 	}
 
+	// RoboMerge never leaves files in a default changelist, but a merge integrates into it before making its own
+	// and a crash in between could
+	await p4.revertDefault(workspace, edgeServerAddress)
+
 	logger.info(`Resetting workspace ${workspace.name} to revision 0`)
 	await p4.sync(workspace, workspaceRoot + '#0', {edgeServerAddress})
+}
+
+// A name Perforce could have as a user: no Slack mention or group, no '...' wildcard
+export function isValidUserName(name: string) {
+	return /^(?!.*\.\.)[A-Za-z0-9][\w.-]{0,63}$/.test(name)
+}
+
+/**
+ * Whether a name is a Perforce user who can own a changelist. An agent's gateway identity (such as
+ * ai-robomerge-art-p) or a Slack group isn't: handing a changelist to one fails ("User ... doesn't
+ * exist"). When Perforce can't say (an error other than no such user), this answers yes, so a hiccup
+ * doesn't move a shelf away from the person who asked for it.
+ * Kept small and on its own on purpose: a registry of identities that aren't real users may take it over.
+ */
+export async function isPerforceUser(p4: PerforceContext, name: string): Promise<boolean> {
+	if (!isValidUserName(name)) {
+		return false
+	}
+	try {
+		const record = await p4.getUserStrict(name)
+		return !!record && typeof record.User === 'string' && record.User.toLowerCase() === name.toLowerCase()
+	}
+	catch {
+		return true
+	}
+}
+
+// One workspace by its exact name (edge servers included; the same case first), or null when there's
+// none. A name with wildcards matches nothing: it may come from a caller.
+export async function getWorkspaceByName(p4: PerforceContext, name: string): Promise<ClientSpec | null> {
+	if (!name || /[*%@#]|\.\.\./.test(name)) {
+		return null
+	}
+	const found: ClientSpec[] = await p4.find_workspace_by_name(name)
+	return found.find(ws => ws.client === name)
+		|| found.find(ws => typeof ws.client === 'string' && ws.client.toLowerCase() === name.toLowerCase())
+		|| null
 }
 
 export async function getWorkspacesForUser(p4: PerforceContext, user: string) {

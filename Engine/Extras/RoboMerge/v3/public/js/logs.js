@@ -457,7 +457,19 @@ function loadSources() {
 		});
 }
 
+// Admins also get the unfiltered tail, which the server serves only to them.
+function showRawButtonForAdmin() {
+	$.get('/api/whoami', undefined, undefined, 'json')
+		.done(me => {
+			if (me && Array.isArray(me.tags) && me.tags.includes('admin')) {
+				$('#logRaw').show();
+			}
+		});
+}
+
 $(function () {
 	$('#logSave').on('click', saveDisplayed);
+	$('#logRaw').on('click', () => window.open('/api/logs/raw', '_blank'));
 	loadSources();
+	showRawButtonForAdmin();
 });

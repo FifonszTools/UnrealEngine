@@ -100,7 +100,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 	testName = 'p4 command lines as _execP4 writes them'
 	{
 		const cmd = (args: string) =>
-			`  cmd: p4 -zprog=robomerge -zversion=v1.2 -p edge:1666 -u robo -c Robo_Main ${args} (from d:/ROBO/Robo_Main)`
+			`  cmd: p4 -p edge:1666 -u robo -c Robo_Main ${args} (from d:/ROBO/Robo_Main)`
 		assert(await redactOne(cmd('-ztag opened -C Robo_Main //Secret/Main/...')) === cmd('-ztag opened -C Robo_Main ' + H), 'opened -C with a hidden path')
 		assert(await redactOne(cmd('integrate -b spec -s //Proj/Main/x@=12 //Proj/Dev/x')) === cmd('integrate -b spec -s //Proj/Main/x@=12 //Proj/Dev/x'), 'integrate between visible branches is kept')
 		assert(await redactOne(cmd('changes -m1 //Proj/Main/...@>12')) === cmd('changes -m1 //Proj/Main/...@>12'), 'a changes range is kept')
@@ -585,15 +585,17 @@ export async function runTests(parentLogger: ContextualLogger) {
 		else {
 			const source = fs.readFileSync(file, 'utf8')
 			const anchors = [
-				'`  cmd: ${p4exe} ${args.join(\' \')} `',
+				'`  cmd: ${p4exe} ${shownArgs.join(\' \')} `',
 				'(from ${options.cwd})',
 				'"Command Completed: "',
 				'"P4 Error: "',
 				'"STDIN:\\n"',
 				'`-> Writing to p4 stdin:\\n${opts.stdin}`',
 				'=== SUBMIT FAIL ===',
-				"'-zprog=robomerge'",
-				'Command still running after'
+				'p4ProgramArgs(robomergeVersion)',
+				'Command still running after',
+				// the caller's -zprog/-zversion stay out of logs and P4 Tasks
+				"new CommandRecord(logger, 'p4 ' + shownArgs.join(' '))"
 			]
 			for (const anchor of anchors) {
 				assert(source.includes(anchor),

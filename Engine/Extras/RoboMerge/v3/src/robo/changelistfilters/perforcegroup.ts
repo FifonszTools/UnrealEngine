@@ -23,15 +23,17 @@ export class PerforceGroupFilter extends ChangelistFilter {
 
 	static async isMember(user: string, parameters: string[], ctx: FilterContext): Promise<Membership> {
 		const memberType = toGroupMemberType(parameters[1])
+		const userLower = user.toLowerCase()
+		const isUser = (name?: string) => !!name && name.toLowerCase() === userLower
 		const groups = [ctx.p4.getGroup(parameters[0])]
 		for (const groupPromise of groups) {
 			const group = (await groupPromise)?.[0]
 			if (group && group.entries) {
 				const matched = group.entries.some((entry: any) => {
 					switch (memberType) {
-						case 'owners': return entry.Owners === user
-						case 'users': return entry.Users === user
-						case 'any': return entry.Owners === user || entry.Users === user
+						case 'owners': return isUser(entry.Owners)
+						case 'users': return isUser(entry.Users)
+						case 'any': return isUser(entry.Owners) || isUser(entry.Users)
 					}
 				})
 				if (matched) {

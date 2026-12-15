@@ -170,6 +170,31 @@ export const TWEAKABLES: Tweakable[] = [
 		'Disable integration-collision swallow',
 		'By default RoboMerge swallows "already integrated in pending changelist" collisions (reclaims the stranded changelist and retries, logging each to the collision audit below). Turn ON to revert to the old behavior: raise an Integration error block instead.',
 		'ROBO_DISABLE_INTEGRATION_COLLISION_SWALLOW'),
+	boolTweakable(
+		'disableCopyFastPath',
+		'Disable binary copy fast path',
+		'By default RoboMerge opens a binary with copy -v when the digests show it merges cleanly, so its content is never sent to RoboMerge\'s workspace. Turn ON to integrate and resolve every file as before.',
+		'ROBO_DISABLE_COPY_FAST_PATH'),
+	boolTweakable(
+		'disableJsonMergeCheck',
+		'Disable JSON merge check',
+		'By default, when Perforce merges a .json, .uproject or .uplugin file without a conflict, RoboMerge checks the result and blocks the merge as a conflict if it isn\'t valid JSON or repeats a key, or (.uproject and .uplugin only) lists a plugin or module twice or has one with no Name, where neither side\'s version does. Turn ON to submit such merges unchecked, as before.',
+		'ROBO_DISABLE_JSON_MERGE_CHECK'),
+	boolTweakable(
+		'disableStructuredMerge',
+		'Disable structured merge',
+		'By default, when a merge\'s only conflicts are in plain text .ini, .uproject or .uplugin files, RoboMerge merges them by section and key (an .ini) or by JSON key and Name (a descriptor), and submits the merge if every file merges with no change made on both sides. Turn ON to block on such conflicts, as before.',
+		'ROBO_DISABLE_STRUCTURED_MERGE'),
+	boolTweakable(
+		'autoUnlockExclusiveCheckouts',
+		'Auto-unlock exclusive checkouts',
+		'Default for bots, nodes and edges that don\'t set autoUnlockExclusiveCheckouts in the branchmap. When on, a merge blocked by exclusive checkouts posts its blockage as usual, then RoboMerge reverts the locking files and retries the merge straight away.',
+		'ROBO_AUTO_UNLOCK_EXCLUSIVE_CHECKOUTS'),
+	intTweakable(
+		'autoUnlockMaxFiles',
+		'Auto-unlock max files',
+		'Default for bots, nodes and edges that don\'t set autoUnlockMaxFiles in the branchmap. A blockage with more locked files than this is left for a human to unlock, even where auto-unlock is on. 0 means no limit.',
+		'ROBO_AUTO_UNLOCK_MAX_FILES', 0, 1000000),
 	intTweakable(
 		'maxStompFileCount',
 		'Max stomp file count',
@@ -183,7 +208,7 @@ export const TWEAKABLES: Tweakable[] = [
 	intTweakable(
 		'stompVerifyBatchSize',
 		'Stomp verify batch size',
-		'Files probed per batch during stomp verification. Lower it to ease P4 load during a storm.',
+		'Files checked per step by the limited stomp check, which stops at the first file that isn\'t binary or stompable.',
 		'ROBO_STOMP_VERIFY_BATCH_SIZE', 1, 1000000),
 	intTweakable(
 		'maxReconsiderFiles',
@@ -200,6 +225,16 @@ export const TWEAKABLES: Tweakable[] = [
 		'Exclusive-lock opened batch',
 		'Batch size for exclusive-lock opened-file queries.',
 		'ROBO_EXCLUSIVE_LOCK_OPENEDS_TO_RUN', 0, 1000000),
+	intTweakable(
+		'p4ConnectionPoolSize',
+		'P4 connection pool',
+		'Most long-lived p4 connections per server and user for read-only commands (changes, fstat, filelog, change -o, resolve -N and the like, including Track Change\'s), which then skip connecting and logging in each time. The bot process and the Track Change query process each have a pool of this size. A command finding no free connection starts a helper process (built on the P4 C++ API) to hold one if there is room, and takes the first connection to come free or start, oldest command first. With this many connections open or starting, or once its time limit runs out while waiting, it spawns p4 instead. Each helper closes after 50 commands (replaced only if every other is busy), after 10 minutes unused (down to 5% of this value, rounded up, which stay open), and when the login ticket is renewed (busy ones after their command). Lowering this value closes free connections over it at the next read-only p4 command. If a helper process fails to start, no more start for that server and user, and commands finding no free connection spawn p4, until this value changes to another value above 0 or a read-only p4 command runs while it is 0. 0 turns the pool off: idle helpers close at the next read-only p4 command.',
+		'ROBO_P4_CONNECTION_POOL_SIZE', 0, 1000000),
+	intTweakable(
+		'p4ParallelCommands',
+		'P4 commands at once per call',
+		'Most p4 commands one call runs at once: for a long list of paths split across commands (changes, where, filelog, fstat, integrated, opened, sync and the like, including Track Change\'s, backout\'s, backout restore\'s, stomp verification\'s and unlock\'s), for the opens and prints of a cross-server transfer, and for the per-file checks of a skip-if-unchanged edge. The rest wait for one to finish. Applies per call, so several edges working at once each run this many.',
+		'ROBO_P4_PARALLEL_COMMANDS', 1, 1000),
 	nonBotLogTagsTweakable,
 	logVerbosityTweakable,
 ]

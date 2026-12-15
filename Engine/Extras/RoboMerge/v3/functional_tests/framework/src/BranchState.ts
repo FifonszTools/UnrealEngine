@@ -69,6 +69,11 @@ export class EdgeState {
 		return this.rawEdgeData.lastGoodCL
 	}
 
+	// schedule_shelves: the shelves waiting for their changes, in CL order
+	getScheduledShelves(): {cl: number, shelfCl: number, state: string, reason?: string}[] {
+		return this.rawEdgeData.scheduledShelves || []
+	}
+
 	getGateClosedMessage() {
 		return this.rawEdgeData.gateClosedMessage
 	}

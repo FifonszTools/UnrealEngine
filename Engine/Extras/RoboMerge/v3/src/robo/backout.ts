@@ -15,6 +15,10 @@ import {
 	PerforceContext, Workspace
 } from '../common/perforce'
 import * as p4util from '../common/p4util'
+import { chunkByArgLength } from '../common/p4util'
+import { mapLimited } from '../common/helper'
+import { rememberOwnWorkspace } from './own-workspaces'
+import { RoboArgs } from './roboargs'
 import { findSourceTag, isSourceTagLine, originCL } from './source-tags'
 
 // --------------------------------------------------------------------------
@@ -42,33 +46,6 @@ export interface BackoutWarning {
 // Files that drive asset versioning; backing these out is flagged (warning).
 const VERSION_FILE_REGEX = /(\/|Object|Custom)Versions?\.(h|inl)$/i
 
-// Split a list of file arguments so a single p4 invocation never overflows the
-// command line. Chunking by character length (not file count) is required
-// because depot paths vary wildly in length -- a fixed count overflows the
-// Windows ~32KB limit for long paths (the ENAMETOOLONG case). The limit is kept
-// well under 32KB to leave room for the p4 command prefix.
-const MAX_ARG_CHARS = 16000
-
-function chunkByArgLength(args: string[]): string[][] {
-	const out: string[][] = []
-	let cur: string[] = []
-	let curLen = 0
-	for (const a of args) {
-		const len = a.length + 1 // + separating space
-		if (cur.length > 0 && curLen + len > MAX_ARG_CHARS) {
-			out.push(cur)
-			cur = []
-			curLen = 0
-		}
-		cur.push(a)
-		curLen += len
-	}
-	if (cur.length > 0) {
-		out.push(cur)
-	}
-	return out
-}
-
 // "1 file" / "N files"
 export function pluralFiles(n: number): string {
 	return `${n} file${n === 1 ? '' : 's'}`
@@ -93,7 +70,7 @@ export function generateBackoutDescription(
 		targetCl: number, originalDescription: string, author: string, requester: string): string {
 
 	// Strip tags we do not want to carry into the backout CL.
-	const tagsToRemove = ['#lockdown', '#Synced-CL', '#ROBOMERGE-OWNER', '#ROBOMERGE-AUTHOR']
+	const tagsToRemove = ['#lockdown', '#Synced-CL', '#ROBOMERGE-OWNER', '#ROBOMERGE-AUTHOR', '#ROBOMERGE-TRACK-IGNORE']
 	const cleaned = (originalDescription || '').split('\n')
 		.filter(line => !tagsToRemove.some(tag => line.trim().toLowerCase().startsWith(tag.toLowerCase()))
 			&& !isSourceTagLine(line))
@@ -404,21 +381,17 @@ export async function verifyBackout(
 	}
 
 	// Locked-binary head-revision check is safety-critical and ALWAYS runs,
-	// regardless of changelist size. The fstat is chunked so a large changelist
-	// does not overflow the argument list.
+	// regardless of changelist size. fstat splits a large list and limits the commands at once.
 	const binaryFiles = describe.entries.filter(e => isLockedBinary(e.type))
 	const binaryHeadRevByFile = new Map<string, number>()
-	const fstatBatches = chunkByArgLength(binaryFiles.map(e => e.depotFile))
-	const fstatResults = await Promise.all(fstatBatches.map(batch =>
-		p4.fstat(null, batch, { quiet: true }).catch(err => {
-			logger.warn(sanitizeError(`Backout: fstat of binary files failed for CL ${cl}: ${err}`))
-			return [] as any[]
-		})))
-	for (const fstats of fstatResults) {
-		for (const rec of fstats as any[]) {
-			if (rec.depotFile && rec.headRev !== undefined) {
-				binaryHeadRevByFile.set(rec.depotFile, parseInt(rec.headRev, 10))
-			}
+	// skipMissing: a file gone from the depot drops out alone rather than emptying the whole answer
+	const fstats = binaryFiles.length === 0 ? [] : await p4.fstat(null, binaryFiles.map(e => e.depotFile), { quiet: true, skipMissing: true }).catch(err => {
+		logger.warn(sanitizeError(`Backout: fstat of binary files failed for CL ${cl}: ${err}`))
+		return [] as any[]
+	})
+	for (const rec of fstats as any[]) {
+		if (rec.depotFile && rec.headRev !== undefined) {
+			binaryHeadRevByFile.set(rec.depotFile, parseInt(rec.headRev, 10))
 		}
 	}
 
@@ -431,13 +404,9 @@ export async function verifyBackout(
 	const openedElsewhere: { depotFile: string, user: string, client: string }[] = []
 	if (describe.entries.length <= OPENED_CHECK_LIMIT) {
 		try {
-			const batches = chunkByArgLength(describe.entries.map(e => e.depotFile))
-			const results = await Promise.all(batches.map(batch => p4.opened(null, batch, true)))
-			for (const openedRecs of results) {
-				for (const rec of openedRecs) {
-					if (rec.user) {
-						openedElsewhere.push({ depotFile: rec.depotFile, user: rec.user, client: rec.client })
-					}
+			for (const rec of await p4.opened(null, describe.entries.map(e => e.depotFile), true)) {
+				if (rec.user) {
+					openedElsewhere.push({ depotFile: rec.depotFile, user: rec.user, client: rec.client })
 				}
 			}
 		}
@@ -506,6 +475,7 @@ export async function acquireCommitWorkspace(
 	else {
 		await p4.newGraphBotWorkspace(workspaceName, { Stream: stream }, edgeServer)
 	}
+	rememberOwnWorkspace(workspaceName)
 	return workspace
 }
 
@@ -527,12 +497,10 @@ async function convertToEdit(
 		return false
 	}
 
-	// Resolve client->local paths (read-only; batches run concurrently).
+	// Resolve client->local paths (read-only; where splits the list and limits the commands at once).
 	const clientToLocal = new Map<string, string>()
-	const whereResults = await Promise.all(
-		chunkByArgLength(opened.map(o => o.clientFile)).map(batch => p4.where(workspace, batch) as Promise<any[]>))
-	for (const where of whereResults) {
-		for (const w of where) {
+	if (opened.length > 0) {
+		for (const w of await p4.where(workspace, opened.map(o => o.clientFile)) as any[]) {
 			if (w.clientFile && w.path) {
 				clientToLocal.set(w.clientFile, w.path)
 			}
@@ -557,35 +525,35 @@ async function convertToEdit(
 	await p4.revert(workspace, cl, ['-k'])
 
 	// Prep before re-opening, all independent so run together: sync files resolved
-	// against a rev they were not synced to, and clear the read-only flag from adds.
+	// against a rev they were not synced to, in batches, and clear the read-only flag from adds.
 	const notSynced = opened.filter(o => o.haveRev !== o.rev && o.action !== 'branch' && o.action !== 'add')
 	await Promise.all([
-		...notSynced.map(o => p4.sync(workspace, `${o.depotFile}#${o.rev}`, { opts: ['-k'] })),
+		notSynced.length > 0 ? p4.sync(workspace, notSynced.map(o => `${o.depotFile}#${o.rev}`), { opts: ['-k'] }) : Promise.resolve(),
 		...part.adds.map(o => {
 			const local = clientToLocal.get(o.clientFile)
 			return local ? fs.chmod(local, 0o644).catch(() => { /* best effort */ }) : Promise.resolve()
 		})
 	])
 
-	// Re-open everything concurrently: deletes, adds, edits, and moves.
-	const reopenOps: Promise<unknown>[] = []
+	// Re-open everything: deletes, adds, edits, and moves, at most p4ParallelCommands at once.
+	const reopenOps: (() => Promise<unknown>)[] = []
 	for (const batch of chunkByArgLength(part.deletes.map(o => o.depotFile))) {
-		reopenOps.push(p4.delete(workspace, cl, batch, true))
+		reopenOps.push(() => p4.delete(workspace, cl, batch, true))
 	}
 	for (const batch of chunkByArgLength(part.adds.map(o => clientToLocal.get(o.clientFile) || o.depotFile))) {
-		reopenOps.push(p4.add(workspace, cl, batch))
+		reopenOps.push(() => p4.add(workspace, cl, batch))
 	}
 	for (const batch of chunkByArgLength(part.edits.map(o => o.depotFile))) {
-		reopenOps.push(p4.edit(workspace, cl, batch, [], true))
+		reopenOps.push(() => p4.edit(workspace, cl, batch, [], true))
 	}
 	for (const o of part.moveAdds) {
 		// Open the source (paired) file for edit -k, then move -k to the target.
 		const localTarget = clientToLocal.get(o.clientFile) || o.depotFile
-		reopenOps.push(
+		reopenOps.push(() =>
 			p4.edit(workspace, cl, o.movedFile!, ['-k'], true)
 				.then(() => p4.move(workspace, cl, o.movedFile!, localTarget, ['-k'], true)))
 	}
-	await Promise.all(reopenOps)
+	await mapLimited(reopenOps, RoboArgs.p4ParallelCommands, op => op())
 
 	// Restore filetypes that changed during re-open.
 	const reopened = await p4.opened(workspace, cl) as OpenedFileRecord[]
@@ -594,13 +562,23 @@ async function convertToEdit(
 		return false
 	}
 	const reopenedByDepot = new Map(reopened.map(r => [r.depotFile, r]))
-	await Promise.all(opened.map(o => {
+	// one reopen -t per type, each over all its files
+	const filesByType = new Map<string, string[]>()
+	for (const o of opened) {
 		const r = reopenedByDepot.get(o.depotFile)
 		if (r && r.type !== o.type) {
-			return p4.run(workspace, 'reopen', cl, [o.depotFile], ['-t', o.type])
+			const files = filesByType.get(o.type)
+			if (files) {
+				files.push(o.depotFile)
+			}
+			else {
+				filesByType.set(o.type, [o.depotFile])
+			}
 		}
-		return null
-	}))
+	}
+	for (const [type, files] of filesByType) {
+		await p4.run(workspace, 'reopen', cl, files, ['-t', type])
+	}
 
 	return true
 }
@@ -650,9 +628,8 @@ export async function performBackout(
 	}
 
 	const cleanup = async () => {
-		// Revert and delete are attempted independently so a revert failure
-		// still lets us delete the empty CL. Both wrappers tolerate an
-		// already-gone CL ('Change N unknown'), so this is safe to re-run.
+		// Revert and delete are attempted independently so each failure is logged.
+		// Both wrappers tolerate an already-gone CL ('Change N unknown'), so this is safe to re-run.
 		try {
 			await p4.revert(workspace, newCl, [])
 		}
@@ -669,9 +646,10 @@ export async function performBackout(
 
 	try {
 		// Sync the affected files to head so undo + convert-to-edit operate on
-		// present local files (sync takes many files; batches run concurrently).
-		await Promise.all(chunkByArgLength(depotFiles)
-			.map(batch => p4.sync(workspace, batch, { okToFail: true })))
+		// present local files (sync splits a long list into commands run one after another).
+		if (depotFiles.length > 0) {
+			await p4.sync(workspace, depotFiles, { okToFail: true })
+		}
 		// Undo the target CL. 'p4 undo' takes a SINGLE file[revRange], so this is
 		// one wildcard call scoped to the stream: '@=targetCl' selects exactly the
 		// revisions submitted in that change (other files have none and are skipped).

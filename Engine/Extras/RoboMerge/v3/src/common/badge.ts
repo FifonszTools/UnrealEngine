@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+import { makeDashboardUrl } from './dashboard-url';
 import { ContextualLogger } from './logger';
 import * as request from '../common/request';
 
@@ -90,8 +91,9 @@ export class Badge {
 	// 	}
 	// ]
 
-	static mark(result: string, badge: string, project: string, cl: number, bot: string, externalUrl: string, badgeUrlOverride?: string) {
-		const roboUrl = `${externalUrl}#${bot}`
+	static mark(result: string, badge: string, project: string, cl: number, bot: string, externalUrl: string, badgeUrlOverride?: string,
+					node?: string, edge?: string) {
+		const roboUrl = makeDashboardUrl(externalUrl, bot, node, edge)
 		let data : HordeBadgeData | BuildData
 		if (badgeUrlOverride) {
 			data = {

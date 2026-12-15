@@ -86,6 +86,30 @@ export async function allSettledOrThrow<T>(promises: Promise<T>[]): Promise<T[]>
 	return results.map(result => (result as PromiseFulfilledResult<T>).value)
 }
 
+// fn on each item, at most limit at a time, results in item order. After a failure no more start, and the first
+// failure is thrown once every started call has stopped (callers may hold a client lock until then).
+export async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+	const results: R[] = new Array(items.length)
+	let next = 0
+	let failure: {reason: any} | null = null
+	const worker = async () => {
+		while (next < items.length && !failure) {
+			const index = next++
+			try {
+				results[index] = await fn(items[index])
+			}
+			catch (reason) {
+				failure = failure || {reason}
+			}
+		}
+	}
+	await Promise.all(Array.from({length: Math.min(limit, items.length)}, worker))
+	if (failure) {
+		throw (failure as {reason: any}).reason
+	}
+	return results
+}
+
 export function setDefault<K, V>(map: Map<K, V>, key: K, def: V): V {
 	const val = map.get(key)
 	if (val) {

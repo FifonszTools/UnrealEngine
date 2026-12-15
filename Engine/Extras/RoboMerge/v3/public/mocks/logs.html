@@ -59,6 +59,7 @@
 			};
 
 			if (url === '/api/logs/sources') return reply(sources);
+			if (url === '/api/whoami') return reply({ user: 'mock.admin', tags: ['fte', 'admin'] });
 
 			if (url.indexOf('/api/logs?') === 0) {
 				const q = new URLSearchParams(url.substring('/api/logs?'.length));
@@ -186,6 +187,7 @@
 	</div>
 	<div>
 		<button type="button" id="logSave" class="btn btn-sm btn-outline-secondary" title="Save the lines shown below to a file">Save</button>
+		<button type="button" id="logRaw" class="btn btn-sm btn-outline-secondary" title="Unfiltered tail of the service output (admin only)" style="display: none;">Raw</button>
 	</div>
 </div>
 

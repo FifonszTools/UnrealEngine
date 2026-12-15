@@ -46,14 +46,15 @@ export async function runTests(parentLogger: ContextualLogger) {
 
 	// ---- registry ----
 	testName = 'registry contents'
-	assert(MCP_TOOLS.length === 21, `expected 21 tools, got ${MCP_TOOLS.length}`)
+	assert(MCP_TOOLS.length === 24, `expected 24 tools, got ${MCP_TOOLS.length}`)
 
 	const expectedNames = [
 		'get_branches', 'get_branch', 'trace_route', 'track_change', 'preview',
-		'is_running', 'whoami', 'list_log_sources', 'get_logs', 'get_workspaces', 'verify_backout',
+		'is_running', 'whoami', 'list_log_sources', 'get_logs', 'get_p4_tasks', 'get_workspaces', 'verify_backout',
 		'verify_stomp', 'verify_unlock',
 		'node_op', 'edge_op', 'execute_backout',
-		'execute_stomp', 'execute_unlock', 'create_shelf', 'submit_shelf', 'submit_shelf_as'
+		'execute_stomp', 'execute_unlock', 'create_shelf', 'submit_shelf', 'submit_shelf_as',
+		'schedule_shelves', 'unschedule_shelves'
 	]
 	for (const name of expectedNames) {
 		assert(!!findTool(name), `registry missing tool "${name}"`)
@@ -72,7 +73,8 @@ export async function runTests(parentLogger: ContextualLogger) {
 
 	testName = 'registry annotations'
 	const writeTools = [
-		'node_op', 'edge_op', 'execute_backout', 'execute_stomp', 'execute_unlock', 'create_shelf', 'submit_shelf', 'submit_shelf_as'
+		'node_op', 'edge_op', 'execute_backout', 'execute_stomp', 'execute_unlock', 'create_shelf', 'submit_shelf', 'submit_shelf_as',
+		'schedule_shelves', 'unschedule_shelves'
 	]
 	for (const tool of MCP_TOOLS) {
 		const expectWrite = writeTools.includes(tool.name)
@@ -81,7 +83,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 	}
 	// Clients gate their confirmation prompts on destructiveHint, so every write tool
 	// has to declare it rather than leaving it to the default.
-	const destructive = ['edge_op', 'execute_backout', 'execute_stomp', 'execute_unlock']
+	const destructive = ['edge_op', 'execute_backout', 'execute_stomp', 'execute_unlock', 'unschedule_shelves']
 	for (const name of writeTools) {
 		assert(findTool(name)!.annotations.destructiveHint === destructive.includes(name),
 			`"${name}" destructiveHint should be ${destructive.includes(name)}`)
@@ -125,6 +127,8 @@ export async function runTests(parentLogger: ContextualLogger) {
 	assert(required('edge_op').join(',') === 'bot,node,edge,operation', 'edge_op requires bot, node, edge and operation')
 	assert(required('submit_shelf').join(',') === 'bot,node,edge,cl,shelfCl', 'submit_shelf requires bot, node, edge, cl and shelfCl')
 	assert(required('submit_shelf_as').join(',') === 'shelfCl,user', 'submit_shelf_as requires shelfCl and user')
+	assert(required('schedule_shelves').join(',') === 'bot,node,edge,shelves', 'schedule_shelves requires bot, node, edge and shelves')
+	assert(required('unschedule_shelves').join(',') === 'bot,node,edge', 'unschedule_shelves requires bot, node and edge')
 
 	// ---- mode ----
 	testName = 'mode parsing and ordering'
@@ -196,7 +200,11 @@ export async function runTests(parentLogger: ContextualLogger) {
 			botStates: [['PUBLIC', {}], ['RESTRICTED', {}], ['HIDDEN', {}]],
 			allBranches: [
 				{bot: 'PUBLIC', name: 'Main', def: {visibility: 'all'},
-					edges: {'DEV-A': {is_blocked: true}, 'DEV-B': {is_blocked: false}},
+					edges: {'DEV-A': {is_blocked: true, blockage: {change: 1, additionalInfo: {
+						describeResult: {desc: 'd', entries: Array.from({length: 150}, (_, i) => ({depotFile: `//S/f${i}`}))},
+						resolveResult: {remainingConflicts: Array.from({length: 120}, (_, i) => ({fromFile: `//M/f${i}`})), conflictsText: 'x'.repeat(20000)},
+						exclusiveFiles: [{depotPath: '//S/locked.uasset'}]}}},
+						'DEV-B': {is_blocked: false}},
 					conflicts: [{cl: 1, target: 'DEV-A'}, {cl: 2, target: 'DEV-B'}]} as any,
 				{bot: 'RESTRICTED', name: 'Main', def: {visibility: ['fte']}},
 				{bot: 'HIDDEN', name: 'Main', def: {visibility: 'none'}}
@@ -291,6 +299,41 @@ export async function runTests(parentLogger: ContextualLogger) {
 	const allEdges = await dispatch('get_branch', {bot: 'PUBLIC', branch: 'Main'}, ctxFor([]))
 	assert(Object.keys(allEdges.data.branch.edges).length === 2 && 'def' in allEdges.data.branch, 'without edge the whole branch is returned')
 
+	testName = 'the status view is passed to the bot process'
+	await dispatch('get_branch', {bot: 'PUBLIC', branch: 'Main', view: 'detail'}, ctxFor([], ['user:stand.in']))
+	assert(lastCall!.args[2].view === 'detail' && lastCall!.args[2].p4Users === 'user:stand.in', 'get_branch forwards the view, with the stand-ins that decide it')
+	await dispatch('get_branches', {view: 'full'}, ctxFor(['admin']))
+	assert(lastCall!.args[0].view === 'full', 'get_branches forwards the view')
+	await dispatch('get_branch', {bot: 'PUBLIC', branch: 'Main', brief: true}, ctxFor([]))
+	assert(lastCall!.args[2].view === undefined, 'brief is still accepted, and asks for the default')
+	const badView = await dispatch('get_branch', {bot: 'PUBLIC', branch: 'Main', view: 'ux2'}, ctxFor([]))
+	assert(badView.statusCode === 400, 'a view the tool does not list is refused')
+
+	testName = 'edge_op acknowledgeAs is forwarded for acknowledge only'
+	await dispatch('edge_op', {bot: 'UE5', node: 'Main', edge: 'Dev', operation: 'acknowledge', cl: 7, acknowledgeAs: '<@U0CCRP80DGR|Robomerge ART>'}, ctx())
+	assert(lastCall!.msg === 'doEdgeOp' && lastCall!.args[4].acknowledgeAs === '<@U0CCRP80DGR|Robomerge ART>', 'acknowledgeAs reaches the edge op')
+	lastCall = null
+	const ackAsSkip = await dispatch('edge_op', {bot: 'UE5', node: 'Main', edge: 'Dev', operation: 'skip', cl: 7, reason: 'r', acknowledgeAs: '<@U1|x>'}, ctx())
+	assert(ackAsSkip.statusCode === 400 && lastCall === null, 'any other operation refuses acknowledgeAs')
+
+	testName = 'edge_op workspace is forwarded for reconsider only'
+	lastCall = null
+	await dispatch('edge_op', {bot: 'UE5', node: 'Main', edge: 'Dev', operation: 'reconsider', cl: 7, workspace: 'agent-fix-dev'}, ctx())
+	assert(lastCall?.msg === 'doEdgeOp' && lastCall?.args[4].workspace === 'agent-fix-dev', 'workspace reaches the edge op')
+	lastCall = null
+	const wsSkip = await dispatch('edge_op', {bot: 'UE5', node: 'Main', edge: 'Dev', operation: 'skip', cl: 7, reason: 'r', workspace: 'w'}, ctx())
+	assert(wsSkip.statusCode === 400 && wsSkip.message.includes('workspace') && lastCall === null, 'any other operation refuses workspace')
+	const wsPause = await dispatch('edge_op', {bot: 'UE5', node: 'Main', edge: 'Dev', operation: 'pause', msg: 'm', workspace: 'w'}, ctx())
+	assert(wsPause.statusCode === 400 && wsPause.message.includes('workspace') && lastCall === null, 'pause refuses workspace')
+	const wsEmpty = await dispatch('edge_op', {bot: 'UE5', node: 'Main', edge: 'Dev', operation: 'reconsider', cl: 7, workspace: ''}, ctx())
+	assert(wsEmpty.statusCode === 400 && wsEmpty.message.includes('at least') && lastCall === null, 'an empty workspace is refused, not ignored')
+	const wsLong = await dispatch('edge_op', {bot: 'UE5', node: 'Main', edge: 'Dev', operation: 'reconsider', cl: 7, workspace: 'w'.repeat(256)}, ctx())
+	assert(wsLong.statusCode === 400 && wsLong.message.includes('at most') && lastCall === null, 'a workspace name over 255 characters is refused')
+	const wsSilent = await dispatch('edge_op', {bot: 'UE5', node: 'Main', edge: 'Dev', operation: 'reconsider', cl: 7, workspace: 'w', silent: true}, ctx())
+	assert(wsSilent.statusCode === 400 && wsSilent.message.includes('silent') && lastCall === null, 'reconsider with a workspace still refuses silent')
+	const wsNode = await dispatch('node_op', {bot: 'UE5', node: 'Main', operation: 'reconsider', cl: 7, workspace: 'w'}, ctx())
+	assert(wsNode.statusCode === 400 && lastCall === null, 'node_op has no workspace: a conflict shelf needs one target')
+
 	testName = 'unfilterable branch status fails closed'
 	const brokenCtx: MCPContext = {
 		...ctxFor(['fte']),
@@ -320,6 +363,9 @@ export async function runTests(parentLogger: ContextualLogger) {
 	assert(lastCall!.msg === 'trackChange', `track_change -> ${lastCall!.msg}`)
 	assert(lastCall!.args[0].cl === '7', 'trackChange query carries the cl')
 	assert(lastCall!.args[1] && lastCall!.args[1].fte === true, 'trackChange receives the tags object')
+
+	await dispatch('track_change', {cl: 7, projection: 'full'}, ctx())
+	assert(lastCall!.args[0].projection === 'full', 'trackChange query carries the projection')
 
 	await dispatch('verify_backout', {cl: 9, serverId: 'p4-main'}, ctx())
 	assert(lastCall!.args[0].serverId === 'p4-main',
@@ -368,6 +414,19 @@ export async function runTests(parentLogger: ContextualLogger) {
 	const badLevel = await dispatch('get_logs', {bot: 'UE5', minLevel: 'loud'}, ctx())
 	assert(badLevel.statusCode === 400 && lastCall === null, 'an unknown level is refused before reaching IPC')
 
+	testName = 'get_p4_tasks carries the caller identity, as the P4 Tasks page does'
+	await dispatch('get_p4_tasks', {}, ctxFor(['fte', 'admin'], ['conUser', 'other']))
+	assert(lastCall!.msg === 'getp4tasks', `get_p4_tasks -> ${lastCall!.msg}`)
+	const mcpTaskQuery = lastCall!.args[0]
+	assert(mcpTaskQuery.who === 'test.user' && mcpTaskQuery.tags === 'fte,admin',
+		'getp4tasks must carry the server-derived identity, or ipc refuses it')
+	assert(mcpTaskQuery.p4Users === 'conUser,other', 'and the default accounts of the caller groups, for masking')
+	lastCall = null
+	for (const spoofed of [{tags: 'admin'}, {who: 'root'}, {p4Users: 'admin'}, {bot: 'UE5'}]) {
+		const refused = await dispatch('get_p4_tasks', spoofed, ctx())
+		assert(refused.statusCode === 400 && lastCall === null, `get_p4_tasks refuses ${Object.keys(spoofed)[0]} before reaching IPC`)
+	}
+
 	testName = 'dispatch maps tools to IPC operations'
 	await dispatch('get_workspaces', {serverId: 'p4-main'}, ctx())
 	assert(lastCall!.msg === 'getWorkspaces', `get_workspaces -> ${lastCall!.msg}`)
@@ -392,6 +451,18 @@ export async function runTests(parentLogger: ContextualLogger) {
 		'doEdgeOp args are (bot, node, edge, operation, query)')
 	assert(lastCall!.args[4] && lastCall!.args[4].who === 'test.user',
 		'doEdgeOp fifth arg is the query — ipc.handle reads args[4], not args[3]')
+
+	// silent leaves out the Slack post: forwarded for the ops that post about themselves, refused for the rest
+	await dispatch('edge_op', {bot: 'UE5', node: 'Main', edge: 'Dev', operation: 'set_temp_gate', cl: 7, reason: 'r', silent: true}, ctx())
+	assert(lastCall!.args[4].silent === 'true', 'edge_op set_temp_gate forwards silent')
+	await dispatch('edge_op', {bot: 'UE5', node: 'Main', edge: 'Dev', operation: 'set_last_cl', cl: 7, reason: 'r', silent: false}, ctx())
+	assert(lastCall!.args[4].silent === 'false', 'edge_op set_last_cl forwards silent: false')
+	await dispatch('node_op', {bot: 'UE5', node: 'Main', operation: 'pause', msg: 'm', silent: true}, ctx())
+	assert(lastCall!.args[3].silent === 'true', 'node_op pause forwards silent')
+	assert((await dispatch('edge_op', {bot: 'UE5', node: 'Main', edge: 'Dev', operation: 'skip', cl: 7, reason: 'r', silent: true}, ctx())).statusCode === 400,
+		'silent is refused for skip')
+	assert((await dispatch('node_op', {bot: 'UE5', node: 'Main', operation: 'retry', silent: true}, ctx())).statusCode === 400,
+		'silent is refused for retry')
 
 	// The conflict-resolution pairs are separate tools but the same doNodeOp underneath,
 	// so each one's operation name is the only thing distinguishing a verify from the
@@ -433,6 +504,9 @@ export async function runTests(parentLogger: ContextualLogger) {
 	assert(shelfQuery.cl === '7' && shelfQuery.shelfCl === '9', 'submit_shelf query carries cl and shelfCl')
 	assert(shelfQuery.who === 'test.user' && shelfQuery.tags === 'fte', 'submit_shelf query carries the server-derived identity')
 	assert(!('resolvedBy' in shelfQuery), 'an omitted resolvedBy stays out of the query')
+	assert(!('acceptPartial' in shelfQuery), 'an omitted acceptPartial stays out of the query')
+	await dispatch('submit_shelf', {bot: 'UE5', node: 'Main', edge: 'Dev', cl: 7, shelfCl: 9, acceptPartial: true}, ctx())
+	assert(lastCall!.args[3].acceptPartial === 'true', 'acceptPartial reaches IPC as the string "true"')
 	await dispatch('submit_shelf', {bot: 'UE5', node: 'Main', edge: 'Dev', cl: 7, shelfCl: 9, resolvedBy: 'ART'}, ctx())
 	assert(lastCall!.args[3].resolvedBy === 'ART', 'submit_shelf forwards resolvedBy')
 
@@ -451,6 +525,30 @@ export async function runTests(parentLogger: ContextualLogger) {
 	lastCall = null
 	const noUser = await dispatch('submit_shelf_as', {shelfCl: 9}, ctx())
 	assert(noUser.statusCode === 400 && lastCall === null, 'submit_shelf_as without user is refused before reaching IPC')
+
+	// schedule_shelves and unschedule_shelves are edge ops; the shelves list travels as JSON
+	await dispatch('schedule_shelves', {bot: 'UE5', node: 'Main', edge: 'Dev', resolvedBy: 'ART',
+		shelves: [{cl: 7, shelfCl: 9, conflict: true}, {cl: 8, shelfCl: 10}]}, ctx())
+	assert(lastCall!.msg === 'doEdgeOp', `schedule_shelves -> ${lastCall!.msg}`)
+	assert(lastCall!.args.slice(0, 4).join(',') === 'UE5,Main,Dev,schedule_shelves', 'schedule_shelves args are (bot, node, edge, operation, query)')
+	const scheduleQuery = lastCall!.args[4]
+	assert(scheduleQuery.shelves === JSON.stringify([{cl: 7, shelfCl: 9, conflict: true}, {cl: 8, shelfCl: 10}]), 'schedule_shelves sends the shelves as JSON')
+	assert(scheduleQuery.resolvedBy === 'ART' && scheduleQuery.who === 'test.user' && scheduleQuery.tags === 'fte',
+		'schedule_shelves query carries resolvedBy and the server-derived identity')
+	lastCall = null
+	assert((await dispatch('schedule_shelves', {bot: 'UE5', node: 'Main', edge: 'Dev', shelves: '[{"cl":7,"shelfCl":9}]'}, ctx())).statusCode === 400
+		&& lastCall === null, 'shelves must be a list, not a string')
+
+	await dispatch('unschedule_shelves', {bot: 'UE5', node: 'Main', edge: 'Dev', cls: [7, 8]}, ctx())
+	assert(lastCall!.args[3] === 'unschedule_shelves' && lastCall!.args[4].cls === '7,8' && !('all' in lastCall!.args[4]),
+		'unschedule_shelves sends cls as a comma-separated list')
+	await dispatch('unschedule_shelves', {bot: 'UE5', node: 'Main', edge: 'Dev', all: true}, ctx())
+	assert(lastCall!.args[4].all === 'true' && !('cls' in lastCall!.args[4]), 'unschedule_shelves sends all as "true"')
+	lastCall = null
+	assert((await dispatch('unschedule_shelves', {bot: 'UE5', node: 'Main', edge: 'Dev'}, ctx())).statusCode === 400 && lastCall === null,
+		'unschedule_shelves needs cls or all')
+	assert((await dispatch('unschedule_shelves', {bot: 'UE5', node: 'Main', edge: 'Dev', cls: [7], all: true}, ctx())).statusCode === 400 && lastCall === null,
+		'unschedule_shelves takes cls or all, not both')
 
 	await dispatch('execute_backout', {cl: 42, serverId: 'p4-main'}, ctx())
 	assert(lastCall!.msg === 'executeBackout', `execute_backout -> ${lastCall!.msg}`)
@@ -572,7 +670,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 	const list = await handleJsonRpc(
 		JSON.stringify({jsonrpc: '2.0', id: 2, method: 'tools/list', params: {}}), ctx(), 'full')
 	const listBody = JSON.parse(list.body)
-	assert(listBody.result.tools.length === 21,`tools/list returned ${listBody.result.tools.length} tools`)
+	assert(listBody.result.tools.length === 24,`tools/list returned ${listBody.result.tools.length} tools`)
 	assert(listBody.result.tools.every((t: any) => t.name && t.description && t.inputSchema),
 		'every listed tool carries name, description and inputSchema')
 
@@ -672,7 +770,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 	const roList = await handleJsonRpc(
 		JSON.stringify({jsonrpc: '2.0', id: 7, method: 'tools/list', params: {}}), ctx(), 'readOnly')
 	const roNames: string[] = JSON.parse(roList.body).result.tools.map((t: any) => t.name)
-	assert(roNames.length === 13, `readOnly listed ${roNames.length} tools, expected 13`)
+	assert(roNames.length === 14, `readOnly listed ${roNames.length} tools, expected 14`)
 	for (const write of writeTools) {
 		assert(!roNames.includes(write), `readOnly must not advertise ${write}`)
 	}
@@ -681,7 +779,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 	for (const read of ['verify_backout', 'verify_stomp', 'verify_unlock']) {
 		assert(roNames.includes(read), `${read} is a read and must survive readOnly`)
 	}
-	for (const read of ['list_log_sources', 'get_logs']) {
+	for (const read of ['list_log_sources', 'get_logs', 'get_p4_tasks']) {
 		assert(roNames.includes(read), `${read} is a read and must survive readOnly`)
 	}
 
@@ -749,7 +847,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 		'an opted-out instance answers 404 before inspecting the content type')
 
 	const served = await serveMcpRequest('full', json, listReq, ctx())
-	assert(JSON.parse(served.message!).result.tools.length === 21, 'the body is parsed and dispatched')
+	assert(JSON.parse(served.message!).result.tools.length === 24, 'the body is parsed and dispatched')
 	assert(JSON.parse((await serveMcpRequest('full', json, '', ctx())).message!).error.code === -32700,
 		'an empty body is a parse error')
 
@@ -1181,6 +1279,34 @@ export async function runTests(parentLogger: ContextualLogger) {
 		const branchQuery = ops.find(op => op.msg === 'getBranches')!.args[0]
 		assert(branchQuery.tags.split(',').sort().join() === 'fn,fte' && branchQuery.writeTags === 'fn',
 			'reads carry every tag, and the tags cached for Slack actions are the write tags')
+
+		// The caller each message carries to the bot process (see common/caller.ts)
+		const callers: {msg: string, caller: any}[] = []
+		const callerStub = (msg: string, args?: any[], caller?: any) => {
+			callers.push({ msg, caller })
+			return stub(msg, args)
+		}
+		const agentHeaders = {'user-agent': 'claude-code/2.1.0 (cli)'}
+		await __secureAppForTest(cookieFor(['GW']), callerStub, undefined, '', agentHeaders).getBranches()
+		assert(JSON.stringify(callers.find(c => c.msg === 'getBranches')!.caller) === '{"channel":"web","user":"ann"}',
+			`a cookie request is web, with no agent even when its User-Agent names one: ${JSON.stringify(callers)}`)
+		callers.length = 0
+		await __secureAppForTest(cookieFor(['GW']), callerStub).nodeOp()
+		assert(JSON.stringify(callers.find(c => c.msg === 'doNodeOp')!.caller) === '{"channel":"web","user":"ann","write":true}',
+			`a node op route is marked as a write, so its request is the user's own: ${JSON.stringify(callers)}`)
+		callers.length = 0
+		await __secureAppForTest(cookieFor(['GW']), callerStub, undefined,
+			JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'get_branches', arguments: {}}}), agentHeaders).mcp()
+		assert(callers.length > 0 && callers.every(c => c.caller.channel === 'mcp' && c.caller.user === 'ann' && c.caller.agent === 'claude-code'),
+			`every message of an MCP call is mcp, with the agent from the User-Agent: ${JSON.stringify(callers)}`)
+		assert(JSON.stringify(callers.find(c => c.msg === 'getBranches')!.caller) === '{"channel":"mcp","user":"ann","agent":"claude-code","op":"get_branches"}',
+			`a tool's messages carry the tool as their op: ${JSON.stringify(callers)}`)
+		assert(callers.find(c => c.msg === 'getMcpMode')!.caller.op === undefined, 'the mode lookup before the tool runs names no tool')
+		callers.length = 0
+		await __secureAppForTest(cookieFor(['GW']), callerStub, undefined,
+			JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'get_branches', arguments: {}}}),
+			{...agentHeaders, 'x-robomerge-agent': 'nightly-triage'}).mcp()
+		assert(callers.length > 0 && callers.every(c => c.caller.agent === 'nightly-triage'), 'X-Robomerge-Agent wins over the User-Agent')
 
 		const mcpCall = async (cookie: string, method: string, params: any) => {
 			const body = JSON.stringify({jsonrpc: '2.0', id: 1, method, params})

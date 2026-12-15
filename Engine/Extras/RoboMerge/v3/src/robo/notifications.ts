@@ -2,17 +2,18 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 import { Badge } from '../common/badge';
+import { makeDashboardUrl } from '../common/dashboard-url';
 import { Random, setDefault } from '../common/helper';
 import { ContextualLogger, sanitizeError } from '../common/logger';
 import { ExclusiveFileDetails, PerforceContext } from '../common/perforce';
-import { Blockage, Branch, BranchArg, BranchGraphInterface, EditableBranch, ExclusiveLockInfo, ForcedCl, MergeAction, NagBlockageEvent, NodeOpUrlGenerator, PauseEvent, TemporaryGateEvent, resolveBranchArg, getDisplayNameFromBranchArg } from './branch-interfaces';
+import { Blockage, Branch, BranchArg, BranchGraphInterface, EditableBranch, ExclusiveLockInfo, Failure, ForcedCl, MergeAction, NagBlockageEvent, NodeOpUrlGenerator, PauseEvent, TemporaryGateEvent, resolveBranchArg, getDisplayNameFromBranchArg } from './branch-interfaces';
 import { PersistentConflict, Resolution } from './conflict-interfaces';
-import { BlockageStatusChangedEvent, BotEventHandler, BotEvents, UserNotificationEvent } from './events';
+import { BlockageStatusChangedEvent, BotEventHandler, BotEvents, BotEventTriggers, ShelfMoveOffer, UserNotificationEvent } from './events';
 import { NodeBot } from './nodebot';
 import { PersistedSlackMessage, PersistedSlackMessages } from './persistedmessages';
 import { RoboArgs } from './roboargs';
 import { BlockageNodeOpParams, BlockageNodeOpUrls } from './roboserver';
-import { Slack, SlackActionsBlock, SlackAttachment, SlackFile, SlackInteractiveButton, SlackLinkButtonsAttachment, SlackMessageField, SlackMessage, SlackMessageStyles } from './slack';
+import { MOVE_SHELF_ACTION_PREFIX, Slack, SlackActionsBlock, SlackAttachment, SlackFile, SlackInteractiveButton, SlackLinkButtonsAttachment, SlackMessageField, SlackMessage, SlackMessageStyles } from './slack';
 import { WebServer } from '../common/webserver'
 import { DummySlackApp } from '../common/dummyslackserver'
 
@@ -46,6 +47,12 @@ export function notificationsInit() {
 
 export function isUserAKnownBot(user: string) {
 	return KNOWN_BOT_NAMES.indexOf(user) !== -1 || KNOWN_BOT_EMAILS.indexOf(user) !== -1
+}
+
+// Error or command text for an alert: a p4 command's file list can run far past what a Slack message holds
+const ALERT_TEXT_MAX_CHARS = 3000
+export function capAlertText(text: string) {
+	return text.length <= ALERT_TEXT_MAX_CHARS ? text : `${text.slice(0, ALERT_TEXT_MAX_CHARS)}\n... (${text.length - ALERT_TEXT_MAX_CHARS} more characters)`
 }
 
 export async function postToRobomergeAlerts(message: string, replies?: (string|SlackFile|SlackMessage)[]) {
@@ -137,7 +144,17 @@ function formatResolution(info: PersistentConflict) {
 	// display info.resolvingAuthor where possible, because it has correct case
 	const resolver = info.resolvingAuthor && info.resolvingAuthor.toLowerCase()
 	const bits: string[] = []
-	if (resolver === info.author) {
+	// submit_shelf: the merge is submitted as the author, but whoever submitted the shelf resolved it
+	// (unless someone skipped the CL before the edge moved past it)
+	const shelf = info.shelfSubmit
+	if (shelf && shelf.state === 'submitted' && shelf.submittedCl === info.resolvingCl && info.resolution === Resolution.RESOLVED) {
+		bits.push(info.author + "'s", 'change was', info.resolution!, 'by', shelf.by)
+	}
+	// a change submitted outside RoboMerge that names its resolver (#ROBOMERGE-SUBMITTED-BY), credited the same way
+	else if (info.resolvedBy && info.resolvingCl && info.resolution === Resolution.RESOLVED) {
+		bits.push(info.author + "'s", 'change was', info.resolution!, 'by', info.resolvedBy)
+	}
+	else if (resolver === info.author) {
 		bits.push(info.resolvingAuthor!, info.resolution!, 'own change')
 		if (overriddenOwner) {
 			bits.push('on behalf of', slackMention(info.owner))
@@ -458,53 +475,86 @@ export class SlackMessages {
 		.catch(err => console.error('Error posting non-conflict to Slack! ' + err.toString()))
 	}
 
-	async addUserToChannel(emailAddress: string, channel: string, externalUser? :boolean)
+	/** Returns the alert to post if the invite failed. The caller posts it, so it can
+	 *  link the thread the user was being invited for once that exists. */
+	async addUserToChannel(emailAddress: string, channel: string, externalUser? :boolean): Promise<string | null>
 	{
-		if (!isUserAKnownBot(emailAddress)) {
-			const user = await this.getSlackUser(emailAddress)
-			if (user) {
-				const result = await this.slack.addUserToChannel(user, channel, externalUser)
-				if (!result.ok) {
-					if (result.error === "already_in_channel") { /* this is expected and fine */ }
-					else if (result.error === "failed_for_some_users") { 
-						if (result.failed_user_ids[user] === "unable_to_add_user_to_public_channel" ||
-						    result.failed_user_ids[user] === "already_in_channel") {
-							/* this is expected and fine */ 
-						}
-						else {
-							const errorMsg = `Error inviting ${emailAddress} (${user}) to channel <#${channel}>: ${result.error}\n${JSON.stringify(result.failed_user_ids)}`
-							this.smLogger.error(errorMsg)
-							postToRobomergeAlerts(errorMsg)
-						}
-					}
-					else if (result.error === "user_is_restricted") {
-						// This an external user so we need to use the admin invite and validate that the channel ends in -ext
-						const channelInfo = await this.slack.getChannelInfo(channel)
-						if (!channelInfo.channel) {
-							const errorMsg = `Failed to get name of channel ${channel} when inviting user ${emailAddress} (${user})`
-							this.smLogger.error(errorMsg)
-							postToRobomergeAlerts(errorMsg)
-						}
-						else if (channelInfo.channel.name.endsWith('-ext')) {
-							await this.addUserToChannel(emailAddress, channel, true)
-						}
-						else {
-							this.smLogger.error(`Cannot invite external user ${emailAddress} (${user}) to restricted channel ${channel}`)
-						}
-					}
-					else {
-						const errorMsg = `Error inviting ${emailAddress} (${user}) to channel <#${channel}>: ${result.error}`
-						this.smLogger.error(errorMsg)
-						postToRobomergeAlerts(errorMsg)
-					}
-				}
-			}
-			else {
-				const errorMsg = `Unable to add ${emailAddress} to channel <#${channel}>`
-				this.smLogger.error(errorMsg)
-				postToRobomergeAlerts(errorMsg)
-			}
+		if (isUserAKnownBot(emailAddress)) {
+			return null
 		}
+		const lookup = await this.slack.lookupUserByEmail(emailAddress.toLowerCase())
+		if (!('id' in lookup)) {
+			const errorMsg = `Unable to add ${emailAddress} to channel <#${channel}>: Slack user lookup failed: ${lookup.error}`
+			this.smLogger.error(errorMsg)
+			return errorMsg
+		}
+		const user = lookup.id
+		const result = await this.slack.addUserToChannel(user, channel, externalUser)
+		if (result.ok || result.error === "already_in_channel") {
+			return null
+		}
+		if (result.error === "failed_for_some_users") {
+			if (result.failed_user_ids[user] === "unable_to_add_user_to_public_channel" ||
+			    result.failed_user_ids[user] === "already_in_channel") {
+				return null
+			}
+			const errorMsg = `Error inviting ${emailAddress} (${user}) to channel <#${channel}>: ${result.error}\n${JSON.stringify(result.failed_user_ids)}`
+			this.smLogger.error(errorMsg)
+			return errorMsg
+		}
+		if (result.error === "user_is_restricted") {
+			// This an external user so we need to use the admin invite and validate that the channel ends in -ext
+			const channelInfo = await this.slack.getChannelInfo(channel)
+			if (!channelInfo.channel) {
+				const errorMsg = `Failed to get name of channel ${channel} when inviting user ${emailAddress} (${user})`
+				this.smLogger.error(errorMsg)
+				return errorMsg
+			}
+			if (channelInfo.channel.name.endsWith('-ext')) {
+				return this.addUserToChannel(emailAddress, channel, true)
+			}
+			this.smLogger.error(`Cannot invite external user ${emailAddress} (${user}) to restricted channel ${channel}`)
+			return null
+		}
+		const errorMsg = `Error inviting ${emailAddress} (${user}) to channel <#${channel}>: ${result.error}`
+		this.smLogger.error(errorMsg)
+		return errorMsg
+	}
+
+	/** Post an addUserToChannel failure, linking the thread the invite was for */
+	async postInviteAlert(errorMsg: string | null, threadLink?: string) {
+		if (errorMsg) {
+			await postToRobomergeAlerts(threadLink ? `${errorMsg}\nThread: ${threadLink}` : errorMsg)
+		}
+	}
+
+	/** 'Possibly @user (CL 123)' for the authors of these changes, adding them to the alert channel first so the
+	 *  ping lands. Empty when there are no changes. */
+	async describeLikelyAuthors(changes: {change: number, user: string}[], p4: PerforceContext) {
+		if (changes.length === 0) {
+			return ''
+		}
+		const byUser = new Map<string, {changes: number[], email: Promise<string | null>}>()
+		for (const change of changes) {
+			let user = byUser.get(change.user)
+			if (!user) {
+				user = {changes: [], email: p4.getEmail(change.user)}
+				byUser.set(change.user, user)
+			}
+			user.changes.push(change.change)
+		}
+
+		await Promise.all(Array.from(byUser.values()).map(user => user.email
+			.then(email => email ? this.addUserToChannel(email, RoboArgs.slackAlertChannel) : null)
+			.then(errorMsg => this.postInviteAlert(errorMsg))
+			.catch(err => this.smLogger.printException(err, 'Could not post invite alert'))))
+
+		const userMessages = await Promise.all(Array.from(byUser.entries()).map(async ([username, user]) => {
+			const pingTarget = await this.getPingTarget(user.email, username)
+			const changeList = user.changes.map(cl => p4.swarmURL ? `<${p4.swarmURL}/changes/${cl}|CL ${cl}>` : `CL ${cl}`).join(', ')
+			return `${pingTarget} (${changeList})`
+		}))
+		return '\nPossibly ' + userMessages.join(', ')
 	}
 
 	async getPingTarget(userEmailAddress: Promise<string|null>, owner: string) {
@@ -561,6 +611,22 @@ export function makeClLink(cl: number, swarmURL: string | undefined, alias?: str
 }
 export function swarmURLForBranch(branch?: Branch): string | undefined {
 	return PerforceContext.getServerConfig(branch?.config?.streamServer)?.swarmURL
+}
+
+// Slack limits: 25 elements in an actions block, 75 characters of button text
+const SLACK_MAX_BLOCK_ELEMENTS = 25
+const SLACK_MAX_BUTTON_TEXT = 75
+
+export function makeShelfMoveButtons(offer: ShelfMoveOffer, host: string): SlackActionsBlock {
+	return {
+		type: 'actions',
+		elements: offer.workspaces.slice(0, SLACK_MAX_BLOCK_ELEMENTS).map((workspace, index) => ({
+			type: 'button',
+			text: { type: 'plain_text', text: `Move to ${workspace}`.slice(0, SLACK_MAX_BUTTON_TEXT) },
+			action_id: MOVE_SHELF_ACTION_PREFIX + index,
+			value: JSON.stringify({ host, bot: offer.bot, branch: offer.node, edge: offer.edge, cl: offer.shelfCl, from: offer.from, workspace })
+		}))
+	}
 }
 
 export type BlockageEmailer = (blockage: Blockage) => Promise<void>
@@ -661,6 +727,7 @@ export class BotNotifications implements BotEventHandler {
 	/** Conflict */
 	// Channel post, then owner DM alongside thread details and buttons. For new blockages, email the
 	// owner if no new DM is confirmed within the timeout. Any failure before the DM falls back to email.
+	// Settles once the Slack posts are done; the email fallback carries on without holding the caller.
 	async onBlockage(blockage: Blockage, isNew: boolean) {
 		let resolveDm!: (dmDelivered: boolean) => void
 		const dmDelivered = new Promise<boolean>(resolve => resolveDm = resolve)
@@ -671,14 +738,18 @@ export class BotNotifications implements BotEventHandler {
 			.finally(() => resolveDm(false))
 
 		if (isNew && this.emailBlockageOwner) {
-			const timeout = new Promise<boolean>(resolve => setTimeout(resolve, DM_EMAIL_FALLBACK_SECONDS * 1000, false))
-			if (!await Promise.race([dmDelivered, timeout])) {
-				await this.emailBlockageOwner(blockage)
-					.catch(err => this.botNotificationsLogger.printException(err, `Error emailing owner of blockage for CL ${blockage.change.cl}`))
-			}
+			this.emailOwnerIfNoDm(blockage, this.emailBlockageOwner, dmDelivered)
 		}
 
 		await posting
+	}
+
+	private async emailOwnerIfNoDm(blockage: Blockage, emailBlockageOwner: BlockageEmailer, dmDelivered: Promise<boolean>) {
+		const timeout = new Promise<boolean>(resolve => setTimeout(resolve, DM_EMAIL_FALLBACK_SECONDS * 1000, false))
+		if (!await Promise.race([dmDelivered, timeout])) {
+			await emailBlockageOwner(blockage)
+				.catch(err => this.botNotificationsLogger.printException(err, `Error emailing owner of blockage for CL ${blockage.change.cl}`))
+		}
 	}
 
 	/** Tell one user something: Slack DM first, email to them if the DM is not confirmed. Never throws. */
@@ -723,6 +794,10 @@ export class BotNotifications implements BotEventHandler {
 
 		const post = async () => {
 			const dm: SlackMessage = { text: n.slackText, style: n.slackStyle, channel: '', mrkdwn: true }
+			// in an attachment: Slack draws top-level blocks above the DM's text
+			if (n.shelfMoves && RoboArgs.hasSocketMode) {
+				dm.attachments = [{ color: n.slackStyle || 'good', blocks: [makeShelfMoveButtons(n.shelfMoves, this.externalRobomergeUrl)] }]
+			}
 			const timestamp = await slackMessages.postDM(whoEmail, n.cl, n.sourceBranch, dm, false)
 			if (!timestamp) {
 				return 'the user was not found in Slack or the post failed'
@@ -825,16 +900,28 @@ export class BotNotifications implements BotEventHandler {
 
 		const branchArg = targetBranch ? targetBranch.name : blockage.failure.kind
 		for (const channel of channelsToPostTo) {
-			for (const user of usersToInvite) {
-				this.slackMessages.addUserToChannel(user, channel)
-					.catch(err => this.botNotificationsLogger.printException(err, `Error adding ${user} to channel ${channel}`))
-			}
-			for (const messageToPost of messagesToPost) {
-				if (messageToPost.reply) {
-					await this.slackMessages.postReply(changeInfo.cl, branchArg, { ...messageToPost.message, channel })
+			// Invite before posting so the mention pings them; report failures once the thread exists to link it
+			const invites = [...usersToInvite].map(user => this.slackMessages!.addUserToChannel(user, channel)
+				.catch(err => {
+					this.botNotificationsLogger.printException(err, `Error adding ${user} to channel ${channel}`)
+					return null
+				}))
+			let channelThreadLink: string | undefined
+			try {
+				for (const messageToPost of messagesToPost) {
+					if (messageToPost.reply) {
+						await this.slackMessages.postReply(changeInfo.cl, branchArg, { ...messageToPost.message, channel })
+					}
+					else {
+						channelThreadLink = (await this.slackMessages.postOrUpdate(changeInfo.cl, branchArg, { ...messageToPost.message, channel }))?.permalink
+						threadLinks.push(channelThreadLink)
+					}
 				}
-				else {
-					threadLinks.push((await this.slackMessages.postOrUpdate(changeInfo.cl, branchArg, { ...messageToPost.message, channel }))?.permalink)
+			}
+			finally {
+				for (const invite of invites) {
+					invite.then(errorMsg => this.slackMessages!.postInviteAlert(errorMsg, channelThreadLink))
+						.catch(err => this.botNotificationsLogger.printException(err, `Error posting invite alert for channel ${channel}`))
 				}
 			}
 		}
@@ -929,6 +1016,7 @@ export class BotNotifications implements BotEventHandler {
 				'*Please fix the syntax error and re-submit to unblock RoboMerge.*'
 			const dm: SlackMessage = {
 				title: `Syntax error in ${sourceBranch.displayName}`,
+				title_link: this.dashboardUrl(sourceBranch.name),
 				text: dmText,
 				channel: '',
 				mrkdwn: true
@@ -942,6 +1030,7 @@ export class BotNotifications implements BotEventHandler {
 		if (blockage.approval) {
 			return {
 				title: 'Approval needed to commit to ' + targetBranch.displayName,
+				title_link: this.dashboardUrl(sourceBranch.name, targetBranch.name),
 				text: `Your change has been shelved in ${makeClLink(blockage.approval.shelfCl, swarmURLForBranch(targetBranch))} and sent to <#${blockage.approval.settings.channelId}> for approval\n\n` +
 						blockage.approval.settings.description,
 				channel: "",
@@ -954,12 +1043,15 @@ export class BotNotifications implements BotEventHandler {
 			return null
 		}
 
+		const dashboardUrl = this.dashboardUrl(sourceBranch.name, targetBranch.name)
 		const dmText = `Your change (${makeClLink(changeInfo.source_cl, swarmURLForBranch(sourceBranch))}) ` +
 			`hit '${blockage.failure.kind.toLowerCase()}' while merging from *${sourceBranch.displayName}* to *${targetBranch.displayName}*.\n\n` +
 			'`' + changeInfo.description.substring(0, 80) + '`\n\n' +
+			`<${dashboardUrl}|See it on the RoboMerge dashboard>\n\n` +
 			"*_Resolving this blockage is time sensitive._*"
 
-		return this.makeSlackDirectMessage(dmText, changeInfo.cl, changeInfo.cl, targetBranch.displayName, blockageUrls, threadLinks, swarmURLForBranch(sourceBranch))
+		return this.makeSlackDirectMessage(dmText, changeInfo.cl, changeInfo.cl, targetBranch.displayName, blockageUrls,
+			dashboardUrl, threadLinks, swarmURLForBranch(sourceBranch))
 	}
 
 	private _makeActionsBlock(conflictUrls: BlockageNodeOpUrls, targetBranch: string): SlackActionsBlock {
@@ -1003,10 +1095,13 @@ export class BotNotifications implements BotEventHandler {
 	) {
 		if (!this.slackMessages) return
 
-		// Upload conflict details for merge conflicts
-		if (blockage.failure.details) {
+		// Upload conflict details for merge conflicts; an integration or transfer error has only its description
+		const kind = blockage.failure.kind
+		const details = blockage.failure.details ||
+			((kind === 'Integration error' || kind === 'Transfer error') && blockage.failure.description)
+		if (details) {
 			const file: SlackFile = {
-				content: blockage.failure.details,
+				content: details,
 				channels: '',
 				filename: 'conflictdetails.txt'
 			}
@@ -1037,7 +1132,9 @@ export class BotNotifications implements BotEventHandler {
 							exclusiveLockSlackUser = `<@${slackId}> `
 						}
 						for (const channel of channels) {
-							this.slackMessages.addUserToChannel(exclusiveLockUserEmail, channel)
+							const slackMessages = this.slackMessages
+							Promise.all([slackMessages.addUserToChannel(exclusiveLockUserEmail, channel), slackMessages.find(cl, branchArg, channel).catch(() => undefined)])
+								.then(([errorMsg, thread]) => slackMessages.postInviteAlert(errorMsg, thread?.permalink))
 								.catch(err => this.botNotificationsLogger.printException(err, `Error adding ${exclusiveLockUserEmail} to channel ${channel}`))
 						}
 					}
@@ -1122,7 +1219,7 @@ export class BotNotifications implements BotEventHandler {
 			if (info.acknowledger) {
 				// hard code to Epic (!) Standard/Daylight Time
 				const suffix = info.acknowledgedAt ? ' at ' + info.acknowledgedAt.toLocaleTimeString('en-US', EPIC_TIME_OPTIONS) : ''
-				this.tryAddFieldToChannelMessages(info.cl, targetKey, {title, value: info.acknowledger + suffix, short: true})
+				this.tryAddFieldToChannelMessages(info.cl, targetKey, {title, value: slackMention(info.acknowledger) + suffix, short: true})
 			}
 			else {
 				this.tryRemoveFieldFromChannelMessages(info.cl, targetKey, title)
@@ -1205,33 +1302,63 @@ export class BotNotifications implements BotEventHandler {
 	/** On change (case A above) - update message if we see that a conflict has been resolved */
 	onBranchUnblocked(info: PersistentConflict) {
 		if (this.slackMessages) {
-			let newClDesc: string | undefined, messageStyle: SlackMessageStyles
-			if (info.resolution === Resolution.RESOLVED) {
-				if (info.resolvingCl) {
-					newClDesc = `${makeSwarmLink(info.cl, this.swarmURLForBranchName(info.blockedBranchName))} -> ${makeClLink(info.resolvingCl, this.swarmURLForBranchName(info.targetBranchName))}`
-				}
-				messageStyle = SlackMessageStyles.GOOD
-			}
-			else {
-				messageStyle = SlackMessageStyles.WARNING
-			}
-
+			const messageStyle = info.resolution === Resolution.RESOLVED ? SlackMessageStyles.GOOD : SlackMessageStyles.WARNING
 			const messageText = formatResolution(info)
 			const targetKey = info.targetBranchName || info.kind
-			this.updateMessagesAfterUnblock(info.cl, targetKey, '', messageStyle, messageText, newClDesc, this.swarmURLForBranchName(info.blockedBranchName))
+			const editing = this.updateMessagesAfterUnblock(info.cl, targetKey, '', messageStyle, messageText, this.resolvedClDesc(info), this.swarmURLForBranchName(info.blockedBranchName))
 			.then(success => {
 				if (!success) {
 					this.botNotificationsLogger.error(`Conflict message not found to update (${info.blockedBranchName} -> ${targetKey} CL#${info.sourceCl})`)
 					const message = this.makeSlackChannelMessage('', messageText, messageStyle, makeClLink(info.cl, this.swarmURLForBranchName(info.blockedBranchName)), info.blockedBranchName, info.targetBranchName, info.author)
-					this.slackMessages!.postOrUpdate(info.cl, targetKey, message)
+					return this.slackMessages!.postOrUpdate(info.cl, targetKey, message)
 				}
+				return undefined
 			})
-			this.slackMessages.clearButtonReplies(info.cl, targetKey)
+			.catch(err => this.botNotificationsLogger.printException(err, `Updating the resolved message for CL ${info.cl} failed`))
+			// a later credit edit waits for both
+			this.trackUnblockEdit(`${info.cl}:${targetKey}`, Promise.all([editing, this.slackMessages.clearButtonReplies(info.cl, targetKey)
+				.catch(err => this.botNotificationsLogger.printException(err, `Clearing button replies for CL ${info.cl} failed`))]))
 		}
 	}
 
+	/** The change that resolved a blockage was found after its resolved post went out: edit the post to credit it */
+	onResolvingChangeFound(info: PersistentConflict) {
+		if (!this.slackMessages || info.resolution !== Resolution.RESOLVED || !info.resolvingCl) {
+			return
+		}
+		const targetKey = info.targetBranchName || info.kind
+		const key = `${info.cl}:${targetKey}`
+		// after the resolved edit, so it doesn't overwrite the credit
+		const editing = (this.unblockEdits.get(key) || Promise.resolve()).catch(() => {})
+		.then(() => this.updateMessagesAfterUnblock(info.cl, targetKey, '', SlackMessageStyles.GOOD, formatResolution(info),
+			this.resolvedClDesc(info), this.swarmURLForBranchName(info.blockedBranchName), SlackMessageStyles.GOOD))
+		.then(found => {
+			if (!found) {
+				this.botNotificationsLogger.warn(`Resolved message not found to credit CL ${info.resolvingCl} (${info.blockedBranchName} -> ${targetKey} CL#${info.sourceCl})`)
+			}
+		})
+		.catch(err => this.botNotificationsLogger.printException(err, `Crediting CL ${info.resolvingCl} in the resolved message for CL ${info.cl} failed`))
+		this.trackUnblockEdit(key, editing)
+	}
+
+	private resolvedClDesc(info: PersistentConflict) {
+		return info.resolution === Resolution.RESOLVED && info.resolvingCl
+			? `${makeSwarmLink(info.cl, this.swarmURLForBranchName(info.blockedBranchName))} -> ${makeClLink(info.resolvingCl, this.swarmURLForBranchName(info.targetBranchName))}`
+			: undefined
+	}
+
+	// the latest edit of each blockage's resolved message, by 'cl:target'
+	private trackUnblockEdit(key: string, editing: Promise<unknown>) {
+		this.unblockEdits.set(key, editing)
+		editing.catch(() => {}).then(() => {
+			if (this.unblockEdits.get(key) === editing) {
+				this.unblockEdits.delete(key)
+			}
+		})
+	}
+
 	onNonSkipLastClChange(details: ForcedCl) {
-		if (this.slackMessages) {
+		if (this.slackMessages && !details.silent) {
 			const channelsToPostTo = this.getChannelsToPostTo(details.sourceBranchUpperName, details.targetBranchUpperName)
 			for (let slackChannel of channelsToPostTo) {
 				this.slackMessages.postNonConflictMessage({
@@ -1243,7 +1370,7 @@ export class BotNotifications implements BotEventHandler {
 					}, {
 						title: 'Changelists', short: true, value: `${makeClLink(details.previousCl, this.swarmURLForBranchName(details.sourceBranchUpperName))} -> ${makeClLink(details.forcedCl, this.swarmURLForBranchName(details.sourceBranchUpperName))}`
 					}],
-					title_link: this.externalRobomergeUrl + '#' + this.botname,
+					title_link: this.dashboardUrl(details.sourceBranchUpperName, details.targetBranchUpperName),
 					mrkdwn: true,
 					channel: slackChannel // Default to the configured channel
 				}) 
@@ -1252,7 +1379,7 @@ export class BotNotifications implements BotEventHandler {
 	}
 
 	onPause(details: PauseEvent) {
-		if (this.slackMessages) {
+		if (this.slackMessages && !details.silent) {
 			const channelsToPostTo = this.getChannelsToPostTo(details.sourceBranchUpperName, details.targetBranchUpperName)
 			for (let slackChannel of channelsToPostTo) {
 				this.slackMessages.postNonConflictMessage({
@@ -1262,7 +1389,7 @@ export class BotNotifications implements BotEventHandler {
 					fields: [{
 						title: 'By', short: true, value: details.owner
 					}],
-					title_link: this.externalRobomergeUrl + '#' + this.botname,
+					title_link: this.dashboardUrl(details.sourceBranchUpperName, details.targetBranchUpperName),
 					mrkdwn: true,
 					channel: slackChannel // Default to the configured channel
 				}) 
@@ -1271,7 +1398,7 @@ export class BotNotifications implements BotEventHandler {
 	}
 
 	onUnpause(details: PauseEvent) {
-		if (this.slackMessages) {
+		if (this.slackMessages && !details.silent) {
 			const channelsToPostTo = this.getChannelsToPostTo(details.sourceBranchUpperName, details.targetBranchUpperName)
 			for (let slackChannel of channelsToPostTo) {
 				this.slackMessages.postNonConflictMessage({
@@ -1281,7 +1408,7 @@ export class BotNotifications implements BotEventHandler {
 					fields: [{
 						title: 'By', short: true, value: details.owner
 					}],
-					title_link: this.externalRobomergeUrl + '#' + this.botname,
+					title_link: this.dashboardUrl(details.sourceBranchUpperName, details.targetBranchUpperName),
 					mrkdwn: true,
 					channel: slackChannel // Default to the configured channel
 				}) 
@@ -1290,7 +1417,7 @@ export class BotNotifications implements BotEventHandler {
 	}
 
 	onTemporaryGate(details: TemporaryGateEvent) {
-		if (this.slackMessages) {
+		if (this.slackMessages && !details.silent) {
 			let title: string
 			switch (details.action) {
 				case 'created': title = `${details.nodeOrEdgeName} temporary gate added`; break
@@ -1315,7 +1442,7 @@ export class BotNotifications implements BotEventHandler {
 					text: details.reason,
 					style: SlackMessageStyles.WARNING,
 					fields,
-					title_link: this.externalRobomergeUrl + '#' + this.botname,
+					title_link: this.dashboardUrl(details.sourceBranchUpperName, details.targetBranchUpperName),
 					mrkdwn: true,
 					channel: slackChannel
 				})
@@ -1356,7 +1483,7 @@ export class BotNotifications implements BotEventHandler {
 			hasSocketMode
 		)
 
-		const messageOpts = this.makeSlackDirectMessage(text, 0, 1, "TARGETBRANCH", blockageUrls)
+		const messageOpts = this.makeSlackDirectMessage(text, 0, 1, "TARGETBRANCH", blockageUrls, this.dashboardUrl("SOURCE_BRANCH", "TARGET_BRANCH"))
 
 		// Persist the DM so postButtonReply can find it to thread off of.
 		await this.slackMessages.postDM(`${username}@companyname.com`, 0, "TARGETBRANCH", messageOpts, true)
@@ -1388,6 +1515,12 @@ export class BotNotifications implements BotEventHandler {
 		}
 	}
 
+	/** Dashboard link to the node's row, or its edge's row when the target is another branch */
+	private dashboardUrl(sourceBranch: string, targetBranch?: string) {
+		const edge = targetBranch && targetBranch.toUpperCase() !== sourceBranch.toUpperCase() ? targetBranch : undefined
+		return makeDashboardUrl(this.externalRobomergeUrl, this.botname, sourceBranch, edge)
+	}
+
 	private makeSlackChannelMessage(title: string, text: string, style: SlackMessageStyles, clDesc: string, sourceBranch: BranchArg,
 											targetBranch?: BranchArg, author?: string, buttons?: SlackLinkButtonsAttachment[]) {
 		const integrationText = [getDisplayNameFromBranchArg(sourceBranch)]
@@ -1404,7 +1537,7 @@ export class BotNotifications implements BotEventHandler {
 		}
 
 		const opts: SlackMessage = {title, text, style, fields,
-			title_link: this.externalRobomergeUrl + '#' + this.botname,
+			title_link: this.dashboardUrl(resolveBranchArg(sourceBranch), targetBranch && resolveBranchArg(targetBranch)),
 			mrkdwn: true,
 			channel: this.slackChannel // Default to the configured channel
 		}
@@ -1417,7 +1550,8 @@ export class BotNotifications implements BotEventHandler {
 	}
 
 	// This is an extremely opinionated function to send a stylized direct message to the end user.
-	private makeSlackDirectMessage(messageText: string, sourceCl: number, conflictCl: number, targetBranch: string, conflictUrls: BlockageNodeOpUrls, threadLinks?: string[], swarmURL?: string) : SlackMessage {
+	private makeSlackDirectMessage(messageText: string, sourceCl: number, conflictCl: number, targetBranch: string, conflictUrls: BlockageNodeOpUrls,
+			dashboardUrl: string, threadLinks?: string[], swarmURL?: string) : SlackMessage {
 		// Start collecting our attachments
 		let attachCollection : SlackAttachment[] = []
 		
@@ -1504,7 +1638,7 @@ export class BotNotifications implements BotEventHandler {
 			// Fallback: legacy link buttons (no params means no interactive support)
 			attachCollection.push(<SlackLinkButtonsAttachment>{
 				text: `"I will merge ${conflictClLink} to *${targetBranch}* myself."`,
-				fallback: `Please acknowledge blockages at ${this.externalRobomergeUrl}`,
+				fallback: `Please acknowledge blockages at ${dashboardUrl}`,
 				mrkdwn_in: ["text"],
 				actions: [{ type: "button", text: "Acknowledge Conflict", url: conflictUrls.acknowledgeUrl, style: "primary" }]
 			})
@@ -1512,7 +1646,7 @@ export class BotNotifications implements BotEventHandler {
 			if (conflictUrls.createShelfUrl) {
 				attachCollection.push(<SlackLinkButtonsAttachment>{
 					text: `"Please create a shelf with the conflicts encountered while merging ${makeClLink(sourceCl, swarmURL)} into *${targetBranch}*"`,
-					fallback: `You can create a shelf at ${this.externalRobomergeUrl}`,
+					fallback: `You can create a shelf at ${dashboardUrl}`,
 					mrkdwn_in: ["text"],
 					actions: [{ type: "button", text: `Create Shelf in ${targetBranch}`, url: conflictUrls.createShelfUrl, style: "primary" }]
 				})
@@ -1521,7 +1655,7 @@ export class BotNotifications implements BotEventHandler {
 			if (conflictUrls.skipUrl) {
 				attachCollection.push(<SlackLinkButtonsAttachment>{
 					text: `"${makeClLink(sourceCl, swarmURL)} should not be automatically merged to *${targetBranch}*."`,
-					fallback: `You can skip work at ${this.externalRobomergeUrl}`,
+					fallback: `You can skip work at ${dashboardUrl}`,
 					mrkdwn_in: ["text"],
 					actions: [{ type: "button", text: `Skip Merge to ${targetBranch}`, url: conflictUrls.skipUrl, style: "default" }]
 				})
@@ -1530,7 +1664,7 @@ export class BotNotifications implements BotEventHandler {
 			if (conflictUrls.stompUrl) {
 				attachCollection.push(<SlackLinkButtonsAttachment>{
 					text: `"The changes in ${makeClLink(sourceCl, swarmURL)} should stomp the work in *${targetBranch}*."`,
-					fallback: `You can stomp work at ${this.externalRobomergeUrl}`,
+					fallback: `You can stomp work at ${dashboardUrl}`,
 					mrkdwn_in: ["text"],
 					actions: [{ type: "button", text: `Stomp Changes in ${targetBranch}`, url: conflictUrls.stompUrl, style: "danger" }]
 				})
@@ -1562,7 +1696,7 @@ export class BotNotifications implements BotEventHandler {
 
 	/** Pre-condition: this.slackMessages must be valid */
 	private async updateMessagesAfterUnblock(cl: number, targetBranch: BranchArg, newTitle: string,
-										newStyle: SlackMessageStyles, newText: string, newClDesc?: string, swarmURL?: string) {
+										newStyle: SlackMessageStyles, newText: string, newClDesc?: string, swarmURL?: string, onlyStyle?: SlackMessageStyles) {
 		// Find all messages relating to CL and branch
 		const messages = await this.slackMessages!.findAll(cl, targetBranch)
 
@@ -1570,8 +1704,13 @@ export class BotNotifications implements BotEventHandler {
 			return false
 		}
 
+		const updates: Promise<void>[] = []
 		for (const messageRecord of messages) {
 			const message = messageRecord.messageOpts
+			if (onlyStyle && message.style !== onlyStyle) {
+				// e.g. posted as blocked again since
+				continue
+			}
 			if (newTitle) {
 				message.title = newTitle
 			}
@@ -1603,13 +1742,18 @@ export class BotNotifications implements BotEventHandler {
 			}
 
 			// Delete button attachments and blocks sent via Robomerge Slack App
+			const linkedText = `change (${makeClLink(cl, swarmURL)})`
 			if (message.attachments) {
 				delete message.attachments
 				message.blocks = []
 
 				// Hacky: If we remove attachments, we'll no longer have a link to the CL in the message.
 				// UE-72320 - Add in a link to the original changelist
-				message.text = newText.replace('change', `change (${makeClLink(cl, swarmURL)})`)
+				message.text = newText.replace('change', linkedText)
+			}
+			else if (message.text && message.text.includes(linkedText)) {
+				// an earlier edit removed the attachments: keep the link it added
+				message.text = newText.replace('change', linkedText)
 			}
 			else {
 				message.text = newText
@@ -1622,9 +1766,11 @@ export class BotNotifications implements BotEventHandler {
 				delete message.footer
 			}
 
-			this.slackMessages!.update(messageRecord)
+			updates.push(this.slackMessages!.update(messageRecord))
 		}
-		
+
+		// settle once Slack has the edits, so a later edit lands after them
+		await Promise.all(updates)
 		return true
 	}
 
@@ -1673,6 +1819,7 @@ export class BotNotifications implements BotEventHandler {
 	}
 
 	private readonly slackMessages?: SlackMessages
+	private readonly unblockEdits = new Map<string, Promise<unknown>>()
 	private readonly additionalBlockChannelIds = new Map<string, [string, boolean]>()
 }
 
@@ -1738,6 +1885,211 @@ async function testUserNotificationRouting(unitTestLogger: ContextualLogger) {
 	return failed
 }
 
+// One button per workspace, within Slack's limits, each naming its shelf and workspace
+function testShelfMoveButtons(unitTestLogger: ContextualLogger) {
+	const longName = 'w'.repeat(100)
+	const workspaces = [longName, ...Array.from({length: 30}, (_, i) => `ws${i}`)]
+	const block = makeShelfMoveButtons({bot: 'B', node: 'Main', edge: 'Dev', shelfCl: 42, from: 'now', workspaces}, 'http://host')
+	const first = JSON.parse(block.elements[0].value)
+	const ids = new Set(block.elements.map(e => e.action_id))
+	const checks: [string, boolean][] = [
+		['at most 25 buttons', block.elements.length === 25],
+		['action_ids unique and prefixed', ids.size === 25 && [...ids].every(id => id.startsWith(MOVE_SHELF_ACTION_PREFIX))],
+		['button text cut to 75 characters', block.elements[0].text.text.length === 75],
+		['value has the full workspace name and the shelf', first.workspace === longName && first.cl === 42 && first.from === 'now'
+			&& first.bot === 'B' && first.branch === 'Main' && first.edge === 'Dev' && first.host === 'http://host'],
+	]
+	let failed = 0
+	for (const [name, ok] of checks) {
+		if (!ok) {
+			++failed
+			unitTestLogger.error(`Shelf move buttons: ${name}`)
+		}
+	}
+	unitTestLogger.info(`Shelf move buttons: ${checks.length - failed} out of ${checks.length} correct`)
+	return failed
+}
+
+// A silent pause, unpause, forced last CL or temporary gate change makes no Slack post; the same without silent does.
+function testSilentEvents(unitTestLogger: ContextualLogger) {
+	let posts = 0
+	const fakeSlack = { postNonConflictMessage: () => { ++posts } } as unknown as SlackMessages
+	const notifications = new BotNotifications('bot', 'chan', 'http://x', {} as any, unitTestLogger, fakeSlack)
+	const names = { nodeOrEdgeName: 'Main -> Dev', sourceBranchUpperName: 'MAIN', targetBranchUpperName: 'DEV' }
+	const events: [string, (silent: boolean) => void][] = [
+		['pause', silent => notifications.onPause({...names, owner: 'o', message: 'm', silent})],
+		['unpause', silent => notifications.onUnpause({...names, owner: 'o', silent})],
+		['forced last CL', silent => notifications.onNonSkipLastClChange({...names, forcedCl: 2, previousCl: 1, culprit: 'o', reason: 'r', silent})],
+		['temporary gate', silent => notifications.onTemporaryGate({...names, action: 'moved', cl: 2, previousCl: 1, owner: 'o', reason: 'r', silent})],
+	]
+	// the posts link their changelists, which needs the external URL
+	const savedArgs = RoboArgs.args
+	RoboArgs.Init({ vault: '/nonexistent-vault-for-tests', externalUrl: 'http://x' } as any)
+	let failed = 0
+	try {
+		for (const [name, report] of events) {
+			for (const silent of [false, true]) {
+				posts = 0
+				report(silent)
+				if (posts !== (silent ? 0 : 1)) {
+					++failed
+					unitTestLogger.error(`${name} (silent: ${silent}) made ${posts} Slack post(s)`)
+				}
+			}
+		}
+	}
+	finally {
+		if (savedArgs) {
+			RoboArgs.Init(savedArgs)
+		}
+	}
+	unitTestLogger.info(`Silent events: ${events.length * 2 - failed} out of ${events.length * 2} correct`)
+	return failed
+}
+
+// The thread gets the details, or the description of a kind that has no details
+async function testBlockageDetailsFile(unitTestLogger: ContextualLogger) {
+	const cases: [string, Failure, string | null][] = [
+		['merge conflict', { kind: 'Merge conflict', description: 'desc', details: 'files' }, 'files'],
+		['integration error', { kind: 'Integration error', description: 'p4 refused' }, 'p4 refused'],
+		['transfer error', { kind: 'Transfer error', description: 'transfer failed' }, 'transfer failed'],
+		['commit failure, no details', { kind: 'Commit failure', description: 'msg' }, null],
+		['approval', { kind: 'Approval required', description: 'needs approval' }, null],
+	]
+	let failed = 0
+	for (const [name, failure, expected] of cases) {
+		const posted: string[] = []
+		const fakeSlack = { postFile: async (_cl: number, _b: BranchArg, file: SlackFile) => { posted.push(file.content) } } as unknown as SlackMessages
+		const notifications = new BotNotifications('bot', 'chan', 'http://x', {} as any, unitTestLogger, fakeSlack)
+		await (notifications as any)._postBlockageDetails({ failure } as Blockage, 1, 'to', ['chan'])
+		const want = expected === null ? [] : [expected]
+		if (posted.length !== want.length || posted[0] !== want[0]) {
+			++failed
+			unitTestLogger.error(`Blockage details '${name}': posted [${posted.join(', ')}]`)
+		}
+	}
+	unitTestLogger.info(`Blockage details file: ${cases.length - failed} out of ${cases.length} correct`)
+	return failed
+}
+
+// A resolving change found after the resolved post went out edits every message for the blockage again
+async function testResolvingChangeEdit(unitTestLogger: ContextualLogger) {
+	let checks = 0
+	let failed = 0
+	const check = (cond: boolean, msg: string) => {
+		++checks
+		if (!cond) {
+			++failed
+			unitTestLogger.error(`Resolving change edit: FAILED: ${msg}`)
+		}
+	}
+	const savedArgs = RoboArgs.args
+	RoboArgs.Init({ vault: '/nonexistent-vault-for-tests', externalUrl: 'http://x' } as any)
+	try {
+		const record = (channel: string, buttons: boolean, blocks?: boolean) => ({ timestamp: channel, messageOpts: { channel, text: 'blocked',
+			style: SlackMessageStyles.DANGER, fields: [{title: 'Change', short: true, value: 'cl'}, {title: 'Author', short: true, value: 'x'}],
+			...(buttons ? { attachments: [{ text: 'buttons' }] } : {}), ...(blocks ? { blocks: [{ type: 'actions', elements: [] }] } : {}) } as SlackMessage,
+			update: () => {} })
+		// channel message with buttons, additional channel message, DM with interactive buttons
+		let records = [record('main', true), record('extra', false), record('dm', true, true)]
+		const edits: [string, SlackMessage][] = []
+		let posts = 0
+		let finds = 0
+		let finding: Promise<void> = Promise.resolve()
+		let updating: Promise<void> = Promise.resolve()
+		let clearing: Promise<void> = Promise.resolve()
+		const fakeSlack = {
+			// the first look-up is slow, so an edit that didn't wait for it would land first
+			findAll: async () => { if (finds++ === 0) { await finding } return records },
+			update: async (r: any) => { edits.push([r.timestamp, JSON.parse(JSON.stringify(r.messageOpts))]); await updating },
+			clearButtonReplies: async () => { await clearing },
+			postOrUpdate: async () => { ++posts }
+		} as unknown as SlackMessages
+		const notifications = new BotNotifications('bot', 'chan', 'http://x', {} as any, unitTestLogger, fakeSlack)
+		const triggers = new BotEventTriggers('TEST', {} as any)
+		triggers.registerHandler(notifications)
+		const settle = () => new Promise(done => setTimeout(done, 0))
+
+		const info: PersistentConflict = { blockedBranchName: 'FROM', targetBranchName: 'TO', cl: 300, sourceCl: 300, author: 'x', owner: 'x',
+			kind: 'Merge conflict', time: new Date, nagCount: 0, ugsIssue: -1, resolution: Resolution.RESOLVED }
+		let release: () => void = () => {}
+		let releaseUpdates: () => void = () => {}
+		let releaseClearing: () => void = () => {}
+		finding = new Promise(done => release = done)
+		updating = new Promise(done => releaseUpdates = done)
+		clearing = new Promise(done => releaseClearing = done)
+		triggers.reportBranchUnblocked(info)
+		triggers.reportResolvingChangeFound({ ...info, resolvingCl: 900, resolvingAuthor: 'jane.doe' })
+		await settle()
+		check(edits.length === 0, 'the credit waits for the resolved edit')
+		release()
+		await settle()
+		check(edits.length === 3, `the resolved post edits every message first (${edits.length} edits)`)
+		releaseUpdates()
+		await settle()
+		check(edits.length === 3, `the credit waits until the buttons are cleared (${edits.length} edits)`)
+		releaseClearing()
+		await settle()
+		await settle()
+		check(edits.length === 6, `the resolved post and then the credit edit each message (${edits.length} edits)`)
+		const [first, credit] = [edits.slice(0, 3), edits.slice(3)]
+		check(first.every(([, m]) => !/jane\.doe/.test(m.text!)), 'the resolved post goes out first, without the credit')
+		check(edits.filter(([ts]) => ts === 'dm').every(([, m]) => !m.blocks || m.blocks.length === 0), 'the DM loses its buttons in both edits')
+		check(credit.length === 3 && credit.every(([, m]) => /resolved by jane\.doe/.test(m.text!)
+			&& m.fields!.some(f => f.title === 'Change' && String(f.value).includes('900'))),
+			'then each message credits the change, in its text and Change field')
+		for (const ts of ['main', 'dm']) {
+			const edited = credit.find(([t]) => t === ts)
+			check(!!edited && edited[1].text!.includes('change (') && !edited[1].attachments, `the ${ts} message that lost its buttons keeps its link to the change`)
+		}
+		const extra = credit.find(([ts]) => ts === 'extra')
+		check(!!extra && !extra[1].text!.includes('change ('), 'the additional channel message is edited the same way')
+		check(posts === 0, 'nothing new is posted')
+
+		edits.length = 0
+		triggers.reportResolvingChangeFound({ ...info, resolution: Resolution.SKIPPED, resolvingCl: 902 })
+		await settle()
+		check(edits.length === 0 && posts === 0, 'a skipped blockage is not credited')
+
+		// posted as blocked again since the resolved edit
+		records[0].messageOpts.style = SlackMessageStyles.DANGER
+		triggers.reportResolvingChangeFound({ ...info, resolvingCl: 903, resolvingAuthor: 'jane.doe' })
+		await settle()
+		await settle()
+		check(edits.length === 2 && !edits.some(([ts]) => ts === 'main'), 'a message showing a blockage again is not credited')
+
+		edits.length = 0
+		records = []
+		triggers.reportResolvingChangeFound({ ...info, resolvingCl: 901, resolvingAuthor: 'jane.doe' })
+		await settle()
+		check(edits.length === 0 && posts === 0, 'no message to edit: nothing is posted')
+
+		// buttons cleared at once, Slack slow to take the resolved edits
+		records = [record('main', true), record('extra', false), record('dm', true, true)]
+		finds = 0
+		finding = new Promise(done => release = done)
+		updating = new Promise(done => releaseUpdates = done)
+		clearing = Promise.resolve()
+		const next = { ...info, cl: 301, sourceCl: 301 }
+		triggers.reportBranchUnblocked(next)
+		triggers.reportResolvingChangeFound({ ...next, resolvingCl: 904, resolvingAuthor: 'jane.doe' })
+		release()
+		await settle()
+		check(edits.length === 3, `the credit waits until Slack has the resolved edits (${edits.length} edits)`)
+		releaseUpdates()
+		await settle()
+		await settle()
+		check(edits.length === 6 && edits.slice(3).every(([, m]) => /resolved by jane\.doe/.test(m.text!)), `then it edits every message (${edits.length} edits)`)
+	}
+	finally {
+		if (savedArgs) {
+			RoboArgs.Init(savedArgs)
+		}
+	}
+	unitTestLogger.info(`Resolving change edit: ${checks - failed} out of ${checks} correct`)
+	return failed
+}
+
 export async function runTests(parentLogger: ContextualLogger) {
 	const unitTestLogger = parentLogger.createChild('Notifications')
 	const conf: PersistentConflict = {
@@ -1788,6 +2140,101 @@ export async function runTests(parentLogger: ContextualLogger) {
 		}
 	}
 
-	unitTestLogger.info(`Resolution format: ${passed} out of ${tests.length} correct`)
-	return tests.length - passed + await testUserNotificationRouting(unitTestLogger)
+	// submit_shelf: [expected, owner, resolvingAuthor, shelf state, submitted cl, resolution]
+	const shelfTests: [string, string, string, 'queued' | 'submitted' | 'refused', number | undefined, Resolution][] = [
+		["x's change was resolved by ART.",					'<@U1|Some Bot>', 'x', 'submitted', 500, Resolution.RESOLVED],
+		["x's change was resolved by ART.",					'x', 'x', 'submitted', 500, Resolution.RESOLVED],
+		["x resolved own change on behalf of <@U1>.",		'<@U1|Some Bot>', 'x', 'submitted', 501, Resolution.RESOLVED],
+		["x resolved own change on behalf of <@U1>.",		'<@U1|Some Bot>', 'x', 'refused', undefined, Resolution.RESOLVED],
+		["x's change was skipped by y on behalf of <@U1>.",	'<@U1|Some Bot>', 'y', 'submitted', 500, Resolution.SKIPPED],
+	]
+	for (const [expected, owner, resolvingAuthor, state, submittedCl, resolution] of shelfTests) {
+		const formatted = formatResolution({ ...conf, owner, resolvingAuthor, resolvingCl: 500, resolution,
+			shelfSubmit: { shelfCl: 9, by: 'ART', state, ...(submittedCl ? { submittedCl } : {}) } })
+		if (expected === formatted) {
+			++passed
+		}
+		else {
+			unitTestLogger.error('Mismatch!\n' +
+				`\tExpected:   ${expected}\n` +
+				`\tResult:     ${formatted}\n\n`)
+		}
+	}
+
+	// resolved outside RoboMerge: [expected, owner, resolvingAuthor, resolvedBy, resolution]
+	const outsideTests: [string, string, string, string | undefined, Resolution][] = [
+		["x's change was resolved by ART.",					'robomergeart', 'ART', 'ART', Resolution.RESOLVED],
+		["x's change was resolved by <@U1|Some Bot>.",		'x', 'Some Bot', '<@U1|Some Bot>', Resolution.RESOLVED],
+		["@x's change was resolved by jane.doe.",			'x', 'jane.doe', undefined, Resolution.RESOLVED],
+		["x's change was resolved by jane.doe on behalf of @y.",	'y', 'jane.doe', undefined, Resolution.RESOLVED],
+		["x's change was skipped by y on behalf of @z.",	'z', 'y', 'ART', Resolution.SKIPPED],
+		// the resolving change could not be described: no one is named
+		["x's change was resolved.",						'x', '', undefined, Resolution.RESOLVED],
+	]
+	for (const [expected, owner, resolvingAuthor, resolvedBy, resolution] of outsideTests) {
+		const formatted = formatResolution({ ...conf, owner, resolvingAuthor, resolvingCl: 500, resolution, ...(resolvedBy ? { resolvedBy } : {}) })
+		if (expected === formatted) {
+			++passed
+		}
+		else {
+			unitTestLogger.error('Mismatch!\n' +
+				`\tExpected:   ${expected}\n` +
+				`\tResult:     ${formatted}\n\n`)
+		}
+	}
+
+	const total = tests.length + shelfTests.length + outsideTests.length
+	unitTestLogger.info(`Resolution format: ${passed} out of ${total} correct`)
+	return total - passed + await testUserNotificationRouting(unitTestLogger) + testSilentEvents(unitTestLogger) + testShelfMoveButtons(unitTestLogger)
+		+ await testBlockageDetailsFile(unitTestLogger) + await testResolvingChangeEdit(unitTestLogger) + testDashboardUrls(unitTestLogger)
+}
+
+// Dashboard links name the bot, then the node and edge rows, each part escaped
+function testDashboardUrls(unitTestLogger: ContextualLogger) {
+	const notifications = new BotNotifications('BOT', 'chan', 'http://x', {} as any, unitTestLogger, undefined)
+	const pausePosts: SlackMessage[] = []
+	const fakeSlack = { postNonConflictMessage: (msg: SlackMessage) => { pausePosts.push(msg) } } as unknown as SlackMessages
+	const posting = new BotNotifications('BOT', 'chan', 'http://x', {} as any, unitTestLogger, fakeSlack)
+	const pauseLink = (source: string, target: string) => {
+		pausePosts.length = 0
+		posting.onPause({ nodeOrEdgeName: 'n', sourceBranchUpperName: source, targetBranchUpperName: target, owner: 'o' })
+		return pausePosts[0]?.title_link
+	}
+	const channelLink = (source: BranchArg, target?: BranchArg) =>
+		(notifications as any).makeSlackChannelMessage('t', 'x', SlackMessageStyles.DANGER, 'cl', source, target).title_link
+	const branch = (name: string) => ({name, displayName: name}) as Branch
+	const blockageDM = (fields: any) => (notifications as any).makeBlockageDM({change: {cl: 1, source_cl: 1, description: 'd', branch: branch('Main')},
+		failure: {kind: 'Merge conflict', description: 'x'}, ...fields}, {acknowledgeUrl: 'a'}, []) as SlackMessage
+	const mergeDM = blockageDM({action: {branch: branch('Dev')}})
+	const linkInDM = mergeDM.text.includes('<http://x#BOT/Main/Dev|') ? 'linked' : mergeDM.text
+	// a DM's link buttons, with no interactive params, fall back to text naming the edge's row
+	const dmFallbacks = ((notifications as any).makeSlackDirectMessage('t', 1, 2, 'Dev', {acknowledgeUrl: 'a', skipUrl: 's'},
+		'http://x#BOT/Main/Dev') as SlackMessage).attachments!.map(attachment => (attachment as any).fallback).filter(Boolean)
+
+	const cases: [string, string | undefined, string][] = [
+		['bot only', makeDashboardUrl('http://x', 'BOT'), 'http://x#BOT'],
+		['node', makeDashboardUrl('http://x', 'BOT', 'Main'), 'http://x#BOT/Main'],
+		['edge', makeDashboardUrl('http://x', 'BOT', 'Main', 'Dev-Staging'), 'http://x#BOT/Main/Dev-Staging'],
+		['edge without node', makeDashboardUrl('http://x', 'BOT', undefined, 'Dev'), 'http://x#BOT'],
+		['escaping', makeDashboardUrl('http://x', 'BOT', 'Rel/5.0 #1', 'a|b>c&d%'), 'http://x#BOT/Rel%2F5.0%20%231/a%7Cb%3Ec%26d%25'],
+		['node pause', pauseLink('MAIN', 'MAIN'), 'http://x#BOT/MAIN'],
+		['edge pause', pauseLink('MAIN', 'DEV'), 'http://x#BOT/MAIN/DEV'],
+		['blockage on edge', channelLink('Main', 'Dev'), 'http://x#BOT/Main/Dev'],
+		['syntax error on node', channelLink('Main'), 'http://x#BOT/Main'],
+		['merge DM links the edge', linkInDM, 'linked'],
+		['syntax error DM title', blockageDM({}).title_link, 'http://x#BOT/Main'],
+		['approval DM title', blockageDM({action: {branch: branch('Dev')}, approval: {shelfCl: 2, settings: {channelId: 'C', description: ''}}}).title_link,
+			'http://x#BOT/Main/Dev'],
+		['DM fallbacks', dmFallbacks.join(' | '),
+			'Please acknowledge blockages at http://x#BOT/Main/Dev | You can skip work at http://x#BOT/Main/Dev'],
+	]
+	let failed = 0
+	for (const [name, got, want] of cases) {
+		if (got !== want) {
+			++failed
+			unitTestLogger.error(`Dashboard URL '${name}': got ${got}, expected ${want}`)
+		}
+	}
+	unitTestLogger.info(`Dashboard URLs: ${cases.length - failed} out of ${cases.length} correct`)
+	return failed
 }

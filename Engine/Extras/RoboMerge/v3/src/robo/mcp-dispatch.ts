@@ -2,8 +2,9 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 import { ContextualLogger } from '../common/logger'
+import { actionForTool, notAllowedMessage } from './agent-allowlist'
 import { OperationReturnType } from './ipc'
-import { EDGE_OP_REQUIRES, findTool, MCPTool, NODE_OP_REQUIRES } from './mcp-tools'
+import { EDGE_OP_REQUIRES, findTool, MCPTool, NODE_OP_REQUIRES, SILENT_EDGE_OPS, SILENT_NODE_OPS } from './mcp-tools'
 import { Status } from './status'
 
 const dispatchLogger = new ContextualLogger('MCPDispatch')
@@ -18,9 +19,11 @@ export interface MCPContext {
 	readOnly?: boolean
 	// The tags write tools carry, when they differ from tags (see Session.writeTags).
 	writeTags?: Set<string>
+	// The write actions an independent agent is allowlisted for; undefined for everyone else
+	allowedActions?: Set<string>
 	p4Users?: string[]
 	knownKeys?: string[]
-	sendMessage: (msg: string, args?: any[]) => PromiseLike<OperationReturnType | null | undefined> | OperationReturnType | null | undefined
+	sendMessage: (msg: string, args?: any[], tool?: string) => PromiseLike<OperationReturnType | null | undefined> | OperationReturnType | null | undefined
 }
 
 type Args = {[key: string]: any}
@@ -82,6 +85,9 @@ function validateArgs(tool: MCPTool, args: Args): string | null {
 			}
 			if (prop.maxLength !== undefined && value.length > prop.maxLength) {
 				return `Argument "${name}" must be at most ${prop.maxLength} characters`
+			}
+			if (prop.minLength !== undefined && value.length < prop.minLength) {
+				return `Argument "${name}" must be at least ${prop.minLength} character${prop.minLength === 1 ? '' : 's'}`
 			}
 		}
 		if (prop.enum && !prop.enum.includes(value)) {
@@ -151,10 +157,17 @@ export async function dispatchTool(
 		return badRequest(argError)
 	}
 
+	if (!tool.annotations.readOnlyHint && ctx.allowedActions) {
+		const action = actionForTool(name, args.operation)
+		if (!ctx.allowedActions.has(action)) {
+			return {statusCode: 403, message: notAllowedMessage(ctx.user, action)}
+		}
+	}
+
 	switch (name) {
 		case 'get_branches': {
 			// The bot process caches the write tags for Slack actions, as for the web's getBranches.
-			const query = {...baseQuery(ctx), writeTags: [...(ctx.writeTags || ctx.tags)].join(','), readOnly: ctx.readOnly ? 'true' : ''}
+			const query = withArgs({...baseQuery(ctx), writeTags: [...(ctx.writeTags || ctx.tags)].join(','), readOnly: ctx.readOnly ? 'true' : ''}, args, ['view'])
 			const raw = await ctx.sendMessage('getBranches', [query])
 			const filtered = filterStatusForUser(raw, ctx)
 			if (!filtered) {
@@ -170,7 +183,7 @@ export async function dispatchTool(
 
 		case 'get_branch': {
 			// write tags for the caller's ops.submitShelf
-			const query = {...baseQuery(ctx), writeTags: [...(ctx.writeTags || ctx.tags)].join(','), readOnly: ctx.readOnly ? 'true' : ''}
+			const query = withArgs({...baseQuery(ctx), writeTags: [...(ctx.writeTags || ctx.tags)].join(','), readOnly: ctx.readOnly ? 'true' : ''}, args, ['view'])
 			const raw = await ctx.sendMessage('getBranch', [args.bot, args.branch, query])
 			if (raw && raw.statusCode !== 200) {
 				return raw
@@ -205,7 +218,7 @@ export async function dispatchTool(
 
 		case 'track_change':
 			return await ctx.sendMessage('trackChange',
-				[withArgs(baseQuery(ctx), args, ['cl']), tagsObject(ctx)])
+				[withArgs(baseQuery(ctx), args, ['cl', 'projection']), tagsObject(ctx)])
 
 		case 'preview':
 			return await ctx.sendMessage('preview', [String(args.cl), args.bot ?? ''])
@@ -222,6 +235,7 @@ export async function dispatchTool(
 					displayName: ctx.displayName,
 					tags: [...ctx.tags],
 					readOnly: ctx.readOnly === true,
+					...(ctx.allowedActions ? {allowedWriteActions: [...ctx.allowedActions]} : {}),
 					knownKeys: ctx.knownKeys
 				}
 			}
@@ -236,6 +250,9 @@ export async function dispatchTool(
 			}
 			return await ctx.sendMessage('getLogs', [query])
 		}
+
+		case 'get_p4_tasks':
+			return await ctx.sendMessage('getp4tasks', [baseQuery(ctx)])
 
 		case 'get_workspaces':
 			return await ctx.sendMessage('getWorkspaces', [ctx.user, args.serverId])
@@ -265,7 +282,7 @@ export async function dispatchTool(
 				['cl', 'target', 'workspace', 'skipAfterShelf'])
 
 		case 'submit_shelf': {
-			const query = withArgs(baseQuery(ctx), args, ['cl', 'shelfCl', 'resolvedBy'])
+			const query = withArgs(baseQuery(ctx), args, ['cl', 'shelfCl', 'resolvedBy', 'acceptPartial'])
 			query.target = args.edge
 			return await ctx.sendMessage('doNodeOp', [args.bot, args.node, 'submit_shelf', query])
 		}
@@ -273,12 +290,40 @@ export async function dispatchTool(
 		case 'submit_shelf_as':
 			return await ctx.sendMessage('submitShelfAs', [withArgs(baseQuery(ctx), args, ['shelfCl', 'user', 'serverId'])])
 
+		// IPC checks the entries and that the caller is privileged
+		case 'schedule_shelves': {
+			if (!Array.isArray(args.shelves)) {
+				return badRequest('shelves must be a list of {cl, shelfCl}')
+			}
+			const query = withArgs(baseQuery(ctx), args, ['resolvedBy'])
+			query.shelves = JSON.stringify(args.shelves)
+			return await ctx.sendMessage('doEdgeOp', [args.bot, args.node, args.edge, 'schedule_shelves', query])
+		}
+
+		case 'unschedule_shelves': {
+			if ((args.all === true) === Array.isArray(args.cls)) {
+				return badRequest('Pass either cls or all: true')
+			}
+			const query = baseQuery(ctx)
+			if (args.all === true) {
+				query.all = 'true'
+			}
+			else {
+				query.cls = args.cls.map((cl: unknown) => String(cl)).join(',')
+			}
+			return await ctx.sendMessage('doEdgeOp', [args.bot, args.node, args.edge, 'unschedule_shelves', query])
+		}
+
 		case 'node_op': {
 			const opError = checkOperationArgs(NODE_OP_REQUIRES, args.operation, args)
 			if (opError) {
 				return badRequest(opError)
 			}
-			const query = withArgs(baseQuery(ctx), args, ['cl', 'msg'])
+			// as for edge_op; IPC checks the caller is privileged
+			if (args.silent !== undefined && !SILENT_NODE_OPS.includes(args.operation)) {
+				return badRequest(`silent is only valid for ${SILENT_NODE_OPS.join(', ')}`)
+			}
+			const query = withArgs(baseQuery(ctx), args, ['cl', 'msg', 'silent'])
 			return await ctx.sendMessage('doNodeOp', [args.bot, args.node, args.operation, query])
 		}
 
@@ -291,7 +336,19 @@ export async function dispatchTool(
 			if (args.skipReasonCode !== undefined && args.operation !== 'skip') {
 				return badRequest('skipReasonCode is only valid for skip')
 			}
-			const query = withArgs(baseQuery(ctx), args, ['cl', 'msg', 'reason', 'skipReasonCode'])
+			// only a claim can be recorded under a Slack mention
+			if (args.acknowledgeAs !== undefined && args.operation !== 'acknowledge') {
+				return badRequest('acknowledgeAs is only valid for acknowledge')
+			}
+			// a silent op leaves out its Slack post; only the ops that post about themselves take it
+			if (args.silent !== undefined && !SILENT_EDGE_OPS.includes(args.operation)) {
+				return badRequest(`silent is only valid for ${SILENT_EDGE_OPS.join(', ')}`)
+			}
+			// only a reconsider can leave a conflict shelf
+			if (args.workspace !== undefined && args.operation !== 'reconsider') {
+				return badRequest('workspace is only valid for reconsider')
+			}
+			const query = withArgs(baseQuery(ctx), args, ['cl', 'msg', 'reason', 'skipReasonCode', 'acknowledgeAs', 'silent', 'workspace'])
 			return await ctx.sendMessage('doEdgeOp', [args.bot, args.node, args.edge, args.operation, query])
 		}
 

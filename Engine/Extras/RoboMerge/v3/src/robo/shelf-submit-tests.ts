@@ -5,10 +5,15 @@ import { ContextualLogger } from '../common/logger'
 import { DescribeResult } from '../common/perforce'
 import { ShelfSubmitResult } from './branch-interfaces'
 import { IPC } from './ipc'
-import { canSubmitShelfAs, checkShelfDescription, checkShelfOwnerName, checkShelfSubmitBlockage, checkUnshelvedShelf, perforceRefusal, refusedFiles, SHELF_SUBMIT_AS_TAG,
-	shelfAsMergeDescription, shelfAsUserDescription, shelfSubmitUnavailable } from './shelf-submit'
+import { isPrivileged, PRIVILEGED_TAG } from './session'
+import { checkShelfDescription, checkShelfOwnerName, checkShelfSubmitBlockage, checkUnshelvedShelf, perforceRefusal, refusedFiles,
+	shelfAsMergeDescription, shelfAsUserDescription, shelfSubmitUnavailable, checkResolvedBy, resolvedByName } from './shelf-submit'
 import { nodesHolding, nodesParsing } from './shelf-submit-as-user'
 import { parseDescription } from './targets'
+import { publicQueuedChange } from './status-types'
+import { parseClList, parseScheduledShelves, ScheduledShelves, scheduledShelfLines } from './scheduled-shelves'
+import { Context } from './settings'
+import { projectBranchStatus } from './status-views'
 
 const colors = require('colors')
 colors.enable()
@@ -56,6 +61,20 @@ export async function runTests(parentLogger: ContextualLogger) {
 		++assertions
 	}
 
+	testName = 'a queued submit_shelf in status'
+	const queuedRequest: any = { cl: 7, who: 'ai-robomerge-art-p', timestamp: 1, additionalFlags: ['submitshelf'], targetBranchName: 'Target',
+		shelfCl: 70, resolvedBy: 'ART', resolverDescription: 'Restricted project details', description: 'stomp text', commandOverride: '#robomerge x', workspace: 'someone_ws' }
+	const shown = publicQueuedChange(queuedRequest)
+	assert(JSON.stringify(shown) === JSON.stringify({ cl: 7, who: 'ai-robomerge-art-p', timestamp: 1, targetBranchName: 'Target', additionalFlags: ['submitshelf'], shelfCl: 70, resolvedBy: 'ART' }),
+		`only what identifies the request (got ${JSON.stringify(shown)})`)
+
+	testName = 'resolvedBy as a name or a Slack mention'
+	assert(checkResolvedBy('ART') === null, 'a plain name')
+	assert(checkResolvedBy('<@U0CCRP80DGR|Robomerge ART>') === null, 'a Slack user mention')
+	assert(checkResolvedBy('<!subteam^S1|group>') !== null && checkResolvedBy('ART <b>') !== null && checkResolvedBy('') !== null, 'anything else is refused')
+	assert(resolvedByName('<@U0CCRP80DGR|Robomerge ART>') === 'Robomerge ART', 'the description gets the mention\'s name')
+	assert(resolvedByName('<@U0CCRP80DGR>') === 'U0CCRP80DGR' && resolvedByName('ART') === 'ART', 'or its id, or the plain name as given')
+
 	// ---- R1: every edge takes a shelf unless it has disallowShelfSubmit ----
 	testName = 'which edges take a shelf'
 	const unavailable = (overrides: object) => shelfSubmitUnavailable({ target: 'Target', disallowed: false, approval: false, crossServer: false, ...overrides })
@@ -98,8 +117,8 @@ export async function runTests(parentLogger: ContextualLogger) {
 	assert(!!leftOut && /2 file\(s\) in shelf CL 200 could not be unshelved/.test(leftOut), `shelved files the workspace left out are refused: ${leftOut}`)
 	assert(check({}) === null, 'a whole shelf that integrates all of the CL is taken: whether it is current is Perforce\'s to say at submit')
 	const notIntegrated = check({ notIntegrated: ['//Test/Target/other.txt'] })
-	assert(!!notIntegrated && /does not integrate all of CL 100/.test(notIntegrated) && notIntegrated.includes('//Test/Target/other.txt'),
-		`a file the shelf did not integrate is named: ${notIntegrated}`)
+	assert(!!notIntegrated && /does not integrate all of CL 100/.test(notIntegrated) && notIntegrated.includes('//Test/Target/other.txt')
+		&& notIntegrated.includes('acceptPartial'), `a file the shelf did not integrate is named, and the opt-in with it: ${notIntegrated}`)
 	const both = check({ notIntegrated: ['x'], shelvedCount: 6 })
 	assert(!!both && both.split('\n').length === 2, 'every problem is reported')
 	const many = check({ notIntegrated: Array.from({ length: 25 }, (_, i) => `//Test/Target/f${i}.txt`) })
@@ -216,8 +235,8 @@ export async function runTests(parentLogger: ContextualLogger) {
 	assert(!!asUserLeftOut && /could not be unshelved/.test(asUserLeftOut), `a shelved file the workspace left out is still refused: ${asUserLeftOut}`)
 
 	testName = 'submit_shelf_as permission and user'
-	assert(canSubmitShelfAs(new Set(['fte', SHELF_SUBMIT_AS_TAG])) && canSubmitShelfAs(new Set(['admin'])), 'the shelfsubmit tag or admin may')
-	assert(!canSubmitShelfAs(new Set(['fte'])), 'branch access alone may not')
+	assert(isPrivileged(new Set(['fte', PRIVILEGED_TAG])) && isPrivileged(new Set(['admin'])), 'the privileged tag or admin may')
+	assert(!isPrivileged(new Set(['fte'])), 'branch access alone may not')
 	assert(checkShelfOwnerName('some.user') === null && checkShelfOwnerName('svc-build_1') === null, 'plain user names are accepted')
 	for (const bad of ['', 'two words', 'a...', 'a..b','a\n#ROBOMERGE-OWNER: x', '-flag', 'x'.repeat(65)]) {
 		assert(checkShelfOwnerName(bad) !== null, `"${bad}" is refused`)
@@ -245,10 +264,10 @@ export async function runTests(parentLogger: ContextualLogger) {
 	const asUserOp = (query: { [key: string]: string }) => ipc.handle({ name: 'submitShelfAs',
 		args: [{ who: 'art.agent', tags: 'fte', shelfCl: '200', user: 'some.user', ...query }] })
 	const notAllowed = await asUserOp({})
-	assert(notAllowed.statusCode === 403 && /not authorized/.test(notAllowed.message), `no shelfsubmit tag is a 403: ${notAllowed.statusCode}`)
-	assert((await asUserOp({ tags: `fte,${SHELF_SUBMIT_AS_TAG}`, shelfCl: '12 34' })).statusCode === 400, 'a malformed shelfCl is a 400')
-	assert((await asUserOp({ tags: `fte,${SHELF_SUBMIT_AS_TAG}`, user: '' })).statusCode === 400, 'a missing user is a 400')
-	assert((await asUserOp({ tags: `fte,${SHELF_SUBMIT_AS_TAG}`, serverId: 'nosuchserver' })).statusCode === 400, 'an unknown server is a 400')
+	assert(notAllowed.statusCode === 403 && /not authorized/.test(notAllowed.message), `no privileged tag is a 403: ${notAllowed.statusCode}`)
+	assert((await asUserOp({ tags: `fte,${PRIVILEGED_TAG}`, shelfCl: '12 34' })).statusCode === 400, 'a malformed shelfCl is a 400')
+	assert((await asUserOp({ tags: `fte,${PRIVILEGED_TAG}`, user: '' })).statusCode === 400, 'a missing user is a 400')
+	assert((await asUserOp({ tags: `fte,${PRIVILEGED_TAG}`, serverId: 'nosuchserver' })).statusCode === 400, 'an unknown server is a 400')
 	assert((await ipc.handle({ name: 'submitShelfAs', args: [{ who: 'art.agent', shelfCl: '200', user: 'some.user' }] })).statusCode === 400,
 		'a query without the caller\'s tags is refused')
 
@@ -272,6 +291,143 @@ export async function runTests(parentLogger: ContextualLogger) {
 	const parsing = (files: string[]) => nodesParsing(bots, undefined, files).map(branch => branch.name).join(',')
 	assert(parsing(['//Test/Main/a.txt', '//Test/Main/Engine/b.txt']) === 'Main,Sub', 'every node holding any file parses the description')
 	assert(parsing(['//Test/Hidden/a.txt', '//Test/Plain/b.txt']) === 'Hidden,NoStream', 'hidden and non-stream nodes parse it too')
+
+	// ---- schedule_shelves ----
+	testName = 'schedule_shelves entries'
+	const parsedShelves = parseScheduledShelves('[{"cl":10,"shelfCl":20,"conflict":true,"fixed":false},{"cl":11,"shelfCl":21,"acceptPartial":true}]')
+	assert(JSON.stringify(parsedShelves) === JSON.stringify([{ cl: 10, shelfCl: 20, conflict: true }, { cl: 11, shelfCl: 21, acceptPartial: true }]),
+		`entries keep only the flags that are set: ${JSON.stringify(parsedShelves)}`)
+	for (const [bad, why] of [['', 'not JSON'], ['{"cl":10,"shelfCl":20}', 'not a list'], ['[]', 'an empty list'],
+		['[{"cl":10}]', 'no shelfCl'], ['[{"cl":"10","shelfCl":20}]', 'a CL as a string'], ['[{"cl":0,"shelfCl":20}]', 'CL 0'],
+		['[{"cl":10.5,"shelfCl":20}]', 'a fractional CL'], ['[{"cl":10,"shelfCl":20,"conflict":"yes"}]', 'a flag that isn\'t a boolean'],
+		['[{"cl":10,"shelfCl":20,"owner":"x"}]', 'an unknown field'], ['[{"cl":10,"shelfCl":20},{"cl":10,"shelfCl":21}]', 'a CL twice'],
+		['[{"cl":10,"shelfCl":20},{"cl":11,"shelfCl":20}]', 'a shelf twice'], ['[7]', 'an entry that isn\'t an object'],
+		['[{"cl":10,"shelfCl":20,"descriptionLines":"#okforgithub sony"}]', 'lines that aren\'t a list'],
+		['[{"cl":10,"shelfCl":20,"descriptionLines":[3]}]', 'a line that isn\'t a string'],
+		['[{"cl":10,"shelfCl":20,"descriptionLines":[" "]}]', 'a blank line'],
+		['[{"cl":10,"shelfCl":20,"descriptionLines":["#okforgithub sony\\nmore"]}]', 'a line holding a newline'],
+		['[{"cl":10,"shelfCl":20,"descriptionLines":[" #robomerge[BOT] Main"]}]', 'a #ROBOMERGE line'],
+		['[{"cl":10,"shelfCl":20,"descriptionLines":["#ROBOMERGE-OWNER: someone"]}]', 'a #ROBOMERGE tag'],
+		['[{"cl":10,"shelfCl":20,"descriptionLines":["#ROBMERGE-NOTE x"]}]', 'a near miss of #ROBOMERGE'],
+		['[{"cl":10,"shelfCl":20,"descriptionLines":["#codereview someone"]}]', 'a review tag'],
+		['[{"cl":10,"shelfCl":20,"descriptionLines":["#fyi someone"]}]', 'another tag RoboMerge rewrites'],
+		['[{"cl":10,"shelfCl":20,"descriptionLines":["#rn"]}]', 'and another'],
+		['[{"cl":10,"shelfCl":20,"descriptionLines":["was a [NULL MERGE] once"]}]', 'a null merge marker'],
+		['[{"cl":10,"shelfCl":20,"descriptionLines":["[Backout] of CL 123456"]}]', 'a backout marker'],
+		['[{"cl":10,"shelfCl":20,"descriptionLines":["Merge-CL: 999999"]}]', 'another tool\'s source tag']]) {
+		assert(typeof parseScheduledShelves(bad) === 'string', `${why} is refused`)
+	}
+	const accepted = ['#okforgithub fortnite, ps4', '  #okforgithub sony', '#jira UE-123', '#rb someone', 'Approved by @someone in Slack']
+	const withLines = parseScheduledShelves(JSON.stringify([{ cl: 10, shelfCl: 20, descriptionLines: accepted }, { cl: 11, shelfCl: 21, descriptionLines: [] }]))
+	assert(JSON.stringify(withLines) === JSON.stringify([{ cl: 10, shelfCl: 20, descriptionLines: accepted }, { cl: 11, shelfCl: 21 }]),
+		`plain description lines are kept as given, and an empty list is dropped: ${JSON.stringify(withLines)}`)
+	assert(JSON.stringify(parseClList('10, 11')) === '[10,11]', 'cls is a comma-separated list')
+	for (const bad of ['', '10,', 'x', '10 11', '0']) {
+		assert(typeof parseClList(bad) === 'string', `cls "${bad}" is refused`)
+	}
+
+	testName = 'schedule_shelves description lines'
+	assert(scheduledShelfLines('ART', {}) === '#ROBOMERGE-CONFLICT scheduled by ART\n', 'a clean resolve says who scheduled it')
+	const cleanParsed = parseDescription(`Change text\n${scheduledShelfLines('ART', {})}`, {
+		isDefaultBot: true, graphBotName: 'BOT', cl: 303, aliasesUpper: [], macros: {}, logger })
+	assert(cleanParsed.errors.length === 0 && !cleanParsed.descFinal.some(line => /ROBOMERGE-CONFLICT/.test(line)),
+		'the scheduled-by line is no syntax error and isn\'t carried into further merges')
+	assert(scheduledShelfLines('ART', { conflict: true }) === '#ROBOMERGE-CONFLICT resolved by ART\n', 'a resolved conflict')
+	assert(scheduledShelfLines('ART', { fixed: true }) === '#ROBOMERGE-FIXED by ART\n', 'a fix')
+	assert(scheduledShelfLines('<@U0CCRP80DGR|Robomerge ART>', { conflict: true, fixed: true }) ===
+		'#ROBOMERGE-CONFLICT resolved by Robomerge ART\n#ROBOMERGE-FIXED by Robomerge ART\n', 'both, with a mention\'s name')
+	const fixedParsed = parseDescription(`Change text\n${scheduledShelfLines('ART', { conflict: true, fixed: true })}`, {
+		isDefaultBot: true, graphBotName: 'BOT', cl: 302, aliasesUpper: [], macros: {}, logger })
+	assert(fixedParsed.errors.length === 0, `the fixed tag must not be a syntax error: ${fixedParsed.errors.join('; ')}`)
+	assert(!fixedParsed.descFinal.some(line => /ROBOMERGE-(FIXED|CONFLICT)/.test(line)), 'and neither line is carried into further merges')
+
+	testName = 'an edge\'s scheduled shelves'
+	const store = new Map<string, any>()
+	const persistence = { get: (key: string) => store.get(key), set: (key: string, value: any) => { store.set(key, JSON.parse(JSON.stringify(value))) } } as any as Context
+	const entry = (cl: number, shelfCl: number, extra: object = {}) => ({ cl, shelfCl, resolvedBy: 'ART', requestedBy: 'art.agent', ...extra })
+	const scheduledShelves = new ScheduledShelves(persistence, 100, logger)
+	const outcomes = scheduledShelves.schedule([entry(100, 200), entry(101, 201, { conflict: true }), entry(102, 202)], 100)
+	assert(!outcomes[0].scheduled && /not ahead/.test(outcomes[0].message || ''), 'a change the edge has reached is refused')
+	assert(outcomes[1].scheduled && outcomes[2].scheduled && !outcomes[1].replaced, 'changes ahead of the edge are scheduled')
+	assert(scheduledShelves.schedule([entry(102, 212)], 100)[0].replaced === true && scheduledShelves.get(102)!.shelfCl === 212,
+		'scheduling a change again replaces its shelf')
+	scheduledShelves.schedule([entry(103, 203)], 100)
+	assert(scheduledShelves.size === 3, 'and scheduling more adds to the schedule')
+
+	scheduledShelves.refuse(101, 999, 'Another shelf')
+	assert(scheduledShelves.status()[0].state === 'scheduled', 'a refusal of a shelf since replaced leaves the new one alone')
+	scheduledShelves.refuse(101, 201, 'Still conflicts')
+	const refusedStatus = scheduledShelves.status()
+	assert(JSON.stringify(refusedStatus[0]) === JSON.stringify({ cl: 101, shelfCl: 201, resolvedBy: 'ART', requestedBy: 'art.agent', conflict: true,
+		state: 'refused', reason: 'Still conflicts' }), `a refused entry says why: ${JSON.stringify(refusedStatus[0])}`)
+	assert(refusedStatus.map(s => `${s.cl}:${s.state}`).join(',') === '101:refused,102:scheduled,103:scheduled', 'status is in CL order')
+	scheduledShelves.schedule([entry(101, 211, { descriptionLines: ['#okforgithub sony'] })], 100)
+	assert(scheduledShelves.status()[0].state === 'scheduled', 'a new shelf for a refused change is scheduled again')
+	assert(JSON.stringify(scheduledShelves.status()[0].descriptionLines) === '["#okforgithub sony"]', 'status shows the lines an entry adds')
+
+	const restarted = new ScheduledShelves(persistence, 101, logger)
+	assert(restarted.status().map(s => `${s.cl}:${s.shelfCl}`).join(',') === '102:212,103:203',
+		'after a restart the schedule is as saved, less changes the edge has reached')
+	assert(store.get('scheduledShelves').length === 2, 'and the dropped one is gone from the saved schedule')
+
+	restarted.consume(102, 202)
+	assert(restarted.get(102)!.shelfCl === 212, 'a shelf that landed after another replaced it leaves the new one scheduled')
+	restarted.consume(102, 212)
+	assert(!restarted.get(102) && store.get('scheduledShelves').length === 1, 'a shelf that landed is gone')
+	restarted.schedule([entry(104, 204), entry(105, 205)], 101)
+	restarted.dropThrough(104)
+	assert(restarted.status().map(s => s.cl).join(',') === '105', 'the edge\'s last CL passing a change drops its shelf')
+	restarted.schedule([entry(106, 206)], 104)
+	assert(restarted.unschedule([105, 999]).join(',') === '105', 'unschedule drops the CLs asked for that are scheduled')
+	assert(restarted.unschedule().join(',') === '106' && restarted.size === 0 && store.get('scheduledShelves').length === 0, 'or every one')
+
+	testName = 'scheduled shelves in status'
+	const edgeStatus: any = { def: {}, edges: { TARGET: { name: 'Source -> Target', scheduledShelves: [
+		{ cl: 101, shelfCl: 201, resolvedBy: 'ART', requestedBy: 'art.agent', state: 'refused', reason: 'Still conflicts: //Test/Target/secret.txt' }] } } }
+	const shownTo = async (who: string, isAdmin = false) => (await projectBranchStatus(edgeStatus, 'ux', { who, isAdmin }) as any).edges.TARGET.scheduledShelves[0]
+	assert((await shownTo('art.agent')).reason === edgeStatus.edges.TARGET.scheduledShelves[0].reason, 'who scheduled it sees why it was refused')
+	assert((await shownTo('admin.user', true)).reason !== undefined, 'so does an admin')
+	const toOthers = await shownTo('someone.else')
+	assert(toOthers.reason === undefined && toOthers.state === 'refused' && toOthers.shelfCl === 201, 'anyone else sees only that it was refused')
+
+	testName = 'schedule_shelves op'
+	const scheduleCalls: any[][] = []
+	const unscheduleCalls: any[][] = []
+	const scheduleRobo = fakeRobo(answer)
+	const scheduleBot = scheduleRobo.getBranchGraph('BOT').getBranch('Source').bot
+	scheduleBot.getImmediateEdge = (name: string) => name.toUpperCase() === 'TARGET' ? { getIPCControls: () => ({}) } : null
+	scheduleBot.scheduleShelves = async (...args: any[]) => {
+		scheduleCalls.push(args)
+		return { success: true, message: 'Scheduled 1 of 1', entries: [{ cl: 10, shelfCl: 20, scheduled: true }] }
+	}
+	scheduleBot.unscheduleShelves = (...args: any[]) => {
+		unscheduleCalls.push(args)
+		return { success: true, message: 'Dropped 1', cls: [10] }
+	}
+	const scheduleIpc = new IPC(scheduleRobo)
+	const privileged = `fte,${PRIVILEGED_TAG}`
+	const edgeOp = (operation: string, query: { [key: string]: string }, edgeName = 'Target') => scheduleIpc.handle({ name: 'doEdgeOp',
+		args: ['BOT', 'Source', edgeName, operation, { who: 'art.agent', tags: privileged, ...query }] })
+	const shelves = '[{"cl":10,"shelfCl":20,"fixed":true}]'
+
+	const notPrivileged = await edgeOp('schedule_shelves', { tags: 'fte', shelves })
+	assert(notPrivileged.statusCode === 403 && scheduleCalls.length === 0, `scheduling needs the privileged tag: ${notPrivileged.statusCode}`)
+	assert((await edgeOp('schedule_shelves', { shelves: '[{"cl":10}]' })).statusCode === 400 && scheduleCalls.length === 0, 'bad entries are a 400')
+	assert((await scheduleIpc.handle({ name: 'doNodeOp', args: ['BOT', 'Source', 'schedule_shelves', { who: 'art.agent', tags: privileged, shelves }] })).statusCode === 400,
+		'scheduling needs an edge')
+	const scheduledOp = await edgeOp('schedule_shelves', { shelves, resolvedBy: 'ART' })
+	assert(scheduledOp.statusCode === 200 && (scheduledOp.data as any).entries[0].scheduled === true, 'a scheduled request answers each entry\'s outcome')
+	assert(scheduleCalls[0][1] === 'Target' && JSON.stringify(scheduleCalls[0][2]) === '[{"cl":10,"shelfCl":20,"fixed":true}]' && scheduleCalls[0][4] === 'ART',
+		`the bot gets the edge, the entries and resolvedBy: ${JSON.stringify(scheduleCalls[0])}`)
+
+	assert((await edgeOp('unschedule_shelves', { tags: 'fte', all: 'true' })).statusCode === 403, 'unscheduling needs the privileged tag')
+	assert((await edgeOp('unschedule_shelves', {})).statusCode === 400, 'unscheduling needs cls or all')
+	assert((await edgeOp('unschedule_shelves', { cls: '10', all: 'true' })).statusCode === 400, 'but not both')
+	assert((await edgeOp('unschedule_shelves', { cls: '10,x' })).statusCode === 400 && unscheduleCalls.length === 0, 'bad cls are a 400')
+	await edgeOp('unschedule_shelves', { cls: '10, 11' })
+	await edgeOp('unschedule_shelves', { all: 'true' })
+	assert(JSON.stringify(unscheduleCalls[0].slice(1)) === '["Target",[10,11]]' && unscheduleCalls[1][2] === undefined,
+		`the bot gets the CLs, or none for all: ${JSON.stringify(unscheduleCalls)}`)
 
 	logger.info(`Ran ${assertions} shelf submit assertions, ${fails} failed`)
 	return fails

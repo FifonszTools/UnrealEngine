@@ -6,8 +6,10 @@ import * as path from 'path';
 import { _setTimeout } from '../common/helper';
 import { ContextualLogger, sanitizeError } from '../common/logger';
 import { Change, P4_FORCE, PerforceContext, Workspace } from '../common/perforce';
+import { SharedAnswer } from '../common/shared-answer';
 import { Bot } from './bot-interfaces';
 import { BranchDefs } from './branchdefs';
+import { BranchGraph } from './branchgraph';
 import { GraphBot } from './graphbot';
 import { postToRobomergeAlerts } from './notifications';
 import { RoboArgs } from './roboargs';
@@ -33,6 +35,19 @@ type MirrorPaths = {
 	mirrorFilepath: string
 }
 
+// The head change of every branchmap in rootPath, by lower-case file name: one fstat for all the bots
+export async function branchmapHeads(p4: PerforceContext, rootPath: string): Promise<Map<string, number>> {
+	const heads = new Map<string, number>()
+	for (const record of await p4.fstat(null, `${rootPath}/*.branchmap.json`, {quiet: true}) as any[]) {
+		const depotFile = String(record.depotFile || '')
+		const headChange = parseInt(String(record.headChange), 10)
+		if (depotFile && !isNaN(headChange) && !String(record.headAction || '').includes('delete')) {
+			heads.set(depotFile.substring(depotFile.lastIndexOf('/') + 1).toLowerCase(), headChange)
+		}
+	}
+	return heads
+}
+
 export class AutoBranchUpdater implements Bot {
 
 	private p4: PerforceContext
@@ -51,6 +66,8 @@ export class AutoBranchUpdater implements Bot {
 
 	static config: AutoBranchUpdaterConfig
 	static initialCl: number
+	// Every bot's branchmap is in the one directory, so one query tells every bot whether its own changed
+	static branchmapHeads: SharedAnswer<Map<string, number>> | null = null
 
 	tickCount = 0
 
@@ -93,6 +110,7 @@ export class AutoBranchUpdater implements Bot {
 			throw new Error(`Unable to query for most recent branch specs CL`)
 
 		this.initialCl = change.change
+		this.branchmapHeads = new SharedAnswer(() => branchmapHeads(p4, config.rootPath))
 
 		if (DISABLE) {
 			logger.warn('Auto branch update disabled!');
@@ -128,15 +146,18 @@ export class AutoBranchUpdater implements Bot {
 
 		let reloadBranchDefs = false;
 		try {
-			const change = await this.p4.latestChange(this.filePath);
-			if (change !== null && change.change > this.lastCl) {
-				await this.p4.sync(this.workspace, `${this.filePath}@${change.change}`);
-
-				// set this to be the last changelist regardless of success - if it failed due to a broken
-				// .json file, the file will have to be recommitted anyway
-				this.prevLastCl = this.lastCl;
-				this.lastCl = change.change;
-				reloadBranchDefs = true;
+			const heads = AutoBranchUpdater.branchmapHeads
+				&& await AutoBranchUpdater.branchmapHeads.get(this.graphBot.branchGraph.config.checkIntervalSecs * 1000)
+			const head = heads && heads.get(this.graphBot.filename.toLowerCase())
+			if (head && head > this.lastCl) {
+				const syncedCl = await this.syncToHead()
+				if (syncedCl > this.lastCl) {
+					// set this to be the last changelist regardless of success - if it failed due to a broken
+					// .json file, the file will have to be recommitted anyway
+					this.prevLastCl = this.lastCl;
+					this.lastCl = syncedCl;
+					reloadBranchDefs = true;
+				}
 			}
 		}
 		catch (err) {
@@ -162,6 +183,35 @@ export class AutoBranchUpdater implements Bot {
 		return true
 	}
 
+	// Syncs our branchmap to head, which a submit may have moved past the head the shared fstat saw, and
+	// returns the CL now synced
+	private async syncToHead(): Promise<number> {
+		let synced: any[] = []
+		try {
+			synced = await this.p4.sync(this.workspace, this.filePath) as any[]
+		}
+		catch (err) {
+			// we already had head, e.g. a reload being retried
+			if (!String(err).includes('up-to-date')) {
+				throw err
+			}
+		}
+		const change = synced.length > 0 ? parseInt(String(synced[0].change), 10) : NaN
+		return isNaN(change) ? (await this.p4.latestChange(`${this.filePath}#have`, this.workspace)).change : change
+	}
+
+	// Swarm for the server the branchmaps are on
+	get swarmURL() {
+		return this.p4.swarmURL
+	}
+
+	// A newer branchmap than the one loaded, as the shared heads last saw it: it loads at this bot's next tick
+	get pendingCl(): number | null {
+		const heads = AutoBranchUpdater.branchmapHeads && AutoBranchUpdater.branchmapHeads.latest
+		const head = heads && heads.get(this.graphBot.filename.toLowerCase())
+		return head && head > this.lastCl ? head : null
+	}
+
 	/** 'Possibly @user (CL 123)' for the authors of the branchmap changes since the last check,
 	 *  adding them to the alert channel first so the ping lands. Returns an empty string
 	 *  when Slack is unavailable or the authors cannot be worked out. */
@@ -183,36 +233,7 @@ export class AutoBranchUpdater implements Bot {
 		}
 
 		const changes: Change[] = await this.p4.changes(this.filePath, {since: sinceCl+1, until: this.lastCl})
-		if (changes.length === 0) {
-			return ''
-		}
-
-		const uniqueUsers = changes.reduce((map, change) => {
-			if (!map.has(change.user)) {
-				map.set(change.user, {
-					changes: [],
-					emailPromise: this.p4.getEmail(change.user)
-				})
-			}
-			map.get(change.user)!.changes.push(change)
-			return map
-		}, new Map<string, { changes: Change[], emailPromise: Promise<any> }>())
-
-		await Promise.all(
-			Array.from(uniqueUsers.values())
-				 .map(userInfo => userInfo.emailPromise
-				 .then(email => email ? slackMessages.addUserToChannel(email, RoboArgs.slackAlertChannel) : undefined)))
-
-		const userMessages = await Promise.all(
-			Array.from(uniqueUsers.entries()).map(async ([username, userInfo]) => {
-				const pingTarget = await slackMessages.getPingTarget(userInfo.emailPromise, username)
-				const changeList = userInfo.changes.map(change => this.p4.swarmURL
-					? `<${this.p4.swarmURL}/changes/${change.change}|CL ${change.change}>`
-					: `CL ${change.change}`).join(', ')
-				return `${pingTarget} (${changeList})`
-			})
-		)
-		return '\nPossibly ' + userMessages.join(', ')
+		return slackMessages.describeLikelyAuthors(changes, this.p4)
 	}
 
 	async _tryReloadBranchDefs() {
@@ -229,10 +250,23 @@ export class AutoBranchUpdater implements Bot {
 		const botname = this.graphBot.branchGraph.botname
 
 		const result = await BranchDefs.parseAndValidate(this.abuLogger, branchGraphText, false, botname)
-		if (!result.branchGraphDef) {
+		const validationErrors = result.validationErrors
+		if (result.branchGraphDef) {
+			// building runs checks validation doesn't (e.g. forced flow loops): try it before stopping the bot
+			const trialGraph = new BranchGraph(botname)
+			trialGraph.config = result.config
+			try {
+				// a copy: building changes the definition
+				trialGraph._initFromBranchDefInternal(JSON.parse(JSON.stringify(result.branchGraphDef)))
+			}
+			catch (err) {
+				validationErrors.push(String(err))
+			}
+		}
+		if (!result.branchGraphDef || validationErrors.length > 0) {
 			let errText = `Failed to parse/validate branch specs file for ${botname}`
 			errText += await this.describeLikelyAuthors()
-			const validationErrorText = result.validationErrors.join('\n')
+			const validationErrorText = validationErrors.join('\n')
 			const file: SlackFile = {
 				content: validationErrorText,
 				channels: RoboArgs.slackAlertChannel,
@@ -306,18 +340,35 @@ export class AutoBranchUpdater implements Bot {
 		// NOTE: not awaiting next tick. Waiters on this function carry on as soon as we return
 		// this doesn't wait until all the branch bots have stopped, but that's ok - we're creating a new set of branch bots
 		process.nextTick(async () => {
-			await this.p4.sync(this.workspace, this.filePath, {okToFail:AutoBranchUpdater.config.devMode})
-
-			this.abuLogger.info(`Branch spec change detected: reloading ${botname} from CL#${this.lastCl}`)
-
-			await this.graphBot.reinitFromBranchGraphsObject(result.config, result.branchGraphDef!)
-
-			const mirrorWorkspace = AutoBranchUpdater.getMirrorWorkspace(this.graphBot)
-			if (!mirrorWorkspace) {
+			try {
+				await this.p4.sync(this.workspace, this.filePath, {okToFail:AutoBranchUpdater.config.devMode})
+			}
+			catch (err) {
+				// nothing has changed yet: run the old bots again and pick the change up next tick
+				this.abuLogger.warn(sanitizeError(`Branchmap for ${botname} not reloaded yet, will retry: could not sync it: ${err}`))
+				this.lastCl = this.prevLastCl
+				this.lastModifiedTime = undefined
+				await this.graphBot.cancelReload()
 				return
 			}
 
-			await this.updateMirror(mirrorWorkspace)
+			this.abuLogger.info(`Branch spec change detected: reloading ${botname} from CL#${this.lastCl}`)
+
+			// not caught: a reload that fails part way leaves the bot half built, and a restart loads it cleanly
+			await this.graphBot.reinitFromBranchGraphsObject(result.config, result.branchGraphDef!)
+
+			try {
+				const mirrorWorkspace = AutoBranchUpdater.getMirrorWorkspace(this.graphBot)
+				if (mirrorWorkspace) {
+					await this.updateMirror(mirrorWorkspace)
+				}
+			}
+			catch (err) {
+				// the reload itself worked
+				this.abuLogger.printException(err, `Branchmap for ${botname} reloaded, but updating its mirror failed`)
+				postToRobomergeAlerts(`Branchmap for ${botname} reloaded, but updating its mirror failed: ${err}`)
+					.catch(alertErr => this.abuLogger.printException(alertErr, 'Could not post mirror failure'))
+			}
 		})
 	}
 

@@ -6,6 +6,7 @@ import { Branch } from './branch-interfaces';
 import { BranchStatus, GraphBotState, UserStatusData } from './status-types';
 import { OperationReturnType } from './ipc';
 import { AuthData } from './session';
+import { projectBranchStatus, StatusViewer } from './status-views';
 
 export class Status {
 	private readonly statusLogger: ContextualLogger
@@ -13,12 +14,12 @@ export class Status {
 		this.statusLogger = parentLogger.createChild('Status')
 	}
 
-	async addBranch(branch: Branch) {
+	async addBranch(branch: Branch, withSlackLinks = true) {
 		const status: BranchStatus = {def: Status.makeBranchDef(branch), bot: branch.parent.botname, branch_spec_cl: -1}
 		this.allBranches.push(status)
 
 		if (branch.bot) {
-			await branch.bot.applyStatus(status)
+			await branch.bot.applyStatus(status, withSlackLinks)
 		}
 		else {
 			// No running bot (e.g. preview) — set display_name from config or fall back to branch name
@@ -135,6 +136,11 @@ export class Status {
 		this.botStates = this.botStates.filter(([name]) => visibleBots.has(name))
 	}
 
+	/** Cuts every branch down to the ux or detail view for this viewer. */
+	async project(view: 'ux' | 'detail', viewer: StatusViewer) {
+		this.allBranches = await Promise.all(this.allBranches.map(branch => projectBranchStatus(branch, view, viewer)))
+	}
+
 	static makeBranchDef(branch: Branch) {
 		const def: any = {}
 		for (const key in branch) {
@@ -152,30 +158,4 @@ export class Status {
 	private botStates: [string, GraphBotState][] = []
 	private validationWarnings: string[] = []
 	private filteredToNothing: boolean = false
-}
-
-export function preprocess(data: UserStatusData) {
-
-	for (const node of data.branches) {
-		const conflicts = node.conflicts!
-		if (conflicts.length === 0) {
-			continue
-		}
-
-		const edges = node.edges!
-		for (const edgeName of Object.keys(edges)) {
-			const edge = edges[edgeName]
-			if (!edge.is_blocked && edge.lastBlockage) {
-				if (conflicts.find(c => c.cl === edge.lastBlockage && c.target === edge.target.toUpperCase())) {
-					edge.retry_cl = edge.lastBlockage
-				}
-			}
-		}
-
-		if (!node.is_blocked && node.lastBlockage) {
-			if (conflicts.find(c => c.cl === node.lastBlockage && !c.target)) {
-				node.retry_cl = node.lastBlockage
-			}
-		}
-	}
 }

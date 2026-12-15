@@ -1,4 +1,17 @@
 # Copyright Epic Games, Inc. All Rights Reserved.
+
+# The p4 connection pool's helper (src/common/p4-connection-helper.cc), built against the P4 C++ API on the same
+# base as the image, so it only needs libraries the image already has. Only the binary goes into the image.
+FROM helix-and-node AS p4-connection-helper
+ARG P4API_URL=https://cdist2.perforce.com/perforce/r25.1/bin.linux26x86_64/p4api-glibc2.12-openssl3.tgz
+RUN yum install -y gcc-c++ libstdc++-static openssl-devel tar gzip
+WORKDIR /build
+RUN curl -sSfL "$P4API_URL" | tar xz && mv p4api-* p4api
+COPY ./src/common/p4-connection-helper.cc ./
+RUN g++ -std=c++17 -O2 -Wall -s -I p4api/include/p4 p4-connection-helper.cc -o p4-connection-helper -L p4api/lib \
+	-Wl,--start-group -lclient -lrpc -lsupp -lp4script -lp4script_c -lp4script_curl -lp4script_sqlite -Wl,--end-group \
+	-lssl -lcrypto -lpthread -ldl -lrt -static-libstdc++ -static-libgcc
+
 FROM helix-and-node
 
 # configure for Epic's p4 server
@@ -39,6 +52,7 @@ RUN npm install
 COPY ./tsconfig.json ./
 COPY ./src ./src
 RUN tsc
+COPY --from=p4-connection-helper /build/p4-connection-helper ./bin/p4-connection-helper
 
 # copy configuration
 COPY ./version.json ./

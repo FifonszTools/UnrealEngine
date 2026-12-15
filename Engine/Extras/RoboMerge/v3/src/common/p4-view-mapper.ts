@@ -71,7 +71,7 @@ function parseViewLine(rawLine: string): { exclude: boolean, left: string, right
 // component (first segment after //) becomes a non-capturing [^/]* so it does
 // not shift the positional numbering of the real wildcards. '...' captures
 // across slashes, '*' captures within a path segment.
-function compileSource(path: string): { regex: RegExp, wildcardCount: number } {
+function compileSource(path: string, caseInsensitive: boolean): { regex: RegExp, wildcardCount: number } {
 	if (!path.startsWith('//')) {
 		throw new Error(`View path must start with //: ${path}`)
 	}
@@ -102,7 +102,7 @@ function compileSource(path: string): { regex: RegExp, wildcardCount: number } {
 		}
 	}
 	regex += '$'
-	return { regex: new RegExp(regex), wildcardCount }
+	return { regex: new RegExp(regex, caseInsensitive ? 'i' : ''), wildcardCount }
 }
 
 // Compile the target side into a renderer. A bare '...'/'*' consumes the next
@@ -188,10 +188,11 @@ export class P4ViewMapper {
 // Build a mapper from raw branch View lines (each "LEFT RIGHT"). Throws on
 // overlay/ditto markup or malformed mappings so callers can fail the transfer
 // with a clear message rather than guess.
-export function buildViewMapper(viewLines: string[]): P4ViewMapper {
+// caseInsensitive: match source paths as a case-insensitive server does
+export function buildViewMapper(viewLines: string[], opts?: { caseInsensitive?: boolean }): P4ViewMapper {
 	const rules: Rule[] = viewLines.map(line => {
 		const { exclude, left, right } = parseViewLine(line)
-		const { regex, wildcardCount } = compileSource(left)
+		const { regex, wildcardCount } = compileSource(left, !!opts?.caseInsensitive)
 		return {
 			exclude,
 			sourceRegex: regex,

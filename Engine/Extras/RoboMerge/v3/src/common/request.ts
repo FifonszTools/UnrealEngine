@@ -78,6 +78,10 @@ export function get(args: GetArgs) {
 	return req(args, 'GET')
 }
 
+export function getWithHeaders(args: GetArgs) {
+	return reqWithHeaders(args, 'GET')
+}
+
 export function post(args: PostArgs) {
 	return req(args, 'POST')
 }

@@ -14,6 +14,7 @@ import { BranchDefs } from './branchdefs'
 import { BranchGraph } from './branchgraph'
 import { IPC, OperationReturnType } from './ipc'
 import { EDGE_OP_REQUIRES, NODE_OP_REQUIRES } from './mcp-tools'
+import { makeShelfMoveButtons } from './notifications'
 import { RoboArgs } from './roboargs'
 import { Session } from './session'
 import { dispatchSlackInteractivePayload } from './slack-actions'
@@ -329,7 +330,8 @@ export async function runTests(parentLogger: ContextualLogger) {
 	// Writes are governed by the same rule. A caller who cannot see a branch must
 	// not be able to pause it, retry it, or force its last CL.
 	testName = 'node operations are refused on a branch the caller cannot see'
-	const opIpc = new IPC(fakeRoboForOps())
+	const opRobo = fakeRoboForOps()
+	const opIpc = new IPC(opRobo)
 	const pauseHidden = await opIpc.handle({name: 'doNodeOp',
 		args: ['HIDDEN', 'Main', 'pause', {...queryFor('fte'), msg: 'stop'}]})
 	assert(pauseHidden.statusCode === 404, `pausing a hidden bot returned ${pauseHidden.statusCode}`)
@@ -370,6 +372,53 @@ export async function runTests(parentLogger: ContextualLogger) {
 		args: ['RESTRICTED', 'Main', 'pause', {...queryFor('fte'), msg: 'stop'}]})
 	assert(pausePermitted.statusCode !== 404, `a permitted pause returned ${pausePermitted.statusCode}`)
 	assert(pausedNodes.includes('RESTRICTED:Main'), 'a permitted pause reaches the bot')
+
+	testName = 'silent reaches the bot, for privileged callers only'
+	{
+		// a node op goes to the bot, which holds its own copy of the controls; an edge op to the controls
+		const bot = opRobo.getBranchGraph('RESTRICTED').branches[0].bot
+		const controls = bot.getIPCControls()
+		const saved = {...controls}
+		const savedBotPause = bot.pause
+		const seen: string[] = []
+		try {
+			controls.pause = (_message: string, _owner: string, silent?: boolean) => { seen.push(`pause ${silent}`) }
+			controls.unpause = (_requester: string, silent?: boolean) => { seen.push(`unpause ${silent}`) }
+			controls.forceSetLastClWithContext = (_value: number, _culprit: string, _reason: string, _unblock?: boolean, _isSkip?: boolean,
+				_skipReasonCode?: string, silent?: boolean) => { seen.push(`set_last_cl ${silent}`); return 1 }
+			controls.setTemporaryGate = async (_value: number, _culprit: string, _reason: string, silent?: boolean) => { seen.push(`set_temp_gate ${silent}`); return 1 }
+			controls.clearTemporaryGate = (_culprit: string, _reason: string, silent?: boolean) => { seen.push(`remove_temp_gate ${silent}`) }
+			const ops: [string, {[key: string]: string}][] = [['pause', {msg: 'm'}], ['unpause', {}],
+				['set_last_cl', {cl: '5', reason: 'r'}], ['set_temp_gate', {cl: '5', reason: 'r'}], ['remove_temp_gate', {reason: 'r'}]]
+			const run = async (tags: string, extra: {[key: string]: string}) => {
+				seen.length = 0
+				const codes: number[] = []
+				for (const [op, args] of ops) {
+					codes.push((await opIpc.handle({name: 'doEdgeOp', args: ['RESTRICTED', 'Main', 'Dev', op, {...queryFor(tags), ...args, ...extra}]})).statusCode)
+				}
+				return codes
+			}
+			let codes = await run('fte,privileged', {silent: 'true'})
+			assert(codes.every(c => c === 200) && seen.join() === ops.map(([op]) => `${op} true`).join(),
+				`a privileged silent op passes silent to the edge: ${codes.join()} ${seen.join()}`)
+			codes = await run('fte,privileged', {})
+			assert(seen.join() === ops.map(([op]) => `${op} false`).join(), `without silent the edge is told false: ${seen.join()}`)
+			codes = await run('fte', {silent: 'true'})
+			assert(codes.every(c => c === 403) && seen.length === 0, `an unprivileged silent op is a 403 and reaches nothing: ${codes.join()} ${seen.join()}`)
+			codes = await run('fte', {silent: 'false'})
+			assert(codes.every(c => c === 200) && seen.join() === ops.map(([op]) => `${op} false`).join(), 'silent: false needs no privilege')
+			codes = await run('fte,admin', {silent: 'true'})
+			assert(codes.every(c => c === 200), 'admin may make silent ops')
+			bot.pause = controls.pause
+			seen.length = 0
+			await opIpc.handle({name: 'doNodeOp', args: ['RESTRICTED', 'Main', 'pause', {...queryFor('fte,privileged'), msg: 'm', silent: 'true'}]})
+			assert(seen.join() === 'pause true', `a silent node pause passes silent to the node: ${seen.join()}`)
+		}
+		finally {
+			bot.pause = savedBotPause
+			Object.assign(controls, saved)
+		}
+	}
 
 	testName = 'edge operations are refused on a branch the caller cannot see'
 	const edgeHidden = await opIpc.handle({name: 'doEdgeOp',
@@ -428,6 +477,22 @@ export async function runTests(parentLogger: ContextualLogger) {
 		`a Slack acknowledge must succeed, saw ${slackCalls.length && slackCalls[0].statusCode} ` +
 		`${slackCalls.length && slackCalls[0].message}`)
 	assert(acknowledgedNodes.includes('RESTRICTED:Main'), 'and the acknowledge reaches the bot')
+
+	testName = 'a Move to workspace button reaches move_shelf with what the button carries'
+	const moveCalls: {msg: string, args?: any[]}[] = []
+	const moveButton = makeShelfMoveButtons({bot: 'BOT', node: 'Main', edge: 'Dev', shelfCl: 77, from: 'ws-a', workspaces: ['ws-b']}, 'http://host').elements[0]
+	await dispatchSlackInteractivePayload({
+		type: 'block_actions',
+		user: {id: 'U123', name: 'slack.fte'},
+		actions: [{action_id: moveButton.action_id, value: moveButton.value}]
+	} as any, {...slackContext, sendMessage: async (msg: string, args?: any[]) => { moveCalls.push({msg, args}); return {statusCode: 200, message: 'ok'} }})
+	// stops at the IPC message: move_shelf's own checks are covered by the functional tests
+	const moveArgs = moveCalls.length === 1 ? moveCalls[0].args || [] : []
+	const moveQuery = moveArgs[4] || {}
+	assert(moveCalls.length === 1 && moveCalls[0].msg === 'doEdgeOp'
+		&& moveArgs[0] === 'BOT' && moveArgs[1] === 'Main' && moveArgs[2] === 'Dev' && moveArgs[3] === 'move_shelf'
+		&& moveQuery.who === 'slack.fte' && moveQuery.cl === '77' && moveQuery.from === 'ws-a' && moveQuery.workspace === 'ws-b',
+		`the button's shelf and workspaces reach move_shelf, saw ${JSON.stringify(moveCalls)}`)
 
 	// The persisted state is keyed by node, so it is filtered per node rather than
 	// refused wholesale: a caller may legitimately see some of a bot's nodes.
@@ -736,7 +801,38 @@ export async function runTests(parentLogger: ContextualLogger) {
 			{...queryFor('fte'), cl: '151', isSkip: 'true', reason: 'skip'}]})
 		assert(calls.join() === 'KEPTBOT:Main edge FOO,KEPTBOT:Main set_last_cl 151',
 			'a skip on an edge that exists stays there, even if another bot has a conflict at that cl')
+
+		testName = 'acknowledge acknowledgeAs records a Slack user mention as the acknowledger'
+		const keptMain = bots.get('KEPTBOT').branchGraph.branches[0]
+		const acknowledgers: string[] = []
+		keptMain.bot.getIPCControls().acknowledge = (who: string, cl: number) => { acknowledgers.push(`${who} ${cl}`); return { success: true, message: '' } }
+		const ackAs = await movedIpc.handle({name: 'doEdgeOp', args: ['KEPTBOT', 'Main', 'Foo', 'acknowledge',
+			{...queryFor('fte'), cl: '153', acknowledgeAs: '<@U0CCRP80DGR|Robomerge ART>'}]})
+		assert(ackAs.statusCode === 200 && acknowledgers.join() === '<@U0CCRP80DGR|Robomerge ART> 153',
+			`the mention is the acknowledger, not the caller (got ${ackAs.statusCode} ${acknowledgers.join()})`)
+		acknowledgers.length = 0
+		await movedIpc.handle({name: 'doEdgeOp', args: ['KEPTBOT', 'Main', 'Foo', 'acknowledge', {...queryFor('fte'), cl: '153'}]})
+		assert(acknowledgers.length === 1 && !acknowledgers[0].includes('U0CCRP80DGR'), 'without it the caller acknowledges, as before')
+		for (const bad of ['some.user', '<!subteam^S1|group>', '<@U0AAAA|a> <@U0BBBB|b>', '<@U0CCRP80DGR|x@y>', '<@U0CCRP80DGR|a","b":"c>', '<@U0CCRP80DGR|a\nb>']) {
+			acknowledgers.length = 0
+			const refused = await movedIpc.handle({name: 'doEdgeOp', args: ['KEPTBOT', 'Main', 'Foo', 'acknowledge',
+				{...queryFor('fte'), cl: '153', acknowledgeAs: bad}]})
+			assert(refused.statusCode === 400 && acknowledgers.length === 0, `anything but one Slack user mention is refused: ${bad}`)
+		}
 	}
+
+	testName = 'branch status views'
+	const uxBranch = branchesIn(await ipc.handle({name: 'getBranch', args: ['PUBLIC', 'Main', queryFor('')]}))[0]
+	assert(uxBranch && uxBranch.def.name === 'Main' && !('parent' in uxBranch.def) && !('branch_spec_cl' in uxBranch),
+		`the default view keeps only the listed def fields (got ${JSON.stringify(uxBranch)})`)
+	const fullRefused = await ipc.handle({name: 'getBranch', args: ['PUBLIC', 'Main', {...queryFor('fte'), view: 'full'}]})
+	assert(fullRefused.statusCode === 403 && !fullRefused.data, `the full view is refused to a non-admin (got ${fullRefused.statusCode})`)
+	const fullBranches = await ipc.handle({name: 'getBranches', args: [{...queryFor('admin'), view: 'full'}]})
+	assert(fullBranches.statusCode === 200 && branchesIn(fullBranches).some((b: any) => 'parent' in b.def && b.branch_spec_cl === -1),
+		'an admin gets the full view')
+	const badView = await ipc.handle({name: 'getBranches', args: [{...queryFor(''), view: 'everything'}]})
+	assert(badView.statusCode === 400, `an unknown view is a 400 (got ${badView.statusCode})`)
+
 	if (fails === 0) {
 		logger.info(`IPC visibility tests passed (${assertions} assertions)`)
 	}

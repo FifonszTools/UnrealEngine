@@ -9,16 +9,14 @@ class Info {
         this.sources = sources;
         this.filteredEdges = new Set();
         this.forcedEdges = new Set();
-        this.defaultDests = new Set();
         this.blockAssetDests = new Set();
         this.importance = 0;
     }
     update(branch, getId) {
         const edgeId = (alias) => branch.def.name + '->' + getId(alias);
-        // should really do the same for default and block assets
+        // should really do the same for block assets
         this.filteredEdges = new Set([...this.filteredEdges, ...branch.def.graphFilteredTargets.map(edgeId)]);
         this.forcedEdges = new Set([...this.forcedEdges, ...branch.def.forceFlowTo.map(edgeId)]);
-        this.defaultDests = new Set([...this.defaultDests, ...branch.def.defaultFlow.map(edgeId)]);
         this.blockAssetDests = new Set([...this.blockAssetDests, 
             ...branch.def.blockAssetTargets.filter(([key,value]) => value == 'all').map(([key]) => edgeId(key))]);
     }
@@ -35,7 +33,6 @@ const EDGE_STYLES = {
     roboshelf: [['color', 'purple'], ['arrowhead', 'diamond']],
     forced: [],
     gated: [['color', 'darkorange']],
-    defaultFlow: [['color', 'blue']],
     onRequest: [['color', 'darkgray'], ['style', 'dashed']],
     blockAssets: [['color', 'darkgray'], ['style', 'dashed'], ['arrowhead', 'odiamond']]
 };
@@ -48,8 +45,6 @@ class Graph {
         this.links = [];
         this.aliases = new Map();
         this.allInfos = [];
-        this.linkOutward = new Set();
-        this.linkInward = new Set();
         this.connectedNodes = new Set();
         this.branchList = [];
         // edge style keys actually emitted on this graph — used by the legend
@@ -79,7 +74,11 @@ class Graph {
         }
 
         const lines = this.makeGraph(title, 'Flow including shared bots');
-        return { lines, usedEdgeStyles: this.usedEdgeStyles };
+        const nodes = this.allInfos.map(({ id, name, tooltip, sources }) => ({ id, name, tooltip, bots: [...new Set(sources.map(b => b.bot))] }));
+        return { lines, usedEdgeStyles: this.usedEdgeStyles, nodes };
+    }
+    isHidden(id) {
+        return !!this.options.hiddenNodes && this.options.hiddenNodes.has(id);
     }
 
     addNodesAndEdges(grouped) {
@@ -135,7 +134,7 @@ class Graph {
                         `);
             }
             for (const info of nodeInfo) {
-                if (this.options.hideDisconnected && !this.connectedNodes.has(info.info.id)) {
+                if (this.isHidden(info.info.id) || (this.options.hideDisconnected && !this.connectedNodes.has(info.info.id))) {
                     continue;
                 }
                 const attrs = [
@@ -157,19 +156,72 @@ class Graph {
                 lines.push('}');
             }
         }
-        for (const link of this.links) {
-            // when there's forced/unforced pair, only the former is a constrait
-            // (this makes flow )
-            const combo = link.dst + '->' + link.src;
-            if (combo && this.linkOutward.has(combo) && this.linkInward.has(combo)) {
-                link.styles.push(['constraint', 'false']);
-            }
-            const styleStrs = link.styles.map(([key, value]) => `${key}=${value}`);
-            const suffix = styleStrs.length === 0 ? '' : ` [${styleStrs.join(', ')}]`;
-            lines.push(`${link.src} -> ${link.dst}${suffix} [tooltip="${link.tooltip}"];`);
-        }
+        lines.push(...this.linkLines());
         lines.push('}');
         return lines;
+    }
+    // Where two branches flow both ways, only one direction sets the ranks: forced over
+    // on-request, otherwise the one heading toward the group's most important node.
+    // Two-way pairs with the same style are drawn as one edge with arrows at both ends.
+    linkLines() {
+        const neighbours = new Map();
+        for (const link of this.links) {
+            setDefault(neighbours, link.src, []).push(link.dst);
+            setDefault(neighbours, link.dst, []).push(link.src);
+        }
+        const importance = new Map(this.allInfos.map(info => [info.id, info.importance]));
+        const roots = [...neighbours.keys()].sort((a, b) => importance.get(b) - importance.get(a));
+        const depth = new Map();
+        for (const root of roots) {
+            if (depth.has(root)) {
+                continue;
+            }
+            depth.set(root, 0);
+            const queue = [root];
+            for (let i = 0; i < queue.length; ++i) {
+                for (const next of neighbours.get(queue[i])) {
+                    if (!depth.has(next)) {
+                        depth.set(next, depth.get(queue[i]) + 1);
+                        queue.push(next);
+                    }
+                }
+            }
+        }
+
+        const byEnds = new Map(this.links.map(link => [link.src + '->' + link.dst, link]));
+        const sameStyle = (a, b) => JSON.stringify(a.styles) === JSON.stringify(b.styles);
+        const done = new Set();
+        const lines = [];
+        for (const link of this.links) {
+            if (done.has(link)) {
+                continue;
+            }
+            done.add(link);
+            const reverse = link.src !== link.dst ? byEnds.get(link.dst + '->' + link.src) : null;
+            if (!reverse || done.has(reverse)) {
+                lines.push(this.linkLine(link.src, link.dst, link.styles, link.tooltip));
+                continue;
+            }
+            done.add(reverse);
+            const towardHub = (l) => depth.get(l.dst) < depth.get(l.src);
+            const leads = link.isForced !== reverse.isForced ? link.isForced : towardHub(link) || !towardHub(reverse);
+            const [ranked, other] = leads ? [link, reverse] : [reverse, link];
+            if (sameStyle(link, reverse)) {
+                const head = ranked.styles.find(([key]) => key === 'arrowhead');
+                const styles = [...ranked.styles, ...(head ? [['arrowtail', head[1]]] : []), ['dir', 'both']];
+                lines.push(this.linkLine(ranked.src, ranked.dst, styles, ranked.tooltip + '\n' + other.tooltip));
+            }
+            else {
+                lines.push(this.linkLine(ranked.src, ranked.dst, ranked.styles, ranked.tooltip));
+                lines.push(this.linkLine(other.src, other.dst, [...other.styles, ['constraint', 'false']], other.tooltip));
+            }
+        }
+        return lines;
+    }
+    linkLine(src, dst, styles, tooltip) {
+        const styleStrs = styles.map(([key, value]) => `${key}=${value}`);
+        const suffix = styleStrs.length === 0 ? '' : ` [${styleStrs.join(', ')}]`;
+        return `${src} -> ${dst}${suffix} [tooltip="${tooltip}"];`;
     }
     addBranch(branchStatus, group = null, title = null) {
         const branch = branchStatus.def;
@@ -203,6 +255,9 @@ class Graph {
         const dstInfo = this.aliases.get(decoratedAlias(srcBranchStatus.bot, dst));
         ++srcInfo.importance;
         ++dstInfo.importance;
+        if (this.isHidden(srcInfo.id) || this.isHidden(dstInfo.id)) {
+            return;
+        }
         const hasEdge = (edges, target) => edges.has(srcBranchStatus.def.name + '->' + target.id);
         const isForced = hasEdge(srcInfo.forcedEdges, dstInfo);
         if (!isForced && this.options.showOnlyForced) {
@@ -216,18 +271,12 @@ class Graph {
         this.connectedNodes.add(srcInfo.id);
         this.connectedNodes.add(dstInfo.id);
         const edgeStyle = isForced ? (isGated ? 'gated' : 'forced') :
-                hasEdge(srcInfo.defaultDests, dstInfo) ? 'defaultFlow' :
-                    hasEdge(srcInfo.blockAssetDests, dstInfo) ? 'blockAssets' : 'onRequest';
+                hasEdge(srcInfo.blockAssetDests, dstInfo) ? 'blockAssets' : 'onRequest';
         this.usedEdgeStyles.add(edgeStyle);
         const styles = [...EDGE_STYLES[edgeStyle]];
 
         // prepare the tool tip of the edge to be as informative as possible
-        let suffix = '';
-        if(edgeStyle !== 'defaultFlow'){
-            suffix = `(${edgeStyle})`;
-        }
-
-        let tooltipcontent = `${srcInfo.name} -> ${dstInfo.name} ${suffix}\n`;
+        let tooltipcontent = `${srcInfo.name} -> ${dstInfo.name} (${edgeStyle})\n`;
         tooltipcontent += `\n${srcInfo.name}:\n${srcInfo.tooltip}\n`;
         tooltipcontent += `\n${dstInfo.name}:\n${dstInfo.tooltip}\n`;
         if (isGated)
@@ -235,23 +284,29 @@ class Graph {
             tooltipcontent += `\nlast good CL path:\n${isGated}`
         }
 
-        const link = { src: srcInfo.id, dst: dstInfo.id, styles, tooltip: tooltipcontent };
+        const link = { src: srcInfo.id, dst: dstInfo.id, styles, tooltip: tooltipcontent, isForced };
         this.links.push(link);
-        if (isForced) {
-            this.linkOutward.add(link.src + '->' + link.dst);
-        }
-        else if (edgeStyle === 'blockAssets' || edgeStyle === 'onRequest') {
-            this.linkInward.add(link.dst + '->' + link.src);
-        }
     }
+    // Nodes of different bots in the same stream share one node, whatever their streamSubpath.
+    // A bot with two nodes in one stream keeps them apart, keyed by rootPath.
     findSharedNodes() {
+        const byStream = new Map();
+        for (const branchStatus of this.branchList) {
+            const def = branchStatus.def;
+            const key = def.uniqueBranch ? def.name : (def.stream || def.rootPath);
+            setDefault(byStream, key, []).push(branchStatus);
+        }
+        const keyOf = new Map();
+        for (const [key, members] of byStream) {
+            const bots = new Set(members.map(b => b.bot));
+            for (const b of members) {
+                keyOf.set(b, bots.size === members.length ? key : b.def.rootPath);
+            }
+        }
+
         const streamMap = new Map();
         for (const branchStatus of this.branchList) {
-            let key = branchStatus.def.rootPath;
-            if(branchStatus.def.uniqueBranch)
-            {
-                key = branchStatus.def.name;
-            }
+            const key = keyOf.get(branchStatus);
 
             const [color, streams] = setDefault(streamMap, key, [null, []]);
             streams.push(branchStatus);

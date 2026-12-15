@@ -45,6 +45,23 @@
 	.tweak-switch-label { font-weight: 500; white-space: nowrap; }
 	.tweak-switch[aria-checked="true"] .tweak-switch-track { background: #4a7eb5; }
 	.tweak-switch[aria-checked="true"] .tweak-switch-thumb { left: 18px; }
+
+	/* Channel and column dropdowns: the same checkbox menu as the log page's level filter */
+	.level-menu { position: relative; min-width: 11rem; }
+	.level-menu summary { position: relative; display: block; padding-right: 1.8em; cursor: pointer; user-select: none; list-style: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+	.level-menu summary::-webkit-details-marker { display: none; }
+	.level-menu summary::after { content: ""; position: absolute; right: 0.75em; top: 50%; width: 0.4em; height: 0.4em; margin-top: -0.35em; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+	.level-menu[open] summary::after { margin-top: -0.1em; transform: rotate(225deg); }
+	.level-list { position: absolute; z-index: 20; top: 100%; left: 0; min-width: 100%; margin-top: 2px; padding: 0.4em 0.7em; white-space: nowrap;
+		border: 1px solid var(--rm-table-border, #ccc); border-radius: 4px; background: var(--rm-card-bg, #fff); box-shadow: 0 2px 6px rgba(0,0,0,0.2); }
+	.level-shortcuts { display: flex; gap: 0.9em; padding-bottom: 0.3em; margin-bottom: 0.3em; border-bottom: 1px solid var(--rm-table-border, #ddd); font-size: 0.8rem; }
+	.level-list .level-chip { display: flex; align-items: center; justify-content: flex-start; gap: 0.3em; margin: 0; padding: 0.1em 0; font-size: 0.85rem; cursor: pointer; }
+
+	/* Caller table: tighter than bootstrap's .table; headers wrap, values don't */
+	#callerStatsTable th, #callerStatsTable td { padding: 0.3rem 0.5rem; }
+	#callerStatsTable th { vertical-align: bottom; }
+	#callerStatsTable tr.caller-row > td { white-space: nowrap; }
+	#callerStatsTable tr.caller-row > td.caller-timeout { white-space: normal; }
 </style>
 </head>
 <body>
@@ -52,16 +69,24 @@
 <div class="text">
 	<h1>Admin</h1>
 
-	<div class="alert alert-warning" role="alert" style="margin-top: 1em;">
+	<div id="adminMessage" style="margin-bottom: 1em;"></div>
+
+	<ul class="nav nav-tabs" role="tablist" style="margin-bottom: 1em;">
+		<li class="nav-item"><a class="nav-link active" id="tweakables-tab" data-toggle="tab" href="#tweakablesPane" role="tab" aria-controls="tweakablesPane" aria-selected="true">Tweakables</a></li>
+		<li class="nav-item"><a class="nav-link" id="diagnostics-tab" data-toggle="tab" href="#diagnosticsPane" role="tab" aria-controls="diagnosticsPane" aria-selected="false">Diagnostics</a></li>
+		<li class="nav-item"><a class="nav-link" id="callers-tab" data-toggle="tab" href="#callersPane" role="tab" aria-controls="callersPane" aria-selected="false">Caller activity</a></li>
+		<li class="nav-item"><a class="nav-link" id="allowlist-tab" data-toggle="tab" href="#allowlistPane" role="tab" aria-controls="allowlistPane" aria-selected="false">Agent allowlist</a></li>
+	</ul>
+
+	<div class="tab-content">
+	<div class="tab-pane show active" id="tweakablesPane" role="tabpanel" aria-labelledby="tweakables-tab">
+	<div class="alert alert-warning" role="alert">
 		<strong>Changes here are live but ephemeral.</strong>
 		They take effect immediately, but reset to the deployed configuration on
 		restart. To make a change permanent, set the listed environment variable
 		in the deployment. Each change is broadcast to the admin Slack channel.
 	</div>
 
-	<div id="adminMessage" style="margin-bottom: 1em;"></div>
-
-	<h2 style="margin-top: 1em;">Tweakables</h2>
 	<table class="table" id="tweakablesTable">
 		<thead>
 			<tr>
@@ -74,8 +99,10 @@
 		</thead>
 		<tbody id="tweakablesBody"></tbody>
 	</table>
+	</div>
 
-	<h2 style="margin-top: 2em;">Recent stomp backout-restore decisions</h2>
+	<div class="tab-pane" id="diagnosticsPane" role="tabpanel" aria-labelledby="diagnostics-tab">
+	<h2>Recent stomp backout-restore decisions</h2>
 	<p>The most recent auto-restore outcomes. Use this to judge whether the
 	backout-restore logic is behaving before deciding to pull its kill switch.
 	This list is in-memory and resets on restart.</p>
@@ -114,6 +141,107 @@
 		</thead>
 		<tbody id="collisionLogBody"></tbody>
 	</table>
+	</div>
+
+	<div class="tab-pane" id="callersPane" role="tabpanel" aria-labelledby="callers-tab">
+	<details id="callerTimeoutsSection" style="margin-bottom: 1em;">
+	<summary><h5 style="display: inline;">Timeouts <span id="callerTimeoutsCount" class="text-muted"></span></h5></summary>
+	<p>Use Time out on an api or mcp row in the activity table below, or Add timeout at the bottom of this
+	list for one no row offers, such as an agent whoever runs it. An agent on a timeout gets HTTP 429 for every
+	request it makes with a Bearer token until the time runs out. The same person in a browser or Slack is never
+	affected. A timeout can cover all of a user's agents, since an agent picks its own name and could get round a
+	timeout on one name by changing it. In Add timeout, user and agent match the whole name, ignoring case:
+	* is any run of characters and ? any one, so <code>claude*</code> covers claude-code and claude-desktop.
+	Kept across restarts.</p>
+	<table class="table table-sm" id="callerTimeoutsTable">
+		<thead>
+			<tr>
+				<th>User</th>
+				<th>Agent</th>
+				<th>Until</th>
+				<th>Reason</th>
+				<th>Set by</th>
+				<th>Set at</th>
+				<th></th>
+			</tr>
+		</thead>
+		<tbody id="callerTimeoutsBody"></tbody>
+	</table>
+	</details>
+
+	<h5>Activity</h5>
+	<p>What each caller asked the bot process for and the p4 commands that ran for it.
+	<em>core</em> is RoboMerge's own work. A queued merge (reconsider, stomp, approve, shelf)
+	counts against whoever asked for it. Web page loads and refreshes that ran no p4 commands,
+	mostly the dashboard polling, are counted together under <em>(all users, dashboard refresh)</em>;
+	actions (pause, skip, reconsider, ...) and reads that run p4 are counted under the user.
+	Requests from people not signed in (e.g. /preview) show as <em>(not signed in)</em>. Agent is the name a
+	client gives itself, so it is not checked. Click a row for its operations and p4 commands.
+	Group by agent sums each agent's callers into one row; click it for the users under it.
+	Operations picks which operations are counted; <em>getMcpMode</em>, asked before every MCP request,
+	starts unticked. In-memory; resets on restart.</p>
+	<div class="form-inline" style="margin-bottom: 0.5em;">
+		<label for="callerWindow" style="margin-right: 0.5em;">Window</label>
+		<select id="callerWindow" class="form-control form-control-sm">
+			<option value="1h">Last hour</option>
+			<option value="24h">Last 24 hours</option>
+			<option value="all">Since restart</option>
+		</select>
+		<button id="callerRefresh" class="btn btn-sm btn-secondary" style="margin-left: 0.5em;">Refresh</button>
+		<span id="callerSince" class="text-muted" style="margin-left: 1em;"></span>
+	</div>
+	<div class="form-inline" style="margin-bottom: 0.5em;">
+		<span style="margin-right: 0.5em;">Channels</span>
+		<details id="callerChannelMenu" class="level-menu" style="margin-right: 1.5em;">
+			<summary id="callerChannelSummary" class="form-control form-control-sm"></summary>
+			<div id="callerChannels" class="level-list"></div>
+		</details>
+		<span style="margin-right: 0.5em;">Columns</span>
+		<details id="callerColumnMenu" class="level-menu" style="margin-right: 1.5em;">
+			<summary id="callerColumnSummary" class="form-control form-control-sm"></summary>
+			<div id="callerColumns" class="level-list"></div>
+		</details>
+		<span style="margin-right: 0.5em;">Operations</span>
+		<details id="callerOpMenu" class="level-menu" style="margin-right: 1.5em;">
+			<summary id="callerOpSummary" class="form-control form-control-sm"></summary>
+			<div id="callerOps" class="level-list"></div>
+		</details>
+		<label for="callerUserFilter" style="margin-right: 0.5em;">User</label>
+		<input type="text" id="callerUserFilter" class="form-control form-control-sm" placeholder="e.g. jane or j*doe" style="margin-right: 1em;">
+		<label for="callerAgentFilter" style="margin-right: 0.5em;">Agent</label>
+		<input type="text" id="callerAgentFilter" class="form-control form-control-sm" placeholder="e.g. claude" style="margin-right: 1em;">
+		<label style="margin-right: 1em;"><input type="checkbox" id="callerGroupByAgent" style="margin-right: 0.3em;">Group by agent</label>
+		<span id="callerShown" class="text-muted"></span>
+	</div>
+	<table class="table" id="callerStatsTable">
+		<thead id="callerStatsHead"></thead>
+		<tbody id="callerStatsBody"></tbody>
+	</table>
+	</div>
+
+	<div class="tab-pane" id="allowlistPane" role="tabpanel" aria-labelledby="allowlist-tab">
+	<div id="allowlistDisabled" class="alert alert-warning" style="display: none;">The allowlist is turned off on this
+	instance (ROBO_AGENT_ALLOWLIST), so no one is limited. Changes here are kept and apply once it is turned on.</div>
+	<p>The write actions independent agents may take. An independent agent is an identity in any group ldap.cfg.json marks
+	<code>"agent": true</code> (the agent read, write and privileged groups), whatever other groups it is in. Everyone
+	else is never limited. An agent with no row here gets the defaults; one with a row gets exactly
+	what is ticked on it. It is refused any other write action, over MCP and the REST routes alike, and its MCP tool
+	list says which actions are allowed. Reading is never limited. Actions marked <span class="badge badge-warning">privileged</span> also need the privileged tag, which this
+	list does not give; so do silent operations and a reconsider's shelf in someone else's workspace. Kept across restarts.</p>
+	<table class="table table-sm">
+		<thead>
+			<tr>
+				<th>User</th>
+				<th>Allowed actions</th>
+				<th>Set by</th>
+				<th>Set at</th>
+				<th></th>
+			</tr>
+		</thead>
+		<tbody id="allowlistBody"></tbody>
+	</table>
+	</div>
+	</div>
 
 	<button id="returnbutton" class="btn btn-lg btn-block btn-info" style="margin-top: 2em;" onclick="window.location.href='/'">Return to RoboMerge homepage</button>
 </div>

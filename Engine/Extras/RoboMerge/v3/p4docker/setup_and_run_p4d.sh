@@ -46,12 +46,37 @@ else
         echo "$SERVER_ID" > /p4root/server.id
     fi
 
+    # 2026.1+ starts a new server secure by default, refusing passwordless users.
+    # Keep the old defaults; all but security hold if set before the first start.
+    P4D_YEAR=$(p4d -V | sed -n 's|.*P4D/[^/]*/\([0-9]*\)\..*|\1|p')
+    if [ "$P4D_YEAR" -ge 2026 ]; then
+        for SETTING in server.rolechecks=0 dm.info.hide=0 dm.user.hideinvalid=0 \
+                dm.user.noautocreate=0 dm.user.resetpassword=0 dm.user.setinitialpasswd=1 \
+                run.users.authorize=0 dm.user.autoprotections=0 rmt.enforce.serviceusertype=0; do
+            p4d -r /p4root "-cset $SETTING"
+        done
+    fi
+
     p4d &
     P4D_PID=$!
     sleep 3
 
+    # security is forced to 4 at first start, and lowering it needs a logged-in user
+    # with a password: do that through a throwaway user, then delete it.
+    if [ "$P4D_YEAR" -ge 2026 ]; then
+        (
+            unset P4PASSWD
+            export P4PORT=:1666 P4TICKETS=/tmp/bootstrap.tickets
+            printf 'Bootstrap123\nBootstrap123\n' | p4 -u p4bootstrap passwd
+            echo Bootstrap123 | p4 -u p4bootstrap login
+            p4 -u p4bootstrap configure set security=0
+            p4 -u p4bootstrap logout
+            p4 -u root user -fd p4bootstrap
+        )
+    fi
+
     # Bootstrap the robomerge user so the robomerge container can log in via vault.json.
-    # user -fi is idempotent and works against an unauthenticated p4d.
+    # user -fi is safe to re-run; needs security=0 (set above on 2026+).
     P4PORT=:1666 p4 -u root user -fi <<EOF
 User: robomerge
 FullName: RoboMerge
@@ -103,12 +128,14 @@ EOF
         #   startup.2        — archive (file content) pull thread
         #   serviceUser      — user the pull thread authenticates as. Security is
         #                      level 0 here so no ticket is needed; reuse robomerge.
+        #   dm.shelve.promote - every shelf goes to the commit server too, as on production edges
         P4PORT=:1666 p4 -u root configure set "${EDGE_SERVER_ID}#P4TARGET=${COMMIT_HOST}"
         P4PORT=:1666 p4 -u root configure set "${EDGE_SERVER_ID}#db.replication=readonly"
         P4PORT=:1666 p4 -u root configure set "${EDGE_SERVER_ID}#lbr.replication=readonly"
         P4PORT=:1666 p4 -u root configure set "${EDGE_SERVER_ID}#serviceUser=robomerge"
         P4PORT=:1666 p4 -u root configure set "${EDGE_SERVER_ID}#startup.1=pull -i 1"
         P4PORT=:1666 p4 -u root configure set "${EDGE_SERVER_ID}#startup.2=pull -u -i 1"
+        P4PORT=:1666 p4 -u root configure set "${EDGE_SERVER_ID}#dm.shelve.promote=1"
 
         # Restart p4d so it re-reads its server spec and adopts the commit-server
         # role. Without this, the running p4d is still in "standard" mode and refuses

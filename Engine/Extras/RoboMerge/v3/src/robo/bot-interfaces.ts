@@ -5,6 +5,8 @@ import { Branch, BranchArg, BranchGraphInterface, OperationResult, ShelfSubmitRe
 import { BlockagePauseInfoMinimal, BranchStatus } from "./status-types"
 import { TickJournal } from "./tick-journal";
 import { Membership } from "./targets";
+import { Caller } from "../common/caller";
+import { ScheduledShelfRequest, ScheduleShelvesResult } from "./scheduled-shelves";
 
 
 export interface Bot {
@@ -39,8 +41,11 @@ export interface NodeBotIPC extends BotIPC {
 	approveAndSubmit(owner: string, changeCl: number, targetBranchName: string, ownerEmail?: string, userTags?: string[]): Promise<OperationResult>
 	getApprovalInfo(who: string, targetBranchName: string, ownerEmail?: string, userTags?: string[]): Promise<{ membership: Membership, description: string } | null>
 
-	submitShelf(who: string, changeCl: number, targetBranchName: string, shelfCl: number, whoEmail?: string, userTags?: string[], resolvedBy?: string): Promise<ShelfSubmitResult>
+	submitShelf(who: string, changeCl: number, targetBranchName: string, shelfCl: number, whoEmail?: string, userTags?: string[], resolvedBy?: string, acceptPartial?: boolean): Promise<ShelfSubmitResult>
 	canSubmitShelf(targetBranchName: string, userTags?: string[]): boolean
+
+	scheduleShelves(who: string, targetBranchName: string, requests: ScheduledShelfRequest[], whoEmail?: string, resolvedBy?: string): Promise<ScheduleShelvesResult>
+	unscheduleShelves(who: string, targetBranchName: string, cls?: number[]): OperationResult & { cls?: number[] }
 }
 
 
@@ -52,25 +57,28 @@ export interface IPCControls {
 	block(info: BlockagePauseInfoMinimal): void
 	unblock(reason: string): void
 
-	pause(message: string, owner: string): void
-	unpause(requester: string): void
+	// silent: no Slack post (for automated callers); the change is logged as usual
+	pause(message: string, owner: string, silent?: boolean): void
+	unpause(requester: string, silent?: boolean): void
 
 	reconsider(instigator: string, changeCl: number, additionalArgs?: Partial<ReconsiderArgs>): void
 
 	acknowledge(acknowledger: string, changeCl: number) : OperationResult
 	unacknowledge(changeCl: number) : OperationResult
 	
-	forceSetLastClWithContext(value: number, culprit: string, reason: string, unblock?: boolean, isSkip?: boolean, skipReasonCode?: string): number
+	forceSetLastClWithContext(value: number, culprit: string, reason: string, unblock?: boolean, isSkip?: boolean, skipReasonCode?: string, silent?: boolean): number
 	setGateCl(value: number, culprit: string, reason: string): Promise<number | null>
 
-	setTemporaryGate(value: number, culprit: string, reason: string): Promise<number | null>
-	clearTemporaryGate(culprit: string, reason: string): void
+	setTemporaryGate(value: number, culprit: string, reason: string, silent?: boolean): Promise<number | null>
+	clearTemporaryGate(culprit: string, reason: string, silent?: boolean): void
 }
 
 export interface EdgeBotInterface {
 	getIPCControls(): IPCControls
 
 	bypassGateWindow(sense: boolean): void
+	// workspace has been checked: its owner's or a privileged caller's, on the target stream
+	moveShelf(shelfCl: number, from: string, workspace: string, privileged: boolean): Promise<{statusCode: number, message: string}>
 }
 
 export interface NodeBotInterface extends NodeBotIPC {
@@ -85,7 +93,8 @@ export interface NodeBotInterface extends NodeBotIPC {
 
 	getNumConflicts(): number
 	reparseOutstandingSyntaxErrorsForRetry(): Promise<number>
-	applyStatus(status: BranchStatus): Promise<void>
+	// withSlackLinks: look up each conflict's Slack threads
+	applyStatus(status: BranchStatus, withSlackLinks?: boolean): Promise<void>
 
 }
 
@@ -109,10 +118,12 @@ export type ReconsiderArgs = {
 	shelfCl: number // submit_shelf: the resolver's shelf
 	resolvedBy: string // submit_shelf: an automated resolver's name for the description
 	resolverDescription: string // submit_shelf: the shelf's description when queued, the merge's text in place of the source change's
+	acceptPartial: boolean // submit_shelf: the shelf is the whole resolution, even if it leaves files of the CL out
 }
 
 export type QueuedChange = Partial<ReconsiderArgs> & {
 	cl: number
 	who: string
-	timestamp: number 
+	timestamp: number
+	caller?: Caller // the request that queued it, so its merge's p4 commands are put down to that caller
 }

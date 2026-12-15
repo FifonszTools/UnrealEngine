@@ -5,8 +5,8 @@
 
 import { ContextualLogger, isNpmLogLevel } from '../common/logger'
 import { LogStore } from '../common/log-store'
-import { answerLogQueriesFrom, LogBot, listLogSources, listP4Tasks, planLogQuery, queryLogs } from './log-access'
-import { Redactor } from './log-redact'
+import { answerLogQueriesFrom, LogBot, listLogSources, listP4Tasks, P4_TASK_PATHS_SHOWN, p4TasksPageHtml, planLogQuery, queryLogs } from './log-access'
+import { HIDDEN_PATH, Redactor } from './log-redact'
 import { RoboArgs } from './roboargs'
 import { applyTweakable } from './tweakables'
 
@@ -434,6 +434,35 @@ export async function runTests(parentLogger: ContextualLogger) {
 			name === 'planLogQuery' ? {statusCode: 503, message: 'Robomerge still starting up'} : send(name, args))
 		assert(messages(await starting('getLogs', [{tags: 'admin', server: '1'}])) === 'bearer refused', 'nor while it is starting up')
 		assert(messages(await starting('getLogs', [{tags: 'fte'}])) === '503', 'when anyone else gets the startup reply')
+	}
+
+	{
+		testName = 'P4 Tasks page folds long file lists'
+		const files = (count: number) => Array.from({length: count}, (_, i) => `//depot/f${i}<&lt;>.txt`).join(' ')
+		const short = `p4 -c ws revert ${files(P4_TASK_PATHS_SHOWN)}`
+		const long = `p4 -c ws revert ${files(P4_TASK_PATHS_SHOWN + 2)} -x "q"`
+		const tasks = [{bot: 'PUBLIC', cmd: short, start: 'then'}, {cmd: long, start: 'now'}, {cmd: long, start: 'later'}]
+		const html = p4TasksPageHtml(tasks)
+		const entities: {[e: string]: string} = {'&lt;': '<', '&gt;': '>', '&amp;': '&'}
+		const text = (s: string) => s.replace(/<[^>]*>/g, '').replace(/&(lt|gt|amp);/g, e => entities[e])
+		assert(!/<(?!\/?(input|span|label)[ >])/.test(html), 'everything but the toggle is escaped')
+		assert(html.split('class="p4-more"').length === 3, 'only commands past the limit get a toggle')
+		const ids = [...html.matchAll(/<input[^>]* id="([^"]+)"/g)].map(m => m[1])
+		const fors = [...html.matchAll(/<label for="([^"]+)"/g)].map(m => m[1])
+		assert(new Set(ids).size === 2 && JSON.stringify(ids) === JSON.stringify(fors), 'each toggle opens its own command')
+		const wrapped = html.match(/<span>[^<]*<input[^>]*><span class="p4-rest">[^<]*<\/span><label.*?<\/label>"<\/span>/g)
+		assert(wrapped !== null && wrapped.length === 2, 'each toggle sits in its own span, so ticking one leaves the others folded')
+		assert(html.includes(`<span class="p4-closed">... 2 more paths</span>`), 'the toggle counts the folded paths')
+		const shown = html.slice(0, html.indexOf('<input'))
+		assert(text(shown).endsWith(`//depot/f${P4_TASK_PATHS_SHOWN - 1}<&lt;>.txt`), 'the first paths stay in view')
+		const unfolded = text(html.replace(/<label.*?<\/label>/g, ''))
+		assert(JSON.stringify(JSON.parse(unfolded)) === JSON.stringify(tasks), 'expanded, the page reads as the task list JSON')
+
+		const masked = `p4 -c ws revert ${Array(P4_TASK_PATHS_SHOWN + 1).fill(HIDDEN_PATH).join(' ')} ws/${HIDDEN_PATH} //depot/seen`
+		const maskedHtml = p4TasksPageHtml([{cmd: masked}])
+		assert(maskedHtml.includes(`<span class="p4-closed">... 3 more paths</span>`), 'masked paths count as paths')
+		assert(text(maskedHtml.slice(0, maskedHtml.indexOf('<input'))).endsWith(Array(P4_TASK_PATHS_SHOWN).fill(HIDDEN_PATH).join(' ')),
+			'and fold like any other')
 	}
 
 	if (fails === 0) {

@@ -35,6 +35,9 @@ export interface SlackInteractiveButton {
 	style?: 'primary' | 'danger'
 }
 
+// Buttons that move a shelf to another workspace: action_ids must be unique in a block, so each is numbered
+export const MOVE_SHELF_ACTION_PREFIX = 'move_shelf_'
+
 // https://api.slack.com/reference/block-kit/blocks#actions
 export interface SlackActionsBlock {
 	type: 'actions'
@@ -70,7 +73,8 @@ export interface SlackAttachment {
 	text?: string
 	color?: string
 	pretext?: string
-	mrkdwn_in: string[] // ["pretext", "text", "fields"]
+	mrkdwn_in?: string[] // ["pretext", "text", "fields"]
+	blocks?: SlackActionsBlock[] // Slack refuses mrkdwn_in alongside blocks
 }
 
 export interface SlackLinkButtonsAttachment extends SlackAttachment {
@@ -128,6 +132,9 @@ enum PostFormat {
 }
 
 const MAIN_MESSAGE_FIELDS = new Set(['username', 'icon_emoji', 'channel', 'target', 'cl', 'thread_ts']);
+
+// Slack server-side errors worth retrying
+const TRANSIENT_SLACK_ERRORS = new Set(['internal_error', 'fatal_error', 'service_unavailable', 'request_timeout']);
 
 export class Slack {
 	constructor(private channel: SlackChannel, private domain: string, private readonly logger: ContextualLogger) {
@@ -233,8 +240,48 @@ export class Slack {
 	}
 
 	async lookupUserIdByEmail(email: string) {
-		const userLookupResult = await this.get('users.lookupByEmail', {email}, true)
-		return userLookupResult.ok ? userLookupResult.user.id : null
+		const result = await this.lookupUserByEmail(email)
+		if ('id' in result) {
+			return result.id
+		}
+		if (result.error !== 'users_not_found') {
+			this.logger.warn(`users.lookupByEmail for ${email} failed: ${result.error}`)
+		}
+		return null
+	}
+
+	/** Retries rate limits and transient failures; on failure returns Slack's error code */
+	async lookupUserByEmail(email: string): Promise<{id: string} | {error: string}> {
+		const MAX_RETRIES = 3
+		const url = `${this.domain}/api/users.lookupByEmail?email=${encodeURIComponent(email)}`
+		for (let attempt = 1; ; ++attempt) {
+			let error: string
+			let retrySeconds = 1
+			try {
+				const response = await request.getWithHeaders({url, headers: {Authorization: 'Bearer ' + this.channel.botToken}})
+				const result = JSON.parse(response.body)
+				if (result.ok) {
+					return {id: result.user.id}
+				}
+				error = result.error || 'no error code'
+				if (error === 'ratelimited') {
+					// Capped: blockage notifications, and the auto-unlock behind them, wait on this
+					retrySeconds = Math.min(parseInt(response.headers['retry-after'] as string, 10) || 1, 10)
+				}
+				else if (!TRANSIENT_SLACK_ERRORS.has(error)) {
+					return {error}
+				}
+			}
+			catch (err) {
+				// Network failure or a non-JSON reply (e.g. a 5xx page)
+				error = String(err)
+			}
+			if (attempt > MAX_RETRIES) {
+				return {error: `${error} (after ${attempt} attempts)`}
+			}
+			this.logger.warn(`users.lookupByEmail for ${email} failed: ${error}. Retrying in ${retrySeconds}s (attempt ${attempt}/${MAX_RETRIES})`)
+			await new Promise(resolve => setTimeout(resolve, retrySeconds * 1000))
+		}
 	}
 
 	async openDMConversation(users: string | string[]) : Promise<string|null> {

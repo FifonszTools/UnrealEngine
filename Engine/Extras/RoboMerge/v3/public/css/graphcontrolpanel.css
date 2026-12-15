@@ -40,6 +40,18 @@ details.graphcontrolpanel a {
 
 /* The "Clear" button under Bots Selection sits flush against the checkboxes;
    add some breathing room so it doesn't feel cramped. */
-details.graphcontrolpanel .row > .col > button[onclick="clearBotsSelection()"] {
+details.graphcontrolpanel .row > .col > button[onclick="clearBotsSelection()"],
+details.graphcontrolpanel .row > .col > button[onclick="showAllNodes()"] {
     margin-top: 0.5rem;
+}
+
+/* every node of the graph is listed; keep the panel short */
+details.graphcontrolpanel .node-list {
+    max-height: 12rem;
+    overflow-y: auto;
+}
+
+details.graphcontrolpanel .node-list .form-check {
+    padding-left: 1.25rem;
+    white-space: nowrap;
 }

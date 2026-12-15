@@ -9,6 +9,8 @@ class ExecOpts {
 export interface Change {
 	change: number
 	description: string
+	user?: string
+	client?: string
 }
 
 export interface DescribeResult {
@@ -87,9 +89,10 @@ export class Perforce {
 	branch(spec: string)                    { return this.exec(['branch', '-i'],            {stdin:spec}) }
 	group(spec: string)                     { return this.exec(['group', '-i', '-A'],       {stdin:spec}) }
 
-	add(user: string, workspace: string, path: string, binary?: boolean)
+	// literal: path may contain @ # % *, which p4 add -f encodes
+	add(user: string, workspace: string, path: string, binary?: boolean, literal?: boolean)
 	{
-		const args = ['-u', user, '-c', workspace, 'add', '-t', binary ? 'binary+Cl' : 'text', path]
+		const args = ['-u', user, '-c', workspace, 'add', ...(literal ? ['-f'] : []), '-t', binary ? 'binary+Cl' : 'text', path]
 		return this.exec(args)
 	}
 
@@ -122,6 +125,22 @@ export class Perforce {
 		return parseInt(created.match(/Change (\d+) created/)![1])
 	}
 
+	// Append a line to a submitted CL's description (p4 change -f, as the admin user)
+	async appendToDescription(cl: number, line: string) {
+		const spec = await this.exec(['change', '-o', cl.toString()])
+		const filled = spec.replace(/^Description:\n((?:\t[^\n]*\n)*)/m, (_, body) => `Description:\n${body}\t${line}\n`)
+		// the spec is checked against a client that must exist; the CL's own one does
+		const client = spec.match(/^Client:\t(\S+)/m)![1]
+		return this.exec(['-c', client, 'change', '-f'], {stdin: filled})
+	}
+
+	// Reassign a submitted CL to another user (p4 change -f, as the admin user)
+	async reassignChange(cl: number, user: string) {
+		const spec = await this.exec(['change', '-o', cl.toString()])
+		const client = spec.match(/^Client:\t(\S+)/m)![1]
+		return this.exec(['-c', client, 'change', '-f'], {stdin: spec.replace(/^User:\t\S+/m, `User:\t${user}`)})
+	}
+
 	// promote: shelve on an edge server and copy the shelf to the commit server (p4 shelve -p)
 	shelve(user: string, workspace: string, cl: number, promote = false) {
 		return this.exec(['-u', user, '-c', workspace, 'shelve', ...(promote ? ['-p'] : []), '-c', cl.toString()])
@@ -142,6 +161,17 @@ export class Perforce {
 		const entry = (await this.execAndParse(['changes', '-l', '-m', '1', '-s', 'submitted', depotPath + '/...'],
 			undefined, {expected: {change: 'integer', desc: 'string'}}))[0]
 		return {change: entry.change as number, description: entry.desc as string}
+	}
+
+	// Integration records of a depot file, read with no client
+	integrated(depotPath: string): Promise<{change: string, how: string, fromFile: string, startFromRev: string, endFromRev: string}[]> {
+		return this.execAndParse(['integrated', depotPath]) as Promise<any[]>
+	}
+
+	// Changelists with files shelved under a depot path
+	async shelvedChanges(depotPath: string) {
+		return (await this.execAndParse(['changes', '-s', 'shelved', depotPath + '/...'], undefined, {expected: {change: 'integer'}}))
+			.map(entry => entry.change as number)
 	}
 
 	// Depot paths of the files shelved in a changelist
@@ -203,7 +233,7 @@ export class Perforce {
 		const jsonResult = await this.execAndParse(['-c', client, 'changes', '-l', '-m', limit.toString(), '-s', pending ? 'pending' : 'submitted', stream + '/...'], undefined, {expected: {change: 'integer', desc: 'string'}})
 		const result: Change[] = []
 		for (const entry of jsonResult) {
-			result.push({change: entry.change as number, description: entry.desc as string})
+			result.push({change: entry.change as number, description: entry.desc as string, user: entry.user as string, client: entry.client as string})
 		}
 		return result
 	}
@@ -226,6 +256,15 @@ export class Perforce {
 	async changeOwner(cl: number): Promise<string> {
 		const result = (await this.execAndParseArray(['describe', '-s', cl.toString()], undefined, this.describeHeaderExpectedShape, this.describeEntryExpectedShape))[0]
 		return result.user as string
+	}
+
+	// A pending changelist's workspace, owner and shelved files, read on this server
+	async shelf(cl: number) {
+		const result = (await this.execAndParseArray(['describe', '-s', '-S', cl.toString()], undefined,
+			{expected: {change: 'integer', user: 'string', client: 'string'}}, {optional: {depotFile: 'string', action: 'string'}}))[0]
+		const entries = (result.entries || []) as {depotFile?: string, action?: string}[]
+		return {client: result.client as string, user: result.user as string,
+			files: entries.map(entry => entry.depotFile || ''), actions: entries.map(entry => entry.action || '')}
 	}
 
 	private parseValue(key: string, value: any, parseOptions?: ParseOptions)

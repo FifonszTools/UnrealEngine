@@ -27,6 +27,26 @@ function isOktaAuthHash(hash) {
 		|| params.has('error') || params.has('error_description');
 }
 
+// Okta sign-in comes back through the server, which lands on the page without the link's hash:
+// put back the one the login page kept
+function restoreHashAfterOktaSignIn() {
+	try {
+		if (sessionStorage.getItem('robomerge_okta_signin') === null) {
+			return
+		}
+		sessionStorage.removeItem('robomerge_okta_signin')
+		const hash = sessionStorage.getItem('robomerge_auth_hash')
+		sessionStorage.removeItem('robomerge_auth_hash')
+		// only a dashboard link's #BOT[/NODE[/EDGE]]
+		if (hash && !window.location.hash && /^#[^?&=]+$/.test(hash)) {
+			history.replaceState(null, '', window.location.pathname + window.location.search + hash)
+		}
+	} catch (e) {
+		console.warn('Failed to restore hash after sign-in:', e);
+	}
+}
+restoreHashAfterOktaSignIn()
+
 function preserveHashForAuth() {
 	if (window.location.hash && !isOktaAuthHash(window.location.hash)) {
 		try {
@@ -35,6 +55,40 @@ function preserveHashForAuth() {
 			console.warn('Failed to preserve hash in sessionStorage:', e);
 		}
 	}
+}
+
+// Dashboard link to a bot's tab, scrolled to a node's row or one of its edge rows:
+// #BOT, #BOT/NODE or #BOT/NODE/EDGE, each part URI-encoded (as dashboard-url.ts on the server)
+function makeDashboardUrl(bot, node, edge) {
+	let hash = encodeURIComponent(bot)
+	if (node) {
+		hash += '/' + encodeURIComponent(node)
+		if (edge) {
+			hash += '/' + encodeURIComponent(edge)
+		}
+	}
+	return '/#' + hash
+}
+
+// {bot, node, edge} from a dashboard link's hash; node and edge may be null
+function parseDashboardHash(hash) {
+	const parts = (hash || '').replace(/^#/, '').split('/').map(part => {
+		try {
+			return decodeURIComponent(part)
+		}
+		catch (e) {
+			return part
+		}
+	})
+	return parts[0] ? {bot: parts[0], node: parts[1] || null, edge: parts[2] || null} : null
+}
+
+// The dashboard row an op page is about, from its bot, branch and edge or target parameters
+function opPageDashboardUrl() {
+	const params = new URLSearchParams(window.location.search)
+	return params.get('bot')
+		? makeDashboardUrl(params.get('bot'), params.get('branch'), params.get('edge') || params.get('target'))
+		: '/' + window.location.hash
 }
 
 // Global user information map
@@ -86,6 +140,12 @@ function addOnBeforeUnload(message) {
 }
 function removeOnBeforeUnload() {
 	$( window ).off("beforeunload")
+}
+
+// a labelled Slack user group (<!subteam^ID|label>) or user (<@ID|label>) is shown as @label
+function slackLabel(user) {
+	const match = user?.match(/<[!@][^|>]*\|([^>]+)>/)
+	return match ? '@' + match[1] : user
 }
 
 function makeClLink(cl, swarmURL, alias) {
@@ -295,6 +355,32 @@ function log(message) {
 	)
 }
 
+// A dashboard link's row is scrolled to and highlighted once per page load
+let dashboardLinkShown = false
+
+// The node row, or edge row, a dashboard link names in a bot's tab, with the node's edges expanded;
+// the node row when the edge is gone. Null if the tab has no such node.
+// Names match the row ids case-insensitively.
+function revealDashboardRow(botLink, link) {
+	const botName = botLink.id.substring('link-'.length)
+	const pane = document.getElementById(botName)
+	if (!pane || !link.node) {
+		return null
+	}
+	const matching = (elems, id) => Array.from(elems).find(elem => elem.id.toUpperCase() === id.toUpperCase()) || null
+	const nodeRow = matching(pane.querySelectorAll('.nrow'), getNodeRowId(botName, link.node))
+	if (!nodeRow) {
+		return null
+	}
+	const edges = document.getElementById(`${nodeRow.id}-Edges`)
+	if (edges && !$(edges).hasClass('show')) {
+		$(edges).addClass('show')
+		$(nodeRow).find('a[data-toggle="collapse"]>i.fa-caret-right').removeClass('fa-caret-right').addClass('fa-caret-down')
+	}
+	const edgeRow = link.edge && edges && matching(edges.querySelectorAll('.erow'), getEdgeRowId(botName, link.node, link.edge))
+	return edgeRow || nodeRow
+}
+
 // Reload the branchlist div
 let updateBranchesPending = false;
 function updateBranchList(graphBotName=null) {
@@ -367,24 +453,27 @@ function updateBranchList(graphBotName=null) {
 		// highlight requested link
 		if (graphBotName) {
 			const botlinkhash = `#link-${graphBotName.toUpperCase()}`
-			//debug(`Received request to see ${botlinkhash} on refresh`)
 			$(botlinkhash).click();
 		}
 		// If we found an active bot prior to this refresh, click back to it now
 		else if (currentBotNavLinkId && $('#' + currentBotNavLinkId).length === 1) {
-			//debug('Returning to bot tab with ID ' + currentBotNavLinkId)
 			$('#' + currentBotNavLinkId).click()
 		}
 		// Fallback to window hash if it exists
 		else if (window.location.hash) {
-			const botlinkhash = `#link-${window.location.hash.substring(1).toUpperCase()}`
-			//debug(`Using window.location.hash to click ${botlinkhash}`)
-			let bot = $(botlinkhash)
-			if (bot.length !== 0) {
-				bot.click();
+			const link = parseDashboardHash(window.location.hash)
+			const botLink = link && document.getElementById(`link-${link.bot.toUpperCase()}`)
+			if (botLink) {
+				// expand before showing the tab, so its canvases are drawn expanded
+				const row = dashboardLinkShown ? null : revealDashboardRow(botLink, link)
+				dashboardLinkShown = true
+				$(botLink).click();
+				if (row) {
+					row.scrollIntoView({block: 'center'})
+					$(row).addClass('deep-link-highlight')
+				}
 			}
 			else {
-				//debug(`Couldn't find a graph bot tab link for ${botlinkhash}, defaulting to first bot.`)
 				$('.botlink').first().click();
 			}
 		}
@@ -1270,15 +1359,9 @@ function renderNameCell_Common(data, botname) {
 		}
 		if (data.is_blocked) {
 			if (data.blockage.acknowledger) {
-				appendLine(`Acknowledged by ${data.blockage.acknowledger}, please contact for more information.`)
+				appendLine(`Acknowledged by ${slackLabel(data.blockage.acknowledger)}, please contact for more information.`)
 			} else {
-				owner = data.blockage.owner
-				// a labelled Slack user group (<!subteam^ID|label>) or user (<@ID|label>)
-				ownerMatch = owner?.match(/<[!@][^|>]*\|([^>]+)>/)
-				if (ownerMatch) {
-					owner = `@${ownerMatch[1]}`
-				}
-				appendLine(`Blocked but not acknowledged. Possible owner: ${owner}`)
+				appendLine(`Blocked but not acknowledged. Possible owner: ${slackLabel(data.blockage.owner)}`)
 			}
 		}
 
@@ -1356,6 +1439,20 @@ function createPauseDivs(data, conflict) {
 			.append($('<br>'))
 			.append(document.createTextNode(`If this persists, check whether CL ${cl} has a syntax error.`))
 		divs.push($('<div class="info-block deferred">').append(deferP))
+	}
+
+	if (data.owner_change_hold) {
+		const hold = data.owner_change_hold
+		const since = new Date(hold.since).toLocaleString(undefined, {dateStyle: 'short', timeStyle: 'medium', hour12: false})
+		const holdP = $('<p>')
+			.append($('<h6>')
+				.append(document.createTextNode('Waiting on CL '))
+				.append($(makeClMenuButton(hold.cl, data.swarmURL))))
+			.append(document.createTextNode(`CL ${hold.cl} is owned by ${hold.user}, which hands its changes over to their real owner after submitting. ` +
+				`This bot is waiting for the owner to change before proceeding.`))
+			.append($('<br>'))
+			.append(document.createTextNode(`Waiting since ${since}.`))
+		divs.push($('<div class="info-block deferred">').append(holdP))
 	}
 
 	// Display blockage data if applicable
@@ -1466,7 +1563,7 @@ function postRenderNameCell_Node(nameCell, nodeData, includeCollapseControls, co
 	}
 
 	// Append Pause Info
-	if (!nodeData.is_available || nodeData.deferred_visible) {
+	if (!nodeData.is_available || nodeData.deferred_visible || nodeData.owner_change_hold) {
 		nameCell.append(createPauseDivs(nodeData, conflict))
 	}
 
@@ -1525,14 +1622,24 @@ function preRenderStatusCell_Edge(nodeData, edgeData) {
 	else if (!edgeData.is_paused) {
 		// If we're not paused, but the node is paused or blocked, display a message informing users
 		// that we'll not be receiving any work.
-		if (nodeData.is_paused || nodeData.is_blocked || nodeData.retry_cl || nodeData.deferred_visible) {
-			const nodeLabel = nodeData.is_paused ? 'PAUSED' : (nodeData.deferred_visible && !nodeData.is_blocked) ? 'DEFERRED' : 'BLOCKED'
-			const nodeColor = (nodeData.deferred_visible && !nodeData.is_blocked && !nodeData.is_paused) ? 'var(--rm-status-deferred)' : 'var(--rm-status-retrying)'
+		// Edges already past the held CL keep merging
+		const heldHere = nodeData.owner_change_hold && edgeData.last_cl < nodeData.owner_change_hold.cl
+		if (nodeData.is_paused || nodeData.is_blocked || nodeData.retry_cl || nodeData.deferred_visible || heldHere) {
+			const waiting = !nodeData.is_blocked && (nodeData.deferred_visible || heldHere)
+			const nodeLabel = nodeData.is_paused ? 'PAUSED' : waiting ? (nodeData.deferred_visible ? 'DEFERRED' : 'WAITING') : 'BLOCKED'
+			const nodeColor = (waiting && !nodeData.is_paused) ? 'var(--rm-status-deferred)' : 'var(--rm-status-retrying)'
 			$('<div>')
 				.text('NODE ' + nodeLabel)
 				.addClass('important-status')
 				.css('color', nodeColor)
 				.prependTo(statusCell)
+		}
+		else if (edgeData.gateUnreadable) {
+			$('<div class="status-msg">')
+				.css('color', 'var(--rm-status-blocked)')
+				.append($('<i class="fas fa-exclamation-triangle">'), '&nbsp;', document.createTextNode(`Gate file unreadable: ${edgeData.gateUnreadable}`))
+				.attr('title', edgeData.lastGoodCLPath || '')
+				.appendTo(statusCell)
 		}
 		else if (edgeData.gateClosedMessage) {
 			let msg = edgeData.gateClosedMessage
@@ -1580,19 +1687,14 @@ function renderStatusCell_Common(statusCell, data) {
 			$('<div class="blockage-details">')
 									.css('color', ackDurationColor)
 									.append(document.createTextNode(ackDurationStr + ' by '))
-									.append($('<strong>').text(data.blockage.acknowledger))
+									.append($('<strong>').text(slackLabel(data.blockage.acknowledger)))
 									.insertAfter(blockageinfoDiv)
 		}
 		// Determine who is responsible for resolving this.
 		else {
 			let blockedSince = new Date(data.blockage.startedAt)
 			let [blockedDurationStr, blockedDurationColor] = printDurationInfo("Blocked", Date.now() - blockedSince.getTime())
-			let pauseCulprit = data.blockage.owner || data.blockage.author || "unknown culprit";
-			// a labelled Slack user group (<!subteam^ID|label>) or user (<@ID|label>)
-			const slackLabelMatch = pauseCulprit.match(/<[!@][^|>]*\|([^>]+)>/)
-			if (slackLabelMatch) {
-				pauseCulprit = '@' + slackLabelMatch[1]
-			}
+			const pauseCulprit = slackLabel(data.blockage.owner || data.blockage.author || "unknown culprit")
 
 			const blockageDetailsDiv = $('<div class="blockage-details">').insertAfter(blockageinfoDiv)
 
@@ -1612,6 +1714,10 @@ function renderStatusCell_Common(statusCell, data) {
 	// If the node is currently processing (active) display as such
 	if (data.deferred_visible) {
 		text = 'DEFERRED'
+		color = 'var(--rm-status-deferred)'
+	}
+	else if (data.owner_change_hold && !data.is_blocked) {
+		text = 'WAITING'
 		color = 'var(--rm-status-deferred)'
 	}
 	else if (data.retry_cl) {
@@ -1753,7 +1859,7 @@ function renderActionsCell_Common(actionCell, data, operationFunction, operation
 			specificActionButton = createActionButton(
 				[$('<i class="fas fa-hands-helping" style="color:white">'), '&nbsp;', "Take Ownership"],
 				ackFunc,
-				`Take ownership of this blockage over ${data.blockage.acknowledger}`
+				`Take ownership of this blockage over ${slackLabel(data.blockage.acknowledger)}`
 			)
 		}
 	}

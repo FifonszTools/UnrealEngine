@@ -1,13 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-import { BranchSpec, ConflictedResolveNFile, DescribeResult, EdgeServer, ExclusiveFileDetails, ResolveResult } from '../common/perforce';
+import { BranchSpec, ConflictedResolveNFile, DescribeEntry, DescribeResult, EdgeServer, ExclusiveFileDetails, IntegrationSource, IntegrationTarget, ResolveResult } from '../common/perforce';
 // TODO: Remove Circular Dependency on bot-interfaces
 import { NodeBotInterface } from './bot-interfaces';
 import { FailureKind } from './status-types';
 import { BotConfig, BranchBase, ApprovalOptions, EdgeOptions, NodeOptions, IntegrationWindowPane } from './branchdefs';
 import { BlockageNodeOpUrls } from './roboserver';
 import { PersistentConflict } from './conflict-interfaces';
+import { PreviewRecord } from './copy-binaries';
 
 export type BranchArg = Branch | string
 export function resolveBranchArg(branchArg: BranchArg, toUpperCase?: boolean): string {
@@ -73,7 +74,11 @@ export interface ShelfSubmitResult extends OperationResult {
 
 // submit_shelf: the resolver's shelf to submit as this merge, and who to credit for the resolve
 // description: the shelf's own text, used for the merge in place of the source change's
-export type ResolverShelf = { cl: number, resolvedBy: string, description?: string }
+// acceptPartial: the shelf is the whole resolution, even if it leaves files of the CL out
+// scheduled: a shelf scheduled for the change (schedule_shelves) rather than submitted for its blockage, and what
+// its caller did to the merge and the lines it adds to the description
+export type ResolverShelf = { cl: number, resolvedBy: string, description?: string, acceptPartial?: boolean,
+	scheduled?: { conflict?: boolean, fixed?: boolean, descriptionLines?: string[] } }
 
 export interface StompedRevision {
 	changelist: string
@@ -218,7 +223,8 @@ export interface TargetInfo {
 	owner?: string
 	author: string
 
-	targetWorkspaceForShelf?: string // Filled in during the reconsider in case of a createShelf nodeop request
+	targetWorkspaceForShelf?: string // Filled in during the reconsider in case of a createShelf nodeop request; cleared if the shelf wasn't moved there
+	shelfOwner?: string // who a shelf was handed to; unset while robomerge still owns it
 	targetWorkspaceStream?: string // Stream of targetWorkspaceForShelf when RoboMerge chose it; compared against the target stream to warn on a mismatch
 	sendNoShelfNotification: boolean // Used for internal use shelves, such as stomp changes
 
@@ -236,7 +242,15 @@ export interface ChangeInfo extends TargetInfo {
 	cl: number
 	source_cl: number
 	userRequest?: UserRequest
+	// person who asked for a reconsider; unset for an automated resolver and for normal flow
+	requester?: string
+	// targets a changelistFilter dropped from a reconsider, as 'target: reason', to tell the requester
+	filterRefusals?: string[]
 	authorTag?: string
+	// blockages this change resolves (#ROBOMERGE-RESOLVES), by the blocked CL
+	resolvesCls?: number[]
+	// who the description says submitted it (#ROBOMERGE-SUBMITTED-BY)
+	submittedBy?: string
 	source: string
 	description: string
 
@@ -251,6 +265,9 @@ export interface ChangeInfo extends TargetInfo {
 
 	isBackout?: boolean
 	backoutSourceCl?: number
+
+	// Whether the change submitted any binary: false lets an edge skip looking for binaries to copy
+	hasBinaries?: boolean
 }
 
 export interface PendingChange {
@@ -260,6 +277,21 @@ export interface PendingChange {
 
 	backoutRestoreApplied?: boolean
 	backoutRestoreFileCount?: number
+
+	// the conflicts were merged by structure: a submit retry that conflicts again blocks
+	structuredMergeApplied?: boolean
+
+	// Binaries left out of the merge because some conflict (see copy-binaries.ts), until a stomp copies them in
+	leftOutBinaries?: LeftOutBinaries
+}
+
+export interface LeftOutBinaries {
+	source: IntegrationSource
+	target: IntegrationTarget
+	files: PreviewRecord[]
+	conflicts: ConflictedResolveNFile[]
+	describeEntries: DescribeEntry[]
+	copied?: boolean
 }
 
 export interface Failure {
@@ -267,6 +299,7 @@ export interface Failure {
 	description: string		// detailed description (can be very long - don't want to store this)
 	details?: string
 	additionalInfo?: any
+	commitError?: string	// a failed submit's stderr: the submit trigger's error
 }
 
 export interface Blockage {
@@ -290,7 +323,7 @@ export interface ConflictingFile {
 	name: string
 	kind: ConflictKind
 }
-export type ConflictKind = 'merge' | 'branch' | 'delete' | 'unknown'
+export type ConflictKind = 'merge' | 'branch' | 'delete' | 'move' | 'unknown'
 
 export interface AlreadyIntegrated {
 	change: ChangeInfo
@@ -338,10 +371,9 @@ export interface MergeConflictAdditionalInformation {
 // resolveResult carries two unbounded fields, each of which can push a persisted
 // node past Mongo's 16MB document limit on a huge integrate:
 //   - remainingConflicts: one entry per file 'resolve -N' reports.
-//   - conflictsText: the joined resolve output. When '-am' aborts on move/add or
-//     delete pairs, resolveHelper returns the RAW p4 output as conflictsText and
-//     never runs '-N' -- so remainingConflicts is empty but conflictsText alone is
-//     the whole 10MB+ dump. Must cap on EITHER field independently.
+//   - conflictsText: the joined resolve output, led by p4's errors for any files
+//     '-am' refused (e.g. move/delete pairs), which on their own can be a 10MB+
+//     dump. Must cap on EITHER field independently.
 // Once a conflict is this large the stomp UI is degraded to limited mode anyway,
 // so the detailed data is dead weight -- drop it. Returns true if anything trimmed.
 export const MAX_PERSISTED_CONFLICT_FILES = 5000
@@ -388,6 +420,8 @@ export interface ForcedCl {
 	reason: string
 	isSkip?: boolean
 	skipReasonCode?: string   // 'willredo' | 'notrelevant'; absent for programmatic skips
+	/** No Slack post for it (a privileged caller's silent op); still logged */
+	silent?: boolean
 }
 
 export type GateInfo = {
@@ -484,6 +518,7 @@ export type PauseEvent = {
 	targetBranchUpperName?: string
 	message?: string
 	owner: string
+	silent?: boolean
 }
 
 export type TemporaryGateEvent = {
@@ -495,4 +530,5 @@ export type TemporaryGateEvent = {
 	nodeOrEdgeName: string
 	sourceBranchUpperName: string
 	targetBranchUpperName?: string
+	silent?: boolean
 }

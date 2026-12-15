@@ -61,6 +61,14 @@ export function getSentryUser(authData : AuthData) : Sentry.User {
 	return user
 }
 
+// A privileged agent (ART, say) may submit_shelf_as and make silent node and edge ops. The tag
+// comes from a bot-group in ldap.cfg.json.
+export const PRIVILEGED_TAG = 'privileged'
+
+export function isPrivileged(tags: Set<string>) {
+	return tags.has(PRIVILEGED_TAG) || tags.has('admin')
+}
+
 const COMMAND_LINE_ARGS: {[param: string]: (Arg<any>)} = {
 	vault: {
 		match: /^-vault_path=(.+)$/,
@@ -134,12 +142,13 @@ export class Session {
 		const tagsByGroup = new Map<string, string[]>()
 		const standIns = new Map<string, Map<string, string>>()
 		const readOnlyGroups = new Set<string>()
+		const agentGroups = new Set<string>()
 		for (const botGroup of botGroups || []) {
 			if (!botGroup || typeof botGroup !== 'object' || typeof botGroup.group !== 'string') {
 				logger.warn('Ignoring a bot-groups entry without a group name')
 				continue
 			}
-			const unknown = Object.keys(botGroup).filter(key => !['group', 'tags', 'p4Protections', 'readOnly'].includes(key))
+			const unknown = Object.keys(botGroup).filter(key => !['group', 'tags', 'p4Protections', 'readOnly', 'agent'].includes(key))
 			if (unknown.length > 0) {
 				logger.warn(`Ignoring unknown keys in bot-groups entry "${botGroup.group}": ${unknown.join(', ')}`)
 			}
@@ -147,6 +156,16 @@ export class Session {
 				logger.warn(`bot-groups lists "${botGroup.group}" more than once; the last entry wins`)
 				standIns.delete(botGroup.group)
 				readOnlyGroups.delete(botGroup.group)
+				agentGroups.delete(botGroup.group)
+			}
+			// Optional "agent": true, for groups that give access to independent agents. Any member is limited
+			// to what the agent allowlist gives them.
+			if (botGroup.agent === true) {
+				agentGroups.add(botGroup.group)
+			}
+			else if (botGroup.agent !== undefined && botGroup.agent !== false) {
+				logger.warn(`bot-groups entry "${botGroup.group}" has an agent that is not true or false; treating it as an agent group`)
+				agentGroups.add(botGroup.group)
 			}
 			// Optional "readOnly": true. Members get no write access unless another of their groups gives it.
 			if (botGroup.readOnly === true) {
@@ -193,6 +212,7 @@ export class Session {
 		Session.BOT_GROUPS = tagsByGroup
 		Session.GROUP_P4_USERS = standIns
 		Session.READ_ONLY_GROUPS = readOnlyGroups
+		Session.AGENT_GROUPS = agentGroups
 	}
 
 	// Test hook: loads a config as if it had been read from ldap.cfg.json.
@@ -229,6 +249,12 @@ export class Session {
 	static isReadOnly(groups: Iterable<string>): boolean {
 		const configured = Session.p4GroupsOf(groups)
 		return configured.length > 0 && configured.every(group => Session.READ_ONLY_GROUPS.has(group))
+	}
+
+	// True when the caller is in any agent group: an independent agent, which the agent allowlist limits whatever
+	// other groups it is in.
+	static isIndependentAgent(groups: Iterable<string>): boolean {
+		return Session.p4GroupsOf(groups).some(group => Session.AGENT_GROUPS.has(group))
 	}
 
 	// The tags a caller may write with: a readOnly group's tags widen what they can see, never what
@@ -497,6 +523,7 @@ export class Session {
 	private static BOT_GROUPS = new Map<string, string[]>()
 	private static GROUP_P4_USERS = new Map<string, Map<string, string>>()
 	private static READ_ONLY_GROUPS = new Set<string>()
+	private static AGENT_GROUPS = new Set<string>()
 
 ////////////////////////////
 // ALL CODE BELOW IS TESTS

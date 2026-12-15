@@ -1,12 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+import { Caller } from '../common/caller';
 import { ContextualLogger, isNpmLogLevel, NpmLogLevelCompare, NpmLogLevelValues } from '../common/logger';
 import { getRunningPerforceCommands, PerforceContext } from '../common/perforce';
 import { AutoBranchUpdater } from './autobranchupdater';
 import { Trace } from './graph';
 import { IPCControls, EdgeBotInterface, NodeBotInterface, ReconsiderArgs } from './bot-interfaces';
-import { formerNames, OperationResult } from './branch-interfaces';
+import { Branch, formerNames, OperationResult } from './branch-interfaces';
 import { planFromBranchGraph } from './bot-migration';
 import { GraphBot } from './graphbot';
 import { RoboMerge } from './robo';
@@ -14,23 +15,29 @@ import { roboAnalytics } from './roboanalytics';
 import { RoboArgs } from './roboargs';
 import { SlackInteractivePayload } from './slack';
 import { dispatchSlackInteractivePayload, SlackDispatchContext } from './slack-actions';
-import { Session } from './session';
+import { isPrivileged, Session } from './session';
 import { Status } from './status';
 import { BranchStatus } from './status-types';
-import { trackChange } from './trackchange';
+import { trackChangeRequest } from './trackchange';
+import { getCallerStats, handleAsCaller } from './ipc-caller';
 import { BackoutPolicy, BackoutVerification, hasBlockingWarning, performBackout, toClientWarnings, unacknowledgedWarnings, verifyBackout } from './backout';
 import { authorizeBackout } from './backout-policy';
 import { getPreview } from './preview'
 import * as p4util from '../common/p4util';
 import { applyTweakable, getTweakableView } from './tweakables';
+import { CallerTimeoutRequest, callerTimeouts, describeTarget } from './caller-timeouts';
+import { AGENT_ACTIONS, agentAllowlist } from './agent-allowlist';
 import { getBackoutRestoreLog } from './backout-restore-log';
 import { getIntegrationCollisionLog } from './integration-collision-log';
-import { listLogSources, listP4Tasks, planLogQuery, viewerRedactor } from './log-access';
+import { ADMIN_TAG, listLogSources, listP4Tasks, planLogQuery, viewerRedactor } from './log-access';
+import { STATUS_VIEWS, StatusView } from './status-views';
 import { LogEntry } from '../common/log-store';
 import { createPathGate, perforceProtectionSource } from './log-protects';
-import { postMessageToChannel } from './notifications';
-import { canSubmitShelfAs } from './shelf-submit';
+import { postMessageToChannel, postToRobomergeAlerts } from './notifications';
+import { fromQueryProcess, publishQuerySettings, QueryProcessCommand } from './query-ipc';
+import { isSlackUserMention } from './shelf-submit';
 import { submitShelfAsUser } from './shelf-submit-as-user';
+import { parseClList, parseScheduledShelves } from './scheduled-shelves';
 
 // Reminder that RoboMerge variable is null in this file! ${RoboMerge}
 
@@ -40,6 +47,8 @@ export interface Message {
 	name: string
 	args?: any[]
 	userPrivileges?: string[]
+	// who the request is for; none for the watchdog's own messages
+	caller?: Caller
 
 	cbid?: string
 }
@@ -68,7 +77,11 @@ export class IPC {
 	constructor(private robo: RoboMerge) {
 	}
 
-	async handle(msg: Message): Promise<OperationReturnType> {
+	handle(msg: Message): Promise<OperationReturnType> {
+		return handleAsCaller(msg, () => this.dispatch(msg))
+	}
+
+	private async dispatch(msg: Message): Promise<OperationReturnType> {
 		switch (msg.name) {
 			case 'getBranches': return this.getBranches(msg.args && msg.args[0])
 			case 'getBranch': return this.getBranch(msg.args![0] as string, msg.args![1] as string,
@@ -76,7 +89,8 @@ export class IPC {
 			case 'sendTestDirectMessage': return this.sendTestDirectMessage(msg.args![0] as string)
 			case 'setVerbose': return this.setVerbose(!!msg.args![0])
 			case 'setVerbosity': return this.setVerbosity(msg.args![0] as string)
-			case 'getp4tasks': return this.getP4Tasks(msg.args![0] as (Query | undefined))
+			case 'getp4tasks': return this.getP4Tasks(msg.args![0] as (Query | undefined), msg.args![1] as (QueryProcessCommand[] | undefined))
+			case 'queryProcessExited': return this.queryProcessExited(msg.args![0] as string)
 			case 'getWorkspaces': return this.getWorkspaces(msg.args![0] as string, msg.args![1] as string, msg.args![2] as (string | undefined))
 			case 'getPersistence': return this.getPersistence(msg.args![0] as string,
 				msg.args![1] as (Query | undefined))
@@ -106,6 +120,12 @@ export class IPC {
 			case 'redactLogLines': return this.redactLogLines(msg.args![0] as (Query | undefined), msg.args![1] as LogEntry[])
 			case 'getBackoutRestoreLog': return { ...OPERATION_SUCCESS, data: getBackoutRestoreLog() }
 			case 'getIntegrationCollisionLog': return { ...OPERATION_SUCCESS, data: getIntegrationCollisionLog() }
+			case 'getCallerStats': return getCallerStats(msg.args![0] as string | undefined)
+			case 'getCallerTimeouts': return this.getCallerTimeouts()
+			case 'setCallerTimeout': return this.setCallerTimeout(msg.args![0] as CallerTimeoutRequest, msg.args![1] as string)
+			case 'liftCallerTimeout': return this.liftCallerTimeout(msg.args![0] as string, msg.args![1] as string, msg.args![2] as string)
+			case 'getAgentAllowlist': return this.getAgentAllowlist()
+			case 'setAgentAllowlist': return this.setAgentAllowlist(msg.args![0], msg.args![1], msg.args![2] as string)
 
 			case 'doNodeOp': return this.doOperation(
 				msg.args![0] as string,
@@ -171,6 +191,29 @@ export class IPC {
 
 		status.restrictToUser(IPC.tagsFromQuery(query!))
 
+		return await this.statusForView(status, query!)
+	}
+
+	// The caller's view of status (see status-views.ts): ux unless the query asks for detail, or full,
+	// which only an admin gets
+	private async statusForView(status: Status, query: Query): Promise<OperationReturnType> {
+		const view = (query.view || 'ux') as StatusView
+		if (!STATUS_VIEWS.includes(view)) {
+			return {statusCode: 400, message: `Unknown view '${query.view}'. Try one of: ${STATUS_VIEWS.join(', ')}`}
+		}
+		const isAdmin = IPC.tagsFromQuery(query).has(ADMIN_TAG)
+		if (view === 'full') {
+			return isAdmin
+				? { ...OPERATION_SUCCESS, data: status }
+				: {statusCode: 403, message: 'The full view is for admins only'}
+		}
+		await status.project(view, {
+			who: query.who || '',
+			isAdmin,
+			canSee: view === 'detail' && query.who
+				? createPathGate(perforceProtectionSource(this.logGateLogger), query.who, IPC.p4UsersFromQuery(query))
+				: undefined
+		})
 		return { ...OPERATION_SUCCESS, data: status }
 	}
 
@@ -217,7 +260,7 @@ export class IPC {
 
 		status.restrictToUser(IPC.tagsFromQuery(query!))
 
-		return { ...OPERATION_SUCCESS, data: status }
+		return await this.statusForView(status, query!)
 	}
 
 	// Handles a Slack interactive payload that arrived at a peer instance and was
@@ -245,7 +288,7 @@ export class IPC {
 		}
 
 		const dispatchContext: SlackDispatchContext = {
-			sendMessage: (msg, args) => this.handle({name: msg, args}),
+			sendMessage: (msg, args) => this.handle({name: msg, args, caller: {channel: 'slack'}}),
 			botToken: RoboArgs.vault.slackTokens?.bot,
 			slackDomain: RoboArgs.args.slackDomain,
 			logger: this.ipcLogger
@@ -273,6 +316,60 @@ export class IPC {
 		} 
 		catch {
 			return {statusCode: 500, message: `Unable to send message to "${user}"`}
+		}
+	}
+
+	private getCallerTimeouts(): OperationReturnType {
+		if (!callerTimeouts.loaded) {
+			return {statusCode: 503, message: 'Timeouts have not loaded yet'}
+		}
+		return {...OPERATION_SUCCESS, data: callerTimeouts.list()}
+	}
+
+	// Admin only (the web layer checks); the log line leaves out who was timed out, Slack's admin channel has it
+	private async setCallerTimeout(request: CallerTimeoutRequest, who: string): Promise<OperationReturnType> {
+		const timeout = await callerTimeouts.set(request, who)
+		if ('statusCode' in timeout) {
+			return timeout
+		}
+		this.ipcLogger.info(`Caller timeout set by ${who}`)
+		this.postToAdminChannel(`:no_entry: *${who}* timed out ${describeTarget(timeout, true)} ` +
+			(timeout.until ? `until ${timeout.until}` : 'permanently') + (timeout.reason ? `: ${timeout.reason}` : ''))
+		return this.getCallerTimeouts()
+	}
+
+	private async liftCallerTimeout(user: string, agent: string, who: string): Promise<OperationReturnType> {
+		const lifted = await callerTimeouts.lift(user, agent)
+		if ('statusCode' in lifted) {
+			return lifted
+		}
+		this.ipcLogger.info(`Caller timeout lifted by ${who}`)
+		this.postToAdminChannel(`:white_check_mark: *${who}* lifted the timeout on ${describeTarget(lifted, true)}`)
+		return this.getCallerTimeouts()
+	}
+
+	private getAgentAllowlist(): OperationReturnType {
+		if (!agentAllowlist.loaded) {
+			return {statusCode: 503, message: 'The agent allowlist has not loaded yet'}
+		}
+		return {...OPERATION_SUCCESS, data: {entries: agentAllowlist.list(), actions: AGENT_ACTIONS}}
+	}
+
+	// Admin only (the web layer checks)
+	private async setAgentAllowlist(user: unknown, actions: unknown, who: string): Promise<OperationReturnType> {
+		const result = await agentAllowlist.set(user, actions, who)
+		if (result && 'statusCode' in result) {
+			return result
+		}
+		this.ipcLogger.info(`Agent allowlist changed by ${who}`)
+		return this.getAgentAllowlist()
+	}
+
+	private postToAdminChannel(message: string) {
+		const channel = RoboArgs.slackAdminChannel
+		if (channel) {
+			postMessageToChannel(message, channel).catch(err =>
+				this.ipcLogger.printException(err, 'Failed to post a caller timeout change to Slack'))
 		}
 	}
 
@@ -353,50 +450,12 @@ export class IPC {
 	}
 
 
-	private async trackChange(queryObj: any, tagsObj: any): Promise<OperationReturnType> {
-
-		const clStr = queryObj.cl
-		if (!clStr) {
-			return {statusCode: 400, message: 'No CL parameter provided.'}
-		}
-
-		const trackedCL = {cl: parseInt(clStr), serverId: queryObj.serverId}
-		if (isNaN(trackedCL.cl)) {
-			return {statusCode: 400, message: `Invalid CL parameter: ${clStr}`}
-		}
-
-		if (trackedCL.serverId && !PerforceContext.getServerConfig(trackedCL.serverId)) {
-			return {statusCode: 400, message: `Invalid server parameter: ${trackedCL.serverId}`}
-		}
-
-		if (!this.robo.graph) {
-			return {statusCode: 503, message: 'Service is not ready to process request'}
-		}
-
-		this.ipcLogger.info(`${queryObj.who} initiated track changes for CL# ${trackedCL.cl}${trackedCL.serverId ? ` on ${trackedCL.serverId}` : ''}`)
-
-		const userTags = new Set<string>()
-		for (const tag in tagsObj) {
-			userTags.add(tag)
-		}
-	
-		var result
-		try {
-			result  = await trackChange(this.robo, this.ipcLogger, trackedCL, userTags, queryObj)
-		}
-		catch (reason) {
-			result = {
-				success: false,
-				message: reason instanceof Error ? reason.message : String(reason)
-			}
-		}
-
-		if (result.success) {
-			return {...OPERATION_SUCCESS, data: result.data }
-		}
-		else {
-			return {statusCode: 400, message: result.message!}
-		}
+	// The watchdog sends these to the query process; only an in-process web server (-noIPC) sends them here
+	private trackChange(queryObj: any, tagsObj: any): Promise<OperationReturnType> {
+		const graphBots = [...this.robo.graphBots.values()]
+		const source = this.robo.graph && {graph: this.robo.graph.graph, branchGraphs: graphBots.map(graphBot => graphBot.branchGraph),
+			liveStatus: () => Promise.all(graphBots.map(graphBot => graphBot.statusSnapshot()))}
+		return trackChangeRequest(source, this.ipcLogger, queryObj, tagsObj)
 	}
 
 	// Resolve the PerforceContext for a backout request, validating the optional
@@ -506,15 +565,15 @@ export class IPC {
 	}
 
 	// Requires: shelfCl, user; optional serverId. Like a backout, not tied to a node: submits any
-	// shelf to the stream it is in, owned by user, for callers with the shelfsubmit tag who can
-	// see a node managing its files. Answers once it is submitted or refused.
+	// shelf to the stream it is in, owned by user, for privileged callers who can see a node
+	// managing its files. Answers once it is submitted or refused.
 	private async submitShelfAs(query: Query): Promise<OperationReturnType> {
 		const missingIdentity = IPC.requireIdentity(query)
 		if (missingIdentity) {
 			return missingIdentity
 		}
 		const tags = IPC.tagsFromQuery(query)
-		if (!canSubmitShelfAs(tags)) {
+		if (!isPrivileged(tags)) {
 			return {statusCode: 403, message: `${query.who} is not authorized to submit shelves as another user`}
 		}
 		const shelfCl = /^\s*\d+\s*$/.test(query.shelfCl || '') ? parseInt(query.shelfCl) : NaN
@@ -647,15 +706,24 @@ export class IPC {
 		return { ...OPERATION_SUCCESS, data: await this.logRedactor(bots, tags, query!)(lines) }
 	}
 
-	private async getP4Tasks(query?: Query): Promise<OperationReturnType> {
+	// The watchdog adds the query process's running commands, to list and redact with this process's
+	private async getP4Tasks(query?: Query, queryProcessCommands?: QueryProcessCommand[]): Promise<OperationReturnType> {
 		const noIdentity = IPC.requireIdentity(query)
 		if (noIdentity) {
 			return noIdentity
 		}
 		const tags = IPC.tagsFromQuery(query!)
 		const bots = [...this.robo.graphBots.values()]
+		const commands = [...getRunningPerforceCommands(), ...(queryProcessCommands || []).map(fromQueryProcess)]
 		return { ...OPERATION_SUCCESS,
-			data: await listP4Tasks(getRunningPerforceCommands(), bots, tags, this.logRedactor(bots, tags, query!)) }
+			data: await listP4Tasks(commands, bots, tags, this.logRedactor(bots, tags, query!)) }
+	}
+
+	// The watchdog's report of the query process dying, for the alerts channel
+	private queryProcessExited(alert: string): OperationReturnType {
+		postToRobomergeAlerts(alert)
+			.catch(err => this.ipcLogger.printException(err, 'Could not post the Track Change process alert'))
+		return OPERATION_SUCCESS
 	}
 
 	private logRedactor(bots: GraphBot[], tags: Set<string>, query: Query) {
@@ -731,6 +799,7 @@ export class IPC {
 			(result.overridden ? '' : ' (reset to deployed value)'))
 
 		this.broadcastTweakableChange(who, summary)
+		publishQuerySettings()
 
 		return { ...OPERATION_SUCCESS, data: getTweakableView() }
 	}
@@ -775,6 +844,7 @@ export class IPC {
 		}
 		
 		const previousLevel = ContextualLogger.setLogLevel(level, this.ipcLogger)
+		publishQuerySettings()
 		if (NpmLogLevelCompare(level, "verbose") >= 0) {
 			for (let cmd_rec of getRunningPerforceCommands()) {
 				this.ipcLogger.verbose(`Running: ${cmd_rec.cmd} since ${cmd_rec.start.toLocaleDateString()}`)
@@ -864,6 +934,30 @@ export class IPC {
 		return !!branch && formerNames(branch).indexOf(name) >= 0
 	}
 
+	// A workspace a shelf may go in, as Perforce spells it, or why not. Its owner gets the shelf, so it
+	// must be the caller's own unless they're privileged. onTargetStream: it must be on the target's stream.
+	private static async checkShelfWorkspace(name: string, target: Branch, query: Query, tags: Set<string> | undefined,
+			onTargetStream: boolean, logger: ContextualLogger): Promise<{workspace: string} | {statusCode: number, message: string}> {
+		const p4 = PerforceContext.getServerContext(logger, target.config.streamServer)
+		const workspace = await p4util.getWorkspaceByName(p4, name)
+		if (!workspace) {
+			return {statusCode: 400, message: `No workspace named '${name}'`}
+		}
+		if (!(tags && isPrivileged(tags))) {
+			// A Slack caller's Perforce user comes from their email (their Slack handle when that can't be looked up)
+			const mapped = query.whoEmail ? await p4.getUserByEmail(query.whoEmail) : undefined
+			const caller = mapped === undefined ? query.who : mapped
+			if (!caller || caller.toLowerCase() !== (workspace.Owner || '').toLowerCase()) {
+				return {statusCode: 403, message: `Workspace '${name}' isn't yours`}
+			}
+		}
+		const stream = (target.stream || '').toLowerCase()
+		if (onTargetStream && stream && (workspace.Stream || '').toLowerCase() !== stream) {
+			return {statusCode: 400, message: `Workspace '${name}' isn't on ${target.stream}`}
+		}
+		return {workspace: workspace.client}
+	}
+
 	private async doOperation(botname: string, nodeName: string, operation: string, query: Query, edgeName?: string)
 		: Promise<OperationReturnType> {
 		if (!query.who) {
@@ -934,13 +1028,19 @@ export class IPC {
 		let reason : string
 		let operationResult : OperationResult
 		let target: string
+		// No Slack post for pause, unpause, set_last_cl and the temporary gate (logged as usual).
+		// Privileged callers only: the post is the channel's notice of the change.
+		const silent = query.silent === 'true'
+		if (silent && !(tags && isPrivileged(tags))) {
+			return {statusCode: 403, message: `${query.who} is not authorized to make silent operations`}
+		}
 		switch (operation) {
 		case 'pause':	
-			generalOpTarget.pause(query.msg, query.who)
+			generalOpTarget.pause(query.msg, query.who, silent)
 			return OPERATION_SUCCESS
 
 		case 'unpause':
-			generalOpTarget.unpause(query.who)
+			generalOpTarget.unpause(query.who, silent)
 			return OPERATION_SUCCESS
 
 		case 'retry':
@@ -978,7 +1078,7 @@ export class IPC {
 			const skipReasonCode = (query.skipReasonCode === 'willredo' || query.skipReasonCode === 'notrelevant')
 				? query.skipReasonCode : undefined
 
-			let prevCl = generalOpTarget.forceSetLastClWithContext(cl, query.who, query.reason, true, query.isSkip === 'true', skipReasonCode)
+			let prevCl = generalOpTarget.forceSetLastClWithContext(cl, query.who, query.reason, true, query.isSkip === 'true', skipReasonCode, silent)
 
 			this.ipcLogger.info(`Forcing last CL=${cl} on ${botname} : ${branch.name} (was CL ${prevCl}), ` +
 														`requested by ${query.who} (Reason: ${query.reason})`)
@@ -1012,7 +1112,7 @@ export class IPC {
 				return {statusCode: 400, message: 'Invalid CL parameter: ' + query.cl}
 			}
 
-			let prevTempGateCl = await generalOpTarget.setTemporaryGate(cl, query.who, query.reason)
+			let prevTempGateCl = await generalOpTarget.setTemporaryGate(cl, query.who, query.reason, silent)
 
 			this.ipcLogger.info(`Setting temporary gate CL=${cl} on ${botname} : ${branch.name} (was CL ${prevTempGateCl}), ` +
 														`requested by ${query.who} (Reason: ${query.reason})`)
@@ -1023,7 +1123,7 @@ export class IPC {
 				return {statusCode: 400, message: 'Only valid to call for an edge'}
 			}
 
-			generalOpTarget.clearTemporaryGate(query.who, query.reason)
+			generalOpTarget.clearTemporaryGate(query.who, query.reason, silent)
 
 			this.ipcLogger.info(`Removing temporary gate on ${botname} : ${branch.name}, ` +
 														`requested by ${query.who} (Reason: ${query.reason})`)
@@ -1065,6 +1165,23 @@ export class IPC {
 				reconsiderArgs.commandOverride = commandText
 			}
 
+			// Where a conflict shelf goes, when the caller says: checked now, so a bad name is a refusal
+			// here rather than a failure in the middle of a merge.
+			if (query.workspace) {
+				const targetBranch = edgeName ? map.getBranch(edgeName) : null
+				if (!targetBranch) {
+					return {statusCode: 400, message: 'workspace needs one target: give it with an edge reconsider'}
+				}
+				if (reconsiderArgs.additionalFlags && reconsiderArgs.additionalFlags.includes('stomp')) {
+					return {statusCode: 400, message: 'workspace can\'t be given with #stomp'}
+				}
+				const checked = await IPC.checkShelfWorkspace(query.workspace, targetBranch, query, tags, true, this.ipcLogger)
+				if (!('workspace' in checked)) {
+					return checked
+				}
+				reconsiderArgs.workspace = checked.workspace
+			}
+
 			try {
 				generalOpTarget.reconsider(query.who, cl, reconsiderArgs)
 			}
@@ -1072,7 +1189,27 @@ export class IPC {
 				throw err
 			}
 			return OPERATION_SUCCESS
-		
+
+		// Requires: cl, from (the shelf's workspace now), workspace (on the edge's target stream)
+		case 'move_shelf': {
+			const moveTarget = edgeName ? map.getBranch(edgeName) : null
+			if (!edge || !moveTarget) {
+				return {statusCode: 400, message: 'Only valid to call for an edge'}
+			}
+			cl = parseInt(query.cl)
+			if (isNaN(cl)) {
+				return {statusCode: 400, message: 'Invalid CL parameter: ' + query.cl}
+			}
+			if (!query.from || !query.workspace) {
+				return {statusCode: 400, message: 'from and workspace parameters are required'}
+			}
+			const checked = await IPC.checkShelfWorkspace(query.workspace, moveTarget, query, tags, true, this.ipcLogger)
+			if (!('workspace' in checked)) {
+				return checked
+			}
+			return edge.moveShelf(cl, query.from, checked.workspace, !!tags && isPrivileged(tags))
+		}
+
 		case 'acknowledge':
 			cl = parseInt(query.cl)
 
@@ -1080,7 +1217,19 @@ export class IPC {
 				return {statusCode: 400, message: 'Invalid CL parameter: ' + cl}
 			}
 
-			operationResult = generalOpTarget.acknowledge(query.who, cl)
+			// acknowledgeAs: the claim is recorded as a Slack user mention rather than the caller's user, for
+			// an automated resolver whose Slack presence (the bot it listens on) isn't its Perforce user's
+			// email, so nags reach the bot. Only a single user mention; who asked is logged.
+			let acknowledger = query.who
+			if (query.acknowledgeAs !== undefined) {
+				if (!isSlackUserMention(query.acknowledgeAs)) {
+					return {statusCode: 400, message: 'acknowledgeAs must be a Slack user mention, like <@U012345|Name>'}
+				}
+				acknowledger = query.acknowledgeAs
+				this.ipcLogger.info(`${query.who} acknowledging CL ${cl} on ${botname}:${branch.name}${edgeName ? `->${edgeName}` : ''} as ${acknowledger}`)
+			}
+
+			operationResult = generalOpTarget.acknowledge(acknowledger, cl)
 			if (operationResult.success) {
 				return OPERATION_SUCCESS
 			} else {
@@ -1107,8 +1256,7 @@ export class IPC {
 			if (isNaN(cl)) {
 				return { statusCode: 400, message: 'Invalid CL parameter: ' + cl }
 			}
-			const workspace : string = query.workspace
-			if (!workspace) {
+			if (!query.workspace) {
 				return { statusCode: 400, message: 'Workspace parameter is required' }
 			}
 
@@ -1120,6 +1268,17 @@ export class IPC {
 			if (bot.getNumConflicts() === 0) {
 				return { statusCode: 400, message: 'No conflicts found.' }
 			}
+
+			const shelfTarget = map.getBranch(target)
+			if (!shelfTarget) {
+				return { statusCode: 400, message: `Unknown target ${target}` }
+			}
+			// any stream: the shelf notice warns when the workspace's isn't the target's
+			const checkedWorkspace = await IPC.checkShelfWorkspace(query.workspace, shelfTarget, query, tags, false, this.ipcLogger)
+			if (!('workspace' in checkedWorkspace)) {
+				return checkedWorkspace
+			}
+			const workspace = checkedWorkspace.workspace
 
 			// 'Shelve & Skip': once the shelf is created successfully, the edge bot also skips the CL
 			const skipAfterShelf = query.skipAfterShelf === 'true'
@@ -1255,8 +1414,9 @@ export class IPC {
 			}
 			return { statusCode: operationResult.code === 'forbidden' ? 403 : 400, message: operationResult.message }
 
-		// Requires: cl, target, shelfCl; optional resolvedBy (an automated resolver's name). Queues
-		// a shelf resolving the blockage on cl; the outcome is the conflict's shelfSubmit status.
+		// Requires: cl, target, shelfCl; optional resolvedBy (an automated resolver's name) and
+		// acceptPartial=true (the shelf is the whole resolution, even if it leaves files of cl out).
+		// Queues a shelf resolving the blockage on cl; the outcome is the conflict's shelfSubmit status.
 		case 'submit_shelf': {
 			// whole numbers only: a typo like "12 34" must not submit (and delete) shelf 12
 			const wholeNumber = (value: string | undefined) => /^\s*\d+\s*$/.test(value || '') ? parseInt(value!) : NaN
@@ -1272,11 +1432,53 @@ export class IPC {
 			}
 
 			const shelfResult = await bot.submitShelf(query.who, cl, target, shelfCl, query.whoEmail,
-				query.tags !== undefined ? query.tags.split(',').filter(Boolean) : undefined, query.resolvedBy || undefined)
+				query.tags !== undefined ? query.tags.split(',').filter(Boolean) : undefined, query.resolvedBy || undefined,
+				query.acceptPartial === 'true')
 			if (shelfResult.success) {
 				return { statusCode: 200, message: shelfResult.message }
 			}
 			return { statusCode: shelfResult.code === 'forbidden' ? 403 : 400, message: shelfResult.message }
+		}
+
+		// Privileged callers only. Requires: shelves, a JSON list of {cl, shelfCl} with optional conflict, fixed and
+		// acceptPartial; optional resolvedBy, as for submit_shelf. Answers with each entry's outcome.
+		case 'schedule_shelves': {
+			if (!edgeName) {
+				return {statusCode: 400, message: 'Only valid to call for an edge'}
+			}
+			if (!(tags && isPrivileged(tags))) {
+				return {statusCode: 403, message: `${query.who} is not authorized to schedule shelves`}
+			}
+			const requests = parseScheduledShelves(query.shelves)
+			if (typeof requests === 'string') {
+				return {statusCode: 400, message: requests}
+			}
+			const scheduleResult = await bot.scheduleShelves(query.who, edgeName, requests, query.whoEmail, query.resolvedBy || undefined)
+			return scheduleResult.success
+				? {statusCode: 200, message: scheduleResult.message, data: {entries: scheduleResult.entries}}
+				: {statusCode: scheduleResult.code === 'forbidden' ? 403 : 400, message: scheduleResult.message}
+		}
+
+		// Privileged callers only. Requires: cls, a comma-separated list, or all=true.
+		case 'unschedule_shelves': {
+			if (!edgeName) {
+				return {statusCode: 400, message: 'Only valid to call for an edge'}
+			}
+			if (!(tags && isPrivileged(tags))) {
+				return {statusCode: 403, message: `${query.who} is not authorized to unschedule shelves`}
+			}
+			const all = query.all === 'true'
+			if (all === (query.cls !== undefined)) {
+				return {statusCode: 400, message: 'Pass either cls or all=true'}
+			}
+			const cls = all ? undefined : parseClList(query.cls)
+			if (typeof cls === 'string') {
+				return {statusCode: 400, message: cls}
+			}
+			const unscheduleResult = bot.unscheduleShelves(query.who, edgeName, cls)
+			return unscheduleResult.success
+				? {statusCode: 200, message: unscheduleResult.message, data: {cls: unscheduleResult.cls}}
+				: {statusCode: 400, message: unscheduleResult.message}
 		}
 
 		// Read-only: who may approve this edge, for the approve page to show up front.
@@ -1305,3 +1507,6 @@ export class IPC {
 		return {statusCode: 404, message: 'Unrecognized node op: ' + operation}
 	}
 }
+
+// a Slack user mention, as acknowledgeAs records an acknowledger (shelf-submit.ts)
+export { isSlackUserMention }

@@ -24,6 +24,7 @@
 	--rm-info-block-pause-bg: lightgoldenrodyellow;
 	--rm-info-block-conflict-bg: #eeb8b8;
 	--rm-info-block-deferred-bg: #d4edff;
+	--rm-deep-link-highlight: #ffe58a;
 
 	--rm-tab-bg: #f5f5f5;
 	--rm-tab-inactive-border: #d6d6d6;
@@ -124,6 +125,7 @@ html.dark {
 	--rm-info-block-pause-bg: #4a4225;
 	--rm-info-block-conflict-bg: #5c2a2a;
 	--rm-info-block-deferred-bg: #1f3a4a;
+	--rm-deep-link-highlight: #6b5a1e;
 
 	--rm-tab-bg: #23262c;
 	--rm-tab-inactive-border: #3a3d44;
@@ -382,7 +384,7 @@ html.dark .branch-graph .cluster polygon {
 	stroke: #b8bcc4;
 }
 /* Edges: recolor stroke + fill (arrowheads use fill) for each EDGE_STYLES color. */
-/* defaultFlow = blue */
+/* populate = blue */
 html.dark .branch-graph .edge path[stroke="blue"],
 html.dark .branch-graph .edge polygon[stroke="blue"],
 html.dark .branch-graph .edge path[stroke="#0000ff"],
@@ -452,7 +454,6 @@ html.dark .graph-key {
 html.dark .auto-merge-arrow       { color: #e4e6eb; }
 html.dark .gated-auto-merge-arrow { color: #ffb74d; }
 html.dark .on-request-arrow       { color: #b8bcc4; }
-html.dark .default-flow-arrow     { color: #7ab8ff; }
 html.dark .block-assets-arrow     { color: #b8bcc4; }
 html.dark .roboshelf-arrow        { color: #c58fff; }
 html.dark .red-arrow              { color: #ff7b7b; }

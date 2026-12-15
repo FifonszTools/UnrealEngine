@@ -67,7 +67,6 @@ const _LEGEND_CLASS_BY_EDGE_STYLE = {
     gated:       'gated-auto-merge-arrow',
     onRequest:   'on-request-arrow',
     blockAssets: 'block-assets-arrow',
-    defaultFlow: 'default-flow-arrow',
     roboshelf:   'roboshelf-arrow'
 };
 
@@ -190,7 +189,10 @@ function savePNG() {
 }
 
 function showFlowGraph(data, args, addlegend) {
-    const { lines, usedEdgeStyles } = makeGraph(data, args);
+    const { lines, usedEdgeStyles, nodes } = makeGraph(data, args);
+    if (args.onGraphNodes && nodes) {
+        args.onGraphNodes(nodes);
+    }
     const graphContainer = $('<div class="clearfix">');
     const flowGraph = $('<div class="flow-graph" style="display:inline-block;">').appendTo(graphContainer);
     flowGraph.append($('<div>').css('text-align', 'center').text("Building graph..."));
@@ -224,6 +226,13 @@ function showFlowGraph(data, args, addlegend) {
         // Apply theme-aware node coloring (turns custom fills into outlines
         // under dark mode) once the SVG is in the DOM.
         applyThemeToNodeColors(svgEl[0]);
+        if (args.onNodeClick) {
+            // graphviz puts the node id in the node's <title>
+            svgEl.find('g.node').each(function () {
+                const id = $(this).children('title').text();
+                $(this).on('click', e => args.onNodeClick(id, e));
+            });
+        }
     });
     return graphContainer;
 }

@@ -13,6 +13,7 @@
 
 import { ContextualLogger, sanitizeError } from '../common/logger'
 import { PerforceContext } from '../common/perforce'
+import { BranchGraphInterface } from './branch-interfaces'
 import { GraphBot } from './graphbot'
 import { Status } from './status'
 
@@ -217,10 +218,9 @@ export function backoutDecision(
 
 // Returns a human-readable reason if backout is disabled for the stream, or
 // null if it is allowed (including when no matching node is found).
-export function backoutDisabledReason(graphBots: Iterable<GraphBot>, stream: string): string | null {
+export function backoutDisabledReason(branchGraphs: Iterable<BranchGraphInterface>, stream: string): string | null {
 	const target = stream.toLowerCase()
-	for (const graphBot of graphBots) {
-		const graph = graphBot.branchGraph
+	for (const graph of branchGraphs) {
 		for (const branch of graph.branches) {
 			if (branch.stream && branch.stream.toLowerCase() === target) {
 				if (graph.config.enableBackout === false) {

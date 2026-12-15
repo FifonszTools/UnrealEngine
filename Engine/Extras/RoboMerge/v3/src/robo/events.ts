@@ -8,7 +8,7 @@ import { BotConfig } from './branchdefs';
 import { PersistentConflict } from './conflict-interfaces';
 
 type OnChangeParsed = (arg: ChangeInfo) => void
-type OnBlockage = (arg: Blockage, isNew: boolean) => void
+type OnBlockage = (arg: Blockage, isNew: boolean) => void | Promise<void>
 type OnBlockageAcknowledged = (arg: PersistentConflict) => void
 type OnNagBlockage = (arg: NagBlockageEvent) => void
 type OnCommit = (arg: PendingChange) => void
@@ -19,6 +19,7 @@ type OnPause = (arg: PauseEvent) => void
 type OnUnpause = (arg: PauseEvent) => void
 type OnTemporaryGate = (arg: TemporaryGateEvent) => void
 type OnBranchUnblocked = (arg: PersistentConflict) => void
+type OnResolvingChangeFound = (arg: PersistentConflict) => void
 type OnConflictStatus = (arg: boolean) => void
 type OnBeginIntegratingToGate = (arg: BeginIntegratingToGateEvent) => void
 type OnEndIntegratingToGate = (arg: EndIntegratingToGateEvent) => void
@@ -46,6 +47,17 @@ export interface UserNotificationEvent {
 	emailBody: string
 	/** Sent as a file in the DM thread, or appended to the email body */
 	details?: string
+	/** Slack only: buttons that move the shelf to one of these workspaces */
+	shelfMoves?: ShelfMoveOffer
+}
+export interface ShelfMoveOffer {
+	bot: string
+	node: string
+	edge: string
+	shelfCl: number
+	/** The workspace the shelf is in now */
+	from: string
+	workspaces: string[]
 }
 type OnUserNotification = (arg: UserNotificationEvent) => void
 
@@ -61,6 +73,7 @@ export interface BotEventHandler {
 	onUnpause?: OnUnpause
 	onTemporaryGate?: OnTemporaryGate
 	onBranchUnblocked?: OnBranchUnblocked
+	onResolvingChangeFound?: OnResolvingChangeFound
 	onConflictStatus?: OnConflictStatus
 
 	onBeginIntegratingToGate?: OnBeginIntegratingToGate
@@ -130,6 +143,11 @@ export class BotEvents {
 		this.branchUnblockedListeners.push(listener)
 	}
 
+	// Fired when the change that resolved a blockage is found after it was reported unblocked
+	onResolvingChangeFound(listener: OnResolvingChangeFound) {
+		this.resolvingChangeFoundListeners.push(listener)
+	}
+
 	// Fired if a bot becomes conflict free or loses that status
 	onConflictStatus(listener: OnConflictStatus) {
 		this.conflictStatusListeners.push(listener)
@@ -170,6 +188,7 @@ export class BotEvents {
 				case 'onUnpause': this.unpauseListeners.push(arg => prop.call(handler, arg)); break
 				case 'onTemporaryGate': this.temporaryGateListeners.push(arg => prop.call(handler, arg)); break
 				case 'onBranchUnblocked': this.branchUnblockedListeners.push(arg => prop.call(handler, arg)); break
+				case 'onResolvingChangeFound': this.resolvingChangeFoundListeners.push(arg => prop.call(handler, arg)); break
 				case 'onConflictStatus': this.conflictStatusListeners.push(arg => prop.call(handler, arg)); break
 				case 'onBeginIntegratingToGate': this.beginIntegratingToGateListeners.push(arg => prop.call(handler, arg)); break
 				case 'onEndIntegratingToGate': this.endIntegratingToGateListeners.push(arg => prop.call(handler, arg)); break
@@ -191,6 +210,7 @@ export class BotEvents {
 	protected readonly unpauseListeners: OnUnpause[] = []
 	protected readonly temporaryGateListeners: OnTemporaryGate[] = []
 	protected readonly branchUnblockedListeners: OnBranchUnblocked[] = []
+	protected readonly resolvingChangeFoundListeners: OnResolvingChangeFound[] = []
 	protected readonly conflictStatusListeners: OnConflictStatus[] = []
 	protected readonly beginIntegratingToGateListeners: OnBeginIntegratingToGate[] = []
 	protected readonly endIntegratingToGateListeners: OnEndIntegratingToGate[] = []
@@ -206,10 +226,10 @@ export class BotEventTriggers extends BotEvents {
 		}
 	}
 
-	reportBlockage(arg: Blockage, isNew: boolean) {
-		for (const listener of this.blockageListeners) {
-			listener(arg, isNew)
-		}
+	// Settles once every listener has finished, e.g. the blockage is posted to Slack
+	reportBlockage(arg: Blockage, isNew: boolean): Promise<void> {
+		const listening = this.blockageListeners.map(listener => listener(arg, isNew))
+		return Promise.all(listening).then(() => {})
 	}
 
 	reportBlockageAcknowledged(arg: PersistentConflict) {
@@ -268,6 +288,12 @@ export class BotEventTriggers extends BotEvents {
 
 	reportBranchUnblocked(arg: PersistentConflict) {
 		for (const listener of this.branchUnblockedListeners) {
+			listener(arg)
+		}
+	}
+
+	reportResolvingChangeFound(arg: PersistentConflict) {
+		for (const listener of this.resolvingChangeFoundListeners) {
 			listener(arg)
 		}
 	}

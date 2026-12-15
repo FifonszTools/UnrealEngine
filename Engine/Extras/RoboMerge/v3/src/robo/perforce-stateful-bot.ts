@@ -22,6 +22,8 @@ export abstract class PerforceStatefulBot implements BotIPC {
 	abstract isActive: boolean
 
 	isRunning = false
+	// still fetching its starting CL
+	isStarting = false
 	readonly pauseState: PauseState
 
 	constructor(protected readonly settings: Context, unblockFunc: (reason: string) => void, initialCl?: number) {
@@ -181,7 +183,13 @@ export abstract class PerforceStatefulBot implements BotIPC {
 		this.isRunning = true;
 
 		if (this.lastCl <= 0) {
-			await this.setBotToLatestCl()
+			this.isStarting = true
+			try {
+				await this.setBotToLatestCl()
+			}
+			finally {
+				this.isStarting = false
+			}
 
 			// start ticking
 			this.logger.info(`Began monitoring ${this.fullName} at CL ${this.lastCl} (INITIAL)`);

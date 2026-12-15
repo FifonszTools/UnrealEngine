@@ -90,12 +90,27 @@ function getMergeMethodStyle(mergeMethod) {
 		case "manual_merge":
 			return {color: "darkgray", style: "dashed"}
 		case "populate":
-			return {color: "blue", style: "dashed"}
+			return {color: "blue", style: "solid"}
+		case "art_bulk_merge":
+			return {color: "blueviolet", style: "solid"}
 		case "transfer":
 			return {color: "orange", style: "solid"}
 	}
 	console.log("UNKNOWN CASE: " + mergeMethod)
 	return {color: "pink", style: "solid"}
+}
+
+// as the legend names them
+function getMergeMethodName(mergeMethod) {
+	switch(mergeMethod) {
+		case "automerge": return "auto merge"
+		case "merge_with_conflict": return "merge w/ conflict"
+		case "manual_merge": return "manual merge"
+		case "populate": return "populate"
+		case "art_bulk_merge": return "bulk merge by ART"
+		case "transfer": return "transfer"
+	}
+	return mergeMethod
 }
 
 function getStreamGraphName(streamDisplayName) {
@@ -154,7 +169,64 @@ async function generateChangeList(dataObj) {
 	return html
 }
 
-function createGraph(changes) {
+// Pending merges: colour by what holds them up
+// the branches page's status colours, read from the theme for the graph
+function statusColor(cssVar, fallback) {
+	const value = getComputedStyle(document.documentElement).getPropertyValue(cssVar).trim()
+	return dotString(value || fallback)
+}
+
+function getPendingStyle(state) {
+	switch (state) {
+		case "blocked":
+		case "behind-blockage":
+		case "bot-stopped":
+			return {color: statusColor("--rm-status-blocked", "darkred"), legendClass: "pending-red-arrow"}
+		case "paused":
+			return {color: statusColor("--rm-status-retrying", "orange"), legendClass: "pending-amber-arrow"}
+		case "gate":
+			return {color: statusColor("--rm-status-deferred", "lightblue"), legendClass: "pending-blue-arrow"}
+	}
+	return {color: statusColor("--rm-status-aging-mild", "gray"), legendClass: "pending-grey-arrow"}
+}
+
+// A DOT string literal
+function dotString(text) {
+	return '"' + String(text).replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"'
+}
+
+// The dashboard row for what a pending merge waits on: the edge, or the node for an entry about the node itself
+function pendingDashboardUrl(hop) {
+	const split = name => {
+		const colon = name.indexOf(':')
+		return {bot: name.slice(0, colon), branch: name.slice(colon + 1)}
+	}
+	const source = split(hop.from.node)
+	return makeDashboardUrl(source.bot, source.branch, hop.targetNode === hop.from.node ? null : split(hop.targetNode).branch)
+}
+
+function generatePendingList(dataObj) {
+	const pending = dataObj.pending || []
+	const message = dataObj.projectionMessage ? `<p class="text-muted">${htmlAttrEscape(dataObj.projectionMessage)}</p>` : ""
+	if (pending.length === 0) {
+		return message ? `<div style="margin: 0 auto 1em; width: 80%;">${message}</div>` : ""
+	}
+	let html = '<div style="margin: 0 auto 1em; width: 80%;"><h5>Pending</h5>' + message + '<table class="table table-sm"><thead><tr>'
+		+ '<th>Target</th><th>From</th><th>Waiting on</th></tr></thead><tbody>'
+	for (const hop of pending) {
+		const from = hop.from.cl ? `${hop.from.stream} (CL# ${hop.from.cl})` : `${hop.from.stream} (predicted)`
+		html += "<tr>"
+		html += `<td><b>${htmlAttrEscape(hop.target)}</b></td>`
+		html += `<td>${htmlAttrEscape(from)}</td>`
+		html += `<td><a href="${htmlAttrEscape(pendingDashboardUrl(hop))}" target="_blank">${htmlAttrEscape(hop.reason)}</a></td>`
+		html += "</tr>"
+	}
+	html += "</tbody></table></div>"
+	return html
+}
+
+function createGraph(changes, pending) {
+	pending = pending || []
 	let lines = [
 		'digraph robomerge {',
 		'fontname="sans-serif"; labelloc=top; fontsize=16;',
@@ -176,17 +248,44 @@ function createGraph(changes) {
 		const attrStrs = attrs.map(([key, value]) => `${key}=${value}`)
 		lines.push(`_${change} [${attrStrs.join(', ')}];`);	
 	}
+	// Predicted nodes are dashed boxes, one per stream as the server predicts them; pending merges dotted arrows
+	// coloured by what holds them up. A merge whose source isn't drawn isn't either.
+	const keepPendingClasses = new Set();
+	const predictedNodes = new Set();
+	for (const hop of pending) {
+		// a syntax error or a source that couldn't be worked out: in the table only
+		if (hop.targetNode === hop.from.node) {
+			continue
+		}
+		const sourceKey = "p:" + hop.from.stream
+		const sourceId = hop.from.reached
+			? (hop.from.cl !== undefined && hop.from.cl in changes ? `_${hop.from.cl}` : null)
+			: (predictedNodes.has(sourceKey) ? dotString(sourceKey) : null)
+		if (!sourceId) {
+			continue
+		}
+		const targetKey = "p:" + hop.target
+		if (!predictedNodes.has(targetKey)) {
+			predictedNodes.add(targetKey)
+			lines.push(`${dotString(targetKey)} [label=<<b>${htmlAttrEscape(getStreamGraphName(hop.target))}</b><br/><i>pending</i>>, tooltip=${dotString(`${hop.target}: ${hop.reason}`)}, style="filled,dashed", fillcolor=white, margin="0.5,0.1", fontsize=15];`)
+		}
+		const style = getPendingStyle(hop.state)
+		keepPendingClasses.add(style.legendClass)
+		lines.push(`${sourceId} -> ${dotString(targetKey)} [color=${style.color}, style=dotted, penwidth=3, class="pending", tooltip=${dotString(hop.reason)}];`)
+	}
 	// Track which mergeMethods this graph actually uses so we can prune the
 	// legend down to only the relevant rows below.
 	const usedMergeMethods = new Set();
 	for (let change in changes) {
 		if (changes[change].sourceCL in changes) {
 			usedMergeMethods.add(changes[change].mergeMethod);
+			const source = changes[changes[change].sourceCL]
+			const tooltip = dotString(`${source.streamDisplayName} CL ${changes[change].sourceCL} -> ${changes[change].streamDisplayName} CL ${change} (${getMergeMethodName(changes[change].mergeMethod)})`)
 			if (changes[change].mergeMethod == "automerge") {
-				lines.push(`_${changes[change].sourceCL} -> _${change};`)
+				lines.push(`_${changes[change].sourceCL} -> _${change} [tooltip=${tooltip}];`)
 			} else {
 				const mergeMethodStyle = getMergeMethodStyle(changes[change].mergeMethod)
-				lines.push(`_${changes[change].sourceCL} -> _${change} [color=${mergeMethodStyle.color}, style=${mergeMethodStyle.style}];`)
+				lines.push(`_${changes[change].sourceCL} -> _${change} [color=${mergeMethodStyle.color}, style=${mergeMethodStyle.style}, tooltip=${tooltip}];`)
 			}
 		}
 	}
@@ -194,11 +293,12 @@ function createGraph(changes) {
 
 	// mergeMethod → legend row's .arrow CSS class. Keep in sync with the
 	// trackchange.html legend (Auto merge / Merge w/ conflict / Manual merge
-	// / Populate / Transfer).
+	// / Bulk merge by ART / Populate / Transfer).
 	const LEGEND_CLASS_BY_MERGE_METHOD = {
 		automerge:           'auto-merge-arrow',
 		merge_with_conflict: 'red-arrow',
 		manual_merge:        'on-request-arrow',
+		art_bulk_merge:      'art-bulk-arrow',
 		populate:            'populate-arrow',
 		transfer:            'gated-auto-merge-arrow'
 	};
@@ -207,6 +307,7 @@ function createGraph(changes) {
 		const cls = LEGEND_CLASS_BY_MERGE_METHOD[m];
 		if (cls) keepClasses.add(cls);
 	});
+	keepPendingClasses.forEach(cls => keepClasses.add(cls));
 
     // Column layout: scrollable graph on top, centered legend underneath.
     // The legend lives outside the scroll container so it stays steady when
@@ -230,7 +331,10 @@ function createGraph(changes) {
         if (typeof pruneLegendByClasses === 'function') {
             pruneLegendByClasses($legend, keepClasses);
         }
-        $legend.appendTo(graphContainer);
+        // no arrows drawn, no legend (pruning keeps every row when there is nothing to keep)
+        if (keepClasses.size > 0) {
+            $legend.appendTo(graphContainer);
+        }
         const span = $('<div style="margin: auto; display: flex; justify-content: center;">').html(svg);
         const svgEl = $('svg', span).addClass('branch-graph');
         const naturalHeight = parseInt(svgEl.attr('height'));
@@ -241,6 +345,10 @@ function createGraph(changes) {
         flowGraph.append(span);
         // Apply theme-aware node coloring (custom fills → outlines on dark).
         if (typeof applyThemeToNodeColors === 'function') applyThemeToNodeColors(svgEl[0]);
+    })
+    .catch(err => {
+        console.error('Track Change graph failed to render', err);
+        flowGraph.empty().append($('<div>').css('text-align', 'center').text("The graph could not be drawn."));
     });
     return graphContainer;
 }
@@ -248,6 +356,11 @@ function createGraph(changes) {
 async function buildResults(data) {
 	if (Object.keys(data.data.changes).length > 0) {
 		const $successPanel = $('#success-panel');
+		if (data.data.unreliableMessage) {
+			$('#unreliable-banner', $successPanel)
+				.text(data.data.unreliableMessage)
+				.show();
+		}
 		if (data.data.partialMessage) {
 			$('#partial-banner', $successPanel)
 				.text(data.data.partialMessage)
@@ -255,7 +368,8 @@ async function buildResults(data) {
 		}
 		$('#changes', $successPanel).html(await generateChangeList(data.data));
 		$successPanel.show();
-		$('#graph').append(createGraph(data.data.changes))
+		$('#graph').append(createGraph(data.data.changes, data.data.pending))
+		$('#pending').html(generatePendingList(data.data))
 	} else {
 		const $errorPanel = $('#error-panel');
 		$('pre', $errorPanel).html('No results found.')
@@ -290,7 +404,21 @@ function friendlyErrorMessage(error) {
 	return 'Internal error: ' + (error.message || 'unknown');
 }
 
+// none / next hop / full route: reloads the page with the projection asked for
+function initProjectionToggle() {
+	const current = new URLSearchParams(window.location.search).get("projection") || "next"
+	$("#projection-toggle button").each(function() {
+		const $button = $(this)
+		$button.toggleClass("active", $button.attr("data-projection") === current)
+	}).on("click", function() {
+		const url = new URL(window.location.href)
+		url.searchParams.set("projection", $(this).attr("data-projection"))
+		window.location.href = url.toString()
+	})
+}
+
 function doit(query) {
+	initProjectionToggle()
 	$.get(query)
 	.then(data => buildResults(data))
 	.catch(error => {
@@ -305,6 +433,7 @@ function receivedTrackingResults(message) {
 	$('#loadingDiv').fadeOut("fast", "swing", function() { 
 		$('#changes').fadeIn("fast") 
 		$('#graph').fadeIn("fast")
+		$('#pending').fadeIn("fast")
 	})
 }
 

@@ -22,6 +22,8 @@
 				data: {
 					originalCL: { cl: ORIGINAL_CL },
 					swarmURL: SWARM,
+					// as if the tracked CL carried #ROBOMERGE-TRACK-IGNORE
+					unreliableMessage: `CL# ${ORIGINAL_CL} is flagged as unreliable for tracking (#ROBOMERGE-TRACK-IGNORE). It is tracked here because you asked for it directly; tracking any other change ignores it.`,
 					changes: {
 						'53193322': {
 							streamDisplayName: '//Test/Main',
@@ -74,7 +76,28 @@
 							sourceCL: 53193355,
 							reconsiderInfo: []
 						}
-					}
+					},
+					// merges still to come, one for each kind of hold-up
+					pending: [
+						{target: '//Test/Dev-Feature', targetNode: 'TEST:Dev-Feature', from: {node: 'TEST:Dev-Main', stream: '//Test/Dev-Main', cl: 53193335, reached: true},
+							route: ['TEST:Dev-Main', 'TEST:Dev-Feature'], state: 'blocked', reason: 'Merge conflict (jane.doe)',
+							since: '2026-11-30T09:12:00.000Z', blockage: {change: 53193335, owner: 'jane.doe', message: 'Merge conflict'}, predicted: true},
+						{target: '//Test/Dev-Feature-Sub', targetNode: 'TEST:Dev-Feature-Sub', from: {node: 'TEST:Dev-Feature', stream: '//Test/Dev-Feature'},
+							route: ['TEST:Dev-Main', 'TEST:Dev-Feature', 'TEST:Dev-Feature-Sub'], state: 'after', reason: 'after Dev-Main -> Dev-Feature',
+							after: 'Dev-Main -> Dev-Feature', predicted: true},
+						{target: '//Test/Release-1.0', targetNode: 'TEST:Release-1.0', from: {node: 'TEST:Main', stream: '//Test/Main', cl: 53193322, reached: true},
+							route: ['TEST:Main', 'TEST:Release-1.0'], state: 'gate', reason: 'waiting for CIS (last good CL 53193300)',
+							gate: {message: 'waiting for CIS', lastGoodCL: 53193300}, predicted: true},
+						{target: '//Test2/Dev-Partner', targetNode: 'TEST2:Dev-Partner', from: {node: 'TEST2:Dev', stream: '//Test2/Dev', cl: 53193355, reached: true},
+							route: ['TEST2:Dev', 'TEST2:Dev-Partner'], state: 'queued', reason: 'queued', predicted: true},
+						{target: '//Test2/Dev-Shelf', targetNode: 'TEST2:Dev-Shelf', from: {node: 'TEST2:Dev', stream: '//Test2/Dev', cl: 53193355, reached: true},
+							route: ['TEST2:Dev', 'TEST2:Dev-Shelf'], state: 'manual', reason: 'shelved for a manual merge', predicted: true},
+						{target: '//Test2/Partner-Staging', targetNode: 'PARTNER:Partner-Staging', from: {node: 'PARTNER:Dev', stream: '//Test2/Dev', cl: 53193355, reached: true},
+							route: ['PARTNER:Dev', 'PARTNER:Partner-Staging'], state: 'bot-stopped', reason: 'PARTNER is stopped', predicted: true},
+						{target: '//Test2/Dev-Beta-Staging', targetNode: 'TEST2:Dev-Beta-Staging', from: {node: 'TEST2:Dev-Beta-Staging', stream: '//Test2/Dev-Beta-Staging', cl: 53193366, reached: true},
+							route: ['TEST2:Dev-Beta-Staging'], state: 'syntax-error', reason: 'syntax error at Dev-Beta-Staging', predicted: true}
+					],
+					statusAsOf: [{bot: 'TEST', takenAt: '2026-11-30T09:30:00.000Z', ageSeconds: 12}, {bot: 'TEST2', takenAt: '2026-11-30T09:29:50.000Z', ageSeconds: 22}]
 				}
 			};
 
@@ -89,7 +112,19 @@
 					return $.Deferred().resolve(data).promise();
 				};
 				if (url === '/api/branches' && window.__mockBranchData) return reply(window.__mockBranchData);
-				if (url.startsWith('/trackchange')) return reply(mockTrackChangeData);
+				if (url.startsWith('/trackchange')) {
+					// as the server: none drops the pending merges, next those after the first on a route
+					const projection = new URLSearchParams(url.split('?')[1] || '').get('projection') || 'next';
+					const data = {...mockTrackChangeData.data};
+					if (projection === 'none') {
+						delete data.pending;
+						delete data.statusAsOf;
+					}
+					else if (projection === 'next') {
+						data.pending = data.pending.filter(hop => hop.state !== 'after');
+					}
+					return reply({data});
+				}
 				// External git-sync commit lookup the page tries — skip with a 3s
 				// timeout-style failure so the page doesn't hang on it.
 				if (typeof url === 'string' && url.includes('gitsync')) {
@@ -114,7 +149,10 @@
 	<link rel="stylesheet" href="/css/fontawesome.5.9.0.all.min.css">
 
 	<script>
-		$(() => { doTrackChange('/trackchange?cl=53193322'); });
+		$(() => {
+			const projection = new URLSearchParams(window.location.search).get('projection');
+			doTrackChange('/trackchange?cl=53193322' + (projection ? '&projection=' + encodeURIComponent(projection) : ''));
+		});
 	</script>
 </head>
 <body>
@@ -149,7 +187,18 @@
 	</div>
 
 	<div id="success-panel" style="display:none;">
+		<div id="unreliable-banner" class="alert alert-warning" role="alert" style="display:none; margin-bottom: 1em;"></div>
+		<div id="partial-banner" class="alert alert-warning" role="alert" style="display:none; margin-bottom: 1em;"></div>
 		<div id="changes" style="display:none;"></div>
+		<div id="projection-toggle" class="text-center" style="margin-bottom: 1em;">
+			Pending merges:
+			<div class="btn-group btn-group-sm" role="group">
+				<button type="button" class="btn btn-outline-secondary" data-projection="none">None</button>
+				<button type="button" class="btn btn-outline-secondary" data-projection="next">Next hop</button>
+				<button type="button" class="btn btn-outline-secondary" data-projection="full">Full route</button>
+			</div>
+		</div>
+		<div id="pending" style="display:none;"></div>
 		<div id="graph" style="display:none; margin: auto; text-align: center;"></div>
 
 		<div id="graph-key-template" class="graph-key initiallyHidden">Merge type
@@ -157,8 +206,13 @@
 				<tr title="Change was automatically merged"><td class="arrow auto-merge-arrow"></td><td class="arrow-label">Auto merge</td></tr>
 				<tr title="Change was manually merged to resolve a conflict"><td class="arrow red-arrow"></td><td class="arrow-label">Merge w/ conflict</td></tr>
 				<tr title="Change was manually merged, likely as part of a bulk merge"><td class="arrow on-request-arrow"></td><td class="arrow-label">Manual merge</td></tr>
+				<tr title="Change was merged as part of a bulk merge by ART"><td class="arrow art-bulk-arrow"></td><td class="arrow-label">Bulk merge by ART</td></tr>
 				<tr title="Change was part of a populate"><td class="arrow populate-arrow"></td><td class="arrow-label">Populate</td></tr>
 				<tr title="Change was transferred from one server to another"><td class="arrow gated-auto-merge-arrow"></td><td class="arrow-label">Transfer</td></tr>
+				<tr title="Pending merge held by a blockage or a stopped bot"><td class="arrow pending-red-arrow"></td><td class="arrow-label">Pending: blocked / bot stopped</td></tr>
+				<tr title="Pending merge held by a pause"><td class="arrow pending-amber-arrow"></td><td class="arrow-label">Pending: paused</td></tr>
+				<tr title="Pending merge waiting on a gate: CIS or an integration window"><td class="arrow pending-blue-arrow"></td><td class="arrow-label">Pending: waiting on gate</td></tr>
+				<tr title="Merge expected, with nothing holding it up"><td class="arrow pending-grey-arrow"></td><td class="arrow-label">Projected</td></tr>
 			</table>
 		</div>
 	</div>

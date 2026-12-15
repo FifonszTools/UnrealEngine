@@ -2,6 +2,14 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 "use strict"
 
+// A path on this server to go to after sign-in, or '/': the rules of sanitizeRedirect (okta-oauth.ts)
+function safeRedirect(value) {
+	if (!value || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\') || /[\x00-\x1f]/.test(value)) {
+		return '/'
+	}
+	return value
+}
+
 $(async () => {
 
 	const $ldapForm = $('.login-form .ldap-form');
@@ -13,15 +21,16 @@ $(async () => {
 
 	const $oktaForm = $('.login-form .okta-form');
 
-	// Preserve any hash from the URL so it survives the LDAP redirect.
-	// The Okta flow bounces through the server, which doesn't pass the hash
-	// along — the redirect there is best-effort.
-	if (window.location.hash) {
-		try {
+	// Preserve any hash from the URL so it survives sign-in: the LDAP path adds it back
+	// below, and for Okta the page the server lands on does (boilerplate.js).
+	// A sign-in that started from here and didn't finish leaves no note behind.
+	try {
+		sessionStorage.removeItem('robomerge_okta_signin');
+		if (window.location.hash) {
 			sessionStorage.setItem('robomerge_auth_hash', window.location.hash);
-		} catch (e) {
-			console.warn('Failed to preserve hash on login page:', e);
 		}
+	} catch (e) {
+		console.warn('Failed to preserve hash on login page:', e);
 	}
 
 	const signInMethod = await $.get('/signInMethod');
@@ -37,6 +46,11 @@ $(async () => {
 			const redirectAfterLogin = urlParams.has("redirect")
 				? decodeURIComponent(urlParams.get("redirect"))
 				: '/';
+			try {
+				sessionStorage.setItem('robomerge_okta_signin', '1');
+			} catch (e) {
+				console.warn('Failed to note Okta sign-in:', e);
+			}
 			window.location = '/oktaStart?redirect=' + encodeURIComponent(redirectAfterLogin);
 		});
 	}
@@ -65,7 +79,7 @@ $(async () => {
 			var urlParams = new URLSearchParams(window.location.search);
 			var redirectString = "/"
 			if (urlParams.has("redirect")) {
-				redirectString = decodeURIComponent(urlParams.get("redirect"))
+				redirectString = safeRedirect(decodeURIComponent(urlParams.get("redirect")))
 			}
 
 			// Retrieve preserved hash from sessionStorage

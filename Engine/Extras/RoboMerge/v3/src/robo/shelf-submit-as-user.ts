@@ -8,7 +8,7 @@ import { Branch } from './branch-interfaces'
 import { GraphBot } from './graphbot'
 import { checkShelfOwnerName, checkShelfPending, checkUnshelvedShelf, perforceRefusal, refusedFiles, shelfAsUserDescription } from './shelf-submit'
 import { Status } from './status'
-import { combineMacros, parseDescription } from './targets'
+import { combineMacros, parseDescription, selfTargetErrors } from './targets'
 
 export interface ShelfAsUserResult {
 	success: boolean
@@ -82,7 +82,7 @@ async function checkAndSubmit(p4: PerforceContext, graphBots: GraphBot[], shelfC
 
 	let shelf: DescribeResult | null = null
 	try {
-		shelf = await p4.describe(shelfCl, { summaryOnly: true, includeShelved: true })
+		shelf = await p4.describe(shelfCl, { includeShelved: true })
 	}
 	catch (err) {
 		if (!/unknown|no such changelist/i.test(String(err))) {
@@ -148,15 +148,25 @@ function descriptionErrors(branch: Branch, description: string, logger: Contextu
 		macros: combineMacros(branch.macros, botConfig.macros),
 		logger
 	})
-	return parsed.errors
+	return [...parsed.errors, ...selfTargetErrors(branch, parsed.writtenArguments)]
 }
 
 // A request whose cleanup failed may have left a changelist with files open in the workspace,
-// which would make every later unshelve fail
-async function revertLeftovers(p4: PerforceContext, workspace: Workspace) {
-	for (const change of await p4.get_pending_changes(workspace.name) as { change: number }[]) {
+// which would make every later unshelve fail. Only a failed revert stops the request: a leftover
+// changelist with nothing open is in nobody's way.
+async function revertLeftovers(p4: PerforceContext, workspace: Workspace, logger: ContextualLogger) {
+	for (const change of await p4.get_pending_changes(workspace.name) as { change: number, shelved?: number }[]) {
 		await p4.revert(workspace, change.change, [])
-		await p4.deleteCl(workspace, change.change)
+		try {
+			// p4 won't delete a changelist that still has shelved files
+			if (change.shelved !== undefined) {
+				await p4.delete_shelved(workspace, change.change)
+			}
+			await p4.deleteCl(workspace, change.change)
+		}
+		catch (err) {
+			logger.warn(sanitizeError(`submit_shelf_as: could not delete leftover CL ${change.change} in ${workspace.name}: ${err}`))
+		}
 	}
 }
 
@@ -166,7 +176,7 @@ async function unshelveAndSubmit(p4: PerforceContext, botname: string, branch: B
 	let newCl: number
 	try {
 		workspace = await acquireCommitWorkspace(p4, stream, botname, logger, 'SHELF')
-		await revertLeftovers(p4, workspace)
+		await revertLeftovers(p4, workspace, logger)
 		// the shelf's own type: a restricted shelf's description stays restricted once submitted
 		// (and on servers that force restricted changes every shelf is restricted)
 		newCl = await p4.new_cl(workspace, description, undefined, undefined, shelf.changeType === 'restricted' ? 'restricted' : 'public')
@@ -176,7 +186,7 @@ async function unshelveAndSubmit(p4: PerforceContext, botname: string, branch: B
 		return { success: false, message: `Could not prepare a changelist for shelf ${shelfCl} (see the RoboMerge log)` }
 	}
 
-	// revert and delete separately, so a failed revert still lets the empty CL go
+	// revert and delete separately, so each failure is logged
 	const cleanup = async () => {
 		try {
 			await p4.revert(workspace, newCl, [])
@@ -219,7 +229,7 @@ async function unshelveAndSubmit(p4: PerforceContext, botname: string, branch: B
 		if (submitted === 0) {
 			// the changelist is gone, which after a dropped connection usually means the submit went in
 			try {
-				const change: any = await p4.describe(newCl, { summaryOnly: true, originalNumber: true })
+				const change: any = await p4.describe(newCl, { originalNumber: true })
 				submitted = change.status === 'submitted' ? Number(change.change) || 0 : 0
 			}
 			catch (err) {

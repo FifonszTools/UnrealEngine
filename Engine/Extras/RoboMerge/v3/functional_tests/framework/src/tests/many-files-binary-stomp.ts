@@ -7,10 +7,7 @@ export const streams: Stream[] = [
 	{name: 'DevBranch', streamType: 'development', parent: 'Main'}
 ]
 
-// 25 files combined with the ROBO_STOMP_VERIFY_BATCH_SIZE=10 the test container
-// sets in run-tests.sh forces verify to split into 3 chunks per step (where,
-// source filelog, target filelog), all dispatched in parallel via Promise.all.
-// Each file gets DEV_REV_COUNT separate revisions on DevBranch before the
+// 25 files go through verify's batched where and filelog steps. Each file gets DEV_REV_COUNT separate revisions on DevBranch before the
 // Main-side conflict — that way the verify result's per-file stompedRevisions
 // array must have DEV_REV_COUNT entries. Pre-fix the step-4 loop only ever
 // emitted ONE entry per file, so a multi-rev assertion catches that regression.

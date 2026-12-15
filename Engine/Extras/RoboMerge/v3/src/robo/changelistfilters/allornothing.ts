@@ -24,10 +24,9 @@ export class AllOrNothingFilter extends ChangelistFilter {
 	static readonly submitPhase = true
 
 	static async shouldFilterAtSubmit(ctx: SubmitFilterContext): Promise<ChangelistFilterResult> {
-		// Bounded, summary-only describe: a populate/very large source CL can overflow an unbounded
-		// describe (see the oversized-CL crash fix). -s omits diffs; read one past the cap to tell
-		// "exactly cap" from "more".
-		const source = await ctx.sourceP4.describe(ctx.sourceCl, { maxFiles: ctx.maxFiles + 1, summaryOnly: true })
+		// Bounded describe: a populate/very large source CL can overflow an unbounded describe.
+		// Read one past the cap to tell "exactly cap" from "more".
+		const source = await ctx.sourceP4.describe(ctx.sourceCl, { maxFiles: ctx.maxFiles + 1 })
 		const sourceCount = source.entries ? source.entries.length : 0
 		if (sourceCount > ctx.maxFiles) {
 			// Can't verify completeness on an over-cap CL. A large CL is MORE likely to span a view
@@ -36,7 +35,7 @@ export class AllOrNothingFilter extends ChangelistFilter {
 			return this.partialResult(ctx.mode, `Source CL too large to verify (> ${ctx.maxFiles} files)`)
 		}
 
-		const targetCount = (await ctx.targetP4.opened(ctx.targetWorkspace, ctx.targetCl)).length
+		const targetCount = (ctx.targetCl > 0 ? (await ctx.targetP4.opened(ctx.targetWorkspace, ctx.targetCl)).length : 0) + (ctx.leftOutFiles || 0)
 
 		if (sourceCount === targetCount) {
 			return { result: 'allow' }

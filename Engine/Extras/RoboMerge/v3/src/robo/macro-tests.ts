@@ -20,7 +20,7 @@ import { BranchGraph } from './branchgraph'
 import { addBranchGraph, Graph, GraphAPI } from './graph'
 import { RoboArgs } from './roboargs'
 import { botMacrosFromBranchmaps, botMacrosOf, combineMacros, computeTargets, DescriptionParser, findCrossBotMacroCycles,
-	parseDescription, processOtherBotTargets } from './targets'
+	parseDescription, processOtherBotTargets, selfTargetErrors } from './targets'
 
 const colors = require('colors')
 colors.enable()
@@ -359,8 +359,15 @@ export async function runTests(parentLogger: ContextualLogger) {
 			assertEq(loopErrors(result), ['Macro loop: a -> b -> a'], 'one loop, one error')
 		})
 
-		await check('validation reports a macro naming itself', async () => {
-			assertEq(loopErrors(await validate({'Self': ['#robomerge Self']})), ['Macro loop: self -> self'], 'reported')
+		await check('a macro naming itself is the branch of that name, not a loop', async () => {
+			assertEq(loopErrors(await validate({'Dev': ['#robomerge Dev']})), [], 'bare line')
+			assertEq(loopErrors(await validate({'Dev': ['#robomerge[loopalias] Dev', '#robomerge -Main']})), [], 'own bot by alias')
+			assertEq(loopErrors(await validate({}, {'Dev': ['#robomerge Dev']})), [], 'node macro')
+		})
+
+		await check('a loop through a macro that names itself is still reported', async () => {
+			assertEq(loopErrors(await validate({'A': ['#robomerge B'], 'B': ['#robomerge B', '#robomerge A']})),
+				['Macro loop: a -> b -> a'], 'B naming itself is fine, B naming A is the loop')
 		})
 
 		await check('a macro leading into a loop is not reported as part of it', async () => {
@@ -506,6 +513,36 @@ export async function runTests(parentLogger: ContextualLogger) {
 			assertEq(parsed.errors, ["Macro 'A' expands into itself: A -> B -> A"], 'reported')
 		})
 
+		await check('a macro naming itself sends the change to the branch of that name', async () => {
+			const macros = {'ue6-main': ['#robomerge[X] UE6-Main', '#robomerge -Other'], 'ue6': ['#robomerge[X] UE6-Main']}
+			for (const line of ['#robomerge UE6-Main', '#robomerge ue6-main', '#robomerge[X] UE6-Main', '#robomerge UE6']) {
+				const parsed = parseDescription(line, {isDefaultBot: true, graphBotName: 'X', cl: 1, aliasesUpper: [], macros, logger})
+				assertEq(parsed.errors, [], `${line}: no errors`)
+				assertEq(parsed.arguments, ['UE6-Main', '-Other'], `${line}: the branch`)
+			}
+
+			// a bot that isn't the default still acts on an untagged line through its macro (the bare
+			// '-Other' in the macro is dropped, as any bare line is for a bot that isn't the default)
+			const parsed = parseDescription('#robomerge UE6', {isDefaultBot: false, graphBotName: 'X', cl: 1, aliasesUpper: [], macros, logger})
+			assertEq(parsed.errors, [], 'not the default bot: no errors')
+			assertEq(parsed.arguments, ['UE6-Main'], 'not the default bot: the branch')
+		})
+
+		await check('a macro naming itself is not a loop between bots, the same name on another bot is', async () => {
+			assertEq(findCrossBotMacroCycles([
+				bot('X', {'ue6-main': ['#robomerge[Y] UE6-Main']}),
+				bot('Y', {'ue6-main': ['#robomerge[Y] UE6-Main']})
+			]), [], 'X passes it to Y, Y means its branch')
+			assertEq(findCrossBotMacroCycles([
+				bot('X', {'a': ['#robomerge[Y] B']}),
+				bot('Y', {'b': ['#robomerge[Y] B', '#robomerge[X] A']})
+			]), ['Macros pass changes between bots in a loop: X:a -> Y:b -> X:a'], 'a real loop alongside it is still reported')
+			assertEq(findCrossBotMacroCycles([
+				bot('X', {'a': ['#robomerge[Y] A']}),
+				bot('Y', {'a': ['#robomerge[X] A']})
+			]), ['Macros pass changes between bots in a loop: X:a -> Y:a -> X:a'], 'the same name on another bot is that bot\'s macro')
+		})
+
 		// ---------------- the macro is the target bot's business ----------------
 
 		await check('what the macro contains is not checked by the bot passing it on', async () => {
@@ -632,6 +669,112 @@ export async function runTests(parentLogger: ContextualLogger) {
 				assert(false, `threw: ${err}`)
 			}
 		}
+
+		// ---------------- skip, null or manual of the branch the change is in ----------------
+
+		const selfErrors = (node: string, description: string) =>
+			selfTargetErrors(branchOf(world, 'DEV', node), parse(logger, world, 'DEV', description, node).writtenArguments)
+
+		await check('a written skip, null or manual of its own branch is an error', async () => {
+			for (const arg of ['-Feature', '!Feat', '~feature']) {
+				assertEq(selfErrors('Feature', `#robomerge ${arg}`), [`'${arg}' names Feature, the branch this change is in. ` +
+					`To keep a change from merging anywhere, use '#robomerge ignore'`], arg)
+			}
+		})
+
+		await check('where ignore is disabled, the self-skip error names the skips that keep the change in its branch', async () => {
+			const flowBot: BotText = {name: 'FLOW', config: {branches: [
+				{name: 'Rel-1', rootPath: '//Flow/Rel-1/...', disallowDeadend: true,
+					flowsTo: ['Rel-0', 'Rel-2', 'Side'], forceFlowTo: ['Rel-2', 'Side']},
+				{name: 'Rel-0', rootPath: '//Flow/Rel-0/...', disallowDeadend: true},
+				{name: 'Rel-2', rootPath: '//Flow/Rel-2/...'},
+				{name: '__Side__', displayName: 'Side', rootPath: '//Flow/Side/...', aliases: ['Side']}
+			]}}
+			const flowWorld = await buildUbergraph(logger, [flowBot])
+			const flowErrors = (node: string) => selfTargetErrors(branchOf(flowWorld, 'FLOW', node),
+				parse(logger, flowWorld, 'FLOW', `#robomerge -${node}`, node).writtenArguments)
+			const errors = flowErrors('Rel-1')
+			assertEq(errors, [`'-Rel-1' names Rel-1, the branch this change is in. ` +
+				`To keep a change from merging anywhere, skip each branch it flows to, one per line: '#robomerge -Rel-2', '#robomerge -Side'`], 'skips')
+			assert(!errors.join().toLowerCase().includes('ignore'), 'no ignore where it is disabled')
+			assertEq(flowErrors('Rel-0'), [`'-Rel-0' names Rel-0, the branch this change is in. ` +
+				`Nothing merges out of Rel-0 automatically: remove the command`], 'no automatic flow')
+		})
+
+		await check('a plain name of its own branch, or a skip of another, is not an error', async () => {
+			assertEq(selfErrors('Feature', '#robomerge Feature'), [], 'plain name')
+			assertEq(selfErrors('Feature', '#robomerge -Main'), [], 'another branch')
+		})
+
+		await check('a macro that skips the branch the change is in is not an error', async () => {
+			assertEq(parse(logger, world, 'DEV', '#robomerge -FeatureAll', 'Feature').arguments,
+				['-__FeatureAll__', '-Feature'], 'expands to a skip of Feature')
+			assertEq(selfErrors('Feature', '#robomerge -FeatureAll'), [], 'from a macro')
+		})
+
+		// ---------------- a node sharing its stream with another node ----------------
+
+		// Main -> Staging -> Dev; Staging -> __MainAuto__ -> Side, __MainAuto__ a uniqueBranch in Main's stream
+		const sameStreamBot = (mainOptions: object = {}, autoOptions: object = {}): BotText => ({name: 'SAME', config: {
+			isDefaultBot: true,
+			macros: {'ToDev': ['#robomerge[SAME] Dev']},
+			branches: [
+				{name: 'Main', rootPath: '//Same/Main/...', flowsTo: ['Staging'], ...mainOptions},
+				{name: '__MainAuto__', rootPath: '//Same/Main/...', uniqueBranch: true, flowsTo: ['Side'], ...autoOptions},
+				{name: 'Side', rootPath: '//Same/Side/...'},
+				{name: 'Staging', rootPath: '//Same/Staging/...', flowsTo: ['Dev', 'Main', '__MainAuto__']},
+				{name: 'Dev', rootPath: '//Same/Dev/...', aliases: ['DevAlias'], flowsTo: ['Staging']},
+				{name: 'Island', rootPath: '//Same/Island/...'}
+			]
+		}})
+		const sameStream = await buildUbergraph(logger, [sameStreamBot()])
+		// as parseChangeTargets does: a reconsider's typed commands are not passed as seen by other nodes
+		const targetsFrom = (world: World, node: string, description: string, typedByUser = false) => {
+			const branch = branchOf(world, 'SAME', node)
+			const parsed = parse(logger, world, 'SAME', description, node, branch.isDefaultBot)
+			const info: any = {}
+			const result = computeTargets(branch, world.ubergraph, 1, info, parsed.arguments, [], logger, null,
+				typedByUser ? [] : parsed.writtenArguments)
+			return {errors: info.errors || [], merges: (result ? result[0] : []).map(a =>
+				[a.branch.name, ...a.furtherMerges.map(fm => fm.branchName)].join('>'))}
+		}
+		const devUnreachable = [`Branch 'Dev' is not reachable from '__MainAuto__'`]
+
+		await check('a target only another node in the stream reaches is left to that node', async () => {
+			assertEq(targetsFrom(sameStream, '__MainAuto__', '#robomerge Dev'), {errors: [], merges: []}, 'no error, no merge')
+			assertEq(targetsFrom(sameStream, 'Main', '#robomerge Dev'), {errors: [], merges: ['Staging>Dev']}, 'Main merges it')
+			assertEq(targetsFrom(sameStream, '__MainAuto__', '#robomerge !devalias').errors, [], 'a null merge, by alias')
+		})
+
+		await check('the targets this node reaches are still merged alongside', async () => {
+			assertEq(targetsFrom(sameStream, '__MainAuto__', '#robomerge Dev, Side'), {errors: [], merges: ['Side']}, 'Side still merged')
+		})
+
+		await check('a target no node in the stream reaches is still an error', async () => {
+			const expected = (from: string) => [`Branch 'Island' is not reachable from '${from}'`]
+			assertEq(targetsFrom(sameStream, '__MainAuto__', '#robomerge Dev, Island').errors, expected('__MainAuto__'), 'from the autoflow node')
+			assertEq(targetsFrom(sameStream, 'Main', '#robomerge Island').errors, expected('Main'), 'from Main')
+		})
+
+		await check('a target from this node\'s macro or typed into a reconsider is not left to another node', async () => {
+			assertEq(targetsFrom(sameStream, '__MainAuto__', '#robomerge ToDev').errors, devUnreachable, 'macro')
+			assertEq(targetsFrom(sameStream, '__MainAuto__', '#robomerge Dev', true).errors, devUnreachable, 'reconsider')
+		})
+
+		await check('a node that would not act on the command does not take the target', async () => {
+			const notDefault = await buildUbergraph(logger, [sameStreamBot({isDefaultBot: false}, {isDefaultBot: true})])
+			assertEq(targetsFrom(notDefault, '__MainAuto__', '#robomerge Dev').errors, devUnreachable, 'Main does not read untagged commands')
+			const ignoring = await buildUbergraph(logger, [sameStreamBot({branchNamesToIgnore: ['devalias']})])
+			assertEq(targetsFrom(ignoring, '__MainAuto__', '#robomerge DevAlias').errors, devUnreachable, 'Main ignores the name')
+			assertEq(targetsFrom(ignoring, '__MainAuto__', '#robomerge Dev').errors, [], 'but not another name for it')
+			const subpath = await buildUbergraph(logger, [sameStreamBot({}, {rootPath: '//Same/Main/Sub/...'})])
+			assertEq(targetsFrom(subpath, '__MainAuto__', '#robomerge Dev').errors, devUnreachable, 'Main watches a different path')
+		})
+
+		await check('a default node takes the target from a non-default one', async () => {
+			const autoNotDefault = await buildUbergraph(logger, [sameStreamBot({isDefaultBot: true}, {isDefaultBot: false})])
+			assertEq(targetsFrom(autoNotDefault, '__MainAuto__', '#robomerge[SAME] Dev').errors, [], 'no error')
+		})
 	}
 	catch (err) {
 		assert(false, `suite threw: ${err instanceof Error ? err.stack : err}`)

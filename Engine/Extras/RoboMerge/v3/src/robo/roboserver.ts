@@ -5,10 +5,14 @@ import * as fs from 'fs';
 import { Marked, Parser, Renderer, RendererObject, Tokens } from 'marked';
 import * as querystring from 'querystring';
 import { Arg, readProcessArgs } from '../common/args';
+import { Caller, CallerChannel, makeCaller } from '../common/caller';
 import { ContextualLogger, sanitizeError } from '../common/logger';
 import { PerforceContext } from '../common/perforce';
 import { AppInterface, ensureRegExp, getCookie, Handler, RequestOpts, WebRequest, WebServer } from '../common/webserver';
+import { activeTimeout, CallerTimeout, describeTarget } from './caller-timeouts';
+import { actionForOperation, AgentAllowlistEntry, allowedActions, notAllowedMessage } from './agent-allowlist';
 import { OperationReturnType } from './ipc';
+import { p4TasksPageHtml } from './log-access';
 import { MCPContext } from './mcp-dispatch';
 import { serveMcpRequest } from './mcp-jsonrpc';
 import { MCPMode, parseMCPMode, READ_ONLY_CALLER_MESSAGE, resolveMode, retainedMode } from './mcp-mode';
@@ -109,6 +113,16 @@ const BEARER_GROUPS_CACHE_TTL_MS = 5 * 60 * 1000
 // respawn and a reset both look like the bot reporting the deployed value.
 let lastLoweredMcpMode: MCPMode | undefined
 
+// The admins' caller timeouts as the bot process last gave them: fetched for the first Bearer request, then replaced
+// by each change, which all come through the admin routes here. Expiry is checked per request.
+let callerTimeoutCache: CallerTimeout[] | null = null
+// Only from the admin page: an admin's agent, renamed to get past its own timeout, could otherwise lift it
+const AGENTS_CANNOT_CHANGE_TIMEOUTS = {statusCode: 403 /* Forbidden */, message: 'Caller timeouts can only be changed from the admin page'}
+
+// The agent allowlist as the bot process last gave it, kept the same way as callerTimeoutCache
+let agentAllowlistCache: AgentAllowlistEntry[] | null = null
+const AGENTS_CANNOT_CHANGE_ALLOWLIST = {statusCode: 403 /* Forbidden */, message: 'The agent allowlist can only be changed from the admin page'}
+
 function mcpCeiling(): MCPMode {
 	return parseMCPMode(ENVIRONMENT.mcpMode) ?? 'off'
 }
@@ -155,6 +169,13 @@ let ENVIRONMENT: {[param: string]: any}
 			env: 'LDAP_SIGN_IN',
 			dflt: true
 		},
+		// Limit independent agents to the agent allowlist (see agent-allowlist.ts). Off by default.
+		agentAllowlist: {
+			match: /^(-agentAllowlist)$/,
+			parse: str => str === "false" ? false : true,
+			env: 'ROBO_AGENT_ALLOWLIST',
+			dflt: false
+		},
 	}
 
 	const env = readProcessArgs(COMMAND_LINE_ARGS, roboserverStartupLogger)
@@ -186,6 +207,9 @@ interface SecureRequestOpts extends RequestOpts {
 	requiredTags?: string[]
 	// Skip the write check on a non-GET route that does its own (POST /mcp).
 	allowReadOnly?: boolean
+	// The agent allowlist action a write route needs, from the route's arguments; null when it only reads.
+	// An agent that is not an admin is refused a write route without one.
+	agentAction?: string | ((...args: string[]) => string | null)
 }
 
 function SecureHandler(verb: string, route: RegExp | string, opts?: SecureRequestOpts) {
@@ -197,6 +221,13 @@ function SecureHandler(verb: string, route: RegExp | string, opts?: SecureReques
 			const redirectResult = await this.redirect(this.secure, opts && opts.requiredTags, isWrite)
 			if (redirectResult) {
 				return redirectResult
+			}
+			if (isWrite) {
+				const action = opts && opts.agentAction
+				const refusal = await this.agentActionRefusal(typeof action === 'function' ? action(...args) : action)
+				if (refusal) {
+					return refusal
+				}
 			}
 			return await originalMethod.call(this, ...args)
 		}
@@ -214,7 +245,7 @@ function SecureHandler(verb: string, route: RegExp | string, opts?: SecureReques
 }
 
 interface BackendFunctions {
-	sendMessage: (msg: string, args?: any[]) => any,
+	sendMessage: (msg: string, args?: any[], caller?: Caller) => any,
 	getLogTail: Function | null
 	getLastCrash: Function
 	stopBot: Function
@@ -223,7 +254,7 @@ interface BackendFunctions {
 
 export class RoboServer {
 
-	constructor(externalUrl: string, sendMessage: (msg: string, args?: any[]) => any, getLogTail: Function | null,
+	constructor(externalUrl: string, sendMessage: (msg: string, args?: any[], caller?: Caller) => any, getLogTail: Function | null,
 		getLastCrash: Function, stopBot: Function, startBot: Function, behindLoadBalancer?: boolean) {
 		this.server = new WebServer(this.roboserverLogger, behindLoadBalancer)
 		this.functions = {
@@ -288,6 +319,10 @@ class RoboWebApp implements AppInterface {
 	private readonly webAppLogger: ContextualLogger
 	private authData: AuthData | null = null
 	private renewedAuthToken: string | null = null
+	// signed in with an Okta access token rather than the auth cookie
+	private bearerAuth = false
+	// the route changes something (see SecureHandler)
+	private writeRequest = false
 
 	// could put access to various parts of request in an App base class?
 	constructor(
@@ -322,7 +357,7 @@ class RoboWebApp implements AppInterface {
 
 		const params = new URLSearchParams()
 		params.set('cl', cl.toString())
-		for (const key of ['bots', 'depots', 'streams']) {
+		for (const key of ['bots', 'depots', 'streams', 'projection']) {
 			const val = this.request.url.searchParams.get(key)
 			if (val) params.set(key, val)
 		}
@@ -351,7 +386,7 @@ class RoboWebApp implements AppInterface {
 		const params = new URLSearchParams()
 		params.set('cl', cl.toString())
 		params.set('serverId', serverId)
-		for (const key of ['bots', 'depots', 'streams']) {
+		for (const key of ['bots', 'depots', 'streams', 'projection']) {
 			const val = this.request.url.searchParams.get(key)
 			if (val) params.set(key, val)
 		}
@@ -402,12 +437,12 @@ class RoboWebApp implements AppInterface {
 		return this.sendMessage('verifyBackout', [this.getQueryFromSecure()])
 	}
 
-	@SecureHandler('POST', '/api/backout/execute')
+	@SecureHandler('POST', '/api/backout/execute', {agentAction: 'execute_backout'})
 	executeBackout() {
 		return this.sendMessage('executeBackout', [this.getQueryFromSecure()])
 	}
 
-	@SecureHandler('POST', '/api/shelf/submit_as')
+	@SecureHandler('POST', '/api/shelf/submit_as', {agentAction: 'submit_shelf_as'})
 	submitShelfAs() {
 		return this.sendMessage('submitShelfAs', [this.getQueryFromSecure()])
 	}
@@ -497,6 +532,11 @@ class RoboWebApp implements AppInterface {
 			.replace(/&/g, '&amp;')
 			.replace(/</g, '&lt;')
 			.replace(/>/g, '&gt;')
+		return this.apiHtmlPage(escaped, title, saveName)
+	}
+
+	// The same page around content that is already HTML.
+	private apiHtmlPage(escaped: string, title: string, saveName?: string): any {
 		const html = `<!DOCTYPE html>
 <html>
 <head>
@@ -514,6 +554,9 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 	.api-header img { height: 2em; margin-right: 0.75em; }
 	.api-header h1 { margin: 0; font-size: 1rem; font-weight: 600; opacity: 0.8; }
 	pre.api-output { margin: 1em; padding: 1em; border: 1px solid var(--rm-table-border, #ddd); border-radius: 4px; background: var(--rm-card-bg, #fafafa); overflow: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85rem; white-space: pre-wrap; word-break: break-word; }
+	.p4-more, .p4-rest, .p4-open, .p4-more:checked ~ label .p4-closed { display: none; }
+	.p4-more:checked ~ .p4-rest, .p4-more:checked ~ label .p4-open { display: inline; }
+	.p4-more ~ label { margin: 0 0.3em; padding: 0 0.4em; cursor: pointer; user-select: none; border: 1px solid var(--rm-table-border, #ccc); border-radius: 4px; opacity: 0.8; }
 </style>
 </head>
 <body>
@@ -588,6 +631,19 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 		}
 	}
 
+	// Write tags for the caller's ops.submitShelf; with ?view=detail, the stand-ins that decide
+	// whether the caller could read a blocked change
+	private async getStatusQuery() {
+		const query = this.getQueryFromSecure()
+		const access = await this.callerAccess()
+		query.writeTags = [...access.writeTags].join(',')
+		query.readOnly = access.readOnly ? 'true' : ''
+		if (query.view === 'detail') {
+			query.p4Users = (await this.currentP4Users()).join(',')
+		}
+		return query
+	}
+
 	private async getLogQuery() {
 		const query = this.getQueryFromSecure()
 		query.p4Users = (await this.currentP4Users()).join(',')
@@ -622,14 +678,14 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 		return this.wantsHtml() ? this.wrapApiHtml(raw, 'Last Crash') : raw
 	}
 
-	@SecureHandler('POST', '/api/control/start', {requiredTags: ['fte']})
+	@SecureHandler('POST', '/api/control/start', {requiredTags: ['fte'], agentAction: 'start_bots'})
 	startBot() {
 		this.webAppLogger.info('Restart requested by: ' + this.authData!.user)
 		this.functions.startBot()
 		return 'OK'
 	}
 
-	@SecureHandler('POST', '/api/control/stop', {requiredTags: ['fte']})
+	@SecureHandler('POST', '/api/control/stop', {requiredTags: ['fte'], agentAction: 'stop_bots'})
 	stopBot() {
 		this.webAppLogger.info('Emergency stop requested by: ' + this.authData!.user)
 
@@ -644,7 +700,7 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 		return result.data ? new Boolean(result.data).valueOf() : false
 	}
 
-	@SecureHandler('POST', '/api/control/restart-bot/*', {requiredTags: ['fte']})
+	@SecureHandler('POST', '/api/control/restart-bot/*', {requiredTags: ['fte'], agentAction: 'restart_bot'})
 	async restartBot(botname: string) {
 		if (!this.authData) {
 			throw new Error('Secure call but no auth data?')
@@ -883,7 +939,7 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 		return ENVIRONMENT.helpPageURL
 	}
 
-	@SecureHandler('PUT', '/api/control/verbose/*')
+	@SecureHandler('PUT', '/api/control/verbose/*', {agentAction: 'set_verbose'})
 	async setVerbose(onOff: string): Promise<OperationReturnType> {
 		if (!this.authData) {
 			throw new Error('Secure call but no auth data?')
@@ -947,9 +1003,10 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 			tags: this.authData.tags,
 			readOnly: access.readOnly,
 			writeTags: access.writeTags,
+			allowedActions: await this.agentAllowedActions(access.writeTags),
 			p4Users: await this.currentP4Users(),
 			knownKeys: Session.getBotGroupKeys(this.authData.tags),
-			sendMessage: (msg: string, args?: any[]) => this.sendMessage(msg, args)
+			sendMessage: (msg: string, args?: any[], tool?: string) => this.sendMessage(msg, args, 'mcp', tool)
 		}
 
 		const contentType = this.request.headers?.['content-type']
@@ -963,7 +1020,7 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 		const ceiling = mcpCeiling()
 		let reported: any
 		try {
-			const result = await this.sendMessage('getMcpMode')
+			const result = await this.sendMessage('getMcpMode', undefined, 'mcp')
 			reported = result && result.data
 		}
 		catch (err) {
@@ -1000,10 +1057,7 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 
 		// Status might be null if sendMessage fails, in which case we send only auth data
 		// The bot process caches the write tags for Slack actions, which have no session.
-		const query = this.getQueryFromSecure()
-		const access = await this.callerAccess()
-		query.writeTags = [...access.writeTags].join(',')
-		query.readOnly = access.readOnly ? 'true' : ''
+		const query = await this.getStatusQuery()
 		const status: any | null = await this.sendMessage('getBranches', [query])
 		const onlyAuthData = {
 			branches: [], started: false,
@@ -1057,11 +1111,7 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 			throw new Error('Secure call but no auth data?')
 		}
 
-		// for the caller's ops.submitShelf
-		const query = this.getQueryFromSecure()
-		const access = await this.callerAccess()
-		query.writeTags = [...access.writeTags].join(',')
-		query.readOnly = access.readOnly ? 'true' : ''
+		const query = await this.getStatusQuery()
 		const branchStatus: OperationReturnType | null = await this.sendMessage('getBranch', [botname, branchname, query])
 
 		if (branchStatus && branchStatus.statusCode !== 200) {
@@ -1098,12 +1148,12 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 		}
 	}
 
-	@SecureHandler('POST', '/api/op/bot/*/node/*/edge/*/op/*')
+	@SecureHandler('POST', '/api/op/bot/*/node/*/edge/*/op/*', {agentAction: (_bot, _node, _edge, op) => actionForOperation(op, true)})
 	async edgeOp(botname: string, nodeName: string, edgeName: string, edgeOp: string) {
 		return await this.sendMessage('doEdgeOp', [botname, nodeName, edgeName, edgeOp, this.getQueryFromSecure()])
 	}
 
-	@SecureHandler('POST', '/api/op/bot/*/node/*/op/*')
+	@SecureHandler('POST', '/api/op/bot/*/node/*/op/*', {agentAction: (_bot, _node, op) => actionForOperation(op, false)})
 	async nodeOp(botname: string, nodeName: string, nodeOp: string) {
 		return await this.sendMessage('doNodeOp', [botname, nodeName, nodeOp, this.getQueryFromSecure()])
 	}
@@ -1116,7 +1166,7 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 			return data
 		}
 		// The page's own headers replace the route's, so it needs no-store as well.
-		const page = this.wrapApiHtml(JSON.stringify(data, null, 2), 'P4 Tasks')
+		const page = this.apiHtmlPage(p4TasksPageHtml(data), 'P4 Tasks')
 		return { ...page, headers: [...page.headers, ['Cache-Control', 'no-store']] }
 	}
 
@@ -1161,6 +1211,117 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 		return (await this.sendMessage('getIntegrationCollisionLog')).data
 	}
 
+	// ?window=1h (default), 24h or all
+	@SecureHandler('GET', '/api/admin/caller-stats', {requiredTags: ['admin']})
+	async getCallerStats() {
+		const result = await this.sendMessage('getCallerStats', [this.request.url.searchParams.get('window') || undefined])
+		return result && result.statusCode === 200 ? result.data : result
+	}
+
+	@SecureHandler('GET', '/api/admin/caller-timeouts', {requiredTags: ['admin']})
+	async getCallerTimeouts() {
+		const result = this.keepCallerTimeouts(await this.sendMessage('getCallerTimeouts'))
+		return result && result.statusCode === 200 ? result.data : result
+	}
+
+	// ?user=&agent= (empty for any agent)&minutes= or &permanent=true, and &reason=
+	@SecureHandler('POST', '/api/admin/caller-timeouts', {requiredTags: ['admin']})
+	async setCallerTimeout() {
+		if (this.bearerAuth) {
+			return AGENTS_CANNOT_CHANGE_TIMEOUTS
+		}
+		const query = this.getQueryFromSecure()
+		const request = {user: query.user || '', agent: query.agent || '', minutes: query.permanent === 'true' ? null : Number(query.minutes),
+			reason: query.reason || ''}
+		return this.keepCallerTimeouts(await this.sendMessage('setCallerTimeout', [request, this.authData!.user]))
+	}
+
+	// ?user=&agent=
+	@SecureHandler('POST', '/api/admin/caller-timeouts/lift', {requiredTags: ['admin']})
+	async liftCallerTimeout() {
+		if (this.bearerAuth) {
+			return AGENTS_CANNOT_CHANGE_TIMEOUTS
+		}
+		const query = this.getQueryFromSecure()
+		return this.keepCallerTimeouts(await this.sendMessage('liftCallerTimeout', [query.user || '', query.agent || '', this.authData!.user]))
+	}
+
+	private keepCallerTimeouts(result: OperationReturnType) {
+		if (result && result.statusCode === 200) {
+			callerTimeoutCache = result.data
+		}
+		return result
+	}
+
+	// {entries, actions, enabled}: each user's allowed actions, every action there is, and whether this instance
+	// enforces them
+	@SecureHandler('GET', '/api/admin/agent-allowlist', {requiredTags: ['admin']})
+	async getAgentAllowlist() {
+		const result = this.keepAgentAllowlist(await this.sendMessage('getAgentAllowlist'))
+		return result && result.statusCode === 200 ? {...result.data, enabled: !!ENVIRONMENT.agentAllowlist} : result
+	}
+
+	// ?user=&actions=a,b,c (empty allows nothing), or ?user=&reset=true to go back to the defaults
+	@SecureHandler('POST', '/api/admin/agent-allowlist', {requiredTags: ['admin']})
+	async setAgentAllowlist() {
+		if (this.bearerAuth) {
+			return AGENTS_CANNOT_CHANGE_ALLOWLIST
+		}
+		const query = this.getQueryFromSecure()
+		const actions = query.reset === 'true' ? null : (query.actions || '').split(',').map(a => a.trim()).filter(Boolean)
+		return this.keepAgentAllowlist(await this.sendMessage('setAgentAllowlist', [query.user || '', actions, this.authData!.user]))
+	}
+
+	private keepAgentAllowlist(result: OperationReturnType) {
+		if (result && result.statusCode === 200) {
+			agentAllowlistCache = result.data.entries
+		}
+		return result
+	}
+
+	// The write actions this caller may take if they are an independent agent (see Session.isIndependentAgent), or
+	// undefined when they are not limited. Empty while the config or the bot process can't say. writeTags: the
+	// caller's tags for writes, which redirect() has already put in authData on every write route but POST /mcp.
+	private async agentAllowedActions(writeTags = this.authData!.tags): Promise<Set<string> | undefined> {
+		const groups = this.authData!.p4Groups || []
+		if (!ENVIRONMENT.agentAllowlist || groups.length === 0 || writeTags.has('admin')) {
+			return undefined
+		}
+		if (!await this.ldapConfigLoaded(`${this.authData!.user}'s agent writes are refused`)) {
+			return new Set
+		}
+		if (!Session.isIndependentAgent(groups)) {
+			return undefined
+		}
+		if (!agentAllowlistCache) {
+			let result
+			try {
+				result = await this.functions.sendMessage('getAgentAllowlist')
+			}
+			catch {
+				return new Set
+			}
+			if (!result || result.statusCode !== 200) {
+				return new Set
+			}
+			agentAllowlistCache = result.data.entries as AgentAllowlistEntry[]
+		}
+		return allowedActions(agentAllowlistCache, this.authData!.user)
+	}
+
+	// Refuses an agent a write action its user has not been allowlisted for. A null action only reads.
+	public async agentActionRefusal(action: string | null | undefined) {
+		if (action === null) {
+			return null
+		}
+		const allowed = await this.agentAllowedActions()
+		if (!allowed || (action !== undefined && allowed.has(action))) {
+			return null
+		}
+		return {statusCode: 403 /* Forbidden */, message: action === undefined
+			? 'This route is not available to agents.' : notAllowedMessage(this.authData!.user, action)}
+	}
+
 	@SecureHandler('POST', '/api/crashserver', {requiredTags: ['admin']})
 	async crashServer() {
 		if (!this.authData) {
@@ -1202,7 +1363,7 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 		return this.sendMessage('sendTestDirectMessage', [user])
 	}
 
-	@SecureHandler('GET', '/debug/persistence/*', {requiredTags: ['fte']})
+	@SecureHandler('GET', '/debug/persistence/*', {requiredTags: ['admin']})
 	async getPersistence(botname: string) {
 		// hack in query here
 		if (botname === 'branches-requests') {
@@ -1293,6 +1454,7 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 	}
 
 	public async redirect(secureServer: boolean, requiredTags?: string[], isWrite = false) {
+		this.writeRequest = isWrite
 		if (secureServer) {
 			const authResult = await this.resolveCookieOrBearerAuth()
 			if (authResult) {
@@ -1327,6 +1489,13 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 			return this.loginRedirect()
 		}
 
+		if (this.bearerAuth) {
+			const refusal = await this.timeoutRefusal()
+			if (refusal) {
+				return refusal
+			}
+		}
+
 		// A write carries only the tags the caller may write with, here and in what the handler sends on.
 		if (isWrite) {
 			const access = await this.callerAccess()
@@ -1358,6 +1527,36 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 			['Cache-Control', 'no-store'],
 			['Pragma', 'no-cache']
 		] as [string, string][]}
+	}
+
+	// Only an agent (a Bearer token) is refused; the same person in a browser is not. While the bot process can't say
+	// which timeouts there are, nothing is refused: a request that needs the bot will fail by itself.
+	private async timeoutRefusal() {
+		if (!callerTimeoutCache) {
+			let result
+			try {
+				result = await this.functions.sendMessage('getCallerTimeouts')
+			}
+			catch {
+				return null
+			}
+			if (!result || result.statusCode !== 200) {
+				return null
+			}
+			callerTimeoutCache = result.data as CallerTimeout[]
+		}
+		const now = Date.now()
+		const timeout = activeTimeout(callerTimeoutCache, this.authData!.user, this.agentName(), now)
+		if (!timeout) {
+			return null
+		}
+		const headers: [string, string][] = [['Cache-Control', 'no-store']]
+		if (timeout.until) {
+			headers.push(['Retry-After', String(Math.ceil((Date.parse(timeout.until) - now) / 1000))])
+		}
+		return {statusCode: 429 /* Too Many Requests */, headers, message: `A RoboMerge admin (${timeout.by}) has timed out ` +
+			`${describeTarget(timeout)} ${timeout.until ? 'until ' + timeout.until : 'until further notice'}` +
+			`${timeout.reason ? ': ' + timeout.reason : ''}. Requests from a browser still work.`}
 	}
 
 	// Resolve auth for a request: prefer the RoboMerge `auth` cookie, then an
@@ -1483,6 +1682,7 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 		const tags = Session.groupsToTags(groups)
 
 		this.authData = {user, displayName, tags, p4Groups: Session.p4GroupsOf(groups)}
+		this.bearerAuth = true
 
 		lastLoginDiagByUser.set(user, {
 			at: new Date().toISOString(),
@@ -1495,7 +1695,24 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 		return null
 	}
 
-	private sendMessage(msg: string, args?: any[]): OperationReturnType | Promise<OperationReturnType> {
+	// Who the bot process puts this request's p4 commands down to (see common/caller.ts). A route that needs no
+	// sign-in (e.g. /preview) is a web caller with no user, so its p4 load is not counted as RoboMerge's own.
+	private caller(channel?: CallerChannel, op?: string): Caller | undefined {
+		const resolved = channel || (this.bearerAuth ? 'api' : 'web')
+		return makeCaller({channel: resolved, user: this.authData && this.authData.user, agent: resolved === 'web' ? undefined : this.agentName(),
+			op, write: this.writeRequest})
+	}
+
+	// The name a programmatic client gives itself, else the product in its User-Agent ("claude-code" from "claude-code/2.1.0")
+	private agentName() {
+		const header = (name: string) => {
+			const value = this.request.headers?.[name]
+			return Array.isArray(value) ? value[0] : value
+		}
+		return header('x-robomerge-agent') || (header('user-agent') || '').split(/[\/\s]/)[0]
+	}
+
+	private sendMessage(msg: string, args?: any[], channel?: CallerChannel, op?: string): OperationReturnType | Promise<OperationReturnType> {
 		// Standard way to capture sendMessage errors
 		const captureError = (err: Error) => {
 			if (err) {
@@ -1512,7 +1729,7 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 
 		let returnVal
 		try {
-			returnVal = this.functions.sendMessage(msg, args)
+			returnVal = this.functions.sendMessage(msg, args, this.caller(channel, op))
 		}
 		catch (err) {
 			captureError(err as Error)
@@ -1598,7 +1815,7 @@ ${saveName ? '<script src="/js/save-log.js"></script>' : ''}
 		// bot process (separate process) so tag-based approver filters can authorize the web
 		// user. Overwrite after the loop so a client can't inject its own tags.
 		queryObj.tags = [...this.authData.tags].join(',')
-		// Same for the default Perforce accounts; only the log handlers fill them in (getLogQuery).
+		// Same for the default Perforce accounts; only getLogQuery and getStatusQuery fill them in.
 		queryObj.p4Users = ''
 		// whoEmail is a trusted, server-derived value only (set by the Slack dispatcher to
 		// map a Slack user to a P4 identity). A web client must never supply it, or it could
@@ -1741,16 +1958,37 @@ export async function __cookieAuthForTest(cookies: string) {
 }
 
 // Test hook: secure handlers called through their decorators, signed in by the auth cookie.
-export function __secureAppForTest(cookies: string, sendMessage: (msg: string, args?: any[]) => any, url = 'https://robomerge.test/api/test', mcpBody = '') {
-	const app: any = new RoboWebApp({url: new URL(url), cookies, headers: {'content-type': 'application/json'}, reqData: mcpBody} as any, true,
+export function __secureAppForTest(cookies: string, sendMessage: (msg: string, args?: any[], caller?: Caller) => any, url = 'https://robomerge.test/api/test', mcpBody = '',
+	headers: {[name: string]: string} = {}) {
+	const app: any = new RoboWebApp({url: new URL(url), cookies, headers: {'content-type': 'application/json', ...headers}, reqData: mcpBody} as any, true,
 		{sendMessage} as any, 'https://robomerge.test', new ContextualLogger('SecureAppTest'))
 	return {
 		nodeOp: (): Promise<any> => app.nodeOp('bot', 'node', 'pause'),
 		restartBot: (): Promise<any> => app.restartBot('bot'),
 		getBranches: (): Promise<any> => app.getBranches(),
 		whoami: (): Promise<any> => app.whoami(),
-		mcp: (): Promise<any> => app.mcp()
+		mcp: (): Promise<any> => app.mcp(),
+		setCallerTimeout: (): Promise<any> => app.setCallerTimeout(),
+		liftCallerTimeout: (): Promise<any> => app.liftCallerTimeout(),
+		setAgentAllowlist: (): Promise<any> => app.setAgentAllowlist(),
+		edgeOp: (op: string): Promise<any> => app.edgeOp('bot', 'node', 'edge', op),
+		nodeOpNamed: (op: string): Promise<any> => app.nodeOp('bot', 'node', op),
+		setVerbose: (): Promise<any> => app.setVerbose('on'),
+		// signed in as if with a Bearer token
+		asAgent() {
+			app.bearerAuth = true
+			return this
+		}
 	}
+}
+
+export function __forgetCallerTimeoutsForTest() {
+	callerTimeoutCache = null
+	agentAllowlistCache = null
+}
+
+export function __setAgentAllowlistEnabledForTest(enabled: boolean) {
+	ENVIRONMENT.agentAllowlist = enabled
 }
 
 export const __mcpRouteForTest: {verb: string, route: RegExp, secure: boolean, opts?: SecureRequestOpts} = {

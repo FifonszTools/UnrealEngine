@@ -2,23 +2,21 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 import * as p4util from '../common/p4util';
-import { allSettledOrThrow } from '../common/helper';
 
 import { ContextualLogger, sanitizeError } from "../common/logger";
-import { Change, coercePerforceWorkspace, ConflictedResolveNFile, EdgeServer, EditChangeOpts, ExclusiveFileDetails, EXCLUSIVE_CHECKOUT_REGEX } from "../common/perforce";
+import { Change, coercePerforceWorkspace, ConflictedResolveNFile, DescribeResult, EdgeServer, EditChangeOpts, ExclusiveFileDetails, ExclusiveFilesError, EXCLUSIVE_CHECKOUT_REGEX, p4ErrorMessage, ResolveResult } from "../common/perforce";
 import { getRootDirectoryForBranch, IntegrationSource, IntegrationTarget, isExecP4Error, PerforceContext } from "../common/perforce";
-import { VersionReader } from "../common/version";
 import { applyBackoutStompRestore, BackoutRestoreParams } from "./backout-restore";
 import { recordBackoutRestoreDecision } from "./backout-restore-log";
 import { recordIntegrationCollision } from "./integration-collision-log";
 import { EdgeBotInterface, IPCControls, ReconsiderArgs } from "./bot-interfaces";
-import { AlreadyIntegrated, Branch, ChangeInfo, ConflictingFile, Failure, GetStompVerificationResult, MergeAction, MergeConflictAdditionalInformation, PendingChange, ResolveResultAdditionalInfo } from "./branch-interfaces";
-import { EdgeOptions, IntegrationMethod } from "./branchdefs";
+import { AlreadyIntegrated, Branch, ChangeInfo, ConflictingFile, Failure, GetStompVerificationResult, MergeAction, LeftOutBinaries, MergeConflictAdditionalInformation, PendingChange, ResolveResultAdditionalInfo } from "./branch-interfaces";
+import { BotConfig, CommonOptionFields, EdgeOptions, IntegrationMethod } from "./branchdefs";
 import { PersistentConflict } from "./conflict-interfaces";
 import { BotEventTriggers } from "./events";
 import { Gate } from "./gate";
 import { ERROR_EMAIL_INTRO, NodeBot } from "./nodebot";
-import { isUserAKnownBot, postMessageToChannel } from "./notifications";
+import { isUserAKnownBot, postMessageToChannel, postToRobomergeAlerts, SlackMessages } from "./notifications";
 import { PerforceStatefulBot } from "./perforce-stateful-bot";
 import { RoboArgs } from "./roboargs";
 import { Context } from "./settings";
@@ -26,14 +24,36 @@ import { SlackMessageStyles } from "./slack";
 import { PauseState } from "./state-interfaces";
 import { BlockagePauseInfo, BlockagePauseInfoMinimal, EdgeStatusFields } from "./status-types";
 import { getIntegrationOwner, changelistFilters, ChangelistFilterResult } from "./targets";
-import { checkShelfDescription, checkUnshelvedShelf, listPaths, perforceRefusal, refusedFiles } from "./shelf-submit";
+import { checkShelfDescription, checkShelfPending, checkUnshelvedShelf, listPaths, perforceRefusal, refusedFiles, resolvedByName, shelfSubmitUnavailable } from "./shelf-submit";
+import { rememberOwnWorkspace } from "./own-workspaces";
+import { ScheduledShelf, ScheduledShelfOutcome, ScheduledShelves } from "./scheduled-shelves";
+import { buildMergeDescription, mergeDescriptionEdge } from "./merge-description";
+import { resolveOwnCl } from "./resolve-own-cl";
+import { checkMergedJson, mergedJsonFiles } from "./json-merge-check";
+import { mergeConflictsByStructure, StructuredMergeOps } from "./structured-merge";
+import { binaryConflicts, cleanBinaryMerges, conflictRecord, copiedAsPlanned, copyCandidates, CopyRecord, describeEntries, DigestRecord, digestPaths, PreviewRecord } from "./copy-binaries";
 
 const FAILED_CHANGELIST_PAUSE_TIMEOUT_SECONDS = 5 * 60
-const JIRA_REGEX = /^\s*#jira\s+(.*)/i
-const UE_JIRA_REGEX = /(?:^|[^a-z0-9])((?:ue)-\d+)(?=$|[^a-z0-9])/gi
 
 // Keyed by client name rather than edge, so edges whose names collide also queue up
 const clientQueues = new Map<string, Promise<unknown>>()
+
+// A gate file has become unreadable: every edge using it has stopped merging. Pings the author of its latest change,
+// as a branchmap that won't load does.
+async function alertGateFileUnreadable(p4: PerforceContext, slackMessages: SlackMessages | undefined, path: string, reason: string, readers: string[]) {
+	let authors = ''
+	if (slackMessages) {
+		const latest = await p4.latestChange(path).catch(() => null)
+		// an alert without the author beats no alert
+		authors = latest ? await slackMessages.describeLikelyAuthors([latest], p4).catch(() => '') : ''
+	}
+	await postToRobomergeAlerts(`:warning: Gate file \`${path}\` can't be read: ${reason}. ` +
+		`These edges have stopped merging until it reads again: ${readers.join(', ')}${authors}`)
+}
+
+// Edge workspaces this process has found or made. Nothing deletes or unloads one while RoboMerge runs, so
+// each is looked up once rather than before every merge.
+const knownWorkspaces = new Set<string>()
 
 // type ResolveResultDetail = 'quick' | 'detailed'
 
@@ -43,6 +63,7 @@ export class EdgeIntegrationDetails {
 	result: EdgeIntegrationResult
 	message = ''
 	cl = -1 // either submitted or shelved cl (may need Change in shelved case, let's see)
+	failureHandled = false // an error a nested merge attempt has already blocked on and reported
 
 	constructor(result: EdgeIntegrationResult, arg?: string | number) {
 		this.result = result
@@ -84,6 +105,8 @@ export class EdgeMergeResults {
 	deferred = false
 	// errors were RoboMerge syntax errors (handleSyntaxError already DM'd the user)
 	syntaxError = false
+	// targets a changelistFilter dropped from a reconsider: one 'target: reason' each
+	filterRefusals: string[] = []
 }
 
 
@@ -116,6 +139,9 @@ class EdgeBotImpl extends PerforceStatefulBot {
 	// a request merged this blockage CL; kept after the unblock so integrating the CL again can't block on it
 	blockageMerged?: {cl: number, by: string}
 
+	// schedule_shelves: merges a caller prepared for changes this edge hasn't reached
+	private readonly scheduledShelves: ScheduledShelves
+
 	block(blockageInfo: BlockagePauseInfoMinimal, pauseDurationSeconds?: number) {
 		// a new blockage, even on the same CL, has not been merged yet
 		if (!this.isBlocked) {
@@ -143,6 +169,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			{ bot: this.graphBotName, node: this.sourceBranch.name, edge: this.branch.name })
 
 		this.p4 = PerforceContext.getServerContext(this.edgeBotLogger, sourceNode.branch.config.streamServer)
+		this.scheduledShelves = new ScheduledShelves(this.settings, this.lastCl, this.edgeBotLogger)
 		this.eventTriggers.onChangeParsed((info: ChangeInfo) => this.onGlobalChange(info))
 		this.gate = new Gate(
 			{ from: this.sourceBranch
@@ -150,7 +177,9 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			, edgeLastCl: this.lastCl
 			, eventTriggers: this.eventTriggers
 			},
-			{options, p4: this.p4, logger: this.edgeBotLogger.createChild('gate')},
+			{options, p4: this.p4, logger: this.edgeBotLogger.createChild('gate'), name: this.fullName,
+				alertUnreadable: (path, reason, readers) => alertGateFileUnreadable(this.p4, sourceNode.getSlackMessages(), path, reason, readers),
+				p4Failing: () => NodeBot.isP4Failing()},
 			this.settings
 		)
 
@@ -211,7 +240,9 @@ class EdgeBotImpl extends PerforceStatefulBot {
 	protected _forceSetLastCl_NoReset(value: number) {
 		this.gate.numChangesRemaining = 0
 		this.gate.setEdgeLastCl(value)
-		return super._forceSetLastCl_NoReset(value)
+		const prevValue = super._forceSetLastCl_NoReset(value)
+		this.scheduledShelves.dropThrough(value)
+		return prevValue
 	}
 
 	/**
@@ -255,6 +286,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		this.gate.updateLastCl(changesFetched, changeIndex, targetCl)
 		this.logger.verbose(`updating last cl to ${this.gate.lastCl} (${changesFetched.length}, ${changeIndex}, ${targetCl})`)
 		super._forceSetLastCl_NoReset(this.gate.lastCl)
+		this.scheduledShelves.dropThrough(this.gate.lastCl)
 	}
 
 	onNodeProcessedChange(changesFetched: Change[], changeIndex: number, results: EdgeMergeResults) {
@@ -285,6 +317,9 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			}
 			else if (file.resolveType.toLowerCase() === "content") {
 				results.push({name: file.fromFile, kind: "merge"})
+			}
+			else if (file.resolveType.toLowerCase() === "move") {
+				results.push({name: file.fromFile, kind: "move"})
 			} else {
 				// We really shouldn't get this kind, but it's better to display unknown than skip displaying the file
 				results.push({name: file.fromFile, kind: "unknown"})
@@ -333,7 +368,8 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		return Number(RoboArgs.slowMergeNoRetrySeconds)
 	}
 
-	private blockAfterFailedMerge(failure: Failure, pending: PendingChange, pauseDurationSeconds: number) {
+	// autoUnlocking: the merge is about to be retried after an unlock, so the blockage mustn't say it won't be
+	private blockAfterFailedMerge(failure: Failure, pending: PendingChange, pauseDurationSeconds: number, autoUnlocking = false) {
 		const threshold = this.slowMergeNoRetryThreshold()
 		const elapsedSeconds = this.currentIntegrationStartTimestamp > 0
 			? (Date.now() - this.currentIntegrationStartTimestamp) / 1000
@@ -344,10 +380,12 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			return
 		}
 
-		const note = `RoboMerge will not retry this merge on its own. Once the conflict is resolved, hit Retry on the RoboMerge page.`
-		failure.description = `${note}\n\n${failure.description}`
-		if (failure.details) {
-			failure.details = `${note}\n\n${failure.details}`
+		if (!autoUnlocking) {
+			const note = `RoboMerge will not retry this merge on its own. Once the conflict is resolved, hit Retry on the RoboMerge page.`
+			failure.description = `${note}\n\n${failure.description}`
+			if (failure.details) {
+				failure.details = `${note}\n\n${failure.details}`
+			}
 		}
 
 		const reason = `merge took ${this.describeDuration(elapsedSeconds)} before failing`
@@ -363,16 +401,27 @@ class EdgeBotImpl extends PerforceStatefulBot {
 
 		if (pending.change.userRequest) {
 			const owner = getIntegrationOwner(pending) || pending.change.author
-			const shelfMsg = `${owner}, please merge this change by hand.\nMore info at ${this.sourceNode.getBotUrl()}\n\n` + failure.description
+			const shelfMsg = (shelfOwner: string) =>
+				`${shelfOwner}, please merge this change by hand.\nMore info at ${this.sourceNode.getDashboardUrl(this.branch.name)}\n\n` + failure.description
 			pending.change.additionalDescriptionText = `#ROBOMERGE-CONFLICT from-shelf\n`
-			await this.shelveChangelist(pending, {reason: shelfMsg})
-			this.edgeBotLogger.info(`${logMessage}. Shelved CL ${pending.newCl} for ${owner} to resolve manually (from reconsider).`)
+			try {
+				await this.shelveChangelist(pending, {reason: shelfMsg})
+			}
+			catch (err) {
+				// A requested merge's failed shelve must not take the bot down; the requester is told nothing was shelved
+				this.edgeBotLogger.printException(err, `${logMessage}. Shelving it for ${owner} failed; deleting CL ${pending.newCl}`)
+				await this.discardShelfCl(pending)
+				return
+			}
+			if (pending.newCl > 0) {
+				this.edgeBotLogger.info(`${logMessage}. Shelved CL ${pending.newCl} for ${owner} to resolve manually (from reconsider).`)
+			}
 			return
 		}
 
 		this.edgeBotLogger.info(`${logMessage}. Reverting ${pending.newCl}.`)
 		const edgeServerAddress = pending.change.edgeServerToHostShelf && pending.change.edgeServerToHostShelf.address
-		await this.p4.revertAndDelete(coercePerforceWorkspace(pending.change.targetWorkspace)!.name, pending.newCl, edgeServerAddress)
+		await this.cleanupIntegrationCl(coercePerforceWorkspace(pending.change.targetWorkspace)!.name, pending.newCl, edgeServerAddress)
 
 		let pauseDurationSeconds = FAILED_CHANGELIST_PAUSE_TIMEOUT_SECONDS
 		// if we have a target, make sure pause duration is at least 2x duration of failed integration
@@ -388,145 +437,33 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		this.blockAfterFailedMerge(failure, pending, pauseDurationSeconds)
 	}
 
-	performMerge(info: ChangeInfo, target: MergeAction, additionalDescription: string): Promise<EdgeIntegrationDetails> {
+	async performMerge(info: ChangeInfo, target: MergeAction, additionalDescription: string): Promise<EdgeIntegrationDetails> {
 		// make sure we come back in here afterwords
 		this._log_action(`Merging CL ${info.cl} via ${this.fullName} (${target.mergeMode})`)
 
-		// build our change description
-		let description = ''
-		if (target.mergeMode === 'null') {
-			description += '[NULL MERGE]\n'
+		// A shelf scheduled for the change is the merge, unless the change isn't merged as usual, a request
+		// already merged it, the edge has stopped taking shelves since, or the shelf is gone (info is this
+		// edge's own copy)
+		let scheduled = info.userRequest || target.mergeMode === 'null' || target.mergeMode === 'manual'
+			|| (this.blockageMerged && this.blockageMerged.cl === info.cl) || this.shelfSubmitUnavailable() ? undefined
+			: this.scheduledShelves.get(info.cl)
+		if (scheduled && await this.scheduledShelfGone(scheduled)) {
+			this.scheduledShelves.consume(scheduled.cl, scheduled.shelfCl)
+			scheduled = undefined
 		}
-
-		// a resolver's shelf brings its own text for the merge (its description), in place of the source change's
-		const sourceDescription = info.resolverShelf && info.resolverShelf.description || info.description
-
-		// sanitise description for incognito mode
-		if (this.incognitoMode) {
-			for (const line of sourceDescription.split('\n')) {
-
-				// strip non UE- Jira tags
-				const jiraTagMatch = line.match(JIRA_REGEX)
-
-				if (jiraTagMatch) {
-					const ueJiras = Array.from(jiraTagMatch[1].matchAll(UE_JIRA_REGEX)).map(m => m[1])
-
-					if (ueJiras.length > 0) {
-						description += `#jira ${ueJiras.join(" ")}\n`
-					}
-				}
-				else {
-					description += line + "\n"
-				}
-			}
-		}
-		else {
-			description += sourceDescription
-		}
-		description += '\n\n' // description has been trimmed
-
-		// if the owner is specifically overridden (can be by reconsider, resolver or manual tag)
-		let overriddenOwner = getIntegrationOwner(this.branch, info.branch, info.owner)
-
-		if (overriddenOwner) {
-			// Need to avoid swarm notifying same named groups
-			if (overriddenOwner.startsWith('@')) {
-				overriddenOwner = `@ ${overriddenOwner.substring(1)}`
-			}
-			else if (overriddenOwner.startsWith('<')) {
-				const subteamMatch = overriddenOwner.match(/<!subteam\^\w+\|([^>]+)>/)
-				if (subteamMatch) {
-					overriddenOwner = `@ ${subteamMatch[1]}`
-				}
-			}
-			description += `#ROBOMERGE-OWNER: ${overriddenOwner}\n`
-		}
-
-		// keep track of author in a tag in case transfering ownership of the changelist fails
-		const authorTag = info.authorTag || info.author
-		if (authorTag !== 'robomerge') {
-			description += `#ROBOMERGE-AUTHOR: ${authorTag}\n`
-		}
-
-		if (this.isTerminal) {
-			description += '#robomerge #ignore\n'
-		}
-
-		if (!this.incognitoMode) {
-			if (info.overriddenCommand) {
-				// probably no need to remove #s, but feels safer
-				description += `#ROBOMERGE-COMMAND: ${info.overriddenCommand.replace(/#/g, '_')}\n`
-			}
-			if (info.macros.length > 0) {
-				description += `#ROBOMERGE-COMMAND: ${info.macros.join(', ')}\n`	
-			}
-		}
-		let source = info.source
-		if (this.incognitoMode) {
-			// e.g. #ROBOMERGE-SOURCE: CL 12740994 in //Depot/Release-1.0/... via CL 12741005 via CL 12741374
-			// to 						CL 12740994 via CL 12741005 via CL 12741374
-			const viaIndex = source.indexOf(' via ')
-			source = 'CL ' + info.source_cl + (viaIndex === -1 ? '' : source.substring(viaIndex))
-		}
-
-		description += `#ROBOMERGE-SOURCE: ${source}\n`
-
-		const srcName = this.sourceNode.branch.config.streamName || this.sourceNode.branch.name
-		const dstName = this.branch.config.streamName || this.branch.name
-
-		// Add Robomerge bot and version information 
-		if (!this.incognitoMode) {
-			description += `#ROBOMERGE-BOT: ${this.graphBotName} (${srcName} -> ${dstName}) (v${VersionReader.getShortVersion()})\n`
-		} else {
-			description += `#ROBOMERGE-BOT: (v${VersionReader.getShortVersion()})\n`
-		}
-
-		if (info.forceStompChanges) {
-			description += `#ROBOMERGE-CONFLICT stomped\n`
-		}
-		else if (info.forceCreateAShelf) {
-			description += `#ROBOMERGE-CONFLICT from-shelf\n`
-		}
-		else if (info.resolverShelf) {
-			description += `#ROBOMERGE-CONFLICT resolved by ${info.resolverShelf.resolvedBy}\n`
-		}
-
-		if (target.flags.has('disregardexcludedauthors')) {
-			description += '#ROBOMERGE[ALL]: #DISREGARDEXCLUDEDAUTHORS\n'
-		}
-
-		if (target.flags.has('disregardassetblock')) {
-			description += '#ROBOMERGE[ALL]: #DISREGARDASSETBLOCK\n'
-		}
-
-		let flags = '' // not all flags propagate, build them piecemeal
-
-		const thisBotMergeCommands = target.furtherMerges
-			.filter(target => !target.otherBot)
-			.map(target => (
-				target.mergeMode === 'skip'   ? '-' :
-				target.mergeMode === 'null'   ? '!' :
-				target.mergeMode === 'manual' ? '~' : '') + target.branchName)
-
-		if (flags || thisBotMergeCommands.length !== 0) {
-			const botAliases = this.sourceNode.branchGraph.config.aliases
-			const thisBotname = this.incognitoMode && botAliases.length > 0 ? botAliases[0] :
-				this.graphBotName
-
-			description += `#ROBOMERGE[${thisBotname}]: ${thisBotMergeCommands.join(' ')}${flags}\n`
-		}
-
-		for (const other of target.furtherMerges) {
-			// slight hack here: mergemode is always normal and branchName is all the original commands/flags unaltered
-			if (other.otherBot) {
-				const otherPrefix = other.mergeMode === 'skip'   ? '-' :
-				                    other.mergeMode === 'null'   ? '!' :
-				                    other.mergeMode === 'manual' ? '~' : ''
-				description += `#ROBOMERGE[${other.otherBot}]: ${otherPrefix}${other.branchName}\n`
+		if (scheduled) {
+			// taken in the edge's own workspace on the commit server, as submit_shelf is (a manual target elsewhere
+			// in the change may have picked an edge server to host its shelf)
+			info.edgeServerToHostShelf = undefined
+			info.resolverShelf = { cl: scheduled.shelfCl, resolvedBy: scheduled.resolvedBy,
+				...(scheduled.acceptPartial ? { acceptPartial: true } : {}),
+				scheduled: { conflict: scheduled.conflict, fixed: scheduled.fixed, descriptionLines: scheduled.descriptionLines } }
+			if (scheduled.owner) {
+				info.owner = scheduled.owner
 			}
 		}
 
-		target.description = description + additionalDescription
+		target.description = buildMergeDescription(info, target, mergeDescriptionEdge(this.sourceBranch, this.branch, this.options), additionalDescription)
 
 		if (info.resolverShelf) {
 			return this.integrateResolverShelf(info, target)
@@ -539,6 +476,26 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			// do the integration
 			return this.integrate(info, target)
 		}
+	}
+
+	// Whether a scheduled shelf no longer exists (deleted, emptied or submitted), so the change merges as usual.
+	// A shelf that can't be read for another reason is taken, and blocks with why.
+	private async scheduledShelfGone(entry: ScheduledShelf) {
+		let shelf: DescribeResult | null = null
+		try {
+			shelf = await this.p4.describe(entry.shelfCl, { includeShelved: true })
+		}
+		catch (err) {
+			// only Perforce saying the changelist is gone: anything else mustn't drop the shelf
+			if (!/Change \d+ unknown|no such changelist/i.test(String(err))) {
+				return false
+			}
+		}
+		const gone = checkShelfPending(shelf, entry.shelfCl)
+		if (gone) {
+			this.edgeBotLogger.info(`Shelf ${entry.shelfCl} scheduled for CL ${entry.cl} is gone (${gone}); merging CL ${entry.cl} as usual`)
+		}
+		return !!gone
 	}
 
 	// Runs fn once every earlier caller for this edge's client has finished. Ticks and queued
@@ -568,20 +525,20 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		this.gate.persist()
 	}
 
-	pause(message: string, owner: string) {
+	pause(message: string, owner: string, silent?: boolean) {
 		if (this.isManuallyPaused) {
 			return
 		}
 
 		super.pause(message, owner)
-		this.eventTriggers.reportPause({message, owner, 
+		this.eventTriggers.reportPause({message, owner, silent,
 			nodeOrEdgeName: this.displayName,
 			sourceBranchUpperName: this.sourceBranch.upperName, 
 			targetBranchUpperName: this.branch.upperName
 		})
 	}
 
-	unpause(requester: string) {
+	unpause(requester: string, silent?: boolean) {
 		if (!this.isManuallyPaused) {
 			return
 		}
@@ -590,6 +547,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		this.eventTriggers.reportUnpause({
 			message: "",
 			owner: requester, 
+			silent,
 			nodeOrEdgeName: this.displayName,
 			sourceBranchUpperName: this.sourceBranch.upperName, 
 			targetBranchUpperName: this.branch.upperName
@@ -631,6 +589,14 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		}
 
 		const path = getRootDirectoryForBranch(workspaceName);
+		const workspaceKey = JSON.stringify([p4.serverAddress, edgeServerAddress, workspaceName])
+
+		if (knownWorkspaces.has(workspaceKey)) {
+			// still clean it: done once per bot start, so a restart cleans it again
+			await p4util.cleanWorkspace(this.logger, p4, this.graphBotName, {name: workspaceName, directory: path}, this.targetBranch.rootPath, edgeServerAddress)
+			rememberOwnWorkspace(workspaceName)
+			return workspaceName
+		}
 
 		// do we already have a workspace?
 		const existingWorkspaceInfo = await p4.find_workspace_by_name(workspaceName, {edgeServerAddress, includeUnloaded: true})
@@ -665,7 +631,9 @@ class EdgeBotImpl extends PerforceStatefulBot {
 				await p4.clean(workspaceName, edgeServer?.address);
 			}
 		}
-		
+
+		knownWorkspaces.add(workspaceKey)
+		rememberOwnWorkspace(workspaceName)
 		return workspaceName
 	}
 
@@ -707,11 +675,24 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		// integration not necessary
 		this.edgeBotLogger.info(msg)
 		if (pending.newCl > 0) {
-			// revert before delete: change -d refuses a CL with open files (the
-			// 'redundant' backout-restore path can reach here with files still open).
 			const p4 = targetServerP4 || this.p4
-			await p4.revert(pending.change.targetWorkspace, pending.newCl, [], edgeServerAddress)
-			await p4.deleteCl(pending.change.targetWorkspace, pending.newCl, edgeServerAddress)
+			try {
+				if (reason) {
+					// the integrate opened nothing, so the CL is almost always empty
+					await p4.deleteClRevertingIfOpen(pending.change.targetWorkspace, pending.newCl, edgeServerAddress)
+				}
+				else {
+					// e.g. skip-if-unchanged, a filter skip or a redundant backout restore: files are open, and
+					// change -d refuses a CL with open files
+					// -w: as in cleanupIntegrationCl
+					await p4.revert(pending.change.targetWorkspace, pending.newCl, ['-w'], edgeServerAddress)
+					await p4.deleteCl(pending.change.targetWorkspace, pending.newCl, edgeServerAddress)
+				}
+			}
+			catch (err) {
+				// the skip stands; a leftover CL is reclaimed if it gets in a later merge's way
+				this.edgeBotLogger.printException(err, `Failed to clean up CL ${pending.newCl} after skipping CL ${pending.change.cl}`)
+			}
 		}
 		return new EdgeIntegrationDetails('nothing to do', msg)
 	}
@@ -721,7 +702,9 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			return
 		}
 		try {
-			await (p4 || this.p4).revertAndDelete(workspace, cl, edgeServerAddress)
+			// -w: a file opened for add (say, from a shelf) is deleted, so it can't get in a later merge's way
+			await (p4 || this.p4).revert(workspace, cl, ['-w'], edgeServerAddress)
+			await (p4 || this.p4).deleteCl(workspace, cl, edgeServerAddress)
 		}
 		catch (err) {
 			this.edgeBotLogger.printException(err, `Failed to clean up integration CL ${cl} after an error`)
@@ -756,8 +739,8 @@ class EdgeBotImpl extends PerforceStatefulBot {
 	}
 
 	// Reclaim stranded pending changelists on this edge's client -- the cause of an
-	// 'already integrated in pending changelist' collision. Revert+delete each (other
-	// than our own current attempt CL, cleaned up separately) so the merge can re-run
+	// 'already integrated in pending changelist' collision. Revert+delete each (the merge
+	// has no changelist of its own yet; its files are in the default one) so it can re-run
 	// cleanly next tick, and record each to the admin collision audit so the swallow is
 	// visible and investigable. Best-effort; never throws.
 	private async reclaimStrandedIntegrationCls(pending: PendingChange, edgeServerAddress?: string) {
@@ -774,9 +757,6 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			return
 		}
 		for (const cl of strandedCls) {
-			if (cl.change === pending.newCl) {
-				continue // our own just-created attempt CL; cleaned up by the caller
-			}
 			let fileCount = -1
 			try {
 				fileCount = (await this.p4.opened(workspace, cl.change)).length
@@ -785,7 +765,9 @@ class EdgeBotImpl extends PerforceStatefulBot {
 
 			let outcome: 'reclaimed-retry-pending' | 'reclaim-failed' = 'reclaimed-retry-pending'
 			try {
-				await this.p4.revertAndDelete(workspace, cl.change, edgeServerAddress)
+				// -w: as in cleanupIntegrationCl
+				await this.p4.revert(workspace, cl.change, ['-w'], edgeServerAddress)
+				await this.p4.deleteCl(workspace, cl.change, edgeServerAddress)
 				this.edgeBotLogger.warn(sanitizeError(`Reclaimed stranded CL ${cl.change} (${fileCount} open file(s)) that was wedging ${this.sourceBranch.name} -> ${this.targetBranch.name}; merge of CL ${pending.change.cl} will retry`))
 			}
 			catch (revertErr) {
@@ -805,8 +787,14 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		}
 	}
 
-	private async integrate(info: ChangeInfo, target: MergeAction) : Promise<EdgeIntegrationDetails> {
+	private async integrate(info: ChangeInfo, target: MergeAction, afterAutoUnlock = false) : Promise<EdgeIntegrationDetails> {
 		const to_integrate = info.cl
+		// A request merged the CL this edge was blocked on, e.g. a resolver's shelf that leaves files of the CL
+		// out (acceptPartial): integrating it again would merge what it left. A reconsider still may.
+		if (this.blockageMerged && this.blockageMerged.cl === info.cl && !info.userRequest) {
+			return await this.SkipIntegration({change: info, action: target, newCl: 0}, undefined,
+				`CL ${info.cl} was already merged to ${this.targetBranch.name} by ${this.blockageMerged.by}`, 'already_integrated')
+		}
 		this._log_action(`Integrating CL ${to_integrate} to ${this.targetBranch.name}`)
 
 		// if required, add author review here so they're not in target.description, which is used for shelf description in case of conflict
@@ -816,8 +804,11 @@ class EdgeBotImpl extends PerforceStatefulBot {
 
 		const edgeServerAddress = info.edgeServerToHostShelf && info.edgeServerToHostShelf.address
 
-		// create a new CL
-		const changenum = await this.p4.new_cl(info.targetWorkspace, desc, undefined, edgeServerAddress)
+		// Integrate into the default changelist, and make the merge's own changelist only if that opened files:
+		// a third or so of merges have nothing to integrate. Whatever fails after the integrate reverts the
+		// default changelist, so nothing is left there.
+		let changenum = 0
+		let pending: PendingChange | null = null
 
 		try {
 			// try to integrate
@@ -844,9 +835,17 @@ class EdgeBotImpl extends PerforceStatefulBot {
 
 			this.currentIntegrationStartTimestamp = Date.now()
 			await this.p4.sync(info.targetWorkspace, this.targetBranch.rootPath + '#0', {edgeServerAddress})
-			const [mode, results] = await this.p4.integrate(info.targetWorkspace, source, integTarget, {changelist: changenum, edgeServerAddress, virtual: doVirtualMerge, nullMerge: target.mergeMode === 'null'})
+			const [mode, results, leftOutBinaries] = await this.integrateCopyingBinaries(info, target, source, integTarget, doVirtualMerge, edgeServerAddress)
+			if (mode === 'integrated') {
+				// exactly what the integrate opened: change -i refuses a file that isn't open
+				const opened = new Set((results as {depotFile?: string}[]).map(r => r.depotFile).filter((f): f is string => !!f))
+				// with binaries left out, nothing else may have opened: the conflicts block without a changelist
+				if (opened.size > 0 || !leftOutBinaries) {
+					changenum = await this.p4.new_cl(info.targetWorkspace, desc, [...opened], edgeServerAddress)
+				}
+			}
 
-			const pending: PendingChange = {change: info, action: target, newCl: changenum}
+			pending = {change: info, action: target, newCl: changenum, leftOutBinaries}
 
 			// note: treating 'integration_already_in_progress' as an error
 			switch (mode) {
@@ -881,8 +880,8 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			if (mode === 'integration_already_in_progress') {
 				if (!RoboArgs.disableIntegrationCollisionSwallow) {
 					await this.reclaimStrandedIntegrationCls(pending, edgeServerAddress)
-					// abandon our own (empty) attempt CL; the change re-integrates next tick
-					await this.cleanupIntegrationCl(info.targetWorkspace, changenum, edgeServerAddress)
+					// the change re-integrates next tick
+					await this.p4.revertDefault(info.targetWorkspace, edgeServerAddress)
 					return new EdgeIntegrationDetails('skipped')
 				}
 				// Swallow disabled: fall through to the block path below, but still capture
@@ -893,6 +892,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 
 			// A request already merged this CL, e.g. a resolver's shelf for a move p4 won't integrate
 			if (this.blockageMerged && this.blockageMerged.cl === info.cl) {
+				await this.p4.revertDefault(info.targetWorkspace, edgeServerAddress)
 				return await this.SkipIntegration(pending, edgeServerAddress,
 					`CL ${info.cl} was already merged to ${this.targetBranch.name} by ${this.blockageMerged.by}`, 'already_integrated')
 			}
@@ -912,28 +912,247 @@ class EdgeBotImpl extends PerforceStatefulBot {
 				failure  = { kind: 'Integration error', description }
 			}
 
-			// Revert attempt
-			if (pending.newCl > 0) {
-				await this.p4.revertAndDelete(info.targetWorkspace, pending.newCl, edgeServerAddress)
-				pending.newCl = -1
-			}
+			// Revert attempt: the integrate may have opened some files, e.g. all but one exclusively opened elsewhere
+			await this.p4.revertDefault(info.targetWorkspace, edgeServerAddress)
+			pending.newCl = -1
 			
+			const autoUnlocking = !pending.change.userRequest && !afterAutoUnlock && this.autoUnlockAllowed(exclusiveFiles)
+
 			if (!pending.change.userRequest) {
 				// Pause Edge
-				this.blockAfterFailedMerge(failure, pending, FAILED_CHANGELIST_PAUSE_TIMEOUT_SECONDS)
+				this.blockAfterFailedMerge(failure, pending, FAILED_CHANGELIST_PAUSE_TIMEOUT_SECONDS, autoUnlocking)
 			}
 
 			// Send to source node to facilitate notification handling
-			if (await this.sourceNode.handleMergeFailure(failure, pending)) {
+			const blockage = await this.sourceNode.handleMergeFailure(failure, pending)
+			if (blockage.isNew) {
 				this.gate.onBlockage()
 			}
-			return new EdgeIntegrationDetails('error', description)
+
+			if (!autoUnlocking || !await this.autoUnlock(info.cl, blockage.notified)) {
+				return new EdgeIntegrationDetails('error', description)
+			}
 		}
 		catch (err) {
-			this.edgeBotLogger.printException(err, sanitizeError(`Integration of CL ${to_integrate} to ${this.targetBranch.name} threw after opening CL ${changenum}; reverting so it cannot strand and wedge the edge`))
-			await this.logPendingClDiagnostic(info.targetWorkspace, this.p4, `after integrate threw for CL ${to_integrate} -> ${this.targetBranch.name} (own CL ${changenum})`)
+			this.edgeBotLogger.printException(err, sanitizeError(`Integration of CL ${to_integrate} to ${this.targetBranch.name} threw${changenum > 0 ? ` after opening CL ${changenum}` : ''}; reverting so it cannot strand and wedge the edge`))
+			await this.logPendingClDiagnostic(info.targetWorkspace, this.p4, `after integrate threw for CL ${to_integrate} -> ${this.targetBranch.name} (own CL ${changenum || 'not made'})`)
 			await this.cleanupIntegrationCl(info.targetWorkspace, changenum, edgeServerAddress)
+			// a stomp of binaries left out of the merge may have made the changelist since
+			if (pending && pending.newCl > 0 && pending.newCl !== changenum) {
+				await this.cleanupIntegrationCl(info.targetWorkspace, pending.newCl, edgeServerAddress)
+			}
+			await this.p4.revertDefault(info.targetWorkspace, edgeServerAddress).catch(revertErr =>
+				this.edgeBotLogger.printException(revertErr, 'Failed to revert the default changelist after an error'))
 			throw err
+		}
+
+		// the locks are gone, so merge for real this tick; a second lock blocks as usual
+		return await this.integrate(info, target, true)
+	}
+
+	// Integrates the change into the default changelist, first opening with copy -v the binaries whose digests
+	// show they merge cleanly (see copy-binaries.ts). The rest then integrates as usual: p4 counts the pending
+	// copies as integrated and leaves those files alone. Returns what p4.integrate() would, with the copied files among the results.
+	// If a binary conflicts, no binary is opened: see integrateLeavingOutBinaries.
+	private async integrateCopyingBinaries(info: ChangeInfo, target: MergeAction, source: IntegrationSource, integTarget: IntegrationTarget,
+		virtual: boolean, edgeServerAddress?: string): Promise<[string, any[], LeftOutBinaries?]> {
+		const integrate = async (): Promise<[string, any[]]> => {
+			const [mode, results] = await this.p4.integrate(info.targetWorkspace, source, integTarget, {edgeServerAddress, virtual, nullMerge: target.mergeMode === 'null'})
+			return [mode, results as any[]]
+		}
+		if (!virtual || info.hasBinaries === false || target.mergeMode === 'null' || edgeServerAddress || RoboArgs.disableCopyFastPath
+			|| this.options.integrationMethod === IntegrationMethod.SKIP_IF_UNCHANGED || !PerforceContext.canCopy(source, integTarget)) {
+			return integrate()
+		}
+
+		let previewMode: string, preview: any[]
+		try {
+			[previewMode, preview] = await this.p4.integrate(info.targetWorkspace, source, integTarget, {virtual: true, preview: true})
+		}
+		catch (err) {
+			this.edgeBotLogger.info(sanitizeError(`integrate -n of CL ${info.cl} to ${this.targetBranch.name} failed, integrating without copying: ${p4ErrorMessage(err)}`))
+			return integrate()
+		}
+		if (previewMode === 'already_integrated' || previewMode === 'no_files' || previewMode === 'integration_already_in_progress') {
+			return [previewMode, []]
+		}
+		const previewed = previewMode === 'integrated' ? preview as unknown as PreviewRecord[] : []
+		const candidates = copyCandidates(previewed)
+		if (candidates.length === 0) {
+			return integrate()
+		}
+
+		let digests: DigestRecord[]
+		try {
+			digests = await this.p4.fstat(info.targetWorkspace, digestPaths(candidates), {includeDigest: true, skipMissing: true, quiet: true})
+		}
+		catch (err) {
+			this.edgeBotLogger.info(sanitizeError(`fstat of ${candidates.length} files for CL ${info.cl} to ${this.targetBranch.name} failed, integrating them instead: ${p4ErrorMessage(err)}`))
+			return integrate()
+		}
+		const planned = cleanBinaryMerges(candidates, digests)
+		// a backout or a request handed to someone integrates as usual
+		const conflicts = info.isBackout || info.resolverShelf || (info.userRequest && !info.forceStompChanges) ? []
+			: binaryConflicts(candidates, digests)
+		if (conflicts.length > 0) {
+			return this.integrateLeavingOutBinaries(info, source, integTarget, previewed, [...planned, ...conflicts], conflicts, digests, integrate)
+		}
+		if (planned.length === 0) {
+			return integrate()
+		}
+
+		let copied: CopyRecord[] | null = null
+		try {
+			copied = await this.p4.copyVirtual(info.targetWorkspace, source, integTarget, planned.map(rec => rec.depotFile))
+		}
+		catch (err) {
+			this.edgeBotLogger.info(sanitizeError(`copy -v of ${planned.length} binaries for CL ${info.cl} to ${this.targetBranch.name} failed, integrating them instead: ${p4ErrorMessage(err)}`))
+		}
+		if (!copied || !copiedAsPlanned(planned, copied)) {
+			if (copied) {
+				this.edgeBotLogger.info(sanitizeError(`copy -v of ${planned.length} binaries for CL ${info.cl} to ${this.targetBranch.name} did not open them as planned, integrating them instead`))
+			}
+			await this.p4.revertDefault(info.targetWorkspace)
+			return integrate()
+		}
+
+		if (planned.length === previewed.length) {
+			return ['integrated', copied]
+		}
+		const [mode, results] = await integrate()
+		if (mode === 'integrated') {
+			return [mode, [...copied, ...results]]
+		}
+		if (mode === 'already_integrated' || mode === 'no_files') {
+			return ['integrated', copied]
+		}
+		// a failure: the caller reverts the default changelist, copies and all
+		return [mode, results]
+	}
+
+	// The merge blocks on the binary conflicts whatever else it holds, so there's no need to send any binary to
+	// RoboMerge's workspace: integrates every previewed file but the binaries to copy or that conflict, which may be
+	// none. The conflicts are listed as resolve -N would list them, and a verified stomp copies the binaries in.
+	// Anything p4 won't integrate this way integrates the whole change as usual.
+	private async integrateLeavingOutBinaries(info: ChangeInfo, source: IntegrationSource, integTarget: IntegrationTarget, previewed: PreviewRecord[],
+		files: PreviewRecord[], conflicts: PreviewRecord[], digests: DigestRecord[], integrate: () => Promise<[string, any[]]>)
+		: Promise<[string, any[], LeftOutBinaries?]> {
+		const entries = describeEntries(files, digests)
+		// a binary opened exclusively elsewhere blocks the merge as an exclusive check-out, as integrating it does
+		const exclusive = entries.filter(entry => /\+\w*l/.test(entry.type)).map(entry => entry.depotFile)
+		try {
+			for (const chunk of p4util.chunkByArgLength(exclusive)) {
+				if ((await this.p4.opened(null, chunk, true)).length > 0) {
+					return integrate()
+				}
+			}
+		}
+		catch (err) {
+			this.edgeBotLogger.info(sanitizeError(`opened of ${exclusive.length} binaries for CL ${info.cl} to ${this.targetBranch.name} failed, integrating the change: ${p4ErrorMessage(err)}`))
+			return integrate()
+		}
+
+		const leftOut = new Set(files.map(rec => rec.depotFile))
+		const rest = [...new Set(previewed.filter(rec => !leftOut.has(rec.depotFile)).map(rec => rec.remappedFrom || rec.depotFile))]
+		let opened: any[] = []
+		if (rest.length > 0) {
+			let failed: string | null = null
+			try {
+				const integrated = await this.p4.integrateFiles(info.targetWorkspace, source, integTarget, rest)
+				opened = integrated.opened
+				if (integrated.failures.length > 0) {
+					failed = `p4 refused ${integrated.failures.length} of them`
+				}
+			}
+			catch (err) {
+				failed = p4ErrorMessage(err)
+			}
+			if (failed) {
+				this.edgeBotLogger.info(sanitizeError(`integrate of ${rest.length} files for CL ${info.cl} to ${this.targetBranch.name} without its binaries failed, integrating the change: ${failed}`))
+				await this.p4.revertDefault(info.targetWorkspace)
+				return integrate()
+			}
+		}
+		return ['integrated', opened, {source, target: integTarget, files, conflicts: conflicts.map(conflictRecord), describeEntries: entries}]
+	}
+
+	// A verified stomp opens the binaries left out of the merge with copy -v, into its changelist or a new one.
+	// Returns why it couldn't, having reverted what it opened.
+	private async copyLeftOutBinaries(pending: PendingChange) {
+		const leftOut = pending.leftOutBinaries!
+		const workspace = pending.change.targetWorkspace!
+		let copied: CopyRecord[] | null = null
+		try {
+			copied = await this.p4.copyVirtual(workspace, leftOut.source, leftOut.target, leftOut.files.map(rec => rec.depotFile), pending.newCl > 0 ? pending.newCl : undefined)
+		}
+		catch (err) {
+			this.edgeBotLogger.info(sanitizeError(`copy -v of ${leftOut.files.length} binaries to stomp CL ${pending.change.cl} to ${this.targetBranch.name} failed: ${p4ErrorMessage(err)}`))
+		}
+		if (pending.newCl <= 0 && copied && copied.length > 0) {
+			pending.newCl = await this.p4.new_cl(workspace, pending.action.description!, copied.map(rec => rec.depotFile))
+		}
+		if (copied && copiedAsPlanned(leftOut.files, copied)) {
+			leftOut.copied = true
+			return null
+		}
+		if (pending.newCl > 0) {
+			await this.cleanupIntegrationCl(workspace, pending.newCl)
+		}
+		await this.p4.revertDefault(workspace)
+		pending.newCl = -1
+		return "Perforce did not copy the binaries to stomp in RoboMerge's workspace (see the RoboMerge log)"
+	}
+
+	// The files of the merge, with any binaries left out of it
+	private async describeMerge(pending: PendingChange): Promise<DescribeResult> {
+		const leftOut = pending.leftOutBinaries && !pending.leftOutBinaries.copied ? pending.leftOutBinaries : undefined
+		const describe: DescribeResult = pending.newCl > 0 ? await this.p4.describe(pending.newCl)
+			: { user: this.p4.username, status: 'pending', description: pending.action.description!, path: this.targetBranch.rootPath, entries: [], date: null }
+		if (leftOut) {
+			describe.entries = [...describe.entries, ...leftOut.describeEntries]
+		}
+		return describe
+	}
+
+	// The first of edge, node and bot that sets it, otherwise undefined
+	private edgeNodeOrBotSetting<K extends keyof CommonOptionFields & keyof BotConfig>(key: K) {
+		const levels = [this.options[key], this.sourceBranch.config[key], this.sourceBranch.parent.config[key]]
+		return levels.find(value => value !== undefined && value !== null)
+	}
+
+	private autoUnlockAllowed(lockedFiles: ExclusiveFileDetails[]) {
+		if (lockedFiles.length === 0 || !(this.edgeNodeOrBotSetting('autoUnlockExclusiveCheckouts') ?? RoboArgs.autoUnlockExclusiveCheckouts)) {
+			return false
+		}
+		const maxFiles = Number(this.edgeNodeOrBotSetting('autoUnlockMaxFiles') ?? RoboArgs.autoUnlockMaxFiles)
+		if (maxFiles > 0 && lockedFiles.length > maxFiles) {
+			this.edgeBotLogger.info(`Not auto-unlocking ${lockedFiles.length} files to ${this.targetBranch.name}: more than autoUnlockMaxFiles (${maxFiles})`)
+			return false
+		}
+		// Never break RoboMerge's own locks. Only the first files have their holder looked up, and one
+		// lock by someone else means a person is involved, so that is enough to go ahead.
+		const robomergeUser = (this.p4.username || '').toLowerCase()
+		if (!lockedFiles.some(file => file.user && file.user.toLowerCase() !== robomergeUser)) {
+			this.edgeBotLogger.info(`Not auto-unlocking files to ${this.targetBranch.name}: no lock held by anyone but ${this.p4.username}`)
+			return false
+		}
+		return true
+	}
+
+	// Same as a user hitting Unlock: reverts the locked files, replies in the blockage thread, unblocks the edge
+	private async autoUnlock(cl: number, blockageNotified: Promise<void>) {
+		try {
+			// the replies go in the blockage thread, so it has to be posted first
+			await blockageNotified
+			const result = await this.sourceNode.unlockChanges('RoboMerge', cl, this.targetBranch.name)
+			if (!result.success) {
+				this.edgeBotLogger.warn(sanitizeError(`Auto-unlock of CL ${cl} to ${this.targetBranch.name} failed, leaving it blocked: ${result.message}`))
+			}
+			return result.success
+		}
+		catch (err) {
+			this.edgeBotLogger.printException(err, sanitizeError(`Auto-unlock of CL ${cl} to ${this.targetBranch.name} threw, leaving it blocked`))
+			return false
 		}
 	}
 
@@ -1008,7 +1227,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 							undefined, targetServerP4)
 					}
 					// 'block' or 'approve' -> block (revert first so the CL can't strand)
-					await targetServerP4.revertAndDelete(info.targetWorkspace, changenum)
+					await this.cleanupIntegrationCl(info.targetWorkspace, changenum, undefined, targetServerP4)
 					pending.newCl = -1
 					const filterFailure: Failure = { kind: 'Blocked',
 						description: submitFilter.message || 'Change does not include all source files' }
@@ -1024,7 +1243,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 				const assetBlock = !!blockType && target.mergeMode === 'normal' && !target.flags.has('disregardassetblock')
 					&& (blockType === 'all' || (info.userRequest && !info.forceStompChanges && !info.forceCreateAShelf))
 				if (assetBlock && opened.some(f => /\.(uasset|umap)$/i.test(f.depotFile))) {
-					await targetServerP4.revertAndDelete(info.targetWorkspace, changenum)
+					await this.cleanupIntegrationCl(info.targetWorkspace, changenum, undefined, targetServerP4)
 					pending.newCl = -1
 					const assetFailure: Failure = {kind: 'Disallowed files', description: 'Changelist contains assets which are not allowed on this route'}
 					if (!info.userRequest) {
@@ -1051,7 +1270,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 					details = match[1].trim()
 				}
 
-				failure = { kind: 'Commit failure', description: result.message, details }
+				failure = { kind: 'Commit failure', description: result.message, details, commitError: details }
 				description = `${failure.kind}: ${failure.description}`
 			}
 			else {
@@ -1060,7 +1279,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 
 			// Revert attempt
 			if (pending.newCl > 0) {
-				await targetServerP4.revertAndDelete(info.targetWorkspace, pending.newCl)
+				await this.cleanupIntegrationCl(info.targetWorkspace, pending.newCl, undefined, targetServerP4)
 				pending.newCl = -1
 			}
 
@@ -1070,7 +1289,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			}
 
 			// Send to source node to facilitate notification handling
-			if (await this.sourceNode.handleMergeFailure(failure, pending)) {
+			if ((await this.sourceNode.handleMergeFailure(failure, pending)).isNew) {
 				this.gate.onBlockage()
 			}
 			return new EdgeIntegrationDetails('error', description)
@@ -1120,6 +1339,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 				sourceCl: pending.change.cl,
 				targetWorkspace: pending.change.targetWorkspace!,
 				targetCl: pending.newCl,
+				leftOutFiles: pending.leftOutBinaries && !pending.leftOutBinaries.copied ? pending.leftOutBinaries.files.length : 0,
 				mode: cfg.mode,
 				parameters: cfg.parameters,
 				maxFiles: RoboArgs.maxStompFileCount
@@ -1171,15 +1391,19 @@ class EdgeBotImpl extends PerforceStatefulBot {
 	// submit_shelf: the resolver integrated the CL itself, so its shelf is the merge, taken as
 	// presented: unshelved into this edge's own changelist, checked for what only RoboMerge knows,
 	// then submitted as it is, with no resolve of RoboMerge's own (Perforce's refusal is the answer).
-	private async integrateResolverShelf(info: ChangeInfo, target: MergeAction): Promise<EdgeIntegrationDetails> {
+	// A scheduled shelf is taken the same way, but is first merged up to head (mergeScheduledShelfToHead),
+	// and one that can't be taken blocks the edge on its change.
+	private async integrateResolverShelf(info: ChangeInfo, target: MergeAction, afterAutoUnlock = false): Promise<EdgeIntegrationDetails> {
 		this._log_action(`Taking shelf ${info.resolverShelf!.cl} as the merge of CL ${info.cl} to ${this.targetBranch.name}`)
-		const stale = this.resolverShelfStale(info)
+		const scheduled = !!info.resolverShelf!.scheduled
+		const stale = scheduled ? null : this.resolverShelfStale(info)
 		if (stale) {
 			return new EdgeIntegrationDetails('error', stale)
 		}
 
 		info.targetWorkspace = await this.getWorkspace()
 		const changenum = await this.p4.new_cl(info.targetWorkspace, target.description!)
+		let unlocked = false
 		try {
 			const pending: PendingChange = {change: info, action: target, newCl: changenum}
 			this.currentIntegrationStartTimestamp = Date.now()
@@ -1187,27 +1411,55 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			if (refusal) {
 				// the edge stays blocked on the CL as it was, and its next retry starts clean
 				await this.cleanupIntegrationCl(info.targetWorkspace, changenum)
-				return new EdgeIntegrationDetails('error', refusal)
+				if (scheduled) {
+					pending.newCl = -1
+					if (typeof refusal !== 'string') {
+						const blocked = await this.blockOnLockedFiles(refusal.locked, info, pending, afterAutoUnlock)
+						if (blocked) {
+							return blocked
+						}
+						unlocked = true
+					}
+					else {
+						return await this.blockOnScheduledShelf({ kind: 'Integration error', description: refusal }, pending)
+					}
+				}
+				else {
+					return new EdgeIntegrationDetails('error', typeof refusal === 'string' ? refusal : refusal.locked.join('\n'))
+				}
 			}
-			return await this._resolveChangelist(pending)
+			else {
+				const result = await this._resolveChangelist(pending)
+				// a submitted one went as soon as it was in (submitChangelist)
+				if (scheduled && result.result === 'nothing to do') {
+					this.scheduledShelves.consume(info.cl, info.resolverShelf!.cl)
+				}
+				return result
+			}
 		}
 		catch (err) {
 			this.edgeBotLogger.printException(err, sanitizeError(`Taking shelf ${info.resolverShelf!.cl} for CL ${info.cl} to ${this.targetBranch.name} threw after opening CL ${changenum}; reverting`))
 			await this.cleanupIntegrationCl(info.targetWorkspace, changenum)
 			throw err
 		}
+		// the locks are gone, so take the shelf for real this tick; a second lock blocks as usual
+		return await this.integrateResolverShelf(info, target, unlocked)
 	}
 
-	// Unshelves the resolver's shelf into the edge's changelist and checks it integrates everything
-	// p4 would (a preview integrate opens nothing more) and that every shelved file was opened.
-	// Whether it's resolved and current against the target is Perforce's to say at submit.
-	// Returns why not, or null. Never throws: a throw here would stop the whole bot.
-	private async unshelveResolverShelf(pending: PendingChange): Promise<string | null> {
+	// Unshelves the resolver's shelf into the edge's changelist and checks every shelved file was opened
+	// and, unless the resolver said with acceptPartial that the shelf is the whole resolution, that it
+	// integrates everything p4 would (a preview integrate opens nothing more).
+	// Whether it's resolved and current against the target is Perforce's to say at submit (a scheduled shelf
+	// is first merged to head by mergeScheduledShelfToHead).
+	// Returns why not, or null. For a scheduled shelf, files locked elsewhere come back as p4's lines for them,
+	// to block as an exclusive check-out. Never throws: a throw here would stop the whole bot.
+	private async unshelveResolverShelf(pending: PendingChange): Promise<string | { locked: string[] } | null> {
 		const cl = pending.change.cl
 		const shelfCl = pending.change.resolverShelf!.cl
+		const acceptPartial = !!pending.change.resolverShelf!.acceptPartial
 		const workspace = pending.change.targetWorkspace!
 		try {
-			const shelf = await this.p4.describe(shelfCl, { summaryOnly: true, includeShelved: true })
+			const shelf = await this.p4.describe(shelfCl, { includeShelved: true })
 			const shelfError = checkShelfDescription(shelf, shelfCl, this.targetBranch.rootPath)
 			if (shelfError) {
 				return shelfError
@@ -1216,20 +1468,8 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			await this.p4.sync(workspace, this.targetBranch.rootPath + '#0')
 			await this.p4.unshelve(workspace, shelfCl, pending.newCl)
 
-			const source: IntegrationSource = {
-				branchspec: this.sourceBranch.branchspec.get(this.targetBranch.upperName),
-				changelist: cl,
-				depot: this.sourceBranch.depot,
-				path_from: this.sourceBranch.rootPath,
-				stream: this.sourceBranch.stream
-			}
-			const integTarget: IntegrationTarget = {
-				depot: this.targetBranch.depot,
-				path_to: this.targetBranch.rootPath,
-				stream: this.targetBranch.stream
-			}
-			// Every file open under the target root, not just the merge's: the preview below counts files open in
-			// any changelist as integrated, so one left open by an earlier failure would pass for part of the shelf
+			// Every file open under the target root, not just the merge's: one left open by an earlier failure
+			// would pass for part of the shelf, in the preview below (as integrated) and the count (as unshelved)
 			const opened = await this.p4.fstat(workspace, ['-Ro', this.targetBranch.rootPath]) as any[]
 			const otherCls = new Set(opened.map(file => file.change).filter(change => Number(change) !== pending.newCl))
 			if (otherCls.size > 0) {
@@ -1237,20 +1477,47 @@ class EdgeBotImpl extends PerforceStatefulBot {
 				return `Could not check shelf ${shelfCl} against CL ${cl}: RoboMerge's workspace has files open in another changelist (see the RoboMerge log)`
 			}
 
-			const [mode, preview] = await this.p4.integrate(workspace, source, integTarget, { preview: true, pendingExpected: true })
-			// 'split_move': p4 won't integrate a move/delete whose move/add is outside the target's view, and
-			// only says so when nothing else in the CL is left to integrate. As when it drops one from a
-			// CL with other files to merge, the shelf is taken as made.
-			if (mode !== 'integrated' && mode !== 'integration_already_in_progress' && mode !== 'already_integrated' && mode !== 'no_files'
-				&& mode !== 'split_move') {
-				this.edgeBotLogger.warn(sanitizeError(`Could not check shelf ${shelfCl} against CL ${cl} (${mode}): ${listPaths(preview as string[])}`))
-				return `Could not check shelf ${shelfCl} against CL ${cl} (see the RoboMerge log)`
+			// RoboMerge resolves a scheduled shelf's files against head, so it mustn't come with resolves of its own
+			// left undone (a resolver's shelf is refused for them by Perforce at submit)
+			if (pending.change.resolverShelf!.scheduled) {
+				const unresolved = await this.p4.fstat(workspace, ['-Ro', '-Ru', '-e', pending.newCl.toString(), this.targetBranch.rootPath]) as any[]
+				if (unresolved.length > 0) {
+					return `Shelf CL ${shelfCl} has files still to resolve: ${listPaths(unresolved.map(file => file.depotFile as string))}`
+				}
 			}
-			const notIntegrated = mode === 'integrated' ? (preview as unknown as { depotFile: string }[]).map(file => file.depotFile) : []
+
+			let notIntegrated: string[] = []
+			if (!acceptPartial) {
+				const source: IntegrationSource = {
+					branchspec: this.sourceBranch.branchspec.get(this.targetBranch.upperName),
+					changelist: cl,
+					depot: this.sourceBranch.depot,
+					path_from: this.sourceBranch.rootPath,
+					stream: this.sourceBranch.stream
+				}
+				const integTarget: IntegrationTarget = {
+					depot: this.targetBranch.depot,
+					path_to: this.targetBranch.rootPath,
+					stream: this.targetBranch.stream
+				}
+				const [mode, preview] = await this.p4.integrate(workspace, source, integTarget, { preview: true, pendingExpected: true, callerLogsFailure: true })
+				// 'split_move': p4 won't integrate a move/delete whose move/add is outside the target's view, and
+				// only says so when nothing else in the CL is left to integrate. As when it drops one from a
+				// CL with other files to merge, the shelf is taken as made.
+				if (mode !== 'integrated' && mode !== 'integration_already_in_progress' && mode !== 'already_integrated' && mode !== 'no_files'
+					&& mode !== 'split_move') {
+					this.edgeBotLogger.warn(sanitizeError(`Could not check shelf ${shelfCl} against CL ${cl} (${mode}): ${listPaths(preview as string[])}`))
+					return `Could not check shelf ${shelfCl} against CL ${cl} (see the RoboMerge log)`
+				}
+				notIntegrated = mode === 'integrated' ? (preview as unknown as { depotFile: string }[]).map(file => file.depotFile) : []
+			}
 
 			return checkUnshelvedShelf({ cl, shelfCl, notIntegrated, unshelvedCount: opened.length, shelvedCount: shelf.entries.length })
 		}
 		catch (err) {
+			if (err instanceof ExclusiveFilesError && pending.change.resolverShelf!.scheduled) {
+				return { locked: err.lines }
+			}
 			// the p4 error goes to the log, not the conflict status anyone who can see the branch reads
 			this.edgeBotLogger.warn(sanitizeError(`Could not take shelf ${shelfCl} into CL ${pending.newCl}: ${err}`))
 			return `Could not take shelf ${shelfCl} into the merge (see the RoboMerge log)`
@@ -1272,10 +1539,81 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		return perforceRefusal(pending.change.resolverShelf!.cl, output, workspace, files)
 	}
 
+	// A scheduled shelf is made against the target as it was before the batch's earlier changes landed, though
+	// it holds their edits too. Its files an earlier change also touched are merged up to head as RoboMerge
+	// merges any change (resolve -am), which leaves only its own edits. Also run again after a submit
+	// Perforce refused because the target moved on, which has already scheduled the resolves. A sync or resolve
+	// Perforce refuses (say, a file the workspace no longer maps) returns why, so the edge blocks rather than the bot stopping.
+	private async mergeScheduledShelfToHead(pending: PendingChange): Promise<ResolveResult | string> {
+		const workspace = pending.change.targetWorkspace!
+		const opened = await this.p4.fstat(workspace, ['-Ro', '-e', pending.newCl.toString(), this.targetBranch.rootPath]) as any[]
+		const stale = opened
+			.filter(file => file.haveRev !== undefined && file.headRev !== undefined && Number(file.haveRev) < Number(file.headRev))
+			.map(file => file.depotFile as string)
+		// Syncing an open file to head schedules its resolve. -q: p4 says each file "is opened and not being
+		// changed", as information that would be taken for an error.
+		try {
+			for (const files of p4util.chunkByArgLength(stale)) {
+				await this.p4.sync(workspace, files, { opts: ['-q'] })
+			}
+		}
+		catch (err) {
+			this.edgeBotLogger.warn(sanitizeError(`Could not sync the files of shelf ${pending.change.resolverShelf!.cl} to head in CL ${pending.newCl}: ${err}`))
+			return `Could not merge shelf CL ${pending.change.resolverShelf!.cl} to head (see the RoboMerge log)`
+		}
+		return await resolveOwnCl(this.p4, this.edgeBotLogger, workspace, pending.newCl, 'normal')
+	}
+
+	// Why a scheduled shelf was refused goes on its entry for the caller, and the blockage says it was the shelf
+	private noteScheduledShelfRefusal(failure: Failure, pending: PendingChange, reason: string) {
+		const shelf = pending.change.resolverShelf!
+		this.scheduledShelves.refuse(pending.change.cl, shelf.cl, reason)
+		this.edgeBotLogger.info(sanitizeError(`Shelf ${shelf.cl} scheduled for CL ${pending.change.cl} to ${this.targetBranch.name} was refused: ${reason}`))
+		// what whoever deals with the blockage needs: the merge was prepared, and where it is
+		const by = resolvedByName(shelf.resolvedBy)
+		const note = `Shelf ${shelf.cl} scheduled by ${by} for this change was refused. It holds the merge ${by} prepared: ` +
+			`unshelve it (p4 unshelve -s ${shelf.cl}) into a workspace on ${this.targetBranch.stream || this.targetBranch.name} ` +
+			`to resolve it against head, shelve the result and submit that shelf with submit_shelf, or have ${by} schedule a new shelf and retry.`
+		failure.description = `${note}\n\n${failure.description}`
+		if (failure.details) {
+			failure.details = `${note}\n\n${failure.details}`
+		}
+	}
+
+	// A scheduled shelf refused before anything was opened blocks the edge on its change, as an integration error would
+	private async blockOnScheduledShelf(failure: Failure, pending: PendingChange) {
+		this.noteScheduledShelfRefusal(failure, pending, failure.description)
+		this.blockAfterFailedMerge(failure, pending, FAILED_CHANGELIST_PAUSE_TIMEOUT_SECONDS)
+		if ((await this.sourceNode.handleMergeFailure(failure, pending)).isNew) {
+			this.gate.onBlockage()
+		}
+		return new EdgeIntegrationDetails('error', `${failure.kind}: ${failure.description}`)
+	}
+
+	// Files a scheduled shelf holds are exclusively opened elsewhere: an exclusive check-out blockage as for any
+	// merge, auto-unlocked where that's on. The shelf isn't at fault, so its entry isn't marked refused.
+	// Returns the blockage, or null once the locks are gone, to take the shelf again.
+	private async blockOnLockedFiles(locked: string[], info: ChangeInfo, pending: PendingChange, afterAutoUnlock: boolean) {
+		const exclusiveFiles = await this.analyzeIntegrationError(locked)
+		const exclusiveLockUsers = Array.from(new Set(exclusiveFiles.map(exc => `${exc.user.toLowerCase()}`))).map(user => ({user, userEmail: this.p4.getEmail(user)}))
+		const description = locked.join('\n')
+		const failure: Failure = { kind: 'Exclusive check-out', description, additionalInfo: {exclusiveLockUsers, exclusiveFiles} }
+		const autoUnlocking = !afterAutoUnlock && this.autoUnlockAllowed(exclusiveFiles)
+		this.blockAfterFailedMerge(failure, pending, FAILED_CHANGELIST_PAUSE_TIMEOUT_SECONDS, autoUnlocking)
+		const blockage = await this.sourceNode.handleMergeFailure(failure, pending)
+		if (blockage.isNew) {
+			this.gate.onBlockage()
+		}
+		if (!autoUnlocking || !await this.autoUnlock(info.cl, blockage.notified)) {
+			return new EdgeIntegrationDetails('error', `${failure.kind}: ${description}`)
+		}
+		return null
+	}
+
 	// The number a changelist was submitted under, found by its original number, or 0 if it wasn't submitted
 	private async submittedAs(changenum: number) {
 		try {
-			const change: any = await this.p4.describe(changenum, { summaryOnly: true, originalNumber: true })
+			const change: any = await this.p4.describe(changenum, { originalNumber: true })
 			return change.status === 'submitted' ? Number(change.change) || 0 : 0
 		}
 		catch (err) {
@@ -1305,6 +1643,168 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		}
 	}
 
+	private structuredMergeOps(pending: PendingChange): StructuredMergeOps {
+		const workspace = pending.change.targetWorkspace
+		return {
+			bases: files => this.p4.resolveBases(workspace, pending.newCl, files),
+			types: async files => {
+				const types = new Map<string, { headType: string, type: string, depotFile: string }>()
+				for (const record of await this.p4.fstat(workspace, files, {quiet: true})) {
+					if (record.clientFile) {
+						types.set(record.clientFile, { headType: record.headType, type: record.type, depotFile: record.depotFile })
+					}
+				}
+				return types
+			},
+			print: path => this.p4.printBytesFromWorkspace(workspace, path),
+			acceptMerged: files => this.p4.resolveFiles(workspace, pending.newCl, '-af', files),
+			edit: async files => { await this.p4.edit(workspace, pending.newCl, files, undefined, true) }
+		}
+	}
+
+	// which files were merged by structure, in the merge's description (the change submits regardless)
+	private async noteStructuredMerge(pending: PendingChange, depotFiles: string[]) {
+		const root = this.targetBranch.rootPath.replace(/\.\.\.$/, '')
+		const line = `#ROBOMERGE-CONFLICT merged by key: ${depotFiles.map(file => file.startsWith(root) ? file.slice(root.length) : file).join(', ')}`
+		try {
+			const current = await this.p4.describe(pending.newCl)
+			const description = current && current.description ? current.description : ''
+			await this.p4.editDescription(pending.change.targetWorkspace, pending.newCl,
+				description.endsWith('\n') ? `${description}${line}\n` : `${description}\n${line}\n`)
+		}
+		catch (err) {
+			this.edgeBotLogger.warn(sanitizeError(`Could not note the structured merge in CL ${pending.newCl}'s description: ${err}`))
+		}
+	}
+
+	// A merge with nothing left to resolve: skipped if unchanged, through the submit-phase filter and approval, then
+	// submitted. Returns how it went, or the failure to report.
+	private async submitResolvedMerge(pending: PendingChange, submitRetries: number, edgeServerAddress: string | undefined): Promise<EdgeIntegrationDetails | Failure> {
+		if (this.options.integrationMethod === IntegrationMethod.SKIP_IF_UNCHANGED) {
+			const opened = await this.p4.opened(pending.change.targetWorkspace, pending.newCl)
+
+			let foundDiff = opened.some(x => x.action !== 'edit' && x.action !== 'integrate')
+			if (!foundDiff) {
+				// batched, and every command stops before an error comes back, as the caller reverts this CL on error:
+				// a file diff -sr doesn't list as unchanged has a diff, then a filetype change counts as one
+				const depotFiles = opened.map(x => x.depotFile)
+				foundDiff = await this.p4.countUnchanged(pending.change.targetWorkspace, depotFiles) < depotFiles.length
+				if (!foundDiff) {
+					const fstats = await this.p4.fstat(pending.change.targetWorkspace, depotFiles, {quiet: true})
+					// a file fstat couldn't answer for counts as a diff
+					foundDiff = fstats.length < depotFiles.length || fstats.some((fstat: any) => fstat.headType != fstat.type)
+				}
+			}
+			
+			if (!foundDiff) {
+				// SkipIntegration reverts the CL's open files before deleting it.
+				return await this.SkipIntegration(
+					pending,
+					edgeServerAddress,
+					`Skipping ${pending.change.cl} as all files are unchanged.`
+				)
+			}
+		}
+
+		const submitFilter = await this.evaluateSubmitPhaseFilter(pending, this.p4, this.p4)
+		if (submitFilter) {
+			switch (submitFilter.result) {
+				case 'allow':
+					pending.action.flags.add('#filter_approved#')
+					break
+				case 'approve':
+					// leave flags untouched; the approval gate below handles it
+					break
+				case 'block':
+					pending.action.flags.add('#filter_blocked#')
+					if (submitFilter.message) {
+						pending.action.flags.add(`#filter_reason_${submitFilter.message}`)
+					}
+					break
+				case 'skip':
+					return await this.SkipIntegration(pending, edgeServerAddress,
+						submitFilter.message || `Skipping ${pending.change.cl}: filtered by ${this.options.changelistFilter!.name}`)
+			}
+		}
+
+		if (this.options.approval && !pending.action.flags.has('#filter_approved#') && !pending.action.flags.has('#approval_bypassed#')) {
+			const approval = this.options.approval
+
+			// shelve
+			await this.shelveChangelist(pending, {forApproval: true})
+
+			// still notify as a 'failure' to trigger normal blockage mechanism
+			const failure: Failure = { kind: 'Approval required', description: approval.description }
+
+			if (pending.change.userRequest || approval.block === false) {
+				this.sourceNode.reportApprovalRequired(approval, pending) 
+			}
+			else {
+				// pause this bot
+				this.block(this.createEdgeBlockageInfo(failure, pending))
+				this.sourceNode.findOrCreateBlockage(failure, pending,
+					`Integration of CL#${pending.change.cl} to ${pending.action.branch.name} needs approval: ${approval.description}`,
+					{
+						settings: approval,
+						shelfCl: pending.newCl
+					});
+			}
+			return new EdgeIntegrationDetails('shelved', pending.newCl)
+		}
+		else if (pending.action.flags.has('#filter_blocked#')) {
+
+			const blockedMessage = [...pending.action.flags].filter(flag => flag.startsWith('#filter_reason_')).map(flag => flag.slice('#filter_reason_'.length))?.[0]
+									|| "Blocked by filter" 
+
+			// still notify as a 'failure' to trigger normal blockage mechanism
+			return { kind: 'Blocked', description: blockedMessage, details: blockedMessage }
+		}
+		else {
+			// Backout-stomp restore pre-pass: rewrite each stomped file back to
+			// its pre-stomp content before submit. See applyBackoutStompRestore
+			// for the failed/redundant outcomes handled below. Not over a resolver's
+			// shelf: its content is the resolution.
+			const restorePass = pending.change.resolverShelf ? { outcome: 'proceed' as const }
+				: await applyBackoutStompRestore(this.backoutRestoreParams(pending))
+			if (restorePass.outcome === 'redundant') {
+				return await this.SkipIntegration(pending, edgeServerAddress,
+					`Backout of CL ${pending.change.source_cl} already restored on ${this.targetBranch.name}; skipping redundant re-integration`)
+			}
+			if (restorePass.outcome === 'failed') {
+				// CL may be half-rewritten; revert now so handlePostIntegrationFailure
+				// doesn't shelve partial content on a userRequest reconsider.
+				try {
+					await this.p4.revertAndDelete(coercePerforceWorkspace(pending.change.targetWorkspace)!.name, pending.newCl, edgeServerAddress)
+				}
+				catch (revertErr) {
+					this.edgeBotLogger.printException(revertErr, `Backout restore: revertAndDelete failed after 'failed' outcome on CL ${pending.newCl}`)
+				}
+				pending.newCl = -1
+				return {
+					kind: 'Commit failure',
+					description: `Backout-stomp restore failed: ${restorePass.error.message}`,
+					details: restorePass.error.stack
+				}
+			}
+			else {
+				// no conflicts, try to submit
+				const result = await this.submitChangelist(pending, submitRetries)
+				if (result.result !== 'error' || result.failureHandled) {
+					return result
+				}
+
+				let details: string | undefined
+				const match = result.message.match(/.*STDERR:([^]*)STDOUT:/)
+				if (match)
+				{
+					details = match[1].trim()
+				}
+
+				return { kind: 'Commit failure', description: result.message, details, commitError: details }
+			}
+		}
+	}
+
 	/**
 	 * Perform a resolve of the change described by pending
 	 * @param {PendingChange} pending Pending change to resolve and submit
@@ -1316,19 +1816,44 @@ class EdgeBotImpl extends PerforceStatefulBot {
 
 		const edgeServerAddress = pending.change.edgeServerToHostShelf && pending.change.edgeServerToHostShelf.address
 
-		// A resolver's shelf is the resolution, submitted as handed over: no resolve of RoboMerge's own
-		let result = pending.change.resolverShelf ? null : await this.p4.resolve(
-			pending.change.targetWorkspace,
-			pending.newCl,
-			(pending.change.forceStompChanges || pending.action.mergeMode === 'manual') ? 'normal' : pending.action.mergeMode,
-			false, // detail === 'quick',
-			edgeServerAddress
-		)
+		// A resolver's shelf is the resolution, submitted as handed over: no resolve of RoboMerge's own.
+		// A scheduled one is merged up to head first. A resolve Perforce refuses is an integration error, unless
+		// the merge is shelved for someone to do by hand anyway.
+		const scheduled = !!(pending.change.resolverShelf && pending.change.resolverShelf.scheduled)
+		let resolution: ResolveResult | string | null = null
+		if (scheduled) {
+			resolution = await this.mergeScheduledShelfToHead(pending)
+		}
+		else if (!pending.change.resolverShelf) {
+			resolution = pending.newCl <= 0 ? new ResolveResult(null, [], this.edgeBotLogger)
+				: await resolveOwnCl(this.p4, this.edgeBotLogger, pending.change.targetWorkspace, pending.newCl,
+					(pending.change.forceStompChanges || pending.action.mergeMode === 'manual') ? 'normal' : pending.action.mergeMode,
+					edgeServerAddress)
+		}
+		let result = typeof resolution === 'string' ? null : resolution
+		let resolveRefusal = typeof resolution === 'string' ? resolution : null
+		if (result && pending.leftOutBinaries && !pending.leftOutBinaries.copied) {
+			result.addConflicts(pending.leftOutBinaries.conflicts)
+		}
+		// only RoboMerge's own merge: a shelf's content is a person's. A merge shelved for a person anyway isn't checked.
+		let jsonConflicts = false
+		if (result && !scheduled && !RoboArgs.disableJsonMergeCheck
+			&& pending.action.mergeMode !== 'manual' && !pending.change.forceCreateAShelf) {
+			const jsonFiles = mergedJsonFiles(result.getResolveOutput())
+			const found = jsonFiles.length > 0 ? await checkMergedJson(jsonFiles,
+				path => this.p4.printFromWorkspace(pending.change.targetWorkspace, path, edgeServerAddress),
+				message => this.edgeBotLogger.warn(sanitizeError(message))) : null
+			if (found) {
+				this.edgeBotLogger.info(`CL ${pending.change.cl} to ${this.targetBranch.name}: ${found.conflicts.length} JSON merge(s) with new defects, blocked as conflicts`)
+				result.addConflicts(found.conflicts, found.explanation)
+				jsonConflicts = true
+			}
+		}
 
 		if (result && pending.change.forceStompChanges && result.hasConflict()) {
 			const additionalInfo: MergeConflictAdditionalInformation = {
 				resolveResult: new ResolveResultAdditionalInfo(result),
-				describeResult: await this.p4.describe(pending.newCl),
+				describeResult: await this.describeMerge(pending),
 				client: pending.change.targetWorkspace
 			}
 			const verifyResult = await this.sourceNode._evaluateConflictForStomp(pending.newCl, this.targetBranch, additionalInfo)
@@ -1338,16 +1863,25 @@ class EdgeBotImpl extends PerforceStatefulBot {
 					kind: 'Integration error',
 					description: operationResult.message
 				}
-				await this.sourceNode.handleMergeFailure(failure, pending, true)
+				// nothing is shelved
+				await this.cleanupIntegrationCl(pending.change.targetWorkspace, pending.newCl, edgeServerAddress)
+				pending.newCl = -1
+				await this.sourceNode.handleMergeFailure(failure, pending)
 				return new EdgeIntegrationDetails('error', `${failure.kind}: ${failure.description}`)
 			}
-			result = await this.p4.resolve(
-				pending.change.targetWorkspace,
-				pending.newCl,
-				'clobber',
-				false, // detail === 'quick',
-				edgeServerAddress
-			)
+			const copyRefusal = pending.leftOutBinaries && !pending.leftOutBinaries.copied ? await this.copyLeftOutBinaries(pending) : null
+			if (copyRefusal) {
+				result = null
+				resolveRefusal = copyRefusal
+			}
+			else {
+				const clobbered = await resolveOwnCl(this.p4, this.edgeBotLogger, pending.change.targetWorkspace, pending.newCl, 'clobber', edgeServerAddress)
+				result = typeof clobbered === 'string' ? null : clobbered
+				resolveRefusal = typeof clobbered === 'string' ? clobbered
+					// not a conflict to stomp again: accepting theirs is what p4 refused
+					: clobbered.hasConflict() && clobbered.getRefusals() ? `Perforce refused to stomp the merge in RoboMerge's workspace:\n${clobbered.getRefusals()}`
+					: null
+			}
 		}
 
 		if (pending.action.mergeMode === 'manual' || pending.change.forceCreateAShelf) {
@@ -1358,12 +1892,15 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		}
 
 		let failure: Failure | null = null
-		if (result && result.hasConflict()) {
+		if (resolveRefusal) {
+			failure = { kind: 'Integration error', description: resolveRefusal }
+		}
+		else if (result && result.hasConflict()) {
 			failure = {
 				kind: 'Merge conflict', description: result.getConflictsText(),
 				additionalInfo: {
 					resolveResult: new ResolveResultAdditionalInfo(result),
-					describeResult: await this.p4.describe(pending.newCl),
+					describeResult: await this.describeMerge(pending),
 					client: pending.change.targetWorkspace
 				}
 			}
@@ -1377,20 +1914,33 @@ class EdgeBotImpl extends PerforceStatefulBot {
 				failure.details = conflicts
 					.map(({name, kind}) => `${name} (${kind} conflict)`)
 					.join('\n')
+				// why p4 refused some of them (e.g. move/delete clashes), by path rather than RoboMerge's workspace
+				if (result.getRefusals()) {
+					failure.details += `\n\n${result.getRefusals().replace(/^\/\/[^/\s]+\//gm, '')}`
+				}
+				if (result.getExplanations()) {
+					failure.details += `\n\n${result.getExplanations()}`
+				}
+			}
+			else {
+				// p4's output couldn't be read as a list of conflicts: show it as it is
+				failure.details = failure.description
 			}
 
 			// A 'Merge conflict' here can be a backout of a previously-stomped file:
 			// the rewrite pass clears the conflict by reverting and re-opening at
 			// Vb_pre, making the CL submittable. Fall through to the normal shelve
-			// only when it doesn't apply ('proceed'/'failed').
-			const restorePass = await applyBackoutStompRestore(this.backoutRestoreParams(pending))
+			// only when it doesn't apply ('proceed'/'failed'). Not over a scheduled shelf: its content is the merge.
+			// Nor with a JSON merge found broken: p4 sees it resolved, so a restore would submit it.
+			const restorePass = scheduled || jsonConflicts ? { outcome: 'proceed' as const }
+				: await applyBackoutStompRestore(this.backoutRestoreParams(pending))
 			if (restorePass.outcome === 'redundant') {
 				return await this.SkipIntegration(pending, edgeServerAddress,
 					`Backout of CL ${pending.change.source_cl} already restored on ${this.targetBranch.name}; skipping redundant re-integration`)
 			}
 			if (restorePass.outcome === 'restored') {
 				const submitResult = await this.submitChangelist(pending, submitRetries)
-				if (submitResult.result !== 'error') {
+				if (submitResult.result !== 'error' || submitResult.failureHandled) {
 					return submitResult
 				}
 				let details: string | undefined
@@ -1398,7 +1948,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 				if (match) {
 					details = match[1].trim()
 				}
-				failure = { kind: 'Commit failure', description: submitResult.message, details }
+				failure = { kind: 'Commit failure', description: submitResult.message, details, commitError: details }
 			}
 			else if (restorePass.outcome === 'failed') {
 				// Rewrite threw mid-loop -> CL is half-rewritten. Revert and delete
@@ -1406,170 +1956,76 @@ class EdgeBotImpl extends PerforceStatefulBot {
 				this.edgeBotLogger.printException(restorePass.error, `Backout restore: rewrite failed inside merge-conflict path for CL ${pending.newCl}; reverting`)
 				try {
 					await this.p4.revertAndDelete(coercePerforceWorkspace(pending.change.targetWorkspace)!.name, pending.newCl, edgeServerAddress)
-					pending.newCl = -1
 				}
 				catch (revertErr) {
 					this.edgeBotLogger.printException(revertErr, `Backout restore: revertAndDelete failed after 'failed' outcome on CL ${pending.newCl}`)
 				}
+				// never shelved or cleaned up again: what is left of the CL is half-rewritten
+				pending.newCl = -1
 				failure = {
 					kind: 'Commit failure',
 					description: `Backout-stomp restore failed: ${restorePass.error.message}`,
 					details: restorePass.error.stack
 				}
 			}
-		}
-		else
-		{
-			if (this.options.integrationMethod === IntegrationMethod.SKIP_IF_UNCHANGED) {
-				const opened = await this.p4.opened(pending.change.targetWorkspace, pending.newCl)
-
-				const PARALLEL_CHECKS = 25
-				let foundDiff = opened.some(x => x.action !== 'edit' && x.action !== 'integrate')
-				if (!foundDiff) {
-					let checkFailed = false
-					const checkUnchanged = async (startIndex: number) => {
-						try {
-							for (let i=startIndex; i < opened.length && !foundDiff && !checkFailed; i += PARALLEL_CHECKS) {
-								if (await this.p4.hasDiff(pending.change.targetWorkspace, opened[i].depotFile)) {
-									foundDiff = true
-								}
-								else if (!foundDiff) { // abort if another parallel check found a diff to avoid unnecessary work
-									const fstat = (await this.p4.fstat(pending.change.targetWorkspace, opened[i].depotFile, {quiet: true}))[0]
-									if (fstat.headType != fstat.type) {
-										foundDiff = true
-									}
-								}
-							}
-						}
-						catch (err) {
-							// stop the other checks early; the error is rethrown once they have
-							checkFailed = true
-							throw err
-						}
+			// Conflicts only in .ini and descriptor files where each side changed different settings: merged by
+			// structure, then on as a clean merge. Not over a shelf, a stomp, a JSON merge found broken, or conflicts
+			// p4's output didn't fully list.
+			else if (!scheduled && !jsonConflicts && !pending.change.resolverShelf && !pending.change.forceStompChanges
+				&& !result.getHasUnknownConflicts() && !result.getRefusals() && !result.getParsingError()
+				&& !edgeServerAddress && !pending.structuredMergeApplied && !RoboArgs.disableStructuredMerge) {
+				const merged = await mergeConflictsByStructure(result.getConflicts(), this.structuredMergeOps(pending))
+				if (merged.outcome === 'merged') {
+					pending.structuredMergeApplied = true
+					this.edgeBotLogger.info(`CL ${pending.change.cl} to ${this.targetBranch.name}: ${merged.depotFiles.length} conflicted file(s) merged by structure`)
+					await this.noteStructuredMerge(pending, merged.depotFiles)
+					const outcome = await this.submitResolvedMerge(pending, submitRetries, edgeServerAddress)
+					if (outcome instanceof EdgeIntegrationDetails) {
+						return outcome
 					}
-					// the caller reverts this CL on error, so every check must have stopped first
-					await allSettledOrThrow(Array.from(Array(PARALLEL_CHECKS).keys()).map(n => checkUnchanged(n)))
+					failure = outcome
 				}
-				
-				if (!foundDiff) {
-					// SkipIntegration reverts the CL's open files before deleting it.
-					return await this.SkipIntegration(
-						pending,
-						edgeServerAddress,
-						`Skipping ${pending.change.cl} as all files are unchanged.`
-					)
-				}
-			}
-
-			const submitFilter = await this.evaluateSubmitPhaseFilter(pending, this.p4, this.p4)
-			if (submitFilter) {
-				switch (submitFilter.result) {
-					case 'allow':
-						pending.action.flags.add('#filter_approved#')
-						break
-					case 'approve':
-						// leave flags untouched; the approval gate below handles it
-						break
-					case 'block':
-						pending.action.flags.add('#filter_blocked#')
-						if (submitFilter.message) {
-							pending.action.flags.add(`#filter_reason_${submitFilter.message}`)
-						}
-						break
-					case 'skip':
-						return await this.SkipIntegration(pending, edgeServerAddress,
-							submitFilter.message || `Skipping ${pending.change.cl}: filtered by ${this.options.changelistFilter!.name}`)
-				}
-			}
-
-			if (this.options.approval && !pending.action.flags.has('#filter_approved#') && !pending.action.flags.has('#approval_bypassed#')) {
-				const approval = this.options.approval
-
-				// shelve
-				await this.shelveChangelist(pending, {forApproval: true})
-	
-				// still notify as a 'failure' to trigger normal blockage mechanism
-				failure = { kind: 'Approval required', description: approval.description }
-	
-				if (pending.change.userRequest || approval.block === false) {
-					this.sourceNode.reportApprovalRequired(approval, pending) 
-				}
-				else {
-					// pause this bot
-					this.block(this.createEdgeBlockageInfo(failure, pending))
-					this.sourceNode.findOrCreateBlockage(failure, pending,
-						`Integration of CL#${pending.change.cl} to ${pending.action.branch.name} needs approval: ${approval.description}`,
-						{
-							settings: approval,
-							shelfCl: pending.newCl
-						});
-				}
-				return new EdgeIntegrationDetails('shelved', pending.newCl)
-			}
-			else if (pending.action.flags.has('#filter_blocked#')) {
-
-				const blockedMessage = [...pending.action.flags].filter(flag => flag.startsWith('#filter_reason_')).map(flag => flag.slice('#filter_reason_'.length))?.[0]
-										|| "Blocked by filter" 
-
-				// still notify as a 'failure' to trigger normal blockage mechanism
-				failure = { kind: 'Blocked', description: blockedMessage, details: blockedMessage }
-			}
-			else {
-				// Backout-stomp restore pre-pass: rewrite each stomped file back to
-				// its pre-stomp content before submit. See applyBackoutStompRestore
-				// for the failed/redundant outcomes handled below. Not over a resolver's
-				// shelf: its content is the resolution.
-				const restorePass = pending.change.resolverShelf ? { outcome: 'proceed' as const }
-					: await applyBackoutStompRestore(this.backoutRestoreParams(pending))
-				if (restorePass.outcome === 'redundant') {
-					return await this.SkipIntegration(pending, edgeServerAddress,
-						`Backout of CL ${pending.change.source_cl} already restored on ${this.targetBranch.name}; skipping redundant re-integration`)
-				}
-				if (restorePass.outcome === 'failed') {
-					// CL may be half-rewritten; revert now so handlePostIntegrationFailure
-					// doesn't shelve partial content on a userRequest reconsider.
+				else if (merged.outcome === 'failed') {
+					// part way through writing the merge: block on the conflict as it was, with nothing shelved
+					this.edgeBotLogger.printException(merged.error, `Structured merge failed part way for CL ${pending.newCl}; reverting`)
 					try {
-						await this.p4.revertAndDelete(coercePerforceWorkspace(pending.change.targetWorkspace)!.name, pending.newCl, edgeServerAddress)
-						pending.newCl = -1
+						await this.p4.revertAndDelete(coercePerforceWorkspace(pending.change.targetWorkspace)!.name, pending.newCl)
 					}
 					catch (revertErr) {
-						this.edgeBotLogger.printException(revertErr, `Backout restore: revertAndDelete failed after 'failed' outcome on CL ${pending.newCl}`)
+						this.edgeBotLogger.printException(revertErr, `Structured merge: revertAndDelete failed on CL ${pending.newCl}`)
 					}
-					failure = {
-						kind: 'Commit failure',
-						description: `Backout-stomp restore failed: ${restorePass.error.message}`,
-						details: restorePass.error.stack
-					}
-				}
-				else {
-					// no conflicts, try to submit
-					const result = await this.submitChangelist(pending, submitRetries)
-					if (result.result !== 'error') {
-						return result
-					}
-
-					let details: string | undefined
-					const match = result.message.match(/.*STDERR:([^]*)STDOUT:/)
-					if (match)
-					{
-						details = match[1].trim()
-					}
-
-					failure = { kind: 'Commit failure', description: result.message, details }
+					pending.newCl = -1
 				}
 			}
+		}
+		else {
+			const outcome = await this.submitResolvedMerge(pending, submitRetries, edgeServerAddress)
+			if (outcome instanceof EdgeIntegrationDetails) {
+				return outcome
+			}
+			failure = outcome
 		}
 
 		// A surviving merge conflict is about to notify. If the edge's submit-phase filter
 		// (e.g. all-or-nothing) will still reject this change once the conflict is cleared,
 		// annotate the failure now so the human doesn't resolve/stomp only to hit the filter.
-		if (failure && failure.kind === 'Merge conflict') {
+		if (failure && failure.kind === 'Merge conflict' && pending.newCl > 0) {
 			await this.annotatePartialMergeConflict(failure, pending)
+		}
+
+		// A scheduled shelf that can't be taken blocks the edge on its change below, as a failed merge
+		// does: reverted, not shelved for anyone (the change isn't a request)
+		// (a changelist filter's block is the filter's, not the shelf's)
+		if (failure && scheduled && failure.kind !== 'Blocked') {
+			const reason = failure.kind === 'Merge conflict'
+				? `Still conflicts after merging to head: ${listPaths(this.analyzeConflict(result!.getConflicts()).map(file => file.name))}`
+				: failure.description
+			this.noteScheduledShelfRefusal(failure, pending, reason)
 		}
 
 		// A shelf submit that failed after applying the shelf (e.g. the submit itself) is not
 		// shelved for anyone: revert, so the edge stays blocked on the CL and retries clean
-		if (failure && pending.change.resolverShelf) {
+		if (failure && pending.change.resolverShelf && !scheduled) {
 			if (pending.newCl > 0) {
 				await this.cleanupIntegrationCl(pending.change.targetWorkspace, pending.newCl, edgeServerAddress)
 				pending.newCl = -1
@@ -1581,19 +2037,22 @@ class EdgeBotImpl extends PerforceStatefulBot {
 
 		// no failure set means the change needs approval
 		if (failure && failure.kind !== 'Approval required') {
-			// If pending.newCl is -1, the failure path already reverted the CL
+			// If pending.newCl is -1, the failure path already dealt with the CL
 			// (e.g. backout-stomp restore 'failed' outcome). Skip the post-
-			// integration handler so it doesn't try to shelve or delete a CL
-			// that no longer exists. The blockage/notification path still runs.
+			// integration handler so it doesn't shelve or clean up that CL
+			// again. The blockage/notification path still runs.
 			if (pending.newCl > 0) {
 				await this.handlePostIntegrationFailure(failure, pending)
 			}
 			else {
 				// Pre-reverted path still needs to pause the edge so the
-				// failure isn't silently swallowed.
-				this.blockAfterFailedMerge(failure, pending, FAILED_CHANGELIST_PAUSE_TIMEOUT_SECONDS)
+				// failure isn't silently swallowed. A request doesn't block, as on every other failure path.
+				if (!pending.change.userRequest) {
+					this.blockAfterFailedMerge(failure, pending, FAILED_CHANGELIST_PAUSE_TIMEOUT_SECONDS)
+				}
 			}
-			await this.sourceNode.handleMergeFailure(failure, pending, true)
+			// only a CL still there was shelved for the requester
+			await this.sourceNode.handleMergeFailure(failure, pending, pending.newCl > 0)
 		}
 
 		// For user-initiated reconsiders, handlePostIntegrationFailure creates a shelf
@@ -1619,6 +2078,11 @@ class EdgeBotImpl extends PerforceStatefulBot {
 
 		const p4 = targetServerP4 || this.p4
 
+		// only a stomp copies in the binaries left out because they conflict
+		if (pending.leftOutBinaries && !pending.leftOutBinaries.copied) {
+			return new EdgeIntegrationDetails('error', 'Not submitting a merge that leaves out binaries that conflict')
+		}
+
 		// try to submit
 		this._log_action(`Submitting CL ${changenum} by ${info.author}`)
 		// A resolver's shelf goes in as it is: if the target moved on, Perforce's refusal is reported, not resolved again
@@ -1629,6 +2093,14 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			info.resolverShelf ? { reportConflicts: true } : undefined)
 
 		if (typeof result === "string") {
+			// A scheduled shelf is the edge's own merge: if the target moved on since it was merged to head, merge it again
+			if (info.resolverShelf && info.resolverShelf.scheduled && resolveRetries >= 1
+				&& /^(Merges still pending|Out of date files must be resolved)/.test(result)) {
+				this.edgeBotLogger.info(`Detected concurrent changes. Merging shelf CL ${info.resolverShelf.cl} in CL ${changenum} to head again`)
+				const retried = await this._resolveChangelist(pending, --resolveRetries)
+				retried.failureHandled = retried.result === 'error'
+				return retried
+			}
 			// an error occurred while submitting
 			return new EdgeIntegrationDetails('error', info.resolverShelf ? await this.resolverShelfRefusal(pending, result) : result);
 		}
@@ -1641,13 +2113,21 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			if (resolveRetries >= 1) {
 				// we need to resolve again
 				this.edgeBotLogger.info(`Detected concurrent changes. Re-resolving CL ${changenum}`)
-				return await this._resolveChangelist(pending, --resolveRetries)
+				// a failure there was already handled
+				const retried = await this._resolveChangelist(pending, --resolveRetries)
+				retried.failureHandled = retried.result === 'error'
+				return retried
 			}
 			else {
 				const msg = `Hit maximum number of retries when trying to submit changelists for pending change ${pending.change.cl}`
 				this.edgeBotLogger.warn(msg)
 				return new EdgeIntegrationDetails('error', msg)
 			}
+		}
+
+		// before anything else: a restart from here on mustn't take the shelf again
+		if (info.resolverShelf && info.resolverShelf.scheduled) {
+			this.scheduledShelves.consume(info.cl, info.resolverShelf.cl)
 		}
 
 		this.eventTriggers.reportCommit({change: info, action: target, newCl: finalCl})
@@ -1659,14 +2139,22 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		// log that this was done
 		this.edgeBotLogger.info(`Submitted CL ${finalCl} to ${this.targetBranch.name}`);
 
-		if (info.resolverShelf) {
-			await this.deleteResolverShelf(info, finalCl)
+		// A request (e.g. stomp, approve) merged the CL we're blocked on: unblock without waiting for the
+		// target node to parse the merge. A late stomp or approve is still refused. A resolver's shelf was
+		// checked against the blockage when it started, so it counts even if the edge unblocked meanwhile:
+		// integrating the CL again would merge what an acceptPartial shelf left out. So would a scheduled
+		// shelf's, if the edge is paused before its last CL moves past the change.
+		const mergedBlockage = this.pauseState.isBlocked() && this.pauseState.blockagePauseInfo!.change === info.cl
+		if (info.resolverShelf || mergedBlockage) {
+			this.blockageMerged = {cl: info.cl, by: getIntegrationOwner(pending) || info.author}
+		}
+		if (mergedBlockage) {
+			this.sourceNode.recordResolvingChange(this.targetBranch, info.source_cl, finalCl, info.author)
+			this.queueUnblock()
 		}
 
-		// A request (e.g. stomp, approve) merged the CL we're blocked on. The edge stays blocked until
-		// the target node parses the merge; until then a late stomp or approve is refused.
-		if (this.pauseState.isBlocked() && this.pauseState.blockagePauseInfo!.change === info.cl) {
-			this.blockageMerged = {cl: info.cl, by: getIntegrationOwner(pending) || info.author}
+		if (info.resolverShelf) {
+			await this.deleteResolverShelf(info, finalCl)
 		}
 
 		if (pending.backoutRestoreApplied) {
@@ -1735,26 +2223,22 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		}
 	}
 
-	private async shelveChangelist(pending: PendingChange, shelveOpts?: {forApproval?: boolean, reason?: string, targetServerP4?: PerforceContext}) {
+	private async shelveChangelist(pending: PendingChange, shelveOpts?: {forApproval?: boolean, reason?: (shelfOwner: string) => string, targetServerP4?: PerforceContext}) {
 
 		const forApproval: boolean = shelveOpts?.forApproval || false
-		const reason: string | undefined = shelveOpts?.reason
+		const reason = shelveOpts?.reason
 		const p4 = shelveOpts?.targetServerP4 || this.p4
 
 		const changenum = pending.newCl
 		const owner = getIntegrationOwner(pending) || pending.change.author
 		this._log_action(`Shelving CL ${changenum} (change owned by ${owner})`)
 
-		// make final edits to the desc
-		let final_desc = ""
-		if (reason) {
-			final_desc += `\n${reason}\n`
-		}
-		final_desc += pending.action.description
+		// who gets the shelf (the author, for approval); null when nobody can
+		const shelfOwner = forApproval ? pending.change.author : await this.shelfOwner(p4, pending, owner)
 
-		if (pending.change.additionalDescriptionText) {
-			final_desc += pending.change.additionalDescriptionText
-		}
+		// make final edits to the desc, addressed to whoever gets the shelf
+		const final_desc = (reason && shelfOwner ? `\n${reason(shelfOwner)}\n` : '') + pending.action.description +
+			(pending.change.additionalDescriptionText || '')
 
 		const edgeServerAddress = pending.change.edgeServerToHostShelf && pending.change.edgeServerToHostShelf.address
 		const destRoboWorkspace = pending.change.targetWorkspace
@@ -1764,6 +2248,12 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		if (isUserAKnownBot(owner) && !pending.change.forceCreateAShelf && !forApproval) {
 			// revert the changes locally
 			this._log_action(`Reverting shelf due to '${owner}' being a known bot`)
+			await p4.revert(destRoboWorkspace, changenum, undefined, edgeServerAddress)
+			failed = true
+		}
+		else if (!shelfOwner) {
+			// an agent's gateway identity can't own a changelist: it has to name a workspace for the shelf
+			this._log_action(`Not shelving: '${owner}' isn't a Perforce user and named no workspace`)
 			await p4.revert(destRoboWorkspace, changenum, undefined, edgeServerAddress)
 			failed = true
 		}
@@ -1781,7 +2271,8 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			// abort abort!
 			// delete the cl
 			this._log_action(`Deleting CL ${changenum}`)
-			await p4.deleteCl(destRoboWorkspace, changenum, edgeServerAddress)
+			await p4.deleteCl(destRoboWorkspace, changenum, edgeServerAddress).catch(err =>
+				this.edgeBotLogger.printException(err, `Failed to delete CL ${changenum} after a failed shelve`))
 
 			pending.newCl = -1
 
@@ -1789,7 +2280,8 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			// the generic shelve-failure email in that mode to avoid a duplicate.
 			if (!pending.change.skipAfterShelf) {
 				const subject = `Error merging ${pending.change.source_cl} to ${this.targetBranch.name}`
-				const message = `Robomerge could not create a shelf for source CL ${pending.change.source_cl} (${this.fullName}).`
+				const message = `Robomerge could not create a shelf for source CL ${pending.change.source_cl} (${this.fullName}).` +
+					(shelfOwner ? '' : ` ${owner} isn't a Perforce user, so it has to name a workspace for the shelf.`)
 				await this.sourceNode.notifyUser({
 					who: owner,
 					cl: pending.change.source_cl,
@@ -1818,7 +2310,11 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		// Find a suitable workspace from one of the owner's workspaces
 		else if (!forApproval) {
 			// use p4.find_workspaces to find a workspace (owned by the user) for this change if this is a stream branch
-			const targetWorkspaceDef = await p4util.chooseBestWorkspaceForUser(p4, owner, branch_stream)
+			// the shelf exists by now: a failed lookup only means it isn't moved
+			const targetWorkspaceDef = await p4util.chooseBestWorkspaceForUser(p4, shelfOwner!, branch_stream).catch(err => {
+				this.edgeBotLogger.printException(err, `Looking up a workspace for ${shelfOwner} failed`)
+				return undefined
+			})
 			if (targetWorkspaceDef) {
 				targetWorkspace = targetWorkspaceDef.client
 				pending.change.targetWorkspaceStream = targetWorkspaceDef.Stream
@@ -1844,12 +2340,189 @@ class EdgeBotImpl extends PerforceStatefulBot {
 			opts.newWorkspace = targetWorkspace
 		}
 		else if (!forApproval) {
-			this.edgeBotLogger.warn(`Unable to find appropriate workspace for ${owner} ` + (branch_stream || this.targetBranch.name))
+			this.edgeBotLogger.warn(`Unable to find appropriate workspace for ${shelfOwner} ` + (branch_stream || this.targetBranch.name))
 		}
 
-		// edit the owner to the author so they can resolve and submit themselves
-		let shelfOwner = forApproval ? pending.change.author : owner
-		await p4.editOwner(destRoboWorkspace, changenum, shelfOwner, opts)
+		// Hand it over so they can resolve and submit themselves. When that fails, try without the move:
+		// a shelf robomerge still owns is deleted when the bot next restarts (cleanWorkspace).
+		const attempts: EditChangeOpts[] = [opts]
+		if (opts.newWorkspace) {
+			attempts.push({edgeServerAddress})
+		}
+		for (const attemptOpts of attempts) {
+			try {
+				await p4.editOwner(destRoboWorkspace, changenum, shelfOwner!, attemptOpts)
+				pending.change.shelfOwner = shelfOwner!
+				if (!attemptOpts.newWorkspace) {
+					pending.change.targetWorkspaceForShelf = undefined
+				}
+				return
+			}
+			catch (err) {
+				this.edgeBotLogger.printException(err, `Could not hand shelf CL ${changenum} to ${shelfOwner}` +
+					(attemptOpts.newWorkspace ? ` in workspace ${attemptOpts.newWorkspace}` : ''))
+			}
+		}
+		pending.change.targetWorkspaceForShelf = undefined
+	}
+
+	// Deletes a requested shelf's CL, shelved files and all, after its shelve failed partway
+	private async discardShelfCl(pending: PendingChange, p4: PerforceContext = this.p4) {
+		const cl = pending.newCl
+		if (cl > 0) {
+			const edgeServer = pending.change.edgeServerToHostShelf && pending.change.edgeServerToHostShelf.address
+			// there may be nothing shelved yet, which fails this: the files still need reverting
+			await p4.delete_shelved(pending.change.targetWorkspace, cl, edgeServer).catch(() => {})
+			try {
+				await p4.revertAndDelete(coercePerforceWorkspace(pending.change.targetWorkspace)!.name, cl, edgeServer)
+			}
+			catch (err) {
+				this.edgeBotLogger.printException(err, `Failed to clean up shelf CL ${cl}`)
+			}
+		}
+		pending.newCl = -1
+	}
+
+	/**
+	 * Who a shelf goes to. A shelf put in a named workspace (create_shelf, or a reconsider that named
+	 * one) belongs to that workspace's owner: IPC only lets a caller name someone else's if privileged.
+	 * Otherwise the requester, unless the requester isn't a Perforce user (an agent's gateway
+	 * identity), which Perforce refuses as a changelist owner: then nobody, and no shelf is made.
+	 */
+	private async shelfOwner(p4: PerforceContext, pending: PendingChange, requester: string): Promise<string | null> {
+		const named = pending.change.targetWorkspaceForShelf
+		if (named) {
+			const workspace = await p4util.getWorkspaceByName(p4, named).catch(() => null)
+			if (workspace && workspace.Owner) {
+				return workspace.Owner
+			}
+		}
+		return await p4util.isPerforceUser(p4, requester) ? requester : null
+	}
+
+	/**
+	 * Moves a pending shelf in `from` to `workspaceName`, another workspace of the shelf's owner (IPC has checked
+	 * the workspace). On the same server only the changelist's workspace changes. Across servers the shelf is
+	 * copied to a new changelist on the workspace's server and the old one is deleted. p4 runs in robomerge's
+	 * own workspaces (the owner's may be locked or tied to a host), and the changelist is checked under the
+	 * edge's client lock, so no other RoboMerge operation moves it meanwhile. privileged: the caller may be
+	 * told who owns a changelist that isn't theirs.
+	 */
+	async moveShelf(shelfCl: number, fromName: string, workspaceName: string, privileged: boolean): Promise<{statusCode: number, message: string}> {
+		const p4 = PerforceContext.getServerContext(this.edgeBotLogger, this.targetBranch.config.streamServer)
+		const [from, workspace] = await Promise.all([p4util.getWorkspaceByName(p4, fromName), p4util.getWorkspaceByName(p4, workspaceName)])
+		if (!from || !workspace) {
+			return {statusCode: 400, message: `No workspace named '${from ? workspaceName : fromName}'`}
+		}
+		if (from.client.toLowerCase() === workspace.client.toLowerCase()) {
+			return {statusCode: 400, message: `Shelf CL ${shelfCl} is already in ${workspace.client}`}
+		}
+		const [fromEdge, toEdge] = await Promise.all([p4.getWorkspaceEdgeServer(from.client), p4.getWorkspaceEdgeServer(workspace.client)])
+		if (fromEdge === false || toEdge === false) {
+			return {statusCode: 400, message: `RoboMerge can't reach the server ${fromEdge === false ? from.client : workspace.client} is on`}
+		}
+		return this.withExclusiveClient(() => this.moveShelfHoldingClient(p4, shelfCl, from.client, fromEdge, workspace.client, toEdge,
+			workspace.Owner || '', privileged))
+	}
+
+	private async moveShelfHoldingClient(p4: PerforceContext, shelfCl: number, from: string, fromEdge: EdgeServer | null,
+			workspace: string, toEdge: EdgeServer | null, owner: string, privileged: boolean) {
+		const refuse = (message: string) => ({statusCode: 400, message})
+		const fromAddress = fromEdge ? fromEdge.address : undefined
+
+		let describeError = ''
+		const opened = await p4.describe(shelfCl, {serverAddress: fromAddress}).catch(err => {
+			describeError = p4ErrorMessage(err)
+			this.edgeBotLogger.warn(sanitizeError(`Describing CL ${shelfCl} to move it failed: ${describeError}`))
+			return null
+		})
+		if (!opened || opened.status !== 'pending' || (opened.client || '').toLowerCase() !== from.toLowerCase()
+			|| opened.user.toLowerCase() !== owner.toLowerCase()) {
+			// the caller's own changelist, or a privileged caller, can be described
+			const detail = !opened ? (privileged ? ` (${describeError})` : '')
+				: privileged || opened.user.toLowerCase() === owner.toLowerCase() ? ` (it's ${opened.status} in ${opened.client}, owned by ${opened.user})` : ''
+			return refuse(`CL ${shelfCl} isn't a pending changelist of ${owner} in ${from}${detail}`)
+		}
+		if (opened.entries.length > 0) {
+			return refuse(`CL ${shelfCl} has files open in ${from}: revert them first`)
+		}
+		const shelved = await p4.describe(shelfCl, {serverAddress: fromAddress, includeShelved: true})
+		if (shelved.entries.length === 0) {
+			return refuse(`CL ${shelfCl} has no shelved files`)
+		}
+		const root = this.targetBranch.rootPath.replace(/\.\.\.$/, '').toLowerCase()
+		if (shelved.entries.some(entry => !(entry.depotFile || '').toLowerCase().startsWith(root))) {
+			return refuse(`CL ${shelfCl} has files outside ${this.targetBranch.name}`)
+		}
+
+		let fromRobo: string
+		try {
+			fromRobo = await this.getWorkspace(fromEdge || undefined, p4)
+		}
+		catch (err) {
+			this.edgeBotLogger.printException(err, `Preparing to move shelf CL ${shelfCl} failed`)
+			return {statusCode: 500, message: `Could not move CL ${shelfCl}: ${p4ErrorMessage(err)}`}
+		}
+
+		if ((fromEdge ? fromEdge.id : '').toLowerCase() === (toEdge ? toEdge.id : '').toLowerCase()) {
+			try {
+				await p4.editChange(fromRobo, shelfCl, {newWorkspace: workspace, force: true, edgeServerAddress: fromAddress})
+			}
+			catch (err) {
+				this.edgeBotLogger.printException(err, `Moving shelf CL ${shelfCl} to ${workspace} failed`)
+				return {statusCode: 500, message: `Perforce refused to move CL ${shelfCl}: ${p4ErrorMessage(err)}`}
+			}
+			this.edgeBotLogger.info(`Moved shelf CL ${shelfCl} from ${from} to ${workspace}`)
+			return {statusCode: 200, message: `Moved shelf CL ${shelfCl} to ${workspace}`}
+		}
+		return this.copyShelf(p4, shelfCl, shelved, owner, from, fromRobo, fromEdge, workspace, toEdge)
+	}
+
+	private async copyShelf(p4: PerforceContext, shelfCl: number, shelved: DescribeResult, owner: string,
+			from: string, fromRobo: string, fromEdge: EdgeServer | null, workspace: string, toEdge: EdgeServer | null) {
+		const toAddress = toEdge ? toEdge.address : undefined
+		const fromAddress = fromEdge ? fromEdge.address : undefined
+		let roboWorkspace = ''
+		let newCl = -1
+		try {
+			// edge servers promote every shelf, so any server can unshelve it
+			roboWorkspace = await this.getWorkspace(toEdge || undefined, p4)
+			newCl = await p4.new_cl(roboWorkspace, shelved.description, undefined, toAddress,
+				shelved.changeType === 'restricted' ? 'restricted' : 'public')
+			await p4.unshelve(roboWorkspace, shelfCl, newCl, toAddress)
+			if (!await p4.shelve(roboWorkspace, newCl, toAddress)) {
+				throw new Error(`No files to shelve after unshelving CL ${shelfCl}`)
+			}
+			// the old shelf is deleted next, so the copy must have all of it
+			const copied = await p4.describe(newCl, {serverAddress: toAddress, includeShelved: true})
+			if (copied.entries.length !== shelved.entries.length) {
+				throw new Error(`CL ${newCl} has ${copied.entries.length} shelved file(s), CL ${shelfCl} has ${shelved.entries.length}`)
+			}
+			await p4.revert(roboWorkspace, newCl, ['-w'], toAddress)
+			await p4.editOwner(roboWorkspace, newCl, owner, {newWorkspace: workspace, edgeServerAddress: toAddress})
+		}
+		catch (err) {
+			this.edgeBotLogger.printException(err, `Copying shelf CL ${shelfCl} to ${workspace} failed`)
+			if (newCl > 0) {
+				await p4.delete_shelved(roboWorkspace, newCl, toAddress).catch(() => {})
+				await p4.revert(roboWorkspace, newCl, ['-w'], toAddress)
+					.then(() => p4.deleteCl(roboWorkspace, newCl, toAddress))
+					.catch(cleanupErr => this.edgeBotLogger.printException(cleanupErr, `Failed to clean up CL ${newCl}`))
+			}
+			return {statusCode: 500, message: `Could not copy shelf CL ${shelfCl} to ${workspace}: ${p4ErrorMessage(err)}`}
+		}
+
+		let moved = `Moved shelf CL ${shelfCl} to ${workspace} as CL ${newCl}`
+		try {
+			await p4.delete_shelved(fromRobo, shelfCl, fromAddress)
+			await p4.deleteCl(fromRobo, shelfCl, fromAddress, true)
+		}
+		catch (err) {
+			this.edgeBotLogger.printException(err, `Deleting shelf CL ${shelfCl} after copying it to CL ${newCl} failed`)
+			moved += `. RoboMerge couldn't delete CL ${shelfCl}: delete it yourself`
+		}
+		this.edgeBotLogger.info(`${moved} (from ${from})`)
+		return {statusCode: 200, message: moved}
 	}
 
 	onGlobalChange(info: ChangeInfo) {
@@ -1956,10 +2629,27 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		status.excludeAuthors = this.options.excludeAuthors
 		status.excludeDescriptions = this.options.excludeDescriptions
 
+		if (this.scheduledShelves.size > 0) {
+			status.scheduledShelves = this.scheduledShelves.status()
+		}
+
 		return status as EdgeStatusFields
 	}
 
-	public forceSetLastClWithContext(value: number, culprit: string, reason: string, unblock?: boolean, isSkip?: boolean, skipReasonCode?: string) {
+	private shelfSubmitUnavailable() {
+		return shelfSubmitUnavailable({ target: this.targetBranch.name, disallowed: !!this.options.disallowShelfSubmit,
+			approval: !!this.options.approval, crossServer: this.targetBranch.config.streamServer !== this.sourceBranch.config.streamServer })
+	}
+
+	scheduleShelves(entries: ScheduledShelf[]): ScheduledShelfOutcome[] {
+		return this.scheduledShelves.schedule(entries, this.lastCl)
+	}
+
+	unscheduleShelves(cls?: number[]): number[] {
+		return this.scheduledShelves.unschedule(cls)
+	}
+
+	public forceSetLastClWithContext(value: number, culprit: string, reason: string, unblock?: boolean, isSkip?: boolean, skipReasonCode?: string, silent?: boolean) {
 		const prevValue = this._forceSetLastCl_NoReset(value)
 
 		if (unblock) {
@@ -1967,7 +2657,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		}
 
 		// trigger events
-		this.sourceNode.onForcedLastCl(this.displayName, this.targetBranch.upperName, value, prevValue, culprit, reason, isSkip, skipReasonCode)
+		this.sourceNode.onForcedLastCl(this.displayName, this.targetBranch.upperName, value, prevValue, culprit, reason, isSkip, skipReasonCode, silent)
 
 		return prevValue
 	}
@@ -1979,24 +2669,16 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		if (pending.change.skipAfterShelf) {
 			try {
 				await this.shelveChangelist(pending, shelveOpts)
+				// robomerge deletes a shelf it still owns when it restarts, so don't skip past one
+				if (pending.newCl > 0 && !pending.change.shelfOwner) {
+					this.edgeBotLogger.warn(`Shelve & Skip: shelf CL ${pending.newCl} for CL ${pending.change.source_cl} could not be handed over; leaving edge blocked`)
+					await this.discardShelfCl(pending, shelveOpts?.targetServerP4)
+				}
 			}
 			catch (err) {
 				this.edgeBotLogger.printException(err, `Shelve & Skip: shelve threw for CL ${pending.change.source_cl}; leaving edge blocked`)
-				// The shelf may have been created before the throw; best-effort clean it up so no
-				// orphaned shelved CL is left behind.
-				const orphanCl = pending.newCl
-				if (orphanCl > 0) {
-					const p4 = shelveOpts?.targetServerP4 || this.p4
-					const edgeServer = pending.change.edgeServerToHostShelf && pending.change.edgeServerToHostShelf.address
-					try {
-						await p4.delete_shelved(pending.change.targetWorkspace, orphanCl)
-						await p4.revertAndDelete(coercePerforceWorkspace(pending.change.targetWorkspace)!.name, orphanCl, edgeServer)
-					}
-					catch (cleanupErr) {
-						this.edgeBotLogger.printException(cleanupErr, `Shelve & Skip: failed to clean up orphaned shelf CL ${orphanCl}`)
-					}
-				}
-				pending.newCl = -1
+				// The shelf may have been created before the throw: clean it up so no orphaned shelved CL is left behind
+				await this.discardShelfCl(pending, shelveOpts?.targetServerP4)
 			}
 		}
 		else {
@@ -2007,8 +2689,8 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		// changes. performSkipAfterShelf notifies the requester when the shelve failed.
 		await this.performSkipAfterShelf(pending)
 
-		const shelveAndSkipFailed = pending.change.skipAfterShelf && pending.newCl <= 0
-		if (!pending.change.sendNoShelfNotification && !shelveAndSkipFailed) {
+		// a failed shelve has already said so (shelveChangelist, or performSkipAfterShelf)
+		if (!pending.change.sendNoShelfNotification && pending.newCl > 0) {
 			try {
 				await this.sourceNode.notifyShelfRequester(pending)
 			}
@@ -2049,7 +2731,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		return this.gate.setGateCl(value, culprit, reason)
 	}
 
-	async setTemporaryGate(value: number, culprit: string, reason: string): Promise<number | null> {
+	async setTemporaryGate(value: number, culprit: string, reason: string, silent?: boolean): Promise<number | null> {
 		const prevCl = this.gate.getTemporaryGateCl()
 		const newGate = await this.gate.setTemporaryGate(value, culprit, reason)
 		// Only notify Slack when the gate CL actually moved. A reason-only edit still
@@ -2063,13 +2745,14 @@ class EdgeBotImpl extends PerforceStatefulBot {
 				reason,
 				nodeOrEdgeName: this.displayName,
 				sourceBranchUpperName: this.sourceBranch.upperName,
-				targetBranchUpperName: this.branch.upperName
+				targetBranchUpperName: this.branch.upperName,
+				silent
 			})
 		}
 		return prevCl
 	}
 
-	clearTemporaryGate(culprit: string, reason: string): void {
+	clearTemporaryGate(culprit: string, reason: string, silent?: boolean): void {
 		const cl = this.gate.getTemporaryGateCl()
 		if (cl) {
 			this.gate.clearTemporaryGate(culprit, reason)
@@ -2080,7 +2763,8 @@ class EdgeBotImpl extends PerforceStatefulBot {
 				reason,
 				nodeOrEdgeName: this.displayName,
 				sourceBranchUpperName: this.sourceBranch.upperName,
-				targetBranchUpperName: this.branch.upperName
+				targetBranchUpperName: this.branch.upperName,
+				silent
 			})
 		}
 	}
@@ -2224,6 +2908,14 @@ export class EdgeBot
 		this.impl.bypassGateWindow(sense)
 	}
 
+	scheduleShelves(entries: ScheduledShelf[]) {
+		return this.impl.scheduleShelves(entries)
+	}
+
+	unscheduleShelves(cls?: number[]) {
+		return this.impl.unscheduleShelves(cls)
+	}
+
 	queueUnblock() {
 		this.impl.queueUnblock()
 	}
@@ -2234,6 +2926,10 @@ export class EdgeBot
 
 	withExclusiveClient<T>(fn: () => Promise<T>): Promise<T> {
 		return this.impl.withExclusiveClient(fn)
+	}
+
+	moveShelf(shelfCl: number, from: string, workspace: string, privileged: boolean) {
+		return this.impl.moveShelf(shelfCl, from, workspace, privileged)
 	}
 
 	assetsWouldIntegrate(cl: number, exts: string[]): Promise<boolean> {
@@ -2250,6 +2946,7 @@ export class EdgeBot
 	get isAvailable() { return this.impl.isAvailable }
 	get isBlocked() { return this.impl.isBlocked }
 	get isManuallyPaused() { return this.impl.isManuallyPaused }
+	get isStarting() { return this.impl.isStarting }
 
 	get lastCl() {
 		return this.impl.lastCl

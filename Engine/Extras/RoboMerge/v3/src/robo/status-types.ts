@@ -59,6 +59,36 @@ const SHELF_KINDS: ReadonlySet<FailureKind> = new Set<FailureKind>([
 // holds the whole resolve, and 'Integration error', where the resolver's integrate gets through
 // what RoboMerge's didn't, or the resolver makes by hand what p4 won't integrate (such as a move
 // out of the target's view). Not 'Transfer error': submit_shelf doesn't support cross-server edges.
+/**
+ * A queued request as status shows it, to anyone who can see the branch: what identifies it, never text
+ * that came from a change or a caller (a submit_shelf's resolverDescription is the merge's whole
+ * description, a stomp's description and commandOverride are free text, a workspace names someone's).
+ * The web page shows only the CL.
+ */
+export function publicQueuedChange(q: QueuedChange) {
+	return {
+		cl: q.cl,
+		who: q.who,
+		timestamp: q.timestamp,
+		...(q.targetBranchName ? { targetBranchName: q.targetBranchName } : {}),
+		...(q.additionalFlags ? { additionalFlags: q.additionalFlags } : {}),
+		...(q.shelfCl ? { shelfCl: q.shelfCl } : {}),
+		...(q.resolvedBy ? { resolvedBy: q.resolvedBy } : {}),
+	}
+}
+
+const MAX_COMMIT_ERROR = 4096
+
+/**
+ * A failed submit's stderr, as the submit set it on the failure: the submit trigger's error, for
+ * whoever fixes the merge. The blockage message keeps only the first 700 characters of the whole
+ * p4 output, command line included.
+ */
+export function commitErrorOf(failure: {kind: FailureKind, commitError?: string}): string | null {
+	const text = failure.kind === 'Commit failure' && failure.commitError ? failure.commitError.trim() : ''
+	return text ? text.slice(0, MAX_COMMIT_ERROR) : null
+}
+
 export const SHELF_SUBMIT_KINDS: ReadonlySet<FailureKind> = new Set<FailureKind>([
 	'Merge conflict',
 	'Stomp backout restore needed',
@@ -136,6 +166,9 @@ export interface BlockagePauseInfo extends BlockagePauseInfoMinimal {
 	acknowledgedAt?: Date
 
 	retryDisabledReason?: string
+
+	// Commit failure: the submit trigger's error (p4's stderr), capped
+	commitError?: string
 }
 
 export type PauseStatusFields = {
@@ -193,10 +226,26 @@ export type EdgeStatusFields = BotStatusFields & {
 
 	num_changes_remaining: number
 	num_changes_remaining_bound?: 'lower' | 'upper'
+
+	scheduledShelves?: ScheduledShelfStatus[]
+}
+
+// schedule_shelves: a shelf waiting for its change on an edge. refused: the edge blocked on it, and reason says why.
+export type ScheduledShelfStatus = {
+	cl: number
+	shelfCl: number
+	resolvedBy: string
+	requestedBy: string
+	conflict?: boolean
+	fixed?: boolean
+	acceptPartial?: boolean
+	descriptionLines?: string[]
+	state: 'scheduled' | 'refused'
+	reason?: string
 }
 
 export type NodeStatusFields = BotStatusFields & {
-	queue: QueuedChange[]
+	queue: ReturnType<typeof publicQueuedChange>[]
 
 	conflicts: ConflictStatusFields[]
 	edges: { [key: string]: EdgeStatusFields }
@@ -204,6 +253,15 @@ export type NodeStatusFields = BotStatusFields & {
 	serverID: string
 
 	tick_count: number
+
+	owner_change_hold?: OwnerChangeHold
+}
+
+// A CL by a waitForOwnerChangeUsers account the node is waiting on; since is ms since epoch
+export interface OwnerChangeHold {
+	cl: number
+	user: string
+	since: number
 }
 
 // only includes stuff directly used by web code
@@ -223,7 +281,6 @@ export type BranchDefForStatus = {
 	blockAssetTargets: string[]
 	bot: string
 	config: any //NodeOptions
-	defaultFlow: string[]
 	graphFilteredTargets: string[]
 	flowsTo: string[]
 	forceFlowTo: string[]
@@ -269,6 +326,7 @@ type GraphBotError = {
 export interface GraphBotState {
 	isRunningBots: boolean
 	lastBranchspecCl?: number
+	pendingBranchspec?: {cl: number, swarmURL?: string} // a newer branchmap, not loaded yet
 	lastError?: GraphBotError
 	aliases?: string[]
 }

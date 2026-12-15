@@ -56,6 +56,15 @@ export class RoboArgs {
 		return this.effective('exclusiveLockOpenedsToRun', this._args.exclusiveLockOpenedsToRun)
 	}
 
+	// read by every p4 command, including any run before Init
+	static get p4ConnectionPoolSize(): number {
+		return this.effective('p4ConnectionPoolSize', this._args?.p4ConnectionPoolSize ?? 0)
+	}
+
+	static get p4ParallelCommands(): number {
+		return Math.max(1, this.effective('p4ParallelCommands', this._args?.p4ParallelCommands ?? 10))
+	}
+
 	static get externalUrl() {
 		return this._args.externalUrl
 	}
@@ -86,6 +95,21 @@ export class RoboArgs {
 	// bot never spends that time again without a human asking for it. 0 disables.
 	static get slowMergeNoRetrySeconds() {
 		return this.effective('slowMergeNoRetrySeconds', this._args.slowMergeNoRetrySeconds)
+	}
+
+	// Default for bots, nodes and edges that don't set autoUnlockExclusiveCheckouts
+	static get autoUnlockExclusiveCheckouts() {
+		return !!this.effective('autoUnlockExclusiveCheckouts', this._args.autoUnlockExclusiveCheckouts)
+	}
+
+	// Default for bots, nodes and edges that don't set autoUnlockMaxFiles. 0 means no limit.
+	static get autoUnlockMaxFiles() {
+		return this.effective('autoUnlockMaxFiles', this._args.autoUnlockMaxFiles)
+	}
+
+	// Lower-case p4 users whose changes are held until their owner is changed
+	static get waitForOwnerChangeUsers(): string[] {
+		return this._args.waitForOwnerChangeUsers
 	}
 
 	// Extra merge tags, as JSON. Tolerates being read before Init: the source-tag table is
@@ -135,5 +159,17 @@ export class RoboArgs {
 
 	static get disableIntegrationCollisionSwallow() {
 		return !!this.effective('disableIntegrationCollisionSwallow', this._args.disableIntegrationCollisionSwallow)
+	}
+
+	static get disableCopyFastPath() {
+		return !!this.effective('disableCopyFastPath', this._args.disableCopyFastPath)
+	}
+
+	static get disableJsonMergeCheck() {
+		return !!this.effective('disableJsonMergeCheck', this._args.disableJsonMergeCheck)
+	}
+
+	static get disableStructuredMerge() {
+		return !!this.effective('disableStructuredMerge', this._args.disableStructuredMerge)
 	}
 }

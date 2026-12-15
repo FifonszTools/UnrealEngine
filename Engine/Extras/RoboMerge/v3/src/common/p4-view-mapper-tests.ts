@@ -101,6 +101,15 @@ export async function runTests(parentLogger: ContextualLogger) {
 		assert(r.included && r.targetPath === '//TgtDepot/Main/with space/file.txt', `wrong quoted map: ${r.targetPath}`)
 	}
 
+	// ---- case ----
+	testName = 'case-sensitive unless asked'
+	{
+		const view = ['//SrcStub/main/content/... //TgtDepot/Main/Content/...']
+		assert(!buildViewMapper(view).map('//Src/Main/Content/a.umap').included, 'case-sensitive by default')
+		const r = buildViewMapper(view, { caseInsensitive: true }).map('//Src/Main/Content/a.umap')
+		assert(r.included && r.targetPath === '//TgtDepot/Main/Content/a.umap', `case-insensitive: ${r.targetPath}`)
+	}
+
 	// ---- unsupported markup throws ----
 	testName = 'overlay/ditto markup rejected'
 	assertThrows(() => buildViewMapper(['+//SrcStub/Main/... //TgtDepot/Main/...']), 'overlay (+) should throw')

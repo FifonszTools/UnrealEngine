@@ -35,6 +35,7 @@ export interface PersistentConflict {
 	resolution?: Resolution
 	resolvingCl?: number
 	resolvingAuthor?: string
+	resolvedBy?: string
 	timeTakenToResolveSeconds?: number
 	resolvingReason?: string
 	resolvingReasonCode?: string   // machine-readable skip intent: 'willredo' | 'notrelevant'

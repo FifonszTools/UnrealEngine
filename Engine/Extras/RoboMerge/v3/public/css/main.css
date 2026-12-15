@@ -379,6 +379,7 @@ input[type="radio"] {
 
 	--arrow-shape-solid: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 20'><line x1='14' y1='10' x2='96' y2='10' stroke='black' stroke-width='2'/><polygon points='16,4 4,10 16,16' fill='black'/></svg>");
 	--arrow-shape-dashed: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 20'><line x1='14' y1='10' x2='96' y2='10' stroke='black' stroke-width='2' stroke-dasharray='6,3'/><polygon points='16,4 4,10 16,16' fill='black'/></svg>");
+	--arrow-shape-dotted: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 20'><line x1='18' y1='10' x2='96' y2='10' stroke='black' stroke-width='3' stroke-linecap='round' stroke-dasharray='0.1,6'/><polygon points='16,4 4,10 16,16' fill='black'/></svg>");
 	--arrow-shape-dashed-open-diamond: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 20'><line x1='22' y1='10' x2='96' y2='10' stroke='black' stroke-width='2' stroke-dasharray='6,3'/><polygon points='22,10 13,4 4,10 13,16' fill='none' stroke='black' stroke-width='2'/></svg>");
 	--arrow-shape-solid-filled-diamond: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 20'><line x1='22' y1='10' x2='96' y2='10' stroke='black' stroke-width='2'/><polygon points='22,10 13,4 4,10 13,16' fill='black'/></svg>");
 }
@@ -428,20 +429,33 @@ input[type="radio"] {
 	        mask-image: var(--arrow-shape-dashed);
 }
 
-/* defaultFlow edges are emitted solid by flow.graph.js's EDGE_STYLES table
-   (just a color, no style: dashed), so the legend swatch matches that. */
-.default-flow-arrow {
-	color: #0000ff;
+/* trackchange pending merges are drawn dotted, coloured as the branches page colours status */
+.pending-red-arrow, .pending-amber-arrow, .pending-blue-arrow, .pending-grey-arrow {
+	-webkit-mask-image: var(--arrow-shape-dotted);
+	        mask-image: var(--arrow-shape-dotted);
+}
+/* Graphviz draws dotted as 1-long dashes with square ends, which a wider pen only makes taller: round dots instead */
+.edge.pending path {
+	stroke-linecap: round;
+	stroke-dasharray: 0.1 6;
+}
+.pending-red-arrow { color: var(--rm-status-blocked); }
+.pending-amber-arrow { color: var(--rm-status-retrying); }
+.pending-blue-arrow { color: var(--rm-status-deferred); }
+.pending-grey-arrow { color: var(--rm-status-aging-mild); }
+
+/* trackchange bulk merges by ART are drawn solid purple (getMergeMethodStyle) */
+.art-bulk-arrow {
+	color: #8a2be2;
 	-webkit-mask-image: var(--arrow-shape-solid);
 	        mask-image: var(--arrow-shape-solid);
 }
 
-/* trackchange populate edges are drawn blue dashed (getMergeMethodStyle),
-   so the legend swatch is dashed too. Distinct from default-flow (solid). */
+/* trackchange populate edges are drawn solid blue (getMergeMethodStyle) */
 .populate-arrow {
 	color: #0000ff;
-	-webkit-mask-image: var(--arrow-shape-dashed);
-	        mask-image: var(--arrow-shape-dashed);
+	-webkit-mask-image: var(--arrow-shape-solid);
+	        mask-image: var(--arrow-shape-solid);
 }
 
 .block-assets-arrow {

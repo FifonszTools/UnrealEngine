@@ -8,8 +8,8 @@ import { ChangelistFilter, FilterContext, Membership, changelistFilters } from '
 // signed session tags: available on the web approve path (threaded from the web request),
 // but NOT on the Slack path (Slack has no RoboMerge session), so a tag-based approval
 // declines on Slack and the approver uses the web page instead. Intended for approverFilter
-// use; as an edge changelistFilter there are no tags for the change author, so it authorizes
-// no one.
+// use; as an edge changelistFilter there are no tags for the user being checked, so it
+// authorizes no one.
 export class UserTagsFilter extends ChangelistFilter {
 
 	static {

@@ -7,11 +7,12 @@
 // the tags in `nonBotLogTags` can read; admin is always one of them. P4 Tasks follows
 // the same rules.
 
+import { Caller } from '../common/caller'
 import { ContextualLogger, isNpmLogLevel, NpmLogLevelValues } from '../common/logger'
 import { LogEntry, LogFields, LogStore } from '../common/log-store'
 import { Status } from './status'
 import { RoboArgs } from './roboargs'
-import { AllowedRoot, makeRedactor, PathGate, Redactor, RootsFor, toRoot } from './log-redact'
+import { AllowedRoot, HIDDEN_PATH, makeRedactor, PathGate, Redactor, RootsFor, toRoot } from './log-redact'
 
 export const ADMIN_TAG = 'admin'
 
@@ -389,18 +390,18 @@ export async function readLogs(store: LogStore, plan: LogPlan, redact: Redactor)
 	}
 }
 
-type SendMessage = (name: string, args?: any[]) => any
+type SendMessage = (name: string, args?: any[], caller?: Caller) => any
 
 // The web process holds every log line: its own, plus the bot process's, which that process
 // forwards (see ContextualLogger.setStoreSink). So getLogs is answered here, from `store`; the bot
 // process still decides what the caller may read and masks the paths. While it is down or starting,
 // only an admin, who is never masked, can read; anyone else gets its reply (null when absent).
 export function answerLogQueriesFrom(store: LogStore, send: SendMessage): SendMessage {
-	return (name, args) => name === 'getLogs' ? readLogsVia(store, send, args![0]) : send(name, args)
+	return (name, args, caller) => name === 'getLogs' ? readLogsVia(store, send, args![0], caller) : send(name, args, caller)
 }
 
-async function readLogsVia(store: LogStore, send: SendMessage, query: any) {
-	const planned = await send('planLogQuery', [query])
+async function readLogsVia(store: LogStore, send: SendMessage, query: any, caller?: Caller) {
+	const planned = await send('planLogQuery', [query], caller)
 	if ((!planned || planned.statusCode === 503) && query && (query.tags || '').split(',').includes(ADMIN_TAG)) {
 		const fromStore = planFromStore(store, query)
 		if (!fromStore.ok) {
@@ -418,7 +419,7 @@ async function readLogsVia(store: LogStore, send: SendMessage, query: any) {
 		if (lines.length === 0) {
 			return lines
 		}
-		const redacted = await send('redactLogLines', [query, lines])
+		const redacted = await send('redactLogLines', [query, lines], caller)
 		if (!redacted || redacted.statusCode !== 200) {
 			refused = true
 			refusal = redacted || null
@@ -488,4 +489,36 @@ export async function listP4Tasks(
 			return view
 		})
 		.sort((a, b) => a.start.getTime() - b.start.getTime())
+}
+
+// Depot paths a command on the P4 Tasks page shows before folding the rest behind a toggle.
+export const P4_TASK_PATHS_SHOWN = 3
+
+function escapeHtml(text: string) {
+	return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+// A depot path, or one the redactor masked (which has a space in it, so is tried first).
+const P4_TASK_PATH = new RegExp(`(?:^| )(?:[^ ]*${HIDDEN_PATH.replace(/[[\]]/g, '\\$&')}[^ ]*|\\/\\/[^ ]*)`, 'g')
+
+// One cmd as a JSON string literal, with any depot paths past the first few folded.
+function p4TaskCmdHtml(cmd: string, index: number) {
+	const paths = [...cmd.matchAll(P4_TASK_PATH)]
+	if (paths.length <= P4_TASK_PATHS_SHOWN) {
+		return escapeHtml(JSON.stringify(cmd))
+	}
+	const lastShown = paths[P4_TASK_PATHS_SHOWN - 1]
+	const cut = lastShown.index! + lastShown[0].length
+	const head = JSON.stringify(cmd.slice(0, cut)).slice(0, -1)
+	const rest = JSON.stringify(cmd.slice(cut)).slice(1, -1)
+	const id = `p4-more-${index}`
+	// the span keeps each toggle's sibling selectors to its own cmd
+	return `<span>${escapeHtml(head)}<input type="checkbox" class="p4-more" id="${id}"><span class="p4-rest">${escapeHtml(rest)}</span>` +
+		`<label for="${id}"><span class="p4-closed">... ${paths.length - P4_TASK_PATHS_SHOWN} more paths</span><span class="p4-open">less</span></label>"</span>`
+}
+
+// The P4 Tasks page body: the task list as JSON, escaped for a <pre>, with long cmds folded.
+export function p4TasksPageHtml(tasks: {cmd: string}[]) {
+	const json = JSON.stringify(tasks.map((task, index) => ({...task, cmd: `\u0001${index}\u0001`})), null, 2)
+	return escapeHtml(json).replace(/"\\u0001(\d+)\\u0001"/g, (_, index) => p4TaskCmdHtml(tasks[Number(index)].cmd, Number(index)))
 }

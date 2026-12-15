@@ -11,9 +11,9 @@ import { RoboArgs } from './roboargs';
 
 // const NEW_STUFF = false
 
-export function getIntegrationOwner(targetBranch: Branch, sourceBranch: Branch, overriddenOwner?: string): string | null
-export function getIntegrationOwner(pending: PendingChange): string
-export function getIntegrationOwner(arg0: Branch | PendingChange, sourceBranch?: Branch, overriddenOwner?: string) {
+// Owner of a merge on this edge (who is notified if it blocks). Not written into the merge's
+// description: the resolver only owns blockages on its own edge.
+export function getIntegrationOwner(pending: PendingChange): string | null {
 	// order of priority for owner:
 
 	//  1)	a) Change flagged 'manual', i.e. will create a shelf
@@ -26,38 +26,19 @@ export function getIntegrationOwner(arg0: Branch | PendingChange, sourceBranch?:
 	//	4) propagated/manually added tag
 	//	5) author - return null here for that case
 
-	let targetBranch: Branch | null = null
-	let pending: PendingChange | null = null
-	if ((arg0 as PendingChange).action) {
-		pending = arg0 as PendingChange
-	}
-	else {
-		targetBranch = arg0 as Branch
-	}
-
 	// Manual requester or edge reconsider
-	if (pending) {
-		if (pending.action.mergeMode === 'manual' ||
-			pending.change.forceCreateAShelf ||
-			pending.change.userRequest == 'edge-reconsider'
-		) {
-			return pending.change.owner
-		}
-
-		targetBranch = pending.action.branch
-		sourceBranch = pending.change.branch
-		overriddenOwner = pending.change.owner
+	if (pending.action.mergeMode === 'manual' ||
+		pending.change.forceCreateAShelf ||
+		pending.change.userRequest == 'edge-reconsider'
+	) {
+		return pending.change.owner || null
 	}
 
-	let resolver = targetBranch!.resolver
-	if (sourceBranch) {
-		const edgeprops = sourceBranch.edgeProperties.get(targetBranch!.upperName)
-		if (edgeprops) {
-			resolver = edgeprops.resolver || resolver || null
-		}	
-	}
+	const targetBranch = pending.action.branch
+	const edgeprops = pending.change.branch.edgeProperties.get(targetBranch.upperName)
+	const resolver = (edgeprops && edgeprops.resolver) || targetBranch.resolver
 
-	return resolver || overriddenOwner || null
+	return resolver || pending.change.owner || null
 }
 
 export function getNodeBotFullName(botname: string, branchName: string) {
@@ -96,9 +77,12 @@ const ROBO_TAGS = [
 	'ROBOMERGE-COMMAND',
 	'ROBOMERGE-CONFLICT',
 	'ROBOMERGE-EDIGRATE',
+	'ROBOMERGE-FIXED',
 	'ROBOMERGE-OWNER',
+	'ROBOMERGE-RESOLVES',
 	'ROBOMERGE-SOURCE',
 	'ROBOMERGE-SUBMITTED-BY',
+	'ROBOMERGE-TRACK-IGNORE',	// read by trackchange; not copied into merges
 ]
 
 type ChangeFlag = 'manual' | 'null' | 'ignore' | 'disregardexcludedauthors' | 'disregardassetblock'
@@ -194,6 +178,12 @@ type MacroExpansion = {
 	error?: string
 }
 
+/** Whether `token` names `macroName`. A line for the same bot naming the macro it is in means the
+ *  branch of that name, not the macro again: a macro can share a branch's name. */
+function namesItself(macroName: string, token: Token_Command) {
+	return token.param.toLowerCase() === macroName.toLowerCase()
+}
+
 /** `command` expanded with the bot's own macros, or undefined if it is not one of them. Lines
  *  for the same bot that name another of its macros are expanded too; another bot's line names
  *  that bot's macro and is left alone. */
@@ -225,6 +215,10 @@ function expandMacro(command: Token_Command, macros: {[name: string]: string[]},
 				if (token.bot === undefined) {
 					result.error = `Invalid macro '${cmd.param}'`
 					return false
+				}
+				if (namesItself(cmd.param, token)) {
+					result.commands.push(token)
+					continue
 				}
 				if (!expand(token, [...chain, cmd.param])) {
 					return false
@@ -275,7 +269,7 @@ export function findMacroLoops(botMacros: {[name: string]: string[]},
 			for (const line of getMacro(macros, name) || []) {
 				const tokens = tokenizeLine(line)
 				for (const token of Array.isArray(tokens) ? tokens : []) {
-					if (ownBotNames.indexOf(token.bot) >= 0 && getMacro(macros, token.param)) {
+					if (ownBotNames.indexOf(token.bot) >= 0 && !namesItself(name, token) && getMacro(macros, token.param)) {
 						visit(token.param.toLowerCase(), [...path, name])
 					}
 				}
@@ -409,9 +403,6 @@ export function findCrossBotMacroCycles(bots: BotMacros[]): string[] {
 	return [...cycles]
 }
 
-// don't think this supports bare robomerge command with no args to disable
-//   default flow
-
 // result is whether we found and ignored a bare robomerge command
 function tokenizeLine(line: string): Token_Command[] | Token_Other | null {
 
@@ -499,16 +490,22 @@ export class DescriptionParser {
 	owner: string | null = null
 	authorTag: string | null = null
 
+	// #ROBOMERGE-RESOLVES: CL <n>, and who #ROBOMERGE-SUBMITTED-BY names
+	resolvesCls: number[] = []
+	submittedBy: string | null = null
+
 	descFinal: string[] = []
 
 	propagatingNullMerge = false
-	useDefaultFlow = true
 
 	// arguments: string[] = []
 
 	// per target bot arguments
 	arguments: string[] = []
 	otherBotArguments: Token_Command[] = []
+
+	// arguments as written, not from a macro expansion
+	writtenArguments: string[] = []
 
 	expandedMacros: string[] = []
 
@@ -532,8 +529,8 @@ export class DescriptionParser {
 	/** override anything parsed from robomerge tags */
 	override(other: DescriptionParser) {
 
-		this.useDefaultFlow = other.useDefaultFlow
 		this.arguments = other.arguments
+		this.writtenArguments = other.writtenArguments
 		this.expandedMacros = other.expandedMacros
 		this.otherBotArguments = other.otherBotArguments
 
@@ -542,8 +539,8 @@ export class DescriptionParser {
 	}
 
 	append(other: DescriptionParser) {
-		// ignore default flow here
 		this.arguments = [...this.arguments, ...other.arguments]
+		this.writtenArguments = [...this.writtenArguments, ...other.writtenArguments]
 		this.expandedMacros = [...this.expandedMacros, ...other.expandedMacros]
 		this.otherBotArguments = [...this.otherBotArguments, ...other.otherBotArguments]
 
@@ -564,11 +561,17 @@ export class DescriptionParser {
 				else if (token.tag === 'ROBOMERGE-SOURCE') {
 					this.source = `${token.rest} via CL ${this.cl}`
 				}
-				else if (token.tag === 'ROBOMERGE-BOT') {
-					// if matches description written in _mergeCl
-					if (token.rest.startsWith(this.graphBotName + ' (')) {
-						this.useDefaultFlow = false
+				else if (token.tag === 'ROBOMERGE-RESOLVES') {
+					// only numbers introduced by 'CL'; anything else is ignored, not an error
+					for (const m of token.rest.matchAll(/\bCL[ \t]*#?[ \t]*(\d+)/gi)) {
+						const cl = parseInt(m[1], 10)
+						if (cl > 0 && !this.resolvesCls.includes(cl)) {
+							this.resolvesCls.push(cl)
+						}
 					}
+				}
+				else if (token.tag === 'ROBOMERGE-SUBMITTED-BY') {
+					this.submittedBy = token.rest || null
 				}
 			}
 			else {
@@ -620,6 +623,7 @@ export class DescriptionParser {
 
 			const thisBotNames = ['', this.graphBotName, ...this.aliasesUpper, 'ALL']
 			const commands: Token_Command[] = []
+			const written = new Set<Token_Command>()
 			for (const tokenCommand of (result as Token_Command[])) {
 				const expansion = expandMacro(tokenCommand, this.macros, thisBotNames)
 				if (expansion) {
@@ -632,6 +636,7 @@ export class DescriptionParser {
 				}
 				else {
 					commands.push(tokenCommand)
+					written.add(tokenCommand)
 				}
 			}
 
@@ -642,17 +647,15 @@ export class DescriptionParser {
 					continue
 				}
 
-				// ignore bare ROBOMERGE tags if we're not the default bot (should not affect default flow)
-				if (!command.bot && !isFlag(command.param)) {
-					if (this.isDefaultBot) {
-						this.useDefaultFlow = false
-					}
-					else {
-						this.hasDefaultBotDirective = true
-						continue
-					}
+				// ignore bare ROBOMERGE tags if we're not the default bot
+				if (!command.bot && !isFlag(command.param) && !this.isDefaultBot) {
+					this.hasDefaultBotDirective = true
+					continue
 				}
 				this.arguments.push(command.param)
+				if (written.has(command)) {
+					this.writtenArguments.push(command.param)
+				}
 			}
 		}
 
@@ -731,7 +734,8 @@ export type SubmitFilterContext = {
 	logger: ContextualLogger
 	sourceCl: number		// the source change being integrated
 	targetWorkspace: string		// client the integration CL is open in
-	targetCl: number		// pending integration CL on the target
+	targetCl: number		// pending integration CL on the target, or 0 if nothing is open
+	leftOutFiles?: number	// binaries the merge includes but left out of the CL, as they conflict
 	mode: string			// changelistFilter.mode
 	parameters: string[]
 	maxFiles: number		// cap for the bounded source describe (populate-CL guard)
@@ -740,8 +744,9 @@ export type SubmitFilterContext = {
 export class ChangelistFilter {
 
 	// Pre-integration filters (the default) run in nodebot before any integration, keyed on the
-	// change author. A submit-phase filter instead runs in edgebot after integrate has opened the
-	// files, so it can compare the integrated result against the source (see shouldFilterAtSubmit).
+	// change author or the reconsider requester. A submit-phase filter instead runs in edgebot
+	// after integrate has opened the files, so it can compare the integrated result against the
+	// source (see shouldFilterAtSubmit).
 	static readonly submitPhase: boolean = false
 
 	// Submit-phase entry point. Called only when submitPhase is true, from edgebot just before the
@@ -773,21 +778,23 @@ export class ChangelistFilter {
 		return `filter '${parameters.join(', ')}'`
 	}
 
-	// Edge adapter for the changelistFilter path: pull the author + target server from the
+	// Edge adapter for the changelistFilter path: pull the user + target server from the
 	// edge/action, delegate to isMember, and map membership to allow / skip / block.
+	// A reconsider is checked against whoever asked for it; otherwise the author. Never
+	// info.owner: a #ROBOMERGE-OWNER tag from an earlier hop must not authorize the change.
 	static async shouldFilter(info: ChangeInfo, action: MergeAction, edgeProperties: EdgeOptions, logger: ContextualLogger) : Promise<ChangelistFilterResult> {
-		const authorizedUser = info.userRequest === 'edge-reconsider' ? (info.owner || info.author) : info.author
+		const authorizedUser = info.requester || info.author
 		const parameters = edgeProperties.changelistFilter!.parameters
 		const p4 = PerforceContext.getServerContext(logger, action.branch.config.streamServer)
 		// On the edge path only a definite 'member' allows; 'nonmember' and 'unknown' both fail
-		// (a filter that can't decide for the change author must not silently let it through).
+		// (a filter that can't decide for the user must not silently let it through).
 		if (await this.isMember(authorizedUser, parameters, { p4, logger }) === 'member') {
 			return { result: 'allow' }
 		}
 		if (edgeProperties.changelistFilter?.mode === 'AllowOrBlock') {
 			return { result: 'block', message: this.notMemberMessage(authorizedUser, parameters) }
 		}
-		return { result: 'skip' }
+		return { result: 'skip', message: this.notMemberMessage(authorizedUser, parameters) }
 	}
 
 	// Edge adapter for config validation: resolve the target server, delegate to validateParameters.
@@ -1101,8 +1108,9 @@ function computeTargetsImpl(
 	ubergraph: GraphAPI,
 	cl: number,
 	commandArguments: Readonly<string[]>,
-	defaultTargets: Readonly<string[]>, 
-	logger: ContextualLogger
+	defaultTargets: Readonly<string[]>,
+	logger: ContextualLogger,
+	namesOtherNodesSee: Readonly<string[]>
 ): ComputeTargetsResult {
 
 	// list of branch names and merge mode (default targets first, so merge mode gets overwritten if added explicitly)
@@ -1171,11 +1179,13 @@ function computeTargetsImpl(
 	const requestedMerges = new Map<string, MergeMode>(requestedMergesArray)
 
 	const requestedTargets = new Map<Node, MergeMode>()
+	const targetNameOfNode = new Map<Node, string>()
 	for (const [targetName, mergeMode] of requestedMerges) {
 		const node = ubergraph.getNode(makeTargetName(botname, targetName))
 		if (node) {
 			if (node !== sourceNode) {
 				requestedTargets.set(node, mergeMode)
+				targetNameOfNode.set(node, targetName)
 			}
 		}
 		else {
@@ -1187,7 +1197,30 @@ function computeTargetsImpl(
 		return { computeResult: null, errors }
 	}
 
-	const {status, integrations, unreachable} = ubergraph.computeImplicitTargets(sourceNode, requestedTargets, [botname])
+	let {status, integrations, unreachable} = ubergraph.computeImplicitTargets(sourceNode, requestedTargets, [botname])
+
+	// a name written in the description that another node of this bot watching the same path
+	// reaches is that node's to merge, not an error here
+	if (status !== 'succeeded' && unreachable && namesOtherNodesSee.length > 0) {
+		const seen = new Set(namesOtherNodesSee.map(arg => ('-!~'.indexOf(arg[0]) >= 0 ? arg.substring(1) : arg).toUpperCase()))
+		const rootPath = sourceBranch.rootPath.toLowerCase()
+		const otherNodes = branchGraph.branches.filter(other =>
+			other !== sourceBranch && other.rootPath.toLowerCase() === rootPath &&
+			(other.isDefaultBot || !sourceBranch.isDefaultBot))
+		const forOtherNode = unreachable.filter(node => {
+			const name = targetNameOfNode.get(node)
+			const target = name && seen.has(name.toUpperCase()) && branchGraph.getBranch(name)
+			return target && otherNodes.some(other =>
+				nodeBranchNamesToIgnore(other).indexOf(name.toUpperCase()) < 0 &&
+				(other === target || (other.reachable || []).indexOf(target.upperName) >= 0))
+		})
+		if (forOtherNode.length > 0) {
+			for (const node of forOtherNode) {
+				requestedTargets.delete(node)
+			}
+			({status, integrations, unreachable} = ubergraph.computeImplicitTargets(sourceNode, requestedTargets, [botname]))
+		}
+	}
 
 	// send errors if we had any
 	if (status !== 'succeeded') {
@@ -1275,6 +1308,32 @@ function computeTargetsImpl(
 }
 
 
+/** An error for each written skip, null or manual command that names the source branch. */
+export function selfTargetErrors(sourceBranch: Branch, writtenArguments: Readonly<string[]>): string[] {
+	const errors: string[] = []
+	for (const arg of writtenArguments) {
+		if ('-!~'.indexOf(arg[0]) >= 0 && sourceBranch.parent.getBranch(arg.substring(1)) === sourceBranch) {
+			errors.push(`'${arg}' names ${sourceBranch.displayName}, the branch this change is in. ` + keepHereAdvice(sourceBranch))
+		}
+	}
+	return errors
+}
+
+/** How to keep a change in its own branch: ignore where the node allows it, otherwise skip each branch it flows to automatically. */
+function keepHereAdvice(sourceBranch: Branch): string {
+	if (!sourceBranch.config.disallowDeadend) {
+		return `To keep a change from merging anywhere, use '#robomerge ignore'`
+	}
+	const skips = sourceBranch.forceFlowTo.map(name => {
+		const target = sourceBranch.parent.getBranch(name)
+		return `'#robomerge -${target ? target.displayName : name}'`
+	})
+	if (skips.length === 0) {
+		return `Nothing merges out of ${sourceBranch.displayName} automatically: remove the command`
+	}
+	return `To keep a change from merging anywhere, skip each branch it flows to, one per line: ${skips.join(', ')}`
+}
+
 export function computeTargets(
 	sourceBranch: Readonly<Branch>,
 	ubergraph: GraphAPI,
@@ -1283,9 +1342,11 @@ export function computeTargets(
 	commandArguments: Readonly<string[]>,
 	defaultTargets: Readonly<string[]>,
 	logger: ContextualLogger,
-	optTargetBranch?: Branch | null
+	optTargetBranch?: Branch | null,
+	// commands as written in the description, which other nodes watching the same path read too
+	namesOtherNodesSee: Readonly<string[]> = []
 ) : [MergeAction[], Set<ChangeFlag>] | null {
-	const { computeResult, errors } = computeTargetsImpl(sourceBranch, ubergraph, cl, commandArguments, defaultTargets, logger)
+	const { computeResult, errors } = computeTargetsImpl(sourceBranch, ubergraph, cl, commandArguments, defaultTargets, logger, namesOtherNodesSee)
 
 	if (errors.length > 0) {
 		info.errors = errors
@@ -1367,6 +1428,335 @@ export function computeTargets(
 	}
 
 	return [mergeActions, flags]
+}
+
+/** What working out a change's targets at a node reads: a running NodeBot, or Track Change's projection */
+export interface ChangeTargetsContext {
+	branch: Branch
+	ubergraph: GraphAPI
+	logger: ContextualLogger
+	// the last CL a default bot's node has processed, or undefined if it has no running bot
+	defaultBotLastCl: (defaultBotBranch: Branch) => number | undefined
+}
+
+/** The author a node's bot takes for a change: a custom parser's, the #ROBOMERGE-AUTHOR of a RoboMerge change, or its user */
+export async function changeAuthor(branch: Branch, change: Change, logger: ContextualLogger) {
+	const descriptionParser = branch.changelistParser && descriptionParsers.get(branch.changelistParser)
+	if (descriptionParser) {
+		const actualAuthor = await descriptionParser.getAuthor(change, logger)
+		if (actualAuthor) {
+			return actualAuthor
+		}
+	}
+
+	// If the user of the CL is robomerge, lookup the actual author from the tag
+	if (change.user === "robomerge") {
+		for (const line of change.desc.split('\n')) {
+			const authorMatch = line.match("#ROBOMERGE-AUTHOR: (.*)")
+			if (authorMatch) {
+				return authorMatch[1]
+			}
+		}
+		logger.warn(`Processing change ${change.change} by user robomerge. Now: ${Math.floor(Date.now() / 1000)} Change time: ${change.time}`)
+	}
+
+	return change.user
+}
+
+/** For a non-default bot on a shared stream: whether a default bot on the stream has processed the CL yet */
+export function checkDefaultBotState(ctx: ChangeTargetsContext, cl: number): 'defer' | 'no-default-bot' | 'proceed' {
+	// Find default bots monitoring the same stream as this non-default bot.
+	// We cannot rely on 'general'-flagged edges because a default bot with flowsTo:[]
+	// creates no edges at all, so we iterate all known branch graphs instead.
+	const myStream = ctx.branch.stream
+	const seenGraphs = new Set<BranchGraphInterface>()
+	let foundDefaultBot = false
+
+	for (const branchGraph of ctx.ubergraph.graph.branchGraphAliases.values()) {
+		if (branchGraph === ctx.branch.parent) continue     // skip our own bot
+		if (seenGraphs.has(branchGraph)) continue          // aliases may point to same graph
+		seenGraphs.add(branchGraph)
+
+		for (const branch of branchGraph.branches) {
+			if (branch.stream !== myStream || !branch.isDefaultBot) continue
+
+			foundDefaultBot = true
+			const defaultLastCl = ctx.defaultBotLastCl(branch)
+			if (defaultLastCl === undefined) continue
+
+			// Default bot hasn't processed this CL yet (including if blocked on a syntax error): defer
+			if (defaultLastCl < cl) {
+				ctx.logger.info(`CL ${cl}: deferring, default bot (${branchGraph.botname}) has not yet processed this CL (lastCl=${defaultLastCl})`)
+				return 'defer'
+			}
+		}
+	}
+
+	return foundDefaultBot ? 'proceed' : 'no-default-bot'
+}
+
+/** A change's targets from a node, as the node's bot works them out before merging */
+export async function parseChangeTargets(ctx: ChangeTargetsContext, change: Change, optTargetBranch?: Branch | null, optRequester?: string): Promise<ChangeInfo> {
+	const sourceBranch = ctx.branch
+	const branchGraph = sourceBranch.parent
+	const graphBotName = branchGraph.botname
+	const logger = ctx.logger
+
+	// parse the description
+	if (change.desc && typeof(change.desc.split) !== 'function') {
+		logger.warn(`Unrecognised description type: ${typeof(change.desc)}, CL#${change.change}`)
+		change.desc = '<description not available>'
+	}
+
+	const combinedMacros = combineMacros(sourceBranch.macros, branchGraph.config.macros)
+
+	const parseDescCommonParams = {
+		isDefaultBot: sourceBranch.isDefaultBot,
+		graphBotName,
+		cl: change.change,
+		aliasesUpper: branchGraph.config.aliases.map(s => s.toUpperCase()),
+		macros: combinedMacros,
+		logger
+	}
+
+	const parsedLines = parseDescription(change.desc, {parser: sourceBranch.changelistParser, ...parseDescCommonParams})
+
+	// commands on a merge RoboMerge made, or copied into a backout, were written for another branch
+	let selfCheckArguments = parsedLines.source || parsedLines.isBackout ? [] : parsedLines.writtenArguments
+
+	const commandOverride = (change.commandOverride || '').trim()
+	const namesOtherNodesSee = commandOverride && !change.accumulateCommandOverride ? [] : parsedLines.writtenArguments
+	if (commandOverride) {
+
+		// When commandOverride comes from the reconsider box (a user request), the user is
+		// explicitly targeting this bot, so bare #robomerge directives should be accepted
+		// regardless of whether this is the default bot for the source node.
+		const parsedOverride = parseDescription(commandOverride, {lineEnd: '|', ...parseDescCommonParams, isDefaultBot: parseDescCommonParams.isDefaultBot || !!change.isUserRequest})
+		if (change.accumulateCommandOverride) {
+			parsedLines.append(parsedOverride)
+			selfCheckArguments = [...selfCheckArguments, ...parsedOverride.writtenArguments]
+		}
+		else {
+			parsedLines.override(parsedOverride)
+			selfCheckArguments = parsedOverride.writtenArguments
+		}
+	}
+
+	// Author is always CL user
+	const author = (change.user || 'robomerge').toLowerCase()
+
+	let source_cl = change.change
+
+	// make the end description (without any robomerge tags or 'at' references)
+	const description = parsedLines.descFinal.join('\n').replace(/@/g, '[at]').trim()
+
+	// default source to current
+	if (!parsedLines.source) {
+		parsedLines.source = `CL ${change.change} in ${sourceBranch.rootPath}`
+	}
+	else {
+		let m = parsedLines.source.match(/^CL (\d+)/)
+		let num = m ? (parseInt(m[1]) || 0) : 0
+		source_cl = num > 0 ? num : change.change
+	}
+
+	// By default, we should perform any submit that comes from a change.
+	// If the change is setup to be forcibly shelved, honor it
+	let forceCreateAShelf = !!change.forceCreateAShelf
+	let skipAfterShelf = !!change.skipAfterShelf
+	let sendNoShelfNotification = !!change.sendNoShelfNotification
+
+	let forceStompChanges = !!change.forceStompChanges
+	let forceApproved = !!change.forceApproved
+	let additionalDescriptionText = change.additionalDescriptionText
+
+	const info: ChangeInfo = {
+		branch: sourceBranch,
+		cl: change.change,
+		source_cl: source_cl,
+		author,
+		source: parsedLines.source,
+		description,
+		propagatingNullMerge: parsedLines.propagatingNullMerge,
+		forceCreateAShelf, skipAfterShelf, sendNoShelfNotification,
+
+		forceStompChanges, forceApproved, additionalDescriptionText,
+		resolverShelf: change.resolverShelf,
+		overriddenCommand: commandOverride,
+		macros: parsedLines.expandedMacros
+	}
+
+	if (change.isUserRequest) {
+		info.userRequest = optTargetBranch ? 'edge-reconsider' : 'node-reconsider'
+		// set before the changelistFilter check below
+		if (optRequester) {
+			info.requester = optRequester.toLowerCase()
+		}
+	}
+
+	if (parsedLines.authorTag) {
+		info.authorTag = parsedLines.authorTag
+	}
+
+	if (parsedLines.resolvesCls.length > 0) {
+		info.resolvesCls = parsedLines.resolvesCls
+	}
+
+	if (parsedLines.submittedBy) {
+		info.submittedBy = parsedLines.submittedBy
+	}
+
+	if (parsedLines.owner) {
+		info.owner = parsedLines.owner
+	}
+
+	if (parsedLines.isBackout) {
+		info.isBackout = true
+		if (parsedLines.backoutSourceCl !== null) {
+			info.backoutSourceCl = parsedLines.backoutSourceCl
+		}
+	}
+
+	// For non-default bots on a shared stream: stay strictly behind the default bot
+	if (!sourceBranch.isDefaultBot && !commandOverride) {
+		const state = checkDefaultBotState(ctx, change.change)
+		if (state === 'defer') {
+			info.defer = true
+			return info
+		}
+		if (state === 'no-default-bot' && parsedLines.hasDefaultBotDirective) {
+			if (!ignoreUnknownTargetsFor(sourceBranch)) {
+				info.errors = [`Default bot #ROBOMERGE directive found but this node has no default bot: use #ROBOMERGE[${graphBotName}] to target this bot explicitly`]
+				return info
+			}
+			// Slim test mode: the default bot for this stream simply isn't in the loaded
+			// graph. Treat the directive as if it targeted an unknown target and proceed.
+		}
+	}
+
+	const errors = [...parsedLines.errors, ...selfTargetErrors(sourceBranch, selfCheckArguments)]
+	if (errors.length > 0) {
+		info.errors = errors
+		return info
+	}
+
+	// compute targets if list is not empty
+	const defaultTargets = commandOverride ? [] : sourceBranch.forceFlowTo
+
+	const args = parsedLines.arguments
+	if (optTargetBranch || (args.length + defaultTargets.length) > 0) {
+		const computeResult = computeTargets(sourceBranch, ctx.ubergraph, change.change, info, args, defaultTargets, logger, optTargetBranch, namesOtherNodesSee)
+		if (computeResult) {
+			const [computedMergeActions, flags] = computeResult
+
+			if (computedMergeActions.length > 0) {
+
+				const mergeActions: MergeAction[] = []
+				const filterRefusals: string[] = []
+
+				for (const action of computedMergeActions) {
+					const edgeProperties = sourceBranch.edgeProperties.get(action.branch.upperName)
+
+					if (edgeProperties) {
+						// let ignore and disregard cancel each other out here, but don't honour ignore here so we can validate it at the bottom of the function
+						const authorIsExcluded = !info.userRequest && edgeProperties.excludeAuthors && edgeProperties.excludeAuthors.indexOf(info.author) >= 0
+
+						if (authorIsExcluded && (!flags.has('disregardexcludedauthors') || flags.has('ignore'))) {
+							// skip this one
+							const skipMessage = `Skipping CL ${info.cl} due to excluded author '${info.author}'`
+							logger.info(skipMessage)
+							continue
+						}
+
+						if (edgeProperties.excludeDescriptions && !info.userRequest) {
+							let descriptionIsExcluded = false
+							for (const pattern of edgeProperties.excludeDescriptions) {
+								if (info.description.search(new RegExp(pattern,"s")) >= 0) {
+									//skip this one
+									const skipMessage = `Skipping CL ${info.cl} due to excluded description pattern '${pattern}'`
+									logger.info(skipMessage)
+									descriptionIsExcluded = true
+									break
+								}
+							}
+							if (descriptionIsExcluded) { //TODO: consider disregard flag
+								continue
+							}
+						}
+
+						if (edgeProperties.changelistFilter) {
+							const changelistFilter = changelistFilters.get(edgeProperties.changelistFilter.name)
+							if (changelistFilter && !changelistFilter.submitPhase) {
+								const filterResult = await changelistFilter.shouldFilter(info, action, edgeProperties, logger)
+								switch(filterResult.result) {
+									case 'allow':
+										action.flags.add('#filter_approved#')
+										break
+									case 'block':
+										action.flags.add('#filter_blocked#')
+										break
+									case 'skip':
+										if (info.userRequest) {
+											filterRefusals.push(`${action.branch.name}: ${filterResult.message}`)
+										}
+										continue
+									default:
+										// 'approve' is a submit-phase-only outcome; a pre-integration
+										// filter should never return it. Log and treat as no-op.
+										logger.warn(`Filter '${edgeProperties.changelistFilter.name}' returned unexpected pre-integration result '${filterResult.result}'`)
+								}
+								if (filterResult.message) {
+									action.flags.add(`#filter_reason_${filterResult.message}`)
+								}
+							}
+						}
+
+						if (info.forceApproved) {
+							action.flags.add('#approval_bypassed#')
+						}
+					}
+					mergeActions.push(action)
+				}
+
+				if (mergeActions.length > 0) {
+					info.targets = mergeActions
+				}
+				if (filterRefusals.length > 0) {
+					info.filterRefusals = filterRefusals
+				}
+
+				if (info.targets && flags.has('ignore')) {
+					if (sourceBranch.config.disallowDeadend) {
+						info.errors = ['deadend (ignore) disabled for this stream']
+					}
+					else {
+						delete info.targets
+					}
+				}
+			}
+		}
+
+	}
+
+	if (!info.errors) {
+		const errors: string[] = []
+		const actions = info.targets || []
+		processOtherBotTargets(parsedLines, sourceBranch, ctx.ubergraph, actions, errors)
+		if (actions.length > 0) {
+			info.targets = actions
+		}
+		if (errors.length > 0) {
+			info.errors = errors
+		}
+	}
+	return info
+}
+
+/** Registers the changelist filter of that name, as branchmap validation does, so a process that validated no branchmaps can run it */
+export async function loadChangelistFilter(name: string) {
+	if (!changelistFilters.has(name) && /^[a-z0-9_]+$/i.test(name)) {
+		await import(`./changelistfilters/${name}.js`)
+	}
 }
 
 const colors = require('colors')
@@ -1469,6 +1859,27 @@ export async function runTests(parentLogger: ContextualLogger) {
 		testName = 'unknown tag'
 		const parser = parseDescription('#unknown blah', defaultArgs)
 		parserAssert(parser, 1, 0, 0, 0, 0, parser.descFinal[0] === '#unknown blah')
+	})();
+
+	(() => {
+		testName = 'track-ignore tag is not an error and is not carried into merges'
+		const parser = parseDescription('Some fix\n#ROBOMERGE-TRACK-IGNORE\n#robomerge-track-ignore: bad merge', defaultArgs)
+		parserAssert(parser, 1, 0, 0, 0, 0, parser.descFinal[0] === 'Some fix')
+	})();
+
+	(() => {
+		testName = 'resolves tag names the blocked CLs and is not carried into merges'
+		const parser = parseDescription('Update from Main\n\n#ROBOMERGE-RESOLVES: CL 1234\n#ROBOMERGE-SUBMITTED-BY: ART\n#robomerge-resolves CL#55, cl 1234',
+			defaultArgs)
+		parserAssert(parser, 2, 0, 0, 0, 0, parser.descFinal.join('|') === 'Update from Main|')
+		assert(parser.resolvesCls.join() === '1234,55', `resolved CLs: ${parser.resolvesCls.join()}`)
+		assert(parser.submittedBy === 'ART', `submitted by: ${parser.submittedBy}`)
+	})();
+
+	(() => {
+		testName = 'resolves tag without a CL is ignored, not an error'
+		const parser = parseDescription('Fix\n#ROBOMERGE-RESOLVES: the blockage', defaultArgs)
+		parserAssert(parser, 1, 0, 0, 0, 0, parser.resolvesCls.length === 0 && parser.submittedBy === null)
 	})();
 
 	(() => {

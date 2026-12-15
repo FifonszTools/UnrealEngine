@@ -13,7 +13,8 @@ import { ApproveNoFilterDenied } from './tests/approve-no-filter-denied'
 import { ChangelistFilterUserList } from './tests/changelist-filter-userlist'
 import { SubmitShelf, SubmitShelfDisallowedOnNode, SubmitShelfNotFullyIntegrated, SubmitShelfEditsCleanMerge, SubmitShelfDisallowed, SubmitShelfReshaped, SubmitShelfTargetMoved, SubmitShelfWrongCl,
 	SubmitShelfFromEdge, SubmitShelfReshapedFromEdge, SubmitShelfTargetMovedFromEdge, SubmitShelfAs, SubmitShelfAsRefused, SubmitShelfAsFromEdge,
-	SubmitShelfIntegrationError } from './tests/submit-shelf'
+	SubmitShelfIntegrationError, SubmitShelfAcceptPartial, SubmitShelfResolvedByChecksAuthor, SubmitShelfUnblocksAtOnce,
+	ScheduledShelves, ScheduledShelfConflictsAtHead, ScheduledShelfGateAndSkip, ScheduledShelfLockedFile, ScheduledShelfLockedFileAutoUnlock, ScheduledShelfGone, ScheduledShelfSplitMove } from './tests/submit-shelf'
 import { AllOrNothingComplete, AllOrNothingPartial, AllOrNothingBlockMode, AllOrNothingSkip, AllOrNothingCrossServer, AllOrNothingConflictAnnotation } from './tests/all-or-nothing'
 import { BackoutSimple, BackoutRedirectToOriginal, BackoutDisabledNode, BackoutMultiFile, BackoutEdgeServerCheckout, BackoutRequiresAcknowledgement } from './tests/backout'
 import { BlockAssets } from './tests/block-assets'
@@ -25,7 +26,10 @@ import { BlockAssetsCrossServerFiltered } from './tests/block-assets-cross-serve
 import { BlockIgnore } from './tests/block-ignore'
 import { BranchspecTest } from './tests/branchspec'
 import { ChangelistFilterAllowlist } from './tests/changelist-filter-allowlist'
+import { ChangelistFilterAllowlistDottedSection } from './tests/changelist-filter-allowlist-dotted'
 import { ChangelistFilterPerforceGroup } from './tests/changelist-filter-perforcegroup'
+import { ChangelistFilterNodeReconsiderByMember, ChangelistFilterEdgeReconsiderByMember, ChangelistFilterOwnerTagIgnored,
+	ChangelistFilterReconsiderByNonMember, ChangelistFilterRefusedReconsiderMessage } from './tests/changelist-filter-requester'
 import { ConfirmBinaryStomp } from './tests/confirm-binary-stomp'
 import { ConfirmTextResolve } from './tests/confirm-text-resolve'
 import { ConfirmTextResolveBinaryStomp } from './tests/confirm-text-resolve-binary-stomp'
@@ -36,12 +40,14 @@ import { CrossServerTransfer } from './tests/cross-server-transfer'
 import { CrossServerTransferBranchspec } from './tests/cross-server-transfer-branchspec'
 import { CrossServerTransferEmpty } from './tests/cross-server-transfer-empty'
 import { CrossServerTransferMove } from './tests/cross-server-transfer-move'
+import { CrossServerTransferSpecialChars } from './tests/cross-server-transfer-special-chars'
 import { CrossServerTransferViewExclusion } from './tests/cross-server-transfer-view-exclusion'
 import { EdgeIndependence } from './tests/edge-independence'
 import { EdgeInitialCl } from './tests/edge-initial-cl'
 import { ExclusiveCheckout } from './tests/exclusive-checkout'
 import { ExclusiveCheckoutUnlock } from './tests/exclusive-checkout-unlock'
 import { ExclusiveCheckoutUnlockMultiple } from './tests/exclusive-checkout-unlock-multiple'
+import { ExclusiveCheckoutAutoUnlock, ExclusiveCheckoutAutoUnlockEdgeOptOut, ExclusiveCheckoutAutoUnlockMaxFiles, ExclusiveCheckoutAutoUnlockSlowMerge } from './tests/exclusive-checkout-auto-unlock'
 import { ExcludeAuthors } from './tests/exclude-authors'
 import { ExcludeAuthorsPerEdge } from './tests/exclude-authors-per-edge'
 import { ExcludeDescriptions } from './tests/exclude-descriptions'
@@ -73,6 +79,11 @@ import { ShelveAndSkip } from './tests/shelve-and-skip'
 import { SlowMergeNoRetry, SlowMergeNoRetryBotLevel } from './tests/slow-merge-no-retry'
 import { ShelveAndSkipDisallowed } from './tests/shelve-and-skip-disallowed'
 import { ResolveAfterSkip } from './tests/resolve-after-skip'
+import { ReconsiderPopulateRefused } from './tests/reconsider-populate-refused'
+import { TrackChangeIgnoreTag } from './tests/track-change-ignore-tag'
+import { TrackChangeProjection } from './tests/track-change-projection'
+import { WaitForOwnerChange } from './tests/wait-for-owner-change'
+import { ShelfOwnerNotAUser } from './tests/shelf-owner-not-a-user'
 import { RespectStreamPath } from './tests/respect-stream-path'
 import { SkipIfUnchanged } from './tests/skip-if-unchanged'
 import { StompBackoutRestoreAddAdd, StompBackoutRestoreBinary, StompBackoutRestoreBlocked, StompBackoutRestoreFollowupMerge, StompBackoutRestoreManual, StompBackoutRestoreMove, StompBackoutRestoreOriginalMissing, StompBackoutRestoreOversized, StompBackoutRestoreReconsiderRevisit, StompBackoutRestoreSkipBackout, StompBackoutRestoreSourceDelete, StompBackoutRestoreTargetDelete, StompBackoutRestoreTrackChange } from './tests/stomp-backout-restore'
@@ -97,13 +108,23 @@ import { TestTemporaryGate } from './tests/test-temporary-gate'
 import { TestTemporaryGatePrecedence } from './tests/test-temporary-gate-precedence'
 import { TestTerminal } from './tests/test-terminal'
 import { UnreachableSkip } from './tests/unreachable-skip'
+import { CopyBinariesApproval, CopyBinariesConflictAllOrNothing, CopyBinariesConflictLocked, CopyBinariesConflictLockedOther, CopyBinariesConflictMove, CopyBinariesConflictShelf,
+	CopyBinariesConflictStomp, CopyBinariesConflictStompApproval, CopyBinariesConflictTextConflict, CopyBinariesCredit, CopyBinariesLaterSourceRevision, CopyBinariesMixedChange,
+	CopyBinariesOnlyBinaries, CopyBinariesReverseBranchspec } from './tests/copy-binaries'
+import { SyntaxErrorSkipOwnBranch } from './tests/syntax-error-skip-own-branch'
+import { StompMoveOfTargetDelete } from './tests/stomp-move-of-target-delete'
+import { ShelveUnresolvedTypeChange } from './tests/shelve-unresolved-type-change'
+import { DescriptorMergeCheckDuplicate, DescriptorMergeCheckGoodMerge, DescriptorMergeCheckInherited, JsonMergeCheckRepeatedKey } from './tests/json-merge-check'
+import { StructuredMergeDescriptor, StructuredMergeIni, StructuredMergeSameKey } from './tests/structured-merge'
+import { MoveShelfAcrossServers, MoveShelfSameServer } from './tests/move-shelf'
 
 
 const P4_USERS: [string, string][] = [
 	['testuser1', 'RoboMerge TestUser1'],
 	['testuser2', 'RoboMerge TestUser2'],
 	['robomerge', 'RoboMerge'],
-	['buildmachine', 'Example automated account']
+	['buildmachine', 'Example automated account'],
+	['ownerchangesvc', 'Example account that reassigns its changes']
 ]
 
 type BranchMapSettings = {
@@ -126,7 +147,7 @@ function addTest(settings: BranchMapSettings, test: FunctionalTest) {
 // POOL_SIZE must be >= the total test count. run-tests.sh, docker-build.sh and
 // docker-build-horde.sh derive BOTNAME (ft1..ftN) by grepping this constant, so this line is
 // the single source of truth for the bot count -- bump it here and the launch scripts follow.
-const POOL_SIZE = 160
+const POOL_SIZE = 220
 
 async function 	addToRoboMerge(p4: Perforce, tests: FunctionalTest[], targetTests: FunctionalTest[]) {
 	const rootClient = await getRootDataClient(p4, 'RoboMergeData_BranchMaps')
@@ -163,14 +184,27 @@ async function 	addToRoboMerge(p4: Perforce, tests: FunctionalTest[], targetTest
 	const post = bent(ROBOMERGE_DOMAIN, 'POST')
 	await post('/api/control/start')
 
-	await retryWithBackoff('Waiting for all branchmaps to load', async () => {
+	// Loaded, and every node and edge has its starting CL: one that took it after a test's first
+	// submit would start past that CL
+	await retryWithBackoff('Waiting for all branchmaps to load', async (last: boolean) => {
 
 		for (const test of allTests) {
 			for (const node of test.nodes) {
 				try {
-					await FunctionalTest.getBranchState(test.botName, node)
+					const state = await FunctionalTest.getBranchState(test.botName, node)
+					const unstarted = [...(state.last_cl > 0 ? [] : [node]),
+						...Object.entries(state.edges).filter(([_, edge]: [string, any]) => !(edge.last_cl > 0)).map(([target]) => `${node} -> ${target}`)]
+					if (unstarted.length > 0) {
+						if (last) {
+							console.log(`${test.botName}: no starting CL yet for ${unstarted.join(', ')}`)
+						}
+						return false
+					}
 				}
 				catch (exc) {
+					if (last) {
+						console.log(`${test.botName}: ${node} not loaded: ${exc}`)
+					}
 					return false
 				}
 			}
@@ -383,7 +417,62 @@ async function go() {
 		new SubmitShelfAs(p4),
 		new SubmitShelfAsRefused(p4),
 		new SubmitShelfAsFromEdge(p4),
-		new SubmitShelfIntegrationError(p4) // 130
+		new SubmitShelfIntegrationError(p4), // 130
+
+		new ChangelistFilterAllowlistDottedSection(p4),
+		new CrossServerTransferSpecialChars(p4, p4b),
+		new SubmitShelfAcceptPartial(p4),
+		new ChangelistFilterNodeReconsiderByMember(p4),
+		new ChangelistFilterEdgeReconsiderByMember(p4), // 135
+
+		new ChangelistFilterOwnerTagIgnored(p4),
+		new ChangelistFilterReconsiderByNonMember(p4),
+		new ChangelistFilterRefusedReconsiderMessage(p4),
+		new SubmitShelfResolvedByChecksAuthor(p4),
+		new ExclusiveCheckoutAutoUnlock(p4), // 140
+
+		new ExclusiveCheckoutAutoUnlockEdgeOptOut(p4),
+		new ExclusiveCheckoutAutoUnlockMaxFiles(p4),
+		new ExclusiveCheckoutAutoUnlockSlowMerge(p4),
+		new SubmitShelfUnblocksAtOnce(p4),
+		new ReconsiderPopulateRefused(p4),
+		new TrackChangeIgnoreTag(p4),
+		new WaitForOwnerChange(p4),
+		new ShelfOwnerNotAUser(p4),
+		new ScheduledShelves(p4),
+		new ScheduledShelfConflictsAtHead(p4),
+		new ScheduledShelfGateAndSkip(p4),
+		new ScheduledShelfLockedFile(p4),
+		new ScheduledShelfLockedFileAutoUnlock(p4),
+		new ScheduledShelfGone(p4),
+		new ScheduledShelfSplitMove(p4),
+		new CopyBinariesMixedChange(p4),
+		new CopyBinariesConflictStomp(p4),
+		new CopyBinariesOnlyBinaries(p4),
+		new CopyBinariesConflictShelf(p4),
+		new CopyBinariesCredit(p4),
+		new CopyBinariesApproval(p4),
+		new CopyBinariesLaterSourceRevision(p4),
+		new CopyBinariesReverseBranchspec(p4),
+		new SyntaxErrorSkipOwnBranch(p4),
+		new StompMoveOfTargetDelete(p4),
+		new CopyBinariesConflictMove(p4),
+		new CopyBinariesConflictTextConflict(p4),
+		new CopyBinariesConflictLocked(p4),
+		new CopyBinariesConflictAllOrNothing(p4),
+		new CopyBinariesConflictLockedOther(p4),
+		new CopyBinariesConflictStompApproval(p4),
+		new TrackChangeProjection(p4),
+		new ShelveUnresolvedTypeChange(p4),
+		new DescriptorMergeCheckDuplicate(p4),
+		new DescriptorMergeCheckGoodMerge(p4),
+		new DescriptorMergeCheckInherited(p4),
+		new JsonMergeCheckRepeatedKey(p4),
+		new StructuredMergeIni(p4),
+		new StructuredMergeDescriptor(p4),
+		new StructuredMergeSameKey(p4),
+		new MoveShelfSameServer(p4),
+		new MoveShelfAcrossServers(p4)
 	]
 
 	const TARGET_TEST_DEFS: [string[], string | null][] = [

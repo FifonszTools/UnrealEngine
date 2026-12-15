@@ -3,19 +3,21 @@
 
 import * as Sentry from '@sentry/node';
 import * as p4util from '../common/p4util';
-import { _nextTick, allSettledOrThrow } from '../common/helper';
+import { _nextTick, allSettledOrThrow, mapLimited } from '../common/helper';
+import { currentCaller, runAsCoreOp } from '../common/caller';
+import { makeDashboardUrl } from '../common/dashboard-url';
 import { ContextualLogger, sanitizeError } from '../common/logger';
 import { Mailer, MailParams, Recipients } from '../common/mailer';
-import { Change, ConflictedResolveNFile, DescribeResult, EdgeServer, ExclusiveFileDetails, PerforceContext, RoboWorkspace, coercePerforceWorkspace } from '../common/perforce';
+import { Change, ConflictedResolveNFile, DescribeResult, EdgeServer, ExclusiveFileDetails, p4ErrorMessage, PerforceContext, RoboWorkspace, coercePerforceWorkspace } from '../common/perforce';
 import { IPCControls, NodeBotInterface, QueuedChange, ReconsiderArgs } from './bot-interfaces';
 import { ApprovalOptions, BotConfig, EdgeOptions, NodeOptions } from './branchdefs'
-import { BlockagePauseInfo, BranchStatus, computeBlockageOps, FailureKind } from './status-types';
+import { BlockagePauseInfo, BranchStatus, commitErrorOf, computeBlockageOps, FailureKind, OwnerChangeHold, publicQueuedChange } from './status-types';
 import { AlreadyIntegrated, Blockage, Branch, BranchArg, BranchGraphInterface, ChangeInfo, EditableBranch, EndIntegratingToGateEvent, Failure } from './branch-interfaces';
 import { GetStompVerificationResult, MergeConflictAdditionalInformation, MergeAction, OperationResult, PendingChange, ShelfSubmitResult }  from './branch-interfaces';
 import { resolveBranchArg, ResolveResultAdditionalInfo, StompedRevision, StompVerification, StompVerificationFile, UnlockVerification }  from './branch-interfaces';
 import { Conflicts, normalizeForFingerprint } from './conflicts';
 import { EdgeBot, EdgeMergeResults } from './edgebot';
-import { BotEventTriggers, UserNotificationEvent } from './events';
+import { BotEventTriggers, ShelfMoveOffer, UserNotificationEvent } from './events';
 import { GraphBot } from './graphbot';
 import { Session } from './session';
 import { makeClLink, makePlainClLink, slackEscape, postToRobomergeAlerts, SlackMessages, swarmURLForBranch } from './notifications';
@@ -26,10 +28,14 @@ import { Context } from './settings';
 import { SlackMessage, SlackMessageField, SlackMessageStyles } from './slack';
 import { PauseState } from './state-interfaces';
 import { newTickJournal, TickJournal } from './tick-journal';
-import { changelistFilters, combineMacros, computeTargets, descriptionParsers, filterMembership, FilterContext, ignoreUnknownTargetsFor, Membership, parseDescription, processOtherBotTargets, getIntegrationOwner, getNodeBotFullName, getNodeBotFullNameForLogging } from './targets';
-import { checkShelfDescription, checkShelfSubmitBlockage, shelfAsMergeDescription, shelfSubmitUnavailable } from './shelf-submit';
+import { changeAuthor, ChangeTargetsContext, changelistFilters, filterMembership, FilterContext, Membership, parseChangeTargets, getIntegrationOwner, getNodeBotFullName, getNodeBotFullNameForLogging } from './targets';
+import { checkResolvedBy, checkShelfDescription, checkShelfSubmitBlockage, shelfAsMergeDescription, shelfSubmitUnavailable } from './shelf-submit';
+import { ScheduledShelf, ScheduledShelfOutcome, ScheduledShelfRequest, ScheduleShelvesResult } from './scheduled-shelves';
 import { Status } from './status';
 import { GraphAPI } from './graph';
+import { isPopulate } from './trackchange';
+import { findResolvingChange } from './resolving-change';
+import { implicitCommandsDescription } from './merge-description';
 
 /**********************************
  * Bot monitoring a single stream
@@ -60,11 +66,33 @@ function isStompableNonBinary(filename: string) {
 	return false
 }
 
+// Where a requested shelf went, for the person told: " in workspace W", plus who owns it when that isn't them
+function shelfPlace(pending: PendingChange, notified: string) {
+	const change = pending.change
+	const workspace = change.targetWorkspaceForShelf ? ` in workspace ${change.targetWorkspaceForShelf}` : ''
+	const owner = change.shelfOwner && change.shelfOwner.toLowerCase() !== notified.toLowerCase() ? ` (owned by ${change.shelfOwner})` : ''
+	return workspace + owner
+}
 
-type InfoResult = { info?: ChangeInfo, errors: any[], defer?: boolean, syntaxError?: boolean }
+function shelfNotHandedOver(pending: PendingChange) {
+	if (pending.change.shelfOwner) {
+		return ''
+	}
+	// a shelf on an edge server is only there
+	const edge = pending.change.edgeServerToHostShelf
+	const p4 = edge && edge.address ? `p4 -p ${edge.address}` : 'p4'
+	return ` RoboMerge could not hand it over, so it still owns it and deletes it when it next restarts: ` +
+		`unshelve it into a workspace of yours on ${pending.action.branch.stream || pending.action.branch.name} now (${p4} unshelve -s ${pending.newCl}).`
+}
+
+
+type InfoResult = { info?: ChangeInfo, errors: any[], defer?: boolean, syntaxError?: boolean, filterRefusals?: string[] }
 
 // notified: the requester has already been told why it failed
 export type QueuedChangeOutcome = { mergeResult?: EdgeMergeResults, error?: string, notified?: boolean }
+
+// isNew: a new flow blockage (excludes reconsiders). notified: settles once it has been posted
+export type BlockageReport = { isNew: boolean, notified: Promise<void> }
 
 // One record from `p4 -ztag -Mj filelog` (one file per record). All values are
 // strings in JSON output; some keys are dynamic (`rev0`, `change0`, `file0`,
@@ -86,6 +114,10 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 
 	private readonly mailer: Mailer
 	private readonly slackMessages?: SlackMessages
+
+	getSlackMessages() {
+		return this.slackMessages
+	}
 	protected readonly p4: PerforceContext
 
 	private readonly conflicts: Conflicts
@@ -101,6 +133,9 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 	private skipTickCounter = 0
 	private deferredCl: number | null = null
 	private deferredSince: Date | null = null
+	// Lowest CL held this tick, and the hold shown in status (see waitsForOwnerChange)
+	private ownerChangeHoldThisTick: Change | null = null
+	private ownerChangeHold: OwnerChangeHold | null = null
 
 	// Catch-up scanning. null = healthy (single open-ended `p4 changes` per tick).
 	// Set to a CL window when an open-ended query trips P4 maxscanrows; one chunked
@@ -130,6 +165,12 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 	private static readonly QUERY_FAILURE_RECOVERY_GAP_MS = 5 * 60 * 1000
 	// Sustained failures for this long => post one alert.
 	private static readonly QUERY_FAILURE_ALERT_AFTER_MS = 10 * 60 * 1000
+
+	// Whether queries for changes are failing now, i.e. the outage above hasn't cleared
+	static isP4Failing() {
+		const lastFailure = NodeBot.globalLastQueryFailureAt
+		return lastFailure !== null && Date.now() - lastFailure.getTime() <= NodeBot.QUERY_FAILURE_RECOVERY_GAP_MS
+	}
 
 	// required by Bot interface
 	public isActive = false
@@ -175,6 +216,11 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		if (typeof settingsDeferredCl === 'number' && typeof settingsDeferredSince === 'number') {
 			this.deferredCl = settingsDeferredCl
 			this.deferredSince = new Date(settingsDeferredSince)
+		}
+
+		const settingsOwnerChangeHold = this.settings.get('ownerChangeHold')
+		if (settingsOwnerChangeHold && typeof settingsOwnerChangeHold.cl === 'number' && typeof settingsOwnerChangeHold.since === 'number') {
+			this.ownerChangeHold = settingsOwnerChangeHold
 		}
 		
 		this.conflicts = new Conflicts(branchDef.upperName, eventTriggers, this.settings, externalUrl, this.branchGraph.config.reportToBuildHealth, this.nodeBotLogger)
@@ -403,28 +449,27 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 	}
 
 	/** @return true if full tick completed, only used for analytics */
-	async tick() {
-		await Promise.all(Array.from(this.edges.values(), async edgeBot => edgeBot.tick()))
+	tick() {
+		return runAsCoreOp('nodeTick', () => this.tickAsCoreOp())
+	}
+
+	private async tickAsCoreOp() {
+		// Bots start without waiting for their starting CL: ticking before the node and its edges have
+		// one would merge the latest change from before RoboMerge started watching
+		if (this.isStarting || Array.from(this.edges.values()).some(edgeBot => edgeBot.isStarting)) {
+			this.nodeBotLogger.verbose('tick() - waiting for this node and its edges to get their starting CL')
+			await _nextTick()
+			return false
+		}
+
+		await runAsCoreOp('edgeTick', () => Promise.all(Array.from(this.edges.values(), async edgeBot => edgeBot.tick())))
 		if (this.previewMode) {
 			return false
 		}
 
 		// Pre-tick
 
-		if (this.edgesQueuedToUnblock.size > 0) {
-			for (const edgeName of this.edgesQueuedToUnblock) {
-				const edge = this.getImmediateEdge(edgeName)
-				if (edge) {
-					edge.unblock('queued unblock')
-				}
-				else {
-					// could have been removed
-					this.nodeBotLogger.warn(`Couldn't find edge ${edgeName} to unblock`)
-				}
-			}
-			this.edgesQueuedToUnblock.clear()
-			this.persistQueuedChanges()
-		}
+		this.applyQueuedUnblocks()
 
 		// Find the changelist # to start our p4 changes command at
 		let minCl = this.lastCl
@@ -460,7 +505,7 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		// would not revisit a CL that's already below this.lastCl, so without this step a description
 		// edit could go unnoticed indefinitely.
 		if (!this.isManuallyPaused) {
-			await this.reparseOutstandingSyntaxErrors(availableEdges)
+			await runAsCoreOp('syntaxRecheck', () => this.reparseOutstandingSyntaxErrors(availableEdges))
 		}
 
 		// see if our flow is paused
@@ -508,12 +553,13 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 			gets to 5 minutes between skips (skip 9) after 25 minutes
 		 */
 		// process the list of changes from p4 changes
-		const changes = await this.getChanges(minCl)
+		const changes = await runAsCoreOp('nodePoll', () => this.getChanges(minCl))
 		if (changes.length === 0) {
 			if (++this.ticksSinceLastNewP4Commit > 3) {
 				// max gap of 5 minutes
 				this.skipTickCounter = Math.min(this.ticksSinceLastNewP4Commit - 3, 9)
 			}
+			this.updateOwnerChangeHold(null)
 		}
 		else {
 			this.ticksSinceLastNewP4Commit = 0
@@ -528,8 +574,10 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 			else {
 				// make sure the list is sorted in ascending order
 				changes.sort((a, b) => a.change - b.change)
+				this.ownerChangeHoldThisTick = null
 				// allSettled: a failure must not end the tick while other groups still hold edge client locks
-				await allSettledOrThrow(Array.from(availableEdgesAtCL.entries()).map(async ([minCL,edgesAtCL]) => this._processListOfChanges(edgesAtCL, minCL, changes)));
+				await runAsCoreOp('merge', () => allSettledOrThrow(Array.from(availableEdgesAtCL.entries()).map(async ([minCL,edgesAtCL]) => this._processListOfChanges(edgesAtCL, minCL, changes))));
+				this.updateOwnerChangeHold(this.ownerChangeHoldThisTick)
 			}
 		}
 		this.sendNagNotifications()
@@ -538,6 +586,36 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 
 	queueEdgeUnblock(targetUpperName: string) {
 		this.edgesQueuedToUnblock.add(targetUpperName)
+	}
+
+	recordResolvingChange(targetBranch: Branch, sourceCl: number, resolvingCl: number, resolvingAuthor: string) {
+		this.conflicts.recordResolvingChange(targetBranch, sourceCl, resolvingCl, resolvingAuthor)
+	}
+
+	get hasQueuedUnblocks() {
+		return this.edgesQueuedToUnblock.size > 0
+	}
+
+	// Only between this node's ticks, as the pre-tick did
+	applyQueuedUnblocks() {
+		if (this.edgesQueuedToUnblock.size === 0) {
+			return
+		}
+		for (const edgeName of this.edgesQueuedToUnblock) {
+			const edge = this.getImmediateEdge(edgeName)
+			if (edge) {
+				edge.unblock('queued unblock')
+			}
+			else {
+				// could have been removed
+				this.nodeBotLogger.warn(`Couldn't find edge ${edgeName} to unblock`)
+			}
+		}
+		this.edgesQueuedToUnblock.clear()
+		this.persistQueuedChanges()
+		// the unblocked edge has changes to catch up on, so don't skip ticks as if the branch were idle
+		this.skipTickCounter = 0
+		this.ticksSinceLastNewP4Commit = 0
 	}
 
 	// The merge result, or why the request did not get as far as merging
@@ -620,6 +698,33 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		const change = changeResult as Change
 		change.isUserRequest = true
 
+		if (isPopulate(change.desc)) {
+			await this.sendErrorNotificationToUser(
+				fromQueue.who,
+				fromQueue.cl,
+				`Reconsider Request Rejected -- Populate`,
+				`Reconsider request for CL ${fromQueue.cl} on ${this.fullName} was rejected: populates can't be reconsidered.\n\n` +
+				`Please perform this merge manually instead of using the reconsider feature.`
+			)
+			this.nodeBotLogger.warn(`${this.fullName} - Reconsider request for CL ${fromQueue.cl} rejected: populate`)
+			return { error: `CL ${fromQueue.cl} is a populate, which can't be reconsidered`, notified: true }
+		}
+
+		// A shelf submits nothing, so it doesn't need to wait
+		const shelfOnly = (fromQueue.additionalFlags || []).includes('createashelf')
+		if (!shelfOnly && NodeBot.waitsForOwnerChange(change)) {
+			await this.sendErrorNotificationToUser(
+				fromQueue.who,
+				fromQueue.cl,
+				`Reconsider Request Rejected -- Owner Not Yet Changed`,
+				`Reconsider request for CL ${fromQueue.cl} on ${this.fullName} was rejected: it is still owned by ${change.user}, ` +
+				`which hands its changes over to their real owner after submitting.\n\n` +
+				`RoboMerge will process it as usual once the owner has changed.`
+			)
+			this.nodeBotLogger.warn(`${this.fullName} - Reconsider request for CL ${fromQueue.cl} rejected: still owned by ${change.user}`)
+			return { error: `CL ${fromQueue.cl} is still owned by ${change.user}, waiting for its owner to change`, notified: true }
+		}
+
 		// Check if the change exceeds the maximum file limit for reconsider requests
 		if (RoboArgs.maxReconsiderFiles > 0) {
 			try {
@@ -686,7 +791,8 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		// submit_shelf: the resolver's shelf is the merge
 		if (additionalFlags.indexOf('submitshelf') !== -1 && fromQueue.shelfCl) {
 			change.resolverShelf = { cl: fromQueue.shelfCl, resolvedBy: fromQueue.resolvedBy || fromQueue.who,
-				...(fromQueue.resolverDescription ? { description: fromQueue.resolverDescription } : {}) }
+				...(fromQueue.resolverDescription ? { description: fromQueue.resolverDescription } : {}),
+				...(fromQueue.acceptPartial ? { acceptPartial: true } : {}) }
 		}
 		change.additionalDescriptionText = fromQueue.description
 		if (fromQueue.commandOverride) {
@@ -713,8 +819,8 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		// inside the edge's performMerge path and deliberately not added here (see
 		// EdgeMergeResults.addIntegrationResult). So any error that does appear here
 		// is genuinely one that only this fallback can surface.
-		if (mergeResult.errors.length > 0 && change.isUserRequest) {
-			if (mergeResult.syntaxError) {
+		if (change.isUserRequest) {
+			if (mergeResult.errors.length > 0 && mergeResult.syntaxError) {
 				// handleSyntaxError already DM'd the owner the actual syntax errors. Don't
 				// follow it with a misleading "no targets found" message — the targets were
 				// dropped because the description didn't parse, not because none matched.
@@ -725,7 +831,17 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 					`Reconsider of change ${fromQueue.cl} on ${this.fullName} failed: the changelist description contains RoboMerge syntax errors (see the syntax error message above for details).`
 				)
 			}
-			else {
+			else if (mergeResult.filterRefusals.length > 0) {
+				// sent even when other targets merged, as the refused ones were dropped
+				await this.sendErrorNotificationToUser(
+					fromQueue.who,
+					fromQueue.cl,
+					`Reconsider Request Refused -- Not Authorized`,
+					`Reconsider of change ${fromQueue.cl} on ${this.fullName} was not merged to these targets, because their changelist filter does not authorize it:\n` +
+					mergeResult.filterRefusals.join('\n')
+				)
+			}
+			else if (mergeResult.errors.length > 0) {
 				await this.sendErrorNotificationToUser(
 					fromQueue.who,
 					fromQueue.cl,
@@ -752,7 +868,7 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		return this.nodeBotLogger
 	}
 
-	pause(message: string, owner: string) {
+	pause(message: string, owner: string, silent?: boolean) {
 		if (this.isManuallyPaused) {
 			return
 		}
@@ -761,13 +877,14 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		this.eventTriggers.reportPause({ 
 			message,
 			owner, 
+			silent,
 			nodeOrEdgeName: this.displayName,
 			sourceBranchUpperName: this.branch.upperName, 
 			targetBranchUpperName: this.branch.upperName
 		})
 	}
 
-	unpause(requester: string) {
+	unpause(requester: string, silent?: boolean) {
 		if (!this.isManuallyPaused) {
 			return
 		}
@@ -775,17 +892,18 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		super.unpause(requester)
 		this.eventTriggers.reportUnpause({
 			owner: requester, 
+			silent,
 			nodeOrEdgeName: this.displayName,
 			sourceBranchUpperName: this.branch.upperName, 
 			targetBranchUpperName: this.branch.upperName
 		})
 	}
 
-	forceSetLastClWithContext(value: number, culprit: string, reason: string, _?: boolean, isSkip?: boolean, skipReasonCode?: string) {
+	forceSetLastClWithContext(value: number, culprit: string, reason: string, _?: boolean, isSkip?: boolean, skipReasonCode?: string, silent?: boolean) {
 		const prevValue = this._forceSetLastCl_NoReset(value)
 
 		if (prevValue !== value) {
-			this.onForcedLastCl(this.displayName, this.branch.upperName, value, prevValue, culprit, reason, isSkip, skipReasonCode)
+			this.onForcedLastCl(this.displayName, this.branch.upperName, value, prevValue, culprit, reason, isSkip, skipReasonCode, silent)
 		}
 		return prevValue
 	}
@@ -808,8 +926,8 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		throw err
 	}
 
-	onForcedLastCl(nodeOrEdgeName: string, targetBranchUpperName: string, forcedCl: number, previousCl: number, culprit: string, reason: string, isSkip?: boolean, skipReasonCode?: string) {
-		this.conflicts.onForcedLastCl({nodeOrEdgeName, sourceBranchUpperName: this.branch.upperName, targetBranchUpperName, forcedCl, previousCl, culprit, reason, isSkip, skipReasonCode})
+	onForcedLastCl(nodeOrEdgeName: string, targetBranchUpperName: string, forcedCl: number, previousCl: number, culprit: string, reason: string, isSkip?: boolean, skipReasonCode?: string, silent?: boolean) {
+		this.conflicts.onForcedLastCl({nodeOrEdgeName, sourceBranchUpperName: this.branch.upperName, targetBranchUpperName, forcedCl, previousCl, culprit, reason, isSkip, skipReasonCode, silent})
 	}
 
 	persistQueuedChanges() {
@@ -820,6 +938,32 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 	private persistDeferralState() {
 		this.settings.set('deferredCl', this.deferredCl)
 		this.settings.set('deferredSince', this.deferredSince ? this.deferredSince.getTime() : null)
+	}
+
+	// Accounts that submit and then reassign their changes to the real owner
+	private static waitsForOwnerChange(change: Change) {
+		return RoboArgs.waitForOwnerChangeUsers.includes(change.user.toLowerCase())
+	}
+
+	// Called once per tick: after the merge pass with the lowest CL it held, or with null when there
+	// were no new changes. Keeps the start time while the same CL stays held. Holding nothing only
+	// clears the hold once the node is past it (a yield may stop short).
+	private updateOwnerChangeHold(held: Change | null) {
+		if (held) {
+			if (this.ownerChangeHold?.cl === held.change) {
+				return
+			}
+			this.nodeBotLogger.info(`Holding CL ${held.change} until ${held.user} changes its owner`)
+			this.setOwnerChangeHold({ cl: held.change, user: held.user, since: Date.now() })
+		}
+		else if (this.ownerChangeHold && this.lastCl >= this.ownerChangeHold.cl) {
+			this.setOwnerChangeHold(null)
+		}
+	}
+
+	private setOwnerChangeHold(hold: OwnerChangeHold | null) {
+		this.ownerChangeHold = hold
+		this.settings.set('ownerChangeHold', hold)
 	}
 
 	// callerReportsDuplicate: the caller tells the requester about a duplicate itself, so no DM
@@ -859,6 +1003,7 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 			&& q.workspace === additionalArgs?.workspace
 			&& q.commandOverride === additionalArgs?.commandOverride
 			&& q.shelfCl === additionalArgs?.shelfCl
+			&& !!q.acceptPartial === !!additionalArgs?.acceptPartial
 			&& flagKey(q.additionalFlags) === flagKey(additionalArgs?.additionalFlags))
 		if (duplicate) {
 			const firstRequester = duplicate.who || 'someone else'
@@ -879,19 +1024,23 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		}
 
 		const request: QueuedChange = {cl: changenum, who: instigator, timestamp: Date.now(), ...(additionalArgs || {})}
+		const caller = currentCaller()
+		if (caller) {
+			request.caller = caller
+		}
 		this.queuedChanges.push(request);
 		this.persistQueuedChanges();
 		return request
 	}
 
 	// A request already merged the CL this edge is blocked on; the edge unblocks once the
-	// target branch picks up the merge. Callers have checked the edge is blocked on changeCl.
+	// request finishes and the node is between ticks. Callers have checked the edge is blocked on changeCl.
 	private blockageAlreadyMerged(edge: EdgeBot, changeCl: number, targetBranch: Branch) {
 		const merged = edge.blockageMerged
 		if (!merged || merged.cl !== changeCl) {
 			return null
 		}
-		return `CL ${changeCl} was already merged to ${targetBranch.name} by ${merged.by}. The blockage clears once ${targetBranch.name} picks up the merge.`
+		return `CL ${changeCl} was already merged to ${targetBranch.name} by ${merged.by}. The blockage clears shortly.`
 	}
 
 	get queuedRequests(): readonly QueuedChange[] {
@@ -1100,30 +1249,23 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 
 			// Get information about the pending changelist as a whole
 			const remainingFiles = resolveResult.getConflicts()
-			if (remainingFiles.length > 0) {
-				// Chunks run in parallel via Promise.all so wall-clock scales with
-				// chunk count, not file count. ConflictedResolveNFile.clientFile is
+			// a file left out of the merge already says its depot path, and isn't in the workspace to look up
+			const toLookUp = remainingFiles.filter(f => !f.targetDepotFile)
+			if (toLookUp.length > 0) {
+				// where splits the list and limits the commands at once; every command stops before an error
+				// comes back, as the caller's client lock needs. ConflictedResolveNFile.clientFile is
 				// the LOCAL disk path (matches p4 where's `path` field), while p4
-				// where's `clientFile` is client-syntax — index both so lookup works
+				// where's `clientFile` is client-syntax: index both so lookup works
 				// regardless of which form the caller's clientFile happens to be in.
-				const chunks: ConflictedResolveNFile[][] = []
-				const batchSize = RoboArgs.stompVerifyBatchSize
-				for (let i = 0; i < remainingFiles.length; i += batchSize) {
-					chunks.push(remainingFiles.slice(i, i + batchSize))
-				}
-				// the caller holds the edge's client lock: every call must stop before an error releases it
-				const allWhereResults = await allSettledOrThrow(chunks.map(batch =>
-					this.p4.where(mergeConflictInfo.client, batch.map(f => f.clientFile))))
+				const whereResults = await this.p4.where(mergeConflictInfo.client, toLookUp.map(f => f.clientFile))
 
 				const inputToDepot = new Map<string, string>()
-				for (const whereResults of allWhereResults) {
-					for (const r of whereResults) {
-						if (!r.depotFile) continue
-						if (r.path) inputToDepot.set(r.path, r.depotFile)
-						if (r.clientFile) inputToDepot.set(r.clientFile, r.depotFile)
-					}
+				for (const r of whereResults) {
+					if (!r.depotFile) continue
+					if (r.path) inputToDepot.set(r.path, r.depotFile)
+					if (r.clientFile) inputToDepot.set(r.clientFile, r.depotFile)
 				}
-				for (const f of remainingFiles) {
+				for (const f of toLookUp) {
 					const depotFile = inputToDepot.get(f.clientFile)
 					if (!depotFile) {
 						throw new Error(`Error retrieving depot path for the merge target of ${f.clientFile}`)
@@ -1175,8 +1317,9 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 				}
 
 				if (!resolved) {
-					if (file.depotFile.startsWith('//Tasks/')) {
-						// Source file lives in a task stream — no integration history to walk
+					// No integration history to walk: the source file lives in a task stream, or the file is being moved
+					if (file.depotFile.startsWith('//Tasks/')
+						|| remainingFiles.some(f => f.targetDepotFile === file.depotFile && f.resolveType.toLowerCase() === 'move')) {
 						stompVerificationFile.stompedRevisionsSkipped = true
 						stompVerificationFile.stompedRevisions = null
 					}
@@ -1269,11 +1412,16 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 			const batchSize = RoboArgs.stompVerifyBatchSize
 			for (let i = 0; i < remainingFiles.length && remainingAllBinary; i += batchSize) {
 				const batch = remainingFiles.slice(i, i + batchSize)
-				const clientFilePaths = batch.map(f => f.clientFile)
+				// a file can have several resolves left (e.g. branch and move)
+				const clientFilePaths = [...new Set(batch.map(f => f.clientFile))]
 				const whereResults = await this.p4.where(mergeConflictInfo.client!, clientFilePaths)
 				const depotPaths = whereResults.map(r => r.depotFile).filter(f => f) as string[]
 				const fstatResults = await this.p4.fstat(mergeConflictInfo.client!, depotPaths, {quiet: true})
-				
+				// a file that can't be checked must not pass as binary
+				if (depotPaths.length === 0 || fstatResults.length < depotPaths.length) {
+					throw new Error(`could only check ${fstatResults.length} of ${clientFilePaths.length} files`)
+				}
+
 				// Check each result directly
 				for (const fstatResult of fstatResults) {
 					const stompable = fstatResult.headType.startsWith('binary') || isStompableNonBinary(fstatResult.depotFile)
@@ -1451,27 +1599,24 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		return { timedOutCount, calculationIssueCount }
 	}
 
-	// Run a batched p4 filelog across the given pre-built path#rev,rev args,
-	// chunked at RoboArgs.stompVerifyBatchSize to keep argv under platform limits.
-	// Chunks fire in parallel via Promise.allSettled so wall-clock scales with
-	// chunk count, not file count, and individual chunk failures don't discard
-	// successful chunks' data — jobs whose chunk failed simply won't be in the
+	// Run a batched p4 filelog across the given pre-built path#rev,rev args: one command per chunk that fits
+	// on a command line, at most p4ParallelCommands at once. A failed chunk doesn't discard the others'
+	// data: jobs whose chunk failed simply won't be in the
 	// returned Map and fall through to calc-issue in the caller's cleanup pass.
+	// No -i: an inherited record carries its ancestor's depotFile, and when that is
+	// another queried file it would replace that file's own record.
 	private async _batchedFilelogByDepot(args: string[], longOutput: boolean, label: string): Promise<Map<string, FilelogZTagRecord>> {
-		const chunks: string[][] = []
-		const batchSize = RoboArgs.stompVerifyBatchSize
-		for (let i = 0; i < args.length; i += batchSize) {
-			chunks.push(args.slice(i, i + batchSize))
-		}
-		const settled = await Promise.allSettled(chunks.map(chunk => this.p4.filelogMany(null, chunk, longOutput)))
+		const chunks = p4util.chunkByArgLength(args)
+		const settled = await mapLimited(chunks, RoboArgs.p4ParallelCommands,
+			chunk => this.p4.filelogMany(null, chunk, longOutput, false).then(records => records as FilelogZTagRecord[], () => null))
 		const byDepot = new Map<string, FilelogZTagRecord>()
 		let failedChunks = 0
 		for (const result of settled) {
-			if (result.status === 'rejected') {
+			if (!result) {
 				failedChunks++
 				continue
 			}
-			for (const r of result.value as FilelogZTagRecord[]) {
+			for (const r of result) {
 				if (r?.depotFile) {
 					byDepot.set(r.depotFile, r)
 				}
@@ -1686,8 +1831,9 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 	// unshelves the shelf as its merge, checks it and submits through the normal submit path
 	// (changelist filters), attributed to the change's author. Like a stomp, it skips the
 	// reconsider-only asset block and the backout-stomp restore pass.
-	async submitShelf(who: string, changeCl: number, targetBranchName: string, shelfCl: number, whoEmail?: string, userTags?: string[], resolvedBy?: string): Promise<ShelfSubmitResult> {
-		const result = await this.submitShelfRequest(who, changeCl, targetBranchName, shelfCl, whoEmail, userTags, resolvedBy)
+	async submitShelf(who: string, changeCl: number, targetBranchName: string, shelfCl: number, whoEmail?: string, userTags?: string[], resolvedBy?: string,
+		acceptPartial?: boolean): Promise<ShelfSubmitResult> {
+		const result = await this.submitShelfRequest(who, changeCl, targetBranchName, shelfCl, whoEmail, userTags, resolvedBy, acceptPartial)
 		// a queued request is logged once it finishes
 		if (!result.success) {
 			const behalf = resolvedBy ? ` for ${resolvedBy}` : ''
@@ -1696,13 +1842,15 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		return result
 	}
 
-	private async submitShelfRequest(who: string, changeCl: number, targetBranchName: string, shelfCl: number, whoEmail?: string, userTags?: string[], resolvedBy?: string): Promise<ShelfSubmitResult> {
+	private async submitShelfRequest(who: string, changeCl: number, targetBranchName: string, shelfCl: number, whoEmail?: string, userTags?: string[], resolvedBy?: string,
+		acceptPartial?: boolean): Promise<ShelfSubmitResult> {
 		if (!who || !changeCl || !targetBranchName || !shelfCl) {
 			return { success: false, message: 'Missing parameters for submit_shelf node operation' }
 		}
 		// goes into the CL description, so keep it to a plain name
-		if (resolvedBy !== undefined && !/^(?=.*\w)[\w .()-]{1,64}$/.test(resolvedBy)) {
-			return { success: false, message: 'resolvedBy must be 1-64 letters, digits, spaces or . _ - ( )' }
+		const resolvedByError = resolvedBy !== undefined ? checkResolvedBy(resolvedBy) : null
+		if (resolvedByError) {
+			return { success: false, message: resolvedByError }
 		}
 
 		const targetBranch = this._getBranch(targetBranchName)
@@ -1751,7 +1899,7 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 
 		let shelf: DescribeResult | null = null
 		try {
-			shelf = await this.p4.describe(shelfCl, { summaryOnly: true, includeShelved: true })
+			shelf = await this.p4.describe(shelfCl, { includeShelved: true })
 		}
 		catch (err) {
 			if (!/unknown|no such changelist/i.test(String(err))) {
@@ -1774,7 +1922,7 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		}
 
 		const queued = this.queueRequest(resolver, changeCl, { additionalFlags: ['submitshelf'], targetBranchName, shelfCl, resolvedBy,
-			...(shelfText ? { resolverDescription: shelfText } : {}) }, true)
+			...(shelfText ? { resolverDescription: shelfText } : {}), ...(acceptPartial ? { acceptPartial: true } : {}) }, true)
 		if (typeof queued === 'string') {
 			return sameUser(queued, resolver)
 				? { success: true, message: `Your submit of shelf ${shelfCl} for CL ${changeCl} to ${targetBranch.name} is already queued` }
@@ -1792,7 +1940,7 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		// a named automated resolver gets the credit, but who actually asked is always recorded
 		const request = { shelfCl, by: resolvedBy || resolver, ...(resolvedBy ? { requestedBy: resolver } : {}) }
 		this.conflicts.setShelfSubmitStatus(changeCl, targetBranch, { ...request, state: 'queued' })
-		running.then(outcome => this.finishShelfSubmit(outcome, changeCl, targetBranch, request))
+		running.then(outcome => this.finishShelfSubmit(outcome, changeCl, targetBranch, request, acceptPartial))
 		return { success: true, message: `Shelf ${shelfCl} is queued to submit CL ${changeCl} to ${targetBranch.name}` }
 	}
 
@@ -1814,10 +1962,90 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		return !!targetBranch && !this.shelfSubmitUnavailable(targetBranch) && this.maySubmitShelf(userTags)
 	}
 
+	// schedule_shelves (IPC checks the caller is privileged): shelves a caller prepared as the edge's merges of
+	// changes it hasn't reached. Each entry is checked now, and those that pass are scheduled, replacing any shelf
+	// already scheduled for the change. As for submit_shelf, resolvedBy is credited and the caller owns the merges
+	// unless it names one.
+	async scheduleShelves(who: string, targetBranchName: string, requests: ScheduledShelfRequest[], whoEmail?: string,
+		resolvedBy?: string): Promise<ScheduleShelvesResult> {
+		const resolvedByError = resolvedBy !== undefined ? checkResolvedBy(resolvedBy) : null
+		if (resolvedByError) {
+			return { success: false, message: resolvedByError }
+		}
+		const targetBranch = this._getBranch(targetBranchName)
+		const edge = targetBranch && this.getImmediateEdge(targetBranch)
+		if (!targetBranch || !edge) {
+			return { success: false, message: `${this.fullName} has no edge to ${targetBranchName}` }
+		}
+		const unavailable = this.shelfSubmitUnavailable(targetBranch)
+		if (unavailable) {
+			return { success: false, message: unavailable }
+		}
+
+		let owner = who
+		const email = resolvedBy === undefined && (whoEmail || (who.includes('@') ? who : undefined))
+		if (email) {
+			const user = await this.p4.getUserByEmail(email)
+			if (!user) {
+				return { success: false, message: `Could not resolve ${who} (${email}) to a Perforce user`, code: 'forbidden' }
+			}
+			owner = user
+		}
+
+		const outcomes = new Map<number, ScheduledShelfOutcome>()
+		const valid: ScheduledShelf[] = []
+		for (const request of requests) {
+			const refuse = (message: string) => outcomes.set(request.cl, { cl: request.cl, shelfCl: request.shelfCl, scheduled: false, message })
+			if (request.cl <= edge.lastCl) {
+				refuse(`CL ${request.cl} is not ahead of ${targetBranch.name}'s last CL ${edge.lastCl}`)
+				continue
+			}
+			let shelf: DescribeResult | null = null
+			try {
+				shelf = await this.p4.describe(request.shelfCl, { includeShelved: true })
+			}
+			catch (err) {
+				if (!/unknown|no such changelist/i.test(String(err))) {
+					this.nodeBotLogger.warn(sanitizeError(`schedule_shelves could not describe shelf CL ${request.shelfCl}: ${err}`))
+					refuse(`Could not read shelf CL ${request.shelfCl}`)
+					continue
+				}
+			}
+			const shelfError = checkShelfDescription(shelf, request.shelfCl, targetBranch.rootPath)
+			if (shelfError) {
+				refuse(shelfError)
+				continue
+			}
+			// requestedBy is the caller as signed in, so status shows it why an entry was refused
+			valid.push({ ...request, resolvedBy: resolvedBy || owner, requestedBy: who, ...(resolvedBy ? {} : { owner }) })
+		}
+		// the edge checks its last CL again, as it may have moved during the describes
+		for (const outcome of edge.scheduleShelves(valid)) {
+			outcomes.set(outcome.cl, outcome)
+		}
+
+		const entries = requests.map(request => outcomes.get(request.cl)!)
+		const scheduledCount = entries.filter(entry => entry.scheduled).length
+		this.nodeBotLogger.info(`schedule_shelves by ${who}${resolvedBy ? ` for ${resolvedBy}` : ''} to ${targetBranch.name}: ` +
+			entries.map(entry => `CL ${entry.cl} shelf ${entry.shelfCl} ${entry.scheduled ? (entry.replaced ? 'replaced' : 'scheduled') : 'refused'}`).join(', '))
+		return { success: true, message: `Scheduled ${scheduledCount} of ${entries.length} shelves on ${this.branch.name} -> ${targetBranch.name}`, entries }
+	}
+
+	// unschedule_shelves: drops the shelves scheduled for cls on the edge to targetBranchName, or all of them
+	unscheduleShelves(who: string, targetBranchName: string, cls?: number[]): OperationResult & { cls?: number[] } {
+		const edge = this.getImmediateEdge(targetBranchName)
+		if (!edge) {
+			return { success: false, message: `${this.fullName} has no edge to ${targetBranchName}` }
+		}
+		const dropped = edge.unscheduleShelves(cls)
+		this.nodeBotLogger.info(`unschedule_shelves by ${who} to ${edge.targetBranch.name}: ${dropped.length > 0 ? `dropped CL(s) ${dropped.join(', ')}` : 'nothing to drop'}`)
+		return { success: true, message: `Dropped ${dropped.length} scheduled shelves on ${this.branch.name} -> ${edge.targetBranch.name}`, cls: dropped }
+	}
+
 	// requester: told by DM (or email) if it failed, even when an automated resolver is named,
 	// since the identity behind the request may still be able to receive it
 	private async finishShelfSubmit(outcome: QueuedChangeOutcome, changeCl: number, targetBranch: Branch,
-		request: { shelfCl: number, by: string, requestedBy?: string }) {
+		request: { shelfCl: number, by: string, requestedBy?: string }, acceptPartial?: boolean) {
 		const shelfCl = request.shelfCl
 		const credit = request.requestedBy ? `${request.by} (requested by ${request.requestedBy})` : request.by
 		try {
@@ -1825,8 +2053,9 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 			this.conflicts.setShelfSubmitStatus(changeCl, targetBranch, result.success
 				? { ...request, state: 'submitted', submittedCl: result.submittedCl }
 				: { ...request, state: 'refused', message: result.message })
-			this.nodeBotLogger.info(sanitizeError(`submit_shelf by ${credit}: CL ${changeCl} to ${targetBranch.name}, shelf ${shelfCl}, ` +
-				(result.success ? `submitted as CL ${result.submittedCl}` : `refused: ${result.message}`)))
+			// acceptPartial is only recorded here: the resolver tells the thread what it left out
+			this.nodeBotLogger.info(sanitizeError(`submit_shelf by ${credit}: CL ${changeCl} to ${targetBranch.name}, shelf ${shelfCl}` +
+				`${acceptPartial ? ' (acceptPartial)' : ''}, ` + (result.success ? `submitted as CL ${result.submittedCl}` : `refused: ${result.message}`)))
 			if (!result.success && !outcome.notified) {
 				await this.sendErrorNotificationToUser(request.requestedBy || request.by, changeCl, `Shelf ${shelfCl} was not submitted for CL ${changeCl}`,
 					`Shelf ${shelfCl} was not submitted to resolve CL ${changeCl} in ${targetBranch.name}:\n${result.message}`)
@@ -1840,7 +2069,10 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 	private shelfSubmitOutcome(outcome: QueuedChangeOutcome, changeCl: number, targetBranch: Branch, shelfCl: number, resolvedBy: string): ShelfSubmitResult {
 		const edgeResult = outcome.mergeResult && outcome.mergeResult.edges.get(targetBranch.upperName)
 		if (!edgeResult) {
-			const errors = outcome.error ? [outcome.error] : (outcome.mergeResult ? outcome.mergeResult.errors : [])
+			const mergeResult = outcome.mergeResult
+			const errors = outcome.error ? [outcome.error]
+				: mergeResult && mergeResult.filterRefusals.length > 0 ? mergeResult.filterRefusals
+				: mergeResult ? mergeResult.errors : []
 			return { success: false, message: errors.length > 0 ? errors.join('\n') : `RoboMerge did not merge CL ${changeCl} to ${targetBranch.name}` }
 		}
 		switch (edgeResult.result) {
@@ -1997,24 +2229,28 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		if (this.slackMessages) {
 			
 			filesByUser.forEach(async (files, author) => {
-
-				let userToNotify = `@${author}`
-				const emailAddress = await this.findEmail(author)
-				if (emailAddress)
-				{
-					const user = await this.slackMessages!.getSlackUser(emailAddress)
-					if (user) {
-						userToNotify = `<@${user}>`
+				try {
+					let userToNotify = `@${author}`
+					const emailAddress = await this.findEmail(author)
+					if (emailAddress)
+					{
+						const user = await this.slackMessages!.getSlackUser(emailAddress)
+						if (user) {
+							userToNotify = `<@${user}>`
+						}
 					}
-				}
-				const unlockMessage: SlackMessage = {
-					text: `${userToNotify} - ${owner} has unlocked the following files:\n${files.join('\n')}`,
-					style: SlackMessageStyles.DANGER,
-					channel: this.branchGraph.config.slackChannel,
-					mrkdwn: true
-				}
+					const unlockMessage: SlackMessage = {
+						text: `${userToNotify} - ${owner} has unlocked the following files:\n${files.join('\n')}`,
+						style: SlackMessageStyles.DANGER,
+						channel: this.branchGraph.config.slackChannel,
+						mrkdwn: true
+					}
 
-				this.slackMessages!.postReplyToAll(changeCl, targetBranchName, unlockMessage)
+					await this.slackMessages!.postReplyToAll(changeCl, targetBranchName, unlockMessage)
+				}
+				catch (err) {
+					this.nodeBotLogger.printException(err, `Error telling ${author} their files were unlocked for CL ${changeCl}`)
+				}
 			})
 		}
 
@@ -2051,6 +2287,11 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 			edgeBranch,
 			failure.additionalInfo
 		)
+
+		const triggerError = commitErrorOf(failure)
+		if (triggerError) {
+			pauseInfo.commitError = triggerError
+		}
 
 		// Check to see if this conflict has been acknowledged
 		if (existingConflict && existingConflict.acknowledger) {
@@ -2152,7 +2393,7 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		return this.edges.size
 	}
 
-	async applyStatus(status: BranchStatus) {
+	async applyStatus(status: BranchStatus, withSlackLinks = true) {
 		status.display_name = this.displayName
 		status.last_cl = this.lastCl
 		status.serverID = this.p4.serverID
@@ -2163,7 +2404,7 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		status.is_blocked = this.isBlocked
 		status.is_paused = this.isManuallyPaused
 		
-		status.queue = this.queuedChanges
+		status.queue = this.queuedChanges.map(publicQueuedChange)
 		if (this.headCL !== -1) {
 			status.headCL = this.headCL
 		}
@@ -2195,8 +2436,13 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 			}
 		}
 
+		// Same threshold as a deferral: a hold of a tick or two is the account doing its reassign
+		if (this.ownerChangeHold && Date.now() - this.ownerChangeHold.since > 2 * this.branchGraph.config.checkIntervalSecs * 1000) {
+			status.owner_change_hold = this.ownerChangeHold
+		}
+
 		status.conflicts = [] as any[]
-		await this.conflicts.applyStatus(status.conflicts, this.slackMessages, targetBranchName => {
+		await this.conflicts.applyStatus(status.conflicts, withSlackLinks ? this.slackMessages : undefined, targetBranchName => {
 			const targetBranch = this._getBranch(targetBranchName)
 			return !!targetBranch && !this.shelfSubmitUnavailable(targetBranch)
 		})
@@ -2259,8 +2505,9 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		return this.conflicts.find(branch, sourceCl)
 	}
 
-	getBotUrl() {
-		return `${this.externalRobomergeUrl}#${this.graphBotName}`
+	/** Dashboard link to this node's row, or to its edge to `edgeBranchName` */
+	getDashboardUrl(edgeBranchName?: string) {
+		return makeDashboardUrl(this.externalRobomergeUrl, this.graphBotName, this.branch.name, edgeBranchName)
 	}
 
 	disallowSkipForBlockage(blockage: Blockage): boolean {
@@ -2389,7 +2636,11 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 	}
 
 	onAlreadyIntegrated(event: AlreadyIntegrated) {
-		this.conflicts.onAlreadyIntegrated(event)
+		const targetBranch = event.action.branch
+		// integration records only exist when the target is on the source's server
+		const sameServer = PerforceContext.sameServerID(targetBranch.config.streamServer, this.branch.config.streamServer)
+		this.conflicts.onAlreadyIntegrated(event, sameServer ? conflict => findResolvingChange(this.p4, conflict,
+			targetBranch.rootPath, this.nodeBotLogger) : undefined)
 
 		if (event.change.userRequest && event.change.owner) {
 			const clName = `Change ${event.change.cl}`
@@ -2467,20 +2718,57 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		let showStillBlockedMessage = pendingChange.change.forceCreateAShelf && pendingChange.action.mergeMode !== 'manual'
 			&& !pendingChange.change.skipAfterShelf
 
-		const created = `Robomerge has created shelf CL ${pendingChange.newCl} in workspace ${pendingChange.change.targetWorkspaceForShelf} ` +
-			`for merging source CL ${pendingChange.change.source_cl} (${this.fullName}).`
+		const shelfMoves = await this.shelfMoveOffer(pendingChange, owner)
+		const created = `Robomerge has created shelf CL ${pendingChange.newCl}${shelfPlace(pendingChange, owner)} ` +
+			`for merging source CL ${pendingChange.change.source_cl} (${this.fullName}).${shelfNotHandedOver(pendingChange)}`
 		const stillBlocked = 'Creating a shelf does not skip or unblock robomerge. It is still time sensitive that you resolve the conflict and submit, or skip the conflict.'
 
 		await this.notifyUser({
 			who: owner,
 			cl: pendingChange.newCl,
-			subject: `Robomerge created Shelf CL ${pendingChange.newCl} in ${pendingChange.change.targetWorkspaceForShelf}`,
+			subject: `Robomerge created Shelf CL ${pendingChange.newCl}` +
+				(pendingChange.change.targetWorkspaceForShelf ? ` in ${pendingChange.change.targetWorkspaceForShelf}` : ''),
 			// a backtick run in the description would end the code block early and let it inject Slack markup
 			slackText: `${created}\n\`\`\`\n${slackEscape(pendingChange.change.description).replace(/`{3,}/g, "'''")}\n\`\`\`` +
 				(showStillBlockedMessage ? `\n\n*${stillBlocked}*` : ''),
 			emailIntro: created + (showStillBlockedMessage ? `\n\n${stillBlocked}` : ''),
-			emailBody: `${pendingChange.change.source_cl}:\n${pendingChange.change.description}`
+			emailBody: `${pendingChange.change.source_cl}:\n${pendingChange.change.description}`,
+			shelfMoves
 		})
+	}
+
+	/**
+	 * The shelf owner's other workspaces on the target stream, when RoboMerge chose the shelf's workspace
+	 * from several (a named workspace was the caller's choice). Only for the shelf owner, who is the one
+	 * allowed to move it. Undefined when there's nothing to offer.
+	 */
+	private async shelfMoveOffer(pending: PendingChange, notified: string): Promise<ShelfMoveOffer | undefined> {
+		const change = pending.change
+		const target = pending.action.branch
+		const stream = (target.stream || '').toLowerCase()
+		const current = change.targetWorkspaceForShelf
+		if (pending.newCl <= 0 || !change.shelfOwner || change.shelfOwner.toLowerCase() !== notified.toLowerCase()
+			|| !current || !stream || (change.targetWorkspaceStream || '').toLowerCase() !== stream) {
+			return undefined
+		}
+		try {
+			const p4 = PerforceContext.getServerContext(this.nodeBotLogger, target.config.streamServer)
+			const candidates = (await p4util.getWorkspacesForUser(p4, change.shelfOwner))
+				.filter(ws => (ws.Stream || '').toLowerCase() === stream && ws.client.toLowerCase() !== current.toLowerCase())
+			// as chooseBestWorkspaceForUser does, leave out workspaces on a server RoboMerge can't reach
+			const workspaces: string[] = []
+			for (const ws of candidates) {
+				if (await p4.getWorkspaceEdgeServer(ws.client) !== false) {
+					workspaces.push(ws.client)
+				}
+			}
+			return workspaces.length === 0 ? undefined
+				: {bot: this.graphBotName, node: this.branch.name, edge: target.name, shelfCl: pending.newCl, from: current, workspaces}
+		}
+		catch (err) {
+			this.nodeBotLogger.printException(err, `Listing ${change.shelfOwner}'s workspaces for shelf CL ${pending.newCl} failed`)
+			return undefined
+		}
 	}
 
 	// Called by the edge bot when a 'Shelve & Skip' request could not create its shelf. The skip
@@ -2547,27 +2835,8 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		await this._sendGenericEmail(recipients, notification.subject, notification.emailIntro, body)
 	}
 
-	private async getChangeAuthor(change: Change) {
-		const descriptionParser = this.branch.changelistParser && descriptionParsers.get(this.branch.changelistParser)
-		if (descriptionParser) {
-			const actualAuthor = await descriptionParser.getAuthor(change, this.nodeBotLogger)
-			if (actualAuthor) {
-				return actualAuthor
-			}
-		}
-
-		// If the user of the CL is robomerge, lookup the actual author from the tag
-		if (change.user === "robomerge") {
-			for (const line of change.desc.split('\n')) {
-				const authorMatch = line.match("#ROBOMERGE-AUTHOR: (.*)")
-				if (authorMatch) {
-					return authorMatch[1]
-				}
-			}
-			this.nodeBotLogger.warn(`Processing change ${change.change} by user robomerge. Now: ${Math.floor(Date.now() / 1000)} Change time: ${change.time}`)
-		}
-
-		return change.user
+	private getChangeAuthor(change: Change) {
+		return changeAuthor(this.branch, change, this.nodeBotLogger)
 	}
 
 	private async _processListOfChanges(availableEdges: Map<string, EdgeBot>, minCL: number, changes: Change[]) {
@@ -2591,6 +2860,17 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 					this.nodeBotLogger.info(`Delaying processing of ${change.change} to give swarm time to change owner.  Now: ${Math.floor(Date.now() / 1000)} Change time: ${change.time}`)
 					return
 				}
+			}
+
+			if (NodeBot.waitsForOwnerChange(change)) {
+				if (!this.ownerChangeHoldThisTick || change.change < this.ownerChangeHoldThisTick.change) {
+					this.ownerChangeHoldThisTick = change
+				}
+				return
+			}
+			// Its owner has changed: clear now, as the merge may block or defer short of lastCl
+			if (change.change === this.ownerChangeHold?.cl) {
+				this.setOwnerChangeHold(null)
 			}
 
 			GraphBot.checkCrashRequest(this.graphBotName)
@@ -2660,6 +2940,7 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 			const emResult = new EdgeMergeResults()
 			emResult.errors = result.errors
 			emResult.syntaxError = result.syntaxError === true
+			emResult.filterRefusals = result.filterRefusals || []
 			return emResult
 		}
 
@@ -2753,7 +3034,9 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 			}
 		}
 
-		return await this._mergeClViaEdges(availableEdges, result.info, ignoreEdgePauseState)
+		const mergeResult = await this._mergeClViaEdges(availableEdges, result.info, ignoreEdgePauseState)
+		mergeResult.filterRefusals = result.info.filterRefusals || []
+		return mergeResult
 	}
 
 	private async _createChangeInfo(
@@ -2765,7 +3048,7 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		this._log_action(`Analyzing CL ${change.change}`, "verbose")
 
 		// parse the change
-		const info : ChangeInfo = await this.parseChange(change, optTargetBranch)
+		const info : ChangeInfo = await this.parseChange(change, optTargetBranch, optOwnerOverride)
 
 		if (info.defer) {
 			return { errors: [], defer: true }
@@ -2863,7 +3146,7 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		if (!info.targets) {
 			const nothingToDoMesasage = `Nothing to do for ${info.cl}`
 			this.nodeBotLogger.silly(nothingToDoMesasage)
-			return { errors:  [ nothingToDoMesasage ] }
+			return { errors:  [ nothingToDoMesasage ], filterRefusals: info.filterRefusals }
 		}
 
 		return { info, errors: [] }
@@ -2901,7 +3184,7 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 	private _sendGenericEmail(recipients: Recipients, subject: string, intro: string, message: string) {
 		// intro and message can quote CL descriptions, so they must be escaped
 		const params : MailParams = { intro: { value: intro }, message: { value: message }, botname: this.graphBotName,
-			robomergeRootUrl: { value: this.externalRobomergeUrl, noEscape: true } }
+			dashboardUrl: { value: this.getDashboardUrl(), noEscape: true } }
 		return this.mailer.sendEmail('generic-email-template', recipients, subject, params, this.findEmail)
 	}
 	private _sendBlockageEmail(blockage: Blockage) {
@@ -2916,8 +3199,8 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 			emailPreformattedText += `\n\n${blockage.failure.description}`
 		}
 
-		const params : MailParams = { intro, message: emailPreformattedText, botname: this.graphBotName, 
-			robomergeRootUrl: { value: this.externalRobomergeUrl, noEscape: true } }
+		const params : MailParams = { intro, message: emailPreformattedText, botname: this.graphBotName,
+			dashboardUrl: { value: this.getDashboardUrl(blockage.action ? blockage.action.branch.name : undefined), noEscape: true } }
 
 		// The conflict CL lives on this node's own server, so link to that server's Swarm.
 		const conflictSwarmURL = this.p4.swarmURL
@@ -2962,243 +3245,13 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 			.catch(err => this.nodeBotLogger.printException(err, 'Error sending nag email'))
 	}
 
-	private async parseChange(change: Change, optTargetBranch?: Branch | null): Promise<ChangeInfo> {
+	private parseChange(change: Change, optTargetBranch?: Branch | null, optRequester?: string): Promise<ChangeInfo> {
+		return parseChangeTargets(this.targetsContext(), change, optTargetBranch, optRequester)
+	}
 
-		// parse the description
-		if (change.desc && typeof(change.desc.split) !== 'function') {
-			this.nodeBotLogger.warn(`Unrecognised description type: ${typeof(change.desc)}, CL#${change.change}`)
-			change.desc = '<description not available>'
-		}
-
-		const combinedMacros = combineMacros(this.branch.macros, this.branchGraph.config.macros)
-
-		const parseDescCommonParams = {
-			isDefaultBot: this.branch.isDefaultBot,
-			graphBotName: this.graphBotName,
-			cl: change.change,
-			aliasesUpper: this.branchGraph.config.aliases.map(s => s.toUpperCase()),
-			macros: combinedMacros,
-			logger: this.nodeBotLogger
-		}
-
-		const parsedLines = parseDescription(change.desc, {parser: this.branch.changelistParser, ...parseDescCommonParams})
-
-		const commandOverride = (change.commandOverride || '').trim()
-		if (commandOverride) {
-
-			// When commandOverride comes from the reconsider box (a user request), the user is
-			// explicitly targeting this bot, so bare #robomerge directives should be accepted
-			// regardless of whether this is the default bot for the source node.
-			const parsedOverride = parseDescription(commandOverride, {lineEnd: '|', ...parseDescCommonParams, isDefaultBot: parseDescCommonParams.isDefaultBot || !!change.isUserRequest})
-			if (change.accumulateCommandOverride) {
-				parsedLines.append(parsedOverride)
-			}
-			else {
-				parsedLines.override(parsedOverride)
-			}
-		}
-
-		// Author is always CL user
-		const author = (change.user || 'robomerge').toLowerCase()
-
-		let source_cl = change.change
-
-		// make the end description (without any robomerge tags or 'at' references)
-		const description = parsedLines.descFinal.join('\n').replace(/@/g, '[at]').trim()
-
-		// default source to current
-		if (!parsedLines.source) {
-			parsedLines.source = `CL ${change.change} in ${this.branch.rootPath}`
-		}
-		else {
-			let m = parsedLines.source.match(/^CL (\d+)/)
-			let num = m ? (parseInt(m[1]) || 0) : 0
-			source_cl = num > 0 ? num : change.change
-		}
-
-		// By default, we should perform any submit that comes from a change.
-		// If the change is setup to be forcibly shelved, honor it
-		let forceCreateAShelf = !!change.forceCreateAShelf
-		let skipAfterShelf = !!change.skipAfterShelf
-		let sendNoShelfNotification = !!change.sendNoShelfNotification
-
-		let forceStompChanges = !!change.forceStompChanges
-		let forceApproved = !!change.forceApproved
-		let additionalDescriptionText = change.additionalDescriptionText
-
-		const info: ChangeInfo = {
-			branch: this.branch,
-			cl: change.change,
-			source_cl: source_cl,
-			author,
-			source: parsedLines.source,
-			description,
-			propagatingNullMerge: parsedLines.propagatingNullMerge,
-			forceCreateAShelf, skipAfterShelf, sendNoShelfNotification,
-
-			forceStompChanges, forceApproved, additionalDescriptionText,
-			resolverShelf: change.resolverShelf,
-			overriddenCommand: commandOverride,
-			macros: parsedLines.expandedMacros
-		}
-
-		if (change.isUserRequest) {
-			info.userRequest = optTargetBranch ? 'edge-reconsider' : 'node-reconsider'
-		}
-
-		if (parsedLines.authorTag) {
-			info.authorTag = parsedLines.authorTag
-		}
-
-		if (parsedLines.owner) {
-			info.owner = parsedLines.owner
-		}
-
-		if (parsedLines.isBackout) {
-			info.isBackout = true
-			if (parsedLines.backoutSourceCl !== null) {
-				info.backoutSourceCl = parsedLines.backoutSourceCl
-			}
-		}
-
-		// For non-default bots on a shared stream: stay strictly behind the default bot
-		if (!this.branch.isDefaultBot && !commandOverride) {
-			const state = this._checkDefaultBotState(change.change)
-			if (state === 'defer') {
-				info.defer = true
-				return info
-			}
-			if (state === 'no-default-bot' && parsedLines.hasDefaultBotDirective) {
-				if (!ignoreUnknownTargetsFor(this.branch)) {
-					info.errors = [`Default bot #ROBOMERGE directive found but this node has no default bot — use #ROBOMERGE[${this.graphBotName}] to target this bot explicitly`]
-					return info
-				}
-				// Slim test mode: the default bot for this stream simply isn't in the loaded
-				// graph. Treat the directive as if it targeted an unknown target and proceed.
-			}
-		}
-
-		if (parsedLines.errors.length > 0) {
-			info.errors = parsedLines.errors
-			return info
-		}
-
-		// compute targets if list is not empty
-		const defaultTargets = commandOverride ? [] :
-								parsedLines.useDefaultFlow ? this.branch.defaultFlow :
-								this.branch.forceFlowTo
-
-		const args = parsedLines.arguments
-		if (optTargetBranch || (args.length + defaultTargets.length) > 0) {
-			const computeResult = computeTargets(this.branch, this.ubergraph, change.change, info, args, defaultTargets, this.nodeBotLogger, optTargetBranch)
-			if (computeResult) {
-				const [computedMergeActions, flags] = computeResult
-
-				if (computedMergeActions.length > 0) {
-
-					const mergeActions: MergeAction[] = []
-
-					for (const action of computedMergeActions) {
-						const edgeProperties = this.branch.edgeProperties.get(action.branch.upperName)
-
-						if (edgeProperties) {
-							// let ignore and disregard cancel each other out here, but don't honour ignore here so we can validate it at the bottom of the function
-							const authorIsExcluded = !info.userRequest && edgeProperties.excludeAuthors && edgeProperties.excludeAuthors.indexOf(info.author) >= 0
-
-							if (authorIsExcluded && (!flags.has('disregardexcludedauthors') || flags.has('ignore'))) {
-								// skip this one
-								const skipMessage = `Skipping CL ${info.cl} due to excluded author '${info.author}'`
-								this.nodeBotLogger.info(skipMessage)
-								continue
-							}
-
-							if (edgeProperties.excludeDescriptions && !info.userRequest) {
-								let descriptionIsExcluded = false
-								for (const pattern of edgeProperties.excludeDescriptions) {
-									if (info.description.search(new RegExp(pattern,"s")) >= 0) {
-										//skip this one
-										const skipMessage = `Skipping CL ${info.cl} due to excluded description pattern '${pattern}'`
-										this.nodeBotLogger.info(skipMessage)
-										descriptionIsExcluded = true
-										break
-									}
-								}
-								if (descriptionIsExcluded) { //TODO: consider disregard flag
-									continue
-								}
-							}
-							
-							if (edgeProperties.changelistFilter) {
-								const changelistFilter = changelistFilters.get(edgeProperties.changelistFilter.name)
-								if (changelistFilter && !changelistFilter.submitPhase) {
-									const filterResult = await changelistFilter.shouldFilter(info, action, edgeProperties, this.nodeBotLogger)
-									switch(filterResult.result) {
-										case 'allow':
-											action.flags.add('#filter_approved#')
-											break
-										case 'block':
-											action.flags.add('#filter_blocked#')
-											break
-										case 'skip':
-											continue
-										default:
-											// 'approve' is a submit-phase-only outcome; a pre-integration
-											// filter should never return it. Log and treat as no-op.
-											this.nodeBotLogger.warn(`Filter '${edgeProperties.changelistFilter.name}' returned unexpected pre-integration result '${filterResult.result}'`)
-									}
-									if (filterResult.message) {
-										action.flags.add(`#filter_reason_${filterResult.message}`)
-									}
-								}
-							}
-
-							if (info.forceApproved) {
-								action.flags.add('#approval_bypassed#')
-							}
-						}
-						mergeActions.push(action)
-					}
-
-					if (mergeActions.length > 0) {
-						info.targets = mergeActions
-					}
-
-					if (info.targets && flags.has('ignore')) {
-						if (this.branch.config.disallowDeadend) {
-							info.errors = ['deadend (ignore) disabled for this stream']
-						}
-						else {
-							delete info.targets
-						}
-					}
-				}
-			}
-
-		}
-
-// try doing all of disallowDeadend, exludedAuthor and disregaredExlcuded here
-//	disallowDeadend is by source node, others
-//	only complain about disallowDeadend if any targets remaining 
-// recreate target list, excluding 
-
-	// if (ri.flags.has('ignore')) {
-	// 	return { computeResult: null, errors: allowIgnore ? [] : ['deadend (ignore) disabled for this stream'] }
-	// }
-
-
-
-		if (!info.errors) {
-			const errors: string[] = []
-			const actions = info.targets || []
-			processOtherBotTargets(parsedLines, this.branch, this.ubergraph, actions, errors)
-			if (actions.length > 0) {
-				info.targets = actions
-			}
-			if (errors.length > 0) {
-				info.errors = errors
-			}
-		}
-		return info
+	private targetsContext(): ChangeTargetsContext {
+		return {branch: this.branch, ubergraph: this.ubergraph, logger: this.nodeBotLogger,
+			defaultBotLastCl: defaultBotBranch => defaultBotBranch.bot ? defaultBotBranch.bot.lastCl : undefined}
 	}
 
 	private _getBranch(name: string) {
@@ -3252,10 +3305,7 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 			++this.tickJournal.merges
 		}
 
-		const additionalDescription = 
-		targetEdge.implicitCommands
-			.map(s => s + '\n')
-			.join('')
+		const additionalDescription = implicitCommandsDescription(targetEdge.implicitCommands)
 
 		const integrationResult = await targetEdge.performMerge(info, target, additionalDescription)
 
@@ -3280,6 +3330,14 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 	private async _mergeClViaEdges(availableEdges: Map<string, EdgeBot>, info: ChangeInfo, ignoreEdgePauseState: boolean) : Promise<EdgeMergeResults> {
 
 		const mergedChanges = new EdgeMergeResults()
+		// only when an edge will merge the change
+		const merging = info.targets!.some(target => {
+			const edge = availableEdges.get(target.branch.upperName)
+			return !!edge && (!!info.userRequest || info.cl > edge.lastCl)
+		})
+		if (merging && !RoboArgs.disableCopyFastPath) {
+			info.hasBinaries = await this.changeHasBinaries(info.cl)
+		}
 		// allSettled: a failure must not return while sibling targets still hold their edge client locks
 		const mergeResults = await allSettledOrThrow(info.targets!.map(async (target) => this._mergeClViaEdge(target, availableEdges, {...info}, ignoreEdgePauseState, mergedChanges)))
 
@@ -3292,43 +3350,25 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		return mergedChanges
 	}
 
+	// Whether the change submitted any binary under this branch, asked once for all the edges it merges to.
+	// Undefined if p4 can't say. A binary a branchspec edge maps from outside the branch isn't seen: it merges as usual.
+	private async changeHasBinaries(cl: number) {
+		try {
+			const binaries = await this.p4.fstat(null, ['-m', '1', '-F', 'headType=binary*', '-T', 'depotFile', `${this.branch.rootPath}@=${cl}`], {quiet: true})
+			return binaries.length > 0
+		}
+		catch (err) {
+			this.nodeBotLogger.info(sanitizeError(`Could not tell whether CL ${cl} has binaries; its merges look for them: ${p4ErrorMessage(err)}`))
+			return undefined
+		}
+	}
+
 	handleRoboShelveError(failure: Failure, toShelve: PendingChange) {
 		const owner = getIntegrationOwner(toShelve) || toShelve.change.author
 		const ownerEmail = this.p4.getEmail(owner)
 		const blockage: Blockage = {change: toShelve.change, failure, owner, ownerEmail,
 										time: new Date, action: toShelve.action}
 		this.eventTriggers.reportBlockage(blockage, true)
-	}
-
-	private _checkDefaultBotState(cl: number): 'defer' | 'no-default-bot' | 'proceed' {
-		// Find default bots monitoring the same stream as this non-default bot.
-		// We cannot rely on 'general'-flagged edges because a default bot with flowsTo:[]
-		// creates no edges at all, so we iterate all known branch graphs instead.
-		const myStream = this.branch.stream
-		const seenGraphs = new Set<BranchGraphInterface>()
-		let foundDefaultBot = false
-
-		for (const branchGraph of this.ubergraph.graph.branchGraphAliases.values()) {
-			if (branchGraph === this.branchGraph) continue     // skip our own bot
-			if (seenGraphs.has(branchGraph)) continue          // aliases may point to same graph
-			seenGraphs.add(branchGraph)
-
-			for (const branch of branchGraph.branches) {
-				if (branch.stream !== myStream || !branch.isDefaultBot) continue
-
-				foundDefaultBot = true
-				const defaultNodeBot = branch.bot
-				if (!defaultNodeBot) continue
-
-				// Default bot hasn't processed this CL yet (including if blocked on a syntax error) — defer
-				if (defaultNodeBot.lastCl < cl) {
-					this.nodeBotLogger.info(`CL ${cl}: deferring — default bot (${branchGraph.botname}) has not yet processed this CL (lastCl=${defaultNodeBot.lastCl})`)
-					return 'defer'
-				}
-			}
-		}
-
-		return foundDefaultBot ? 'proceed' : 'no-default-bot'
 	}
 
 	private async handleSyntaxError(originalCommitMessage: string, change: ChangeInfo) {
@@ -3384,8 +3424,7 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		}
 	}
 
-	/** return true if this is a new flow blockage (excludes reconsiders) */
-	async handleMergeFailure(failure: Failure, pending: PendingChange, postIntegrate?: boolean) {
+	async handleMergeFailure(failure: Failure, pending: PendingChange, postIntegrate?: boolean): Promise<BlockageReport> {
 		const targetBranch = pending.action.branch
 		const shortMessage = `${failure.kind} while merging CL ${pending.change.cl} to ${targetBranch.name}`
 
@@ -3401,10 +3440,11 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 				// details are sent separately, so still say what kind of failure it was
 				message += '\n' + (failure.details ? `${failure.kind} merging to ${targetBranch.name}` : failure.description)
 
+				if (postIntegrate) {
+					message += `\n\nShelved ${link(pending.newCl, swarmURLForBranch(pending.action.branch))}${shelfPlace(pending, owner)}.${shelfNotHandedOver(pending)}`
+				}
 				if (postIntegrate && pending.change.targetWorkspaceForShelf) {
 					const workspace = pending.change.targetWorkspaceForShelf
-					message += `\n\nShelved ${link(pending.newCl, swarmURLForBranch(pending.action.branch))} in workspace ${workspace}`
-
 					const workspaceStream = pending.change.targetWorkspaceStream
 					const targetStream = targetBranch.stream
 					if (workspaceStream && targetStream && workspaceStream.toLowerCase() != targetStream.toLowerCase()) {
@@ -3425,15 +3465,16 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 				slackStyle: SlackMessageStyles.WARNING,
 				emailIntro: ERROR_EMAIL_INTRO,
 				emailBody: compose(false),
-				details: failure.details
+				details: failure.details,
+				shelfMoves: postIntegrate ? await this.shelfMoveOffer(pending, owner) : undefined
 			})
-			return false
+			return { isNew: false, notified: Promise.resolve() }
 		}
 
 		return this.findOrCreateBlockage(failure, pending, shortMessage)
 	}
 
-	findOrCreateBlockage(failure: Failure, pending: PendingChange, shortMessage: string, approval?: {settings: ApprovalOptions, shelfCl: number}) {
+	findOrCreateBlockage(failure: Failure, pending: PendingChange, shortMessage: string, approval?: {settings: ApprovalOptions, shelfCl: number}): BlockageReport {
 		const owner = getIntegrationOwner(pending) || pending.change.author
 
 		// see if we've already created a notification for this one
@@ -3448,15 +3489,13 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		if (existingBlockage) {
 			this.nodeBotLogger.info(shortMessage + ' (already notified)')
 
-			this.conflicts.updateBlockage(blockage)
-			return false
+			return { isNew: false, notified: this.conflicts.updateBlockage(blockage) }
 		}
 		if (this.tickJournal && (failure.kind === 'Merge conflict' || failure.kind === 'Exclusive check-out')) {
 			++this.tickJournal.conflicts;
 		}
 
-		this.conflicts.onBlockage(blockage)
-		return true
+		return { isNew: true, notified: this.conflicts.onBlockage(blockage) }
 	}
 
 	async reportApprovalRequired(approval: ApprovalOptions, pending: PendingChange) {

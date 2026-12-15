@@ -818,7 +818,7 @@ function parseChange(cldesc: string) {
 		let bot: BotName | 'default' | null = null
 	 	if (command === 'ROBOMERGE') {
 
-			// completely ignore bare ROBOMERGE tags if we're not the default bot (should not affect default flow)
+			// completely ignore bare ROBOMERGE tags if we're not the default bot
 			bot = 'default'
 		}
 

@@ -78,8 +78,7 @@ async function realGraph(botname: string, nodes: TestNode[], previousBot?: strin
 /** A GraphBot with just what a reload check reads: its graph and its records. */
 function fakeGraphBot(logger: ContextualLogger, botname: string, branchGraph: BranchGraph, settings: any): GraphBot {
 	const graphBot: any = Object.create(GraphBot.prototype)
-	Object.assign(graphBot, { branchGraph, _settings: settings, botLogger: logger, crossBotLogger: logger, filename: `${botname}.branchmap.json`,
-		branchmapLoadFailed: false })
+	Object.assign(graphBot, { branchGraph, _settings: settings, botLogger: logger, crossBotLogger: logger, filename: `${botname}.branchmap.json` })
 	return graphBot
 }
 function makeArgs(): any {
@@ -433,14 +432,6 @@ async function run() {
 				async () => { throw new Error('p4 is down') })
 			assert(unreadable.refuse.length === 0 && unreadable.retry.length === 1 && unreadable.retry[0].indexOf('could not be read') >= 0,
 				'unreadable branchmaps mean checking again, not refusing')
-
-			const failedBot = fakeGraphBot(logger, SRCBOT, new BranchGraph(SRCBOT), { object: { DROPME: { lastCl: 5 } } })
-			failedBot.branchmapLoadFailed = true
-			failedBot.branchGraph.config = after.config
-			failedBot.branchGraph._initFromBranchDefInternal(null)
-			assert((await failedBot.pendingMigrationsIn(after.config, after.branchGraphDef!,
-				async () => claimer([{ name: 'DROPME', previousBot: SRCBOT }]))).refuse.length === 1,
-				'a bot whose branchmap failed to load is checked against its records')
 
 			// only the edge goes; both its nodes stay
 			const edgeOnly = fakeGraphBot(logger, SRCBOT, await realGraph(SRCBOT, [{ name: 'STAY', flowsTo: ['KEPT'] }, { name: 'KEPT' }]),

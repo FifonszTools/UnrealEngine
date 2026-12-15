@@ -10,7 +10,8 @@
 // The last two drive a small PerforceContext stub with canned results.
 
 import { ContextualLogger } from '../common/logger'
-import { PerforceContext } from '../common/perforce'
+import { P4PathError, PerforceContext } from '../common/perforce'
+import { MAX_ARG_CHARS } from '../common/p4util'
 import { TestCustomDescriptionParser } from './changelistparsers/customtestparser'
 import { DescriptionParser, descriptionParsers, detectBackout, parseDescription } from './targets'
 import {
@@ -45,6 +46,60 @@ void TestRevertMarkerParser
 const colors = require('colors')
 colors.enable()
 colors.setTheme(require('colors/themes/generic-logging.js'))
+
+// The analysis asks p4 about many files per command. The mocks below answer one path at a time,
+// as p4 does for each path of a command: batched() serves a multi-path call from them, giving
+// each fstat record the depotFile p4 would. As with p4, a path with no answer fails a command
+// over several paths unless the call says skipMissing.
+const depotFileOf = (path: string) => path.replace(/[@#].*$/, '')
+function batched(mock: any): PerforceContext {
+	const each = (paths: string | string[]) => typeof paths === 'string' ? [paths] : paths
+	const missing = (paths: string | string[], opts: any, answered: Set<string>) => {
+		const all = each(paths)
+		if (all.length > 1 && !opts?.skipMissing && all.some(p => !answered.has(p))) {
+			throw new Error(`P4 Error: no answer for some of ${all.join(' ')} and no skipMissing`)
+		}
+	}
+	return {
+		...mock,
+		async fstat(ws: any, paths: string | string[], opts?: any) {
+			const out: any[] = []
+			const answered = new Set<string>()
+			for (const path of each(paths)) {
+				for (const r of await mock.fstat(ws, path, opts)) {
+					out.push({ depotFile: depotFileOf(path), ...r })
+					answered.add(path)
+				}
+			}
+			missing(paths, opts, answered)
+			return out
+		},
+		async integrated(ws: any, paths: string | string[], opts?: any) {
+			const out: any[] = []
+			const answered = new Set<string>()
+			for (const path of each(paths)) {
+				const records = await mock.integrated(ws, path, opts)
+				out.push(...records)
+				if (records.length > 0) {
+					answered.add(path)
+				}
+			}
+			missing(paths, opts, answered)
+			return out
+		},
+		async filelogMany(ws: any, pathsWithRevs: string[]) {
+			const out: any[] = []
+			for (const arg of pathsWithRevs) {
+				const at = arg.indexOf('#')
+				const [begin, end] = arg.slice(at + 1).split(',')
+				for (const r of await mock.filelog(ws, arg.slice(0, at), begin, end)) {
+					out.push({ depotFile: arg.slice(0, at), ...r })
+				}
+			}
+			return out
+		},
+	} as any as PerforceContext
+}
 
 export async function runTests(parentLogger: ContextualLogger) {
 	const logger = parentLogger.createChild('BackoutRestore')
@@ -244,7 +299,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 
 	const classify = async (sourceAction: string, vApre: MockState, vApost: MockState, vBpre: MockState, vBpost: MockState,
 		integratedRange?: { startFromRev: string, endFromRev: string }) => {
-		const mock = {
+		const mock = batched({
 			async describe(cl: number) {
 				if (cl === X_ORIG) {
 					return { description: 'x', entries: [{ depotFile: srcFile, action: sourceAction, rev: 2, type: (vApost && vApost.type) || 'text' }] }
@@ -264,7 +319,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 			},
 			async integrated(_ws: any, depotPath: string) {
 				if (String(depotPath) === tgtFile) {
-					const range = integratedRange || { startFromRev: '#2', endFromRev: '#2' }
+					const range = integratedRange || { startFromRev: '#1', endFromRev: '#2' }
 					return [{ change: Y, how: 'edit', toFile: tgtFile, fromFile: srcFile,
 						startFromRev: range.startFromRev, endFromRev: range.endFromRev, startToRev: '#2', endToRev: '#2' }]
 				}
@@ -277,7 +332,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 				}
 				return [] // post-stomp-edit guard: nothing after nB
 			},
-		} as any as PerforceContext
+		})
 
 		const a = await analyzeBackout({ p4Target: mock, p4Source: mock, srcRoot, tgtRoot, xOrig: X_ORIG, xBack: X_BACK, maxFiles: 100000, logger })
 		return a.entries.length === 1 ? a.entries[0] : null
@@ -391,7 +446,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 		const mainF1 = '//d/Main/Game/Plugins/PluginA/a.uasset'
 		const mainF2 = '//d/Main/Game/Plugins/PluginB/b.uasset'
 		const M_ORIG = 150   // the Main CL that integrated X_orig from R30
-		const mock = {
+		const mock = batched({
 			async streams() {
 				// server registry includes the cross-bot upstream stream
 				return new Map<string, any>([['//up/R30', {stream: '//up/R30'}], ['//d/Main', {stream: '//d/Main'}]])
@@ -416,7 +471,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 				return []
 			},
 			async filelog() { return [] },
-		} as any as PerforceContext
+		})
 
 		testName = 'analyzeBackout: cross-bot upstream stream resolved via p4 streams (not blocked on root)'
 		const a = await analyzeBackout({ p4Target: mock, p4Source: mock, srcRoot: '//d/Main/...', tgtRoot: '//d/Tgt/...', xOrig: XO, xBack: XB, maxFiles: 100000, logger, knownStreamRoots: ['//d/Main/...', '//d/Tgt/...'] })
@@ -442,7 +497,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 		const XB = 200       // the backout CL on this server
 		const Y = 150        // where DERIVED was integrated to the target
 		const sf = '//d/A/F', tf = '//d/B/F'
-		const mock = {
+		const mock = batched({
 			async describe(cl: number) {
 				if (cl === HEADER) return { description: '', entries: [] }   // not on this server
 				if (cl === XB) return { description: '[Backout]', entries: [{ depotFile: sf, action: 'edit', rev: 3, type: 'text' }] }
@@ -462,7 +517,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 			},
 			async integrated(_ws: any, depotPath: string) {
 				if (String(depotPath) === tf) return [{ change: Y, how: 'edit', toFile: tf, fromFile: sf,
-					startFromRev: '#2', endFromRev: '#2', startToRev: '#2', endToRev: '#2' }]
+					startFromRev: '#1', endFromRev: '#2', startToRev: '#2', endToRev: '#2' }]
 				return []
 			},
 			async filelog(_ws: any, depotPath: string, begin: string, end: string) {
@@ -471,7 +526,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 				}
 				return []
 			},
-		} as any as PerforceContext
+		})
 
 		testName = 'analyzeBackout: header CL absent on this server -> derive original from backout CL (no abort)'
 		const a = await analyzeBackout({ p4Target: mock, p4Source: mock, srcRoot, tgtRoot, xOrig: HEADER, xBack: XB, maxFiles: 100000, logger })
@@ -498,7 +553,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 		const XB = 200
 		const Y = 150
 		const sf = '//d/A/F', tf = '//d/B/F'
-		const mock = {
+		const mock = batched({
 			async describe(cl: number) {
 				if (cl === HEADER) {
 					// exactly what PerforceContext.describe surfaces for an absent CL
@@ -521,7 +576,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 			},
 			async integrated(_ws: any, depotPath: string) {
 				if (String(depotPath) === tf) return [{ change: Y, how: 'edit', toFile: tf, fromFile: sf,
-					startFromRev: '#2', endFromRev: '#2', startToRev: '#2', endToRev: '#2' }]
+					startFromRev: '#1', endFromRev: '#2', startToRev: '#2', endToRev: '#2' }]
 				return []
 			},
 			async filelog(_ws: any, depotPath: string, begin: string, end: string) {
@@ -530,7 +585,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 				}
 				return []
 			},
-		} as any as PerforceContext
+		})
 
 		testName = 'analyzeBackout: header CL throws "no such changelist" -> derive original (no crash)'
 		const a = await analyzeBackout({ p4Target: mock, p4Source: mock, srcRoot, tgtRoot, xOrig: HEADER, xBack: XB, maxFiles: 100000, logger })
@@ -544,7 +599,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 	// (we only special-case the absent-CL message, not every P4 error).
 	{
 		const HEADER = 777, XB = 200
-		const mock = {
+		const mock = batched({
 			async describe(cl: number) {
 				if (cl === HEADER) throw [new Error('P4 Error: connect: refused'), 'connect: refused\n']
 				return { description: '', entries: [] }
@@ -552,7 +607,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 			async fstat() { return [] },
 			async integrated() { return [] },
 			async filelog() { return [] },
-		} as any as PerforceContext
+		})
 
 		testName = 'analyzeBackout: describe error other than "no such changelist" propagates'
 		let threw = false
@@ -573,7 +628,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 	{
 		const XO = 100, XB = 200, Y_LATE = 300   // Y_LATE = target integration of XO, submitted late so > XB
 		const sf = '//d/A/F', tf = '//d/B/F'
-		const mock = {
+		const mock = batched({
 			async describe(cl: number) {
 				if (cl === XO) return { description: 'x', entries: [{ depotFile: sf, action: 'edit', rev: 2, type: 'text' }] }
 				return { description: '', entries: [] }
@@ -599,7 +654,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 				}
 				return []
 			},
-		} as any as PerforceContext
+		})
 
 		testName = 'findOriginalTargetCl: late integration (target CL > xBack) is still found'
 		const a = await analyzeBackout({ p4Target: mock, p4Source: mock, srcRoot: '//d/A/...', tgtRoot: '//d/B/...', xOrig: XO, xBack: XB, maxFiles: 100000, logger, knownStreamRoots: [] })
@@ -618,7 +673,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 	{
 		const XO = 100, XB = 200, Y_POP = 150   // Y_POP populated B#1 from src #1..#7
 		const sf = '//d/A/F', tf = '//d/B/F'
-		const mock = {
+		const mock = batched({
 			async describe(cl: number) {
 				if (cl === XO) return { description: 'x', entries: [{ depotFile: sf, action: 'edit', rev: 7, type: 'text' }] }
 				return { description: '', entries: [] }
@@ -635,7 +690,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 			async integrated(_ws: any, depotPath: string) {
 				// The populate: one branch record spanning source revs #1..#7, covering srcRev 7 at X_orig.
 				if (String(depotPath) === tf) {
-					return [{ change: Y_POP, how: 'branch', toFile: tf, fromFile: sf, startFromRev: '#1', endFromRev: '#7', startToRev: '#1', endToRev: '#1' }]
+					return [{ change: Y_POP, how: 'branch', toFile: tf, fromFile: sf, startFromRev: '#none', endFromRev: '#7', startToRev: '#none', endToRev: '#1' }]
 				}
 				return []
 			},
@@ -646,7 +701,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 				}
 				return []   // post-stomp-edit guard: nothing after nB
 			},
-		} as any as PerforceContext
+		})
 
 		testName = 'analyzeBackout: nB==1 populate/branch-in is normal, not a restore-candidate'
 		const a = await analyzeBackout({ p4Target: mock, p4Source: mock, srcRoot: '//d/A/...', tgtRoot: '//d/B/...', xOrig: XO, xBack: XB, maxFiles: 100000, logger, knownStreamRoots: [] })
@@ -671,10 +726,10 @@ export async function runTests(parentLogger: ContextualLogger) {
 			enabled: opts.enabled ?? true, maxFiles: opts.maxFiles ?? 100000, logger, knownStreamRoots: [],
 		})
 		// X_orig describe returns no entries -> analyzeBackout aborts.
-		const abortMock = {
+		const abortMock = batched({
 			async opened() { return [] },           // no brand-new-file candidates
 			async describe() { return { description: '', entries: [] } },
-		} as any as PerforceContext
+		})
 
 		testName = 'classify: un-analyzable backout (original not locatable) accepts the incoming change'
 		const unlocatable = await classifyBackoutRestore(mkParams(abortMock))
@@ -694,7 +749,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 		// a >512MB string and take the node down), so we accept the incoming change
 		// instead of blocking a human.
 		testName = 'classify: oversized original (populate-sized) accepts the incoming change'
-		const oversizedMock = {
+		const oversizedMock = batched({
 			async opened() { return [] },
 			// Honor -m: return maxFiles entries so the bounded probe sees "oversized".
 			async describe(_cl: number, maxFiles?: number) {
@@ -705,7 +760,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 				}
 				return { description: '', entries }
 			},
-		} as any as PerforceContext
+		})
 		const oversized = await classifyBackoutRestore(mkParams(oversizedMock, { maxFiles: 3 }))
 		assert(oversized.outcome === 'proceed', `expected proceed on oversized original, got ${oversized.outcome}`, [JSON.stringify(oversized)])
 	}
@@ -726,7 +781,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 		const upF = '//d/Up/F'
 		const srcF = '//d/Src/F'
 		const tgtF = '//d/Tgt/F'
-		const mock = {
+		const mock = batched({
 			async describe(cl: number) {
 				if (cl === XO) return { description: 'x', entries: [{ depotFile: upF, action: 'edit', rev: 2, type: 'text' }] }
 				// The backout on Src reverts Src#2 (its own rev is #3).
@@ -762,7 +817,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 			// Up->Src integration record (there is none) -- proving the backout-derived
 			// path is what resolves it, not stream-root resolution.
 			async streams() { return new Map<string, any>([['//d/Up', { stream: '//d/Up' }], ['//d/Src', { stream: '//d/Src' }]]) },
-		} as any as PerforceContext
+		})
 
 		testName = 'analyzeBackout: multi-hop via intermediate stream resolves original from the backout revision'
 		const a = await analyzeBackout({ p4Target: mock, p4Source: mock, srcRoot: '//d/Src/...', tgtRoot: '//d/Tgt/...', xOrig: XO, xBack: XB, maxFiles: 100000, logger, knownStreamRoots: ['//d/Src/...', '//d/Tgt/...'] })
@@ -782,7 +837,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 		const srcRoot = '//d/A/...', tgtRoot = '//d/B/...'
 		const srcA = '//d/A/FA', tgtA = '//d/B/FA'
 		const srcB = '//d/A/FB', tgtB = '//d/B/FB'
-		const mock = {
+		const mock = batched({
 			async opened() { return [] },
 			async describe(cl: number) {
 				if (cl === XO) return { description: 'x', entries: [
@@ -804,9 +859,9 @@ export async function runTests(parentLogger: ContextualLogger) {
 				}
 			},
 			async integrated(_ws: any, depotPath: string) {
-				if (String(depotPath) === tgtA) return [{ change: YA, how: 'edit', toFile: tgtA, fromFile: srcA, startFromRev: '#2', endFromRev: '#2', startToRev: '#2', endToRev: '#2' }]
+				if (String(depotPath) === tgtA) return [{ change: YA, how: 'edit', toFile: tgtA, fromFile: srcA, startFromRev: '#1', endFromRev: '#2', startToRev: '#2', endToRev: '#2' }]
 				// fileB: the only record covers source rev #3, NOT the X_orig rev #2 -> no coverage
-				if (String(depotPath) === tgtB) return [{ change: 170, how: 'edit', toFile: tgtB, fromFile: srcB, startFromRev: '#3', endFromRev: '#3', startToRev: '#3', endToRev: '#3' }]
+				if (String(depotPath) === tgtB) return [{ change: 170, how: 'edit', toFile: tgtB, fromFile: srcB, startFromRev: '#2', endFromRev: '#3', startToRev: '#3', endToRev: '#3' }]
 				return []
 			},
 			async filelog(_ws: any, depotPath: string, begin: string, end: string) {
@@ -815,7 +870,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 				}
 				return []
 			},
-		} as any as PerforceContext
+		})
 		const params: BackoutRestoreParams = {
 			pending: { change: { isBackout: true, backoutSourceCl: XO, cl: XB, targetWorkspace: 'ws', source: '' }, newCl: 500 } as any,
 			p4Source: mock, p4Target: mock,
@@ -838,7 +893,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 		const srcRoot = '//d/A/...', tgtRoot = '//d/B/...'
 		const srcA = '//d/A/FA', tgtA = '//d/B/FA'
 		const srcB = '//d/A/FB'
-		const mock = {
+		const mock = batched({
 			async opened() { return [] },
 			async describe(cl: number) {
 				if (cl === XO) return { description: 'x', entries: [
@@ -858,7 +913,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 				}
 			},
 			async integrated(_ws: any, depotPath: string) {
-				if (String(depotPath) === tgtA) return [{ change: YA, how: 'edit', toFile: tgtA, fromFile: srcA, startFromRev: '#2', endFromRev: '#2', startToRev: '#2', endToRev: '#2' }]
+				if (String(depotPath) === tgtA) return [{ change: YA, how: 'edit', toFile: tgtA, fromFile: srcA, startFromRev: '#1', endFromRev: '#2', startToRev: '#2', endToRev: '#2' }]
 				return []
 			},
 			async filelog(_ws: any, depotPath: string, begin: string, end: string) {
@@ -867,7 +922,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 				}
 				return []
 			},
-		} as any as PerforceContext
+		})
 		const params: BackoutRestoreParams = {
 			pending: { change: { isBackout: true, backoutSourceCl: XO, cl: XB, targetWorkspace: 'ws', source: '' }, newCl: 500 } as any,
 			p4Source: mock, p4Target: mock,
@@ -893,7 +948,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 	{
 		const XO = 100, XB = 200
 		const srcF = '//d/A/F', tgtF = '//d/B/F'
-		const mock = {
+		const mock = batched({
 			async describe(cl: number) {
 				if (cl === XO) return { description: 'x', entries: [{ depotFile: srcF, action: 'edit', rev: 2, type: 'text' }] }
 				return { description: '', entries: [] }
@@ -910,7 +965,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 			async integrated(_ws: any, depotPath: string) {
 				if (String(depotPath) === tgtF) return [
 					{ change: 150, how: 'edit', toFile: tgtF, fromFile: srcF, startFromRev: '#1', endFromRev: '#2', startToRev: '#3', endToRev: '#3' },
-					{ change: 180, how: 'edit', toFile: tgtF, fromFile: srcF, startFromRev: '#2', endFromRev: '#2', startToRev: '#4', endToRev: '#4' },
+					{ change: 180, how: 'edit', toFile: tgtF, fromFile: srcF, startFromRev: '#1', endFromRev: '#2', startToRev: '#4', endToRev: '#4' },
 				]
 				return []
 			},
@@ -920,12 +975,234 @@ export async function runTests(parentLogger: ContextualLogger) {
 				}
 				return []
 			},
-		} as any as PerforceContext
+		})
 		testName = 'per-file Y: two covering integrations pick the most-recent, no fabricated restore'
 		const a = await analyzeBackout({ p4Target: mock, p4Source: mock, srcRoot: '//d/A/...', tgtRoot: '//d/B/...', xOrig: XO, xBack: XB, maxFiles: 100000, logger, knownStreamRoots: [] })
 		const e = a.entries.length === 1 ? a.entries[0] : null
 		assert(!!e && e.classification === 'normal' && e.nB === 4,
 			`expected normal via the CL 180 record (nB=4), got ${e && e.classification} nB=${e && e.nB}`, [JSON.stringify(e)])
+	}
+
+	// ---------------- multi-revision integrations ----------------
+	// Source rev N has digest SN. CL 120 integrated source #6,#7 (B#5), CL 150 copied
+	// source #8,#9 (B#6). xRev is the source rev at X_orig; bPre is B#5's content.
+	const multiRevMock = (xRev: number, bPre: string) => {
+		const XO = 100
+		const srcF = '//d/A/F', tgtF = '//d/B/F'
+		const rec = (rev: number, digest: string) => [{ headRev: rev, headAction: 'edit', headDigest: digest, headType: 'text' }]
+		return batched({
+			async describe(cl: number) {
+				if (cl === XO) return { description: 'x', entries: [{ depotFile: srcF, action: 'edit', rev: xRev, type: 'text' }] }
+				return { description: '', entries: [] }
+			},
+			async fstat(_ws: any, pathArg: string) {
+				switch (String(pathArg)) {
+					case `${srcF}@${XO}`: return rec(xRev, `S${xRev}`)
+					case `${srcF}@${XO - 1}`: return rec(xRev - 1, `S${xRev - 1}`)
+					case `${srcF}#5`: return rec(5, 'S5')
+					case `${srcF}#7`: return rec(7, 'S7')
+					case `${tgtF}#4`: return rec(4, 'B4')
+					case `${tgtF}#5`: return rec(5, bPre)
+					case `${tgtF}#6`: return rec(6, 'S9')
+					case tgtF: return rec(6, 'S9')
+					default: return []
+				}
+			},
+			async integrated(_ws: any, depotPath: string) {
+				if (String(depotPath) === tgtF) return [
+					{ change: 120, how: 'merge from', toFile: tgtF, fromFile: srcF, startFromRev: '#5', endFromRev: '#7', startToRev: '#4', endToRev: '#5' },
+					{ change: 150, how: 'copy from', toFile: tgtF, fromFile: srcF, startFromRev: '#7', endFromRev: '#9', startToRev: '#5', endToRev: '#6' },
+				]
+				return []
+			},
+			async filelog(_ws: any, depotPath: string, begin: string, end: string) {
+				if (String(depotPath) === tgtF && begin === '1' && end === '#head') {
+					return [{ rev0: '6', change0: 150, action0: 'integrate', rev1: '5', change1: 120, action1: 'integrate', rev2: '4', change2: 90, action2: 'edit' }]
+				}
+				return []
+			},
+		})
+	}
+	const analyzeMultiRev = (xRev: number, bPre: string) => analyzeBackout({ p4Target: multiRevMock(xRev, bPre), p4Source: multiRevMock(xRev, bPre),
+		srcRoot: '//d/A/...', tgtRoot: '//d/B/...', xOrig: 100, xBack: 200, maxFiles: 100000, logger, knownStreamRoots: [] })
+	{
+		// B held S7 before the copy of #8,#9: it was behind, not stomped, though S7 != vApre (S8)
+		testName = 'multi-revision integration: B at the base revision is normal, not a stomp'
+		const a = await analyzeMultiRev(9, 'S7')
+		const e = a.entries.length === 1 ? a.entries[0] : null
+		assert(a.originalTargetCl === 150 && !!e && e.classification === 'normal' && e.nB === 6,
+			`expected normal via CL 150 (nB=6), got ${e && e.classification} nB=${e && e.nB} Y=${a.originalTargetCl}`, [JSON.stringify(e)])
+	}
+	{
+		testName = 'multi-revision integration: B with its own content before the copy is a restore-candidate'
+		const a = await analyzeMultiRev(9, 'M5')
+		const e = a.entries.length === 1 ? a.entries[0] : null
+		assert(!!e && e.classification === 'restore-candidate',
+			`expected restore-candidate, got ${e && e.classification}`, [JSON.stringify(e)])
+	}
+	{
+		// source #7 is in CL 120's range (#6,#7), not CL 150's (#8,#9), though both records name #7
+		testName = 'findOriginalTargetCl: startFromRev is the base, not the first integrated revision'
+		const a = await analyzeMultiRev(7, 'S7')
+		assert(a.originalTargetCl === 120, `expected CL 120, got ${a.originalTargetCl}`, [JSON.stringify(a.entries)])
+	}
+
+	// ---------------- one p4 command per step, not per file ----------------
+	// Each step must ask about all the files at once, and every answer must still land on
+	// its own file. Files by i % 4: 0 and 2 were stomped (restore candidates, except f8 and f12,
+	// edited after the stomp, f12 by a change numbered after the backout's: any revision after the
+	// stomp blocks); 1 was added by X_orig, and B had only a deleted file before it (normal:
+	// absent before X_orig on both sides; p4 has no file at X_orig-1, so early files of that
+	// query miss records later ones have); 3 matches A.
+	// Digests differ per file, so an answer given to the wrong file changes the outcome.
+	const manyFiles = async (n: number, dir: string) => {
+		const XO = 100, XB = 200, YC = 150
+		const src = (i: number) => `//d/A/${dir}/f${i}`, tgt = (i: number) => `//d/B/${dir}/f${i}`
+		const rec = (rev: number, digest: string) => [{ headRev: rev, headAction: 'edit', headDigest: digest, headType: 'text' }]
+		const inner = batched({
+			async describe(cl: number) {
+				if (cl === XO) return { description: 'x', entries: Array.from({length: n}, (_, i) => ({ depotFile: src(i), action: i % 4 === 1 ? 'add' : 'edit', rev: i % 4 === 1 ? 1 : 2, type: 'text' })) }
+				return { description: '', entries: [] }
+			},
+			async fstat(_ws: any, path: string) {
+				const m = path.match(/^\/\/d\/([AB])\/.*\/f(\d+)(.*)$/)!
+				const i = Number(m[2])
+				switch (`${m[1]}${m[3]}`) {
+					case `A@${XO}`: return rec(i % 4 === 1 ? 1 : 2, `X${i}`)
+					case `A@${XO - 1}`: return i % 4 === 1 ? [] : rec(1, `v${i}`)
+					case 'B#2': return rec(2, `X${i}`)
+					case 'B#1': return i % 4 === 1 ? [{ headRev: 1, headAction: 'delete', headType: 'text' }] : rec(1, i % 2 === 0 ? `Y${i}` : `v${i}`)
+					case 'B': return rec(2, `X${i}`)
+					default: return []
+				}
+			},
+			async integrated(_ws: any, path: string) {
+				const added = Number(path.match(/\/f(\d+)$/)![1]) % 4 === 1
+				return [{ change: YC, how: 'edit', toFile: path, fromFile: path.replace('//d/B/', '//d/A/'),
+					startFromRev: added ? '#none' : '#1', endFromRev: added ? '#1' : '#2', startToRev: '#2', endToRev: '#2' }]
+			},
+			async filelog(_ws: any, path: string, begin: string) {
+				if (begin === '1') return [{ rev0: '2', change0: YC, action0: 'edit', rev1: '1', change1: 90, action1: 'add' }]
+				// p4 gives the values as strings
+				if (path.endsWith('/f8')) return [{ rev0: '3', change0: '160', action0: 'edit' }]
+				if (path.endsWith('/f12')) return [{ rev0: '3', change0: String(XB + 50), action0: 'edit' }]
+				return []
+			},
+		}) as any
+		const calls = { fstat: 0, integrated: 0, filelogMany: 0 }
+		const mock = {
+			...inner,
+			fstat: (...a: any[]) => { ++calls.fstat; return inner.fstat(...a) },
+			integrated: (...a: any[]) => { ++calls.integrated; return inner.integrated(...a) },
+			filelogMany: (...a: any[]) => { ++calls.filelogMany; return inner.filelogMany(...a) },
+		} as any as PerforceContext
+		const a = await analyzeBackout({ p4Target: mock, p4Source: mock, srcRoot: '//d/A/...', tgtRoot: '//d/B/...', xOrig: XO, xBack: XB, maxFiles: 100000, logger, knownStreamRoots: [] })
+		const expected = (i: number) => i === 8 || i === 12 ? 'restore-blocked-by-edits' : i % 2 === 0 ? 'restore-candidate' : 'normal'
+		const wrong = a.entries.filter((e, i) => e.depotFileTarget !== tgt(i) || e.classification !== expected(i))
+		return { a, calls, wrong }
+	}
+	{
+		testName = 'analyzeBackout: one p4 command per step, whatever the file count'
+		const N = 40
+		const { a, calls, wrong } = await manyFiles(N, 'sub')
+		// fstat: source @X_orig; vBpre, vBpost and vApre together; head for the stomped files.
+		// filelog: the history of each file; the revisions after the stomp for the stomped files.
+		assert(calls.fstat === 5 && calls.integrated === 1 && calls.filelogMany === 2,
+			`expected 5 fstat, 1 integrated and 2 filelog commands for ${N} files`, [JSON.stringify(calls)])
+		assert(a.entries.length === N && wrong.length === 0, 'each file should keep its own answers',
+			[`${a.entries.length} entries`, JSON.stringify(wrong.slice(0, 2))])
+	}
+	{
+		// paths long enough that each query needs more than one command: every command's answers count
+		testName = 'analyzeBackout: answers from every command of a split query are kept'
+		const N = 40
+		const { a, calls, wrong } = await manyFiles(N, 'x'.repeat(Math.ceil(MAX_ARG_CHARS / 20)))
+		assert(calls.integrated > 1, 'expected the query to be split', [JSON.stringify(calls)])
+		assert(a.entries.length === N && wrong.length === 0, 'each file should keep its own answers',
+			[`${a.entries.length} entries`, JSON.stringify(wrong.slice(0, 2))])
+	}
+
+	// ---------------- p4 reports an error for one path: ask per file ----------------
+	// An error p4 reports for one path (not a missing file, which is a warning) fails the whole
+	// command. The files of that command are then asked about one at a time, so the error costs
+	// only its own file, as when each file had its own command: here f1's vBpost reads as absent
+	// (not a stomp), and f0 is still classified from its real states. A failure that isn't about
+	// a path (no connection) fails the analysis instead of being asked about file by file, and an
+	// error on a query whose errors always failed the analysis still does.
+	{
+		const XO = 100, XB = 200, YC = 150
+		const src = (i: number) => `//d/A/f${i}`
+		const rec = (rev: number, digest: string) => [{ headRev: rev, headAction: 'edit', headDigest: digest, headType: 'text' }]
+		const pathError = () => new P4PathError('P4 Error: librarian', 'librarian error\n')
+		const perPath = batched({
+			async describe(cl: number) {
+				if (cl === XO) return { description: 'x', entries: [0, 1].map(i => ({ depotFile: src(i), action: 'edit', rev: 2, type: 'text' })) }
+				return { description: '', entries: [] }
+			},
+			async fstat(_ws: any, path: string) {
+				if (path === '//d/B/f1#2') throw pathError()
+				const m = path.match(/^\/\/d\/([AB])\/f\d+(.*)$/)!
+				switch (`${m[1]}${m[2]}`) {
+					case `A@${XO}`: return rec(2, 'X')
+					case `A@${XO - 1}`: return rec(1, 'v1')
+					case 'B#2': return rec(2, 'X')
+					case 'B#1': return rec(1, 'v1')
+					default: return []
+				}
+			},
+			async integrated(_ws: any, path: string) {
+				return [{ change: YC, how: 'edit', toFile: path, fromFile: path.replace('//d/B/', '//d/A/'), startFromRev: '#1', endFromRev: '#2', startToRev: '#2', endToRev: '#2' }]
+			},
+			async filelog(_ws: any, _path: string, begin: string) {
+				return begin === '1' ? [{ rev0: '2', change0: YC, action0: 'edit', rev1: '1', change1: 90, action1: 'add' }] : []
+			},
+		}) as any
+		const run = (overrides: any) => analyzeBackout({ p4Target: { ...perPath, ...overrides } as any, p4Source: { ...perPath, ...overrides } as any,
+			srcRoot: '//d/A/...', tgtRoot: '//d/B/...', xOrig: XO, xBack: XB, maxFiles: 100000, logger, knownStreamRoots: [] })
+
+		testName = 'analyzeBackout: an error p4 reports for one path costs only that file'
+		const a = await run({
+			async fstat(ws: any, paths: string | string[], opts?: any) {
+				if (Array.isArray(paths) && paths.includes('//d/B/f1#2')) throw pathError()
+				return perPath.fstat(ws, paths, opts)
+			},
+		})
+		const [e0, e1] = a.entries
+		assert(a.entries.length === 2 && e0.classification === 'normal' && e0.vBpostState?.kind === 'present'
+			&& e1.classification === 'normal' && e1.vBpostState?.kind === 'absent',
+			'expected f0 normal from its real states and f1 normal with vBpost absent', [JSON.stringify(a.entries)])
+
+		testName = 'analyzeBackout: a failure that is not about a path fails the analysis without asking per file'
+		let perFile = 0
+		const connectionLost = await run({
+			async fstat(ws: any, paths: string | string[], opts?: any) {
+				if (!Array.isArray(paths)) ++perFile
+				if (Array.isArray(paths) && paths.some(p => p.endsWith('#2'))) throw new Error('P4 Error: Connect to server failed')
+				return perPath.fstat(ws, paths, opts)
+			},
+		}).then(() => 'resolved', () => 'rejected')
+		assert(connectionLost === 'rejected' && perFile === 0, 'expected a rejection and no per-file queries', [connectionLost, `${perFile} per-file`])
+
+		testName = 'analyzeBackout: an error p4 reports for one target file in p4 integrated still fails the analysis'
+		const integratedError = await run({
+			async integrated(ws: any, paths: string | string[], opts?: any) {
+				if (Array.isArray(paths) || paths === '//d/B/f1') throw pathError()
+				return perPath.integrated(ws, paths, opts)
+			},
+		}).then(() => 'resolved', () => 'rejected')
+		assert(integratedError === 'rejected', 'expected the analysis to fail, as when each file had its own command', [integratedError])
+
+		testName = 'analyzeBackout: a source file p4 has no digest for keeps its rev and reads as no-digest'
+		const noDigest = await run({
+			async fstat(ws: any, paths: string | string[], opts?: any) {
+				const all = typeof paths === 'string' ? [paths] : paths
+				if (opts?.includeDigest && all.includes(`//d/A/f0@${XO}`)) throw pathError()
+				const recs = await perPath.fstat(ws, paths, opts)
+				return opts?.includeDigest ? recs : recs.map(({ headDigest: _, ...r }: any) => r)
+			},
+		})
+		assert(noDigest.originalTargetCl === YC && noDigest.entries[0].classification === 'no-digest' && noDigest.entries[1].classification === 'normal',
+			'expected Y found and f0 no-digest', [JSON.stringify(noDigest.entries)])
 	}
 
 	if (fails > 0) {

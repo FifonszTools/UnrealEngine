@@ -5,14 +5,32 @@ import { ContextualLogger, sanitizeError } from '../common/logger';
 import { DescribeEntry, DescribeResult, IntegratedRecord, isExecP4Error, PerforceContext } from '../common/perforce';
 import { Graph, Node } from './graph';
 import { NodeBotInterface } from './bot-interfaces';
-import { RoboMerge } from './robo';
+import { BranchGraphInterface } from './branch-interfaces';
 import { backoutDisabledReason } from './backout-policy';
+import { OperationReturnType } from './ipc';
 import { isMergeOf, sourceChainCLs } from './source-tags';
 import { Status } from './status';
+import { ADMIN_TAG } from './log-access';
+import { PendingHop, PROJECTION_MODES, ProjectionArgs, ProjectionMode, fullLiveStatus, projectPending, ReachedChange, viewerLiveStatus } from './projection';
+import { BotStatusSnapshot } from './query-ipc';
+import { StatusViewer } from './status-views';
+
+// What Track Change reads of the bots: their graph, their branchmaps' settings, and their latest status
+export interface TrackSource {
+    graph: Graph
+    branchGraphs: Iterable<BranchGraphInterface>
+    liveStatus?: () => Promise<BotStatusSnapshot[]>
+}
+
+// How far to project where the change goes next, for whom
+interface ProjectionRequest {
+    mode: ProjectionMode
+    viewer: StatusViewer
+}
 
 const RobomergeMethodStrings = ['initialSubmit','merge_with_conflict','automerge','transfer'] as const;
 type RobomergeMethods = typeof RobomergeMethodStrings[number];
-type MergeMethod = RobomergeMethods|'populate'|'manual_merge'
+type MergeMethod = RobomergeMethods|'populate'|'art_bulk_merge'|'manual_merge'
 
 interface TrackFilters {
     streams?: string
@@ -37,13 +55,76 @@ interface TrackedChange {
     destCLs: TrackedCL[]
 }
 
-interface TrackChangeResults {
+export interface TrackChangeResults {
     originalCL: TrackedCL,
     swarmURL?: string,
     changes: any,
     // Set when the deadline tripped before the trace finished. Presence implies
     // the trace is incomplete; the UI uses it as both flag and user-facing copy.
     partialMessage?: string
+    // Set when the tracked CL itself carries #ROBOMERGE-TRACK-IGNORE.
+    unreliableMessage?: string
+    // Merges still to come (see projection.ts), and when each bot's status they come from was taken
+    pending?: PendingHop[]
+    statusAsOf?: {bot: string, takenAt: string, ageSeconds: number}[]
+    // Set when pending merges were asked for but are missing or incomplete, and why
+    projectionMessage?: string
+}
+
+// A change the trace found, without its files yet
+type TracedChange = Omit<ReachedChange, 'files' | 'filesTruncated'> & {serverId?: string}
+
+type PendingMergesArgs = Omit<ProjectionArgs, 'live' | 'fullLive' | 'reached'> & {
+    reached: TracedChange[]
+    liveStatus: () => Promise<BotStatusSnapshot[]>
+    userTags: Set<string>
+    viewer: StatusViewer
+    // up to the first maxFiles of a change's files; by default from its server
+    describeFiles?: (cl: number, serverId: string | undefined, maxFiles: number) => Promise<string[]>
+}
+
+// Files read of each change the trace found, to tell which merges carry any of them on
+const PROJECTION_MAX_FILES = 1000
+
+/** Adds the merges still to come. A failure costs only those, never the trace. */
+export async function addPendingMerges(data: TrackChangeResults, args: PendingMergesArgs) {
+    try {
+        if (args.deadlineReached && args.deadlineReached()) {
+            data.pending = []
+            data.projectionMessage = 'Ran out of time working out pending merges: showing those found so far.'
+            return
+        }
+        const describeFiles = args.describeFiles || (async (cl: number, serverId: string | undefined, maxFiles: number) =>
+            ((await PerforceContext.getServerContext(args.logger, serverId).describe(cl, {maxFiles})).entries || [])
+                .map(entry => entry.depotFile))
+        // one more than kept, to tell a list that was cut short
+        const reached: ReachedChange[] = await Promise.all(args.reached.map(async change => {
+            const files = await describeFiles(change.cl, change.serverId, PROJECTION_MAX_FILES + 1)
+            return {...change, files: files.slice(0, PROJECTION_MAX_FILES), filesTruncated: files.length > PROJECTION_MAX_FILES}
+        }))
+        const snapshots = await args.liveStatus()
+        const live = await viewerLiveStatus(snapshots, args.userTags, args.viewer, args.logger)
+        const result = await projectPending({...args, reached, live, fullLive: fullLiveStatus(snapshots)})
+        // merges from a CL the trace's filters leave out of the results are left out too, and so is what comes after them
+        const filteredSources = new Set(result.pending
+            .filter(hop => hop.from.cl !== undefined && !data.changes[`${hop.from.cl}`])
+            .map(hop => hop.route[0]))
+        const now = Date.now()
+        data.pending = result.pending.filter(hop => !filteredSources.has(hop.route[0]))
+        data.statusAsOf = [...new Set(data.pending.filter(hop => hop.from.cl !== undefined).map(hop => hop.from.node.split(':')[0]))].flatMap(bot => {
+            const takenAt = live.snapshotTime(bot)
+            return takenAt === undefined ? [] : [{bot, takenAt: new Date(takenAt).toISOString(), ageSeconds: Math.round((now - takenAt) / 1000)}]
+        })
+        if (result.partial) {
+            data.projectionMessage = 'Ran out of time working out pending merges: showing those found so far.'
+        }
+    }
+    catch (err) {
+        args.logger.warn(sanitizeError(`Track Change projection failed (${err instanceof Error ? err.name : typeof err})`))
+        delete data.pending
+        delete data.statusAsOf
+        data.projectionMessage = 'Could not work out pending merges: showing the trace only.'
+    }
 }
 
 // Wall-clock budget before trackChange returns whatever it has gathered so far.
@@ -56,6 +137,37 @@ interface GatherOptions {
     lastCL?: TrackedCL,
     initialSubmit?: boolean
     inSourceChain?: boolean
+}
+
+// First lines only a populate writes: P4V's Populate Stream default, `p4 populate` without -d,
+// and "Populate <target> from <source> at CL <n>" or "... from <source>@<n>" (StreamCreation,
+// PainlessPopulate, by hand). Whole formats rather than a word, since nodebot refuses
+// reconsiders of a match.
+const POPULATE_FIRST_LINES = [
+    /^Initial branch of files from /,
+    /^Populate -/,
+    /^Populate \S+ from \S+?( at CL ?| ?@ ?)\d+/
+]
+
+export function isPopulate(description: string) {
+    const firstLine = description.trimStart().split(/\r?\n/)[0]
+    return POPULATE_FIRST_LINES.some(re => re.test(firstLine))
+}
+
+// the line ART ends its bulk merges with
+const ART_BULK_MERGE_LINE = /^[^\S\n]*Bulk merge by ART\b/m
+
+export function isArtBulkMerge(description: string) {
+    return ART_BULK_MERGE_LINE.test(description)
+}
+
+// A CL flagged as unreliable for tracking: when tracking any other change it is treated as if
+// it did not exist. Matched the way targets.ts reads a tag (line trimmed, case-insensitive,
+// ':' optional).
+const TRACK_IGNORE_TAG = /^[^\S\n]*#ROBOMERGE-TRACK-IGNORE(?![-\w[\]])/im
+
+export function isTrackIgnored(description: string) {
+    return TRACK_IGNORE_TAG.test(description)
 }
 
 export function getStreamFromPath(path: string) {
@@ -88,6 +200,42 @@ export function isSameRootIntegration(record: {toFile: string, fromFile: string}
 function sameTwoComponentStream(a: string, b: string) {
     const sa = getStreamFromPath(a), sb = getStreamFromPath(b)
     return !!sa && !!sb && sa.toLowerCase() === sb.toLowerCase()
+}
+
+// Adds more of a change's files to desc.entries, which holds the first one
+export async function getMoreDescEntries(p4: Pick<PerforceContext, 'describe' | 'dirs' | 'files'>, cl: number, desc: DescribeResult) {
+    // If the path is a root directory try and get a sampling
+    // of files, otherwise just get an additional block to evaluate
+    if (desc.path.endsWith("/...")) {
+        const rootDir = `${desc.path.slice(0,-3)}*@=${cl}`
+        const FILES_PER_DIR = 5
+        const DIRS_PER_SLICE = 5
+        const filesPromises = [p4.files(rootDir, FILES_PER_DIR).catch(() => { return []})]
+        const dirs = await p4.dirs(rootDir)
+        let fpIndex = 0
+        let dirSliceBegin = 0
+        while (true) {
+            filesPromises.push(...dirs.slice(dirSliceBegin, dirSliceBegin+DIRS_PER_SLICE).map(dir => {
+                const files = p4.files(`${dir}/...@=${cl}`, FILES_PER_DIR)
+                // The await below still throws the first failure. This only quiets the
+                // ones behind it, which nothing awaits once that throw has left the loop.
+                files.catch(() => {})
+                return files
+            }))
+            while (fpIndex < filesPromises.length) {
+                desc.entries.push(...(await filesPromises[fpIndex]))
+                fpIndex++
+            }
+            desc.entries = desc.entries.filter(e => e.action != 'move/delete')
+            dirSliceBegin += DIRS_PER_SLICE
+            if (desc.entries.length > 1 || dirSliceBegin >= dirs.length) {
+                break
+            }
+        }
+    }
+    else {
+        desc.entries = (await p4.describe(cl, { maxFiles: 100 })).entries
+    }
 }
 
 function isBotVisibleToUser(botName: string, graph: Graph, userTags: Set<string>, logger: ContextualLogger) {
@@ -127,7 +275,61 @@ function buildReconsiderInfo(node: Node, graph: Graph, userTags: Set<string>, bo
     return [...byBot.entries()].map(([bot, info]) => ({bot, node: info.node, targets: info.targets}))
 }
 
-export async function trackChange(robo: RoboMerge, logger: ContextualLogger, initialCL: TrackedCL, userTags: Set<string>, filters: TrackFilters) {
+// A Track Change request from the web page or the MCP tool; no source while the bots' graph isn't built yet
+export async function trackChangeRequest(source: TrackSource | null, logger: ContextualLogger, queryObj: any, tagsObj: any): Promise<OperationReturnType> {
+
+    const clStr = queryObj.cl
+    if (!clStr) {
+        return {statusCode: 400, message: 'No CL parameter provided.'}
+    }
+
+    const trackedCL = {cl: parseInt(clStr), serverId: queryObj.serverId}
+    if (isNaN(trackedCL.cl)) {
+        return {statusCode: 400, message: `Invalid CL parameter: ${clStr}`}
+    }
+
+    // before the server check: until Perforce is set up there are no servers to check against
+    if (!source) {
+        return {statusCode: 503, message: 'Service is not ready to process request'}
+    }
+
+    if (trackedCL.serverId && !PerforceContext.getServerConfig(trackedCL.serverId)) {
+        return {statusCode: 400, message: `Invalid server parameter: ${trackedCL.serverId}`}
+    }
+
+    const mode = (queryObj.projection || 'next') as ProjectionMode
+    if (!PROJECTION_MODES.includes(mode)) {
+        return {statusCode: 400, message: `Unknown projection '${queryObj.projection}'. Try one of: ${PROJECTION_MODES.join(', ')}`}
+    }
+
+    logger.info(`${queryObj.who} initiated track changes for CL# ${trackedCL.cl}${trackedCL.serverId ? ` on ${trackedCL.serverId}` : ''}`)
+
+    const userTags = new Set<string>()
+    for (const tag in tagsObj) {
+        userTags.add(tag)
+    }
+
+    let result
+    try {
+        result = await trackChange(source, logger, trackedCL, userTags, queryObj,
+            {mode, viewer: {who: queryObj.who || '', isAdmin: userTags.has(ADMIN_TAG)}})
+    }
+    catch (reason) {
+        result = {
+            success: false,
+            message: reason instanceof Error ? reason.message : String(reason)
+        }
+    }
+
+    if (result.success) {
+        return {statusCode: 200, message: 'OK', data: result.data}
+    }
+    else {
+        return {statusCode: 400, message: result.message!}
+    }
+}
+
+export async function trackChange(source: TrackSource, logger: ContextualLogger, initialCL: TrackedCL, userTags: Set<string>, filters: TrackFilters, projection?: ProjectionRequest) {
 
     const streamFilter = (() => {
         return (filters.streams ? filters.streams.toUpperCase().replace('*','.*').split(',').map(s => new RegExp(s)) : [])
@@ -139,8 +341,8 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
         return (filters.depots ? filters.depots.toUpperCase().split(',').map(depot => `//${depot}`) : [])
     })()
 
-    const graph = robo.graph.graph
-    let data: TrackChangeResults = {originalCL: initialCL, swarmURL: PerforceContext.getServerContext(robo.roboMergeLogger).swarmURL, changes: {}}
+    const graph = source.graph
+    let data: TrackChangeResults = {originalCL: initialCL, swarmURL: PerforceContext.getServerContext(logger).swarmURL, changes: {}}
 
     // First error from a parallel considerCL; once set, no new lookups start.
     let traceError: unknown = undefined
@@ -181,45 +383,12 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
             return 'automerge'
         } else if (opts?.initialSubmit) {
             return 'initialSubmit'
-        } else if (desc.includes("Populate")) {
+        } else if (isPopulate(desc)) {
             return 'populate'
+        } else if (isArtBulkMerge(desc)) {
+            return 'art_bulk_merge'
         } else {
             return 'manual_merge'
-        }
-    }
-
-    const getMoreDescEntries = async (p4: PerforceContext, clToConsider: TrackedCL, desc: DescribeResult) => {
-        // If the path is a root directory try and get a sampling 
-        // of files, otherwise just get an additional block to evaluate
-        if (desc.path.endsWith("/...")) {
-            const rootDir = `${desc.path.slice(0,-3)}*@=${clToConsider.cl}`
-            const FILES_PER_DIR = 5
-            const DIRS_PER_SLICE = 5
-            const filesPromises = [p4.files(rootDir, FILES_PER_DIR).catch(() => { return []})]
-            const dirs = await p4.dirs(rootDir)
-            let fpIndex = 0
-            let dirSliceBegin = 0
-            while (true) {
-                filesPromises.push(...dirs.slice(dirSliceBegin, dirSliceBegin+DIRS_PER_SLICE).map(dir => {
-                    const files = p4.files(`${dir}/...@=${clToConsider.cl}`, FILES_PER_DIR)
-                    // The await below still throws the first failure. This only quiets the
-                    // ones behind it, which nothing awaits once that throw has left the loop.
-                    files.catch(() => {})
-                    return files
-                }))
-                while (fpIndex < filesPromises.length) {
-                    desc.entries.push(...(await filesPromises[fpIndex]))
-                    fpIndex++
-                }
-                desc.entries = desc.entries.filter(e => e.action != 'move/delete')
-                dirSliceBegin += DIRS_PER_SLICE
-                if (desc.entries.length > 1 || dirSliceBegin >= dirs.length) {
-                    break
-                }
-            }
-        }
-        else {
-            desc.entries = (await p4.describe(clToConsider.cl, { maxFiles: 100 })).entries
         }
     }
 
@@ -236,8 +405,16 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
 
         public set(cl: TrackedCL, tc: TrackedChange) {
             this.changes.set(Changes.changeKey(cl), tc)
-
+            this.cls.set(Changes.changeKey(cl), cl)
         }
+
+        public *entries(): IterableIterator<[TrackedCL, TrackedChange]> {
+            for (const [key, tc] of this.changes) {
+                yield [this.cls.get(key)!, tc]
+            }
+        }
+
+        private cls = new Map<string, TrackedCL>()
     }
     const changes = new Changes
 
@@ -253,8 +430,14 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
         return undefined
     }
 
+    // CLs carrying #ROBOMERGE-TRACK-IGNORE, so each is described only once
+    const excludedCLs = new Set<string>()
+    let trackedDesc: DescribeResult | undefined
+
     let sourceChain: TrackedCL[] = []
-    let gatherCLInfo = async (cl: TrackedCL, opts?: GatherOptions) => {
+    // 'excluded': the CL carries #ROBOMERGE-TRACK-IGNORE and must not be used as a source or
+    // destination. Never returned for the tracked CL itself.
+    let gatherCLInfo = async (cl: TrackedCL, opts?: GatherOptions): Promise<boolean | 'excluded'> => {
 
         // Always finish the initial submit (we need a starting point or the
         // whole call is meaningless). After that, drop new work past the deadline.
@@ -269,12 +452,27 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
             }
         }
 
-        let p4 = PerforceContext.getServerContext(robo.roboMergeLogger, cl.serverId)
+        const isTrackedCL = compareTrackedCL(cl, initialCL)
+        if (!isTrackedCL && excludedCLs.has(Changes.changeKey(cl))) {
+            return 'excluded'
+        }
+
+        let p4 = PerforceContext.getServerContext(logger, cl.serverId)
         try {
             let desc = await p4.describe(cl.cl, { maxFiles: 1 })
             if (opts?.initialSubmit && desc.status !== 'submitted') {
                 const statusDesc = desc.status ? `is ${desc.status}` : `has no status (unexpected describe response)`
                 throw new Error(`Cannot trace CL# ${cl.cl}: changelist ${statusDesc}. Only submitted changelists can be traced.`)
+            }
+            if (isTrackedCL) {
+                trackedDesc = desc
+            }
+            if (isTrackIgnored(desc.description)) {
+                if (!isTrackedCL) {
+                    excludedCLs.add(Changes.changeKey(cl))
+                    return 'excluded'
+                }
+                data.unreliableMessage = `CL# ${cl.cl} is flagged as unreliable for tracking (#ROBOMERGE-TRACK-IGNORE). It is tracked here because you asked for it directly; tracking any other change ignores it.`
             }
             const clNode = getNode(desc)
             let initialSubmit = false
@@ -292,7 +490,7 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
                     opts = { ...opts, parentCL: newSources[0] }
                 }
                 else {
-                    const isPopulate = desc.description.includes("Populate")
+                    const descIsPopulate = isPopulate(desc.description)
 
                     // Look at one file's integration records and, if any of them describe an
                     // inbound merge into this CL, fstat the source side to discover the parent
@@ -311,10 +509,12 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
                         return true
                     }
 
+                    // An integration into this CL's revisions is recorded in this CL, so
+                    // the file's earlier history can't hold one: read from this CL on.
                     let parentFound = false
                     if (desc.entries.length > 0 && desc.entries[0].action != 'move/delete') {
                         const entry = desc.entries[0]
-                        const records = await p4.integrated(null, entry.depotFile)
+                        const records = await p4.integrated(null, entry.depotFile, {startCL: cl.cl})
                         parentFound = await evaluateEntry(entry, records)
                     }
 
@@ -322,15 +522,15 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
                         // If we only have one entry and this isn't a populate, expand to get
                         // more files to check. Populates touch the whole stream — fanning into
                         // hundreds of files isn't going to find a source that entry 0 didn't.
-                        if (desc.entries.length == 1 && !isPopulate) {
-                            await getMoreDescEntries(p4, cl, desc)
+                        if (desc.entries.length == 1 && !descIsPopulate) {
+                            await getMoreDescEntries(p4, cl.cl, desc)
                         }
 
                         const remainingEntries = desc.entries.slice(1)
                             .filter(e => e.action != 'move/delete')
 
                         if (remainingEntries.length > 0) {
-                            const allRecords = await p4.integrated(null, remainingEntries.map(e => e.depotFile))
+                            const allRecords = await p4.integrated(null, remainingEntries.map(e => e.depotFile), {startCL: cl.cl, skipMissing: true})
                             const recordsByFile = new Map<string, IntegratedRecord[]>()
                             for (const r of allRecords) {
                                 const bucket = recordsByFile.get(r.toFile)
@@ -384,7 +584,24 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
         for (let i=0; i < sourceChain.length; i++) {
             const sourceCL = sourceChain[i]
             const parentCL = sourceChain[i+1]
-            if (await gatherCLInfo(sourceCL, {parentCL, lastCL, inSourceChain: true})) {
+            const gathered = await gatherCLInfo(sourceCL, {parentCL, lastCL, inSourceChain: true})
+            if (gathered === 'excluded') {
+                // As if the walk back found no source: nothing at or beyond it is used, and
+                // the last CL reached becomes the start of the trace.
+                const lastChange = changes.get(lastCL)
+                if (lastChange) {
+                    lastChange.sourceCL = undefined
+                    lastChange.mergeMethod = getMergeMethod(lastChange.desc.description, lastCL, {initialSubmit: true})
+                }
+                else if (i == 0 && trackedDesc) {
+                    // Only the tracked CL can be unrecorded (source-chain CLs always are), and
+                    // with no source found gatherCLInfo would have recorded it as an initial submit.
+                    changes.set(initialCL, {desc: trackedDesc, node: getNode(trackedDesc), destCLs: [],
+                        mergeMethod: getMergeMethod(trackedDesc.description, initialCL, {initialSubmit: true})})
+                }
+                break
+            }
+            if (gathered) {
                 // Fix up the initial changes merge method and source now that we know it is not
                 // the initial submit. gatherCLInfo only records a change with a node, in the
                 // source chain, or robomerge-authored, so an unattributed manual merge is absent
@@ -490,7 +707,7 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
         const batchIntegratedFor = async (entries: DescribeEntry[]) => {
             const filteredEntries = entries.filter(e => e.action != 'move/delete')
             if (filteredEntries.length === 0) return
-            const integrated = await p4.integrated(null, filteredEntries.map(e => e.depotFile), {intoOnly: true, startCL: clToConsider.cl})
+            const integrated = await p4.integrated(null, filteredEntries.map(e => e.depotFile), {intoOnly: true, startCL: clToConsider.cl, skipMissing: true})
             for (const r of integrated) {
                 const bucket = integratedByFile.get(r.toFile)
                 if (bucket) {
@@ -503,6 +720,13 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
         }
 
         await batchIntegratedFor(changeToConsider.desc.entries)
+
+        // A merge to another server comes after its source, so search from a day before it:
+        // p4 reads the date in that server's time zone and clocks can differ.
+        const sourceDate = changeToConsider.desc.date
+        const dayBefore = sourceDate && new Date(sourceDate.getTime() - 24 * 60 * 60 * 1000)
+        const externalChangesOpts = dayBefore
+            ? {since: dayBefore.toISOString().slice(0, 10).replace(/-/g, '/')} : undefined
 
         let runIntegrated = true
         for (let i=0; i < changeToConsider.desc.entries.length; i++) {
@@ -525,7 +749,7 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
                         ? mapPathToRoot(entry.depotFile, srcPrefix, targetRoot) : null
                     if (targetPath) {
                         const externalP4 = PerforceContext.getServerContext(logger, externalTarget.serverID)
-                        externalQueries.push(externalP4.changes(targetPath).then(changes => ({idx: i, ext: externalTarget, changes})))
+                        externalQueries.push(externalP4.changes(targetPath, externalChangesOpts).then(changes => ({idx: i, ext: externalTarget, changes})))
                     }
                 }
                 const externalResults = await Promise.all(externalQueries)
@@ -539,8 +763,10 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
                     for (let change of extChanges) {
                         if (isMergeOf(change.desc, clToConsider.cl)) {
                             const newChangeToConsider = {cl: change.change, serverId: ext.serverID}
+                            if (await gatherCLInfo(newChangeToConsider, {parentCL: clToConsider}) === 'excluded') {
+                                continue
+                            }
                             changeToConsider.destCLs.push(newChangeToConsider)
-                            await gatherCLInfo(newChangeToConsider, {parentCL: clToConsider})
                             externalServerTargets.splice(idx, 1)
                             break
                         }
@@ -556,7 +782,6 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
                         const endToRev = parseInt(integ.endToRev.slice(1))
                         if (entry.rev <= endToRev && entry.rev > startToRev)
                         {
-                            runIntegrated = false
                             // p4 gives back a string; isMergeOf below needs a number to match source tags
                             const newChangeToConsider = {cl: Number(integ.change), serverId: clToConsider.serverId}
                             const destChange = changes.get(newChangeToConsider)
@@ -567,9 +792,13 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
                                 }
                                 destChange.sourceCL = clToConsider
                             } else {
+                                // an excluded CL counts as no record at all, so keep looking
+                                if (await gatherCLInfo(newChangeToConsider, {parentCL: clToConsider}) === 'excluded') {
+                                    continue
+                                }
                                 changeToConsider.destCLs.push(newChangeToConsider)
-                                await gatherCLInfo(newChangeToConsider, {parentCL: clToConsider})
                             }
+                            runIntegrated = false
                         }
                     }
                 }
@@ -582,7 +811,7 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
                         (RobomergeMethodStrings as readonly string[]).includes(changeToConsider.mergeMethod)) {
                 // Only one entry and the graph predicts more — fetch more files,
                 // then batch the integrated lookups for the newly-revealed entries.
-                await getMoreDescEntries(p4, clToConsider, changeToConsider.desc)
+                await getMoreDescEntries(p4, clToConsider.cl, changeToConsider.desc)
                 await batchIntegratedFor(changeToConsider.desc.entries.slice(1))
             }
         }
@@ -631,14 +860,14 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
                     if (isMergeOf(targetCL.desc, clToConsider.cl)) {
                         const newCL = {cl: targetCL.change, serverId: clToConsider.serverId}
                         if (!changeToConsider.destCLs.some(cl => compareTrackedCL(cl, newCL))) {
-                            changeToConsider.destCLs.push(newCL)
                             const existingChange = changes.get(newCL)
                             if (existingChange) {
                                 existingChange.sourceCL = clToConsider
                             }
-                            else {
-                                await gatherCLInfo(newCL, {parentCL: clToConsider})
+                            else if (await gatherCLInfo(newCL, {parentCL: clToConsider}) === 'excluded') {
+                                continue
                             }
+                            changeToConsider.destCLs.push(newCL)
                         }
                         sameServerTargets.splice(idx, 1)
                         break
@@ -657,7 +886,7 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
             const swarmLink = p4.swarmURL ? `${p4.swarmURL}/changes/${clToConsider.cl}` : undefined
             const reconsiderInfo = changeToConsider.node ? buildReconsiderInfo(changeToConsider.node, graph, userTags, botFilter, logger) : undefined
             const backoutReason = changeToConsider.node?.stream
-                ? backoutDisabledReason(robo.graphBots.values(), changeToConsider.node.mergeRoot)
+                ? backoutDisabledReason(source.branchGraphs, changeToConsider.node.mergeRoot)
                 : null
             data.changes[`${clToConsider.cl}`] = {streamDisplayName, swarmLink, mergeMethod: changeToConsider.mergeMethod, sourceCL: changeToConsider.sourceCL?.cl, ...(reconsiderInfo && {reconsiderInfo}), ...(backoutReason && {backoutDisabledReason: backoutReason})}
         }
@@ -685,6 +914,31 @@ export async function trackChange(robo: RoboMerge, logger: ContextualLogger, ini
         }
         logger.printException(traceError, `trackChange for CL# ${initialCL.cl} failed`)
         throw traceError
+    }
+
+    if (projection && projection.mode !== 'none' && source.liveStatus) {
+        if (timedOut) {
+            data.projectionMessage = 'Pending merges are not shown: the trace did not finish.'
+        }
+        else {
+            const reached: TracedChange[] = []
+            for (const [cl, tc] of changes.entries()) {
+                if (tc.node) {
+                    reached.push({cl: cl.cl, serverId: cl.serverId, node: tc.node, description: tc.desc.description, user: tc.desc.user})
+                }
+            }
+            await addPendingMerges(data, {graph, mode: projection.mode, reached, liveStatus: source.liveStatus,
+                userTags, viewer: projection.viewer, logger,
+                visible: branch => Status.includeBranch(branch.visibility, userTags, logger)
+                    && isBotVisibleToUser(branch.parent.botname, graph, userTags, logger),
+                listed: (sourceBranch, _targetBranch, targetStream) => {
+                    const upperStream = targetStream.toUpperCase()
+                    return (botFilter.length == 0 || botFilter.includes(sourceBranch.parent.botname.toUpperCase()))
+                        && (depotFilter.length == 0 || depotFilter.some(depot => upperStream.startsWith(depot)))
+                        && (streamFilter.length == 0 || streamFilter.some(re => upperStream.match(re)))
+                },
+                deadlineReached: () => Date.now() - deadlineStart > TRACKCHANGE_DEADLINE_MS})
+        }
     }
 
     if (timedOut) {

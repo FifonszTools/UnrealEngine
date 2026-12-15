@@ -44,8 +44,18 @@ Errors attempting to track change <span class="swarmURL">{{#swarmURL}}<a href="{
 			<pre></pre>
 		</div>
 		<div id="success-panel" style="display:none;">
+			<div id="unreliable-banner" class="alert alert-warning" role="alert" style="display:none; margin-bottom: 1em;"></div>
 			<div id="partial-banner" class="alert alert-warning" role="alert" style="display:none; margin-bottom: 1em;"></div>
 			<div id="changes" style="display:none;"></div>
+			<div id="projection-toggle" class="text-center" style="margin-bottom: 1em;">
+				Pending merges:
+				<div class="btn-group btn-group-sm" role="group">
+					<button type="button" class="btn btn-outline-secondary" data-projection="none">None</button>
+					<button type="button" class="btn btn-outline-secondary" data-projection="next">Next hop</button>
+					<button type="button" class="btn btn-outline-secondary" data-projection="full">Full route</button>
+				</div>
+			</div>
+			<div id="pending" style="display:none;"></div>
 			<div id="graph" style="display:none; margin: auto; text-align: center;"></div>
 
 			<div id="graph-key-template" class="graph-key initiallyHidden">Merge type
@@ -62,6 +72,10 @@ Errors attempting to track change <span class="swarmURL">{{#swarmURL}}<a href="{
 						<td class="arrow on-request-arrow"></td>
 						<td class="arrow-label">Manual merge</td>
 					</tr>
+					<tr title="Change was merged as part of a bulk merge by ART">
+						<td class="arrow art-bulk-arrow"></td>
+						<td class="arrow-label">Bulk merge by ART</td>
+					</tr>
 					<tr title="Change was part of a populate">
 						<td class="arrow populate-arrow"></td>
 						<td class="arrow-label">Populate</td>
@@ -69,6 +83,22 @@ Errors attempting to track change <span class="swarmURL">{{#swarmURL}}<a href="{
 					<tr title="Change was transfered from one server to another">
 						<td class="arrow gated-auto-merge-arrow"></td>
 						<td class="arrow-label">Transfer</td>
+					</tr>
+					<tr title="Pending merge held by a blockage or a stopped bot">
+						<td class="arrow pending-red-arrow"></td>
+						<td class="arrow-label">Pending: blocked / bot stopped</td>
+					</tr>
+					<tr title="Pending merge held by a pause">
+						<td class="arrow pending-amber-arrow"></td>
+						<td class="arrow-label">Pending: paused</td>
+					</tr>
+					<tr title="Pending merge waiting on a gate: CIS or an integration window">
+						<td class="arrow pending-blue-arrow"></td>
+						<td class="arrow-label">Pending: waiting on gate</td>
+					</tr>
+					<tr title="Merge expected, with nothing holding it up">
+						<td class="arrow pending-grey-arrow"></td>
+						<td class="arrow-label">Projected</td>
 					</tr>
 				</table>
 

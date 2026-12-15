@@ -29,7 +29,8 @@ export const DUMMY_SLACK_DOMAIN = `http://${ROBOMERGE_DOMAIN_NAME}:8811`
 // export const BOT_NAME = 'FUNCTIONALTEST'
 export const OPERATION_URL_TEMPLATE = ROBOMERGE_DOMAIN + `/api/op/bot/<bot>/node/<node>/op/<op>`
 export const EDGE_OPERATION_URL_TEMPLATE = ROBOMERGE_DOMAIN + `/api/op/bot/<bot>/node/<node>/edge/<edge>/op/<op>`
-export const BRANCH_INFO_URL_TEMPLATE = ROBOMERGE_DOMAIN + `/api/bot/<bot>/branch/<branch>`
+// detail: tests read the whole blockage message and the reason a shelf was refused
+export const BRANCH_INFO_URL_TEMPLATE = ROBOMERGE_DOMAIN + `/api/bot/<bot>/branch/<branch>?view=detail`
 
 export const DEFAULT_BOT_SETTINGS = {
 	defaultStreamDepot: 'depot',
@@ -72,8 +73,8 @@ export class P4Client {
 		await this.p4.client(this.user, spec)
 	}
 
-	add(file: string, binary?: boolean) {
-		return this.p4.add(this.user, this.workspace, Path.join(this.root, file), binary)
+	add(file: string, binary?: boolean, literal?: boolean) {
+		return this.p4.add(this.user, this.workspace, Path.join(this.root, file), binary, literal)
 	}
 
 	edit(file: string, opts?: string[]) {
@@ -165,7 +166,6 @@ type RobomergeBranchOptions = {
 
 	flowsTo: string[]
 	forceFlowTo: string[]
-	defaultFlow: string[]
 	resolver: string | null
 	aliases: string[]
 	badgeProject: string | null
@@ -203,6 +203,8 @@ type RobomergeBranchOptions = {
 	excludeDescriptions: string[] // if present, completely overrides BotConfig
 
 	slowMergeNoRetrySeconds: number
+	autoUnlockExclusiveCheckouts: boolean
+	autoUnlockMaxFiles: number
 }
 
 export type RobomergeBranchSpec = Partial<RobomergeBranchOptions> & {
@@ -231,6 +233,8 @@ type EdgeOptionFields = {
 	forcePause: boolean
 
 	slowMergeNoRetrySeconds: number
+	autoUnlockExclusiveCheckouts: boolean
+	autoUnlockMaxFiles: number
 
 	excludeAuthors: string[]
 	excludeDescriptions: string[]
@@ -795,7 +799,7 @@ export abstract class FunctionalTest {
 
 	// submit_shelf through the web op route, as an automated resolver would. Answers once the
 	// shelf is submitted or refused; body is the parsed JSON on success, the message otherwise.
-	async performSubmitShelfRequest(source: string, target: string, cl: number, shelfCl: number, resolvedBy?: string) {
+	async performSubmitShelfRequest(source: string, target: string, cl: number, shelfCl: number, resolvedBy?: string, acceptPartial?: boolean) {
 		const endpoint = OPERATION_URL_TEMPLATE
 			.replace('<bot>', this.botName)
 			.replace('<node>', this.fullBranchName(source))
@@ -803,6 +807,9 @@ export abstract class FunctionalTest {
 		let url = `${endpoint}?cl=${cl}&target=${this.fullBranchName(target)}&shelfCl=${shelfCl}`
 		if (resolvedBy) {
 			url += `&resolvedBy=${encodeURIComponent(resolvedBy)}`
+		}
+		if (acceptPartial) {
+			url += '&acceptPartial=true'
 		}
 
 		const post = bent('POST', 200, 400, 403, 500)
@@ -823,6 +830,48 @@ export abstract class FunctionalTest {
 		}
 		catch { /* a refusal is a plain message */ }
 		return { statusCode, body, message: typeof body === 'string' ? body : body.message as string }
+	}
+
+	// schedule_shelves (or unschedule_shelves, with cls or all) through the web edge op route, as ART would.
+	// entries: schedule_shelves' outcome for each entry; cls: the CLs unschedule_shelves dropped.
+	async performScheduleShelvesOp(source: string, target: string, op: 'schedule_shelves' | 'unschedule_shelves', query: string) {
+		const url = EDGE_OPERATION_URL_TEMPLATE
+			.replace('<bot>', this.botName)
+			.replace('<node>', this.fullBranchName(source))
+			.replace('<edge>', this.fullBranchName(target))
+			.replace('<op>', op) + query
+
+		let statusCode: number
+		let text: string
+		try {
+			const response = await bent('POST', 200, 400, 403, 500)(url) as bent.BentResponse
+			statusCode = response.statusCode
+			text = await response.text()
+		}
+		catch (err: any) {
+			this.error(err)
+			throw new Error(`Performing ${op} with Url "${url}" returned an error.`)
+		}
+		let body: any = text
+		try {
+			body = JSON.parse(text)
+		}
+		catch { /* a refusal is a plain message */ }
+		const data = typeof body === 'string' ? undefined : body.data
+		const entries: {cl: number, shelfCl: number, scheduled: boolean, replaced?: boolean, message?: string}[] | undefined = data && data.entries
+		const cls: number[] | undefined = data && data.cls
+		return { statusCode, message: typeof body === 'string' ? body : body.message as string, entries, cls }
+	}
+
+	performScheduleShelvesRequest(source: string, target: string,
+		shelves: {cl: number, shelfCl: number, conflict?: boolean, fixed?: boolean, acceptPartial?: boolean, descriptionLines?: string[]}[],
+		resolvedBy?: string) {
+		return this.performScheduleShelvesOp(source, target, 'schedule_shelves', `?shelves=${encodeURIComponent(JSON.stringify(shelves))}` +
+			(resolvedBy ? `&resolvedBy=${encodeURIComponent(resolvedBy)}` : ''))
+	}
+
+	performUnscheduleShelvesRequest(source: string, target: string, cls?: number[]) {
+		return this.performScheduleShelvesOp(source, target, 'unschedule_shelves', cls ? `?cls=${cls.join(',')}` : '?all=true')
 	}
 
 	// submit_shelf_as through the web route: answers once the shelf is submitted or refused
@@ -850,14 +899,19 @@ export abstract class FunctionalTest {
 			submittedCl: typeof body === 'string' ? undefined : body.data && body.data.submittedCl as number | undefined }
 	}
 
-	// CLs the track-changes page finds by walking forward from `cl`, as strings
-	async trackChangeCLs(cl: number): Promise<string[]> {
+	// The track-changes page's result for `cl`, with the pending merges `projection` asks for (default next)
+	async trackChange(cl: number, projection?: string): Promise<any> {
 		const get = bent('GET', 'json', 200, 400, 500, 503)
-		const result = await get(`${ROBOMERGE_DOMAIN}/trackchange?cl=${cl}`) as any
+		const result = await get(`${ROBOMERGE_DOMAIN}/trackchange?cl=${cl}${projection ? `&projection=${projection}` : ''}`) as any
 		if (!result?.data?.changes) {
 			throw new Error(`trackchange for CL ${cl} returned no changes: ${JSON.stringify(result)}`)
 		}
-		return Object.keys(result.data.changes)
+		return result.data
+	}
+
+	// CLs the track-changes page finds by walking forward from `cl`, as strings
+	async trackChangeCLs(cl: number): Promise<string[]> {
+		return Object.keys((await this.trackChange(cl)).changes)
 	}
 
 	async verifyBackoutRequest(cl: number, serverId?: string) {

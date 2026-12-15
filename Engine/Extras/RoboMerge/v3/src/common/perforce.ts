@@ -2,28 +2,52 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 import { execFile, ExecFileOptions } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 // should really separate out RM-specific operations, but no real gain at the moment
-import { isUserAKnownBot, isUserSlackGroup, postToRobomergeAlerts } from '../robo/notifications';
+import { capAlertText, isUserAKnownBot, isUserSlackGroup, postToRobomergeAlerts } from '../robo/notifications';
 import { roboAnalytics } from '../robo/roboanalytics';
 import { ContextualLogger, NpmLogLevel, sanitizeError } from './logger';
 import { Vault } from '../robo/vault'
 import { VersionReader } from './version';
-import { makeRegexFromPerforcePath } from './p4util';
-import { allSettledOrThrow } from './helper';
+import { chunkByArgLength, decodeP4Path, makeRegexFromPerforcePath } from './p4util';
+import { allSettledOrThrow, mapLimited } from './helper';
 import { buildViewMapper, P4ViewMapper } from './p4-view-mapper';
+import { currentCoreOp, currentScope, p4ProgramArgs } from './caller';
+import { callerStats, p4CommandName } from './caller-stats';
+import { isReadOnly, P4ConnectionPool, PoolRequest, PoolServer, unsendable } from './p4-connection-pool';
+import { RoboArgs } from '../robo/roboargs';
 
 type Type = 'string' | 'integer' | 'boolean'
 
 type ParseOptions = {
 	expected?: {[field: string]: Type}
 	optional?: {[field: string]: Type}
+	// Drop warnings (severity 2, e.g. "no such file(s)" for one path of several) instead of failing
+	// the command, so a query over many paths keeps the records of the paths that matched
+	skipWarnings?: boolean
 }
 const p4exe = process.platform === 'win32' ? 'p4.exe' : 'p4';
 const RETRY_ERROR_MESSAGES = [
 	'socket: Connection reset by peer',
 	'socket: Broken pipe'
 ]
+
+// p4d refuses a command at server.maxcommands before running it, so any command can be run again
+const SERVER_BUSY_MESSAGE = 'Request refused: this server is configured to run a maximum of'
+const SERVER_BUSY_HOLD_MS = 10 * 60 * 1000
+
+// How long to wait before running a refused command again, or null to give up: doubling from 5 seconds to a
+// minute, spread by up to half either way so held commands don't all come back at once. The hold is
+// SERVER_BUSY_HOLD_MS, or the command's time limit if shorter.
+export function serverBusyRetryDelayMs(output: string, attempt: number, heldMs: number, timeoutMs?: number, random = Math.random) {
+	const holdMs = timeoutMs ? Math.min(timeoutMs, SERVER_BUSY_HOLD_MS) : SERVER_BUSY_HOLD_MS
+	if (output.indexOf(SERVER_BUSY_MESSAGE) < 0 || heldMs >= holdMs) {
+		return null
+	}
+	const delay = Math.min(5000 * 2 ** attempt, 60 * 1000) * (0.5 + random())
+	return Math.min(delay, holdMs - heldMs)
+}
 
 const INTEGRATION_FAILURE_REGEXES: [RegExp, string][] = [
 	[/^(.*[\\\/])(.*) - can't \w+ exclusive file already opened/, 'partial_integrate'],
@@ -47,7 +71,6 @@ const ztag_group_rex = /\n\n\.\.\.\s/;
 const ztag_field_rex = /(?:\n|^)\.\.\.\s/;
 const newline_rex = /\r\n|\n|\r/g;
 const integer_rex = /^[1-9][0-9]*\s*$/;
-const resolveGarbage_rex = /^(Branch resolve:|at: branch|ay: ignore)$/gm;
 
 export interface BranchSpec {
 	name: string;
@@ -97,6 +120,7 @@ export interface DescribeEntry {
 
 export interface DescribeResult {
 	user: string
+	client?: string
 	status: string
 	description: string
 	path: string
@@ -148,10 +172,10 @@ export function parseZTag(buffer: string, opts?: ExecZtagOpts) {
 		buffer = "";
 	}
 
-	// resolve ztag can have some garbage that causes issues with
-	// parsing the groups, so we're just going to strip them out
+	// resolve -N prints each file's options ('Branch resolve:', 'at: ...') between the files' fields, and they would
+	// run into the next file's: only the fields matter
 	if (opts && opts.resolve) {
-		buffer = buffer.replaceAll(resolveGarbage_rex,"")
+		buffer = buffer.split('\n').map(line => line.startsWith('... ') ? line : '').join('\n')
 	}
 
 	// split into groups
@@ -255,7 +279,7 @@ export interface Change {
 	// Stomp Changes support
 	forceStompChanges?: boolean
 	forceApproved?: boolean
-	resolverShelf?: { cl: number, resolvedBy: string, description?: string } // submit_shelf: submit this shelf as the merge
+	resolverShelf?: { cl: number, resolvedBy: string, description?: string, acceptPartial?: boolean } // submit_shelf: submit this shelf as the merge
 	additionalDescriptionText?: string // Used for '#fyi' string to notify stomped authors
 }
 
@@ -275,6 +299,7 @@ export type RoboWorkspace = Workspace | string | null | undefined;
 export interface ClientSpec {
 	client: string
 	Access: number
+	Owner?: string
 	Stream?: string
 	IsUnloaded?: boolean
 }
@@ -290,6 +315,50 @@ export type StreamSpecs = Map<string, StreamSpec>
 
 export function isExecP4Error(err: any): err is [Error, string] {
 	return Array.isArray(err) && err.length === 2 && err[0] instanceof Error && typeof err[1] === "string"
+}
+
+// Thrown (as the Error of the usual [Error, text] pair) by a skipWarnings query when p4 ran and
+// reported an error for one or more of its paths, as opposed to the command itself failing
+export class P4PathError extends Error {
+	constructor(message: string, readonly p4Error: string) {
+		super(message)
+	}
+}
+
+// p4's own message from a failed command, without the command and its file list
+export function p4ErrorMessage(thrown: unknown) {
+	const err = isExecP4Error(thrown) ? thrown[0] : thrown
+	if (err instanceof P4PathError) {
+		return err.p4Error.trim()
+	}
+	const stderr = (err instanceof Error ? err.message : String(err)).match(/STDERR:\n([^]*?)(?:\nSTDOUT:|\nSTDIN:|$)/)
+	return stderr ? stderr[1].trim() : 'p4 gave no message'
+}
+
+// An unshelve refused because files are exclusively opened elsewhere: p4's line for each
+export class ExclusiveFilesError extends Error {
+	constructor(message: string, readonly lines: string[]) {
+		super(message)
+	}
+}
+
+// Splits parsed -ztag -Mj output into the records to return and, if p4 reported a failure, its
+// text. Messages carry a severity: 2 is a warning, 3 and up an error. skipWarnings drops warnings
+// rather than failing on them. Untagged info lines at level 0 are failures (e.g. "can't add
+// existing file"); deeper levels are continuations of the line above (e.g. "also opened by") and
+// are not. Continuations stay in the error text (they name who holds a lock) but are never returned.
+export function checkTaggedResult(result: any[], skipWarnings: boolean): { records: any[], error: string | null } {
+	const isMessage = (r: any) => Object.hasOwn(r,'data') && Object.hasOwn(r,'generic') && Object.hasOwn(r,'severity')
+	const kept = skipWarnings ? result.filter(r => !(isMessage(r) && Number(r.severity) < 3)) : result
+	const failed = kept.some(r => isMessage(r) || (Object.hasOwn(r,'data') && r.level === 0))
+	if (failed) {
+		const error = kept
+						.filter(r => isMessage(r) || (Object.hasOwn(r,'data') && Object.hasOwn(r,'level')))
+						.map(r => r.data)
+						.join('')
+		return { records: [], error }
+	}
+	return { records: kept.filter(r => !Object.hasOwn(r,'level')), error: null }
 }
 
 interface ExecOpts {
@@ -323,35 +392,39 @@ export interface EditChangeOpts {
 	newWorkspace?: string
 	newDescription?: string
 	changeSubmitted?: boolean
+	force?: boolean // -f: a pending changelist someone else owns
 	edgeServerAddress?: string
 }
 
 export interface IntegrateOpts {
 	edgeServerAddress?: string
 	nullMerge?: boolean
-	changelist?: number	// destination CL the opened files go into; omit for a preview (-n opens nothing)
+	changelist?: number	// destination CL the opened files go into; omit for the default changelist or a preview (-n opens nothing)
 	maxFiles?: number	// -m: stop after this many files (with preview, a cheap "does anything map" probe)
 	preview?: boolean	// -n: report what would integrate without opening files
 	virtual?: boolean       // -v: do the integrate as virtual
 	pendingExpected?: boolean // the change is meant to be integrated in a pending changelist on this client already
+	callerLogsFailure?: boolean // don't log a p4 error before throwing it; the caller logs it
 }
 
 export interface IntegratedOpts {
 	intoOnly?: boolean
 	startCL?: number
 	quiet?: boolean
+	skipMissing?: boolean // a path with nothing to report is left out instead of failing every path
 }
 
 export interface FstatOpts {
 	quiet?: boolean
 	includeDigest?: boolean // -Ol: include headDigest in the output
+	skipMissing?: boolean // a path with no file is left out instead of failing every path
 }
 
 export interface DescribeOpts {
 	maxFiles?: number		// -m: stop after this many files (bounds a huge/populate CL)
 	includeShelved?: boolean	// -S: include shelved files
-	summaryOnly?: boolean		// -s: omit per-file diffs (cheaper; enough for counting files)
 	originalNumber?: boolean	// -O: find the changelist by the number it had before a submit renumbered it
+	serverAddress?: string		// the edge server a pending changelist lives on
 }
 
 export interface SyncParams {
@@ -390,8 +463,10 @@ export class ResolveResult {
 	private hasUnknownConflicts = false
 	private parsingError: string = ""
 	private successfullyParsedRemainingConflicts = false
+	private explanations: string[] = []
 
-	constructor(_resolveOutput: any[] | null, resolveDashNOutput: string | any[], parentLogger: ContextualLogger) {
+	// refusals: p4's errors for the files the resolve refused, when it went on to list what is left with -N
+	constructor(_resolveOutput: any[] | null, resolveDashNOutput: string | any[], parentLogger: ContextualLogger, private refusals = '') {
 		this.rResultLogger = parentLogger.createChild('ResolveResult')
 		this.resolveOutput = _resolveOutput
 
@@ -408,6 +483,11 @@ export class ResolveResult {
 			if (this.dashNOutput.length > 0 && this.dashNOutput[0] !== 'success') {
 				this.parseConflictsFromDashNOutput()
 			}
+			// a refused resolve is never a clean merge, even if -N lists nothing
+			if (refusals && this.remainingConflicts.length === 0) {
+				this.hasUnknownConflicts = true
+				this.parsingError = this.parsingError || refusals
+			}
 		}
 	}
 
@@ -420,24 +500,13 @@ export class ResolveResult {
 		... resolveFlag
 		... contentResolveType
 
-		Sometimes it will NOT have contentResolveType, but will have "Branch Resolve" information in the form of something similar to this:
-			Branch resolve:
-			at: branch
-			ay: ignore
-		
-		We will allow these to be stomped
+		Branch, delete and move resolves have no contentResolveType; their options ('Branch resolve:', 'at: ...') are
+		stripped out by parseZTag.
 	*/
 	private parseConflictsFromDashNOutput() {
 		this.successfullyParsedRemainingConflicts = true
 		try {
 			for (let ztagGroup of this.dashNOutput) {
-				if (ztagGroup[0] === "Branch resolve:" || ztagGroup[0] === "Delete resolve:") {
-					if (!this.remainingConflicts[this.remainingConflicts.length - 1]) {
-						throw new Error(`Encountered branch/delete resolve information, but could not find applicable conflict file: ${ztagGroup.toString()}`)
-					}
-					continue
-				}
-
 				["clientFile", "fromFile", "startFromRev", "endFromRev", "resolveType", "resolveFlag"].forEach(function (keyValue) {
 					if (!ztagGroup[keyValue]) {
 						throw new Error(`Resolve output missing ${keyValue} in ztag: ${JSON.stringify(ztagGroup)}`)
@@ -484,7 +553,14 @@ export class ResolveResult {
 
 	getConflictsText(): string {
 		const lines: string[] = this.dashNOutput.map(entry => typeof entry === 'string' ? entry : JSON.stringify(entry))
-		return lines.join('\n')
+		if (!this.refusals && this.explanations.length === 0) {
+			return lines.join('\n')
+		}
+		return [...(this.refusals ? [this.refusals] : []), ...this.explanations, ...lines.filter(line => line !== 'success')].join('\n')
+	}
+
+	getRefusals() {
+		return this.refusals
 	}
 
 	successfullyParsedConflicts() {
@@ -499,6 +575,23 @@ export class ResolveResult {
 		return this.remainingConflicts
 	}
 
+	// Conflicts in files left out of the changelist, or that RoboMerge found in a merge p4 made, listed as
+	// resolve -N would list them; explanation: why they are conflicts, for the blockage
+	addConflicts(conflicts: ConflictedResolveNFile[], explanation?: string) {
+		this.dashNOutput = [...this.dashNOutput.filter(entry => entry !== 'success'), ...conflicts]
+		this.remainingConflicts.push(...conflicts)
+		if (!this.parsingError && !this.hasUnknownConflicts) {
+			this.successfullyParsedRemainingConflicts = true
+		}
+		if (explanation) {
+			this.explanations.push(explanation)
+		}
+	}
+
+	getExplanations() {
+		return this.explanations.join('\n')
+	}
+
 	hasDashNResult() {
 		return this.resolveDashNRan
 	}
@@ -507,9 +600,17 @@ export class ResolveResult {
 export type ChangelistStatus = 'pending' | 'submitted' | 'shelved'
 
 const runningPerforceCommands = new Set<CommandRecord>();
+let printTempCounter = 0
 export const getRunningPerforceCommands = () => [...runningPerforceCommands]
 export const P4_FORCE = '-f';
 const robomergeVersion = `v${VersionReader.getBuildNumber()}`
+export const p4ConnectionPool = new P4ConnectionPool(() => RoboArgs.p4ConnectionPoolSize)
+
+// -zprog/-zversion name the caller and are for the p4 server only. Error text is logged and posted, and Node's
+// "Command failed: <p4> <args>" repeats the whole command, so this takes them out of the whole text.
+export function withoutProgramArgs(text: string) {
+	return text.replace(/ -zprog=\S+| -zversion=\S+/g, '')
+}
 
 const MIN_SERVER_VERSION: number = 2020.1
 
@@ -629,6 +730,9 @@ export class PerforceContext {
 						if (!resp.User) {
 							logger.warn(`Failed to refresh credentials for ${serverID}: ${serverAddress}. Will try again in 1 hour.`)
 						}
+						else {
+							p4ConnectionPool.retireAll()
+						}
 					})
 					.catch(reason => {
 						if (!isExecP4Error(reason)) {
@@ -724,23 +828,26 @@ export class PerforceContext {
 	 * Get a list of changes in a path since a specific CL
 	 * @return Promise to list of changelists
 	 */
-	changes(path_in: string | string[], opts?: ChangesOpts): Promise<Change[]> {
+	async changes(path_in: string | string[], opts?: ChangesOpts): Promise<Change[]> {
 		const paths = typeof path_in === 'string' ? [path_in] : path_in
 		if (paths.length === 0) {
-			return Promise.resolve([])
+			return []
 		}
 		opts = opts || {}
 		const rangeStr = opts.since ? (opts.until ? `${opts.since},${opts.until}` : `${opts.since},now`) : (opts.until ? `${opts.until}` : '')
 		const range = rangeStr ? '@' + rangeStr : ''
-		const args = ['changes', '-l',
+		const flags = ['-l',
 			(opts.status ? `-s${opts.status}` : '-ssubmitted'),
-			...(opts.limit ? [`-m${opts.limit}`] : []),
-			...paths.map(p => p + range)];
+			...(opts.limit ? [`-m${opts.limit}`] : [])]
 
-		return this.execAndParse(null, args, {quiet: opts.quiet||true}, {
-			expected: {change: 'integer', client: 'string', user: 'string', desc: 'string'},
-			optional: {shelved: 'integer', oldChange: 'integer', IsPromoted: 'integer'}
-		}) as Promise<unknown> as Promise<Change[]>
+		// p4 lists each path's changes in turn (-m applies per path), so the chunks' results in order are what one command would give
+		const quiet = opts.quiet||true
+		const results = await mapLimited(chunkByArgLength(paths.map(p => p + range)), RoboArgs.p4ParallelCommands, chunk =>
+			this.execAndParse(null, ['changes', ...flags, ...chunk], {quiet}, {
+				expected: {change: 'integer', client: 'string', user: 'string', desc: 'string'},
+				optional: {shelved: 'integer', oldChange: 'integer', IsPromoted: 'integer'}
+			}))
+		return results.flat() as unknown[] as Change[]
 	}
 
 	async latestChange(path: string, workspace?: RoboWorkspace): Promise<Change> {
@@ -1019,11 +1126,23 @@ export class PerforceContext {
 		this.logger.info(`p4 clean:\n${result}`);
 	}
 
-	// sync the depot path specified
+	// sync the depot path specified: a long list in chunks that fit on a command line, one after another
+	// in the one workspace
 	async sync(roboWorkspace: RoboWorkspace, depotPath: string|string[], params?: SyncParams) {
 		if (typeof depotPath === "string") {
 			depotPath = [depotPath]
 		}
+		if (depotPath.length === 0) {
+			return this.syncChunk(roboWorkspace, [], params)
+		}
+		const results: any[] = []
+		for (const chunk of chunkByArgLength(depotPath)) {
+			results.push(...await this.syncChunk(roboWorkspace, chunk, params))
+		}
+		return results
+	}
+
+	private async syncChunk(roboWorkspace: RoboWorkspace, depotPath: string[], params?: SyncParams): Promise<any[]> {
 		const args = ['sync', ...(params && params.opts || []), ...depotPath]
 
 		// Workaround client-side bug unsyncing a file if the file does not exist on disk
@@ -1332,10 +1451,16 @@ export class PerforceContext {
 			}
 		})
 
-		let promises: Promise<any>[] = []
+		// run later, at most p4ParallelCommands at a time, so a big change doesn't swamp the target server
+		const tasks: (() => Promise<any>)[] = []
 		let printCommands: any[] = []
 
-		const FILES_PER_ACTION = 100
+		// [file, targetDepotFile] pairs in batches that fit on a command line
+		const batches = (files: any[], argOf: (targetDepotFile: string) => string) => {
+			let start = 0
+			return chunkByArgLength(files.map(([_, targetDepotFile]) => argOf(targetDepotFile)))
+				.map(chunk => files.slice(start, start += chunk.length))
+		}
 
 		const HandleCaughtError = (reason: any, filterOut?: (s: string) => boolean) => {
 			if (!isExecP4Error(reason)) {
@@ -1382,13 +1507,13 @@ export class PerforceContext {
 		sortedFiles.forEach((files, action) => {
 			if (action.startsWith('add')) {
 				const fileType = action.slice(4)
-				for (let i=0; i < files.length; i += FILES_PER_ACTION) {
-					const filesSlice = files.slice(i,i+FILES_PER_ACTION)
-					const targetDepotFiles = filesSlice.map(([_, targetDepotFile]) => targetDepotFile)
+				// add -f encodes @#*% itself, so it gets decoded paths; results come back encoded
+				for (const filesSlice of batches(files, decodeP4Path)) {
+					const addPaths = filesSlice.map(([_, targetDepotFile]) => decodeP4Path(targetDepotFile))
 					const sourceByTarget = new Map<string, string>(
 						filesSlice.map(([file, targetDepotFile]) => [targetDepotFile, file.depotFile]))
-					promises.push(
-						targetP4.add(roboWorkspace, dest_changelist, targetDepotFiles, fileType, p4quiet)
+					tasks.push(() =>
+						targetP4.add(roboWorkspace, dest_changelist, addPaths, fileType, p4quiet)
 						        .then(adds => buildPrintCommands(adds, sourceByTarget, 'add'))
 						        .catch(reason => HandleCaughtError(reason))
 					)
@@ -1396,12 +1521,11 @@ export class PerforceContext {
 			}
 			else if (action.startsWith('edit')) {
 				const fileType = action.slice(5)
-				for (let i=0; i < files.length; i += FILES_PER_ACTION) {
-					const filesSlice = files.slice(i,i+FILES_PER_ACTION)
+				for (const filesSlice of batches(files, targetDepotFile => targetDepotFile)) {
 					const targetDepotFiles = filesSlice.map(([_, targetDepotFile]) => targetDepotFile)
 					const sourceByTarget = new Map<string, string>(
 						filesSlice.map(([file, targetDepotFile]) => [targetDepotFile, file.depotFile]))
-					promises.push(
+					tasks.push(() =>
 						targetP4.sync(roboWorkspace, targetDepotFiles, {opts: ['-k'], quiet: p4quiet})
 						        .then(syncs => {
 									buildPrintCommands(syncs, sourceByTarget, 'sync -k')
@@ -1413,15 +1537,15 @@ export class PerforceContext {
 				}
 			}
 			else if (action === 'delete') {
-				for (let i=0; i < files.length; i += FILES_PER_ACTION) {
-					promises.push(
-						targetP4.delete(roboWorkspace, dest_changelist, files.slice(i,i+FILES_PER_ACTION).map(([_, targetDepotFile]) => targetDepotFile), p4quiet)
+				for (const filesSlice of batches(files, targetDepotFile => targetDepotFile)) {
+					tasks.push(() =>
+						targetP4.delete(roboWorkspace, dest_changelist, filesSlice.map(([_, targetDepotFile]) => targetDepotFile), p4quiet)
 						.catch(reason => HandleCaughtError(reason, s => s.endsWith("file(s) not on client.")))
 					)
 				}
 			}
 			else if (action === 'move') {
-				promises.push(...files.map(([file]) => (async () => {
+				tasks.push(...files.map(([file]) => async () => {
 					const integrated = await this.integrated(null, file.depotFile, {intoOnly: true, startCL: source.changelist, quiet: p4quiet})
 					const integ = integrated.find(integ => integ.change == source.changelist)
 					if (!integ) {
@@ -1448,7 +1572,7 @@ export class PerforceContext {
 					else if (newTarget !== null) {
 						// new side only: file enters the view via a move from outside; add it
 						try {
-							const adds = await targetP4.add(roboWorkspace, dest_changelist, [newTarget], file.type, p4quiet)
+							const adds = await targetP4.add(roboWorkspace, dest_changelist, [decodeP4Path(newTarget)], file.type, p4quiet)
 							for (const r of adds) {
 								if (r.clientFile) {
 									printCommands.push([`${integ.fromFile}@${source.changelist}`, r.clientFile])
@@ -1465,7 +1589,7 @@ export class PerforceContext {
 						catch (reason) { HandleCaughtError(reason, s => s.endsWith("file(s) not on client.")) }
 					}
 					// neither side in view: nothing to transfer
-				})()))
+				}))
 			}
 			else {
 				throw new Error(`Unexpected action ${action} in sortedFiles map`)
@@ -1473,14 +1597,28 @@ export class PerforceContext {
 		})
 
 		// these open files in the client, so all must stop before an error releases it
-		await allSettledOrThrow(promises)
+		const parallel = RoboArgs.p4ParallelCommands
+		const runTasks = async (startIndex: number) => {
+			let error: any = null
+			for (let i = startIndex; i < tasks.length; i += parallel) {
+				try {
+					await tasks[i]()
+				}
+				catch (err) {
+					error = error || err
+				}
+			}
+			if (error) {
+				throw error
+			}
+		}
+		await allSettledOrThrow(Array.from(Array(parallel).keys()).map(n => runTasks(n)))
 
 		const MAX_PRINT_FAILURES = 10
 		let failedPrints = 0
 		if (printIfFailures || failures.length == 0) {
-			const PARALLEL_PRINTS = 25
 			const doPrints = async (startIndex: number) => {
-				for (let i=startIndex; i < printCommands.length; i += PARALLEL_PRINTS) {
+				for (let i=startIndex; i < printCommands.length; i += parallel) {
 					while (failedPrints < MAX_PRINT_FAILURES) {
 						try {
 							await this.print(printCommands[i][0],printCommands[i][1])
@@ -1497,10 +1635,11 @@ export class PerforceContext {
 				}
 			}
 			// prints write into the client, so all must stop before an error releases it
-			await allSettledOrThrow(Array.from(Array(PARALLEL_PRINTS).keys()).map(n => doPrints(n)))
+			await allSettledOrThrow(Array.from(Array(parallel).keys()).map(n => doPrints(n)))
 		}
-		if (failedPrints == MAX_PRINT_FAILURES) {
-			failures.push(`Failed p4 print ${MAX_PRINT_FAILURES} times. Aborting. See log for failures.`)
+		// prints in flight can each fail after the check, so the count can pass the cap
+		if (failedPrints >= MAX_PRINT_FAILURES) {
+			failures.push(`p4 print failed ${failedPrints} times, retries included. Aborting. See log for failures.`)
 		}
 
 		return failures
@@ -1596,7 +1735,7 @@ export class PerforceContext {
 					return ["integration_already_in_progress", []];
 				}
 				const wsName = coercePerforceWorkspace(roboWorkspace)?.name || String(roboWorkspace)
-				this.logger.warn(sanitizeError(`integrate hit 'already integrated in pending changelist' for CL ${opts.changelist} on client ${wsName} -- a prior integration is still open on this client (likely a stranded changelist). p4 output: ${('' + output).trim()}`))
+				this.logger.warn(sanitizeError(`integrate hit 'already integrated in pending changelist' for CL ${source.changelist} on client ${wsName} -- a prior integration is still open on this client (likely a stranded changelist). p4 output: ${('' + output).trim()}`))
 				return ["integration_already_in_progress", []];
 			}
 			else if (output.match(/No file\(s\) at that changelist number\.\n/)) {
@@ -1619,7 +1758,9 @@ export class PerforceContext {
 			}
 
 			// otherwise pass on error
-			this.logger.printException(err, "Error encountered during integrate: ")
+			if (!opts.callerLogsFailure) {
+				this.logger.printException(err, "Error encountered during integrate: ")
+			}
 			throw err;
 		}
 
@@ -1640,6 +1781,51 @@ export class PerforceContext {
 
 		// everything looks good
 		return ["integrated", <Change[]>changes];
+	}
+
+	// copy -v takes many target files only in the stream and branchspec forms
+	static canCopy(source: IntegrationSource, target: IntegrationTarget) {
+		return !!source.branchspec || (source.depot === target.depot && !!source.stream && !!target.stream)
+	}
+
+	// The branchspec or stream arguments naming the source and target of a copy or an integrate of listed files
+	private static listedFilesForm(source: IntegrationSource, target: IntegrationTarget) {
+		return source.branchspec
+			? ['-b', source.branchspec.name, ...(source.branchspec.reverse ? ['-r'] : [])]
+			: ['-S', source.stream!, '-P', target.stream!]
+	}
+
+	// Opens each target file with copy -v from the source as of the change, into the given changelist or the default one.
+	// -F: a stream copies against its flow only by force. A file p4 won't copy is left out of the records.
+	async copyVirtual(roboWorkspace: RoboWorkspace, source: IntegrationSource, target: IntegrationTarget, files: string[], changelist?: number) {
+		const form = PerforceContext.listedFilesForm(source, target)
+		const records: any[] = []
+		for (const chunk of chunkByArgLength(files.map(file => `${file}@${source.changelist}`))) {
+			records.push(...await this.execAndParse(roboWorkspace, ['copy', '-v', '-F', ...(changelist ? [`-c${changelist}`] : []), ...form, ...chunk],
+				{ numRetries: 0, quiet: !PerforceContext.devMode }, { skipWarnings: true }))
+		}
+		return records
+	}
+
+	// Integrates (-v) the change to each target file listed, into the default changelist, with the arguments
+	// integrate() would use: the branchspec and stream forms only, as for copyVirtual. A move is listed by its
+	// target file before the move. p4's errors for single files are returned or thrown: either way the merge isn't as listed.
+	async integrateFiles(roboWorkspace: RoboWorkspace, source: IntegrationSource, target: IntegrationTarget, files: string[]) {
+		const form = [...(source.branchspec && this.serverVersion >= 2024.1 ? ['-F'] : []), ...PerforceContext.listedFilesForm(source, target)]
+		const opened: any[] = []
+		const failures: string[] = []
+		for (const chunk of chunkByArgLength(files.map(file => `${file}@${source.changelist},${source.changelist}`))) {
+			for (const rec of await this.execAndParse(roboWorkspace, ['integrate', '-Ob', '-Or', '-v', ...form, ...chunk],
+				{ numRetries: 0, quiet: !PerforceContext.devMode })) {
+				if (Array.isArray(rec)) {
+					failures.push(...rec)
+				}
+				else {
+					opened.push(rec)
+				}
+			}
+		}
+		return { opened, failures }
 	}
 
 	async resolveHelper(workspace: Workspace | null, flag: string, changelist: number, edgeServerAddress?: string): Promise<any> {
@@ -1688,34 +1874,36 @@ export class PerforceContext {
 				throw new Error(`Invalid resultion type ${resolution}`)
 		}
 
+		// resolveHelper() returns a string when there was nothing to resolve, or p4's errors for the files it
+		// refused (e.g. move/delete clashes) after resolving the rest
+		// (as one paragraph: viewers who aren't admins are shown all but a blockage message's last paragraph)
+		const refusalsIn = (info: any) => typeof info === 'string' && !info.startsWith('No file(s) to resolve.')
+			? info.split('\n').filter(line => line.trim()).join('\n') : ''
+
 		// Perform merge
 		let fileInfo = await this.resolveHelper(workspace, flag, changelist, edgeServerAddress)
+		let refusals = refusalsIn(fileInfo)
 
 		// Clobber remaining files after first merge, if requested
 		if (resolution === 'clobber') {
-			// resolveHelper() returns a string when there was nothing to resolve or p4 errored.
-			// Nothing left to resolve means there is nothing to clobber, which is success; anything else is an error.
-			if (typeof fileInfo === 'string') {
-				if (fileInfo.startsWith('No file(s) to resolve.')) {
-					return new ResolveResult(null, 'success', this.logger)
-				}
-				throw new Error(`Cannot continue with clobber request -- merge attempt before clobber returned "${fileInfo}"`)
-			}
-
-			// Otherwise, fileInfo should be updated with the clobber result
-			fileInfo = await this.resolveHelper(workspace, '-at', changelist, edgeServerAddress)
-		}
-
-		// If resolveHelper() returned a string, we do not need to return a dashNResult
-		if (typeof fileInfo === 'string') {
-			// If our error is just there are no files to resolve, that is a success
-			if (fileInfo.startsWith('No file(s) to resolve.')) {
+			// Nothing left to resolve means there is nothing to clobber, which is success
+			if (typeof fileInfo === 'string' && !refusals) {
 				return new ResolveResult(null, 'success', this.logger)
 			}
-			return new ResolveResult(null, fileInfo, this.logger)
+
+			// accepting theirs also settles the resolves the merge refused
+			fileInfo = await this.resolveHelper(workspace, '-at', changelist, edgeServerAddress)
+			refusals = refusalsIn(fileInfo)
+		}
+
+		if (typeof fileInfo === 'string' && !refusals) {
+			return new ResolveResult(null, 'success', this.logger)
 		}
 
 		if (disallowDashN) {
+			if (refusals) {
+				return new ResolveResult(null, refusals, this.logger)
+			}
 			this.logger.warn('Skipping resolve -N')
 			return new ResolveResult(null, 'skipped resolve -N', this.logger)
 		}
@@ -1740,7 +1928,7 @@ export class PerforceContext {
 
 		}
 
-		return new ResolveResult(fileInfo, dashNresult, this.logger)
+		return new ResolveResult(refusals ? null : fileInfo, dashNresult, this.logger, refusals)
 	}
 
 	// submit a CL
@@ -1754,7 +1942,10 @@ export class PerforceContext {
 			rawOutput = await this._execP4(roboWorkspace, ['-ztag', 'submit', '-f', 'submitunchanged', '-c', changelist.toString()], {serverAddress: edgeServerAddress})
 		}
 		catch (caught) {
-			const [errArg, output] = caught as [unknown, string]
+			if (!isExecP4Error(caught)) {
+				throw caught
+			}
+			const [errArg, output] = caught
 			const err = String(errArg).trim()
 			const out: string = output.trim()
 			if (out.startsWith('Merges still pending --')) {
@@ -1784,7 +1975,8 @@ export class PerforceContext {
 			}
 			else if (out.startsWith('No files to submit.')) {
 				this.logger.info(sanitizeError(`=== SUBMIT FAIL === \nERR:${err}\nOUT:${out}`));
-				await this.deleteCl(roboWorkspace, changelist, edgeServerAddress)
+				await this.deleteCl(roboWorkspace, changelist, edgeServerAddress).catch(deleteErr =>
+					this.logger.warn(sanitizeError(`Could not delete CL ${changelist} after it had no files to submit: ${deleteErr}`)))
 				return 0
 			}
 			else if (out.startsWith('Submit validation failed')) {
@@ -1792,7 +1984,7 @@ export class PerforceContext {
 				this.logger.info(sanitizeError(`=== SUBMIT FAIL === \nERR:${err}\nOUT:${out}`));
 				return opts && opts.reportConflicts ? out : err.toString()
 			}
-			throw err
+			throw errArg
 		}
 
 		// success, parse the final CL
@@ -1830,9 +2022,11 @@ export class PerforceContext {
 
 	// delete a CL
 	// output format is just error or not
-	async deleteCl(roboWorkspace: RoboWorkspace, changelist: number, edgeServerAddress?: string) {
+	// force: a changelist someone else owns
+	async deleteCl(roboWorkspace: RoboWorkspace, changelist: number, edgeServerAddress?: string, force = false) {
+		let output = ''
 		try {
-			await this._execP4(roboWorkspace, ["change", "-d", changelist.toString()], {serverAddress: edgeServerAddress})
+			output = await this._execP4(roboWorkspace, ["change", "-d", ...(force ? ['-f'] : []), changelist.toString()], {serverAddress: edgeServerAddress})
 		}
 		catch (reason) {
 			if (!isExecP4Error(reason)) {
@@ -1844,24 +2038,54 @@ export class PerforceContext {
 				throw reason
 			}
 		}
+		// p4 refuses a changelist with open files, shelved files or fixes with exit code 0
+		if (output.includes("can't be deleted")) {
+			throw [new Error(`P4 Error: ${output.trim()}`), output]
+		}
 	}
 
+	// Who has each file open: as an exclusive check-out, else open at all (which finds adds). The paths go in
+	// batches, at most p4ParallelCommands at once; a batch p4 refuses is asked one path at a time.
 	async getOpenedDetails(paths: {depotPath: string, name: string}[]) {
-		const results: ExclusiveFileDetails[] = []
-		const openedRequests: [{depotPath: string, name: string}, Promise<OpenedFileRecord[]>, boolean][] = []
-		for (const path of paths) {
-			openedRequests.push([path, this.opened(null, path.depotPath, true), true])
+		const openedBy = async (depotPaths: string[], exclusive: boolean) => {
+			const batches = await mapLimited(chunkByArgLength(depotPaths), RoboArgs.p4ParallelCommands, async batch => {
+				try {
+					return await this.opened(null, batch, exclusive)
+				}
+				catch (reason) {
+					if (!isExecP4Error(reason)) {
+						throw reason
+					}
+					const recs: OpenedFileRecord[] = []
+					for (const depotPath of batch) {
+						recs.push(...await this.opened(null, depotPath, exclusive).catch(() => [] as OpenedFileRecord[]))
+					}
+					return recs
+				}
+			})
+			// keyed without case: the asked path comes from an error message, which may not match the server's case
+			const byFile = new Map<string, OpenedFileRecord>()
+			for (const rec of batches.flat()) {
+				// should only be one, since we're looking for exclusive check-out errors
+				const key = rec.depotFile.toLowerCase()
+				if (!byFile.has(key)) {
+					byFile.set(key, rec)
+				}
+			}
+			return byFile
 		}
 
+		const exclusive = await openedBy(paths.map(path => path.depotPath), true)
+		const notExclusive = paths.filter(path => !exclusive.has(path.depotPath.toLowerCase())).map(path => path.depotPath)
+		const anyOpen = notExclusive.length > 0 ? await openedBy(notExclusive, false) : new Map<string, OpenedFileRecord>()
+
+		const results: ExclusiveFileDetails[] = []
 		const failedResults: ExclusiveFileDetails[] = []
-		for (const [path, request, exclusive] of openedRequests) {
-			const recs = await request
-			if (recs.length > 0) {
-				// should only be one, since we're looking for exclusive check-out errors
-				results.push({depotPath: path.depotPath, name: path.name, user: recs[0].user, client: recs[0].client})
-			} else if (exclusive) {
-				// if we failed to find it as an exclusive check-out, try as non-exclusive which will find adds
-				openedRequests.push([path, this.opened(null, path.depotPath), false])
+		for (const path of paths) {
+			const key = path.depotPath.toLowerCase()
+			const rec = exclusive.get(key) || anyOpen.get(key)
+			if (rec) {
+				results.push({depotPath: path.depotPath, name: path.name, user: rec.user, client: rec.client})
 			} else {
 				this.logger.warn(`Failed to get the opened status of ${path.depotPath}`)
 				failedResults.push({depotPath: path.depotPath, name: path.name, user: "", client: ""})
@@ -1879,18 +2103,16 @@ export class PerforceContext {
 			return this.execAndParse(roboWorkspace, ['opened', '-c', arg.toString()]) as Promise<OpenedFileRecord[]>
 		}
 		if (Array.isArray(arg)) {
-			// which workspace(s) have each of these files open, in one batch.
-			if (exclusive) {
-				if (this.multiServerEnvironment) {
-					return this.execAndParse(roboWorkspace, ['opened', '-x', ...arg]) as Promise<OpenedFileRecord[]>
-				}
-				return (this.execAndParse(roboWorkspace, ['opened', '-a', ...arg]) as Promise<OpenedFileRecord[]>)
-					.then(all => all.filter(rec => {
-						const plus = rec.type.indexOf('+')
-						return plus >= 0 && rec.type.slice(plus + 1).includes('l')
-					}))
-			}
-			return this.execAndParse(roboWorkspace, ['opened', '-a', ...arg]) as Promise<OpenedFileRecord[]>
+			// which workspace(s) have each of these files open: one command per chunk that fits on a command
+			// line, at most p4ParallelCommands at once
+			const flag = exclusive && this.multiServerEnvironment ? '-x' : '-a'
+			return mapLimited(chunkByArgLength(arg), RoboArgs.p4ParallelCommands,
+				chunk => this.execAndParse(roboWorkspace, ['opened', flag, ...chunk]) as Promise<OpenedFileRecord[]>)
+				.then(results => results.flat())
+				.then(all => !exclusive || this.multiServerEnvironment ? all : all.filter(rec => {
+					const plus = rec.type.indexOf('+')
+					return plus >= 0 && rec.type.slice(plus + 1).includes('l')
+				}))
 		}
 		// single file: see which workspace has it checked out/added
 		return this.execAndParse(roboWorkspace,
@@ -1898,6 +2120,14 @@ export class PerforceContext {
 	}
 
 	async revertFiles(files: string[], client: string, opts?: string[]) {
+		// a long list goes in chunks that fit on a command line, one after another in the one workspace
+		const chunks = chunkByArgLength(files)
+		if (chunks.length > 1) {
+			for (const chunk of chunks) {
+				await this.revertFiles(chunk, client, opts)
+			}
+			return
+		}
 		const edgeServer = await this.getWorkspaceEdgeServer(client)
 		const args = ['revert', ...(opts||[]), '-C', client, ...files]
 		try {
@@ -1931,7 +2161,6 @@ export class PerforceContext {
 		}
 	}
 
-	// revert a CL deleting any files marked for add
 	// output format is just error or not
 	private async _revert(roboWorkspace: RoboWorkspace, revertArgs: string[], edgeServerAddress?: string) {
 		const workspace = coercePerforceWorkspace(roboWorkspace);
@@ -1952,11 +2181,14 @@ export class PerforceContext {
 		}
 	}
 
-	revertFile(roboWorkspace: RoboWorkspace, file: string, opts?: string[], edgeServerAddress?: string) {
-		return this._revert(roboWorkspace, ['revert', ...(opts || []), file], edgeServerAddress)
+	// a long list goes in chunks that fit on a command line, one after another in the one workspace
+	async revertFile(roboWorkspace: RoboWorkspace, file: string|string[], opts?: string[], edgeServerAddress?: string) {
+		for (const chunk of chunkByArgLength(typeof file === 'string' ? [file] : file)) {
+			await this._revert(roboWorkspace, ['revert', ...(opts || []), ...chunk], edgeServerAddress)
+		}
 	}
 
-	// revert a CL deleting any files marked for add
+	// revert a CL; files opened for add stay on disk unless opts has '-w'
 	// output format is just error or not
 	revert(roboWorkspace: RoboWorkspace, changelist: number, opts?: string[], edgeServerAddress?: string) {
 		const workspace = coercePerforceWorkspace(roboWorkspace);
@@ -1964,11 +2196,36 @@ export class PerforceContext {
 		return this._revert(roboWorkspace, ['revert', ...(opts || []), '-c', changelist.toString(), path], edgeServerAddress)
 	}
 
+	// Reverts whatever is open in the workspace's default changelist
+	revertDefault(roboWorkspace: RoboWorkspace, edgeServerAddress?: string) {
+		const workspace = coercePerforceWorkspace(roboWorkspace);
+		const path = workspace && workspace.name ? `//${workspace.name}/...` : ''
+		return this._revert(roboWorkspace, ['revert', '-c', 'default', path], edgeServerAddress)
+	}
+
 	revertAndDelete(roboWorkspace: string, cl: number, edgeServerAddress?: string) {
 		return this.revert(roboWorkspace, cl, [], edgeServerAddress)
 		.then(() => {
-			return this.deleteCl(roboWorkspace, cl, edgeServerAddress);	
+			return this.deleteCl(roboWorkspace, cl, edgeServerAddress);
 		})
+	}
+
+	// For a changelist that is usually empty, e.g. one a merge had nothing to integrate into: delete it, and
+	// revert first only if p4 refuses because files are open. p4 refuses that way with exit code 0.
+	async deleteClRevertingIfOpen(roboWorkspace: RoboWorkspace, cl: number, edgeServerAddress?: string) {
+		let output = ''
+		try {
+			output = await this._execP4(roboWorkspace, ['change', '-d', cl.toString()], {serverAddress: edgeServerAddress})
+		}
+		catch (reason) {
+			if (!isExecP4Error(reason) || !reason[1].match(/Change (\d+) unknown\./)) {
+				throw reason
+			}
+		}
+		if (output.includes("can't be deleted")) {
+			await this.revert(roboWorkspace, cl, [], edgeServerAddress)
+			await this.deleteCl(roboWorkspace, cl, edgeServerAddress)
+		}
 	}
 
 	// list files in changelist that need to be resolved
@@ -1988,43 +2245,69 @@ export class PerforceContext {
 		return this.execAndParse(roboWorkspace, ['move', ...(opts || []), '-c', cl.toString(), src, target], {quiet});
 	}
 
-	/**
-	 * Run a P4 command by name on one or more files (one call per file, run in parallel)
-	 */
+	// Run a P4 command by name on files: one call per chunk that fits on a command line, at most
+	// p4ParallelCommands at once
 	run(roboWorkspace: RoboWorkspace, action: string, cl: number, filePaths: string[], opts?: string[]) {
 		const args = [action, ...(opts || []), '-c', cl.toString()]
-		return Promise.all(filePaths.map(
-			path => this._execP4(roboWorkspace, [...args, path])
-		));
+		return mapLimited(chunkByArgLength(filePaths), RoboArgs.p4ParallelCommands,
+			chunk => this._execP4(roboWorkspace, [...args, ...chunk]))
 	}
 
 	// shelve a CL
 	// output format is just error or not
 	async shelve(roboWorkspace: RoboWorkspace, changelist: number, edgeServerAddress?: string) {
-		try {
-			await this._execP4(roboWorkspace, ['shelve', '-f', '-c', changelist.toString()],
-				{ numRetries: 0, serverAddress: edgeServerAddress })
-		}
-		catch (reason) {
-			if (!isExecP4Error(reason)) {
-				throw reason
+		for (let attempt = 0; ; ++attempt) {
+			try {
+				await this._execP4(roboWorkspace, ['shelve', '-f', '-c', changelist.toString()],
+					{ numRetries: 0, serverAddress: edgeServerAddress })
+				return true
 			}
+			catch (reason) {
+				if (!isExecP4Error(reason)) {
+					throw reason
+				}
 
-			let [err, output] = reason
+				let [err, output] = reason
 
-			if (output && output.match && output.match(/No files to shelve/)) {
-				return false
+				if (output && output.match && output.match(/No files to shelve/)) {
+					return false
+				}
+				const untranslatable = new Set([...output.matchAll(/^Translation of file content failed near line \d+ file (.+?)\r?$/gm)].map(m => m[1]))
+				if (attempt > 0 || untranslatable.size === 0
+					|| !await this.reopenUnresolvedAsHeadType(roboWorkspace, changelist, untranslatable, edgeServerAddress)) {
+					throw err
+				}
 			}
-			throw err
 		}
-		return true
+	}
+
+	// An unresolved integrate can be opened with the source's type (e.g. utf16) while the file on disk is
+	// still the target's content (e.g. utf8), which p4 can't translate. Give such files the target's type.
+	private async reopenUnresolvedAsHeadType(roboWorkspace: RoboWorkspace, changelist: number, clientFiles: Set<string>, serverAddress?: string) {
+		const files = await this.execAndParse(roboWorkspace,
+			['fstat', '-Ru', '-e', changelist.toString(), '-T', 'depotFile,clientFile,type,headType', '//...'],
+			{quiet: true, serverAddress}, {skipWarnings: true})
+		const byType = new Map<string, string[]>()
+		for (const f of files) {
+			if (f.depotFile && f.headType && f.type !== f.headType && clientFiles.has(f.clientFile)) {
+				byType.set(f.headType, [...(byType.get(f.headType) || []), f.depotFile])
+			}
+		}
+		for (const [type, paths] of byType) {
+			this.logger.info(`Reopening ${paths.length} unresolved file(s) in CL ${changelist} as ${type} so they can be shelved`)
+			for (const chunk of chunkByArgLength(paths)) {
+				await this._execP4(roboWorkspace, ['reopen', '-c', changelist.toString(), '-t', type, ...chunk], {serverAddress})
+			}
+		}
+		return byType.size > 0
 	}
 
 	// shelve a CL
 	// output format is just error or not
-	async unshelve(roboWorkspace: RoboWorkspace, changelist: number, intoChangelist = changelist) {
+	async unshelve(roboWorkspace: RoboWorkspace, changelist: number, intoChangelist = changelist, edgeServerAddress?: string) {
 		try {
-			await this._execP4(roboWorkspace, ['unshelve', '-s', changelist.toString(), '-f', '-c', intoChangelist.toString()])
+			await this._execP4(roboWorkspace, ['unshelve', '-s', changelist.toString(), '-f', '-c', intoChangelist.toString()],
+				{serverAddress: edgeServerAddress})
 		}
 		catch (reason) {
 			if (!isExecP4Error(reason)) {
@@ -2034,6 +2317,10 @@ export class PerforceContext {
 			let [err, output] = reason
 			if (output && output.match && output.match(/No files to unshelve/)) {
 				return false
+			}
+			const locked = typeof output === 'string' ? output.split(/\r?\n/).filter(line => EXCLUSIVE_CHECKOUT_REGEX.test(line)) : []
+			if (locked.length > 0) {
+				throw new ExclusiveFilesError(err instanceof Error ? err.message : String(err), locked)
 			}
 			throw err
 		}
@@ -2208,13 +2495,7 @@ export class PerforceContext {
 		if (typeof filePath === "string") {
 			filePath = [filePath]
 		}
-		const args = [
-			'edit', 
-			'-c', cl.toString(), 
-			...(additionalArgs || []),
-			...filePath
-		]
-		return this.execAndParse(roboWorkspace, args, {quiet});
+		return this.execInChunks(roboWorkspace, ['edit', '-c', cl.toString(), ...(additionalArgs || [])], filePath, quiet)
 	}
 
 	/** Add a file into a specific changelist ** ASYNC ** */
@@ -2222,14 +2503,7 @@ export class PerforceContext {
 		if (typeof filePath === "string") {
 			filePath = [filePath]
 		}
-		const args = [
-			'add',
-			'-f',
-			'-c', cl.toString(), 
-			...(filetype ? ['-t', filetype] : []),
-			...filePath
-		]
-		return this.execAndParse(roboWorkspace, args, {quiet});
+		return this.execInChunks(roboWorkspace, ['add', '-f', '-c', cl.toString(), ...(filetype ? ['-t', filetype] : [])], filePath, quiet)
 	}
 
 	/** Mark a file for delete into a specific changelist ** ASYNC ** */
@@ -2237,13 +2511,16 @@ export class PerforceContext {
 		if (typeof filePath === "string") {
 			filePath = [filePath]
 		}
-		const args = [
-			'delete',
-			'-c', cl.toString(),
-			'-v',
-			...filePath
-		]
-		return this.execAndParse(roboWorkspace, args, {quiet});
+		return this.execInChunks(roboWorkspace, ['delete', '-c', cl.toString(), '-v'], filePath, quiet)
+	}
+
+	// a long list goes in chunks that fit on a command line, one after another in the one workspace
+	private async execInChunks(roboWorkspace: RoboWorkspace, args: string[], files: string[], quiet?: boolean) {
+		const results: any[] = []
+		for (const chunk of chunkByArgLength(files)) {
+			results.push(...await this.execAndParse(roboWorkspace, [...args, ...chunk], {quiet}))
+		}
+		return results
 	}
 
 	// Reverse the given file revisions into a changelist (p4 undo). filespec
@@ -2269,13 +2546,14 @@ export class PerforceContext {
 	}
 
 	async describe(cl: number, opts?: DescribeOpts) {
-		const args = ['describe',
-			...(opts?.summaryOnly ? ['-s'] : []),
+		// -s: DescribeResult has no field for the diffs
+		const args = ['describe', '-s',
 			...(opts?.maxFiles ? ['-m', opts.maxFiles.toString()] : []),
 			...(opts?.includeShelved ? ['-S'] : []),
 			...(opts?.originalNumber ? ['-O'] : []),
 			cl.toString()]
-		let result = (await this.execAndParseArray(null, args, undefined, undefined, describeEntryExpectedShape))[0]
+		let result = (await this.execAndParseArray(null, args, opts?.serverAddress ? {serverAddress: opts.serverAddress} : undefined,
+			undefined, describeEntryExpectedShape))[0]
 		result.user = result.user || ''
 		result.status = result.status || ''
 		result.description = result.desc || ''
@@ -2343,7 +2621,7 @@ export class PerforceContext {
 		}
 
 		// run the P4 change command to update
-		const changeFlag = opts.changeSubmitted ? '-f' : '-u';
+		const changeFlag = opts.changeSubmitted || opts.force ? '-f' : '-u';
 		this.logger.info(`Executing: 'p4 change -i ${changeFlag}' to edit CL ${changelist}`);
 
 		await this._execP4(workspace, ['change', '-i', changeFlag],
@@ -2365,11 +2643,13 @@ export class PerforceContext {
 		await this.editChange(roboWorkspace, changelist, opts)
 	}
 
-	where(roboWorkspace: RoboWorkspace, clientPath: string|string[]) {
+	async where(roboWorkspace: RoboWorkspace, clientPath: string|string[]) {
 		if (typeof clientPath === "string") {
 			clientPath = [clientPath]
 		}
-		return this.execAndParse(roboWorkspace, ['where', ...clientPath], {quiet: !PerforceContext.devMode})
+		const results = await mapLimited(chunkByArgLength(clientPath), RoboArgs.p4ParallelCommands, chunk =>
+			this.execAndParse(roboWorkspace, ['where', ...chunk], {quiet: !PerforceContext.devMode}))
+		return results.flat()
 	}
 
 	async filelog(roboWorkspace: RoboWorkspace, depotPath: string, beginRev: string, endRev: string, longOutput = false) {
@@ -2378,40 +2658,42 @@ export class PerforceContext {
 
 	// Multi-file filelog. Each entry in pathsWithRevs is a fully-formed
 	// "//depot/path#begin,end" argument; per-file revision ranges can differ.
-	// Returned records are in the same order as the input. Returns [] if every
-	// file in the batch is out of range (the same fallback as the single-file
-	// path).
-	async filelogMany(roboWorkspace: RoboWorkspace, pathsWithRevs: string[], longOutput = false) {
+	// Returned records are in the same order as the input. A file with no
+	// revisions in its range (or no file at all) is left out of the results.
+	// inherited (-i) adds records for the files each one was branched from.
+	async filelogMany(roboWorkspace: RoboWorkspace, pathsWithRevs: string[], longOutput = false, inherited = true) {
 		if (pathsWithRevs.length === 0) {
 			return []
 		}
-		let args = ['filelog', '-i']
+		let args = ['filelog']
+		if (inherited) {
+			args.push('-i')
+		}
 		if (longOutput) {
 			args.push('-l')
 		}
-		args.push(...pathsWithRevs)
 
 		try {
-			return await this.execAndParse(roboWorkspace, args, {quiet:true})
+			const results = await mapLimited(chunkByArgLength(pathsWithRevs), RoboArgs.p4ParallelCommands, chunk =>
+				this.execAndParse(roboWorkspace, [...args, ...chunk], {quiet:true}, {skipWarnings: true}))
+			return results.flat()
 		}
 		catch (reason) {
-			if (!isExecP4Error(reason)) {
-				throw reason
-			}
-
-			let [err, output] = reason
-			// If perforce doesn't detect revisions in the given range, return an empty set of revisions
-			if (output.match(/no revision\(s\) (?:below|above) that revision/)) {
-				return []
-			}
-
-			throw err
+			throw isExecP4Error(reason) ? reason[0] : reason
 		}
 	}
 
 	async hasDiff(roboWorkspace: RoboWorkspace, depotPath: string) {
 		const result = await this._execP4(roboWorkspace, ['diff', '-sr', depotPath], {quiet:true})
 		return result.length == 0
+	}
+
+	// How many of these opened files are unchanged from the revision they were opened at: diff -sr lists those,
+	// one per line. One command per chunk that fits on a command line, at most p4ParallelCommands at once.
+	async countUnchanged(roboWorkspace: RoboWorkspace, depotPaths: string[]) {
+		const outputs = await mapLimited(chunkByArgLength(depotPaths), RoboArgs.p4ParallelCommands,
+			chunk => this._execP4(roboWorkspace, ['diff', '-sr', ...chunk], {quiet: true}))
+		return outputs.reduce((count, output) => count + output.split('\n').filter(line => line.trim()).length, 0)
 	}
 
 	async fstat(roboWorkspace: RoboWorkspace, depotPath: string|string[], opts?: FstatOpts) {
@@ -2422,9 +2704,11 @@ export class PerforceContext {
 		if (opts?.includeDigest) {
 			args.push('-Ol')
 		}
-		args.push(...depotPath)
 		try {
-			return await this.execAndParse(roboWorkspace, args, {quiet: opts?.quiet})
+			const results = await mapLimited(chunkByArgLength(depotPath), RoboArgs.p4ParallelCommands, chunk =>
+				this.execAndParse(roboWorkspace, [...args, ...chunk], {quiet: opts?.quiet}, {skipWarnings: opts?.skipMissing}))
+			// fstat -e ends with the changelist's description as a record of its own
+			return results.flat().filter(record => !(record.desc !== undefined && record.depotFile === undefined))
 		}
 		catch (reason) {
 			if (!isExecP4Error(reason)) {
@@ -2432,7 +2716,8 @@ export class PerforceContext {
 			}
 
 			let [err, output] = reason
-			if (output.includes('no such file') || output.includes('must refer to client')) {
+			// these mean no file for a single path; with skipMissing a miss isn't an error
+			if (!opts?.skipMissing && (output.includes('no such file') || output.includes('must refer to client'))) {
 				return []
 			}
 			throw err
@@ -2440,10 +2725,9 @@ export class PerforceContext {
 	}
 
 	// Pass one or more depot paths. When multiple are passed, records come back as a
-	// single stream — caller demultiplexes by the toFile field on each record. Paths
-	// with no integration history emit a warning record (no toFile); we filter those
-	// out internally so callers get a typed IntegratedRecord[]. If all paths fail,
-	// p4 exits non-zero and we return [].
+	// single stream — caller demultiplexes by the toFile field on each record. A path
+	// with no integration history gets a warning instead of records, which empties the
+	// whole result unless skipMissing is set.
 	async integrated(roboWorkspace: RoboWorkspace, depotPath: string | string[], opts?: IntegratedOpts): Promise<IntegratedRecord[]>
 	{
 		const paths = typeof depotPath === 'string' ? [depotPath] : depotPath
@@ -2460,11 +2744,12 @@ export class PerforceContext {
 				args.push(opts.startCL.toString())
 			}
 		}
-		args.push(...paths)
 
 		try {
-			const records = await this.execAndParse(roboWorkspace, args, {quiet: opts?.quiet})
-			return (records as any[]).filter(r => r && typeof r.toFile === 'string') as IntegratedRecord[]
+			// callers sort the records out by toFile, so it makes no difference which command a path went in
+			const results = await mapLimited(chunkByArgLength(paths), RoboArgs.p4ParallelCommands, chunk =>
+				this.execAndParse(roboWorkspace, [...args, ...chunk], {quiet: opts?.quiet}, {skipWarnings: opts?.skipMissing}))
+			return (results.flat() as any[]).filter(r => r && typeof r.toFile === 'string') as IntegratedRecord[]
 		}
 		catch (reason) {
 			if (!isExecP4Error(reason)) {
@@ -2473,20 +2758,68 @@ export class PerforceContext {
 
 			let [err, output] = reason
 			// If perforce doesn't detect revisions in the given range, return an empty set of revisions
-			if (output.includes("no file(s) integrated.") || output.includes("no permission for operation on file(s).")) {
+			if (!opts?.skipMissing && (output.includes("no file(s) integrated.") || output.includes("no permission for operation on file(s)."))) {
 				return []
 			}
 			throw err
 		}
 	}
 
-	print(path: string, outputPath?: string) {
+	async print(depotPath: string, outputPath?: string) {
+		// print -o writes the name as given, except * which it takes as a wildcard: print to a
+		// sibling name and rename
+		const printPath = outputPath && outputPath.includes('*')
+			? path.join(path.dirname(outputPath), `.robomerge-print-${process.pid}-${++printTempCounter}`)
+			: outputPath
 		let args = ['print', '-q']
-		if (outputPath) {
-			args.push('-o', outputPath)
+		if (printPath) {
+			args.push('-o', printPath)
 		}
-		args.push(path)
-		return this._execP4(null, args, { noCwd: true, quiet: true })
+		args.push(depotPath)
+		const result = await this._execP4(null, args, { noCwd: true, quiet: true })
+		if (printPath !== outputPath) {
+			await fs.promises.rename(printPath!, outputPath!)
+		}
+		return result
+	}
+
+	// A revision's content, for a path in the workspace's syntax as well as a depot path
+	async printFromWorkspace(roboWorkspace: RoboWorkspace, path: string, edgeServerAddress?: string) {
+		return this._execP4(roboWorkspace, ['print', '-q', path], { quiet: true, serverAddress: edgeServerAddress })
+	}
+
+	// A revision's bytes as the workspace would write them (its line endings): print's output is read as text
+	async printBytesFromWorkspace(roboWorkspace: RoboWorkspace, depotPath: string): Promise<Buffer> {
+		const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'robomerge-print-'))
+		try {
+			const file = path.join(dir, 'file')
+			await this._execP4(roboWorkspace, ['print', '-q', '-o', file, depotPath], { quiet: true })
+			return await fs.promises.readFile(file)
+		}
+		finally {
+			await fs.promises.rm(dir, { recursive: true, force: true })
+		}
+	}
+
+	// The revision each file's resolve merges from, as file#rev by client file (resolve -N -o)
+	async resolveBases(roboWorkspace: RoboWorkspace, changelist: number, clientFiles: string[]): Promise<Map<string, string>> {
+		const bases = new Map<string, string>()
+		for (const chunk of chunkByArgLength(clientFiles)) {
+			const rows = await this._execP4Ztag(roboWorkspace, ['resolve', '-N', '-o', `-c${changelist}`, ...chunk], {resolve: true, quiet: true})
+			for (const row of rows) {
+				if (row && row.clientFile && row.baseFile && /^\d+$/.test(row.baseRev)) {
+					bases.set(row.clientFile, `${row.baseFile}#${row.baseRev}`)
+				}
+			}
+		}
+		return bases
+	}
+
+	// Resolve some of a changelist's files, by client file, with a flag such as -af
+	async resolveFiles(roboWorkspace: RoboWorkspace, changelist: number, flag: string, clientFiles: string[]) {
+		for (const chunk of chunkByArgLength(clientFiles)) {
+			await this._execP4(roboWorkspace, ['resolve', flag, `-c${changelist}`, ...chunk], {quiet: true})
+		}
 	}
 
 	private _sanitizeDescription(description: string) {
@@ -2519,9 +2852,66 @@ export class PerforceContext {
 			args = ['-p', opts.serverAddress, ...args]
 		}
 
-		args = ['-zprog=robomerge', '-zversion=' + robomergeVersion, ...args]
+		args = [...p4ProgramArgs(robomergeVersion), ...args]
 
 		return args
+	}
+
+	// The pooled-connection form of a read-only command, or null if it has to spawn p4. args are _getP4Cmd's.
+	// -ztag/-Mj give the output mode; -zprog and -zversion go with the command. -r (connection retries) doesn't apply
+	// to a held connection. -vnet.maxwait=N and timeoutMs become the command's time limit; after it the CLI runs the
+	// command with its own -vnet.maxwait, or with what's left of timeoutMs.
+	static pooledCommand(workspace: Workspace | null, args: string[], opts: ExecOpts): {server: PoolServer, request: PoolRequest, timeoutMs?: number} | null {
+		if (opts.stdin) {
+			return null
+		}
+		let user: string | undefined, prog: string | undefined, version = ''
+		let tagged = false, json = false
+		let timeoutMs = opts.timeoutMs
+		let index = 0
+		for (; index < args.length && args[index].startsWith('-'); ++index) {
+			const arg = args[index]
+			if (arg === '-u') {
+				user = args[++index]
+			}
+			// only the ones _getP4Cmd adds: the client and server go to the pool separately
+			else if (arg === '-c' || arg === '-p') {
+				if (args[++index] !== (arg === '-c' ? workspace?.name : opts.serverAddress)) {
+					return null
+				}
+			}
+			else if (arg === '-ztag') {
+				tagged = true
+			}
+			else if (arg === '-Mj') {
+				json = true
+			}
+			else if (arg.startsWith('-zprog=')) {
+				prog = arg.slice('-zprog='.length)
+			}
+			else if (arg.startsWith('-zversion=')) {
+				version = arg.slice('-zversion='.length)
+			}
+			else if (arg.startsWith('-vnet.maxwait=')) {
+				const seconds = Number(arg.slice('-vnet.maxwait='.length))
+				if (!(seconds > 0)) {
+					return null
+				}
+				timeoutMs = Math.min(seconds * 1000, timeoutMs ?? Infinity)
+			}
+			else if (!/^-r\d+$/.test(arg)) {
+				return null
+			}
+		}
+		if (!prog || (json && !tagged) || index >= args.length || !isReadOnly(args.slice(index))) {
+			return null
+		}
+		const cwd = workspace && workspace.directory && !opts.noCwd ? path.resolve(workspace.directory) : undefined
+		const request: PoolRequest = {mode: json ? 'j' : tagged ? 'z' : 't', prog, version, args: args.slice(index), client: workspace && workspace.name || undefined, cwd}
+		if ([...request.args, request.client || '', cwd || '', prog, version].some(unsendable)) {
+			return null
+		}
+		return {server: {address: opts.serverAddress, user}, request, timeoutMs}
 	}
 
 	// Cap stdout/stderr embedded in Error messages so they exceed max string length
@@ -2551,10 +2941,19 @@ export class PerforceContext {
 
 		const opts = optsIn || {}
 
+		const scope = currentScope()
+		const caller = scope && scope.caller
+		if (scope) {
+			++scope.p4Commands
+		}
+		const coreOp = currentCoreOp()
+		const command = p4CommandName(args)
 		args = PerforceContext._getP4Cmd(roboWorkspace, args, optsIn)
+		// -zprog/-zversion name the caller and are for the p4 server only: never in logs, P4 Tasks or errors
+		const shownArgs = args.filter(arg => !arg.startsWith('-zprog=') && !arg.startsWith('-zversion='))
 
 		// log what we're running
-		let cmd_rec = new CommandRecord(logger, 'p4 ' + args.join(' '));
+		let cmd_rec = new CommandRecord(logger, 'p4 ' + shownArgs.join(' '));
 		// 	logger.verbose("Executing: " + cmd_rec.cmd);
 		runningPerforceCommands.add(cmd_rec);
 
@@ -2570,7 +2969,7 @@ export class PerforceContext {
 			options.cwd = workspace.directory;
 		}
 
-		const cmdForLog = `  cmd: ${p4exe} ${args.join(' ')} ` + (options.cwd ? `(from ${options.cwd})` : '')
+		const cmdForLog = `  cmd: ${p4exe} ${shownArgs.join(' ')} ` + (options.cwd ? `(from ${options.cwd})` : '')
 		if (!opts.quiet) {
 			logger.info(cmdForLog)
 		}
@@ -2586,52 +2985,123 @@ export class PerforceContext {
 			options.env.PWD = path.resolve(options.cwd.toString());
 		}
 
+		// For analytics: p4 exits 0 after a warning on stderr (e.g. "No file(s) to resolve."), which is rejected
+		// here but isn't a p4 failure
+		let exitedNonZero = true
+		let pooled = false
+
+		// What the caller gets from a finished p4, given what execFile reports. A pooled command's result comes
+		// through here too, so both paths give the same responses and errors.
+		const settle = (err: Error | null, stdout: string | Buffer, stderr: string | Buffer, done: (response: string) => void, fail: (reason: [Error, string]) => void) => {
+			if (stderr) {
+				let errstr = "P4 Error: " + cmd_rec.cmd + "\n";
+				errstr += "STDERR:\n" + PerforceContext._truncateErrorMessage(stderr) + "\n";
+				errstr += "STDOUT:\n" + PerforceContext._truncateErrorMessage(stdout) + "\n";
+				if (opts.stdin)
+					errstr += "STDIN:\n" + PerforceContext._truncateErrorMessage(opts.stdin) + "\n";
+				fail([new Error(withoutProgramArgs(errstr)), stderr.toString().replace(newline_rex, '\n')]);
+			}
+			else if (err) {
+				let errstr = "P4 Error: " + cmd_rec.cmd + "\n" + err.toString() + "\n";
+
+				if (stdout || stderr) {
+					if (stdout)
+						errstr += "STDOUT:\n" + PerforceContext._truncateErrorMessage(stdout) + "\n";
+					if (stderr)
+						errstr += "STDERR:\n" + PerforceContext._truncateErrorMessage(stderr) + "\n";
+				}
+
+				if (opts.stdin)
+					errstr += "STDIN:\n" + PerforceContext._truncateErrorMessage(opts.stdin) + "\n";
+
+				fail([new Error(withoutProgramArgs(errstr)), stdout ? stdout.toString() : '']);
+			}
+			else {
+				const response = stdout.toString().replace(newline_rex, '\n')
+
+				if (opts.trace) {
+					const [traceResult, rest] = parseTrace(response)
+					const durationSeconds = (Date.now() - cmd_rec.start.valueOf()) / 1000
+					if (durationSeconds > 30) {
+						logger.info(`Cmd: ${cmd_rec.cmd}, duration: ${durationSeconds}s\n` + traceResult)
+					}
+					done(rest)
+				}
+				else {
+					done(response)
+				}
+			}
+		}
+
+		// A connection reset is run again with the CLI, up to retries times. A command the server refused for being
+		// at its command limit waits and runs again with the CLI, for up to SERVER_BUSY_HOLD_MS or the time limit,
+		// unless the caller asked for no retries. Only p4's output is checked, as stdin may quote anything.
+		let busyAttempts = 0
+		let busySince = 0
+		const holdWhenBusy = !optsIn || optsIn.numRetries !== 0
+		const retryOrRethrow = (retries: number) => async (reason: any): Promise<string> => {
+			if (!isExecP4Error(reason)) {
+				logger.printException(reason, 'Caught unknown/malformed rejection while in execP4:')
+				throw reason
+			}
+			const [err, output] = reason
+
+			const busyDelay = holdWhenBusy && typeof output === 'string'
+				? serverBusyRetryDelayMs(output, busyAttempts, busySince ? Date.now() - busySince : 0, opts.timeoutMs) : null
+			if (busyDelay !== null) {
+				busySince = busySince || Date.now()
+				++busyAttempts
+				logger.info(`${logger.context} server refused p4 ${command} at its command limit, running it again in ${Math.round(busyDelay / 1000)}s`)
+				await new Promise(resolve => setTimeout(resolve, busyDelay))
+				pooled = false
+				if (opts.timeoutMs) {
+					options.timeout = opts.timeoutMs
+				}
+				return doExecFile(retries)
+			}
+
+			try {
+				let retry = false
+				for (const retryable of RETRY_ERROR_MESSAGES) {
+					if (err.message.indexOf(retryable) >= 0) {
+						retry = true
+						break
+					}
+				}
+				if (retry) {
+					const msg = `${logger.context} encountered connection reset issue, retries remaining: ${retries} `
+					logger.warn(msg + `\nCommand: ${cmd_rec.cmd}`)
+
+					if (roboAnalytics) {
+						roboAnalytics.reportPerforceRetries(1)
+					}
+
+					if (retries === 1)  {
+						postToRobomergeAlerts(msg + ` \`\`\`${capAlertText(cmd_rec.cmd)}\`\`\``)
+					}
+
+					if (retries > 0)  {
+						// a retry gets the whole time limit, though a fallback from the pool got only what was left
+						pooled = false
+						if (opts.timeoutMs) {
+							options.timeout = opts.timeoutMs
+						}
+						return doExecFile(--retries)
+					}
+				}
+			}
+			catch (err) {
+				logger.printException(err, `Rejection array caught during execP4 seems to be malformed and caused an error during processing.\nArray: ${JSON.stringify(reason)}\nError:`)
+			}
+			throw [err, output]
+		}
+
 		const doExecFile = function(retries: number): Promise<string> {
 			return new Promise<string>((done, fail) => {
 				const child = execFile(p4exe, args, options, (err, stdout, stderr) => {
 					logger[logLevel]("Command Completed: " + cmd_rec.cmd);
-					// run the callback
-					if (stderr) {
-						let errstr = "P4 Error: " + cmd_rec.cmd + "\n";
-						errstr += "STDERR:\n" + PerforceContext._truncateErrorMessage(stderr) + "\n";
-						errstr += "STDOUT:\n" + PerforceContext._truncateErrorMessage(stdout) + "\n";
-						if (opts.stdin)
-							errstr += "STDIN:\n" + PerforceContext._truncateErrorMessage(opts.stdin) + "\n";
-						fail([new Error(errstr), stderr.toString().replace(newline_rex, '\n')]);
-					}
-					else if (err) {
-						let errstr = "P4 Error: " + cmd_rec.cmd + "\n" + err.toString() + "\n";
-
-						if (stdout || stderr) {
-							if (stdout)
-								errstr += "STDOUT:\n" + PerforceContext._truncateErrorMessage(stdout) + "\n";
-							if (stderr)
-								errstr += "STDERR:\n" + PerforceContext._truncateErrorMessage(stderr) + "\n";
-						}
-
-						if (opts.stdin)
-							errstr += "STDIN:\n" + PerforceContext._truncateErrorMessage(opts.stdin) + "\n";
-
-						fail([new Error(errstr), stdout ? stdout.toString() : '']);
-					}
-					else {
-						const response = stdout.toString().replace(newline_rex, '\n')
-						if (response.length > 10 * 1024) {
-							logger.info(`Response size: ${Math.round(response.length / 1024.)}K`)
-						}
-
-						if (opts.trace) {
-							const [traceResult, rest] = parseTrace(response)
-							const durationSeconds = (Date.now() - cmd_rec.start.valueOf()) / 1000
-							if (durationSeconds > 30) {
-								logger.info(`Cmd: ${cmd_rec.cmd}, duration: ${durationSeconds}s\n` + traceResult)
-							}
-							done(rest)
-						}
-						else {
-							done(response)
-						}
-					}
+					exitedNonZero = !!err
+					settle(err, stdout, stderr, done, fail)
 				});
 
 				// write some stdin if requested
@@ -2650,48 +3120,38 @@ export class PerforceContext {
 						logger.info(ex);
 					}
 				}
-			}).catch((reason: any) => {
-				if (!isExecP4Error(reason)) {
-					logger.printException(reason, 'Caught unknown/malformed rejection while in execP4:')
-					throw reason
-				}
-				const [err, output] = reason
-				
-				try {
-					let retry = false
-					for (const retryable of RETRY_ERROR_MESSAGES) {
-						if (err.message.indexOf(retryable) >= 0) {
-							retry = true
-							break
-						}	
-					}
-					if (retry) {
-						const msg = `${logger.context} encountered connection reset issue, retries remaining: ${retries} `
-						logger.warn(msg + `\nCommand: ${cmd_rec.cmd}`)
-	
-						if (roboAnalytics) {
-							roboAnalytics.reportPerforceRetries(1)
-						}
-	
-						if (retries === 1)  {
-							postToRobomergeAlerts(msg + ` \`\`\`${cmd_rec.cmd}\`\`\``)
-						}
-	
-						if (retries > 0)  {
-							return doExecFile(--retries)
-						}
-					}
-				}
-				catch (err) {
-					logger.printException(err, `Rejection array caught during execP4 seems to be malformed and caused an error during processing.\nArray: ${JSON.stringify(reason)}\nError:`)
-				}
-				throw [err, output]	
-			}).finally( () => {
-				runningPerforceCommands.delete(cmd_rec);
-			})
+			}).catch(retryOrRethrow(retries))
 		}
 
-		return doExecFile(optsIn && typeof optsIn.numRetries === 'number' && optsIn.numRetries >= 0 ? optsIn.numRetries : 3)
+		const retries = optsIn && typeof optsIn.numRetries === 'number' && optsIn.numRetries >= 0 ? optsIn.numRetries : 3
+		const pooledCommand = PerforceContext.pooledCommand(workspace, args, opts)
+		let poolFallback = false // the pool, while on, handed the command back to the CLI
+		const runPooled = async (server: PoolServer, request: PoolRequest, timeoutMs?: number) => {
+			const started = Date.now()
+			const output = await p4ConnectionPool.run(logger, server, request, timeoutMs)
+			if (!output) {
+				poolFallback = p4ConnectionPool.isOn()
+				// the CLI gets what's left of the time limit
+				if (opts.timeoutMs) {
+					options.timeout = Math.max(1, opts.timeoutMs - (Date.now() - started))
+				}
+				return doExecFile(retries)
+			}
+			logger[logLevel]("Command Completed: " + cmd_rec.cmd)
+			pooled = true
+			exitedNonZero = output.exitCode !== 0
+			// as execFile reports a non-zero exit
+			const err = exitedNonZero ? new Error(`Command failed: ${p4exe} ${args.join(' ')}\n${output.stderr}`) : null
+			return new Promise<string>((done, fail) => settle(err, output.stdout, output.stderr, done, fail)).catch(retryOrRethrow(retries))
+		}
+		const result = (pooledCommand ? runPooled(pooledCommand.server, pooledCommand.request, pooledCommand.timeoutMs) : doExecFile(retries))
+			.finally(() => runningPerforceCommands.delete(cmd_rec))
+		// once per command, retries included
+		const record = (failed: boolean) =>
+			callerStats.recordP4(caller, pooled ? `${command} (pooled)` : poolFallback ? `${command} (pool fallback)` : command,
+				Date.now() - cmd_rec.start.valueOf(), failed, coreOp)
+		result.then(() => record(false), () => record(exitedNonZero))
+		return result
 	}
 
 	private _execP4(roboWorkspace: RoboWorkspace, args: string[], optsIn?: ExecOpts) {
@@ -2748,8 +3208,50 @@ export class PerforceContext {
 	static async execAndParse(logger: ContextualLogger, roboWorkspace: RoboWorkspace, args: string[], execOptions?: ExecOpts, parseOptions?: ParseOptions) {
 
 		args = ['-ztag', '-Mj', ...args]
-		let rawResult = await PerforceContext._execP4(logger, roboWorkspace, args, execOptions)
+		const fail = (error: string, pathError: boolean) => {
+			const cmd = withoutProgramArgs(`p4 ${PerforceContext._getP4Cmd(roboWorkspace, args, execOptions).join(' ')}`)
+			const message = `P4 Error: ${cmd}\n${error}`
+			const text = error.replace(newline_rex, '\n')
+			return [pathError ? new P4PathError(message, text) : new Error(message), text]
+		}
 
+		let rawResult: string
+		try {
+			rawResult = await PerforceContext._execP4(logger, roboWorkspace, args, execOptions)
+		}
+		catch (reason) {
+			// p4 exits non-zero if any path gets an error, and the output then still holds the other
+			// paths' records and warnings: report only the errors, as from a command that exited 0.
+			// Output that isn't tagged (e.g. a failed connection, on stderr) is a failure of the
+			// command, not of a path.
+			if (parseOptions?.skipWarnings && isExecP4Error(reason)) {
+				let records: any[] | null = null
+				try {
+					records = PerforceContext.parseTaggedOutput(reason[1].replace(newline_rex, '\n'), parseOptions)
+				}
+				catch {
+				}
+				// p4 reports why it exited non-zero: output without a message (e.g. p4 was killed
+				// before writing any) is a failure of the command
+				if (records && checkTaggedResult(records, false).error !== null) {
+					const checked = checkTaggedResult(records, true)
+					if (checked.error !== null) {
+						throw fail(checked.error, true)
+					}
+					return checked.records
+				}
+			}
+			throw reason
+		}
+
+		const checked = checkTaggedResult(PerforceContext.parseTaggedOutput(rawResult, parseOptions), !!parseOptions?.skipWarnings)
+		if (checked.error !== null) {
+			throw fail(checked.error, !!parseOptions?.skipWarnings)
+		}
+		return checked.records
+	}
+
+	private static parseTaggedOutput(rawResult: string, parseOptions?: ParseOptions) {
 		let result = []
 		let startIndex = 0;
 
@@ -2770,21 +3272,7 @@ export class PerforceContext {
 			result.push(parsedResult)
 			startIndex = endIndex + 2
 		}
-
-		// Untagged info lines at level 0 are failures (e.g. "can't add existing file"); deeper
-		// levels are continuations of the line above (e.g. "also opened by") and are not.
-		// Continuations stay in the error text (they name who holds a lock) but are never returned.
-		const failed = result.some((r) => Object.hasOwn(r,'data') && ((Object.hasOwn(r,'generic') && Object.hasOwn(r,'severity')) || r.level === 0))
-		if (failed) {
-			const error = result
-							.filter((r) => Object.hasOwn(r,'data') && ((Object.hasOwn(r,'generic') && Object.hasOwn(r,'severity')) || Object.hasOwn(r,'level')))
-							.map((r) => r.data)
-							.join('')
-			const cmd = `p4 ${PerforceContext._getP4Cmd(roboWorkspace, args, execOptions).join(' ')}`
-			throw [new Error(`P4 Error: ${cmd}\n${error}`), error.replace(newline_rex, '\n')]
-		}
-
-		return result.filter((r) => !Object.hasOwn(r,'level'))
+		return result
 	}
 
 	async execAndParse(roboWorkspace: RoboWorkspace, args: string[], execOptions?: ExecOpts, parseOptions?: ParseOptions) {
@@ -2862,7 +3350,7 @@ export class PerforceContext {
 		}
 
 		if (result.length == 1 && Object.hasOwn(result[0],'data') && Object.hasOwn(result[0],'generic') && Object.hasOwn(result[0],'severity')) {
-			const cmd = `p4 ${PerforceContext._getP4Cmd(roboWorkspace, args, execOptions).join(' ')}`
+			const cmd = withoutProgramArgs(`p4 ${PerforceContext._getP4Cmd(roboWorkspace, args, execOptions).join(' ')}`)
 			throw [new Error(`P4 Error: ${cmd}\n${result[0]['data']}`), result[0]['data'].replace(newline_rex, '\n')]
 		}
 

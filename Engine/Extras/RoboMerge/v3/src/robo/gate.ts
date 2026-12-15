@@ -3,11 +3,13 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { ContextualLogger, sanitizeError } from "../common/logger";
-import { P4_FORCE, Change, PerforceContext, Workspace } from "../common/perforce";
+import { ContextualLogger } from "../common/logger";
+import { P4_FORCE, Change, P4PathError, PerforceContext, Workspace } from "../common/perforce";
+import { MAX_ARG_CHARS } from "../common/p4util";
 import { gatesSame, GateEventContext, GateInfo } from "./branch-interfaces"
 import { DAYS_OF_THE_WEEK, CommonOptionFields, IntegrationWindowPane } from "./branchdefs"
 import { BotEventTriggers } from "./events"
+import { GateFileRead, GateFiles, PATH_ERROR_ALERT_AFTER_MS } from "./gate-files"
 import { Context } from "./settings"
 
 
@@ -22,79 +24,29 @@ export type GateContext = {
 	options: GateOptions
 	p4: PerforceContext | null // only allowed to be null for unit tests
 	logger: ContextualLogger
+	// who the gate is for, e.g. in the alert naming a gate file's readers
+	name?: string
+	// alerts that a gate file has become unreadable
+	alertUnreadable?: (path: string, reason: string, readers: string[]) => Promise<void>
+	// Perforce is failing across the service: the outage alert covers it, so a read leaves the alert for later
+	p4Failing?: () => boolean
 }
 
-async function getRequestedGateCl(context: GateContext, previousGateInfo?: GateInfo | null): Promise<GateInfo | null> {
-
+// What the configured gate is (null: no gate), or why that isn't known. Only a gate file that no longer exists,
+// or says Change 0, removes the gate.
+async function getRequestedGate(context: GateContext, maxAgeMs: number, claimAlert = true): Promise<GateInfo | null | {unreadable: string, alert: boolean}> {
 	const lastGoodCLPath = context.options.lastGoodCLPath
 	if (!lastGoodCLPath) {
 		return null
 	}
-
 	if (typeof(lastGoodCLPath) === 'number') {
 		return {cl: lastGoodCLPath}
 	}
-
-	let clString = null
-	try {
-		clString = await context.p4!.print(lastGoodCLPath)
+	const read = await GateFiles.forServer(context.p4!).read(lastGoodCLPath, maxAgeMs, context.name || context.logger.context, context.logger, claimAlert)
+	if (read.kind === 'unreadable') {
+		return {unreadable: read.reason, alert: read.alert}
 	}
-	catch (err) {
-		context.logger.printException(err, `Error reading last good CL from ${lastGoodCLPath}`)
-	}
-	if (!clString) {
-		return null
-	}
-
-	let clInfo: any;
-	try {
-		clInfo = JSON.parse(clString)
-	}
-	catch (err) {
-		context.logger.printException(err, `Error parsing last good CL from ${lastGoodCLPath}`)
-	}
-
-	if (!clInfo.Change) {
-		context.logger.warn(`No last good CL found in ${lastGoodCLPath}`)
-		return null
-	}
-
-	const cl = typeof(clInfo.Change) === 'string' ? parseInt(clInfo.Change) : clInfo.Change
-	if (!Number.isInteger(cl) || cl < 0) {
-		context.logger.warn(`No last good CL found in ${lastGoodCLPath}`)
-		return null
-	}
-
-	const result: GateInfo = {cl}
-	// new goodCL: update link and date
-	if (clInfo.Url) {
-		result.link = clInfo.Url
-	}
-	if (previousGateInfo && previousGateInfo.cl === cl) {
-		if (previousGateInfo.timestamp) {
-			result.timestamp = previousGateInfo.timestamp
-		}
-	}
-	else {
-		try {
-			const description = await context.p4!.describe(cl)
-			if (description.date) {
-				result.timestamp = description.date.getTime()
-			}
-		}
-		catch (err) {
-			context.logger.warn(sanitizeError(`Could not describe gate CL ${cl}: ${err}`))
-		}
-	}
-
-	if (clInfo.integrationWindow) {
-		result.integrationWindow = clInfo.integrationWindow
-		if (clInfo.invertIntegrationWindow) {
-			result.invertIntegrationWindow = true
-		}
-	}
-
-	return result
+	return read.kind === 'gate' ? read.gate : null
 }
 
 // The temporary gate clamps the configured (branchmap) gate downward: the effective
@@ -239,57 +191,77 @@ export class Gate {
 			// The configured (branchmap) gate is the base; the temporary gate clamps it
 			// downward (and acts as the sole gate when none is configured). The effective
 			// gate is the lower of the two -- see clampGate.
-			// Pass the previous *configured* gate (not mostRecentGate, which may be the
-			// clamped temp gate) so getRequestedGateCl can reuse the cached timestamp when
-			// the gate file is unchanged -- otherwise it re-describes every tick while clamping.
-			const configuredGate = this.context.options.lastGoodCLPath
-				? await getRequestedGateCl(this.context, this.lastConfiguredGate)
-				: null
-			this.lastConfiguredGate = configuredGate
-			const gateInfo = clampGate(configuredGate, this.temporaryGate)
-			if (!gateInfo) {
-				// Clear any lingering gate state. Cover both the catching-up case
-				// (currentGateInfo set) and the waiting-for-integration-window case,
-				// where currentGateInfo is null but a gate sits in queuedGates. Without
-				// the queue check the edge stays stuck on 'waiting for integration
-				// window' after the gate is removed, and it survives restarts because
-				// the queue is persisted.
-				if (this.currentGateInfo || this.queuedGates.length > 0) {
-					if (this.currentGateInfo && this.isGateOpen()) {
-						this.context.logger.info(`Gate ${this.currentGateInfo.cl} removed while catching up`)
-						this.reportCaughtUp()
+			const requested = await getRequestedGate(this.context, this.readMaxAgeMs, !this.context.p4Failing?.())
+			const unreadable = requested !== null && 'unreadable' in requested
+			if (unreadable) {
+				// closed until the file reads again (see getGateClosedMessage), with the gates left as they are
+				if (this.unreadableReason !== requested.unreadable) {
+					this.unreadableReason = requested.unreadable
+					dirty = true
+				}
+				if (requested.alert && this.context.alertUnreadable && typeof this.context.options.lastGoodCLPath === 'string') {
+					const path = this.context.options.lastGoodCLPath
+					this.context.alertUnreadable(path, requested.unreadable, GateFiles.forServer(this.context.p4!).readersOf(path))
+						.catch(err => this.context.logger.printException(err, 'Could not alert that a gate file is unreadable'))
+				}
+			}
+			else if (this.unreadableReason) {
+				this.context.logger.info('Gate file readable again')
+				this.unreadableReason = null
+				dirty = true
+			}
+			const configuredGate = unreadable ? null : requested as GateInfo | null
+			if (!unreadable) {
+				this.lastConfiguredGate = configuredGate
+				const gateInfo = clampGate(configuredGate, this.temporaryGate)
+				if (!gateInfo) {
+					// Clear any lingering gate state. Cover both the catching-up case
+					// (currentGateInfo set) and the waiting-for-integration-window case,
+					// where currentGateInfo is null but a gate sits in queuedGates. Without
+					// the queue check the edge stays stuck on 'waiting for integration
+					// window' after the gate is removed, and it survives restarts because
+					// the queue is persisted.
+					if (this.currentGateInfo || this.queuedGates.length > 0) {
+						if (this.currentGateInfo && this.isGateOpen()) {
+							this.context.logger.info(`Gate ${this.currentGateInfo.cl} removed while catching up`)
+							this.reportCaughtUp()
+						}
+
+						this.currentGateInfo = null
+						this.queuedGates.length = 0
+						dirty = true
 					}
 
-					this.currentGateInfo = null
-					this.queuedGates.length = 0
+					return
+				}
+
+				if (!mostRecentGate) {
+					// ooh look, our first gate
+					this.queuedGates.push(gateInfo)
+					dirty = true
+				}
+				else if (!gatesSame(mostRecentGate, gateInfo)) {
+					this.processGateChange(gateInfo)
 					dirty = true
 				}
 
-				return
-			}
+				// sanity check
+				if (!this.currentGateInfo && this.queuedGates.length === 0) {
+					throw new Error('seem to have ignored gate!')
+				}
 
-			if (!mostRecentGate) {
-				// ooh look, our first gate
-				this.queuedGates.push(gateInfo)
-				dirty = true
-			}
-			else if (!gatesSame(mostRecentGate, gateInfo)) {
-				this.processGateChange(gateInfo)
-				dirty = true
-			}
-
-			// sanity check
-			if (!this.currentGateInfo && this.queuedGates.length === 0) {
-				throw new Error('seem to have ignored gate!')
-			}
-
-			// if no current and in window, kick off new
-			if (this.queuedGates.length > 0 && (!this.currentGateInfo || this.currentGateInfo.cl <= this.lastCl) ) {
-				if (this.tryNextGate(this.lastCl)) {
-					this.reportCatchingUp()
-					dirty = true
+				// if no current and in window, kick off new
+				if (this.queuedGates.length > 0 && (!this.currentGateInfo || this.currentGateInfo.cl <= this.lastCl) ) {
+					if (this.tryNextGate(this.lastCl)) {
+						this.reportCatchingUp()
+						dirty = true
+					}
 				}
 			}
+		}
+		catch (err) {
+			// the edge doesn't wait for its gate's tick, so a throw here would end the process
+			this.context.logger.printException(err, 'Gate check failed')
 		}
 		finally {
 			if (dirty) {
@@ -436,6 +408,9 @@ export class Gate {
 	}
 
 	getGateClosedMessage() {
+		if (this.unreadableReason) {
+			return `gate file unreadable: ${this.unreadableReason}`
+		}
 		// gate prevents integrations in two cases:
 		//	- we've caught up with the most recent gate
 		//	- integration window is preventing catching up to the next gate
@@ -481,6 +456,10 @@ export class Gate {
 		if (closedMessage) {
 			outStatus.gateClosedMessage = closedMessage
 		}
+		if (this.unreadableReason) {
+			outStatus.gateUnreadable = this.unreadableReason
+			outStatus.lastGoodCLPath = this.context.options.lastGoodCLPath
+		}
 
 		if (this.context.options.waitingForCISLink) {
 			outStatus.waitingForCISLink = this.context.options.waitingForCISLink
@@ -503,9 +482,11 @@ export class Gate {
 			return null
 		}
 	
-		const prevCl = await getRequestedGateCl(this.context)
-		if (prevCl == null) {
-			this.context.logger.error('Cannot set a Gate CL if lastGoodCLPath is not a perforce path')
+		// read afresh, as the file is about to be edited; an alert is left to the edges' own reads
+		const prevCl = await getRequestedGate(this.context, 0, false)
+		if (prevCl === null || 'unreadable' in prevCl) {
+			this.context.logger.error(prevCl ? `Cannot set a Gate CL: could not read the gate file ${lastGoodCLPath}: ${prevCl.unreadable}`
+				: `Cannot set a Gate CL: the gate file ${lastGoodCLPath} has no gate`)
 			return null
 		}
 	
@@ -755,6 +736,10 @@ export class Gate {
 		if (this.queuedGates.length > 0) {
 			data.queued = this.queuedGates
 		}
+		// kept so a restart doesn't open the edge before its gate file is read again
+		if (this.unreadableReason) {
+			data.unreadable = this.unreadableReason
+		}
 		this.persistence.set(GATE_INFO_KEY, data)
 		this.persistence.set(BYPASS_KEY, this.bypass)
 		this.persistence.set(TEMP_GATE_KEY, this.temporaryGate)
@@ -770,6 +755,9 @@ export class Gate {
 			this.context.logger.info(`Restoring saved gate info: current ${saved.current && saved.current.cl}`)
 
 			const version = saved.version || 0
+			if (saved.unreadable) {
+				this.unreadableReason = saved.unreadable
+			}
 
 			if (saved.current) {
 				this.currentGateInfo = saved.current
@@ -831,6 +819,15 @@ export class Gate {
 	// display so the green CIS gate + its link stay visible even while a temporary
 	// gate is clamping below it (the clamp folds a link-less gate into currentGateInfo).
 	private lastConfiguredGate: GateInfo | null = null
+
+	// why the gate file can't be read now, which closes the edge
+	private unreadableReason: string | null = null
+
+	// A gate file answer may be a tick old: the edge acts on it at its next tick anyway
+	private get readMaxAgeMs() {
+		const config = 'from' in this.eventContext && this.eventContext.from.parent && this.eventContext.from.parent.config
+		return config ? config.checkIntervalSecs * 1000 : 0
+	}
 
 	// info only
 
@@ -1285,8 +1282,278 @@ export async function runTests(parentLogger: ContextualLogger) {
 
 	// try to test the case where I was missing a caught up message
 
+	await gateFilesTests()
+	await gateFileReadTests()
+
 	if (fails === 0) {
 		logger.info(colors.info(`Gate tests succeeded (${assertions} assertions)`))
 	}
 	return fails
+
+	// A p4 stand-in serving gate files: path (lower case) -> head rev and text, or absent
+	function gateFilesP4(serverAddress: string, files: Map<string, {rev: number, text: string, action?: string}>) {
+		const calls = {fstat: 0, print: [] as string[], describe: 0}
+		const p4 = {
+			serverAddress,
+			fstatFails: false,
+			printFails: false,
+			// a path p4 reports an error for: it fails any fstat it is in
+			errorPath: '',
+			async fstat(_ws: any, pathOrPaths: string | string[]) {
+				++calls.fstat
+				const paths = typeof pathOrPaths === 'string' ? [pathOrPaths] : pathOrPaths
+				if (p4.fstatFails) {
+					throw new Error('P4 Error: connect failed')
+				}
+				if (p4.errorPath && paths.includes(p4.errorPath)) {
+					throw new P4PathError('P4 Error', `${p4.errorPath} - must refer to client or a depot.`)
+				}
+				return paths.filter(p => files.has(p.toLowerCase())).map(p => {
+					const f = files.get(p.toLowerCase())!
+					// p4 answers with the depot's own case
+					return {depotFile: p.toUpperCase(), headRev: String(f.rev), headAction: f.action || 'edit'}
+				})
+			},
+			async print(pathAndRev: string) {
+				calls.print.push(pathAndRev)
+				if (p4.printFails) {
+					throw new Error('P4 Error: print failed')
+				}
+				const [path, rev] = pathAndRev.split('#')
+				const f = files.get(path.toLowerCase())!
+				return parseInt(rev) === f.rev ? f.text : 'stale'
+			},
+			async describe() {
+				++calls.describe
+				return {date: new Date(0)}
+			},
+		}
+		return {p4, calls}
+	}
+	function gateText(change: number | string, url?: string) {
+		return JSON.stringify(url ? {Change: change, Url: url} : {Change: change})
+	}
+	function gateCl(read: GateFileRead) {
+		return read.kind === 'gate' ? read.gate.cl : read.kind
+	}
+
+	async function gateFilesTests() {
+		testName = 'gate files'
+		const files = new Map<string, {rev: number, text: string, action?: string}>([
+			['//gates/a.json', {rev: 1, text: gateText(10)}],
+			['//other/b.json', {rev: 3, text: gateText(20)}]])
+		const {p4, calls} = gateFilesP4('gatefiles:1', files)
+		let now = 0
+		const gateFiles = new GateFiles(p4 as any as PerforceContext, () => now)
+
+		assert(gateCl(await gateFiles.read('//gates/a.json', 30000, 'e1', logger)) === 10 && calls.fstat === 1 && calls.describe === 1,
+			'first read: one fstat, a print and a describe')
+		// a second file, in another directory, joins the next fstat
+		assert(gateCl(await gateFiles.read('//Other/B.json', 30000, 'e2', logger)) === 20 && calls.fstat === 2, 'a new path is fstat-ed straight away')
+		const reads = await Promise.all(['e1', 'e3', 'e4'].map(reader => gateFiles.read('//gates/a.json', 30000, reader, logger)))
+		assert(reads.every(r => gateCl(r) === 10) && calls.fstat === 2 && calls.print.length === 2 && calls.describe === 2,
+			'edges sharing a file, within maxAge, cost nothing more')
+		assert(gateFiles.readersOf('//GATES/A.JSON').join() === 'e1,e3,e4', `readers: ${gateFiles.readersOf('//gates/a.json')}`)
+
+		now = 31000
+		files.set('//gates/a.json', {rev: 2, text: gateText(11)})
+		assert(gateCl(await gateFiles.read('//gates/a.json', 30000, 'e1', logger)) === 11 && gateCl(await gateFiles.read('//other/b.json', 30000, 'e2', logger)) === 20
+			&& calls.fstat === 3 && calls.print.join() === '//gates/a.json#1,//Other/B.json#3,//gates/a.json#2' && calls.describe === 3,
+			`one fstat for both files, and only the changed one printed and described: ${calls.print.join()}`)
+		now = 62000
+		files.set('//gates/a.json', {rev: 3, text: gateText(11, 'https://ci/job')})
+		const relinked = await gateFiles.read('//gates/a.json', 30000, 'e1', logger)
+		assert(relinked.kind === 'gate' && relinked.gate.link === 'https://ci/job' && calls.describe === 3, 'a new revision at the same CL is not described again')
+
+		now = 93000
+		files.set('//gates/a.json', {rev: 4, text: gateText(0)})
+		assert(gateCl(await gateFiles.read('//gates/a.json', 30000, 'e1', logger)) === 'none', 'Change 0 is no gate')
+		now = 124000
+		files.set('//gates/a.json', {rev: 5, text: gateText(12), action: 'delete'})
+		assert(gateCl(await gateFiles.read('//gates/a.json', 30000, 'e1', logger)) === 'none', 'a deleted gate file is no gate')
+
+		const unreadable = (read: GateFileRead) => read.kind === 'unreadable' ? `${read.reason}${read.alert ? ' (alert)' : ''}` : 'readable'
+		now = 155000
+		files.set('//gates/a.json', {rev: 6, text: 'not json'})
+		const bad1 = unreadable(await gateFiles.read('//gates/a.json', 30000, 'e1', logger))
+		const bad2 = unreadable(await gateFiles.read('//gates/a.json', 30000, 'e3', logger))
+		assert(bad1 === 'it is not valid JSON (alert)' && bad2 === 'it is not valid JSON', `a bad file is unreadable, alerted once: ${bad1} / ${bad2}`)
+		now = 186000
+		files.set('//gates/a.json', {rev: 7, text: gateText(13)})
+		assert(gateCl(await gateFiles.read('//gates/a.json', 30000, 'e1', logger)) === 13, 'it reads again once fixed')
+		now = 217000
+		files.set('//gates/a.json', {rev: 8, text: JSON.stringify({Url: 'x'})})
+		assert(unreadable(await gateFiles.read('//gates/a.json', 30000, 'e1', logger)) === 'it has no valid Change (alert)', 'breaking again alerts again')
+
+		now = 248000
+		p4.fstatFails = true
+		const down = unreadable(await gateFiles.read('//other/b.json', 30000, 'e2', logger))
+		p4.fstatFails = false
+		assert(down === 'Perforce did not answer', `Perforce failing as a whole is unreadable but not alerted: ${down}`)
+
+		now = 279000
+		files.set('//other/b.json', {rev: 4, text: gateText(21)})
+		p4.printFails = true
+		const printFailed = unreadable(await gateFiles.read('//other/b.json', 30000, 'e2', logger))
+		p4.printFails = false
+		assert(printFailed === 'it could not be printed' && gateCl(await gateFiles.read('//other/b.json', 30000, 'e2', logger)) === 21,
+			'a failed print is unreadable, and printed again next time')
+
+		// a path p4 errors on fails the fstat of all of them: they are asked one at a time, so only it fails
+		now = 310000
+		files.set('//gates/c.json', {rev: 1, text: gateText(30)})
+		p4.errorPath = '//gone/bad.json'
+		const bad = unreadable(await gateFiles.read('//gone/bad.json', 30000, 'e5', logger))
+		assert(bad === 'Perforce reported an error for it' && gateCl(await gateFiles.read('//gates/c.json', 30000, 'e6', logger)) === 30
+			&& gateCl(await gateFiles.read('//other/b.json', 30000, 'e2', logger)) === 21, `an error on one path costs only that path: ${bad}`)
+
+		// a read that won't alert, e.g. setting the gate CL, leaves the alert to the next reader
+		now = 341000
+		p4.errorPath = ''
+		files.set('//gates/c.json', {rev: 2, text: 'not json'})
+		const quiet = unreadable(await gateFiles.read('//gates/c.json', 30000, 'e6', logger, false))
+		const loud = unreadable(await gateFiles.read('//gates/c.json', 30000, 'e7', logger))
+		assert(quiet === 'it is not valid JSON' && loud === 'it is not valid JSON (alert)', `a read not claiming the alert leaves it: ${quiet} / ${loud}`)
+
+		// every path failing on its own, with several asked, is Perforce failing (e.g. the login expired), not the files
+		testName = 'gate files: every path failing'
+		const allFail = gateFilesP4('gatefiles:allfail', new Map([['//gates/x.json', {rev: 1, text: gateText(1)}], ['//gates/y.json', {rev: 1, text: gateText(2)}]]))
+		const allFailFiles = new GateFiles(allFail.p4 as any as PerforceContext, () => 0)
+		await allFailFiles.read('//gates/x.json', 30000, 'ex', logger)
+		await allFailFiles.read('//gates/y.json', 30000, 'ey', logger)
+		const realFstat = allFail.p4.fstat
+		allFail.p4.fstat = async () => { throw new P4PathError('P4 Error', 'Your session has expired, please login again.') }
+		const expired = unreadable(await allFailFiles.read('//gates/x.json', 0, 'ex', logger))
+		allFail.p4.fstat = realFstat
+		assert(expired === 'Perforce did not answer', `not alerted for every file: ${expired}`)
+
+		// an overloaded server errors on some paths and not others: an error on a path alerts only once it lasts
+		testName = 'gate files: a p4 error on a path'
+		const pathError = gateFilesP4('gatefiles:patherror', new Map([['//gates/p.json', {rev: 1, text: gateText(1)}], ['//gates/q.json', {rev: 1, text: gateText(2)}]]))
+		let errorNow = 0
+		const pathErrorFiles = new GateFiles(pathError.p4 as any as PerforceContext, () => errorNow)
+		await pathErrorFiles.read('//gates/p.json', 0, 'ep', logger)
+		await pathErrorFiles.read('//gates/q.json', 0, 'eq', logger)
+		pathError.p4.errorPath = '//gates/p.json'
+		const refused = unreadable(await pathErrorFiles.read('//gates/p.json', 0, 'ep', logger))
+		errorNow = PATH_ERROR_ALERT_AFTER_MS - 1
+		const stillRefused = unreadable(await pathErrorFiles.read('//gates/p.json', 0, 'ep', logger))
+		pathError.p4.errorPath = ''
+		const cleared = gateCl(await pathErrorFiles.read('//gates/p.json', 0, 'ep', logger))
+		assert(refused === 'Perforce reported an error for it' && stillRefused === refused && cleared === 1,
+			`an error that clears within the window doesn't alert: ${refused} / ${stillRefused} / ${cleared}`)
+
+		pathError.p4.errorPath = '//gates/p.json'
+		errorNow += 1000
+		const again = unreadable(await pathErrorFiles.read('//gates/p.json', 0, 'ep', logger))
+		errorNow += PATH_ERROR_ALERT_AFTER_MS
+		const lasted = unreadable(await pathErrorFiles.read('//gates/p.json', 0, 'ep', logger))
+		const after = unreadable(await pathErrorFiles.read('//gates/p.json', 0, 'ep', logger))
+		pathError.p4.errorPath = ''
+		assert(again === 'Perforce reported an error for it' && lasted === 'Perforce reported an error for it (alert)' && after === again,
+			`the window starts again after a clean read, and an error that lasts alerts once: ${again} / ${lasted} / ${after}`)
+
+		testName = 'gate files: paths'
+		files.set('//gates/c.json', {rev: 3, text: gateText(31)})
+		now = 372000
+		assert(gateCl(await gateFiles.read('//gates/c.json#head', 30000, 'e8', logger)) === 31, 'a revision in the path is dropped: the head is read')
+		await gateFiles.read('//other/b.json', 30000, 'e6', logger)
+		assert(!gateFiles.readersOf('//gates/c.json').includes('e6') && gateFiles.readersOf('//other/b.json').includes('e6'),
+			'an edge that moves to another gate file is a reader of the new one only')
+
+		// however many gates there are, no command line is too long
+		testName = 'gate files: many gates'
+		const many = new Map<string, {rev: number, text: string}>()
+		// paths long enough for about three commands at this platform's limit
+		const manyPaths = Array.from({length: 1000}, (_, i) => `//gates/${'x'.repeat(Math.ceil(MAX_ARG_CHARS / 400))}/gate${i}.json`)
+		manyPaths.forEach((path, i) => many.set(path.toLowerCase(), {rev: 1, text: gateText(i + 1)}))
+		const manyP4 = gateFilesP4('gatefiles:many', many)
+		const manyFiles = new GateFiles(manyP4.p4 as any as PerforceContext, () => 0)
+		for (const path of manyPaths) {
+			await manyFiles.read(path, 30000, 'edge', logger)
+		}
+		const cls = await Promise.all(manyPaths.map(path => manyFiles.read(path, 30000, 'edge', logger)))
+		assert(cls.every((read, i) => gateCl(read) === i + 1), 'every gate read')
+		const fstatsBefore = manyP4.calls.fstat
+		await manyFiles.read(manyPaths[0], 0, 'edge', logger)
+		const perRound = manyP4.calls.fstat - fstatsBefore
+		assert(perRound > 1 && perRound < 10, `one round of 1000 gates is split into a few commands: ${perRound}`)
+	}
+
+	async function gateFileReadTests() {
+		const gateFile = '//gates/edge.json'
+		const files = new Map<string, {rev: number, text: string, action?: string}>([[gateFile, {rev: 1, text: gateText(100)}]])
+		const {p4} = gateFilesP4('gatefileread:1', files)
+		const alerts: string[] = []
+		const makeGate = (name: string, p4Failing?: () => boolean) => {
+			const et = new DummyEventTriggers(50)
+			return new Gate(et, {options: {lastGoodCLPath: gateFile}, p4: p4 as any as PerforceContext, logger, name,
+				alertUnreadable: async (path, reason, readers) => { alerts.push(`${path}: ${reason} [${readers.join()}]`) }, p4Failing})
+		}
+		const status = (gate: Gate) => {
+			const out: {[key: string]: any} = {}
+			gate.applyStatus(out)
+			return out
+		}
+
+		testName = 'gate file: an unreadable file closes the edge'
+		const gate = makeGate('edge A')
+		await gate.tick()
+		assert(gate.getMostRecentGate()?.cl === 100 && gate.isGateOpen(), 'catching up to the gate at 100')
+
+		files.set(gateFile, {rev: 2, text: 'not json'})
+		await gate.tick()
+		assert(!gate.isGateOpen() && gate.getGateClosedMessage() === 'gate file unreadable: it is not valid JSON'
+			&& status(gate).gateUnreadable === 'it is not valid JSON' && gate.getMostRecentGate()?.cl === 100,
+			`closed with the reason, gates kept: ${gate.getGateClosedMessage()}`)
+		await gate.tick()
+		assert(alerts.length === 1 && alerts[0] === `${gateFile}: it is not valid JSON [edge A]`, `alerted once: ${alerts.join(' | ')}`)
+
+		files.set(gateFile, {rev: 3, text: gateText(120)})
+		await gate.tick()
+		assert(gate.getMostRecentGate()?.cl === 120 && gate.isGateOpen() && !status(gate).gateUnreadable, 'readable again: open and moved on')
+
+		p4.fstatFails = true
+		await gate.tick()
+		p4.fstatFails = false
+		assert(!gate.isGateOpen() && alerts.length === 1, 'Perforce failing closes the edge without an alert')
+		await gate.tick()
+		assert(gate.isGateOpen(), 'and it opens again with Perforce')
+
+		files.set(gateFile, {rev: 4, text: gateText(0)})
+		await gate.tick()
+		assert(!gate.getMostRecentGate() && gate.isGateOpen(), 'Change 0 removes the gate')
+		files.delete(gateFile)
+		await gate.tick()
+		assert(!gate.getMostRecentGate() && gate.isGateOpen(), 'a gate file that no longer exists removes the gate')
+
+		testName = 'gate file: unreadable since start is closed'
+		files.set(gateFile, {rev: 5, text: 'not json'})
+		const fresh = makeGate('edge B')
+		await fresh.tick()
+		assert(!fresh.isGateOpen() && alerts.length === 2, `no gate known, and closed rather than open: ${alerts.join(' | ')}`)
+
+		testName = 'gate file: unreadable survives a restart'
+		const saved = new Map<string, any>()
+		const persistence = {get: (key: string) => saved.get(key), set: (key: string, value: any) => { saved.set(key, value) }} as any as Context
+		const withPersistence = (name: string) => new Gate(new DummyEventTriggers(50),
+			{options: {lastGoodCLPath: gateFile}, p4: p4 as any as PerforceContext, logger, name}, persistence)
+		await withPersistence('edge C').tick()
+		const restarted = withPersistence('edge C')
+		assert(!restarted.isGateOpen(), 'closed before its first read after a restart')
+		files.set(gateFile, {rev: 6, text: gateText(130)})
+		await restarted.tick()
+		assert(restarted.isGateOpen() && restarted.getMostRecentGate()?.cl === 130, 'and open again once the file reads')
+
+		testName = 'gate file: no alert while Perforce is failing'
+		let p4Failing = true
+		const duringOutage = makeGate('edge D', () => p4Failing)
+		files.set(gateFile, {rev: 7, text: 'not json'})
+		await duringOutage.tick()
+		assert(!duringOutage.isGateOpen() && alerts.length === 2, `closed, and the outage alert covers it: ${alerts.join(' | ')}`)
+		p4Failing = false
+		await duringOutage.tick()
+		assert(alerts.length === 3 && alerts[2].startsWith(`${gateFile}: it is not valid JSON [`),
+			`alerted once Perforce is back, if the file is still bad: ${alerts.join(' | ')}`)
+	}
 }

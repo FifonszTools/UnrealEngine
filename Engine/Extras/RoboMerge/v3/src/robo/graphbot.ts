@@ -2,9 +2,10 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 import * as Sentry from '@sentry/node';
+import { runAsCaller, runAsRoboMerge } from '../common/caller';
 import { ContextualLogger } from '../common/logger';
 import { Mailer } from '../common/mailer';
-import { PerforceContext } from '../common/perforce';
+import { isExecP4Error, PerforceContext } from '../common/perforce';
 import { AutoBranchUpdater } from './autobranchupdater';
 import { bindBadgeHandler } from './badges';
 import { claimsOn, edgeRecordHasState, loadUnloadedBots, MigrationBot, pendingBotMigrations,
@@ -17,7 +18,7 @@ import { BranchGraph } from './branchgraph';
 import { PersistentConflict } from './conflict-interfaces';
 import { BotEventHandler, BotEventTriggers, UserNotificationEvent } from './events';
 import { NodeBot, QueuedChangeOutcome } from './nodebot';
-import { bindBotNotifications, BotNotifications, postMessageToChannel, postToRobomergeAlerts, SlackMessages } from './notifications';
+import { bindBotNotifications, BotNotifications, capAlertText, postMessageToChannel, postToRobomergeAlerts, SlackMessages } from './notifications';
 import { PersistedSlackMessages } from './persistedmessages';
 import { roboAnalytics } from './roboanalytics';
 import { RoboArgs } from './roboargs';
@@ -29,6 +30,8 @@ import { GraphBotState } from "./status-types"
 import { TickJournal } from './tick-journal';
 import { GraphAPI } from './graph';
 import * as p4util from '../common/p4util';
+import { publishBranchmap, PublishedBranchmap } from './query-graph';
+import { BotStatusSnapshot, publishBotStatus } from './query-ipc';
 
 // probably get the gist after 2000 characters
 const MAX_ERROR_LENGTH_TO_REPORT = 2000
@@ -37,6 +40,8 @@ export type ReloadListeners = (graphBot: GraphBot, logger: ContextualLogger) => 
 export class GraphBot implements BotEventHandler {
 	static dataDirectory: string
 	branchGraph!: BranchGraph
+	// what branchGraph was built from, for the query process
+	published!: PublishedBranchmap
 	filename!: string
 	reloadAsyncListeners = new Set<ReloadListeners>()
 	autoUpdater: AutoBranchUpdater | null = null
@@ -78,37 +83,30 @@ export class GraphBot implements BotEventHandler {
 		const fileText = require('fs').readFileSync(branchSettingsPath, 'utf8')
 
 		const result = await BranchDefs.parseAndValidate(graphBot.botLogger, fileText, false, botname)
+		let startupError: string | null = null
 		if (!result.branchGraphDef) {
-			const parseError = result.validationErrors.length === 0 ? 'Failed to parse' : result.validationErrors.join('\n')
+			startupError = result.validationErrors.length === 0 ? 'Failed to parse' : result.validationErrors.join('\n')
+		}
+		else {
+			graphBot.branchGraph.config = result.config
+			graphBot.published = publishBranchmap(botname, result.config, result.branchGraphDef)
+			try {
+				graphBot.branchGraph._initFromBranchDefInternal(result.branchGraphDef)
+			}
+			catch (exc) {
+				startupError = String(exc)
+			}
+		}
+
+		// any branchmap error halts the service: a bot left out changes how the others behave
+		if (startupError !== null) {
 			const file: SlackFile = {
-				content: parseError,
+				content: startupError,
 				channels: RoboArgs.slackAlertChannel,
 				filename: "branchspecerrors.txt"
 			}
 			await postToRobomergeAlerts(`@here Failed to create bot ${botname.toUpperCase()}.\nHalting service startup.`, [file])
-			throw new Error(parseError)
-		}
-
-		graphBot.branchGraph.config = result.config
-
-		let error: string | null = null
-		try {
-			graphBot.branchGraph._initFromBranchDefInternal(result.branchGraphDef)
-		}
-		catch (exc) {
-			// reset - don't keep a partially configured bot around
-			graphBot.branchGraph = new BranchGraph(botname)
-			graphBot.branchGraph.config = result.config
-			graphBot.branchGraph._initFromBranchDefInternal(null)
-			error = String(exc);
-			graphBot.branchmapLoadFailed = true
-		}
-
-		// start empty bot on error - can be fixed up by branch definition check-in
-		if (error) {
-			const msg = `Problem starting up bot ${botname.toUpperCase()}: ${error}`
-			graphBot.botLogger.error(msg);
-			await postToRobomergeAlerts(`@here ${msg}`)
+			throw new Error(startupError)
 		}
 
 		// Former-name -> current-name migrations, applied inside CreateAsync before its
@@ -131,10 +129,6 @@ export class GraphBot implements BotEventHandler {
 			.map(branch => ({ newName: branch.upperName, previousNames: branch.config.previousNames! }))
 	}
 
-	/** Set when this bot's branchmap failed to build at startup and it runs empty, so its
-	 *  graph says nothing about what it declares. */
-	branchmapLoadFailed = false
-
 	/** This bot as the migration code sees it, optionally with a different branch graph. */
 	asMigrationBot(branchGraph: BranchGraph = this.branchGraph): MigrationBot {
 		return { settings: this.settings, branchGraph }
@@ -156,10 +150,11 @@ export class GraphBot implements BotEventHandler {
 		const newGraph = new BranchGraph(this.branchGraph.botname)
 		newGraph.config = config
 		try {
-			newGraph._initFromBranchDefInternal(def)
+			// a copy: building changes the definition, and the reload builds and publishes this one
+			newGraph._initFromBranchDefInternal(JSON.parse(JSON.stringify(def)))
 		}
 		catch (err) {
-			// the reload itself reports a branchmap that cannot be built
+			// the reload refuses a branchmap that cannot be built before asking
 			return result
 		}
 
@@ -196,9 +191,8 @@ export class GraphBot implements BotEventHandler {
 
 		return result
 	}
-	/** Nodes and edges with persisted state that `newGraph` no longer declares. Normally only
-	 *  what the current branchmap declares; every record if it failed to load at startup (its
-	 *  graph is empty then). Names are this bot's. */
+	/** Nodes and edges with persisted state that the current branchmap declares and `newGraph`
+	 *  no longer does. Names are this bot's. */
 	private droppedWithState(newGraph: BranchGraph) {
 		const dropped: { what: string, node: string[], target?: string[] }[] = []
 		const namesOf = (name: string) => {
@@ -207,9 +201,6 @@ export class GraphBot implements BotEventHandler {
 		}
 		const declares = (node: string, target?: string) => {
 			const branch = this.branchGraph.getBranch(node)
-			if (this.branchmapLoadFailed) {
-				return true
-			}
 			return !!branch && (!target || branch.flowsTo.some(flow => this.branchGraph.getBranch(flow)?.upperName === target))
 		}
 		for (const [node, record] of Object.entries(this.settings.object)) {
@@ -402,7 +393,7 @@ export class GraphBot implements BotEventHandler {
 		// A queued request can crash the bot while a reload is under way: leave it stopped, as
 		// any other crash does, so Restart runs the startup cleanup
 		if (this.lastError) {
-			this.botLogger.info(`Not starting ${this.branchGraph.botname} after reloading branch definitions: it crashed. Use Restart.`)
+			this.botLogger.info(`Not starting ${this.branchGraph.botname}: it crashed. Use Restart.`)
 			return
 		}
 		this.startBotsAsync()
@@ -487,7 +478,8 @@ export class GraphBot implements BotEventHandler {
 		for (const [node, request] of toStart) {
 			this.dispatchedRequests.add(request)
 			const user = (request.who || '').toLowerCase()
-			const task = (this.requestsByUser.get(user) || Promise.resolve()).then(() => this.runQueuedRequest(node, request))
+			// the merge's p4 commands are the requester's, whether a request or a tick started it
+			const task = (this.requestsByUser.get(user) || Promise.resolve()).then(() => runAsCaller(request.caller, () => this.runQueuedRequest(node, request)))
 			this.requestsByUser.set(user, task)
 			this.runningRequests.add(task)
 			started.set(request, task)
@@ -527,6 +519,14 @@ export class GraphBot implements BotEventHandler {
 				// the exception is logged by handleNodebotError; the outcome can end up in a status anyone reads
 				outcome = { error: 'RoboMerge failed while running the request (see the RoboMerge log)' }
 			}
+			// e.g. the request merged a blockage: unblock now if the node is between ticks, else its
+			// next tick does, and start that tick without waiting out checkIntervalSecs
+			else if (!outcome.error && node.hasQueuedUnblocks) {
+				if (!node.isActive) {
+					node.applyQueuedUnblocks()
+				}
+				this.tickSoon()
+			}
 			// also on error, so a request that crashed the bot does not run again after a restart
 			node.persistQueuedChanges()
 			return outcome
@@ -540,6 +540,14 @@ export class GraphBot implements BotEventHandler {
 		}
 	}
 
+	// Starts the next tick as soon as the current one finishes, or now if the loop is waiting
+	private tickSoon() {
+		this.tickRequested = true
+		if (this.wakeTickLoop) {
+			this.wakeTickLoop()
+		}
+	}
+
 	private async waitForQueuedRequests() {
 		while (this.runningRequests.size > 0) {
 			await Promise.allSettled(this.runningRequests)
@@ -547,15 +555,14 @@ export class GraphBot implements BotEventHandler {
 	}
 
 	// mostly for nodebots, but could also be the auto reloader bot
-	private handleNodebotError(bot: Bot, err: Error) {
+	private handleNodebotError(bot: Bot, err: unknown) {
 		this._runningBots = false
 
-		let errStr = err.toString()
+		// p4 commands reject with [Error, output]; the stack starts with the message
+		const error = isExecP4Error(err) ? err[0] : err
+		let errStr = error instanceof Error && error.stack ? error.stack : String(error)
 		if (errStr.length > MAX_ERROR_LENGTH_TO_REPORT) {
 			errStr = errStr.substring(0, MAX_ERROR_LENGTH_TO_REPORT) + ` ... (error length ${errStr.length})`
-		}
-		else {
-			errStr += err.stack
 		}
 		this.lastError = {
 			nodeBot: bot.fullName,
@@ -567,14 +574,19 @@ export class GraphBot implements BotEventHandler {
 			scope.setTag('nodeBot', bot.fullName)
 			scope.setTag('lastCl', bot.lastCl.toString())
 
-			Sentry.captureException(err);
+			Sentry.captureException(error);
 		})
 		const msg = `${this.lastError.nodeBot} fell over with error`
-		this.botLogger.printException(err, msg)
-		postToRobomergeAlerts(`@here ${msg}:\n\`\`\`${errStr}\`\`\``)
+		this.botLogger.printException(error, msg)
+		postToRobomergeAlerts(`@here ${msg}:\n\`\`\`${capAlertText(errStr)}\`\`\``)
 	}
 
-	private async startBotsAsync() {
+	// The bots, their tick loop and whatever they start are RoboMerge's own work, also when a Restart request starts them
+	private startBotsAsync() {
+		return runAsRoboMerge(() => this.startBotsAsRoboMerge())
+	}
+
+	private async startBotsAsRoboMerge() {
 		if (!this.waitTime) {
 			throw new Error('runbots must be called before startBots')
 		}
@@ -612,6 +624,8 @@ export class GraphBot implements BotEventHandler {
 			await this.tickUntilStopped()
 		}
 		finally {
+			// stopped or crashed: send the final status before handing off to stop()
+			await this.publishStatus()
 			this.tickLoopRunning = false
 			// stop() was called but the loop ended on a crash: nothing else will call back
 			const shutdownCb = this._shutdownCb
@@ -632,6 +646,7 @@ export class GraphBot implements BotEventHandler {
 			const activity = new Map<string, TickJournal>()
 
 			const startTime = Date.now()
+			this.tickRequested = false
 
 			let tickBot = async function(bot: Bot): Promise<[Bot,boolean|Error]> {		
 				bot.isActive = true
@@ -716,10 +731,19 @@ export class GraphBot implements BotEventHandler {
 				}
 			}
 
+			await this.publishStatus()
+
 			const duration = Date.now() - startTime;
-			if (duration < this.waitTime!)
+			if (duration < this.waitTime! && !this.tickRequested)
 			{
-				await new Promise(done => setTimeout(done, this.waitTime!-duration))
+				await new Promise<void>(done => {
+					const timer = setTimeout(done, this.waitTime!-duration)
+					this.wakeTickLoop = () => {
+						clearTimeout(timer)
+						done()
+					}
+				})
+				this.wakeTickLoop = null
 			}
 		}
 	}
@@ -770,6 +794,19 @@ export class GraphBot implements BotEventHandler {
 			this.requestStop(() => {})
 		}
 		return wasAlreadyStopping
+	}
+
+	/** Undoes ensureStopping when the reload can't go ahead: the bots run again on the graph they had. */
+	async cancelReload() {
+		try {
+			await this.tickLoopDone
+			await this.waitForQueuedRequests()
+		}
+		finally {
+			this.reloadPending = false
+		}
+		this.botLogger.info(`Restarting monitoring ${this.branchGraph.botname} branches: branch definitions not reloaded`)
+		this.runbots()
 	}
 
 	onBlockage(_: Blockage) {
@@ -833,9 +870,10 @@ export class GraphBot implements BotEventHandler {
 				(branch.bot as NodeBot | undefined)?.pauseState.cancelBlockagePauseTimeout()
 			}
 
+			const published = publishBranchmap(this.branchGraph.botname, config, branchGraphs)
 			this.branchGraph.config = config
 			this.branchGraph._initFromBranchDefInternal(branchGraphs)
-			this.branchmapLoadFailed = false
+			this.published = published
 
 			// inform listeners of reload (allows main.js to init workspaces)
 			for (const listener of this.reloadAsyncListeners) {
@@ -858,12 +896,45 @@ export class GraphBot implements BotEventHandler {
 		}
 		if (this.autoUpdater) {
 			status.lastBranchspecCl = this.autoUpdater.lastCl
+			const pendingCl = this.autoUpdater.pendingCl
+			if (pendingCl) {
+				status.pendingBranchspec = {cl: pendingCl, swarmURL: this.autoUpdater.swarmURL}
+			}
 		}
 		if (this.lastError) {
 			status.lastError = this.lastError
 		}
 
 		out.reportBotState(this.branchGraph.botname, status)
+	}
+
+	/** This bot's branches as the branches page builds them, before any redaction, less the Slack links */
+	async statusSnapshot(): Promise<BotStatusSnapshot> {
+		const status = new Status(new Date, '', this.botLogger)
+		const branches = await Promise.all(this.branchGraph.branches
+			.filter(branch => branch.isMonitored)
+			.map(branch => status.addBranch(branch, false)))
+		// a blockage's p4 detail (file lists, resolve output) can be large and Track Change reads none of it
+		for (const branch of branches) {
+			for (const holder of [branch, ...Object.values(branch.edges || {})] as {blockage?: {additionalInfo?: unknown}}[]) {
+				if (holder.blockage) {
+					holder.blockage = {...holder.blockage, additionalInfo: undefined}
+				}
+			}
+		}
+		return {botname: this.branchGraph.botname, branches, takenAt: Date.now(), running: this._runningBots, crashed: !!this.lastError}
+	}
+
+	// for Track Change in the query process (-noIPC answers it from the bots themselves)
+	private async publishStatus() {
+		if (process.send) {
+			try {
+				publishBotStatus(await this.statusSnapshot())
+			}
+			catch (err) {
+				this.botLogger.printException(err, 'Could not send status to the query process')
+			}
+		}
 	}
 
 	forceBranchmapUpdate() {
@@ -888,6 +959,8 @@ export class GraphBot implements BotEventHandler {
 	private _runningBots = false
 	private tickLoopDone: Promise<void> = Promise.resolve()
 	private tickLoopRunning = false
+	private tickRequested = false
+	private wakeTickLoop: (() => void) | null = null
 	private restartInProgress = false
 	// set when the branchmap updater stops the bot to reload it, cleared once the reload is done
 	private reloadPending = false

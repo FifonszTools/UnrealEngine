@@ -148,6 +148,8 @@ docker create -p ${FUNCTTEST_WEB_HOST_PORT}:8877 -p 8811:8811 -p 25:25 -h robome
     -e ROBO_SLACK_DOMAIN=http://localhost:8811 \
     -e ROBO_EXCLUSIVE_LOCK_OPENEDS_TO_RUN=1 \
     -e ROBO_STOMP_VERIFY_BATCH_SIZE=10 \
+    -e ROBO_P4_CONNECTION_POOL_SIZE=64 \
+    -e ROBO_WAIT_FOR_OWNER_CHANGE_USERS=ownerchangesvc \
     robomerge node --trace-warnings dist/robo/watchdog.js
 docker cp functional_tests/vault robomerge_functtest:/vault
 docker start robomerge_functtest

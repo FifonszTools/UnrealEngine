@@ -3,10 +3,10 @@
 
 import * as Sentry from '@sentry/node';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { Analytics } from '../common/analytics';
-import { Arg, readProcessArgs } from '../common/args';
+import { readProcessArgs } from '../common/args';
+import { Caller } from '../common/caller';
 import { _setTimeout } from '../common/helper';
 import { ContextualLogger } from '../common/logger';
 import { Mailer } from '../common/mailer';
@@ -17,16 +17,19 @@ import { migrateBetweenBots, MigrationBot } from './bot-migration';
 import { addBranchGraph, Graph, GraphAPI } from './graph';
 import { AutoBranchUpdater } from './autobranchupdater';
 import { Branch } from './branch-interfaces';
+import { callerTimeouts, fileBackend, mongoBackend } from './caller-timeouts';
+import * as allowlistStore from './agent-allowlist';
 import { Gate } from './gate';
 import { GraphBot } from './graphbot';
 import { IPC, Message } from './ipc';
 import { answerLogQueriesFrom } from './log-access';
 import { NodeBot } from './nodebot';
 import { roboAnalytics, setGlobalAnalytics } from './roboanalytics';
-import { DEFAULT_SOURCE_TAGS } from './source-tags';
+import { BOT_PROCESS_ARGS } from './bot-process-args';
 import { RoboServer } from './roboserver';
-import { SHARED_ARGS } from './shared-args';
 import { SlackSocket } from './slack-socket';
+import { PublishedBranchmap } from './query-graph';
+import { publishQuerySettings } from './query-ipc';
 import { botMacrosOf, findCrossBotMacroCycles } from './targets';
 import { notificationsInit, postToRobomergeAlerts } from './notifications'
 import { setProcessAlertCallback } from '../common/helper'
@@ -43,290 +46,7 @@ const roboStartupLogger = new ContextualLogger('Robo Startup')
 const slackSocketLogger = new ContextualLogger('Slack Socket')
 VersionReader.init(roboStartupLogger)
 
-const COMMAND_LINE_ARGS: {[param: string]: Arg<any>} = {
-	...SHARED_ARGS,
-	botname: {
-		match: /^-botname=([a-zA-Z0-9_,]+)$/,
-		parse: (str: string) => str.split(','),
-		env: 'BOTNAME',
-		dflt: ["TEST"]
-	},
-	runbots: {
-		match: /^-runbots=(.+)$/,
-		parse: (str: string) => {
-			if (str === "yes")
-				return true;
-			if (str === "no")
-				return false;
-			throw new Error(`Invalid -runbots=${str}`);
-		},
-		env: 'ROBO_RUNBOTS',
-		dflt: true
-	},
-
-	hostInfo: {
-		match: /^-hostInfo=(.+)$/,
-		env: 'ROBO_HOST_INFO',
-		dflt: os.hostname()
-	},
-
-	externalUrl: {
-		match: /^-externalUrl=(.+)$/,
-		env: 'ROBO_EXTERNAL_URL',
-		dflt: 'https://127.0.0.1'
-	},
-
-	branchSpecsRootPath: {
-		match: /^-bs_root=(.*)$/,
-		env: 'ROBO_BRANCHSPECS_ROOT_PATH',
-		dflt: '//GamePlugins/Main/Programs/RoboMerge/data'
-	},
-
-	// Merge tags robomerge follows but does not write, as JSON (see SourceTagDefinition in
-	// source-tags.ts for the fields). Setting this replaces DEFAULT_SOURCE_TAGS; robomerge's
-	// own #ROBOMERGE-SOURCE is built in and always followed. Pass '[]' to follow only that --
-	// an empty value reads as unset and keeps the defaults.
-	sourceTags: {
-		match: /^-sourceTags=(.*)$/,
-		env: 'ROBO_SOURCE_TAGS',
-		dflt: JSON.stringify(DEFAULT_SOURCE_TAGS)
-	},
-
-	nonBotLogTags: {
-		match: /^-nonBotLogTags=(.*)$/,
-		env: 'ROBO_NON_BOT_LOG_TAGS',
-		dflt: 'admin'
-	},
-
-	branchSpecsWorkspace: {
-		match: /^-bs_workspace=(.+)$/,
-		env: 'ROBO_BRANCHSPECS_WORKSPACE',
-		dflt: 'robomerge-branchspec-' + os.hostname()
-	},
-
-	branchSpecsDirectory: {
-		match: /^-bs_directory=(.+)$/,
-		env: 'ROBO_BRANCHSPECS_DIRECTORY',
-		dflt: './data'
-	},
-
-	gateUpdateWorkspacePrefix: {
-		match: /^-gate_update_workspace_prefix=(.+)$/,
-		env: 'ROBO_GATE_UPDATE_WORKSPACE_PREFIX',
-		dflt: 'robomerge-gateupdate-' + os.hostname()
-	},
-
-	gateUpdatesDirectory: {
-		match: /^-gate_updates_directory=(.+)$/,
-		env: 'ROBO_GATE_UPDATES_DIRECTORY',
-		dflt: './gateupdates'
-	},
-
-	noIPC: {
-		match: /^(-noIPC)$/,
-		parse: _str => true,
-		env: 'ROBO_NO_IPC',
-		dflt: false
-	},
-
-	noMail: {
-		match: /^(-noMail)$/,
-		parse: _str => true,
-		env: 'ROBO_NO_MAIL',
-		dflt: false
-	},
-
-	noTLS: {
-		match: /^(-noTLS)$/,
-		parse: _str => true,
-		env: 'ROBO_NO_TLS',
-		dflt: false
-	},
-
-
-	useSlackInDev: {
-		match: /^(-useSlackInDev)$/,
-		parse: _str => true,
-		env: 'ROBO_USE_SLACK_IN_DEV',
-		dflt: false
-	},
-
-	vault: {
-		match: /^-vault_path=(.+)$/,
-		env: 'ROBO_VAULT_PATH',
-		dflt: '/vault'
-	},
-
-
-
-
-	exclusiveLockOpenedsToRun: {
-		match: /^-exclusiveLockOpenedsToRun=([0-9]+)$/,
-		env: 'ROBO_EXCLUSIVE_LOCK_OPENEDS_TO_RUN',
-		parse: (str: string) => {
-			return parseInt(str)
-		},
-		dflt: 100
-	},
-
-	maxStompFileCount: {
-		match: /^-maxStompFileCount=([0-9]+)$/,
-		env: 'ROBO_MAX_STOMP_FILE_COUNT',
-		parse: (str: string) => {
-			return parseInt(str)
-		},
-		dflt: 20000
-	},
-
-	stompBackoutRestoreMaxFiles: {
-		match: /^-stompBackoutRestoreMaxFiles=([0-9]+)$/,
-		env: 'ROBO_STOMP_BACKOUT_RESTORE_MAX_FILES',
-		parse: (str: string) => {
-			return parseInt(str)
-		},
-		dflt: 20000
-	},
-
-	stompVerifyBatchSize: {
-		match: /^-stompVerifyBatchSize=([0-9]+)$/,
-		env: 'ROBO_STOMP_VERIFY_BATCH_SIZE',
-		parse: (str: string) => {
-			return parseInt(str)
-		},
-		dflt: 1000
-	},
-
-	maxReconsiderFiles: {
-		match: /^-maxReconsiderFiles=([0-9]+)$/,
-		env: 'ROBO_MAX_RECONSIDER_FILES',
-		parse: (str: string) => {
-			return parseInt(str)
-		},
-		dflt: 50000
-	},
-
-	slowMergeNoRetrySeconds: {
-		match: /^-slowMergeNoRetrySeconds=([0-9]+)$/,
-		env: 'ROBO_SLOW_MERGE_NO_RETRY_SECONDS',
-		parse: (str: string) => {
-			return parseInt(str)
-		},
-		dflt: 600
-	},
-
-	runningFunctionalTests: {
-		match: /^(-runningFunctionalTests)$/,
-		parse: str => str === "false" ? false : true,
-		env: 'ROBO_RUNNING_FUNCTIONAL_TESTS',
-		dflt: false
-	},
-
-	stompBackoutRestoreGloballyDisabled: {
-		match: /^(-stompBackoutRestoreGloballyDisabled)$/,
-		parse: str => str === "false" ? false : true,
-		env: 'ROBO_STOMP_BACKOUT_RESTORE_GLOBALLY_DISABLED',
-		dflt: false
-	},
-
-	disableIntegrationCollisionSwallow: {
-		match: /^(-disableIntegrationCollisionSwallow)$/,
-		parse: str => str === "false" ? false : true,
-		env: 'ROBO_DISABLE_INTEGRATION_COLLISION_SWALLOW',
-		dflt: false
-	},
-
-
-	// Sentry environment designation -- use 'PROD' to enable Sentry bug tracking
-	epicEnv: {
-		match: /^(-epicEnv)$/,
-		env: 'EPIC_ENV',
-		parse: (str: string) => {
-			return str.toLowerCase()
-		},
-		dflt: 'dev'
-	},
-	nodeEnv: {
-		match: /^(-nodeEnv)$/,
-		env: 'NODE_ENV',
-		parse: (str: string) => {
-			return str.toLowerCase()
-		},
-		dflt: 'development'
-	},
-	epicDeployment: {
-		match: /^(-epicDeployment)$/,
-		env: 'EPIC_DEPLOYMENT',
-		parse: (str: string) => {
-			return str.toLowerCase()
-		},
-		dflt: 'unknown'
-	},
-	sentryDsn: {
-		match: /^-sentryDsn=(.+)$/,
-		env: 'SENTRY_DSN',
-		dflt: 'https://f68a5bce117743a595d871f3ddac26bf@sentry.io/1432517' // Robomerge sentry project: https://sentry.io/organizations/to/issues/?project=1432517
-	},
-	slackDomain: {
-		match: /^-slackDomain=(.+)$/,
-		env: 'ROBO_SLACK_DOMAIN',
-		dflt: 'https://slack.com'
-	},
-	slackAlertChannel: {
-		match: /^-slackAlertChannel=(.+)$/,
-		env: 'ROBO_SLACK_ALERT_CHANNEL',
-		dflt: 'C044ZUSS71S' // #dt-robomerge-alert-ext
-	},
-	slackAdminChannel: {
-		match: /^-slackAdminChannel=(.+)$/,
-		env: 'ROBO_SLACK_ADMIN_CHANNEL',
-		dflt: 'C044ZUSS71S' // #dt-robomerge-alert-ext
-	},
-	mongoDB_URI: {
-		match: /^-mongoDB_URI=(.+)$/,
-		env: 'ROBO_MONGODB_URI',
-		dflt: ''
-	},
-	alwaysPersistToFile: {
-		match: /^(-alwaysPersistToFile)$/,
-		parse: str => str === "false" ? false : true,
-		env: 'ROBO_ALWAYS_PERSIST_TO_FILE',
-		dflt: false
-	},
-	persistenceDir: {
-		match: /^-persistenceDir=(.+)$/,
-		env: 'ROBO_PERSISTENCE_DIR',
-		dflt: process.platform === 'win32' ? 'D:/ROBO' : path.resolve(process.env.HOME || '/root', '.robomerge')
-	},
-	persistenceBackupPath: {
-		match: /^-persistenceBackupPath=(.*)$/,
-		env: 'ROBO_PERSISTENCE_BACKUP_PATH',
-		dflt: '//GamePlugins/RobomergePersistence'
-	},
-	persistenceBackupWorkspace: {
-		match: /^-bs_workspace=(.+)$/,
-		env: 'ROBO_PERSISTENCE_BACKUP_WORKSPACE',
-		dflt: 'robomerge-persistence-' + os.hostname()
-	},
-	persistenceBackupFrequency: {
-		match: /^-persistenceBackupFrequency=([0-9]+)$/,
-		env: 'ROBO_PERSISTENCE_BACKUP_FREQUENCY',
-		parse: (str: string) => {
-			return parseInt(str)
-		},
-		dflt: 60
-	},
-	webserverPort: {
-		match: /^-webServerPort=(\d+)$/,
-		env: 'ROBO_WEB_SERVER_PORT',
-		parse: (str: string) => {
-			const val = parseInt(str)
-			return isNaN(val) ? -1 : val
-		},
-		dflt: -1
-	}
-};
-
-const maybeNullArgs = readProcessArgs(COMMAND_LINE_ARGS, roboStartupLogger);
+const maybeNullArgs = readProcessArgs(BOT_PROCESS_ARGS, roboStartupLogger);
 if (!maybeNullArgs) {
 	process.exit(1)
 }
@@ -454,6 +174,7 @@ async function _onBranchSpecReloaded(graphBot: GraphBot, logger: ContextualLogge
 				addBranchGraph(graph, graphBot.branchGraph)
 			}
 			robo.graph.reset(graph)
+			publishBranchmaps()
 		}
 		catch (err) {
 			// not the reloaded bot's logger: the error can name other bots
@@ -572,6 +293,15 @@ async function init(logger: ContextualLogger) {
 		graphBot.initBots(robo.graph, args.previewOnly)
 		addBranchGraph(graph, graphBot.branchGraph)
 	}
+	publishBranchmaps()
+}
+
+// The query process builds the same graph from what the bots' graph was built from
+function publishBranchmaps() {
+	if (!args.noIPC) {
+		const branchmaps: PublishedBranchmap[] = [...robo.graphBots.values()].map(graphBot => graphBot.published)
+		process.send!({branchmaps})
+	}
 }
 
 async function _runBotMigrations(logger: ContextualLogger) {
@@ -646,7 +376,7 @@ if (!args.noIPC) {
 }
 else {
 	const sendMessage = answerLogQueriesFrom(ContextualLogger.store,
-		(name: string, args?: any[]) => ipc.handle({name:name, args:args}).catch(err => roboStartupLogger.error(`IPC error! ${err.toString()}\n${err.stack}`)));
+		(name: string, args?: any[], caller?: Caller) => ipc.handle({name, args, caller}).catch(err => roboStartupLogger.error(`IPC error! ${err.toString()}\n${err.stack}`)));
 
 	const ws = new RoboServer(args.externalUrl, sendMessage, () => roboStartupLogger.getLogTail(),
 		() => roboStartupLogger.info('Received: getLastCrash'),
@@ -727,6 +457,29 @@ async function _initGraphBots(logger: ContextualLogger) {
 	}
 }
 
+// Tried again every minute until it works, since until then no timeout is enforced
+async function loadCallerTimeouts(logger: ContextualLogger) {
+	try {
+		await callerTimeouts.load(RoboArgs.useMongo ? mongoBackend() : fileBackend(path.join(args.persistenceDir, 'caller-timeouts.json')))
+	}
+	catch (err) {
+		logger.printException(err, 'Could not load the caller timeouts, so none are enforced and none can be set; trying again in a minute')
+		setTimeout(() => loadCallerTimeouts(logger), 60 * 1000)
+	}
+}
+
+// Tried again every minute until it works; until then agents' writes are refused
+async function loadAgentAllowlist(logger: ContextualLogger) {
+	try {
+		await allowlistStore.agentAllowlist.load(RoboArgs.useMongo ? allowlistStore.mongoBackend()
+			: allowlistStore.fileBackend(path.join(args.persistenceDir, 'agent-allowlist.json')))
+	}
+	catch (err) {
+		logger.printException(err, 'Could not load the agent allowlist, so agents can make no writes; trying again in a minute')
+		setTimeout(() => loadAgentAllowlist(logger), 60 * 1000)
+	}
+}
+
 async function main(logger: ContextualLogger) {
 	while (true) {
 		try {
@@ -745,12 +498,16 @@ async function main(logger: ContextualLogger) {
 	setGlobalAnalytics(new Analytics(args.hostInfo!, args.epicDeployment))
 	robo = new RoboMerge;
 	ipc = new IPC(robo);
+	publishQuerySettings()
+
+	await loadCallerTimeouts(logger)
+	await loadAgentAllowlist(logger)
 
 	await init(logger);
 
 	startBots(logger);
 
-	const sendMessage = (name: string, args?: any[]) => ipc.handle({name, args}).catch((err: any) => logger.error(`IPC error! ${err.toString()}\n${err.stack}`))
+	const sendMessage = (name: string, args?: any[]) => ipc.handle({name, args, caller: {channel: 'slack'}}).catch((err: any) => logger.error(`IPC error! ${err.toString()}\n${err.stack}`))
 	if (RoboArgs.hasSocketMode) {
 		logger.info(`Starting Slack Socket Mode (externalUrl='${args.externalUrl}', botToken=${RoboArgs.vault.slackTokens?.bot ? 'present' : 'MISSING'})`)
 		const socket = new SlackSocket(RoboArgs.vault.slackAppToken!, args.externalUrl, {

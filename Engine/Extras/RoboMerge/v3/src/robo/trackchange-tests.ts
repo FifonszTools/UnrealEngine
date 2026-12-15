@@ -2,7 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 import { ContextualLogger } from '../common/logger'
 import { Node } from './graph'
-import { isSameRootIntegration, isUnderPrefix, mapPathToRoot, nodeMergeRoot } from './trackchange'
+import { getMoreDescEntries, isArtBulkMerge, isPopulate, isSameRootIntegration, isTrackIgnored, isUnderPrefix, mapPathToRoot, nodeMergeRoot } from './trackchange'
 
 const colors = require('colors')
 colors.enable()
@@ -120,6 +120,103 @@ export async function runTests(parentLogger: ContextualLogger): Promise<number> 
 		assert(!isSameRootIntegration(
 				{toFile: '//Deep/Team/Stream/a.txt', fromFile: '//Deep/Team/Other/a.txt'}, nodeMergeRoot(deep)!),
 			'two depth-2 streams in one depot are not the same root')
+	})();
+
+	(() => {
+		testName = 'isPopulate matches populate formats, not the word'
+		for (const desc of [
+			'Initial branch of files from Main (//Depot/Main) to Dev-A (//Depot/Dev-A)\n',
+			'Initial branch of files from //Depot/Main to //Depot/Dev-A',
+			'Populate -S //Depot/Release-1 -r.',
+			'Populate -r -S //Depot/Dev-A from //Depot/Main@1234',
+			'Populate Release-2 from Dev-Release-2 at CL 1234',
+			'Populate Release-1 from Dev-Release-1 at CL1234',
+			'Populate Dev-A from Main at CL 1234 (part 3/218)\r\nextra line',
+			'Populate //Depot/Dev-A from //Depot/Main@1234 (slice 3/218)',
+			'Populate //Depot/Dev-B from //Depot/Release-1 @ 1234',
+		]) {
+			assert(isPopulate(desc), `populate: ${JSON.stringify(desc)}`)
+		}
+		for (const desc of [
+			'New city: Populated all the denizens',
+			'Populate the city with denizens',
+			'Populate the city from the spreadsheet',
+			'Fix PopulateWidgets crash\n\nPopulate -S in a later line',
+			'Thanks to Pat Populate',
+			'Merging //Depot/Main to Dev-A (//Depot/Dev-A)',
+		]) {
+			assert(!isPopulate(desc), `not a populate: ${JSON.stringify(desc)}`)
+		}
+	})();
+
+	(() => {
+		testName = 'isArtBulkMerge matches the line ART ends a bulk merge with'
+		assert(isArtBulkMerge('Updating //Depot/Dev-B from //Depot/Dev-A @ CL# 1234 [1 of 1]\n\n\t#robomerge -Dev-A\n\nBulk merge by ART (robomerge-art)\n'),
+			'bulk merge')
+		assert(!isArtBulkMerge('Updating //Depot/Dev-B from //Depot/Dev-A @ CL# 1234\n'), 'a manual merge')
+		assert(!isArtBulkMerge('Fix the bulk merge by ART docs'), 'mid-line')
+	})();
+
+	(() => {
+		testName = 'isTrackIgnored reads the tag as targets.ts does'
+		for (const desc of [
+			'Fix\n#ROBOMERGE-TRACK-IGNORE\n',
+			'Fix\n#robomerge-track-ignore',
+			'Fix\n  #ROBOMERGE-TRACK-IGNORE: bad merge',
+			'Fix\n\u00a0#ROBOMERGE-TRACK-IGNORE',	// trim() strips a pasted non-breaking space too
+		]) {
+			assert(isTrackIgnored(desc), `ignored: ${JSON.stringify(desc)}`)
+		}
+		for (const desc of [
+			'Fix\n#ROBOMERGE-TRACK-IGNORED',
+			'Fix\n#ROBOMERGE-TRACK-IGNORE-ME',
+			'Fix mentioning #ROBOMERGE-TRACK-IGNORE mid-line',
+		]) {
+			assert(!isTrackIgnored(desc), `not ignored: ${JSON.stringify(desc)}`)
+		}
+	})();
+
+	await (async () => {
+		testName = 'getMoreDescEntries samples a root change a slice of directories at a time'
+		const entry = (depotFile: string, action = 'edit') => ({ depotFile, action, rev: 1, type: 'text' })
+		const asked: string[] = []
+		const dirs = ['A', 'B', 'C', 'D', 'E', 'F', 'G'].map(d => `//Depot/Main/${d}`)
+		const p4 = {
+			files: async (path: string, max?: number) => {
+				asked.push(`${path} ${max}`)
+				return path.startsWith('//Depot/Main/*') ? [] : [entry(path.replace('/...@=7', '/x')), entry(path.replace('/...@=7', '/m'), 'move/delete')]
+			},
+			dirs: async (path: string) => { asked.push(`dirs ${path}`); return dirs },
+			describe: async () => { throw new Error('a root change is not described') },
+		} as any
+		const desc = { path: '//Depot/Main/...', entries: [entry('//Depot/Main/first')] } as any
+		await getMoreDescEntries(p4, 7, desc)
+		assertEq(asked.join(), '//Depot/Main/*@=7 5,dirs //Depot/Main/*@=7,' + dirs.slice(0, 5).map(d => `${d}/...@=7 5`).join(), 'files asked for')
+		assertEq(desc.entries.map((e: any) => e.depotFile).join(), ['//Depot/Main/first', ...dirs.slice(0, 5).map(d => `${d}/x`)].join(), 'entries, without moves')
+
+		testName = 'getMoreDescEntries goes on to the next slice of directories while it has only one file'
+		const sliced: string[] = []
+		const sparse = {
+			files: async (path: string) => {
+				sliced.push(path)
+				return path.startsWith('//Depot/Main/F/') ? [entry('//Depot/Main/F/x')] : [entry(path.replace('/...@=7', '/m'), 'move/delete')]
+			},
+			dirs: async () => dirs,
+		} as any
+		const sparseDesc = { path: '//Depot/Main/...', entries: [entry('//Depot/Main/first')] } as any
+		await getMoreDescEntries(sparse, 7, sparseDesc)
+		assertEq(sliced.length, 1 + dirs.length, 'files asked for')
+		assertEq(sparseDesc.entries.map((e: any) => e.depotFile).join(), '//Depot/Main/first,//Depot/Main/F/x', 'entries')
+
+		testName = 'getMoreDescEntries describes a block of a change elsewhere'
+		let describedWith: any
+		let describedCL = 0
+		const other = { describe: async (cl: number, opts: any) => { describedCL = cl; describedWith = opts; return { entries: [entry('//Depot/Main/Sub/a'), entry('//Depot/Main/Sub/b')] } } } as any
+		const subDesc = { path: '//Depot/Main/Sub/a', entries: [entry('//Depot/Main/Sub/a')] } as any
+		await getMoreDescEntries(other, 7, subDesc)
+		assertEq(describedCL, 7, 'change described')
+		assertEq(describedWith && describedWith.maxFiles, 100, 'described up to')
+		assertEq(subDesc.entries.length, 2, 'entries')
 	})();
 
 	if (fails === 0) {

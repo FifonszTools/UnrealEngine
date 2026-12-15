@@ -91,8 +91,10 @@ export async function runTests(parentLogger: ContextualLogger) {
 
 	;(() => {
 		testName = 'generateBackoutDescription: strips lockdown/owner/source tags from carried desc'
-		const desc = generateBackoutDescription(1, 'work\n#lockdown\n#Synced-CL 5\n#ROBOMERGE-SOURCE: CL 2\nmore', 'alice', 'bob')
+		const desc = generateBackoutDescription(1, 'work\n#lockdown\n#Synced-CL 5\n#ROBOMERGE-SOURCE: CL 2\n#ROBOMERGE-TRACK-IGNORE\nmore', 'alice', 'bob')
 		assert(!desc.includes('#lockdown'), 'did not strip #lockdown', [desc])
+		// the flag is about the backed-out CL, not the backout
+		assert(!desc.includes('#ROBOMERGE-TRACK-IGNORE'), 'did not strip #ROBOMERGE-TRACK-IGNORE', [desc])
 		assert(!desc.includes('#Synced-CL'), 'did not strip #Synced-CL', [desc])
 		// the only ROBOMERGE-SOURCE should be gone (owner line is ROBOMERGE-OWNER)
 		assert(!desc.includes('#ROBOMERGE-SOURCE'), 'did not strip carried #ROBOMERGE-SOURCE', [desc])
@@ -226,11 +228,9 @@ export async function runTests(parentLogger: ContextualLogger) {
 	;(() => {
 		testName = 'backoutDisabledReason: bot flag wins, then node flag, else allowed'
 		const mk = (botEnable: any, nodeEnable: any) => [{
-			branchGraph: {
-				botname: 'TestBot',
-				config: { enableBackout: botEnable },
-				branches: [{ stream: '//Test/Main', name: 'Main', config: { enableBackout: nodeEnable } }]
-			}
+			botname: 'TestBot',
+			config: { enableBackout: botEnable },
+			branches: [{ stream: '//Test/Main', name: 'Main', config: { enableBackout: nodeEnable } }]
 		}] as any
 		let r = backoutDisabledReason(mk(false, true), '//Test/Main')
 		assert(!!r && r.indexOf('TestBot') >= 0, 'bot-level disable should win', [String(r)])

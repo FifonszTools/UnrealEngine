@@ -64,6 +64,8 @@ using the 5.0 alias and allowing RoboMerge to calculate the route from Main to 5
 
 Note that `#robomerge none` is now an error, due to confusion surrounding its usage.
 
+Skip, null and manual commands that name the branch the change is submitted to (e.g. `#robomerge -Main` in Main) are errors too. Use `#robomerge ignore` to keep a change from merging anywhere.
+
 #### Example cases
 Most of the changes are fine but one file should be deadended:
 
@@ -159,7 +161,7 @@ Dis-allow integration between 5am and 9pm UTC
 ```
 
 - `group`: the sign-in (Okta or LDAP) group name.
-- `tags`: the tags its members get. A bot is visible to anyone holding a tag in its `visibility`. The `shelfsubmit` tag also lets its holders use `submit_shelf_as`, which submits any shelf to the stream it is in, owned by a named user, when a branch they can see manages its files.
+- `tags`: the tags its members get. A bot is visible to anyone holding a tag in its `visibility`. The `privileged` tag, for agents such as ART, lets its holders use `submit_shelf_as`, which submits any shelf to the stream it is in, owned by a named user, when a branch they can see manages its files, and `schedule_shelves`, which registers shelves holding merges they prepared for changes an edge hasn't reached, for the edge to take as its merges of those changes. It also lets them pass `silent` to pause, unpause, set_last_cl, set_temp_gate and remove_temp_gate so they make no Slack post.
 - `p4Protections` (optional): per Perforce server id (`default` for the main server), a stand-in `user` or `group` whose protections decide which depot paths a member sees in the logs and P4 Tasks when they have no Perforce account of their own on that server. Without one, those paths are hidden.
 
 `ldap.cfg.json` is loaded when RoboMerge starts, so changes to it need a restart.

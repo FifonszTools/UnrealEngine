@@ -67,15 +67,16 @@ class BadgeHandler implements BotEventHandler {
 		}
 	}
 
-	private sendBadge(status: string, stream: string, cl: number, branch?: Branch, label?: string) {
-		Badge.mark(status, label || BADGE_LABEL, stream, cl, this.botname, this.externalUrl, branch && branch.config.badgeUrlOverride)
+	private sendBadge(status: string, stream: string, cl: number, branch?: Branch, label?: string, node?: string, edge?: string) {
+		Badge.mark(status, label || BADGE_LABEL, stream, cl, this.botname, this.externalUrl, branch && branch.config.badgeUrlOverride, node, edge)
 	}
 
 	onBlockage(blockage: Blockage) {
 		const change = blockage.change
 
 		if (!change.userRequest && isChangeUpstreamFromBadgeProject(change)) {
-			this.sendBadge(Badge.FAILURE, change.branch.stream!, change.cl, change.branch)
+			// link to the blocked node, or its blocked edge
+			this.sendBadge(Badge.FAILURE, change.branch.stream!, change.cl, change.branch, undefined, change.branch.name, blockage.action?.branch.name)
 		}
 	}
 
@@ -171,8 +172,9 @@ async function markViaBranches(viaClStrings: string[], badgeFunc: BadgeFunc, bra
 
 		for (const line of result.desc.split('\n')) {
 			const botLineMatch = line.match(BOT_DESCRIPTION_LINE_REGEX)
-			if (botLineMatch) {
-				// 1: bot, 2: origin, 3: stream committed to
+			// 1: bot, 2: origin, 3: stream committed to
+			// branch names are per bot, so skip lines from other bots
+			if (botLineMatch && botLineMatch[1].toUpperCase() === branchGraph.botname) {
 				const branchName = botLineMatch[3]
 				const branch = branchGraph.getBranch(branchName)
 				if (!branch) {

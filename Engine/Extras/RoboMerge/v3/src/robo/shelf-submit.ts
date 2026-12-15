@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 import { DescribeResult } from '../common/perforce'
+import { isValidUserName } from '../common/p4util'
 import { isSourceTagLine } from './source-tags'
 import { FailureKind, SHELF_SUBMIT_KINDS } from './status-types'
 
@@ -26,9 +27,10 @@ export function shelfSubmitUnavailable(args: { target: string, disallowed: boole
 }
 
 // Which blockages a shelf can clear: SHELF_SUBMIT_KINDS (status-types.ts). Whatever the kind, the
-// shelf must still integrate everything p4 would (checkUnshelvedShelf), and a submit that fails
-// (files still locked, a trigger) leaves the edge blocked. Approvals, filters, disallowed files and
-// syntax errors have nothing for a resolver to merge, or are gates a shelf mustn't bypass.
+// shelf must still integrate everything p4 would unless the resolver passes acceptPartial
+// (checkUnshelvedShelf), and a submit that fails (files still locked, a trigger) leaves the edge
+// blocked. Approvals, filters, disallowed files and syntax errors have nothing for a resolver to
+// merge, or are gates a shelf mustn't bypass.
 export function checkShelfSubmitBlockage(args: {
 	cl: number, target: string, blocked: boolean, blockageCl?: number, conflictKind?: FailureKind
 }): string | null {
@@ -85,7 +87,8 @@ export function listPaths(paths: string[]) {
 
 // Checks the shelf once it is unshelved into RoboMerge's own changelist, for what only RoboMerge
 // can know. notIntegrated: files a preview integrate of the CL would still open, i.e. files the
-// shelf has no integration record for (a file the resolution drops still needs one, as a null merge).
+// shelf has no integration record for (a file the resolution drops still needs one, as a null merge,
+// unless the resolver passed acceptPartial, when nothing is checked and this is empty).
 // shelvedCount / unshelvedCount: files in the shelf and files opened from it, so any the workspace
 // view left out (e.g. a path in a different case on a case-sensitive server) are noticed rather
 // than silently not submitted. Whether the shelf is resolved and current against the target is
@@ -98,7 +101,8 @@ export function checkUnshelvedShelf(args: { cl?: number, shelfCl: number, notInt
 		problems.push(`${args.shelvedCount - args.unshelvedCount} file(s) in shelf CL ${args.shelfCl} could not be unshelved into the target workspace`)
 	}
 	if (args.notIntegrated && args.notIntegrated.length > 0) {
-		problems.push(`Shelf CL ${args.shelfCl} does not integrate all of CL ${args.cl}; still to integrate (null merge any the resolution drops): ${listPaths(args.notIntegrated)}`)
+		problems.push(`Shelf CL ${args.shelfCl} does not integrate all of CL ${args.cl}; still to integrate (null merge any the resolution drops, ` +
+			`or pass acceptPartial to the submit_shelf API if the shelf is the whole resolution): ${listPaths(args.notIntegrated)}`)
 	}
 	return problems.length > 0 ? problems.join('\n') : null
 }
@@ -163,19 +167,30 @@ export function perforceRefusal(shelfCl: number, output: string, workspace?: str
 	return `Perforce refused to submit shelf CL ${shelfCl}:\n${body}`
 }
 
-// submit_shelf_as: RoboMerge submits any shelf to the stream its files are in, owned by a named user (for an
-// agent fixing a build, with no blockage behind it). Callers need this tag, which a bot-group
-// gives, or admin.
-export const SHELF_SUBMIT_AS_TAG = 'shelfsubmit'
+/** A single Slack user mention: <@U012345> or <@U012345|Name>. The label goes unescaped into UGS's JSON and
+ * log lines, so no quotes, backslashes or control characters. */
+export function isSlackUserMention(s: string): boolean {
+	return /^<@[UW][A-Z0-9]{2,20}(\|[^<>|@"\\\x00-\x1f]{1,80})?>$/.test(s)
+}
 
-export function canSubmitShelfAs(tags: Set<string>) {
-	return tags.has(SHELF_SUBMIT_AS_TAG) || tags.has('admin')
+/**
+ * submit_shelf's resolvedBy: an automated resolver's plain name, or its Slack user mention so Slack posts
+ * credit it with a link (the same one an edge's resolver uses). Null when it's fine, else why not.
+ */
+export function checkResolvedBy(resolvedBy: string): string | null {
+	return /^(?=.*\w)[\w .()-]{1,64}$/.test(resolvedBy) || isSlackUserMention(resolvedBy) ? null
+		: 'resolvedBy must be 1-64 letters, digits, spaces or . _ - ( ), or a Slack user mention like <@U012345|Name>'
+}
+
+/** resolvedBy as plain text, for the merge's description: a mention's name, or its user id when it has none. */
+export function resolvedByName(resolvedBy: string): string {
+	const m = /^<@([UW][A-Z0-9]+)(?:\|([^>]*))?>$/.exec(resolvedBy)
+	return m ? (m[2] || m[1]) : resolvedBy
 }
 
 // A Perforce user name, as it goes into the description
 export function checkShelfOwnerName(user: string): string | null {
-	// no '...', a Perforce wildcard
-	return /^(?!.*\.\.)[A-Za-z0-9][\w.-]{0,63}$/.test(user) ? null : `"${user}" is not a valid Perforce user name`
+	return isValidUserName(user) ? null : `"${user}" is not a valid Perforce user name`
 }
 
 // The shelf's description without any RoboMerge tags or source lines it carries, which would

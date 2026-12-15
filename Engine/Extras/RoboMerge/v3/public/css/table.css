@@ -401,3 +401,14 @@
     transform: scale(1.05);
     transform-origin: bottom;
   }
+
+  /* The row a dashboard link points at fades from highlighted. An inset shadow rather than the
+     background, which the edge tree's canvas copies whenever it redraws. */
+  @keyframes deep-link-fade {
+    from { box-shadow: inset 0 0 0 100vmax var(--rm-deep-link-highlight, #ffe58a); }
+    to { box-shadow: inset 0 0 0 100vmax transparent; }
+  }
+  .nrow.deep-link-highlight,
+  .erow.deep-link-highlight {
+    animation: deep-link-fade 4s ease-in;
+  }
