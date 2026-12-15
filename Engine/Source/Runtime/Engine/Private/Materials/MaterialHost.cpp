@@ -2,12 +2,10 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Materials/IMaterialHost.h"
-#include "ShowFlags/EditorShowFlags.h"
 
 #include "ComponentRecreateRenderStateContext.h"
 #include "Components/ComponentInterfaces.h"
 #include "Components/PrimitiveComponent.h"
-#include "ContentStreaming.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
 #include "Engine/NeuralProfile.h"
@@ -61,7 +59,6 @@
 #include "SceneView.h"
 #include "ShaderCompiler.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
-#include "Streaming/SimpleStreamableAssetManager.h"
 #include "TextureResource.h"
 #include "UnrealEngine.h"
 #include "UObject/UObjectIterator.h"
@@ -82,10 +79,7 @@
 #include "Materials/MaterialInstanceConstantBuildData.h"
 #include "ObjectCacheEventSink.h"
 #include "Rendering/StaticLightingSystemInterface.h"
-#include "TextureCompiler.h"
 #endif
-
-extern TAutoConsoleVariable<int32> CVarStreamingUseMaterialData;
 
 namespace UE::Materials::Private
 {
@@ -253,55 +247,12 @@ static struct FEngineMaterialHost final : IMaterialHost
 		return GetCachedScalabilityCVars().MaterialQualityLevel;
 	}
 
-	virtual ERHIFeatureLevel::Type GetWorldFeatureLevel(const UObject& Object) override
-	{
-		const UWorld* World = Object.GetWorld();
-		return World ? World->GetFeatureLevel() : GMaxRHIFeatureLevel;
-	}
-
-	virtual EShaderPlatform GetWorldShaderPlatform(const UObject& Object) override
-	{
-		const UWorld* World = Object.GetWorld();
-		return World ? World->GetShaderPlatform() : GMaxRHIShaderPlatform;
-	}
-
-	virtual bool IsSelectionShown(const FSceneView& View) override
-	{
-		return View.Family && View.Family->EngineShowFlags.As<FEditorShowFlags>().Selection;
-	}
-
 	virtual void RecreateAllRenderStates() override
 	{
 		if (GEngine)
 		{
 			FGlobalComponentRecreateRenderStateContext RecreateContext;
 		}
-	}
-
-	virtual bool IsSimpleStreamableAssetManagerEnabled() override
-	{
-		return FSimpleStreamableAssetManager::IsEnabled();
-	}
-
-	virtual void FastForceTextureFullyResident(UTexture& Texture) override
-	{
-		IStreamingManager::Get().GetRenderAssetStreamingManager().FastForceFullyResident(&Texture);
-	}
-
-	virtual void GetWorldGroupSamplerStates(FRHISamplerState*& OutWrap, FRHISamplerState*& OutClamp) override
-	{
-		OutWrap = Wrap_WorldGroupSettings ? Wrap_WorldGroupSettings->SamplerStateRHI.GetReference() : nullptr;
-		OutClamp = Clamp_WorldGroupSettings ? Clamp_WorldGroupSettings->SamplerStateRHI.GetReference() : nullptr;
-	}
-
-	virtual bool ShouldCreateShadersOnLoad() override
-	{
-		return ::CreateShadersOnLoad();
-	}
-
-	virtual bool ShouldUseMaterialTextureStreamingData() override
-	{
-		return ::CVarStreamingUseMaterialData.GetValueOnGameThread() != 0 && CVarStreamingUseNewMetrics.GetValueOnGameThread() != 0;
 	}
 
 	virtual bool HasRenderTracePhysicalMaterialOutputs(const UMaterial& Material) override
@@ -857,13 +808,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 	}
 
 #endif
-	virtual void RegisterCookedShaderStats(uint32 NumShaders, float CompileTime, EShaderPlatform Platform, const FString& MaterialPath, const FString& DebugDescription) override
-	{
-		if (GShaderCompilerStats != nullptr)
-		{
-			GShaderCompilerStats->RegisterCookedShaders(NumShaders, CompileTime, Platform, MaterialPath, DebugDescription);
-		}
-	}
 
 #if WITH_EDITOR
 	virtual void NotifyMaterialChanged(UMaterialInterface* Material) override
@@ -884,16 +828,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 	virtual void OnMaterialInvalidated(FMaterialRenderProxy* Proxy) override
 	{
 		FStaticLightingSystemInterface::OnMaterialInvalidated.Broadcast(Proxy);
-	}
-
-	virtual void QueueLateShaderMaterialRecompile(const FMaterial* Material) override
-	{
-		::QueueLateShaderMaterialRecompile(Material);
-	}
-
-	virtual void FinishTextureCompilation(TArrayView<UTexture*> Textures) override
-	{
-		FTextureCompilingManager::Get().FinishCompilation(Textures);
 	}
 
 	virtual void SubmitRemainingJobsForWorld(UWorld* World, EMaterialShaderPrecompileMode CompileMode) override

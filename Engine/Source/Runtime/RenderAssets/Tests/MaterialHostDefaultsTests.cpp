@@ -21,6 +21,7 @@
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialParameters.h"
+#include "Materials/SharedSamplerStates.h"
 #include "RHI.h"
 #include "TestHarness.h"
 #include "UObject/Package.h"
@@ -85,20 +86,18 @@ TEST_CASE("RenderAssets::MaterialHostDefaults::The hosts without Engine answer n
 		// The engine state of a process that has none.
 		CHECK_FALSE(Host.IsEngineInitialized());
 		CHECK(Host.GetCachedMaterialQualityLevel() == EMaterialQualityLevel::High);
-		CHECK(Host.GetWorldFeatureLevel(Material) == GMaxRHIFeatureLevel);
-		CHECK(Host.GetWorldShaderPlatform(Material) == GMaxRHIShaderPlatform);
-		CHECK_FALSE(Host.IsSimpleStreamableAssetManagerEnabled());
-		CHECK_FALSE(Host.ShouldCreateShadersOnLoad());
-		CHECK_FALSE(Host.ShouldUseMaterialTextureStreamingData());
 		CHECK_FALSE(Host.HasRenderTracePhysicalMaterialOutputs(Material));
 		Host.RecreateAllRenderStates();
 
-		// Without an RHI there are no sampler states, and the outputs say so instead of keeping what they held.
+		// Without a streaming host the simple streamable asset manager is off.
+		CHECK_FALSE(UStreamableRenderAsset::IsSimpleStreamableAssetManagerEnabled());
+
+		// Without an RHI the shared sampler states are never created, and the outputs say so instead of keeping what they held.
 		REQUIRE_FALSE(GIsRHIInitialized);
 		int32 Placeholder = 0;
 		FRHISamplerState* Wrap = reinterpret_cast<FRHISamplerState*>(&Placeholder);
 		FRHISamplerState* Clamp = reinterpret_cast<FRHISamplerState*>(&Placeholder);
-		Host.GetWorldGroupSamplerStates(Wrap, Clamp);
+		GetWorldGroupSamplerStates(Wrap, Clamp);
 		CHECK(Wrap == nullptr);
 		CHECK(Clamp == nullptr);
 

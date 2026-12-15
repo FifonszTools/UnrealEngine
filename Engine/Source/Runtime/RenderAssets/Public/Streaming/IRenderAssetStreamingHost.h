@@ -25,6 +25,10 @@ public:
 	virtual FSSAMAssetHandle AllocateHandle() = 0;
 	virtual void ReleaseHandle(FSSAMAssetHandle Handle) = 0;
 	virtual void MarkMountedStateDirty(FIoFilenameHash FilenameHash) = 0;
+	/** Whether the simple streamable asset manager, not the level-based streamer, decides what streams. */
+	virtual bool IsSimpleStreamableAssetManagerEnabled() = 0;
+	/** Streams Asset in fully at once, skipping the streamer's usual update budget. */
+	virtual void FastForceFullyResident(UStreamableRenderAsset* Asset) = 0;
 
 protected:
 	~IRenderAssetStreamingHost() = default;

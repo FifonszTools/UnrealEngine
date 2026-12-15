@@ -1230,7 +1230,7 @@ void UMaterial::FinishCacheUniformExpressions() const
 void UMaterial::LogMaterialsAndTextures(FOutputDevice& Ar, int32 Indent) const
 {
 	const EMaterialQualityLevel::Type QualityLevel = UE::Materials::GetMaterialHost().GetCachedMaterialQualityLevel();
-	const ERHIFeatureLevel::Type FeatureLevel = UE::Materials::GetMaterialHost().GetWorldFeatureLevel(*this);
+	const ERHIFeatureLevel::Type FeatureLevel = GMaxRHIFeatureLevel;
 
 	Ar.Logf(TEXT("%sMaterial: %s"), FCString::Tab(Indent), *GetName());
 

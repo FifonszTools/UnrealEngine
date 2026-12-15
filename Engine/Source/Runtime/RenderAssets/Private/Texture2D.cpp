@@ -479,7 +479,7 @@ void UTexture2D::PreSave(FObjectPreSaveContext ObjectSaveContext)
 	// while it's being serialized to the package.
 	if (IsCompiling())
 	{
-		GTextureHost->FinishCompilation(*this);
+		GTextureHost->FinishCompilation({ this });
 	}
 #endif
 }

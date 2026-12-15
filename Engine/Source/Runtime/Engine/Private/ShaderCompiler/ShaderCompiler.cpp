@@ -6,6 +6,7 @@
 =============================================================================*/
 
 #include "ShaderCompiler.h"
+#include "Materials/MaterialLateRecompileQueue.h"
 #include "Materials/MaterialSharedPrivate.h"
 #include "ShaderCompiler/ShaderCompilerInternal.h"
 #include "Materials/MaterialTracing.h"

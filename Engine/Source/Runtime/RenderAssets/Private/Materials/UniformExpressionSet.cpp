@@ -19,6 +19,7 @@
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "Materials/MaterialSharedInternal.h"
+#include "Materials/SharedSamplerStates.h"
 #include "Math/DoubleFloat.h"
 #include "Math/Float16.h"
 #include "RenderingThread.h"
@@ -109,16 +110,6 @@ void WriteMaterialUniformAccess(UE::Shader::EValueComponentType ComponentType, u
 /*-----------------------------------------------------------------------------
 	FMaterialRenderContext
 -----------------------------------------------------------------------------*/
-
-FMaterialRenderContext::FMaterialRenderContext(
-	const FMaterialRenderProxy* InMaterialRenderProxy,
-	const FMaterial& InMaterial,
-	const FSceneView* InView)
-		: MaterialRenderProxy(InMaterialRenderProxy)
-		, Material(InMaterial)
-{
-	bShowSelection = GIsEditor && InView && UE::Materials::GetMaterialHost().IsSelectionShown(*InView);
-}
 
 FGuid FMaterialRenderContext::GetExternalTextureGuid(const FGuid& ExternalTextureGuid, const FName& ParameterName, int32 SourceTextureIndex) const
 {
@@ -1430,7 +1421,7 @@ static FRHISamplerState* ResolveMaterialSamplerState(FRHISamplerState* TextureSa
 	{
 		FRHISamplerState* WrapSampler = nullptr;
 		FRHISamplerState* ClampSampler = nullptr;
-		UE::Materials::GetMaterialHost().GetWorldGroupSamplerStates(WrapSampler, ClampSampler);
+		::GetWorldGroupSamplerStates(WrapSampler, ClampSampler);
 		return (SourceMode == SSM_Wrap_WorldGroupSettings) ? WrapSampler : ClampSampler;
 	}
 	return TextureSampler;
@@ -2365,7 +2356,7 @@ void FUniformExpressionSet::FillUniformBuffer(const FMaterialRenderContext& Mate
 		{
 			FRHISamplerState* WrapSampler = nullptr;
 			FRHISamplerState* ClampSampler = nullptr;
-			UE::Materials::GetMaterialHost().GetWorldGroupSamplerStates(WrapSampler, ClampSampler);
+			::GetWorldGroupSamplerStates(WrapSampler, ClampSampler);
 
 			void** Wrap_WorldGroupSettingsSamplerPtr = (void**)((uint8*)BufferCursor + 0 * SHADER_PARAMETER_POINTER_ALIGNMENT);
 			check(WrapSampler);

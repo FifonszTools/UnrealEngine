@@ -31,7 +31,7 @@ static struct FDefaultTextureHost final : ITextureHost
 #if WITH_EDITOR
 	virtual bool IsAsyncCompilationAllowed(UTexture&) override { return false; }
 	virtual void AddToCompilation(UTexture&) override {}
-	virtual void FinishCompilation(UTexture&) override {}
+	virtual void FinishCompilation(TArrayView<UTexture* const>) override {}
 	virtual void ForceDeferredRebuildAnyThread(const TWeakObjectPtr<UTexture>&) override {}
 	virtual void SaveStallStack(uint64) override {}
 	virtual UTexture2D* GetDefaultTexture2D(const UTexture2D&) override { return nullptr; }

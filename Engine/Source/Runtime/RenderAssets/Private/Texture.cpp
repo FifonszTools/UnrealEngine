@@ -448,7 +448,7 @@ void UTexture::BlockOnAnyAsyncBuild()
 	
 	if (IsDefaultTexture())
 	{
-		GTextureHost->FinishCompilation(*this);
+		GTextureHost->FinishCompilation({ this });
 	}
 }
 

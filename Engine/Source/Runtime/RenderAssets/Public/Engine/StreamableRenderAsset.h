@@ -301,6 +301,12 @@ public:
 	/** Makes the streamer probe again which optional mips of the file are mounted. */
 	UE_API static void MarkMountedStateDirty(FIoFilenameHash FilenameHash);
 
+	/** Whether the simple streamable asset manager decides what streams. False without a streaming host. */
+	UE_API static bool IsSimpleStreamableAssetManagerEnabled();
+
+	/** Streams this asset in fully at once, skipping the streamer's usual update budget. Does nothing without a streaming host. */
+	UE_API void FastForceFullyResident();
+
 protected:
 	
 	// Also returns false if the render resource is non existent, to prevent stalling on an event that will never complete.

@@ -29,7 +29,6 @@ class FRHICommandListBase;
 class FRHISamplerState;
 class FRHIShaderResourceView;
 class FRHITexture;
-class FSceneView;
 class FString;
 class FVirtualTexture2DResource;
 class IAllocatedVirtualTexture;
@@ -94,15 +93,7 @@ public:
 	// 2. Engine Runtime State & Scene/Component Integration
 	virtual bool IsEngineInitialized() = 0;
 	virtual EMaterialQualityLevel::Type GetCachedMaterialQualityLevel() = 0;
-	virtual ERHIFeatureLevel::Type GetWorldFeatureLevel(const UObject& Object) = 0;
-	virtual EShaderPlatform GetWorldShaderPlatform(const UObject& Object) = 0;
-	virtual bool IsSelectionShown(const FSceneView& View) = 0;
 	virtual void RecreateAllRenderStates() = 0;
-	virtual bool IsSimpleStreamableAssetManagerEnabled() = 0;
-	virtual void FastForceTextureFullyResident(UTexture& Texture) = 0;
-	virtual void GetWorldGroupSamplerStates(FRHISamplerState*& OutWrap, FRHISamplerState*& OutClamp) = 0;
-	virtual bool ShouldCreateShadersOnLoad() = 0;
-	virtual bool ShouldUseMaterialTextureStreamingData() = 0;
 	virtual bool HasRenderTracePhysicalMaterialOutputs(const UMaterial& Material) = 0;
 	virtual void CopyEngineParameters(UMaterialInstanceDynamic& Dst, const UMaterialInstance& Src) = 0;
 	virtual void CopyEngineParameterOverrides(UMaterialInstanceDynamic& Dst, const UMaterialInstance& Src) = 0;
@@ -171,7 +162,6 @@ public:
 	virtual void RegisterODSCMaterialInstance(const UMaterialInstance* Instance) = 0;
 	virtual void UnregisterODSCMaterialInstance(const UMaterialInstance* Instance) = 0;
 #endif
-	virtual void RegisterCookedShaderStats(uint32 NumShaders, float CompileTime, EShaderPlatform Platform, const FString& MaterialPath, const FString& DebugDescription) = 0;
 
 #if WITH_EDITOR
 	// 6. Editor Runtime Notifications & Misc
@@ -179,8 +169,6 @@ public:
 	virtual void NotifyReferencedTextureChanged(UMaterialInterface* Material) = 0;
 	virtual void NotifyMaterialDestroyed(UMaterialInterface* Material) = 0;
 	virtual void OnMaterialInvalidated(FMaterialRenderProxy* Proxy) = 0;
-	virtual void QueueLateShaderMaterialRecompile(const FMaterial* Material) = 0;
-	virtual void FinishTextureCompilation(TArrayView<UTexture*> Textures) = 0;
 	virtual void SubmitRemainingJobsForWorld(UWorld* World, EMaterialShaderPrecompileMode CompileMode) = 0;
 	virtual bool IsRunningUserConstructionScript(const UObject& Outer) = 0;
 	virtual void RecompileMaterialWithDependents(UMaterialInterface& Material) = 0;

@@ -14,6 +14,7 @@ TextureStreamingHelpers.h: Definitions of classes used for texture streaming.
 #include "RenderAssetUpdate.h"
 #include "Engine/TextureDefines.h"
 #include "Streaming/RenderAssetStreamingStats.h"
+#include "Streaming/TextureStreamingCVars.h"
 #include "ProfilingDebugging/CsvProfilerConfig.h"
 
 class AActor;
@@ -61,7 +62,6 @@ extern TAutoConsoleVariable<float> CVarStreamingMinBoost;
 extern TAutoConsoleVariable<int32> CVarStreamingUseFixedPoolSize;
 extern TAutoConsoleVariable<int32> CVarStreamingPoolSize;
 extern TAutoConsoleVariable<int32> CVarStreamingCheckBuildStatus;
-extern TAutoConsoleVariable<int32> CVarStreamingUseMaterialData;
 extern TAutoConsoleVariable<int32> CVarStreamingNumStaticComponentsProcessedPerFrame;
 extern TAutoConsoleVariable<int32> CVarStreamingDefragDynamicBounds;
 extern TAutoConsoleVariable<float> CVarStreamingMaxTextureUVDensity;

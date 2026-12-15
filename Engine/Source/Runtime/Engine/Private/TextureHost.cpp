@@ -142,9 +142,9 @@ static struct FEngineTextureHost final : ITextureHost
 		FTextureCompilingManager::Get().AddTextures({ &Texture });
 	}
 
-	virtual void FinishCompilation(UTexture& Texture) override
+	virtual void FinishCompilation(TArrayView<UTexture* const> Textures) override
 	{
-		FTextureCompilingManager::Get().FinishCompilation({ &Texture });
+		FTextureCompilingManager::Get().FinishCompilation(Textures);
 	}
 
 	virtual void ForceDeferredRebuildAnyThread(const TWeakObjectPtr<UTexture>& Texture) override

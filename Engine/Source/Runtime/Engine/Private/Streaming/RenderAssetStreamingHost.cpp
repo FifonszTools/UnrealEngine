@@ -69,4 +69,14 @@ static struct FEngineRenderAssetStreamingHost final : IRenderAssetStreamingHost
 	{
 		IStreamingManager::Get().GetRenderAssetStreamingManager().MarkMountedStateDirty(FilenameHash);
 	}
+
+	virtual bool IsSimpleStreamableAssetManagerEnabled() override
+	{
+		return FSimpleStreamableAssetManager::IsEnabled();
+	}
+
+	virtual void FastForceFullyResident(UStreamableRenderAsset* Asset) override
+	{
+		IStreamingManager::Get().GetRenderAssetStreamingManager().FastForceFullyResident(Asset);
+	}
 } GEngineRenderAssetStreamingHost;

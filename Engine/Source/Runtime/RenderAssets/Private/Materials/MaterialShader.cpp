@@ -4,6 +4,7 @@
 #include "MaterialShaderType.h"
 
 #include "DataDrivenShaderPlatformInfo.h"
+#include "GlobalShaderMapCompiling.h"
 #include "MaterialDomain.h"
 #include "Materials/IMaterialCompileHost.h"
 #include "Materials/IMaterialHost.h"
@@ -11,6 +12,7 @@
 #include "MaterialShared.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialLateRecompileQueue.h"
 #include "Materials/MaterialSharedInternal.h"
 #include "MeshMaterialShaderType.h"
 #include "Misc/ScopeRWLock.h"
@@ -21,6 +23,7 @@
 #include "Serialization/PropertyMetadata.h"
 #include "Serialization/ShaderKeyGenerator.h"
 #include "ShaderCodeLibrary.h"
+#include "ShaderCompileJobManager.h"
 #include "ShaderCompilerCore.h"
 #include "ShaderSerialization.h"
 #include "Templates/SharedPointer.h"
@@ -756,7 +759,7 @@ bool QueueRecompileIfMissingLateType(const FMaterialShaderMapId& ShaderMapId, co
 		return false;
 	}
 #if WITH_EDITOR
-	UE::Materials::GetMaterialHost().QueueLateShaderMaterialRecompile(Material);
+	QueueLateShaderMaterialRecompile(Material);
 #endif
 	return true;
 }
@@ -979,7 +982,7 @@ void FMaterialShaderMap::Register(EShaderPlatform InShaderPlatform)
 		}
 	} MaterialShaderMapInnerLazyInitializer;
 
-	if (UE::Materials::GetMaterialHost().ShouldCreateShadersOnLoad() && GMaxRHIShaderPlatform == InShaderPlatform)
+	if (CreateShadersOnLoad() && GMaxRHIShaderPlatform == InShaderPlatform)
 	{
 		FShaderMapResource* ShaderResource = GetResource();
 		if (ShaderResource)
@@ -1155,10 +1158,9 @@ FMaterialShaderMap::~FMaterialShaderMap()
 	check(bDeletedThroughDeferredCleanup);
 	check(!bRegistered);
 #if ALLOW_SHADERMAP_DEBUG_DATA
-	if (GetContent())
+	if (GetContent() && GShaderCompilerStats)
 	{
-		FString Name = GetFriendlyName();
-		UE::Materials::GetMaterialHost().RegisterCookedShaderStats(GetShaderNum(), CompileTime, GetShaderPlatform(), Name, GetDebugDescription());
+		GShaderCompilerStats->RegisterCookedShaders(GetShaderNum(), CompileTime, GetShaderPlatform(), GetFriendlyName(), GetDebugDescription());
 	}
 	{
 		FScopeLock AllMatSMAccess(&AllMaterialShaderMapsGuard);

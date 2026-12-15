@@ -171,7 +171,7 @@ struct FMaterialLegacyCompileAccess
 					OutSource.AppendChar('\n');
 
 					TMap<FString, uint32> ParameterReferences;
-					FMaterialRenderContext MaterialContext(nullptr, Material, nullptr);
+					FMaterialRenderContext MaterialContext(nullptr, Material, false);
 					UE::Shader::FPreshaderDataContext PreshaderContextBase(NewCompilationOutput.UniformExpressionSet.UniformPreshaderData);
 					for (int32 PreshaderIndex = 0; PreshaderIndex < NewCompilationOutput.UniformExpressionSet.UniformPreshaders.Num(); PreshaderIndex++)
 					{
@@ -261,7 +261,7 @@ struct FMaterialLegacyCompileAccess
 			const FUniformExpressionSet& UniformExpressionSet = ShaderMap->GetUniformExpressionSet();
 
 			// Original translator: one opcode block per output, walked by the stack machine's debug evaluator.
-			FMaterialRenderContext MaterialContext(nullptr, Material, nullptr);
+			FMaterialRenderContext MaterialContext(nullptr, Material, false);
 			UE::Shader::FPreshaderDataContext PreshaderContextBase(UniformExpressionSet.UniformPreshaderData);
 			for (const FMaterialUniformPreshaderHeader& PreshaderHeader : UniformExpressionSet.UniformPreshaders)
 			{

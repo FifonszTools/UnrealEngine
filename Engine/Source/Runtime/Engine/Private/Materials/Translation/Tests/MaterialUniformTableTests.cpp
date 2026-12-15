@@ -67,7 +67,7 @@ namespace MaterialUniformTableTests
 				UniformTable.PreshaderData.bQuantizePreshaderToHalf = bQuantizeToHalf;
 				FMemMark Mark(FMemStack::Get());
 				FMaterialUniformBuffer Buffer(FMemStack::Get(), *ShaderMap->GetUniformBufferLayout(), UniformTable.NumPrimitiveFloat4s, UniformTable.PreshaderData.Preshader2TemporarySize);
-				FillMaterialUniformBuffer(FMaterialRenderContext(Proxy, *Material, nullptr), UniformTable, {}, Buffer);
+				FillMaterialUniformBuffer(FMaterialRenderContext(Proxy, *Material, false), UniformTable, {}, Buffer);
 				*Words = Buffer.GetPrimitiveWords();
 			});
 		FlushRenderingCommands();

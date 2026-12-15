@@ -14,7 +14,6 @@
 #include "Materials/MaterialInterface.h"
 #include "MaterialShared.h"
 #include "RHI.h"
-#include "RHIStaticStates.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/UE5ReleaseStreamObjectVersion.h"
 #include "VirtualTexturing.h"
@@ -54,27 +53,7 @@ static struct FDefaultMaterialHost final : IMaterialHost
 
 	virtual bool IsEngineInitialized() override { return false; }
 	virtual EMaterialQualityLevel::Type GetCachedMaterialQualityLevel() override { return EMaterialQualityLevel::High; }
-	virtual ERHIFeatureLevel::Type GetWorldFeatureLevel(const UObject&) override { return GMaxRHIFeatureLevel; }
-	virtual EShaderPlatform GetWorldShaderPlatform(const UObject&) override { return GMaxRHIShaderPlatform; }
-	virtual bool IsSelectionShown(const FSceneView&) override { return false; }
 	virtual void RecreateAllRenderStates() override {}
-	virtual bool IsSimpleStreamableAssetManagerEnabled() override { return false; }
-	virtual void FastForceTextureFullyResident(UTexture&) override {}
-	virtual void GetWorldGroupSamplerStates(FRHISamplerState*& OutWrap, FRHISamplerState*& OutClamp) override
-	{
-		if (GIsRHIInitialized)
-		{
-			OutWrap = TStaticSamplerState<SF_Trilinear, AM_Wrap, AM_Wrap, AM_Wrap>::GetRHI();
-			OutClamp = TStaticSamplerState<SF_Trilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
-		}
-		else
-		{
-			OutWrap = nullptr;
-			OutClamp = nullptr;
-		}
-	}
-	virtual bool ShouldCreateShadersOnLoad() override { return false; }
-	virtual bool ShouldUseMaterialTextureStreamingData() override { return false; }
 	virtual bool HasRenderTracePhysicalMaterialOutputs(const UMaterial&) override { return false; }
 	virtual void CopyEngineParameters(UMaterialInstanceDynamic&, const UMaterialInstance&) override {}
 	virtual void CopyEngineParameterOverrides(UMaterialInstanceDynamic&, const UMaterialInstance&) override {}
@@ -136,15 +115,12 @@ static struct FDefaultMaterialHost final : IMaterialHost
 	virtual void RegisterODSCMaterialInstance(const UMaterialInstance*) override {}
 	virtual void UnregisterODSCMaterialInstance(const UMaterialInstance*) override {}
 #endif
-	virtual void RegisterCookedShaderStats(uint32, float, EShaderPlatform, const FString&, const FString&) override {}
 
 #if WITH_EDITOR
 	virtual void NotifyMaterialChanged(UMaterialInterface*) override {}
 	virtual void NotifyReferencedTextureChanged(UMaterialInterface*) override {}
 	virtual void NotifyMaterialDestroyed(UMaterialInterface*) override {}
 	virtual void OnMaterialInvalidated(FMaterialRenderProxy*) override {}
-	virtual void QueueLateShaderMaterialRecompile(const FMaterial*) override {}
-	virtual void FinishTextureCompilation(TArrayView<UTexture*>) override {}
 	virtual void SubmitRemainingJobsForWorld(UWorld*, EMaterialShaderPrecompileMode) override {}
 	virtual bool IsRunningUserConstructionScript(const UObject&) override { return false; }
 	virtual void RecompileMaterialWithDependents(UMaterialInterface&) override {}

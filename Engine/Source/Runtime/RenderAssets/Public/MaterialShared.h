@@ -395,14 +395,6 @@ struct FMaterialRenderContext
 	/** Whether or not selected objects should use their selection color. */
 	bool bShowSelection;
 
-	/** 
-	* Constructor
-	*/
-	UE_API FMaterialRenderContext(
-		const FMaterialRenderProxy* InMaterialRenderProxy,
-		const FMaterial& InMaterial,
-		const FSceneView* InView);
-
 	FMaterialRenderContext(
 		const FMaterialRenderProxy* InMaterialRenderProxy,
 		const FMaterial& InMaterial,

@@ -94,11 +94,8 @@ static void OnMIDRenderProxyCreationModeChanged(IConsoleVariable*)
 		if (NumMaterialized > 0)
 		{
 			UE_LOGF(LogMaterial, Log, "r.Material.MIDRenderProxyCreationMode lowered to %d: materialized %d proxy-less material instances, recreating render state.", NewMode, NumMaterialized);
-			// Rebuilds cached draws the per-instance flush cannot reach; guarded for pre-engine-init CVar application.
-			if (UE::Materials::GetMaterialHost().IsEngineInitialized())
-			{
-				UE::Materials::GetMaterialHost().RecreateAllRenderStates();
-			}
+			// Rebuilds cached draws the per-instance flush cannot reach; a no-op before the engine is initialized.
+			UE::Materials::GetMaterialHost().RecreateAllRenderStates();
 		}
 
 		NewMode = static_cast<int32>(UE::MaterialInstance::GetMIDRenderProxyCreationMode());

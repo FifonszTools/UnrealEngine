@@ -833,8 +833,7 @@ const FMaterial* FMaterialRenderProxy::UpdateUniformExpressionCacheIfNeeded(FRHI
 	{
 		// Async RDG tasks can call FMaterialShader::SetParameters which touch the material uniform expression cache.
 		FRDGBuilder::WaitForAsyncExecuteTask();
-		FMaterialRenderContext MaterialRenderContext(this, *Material, nullptr);
-		MaterialRenderContext.bShowSelection = GIsEditor;
+		FMaterialRenderContext MaterialRenderContext(this, *Material, GIsEditor);
 		EvaluateUniformExpressions(RHICmdList, UniformExpressionCache[InFeatureLevel], MaterialRenderContext, nullptr);
 	}
 
@@ -1043,8 +1042,7 @@ static void EvaluateUniformExpressionsForActiveFeatureLevels(FRHICommandListBase
 			return;
 		}
 
-		FMaterialRenderContext MaterialRenderContext(&MaterialProxy, *Material, nullptr);
-		MaterialRenderContext.bShowSelection = GIsEditor;
+		FMaterialRenderContext MaterialRenderContext(&MaterialProxy, *Material, GIsEditor);
 		MaterialProxy.EvaluateUniformExpressions(RHICmdList, UniformExpressionCache, MaterialRenderContext, Updater);
 	});
 }

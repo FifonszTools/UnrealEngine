@@ -44,6 +44,19 @@ void UStreamableRenderAsset::MarkMountedStateDirty(FIoFilenameHash FilenameHash)
 	}
 }
 
+bool UStreamableRenderAsset::IsSimpleStreamableAssetManagerEnabled()
+{
+	return GRenderAssetStreamingHost && GRenderAssetStreamingHost->IsSimpleStreamableAssetManagerEnabled();
+}
+
+void UStreamableRenderAsset::FastForceFullyResident()
+{
+	if (GRenderAssetStreamingHost)
+	{
+		GRenderAssetStreamingHost->FastForceFullyResident(this);
+	}
+}
+
 UStreamableRenderAsset::UStreamableRenderAsset(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {

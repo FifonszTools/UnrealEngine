@@ -707,7 +707,7 @@ int32 ComputeTextureStreamingDeficitForMaterial(const FMaterialRenderProxy& Mate
 {
 #if !UE_BUILD_SHIPPING
 	int32 MaxDeficit = 0;
-	FMaterialRenderContext MaterialContext(&MaterialRenderProxy, Material, nullptr);
+	FMaterialRenderContext MaterialContext(&MaterialRenderProxy, Material, false);
 	const FMaterialUniformView UniformExpressions = Material.GetUniforms();
 	EMaterialTextureParameterType TextureTypes[] = { EMaterialTextureParameterType::Standard2D, EMaterialTextureParameterType::Virtual };
 
@@ -1086,7 +1086,7 @@ void FDebugViewModeImplementation::GetDebugViewModeShaderBindings(
 	{
 		int32 AnalysisIndex = INDEX_NONE;
 		int32 TextureResolution = 64;
-		FMaterialRenderContext MaterialContext(&MaterialRenderProxy, Material, nullptr);
+		FMaterialRenderContext MaterialContext(&MaterialRenderProxy, Material, false);
 		const FMaterialUniformView UniformExpressions = Material.GetUniforms();
 		EMaterialTextureParameterType TextureTypes[] = { EMaterialTextureParameterType::Standard2D, EMaterialTextureParameterType::Virtual };
 		if (ViewModeParam != INDEX_NONE && ViewModeParamName == NAME_None) // If displaying texture per texture indices

@@ -1946,7 +1946,7 @@ void UMaterialInstance::GetUsedTextures(TArray<UTexture*>& OutTextures, TOptiona
 void UMaterialInstance::LogMaterialsAndTextures(FOutputDevice& Ar, int32 Indent) const
 {
 	const EMaterialQualityLevel::Type QualityLevel = UE::Materials::GetMaterialHost().GetCachedMaterialQualityLevel();
-	const ERHIFeatureLevel::Type FeatureLevel = UE::Materials::GetMaterialHost().GetWorldFeatureLevel(*this);
+	const ERHIFeatureLevel::Type FeatureLevel = GMaxRHIFeatureLevel;
 
 	Ar.Logf(TEXT("%sMaterialInstance: %s"), FCString::Tab(Indent), *GetName());
 
@@ -6170,12 +6170,8 @@ void UMaterialInstance::CopyMaterialUniformParametersInternal(UMaterialInterface
 				checkSlow(TextureParameterValues.Num() == 0);
 				UE::Materials::GetMaterialHost().CheckEngineUniformParametersEmpty(*this);
 
-				const FMaterialResource* MaterialResource = AsMaterial->GetMaterialResource(UE::Materials::GetMaterialHost().GetWorldShaderPlatform(*AsMaterial));
-
-				if (!MaterialResource)
-				{
-					MaterialResource = AsMaterial->GetMaterialResource(GMaxRHIShaderPlatform);
-				}
+				// A base material is outered to its package, not a world, so it is read at the running shader platform.
+				const FMaterialResource* MaterialResource = AsMaterial->GetMaterialResource(GMaxRHIShaderPlatform);
 
 				if (MaterialResource)
 				{

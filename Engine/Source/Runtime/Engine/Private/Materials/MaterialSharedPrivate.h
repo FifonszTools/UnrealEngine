@@ -25,16 +25,10 @@
 
 class UMaterialExpressionCustom;
 
-/** Queues a material whose shader map predates a late type it is asked for; at most once per material per batch. Any thread. */
-void QueueLateShaderMaterialRecompile(const FMaterial* Material);
-
-/** Starts a new batch: materials may be queued once more. Call when late types arrive. */
-void ResetLateShaderMaterialRecompiles();
-
 /** Recompiles the special engine materials, which the renderer falls back to, and waits for them. Game thread. */
 void RecompileSpecialEngineMaterialsForLateTypes();
 
-/** Recompiles queued materials. Game thread, once per frame. Returns the number recompiled. */
+/** Recompiles the materials queued with QueueLateShaderMaterialRecompile. Game thread, once per frame. Returns the number recompiled. */
 int32 ProcessLateShaderMaterialRecompiles();
 
 namespace UE::MaterialTranslatorUtils

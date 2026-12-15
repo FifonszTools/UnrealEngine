@@ -8,6 +8,7 @@ LandscapeRender.cpp: New terrain rendering
 #include "LandscapeRender.h"
 #include "ShowFlags/ViewModeShowFlags.h"
 #include "ShowFlags/DebugShowFlags.h"
+#include "ShowFlags/EditorShowFlags.h"
 #include "ShowFlags/PrimitiveShowFlags.h"
 #include "LightMap.h"
 #include "ShadowMap.h"
@@ -3320,7 +3321,8 @@ void FLandscapeComponentSceneProxy::GetDynamicRayTracingInstances(FRayTracingIns
 			{
 				const FMaterialRenderProxy* MaterialRenderProxy = FallbackMaterialRenderProxyPtr ? FallbackMaterialRenderProxyPtr : SelectedMaterial;
 
-				FMaterialRenderContext MaterialRenderContext(MaterialRenderProxy, Material, &SceneView);
+				const bool bShowSelection = GIsEditor && SceneView.Family && SceneView.Family->EngineShowFlags.As<FEditorShowFlags>().Selection;
+				FMaterialRenderContext MaterialRenderContext(MaterialRenderProxy, Material, bShowSelection);
 
 				const FMaterialUniformView UniformExpressionSet = Material.GetRenderingThreadShaderMap()->GetUniforms();
 				const uint32 Hash = UniformExpressionSet.GetReferencedTexture2DRHIHash(MaterialRenderContext);

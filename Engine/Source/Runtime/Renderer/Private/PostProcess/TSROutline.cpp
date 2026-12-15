@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "PostProcess/TSROutline.h"
+#include "ShowFlags/EditorShowFlags.h"
 #include "ShowFlags/PostProcessShowFlags.h"
 #include "PostProcess/TemporalAA.h"
 #include "PostProcess/PostProcessMaterial.h"
@@ -115,7 +116,8 @@ bool HasOutlineMaterialNode(const FMaterial& Material)
 static FOutlineMaterialConstants GetTSROutlineMaterialConstants(const FViewInfo& View, const FMaterialRenderProxy* MaterialRenderProxy, const FMaterial& Material)
 {
 	// The render proxy answers for instance overrides; the material's cached data holds the node's own values.
-	const FMaterialRenderContext Context(MaterialRenderProxy, Material, &View);
+	const bool bShowSelection = GIsEditor && View.Family && View.Family->EngineShowFlags.As<FEditorShowFlags>().Selection;
+	const FMaterialRenderContext Context(MaterialRenderProxy, Material, bShowSelection);
 	const FMaterialCachedExpressionData& CachedData = Material.GetCachedExpressionData();
 	auto GetScalar = [&](FName Name, float& OutValue)
 	{

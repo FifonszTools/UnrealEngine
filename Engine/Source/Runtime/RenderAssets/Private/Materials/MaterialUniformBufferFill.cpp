@@ -11,6 +11,7 @@
 #include "Materials/MaterialParameters.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "Materials/MaterialUniformBuffer.h"
+#include "Materials/SharedSamplerStates.h"
 #include "Math/DoubleFloat.h"
 #include "Math/Float16.h"
 #include "Misc/Optional.h"
@@ -256,7 +257,7 @@ void FMaterialUniformBufferWriter::WriteTexture(uint32 Offset, EMaterialTextureP
 		{
 			FRHISamplerState* WrapSampler = nullptr;
 			FRHISamplerState* ClampSampler = nullptr;
-			UE::Materials::GetMaterialHost().GetWorldGroupSamplerStates(WrapSampler, ClampSampler);
+			::GetWorldGroupSamplerStates(WrapSampler, ClampSampler);
 			Sampler = (SamplerSource == SSM_Wrap_WorldGroupSettings) ? WrapSampler : ClampSampler;
 		}
 
@@ -725,7 +726,7 @@ RENDERASSETS_API void FillMaterialUniformBuffer(const FMaterialRenderContext& Co
 
 	FRHISamplerState* WrapSampler = nullptr;
 	FRHISamplerState* ClampSampler = nullptr;
-	UE::Materials::GetMaterialHost().GetWorldGroupSamplerStates(WrapSampler, ClampSampler);
+	::GetWorldGroupSamplerStates(WrapSampler, ClampSampler);
 	Buffer.WriteResource(UniformTable.SharedSamplersOffset, WrapSampler);
 	Buffer.WriteResource(UniformTable.SharedSamplersOffset + SHADER_PARAMETER_POINTER_ALIGNMENT, ClampSampler);
 }

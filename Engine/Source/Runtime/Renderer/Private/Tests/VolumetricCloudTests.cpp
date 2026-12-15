@@ -146,7 +146,7 @@ float ReadMaterialScalar(const FSceneSystemTestWorld& World, const FName Name)
 			const FMaterialRenderProxy* FallbackProxy = nullptr;
 			const FMaterial& Material = MaterialProxy->GetMaterialWithFallback(Scene.GetFeatureLevel(), FallbackProxy);
 			FMaterialParameterValue ParameterValue;
-			const FMaterialRenderContext Context(MaterialProxy, Material, nullptr);
+			const FMaterialRenderContext Context(MaterialProxy, Material, false);
 			if (MaterialProxy->GetParameterValue(EMaterialParameterType::Scalar, FHashedMaterialParameterInfo(Name), ParameterValue, Context))
 			{
 				Value = ParameterValue.AsScalar();

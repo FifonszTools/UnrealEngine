@@ -78,7 +78,7 @@ namespace UE::Renderer::DebugViewModes::SampledTextures
 		FSampledTexturesMaterial& Entry = Materials.AddDefaulted_GetRef();
 		Entry.MaterialName = FName(*Material.GetFriendlyName());
 
-		const FMaterialRenderContext MaterialContext(&MaterialRenderProxy, Material, nullptr);
+		const FMaterialRenderContext MaterialContext(&MaterialRenderProxy, Material, false);
 		const FMaterialUniformView UniformExpressions = Material.GetUniforms();
 		for (EMaterialTextureParameterType TextureType : { EMaterialTextureParameterType::Standard2D, EMaterialTextureParameterType::Virtual })
 		{

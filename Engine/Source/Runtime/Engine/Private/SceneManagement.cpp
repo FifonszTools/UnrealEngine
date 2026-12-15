@@ -1146,39 +1146,6 @@ FMobileDirectionalLightShaderParameters::FMobileDirectionalLightShaderParameters
 	ShadowedBits = 0;
 }
 
-void FSharedSamplerState::InitRHI(FRHICommandListBase&)
-{
-	const float MipMapBias = UTexture2D::GetGlobalMipMapLODBias();
-
-	const UTextureLODSettings* TextureLODSettings = UTextureLODSettings::GetActive();
-	FSamplerStateInitializerRHI SamplerStateInitializer
-	(
-	(ESamplerFilter)TextureLODSettings->GetSamplerFilter(TEXTUREGROUP_World),
-		bWrap ? AM_Wrap : AM_Clamp,
-		bWrap ? AM_Wrap : AM_Clamp,
-		bWrap ? AM_Wrap : AM_Clamp,
-		MipMapBias,
-		TextureLODSettings->GetTextureLODGroup(TEXTUREGROUP_World).MaxAniso
-	);
-	SamplerStateRHI = RHICreateSamplerState(SamplerStateInitializer);
-}
-
-FSharedSamplerState* Wrap_WorldGroupSettings = NULL;
-FSharedSamplerState* Clamp_WorldGroupSettings = NULL;
-
-void InitializeSharedSamplerStates()
-{
-	if (!Wrap_WorldGroupSettings && FApp::CanEverRender())
-	{
-		Wrap_WorldGroupSettings = new FSharedSamplerState(true);
-		Clamp_WorldGroupSettings = new FSharedSamplerState(false);
-		BeginInitResource(Wrap_WorldGroupSettings);
-		BeginInitResource(Clamp_WorldGroupSettings);
-	}
-}
-
-static FDelayedAutoRegisterHelper GInitializeSharedSamplerStates(EDelayedRegisterRunPhase::DeviceProfileManagerReady, [] { InitializeSharedSamplerStates(); });
-
 void FLightCacheInterface::CreatePrecomputedLightingUniformBuffer_RenderingThread(ERHIFeatureLevel::Type FeatureLevel)
 {
 	const bool bPrecomputedLightingParametersFromGPUScene = bCanUsePrecomputedLightingParametersFromGPUScene;

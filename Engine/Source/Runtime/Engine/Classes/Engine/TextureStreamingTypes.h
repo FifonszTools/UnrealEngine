@@ -12,6 +12,7 @@
 #include "RHIDefinitions.h"
 #include "SceneTypes.h"
 #include "Engine/StreamableRenderAsset.h"
+#include "Streaming/TextureStreamingCVars.h"
 #include "Streaming/TextureStreamingLimits.h"
 #include "TextureStreamingTypes.generated.h"
 
@@ -318,7 +319,6 @@ ENGINE_API uint32 PackRelativeBox(const FVector& RefOrigin, const FVector& RefEx
 ENGINE_API uint32 PackRelativeBox(const FBox& RefBox, const FBox& Box);
 ENGINE_API void UnpackRelativeBox(const FBoxSphereBounds& InRefBounds, uint32 InPackedRelBox, FBoxSphereBounds& OutBounds);
 
-extern ENGINE_API TAutoConsoleVariable<int32> CVarStreamingUseNewMetrics;
 extern ENGINE_API TAutoConsoleVariable<int32> CVarFramesForFullUpdate;
 
 /** Default extra boost the texture streamer applies to wanted sizes (FStreamingRenderAsset::GetDefaultExtraBoost, depends on r.Streaming.UseNewMetrics). */

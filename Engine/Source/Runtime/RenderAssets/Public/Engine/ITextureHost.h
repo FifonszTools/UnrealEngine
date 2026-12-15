@@ -34,7 +34,8 @@ public:
 #if WITH_EDITOR
 	virtual bool IsAsyncCompilationAllowed(UTexture& Texture) = 0;
 	virtual void AddToCompilation(UTexture& Texture) = 0;
-	virtual void FinishCompilation(UTexture& Texture) = 0;
+	/** Waits for the textures that are compiling to finish. */
+	virtual void FinishCompilation(TArrayView<UTexture* const> Textures) = 0;
 	virtual void ForceDeferredRebuildAnyThread(const TWeakObjectPtr<UTexture>& Texture) = 0;
 	virtual void SaveStallStack(uint64 Cycles) = 0;
 	/** The placeholder shown while Texture compiles. */

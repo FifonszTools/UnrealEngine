@@ -2846,7 +2846,7 @@ bool FHLSLMaterialTranslator::TryGetConstantChunkValue(const FShaderCodeChunk& C
 		return false;
 	}
 
-	FMaterialRenderContext DummyContext(nullptr, *Material, nullptr);
+	FMaterialRenderContext DummyContext(nullptr, *Material, false);
 	Chunk.UniformExpression->GetNumberValue(DummyContext, OutValue);
 	return true;
 }
@@ -6672,7 +6672,7 @@ static bool AreEqualExpressions(int32 A, int32 B, TArray<FShaderCodeChunk> const
 		}
 		if (ChunkA.UniformExpression->IsConstant() && ChunkB.UniformExpression->IsConstant() && ChunkA.Type == ChunkB.Type)
 		{
-			FMaterialRenderContext DummyContext(nullptr, InMaterial, nullptr);
+			FMaterialRenderContext DummyContext(nullptr, InMaterial, false);
 			FLinearColor ValueA, ValueB;
 			ChunkA.UniformExpression->GetNumberValue(DummyContext, ValueA);
 			ChunkB.UniformExpression->GetNumberValue(DummyContext, ValueB);
@@ -8839,7 +8839,7 @@ int32 FHLSLMaterialTranslator::Switch(int32 SwitchValueInput, int32 DefaultInput
 	if (SwitchValueType == MCT_Float && ExpressionSwitchValue && ExpressionSwitchValue->IsConstant())
 	{		
 		FLinearColor Value;
-		FMaterialRenderContext DummyContext(nullptr, *Material, nullptr);
+		FMaterialRenderContext DummyContext(nullptr, *Material, false);
 		ExpressionSwitchValue->GetNumberValue(DummyContext, Value);
 
 		for (int32 InputIndex = 0; InputIndex < CompiledInputs.Num(); ++InputIndex)
@@ -9703,7 +9703,7 @@ bool FHLSLMaterialTranslator::GetConstParameterValue(FMaterialUniformExpression*
 		return false;
 	}
 
-	FMaterialRenderContext DummyContext(nullptr, *Material, nullptr);
+	FMaterialRenderContext DummyContext(nullptr, *Material, false);
 	Expression->GetNumberValue(DummyContext, OutConstValue);
 	return true;
 }
@@ -9750,7 +9750,7 @@ bool FHLSLMaterialTranslator::GetConstMaskedParameterValue(EMaterialValueType Ty
 		return false;
 	}
 
-	FMaterialRenderContext DummyContext(nullptr, *Material, nullptr);
+	FMaterialRenderContext DummyContext(nullptr, *Material, false);
 
 	FLinearColor ConstantValue;
 	Expression->GetNumberValue(DummyContext, ConstantValue);
@@ -10489,7 +10489,7 @@ int32 FHLSLMaterialTranslator::Step(int32 Y, int32 X)
 		if (ExpressionX->IsConstant() && ExpressionY->IsConstant())
 		{
 			FLinearColor ValueX, ValueY;
-			FMaterialRenderContext DummyContext(nullptr, *Material, nullptr);
+			FMaterialRenderContext DummyContext(nullptr, *Material, false);
 			ExpressionX->GetNumberValue(DummyContext, ValueX);
 			ExpressionY->GetNumberValue(DummyContext, ValueY);
 
@@ -10590,7 +10590,7 @@ int32 FHLSLMaterialTranslator::SmoothStep(int32 X, int32 Y, int32 A)
 		if (ExpressionX->IsConstant() && ExpressionY->IsConstant() && (*CurrentScopeChunks)[X].Type == (*CurrentScopeChunks)[Y].Type)
 		{
 			FLinearColor ValueX, ValueY;
-			FMaterialRenderContext DummyContext(nullptr, *Material, nullptr);
+			FMaterialRenderContext DummyContext(nullptr, *Material, false);
 			ExpressionX->GetNumberValue(DummyContext, ValueX);
 			ExpressionY->GetNumberValue(DummyContext, ValueY);
 
@@ -10610,7 +10610,7 @@ int32 FHLSLMaterialTranslator::SmoothStep(int32 X, int32 Y, int32 A)
 	if (ExpressionX && ExpressionY && ExpressionA && ExpressionX->IsConstant() && ExpressionY->IsConstant() && ExpressionA->IsConstant())
 	{
 		FLinearColor ValueX, ValueY, ValueA;
-		FMaterialRenderContext DummyContext(nullptr, *Material, nullptr);
+		FMaterialRenderContext DummyContext(nullptr, *Material, false);
 		ExpressionX->GetNumberValue(DummyContext, ValueX);
 		ExpressionY->GetNumberValue(DummyContext, ValueY);
 		ExpressionA->GetNumberValue(DummyContext, ValueA);
@@ -10698,7 +10698,7 @@ int32 FHLSLMaterialTranslator::InvLerp(int32 X, int32 Y, int32 A)
 		if (ExpressionX->IsConstant() && ExpressionY->IsConstant() && (*CurrentScopeChunks)[X].Type == (*CurrentScopeChunks)[Y].Type)
 		{
 			FLinearColor ValueX, ValueY;
-			FMaterialRenderContext DummyContext(nullptr, *Material, nullptr);
+			FMaterialRenderContext DummyContext(nullptr, *Material, false);
 			ExpressionX->GetNumberValue(DummyContext, ValueX);
 			ExpressionY->GetNumberValue(DummyContext, ValueY);
 
@@ -10718,7 +10718,7 @@ int32 FHLSLMaterialTranslator::InvLerp(int32 X, int32 Y, int32 A)
 	if (ExpressionX && ExpressionY && ExpressionA && ExpressionX->IsConstant() && ExpressionY->IsConstant() && ExpressionA->IsConstant())
 	{
 		FLinearColor ValueX, ValueY, ValueA;
-		FMaterialRenderContext DummyContext(nullptr, *Material, nullptr);
+		FMaterialRenderContext DummyContext(nullptr, *Material, false);
 		ExpressionX->GetNumberValue(DummyContext, ValueX);
 		ExpressionY->GetNumberValue(DummyContext, ValueY);
 		ExpressionA->GetNumberValue(DummyContext, ValueA);
@@ -10776,7 +10776,7 @@ int32 FHLSLMaterialTranslator::Lerp(int32 X,int32 Y,int32 A)
 		if (ExpressionX->IsConstant() && ExpressionY->IsConstant() && (*CurrentScopeChunks)[X].Type == (*CurrentScopeChunks)[Y].Type)
 		{
 			FLinearColor ValueX, ValueY;
-			FMaterialRenderContext DummyContext(nullptr, *Material, nullptr);
+			FMaterialRenderContext DummyContext(nullptr, *Material, false);
 			ExpressionX->GetNumberValue(DummyContext, ValueX);
 			ExpressionY->GetNumberValue(DummyContext, ValueY);
 
@@ -10805,7 +10805,7 @@ int32 FHLSLMaterialTranslator::Lerp(int32 X,int32 Y,int32 A)
 	{
 		// Skip over interpolations that explicitly select an input
 		FLinearColor AlphaValue;
-		FMaterialRenderContext DummyContext(nullptr, *Material, nullptr);
+		FMaterialRenderContext DummyContext(nullptr, *Material, false);
 		ExpressionA->GetNumberValue(DummyContext, AlphaValue);
 
 		const EMaterialValueType ResultFloatType = MakeNonLWCType(ResultType);
@@ -12062,7 +12062,7 @@ int32 FHLSLMaterialTranslator::GenericSwitch(const TCHAR* SwitchExpressionText, 
 		IfTrueExpression->IsConstant() &&
 		IfFalseExpression->IsConstant())
 	{
-		FMaterialRenderContext DummyContext(nullptr, *Material, nullptr);
+		FMaterialRenderContext DummyContext(nullptr, *Material, false);
 		FLinearColor IfTrueValue;
 		FLinearColor IfFalseValue;
 		IfTrueExpression->GetNumberValue(DummyContext, IfTrueValue);
@@ -13110,7 +13110,7 @@ int32 FHLSLMaterialTranslator::SetMaterialAttribute(int32 MaterialAttributes, in
 	bool bSetDefaultValue = false;
 	if (UniformExpression && UniformExpression->IsConstant())
 	{
-		FMaterialRenderContext Context(nullptr, *Material, nullptr);
+		FMaterialRenderContext Context(nullptr, *Material, false);
 		FLinearColor ConstantValue(ForceInitToZero);
 		UniformExpression->GetNumberValue(Context, ConstantValue);
 		const FVector4f DefaultValue = FMaterialAttributeDefinitionMap::GetDefaultValue(AttributeID);

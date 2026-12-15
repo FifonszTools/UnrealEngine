@@ -8,48 +8,12 @@
 #include "MaterialSharedPrivate.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstance.h"
+#include "Materials/MaterialLateRecompileQueue.h"
 #include "Materials/MaterialUpdateContext.h"
-#include "Misc/ScopeRWLock.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/WeakObjectPtr.h"
 
 #if WITH_EDITOR
-
-// A complete shader map never compiles missing shaders on demand, so a material whose map predates a late type is
-// recompiled instead.
-static FRWLock GLateShaderMaterialRecompileLock;
-static TArray<FWeakObjectPtr> GLateShaderMaterialRecompileQueue;
-static TSet<FObjectKey> GLateShaderMaterialsQueued;
-
-void QueueLateShaderMaterialRecompile(const FMaterial* Material)
-{
-	UMaterialInterface* MaterialInterface = Material->GetMaterialInterface();
-	if (!MaterialInterface)
-	{
-		return;
-	}
-	const FObjectKey MaterialKey(MaterialInterface);
-	{
-		FReadScopeLock ReadLock(GLateShaderMaterialRecompileLock);
-		if (GLateShaderMaterialsQueued.Contains(MaterialKey))
-		{
-			return;
-		}
-	}
-	FWriteScopeLock WriteLock(GLateShaderMaterialRecompileLock);
-	bool bAlreadyQueued = false;
-	GLateShaderMaterialsQueued.Add(MaterialKey, &bAlreadyQueued);
-	if (!bAlreadyQueued)
-	{
-		GLateShaderMaterialRecompileQueue.Add(FWeakObjectPtr(MaterialInterface));
-	}
-}
-
-void ResetLateShaderMaterialRecompiles()
-{
-	FWriteScopeLock WriteLock(GLateShaderMaterialRecompileLock);
-	GLateShaderMaterialsQueued.Reset();
-}
 
 void RecompileSpecialEngineMaterialsForLateTypes()
 {
@@ -86,11 +50,7 @@ void RecompileSpecialEngineMaterialsForLateTypes()
 int32 ProcessLateShaderMaterialRecompiles()
 {
 	check(IsInGameThread());
-	TArray<FWeakObjectPtr> Queue;
-	{
-		FWriteScopeLock WriteLock(GLateShaderMaterialRecompileLock);
-		Swap(Queue, GLateShaderMaterialRecompileQueue);
-	}
+	const TArray<FWeakObjectPtr> Queue = TakeLateShaderMaterialRecompiles();
 
 	TArray<UMaterialInterface*> Materials;
 	TSet<UMaterialInterface*> UniqueMaterials;

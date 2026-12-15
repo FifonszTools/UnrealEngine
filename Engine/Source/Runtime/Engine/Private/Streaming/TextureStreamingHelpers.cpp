@@ -78,12 +78,6 @@ DEFINE_STAT(STAT_RenderAssetStreaming_GameThreadUpdateTime);
 
 int32 FRenderAssetStreamingSettings::ExtraIOLatencyRayTracing = 0;
 
-ENGINE_API TAutoConsoleVariable<int32> CVarStreamingUseNewMetrics(
-	TEXT("r.Streaming.UseNewMetrics"),
-	1,
-	TEXT("If non-zero, will use improved set of metrics and heuristics."),
-	ECVF_Default);
-
 TAutoConsoleVariable<float> CVarStreamingBoost(
 	TEXT("r.Streaming.Boost"),
 	1.0f,
@@ -242,12 +236,6 @@ TAutoConsoleVariable<int32> CVarStreamingCheckBuildStatus(
 	0,
 	TEXT("If non-zero, the engine will check whether texture streaming needs rebuild."),
 	ECVF_Scalability);
-
-TAutoConsoleVariable<int32> CVarStreamingUseMaterialData(
-	TEXT("r.Streaming.UseMaterialData"),
-	1,
-	TEXT("If non-zero, material texture scales and coord will be used"),
-	ECVF_Default);
 
 TAutoConsoleVariable<int32> CVarStreamingNumStaticComponentsProcessedPerFrame(
 	TEXT("r.Streaming.NumStaticComponentsProcessedPerFrame"),

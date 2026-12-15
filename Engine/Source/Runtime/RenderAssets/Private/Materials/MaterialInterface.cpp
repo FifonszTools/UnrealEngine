@@ -33,6 +33,7 @@
 #include "RenderUtils.h"
 #include "RenderingThread.h"
 #include "ShaderPlatformQualitySettings.h"
+#include "Streaming/TextureStreamingCVars.h"
 #include "Streaming/TextureStreamingLimits.h"
 #include "UObject/ArchiveCookContext.h"
 #include "UObject/AssetRegistryTagsContext.h"
@@ -46,6 +47,7 @@
 #include "UObject/UObjectIterator.h"
 
 #if WITH_EDITOR
+#include "Engine/ITextureHost.h"
 #include "Materials/IMaterialCookHost.h"
 #include "Materials/MaterialInterfaceEditorEvents.h"
 #include "Misc/AssetAccessRestrictions.h"
@@ -915,7 +917,7 @@ void UMaterialInterface::SetForceMipLevelsToBeResident( bool OverrideForceMiplev
 	GetUsedTextures(Textures, GetCurrentMaterialQualityLevelChecked());
 	
 #if WITH_EDITOR
-	UE::Materials::GetMaterialHost().FinishTextureCompilation(Textures);
+	UTexture::GetHost()->FinishCompilation(Textures);
 #endif
 
 	for ( int32 TextureIndex=0; TextureIndex < Textures.Num(); ++TextureIndex )
@@ -936,7 +938,7 @@ void UMaterialInterface::SetForceMipLevelsToBeResident( bool OverrideForceMiplev
 				Texture->bIgnoreStreamingMipBias = CVarAllowFastForceResident && CVarAllowFastForceResident->GetInt();
 				if (Texture->IsStreamable())
 				{
-					UE::Materials::GetMaterialHost().FastForceTextureFullyResident(*Texture);
+					Texture->FastForceFullyResident();
 				}
 			}
 		}
@@ -1997,7 +1999,7 @@ bool UMaterialInterface::FindTextureStreamingDataIndexRange(FName TextureName, i
 	const_cast<UMaterialInterface*>(this)->SortTextureStreamingData(false, false);
 #endif
 
-	if (!UE::Materials::GetMaterialHost().ShouldUseMaterialTextureStreamingData())
+	if (CVarStreamingUseMaterialData.GetValueOnGameThread() == 0 || CVarStreamingUseNewMetrics.GetValueOnGameThread() == 0)
 	{
 		return false;
 	}
@@ -2697,7 +2699,7 @@ bool UMaterialInterface::IsTexturesSamplingCacheGloballyEnabled()
 	{
 		return false;
 	}
-	return UE::Private::GEnableTexturesSamplingStreamingCache || UE::Materials::GetMaterialHost().IsSimpleStreamableAssetManagerEnabled();
+	return UE::Private::GEnableTexturesSamplingStreamingCache || UStreamableRenderAsset::IsSimpleStreamableAssetManagerEnabled();
 }
 
 bool UMaterialInterface::CanCacheTexturesSamplingInfo() const
