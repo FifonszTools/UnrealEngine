@@ -36,6 +36,7 @@
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Containers/Ticker.h"
+#include "EdGraphSchema_K2.h"
 #include "Editor/EditorEngine.h"
 #include "Editor/TransBuffer.h"
 #include "Engine/Blueprint.h"
@@ -73,6 +74,7 @@
 #include "UMGEditorProjectSettings.h"
 #include "Settings/LevelEditorPlaySettings.h"
 #include "UMGDesignerEditorSubsystem.h"
+#include "UObject/ObjectRedirector.h"
 #include "Slate/SObjectWidget.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
@@ -2864,6 +2866,56 @@ void FWidgetBlueprintEditorSubsystemSpec_Animations::Define()
 			TestTrue(TEXT("Moved to the transient package"), Fade->GetOuter() == GetTransientPackage());
 			TestFalse(TEXT("Variable name"), Blueprint->WidgetVariableNameToGuidMap.Contains(TEXT("Fade")));
 			TestNotNull(TEXT("The name can be used again"), OpTest::Utils()->CreateWidgetAnimation(Blueprint, TEXT("Fade")).Animation.Get());
+		});
+
+		// Animations made by the former animation toolset are public, and assets keep the flag; renaming a public object can leave a redirector.
+		It("Frees the name of a public animation without leaving a redirector", [this]()
+		{
+			UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(TEXT("AnimRemovePublic"));
+			if (!TestNotNull(TEXT("Blueprint"), Blueprint))
+			{
+				return;
+			}
+			UWidgetAnimation* Fade = AnimationListTest::AddAnimation(Blueprint, TEXT("Fade"));
+			Fade->SetFlags(RF_Public);
+
+			TestTrue(TEXT("Remove"), OpTest::Utils()->RemoveWidgetAnimation(Blueprint, Fade));
+			TestNull(TEXT("No redirector keeps the name"), FindObject<UObjectRedirector>(Blueprint, TEXT("Fade"), EFindObjectFlags::ExactClass));
+			TestNotNull(TEXT("The name can be used again"), OpTest::Utils()->CreateWidgetAnimation(Blueprint, TEXT("Fade")).Animation.Get());
+		});
+
+		It("Frees the old name of a renamed public animation without leaving a redirector", [this]()
+		{
+			UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(TEXT("AnimRenamePublic"));
+			if (!TestNotNull(TEXT("Blueprint"), Blueprint))
+			{
+				return;
+			}
+			UWidgetAnimation* Fade = AnimationListTest::AddAnimation(Blueprint, TEXT("Fade"));
+			Fade->SetFlags(RF_Public);
+
+			TestTrue(TEXT("Rename"), OpTest::Utils()->RenameWidgetAnimation(Blueprint, Fade, TEXT("FadeIn")));
+			TestNull(TEXT("No redirector keeps the old name"), FindObject<UObjectRedirector>(Blueprint, TEXT("Fade"), EFindObjectFlags::ExactClass));
+			TestNotNull(TEXT("The old name can be used again"), OpTest::Utils()->CreateWidgetAnimation(Blueprint, TEXT("Fade")).Animation.Get());
+		});
+
+		It("Frees a name still held by the redirector of an animation removed before", [this]()
+		{
+			UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(TEXT("AnimStaleRedirector"));
+			if (!TestNotNull(TEXT("Blueprint"), Blueprint))
+			{
+				return;
+			}
+			// What removing a public animation used to leave in the asset.
+			UWidgetAnimation* RemovedAnimation = NewObject<UWidgetAnimation>(GetTransientPackage());
+			UObjectRedirector* StaleRedirector = NewObject<UObjectRedirector>(Blueprint, TEXT("Fade"), RF_Public | RF_Standalone);
+			StaleRedirector->DestinationObject = RemovedAnimation;
+
+			FText ErrorMessage;
+			TestTrue(TEXT("The name verifies as free"), UWidgetBlueprintEditorSubsystem::VerifyWidgetAnimationRename(Blueprint, TEXT("Fade"), ErrorMessage));
+			TestNotNull(TEXT("The name can be used"), OpTest::Utils()->CreateWidgetAnimation(Blueprint, TEXT("Fade")).Animation.Get());
+			TestTrue(TEXT("The redirector left the blueprint"), StaleRedirector->GetOuter() == GetTransientPackage());
+			TestFalse(TEXT("The redirector is no longer standalone"), StaleRedirector->HasAnyFlags(RF_Standalone));
 		});
 
 		It("Refreshes the animation list of an open editor and stops showing the animation", [this]()
@@ -6324,6 +6376,154 @@ void FWidgetBlueprintEditorSubsystemSpec_Palette::Define()
 			FString::Printf(TEXT("SetPaletteCategory: '%s' has no generated class. Compile it first."), *Blueprint->GetName()));
 		TestTrue(TEXT("Asset registry copy unchanged"), Blueprint->PaletteCategory.IsEmpty());
 		TestFalse(TEXT("Package stays clean"), Blueprint->GetPackage()->IsDirty());
+	});
+}
+
+// ============================================================================
+// Legacy property bindings
+// ============================================================================
+
+namespace UE::UMGEditor::Tests::PropertyBindingPrivate
+{
+	/** A compiled blueprint with a TextBlock named Txt under a canvas, and member variables Label (Text) and Flag (bool). */
+	inline UWidgetBlueprint* CreateBlueprintWithText(const TCHAR* Prefix, UWidget*& OutText)
+	{
+		UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(Prefix);
+		UWidget* Root = OpTest::AddNamed(Blueprint, UCanvasPanel::StaticClass(), TEXT("Root"), nullptr);
+		OutText = OpTest::AddNamed(Blueprint, UTextBlock::StaticClass(), TEXT("Txt"), Root);
+
+		FEdGraphPinType TextType;
+		TextType.PinCategory = UEdGraphSchema_K2::PC_Text;
+		FBlueprintEditorUtils::AddMemberVariable(Blueprint, TEXT("Label"), TextType);
+		FEdGraphPinType BoolType;
+		BoolType.PinCategory = UEdGraphSchema_K2::PC_Boolean;
+		FBlueprintEditorUtils::AddMemberVariable(Blueprint, TEXT("Flag"), BoolType);
+
+		OpTest::Utils()->CompileWidgetBlueprint(Blueprint);
+		return Blueprint;
+	}
+}
+
+BEGIN_DEFINE_SPEC(FWidgetBlueprintEditorSubsystemSpec_PropertyBindings,
+	"Editor.UMG.WidgetBlueprint.EditorSubsystem.PropertyBindings", UE::UMGEditor::Tests::Flags)
+END_DEFINE_SPEC(FWidgetBlueprintEditorSubsystemSpec_PropertyBindings)
+
+void FWidgetBlueprintEditorSubsystemSpec_PropertyBindings::Define()
+{
+	namespace BindingTest = UE::UMGEditor::Tests::PropertyBindingPrivate;
+
+	BeforeAll([this]()
+	{
+		UE::UMGEditor::Tests::RegisterTestMountPoint();
+	});
+
+	AfterAll([this]()
+	{
+		UE::UMGEditor::Tests::UnregisterTestMountPoint();
+	});
+
+	It("Creates a binding function, binds the property to it and compiles", [this]()
+	{
+		UWidget* Text = nullptr;
+		UWidgetBlueprint* Blueprint = BindingTest::CreateBlueprintWithText(TEXT("BindingCreate"), Text);
+		if (!TestNotNull(TEXT("Text"), Text) || !TestTrue(TEXT("Property bindings are allowed"), Blueprint->ArePropertyBindingsAllowed()))
+		{
+			return;
+		}
+
+		const FName FunctionName = OpTest::Utils()->CreatePropertyBindingFunction(Blueprint, Text, TEXT("ColorAndOpacity"));
+		TestEqual(TEXT("Function name"), FunctionName, FName(TEXT("Get_Txt_ColorAndOpacity")));
+		TestNotNull(TEXT("The function exists"), Blueprint->SkeletonGeneratedClass->FindFunctionByName(FunctionName));
+
+		const TArray<FUMGPropertyBindingInfo> Bindings = OpTest::Utils()->GetPropertyBindings(Blueprint);
+		if (TestEqual(TEXT("One binding"), Bindings.Num(), 1))
+		{
+			TestEqual(TEXT("Widget"), Bindings[0].WidgetName, FName(TEXT("Txt")));
+			TestEqual(TEXT("Property"), Bindings[0].PropertyName, FName(TEXT("ColorAndOpacity")));
+			TestTrue(TEXT("Bound to a function"), Bindings[0].bIsFunction);
+			TestEqual(TEXT("Source"), Bindings[0].SourceName, FunctionName);
+			TestTrue(TEXT("Valid"), Bindings[0].bIsValid);
+		}
+
+		TestTrue(TEXT("Compiles"), OpTest::Utils()->CompileWidgetBlueprint(Blueprint));
+		TestNotEqual(TEXT("No compile error"), Blueprint->Status.GetValue(), EBlueprintStatus::BS_Error);
+	});
+
+	It("Binds a property to a member variable and to an existing function, replacing the earlier binding", [this]()
+	{
+		UWidget* Text = nullptr;
+		UWidgetBlueprint* Blueprint = BindingTest::CreateBlueprintWithText(TEXT("BindingExisting"), Text);
+		if (!TestNotNull(TEXT("Text"), Text))
+		{
+			return;
+		}
+
+		TestTrue(TEXT("Bind to the variable"), OpTest::Utils()->BindWidgetProperty(Blueprint, Text, TEXT("Text"), TEXT("Label")));
+		TArray<FUMGPropertyBindingInfo> Bindings = OpTest::Utils()->GetPropertyBindings(Blueprint);
+		if (TestEqual(TEXT("One binding"), Bindings.Num(), 1))
+		{
+			TestFalse(TEXT("Bound to a variable"), Bindings[0].bIsFunction);
+			TestEqual(TEXT("Source"), Bindings[0].SourceName, FName(TEXT("Label")));
+			TestTrue(TEXT("Valid"), Bindings[0].bIsValid);
+		}
+
+		TestNotEqual(TEXT("ColorAndOpacity gets a function of its own"), OpTest::Utils()->CreatePropertyBindingFunction(Blueprint, Text, TEXT("ColorAndOpacity")), FName());
+
+		const FName TextFunctionName = OpTest::Utils()->CreatePropertyBindingFunction(Blueprint, Text, TEXT("Text"));
+		TestTrue(TEXT("Bind Text to the existing function"), OpTest::Utils()->BindWidgetProperty(Blueprint, Text, TEXT("Text"), TextFunctionName));
+		Bindings = OpTest::Utils()->GetPropertyBindings(Blueprint);
+		const FUMGPropertyBindingInfo* TextBinding = Bindings.FindByPredicate([](const FUMGPropertyBindingInfo& Info) { return Info.PropertyName == TEXT("Text"); });
+		TestEqual(TEXT("Two bindings: Text and ColorAndOpacity"), Bindings.Num(), 2);
+		if (TestNotNull(TEXT("Text binding"), TextBinding))
+		{
+			TestTrue(TEXT("Text is now bound to a function"), TextBinding->bIsFunction);
+			TestEqual(TEXT("Text source"), TextBinding->SourceName, TextFunctionName);
+		}
+		TestTrue(TEXT("Compiles"), OpTest::Utils()->CompileWidgetBlueprint(Blueprint));
+	});
+
+	It("Removes a binding and keeps its function", [this]()
+	{
+		UWidget* Text = nullptr;
+		UWidgetBlueprint* Blueprint = BindingTest::CreateBlueprintWithText(TEXT("BindingRemove"), Text);
+		if (!TestNotNull(TEXT("Text"), Text))
+		{
+			return;
+		}
+
+		const FName FunctionName = OpTest::Utils()->CreatePropertyBindingFunction(Blueprint, Text, TEXT("ColorAndOpacity"));
+		TestTrue(TEXT("Remove"), OpTest::Utils()->RemovePropertyBinding(Blueprint, Text, TEXT("ColorAndOpacity")));
+		TestEqual(TEXT("No binding left"), OpTest::Utils()->GetPropertyBindings(Blueprint).Num(), 0);
+		TestNotNull(TEXT("The function is kept"), Blueprint->SkeletonGeneratedClass->FindFunctionByName(FunctionName));
+		TestFalse(TEXT("Removing again finds nothing"), OpTest::Utils()->RemovePropertyBinding(Blueprint, Text, TEXT("ColorAndOpacity")));
+	});
+
+	It("Raises a script error and binds nothing for a property, source or widget that can't be bound", [this]()
+	{
+		UWidget* Text = nullptr;
+		UWidgetBlueprint* Blueprint = BindingTest::CreateBlueprintWithText(TEXT("BindingReject"), Text);
+		UWidget* OtherText = nullptr;
+		BindingTest::CreateBlueprintWithText(TEXT("BindingRejectOther"), OtherText);
+		if (!TestNotNull(TEXT("Text"), Text) || !TestNotNull(TEXT("OtherText"), OtherText))
+		{
+			return;
+		}
+
+		const auto CallBind = [Blueprint](UWidget* Widget, const TCHAR* PropertyName, const TCHAR* SourceName)
+		{
+			UE::UMGEditor::Tests::FScriptCall Bind(OpTest::Utils(), GET_FUNCTION_NAME_CHECKED(UWidgetBlueprintEditorSubsystem, BindWidgetProperty));
+			Bind.Param<UWidgetBlueprint*>(TEXT("WidgetBlueprint")) = Blueprint;
+			Bind.Param<UWidget*>(TEXT("Widget")) = Widget;
+			Bind.Param<FName>(TEXT("PropertyName")) = FName(PropertyName);
+			Bind.Param<FName>(TEXT("SourceName")) = FName(SourceName);
+			return Bind.CallAndCaptureErrors();
+		};
+
+		TestTrue(TEXT("A property without a delegate"), CallBind(Text, TEXT("Justification"), TEXT("Label")).Contains(TEXT("is not a bindable property")));
+		TestTrue(TEXT("An unknown source"), CallBind(Text, TEXT("Text"), TEXT("NoSuchMember")).Contains(TEXT("is not a function or member variable")));
+		TestTrue(TEXT("A source of an incompatible type"), CallBind(Text, TEXT("ColorAndOpacity"), TEXT("Flag")).Contains(TEXT("can't provide")));
+		TestTrue(TEXT("A widget of another blueprint"), CallBind(OtherText, TEXT("Text"), TEXT("Label")).Contains(TEXT("does not belong to WidgetBlueprint")));
+		TestEqual(TEXT("Nothing was bound"), Blueprint->Bindings.Num(), 0);
 	});
 }
 

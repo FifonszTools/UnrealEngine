@@ -420,6 +420,33 @@ struct FWidgetAnimation2DTransformChannels
 	bool bShearY = false;
 };
 
+/** One legacy property binding (Details > Bind) of a Widget Blueprint. Returned by GetPropertyBindings. */
+USTRUCT(BlueprintType, MinimalAPI)
+struct FUMGPropertyBindingInfo
+{
+	GENERATED_BODY()
+
+	/** Name of the widget whose property is bound. */
+	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
+	FName WidgetName;
+
+	/** The bound widget property, e.g. ColorAndOpacity. */
+	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
+	FName PropertyName;
+
+	/** True when the property is bound to a function, false when it is bound to a member variable. */
+	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
+	bool bIsFunction = false;
+
+	/** The function or member variable of the Widget Blueprint that provides the value. */
+	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
+	FName SourceName;
+
+	/** False when the widget, the property or the source no longer exists, or their types no longer match. */
+	UPROPERTY(BlueprintReadOnly, Category = "UMGToolSet")
+	bool bIsValid = false;
+};
+
 /**
  * Creates and edits UMG Widget Blueprints: builds and rearranges the widget tree,
  * manages named slots, UI components and widget animations, wraps and replaces widgets, and compiles.
@@ -835,6 +862,48 @@ public:
 	 */
 	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Write"), Category = "UMG|Modification")
 	UE_API bool BindToEventProperty(UWidgetBlueprint* WidgetBlueprint, const FName EventName, FName PropertyName, UClass* PropertyClass, bool bShouldJumpToNode = false);
+
+	// ---- Legacy property bindings (Details > Bind) ----
+
+	/**
+	 * Lists the legacy property bindings of a Widget Blueprint, the ones the Details panel's Bind menu creates.
+	 * @param WidgetBlueprint The widget blueprint to query.
+	 */
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Read"), Category = "UMG|Bindings")
+	UE_API TArray<FUMGPropertyBindingInfo> GetPropertyBindings(UWidgetBlueprint* WidgetBlueprint);
+
+	/**
+	 * Binds a widget property to a function or member variable of the Widget Blueprint, as Details > Bind does. Replaces an existing binding of the property.
+	 * Only properties that have a <PropertyName>Delegate (e.g. ColorAndOpacity, Text, Visibility) can be bound, and only when the project allows property bindings.
+	 * @param WidgetBlueprint The widget blueprint that owns the widget.
+	 * @param Widget A widget of the blueprint's tree.
+	 * @param PropertyName The widget property to bind, e.g. ColorAndOpacity.
+	 * @param SourceName A function that takes no parameters and returns a compatible value, or a member variable of a compatible type. Compile the blueprint first so it is found.
+	 * @return True when the binding was added.
+	 */
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Write"), Category = "UMG|Bindings")
+	UE_API bool BindWidgetProperty(UWidgetBlueprint* WidgetBlueprint, UWidget* Widget, FName PropertyName, FName SourceName);
+
+	/**
+	 * Creates a new pure function with the property's binding signature and binds the property to it, as Details > Bind > Create Binding does.
+	 * The function is named Get_<Widget>_<Property> (made unique); edit its graph to compute the value.
+	 * @param WidgetBlueprint The widget blueprint that owns the widget.
+	 * @param Widget A widget of the blueprint's tree.
+	 * @param PropertyName The widget property to bind, e.g. ColorAndOpacity.
+	 * @return The name of the new function, or None on failure.
+	 */
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Write"), Category = "UMG|Bindings")
+	UE_API FName CreatePropertyBindingFunction(UWidgetBlueprint* WidgetBlueprint, UWidget* Widget, FName PropertyName);
+
+	/**
+	 * Removes the legacy binding of a widget property. The function it was bound to is kept.
+	 * @param WidgetBlueprint The widget blueprint that owns the widget.
+	 * @param Widget A widget of the blueprint's tree.
+	 * @param PropertyName The bound widget property.
+	 * @return True when a binding was removed.
+	 */
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Write"), Category = "UMG|Bindings")
+	UE_API bool RemovePropertyBinding(UWidgetBlueprint* WidgetBlueprint, UWidget* Widget, FName PropertyName);
 
 	// ---- Animations ----
 

@@ -8,6 +8,7 @@
 #include "Animation/WidgetAnimation.h"
 #include "Animation/WidgetAnimationBinding.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "Binding/PropertyBinding.h"
 #include "Blueprint/UserWidget.h"
 #include "UObject/IsSavingPackageIgnoreScope.h"
 #include "UObject/GarbageCollection.h"
@@ -36,7 +37,9 @@
 #include "K2Node_StructMemberGet.h"
 #include "K2Node_Variable.h"
 #include "K2Node_VariableGet.h"
+#include "EdGraphSchema_K2.h"
 #include "Kismet2/BlueprintEditorUtils.h"
+#include "Kismet2/CompilerResultsLog.h"
 #include "Kismet2/KismetNameValidators.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Modules/ModuleManager.h"
@@ -64,6 +67,7 @@
 #include "WidgetPaletteFavorites.h"
 #include "Engine/Texture2D.h"
 #include "UObject/GCObjectScopeGuard.h"
+#include "UObject/ObjectRedirector.h"
 #include "UObject/ScriptInterface.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "WidgetBlueprint.h"
@@ -3512,6 +3516,225 @@ bool UWidgetBlueprintEditorSubsystem::BindToEventProperty(UWidgetBlueprint* Widg
 	return bResult;
 }
 
+namespace UE::UMGEditor::Private
+{
+	/**
+	 * The signature a legacy binding of Widget.PropertyName must provide, applying the rules the Details panel uses to offer Bind.
+	 * Raises a script error and returns nullptr when the property can't be bound.
+	 */
+	const UFunction* FindPropertyBindingSignature(UWidgetBlueprint* WidgetBlueprint, UWidget* Widget, FName PropertyName, const TCHAR* FunctionName)
+	{
+		if (!WidgetBlueprint || !Widget || PropertyName.IsNone())
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s: WidgetBlueprint, Widget and PropertyName are required."), FunctionName));
+			return nullptr;
+		}
+
+		if (!WidgetBlueprint->WidgetTree || WidgetBlueprint->WidgetTree->FindWidget(Widget->GetFName()) != Widget)
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(
+				TEXT("%s: Widget '%s' does not belong to WidgetBlueprint '%s'. The passed widget must be in the widget blueprint's tree."), FunctionName, *Widget->GetName(), *WidgetBlueprint->GetName()));
+			return nullptr;
+		}
+
+		if (!WidgetBlueprint->ArePropertyBindingsAllowed())
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("%s: Property bindings are not allowed by the project's UMG Editor settings."), FunctionName));
+			return nullptr;
+		}
+
+		const FProperty* Property = Widget->GetClass()->FindPropertyByName(PropertyName);
+		const FDelegateProperty* DelegateProperty = FindFProperty<FDelegateProperty>(Widget->GetClass(), FName(*(PropertyName.ToString() + TEXT("Delegate"))));
+		const UFunction* Signature = DelegateProperty ? DelegateProperty->SignatureFunction.Get() : nullptr;
+		const FProperty* SignatureReturn = Signature ? Signature->GetReturnProperty() : nullptr;
+		if (!Property || !SignatureReturn || !SignatureReturn->SameType(Property))
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(
+				TEXT("%s: '%s' is not a bindable property of %s. Only properties with a matching %sDelegate can be bound."), FunctionName, *PropertyName.ToString(), *Widget->GetClass()->GetName(), *PropertyName.ToString()));
+			return nullptr;
+		}
+		return Signature;
+	}
+
+	/** Whether a property binder can convert from SourceProperty to the type the signature returns. */
+	bool HasBinderForSource(const UFunction& Signature, FProperty* SourceProperty)
+	{
+		FProperty* SignatureReturn = Signature.GetReturnProperty();
+		if (!SignatureReturn || !SourceProperty)
+		{
+			return false;
+		}
+		const TSubclassOf<UPropertyBinding> Binder = UWidget::FindBinderClassForDestination(SignatureReturn);
+		return Binder && Binder->GetDefaultObject<UPropertyBinding>()->IsSupportedSource(SourceProperty);
+	}
+
+	bool CanBindFunction(const UFunction& Signature, const UFunction& Function)
+	{
+		// Only the number of out parameters matters for binding to a script function, so the return parameter flag is ignored.
+		if (Function.IsSignatureCompatibleWith(&Signature, UFunction::GetDefaultIgnoredSignatureCompatibilityFlags() | CPF_ReturnParm))
+		{
+			return true;
+		}
+		return Function.NumParms == 1 && Signature.NumParms == 1 && HasBinderForSource(Signature, Function.GetReturnProperty());
+	}
+
+	/** Adds or replaces the binding of Widget.PropertyName to the field at the end of SourceChain, as the Details panel's Bind menu does. */
+	void SetPropertyBinding(UWidgetBlueprint& WidgetBlueprint, const UWidget& Widget, FName PropertyName, const TArray<FFieldVariant>& SourceChain)
+	{
+		FDelegateEditorBinding Binding;
+		Binding.ObjectName = Widget.GetName();
+		Binding.PropertyName = PropertyName;
+		Binding.SourcePath = FEditorPropertyPath(SourceChain);
+
+		if (const UFunction* Function = SourceChain.Last().Get<UFunction>())
+		{
+			Binding.FunctionName = Function->GetFName();
+			UBlueprint::GetGuidFromClassByFieldName<UFunction>(Function->GetOwnerClass(), Function->GetFName(), Binding.MemberGuid);
+			Binding.Kind = EBindingKind::Function;
+		}
+		else if (const FProperty* SourceProperty = SourceChain.Last().Get<FProperty>())
+		{
+			Binding.SourceProperty = SourceProperty->GetFName();
+			UBlueprint::GetGuidFromClassByFieldName<FProperty>(WidgetBlueprint.SkeletonGeneratedClass, SourceProperty->GetFName(), Binding.MemberGuid);
+			Binding.Kind = EBindingKind::Property;
+		}
+
+		WidgetBlueprint.Bindings.Remove(Binding);
+		WidgetBlueprint.Bindings.AddUnique(Binding);
+	}
+} // namespace UE::UMGEditor::Private
+
+TArray<FUMGPropertyBindingInfo> UWidgetBlueprintEditorSubsystem::GetPropertyBindings(UWidgetBlueprint* WidgetBlueprint)
+{
+	TArray<FUMGPropertyBindingInfo> Result;
+	if (!WidgetBlueprint)
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("GetPropertyBindings: WidgetBlueprint is required."));
+		return Result;
+	}
+
+	Result.Reserve(WidgetBlueprint->Bindings.Num());
+	for (const FDelegateEditorBinding& Binding : WidgetBlueprint->Bindings)
+	{
+		FUMGPropertyBindingInfo& Info = Result.AddDefaulted_GetRef();
+		Info.WidgetName = FName(*Binding.ObjectName);
+		Info.PropertyName = Binding.PropertyName;
+		Info.bIsFunction = Binding.Kind == EBindingKind::Function;
+		Info.SourceName = Info.bIsFunction ? Binding.FunctionName : Binding.SourceProperty;
+
+		FCompilerResultsLog IgnoredLog;
+		IgnoredLog.bSilentMode = true;
+		Info.bIsValid = Binding.DoesBindingTargetExist(WidgetBlueprint)
+			&& WidgetBlueprint->SkeletonGeneratedClass
+			&& Binding.IsBindingValid(WidgetBlueprint->SkeletonGeneratedClass, WidgetBlueprint, IgnoredLog);
+	}
+	return Result;
+}
+
+bool UWidgetBlueprintEditorSubsystem::BindWidgetProperty(UWidgetBlueprint* WidgetBlueprint, UWidget* Widget, FName PropertyName, FName SourceName)
+{
+	const UFunction* Signature = UE::UMGEditor::Private::FindPropertyBindingSignature(WidgetBlueprint, Widget, PropertyName, TEXT("BindWidgetProperty"));
+	if (!Signature)
+	{
+		return false;
+	}
+
+	UClass* SkeletonClass = WidgetBlueprint->SkeletonGeneratedClass;
+	UFunction* Function = SkeletonClass && !SourceName.IsNone() ? SkeletonClass->FindFunctionByName(SourceName) : nullptr;
+	FProperty* SourceProperty = SkeletonClass && !SourceName.IsNone() && !Function ? SkeletonClass->FindPropertyByName(SourceName) : nullptr;
+	if (!Function && !SourceProperty)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(
+			TEXT("BindWidgetProperty: '%s' is not a function or member variable of '%s'. Compile the blueprint after adding it."), *SourceName.ToString(), *WidgetBlueprint->GetName()));
+		return false;
+	}
+
+	const bool bIsCompatible = Function
+		? UE::UMGEditor::Private::CanBindFunction(*Signature, *Function)
+		: UE::UMGEditor::Private::HasBinderForSource(*Signature, SourceProperty);
+	if (!bIsCompatible)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(
+			TEXT("BindWidgetProperty: '%s' can't provide '%s'. A function must take no parameters and return a compatible value; a variable must have a compatible type."),
+			*SourceName.ToString(), *PropertyName.ToString()));
+		return false;
+	}
+
+	{
+		const FScopedTransaction Transaction(LOCTEXT("BindWidgetPropertyTransaction", "Bind Widget Property"));
+		WidgetBlueprint->Modify();
+		TArray<FFieldVariant> SourceChain;
+		SourceChain.Add(Function ? FFieldVariant(Function) : FFieldVariant(SourceProperty));
+		UE::UMGEditor::Private::SetPropertyBinding(*WidgetBlueprint, *Widget, PropertyName, SourceChain);
+	}
+
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WidgetBlueprint);
+	return true;
+}
+
+FName UWidgetBlueprintEditorSubsystem::CreatePropertyBindingFunction(UWidgetBlueprint* WidgetBlueprint, UWidget* Widget, FName PropertyName)
+{
+	const UFunction* Signature = UE::UMGEditor::Private::FindPropertyBindingSignature(WidgetBlueprint, Widget, PropertyName, TEXT("CreatePropertyBindingFunction"));
+	if (!Signature)
+	{
+		return NAME_None;
+	}
+
+	FName FunctionName;
+	{
+		const FScopedTransaction Transaction(LOCTEXT("CreatePropertyBindingFunctionTransaction", "Create Binding"));
+		WidgetBlueprint->Modify();
+
+		// The name the Details panel's Create Binding gives the function.
+		const FString WidgetNamePart = Widget->IsGeneratedName() ? FString() : TEXT("_") + Widget->GetName() + TEXT("_");
+		const FString BaseName = TEXT("Get") + WidgetNamePart + PropertyName.ToString();
+		UEdGraph* FunctionGraph = FBlueprintEditorUtils::CreateNewGraph(WidgetBlueprint, FBlueprintEditorUtils::FindUniqueKismetName(WidgetBlueprint, BaseName), UEdGraph::StaticClass(), UEdGraphSchema_K2::StaticClass());
+		FBlueprintEditorUtils::AddFunctionGraph(WidgetBlueprint, FunctionGraph, /*bIsUserCreated*/ true, Signature);
+		GetDefault<UEdGraphSchema_K2>()->AddExtraFunctionFlags(FunctionGraph, FUNC_BlueprintPure);
+		FunctionName = FunctionGraph->GetFName();
+
+		UFunction* Function = WidgetBlueprint->SkeletonGeneratedClass ? WidgetBlueprint->SkeletonGeneratedClass->FindFunctionByName(FunctionName) : nullptr;
+		if (!Function)
+		{
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("CreatePropertyBindingFunction: The function '%s' was created but not found on the skeleton class."), *FunctionName.ToString()));
+			return NAME_None;
+		}
+
+		TArray<FFieldVariant> SourceChain;
+		SourceChain.Add(FFieldVariant(Function));
+		UE::UMGEditor::Private::SetPropertyBinding(*WidgetBlueprint, *Widget, PropertyName, SourceChain);
+	}
+
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WidgetBlueprint);
+	return FunctionName;
+}
+
+bool UWidgetBlueprintEditorSubsystem::RemovePropertyBinding(UWidgetBlueprint* WidgetBlueprint, UWidget* Widget, FName PropertyName)
+{
+	if (!WidgetBlueprint || !Widget || PropertyName.IsNone())
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("RemovePropertyBinding: WidgetBlueprint, Widget and PropertyName are required."));
+		return false;
+	}
+
+	FDelegateEditorBinding Key;
+	Key.ObjectName = Widget->GetName();
+	Key.PropertyName = PropertyName;
+	if (!WidgetBlueprint->Bindings.Contains(Key))
+	{
+		return false;
+	}
+
+	{
+		const FScopedTransaction Transaction(LOCTEXT("RemovePropertyBindingTransaction", "Remove Binding"));
+		WidgetBlueprint->Modify();
+		WidgetBlueprint->Bindings.Remove(Key);
+	}
+
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WidgetBlueprint);
+	return true;
+}
+
 FUMGWidgetInfo UWidgetBlueprintEditorSubsystem::CreateAndAddWidget(UWidgetBlueprint* WidgetBlueprint, TSubclassOf<UWidget> WidgetClass, const FString& WidgetDisplayName, UWidget* ParentWidget, int32 ChildIndex)
 {
 	FUMGWidgetInfo EmptyInfo;
@@ -4440,6 +4663,28 @@ namespace UE::UMGEditor::Private
 		Info.BindingCount = Animation->GetBindings().Num();
 		return Info;
 	}
+
+	/**
+	 * Moves a redirector named AnimationName out of WidgetBlueprint when it was left behind by removing or renaming an RF_Public animation
+	 * without REN_DontCreateRedirectors. Such a redirector is standalone, so it keeps reserving the name, and nothing can use it: an
+	 * animation is never referenced from outside its Widget Blueprint.
+	 */
+	void MoveStaleAnimationRedirector(UWidgetBlueprint* WidgetBlueprint, const FString& AnimationName)
+	{
+		UObjectRedirector* Redirector = FindObject<UObjectRedirector>(WidgetBlueprint, *AnimationName, EFindObjectFlags::ExactClass);
+		if (!Redirector)
+		{
+			return;
+		}
+
+		const UObject* Destination = Redirector->DestinationObject;
+		const bool bIsStale = Destination == nullptr || (Destination->IsA<UWidgetAnimation>() && !Destination->IsIn(WidgetBlueprint));
+		if (bIsStale)
+		{
+			Redirector->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional);
+			Redirector->ClearFlags(RF_Public | RF_Standalone);
+		}
+	}
 } // namespace UE::UMGEditor::Private
 
 bool UWidgetBlueprintEditorSubsystem::VerifyWidgetAnimationRename(UWidgetBlueprint* WidgetBlueprint, const FString& NewAnimationName, FText& OutErrorMessage)
@@ -4466,6 +4711,8 @@ bool UWidgetBlueprintEditorSubsystem::VerifyWidgetAnimationRename(UWidgetBluepri
 		OutErrorMessage = LOCTEXT("NameInUseByAnimation", "An animation with this name already exists");
 		return false;
 	}
+
+	UE::UMGEditor::Private::MoveStaleAnimationRedirector(WidgetBlueprint, NewAnimationName);
 
 	const FName NewAnimationFName(*NewAnimationName);
 	if (WidgetBlueprint->WidgetTree && WidgetBlueprint->WidgetTree->FindWidget<UWidget>(NewAnimationFName))
@@ -4507,6 +4754,7 @@ bool UWidgetBlueprintEditorSubsystem::VerifyWidgetAnimationRename(UWidgetBluepri
 
 UWidgetAnimation* UWidgetBlueprintEditorSubsystem::ConstructWidgetAnimation(UWidgetBlueprint* WidgetBlueprint, FName AnimationName, float LengthSeconds)
 {
+	UE::UMGEditor::Private::MoveStaleAnimationRedirector(WidgetBlueprint, AnimationName.ToString());
 	UWidgetAnimation* NewAnimation = NewObject<UWidgetAnimation>(WidgetBlueprint, AnimationName, RF_Transactional);
 	NewAnimation->SetDisplayLabel(AnimationName.ToString());
 
@@ -4521,14 +4769,20 @@ UWidgetAnimation* UWidgetBlueprintEditorSubsystem::ConstructWidgetAnimation(UWid
 
 void UWidgetBlueprintEditorSubsystem::SetWidgetAnimationName(UWidgetAnimation* Animation, const FString& NewName)
 {
+	if (UWidgetBlueprint* WidgetBlueprint = Animation->GetTypedOuter<UWidgetBlueprint>())
+	{
+		UE::UMGEditor::Private::MoveStaleAnimationRedirector(WidgetBlueprint, NewName);
+	}
+
+	// A redirector would keep reserving the old name, and nothing outside the Widget Blueprint can reference an animation.
 	Animation->Modify();
 	Animation->SetDisplayLabel(NewName);
-	Animation->Rename(*NewName);
+	Animation->Rename(*NewName, nullptr, REN_DontCreateRedirectors);
 
 	if (UMovieScene* MovieScene = Animation->GetMovieScene())
 	{
 		MovieScene->Modify();
-		MovieScene->Rename(*NewName);
+		MovieScene->Rename(*NewName, nullptr, REN_DontCreateRedirectors);
 	}
 }
 
@@ -4699,8 +4953,8 @@ bool UWidgetBlueprintEditorSubsystem::RemoveWidgetAnimation(UWidgetBlueprint* Wi
 		const FScopedTransaction Transaction(LOCTEXT("DeleteAnimationTransaction", "Delete Animation"));
 		WidgetBlueprint->Modify();
 		const FName RemovedAnimationName = Animation->GetFName();
-		// The transient package frees the name for a new animation at once.
-		Animation->Rename(nullptr, GetTransientPackage());
+		// The transient package frees the name for a new animation at once; a redirector would keep reserving it.
+		Animation->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors);
 		WidgetBlueprint->Animations.Remove(Animation);
 		WidgetBlueprint->OnVariableRemoved(RemovedAnimationName);
 	}
