@@ -62,6 +62,9 @@ struct FMaterialInterfaceEngineData : public IBlendableInterface
 	UE_API FMaterialInterfaceEngineData();
 	UE_API virtual ~FMaterialInterfaceEngineData();
 
+	/** Tells the editor's object cache the material is going away. Called by the partial lifecycle, also from modules with material subclasses. */
+	UE_API void BeginDestroy();
+
 	/** SubsurfaceProfile, for Screen Space Subsurface Scattering.. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Material, meta = (DisplayName = "Subsurface Profile"))
 	TObjectPtr<class USubsurfaceProfile> SubsurfaceProfile;

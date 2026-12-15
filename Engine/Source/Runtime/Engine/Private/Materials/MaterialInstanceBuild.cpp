@@ -53,6 +53,7 @@ RENDERASSETS_API extern bool bEnableRestrictiveMaterialMode;
 #include "Materials/Translation/MaterialTranslator.h"
 #include "Misc/DataValidation.h"
 #include "Misc/TransactionObjectEvent.h"
+#include "ObjectCacheEventSink.h"
 #include "String/ParseTokens.h"
 #include "UObject/ObjectKey.h"
 #include <atomic>
@@ -593,7 +594,7 @@ struct FMaterialInstanceBuildAccess
 
 			if (bDirty)
 			{
-				UE::Materials::GetMaterialHost().NotifyMaterialChanged(&Instance);
+				FObjectCacheEventSink::NotifyMaterialChanged_Concurrent(&Instance);
 			}
 		}
 		return bDirty;
@@ -1158,7 +1159,7 @@ struct FMaterialInstanceBuildAccess
 		if (PropertyChangedEvent.MemberProperty != nullptr && PropertyChangedEvent.MemberProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UMaterial, NaniteOverrideMaterial))
 		{
 			// Update primitives that might depend on the nanite override material.
-			UE::Materials::GetMaterialHost().RecreateAllRenderStates();
+			UE::Materials::GetMaterialHost().OnAllMaterialRenderStateInvalidated();
 		}
 
 		if (PropertyChangedEvent.MemberProperty != nullptr && PropertyChangedEvent.MemberProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UMaterialInstance, Parent))

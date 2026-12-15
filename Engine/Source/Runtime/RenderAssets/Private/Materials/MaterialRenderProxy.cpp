@@ -778,7 +778,7 @@ void FMaterialRenderProxy::InvalidateUniformExpressionCache(bool bRecreateUnifor
 	FRDGBuilder::WaitForAsyncExecuteTask();
 
 #if WITH_EDITOR
-	UE::Materials::GetMaterialHost().OnMaterialInvalidated(this);
+	UE::Materials::GetMaterialHost().OnMaterialRenderProxyInvalidated(this);
 #endif
 
 	UE::TScopeLock Lock(Mutex);

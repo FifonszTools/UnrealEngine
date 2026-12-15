@@ -330,7 +330,7 @@ void FMaterialBuildData::UpdateMaterialShaderCacheAndTextureReferences()
 	// and that reregister is handled by the material editor.
 	if (!Owner.bIsPreviewMaterial && !Owner.bIsFunctionPreviewMaterial && !Owner.bIsMaterialEditorStatsMaterial)
 	{
-		UE::Materials::GetMaterialHost().RecreateAllRenderStates();
+		UE::Materials::GetMaterialHost().OnAllMaterialRenderStateInvalidated();
 	}
 	// needed for UMaterial as it doesn't have the InitResources() override where this is called
 	Owner.PropagateDataToMaterialProxy();

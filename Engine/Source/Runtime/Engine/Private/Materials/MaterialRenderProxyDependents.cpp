@@ -115,7 +115,7 @@ void RegisterFallbackProxyDependentImpl(const UE::MaterialInstance::FRenderProxy
 	}
 }
 
-void FlushComponentFallbackProxyDependentsImpl(UMaterialInstance& Instance)
+void FlushFallbackProxyDependentsImpl(UMaterialInstance& Instance)
 {
 	FFallbackProxyDependents& Dependents = GetFallbackProxyDependents();
 	FFallbackProxyDependents::FDependentSet DependentSet;

@@ -23,6 +23,7 @@
 #include "Materials/IMaterialEditorOnlyDataHost.h"
 #include "Materials/IMaterialHost.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialInterfaceExtension.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "Materials/MaterialSharedInternal.h"
 #include "Materials/MaterialTexturesSamplingCacheRefresh.h"
@@ -299,7 +300,7 @@ void UMaterialInterface::Serialize(FArchive& Ar)
 		Struct->SerializeTaggedProperties(Ar, (uint8*)CachedExpressionData.Get(), Struct, nullptr);
 
 #if WITH_EDITOR
-		UE::Materials::GetMaterialHost().NotifyMaterialChanged(this);
+		GetPartial<FMaterialInterfaceExtension>().OnEditorMaterialChanged();
 #endif
 	}
     // we don't consider bLoadedCachedExpressionData here because in editor we call UpdateCachedExpressionData which can
@@ -975,11 +976,6 @@ void UMaterialInterface::BeginDestroy()
 {
 	ParentRefFence.BeginFence();
 	Super::BeginDestroy();
-
-#if WITH_EDITOR
-	// The object cache needs to be notified when we're getting destroyed
-	UE::Materials::GetMaterialHost().NotifyMaterialDestroyed(this);
-#endif
 }
 
 void UMaterialInterface::FinishDestroy()
@@ -1805,7 +1801,7 @@ void UMaterialInterface::UpdateMaterialRenderProxy(FMaterialRenderProxy& Proxy)
 {
 	// no 0 pointer
 	check(&Proxy);
-	UE::Materials::GetMaterialHost().SyncMaterialRenderProxyProfiles(*this, Proxy);
+	GetPartial<FMaterialInterfaceExtension>().SyncRenderProxyProfiles(Proxy);
 }
 
 #if WITH_EDITOR

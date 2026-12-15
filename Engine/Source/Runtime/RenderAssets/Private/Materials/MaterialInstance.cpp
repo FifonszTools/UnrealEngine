@@ -23,6 +23,7 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInstanceSupport.h"
+#include "Materials/MaterialInterfaceExtension.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialRenderProxyDeferredWork.h"
 #include "Materials/MaterialRenderProxyDependencies.h"
@@ -128,7 +129,7 @@ namespace UE::MaterialLOD
 		TEXT("r.MaterialLOD.ScreenSize on screen. Off by default and opted into per platform."),
 		FConsoleVariableDelegate::CreateLambda([](IConsoleVariable*)
 		{
-			UE::Materials::GetMaterialHost().RecreateAllRenderStates();
+			UE::Materials::GetMaterialHost().OnAllMaterialRenderStateInvalidated();
 		}),
 		ECVF_RenderThreadSafe);
 
@@ -146,7 +147,7 @@ namespace UE::MaterialLOD
 		TEXT("3: as 2, but generated building stand-ins render flat red, to show which surfaces have one"),
 		FConsoleVariableDelegate::CreateLambda([](IConsoleVariable*)
 		{
-			UE::Materials::GetMaterialHost().RecreateAllRenderStates();
+			UE::Materials::GetMaterialHost().OnAllMaterialRenderStateInvalidated();
 		}),
 		ECVF_RenderThreadSafe);
 
@@ -159,7 +160,7 @@ namespace UE::MaterialLOD
 		TEXT(">=0: that LOD index and every deeper LOD"),
 		FConsoleVariableDelegate::CreateLambda([](IConsoleVariable*)
 		{
-			UE::Materials::GetMaterialHost().RecreateAllRenderStates();
+			UE::Materials::GetMaterialHost().OnAllMaterialRenderStateInvalidated();
 		}),
 		ECVF_RenderThreadSafe);
 #endif
@@ -172,7 +173,7 @@ namespace UE::MaterialLOD
 		TEXT("screen sizes (projected bounds diameter relative to the screen). 0.023 is roughly 25 pixels at 1080p."),
 		FConsoleVariableDelegate::CreateLambda([](IConsoleVariable*)
 		{
-			UE::Materials::GetMaterialHost().RecreateAllRenderStates();
+			UE::Materials::GetMaterialHost().OnAllMaterialRenderStateInvalidated();
 		}),
 		ECVF_RenderThreadSafe);
 
@@ -183,7 +184,7 @@ namespace UE::MaterialLOD
 		TEXT("When above 0, replaces r.MaterialLOD.ScreenSize: meshes swap to their LODMaterial once their bounds are this far away."),
 		FConsoleVariableDelegate::CreateLambda([](IConsoleVariable*)
 		{
-			UE::Materials::GetMaterialHost().RecreateAllRenderStates();
+			UE::Materials::GetMaterialHost().OnAllMaterialRenderStateInvalidated();
 		}),
 		ECVF_RenderThreadSafe);
 
@@ -1310,7 +1311,7 @@ void UMaterialInstance::FlushFallbackProxyDependents()
 	check(IsInGameThread());
 	TRACE_CPUPROFILER_EVENT_SCOPE(MaterialInstance_FlushFallbackProxyDependents);
 
-	UE::Materials::GetMaterialHost().FlushComponentFallbackProxyDependents(*this);
+	UE::Materials::GetMaterialHost().FlushFallbackProxyDependents(*this);
 
 	// Static-mesh bakes are tracked per primitive on the scenes. Read under the instance mutex after publication, raised there by the bake before its re-read, so no registration is missed.
 	bool bNotifyScenes = false;
@@ -2315,10 +2316,10 @@ bool UMaterialInstance::SetMaterialUsage(EMaterialUsage Usage)
 		// For materials which do not have their UsageFlags set the DefaultMaterial<type> should be used in game
 		// Leaving this GIsEditor ensures that in game on PC will not look different than on the Consoles as we will not be compiling shaders on the fly
 		// Using FApp::IsGame is not enough, during UWorld::SendAllEndOfFrameUpdates() it returns false even it PIE is running.
-		// Ideally, FApp::IsGame should be revisited, but to avoid causing regressions, we also check IsPlayingSessionInEditor.
+		// Ideally, FApp::IsGame should be revisited, but to avoid causing regressions, we also check for a game session in this process.
 		bool bIsGame = FApp::IsGame();
 #if WITH_EDITOR
-		bIsGame = bIsGame || UE::Materials::GetMaterialHost().IsPlayingSessionInEditor();
+		bIsGame = bIsGame || UE::Materials::GetMaterialHost().IsInProcessGameSessionActive();
 #endif
 		// Usage flag overrides are not allowed below a final ancestor, so the flag goes on the outermost final ancestor and
 		// this instance inherits it. A final instance with no final above it sets its own. A cooked final ancestor, in a
@@ -2620,7 +2621,7 @@ void UMaterialInstance::CopyMaterialInstanceParameters(UMaterialInterface* Sourc
 		InitResourcesAfterOverrideCopy();
 
 #if WITH_EDITOR
-		UE::Materials::GetMaterialHost().NotifyMaterialChanged(this);
+		GetPartial<FMaterialInterfaceExtension>().OnEditorMaterialChanged();
 #endif
 	}
 }
@@ -4101,7 +4102,7 @@ void UMaterialInstance::Serialize(FArchive& Ar)
 	}
 #endif
 
-	UE::Materials::GetMaterialHost().FixupLegacyMaterialInstanceSerialize(*this, Ar);
+	GetPartial<FMaterialInterfaceExtension>().SerializeLegacyExtensionData(Ar);
 
 	if (Ar.IsLoading() && Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::NaniteAssemblyMaterialUsage &&
 		NaniteAssembliesSupported() && CVarMaterialAutoEnableNaniteAssemblyUsage.GetValueOnAnyThread())
@@ -4637,7 +4638,7 @@ bool UMaterialInstance::SetParentInternal(UMaterialInterface* NewParent, bool Re
 
 #if WITH_EDITOR
 			// Important to notify when the parent change for Material -> Material relationship update
-			UE::Materials::GetMaterialHost().NotifyMaterialChanged(this);
+			GetPartial<FMaterialInterfaceExtension>().OnEditorMaterialChanged();
 #endif
 
 			if( Parent )
@@ -5000,7 +5001,7 @@ void UMaterialInstance::SetTextureParameterValueInternal(const FMaterialParamete
 			CacheTexturesSamplingInfo();
 
 #if WITH_EDITOR
-			UE::Materials::GetMaterialHost().NotifyMaterialChanged(this);
+			GetPartial<FMaterialInterfaceExtension>().OnEditorMaterialChanged();
 #endif
 		}
 	}
@@ -5055,7 +5056,7 @@ void UMaterialInstance::ClearParameterValuesInternal(EMaterialInstanceClearParam
 	}
 
 #if WITH_EDITOR
-	UE::Materials::GetMaterialHost().NotifyMaterialChanged(this);
+	GetPartial<FMaterialInterfaceExtension>().OnEditorMaterialChanged();
 #endif
 
 	InitResources();
@@ -5854,7 +5855,7 @@ bool UMaterialInstance::AreNonParameterOverridesRedundant() const
 		return false;
 	}
 
-	return UE::Materials::GetMaterialHost().AreEngineNonParameterOverridesRedundant(*this, *Parent);
+	return GetPartial<FMaterialInterfaceExtension>().AreNonRenderExtensionOverridesRedundant(*Parent);
 }
 
 bool UMaterialInstance::AreRenderRelevantNonParameterOverridesRedundant() const
@@ -5887,7 +5888,7 @@ bool UMaterialInstance::AreRenderRelevantNonParameterOverridesRedundant() const
 		return false;
 	}
 
-	if (!UE::Materials::GetMaterialHost().AreEngineRenderRelevantNonParameterOverridesRedundant(*this, *Parent))
+	if (!GetPartial<FMaterialInterfaceExtension>().AreRenderRelevantExtensionOverridesRedundant(*Parent))
 	{
 		return false;
 	}
@@ -6204,7 +6205,7 @@ void UMaterialInstance::CopyMaterialUniformParametersInternal(UMaterialInterface
 	}
 
 #if WITH_EDITOR
-	UE::Materials::GetMaterialHost().NotifyMaterialChanged(this);
+	GetPartial<FMaterialInterfaceExtension>().OnEditorMaterialChanged();
 #endif
 }
 #if WITH_EDITOR
@@ -6266,7 +6267,7 @@ void UMaterialInstance::OverrideTextureParameterValue(const UTexture* InTextureT
 				);
 			}
 #if WITH_EDITOR
-			UE::Materials::GetMaterialHost().NotifyMaterialChanged(this);
+			GetPartial<FMaterialInterfaceExtension>().OnEditorMaterialChanged();
 #endif
 		}
 

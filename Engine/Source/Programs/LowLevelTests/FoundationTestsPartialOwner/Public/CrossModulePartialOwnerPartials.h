@@ -25,3 +25,14 @@ struct FOUNDATIONTESTSPARTIALOWNER_API FCrossModuleOwnerModulePartial
 	UFUNCTION()
 	int32 GetKindUFunction() const { return GetKind(); }
 };
+
+// Exports its members one by one, so BeginDestroy is declared with the API macro of the module. The subclass in FoundationTests calls it
+UPARTIAL(UCrossModulePartialOwnerObject)
+struct FCrossModuleExportedBeginDestroyPartial
+{
+	GENERATED_BODY()
+
+	FOUNDATIONTESTSPARTIALOWNER_API void BeginDestroy();
+
+	static FOUNDATIONTESTSPARTIALOWNER_API int32 BeginDestroyCount;
+};

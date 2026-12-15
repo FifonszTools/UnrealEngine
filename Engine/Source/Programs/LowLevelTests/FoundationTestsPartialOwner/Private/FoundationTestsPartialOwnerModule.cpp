@@ -8,3 +8,10 @@ IMPLEMENT_MODULE(FDefaultModuleImpl, FoundationTestsPartialOwner)
 
 FCrossModuleOwnerModulePartial::FCrossModuleOwnerModulePartial() = default;
 FCrossModuleOwnerModulePartial::~FCrossModuleOwnerModulePartial() = default;
+
+int32 FCrossModuleExportedBeginDestroyPartial::BeginDestroyCount = 0;
+
+void FCrossModuleExportedBeginDestroyPartial::BeginDestroy()
+{
+	++BeginDestroyCount;
+}

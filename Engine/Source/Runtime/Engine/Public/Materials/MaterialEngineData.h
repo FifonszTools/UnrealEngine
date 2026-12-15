@@ -8,6 +8,7 @@
 #include "Engine/EngineTypes.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInterfaceEngineData.h"
+#include "Materials/MaterialInterfaceExtension.h"
 
 #include "MaterialEngineData.generated.h"
 
@@ -88,6 +89,22 @@ struct FMaterialEngineData : public FMaterialInterfaceEngineData
 	 * Set the array of physical materials associated with the RenderTrace material outputs.
 	 */
 	UE_API void SetRenderTracePhysicalMaterialOutputs(TArrayView<TObjectPtr<UPhysicalMaterial>> PhysicalMaterials);
+};
+
+/** The work RenderAssets asks of the Engine data of a material: render trace outputs, render proxy profiles, legacy fixups and editor notifications. */
+UPARTIAL(UMaterial)
+struct FMaterialEngineExtension : public FMaterialInterfaceExtension
+{
+	GENERATED_BODY()
+
+	virtual bool HasRenderTraceOutputs() const override;
+	virtual void SyncRenderProxyProfiles(FMaterialRenderProxy& Proxy) override;
+	virtual void SerializeLegacyExtensionData(FArchive& Ar) override;
+#if WITH_EDITOR
+	virtual void OnEditorMaterialChanged() override;
+	virtual void OnEditorReferencedTexturesChanged() override;
+	virtual void RecompileWithDependents() override;
+#endif
 };
 
 #undef UE_API

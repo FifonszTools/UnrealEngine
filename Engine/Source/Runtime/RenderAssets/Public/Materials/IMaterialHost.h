@@ -20,7 +20,6 @@
 
 #define UE_API RENDERASSETS_API
 
-class FArchive;
 class FMaterial;
 class FMaterialRenderProxy;
 class FMaterialShaderMap;
@@ -32,7 +31,6 @@ class FRHITexture;
 class FString;
 class FVirtualTexture2DResource;
 class IAllocatedVirtualTexture;
-class UMaterial;
 class UMaterialCacheField;
 class UMaterialInstance;
 class UMaterialInstanceDynamic;
@@ -93,8 +91,8 @@ public:
 	// 2. Engine Runtime State & Scene/Component Integration
 	virtual bool IsEngineInitialized() = 0;
 	virtual EMaterialQualityLevel::Type GetCachedMaterialQualityLevel() = 0;
-	virtual void RecreateAllRenderStates() = 0;
-	virtual bool HasRenderTracePhysicalMaterialOutputs(const UMaterial& Material) = 0;
+	/** Every material render state is stale, e.g. after a global material setting changed. */
+	virtual void OnAllMaterialRenderStateInvalidated() = 0;
 	virtual void CopyEngineParameters(UMaterialInstanceDynamic& Dst, const UMaterialInstance& Src) = 0;
 	virtual void CopyEngineParameterOverrides(UMaterialInstanceDynamic& Dst, const UMaterialInstance& Src) = 0;
 
@@ -104,8 +102,6 @@ public:
 	virtual bool AreEngineParameterOverridesValueRedundant(const UMaterialInstance& Instance, bool& bInOutHasAnyOverride) = 0;
 	virtual void ClearEngineParameterValues(UMaterialInstance& Instance, EMaterialInstanceClearParameterFlag Flags) = 0;
 	virtual bool AreEngineParameterOverridesEquivalent(const UMaterialInstance& A, const UMaterialInstance& B) = 0;
-	virtual bool AreEngineNonParameterOverridesRedundant(const UMaterialInstance& Instance, const UMaterialInterface& Parent) = 0;
-	virtual bool AreEngineRenderRelevantNonParameterOverridesRedundant(const UMaterialInstance& Instance, const UMaterialInterface& Parent) = 0;
 	virtual bool GetEngineParameterOverrideValue(const UMaterialInstance& Instance, EMaterialParameterType Type, const FMemoryImageMaterialParameterInfo& ParameterInfo, FMaterialParameterMetadata& OutResult) = 0;
 	virtual void ApplyEngineParameterOverrides(
 		const UMaterialInstance& Instance,
@@ -118,8 +114,6 @@ public:
 	virtual void AddEngineParameterValue(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& Meta, EMaterialSetParameterValueFlags Flags) = 0;
 	virtual void SetEngineParameterValue(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& Meta, EMaterialSetParameterValueFlags Flags) = 0;
 	virtual void PostLoadEngineParameterValues(UMaterialInstance& Instance) = 0;
-	virtual void FixupLegacyMaterialSubsurfaceProfile(UMaterial& Material) = 0;
-	virtual void FixupLegacyMaterialInstanceSerialize(UMaterialInstance& Instance, FArchive& Ar) = 0;
 	virtual void PropagateInstanceToonProfiles(UMaterialInstance& Instance) = 0;
 	virtual void AddEngineParameterResourceSize(const UMaterialInstance& Instance, FResourceSizeEx& CumulativeResourceSize) = 0;
 	virtual void CopyEngineUniformParameters(UMaterialInstance& Dst, const UMaterialInstance& Source) = 0;
@@ -135,7 +129,7 @@ public:
 
 	// 2c. Fallback Render Proxy Dependents (rare fallback path only)
 	virtual void RegisterFallbackProxyDependent(const UE::MaterialInstance::FRenderProxyDependencyContext& Context, const UMaterialInstance& Instance) = 0;
-	virtual void FlushComponentFallbackProxyDependents(UMaterialInstance& Instance) = 0;
+	virtual void FlushFallbackProxyDependents(UMaterialInstance& Instance) = 0;
 	virtual void PurgeFallbackProxyDependents(const UMaterialInstance& Instance) = 0;
 	// Marks a dependent queued with QueueFallbackProxyDependentDirty, at the frame-start drain.
 	virtual void MarkFallbackProxyDependentDirty(UObject& Dependent) = 0;
@@ -144,9 +138,6 @@ public:
 	virtual uint64 GetActiveMaterialUpdateTraceID() = 0;
 	virtual void TraceMaterialUpdateShaderMapsApplied(uint64 MaterialUpdateID, int32 NumMaterials, TConstArrayView<bool> UpdatedFeatureLevels) = 0;
 	virtual void TraceMaterialUpdateMaterial(uint64 MaterialUpdateID, const FMaterial& Material) = 0;
-
-	// 3. Engine-Owned Material Render Proxy Profiles
-	virtual void SyncMaterialRenderProxyProfiles(UMaterialInterface& Material, FMaterialRenderProxy& Proxy) = 0;
 
 	// 4. PSO Precaching, ODSC & Shader Stats
 	virtual bool IsPSOShaderPreloadingEnabled() = 0;
@@ -165,18 +156,15 @@ public:
 
 #if WITH_EDITOR
 	// 6. Editor Runtime Notifications & Misc
-	virtual void NotifyMaterialChanged(UMaterialInterface* Material) = 0;
-	virtual void NotifyReferencedTextureChanged(UMaterialInterface* Material) = 0;
-	virtual void NotifyMaterialDestroyed(UMaterialInterface* Material) = 0;
-	virtual void OnMaterialInvalidated(FMaterialRenderProxy* Proxy) = 0;
+	/** The render proxy's material changed, so anything baked from it is stale. */
+	virtual void OnMaterialRenderProxyInvalidated(FMaterialRenderProxy* Proxy) = 0;
 	virtual void SubmitRemainingJobsForWorld(UWorld* World, EMaterialShaderPrecompileMode CompileMode) = 0;
-	virtual bool IsRunningUserConstructionScript(const UObject& Outer) = 0;
-	virtual void RecompileMaterialWithDependents(UMaterialInterface& Material) = 0;
 	virtual void SwapEngineLayerParameterIndices(UMaterialInstance& Instance, int32 OriginalIndex, int32 NewIndex) = 0;
 	virtual void RemoveEngineLayerParameterIndex(UMaterialInstance& Instance, int32 Index) = 0;
 	virtual void RemapEngineLayerParameterIndices(UMaterialInstance& Instance, TArrayView<const int32> InRemapLayerIndices) = 0;
 	virtual void FixupLegacyFontParameterNames(UMaterialInstance& Instance) = 0;
-	virtual bool IsPlayingSessionInEditor() = 0;
+	/** True while a game session runs in this process next to the editor. */
+	virtual bool IsInProcessGameSessionActive() = 0;
 #endif
 
 protected:

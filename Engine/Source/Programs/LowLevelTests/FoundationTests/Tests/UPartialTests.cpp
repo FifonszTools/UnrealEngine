@@ -2634,6 +2634,21 @@ TEST_CASE("Partials CrossModule", "[CoreUObject][Partials][UHT]")
 		CHECK(Cast<ICrossModulePartialInterface>(Derived) == static_cast<ICrossModulePartialInterface*>(&Derived->GetPartial<FCrossModulePartial>()));
 		CHECK(CallUFunction(Derived, TEXT("GetOwnerAndPartialValue")) == 38);
 	}
+	SECTION("An exported BeginDestroy of a partial runs for the class and for a subclass in this module")
+	{
+		Obj->AddToRoot();
+		CollectGarbage(RF_NoFlags);
+
+		const int32 BeginDestroyCountBefore = FCrossModuleExportedBeginDestroyPartial::BeginDestroyCount;
+		TWeakObjectPtr<UObject> WeakBase = NewObject<UCrossModulePartialOwnerObject>();
+		TWeakObjectPtr<UObject> WeakDerived = NewObject<UCrossModuleDerivedPartialOwnerObject>();
+		CollectGarbage(RF_NoFlags);
+		Obj->RemoveFromRoot();
+
+		CHECK(!WeakBase.IsValid());
+		CHECK(!WeakDerived.IsValid());
+		CHECK(FCrossModuleExportedBeginDestroyPartial::BeginDestroyCount == BeginDestroyCountBefore + 2);
+	}
 
 	CollectGarbage(RF_NoFlags);
 }

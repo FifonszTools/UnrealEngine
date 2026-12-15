@@ -702,21 +702,12 @@ namespace EpicGames.UHT.Parsers
 						}
 					}
 				}
-				else if (topScope.ScopeType is UhtPartial partial)
+				else if (topScope.ScopeType is UhtPartial)
 				{
+					// The recorded declarations are found by name with UhtPartial.TryGetDeclaration
 					using UhtTokenRecorder recorder = new(topScope, token);
 					topScope.SkipDeclaration(token);
-					if (recorder.Stop())
-					{
-						if (partial.Declarations != null)
-						{
-							UhtDeclaration declaration = partial.Declarations[partial.Declarations.Count - 1];
-							if (topScope.HeaderParser.CheckForBeginDestroy(partial, declaration))
-							{
-							}
-							// GetLifetimeReplicatedProps is found with TryGetDeclaration. Add AddReferencedObjects, PostLoad and friends later for feature complete
-						}
-					}
+					recorder.Stop();
 				}
 				else
 				{
@@ -1546,23 +1537,6 @@ namespace EpicGames.UHT.Parsers
 			}
 
 			return false;
-		}
-
-		private bool CheckForBeginDestroy(UhtPartial partial, UhtDeclaration declaration)
-		{
-			using UhtTokenReplayReaderBorrower borrowedReader = new(HeaderFile, HeaderFile.Data.Memory, declaration.Tokens, UhtTokenType.EndOfDeclaration);
-			IUhtTokenReader replayReader = borrowedReader.Reader;
-
-			if (!replayReader.TryOptional("void") ||
-				!replayReader.TryOptional("BeginDestroy") ||
-				!replayReader.TryOptional('('))
-			{
-				return false;
-			}
-
-			partial.HasBeginDestroy = true;
-
-			return true;
 		}
 
 		#endregion

@@ -13,6 +13,7 @@
 #include "MaterialCacheDefinitions.h"
 #include "MaterialCachedData.h"
 #include "MaterialQualityLevel.h"
+#include "MaterialShared.h"
 #include "Materials/IMaterialBuildHost.h"
 #include "Materials/IMaterialCompileHost.h"
 #include "Materials/IMaterialEditorOnlyDataHost.h"
@@ -20,6 +21,8 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterfaceExtension.h"
 #include "Materials/MaterialParameters.h"
 #include "Materials/SharedSamplerStates.h"
 #include "RHI.h"
@@ -86,8 +89,17 @@ TEST_CASE("RenderAssets::MaterialHostDefaults::The hosts without Engine answer n
 		// The engine state of a process that has none.
 		CHECK_FALSE(Host.IsEngineInitialized());
 		CHECK(Host.GetCachedMaterialQualityLevel() == EMaterialQualityLevel::High);
-		CHECK_FALSE(Host.HasRenderTracePhysicalMaterialOutputs(Material));
-		Host.RecreateAllRenderStates();
+		Host.OnAllMaterialRenderStateInvalidated();
+
+		// Without Engine the extension partial keeps its defaults: no render trace outputs and no extension overrides.
+		CHECK_FALSE(Material.GetPartial<FMaterialInterfaceExtension>().HasRenderTraceOutputs());
+		CHECK(Instance.GetPartial<FMaterialInterfaceExtension>().AreNonRenderExtensionOverridesRedundant(Material));
+		CHECK(Instance.GetPartial<FMaterialInterfaceExtension>().AreRenderRelevantExtensionOverridesRedundant(Material));
+		FMaterialResource Resource;
+		Resource.SetMaterial(&Material);
+		CHECK_FALSE(Resource.HasRenderTracePhysicalMaterialOutputs());
+		Instance.Parent = &Material;
+		CHECK(Instance.AreNonParameterOverridesRedundant());
 
 		// Without a streaming host the simple streamable asset manager is off.
 		CHECK_FALSE(UStreamableRenderAsset::IsSimpleStreamableAssetManagerEnabled());
@@ -110,8 +122,6 @@ TEST_CASE("RenderAssets::MaterialHostDefaults::The hosts without Engine answer n
 		CHECK(Host.AreEngineParameterOverridesValueRedundant(Instance, bHasAnyOverride));
 		CHECK(bHasAnyOverride);
 		CHECK(Host.AreEngineParameterOverridesEquivalent(Instance, *Objects.OtherInstance));
-		CHECK(Host.AreEngineNonParameterOverridesRedundant(Instance, Material));
-		CHECK(Host.AreEngineRenderRelevantNonParameterOverridesRedundant(Instance, Material));
 		FMaterialParameterMetadata Value;
 		CHECK_FALSE(Host.GetEngineParameterOverrideValue(Instance, EMaterialParameterType::Scalar, FMemoryImageMaterialParameterInfo(FName(TEXT("Param"))), Value));
 
@@ -237,6 +247,59 @@ TEST_CASE("RenderAssets::MaterialHostDefaults::Font and curve atlas parameters n
 	CHECK(RenamedMeta.ScalarCurve.ToSoftObjectPath().ToString() == FSoftObjectPath(Curve.Get()).ToString());
 #endif
 }
+
+#if WITH_EDITOR
+TEST_CASE("RenderAssets::MaterialHostDefaults::A dynamic instance takes the name of an existing one only inside a name reuse scope", "[RenderAssets][MaterialHost]")
+{
+	using UE::MaterialInstance::FDynamicNameReuseScope;
+
+	FObjects Objects;
+	REQUIRE(Objects.Material);
+	REQUIRE(Objects.Function);
+	UMaterial* Parent = Objects.Material.Get();
+	UObject* Owner = Objects.Function.Get();
+	UObject* Other = Objects.Font.Get();
+	const FName Name(TEXT("MaterialHostDefaultsMID"));
+
+	TStrongObjectPtr<UMaterialInstanceDynamic> First(UMaterialInstanceDynamic::Create(Parent, Owner, Name));
+	REQUIRE(First);
+	CHECK(First->GetFName() == Name);
+	CHECK_FALSE(FDynamicNameReuseScope::IsOpenFor(*First));
+
+	// Without a scope the new instance gets another name and the existing one stays.
+	TStrongObjectPtr<UMaterialInstanceDynamic> Renamed(UMaterialInstanceDynamic::Create(Parent, Owner, Name));
+	REQUIRE(Renamed);
+	CHECK(Renamed->GetFName() != Name);
+	CHECK(First->GetOuter() == Owner);
+
+	// A scope for another object, even nested in one for the owner, leaves names alone unless the outer is inside the scoped one.
+	{
+		FDynamicNameReuseScope OtherScope(*Other);
+		CHECK(FDynamicNameReuseScope::IsOpenFor(*Other));
+		CHECK_FALSE(FDynamicNameReuseScope::IsOpenFor(*Owner));
+		TStrongObjectPtr<UMaterialInstanceDynamic> Unscoped(UMaterialInstanceDynamic::Create(Parent, Owner, Name));
+		REQUIRE(Unscoped);
+		CHECK(Unscoped->GetFName() != Name);
+		CHECK(First->GetOuter() == Owner);
+	}
+
+	// In a scope for the owner the new instance takes the name, and the existing one moves to the transient package.
+	{
+		FDynamicNameReuseScope OwnerScope(*Owner);
+		FDynamicNameReuseScope OtherScope(*Other);
+		CHECK(FDynamicNameReuseScope::IsOpenFor(*Owner));
+		CHECK(FDynamicNameReuseScope::IsOpenFor(*First));
+		TStrongObjectPtr<UMaterialInstanceDynamic> Reused(UMaterialInstanceDynamic::Create(Parent, Owner, Name));
+		REQUIRE(Reused);
+		CHECK(Reused->GetFName() == Name);
+		CHECK(Reused->GetOuter() == Owner);
+		CHECK(First->GetOuter() == GetTransientPackage());
+	}
+
+	CHECK_FALSE(FDynamicNameReuseScope::IsOpenFor(*Owner));
+	CHECK_FALSE(FDynamicNameReuseScope::IsOpenFor(*Other));
+}
+#endif
 
 } // namespace UE::RenderAssets::Tests::MaterialHostDefaults
 

@@ -4,8 +4,8 @@
 #include "Materials/MaterialOverrideNanite.h"
 
 #include "Interfaces/ITargetPlatform.h"
-#include "Materials/IMaterialHost.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInterfaceExtension.h"
 #include "MaterialShared.h"
 #include "RenderUtils.h"
 #include "UObject/FortniteReleaseBranchCustomObjectVersion.h"
@@ -39,10 +39,10 @@ bool FMaterialOverrideNanite::FixupLegacySoftReference(UObject* OptionalOwner)
 		LoadPackageAsync(LongPackageName, FLoadPackageAsyncDelegate::CreateLambda(
 			[WeakOverrideMaterial = MakeWeakObjectPtr(OverrideMaterialEditor)](const FName&, UPackage*, EAsyncLoadingResult::Type)
 			{
-				if (UMaterialInterface* Material = WeakOverrideMaterial.Get())
+				// Recompile with the dependent interfaces (e.g. MIDs), so they update as well
+				if (UMaterialInterface* OverrideMaterial = WeakOverrideMaterial.Get())
 				{
-					// Use a MaterialUpdateContext to make sure dependent interfaces (e.g. MIDs) update as well
-					UE::Materials::GetMaterialHost().RecompileMaterialWithDependents(*Material);
+					OverrideMaterial->GetPartial<FMaterialInterfaceExtension>().RecompileWithDependents();
 				}
 			}));
 	}

@@ -8,12 +8,12 @@
 #include "MaterialCachedData.h"
 #include "MaterialDomain.h"
 #include "Materials/IMaterialBuildEngineHost.h"
-#include "Materials/IMaterialHost.h"
 #include "Materials/MaterialCachedDataAnalysis.h"
 #include "Materials/MaterialEditorBuildData.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionTextureBase.h"
+#include "Materials/MaterialInterfaceExtension.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "Misc/Guid.h"
 #include "Misc/PackageName.h"
@@ -480,7 +480,7 @@ void FMaterialEditorEvents::UpdateCachedExpressionData()
 	Material.GetEditorOnlyData()->CachedExpressionData = LocalCachedExpressionData->EditorOnlyData;
 	Material.ReferencedDefaultTextures = Material.CachedExpressionData->EditorOnlyData->EditorReferencedDefaultTextures;
 
-	UE::Materials::GetMaterialHost().NotifyReferencedTextureChanged(&Material);
+	Material.GetPartial<FMaterialInterfaceExtension>().OnEditorReferencedTexturesChanged();
 }
 
 void FMaterialEditorEvents::AnalyzeCachedExpressionData(FMaterialCachedExpressionData& CachedData, const FMaterialLayersFunctions* LayersOverrides)

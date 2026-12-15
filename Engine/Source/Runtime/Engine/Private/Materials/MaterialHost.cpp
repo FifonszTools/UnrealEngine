@@ -8,16 +8,11 @@
 #include "Components/PrimitiveComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
-#include "Engine/NeuralProfile.h"
-#include "Engine/SpecularProfile.h"
-#include "Engine/SubsurfaceProfile.h"
 #include "Engine/Texture.h"
 #include "Engine/TextureCollection.h"
 #include "Engine/TextureStreamingTypes.h"
-#include "Engine/ToonProfile.h"
 #include "Engine/World.h"
 #include "EngineModule.h"
-#include "GameFramework/Actor.h"
 #include "GlobalShaderMapCompiling.h"
 #include "IndirectVirtualTextureDefinitions.h"
 #include "LocalVertexFactory.h"
@@ -52,7 +47,6 @@
 #include "PSOPrecacheMaterial.h"
 #include "PSOPrecacheSettings.h"
 #include "RendererInterface.h"
-#include "Rendering/ToonProfileAtlas.h"
 #include "RenderingThread.h"
 #include "SceneManagement.h"
 #include "SceneProxies/DecalSceneProxy.h"
@@ -77,7 +71,6 @@
 #include "Editor/IEditorEngineProvider.h"
 #include "MaterialAsyncCacheTracker.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
-#include "ObjectCacheEventSink.h"
 #include "Rendering/StaticLightingSystemInterface.h"
 #endif
 
@@ -89,22 +82,18 @@ extern bool HasAnyEngineParameterOverrideImpl(const UMaterialInstance& Instance)
 extern bool AreEngineParameterOverridesValueRedundantImpl(const UMaterialInstance& Instance, bool& bInOutHasAnyOverride);
 extern void ClearEngineParameterValuesImpl(UMaterialInstance& Instance, EMaterialInstanceClearParameterFlag Flags);
 extern bool AreEngineParameterOverridesEquivalentImpl(const UMaterialInstance& A, const UMaterialInstance& B);
-extern bool AreEngineNonParameterOverridesRedundantImpl(const UMaterialInstance& Instance, const UMaterialInterface& Parent);
-extern bool AreEngineRenderRelevantNonParameterOverridesRedundantImpl(const UMaterialInstance& Instance, const UMaterialInterface& Parent);
 extern bool GetEngineParameterOverrideValueImpl(const UMaterialInstance& Instance, EMaterialParameterType Type, const FMemoryImageMaterialParameterInfo& ParameterInfo, FMaterialParameterMetadata& OutResult);
 extern void ApplyEngineParameterOverridesImpl(const UMaterialInstance& Instance, EMaterialParameterType Type, TArrayView<const int32> LayerIndexRemap, bool bSetOverride, TSet<FMaterialParameterInfo, DefaultKeyFuncs<FMaterialParameterInfo>, TInlineSetAllocator<32>>& OverridenParameters, TMap<FMaterialParameterInfo, FMaterialParameterMetadata>& OutParameters);
 extern void ReserveEngineParameterValuesImpl(UMaterialInstance& Instance, EMaterialParameterType Type, int32 Capacity);
 extern void AddEngineParameterValueImpl(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& Meta, EMaterialSetParameterValueFlags Flags);
 extern void SetEngineParameterValueImpl(UMaterialInstance& Instance, const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& Meta, EMaterialSetParameterValueFlags Flags);
 extern void PostLoadEngineParameterValuesImpl(UMaterialInstance& Instance);
-extern void FixupLegacyMaterialSubsurfaceProfileImpl(UMaterial& Material);
-extern void FixupLegacyMaterialInstanceSerializeImpl(UMaterialInstance& Instance, FArchive& Ar);
 extern void PropagateInstanceToonProfilesImpl(UMaterialInstance& Instance);
 extern void AddEngineParameterResourceSizeImpl(const UMaterialInstance& Instance, FResourceSizeEx& CumulativeResourceSize);
 extern void CopyEngineUniformParametersImpl(UMaterialInstance& Dst, const UMaterialInstance& Source);
 extern void CheckEngineUniformParametersEmptyImpl(const UMaterialInstance& Instance);
 extern void RegisterFallbackProxyDependentImpl(const UE::MaterialInstance::FRenderProxyDependencyContext& Context, const UMaterialInstance& Instance);
-extern void FlushComponentFallbackProxyDependentsImpl(UMaterialInstance& Instance);
+extern void FlushFallbackProxyDependentsImpl(UMaterialInstance& Instance);
 extern void PurgeFallbackProxyDependentsImpl(const UMaterialInstance& Instance);
 extern void MarkFallbackProxyDependentDirtyImpl(UObject& Dependent);
 
@@ -247,17 +236,12 @@ static struct FEngineMaterialHost final : IMaterialHost
 		return GetCachedScalabilityCVars().MaterialQualityLevel;
 	}
 
-	virtual void RecreateAllRenderStates() override
+	virtual void OnAllMaterialRenderStateInvalidated() override
 	{
 		if (GEngine)
 		{
 			FGlobalComponentRecreateRenderStateContext RecreateContext;
 		}
-	}
-
-	virtual bool HasRenderTracePhysicalMaterialOutputs(const UMaterial& Material) override
-	{
-		return Material.GetPartial<FMaterialEngineData>().GetRenderTracePhysicalMaterialOutputs().Num() > 0;
 	}
 
 	virtual void CopyEngineParameters(UMaterialInstanceDynamic& Dst, const UMaterialInstance& Src) override
@@ -308,16 +292,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 		return AreEngineParameterOverridesEquivalentImpl(A, B);
 	}
 
-	virtual bool AreEngineNonParameterOverridesRedundant(const UMaterialInstance& Instance, const UMaterialInterface& Parent) override
-	{
-		return AreEngineNonParameterOverridesRedundantImpl(Instance, Parent);
-	}
-
-	virtual bool AreEngineRenderRelevantNonParameterOverridesRedundant(const UMaterialInstance& Instance, const UMaterialInterface& Parent) override
-	{
-		return AreEngineRenderRelevantNonParameterOverridesRedundantImpl(Instance, Parent);
-	}
-
 	virtual bool GetEngineParameterOverrideValue(const UMaterialInstance& Instance, EMaterialParameterType Type, const FMemoryImageMaterialParameterInfo& ParameterInfo, FMaterialParameterMetadata& OutResult) override
 	{
 		return GetEngineParameterOverrideValueImpl(Instance, Type, ParameterInfo, OutResult);
@@ -346,16 +320,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 	virtual void PostLoadEngineParameterValues(UMaterialInstance& Instance) override
 	{
 		PostLoadEngineParameterValuesImpl(Instance);
-	}
-
-	virtual void FixupLegacyMaterialSubsurfaceProfile(UMaterial& Material) override
-	{
-		FixupLegacyMaterialSubsurfaceProfileImpl(Material);
-	}
-
-	virtual void FixupLegacyMaterialInstanceSerialize(UMaterialInstance& Instance, FArchive& Ar) override
-	{
-		FixupLegacyMaterialInstanceSerializeImpl(Instance, Ar);
 	}
 
 	virtual void PropagateInstanceToonProfiles(UMaterialInstance& Instance) override
@@ -413,9 +377,9 @@ static struct FEngineMaterialHost final : IMaterialHost
 		RegisterFallbackProxyDependentImpl(Context, Instance);
 	}
 
-	virtual void FlushComponentFallbackProxyDependents(UMaterialInstance& Instance) override
+	virtual void FlushFallbackProxyDependents(UMaterialInstance& Instance) override
 	{
-		FlushComponentFallbackProxyDependentsImpl(Instance);
+		FlushFallbackProxyDependentsImpl(Instance);
 	}
 
 	virtual void PurgeFallbackProxyDependents(const UMaterialInstance& Instance) override
@@ -449,242 +413,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 #if UE_RENDER_TRACING_ENABLED
 		RenderTracing::MaterialUpdateMaterial(MaterialUpdateID, Material);
 #endif
-	}
-
-	virtual void SyncMaterialRenderProxyProfiles(UMaterialInterface& Material, FMaterialRenderProxy& Proxy) override
-	{
-		const FMaterialShadingModelField MaterialShadingModels = Material.GetShadingModels();
-		const FMaterialInterfaceEngineData& EngineData = Material.GetPartial<FMaterialInterfaceEngineData>();
-
-		// For better performance we only update SubsurfaceProfileRT if the feature is used and substrate is not enabled
-		// When Substrate is enabled, this is ONLY used as an override for Subsurface Profile on material instance (override all Subsurface Profiles at once for now)
-		if (UseSubsurfaceProfile(MaterialShadingModels) && !Substrate::IsSubstrateEnabled())
-		{
-			USubsurfaceProfile* LocalSubsurfaceProfile = EngineData.GetSubsurfaceProfile_Internal();
-
-			FSubsurfaceProfileStruct Settings;
-			if (LocalSubsurfaceProfile)
-			{
-				Settings = LocalSubsurfaceProfile->Settings;
-			}
-
-			FMaterialRenderProxy* InProxy = &Proxy;
-			const UE::Materials::FMaterialProfileType* SubsurfaceType = SubsurfaceProfile::GetMaterialProfileType();
-			ENQUEUE_RENDER_COMMAND(UpdateMaterialRenderProxySubsurface)(
-			[Settings, LocalSubsurfaceProfile, SubsurfaceType, InProxy](FRHICommandListImmediate& RHICmdList)
-			{
-				if (LocalSubsurfaceProfile)
-				{
-					const uint32 AllocationId = GSubsurfaceProfileTextureObject.AddOrUpdateProfile(Settings, LocalSubsurfaceProfile);
-					check(AllocationId >= 0 && AllocationId < MAX_SUBSURFACE_PROFILE_COUNT);
-				}
-				InProxy->SetSubsurfaceProfileRT({ SubsurfaceType, LocalSubsurfaceProfile });
-			});
-		}
-
-		UMaterial* BaseMaterial = Material.GetMaterial();
-		if (BaseMaterial && BaseMaterial->IsPostProcessMaterial())
-		{
-			struct FEntry
-			{
-				UNeuralProfile* Profile = nullptr;
-				FNeuralProfileStruct Setting;
-				FGuid Guid;
-			};
-
-			UNeuralProfile* LocalNeuralProfile = EngineData.GetNeuralProfile_Internal();
-
-			if (LocalNeuralProfile)
-			{
-				FEntry Entry;
-				Entry.Profile = LocalNeuralProfile;
-				Entry.Setting = LocalNeuralProfile->Settings;
-				Entry.Guid = LocalNeuralProfile->Guid;
-
-				FMaterialRenderProxy* InProxy = &Proxy;
-				const UE::Materials::FMaterialProfileRef NeuralRef{ NeuralProfile::GetMaterialProfileType(), LocalNeuralProfile };
-				ENQUEUE_RENDER_COMMAND(UpdateMaterialRenderProxyNNEModelData)(
-					[NeuralRef, InProxy, Entry, BaseMaterial](FRHICommandListImmediate& RHICmdList)
-					{
-						const uint32 AllocationId = NeuralProfile::AddOrUpdateProfile(Entry.Profile, Entry.Guid, Entry.Setting);
-						check(AllocationId >= 0 && AllocationId < MAX_NEURAL_PROFILE_COUNT);
-
-						BaseMaterial->NeuralProfileId = AllocationId;
-						InProxy->SetNeuralProfileRT(NeuralRef);
-					});
-			}
-		}
-
-		if (Substrate::IsSubstrateEnabled())
-		{
-			FMaterialRenderProxy* InProxy = &Proxy;
-
-			// Specular profiles
-			{
-				struct FEntry
-				{
-					USpecularProfile* Profile = nullptr;
-					FSpecularProfileStruct Settings;
-					const FTextureReference* Texture = nullptr;
-					FGuid Guid;
-				};
-				TArray<FEntry> Entries;
-				for (int32 It = 0, Count = EngineData.NumSpecularProfile_Internal(); It < Count; ++It)
-				{
-					FEntry& Entry = Entries.AddDefaulted_GetRef();
-					Entry.Profile = EngineData.GetSpecularProfile_Internal(It);
-					if (Entry.Profile)
-					{
-						Entry.Settings = Entry.Profile->Settings;
-						Entry.Guid = Entry.Profile->Guid;
-						if (!Entry.Settings.IsProcedural())
-						{
-							Entry.Texture = &Entry.Profile->Settings.Texture->TextureReference;
-						}
-					}
-				}
-
-				USpecularProfile* SpecularProfileOverride = EngineData.GetSpecularProfileOverride_Internal();
-				if (Entries.Num() > 0 || SpecularProfileOverride)
-				{
-					const UE::Materials::FMaterialProfileType* SpecularType = SpecularProfile::GetMaterialProfileType();
-					ENQUEUE_RENDER_COMMAND(UpdateMaterialRenderProxySpecular)(
-					[InProxy, Entries, SpecularProfileOverride, SpecularType](FRHICommandListImmediate& RHICmdList)
-					{
-						InProxy->ClearSpecularProfileRT();
-						for (const FEntry& Entry : Entries)
-						{
-							// The parameter name exists only once the profile is registered, so resolve it here on the render thread.
-							FName ParameterName;
-							if (Entry.Profile)
-							{
-								const uint32 AllocationId = SpecularProfile::AddOrUpdateProfile(Entry.Profile, Entry.Guid, Entry.Settings, Entry.Texture);
-								check(AllocationId >= 0 && AllocationId < MAX_SPECULAR_PROFILE_COUNT);
-								ParameterName = SpecularProfile::GetSpecularProfileParameterName(Entry.Profile);
-							}
-							InProxy->AddSpecularProfileRT({ SpecularType, Entry.Profile }, ParameterName);
-						}
-
-						if (SpecularProfileOverride)
-						{
-							const FTextureReference* SPOverrideTexture = nullptr;
-							if (!SpecularProfileOverride->Settings.IsProcedural() && SpecularProfileOverride->Settings.Texture)
-							{
-								SPOverrideTexture = &SpecularProfileOverride->Settings.Texture->TextureReference;
-							}
-
-							SpecularProfile::AddOrUpdateProfile(SpecularProfileOverride, SpecularProfileOverride->Guid, SpecularProfileOverride->Settings, SPOverrideTexture);
-						}
-
-						InProxy->SetSpecularProfileOverrideRT({ SpecularType, SpecularProfileOverride });
-					});
-				}
-			}
-
-			// Subsurface profiles
-			{
-				struct FEntry
-				{
-					USubsurfaceProfile* Profile = nullptr;
-					FSubsurfaceProfileStruct Settings;
-					FName ParameterName;
-				};
-				TArray<FEntry> Entries;
-				for (int32 It = 0, Count = EngineData.NumSubsurfaceProfileRoot_Internal(); It < Count; ++It)
-				{
-					FEntry& Entry = Entries.AddDefaulted_GetRef();
-					Entry.Profile = EngineData.GetSubsurfaceProfileRoot_Internal(It);
-					if (Entry.Profile)
-					{
-						Entry.Settings = Entry.Profile->Settings;
-						Entry.ParameterName = SubsurfaceProfile::CreateSubsurfaceProfileParameterName(Entry.Profile);
-					}
-				}
-				if (Entries.IsEmpty() && EngineData.GetSubsurfaceProfile_Internal() != nullptr)
-				{
-					FEntry& Entry = Entries.AddDefaulted_GetRef();
-					Entry.Profile = EngineData.GetSubsurfaceProfile_Internal();
-					if (Entry.Profile)
-					{
-						Entry.Settings = Entry.Profile->Settings;
-						Entry.ParameterName = SubsurfaceProfile::CreateSubsurfaceProfileParameterName(Entry.Profile);
-					}
-				}
-
-				USubsurfaceProfile* SubsurfaceProfileOverride = EngineData.GetSubsurfaceProfileOverride_Internal();
-				FSubsurfaceProfileStruct SubsurfaceProfileOverrideSettings;
-				if (SubsurfaceProfileOverride)
-				{
-					SubsurfaceProfileOverrideSettings = SubsurfaceProfileOverride->Settings;
-				}
-
-				const UE::Materials::FMaterialProfileType* SubsurfaceType = SubsurfaceProfile::GetMaterialProfileType();
-				ENQUEUE_RENDER_COMMAND(UpdateMaterialRenderProxySubsurfaceProfiles)(
-				[InProxy, Entries, SubsurfaceProfileOverride, SubsurfaceProfileOverrideSettings, SubsurfaceType](FRHICommandListImmediate& RHICmdList)
-				{
-					InProxy->ClearSubsurfaceProfileRT();
-					for (const FEntry& Entry : Entries)
-					{
-						if (Entry.Profile)
-						{
-							const uint32 AllocationId = GSubsurfaceProfileTextureObject.AddOrUpdateProfile(Entry.Settings, Entry.Profile);
-							check(AllocationId >= 0 && AllocationId < MAX_SUBSURFACE_PROFILE_COUNT);
-						}
-						InProxy->AddSubsurfaceProfileRT({ SubsurfaceType, Entry.Profile }, Entry.ParameterName);
-					}
-
-					if (SubsurfaceProfileOverride)
-					{
-						GSubsurfaceProfileTextureObject.AddOrUpdateProfile(SubsurfaceProfileOverrideSettings, SubsurfaceProfileOverride);
-					}
-
-					InProxy->SetSubsurfaceProfileRT({ SubsurfaceType, SubsurfaceProfileOverride });
-				});
-			}
-
-			// Toon profiles
-			{
-				struct FEntry
-				{
-					UToonProfile* Profile = nullptr;
-					FToonProfileStruct Settings;
-					FName ParameterName;
-					FGuid Guid;
-				};
-				TArray<FEntry> Entries;
-				for (int32 It = 0, Count = EngineData.NumToonProfile_Internal(); It < Count; ++It)
-				{
-					FEntry& Entry = Entries.AddDefaulted_GetRef();
-					const FDefaultToonProfileEntry* ToonProfileEntry = EngineData.GetToonProfileEntry_Internal(It);
-					if (ToonProfileEntry && ToonProfileEntry->ToonProfile)
-					{
-						Entry.Profile = ToonProfileEntry->ToonProfile;
-						Entry.Settings = ToonProfileEntry->ToonProfile->Settings;
-						Entry.Guid = ToonProfileEntry->ToonProfile->Guid;
-						Entry.ParameterName = ToonProfileEntry->ParameterName;
-					}
-				}
-
-				if (Entries.Num() > 0)
-				{
-					const UE::Materials::FMaterialProfileType* ToonType = ToonProfile::GetMaterialProfileType();
-					ENQUEUE_RENDER_COMMAND(UpdateMaterialRenderProxyToon)(
-						[InProxy, Entries, ToonType](FRHICommandListImmediate& RHICmdList)
-						{
-							InProxy->ClearToonProfileRT();
-							for (const FEntry& Entry : Entries)
-							{
-								if (Entry.Profile)
-								{
-									const uint32 AllocationId = ToonProfile::AddOrUpdateProfile(Entry.Profile, Entry.Guid, Entry.Settings);
-									check(AllocationId >= 0 && AllocationId < MAX_TOON_PROFILE_COUNT);
-								}
-								InProxy->AddToonProfileRT({ ToonType, Entry.Profile }, Entry.ParameterName);
-							}
-						});
-				}
-			}
-		}
 	}
 
 	virtual bool IsPSOShaderPreloadingEnabled() override
@@ -810,22 +538,7 @@ static struct FEngineMaterialHost final : IMaterialHost
 #endif
 
 #if WITH_EDITOR
-	virtual void NotifyMaterialChanged(UMaterialInterface* Material) override
-	{
-		FObjectCacheEventSink::NotifyMaterialChanged_Concurrent(Material);
-	}
-
-	virtual void NotifyReferencedTextureChanged(UMaterialInterface* Material) override
-	{
-		FObjectCacheEventSink::NotifyReferencedTextureChanged_Concurrent(Material);
-	}
-
-	virtual void NotifyMaterialDestroyed(UMaterialInterface* Material) override
-	{
-		FObjectCacheEventSink::NotifyMaterialDestroyed_Concurrent(Material);
-	}
-
-	virtual void OnMaterialInvalidated(FMaterialRenderProxy* Proxy) override
+	virtual void OnMaterialRenderProxyInvalidated(FMaterialRenderProxy* Proxy) override
 	{
 		FStaticLightingSystemInterface::OnMaterialInvalidated.Broadcast(Proxy);
 	}
@@ -880,23 +593,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 		}
 	}
 
-	virtual bool IsRunningUserConstructionScript(const UObject& Outer) override
-	{
-		const AActor* OwningActor = Cast<AActor>(&Outer);
-		if (!OwningActor)
-		{
-			OwningActor = Outer.GetTypedOuter<AActor>();
-		}
-		return OwningActor && OwningActor->IsRunningUserConstructionScript();
-	}
-
-	virtual void RecompileMaterialWithDependents(UMaterialInterface& Material) override
-	{
-		FMaterialUpdateContext UpdateContext;
-		UpdateContext.AddMaterialInterface(&Material);
-		Material.ForceRecompileForRendering();
-	}
-
 	virtual void SwapEngineLayerParameterIndices(UMaterialInstance& Instance, int32 OriginalIndex, int32 NewIndex) override
 	{
 		SwapEngineLayerParameterIndicesImpl(Instance, OriginalIndex, NewIndex);
@@ -917,7 +613,7 @@ static struct FEngineMaterialHost final : IMaterialHost
 		FixupLegacyFontParameterNamesImpl(Instance);
 	}
 
-	virtual bool IsPlayingSessionInEditor() override
+	virtual bool IsInProcessGameSessionActive() override
 	{
 		IEditorEngineProvider* EditorEngine = GetEditorEngineProvider();
 		return EditorEngine && EditorEngine->IsPlayingSessionInEditor();

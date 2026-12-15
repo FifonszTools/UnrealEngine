@@ -22,6 +22,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInstanceSupport.h"
 #include "Materials/MaterialInterfaceEditorEvents.h"
+#include "Materials/MaterialInterfaceExtension.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "Materials/MaterialSharedInternal.h"
@@ -2509,10 +2510,7 @@ void UMaterial::Serialize(FArchive& Ar)
 		PixelDepthOffsetMode = PDOM_Legacy;
 	}
 
-	if (Ar.IsLoading() && Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::SubsurfaceProfileGuid)
-	{
-		UE::Materials::GetMaterialHost().FixupLegacyMaterialSubsurfaceProfile(*this);
-	}
+	GetPartial<FMaterialInterfaceExtension>().SerializeLegacyExtensionData(Ar);
 
 	if (Ar.IsLoading() && Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::AddMeshDeformerUsageFlag)
 	{

@@ -9,9 +9,9 @@
 #include "MaterialCachedData.h"
 #include "Materials/IMaterialBuildHost.h"
 #include "Materials/IMaterialEditorOnlyDataHost.h"
-#include "Materials/IMaterialHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceSupport.h"
+#include "Materials/MaterialInterfaceExtension.h"
 #include "UObject/AssetRegistryTagsContext.h"
 
 #if WITH_EDITOR
@@ -156,7 +156,7 @@ void UMaterialInstanceConstant::UpdateCachedData()
 		}
 
 #if WITH_EDITOR
-		UE::Materials::GetMaterialHost().NotifyReferencedTextureChanged(this);
+		GetPartial<FMaterialInterfaceExtension>().OnEditorReferencedTexturesChanged();
 #endif
 	}
 

@@ -18,6 +18,7 @@
 #include "Materials/IMaterialHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstance.h"
+#include "Materials/MaterialInterfaceExtension.h"
 #include "Materials/MaterialOnDemandShaders.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "Materials/MaterialShaderMapLayout.h"
@@ -1992,7 +1993,7 @@ bool FMaterialResource::IsTessellationEnabled() const
 
 bool FMaterialResource::HasRenderTracePhysicalMaterialOutputs() const
 {
-	return UE::Materials::GetMaterialHost().HasRenderTracePhysicalMaterialOutputs(*Material);
+	return Material && Material->GetPartial<FMaterialInterfaceExtension>().HasRenderTraceOutputs();
 }
 
 uint16 FMaterialResource::GetPreshaderGap() const

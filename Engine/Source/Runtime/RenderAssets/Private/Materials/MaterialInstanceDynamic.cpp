@@ -13,6 +13,7 @@
 #include "Materials/IMaterialHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceSupport.h"
+#include "Materials/MaterialInterfaceExtension.h"
 #include "Materials/MaterialTexturesSamplingCacheRefresh.h"
 #include "Misc/App.h"
 #include "Misc/RuntimeErrors.h"
@@ -95,7 +96,7 @@ static void OnMIDRenderProxyCreationModeChanged(IConsoleVariable*)
 		{
 			UE_LOGF(LogMaterial, Log, "r.Material.MIDRenderProxyCreationMode lowered to %d: materialized %d proxy-less material instances, recreating render state.", NewMode, NumMaterialized);
 			// Rebuilds cached draws the per-instance flush cannot reach; a no-op before the engine is initialized.
-			UE::Materials::GetMaterialHost().RecreateAllRenderStates();
+			UE::Materials::GetMaterialHost().OnAllMaterialRenderStateInvalidated();
 		}
 
 		NewMode = static_cast<int32>(UE::MaterialInstance::GetMIDRenderProxyCreationMode());
@@ -200,7 +201,7 @@ void UMaterialInstanceDynamic::UpdateCachedDataDynamic()
 	CacheTexturesSamplingInfo();
 
 #if WITH_EDITOR
-	UE::Materials::GetMaterialHost().NotifyReferencedTextureChanged(this);
+	GetPartial<FMaterialInterfaceExtension>().OnEditorReferencedTexturesChanged();
 #endif // WITH_EDITOR
 }
 
@@ -271,9 +272,41 @@ void UMaterialInstanceDynamic::InitializeMID(class UMaterialInterface* ParentMat
 	}
 
 #if WITH_EDITOR
-	UE::Materials::GetMaterialHost().NotifyReferencedTextureChanged(this);
+	GetPartial<FMaterialInterfaceExtension>().OnEditorReferencedTexturesChanged();
 #endif // WITH_EDITOR
 }
+
+#if WITH_EDITOR
+namespace UE::MaterialInstance
+{
+static thread_local const FDynamicNameReuseScope* GInnermostDynamicNameReuseScope = nullptr;
+
+FDynamicNameReuseScope::FDynamicNameReuseScope(const UObject& InOwner)
+	: Owner(&InOwner)
+	, Previous(GInnermostDynamicNameReuseScope)
+{
+	GInnermostDynamicNameReuseScope = this;
+}
+
+FDynamicNameReuseScope::~FDynamicNameReuseScope()
+{
+	check(GInnermostDynamicNameReuseScope == this);
+	GInnermostDynamicNameReuseScope = Previous;
+}
+
+bool FDynamicNameReuseScope::IsOpenFor(const UObject& Object)
+{
+	for (const FDynamicNameReuseScope* Scope = GInnermostDynamicNameReuseScope; Scope; Scope = Scope->Previous)
+	{
+		if (&Object == Scope->Owner || Object.IsIn(Scope->Owner))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+}
+#endif
 
 UMaterialInstanceDynamic* UMaterialInstanceDynamic::Create(UMaterialInterface* ParentMaterial, UObject* InOuter, FName Name)
 {
@@ -296,8 +329,8 @@ UMaterialInstanceDynamic* UMaterialInstanceDynamic::Create(UMaterialInterface* P
 			bool bRenamed = false;
 
 #if WITH_EDITOR
-			// try to rename to enhance construction script determinism:
-			if (UE::Materials::GetMaterialHost().IsRunningUserConstructionScript(*Outer))
+			// Take the name while the outer is being rebuilt, so a rebuild makes the same names as the last one:
+			if (UE::MaterialInstance::FDynamicNameReuseScope::IsOpenFor(*Outer))
 			{
 				bRenamed = true;
 				// a collision, we're going to move this existing mid to the transient package and claim the name 
@@ -680,7 +713,7 @@ void UMaterialInstanceDynamic::CopyParameterOverrides(UMaterialInstance* Materia
 	}
 
 #if WITH_EDITOR
-	UE::Materials::GetMaterialHost().NotifyReferencedTextureChanged(this);
+	GetPartial<FMaterialInterfaceExtension>().OnEditorReferencedTexturesChanged();
 #endif
 
 	InitResourcesAfterOverrideCopy();

@@ -170,10 +170,10 @@ namespace EpicGames.UHT.Types
 		public IList<UhtDeclaration>? Declarations => _declarations;
 
 		/// <summary>
-		/// C++ code has BeginDestroy declared
+		/// True if the partial declares BeginDestroy
 		/// </summary>
-		[UhtElement]
-		public bool HasBeginDestroy { get; set; }
+		[JsonIgnore]
+		public bool HasBeginDestroy => TryGetDeclaration("BeginDestroy", out _);
 
 		/// <summary>
 		/// The partial struct is exported with an API macro, so its members must not be exported one by one

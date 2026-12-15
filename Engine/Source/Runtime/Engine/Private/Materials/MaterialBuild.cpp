@@ -1621,7 +1621,7 @@ struct FMaterialBuildAccess
 		// and that reregister is handled by the material editor.
 		if (!Material.bIsPreviewMaterial && !Material.bIsFunctionPreviewMaterial && !Material.bIsMaterialEditorStatsMaterial)
 		{
-			UE::Materials::GetMaterialHost().RecreateAllRenderStates();
+			UE::Materials::GetMaterialHost().OnAllMaterialRenderStateInvalidated();
 		}
 	}
 

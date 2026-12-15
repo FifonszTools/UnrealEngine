@@ -7,6 +7,7 @@
 #include "Engine/EngineTypes.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInterfaceEngineData.h"
+#include "Materials/MaterialInterfaceExtension.h"
 #include "Materials/MaterialParameters.h"
 #include "Misc/Guid.h"
 
@@ -484,6 +485,23 @@ struct FMaterialInstanceEngineData : public FMaterialInterfaceEngineData
 	UE_API virtual const FDefaultToonProfileEntry* GetToonProfileEntry_Internal(uint32 Index) const override;
 	UE_DEPRECATED_OVERRIDE(5.8, "Deprecated, using toon profile parameters instead of a single override on instance.")
 	UE_API virtual UToonProfile* GetToonProfileOverride_Internal() const override;
+};
+
+/** The work RenderAssets asks of the Engine data of a material instance: override redundancy, render proxy profiles, legacy fixups and editor notifications. */
+UPARTIAL(UMaterialInstance)
+struct FMaterialInstanceEngineExtension : public FMaterialInterfaceExtension
+{
+	GENERATED_BODY()
+
+	virtual bool AreRenderRelevantExtensionOverridesRedundant(const UMaterialInterface& Parent) const override;
+	virtual bool AreNonRenderExtensionOverridesRedundant(const UMaterialInterface& Parent) const override;
+	virtual void SyncRenderProxyProfiles(FMaterialRenderProxy& Proxy) override;
+	virtual void SerializeLegacyExtensionData(FArchive& Ar) override;
+#if WITH_EDITOR
+	virtual void OnEditorMaterialChanged() override;
+	virtual void OnEditorReferencedTexturesChanged() override;
+	virtual void RecompileWithDependents() override;
+#endif
 };
 
 #undef UE_API

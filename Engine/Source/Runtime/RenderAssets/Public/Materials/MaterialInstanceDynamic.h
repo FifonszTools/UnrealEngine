@@ -224,4 +224,31 @@ private:
 	void UpdateCachedLayerData();
 };
 
+#if WITH_EDITOR
+namespace UE::MaterialInstance
+{
+/**
+ * While open on this thread, UMaterialInstanceDynamic::Create given the name of an existing dynamic instance in Owner, or in an object
+ * inside Owner, moves the existing one to the transient package and takes its name, so that constructing Owner again makes the same names.
+ * Opened by code that rebuilds the subobjects of Owner.
+ */
+class FDynamicNameReuseScope
+{
+public:
+	UE_API explicit FDynamicNameReuseScope(const UObject& InOwner);
+	UE_API ~FDynamicNameReuseScope();
+
+	FDynamicNameReuseScope(const FDynamicNameReuseScope&) = delete;
+	FDynamicNameReuseScope& operator=(const FDynamicNameReuseScope&) = delete;
+
+	/** True when a scope is open on this thread for Object or for an outer of Object. */
+	UE_API static bool IsOpenFor(const UObject& Object);
+
+private:
+	const UObject* Owner;
+	const FDynamicNameReuseScope* Previous;
+};
+}
+#endif
+
 #undef UE_API

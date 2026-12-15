@@ -26,6 +26,7 @@
 
 #if WITH_EDITOR
 #include "Cooker/CookRand.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #endif
 
 DEFINE_LOG_CATEGORY(LogBlueprintUserMessages);
@@ -1027,7 +1028,13 @@ void AActor::ProcessUserConstructionScript()
 #endif
 	// Set a flag that this actor is currently running UserConstructionScript.
 	bRunningUserConstructionScript = true;
-	UserConstructionScript();
+	{
+#if WITH_EDITOR
+		// Dynamic material instances made by the construction script may take the names of the ones it made last run.
+		UE::MaterialInstance::FDynamicNameReuseScope MaterialNameReuseScope(*this);
+#endif
+		UserConstructionScript();
+	}
 	bRunningUserConstructionScript = false;
 
 	// Validate component mobility after UCS execution
