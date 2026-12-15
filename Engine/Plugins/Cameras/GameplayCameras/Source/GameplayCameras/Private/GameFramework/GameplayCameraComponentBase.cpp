@@ -1070,12 +1070,14 @@ void UGameplayCameraComponentBase::OnDrawVisualizationHUD(const FViewport* Viewp
 	{
 		const AActor* OwnerActor = GetOwner();
 
-#if UE_VERSION_NEWER_THAN_OR_EQUAL(5,6,0)
-		const AActor* ViewActor = SceneView->ViewActor.Get();
+#if UE_VERSION_NEWER_THAN_OR_EQUAL(6,0,0)
+		const bool bIsLockedToCamera = (SceneView->ViewActor == FSceneViewOwner(OwnerActor));
+#elif UE_VERSION_NEWER_THAN_OR_EQUAL(5,6,0)
+		const bool bIsLockedToCamera = (SceneView->ViewActor.Get() == OwnerActor);
 #else
 		const AActor* ViewActor = SceneView->ViewActor;
-#endif
 		const bool bIsLockedToCamera = (ViewActor == OwnerActor);
+#endif
 
 		FCameraSystemEditorPreviewParams Params;
 		Params.Canvas = Canvas;

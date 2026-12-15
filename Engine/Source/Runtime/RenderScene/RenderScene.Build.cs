@@ -18,7 +18,7 @@ public class RenderScene : ModuleRules
 			"StateStream",
 		]);
 
-		// Material names in the missing parameter collection error.
+		// Material names in the missing parameter collection error, and the generated code of the reflected view types in Engine/SceneViewTypes.h.
 		PrivateDependencyModuleNames.Add("CoreUObject");
 
 		// SkinningCacheDefinitions.h, shared with the shaders, for the local vertex factory's skin cache bindings.

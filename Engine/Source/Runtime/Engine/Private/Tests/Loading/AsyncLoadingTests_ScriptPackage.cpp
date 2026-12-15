@@ -94,6 +94,47 @@ bool FLoadingTests_ScriptPackage_TypesKeepEnginePath::RunTest(const FString& Par
 	return true;
 }
 
+/**
+ * The view types RenderScene declares with ScriptPackage=Engine, and the post-process enums RenderAssets declares,
+ * are found at the /Script/Engine paths that saved properties of scene captures, post-process volumes and cameras use.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLoadingTests_ScriptPackage_ViewTypesKeepEnginePath, TEXT(TEST_NAME_ROOT ".ScriptPackage.ViewTypesKeepEnginePath"), EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FLoadingTests_ScriptPackage_ViewTypesKeepEnginePath::RunTest(const FString& Parameters)
+{
+	UPackage* EnginePackage = UEngine::StaticClass()->GetOutermost();
+
+	const UScriptStruct* ExposureSettings = FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.ExposureSettings"));
+	if (TestNotNull(TEXT("FExposureSettings at the Engine path"), ExposureSettings))
+	{
+		TestTrue(TEXT("FExposureSettings is in Engine's package object"), ExposureSettings->GetOuter() == EnginePackage);
+		TestNotNull(TEXT("FExposureSettings keeps FixedEV100"), ExposureSettings->FindPropertyByName(TEXT("FixedEV100")));
+		TestNotNull(TEXT("FExposureSettings keeps bFixed"), ExposureSettings->FindPropertyByName(TEXT("bFixed")));
+	}
+
+	const TCHAR* EnumPaths[] =
+	{
+		// RenderScene
+		TEXT("/Script/Engine.ETranslucentSortPolicy"),
+		TEXT("/Script/Engine.ESceneCaptureSource"),
+		TEXT("/Script/Engine.ESceneCaptureCompositeMode"),
+		TEXT("/Script/Engine.EAntiAliasingMethod"),
+		TEXT("/Script/Engine.EViewModeIndex"),
+		// RenderAssets
+		TEXT("/Script/Engine.EDynamicGlobalIlluminationMethod"),
+		TEXT("/Script/Engine.EReflectionMethod"),
+	};
+	for (const TCHAR* EnumPath : EnumPaths)
+	{
+		const UEnum* Enum = FindObject<UEnum>(nullptr, EnumPath);
+		if (TestNotNull(FString::Printf(TEXT("%s is found"), EnumPath), Enum))
+		{
+			TestTrue(FString::Printf(TEXT("%s is in Engine's package object"), EnumPath), Enum->GetOuter() == EnginePackage);
+			TestTrue(FString::Printf(TEXT("%s has its values"), EnumPath), Enum->NumEnums() > 1);
+		}
+	}
+	return true;
+}
+
 // MaterialBuild is only in targets with the editor
 #if WITH_EDITOR
 /**

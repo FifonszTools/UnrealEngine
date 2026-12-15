@@ -201,7 +201,7 @@ bool UPostProcessComponent::IsRelevantForView(const FSceneView* View) const
 		return !bOnlyOwnerSee;
 	}
 
-	const uint32 ViewOwnerId = View->ViewActor.ActorUniqueId;
+	const uint32 ViewOwnerId = View->ViewActor.OwnerId;
 	bool bIsOwnedByView = false;
 	const AActor* OwnerActor = GetOwner();
 	while (OwnerActor)

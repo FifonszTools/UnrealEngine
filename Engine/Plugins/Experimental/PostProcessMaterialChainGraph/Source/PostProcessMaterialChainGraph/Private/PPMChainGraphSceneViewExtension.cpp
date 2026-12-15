@@ -233,6 +233,7 @@ void FPPMChainGraphSceneViewExtension::GatherChainGraphProxies
 		}
 
 		bool bCameraOptionIsValid = PPMChainGraphComponent->CameraViewHandlingMode == ECameraViewHandling::IgnoreCameraViews ? true : false;
+		// Like the component reads above, this reads each resolved, non-null camera actor (its unique id) on the rendering thread
 		for (const TSoftObjectPtr<ACameraActor>& Camera : PPMChainGraphComponent->CameraList)
 		{
 			if (!Camera.IsLoaded())
@@ -242,7 +243,7 @@ void FPPMChainGraphSceneViewExtension::GatherChainGraphProxies
 
 			if (PPMChainGraphComponent->CameraViewHandlingMode == ECameraViewHandling::IgnoreCameraViews)
 			{
-				if (Camera.Get() == InView.ViewActor)
+				if (InView.ViewActor == FSceneViewOwner(Camera.Get()))
 				{
 					bCameraOptionIsValid = false;
 					break;
@@ -250,7 +251,7 @@ void FPPMChainGraphSceneViewExtension::GatherChainGraphProxies
 			}
 			else
 			{
-				if (Camera.Get() == InView.ViewActor)
+				if (InView.ViewActor == FSceneViewOwner(Camera.Get()))
 				{
 					bCameraOptionIsValid = true;
 					break;

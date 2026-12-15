@@ -259,7 +259,7 @@ void FCompositeCoreSceneViewExtension::SetupView(FSceneViewFamily& InViewFamily,
 				const uint32 TargetActorId = TargetActor->GetUniqueID();
 				for (const FSceneView* View : InViewFamily.Views)
 				{
-					if (View != nullptr && View->ViewActor.ActorUniqueId == TargetActorId)
+					if (View != nullptr && View->ViewActor.OwnerId == TargetActorId)
 					{
 						return true;
 					}

@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "WorldPartition/WorldPartitionSubsystem.h"
+#include "SceneInterface.h"
 #include "SceneView.h"
 #include "UnrealEngine.h"
 #include "WorldPartition/WorldPartition.h"
@@ -2258,9 +2259,11 @@ void UWorldPartitionSubsystem::Draw(UCanvas* Canvas, class APlayerController* PC
 		return;
 	}
 	
-	// Filter out views that don't match our world
+	// Filter out views that don't match our world: views without a view actor, as before, and views of another world's scene
+	// (the view actor is in the world its view renders)
+	const FSceneInterface* ViewScene = Canvas->SceneView->Family ? Canvas->SceneView->Family->Scene : nullptr;
 	if (!GetWorld()->IsNetMode(NM_DedicatedServer) && !UWorldPartition::IsSimulating(false) &&
-		(Canvas->SceneView->ViewActor == nullptr || Canvas->SceneView->ViewActor->GetWorld() != GetWorld()))
+		(!Canvas->SceneView->ViewActor.IsSet() || !ViewScene || ViewScene->GetWorld() != GetWorld()))
 	{
 		return;
 	}

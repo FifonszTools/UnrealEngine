@@ -7,6 +7,7 @@
 #include "ConvexVolume.h"
 #include "DebugViewModeHelpers.h"
 #include "DynamicRenderScaling.h"
+#include "Engine/Scene.h"
 #include "EngineDefines.h"
 #include "FinalPostProcessSettings.h"
 #include "GameTime.h"
@@ -18,6 +19,7 @@
 #include "SceneViewOwner.h"
 #include "SceneViewProjectionData.h"
 #include "ShowFlags.h"
+#include "SplitScreenDebug.h"
 #include "StereoRendering.h"
 #include "StereoRenderUtils.h"
 #include "ViewDefinitions.h"
@@ -93,6 +95,10 @@ struct FSceneViewInitOptions : public FSceneViewProjectionData
 	FSceneViewStateInterface* SceneViewStateInterface;
 	FSceneViewStateInterface* ExposureSceneViewStateInterface;
 	FSceneViewOwner ViewActor; // TODO: Rename to ViewOwner
+#if UE_ALLOW_SPLITSCREEN_DEBUG
+	// Where split screen debug orbits its yawed views; set only while r.SplitScreenDebug.Enable and r.SplitScreenDebug.Orbit are on
+	TOptional<FVector> SplitScreenDebugOrbitPivot;
+#endif
 	int32 PlayerIndex;
 	FViewElementDrawer* ViewElementDrawer;
 

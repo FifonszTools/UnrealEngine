@@ -268,7 +268,7 @@ void FMinimalViewInfo::CalculateProjectionMatrixGivenViewRectangle(FMinimalViewI
 		InOutProjectionData.SetConstrainedViewRectangle(ConstrainedViewRectangle);
 		if(bOrthographic)
 		{
-			InOutProjectionData.UpdateOrthoPlanes(ViewInfo);
+			ViewInfo.UpdateOrthoPlanes(InOutProjectionData);
 		}
 		InOutProjectionData.ProjectionMatrix = ViewInfo.CalculateProjectionMatrix();
 	}
@@ -382,6 +382,15 @@ void FMinimalViewInfo::CalculateProjectionMatrixGivenView(FMinimalViewInfo& View
 
 	FIntRect ViewExtents = Viewport->CalculateViewExtents(AspectRatio, InOutProjectionData.GetViewRect());
 	CalculateProjectionMatrixGivenViewRectangle(ViewInfo, AspectRatioAxisConstraint, ViewExtents, InOutProjectionData);
+}
+
+bool FMinimalViewInfo::UpdateOrthoPlanes(FSceneViewProjectionData& InOutProjectionData)
+{
+	if (bUpdateOrthoPlanes)
+	{
+		return InOutProjectionData.UpdateOrthoPlanes(OrthoNearClipPlane, OrthoFarClipPlane, OrthoWidth / 2.0f, bUseCameraHeightAsViewTarget);
+	}
+	return false;
 }
 
 bool FMinimalViewInfo::AutoCalculateOrthoPlanes(FSceneViewProjectionData& InOutProjectionData)

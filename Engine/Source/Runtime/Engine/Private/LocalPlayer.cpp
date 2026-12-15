@@ -32,6 +32,7 @@
 #include "SceneView.h"
 #include "SceneViewExtension.h"
 #include "SceneViewStateReference.h"
+#include "SplitScreenDebug.h"
 #include "Net/DataChannel.h"
 
 #include "GameDelegates.h"
@@ -902,6 +903,16 @@ bool ULocalPlayer::CalcSceneViewInitOptions(
 	}
 
 	ViewInitOptions.ViewActor = PlayerController->GetViewTarget();
+#if UE_ALLOW_SPLITSCREEN_DEBUG
+	// Split screen debug orbits its yawed views around the view target
+	if (CVarSplitScreenDebugEnable.GetValueOnGameThread() > 0 && CVarSplitScreenDebugOrbit.GetValueOnGameThread())
+	{
+		if (const AActor* ViewTarget = PlayerController->GetViewTarget())
+		{
+			ViewInitOptions.SplitScreenDebugOrbitPivot = ViewTarget->GetTransform().GetTranslation();
+		}
+	}
+#endif
 
 	// TODO: Switch to GetLocalPlayerIndex during GetControllerId deprecation, this is only used by MotionControllerComponent
 	ViewInitOptions.PlayerIndex = GetControllerId();

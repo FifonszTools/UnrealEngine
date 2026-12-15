@@ -60,7 +60,7 @@ public:
 			const FSceneView* View = Views[ViewIndex];
 
 			// Don't draw frustums on views that are set as the current view target
-			if (View->ViewActor.ActorUniqueId == ViewTargetID)
+			if (View->ViewActor.OwnerId == ViewTargetID)
 			{
 				continue;
 			}

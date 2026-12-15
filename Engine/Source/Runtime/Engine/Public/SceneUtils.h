@@ -11,33 +11,12 @@
 // Each event type will be displayed using the defined color
 #pragma once
 
+#include "Engine/SceneViewTypes.h"
+#include "Logging/LogMacros.h"
 #include "RenderSceneUtils.h"
 #include "RHIFeatureLevel.h"
-#include "UObject/ObjectMacros.h"
-
-#include "SceneUtils.generated.h"
 
 ENGINE_API DECLARE_LOG_CATEGORY_EXTERN(LogSceneUtils, Log, All);
-
-/** Used by rendering project settings. */
-UENUM()
-enum EAntiAliasingMethod : int
-{
-	AAM_None UMETA(DisplayName = "None"),
-	AAM_FXAA UMETA(DisplayName = "Fast Approximate Anti-Aliasing (FXAA)"),
-	AAM_TemporalAA UMETA(DisplayName = "Temporal Anti-Aliasing (TAA)"),
-	/** Only supported with forward shading.  MSAA sample count is controlled by r.MSAACount. */
-	AAM_MSAA UMETA(DisplayName = "Multisample Anti-Aliasing (MSAA)"),
-	AAM_TSR UMETA(DisplayName = "Temporal Super-Resolution (TSR)"),
-	AAM_SMAA UMETA(DisplayName = "Subpixel Morphological Anti-Aliasing (SMAA)"),
-	AAM_MAX,
-};
-
-/** Returns whether the anti-aliasing method use a temporal accumulation */
-inline bool IsTemporalAccumulationBasedMethod(EAntiAliasingMethod AntiAliasingMethod)
-{
-	return AntiAliasingMethod == AAM_TemporalAA || AntiAliasingMethod == AAM_TSR;
-}
 
 ENGINE_API EAntiAliasingMethod GetDefaultAntiAliasingMethod(const FStaticFeatureLevel InFeatureLevel);
 

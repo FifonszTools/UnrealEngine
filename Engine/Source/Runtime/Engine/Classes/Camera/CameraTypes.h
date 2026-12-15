@@ -223,6 +223,9 @@ public:
 	/** Automatically calculates the Near/Far plane values for an Ortho camera */
 	ENGINE_API bool AutoCalculateOrthoPlanes(FSceneViewProjectionData& InOutProjectionData);
 
+	/** Moves the ortho near plane and the view origin of the projection data, if bUpdateOrthoPlanes is set; updates OrthoNearClipPlane and OrthoFarClipPlane to match */
+	ENGINE_API bool UpdateOrthoPlanes(FSceneViewProjectionData& InOutProjectionData);
+
 	/** Sets the camera distance from view target for AutoCalculateOrthoPlanes */
 	inline void SetCameraToViewTarget(const FVector ActorLocation)
 	{

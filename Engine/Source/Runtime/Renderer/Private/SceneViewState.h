@@ -26,8 +26,7 @@
 #include "Substrate/Glint/GlintShadingLUTs.h"
 #include "SceneViewOcclusionHistory.h"
 #include "SceneViewStateData.h"
-
-#define UE_ALLOW_SPLITSCREEN_DEBUG (!UE_BUILD_SHIPPING && 1)
+#include "SplitScreenDebug.h"
 
 class FProjectedShadowInfo;
 class FScene;

@@ -15,6 +15,7 @@
 #include "PrimitiveComponentId.h"
 #include "PrimitiveUniformShaderConstants.h"
 #include "RHIFwd.h"
+#include "SequencerState.h"
 #include "SimpleElementBlendMode.h"
 
 #include "SceneTypes.generated.h"
@@ -28,14 +29,6 @@ typedef TRefCountPtr<FLightMap> FLightMapRef;
 
 /** A reference to a shadow-map. */
 typedef TRefCountPtr<FShadowMap> FShadowMapRef;
-
-/** Sequencer playback status. */
-enum ESequencerState
-{
-	ESS_None,
-	ESS_Paused,
-	ESS_Playing,
-};
 
 /** Different light component types. The enum uses values defined in a shared header with shader code so that the two sides are always consistent. */
 enum ELightComponentType

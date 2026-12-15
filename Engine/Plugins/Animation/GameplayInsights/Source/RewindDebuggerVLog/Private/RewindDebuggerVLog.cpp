@@ -156,7 +156,7 @@ void FRewindDebuggerVLog::OnShowDebugInfo(UCanvas* Canvas, APlayerController* Pl
 			if (GCanvasEchoDevice.IsValid()
 				&& Canvas != nullptr
 				&& Canvas->SceneView != nullptr
-				&& Canvas->SceneView->ViewActor != nullptr)
+				&& Canvas->SceneView->ViewActor.IsSet())
 			{
 				// The HUD gate and per-Owner selection filter already ran at capture time (FVLogCanvasEchoDevice::Serialize), so everything queued here renders.
 				constexpr int32 LogTextScreenMarginX = 20;

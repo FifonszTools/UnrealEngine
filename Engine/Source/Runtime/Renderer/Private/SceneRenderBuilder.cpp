@@ -26,12 +26,6 @@
 
 #if UE_ALLOW_SPLITSCREEN_DEBUG
 
-static TAutoConsoleVariable<int32> CVarSplitScreenDebugEnable(
-	TEXT("r.SplitScreenDebug.Enable"),
-	0,
-	TEXT("Debug feature to replace the main view with a pair of split screen views for testing purposes."),
-	ECVF_Default);
-
 static TAutoConsoleVariable<int32> CVarSplitScreenDebugVertical(
 	TEXT("r.SplitScreenDebug.Vertical"),
 	0,
@@ -54,12 +48,6 @@ static TAutoConsoleVariable<float> CVarSplitScreenDebugRotate1(
 	TEXT("r.SplitScreenDebug.Rotate1"),
 	0,
 	TEXT("Rotate second split screen view by this amount.  Values [-1..1] are rotations in view space by fraction of horizontal FOV, outside that range are yaw rotation in degrees."),
-	ECVF_Default);
-
-static TAutoConsoleVariable<int32> CVarSplitScreenDebugOrbit(
-	TEXT("r.SplitScreenDebug.Orbit"),
-	1,
-	TEXT("When rotating by yaw, orbit around camera target actor, to keep third person character visible."),
 	ECVF_Default);
 
 static TAutoConsoleVariable<float> CVarSplitScreenDebugLetterbox(
@@ -177,10 +165,10 @@ static void CreateSplitScreenDebugViewFamilies(const FSceneViewFamily& InFamily,
 				FMatrix YawRotation = UE::Math::TRotationMatrix<double>::Make(FRotator(0.0, Rotate, 0.0));
 				InitOptions.ViewRotationMatrix = YawRotation * InitOptions.ViewRotationMatrix;
 
-				// And optionally orbit the position around the player
-				if (CVarSplitScreenDebugOrbit.GetValueOnGameThread() && InitOptions.ViewActor)
+				// And optionally orbit the position around the player: the view's setup gives the pivot when r.SplitScreenDebug.Orbit is on
+				if (InitOptions.SplitScreenDebugOrbitPivot.IsSet())
 				{
-					FVector TargetTranslation = InitOptions.ViewActor->GetTransform().GetTranslation();
+					FVector TargetTranslation = InitOptions.SplitScreenDebugOrbitPivot.GetValue();
 					InitOptions.ViewOrigin = YawRotation.GetTransposed().TransformVector(InitOptions.ViewOrigin - TargetTranslation) + TargetTranslation;
 					InitOptions.ViewLocation = InitOptions.ViewOrigin;
 				}

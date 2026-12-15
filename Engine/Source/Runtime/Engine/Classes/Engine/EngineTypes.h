@@ -16,6 +16,8 @@
 #include "Engine/TimerHandle.h"
 #include "Engine/DepthFieldGlowInfo.h"
 #include "Engine/MeshNaniteSettings.h"
+#include "Engine/PostProcessSettingsTypes.h"
+#include "Engine/SceneViewTypes.h"
 #include "Engine/TeleportType.h"
 #include "Engine/TextureDefines.h"
 #include "Materials/MaterialDefinitions.h"
@@ -245,58 +247,7 @@ enum EOcclusionCombineMode : int
 class FMaterial;
 class UMaterialInterface;
 
-/**
- * Enumerates available options for the translucency sort policy.
- */
-UENUM()
-namespace ETranslucentSortPolicy
-{
-	enum Type : int
-	{
-		/** Sort based on distance from camera centerpoint to bounding sphere centerpoint. (Default, best for 3D games.) */
-		SortByDistance = 0,
-
-		/** Sort based on the post-projection Z distance to the camera. */
-		SortByProjectedZ = 1,
-
-		/** Sort based on the projection onto a fixed axis. (Best for 2D games.) */
-		SortAlongAxis = 2,
-	};
-}
-
-// Note: Must match r.DynamicGlobalIlluminationMethod, this is used in URendererSettings
-UENUM()
-namespace EDynamicGlobalIlluminationMethod
-{
-	enum Type : int
-	{
-		/** No dynamic Global Illumination method will be used. Global Illumination can still be baked into lightmaps. */
-		None, 
-
-		/** Use Lumen Global Illumination for all lights, emissive materials casting light and SkyLight Occlusion.  Requires 'Generate Mesh Distance Fields' enabled for Software Ray Tracing and 'Support Hardware Ray Tracing' enabled for Hardware Ray Tracing. */
-		Lumen,
-
-		/** Use a plugin for Global Illumination */
-		Plugin UMETA(DisplayName="Plugin"),
-	};
-}
-
-// Note: Must match r.ReflectionMethod, this is used in URendererSettings
-UENUM()
-namespace EReflectionMethod
-{
-	enum Type : int
-	{
-		/** No global reflection method will be used. Reflections can still come from Reflection Captures, Planar Reflections or a Skylight placed in the level. */
-		None, 
-
-		/** Use Lumen Reflections, which supports Screen / Software / Hardware Ray Tracing together and integrates with Lumen Global Illumination for rough reflections and Global Illumination seen in reflections. */
-		Lumen,
-
-		/** Standalone Screen Space Reflections.  Low cost, but limited by screen space information. */
-		ScreenSpace UMETA(DisplayName="Screen Space"),
-	};
-}
+// ETranslucentSortPolicy is in Engine/SceneViewTypes.h; EDynamicGlobalIlluminationMethod and EReflectionMethod are in Engine/PostProcessSettingsTypes.h
 
 // Note: Must match r.Shadow.Virtual.Enable, this is used in URendererSettings
 UENUM()
@@ -357,33 +308,7 @@ namespace EMegaLightsShadowMethod
 	};
 }
 
-/** Specifies which component of the scene rendering should be output to the final render target. */
-UENUM()
-enum ESceneCaptureSource : int
-{ 
-	SCS_SceneColorHDR UMETA(DisplayName="SceneColor (HDR) in RGB, Inv Opacity in A"),
-	SCS_SceneColorHDRNoAlpha UMETA(DisplayName="SceneColor (HDR) in RGB, 0 in A"),
-	SCS_FinalColorLDR UMETA(DisplayName="Final Color (LDR) in RGB"),
-	SCS_SceneColorSceneDepth UMETA(DisplayName="SceneColor (HDR) in RGB, SceneDepth in A"),
-	SCS_SceneDepth UMETA(DisplayName="SceneDepth in R"),
-	SCS_DeviceDepth UMETA(DisplayName = "DeviceDepth in RGB"),
-	SCS_Normal UMETA(DisplayName="Normal in RGB (Deferred Renderer only)"),
-	SCS_BaseColor UMETA(DisplayName = "BaseColor in RGB (Deferred Renderer only)"),
-	SCS_FinalColorHDR UMETA(DisplayName = "Final Color (HDR) in Linear Working Color Space"),
-	SCS_FinalToneCurveHDR UMETA(DisplayName = "Final Color (with tone curve) in Linear sRGB gamut"),
-	SCS_PackedMRS UMETA(DisplayName = "Metallic in R, Roughness in G, Specular in B (Deferred Renderer only)"),
-
-	SCS_MAX
-};
-
-/** Specifies how scene captures are composited into render buffers */
-UENUM()
-enum ESceneCaptureCompositeMode : int
-{ 
-	SCCM_Overwrite UMETA(DisplayName="Overwrite"),
-	SCCM_Additive UMETA(DisplayName="Additive"),
-	SCCM_Composite UMETA(DisplayName="Composite")
-};
+// ESceneCaptureSource and ESceneCaptureCompositeMode are in Engine/SceneViewTypes.h
 
 /** Specifies which lighting channels are relevant */
 USTRUCT(BlueprintType)

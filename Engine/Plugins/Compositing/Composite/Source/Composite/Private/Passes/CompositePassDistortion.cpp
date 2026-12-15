@@ -112,7 +112,7 @@ public:
 				return false;
 			}
 
-			if (InView.ViewActor.ActorUniqueId == SourceCameraActorId.GetValue())
+			if (InView.ViewActor.OwnerId == SourceCameraActorId.GetValue())
 			{
 				OutLUT = LensDistortion::GetLUTUnsafe(InView);
 				if (OutLUT.IsEnabled())
@@ -164,9 +164,9 @@ public:
 			}
 			else if (LensDistortionSVE)
 			{
-				WarnIfNotTemporalSuperResolution(LensDistortionSVE->GetRenderingMode_AnyThread(InView.ViewActor.ActorUniqueId));
+				WarnIfNotTemporalSuperResolution(LensDistortionSVE->GetRenderingMode_AnyThread(InView.ViewActor.OwnerId));
 
-				bValidLensDistortion = LensDistortionSVE->RenderViewDistortionLUT(GraphBuilder, InView.ViewActor.ActorUniqueId, ViewDistortionLUT);
+				bValidLensDistortion = LensDistortionSVE->RenderViewDistortionLUT(GraphBuilder, InView.ViewActor.OwnerId, ViewDistortionLUT);
 			}
 		}
 

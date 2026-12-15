@@ -558,7 +558,7 @@ void FLensDistortionSceneViewExtension::PreRenderView_RenderThread(FRDGBuilder& 
 {
 	FLensDistortionLUT ViewDistortionLUT;
 
-	if (RenderViewDistortionLUT(GraphBuilder, InView.ViewActor.ActorUniqueId, ViewDistortionLUT))
+	if (RenderViewDistortionLUT(GraphBuilder, InView.ViewActor.OwnerId, ViewDistortionLUT))
 	{
 		LensDistortion::SetLUTUnsafe(InView, ViewDistortionLUT);
 	}
@@ -703,7 +703,7 @@ void FLensDistortionSceneViewExtension::SubscribeToPostProcessingPass(EPostProce
 	{
 		FScopeLock ScopeLock(&DistortionStateMapCriticalSection);
 
-		const FCameraDistortionProxy* Proxy = DistortionStateMap.Find(InView.ViewActor.ActorUniqueId);
+		const FCameraDistortionProxy* Proxy = DistortionStateMap.Find(InView.ViewActor.OwnerId);
 		
 		if (Proxy && Proxy->RenderingMode == EDistortionRenderingMode::PassAfterTonemap)
 		{

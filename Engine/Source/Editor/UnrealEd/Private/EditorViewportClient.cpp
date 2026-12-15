@@ -1352,7 +1352,7 @@ FSceneView* FEditorViewportClient::CalcSceneView(FSceneViewFamily* ViewFamily, c
 				CalculatePlanesViewInfo.OrthoFarClipPlane = DepthSpace.GetAlignedMax();
 			}
 
-			ViewInitOptions.UpdateOrthoPlanes(CalculatePlanesViewInfo);
+			CalculatePlanesViewInfo.UpdateOrthoPlanes(ViewInitOptions);
 			const float Denominator = CalculatePlanesViewInfo.OrthoFarClipPlane - CalculatePlanesViewInfo.OrthoNearClipPlane;
 			if (Denominator > 0.0f)
 			{

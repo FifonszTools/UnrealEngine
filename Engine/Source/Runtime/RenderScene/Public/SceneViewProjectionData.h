@@ -8,7 +8,7 @@
 #include "Math/TranslationMatrix.h"
 #include "Math/Vector.h"
 
-struct FMinimalViewInfo;
+#define UE_API RENDERSCENE_API
 
 // Projection data for a FSceneView
 struct FSceneViewProjectionData
@@ -86,11 +86,12 @@ public:
 	}
 
 	// Function for correcting Ortho camera near plane locations to avoid artifacts behind camera view origin
-	static ENGINE_API bool UpdateOrthoPlanes(FSceneViewProjectionData* InOutProjectionData, float& NearPlane, float& FarPlane, float HalfOrthoWidth, bool bUseCameraHeightAsViewTarget);
+	static UE_API bool UpdateOrthoPlanes(FSceneViewProjectionData* InOutProjectionData, float& NearPlane, float& FarPlane, float HalfOrthoWidth, bool bUseCameraHeightAsViewTarget);
 	inline bool UpdateOrthoPlanes(float& NearPlane, float& FarPlane, float HalfOrthoWidth, bool bUseCameraHeightAsViewTarget)
 	{
 		return UpdateOrthoPlanes(this, NearPlane, FarPlane, HalfOrthoWidth, bUseCameraHeightAsViewTarget);
 	}
-	ENGINE_API bool UpdateOrthoPlanes(FMinimalViewInfo& MinimalViewInfo);
-	ENGINE_API bool UpdateOrthoPlanes(bool bUseCameraHeightAsViewTarget);
+	UE_API bool UpdateOrthoPlanes(bool bUseCameraHeightAsViewTarget);
 };
+
+#undef UE_API

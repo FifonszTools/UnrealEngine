@@ -3,9 +3,9 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
-#include "Engine/Scene.h"
 #include "BlendableManager.h"
+#include "CoreMinimal.h"
+#include "Engine/PostProcessSettings.h"
 
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
