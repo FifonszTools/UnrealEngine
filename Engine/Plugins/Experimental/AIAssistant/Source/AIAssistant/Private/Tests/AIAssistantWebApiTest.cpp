@@ -810,7 +810,7 @@ void FAIAssistantWebApiTest::Define()
 	{
 		// The expected JSON is spelled out, as for ConsumeDragAndDropPayload, so this pins the key
 		// names the frontend reads (AssetInfo in interfaces/eda_api.ts).
-		It(TEXT("calls setAssetInfo with each asset's path, type, and thumbnail"), [this]
+		It(TEXT("calls setAssetInfo with each asset's path, type, thumbnail, and where it opens"), [this]
 		{
 			FFakeWebApiContainer WebApi;
 			FAssetInfoPayload Payload;
@@ -818,6 +818,7 @@ void FAIAssistantWebApiTest::Define()
 			Info.FullPath = TEXT("/Game/Materials/MyMaterial");
 			Info.AssetType = TEXT("Material");
 			Info.Thumbnail = TEXT("data:image/png;base64,AAAA");
+			Info.bOpensInContentBrowser = true;
 
 			WebApi->SetAssetInfo(Payload);
 			TestTrue(TEXT("Expected setAssetInfo call"),
@@ -825,7 +826,8 @@ void FAIAssistantWebApiTest::Define()
 					*this, nullptr, TEXT("setAssetInfo"),
 					TEXT(R"json({"assets":[{"fullPath":"/Game/Materials/MyMaterial",)json")
 					TEXT(R"json("assetType":"Material",)json")
-					TEXT(R"json("thumbnail":"data:image/png;base64,AAAA"}]})json")).IsValid());
+					TEXT(R"json("thumbnail":"data:image/png;base64,AAAA",)json")
+					TEXT(R"json("opensInContentBrowser":true}]})json")).IsValid());
 		});
 	});
 	Describe(TEXT("SetHostSignInState"), [this]

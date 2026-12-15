@@ -53,7 +53,7 @@ namespace UE::AIAssistant
 		END_JSON_SERIALIZER
 	};
 
-	// Details of an asset the frontend shows as a chip, so the chip can show the asset's type and thumbnail.
+	// Details of an asset the frontend shows as a chip, so the chip can show the asset's type, its thumbnail, and where opening it goes.
 	struct FAssistantAssetInfo : public FJsonSerializable
 	{
 		// The path the frontend asked about, unchanged, so the frontend can match the answer to its chips.
@@ -62,11 +62,15 @@ namespace UE::AIAssistant
 		FString AssetType;
 		// The asset's package thumbnail as a data:image/png;base64 URL, or empty when the asset has none.
 		FString Thumbnail;
+		// Whether opening the path shows it in the Content Browser rather than opening an editor or selecting an actor,
+		// so the chip can show where a click takes the user before it is clicked.
+		bool bOpensInContentBrowser = false;
 
 		BEGIN_JSON_SERIALIZER
 			JSON_SERIALIZE("fullPath", FullPath);
 			JSON_SERIALIZE("assetType", AssetType);
 			JSON_SERIALIZE("thumbnail", Thumbnail);
+			JSON_SERIALIZE("opensInContentBrowser", bOpensInContentBrowser);
 		END_JSON_SERIALIZER
 	};
 

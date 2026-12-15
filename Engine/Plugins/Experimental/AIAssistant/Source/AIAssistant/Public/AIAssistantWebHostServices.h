@@ -67,6 +67,11 @@ namespace UE::AIAssistant
 		// platform file browser. An unset function disables file links.
 		TFunction<void(const FString&)> OpenFile;
 		TFunction<TOptional<FAssistantAssetInfo>(const FString&)> GetAssetInfo;
+		// Registers OnChanged to run with the paths whose GetAssetInfo answer may have changed, such as links to actors
+		// when a level opens or closes. Each returned handle keeps one registration alive. An unset function leaves an
+		// answer unchanged until the page asks again.
+		TFunction<TArray<UE::ToolsetRegistry::FDelegateHandleRaii>(TFunction<void(const TArray<FString>&)> OnChanged)>
+			SubscribeToAssetInfoChanges;
 
 		// Lists the agents the page can switch between, selecting the one RunningAgent names or the
 		// assistant service when it is unset. Unset functions leave a page without agent selection,

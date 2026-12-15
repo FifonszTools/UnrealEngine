@@ -26,6 +26,9 @@ namespace UE::AIAssistant
 	// level's other contents, such as its BSP model, don't count. In a level that isn't loaded they can't be told apart.
 	bool NamesActorInLevel(const FSoftObjectPath& ObjectPath);
 
+	// Whether the editor's world has the level ObjectPath is in open, as its persistent level or a sublevel.
+	bool IsLinkedLevelOpen(const FSoftObjectPath& ObjectPath);
+
 	// The type a chip shows for Actor, as the editor names its class, such as Static Mesh Actor.
 	FString GetActorTypeName(const AActor& Actor);
 

@@ -94,7 +94,9 @@ namespace UE::AIAssistant
 		// A component's outer is its actor.
 		UObject* Object = Path.ResolveObject();
 		AActor* Actor = Object ? (Object->IsA<AActor>() ? CastChecked<AActor>(Object) : Object->GetTypedOuter<AActor>()) : nullptr;
-		return IsValid(Actor) && Actor->GetWorld() == World ? Actor : nullptr;
+		// An actor still names its world while the editor removes its level, which LevelRemovedFromWorld reports before the
+		// actor is marked as garbage.
+		return IsValid(Actor) && Actor->GetWorld() == World && World->ContainsLevel(Actor->GetLevel()) ? Actor : nullptr;
 	}
 
 	bool NamesActorInLevel(const FSoftObjectPath& ObjectPath)
@@ -112,6 +114,11 @@ namespace UE::AIAssistant
 		}
 		// The registry also describes a loaded map, such as an open level that was never saved.
 		return IAssetRegistry::GetChecked().GetAssetByObjectPath(Path.GetWithoutSubPath()).IsInstanceOf<UWorld>();
+	}
+
+	bool IsLinkedLevelOpen(const FSoftObjectPath& ObjectPath)
+	{
+		return IsLevelOpen(Redirect(ObjectPath));
 	}
 
 	FString GetActorTypeName(const AActor& Actor)
@@ -178,7 +185,7 @@ namespace UE::AIAssistant
 		ShowNotice(Notice);
 		// The caller also shows a level that isn't open in the Content Browser, where the user can open it. That covers a
 		// link to the level's other contents too, which can't be told from an actor until the level loads.
-		return IsLevelOpen(Redirect(ObjectPath));
+		return IsLinkedLevelOpen(ObjectPath);
 	}
 
 	TOptional<TArray<FAssistantAssetRef>> GetDraggedActors(const FDragDropOperation& Operation)

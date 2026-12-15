@@ -7263,7 +7263,8 @@ void FAIAssistantWebApplicationTestOnAssetInfoRequest::Define()
 				*this, nullptr, TEXT("setAssetInfo"),
 				TEXT(R"json({"assets":[{"fullPath":"/Game/Materials/MyMaterial",)json")
 				TEXT(R"json("assetType":"Material",)json")
-				TEXT(R"json("thumbnail":"data:image/png;base64,AAAA"}]})json")).IsValid());
+				TEXT(R"json("thumbnail":"data:image/png;base64,AAAA",)json")
+				TEXT(R"json("opensInContentBrowser":false}]})json")).IsValid());
 	});
 
 	It(TEXT("sends nothing when none of the paths names an asset"), [this]
@@ -7286,6 +7287,55 @@ void FAIAssistantWebApplicationTestOnAssetInfoRequest::Define()
 		(void)TestEqual(
 			TEXT("NoSetAssetInfo"),
 			WebApi->FindExecutedAsyncFunctions(nullptr, TEXT("setAssetInfo")).Num(), 0);
+	});
+
+	It(TEXT("sends the details again for the paths the host says changed once the page asks for details"), [this]
+	{
+		TSharedRef<TFunction<void(const TArray<FString>&)>> OnChanged = MakeShared<TFunction<void(const TArray<FString>&)>>();
+		FWebHostServices HostServices;
+		HostServices.GetAssetInfo = [](const FString& AssetPath) -> TOptional<FAssistantAssetInfo>
+		{
+			FAssistantAssetInfo Info;
+			Info.FullPath = AssetPath;
+			Info.bOpensInContentBrowser = true;
+			return Info;
+		};
+		HostServices.SubscribeToAssetInfoChanges = [OnChanged](TFunction<void(const TArray<FString>&)> Callback)
+		{
+			*OnChanged = MoveTemp(Callback);
+			return TArray<UE::ToolsetRegistry::FDelegateHandleRaii>();
+		};
+		FWebApplicationWithTracker WebApplicationWithTracker(*this, FString(), MoveTemp(HostServices));
+		if (!TestTrue(TEXT("Initialized"), WebApplicationWithTracker.EnsureInitialized()))
+		{
+			return;
+		}
+		auto WebApi = WebApplicationWithTracker.GetWebApi();
+		if (!TestTrue(TEXT("HasWebApi"), WebApi.IsValid()))
+		{
+			return;
+		}
+		TestFalse(TEXT("SubscribedBeforeRegistration"), static_cast<bool>(*OnChanged));
+		const TArray<FFakeWebApi::FExecutedAsyncFunction> Registrations =
+			WebApi->FindExecutedAsyncFunctions(nullptr, TEXT("registerOnAssetInfoRequest"));
+		if (!TestEqual(TEXT("NumRegistrations"), Registrations.Num(), 1))
+		{
+			return;
+		}
+		WebApi->CompleteAsyncFunction(Registrations[0], TEXT("1"), false);
+		if (!TestTrue(TEXT("Subscribed"), static_cast<bool>(*OnChanged)))
+		{
+			return;
+		}
+
+		(*OnChanged)({ TEXT("/Game/Maps/Other.Other:PersistentLevel.Torch_3") });
+
+		(void)TestTrue(
+			TEXT("Expected setAssetInfo call"),
+			WebApi->TestExpectAsyncFunctionCall(
+				*this, nullptr, TEXT("setAssetInfo"),
+				TEXT(R"json({"assets":[{"fullPath":"/Game/Maps/Other.Other:PersistentLevel.Torch_3",)json")
+				TEXT(R"json("assetType":"","thumbnail":"","opensInContentBrowser":true}]})json")).IsValid());
 	});
 
 	It(TEXT("ignores the request when the host can't describe assets"), [this]

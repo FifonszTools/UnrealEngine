@@ -615,6 +615,33 @@ void FAIAssistantHostServicesTest::Define()
 			TestFalse(TEXT("LongNameAssetInfo"), HostServices.GetAssetInfo(FString::Printf(TEXT("/Game/%s.%s?node=K2Node_Event_0"), *Name, *Name)).IsSet());
 		});
 
+		It(TEXT("reports that an asset the editor only reveals opens in the Content Browser"), [this]
+		{
+			const TOptional<FAssistantAssetInfo> Info = CreateEditorWebApplicationHostServices().GetAssetInfo(TEXT("/Engine/EngineMaterials/DefaultMaterial"));
+			if (TestTrue(TEXT("AssetInfo"), Info.IsSet()))
+			{
+				TestTrue(TEXT("OpensInContentBrowser"), Info->bOpensInContentBrowser);
+			}
+		});
+
+		It(TEXT("reports that a link inside an asset opens its editor"), [this]
+		{
+			const TOptional<FAssistantAssetInfo> Info = CreateEditorWebApplicationHostServices().GetAssetInfo(TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial:SomeExpression"));
+			if (TestTrue(TEXT("AssetInfo"), Info.IsSet()))
+			{
+				TestFalse(TEXT("OpensInContentBrowser"), Info->bOpensInContentBrowser);
+			}
+		});
+
+		It(TEXT("reports that a Blueprint opens its editor"), [this]
+		{
+			const TOptional<FAssistantAssetInfo> Info = CreateEditorWebApplicationHostServices().GetAssetInfo(TEXT("/Engine/EditorBlueprintResources/StandardMacros.StandardMacros"));
+			if (TestTrue(TEXT("AssetInfo"), Info.IsSet()))
+			{
+				TestFalse(TEXT("OpensInContentBrowser"), Info->bOpensInContentBrowser);
+			}
+		});
+
 		It(TEXT("reports an asset's type and its package thumbnail as an opaque PNG"), [this]
 		{
 			UObject* Asset = FSoftObjectPath(TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial")).TryLoad();

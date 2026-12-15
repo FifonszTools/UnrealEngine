@@ -639,6 +639,9 @@ namespace UE::AIAssistant
 		TOptional<TTuple<FString, FString>> OnFileOpenHandle;
 		// Handle for asset-details callback registration.
 		TOptional<TTuple<FString, FString>> OnAssetInfoRequestHandle;
+		// Registrations that send asset details again when the host's answer may have changed. Held while the page
+		// asks for asset details.
+		TArray<UE::ToolsetRegistry::FDelegateHandleRaii> AssetInfoChangeSubscriptions;
 
 		// Handle for agent-select callback registration. Set only while the page has an agent
 		// selector, which is what lets an agent change switch the page in place.

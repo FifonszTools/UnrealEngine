@@ -11,6 +11,7 @@
 #include "DragAndDrop/AssetDragDropOp.h"
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
+#include "Engine/World.h"
 #include "EditorScriptingHelpers.h"
 #include "EditorShowObject.h"
 #include "EngineAnalytics.h"
@@ -417,8 +418,10 @@ namespace UE::AIAssistant
 			return TEXT("data:image/png;base64,") + FBase64::Encode(Png.GetData(), static_cast<uint32>(Png.Num()));
 		}
 
-		TOptional<FAssistantAssetInfo> GetAssetInfo(const FString& Link)
+		// bOutNamesActor is set when the link names an actor, whose answer changes when its level opens or closes.
+		TOptional<FAssistantAssetInfo> GetAssetInfo(const FString& Link, bool& bOutNamesActor)
 		{
+			bOutNamesActor = false;
 			// Accepts the same links as RevealAsset. A link to an actor, its component or its property reports the actor's type,
 			// or an empty type when the actor isn't loaded. Any other link reports its asset's details.
 			FString AssetPath;
@@ -433,6 +436,7 @@ namespace UE::AIAssistant
 			const FSoftObjectPath DecodedPath(ObjectPath.GetAssetPath(), FPlatformHttp::UrlDecode(ObjectPath.GetSubPathString()));
 			if (const AActor* Actor = FindLinkedActor(DecodedPath))
 			{
+				bOutNamesActor = true;
 				FAssistantAssetInfo Info;
 				Info.FullPath = Link;
 				Info.AssetType = GetActorTypeName(*Actor);
@@ -443,8 +447,11 @@ namespace UE::AIAssistant
 			// may have loaded.
 			if (NamesActorInLevel(DecodedPath))
 			{
+				bOutNamesActor = true;
 				FAssistantAssetInfo Info;
 				Info.FullPath = Link;
+				// RevealAsset shows a level that isn't open in the Content Browser, where the user can open it.
+				Info.bOpensInContentBrowser = !IsLinkedLevelOpen(DecodedPath);
 				return Info;
 			}
 			IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
@@ -458,6 +465,7 @@ namespace UE::AIAssistant
 			Info.FullPath = Link;
 			Info.AssetType = Data.AssetClassPath.GetAssetName().ToString();
 			Info.Thumbnail = GetThumbnailDataUrl(Data);
+			Info.bOpensInContentBrowser = UE::Editor::ShowsObjectInContentBrowser(DecodedPath);
 			return Info;
 		}
 	}
@@ -521,7 +529,44 @@ namespace UE::AIAssistant
 		HostServices.FindEditorMcpServers = FindEditorMcpServersRawJson;
 		HostServices.RevealFolder = RevealFolder;
 		HostServices.OpenFile = OpenFile;
-		HostServices.GetAssetInfo = GetAssetInfo;
+		// The page is told again about the actor links it asked about when the editor's levels change.
+		const TSharedRef<TSet<FString>> AnsweredActorLinks = MakeShared<TSet<FString>>();
+		HostServices.GetAssetInfo = [AnsweredActorLinks](const FString& Link) -> TOptional<FAssistantAssetInfo>
+		{
+			bool bNamesActor = false;
+			TOptional<FAssistantAssetInfo> Info = GetAssetInfo(Link, bNamesActor);
+			if (bNamesActor)
+			{
+				AnsweredActorLinks->Add(Link);
+			}
+			return Info;
+		};
+		HostServices.SubscribeToAssetInfoChanges = [AnsweredActorLinks](TFunction<void(const TArray<FString>&)> OnChanged)
+			-> TArray<UE::ToolsetRegistry::FDelegateHandleRaii>
+		{
+			auto OnLevelsChanged = [AnsweredActorLinks, OnChanged = MoveTemp(OnChanged)]() -> void
+			{
+				if (!AnsweredActorLinks->IsEmpty())
+				{
+					OnChanged(AnsweredActorLinks->Array());
+				}
+			};
+			auto OnEditorLevelChanged = [OnLevelsChanged](ULevel*, UWorld* World) -> void
+			{
+				if (World && World->WorldType == EWorldType::Editor)
+				{
+					OnLevelsChanged();
+				}
+			};
+			TArray<UE::ToolsetRegistry::FDelegateHandleRaii> Subscriptions;
+			Subscriptions.Add(UE::ToolsetRegistry::FDelegateHandleRaii::Create(FEditorDelegates::MapChange,
+				FEditorDelegates::MapChange.AddLambda([OnLevelsChanged](uint32) -> void { OnLevelsChanged(); })));
+			Subscriptions.Add(UE::ToolsetRegistry::FDelegateHandleRaii::Create(FWorldDelegates::LevelAddedToWorld,
+				FWorldDelegates::LevelAddedToWorld.AddLambda(OnEditorLevelChanged)));
+			Subscriptions.Add(UE::ToolsetRegistry::FDelegateHandleRaii::Create(FWorldDelegates::LevelRemovedFromWorld,
+				FWorldDelegates::LevelRemovedFromWorld.AddLambda(OnEditorLevelChanged)));
+			return Subscriptions;
+		};
 
 		HostServices.GetAvailableAgents = [](const TOptional<FExternalAgentLaunch>& RunningAgent) -> FAvailableAgents
 		{

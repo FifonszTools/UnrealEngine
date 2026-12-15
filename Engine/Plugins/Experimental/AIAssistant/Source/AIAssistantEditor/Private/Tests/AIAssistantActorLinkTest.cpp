@@ -81,6 +81,31 @@ namespace
 			World->RemoveFromRoot();
 		}
 	};
+
+	// A level of its own package that EditorWorld holds while in scope, as it holds a sublevel the editor added.
+	struct FTestEditorSublevel
+	{
+		UWorld& EditorWorld;
+		UWorld* LevelWorld = nullptr;
+		ULevel* Level = nullptr;
+
+		explicit FTestEditorSublevel(UWorld& InEditorWorld)
+			: EditorWorld(InEditorWorld)
+		{
+			LevelWorld = UWorld::CreateWorld(EWorldType::Editor, /*bInformEngineOfWorld=*/false);
+			Level = LevelWorld->PersistentLevel;
+			Level->OwningWorld = &EditorWorld;
+			EditorWorld.AddLevel(Level);
+		}
+
+		~FTestEditorSublevel()
+		{
+			EditorWorld.RemoveLevel(Level);
+			Level->OwningWorld = LevelWorld;
+			LevelWorld->DestroyWorld(/*bInformEngineOfWorld=*/false);
+			LevelWorld->RemoveFromRoot();
+		}
+	};
 }
 
 BEGIN_DEFINE_SPEC(FAIAssistantActorLinkTest, "AIAssistant.Assistant.ActorLink", AIAssistantTest::Flags)
@@ -436,6 +461,21 @@ void FAIAssistantActorLinkTest::Define()
 			}
 			TestEqual(TEXT("FullPath"), Info->FullPath, Link);
 			TestEqual(TEXT("AssetType"), Info->AssetType, TEXT("Static Mesh Actor"));
+			TestFalse(TEXT("OpensInContentBrowser"), Info->bOpensInContentBrowser);
+		});
+
+		It(TEXT("reports that an actor missing from the open level doesn't open in the Content Browser"), [this]
+		{
+			if (!TestNotNull(TEXT("Actor"), Actor))
+			{
+				return;
+			}
+			const FSoftObjectPath Path(FSoftObjectPath(Actor).GetAssetPath(), TEXT("PersistentLevel.NoSuchActor"));
+			const TOptional<FAssistantAssetInfo> Info = CreateEditorWebApplicationHostServices().GetAssetInfo(Path.ToString());
+			if (TestTrue(TEXT("Found"), Info.IsSet()))
+			{
+				TestFalse(TEXT("OpensInContentBrowser"), Info->bOpensInContentBrowser);
+			}
 		});
 
 		It(TEXT("reports an empty type for an actor in a level that isn't open, rather than its map's"), [this]
@@ -453,6 +493,65 @@ void FAIAssistantActorLinkTest::Define()
 			TestEqual(TEXT("FullPath"), Info->FullPath, Link);
 			TestTrue(TEXT("AssetType"), Info->AssetType.IsEmpty());
 			TestTrue(TEXT("Thumbnail"), Info->Thumbnail.IsEmpty());
+			TestTrue(TEXT("OpensInContentBrowser"), Info->bOpensInContentBrowser);
+		});
+
+		It(TEXT("names the actor links it answered when the editor's map changes"), [this]
+		{
+			if (!TestNotNull(TEXT("Actor"), Actor))
+			{
+				return;
+			}
+			const FString ActorLink = FSoftObjectPath(Actor).ToString();
+			const FWebHostServices HostServices = CreateEditorWebApplicationHostServices();
+			(void)HostServices.GetAssetInfo(ActorLink);
+			(void)HostServices.GetAssetInfo(TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial"));
+			TArray<FString> ChangedPaths;
+			const TArray<UE::ToolsetRegistry::FDelegateHandleRaii> Subscriptions = HostServices.SubscribeToAssetInfoChanges(
+				[&ChangedPaths](const TArray<FString>& Paths) { ChangedPaths.Append(Paths); });
+
+			FEditorDelegates::MapChange.Broadcast(MapChangeEventFlags::Default);
+
+			TestEqual(TEXT("ChangedPaths"), ChangedPaths, TArray<FString>{ ActorLink });
+		});
+
+		It(TEXT("reports that an actor opens in the Content Browser once the editor removes its level"), [this]
+		{
+			UWorld* EditorWorld = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+			if (!TestNotNull(TEXT("EditorWorld"), EditorWorld))
+			{
+				return;
+			}
+			const FTestEditorSublevel Sublevel(*EditorWorld);
+			FActorSpawnParameters SpawnParameters;
+			SpawnParameters.OverrideLevel = Sublevel.Level;
+			const AActor* SublevelActor = EditorWorld->SpawnActor<AStaticMeshActor>(SpawnParameters);
+			if (!TestNotNull(TEXT("SublevelActor"), SublevelActor))
+			{
+				return;
+			}
+			const FString ActorLink = FSoftObjectPath(SublevelActor).ToString();
+			const FWebHostServices HostServices = CreateEditorWebApplicationHostServices();
+			const TOptional<FAssistantAssetInfo> OpenLevelInfo = HostServices.GetAssetInfo(ActorLink);
+			if (!TestTrue(TEXT("OpenLevelInfo"), OpenLevelInfo.IsSet()) || !TestFalse(TEXT("OpensInContentBrowserWhileOpen"), OpenLevelInfo->bOpensInContentBrowser))
+			{
+				return;
+			}
+			TArray<bool> OpensInContentBrowser;
+			const TArray<UE::ToolsetRegistry::FDelegateHandleRaii> Subscriptions = HostServices.SubscribeToAssetInfoChanges(
+				[&HostServices, &OpensInContentBrowser](const TArray<FString>& Paths)
+				{
+					for (const FString& Path : Paths)
+					{
+						const TOptional<FAssistantAssetInfo> Info = HostServices.GetAssetInfo(Path);
+						OpensInContentBrowser.Add(Info.IsSet() && Info->bOpensInContentBrowser);
+					}
+				});
+
+			EditorWorld->RemoveLevel(Sublevel.Level);
+			FWorldDelegates::LevelRemovedFromWorld.Broadcast(Sublevel.Level, EditorWorld);
+
+			TestEqual(TEXT("OpensInContentBrowser"), OpensInContentBrowser, TArray<bool>{ true });
 		});
 	});
 

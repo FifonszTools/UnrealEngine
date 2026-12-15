@@ -2417,6 +2417,17 @@ namespace UE::AIAssistant
 								return;
 							}
 							This->OnAssetInfoRequestHandle.Emplace(HandleOrError.GetValue());
+							if (This->HostServices.SubscribeToAssetInfoChanges)
+							{
+								This->AssetInfoChangeSubscriptions = This->HostServices.SubscribeToAssetInfoChanges(
+									[WeakThis](const TArray<FString>& AssetPaths)
+									{
+										if (const TSharedPtr<FWebApplication> This = WeakThis.Pin())
+										{
+											This->OnAssetInfoRequest(AssetPaths);
+										}
+									});
+							}
 						});
 				}
 
@@ -2723,6 +2734,7 @@ namespace UE::AIAssistant
 		OnFolderOpenHandle.Reset();
 		OnFileOpenHandle.Reset();
 		OnAssetInfoRequestHandle.Reset();
+		AssetInfoChangeSubscriptions.Reset();
 		OnAgentSelectHandle.Reset();
 		OnOpenSettingsHandle.Reset();
 		OnOpenInCodeEditorHandle.Reset();
