@@ -180,7 +180,7 @@ namespace UE::EntityMetaData
  * built from them), and asking the mesh for its slots (GetUEAsset) would load it.
  *
  * Edge cases:
- *   - every slot field is recorded, as loading reads every saved property;
+ *   - every editable slot field is recorded, as loading reads every saved property;
  *   - one with no slot on the mesh draws nothing, which the readers decide from the mesh they are given, as RefreshMaterialCache skips
  *     it (BuildMaterialInstances).
  */
@@ -191,9 +191,11 @@ static Rules::FComponentRecordRules MakeMeshComponentRecordRules()
 	{
 		if (Object.IsA<verse::mesh_component>())
 		{
+			// A slot field Verse generates from the mesh asset is editable. One written by hand without @editable is not.
+			// A record holds editable properties only, so that one is left out.
 			if (UE::SceneGraph::MeshMaterialSlots::IsSlotField(Property))
 			{
-				return true;
+				return Property.HasAnyPropertyFlags(CPF_Edit);
 			}
 			const FName VerseName = Rules::GetVerseNameOfRecordKey(Property.GetFName());
 			return verse::FMeshComponentRecordMappings::GetRecordedVisualizationProperties().Contains(VerseName)
