@@ -749,6 +749,7 @@ void FBlueprintDslReadFixesSpec::Define()
 		{
 			return;
 		}
+		CA_ASSUME(Added);
 		Added->DefaultValue = TEXT("3");
 		const FString Read = ReadText(Blueprint, Scope);
 		TestFalse(FString::Printf(TEXT("the read keeps the third input: %s"), *Read), Read.Contains(TEXT("(range (`self.DslCount`))")));
