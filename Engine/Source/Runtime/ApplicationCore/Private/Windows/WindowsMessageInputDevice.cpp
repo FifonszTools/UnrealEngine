@@ -20,6 +20,7 @@
 // Allow Windows Platform types for the rest of the file.
 #include "Windows/AllowWindowsPlatformTypes.h"
 THIRD_PARTY_INCLUDES_START
+#include <dwmapi.h>
 #include <windowsx.h>
 THIRD_PARTY_INCLUDES_END
 
@@ -104,6 +105,64 @@ static int32 EnableRawInputSimulationOverRDP = false;
 static bool ShouldSimulateRawInput()
 {
 	return ForceRawInputSimulation || (EnableRawInputSimulationOverRDP && FPlatformMisc::IsRemoteSession());
+}
+
+// Restore clipboard screenshots suppressed by RIDEV_NOLEGACY.
+static void HandleRawPrintScreen(HWND hwnd, bool bActiveWindowOnly)
+{
+	RECT CaptureRect;
+	if (bActiveWindowOnly)
+	{
+		const HWND ForegroundWindow = ::GetForegroundWindow();
+		if (!ForegroundWindow ||
+			FAILED(::DwmGetWindowAttribute(ForegroundWindow, DWMWA_EXTENDED_FRAME_BOUNDS, &CaptureRect, sizeof(CaptureRect))))
+		{
+			return;
+		}
+	}
+	else
+	{
+		CaptureRect.left = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+		CaptureRect.top = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
+		CaptureRect.right = CaptureRect.left + ::GetSystemMetrics(SM_CXVIRTUALSCREEN);
+		CaptureRect.bottom = CaptureRect.top + ::GetSystemMetrics(SM_CYVIRTUALSCREEN);
+	}
+
+	const int32 Width = CaptureRect.right - CaptureRect.left;
+	const int32 Height = CaptureRect.bottom - CaptureRect.top;
+	if (Width <= 0 || Height <= 0)
+	{
+		return;
+	}
+
+	const HDC ScreenDC = ::GetDC(nullptr);
+	const HDC MemoryDC = ::CreateCompatibleDC(ScreenDC);
+	HBITMAP Bitmap = ::CreateCompatibleBitmap(ScreenDC, Width, Height);
+	if (Bitmap)
+	{
+		const HGDIOBJ PreviousObject = ::SelectObject(MemoryDC, Bitmap);
+		const BOOL bCaptured = ::BitBlt(MemoryDC, 0, 0, Width, Height, ScreenDC, CaptureRect.left, CaptureRect.top, SRCCOPY | CAPTUREBLT);
+		::SelectObject(MemoryDC, PreviousObject);
+		if (bCaptured)
+		{
+			// A null clipboard owner makes SetClipboardData fail, so open it against our window.
+			if (::OpenClipboard(hwnd))
+			{
+				::EmptyClipboard();
+				if (::SetClipboardData(CF_BITMAP, Bitmap))
+				{
+					Bitmap = nullptr;
+				}
+				::CloseClipboard();
+			}
+		}
+		if (Bitmap)
+		{
+			::DeleteObject(Bitmap);
+		}
+	}
+	::DeleteDC(MemoryDC);
+	::ReleaseDC(nullptr, ScreenDC);
 }
 
 namespace UE::WindowsMessageInput::RawInputThread
@@ -1288,13 +1347,13 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		if (ActualKey < UE_ARRAY_COUNT(bRawKeyDown) && !UE::WindowsMessageInput::bProcessKeyboard)
 		{
-			// Another source reports the key, but Alt+F4 still has to close the window. The tracking keeps an
-			// auto-repeat from closing it again and is reset when the keyboard is taken back.
+			// Another source reports the key, but Alt+F4 and Print Screen still need handling. The tracking keeps an
+			// auto-repeat from repeating them and is reset when the keyboard is taken back.
 			const bool bIsNewPress = bKeyDown && !bRawKeyDown[ActualKey];
 			bRawKeyDown[ActualKey] = bKeyDown;
 			if (bIsNewPress)
 			{
-				CloseWindowForRawAltF4(hwnd, ActualKey);
+				HandleRawWindowKey(hwnd, ActualKey);
 			}
 		}
 		else if (ActualKey < UE_ARRAY_COUNT(bRawKeyDown))
@@ -1318,7 +1377,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 					MessageHandler->OnKeyDown(ActualKey, CharCode, false);
 
-					CloseWindowForRawAltF4(hwnd, ActualKey);
+					HandleRawWindowKey(hwnd, ActualKey);
 				}
 			}
 			else
@@ -1342,11 +1401,16 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 }
 
-void FWindowsMessageInputDevice::CloseWindowForRawAltF4(HWND hwnd, int32 ActualKey)
+void FWindowsMessageInputDevice::HandleRawWindowKey(HWND hwnd, int32 ActualKey)
 {
-	// Raw keyboard uses RIDEV_NOLEGACY, so there is no DefWindowProc to do this.
-	if ((ActualKey == VK_F4) &&
-		(WindowsApplication.GetModifierKeyState(FWindowsApplication::EModifierKey::LeftAlt) || WindowsApplication.GetModifierKeyState(FWindowsApplication::EModifierKey::RightAlt)) &&
+	// Raw keyboard uses RIDEV_NOLEGACY, so there is no DefWindowProc or system capture to do this.
+	const bool bAltDown = WindowsApplication.GetModifierKeyState(FWindowsApplication::EModifierKey::LeftAlt) || WindowsApplication.GetModifierKeyState(FWindowsApplication::EModifierKey::RightAlt);
+	if (ActualKey == VK_SNAPSHOT)
+	{
+		HandleRawPrintScreen(hwnd, bAltDown);
+	}
+	else if (bAltDown &&
+		(ActualKey == VK_F4) &&
 		!WindowsApplication.GetModifierKeyState(FWindowsApplication::EModifierKey::LeftControl) &&
 		!WindowsApplication.GetModifierKeyState(FWindowsApplication::EModifierKey::RightControl))
 	{

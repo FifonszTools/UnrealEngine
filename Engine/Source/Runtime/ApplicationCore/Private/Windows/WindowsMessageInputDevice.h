@@ -128,8 +128,8 @@ private:
 	/** WM_INPUT: parse the raw mouse/keyboard packet and emit directly (no deferral). */
 	void ProcessRawInput(HWND hwnd, WPARAM wParam, LPARAM lParam);
 
-	/** Posts WM_CLOSE when a raw keyboard press completes Alt+F4. */
-	void CloseWindowForRawAltF4(HWND hwnd, int32 ActualKey);
+	/** Handles the raw keyboard presses Windows would otherwise act on: Alt+F4 closes the window, Print Screen copies to the clipboard. */
+	void HandleRawWindowKey(HWND hwnd, int32 ActualKey);
 
 	/** Re-reads the cached modifier state if a raw input packet swallowed by a disabled window was a keyboard packet. */
 	void RefreshModifierKeysForSwallowedRawInput(LPARAM lParam);
