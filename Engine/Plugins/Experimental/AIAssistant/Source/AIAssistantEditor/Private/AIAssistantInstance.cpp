@@ -959,6 +959,18 @@ UAsyncFunctionResultString* UAIAssistantInstance::SendTextMessage(
 		});
 }
 
+UAsyncFunctionResultString* UAIAssistantInstance::SendTextMessageWithoutInvokingPanel(
+	const FString& InConversationId, const FString& Message, const FString& HiddenContext)
+{
+	UAIAssistantSubsystem::GetAIAssistantModule().EnsureAssistantPanelAvailable();
+	return WithActiveState(
+		[&InConversationId, &Message, &HiddenContext](FAIAssistantInstanceState& State)
+		{
+			return State.SendTextMessage(InConversationId, Message, HiddenContext);
+		},
+		/*bInvokePanel=*/false);
+}
+
 UAsyncFunctionResultString* UAIAssistantInstance::SendTextMessageInBackground(
 	const FString& InConversationId, const FString& Message, const FString& HiddenContext)
 {

@@ -39,6 +39,7 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSpacer.h"
 #include "Widgets/Layout/SWidgetSwitcher.h"
+#include "Widgets/SOverlay.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/SWidget.h"
@@ -370,105 +371,148 @@ void SHomeScreen::Construct(const FArguments& InArgs)
 				]
 			]
 
-			// Web Api
+			// Web Api, under an optional page from the home screen provider that covers it while that page is visible
 			+ SHorizontalBox::Slot()
 			.FillWidth(1.f)
 			[
-				SNew(SWidgetSwitcher)
-				.WidgetIndex_Lambda([this] ()
-				{
-					// If the main home selection is none or if you are in the Home section and projects were found in your machine show the RecentProjects
-					return MainHomeSelection == EMainSectionMenu::None || (MainHomeSelection == EMainSectionMenu::Home && bHasProjectsOnMachine) ? /** Show Recent Projects */ 0 : /** Show just the WebPage */ 1;
-				})
+				SNew(SOverlay)
 
-				+ SWidgetSwitcher::Slot()
+				+ SOverlay::Slot()
 				[
-					SNew(SVerticalBox)
+					SNew(SWidgetSwitcher)
+					.WidgetIndex_Lambda([this] ()
+					{
+						// If the main home selection is none or if you are in the Home section and projects were found in your machine show the RecentProjects
+						return MainHomeSelection == EMainSectionMenu::None || (MainHomeSelection == EMainSectionMenu::Home && bHasProjectsOnMachine) ? /** Show Recent Projects */ 0 : /** Show just the WebPage */ 1;
+					})
 
-					+ SVerticalBox::Slot()
-					.Padding(0.f, 0.f, 0.f, 24.f)
-					.AutoHeight()
+					+ SWidgetSwitcher::Slot()
 					[
-						SNew(SHorizontalBox)
+						SNew(SVerticalBox)
 
-						+ SHorizontalBox::Slot()
-						.FillWidth(0.125f)
+						+ SVerticalBox::Slot()
+						.Padding(0.f, 0.f, 0.f, 24.f)
+						.AutoHeight()
 						[
-							SNew(SSpacer)
-						]
+							SNew(SHorizontalBox)
 
-						+ SHorizontalBox::Slot()
-						.FillWidth(0.75f)
-						[
-							SNew(SVerticalBox)
-							+ SVerticalBox::Slot()
-							.Padding(0.f, 64.f, 0.f, 48.f)
+							+ SHorizontalBox::Slot()
+							.FillWidth(0.125f)
 							[
-								SNew(SHorizontalBox)
+								SNew(SSpacer)
+							]
+
+							+ SHorizontalBox::Slot()
+							.FillWidth(0.75f)
+							[
+								SNew(SVerticalBox)
+								+ SVerticalBox::Slot()
+								.Padding(0.f, 64.f, 0.f, 48.f)
+								[
+									SNew(SHorizontalBox)
 							
-								+ SHorizontalBox::Slot()
-								.AutoWidth()
-								.VAlign(VAlign_Center)
-								.Padding(0.f, 0.f, 8.f, 0.f)
-								[
-									SNew(STextBlock)
-									.Text(LOCTEXT("RecentProjects", "Recent Projects"))
-									.Font(FAppStyle::GetFontStyle("HomeScreen.Font.RecentProject"))
-									.ColorAndOpacity(FStyleColors::White)
-								]
-
-								+ SHorizontalBox::Slot()
-								[
-									SNew(SSpacer)
-								]
-
-								+ SHorizontalBox::Slot()
-								.AutoWidth()
-								.VAlign(VAlign_Center)
-								.HAlign(HAlign_Right)
-								[
-									SNew(SButton)
-									.ButtonStyle(FAppStyle::Get(), "HomeScreen.SeeAllProjectsButton")
-									.OnClicked(this, &SHomeScreen::OnCreateProjectDialog, /** bInAllowProjectOpening */true, /** bInAllowProjectCreation */false)
-									.ContentPadding(FMargin(16, 8))
+									+ SHorizontalBox::Slot()
+									.AutoWidth()
+									.VAlign(VAlign_Center)
+									.Padding(0.f, 0.f, 8.f, 0.f)
 									[
 										SNew(STextBlock)
-										.Font(FAppStyle::GetFontStyle("HomeScreen.Font.DefaultBoldSize"))
-										.Text(LOCTEXT("SeeAllProjects", "See all projects"))
+										.Text(LOCTEXT("RecentProjects", "Recent Projects"))
+										.Font(FAppStyle::GetFontStyle("HomeScreen.Font.RecentProject"))
+										.ColorAndOpacity(FStyleColors::White)
+									]
+
+									+ SHorizontalBox::Slot()
+									[
+										SNew(SSpacer)
+									]
+
+									+ SHorizontalBox::Slot()
+									.AutoWidth()
+									.VAlign(VAlign_Center)
+									.HAlign(HAlign_Right)
+									[
+										SNew(SButton)
+										.ButtonStyle(FAppStyle::Get(), "HomeScreen.SeeAllProjectsButton")
+										.OnClicked(this, &SHomeScreen::OnCreateProjectDialog, /** bInAllowProjectOpening */true, /** bInAllowProjectCreation */false)
+										.ContentPadding(FMargin(16, 8))
+										[
+											SNew(STextBlock)
+											.Font(FAppStyle::GetFontStyle("HomeScreen.Font.DefaultBoldSize"))
+											.Text(LOCTEXT("SeeAllProjects", "See all projects"))
+										]
+									]
+								]
+
+								+ SVerticalBox::Slot()
+								.AutoHeight()
+								[
+									SNew(SBorder)
+									.Clipping(EWidgetClipping::ClipToBounds)
+									.BorderImage(FAppStyle::GetBrush("HomeScreen.RecentProjects.Background"))
+									.Padding(24.f)
+									[
+										InArgs._RecentProjectList
 									]
 								]
 							]
 
-							+ SVerticalBox::Slot()
-							.AutoHeight()
+							+ SHorizontalBox::Slot()
+							.FillWidth(0.125f)
 							[
-								SNew(SBorder)
-								.Clipping(EWidgetClipping::ClipToBounds)
-								.BorderImage(FAppStyle::GetBrush("HomeScreen.RecentProjects.Background"))
-								.Padding(24.f)
-								[
-									InArgs._RecentProjectList
-								]
+								SNew(SSpacer)
 							]
 						]
 
-						+ SHorizontalBox::Slot()
-						.FillWidth(0.125f)
+						// Optional section supplied by the home screen provider, between the recent projects and the news, aligned with the recent projects' column
+						+ SVerticalBox::Slot()
+						.Padding(0.f, 0.f, 0.f, 24.f)
+						.AutoHeight()
 						[
-							SNew(SSpacer)
+							SNew(SHorizontalBox)
+							// Read each frame: the provider's widget may collapse itself, and the row's spacing goes with it.
+							.Visibility_Lambda([Extension = InArgs._HomeSectionExtension]()
+							{
+								return Extension == SNullWidget::NullWidget || Extension->GetVisibility() == EVisibility::Collapsed
+									? EVisibility::Collapsed
+									: EVisibility::Visible;
+							})
+
+							+ SHorizontalBox::Slot()
+							.FillWidth(0.125f)
+							[
+								SNew(SSpacer)
+							]
+
+							+ SHorizontalBox::Slot()
+							.FillWidth(0.75f)
+							[
+								InArgs._HomeSectionExtension
+							]
+
+							+ SHorizontalBox::Slot()
+							.FillWidth(0.125f)
+							[
+								SNew(SSpacer)
+							]
+						]
+
+						+ SVerticalBox::Slot()
+						.FillHeight(1.f)
+						[
+							WebBrowserContainer.ToSharedRef()
 						]
 					]
 
-					+ SVerticalBox::Slot()
-					.FillHeight(1.f)
+					+ SWidgetSwitcher::Slot()
 					[
 						WebBrowserContainer.ToSharedRef()
 					]
 				]
 
-				+ SWidgetSwitcher::Slot()
+				+ SOverlay::Slot()
 				[
-					WebBrowserContainer.ToSharedRef()
+					InArgs._HomeContentOverlay
 				]
 			]
 		]

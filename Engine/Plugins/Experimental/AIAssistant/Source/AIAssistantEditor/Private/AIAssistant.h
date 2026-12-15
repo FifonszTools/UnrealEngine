@@ -112,6 +112,13 @@ public:
 	 */
 	void EnsureAssistantPanelOpen();
 
+	/**
+	 * Make sure the AI Assistant panel exists so code can send it a message, without moving it. A panel that is
+	 * already open stays where it is, including in a panel drawer; otherwise it opens in the main window's panel
+	 * drawer, or as a standalone tab when that window has none.
+	 */
+	void EnsureAssistantPanelAvailable();
+
 
 private:
 

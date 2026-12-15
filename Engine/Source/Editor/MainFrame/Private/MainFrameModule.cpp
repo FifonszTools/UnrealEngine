@@ -1234,6 +1234,8 @@ TSharedRef<SWidget> FMainFrameModule::CreateHomeScreenWidget(const TSharedPtr<SD
 		.ResourceCommunityEntries(InSettings.ResourcesEntries)
 		.AlwaysShowRecentList(InSettings.bAlwaysShowRecentList)
 		.RecentProjectList(InSettings.RecentProjectListWidget)
+		.HomeSectionExtension(InSettings.HomeSectionExtensionWidget)
+		.HomeContentOverlay(InSettings.HomeContentOverlayWidget)
 		.UnrealLogoBrush(InSettings.UnrealLogoBrush)
 		.OnGetStartupSetting(InSettings.OnGetStartupSetting);
 }

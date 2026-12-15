@@ -31,6 +31,8 @@ public:
 		, _SectionLinks()
 		, _AlwaysShowRecentList(false)
 		, _RecentProjectList(SNullWidget::NullWidget)
+		, _HomeSectionExtension(SNullWidget::NullWidget)
+		, _HomeContentOverlay(SNullWidget::NullWidget)
 		, _UnrealLogoBrush(nullptr)
 		, _OnGetStartupSetting()
 	{}
@@ -38,6 +40,10 @@ public:
 		SLATE_ARGUMENT(FHomeScreenSectionToLinkMap, SectionLinks)
 		SLATE_ARGUMENT(bool, AlwaysShowRecentList)
 		SLATE_ARGUMENT(TSharedRef<SWidget>, RecentProjectList)
+		/** Optional widget shown between the recent project list and the news */
+		SLATE_ARGUMENT(TSharedRef<SWidget>, HomeSectionExtension)
+		/** Optional widget laid over the content area, beside the navigation column. It hides the content while it is visible */
+		SLATE_ARGUMENT(TSharedRef<SWidget>, HomeContentOverlay)
 		SLATE_ARGUMENT(const FSlateBrush*, UnrealLogoBrush)
 		SLATE_ARGUMENT(FOnGetStartupSetting, OnGetStartupSetting)
 	SLATE_END_ARGS()

@@ -86,6 +86,8 @@ struct FHomeScreenWidgetSettings
 		, RecentProjectListWidget(SNullWidget::NullWidget)
 		, UnrealLogoBrush(nullptr)
 		, OnGetStartupSetting()
+		, HomeSectionExtensionWidget(SNullWidget::NullWidget)
+		, HomeContentOverlayWidget(SNullWidget::NullWidget)
 	{
 	}
 
@@ -119,4 +121,18 @@ struct FHomeScreenWidgetSettings
 	 * Used to grab the StartupSetting logic to use
 	 */
 	FOnGetStartupSetting OnGetStartupSetting;
+
+	/**
+	 * Optional widget shown on the Home section between the recent project list and the news.
+	 * Nothing is added when this is left as the null widget.
+	 * Kept after the existing members, so their offsets are unchanged; the struct itself is larger.
+	 */
+	TSharedRef<SWidget> HomeSectionExtensionWidget;
+
+	/**
+	 * Optional widget laid over the Home screen's content area, beside its navigation column. It covers the content
+	 * whenever it is visible, so it should collapse itself while it has nothing to show.
+	 * Nothing is added when this is left as the null widget.
+	 */
+	TSharedRef<SWidget> HomeContentOverlayWidget;
 };

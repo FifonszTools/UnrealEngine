@@ -473,6 +473,32 @@ void FAIAssistantModule::EnsureAssistantPanelOpen()
 	FGlobalTabmanager::Get()->TryInvokeTab(AIAssistantTabName);
 }
 
+void FAIAssistantModule::EnsureAssistantPanelAvailable()
+{
+	// Already open, as a tab or in a panel drawer: leave it there. Invoking the tab would pull a drawer-hosted panel
+	// out into a floating window.
+	if (AIAssistantWebBrowserWidget.IsValid())
+	{
+		return;
+	}
+
+	if (const TSharedPtr<SWindow> RootWindow = FGlobalTabmanager::Get()->GetRootWindow())
+	{
+		TSharedPtr<FTabManager> TabManager = FGlobalTabmanager::Get()->GetSubTabManagerForWindow(RootWindow.ToSharedRef());
+		if (!TabManager)
+		{
+			TabManager = FGlobalTabmanager::Get();
+		}
+		// Falls back on a standard tab itself when the window has no panel drawer.
+		if (TabManager->TryOpenTabInPanelDrawer(AIAssistantTabName, RootWindow))
+		{
+			return;
+		}
+	}
+
+	EnsureAssistantPanelOpen();
+}
+
 void FAIAssistantModule::OnOpenPluginTab()
 {
 	EnsureAssistantPanelOpen();

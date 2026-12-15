@@ -125,6 +125,27 @@ public:
 		const FString& HiddenContext);
 
 	/**
+	 * Send a text message as SendTextMessage does, without invoking the AI
+	 * Assistant panel's tab. A panel that is already open stays where it is,
+	 * shown or not, including in a closed panel drawer. A panel that is not
+	 * open opens in the main window's panel drawer, or as a standalone tab
+	 * when that window has none.
+	 *
+	 * @param InConversationId Existing conversation ID to continue; empty to
+	 *        start a new conversation.
+	 * @param Message The user-visible prompt text to send.
+	 * @param HiddenContext Additional context appended to the message but not
+	 *        displayed to the user.
+	 * @return Async result resolving with the canonical conversation ID the
+	 *         message was bound to, or an error string on failure.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AIAssistant")
+	static UE_API UAsyncFunctionResultString* SendTextMessageWithoutInvokingPanel(
+		const FString& InConversationId,
+		const FString& Message,
+		const FString& HiddenContext);
+
+	/**
 	 * Send a text message to an existing conversation without opening or
 	 * focusing the AI Assistant panel. The page must support keepSelection
 	 * to preserve the selected conversation and run the target's turn in
