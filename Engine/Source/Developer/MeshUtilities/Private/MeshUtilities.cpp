@@ -32,6 +32,7 @@
 #include "RawMesh.h"
 #include "StaticMeshResources.h"
 #include "MeshBuild.h"
+#include "IMeshReduction.h"
 #include "IndexBufferOptimization.h"
 #include "StaticMeshBuildVersion.h"
 #include "ThirdPartyBuildOptimizationHelper.h"
@@ -5294,8 +5295,7 @@ void FMeshUtilities::StartupModule()
 	PropertyEditorModule.RegisterCustomClassLayout("SkeletalMeshSimplificationSettings", FOnGetDetailCustomizationInstance::CreateStatic(&FSkeletalMeshSimplificationSettingsCustomization::MakeInstance));
 	PropertyEditorModule.RegisterCustomClassLayout("ProxyLODMeshSimplificationSettings", FOnGetDetailCustomizationInstance::CreateStatic(&FProxyLODMeshSimplificationSettingsCustomization::MakeInstance));
 
-	IMeshReductionManagerModule& Module = FModuleManager::Get().LoadModuleChecked<IMeshReductionManagerModule>("MeshReductionInterface");
-	IMeshReduction* StaticMeshReduction = Module.GetStaticMeshReductionInterface();
+	IMeshReduction* StaticMeshReduction = UE::MeshBuild::FindStaticMeshReduction();
 
 	// Construct and cache the version string for the mesh utilities module.
 	VersionString = UE::MeshBuild::GetBuildVersionString(StaticMeshReduction ? StaticMeshReduction->GetVersionString() : FString());

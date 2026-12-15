@@ -29,6 +29,10 @@ namespace UnrealBuildTool.Rules
                 }
             );
 
+			PublicIncludePathModuleNames.AddRange([
+				"MeshBuild", // FOverlappingThresholds (LODUtilities.h)
+			]);
+
 			PrivateIncludePathModuleNames.AddRange([
 				"MeshUtilities",
 			]);

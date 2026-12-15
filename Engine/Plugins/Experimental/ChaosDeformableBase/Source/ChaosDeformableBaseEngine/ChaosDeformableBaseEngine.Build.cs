@@ -38,6 +38,7 @@ public class ChaosDeformableBaseEngine : ModuleRules
 			new string[]
 			{
 				"DerivedDataCache",
+				"MeshBuild", // PointsEqual (DeformableRenderDataMerge.cpp)
 				"MeshBuilder"
 			}
 		);

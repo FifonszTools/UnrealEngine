@@ -49,7 +49,8 @@ public class MeshUtilities : ModuleRules
 
         PublicIncludePathModuleNames.AddRange(
             new string[] {
-                "MeshMergeUtilities"
+                "MeshMergeUtilities",
+                "MeshBuild", // FOverlappingThresholds (MeshUtilities.h)
             }
         );
 

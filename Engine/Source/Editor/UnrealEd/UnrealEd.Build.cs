@@ -297,6 +297,7 @@ public class UnrealEd : ModuleRules
 				"CollectionManager",
 				"ContentBrowser",
 				"MeshUtilities",
+				"MeshBuild", // FOverlappingThresholds (FbxImporter.h)
 				"GameplayTasks",
 				"PropertyEditor",
 				"ClassViewer",

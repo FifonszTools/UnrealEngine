@@ -81,7 +81,7 @@
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Misc/ConfigAccessTracking.h"
 #include "Serialization/CompactBinaryWriter.h"
-#include "IMeshReductionManagerModule.h"
+#include "IMeshReduction.h"
 #include "IMeshReductionInterfaces.h"
 #include "StaticMeshCompiler.h"
 #include "ObjectCacheContext.h"
@@ -1840,7 +1840,7 @@ bool UStaticMesh::IsReductionActive(int32 LodIndex) const
 	}
 
 	bool bReductionActive = false;
-	if (IMeshReduction* ReductionModule = FModuleManager::Get().LoadModuleChecked<IMeshReductionManagerModule>("MeshReductionInterface").GetStaticMeshReductionInterface())
+	if (IMeshReduction* ReductionModule = UE::MeshBuild::FindStaticMeshReduction())
 	{
 		FMeshReductionSettings ReductionSettings = GetReductionSettings(LodIndex);
 		const FStaticMeshSourceModel& SrcModel = GetSourceModel(LodIndex);

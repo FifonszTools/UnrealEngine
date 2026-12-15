@@ -3,12 +3,13 @@
 
 using UnrealBuildTool;
 
-// The mesh build without Engine, for static and skinned meshes: the mesh builder interface (MeshBuilder implements it)
-// the derived data key inputs and the index buffer cache optimization. Engine links it wherever editor-only data is
-// built (its mesh build paths are WITH_EDITORONLY_DATA). It has no target limit of its own: games reach its headers
-// through MeshBuilder's public include path (for example UnrealClient via ChaosDeformableBaseEngine), and its code needs
-// only Core, CoreUObject, RenderAssets, the mesh description modules and the two triangle order libraries. Those have
-// libraries for Win64, Mac and Unix only; Engine links this module only where editor-only data is built.
+// The mesh build without Engine, for static and skinned meshes: the mesh builder interface (MeshBuilder implements it),
+// the mesh reduction interface, the derived data key inputs and the index buffer cache optimization. Engine links it
+// wherever editor-only data is built (its mesh build paths are WITH_EDITORONLY_DATA). It has no target limit of its own:
+// games reach its headers through MeshBuilder's public include path (for example UnrealClient via
+// ChaosDeformableBaseEngine), and its code needs only Core, CoreUObject, RenderAssets, the mesh description modules and
+// the two triangle order libraries. Those have libraries for Win64, Mac and Unix only; Engine links this module only
+// where editor-only data is built.
 public class MeshBuild : ModuleRules
 {
 	public MeshBuild(ReadOnlyTargetRules Target) : base(Target)
@@ -18,7 +19,7 @@ public class MeshBuild : ModuleRules
 
 		PublicDependencyModuleNames.AddRange([
 			"Core",
-			"MeshDescription", // MeshTypes.h (Streaming/UVChannelDensity.h)
+			"MeshDescription", // MeshTypes.h (Streaming/UVChannelDensity.h), FPolygonGroupID (IMeshReduction.h)
 		]);
 
 		PrivateDependencyModuleNames.AddRange([

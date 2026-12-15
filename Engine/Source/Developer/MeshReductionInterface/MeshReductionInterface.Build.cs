@@ -11,5 +11,9 @@ public class MeshReductionInterface : ModuleRules
 		PrivateDependencyModuleNames.Add("Core");
 		PrivateDependencyModuleNames.Add("CoreUObject");
 		PrivateDependencyModuleNames.Add("Engine");
+
+		// IMeshReduction.h and IMeshReductionManagerModule.h, which IMeshReductionInterfaces.h and its includers use. Headers
+		// only: nothing here calls into MeshBuild, so it is no link dependency
+		PublicIncludePathModuleNames.Add("MeshBuild");
     }
 }

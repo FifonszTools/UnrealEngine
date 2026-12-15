@@ -64,7 +64,6 @@ LandscapeEdit.cpp: Landscape editing
 #include "StaticMeshOperations.h"
 #include "MeshUtilitiesCommon.h"
 #include "OverlappingCorners.h"
-#include "MeshBuild.h"
 #include "Rendering/NaniteResources.h"
 #include "Misc/ScopedSlowTask.h"
 #include "Misc/UObjectToken.h"

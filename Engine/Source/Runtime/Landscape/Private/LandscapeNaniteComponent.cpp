@@ -31,7 +31,6 @@
 #include "StaticMeshOperations.h"
 #include "MeshUtilitiesCommon.h"
 #include "OverlappingCorners.h"
-#include "MeshBuild.h"
 #include "Rendering/NaniteResources.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "StaticMeshCompiler.h"

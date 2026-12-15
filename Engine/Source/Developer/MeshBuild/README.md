@@ -16,10 +16,15 @@ skinned meshes later: the skeletal mesh builder moves here the same way as the s
 - `FUVDensityAccumulator` and `FUVDensityAccumulatorSourceMesh` (Internal/Streaming/UVChannelDensity.h): the UV
   channel densities that static and skinned mesh builds store for texture streaming. Tests/UVChannelDensityTests.cpp
   pins them for two squares.
+- `IMeshReduction` (IMeshReduction.h) and `IMeshReductionManagerModule`: the mesh reduction interface and the module
+  that selects one. The MeshReductionInterface module implements the manager. `UE::MeshBuild::FindStaticMeshReduction`
+  returns the static mesh reduction, or null when that module isn't in the program, which makes reduction inactive.
+- `FOverlappingThresholds` and the `PointsEqual`, `NormalsEqual` and `UVsEqual` helpers (MeshBuild.h).
 
 ## Not here yet
 The derived data key and the render data cache still take UStaticMesh and FStaticMeshRenderData, which are in Engine.
 They move here after those types move to RenderAssets. The static and skeletal mesh builders are still in MeshBuilder.
+IMeshReduction::ReduceSkeletalMesh still takes a USkeletalMesh and an ITargetPlatform, which it only forward-declares.
 
 ## Dependencies
 Core and MeshDescription (public); CoreUObject, RenderAssets, StaticMeshDescription, nvTriStrip and ForsythTriOptimizer
