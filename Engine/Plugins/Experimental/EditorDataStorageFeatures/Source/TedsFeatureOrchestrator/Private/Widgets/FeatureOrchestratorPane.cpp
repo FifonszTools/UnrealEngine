@@ -185,6 +185,7 @@ void SFeatureOrchestratorPane::Construct(const FArguments& InArgs)
 
 	TSharedPtr<SDockTab> HostTab;
 	TSharedPtr<IFeatureSpaceStore> HostSpaceStore;
+	TArray<FSlateIcon> HostSpaceIcons;
 	FName SpacePinsKey;
 	bool bShowSpacePicker = true;
 	if (DataStorage)
@@ -199,6 +200,7 @@ void SFeatureOrchestratorPane::Construct(const FArguments& InArgs)
 			HostShownMenuModel = HostScope->ShownMenuModel;
 			HostShownTarget = HostScope->ShownTarget;
 			HostSpaceStore = HostScope->SpaceStore.IsValid() ? HostScope->SpaceStore : GetFileSpaceStore(HostScope->SpacesKey);
+			HostSpaceIcons = HostScope->SpaceIcons;
 			MenuBarName = HostScope->MenuBarName;
 			SpacePinsKey = HostScope->SpacePinsKey;
 			HostAddMenuContext = HostScope->AddMenuContext;
@@ -238,6 +240,7 @@ void SFeatureOrchestratorPane::Construct(const FArguments& InArgs)
 	// The pins are the host's, shared by its panes and kept in the user's settings.
 	SpaceModel = MakeShared<FFeatureSpaceModel>(RegisteredTabIds, SpacePins::Get(SpacePinsKey.IsNone() ? MenuBarName : SpacePinsKey), SpacePins::GetSegmentSlots());
 	SpaceModel->SetStore(HostSpaceStore);
+	SpaceModel->SetIconChoices(MoveTemp(HostSpaceIcons));
 
 	// Restores the layout the space model computes. It reads nothing but that signal, so it is dirty exactly when the layout,
 	// or anything the layout is computed from, changed.

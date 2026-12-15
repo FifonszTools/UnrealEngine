@@ -813,6 +813,98 @@ namespace UE::Editor::DataStorage::FeatureOrchestrator::Tests
 				TestTrue(TEXT("The saved space has its base's icon"), GetSummary(Saved.GetRef()).Icon == Icon);
 				TestTrue(TEXT("A space based on nothing has the generic icon"), GetSummary(Orphan.GetRef()).Icon == FSlateIcon(FAppStyle::GetAppStyleSetName(), "MainFrame.LoadLayout"));
 			});
+
+			It("Offers the icon choices, then the spaces' icons that aren't among them", [this]
+			{
+				const FName AppStyle = FAppStyle::GetAppStyleSetName();
+				const FSlateIcon Star(AppStyle, "Icons.Star");
+				const FSlateIcon Layout(AppStyle, "Icons.Layout");
+				const FSlateIcon Search(AppStyle, "Icons.Search");
+				Model->SetIconChoices({ Star, Layout });
+
+				FFeatureSpaceDefinition BuiltIn = MakeSpace(SpaceId, MakeLayout({ TabA }));
+				BuiltIn.Icon = Layout;
+				Model->RegisterSpace(BuiltIn);
+
+				FFeatureSpaceDefinition Saved = MakeSpace(OtherSpaceId, MakeLayout({ TabA }));
+				Saved.Location = EFeatureSpaceLocation::User;
+				Saved.Icon = Search;
+				Model->RegisterSpace(Saved);
+
+				FFeatureSpaceDefinition NoIcon = MakeSpace(TEXT("SpaceModelSpec.NoIcon"), MakeLayout({ TabA }));
+				NoIcon.Location = EFeatureSpaceLocation::User;
+				Model->RegisterSpace(NoIcon);
+
+				const TArray<FSlateIcon> Offered = Model->GetOfferedIcons();
+				if (TestEqual(TEXT("Three icons are offered"), Offered.Num(), 3))
+				{
+					TestTrue(TEXT("The choices come first, in order"), Offered[0] == Star && Offered[1] == Layout);
+					TestTrue(TEXT("Then the saved space's icon"), Offered[2] == Search);
+				}
+			});
+
+			It("Keeps a saved space with the icon it is given", [this]
+			{
+				const FSlateIcon Icon(FAppStyle::GetAppStyleSetName(), "Icons.Star");
+				Model->SetStore(Store);
+				StartInSpace();
+				Model->SaveAs(GetActiveRef(), FText::FromString(TEXT("Mine")), EFeatureSpaceLocation::User);
+				const FFeatureSpaceRef Saved = GetActiveRef();
+				TestTrue(TEXT("The saved space's icon can be changed"), GetActiveCapabilities().bCanChangeIcon);
+				Store->Written.Reset();
+
+				Model->SetIcon(Saved, Icon);
+
+				if (TestEqual(TEXT("One space was written"), Store->Written.Num(), 1))
+				{
+					TestTrue(TEXT("It is the saved space"), Store->Written[0].GetRef() == Saved);
+					TestTrue(TEXT("It has the icon"), Store->Written[0].Icon == Icon);
+				}
+				TestTrue(TEXT("The space is shown with the icon"), GetSummary(Saved).Icon == Icon);
+				TestTrue(TEXT("It is still the active space"), GetActiveRef() == Saved);
+
+				Model->SetIcon(Saved, Icon);
+
+				TestEqual(TEXT("The same icon again writes nothing"), Store->Written.Num(), 1);
+			});
+
+			It("Doesn't change the icon of a built-in or a customization", [this]
+			{
+				const FSlateIcon Icon(FAppStyle::GetAppStyleSetName(), "Icons.Star");
+				Model->SetStore(Store);
+				StartInSpace();
+				TestFalse(TEXT("The built-in's icon can't be changed"), GetActiveCapabilities().bCanChangeIcon);
+
+				Model->SetIcon(GetActiveRef(), Icon);
+
+				TestEqual(TEXT("Nothing was written for the built-in"), Store->Written.Num(), 0);
+
+				ArrangeWithTabBClosed();
+				Model->Save(GetActiveRef());
+				Store->Written.Reset();
+				TestFalse(TEXT("The customization's icon can't be changed"), GetActiveCapabilities().bCanChangeIcon);
+
+				Model->SetIcon(GetActiveRef(), Icon);
+
+				TestEqual(TEXT("Nothing was written for the customization"), Store->Written.Num(), 0);
+			});
+
+			It("Shows a saved space whose icon is cleared with its base's icon", [this]
+			{
+				const FSlateIcon BaseIcon(FAppStyle::GetAppStyleSetName(), "Icons.Layout");
+				Model->SetStore(Store);
+				FFeatureSpaceDefinition BuiltIn = MakeSpace(SpaceId, MakeLayout({ TabA, TabB }));
+				BuiltIn.Icon = BaseIcon;
+				Model->RegisterSpace(BuiltIn);
+				Model->StartInBestSpace();
+				Model->SaveAs(GetActiveRef(), FText::FromString(TEXT("Mine")), EFeatureSpaceLocation::User);
+				const FFeatureSpaceRef Saved = GetActiveRef();
+				Model->SetIcon(Saved, FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Star"));
+
+				Model->SetIcon(Saved, FSlateIcon());
+
+				TestTrue(TEXT("The space is shown with its base's icon"), GetSummary(Saved).Icon == BaseIcon);
+			});
 		});
 
 		Describe("Narrow widths", [this]

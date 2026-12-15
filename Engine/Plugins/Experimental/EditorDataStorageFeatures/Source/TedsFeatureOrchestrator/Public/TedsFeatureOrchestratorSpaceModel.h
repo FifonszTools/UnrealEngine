@@ -50,6 +50,9 @@ struct FFeatureSpaceCapabilities
 	/** Whether the space can be moved or copied to another location: any but a built-in. */
 	bool bCanMoveAndCopy = false;
 
+	/** Whether SetIcon can change the space's icon: only spaces other than built-ins and customizations. */
+	bool bCanChangeIcon = false;
+
 	UE_API bool operator==(const FFeatureSpaceCapabilities& Other) const;
 };
 
@@ -247,6 +250,16 @@ public:
 	UE_API void Reset(const FFeatureSpaceRef& Space);
 	UE_API void Rename(const FFeatureSpaceRef& Space, const FText& Name);
 
+	/** Keep the space with another icon. An unset icon shows the icon of what the space is based on. */
+	UE_API void SetIcon(const FFeatureSpaceRef& Space, const FSlateIcon& Icon);
+
+	/** The icons the host offers for SetIcon, besides those of the spaces. */
+	const TArray<FSlateIcon>& GetIconChoices() const { return IconChoices; }
+	void SetIconChoices(TArray<FSlateIcon> InIconChoices) { IconChoices = MoveTemp(InIconChoices); }
+
+	/** The icons a space picker offers for SetIcon: the icon choices, then the icon of each registered space that isn't one of them, in registration order. */
+	UE_API TArray<FSlateIcon> GetOfferedIcons() const;
+
 	/** Delete the space. If it was the active one, there is no active space until one is started in. */
 	UE_API void Delete(const FFeatureSpaceRef& Space);
 
@@ -306,6 +319,8 @@ private:
 
 	/** Spaces registered from the store. */
 	TArray<FFeatureSpaceRef> StoredSpaces;
+
+	TArray<FSlateIcon> IconChoices;
 
 	TWeakPtr<IFeatureSpaceStore> SubscribedStore;
 	FDelegateHandle StoreChangedHandle;

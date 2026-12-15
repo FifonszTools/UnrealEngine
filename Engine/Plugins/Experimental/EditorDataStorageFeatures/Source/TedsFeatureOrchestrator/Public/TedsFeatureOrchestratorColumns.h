@@ -120,4 +120,7 @@ struct FFeatureOrchestratorHostScope : public FEditorDataStorageColumn
 
 	/** Custom store for user-saved spaces. Overrides SpacesKey. */
 	TSharedPtr<UE::Editor::DataStorage::FeatureOrchestrator::IFeatureSpaceStore> SpaceStore;
+
+	/** The icons the user can give the host's saved spaces, in the order a space picker shows them, besides those of the spaces. */
+	TArray<FSlateIcon> SpaceIcons;
 };

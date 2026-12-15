@@ -25,6 +25,7 @@
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SWrapBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/SWindow.h"
@@ -473,6 +474,54 @@ namespace Private
 		}
 		return Section;
 	}
+
+	/** The model's offered icons as a grid of toggle buttons, the space's own icon checked. Icons whose brush no style has are left out. */
+	void FillIconMenu(UToolMenu* Menu, const FWeakModel& WeakModel, const FFeatureSpaceRef& Space, const FSlateIcon& CurrentIcon)
+	{
+		const TSharedPtr<FFeatureSpaceModel> Model = WeakModel.Pin();
+		if (!Menu || !Model)
+		{
+			return;
+		}
+
+		constexpr float IconSize = 20.f;
+		constexpr float ButtonPadding = 6.f;
+		constexpr int32 IconsPerRow = 6;
+		const TSharedRef<SWrapBox> Icons = SNew(SWrapBox).PreferredSize(IconsPerRow * (IconSize + 2.f * ButtonPadding + 4.f));
+		for (const FSlateIcon& Icon : Model->GetOfferedIcons())
+		{
+			const FSlateBrush* Brush = Icon.GetOptionalIcon();
+			if (!Brush)
+			{
+				continue;
+			}
+
+			Icons->AddSlot()
+			.Padding(2.f)
+			[
+				SNew(SCheckBox)
+				.Style(FAppStyle::Get(), "ToggleButtonCheckbox")
+				.Padding(FMargin(ButtonPadding))
+				.ToolTipText(FText::FromName(Icon.GetStyleName()))
+				.IsChecked(Icon == CurrentIcon ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
+				.OnCheckStateChanged_Lambda([WeakModel, Space, Icon](ECheckBoxState)
+				{
+					if (const TSharedPtr<FFeatureSpaceModel> Pinned = WeakModel.Pin())
+					{
+						Pinned->SetIcon(Space, Icon);
+					}
+					FSlateApplication::Get().DismissAllMenus();
+				})
+				[
+					SNew(SImage)
+					.Image(Brush)
+					.DesiredSizeOverride(FVector2D(IconSize))
+					.ColorAndOpacity(FSlateColor::UseForeground())
+				]
+			];
+		}
+		Menu->AddSection("SpaceIcons").AddEntry(FToolMenuEntry::InitWidget("SpaceIcons", Icons, FText::GetEmpty(), /*bNoIndent*/ true));
+	}
 }
 
 FText MakeModifiedLabel(const FText& Name)
@@ -649,6 +698,23 @@ void FillSpaceActions(UToolMenu* Menu, const TSharedRef<FFeatureSpaceModel>& Mod
 					OpenRenameDialog(Pinned.ToSharedRef(), Space);
 				}
 			}, [](const FFeatureSpaceCapabilities& C) { return C.bCanRenameAndDelete; }));
+	}
+
+	if (Can.bCanChangeIcon && !Model->GetOfferedIcons().IsEmpty())
+	{
+		const FSlateIcon CurrentIcon = Summary.Icon;
+		ActionsSection.AddSubMenu(
+			"ChangeSpaceIcon",
+			LOCTEXT("ChangeSpaceIcon", "Change Icon"),
+			LOCTEXT("ChangeSpaceIconToolTip", "Picks the icon this space is shown with."),
+			FNewToolMenuDelegate::CreateLambda([WeakModel, Space, CurrentIcon](UToolMenu* SubMenu)
+			{
+				FillIconMenu(SubMenu, WeakModel, Space, CurrentIcon);
+			}),
+			FToolUIActionChoice(MakeSubMenuAction(WeakModel, Space, [](const FFeatureSpaceCapabilities& C) { return C.bCanChangeIcon; })),
+			EUserInterfaceActionType::Button,
+			false,
+			CurrentIcon);
 	}
 
 	ActionsSection.AddMenuEntry(

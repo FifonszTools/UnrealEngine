@@ -69,7 +69,8 @@ bool FFeatureSpaceCapabilities::operator==(const FFeatureSpaceCapabilities& Othe
 		&& bCanReset == Other.bCanReset
 		&& ResetToName.ToString() == Other.ResetToName.ToString()
 		&& bCanRenameAndDelete == Other.bCanRenameAndDelete
-		&& bCanMoveAndCopy == Other.bCanMoveAndCopy;
+		&& bCanMoveAndCopy == Other.bCanMoveAndCopy
+		&& bCanChangeIcon == Other.bCanChangeIcon;
 }
 
 namespace SpaceSegments
@@ -327,6 +328,8 @@ namespace SpaceModelPrivate
 			: (Base.IsValid() ? GetShownAs(Spaces, Base.ToSharedRef())->DisplayName : FText::GetEmpty());
 		Capabilities.bCanRenameAndDelete = bHasStore && !bBuiltIn && !bCustomization;
 		Capabilities.bCanMoveAndCopy = bHasStore && !bBuiltIn;
+		// A customization is shown with its built-in's icon, so an icon of its own would never be seen.
+		Capabilities.bCanChangeIcon = bHasStore && !bBuiltIn && !bCustomization;
 		return Capabilities;
 	}
 
@@ -920,6 +923,39 @@ void FFeatureSpaceModel::Rename(const FFeatureSpaceRef& Ref, const FText& Name)
 	if (KeepSpace(Renamed))
 	{
 		RegisterSpace(MoveTemp(Renamed));
+	}
+}
+
+TArray<FSlateIcon> FFeatureSpaceModel::GetOfferedIcons() const
+{
+	TArray<FSlateIcon> Offered = IconChoices;
+	for (const TSharedRef<const FFeatureSpaceDefinition>& Space : Spaces->Get())
+	{
+		if (Space->Icon.IsSet())
+		{
+			Offered.AddUnique(Space->Icon);
+		}
+	}
+	return Offered;
+}
+
+void FFeatureSpaceModel::SetIcon(const FFeatureSpaceRef& Ref, const FSlateIcon& Icon)
+{
+	if (!GetCapabilities(Ref).bCanChangeIcon)
+	{
+		return;
+	}
+
+	FFeatureSpaceDefinition Changed = *SpaceModelPrivate::FindListed(Spaces->Get(), Ref);
+	if (Changed.Icon == Icon)
+	{
+		return;
+	}
+
+	Changed.Icon = Icon;
+	if (KeepSpace(Changed))
+	{
+		RegisterSpace(MoveTemp(Changed));
 	}
 }
 
