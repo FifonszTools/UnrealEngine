@@ -19,6 +19,7 @@
 #include "Module/AnimNextModule.h"
 #include "Module/AnimNextModuleFactory.h"
 #include "NativeInputVariableTestTypes.h"
+#include "RigVMModel/Nodes/RigVMCollapseNode.h"
 #include "RigVMModel/Nodes/RigVMVariableNode.h"
 #include "RigVMModel/RigVMClient.h"
 #include "RigVMModel/RigVMController.h"
@@ -111,6 +112,14 @@ namespace UE::UAF::Tests::SharedVariableReferences
 		const FArrayProperty* Property = FindFProperty<FArrayProperty>(UUAFRigVMAssetEditorData::StaticClass(), TEXT("VariableAndFunctionCategories"));
 		const TArray<FString>* Categories = (EditorData && Property) ? Property->ContainerPtrToValuePtr<TArray<FString>>(EditorData) : nullptr;
 		return Categories && Categories->Contains(InCategory);
+	}
+
+	static bool HasCategoryItemWithSpelling(UUAFRigVMAsset* InOwner, const FString& InCategory)
+	{
+		const UUAFRigVMAssetEditorData* EditorData = UE::UAF::UncookedOnly::FUtils::GetEditorData(InOwner);
+		const FArrayProperty* Property = FindFProperty<FArrayProperty>(UUAFRigVMAssetEditorData::StaticClass(), TEXT("VariableAndFunctionCategories"));
+		const TArray<FString>* Categories = (EditorData && Property) ? Property->ContainerPtrToValuePtr<TArray<FString>>(EditorData) : nullptr;
+		return Categories && Categories->ContainsByPredicate([&InCategory](const FString& InListed) { return InListed.Equals(InCategory, ESearchCase::CaseSensitive); });
 	}
 
 	// Replays FVariableCustomization::SetCategory (Details > Category): register a new category on the variable's owning
@@ -350,6 +359,78 @@ TEST_CLASS(FSharedVariableReferenceTests, "Animation.UAF.Functional")
 		UUAFRigVMAssetLibrary::RecompileVM(BoilerPlate);
 		UUAFRigVMAssetLibrary::RecompileVM(System);
 		ASSERT_THAT(AreNotEqual(EAnimNextRigVMAssetState::CompiledWithErrors, UUAFRigVMAssetLibrary::GetCompilationState(System)));
+	}
+
+	// UE-410502: renaming a category renames its nested categories, and the variables and functions in all of them, and
+	// rejects an empty or a duplicate name
+	TEST_METHOD(VariableCategory_RenameParent_RenamesNestedCategoriesVariablesAndFunctions)
+	{
+		using namespace UE::UAF::Tests::SharedVariableReferences;
+
+		UUAFSystem* System = CreateOpenSystem(TEXT("SYS_RenameCategory"));
+		ASSERT_THAT(IsNotNull(System));
+		UUAFRigVMAssetEditorData* EditorData = UE::UAF::UncookedOnly::FUtils::GetEditorData(System);
+		IRigVMClientHost* ClientHost = Cast<IRigVMClientHost>(EditorData);
+		ASSERT_THAT(IsNotNull(ClientHost));
+
+		const FName VariableInParent("VarInA");
+		const FName VariableInChild("VarInAB");
+		ASSERT_THAT(IsNotNull(UAFTestsUtilities::AddVariable(System, FAnimNextParamType::GetType<float>(), VariableInParent.ToString(), TEXT("0.0"))));
+		ASSERT_THAT(IsNotNull(UAFTestsUtilities::AddVariable(System, FAnimNextParamType::GetType<float>(), VariableInChild.ToString(), TEXT("0.0"))));
+		ASSERT_THAT(IsTrue(SetCategoryFromDetails(System, VariableInParent, TEXT("A"))));
+		ASSERT_THAT(IsTrue(SetCategoryFromDetails(System, VariableInChild, TEXT("A|B"))));
+
+		URigVMCollapseNode* FunctionInParent = Cast<URigVMCollapseNode>(UAFTestsUtilities::AddFunctionNode(System, TEXT("FuncInA")));
+		URigVMCollapseNode* FunctionInChild = Cast<URigVMCollapseNode>(UAFTestsUtilities::AddFunctionNode(System, TEXT("FuncInAB")));
+		ASSERT_THAT(IsNotNull(FunctionInParent));
+		ASSERT_THAT(IsNotNull(FunctionInChild));
+		URigVMController* FunctionController = ClientHost->GetController(FunctionInParent->GetGraph());
+		ASSERT_THAT(IsNotNull(FunctionController));
+		ASSERT_THAT(IsTrue(FunctionController->SetNodeCategory(FunctionInParent, TEXT("A"))));
+		ASSERT_THAT(IsTrue(FunctionController->SetNodeCategory(FunctionInChild, TEXT("A|B"))));
+
+		ASSERT_THAT(IsTrue(EditorData->RenameCategory(TEXT("A"), TEXT("X"), true, false)));
+
+		ASSERT_THAT(IsTrue(HasCategoryItem(System, TEXT("X"))));
+		ASSERT_THAT(IsTrue(HasCategoryItem(System, TEXT("X|B")), TEXT("The nested category follows its parent")));
+		ASSERT_THAT(IsFalse(HasCategoryItem(System, TEXT("A")), TEXT("The old category is gone")));
+		ASSERT_THAT(IsFalse(HasCategoryItem(System, TEXT("A|B")), TEXT("The old nested category is gone")));
+		ASSERT_THAT(AreEqual(FString(TEXT("X")), GetCategory(System, VariableInParent)));
+		ASSERT_THAT(AreEqual(FString(TEXT("X|B")), GetCategory(System, VariableInChild), TEXT("A variable in the nested category is moved")));
+		ASSERT_THAT(AreEqual(FString(TEXT("X")), FunctionInParent->GetNodeCategory(), TEXT("A function in the category is moved")));
+		ASSERT_THAT(AreEqual(FString(TEXT("X|B")), FunctionInChild->GetNodeCategory(), TEXT("A function in the nested category is moved")));
+
+		ASSERT_THAT(IsTrue(EditorData->AddCategory(TEXT("Y"), true, false)));
+		TestRunner->AddExpectedMessagePlain(TEXT("RenameCategory: Invalid empty category name"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+		TestRunner->AddExpectedMessagePlain(TEXT("RenameCategory: Already contains category with name Y"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 1);
+		ASSERT_THAT(IsFalse(EditorData->RenameCategory(TEXT("X"), FString(), true, false), TEXT("An empty name is rejected")));
+		ASSERT_THAT(IsFalse(EditorData->RenameCategory(TEXT("X"), TEXT("Y"), true, false), TEXT("A duplicate name is rejected")));
+		ASSERT_THAT(IsTrue(HasCategoryItem(System, TEXT("X"))));
+		ASSERT_THAT(IsTrue(HasCategoryItem(System, TEXT("X|B"))));
+		ASSERT_THAT(AreEqual(FString(TEXT("X")), GetCategory(System, VariableInParent), TEXT("A rejected rename changes nothing")));
+	}
+
+	TEST_METHOD(VariableCategory_RenameCaseOnly_AppliesNewSpellingToNestedCategoriesAndVariables)
+	{
+		using namespace UE::UAF::Tests::SharedVariableReferences;
+
+		UUAFSystem* System = CreateOpenSystem(TEXT("SYS_RenameCategoryCase"));
+		ASSERT_THAT(IsNotNull(System));
+		UUAFRigVMAssetEditorData* EditorData = UE::UAF::UncookedOnly::FUtils::GetEditorData(System);
+
+		const FName VariableInParent("VarInMovement");
+		const FName VariableInChild("VarInMovementSub");
+		ASSERT_THAT(IsNotNull(UAFTestsUtilities::AddVariable(System, FAnimNextParamType::GetType<float>(), VariableInParent.ToString(), TEXT("0.0"))));
+		ASSERT_THAT(IsNotNull(UAFTestsUtilities::AddVariable(System, FAnimNextParamType::GetType<float>(), VariableInChild.ToString(), TEXT("0.0"))));
+		ASSERT_THAT(IsTrue(SetCategoryFromDetails(System, VariableInParent, TEXT("Movement"))));
+		ASSERT_THAT(IsTrue(SetCategoryFromDetails(System, VariableInChild, TEXT("Movement|Sub"))));
+
+		ASSERT_THAT(IsTrue(EditorData->RenameCategory(TEXT("Movement"), TEXT("movement"), true, false)));
+
+		ASSERT_THAT(IsTrue(HasCategoryItemWithSpelling(System, TEXT("movement")), TEXT("The category takes the new spelling")));
+		ASSERT_THAT(IsTrue(HasCategoryItemWithSpelling(System, TEXT("movement|Sub")), TEXT("The nested category takes the new spelling")));
+		ASSERT_THAT(IsTrue(GetCategory(System, VariableInParent).Equals(TEXT("movement"), ESearchCase::CaseSensitive), TEXT("A variable in the category takes the new spelling")));
+		ASSERT_THAT(IsTrue(GetCategory(System, VariableInChild).Equals(TEXT("movement|Sub"), ESearchCase::CaseSensitive), TEXT("A variable in the nested category takes the new spelling")));
 	}
 
 	// QMetry Test Case:  UE-TC-21578
