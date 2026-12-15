@@ -3,6 +3,7 @@
 
 #include "AssetPathLibrary.h"
 
+#include "AssetPathLibraryToolset.h"
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetScriptingUtils.h"
@@ -12,9 +13,13 @@
 #include "Internationalization/Text.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Math/UnrealMathUtility.h"
+#include "Misc/CoreDelegates.h"
+#include "Misc/Optional.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "ToolsetCore/ToolsetRegistration.h"
 #include "UObject/Package.h"
+#include "UObject/UObjectGlobals.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AssetPathLibrary)
 
@@ -22,6 +27,44 @@
 
 namespace UE::AssetPathLibrary::Private
 {
+	/** Keeps UAssetPathLibrary in the toolset registry between RegisterToolset and UnregisterToolset */
+	static TOptional<UE::Toolset::FToolsetRegistration> ToolsetRegistration;
+
+	/** Set while RegisterToolset waits for the engine to be initialized */
+	static FDelegateHandle PostEngineInitHandle;
+
+	static void RegisterToolsetNow()
+	{
+		FCoreDelegates::GetOnPostEngineInit().Remove(PostEngineInitHandle);
+		PostEngineInitHandle.Reset();
+		ToolsetRegistration.Emplace(UAssetPathLibrary::StaticClass());
+	}
+
+	void RegisterToolset()
+	{
+		// The class has to be constructed, which it is not yet when the module is loaded early
+		if (UObjectInitialized() && !GIsInitialLoad)
+		{
+			RegisterToolsetNow();
+		}
+		else if (!PostEngineInitHandle.IsValid())
+		{
+			PostEngineInitHandle = FCoreDelegates::GetOnPostEngineInit().AddStatic(&RegisterToolsetNow);
+		}
+	}
+
+	void UnregisterToolset()
+	{
+		FCoreDelegates::GetOnPostEngineInit().Remove(PostEngineInitHandle);
+		PostEngineInitHandle.Reset();
+		ToolsetRegistration.Reset();
+	}
+
+	bool IsToolsetRegistered()
+	{
+		return ToolsetRegistration.IsSet() && ToolsetRegistration->IsRegistered();
+	}
+
 	/** Whether a name of a path, each set apart by '.' or ':', is too long for an FName, so that parsing the path is fatal */
 	bool HasOverlongName(FStringView Path)
 	{
@@ -247,6 +290,11 @@ FString UAssetPathLibrary::GetObjectFilePath(const FSoftObjectPath& Path)
 		return Private::GetPackageFilePath(ExternalPackageName);
 	}
 	return GetFilePath(Path.GetAssetPath());
+}
+
+FString UAssetPathLibrary::GetUserFacingPluginName(const FString& PluginName)
+{
+	return IAssetTools::Get().GetUserFacingPluginName(PluginName);
 }
 
 #undef LOCTEXT_NAMESPACE

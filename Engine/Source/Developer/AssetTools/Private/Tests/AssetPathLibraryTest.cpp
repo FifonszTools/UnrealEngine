@@ -6,6 +6,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "AssetPathLibrary.h"
+#include "AssetPathLibraryToolset.h"
 #include "AssetRegistry/ARFilter.h"
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/IAssetRegistry.h"
@@ -15,19 +16,41 @@
 #include "Containers/UnrealString.h"
 #include "Containers/VersePath.h"
 #include "Engine/World.h"
+#include "Features/IModularFeatures.h"
 #include "GameFramework/Actor.h"
 #include "HAL/FileManager.h"
 #include "IAssetTools.h"
+#include "Interfaces/IPluginManager.h"
 #include "Misc/Guid.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
+#include "ToolsetCore/ToolsetRegistrar.h"
+#include "UObject/Class.h"
 #include "UObject/Package.h"
 
 BEGIN_DEFINE_SPEC(FAssetPathLibrarySpec, "System.AssetTools.AssetPathLibrary",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 	const FString PackagePath = TEXT("/Engine/BasicShapes/Cube");
 	const FString ObjectPath = TEXT("/Engine/BasicShapes/Cube.Cube");
+
+	/** A plugin of this editor, one whose friendly name is not its name when there is one, so that the two are told apart */
+	static TSharedPtr<IPlugin> FindPluginToName()
+	{
+		TSharedPtr<IPlugin> Found;
+		for (const TSharedRef<IPlugin>& Plugin : IPluginManager::Get().GetEnabledPlugins())
+		{
+			if (!Found)
+			{
+				Found = Plugin;
+			}
+			if (Plugin->GetFriendlyName() != Plugin->GetName())
+			{
+				return Plugin;
+			}
+		}
+		return Found;
+	}
 END_DEFINE_SPEC(FAssetPathLibrarySpec)
 
 void FAssetPathLibrarySpec::Define()
@@ -292,6 +315,65 @@ void FAssetPathLibrarySpec::Define()
 			TestEqual(TEXT("Missing package"), UAssetPathLibrary::GetFilePath(FTopLevelAssetPath(TEXT("/Engine/NoSuchFolder/NoSuchAsset.NoSuchAsset"))), FString());
 			TestEqual(TEXT("Script package"), UAssetPathLibrary::GetFilePath(UObject::StaticClass()->GetClassPathName()), FString());
 			TestEqual(TEXT("Null path"), UAssetPathLibrary::GetFilePath(FTopLevelAssetPath()), FString());
+		});
+	});
+
+	Describe("GetUserFacingPluginName", [this]()
+	{
+		It("Is the name the editor shows for the plugin", [this]()
+		{
+			const TSharedPtr<IPlugin> Plugin = FindPluginToName();
+			if (!TestTrue(TEXT("The editor has a plugin"), Plugin.IsValid()))
+			{
+				return;
+			}
+			const FString UserFacingName = UAssetPathLibrary::GetUserFacingPluginName(Plugin->GetName());
+			TestFalse(TEXT("Empty"), UserFacingName.IsEmpty());
+			TestEqual(TEXT("Name"), UserFacingName, IAssetTools::Get().GetUserFacingPluginName(*Plugin));
+		});
+
+		It("Is the friendly name of a plugin the editor shows no Verse path for", [this]()
+		{
+			const TSharedPtr<IPlugin> Plugin = FindPluginToName();
+			if (!TestTrue(TEXT("The editor has a plugin"), Plugin.IsValid()))
+			{
+				return;
+			}
+			if (IAssetTools::Get().ShowingContentVersePath() && !Plugin->GetVersePath().IsEmpty())
+			{
+				AddWarning(TEXT("This editor shows the plugin by its Verse path, so no friendly name is compared"));
+				return;
+			}
+			TestEqual(TEXT("Name"), UAssetPathLibrary::GetUserFacingPluginName(Plugin->GetName()), Plugin->GetFriendlyName());
+		});
+
+		It("Leaves a name that is not the name of a known plugin as it is", [this]()
+		{
+			TestEqual(TEXT("Unknown plugin"), UAssetPathLibrary::GetUserFacingPluginName(TEXT("AssetPathLibraryTestNoSuchPlugin")), FString(TEXT("AssetPathLibraryTestNoSuchPlugin")));
+			TestEqual(TEXT("Empty name"), UAssetPathLibrary::GetUserFacingPluginName(FString()), FString());
+		});
+	});
+
+	Describe("Toolset", [this]()
+	{
+		It("Offers the name the editor shows for a plugin as a tool that changes nothing", [this]()
+		{
+			const UFunction* Function = UAssetPathLibrary::StaticClass()->FindFunctionByName(TEXT("GetUserFacingPluginName"));
+			if (TestNotNull(TEXT("Function"), Function))
+			{
+				TestTrue(TEXT("Tool"), Function->HasMetaData(TEXT("AICallable")));
+				TestEqual(TEXT("Access"), Function->GetMetaData(TEXT("AIAccessMode")), FString(TEXT("Read")));
+			}
+		});
+
+		It("Is registered with the toolset registry while the module is loaded", [this]()
+		{
+			if (!IModularFeatures::Get().IsModularFeatureAvailable(UE::Toolset::IToolsetRegistrar::ModularFeatureName))
+			{
+				AddWarning(TEXT("Skipped: no toolset registry is loaded"));
+				return;
+			}
+			TestTrue(TEXT("Registered"), UE::AssetPathLibrary::Private::IsToolsetRegistered());
 		});
 	});
 }

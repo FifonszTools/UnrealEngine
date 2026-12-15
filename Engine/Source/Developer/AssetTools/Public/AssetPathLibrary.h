@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Containers/UnrealString.h"
+#include "ToolsetCore/ToolsetProvider.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/SoftObjectPath.h"
@@ -21,9 +22,12 @@
  * facing path is the one the editor shows to people in its messages: the Verse path of an asset that has one, in an
  * editor that shows Verse paths, otherwise the internal path. ResolveAssetPath turns a path a person gave, internal,
  * virtual or a Verse path, back into an internal one; no other function takes them.
+ *
+ * Also gives the name the editor shows to people for a plugin, which content is often named by. The functions marked
+ * AICallable are tools of the toolset registry as well.
  */
 UCLASS(MinimalAPI, Abstract, meta = (PythonType))
-class UAssetPathLibrary : public UObject
+class UAssetPathLibrary : public UObject, public IToolsetProvider
 {
 	GENERATED_BODY()
 
@@ -78,6 +82,16 @@ public:
 	 */
 	UFUNCTION(meta = (PythonCallable, ScriptMethod = "GetFilePath"))
 	static UE_API FString GetObjectFilePath(const FSoftObjectPath& Path);
+
+	/**
+	 * Returns the name the editor shows to people for a plugin (IAssetTools::GetUserFacingPluginName): its Verse path
+	 * when it has one and the editor shows Verse paths, otherwise its friendly name. It is a name to show, not one to
+	 * find the plugin by.
+	 * @param PluginName The name of the plugin, as the plugin manager knows it.
+	 * @return The name to show. PluginName as it is when it is not the name of a known plugin.
+	 */
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Read"))
+	static UE_API FString GetUserFacingPluginName(const FString& PluginName);
 };
 
 #undef UE_API

@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "AssetToolsModule.h"
+#include "AssetPathLibraryToolset.h"
 #include "AssetToolsLog.h"
 #include "AssetTools.h"
 #include "AssetToolsConsoleCommands.h"
@@ -22,10 +23,14 @@ void FAssetToolsModule::StartupModule()
 	FMessageLogInitializationOptions InitOptions;
 	InitOptions.bShowPages = true;
 	MessageLogModule.RegisterLogListing("AssetTools", NSLOCTEXT("AssetTools", "AssetToolsLogLabel", "Asset Tools"), InitOptions);
+
+	UE::AssetPathLibrary::Private::RegisterToolset();
 }
 
 void FAssetToolsModule::ShutdownModule()
 {
+	UE::AssetPathLibrary::Private::UnregisterToolset();
+
 	AssetToolsPtr = nullptr;
 
 	if (ConsoleCommands != NULL)
