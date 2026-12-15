@@ -31,7 +31,9 @@
 #include "MetasoundFactory.h"
 #include "MetasoundFrontendDataTypeRegistry.h"
 #include "MetasoundFrontendLiteral.h"
+#include "MetasoundFrontendNodeClassRegistry.h"
 #include "MetasoundFrontendQuery.h"
+#include "MetasoundFrontendRegistryKey.h"
 #include "MetasoundFrontendSearchEngine.h"
 #include "MetasoundGeneratorHandle.h"
 #include "MetasoundSettings.h"
@@ -958,6 +960,44 @@ TOptional<FMetasoundFrontendClass> UMetaSoundEditorSubsystem::FindOrRegisterHigh
 	return {};
 }
 
+namespace Metasound::Editor::SubsystemPrivate
+{
+	PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+	static void AddAllowedTypeNames(const FMetasoundFrontendClass& InClass, FMetaSoundNodeClassPins& OutPins)
+	{
+		using namespace Metasound::Frontend;
+
+		if (InClass.Metadata.GetType() != EMetasoundFrontendClassType::External)
+		{
+			return;
+		}
+
+		TInstancedStruct<FMetaSoundFrontendNodeConfiguration> Configuration =
+			INodeClassRegistry::GetChecked().CreateFrontendNodeConfiguration(FNodeClassRegistryKey(InClass.Metadata));
+		if (!Configuration.IsValid())
+		{
+			return;
+		}
+
+		const FMetasoundFrontendNode ClassLevelNode(InClass, MoveTemp(Configuration));
+		const FMetaSoundFrontendNodeConfiguration& NodeConfiguration = ClassLevelNode.Configuration.Get();
+		auto AddToPins = [&InClass, &ClassLevelNode, &NodeConfiguration](TArray<FMetaSoundNodeClassPin>& Pins, EVertexDirection Direction)
+		{
+			for (FMetaSoundNodeClassPin& Pin : Pins)
+			{
+				FMetaSoundFrontendSettableDataTypes Settable = NodeConfiguration.GetSettableVertexDataTypes(InClass, ClassLevelNode, Pin.Name, Direction);
+				if (Settable.Kind == EMetaSoundFrontendSettableDataTypeKind::Listed)
+				{
+					Pin.AllowedTypeNames = MoveTemp(Settable.ListedDataTypes);
+				}
+			}
+		};
+		AddToPins(OutPins.Inputs, EVertexDirection::Input);
+		AddToPins(OutPins.Outputs, EVertexDirection::Output);
+	}
+	PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+}
+
 FMetaSoundNodeClassPins UMetaSoundEditorSubsystem::DescribeNodeClass(const FMetasoundFrontendClassName& ClassName) const
 {
 	using namespace Metasound::Editor;
@@ -978,7 +1018,9 @@ FMetaSoundNodeClassPins UMetaSoundEditorSubsystem::DescribeNodeClass(const FMeta
 			*NodeClass::SegmentName(ClassName.Variant)));
 		return FMetaSoundNodeClassPins();
 	}
-	return FMetaSoundNodeClassPins(Match->GetDefaultInterface());
+	FMetaSoundNodeClassPins Pins(Match->GetDefaultInterface());
+	SubsystemPrivate::AddAllowedTypeNames(*Match, Pins);
+	return Pins;
 }
 
 namespace Metasound::Editor::SubsystemPrivate

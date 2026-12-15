@@ -26,6 +26,10 @@ namespace Metasound::Editor::NodeClassTypesPrivate
 	/** Empty when none. Not page-scoped: only a graph's own inputs carry paged defaults. */
 	static FString FindClassVertexDefault(const FMetasoundFrontendClassInput& Input)
 	{
+		if (Input.TypeName.IsNone())
+		{
+			return FString();
+		}
 		const FMetasoundFrontendLiteral* Literal = Input.FindConstDefault(Metasound::Frontend::DefaultPageID);
 		return Literal ? Metasound::Editor::FormatDefaultValue(Input.TypeName, *Literal) : FString();
 	}

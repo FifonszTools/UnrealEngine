@@ -12,8 +12,57 @@
 #include "MetasoundEditorSubsystem.h"
 #include "MetasoundFrontendQuery.h"
 #include "MetasoundFrontendSearchEngine.h"
+#include "Misc/OutputDevice.h"
+#include "Misc/OutputDeviceRedirector.h"
 #include "Modules/ModuleManager.h"
 #include "UObject/StrongObjectPtr.h"
+
+#include <atomic>
+
+namespace Metasound::Editor::NodeClassesTestPrivate
+{
+	class FLogMessageCounter : public FOutputDevice
+	{
+	public:
+		explicit FLogMessageCounter(const TCHAR* InText)
+			: Text(InText)
+		{
+			GLog->AddOutputDevice(this);
+		}
+
+		virtual ~FLogMessageCounter() override
+		{
+			GLog->RemoveOutputDevice(this);
+		}
+
+		virtual void Serialize(const TCHAR* InMessage, ELogVerbosity::Type InVerbosity, const FName& InCategory) override
+		{
+			if (FCString::Strstr(InMessage, Text))
+			{
+				Num.fetch_add(1);
+			}
+		}
+
+		virtual bool CanBeUsedOnAnyThread() const override
+		{
+			return true;
+		}
+
+		virtual bool CanBeUsedOnMultipleThreads() const override
+		{
+			return true;
+		}
+
+		int32 GetNum() const
+		{
+			return Num.load();
+		}
+
+	private:
+		const TCHAR* Text;
+		std::atomic<int32> Num = 0;
+	};
+}
 
 BEGIN_DEFINE_SPEC(
 	FMetaSoundEditorNodeClassQuerySpec,
@@ -66,6 +115,11 @@ BEGIN_DEFINE_SPEC(
 	static const FMetaSoundNodeClassInfo* FindClass(const UMetaSoundNodeClassListAsyncResult& Result, const FMetasoundFrontendClassName& ClassName)
 	{
 		return Result.Value.FindByPredicate([&ClassName](const FMetaSoundNodeClassInfo& Info) { return Info.ClassName == ClassName; });
+	}
+
+	static const FMetaSoundNodeClassPin* FindPin(const TArray<FMetaSoundNodeClassPin>& Pins, const TCHAR* Name)
+	{
+		return Pins.FindByPredicate([Name = FName(Name)](const FMetaSoundNodeClassPin& Pin) { return Pin.Name == Name; });
 	}
 
 END_DEFINE_SPEC(FMetaSoundEditorNodeClassQuerySpec)
@@ -314,6 +368,58 @@ void FMetaSoundEditorNodeClassQuerySpec::Define()
 				}
 			}
 			TestFalse(TEXT("Has outputs"), Pins.Outputs.IsEmpty());
+		});
+
+		It(TEXT("lists the data types a variant pin can take"), [this]()
+		{
+			const FMetasoundFrontendClassName CrossfadeName(TEXT("UE"), TEXT("Crossfade"));
+			if (!Subsystem->FindOrRegisterHighestClass(CrossfadeName).IsSet())
+			{
+				AddInfo(TEXT("Skipped: UE.Crossfade is not registered. Enable the MetasoundExperimental plugin to run this test."));
+				return;
+			}
+
+			FMetaSoundNodeClassPins Pins;
+			Metasound::Editor::NodeClassesTestPrivate::FLogMessageCounter DataTypeErrors(TEXT("Data type is not registered"));
+			const FString Raised = CaptureErrors([this, &Pins, &CrossfadeName]() { Pins = Subsystem->DescribeNodeClass(CrossfadeName); });
+			TestEqual(TEXT("Raised"), Raised, FString());
+			TestEqual(TEXT("Data type errors logged"), DataTypeErrors.GetNum(), 0);
+
+			const TArray<FName> FloatAndAudio = { FName(TEXT("Float")), FName(TEXT("Audio")) };
+			const FMetaSoundNodeClassPin* In = FindPin(Pins.Inputs, TEXT("In"));
+			if (TestNotNull(TEXT("In"), In))
+			{
+				TestEqual(TEXT("In type"), In->TypeName, FName());
+				TestEqual(TEXT("In allowed types"), In->AllowedTypeNames, FloatAndAudio);
+				TestEqual(TEXT("In default"), In->Default, FString());
+			}
+			const FMetaSoundNodeClassPin* Out = FindPin(Pins.Outputs, TEXT("Out"));
+			if (TestNotNull(TEXT("Out"), Out))
+			{
+				TestEqual(TEXT("Out type"), Out->TypeName, FName());
+				TestEqual(TEXT("Out allowed types"), Out->AllowedTypeNames, FloatAndAudio);
+			}
+			const FMetaSoundNodeClassPin* Value = FindPin(Pins.Inputs, TEXT("Crossfade Value"));
+			if (TestNotNull(TEXT("Crossfade Value"), Value))
+			{
+				TestEqual(TEXT("Crossfade Value type"), Value->TypeName, FName(TEXT("Float")));
+				TestTrue(TEXT("Crossfade Value allowed types are empty"), Value->AllowedTypeNames.IsEmpty());
+			}
+		});
+
+		It(TEXT("lists no allowed types for a fixed-type class"), [this]()
+		{
+			const FMetaSoundNodeClassPins Pins = Subsystem->DescribeNodeClass(FMetasoundFrontendClassName(TEXT("UE"), TEXT("Sine"), TEXT("Audio")));
+			TestFalse(TEXT("Has inputs"), Pins.Inputs.IsEmpty());
+			TestFalse(TEXT("Has outputs"), Pins.Outputs.IsEmpty());
+			for (const TArray<FMetaSoundNodeClassPin>* PinList : { &Pins.Inputs, &Pins.Outputs })
+			{
+				for (const FMetaSoundNodeClassPin& Pin : *PinList)
+				{
+					TestTrue(*FString::Printf(TEXT("'%s' allowed types are empty"), *Pin.Name.ToString()), Pin.AllowedTypeNames.IsEmpty());
+					TestFalse(*FString::Printf(TEXT("'%s' has a type"), *Pin.Name.ToString()), Pin.TypeName.IsNone());
+				}
+			}
 		});
 
 		It(TEXT("rejects an unregistered class"), [this]()

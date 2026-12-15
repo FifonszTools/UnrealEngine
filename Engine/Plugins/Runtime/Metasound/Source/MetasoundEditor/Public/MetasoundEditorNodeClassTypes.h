@@ -21,9 +21,13 @@ struct FMetaSoundNodeClassPin
 	UPROPERTY(meta = (PythonReadOnly))
 	FName Name;
 
-	/** MetaSound data type, e.g. "Audio", "Float". None when the type resolves on connection. */
+	/** MetaSound data type, e.g. "Audio", "Float". None for a pin with AllowedTypeNames. ConnectNodes sets its type from the connected pin. */
 	UPROPERTY(meta = (PythonReadOnly))
 	FName TypeName;
+
+	/** Data types the pin can take, e.g. ["Float", "Audio"]. Empty for a fixed-type pin. */
+	UPROPERTY(meta = (PythonReadOnly))
+	TArray<FName> AllowedTypeNames;
 
 	/** Value for a pin read once at construction, Reference for one read every block. */
 	UPROPERTY(meta = (PythonReadOnly))
