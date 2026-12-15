@@ -2415,7 +2415,7 @@ void UCommonUIActionRouterBase::ApplyUIInputConfig(const FUIInputConfig& NewConf
 								if (bCenterCursorWithoutInteraction)
 								{
 									// Route through CommonInputSubsystem to prevent the OS WM_MOUSEMOVE echo from registering as user input (UE-355615, FORT-1214881).
-									GetInputSubsystem().SetCursorPosition(AbsoluteViewCenter, /*bForce=*/false, /*bIsRecordedInteraction=*/false, /*bTeleported=*/true);
+									GetInputSubsystem().SetCursorPosition(FVector2D(AbsoluteViewCenter), /*bForce=*/false, /*bIsRecordedInteraction=*/false, /*bTeleported=*/true);
 								}
 								else
 								{
