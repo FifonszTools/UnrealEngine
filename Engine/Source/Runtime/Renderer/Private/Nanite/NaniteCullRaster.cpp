@@ -1440,6 +1440,7 @@ static uint32 PackMaterialBitFlags(
 	Flags.bDisplacement			= UseNaniteTessellation() && RasterPipeline.bDisplacementEnabled && bMaterialUsesDisplacement;
 	Flags.bSplineMesh			= RasterPipeline.bSplineMesh;
 	Flags.bSkinnedMesh			= RasterPipeline.bSkinnedMesh;
+	Flags.bCloth				= RasterPipeline.bCloth;
 	Flags.bTwoSided				= RasterPipeline.bIsTwoSided;
 	Flags.bCastShadow			= RasterPipeline.bCastShadow;
 	Flags.bTranslucent			= RasterPipeline.bTranslucent;
@@ -1477,6 +1478,13 @@ static uint32 PackMaterialBitFlags_RenderThread(const FMaterial& RasterMaterial,
 		RasterMaterial.MaterialUsesDisplacement_RenderThread());
 }
 
+// The cloth permutation of the raster shaders evaluates Nanite cloth after skinning (USE_NANITE_CLOTH): skinned triangle bins of
+// materials used with clothing (FNaniteRasterPipeline::bCloth).
+static bool ShouldCompileClothPermutation(const FMaterialShaderParameters& MaterialParameters, bool bCloth, bool bSkinning, bool bTriangle)
+{
+	return !bCloth || (bSkinning && bTriangle && (MaterialParameters.bIsDefaultMaterial || MaterialParameters.bIsUsedWithAPEXCloth));
+}
+
 class FMicropolyRasterizeCS : public FNaniteMaterialShader
 {
 	DECLARE_SHADER_TYPE(FMicropolyRasterizeCS, Material);
@@ -1495,6 +1503,7 @@ class FMicropolyRasterizeCS : public FNaniteMaterialShader
 	class FCurvesDim : SHADER_PERMUTATION_BOOL("NANITE_CURVES");
 	class FSplineDeformDim : SHADER_PERMUTATION_BOOL("USE_SPLINEDEFORM");
 	class FSkinningDim : SHADER_PERMUTATION_BOOL("USE_SKINNING");
+	class FClothDim : SHADER_PERMUTATION_BOOL("USE_NANITE_CLOTH");
 	class FFixedDisplacementFallbackDim : SHADER_PERMUTATION_BOOL("FIXED_DISPLACEMENT_FALLBACK");
 	class FExtinctionSplatDim : SHADER_PERMUTATION_BOOL("EXTINCTION_SPLAT");
 
@@ -1512,6 +1521,7 @@ class FMicropolyRasterizeCS : public FNaniteMaterialShader
 		FCurvesDim,
 		FSplineDeformDim,
 		FSkinningDim,
+		FClothDim,
 		FFixedDisplacementFallbackDim,
 		FExtinctionSplatDim
 	>;
@@ -1611,6 +1621,12 @@ class FMicropolyRasterizeCS : public FNaniteMaterialShader
 				// Mutually exclusive
 				return false;
 			}
+		}
+
+		if (!ShouldCompileClothPermutation(Parameters.MaterialParameters, PermutationVector.Get<FClothDim>(), PermutationVector.Get<FSkinningDim>(),
+			!PermutationVector.Get<FVoxelsDim>() && !PermutationVector.Get<FCurvesDim>()))
+		{
+			return false;
 		}
 
 		if (PermutationVector.Get<FFixedDisplacementFallbackDim>())
@@ -1763,6 +1779,7 @@ class FHWRasterizeVS : public FNaniteMaterialShader
 	class FPixelProgrammableDim : SHADER_PERMUTATION_BOOL("NANITE_PIXEL_PROGRAMMABLE");
 	class FSplineDeformDim : SHADER_PERMUTATION_BOOL("USE_SPLINEDEFORM");
 	class FSkinningDim : SHADER_PERMUTATION_BOOL("USE_SKINNING");
+	class FClothDim : SHADER_PERMUTATION_BOOL("USE_NANITE_CLOTH");
 	class FFixedDisplacementFallbackDim : SHADER_PERMUTATION_BOOL("FIXED_DISPLACEMENT_FALLBACK");
 
 	using FPermutationDomain = TShaderPermutationDomain<
@@ -1774,6 +1791,7 @@ class FHWRasterizeVS : public FNaniteMaterialShader
 		FPixelProgrammableDim,
 		FSplineDeformDim,
 		FSkinningDim,
+		FClothDim,
 		FFixedDisplacementFallbackDim
 	>;
 
@@ -1832,6 +1850,11 @@ class FHWRasterizeVS : public FNaniteMaterialShader
 				// Mutually exclusive
 				return false;
 			}
+		}
+
+		if (!ShouldCompileClothPermutation(Parameters.MaterialParameters, PermutationVector.Get<FClothDim>(), PermutationVector.Get<FSkinningDim>(), true))
+		{
+			return false;
 		}
 
 		if (PermutationVector.Get<FFixedDisplacementFallbackDim>())
@@ -1916,6 +1939,7 @@ class FHWRasterizeMS : public FNaniteMaterialShader
 	class FPixelProgrammableDim : SHADER_PERMUTATION_BOOL("NANITE_PIXEL_PROGRAMMABLE");
 	class FSplineDeformDim : SHADER_PERMUTATION_BOOL("USE_SPLINEDEFORM");
 	class FSkinningDim : SHADER_PERMUTATION_BOOL("USE_SKINNING");
+	class FClothDim : SHADER_PERMUTATION_BOOL("USE_NANITE_CLOTH");
 	class FAllowSvBarycentricsDim : SHADER_PERMUTATION_BOOL("NANITE_ALLOW_SV_BARYCENTRICS");
 	class FFixedDisplacementFallbackDim : SHADER_PERMUTATION_BOOL("FIXED_DISPLACEMENT_FALLBACK");
 
@@ -1928,6 +1952,7 @@ class FHWRasterizeMS : public FNaniteMaterialShader
 		FPixelProgrammableDim,
 		FSplineDeformDim,
 		FSkinningDim,
+		FClothDim,
 		FAllowSvBarycentricsDim,
 		FFixedDisplacementFallbackDim
 	>;
@@ -1987,6 +2012,11 @@ class FHWRasterizeMS : public FNaniteMaterialShader
 				// Mutually exclusive
 				return false;
 			}
+		}
+
+		if (!ShouldCompileClothPermutation(Parameters.MaterialParameters, PermutationVector.Get<FClothDim>(), PermutationVector.Get<FSkinningDim>(), true))
+		{
+			return false;
 		}
 
 		if (PermutationVector.Get<FFixedDisplacementFallbackDim>())
@@ -2249,6 +2279,7 @@ struct FRasterizerPass
 	bool bHidden = false;
 	bool bSplineMesh = false;
 	bool bSkinnedMesh = false;
+	bool bCloth = false;
 	bool bTwoSided = false;
 	bool bTranslucent = false;
 	bool bCastShadow = false;
@@ -2469,7 +2500,12 @@ static FORCEINLINE const FString& GetRasterMaterialName(const FRasterizerPass& I
 		static const FString Bin16	= "Fixed Function (Voxel)";
 		static const FString Bin32	= "Fixed Function (Curve)";
 
-		// Note: Spline and Skinned are mutually exclusive
+		// Note: Spline and Skinned are mutually exclusive, that combination is Cloth (skinned)
+
+		static const FString Bin6	= "Fixed Function (Skinned | Cloth)";
+		static const FString Bin7	= "Fixed Function (Skinned | Cloth | TwoSided)";
+		static const FString Bin14	= "Fixed Function (Skinned | Cloth | CastShadow)";
+		static const FString Bin15	= "Fixed Function (Skinned | Cloth | TwoSided | CastShadow)";
 
 		static const FString Bin9	= "Fixed Function (TwoSided | CastShadow)";
 
@@ -2534,6 +2570,18 @@ static FORCEINLINE const FString& GetRasterMaterialName(const FRasterizerPass& I
 
 		case (NANITE_FIXED_FUNCTION_BIN_SKINNED | NANITE_FIXED_FUNCTION_BIN_TWOSIDED | NANITE_FIXED_FUNCTION_BIN_CAST_SHADOW):
 			return Bin13;
+
+		case NANITE_FIXED_FUNCTION_BIN_CLOTH:
+			return Bin6;
+
+		case (NANITE_FIXED_FUNCTION_BIN_CLOTH | NANITE_FIXED_FUNCTION_BIN_TWOSIDED):
+			return Bin7;
+
+		case (NANITE_FIXED_FUNCTION_BIN_CLOTH | NANITE_FIXED_FUNCTION_BIN_CAST_SHADOW):
+			return Bin14;
+
+		case (NANITE_FIXED_FUNCTION_BIN_CLOTH | NANITE_FIXED_FUNCTION_BIN_TWOSIDED | NANITE_FIXED_FUNCTION_BIN_CAST_SHADOW):
+			return Bin15;
 
 		case (NANITE_FIXED_FUNCTION_BIN_VOXEL | NANITE_FIXED_FUNCTION_BIN_SKINNED):
 			return Bin20;
@@ -2616,6 +2664,7 @@ static void GetMaterialShaderTypes(
 	bool bIsTwoSided,
 	bool bSplineMesh,
 	bool bSkinnedMesh,
+	bool bCloth,
 	bool bDisplacement,
 	bool bFixedDisplacementFallback,
 	bool bVoxel,
@@ -2636,6 +2685,7 @@ static void GetMaterialShaderTypes(
 	check(!bSkinnedMesh || NaniteSkinnedMeshesSupported());
 	check((!bSplineMesh && !bSkinnedMesh) || (bSplineMesh != bSkinnedMesh)); // Mutually exclusive
 	check(bTriangle || !(bSplineMesh || bIsTwoSided));
+	check(!bCloth || (bSkinnedMesh && bTriangle));
 	
 	ProgrammableShaderTypes.PipelineType = nullptr;
 
@@ -2648,6 +2698,7 @@ static void GetMaterialShaderTypes(
 	{
 		PermutationVectorMS.Set<FHWRasterizeMS::FSplineDeformDim>(bSplineMesh);
 		PermutationVectorMS.Set<FHWRasterizeMS::FSkinningDim>(bSkinnedMesh);
+		PermutationVectorMS.Set<FHWRasterizeMS::FClothDim>(bCloth);
 		PermutationVectorMS.Set<FHWRasterizeMS::FVertexProgrammableDim>(bVertexProgrammableHW);
 		PermutationVectorMS.Set<FHWRasterizeMS::FPixelProgrammableDim>(bPixelProgrammable);
 		PermutationVectorMS.Set<FHWRasterizeMS::FAllowSvBarycentricsDim>(bUseBarycentricPermutation);
@@ -2667,6 +2718,7 @@ static void GetMaterialShaderTypes(
 	{
 		PermutationVectorVS.Set<FHWRasterizeVS::FSplineDeformDim>(bSplineMesh);
 		PermutationVectorVS.Set<FHWRasterizeVS::FSkinningDim>(bSkinnedMesh);
+		PermutationVectorVS.Set<FHWRasterizeVS::FClothDim>(bCloth);
 		PermutationVectorVS.Set<FHWRasterizeVS::FVertexProgrammableDim>(bVertexProgrammableHW);
 		PermutationVectorVS.Set<FHWRasterizeVS::FPixelProgrammableDim>(bPixelProgrammable);
 		PermutationVectorVS.Set<FHWRasterizeVS::FFixedDisplacementFallbackDim>(bFixedDisplacementFallback);
@@ -2708,6 +2760,7 @@ static void GetMaterialShaderTypes(
 	PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FCurvesDim>(bCurve);
 	PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FSplineDeformDim>(bSplineMesh);
 	PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FSkinningDim>(bSkinnedMesh);
+	PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FClothDim>(bCloth);
 	PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FVertexProgrammableDim>(bVertexProgrammable);
 	PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FPixelProgrammableDim>(bClusterPixelProgrammable);
 	PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FFixedDisplacementFallbackDim>(bFixedDisplacementFallback);
@@ -2730,6 +2783,7 @@ static void GetMaterialShaderTypes(
 		PermutationVectorCS_Patch.Set<FMicropolyRasterizeCS::FTwoSidedDim>(bIsTwoSided);
 		PermutationVectorCS_Patch.Set<FMicropolyRasterizeCS::FSplineDeformDim>(bSplineMesh);
 		PermutationVectorCS_Patch.Set<FMicropolyRasterizeCS::FSkinningDim>(bSkinnedMesh);
+		PermutationVectorCS_Patch.Set<FMicropolyRasterizeCS::FClothDim>(bCloth);
 		PermutationVectorCS_Patch.Set<FMicropolyRasterizeCS::FVertexProgrammableDim>(bVertexProgrammable);
 		PermutationVectorCS_Patch.Set<FMicropolyRasterizeCS::FPixelProgrammableDim>(bPixelProgrammable);
 		PermutationVectorCS_Patch.Set<FMicropolyRasterizeCS::FFixedDisplacementFallbackDim>(bFixedDisplacementFallback);
@@ -2747,6 +2801,7 @@ void CollectRasterPSOInitializersForPermutation(
 	bool bIsTwoSided,
 	bool bSplineMesh,
 	bool bSkinnedMesh,
+	bool bCloth,
 	bool bDisplacement,
 	bool bFixedDisplacementFallback,
 	bool bVoxel,
@@ -2771,6 +2826,7 @@ void CollectRasterPSOInitializersForPermutation(
 		bIsTwoSided,
 		bSplineMesh,
 		bSkinnedMesh,
+		bCloth,
 		bDisplacement,
 		bFixedDisplacementFallback,
 		bVoxel,
@@ -2975,8 +3031,16 @@ void CollectRasterPSOInitializersForDefaultMaterial(
 										if (bCurve && (bVoxel || bIsTwoSided || bSplineMesh))
 											continue;
 
-										CollectRasterPSOInitializersForPermutation(Material, ShaderPlatform, HardwarePath, bVertexProgrammable, bPixelProgrammable, bIsTwoSided, bSplineMesh, bSkinnedMesh,
-											bDisplacement, bFixedDisplacementFallback, bVoxel, bCurve, PermutationVectorVS, PermutationVectorMS, PermutationVectorPS, PermutationVectorCluster, PermutationVectorPatch, PSOCollectorIndex, PSOInitializers);
+										for (uint32 Cloth = 0; Cloth < 2; ++Cloth)
+										{
+											bool bCloth = Cloth > 0;
+
+											if (bCloth && (!bSkinnedMesh || bVoxel || bCurve))
+												continue;
+
+											CollectRasterPSOInitializersForPermutation(Material, ShaderPlatform, HardwarePath, bVertexProgrammable, bPixelProgrammable, bIsTwoSided, bSplineMesh, bSkinnedMesh, bCloth,
+												bDisplacement, bFixedDisplacementFallback, bVoxel, bCurve, PermutationVectorVS, PermutationVectorMS, PermutationVectorPS, PermutationVectorCluster, PermutationVectorPatch, PSOCollectorIndex, PSOInitializers);
+										}
 									}
 								}
 							}
@@ -3075,9 +3139,10 @@ void CollectRasterPSOInitializersForPipeline(
 			const bool bDisplacement = MaterialBitFlags & NANITE_MATERIAL_FLAG_DISPLACEMENT;
 			const bool bSplineMesh = MaterialBitFlags & NANITE_MATERIAL_FLAG_SPLINE_MESH;
 			const bool bSkinnedMesh = MaterialBitFlags & NANITE_MATERIAL_FLAG_SKINNED_MESH;
+			const bool bCloth = MaterialBitFlags & NANITE_MATERIAL_FLAG_CLOTH;
 			const bool bFixedDisplacementFallback = false;
 
-			CollectRasterPSOInitializersForPermutation(RasterMaterial, ShaderPlatform, HardwarePath, bVertexProgrammable, bPixelProgrammable, bIsTwoSided, bSplineMesh, bSkinnedMesh, bDisplacement, bFixedDisplacementFallback,
+			CollectRasterPSOInitializersForPermutation(RasterMaterial, ShaderPlatform, HardwarePath, bVertexProgrammable, bPixelProgrammable, bIsTwoSided, bSplineMesh, bSkinnedMesh, bCloth, bDisplacement, bFixedDisplacementFallback,
 				/* bVoxel */ false, /* bCurve */ false, PermutationVectorVS, PermutationVectorMS, PermutationVectorPS, PermutationVectorCS_Cluster, PermutationVectorCS_Patch, PSOCollectorIndex, PSOInitializers);
 		};		
 
@@ -3122,9 +3187,19 @@ void CollectRasterPSOInitializers(
 	RasterPipeline.bHasPixelDistance = PreCacheParams.bHasPixelDistance;
 	RasterPipeline.bHasWPODistance = PreCacheParams.bHasWPODistance;
 
+	// Skinned sections with a material used with clothing may have Nanite cloth (default material permutations are all collected)
+	const bool bMayHaveCloth = !PreCacheParams.bDefaultMaterial && RasterPipeline.bSkinnedMesh && RasterMaterial.IsUsedWithAPEXCloth();
+	FNaniteRasterPipeline ClothRasterPipeline = RasterPipeline;
+	ClothRasterPipeline.bCloth = true;
+
 	for (const FRasterPrecacheVariant& Variant : GetRasterPrecacheVariants(ShaderPlatform, SceneTexturesConfig.FeatureLevel))
 	{
 		CollectRasterPSOInitializersForPipeline(SceneTexturesConfig.FeatureLevel, RasterMaterial, RasterPipeline, PSOCollectorIndex, Variant, PreCacheParams.bDefaultMaterial, PSOInitializers);
+
+		if (bMayHaveCloth)
+		{
+			CollectRasterPSOInitializersForPipeline(SceneTexturesConfig.FeatureLevel, RasterMaterial, ClothRasterPipeline, PSOCollectorIndex, Variant, PreCacheParams.bDefaultMaterial, PSOInitializers);
+		}
 	}
 }
 
@@ -5306,6 +5381,7 @@ void FRenderer::PrepareRasterizerPasses(
 				PermutationVectorMS.Set<FHWRasterizeMS::FPixelProgrammableDim>(RasterizerPass.bPixelProgrammable);
 				PermutationVectorMS.Set<FHWRasterizeMS::FSplineDeformDim>(RasterizerPass.bSplineMesh);
 				PermutationVectorMS.Set<FHWRasterizeMS::FSkinningDim>(RasterizerPass.bSkinnedMesh);
+				PermutationVectorMS.Set<FHWRasterizeMS::FClothDim>(RasterizerPass.bCloth);
 				PermutationVectorMS.Set<FHWRasterizeMS::FAllowSvBarycentricsDim>(bUseBarycentricPermutation);
 				PermutationVectorMS.Set<FHWRasterizeMS::FFixedDisplacementFallbackDim>(bFixedDisplacementFallback);
 				PermutationVectorMS.Set<FHWRasterizeMS::FMaterialCacheDim>(bIsMaterialCache);
@@ -5319,6 +5395,7 @@ void FRenderer::PrepareRasterizerPasses(
 				PermutationVectorVS.Set<FHWRasterizeVS::FPixelProgrammableDim>(RasterizerPass.bPixelProgrammable);
 				PermutationVectorVS.Set<FHWRasterizeVS::FSplineDeformDim>(RasterizerPass.bSplineMesh);
 				PermutationVectorVS.Set<FHWRasterizeVS::FSkinningDim>(RasterizerPass.bSkinnedMesh);
+				PermutationVectorVS.Set<FHWRasterizeVS::FClothDim>(RasterizerPass.bCloth);
 				PermutationVectorVS.Set<FHWRasterizeVS::FFixedDisplacementFallbackDim>(bFixedDisplacementFallback);
 				PermutationVectorVS.Set<FHWRasterizeVS::FMaterialCacheDim>(bIsMaterialCache);
 				RasterizerPass.RasterVertexShader = FixedMaterialShaderMap->GetShader<FHWRasterizeVS>(PermutationVectorVS);
@@ -5342,6 +5419,7 @@ void FRenderer::PrepareRasterizerPasses(
 			PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FCurvesDim>(RasterizerPass.RasterPipeline.bCurve); 
 			PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FSplineDeformDim>(RasterizerPass.bSplineMesh);
 			PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FSkinningDim>(RasterizerPass.bSkinnedMesh);
+			PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FClothDim>(RasterizerPass.bCloth);
 			PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FFixedDisplacementFallbackDim>(bFixedDisplacementFallback);
 			PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FMaterialCacheDim>(bIsMaterialCache);
 
@@ -5404,6 +5482,7 @@ void FRenderer::PrepareRasterizerPasses(
 			RasterizerPass.bDisplacement = MaterialBitFlags & NANITE_MATERIAL_FLAG_DISPLACEMENT;
 			RasterizerPass.bSplineMesh = MaterialBitFlags & NANITE_MATERIAL_FLAG_SPLINE_MESH;
 			RasterizerPass.bSkinnedMesh = MaterialBitFlags & NANITE_MATERIAL_FLAG_SKINNED_MESH;
+			RasterizerPass.bCloth = MaterialBitFlags & NANITE_MATERIAL_FLAG_CLOTH;
 			RasterizerPass.bTwoSided = MaterialBitFlags & NANITE_MATERIAL_FLAG_TWO_SIDED;
 			RasterizerPass.bTranslucent = MaterialBitFlags & NANITE_MATERIAL_FLAG_TRANSLUCENT;
 			RasterizerPass.bCastShadow = MaterialBitFlags & NANITE_MATERIAL_FLAG_CAST_SHADOW;
@@ -5450,6 +5529,7 @@ void FRenderer::PrepareRasterizerPasses(
 					RasterizerPass.RasterPipeline.bIsTwoSided,
 					RasterizerPass.RasterPipeline.bSplineMesh,
 					RasterizerPass.RasterPipeline.bSkinnedMesh,
+					RasterizerPass.RasterPipeline.bCloth,
 					RasterizerPass.bDisplacement,
 					false /*bFixedDisplacementFallback*/,
 					RasterizerPass.RasterPipeline.bVoxel,
@@ -5634,13 +5714,8 @@ void FRenderer::PrepareRasterizerPasses(
 			const bool bFixedFunctionBin = (RasterEntry.BinIndex & FGlobalResources::GetFixedFunctionBinMask()) == RasterEntry.BinIndex;
 			if (bFixedFunctionBin)
 			{
-				// Skinning and spline meshes are mutually exclusive - do not launch bins with this combination
-				const uint16 InvalidBinMask = (NANITE_FIXED_FUNCTION_BIN_SKINNED | NANITE_FIXED_FUNCTION_BIN_SPLINE);
-				if ((RasterEntry.BinIndex & InvalidBinMask) == InvalidBinMask)
-				{
-					// Invalid combinations
-					continue;
-				}
+				// Skinning and spline meshes are mutually exclusive: that combination is the cloth bin (skinned)
+				const bool bClothBin = (RasterEntry.BinIndex & NANITE_FIXED_FUNCTION_BIN_CLOTH) == NANITE_FIXED_FUNCTION_BIN_CLOTH;
 
 				if ((RasterEntry.BinIndex & NANITE_FIXED_FUNCTION_BIN_VOXEL) != 0u)
 				{
@@ -5658,7 +5733,7 @@ void FRenderer::PrepareRasterizerPasses(
 					}
 				}
 
-				if ((RasterEntry.BinIndex & NANITE_FIXED_FUNCTION_BIN_SPLINE) != 0 && !NaniteSplineMeshesSupported())
+				if (!bClothBin && (RasterEntry.BinIndex & NANITE_FIXED_FUNCTION_BIN_SPLINE) != 0 && !NaniteSplineMeshesSupported())
 				{
 					continue;
 				}
@@ -5719,6 +5794,7 @@ void FRenderer::PrepareRasterizerPasses(
 				RasterMaterialCacheKey.bCurve = RasterEntry.RasterPipeline.bCurve;
 				RasterMaterialCacheKey.bSplineMesh = RasterEntry.RasterPipeline.bSplineMesh;
 				RasterMaterialCacheKey.bSkinnedMesh = RasterEntry.RasterPipeline.bSkinnedMesh;
+				RasterMaterialCacheKey.bCloth = RasterEntry.RasterPipeline.bCloth;
 				RasterMaterialCacheKey.bIsDisplacementFallback = RasterEntry.RasterPipeline.bIsDisplacementFallback;
 				// AVBOIT: the extinction cull resolves different shaders (EXTINCTION_SPLAT) for the same raster
 				// pipeline as the main visbuffer cull, and otherwise produces an identical key - keep them apart.
@@ -5783,6 +5859,7 @@ void FRenderer::PrepareRasterizerPasses(
 						PermutationVectorMS.Set<FHWRasterizeMS::FPixelProgrammableDim>(RasterizerPass.bPixelProgrammable);
 						PermutationVectorMS.Set<FHWRasterizeMS::FSplineDeformDim>(RasterizerPass.bSplineMesh);
 						PermutationVectorMS.Set<FHWRasterizeMS::FSkinningDim>(RasterizerPass.bSkinnedMesh);
+						PermutationVectorMS.Set<FHWRasterizeMS::FClothDim>(RasterizerPass.bCloth);
 						PermutationVectorMS.Set<FHWRasterizeMS::FAllowSvBarycentricsDim>(bUseBarycentricPermutation);
 
 						RasterizerPass.RasterMeshShader = VertexShaderMap->GetShader<FHWRasterizeMS>(PermutationVectorMS);
@@ -5800,6 +5877,7 @@ void FRenderer::PrepareRasterizerPasses(
 						PermutationVectorVS.Set<FHWRasterizeVS::FPixelProgrammableDim>(RasterizerPass.bPixelProgrammable);
 						PermutationVectorVS.Set<FHWRasterizeVS::FSplineDeformDim>(RasterizerPass.bSplineMesh);
 						PermutationVectorVS.Set<FHWRasterizeVS::FSkinningDim>(RasterizerPass.bSkinnedMesh);
+						PermutationVectorVS.Set<FHWRasterizeVS::FClothDim>(RasterizerPass.bCloth);
 						RasterizerPass.RasterVertexShader = VertexShaderMap->GetShader<FHWRasterizeVS>(PermutationVectorVS);
 						check(!RasterizerPass.RasterVertexShader.IsNull());
 					}
@@ -5833,6 +5911,7 @@ void FRenderer::PrepareRasterizerPasses(
 					PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FPixelProgrammableDim>(RasterizerPass.bPixelProgrammable);
 					PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FSplineDeformDim>(RasterizerPass.bSplineMesh);
 					PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FSkinningDim>(RasterizerPass.bSkinnedMesh);
+					PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FClothDim>(RasterizerPass.bCloth);
 					PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FVoxelsDim>(RasterizerPass.RasterPipeline.bVoxel);
 					PermutationVectorCS_Cluster.Set<FMicropolyRasterizeCS::FCurvesDim>(RasterizerPass.RasterPipeline.bCurve);
 
@@ -5859,6 +5938,7 @@ void FRenderer::PrepareRasterizerPasses(
 					PermutationVectorCS_Patch.Set<FMicropolyRasterizeCS::FPixelProgrammableDim>(RasterizerPass.bPixelProgrammable);
 					PermutationVectorCS_Patch.Set<FMicropolyRasterizeCS::FSplineDeformDim>(RasterizerPass.bSplineMesh);
 					PermutationVectorCS_Patch.Set<FMicropolyRasterizeCS::FSkinningDim>(RasterizerPass.bSkinnedMesh);
+					PermutationVectorCS_Patch.Set<FMicropolyRasterizeCS::FClothDim>(RasterizerPass.bCloth);
 
 					RasterizerPass.PatchComputeShader = GetRasterComputeShader(ComputeShaderMaterial, PermutationVectorCS_Patch, RasterizerPass);
 					check(!RasterizerPass.PatchComputeShader.IsNull() || RasterizerPass.bVisualizePending);
@@ -5948,8 +6028,10 @@ void FRenderer::PrepareRasterizerPasses(
 								NextDepthBlock += NumDepthBlocks;
 							}
 							check(DepthBlockIndex <= 0xFFFFu);
-							check(BinMeta.MaterialFlags <= 0xFFFFu);
-							GroupMeta.MaterialFlags_DepthBlock = BinMeta.MaterialFlags | (DepthBlockIndex << 16);
+							// The cloth flag only selects the raster bin's shaders: the rasterizers don't read it
+							const uint32 GroupMaterialFlags = BinMeta.MaterialFlags & ~uint32(NANITE_MATERIAL_FLAG_CLOTH);
+							check(GroupMaterialFlags <= 0xFFFFu);
+							GroupMeta.MaterialFlags_DepthBlock = GroupMaterialFlags | (DepthBlockIndex << 16);
 						}
 
 						// Build dispatch list indirections

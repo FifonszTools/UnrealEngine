@@ -1,0 +1,346 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#pragma once
+
+#include "NaniteDataDecode.ush"
+#include "../Skinning/SkinningSceneDataDecode.ush"
+
+// Whether skinned Nanite vertices evaluate cloth. Material shaders set it: raster with the cloth raster bin permutation, shading for
+// materials used with clothing. Other shaders that skin (velocity export, tangent recompute, culling...) evaluate it with skinning.
+#ifndef USE_NANITE_CLOTH
+	#if USE_SKINNING
+		#define USE_NANITE_CLOTH 1
+	#else
+		#define USE_NANITE_CLOTH 0
+	#endif
+#endif
+
+// Nanite cloth: cluster vertices mapped onto the clothing assets' finest simulation meshes at build time (NaniteEncodeCloth.cpp),
+// P = b0 * (X0 + d * N0) + b1 * (X1 + d * N1) + b2 * (X2 + d * N2), the classic cloth mapping's model, evaluated against the simulated pose.
+// The simulation meshes of all clothing assets share one triangle index space. The pose, the simulation mesh and the per primitive record
+// live in Scene.Skinning.DeformationInputs (NANITE_CLOTH_RECORD_*).
+
+#if COMPILER_SUPPORTS_HLSL2021
+
+struct FNaniteClothVertex
+{
+	bool	bCloth;			// False: the vertex follows skinning
+	uint	SimTriangle;	// In the simulation triangle space shared by the clothing assets
+	float3	Barycentrics;
+	float	Offset;
+};
+
+struct FNaniteClothClusterHeader
+{
+	uint	BaseAddress;
+	uint	NumPaletteTris;
+	uint	IndexBits;
+	uint	BaryBits;
+	uint	OffsetBits;
+	float	ExtrapolationMargin;	// How far vertices can be from their simulation triangle beyond the offset, at rest
+	bool	bUnboundedMargin;		// Further than ExtrapolationMargin can tell
+	bool	bWidePalette;
+	uint	PaletteBase;
+	float2	BaryRange;
+	float2	OffsetRange;
+};
+
+FNaniteClothClusterHeader DecodeNaniteClothClusterHeader(FCluster Cluster)
+{
+	const uint BaseAddress = Cluster.PageBaseAddress + Cluster.ClothDataOffset * 4u;
+	const uint4 Packed = ClusterPageData.Load4(BaseAddress);
+
+	FNaniteClothClusterHeader Header;
+	Header.BaseAddress		= BaseAddress;
+	Header.NumPaletteTris	= (Packed.x & 0xFFu) + 1u;
+	Header.IndexBits		= (Packed.x >> 8) & 0xFu;
+	Header.BaryBits			= (Packed.x >> 12) & 0xFu;
+	Header.OffsetBits		= (Packed.x >> 16) & 0xFu;
+	Header.bWidePalette		= ((Packed.x >> 20) & 1u) != 0u;
+	Header.ExtrapolationMargin = float(Packed.x >> 21) * NANITE_CLOTH_NODE_MARGIN_UNIT;
+	Header.bUnboundedMargin	= (Packed.x >> 21) == NANITE_CLOTH_EXTRAPOLATION_MARGIN_UNBOUNDED;
+	Header.BaryRange		= float2(f16tof32(Packed.y), f16tof32(Packed.y >> 16));
+	Header.OffsetRange		= float2(f16tof32(Packed.z), f16tof32(Packed.z >> 16));
+	Header.PaletteBase		= Packed.w;
+	return Header;
+}
+
+// NumBits <= 15 and BitPos + NumBits <= 96
+uint NaniteClothReadBits(uint3 Data, uint BitPos, uint NumBits)
+{
+	const uint Word		= BitPos >> 5;
+	const uint Shift	= BitPos & 31u;
+	const uint Low		= Word == 0u ? Data.x : (Word == 1u ? Data.y : Data.z);
+	const uint High		= Word == 0u ? Data.y : Data.z;
+	const uint Value	= Shift != 0u ? ((Low >> Shift) | (High << (32u - Shift))) : Low;
+	return Value & ((1u << NumBits) - 1u);
+}
+
+float NaniteClothDequantize(uint Value, float2 Range, uint NumBits)
+{
+	return Range.x + float(Value) * ((Range.y - Range.x) / float((1u << NumBits) - 1u));
+}
+
+FNaniteClothVertex DecodeNaniteClothVertex(FCluster Cluster, uint VertIndex)
+{
+	const FNaniteClothClusterHeader Header = DecodeNaniteClothClusterHeader(Cluster);
+
+	const uint PaletteAddress	= Header.BaseAddress + 16u;
+	const uint NumPaletteDwords	= Header.bWidePalette ? Header.NumPaletteTris : ((Header.NumPaletteTris + 1u) >> 1);
+	const uint VertexAddress	= PaletteAddress + NumPaletteDwords * 4u;
+	const uint VertexBits		= Header.IndexBits + 2u * Header.BaryBits + Header.OffsetBits;
+	const uint BitOffset		= VertIndex * VertexBits;
+	const uint3 Data			= ClusterPageData.Load3(VertexAddress + (BitOffset >> 5) * 4u);
+
+	uint BitPos = BitOffset & 31u;
+	const uint LocalTri	= NaniteClothReadBits(Data, BitPos, Header.IndexBits);		BitPos += Header.IndexBits;
+	const uint QB1		= NaniteClothReadBits(Data, BitPos, Header.BaryBits);		BitPos += Header.BaryBits;
+	const uint QB2		= NaniteClothReadBits(Data, BitPos, Header.BaryBits);		BitPos += Header.BaryBits;
+	const uint QOffset	= NaniteClothReadBits(Data, BitPos, Header.OffsetBits);
+
+	FNaniteClothVertex Vertex = (FNaniteClothVertex)0;
+	Vertex.bCloth = LocalTri < Header.NumPaletteTris;
+
+	BRANCH
+	if (Vertex.bCloth)
+	{
+		if (Header.bWidePalette)
+		{
+			Vertex.SimTriangle = ClusterPageData.Load(PaletteAddress + LocalTri * 4u);
+		}
+		else
+		{
+			const uint PaletteWord = ClusterPageData.Load(PaletteAddress + (LocalTri >> 1) * 4u);
+			Vertex.SimTriangle = Header.PaletteBase + ((PaletteWord >> ((LocalTri & 1u) * 16u)) & 0xFFFFu);
+		}
+
+		const float B1 = NaniteClothDequantize(QB1, Header.BaryRange, Header.BaryBits);
+		const float B2 = NaniteClothDequantize(QB2, Header.BaryRange, Header.BaryBits);
+		Vertex.Barycentrics	= float3(1.0f - B1 - B2, B1, B2);
+		Vertex.Offset		= NaniteClothDequantize(QOffset, Header.OffsetRange, Header.OffsetBits);
+	}
+	return Vertex;
+}
+
+struct FNaniteClothRecord
+{
+	float	BlendWeight;
+	uint	PoseOffset;
+	uint	PreviousPoseOffset;
+	uint	IndexOffset;
+	uint	RestPoseOffset;
+};
+
+FNaniteClothRecord LoadNaniteClothRecord(FSkinningHeader SkinningHeader)
+{
+	const uint4 Packed0 = Scene.Skinning.DeformationInputs.Load4(SkinningHeader.NaniteClothRecordOffset);
+	const uint2 Packed1 = Scene.Skinning.DeformationInputs.Load2(SkinningHeader.NaniteClothRecordOffset + 16u);
+
+	FNaniteClothRecord Record;
+	Record.BlendWeight			= asfloat(Packed0.x);
+	Record.PoseOffset			= Packed0.y;
+	// The previous pose is the previous frame's only on the frame the pose was written. On any other frame (paused, not simulating)
+	// the cloth didn't move.
+	Record.PreviousPoseOffset	= Packed1.y == Scene.Skinning.FrameNumber ? Packed0.z : Packed0.y;
+	Record.IndexOffset			= Packed0.w;
+	Record.RestPoseOffset		= Packed1.x;
+	return Record;
+}
+
+bool NaniteClothAssetHasPose(FSkinningHeader SkinningHeader, uint Asset)
+{
+	const uint Mask = Scene.Skinning.DeformationInputs.Load(SkinningHeader.NaniteClothRecordOffset + 64u + (Asset >> 5) * 4u);
+	return (Mask & (1u << (Asset & 31u))) != 0u;
+}
+
+// A pose (or rest pose) sampled at a vertex's barycentrics
+struct FNaniteClothPoseSample
+{
+	float3 Position;		// On the simulation triangle
+	float3 OffsetNormal;	// Interpolated, not normalized: the direction and scale of the offset
+	float3 Normal;			// Interpolated, normalized
+	float3 Edge;			// X1 - X0
+};
+
+FNaniteClothPoseSample SampleNaniteClothPose(uint PoseOffset, uint3 Tri, float3 Barycentrics)
+{
+	const float3 X0 = asfloat(Scene.Skinning.DeformationInputs.Load3(PoseOffset + Tri.x * 24u));
+	const float3 X1 = asfloat(Scene.Skinning.DeformationInputs.Load3(PoseOffset + Tri.y * 24u));
+	const float3 X2 = asfloat(Scene.Skinning.DeformationInputs.Load3(PoseOffset + Tri.z * 24u));
+	const float3 N0 = asfloat(Scene.Skinning.DeformationInputs.Load3(PoseOffset + Tri.x * 24u + 12u));
+	const float3 N1 = asfloat(Scene.Skinning.DeformationInputs.Load3(PoseOffset + Tri.y * 24u + 12u));
+	const float3 N2 = asfloat(Scene.Skinning.DeformationInputs.Load3(PoseOffset + Tri.z * 24u + 12u));
+
+	const float3 Normal = Barycentrics.x * N0 + Barycentrics.y * N1 + Barycentrics.z * N2;
+
+	FNaniteClothPoseSample Sample;
+	Sample.Position		= Barycentrics.x * X0 + Barycentrics.y * X1 + Barycentrics.z * X2;
+	Sample.OffsetNormal	= Normal;
+	Sample.Normal		= Normal * rsqrt(max(dot(Normal, Normal), 1e-20f));
+	Sample.Edge			= X1 - X0;
+	return Sample;
+}
+
+// Orthonormal frame of a pose sample, rows tangent, bitangent, normal
+float3x3 GetNaniteClothFrame(FNaniteClothPoseSample Sample)
+{
+	const float3 N = Sample.Normal;
+	float3 T = Sample.Edge - N * dot(Sample.Edge, N);
+	if (dot(T, T) < 1e-20f)
+	{
+		T = cross(N, abs(N.x) < 0.9f ? float3(1, 0, 0) : float3(0, 1, 0));
+	}
+	T = normalize(T);
+	return float3x3(T, cross(N, T), N);
+}
+
+struct FNaniteClothResult
+{
+	bool		bValid;
+	float		BlendWeight;
+	float3		Position;			// Local space
+	float3		PrevPosition;		// Local space
+	float3x3	TangentTransform;	// Rest pose local vectors to deformed local vectors
+};
+
+// Evaluates the cloth position of a vertex of a cloth cluster (Cluster.ClothDataOffset != 0) of a primitive with a cloth record
+// (SkinningHeader.bHasNaniteCloth). Not valid for vertices that aren't cloth, or whose clothing asset has no pose: they follow skinning.
+FNaniteClothResult EvaluateNaniteCloth(FSkinningHeader SkinningHeader, FCluster Cluster, uint VertIndex)
+{
+	FNaniteClothResult Result = (FNaniteClothResult)0;
+
+	const FNaniteClothVertex Vertex = DecodeNaniteClothVertex(Cluster, VertIndex);
+
+	BRANCH
+	if (!Vertex.bCloth)
+	{
+		return Result;
+	}
+
+	const FNaniteClothRecord Record = LoadNaniteClothRecord(SkinningHeader);
+
+	BRANCH
+	if (Record.PoseOffset == NANITE_CLOTH_NO_POSE)
+	{
+		return Result;
+	}
+
+	const uint3 PackedTri = Scene.Skinning.DeformationInputs.Load3(Record.IndexOffset + Vertex.SimTriangle * 12u);
+
+	BRANCH
+	if (!NaniteClothAssetHasPose(SkinningHeader, (PackedTri.x >> NANITE_CLOTH_ASSET_SHIFT) & NANITE_CLOTH_ASSET_MASK))
+	{
+		return Result;
+	}
+
+	const uint3 Tri = PackedTri & NANITE_CLOTH_VERTEX_MASK;
+	const float3 Fixed = float3((PackedTri & NANITE_CLOTH_FIXED_VERTEX_BIT) != 0u);
+
+	const FNaniteClothPoseSample Current = SampleNaniteClothPose(Record.PoseOffset, Tri, Vertex.Barycentrics);
+	const FNaniteClothPoseSample Previous = SampleNaniteClothPose(Record.PreviousPoseOffset, Tri, Vertex.Barycentrics);
+	const FNaniteClothPoseSample Rest = SampleNaniteClothPose(Record.RestPoseOffset, Tri, Vertex.Barycentrics);
+
+	// Near kinematic simulation vertices, blend back to the skinned position like non-Nanite cloth does
+	// (ClothingMeshUtils::ComputeVertexContributions): skinned on fully kinematic triangles, and with smooth transition, by the
+	// barycentric weight of the kinematic vertices on partially kinematic ones.
+	float StaticAlpha = 0.0f;
+	if (all(Fixed != 0.0f))
+	{
+		StaticAlpha = 1.0f;
+	}
+	else if (any(Fixed != 0.0f) && (PackedTri.y & NANITE_CLOTH_SMOOTH_TRANSITION_BIT) != 0u)
+	{
+		StaticAlpha = saturate(dot(Fixed, Vertex.Barycentrics));
+	}
+
+	Result.bValid			= true;
+	Result.BlendWeight		= Record.BlendWeight * (1.0f - StaticAlpha);
+	Result.Position			= Current.Position + Vertex.Offset * Current.OffsetNormal;
+	Result.PrevPosition		= Previous.Position + Vertex.Offset * Previous.OffsetNormal;
+
+	// Rotates rest pose vectors by the rotation of the simulation surface at the vertex: from the rest frame (simulation space, the local
+	// space of the reference pose) to the current frame (local space)
+	Result.TangentTransform	= mul(transpose(GetNaniteClothFrame(Rest)), GetNaniteClothFrame(Current));
+	return Result;
+}
+
+// The simulated positions of the clothing assets with a pose, in local space, extended by an offset. False without a pose.
+bool GetNaniteClothBounds(FSkinningHeader SkinningHeader, float MaxOffset, out float3 ClothMin, out float3 ClothMax)
+{
+	const uint RecordOffset = SkinningHeader.NaniteClothRecordOffset;
+	ClothMin = asfloat(Scene.Skinning.DeformationInputs.Load3(RecordOffset + 32u)) - MaxOffset;
+	ClothMax = asfloat(Scene.Skinning.DeformationInputs.Load3(RecordOffset + 48u)) + MaxOffset;
+	return Scene.Skinning.DeformationInputs.Load(RecordOffset + 4u) != NANITE_CLOTH_NO_POSE;
+}
+
+// Offsets of the cloth data scale with the world scale in simulation space, which the cloth to local transform usually undoes: bound both
+float GetNaniteClothOffsetScale(FSkinningHeader SkinningHeader)
+{
+	return max(1.0f, asfloat(Scene.Skinning.DeformationInputs.Load(SkinningHeader.NaniteClothRecordOffset + 28u)));
+}
+
+// Extends the bounds of a cloth cluster by the simulated positions and the cluster's largest offset and extrapolation. MaterialExtent: what
+// the material can move vertices by (WPO, displacement), which the bounds passed in already include.
+void ExtendNaniteClothClusterBounds(FSkinningHeader SkinningHeader, FCluster Cluster, float3 MaterialExtent, float3 InstanceBoundsCenter, float3 InstanceBoundsExtent, inout float3 BoxCenter, inout float3 BoxExtent)
+{
+	const FNaniteClothClusterHeader Header = DecodeNaniteClothClusterHeader(Cluster);
+	// An unbounded margin isn't a distance: the instance bounds stand in for it below
+	const float Margin = max(abs(Header.OffsetRange.x), abs(Header.OffsetRange.y)) + (Header.bUnboundedMargin ? 0.0f : Header.ExtrapolationMargin);
+	const float MaxOffset = Margin * GetNaniteClothOffsetScale(SkinningHeader);
+
+	float3 ClothMin, ClothMax;
+	BRANCH
+	if (!GetNaniteClothBounds(SkinningHeader, MaxOffset, ClothMin, ClothMax))
+	{
+		return;
+	}
+
+	BRANCH
+	if (Header.bUnboundedMargin)
+	{
+		ClothMin = min(ClothMin, InstanceBoundsCenter - InstanceBoundsExtent);
+		ClothMax = max(ClothMax, InstanceBoundsCenter + InstanceBoundsExtent);
+	}
+
+	const float3 BoundsMin = min(BoxCenter - BoxExtent, ClothMin - MaterialExtent);
+	const float3 BoundsMax = max(BoxCenter + BoxExtent, ClothMax + MaterialExtent);
+	BoxCenter = (BoundsMax + BoundsMin) * 0.5f;
+	BoxExtent = (BoundsMax - BoundsMin) * 0.5f;
+}
+
+// Hierarchy nodes containing cloth clusters list a cloth pseudo bone (NANITE_CLOTH_NODE_BONE_FIRST): adds the simulated positions, extended
+// by the largest margin of the cloth clusters under the node and by MaterialExtent (see ExtendNaniteClothClusterBounds). Without a pose, the
+// clusters render skinned.
+void ExtendNaniteClothNodeBounds(FSkinningHeader SkinningHeader, uint PseudoBone, float3 MaterialExtent, float3 InstanceBoundsCenter, float3 InstanceBoundsExtent, inout float3 BoundsMin, inout float3 BoundsMax)
+{
+	BRANCH
+	if (!SkinningHeader.bHasNaniteCloth)
+	{
+		return;
+	}
+
+	const uint Margin = PseudoBone & 0xFFu;
+
+	// An unbounded margin isn't a distance: the instance bounds stand in for it below
+	const float MaxOffset = Margin == NANITE_CLOTH_NODE_MARGIN_UNBOUNDED ? 0.0f : float(Margin) * NANITE_CLOTH_NODE_MARGIN_UNIT * GetNaniteClothOffsetScale(SkinningHeader);
+
+	float3 ClothMin, ClothMax;
+	BRANCH
+	if (!GetNaniteClothBounds(SkinningHeader, MaxOffset, ClothMin, ClothMax))
+	{
+		return;
+	}
+
+	BRANCH
+	if (Margin == NANITE_CLOTH_NODE_MARGIN_UNBOUNDED)
+	{
+		ClothMin = min(ClothMin, InstanceBoundsCenter - InstanceBoundsExtent);
+		ClothMax = max(ClothMax, InstanceBoundsCenter + InstanceBoundsExtent);
+	}
+
+	BoundsMin = min(BoundsMin, ClothMin - MaterialExtent);
+	BoundsMax = max(BoundsMax, ClothMax + MaterialExtent);
+}
+
+#endif // COMPILER_SUPPORTS_HLSL2021

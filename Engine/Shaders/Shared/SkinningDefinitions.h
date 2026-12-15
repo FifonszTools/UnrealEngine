@@ -109,6 +109,28 @@ uint GetParentInstanceId(FResolveAttachmentBlockHeader H)     { return H.ParentC
 #define SKINNING_BUFFER_INFLUENCE_BITS 5
 #define SKINNING_BUFFER_INFLUENCE_MAX (1 << SKINNING_BUFFER_INFLUENCE_BITS)
 
+// Nanite cloth record in the deformation input storage (Scene.Skinning.DeformationInputs), one per primitive with a cloth pose.
+// The simulation meshes of all clothing assets share one triangle index space, the Nanite cloth build's (the assets' finest simulation
+// meshes concatenated in clothing asset order), and one pose:
+//   BlendWeight : float | PoseOffset | PreviousPoseOffset | IndexOffset | RestPoseOffset | PoseFrameNumber | 1 reserved dword | OffsetScale : float
+//   BoundsMin : float3, reserved | BoundsMax : float3, reserved (simulated positions in local space, of the assets with a pose)
+//   AssetMask : uint4 (bit N: clothing asset N has a pose; the others render skinned)
+// Byte offsets; PoseOffset is NANITE_CLOTH_NO_POSE when cloth clusters render skinned. OffsetScale: the largest scale the offset directions
+// apply to the cloth data's offsets, for bounds.
+// Poses are 6 floats per simulated vertex in local space: position, then the offset direction (the simulation normal scaled by the world
+// scale and transformed to local space, not normalized). Rest poses are 6 floats per simulated vertex in simulation space: position, normal.
+// Indices are 3 uints per simulated triangle: vertex index : 24 (NANITE_CLOTH_VERTEX_MASK), with NANITE_CLOTH_FIXED_VERTEX_BIT on kinematic
+// vertices, the clothing asset index in the first index (NANITE_CLOTH_ASSET_SHIFT) and NANITE_CLOTH_SMOOTH_TRANSITION_BIT in the second.
+#define NANITE_CLOTH_RECORD_BYTES			80u
+#define NANITE_CLOTH_NO_POSE				0xFFFFFFFFu
+#define NANITE_CLOTH_MAX_ASSETS				127u
+#define NANITE_CLOTH_MAX_VERTICES			0x1000000u
+#define NANITE_CLOTH_VERTEX_MASK			0x00FFFFFFu
+#define NANITE_CLOTH_ASSET_SHIFT			24u
+#define NANITE_CLOTH_ASSET_MASK				0x7Fu
+#define NANITE_CLOTH_SMOOTH_TRANSITION_BIT	0x40000000u
+#define NANITE_CLOTH_FIXED_VERTEX_BIT		0x80000000u
+
 struct FSkinningHeader
 {
 	UINT_TYPE HierarchyBufferOffset   : SKINNING_BUFFER_HIERARCHY_OFFSET_BITS;
@@ -119,7 +141,8 @@ struct FSkinningHeader
 	UINT_TYPE MaxInfluenceCount       : SKINNING_BUFFER_INFLUENCE_BITS;
 	UINT_TYPE bHasScale               : 1;
 	UINT_TYPE bIsRefPose              : 1;
-	UINT_TYPE Unused                  : 6;
+	UINT_TYPE bHasNaniteCloth         : 1;
+	UINT_TYPE Unused                  : 5;
 	// Nanite recompute tangents: bit N is set when material index N (clamped to 31) belongs to a LOD0 section with bRecomputeTangent.
 	// Stored per material slot by design: Nanite triangles only carry a material index (no section index), so sections sharing a
 	// slot share one setting (see ComputeNaniteRecomputeTangentsMaterialMask, which warns on conflicts).
@@ -127,6 +150,8 @@ struct FSkinningHeader
 	// Nanite recompute tangents vertex color mask, 2 bits per material index (0-15, then 16-31): 0 none, 1 red, 2 green, 3 blue.
 	UINT_TYPE RecomputeTangentsVertexMask0 : 32;
 	UINT_TYPE RecomputeTangentsVertexMask1 : 32;
+	// Nanite cloth: byte offset of the primitive's cloth record (NANITE_CLOTH_RECORD_*), valid with bHasNaniteCloth.
+	UINT_TYPE NaniteClothRecordOffset : 32;
 };
 
 #endif // defined(__cplusplus) || COMPILER_SUPPORTS_HLSL2021

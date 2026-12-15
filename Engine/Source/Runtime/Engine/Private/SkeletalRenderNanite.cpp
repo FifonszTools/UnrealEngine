@@ -19,6 +19,8 @@
 #include "SkeletalRenderGPUSkin.h"
 #include "SkinnedMeshSceneProxyDesc.h"
 #include "SkinningCacheEligibility.h"
+#include "ClothingAssetBase.h"
+#include "Engine/SkeletalMesh.h"
 #include "Async/ParallelFor.h"
 #include <algorithm>
 
@@ -56,6 +58,11 @@ int32 FDynamicSkelMeshObjectDataNanite::Reset()
 
 	ReferenceToLocalForRayTracing.Reset();
 	Size += ReferenceToLocalForRayTracing.GetAllocatedSize();
+
+	ClothingSimData.Reset();
+	Size += ClothingSimData.GetAllocatedSize();
+	ClothObjectLocalToWorld = FMatrix::Identity;
+	ClothBlendWeight = 0.0f;
 
 	return Size;
 }
@@ -188,6 +195,24 @@ void FDynamicSkelMeshObjectDataNanite::Init(
 				PreviousReferenceToLocal = ReferenceToLocal;
 			}
 		}
+	}
+
+	// Nanite cloth: the cloth simulation of the update, like FDynamicSkelMeshObjectDataGPUSkin
+	const IClothSimulationDataProvider* ClothProvider = InMeshObject->HasNaniteCloth() ? InDynamicData.GetClothSimulationDataProvider() : nullptr;
+	if (ClothProvider)
+	{
+		ClothProvider->GetUpdateClothSimulationData_AnyThread(ClothingSimData, ClothObjectLocalToWorld, ClothBlendWeight);
+
+		if (!IsSkeletalMeshClothBlendEnabled())
+		{
+			ClothBlendWeight = 0.0f;
+		}
+	}
+	else
+	{
+		ClothingSimData.Reset();
+		ClothObjectLocalToWorld = FMatrix::Identity;
+		ClothBlendWeight = 0.0f;
 	}
 
 	BoneTransformFrameNumber = InDynamicData.GetCurrentBoneTransformFrame();
@@ -420,6 +445,8 @@ FSkeletalMeshObjectNanite::FSkeletalMeshObjectNanite(const FSkinnedMeshSceneProx
 	const bool bIsMaskingAllowed = Nanite::IsMaskingAllowed(InMeshDesc.GetWorld(), false /* force Nanite for masked */);
 
 	bHasValidMaterials = NaniteMaterials.IsValid(bIsMaskingAllowed, Nanite::IsTranslucencyAllowed());
+
+	InitNaniteCloth(InMeshDesc);
 
 	checkf(InMeshDesc.Scene && InMeshDesc.Scene->GetSkeletalMeshUpdater(), TEXT("Scene cannot be null when creating a SkeletalMeshObject."));
 	UpdateHandle = InMeshDesc.Scene->GetSkeletalMeshUpdater()->Create(this);
@@ -700,6 +727,227 @@ FSkeletalMeshObject::FBoneBufferSRV FSkeletalMeshObjectNanite::GetSectionBoneBuf
 	}
 
 	return Result;
+}
+
+// Coarser simulation LODs: the steps that rebuild the finest simulation LOD's pose (which Nanite cloth data maps onto) from the simulation LOD
+// of each skeletal mesh LOD, through the clothing asset's transition data between consecutive clothing LODs.
+static void InitNaniteClothLODSteps(const UClothingAssetBase& ClothingAsset, int32 NumMeshLODs, FNaniteClothSimMesh& SimMesh)
+{
+	const int32 FinestClothLOD = 0;	// What the Nanite cloth data maps onto
+
+	SimMesh.MeshLODNumSteps.Init(INDEX_NONE, NumMeshLODs);
+	int32 MaxSteps = 0;
+	for (int32 MeshLOD = 0; MeshLOD < NumMeshLODs; ++MeshLOD)
+	{
+		const int32 ClothLOD = ClothingAsset.GetSimulationLODIndex(MeshLOD);
+		if (ClothLOD >= FinestClothLOD)
+		{
+			SimMesh.MeshLODNumSteps[MeshLOD] = ClothLOD - FinestClothLOD;
+			MaxSteps = FMath::Max(MaxSteps, ClothLOD - FinestClothLOD);
+		}
+	}
+
+	int32 NumFinerVertices = SimMesh.RestPositions.Num();
+	for (int32 Step = 0; Step < MaxSteps; ++Step)
+	{
+		FNaniteClothSimMesh::FLODStep LODStep;
+		bool bValid = ClothingAsset.GetSimulationLODTransition(FinestClothLOD + Step, LODStep.Indices, LODStep.CoarserVertices, LODStep.BarycentricsAndOffsets,
+				LODStep.NumCoarserVertices, LODStep.CoarserIndices)
+			&& LODStep.CoarserVertices.Num() == NumFinerVertices
+			&& (LODStep.Indices.Num() % 3) == 0
+			&& (LODStep.CoarserIndices.Num() % 3) == 0;
+		for (int32 Index = 0; bValid && Index < LODStep.Indices.Num(); ++Index)
+		{
+			bValid = LODStep.Indices[Index] < uint32(NumFinerVertices);
+		}
+		for (int32 Index = 0; bValid && Index < LODStep.CoarserIndices.Num(); ++Index)
+		{
+			bValid = LODStep.CoarserIndices[Index] < uint32(LODStep.NumCoarserVertices);
+		}
+
+		if (!bValid)
+		{
+			break;
+		}
+
+		if (UE_LOG_ACTIVE(LogSkeletalMesh, Verbose))
+		{
+			float MaxOffset = 0.0f, MaxBary = 0.0f;
+			for (const FVector4f& BaryAndOffset : LODStep.BarycentricsAndOffsets)
+			{
+				MaxOffset = FMath::Max(MaxOffset, FMath::Abs(BaryAndOffset.W));
+				MaxBary = FMath::Max3(MaxBary, FMath::Abs(BaryAndOffset.X), FMath::Max(FMath::Abs(BaryAndOffset.Y), FMath::Abs(BaryAndOffset.Z)));
+			}
+			UE_LOGF(LogSkeletalMesh, Verbose, "Nanite cloth: clothing LOD %d (%d vertices) on LOD %d (%d vertices): largest offset %.2f, largest barycentric %.2f.",
+				FinestClothLOD + Step, NumFinerVertices, FinestClothLOD + Step + 1, LODStep.NumCoarserVertices, MaxOffset, MaxBary);
+		}
+
+		NumFinerVertices = LODStep.NumCoarserVertices;
+		SimMesh.LODSteps.Add(MoveTemp(LODStep));
+	}
+
+	// Simulation LODs past a missing step can't be rebuilt: they render skinned
+	for (int32& NumSteps : SimMesh.MeshLODNumSteps)
+	{
+		if (NumSteps > SimMesh.LODSteps.Num())
+		{
+			NumSteps = INDEX_NONE;
+		}
+	}
+
+	// Rebuilding the finest LOD's rest pose from each coarser LOD's rest pose tells how well the transition data reproduces it
+	if (UE_LOG_ACTIVE(LogSkeletalMesh, Verbose))
+	{
+		for (int32 MeshLOD = 0; MeshLOD < NumMeshLODs; ++MeshLOD)
+		{
+			const int32 NumSteps = SimMesh.MeshLODNumSteps[MeshLOD];
+			if (NumSteps <= 0)
+			{
+				continue;
+			}
+
+			TArray<FVector3f> CoarsePositions, Positions, Normals;
+			TArray<uint32> CoarseIndices;
+			TArray<float> MaxDistances;
+			ClothingAsset.GetClothLODSimulationMesh(ClothingAsset.GetSimulationLODIndex(MeshLOD), CoarsePositions, CoarseIndices, MaxDistances);
+
+			if (SimMesh.Upsample(NumSteps, CoarsePositions, FVector3f::OneVector, Positions, Normals))
+			{
+				float MaxError = 0.0f;
+				double SumError = 0.0;
+				for (int32 Vertex = 0; Vertex < Positions.Num(); ++Vertex)
+				{
+					const float Error = FVector3f::Distance(Positions[Vertex], SimMesh.RestPositions[Vertex]);
+					MaxError = FMath::Max(MaxError, Error);
+					SumError += Error;
+				}
+				UE_LOGF(LogSkeletalMesh, Verbose, "Nanite cloth: mesh LOD %d (%d steps, %d simulated vertices): finest rest pose rebuilt with error avg %.4f max %.4f.",
+					MeshLOD, NumSteps, CoarsePositions.Num(), float(SumError / FMath::Max(1, Positions.Num())), MaxError);
+			}
+		}
+	}
+}
+
+void FSkeletalMeshObjectNanite::InitNaniteCloth(const FSkinnedMeshSceneProxyDesc& InMeshDesc)
+{
+	// Nanite cloth data maps onto the finest simulation meshes (clothing LOD 0) of the clothing assets bound to the skeletal mesh's LOD 0, in one
+	// triangle index space: their triangles in clothing asset order, with the Nanite cloth build's rules (InitNaniteClothInput in
+	// SkeletalMeshBuilder.cpp, AppendSimMesh in NaniteEncodeCloth.cpp), which these must follow. Coarser simulation LODs rebuild the finest
+	// one's pose from theirs (InitNaniteClothLODSteps).
+	static constexpr int32 MaxClothAssets = MAX_int8;	// The Nanite cloth build's limit
+
+	const USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(InMeshDesc.GetSkinnedAsset());
+	if (!SkeletalMesh || !SkeletalMeshRenderData || SkeletalMeshRenderData->LODRenderData.IsEmpty() ||
+		!UE::SkeletalRender::Settings::IsClothEnabled(GetFeatureLevelShaderPlatform(FeatureLevel)))
+	{
+		return;
+	}
+
+	const TArray<UClothingAssetBase*>& ClothingAssets = SkeletalMesh->GetMeshClothingAssets();
+	const TArray<FSkelMeshRenderSection>& Sections = SkeletalMeshRenderData->LODRenderData[0].RenderSections;
+	const int32 NumAssets = FMath::Min(ClothingAssets.Num(), MaxClothAssets);
+
+	TArray<FNaniteClothSimMesh> SimMeshes;
+	SimMeshes.SetNum(NumAssets);
+
+	uint32 NumVertices = 0;
+	bool bAnyValid = false;
+	for (int32 Asset = 0; Asset < NumAssets; ++Asset)
+	{
+		const UClothingAssetBase* ClothingAsset = ClothingAssets[Asset];
+		const bool bBound = ClothingAsset && Sections.ContainsByPredicate([ClothingAsset](const FSkelMeshRenderSection& Section)
+		{
+			return Section.HasClothingData() && Section.ClothingData.AssetGuid == ClothingAsset->GetAssetGuid();
+		});
+		if (!bBound)
+		{
+			continue;
+		}
+
+		FNaniteClothSimMesh& SimMesh = SimMeshes[Asset];
+		TArray<float> MaxDistances;
+		const int32 FinestClothLOD = 0;
+		ClothingAsset->GetClothLODSimulationMesh(FinestClothLOD, SimMesh.RestPositions, SimMesh.Indices, MaxDistances);
+
+		const int32 NumAssetVertices = SimMesh.RestPositions.Num();
+		bool bValidIndices = NumAssetVertices > 0 && SimMesh.Indices.Num() > 0 && (SimMesh.Indices.Num() % 3) == 0;
+		for (int32 Index = 0; bValidIndices && Index < SimMesh.Indices.Num(); ++Index)
+		{
+			bValidIndices = SimMesh.Indices[Index] < uint32(NumAssetVertices);
+		}
+
+		if (!bValidIndices)
+		{
+			SimMesh = FNaniteClothSimMesh();
+			continue;
+		}
+
+		SimMesh.FirstVertex = NumVertices;
+		NumVertices += uint32(NumAssetVertices);
+
+		// Rest normals as the Nanite cloth build computes them
+		FNaniteClothSimMesh::ComputeNormals(SimMesh.RestPositions, SimMesh.Indices, SimMesh.RestNormals);
+
+		// Kinematic vertices, with the threshold non-Nanite cloth uses to blend back to the skinned mesh (FPointWeightMap::IsBelowThreshold)
+		if (MaxDistances.Num() == NumAssetVertices)
+		{
+			static constexpr float FixedMaxDistance = 0.1f;
+			bool bAnyFixed = false;
+			SimMesh.FixedVertices.Init(false, NumAssetVertices);
+			for (int32 Index = 0; Index < NumAssetVertices; ++Index)
+			{
+				const bool bFixed = MaxDistances[Index] <= FixedMaxDistance;
+				SimMesh.FixedVertices[Index] = bFixed;
+				bAnyFixed |= bFixed;
+			}
+			if (!bAnyFixed)
+			{
+				SimMesh.FixedVertices.Empty();
+			}
+		}
+		SimMesh.bSmoothTransition = ClothingAsset->UsesSmoothTransition(0);
+
+		InitNaniteClothLODSteps(*ClothingAsset, SkeletalMesh->GetLODNum(), SimMesh);
+
+		UE_LOGF(LogSkeletalMesh, Verbose, "Nanite cloth: %ls, clothing asset %d: %d simulated vertices (%d kinematic) from %u, smooth transition %d, %d coarser simulation LODs, steps per mesh LOD [%ls].",
+			*SkeletalMesh->GetName(), Asset, NumAssetVertices, SimMesh.FixedVertices.CountSetBits(), SimMesh.FirstVertex, SimMesh.bSmoothTransition ? 1 : 0,
+			SimMesh.LODSteps.Num(), *FString::JoinBy(SimMesh.MeshLODNumSteps, TEXT(", "), [](int32 NumSteps) { return FString::FromInt(NumSteps); }));
+
+		bAnyValid = true;
+	}
+
+	// The shaders index the shared vertices with 24 bits (NANITE_CLOTH_MAX_VERTICES)
+	static constexpr uint32 MaxVertices = 1u << 24;
+	if (NumVertices > MaxVertices)
+	{
+		UE_LOGF(LogSkeletalMesh, Warning, "Nanite cloth: %ls has %u simulated vertices, more than %u: its cloth renders skinned.", *SkeletalMesh->GetName(), NumVertices, MaxVertices);
+		return;
+	}
+
+	if (bAnyValid)
+	{
+		NaniteClothSimMeshes = MoveTemp(SimMeshes);
+		SkinningSceneExtensionPrivateData.bHasSceneDeformationInputs = true;
+	}
+}
+
+void FSkeletalMeshObjectNanite::GetDeformationInputs(FDeformationInputs& OutInputs) const
+{
+	check(DynamicData);
+
+	OutInputs.LODIndex = DynamicData->LODIndex;
+	OutInputs.FrameNumber = DynamicData->BoneTransformFrameNumber;
+	OutInputs.bHasChangedMorphTargets = false;
+	OutInputs.MorphTargetWeights = {};
+	OutInputs.ActiveMorphTargets = nullptr;
+	OutInputs.ExternalMorphs.Reset();
+	OutInputs.bShouldBlendMorphsOnCPU = false;
+
+	const bool bHasCloth = HasNaniteCloth() && !DynamicData->ClothingSimData.IsEmpty() && DynamicData->ClothBlendWeight > 0.0f;
+	OutInputs.ClothSimulData = bHasCloth ? &DynamicData->ClothingSimData : nullptr;
+	OutInputs.NaniteClothSimMeshes = NaniteClothSimMeshes;
+	OutInputs.ClothWorldScale = FVector3f(WorldScale);
+	OutInputs.ClothBlendWeight = DynamicData->ClothBlendWeight;
 }
 
 int32 FSkeletalMeshObjectNanite::GetLOD() const

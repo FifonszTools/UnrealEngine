@@ -7,6 +7,7 @@
 #include "Cluster.h"
 #include "ClusterDAG.h"
 #include "NaniteEncodeShared.h"
+#include "Math/Float16.h"
 
 #define BVH_BUILD_WRITE_GRAPHVIZ	0
 
@@ -91,6 +92,31 @@ static TArray<uint32> MergeLists(const TArray<uint32>& List0, const TArray<uint3
 	return MergedList;
 }
 
+// Nanite cloth: nodes containing cloth clusters list a cloth pseudo bone (NANITE_CLOTH_NODE_BONE_FIRST), with the largest margin (offset
+// plus extrapolation) of the cloth clusters under the node. In a sorted list, the last pseudo bone has the largest margin.
+static uint32 GetClothNodeBone(const FCluster& Cluster)
+{
+	FFloat16 OffsetMin, OffsetMax;
+	OffsetMin.Encoded = uint16(Cluster.ClothData[2] & 0xFFFFu);
+	OffsetMax.Encoded = uint16(Cluster.ClothData[2] >> 16);
+	const float MaxOffset = FMath::Max(FMath::Abs(OffsetMin.GetFloat()), FMath::Abs(OffsetMax.GetFloat()));
+	const uint32 ExtrapolationMargin = Cluster.ClothData[0] >> 21;
+	const float Units = FMath::CeilToFloat(MaxOffset / NANITE_CLOTH_NODE_MARGIN_UNIT) + float(ExtrapolationMargin);
+	const uint32 Margin = (ExtrapolationMargin != NANITE_CLOTH_EXTRAPOLATION_MARGIN_UNBOUNDED && Units < float(NANITE_CLOTH_NODE_MARGIN_UNBOUNDED)) ? uint32(Units) : NANITE_CLOTH_NODE_MARGIN_UNBOUNDED;
+	return NANITE_CLOTH_NODE_BONE_FIRST | Margin;
+}
+
+static void CollapseClothNodeBones(TArray<uint32>& List)
+{
+	for (int32 Index = List.Num() - 2; Index >= 0; --Index)
+	{
+		if (List[Index] >= NANITE_CLOTH_NODE_BONE_FIRST && List[Index + 1] >= NANITE_CLOTH_NODE_BONE_FIRST)
+		{
+			List.RemoveAt(Index);
+		}
+	}
+}
+
 static void AppendToBoneList(TArray<uint32>& List, const TArray<uint32>& ToAppend, bool& bOverflow)
 {
 	if (bOverflow)
@@ -104,6 +130,7 @@ static void AppendToBoneList(TArray<uint32>& List, const TArray<uint32>& ToAppen
 	}
 
 	List = MergeLists(List, ToAppend);
+	CollapseClothNodeBones(List);
 	if (List.Num() > NANITE_MAX_HIERARCHY_BONE_INFLUENCES)
 	{
 		List.Empty();
@@ -662,9 +689,10 @@ static void PackHierarchyNode(FResources& Resources, FPackedHierarchyNode& OutNo
 
 // Collect the unique set of bone indices influencing a cluster group part, sorted by bone index.
 // Sort order also provides GPU cache locality when loading bone transforms (which are laid out by index).
-static TArray<uint32> GatherPartBoneIndices(const FClusterGroupPart& Part, const TArray<FEncodingInfo>& EncodingInfos)
+static TArray<uint32> GatherPartBoneIndices(const FClusterGroupPart& Part, const TArray<FCluster>& Clusters, const TArray<FEncodingInfo>& EncodingInfos)
 {
 	TArray<uint32> BoneIndices;
+	uint32 ClothNodeBone = 0;
 
 	for (const uint32 ClusterIndex : Part.Clusters)
 	{
@@ -677,15 +705,35 @@ static TArray<uint32> GatherPartBoneIndices(const FClusterGroupPart& Part, const
 
 		for (const FClusterBoneInfluence& BoneInfluence : ClusterBones)
 		{
+			if (BoneInfluence.BoneIndex >= NANITE_CLOTH_NODE_BONE_FIRST)
+			{
+				// Would read as a cloth pseudo bone: fall back to the instance bounds
+				return TArray<uint32>();
+			}
+
 			BoneIndices.AddUnique(BoneInfluence.BoneIndex);
 			if (BoneIndices.Num() > NANITE_MAX_HIERARCHY_BONE_INFLUENCES)
 			{
 				return TArray<uint32>();
 			}
 		}
+
+		const FCluster& Cluster = Clusters[ClusterIndex];
+		if (!Cluster.ClothData.IsEmpty())
+		{
+			ClothNodeBone = FMath::Max(ClothNodeBone, GetClothNodeBone(Cluster));
+		}
 	}
 
 	BoneIndices.Sort();
+	if (ClothNodeBone != 0)
+	{
+		if (BoneIndices.Num() >= NANITE_MAX_HIERARCHY_BONE_INFLUENCES)
+		{
+			return TArray<uint32>();
+		}
+		BoneIndices.Add(ClothNodeBone);	// Above all bones: the list stays sorted
+	}
 	return BoneIndices;
 }
 
@@ -733,7 +781,7 @@ static uint32 BuildHierarchy(
 			Node.Bound = Part.Bounds;
 			if (!bAssemblyPart)
 			{
-				Node.BoneIndices = GatherPartBoneIndices(Part, EncodingInfos);
+				Node.BoneIndices = GatherPartBoneIndices(Part, ClusterDAG.Clusters, EncodingInfos);
 			}
 			Node.PartIndex = PartIndex;
 			Node.MipLevel = Group.MipLevel + 1;

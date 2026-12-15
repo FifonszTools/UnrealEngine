@@ -239,6 +239,16 @@ void PrintStats()
 	Newline(Context);
 
 	Context.Pos.x = ItemX;
+	Print(Context, TEXT("ClothClust"), FontYellow);
+	PrintLeftAlign(Context, InStatsBuffer[0].NumClothClusters);
+	Newline(Context);
+
+	Context.Pos.x = ItemX;
+	Print(Context, TEXT("ClothVerts"), FontYellow);
+	PrintLeftAlign(Context, InStatsBuffer[0].NumClothVerts);
+	Newline(Context);
+
+	Context.Pos.x = ItemX;
 	Print(Context, TEXT("    Bricks"), FontYellow);
 	PrintLeftAlign(Context, InStatsBuffer[0].NumBricks);
 	Newline(Context);
@@ -252,7 +262,7 @@ void PrintStats()
 	Print(Context, TEXT("LGE P-RECT"), FontYellow);
 	PrintLeftAlign(Context, InStatsBuffer[0].NumLargePageRectClusters);
 #else
-	Context.Pos.y += 8 * ShaderPrintData.FontSpacing.y;
+	Context.Pos.y += 10 * ShaderPrintData.FontSpacing.y;
 #endif // PRINT_PASS == 2
 
 #if PRINT_PASS == 3
@@ -696,6 +706,8 @@ void ExtractVSMPerformanceFeedback(
 
 groupshared uint GroupNumTris;
 groupshared uint GroupNumVerts;
+groupshared uint GroupNumClothClusters;
+groupshared uint GroupNumClothVerts;
 groupshared uint GroupNumBricks;
 groupshared uint GroupNumBrickThreads;
 groupshared uint GroupIndexDataSize;
@@ -714,6 +726,8 @@ void CalculateClusterStats(
 	{
 		GroupNumTris = 0;
 		GroupNumVerts = 0;
+		GroupNumClothClusters = 0;
+		GroupNumClothVerts = 0;
 		GroupNumBricks = 0;
 		GroupNumBrickThreads = 0;
 		GroupIndexDataSize = 0;
@@ -741,6 +755,12 @@ void CalculateClusterStats(
 		if(Cluster.NumTris > 0)
 		{
 			InterlockedAdd(GroupNumVerts, Cluster.NumVerts);
+
+			if (Cluster.ClothDataOffset != 0u)
+			{
+				InterlockedAdd(GroupNumClothClusters, 1u);
+				InterlockedAdd(GroupNumClothVerts, Cluster.NumVerts);
+			}
 		}
 		else
 		{
@@ -755,6 +775,8 @@ void CalculateClusterStats(
 	{
 		InterlockedAdd(OutStatsBuffer[0].NumTris,  GroupNumTris);
 		InterlockedAdd(OutStatsBuffer[0].NumVerts, GroupNumVerts);
+		InterlockedAdd(OutStatsBuffer[0].NumClothClusters, GroupNumClothClusters);
+		InterlockedAdd(OutStatsBuffer[0].NumClothVerts, GroupNumClothVerts);
 		InterlockedAdd(OutStatsBuffer[0].NumBricks, GroupNumBricks);
 		InterlockedAdd(OutStatsBuffer[0].NumBrickThreads, GroupNumBrickThreads);
 	}

@@ -131,6 +131,117 @@ struct FSkinBatchVertexFactoryUserData
 struct FSkinnedMeshSceneProxyDesc;
 struct FSkinnedMeshSceneProxyDynamicData;
 
+/**
+ * Rest pose of a clothing asset's finest simulation mesh (clothing LOD 0), which Nanite cloth data maps onto. The simulation meshes of a
+ * skeletal mesh's clothing assets share one triangle index space, the Nanite cloth build's: their triangles in clothing asset order, invalid
+ * ones having none (see FSkeletalMeshObjectNanite::InitNaniteCloth).
+ */
+struct FNaniteClothSimMesh
+{
+	TArray<uint32> Indices;
+	TArray<FVector3f> RestPositions;
+	TArray<FVector3f> RestNormals;
+	TBitArray<> FixedVertices;			// Kinematic vertices (max distance near 0), empty if none
+	uint32 FirstVertex = 0;				// In the vertices shared by the clothing assets' simulation meshes
+	bool bSmoothTransition = false;		// UClothingAssetBase::UsesSmoothTransition
+	bool bDisabled = false;				// Never gets a pose (its cloth renders skinned), but keeps its place in the shared vertices
+
+	/**
+	 * Rebuilding the finest simulation LOD's pose from a coarser LOD's: step S takes clothing LOD Finest + S + 1 to Finest + S, with the
+	 * clothing asset's transition data (UClothingAssetBase::GetSimulationLODTransition).
+	 */
+	struct FLODStep
+	{
+		TArray<uint32> Indices;						// Of the finer LOD, for its normals
+		TArray<uint32> CoarserIndices;				// Of the coarser LOD, for its normals
+		TArray<FUintVector3> CoarserVertices;		// Per finer vertex
+		TArray<FVector4f> BarycentricsAndOffsets;	// Per finer vertex
+		int32 NumCoarserVertices = 0;
+	};
+	TArray<FLODStep> LODSteps;
+
+	/** Per skeletal mesh LOD, the number of steps from its simulation LOD to the finest one, INDEX_NONE if it can't be rebuilt. */
+	TArray<int32> MeshLODNumSteps;
+
+	bool IsValid() const
+	{
+		return !Indices.IsEmpty() && !RestPositions.IsEmpty() && RestPositions.Num() == RestNormals.Num();
+	}
+
+	/**
+	 * Rebuilds the finest simulation LOD's positions and normals from a coarser LOD's positions, NumSteps clothing LODs coarser: P = sum(b (X + d N))
+	 * per step, offsets scaled by OffsetScale (the world scale, like the Nanite cloth mapping's offsets). N are computed from the positions in
+	 * the convention the transition data was built with, which the simulation's own normals don't necessarily follow.
+	 */
+	bool Upsample(int32 NumSteps, TConstArrayView<FVector3f> InPositions, const FVector3f& OffsetScale, TArray<FVector3f>& OutPositions, TArray<FVector3f>& OutNormals) const
+	{
+		if (NumSteps <= 0 || NumSteps > LODSteps.Num() || InPositions.Num() != LODSteps[NumSteps - 1].NumCoarserVertices)
+		{
+			return false;
+		}
+
+		OutPositions = TArray<FVector3f>(InPositions);
+		ComputeNormals(OutPositions, LODSteps[NumSteps - 1].CoarserIndices, OutNormals);
+		TArray<FVector3f> FinerPositions;
+
+		for (int32 Step = NumSteps - 1; Step >= 0; --Step)
+		{
+			const FLODStep& LODStep = LODSteps[Step];
+			if (OutPositions.Num() != LODStep.NumCoarserVertices || OutNormals.Num() != LODStep.NumCoarserVertices)
+			{
+				return false;
+			}
+
+			FinerPositions.SetNumUninitialized(LODStep.CoarserVertices.Num());
+			for (int32 Vertex = 0; Vertex < LODStep.CoarserVertices.Num(); ++Vertex)
+			{
+				const FUintVector3& Coarser = LODStep.CoarserVertices[Vertex];
+				const FVector4f& BaryAndOffset = LODStep.BarycentricsAndOffsets[Vertex];
+				const FVector3f Offset = OffsetScale * BaryAndOffset.W;
+				FinerPositions[Vertex] =
+					BaryAndOffset.X * (OutPositions[Coarser.X] + Offset * OutNormals[Coarser.X]) +
+					BaryAndOffset.Y * (OutPositions[Coarser.Y] + Offset * OutNormals[Coarser.Y]) +
+					BaryAndOffset.Z * (OutPositions[Coarser.Z] + Offset * OutNormals[Coarser.Z]);
+			}
+
+			Swap(OutPositions, FinerPositions);
+			ComputeNormals(OutPositions, LODStep.Indices, OutNormals);
+		}
+
+		return true;
+	}
+
+	/**
+	 * Normals in the convention of the simulation's normals, which the Nanite cloth build and the clothing transition data use: averaged unit
+	 * triangle normals (ClothingMeshUtils::ClothMeshDesc::ComputeAveragedNormals), negated like GetPointBaryAndDistWithNormals does.
+	 */
+	static void ComputeNormals(TConstArrayView<FVector3f> Positions, TConstArrayView<uint32> Indices, TArray<FVector3f>& OutNormals)
+	{
+		OutNormals.Init(FVector3f::ZeroVector, Positions.Num());
+		for (int32 Index = 0; Index + 2 < Indices.Num(); Index += 3)
+		{
+			const uint32 I0 = Indices[Index + 0];
+			const uint32 I1 = Indices[Index + 1];
+			const uint32 I2 = Indices[Index + 2];
+			FVector3f Normal = (Positions[I1] - Positions[I0]) ^ (Positions[I2] - Positions[I0]);
+			if (Normal.Normalize())
+			{
+				OutNormals[I0] += Normal;
+				OutNormals[I1] += Normal;
+				OutNormals[I2] += Normal;
+			}
+		}
+
+		for (FVector3f& Normal : OutNormals)
+		{
+			if (!Normal.Normalize())
+			{
+				Normal = -FVector3f::XAxisVector;	// ComputeAveragedNormals' fallback, negated like the normals
+			}
+		}
+	}
+};
+
 class FSkeletalMeshObject : public FDeferredCleanupInterface
 {
 public:
@@ -307,6 +418,9 @@ public:
 		TArray<FExternalMorphs, TInlineAllocator<2>> ExternalMorphs;
 		const TMap<int32, FClothSimulData>* ClothSimulData = nullptr;
 
+		/** Nanite meshes: the simulation meshes their cloth data maps onto, by clothing asset index (in the order of their shared triangle index space). Empty for other meshes. */
+		TConstArrayView<FNaniteClothSimMesh> NaniteClothSimMeshes;
+
 		FVector3f ClothWorldScale = FVector3f::OneVector;
 		float ClothBlendWeight = 0.0f;
 		uint32 FrameNumber = 0;
@@ -317,6 +431,15 @@ public:
 	};
 
 	virtual void GetDeformationInputs(FDeformationInputs& OutInputs) const {}
+
+	/** Whether Nanite cloth follows the simulation of the clothing asset (GetMeshClothingAssets index). */
+	virtual bool HasNaniteCloth(int32 ClothAssetIndex) const { return false; }
+
+	/**
+	 * Makes Nanite cloth ignore the simulation of a clothing asset, so all its cloth renders skinned. For the scene proxy, when a section
+	 * bound to the clothing asset can't render cloth (its material isn't used with clothing): call before the proxy is added to the scene.
+	 */
+	virtual void DisableNaniteCloth(int32 ClothAssetIndex) {}
 
 	/**
 	 * If we are caching geometry deformation through skin-cache/mesh-deformers or other, then this returns the currently cached geoemtry.

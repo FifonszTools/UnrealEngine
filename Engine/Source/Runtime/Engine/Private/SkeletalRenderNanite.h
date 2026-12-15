@@ -70,6 +70,11 @@ public:
 	TArray<FTransform> ComponentSpaceTransforms;
 #endif
 
+	/** Cloth simulation of the update, by clothing asset index; empty without Nanite cloth. */
+	TMap<int32, FClothSimulData> ClothingSimData;
+	FMatrix ClothObjectLocalToWorld = FMatrix::Identity;
+	float ClothBlendWeight = 0.0f;
+
 	uint32 BoneTransformFrameNumber;
 	uint32 RevisionNumber;
 	uint32 PreviousRevisionNumber;
@@ -129,6 +134,27 @@ public:
 
 	virtual FSkinWeightVertexBufferInfo GetSkinWeightVertexBuffer_RenderThread(int32 LODIndex) const override;
 
+	virtual void GetDeformationInputs(FDeformationInputs& OutInputs) const override;
+
+	/** Whether the mesh has clothing assets whose simulation its Nanite cloth data maps onto. */
+	bool HasNaniteCloth() const
+	{
+		return NaniteClothSimMeshes.ContainsByPredicate([](const FNaniteClothSimMesh& SimMesh) { return SimMesh.IsValid() && !SimMesh.bDisabled; });
+	}
+
+	virtual bool HasNaniteCloth(int32 ClothAssetIndex) const override
+	{
+		return NaniteClothSimMeshes.IsValidIndex(ClothAssetIndex) && NaniteClothSimMeshes[ClothAssetIndex].IsValid() && !NaniteClothSimMeshes[ClothAssetIndex].bDisabled;
+	}
+
+	virtual void DisableNaniteCloth(int32 ClothAssetIndex) override
+	{
+		if (NaniteClothSimMeshes.IsValidIndex(ClothAssetIndex))
+		{
+			NaniteClothSimMeshes[ClothAssetIndex].bDisabled = true;
+		}
+	}
+
 #if RHI_RAYTRACING	
 	FRayTracingGeometry RayTracingGeometry;
 	
@@ -162,6 +188,7 @@ private:
 
 	void ProcessUpdatedDynamicData(FRHICommandList& RHICmdList, FGPUSkinCache* GPUSkinCache);
 	void UpdateBoneData(FRHICommandList& RHICmdList);
+	void InitNaniteCloth(const FSkinnedMeshSceneProxyDesc& InMeshDesc);
 
 	struct FSkeletalMeshObjectLOD
 	{
@@ -197,6 +224,10 @@ private:
 	FSkeletalMeshUpdateHandle UpdateHandle;
 
 	Nanite::FMaterialAudit NaniteMaterials;
+
+	/** By clothing asset index; empty when the mesh has no clothing assets or cloth doesn't render. Immutable after construction. */
+	TArray<FNaniteClothSimMesh> NaniteClothSimMeshes;
+
 	bool bHasValidMaterials = false;
 	uint32 LastRayTracingBoneTransformUpdate = INDEX_NONE;
 

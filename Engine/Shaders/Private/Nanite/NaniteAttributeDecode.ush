@@ -430,6 +430,7 @@ uint RemapRasterBin(uint InBinIndex, uint InRenderFlags, FNaniteMaterialFlags Ma
 		const bool bSplineMesh	= !bCurve && !bVoxel && MaterialFlags.bSplineMesh;
 		const bool bCastShadow	= select(bShadowPass, MaterialFlags.bCastShadow, false);
 		const bool bSkinningActive = MaterialFlags.bSkinnedMesh && bIsDeforming;
+		const bool bCloth		= !bCurve && !bVoxel && MaterialFlags.bCloth && bSkinningActive;
 		
 		InBinIndex  = NANITE_FIXED_FUNCTION_BIN;
 		InBinIndex |= select(bTwoSided,			NANITE_FIXED_FUNCTION_BIN_TWOSIDED,		0x0u);
@@ -438,6 +439,7 @@ uint RemapRasterBin(uint InBinIndex, uint InRenderFlags, FNaniteMaterialFlags Ma
 		InBinIndex |= select(bCastShadow,		NANITE_FIXED_FUNCTION_BIN_CAST_SHADOW,	0x0u);
 		InBinIndex |= select(bVoxel,			NANITE_FIXED_FUNCTION_BIN_VOXEL,		0x0u);
 		InBinIndex |= select(bCurve,			NANITE_FIXED_FUNCTION_BIN_CURVE,		0x0u);
+		InBinIndex |= select(bCloth,			NANITE_FIXED_FUNCTION_BIN_CLOTH,		0x0u);
 	}
 
 	return InBinIndex;

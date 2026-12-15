@@ -148,7 +148,8 @@ void TransformNodeCullingBounds(
 	const bool bIsShadowPass = (RenderFlags & NANITE_RENDER_FLAG_IS_SHADOW_PASS) != 0;
 #endif
 	const float3 LocalWPOExtent = GetLocalMaxWPOExtent(PrimitiveData, InstanceData, bEnableWPOBoundsExpansion);
-	Bounds.BoxExtent += LocalWPOExtent + GetMaxMaterialDisplacementExtent(PrimitiveData, bFallbackRaster, bIsShadowPass);
+	const float3 LocalMaterialExtent = LocalWPOExtent + GetMaxMaterialDisplacementExtent(PrimitiveData, bFallbackRaster, bIsShadowPass);
+	Bounds.BoxExtent += LocalMaterialExtent;
 	
 	if ((PrimitiveData.Flags & PRIMITIVE_SCENE_DATA_FLAG_SKINNED_MESH) != 0
 		&& !bIsAssemblyPart // TODO: Nanite-Assemblies: Remove this when part bone transforms are accessible
@@ -194,6 +195,14 @@ void TransformNodeCullingBounds(
 			{
 				const uint PackedBoneIndices = HierarchyBuffer.Load((PrimitiveData.NaniteHierarchyOffset + HierarchyNodeSlice.BoneIndicesOffsetInDwords + (i >> 1u)) * 4);
 				const uint BoneIndex = BitFieldExtractU32(PackedBoneIndices, NANITE_MAX_BONE_INDEX_BITS, (i & 1u) ? NANITE_MAX_BONE_INDEX_BITS : 0u);
+
+				BRANCH
+				if (BoneIndex >= NANITE_CLOTH_NODE_BONE_FIRST)
+				{
+					ExtendNaniteClothNodeBounds(SkinningHeader, BoneIndex, LocalMaterialExtent, InstanceData.LocalBoundsCenter, InstanceData.LocalBoundsExtent, BoundsMin, BoundsMax);
+					continue;
+				}
+
 				const float4x3 BoneTransform = LoadSkinningBoneTransform(GetSkinningBoneTransformOffset(SkinningHeader, InstanceData.SkinningData, false) + BoneIndex);
 
 				const float3 Center	= mul(float4(Bounds.BoxCenter, 1.0f), BoneTransform);
@@ -213,6 +222,14 @@ void TransformNodeCullingBounds(
 
 			Bounds.BoxExtent = InstanceData.LocalBoundsExtent;
 			Bounds.BoxCenter = InstanceData.LocalBoundsCenter;
+		}
+
+		// Nanite cloth moves cloth clusters away from their skinned bounds: cloth clusters add the simulated positions of their clothing
+		// asset. Nodes containing cloth clusters add them through a pseudo bone in their bone list (above).
+		BRANCH
+		if (bCompileTimeCluster && SkinningHeader.bHasNaniteCloth && Cluster.ClothDataOffset != 0u)
+		{
+			ExtendNaniteClothClusterBounds(SkinningHeader, Cluster, LocalMaterialExtent, InstanceData.LocalBoundsCenter, InstanceData.LocalBoundsExtent, Bounds.BoxCenter, Bounds.BoxExtent);
 		}
 
 		// TODO: Implement LOD Bound deformation for skinning

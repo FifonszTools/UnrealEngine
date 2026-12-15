@@ -202,6 +202,7 @@ private:
 		uint32 UniqueAnimationCount              = 1;
 		uint32 RecomputeTangentsMaterialMask     = 0;
 		uint32 RecomputeTangentsVertexMask[2]    = { 0, 0 };
+		uint32 NaniteClothRecordOffset           = INDEX_NONE; // Byte offset in the deformation input storage, set at header upload
 		uint16 MaxTransformCount                 = 0;
 		uint16 MaxBoneMapCount                   = 0;
 		uint16 MaxBoneHierarchyCount             = 0;
@@ -238,6 +239,8 @@ private:
 				Output.RecomputeTangentsMaterialMask = RecomputeTangentsMaterialMask;
 				Output.RecomputeTangentsVertexMask0 = RecomputeTangentsVertexMask[0];
 				Output.RecomputeTangentsVertexMask1 = RecomputeTangentsVertexMask[1];
+				Output.bHasNaniteCloth			= NaniteClothRecordOffset != INDEX_NONE;
+				Output.NaniteClothRecordOffset	= NaniteClothRecordOffset != INDEX_NONE ? NaniteClothRecordOffset : 0;
 				return Output;
 			}
 
@@ -253,6 +256,8 @@ private:
 			Output.RecomputeTangentsMaterialMask = RecomputeTangentsMaterialMask;
 			Output.RecomputeTangentsVertexMask0 = RecomputeTangentsVertexMask[0];
 			Output.RecomputeTangentsVertexMask1 = RecomputeTangentsVertexMask[1];
+			Output.bHasNaniteCloth			= NaniteClothRecordOffset != INDEX_NONE;
+			Output.NaniteClothRecordOffset	= NaniteClothRecordOffset != INDEX_NONE ? NaniteClothRecordOffset : 0;
 			return Output;
 		}
 

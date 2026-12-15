@@ -175,6 +175,12 @@ public:
 	/** Appends the cloth sections of the primitive's LOD; returns none when the LOD has no cloth sections or cloth rendering is disabled. */
 	UE::DeformationInputs::FClothSections AppendClothSections(int32 PrimitiveIndex, int32 LODIndex, TArray<UE::HLSL::FClothSectionHeader, SceneRenderingAllocator>& OutSections) const;
 
+	/**
+	 * Byte offset of the primitive's Nanite cloth record in the storage (NANITE_CLOTH_RECORD_* layout), INDEX_NONE when none of its
+	 * clothing assets has a pose the Nanite cloth data maps onto (once the gather task completed).
+	 */
+	uint32 GetNaniteClothRecordOffset(int32 PrimitiveIndex) const;
+
 	/** Null until an AddPasses has morph delta or cloth pose ranges to store. */
 	FRDGBufferRef RegisterStorage(FRDGBuilder& GraphBuilder) const
 	{
@@ -228,6 +234,28 @@ private:
 		FMorphDeltaRange RayTracingDeltas;
 	};
 
+	/**
+	 * Nanite cloth: the simulation meshes of all clothing assets in the Nanite cloth build's triangle index space (FNaniteClothSimMesh::FirstVertex),
+	 * one pose in local space for all of them, and the record Nanite shaders read them through (NANITE_CLOTH_RECORD_*).
+	 */
+	struct FNaniteCloth
+	{
+		/** Triangle indices then rest positions and normals, written once. */
+		UE::SkinningCache::FBlock SimMeshBlock;
+		uint32 IndexOffset = 0;
+		uint32 RestPoseOffset = 0;
+		uint32 NumVertices = 0;
+		uint32 NumIndices = 0;
+
+		/** Written on every update with a pose, for the clothing assets with a pose. */
+		FClothPoseRange Pose;
+		/** The clothing assets with a pose in the current half, by clothing asset index. */
+		TBitArray<> PoseAssets;
+
+		/** Written on every update with a pose; Nanite shaders find it through the primitive's skinning header. */
+		UE::SkinningCache::FBlock RecordBlock;
+	};
+
 	struct FCloth
 	{
 		TArray<FClothPoseRange, TInlineAllocator<1>> Poses;
@@ -242,6 +270,7 @@ private:
 		const FSkeletalMeshRenderData* RenderData = nullptr;
 		FMorphs Morphs;
 		FCloth Cloth;
+		FNaniteCloth NaniteCloth;
 	};
 
 	void ReleaseRange(FMorphDeltaRange& Range);

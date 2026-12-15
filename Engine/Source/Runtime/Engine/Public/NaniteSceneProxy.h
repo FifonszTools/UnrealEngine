@@ -266,6 +266,7 @@ public:
 		uint8 bTranslucent					: 1 = false;
 		uint8 bCastShadow					: 1 = false;
 		uint8 bAlwaysEvaluateWPO			: 1 = false;
+		uint8 bCloth						: 1 = false;	// Skinned with Nanite cloth
 	#if WITH_EDITORONLY_DATA
 		uint8 bSelected						: 1 = false;
 	#endif

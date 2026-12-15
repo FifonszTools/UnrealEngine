@@ -4443,7 +4443,7 @@ void USkeletalMesh::BeginPostLoadInternal(FSkinnedAssetPostLoadContext& Context)
 
 #if WITH_EDITORONLY_DATA
 // Nanite cloth data version: in the derived data key of the meshes with clothing assets, and in the class schema for incremental cooks
-static const TCHAR* const GNaniteClothDataVersion = TEXT("_NSKCLOTH_15");
+static const TCHAR* const GNaniteClothDataVersion = TEXT("_NSKCLOTH_18");
 
 void USkeletalMesh::AppendToClassSchema(FAppendToClassSchemaContext& Context)
 {

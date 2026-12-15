@@ -161,6 +161,11 @@ void FNaniteTranslucencyFactory::ModifyCompilationEnvironment(const FVertexFacto
 		}
 	}
 
+	// Nanite cloth is evaluated after skinning, for materials used with clothing (as FSkinnedSceneProxy enables it per section)
+	OutEnvironment.SetDefine(TEXT("USE_NANITE_CLOTH"), NaniteSkinnedMeshesSupported() &&
+		(Parameters.MaterialParameters.bIsUsedWithSkeletalMesh || Parameters.MaterialParameters.bIsDefaultMaterial) &&
+		(Parameters.MaterialParameters.bIsUsedWithAPEXCloth || Parameters.MaterialParameters.bIsDefaultMaterial) ? 1 : 0);
+
 	OutEnvironment.CompilerFlags.Add(CFLAG_ForceDXC);
 	OutEnvironment.CompilerFlags.Add(CFLAG_HLSL2021);
 	//OutEnvironment.CompilerFlags.Add(CFLAG_Wave32);

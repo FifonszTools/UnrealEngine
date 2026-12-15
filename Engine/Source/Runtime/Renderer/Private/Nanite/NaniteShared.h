@@ -632,6 +632,7 @@ struct FNaniteRasterPipeline
 	bool bPerPixelEval : 1 = false;
 	bool bSplineMesh : 1 = false;
 	bool bSkinnedMesh : 1 = false;
+	bool bCloth : 1 = false;			// Skinned with Nanite cloth (USE_NANITE_CLOTH)
 	bool bVoxel : 1 = false;
 	bool bCurve : 1 = false;
 	bool bHasWPODistance : 1 = false;
@@ -703,7 +704,8 @@ struct FNaniteRasterMaterialCacheKey
 			uint32 bSkinnedMesh					: 1;
 			uint32 bIsDisplacementFallback		: 1;
 			uint32 bExtinctionSplat				: 1;
-			uint32 Unused						: 12;
+			uint32 bCloth						: 1;
+			uint32 Unused						: 11;
 		};
 
 		uint32 Packed = 0;

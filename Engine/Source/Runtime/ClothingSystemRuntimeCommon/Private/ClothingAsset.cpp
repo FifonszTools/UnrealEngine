@@ -812,21 +812,11 @@ void UClothingAssetCommon::UpdateAllLODBiasMappings(USkeletalMesh* SkeletalMesh)
 
 void UClothingAssetCommon::GetSimulationMesh(const int32 InMeshLodIndex, TArray<FVector3f>& OutPositions, TArray<uint32>& OutIndices, TArray<float>& OutMaxDistances)const
 {
-	OutPositions.Reset();
-	OutIndices.Reset();
-	OutMaxDistances.Reset();
-
-	if (LodMap.IsValidIndex(InMeshLodIndex) && LodData.IsValidIndex(LodMap[InMeshLodIndex]))
+	if (!GetClothLODSimulationMesh(LodMap.IsValidIndex(InMeshLodIndex) ? LodMap[InMeshLodIndex] : INDEX_NONE, OutPositions, OutIndices, OutMaxDistances))
 	{
-		const FClothPhysicalMeshData& PhysicalMeshData = LodData[LodMap[InMeshLodIndex]].PhysicalMeshData;
-
-		OutPositions = PhysicalMeshData.Vertices;
-		OutIndices = PhysicalMeshData.Indices;
-		if (const FPointWeightMap* const MaxDistances = PhysicalMeshData.FindWeightMap(EWeightMapTargetCommon::MaxDistance);
-			MaxDistances && MaxDistances->Num() == OutPositions.Num())
-		{
-			OutMaxDistances = MaxDistances->Values;
-		}
+		OutPositions.Reset();
+		OutIndices.Reset();
+		OutMaxDistances.Reset();
 	}
 }
 
@@ -1035,6 +1025,87 @@ TArray<TPair<FText, FText>> UClothingAssetCommon::GetStats() const
 	return Stats;
 }
 #endif // WITH_EDITOR
+
+bool UClothingAssetCommon::GetClothLODSimulationMesh(const int32 InClothLodIndex, TArray<FVector3f>& OutPositions, TArray<uint32>& OutIndices, TArray<float>& OutMaxDistances) const
+{
+	OutPositions.Reset();
+	OutIndices.Reset();
+	OutMaxDistances.Reset();
+
+	if (!LodData.IsValidIndex(InClothLodIndex))
+	{
+		return false;
+	}
+
+	const FClothPhysicalMeshData& PhysicalMeshData = LodData[InClothLodIndex].PhysicalMeshData;
+
+	OutPositions = PhysicalMeshData.Vertices;
+	OutIndices = PhysicalMeshData.Indices;
+	if (const FPointWeightMap* const MaxDistances = PhysicalMeshData.FindWeightMap(EWeightMapTargetCommon::MaxDistance);
+		MaxDistances && MaxDistances->Num() == OutPositions.Num())
+	{
+		OutMaxDistances = MaxDistances->Values;
+	}
+	return true;
+}
+
+bool UClothingAssetCommon::UsesSmoothTransition(const int32 InMeshLodIndex) const
+{
+	return LodMap.IsValidIndex(InMeshLodIndex) && LodData.IsValidIndex(LodMap[InMeshLodIndex]) && LodData[LodMap[InMeshLodIndex]].bSmoothTransition;
+}
+
+int32 UClothingAssetCommon::GetSimulationLODIndex(const int32 InMeshLodIndex) const
+{
+	return LodMap.IsValidIndex(InMeshLodIndex) && LodData.IsValidIndex(LodMap[InMeshLodIndex]) ? LodMap[InMeshLodIndex] : INDEX_NONE;
+}
+
+bool UClothingAssetCommon::GetSimulationLODTransition(const int32 InClothLodIndex, TArray<uint32>& OutIndices, TArray<FUintVector3>& OutCoarserVertices,
+	TArray<FVector4f>& OutBarycentricsAndOffsets, int32& OutNumCoarserVertices, TArray<uint32>& OutCoarserIndices) const
+{
+	OutIndices.Reset();
+	OutCoarserIndices.Reset();
+	OutCoarserVertices.Reset();
+	OutBarycentricsAndOffsets.Reset();
+	OutNumCoarserVertices = 0;
+
+	if (!LodData.IsValidIndex(InClothLodIndex) || !LodData.IsValidIndex(InClothLodIndex + 1))
+	{
+		return false;
+	}
+
+	// TransitionDownSkinData: this LOD's simulation vertices on the next, lower detail, LOD (see BuildLodTransitionData)
+	const FClothLODDataCommon& Lod = LodData[InClothLodIndex];
+	const int32 NumVertices = Lod.PhysicalMeshData.Vertices.Num();
+	const int32 NumCoarserVertices = LodData[InClothLodIndex + 1].PhysicalMeshData.Vertices.Num();
+	// The transition data indexes the coarser LOD with 16 bits
+	if (NumVertices == 0 || Lod.TransitionDownSkinData.Num() != NumVertices || NumCoarserVertices > MAX_uint16 + 1)
+	{
+		return false;
+	}
+
+	OutCoarserVertices.Reserve(NumVertices);
+	OutBarycentricsAndOffsets.Reserve(NumVertices);
+	for (const FMeshToMeshVertData& VertData : Lod.TransitionDownSkinData)
+	{
+		const FUintVector3 Vertices(VertData.SourceMeshVertIndices[0], VertData.SourceMeshVertIndices[1], VertData.SourceMeshVertIndices[2]);
+		// Entries the transition build couldn't map are left zeroed: valid barycentrics sum to 1
+		const FVector4f& BarycentricsAndOffset = VertData.PositionBaryCoordsAndDist;
+		const bool bMapped = FMath::IsNearlyEqual(BarycentricsAndOffset.X + BarycentricsAndOffset.Y + BarycentricsAndOffset.Z, 1.0f, 1e-2f);
+		if (!bMapped || int32(Vertices.X) >= NumCoarserVertices || int32(Vertices.Y) >= NumCoarserVertices || int32(Vertices.Z) >= NumCoarserVertices)
+		{
+			OutCoarserVertices.Reset();
+			OutBarycentricsAndOffsets.Reset();
+			return false;
+		}
+		OutCoarserVertices.Add(Vertices);
+		OutBarycentricsAndOffsets.Add(VertData.PositionBaryCoordsAndDist);
+	}
+
+	OutIndices = Lod.PhysicalMeshData.Indices;
+	OutCoarserIndices = LodData[InClothLodIndex + 1].PhysicalMeshData.Indices;
+	OutNumCoarserVertices = NumCoarserVertices;
+	return true;
+}
 
 void UClothingAssetCommon::RefreshBoneMapping(USkeletalMesh* InSkelMesh)
 {

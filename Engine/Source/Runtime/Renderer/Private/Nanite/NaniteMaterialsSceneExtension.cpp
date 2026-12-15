@@ -4,6 +4,7 @@
 #include "NaniteMaterialsSceneExtension.h"
 
 #include "Async/ParallelFor.h"
+#include "ComponentRecreateRenderStateContext.h"
 #include "IndirectLightingSceneExtension.h"
 #include "LogRenderer.h"
 #include "Lumen/LumenSceneCardCapture.h"
@@ -76,6 +77,19 @@ static TAutoConsoleVariable<float> CVarNaniteMaterialBufferDefragLowWaterMark(
 	TEXT("Ratio of used to allocated memory at which to decide to defrag the Nanite material data buffer."),
 	ECVF_RenderThreadSafe
 );
+
+static bool GNaniteClothRasterBins = true;
+static FAutoConsoleVariableRef CVarNaniteClothRasterBins(
+	TEXT("r.Nanite.Cloth.RasterBins"),
+	GNaniteClothRasterBins,
+	TEXT("Whether material sections with Nanite cloth rasterize in the cloth raster bins (the raster shaders' cloth permutation). ")
+	TEXT("When false, they rasterize in the skinned bins and render skinned (their shading still evaluates cloth): for measuring ")
+	TEXT("the cost of the cloth code in the raster shaders."),
+	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable*)
+	{
+		FGlobalComponentRecreateRenderStateContext Context;
+	}),
+	ECVF_RenderThreadSafe);
 
 static int32 GNaniteMaterialBinCacheParallel = 1;
 static FAutoConsoleVariableRef CVarNaniteCacheMaterialBinsParallel(
@@ -285,6 +299,7 @@ static void BuildNaniteMaterialBins(FScene* Scene, FPrimitiveSceneInfo* Primitiv
 					if (RasterPipeline.bSkinnedMesh)
 					{
 						RasterPipeline.bSplineMesh = false;
+						RasterPipeline.bCloth = MaterialSection.bCloth && GNaniteClothRasterBins;
 					}
 					else
 					{

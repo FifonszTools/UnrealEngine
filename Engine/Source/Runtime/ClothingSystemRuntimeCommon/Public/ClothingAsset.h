@@ -237,6 +237,14 @@ public:
 	//~ End UObject interface
 #endif // WITH_EDITOR
 
+	UE_API virtual bool UsesSmoothTransition(const int32 InMeshLodIndex) const override;
+	UE_API virtual bool GetClothLODSimulationMesh(const int32 InClothLodIndex, TArray<FVector3f>& OutPositions, TArray<uint32>& OutIndices, TArray<float>& OutMaxDistances) const override;
+
+	UE_API virtual int32 GetSimulationLODIndex(const int32 InMeshLodIndex) const override;
+
+	UE_API virtual bool GetSimulationLODTransition(const int32 InClothLodIndex, TArray<uint32>& OutIndices, TArray<FUintVector3>& OutCoarserVertices,
+		TArray<FVector4f>& OutBarycentricsAndOffsets, int32& OutNumCoarserVertices, TArray<uint32>& OutCoarserIndices) const override;
+
 	/**
 	 * Rebuilds the \c UsedBoneIndices array from looking up the entries in the
 	 * \c UsedBoneNames array, in the \p InSkelMesh's reference skeleton.

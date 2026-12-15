@@ -2860,7 +2860,8 @@ FNaniteRasterPipeline FNaniteRasterPipeline::GetFixedFunctionPipeline(uint8 BinM
 	Pipeline.bIsTwoSided = (BinMask & NANITE_FIXED_FUNCTION_BIN_TWOSIDED) != 0;
 	Pipeline.bVoxel = (BinMask & NANITE_FIXED_FUNCTION_BIN_VOXEL) != 0;
 	Pipeline.bCurve = (BinMask & NANITE_FIXED_FUNCTION_BIN_CURVE) != 0;
-	Pipeline.bSplineMesh = (BinMask & NANITE_FIXED_FUNCTION_BIN_SPLINE) != 0;
+	Pipeline.bCloth = (BinMask & NANITE_FIXED_FUNCTION_BIN_CLOTH) == NANITE_FIXED_FUNCTION_BIN_CLOTH;
+	Pipeline.bSplineMesh = (BinMask & NANITE_FIXED_FUNCTION_BIN_SPLINE) != 0 && !Pipeline.bCloth;
 	Pipeline.bSkinnedMesh = (BinMask & NANITE_FIXED_FUNCTION_BIN_SKINNED) != 0;
 	Pipeline.bCastShadow = (BinMask & NANITE_FIXED_FUNCTION_BIN_CAST_SHADOW) != 0;
 	Pipeline.bTranslucent = false;
@@ -2902,6 +2903,7 @@ uint32 FNaniteRasterPipeline::GetPipelineHash() const
 	HashKey.MaterialFlags |= bFirstPersonLerp			? 0x400u : 0x0u;
 	HashKey.MaterialFlags |= bCurve						? 0x800u : 0x0u;
 	HashKey.MaterialFlags |= bTranslucent				? 0x1000u : 0x0u;
+	HashKey.MaterialFlags |= bCloth						? 0x2000u : 0x0u;
 	HashKey.MaterialHash   = FHashKey::PointerHash(RasterMaterial);
 
 	if (bDisplacementEnabled || bIsDisplacementFallback)
@@ -2930,7 +2932,8 @@ uint32 FNaniteRasterPipeline::GetFixedFunctionBinMask() const
 		(bSkinnedMesh ? NANITE_FIXED_FUNCTION_BIN_SKINNED     : 0) |
 		(bCastShadow  ? NANITE_FIXED_FUNCTION_BIN_CAST_SHADOW : 0) |
 		(bVoxel       ? NANITE_FIXED_FUNCTION_BIN_VOXEL       : 0) |
-		(bCurve       ? NANITE_FIXED_FUNCTION_BIN_CURVE       : 0);
+		(bCurve       ? NANITE_FIXED_FUNCTION_BIN_CURVE       : 0) |
+		(bCloth       ? NANITE_FIXED_FUNCTION_BIN_CLOTH       : 0);
 }
 
 bool FNaniteRasterPipeline::IsPSOPrecaching(ERHIFeatureLevel::Type FeatureLevel, FGraphEventArray& OutAsyncPSOCompileEvents) const
@@ -3067,9 +3070,8 @@ void FNaniteRasterPipelines::AllocateFixedFunctionBins()
 {
 	check(FixedFunctionBins.Num() == 0);
 
-	// Note: Invalid mutually exclusive permutation: NANITE_FIXED_FUNCTION_BIN_SKINNED | NANITE_FIXED_FUNCTION_BIN_SPLINE
-	// We let the registration succeed because permutations are not actually fetched for the fixed function material here.
-	// When caching the raster passes we remap skinned | spline => skinned permutation and also skip launching these bins.
+	// Note: Skinned and spline meshes are mutually exclusive, so NANITE_FIXED_FUNCTION_BIN_SKINNED | NANITE_FIXED_FUNCTION_BIN_SPLINE
+	// is the skinned cloth bin (NANITE_FIXED_FUNCTION_BIN_CLOTH).
 
 	// When Curve is activated and Voxel is not activated, we allocate more bins than necesssary as the bins are allocated 
 	// contiguously, while Voxel's bins are inbetween triangles' & curves' bins.

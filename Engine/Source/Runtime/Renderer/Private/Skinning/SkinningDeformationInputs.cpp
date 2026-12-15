@@ -21,6 +21,7 @@
 #include "ShaderParameterStruct.h"
 #include "SkeletalRenderPublic.h"
 #include "SkinningCacheDefinitions.h"
+#include "SkinningDefinitions.h"
 
 DECLARE_GPU_STAT(SkinningDeformationInputs);
 
@@ -33,6 +34,37 @@ static FAutoConsoleVariableRef CVarSkinningDeformationInputsReservedMB(
 	GSkinningDeformationInputsReservedMB,
 	TEXT("Address space the morph delta and cloth pose storage reserves where reserved resources are supported (read once)."),
 	ECVF_ReadOnly | ECVF_RenderThreadSafe);
+
+static bool GNaniteClothEvaluate = true;
+static FAutoConsoleVariableRef CVarNaniteClothEvaluate(
+	TEXT("r.Nanite.Cloth.Evaluate"),
+	GNaniteClothEvaluate,
+	TEXT("Whether Nanite cloth clusters follow the cloth simulation. When false, the simulation poses are still uploaded and the cloth code ")
+	TEXT("still runs up to its record lookup, but cloth clusters render skinned: for measuring the cost of the cloth evaluation."),
+	ECVF_RenderThreadSafe);
+
+CSV_DEFINE_CATEGORY(NaniteCloth, true);
+
+// Rebuilds the finest simulation LOD's pose from a coarser simulation LOD's, through the clothing asset's transition data between consecutive
+// clothing LODs (FNaniteClothSimMesh::LODSteps): P = sum(b (X + d N)), offsets scaled by the world scale like the Nanite cloth mapping's.
+static bool UpsampleNaniteClothPose(const FNaniteClothSimMesh& SimMesh, int32 NumLODSteps, const FClothSimulData& SimulData, const FVector3f& OffsetScale, FClothSimulData& OutPose)
+{
+	TArray<FVector3f> Positions;
+	TArray<FVector3f> Normals;
+	if (!SimMesh.Upsample(NumLODSteps, TConstArrayView<FVector3f>(SimulData.Positions.GetData(), SimulData.Positions.Num()), OffsetScale, Positions, Normals))
+	{
+		return false;
+	}
+
+	OutPose.Positions.Reset();
+	OutPose.Positions.Append(Positions);
+	OutPose.Normals.Reset();
+	OutPose.Normals.Append(Normals);
+	OutPose.Transform = SimulData.Transform;
+	OutPose.ComponentRelativeTransform = SimulData.ComponentRelativeTransform;
+	OutPose.LODIndex = 0;
+	return true;
+}
 
 namespace UE::DeformationInputs
 {
@@ -150,6 +182,9 @@ namespace UE::DeformationInputs
 		TArray<UE::HLSL::FUploadScatterHeader, SceneRenderingAllocator> UploadScatters;
 		TArray<uint32, SceneRenderingAllocator> UploadScatterGroups;
 		UE::Tasks::FTask GatherTask;
+		uint32 NumNaniteClothPrimitives = 0;
+		uint32 NumNaniteClothUpsampledPoses = 0;	// Poses rebuilt from a coarser simulation LOD
+		uint32 NumNaniteClothUploadBytes = 0;	// Poses and records, written every update
 		bool bHasMorphAccumulations = false;
 		bool bHasUploads = false;
 	};
@@ -435,6 +470,10 @@ void FSkinningDeformationInputs::ReleasePrimitive(TUniquePtr<FPrimitive>& Primit
 		DeferredReleases.AddBlock(Storage, Pose.Block);
 	}
 
+	DeferredReleases.AddBlock(Storage, Primitive->NaniteCloth.SimMeshBlock);
+	DeferredReleases.AddBlock(Storage, Primitive->NaniteCloth.Pose.Block);
+	DeferredReleases.AddBlock(Storage, Primitive->NaniteCloth.RecordBlock);
+
 	Primitive.Reset();
 }
 
@@ -500,6 +539,9 @@ void FSkinningDeformationInputs::AddUpdate(UE::DeformationInputs::FUpdatePacket&
 
 	// GPU accumulations keep a range while the LOD has morphs. CPU blends start one when morph targets get weighted
 	// and keep it for the LOD, so unweighting writes zero deltas like the GPU path.
+	// Nanite meshes only provide cloth: their render data LODs are the fallback meshes, which Nanite doesn't morph.
+	const bool bIsNaniteCloth = !Update.Inputs.NaniteClothSimMeshes.IsEmpty();
+	if (!bIsNaniteCloth)
 	{
 		const bool bHasWeightedMorphTargets = HasWeightedMorphTargets(Update.Inputs);
 		const bool bShouldBlendMorphsOnCPU = Update.Inputs.bShouldBlendMorphsOnCPU;
@@ -718,6 +760,270 @@ void FSkinningDeformationInputs::Gather(UE::DeformationInputs::FUpdatePacket& Pa
 		BlendMorphTargetDeltas(RangeLODData, ActiveMorphTargets, Inputs.MorphTargetWeights, Deltas);
 	};
 
+	// Nanite cloth: the simulation meshes of all clothing assets, written once in the Nanite cloth build's triangle index space, one pose in
+	// local space for all of them, and the record Nanite shaders read them through. Clothing assets without a pose render skinned, and all of
+	// them when none has one.
+	const auto GatherNaniteCloth = [this, &Packet, &AddUpload](FPrimitive& Primitive, const FSkeletalMeshObject::FDeformationInputs& Inputs, bool bHasCloth)
+	{
+		FCloth& Cloth = Primitive.Cloth;
+		FNaniteCloth& NaniteCloth = Primitive.NaniteCloth;
+
+		Cloth.SectionPoses.Reset();
+		Cloth.WorldScale = Inputs.ClothWorldScale;
+		Cloth.BlendWeight = Inputs.ClothBlendWeight;
+
+		const TConstArrayView<FNaniteClothSimMesh> SimMeshes = Inputs.NaniteClothSimMeshes;
+		const int32 NumAssets = FMath::Min(SimMeshes.Num(), int32(NANITE_CLOTH_MAX_ASSETS));
+		const FVector3f WorldScaleAbs = Inputs.ClothWorldScale.GetAbs();
+
+		uint32 NumVertices = 0;
+		uint32 NumIndices = 0;
+		for (int32 Asset = 0; Asset < NumAssets; ++Asset)
+		{
+			const FNaniteClothSimMesh& SimMesh = SimMeshes[Asset];
+			if (SimMesh.IsValid())
+			{
+				NumVertices = FMath::Max(NumVertices, SimMesh.FirstVertex + uint32(SimMesh.RestPositions.Num()));
+				NumIndices += uint32(SimMesh.Indices.Num());
+			}
+		}
+
+		// The pose of each clothing asset simulating, rebuilt from a coarser simulation LOD's when it doesn't simulate its finest one, which the
+		// Nanite cloth data maps onto (FClothSimulData::LODIndex is the skeletal mesh LOD)
+		TArray<FClothSimulData, TInlineAllocator<2>> UpsampledPoses;
+		UpsampledPoses.SetNum(NumAssets);
+		TArray<const FClothSimulData*, TInlineAllocator<4>> AssetPoses;
+		AssetPoses.Init(nullptr, NumAssets);
+		bool bAnyPose = false;
+
+		for (int32 Asset = 0; bHasCloth && NumVertices <= NANITE_CLOTH_MAX_VERTICES && Asset < NumAssets; ++Asset)
+		{
+			const FNaniteClothSimMesh& SimMesh = SimMeshes[Asset];
+			const FClothSimulData* SimulData = Inputs.ClothSimulData->Find(Asset);
+			if (!SimMesh.IsValid() || SimMesh.bDisabled || !SimulData)
+			{
+				continue;
+			}
+
+			const int32 NumLODSteps = SimMesh.MeshLODNumSteps.IsValidIndex(SimulData->LODIndex) ? SimMesh.MeshLODNumSteps[SimulData->LODIndex] : INDEX_NONE;
+			const FClothSimulData* PoseData = NumLODSteps == 0 ? SimulData : nullptr;
+			if (NumLODSteps > 0 && UpsampleNaniteClothPose(SimMesh, NumLODSteps, *SimulData, WorldScaleAbs, UpsampledPoses[Asset]))
+			{
+				PoseData = &UpsampledPoses[Asset];
+				Packet.NumNaniteClothUpsampledPoses++;
+			}
+
+			const int32 NumAssetVertices = SimMesh.RestPositions.Num();
+			if (PoseData && PoseData->Positions.Num() == NumAssetVertices && PoseData->Normals.Num() == NumAssetVertices)
+			{
+				AssetPoses[Asset] = PoseData;
+				bAnyPose = true;
+			}
+		}
+
+		if (!bAnyPose)
+		{
+			DeferredReleases.AddBlock(Storage, NaniteCloth.Pose.Block);
+			DeferredReleases.AddBlock(Storage, NaniteCloth.RecordBlock);
+			NaniteCloth.Pose = FClothPoseRange();
+			NaniteCloth.RecordBlock = {};
+			NaniteCloth.PoseAssets.Reset();
+			return;
+		}
+
+		// The simulation meshes, written once: triangle indices in the Nanite cloth build's triangle order with the flags of NANITE_CLOTH_RECORD_*,
+		// then the rest pose
+		if (!NaniteCloth.SimMeshBlock.IsValid() || NaniteCloth.NumVertices != NumVertices || NaniteCloth.NumIndices != NumIndices)
+		{
+			DeferredReleases.AddBlock(Storage, NaniteCloth.SimMeshBlock);
+			NaniteCloth.SimMeshBlock = {};
+
+			const uint32 NumIndexBytes = Align(NumIndices * sizeof(uint32), Storage.GetAlignment());
+			const uint32 NumRestPoseBytes = NumVertices * NumClothPoseFloats * sizeof(float);
+			const UE::SkinningCache::FBlock Block = Storage.AllocateBlock(NumIndexBytes + NumRestPoseBytes);
+			if (!Block.IsValid())
+			{
+				return;
+			}
+
+			NaniteCloth.SimMeshBlock = Block;
+			NaniteCloth.IndexOffset = Block.Offset;
+			NaniteCloth.RestPoseOffset = Block.Offset + NumIndexBytes;
+			NaniteCloth.NumVertices = NumVertices;
+			NaniteCloth.NumIndices = NumIndices;
+
+			// AddUpload grows the upload array: each view is only valid until the next call
+			uint32* Indices = reinterpret_cast<uint32*>(AddUpload(NaniteCloth.IndexOffset / sizeof(float), NumIndices).GetData());
+			for (int32 Asset = 0; Asset < NumAssets; ++Asset)
+			{
+				const FNaniteClothSimMesh& SimMesh = SimMeshes[Asset];
+				if (!SimMesh.IsValid())
+				{
+					continue;
+				}
+
+				for (int32 Index = 0; Index < SimMesh.Indices.Num(); ++Index)
+				{
+					const uint32 VertexIndex = SimMesh.Indices[Index];
+					const bool bFixed = SimMesh.FixedVertices.IsValidIndex(VertexIndex) && SimMesh.FixedVertices[VertexIndex];
+					uint32 Packed = (SimMesh.FirstVertex + VertexIndex) | (bFixed ? NANITE_CLOTH_FIXED_VERTEX_BIT : 0u);
+					if ((Index % 3) == 0)
+					{
+						Packed |= uint32(Asset) << NANITE_CLOTH_ASSET_SHIFT;
+					}
+					else if ((Index % 3) == 1 && SimMesh.bSmoothTransition)
+					{
+						Packed |= NANITE_CLOTH_SMOOTH_TRANSITION_BIT;
+					}
+					*Indices++ = Packed;
+				}
+			}
+
+			float* RestPose = AddUpload(NaniteCloth.RestPoseOffset / sizeof(float), NumVertices * NumClothPoseFloats).GetData();
+			FMemory::Memzero(RestPose, NumVertices * NumClothPoseFloats * sizeof(float));
+			for (int32 Asset = 0; Asset < NumAssets; ++Asset)
+			{
+				const FNaniteClothSimMesh& SimMesh = SimMeshes[Asset];
+				if (!SimMesh.IsValid())
+				{
+					continue;
+				}
+
+				float* Destination = RestPose + SimMesh.FirstVertex * NumClothPoseFloats;
+				for (int32 VertexIndex = 0; VertexIndex < SimMesh.RestPositions.Num(); ++VertexIndex)
+				{
+					const FVector3f& Position = SimMesh.RestPositions[VertexIndex];
+					const FVector3f& Normal = SimMesh.RestNormals[VertexIndex];
+					Destination[0] = Position.X;
+					Destination[1] = Position.Y;
+					Destination[2] = Position.Z;
+					Destination[3] = Normal.X;
+					Destination[4] = Normal.Y;
+					Destination[5] = Normal.Z;
+					Destination += NumClothPoseFloats;
+				}
+			}
+		}
+
+		// The pose, two halves (current and previous)
+		FClothPoseRange& Pose = NaniteCloth.Pose;
+		if (!Pose.Block.IsValid() || Pose.NumSimulatedVertices != NumVertices)
+		{
+			DeferredReleases.AddBlock(Storage, Pose.Block);
+			Pose = FClothPoseRange();
+			Pose.NumHalfBytes = Align(NumVertices * NumClothPoseFloats * sizeof(float), Storage.GetAlignment());
+			Pose.NumSimulatedVertices = NumVertices;
+			Pose.Block = Storage.AllocateBlock(NumClothPoseHalves * Pose.NumHalfBytes);
+			NaniteCloth.PoseAssets.Reset();
+		}
+
+		if (!Pose.Block.IsValid())
+		{
+			// Out of storage: don't hold on to the simulation meshes either
+			DeferredReleases.AddBlock(Storage, NaniteCloth.RecordBlock);
+			NaniteCloth.RecordBlock = {};
+			DeferredReleases.AddBlock(Storage, NaniteCloth.SimMeshBlock);
+			NaniteCloth.SimMeshBlock = {};
+			return;
+		}
+
+		const bool bWritesContent = true;
+		AdvanceRangeHistory(Pose.History, NumClothPoseHalves, Inputs.FrameNumber, bWritesContent);
+
+		const uint32 CurrentOffset = GetCurrentByteOffset(Pose);
+		const uint32 PreviousOffset = GetPreviousByteOffset(Pose);
+
+		// Positions in local space, and offset directions: the simulation normals scaled by the world scale (like the mapping's offsets) and
+		// transformed to local space, so the shaders evaluate P = sum(b (X + d N)) directly in local space
+		TBitArray<> PoseAssets(false, NumAssets);
+		FBox3f Bounds(ForceInit);
+		float OffsetScale = 0.0f;
+		for (int32 Asset = 0; Asset < NumAssets; ++Asset)
+		{
+			const FClothSimulData* PoseData = AssetPoses[Asset];
+			if (!PoseData)
+			{
+				continue;
+			}
+
+			const FNaniteClothSimMesh& SimMesh = SimMeshes[Asset];
+			const FMatrix44f ClothToLocal = FMatrix44f(PoseData->ComponentRelativeTransform.ToMatrixWithScale());
+			const FVector3f AxisScale = ClothToLocal.GetScaleVector(0.0f) * WorldScaleAbs;
+			OffsetScale = FMath::Max(OffsetScale, AxisScale.GetMax());
+
+			const int32 NumAssetVertices = SimMesh.RestPositions.Num();
+			const uint32 NumFloats = uint32(NumAssetVertices) * NumClothPoseFloats;
+			const uint32 FirstUpload = uint32(Packet.Uploads.Num());
+			float* Destination = AddUpload((CurrentOffset / sizeof(float)) + SimMesh.FirstVertex * NumClothPoseFloats, NumFloats).GetData();
+
+			for (int32 VertexIndex = 0; VertexIndex < NumAssetVertices; ++VertexIndex)
+			{
+				const FVector3f Position = ClothToLocal.TransformPosition(PoseData->Positions[VertexIndex]);
+				const FVector3f Normal = ClothToLocal.TransformVector(PoseData->Normals[VertexIndex] * WorldScaleAbs);
+				Destination[0] = Position.X;
+				Destination[1] = Position.Y;
+				Destination[2] = Position.Z;
+				Destination[3] = Normal.X;
+				Destination[4] = Normal.Y;
+				Destination[5] = Normal.Z;
+				Destination += NumClothPoseFloats;
+				Bounds += Position;
+			}
+
+			// The previous half has no pose of an asset that didn't simulate last update: it starts from this one
+			const bool bHadPose = NaniteCloth.PoseAssets.IsValidIndex(Asset) && NaniteCloth.PoseAssets[Asset];
+			if (PreviousOffset != CurrentOffset && !bHadPose)
+			{
+				// AddUpload grows the upload array: copy from it by index
+				float* Previous = AddUpload((PreviousOffset / sizeof(float)) + SimMesh.FirstVertex * NumClothPoseFloats, NumFloats).GetData();
+				FMemory::Memcpy(Previous, &Packet.Uploads[FirstUpload], NumFloats * sizeof(float));
+			}
+
+			PoseAssets[Asset] = true;
+			Packet.NumNaniteClothUploadBytes += NumFloats * sizeof(float);
+		}
+		NaniteCloth.PoseAssets = MoveTemp(PoseAssets);
+
+		// The record
+		if (!NaniteCloth.RecordBlock.IsValid())
+		{
+			NaniteCloth.RecordBlock = Storage.AllocateBlock(NANITE_CLOTH_RECORD_BYTES);
+			if (!NaniteCloth.RecordBlock.IsValid())
+			{
+				return;
+			}
+		}
+
+		uint32 Record[NANITE_CLOTH_RECORD_BYTES / sizeof(uint32)] = {};
+		static_assert(NANITE_CLOTH_RECORD_BYTES == 20 * sizeof(uint32) && NANITE_CLOTH_MAX_ASSETS < 128, "Nanite cloth record layout mismatch");
+
+		Record[0] = FMath::AsUInt(FMath::Clamp(Inputs.ClothBlendWeight, 0.0f, 1.0f));
+		Record[1] = GNaniteClothEvaluate ? CurrentOffset : NANITE_CLOTH_NO_POSE;	// No pose: cloth clusters render skinned
+		Record[2] = PreviousOffset;
+		Record[3] = NaniteCloth.IndexOffset;
+		Record[4] = NaniteCloth.RestPoseOffset;
+		// The previous pose is only the previous frame's on the frame it is written, which shaders compare with Scene.Skinning.FrameNumber:
+		// the render thread's counter, not the game thread frame the inputs were made on
+		Record[5] = GFrameCounterRenderThread;
+		Record[7] = FMath::AsUInt(OffsetScale);
+		Record[8] = FMath::AsUInt(Bounds.Min.X);
+		Record[9] = FMath::AsUInt(Bounds.Min.Y);
+		Record[10] = FMath::AsUInt(Bounds.Min.Z);
+		Record[12] = FMath::AsUInt(Bounds.Max.X);
+		Record[13] = FMath::AsUInt(Bounds.Max.Y);
+		Record[14] = FMath::AsUInt(Bounds.Max.Z);
+		for (TConstSetBitIterator<> It(NaniteCloth.PoseAssets); It; ++It)
+		{
+			Record[16 + (It.GetIndex() >> 5)] |= 1u << (It.GetIndex() & 31);
+		}
+
+		float* Destination = AddUpload(NaniteCloth.RecordBlock.Offset / sizeof(float), UE_ARRAY_COUNT(Record)).GetData();
+		FMemory::Memcpy(Destination, Record, sizeof(Record));
+
+		Packet.NumNaniteClothPrimitives++;
+		Packet.NumNaniteClothUploadBytes += NANITE_CLOTH_RECORD_BYTES;
+	};
+
 	const uint32 NumRasterMorphHalves = IsMobilePlatform(ShaderPlatform) ? 1 : 2;
 	for (const FMeshObjectUpdate& Update : Packet.Updates)
 	{
@@ -827,7 +1133,12 @@ void FSkinningDeformationInputs::Gather(UE::DeformationInputs::FUpdatePacket& Pa
 			}
 		}
 
+		if (!Inputs.NaniteClothSimMeshes.IsEmpty())
+		{
+			GatherNaniteCloth(Primitive, Inputs, bHasCloth);
+		}
 		// Cloth: one pose range per simulated cloth asset (sections and LODs share it), uploaded on every update that simulated.
+		else
 		{
 			Primitive.Cloth.SectionPoses.Init(INDEX_NONE, LODData.RenderSections.Num());
 			Primitive.Cloth.WorldScale = Inputs.ClothWorldScale;
@@ -1103,6 +1414,12 @@ UE::DeformationInputs::FMorphDeltaOffsets FSkinningDeformationInputs::FindMorphD
 	return {};
 }
 
+uint32 FSkinningDeformationInputs::GetNaniteClothRecordOffset(int32 PrimitiveIndex) const
+{
+	const FPrimitive* Primitive = Primitives.IsValidIndex(PrimitiveIndex) ? Primitives[PrimitiveIndex].Get() : nullptr;
+	return (Primitive && Primitive->NaniteCloth.RecordBlock.IsValid()) ? Primitive->NaniteCloth.RecordBlock.Offset : uint32(INDEX_NONE);
+}
+
 UE::DeformationInputs::FClothSections FSkinningDeformationInputs::AppendClothSections(int32 PrimitiveIndex, int32 LODIndex, TArray<UE::HLSL::FClothSectionHeader, SceneRenderingAllocator>& OutSections) const
 {
 	using namespace UE::DeformationInputs;
@@ -1213,6 +1530,9 @@ bool FSkinningDeformationInputs::AddPasses(FRDGBuilder& GraphBuilder)
 		ReportedCommittedBytes = CommittedBytes;
 
 		CSV_CUSTOM_STAT(SkinningRasterCache, DeformationInputsCommittedMB, float(double(CommittedBytes) / (1024.0 * 1024.0)), ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(NaniteCloth, Primitives, int32(Packet.NumNaniteClothPrimitives), ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(NaniteCloth, UploadKB, float(double(Packet.NumNaniteClothUploadBytes) / 1024.0), ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(NaniteCloth, UpsampledPoses, int32(Packet.NumNaniteClothUpsampledPoses), ECsvCustomStatOp::Set);
 	}
 
 	FRDGBufferRef StorageBuffer = Storage.Register(GraphBuilder);

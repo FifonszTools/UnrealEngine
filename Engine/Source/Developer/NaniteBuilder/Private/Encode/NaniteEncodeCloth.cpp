@@ -14,7 +14,10 @@
 /*
  * Cloth data block, one per cluster with cloth vertices, in the page's ClothData section (dword aligned):
  *
- *   Dword 0:	NumPaletteTris - 1 : 8 | IndexBits : 4 | BaryBits : 4 | OffsetBits : 4 | WidePalette : 1 | Reserved : 11
+ *   Dword 0:	NumPaletteTris - 1 : 8 | IndexBits : 4 | BaryBits : 4 | OffsetBits : 4 | WidePalette : 1 | ExtrapolationMargin : 11
+ *				ExtrapolationMargin: for bounds, how far vertices can be from their simulation triangle beyond the offset (mappings can
+ *				extrapolate outside it, which also lengthens the interpolated offset direction), at rest, in NANITE_CLOTH_NODE_MARGIN_UNIT;
+ *				NANITE_CLOTH_EXTRAPOLATION_MARGIN_UNBOUNDED if larger. An estimate: the extrapolation grows as the triangle stretches.
  *   Dword 1:	BaryMin : fp16 | BaryMax : fp16 (rounded outward; vertices outside the sim mesh extrapolate, as in the classic mapping)
  *   Dword 2:	OffsetMin : fp16 | OffsetMax : fp16
  *   Dword 3:	PaletteBase: the palette's first simulation triangle
@@ -125,7 +128,7 @@ static bool AppendSimMesh( const FClothDomainInput& Input, FClothSimMesh& Out )
 		FVector3f& N = Out.Normals[ VertIndex ];
 		if( !N.Normalize() )
 		{
-			N = FVector3f::XAxisVector;
+			N = -FVector3f::XAxisVector;	// The classic binding's fallback, negated like the normals
 		}
 	}
 
@@ -761,7 +764,34 @@ static void BuildClusterClothData( FCluster& Cluster, const FClothSimMesh& Sim, 
 	Data.Reset();
 	Data.SetNumZeroed( ClothHeaderDwords + NumPaletteDwords + NumVertexDwords );
 
-	Data[0] = ( Palette.Num() - 1 ) | ( IndexBits << 8 ) | ( BaryBits << 12 ) | ( OffsetBits << 16 ) | ( ( bWidePalette ? 1u : 0u ) << 20 );
+	// Mappings can extrapolate outside their sim triangle, which the simulated bounds plus the offset don't cover
+	float MaxExtrapolation = 0.0f;
+	for( uint32 VertIndex = 0; VertIndex < NumVerts; VertIndex++ )
+	{
+		if( !ClothVerts[ VertIndex ] )
+		{
+			continue;
+		}
+		const FClothVertexMapping& Mapping = Mappings[ VertIndex ];
+		const float B1 = DequantizeUnorm( QuantizeUnorm( Mapping.B1, BaryMin, BaryMax, BaryBits ), BaryMin, BaryMax, BaryBits );
+		const float B2 = DequantizeUnorm( QuantizeUnorm( Mapping.B2, BaryMin, BaryMax, BaryBits ), BaryMin, BaryMax, BaryBits );
+		const float B0 = 1.0f - B1 - B2;
+		if( FMath::Min3( B0, B1, B2 ) < 0.0f )
+		{
+			const FUintVector3& Tri = Sim.Triangles[ Mapping.SimTriangle ];
+			const FVector3f OnPlane = EvaluateMapping( Sim, Mapping.SimTriangle, B1, B2, 0.0f );
+			const float Distance = FMath::Sqrt( DistSqrPointTriangle( OnPlane, Sim.Positions[ Tri.X ], Sim.Positions[ Tri.Y ], Sim.Positions[ Tri.Z ] ) );
+
+			// The offset direction is interpolated from unit normals with the same weights: up to sum(|b|) long
+			const float D = DequantizeUnorm( QuantizeUnorm( Mapping.Offset, OffsetMin, OffsetMax, OffsetBits ), OffsetMin, OffsetMax, OffsetBits );
+			const float OffsetGrowth = FMath::Abs( D ) * ( FMath::Abs( B0 ) + FMath::Abs( B1 ) + FMath::Abs( B2 ) - 1.0f );
+
+			MaxExtrapolation = FMath::Max( MaxExtrapolation, Distance + OffsetGrowth );
+		}
+	}
+	const uint32 ExtrapolationMargin = (uint32)FMath::Min( FMath::CeilToFloat( MaxExtrapolation / NANITE_CLOTH_NODE_MARGIN_UNIT ), float( NANITE_CLOTH_EXTRAPOLATION_MARGIN_UNBOUNDED ) );
+
+	Data[0] = ( Palette.Num() - 1 ) | ( IndexBits << 8 ) | ( BaryBits << 12 ) | ( OffsetBits << 16 ) | ( ( bWidePalette ? 1u : 0u ) << 20 ) | ( ExtrapolationMargin << 21 );
 	Data[1] = uint32( BaryMin16.Encoded ) | ( uint32( BaryMax16.Encoded ) << 16 );
 	Data[2] = uint32( OffsetMin16.Encoded ) | ( uint32( OffsetMax16.Encoded ) << 16 );
 	Data[3] = PaletteBase;

@@ -258,6 +258,7 @@
 #define NANITE_MATERIAL_FLAG_TRANSLUCENT					0x2000
 #define NANITE_MATERIAL_FLAG_USED							0x4000
 #define NANITE_MATERIAL_FLAG_CURVE							0x8000
+#define NANITE_MATERIAL_FLAG_CLOTH							0x10000	// Skinned mesh with Nanite cloth. Raster bin flag only: not in FNaniteRasterGroupMeta, which keeps 16 bits.
 
 #define NANITE_TRANSCODE_PASS_INDEPENDENT					0
 #define NANITE_TRANSCODE_PASS_PARENT_DEPENDENT				1
@@ -273,6 +274,19 @@
 #define NANITE_FIXED_FUNCTION_BIN_CAST_SHADOW				0x8
 #define NANITE_FIXED_FUNCTION_BIN_VOXEL						0x10
 #define NANITE_FIXED_FUNCTION_BIN_CURVE						0x20
+
+// Nanite cloth: a hierarchy node bone list entry from NANITE_CLOTH_NODE_BONE_FIRST up is the pseudo bone of a node containing cloth clusters:
+// Margin : 8, the largest |offset| of the cloth clusters under the node in NANITE_CLOTH_NODE_MARGIN_UNIT, NANITE_CLOTH_NODE_MARGIN_UNBOUNDED
+// if larger. Culling adds the simulated bounds.
+#define NANITE_CLOTH_NODE_BONE_FIRST						0xF800u
+#define NANITE_CLOTH_NODE_MARGIN_UNIT						0.25f
+#define NANITE_CLOTH_NODE_MARGIN_UNBOUNDED					0xFFu
+
+// Nanite cloth cluster header: ExtrapolationMargin : 11 in NANITE_CLOTH_NODE_MARGIN_UNIT, this value if larger
+#define NANITE_CLOTH_EXTRAPOLATION_MARGIN_UNBOUNDED			0x7FFu
+
+// Skinned meshes with Nanite cloth. Skinned and spline meshes are mutually exclusive, so the cloth bins reuse that combination.
+#define NANITE_FIXED_FUNCTION_BIN_CLOTH						(NANITE_FIXED_FUNCTION_BIN_SKINNED | NANITE_FIXED_FUNCTION_BIN_SPLINE)
 
 // Only available with the DEBUG_FLAGS permutation active.
 // Default value (no debug) is 0
@@ -427,6 +441,7 @@ struct FNaniteMaterialFlags
 	bool bCurve;
 	bool bFirstPersonLerp;
 	bool bTranslucent;
+	bool bCloth;
 
 	bool bVertexProgrammable;
 	bool bPixelProgrammable;
@@ -450,6 +465,7 @@ INLINE_ATTR FNaniteMaterialFlags UnpackNaniteMaterialFlags(UINT_TYPE Packed)
 	MaterialFlags.bCurve = (Packed & NANITE_MATERIAL_FLAG_CURVE) != 0u;
 	MaterialFlags.bFirstPersonLerp = (Packed & NANITE_MATERIAL_FLAG_FIRST_PERSON_LERP) != 0u;
 	MaterialFlags.bTranslucent = (Packed & NANITE_MATERIAL_FLAG_TRANSLUCENT) != 0u;
+	MaterialFlags.bCloth = (Packed & NANITE_MATERIAL_FLAG_CLOTH) != 0u;
 	MaterialFlags.bVertexProgrammable = (Packed & NANITE_MATERIAL_VERTEX_PROGRAMMABLE_FLAGS) != 0u;
 	MaterialFlags.bPixelProgrammable = (Packed & NANITE_MATERIAL_PIXEL_PROGRAMMABLE_FLAGS) != 0u;
 	return MaterialFlags;
@@ -549,6 +565,11 @@ INLINE_ATTR UINT_TYPE PackNaniteMaterialBitFlags(FNaniteMaterialFlags Flags)
 		MaterialBitFlags |= NANITE_MATERIAL_FLAG_TRANSLUCENT;
 	}
 
+	if (Flags.bCloth)
+	{
+		MaterialBitFlags |= NANITE_MATERIAL_FLAG_CLOTH;
+	}
+
 	return MaterialBitFlags;
 }
 
@@ -613,6 +634,8 @@ struct FNaniteStats
 	UINT_TYPE NumCandidateSplitPatches;
 	UINT_TYPE NumVisibleSplitPatches;
 	UINT_TYPE NumAssemblyTransforms;
+	UINT_TYPE NumClothClusters;		// Visible clusters with Nanite cloth data
+	UINT_TYPE NumClothVerts;
 	UINT_TYPE Debug[4];
 	// [pass][class]
 	UINT_TYPE NumQueuedNodes[2][2];

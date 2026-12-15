@@ -233,6 +233,8 @@ BEGIN_UNIFORM_BUFFER_STRUCT(FSkinningSceneParameters, RENDERER_API)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, BoneObjectSpace)
 	SHADER_PARAMETER_RDG_COMPRESSED_BONE_TRANSFORM_SRV(BoneTransforms)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, SkinningCacheVertexBuffer)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, DeformationInputs)
+	SHADER_PARAMETER(uint32, FrameNumber)	// Of the frame being rendered, to tell whether deformation inputs were updated this frame
 END_UNIFORM_BUFFER_STRUCT()
 
 DECLARE_SCENE_UB_STRUCT(FSkinningSceneParameters, Skinning, RENDERER_API)
@@ -348,6 +350,8 @@ static void GetDefaultSkinningParameters(FSkinningSceneParameters& OutParameters
 	OutParameters.BoneObjectSpace	= DefaultBuffer;
 	OutParameters.BoneTransforms	= GetCompressedBoneTransformSRV(GraphBuilder, (GetDefaultCompressedBoneTransformBuffer(GraphBuilder)));
 	OutParameters.SkinningCacheVertexBuffer = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultByteAddressBuffer(GraphBuilder, 4u));
+	OutParameters.DeformationInputs = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultByteAddressBuffer(GraphBuilder, 4u));
+	OutParameters.FrameNumber		= GFrameCounterRenderThread;
 }
 
 IMPLEMENT_SCENE_EXTENSION(FSkinningSceneExtension);
@@ -551,6 +555,8 @@ void FSkinningSceneExtension::FinishSkinningBufferUpload(FRDGBuilder& GraphBuild
 		CachedResult.Parameters.BoneObjectSpace	= GraphBuilder.CreateSRV(BoneObjectSpaceBuffer);
 		CachedResult.Parameters.BoneTransforms	= GetCompressedBoneTransformSRV(GraphBuilder, TransformBuffer);
 		CachedResult.Parameters.SkinningCacheVertexBuffer = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultByteAddressBuffer(GraphBuilder, 4u));
+		CachedResult.Parameters.DeformationInputs = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultByteAddressBuffer(GraphBuilder, 4u));
+		CachedResult.Parameters.FrameNumber		= GFrameCounterRenderThread;
 
 		*OutParams = CachedResult.Parameters;
 	}
@@ -2158,6 +2164,12 @@ void FSkinningSceneExtension::FUpdater::PostMeshUpdate(
 		// This should be indicative of a bug (ref-pose fallback primitives intentionally have none).
 		ensure(Data.bRefPoseFallback || Data.TransformBufferCount != 0);
 
+		// Nanite cloth records are allocated by the deformation input gather, which completed with the update list
+		if (Data.bIsNanite)
+		{
+			Data.NaniteClothRecordOffset = SceneData->DeformationInputs ? SceneData->DeformationInputs->GetNaniteClothRecordOffset(ScenePrimitiveId) : INDEX_NONE;
+		}
+
 		check(SceneData->Uploader.IsValid()); // Sanity check
 		SceneData->Uploader->HeaderDataUploader.Add(Data.Pack(), ScenePrimitiveId);
 
@@ -2994,6 +3006,14 @@ void FSkinningSceneExtension::FRenderer::UpdateSceneUniformBuffer(FRDGBuilder& G
 	if (FRDGBufferRef VertexBuffer = Scheduler.GetCache().RegisterVertexBuffer(GraphBuilder))
 	{
 		Parameters.SkinningCacheVertexBuffer = GraphBuilder.CreateSRV(VertexBuffer);
+		SceneUniformBuffer.Set(SceneUB::Skinning, Parameters);
+	}
+
+	// Nanite cloth reads its records and poses from the deformation input storage
+	if (FRDGBufferRef DeformationInputsBuffer = SceneData->DeformationInputs ? SceneData->DeformationInputs->RegisterStorage(GraphBuilder) : nullptr)
+	{
+		Parameters.DeformationInputs = GraphBuilder.CreateSRV(DeformationInputsBuffer);
+		Parameters.FrameNumber = GFrameCounterRenderThread;
 		SceneUniformBuffer.Set(SceneUB::Skinning, Parameters);
 	}
 

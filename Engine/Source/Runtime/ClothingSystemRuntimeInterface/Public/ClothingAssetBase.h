@@ -134,6 +134,41 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	//~ End UObject Interface
 #endif
 
+	/**
+	 * Whether the simulation mesh of the bound skeletal mesh LOD blends smoothly from skinned to simulated positions near kinematic vertices.
+	 * Without it, only render vertices bound to fully kinematic simulation triangles stay skinned (see ClothingMeshUtils::ComputeVertexContributions).
+	 */
+	virtual bool UsesSmoothTransition(const int32 InMeshLodIndex) const { return false; }
+
+	/**
+	 * Return the simulation mesh of a clothing LOD, as GetSimulationMesh does for the clothing LOD a skeletal mesh LOD simulates.
+	 * @param InClothLodIndex The clothing LOD (see GetSimulationLODIndex), not a skeletal mesh LOD.
+	 * @return Whether the clothing LOD exists.
+	 */
+	virtual bool GetClothLODSimulationMesh(const int32 InClothLodIndex, TArray<FVector3f>& OutPositions, TArray<uint32>& OutIndices, TArray<float>& OutMaxDistances) const { return false; }
+
+	/**
+	 * Return the clothing LOD that a skeletal mesh LOD simulates, INDEX_NONE if none.
+	 * @param InMeshLodIndex The bound skeletal mesh LOD.
+	 */
+	virtual int32 GetSimulationLODIndex(const int32 InMeshLodIndex) const { return INDEX_NONE; }
+
+	/**
+	 * Return how the vertices of a clothing LOD's simulation mesh follow the next coarser clothing LOD's simulation mesh (the transition
+	 * data the simulation uses when switching LODs): P = b0 * (X0 + d * N0) + b1 * (X1 + d * N1) + b2 * (X2 + d * N2), with X and N the
+	 * coarser LOD's simulated positions and normals.
+	 * @param InClothLodIndex The clothing LOD (see GetSimulationLODIndex), not a skeletal mesh LOD.
+	 * @param OutIndices The clothing LOD's simulation mesh triangle indices.
+	 * @param OutCoarserVertices Per simulation vertex, the three vertices of the coarser LOD it follows.
+	 * @param OutBarycentricsAndOffsets Per simulation vertex, b0, b1, b2 and d.
+	 * @param OutNumCoarserVertices The number of simulation vertices of the coarser LOD.
+	 * @param OutCoarserIndices The coarser LOD's simulation mesh triangle indices: N are its averaged unit triangle normals, with the winding of
+	 *        (X1 - X0) x (X2 - X0), as the transition data was built (ClothingMeshUtils::GenerateMeshToMeshVertData).
+	 * @return Whether the clothing LOD has a coarser LOD with valid transition data.
+	 */
+	virtual bool GetSimulationLODTransition(const int32 InClothLodIndex, TArray<uint32>& OutIndices, TArray<FUintVector3>& OutCoarserVertices,
+		TArray<FVector4f>& OutBarycentricsAndOffsets, int32& OutNumCoarserVertices, TArray<uint32>& OutCoarserIndices) const { return false; }
+
 #if WITH_EDITORONLY_DATA
 	/**
 	 * Called on the clothing asset when the base data (physical mesh, config etc.)

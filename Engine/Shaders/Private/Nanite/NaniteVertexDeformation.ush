@@ -13,6 +13,7 @@
 #include "NaniteAssemblyTransform.ush"
 #include "../Matrices.ush"
 #include "../CurveSkinning/CurveSkinningSceneDataDecode.ush"
+#include "NaniteCloth.ush"
 
 #define NANITE_VOXEL_FAST_INVERSE	0	// TODO: Assumes orthonormal. Not generally safe
 
@@ -112,41 +113,72 @@ FNanitePostDeformVertex DeformLocalNaniteVertex(FPrimitiveSceneData PrimitiveDat
 	{
 		FSkinningHeader SkinningHeader = LoadSkinningHeader(InstanceData.PrimitiveId);
 		FBoneInfluenceHeader BoneInfluenceHeader = GetBoneInfluenceHeader(Cluster);
+		const FNaniteTangentBasis RestTangentBasis = Output.TangentBasis;
 
-		float3 SkinnedPosition = float3(0.0f, 0.0f, 0.0f);
-		float3 PrevSkinnedPosition = float3(0.0f, 0.0f, 0.0f);
-		float3 SkinnedNormal = float3(0.0f, 0.0f, 0.0f);
-		float3 SkinnedTangent = float3(0.0f, 0.0f, 0.0f);
-
-		const int CurrBoneTransformOffset = GetSkinningBoneTransformOffset(SkinningHeader, InstanceData.SkinningData, false);
-		const int PrevBoneTransformOffset = GetSkinningBoneTransformOffset(SkinningHeader, InstanceData.SkinningData, true);
-
-		LOOP
-		for (uint InfluenceIndex = 0; InfluenceIndex < BoneInfluenceHeader.NumVertexBoneInfluences; ++InfluenceIndex)
+	#if USE_NANITE_CLOTH
+		// Nanite cloth, evaluated first: vertices that fully follow the simulation skip skinning
+		FNaniteClothResult Cloth = (FNaniteClothResult)0;
+		BRANCH
+		if (Cluster.ClothDataOffset != 0u && SkinningHeader.bHasNaniteCloth)
 		{
-			uint BoneIndex = 0;
-			float BoneWeight = 0.0f;
-			DecodeVertexBoneInfluence(BoneInfluenceHeader, Input.VertIndex, InfluenceIndex, BoneIndex, BoneWeight);
-
-			const float4x3 BoneTransform = LoadSkinningBoneTransform(CurrBoneTransformOffset + BoneIndex);
-			SkinnedPosition	+= mul(float4(Input.Position, 1.0f), BoneTransform) * BoneWeight;
-			SkinnedNormal	+= mul(Output.TangentBasis.TangentZ, (float3x3)BoneTransform) * BoneWeight;
-			SkinnedTangent	+= mul(Output.TangentBasis.TangentXAndSign.xyz, (float3x3)BoneTransform) * BoneWeight;
-
-			// Skin the prev position, too (NOTE: this should DCE unless base pass velocity is enabled)
-			const float4x3 PrevBoneTransform = LoadSkinningBoneTransform(PrevBoneTransformOffset + BoneIndex);
-			PrevSkinnedPosition	+= mul(float4(Input.PrevPosition, 1.0f), PrevBoneTransform) * BoneWeight;
+			Cloth = EvaluateNaniteCloth(SkinningHeader, Cluster, Input.VertIndex);
 		}
-
-		Output.TangentBasis.TangentZ = SkinnedNormal;
-		Output.TangentBasis.TangentXAndSign.xyz = SkinnedTangent;
-
-	#if 0
-		Output.TangentBasis.RecalculateTangentX();
+		const bool bSkipSkinning = Cloth.bValid && Cloth.BlendWeight >= 1.0f;
+	#else
+		const bool bSkipSkinning = false;
 	#endif
 
-		Output.Position = SkinnedPosition;
-		Output.PrevPosition = PrevSkinnedPosition;
+		BRANCH
+		if (!bSkipSkinning)
+		{
+			float3 SkinnedPosition = float3(0.0f, 0.0f, 0.0f);
+			float3 PrevSkinnedPosition = float3(0.0f, 0.0f, 0.0f);
+			float3 SkinnedNormal = float3(0.0f, 0.0f, 0.0f);
+			float3 SkinnedTangent = float3(0.0f, 0.0f, 0.0f);
+
+			const int CurrBoneTransformOffset = GetSkinningBoneTransformOffset(SkinningHeader, InstanceData.SkinningData, false);
+			const int PrevBoneTransformOffset = GetSkinningBoneTransformOffset(SkinningHeader, InstanceData.SkinningData, true);
+
+			LOOP
+			for (uint InfluenceIndex = 0; InfluenceIndex < BoneInfluenceHeader.NumVertexBoneInfluences; ++InfluenceIndex)
+			{
+				uint BoneIndex = 0;
+				float BoneWeight = 0.0f;
+				DecodeVertexBoneInfluence(BoneInfluenceHeader, Input.VertIndex, InfluenceIndex, BoneIndex, BoneWeight);
+
+				const float4x3 BoneTransform = LoadSkinningBoneTransform(CurrBoneTransformOffset + BoneIndex);
+				SkinnedPosition	+= mul(float4(Input.Position, 1.0f), BoneTransform) * BoneWeight;
+				SkinnedNormal	+= mul(Output.TangentBasis.TangentZ, (float3x3)BoneTransform) * BoneWeight;
+				SkinnedTangent	+= mul(Output.TangentBasis.TangentXAndSign.xyz, (float3x3)BoneTransform) * BoneWeight;
+
+				// Skin the prev position, too (NOTE: this should DCE unless base pass velocity is enabled)
+				const float4x3 PrevBoneTransform = LoadSkinningBoneTransform(PrevBoneTransformOffset + BoneIndex);
+				PrevSkinnedPosition	+= mul(float4(Input.PrevPosition, 1.0f), PrevBoneTransform) * BoneWeight;
+			}
+
+			Output.TangentBasis.TangentZ = SkinnedNormal;
+			Output.TangentBasis.TangentXAndSign.xyz = SkinnedTangent;
+
+		#if 0
+			Output.TangentBasis.RecalculateTangentX();
+		#endif
+
+			Output.Position = SkinnedPosition;
+			Output.PrevPosition = PrevSkinnedPosition;
+		}
+
+	#if USE_NANITE_CLOTH
+		// Blend from the skinned position to the simulated one
+		BRANCH
+		if (Cloth.bValid)
+		{
+			const float ClothWeight = bSkipSkinning ? 1.0f : Cloth.BlendWeight;
+			Output.Position							= lerp(Output.Position, Cloth.Position, ClothWeight);
+			Output.PrevPosition						= lerp(Output.PrevPosition, Cloth.PrevPosition, ClothWeight);
+			Output.TangentBasis.TangentZ			= lerp(Output.TangentBasis.TangentZ, mul(RestTangentBasis.TangentZ, Cloth.TangentTransform), ClothWeight);
+			Output.TangentBasis.TangentXAndSign.xyz	= lerp(Output.TangentBasis.TangentXAndSign.xyz, mul(RestTangentBasis.TangentXAndSign.xyz, Cloth.TangentTransform), ClothWeight);
+		}
+	#endif
 	}
 	#endif
 
@@ -370,8 +402,30 @@ ENCODED_VELOCITY_TYPE CalculateNaniteVelocity(FNaniteView NaniteView, FInstanceS
 				const uint CurrBoneTransformOffset = GetSkinningBoneTransformOffset(SkinningHeader, InstanceData.SkinningData, false);
 				const uint PrevBoneTransformOffset = GetSkinningBoneTransformOffset(SkinningHeader, InstanceData.SkinningData, true);
 
+				// Nanite cloth, evaluated first: triangles that fully follow the simulation skip skinning
+				const bool bHasCloth = Cluster.ClothDataOffset != 0u && SkinningHeader.bHasNaniteCloth;
+				FNaniteClothResult Cloth[3];
+				Cloth[0] = (FNaniteClothResult)0;
+				Cloth[1] = (FNaniteClothResult)0;
+				Cloth[2] = (FNaniteClothResult)0;
+				float3 ClothWeight = 0.0f;	// Per vertex: kinematic simulation vertices blend back to skinning
+
+			#if USE_NANITE_CLOTH
+				BRANCH
+				if (bHasCloth)
+				{
+					UNROLL
+					for (uint i = 0; i < 3; ++i)
+					{
+						Cloth[i] = EvaluateNaniteCloth(SkinningHeader, Cluster, TriIndices[i]);
+						ClothWeight[i] = Cloth[i].bValid ? Cloth[i].BlendWeight : 0.0f;
+					}
+				}
+			#endif
+				const bool bSkinTriangle = any(ClothWeight < 1.0f);
+
 				LOOP
-				for (uint InfluenceIndex = 0; InfluenceIndex < BoneInfluenceHeader.NumVertexBoneInfluences; ++InfluenceIndex)
+				for (uint InfluenceIndex = 0; bSkinTriangle && InfluenceIndex < BoneInfluenceHeader.NumVertexBoneInfluences; ++InfluenceIndex)
 				{
 					uint BoneIndex0 = 0;
 					float BoneWeight0 = 0.0f;
@@ -395,6 +449,15 @@ ENCODED_VELOCITY_TYPE CalculateNaniteVelocity(FNaniteView NaniteView, FInstanceS
 					CurrentPosition[2] += mul(float4(PointLocal[2], 1.0f), CurrentBoneTransform[2]) * BoneWeight2;
 				}
 				
+			#if USE_NANITE_CLOTH
+				// Nanite cloth: blend the current positions to the simulated ones
+				UNROLL
+				for (uint i = 0; i < 3; ++i)
+				{
+					CurrentPosition[i] = ClothWeight[i] >= 1.0f ? Cloth[i].Position : lerp(CurrentPosition[i], Cloth[i].Position, ClothWeight[i]);
+				}
+			#endif
+
 				float3 PointWorld0 = mul(float4(CurrentPosition[0], 1), InstanceDynamicData.LocalToTranslatedWorld).xyz;
 				float3 PointWorld1 = mul(float4(CurrentPosition[1], 1), InstanceDynamicData.LocalToTranslatedWorld).xyz;
 				float3 PointWorld2 = mul(float4(CurrentPosition[2], 1), InstanceDynamicData.LocalToTranslatedWorld).xyz;
@@ -419,8 +482,9 @@ ENCODED_VELOCITY_TYPE CalculateNaniteVelocity(FNaniteView NaniteView, FInstanceS
 				// This does mean we have to fetch the bone influences again, but it seems to be well worth it in practice.
 				
 				// TODO: Reevaluate on more triangle-heavy content.
+				const float3 PrevSkinnedWeight = Barycentrics.Value * (1.0f - ClothWeight);
 				LOOP
-				for (uint InfluenceIndex = 0; InfluenceIndex < BoneInfluenceHeader.NumVertexBoneInfluences; ++InfluenceIndex)
+				for (uint InfluenceIndex = 0; bSkinTriangle && InfluenceIndex < BoneInfluenceHeader.NumVertexBoneInfluences; ++InfluenceIndex)
 				{
 					uint BoneIndex0 = 0;
 					float BoneWeight0 = 0.0f;
@@ -439,10 +503,20 @@ ENCODED_VELOCITY_TYPE CalculateNaniteVelocity(FNaniteView NaniteView, FInstanceS
 					PreviousBoneTransform[1] = LoadSkinningBoneTransform(PrevBoneTransformOffset + BoneIndex1);
 					PreviousBoneTransform[2] = LoadSkinningBoneTransform(PrevBoneTransformOffset + BoneIndex2);
 
-					PrevPostDeformPos += mul(float4(PointLocal[0], 1.0f), PreviousBoneTransform[0]) * (BoneWeight0 * Barycentrics.Value.x);
-					PrevPostDeformPos += mul(float4(PointLocal[1], 1.0f), PreviousBoneTransform[1]) * (BoneWeight1 * Barycentrics.Value.y);
-					PrevPostDeformPos += mul(float4(PointLocal[2], 1.0f), PreviousBoneTransform[2]) * (BoneWeight2 * Barycentrics.Value.z);
+					PrevPostDeformPos += mul(float4(PointLocal[0], 1.0f), PreviousBoneTransform[0]) * (BoneWeight0 * PrevSkinnedWeight.x);
+					PrevPostDeformPos += mul(float4(PointLocal[1], 1.0f), PreviousBoneTransform[1]) * (BoneWeight1 * PrevSkinnedWeight.y);
+					PrevPostDeformPos += mul(float4(PointLocal[2], 1.0f), PreviousBoneTransform[2]) * (BoneWeight2 * PrevSkinnedWeight.z);
 				}
+
+			#if USE_NANITE_CLOTH
+				// Nanite cloth: the previous simulated positions, with the per vertex weights the previous skinned positions left out
+				BRANCH
+				if (bHasCloth)
+				{
+					const float3 PrevClothWeight = Barycentrics.Value * ClothWeight;
+					PrevPostDeformPos += Cloth[0].PrevPosition * PrevClothWeight.x + Cloth[1].PrevPosition * PrevClothWeight.y + Cloth[2].PrevPosition * PrevClothWeight.z;
+				}
+			#endif
 			}
 		}
 	}

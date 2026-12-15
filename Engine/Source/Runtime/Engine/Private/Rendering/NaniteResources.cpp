@@ -2262,6 +2262,11 @@ FSkinnedSceneProxy::FSkinnedSceneProxy(
 
 	MaterialSections.SetNum(NumMeshSections);
 
+	// Material indices of sections with Nanite cloth. Raster bins are per material index, so sections sharing a material share it.
+	TArray<TPair<int32, int32>, TInlineAllocator<8>> ClothMaterialAssets;	// Material index, clothing asset index
+	TArray<int32, TInlineAllocator<4>> ClothAssetsWithoutUsage;
+	TArray<int32, TInlineAllocator<4>> ClothMaterialIndicesWithoutUsage;
+
 	for (int32 SectionIndex = 0; SectionIndex < NumMeshSections; ++SectionIndex)
 	{
 		const FSkelMeshRenderSection& MeshSection = MeshSections[SectionIndex];
@@ -2355,6 +2360,30 @@ FSkinnedSceneProxy::FSkinnedSceneProxy(
 
 		MaterialSection.ShadingMaterialProxy = ShadingMaterial->GetRenderProxy();
 
+		// Nanite cloth needs the clothing usage, like non-Nanite cloth: its shaders are only compiled for materials used with clothing.
+		// Without it the section can't render cloth, and neither does the rest of its clothing asset: culling, velocity and tangents
+		// evaluate cloth per clothing asset, not per section. Hidden sections don't render: they take no part in this.
+		if (NaniteSkinnedMeshesSupported() &&
+			!MaterialSection.bHidden &&
+			MeshSection.HasClothingData() &&
+			MeshObject->HasNaniteCloth(MeshSection.CorrespondClothAssetIndex))
+		{
+			// Special engine materials pass every usage check, but of those only the default material compiles the cloth shaders
+			const bool bUsage = ShadingAsset->CheckMaterialUsage_Concurrent(MATUSAGE_Clothing);
+			const UMaterial* BaseMaterial = ShadingAsset->GetMaterial_Concurrent();
+			const bool bCompilesCloth = BaseMaterial && (BaseMaterial->IsDefaultMaterial() || BaseMaterial->GetUsageByFlag(MATUSAGE_Clothing));
+
+			if (bUsage && bCompilesCloth)
+			{
+				ClothMaterialAssets.Emplace(MaterialSection.MaterialIndex, MeshSection.CorrespondClothAssetIndex);
+			}
+			else
+			{
+				ClothAssetsWithoutUsage.AddUnique(MeshSection.CorrespondClothAssetIndex);
+				ClothMaterialIndicesWithoutUsage.AddUnique(MaterialSection.MaterialIndex);
+			}
+		}
+
 		MaterialSection.LocalUVDensities = MaterialAudit.GetLocalUVDensities(UseMaterialIndex);
 
 		SectionNumTwoSidedTriangles += ShadingAsset->IsTwoSided() ? MeshSection.NumTriangles : 0;
@@ -2364,6 +2393,36 @@ FSkinnedSceneProxy::FSkinnedSceneProxy(
 	}
 
 	const bool bMostlyTwoSided = SectionNumTwoSidedTriangles * 4 >= SectionNumTriangles;
+
+	// Sections with the same material index share a raster bin: none of them can render cloth if one can't
+	for (const TPair<int32, int32>& MaterialAsset : ClothMaterialAssets)
+	{
+		if (ClothMaterialIndicesWithoutUsage.Contains(MaterialAsset.Key))
+		{
+			ClothAssetsWithoutUsage.AddUnique(MaterialAsset.Value);
+		}
+	}
+
+	for (const int32 ClothAssetIndex : ClothAssetsWithoutUsage)
+	{
+		UE_LOGF(LogSkeletalMesh, Warning, "Nanite cloth: %ls has a section bound to clothing asset %d whose material isn't used with clothing: the clothing asset renders skinned.",
+			*InMeshDesc.GetSkinnedAsset()->GetName(), ClothAssetIndex);
+		MeshObject->DisableNaniteCloth(ClothAssetIndex);
+	}
+
+	TSet<int32> ClothMaterialIndices;
+	for (const TPair<int32, int32>& MaterialAsset : ClothMaterialAssets)
+	{
+		if (!ClothAssetsWithoutUsage.Contains(MaterialAsset.Value) && !ClothMaterialIndicesWithoutUsage.Contains(MaterialAsset.Key))
+		{
+			ClothMaterialIndices.Add(MaterialAsset.Key);
+		}
+	}
+
+	for (FMaterialSection& MaterialSection : MaterialSections)
+	{
+		MaterialSection.bCloth = ClothMaterialIndices.Contains(MaterialSection.MaterialIndex);
+	}
 
 	// Now that the material sections are initialized, we can make material-dependent calculations
 	OnMaterialsUpdated();
@@ -3491,6 +3550,11 @@ void FNaniteVertexFactory::ModifyCompilationEnvironment(const FVertexFactoryShad
 			OutEnvironment.SetDefine(TEXT("USE_SKINNING"), 1);
 		}
 	}
+
+	// Nanite cloth is evaluated after skinning, for materials used with clothing (as FSkinnedSceneProxy enables it per section)
+	OutEnvironment.SetDefine(TEXT("USE_NANITE_CLOTH"), NaniteSkinnedMeshesSupported() &&
+		(Parameters.MaterialParameters.bIsUsedWithSkeletalMesh || Parameters.MaterialParameters.bIsDefaultMaterial) &&
+		(Parameters.MaterialParameters.bIsUsedWithAPEXCloth || Parameters.MaterialParameters.bIsDefaultMaterial) ? 1 : 0);
 
 	OutEnvironment.SetDefine(TEXT("NANITE_RAY_TRACING"), bIsRayTracingHitGroup);
 
