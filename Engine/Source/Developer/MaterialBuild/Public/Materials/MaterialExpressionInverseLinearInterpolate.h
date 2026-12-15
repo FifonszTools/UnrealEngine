@@ -1,0 +1,56 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "UObject/ObjectMacros.h"
+
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
+#include "Materials/MaterialExpression.h"
+#endif
+#include "MaterialExpressionInverseLinearInterpolate.generated.h"
+
+#if WITH_EDITOR
+UCLASS(MinimalAPI, Partial, ScriptPackage=Engine)
+class UMaterialExpressionInverseLinearInterpolate : public UMaterialExpression
+{
+	GENERATED_BODY()
+
+public:
+
+	UPROPERTY(meta = (RequiredInput = "false", ToolTip = "Defaults to 'ConstA' if not specified"))
+	FExpressionInput A;
+
+	UPROPERTY(meta = (RequiredInput = "false", ToolTip = "Defaults to 'ConstB' if not specified"))
+	FExpressionInput B;
+
+	UPROPERTY(meta = (RequiredInput = "false", ToolTip = "Defaults to 'ConstValue' if not specified"))
+	FExpressionInput Value;
+
+	/** only used if A is not hooked up */
+	UPROPERTY(EditAnywhere, Category = MaterialExpressionInverseLinearInterpolate, meta = (OverridingInputProperty = "A"))
+	float ConstA = 0.0f;
+
+	/** only used if B is not hooked up */
+	UPROPERTY(EditAnywhere, Category = MaterialExpressionInverseLinearInterpolate, meta = (OverridingInputProperty = "B"))
+	float ConstB = 1.0f;
+
+	/** only used if Value is not hooked up */
+	UPROPERTY(EditAnywhere, Category = MaterialExpressionInverseLinearInterpolate, meta = (OverridingInputProperty = "Value"))
+	float ConstValue = 0.0f;
+
+	/** Clamp the result to 0 to 1 */
+	UPROPERTY(EditAnywhere, Category = MaterialExpressionInverseLinearInterpolate)
+	bool bClampResult = false;
+
+	//~ Begin UMaterialExpression Interface
+	virtual void Build(FMaterialEmitter& Emitter) override;
+	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	virtual FText GetKeywords() const override { return FText::FromString(TEXT("InvLerp")); }
+	virtual FText GetCreationName() const override { return FText::FromString(TEXT("InverseLinearInterpolate")); }
+
+	//~ End UMaterialExpression Interface
+};
+#endif // WITH_EDITOR

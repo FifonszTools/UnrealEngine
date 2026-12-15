@@ -237,54 +237,6 @@ void UMaterialExpressionVectorNoise::GetCaption(TArray<FString>& OutCaptions) co
 	OutCaptions.Add(TEXT("Vector Noise"));
 }
 
-
-
-///////////////////////////////////////////////////////////////////////////////
-// UMaterialExpressionScalarBlueNoise
-///////////////////////////////////////////////////////////////////////////////
-UMaterialExpressionScalarBlueNoise::UMaterialExpressionScalarBlueNoise(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	// Structure to hold one-time initialization
-	struct FConstructorStatics
-	{
-		FText NAME_Utility;
-		FConstructorStatics()
-			: NAME_Utility(LOCTEXT("Noise", "Noise"))
-		{
-		}
-	};
-	static FConstructorStatics ConstructorStatics;
-
-	MenuCategories.Add(ConstructorStatics.NAME_Utility);
-}
-
-EMaterialValueType UMaterialExpressionScalarBlueNoise::GetOutputValueType(int32 OutputIndex) 
-{
-	return MCT_Float1;
-}
-
-int32 UMaterialExpressionScalarBlueNoise::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	return Compiler->ScalarBlueNoise();
-}
-
-void UMaterialExpressionScalarBlueNoise::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Scalar Blue Noise"));
-}
-
-void UMaterialExpressionScalarBlueNoise::GetExpressionToolTip(TArray<FString>& OutToolTip)
-{
-	OutToolTip.Add(TEXT("Return a blue noise value in [0.1] for each pixel on screen."));
-	OutToolTip.Add(TEXT("Be aware that this node might not play well when seen in ray traced reflections or path tracing,"));
-	OutToolTip.Add(TEXT("when secondary rays cannot use pixel position."));
-}
-
-void UMaterialExpressionScalarBlueNoise::GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip)
-{
-	GetExpressionToolTip(OutToolTip); // Single ouptput so reuse the expression tooltip.
-}
 #endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE

@@ -15,6 +15,7 @@
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Logging/StructuredLog.h"
 #include "Misc/App.h"
+#include "Misc/ConfigUtilities.h"
 #include "Misc/OutputDevice.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/Paths.h"
@@ -117,7 +118,21 @@ INT32_MAIN_INT32_ARGC_TCHAR_ARGV()
 		.Requires = { Steps::CoreUObjectModule },
 		.Before = { Steps::CoreUObject, Steps::Project },
 	});
-	Loop.Require({ FStepId("Cooker.CookGlobals") });
+	// Engine startup applies the renderer settings of the project ini to their console variables (LaunchAppSteps.inl), which
+	// this program does not run. Classes read variables such as r.LegacyLuminanceFactors when their default object is built,
+	// so the settings are applied before CoreUObject starts registering classes. Only the renderer sections that the types this
+	// cooker holds read are applied; Engine startup applies other sections too.
+	Loop.Add({
+		.Id = FStepId("Cooker.RendererSettingsCVars"),
+		.Function = [](FContext&)
+		{
+			UE::ConfigUtilities::ApplyCVarSettingsFromIni(TEXT("/Script/Engine.RendererSettings"), *GEngineIni, ECVF_SetByProjectSetting);
+			UE::ConfigUtilities::ApplyCVarSettingsFromIni(TEXT("/Script/Engine.RendererOverrideSettings"), *GEngineIni, ECVF_SetByProjectSetting);
+		},
+		.Requires = { Steps::ConsoleVariables },
+		.Before = { Steps::CoreUObject },
+	});
+	Loop.Require({ FStepId("Cooker.CookGlobals"), FStepId("Cooker.RendererSettingsCVars") });
 	Loop.AddRegistered();
 	if (!Loop.Init())
 	{

@@ -51,7 +51,6 @@
 #include "Materials/MaterialExpressionBumpOffset.h"
 #include "Materials/MaterialExpressionCameraPositionWS.h"
 #include "Materials/MaterialExpressionCameraVectorWS.h"
-#include "Materials/MaterialExpressionCeil.h"
 #include "Materials/MaterialExpressionChannelMaskParameter.h"
 #include "Materials/MaterialExpressionClamp.h"
 #include "Materials/MaterialExpressionClearCoatNormalCustomOutput.h"
@@ -94,13 +93,10 @@
 #include "Materials/MaterialExpressionDoubleVectorParameter.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
 #include "Materials/MaterialExpressionError.h"
-#include "Materials/MaterialExpressionExponential.h"
-#include "Materials/MaterialExpressionExponential2.h"
 #include "Materials/MaterialExpressionEyeAdaptation.h"
 #include "Materials/MaterialExpressionEyeAdaptationInverse.h"
 #include "Materials/MaterialExpressionFeatureLevelSwitch.h"
 #include "Materials/MaterialExpressionFloor.h"
-#include "Materials/MaterialExpressionFmod.h"
 #include "Materials/MaterialExpressionAtmosphericFogColor.h"
 #include "Materials/MaterialExpressionFontSample.h"
 #include "Materials/MaterialExpressionFontSampleParameter.h"
@@ -125,9 +121,6 @@
 #include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionLightmassReplace.h"
 #include "Materials/MaterialExpressionLocalPosition.h"
-#include "Materials/MaterialExpressionLogarithm.h"
-#include "Materials/MaterialExpressionLogarithm10.h"
-#include "Materials/MaterialExpressionLogarithm2.h"
 #include "Materials/MaterialExpressionMakeMaterialAttributes.h"
 #include "Materials/MaterialExpressionMapARPassthroughCameraUV.h"
 #include "Materials/MaterialExpressionMaterialAttributeLayers.h"
@@ -139,7 +132,6 @@
 #include "Materials/MaterialExpressionMeshPaintTextureObject.h"
 #include "Materials/MaterialExpressionMeshPaintTextureReplace.h"
 #include "Materials/MaterialExpressionMin.h"
-#include "Materials/MaterialExpressionModulo.h"
 #include "Materials/MaterialExpressionNaniteReplace.h"
 #include "Materials/MaterialExpressionNoise.h"
 #include "Materials/MaterialExpressionNormalize.h"
@@ -191,7 +183,6 @@
 #include "Materials/MaterialExpressionRgbToHsv.h"
 #include "Materials/MaterialExpressionRotateAboutAxis.h"
 #include "Materials/MaterialExpressionRotator.h"
-#include "Materials/MaterialExpressionRound.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureOutput.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureReplace.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
@@ -209,7 +200,6 @@
 #include "Materials/MaterialExpressionShadingPathSwitch.h"
 #include "Materials/MaterialExpressionShadowReplace.h"
 #include "Materials/MaterialExpressionSingleLayerWaterMaterialOutput.h"
-#include "Materials/MaterialExpressionSign.h"
 #include "Materials/MaterialExpressionSine.h"
 #include "Materials/MaterialExpressionSkyAtmosphereLightDirection.h"
 #include "Materials/MaterialExpressionSkyAtmosphereLightIlluminance.h"
@@ -221,7 +211,6 @@
 #include "Materials/MaterialExpressionSparseVolumeTextureSample.h"
 #include "Materials/MaterialExpressionSpeedTree.h"
 #include "Materials/MaterialExpressionSphereMask.h"
-#include "Materials/MaterialExpressionSquareRoot.h"
 #include "Materials/MaterialExpressionSRGBColorToWorkingColorSpace.h"
 #include "Materials/MaterialExpressionStaticBool.h"
 #include "Materials/MaterialExpressionStaticComponentMaskParameter.h"
@@ -250,8 +239,6 @@
 #include "Materials/MaterialExpressionTime.h"
 #include "Materials/MaterialExpressionTransform.h"
 #include "Materials/MaterialExpressionTransformPosition.h"
-#include "Materials/MaterialExpressionTruncate.h"
-#include "Materials/MaterialExpressionTruncateLWC.h"
 #include "Materials/MaterialExpressionTwoSidedSign.h"
 #include "Materials/MaterialExpressionUserSceneTexture.h"
 #include "Materials/MaterialExpressionUtils.h"
@@ -309,7 +296,6 @@ using MaterialTranslation::BuildBinaryOperatorWithDefaults;
 using MaterialTranslation::BuildParameterValue;
 using MaterialTranslation::BuildTernaryOperatorWithDefaults;
 using MaterialTranslation::GetMaterialExpressionParameterMetadata;
-using MaterialTranslation::GetTrigonometricInputWithPeriod;
 
 /* Material builtin values emission */
 
@@ -612,38 +598,6 @@ void UMaterialExpressionMaterialAttributeLayers::Build(FMaterialEmitter& Em)
 void UMaterialExpressionLayerStack::Build(FMaterialEmitter& Em)
 {
 	Em.Output(0, Em.Error(RemovedError));
-}
-
-void UMaterialExpressionConstant2Vector::Build(FMaterialEmitter& Em)
-{
-	FValueRef Value = Em.ConstantFloat2({ R, G });
-	Em.Output(0, Value);
-	for (int i = 0; i < 2; ++i)
-	{
-		Em.Output(i + 1, Em.Subscript(Value, i));
-	}
-}
-
-void UMaterialExpressionConstant4Vector::Build(FMaterialEmitter& Em)
-{
-	FValueRef Value = Em.ConstantFloat4(Constant);
-	Em.Output(0, Value);
-	for (int i = 0; i < 4; ++i)
-	{
-		Em.Output(i + 1, Em.Subscript(Value, i));
-	}
-	Em.Output(5, Em.Swizzle(Value, MIR::FSwizzleMask::XYZ()));
-}
-
-void UMaterialExpressionGenericConstant::Build(FMaterialEmitter& Em)
-{
-	FValueRef Value = Em.ConstantFromShaderValue(GetConstantValue());
-	Em.Output(0, Value);
-}
-
-void UMaterialExpressionConstantBiasScale::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Multiply(Em.Add(Em.ConstantFloat(Bias), Em.Input(&Input)), Em.ConstantFloat(Scale)));
 }
 
 void UMaterialExpressionStaticBool::Build(FMaterialEmitter& Em)
@@ -1080,96 +1034,6 @@ void UMaterialExpressionRuntimeVirtualTextureReplace::Build(FMaterialEmitter& Em
 
 /* Unary Operators */
 
-void UMaterialExpressionCeil::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Ceil(Em.Input(&Input)));
-}
-
-void UMaterialExpressionLength::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Length(Em.Input(&Input)));
-}
-
-void UMaterialExpressionRound::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Round(Em.Input(&Input)));
-}
-
-void UMaterialExpressionExponential::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Exponential(Em.Input(&Input)));
-}
-
-void UMaterialExpressionExponential2::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Exponential2(Em.Input(&Input)));
-}
-
-void UMaterialExpressionLogarithm::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Logarithm(Em.Input(&Input)));
-}
-
-void UMaterialExpressionLogarithm2::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Logarithm2(Em.Input(&X)));
-}
-
-void UMaterialExpressionLogarithm10::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Logarithm10(Em.Input(&X)));
-}
-
-void UMaterialExpressionTruncate::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Truncate(Em.Input(&Input)));
-}
-
-void UMaterialExpressionArccosine::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.ACos(Em.Input(&Input)));
-}
-
-void UMaterialExpressionArcsine::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.ASin(Em.Input(&Input)));
-}
-
-void UMaterialExpressionArctangent::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.ATan(Em.Input(&Input)));
-}
-
-void UMaterialExpressionArccosineFast::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Operator(MIR::UO_ACosFast, Em.Input(&Input)));
-}
-
-void UMaterialExpressionArcsineFast::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Operator(MIR::UO_ASinFast, Em.Input(&Input)));
-}
-
-void UMaterialExpressionArctangentFast::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Operator(MIR::UO_ATanFast, Em.Input(&Input)));
-}
-
-void UMaterialExpressionTangent::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Tan(GetTrigonometricInputWithPeriod(Em, &Input, Period)));
-}
-
-void UMaterialExpressionSign::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Sign(Em.Input(&Input)));
-}
-
-void UMaterialExpressionSquareRoot::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Sqrt(Em.Input(&Input)));
-}
-
 void UMaterialExpressionMeshPaintTextureObject::Build(FMaterialEmitter& Em)
 {
 	Em.Output(0, MaterialTranslation::EmitMeshPaintVirtualTexture(Em));
@@ -1187,50 +1051,6 @@ void UMaterialExpressionPrimitiveData::Build(FMaterialEmitter& Em)
 
 /* Binary Operators */
 
-void UMaterialExpressionDesaturation::Build(FMaterialEmitter& Em)
-{
-	FValueRef ColorValue = Em.CastToFloat(Em.Input(&Input), 3);
-	FValueRef GreyOrLerpValue = Em.Dot(ColorValue, Em.ConstantFloat3(FVector3f(LuminanceFactors))); // todo: check
-	FValueRef FractionValue = Em.TryInput(&Fraction);
-
-	// Compatibility mode: like legacy, a connected Fraction with no value gives no value.
-	if (FractionValue || Em.IsValueMissing(&Fraction, FractionValue))
-	{
-		GreyOrLerpValue = Em.Lerp(ColorValue, GreyOrLerpValue, FractionValue);
-	}
-	Em.Output(0, GreyOrLerpValue);
-}
-
-void UMaterialExpressionDistance::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Length(Em.Subtract(Em.Input(&A), Em.Input(&B))));
-}
-
-void UMaterialExpressionFmod::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Fmod(Em.Input(&A), Em.Input(&B)));
-}
-
-void UMaterialExpressionModulo::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Operator(MIR::BO_Modulo, Em.Input(&A), Em.Input(&B)));
-}
-
-void UMaterialExpressionCrossProduct::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Cross(Em.Input(&A), Em.Input(&B)));
-}
-
-void UMaterialExpressionArctangent2::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Atan2(Em.Input(&Y), Em.Input(&X)));
-}
-
-void UMaterialExpressionArctangent2Fast::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.Operator(MIR::BO_ATan2Fast, Em.Input(&Y), Em.Input(&X)));
-}
-
 void UMaterialExpressionEyeAdaptationInverse::Build(FMaterialEmitter& Em)
 {
 	check(ExternalCodeIdentifiers.Num() == 1);
@@ -1240,182 +1060,6 @@ void UMaterialExpressionEyeAdaptationInverse::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Multiply(LightValue, MultiplierValue));
 }
 
-
-void UMaterialExpressionIfThenElse::Build(FMaterialEmitter& Em)
-{
-	// Get the condition value checking it is a bool scalar
-	FValueRef ConditionValue = Em.CastToBool(Em.InputDefaultBool(&Condition, false), 1);
-
-	UE_MIR_CHECK(Em, ConditionValue); // Make sure the condition value is valid
-
-	// Compatibility mode: a connected input with no value gives no value, like legacy INDEX_NONE.
-	if (!ConditionValue)
-	{
-		return;
-	}
-
-	// If condition boolean is constant, select which input is active and simply
-	// bypass its value to our output.
-	if (MIR::FConstant* Constant = ConditionValue->As<MIR::FConstant>())
-	{
-		FExpressionInput* ActiveInput = Constant->Boolean ? &True : &False;
-		Em.Output(0, Em.Input(ActiveInput));
-		return;
-	}
-
-	// The condition isn't static; Get the true and false values.
-	// If any is disconnected, the emitter will report an error.
-	FValueRef ThenValue = Em.Input(&True);
-	FValueRef ElseValue = Em.Input(&False);
-
-	// Make sure both true and false inputs are defined
-	UE_MIR_CHECK(Em, ThenValue, ElseValue);
-	if (!ThenValue || !ElseValue)
-	{
-		return;
-	}
-
-	MIR::FType CommonType;
-	UE_MIR_CHECK(Em, Em.GetCommonType(ThenValue->Type, ElseValue->Type, CommonType));
-
-	// Cast the "then" and "else" values to the common type.
-	ThenValue = Em.Cast(ThenValue, CommonType);
-	ElseValue = Em.Cast(ElseValue, CommonType);
-
-	// Emit the branch instruction
-	FValueRef OutputValue = Em.Branch(ConditionValue, ThenValue, ElseValue);
-
-	Em.Output(0, OutputValue);
-}
-
-FValueRef UMaterialExpressionLoop::GetIterationValue(FMaterialEmitter& Em)
-{
-	if (MIR::FValue* const* EmittedIterationValue = Em.FindExpressionState<MIR::FValue*>(this))
-	{
-		return *EmittedIterationValue;
-	}
-
-	// The loop has the type of the connected Init, otherwise it iterates over float4 values. Its type doesn't depend on the
-	// variant of the expression asking for it, so the default variant is read.
-	// A pending Init reads as FInvalid, which Check returns too, so the caller's UE_MIR_CHECK defers the build.
-	const FValueRef InitValue = Em.TryInput(&Init, 0);
-	if (FValueRef ErrorValue = Em.Check(InitValue))
-	{
-		return ErrorValue;
-	}
-
-	const FValueRef IterationValue = Em.LoopIterationValue(InitValue ? InitValue->Type : MIR::FType::MakeFloatVector(4));
-	Em.GetExpressionState<MIR::FValue*>(this) = IterationValue;
-	return IterationValue;
-}
-
-void UMaterialExpressionLoop::Build(FMaterialEmitter& Em)
-{
-	const FValueRef IterationValue = GetIterationValue(Em);
-	FValueRef InitValue = Em.TryInput(&Init);
-	FValueRef CountValue = Em.TryInput(&Count);
-	FValueRef NextValue = Em.Input(&Next);
-	FValueRef ConditionValue = Em.TryInput(&Condition);
-	UE_MIR_CHECK(Em, IterationValue, InitValue, CountValue, NextValue, ConditionValue);
-
-	if (!InitValue)
-	{
-		InitValue = Em.ConstantFloat(ConstInit);
-	}
-	if (!CountValue)
-	{
-		CountValue = Em.ConstantInt(ConstCount);
-	}
-
-	Em.Output(0, Em.Loop(IterationValue, InitValue, CountValue, NextValue, ConditionValue));
-}
-
-void UMaterialExpressionLoopIteration::Build(FMaterialEmitter& Em)
-{
-	if (!IsValid(Loop))
-	{
-		UE_MIR_ERROR(Em, TEXT("Loop Iteration does not reference a loop."));
-	}
-
-	const FValueRef IterationValue = Loop->GetIterationValue(Em);
-	UE_MIR_CHECK(Em, IterationValue);
-
-	Em.Output(0, Em.LoopIterationIndex(IterationValue));
-	Em.Output(1, IterationValue);
-}
-
-void UMaterialExpressionIf::Build(FMaterialEmitter& Em)
-{
-	FValueRef AValue = Em.CompileWithDefaultFloat(&A, 0.f);
-	FValueRef BValue = Em.CompileWithDefaultFloat(&B, ConstB);
-	FValueRef AGreaterThanBValue = Em.CompileWithDefaultFloat(&AGreaterThanB, 0.f);
-	FValueRef AEqualsBValue = Em.TryInput(&AEqualsB);
-	FValueRef ALessThanBValue = Em.CompileWithDefaultFloat(&ALessThanB, 0.f);
-
-	// Compatibility mode: the legacy translator accepts bool A and B, which HLSL promotes to 0/1 in the comparisons below.
-	if (Em.IsCompatibilityMode())
-	{
-		for (FValueRef* Operand : { &AValue, &BValue })
-		{
-			if (Operand->IsNotPoison() && (*Operand)->Type.IsBoolean())
-			{
-				*Operand = Operand->To(Em.CastToFloatKind(*Operand));
-			}
-		}
-	}
-
-	// The result width comes from the widest result arm input.
-	// But legacy sizes the result from the greater and less arms only and casts the equals arm to that type.
-	// So in compatibility mode the equals arm does not widen the result.
-	const bool bEqualsArmSetsWidth = !Em.IsCompatibilityMode();
-	int32 ResultNumComponents = 0;
-	for (FValueRef const& Result : { AGreaterThanBValue, ALessThanBValue, bEqualsArmSetsWidth ? AEqualsBValue : FValueRef() })
-	{
-		if (Result.IsValid() && Result->Type.IsPrimitive())
-		{
-			ResultNumComponents = FMath::Max(ResultNumComponents, Result->Type.GetPrimitive().NumComponents());
-		}
-	}
-
-	// This node is componentwise so that with vector A/B we pick an arm per component.
-	auto EmitSelectOrBranch = [&Em, ResultNumComponents](FValueRef Condition, FValueRef True, FValueRef False)
-	{
-		// Narrow a wider condition to the result width.
-		if (Condition.IsValid() && Condition->Type.IsVector() && ResultNumComponents > 0
-			&& Condition->Type.GetPrimitive().NumComponents() > ResultNumComponents)
-		{
-			Condition = Em.CastToBool(Condition, ResultNumComponents);
-		}
-
-		// A vector condition selects per component, a scalar one (including a narrowed one) branches.
-		const bool bComponentwise = Condition.IsValid() && True.IsValid() && False.IsValid()
-			&& Condition->Type.AsVector().IsSet() && True->Type.IsPrimitive() && False->Type.IsPrimitive();
-
-		return bComponentwise ? Em.Select(Condition, True, False) : Em.Branch(Condition, True, False);
-	};
-
-	// Greater/less split, matching the legacy translator: select(A >= B, AGreaterThanB, ALessThanB).
-	// If the equals value isn't present (see below), AGreaterThanBValue also covers the equal case.
-	FValueRef AGreaterOrEqualsBConditionValue = Em.GreaterThanOrEquals(AValue, BValue);
-	FValueRef OutputValue = EmitSelectOrBranch(AGreaterOrEqualsBConditionValue, AGreaterThanBValue, ALessThanBValue);
-
-	// Equals value is optional. When present, emit it as the OUTER test with AEqualsB on the false
-	// branch, to match the legacy translator: select(abs(A - B) > Threshold, greater/less, AEqualsB).
-	// Note that a NaN operand makes every comparison false, so it resolves to AEqualsB.
-	if (AEqualsBValue.IsValid())
-	{
-		// The legacy path truncates a wider vector, replicates a scalar and pads a narrower vector with zeros.
-		if (!bEqualsArmSetsWidth && OutputValue.IsValid() && OutputValue->Type.IsPrimitive() && AEqualsBValue->Type.IsPrimitive())
-		{
-			AEqualsBValue = Em.Cast(AEqualsBValue, OutputValue->Type);
-		}
-
-		FValueRef NotAlmostEqualsConditionValue = Em.GreaterThan(Em.Abs(Em.Subtract(AValue, BValue)), Em.ConstantFloat(EqualsThreshold));
-		OutputValue = EmitSelectOrBranch(NotAlmostEqualsConditionValue, OutputValue, AEqualsBValue);
-	}
-
-	Em.Output(0, OutputValue);
-}
 
 // Coordinates is an offset fraction (DefaultOffset if unset) when DefaultOffset is set, otherwise a viewport UV (the
 // pixel's if unset).
@@ -2364,106 +2008,6 @@ void UMaterialExpressionRecordTextureStreamingInfo::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.SideEffect(TextureValue, StoreScaleValue));
 }
 
-static void BuildTransformVector(
-	FMaterialEmitter& Em, const FExpressionInput* Input, EMaterialCommonBasis TransformSourceBasis, EMaterialCommonBasis TransformDestBasis,
-	bool bIsPositionTransform, MIR::FValueRef PeriodicWorldTileSizeValue, MIR::FValueRef FirstPersonInterpolationAlphaValue)
-{
-	FValueRef InputValue = Em.CheckIsPrimitive(Em.Input(Input));
-	UE_MIR_CHECK(Em, InputValue);
-
-	// Compatibility mode: a connected input with no value gives no value, like legacy INDEX_NONE.
-	if (!InputValue)
-	{
-		return;
-	}
-
-	Em.Output(0, MaterialTranslation::EmitTransformVector(Em, InputValue, TransformSourceBasis, TransformDestBasis, bIsPositionTransform, PeriodicWorldTileSizeValue, FirstPersonInterpolationAlphaValue));
-}
-
-void UMaterialExpressionTransform::Build(FMaterialEmitter& Em)
-{
-	const EMaterialCommonBasis TransformSourceBasis = UE::MaterialTranslatorUtils::GetMaterialCommonBasis(TransformSourceType);
-	const EMaterialCommonBasis TransformDestBasis = UE::MaterialTranslatorUtils::GetMaterialCommonBasis(TransformType);
-
-	constexpr bool bIsPositionTransform = false;
-	BuildTransformVector(Em, &Input, TransformSourceBasis, TransformDestBasis, bIsPositionTransform, {}, {});
-}
-
-void UMaterialExpressionTransformPosition::Build(FMaterialEmitter& Em)
-{
-	MIR::FValueRef PeriodicWorldTileSizeValue, FirstPersonInterpolationAlphaValue;
-	if (TransformSourceType == TRANSFORMPOSSOURCE_PeriodicWorld || TransformType == TRANSFORMPOSSOURCE_PeriodicWorld)
-	{
-		PeriodicWorldTileSizeValue = Em.InputDefaultFloat(&PeriodicWorldTileSize, ConstPeriodicWorldTileSize);
-	}
-	if (TransformSourceType == TRANSFORMPOSSOURCE_FirstPersonTranslatedWorld || TransformType == TRANSFORMPOSSOURCE_FirstPersonTranslatedWorld)
-	{
-		FirstPersonInterpolationAlphaValue = Em.InputDefaultFloat(&FirstPersonInterpolationAlpha, ConstFirstPersonInterpolationAlpha);
-	}
-
-	const EMaterialCommonBasis TransformSourceBasis = UE::MaterialTranslatorUtils::GetMaterialCommonBasis(TransformSourceType);
-	const EMaterialCommonBasis TransformDestBasis = UE::MaterialTranslatorUtils::GetMaterialCommonBasis(TransformType);
-
-	constexpr bool bIsPositionTransform = true;
-	BuildTransformVector(Em, &Input, TransformSourceBasis, TransformDestBasis, bIsPositionTransform, PeriodicWorldTileSizeValue, FirstPersonInterpolationAlphaValue);
-}
-
-void UMaterialExpressionClip::Build(FMaterialEmitter& Em)
-{
-	// Not Inline: the discard must run once, where it is emitted, not at every use of Value.
-	struct FClipExtern
-	{
-		int32 NumComponents;
-
-		MIR::FExternInfo GetInfo() const
-		{
-			return {
-				.Name  = TEXTVIEW("Clip"),
-				.Type  = MIR::FType::MakeFloatVector(NumComponents),
-				.Flags = MIR::EExternFlags::PassthroughDifferentials,
-			};
-		}
-
-		void Analyze(MIR::FExternAnalysisContext& Context)
-		{
-			FMaterialModuleData& ModuleData = FMaterialModuleData::Get(*Context.Module);
-			// Opaque surfaces render depth and shadows without the material's pixel shader, so the discard would not apply there.
-			if (ModuleData.MaterialDomain == MD_Surface && IsOpaqueBlendMode(ModuleData.BlendMode))
-			{
-				Context.Error(TEXT("Clip cannot be used in Opaque surface materials; use the Masked or a translucent blend mode."));
-			}
-
-			ModuleData.CompilationOutput.bUsesCustomHLSLPixelDiscard = true;
-		}
-
-		void AnalyzeInStage(MIR::FExternAnalysisContext& Context, MIR::EStage Stage)
-		{
-			// Matches FHLSLMaterialTranslator::Clip; MaterialClip is a pass-through outside PIXELSHADER.
-			Context.CheckStage(Stage, MIR::EStageMask::PixelAndCompute, TEXT("MaterialExpressionClip"));
-		}
-
-		void ToHLSL(MIR::FExternPrinterHLSL& Printer) const
-		{
-			Printer << TEXTVIEW("MaterialClip($0, $1)");
-		}
-	};
-
-	FValueRef ValueValue = Em.CheckIsScalarOrVector(Em.CastToFloatKind(Em.Input(&Value)));
-	UE_MIR_CHECK(Em, ValueValue);
-
-	// Compatibility mode: a connected input with no value gives no value, like legacy INDEX_NONE.
-	if (!ValueValue)
-	{
-		return;
-	}
-
-	const int32 NumComponents = ValueValue->Type.AsPrimitive()->NumComponents();
-	FValueRef ThresholdValue = Em.CastToFloat(Em.InputDefaultFloat(&Threshold, ConstThreshold), NumComponents);
-	UE_MIR_CHECK(Em, ThresholdValue);
-
-	Em.Output(0, Em.Extern<FClipExtern>({ NumComponents }, ValueValue, ThresholdValue));
-}
-
 void UMaterialExpressionColorRamp::Build(FMaterialEmitter& Em)
 {	
 	// Check that the ColorCurve is set
@@ -2591,19 +2135,6 @@ void UMaterialExpressionColorRamp::Build(FMaterialEmitter& Em)
 
 	FValueRef FinalVector = Em.Vector4(Red, Green, Blue, Alpha);
 	Em.Output(0, FinalVector);
-}
-
-void UMaterialExpressionInverseLinearInterpolate::Build(FMaterialEmitter& Em)
-{
-	FValueRef ValueA = Em.InputDefaultFloat(&A, ConstA);
-	FValueRef ValueB = Em.InputDefaultFloat(&B, ConstB);
-	FValueRef ValueC = Em.InputDefaultFloat(&Value, ConstValue);
-	FValueRef Result = Em.Divide(Em.CastToFloatKind(Em.Subtract(ValueC, ValueA)), Em.CastToFloatKind(Em.Subtract(ValueB, ValueA)));
-	if (bClampResult)
-	{
-		Result = Em.Saturate(Result);
-	}
-	Em.Output(0, Result);
 }
 
 void UMaterialExpressionConvert::Build(FMaterialEmitter& Em)
@@ -2734,20 +2265,6 @@ void UMaterialExpressionCameraPositionWS::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.ViewProperty(MEVP_WorldSpaceCameraPosition));
 }
 
-// Compatibility mode: the legacy translator silently passes through a disconnected input.
-// Strict mode reports it as an authoring error.
-void UMaterialExpressionDDX::Build(FMaterialEmitter& Em)
-{
-	const FValueRef Input = Em.IsCompatibilityMode() ? Em.TryInput(&Value) : Em.Input(&Value);
-	Em.Output(0, Em.PartialDerivative(Input, MIR::EDerivativeAxis::X));
-}
-
-void UMaterialExpressionDDY::Build(FMaterialEmitter& Em)
-{
-	const FValueRef Input = Em.IsCompatibilityMode() ? Em.TryInput(&Value) : Em.Input(&Value);
-	Em.Output(0, Em.PartialDerivative(Input, MIR::EDerivativeAxis::Y));
-}
-
 static constexpr MIR::EOperator MaterialExpressionOperatorToMIR(EMaterialExpressionOperatorKind Operator)
 {
 	return static_cast<MIR::EOperator>(static_cast<uint32>(Operator) + 1);
@@ -2791,34 +2308,6 @@ void UMaterialExpressionOperator::Build(FMaterialEmitter& Em)
 
 		Em.Output(0, Em.Operator(OpMIR, AValue, BValue, CValue));
 	}
-}
-
-void UMaterialExpressionFloatToUInt::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.CastToIntKind(Em.Input(&Input)));
-}
-
-void UMaterialExpressionUIntToFloat::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.CastToFloatKind(Em.Input(&Input)));
-}
-
-void UMaterialExpressionTruncateLWC::Build(FMaterialEmitter& Em)
-{
-	FValueRef InputValue = Em.Input(&Input);
-	int32 LWCTruncateMode = UE::MaterialBuild::GetLWCTruncateMode();
-
-	if (InputValue && (LWCTruncateMode == 1 || LWCTruncateMode == 2))
-	{
-		TOptional<MIR::FPrimitive> Primitive = InputValue->Type.AsPrimitive();
-		if (Primitive && Primitive->ScalarKind == MIR::EScalarKind::Double)
-		{
-			Em.Output(0, Em.CastToFloatKind(Em.Input(&Input)));
-			return;
-		}
-	}
-
-	Em.Output(0, InputValue);
 }
 
 void UMaterialExpressionActorPositionWS::Build(FMaterialEmitter& Em)
@@ -3731,11 +3220,6 @@ void UMaterialExpressionAtmosphericFogColor::Build(FMaterialEmitter& Em)
 	Em.Output(0, EmitExternalCode(Em, 0, { PositionValue }));
 }
 
-void UMaterialExpressionBlackBody::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.BlackBody(Em.InputDefaultFloat(&Temp, 0.f)));
-}
-
 void UMaterialExpressionDepthFade::Build(FMaterialEmitter& Em)
 {
 	// Scales Opacity by a Linear fade based on SceneDepth, from 0 at PixelDepth to 1 at FadeDistance
@@ -3757,18 +3241,6 @@ void UMaterialExpressionDepthFade::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Multiply(OpacityValue, Em.Saturate(Em.Divide(Em.Subtract(SceneDepth, PixelDepth), FadeDistanceValue))));
 }
 
-void UMaterialExpressionDeriveNormalZ::Build(FMaterialEmitter& Em)
-{
-	// z = sqrt(saturate(1 - ( x * x + y * y)));
-	FValueRef InputVector = Em.Cast(Em.Input(&InXY), MIR::FType::MakeFloatVector(2));
-	FValueRef DotResult = Em.Dot(InputVector, InputVector);
-	FValueRef InnerResult = Em.Subtract(Em.ConstantFloat(1.0f), DotResult);
-	FValueRef SaturatedInnerResult = Em.Saturate(InnerResult);
-	FValueRef DerivedZ = Em.Sqrt(SaturatedInnerResult);
-	
-	Em.Output(0, Em.Vector3(Em.Subscript(InputVector, 0), Em.Subscript(InputVector, 1), DerivedZ));
-}
-	
 void UMaterialExpressionDistanceFieldApproxAO::Build(FMaterialEmitter& Em)
 {
 	FValueRef PositionInputValue = Em.TryInput(&Position);
@@ -3848,169 +3320,6 @@ void UMaterialExpressionReflectionVectorWS::Build(FMaterialEmitter& Em)
 	}
 }
 
-void UMaterialExpressionRgbToHsv::Build(FMaterialEmitter& Em)
-{
-	FValueRef InputValue = Em.CastToFloatKind(Em.Input(&Input));
-
-	// Legacy passes scalar and 2D inputs through unconverted
-	if (Em.IsCompatibilityMode() && InputValue.IsNotPoison() && InputValue->Type.IsPrimitive() && InputValue->Type.GetPrimitive().NumComponents() < 3)
-	{
-		Em.Output(0, InputValue);
-		return;
-	}
-
-	const bool bInputIsColumnVector = InputValue.IsNotPoison() && InputValue->Type.GetPrimitive().IsColumnVector();
-	if (bInputIsColumnVector)
-	{
-		InputValue = Em.Transpose(InputValue);
-	}
-	
-	InputValue = Em.CheckIsVector(InputValue, 3, 4);
-	if (InputValue.IsNullOrPoison())
-	{
-		Em.Output(0, InputValue);
-		return;
-	}
-	
-	MIR::FPrimitive Primitive = InputValue->Type.GetPrimitive();
-
-	FValueRef R = Em.Subscript(InputValue, 0);
-	FValueRef G = Em.Subscript(InputValue, 1);
-	FValueRef B = Em.Subscript(InputValue, 2);
-
-	FValueRef NegOne		= Em.ConstantFloat(-1.0f);
-	FValueRef TwoThirds		= Em.Divide(Em.ConstantFloat(2.0f), Em.ConstantFloat(3.0f));
-	FValueRef Zero			= Em.ConstantFloat(0.0f);
-	FValueRef NegOneThird	= Em.Divide(Em.ConstantFloat(-1.0f), Em.ConstantFloat(3.0f));
-	FValueRef Six			= Em.ConstantFloat(6.0f);
-	FValueRef Epsilon		= Em.ConstantFloat(1e-10f);
-
-	// P = (G < B) ? float4(B, G, -1.0, 2.0/3.0) : float4(G, B, 0.0, -1.0/3.0)
-	FValueRef P = Em.Branch(Em.LessThan(G, B), Em.Vector4(B, G, NegOne, TwoThirds), Em.Vector4(G, B, Zero, NegOneThird));
-
-	FValueRef Px = Em.Subscript(P, 0);
-	FValueRef Py = Em.Subscript(P, 1);
-	FValueRef Pz = Em.Subscript(P, 2);
-	FValueRef Pw = Em.Subscript(P, 3);
-
-	// Q = (R < P.x) ? float4(P.xyw, R) : float4(R, P.yzx)
-	FValueRef Q = Em.Branch(Em.LessThan(R, Px), Em.Vector4(Px, Py, Pw, R), Em.Vector4(R, Py, Pz, Px));
-
-	FValueRef Qx = Em.Subscript(Q, 0);
-	FValueRef Qy = Em.Subscript(Q, 1);
-	FValueRef Qz = Em.Subscript(Q, 2);
-	FValueRef Qw = Em.Subscript(Q, 3);
-
-	// Chroma = Q.x - min(Q.w, Q.y)
-	FValueRef Chroma = Em.Subtract(Qx, Em.Min(Qw, Qy));
-
-	// Hue = abs((Q.w - Q.y) / (6.0 * Chroma + 1e-10) + Q.z)
-	FValueRef Hue = Em.Abs(Em.Add( Em.Divide(Em.Subtract(Qw, Qy), Em.Add(Em.Multiply(Six, Chroma), Epsilon)), Qz));
-
-	// S = Chroma / (Q.x + 1e-10)
-	FValueRef S = Em.Divide(Chroma, Em.Add(Qx, Epsilon));
-
-	// Result = float3(Hue, S, Q.x) or float4(Hue, S, Q.x, input.w)
-	FValueRef Result;
-	if (Primitive.NumComponents() == 4)
-	{
-		Result = Em.Vector4(Hue, S, Qx, Em.Subscript(InputValue, 3));
-	}
-	else
-	{
-		Result = Em.Vector3(Hue, S, Qx);
-	}
-
-	if (bInputIsColumnVector)
-	{
-		Result = Em.Transpose(Result);
-	}
-
-	Em.Output(0, Result);
-}
-
-void UMaterialExpressionRotateAboutAxis::Build(FMaterialEmitter& Em)
-{
-	FValueRef Angle = Em.Multiply(Em.Subscript(Em.Input(&RotationAngle), 0), Em.ConstantFloat(2.0f * (float)UE_PI / Period));
-	FValueRef Axis = Em.Cast(Em.Input(&NormalizedRotationAxis), MIR::FType::MakeFloatVector(3));
-	FValueRef PosOnAxis = Em.Input(&PivotPoint);
-	FValueRef Pos = Em.Input(&Position);
-
-	// Math adapted from RotateAboutAxis, but simplified and optimized slightly.  Note that the function returns an offset to
-	// the rotated position, not an absolute position, and so the offset will be non-LWC.  This initial subtraction is LWC aware,
-	// but we can then use float operations for the remainder (the LWC RotateAboutAxis HLSL function does the same).
-	FValueRef PosOffset = Em.Cast(Em.Subtract(Pos, PosOnAxis), MIR::FType::MakeFloatVector(3));
-
-	// Construct orthogonal axes in the plane of rotation.  The UAxis is computed by subtracting the projection of
-	// PosOffset along the Axis vector.
-	FValueRef UAxis = Em.Subtract(PosOffset, Em.Multiply(Axis, Em.Dot(Axis, PosOffset)));
-	FValueRef VAxis = Em.Cross(Axis, UAxis);
-
-	// Rotate the orthogonal axes
-	FValueRef CosAngle = Em.Cos(Angle);
-	FValueRef SinAngle = Em.Sin(Angle);
-	FValueRef R = Em.Add(Em.Multiply(UAxis, CosAngle), Em.Multiply(VAxis, SinAngle));
-
-	// Return the offset from the original position to the rotated position.  The original position in this context
-	// is the pre-rotation axis vector.
-	Em.Output(0, Em.Subtract(R, UAxis));
-}
-
-void UMaterialExpressionRotator::Build(FMaterialEmitter& Em)
-{
-	// Compatibility mode: a connected input with no value gives no value, like legacy INDEX_NONE.
-	FValueRef TimeValue = Em.InputDefault(&Time, [&Em]
-	{
-		return Em.GameTime();
-	});
-	if (!TimeValue)
-	{
-		return;
-	}
-	TimeValue = Em.Multiply(TimeValue, Em.ConstantFloat(Speed));
-
-	FValueRef BaseCoordinate = Em.InputDefault(&Coordinate, [&Em, this]
-	{
-		return Em.TexCoord(ConstCoordinate);
-	});
-	if (!BaseCoordinate)
-	{
-		return;
-	}
-	BaseCoordinate = Em.Subtract(BaseCoordinate, Em.ConstantFloat2({ CenterX, CenterY }));
-
-	FValueRef CosValue = Em.Cos(TimeValue);
-	FValueRef SinValue = Em.Sin(TimeValue);
-
-	FValueRef Arg1;
-	FValueRef Arg2;
-	TOptional<MIR::FPrimitive> TimeType = TimeValue.IsNotPoison() ? TimeValue->Type.AsPrimitive() : TOptional<MIR::FPrimitive>{};
-	if (Em.IsCompatibilityMode() && TimeType && TimeType->NumComponents() == 2)
-	{
-		// Compatibility mode: with a float2 time the legacy rows AppendVector(cos, -sin) and AppendVector(sin, cos) are float4,
-		// and the dot product with the zero-extended float2 offset only picks up their cos/sin halves.
-		FValueRef U = Em.Subscript(BaseCoordinate, 0);
-		FValueRef V = Em.Subscript(BaseCoordinate, 1);
-		Arg1 = Em.Add(Em.Add(Em.Multiply(Em.Subscript(CosValue, 0), U), Em.Multiply(Em.Subscript(CosValue, 1), V)), Em.ConstantFloat(CenterX));
-		Arg2 = Em.Add(Em.Add(Em.Multiply(Em.Subscript(SinValue, 0), U), Em.Multiply(Em.Subscript(SinValue, 1), V)), Em.ConstantFloat(CenterY));
-	}
-	else
-	{
-		Arg1 = Em.Add(Em.Subtract(Em.Multiply(CosValue, Em.Subscript(BaseCoordinate, 0)), Em.Multiply(SinValue, Em.Subscript(BaseCoordinate, 1))), Em.ConstantFloat(CenterX));		// cos*U - sin*V + CenterX
-		Arg2 = Em.Add(Em.Add     (Em.Multiply(SinValue, Em.Subscript(BaseCoordinate, 0)), Em.Multiply(CosValue, Em.Subscript(BaseCoordinate, 1))), Em.ConstantFloat(CenterY));		// sin*U + cos*V + CenterY
-	}
-
-	TOptional<MIR::FPrimitive> BaseType = BaseCoordinate->Type.AsPrimitive();
-	if (BaseType && BaseType->NumColumns >= 3)
-	{
-		Em.Output(0, Em.Vector3(Arg1, Arg2, Em.Subscript(BaseCoordinate, 2)));
-	}
-	else
-	{
-		Em.Output(0, Em.Vector2(Arg1, Arg2));
-	}
-}
-
 void UMaterialExpressionSkyAtmosphereAerialPerspective::Build(FMaterialEmitter& Em)
 {
 	FValueRef PositionValue = Em.WorldPositionOrDefault(Em.TryInput(&WorldPosition), WorldPositionOriginType);
@@ -4070,24 +3379,6 @@ void UMaterialExpressionSkyLightEnvMapSample::Build(FMaterialEmitter& Em)
 	FValueRef RoughnessValue = Em.InputDefaultFloat(&Roughness, 0.0f);
 
 	Em.Output(0, EmitExternalCode(Em, 0, { DirectionValue, RoughnessValue }));
-}
-
-void UMaterialExpressionSphereMask::Build(FMaterialEmitter& Em)
-{
-	FValueRef Arg1 = Em.Input(&A);
-	FValueRef Arg2 = Em.Input(&B);
-
-	// 1.0f / max(0.00001f, Radius)
-	FValueRef ArgInvRadius = Em.Divide(Em.ConstantFloat(1.0f), Em.Max(Em.ConstantFloat(0.00001f), Em.InputDefaultFloat(&Radius, AttenuationRadius)));
-
-	// 1.0f / max(0.00001fp4, 1.0f - Hardness)
-	FValueRef ArgInvHardness = Em.Divide(Em.ConstantFloat(1.0f), Em.Max(Em.ConstantFloat(0.00001f), Em.Subtract(Em.ConstantFloat(1.0f), Em.InputDefaultFloat(&Hardness, HardnessPercent * 0.01f))));
-
-	FValueRef Distance = Em.Length(Em.Subtract(Arg1, Arg2));
-	FValueRef NormalizeDistance = Em.Multiply(Distance, ArgInvRadius);
-	FValueRef NegNormalizedDistance = Em.Subtract(Em.ConstantFloat(1.0f), NormalizeDistance);
-	FValueRef MaskUnclamped = Em.Multiply(NegNormalizedDistance, ArgInvHardness);
-	Em.Output(0, Em.Saturate(MaskUnclamped));
 }
 
 // Returns whether the character is an ASCII decimal digit.
@@ -4299,32 +3590,6 @@ void UMaterialExpressionBounds::Build(FMaterialEmitter& Em)
 	Em.Output(1, EmitExternalCode(Em, OutputOffset + 1));
 	Em.Output(2, EmitExternalCode(Em, OutputOffset + 2));
 	Em.Output(3, EmitExternalCode(Em, OutputOffset + 3));
-}
-
-void UMaterialExpressionBumpOffset::Build(FMaterialEmitter& Em)
-{
-	FValueRef HeightRatioArg = Em.Cast(Em.InputDefaultFloat(&HeightRatioInput, HeightRatio), MIR::FType::MakeFloatScalar());
-
-	FValueRef TexCoordArg = Em.InputDefault(&Coordinate, [&Em, this]
-	{
-		return Em.TexCoord(ConstCoordinate);
-	});
-
-	Em.Output(0,
-		Em.Add(
-			Em.Multiply(
-				Em.Swizzle(MaterialTranslation::EmitTransformVector(Em, Em.Builtin(MaterialBuiltins::CameraVector), MCB_World, MCB_Tangent, false, nullptr, nullptr), MIR::FSwizzleMask(MIR::EVectorComponent::X, MIR::EVectorComponent::Y)),
-				Em.Add(
-					Em.Multiply(
-						HeightRatioArg,
-						Em.Cast(Em.Input(&Height), MIR::FType::MakeFloatScalar())
-					),
-					Em.Multiply(Em.ConstantFloat(-ReferencePlane), HeightRatioArg)
-				)
-			),
-			TexCoordArg
-		)
-	);
 }
 
 void UMaterialExpressionDynamicParameter::Build(FMaterialEmitter& Em)
@@ -4864,75 +4129,6 @@ void UMaterialExpressionGIReplace::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Branch(GIReplaceStateValue, LocalDynamicIndirectValue, DefaultValue));
 }
 
-void UMaterialExpressionHsvToRgb::Build(FMaterialEmitter& Em)
-{
-    FValueRef InputValue = Em.CastToFloatKind(Em.Input(&Input));
-
-	// Legacy passes scalar and 2D inputs through unconverted
-	if (Em.IsCompatibilityMode() && InputValue.IsNotPoison() && InputValue->Type.IsPrimitive() && InputValue->Type.GetPrimitive().NumComponents() < 3)
-	{
-		Em.Output(0, InputValue);
-		return;
-	}
-
-	const bool bInputIsColumnVector = InputValue.IsNotPoison() && InputValue->Type.GetPrimitive().IsColumnVector();
-	if (bInputIsColumnVector)
-	{
-		InputValue = Em.Transpose(InputValue);
-	}
-	
-	InputValue = Em.CheckIsVector(InputValue, 3, 4);
-	if (InputValue.IsNullOrPoison())
-	{
-		Em.Output(0, InputValue);
-		return;
-	}
-
-    MIR::FPrimitive Primitive = *InputValue->Type.AsPrimitive();
-
-    FValueRef H = Em.Subscript(InputValue, 0);
-    FValueRef S = Em.Subscript(InputValue, 1);
-    FValueRef V = Em.Subscript(InputValue, 2);
-
-    FValueRef One   = Em.ConstantFloat(1.0f);
-    FValueRef Two   = Em.ConstantFloat(2.0f);
-    FValueRef Three = Em.ConstantFloat(3.0f);
-    FValueRef Four  = Em.ConstantFloat(4.0f);
-    FValueRef Six   = Em.ConstantFloat(6.0f);
-
-    FValueRef HTimesSix = Em.Multiply(H, Six);
-
-    // R = abs(H * 6 - 3) - 1;
-    FValueRef R = Em.Subtract(Em.Abs(Em.Subtract(HTimesSix, Three)), One);
-
-    // G = 2 - abs(H * 6 - 2);
-    FValueRef G = Em.Subtract(Two, Em.Abs(Em.Subtract(HTimesSix, Two)));
-
-    // B = 2 - abs(H * 6 - 4);
-    FValueRef B = Em.Subtract(Two, Em.Abs(Em.Subtract(HTimesSix, Four)));
-
-    // RGB = saturate(float3(R, G, B));
-    FValueRef RGB = Em.Saturate(Em.Vector3(R, G, B));
-
-    // RGB = ((RGB - 1) * S + 1) * V;
-    RGB = Em.Multiply(
-        Em.Add(Em.Multiply(Em.Subtract(RGB, One), S), One),
-        V
-    );
-
-    if (Primitive.NumComponents() == 4)
-    {
-        RGB = Em.Vector4(RGB, Em.Subscript(InputValue, 3));
-    }
-
-	if (bInputIsColumnVector)
-    {
-        RGB = Em.Transpose(RGB);
-    }
-
-    Em.Output(0, RGB);
-}
-
 void UMaterialExpressionMaterialProxyReplace::Build(FMaterialEmitter& Em)
 {
 	// Material bakes render the input meant for flattened material proxies, such as HLODs.
@@ -5165,16 +4361,6 @@ void UMaterialExpressionSpeedTree::Build(FMaterialEmitter& Em)
 	// Compatibility mode: like legacy, connectivity enables the extra bend, and a connected input with no value bends by zero.
 	const bool bUseExtraBend = Em.IsCompatibilityMode() ? Em.IsInputConnected(&ExtraBendWS) : (bool)ExtraBendValue;
 	Em.Output(0, Em.SpeedTree(GeometryValue, WindValue, LODValue, BillboardThreshold, bUseExtraBend, ExtraBendValue, bAccurateWindVelocities));
-}
-
-void UMaterialExpressionSRGBColorToWorkingColorSpace::Build(FMaterialEmitter& Em)
-{
-	FValueRef ColorValue = Em.Input(&Input);
-	UE_MIR_CHECK(Em, ColorValue);
-	if (ColorValue)
-	{
-		Em.Output(0, Em.SRGBColorToWorkingColorSpace(ColorValue));
-	}
 }
 
 void UMaterialExpressionTemporalSobol::Build(FMaterialEmitter& Em)

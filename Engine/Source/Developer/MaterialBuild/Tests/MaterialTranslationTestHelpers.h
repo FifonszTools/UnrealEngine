@@ -63,6 +63,8 @@ struct FTranslation
 	FString MaterialSource;
 	// The parameters the material exposes to its instances, with their default values. The generated HLSL reads them by slot.
 	FMaterialUniformTable UniformTable;
+	// Whether the material runs a pixel discard of its own, which the shader compile must know.
+	bool bUsesCustomHLSLPixelDiscard = false;
 
 	bool HasError(const TCHAR* Text) const
 	{
@@ -120,6 +122,7 @@ inline FTranslation Translate(UMaterial& Material)
 	TRefCountPtr<FSharedShaderCompilerEnvironment> MaterialEnvironment;
 	Result.bSucceeded = MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, MaterialEnvironment);
 	Result.UniformTable = CompilationOutput.UniformTable;
+	Result.bUsesCustomHLSLPixelDiscard = CompilationOutput.bUsesCustomHLSLPixelDiscard;
 	for (const FString& Error : Resource.GetCompileErrors())
 	{
 		Result.Errors.AddUnique(Error);
