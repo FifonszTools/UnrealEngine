@@ -255,7 +255,7 @@ namespace
 	}
 }
 
-TEST_CASE_NAMED(FThreadTest, "System::Core::HAL::Thread", "[ApplicationContextMask][EngineFilter]")
+TEST_CASE_NAMED(FThreadTest, "System::Core::HAL::Thread::Basic", "[ApplicationContextMask][EngineFilter]")
 {
 	if (!FPlatformProcess::SupportsMultithreading())
 	{
