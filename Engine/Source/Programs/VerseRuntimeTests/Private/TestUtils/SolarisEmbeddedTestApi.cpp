@@ -141,6 +141,17 @@ TOptional<TArray<int64>> UVScriptUnitTestLib::TryGetArray() const
 	return TOptional<TArray<int64>>(TArray<int64>{3, 5, 8});
 }
 
+TOptional<int64> UVScriptUnitTestLib::NativeDecidesWithContext(FDecidesContext DecidesContext, int64 X)
+{
+	TIfNoRuntimeError<TOptional<int64>> Result = FailIfNegativeWithContext(verse::FExecutionContext::GetActiveContext(), DecidesContext, X);
+	return Result ? *Result : TOptional<int64>{};
+}
+
+TOptional<int64> UVScriptUnitTestLib::NativeDecidesWithContextNoParams(FDecidesContext DecidesContext) const
+{
+	return TOptional<int64>(21);
+}
+
 FVerseResult UVClassWithAsyncMethodsWithDefer::NativeAsyncMethodWithDefer(TVerseCall<void> Call, int64 X)
 {
 	verse::FExecutionContext ExecContext = verse::FExecutionContext::GetActiveContext();
@@ -569,6 +580,17 @@ FVerseResult native_unit_test_lib_vni::SleepDuringGC(TVerseCall<void> Call)
 TOptional<TArray<int64>> script_unit_test_lib_vni::TryGetArray() const
 {
 	return TOptional<TArray<int64>>(TArray<int64>{3, 5, 8});
+}
+
+TOptional<int64> script_unit_test_lib_vni::NativeDecidesWithContext(FDecidesContext DecidesContext, int64 X)
+{
+	TIfNoRuntimeError<TOptional<int64>> Result = FailIfNegativeWithContext(verse::FExecutionContext::GetActiveContext(), DecidesContext, X);
+	return Result ? *Result : TOptional<int64>{};
+}
+
+TOptional<int64> script_unit_test_lib_vni::NativeDecidesWithContextNoParams(FDecidesContext DecidesContext) const
+{
+	return TOptional<int64>(21);
 }
 
 int64 native_class_with_interface_with_var_data::GetInterfaceValue() const

@@ -564,7 +564,25 @@ struct TStructOpsTypeTraits<CppStruct> : TStructOpsTypeTraitsBase2<CppStruct>
 		enum { Value = (sizeof(Test<C>(0)) != sizeof(TestConst<C>(0))) }; \
 	};
 
+#define V_DECLARE_HAS_DECIDES_METHOD(FunctionName, MangledFunctionName, FunctionPointerType, DecidesFunctionPointerType) \
+	template<class C> struct THasFunction_##MangledFunctionName \
+	{ \
+		template <typename T> static uint8_t Test(...); \
+		template <typename T> static uint8_t TestConst(...); \
+		template <typename T> static uint8_t TestDecides(...); \
+		template <typename T> static uint8_t TestDecidesConst(...); \
+		template <typename T, typename = decltype(static_cast<FunctionPointerType>(&T::FunctionName))> static uint16_t Test(T*); \
+		template <typename T, typename = decltype(static_cast<FunctionPointerType const>(&T::FunctionName))> static uint16_t TestConst(T*); \
+		template <typename T, typename = decltype(static_cast<DecidesFunctionPointerType>(&T::FunctionName))> static uint16_t TestDecides(T*); \
+		template <typename T, typename = decltype(static_cast<DecidesFunctionPointerType const>(&T::FunctionName))> static uint16_t TestDecidesConst(T*); \
+		enum { CountWithoutDecides = (sizeof(Test<C>(0)) == sizeof(uint16_t)) + (sizeof(TestConst<C>(0)) == sizeof(uint16_t)) }; \
+		enum { CountWithDecides = (sizeof(TestDecides<C>(0)) == sizeof(uint16_t)) + (sizeof(TestDecidesConst<C>(0)) == sizeof(uint16_t)) }; \
+		enum { Value = (CountWithoutDecides + CountWithDecides == 1) }; \
+		enum { HasDecidesContext = (Value && CountWithDecides == 1) }; \
+	};
+
 #define V_HAS_METHOD(ClassName, MangledFunctionName) THasFunction_##MangledFunctionName<ClassName>::Value
+#define V_HAS_METHOD_DECIDES_CONTEXT(ClassName, MangledFunctionName) THasFunction_##MangledFunctionName<ClassName>::HasDecidesContext
 #define V_STATIC_ASSERT_HAS_METHOD(ClassName, MangledFunctionName, DeclString)    static_assert(V_HAS_METHOD(ClassName, MangledFunctionName), #ClassName " is missing the following method declaration: " DeclString ";")
 
 #define V_DECLARE_HAS_DATA(DataName, MangledDataName, DataType) \

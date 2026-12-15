@@ -539,6 +539,21 @@ public:
 	UFUNCTION(Verse = (native_callable, decides))
 	TOptional<EVerseTrue> TestTryGetArray();
 
+	UFUNCTION(Verse = (native_callable, decides))
+	TOptional<int64> FailIfNegativeWithContext(int64 X);
+
+	UFUNCTION(Verse = (verse_callable, decides))
+	TOptional<int64> NativeDecidesWithContext(FDecidesContext DecidesContext, int64 X);
+
+	UFUNCTION(Verse = (verse_callable, decides))
+	TOptional<int64> NativeDecidesWithContextNoParams(FDecidesContext DecidesContext) const;
+
+	UFUNCTION(Verse = (native_callable))
+	int64 TestNativeDecidesWithContext(int64 X);
+
+	UFUNCTION(Verse = (native_callable, decides))
+	TOptional<int64> TestNativeDecidesWithContextNoParams();
+
 	UFUNCTION(Verse = (native_callable))
 	int64 call_interface_func1(TInterfaceInstance<VTestInterface> interfaceObject, int64 x);
 
@@ -851,6 +866,8 @@ public:
 	TVal<EVerseTrue> VoidMember;
 
 	TOptional<TArray<int64>> TryGetArray() const;
+	TOptional<int64> NativeDecidesWithContext(FDecidesContext DecidesContext, int64 X);
+	TOptional<int64> NativeDecidesWithContextNoParams(FDecidesContext DecidesContext) const;
 };
 
 class script_unit_test_lib2_vni : public script_unit_test_lib_vni

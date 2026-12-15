@@ -543,8 +543,30 @@ namespace EpicGames.UHT.Parsers
 						SetFunctionNames(function);
 						AddFunction(function);
 
-						// Get parameter list.
-						ParseParameterList(function, new(topScope), function.GetPropertyParseOptions() | UhtPropertyParseOptions.NameIncluded);
+						// Consume the context separately so it does not become a reflected parameter.
+						bool parsedDecidesContext = false;
+						if (function.FunctionExportFlags.HasAnyFlags(UhtFunctionExportFlags.VerseCallable) && topScope.TokenReader.TryOptional("FDecidesContext"))
+						{
+							if (!function.FunctionExportFlags.HasAnyFlags(UhtFunctionExportFlags.VerseDecides))
+							{
+								topScope.TokenReader.LogError("FDecidesContext parameter is only allowed on verse_callable functions with the decides effect");
+							}
+							else
+							{
+								function.FunctionExportFlags |= UhtFunctionExportFlags.VerseHasDecidesContext;
+							}
+							topScope.TokenReader.TryOptionalIdentifier();
+							parsedDecidesContext = true;
+						}
+
+						if (parsedDecidesContext && !topScope.TokenReader.TryOptional(','))
+						{
+							topScope.TokenReader.Require(')');
+						}
+						else
+						{
+							ParseParameterList(function, new(topScope), function.GetPropertyParseOptions() | UhtPropertyParseOptions.NameIncluded);
+						}
 
 						// If we are parsing a verse callable coroutine, then treat the first argument as the return value
 						if (firstArgIsReturnValue && function.Children.Count > 0)

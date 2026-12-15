@@ -1406,6 +1406,15 @@ static class UhtCodeGeneratorFunction
 					}
 					needsComma = true;
 				}
+				if (functionObj.FunctionExportFlags.HasAnyFlags(UhtFunctionExportFlags.VerseHasDecidesContext))
+				{
+					if (needsComma)
+					{
+						builder.Append(", ");
+					}
+					builder.Append("FDecidesContext(FDecidesContext::EDefaultContruct::UnsafeDoNotUse)");
+					needsComma = true;
+				}
 
 				foreach (UhtProperty argument in verseArguments)
 				{

@@ -1655,54 +1655,84 @@ void FNativeInterfaceWriter::WriteFunctionDecl(
 
 		FVniBlockWriter::FScopedLine HasFunctionBlockLine = InteropBlock.MakeScopedLine();
 
+		auto WriteMethodPointerType = [&](bool bIncludeDecidesContext)
+		{
+			InteropBlock << "V_COMMA_SEPARATED(";
+			WriteFunctionReturn(FunctionInfo, "", InteropBlock, false);
+
+			InteropBlock.WriteFormat("(%s::*)(", ContextCppName);
+			bool bNeedsComma = false;
+			if (bCoroutine)
+			{
+				InteropBlock << "TVerseCall<";
+				WriteCppTypeStr(&ResultType, ECppTypeContext::Return, InteropBlock);
+				InteropBlock << ">";
+				bNeedsComma = true;
+			}
+			if (bIncludeDecidesContext)
+			{
+				bNeedsComma = EmitOptionalCommaNoSpace(bNeedsComma, InteropBlock);
+				InteropBlock << "FDecidesContext";
+			}
+			for (const CDataDefinition* Param : Signature.GetParams())
+			{
+				bNeedsComma = EmitOptionalCommaNoSpace(bNeedsComma, InteropBlock);
+				CExprDefinition* ParamNode = Param->GetIrNode();
+				if (const CTypeVariable* ImplicitParam = Param->_ImplicitParam)
+				{
+					WriteParamStr(
+						CSymbol(),
+						ImplicitParam->GetPositiveType(),
+						ParamNode && ParamNode->Value(),
+						InteropBlock);
+				}
+				else
+				{
+					WriteParamStr(
+						CSymbol(),
+						Param->GetType(),
+						ParamNode && ParamNode->Value(),
+						InteropBlock);
+				}
+			}
+			if (!bCoroutine && bResultIsIncompleteType)
+			{
+				bNeedsComma = EmitOptionalCommaNoSpace(bNeedsComma, InteropBlock);
+				WriteCppTypeStr(&ResultType, ECppTypeContext::Return, InteropBlock);
+				InteropBlock << '&';
+			}
+			InteropBlock << "))";
+		};
+
 		// Add check to determine if C++ user function exists (modules get linker error if function missing)
-		InteropBlock.WriteFormat("V_DECLARE_HAS_METHOD(%s, %s, V_COMMA_SEPARATED(", CppName, MangledVerseName);
-		WriteFunctionReturn(FunctionInfo, "", InteropBlock, false);
-
-		InteropBlock.WriteFormat("(%s::*)(", ContextCppName);
-		bool bNeedsComma = false;
-		if (bCoroutine)
+		if (FunctionInfo.bDecides && !bCoroutine)
 		{
-			InteropBlock << "TVerseCall<";
-			WriteCppTypeStr(&ResultType, ECppTypeContext::Return, InteropBlock);
-			InteropBlock << ">";
-			bNeedsComma = true;
+			InteropBlock.WriteFormat("V_DECLARE_HAS_DECIDES_METHOD(%s, %s, ", CppName, MangledVerseName);
+			WriteMethodPointerType(/*bIncludeDecidesContext=*/false);
+			InteropBlock << ", ";
+			WriteMethodPointerType(/*bIncludeDecidesContext=*/true);
+			InteropBlock << ')';
 		}
-		for (const CDataDefinition* Param : Signature.GetParams())
+		else
 		{
-			bNeedsComma = EmitOptionalCommaNoSpace(bNeedsComma, InteropBlock);
-			CExprDefinition* ParamNode = Param->GetIrNode();
-			if (const CTypeVariable* ImplicitParam = Param->_ImplicitParam)
-			{
-				WriteParamStr(
-					CSymbol(),
-					ImplicitParam->GetPositiveType(),
-					ParamNode && ParamNode->Value(),
-					InteropBlock);
-			}
-			else
-			{
-				WriteParamStr(
-					CSymbol(),
-					Param->GetType(),
-					ParamNode && ParamNode->Value(),
-					InteropBlock);
-			}
+			InteropBlock.WriteFormat("V_DECLARE_HAS_METHOD(%s, %s, ", CppName, MangledVerseName);
+			WriteMethodPointerType(/*bIncludeDecidesContext=*/false);
+			InteropBlock << ')';
 		}
-		if (!bCoroutine && bResultIsIncompleteType)
-		{
-			bNeedsComma = EmitOptionalCommaNoSpace(bNeedsComma, InteropBlock);
-			WriteCppTypeStr(&ResultType, ECppTypeContext::Return, InteropBlock);
-			InteropBlock << '&';
-		}
-		InteropBlock << ')';
-
-		InteropBlock << "))";
 
 		StaticAssertBlock.WorkingIndent = InteropBlock.WorkingIndent + 1;
 		StaticAssertBlock.bInMacroScope = InteropBlock.bInMacroScope;
 		FVniBlockWriter::FScopedLine StaticAssertBlockLine = StaticAssertBlock.MakeScopedLine();
-		StaticAssertBlock.WriteFormat("V_STATIC_ASSERT_HAS_METHOD(%s, %s, \"", ContextCppName, MangledVerseName);
+		if (FunctionInfo.bDecides && !bCoroutine)
+		{
+			StaticAssertBlock.WriteFormat(
+				"static_assert(V_HAS_METHOD(%s, %s), \"%s must declare exactly one matching const or non-const overload, with or without a leading FDecidesContext. The signature without the context is ",
+				ContextCppName, MangledVerseName, ContextCppName);
+		}
+		else
+		{
+			StaticAssertBlock.WriteFormat("V_STATIC_ASSERT_HAS_METHOD(%s, %s, \"", ContextCppName, MangledVerseName);
+		}
 		WriteFunctionReturn(FunctionInfo, "", StaticAssertBlock, false);
 		StaticAssertBlock.WriteFormat(" %s\");", DeclString.AsCString());
 	}
@@ -2161,6 +2191,8 @@ void FNativeInterfaceWriter::WriteFunctionThunk(
 			FVniBlockWriter::FScopedLine ScopedLine = InteropBlock.MakeScopedLine();
 			InteropBlock << "__NativeReturnValue.Emplace();";
 		}
+		const bool bSupportsOptionalDecidesContext = bDecides && !bCoroutine && Scope->GetKind() != CScope::EKind::Module;
+		auto WriteNativeCall = [&](bool bIncludeDecidesContext)
 		{
 			FVniBlockWriter::FScopedLine ScopedLine = InteropBlock.MakeScopedLine();
 			if (bCoroutine)
@@ -2192,6 +2224,11 @@ void FNativeInterfaceWriter::WriteFunctionThunk(
 				{
 					InteropBlock << "((FTask*)V_THIS)->_Self->";
 				}
+				else if (bSupportsOptionalDecidesContext)
+				{
+					// Make the receiver type dependent so only the selected call is instantiated.
+					InteropBlock << "static_cast<_Verse_Private___This*>(V_THIS)->";
+				}
 				else
 				{
 					InteropBlock << "V_THIS->";
@@ -2212,6 +2249,11 @@ void FNativeInterfaceWriter::WriteFunctionThunk(
 					InteropBlock << "{__Context}";
 				}
 				bNeedsComma = true;
+			}
+			if (bIncludeDecidesContext)
+			{
+				bNeedsComma = EmitOptionalComma(bNeedsComma, InteropBlock);
+				InteropBlock << "FDecidesContext(FDecidesContext::EDefaultContruct::UnsafeDoNotUse)";
 			}
 			for (const CDataDefinition* Param : Signature.GetParams())
 			{
@@ -2243,6 +2285,24 @@ void FNativeInterfaceWriter::WriteFunctionThunk(
 			}
 
 			InteropBlock << ");";
+		};
+
+		if (bSupportsOptionalDecidesContext)
+		{
+			InteropBlock.WriteFormattedLine("if constexpr (V_HAS_METHOD_DECIDES_CONTEXT(_Verse_Private___This, %s))", MangledVerseName);
+			{
+				FVniBlockWriter::FScopedIndent BranchIndent = InteropBlock.MakeScopedIndent(/*bEmitBraces =*/true);
+				WriteNativeCall(/*bIncludeDecidesContext=*/true);
+			}
+			InteropBlock.WriteLine("else");
+			{
+				FVniBlockWriter::FScopedIndent BranchIndent = InteropBlock.MakeScopedIndent(/*bEmitBraces =*/true);
+				WriteNativeCall(/*bIncludeDecidesContext=*/false);
+			}
+		}
+		else
+		{
+			WriteNativeCall(/*bIncludeDecidesContext=*/false);
 		}
 		if (bUseVerseBPVM && bCoroutine)
 		{

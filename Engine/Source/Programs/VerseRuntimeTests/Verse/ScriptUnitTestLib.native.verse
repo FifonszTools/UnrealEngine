@@ -206,6 +206,27 @@ script_unit_test_lib<native> := class<castable>:
     TestTryGetArray<native_callable>()<decides>:void =
         TryGetArray[] = array{3, 5, 8}
 
+    FailIfNegativeWithContext<native_callable>(X:int)<transacts><decides>:int =
+        X >= 0
+        X
+
+    NativeDecidesWithContext<native>(X:int)<transacts><decides>:int
+
+    NativeDecidesWithContextNoParams<native>()<transacts><decides>:int
+
+    TestNativeDecidesWithContext<native_callable>(X:int)<transacts>:int =
+        var Counter:int = 0
+        if:
+            set Counter += 10
+            Result := NativeDecidesWithContext[X]
+        then:
+            Counter * 100 + Result
+        else:
+            Counter
+
+    TestNativeDecidesWithContextNoParams<native_callable>()<transacts><decides>:int =
+        NativeDecidesWithContextNoParams[]
+
     
     call_interface_func1<native_callable>(interfaceObject:test_interface, x:int):int =
         return(interfaceObject.interfaceFunc1(x))
@@ -474,6 +495,27 @@ script_unit_test_lib_vni<native> := class<castable><concrete>:
 
     TestTryGetArray<native_callable>()<decides>:void =
         TryGetArray[] = array{3, 5, 8}
+
+    FailIfNegativeWithContext<native_callable>(X:int)<transacts><decides>:int =
+        X >= 0
+        X
+
+    NativeDecidesWithContext<native>(X:int)<transacts><decides>:int
+
+    NativeDecidesWithContextNoParams<native>()<transacts><decides>:int
+
+    TestNativeDecidesWithContext<native_callable>(X:int)<transacts>:int =
+        var Counter:int = 0
+        if:
+            set Counter += 10
+            Result := NativeDecidesWithContext[X]
+        then:
+            Counter * 100 + Result
+        else:
+            Counter
+
+    TestNativeDecidesWithContextNoParams<native_callable>()<transacts><decides>:int =
+        NativeDecidesWithContextNoParams[]
 
     
     call_interface_func1<native_callable>(interfaceObject:test_interface_vni, x:int):int =

@@ -1543,6 +1543,40 @@ void FExecutionResultTestFixture::Define()
 			});
 		});
 
+		Describe("native decides function with optional FDecidesContext parameter (UHT)", [this]() {
+			It("forwards FDecidesContext on success and rolls back on failure", [this]() {
+				TIfNoRuntimeError<int64> SuccessResult = ScriptUnitTestLib->TestNativeDecidesWithContext(EXEC_CONTEXT, 7);
+				SOL_TEST_TRUE(SuccessResult.IsSet());
+				SOL_TEST_EQUAL(SuccessResult.GetValue(), 1007);
+
+				TIfNoRuntimeError<int64> FailResult = ScriptUnitTestLib->TestNativeDecidesWithContext(EXEC_CONTEXT, -1);
+				SOL_TEST_TRUE(FailResult.IsSet());
+				SOL_TEST_EQUAL(FailResult.GetValue(), 0);
+
+				TIfNoRuntimeError<TOptional<int64>> NoParamsResult = InvokeDecides([&](FDecidesContext DecidesContext) { return ScriptUnitTestLib->TestNativeDecidesWithContextNoParams(EXEC_CONTEXT, DecidesContext); });
+				SOL_TEST_TRUE(NoParamsResult.IsSet());
+				SOL_TEST_TRUE(NoParamsResult.GetValue().IsSet());
+				SOL_TEST_EQUAL(NoParamsResult.GetValue().GetValue(), 21);
+			});
+		});
+
+		Describe("native decides function with optional FDecidesContext parameter (VNI)", [this]() {
+			It("forwards FDecidesContext on success and rolls back on failure", [this]() {
+				TIfNoRuntimeError<int64> SuccessResult = ScriptUnitTestLib_vni->TestNativeDecidesWithContext(EXEC_CONTEXT, 7);
+				SOL_TEST_TRUE(SuccessResult.IsSet());
+				SOL_TEST_EQUAL(SuccessResult.GetValue(), 1007);
+
+				TIfNoRuntimeError<int64> FailResult = ScriptUnitTestLib_vni->TestNativeDecidesWithContext(EXEC_CONTEXT, -1);
+				SOL_TEST_TRUE(FailResult.IsSet());
+				SOL_TEST_EQUAL(FailResult.GetValue(), 0);
+
+				TIfNoRuntimeError<TOptional<int64>> NoParamsResult = InvokeDecides([&](FDecidesContext DecidesContext) { return ScriptUnitTestLib_vni->TestNativeDecidesWithContextNoParams(EXEC_CONTEXT, DecidesContext); });
+				SOL_TEST_TRUE(NoParamsResult.IsSet());
+				SOL_TEST_TRUE(NoParamsResult.GetValue().IsSet());
+				SOL_TEST_EQUAL(NoParamsResult.GetValue().GetValue(), 21);
+			});
+		});
+
 		Describe("that test calling a native function that fails or returns an object (UHT)", [this]() {
 			BeforeEach([this]() {
 				TestInheritanceObj_Child = NewObject<verse::test_inheritance_object_child>(GetTransientPackage());

@@ -180,6 +180,11 @@ namespace EpicGames.UHT.Types
 		/// created from its Verse definition, since the C++ declaration alone can't tell the result argument from a parameter.
 		/// </summary>
 		VerseHasIncompleteResult = 1 << 29,
+
+		/// <summary>
+		/// The C++ declaration has a leading FDecidesContext parameter that is not reflected.
+		/// </summary>
+		VerseHasDecidesContext = 1 << 30,
 	}
 
 	/// <summary>

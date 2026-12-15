@@ -1367,6 +1367,11 @@ static class UhtCodeGeneratorStringBuilderExtensions
 		public StringBuilder AppendFunctionThunkParameterNames(UhtFunction function)
 		{
 			UhtFirstAppend firstAppend = new(builder);
+			if (function.FunctionExportFlags.HasAnyFlags(UhtFunctionExportFlags.VerseHasDecidesContext))
+			{
+				firstAppend.AppendNotFirst(",");
+				builder.Append("FDecidesContext(FDecidesContext::EDefaultContruct::UnsafeDoNotUse)");
+			}
 			foreach (UhtProperty property in function.ParameterProperties.Span)
 			{
 				firstAppend.AppendNotFirst(",");

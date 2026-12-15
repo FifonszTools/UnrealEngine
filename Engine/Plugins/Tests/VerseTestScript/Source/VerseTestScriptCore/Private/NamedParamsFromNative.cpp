@@ -14,8 +14,7 @@ TOptional<EVerseTrue> InterfaceWithNamedParams::CallWithABC(TInterfaceInstance<v
                                                             TOptional<int64> const& C,
                                                             TOptional<int64> const& D)
 {
-    // #jira SOL-9701: should `<native`> + `<decides>` methods have an `FDecidesContext` parameter? If so we wouldn't
-    // need this `Transact`.
+    // Transact supplies a failure context for TestFunction because VNI module functions do not receive one.
     return FDecidesContext::Transact([&](FDecidesContext DecidesContext) {
         TIfNoRuntimeError<TOptional<EVerseTrue>> Result =
             Interface->TestFunction(verse::FExecutionContext::GetActiveContext(), DecidesContext, A, B, C, D);
