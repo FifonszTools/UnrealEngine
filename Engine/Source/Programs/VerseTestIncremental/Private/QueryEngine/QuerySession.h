@@ -39,12 +39,28 @@ enum class EQueryExecutionState : uint8
 	Checking,     // Was suspect. Reused if every handle it opened has the content hash it saw, queued to run otherwise.
 };
 
+// A handle as one walk of its forwards finds it
+struct FDataItemRead
+{
+	// Of the handle at the end of the forwards
+	EDataItemState State = EDataItemState::Pending;
+
+	// The handle is forwarded, see IQuerySession::GetDataItemForward
+	bool bForwarded = false;
+
+	// Zero if the handle is not finalized, or has no value
+	FIoHash ContentHash;
+
+	// The value, where the read gave the type to read it as. Null if the handle is not finalized, or has no value.
+	void* Object = nullptr;
+};
+
 struct FQueryRequest
 {
 	FIoHash BaseIdentity; // corresponds to FQueryRegistration::BaseIdentity
 	FIoHash Identity; // Hash of the BaseIdentity and its input argument values
 	TArray<FIoHash> InputHandleDependencies; // Handles passed as direct arguments, except lazy and null ones. Must all be finalized before the query can start
-	TArray64<uint8> Arguments; //The input argument data blob (TQueryArguments)
+	TArray64<uint8> Arguments; // The input arguments, packed (TQueryArgumentPacker)
 };
 
 struct FOpenedHandle
@@ -93,7 +109,7 @@ struct FExternalQuery
 	// Of the handle its output is read from
 	FIoHash OutputIdentity;
 
-	// The Ness blob of its TQueryArguments. Lives as long as the session.
+	// Its packed arguments, see UnpackQueryArguments. Lives as long as the session.
 	FMemoryView Arguments;
 };
 
@@ -139,20 +155,11 @@ public:
 		static_assert(std::is_base_of_v<FOutputHandleUntyped, std::decay_t<TOutput>>, "A query's parameter after the context must be its output handle.");
 		static_assert(sizeof...(TArgs) == sizeof...(TInputs), "Pass one argument per input parameter of the query.");
 
-		const TQueryArguments<std::decay_t<TInputs>...> Arguments{{Forward<TArgs>(Args)...}};
-
 		FQueryRequest Query;
 		Query.BaseIdentity = FindQueryRegistration(Function).BaseIdentity;
 
-		VisitTupleElements([&Query](const auto& Argument)
-		{
-			NoteInputHandle(Query, Argument);
-		}, Arguments.Values);
-
-		if constexpr (sizeof...(TInputs) > 0)
-		{
-			Query.Arguments = SaveNessBlob(Arguments);
-		}
+		FQueryArgumentWriter Writer(Query.Arguments);
+		(PackArgument<std::decay_t<TInputs>>(Query, Writer, Forward<TArgs>(Args)), ...);
 
 		FIoHashBuilder IdentityBuilder;
 		IdentityBuilder.Update(Query.BaseIdentity.GetBytes(), sizeof(FIoHash::ByteArray));
@@ -267,13 +274,10 @@ public:
 	virtual FIoHash GetDataItemProducingQuery(const FIoHash& Identity) = 0;
 
 	/**
-	 * The slot must be finalized. Null if it is empty.
-	 * ReaderType is the type the value is read as. It must be the type the slot was finalized as, or a declared base of it.
+	 * What a read of the slot needs, with one lookup of each slot in its forwarding chain.
+	 * ReaderType is the type the value is read as, null to not read it. It must be the type the slot was finalized as, or a declared base of it.
 	 */
-	virtual void* GetDataItem(const FIoHash& Identity, const FDataItemType* ReaderType) = 0;
-
-	/** The slot must be finalized. */
-	virtual bool IsDataItemEmpty(const FIoHash& Identity) = 0;
+	virtual FDataItemRead ReadDataItem(const FIoHash& Identity, const FDataItemType* ReaderType) = 0;
 
 	/** The slot must be finalized and hold raw bytes, not a typed value. No bytes if it is empty. */
 	virtual FMemoryView GetDataItemBytes(const FIoHash& Identity) = 0;
@@ -297,6 +301,22 @@ protected:
 private:
 	// Identity of the handle a query's output is read from
 	static FIoHash MakeQueryOutputIdentity(const FIoHash& QueryIdentity);
+
+	// Writes the argument of an input of type TInput, from where the caller has it
+	template <typename TInput, typename TArg>
+	static void PackArgument(FQueryRequest& Query, FQueryArgumentWriter& Writer, TArg&& Argument)
+	{
+		if constexpr (std::is_same_v<std::decay_t<TArg>, TInput>)
+		{
+			NoteInputHandle(Query, Argument);
+			TQueryArgumentPacker<TInput>::Pack(Writer, Argument);
+		}
+		else
+		{
+			// Of another type: converted, as passing it to the query would
+			PackArgument<TInput>(Query, Writer, TInput(Forward<TArg>(Argument)));
+		}
+	}
 
 	// A handle passed directly as an argument must be filled in before the query runs, unless it is lazy or null.
 	template <typename TArgument>

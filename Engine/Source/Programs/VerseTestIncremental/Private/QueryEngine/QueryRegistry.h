@@ -19,7 +19,7 @@
 class IQueryContext;
 class IQuerySession;
 
-// Calls the query function at the address. Arguments is the Ness blob of its TQueryArguments.
+// Calls the query function at the address. Arguments are the packed arguments of the request.
 using FQueryInvoker = void(UPTRINT Function, IQueryContext& Context, const FIoHash& OutputIdentity, FMemoryView Arguments);
 
 enum class EQueryValidation : uint8
@@ -43,6 +43,8 @@ public:
 	{
 	}
 
+	~FQueryRegistration();
+
 	FQueryRegistration(const FQueryRegistration&) = delete;
 	FQueryRegistration& operator=(const FQueryRegistration&) = delete;
 
@@ -54,7 +56,7 @@ public:
 	FQueryRegistration& SetExternal();
 
 	// Gives the query a struct that it reads with IQueryContext::GetQueryData: what it uses that is compiled into the
-	// program, such as a table. One per type. The struct's saved bytes are kept, not the struct.
+	// program, such as a table. One per type. The struct's saved bytes are kept, and what a query reads is loaded from them.
 	template <Ness::CttiReflected TData>
 	FQueryRegistration& AddData(const TData& InData)
 	{
@@ -80,8 +82,9 @@ public:
 	// A result is reused only while this is what it was when the query ran. Must be finalized.
 	const FIoHash& GetReuseResult() const;
 
-	// The saved bytes of the struct of the type. Asserts if none was added.
-	FMemoryView GetDataBytes(const FDataItemType* Type) const;
+	// The struct of the type, loaded from its saved bytes when it is first read and the same for every query that reads
+	// it, until Initialize. Asserts if none was added.
+	const void* GetData(const FDataItemType* Type) const;
 
 	const ANSICHAR* const Name;
 
@@ -110,14 +113,10 @@ private:
 		OutHandle.Identity = OutputIdentity;
 
 		// The arguments only exist as values while the query runs
-		TQueryArguments<std::decay_t<TInputs>...> LoadedArguments;
-		if constexpr (sizeof...(TInputs) > 0)
-		{
-			const bool bLoaded = LoadNessBlob(Arguments, LoadedArguments);
-			check(bLoaded);
-		}
+		TTuple<std::decay_t<TInputs>...> LoadedArguments;
+		UnpackQueryArguments(Arguments, LoadedArguments);
 
-		LoadedArguments.Values.ApplyAfter(reinterpret_cast<void (*)(IQueryContext&, TOutput, TInputs...)>(Function), Context, OutHandle);
+		LoadedArguments.ApplyAfter(reinterpret_cast<void (*)(IQueryContext&, TOutput, TInputs...)>(Function), Context, OutHandle);
 	}
 
 	// See HashNessSchema. Zero for a query with no inputs.
@@ -147,7 +146,12 @@ private:
 
 		// The Ness blob of the struct
 		TArray64<uint8> Bytes;
+
+		// Live object, a cache. Loaded from the bytes when first read.
+		mutable void* Object = nullptr;
 	};
+
+	void DestroyLiveData();
 
 	// Zero until AddVersion is called
 	FIoHash VersionHash;

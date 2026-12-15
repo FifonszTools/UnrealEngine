@@ -498,17 +498,15 @@ private:
 			FIoHash NewHash;
 			if (Query.BaseIdentity == FileHashQueryIdentity)
 			{
-				TQueryArguments<uLang::CUTF8String> Arguments;
-				const bool bLoaded = LoadNessBlob(Query.Arguments, Arguments);
-				check(bLoaded);
-				NewHash = HashFile(QuerySession.GetFileSystem(), Arguments.Values.Get<0>());
+				TTuple<uLang::CUTF8String> Arguments;
+				UnpackQueryArguments(Query.Arguments, Arguments);
+				NewHash = HashFile(QuerySession.GetFileSystem(), Arguments.Get<0>());
 			}
 			else if (Query.BaseIdentity == DirectoryHashQueryIdentity)
 			{
-				TQueryArguments<uLang::CUTF8String, bool> Arguments;
-				const bool bLoaded = LoadNessBlob(Query.Arguments, Arguments);
-				check(bLoaded);
-				NewHash = HashDirectory(QuerySession.GetFileSystem(), Arguments.Values.Get<0>(), Arguments.Values.Get<1>());
+				TTuple<uLang::CUTF8String, bool> Arguments;
+				UnpackQueryArguments(Query.Arguments, Arguments);
+				NewHash = HashDirectory(QuerySession.GetFileSystem(), Arguments.Get<0>(), Arguments.Get<1>());
 			}
 			else
 			{

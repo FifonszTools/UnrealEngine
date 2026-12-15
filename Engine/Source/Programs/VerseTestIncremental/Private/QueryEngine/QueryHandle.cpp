@@ -43,14 +43,15 @@ FIoHash MakeMetadataIdentity(const FIoHash& HandleIdentity)
 	return Builder.Finalize();
 }
 
-// Suspends the calling query until the handle is finalized, through any forwards.
-static void WaitUntilFinalized(const TQueryHandleUntyped& Handle, bool bReadsContent, const FDataItemType* ReaderType = nullptr)
+// Suspends the calling query until the handle is finalized, through any forwards. Returns the read of the finalized handle.
+static FDataItemRead WaitUntilFinalized(const TQueryHandleUntyped& Handle, bool bReadsContent, const FDataItemType* ReaderType = nullptr)
 {
 	check(!Handle.Identity.IsZero());
 	check(GCurrentQuerySession != nullptr);
 
 	// The session follows the forwards, and resumes the query once the handle at the end is finalized.
-	while (GCurrentQuerySession->GetDataItemState(Handle.Identity) != EDataItemState::Finalized)
+	FDataItemRead Read = GCurrentQuerySession->ReadDataItem(Handle.Identity, ReaderType);
+	for (; Read.State != EDataItemState::Finalized; Read = GCurrentQuerySession->ReadDataItem(Handle.Identity, ReaderType))
 	{
 		// The context is only null for the external host, which cannot suspend, so
 		// we ask the session to resolve the handle before it goes on. This can happen
@@ -70,11 +71,16 @@ static void WaitUntilFinalized(const TQueryHandleUntyped& Handle, bool bReadsCon
 	if (GCurrentQueryContext != nullptr)
 	{
 		// Every handle in the chain is a dependency: a change to any of them changes what was read.
-		for (FIoHash Link = Handle.Identity; !Link.IsZero(); Link = GCurrentQuerySession->GetDataItemForward(Link))
+		GCurrentQueryContext->NotifyHandleOpened(Handle.Identity, ReaderType, bReadsContent, Read.ContentHash);
+		if (Read.bForwarded)
 		{
-			GCurrentQueryContext->NotifyHandleOpened(Link, ReaderType, bReadsContent);
+			for (FIoHash Link = GCurrentQuerySession->GetDataItemForward(Handle.Identity); !Link.IsZero(); Link = GCurrentQuerySession->GetDataItemForward(Link))
+			{
+				GCurrentQueryContext->NotifyHandleOpened(Link, ReaderType, bReadsContent, Read.ContentHash);
+			}
 		}
 	}
+	return Read;
 }
 
 FIoHash TQueryHandleUntyped::GetMetadataIdentity() const
@@ -89,14 +95,12 @@ const void* TQueryHandleUntyped::GetUntyped(const FDataItemType* ReaderType) con
 		return nullptr;
 	}
 
-	WaitUntilFinalized(*this, true, ReaderType);
-	return GCurrentQuerySession->GetDataItem(Identity, ReaderType);
+	return WaitUntilFinalized(*this, true, ReaderType).Object;
 }
 
 bool TQueryHandleUntyped::IsEmpty() const
 {
-	WaitUntilFinalized(*this, false);
-	return GCurrentQuerySession->IsDataItemEmpty(Identity);
+	return WaitUntilFinalized(*this, false).ContentHash.IsZero();
 }
 
 bool TQueryHandleUntyped::IsNullOrEmpty() const
@@ -112,8 +116,7 @@ FMemoryView TQueryHandleUntyped::GetBytes() const
 
 FIoHash TQueryHandleUntyped::GetContentHash() const
 {
-	WaitUntilFinalized(*this, true);
-	return GCurrentQuerySession->GetDataItemContentHash(Identity);
+	return WaitUntilFinalized(*this, true).ContentHash;
 }
 
 void FOutputHandleUntyped::FinalizeBytes(TArray64<uint8>&& Bytes) const

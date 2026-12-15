@@ -59,7 +59,7 @@ public:
 	TQueryHandle<FDirectoryListing> ListDirectory(const uLang::CUTF8String& Path, bool bRecurse);
 
 	// The struct of the type that the query's registration was given with AddData, loaded from its saved bytes.
-	// Destroyed when the query returns.
+	// The registration keeps it: every run of the query reads the same one.
 	template <typename T>
 	const T* GetQueryData()
 	{
@@ -73,8 +73,9 @@ public:
 	/**
 	 * The query read the handle, which is finalized. ReaderType is the type it read the value as, null if it did not read a typed value.
 	 * bReadsContent is false if it only asked whether the handle is empty: it then depends on that alone.
+	 * ContentHash is the handle's, zero if it is empty.
 	 */
-	virtual void NotifyHandleOpened(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent) = 0;
+	virtual void NotifyHandleOpened(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FIoHash& ContentHash) = 0;
 
 	/** See IQuerySession::FinalizeDataItem. */
 	virtual void FinalizeHandle(const FIoHash& Identity, void* Object, const FDataItemType* Type) = 0;

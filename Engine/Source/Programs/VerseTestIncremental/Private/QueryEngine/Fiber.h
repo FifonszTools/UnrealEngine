@@ -3,12 +3,39 @@
 
 #pragma once
 
+#include "Containers/Array.h"
 #include "Templates/Function.h"
+#include "Templates/UniquePtr.h"
+
+class FFiber;
+
+// An OS fiber, which has the stack
+struct FOsFiber
+{
+	FOsFiber() = default;
+	~FOsFiber();
+
+	FOsFiber(const FOsFiber&) = delete;
+	FOsFiber& operator=(const FOsFiber&) = delete;
+
+	void* Handle = nullptr;
+
+	// The fiber whose body it runs, null of one that is idle
+	FFiber* Owner = nullptr;
+};
+
+// The OS fibers of the fibers that finished, which the next fibers run on
+class FFiberPool
+{
+	friend class FFiber;
+
+	TArray<TUniquePtr<FOsFiber>> Idle;
+};
 
 class FFiber
 {
 public:
-	explicit FFiber(TUniqueFunction<void()>&& InBody);
+	FFiber(FFiberPool& InPool, TUniqueFunction<void()>&& InBody);
 	~FFiber();
 
 	FFiber(const FFiber&) = delete;
@@ -25,8 +52,10 @@ private:
 
 	TUniqueFunction<void()> Body;
 
-	// OS fiber
-	void* Handle = nullptr;
+	FFiberPool& Pool;
+
+	// Taken from the pool, and given back to it by a fiber that finished
+	TUniquePtr<FOsFiber> OsFiber;
 
 	// OS fiber that called Resume
 	void* ResumedFrom = nullptr;

@@ -238,7 +238,7 @@ void FQuerySession::StartReadyPendingQueries()
 			Record.State = EQueryExecutionState::Executing;
 			const FQueryRegistration* Registration = FindRegistration(Record.Request.BaseIdentity);
 			check(Registration != nullptr);
-			ReadyToExecute.Add(MakeUnique<FExecutingQuery>(Record, *this, *Registration));
+			ReadyToExecute.Add(MakeUnique<FExecutingQuery>(Record, *this, *Registration, FiberPool));
 			PendingQueries.RemoveAt(Index);
 		}
 		else
@@ -452,16 +452,25 @@ FIoHash FQuerySession::GetDataItemProducingQuery(const FIoHash& Identity)
 	return GetHandleEntry(Identity).ProducingQuery;
 }
 
-void* FQuerySession::GetDataItem(const FIoHash& Identity, const FDataItemType* ReaderType)
+FDataItemRead FQuerySession::ReadDataItem(const FIoHash& Identity, const FDataItemType* ReaderType)
 {
-	check(ReaderType != nullptr);
+	FDataItemRead Read;
+	FHandleEntry& Handle = GetForwardedHandleEntry(Identity, &Read.bForwarded);
 
-	FHandleEntry& Handle = GetFinalizedHandleEntry(Identity);
-	if (Handle.ContentHash.IsZero())
+	Read.State = Handle.State;
+	if (Handle.State == EDataItemState::Finalized)
 	{
-		return nullptr;
+		Read.ContentHash = Handle.ContentHash;
+		if (ReaderType != nullptr && !Handle.ContentHash.IsZero())
+		{
+			Read.Object = GetLiveObject(Handle, Identity, ReaderType);
+		}
 	}
+	return Read;
+}
 
+void* FQuerySession::GetLiveObject(FHandleEntry& Handle, const FIoHash& Identity, const FDataItemType* ReaderType)
+{
 	// The value is read as the type it was finalized as, or as one of that type's declared bases.
 	bool bReadableAsType = false;
 	for (const FDataItemType* Type = Handle.Type; Type != nullptr && !bReadableAsType; Type = Type->GetBase())
@@ -478,11 +487,6 @@ void* FQuerySession::GetDataItem(const FIoHash& Identity, const FDataItemType* R
 		checkf(Handle.Object != nullptr, TEXT("Handle %s: the saved value could not be loaded."), *LexToString(Identity));
 	}
 	return Handle.Object;
-}
-
-bool FQuerySession::IsDataItemEmpty(const FIoHash& Identity)
-{
-	return GetFinalizedHandleEntry(Identity).ContentHash.IsZero();
 }
 
 FMemoryView FQuerySession::GetDataItemBytes(const FIoHash& Identity)
@@ -540,7 +544,7 @@ void FQuerySession::OrphanHandles(const TArray<FIoHash>& OldHandles, const TArra
 	}
 }
 
-FHandleEntry& FQuerySession::GetForwardedHandleEntry(const FIoHash& Identity)
+FHandleEntry& FQuerySession::GetForwardedHandleEntry(const FIoHash& Identity, bool* bOutForwarded)
 {
 	const auto GetLink = [this](const FIoHash& Link) -> FHandleEntry*
 	{
@@ -550,6 +554,10 @@ FHandleEntry& FQuerySession::GetForwardedHandleEntry(const FIoHash& Identity)
 	};
 
 	FHandleEntry* Handle = GetLink(Identity);
+	if (bOutForwarded != nullptr)
+	{
+		*bOutForwarded = !Handle->ForwardedTo.IsZero();
+	}
 	while (!Handle->ForwardedTo.IsZero())
 	{
 		Handle = GetLink(Handle->ForwardedTo);

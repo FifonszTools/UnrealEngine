@@ -5,6 +5,7 @@
 
 #include "Containers/StringConv.h"
 #include "Containers/UnrealString.h"
+#include "HAL/UnrealMemory.h"
 #include "Logging/LogMacros.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/CString.h"
@@ -56,10 +57,29 @@ void FQueryRegistration::AddDataBytes(const FDataItemType* Type, TArray64<uint8>
 	Data.Add(FData{Type, MoveTemp(Bytes)});
 }
 
+FQueryRegistration::~FQueryRegistration()
+{
+	DestroyLiveData();
+}
+
+void FQueryRegistration::DestroyLiveData()
+{
+	for (FData& Entry : Data)
+	{
+		if (Entry.Object != nullptr)
+		{
+			Entry.Type->Destroy(Entry.Object);
+			FMemory::Free(Entry.Object);
+			Entry.Object = nullptr;
+		}
+	}
+}
+
 void FQueryRegistration::Initialize()
 {
 	VersionHash = FIoHash();
 	Validation = EQueryValidation::Dependencies;
+	DestroyLiveData();
 	Data.Reset();
 	ReuseResult = FIoHash();
 }
@@ -93,18 +113,23 @@ const FIoHash& FQueryRegistration::GetReuseResult() const
 	return ReuseResult;
 }
 
-FMemoryView FQueryRegistration::GetDataBytes(const FDataItemType* Type) const
+const void* FQueryRegistration::GetData(const FDataItemType* Type) const
 {
 	for (const FData& Entry : Data)
 	{
 		if (Entry.Type == Type)
 		{
-			return MakeMemoryView(Entry.Bytes);
+			if (Entry.Object == nullptr)
+			{
+				Entry.Object = Type->Load(MakeMemoryView(Entry.Bytes));
+				check(Entry.Object != nullptr);
+			}
+			return Entry.Object;
 		}
 	}
 
 	checkf(false, TEXT("Query %hs asked for data of type %s, which its registration does not have."), Name, *Type->GetTypeName());
-	return FMemoryView();
+	return nullptr;
 }
 
 FIoHash FQueryRegistration::MakeBaseIdentity(const ANSICHAR* Name, const FString& Signature)

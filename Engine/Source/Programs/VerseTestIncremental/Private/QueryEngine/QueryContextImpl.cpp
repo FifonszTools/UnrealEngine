@@ -22,35 +22,9 @@ FQueryContext::FQueryContext(IQuerySession& InSession, const FIoHash& InQueryIde
 	CreatedHandles.Add(MakeHandleIdentity(QueryIdentity, 0));
 }
 
-FQueryContext::~FQueryContext()
-{
-	DestroyQueryData();
-}
-
 const void* FQueryContext::GetQueryData(const FDataItemType* Type)
 {
-	for (const FLoadedQueryData& Loaded : LoadedQueryData)
-	{
-		if (Loaded.Type == Type)
-		{
-			return Loaded.Object;
-		}
-	}
-
-	void* Object = Type->Load(Registration.GetDataBytes(Type));
-	check(Object != nullptr);
-	LoadedQueryData.Add(FLoadedQueryData{Type, Object});
-	return Object;
-}
-
-void FQueryContext::DestroyQueryData()
-{
-	for (const FLoadedQueryData& Loaded : LoadedQueryData)
-	{
-		Loaded.Type->Destroy(Loaded.Object);
-		FMemory::Free(Loaded.Object);
-	}
-	LoadedQueryData.Reset();
+	return Registration.GetData(Type);
 }
 
 IQueryFileSystem& FQueryContext::GetFileSystem()
@@ -63,18 +37,19 @@ IQuerySession& FQueryContext::GetSession()
 	return Session;
 }
 
-void FQueryContext::NotifyHandleOpened(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent)
+void FQueryContext::NotifyHandleOpened(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FIoHash& ContentHash)
 {
 	if (ReaderType != nullptr)
 	{
 		OpenedTypes.AddUnique(ReaderType);
 	}
 
-	FOpenedHandle* Opened = OpenedHandles.FindByPredicate([&Identity](const FOpenedHandle& Opened) { return Opened.Identity == Identity; });
-	if (Opened == nullptr)
+	const int32* Index = OpenedHandleIndices.Find(Identity);
+	if (Index == nullptr)
 	{
-		Opened = &OpenedHandles.Add_GetRef(FOpenedHandle{Identity, Session.GetDataItemContentHash(Identity)});
+		Index = &OpenedHandleIndices.Add(Identity, OpenedHandles.Add(FOpenedHandle{Identity, ContentHash}));
 	}
+	FOpenedHandle* Opened = &OpenedHandles[*Index];
 	
 	if (bReadsContent)
 	{

@@ -32,18 +32,17 @@ struct FHandleEntry
 
 struct FExecutingQuery
 {
-	FExecutingQuery(FExecutionRecord& InRecord, IQuerySession& Session, const FQueryRegistration& InRegistration)
+	FExecutingQuery(FExecutionRecord& InRecord, IQuerySession& Session, const FQueryRegistration& InRegistration, FFiberPool& FiberPool)
 		: Record(InRecord)
 		, Registration(InRegistration)
 		, Context(Session, InRecord.Request.Identity, InRegistration)
-		, Fiber([this]() { Run(); })
+		, Fiber(FiberPool, [this]() { Run(); })
 	{
 	}
 
 	void Run()
 	{
 		Registration.Invoke(Registration.Function, Context, MakeHandleIdentity(Record.Request.Identity, 0), MakeMemoryView(Record.Request.Arguments));
-		Context.DestroyQueryData();
 	}
 
 	FExecutionRecord& Record;
@@ -96,8 +95,7 @@ public:
 
 	virtual EDataItemState GetDataItemState(const FIoHash& Identity) override;
 	virtual FIoHash GetDataItemProducingQuery(const FIoHash& Identity) override;
-	virtual void* GetDataItem(const FIoHash& Identity, const FDataItemType* ReaderType) override;
-	virtual bool IsDataItemEmpty(const FIoHash& Identity) override;
+	virtual FDataItemRead ReadDataItem(const FIoHash& Identity, const FDataItemType* ReaderType) override;
 	virtual FMemoryView GetDataItemBytes(const FIoHash& Identity) override;
 	virtual FIoHash GetDataItemContentHash(const FIoHash& Identity) override;
 
@@ -151,7 +149,11 @@ private:
 	void OrphanHandles(const TArray<FIoHash>& OldHandles, const TArray<FIoHash>& NewHandles);
 
 	// The entry at the end of the forwarding chain. Asserts that none on the way is orphaned.
-	FHandleEntry& GetForwardedHandleEntry(const FIoHash& Identity);
+	// bOutForwarded: the handle is not that entry
+	FHandleEntry& GetForwardedHandleEntry(const FIoHash& Identity, bool* bOutForwarded = nullptr);
+
+	// The value of a finalized entry that has one, loaded if it is not live. Identity is for the messages.
+	void* GetLiveObject(FHandleEntry& Handle, const FIoHash& Identity, const FDataItemType* ReaderType);
 
 	// As GetForwardedHandleEntry, and asserts that it is finalized
 	FHandleEntry& GetFinalizedHandleEntry(const FIoHash& Identity);
@@ -179,6 +181,9 @@ private:
 
 	// By Ness type name: each type a query opened a handle as
 	TMap<FString, const FDataItemType*> SchemaTypes;
+
+	// Before the queries that run on its fibers, so that it outlives them
+	FFiberPool FiberPool;
 
 	TArray<FSuspectCheck> SuspectChecks;
 	TArray<FExecutionRecord*> PendingQueries;

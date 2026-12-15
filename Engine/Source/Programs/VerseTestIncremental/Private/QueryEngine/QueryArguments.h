@@ -9,15 +9,122 @@
 #include "Containers/Array.h"
 #include "Delegates/IntegerSequence.h"
 #include "HAL/Platform.h"
+#include "Memory/MemoryView.h"
+#include "Misc/AssertionMacros.h"
 #include "NessLoadMember.h"
 #include "NessSaveMember.h"
 #include "NessSpecify.h"
 #include "Templates/Tuple.h"
+#include "uLang/Common/Text/UTF8String.h"
 
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 
-// The input arguments of a query, as one struct that Ness can save. Made from the query's signature.
+// Writes the arguments of a request, one after the other
+class FQueryArgumentWriter
+{
+public:
+	explicit FQueryArgumentWriter(TArray64<uint8>& InBytes);
+
+	void Write(const void* Data, uint64 Size);
+
+	// The size, then the bytes
+	void WriteSized(const void* Data, uint64 Size);
+
+private:
+	TArray64<uint8>& Bytes;
+};
+
+// Reads what FQueryArgumentWriter wrote, in the same order
+class FQueryArgumentReader
+{
+public:
+	explicit FQueryArgumentReader(FMemoryView InBytes);
+
+	void Read(void* OutData, uint64 Size);
+
+	// The bytes of WriteSized
+	FMemoryView ReadSized();
+
+	bool IsAtEnd() const { return Remaining.IsEmpty(); }
+
+private:
+	FMemoryView Remaining;
+};
+
+// How an argument of a type is written and read. Each has a fixed size or its size before it, so that two lists of
+// arguments of the same types have the same bytes only if every argument does.
+// A struct is its Ness blob.
+template <typename T>
+struct TQueryArgumentPacker
+{
+	static void Pack(FQueryArgumentWriter& Writer, const T& Value)
+	{
+		const TArray64<uint8> Blob = SaveNessBlob(Value);
+		Writer.WriteSized(Blob.GetData(), static_cast<uint64>(Blob.Num()));
+	}
+
+	static void Unpack(FQueryArgumentReader& Reader, T& OutValue)
+	{
+		const bool bLoaded = LoadNessBlob(Reader.ReadSized(), OutValue);
+		check(bLoaded);
+	}
+};
+
+// A number or an enum is its bytes
+template <typename T>
+	requires (std::is_arithmetic_v<T> || std::is_enum_v<T>)
+struct TQueryArgumentPacker<T>
+{
+	static void Pack(FQueryArgumentWriter& Writer, const T& Value)
+	{
+		Writer.Write(&Value, sizeof(T));
+	}
+
+	static void Unpack(FQueryArgumentReader& Reader, T& OutValue)
+	{
+		Reader.Read(&OutValue, sizeof(T));
+	}
+};
+
+// A handle is its identity
+template <typename T>
+	requires std::is_base_of_v<TQueryHandleUntyped, T>
+struct TQueryArgumentPacker<T>
+{
+	static void Pack(FQueryArgumentWriter& Writer, const T& Value)
+	{
+		Writer.Write(Value.Identity.GetBytes(), sizeof(FIoHash::ByteArray));
+	}
+
+	static void Unpack(FQueryArgumentReader& Reader, T& OutValue)
+	{
+		Reader.Read(OutValue.Identity.GetBytes(), sizeof(FIoHash::ByteArray));
+	}
+};
+
+template <>
+struct TQueryArgumentPacker<uLang::CUTF8String>
+{
+	static void Pack(FQueryArgumentWriter& Writer, const uLang::CUTF8String& Value);
+	static void Unpack(FQueryArgumentReader& Reader, uLang::CUTF8String& OutValue);
+};
+
+// The arguments of a request, read into the input types of its query
+template <typename... Ts>
+void UnpackQueryArguments(FMemoryView Bytes, TTuple<Ts...>& OutArguments)
+{
+	FQueryArgumentReader Reader(Bytes);
+	VisitTupleElements([&Reader]<typename T>(T& Argument)
+	{
+		TQueryArgumentPacker<T>::Unpack(Reader, Argument);
+	}, OutArguments);
+	check(Reader.IsAtEnd());
+}
+
+// The input types of a query, as one struct that Ness knows: it names the signature and has the schema of the
+// arguments. A request does not make one, see TQueryArgumentPacker.
 template <typename... Ts>
 struct TQueryArguments
 {
