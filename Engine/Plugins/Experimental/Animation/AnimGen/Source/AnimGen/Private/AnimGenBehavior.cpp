@@ -834,7 +834,8 @@ void UAnimGenBehaviorLibrary::ApplyStickDeadzoneAndSensitivity(
 	const float Deadzone,
 	const float Sensitivity)
 {
-	const float SafeDeadzone = FMath::Clamp(Deadzone, 0.0f, 1.0f - UE_SMALL_NUMBER);
+	// The lower bound keeps a zero stick inside the deadzone so it is never normalized.
+	const float SafeDeadzone = FMath::Clamp(Deadzone, UE_SMALL_NUMBER, 1.0f);
 
 	const float AxisLength = Axis.Length();
 
@@ -848,7 +849,10 @@ void UAnimGenBehaviorLibrary::ApplyStickDeadzoneAndSensitivity(
 	else
 	{
 		OutDirection = Axis.GetUnsafeNormal();
-		OutLength = FMath::Pow((AxisLength - SafeDeadzone) / (1.0f - SafeDeadzone), FMath::Max(Sensitivity, UE_SMALL_NUMBER));
+		// A deadzone of 1 leaves no range to remap, so any stick outside it gives full output.
+		const float RemapRange = 1.0f - SafeDeadzone;
+		const float RemappedLength = RemapRange > 0.0f ? (AxisLength - SafeDeadzone) / RemapRange : 1.0f;
+		OutLength = FMath::Pow(RemappedLength, FMath::Max(Sensitivity, UE_SMALL_NUMBER));
 		OutAxis = OutLength * OutDirection;
 		bOutNotInDeadzone = true;
 	}
@@ -856,12 +860,16 @@ void UAnimGenBehaviorLibrary::ApplyStickDeadzoneAndSensitivity(
 
 bool UAnimGenBehaviorLibrary::IsStickNotInDeadzone(const FVector Axis, const float Deadzone)
 {
-	return  Axis.Length() >= FMath::Clamp(Deadzone, 0.0f, 1.0f - UE_SMALL_NUMBER);
+	// Compare at float precision to match ApplyStickDeadzoneAndSensitivity
+	const float AxisLength = Axis.Length();
+	return  AxisLength >= FMath::Clamp(Deadzone, UE_SMALL_NUMBER, 1.0f);
 }
 
 bool UAnimGenBehaviorLibrary::IsStickInDeadzone(const FVector Axis, const float Deadzone)
 {
-	return  Axis.Length() < FMath::Clamp(Deadzone, 0.0f, 1.0f - UE_SMALL_NUMBER);
+	// Compare at float precision to match ApplyStickDeadzoneAndSensitivity
+	const float AxisLength = Axis.Length();
+	return  AxisLength < FMath::Clamp(Deadzone, UE_SMALL_NUMBER, 1.0f);
 }
 
 float UAnimGenBehaviorLibrary::ApplyTriggerSensitivity(const float Trigger, const float Sensitivity)
