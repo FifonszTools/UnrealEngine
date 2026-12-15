@@ -942,6 +942,12 @@ namespace UnrealBuildTool
 		public bool bEnableAllTestPlugins { get; set; } = false;
 
 		/// <summary>
+		/// Test plugins that bEnableAllTestPlugins leaves out of this target. A test plugin that requires one of them is left out too.
+		/// Has no effect on a plugin the target enables another way, such as through EnablePlugins.
+		/// </summary>
+		public List<string> ExcludeTestPlugins { get; } = [];
+
+		/// <summary>
 		/// If this is true, then the BuildPlugins list will be used to populate RuntimeDependencies, rather than EnablePlugins
 		/// </summary>
 		public bool bRuntimeDependenciesComeFromBuildPlugins { get; set; }

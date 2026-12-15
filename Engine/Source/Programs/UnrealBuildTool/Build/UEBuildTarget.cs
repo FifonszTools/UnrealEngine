@@ -7260,11 +7260,18 @@ namespace UnrealBuildTool
 				}
 
 				HashSet<string> testPluginBuildPluginsClosure = ComputeBuildPluginsClosure(nameToInfos);
+				HashSet<string> excludedTestPlugins = new(Rules.ExcludeTestPlugins, StringComparer.OrdinalIgnoreCase);
 				foreach (PluginInfo plugin in RulesAssembly.EnumeratePlugins().Select(x => x.ChoiceVersion).OfType<PluginInfo>().Where(x => x.Descriptor != null && x.Descriptor.TestPlugin))
 				{
+					if (excludedTestPlugins.Contains(plugin.Name))
+					{
+						logger.LogDebug("Skipping test plugin '{PluginName}' for {TargetName}: it is listed in ExcludeTestPlugins.", plugin.Name, TargetName);
+						continue;
+					}
+
 					if (referencedNames.Add(plugin.Name))
 					{
-						if (!CanEnableTestPluginForTarget(plugin, nameToInstance, nameToInfos, testPluginBuildPluginsClosure, logger))
+						if (!CanEnableTestPluginForTarget(plugin, nameToInstance, nameToInfos, testPluginBuildPluginsClosure, excludedTestPlugins, logger))
 						{
 							continue;
 						}
@@ -7780,9 +7787,9 @@ namespace UnrealBuildTool
 
 		/// <summary>
 		/// True if every dependency the plugin declares is already enabled, guaranteed via Rules.BuildPlugins,
-		/// or itself a test plugin - i.e. safe to sweep in without force-enabling something unwanted.
+		/// or itself a test plugin the target does not exclude - i.e. safe to sweep in without force-enabling something unwanted.
 		/// </summary>
-		private bool CanEnableTestPluginForTarget(PluginInfo plugin, Dictionary<string, UEBuildPlugin> nameToInstance, Dictionary<string, PluginSet> nameToInfos, HashSet<string> buildPluginsClosure, ILogger logger, HashSet<string>? visited = null)
+		private bool CanEnableTestPluginForTarget(PluginInfo plugin, Dictionary<string, UEBuildPlugin> nameToInstance, Dictionary<string, PluginSet> nameToInfos, HashSet<string> buildPluginsClosure, HashSet<string> excludedTestPlugins, ILogger logger, HashSet<string>? visited = null)
 		{
 			visited ??= new HashSet<string>(StringComparer.InvariantCultureIgnoreCase);
 			if (!visited.Add(plugin.Name) || plugin.Descriptor.Plugins == null)
@@ -7808,7 +7815,18 @@ namespace UnrealBuildTool
 					continue;
 				}
 
-				if (nameToInstance.ContainsKey(nextReference.Name) || buildPluginsClosure.Contains(nextReference.Name))
+				if (nameToInstance.ContainsKey(nextReference.Name))
+				{
+					continue;
+				}
+
+				if (excludedTestPlugins.Contains(nextReference.Name))
+				{
+					logger.LogDebug("Skipping test plugin '{PluginName}' for {TargetName}: dependency '{DependencyName}' is listed in ExcludeTestPlugins.", plugin.Name, TargetName, nextReference.Name);
+					return false;
+				}
+
+				if (buildPluginsClosure.Contains(nextReference.Name))
 				{
 					continue;
 				}
@@ -7826,7 +7844,7 @@ namespace UnrealBuildTool
 					return false;
 				}
 
-				if (!CanEnableTestPluginForTarget(dependencyInfo, nameToInstance, nameToInfos, buildPluginsClosure, logger, visited))
+				if (!CanEnableTestPluginForTarget(dependencyInfo, nameToInstance, nameToInfos, buildPluginsClosure, excludedTestPlugins, logger, visited))
 				{
 					return false;
 				}
