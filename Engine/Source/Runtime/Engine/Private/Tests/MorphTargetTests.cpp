@@ -450,6 +450,9 @@ bool FMorphTargetCodecGpuCpuRoundTripTest::RunTest(const FString& Parameters)
 		{
 			Es31ShaderPlatform = GMaxRHIShaderPlatform;
 		}
+#if !USE_STATIC_SHADER_PLATFORM_ENUMS && !USE_STATIC_FEATURE_LEVEL_ENUMS
+		// Static shader-platform / feature-level builds fold every EShaderPlatform argument (and GetMaxFeatureLevel)
+		// to the compiled target, so probing a PC ES3_1 platform would query this build's own SM5/SM6 feature level.
 		else if (FDataDrivenShaderPlatformInfo::IsValid(SP_PCD3D_ES3_1))
 		{
 			Es31ShaderPlatform = SP_PCD3D_ES3_1;
@@ -458,6 +461,7 @@ bool FMorphTargetCodecGpuCpuRoundTripTest::RunTest(const FString& Parameters)
 		{
 			Es31ShaderPlatform = SP_VULKAN_PCES3_1;
 		}
+#endif
 
 		if (Es31ShaderPlatform != SP_NumPlatforms)
 		{
