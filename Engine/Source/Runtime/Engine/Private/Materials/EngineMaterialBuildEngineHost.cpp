@@ -272,6 +272,9 @@ public:
 		return DefaultTexture2D.Object;
 	}
 
+	// The class default objects got the textures when they were built.
+	virtual void LoadMaterialExpressionDefaultTextures() override {}
+
 	// FHLSLMaterialTranslator is single-use: after Translate() returns RetryWithoutDDC, a fresh instance is placement-newed
 	// on the same storage to avoid a heap allocation.
 	virtual bool TranslateMaterialToHLSLLegacy(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment, bool& bOutWasCacheHit) override

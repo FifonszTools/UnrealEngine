@@ -141,9 +141,18 @@ public:
 	/**
 	 * The texture a new texture expression of kind Kind starts with, on its class default object and on every new object:
 	 * the engine's default 2D or cube texture. Saved expressions only write a texture that differs from it, so it must stay
-	 * the same texture for content to load the same. Loads it, so call it from expression constructors only. Null without Engine.
+	 * the same texture for content to load the same, with or without Engine. Engine's host loads it, so call it from
+	 * expression constructors only. Without Engine it is null until LoadMaterialExpressionDefaultTextures runs.
 	 */
 	virtual UTexture* GetMaterialExpressionDefaultTexture(EMaterialExpressionDefaultTexture Kind) = 0;
+
+	/**
+	 * For a program without Engine, whose class default objects are built before content can load. Loads the textures that
+	 * GetMaterialExpressionDefaultTexture gives from then on, and sets the Texture of the texture expression class default
+	 * objects to the one a new expression's constructor sets. Content then loads and saves as with Engine. Call it once after
+	 * startup, before content loads. Does nothing with Engine, whose class default objects get the texture when they are built.
+	 */
+	virtual void LoadMaterialExpressionDefaultTextures() = 0;
 
 	/**
 	 * Translates the material of Params to HLSL with the legacy translator, which stays in Engine, for the material translation

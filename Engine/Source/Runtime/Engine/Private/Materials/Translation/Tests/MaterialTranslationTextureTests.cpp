@@ -8,6 +8,7 @@
 #include "Engine/Engine.h"
 #include "Engine/TextureCube.h"
 #include "Engine/VolumeTexture.h"
+#include "HAL/IConsoleManager.h"
 #include "MaterialShared.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionAdd.h"
@@ -23,6 +24,8 @@
 #include "Materials/MaterialTranslatorProfile.h"
 #include "Materials/Translation/MaterialTranslator.h"
 #include "Materials/Translation/MaterialUniforms.h"
+#include "Misc/Optional.h"
+#include "Misc/ScopedCVar.h"
 #include "StaticParameterSet.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -229,6 +232,13 @@ bool FMaterialTranslationTextureNodesTest::RunTest(const FString& Parameters)
 		for (const EMaterialTranslatorProfile Profile : { EMaterialTranslatorProfile::Legacy, EMaterialTranslatorProfile::Compatibility })
 		{
 			const bool bLegacy = Profile == EMaterialTranslatorProfile::Legacy;
+			// A project can enforce legacy support for every translation, which puts the legacy translator in front of the MIR one.
+			// The MIR runs turn it off, so they check the MIR translator's own result whatever the project sets.
+			TOptional<FScopedCVar<int32>> NoLegacyEnforcement;
+			if (!bLegacy)
+			{
+				NoLegacyEnforcement.Emplace(TEXT("r.Material.Translator.EnforceLegacySupport"), 0, TEXT("MaterialTranslationTextureTests"));
+			}
 			const FString What = FString::Printf(TEXT("%s, %s translator:"), Case.Name, bLegacy ? TEXT("legacy") : TEXT("MIR"));
 
 			const TStrongObjectPtr<UMaterial> Material = NewTestMaterial(Profile);

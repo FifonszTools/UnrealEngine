@@ -111,6 +111,7 @@ public:
 		ExpressionDefaultTextureKinds.Add(Kind);
 		return Kind == EMaterialExpressionDefaultTexture::TextureCube ? ExpressionDefaultTextureCube : ExpressionDefaultTexture2D;
 	}
+	virtual void LoadMaterialExpressionDefaultTextures() override {}
 	virtual bool TranslateMaterialToHLSLLegacy(const FTranslateMaterialParams& Params, FMaterialCompilationOutput&, TRefCountPtr<FSharedShaderCompilerEnvironment>&, bool& bOutWasCacheHit) override
 	{
 		++NumLegacyTranslations;

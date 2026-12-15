@@ -8,9 +8,14 @@
 #include "Materials/MaterialUpdateScope.h"
 
 #if WITH_EDITOR
+#include "Engine/Texture2D.h"
+#include "Engine/TextureCube.h"
 #include "MaterialShared.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
+#include "Materials/MaterialExpressionTextureBase.h"
 #include "Materials/Translation/MaterialTranslateParams.h"
+#include "UObject/Package.h"
+#include "UObject/UObjectHash.h"
 
 namespace UE::MaterialBuild
 {
@@ -49,8 +54,41 @@ public:
 
 	virtual UTexture* GetDefaultTexture() const override { return nullptr; }
 
-	// Without Engine, texture expressions start without a texture, and nothing loads the engine's textures.
-	virtual UTexture* GetMaterialExpressionDefaultTexture(EMaterialExpressionDefaultTexture) override { return nullptr; }
+	// Null until LoadMaterialExpressionDefaultTextures runs: the class default objects are built before content can load.
+	virtual UTexture* GetMaterialExpressionDefaultTexture(EMaterialExpressionDefaultTexture Kind) override
+	{
+		if (Kind == EMaterialExpressionDefaultTexture::TextureCube)
+		{
+			return DefaultTextureCube;
+		}
+		return DefaultTexture2D;
+	}
+
+	virtual void LoadMaterialExpressionDefaultTextures() override
+	{
+		if (DefaultTexture2D && DefaultTextureCube)
+		{
+			return;
+		}
+		LoadRooted(DefaultTexture2D, TEXT("/Engine/EngineResources/DefaultTexture.DefaultTexture"));
+		LoadRooted(DefaultTextureCube, TEXT("/Engine/EngineResources/DefaultTextureCube.DefaultTextureCube"));
+
+		// The class default objects get the texture a new expression's constructor sets, as with Engine, so that saves leave
+		// out the same textures. This covers the classes registered by now. A class registered later, or whose default object
+		// is built later, gets the texture from its constructor. Deprecated classes are not constructed.
+		TArray<UClass*> Classes;
+		GetDerivedClasses(UMaterialExpressionTextureBase::StaticClass(), Classes);
+		for (UClass* Class : Classes)
+		{
+			UMaterialExpressionTextureBase* DefaultObject = Cast<UMaterialExpressionTextureBase>(Class->GetDefaultObject(false));
+			if (!DefaultObject || DefaultObject->Texture || Class->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists))
+			{
+				continue;
+			}
+			UMaterialExpressionTextureBase* Constructed = NewObject<UMaterialExpressionTextureBase>(GetTransientPackage(), Class, NAME_None, RF_Transient);
+			DefaultObject->Texture = Constructed->Texture;
+		}
+	}
 
 	// Like the legacy translator, reports the error on the material, and in Params' error list when it has its own.
 	virtual bool TranslateMaterialToHLSLLegacy(const FTranslateMaterialParams& Params, FMaterialCompilationOutput&, TRefCountPtr<FSharedShaderCompilerEnvironment>&, bool& bOutWasCacheHit) override
@@ -80,6 +118,29 @@ public:
 	}
 
 	virtual void UpdateSubstratePropertyConnectedMask(UMaterialEditorOnlyData&, FMaterialCachedExpressionData&) override {}
+
+private:
+	// Loads Texture if it isn't loaded yet, and roots it.
+	template <typename TextureType>
+	static void LoadRooted(TextureType*& Texture, const TCHAR* Path)
+	{
+		if (!Texture)
+		{
+			Texture = LoadObject<TextureType>(nullptr, Path);
+			if (Texture)
+			{
+				Texture->AddToRoot();
+			}
+			else
+			{
+				UE_LOGF(LogMaterial, Warning, "Failed to load the default texture '%ls' of texture expressions: they start without a texture.", Path);
+			}
+		}
+	}
+
+	// Rooted, so the garbage collector keeps them.
+	UTexture2D* DefaultTexture2D = nullptr;
+	UTextureCube* DefaultTextureCube = nullptr;
 };
 
 // Constant-initialized, so a host installed during another module's static initialization is kept.
