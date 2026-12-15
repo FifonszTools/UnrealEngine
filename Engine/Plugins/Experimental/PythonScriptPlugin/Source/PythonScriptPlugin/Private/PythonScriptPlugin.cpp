@@ -23,6 +23,7 @@
 #include "Interfaces/IAnalyticsProvider.h"
 #include "Interfaces/IPluginManager.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "Async/UniqueLock.h"
 #include "Blueprint/BlueprintSupport.h"
 #include "Logging/MessageLog.h"
 #include "Modules/ModuleManager.h"
@@ -2058,6 +2059,12 @@ void FPythonScriptPlugin::ShutdownPython()
 	}
 	BlueprintsPendingWrapperRefresh.Reset();
 
+	{
+		UE::TUniqueLock Lock(BlueprintsPreCompiledOffGameThreadMutex);
+		BlueprintsPreCompiledOffGameThread.Reset();
+		BlueprintsCompiledOffGameThread.Reset();
+	}
+
 	FEditorSupportDelegates::PrepareToCleanseEditorObject.RemoveAll(this);
 	UE::Editor::PIE::OnPreEnd.RemoveAll(this);
 	UE::UnrealEd::PackageTools_Private::OnUnloadPackagesDelegate.RemoveAll(this);
@@ -2484,6 +2491,10 @@ void FPythonScriptPlugin::Tick(const float InDeltaTime)
 	RemoteExecution->Tick(InDeltaTime);
 
 	FPyWrapperTypeReinstancer::Get().ProcessPending();
+
+#if WITH_EDITOR
+	RefreshBlueprintWrappersCompiledOffGameThread();
+#endif	// WITH_EDITOR
 
 	PyCore::TickTickerCallbacks(InDeltaTime);
 }
@@ -4688,9 +4699,29 @@ void FPythonScriptPlugin::OnBlueprintPreCompile(UBlueprint* InBlueprint)
 		return;
 	}
 
-	const FPyWrapperTypeRegistry& PyWrapperTypeRegistry = FPyWrapperTypeRegistry::Get();
+	// The async loading thread flushes compiles too, and the type registry is only safe to use on the game thread
+	if (!IsInGameThread())
+	{
+		UE::TUniqueLock Lock(BlueprintsPreCompiledOffGameThreadMutex);
+		BlueprintsPreCompiledOffGameThread.AddUnique(InBlueprint);
+		return;
+	}
+
+	FPyWrapperTypeRegistry& PyWrapperTypeRegistry = FPyWrapperTypeRegistry::Get();
 	const UObject* TypeRegistryType = PyGenUtil::GetAssetTypeRegistryType(InBlueprint);
 	const UClass* Class = Cast<UClass>(TypeRegistryType);
+	if (Class)
+	{
+		PyWrapperTypeRegistry.ForgetFailedWrappedClassType(FSoftObjectPath(Class));
+	}
+
+	// Reparented onto a Python class: its old type must go before the compile, or the new class default object gets wrapped with it
+	const UClass* NewParentClass = InBlueprint->ParentClass;
+	if (Class && NewParentClass && (Cast<UPythonGeneratedClass>(NewParentClass) || PyGenUtil::HasPythonGeneratedSuperClass(NewParentClass)))
+	{
+		PyWrapperTypeRegistry.RetireWrappedClassTypeForPythonParent(FSoftObjectPath(Class));
+	}
+
 	if (PyWrapperTypeRegistry.HasWrappedTypeForObject(TypeRegistryType) || (Class && PyWrapperTypeRegistry.HasWrappedDelegateTypeForOwner(Class)))
 	{
 		BlueprintsPendingWrapperRefresh.AddUnique(InBlueprint);
@@ -4701,6 +4732,12 @@ void FPythonScriptPlugin::OnBlueprintReinstanced()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPythonScriptPlugin::OnBlueprintReinstanced)
 
+	if (!IsInGameThread())
+	{
+		OnBlueprintsCompiledOffGameThread();
+		return;
+	}
+
 	// A batch compile suppresses the compiled broadcast, so this stays bound even though nothing requests one today
 	RefreshPendingBlueprintWrappers();
 }
@@ -4709,6 +4746,73 @@ void FPythonScriptPlugin::OnBlueprintCompiled()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPythonScriptPlugin::OnBlueprintCompiled)
 
+	if (!IsInGameThread())
+	{
+		OnBlueprintsCompiledOffGameThread();
+		return;
+	}
+
+	RefreshPendingBlueprintWrappers();
+}
+
+void FPythonScriptPlugin::OnBlueprintsCompiledOffGameThread()
+{
+	// Only the Blueprints noted so far belong to the compile that completed
+	UE::TUniqueLock Lock(BlueprintsPreCompiledOffGameThreadMutex);
+	for (const TWeakObjectPtr<UBlueprint>& WeakBlueprint : BlueprintsPreCompiledOffGameThread)
+	{
+		BlueprintsCompiledOffGameThread.AddUnique(WeakBlueprint);
+	}
+	BlueprintsPreCompiledOffGameThread.Reset();
+}
+
+void FPythonScriptPlugin::RefreshBlueprintWrappersCompiledOffGameThread()
+{
+	TArray<TWeakObjectPtr<UBlueprint>> CompiledBlueprints;
+	{
+		UE::TUniqueLock Lock(BlueprintsPreCompiledOffGameThreadMutex);
+		if (BlueprintsCompiledOffGameThread.IsEmpty())
+		{
+			return;
+		}
+
+		// A class still being loaded can't be read yet, and a parent still being loaded must be refreshed ahead of its children, so those wait for a later tick
+		auto IsStillLoading = [](const UBlueprint* InBlueprint)
+		{
+			if (InBlueprint->HasAnyInternalFlags(EInternalObjectFlags_AsyncLoading))
+			{
+				return true;
+			}
+			for (const UClass* Class = InBlueprint->GeneratedClass; Class; Class = Class->GetSuperClass())
+			{
+				if (Class->HasAnyInternalFlags(EInternalObjectFlags_AsyncLoading))
+				{
+					return true;
+				}
+			}
+			return false;
+		};
+
+		TArray<TWeakObjectPtr<UBlueprint>> StillLoadingBlueprints;
+		for (const TWeakObjectPtr<UBlueprint>& WeakBlueprint : BlueprintsCompiledOffGameThread)
+		{
+			if (const UBlueprint* Blueprint = WeakBlueprint.Get())
+			{
+				(IsStillLoading(Blueprint) ? StillLoadingBlueprints : CompiledBlueprints).Add(WeakBlueprint);
+			}
+		}
+		BlueprintsCompiledOffGameThread = MoveTemp(StillLoadingBlueprints);
+	}
+
+	if (CompiledBlueprints.IsEmpty())
+	{
+		return;
+	}
+
+	for (const TWeakObjectPtr<UBlueprint>& WeakBlueprint : CompiledBlueprints)
+	{
+		OnBlueprintPreCompile(WeakBlueprint.Get());
+	}
 	RefreshPendingBlueprintWrappers();
 }
 
