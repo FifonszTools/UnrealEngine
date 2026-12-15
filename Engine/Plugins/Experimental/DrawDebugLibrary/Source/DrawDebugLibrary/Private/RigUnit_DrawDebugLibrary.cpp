@@ -25,6 +25,26 @@ FRigVMFunction_MakeMergedDebugDrawer_Execute()
 	Drawer = UDrawDebugLibrary::MakeMergedDebugDrawerArrayView(Drawers);
 }
 
+FRigUnit_MakeBufferDebugDrawer_Execute()
+{
+	Drawer = UDrawDebugLibrary::MakeBufferDebugDrawer();
+}
+
+FRigUnit_ClearBufferDebugDrawer_Execute()
+{
+	UDrawDebugLibrary::ClearBufferDebugDrawer(BufferDrawer);
+}
+
+FRigUnit_UpdateBufferDebugDrawer_Execute()
+{
+	UDrawDebugLibrary::UpdateBufferDebugDrawer(BufferDrawer, ExecuteContext.GetDeltaTime<float>(), RemoveAfterDuration);
+}
+
+FRigUnit_DrawBufferDebugDrawer_Execute()
+{
+	UDrawDebugLibrary::DrawBufferDebugDrawer(BufferDrawer, TargetDrawer);
+}
+
 FRigUnit_VisualLoggerLogString_Execute()
 {
 	UDrawDebugLibrary::VisualLoggerLogString(Drawer, String, Color);

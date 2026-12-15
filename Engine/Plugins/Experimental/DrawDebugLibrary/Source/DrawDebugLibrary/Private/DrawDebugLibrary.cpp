@@ -516,51 +516,194 @@ FDebugDrawerCanvasBuffer::~FDebugDrawerCanvasBuffer()
 
 void FDebugDrawerCanvasBuffer::Flush(FCanvas* Canvas)
 {
+	FScopeLock ScopeLock(&Lock);
+
 	if (Canvas)
 	{
-		const int32 EntryNum = PrimitiveNums.Num();
-
-		int32 PointOffset = 0;
-		int32 LineOffset = 0;
-		int32 TextOffset = 0;
-
-		for (int32 EntryIdx = 0; EntryIdx < EntryNum; EntryIdx++)
-		{
-			if (PrimitiveTypes[EntryIdx] == 0)
-			{
-				UE::DrawDebugLibrary::Private::DrawPointsToCanvas(Canvas, Scale, MakeArrayView(Points).Slice(PointOffset, PrimitiveNums[EntryIdx]), Colors[EntryIdx], Thicknesses[EntryIdx]);
-				PointOffset += PrimitiveNums[EntryIdx];
-			}
-			else if (PrimitiveTypes[EntryIdx] == 1)
-			{
-				UE::DrawDebugLibrary::Private::DrawLinesToCanvas(Canvas, Scale, MakeArrayView(LineSegments).Slice(LineOffset, PrimitiveNums[EntryIdx]), Colors[EntryIdx], Thicknesses[EntryIdx]);
-				LineOffset += PrimitiveNums[EntryIdx];
-			}
-			else if (PrimitiveTypes[EntryIdx] == 2)
-			{
-				UE::DrawDebugLibrary::Private::DrawTextToCanvas(Canvas, Texts[TextOffset].Key, Texts[TextOffset].Value, Colors[EntryIdx], TextSettings[TextOffset]);
-				TextOffset += PrimitiveNums[EntryIdx];
-			}
-			else
-			{
-				checkNoEntry();
-			}
-		}
-
-		check(PointOffset == Points.Num());
-		check(LineOffset == LineSegments.Num());
-		check(TextOffset == Texts.Num());
-		check(TextOffset == TextSettings.Num());
+		Draw(FDebugDrawer::MakeDebugDrawer(Canvas, Scale));
 	}
+
+	Reset();
+}
+
+void FDebugDrawerBuffer::Reset()
+{
+	FScopeLock ScopeLock(&Lock);
 
 	PrimitiveTypes.Reset();
 	PrimitiveNums.Reset();
 	Colors.Reset();
 	Thicknesses.Reset();
+	DepthTests.Reset();
+	Ages.Reset();
 	Points.Reset();
 	LineSegments.Reset();
-	Texts.Reset();
-	TextSettings.Reset();
+	CanvasTexts.Reset();
+	CanvasTextSettings.Reset();
+	VisualLoggerStrings.Reset();
+}
+
+void FDebugDrawerBuffer::Update(const float DeltaTime, const float RemoveAfterDuration)
+{
+	FScopeLock ScopeLock(&Lock);
+
+	for (float& Age : Ages)
+	{
+		Age += DeltaTime;
+	}
+
+	// Every age advances by the same amount and new calls are appended with an age of zero, so the expired calls are always at the front
+
+	const int32 EntryNum = PrimitiveTypes.Num();
+
+	int32 RemoveEntryNum = 0;
+	int32 RemovePointNum = 0;
+	int32 RemoveLineNum = 0;
+	int32 RemoveCanvasTextNum = 0;
+	int32 RemoveVisualLoggerStringNum = 0;
+
+	while (RemoveEntryNum < EntryNum && Ages[RemoveEntryNum] > RemoveAfterDuration)
+	{
+		switch (PrimitiveTypes[RemoveEntryNum])
+		{
+		case EPrimitiveType::Points: RemovePointNum += PrimitiveNums[RemoveEntryNum]; break;
+		case EPrimitiveType::Lines: RemoveLineNum += PrimitiveNums[RemoveEntryNum]; break;
+		case EPrimitiveType::CanvasText: RemoveCanvasTextNum += PrimitiveNums[RemoveEntryNum]; break;
+		case EPrimitiveType::VisualLoggerLogString: RemoveVisualLoggerStringNum += PrimitiveNums[RemoveEntryNum]; break;
+		case EPrimitiveType::VisualLoggerDrawString: RemoveVisualLoggerStringNum += PrimitiveNums[RemoveEntryNum]; break;
+		default: checkNoEntry();
+		}
+
+		RemoveEntryNum++;
+	}
+
+	if (RemoveEntryNum > 0)
+	{
+		PrimitiveTypes.RemoveAt(0, RemoveEntryNum, EAllowShrinking::No);
+		PrimitiveNums.RemoveAt(0, RemoveEntryNum, EAllowShrinking::No);
+		Colors.RemoveAt(0, RemoveEntryNum, EAllowShrinking::No);
+		Thicknesses.RemoveAt(0, RemoveEntryNum, EAllowShrinking::No);
+		DepthTests.RemoveAt(0, RemoveEntryNum, EAllowShrinking::No);
+		Ages.RemoveAt(0, RemoveEntryNum, EAllowShrinking::No);
+		Points.RemoveAt(0, RemovePointNum, EAllowShrinking::No);
+		LineSegments.RemoveAt(0, RemoveLineNum, EAllowShrinking::No);
+		CanvasTexts.RemoveAt(0, RemoveCanvasTextNum, EAllowShrinking::No);
+		CanvasTextSettings.RemoveAt(0, RemoveCanvasTextNum, EAllowShrinking::No);
+		VisualLoggerStrings.RemoveAt(0, RemoveVisualLoggerStringNum, EAllowShrinking::No);
+	}
+}
+
+void FDebugDrawerBuffer::Draw(const FDebugDrawer& Drawer) const
+{
+	FScopeLock ScopeLock(&Lock);
+
+	const int32 EntryNum = PrimitiveTypes.Num();
+
+	int32 PointOffset = 0;
+	int32 LineOffset = 0;
+	int32 CanvasTextOffset = 0;
+	int32 VisualLoggerStringOffset = 0;
+
+	for (int32 EntryIdx = 0; EntryIdx < EntryNum; EntryIdx++)
+	{
+		switch (PrimitiveTypes[EntryIdx])
+		{
+		case EPrimitiveType::Points:
+			Drawer.DrawPoints(MakeArrayView(Points).Slice(PointOffset, PrimitiveNums[EntryIdx]), Colors[EntryIdx], Thicknesses[EntryIdx], DepthTests[EntryIdx]);
+			PointOffset += PrimitiveNums[EntryIdx];
+			break;
+
+		case EPrimitiveType::Lines:
+			Drawer.DrawLines(MakeArrayView(LineSegments).Slice(LineOffset, PrimitiveNums[EntryIdx]), Colors[EntryIdx], Thicknesses[EntryIdx], DepthTests[EntryIdx]);
+			LineOffset += PrimitiveNums[EntryIdx];
+			break;
+
+		case EPrimitiveType::CanvasText:
+			Drawer.CanvasDrawText(CanvasTexts[CanvasTextOffset].Key, CanvasTexts[CanvasTextOffset].Value, Colors[EntryIdx], CanvasTextSettings[CanvasTextOffset]);
+			CanvasTextOffset += PrimitiveNums[EntryIdx];
+			break;
+
+		case EPrimitiveType::VisualLoggerLogString:
+			Drawer.VisualLoggerLogString(VisualLoggerStrings[VisualLoggerStringOffset].Value, Colors[EntryIdx]);
+			VisualLoggerStringOffset += PrimitiveNums[EntryIdx];
+			break;
+
+		case EPrimitiveType::VisualLoggerDrawString:
+			Drawer.VisualLoggerDrawString(VisualLoggerStrings[VisualLoggerStringOffset].Value, VisualLoggerStrings[VisualLoggerStringOffset].Key, Colors[EntryIdx]);
+			VisualLoggerStringOffset += PrimitiveNums[EntryIdx];
+			break;
+
+		default:
+			checkNoEntry();
+		}
+	}
+
+	check(PointOffset == Points.Num());
+	check(LineOffset == LineSegments.Num());
+	check(CanvasTextOffset == CanvasTexts.Num());
+	check(CanvasTextOffset == CanvasTextSettings.Num());
+	check(VisualLoggerStringOffset == VisualLoggerStrings.Num());
+}
+
+void FDebugDrawerBuffer::AddPoints(const TArrayView<const FVector> Locations, const FLinearColor& Color, const float Thickness, const bool bDepthTest)
+{
+	FScopeLock ScopeLock(&Lock);
+	PrimitiveTypes.Add(EPrimitiveType::Points);
+	PrimitiveNums.Add(Locations.Num());
+	Colors.Add(Color);
+	Thicknesses.Add(Thickness);
+	DepthTests.Add(bDepthTest);
+	Ages.Add(0.0f);
+	Points.Append(Locations);
+}
+
+void FDebugDrawerBuffer::AddLines(const TArrayView<const TPair<FVector, FVector>> Segments, const FLinearColor& Color, const float Thickness, const bool bDepthTest)
+{
+	FScopeLock ScopeLock(&Lock);
+	PrimitiveTypes.Add(EPrimitiveType::Lines);
+	PrimitiveNums.Add(Segments.Num());
+	Colors.Add(Color);
+	Thicknesses.Add(Thickness);
+	DepthTests.Add(bDepthTest);
+	Ages.Add(0.0f);
+	LineSegments.Append(Segments);
+}
+
+void FDebugDrawerBuffer::AddCanvasText(const FVector2D& Location, const FText& Text, const FLinearColor& Color, const FDrawDebugCanvasTextSettings& Settings)
+{
+	FScopeLock ScopeLock(&Lock);
+	PrimitiveTypes.Add(EPrimitiveType::CanvasText);
+	PrimitiveNums.Add(1);
+	Colors.Add(Color);
+	Thicknesses.Add(0.0f);
+	DepthTests.Add(false);
+	Ages.Add(0.0f);
+	CanvasTexts.Add({ Location, Text });
+	CanvasTextSettings.Add(Settings);
+}
+
+void FDebugDrawerBuffer::AddVisualLoggerLogString(const FStringView String, const FLinearColor& Color)
+{
+	FScopeLock ScopeLock(&Lock);
+	PrimitiveTypes.Add(EPrimitiveType::VisualLoggerLogString);
+	PrimitiveNums.Add(1);
+	Colors.Add(Color);
+	Thicknesses.Add(0.0f);
+	DepthTests.Add(false);
+	Ages.Add(0.0f);
+	VisualLoggerStrings.Add({ FVector::ZeroVector, FString(String) });
+}
+
+void FDebugDrawerBuffer::AddVisualLoggerDrawString(const FStringView String, const FVector& Location, const FLinearColor& Color)
+{
+	FScopeLock ScopeLock(&Lock);
+	PrimitiveTypes.Add(EPrimitiveType::VisualLoggerDrawString);
+	PrimitiveNums.Add(1);
+	Colors.Add(Color);
+	Thicknesses.Add(0.0f);
+	DepthTests.Add(false);
+	Ages.Add(0.0f);
+	VisualLoggerStrings.Add({ Location, FString(String) });
 }
 
 FDebugDrawer::FDebugDrawer() = default;
@@ -610,6 +753,11 @@ FDebugDrawer::FDebugDrawer(UCanvas* InCanvas) : FDebugDrawer()
 FDebugDrawer::FDebugDrawer(const TSharedPtr<FDebugDrawerCanvasBuffer>& InCanvasBuffer)
 {
 	CanvasBuffer = InCanvasBuffer;
+}
+
+FDebugDrawer::FDebugDrawer(const TSharedPtr<FDebugDrawerBuffer>& InBuffer)
+{
+	Buffer = InBuffer;
 }
 
 FDebugDrawer FDebugDrawer::MakeDebugDrawer()
@@ -665,6 +813,16 @@ FDebugDrawer FDebugDrawer::MakeDebugDrawer(const TSharedPtr<FDebugDrawerCanvasBu
 	FDebugDrawer Drawer;
 	Drawer.CanvasBuffer = CanvasBuffer;
 	return Drawer;
+}
+
+FDebugDrawer FDebugDrawer::MakeDebugDrawer(const TSharedPtr<FDebugDrawerBuffer>& Buffer)
+{
+	return FDebugDrawer(Buffer);
+}
+
+FDebugDrawer FDebugDrawer::MakeBufferDebugDrawer()
+{
+	return FDebugDrawer(MakeShared<FDebugDrawerBuffer>());
 }
 
 FDebugDrawer FDebugDrawer::MakeVisualLoggerDebugDrawer(
@@ -745,6 +903,7 @@ FDebugDrawer FDebugDrawer::MakeMergedDebugDrawer(const TArrayView<const FDebugDr
 		if (SubDrawer.AnimInstanceProxy) { Drawer.AnimInstanceProxy = SubDrawer.AnimInstanceProxy; }
 		if (SubDrawer.Canvas) { Drawer.Canvas = SubDrawer.Canvas; Drawer.CanvasScale = SubDrawer.CanvasScale; }
 		if (SubDrawer.CanvasBuffer) { Drawer.CanvasBuffer = SubDrawer.CanvasBuffer; }
+		if (SubDrawer.Buffer) { Drawer.Buffer = SubDrawer.Buffer; }
 		if (SubDrawer.VisualLoggerObject)
 		{
 			Drawer.VisualLoggerObject = SubDrawer.VisualLoggerObject;
@@ -888,11 +1047,12 @@ void FDebugDrawer::DrawPoints(const TArrayView<const FVector> Locations, const F
 
 	if (CanvasBuffer && IsInGameThread())
 	{
-		CanvasBuffer->PrimitiveTypes.Add(0);
-		CanvasBuffer->PrimitiveNums.Add(Num);
-		CanvasBuffer->Colors.Add(Color);
-		CanvasBuffer->Thicknesses.Add(Thickness);
-		CanvasBuffer->Points.Append(Locations);
+		CanvasBuffer->AddPoints(Locations, Color, Thickness, bDepthTest);
+	}
+
+	if (Buffer)
+	{
+		Buffer->AddPoints(Locations, Color, Thickness, bDepthTest);
 	}
 }
 
@@ -993,11 +1153,12 @@ void FDebugDrawer::DrawLines(const TArrayView<const TPair<FVector, FVector>> Seg
 
 	if (CanvasBuffer && IsInGameThread())
 	{
-		CanvasBuffer->PrimitiveTypes.Add(1);
-		CanvasBuffer->PrimitiveNums.Add(Num);
-		CanvasBuffer->Colors.Add(Color);
-		CanvasBuffer->Thicknesses.Add(Thickness);
-		CanvasBuffer->LineSegments.Append(Segments);
+		CanvasBuffer->AddLines(Segments, Color, Thickness, bDepthTest);
+	}
+
+	if (Buffer)
+	{
+		Buffer->AddLines(Segments, Color, Thickness, bDepthTest);
 	}
 }
 
@@ -1012,6 +1173,11 @@ void FDebugDrawer::VisualLoggerLogString(const FStringView String, const FLinear
 		}
 	}
 #endif
+
+	if (Buffer)
+	{
+		Buffer->AddVisualLoggerLogString(String, Color);
+	}
 }
 
 void FDebugDrawer::VisualLoggerDrawString(const FStringView String, const FVector& Location, const FLinearColor& Color) const
@@ -1029,6 +1195,11 @@ void FDebugDrawer::VisualLoggerDrawString(const FStringView String, const FVecto
 		}
 	}
 #endif
+
+	if (Buffer)
+	{
+		Buffer->AddVisualLoggerDrawString(String, Location, Color);
+	}
 }
 
 void FDebugDrawer::CanvasDrawText(const FVector2D& Location, const FText& Text, const FLinearColor& Color, const FDrawDebugCanvasTextSettings& Settings) const
@@ -1040,12 +1211,36 @@ void FDebugDrawer::CanvasDrawText(const FVector2D& Location, const FText& Text, 
 
 	if (CanvasBuffer && IsInGameThread())
 	{
-		CanvasBuffer->PrimitiveTypes.Add(2);
-		CanvasBuffer->PrimitiveNums.Add(1);
-		CanvasBuffer->Colors.Add(Color);
-		CanvasBuffer->Thicknesses.Add(0.0f);
-		CanvasBuffer->Texts.Add({ Location, Text });
-		CanvasBuffer->TextSettings.Add(Settings);
+		CanvasBuffer->AddCanvasText(Location, Text, Color, Settings);
+	}
+
+	if (Buffer)
+	{
+		Buffer->AddCanvasText(Location, Text, Color, Settings);
+	}
+}
+
+void FDebugDrawer::BufferClear() const
+{
+	if (Buffer)
+	{
+		Buffer->Reset();
+	}
+}
+
+void FDebugDrawer::BufferUpdate(const float DeltaTime, const float RemoveAfterDuration) const
+{
+	if (Buffer)
+	{
+		Buffer->Update(DeltaTime, RemoveAfterDuration);
+	}
+}
+
+void FDebugDrawer::BufferDraw(const FDebugDrawer& TargetDrawer) const
+{
+	if (Buffer && TargetDrawer.Buffer != Buffer)
+	{
+		Buffer->Draw(TargetDrawer);
 	}
 }
 
@@ -1132,6 +1327,31 @@ FDebugDrawer UDrawDebugLibrary::MakeMergedDebugDrawer(const TArray<FDebugDrawer>
 FDebugDrawer UDrawDebugLibrary::MakeMergedDebugDrawerArrayView(const TArrayView<const FDebugDrawer> DebugDrawers)
 {
 	return FDebugDrawer::MakeMergedDebugDrawer(DebugDrawers);
+}
+
+FDebugDrawer UDrawDebugLibrary::MakeBufferDebugDrawer()
+{
+	return FDebugDrawer::MakeBufferDebugDrawer();
+}
+
+FDebugDrawer UDrawDebugLibrary::MakeBufferDebugDrawerFromBuffer(const TSharedPtr<FDebugDrawerBuffer>& Buffer)
+{
+	return FDebugDrawer::MakeDebugDrawer(Buffer);
+}
+
+void UDrawDebugLibrary::ClearBufferDebugDrawer(const FDebugDrawer& BufferDrawer)
+{
+	BufferDrawer.BufferClear();
+}
+
+void UDrawDebugLibrary::UpdateBufferDebugDrawer(const FDebugDrawer& BufferDrawer, const float DeltaTime, const float RemoveAfterDuration)
+{
+	BufferDrawer.BufferUpdate(DeltaTime, RemoveAfterDuration);
+}
+
+void UDrawDebugLibrary::DrawBufferDebugDrawer(const FDebugDrawer& BufferDrawer, const FDebugDrawer& TargetDrawer)
+{
+	BufferDrawer.BufferDraw(TargetDrawer);
 }
 
 void UDrawDebugLibrary::VisualLoggerLogString(const FDebugDrawer& Drawer, const FString& String, const FLinearColor Color)

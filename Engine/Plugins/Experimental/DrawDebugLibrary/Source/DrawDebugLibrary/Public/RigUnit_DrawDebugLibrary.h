@@ -101,6 +101,70 @@ struct FRigVMFunction_MakeMergedDebugDrawer : public FRigVMFunction_DrawDebugLib
 	TArray<FDebugDrawer> Drawers;
 };
 
+// Makes a debug drawer which records draw calls into a new, empty buffer. Each execution makes a different buffer, so to keep drawing into the same buffer over time store the Drawer in a variable.
+USTRUCT(meta = (DisplayName = "Make Buffer Debug Drawer"))
+struct FRigUnit_MakeBufferDebugDrawer : public FRigUnit_DrawDebugLibraryBase
+{
+	GENERATED_BODY()
+
+	RIGVM_METHOD()
+	UE_API virtual void Execute() override;
+
+	// Debug Drawer
+	UPROPERTY(meta = (Output))
+	FDebugDrawer Drawer;
+};
+
+// Removes all draw calls recorded in the drawer's buffer. Only does anything with a BufferDebugDrawer.
+USTRUCT(meta = (DisplayName = "Clear Buffer Debug Drawer"))
+struct FRigUnit_ClearBufferDebugDrawer : public FRigUnit_DrawDebugLibraryBase
+{
+	GENERATED_BODY()
+
+	RIGVM_METHOD()
+	UE_API virtual void Execute() override;
+
+	// Buffer Debug Drawer
+	UPROPERTY(meta = (Input))
+	FDebugDrawer BufferDrawer;
+};
+
+// Advances the age of the draw calls recorded in the drawer's buffer by the delta time, and then removes any which have been in the buffer for longer than RemoveAfterDuration. Only does anything with a BufferDebugDrawer.
+USTRUCT(meta = (DisplayName = "Update Buffer Debug Drawer"))
+struct FRigUnit_UpdateBufferDebugDrawer : public FRigUnit_DrawDebugLibraryBase
+{
+	GENERATED_BODY()
+
+	RIGVM_METHOD()
+	UE_API virtual void Execute() override;
+
+	// Buffer Debug Drawer
+	UPROPERTY(meta = (Input))
+	FDebugDrawer BufferDrawer;
+
+	// Draw calls which have been in the buffer for longer than this many seconds are removed
+	UPROPERTY(meta = (Input))
+	float RemoveAfterDuration = 1.0f;
+};
+
+// Draws all draw calls recorded in the drawer's buffer to the target drawer. Only does anything with a BufferDebugDrawer, and does nothing if the target drawer records into the same buffer.
+USTRUCT(meta = (DisplayName = "Draw Buffer Debug Drawer"))
+struct FRigUnit_DrawBufferDebugDrawer : public FRigUnit_DrawDebugLibraryBase
+{
+	GENERATED_BODY()
+
+	RIGVM_METHOD()
+	UE_API virtual void Execute() override;
+
+	// Buffer Debug Drawer
+	UPROPERTY(meta = (Input))
+	FDebugDrawer BufferDrawer;
+
+	// Drawer to draw the buffer to
+	UPROPERTY(meta = (Input))
+	FDebugDrawer TargetDrawer;
+};
+
 // Log a string to the visual logger. Only does anything with a VisualLoggerDebugDrawer
 USTRUCT(meta = (DisplayName = "Visual Logger Log Strong"))
 struct FRigUnit_VisualLoggerLogString : public FRigUnit_DrawDebugLibraryBase

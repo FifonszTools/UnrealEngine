@@ -83,7 +83,7 @@ bool FAnimGenOfflineFootCalibrationDrawingTest::RunTest(const FString& Parameter
 	FFootContactDrawParams DrawParams;
 	DrawFootContactDebugData(Drawer, Contacts, *Section, nullptr, Scratch, DrawParams);
 	const TConstArrayView<FVector2D> Outline = UDrawDebugLibrary::GetDebugFootOutline();
-	if (!TestEqual(TEXT("Paired positions without stored directions draw a footprint"), DrawBuffer->LineSegments.Num(), Outline.Num()))
+	if (!TestEqual(TEXT("Paired positions without stored directions draw a footprint"), DrawBuffer->GetLineSegments().Num(), Outline.Num()))
 	{
 		return false;
 	}
@@ -96,12 +96,12 @@ bool FAnimGenOfflineFootCalibrationDrawingTest::RunTest(const FString& Parameter
 	{
 		const FVector Expected = Center + Rotation.RotateVector(FVector(Outline[PointIndex].X, Outline[PointIndex].Y, 0.0));
 		TestTrue(TEXT("Footprint vertices follow the paired bone heading"),
-			DrawBuffer->LineSegments[PointIndex].Key.Equals(Expected, 0.000001));
+			DrawBuffer->GetLineSegments()[PointIndex].Key.Equals(Expected, 0.000001));
 	}
-	DrawBuffer->LineSegments.Reset();
+	DrawBuffer->Reset();
 	Contacts.SetWorldPositions(1, {RearPosition});
 	DrawFootContactDebugData(Drawer, Contacts, *Section, nullptr, Scratch, DrawParams);
-	TestEqual(TEXT("Coincident contacts draw a circle"), DrawBuffer->LineSegments.Num(), DrawParams.NumCircleSegments);
+	TestEqual(TEXT("Coincident contacts draw a circle"), DrawBuffer->GetLineSegments().Num(), DrawParams.NumCircleSegments);
 	return true;
 }
 
@@ -158,16 +158,12 @@ bool FAnimGenOfflineFootContactFootstepDrawingTest::RunTest(const FString& Param
 		};
 	const auto ResetBuffer = [&DrawBuffer]()
 		{
-			DrawBuffer->LineSegments.Reset();
-			DrawBuffer->Thicknesses.Reset();
-			DrawBuffer->Colors.Reset();
-			DrawBuffer->PrimitiveNums.Reset();
-			DrawBuffer->PrimitiveTypes.Reset();
+			DrawBuffer->Reset();
 		};
 	const auto CountBrightMarkers = [&DrawBuffer]()
 		{
 			int32 NumBright = 0;
-			for (const float Thickness : DrawBuffer->Thicknesses)
+			for (const float Thickness : DrawBuffer->GetThicknesses())
 			{
 				NumBright += Thickness > 0.0f ? 1 : 0;
 			}
@@ -175,22 +171,22 @@ bool FAnimGenOfflineFootContactFootstepDrawingTest::RunTest(const FString& Param
 		};
 
 	DrawFootContactDebugData(Drawer, Contacts, INDEX_NONE, Scratch, DrawParams);
-	if (!TestEqual(TEXT("Two footsteps draw two outlines"), DrawBuffer->LineSegments.Num(), 2 * Outline.Num()))
+	if (!TestEqual(TEXT("Two footsteps draw two outlines"), DrawBuffer->GetLineSegments().Num(), 2 * Outline.Num()))
 	{
 		return false;
 	}
 	TestEqual(TEXT("Without a playhead every outline is dim"), CountBrightMarkers(), 0);
-	TestTrue(TEXT("A footstep draws at its middle sample"), DrawBuffer->LineSegments[0].Key.Equals(OutlineStart(1), 0.000001));
+	TestTrue(TEXT("A footstep draws at its middle sample"), DrawBuffer->GetLineSegments()[0].Key.Equals(OutlineStart(1), 0.000001));
 
 	ResetBuffer();
 	DrawFootContactDebugData(Drawer, Contacts, 2, Scratch, DrawParams);
-	if (!TestEqual(TEXT("The playhead footstep replaces its dim outline"), DrawBuffer->LineSegments.Num(), 2 * Outline.Num()))
+	if (!TestEqual(TEXT("The playhead footstep replaces its dim outline"), DrawBuffer->GetLineSegments().Num(), 2 * Outline.Num()))
 	{
 		return false;
 	}
 	TestEqual(TEXT("Only the playhead footstep is bright"), CountBrightMarkers(), 1);
-	TestTrue(TEXT("The playhead outline is the bright one"), DrawBuffer->Thicknesses.Num() > 0 && DrawBuffer->Thicknesses[0] > 0.0f);
-	TestTrue(TEXT("The bright outline follows the playhead frame"), DrawBuffer->LineSegments[0].Key.Equals(OutlineStart(2), 0.000001));
+	TestTrue(TEXT("The playhead outline is the bright one"), DrawBuffer->GetThicknesses().Num() > 0 && DrawBuffer->GetThicknesses()[0] > 0.0f);
+	TestTrue(TEXT("The bright outline follows the playhead frame"), DrawBuffer->GetLineSegments()[0].Key.Equals(OutlineStart(2), 0.000001));
 
 	// Rebuilds the second footstep (frames 6 to 9) from per frame rear and front offsets and draws without a playhead.
 	const auto DrawSecondFootstep = [&Contacts, &RearPositions, &FrontPositions, &FootLength, &Drawer, &Scratch, &DrawParams, &ResetBuffer](
@@ -208,16 +204,16 @@ bool FAnimGenOfflineFootContactFootstepDrawingTest::RunTest(const FString& Param
 		};
 
 	DrawSecondFootstep(FVector(1.0, 0.0, 0.0), FVector::ZeroVector);
-	if (!TestEqual(TEXT("A foot sliding past the split distance starts a new footstep"), DrawBuffer->LineSegments.Num(), 3 * Outline.Num()))
+	if (!TestEqual(TEXT("A foot sliding past the split distance starts a new footstep"), DrawBuffer->GetLineSegments().Num(), 3 * Outline.Num()))
 	{
 		return false;
 	}
 	TestTrue(TEXT("The new footstep starts at the first sample past the split distance"),
-		DrawBuffer->LineSegments[2 * Outline.Num()].Key.Equals(OutlineStart(9), 0.000001));
+		DrawBuffer->GetLineSegments()[2 * Outline.Num()].Key.Equals(OutlineStart(9), 0.000001));
 	DrawSecondFootstep(FVector(0.0, 0.0, 2.0), FVector::ZeroVector);
-	TestEqual(TEXT("A heel lifting in place keeps one footstep"), DrawBuffer->LineSegments.Num(), 2 * Outline.Num());
+	TestEqual(TEXT("A heel lifting in place keeps one footstep"), DrawBuffer->GetLineSegments().Num(), 2 * Outline.Num());
 	DrawSecondFootstep(FVector::ZeroVector, FVector(0.0, 1.0, 0.0));
-	TestEqual(TEXT("A toe turning around a planted heel starts a new footstep"), DrawBuffer->LineSegments.Num(), 3 * Outline.Num());
+	TestEqual(TEXT("A toe turning around a planted heel starts a new footstep"), DrawBuffer->GetLineSegments().Num(), 3 * Outline.Num());
 	DrawSecondFootstep(FVector::ZeroVector, FVector::ZeroVector);
 
 	FAnimGenOfflineFootContactDebugData UnpairedContacts;
@@ -226,7 +222,7 @@ bool FAnimGenOfflineFootContactFootstepDrawingTest::RunTest(const FString& Param
 	UnpairedContacts.SetWorldPositions(1, RearPositions);
 	ResetBuffer();
 	DrawFootContactDebugData(Drawer, UnpairedContacts, INDEX_NONE, Scratch, DrawParams);
-	TestEqual(TEXT("Unpaired points draw one circle per footstep"), DrawBuffer->LineSegments.Num(), 2 * 2 * DrawParams.NumCircleSegments);
+	TestEqual(TEXT("Unpaired points draw one circle per footstep"), DrawBuffer->GetLineSegments().Num(), 2 * 2 * DrawParams.NumCircleSegments);
 	return true;
 }
 

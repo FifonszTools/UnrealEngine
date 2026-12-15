@@ -5,6 +5,7 @@
 
 #include "Containers/ArrayView.h"
 #include "Debug/DebugDrawerHandle.h"
+#include "HAL/CriticalSection.h"
 
 #include "Modules/ModuleManager.h"
 #include "EngineDefines.h"
@@ -23,6 +24,7 @@ class UStaticMesh;
 class UCanvas;
 class FCanvas;
 class UFont;
+struct FDebugDrawer;
 
 class FDrawDebugLibraryModule : public IModuleInterface
 {
@@ -530,8 +532,92 @@ struct FDrawDebugCanvasTextSettings
 	bool bCenterHorizontally = false;
 };
 
+/**
+ * Records debug drawing calls so they can be drawn to another drawer later on. Each recorded call keeps track of how long it has been in the
+ * buffer, which can be used to remove old calls via Update. Calls are recorded from any thread, protected by the Lock.
+ */
+struct FDebugDrawerBuffer
+{
+	/** Removes all recorded calls */
+	UE_API void Reset();
+
+	/** Advances the age of all recorded calls by DeltaTime and then removes any calls that have been in the buffer longer than RemoveAfterDuration */
+	UE_API void Update(const float DeltaTime, const float RemoveAfterDuration);
+
+	/** Draws all recorded calls to the given drawer. The given drawer must not be drawing to this buffer. */
+	UE_API void Draw(const FDebugDrawer& Drawer) const;
+
+	/** Line segments of all recorded line calls. Not locked, so only use this when no other thread can be recording. */
+	const TArray<TPair<FVector, FVector>>& GetLineSegments() const { return LineSegments; }
+
+	/** Thickness of each recorded call. Not locked, so only use this when no other thread can be recording. */
+	const TArray<float>& GetThicknesses() const { return Thicknesses; }
+
+	/** Records a call drawing points */
+	UE_API void AddPoints(const TArrayView<const FVector> Locations, const FLinearColor& Color, const float Thickness, const bool bDepthTest);
+
+	/** Records a call drawing lines */
+	UE_API void AddLines(const TArrayView<const TPair<FVector, FVector>> Segments, const FLinearColor& Color, const float Thickness, const bool bDepthTest);
+
+	/** Records a call drawing text on a canvas */
+	UE_API void AddCanvasText(const FVector2D& Location, const FText& Text, const FLinearColor& Color, const FDrawDebugCanvasTextSettings& Settings);
+
+	/** Records a call logging a string to the visual logger */
+	UE_API void AddVisualLoggerLogString(const FStringView String, const FLinearColor& Color);
+
+	/** Records a call drawing a string with the visual logger */
+	UE_API void AddVisualLoggerDrawString(const FStringView String, const FVector& Location, const FLinearColor& Color);
+
+protected:
+
+	enum class EPrimitiveType : uint8
+	{
+		Points,
+		Lines,
+		CanvasText,
+		VisualLoggerLogString,
+		VisualLoggerDrawString,
+	};
+
+	/** Lock used to protect the buffer as calls can be recorded from multiple threads */
+	mutable FCriticalSection Lock;
+
+	/** Primitive type of each recorded call */
+	TArray<EPrimitiveType> PrimitiveTypes;
+
+	/** Number of primitives in each recorded call */
+	TArray<int32> PrimitiveNums;
+
+	/** Color of each recorded call */
+	TArray<FLinearColor> Colors;
+
+	/** Thickness of each recorded call */
+	TArray<float> Thicknesses;
+
+	/** If each recorded call was depth tested */
+	TArray<bool> DepthTests;
+
+	/** Time in seconds that each recorded call has been in the buffer. Calls are stored oldest first. */
+	TArray<float> Ages;
+
+	/** Array of point data */
+	TArray<FVector> Points;
+
+	/** Array of line segment data */
+	TArray<TPair<FVector, FVector>> LineSegments;
+
+	/** Array of canvas text data including draw location */
+	TArray<TPair<FVector2D, FText>> CanvasTexts;
+
+	/** Array of canvas text setting data */
+	TArray<FDrawDebugCanvasTextSettings> CanvasTextSettings;
+
+	/** Array of visual logger strings including draw location (unused for logged strings) */
+	TArray<TPair<FVector, FString>> VisualLoggerStrings;
+};
+
 /** This buffers debug drawing calls, which can later be dispatched to draw on a canvas using either the bound delegate or via manual flushing */
-struct FDebugDrawerCanvasBuffer
+struct FDebugDrawerCanvasBuffer : public FDebugDrawerBuffer
 {
 	/** Destructor will un-bind the delegate if it is still bound */
 	UE_API ~FDebugDrawerCanvasBuffer();
@@ -544,30 +630,6 @@ struct FDebugDrawerCanvasBuffer
 
 	/** Scale to draw to the screen */
 	float Scale = 1.0f;
-
-	/** Buffered primitive types. 0 - points, 1 - lines, 2 - text */
-	TArray<uint8> PrimitiveTypes;
-
-	/** Number of primitives to draw for each buffered call */
-	TArray<int32> PrimitiveNums;
-
-	/** Color of each buffered call */
-	TArray<FLinearColor> Colors;
-
-	/** Thickness of each buffered call */
-	TArray<float> Thicknesses;
-
-	/** Array of point data */
-	TArray<FVector> Points;
-
-	/** Array of line segment data */
-	TArray<TPair<FVector, FVector>> LineSegments;
-
-	/** Array of text data including draw location */
-	TArray<TPair<FVector2D, FText>> Texts;
-
-	/** Array of text setting data */
-	TArray<FDrawDebugCanvasTextSettings> TextSettings;
 };
 
 /**
@@ -612,6 +674,9 @@ public: // Constructors
 	/** Make a debug drawer for the given canvas buffer. */
 	UE_API FDebugDrawer(const TSharedPtr<FDebugDrawerCanvasBuffer>& InCanvasBuffer);
 
+	/** Make a debug drawer which records draw calls into the given buffer. */
+	UE_API FDebugDrawer(const TSharedPtr<FDebugDrawerBuffer>& InBuffer);
+
 	/** Forward declaration of destructor */
 	UE_API ~FDebugDrawer();
 
@@ -645,10 +710,16 @@ public: // Constructors
 	/** Make a debug drawer for the given canvas buffer. */
 	static UE_API FDebugDrawer MakeDebugDrawer(const TSharedPtr<FDebugDrawerCanvasBuffer>& CanvasBuffer);
 
+	/** Make a debug drawer which records draw calls into the given buffer. */
+	static UE_API FDebugDrawer MakeDebugDrawer(const TSharedPtr<FDebugDrawerBuffer>& Buffer);
+
+	/** Make a debug drawer which records draw calls into a new buffer. */
+	static UE_API FDebugDrawer MakeBufferDebugDrawer();
+
 	/** Make a debug drawer for the Visual Logger */
 	static UE_API FDebugDrawer MakeVisualLoggerDebugDrawer(
 		const UObject* Object,
-		const FName Category = TEXT("LogDrawDebugLibrary"), 
+		const FName Category = TEXT("LogDrawDebugLibrary"),
 		const EDrawDebugLogVerbosity Verbosity = EDrawDebugLogVerbosity::Display, 
 		const bool bDrawToScene = true,
 		const bool bDrawToSceneWhileRecording = true);
@@ -669,13 +740,29 @@ public: // Constructors
 
 public: // Drawer specific interface
 
+	/** Draws a set of points with the given style. All other shapes are drawn using points and lines. */
 	UE_API void DrawPoints(const TArrayView<const FVector> Locations, const FLinearColor& Color, const float Thickness, const bool bDepthTest) const;
+
+	/** Draws a set of line segments with the given style. */
 	UE_API void DrawLines(const TArrayView<const TPair<FVector, FVector>> Segments, const FLinearColor& Color, const float Thickness, const bool bDepthTest) const;
 
+	/** Logs a string to the visual logger. Only does anything with a visual logger or buffer drawer. */
 	UE_API void VisualLoggerLogString(const FStringView String, const FLinearColor& Color) const;
+
+	/** Draws a string at a world location with the visual logger. Only does anything with a visual logger or buffer drawer. */
 	UE_API void VisualLoggerDrawString(const FStringView String, const FVector& Location, const FLinearColor& Color) const;
 
+	/** Draws text at a screen location on a canvas. Only does anything with a canvas, canvas buffer or buffer drawer. */
 	UE_API void CanvasDrawText(const FVector2D& Location, const FText& Text, const FLinearColor& Color, const FDrawDebugCanvasTextSettings& Settings) const;
+
+	/** Removes all calls recorded in this drawer's buffer */
+	UE_API void BufferClear() const;
+
+	/** Advances the age of the calls recorded in this drawer's buffer and removes any which have been in it longer than RemoveAfterDuration */
+	UE_API void BufferUpdate(const float DeltaTime, const float RemoveAfterDuration) const;
+
+	/** Draws the calls recorded in this drawer's buffer to the target drawer. Does nothing if the target drawer records into the same buffer. */
+	UE_API void BufferDraw(const FDebugDrawer& TargetDrawer) const;
 
 private:
 
@@ -734,6 +821,11 @@ private:
 
 	/** Canvas buffer used for writing to a canvas at a later point */
 	TSharedPtr<FDebugDrawerCanvasBuffer> CanvasBuffer;
+
+private:
+
+	/** Buffer used for recording draw calls to draw to another drawer at a later point */
+	TSharedPtr<FDebugDrawerBuffer> Buffer;
 };
 
 /**
@@ -822,6 +914,33 @@ public: // Drawers
 	UFUNCTION(BlueprintPure, Category = "Draw Debug Library", meta = (DevelopmentOnly))
 	static UE_API FDebugDrawer MakeMergedDebugDrawer(const TArray<FDebugDrawer>& DebugDrawers);
 	static UE_API FDebugDrawer MakeMergedDebugDrawerArrayView(const TArrayView<const FDebugDrawer> DebugDrawers);
+
+public: // Buffers
+
+	/**
+	 * Make a debug drawer which records draw calls into a new buffer. The buffer can be drawn to another drawer with DrawBufferDebugDrawer,
+	 * cleared with ClearBufferDebugDrawer, and old draw calls removed with UpdateBufferDebugDrawer. This should be called once and stored.
+	 */
+	UFUNCTION(BlueprintPure = false, Category = "Draw Debug Library", meta = (DevelopmentOnly))
+	static UE_API FDebugDrawer MakeBufferDebugDrawer();
+
+	/** Make a debug drawer which records draw calls into the given buffer. */
+	static UE_API FDebugDrawer MakeBufferDebugDrawerFromBuffer(const TSharedPtr<FDebugDrawerBuffer>& Buffer);
+
+	/** Removes all draw calls recorded in the drawer's buffer. Only does anything with a BufferDebugDrawer. */
+	UFUNCTION(BlueprintCallable, Category = "Draw Debug Library", meta = (DevelopmentOnly))
+	static UE_API void ClearBufferDebugDrawer(const FDebugDrawer& BufferDrawer);
+
+	/**
+	 * Advances the age of the draw calls recorded in the drawer's buffer by DeltaTime, and then removes any which have been in the buffer for
+	 * longer than RemoveAfterDuration. Only does anything with a BufferDebugDrawer.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Draw Debug Library", meta = (DevelopmentOnly))
+	static UE_API void UpdateBufferDebugDrawer(const FDebugDrawer& BufferDrawer, const float DeltaTime, const float RemoveAfterDuration = 1.0f);
+
+	/** Draws all draw calls recorded in the drawer's buffer to the target drawer. Only does anything with a BufferDebugDrawer, and does nothing if the target drawer records into the same buffer. */
+	UFUNCTION(BlueprintCallable, Category = "Draw Debug Library", meta = (DevelopmentOnly))
+	static UE_API void DrawBufferDebugDrawer(const FDebugDrawer& BufferDrawer, const FDebugDrawer& TargetDrawer);
 
 public: // Visual Debugger Logging
 
