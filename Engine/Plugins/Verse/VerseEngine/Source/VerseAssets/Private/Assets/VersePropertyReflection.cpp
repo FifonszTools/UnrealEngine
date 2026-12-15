@@ -10,6 +10,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/ManifestGenerationUtils.h"
 #include "Containers/VersePath.h"
+#include "CoreGlobals.h"
 #include "Engine/EngineTypes.h"
 #include "HAL/IConsoleManager.h"
 #include "Interfaces/IPluginManager.h"
@@ -20,6 +21,7 @@
 #include "Templates/Function.h"
 #include "Templates/TypeHash.h"
 #include "UObject/NameTypes.h"
+#include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealType.h"
 #include "VerseAssetReflection.h"
 #include "VerseVM/VVMNames.h"
@@ -50,6 +52,13 @@ namespace IPropertyReflection
 		TEXT("Valkyrie.EnableGetterSetterPropertyReflection"),
 		bEnableVerseGetterSetterPropertyReflection,
 		TEXT("Reflect properties using getters and setters instead of the OnPropertyChangedFromVerse path")
+	);
+
+	bool bLoadCacheHitsForCook = true;
+	FAutoConsoleVariableRef CVarLoadCacheHitsForCook(
+		TEXT("Valkyrie.AssetReflection.LoadCacheHitsForCook"),
+		bLoadCacheHitsForCook,
+		TEXT("In a cook, start loading the assets a reflector preloads even on an asset reflection cache hit, so the cook cooks them. The load is not waited on.")
 	);
 
 
@@ -864,6 +873,16 @@ namespace IPropertyReflection
 			if (BeginAssetQuery(Input))
 			{
 				Output.PreloadAsset(Input.Asset.Data);
+			}
+			else if (bPreloadAsset && bLoadCacheHitsForCook && IsRunningCookCommandlet())
+			{
+				// The preload makes the asset a startup package the cook saves. The cook flushes loads before collecting
+				// startup packages, so this load is not waited on.
+				const FString PackageName = Input.Asset.Data.PackageName.ToString();
+				if (!FindPackage(nullptr, *PackageName))
+				{
+					LoadPackageAsync(PackageName);
+				}
 			}
 		}
 
