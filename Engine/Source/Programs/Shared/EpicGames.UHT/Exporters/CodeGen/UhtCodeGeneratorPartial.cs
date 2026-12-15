@@ -40,6 +40,10 @@ static class UhtCodeGeneratorPartial
 				builder.Append(" return *reinterpret_cast<const ").Append(partial.OwnerClassName).Append("*>((const uint8*)this - PartialOffset); } \\\r\n");
 				// Hook wrappers are members of the partial declaring the hook, so they can call it when it's private and overriding partials
 				// inherit them. The partial overriding this one starts at the same address, since it has no interfaces or data of its own.
+				if (partial.HasCreateDefaultSubobjects)
+				{
+					builder.Append("\tstatic void CreateDefaultSubobjectsPartial(void* Memory, const FObjectInitializer& ObjectInitializer) { static_cast<").Append(partial.SourceName).Append("*>(Memory)->CreateDefaultSubobjects(ObjectInitializer); } \\\r\n");
+				}
 				if (partial.HasPostInitProperties)
 				{
 					builder.Append("\tstatic void PostInitPropertiesPartial(void* Memory) { static_cast<").Append(partial.SourceName).Append("*>(Memory)->PostInitProperties(); } \\\r\n");
@@ -156,7 +160,7 @@ static class UhtCodeGeneratorPartial
 			}
 
 			// Lifetime wrappers live in the statics struct, which the partial befriends, so they can reach a non-public constructor or destructor.
-			// The PostInitProperties, PostLoad, BeginDestroy and GetLifetimeReplicatedProps wrappers are declared in GENERATED_BODY instead, see AppendPartialDecl.
+			// The CreateDefaultSubobjects, PostInitProperties, PostLoad, BeginDestroy and GetLifetimeReplicatedProps wrappers are declared in GENERATED_BODY instead, see AppendPartialDecl.
 			// Partials may take the FObjectInitializer of the owner in their constructor, like a subclass would. The compiler picks the constructor, so
 			// inherited constructors work too; the check is in a template so it is done with the access of the statics struct instead of failing to compile.
 			// The memory always holds exactly the partial, so the destructor call is qualified, which keeps clang from warning about partials with virtual functions.
@@ -189,6 +193,7 @@ static class UhtCodeGeneratorPartial
 					builder.Append($"\tstatic UClass* GetOwnerClass(ETypeConstructPhase Phase) {{ return {partial.OwnerClass.RegisteredSingletonName}(Phase); }}\r\n");
 				});
 			}
+			bool hasCreateDefaultSubobjects = partial.HasCreateDefaultSubobjectsInHierarchy;
 			bool hasPostInitProperties = partial.HasPostInitPropertiesInHierarchy;
 			bool hasPostLoad = partial.HasPostLoadInHierarchy;
 			bool hasBeginDestroy = partial.HasBeginDestroyInHierarchy;
@@ -346,6 +351,10 @@ static class UhtCodeGeneratorPartial
 				builder.Append("\t.bOverridesBasePartial = true,\r\n");
 			}
 			builder.Append("\t.Constructor = &UHT_STATICS::ConstructPartial,\r\n");
+			if (hasCreateDefaultSubobjects)
+			{
+				builder.Append($"\t.CreateDefaultSubobjects = &{partialFullName}::CreateDefaultSubobjectsPartial,\r\n");
+			}
 			builder.Append($"\t.PostInitProperties = {(hasPostInitProperties ? $"&{partialFullName}::PostInitPropertiesPartial" : "nullptr")},\r\n");
 			builder.Append($"\t.PostLoad = {(hasPostLoad ? $"&{partialFullName}::PostLoadPartial" : "nullptr")},\r\n");
 			builder.Append($"\t.BeginDestroy = {(hasBeginDestroy ? $"&{partialFullName}::BeginDestroyPartial" : "nullptr")},\r\n");

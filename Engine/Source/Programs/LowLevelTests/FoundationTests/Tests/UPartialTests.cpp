@@ -1,10 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+#include "Algo/Count.h"
 #include "TestHarness.h"
 #include "TestMacros/Assertions.h"
-#include "UObject/UObjectGlobals.h"
 #include "UObject/Package.h"
+#include "UObject/UObjectGlobals.h"
+#include "UObject/UObjectHash.h"
 #include "UObject/UObjectPartials.h"
 #include "UPartialTestClasses.h"
 #include "UPartialTestPartials.h"
@@ -3207,4 +3209,194 @@ TEST_CASE("Partials NativeAccessors", "[CoreUObject][Partials][UHT]")
 		CHECK(Partial.GetterCalls == 1);
 		CHECK(ReadValue == 11);
 	}
+}
+
+// Partials create their default subobjects in CreateDefaultSubobjects, which runs once all the owner's constructors have run and before
+// the owner is initialized from its archetype. The subobjects are default subobjects like the ones the owner's constructor creates
+TEST_CASE("Partials CreateDefaultSubobjects", "[CoreUObject][Partials]")
+{
+	CollectGarbage(RF_NoFlags);
+	GetDefault<UPartialHookSubobject>();
+	GetDefault<UPartialHookSubobjectSubclass>();
+	GetDefault<UPartialDefaultSubobject>();
+	TArray<FString>& Events = GetPartialLifecycleEvents();
+
+	SECTION("The CDO and instances have the subobject, and the instance's archetype is the CDO's")
+	{
+		USubobjectHookObject* CDO = GetMutableDefault<USubobjectHookObject>();
+		UPartialHookSubobject* CDOSubobject = CDO->GetPartial<FSubobjectHookPartial>().Subobject;
+		REQUIRE(CDOSubobject != nullptr);
+		CHECK(CDOSubobject->GetOuter() == CDO);
+		CHECK(CDOSubobject->GetFName() == TEXT("HookSubobject"));
+		CHECK(CDOSubobject->GetClass() == UPartialHookSubobject::StaticClass());
+		CHECK(CDOSubobject->HasAnyFlags(RF_DefaultSubObject));
+		CHECK(CDO->GetDefaultSubobjectByName(TEXT("HookSubobject")) == CDOSubobject);
+		CHECK(!CDO->bPartialSubobjectInConstructor);
+
+		USubobjectHookObject* Obj = NewObject<USubobjectHookObject>();
+		UPartialHookSubobject* Subobject = Obj->GetPartial<FSubobjectHookPartial>().Subobject;
+		REQUIRE(Subobject != nullptr);
+		CHECK(Subobject != CDOSubobject);
+		CHECK(Subobject->GetOuter() == Obj);
+		CHECK(Subobject->GetFName() == TEXT("HookSubobject"));
+		CHECK(Subobject->IsDefaultSubobject());
+		CHECK(Subobject->GetArchetype() == CDOSubobject);
+		CHECK(Obj->GetDefaultSubobjectByName(TEXT("HookSubobject")) == Subobject);
+		CHECK(!Obj->bPartialSubobjectInConstructor);
+
+		// The subobject is only referenced from the partial
+		TWeakObjectPtr<UPartialHookSubobject> WeakSubobject = Subobject;
+		Obj->AddToRoot();
+		CollectGarbage(RF_NoFlags);
+		CHECK(WeakSubobject.IsValid());
+		Obj->RemoveFromRoot();
+	}
+
+	SECTION("The subobject's PostInitProperties sees what the most derived constructor of the owner wrote")
+	{
+		const UPartialHookSubobject* Subobject = NewObject<USubobjectHookObject>()->GetPartial<FSubobjectHookPartial>().Subobject;
+		REQUIRE(Subobject != nullptr);
+		CHECK(Subobject->SeenOwnerCtorValue == 7);
+		const UPartialHookSubobject* CDOSubobject = GetDefault<UDerivedSubobjectHookObject>()->GetPartial<FSubobjectHookPartial>().Subobject;
+		REQUIRE(CDOSubobject != nullptr);
+		CHECK(CDOSubobject->SeenOwnerCtorValue == 8);
+		UDerivedSubobjectHookObject* Derived = NewObject<UDerivedSubobjectHookObject>();
+		REQUIRE(Derived->GetPartial<FSubobjectHookPartial>().Subobject != nullptr);
+		CHECK(Derived->GetPartial<FSubobjectHookPartial>().Subobject->SeenOwnerCtorValue == 8);
+		REQUIRE(Derived->GetPartial<FDerivedSubobjectHookPartial>().DerivedSubobject != nullptr);
+		CHECK(Derived->GetPartial<FDerivedSubobjectHookPartial>().DerivedSubobject->SeenOwnerCtorValue == 8);
+	}
+
+	SECTION("The owner's constructors run first, then the partials base first, an overriding partial in place of the one it overrides")
+	{
+		GetDefault<UDerivedSubobjectHookObject>();
+		Events.Reset();
+		NewObject<UDerivedSubobjectHookObject>();
+		CHECK(Events == TArray<FString>{ TEXT("HookOwner.Constructor"), TEXT("DerivedHookOwner.Constructor"),
+			TEXT("OverridingHookPartial.CreateDefaultSubobjects"), TEXT("HookPartial.CreateDefaultSubobjects"), TEXT("HookSubobject.PostInitProperties"),
+			TEXT("DerivedHookPartial.CreateDefaultSubobjects"), TEXT("DerivedHookSubobject.PostInitProperties") });
+	}
+
+	SECTION("A subclass of the owner can tell the partial not to create its subobject, or to create a subclass")
+	{
+		CHECK(GetDefault<UNoSubobjectHookObject>()->GetPartial<FSubobjectHookPartial>().Subobject == nullptr);
+		CHECK(NewObject<UNoSubobjectHookObject>()->GetPartial<FSubobjectHookPartial>().Subobject == nullptr);
+
+		UPartialHookSubobject* Subobject = NewObject<USubclassSubobjectHookObject>()->GetPartial<FSubobjectHookPartial>().Subobject;
+		REQUIRE(Subobject != nullptr);
+		CHECK(Subobject->GetClass() == UPartialHookSubobjectSubclass::StaticClass());
+		CHECK(Subobject->GetFName() == TEXT("HookSubobject"));
+	}
+
+	SECTION("An object made from a template other than the CDO creates its subobject from the template's, like the owner's subobjects")
+	{
+		USubobjectHookObject* Template = NewObject<USubobjectHookObject>();
+		UPartialHookSubobject* TemplateSubobject = Template->GetPartial<FSubobjectHookPartial>().Subobject;
+		REQUIRE(TemplateSubobject != nullptr);
+		REQUIRE(Template->OwnerSubobject != nullptr);
+		TemplateSubobject->SubobjectValue = 42;
+		Template->OwnerSubobject->SubobjectValue = 42;
+
+		USubobjectHookObject* Obj = NewObject<USubobjectHookObject>(GetTransientPackage(), NAME_None, RF_NoFlags, Template);
+		UPartialHookSubobject* Created = FindObjectFast<UPartialHookSubobject>(Obj, TEXT("HookSubobject"));
+		UPartialDefaultSubobject* OwnerCreated = FindObjectFast<UPartialDefaultSubobject>(Obj, TEXT("HookOwnerSubobject"));
+		REQUIRE(Created != nullptr);
+		REQUIRE(OwnerCreated != nullptr);
+		// The template's subobject is the one copied from, like for the owner's subobject. GetArchetype() doesn't name it: the archetype
+		// of an object is found from its outer's class default object, not from the template it was made from
+		CHECK(Created->SubobjectValue == 42);
+		CHECK(OwnerCreated->SubobjectValue == 42);
+		CHECK((Created->GetArchetype() == TemplateSubobject) == (OwnerCreated->GetArchetype() == Template->OwnerSubobject));
+
+		// The partial's reference is treated like the owner's
+		const UPartialHookSubobject* Subobject = Obj->GetPartial<FSubobjectHookPartial>().Subobject;
+		REQUIRE(Subobject != nullptr);
+		REQUIRE(Obj->OwnerSubobject != nullptr);
+		CHECK((Subobject == TemplateSubobject) == (Obj->OwnerSubobject == Template->OwnerSubobject));
+		CHECK((Subobject == Created) == (Obj->OwnerSubobject == FindObjectFast<UPartialDefaultSubobject>(Obj, TEXT("HookOwnerSubobject"))));
+
+		// The CDO's subobject is unchanged
+		const UPartialHookSubobject* CDOSubobject = GetDefault<USubobjectHookObject>()->GetPartial<FSubobjectHookPartial>().Subobject;
+		REQUIRE(CDOSubobject != nullptr);
+		CHECK(CDOSubobject->SubobjectValue == 5);
+	}
+
+	SECTION("The subobject is found by its outer and name, which loading binds its export with, and its data round trips")
+	{
+		UPartialHookSubobject* SavedSubobject = NewObject<USubobjectHookObject>()->GetPartial<FSubobjectHookPartial>().Subobject;
+		REQUIRE(SavedSubobject != nullptr);
+		SavedSubobject->SubobjectValue = 44;
+		TArray<uint8> Bytes;
+		FObjectWriter Writer(SavedSubobject, Bytes);
+
+		USubobjectHookObject* Loaded = NewObject<USubobjectHookObject>();
+		UPartialHookSubobject* LoadedSubobject = Loaded->GetPartial<FSubobjectHookPartial>().Subobject;
+		REQUIRE(LoadedSubobject != nullptr);
+		CHECK(StaticFindObjectFast(UPartialHookSubobject::StaticClass(), Loaded, TEXT("HookSubobject")) == LoadedSubobject);
+		FObjectReader Reader(LoadedSubobject, Bytes);
+		CHECK(LoadedSubobject->SubobjectValue == 44);
+	}
+
+	CollectGarbage(RF_NoFlags);
+	Events.Empty();
+}
+
+// DuplicateObject gives the duplicate one partial subobject of the same name with the values copied
+TEST_CASE("Partials CreateDefaultSubobjects DuplicateObject", "[CoreUObject][Partials]")
+{
+	// DuplicateObject uses UPS
+	if (!CanUseUnversionedPropertySerialization(nullptr))
+	{
+		SKIP("This target has unversioned property serialization off.");
+	}
+
+	CollectGarbage(RF_NoFlags);
+	GetDefault<UPartialHookSubobject>();
+
+	USubobjectHookObject* Obj = NewObject<USubobjectHookObject>();
+	UPartialHookSubobject* Subobject = Obj->GetPartial<FSubobjectHookPartial>().Subobject;
+	REQUIRE(Subobject != nullptr);
+	Subobject->SubobjectValue = 43;
+
+	USubobjectHookObject* Duplicate = DuplicateObject(Obj, GetTransientPackage());
+	UPartialHookSubobject* DuplicateSubobject = Duplicate->GetPartial<FSubobjectHookPartial>().Subobject;
+	REQUIRE(DuplicateSubobject != nullptr);
+	CHECK(DuplicateSubobject != Subobject);
+	CHECK(DuplicateSubobject->GetOuter() == Duplicate);
+	CHECK(DuplicateSubobject->GetFName() == TEXT("HookSubobject"));
+	CHECK(DuplicateSubobject->SubobjectValue == 43);
+
+	TArray<UObject*> Inners;
+	GetObjectsWithOuter(Duplicate, Inners, EGetObjectsFlags::None);
+	CHECK(Algo::CountIf(Inners, [](const UObject* Inner) { return Inner->IsA<UPartialHookSubobject>(); }) == 1);
+
+	CollectGarbage(RF_NoFlags);
+}
+
+// A partial in another module than its owner creates a default subobject of a class the owner's module can't name. The owner's CDO is
+// built once the partial is linked, so the CDO has the subobject too
+TEST_CASE("Partials CreateDefaultSubobjects CrossModule", "[CoreUObject][Partials]")
+{
+	CollectGarbage(RF_NoFlags);
+
+	UCrossModulePartialOwnerObject* CDO = GetMutableDefault<UCrossModulePartialOwnerObject>();
+	UPartialDefaultSubobject* CDOSubobject = CDO->GetPartial<FCrossModuleSubobjectPartial>().CrossModuleSubobject;
+	REQUIRE(CDOSubobject != nullptr);
+	CHECK(CDOSubobject->GetOuter() == CDO);
+	CHECK(CDO->GetDefaultSubobjectByName(TEXT("CrossModuleSubobject")) == CDOSubobject);
+
+	UCrossModulePartialOwnerObject* Obj = NewObject<UCrossModulePartialOwnerObject>();
+	UPartialDefaultSubobject* Subobject = Obj->GetPartial<FCrossModuleSubobjectPartial>().CrossModuleSubobject;
+	REQUIRE(Subobject != nullptr);
+	CHECK(Subobject->GetOuter() == Obj);
+	CHECK(Subobject->GetArchetype() == CDOSubobject);
+
+	// The subclass in this module inherits the partial
+	UCrossModuleDerivedPartialOwnerObject* Derived = NewObject<UCrossModuleDerivedPartialOwnerObject>();
+	UPartialDefaultSubobject* DerivedSubobject = Derived->GetPartial<FCrossModuleSubobjectPartial>().CrossModuleSubobject;
+	REQUIRE(DerivedSubobject != nullptr);
+	CHECK(DerivedSubobject->GetOuter() == Derived);
+	CHECK(DerivedSubobject->GetArchetype() == GetMutableDefault<UCrossModuleDerivedPartialOwnerObject>()->GetDefaultSubobjectByName(TEXT("CrossModuleSubobject")));
+
+	CollectGarbage(RF_NoFlags);
 }

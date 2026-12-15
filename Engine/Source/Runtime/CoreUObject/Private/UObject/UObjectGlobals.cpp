@@ -4042,9 +4042,9 @@ UObject::UObject()
 
 	// Partials are constructed here, before the constructors of the classes derived from UObject, like members of the owner would be.
 	// The owner's constructors can write to their partials, and what the partials' constructors write is treated like what the owner's
-	// constructor writes. Partials must not create default subobjects: a subobject initializes right away, and its PostInitProperties
-	// can reach into the owner (components register with their actor), whose members aren't constructed yet. The owner's constructor
-	// creates them instead and can store them in the partial
+	// constructor writes. Partials must not create default subobjects in their constructors: a subobject initializes right away, and
+	// its PostInitProperties can reach into the owner (components register with their actor), whose members aren't constructed yet.
+	// Partials create them in CreateDefaultSubobjects, which ~FObjectInitializer calls once the owner's constructors have run
 	if (GetClass()->HasPartials())
 	{
 #if !UE_BUILD_SHIPPING
@@ -4052,7 +4052,7 @@ UObject::UObject()
 #endif
 		UE::CoreUObject::Private::ConstructPartials(*GetClass(), this, ObjectInitializer);
 #if !UE_BUILD_SHIPPING
-		UE_CLOGF(ObjectInitializer.ConstructedSubobjects.Num() != NumSubobjects, LogUObjectGlobals, Fatal, "A partial of %ls created the default subobject %ls in its constructor. Create it in the owner's constructor and store it in the partial instead.", *GetClass()->GetName(), *ObjectInitializer.ConstructedSubobjects.Last().ToString());
+		UE_CLOGF(ObjectInitializer.ConstructedSubobjects.Num() != NumSubobjects, LogUObjectGlobals, Fatal, "A partial of %ls created the default subobject %ls in its constructor. Create it in the partial's CreateDefaultSubobjects instead.", *GetClass()->GetName(), *ObjectInitializer.ConstructedSubobjects.Last().ToString());
 #endif
 	}
 }
@@ -4079,7 +4079,7 @@ FORCENOINLINE UObject::UObject(const FObjectInitializer& ObjectInitializer)
 #endif
 		UE::CoreUObject::Private::ConstructPartials(*GetClass(), this, ObjectInitializer);
 #if !UE_BUILD_SHIPPING
-		UE_CLOGF(ObjectInitializer.ConstructedSubobjects.Num() != NumSubobjects, LogUObjectGlobals, Fatal, "A partial of %ls created the default subobject %ls in its constructor. Create it in the owner's constructor and store it in the partial instead.", *GetClass()->GetName(), *ObjectInitializer.ConstructedSubobjects.Last().ToString());
+		UE_CLOGF(ObjectInitializer.ConstructedSubobjects.Num() != NumSubobjects, LogUObjectGlobals, Fatal, "A partial of %ls created the default subobject %ls in its constructor. Create it in the partial's CreateDefaultSubobjects instead.", *GetClass()->GetName(), *ObjectInitializer.ConstructedSubobjects.Last().ToString());
 #endif
 	}
 }
@@ -4225,6 +4225,13 @@ FObjectInitializer::~FObjectInitializer()
 	if (!bIsDeferredInitializer)
 	{
 #endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
+		// The owner's constructors have all run, so the partials create their default subobjects now, still inside the constructor
+		// scope. A subobject initializes right away and its PostInitProperties sees the owner as its most derived constructor left it
+		if (Obj && Obj->GetClass()->HasPartials())
+		{
+			UE::CoreUObject::Private::CreateDefaultSubobjectsPartials(*Obj->GetClass(), Obj, *this);
+		}
+
 		// Always write to FUObjectThreadContext from the open, as writing to a 
 		// memory location in both the open and closed within the same transaction
 		// can lead to state corruption.

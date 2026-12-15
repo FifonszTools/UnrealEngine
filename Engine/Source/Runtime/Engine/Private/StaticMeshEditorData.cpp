@@ -16,6 +16,17 @@
 
 #if WITH_EDITORONLY_DATA
 
+void FStaticMeshEditorData::CreateDefaultSubobjects(const FObjectInitializer& ObjectInitializer)
+{
+	HiResSourceModel.StaticMeshDescriptionBulkData = ObjectInitializer.CreateDefaultSubobject<UStaticMeshDescriptionBulkData>(&GetOwner(), TEXT("HiResMeshDescription"));
+	HiResSourceModel.StaticMeshDescriptionBulkData->SetFlags(RF_Transactional);
+}
+
+void FStaticMeshEditorData::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
+{
+	OutConstructClasses.Add(FTopLevelAssetPath(UStaticMeshDescriptionBulkData::StaticClass()));
+}
+
 void FStaticMeshEditorData::Serialize(FArchive& Ar)
 {
 	UStaticMesh& Mesh = GetOwner();

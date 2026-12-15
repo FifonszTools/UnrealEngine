@@ -441,6 +441,21 @@ namespace UE::CoreUObject::Private
 		});
 	}
 
+	void CreateDefaultSubobjectsPartials(const UClass& Class, UObject* Obj, const FObjectInitializer& ObjectInitializer)
+	{
+		// Closed like the owner's constructors, which create their subobjects closed too
+		(void)AutoRTFM::CloseIfTransactional([&Class, Obj, &ObjectInitializer]
+		{
+			ForEachPartialBaseFirst(Class, Class, Obj, [&ObjectInitializer](const FPartialClass& Partial, uint8* Memory)
+			{
+				if (Partial.CreateDefaultSubobjects)
+				{
+					Partial.CreateDefaultSubobjects(Memory, ObjectInitializer);
+				}
+			});
+		});
+	}
+
 	void PostInitPropertiesPartials(const UClass& Class, UObject* Obj)
 	{
 		ForEachPartialBaseFirst(Class, Class, Obj, [](const FPartialClass& Partial, uint8* Memory)
@@ -675,30 +690,46 @@ namespace UE::CoreUObject::Partials
 			}
 		});
 	}
+
+	EDataValidationResult IsDataValid(const UClass& Class, const UObject& Object, FDataValidationContext& Context)
+	{
+		// The partials' IsDataValid is const, the wrapper only takes mutable memory
+		EDataValidationResult Result = EDataValidationResult::NotValidated;
+		ForEachPartialOfClass(Class, const_cast<UObject&>(Object), [&Context, &Result](const FPartialClass& Partial, uint8* Memory)
+		{
+			if (Partial.IsDataValid)
+			{
+				Result = CombineDataValidationResults(Result, Partial.IsDataValid(Memory, Context));
+			}
+		});
+		return Result;
+	}
 #endif // WITH_EDITOR
 
 #if WITH_EDITORONLY_DATA
-	void AppendToClassSchema(const UClass& Class, FAppendToClassSchemaContext& Context)
+	// Calls the static function Member of the partials of Class that declare it themselves, see UHT.
+	// There is no object, so an overriding partial can't be called in place of the partial it overrides. The class's own partials are
+	// called, then the partials it declares to override those of its base classes, whose forwarding the base classes call
+	template<typename FuncType, typename... ArgTypes>
+	static void CallStaticPartialsOfClass(const UClass& Class, FuncType* FPartialClass::* Member, ArgTypes&&... Args)
 	{
-		// There is no object, so an overriding partial can't be called in place of the partial it overrides. The class's own partials are
-		// called, then the partials it declares to override those of its base classes, whose AppendToClassSchema the base classes call
 		if (!Class.Partials)
 		{
 			return;
 		}
 		for (const FPartialClass* It = Class.Partials->FirstPartialByName; It; It = It->NextPartialByName)
 		{
-			if (It->AppendToClassSchema)
+			if (It->*Member)
 			{
-				It->AppendToClassSchema(Context);
+				(It->*Member)(Args...);
 			}
 		}
 
-		// Only overriding partials that declare AppendToClassSchema themselves have the function, see UHT. In order of their names, like the others
+		// Only overriding partials that declare the function themselves have it. In order of their names, like the others
 		TArray<const FPartialClass*, TInlineAllocator<4>> Overrides;
 		for (const FPartialClass* It = Class.Partials; It; It = It->NextPartial)
 		{
-			if (It->bOverridesBasePartial && It->AppendToClassSchema)
+			if (It->bOverridesBasePartial && It->*Member)
 			{
 				Overrides.Add(It);
 			}
@@ -706,8 +737,18 @@ namespace UE::CoreUObject::Partials
 		Algo::Sort(Overrides, [](const FPartialClass* A, const FPartialClass* B) { return FCString::Strcmp(A->Name, B->Name) < 0; });
 		for (const FPartialClass* It : Overrides)
 		{
-			It->AppendToClassSchema(Context);
+			(It->*Member)(Args...);
 		}
+	}
+
+	void AppendToClassSchema(const UClass& Class, FAppendToClassSchemaContext& Context)
+	{
+		CallStaticPartialsOfClass(Class, &FPartialClass::AppendToClassSchema, Context);
+	}
+
+	void DeclareConstructClasses(const UClass& Class, TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
+	{
+		CallStaticPartialsOfClass(Class, &FPartialClass::DeclareConstructClasses, OutConstructClasses, SpecificSubclass);
 	}
 #endif // WITH_EDITORONLY_DATA
 

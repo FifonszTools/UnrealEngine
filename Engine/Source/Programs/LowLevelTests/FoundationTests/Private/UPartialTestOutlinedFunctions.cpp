@@ -43,7 +43,7 @@ UConstructedPartialObject::UConstructedPartialObject()
 	FConstructedPartial& Partial = GetPartial<FConstructedPartial>();
 	SeenPartialNativeValue = Partial.NativeValue;
 	Partial.OwnerWrittenValue = 4;
-	// Partials can't create default subobjects, the owner creates them for it
+	// The owner can create the partial's default subobjects too, partials create their own in CreateDefaultSubobjects
 	Partial.Subobject = CreateDefaultSubobject<UPartialDefaultSubobject>(TEXT("PartialSubobject"));
 	OwnerSubobject = CreateDefaultSubobject<UPartialDefaultSubobject>(TEXT("OwnerSubobject"));
 }
@@ -112,4 +112,44 @@ void UDerivedForwardingPartialObject::Serialize(FArchive& Ar)
 	Super::Serialize(Ar);
 	GetPartialLifecycleEvents().Add(TEXT("DerivedOwner.Serialize"));
 	UE::CoreUObject::Partials::Serialize(*StaticClass(), *this, Ar);
+}
+
+void UPartialHookSubobject::PostInitProperties()
+{
+	Super::PostInitProperties();
+	if (!HasAnyFlags(RF_ClassDefaultObject))
+	{
+		GetPartialLifecycleEvents().Add(GetName() + TEXT(".PostInitProperties"));
+	}
+	if (const USubobjectHookObject* Owner = Cast<USubobjectHookObject>(GetOuter()))
+	{
+		SeenOwnerCtorValue = Owner->OwnerCtorValue;
+	}
+}
+
+USubobjectHookObject::USubobjectHookObject(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+	GetPartialLifecycleEvents().Add(TEXT("HookOwner.Constructor"));
+	OwnerCtorValue = 7;
+	OwnerSubobject = CreateDefaultSubobject<UPartialDefaultSubobject>(TEXT("HookOwnerSubobject"));
+	// Not created yet: the partial creates it once all the owner's constructors have run
+	bPartialSubobjectInConstructor = GetPartial<FSubobjectHookPartial>().Subobject != nullptr;
+}
+
+UDerivedSubobjectHookObject::UDerivedSubobjectHookObject(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+	GetPartialLifecycleEvents().Add(TEXT("DerivedHookOwner.Constructor"));
+	OwnerCtorValue = 8;
+}
+
+UNoSubobjectHookObject::UNoSubobjectHookObject(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer.DoNotCreateDefaultSubobject(TEXT("HookSubobject")))
+{
+}
+
+USubclassSubobjectHookObject::USubclassSubobjectHookObject(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer.SetDefaultSubobjectClass<UPartialHookSubobjectSubclass>(TEXT("HookSubobject")))
+{
 }

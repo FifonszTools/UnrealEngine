@@ -27,12 +27,17 @@ class UThumbnailInfo;
  * after the extension's data, lighting guid and sockets that UStaticMesh::SerializeAssetMembers writes. Partials serialize in order of their
  * names, so this must stay the only partial of UStaticMesh that declares Serialize: another one would move the bytes.
  * Editor.Meshes.StaticMesh.EngineDataSerialize pins the bytes, so it fails when these move or another partial writes into the stream.
+ *
+ * CreateDefaultSubobjects creates the bulk data of the hi-res source model as the "HiResMeshDescription" default subobject of the mesh,
+ * which saved meshes bind their export to by that name. DeclareConstructClasses declares its class for UStaticMesh.
  */
 UPARTIAL(UStaticMesh)
 struct FStaticMeshEditorData
 {
 	GENERATED_BODY()
 
+	void CreateDefaultSubobjects(const FObjectInitializer& ObjectInitializer);
+	static void DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass);
 	void Serialize(FArchive& Ar);
 
 	/** Importing data and options used for this mesh */

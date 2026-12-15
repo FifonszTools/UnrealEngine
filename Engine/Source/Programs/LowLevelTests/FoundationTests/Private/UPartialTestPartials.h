@@ -1093,3 +1093,50 @@ struct FDerivedForwardingPartial
 
 	int32 Value = 30;
 };
+
+// Creates its default subobject in CreateDefaultSubobjects, after its owner's constructors ran and still inside the construction of its
+// owner, so the subobject is a default subobject like one the owner's constructor creates
+UPARTIAL(USubobjectHookObject)
+struct FSubobjectHookPartial
+{
+	GENERATED_BODY()
+
+	void CreateDefaultSubobjects(const FObjectInitializer& ObjectInitializer)
+	{
+		GetPartialLifecycleEvents().Add(TEXT("HookPartial.CreateDefaultSubobjects"));
+		// Optional, so subclasses of the owner can tell it not to create it
+		Subobject = ObjectInitializer.CreateOptionalDefaultSubobject<UPartialHookSubobject>(&GetOwner(), TEXT("HookSubobject"));
+	}
+
+	UPROPERTY()
+	TObjectPtr<UPartialHookSubobject> Subobject;
+};
+
+// Constructed in place of FSubobjectHookPartial in objects of the subclass, so its CreateDefaultSubobjects is called in place of the one it hides
+UPARTIAL(UDerivedSubobjectHookObject)
+struct FSubobjectHookOverridingPartial : public FSubobjectHookPartial
+{
+	GENERATED_BODY()
+
+	void CreateDefaultSubobjects(const FObjectInitializer& ObjectInitializer)
+	{
+		GetPartialLifecycleEvents().Add(TEXT("OverridingHookPartial.CreateDefaultSubobjects"));
+		FSubobjectHookPartial::CreateDefaultSubobjects(ObjectInitializer);
+	}
+};
+
+// Partial of the subclass, which creates its subobject after the partials of the base class did
+UPARTIAL(UDerivedSubobjectHookObject)
+struct FDerivedSubobjectHookPartial
+{
+	GENERATED_BODY()
+
+	void CreateDefaultSubobjects(const FObjectInitializer& ObjectInitializer)
+	{
+		GetPartialLifecycleEvents().Add(TEXT("DerivedHookPartial.CreateDefaultSubobjects"));
+		DerivedSubobject = ObjectInitializer.CreateDefaultSubobject<UPartialHookSubobject>(&GetOwner(), TEXT("DerivedHookSubobject"));
+	}
+
+	UPROPERTY()
+	TObjectPtr<UPartialHookSubobject> DerivedSubobject;
+};

@@ -11,6 +11,7 @@
 struct FAppendToClassSchemaContext;
 class FArchive;
 class FAssetRegistryTagsContext;
+class FDataValidationContext;
 class FLifetimeProperty;
 class FObjectPreSaveContext;
 class ITargetPlatform;
@@ -24,6 +25,7 @@ namespace UE::CoreUObject::Private
 
 // Function pointer types for partial lifecycle
 using FPartialConstructorFunc = void(void* PartialMemory, const FObjectInitializer& ObjectInitializer);
+using FPartialCreateDefaultSubobjectsFunc = void(void* PartialMemory, const FObjectInitializer& ObjectInitializer);
 using FPartialPostInitPropertiesFunc = void(void* PartialMemory);
 using FPartialPostLoadFunc = void(void* PartialMemory);
 using FPartialDestructorFunc = void(void* PartialMemory);
@@ -42,9 +44,11 @@ using FPartialNoArgumentsFunc = void(void* PartialMemory);
 using FPartialOnCookEventFunc = void(void* PartialMemory, UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext);
 using FPartialPostEditChangePropertyFunc = void(void* PartialMemory, FPropertyChangedEvent& PropertyChangedEvent);
 using FPartialPreEditChangeFunc = void(void* PartialMemory, FProperty* PropertyAboutToChange);
+using FPartialIsDataValidFunc = EDataValidationResult(void* PartialMemory, FDataValidationContext& Context);
 #endif
 #if WITH_EDITORONLY_DATA
 using FPartialAppendToClassSchemaFunc = void(FAppendToClassSchemaContext& Context); // Static, called without an object
+using FPartialDeclareConstructClassesFunc = void(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass); // Static, called without an object
 #endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -91,6 +95,7 @@ struct FPartialClass
 	bool bOverridesBasePartial = false;
 
 	FPartialConstructorFunc* Constructor = nullptr;
+	FPartialCreateDefaultSubobjectsFunc* CreateDefaultSubobjects = nullptr; // Null for partials that don't declare CreateDefaultSubobjects
 	FPartialPostInitPropertiesFunc* PostInitProperties = nullptr; // Null for partials that don't declare PostInitProperties
 	FPartialPostLoadFunc* PostLoad = nullptr; // Null for partials that don't declare PostLoad
 	FPartialBeginDestroyFunc* BeginDestroy = nullptr;
@@ -112,9 +117,11 @@ struct FPartialClass
 	FPartialPostEditChangePropertyFunc* PostEditChangeProperty = nullptr;
 	FPartialPreEditChangeFunc* PreEditChange = nullptr; // The overload taking the changing property
 	FPartialNoArgumentsFunc* PostEditUndo = nullptr; // The overload without a transaction annotation
+	FPartialIsDataValidFunc* IsDataValid = nullptr;
 #endif
 #if WITH_EDITORONLY_DATA
 	FPartialAppendToClassSchemaFunc* AppendToClassSchema = nullptr;
+	FPartialDeclareConstructClassesFunc* DeclareConstructClasses = nullptr;
 #endif
 
 	// Runtime-assigned offset from start of partial region (in bytes)
@@ -152,9 +159,13 @@ struct FPartialClass
 
 // Runs the constructors of the partials from the UObject constructor, before the constructors of the classes derived from UObject.
 // The owner is only constructed as far as UObject, so anything that reads the owner's own state belongs in the partial's PostInitProperties.
-// Partials must not create default subobjects (fatal outside shipping), the owner's constructors create them and can write to their partials
+// Partials must not create default subobjects in their constructors (fatal outside shipping), they create them in CreateDefaultSubobjects
 // Does not do anything with properties added by the partials as those are in the list owned by the extended class
 void ConstructPartials(const UClass& Class, UObject* Obj, const FObjectInitializer& ObjectInitializer);
+// Calls CreateDefaultSubobjects of the partials, base classes first, once the owner's constructors have run and before its properties are
+// initialized from its archetype. The owner is fully constructed, so a subobject's PostInitProperties can read it, and the subobjects are
+// initialized and instanced exactly like the ones the owner's constructors create. The owner's constructors don't see them yet
+void CreateDefaultSubobjectsPartials(const UClass& Class, UObject* Obj, const FObjectInitializer& ObjectInitializer);
 // Calls PostInitProperties of the partials after the owner's PostInitProperties
 void PostInitPropertiesPartials(const UClass& Class, UObject* Obj);
 // Calls PostLoad of the partials after the owner's PostLoad
@@ -206,6 +217,8 @@ UE_API void PreEditChange(const UClass& Class, UObject& Object, FProperty* Prope
 // The overload of PostEditUndo without a transaction annotation. UObject's overload taking one calls UObject::PostEditUndo() directly, not the
 // owner's override, so an owner that overrides the overload taking an annotation forwards from it too
 UE_API void PostEditUndo(const UClass& Class, UObject& Object);
+// Combines the results of the partials with CombineDataValidationResults. NotValidated when no partial declares IsDataValid
+UE_API EDataValidationResult IsDataValid(const UClass& Class, const UObject& Object, FDataValidationContext& Context);
 #endif
 
 #if WITH_EDITORONLY_DATA
@@ -213,6 +226,9 @@ UE_API void PostEditUndo(const UClass& Class, UObject& Object);
 // partials, then of the partials it declares to override partials of its base classes, each only if the partial declares it itself.
 // The base classes' AppendToClassSchema, which the owner's calls through Super, calls the partials that are overridden
 UE_API void AppendToClassSchema(const UClass& Class, FAppendToClassSchemaContext& Context);
+// The owner's static DeclareConstructClasses forwards with its own class, like AppendToClassSchema. A partial that creates default subobjects
+// in CreateDefaultSubobjects declares their classes here, since the owner's module may not be able to name them
+UE_API void DeclareConstructClasses(const UClass& Class, TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass);
 #endif
 
 } // UE::CoreUObject::Partials

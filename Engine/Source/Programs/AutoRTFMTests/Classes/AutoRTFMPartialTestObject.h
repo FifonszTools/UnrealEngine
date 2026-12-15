@@ -9,3 +9,10 @@ class UAutoRTFMPartialTestObject : public UObject
 {
 	GENERATED_BODY()
 };
+
+// Default subobject that FAutoRTFMTestPartial creates in CreateDefaultSubobjects
+UCLASS()
+class UAutoRTFMPartialTestSubobject : public UObject
+{
+	GENERATED_BODY()
+};

@@ -78,6 +78,11 @@ void UPartialForwardingTestOwner::PostEditUndo(TSharedPtr<ITransactionObjectAnno
 	UE::CoreUObject::Partials::PostEditUndo(*StaticClass(), *this);
 }
 
+EDataValidationResult UPartialForwardingTestOwner::IsDataValid(FDataValidationContext& Context) const
+{
+	return CombineDataValidationResults(Super::IsDataValid(Context), UE::CoreUObject::Partials::IsDataValid(*StaticClass(), *this, Context));
+}
+
 #endif // WITH_TESTS && WITH_EDITOR
 
 #if WITH_TESTS && WITH_EDITORONLY_DATA
@@ -92,6 +97,18 @@ void UPartialForwardingTestDerivedOwner::AppendToClassSchema(FAppendToClassSchem
 {
 	Super::AppendToClassSchema(Context);
 	UE::CoreUObject::Partials::AppendToClassSchema(*StaticClass(), Context);
+}
+
+void UPartialForwardingTestOwner::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
+{
+	Super::DeclareConstructClasses(OutConstructClasses, SpecificSubclass);
+	UE::CoreUObject::Partials::DeclareConstructClasses(*StaticClass(), OutConstructClasses, SpecificSubclass);
+}
+
+void UPartialForwardingTestDerivedOwner::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
+{
+	Super::DeclareConstructClasses(OutConstructClasses, SpecificSubclass);
+	UE::CoreUObject::Partials::DeclareConstructClasses(*StaticClass(), OutConstructClasses, SpecificSubclass);
 }
 
 #endif // WITH_TESTS && WITH_EDITORONLY_DATA
@@ -252,6 +269,79 @@ bool FPartialForwardingEditTest::RunTest(const FString& Parameters)
 	const FBlake3Hash NoPartialsHash = HashClassSchema([](FAppendToClassSchemaContext& Context) { UE::CoreUObject::Partials::AppendToClassSchema(*UPartialForwardingTestNoPartials::StaticClass(), Context); });
 	const FBlake3Hash EmptyHash = HashClassSchema([](FAppendToClassSchemaContext&) {});
 	TestTrue(TEXT("AppendToClassSchema without partials appends nothing"), NoPartialsHash == EmptyHash);
+	return true;
+}
+
+/**
+ * The owner forwards IsDataValid to its partials through UE::CoreUObject::Partials and folds their results with its own. Every partial
+ * that declares it is asked, and a class without partials leaves the result NotValidated.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPartialForwardingIsDataValidTest, "System.Engine.UHT.PartialForwarding.IsDataValid", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPartialForwardingIsDataValidTest::RunTest(const FString& Parameters)
+{
+	UPartialForwardingTestOwner* Object = NewObject<UPartialForwardingTestOwner>();
+	FPartialForwardingTestCookData& CookData = Object->GetPartial<FPartialForwardingTestCookData>();
+	const FPartialForwardingTestPollOnly& PollOnly = Object->GetPartial<FPartialForwardingTestPollOnly>();
+
+	{
+		FDataValidationContext Context;
+		TestEqual(TEXT("Valid when one partial is valid and the others didn't validate"), Object->IsDataValid(Context), EDataValidationResult::Valid);
+		TestEqual(TEXT("No errors"), Context.GetNumErrors(), 0u);
+		TestEqual(TEXT("The partial is asked"), PollOnly.NumValidations, 1);
+	}
+
+	CookData.bValid = false;
+	{
+		FDataValidationContext Context;
+		TestEqual(TEXT("Invalid when a partial is invalid"), Object->IsDataValid(Context), EDataValidationResult::Invalid);
+		TestEqual(TEXT("The partial's error is in the context"), Context.GetNumErrors(), 1u);
+		TestTrue(TEXT("The partial's message"), Context.GetIssues().Num() == 1 && Context.GetIssues()[0].Message.ToString() == FPartialForwardingTestCookData::InvalidMessage);
+		TestEqual(TEXT("The other partial is still asked"), PollOnly.NumValidations, 2);
+	}
+
+	// The subclass's overriding partial inherits IsDataValid and is called in place of the partial it overrides
+	UPartialForwardingTestDerivedOwner* DerivedObject = NewObject<UPartialForwardingTestDerivedOwner>();
+	DerivedObject->GetPartial<FPartialForwardingTestCookData>().bValid = false;
+	{
+		FDataValidationContext Context;
+		TestEqual(TEXT("The overriding partial is asked"), DerivedObject->IsDataValid(Context), EDataValidationResult::Invalid);
+		TestEqual(TEXT("The overriding partial's error is in the context"), Context.GetNumErrors(), 1u);
+	}
+
+	// A class without partials: nothing is called
+	UObject* NoPartials = NewObject<UPartialForwardingTestNoPartials>();
+	{
+		FDataValidationContext Context;
+		TestEqual(TEXT("NotValidated without partials"), UE::CoreUObject::Partials::IsDataValid(*UPartialForwardingTestNoPartials::StaticClass(), *NoPartials, Context), EDataValidationResult::NotValidated);
+	}
+	return true;
+}
+
+/**
+ * The owner forwards its static DeclareConstructClasses to its partials, so a partial can declare the classes it constructs without the
+ * owner's module naming them. The subclass's forwarding adds the overriding partial's classes after the overridden one's.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPartialForwardingDeclareConstructClassesTest, "System.Engine.UHT.PartialForwarding.DeclareConstructClasses", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPartialForwardingDeclareConstructClassesTest::RunTest(const FString& Parameters)
+{
+	const FTopLevelAssetPath CookDataClass = UPartialForwardingTestNoPartials::StaticClass()->GetClassPathName();
+	const FTopLevelAssetPath OverrideClass = UPartialForwardingTestOwner::StaticClass()->GetClassPathName();
+
+	TArray<FTopLevelAssetPath> OwnerClasses;
+	UPartialForwardingTestOwner::StaticClass()->CallDeclareConstructClasses(OwnerClasses);
+	TestTrue(TEXT("The owner declares its partial's class"), OwnerClasses == TArray<FTopLevelAssetPath>{ CookDataClass });
+
+	TArray<FTopLevelAssetPath> DerivedClasses;
+	UPartialForwardingTestDerivedOwner::StaticClass()->CallDeclareConstructClasses(DerivedClasses);
+	TestTrue(TEXT("The subclass declares the overriding partial's class after the overridden one's"), DerivedClasses == TArray<FTopLevelAssetPath>{ CookDataClass, OverrideClass });
+
+	TArray<FTopLevelAssetPath> BaseForwardingClasses;
+	UE::CoreUObject::Partials::DeclareConstructClasses(*UPartialForwardingTestDerivedOwner::StaticClass(), BaseForwardingClasses, UPartialForwardingTestDerivedOwner::StaticClass());
+	TestTrue(TEXT("The subclass's forwarding declares only the overriding partial's class"), BaseForwardingClasses == TArray<FTopLevelAssetPath>{ OverrideClass });
+
+	TArray<FTopLevelAssetPath> NoPartialsClasses;
+	UE::CoreUObject::Partials::DeclareConstructClasses(*UPartialForwardingTestNoPartials::StaticClass(), NoPartialsClasses, UPartialForwardingTestNoPartials::StaticClass());
+	TestTrue(TEXT("A class without partials declares nothing"), NoPartialsClasses.IsEmpty());
 	return true;
 }
 

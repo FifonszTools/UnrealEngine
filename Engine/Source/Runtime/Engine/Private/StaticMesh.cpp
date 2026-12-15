@@ -528,8 +528,6 @@ UStaticMesh::UStaticMesh(const FObjectInitializer& ObjectInitializer)
 	bAutoComputeLODScreenSize=true;
 	ImportVersion = EImportStaticMeshVersion::BeforeImportStaticMeshVersionWasAdded;
 	NumStreamedLODs.Default = -1;
-	GetHiResSourceModel().StaticMeshDescriptionBulkData = CreateDefaultSubobject<UStaticMeshDescriptionBulkData>(TEXT("HiResMeshDescription"));
-	GetHiResSourceModel().StaticMeshDescriptionBulkData->SetFlags(RF_Transactional);
 	SetLegacyTangentScaling(false);
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #endif // #if WITH_EDITORONLY_DATA
@@ -3292,7 +3290,7 @@ void UStaticMesh::PostLoad()
 void UStaticMesh::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
 {
 	Super::DeclareConstructClasses(OutConstructClasses, SpecificSubclass);
-	OutConstructClasses.Add(FTopLevelAssetPath(UStaticMeshDescriptionBulkData::StaticClass()));
+	UE::CoreUObject::Partials::DeclareConstructClasses(*StaticClass(), OutConstructClasses, SpecificSubclass);
 	OutConstructClasses.Add(FTopLevelAssetPath(TEXT("/Script/NavigationSystem.NavCollision")));
 }
 void UStaticMesh::AppendToClassSchema(FAppendToClassSchemaContext& Context)

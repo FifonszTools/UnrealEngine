@@ -498,3 +498,70 @@ class UDerivedForwardingPartialObject : public UForwardingPartialObject
 public:
 	virtual void Serialize(FArchive& Ar) override;
 };
+
+// Default subobject that partials create in CreateDefaultSubobjects. Its PostInitProperties records what the constructors of its owner,
+// a USubobjectHookObject, left behind. Defined in UPartialTestOutlinedFunctions.cpp
+UCLASS()
+class UPartialHookSubobject : public UObject
+{
+	GENERATED_BODY()
+public:
+	virtual void PostInitProperties() override;
+
+	UPROPERTY()
+	int32 SubobjectValue = 5;
+
+	// The owner's OwnerCtorValue when this subobject ran PostInitProperties
+	int32 SeenOwnerCtorValue = 0;
+};
+
+// Picked with SetDefaultSubobjectClass in place of the class the partial asks for
+UCLASS()
+class UPartialHookSubobjectSubclass : public UPartialHookSubobject
+{
+	GENERATED_BODY()
+};
+
+// Owner of FSubobjectHookPartial, which creates its default subobject once the owner's constructors have run. Its constructor creates a
+// default subobject of its own and writes a value the partial's subobject reads. Defined in UPartialTestOutlinedFunctions.cpp
+UCLASS(Partial)
+class USubobjectHookObject : public UObject
+{
+	GENERATED_BODY()
+public:
+	USubobjectHookObject(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
+
+	int32 OwnerCtorValue = 1;
+	bool bPartialSubobjectInConstructor = false;
+
+	UPROPERTY()
+	TObjectPtr<UPartialDefaultSubobject> OwnerSubobject;
+};
+
+// Overrides FSubobjectHookPartial with FSubobjectHookOverridingPartial, adds FDerivedSubobjectHookPartial and overrides what the base class
+// constructor wrote. Defined in UPartialTestOutlinedFunctions.cpp
+UCLASS(Partial)
+class UDerivedSubobjectHookObject : public USubobjectHookObject
+{
+	GENERATED_BODY()
+public:
+	UDerivedSubobjectHookObject(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
+};
+
+// Tells FSubobjectHookPartial not to create its optional subobject. Defined in UPartialTestOutlinedFunctions.cpp
+UCLASS()
+class UNoSubobjectHookObject : public USubobjectHookObject
+{
+	GENERATED_BODY()
+public:
+	UNoSubobjectHookObject(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
+};
+
+// Makes FSubobjectHookPartial create UPartialHookSubobjectSubclass. Defined in UPartialTestOutlinedFunctions.cpp
+UCLASS()
+class USubclassSubobjectHookObject : public USubobjectHookObject
+{
+	GENERATED_BODY()
+public:
+	USubclassSubobjectHookObject(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
+};

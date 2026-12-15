@@ -27,6 +27,28 @@ FAutoRTFMTestPartial::FAutoRTFMTestPartial()
 	AutoRTFM::Open([Counts] { ++Counts->Completed; });
 }
 
+void FAutoRTFMTestPartial::CreateDefaultSubobjects(const FObjectInitializer& ObjectInitializer)
+{
+	// The CDO has the subobject too, so instances find their archetype for it
+	Subobject = ObjectInitializer.CreateDefaultSubobject<UAutoRTFMPartialTestSubobject>(&GetOwner(), TEXT("PartialSubobject"));
+	if (State == nullptr)
+	{
+		return;
+	}
+
+	FAutoRTFMPartialTestState* const Counts = State;
+	UAutoRTFMPartialTestSubobject* const Created = Subobject;
+	AutoRTFM::Open([Counts, Created]
+	{
+		++Counts->SubobjectsCreated;
+		Counts->LastSubobject = Created;
+	});
+	if (Counts->bAbortInCreateDefaultSubobjects)
+	{
+		AutoRTFM::AbortTransaction();
+	}
+}
+
 void FAutoRTFMTestPartial::BeginDestroy()
 {
 	if (State != nullptr)

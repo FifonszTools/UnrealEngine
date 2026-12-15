@@ -5,6 +5,7 @@
 
 #include "CrossModulePartialOwnerPartials.h"
 #include "UPartialCrossModuleTestClasses.h"
+#include "UPartialTestClasses.h"
 #include "UPartialCrossModuleTestPartials.generated.h"
 
 // Partial in another module than its class (FoundationTestsPartialOwner). The modules are loaded together, so the class is laid out with it.
@@ -38,6 +39,22 @@ struct FCrossModuleAnotherPartial
 	// The only instanced reference of the class, which its module doesn't know about
 	UPROPERTY(Instanced)
 	TObjectPtr<UObject> AnotherSubobject;
+};
+
+// Creates a default subobject of a class the module of its owner can't name, like a partial in a higher module on a class of a lower one.
+// Its owner's CDO is built after the partial is linked, so the CDO has the subobject too
+UPARTIAL(UCrossModulePartialOwnerObject)
+struct FCrossModuleSubobjectPartial
+{
+	GENERATED_BODY()
+
+	void CreateDefaultSubobjects(const FObjectInitializer& ObjectInitializer)
+	{
+		CrossModuleSubobject = ObjectInitializer.CreateDefaultSubobject<UPartialDefaultSubobject>(&GetOwner(), TEXT("CrossModuleSubobject"));
+	}
+
+	UPROPERTY()
+	TObjectPtr<UPartialDefaultSubobject> CrossModuleSubobject;
 };
 
 // Overrides a partial from the module of the base class

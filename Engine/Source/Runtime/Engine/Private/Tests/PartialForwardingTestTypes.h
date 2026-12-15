@@ -5,6 +5,7 @@
 
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
+#include "Misc/DataValidation.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
 
@@ -34,14 +35,16 @@ public:
 	virtual void PreEditChange(FProperty* PropertyAboutToChange) override;
 	virtual void PostEditUndo() override;
 	virtual void PostEditUndo(TSharedPtr<ITransactionObjectAnnotation> TransactionAnnotation) override;
+	virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
 #endif
 #if WITH_EDITORONLY_DATA
 	static void AppendToClassSchema(FAppendToClassSchemaContext& Context);
+	static void DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass);
 #endif
 };
 
-// Overrides FPartialForwardingTestCookData with FPartialForwardingTestCookDataOverride and forwards its static AppendToClassSchema after the
-// base class did
+// Overrides FPartialForwardingTestCookData with FPartialForwardingTestCookDataOverride and forwards its static AppendToClassSchema and
+// DeclareConstructClasses after the base class did
 UCLASS(Partial, Transient)
 class UPartialForwardingTestDerivedOwner : public UPartialForwardingTestOwner
 {
@@ -50,6 +53,7 @@ class UPartialForwardingTestDerivedOwner : public UPartialForwardingTestOwner
 public:
 #if WITH_EDITORONLY_DATA
 	static void AppendToClassSchema(FAppendToClassSchemaContext& Context);
+	static void DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass);
 #endif
 };
 
@@ -60,8 +64,8 @@ class UPartialForwardingTestNoPartials : public UObject
 	GENERATED_BODY()
 };
 
-// Declares the cook and editor functions inside WITH_EDITOR and AppendToClassSchema inside WITH_EDITORONLY_DATA, so game targets compile the
-// partial without them
+// Declares the cook and editor functions inside WITH_EDITOR and AppendToClassSchema and DeclareConstructClasses inside WITH_EDITORONLY_DATA,
+// so game targets compile the partial without them
 UPARTIAL(UPartialForwardingTestOwner)
 struct FPartialForwardingTestCookData
 {
@@ -121,6 +125,18 @@ struct FPartialForwardingTestCookData
 		Events.Add(TEXT("CookData.PostEditUndo"));
 	}
 
+	EDataValidationResult IsDataValid(FDataValidationContext& Context) const
+	{
+		if (!bValid)
+		{
+			Context.AddError(FText::FromString(InvalidMessage));
+			return EDataValidationResult::Invalid;
+		}
+		return EDataValidationResult::NotValidated;
+	}
+
+	static constexpr const TCHAR* InvalidMessage = TEXT("FPartialForwardingTestCookData is invalid");
+
 	TArray<FString> Events;
 	const ITargetPlatform* LastTargetPlatform = nullptr;
 	UE::Cook::ECookEvent LastCookEvent = {};
@@ -128,6 +144,7 @@ struct FPartialForwardingTestCookData
 	const FPropertyChangedEvent* LastPropertyChangedEvent = nullptr;
 	const FProperty* LastPropertyAboutToChange = nullptr;
 	bool bLoaded = true;
+	bool bValid = true;
 #endif // WITH_EDITOR
 
 #if WITH_EDITORONLY_DATA
@@ -137,11 +154,18 @@ struct FPartialForwardingTestCookData
 		Context.Update(SchemaData, sizeof(SchemaData));
 	}
 
+	// Declares a class the owner's module doesn't have to name
+	static void DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
+	{
+		OutConstructClasses.Add(UPartialForwardingTestNoPartials::StaticClass()->GetClassPathName());
+	}
+
 	static constexpr uint8 SchemaData[4] = { 'P', 'F', 'T', '1' };
 #endif // WITH_EDITORONLY_DATA
 };
 
-// Only declares IsCachedCookedPlatformDataLoaded, so the other functions skip it and the owner's result is true only when both partials are loaded
+// Only declares IsCachedCookedPlatformDataLoaded and IsDataValid, so the other functions skip it, the owner's result is true only when both
+// partials are loaded, and its Valid is folded with the other partial's result
 UPARTIAL(UPartialForwardingTestOwner)
 struct FPartialForwardingTestPollOnly
 {
@@ -154,13 +178,20 @@ struct FPartialForwardingTestPollOnly
 		return bLoaded;
 	}
 
+	EDataValidationResult IsDataValid(FDataValidationContext& Context) const
+	{
+		++NumValidations;
+		return EDataValidationResult::Valid;
+	}
+
 	int32 NumPolls = 0;
+	mutable int32 NumValidations = 0;
 	bool bLoaded = true;
 #endif // WITH_EDITOR
 };
 
-// Constructed in place of FPartialForwardingTestCookData in objects of the subclass. Its static AppendToClassSchema is called by the subclass's
-// forwarding, after the base class's forwarding called the one of FPartialForwardingTestCookData
+// Constructed in place of FPartialForwardingTestCookData in objects of the subclass. Its static AppendToClassSchema and DeclareConstructClasses
+// are called by the subclass's forwarding, after the base class's forwarding called the ones of FPartialForwardingTestCookData
 UPARTIAL(UPartialForwardingTestDerivedOwner)
 struct FPartialForwardingTestCookDataOverride : public FPartialForwardingTestCookData
 {
@@ -170,6 +201,11 @@ struct FPartialForwardingTestCookDataOverride : public FPartialForwardingTestCoo
 	static void AppendToClassSchema(FAppendToClassSchemaContext& Context)
 	{
 		Context.Update(OverrideSchemaData, sizeof(OverrideSchemaData));
+	}
+
+	static void DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
+	{
+		OutConstructClasses.Add(UPartialForwardingTestOwner::StaticClass()->GetClassPathName());
 	}
 
 	static constexpr uint8 OverrideSchemaData[4] = { 'P', 'F', 'T', '2' };

@@ -63,6 +63,18 @@ namespace EpicGames.UHT.Types
 		public bool HasBeginDestroyInHierarchy => HasBeginDestroy || (BasePartial != null && BasePartial.HasBeginDestroyInHierarchy);
 
 		/// <summary>
+		/// True if the partial declares CreateDefaultSubobjects
+		/// </summary>
+		[JsonIgnore]
+		public bool HasCreateDefaultSubobjects => TryGetDeclaration("CreateDefaultSubobjects", out _);
+
+		/// <summary>
+		/// True if the partial or one of the partials it derives from declares CreateDefaultSubobjects
+		/// </summary>
+		[JsonIgnore]
+		public bool HasCreateDefaultSubobjectsInHierarchy => HasCreateDefaultSubobjects || (BasePartial != null && BasePartial.HasCreateDefaultSubobjectsInHierarchy);
+
+		/// <summary>
 		/// True if the partial declares GetLifetimeReplicatedProps
 		/// </summary>
 		[JsonIgnore]
@@ -118,7 +130,9 @@ namespace EpicGames.UHT.Types
 			("PostEditChangeProperty", UhtNames.WithEditor, false),
 			("PreEditChange", UhtNames.WithEditor, false),
 			("PostEditUndo", UhtNames.WithEditor, false),
+			("IsDataValid", UhtNames.WithEditor, false),
 			("AppendToClassSchema", UhtNames.WithEditorOnlyData, true),
+			("DeclareConstructClasses", UhtNames.WithEditorOnlyData, true),
 		];
 
 		/// <summary>
@@ -777,7 +791,8 @@ namespace EpicGames.UHT.Types
 		private static readonly string[] s_lifecycleFunctions = ["BeginDestroy", "PostInitProperties", "PostLoad"];
 
 		/// <summary>
-		/// The lifecycle functions are found by name, so a partial that only declares them with parameters would fail to compile in the generated wrappers
+		/// The lifecycle functions are found by name, so a partial that only declares them with parameters, or CreateDefaultSubobjects without the
+		/// FObjectInitializer, would fail to compile in the generated wrappers
 		/// </summary>
 		private void ValidateLifecycleFunctions()
 		{
@@ -812,6 +827,16 @@ namespace EpicGames.UHT.Types
 				if (lineWithParameters >= 0 && !hasDeclarationWithoutParameters)
 				{
 					this.LogError(lineWithParameters,$"Partial '{SourceName}' {name} must not take parameters, it is called by its owner's {name}");
+				}
+			}
+
+			// CreateDefaultSubobjects is found by name too, and the generated wrapper passes it the owner's FObjectInitializer
+			foreach (UhtDeclaration declaration in Declarations)
+			{
+				if (declaration.ArgumentListStart > 0 && declaration.FunctionName.Equals("CreateDefaultSubobjects", StringComparison.Ordinal) &&
+					!IsFirstParameterConstReference(declaration, "FObjectInitializer"))
+				{
+					this.LogError(declaration.Tokens[0].InputLine, $"Partial '{SourceName}' CreateDefaultSubobjects must take the owner's 'const FObjectInitializer&', it is called when the owner's constructors have run");
 				}
 			}
 		}
@@ -881,6 +906,41 @@ namespace EpicGames.UHT.Types
 				return token.IsIdentifier() && !token.IsIdentifier("void") ? token.Value.ToString() : "";
 			}
 			return "";
+		}
+
+		/// <summary>
+		/// True if the first parameter of a function declaration is a const lvalue reference to the type, like 'const FObjectInitializer&amp; ObjectInitializer'
+		/// or 'const struct FObjectInitializer&amp;'
+		/// </summary>
+		/// <param name="declaration">The function declaration</param>
+		/// <param name="typeName">Name of the referenced type</param>
+		/// <returns>True if the first parameter is a const reference to the type, false if it's anything else or the function has no parameters</returns>
+		private static bool IsFirstParameterConstReference(UhtDeclaration declaration, string typeName)
+		{
+			bool hasConst = false;
+			bool hasType = false;
+			for (int index = declaration.ArgumentListStart + 1; index < declaration.Tokens.Length; ++index)
+			{
+				UhtToken token = declaration.Tokens[index];
+				if (token.IsIdentifier("const"))
+				{
+					hasConst = true;
+				}
+				else if (!hasType && (token.IsIdentifier("struct") || token.IsIdentifier("class")))
+				{
+					continue;
+				}
+				else if (!hasType && token.IsIdentifier(typeName))
+				{
+					hasType = true;
+				}
+				else
+				{
+					// After the type only '&' may follow, not '&&' or '*'
+					return hasConst && hasType && token.IsSymbol('&');
+				}
+			}
+			return false;
 		}
 
 		private static bool IsVirtualDeclaration(UhtDeclaration declaration)
