@@ -2048,6 +2048,17 @@ bool GenerateGlslShader(std::string& OutString, GLSLCompileParameters& GLSLCompi
 						std::string DepthBufferIndex = bIsDeferred ? "4" : "1";
 						std::string DepthBufferOutVarString = "out_var_SV_Target" + DepthBufferIndex;
 
+						// Dual source blending declares its second output under this name at location 0, fetch depth through a separate variable
+						size_t DualSrcOutVarPos = OutString.find(DepthBufferOutVarString + ";");
+						if (DualSrcOutVarPos != std::string::npos)
+						{
+							size_t DualSrcLayoutPos = OutString.rfind("layout", DualSrcOutVarPos);
+							if (DualSrcLayoutPos != std::string::npos && OutString.find("index = ", DualSrcLayoutPos) < DualSrcOutVarPos)
+							{
+								DepthBufferOutVarString = "out_var_SceneDepthAux";
+							}
+						}
+
 						// Insert function declaration to handle retrieving depth
 						OutString.insert(MainPos, "float GLFetchDepthBuffer()\n"
 							"{\n"

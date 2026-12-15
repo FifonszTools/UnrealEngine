@@ -105,6 +105,13 @@ static TAutoConsoleVariable<bool> CVarAllowPSOPrecaching(
 	TEXT("false: GL RHI will disable precaching (even if r.PSOPrecaching=1). "),
 	ECVF_RenderThreadSafe | ECVF_ReadOnly);
 
+static TAutoConsoleVariable<bool> CVarAllowDualSrcBlending(
+	TEXT("r.OpenGL.AllowDualSrcBlending"),
+	true,
+	TEXT("true: use dual source blending when the device supports it. (default)\n")
+	TEXT("false: report it as unsupported, renderers use their fallback."),
+	ECVF_RenderThreadSafe | ECVF_ReadOnly);
+
 extern void BeginFrame_UniformBufferPoolCleanup();
 extern void BeginFrame_VertexBufferCleanup();
 
@@ -1002,8 +1009,10 @@ static void InitRHICapabilitiesForGL()
 	GShaderPlatformForFeatureLevel[ERHIFeatureLevel::SM4_REMOVED] = SP_NumPlatforms;
 	GShaderPlatformForFeatureLevel[ERHIFeatureLevel::SM5] = SP_NumPlatforms;
 
-	// Not implemented in OpenGL RHI. Supported in GLcore 3.3, not in OpenGL ES, extension GL_EXT_blend_func_extended not widely supported.
-	GSupportsDualSrcBlending = false;
+	// Needs per draw buffer blend functions to clear it before MRT passes
+	GSupportsDualSrcBlending = CVarAllowDualSrcBlending.GetValueOnAnyThread() && FOpenGL::SupportsDualSrcBlending() && FOpenGL::SupportsSeparateAlphaBlend();
+	// A draw with a dual source blend function is an error while more than one color attachment is bound
+	GRHISupportsDualSrcBlendingWithMRT = false;
 
 	GRHISupportsTextureStreaming = true;
 

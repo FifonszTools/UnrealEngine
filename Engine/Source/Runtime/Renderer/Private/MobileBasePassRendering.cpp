@@ -113,13 +113,9 @@ static TAutoConsoleVariable<int32> CVarMobileUseHWsRGBEncoding(
 
 EMobileTranslucentColorTransmittanceMode MobileDefaultTranslucentColorTransmittanceMode(EShaderPlatform Platform)
 {
-	if (FDataDrivenShaderPlatformInfo::GetSupportsDualSourceBlending(Platform) || IsSimulatedPlatform(Platform))
+	if (RHISupportsDualSourceBlending(Platform) || IsSimulatedPlatform(Platform))
 	{
 		return EMobileTranslucentColorTransmittanceMode::DUAL_SRC_BLENDING;
-	}
-	if ((IsMetalMobilePlatform(Platform) || IsAndroidOpenGLESPlatform(Platform)) && MobileAllowFramebufferFetch(Platform))
-	{
-		return EMobileTranslucentColorTransmittanceMode::PROGRAMMABLE_BLENDING;
 	}
 	return EMobileTranslucentColorTransmittanceMode::SINGLE_SRC_BLENDING;
 }
@@ -131,8 +127,16 @@ static bool SupportsTranslucentColorTransmittanceFallback(EShaderPlatform Platfo
 	default:
 		return true;
 	case EMobileTranslucentColorTransmittanceMode::SINGLE_SRC_BLENDING:
-		return IsSimulatedPlatform(Platform) || IsAndroidPlatform(Platform);
+		return IsSimulatedPlatform(Platform) || FDataDrivenShaderPlatformInfo::GetSupportsDualSourceBlending(Platform) == ERHIFeatureSupport::RuntimeDependent;
 	}
+}
+
+// Whether translucency shares its pass with SceneDepthAux in forward or with the GBuffer in single pass deferred
+static bool MobileTranslucencyUsesMRT(EShaderPlatform Platform)
+{
+	const bool bSinglePassDeferred = IsMobileDeferredShadingEnabled(Platform) && MobileAllowFramebufferFetch(Platform)
+		&& RHIIsTileLocalAccessAvailable(Platform, GSupportsShaderFramebufferFetch || GSupportsShaderDepthStencilFetch);
+	return bSinglePassDeferred || MobileRequiresSceneDepthAux(Platform);
 }
 
 EMobileTranslucentColorTransmittanceMode MobileActiveTranslucentColorTransmittanceMode(EShaderPlatform Platform, bool bExplicitDefaultMode)
@@ -141,22 +145,7 @@ EMobileTranslucentColorTransmittanceMode MobileActiveTranslucentColorTransmittan
 
 	if (DefaultMode == EMobileTranslucentColorTransmittanceMode::DUAL_SRC_BLENDING)
 	{
-		if (!GSupportsDualSrcBlending)
-		{
-			if (SupportsTranslucentColorTransmittanceFallback(Platform, EMobileTranslucentColorTransmittanceMode::PROGRAMMABLE_BLENDING) && GSupportsShaderFramebufferFetch)
-			{
-				return EMobileTranslucentColorTransmittanceMode::PROGRAMMABLE_BLENDING;
-			}
-			else
-			{
-				check(SupportsTranslucentColorTransmittanceFallback(Platform, EMobileTranslucentColorTransmittanceMode::SINGLE_SRC_BLENDING));
-				return EMobileTranslucentColorTransmittanceMode::SINGLE_SRC_BLENDING;
-			}
-		}
-	}
-	else if (DefaultMode == EMobileTranslucentColorTransmittanceMode::PROGRAMMABLE_BLENDING)
-	{
-		if (!GSupportsShaderFramebufferFetch || !GSupportsShaderFramebufferFetchProgrammableBlending)
+		if (!GSupportsDualSrcBlending || (!GRHISupportsDualSrcBlendingWithMRT && MobileTranslucencyUsesMRT(Platform)))
 		{
 			check(SupportsTranslucentColorTransmittanceFallback(Platform, EMobileTranslucentColorTransmittanceMode::SINGLE_SRC_BLENDING));
 			return EMobileTranslucentColorTransmittanceMode::SINGLE_SRC_BLENDING;

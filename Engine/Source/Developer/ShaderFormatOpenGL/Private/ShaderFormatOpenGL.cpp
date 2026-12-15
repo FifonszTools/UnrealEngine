@@ -28,7 +28,7 @@ extern void CompileOpenGLShader(
 	GLSLVersion Version);
 
 /** Version for shader format, this becomes part of the DDC key. */
-static constexpr FGuid UE_SHADER_GLSL_VER("9CC70927-BFC4-4630-809A-333B20DDDEA5");
+static constexpr FGuid UE_SHADER_GLSL_VER("E548F5D6-9B88-4FAF-AB91-3E9C49FC722B");
 
 /** Version for any code in this module that affects build function input/output in a way that is not covered by GetVersion. */
 static constexpr FGuid UE_SHADER_GLSL_BUILD_VER("93F37499-0383-4D77-9F8C-4930C9DAF21F");
@@ -114,6 +114,7 @@ public:
 		constexpr int32 HlslccSubstituteValueForDxc = 2;
 		Input.Environment.SetDefine(TEXT("COMPILER_HLSLCC"), HlslccSubstituteValueForDxc);
 		Input.Environment.SetDefine(TEXT("COMPILER_SUPPORTS_ATTRIBUTES"), (uint32)1);
+		Input.Environment.SetDefine(TEXT("COMPILER_SUPPORTS_DUAL_SOURCE_BLENDING_SLOT_DECORATION"), (uint32)1);
 
 		if (Input.Environment.CompilerFlags.Contains(CFLAG_ForceFullFloatPrecision))
 		{
