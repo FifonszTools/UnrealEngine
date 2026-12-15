@@ -386,6 +386,17 @@ public:
 		ConnectToCustomClockWithSettings(TInstancedStruct<FMusicClockSettingsBase>::Make(InMusicClockSettings));
 	}
 
+	/**
+	 * Observe a source that the caller owns and keeps tracked with the update subsystem. Start, Pause, Continue
+	 * and Stop are forwarded to it, and it stays assigned across Stop and Start until another source or
+	 * Connect call replaces it. Null detaches it. Positions are unset from Stop until the next Start.
+	 *
+	 * @param InSource              The source to observe.
+	 * @param SourceStreamTimebase  The timebase the source reports positions in. Calibration offsets are taken from it.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "MusicClock")
+	UE_API void SetMusicSource(TScriptInterface<IMusicSource> InSource, ECalibratedMusicTimebase SourceStreamTimebase = ECalibratedMusicTimebase::AudioRenderTime);
+
 	/** The position SongTimeOffsetMs of song time (tempo-map time, not wall-clock time) past the current one. */
 	UE_DEPRECATED(6.0, "The offset is song time, not wall-clock time, and callers misread it. Use TryGetSongPos.")
 	UE_API FMidiSongPos CalculateSongPosWithOffset(float SongTimeOffsetMs, ECalibratedMusicTimebase Timebase) const;
@@ -403,11 +414,21 @@ public:
 	
 	bool HasMusicSource() const { return MusicSource.GetObject() != nullptr; }
 
+	/** The source this clock observes, whether built from settings or assigned with SetMusicSource. */
+	UE_API TScriptInterface<IMusicSource> GetMusicSource() const;
+
 private:
 	friend class  UMidiClockUpdateSubsystem;
 
-	UPROPERTY(Transient)
+	/** Not duplicated: bMusicSourceIsExternal isn't either, so a copy would release a source its owner still uses. */
+	UPROPERTY(Transient, DuplicateTransient)
 	TScriptInterface<IMusicSource> MusicSource;
+
+	/** Whether MusicSource came from SetMusicSource, so its owner, not this component, controls its lifetime. */
+	bool bMusicSourceIsExternal = false;
+
+	/** The timebase MusicSource reports in, kept to reattach the clocks to a source held across Stop. */
+	ECalibratedMusicTimebase MusicSourceStreamTimebase = ECalibratedMusicTimebase::AudioRenderTime;
 
 	/**
 	 * One read-only clock per calibrated timebase, each observing MusicSource with the calibration
@@ -443,6 +464,30 @@ private:
 
 	/** Build MusicSource from ClockSettings and point the clocks at it. */
 	UE_API bool ConnectToMusicSource(const TInstancedStruct<FMusicClockSettingsBase>& ClockSettings);
+
+	/** Make Source, already detached from any previous one, the MusicSource, attach the clocks, and start it if this component is active. */
+	UE_API void AttachMusicSource(const TScriptInterface<IMusicSource>& Source, ECalibratedMusicTimebase SourceStreamTimebase);
+
+	/**
+	 * Stop MusicSource. A settings-built source is torn down; an external one stays assigned, with the
+	 * clocks detached from it until Activate reattaches them.
+	 */
+	UE_API void StopMusicSource();
+
+	/** Whether the clocks observe MusicSource. False while an external source is held across Stop. */
+	UE_API bool AreClocksAttached() const;
+
+	/** Point every clock at MusicSource and forward their delegates. */
+	UE_API void AttachClocks();
+
+	/**
+	 * Detach every clock from its source and stop forwarding their delegates. Returns whether the
+	 * clock was playing, so the caller owes listeners a Stopped.
+	 */
+	[[nodiscard]] UE_API bool DetachClocks();
+
+	/** Drop MusicSource, untracking it unless it is external. Leaves the clocks alone. */
+	UE_API void ReleaseMusicSource();
 
 	/**
 	 * Tear down MusicSource and detach the clocks from it, then broadcast Stopped if the clock was
@@ -488,9 +533,6 @@ private:
 
 	UFUNCTION()
 	UE_API void HandleVideoRenderDiscontinuity(EMusicTimeDiscontinuityType Type, const FMidiSongPos& PreviousPos, const FMidiSongPos& NewPos);
-
-	/** Forward the source's and clocks' delegates onto this component's equivalents. */
-	UE_API void BindMusicSourceEvents();
 
 	UE_API void UpdateClock();
 };

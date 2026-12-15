@@ -7,10 +7,13 @@
 #include "Delegates/Delegate.h"
 #include "FrameBasedMusicMap.h"
 #include "HarmonixMetasound/Components/MusicClockComponent.h"
+#include "HarmonixMetasound/MusicSource/MusicSourceSettings.h"
+#include "HarmonixMetasound/Subsystems/MidiClockUpdateSubsystem.h"
 #include "HarmonixMidi/MusicTimeInterval.h"
 #include "HarmonixMidi/MidiFile.h"
 #include "Tests/AutomationEditorCommon.h"
 #include "UObject/Package.h"
+#include "UObject/StrongObjectPtr.h"
 
 namespace HarmonixMetasound::MidiStream::Tests
 {
@@ -330,6 +333,112 @@ namespace HarmonixMetasound::MidiStream::Tests
 		TestHelper->WaitForTrigger(FSimpleDelegate::CreateLambda([this, TestHelper]()
 		{
 			TestTrue("Trigger added before stopping fired after reconnecting", TestHelper->WasFired());
+		}));
+
+		// Latent command, test is not over.
+		return true;
+	}
+
+	// Completes once IsDone returns true, or fails the test after TimeoutSeconds of waiting.
+	TFunction<bool()> MakeWaitUntil(FAutomationTestBase& Test, TFunction<bool()> IsDone, const TCHAR* Description, double TimeoutSeconds = 60.0)
+	{
+		// Timed from the first update, since earlier commands may run for a while before this one starts.
+		return [&Test, IsDone = MoveTemp(IsDone), Description, TimeoutSeconds, StartTimeSeconds = TOptional<double>()]() mutable
+		{
+			if (IsDone())
+			{
+				return true;
+			}
+
+			const double NowSeconds = FPlatformTime::Seconds();
+			if (!StartTimeSeconds)
+			{
+				StartTimeSeconds = NowSeconds;
+			}
+			if (NowSeconds - *StartTimeSeconds > TimeoutSeconds)
+			{
+				Test.AddError(FString::Printf(TEXT("Timed out waiting %s."), Description));
+				return true;
+			}
+			return false;
+		};
+	}
+
+	TFunction<bool()> MakeWaitUntilRunning(FAutomationTestBase& Test, const TStrongObjectPtr<UMusicClockComponent>& Clock, const TCHAR* Description)
+	{
+		return MakeWaitUntil(Test, [Clock]() { return Clock->GetState() == EMusicClockState::Running; }, Description);
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMusicClockExternalSourceTest, "Harmonix.Metasound.Components.MusicClockComponent.ExternalSource.OutlastsStop", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	bool FMusicClockExternalSourceTest::RunTest(const FString&)
+	{
+		UWorld* World = FAutomationEditorCommonUtils::CreateNewMap();
+		UTEST_NOT_NULL("World created", World);
+
+		// The test owns the clock and the source, so it keeps both alive across the latent commands.
+		const bool bStart = false;
+		const bool bPersistAcrossLevelTransition = false;
+		const TStrongObjectPtr<UMusicClockComponent> Clock(UMusicClockComponent::CreateWallClockDrivenMusicClock(World, nullptr, bStart, bPersistAcrossLevelTransition));
+		UTEST_TRUE("Music clock created", Clock.IsValid());
+
+		const TStrongObjectPtr<UObject> Source(FManualMusicSourceSettings().CreateSource(World).GetObject());
+		UTEST_TRUE("Source created", Source.IsValid());
+
+		Clock->SetMusicSource(TScriptInterface<IMusicSource>(Source.Get()), ECalibratedMusicTimebase::ExperiencedTime);
+		// Not UTEST, which would return before the commands that untrack the source are queued.
+		TestTrue("The clock observes the assigned source", Clock->GetMusicSource().GetObject() == Source.Get());
+
+		Clock->Start();
+
+		AddCommand(new FFunctionLatentCommand(MakeWaitUntilRunning(*this, Clock, TEXT("for the clock to run after the first start"))));
+
+		AddCommand(new FFunctionLatentCommand([this, Clock, Source]()
+		{
+			Clock->SetMusicSource(TScriptInterface<IMusicSource>(Source.Get()), ECalibratedMusicTimebase::ExperiencedTime);
+			TestTrue("Assigning the same source again keeps the clock running", Clock->GetState() == EMusicClockState::Running);
+
+			Clock->Stop();
+			TestTrue("Stopping reports Stopped at once", Clock->GetState() == EMusicClockState::Stopped);
+			TestTrue("Stopping keeps the external source", Clock->GetMusicSource().GetObject() == Source.Get());
+			TestFalse("A stopped clock has no raw position", Clock->TryGetSongPos(ECalibratedMusicTimebase::RawAudioRenderTime).IsSet());
+			return true;
+		}));
+
+		// The source only applies Stop when the update subsystem ticks it, so this fails if the component untracked it.
+		IMusicSource* SourceInterface = CastChecked<IMusicSource>(Source.Get());
+		AddCommand(new FFunctionLatentCommand(MakeWaitUntil(*this, [Source, SourceInterface]() { return SourceInterface->IsStopped(); }, TEXT("for the source to stop"))));
+
+		AddCommand(new FFunctionLatentCommand([Clock]()
+		{
+			Clock->Start();
+			return true;
+		}));
+
+		AddCommand(new FFunctionLatentCommand(MakeWaitUntilRunning(*this, Clock, TEXT("for the clock to run on the same source after restarting"))));
+
+		AddCommand(new FFunctionLatentCommand([this, Clock, Source]()
+		{
+			Clock->ConnectToWallClockForMidi(nullptr);
+			TestTrue("Connecting replaces the external source", Clock->HasMusicSource() && Clock->GetMusicSource().GetObject() != Source.Get());
+			Clock->Stop();
+			TestFalse("Stopping tears down a settings-built source", Clock->HasMusicSource());
+
+			Clock->SetMusicSource(TScriptInterface<IMusicSource>(Source.Get()), ECalibratedMusicTimebase::ExperiencedTime);
+			Clock->Start();
+			return true;
+		}));
+
+		AddCommand(new FFunctionLatentCommand(MakeWaitUntilRunning(*this, Clock, TEXT("for the clock to run on the reassigned source"))));
+
+		AddCommand(new FFunctionLatentCommand([this, Clock, Source]()
+		{
+			Clock->SetMusicSource(TScriptInterface<IMusicSource>());
+			TestFalse("Assigning null detaches the source", Clock->HasMusicSource());
+			TestTrue("Detaching reports Stopped", Clock->GetState() == EMusicClockState::Stopped);
+			Clock->Stop();
+
+			UMidiClockUpdateSubsystem::StopTrackingMusicSource(Source.Get());
+			return true;
 		}));
 
 		// Latent command, test is not over.

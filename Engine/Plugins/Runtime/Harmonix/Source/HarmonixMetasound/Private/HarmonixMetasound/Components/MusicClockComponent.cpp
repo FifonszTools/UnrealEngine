@@ -299,12 +299,98 @@ bool UMusicClockComponent::ConnectToMusicSource(const TInstancedStruct<FMusicClo
 		return false;
 	}
 
-	MusicSource = Settings->CreateSource(this);
-	if (!MusicSource)
+	TScriptInterface<IMusicSource> NewSource = Settings->CreateSource(this);
+	if (!NewSource)
 	{
 		return false;
 	}
 
+	AttachMusicSource(NewSource, Settings->SourceStreamTimebase);
+	return true;
+}
+
+void UMusicClockComponent::SetMusicSource(TScriptInterface<IMusicSource> InSource, ECalibratedMusicTimebase SourceStreamTimebase)
+{
+	// Assigning it again would detach and restart a source that may be playing.
+	if (bMusicSourceIsExternal && InSource == MusicSource && SourceStreamTimebase == MusicSourceStreamTimebase)
+	{
+		return;
+	}
+
+	// Same ordering as ConnectToMusicSource: Stopped goes out once the new source is in place.
+	const bool bOwesStopped = DetachFromMusicSource();
+	ON_SCOPE_EXIT
+	{
+		if (bOwesStopped)
+		{
+			PlayStateEvent.Broadcast(EMusicClockState::Stopped);
+		}
+	};
+
+	if (!InSource)
+	{
+		return;
+	}
+
+	bMusicSourceIsExternal = true;
+	AttachMusicSource(InSource, SourceStreamTimebase);
+}
+
+TScriptInterface<IMusicSource> UMusicClockComponent::GetMusicSource() const
+{
+	return MusicSource;
+}
+
+void UMusicClockComponent::AttachMusicSource(const TScriptInterface<IMusicSource>& Source, ECalibratedMusicTimebase SourceStreamTimebase)
+{
+	MusicSource = Source;
+	MusicSourceStreamTimebase = SourceStreamTimebase;
+
+	// Connect/disconnect is a Metasound concept: there is no generator to attach for a wall clock or
+	// an anim montage.
+	if (UMetasoundMusicSource* MetasoundSource = Cast<UMetasoundMusicSource>(MusicSource.GetObject()))
+	{
+		MetasoundSource->OnConnected.AddWeakLambda(this, [this]() { MusicClockConnectedEvent.Broadcast(); });
+		MetasoundSource->OnDisconnected.AddWeakLambda(this, [this]() { MusicClockDisconnectedEvent.Broadcast(); });
+	}
+
+	AttachClocks();
+
+	// Reconnecting while active replaces a started source, so start the new one.
+	if (IsActive())
+	{
+		MusicSource->Start();
+	}
+}
+
+void UMusicClockComponent::StopMusicSource()
+{
+	if (MusicSource)
+	{
+		MusicSource->Stop();
+	}
+
+	// The owner keeps an external source for the next Start. The clocks let go of it all the same, as
+	// they would otherwise keep their last running state once the component stops updating them.
+	if (!bMusicSourceIsExternal)
+	{
+		ReleaseMusicSource();
+	}
+
+	if (DetachClocks())
+	{
+		PlayStateEvent.Broadcast(EMusicClockState::Stopped);
+	}
+}
+
+bool UMusicClockComponent::AreClocksAttached() const
+{
+	// The clocks attach and detach together, so one stands for all of them.
+	return HasMusicSource() && GetMusicClock(ECalibratedMusicTimebase::AudioRenderTime).GetSource().GetObject() == MusicSource.GetObject();
+}
+
+void UMusicClockComponent::AttachClocks()
+{
 	// The clocks are not registered with the update subsystem. The component drives them from
 	// UpdateClock so everything a caller can observe through the component lands in the same phase
 	// of the frame.
@@ -312,27 +398,7 @@ bool UMusicClockComponent::ConnectToMusicSource(const TInstancedStruct<FMusicClo
 	{
 		// Offsets are measured from the timebase the source's stream is already in, so they have to
 		// be taken against what the source actually emits.
-		GetMusicClock(Clocked.Timebase).SetSource(MusicSource, MusicClockComponent::CalibrationOffsetMs(Clocked.Timebase, Settings->SourceStreamTimebase));
-	}
-
-	BindMusicSourceEvents();
-
-	// Reconnecting while active replaces a started source, so start the new one.
-	if (IsActive())
-	{
-		MusicSource->Start();
-	}
-	return true;
-}
-
-void UMusicClockComponent::BindMusicSourceEvents()
-{
-	// Connect/disconnect is a Metasound concept: there is no generator to attach for a wall clock or
-	// an anim montage, so this is the one place the component knows a concrete source type.
-	if (UMetasoundMusicSource* MetasoundSource = Cast<UMetasoundMusicSource>(MusicSource.GetObject()))
-	{
-		MetasoundSource->OnConnected.AddWeakLambda(this, [this]() { MusicClockConnectedEvent.Broadcast(); });
-		MetasoundSource->OnDisconnected.AddWeakLambda(this, [this]() { MusicClockDisconnectedEvent.Broadcast(); });
+		GetMusicClock(Clocked.Timebase).SetSource(MusicSource, MusicClockComponent::CalibrationOffsetMs(Clocked.Timebase, MusicSourceStreamTimebase));
 	}
 
 	UMusicClock& EventClock = GetMusicClock(TimebaseForBarAndBeatEvents);
@@ -396,9 +462,12 @@ void UMusicClockComponent::DisconnectFromMusicSource()
 
 bool UMusicClockComponent::DetachFromMusicSource()
 {
-	// Read before detaching, which resets the clocks to Stopped.
-	const bool bWasStopped = GetState() == EMusicClockState::Stopped;
+	ReleaseMusicSource();
+	return DetachClocks();
+}
 
+void UMusicClockComponent::ReleaseMusicSource()
+{
 	if (UObject* SourceObject = MusicSource.GetObject())
 	{
 		if (UMetasoundMusicSource* MetasoundSource = Cast<UMetasoundMusicSource>(SourceObject))
@@ -406,9 +475,20 @@ bool UMusicClockComponent::DetachFromMusicSource()
 			MetasoundSource->OnConnected.RemoveAll(this);
 			MetasoundSource->OnDisconnected.RemoveAll(this);
 		}
-		UMidiClockUpdateSubsystem::StopTrackingMusicSource(SourceObject);
+
+		if (!bMusicSourceIsExternal)
+		{
+			UMidiClockUpdateSubsystem::StopTrackingMusicSource(SourceObject);
+		}
 	}
 	MusicSource = TScriptInterface<IMusicSource>();
+	bMusicSourceIsExternal = false;
+}
+
+bool UMusicClockComponent::DetachClocks()
+{
+	// Read before detaching, which resets the clocks to Stopped.
+	const bool bWasStopped = GetState() == EMusicClockState::Stopped;
 
 	// Unbound before detaching, so the Stopped each clock broadcasts doesn't reach listeners while
 	// later clocks are still attached.
@@ -471,11 +551,7 @@ void UMusicClockComponent::Activate(bool bReset)
 	// A music source still preparing reports Stopped, but has to be torn down all the same.
 	if (bReset && (GetState() != EMusicClockState::Stopped || MusicSource))
 	{
-		if (MusicSource)
-		{
-			MusicSource->Stop();
-		}
-		DisconnectFromMusicSource();
+		StopMusicSource();
 	}
 
 	if (GetState() == EMusicClockState::Running)
@@ -493,6 +569,11 @@ void UMusicClockComponent::Activate(bool bReset)
 	if (!MusicSource)
 	{
 		CreateBackend();
+	}
+	else if (!AreClocksAttached())
+	{
+		// An external source, which the last Stop detached the clocks from.
+		AttachClocks();
 	}
 
 	if (ensure(MusicSource))
@@ -513,18 +594,16 @@ void UMusicClockComponent::Deactivate()
 		return;
 	}
 
+	// Before the early return, as clearing the source while active leaves the component tracked with nothing to stop.
+	UMidiClockUpdateSubsystem::StopTrackingMusicClockComponent(this);
+
 	// A music source still preparing reports Stopped, but has to be torn down all the same.
 	if (GetState() == EMusicClockState::Stopped && !MusicSource)
 	{
 		return;
 	}
 
-	if (MusicSource)
-	{
-		MusicSource->Stop();
-	}
-	UMidiClockUpdateSubsystem::StopTrackingMusicClockComponent(this);
-	DisconnectFromMusicSource();
+	StopMusicSource();
 }
 
 void UMusicClockComponent::BeginPlay()
@@ -877,10 +956,11 @@ const TOptional<FMidiSongPos>& UMusicClockComponent::TryGetSongPos(ECalibratedMu
 	using namespace MusicClockComponentPrivate;
 
 	// No clock observes the raw stream: it is the source's own unconditioned position, with no
-	// calibration offset to apply.
+	// calibration offset to apply. Like the other timebases, whose clocks only update while the component
+	// is active, it is unset until Start and while the clocks are detached from a source kept across Stop.
 	if (Timebase == ECalibratedMusicTimebase::RawAudioRenderTime)
 	{
-		return MusicSource ? MusicSource->TryGetCurrentRawSongPos() : NoPosition;
+		return IsActive() && AreClocksAttached() ? MusicSource->TryGetCurrentRawSongPos() : NoPosition;
 	}
 
 	return GetMusicClock(Timebase).TryGetCurrentSongPos();

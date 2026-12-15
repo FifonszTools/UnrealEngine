@@ -447,6 +447,34 @@ namespace HarmonixMetasound::MusicClock::Tests
 		return true;
 	}
 
+	// A clock attached to a source that is already paused takes the source's position, without reporting a seek.
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+		FMusicClockAttachedWhilePausedTest,
+		"Harmonix.Metasound.MusicClock.UMusicClock.AttachedWhilePausedHasAPosition",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	bool FMusicClockAttachedWhilePausedTest::RunTest(const FString&)
+	{
+		FTestClockSetup Setup;
+		Setup.Create(GetTransientPackage());
+		Setup.Start();
+		Setup.Tick(1.5);
+		Setup.Pause();
+		const TOptional<FMidiSongPos> SourcePos = Setup.Source->TryGetCurrentSongPos();
+		UTEST_TRUE("The source holds a position while paused", SourcePos.IsSet());
+
+		UMusicClock* LateClock = NewObject<UMusicClock>(GetTransientPackage());
+		LateClock->SetSource(TScriptInterface<IMusicSource>(Setup.Source));
+		Setup.TickNoAdvance();
+		LateClock->UpdateForGameFrame();
+
+		UTEST_EQUAL("The late clock is paused", LateClock->GetState(), EMusicClockState::Paused);
+		const TOptional<FMidiSongPos> LatePos = LateClock->TryGetCurrentSongPos();
+		UTEST_TRUE("The late clock has a position", LatePos.IsSet());
+		UTEST_NEARLY_EQUAL("At the source's position", LatePos->SecondsIncludingCountIn, SourcePos->SecondsIncludingCountIn, 0.001f);
+		UTEST_FALSE("Taking it up isn't a seek", LateClock->SeekedThisFrame());
+		return true;
+	}
+
 	// =========================================================================
 	// Test 5b: UMusicClock.DeltasAndRates
 	// Deltas and rates come from the current and previous positions

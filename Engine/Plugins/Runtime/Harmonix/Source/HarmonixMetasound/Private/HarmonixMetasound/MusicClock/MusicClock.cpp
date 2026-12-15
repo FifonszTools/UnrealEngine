@@ -278,10 +278,10 @@ void UMusicClock::UpdateForGameFrame()
 		bLoopedThisFrame = false;
 		bSeekedThisFrame = false;
 
-		// The position holds unless the source seeks. An anchored clock lagging in a pause hasn't reached the source's
-		// jumps yet, so it holds regardless.
+		// The position holds unless the source seeks, or the clock has none yet, e.g. when attached to a source already
+		// paused. An anchored clock lagging in a pause hasn't reached the source's jumps yet, so it holds regardless.
 		const Harmonix::ESourceJump Jump = SourcePtr->GetLatestTransition().Jump;
-		if (!bAnchoredOffset && Jump == Harmonix::ESourceJump::Seek)
+		if (!bAnchoredOffset && (Jump == Harmonix::ESourceJump::Seek || !CurrentPos))
 		{
 			PrevPos = CurrentPos;
 			FollowSourcePosition(*SourcePtr, Jump);
