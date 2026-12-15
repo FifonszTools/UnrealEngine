@@ -21,7 +21,6 @@ class AWorldPartitionHLOD;
 class ILevelEditor;
 class UPrimitiveComponent;
 class UWorldPartition;
-class UWorldPartitionEditorSettings;
 struct FWorldPartitionHLODEditorData;
 
 // Visibility level for HLOD settings
@@ -78,9 +77,6 @@ private:
 	static UE_API bool WriteHLODStats(UWorld* InWorld, const FString& InFilename);
 	static UE_API bool WriteHLODInputStats(UWorld* InWorld, const FString& InFilename);
 	
-	UE_API void OnWorldPartitionEditorSettingsChanged(const FName& PropertyName, const UWorldPartitionEditorSettings& WorldPartitionEditorSettings);
-	UE_API void ApplyHLODSettingsFiltering();
-
 	UE_API void OnColorHandlerPropertyChangedEvent(UObject* InObject, FPropertyChangedEvent& InPropertyChangedEvent);
 
 	void OnHLODActorRegistered(AWorldPartitionHLOD* Actor);
@@ -102,7 +98,6 @@ private:
 	bool bCachedShouldShowHLODsInEditor;
 	bool bForceHLODStateUpdate;
 	bool bForceHLODVisibilityUpdate;
-	bool bHLODSettingsFilteringActive;
 
 	TMap<TObjectKey<UWorldPartition>, TPimplPtr<FWorldPartitionHLODEditorData>> WorldPartitionsHLODEditorData;
 

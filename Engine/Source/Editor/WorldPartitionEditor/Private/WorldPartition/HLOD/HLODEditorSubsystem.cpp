@@ -26,14 +26,11 @@
 #include "WorldPartition/HLOD/HLODStats.h"
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/WorldPartitionActorDescInstance.h"
-#include "WorldPartition/WorldPartitionEditorSettings.h"
 #include "WorldPartition/WorldPartitionHLODsBuilder.h"
 #include "WorldPartition/WorldPartitionSubsystem.h"
 #include "WorldPartition/DataLayer/DataLayerManager.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/Package.h"
-
-#include "PropertyPermissionList.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(HLODEditorSubsystem)
 
@@ -172,21 +169,16 @@ void UWorldPartitionHLODEditorSubsystem::Initialize(FSubsystemCollectionBase& Co
 	CachedHLODMaxDrawDistance = 0;
 	bCachedShowHLODsOverLoadedRegions = false;
 	bCachedShouldShowHLODsInEditor = false;
-	bHLODSettingsFilteringActive = false;
 	
 	FWorldDelegates::OnPostWorldInitialization.AddUObject(this, &UWorldPartitionHLODEditorSubsystem::OnPostWorldInitialization);
 
 	GEngine->OnLevelActorListChanged().AddUObject(this, &UWorldPartitionHLODEditorSubsystem::ForceHLODStateUpdate);
-
-	UWorldPartitionEditorSettings::OnSettingsChanged().AddUObject(this, &UWorldPartitionHLODEditorSubsystem::OnWorldPartitionEditorSettingsChanged);
 
 	UWorldPartitionHLODsBuilder::GetOnWorldPartitionHLODBuildWithFiltersCompleted().AddUObject(this, &UWorldPartitionHLODEditorSubsystem::ForceHLODVisibilityUpdate);
 
 	// Saving an HLOD actor restores its persistent visibility (see AWorldPartitionHLOD::PreSave), so
 	// re-apply the visualization state after each save to keep HLODs hidden where they should be.
 	UPackage::PackageSavedWithContextEvent.AddWeakLambda(this, [this](const FString& PackageFileName, UPackage* Package, FObjectPostSaveContext ObjectSaveContext) { ForceHLODVisibilityUpdate(); });
-
-	ApplyHLODSettingsFiltering();
 
 	HLODActorEditorRegisteredHandle = AWorldPartitionHLOD::GetHLODActorEditorRegisteredDelegate().AddUObject(this, &UWorldPartitionHLODEditorSubsystem::OnHLODActorRegistered);
 	HLODActorEditorUnregisteredHandle = AWorldPartitionHLOD::GetHLODActorEditorUnregisteredDelegate().AddUObject(this, &UWorldPartitionHLODEditorSubsystem::OnHLODActorUnregistered);
@@ -239,8 +231,6 @@ void UWorldPartitionHLODEditorSubsystem::Deinitialize()
 	AWorldPartitionHLOD::GetHLODBuildEventDelegate().RemoveAll(this);
 
 	UWorldPartitionHLODsBuilder::GetOnWorldPartitionHLODBuildWithFiltersCompleted().RemoveAll(this);
-
-	UWorldPartitionEditorSettings::OnSettingsChanged().RemoveAll(this);
 
 	GEngine->OnLevelActorListChanged().RemoveAll(this);
 
@@ -562,36 +552,6 @@ void UWorldPartitionHLODEditorSubsystem::OnPostWorldInitialization(UWorld* InWor
 		check(!WorldPartitionsHLODEditorData.Contains(InWorld->GetWorldPartition()));
 		InWorld->OnWorldPartitionInitialized().AddUObject(this, &UWorldPartitionHLODEditorSubsystem::OnWorldPartitionInitialized);
 		InWorld->OnWorldPartitionUninitialized().AddUObject(this, &UWorldPartitionHLODEditorSubsystem::OnWorldPartitionUninitialized);
-	}
-}
-
-void UWorldPartitionHLODEditorSubsystem::OnWorldPartitionEditorSettingsChanged(const FName& InPropertyName, const UWorldPartitionEditorSettings& InWorldPartitionEditorSettings)
-{
-	if (InPropertyName == UWorldPartitionEditorSettings::GetEnableAdvancedHLODSettingsPropertyName())
-	{
-		ApplyHLODSettingsFiltering();
-	}
-}
-
-void UWorldPartitionHLODEditorSubsystem::ApplyHLODSettingsFiltering()
-{
-	static const FName PropertyPermissionListOwnerName = "AdvancedHLODSettingsFiltering";
-
-	if (bHLODSettingsFilteringActive != !GetDefault<UWorldPartitionEditorSettings>()->GetEnableAdvancedHLODSettings())
-	{
-		bHLODSettingsFilteringActive = !GetDefault<UWorldPartitionEditorSettings>()->GetEnableAdvancedHLODSettings();
-
-		if (!bHLODSettingsFilteringActive)
-		{
-			FPropertyEditorPermissionList::Get().UnregisterOwner(PropertyPermissionListOwnerName);
-		}
-		else
-		{
-			for (const TPair<TSoftObjectPtr<UStruct>, TSet<FName>>& StructProperties : StructsPropertiesVisibility.FindOrAdd(EHLODSettingsVisibility::BasicSettings))
-			{
-				FPropertyEditorPermissionList::Get().AddToAllowList(StructProperties.Key, StructProperties.Value.Array(), PropertyPermissionListOwnerName);
-			}
-		}
 	}
 }
 
