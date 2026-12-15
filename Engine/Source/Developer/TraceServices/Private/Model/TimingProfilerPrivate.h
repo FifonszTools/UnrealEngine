@@ -144,6 +144,9 @@ public:
 	/** The id to give the native sample points of this call site. */
 	uint32 AddVerseNativeCallSite(const FVerseNativeCallSite& CallSite);
 
+	/** Sets the call site of the ">native" leaves that carry this metadata, for the butterfly's call-site counts. */
+	void SetVerseNativeCallSiteOfMetadata(uint32 MetadataTimerId, uint32 CallSiteId);
+
 	// CPU
 
 	virtual IEditableTimeline<FTimingProfilerEvent>& GetCpuThreadEditableTimeline(uint32 ThreadId) override;

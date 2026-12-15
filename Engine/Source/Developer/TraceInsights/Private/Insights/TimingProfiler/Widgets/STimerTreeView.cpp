@@ -31,6 +31,7 @@
 #include "Insights/TimingProfiler/TimingProfilerManager.h"
 #include "Insights/TimingProfiler/ViewModels/TimerButterflyAggregator.h"
 #include "Insights/TimingProfiler/ViewModels/TimersViewColumnFactory.h"
+#include "Insights/TimingProfiler/ViewModels/VerseCallSites.h"
 #include "Insights/TimingProfiler/ViewModels/VerseTimerName.h"
 #include "Insights/TimingProfiler/Widgets/SFrameTrack.h"
 #include "Insights/TimingProfiler/Widgets/STimersViewTooltip.h"
@@ -398,13 +399,7 @@ TSharedPtr<SWidget> STimerTreeView::TreeView_GetMenuContent()
 			FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.FindInstance")
 		);
 
-		// Open Source in IDE
-		{
-			FString File;
-			uint32 Line = 0;
-			const bool bIsValidSource = bIsValidNode && SingleSelectedNode->GetSourceFileAndLine(File, Line);
-			AddOpenSourceMenuEntry(MenuBuilder, FTimerTreeViewCommands::Get().Command_OpenSource, bIsValidSource, File, Line);
-		}
+		AddTimerNodeSourceMenuEntry(MenuBuilder, FTimerTreeViewCommands::Get().Command_OpenSource, bIsValidNode ? SingleSelectedNode.Get() : nullptr);
 	}
 	MenuBuilder.EndSection();
 
@@ -1724,10 +1719,10 @@ void STimerTreeView::Reset()
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void STimerTreeView::SetTree(const TraceServices::FTimingProfilerButterflyNode& Root, TOptional<uint32> InFrameCount)
+void STimerTreeView::SetTree(const TraceServices::ITimingProfilerButterfly& Butterfly, const TraceServices::FTimingProfilerButterflyNode& Root)
 {
 	TreeNodes.Reset();
-	FrameCount = InFrameCount;
+	FrameCount = Butterfly.GetFrameCount();
 	FTimerNodePtr RootTimerNodePtr;
 
 	TSharedPtr<const TraceServices::IAnalysisSession> Session = FInsightsManager::Get()->GetSession();
@@ -1736,7 +1731,7 @@ void STimerTreeView::SetTree(const TraceServices::FTimingProfilerButterflyNode& 
 		const TraceServices::ITimingProfilerProvider* TimingProfilerProvider = TraceServices::ReadTimingProfilerProvider(*Session.Get());
 		if (TimingProfilerProvider)
 		{
-			RootTimerNodePtr = CreateTimerNodeRec(Root, *TimingProfilerProvider);
+			RootTimerNodePtr = CreateTimerNodeRec(Root, *TimingProfilerProvider, Butterfly);
 			if (RootTimerNodePtr)
 			{
 				// Mark the hot path. The child nodes are already sorted by InclTime (descending), so we just follow the first child.
@@ -1773,7 +1768,8 @@ void STimerTreeView::SetTree(const TraceServices::FTimingProfilerButterflyNode& 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FTimerNodePtr STimerTreeView::CreateTimerNodeRec(const TraceServices::FTimingProfilerButterflyNode& Node, const TraceServices::ITimingProfilerProvider& TimingProfilerProvider)
+FTimerNodePtr STimerTreeView::CreateTimerNodeRec(const TraceServices::FTimingProfilerButterflyNode& Node, const TraceServices::ITimingProfilerProvider& TimingProfilerProvider,
+	const TraceServices::ITimingProfilerButterfly& Butterfly)
 {
 	if (Node.Timer == nullptr)
 	{
@@ -1848,11 +1844,22 @@ FTimerNodePtr STimerTreeView::CreateTimerNodeRec(const TraceServices::FTimingPro
 	AggregatedStats.MedianExclusiveTime = NanTimeValue;
 	TimerNodePtr->SetAggregatedStats(AggregatedStats);
 
+	const TConstArrayView<TraceServices::FVerseNativeCallSiteSampleCount> VerseCallSiteCounts = Butterfly.GetVerseNativeCallSiteCounts(Node);
+	if (!VerseCallSiteCounts.IsEmpty())
+	{
+		TSharedPtr<const TraceServices::IAnalysisSession> Session = FInsightsManager::Get()->GetSession();
+		if (Session)
+		{
+			TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session.Get());
+			TimerNodePtr->SetVerseCallSites(MakeVerseCallSites(TimingProfilerProvider, VerseCallSiteCounts));
+		}
+	}
+
 	for (const TraceServices::FTimingProfilerButterflyNode* ChildNodePtr : Node.Children)
 	{
 		if (ChildNodePtr != nullptr)
 		{
-			FTimerNodePtr ChildTimerNodePtr = CreateTimerNodeRec(*ChildNodePtr, TimingProfilerProvider);
+			FTimerNodePtr ChildTimerNodePtr = CreateTimerNodeRec(*ChildNodePtr, TimingProfilerProvider, Butterfly);
 			if (ChildTimerNodePtr)
 			{
 				TimerNodePtr->AddChildAndSetParent(ChildTimerNodePtr);

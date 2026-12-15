@@ -1160,6 +1160,36 @@ bool FVerseCallSiteTableTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVerseCallSitesFromCountsTest, GetTraceInsightsUnitTestBaseName() + TEXT("VerseCallSitesFromCounts"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FVerseCallSitesFromCountsTest::RunTest(const FString& Parameters)
+{
+	using namespace VerseCallSitesTests;
+	using namespace UE::Insights::TimingProfiler;
+	using FSampleCount = TraceServices::FVerseNativeCallSiteSampleCount;
+
+	FStubProvider Provider;
+	AddCallSites(Provider);
+
+	const FSampleCount Counts[] =
+	{
+		{ .CallSiteId = 2, .SampleCount = 1 },
+		{ .CallSiteId = 4, .SampleCount = 3 },
+		{ .CallSiteId = 0, .SampleCount = 3 },
+		{ .CallSiteId = 99, .SampleCount = 5 },
+	};
+	const TArray<FVerseCallSite> CallSites = MakeVerseCallSites(Provider, Counts);
+	if (TestEqual(TEXT("Known call sites only"), CallSites.Num(), 3))
+	{
+		TestTrue(TEXT("Most samples first, a tie to the lower caller id"), CallSites[0].CallerTimerId == Caller && CallSites[0].Line == 5 && CallSites[0].SampleCount == 3);
+		TestTrue(TEXT("A native alone on its stack keeps no caller"), CallSites[1].CallerTimerId == FNativeCallSite::NoCaller && CallSites[1].SampleCount == 3);
+		TestTrue(TEXT("Then fewer samples"), CallSites[2].CallerTimerId == Caller && CallSites[2].Line == 9 && CallSites[2].SampleCount == 1);
+	}
+	TestTrue(TEXT("No counts, no call sites"), MakeVerseCallSites(Provider, {}).IsEmpty());
+
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVerseSpanCallSiteTest, GetTraceInsightsUnitTestBaseName() + TEXT("VerseSpanCallSite"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 
 bool FVerseSpanCallSiteTest::RunTest(const FString& Parameters)
