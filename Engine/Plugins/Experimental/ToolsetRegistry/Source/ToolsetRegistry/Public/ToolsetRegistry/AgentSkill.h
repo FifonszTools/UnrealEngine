@@ -142,9 +142,9 @@ public:
 	/**
 	 * Creates a new AgentSkill.
 	 * This should ONLY be called after getting explicit direction or permission from the user.
-	 * Prefer a Markdown skill: pass skill://<PluginName> as FolderPath to write Skills/<AssetName>/SKILL.md in that enabled plugin.
+	 * Prefer a Markdown skill: pass skill://<PluginName> as FolderPath to write Skills/<AssetName>/SKILL.md in that enabled plugin, or skill://Game to write it in the project.
 	 * A content folder path creates a Blueprint skill asset instead.
-	 * @param FolderPath skill://<PluginName> for a Markdown skill, or the content folder for a Blueprint skill i.e. /Game/Skills/.
+	 * @param FolderPath skill://<PluginName>, or skill://Game for the project, for a Markdown skill; or the content folder for a Blueprint skill i.e. /Game/Skills/.
 	 * @param AssetName The name of the skill to create i.e. my-skill. A Markdown skill name allows only letters, digits, '-' and '_'.
 	 * @param Description The brief description of the skill.
 	 * @param Details Detailed information about how to use the skill.

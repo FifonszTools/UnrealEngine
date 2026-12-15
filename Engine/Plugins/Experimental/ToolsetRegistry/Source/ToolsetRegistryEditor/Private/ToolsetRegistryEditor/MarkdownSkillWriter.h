@@ -5,7 +5,7 @@
 
 namespace UE::ToolsetRegistry::Private
 {
-	/** Lets CreateSkill and UpdateSkill write the Skills/<name>/SKILL.md bundles of enabled, mounted plugins. Game thread. */
+	/** Lets CreateSkill and UpdateSkill write the Skills/<name>/SKILL.md bundles of enabled, mounted plugins and of the project. Game thread. */
 	void StartMarkdownSkillWriter();
 
 	/** Withdraws the writer, after which both tools refuse skill:// paths. Game thread. */

@@ -13,6 +13,7 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "PluginDescriptor.h"
+#include "SourceControlHelpers.h"
 #include "ToolsetRegistry/AgentSkill.h"
 #include "ToolsetRegistry/ToolsetRegistrySettings.h"
 
@@ -196,6 +197,107 @@ bool FMarkdownSkillWriterTest::RunTest(const FString& Parameters)
 	UAgentSkillToolset::SetSkillWritePathPermissionList().AddAllowListItem(DenyOwner, Location + TEXT("/"));
 	TestTrue(TEXT("A skill inside the writable paths is updated"), UAgentSkillToolset::UpdateSkill(Id, FString(TEXT("Written again")), TOptional<FAgentSkillDetails>()));
 	UAgentSkillToolset::SetSkillWritePathPermissionList().UnregisterOwner(DenyOwner);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMarkdownProjectSkillWriterTest, "AIAssistant.AgentMarkdownSkills.CreateAndUpdateProject",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMarkdownProjectSkillWriterTest::RunTest(const FString& Parameters)
+{
+	IConsoleObject* RescanObject = IConsoleManager::Get().FindConsoleObject(TEXT("AgentMarkdownSkills.Refresh"), /*bTrackFrequentCalls*/ false);
+	IConsoleCommand* Rescan = RescanObject ? RescanObject->AsCommand() : nullptr;
+	if (!Rescan)
+	{
+		AddInfo(TEXT("Skipped: AgentMarkdownSkills.Enabled is off."));
+		return true;
+	}
+
+	const FString Location(TEXT("skill://Game"));
+	const TSharedPtr<IPlugin> NamesakePlugin = IPluginManager::Get().FindPlugin(TEXT("Game"));
+	if (!FPaths::IsProjectFilePathSet() || (NamesakePlugin && NamesakePlugin->IsEnabled() && NamesakePlugin->IsMounted()))
+	{
+		AddInfo(TEXT("Skipped: there is no project, or an enabled plugin has the name the project's skills are published under."));
+		return true;
+	}
+
+	// Nothing stands in for the project, so the skill is written to its real Skills directory, where source control would open it for add.
+	if (USourceControlHelpers::IsEnabled())
+	{
+		AddInfo(TEXT("Skipped: source control is enabled."));
+		return true;
+	}
+
+	FPathPermissionList SavedPermissions = UAgentSkillToolset::GetSkillPathPermissionList();
+	FPathPermissionList SavedWritePermissions = UAgentSkillToolset::GetSkillWritePathPermissionList();
+	UToolsetRegistrySettings* Settings = GetMutableDefault<UToolsetRegistrySettings>();
+	TArray<FString> SavedAllowedNames = Settings->AgentSkillAllowedNames;
+	TArray<FString> SavedBlockedNames = Settings->AgentSkillBlockedNames;
+	Settings->AgentSkillAllowedNames.Reset();
+	Settings->AgentSkillBlockedNames.Reset();
+	UAgentSkillToolset::SetSkillPathPermissionList() = FPathPermissionList();
+	UAgentSkillToolset::SetSkillWritePathPermissionList() = FPathPermissionList();
+
+	IFileManager& FileManager = IFileManager::Get();
+	const FString ProjectDirectory = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
+	auto FindSkillsDirectories = [&FileManager, &ProjectDirectory]()
+	{
+		TArray<FString> Directories;
+		FileManager.IterateDirectory(*ProjectDirectory, [&Directories](const TCHAR* Path, bool bDirectory)
+		{
+			if (bDirectory && FPaths::GetCleanFilename(Path).Equals(TEXT("skills"), ESearchCase::IgnoreCase))
+			{
+				Directories.Add(Path);
+			}
+
+			return true;
+		});
+		return Directories;
+	};
+
+	const TArray<FString> SkillsDirectoriesBefore = FindSkillsDirectories();
+	const FString Name = TEXT("writer-test-") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	const FString Id = Location + TEXT("/") + Name;
+	ON_SCOPE_EXIT
+	{
+		for (const FString& SkillsDirectory : FindSkillsDirectories())
+		{
+			FileManager.DeleteDirectory(*FPaths::Combine(SkillsDirectory, Name), /*bRequireExists*/ false, /*bTree*/ true);
+			if (!SkillsDirectoriesBefore.Contains(SkillsDirectory))
+			{
+				// Not a tree delete, so a directory that gained other content meanwhile stays.
+				FileManager.DeleteDirectory(*SkillsDirectory);
+			}
+		}
+
+		Settings->AgentSkillAllowedNames = MoveTemp(SavedAllowedNames);
+		Settings->AgentSkillBlockedNames = MoveTemp(SavedBlockedNames);
+		UAgentSkillToolset::SetSkillPathPermissionList() = MoveTemp(SavedPermissions);
+		UAgentSkillToolset::SetSkillWritePathPermissionList() = MoveTemp(SavedWritePermissions);
+		Rescan->Execute(TArray<FString>(), nullptr, *GLog);
+		UE::ToolsetRegistry::PublishAgentSkillSnapshotNow();
+	};
+
+	FAgentSkillDetails Details;
+	Details.Instructions = TEXT("Project body");
+	TestEqual(TEXT("Create in the project returns the skill ID"), UAgentSkillToolset::CreateSkill(Location, Name, TEXT("Project fixture"), Details), Id);
+	TestEqual(TEXT("A created project skill is listed with its description"), UAgentSkillToolset::ListSkills().FindRef(Id), FString(TEXT("Project fixture")));
+
+	// A case-sensitive file system can hold several spellings of the directory; the writer picks the one the scan reads.
+	const bool bWritten = FindSkillsDirectories().ContainsByPredicate([&FileManager, &Name](const FString& SkillsDirectory)
+	{
+		return FileManager.FileExists(*FPaths::Combine(SkillsDirectory, Name, TEXT("SKILL.md")));
+	});
+	TestTrue(TEXT("The skill is written to a skills directory of the project"), bWritten);
+
+	FAgentSkillDetails Edited;
+	Edited.Instructions = TEXT("Changed body");
+	TestTrue(TEXT("Update of a project skill succeeds"), UAgentSkillToolset::UpdateSkill(Id, FString(TEXT("Changed fixture")), Edited));
+	TestEqual(TEXT("The updated description is listed"), UAgentSkillToolset::ListSkills().FindRef(Id), FString(TEXT("Changed fixture")));
+	TestTrue(TEXT("The updated body is readable"), UAgentSkillToolset::GetSkills({ Id }).FindRef(Id).Instructions.TrimEnd().EndsWith(TEXT("\n\nChanged body")));
+
+	TestFalse(TEXT("An ID in the wrong case is not updated"), UAgentSkillToolset::UpdateSkill(TEXT("skill://game/") + Name, FString(TEXT("Not written")), Edited));
+	TestEqual(TEXT("The description is unchanged after the refused update"), UAgentSkillToolset::ListSkills().FindRef(Id), FString(TEXT("Changed fixture")));
 	return true;
 }
 

@@ -12,6 +12,7 @@
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "Interfaces/IPluginManager.h"
+#include "Misc/App.h"
 #include "Misc/Char.h"
 #include "Misc/FileHelper.h"
 #include "Misc/NamePermissionList.h"
@@ -66,25 +67,56 @@ namespace UE::ToolsetRegistry::Private::MarkdownSkillWriter
 		return UAgentSkillToolset::GetSkills({ Id }).Contains(Id);
 	}
 
-	static TSharedPtr<IPlugin> FindSourcePlugin(const FString& Name)
+	/** Returns the listed Markdown skill whose ID differs from Id only in case, or an empty string. A listed ID is one the caller may read. */
+	static FString FindListedIdIgnoringCase(const FString& Id)
 	{
-		TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(Name);
-		if (Plugin && Plugin->IsEnabled() && Plugin->IsMounted())
+		for (const TPair<FString, FString>& Listed : UAgentSkillToolset::ListSkills())
 		{
-			return Plugin;
+			if (Listed.Key.StartsWith(SkillIdScheme, ESearchCase::CaseSensitive) && Listed.Key.Equals(Id, ESearchCase::IgnoreCase) && !Listed.Key.Equals(Id, ESearchCase::CaseSensitive))
+			{
+				return Listed.Key;
+			}
 		}
 
-		return nullptr;
+		return FString();
+	}
+
+	// The name the skill scan publishes the project's own Skills directory under. A different name here writes nothing lasting: CreateSkill removes what the scan does not publish.
+	constexpr TCHAR ProjectSourceName[] = TEXT("Game");
+
+	/** Where the skills of one ID source segment live on disk. */
+	struct FSkillSource
+	{
+		FString Name;
+		FString Directory;
+		bool bProject = false;
+	};
+
+	/** Resolves a source name as the skill scan does: an enabled, mounted plugin first, then the project under its fixed name. */
+	static TOptional<FSkillSource> FindSkillSource(const FString& Name)
+	{
+		const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(Name);
+		if (Plugin && Plugin->IsEnabled() && Plugin->IsMounted())
+		{
+			return FSkillSource{ Plugin->GetName(), FPaths::ConvertRelativePathToFull(Plugin->GetBaseDir()) };
+		}
+
+		if (Name.Equals(ProjectSourceName, ESearchCase::IgnoreCase) && FApp::HasProjectName() && FPaths::IsProjectFilePathSet())
+		{
+			return FSkillSource{ ProjectSourceName, FPaths::ConvertRelativePathToFull(FPaths::ProjectDir()), /*bProject*/ true };
+		}
+
+		return {};
 	}
 
 	/**
-	 * Returns the directory the skill scan reads for a plugin, under its on-disk spelling; a plugin with none gets Skills/.
+	 * Returns the directory the skill scan reads for a plugin or the project, under its on-disk spelling; one with none gets Skills/.
 	 * DirectoryExists can't pick the spelling: the Unix platform file matches it case-insensitively, but writes use the literal path.
 	 */
-	static FString FindSkillsDirectory(const FString& PluginDirectory)
+	static FString FindSkillsDirectory(const FString& SourceDirectory)
 	{
 		FString SkillsDirectory;
-		IFileManager::Get().IterateDirectory(*PluginDirectory, [&SkillsDirectory](const TCHAR* Path, bool bDirectory)
+		IFileManager::Get().IterateDirectory(*SourceDirectory, [&SkillsDirectory](const TCHAR* Path, bool bDirectory)
 		{
 			const FString Name = FPaths::GetCleanFilename(Path);
 			if (!bDirectory || !Name.Equals(TEXT("skills"), ESearchCase::IgnoreCase))
@@ -104,7 +136,7 @@ namespace UE::ToolsetRegistry::Private::MarkdownSkillWriter
 
 		if (SkillsDirectory.IsEmpty())
 		{
-			SkillsDirectory = FPaths::Combine(PluginDirectory, TEXT("Skills"));
+			SkillsDirectory = FPaths::Combine(SourceDirectory, TEXT("Skills"));
 		}
 
 		return SkillsDirectory;
@@ -182,23 +214,23 @@ namespace UE::ToolsetRegistry::Private::MarkdownSkillWriter
 	static FString CreateSkill(const FString& Location, const FString& Name, const FString& InDescription, const FString& Instructions, FString& OutError)
 	{
 		check(IsInGameThread());
-		FStringView PluginName(Location);
-		if (!PluginName.StartsWith(SkillIdScheme, ESearchCase::CaseSensitive))
+		FStringView SourceName(Location);
+		if (!SourceName.StartsWith(SkillIdScheme, ESearchCase::CaseSensitive))
 		{
-			OutError = FString::Printf(TEXT("%s is not a Markdown skill location. Pass skill://<PluginName>."), *Location);
+			OutError = FString::Printf(TEXT("%s is not a Markdown skill location. Pass skill://<PluginName>, or skill://Game for the project."), *Location);
 			return FString();
 		}
 
-		PluginName.RightChopInline(TCString<TCHAR>::Strlen(SkillIdScheme));
-		if (PluginName.EndsWith(TEXT('/')))
+		SourceName.RightChopInline(TCString<TCHAR>::Strlen(SkillIdScheme));
+		if (SourceName.EndsWith(TEXT('/')))
 		{
-			PluginName.LeftChopInline(1);
+			SourceName.LeftChopInline(1);
 		}
 
-		const TSharedPtr<IPlugin> Plugin = FindSourcePlugin(FString(PluginName));
-		if (!Plugin)
+		const TOptional<FSkillSource> Source = FindSkillSource(FString(SourceName));
+		if (!Source)
 		{
-			OutError = FString::Printf(TEXT("%s does not name an enabled, mounted plugin. Pass skill://<PluginName>."), *Location);
+			OutError = FString::Printf(TEXT("%s names neither an enabled, mounted plugin nor the project. Pass skill://<PluginName>, or skill://Game for the project."), *Location);
 			return FString();
 		}
 
@@ -221,20 +253,39 @@ namespace UE::ToolsetRegistry::Private::MarkdownSkillWriter
 			return FString();
 		}
 
-		FString Id = FString::Printf(TEXT("%s%s/%s"), SkillIdScheme, *Plugin->GetName(), *Name);
+		FString Id = FString::Printf(TEXT("%s%s/%s"), SkillIdScheme, *Source->Name, *Name);
 		if (!UAgentSkillToolset::GetSkillPathPermissionList().PassesStartsWithFilter(Id) || !UAgentSkillToolset::GetSkillWritePathPermissionList().PassesStartsWithFilter(Id))
 		{
 			OutError = FString::Printf(TEXT("%s is not permitted here."), *Id);
+			if (Source->bProject)
+			{
+				// Some editors let skills be written to chosen plugins only, never to the project.
+				OutError += TEXT(" Pass skill://<PluginName> to write to a plugin instead.");
+			}
+
 			return FString();
 		}
 
-		const FString SkillsDirectory = FindSkillsDirectory(FPaths::ConvertRelativePathToFull(Plugin->GetBaseDir()));
+		const FString SkillsDirectory = FindSkillsDirectory(Source->Directory);
 		const FString BundleDirectory = FPaths::Combine(SkillsDirectory, Name);
 		const FString File = FPaths::Combine(BundleDirectory, SkillFileName);
 		IFileManager& FileManager = IFileManager::Get();
 		if (FileManager.FileExists(*File))
 		{
-			OutError = FString::Printf(TEXT("%s already exists. Use UpdateSkill to change it."), *Id);
+			// A case-insensitive file system also matches a bundle whose name differs in case, so the error names the skill that is there.
+			FString ExistingName = Name;
+			FileManager.IterateDirectory(*SkillsDirectory, [&ExistingName, &Name](const TCHAR* Path, bool bDirectory)
+			{
+				const FString Candidate = FPaths::GetCleanFilename(Path);
+				if (!bDirectory || !Candidate.Equals(Name, ESearchCase::IgnoreCase))
+				{
+					return true;
+				}
+
+				ExistingName = Candidate;
+				return !Candidate.Equals(Name, ESearchCase::CaseSensitive);
+			});
+			OutError = FString::Printf(TEXT("%s%s/%s already exists. Use UpdateSkill to change it."), SkillIdScheme, *Source->Name, *ExistingName);
 			return FString();
 		}
 
@@ -304,13 +355,19 @@ namespace UE::ToolsetRegistry::Private::MarkdownSkillWriter
 			return false;
 		}
 
-		// Only a skill the caller can read may be edited, which also limits edits to valid bundles of mounted plugins.
-		FString PluginName;
+		// Only a skill the caller can read may be edited, which also limits edits to valid bundles of mounted plugins and the project.
+		FString SourceName;
 		FString Name;
 		if (!Id.StartsWith(SkillIdScheme, ESearchCase::CaseSensitive) || !IsReadable(Id)
-			|| !Id.RightChop(TCString<TCHAR>::Strlen(SkillIdScheme)).Split(TEXT("/"), &PluginName, &Name, ESearchCase::CaseSensitive) || !IsValidSkillName(Name))
+			|| !Id.RightChop(TCString<TCHAR>::Strlen(SkillIdScheme)).Split(TEXT("/"), &SourceName, &Name, ESearchCase::CaseSensitive) || !IsValidSkillName(Name))
 		{
 			OutError = FString::Printf(TEXT("%s is not a Markdown skill listed by ListSkills."), *Id);
+			const FString ListedId = FindListedIdIgnoringCase(Id);
+			if (!ListedId.IsEmpty())
+			{
+				OutError += FString::Printf(TEXT(" IDs are case-sensitive. Did you mean %s?"), *ListedId);
+			}
+
 			return false;
 		}
 
@@ -320,12 +377,12 @@ namespace UE::ToolsetRegistry::Private::MarkdownSkillWriter
 			return false;
 		}
 
-		const TSharedPtr<IPlugin> Plugin = FindSourcePlugin(PluginName);
-		const FString File = Plugin ? FPaths::Combine(FindSkillsDirectory(FPaths::ConvertRelativePathToFull(Plugin->GetBaseDir())), Name, SkillFileName) : FString();
+		const TOptional<FSkillSource> Source = FindSkillSource(SourceName);
+		const FString File = Source ? FPaths::Combine(FindSkillsDirectory(Source->Directory), Name, SkillFileName) : FString();
 		TArray<uint8> OldBytes;
-		if (!Plugin || !FFileHelper::LoadFileToArray(OldBytes, *File, FILEREAD_Silent))
+		if (!Source || !FFileHelper::LoadFileToArray(OldBytes, *File, FILEREAD_Silent))
 		{
-			OutError = FString::Printf(TEXT("%s has no SKILL.md in a mounted plugin to edit."), *Id);
+			OutError = FString::Printf(TEXT("%s has no SKILL.md in a mounted plugin or the project to edit."), *Id);
 			return false;
 		}
 
