@@ -158,6 +158,7 @@ void FAnimBlueprintDanglingRerouteSpec::Define()
 		{
 			return;
 		}
+		CA_ASSUME(Alpha);
 		UEdGraphPin* Source = Alpha->LinkedTo[0];
 		const UClass* SourceClass = Source->GetOwningNode()->GetClass();
 		UK2Node_Knot* Knot = AddReroute(*Alpha);
