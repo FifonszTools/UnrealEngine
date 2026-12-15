@@ -147,7 +147,7 @@ FFXSystem::FFXSystem(ERHIFeatureLevel::Type InFeatureLevel, EShaderPlatform InSh
 	// The registration also involves defining the list of flags possibly used in GPUSortManager::AddTask()
 	if (GPUSortManager)
 	{
-		GPUSortManager->Register(FGPUSortKeyGenDelegate::CreateLambda([this](FRHICommandListImmediate& RHICmdList, int32 BatchId, int32 NumElementsInBatch, EGPUSortFlags Flags, FRHIUnorderedAccessView* KeysUAV, FRHIUnorderedAccessView* ValuesUAV)
+		GPUSortClientId = GPUSortManager->Register(FGPUSortKeyGenDelegate::CreateLambda([this](FRHICommandListImmediate& RHICmdList, int32 BatchId, int32 NumElementsInBatch, EGPUSortFlags Flags, FRHIUnorderedAccessView* KeysUAV, FRHIUnorderedAccessView* ValuesUAV)
 		{ 
 			GenerateSortKeys(RHICmdList, BatchId, NumElementsInBatch, Flags, KeysUAV, ValuesUAV);
 		}), 
@@ -158,6 +158,10 @@ FFXSystem::FFXSystem(ERHIFeatureLevel::Type InFeatureLevel, EShaderPlatform InSh
 
 FFXSystem::~FFXSystem()
 {
+	if (GPUSortManager)
+	{
+		GPUSortManager->Unregister(GPUSortClientId);
+	}
 	ensure(GPUSimulations.Num() == 0);
 	ensure(VectorFields.Num() == 0);
 }
@@ -208,6 +212,10 @@ void FFXSystem::OnMarkPendingKill()
 			VectorFields.Empty();
 
 			DestroyGPUSimulation();
+
+			// A detached scene extension no longer calls PreInitViews, which resets this, and the sort callback stays registered until destruction.
+			UE::TScopeLock Lock(AddSortedGPUSimulationMutex);
+			SimulationsToSort.Reset();
 		}
 	);
 }

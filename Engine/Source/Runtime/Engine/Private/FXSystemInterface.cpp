@@ -10,6 +10,7 @@
 #include "FXSystem.h"
 #include "Particles/FXSystemSet.h"
 #include "GPUSortManager.h"
+#include "Misc/App.h"
 #include "SceneInterface.h"
 #include "RenderingThread.h"
 #include "RHIGlobals.h"
@@ -23,6 +24,43 @@ namespace FXConsoleVariables
 		TEXT("Allow particles to be sorted on the GPU."),
 		ECVF_ReadOnly | ECVF_Preview
 		);
+}
+
+namespace UE::FX::SceneExtension::Private
+{
+	static bool GEnable = false;
+	static FAutoConsoleVariableRef CVarEnable(
+		TEXT("fx.SceneExtension.Enable"),
+		GEnable,
+		TEXT("When on, scenes created from now on run Cascade and Niagara GPU simulation from renderer scene extensions instead of the FX system interface. ")
+		TEXT("Read at scene creation: existing scenes keep their path until they are recreated."),
+		ECVF_Default
+	);
+
+	static bool GInNewScene = false;
+}
+
+bool UE::FX::SceneExtension::IsEnabled()
+{
+	return Private::GEnable;
+}
+
+bool UE::FX::SceneExtension::ShouldCreateForNewScene()
+{
+	// Matches the conditions FRendererModule::AllocateScene creates scene extensions under.
+	return Private::GInNewScene && IsEnabled() && GIsRHIInitialized && GIsClient && FApp::CanEverRender() && !GUsingNullRHI && !IsRunningDedicatedServer() && !IsRunningCommandlet();
+}
+
+UE::FX::SceneExtension::FNewSceneScope::FNewSceneScope()
+	: bPreviousInNewScene(Private::GInNewScene)
+{
+	check(IsInGameThread());
+	Private::GInNewScene = true;
+}
+
+UE::FX::SceneExtension::FNewSceneScope::~FNewSceneScope()
+{
+	Private::GInNewScene = bPreviousInNewScene;
 }
 
 TMap<FName, FCreateCustomFXSystemDelegate> FFXSystemInterface::CreateCustomFXDelegates;

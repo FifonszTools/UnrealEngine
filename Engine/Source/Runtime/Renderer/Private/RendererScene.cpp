@@ -693,6 +693,9 @@ FScene::FScene(UWorld* InWorld, bool bInRequiresHitProxies, bool bInIsEditorScen
 
 	InstanceCullingOcclusionQueryRenderer = new FInstanceCullingOcclusionQueryRenderer;
 
+	// Covers the FX systems below and the scene extensions created with them.
+	const UE::FX::SceneExtension::FNewSceneScope NewSceneScope;
+
 	if (World)
 	{
 		if (World->FXSystem)

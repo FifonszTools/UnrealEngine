@@ -117,6 +117,29 @@ inline bool RHISupportsGPUParticles()
 		&& GSupportsTexture3D;
 }
 
+namespace UE::FX::SceneExtension
+{
+	/** fx.SceneExtension.Enable: Cascade and Niagara run from renderer scene extensions instead of the FX system interface. */
+	ENGINE_API bool IsEnabled();
+
+	/** Read when a scene's FX systems are created. False outside FNewSceneScope: FX systems added to an existing scene have no extension behind them. */
+	ENGINE_API bool ShouldCreateForNewScene();
+
+	/** Game thread. Held while a scene is constructed, from creating its FX systems to creating its scene extensions. */
+	class FNewSceneScope
+	{
+	public:
+		ENGINE_API FNewSceneScope();
+		ENGINE_API ~FNewSceneScope();
+
+		FNewSceneScope(const FNewSceneScope&) = delete;
+		FNewSceneScope& operator=(const FNewSceneScope&) = delete;
+
+	private:
+		bool bPreviousInNewScene;
+	};
+}
+
 class FFXSystemInterface;
 class FGPUSortManager;
 DECLARE_DELEGATE_RetVal_ThreeParams(FFXSystemInterface*, FCreateCustomFXSystemDelegate, ERHIFeatureLevel::Type, EShaderPlatform, FGPUSortManager*);

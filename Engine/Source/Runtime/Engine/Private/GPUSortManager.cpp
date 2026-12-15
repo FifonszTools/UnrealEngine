@@ -14,6 +14,7 @@
 #include "FXSystem.h" // FXConsoleVariables::bAllowGPUSorting
 
 #include "RenderGraphUtils.h"
+#include "RenderingThread.h"
 
 //*****************************************************************************
 
@@ -508,6 +509,10 @@ void FGPUSortManager::FSortBatch::UpdateProcessingOrder()
 
 void FGPUSortManager::FSortBatch::GenerateKeys(FRHICommandListImmediate& RHICmdList, const FGPUSortManager::FCallbackArray& InCallbacks, EGPUSortFlags KeyGenLocation)
 {
+	if (bCancelled)
+	{
+		return;
+	}
 	const int32 InitialIndex = 0;
 	FRHIUnorderedAccessView* KeyValueUAVs[] = { SortBuffers->GetKeyBufferUAV(InitialIndex), DynamicValueBuffer->ValueBuffers.Last().UInt32UAV };
 	FRHITransitionInfo KeyValueUAVTransitions[] = {
@@ -537,6 +542,10 @@ void FGPUSortManager::FSortBatch::GenerateKeys(FRHICommandListImmediate& RHICmdL
 void FGPUSortManager::FSortBatch::SortAndResolve(FRHICommandListImmediate& RHICmdList, EShaderPlatform InShaderPlatform)
 {
 	check(SortBuffers && DynamicValueBuffer);
+	if (bCancelled)
+	{
+		return;
+	}
 	const FValueBufferArray& ValueBuffers = DynamicValueBuffer->ValueBuffers;
 	if (ValueBuffers.Num())
 	{
@@ -641,6 +650,7 @@ auto FGPUSortManager::GetPrecisionString(EGPUSortFlags BatchFlags) -> TCHAR cons
 	return RHI_BREADCRUMB_FORCE_STRING_LITERAL(EnumHasAnyFlags(BatchFlags, EGPUSortFlags::LowPrecisionKeys) ? TEXT("LowPrecision") : TEXT("HighPrecision"));
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FGPUSortManager::FGPUSortManager(ERHIFeatureLevel::Type InFeatureLevel)
 	: FGPUSortManager(GetFeatureLevelShaderPlatform(InFeatureLevel))
 {
@@ -670,19 +680,107 @@ FGPUSortManager::~FGPUSortManager()
 
 	ReleaseSortBuffers();
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-void FGPUSortManager::Register(const FGPUSortKeyGenDelegate& CallbackDelegate, EGPUSortFlags UsedFlags, const FName& InName)
+FGPUSortManager::FClientId FGPUSortManager::Register(const FGPUSortKeyGenDelegate& CallbackDelegate, EGPUSortFlags UsedFlags, const FName& InName)
 {
 	// Callbacks must only have a single value format otherwise we can't tell which UAV to pass to it.
 	// A system could use two callbacks to generate the initial values if ultimately required.
 	check(HasEither(UsedFlags, EGPUSortFlags::ValuesAsInt32, EGPUSortFlags::ValuesAsG16R16F));
 
-	Settings.AllowedFlags |= UsedFlags;
+	const FClientId ClientId = NextClientId.fetch_add(1, std::memory_order_relaxed);
+	ModifyClients([CallbackDelegate, UsedFlags, InName, ClientId](FGPUSortManager& Manager)
+	{
+		Manager.Settings.AllowedFlags |= UsedFlags;
 
-	FCallbackInfo& Callback = Callbacks.AddDefaulted_GetRef();
-	Callback.Delegate = CallbackDelegate;
-	Callback.Flags = UsedFlags;
-	Callback.Name = InName;
+		FCallbackInfo& Callback = Manager.Callbacks.AddDefaulted_GetRef();
+		Callback.Delegate = CallbackDelegate;
+		Callback.Flags = UsedFlags;
+		Callback.Name = InName;
+		Callback.Id = ClientId;
+	});
+	return ClientId;
+}
+
+void FGPUSortManager::Unregister(FClientId ClientId)
+{
+	ModifyClients([ClientId](FGPUSortManager& Manager)
+	{
+		const int32 CallbackIndex = Manager.Callbacks.IndexOfByPredicate([ClientId](const FCallbackInfo& Callback) { return Callback.Id == ClientId; });
+		if (CallbackIndex == INDEX_NONE)
+		{
+			return;
+		}
+		const EGPUSortFlags ClientFlags = Manager.Callbacks[CallbackIndex].Flags;
+		Manager.Callbacks.RemoveAt(CallbackIndex);
+
+		Manager.Settings.AllowedFlags = EGPUSortFlags::None;
+		for (const FCallbackInfo& Callback : Manager.Callbacks)
+		{
+			Manager.Settings.AllowedFlags |= Callback.Flags;
+		}
+
+		// Assumes clients unregister together at teardown with no batch pending; revisit if one can leave mid-frame, as this would drop the others' work.
+		for (FSortBatch& SortBatch : Manager.SortBatches)
+		{
+			if (EnumHasAnyFlags(SortBatch.Flags, ClientFlags & EGPUSortFlags::AnyKeyPrecision) && EnumHasAnyFlags(SortBatch.Flags, ClientFlags & EGPUSortFlags::AnyKeyGenLocation))
+			{
+				SortBatch.bCancelled = true;
+			}
+		}
+
+		if (Manager.Callbacks.IsEmpty() && Manager.SortBatches.IsEmpty())
+		{
+			Manager.DynamicValueBufferPool.Empty();
+			Manager.ReleaseSortBuffers();
+		}
+	});
+}
+
+FGPUSortManager::FListenerId FGPUSortManager::AddListener(EGPUSortListenerEvent Event, TFunction<void(FRHICommandListImmediate&)>&& Listener)
+{
+	const FListenerId ListenerId = NextClientId.fetch_add(1, std::memory_order_relaxed);
+	ModifyClients([Event, ListenerId, Listener = MoveTemp(Listener)](FGPUSortManager& Manager) mutable
+	{
+		FPostPreRenderEvent& TargetEvent = Event == EGPUSortListenerEvent::PostPreRender ? Manager.PreRenderListeners : Manager.PostRenderListeners;
+		Manager.Listeners.Add(ListenerId, TPair<EGPUSortListenerEvent, FDelegateHandle>(Event, TargetEvent.AddLambda(MoveTemp(Listener))));
+	});
+	return ListenerId;
+}
+
+void FGPUSortManager::RemoveListener(FListenerId ListenerId)
+{
+	ModifyClients([ListenerId](FGPUSortManager& Manager)
+	{
+		TPair<EGPUSortListenerEvent, FDelegateHandle> Listener;
+		if (Manager.Listeners.RemoveAndCopyValue(ListenerId, Listener))
+		{
+			FPostPreRenderEvent& TargetEvent = Listener.Key == EGPUSortListenerEvent::PostPreRender ? Manager.PreRenderListeners : Manager.PostRenderListeners;
+			TargetEvent.Remove(Listener.Value);
+		}
+	});
+}
+
+bool FGPUSortManager::HasClients() const
+{
+	UE::TScopeLock Lock(ClientsMutex);
+	return Callbacks.Num() > 0;
+}
+
+void FGPUSortManager::ModifyClients(TUniqueFunction<void(FGPUSortManager&)>&& Function)
+{
+	if (IsInParallelRenderingThread())
+	{
+		UE::TScopeLock Lock(ClientsMutex);
+		Function(*this);
+		return;
+	}
+
+	ENQUEUE_RENDER_COMMAND(FGPUSortManagerModifyClients)(
+		[Manager = TRefCountPtr<FGPUSortManager>(this), Function = MoveTemp(Function)](FRHICommandListImmediate&) mutable
+		{
+			Manager->ModifyClients(MoveTemp(Function));
+		});
 }
 
 bool FGPUSortManager::AddTask(FRHICommandListBase& RHICmdList, FAllocationInfo& OutInfo, int32 ValueCount, EGPUSortFlags TaskFlags)
@@ -886,7 +984,10 @@ void FGPUSortManager::OnPreRender(FRDGBuilder& GraphBuilder)
 					SortBatch.GenerateKeys(RHICmdList, Callbacks, EGPUSortFlags::KeyGenAfterPreRender);
 				}
 			}
+			PreRenderListeners.Broadcast(RHICmdList);
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			PostPreRenderEvent.Broadcast(RHICmdList);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 	);
 }
@@ -931,9 +1032,19 @@ void FGPUSortManager::OnPostRenderOpaque(FRDGBuilder& GraphBuilder)
 					SortBatch.SortBuffers = nullptr;
 				}
 			}
+			PostRenderListeners.Broadcast(RHICmdList);
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			PostPostRenderEvent.Broadcast(RHICmdList);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 			ResetDynamicValuesBuffers(RHICmdList);
+
+			// Deferred release from an Unregister that happened while batches were pending.
+			if (Callbacks.IsEmpty())
+			{
+				DynamicValueBufferPool.Empty();
+				ReleaseSortBuffers();
+			}
 		}
 	);
 }

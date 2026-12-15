@@ -47,6 +47,14 @@ public class CascadeRuntime : ModuleRules
 		if (Target.Type != TargetType.Server)
 		{
 			PrivateDependencyModuleNames.Add("Renderer");
+
+			// SceneExtensions.h
+			PrivateIncludePaths.Add(System.IO.Path.Combine(EngineDirectory, "Source/Runtime/Renderer/Private"));
+			PrivateDefinitions.Add("WITH_CASCADE_SCENE_EXTENSION=1");
+		}
+		else
+		{
+			PrivateDefinitions.Add("WITH_CASCADE_SCENE_EXTENSION=0");
 		}
 
 		// DerivedDataCache usage in ParticleModulesBase.cpp and SubUVAnimation.cpp is wrapped in

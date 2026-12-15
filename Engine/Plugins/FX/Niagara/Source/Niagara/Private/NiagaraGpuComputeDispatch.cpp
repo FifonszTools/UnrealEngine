@@ -254,7 +254,7 @@ FNiagaraGpuComputeDispatch::FNiagaraGpuComputeDispatch(ERHIFeatureLevel::Type In
 	// The registration also involves defining the list of flags possibly used in GPUSortManager::AddTask()
 	if (GPUSortManager)
 	{
-		GPUSortManager->Register(
+		GPUSortClientId = GPUSortManager->Register(
 			FGPUSortKeyGenDelegate::CreateLambda(
 				[this](FRHICommandListImmediate& RHICmdList, int32 BatchId, int32 NumElementsInBatch, EGPUSortFlags Flags, FRHIUnorderedAccessView* KeysUAV, FRHIUnorderedAccessView* ValuesUAV)
 				{
@@ -268,15 +268,14 @@ FNiagaraGpuComputeDispatch::FNiagaraGpuComputeDispatch(ERHIFeatureLevel::Type In
 		if (FNiagaraUtilities::AllowComputeShaders(GetShaderPlatform()))
 		{
 			// Because of culled indirect draw args, we have to update the draw indirect buffer after the sort key generation
-			GPUSortManager->PostPreRenderEvent.AddLambda(
+			GPUSortPostPreRenderListener = GPUSortManager->AddListener(EGPUSortListenerEvent::PostPreRender,
 				[this](FRHICommandListImmediate& RHICmdList)
 				{
 					GPUInstanceCounterManager.UpdateDrawIndirectBuffers(this, RHICmdList, ENiagaraGPUCountUpdatePhase::PreOpaque);
 				}
 			);
 
-			GPUSortManager->PostPostRenderEvent.AddLambda
-			(
+			GPUSortPostPostRenderListener = GPUSortManager->AddListener(EGPUSortListenerEvent::PostPostRender,
 				[this](FRHICommandListImmediate& RHICmdList)
 				{
 					GPUInstanceCounterManager.UpdateDrawIndirectBuffers(this, RHICmdList, ENiagaraGPUCountUpdatePhase::PostOpaque);
@@ -302,6 +301,13 @@ FNiagaraGpuComputeDispatch::FNiagaraGpuComputeDispatch(ERHIFeatureLevel::Type In
 
 FNiagaraGpuComputeDispatch::~FNiagaraGpuComputeDispatch()
 {
+	if (GPUSortManager)
+	{
+		GPUSortManager->Unregister(GPUSortClientId);
+		GPUSortManager->RemoveListener(GPUSortPostPreRenderListener);
+		GPUSortManager->RemoveListener(GPUSortPostPostRenderListener);
+	}
+
 	FinishDispatches();
 
 	AsyncGpuTraceHelper->Reset();
@@ -1200,6 +1206,7 @@ void FNiagaraGpuComputeDispatch::ExecuteTicks(FRDGBuilder& GraphBuilder, TConstS
 	{
 		return;
 	}
+
 	const int32 StageStartTotalDispatches = TotalDispatchesThisFrame;
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FNiagaraGpuComputeDispatch_ExecuteTicks);
@@ -2454,6 +2461,15 @@ void FNiagaraGpuComputeDispatch::OnMarkPendingKill()
 {
 	FNiagaraWorldManager::OnComputeDispatchInterfaceDestroyed(this);
 	FFXSystemInterface::OnMarkPendingKill();
+
+	// A detached scene extension no longer calls PreInitViews, which resets this, and the sort callback stays registered until destruction.
+	ENQUEUE_RENDER_COMMAND(NiagaraResetSortTasks)(
+		[this](FRHICommandListImmediate&)
+		{
+			UE::TScopeLock Lock(AddSortedGPUSimulationMutex);
+			SimulationsToSort.Reset();
+		}
+	);
 }
 
 bool FNiagaraGpuComputeDispatch::AddSortedGPUSimulation(FRHICommandListBase& RHICmdList, FNiagaraGPUSortInfo& SortInfo)

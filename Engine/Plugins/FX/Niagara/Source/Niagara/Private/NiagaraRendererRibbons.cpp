@@ -645,13 +645,15 @@ public:
 	FNiagaraGpuRibbonsDataManager(FNiagaraGpuComputeDispatchInterface* InOwnerInterface)
 		: FNiagaraGpuComputeDataManager(InOwnerInterface)
 	{
-		FGPUSortManager* SortManager = InOwnerInterface->GetGPUSortManager();
-		SortManager->PostPreRenderEvent.AddRaw(this, &FNiagaraGpuRibbonsDataManager::OnPostPreRender);
-		SortManager->PostPostRenderEvent.AddRaw(this, &FNiagaraGpuRibbonsDataManager::OnPostPostRender);
+		SortManager = InOwnerInterface->GetGPUSortManager();
+		PostPreRenderListener = SortManager->AddListener(EGPUSortListenerEvent::PostPreRender, [this](FRHICommandListImmediate& RHICmdList) { OnPostPreRender(RHICmdList); });
+		PostPostRenderListener = SortManager->AddListener(EGPUSortListenerEvent::PostPostRender, [this](FRHICommandListImmediate& RHICmdList) { OnPostPostRender(RHICmdList); });
 	}
 
 	virtual ~FNiagaraGpuRibbonsDataManager()
 	{
+		SortManager->RemoveListener(PostPreRenderListener);
+		SortManager->RemoveListener(PostPostRenderListener);
 	}
 
 	static FName GetManagerName()
@@ -745,6 +747,10 @@ private:
 	uint64									FrameCounter = 0;
 
 	UE::FMutex								AllocateGuard;
+
+	TRefCountPtr<FGPUSortManager>			SortManager;
+	FGPUSortManager::FListenerId			PostPreRenderListener = 0;
+	FGPUSortManager::FListenerId			PostPostRenderListener = 0;
 
 	void OnPostPreRender(FRHICommandListImmediate& RHICmdList)
 	{

@@ -6,6 +6,7 @@
 #include "NiagaraGpuComputeDebug.h"
 #include "NiagaraGpuComputeDebugInterface.h"
 #include "NiagaraGpuReadbackManager.h"
+#include "NiagaraSceneExtension.h"
 
 #include "Engine/World.h"
 #include "FXSystem.h"
@@ -31,7 +32,15 @@ FNiagaraGpuComputeDispatchInterface* FNiagaraGpuComputeDispatchInterface::Get(UW
 
 FNiagaraGpuComputeDispatchInterface* FNiagaraGpuComputeDispatchInterface::Get(FSceneInterface* Scene)
 {
-	return Scene ? Get(Scene->GetFXSystem()) : nullptr;
+	if (Scene == nullptr)
+	{
+		return nullptr;
+	}
+	if (FNiagaraGpuComputeDispatchInterface* SceneExtensionDispatcher = FNiagaraSceneExtension::FindDispatcher(*Scene))
+	{
+		return SceneExtensionDispatcher;
+	}
+	return Get(Scene->GetFXSystem());
 }
 
 FNiagaraGpuComputeDispatchInterface* FNiagaraGpuComputeDispatchInterface::Get(FFXSystemInterface* FXSceneInterface)

@@ -8,6 +8,7 @@ the same VectorVM byte code / compute shader code
 ==============================================================================*/
 #pragma once
 
+#include "GPUSortManager.h"
 #include "FXSystem.h"
 #include "GameTime.h"
 #include "GlobalDistanceFieldParameters.h"
@@ -117,6 +118,8 @@ public:
 	virtual void PostRenderOpaque(FRDGBuilder& GraphBuilder, TConstStridedView<FSceneView> Views, FSceneUniformBuffer &SceneUniformBuffer, bool bAllowGPUParticleUpdate) override;
 
 	// FNiagaraGpuComputeDispatchInterface Impl
+	void MarkOwnedBySceneExtension() { bOwnedBySceneExtension = true; }
+
 	virtual void FlushPendingTicks_GameThread() override;
 	virtual void FlushAndWait_GameThread() override;
 	// FNiagaraGpuComputeDispatchInterface Impl
@@ -215,6 +218,9 @@ private:
 
 	/** The shared GPUSortManager, used to register GPU sort tasks in order to generate sorted particle indices per emitter. */
 	TRefCountPtr<FGPUSortManager> GPUSortManager;
+	FGPUSortManager::FClientId GPUSortClientId = 0;
+	FGPUSortManager::FListenerId GPUSortPostPreRenderListener = 0;
+	FGPUSortManager::FListenerId GPUSortPostPostRenderListener = 0;
 	/** All sort tasks registered in AddSortedGPUSimulation(). Holds all the data required in GenerateSortKeys(). */
 	TArray<FNiagaraGPUSortInfo> SimulationsToSort;
 

@@ -40,6 +40,7 @@
 #include "NiagaraTrace.h"
 #include "NiagaraTypeRegistry.h"
 #include "NiagaraGpuComputeDispatch.h"
+#include "NiagaraSceneExtension.h"
 #include "Misc/CoreDelegates.h"
 #include "NiagaraDebuggerClient.h"
 #include "Particles/FXBudget.h"
@@ -536,6 +537,10 @@ void INiagaraModule::StartupModule()
 		FNiagaraGpuComputeDispatch::Name,
 		FCreateCustomFXSystemDelegate::CreateLambda([](ERHIFeatureLevel::Type InFeatureLevel, EShaderPlatform InShaderPlatform, FGPUSortManager* InGPUSortManager) -> FFXSystemInterface*
 	{
+		if (UE::FX::SceneExtension::ShouldCreateForNewScene())
+		{
+			return UE::Niagara::SceneExtension::CreateFXSystemStub();
+		}
 		return new FNiagaraGpuComputeDispatch(InFeatureLevel, InShaderPlatform, InGPUSortManager);
 	}));
 

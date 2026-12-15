@@ -46,6 +46,7 @@
 #include "GPUMessaging.h"
 #include "GPUScene.h"
 #include "GPUSortManager.h"
+#include "GPUSortManagerSceneExtension.h"
 #include "HairStrands/HairStrandsData.h"
 #include "HairStrands/HairStrandsRendering.h"
 #include "HairStrandsInterface.h"
@@ -298,7 +299,7 @@ static void RenderOpaqueFX(
 	// Before the sort manager so sorts requested by extensions this frame are processed.
 	SceneRenderer.GetSceneExtensionsRenderers().PostRenderOpaque(GraphBuilder);
 
-	if (FGPUSortManager* GPUSortManager = FXSystem ? FXSystem->GetGPUSortManager() : nullptr)
+	for (FGPUSortManager* GPUSortManager : FGPUSortManagerSceneExtension::GetManagers(SceneRenderer.Scene, FXSystem))
 	{
 		GPUSortManager->OnPostRenderOpaque(GraphBuilder);
 	}
@@ -1492,7 +1493,7 @@ void FMobileSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSceneRenderU
 	if (FXSystem)
 	{
 		FXSystem->PreRender(GraphBuilder, GetSceneViews(), GetSceneUniforms(), true /*bAllowGPUParticleUpdate*/);
-		if (FGPUSortManager* GPUSortManager = FXSystem->GetGPUSortManager())
+		for (FGPUSortManager* GPUSortManager : FGPUSortManagerSceneExtension::GetManagers(Scene, FXSystem))
 		{
 			// if GPUSortManager::OnPostRenderOpaque is called below (from RenderOpaqueFX) we must also call OnPreRender (as it sets up
 			// the internal state of the GPUSortManager).  Any optimization to skip this block needs to take that into consideration.
@@ -2104,12 +2105,9 @@ void FMobileSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSceneRenderU
 	else // !bRendererOutputFinalSceneColor
 	{
 		// We need to call the GPU sort manager to reset the indirect draw buffers, etc, that were used in the depth only pass
-		if (FXSystem)
+		for (FGPUSortManager* GPUSortManager : FGPUSortManagerSceneExtension::GetManagers(Scene, FXSystem))
 		{
-			if (FGPUSortManager* GPUSortManager = FXSystem->GetGPUSortManager())
-			{
-				GPUSortManager->OnPostRenderOpaque(GraphBuilder);
-			}
+			GPUSortManager->OnPostRenderOpaque(GraphBuilder);
 		}
 	}
 

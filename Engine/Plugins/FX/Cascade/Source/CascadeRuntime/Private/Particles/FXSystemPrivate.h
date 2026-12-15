@@ -313,6 +313,7 @@ private:
 
 	/** The shared GPUSortManager, used to register GPU sort tasks in order to generate sorted particle indices per emitter. */
 	TRefCountPtr<FGPUSortManager> GPUSortManager;
+	FGPUSortManager::FClientId GPUSortClientId = 0;
 	/** All sort tasks registered in AddSortedGPUSimulation(). Holds all the data required in GenerateSortKeys(). */
 	TArray<FParticleSimulationSortInfo> SimulationsToSort;
 

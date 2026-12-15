@@ -55,6 +55,9 @@ public class Niagara : ModuleRules
 				"Shaders"
 			});
 
+		// SceneExtensions.h
+		PrivateIncludePaths.Add(Path.Combine(EngineDirectory, "Source/Runtime/Renderer/Private"));
+
         if (Target.bBuildWithEditorOnlyData)
         {
             PrivateDependencyModuleNames.Add("DerivedDataCache");

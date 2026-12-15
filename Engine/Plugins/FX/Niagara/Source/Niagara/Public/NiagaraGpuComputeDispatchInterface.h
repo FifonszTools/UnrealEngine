@@ -185,6 +185,8 @@ public:
 
 	inline bool IsOutsideSceneRenderer() const { return bIsOutsideSceneRenderer; }
 
+	inline bool IsOwnedBySceneExtension() const { return bOwnedBySceneExtension; }
+
 	inline bool IsFirstViewFamily() const { return bIsFirstViewFamily; }
 	inline bool IsLastViewFamily() const { return bIsLastViewFamily; }
 
@@ -249,6 +251,7 @@ protected:
 	TConstStridedView<FSceneView>			SimulationSceneViews;
 
 	bool									bIsOutsideSceneRenderer = false;
+	bool									bOwnedBySceneExtension = false;
 	bool									bIsFirstViewFamily = true;
 	bool									bIsLastViewFamily = true;
 

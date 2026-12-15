@@ -54,6 +54,7 @@
 #include "GPUMessaging.h"
 #include "GPUScene.h"
 #include "GPUSortManager.h"
+#include "GPUSortManagerSceneExtension.h"
 #include "HairStrands/HairStrandsComposition.h"
 #include "HairStrands/HairStrandsData.h"
 #include "HairStrands/HairStrandsDebug.h"
@@ -707,7 +708,7 @@ static void RenderOpaqueFX(
 	// Before the sort manager so sorts requested by extensions this frame are processed.
 	SceneRenderer.GetSceneExtensionsRenderers().PostRenderOpaque(GraphBuilder);
 
-	if (FGPUSortManager* GPUSortManager = FXSystem ? FXSystem->GetGPUSortManager() : nullptr)
+	for (FGPUSortManager* GPUSortManager : FGPUSortManagerSceneExtension::GetManagers(SceneRenderer.Scene, FXSystem))
 	{
 		GPUSortManager->OnPostRenderOpaque(GraphBuilder);
 	}
@@ -1620,7 +1621,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 		SCOPE_CYCLE_COUNTER(STAT_FDeferredShadingSceneRenderer_FXSystem_PreRender);
 		const bool bAllowGPUParticleUpdate = IsHeadLink();
 		FXSystem->PreRender(GraphBuilder, GetSceneViews(), GetSceneUniforms(), bAllowGPUParticleUpdate);
-		if (FGPUSortManager* GPUSortManager = FXSystem->GetGPUSortManager())
+		for (FGPUSortManager* GPUSortManager : FGPUSortManagerSceneExtension::GetManagers(Scene, FXSystem))
 		{
 			GPUSortManager->OnPreRender(GraphBuilder);
 		}
@@ -2183,12 +2184,9 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 		}
 
 		// We need to call the GPU sort manager to reset the indirect draw buffers, etc, that were used in the depth only pass
-		if (FXSystem)
+		for (FGPUSortManager* GPUSortManager : FGPUSortManagerSceneExtension::GetManagers(Scene, FXSystem))
 		{
-			if (FGPUSortManager* GPUSortManager = FXSystem->GetGPUSortManager())
-			{
-				GPUSortManager->OnPostRenderOpaque(GraphBuilder);
-			}
+			GPUSortManager->OnPostRenderOpaque(GraphBuilder);
 		}
 
 		FroxelRenderer = RenderOcclusionLambda();

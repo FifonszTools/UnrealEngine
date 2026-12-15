@@ -11,6 +11,8 @@
 #include "Templates/RefCounting.h"
 #include "RHI.h"
 #include "RenderResource.h"
+#include "Templates/Function.h"
+#include <atomic>
 
 /**
  * Copy one uint buffer into several overlapping targets.
@@ -161,6 +163,12 @@ ENUM_CLASS_FLAGS(EGPUSortFlags)
  */
 DECLARE_DELEGATE_SixParams(FGPUSortKeyGenDelegate, FRHICommandListImmediate&, int32, int32, EGPUSortFlags, FRHIUnorderedAccessView*, FRHIUnorderedAccessView*);
 
+enum class EGPUSortListenerEvent : uint8
+{
+	PostPreRender,
+	PostPostRender,
+};
+
 /**
  * A manager that handles different GPU sort tasks. 
  * Each task has different constraints about when the data can be generated and when the sorted results need to be available.
@@ -170,6 +178,9 @@ DECLARE_DELEGATE_SixParams(FGPUSortKeyGenDelegate, FRHICommandListImmediate&, in
 class FGPUSortManager : public FRefCountedObject
 {
 public:
+
+	/** 0 is never a valid id. */
+	typedef uint32 FClientId;
 
 	/** Information about the bindings for a given sort task. */
 	struct FAllocationInfo
@@ -211,6 +222,7 @@ private:
 		EGPUSortFlags Flags = EGPUSortFlags::None;
 		/** The name of this client system. Used for GPU markers. */
 		FName Name;
+		FClientId Id = 0;
 	};
 
 	typedef TArray<FCallbackInfo> FCallbackArray;
@@ -369,6 +381,9 @@ private:
 		/** This batch processing order in the frame. */
 		ESortBatchProcessingOrder ProcessingOrder = ESortBatchProcessingOrder::Undefined;
 
+		/** Set when a client that may have tasks in this batch unregistered: the batch is released without being sorted. */
+		bool bCancelled = false;
+
 		/** Compute the processing order from the current value of Flags. */
 		void UpdateProcessingOrder();
 
@@ -418,7 +433,19 @@ public:
 	 * @param UsedFlags - The possibly used flags for each of the client system tasks, used to perform some optimizations.
 	 * @param InName - A name defining this client system, used for GPU markers.
 	 */
-	ENGINE_API void Register(const FGPUSortKeyGenDelegate& CallbackDelegate, EGPUSortFlags UsedFlags, const FName& InName);	
+	ENGINE_API FClientId Register(const FGPUSortKeyGenDelegate& CallbackDelegate, EGPUSortFlags UsedFlags, const FName& InName);
+
+	/** The scene owns the manager, so clients must unregister before their callback's objects are destroyed. */
+	ENGINE_API void Unregister(FClientId ClientId);
+
+	typedef uint32 FListenerId;
+
+	/** Called on the rendering thread after each sort pass. Remove before the listener's objects are destroyed; removal from the game thread applies on the rendering thread. */
+	ENGINE_API FListenerId AddListener(EGPUSortListenerEvent Event, TFunction<void(FRHICommandListImmediate&)>&& Listener);
+	ENGINE_API void RemoveListener(FListenerId ListenerId);
+
+	/** Registration from the game thread applies on the rendering thread, so flush rendering commands first to see it. */
+	ENGINE_API bool HasClients() const;
 
 	/**
 	 * Add a GPU sort task to process this frame. Tasks are expected to be created before OnPreRender() gets called.
@@ -451,19 +478,26 @@ public:
 	 */
 	ENGINE_API void OnPostRenderOpaque(class FRDGBuilder& GraphBuilder);
 
-	/**
-	 * Event to register and receive post-prerender notification.
-	 */	
 	DECLARE_EVENT_OneParam(FGPUSortManager, FPostPreRenderEvent, FRHICommandListImmediate&);
+	DECLARE_EVENT_OneParam(FGPUSortManager, FPostPostRenderEvent, FRHICommandListImmediate&);
+
+	UE_DEPRECATED(6.0, "Use AddListener(EGPUSortListenerEvent::PostPreRender, ...) and RemoveListener() instead.")
 	FPostPreRenderEvent PostPreRenderEvent;
 
-	/**
-	 * Event to register and receive post-postrender notification.
-	 */
-	DECLARE_EVENT_OneParam(FGPUSortManager, FPostPostRenderEvent, FRHICommandListImmediate&);
-	FPostPreRenderEvent PostPostRenderEvent;
+	UE_DEPRECATED(6.0, "Use AddListener(EGPUSortListenerEvent::PostPostRender, ...) and RemoveListener() instead.")
+	FPostPostRenderEvent PostPostRenderEvent;
 
 private:
+
+	/** Runs immediately on rendering threads, so registering from a frame's render tasks takes effect that frame; the game thread defers to a render command. */
+	void ModifyClients(TUniqueFunction<void(FGPUSortManager&)>&& Function);
+
+	/** Rendering tasks can register concurrently, e.g. Niagara data managers created during parallel mesh gathering. */
+	mutable UE::FMutex ClientsMutex;
+
+	FPostPreRenderEvent PreRenderListeners;
+	FPostPreRenderEvent PostRenderListeners;
+	TMap<FListenerId, TPair<EGPUSortListenerEvent, FDelegateHandle>> Listeners;
 
 	/** A helper to test that a flag has one and exactly one of A or B. */
 	static inline bool HasEither(EGPUSortFlags Flags, EGPUSortFlags A, EGPUSortFlags B);
@@ -527,4 +561,6 @@ private:
 
 	/** The current shader platform, used to access the global shader map. */
 	EShaderPlatform ShaderPlatform;
+
+	std::atomic<FClientId> NextClientId = 1;
 };

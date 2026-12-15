@@ -8,12 +8,17 @@
 #include "Components/SceneComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "EngineModule.h"
 #include "HAL/PlatformProcess.h"
 #include "NiagaraSoloReasonEnum.h"
 #include "Async/TaskGraphInterfaces.h"
+#include "ComponentRecreateRenderStateContext.h"
+#include "Engine/Level.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/App.h"
+#include "RendererInterface.h"
 #include "RenderingThread.h"
+#include "SceneInterface.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/WorldSettings.h"
 #include "NiagaraComponent.h"
@@ -30,6 +35,7 @@
 #include "NiagaraWorldManager.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
+#include "UObject/UObjectIterator.h"
 #include "UObject/UnrealType.h"
 
 namespace NiagaraComponentLifecycleTestsLocal
@@ -174,7 +180,7 @@ namespace NiagaraComponentLifecycleTestsLocal
 	/**
 	 * Game world created without an FX system, so FNiagaraGpuComputeDispatchInterface::Get returns null and
 	 * UNiagaraComponent::IsWorldReadyToRun() is false: the state a world is in before its scene has the GPU compute dispatch
-	 * that system instances need. MakeReady() creates the FX system the same way UWorld::RecreateScene does.
+	 * that system instances need. MakeReady() gives the world a new scene with an FX system, as UWorld::RecreateScene does.
 	 */
 	class FNotReadyTestWorld
 	{
@@ -227,7 +233,37 @@ namespace NiagaraComponentLifecycleTestsLocal
 
 		void MakeReady()
 		{
-			World->CreateFXSystem();
+			// Scene extensions are created with their scene, so adding an FX system to the existing scene is not enough.
+			TArray<FComponentRecreateRenderStateContext> RecreateRenderStateContexts;
+			for (TObjectIterator<UActorComponent> It; It; ++It)
+			{
+				if (It->IsRegistered() && It->GetWorld() == World)
+				{
+					RecreateRenderStateContexts.Emplace(*It);
+				}
+			}
+
+			FWorldDelegates::OnPreRecreateScene.Broadcast(World);
+			for (ULevel* Level : World->GetLevels())
+			{
+				Level->ReleaseRenderingResources();
+			}
+
+			IRendererModule& RendererModule = GetRendererModule();
+			// Detach the scene first: its teardown flags registered components that still resolve to it.
+			FSceneInterface* OldScene = World->Scene;
+			World->Scene = nullptr;
+			OldScene->Release();
+			RendererModule.AllocateScene(World, World->RequiresHitProxies(), true);
+			World->UpdateParameterCollectionInstances(true, true);
+
+			for (ULevel* Level : World->GetLevels())
+			{
+				Level->InitializeRenderingResources();
+				Level->PrecomputedVisibilityHandler.UpdateScene(World->Scene);
+				Level->PrecomputedVolumeDistanceField.UpdateScene(World->Scene);
+			}
+			FWorldDelegates::OnPostRecreateScene.Broadcast(World);
 		}
 
 		/**

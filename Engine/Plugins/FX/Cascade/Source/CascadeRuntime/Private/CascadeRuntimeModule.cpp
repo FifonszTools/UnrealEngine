@@ -17,6 +17,7 @@
 #include "Misc/CoreDelegates.h"
 #include "Modules/ModuleManager.h"
 #include "ParticleHelper.h"
+#include "Particles/CascadeSceneExtension.h"
 #include "Particles/FXSystemPrivate.h"
 #include "Particles/ParticleEventManager.h"
 #include "Particles/ParticleSystemComponent.h"
@@ -46,6 +47,12 @@ void FCascadeRuntimeModule::StartupModule()
 	FFXSystemInterface::RegisterDefaultFXSystem(FCreateDefaultFXSystemDelegate::CreateStatic(
 		[](ERHIFeatureLevel::Type InFeatureLevel, EShaderPlatform InShaderPlatform, FGPUSortManager* InGPUSortManager) -> FFXSystemInterface*
 		{
+#if WITH_CASCADE_SCENE_EXTENSION
+			if (UE::FX::SceneExtension::ShouldCreateForNewScene())
+			{
+				return UE::Cascade::SceneExtension::CreateFXSystemStub();
+			}
+#endif
 			return new FFXSystem(InFeatureLevel, InShaderPlatform, InGPUSortManager);
 		}));
 	bRegisteredDefaultFXSystem = true;

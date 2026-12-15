@@ -25,6 +25,7 @@
 #include "GPUMessaging.h"
 #include "GPUScene.h"
 #include "GPUSortManager.h"
+#include "GPUSortManagerSceneExtension.h"
 #include "HairStrands/HairStrandsData.h"
 #include "HitProxies.h"
 #include "InstanceCulling/InstanceCullingContext.h"
@@ -647,12 +648,12 @@ void FMobileSceneRenderer::RenderHitProxies(FRDGBuilder& GraphBuilder, const FSc
 
 	// Notify the FX system that the scene is about to be rendered.
 	// TODO: These should probably be moved to scene extensions
-	FGPUSortManager* GPUSortManager = FXSystem && Views.IsValidIndex(0) ? FXSystem->GetGPUSortManager() : nullptr;
+	const FGPUSortManagerSceneExtension::FManagers GPUSortManagers = FGPUSortManagerSceneExtension::GetManagers(Scene, Views.IsValidIndex(0) ? FXSystem : nullptr);
 	if (FXSystem && Views.IsValidIndex(0))
 	{
 		FXSystem->PreRender(GraphBuilder, GetSceneViews(), GetSceneUniforms(), false);
 	}
-	if (GPUSortManager)
+	for (FGPUSortManager* GPUSortManager : GPUSortManagers)
 	{
 		GPUSortManager->OnPreRender(GraphBuilder);
 	}
@@ -684,7 +685,7 @@ void FMobileSceneRenderer::RenderHitProxies(FRDGBuilder& GraphBuilder, const FSc
 	// After PreRender to keep the extension callback order, before the sort manager so sorts requested here are processed.
 	GetSceneExtensionsRenderers().PostRenderOpaque(GraphBuilder);
 
-	if (GPUSortManager)
+	for (FGPUSortManager* GPUSortManager : GPUSortManagers)
 	{
 		GPUSortManager->OnPostRenderOpaque(GraphBuilder);
 	}
@@ -775,12 +776,12 @@ void FDeferredShadingSceneRenderer::RenderHitProxies(FRDGBuilder& GraphBuilder, 
 
 	// Notify the FX system that the scene is about to be rendered.
 	// TODO: These should probably be moved to scene extensions
-	FGPUSortManager* GPUSortManager = FXSystem && Views.IsValidIndex(0) ? FXSystem->GetGPUSortManager() : nullptr;
+	const FGPUSortManagerSceneExtension::FManagers GPUSortManagers = FGPUSortManagerSceneExtension::GetManagers(Scene, Views.IsValidIndex(0) ? FXSystem : nullptr);
 	if (FXSystem && Views.IsValidIndex(0))
 	{
 		FXSystem->PreRender(GraphBuilder, GetSceneViews(), GetSceneUniforms(), false);
 	}
-	if (GPUSortManager)
+	for (FGPUSortManager* GPUSortManager : GPUSortManagers)
 	{
 		GPUSortManager->OnPreRender(GraphBuilder);
 	}
@@ -794,7 +795,7 @@ void FDeferredShadingSceneRenderer::RenderHitProxies(FRDGBuilder& GraphBuilder, 
 	// Before the sort manager so sorts requested here are processed.
 	GetSceneExtensionsRenderers().PostRenderOpaque(GraphBuilder);
 
-	if (GPUSortManager)
+	for (FGPUSortManager* GPUSortManager : GPUSortManagers)
 	{
 		GPUSortManager->OnPostRenderOpaque(GraphBuilder);
 	}
