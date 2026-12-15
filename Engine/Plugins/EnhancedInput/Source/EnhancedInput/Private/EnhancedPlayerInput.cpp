@@ -1691,6 +1691,7 @@ void UEnhancedPlayerInput::PrepareInputDelegatesForEvaluation(const TArray<UInpu
 
 		TObjectPtr<const UInputAction> Action = ActionPair.Key;
 		FInputActionInstance& ActionData = ActionPair.Value;
+		ActionData.EvaluationDeltaTime = NonDilatedDeltaTime;
 		ETriggerState TriggerState = ETriggerState::None;
 		bool bSameTickFullPulse = false;
 		const FActionProcessing Processing = (Action && HasActionProcessing()) ? GetActionProcessing(*Action) : FActionProcessing();

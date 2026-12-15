@@ -2,6 +2,8 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "InputActionProcessorTest.h"
+#include "EnhancedInputComponent.h"
+#include "GameFramework/PlayerInput.h"
 #include "InputTestFramework.h"
 #include "InputTriggers.h"
 #include "Misc/AutomationTest.h"
@@ -50,6 +52,49 @@ namespace UE::EnhancedInput::ActionProcessorTest
 			InOutUnprocessedTime += TickDelta;
 		}
 	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInputStackEvaluatedTest, "Input.Stack.Evaluated", UE::EnhancedInput::ActionProcessorTest::TestFlags)
+
+bool FInputStackEvaluatedTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::EnhancedInput::ActionProcessorTest;
+
+	UControllablePlayer& Data = APlayerWithAnAxisAction(*this);
+	UPlayerInput& Input = ProcessingInput(Data);
+	UEnhancedInputComponent* Blocker = NewObject<UEnhancedInputComponent>(Data.InputComponent->GetOuter());
+	UEnhancedInputComponent* Top = NewObject<UEnhancedInputComponent>(Data.InputComponent->GetOuter());
+	const TArray<UInputComponent*> Stack = { Data.InputComponent.Get(), Blocker, Top };
+	int32 Calls = 0;
+	TArray<UInputComponent*> Observed;
+	const FDelegateHandle Handle = UPlayerInput::OnInputStackEvaluated.AddLambda(
+		[&](UPlayerInput& Source, TConstArrayView<UInputComponent*> Evaluated)
+		{
+			if (&Source == &Input)
+			{
+				++Calls;
+				Observed.Reset();
+				Observed.Append(Evaluated);
+			}
+		});
+
+	Blocker->bBlockInput = true;
+	Input.ProcessInputStack(Stack, TickDelta, false);
+	TestTrue(TEXT("The evaluated range includes the blocker in stack order"),
+		Observed.Num() == 2 && Observed[0] == Blocker && Observed[1] == Top);
+	Blocker->bBlockInput = false;
+	Input.ProcessInputStack(Stack, TickDelta, false);
+	TestTrue(TEXT("A second pass sees the entire stack"), Observed == Stack);
+	Input.ProcessInputStack({}, TickDelta, false);
+	TestTrue(TEXT("An empty pass clears eligibility"), Observed.IsEmpty());
+	TestEqual(TEXT("One notification per pass"), Calls, 3);
+	{
+		UE::Input::FScopedAllowOffGameThreadInputEvaluation AsyncScope;
+		Input.ProcessInputStack(Stack, TickDelta, false);
+	}
+	UPlayerInput::OnInputStackEvaluated.Remove(Handle);
+	TestEqual(TEXT("Async evaluation on the game thread does not notify"), Calls, 3);
+	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInputActionProcessorValueTest, "Input.ActionProcessor.Value", UE::EnhancedInput::ActionProcessorTest::TestFlags)
@@ -105,6 +150,7 @@ bool FInputActionProcessorHoldTimeTest::RunTest(const FString& Parameters)
 	const FInputActionInstance& Held = FInputTestHelper::GetActionData(Data, TestAction);
 	TestEqual(TEXT("after 91 frames, off the 1/64 s grid, the hold time is the accumulated time, rounded once"), Held.GetElapsedTime(), RoundHoldTime(UnprocessedTime));
 	TestEqual(TEXT("and so is the triggered time"), Held.GetTriggeredTime(), RoundHoldTime(UnprocessedTime));
+	TestEqual(TEXT("The evaluation interval is neither accumulated nor rounded"), Held.GetEvaluationDeltaTime(), TickDelta);
 
 	ProcessingInput(Data).ClearProcessor(Action);
 	HoldTheAction(Data, 1, UnprocessedTime);
@@ -119,8 +165,12 @@ bool FInputActionProcessorHoldTimeTest::RunTest(const FString& Parameters)
 	ProcessingInput(Data).SetProcessor(Action, AHoldTimeProcessor());
 	InputIsTicked(Data, TickDelta);
 	InputIsTicked(Data, TickDelta);
+	TestEqual(TEXT("An unevaluated action has no interval"), FInputActionInstance().GetEvaluationDeltaTime(), 0.f);
 	float RestartedTime = 0.f;
 	HoldTheAction(Data, 10, RestartedTime);
 	TestEqual(TEXT("a press after a release starts its hold time from zero, not from the earlier press"), FInputTestHelper::GetActionData(Data, TestAction).GetElapsedTime(), RoundHoldTime(RestartedTime));
+	AnInputIsInjected(Data, TestAction, FInputActionValue(0.5f));
+	InputIsTicked(Data, TickDelta * 0.5f);
+	TestEqual(TEXT("The next evaluation replaces the interval"), FInputTestHelper::GetActionData(Data, TestAction).GetEvaluationDeltaTime(), TickDelta * 0.5f);
 	return true;
 }

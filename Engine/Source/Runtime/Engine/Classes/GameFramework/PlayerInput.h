@@ -639,6 +639,10 @@ public:
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnPlayerInputFlushed, UPlayerInput&);
 	static ENGINE_API FOnPlayerInputFlushed OnPlayerInputFlushed;
 
+	/** Game-thread notification from PostEvaluateInputStack. The stack view is valid only during the callback. */
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnInputStackEvaluated, UPlayerInput&, TConstArrayView<UInputComponent*>);
+	static ENGINE_API FOnInputStackEvaluated OnInputStackEvaluated;
+
 	/** Flushes the current key state. */
 	ENGINE_API virtual void FlushPressedKeys();
 
@@ -723,6 +727,15 @@ protected:
 	 * This should only be called from UPlayerInput::ProcessInputStack
 	 */
 	ENGINE_API virtual void EvaluateInputDelegates(const TArray<UInputComponent*>& InputComponentStack, const float DeltaTime, const bool bGamePaused, const TArray<TPair<FKey, FKeyState*>>& KeysWithEvents);
+
+	/**
+	 * Called on the game thread after traversing the unblocked stack, before clearing blocked components
+	 * or dispatching deferred legacy delegates. Skipped during asynchronous input evaluation.
+	 * EvaluatedStack is the visited range in original stack order, including the blocker, if any.
+	 * It may be empty or contain invalid entries. Do not retain or modify the stack or reenter evaluation.
+	 * Call Super to broadcast OnInputStackEvaluated.
+	 */
+	ENGINE_API virtual void PostEvaluateInputStack(TConstArrayView<UInputComponent*> EvaluatedStack);
 
 	/** 
 	* Called just before iteration every input component on the stack to process their bound listener delegates.

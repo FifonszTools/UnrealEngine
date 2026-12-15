@@ -42,6 +42,7 @@ const TArray<FInputAxisKeyMapping> UPlayerInput::NoAxisMappings;
 TArray<FInputActionKeyMapping> UPlayerInput::EngineDefinedActionMappings;
 TArray<FInputAxisKeyMapping> UPlayerInput::EngineDefinedAxisMappings;
 UPlayerInput::FOnPlayerInputFlushed UPlayerInput::OnPlayerInputFlushed;
+UPlayerInput::FOnInputStackEvaluated UPlayerInput::OnInputStackEvaluated;
 
 namespace UE
 {
@@ -1600,6 +1601,11 @@ namespace UE::Input
 	
 };
 
+void UPlayerInput::PostEvaluateInputStack(TConstArrayView<UInputComponent*> EvaluatedStack)
+{
+	OnInputStackEvaluated.Broadcast(*this, EvaluatedStack);
+}
+
 void UPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>& InputComponentStack, const float DeltaTime, const bool bGamePaused, const TArray<TPair<FKey, FKeyState*>>& KeysWithEvents)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPlayerInput::EvaluateInputDelegates);
@@ -1630,6 +1636,11 @@ void UPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>& InputC
 		}
 	}
 	
+	if (IsInGameThread() && !UE::Input::IsOffGameThreadInputEvaluationAllowed())
+	{
+		PostEvaluateInputStack(MakeArrayView(InputComponentStack).RightChop(StackIndex + 1));
+	}
+
 	// If the stack index is >=0, then an input component has "blocked" the input.
 	// Set any remaining component delegate values to zero. Otherwise, these delegate values
 	// have already been set and processed.
