@@ -10,6 +10,7 @@
 #include "Serialization/LargeMemoryWriter.h"
 #include "Serialization/MemoryHasher.h"
 #include "Engine/StaticMeshSourceData.h"
+#include "StaticMeshEditorData.h"
 #include "Misc/ConfigCacheIni.h"
 #include "RenderingAvailable.h"
 #include "Misc/EnumClassFlags.h"
@@ -3581,9 +3582,7 @@ bool UStaticMesh::IsSourceModelValid(int32 Index) const
 const TArray<FStaticMeshSourceModel>& UStaticMesh::GetSourceModels() const
 {
 	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return SourceModels;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	return GetPartial<FStaticMeshEditorData>().SourceModels;
 }
 
 const FStaticMeshSourceModel& UStaticMesh::GetSourceModel(int32 Index) const
@@ -3594,9 +3593,7 @@ const FStaticMeshSourceModel& UStaticMesh::GetSourceModel(int32 Index) const
 FStaticMeshSourceModel& UStaticMesh::GetSourceModel(int32 Index)
 { 
 	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return SourceModels[Index];
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	return GetPartial<FStaticMeshEditorData>().SourceModels[Index];
 }
 
 bool UStaticMesh::SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 DestinationLodIndex, const FString& SourceDataFilename)
@@ -3804,18 +3801,17 @@ void UStaticMesh::RemoveUnusedMaterialSlots(UStaticMesh* StaticMesh)
 FStaticMeshSourceModel& UStaticMesh::AddSourceModel()
 {
 	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	TArray<FStaticMeshSourceModel>& SourceModels = GetPartial<FStaticMeshEditorData>().SourceModels;
 	int32 LodModelIndex = SourceModels.AddDefaulted();
 	FStaticMeshSourceModel& NewSourceModel = SourceModels[LodModelIndex];
 	NewSourceModel.CreateSubObjects(this);
 	return NewSourceModel;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void UStaticMesh::SetNumSourceModels(const int32 Num)
 {
 	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	TArray<FStaticMeshSourceModel>& SourceModels = GetPartial<FStaticMeshEditorData>().SourceModels;
 	const int32 OldNum = SourceModels.Num();
 
 	//Shrink the SectionInfoMap if some SourceModel are removed
@@ -3868,13 +3864,12 @@ void UStaticMesh::SetNumSourceModels(const int32 Num)
 			ThisSourceModel.ReductionSettings.PercentTriangles = FMath::Pow(0.5f, (float)(Index-PreviousCustomLODIndex));
 		}
 	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void UStaticMesh::RemoveSourceModel(const int32 Index)
 {
 	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	TArray<FStaticMeshSourceModel>& SourceModels = GetPartial<FStaticMeshEditorData>().SourceModels;
 	check(SourceModels.IsValidIndex(Index));
 
 	// Remove MeshDescription allocations
@@ -3921,20 +3916,18 @@ void UStaticMesh::RemoveSourceModel(const int32 Index)
 
 	//Remove the LOD
 	SourceModels.RemoveAt(Index);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 TArray<FStaticMeshSourceModel>&& UStaticMesh::MoveSourceModels()
 {
 	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return MoveTemp(SourceModels);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	return MoveTemp(GetPartial<FStaticMeshEditorData>().SourceModels);
 }
 
 void UStaticMesh::SetSourceModels(TArray<FStaticMeshSourceModel>&& InSourceModels)
 {
 	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::SourceModels);
+	TArray<FStaticMeshSourceModel>& SourceModels = GetPartial<FStaticMeshEditorData>().SourceModels;
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	SourceModels = MoveTemp(InSourceModels);
 
@@ -3953,30 +3946,25 @@ void UStaticMesh::SetSourceModels(TArray<FStaticMeshSourceModel>&& InSourceModel
 const FStaticMeshSourceModel& UStaticMesh::GetHiResSourceModel() const
 {
 	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::HiResSourceModel);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return HiResSourceModel;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	return GetPartial<FStaticMeshEditorData>().HiResSourceModel;
 }
 
 FStaticMeshSourceModel& UStaticMesh::GetHiResSourceModel()
 {
 	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::HiResSourceModel);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return HiResSourceModel;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	return GetPartial<FStaticMeshEditorData>().HiResSourceModel;
 }
 
 FStaticMeshSourceModel&& UStaticMesh::MoveHiResSourceModel()
 {
 	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::HiResSourceModel);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return MoveTemp(HiResSourceModel);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	return MoveTemp(GetPartial<FStaticMeshEditorData>().HiResSourceModel);
 }
 
 void UStaticMesh::SetHiResSourceModel(FStaticMeshSourceModel&& InSourceModel)
 {
 	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::HiResSourceModel);
+	FStaticMeshSourceModel& HiResSourceModel = GetPartial<FStaticMeshEditorData>().HiResSourceModel;
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	HiResSourceModel = MoveTemp(InSourceModel);
 	HiResSourceModel.StaticMeshOwner = this;

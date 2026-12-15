@@ -1,0 +1,207 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#include "EditorFramework/AssetImportData.h"
+#include "EditorFramework/ThumbnailInfo.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
+#include "HAL/FileManager.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/PackageName.h"
+#include "Serialization/CookedPropertyOrder.h"
+#include "StaticMeshDescription.h"
+#include "UObject/LinkerLoad.h"
+#include "UObject/Package.h"
+#include "UObject/SavePackage.h"
+#include "UObject/UnrealType.h"
+
+#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITORONLY_DATA
+
+namespace UE::Private::StaticMeshEditorDataTest
+{
+
+// A cube with a set screen size on its source model and its hi-res source model, a source file in its import data and a thumbnail info, so
+// that building it succeeds and each member of the editor data has a value to keep.
+UStaticMesh* CreateMesh(UObject* Outer, FName Name, EObjectFlags Flags)
+{
+	UStaticMesh* Mesh = NewObject<UStaticMesh>(Outer, Name, Flags);
+	Mesh->SetNumSourceModels(1);
+	UStaticMeshDescription* StaticMeshDescription = UStaticMesh::CreateStaticMeshDescription();
+	const FPolygonGroupID PolygonGroupID = StaticMeshDescription->CreatePolygonGroup();
+	FPolygonID PolygonIDs[6];
+	StaticMeshDescription->CreateCube(FVector::ZeroVector, FVector(50.0), PolygonGroupID,
+		PolygonIDs[0], PolygonIDs[1], PolygonIDs[2], PolygonIDs[3], PolygonIDs[4], PolygonIDs[5]);
+	*Mesh->CreateMeshDescription(0) = StaticMeshDescription->GetMeshDescription();
+	UStaticMesh::FCommitMeshDescriptionParams CommitParams;
+	CommitParams.bMarkPackageDirty = false;
+	Mesh->CommitMeshDescription(0, CommitParams);
+	Mesh->GetSourceModel(0).ScreenSize = 0.5f;
+	Mesh->GetHiResSourceModel().ScreenSize = 0.75f;
+	Mesh->GetAssetImportData()->UpdateFilenameOnly(TEXT("C:/Source/Cube.fbx"));
+	Mesh->SetThumbnailInfo(NewObject<UThumbnailInfo>(Mesh));
+	return Mesh;
+}
+
+} // namespace UE::Private::StaticMeshEditorDataTest
+
+/**
+ * The editor-only data of UStaticMesh that is in an Engine partial: the source models, the hi-res source model, the import data and the
+ * thumbnail info. Each is still a property of UStaticMesh found by its name, at the member the accessors return; the accessors read and
+ * write it; the member-name helpers name the property; [CookedPropertyOrder], where it moves them, puts each back before the property that
+ * followed it; and saving the mesh to a package and loading it again keeps them.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshEditorDataTest, "Editor.Meshes.StaticMesh.EditorData", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStaticMeshEditorDataTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Private::StaticMeshEditorDataTest;
+
+	UStaticMesh* Mesh = CreateMesh(GetTransientPackage(), NAME_None, RF_Transient);
+	UAssetImportData* ImportData = NewObject<UAssetImportData>(Mesh);
+	Mesh->SetAssetImportData(ImportData);
+	UTEST_TRUE(TEXT("SetAssetImportData sets the import data"), Mesh->GetAssetImportData() == ImportData);
+	UThumbnailInfo* ThumbnailInfo = NewObject<UThumbnailInfo>(Mesh);
+	Mesh->SetThumbnailInfo(ThumbnailInfo);
+	UTEST_TRUE(TEXT("SetThumbnailInfo sets the thumbnail info"), Mesh->GetThumbnailInfo() == ThumbnailInfo);
+
+	// Each member is the class's property of its old name, so tagged loads find it.
+	const UClass* Class = UStaticMesh::StaticClass();
+	const struct
+	{
+		const TCHAR* Name;
+		const void* Member;
+	} Members[] =
+	{
+		{ TEXT("SourceModels"), &Mesh->GetSourceModels() },
+		{ TEXT("HiResSourceModel"), &Mesh->GetHiResSourceModel() },
+		{ TEXT("AssetImportData"), nullptr },
+		{ TEXT("ThumbnailInfo"), nullptr },
+	};
+	for (const auto& Member : Members)
+	{
+		const FProperty* Property = FindFProperty<FProperty>(Class, Member.Name);
+		if (!TestNotNull(FString::Printf(TEXT("UStaticMesh has the property %s"), Member.Name), Property))
+		{
+			continue;
+		}
+		TestTrue(FString::Printf(TEXT("%s is a property of UStaticMesh"), Member.Name), Property->GetOwnerStruct() == Class);
+		TestTrue(FString::Printf(TEXT("%s is editor-only"), Member.Name), Property->IsEditorOnlyProperty());
+		if (Member.Member)
+		{
+			TestTrue(FString::Printf(TEXT("%s is at the member the accessor returns"), Member.Name), Property->ContainerPtrToValuePtr<void>(Mesh) == Member.Member);
+		}
+	}
+
+	const FObjectProperty* ImportDataProperty = FindFProperty<FObjectProperty>(Class, UStaticMesh::GetAssetImportDataMemberName());
+	UTEST_NOT_NULL(TEXT("GetAssetImportDataMemberName names the import data property"), ImportDataProperty);
+	UTEST_TRUE(TEXT("The import data property holds the import data"), ImportDataProperty->GetObjectPropertyValue_InContainer(Mesh) == ImportData);
+	UTEST_TRUE(TEXT("The import data property is instanced and editable"), ImportDataProperty->HasAllPropertyFlags(CPF_InstancedReference | CPF_Edit));
+	UTEST_FALSE(TEXT("The import data property is public"), ImportDataProperty->HasAnyPropertyFlags(CPF_NativeAccessSpecifierPrivate | CPF_NativeAccessSpecifierProtected));
+	const FObjectProperty* ThumbnailInfoProperty = FindFProperty<FObjectProperty>(Class, UStaticMesh::GetThumbnailInfoMemberName());
+	UTEST_NOT_NULL(TEXT("GetThumbnailInfoMemberName names the thumbnail info property"), ThumbnailInfoProperty);
+	UTEST_TRUE(TEXT("The thumbnail info property holds the thumbnail info"), ThumbnailInfoProperty->GetObjectPropertyValue_InContainer(Mesh) == ThumbnailInfo);
+	UTEST_FALSE(TEXT("The thumbnail info property is public"), ThumbnailInfoProperty->HasAnyPropertyFlags(CPF_NativeAccessSpecifierPrivate | CPF_NativeAccessSpecifierProtected));
+	UTEST_TRUE(TEXT("UStaticMesh has instanced references"), Class->HasAnyClassFlags(CLASS_HasInstancedReference));
+
+	// The [CookedPropertyOrder] lines for them, the same as in FortniteGame/Config/DefaultEngine.ini, put each back before the property that
+	// followed it in the order with editor-only properties, which unversioned saves that keep editor data use.
+	{
+		const TCHAR* Section = TEXT("CookedPropertyOrder");
+		TArray<FString> SavedLines;
+		GConfig->GetArray(Section, TEXT("Move"), SavedLines, GEngineIni);
+		TArray<FString> Lines = SavedLines;
+		Lines.Add(TEXT("(Struct=/Script/Engine.StaticMesh,Property=SourceModels,Before=SectionInfoMap)"));
+		Lines.Add(TEXT("(Struct=/Script/Engine.StaticMesh,Property=HiResSourceModel,Before=SectionInfoMap)"));
+		Lines.Add(TEXT("(Struct=/Script/Engine.StaticMesh,Property=AssetImportData,Before=SourceFilePath)"));
+		Lines.Add(TEXT("(Struct=/Script/Engine.StaticMesh,Property=ThumbnailInfo,Before=EditorCameraPosition)"));
+		GConfig->SetArray(Section, TEXT("Move"), Lines, GEngineIni);
+		UE::CookedPropertyOrder::ResetForTest();
+
+		TArray<FProperty*> EditorOrder;
+		const bool bMoved = UE::CookedPropertyOrder::GetPropertyOrder(Class, /*bSkipEditorOnly*/ false, EditorOrder);
+		TArray<FProperty*> GameOrder;
+		UE::CookedPropertyOrder::GetPropertyOrder(Class, /*bSkipEditorOnly*/ true, GameOrder);
+
+		GConfig->SetArray(Section, TEXT("Move"), SavedLines, GEngineIni);
+		UE::CookedPropertyOrder::ResetForTest();
+
+		UTEST_TRUE(TEXT("The lines move properties of UStaticMesh"), bMoved);
+		const auto IndexOf = [&EditorOrder](const TCHAR* Name)
+		{
+			return EditorOrder.IndexOfByPredicate([Name](const FProperty* Property) { return Property->GetFName() == Name; });
+		};
+		const TCHAR* Pairs[][2] =
+		{
+			{ TEXT("SourceModels"), TEXT("HiResSourceModel") },
+			{ TEXT("HiResSourceModel"), TEXT("SectionInfoMap") },
+			{ TEXT("AssetImportData"), TEXT("SourceFilePath") },
+			{ TEXT("ThumbnailInfo"), TEXT("EditorCameraPosition") },
+		};
+		for (const auto& Pair : Pairs)
+		{
+			const int32 Index = IndexOf(Pair[0]);
+			TestTrue(FString::Printf(TEXT("The editor order has %s right before %s"), Pair[0], Pair[1]), Index != INDEX_NONE && Index + 1 == IndexOf(Pair[1]));
+			TestFalse(FString::Printf(TEXT("The game order leaves %s out"), Pair[0]),
+				GameOrder.ContainsByPredicate([Name = Pair[0]](const FProperty* Property) { return Property->GetFName() == Name; }));
+		}
+	}
+
+	// Saving the mesh to a package and loading it again keeps the editor data.
+	const FString PackageName = FString::Printf(TEXT("/Temp/StaticMeshEditorDataTest_%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits));
+	const FString Filename = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetAssetPackageExtension());
+	UPackage* Package = CreatePackage(*PackageName);
+	UStaticMesh* SavedMesh = CreateMesh(Package, TEXT("Mesh"), RF_Public | RF_Standalone);
+	UAssetImportData* SavedImportData = SavedMesh->GetAssetImportData();
+	FSavePackageArgs SaveArgs;
+	SaveArgs.TopLevelFlags = RF_Standalone;
+	SaveArgs.SaveFlags = SAVE_NoError;
+	const bool bSaved = UPackage::SavePackage(Package, SavedMesh, *Filename, SaveArgs);
+
+	// Move the saved package out of the way, so that loading reads the file.
+	SavedMesh->ClearFlags(RF_Standalone);
+	ResetLoaders(Package);
+	Package->Rename(*MakeUniqueObjectName(nullptr, UPackage::StaticClass(), TEXT("StaticMeshEditorDataTestSaved")).ToString(), nullptr, REN_DontCreateRedirectors | REN_NonTransactional);
+
+	UPackage* LoadedPackage = bSaved ? LoadPackage(nullptr, *PackageName, LOAD_None) : nullptr;
+	UStaticMesh* LoadedMesh = LoadedPackage ? FindObject<UStaticMesh>(LoadedPackage, TEXT("Mesh")) : nullptr;
+	if (LoadedMesh)
+	{
+		LoadedMesh->ClearFlags(RF_Standalone);
+		ResetLoaders(LoadedPackage);
+	}
+	IFileManager::Get().Delete(*Filename);
+
+	UTEST_TRUE(TEXT("The mesh is saved"), bSaved);
+	if (!LoadedMesh)
+	{
+		AddError(TEXT("The mesh is loaded"));
+		return false;
+	}
+	UTEST_TRUE(TEXT("The loaded mesh is another object"), LoadedMesh != SavedMesh);
+	UTEST_EQUAL(TEXT("The loaded mesh has the source model"), LoadedMesh->GetNumSourceModels(), 1);
+	UTEST_EQUAL(TEXT("The loaded source model has its screen size"), LoadedMesh->GetSourceModel(0).ScreenSize.Default, 0.5f);
+	UTEST_TRUE(TEXT("The loaded source model has its mesh description"), LoadedMesh->IsMeshDescriptionValid(0));
+	UTEST_TRUE(TEXT("The loaded source model's bulk data is its own"), LoadedMesh->GetSourceModel(0).StaticMeshDescriptionBulkData && LoadedMesh->GetSourceModel(0).StaticMeshDescriptionBulkData->GetOuter() == LoadedMesh);
+	UTEST_EQUAL(TEXT("The loaded hi-res source model has its screen size"), LoadedMesh->GetHiResSourceModel().ScreenSize.Default, 0.75f);
+	UAssetImportData* LoadedImportData = LoadedMesh->GetAssetImportData();
+	if (!LoadedImportData)
+	{
+		AddError(TEXT("The loaded mesh has import data"));
+		return false;
+	}
+	UTEST_TRUE(TEXT("The loaded import data is the loaded mesh's own"), LoadedImportData != SavedImportData && LoadedImportData->GetOuter() == LoadedMesh);
+	UTEST_EQUAL(TEXT("The loaded import data has the source file"), FPaths::GetCleanFilename(LoadedImportData->GetFirstFilename()), FString(TEXT("Cube.fbx")));
+	UTEST_TRUE(TEXT("The loaded thumbnail info is the loaded mesh's own"), LoadedMesh->GetThumbnailInfo() && LoadedMesh->GetThumbnailInfo()->GetOuter() == LoadedMesh);
+
+	// Duplicating the mesh instances the import data and thumbnail info into the duplicate.
+	UStaticMesh* Duplicate = DuplicateObject<UStaticMesh>(Mesh, GetTransientPackage());
+	UTEST_EQUAL(TEXT("The duplicate has the source model"), Duplicate->GetNumSourceModels(), 1);
+	UTEST_TRUE(TEXT("The duplicate's source model has its mesh description"), Duplicate->IsMeshDescriptionValid(0));
+	UTEST_TRUE(TEXT("The duplicate's import data is its own"), Duplicate->GetAssetImportData() && Duplicate->GetAssetImportData() != ImportData && Duplicate->GetAssetImportData()->GetOuter() == Duplicate);
+	UTEST_TRUE(TEXT("The duplicate's thumbnail info is its own"), Duplicate->GetThumbnailInfo() && Duplicate->GetThumbnailInfo() != ThumbnailInfo && Duplicate->GetThumbnailInfo()->GetOuter() == Duplicate);
+
+	return true;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_EDITORONLY_DATA

@@ -643,16 +643,6 @@ public:
 	static const float MinimumAutoLODPixelError;
 
 private:
-	/** Imported raw mesh bulk data. */
-	UE_DEPRECATED(5.0, "This must be protected for async build, always use the accessors even internally.")
-	UPROPERTY(Setter = None, Getter = None)
-	TArray<FStaticMeshSourceModel> SourceModels;
-
-	/** Optional hi-res source data */
-	UE_DEPRECATED(5.0, "This must be protected for async build, always use the accessors even internally.")
-	UPROPERTY(Setter = None, Getter = None)
-	FStaticMeshSourceModel HiResSourceModel;
-
 	void SetLightmapUVVersion(int32 InLightmapUVVersion)
 	{
 		WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::LightmapUVVersion);
@@ -1363,11 +1353,6 @@ public:
 	FRenderCommandFence ReleaseResourcesFence;
 
 #if WITH_EDITORONLY_DATA
-	/** Importing data and options used for this mesh */
-	UE_DEPRECATED(5.7, "Please do not access this member directly, it will become private soon; use UStaticMesh::GetAssetImportData() or UStaticMesh::SetAssetImportData().")
-	UPROPERTY(EditAnywhere, Instanced, Category=ImportSettings)
-	TObjectPtr<class UAssetImportData> AssetImportData;
-
 	/** Path to the resource used to construct this static mesh */
 	UE_DEPRECATED(5.7, "Do not access this member. It is not meant to be used outside of UStaticMesh.")
 	UPROPERTY()
@@ -1377,11 +1362,6 @@ public:
 	UE_DEPRECATED(5.7, "Do not access this member. It is not meant to be used outside of UStaticMesh.")
 	UPROPERTY()
 	FString SourceFileTimestamp_DEPRECATED;
-
-	/** Information for thumbnail rendering */
-	UE_DEPRECATED(5.7, "Please do not access this member directly, it will become private soon; use UStaticMesh::GetThumbnailInfo() or UStaticMesh::SetThumbnailInfo().")
-	UPROPERTY(VisibleAnywhere, Instanced, AdvancedDisplay, Category=StaticMesh)
-	TObjectPtr<class UThumbnailInfo> ThumbnailInfo;
 
 	/** The stored camera position to use as a default for the static mesh editor */
 	UE_DEPRECATED(5.7, "Please do not access this member directly, it will become private soon; use UStaticMesh::GetEditorCameraPosition() or UStaticMesh::SetEditorCameraPosition().")
@@ -1619,47 +1599,21 @@ public:
 
 
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	/**
-	 * Get AssetImportData for the static mesh
-	 */
-	class UAssetImportData* GetAssetImportData() const
-	{
-		return AssetImportData;
-	}
+	/** Get AssetImportData for the static mesh */
+	UE_API class UAssetImportData* GetAssetImportData() const;
 
-	/**
-	 * Set AssetImportData for the static mesh
-	 */
-	void SetAssetImportData(class UAssetImportData* InAssetImportData)
-	{
-		AssetImportData = InAssetImportData;
-	}
+	/** Set AssetImportData for the static mesh */
+	UE_API void SetAssetImportData(class UAssetImportData* InAssetImportData);
 
-	static FName GetAssetImportDataMemberName()
-	{
-		return GET_MEMBER_NAME_CHECKED(UStaticMesh, AssetImportData);
-	}
+	UE_API static FName GetAssetImportDataMemberName();
 
-	/**
-	 * Get ThumbnailInfo for the static mesh
-	 */
-	class UThumbnailInfo* GetThumbnailInfo() const
-	{
-		return ThumbnailInfo;
-	}
+	/** Get ThumbnailInfo for the static mesh */
+	UE_API class UThumbnailInfo* GetThumbnailInfo() const;
 
-	/**
-	 * Set ThumbnailInfo for the static mesh
-	 */
-	void SetThumbnailInfo(class UThumbnailInfo* InThumbnailInfo)
-	{
-		ThumbnailInfo = InThumbnailInfo;
-	}
+	/** Set ThumbnailInfo for the static mesh */
+	UE_API void SetThumbnailInfo(class UThumbnailInfo* InThumbnailInfo);
 
-	static FName GetThumbnailInfoMemberName()
-	{
-		return GET_MEMBER_NAME_CHECKED(UStaticMesh, ThumbnailInfo);
-	}
+	UE_API static FName GetThumbnailInfoMemberName();
 
 	const FAssetEditorOrbitCameraPosition& GetEditorCameraPosition()
 	{
