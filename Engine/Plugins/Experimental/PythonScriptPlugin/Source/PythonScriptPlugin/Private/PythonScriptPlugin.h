@@ -25,8 +25,10 @@
 #include "Kismet2/StructureEditorUtils.h"
 #endif	// WITH_EDITOR
 #include "Misc/NamePermissionList.h"
+#include "Async/Mutex.h"
 #include "UObject/ObjectKey.h"
 #include "UObject/StrongObjectPtr.h"
+#include "UObject/WeakObjectPtrTemplates.h"
 #include "PythonScriptPluginSettings.h"
 
 class FPythonScriptPlugin;
@@ -501,6 +503,12 @@ private:
 	/** Regenerate every wrapper noted by OnBlueprintPreCompile, parents ahead of their children. */
 	void RefreshPendingBlueprintWrappers();
 
+	/** Hand the Blueprints noted by a compile that just completed off the game thread to the game thread. */
+	void OnBlueprintsCompiledOffGameThread();
+
+	/** Refresh the wrappers of the Blueprints compiled off the game thread, once the loads that compiled them are done. */
+	void RefreshBlueprintWrappersCompiledOffGameThread();
+
 	void OnPrepareToCleanseEditorObject(UObject* InObject);
 
 	void OnPIEEnd(const bool bIsSimulating);
@@ -539,6 +547,15 @@ private:
 #if WITH_EDITOR
 	/** Blueprints noted by OnBlueprintPreCompile, drained by OnBlueprintReinstanced, in the order they were compiled. */
 	TArray<TObjectKey<UBlueprint>> BlueprintsPendingWrapperRefresh;
+
+	/** Blueprints noted off the game thread (eg, by a compile the async loading thread flushed), moved to the compiled list once their compile completes. */
+	TArray<TWeakObjectPtr<UBlueprint>> BlueprintsPreCompiledOffGameThread;
+
+	/** Blueprints whose compile off the game thread completed, handed to the game thread by Tick. */
+	TArray<TWeakObjectPtr<UBlueprint>> BlueprintsCompiledOffGameThread;
+
+	/** Guards both lists above. */
+	UE::FMutex BlueprintsPreCompiledOffGameThreadMutex;
 #endif	// WITH_EDITOR
 
 	PyUtil::FPyApiBuffer PyProgramName;

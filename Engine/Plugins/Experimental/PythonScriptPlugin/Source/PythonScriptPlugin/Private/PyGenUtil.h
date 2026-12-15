@@ -1216,6 +1216,9 @@ namespace PyGenUtil
 	/** Is the given class a map's level-script class? */
 	bool IsBlueprintLevelScriptClass(const UClass* InClass);
 
+	/** Does the given class derive from a class defined in Python? */
+	bool HasPythonGeneratedSuperClass(const UClass* InClass);
+
 	/** Should the given Blueprint generated class be wrapped for Python? */
 	bool ShouldWrapBlueprintClass(const UClass* InClass);
 

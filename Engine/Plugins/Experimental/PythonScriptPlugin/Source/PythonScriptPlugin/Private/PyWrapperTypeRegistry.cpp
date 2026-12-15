@@ -1581,6 +1581,32 @@ void FPyWrapperTypeRegistry::RemoveGenerateWrappedTypeForDelete(const FSoftObjec
 	GeneratedWrappedType->Finalize();
 }
 
+void FPyWrapperTypeRegistry::RetireWrappedClassTypeForPythonParent(const FSoftObjectPath& InTypeRegistryName)
+{
+	TSharedPtr<PyGenUtil::FGeneratedWrappedType> RetiredWrappedType = GeneratedWrappedTypes.FindRef(InTypeRegistryName);
+	if (!RetiredWrappedType.IsValid() || !PythonWrappedClasses.Contains(InTypeRegistryName))
+	{
+		return;
+	}
+
+	FPyScopedGIL GIL;
+	const FString PythonTypeName = UTF8_TO_TCHAR(RetiredWrappedType->TypeName.GetData());
+
+	// Before the rename, so its real Python name gets unregistered
+	OrphanWrappedType(InTypeRegistryName);
+
+	// Emptied like a deleted type, as the compile frees the properties its members read, so held references to them raise
+	RetiredWrappedType->Reset();
+	RetiredWrappedType->TypeName = PyGenUtil::TCHARToUTF8Buffer(*FString::Printf(TEXT("%s_REPARENTED"), *PythonTypeName));
+	RetiredWrappedType->TypeDoc = PyGenUtil::TCHARToUTF8Buffer(*FString::Printf(TEXT("%s was reparented onto a Python class and uses its type!"), *InTypeRegistryName.ToString()));
+	RetiredWrappedType->Finalize();
+}
+
+void FPyWrapperTypeRegistry::ForgetFailedWrappedClassType(const FSoftObjectPath& InTypeRegistryName)
+{
+	FailedWrappedClasses.Remove(InTypeRegistryName);
+}
+
 PyTypeObject* FPyWrapperTypeRegistry::GenerateWrappedTypeForObject(const UObject* InObj, FGeneratedWrappedTypeReferences& OutGeneratedWrappedTypeReferences, TSet<FName>& OutDirtyModules, const EPyTypeGenerationFlags InGenerationFlags)
 {
 	if (const UClass* Class = Cast<const UClass>(InObj))
@@ -1673,6 +1699,11 @@ PyTypeObject* FPyWrapperTypeRegistry::GenerateWrappedClassType(const UClass* InC
 	// Checked here so no generation path can wrap a class that must never be wrapped
 	if (bIsBlueprintGeneratedType && !PyGenUtil::ShouldWrapBlueprintClass(InClass))
 	{
+		// Normally retired before the compile (see OnBlueprintPreCompile), this covers a reparent that wasn't seen there
+		if (ExistingPyType && PyGenUtil::HasPythonGeneratedSuperClass(InClass))
+		{
+			RetireWrappedClassTypeForPythonParent(TypeRegistryName);
+		}
 		return nullptr;
 	}
 
@@ -2577,6 +2608,49 @@ PyTypeObject* FPyWrapperTypeRegistry::GenerateWrappedClassType(const UClass* InC
 		return &GeneratedWrappedType->PyType;
 	}
 	
+	// Blueprint classes are wrapped on demand from script calls, which should not take the editor down
+	if (bIsBlueprintGeneratedType)
+	{
+		// Logged once unlocked, as logging could convert an object of this class
+		PyObject* ErrorType = nullptr;
+		PyObject* ErrorValue = nullptr;
+		PyObject* ErrorTraceback = nullptr;
+		
+		{
+			FPyScopedGIL GIL;
+			PyErr_Fetch(&ErrorType, &ErrorValue, &ErrorTraceback);
+		}
+		
+		CallOnceUnlocked.Add([ErrorType, ErrorValue, ErrorTraceback, ClassPathName = InClass->GetPathName()]()
+		{
+			{
+				FPyScopedGIL GIL;
+				PyErr_Restore(ErrorType, ErrorValue, ErrorTraceback);
+
+				// A sys.excepthook that converts an object of this class fails again from inside the hook, so that failure skips the hook
+				static thread_local bool bIsLoggingGenerationFailure = false;
+				if (bIsLoggingGenerationFailure)
+				{
+					PyErr_Clear();
+				}
+				else
+				{
+					TGuardValue<bool> LoggingGuard(bIsLoggingGenerationFailure, true);
+					PyUtil::LogPythonError();
+				}
+			}
+			REPORT_PYTHON_GENERATION_ISSUE(Error, "Failed to generate Python glue code for class '%ls'!", *ClassPathName);
+		});
+
+		// A finalized entry can't be readied again, so drop it to let a later attempt start over
+		OrphanWrappedType(TypeRegistryName);
+		OutGeneratedWrappedTypeReferences.ClassReferences.Remove(InClass);
+
+		// Every conversion of its objects would try again, so it waits for its next compile instead
+		FailedWrappedClasses.Add(TypeRegistryName);
+		return nullptr;
+	}
+
 	REPORT_PYTHON_GENERATION_ISSUE(Fatal, "Failed to generate Python glue code for class '%ls'!", *InClass->GetPathName());
 	return nullptr;
 }
@@ -2629,7 +2703,8 @@ PyTypeObject* FPyWrapperTypeRegistry::GetOrGenerateWrappedClassType(const UClass
 	// Startup skips Blueprint generated classes, so the lookup lands on a native base until one is wrapped on demand
 	if (UE::Python::Private::GPythonWrapBlueprintClassesOnDemand
 		&& InClass && FPyWrapperObjectMetaData::GetClass(PyType) != InClass
-		&& PyGenUtil::ShouldWrapBlueprintClass(InClass))
+		&& PyGenUtil::ShouldWrapBlueprintClass(InClass)
+		&& !FailedWrappedClasses.Contains(FSoftObjectPath(InClass)))
 	{
 		FGeneratedWrappedTypeReferences GeneratedWrappedTypeReferences;
 		TSet<FName> DirtyModules;
@@ -4216,6 +4291,7 @@ void FPyWrapperTypeRegistry::Shutdown()
 	PythonWrappedDelegates.Empty();
 	GCReferencedWrappedTypes.Empty();
 	GeneratedWrappedTypes.Empty();
+	FailedWrappedClasses.Empty();
 	GeneratedWrappedTypesForModule.Empty();
 	UnresolvedMakeFuncs.Empty();
 	UnresolvedBreakFuncs.Empty();
