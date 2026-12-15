@@ -21,7 +21,6 @@ class IVersePredictsModule : public IModuleInterface
 public:
 	static UE_API FServerOnPredictsClientRuntimeErrorReport ServerOnPredictsClientRuntimeErrorReport;
 	static UE_API FClientOnPredictsFieldsReceived ClientOnFieldsReceived;
-	static UE_API FClientGetPredictsRuntimeErrorCallstack ClientGetRuntimeErrorCallstack;
 
 	UE_API FVersePredictsTimer ClientStartConfirmationTimer(TWeakObjectPtr<UObject> Scope, TFunction<void()> Func);
 	UE_API void ClientCancelTimer(FVersePredictsTimer& Timer);

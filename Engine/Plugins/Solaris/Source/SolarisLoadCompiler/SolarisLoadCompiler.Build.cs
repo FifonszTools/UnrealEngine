@@ -29,7 +29,6 @@ public class SolarisLoadCompiler : ModuleRules
 				"VerseCompiler",
 				"uLangCore",
 				"VerseVMCodeGen",
-				"VersePredicts",
 				"ProtoLem"
 			}
 		);

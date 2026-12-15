@@ -42,7 +42,6 @@
 #include "GenericPlatform/GenericPlatformCrashContext.h"
 #include "SolarisLatentTask.h"
 #include "SolarisCoreDelegates.h"
-#include "IVersePredictsModule.h"
 #include "VerseBPVerseDialect.h"
 #include "VerseVM/VVMTypeInitOrValidate.h"
 #if WITH_EDITOR
@@ -559,14 +558,6 @@ void FSolarisModule::StartupModule()
 	PostGarbageCollectDelegateHandle = FCoreUObjectDelegates::GetPostGarbageCollect().AddStatic(&USolarisUtilLibrary::FlushCallSiteCaches);
 #endif
 #if WITH_VERSE_BPVM
-	IVersePredictsModule::ClientGetRuntimeErrorCallstack.BindLambda([](const FFrame& Frame) -> FString
-		{
-			constexpr Verse::ECallstackOptions Options = Verse::ECallstackOptions::TruncateStack
-				| Verse::ECallstackOptions::UseRelativeSourcePaths;
-			TStringBuilder<256> Callstack;
-			Verse::FormatCallstack(Callstack, Options, {}, &Frame);
-			return FString(Callstack);
-		});
 	Verse::FDiagnosticDelegates::CallstackProvider.BindRaw(this, &FSolarisModule::GetDebugCallstack);
 #endif
 
@@ -642,10 +633,6 @@ void FSolarisModule::StartupModule()
 
 void FSolarisModule::ShutdownModule()
 {
-#if WITH_VERSE_BPVM
-	IVersePredictsModule::ClientGetRuntimeErrorCallstack.Unbind();
-#endif
-
 	// The FBPVerseRuntimeDelegates stay bound: classes and tasks that outlive the module still call them.
 #if WITH_EDITOR
 	Verse::FClassGeneratorDelegates::ApplyDevelopmentStatusMetaData.Unbind();

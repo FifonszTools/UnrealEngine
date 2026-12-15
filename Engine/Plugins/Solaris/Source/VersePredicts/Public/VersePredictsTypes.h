@@ -310,9 +310,6 @@ struct FPredictsReceivedField
 /** Client: one object's received fields before they are written; ServerFrame is the server simulation frame the values start at (0 without a world tick driver); Value is only valid during the broadcast. */
 DECLARE_MULTICAST_DELEGATE_FourParams(FClientOnPredictsFieldsReceived, const UObject* /*WorldContext*/, UObject& /*Object*/, TArrayView<FPredictsReceivedField> /*Fields*/, uint64 /*ServerFrame*/);
 
-// Renders the Verse callstack starting at the given frame.
-DECLARE_DELEGATE_RetVal_OneParam(FString, FClientGetPredictsRuntimeErrorCallstack, const struct FFrame&);
-
 /** Server <predicts> runtime counters, plain increments on the registration and replication paths; reset each time the "VersePredicts.ServerStats" net analytics event is sent. */
 struct FVersePredictsServerStats
 {

@@ -28,6 +28,7 @@
 #include "UObject/SoftObjectPath.h"
 #include "UObject/UnrealType.h"
 #include "UObject/UObjectGlobals.h"
+#include "VerseVM/VVMDiagnostic.h"
 #include "VerseVM/VVMVerseFunction.h"
 #include "VerseVM/VVMVerseStruct.h"
 #if WITH_VERSE_BPVM
@@ -76,7 +77,6 @@ TRACE_DECLARE_INT_COUNTER(VersePredictsClientBytesReceived, TEXT("VersePredicts/
 
 FServerOnPredictsClientRuntimeErrorReport IVersePredictsModule::ServerOnPredictsClientRuntimeErrorReport;
 FClientOnPredictsFieldsReceived IVersePredictsModule::ClientOnFieldsReceived;
-FClientGetPredictsRuntimeErrorCallstack IVersePredictsModule::ClientGetRuntimeErrorCallstack;
 
 #if !UE_BUILD_SHIPPING
 namespace VersePredictsTest
@@ -2753,10 +2753,16 @@ struct IVersePredictsModule::FClientState final : public FGCObject
 				Report.Message = "Client connection carries splitscreen players, who run without <predicts>";
 				break;
 			}
-			if (Frame && IVersePredictsModule::ClientGetRuntimeErrorCallstack.IsBound())
+#if WITH_VERSE_BPVM
+			if (Frame)
 			{
-				Report.Callstack = FUtf8String{IVersePredictsModule::ClientGetRuntimeErrorCallstack.Execute(*Frame)};
+				constexpr Verse::ECallstackOptions Options = Verse::ECallstackOptions::TruncateStack
+					| Verse::ECallstackOptions::UseRelativeSourcePaths;
+				TStringBuilder<256> Callstack;
+				Verse::FormatCallstack(Callstack, Options, {}, Frame);
+				Report.Callstack = FUtf8String{Callstack};
 			}
+#endif
 			Conn->Client_SendRuntimeErrorReport(::MoveTemp(Report));
 		}
 	}

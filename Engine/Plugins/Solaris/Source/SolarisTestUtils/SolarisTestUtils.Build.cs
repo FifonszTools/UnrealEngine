@@ -11,6 +11,7 @@ public class SolarisTestUtils : ModuleRules
 			"Core",
 			"CoreUObject",
 			"VerseNative",
+			"VersePredicts",
 		});
 
 		CppCompileWarningSettings.SwitchUnhandledEnumeratorWarningLevel = WarningLevel.Error;
