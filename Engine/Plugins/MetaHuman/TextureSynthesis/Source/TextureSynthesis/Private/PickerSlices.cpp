@@ -23,8 +23,11 @@
 // under /fp:fast. Clang does not honor them under fast-math or -ffp-contract=fast, so the module must be built with
 // FPSemantics = Precise when it is compiled with clang. clang-cl also defines _MSC_VER, so clang is tested first.
 #if defined(__clang__)
+#if PLATFORM_COMPILER_HAS_FLOAT_CONTROL_PRAGMA
 #pragma float_control(precise, on, push)
-#pragma clang fp contract(off) reassociate(off)
+#endif
+// reciprocal(off) keeps divides exact also on targets without float_control
+#pragma clang fp contract(off) reassociate(off) reciprocal(off)
 #elif defined(_MSC_VER)
 #pragma float_control(precise, on, push)
 #pragma fp_contract(off)
@@ -865,6 +868,6 @@ bool FindPickerPosition(const FPickerSpace& Space, int32 Size, const uint8 (&RGB
 }
 }  // namespace UE::TextureSynthesis
 
-#if defined(__clang__) || defined(_MSC_VER)
+#if (defined(__clang__) && PLATFORM_COMPILER_HAS_FLOAT_CONTROL_PRAGMA) || defined(_MSC_VER)
 #pragma float_control(pop)
 #endif
