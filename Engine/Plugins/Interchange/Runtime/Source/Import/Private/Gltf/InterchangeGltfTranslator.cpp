@@ -620,18 +620,9 @@ bool UInterchangeGLTFTranslator::DoTranslate( UInterchangeBaseNodeContainer& Nod
 		SourceNode->SetExtraInformation(Extra.Name, Extra.Value);
 	}
 
-	{
-		//For sockets, crete the Axis System conversion inverse:
-
-		FMatrix glTFToUE5Matrix = FMatrix(
-			FPlane(1, 0, 0, 0),  // X-axis remains the same
-			FPlane(0, 0, 1, 0),  // Y-axis becomes Z-axis
-			FPlane(0, 1, 0, 0),  // Z-axis becomes Y-axis
-			FPlane(0, 0, 0, 1)   // W (homogeneous coordinate)
-		);
-		FTransform AxisConversionInverseTransform = FTransform(glTFToUE5Matrix.Inverse());
-		SourceNode->SetCustomAxisConversionInverseTransform(AxisConversionInverseTransform);
-	}
+	// No axis conversion inverse is stored for sockets: GLTF::FFileReader already converts every node
+	// transform to Unreal's axes (GLTF::ConvertVec3, GLTF::ConvertQuat), so the socket transforms the
+	// mesh helper builds from these nodes are in Unreal's axes.
 
 	const FString FileName = GltfAsset.Name;
 
