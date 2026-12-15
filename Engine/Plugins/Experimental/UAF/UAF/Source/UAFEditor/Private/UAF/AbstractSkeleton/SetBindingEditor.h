@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "EditorUndoClient.h"
 #include "Templates/NonNullPointer.h"
 #include "WorkflowOrientedApp/WorkflowCentricApplication.h"
 
@@ -19,7 +20,7 @@ namespace UE::UAF::Editor
 	class SSetsAttributesList;
 	class SSetBinding;
 
-	class FSetBindingEditor : public FWorkflowCentricApplication
+	class FSetBindingEditor : public FWorkflowCentricApplication, public FEditorUndoClient
 	{
 	public:
 		virtual ~FSetBindingEditor();
@@ -37,10 +38,22 @@ namespace UE::UAF::Editor
 		virtual FLinearColor GetWorldCentricTabColorScale() const override { return {}; }
 		// End FWorkflowCentricApplication
 
+		// Begin FEditorUndoClient
+		virtual void PostUndo(bool bSuccess) override;
+		virtual void PostRedo(bool bSuccess) override;
+		// End FEditorUndoClient
+
+		// Returns the Persona toolkit that holds the preview scene of the asset's skeleton.
+		TSharedRef<IPersonaToolkit> GetPersonaToolkit() const;
+
 	private:
 		void ExtendToolbar();
 		void OnViewportCreated(const TSharedRef<IPersonaViewport>& InPersonaViewport);
 		void UpdateBoneColourOverrides() const;
+
+		// Reopens the editor when the asset's skeleton is no longer the one the Persona toolkit was built for.
+		// Call it only when no transaction is open, because the new editor would be recorded in it.
+		void ReopenIfSkeletonReplaced();
 
 		TObjectPtr<UAbstractSkeletonSetBinding> SetBinding;
 
@@ -52,9 +65,12 @@ namespace UE::UAF::Editor
 
 		TSharedPtr<SSetBinding> SetBindingWidget;
 
-		FDelegateHandle OnSkeletonChangedDelegateHandle;
 		FDelegateHandle BindingsChangedHandle;
 		TWeakPtr<FAnimationViewportClient> WeakViewportClient;
 	};
 
+	inline TSharedRef<IPersonaToolkit> FSetBindingEditor::GetPersonaToolkit() const
+	{
+		return PersonaToolkit.ToSharedRef();
+	}
 }
