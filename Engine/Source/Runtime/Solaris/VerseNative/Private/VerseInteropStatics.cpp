@@ -37,8 +37,11 @@ void _Verse_Private___::FInteropUtils::BindDataProperty(const UStruct* Struct, c
 	FProperty* Property = Struct->FindPropertyByName(UEPropertyName);
 	if (ensureAlwaysMsgf(Property, TEXT("Missing the generated property: `%s`"), *VersePropertyName))
 	{
-		checkf(NativeOffset + Property->GetSize() <= Struct->GetPropertiesSize(), TEXT("Property %s::%s has native offset %d and size %d that overflows the class's allocated size (%d)!"),
-			*Struct->GetName(), *VersePropertyName, NativeOffset, Property->GetSize(), Struct->GetPropertiesSize());
+		// Offsets are from the start of the object, which sits after any partial memory of a class (negative PropertiesStartOffset)
+		const UClass* Class = Cast<UClass>(Struct);
+		const int32 ObjectSize = Struct->GetPropertiesSize() + (Class ? Class->GetPropertiesStartOffset() : 0);
+		checkf(NativeOffset + Property->GetSize() <= ObjectSize, TEXT("Property %s::%s has native offset %d and size %d that overflows the object's allocated size (%d)!"),
+			*Struct->GetName(), *VersePropertyName, NativeOffset, Property->GetSize(), ObjectSize);
 
 		UEProperty_Private::FProperty_DoNotUse::Unsafe_AlterOffset(*Property, NativeOffset);
 	}

@@ -261,8 +261,9 @@ void UVerseClass::Link(FArchive& Ar, bool bRelinkExistingProperties)
 		// does not know about keeps the offset Super::Link gave it and can now sit past the end of the
 		// allocation. Nothing else catches that: FInteropUtils::BindDataProperty range checks the
 		// properties it binds, but never sees this one. Creating the CDO then writes through it and
-		// corrupts the heap, far from the cause.
-		const int32 BoundPropertiesSize = GetPropertiesSize();
+		// corrupts the heap, far from the cause. Property offsets are from the start of the object, which sits
+		// after the partial memory of UCLASS(Partial) super classes (negative PropertiesStartOffset).
+		const int32 BoundPropertiesSize = GetPropertiesSize() + GetPropertiesStartOffset();
 		for (const FProperty* Property = PropertyLink; Property != nullptr; Property = Property->PropertyLinkNext)
 		{
 			ensureAlwaysMsgf(Property->GetOffset_ForInternal() + Property->GetSize() <= BoundPropertiesSize,

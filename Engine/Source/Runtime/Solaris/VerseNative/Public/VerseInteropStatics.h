@@ -61,6 +61,18 @@ public:
 	/** Resets/Overrides the property's generated offset with the actual offset of the native data-member. */
 	VERSENATIVE_API static void BindDataProperty(const UStruct*, const char* VersePropertyName, const char* CrcVersePropertyName, const int32 NativeOffset);
 
+	/**
+	 * Properties size of a struct bound to the C++ type TType. A class below UCLASS(Partial) classes keeps their
+	 * partial memory in front of the object (negative PropertiesStartOffset), and PropertiesSize covers that memory
+	 * as well as the object, so StaticAllocateObject allocates room for both.
+	 */
+	template<typename TType>
+	static int32 GetBoundPropertiesSize(const UStruct* Struct)
+	{
+		const UClass* Class = Cast<UClass>(Struct);
+		return DataSizeOf<TType>() - (Class ? Class->GetPropertiesStartOffset() : 0);
+	}
+
 #if WITH_VERSE_BPVM
 
 	/** Checks to see if there are any instances (other than CDOs) of the specified class. */
@@ -96,7 +108,7 @@ public:
 		Registration.BoundRuntime = BindingRuntime;
 		Registration.BoundType = Struct;
 
-		Struct->SetPropertiesSize(DataSizeOf<TClass>());
+		Struct->SetPropertiesSize(GetBoundPropertiesSize<TClass>(Struct));
 		Struct->MinAlignment = FMath::Max(Struct->MinAlignment, IntCastChecked<int16>(alignof(TClass)));
 	}
 
@@ -162,7 +174,7 @@ public:
 	{
 		if (!BindVType<TStruct>(UeStruct, Registration)) { return false; }
 
-		UeStruct->SetPropertiesSize(DataSizeOf<TStruct>());
+		UeStruct->SetPropertiesSize(GetBoundPropertiesSize<TStruct>(UeStruct));
 
 		return true;
 	}
