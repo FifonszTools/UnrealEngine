@@ -285,7 +285,10 @@ bool FVerseNativeCallSitesTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVerseNativeCallSiteCountsTest, GetTraceServicesUnitTestBaseName() + TEXT("Verse.NativeCallSiteCounts"), EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProgramContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FVerseNativeCallSiteCountsTest,
+	TRACESERVICES_TEST_NAME("Verse.NativeCallSiteCounts"),
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProgramContext | EAutomationTestFlags::EngineFilter)
 
 bool FVerseNativeCallSiteCountsTest::RunTest(const FString& Parameters)
 {
@@ -346,7 +349,10 @@ bool FVerseNativeCallSiteCountsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVerseSampleMetadataTest, GetTraceServicesUnitTestBaseName() + TEXT("Verse.SampleMetadata"), EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProgramContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FVerseSampleMetadataTest,
+	TRACESERVICES_TEST_NAME("Verse.SampleMetadata"),
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProgramContext | EAutomationTestFlags::EngineFilter)
 
 bool FVerseSampleMetadataTest::RunTest(const FString& Parameters)
 {
@@ -392,7 +398,10 @@ bool FVerseSampleMetadataTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVerseButterflyCallSitesTest, GetTraceServicesUnitTestBaseName() + TEXT("Verse.ButterflyCallSites"), EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProgramContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FVerseButterflyCallSitesTest,
+	TRACESERVICES_TEST_NAME("Verse.ButterflyCallSites"),
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProgramContext | EAutomationTestFlags::EngineFilter)
 
 bool FVerseButterflyCallSitesTest::RunTest(const FString& Parameters)
 {
@@ -427,7 +436,9 @@ bool FVerseButterflyCallSitesTest::RunTest(const FString& Parameters)
 		IEditableTimeline<FTimingProfilerEvent>& Timeline = *Provider.GetVerseEditableTimeline();
 		auto Begin = [&Timeline](double Time, uint32 TimerIndex)
 		{
-			Timeline.AppendBeginEvent(Time, FTimingProfilerEvent{ .TimerIndex = TimerIndex });
+			FTimingProfilerEvent Event;
+			Event.TimerIndex = TimerIndex;
+			Timeline.AppendBeginEvent(Time, Event);
 		};
 		auto Leaf = [&Timeline, &Begin](double Time, uint32 TimerIndex)
 		{
