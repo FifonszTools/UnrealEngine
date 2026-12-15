@@ -350,6 +350,9 @@ public:
 	/** Will return true if preview section transformer pipeline is paused and the recompute tangents feature is enabled. */
 	bool ShouldRecomputeTangents() const;
 
+	/** @return The definition's tangent settings, default settings with no definition. */
+	MeshPartition::FMeshPartitionTangentSettings GetDefinitionTangentSettings() const;
+
 protected:
 	/**
 	* Called after loading or unloading actors in the current level.

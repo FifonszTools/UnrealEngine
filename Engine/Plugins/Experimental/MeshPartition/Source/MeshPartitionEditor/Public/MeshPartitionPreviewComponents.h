@@ -9,6 +9,7 @@
 #include "ComponentVisualizer.h"
 #include "MeshPartitionStaticMeshComponent.h"
 #include "MeshPartitionMeshData.h"
+#include "MeshPartitionTangents.h"
 
 #include "MeshPartitionPreviewComponents.generated.h"
 
@@ -17,6 +18,7 @@
 namespace UE::MeshPartition
 {
 class FMegaMeshCustomPreviewSceneProxy;
+class UMeshPartitionDefinition;
 
 /**
 * Subclass of static mesh component in order to customize the hit proxy, which needs to be custom to allow
@@ -49,6 +51,10 @@ public:
 	void SetMeshData(MeshPartition::FMeshData&& InMeshData);
 
 	TSharedPtr<const FMeshData> GetMeshData() { return MeshData; }
+
+	/** Sets the scene proxy's tangent settings from the definition. A null definition sets default settings. */
+	UE_API void SetTangentsFromDefinition(const UMeshPartitionDefinition* InDefinition);
+	const FMeshPartitionTangentSettings& GetTangentSettings() const { return TangentSettings; }
 
 	/** Returns the custom preview scene proxy if one has been created, otherwise nullptr. */
 	UE_API FMegaMeshCustomPreviewSceneProxy* GetCustomSceneProxy() const;
@@ -98,6 +104,8 @@ private:
 	TObjectPtr<UBodySetup> AsyncBodySetup;  //Body setup being cooked asynchronously
 
 	TSharedPtr<const FMeshData> MeshData;
+
+	FMeshPartitionTangentSettings TangentSettings;
 };
 
 /**

@@ -60,6 +60,7 @@ bool UMeshPartitionDefinition::DoesPropertyNameRequireRebuild(const FName& InMem
 			(InMemberName == GET_MEMBER_NAME_CHECKED(UMeshPartitionDefinition, bChannelSupersampling)) ||
 			(InMemberName == GET_MEMBER_NAME_CHECKED(UMeshPartitionDefinition, ChannelMaxSupersampleResolution)) ||
 			(InMemberName == GET_MEMBER_NAME_CHECKED(UMeshPartitionDefinition, bChannelSeamErasure)) ||
+			(InMemberName == GET_MEMBER_NAME_CHECKED(UMeshPartitionDefinition, TangentSettings)) ||
 			(InMemberName == GET_MEMBER_NAME_CHECKED(UMeshPartitionDefinition, ChannelUVLayoutMethod)) ||
 			(InMemberName == GET_MEMBER_NAME_CHECKED(UMeshPartitionDefinition, ChannelVolumetric)) ||
 			(InMemberName == GET_MEMBER_NAME_CHECKED(UMeshPartitionDefinition, ChannelPlaneProjectionNormalSource)) ||
@@ -116,6 +117,7 @@ void UMeshPartitionDefinition::GatherDependencies(MeshPartition::IDependencyInte
 	InDependencies += static_cast<uint8>(ChannelTextureGroup);
 	InDependencies += GetChannelMaxSupersampleResolution();
 	InDependencies += bChannelSeamErasure;
+	TangentSettings.GatherDependencies(InDependencies);
 	InDependencies += static_cast<uint8>(ChannelUVLayoutMethod);
 	InDependencies += ChannelVolumetric.bJointOptimizedLattice;
 	InDependencies += ChannelVolumetric.VEUVSamplesPerSquareMeter;

@@ -6,6 +6,7 @@
 #include "DynamicMeshBuilder.h"
 #include "LocalVertexFactory.h"
 #include "MaterialShared.h"
+#include "MeshPartitionTangents.h"
 #include "PrimitiveSceneProxy.h"
 #include "Rendering/ColorVertexBuffer.h"
 #include "Rendering/PositionVertexBuffer.h"
@@ -29,7 +30,7 @@ public:
 	FMegaMeshCustomPreviewSceneProxy(UPreviewMeshComponent* InComponent);
 	virtual ~FMegaMeshCustomPreviewSceneProxy();
 
-	void InitResources(const FMeshData& Mesh);
+	void InitResources(const FMeshData& Mesh, const FMeshPartitionTangentSettings& InTangentSettings);
 
 	virtual void DrawStaticElements(FStaticPrimitiveDrawInterface* PDI) override;
 	virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const override;

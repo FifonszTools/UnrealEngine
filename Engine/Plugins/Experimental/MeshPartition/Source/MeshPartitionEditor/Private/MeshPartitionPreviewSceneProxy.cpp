@@ -4,6 +4,7 @@
 #include "MeshPartitionPreviewSceneProxy.h"
 #include "ShowFlags/PrimitiveShowFlags.h"
 
+#include "MeshPartitionTangents.h"
 #include "MeshPartitionPreviewComponents.h"
 #include "MeshPartitionMeshData.h"
 #include "MeshPartitionMaterialCacheCommon.h"
@@ -38,7 +39,7 @@ FMegaMeshCustomPreviewSceneProxy::FMegaMeshCustomPreviewSceneProxy(UPreviewMeshC
 
 	if (ensure(InComponent->GetMeshData()->VertexCount() > 0))
 	{
-		InitResources(*InComponent->GetMeshData());
+		InitResources(*InComponent->GetMeshData(), InComponent->GetTangentSettings());
 
 		if (!InComponent->MaterialCacheTextures.IsEmpty())
 		{
@@ -110,7 +111,7 @@ FMegaMeshCustomPreviewSceneProxy::~FMegaMeshCustomPreviewSceneProxy()
 #endif // RHI_RAYTRACING
 }
 
-void FMegaMeshCustomPreviewSceneProxy::InitResources(const FMeshData& Mesh)
+void FMegaMeshCustomPreviewSceneProxy::InitResources(const FMeshData& Mesh, const FMeshPartitionTangentSettings& InTangentSettings)
 {
 	const int32 NumTexCoords = Mesh.GetNumUVChannels();
 
@@ -159,8 +160,17 @@ void FMegaMeshCustomPreviewSceneProxy::InitResources(const FMeshData& Mesh)
 				}
 
 				const FVector3f Normal = FVector3f(Mesh.GetVertexNormal(VertexID));
-				PositionVertexBuffer.VertexPosition(VertexID) = FVector3f(Mesh.GetVertex(VertexID));
-				StaticMeshVertexBuffer.SetVertexTangents(VertexID, FVector3f(1, 0, 0), FVector3f(0, 1, 0), Normal);
+				const FVector3f Position = FVector3f(Mesh.GetVertex(VertexID));
+				PositionVertexBuffer.VertexPosition(VertexID) = Position;
+				FMeshPartitionTangentFrame Frame;
+				if (TryComputeTangentFrame(InTangentSettings, Position, Normal, Frame))
+				{
+					StaticMeshVertexBuffer.SetVertexTangents(VertexID, Frame.Tangent, Frame.Binormal, Normal);
+				}
+				else
+				{
+					StaticMeshVertexBuffer.SetVertexTangents(VertexID, FVector3f(1, 0, 0), FVector3f(0, 1, 0), Normal);
+				}
 				ColorVertexBuffer.VertexColor(VertexID) = FColor::Black;
 
 				StaticMeshVertexBuffer.SetVertexUV(VertexID, FMeshData::CHANNEL_UV_INDEX, Mesh.GetChannelUV(VertexID));

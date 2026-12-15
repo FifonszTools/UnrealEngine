@@ -6,6 +6,7 @@
 #include "CoreMinimal.h"
 
 #include "MeshPartitionMeshData.h"
+#include "MeshPartitionTangents.h"
 #include "Tasks/Task.h"
 #include "StructUtils/InstancedStruct.h"
 
@@ -27,16 +28,33 @@ struct IDependencyInterface;
 struct FCommonBuildVariant;
 struct FTransformer;
 
+/** Options for generating the normals and tangents of a transformer unit's mesh. */
+struct FMeshNormalTangentSettings
+{
+	/** Tangents the partition material expects, from the definition. */
+	FMeshPartitionTangentSettings MaterialTangentSettings;
+
+	/** Whether the mesh builder recomputes normals. */
+	bool bRecomputeNormals = false;
+	/** Whether the mesh builder recomputes tangents when MaterialTangentSettings use the Default mode. */
+	bool bRecomputeTangentsInDefaultMode = false;
+
+	/** @return Whether the mesh builder should recompute tangents. False when MaterialTangentSettings set per-vertex tangents. */
+	UE_API bool ShouldRecomputeTangents() const;
+
+	/** @return Whether a static mesh build should recompute normals. False when MaterialTangentSettings set per-vertex tangents. Per-vertex tangents are computed from the normals passed to the build. */
+	UE_API bool ShouldRecomputeNormalsInStaticMeshBuild() const;
+};
+
 struct FTransformerUnit
 {
 	TWeakObjectPtr<AActor> Section;
 	TSharedPtr<const MeshPartition::FMeshData> MeshData;
-	bool bShouldRecomputeNormals = false;
-	bool bShouldRecomputeTangents = false;
+	FMeshNormalTangentSettings NormalTangentSettings;
 };
 
 /** Construct a transformer unit from a section actor and its mesh data. */
-UE_API FTransformerUnit MakeTransformerUnit(TWeakObjectPtr<AActor> InSection, TSharedPtr<const FMeshData> InMesh, bool bInRecomputeNormals = true, bool bInRecomputeTangents = true);
+UE_API FTransformerUnit MakeTransformerUnit(TWeakObjectPtr<AActor> InSection, TSharedPtr<const FMeshData> InMesh, const FMeshNormalTangentSettings& InNormalTangentSettings);
 
 /**
  * Resolve the section actor from a transformer unit.

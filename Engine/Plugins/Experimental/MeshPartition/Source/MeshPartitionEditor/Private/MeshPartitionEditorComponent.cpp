@@ -1766,7 +1766,7 @@ void UMeshPartitionEditorComponent::FinalizePreviewSectionBuilds()
 			if (!bIsTransformerPipelinePaused)
 			{
 				TArray<MeshPartition::FTransformerUnit> InitialUnits;
-				InitialUnits.Add(MeshPartition::MakeTransformerUnit(PreviewSection, ProcessedMesh, /*bRecomputeNormals=*/ false, ShouldRecomputeTangents()));
+				InitialUnits.Add(MeshPartition::MakeTransformerUnit(PreviewSection, ProcessedMesh, MeshPartition::FMeshNormalTangentSettings{.MaterialTangentSettings = GetDefinitionTangentSettings(), .bRecomputeNormals = false, .bRecomputeTangentsInDefaultMode = ShouldRecomputeTangents()}));
 
 				TUniquePtr<MeshPartition::FTransformerContext> TransformerContext = LaunchTransformers(MoveTemp(InitialUnits), GetMegaMeshDefinition(), GetPreviewBuildVariant());
 
@@ -1867,7 +1867,7 @@ void UMeshPartitionEditorComponent::SetPauseTransformerPipeline(const bool bInSh
 				const bool bIsPaused = false;
 
 				TArray<MeshPartition::FTransformerUnit> InitialUnits;
-				InitialUnits.Add(MeshPartition::MakeTransformerUnit(PreviewSection, PreviewSection->GetPreviewMesh(), /*bRecomputeNormals=*/ false, ShouldRecomputeTangents()));
+				InitialUnits.Add(MeshPartition::MakeTransformerUnit(PreviewSection, PreviewSection->GetPreviewMesh(), MeshPartition::FMeshNormalTangentSettings{.MaterialTangentSettings = GetDefinitionTangentSettings(), .bRecomputeNormals = false, .bRecomputeTangentsInDefaultMode = ShouldRecomputeTangents()}));
 
 				TUniquePtr<MeshPartition::FTransformerContext> TransformerContext = LaunchTransformers(MoveTemp(InitialUnits), GetMegaMeshDefinition(), GetPreviewBuildVariant());
 
@@ -1944,6 +1944,12 @@ const MeshPartition::FModifierGroup* UMeshPartitionEditorComponent::FindGroupInR
 bool UMeshPartitionEditorComponent::ShouldRecomputeTangents() const
 {
 	return bIsTransformerPipelinePaused && CVarRecomputeTangents.GetValueOnAnyThread();
+}
+
+MeshPartition::FMeshPartitionTangentSettings UMeshPartitionEditorComponent::GetDefinitionTangentSettings() const
+{
+	const UMeshPartitionDefinition* Definition = GetMegaMeshDefinition();
+	return Definition != nullptr ? Definition->GetTangentSettings() : MeshPartition::FMeshPartitionTangentSettings();
 }
 
 void UMeshPartitionEditorComponent::ResetInteractiveSection()

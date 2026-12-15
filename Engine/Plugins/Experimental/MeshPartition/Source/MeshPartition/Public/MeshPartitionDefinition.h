@@ -10,6 +10,7 @@
 #include "Engine/TextureDefines.h"
 #include "Materials/MaterialEnumeration.h"
 #include "MeshPartitionChannel.h"
+#include "MeshPartitionTangents.h"
 #include "MeshPartitionTransformer.h"
 #include "MeshPartitionTransformerPipeline.h"
 #include "MeshPartitionUVLayoutMethod.h"
@@ -226,6 +227,7 @@ public:
 	/** @return Largest resolution of supersampled channel texture bakes, or 0 if supersampling is off */
 	int32 GetChannelMaxSupersampleResolution() const { return bChannelSupersampling ? ChannelMaxSupersampleResolution : 0; }
 	bool GetChannelSeamErasure() const { return bChannelSeamErasure; }
+	const FMeshPartitionTangentSettings& GetTangentSettings() const { return TangentSettings; }
 	float GetMaterialCacheTexelSize() const { return MaterialCacheTexelSize; }
 	EChannelCollectionUVLayoutMethod GetChannelUVLayoutMethod() const { return ChannelUVLayoutMethod; }
 	void SetChannelUVLayoutMethod(EChannelCollectionUVLayoutMethod InChannelUVLayoutMethod) { ChannelUVLayoutMethod = InChannelUVLayoutMethod; }
@@ -351,6 +353,10 @@ private:
 	// Adjust channel texels near UV seams so the two sides of each seam sample the same value.
 	UPROPERTY(EditAnywhere, Category = "Material")
 	bool bChannelSeamErasure = false;
+
+	// Tangents the material expects from preview and compiled section meshes.
+	UPROPERTY(EditAnywhere, Category = "Material")
+	FMeshPartitionTangentSettings TangentSettings;
 
 	UPROPERTY(EditAnywhere, Category = "Material", meta=(ClampMin="0.05"))
 	float MaterialCacheTexelSize = 0.25f;

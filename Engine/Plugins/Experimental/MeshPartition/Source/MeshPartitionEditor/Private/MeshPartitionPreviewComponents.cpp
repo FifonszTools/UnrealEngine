@@ -6,6 +6,7 @@
 
 #include "MaterialCache/MaterialCacheField.h"
 #include "MaterialCache/MaterialCacheVirtualTexture.h"
+#include "MeshPartitionDefinition.h"
 #include "MeshPartitionMaterialCacheCommon.h"
 #include "MeshPartitionMeshData.h"
 #include "MeshPartitionEditorModule.h"
@@ -64,6 +65,16 @@ void UPreviewMeshComponent::SetMeshData(TSharedRef<const MeshPartition::FMeshDat
 void UPreviewMeshComponent::SetMeshData(FMeshData&& InMeshData)
 {
 	SetMeshData(MakeShared<const FMeshData>(MoveTemp(InMeshData)));
+}
+
+void UPreviewMeshComponent::SetTangentsFromDefinition(const UMeshPartitionDefinition* InDefinition)
+{
+	const FMeshPartitionTangentSettings NewTangentSettings = InDefinition != nullptr ? InDefinition->GetTangentSettings() : FMeshPartitionTangentSettings();
+	if (TangentSettings != NewTangentSettings)
+	{
+		TangentSettings = NewTangentSettings;
+		MarkRenderStateDirty();
+	}
 }
 
 FBoxSphereBounds UPreviewMeshComponent::CalcBounds(const FTransform& LocalToWorld) const

@@ -18,9 +18,19 @@ namespace MeshPartitionTransformerLocals
 
 } // namespace MeshPartitionTransformerLocals
 
-FTransformerUnit MakeTransformerUnit(TWeakObjectPtr<AActor> InSection, TSharedPtr<const FMeshData> InMesh, bool bInRecomputeNormals, bool bInRecomputeTangents)
+bool FMeshNormalTangentSettings::ShouldRecomputeTangents() const
 {
-	return FTransformerUnit{InSection, MoveTemp(InMesh), bInRecomputeNormals, bInRecomputeTangents};
+	return bRecomputeTangentsInDefaultMode && !SetsPerVertexTangents(MaterialTangentSettings);
+}
+
+bool FMeshNormalTangentSettings::ShouldRecomputeNormalsInStaticMeshBuild() const
+{
+	return bRecomputeNormals && !SetsPerVertexTangents(MaterialTangentSettings);
+}
+
+FTransformerUnit MakeTransformerUnit(TWeakObjectPtr<AActor> InSection, TSharedPtr<const FMeshData> InMesh, const FMeshNormalTangentSettings& InNormalTangentSettings)
+{
+	return FTransformerUnit{InSection, MoveTemp(InMesh), InNormalTangentSettings};
 }
 
 AActor* ResolveSection(const FTransformerUnit& InTransformerUnit)

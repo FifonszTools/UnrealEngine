@@ -33,8 +33,7 @@ namespace MeshPartitionSubsectionTransformerLocals
 		{
 			OutResults.Add(MeshPartition::MakeTransformerUnit(InTransformerUnit.Section,
 														   MakeShared<const MeshPartition::FMeshData>(MoveTemp(SubSection)),
-														   InTransformerUnit.bShouldRecomputeNormals,
-															  InTransformerUnit.bShouldRecomputeTangents));
+														   InTransformerUnit.NormalTangentSettings));
 		}
 	}
 	

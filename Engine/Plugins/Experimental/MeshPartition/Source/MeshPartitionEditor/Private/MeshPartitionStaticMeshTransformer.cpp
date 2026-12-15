@@ -80,7 +80,7 @@ namespace UE::MeshPartition::StaticMeshTransformerPrivate
 		return SimplifiedLODBuildVersionKey;
 	}
 
-	FBlake3Hash ComputeSimplifiedLODBuildKey(const FMeshPartitionSimplifyCoreParams& InCoreParams, const bool bInShouldRecomputeTangents, const bool bInPreserveSkirtBorder, const FBlake3Hash& InMeshContentHash)
+	FBlake3Hash ComputeSimplifiedLODBuildKey(const FMeshPartitionSimplifyCoreParams& InCoreParams, const FMeshNormalTangentSettings& InNormalTangentSettings, const bool bInPreserveSkirtBorder, const FBlake3Hash& InMeshContentHash)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MeshPartition::StaticMesh::ComputeSimplifiedLODBuildKey);
 
@@ -96,13 +96,14 @@ namespace UE::MeshPartition::StaticMeshTransformerPrivate
 
 		SettingsHash.AddUStructDependencyViaReflection(InCoreParams);
 
-		SettingsHash += bInShouldRecomputeTangents;
+		SettingsHash += InNormalTangentSettings.ShouldRecomputeTangents();
 
 		// Hash only when set
 		if (bInPreserveSkirtBorder)
 		{
 			SettingsHash += bInPreserveSkirtBorder;
 		}
+		InNormalTangentSettings.MaterialTangentSettings.GatherDependencies(SettingsHash);
 
 		FBlake3 Hasher;
 
@@ -468,13 +469,13 @@ UE::Tasks::FTask FStaticMeshTransformer::StartStaticMeshBuild(MeshPartition::FTr
 
 	const TSharedRef<TArray<int32>> SkirtTriangleIDs = MakeShared<TArray<int32>>();
 
-	const bool bMustModifyTransformerMesh = TransformerUnit.bShouldRecomputeNormals || bApplyMeshSkirt;
+	const bool bMustModifyTransformerMesh = TransformerUnit.NormalTangentSettings.bRecomputeNormals || bApplyMeshSkirt;
 	if (bMustModifyTransformerMesh)
 	{
 		TSharedRef<FMeshData> ModifiedMeshData = MakeShared<FMeshData>();
 		ModifiedMeshData->Copy(*TransformerUnit.MeshData);
 		
-		if (TransformerUnit.bShouldRecomputeNormals)
+		if (TransformerUnit.NormalTangentSettings.bRecomputeNormals)
 		{
 			ModifiedMeshData->RecomputeNormals();
 		}
@@ -494,7 +495,9 @@ UE::Tasks::FTask FStaticMeshTransformer::StartStaticMeshBuild(MeshPartition::FTr
 		FStaticMeshSourceModel& SourceModel = StaticMesh->GetSourceModel(0);
 
 		// normals already computed before applying the skirt
-		MeshPartition::EditorUtils::BuildSourceModel(SourceModel, *MeshDataToConvert, false, TransformerUnit.bShouldRecomputeTangents);
+		MeshPartition::FMeshNormalTangentSettings SourceModelSettings = TransformerUnit.NormalTangentSettings;
+		SourceModelSettings.bRecomputeNormals = false;
+		MeshPartition::EditorUtils::BuildSourceModel(SourceModel, *MeshDataToConvert, SourceModelSettings);
 		SourceModel.BuildSettings.bUseFullPrecisionUVs = bUseFullPrecisionUVs;
 		return {};
 	}
@@ -591,7 +594,7 @@ UE::Tasks::FTask FStaticMeshTransformer::StartLODSimplification(const MeshPartit
 
 	if (bInAllowDDCRead || bInAllowDDCWrite)
 	{
-		LODState.BuildKey = ComputeSimplifiedLODBuildKey(LODState.ResolvedSettings.ToCoreParams(), InTransformerUnit.bShouldRecomputeTangents, !InSkirtTriangleIDs->IsEmpty(), InMeshContentHash);
+		LODState.BuildKey = ComputeSimplifiedLODBuildKey(LODState.ResolvedSettings.ToCoreParams(), InTransformerUnit.NormalTangentSettings, !InSkirtTriangleIDs->IsEmpty(), InMeshContentHash);
 	}
 
 	// Lifetime note: both paths' task lambdas must capture the LODStates array to ensure it stays alive for the duration of the tasks.
@@ -668,7 +671,7 @@ void FStaticMeshTransformer::BuildSimplifiedLOD(const MeshPartition::FTransforme
 			SetSkirtTriangleGroup(DynamicMesh, InSkirtTriangleIDs);
 		}
 
-		MeshPartition::SimplifyDynamicMesh(DynamicMesh, CoreParams, /*bShouldRecomputeNormals*/ false, InTransformerUnit.bShouldRecomputeTangents,
+		MeshPartition::SimplifyDynamicMesh(DynamicMesh, CoreParams, /*bShouldRecomputeNormals*/ false, InTransformerUnit.NormalTangentSettings.ShouldRecomputeTangents(),
 			/*bFullyConstrainOpenBoundary*/ false, /*InFullyConstrainedVerts*/ nullptr,
 			/*InDensityWeightLayer*/ nullptr, /*InRelativeDensity*/ 0.f, &Deviations, bConstrainSkirtBorder);
 
@@ -741,7 +744,7 @@ void FStaticMeshTransformer::BuildStaticMeshLODs(MeshPartition::FTransformerCont
 		// normals/tangents instead of asking the build pipeline to recompute them.
 
 		BuildSettings.bRecomputeNormals  = false; // already applied before the skirt
-		BuildSettings.bRecomputeTangents = !bWillSimplify && InTransformerUnit.bShouldRecomputeTangents;
+		BuildSettings.bRecomputeTangents = !bWillSimplify && InTransformerUnit.NormalTangentSettings.ShouldRecomputeTangents();
 		BuildSettings.bGenerateLightmapUVs = false;
 		BuildSettings.bUseFullPrecisionUVs = bUseFullPrecisionUVs;
 		BuildSettings.DistanceFieldResolutionScale = 0.0f;
@@ -771,6 +774,7 @@ void FStaticMeshTransformer::BuildStaticMeshLODs(MeshPartition::FTransformerCont
 		{
 			InMeshData->ConvertToMeshDescription(*LODMeshDescription);
 		}
+		MeshPartition::EditorUtils::TrySetTangents(InTransformerUnit.NormalTangentSettings.MaterialTangentSettings, *LODMeshDescription);
 
 		// Force the mesh description to precalculate indexing data structures in this async task
 		// so that when this function is eventually called on the GT it will not require any significant computation.

@@ -7,8 +7,11 @@
 #include "Engine/EngineTypes.h"
 #include "MeshPartitionEditorModule.h"
 #include "MeshPartitionMeshData.h"
+#include "MeshPartitionTangents.h"
+#include "MeshPartitionTransformer.h"
 
 class AActor;
+struct FMeshDescription;
 struct FStaticMeshSourceModel;
 class IAssetRegistry;
 class UClass;
@@ -90,10 +93,15 @@ namespace UE::MeshPartition::EditorUtils
 	 * Builds a FStaticMeshSourceModel from the provided built MegaMesh Mesh.
 	 * @param OutSourceModel The result of the conversion.
 	 * @param InBuiltMesh The Mesh to use as source.
-	 * @param bInRecomputeNormals Should normals be recomputed while building the static mesh
-	 * @param bInRecomputeTangents Should tangents be recomputed while building the static mesh
+	 * @param InNormalTangentSettings Options for generating normals and tangents.
 	 */
-	void BuildSourceModel(FStaticMeshSourceModel& OutSourceModel, const FMeshData& InBuiltMesh, bool bInRecomputeNormals = false, bool bInRecomputeTangents = true);
+	void BuildSourceModel(FStaticMeshSourceModel& OutSourceModel, const FMeshData& InBuiltMesh, const FMeshNormalTangentSettings& InNormalTangentSettings);
+
+	/**
+	 * Sets the tangent frame of every vertex instance with TryComputeTangentFrame.
+	 * @return false if the settings set no per-vertex tangent, in which case the mesh description is unchanged.
+	 */
+	bool TrySetTangents(const FMeshPartitionTangentSettings& InTangentSettings, FMeshDescription& InOutMeshDescription);
 
 	/** Struct used to pass settings to FinalizeStaticMesh. */
 	struct FFinalizeStaticMeshParams

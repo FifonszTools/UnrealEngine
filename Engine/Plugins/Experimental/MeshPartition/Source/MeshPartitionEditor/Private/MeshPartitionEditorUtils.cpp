@@ -21,6 +21,8 @@
 #include "MeshPartitionModifierUtils.h"			// BetterHashCombine
 #include "Misc/ArchiveMD5.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "MeshPartitionTangents.h"
+#include "StaticMeshAttributes.h"
 #include "UObject/Class.h"
 #include "Materials/Material.h"
 #include "MaterialDomain.h"
@@ -256,14 +258,14 @@ namespace UE::MeshPartition::EditorUtils
 		return NewStaticMesh;
 	}
 
-	void BuildSourceModel(FStaticMeshSourceModel& OutSourceModel, const MeshPartition::FMeshData& InBuiltMesh, bool bInRecomputeNormals, bool bInRecomputeTangents)
+	void BuildSourceModel(FStaticMeshSourceModel& OutSourceModel, const MeshPartition::FMeshData& InBuiltMesh, const FMeshNormalTangentSettings& InNormalTangentSettings)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MeshPartition::EditorUtils::BuildSourceModel);
 
 		FMeshBuildSettings& BuildSettings = OutSourceModel.BuildSettings;
 
-		BuildSettings.bRecomputeNormals = bInRecomputeNormals;
-		BuildSettings.bRecomputeTangents = bInRecomputeTangents;
+		BuildSettings.bRecomputeNormals = InNormalTangentSettings.ShouldRecomputeNormalsInStaticMeshBuild();
+		BuildSettings.bRecomputeTangents = InNormalTangentSettings.ShouldRecomputeTangents();
 		BuildSettings.bGenerateLightmapUVs = false;
 		BuildSettings.DistanceFieldResolutionScale = 0.0f;
 		BuildSettings.MaxLumenMeshCards = 4;
@@ -276,6 +278,7 @@ namespace UE::MeshPartition::EditorUtils
 		}
 
 		InBuiltMesh.ConvertToMeshDescription(*MeshDescription);
+		TrySetTangents(InNormalTangentSettings.MaterialTangentSettings, *MeshDescription);
 
 		// Force the mesh description to precalculate indexing data structures in this async task
 		// so that when this function is eventually called on the GT it will not require any significant computation.
@@ -283,6 +286,35 @@ namespace UE::MeshPartition::EditorUtils
 
 		// Use the hash as the guid to ensure that given the same input mesh data, we always hit the cache for the static mesh/nanite build.
 		OutSourceModel.CommitMeshDescription(/* bUseHashAsGuid */ true);
+	}
+
+	bool TrySetTangents(const FMeshPartitionTangentSettings& InTangentSettings, FMeshDescription& InOutMeshDescription)
+	{
+		if (!SetsPerVertexTangents(InTangentSettings))
+		{
+			return false;
+		}
+
+		FStaticMeshAttributes Attributes(InOutMeshDescription);
+		const TVertexAttributesConstRef<FVector3f> Positions = Attributes.GetVertexPositions();
+		const TVertexInstanceAttributesConstRef<FVector3f> Normals = Attributes.GetVertexInstanceNormals();
+		TVertexInstanceAttributesRef<FVector3f> Tangents = Attributes.GetVertexInstanceTangents();
+		TVertexInstanceAttributesRef<float> BinormalSigns = Attributes.GetVertexInstanceBinormalSigns();
+
+		for (const FVertexInstanceID InstanceID : InOutMeshDescription.VertexInstances().GetElementIDs())
+		{
+			const FVector3f& Position = Positions[InOutMeshDescription.GetVertexInstanceVertex(InstanceID)];
+			// Leave a zero normal and its tangent for the static mesh build to fill in
+			if (Normals[InstanceID].IsNearlyZero())
+			{
+				continue;
+			}
+			FMeshPartitionTangentFrame Frame;
+			TryComputeTangentFrame(InTangentSettings, Position, Normals[InstanceID], Frame);
+			Tangents[InstanceID] = Frame.Tangent;
+			BinormalSigns[InstanceID] = Frame.BinormalSign;
+		}
+		return true;
 	}
 
 	void FinalizeStaticMesh(const FFinalizeStaticMeshParams& InParams)

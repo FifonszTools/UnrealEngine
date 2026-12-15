@@ -209,6 +209,7 @@ TSharedPtr<const MeshPartition::FMeshData> APreviewSection::GetPreviewMesh() con
 void APreviewSection::SetPreviewMesh(TSharedRef<const MeshPartition::FMeshData> InMeshData, const FName& InCollisionProfileName, const bool bInCanEverAffectNavigation)
 {
 	PreviewMeshComponent->SetMeshData(InMeshData);
+	PreviewMeshComponent->SetTangentsFromDefinition(Parent.IsLoaded() ? Parent->GetMeshPartitionDefinition() : nullptr);
 
 	if (UMaterialInterface* MegaMeshMaterial = GetPreviewMaterial())
 	{
@@ -313,6 +314,8 @@ void APreviewSection::SetMaterialCacheResolution(const FIntPoint& TileCount, flo
 
 void APreviewSection::OnMeshPartitionDefinitionChanged(const UMeshPartitionDefinition* InDefinition)
 {
+	PreviewMeshComponent->SetTangentsFromDefinition(InDefinition);
+
 	UMaterialInterface* MegaMeshMaterial = GetPreviewMaterial();
 
 	if (!ensureMsgf(MegaMeshMaterial != nullptr, TEXT("Null material assigned to the MegaMeshPreviewSection. This should always at least be an engine fallback material")))

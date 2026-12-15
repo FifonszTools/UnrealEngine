@@ -133,7 +133,7 @@ void FFarFieldTransformer::BuildStaticMesh(MeshPartition::FTransformerContext& I
 	}
 			
 	constexpr bool bTransferAttributes = true;
-	const bool bTransferNormals = TransformerUnit.bShouldRecomputeNormals == false;
+	const bool bTransferNormals = !TransformerUnit.NormalTangentSettings.ShouldRecomputeNormalsInStaticMeshBuild();
 	const MeshPartition::FMeshData SimplifiedMesh = MeshPartition::BuildHelpers::SimplifyMesh(*TransformerUnit.MeshData, FarFieldMeshEdgeLength, bTransferAttributes, bTransferNormals);
 
 	if (!ensure(IsValid(StaticMesh)))
@@ -146,7 +146,7 @@ void FFarFieldTransformer::BuildStaticMesh(MeshPartition::FTransformerContext& I
 	StaticMesh->CreateMeshDescription(0);
 	FStaticMeshSourceModel& SourceModel = StaticMesh->GetSourceModel(0);
 		 	
-	MeshPartition::EditorUtils::BuildSourceModel(SourceModel, SimplifiedMesh, TransformerUnit.bShouldRecomputeNormals, TransformerUnit.bShouldRecomputeTangents);
+	MeshPartition::EditorUtils::BuildSourceModel(SourceModel, SimplifiedMesh, TransformerUnit.NormalTangentSettings);
 }
 
 void FFarFieldTransformer::FinalizeStaticMeshes(MeshPartition::FTransformerContext& InTransformerContext, UE::Tasks::TTask<TArray<UStaticMesh*>>& InCreateStaticMeshesTask) const

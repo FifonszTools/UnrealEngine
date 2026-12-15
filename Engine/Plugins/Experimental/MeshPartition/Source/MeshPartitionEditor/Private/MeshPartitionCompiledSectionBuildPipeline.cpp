@@ -194,7 +194,7 @@ void FCompiledSectionBuildPipeline::ApplyBuiltMesh()
 
 	TArray<MeshPartition::FTransformerUnit> Units;
 	// Note we keep normals from the mesh build, as computed before channel UV seam splits. TODO: reconsider after seam support is added to FMeshData.
-	Units.Add(MeshPartition::MakeTransformerUnit(PreparedSection, BuiltMesh, /*bRecomputeNormals=*/ false, /*bRecomputeTangents=*/ true));
+	Units.Add(MeshPartition::MakeTransformerUnit(PreparedSection, BuiltMesh, MeshPartition::FMeshNormalTangentSettings{.MaterialTangentSettings = Definition->GetTangentSettings(), .bRecomputeNormals = false, .bRecomputeTangentsInDefaultMode = true}));
 
 	TransformerContext = EditorComponentPtr->LaunchTransformers(MoveTemp(Units), Definition, BuildVariant);
 
