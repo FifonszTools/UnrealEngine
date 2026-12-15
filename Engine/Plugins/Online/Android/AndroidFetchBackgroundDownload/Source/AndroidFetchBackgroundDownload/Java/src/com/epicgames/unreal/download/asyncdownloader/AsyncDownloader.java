@@ -29,6 +29,7 @@ import java.util.zip.CRC32;
 
 import com.epicgames.unreal.GameActivity;
 import com.epicgames.unreal.Logger;
+import com.epicgames.unreal.download.DownloadBandwidthLimiter;
 
 public class AsyncDownloader {
 
@@ -50,20 +51,27 @@ public class AsyncDownloader {
 		Log.debug("AsyncDownloader config: AllowHTTP2=" + AllowHTTP2 + " | MaxConcurrent=" + MaxConcurrent + " | NumHttp2Connections=" + NumHttp2Connections + " | CallTimeoutMinutes=" + CallTimeoutMinutes
 			+ " | DurableSyncIntervalMB=" + DurableSyncIntervalMB + " | CheckpointSlotMs=" + CheckpointSlotMs + " | CheckpointCeilingMB=" + CheckpointCeilingMB);
 		this.DurableSyncInterval = Math.max(0, DurableSyncIntervalMB) * MB;
+		this.CallTimeoutNanos = TimeUnit.MINUTES.toNanos(Math.max(1, CallTimeoutMinutes));
 		this.Checkpoints = new CheckpointScheduler(DurableSyncInterval, Math.max(0, CheckpointCeilingMB) * MB, Math.max(0, CheckpointSlotMs));
+		this.bBandwidthLimitingEnabled = DownloadBandwidthLimiter.IsEnabled();
 		final int NumWorkers = AllowHTTP2 ? Math.max(1, NumHttp2Connections) : 1;
 		final int Concurrent = Math.max(1, MaxConcurrent);
+		this.MaxConcurrentDownloads = Concurrent;
 		this.SlotsPerWorker = ComputeSlotsPerWorker(Concurrent, NumWorkers);
-		Log.debug("AsyncDownloader setup: NumWorkers=" + NumWorkers + " | SlotsPerWorker=" + this.SlotsPerWorker + " | MaxSlots=" + (NumWorkers * this.SlotsPerWorker));
+		Log.debug("AsyncDownloader setup: NumWorkers=" + NumWorkers + " | SlotsPerWorker=" + this.SlotsPerWorker + " | MaxSlots=" + (NumWorkers * this.SlotsPerWorker) + " | BandwidthLimiting=" + this.bBandwidthLimitingEnabled);
 
 		// Shared timeouts/protocols; the per-worker Dispatcher and ConnectionPool below are what keep same-host
-		// HTTP/2 transfers from coalescing onto one shared connection.
-		OkHttpClient Base = new OkHttpClient.Builder()
+		// HTTP/2 transfers from coalescing onto one shared connection. Only install the unlimited byte-counting
+		// wrapper when bgdl.Http1BandwidthLimiting is enabled so disabling the CVar restores exact baseline behavior.
+		OkHttpClient.Builder BaseBuilder = new OkHttpClient.Builder()
 				.callTimeout(Duration.ofMinutes(Math.max(1, CallTimeoutMinutes)))		// max duration of the entire request, at least 1 minute
 				.connectTimeout(Duration.ofSeconds(20))
 				.readTimeout(Duration.ofMinutes(5))
-				.protocols(AllowHTTP2 ? List.of(Protocol.HTTP_2, Protocol.HTTP_1_1) : List.of(Protocol.HTTP_1_1))
-				.build();
+				.protocols(AllowHTTP2 ? List.of(Protocol.HTTP_2, Protocol.HTTP_1_1) : List.of(Protocol.HTTP_1_1));
+		if (this.bBandwidthLimitingEnabled) {
+			DownloadBandwidthLimiter.ConfigureUnlimitedByteCounting(BaseBuilder);
+		}
+		OkHttpClient Base = BaseBuilder.build();
 		this.Workers = new OkHttpClient[NumWorkers];
 		this.WorkerLoad = new long[NumWorkers];
 		this.WorkerActive = new int[NumWorkers];
@@ -77,15 +85,173 @@ public class AsyncDownloader {
 					.build();
 			this.WorkerLoad[i] = 0;
 		}
+
+		if (this.bBandwidthLimitingEnabled) {
+			this.BandwidthModeListener = (bLimited, bSuspended) -> AsyncDownloader.this.OnBandwidthLimitModeChanged(bLimited, bSuspended);
+			DownloadBandwidthLimiter.NoteMaxConcurrentDownloads(this.MaxConcurrentDownloads);
+			DownloadBandwidthLimiter.AddModeListener(this.BandwidthModeListener);
+			EnsureThrottledWorker();
+		} else {
+			this.BandwidthModeListener = null;
+		}
 	}
 
-	public synchronized void SetMaxConcurrent(int MaxConcurrent) {
-		final int Concurrent = Math.max(1, MaxConcurrent);
-		SlotsPerWorker = ComputeSlotsPerWorker(Concurrent, Workers.length);
+	private synchronized void EnsureThrottledWorker() {
+		if (this.ThrottledWorker != null) {
+			return;
+		}
+		Dispatcher ThrottledDispatcher = new Dispatcher();
+		ThrottledDispatcher.setMaxRequests(this.MaxConcurrentDownloads);
+		ThrottledDispatcher.setMaxRequestsPerHost(this.MaxConcurrentDownloads);
+		OkHttpClient.Builder ThrottledBuilder = new OkHttpClient.Builder()
+				.connectTimeout(Duration.ofSeconds(20))
+				.dispatcher(ThrottledDispatcher)
+				.connectionPool(new ConnectionPool());
+		DownloadBandwidthLimiter.ConfigureThrottledClient(ThrottledBuilder);
+		this.ThrottledWorker = ThrottledBuilder.build();
+	}
+
+	private void UpdateWorkerConcurrencyLocked() {
+		final int UnlimitedSlots = ComputeSlotsPerWorker(MaxConcurrentDownloads, Workers.length);
+		SlotsPerWorker = UnlimitedSlots;
 		for (OkHttpClient Worker : Workers) {
 			Worker.dispatcher().setMaxRequests(SlotsPerWorker);
 			Worker.dispatcher().setMaxRequestsPerHost(SlotsPerWorker);
 		}
+		if (bBandwidthLimitingEnabled) {
+			DownloadBandwidthLimiter.NoteMaxConcurrentDownloads(MaxConcurrentDownloads);
+			if (ThrottledWorker != null) {
+				ThrottledWorker.dispatcher().setMaxRequests(MaxConcurrentDownloads);
+				ThrottledWorker.dispatcher().setMaxRequestsPerHost(MaxConcurrentDownloads);
+			}
+		}
+	}
+
+	private int ActiveThrottledCount = 0;		// active calls currently running on ThrottledWorker
+	private int ActiveUnlimitedCount = 0;		// active calls currently running on Workers[]
+	private int DeferredUnlimitedCount = 0;		// entries currently marked bDeferredForConcurrency
+	private final Map<String, Integer> ActiveWritersByPath = new HashMap<>(); // active onResponse file writers per canonical partial path
+
+	private boolean HasActiveWriterLocked(DownloadEntry Entry) {
+		final String PathKey = Entry.Request.TargetFile.getAbsolutePath();
+		return ActiveWritersByPath.getOrDefault(PathKey, 0) > 0;
+	}
+
+	private void IncrementActiveWriterLocked(DownloadEntry Entry) {
+		final String PathKey = Entry.Request.TargetFile.getAbsolutePath();
+		ActiveWritersByPath.put(PathKey, ActiveWritersByPath.getOrDefault(PathKey, 0) + 1);
+		Entry.bWriterActive = true;
+	}
+
+	private void DecrementActiveWriterLocked(DownloadEntry Entry) {
+		Entry.bWriterActive = false;
+		final String PathKey = Entry.Request.TargetFile.getAbsolutePath();
+		final int Remaining = ActiveWritersByPath.getOrDefault(PathKey, 0) - 1;
+		if (Remaining <= 0) {
+			ActiveWritersByPath.remove(PathKey);
+		} else {
+			ActiveWritersByPath.put(PathKey, Remaining);
+		}
+		if (Remaining <= 0) {
+			FinishPendingMigrationIfIdleLocked(Entry);
+			// Wake any live entry waiting on this same partial file path (covers Retry, Cancel+Submit,
+			// or a different request ID targeting the same file).
+			for (DownloadEntry Candidate : Entries.values()) {
+				if (Candidate != Entry && Candidate.bPendingMigration
+						&& PathKey.equals(Candidate.Request.TargetFile.getAbsolutePath())) {
+					FinishPendingMigrationIfIdleLocked(Candidate);
+				}
+			}
+			// Also wake any deferred unlimited entries that were skipped while waiting on this writer.
+			if (!DownloadBandwidthLimiter.IsLimited()) {
+				StartDeferredUnlimitedEntriesLocked(false);
+			}
+		}
+	}
+
+	private void SetEntryCallLocked(DownloadEntry Entry, @Nullable Call NewCall, boolean bOnThrottledWorker) {
+		if (Entry.currentCall != null) {
+			if (Entry.bOnThrottledWorker) {
+				--ActiveThrottledCount;
+			} else {
+				--ActiveUnlimitedCount;
+			}
+		}
+		Entry.currentCall = NewCall;
+		Entry.bOnThrottledWorker = (NewCall != null) && bOnThrottledWorker;
+		if (NewCall != null) {
+			if (bOnThrottledWorker) {
+				++ActiveThrottledCount;
+			} else {
+				++ActiveUnlimitedCount;
+			}
+		}
+	}
+
+	private void ClearEntryCallLocked(DownloadEntry Entry) {
+		SetEntryCallLocked(Entry, null, false);
+	}
+
+	private void SetDeferredForConcurrencyLocked(DownloadEntry Entry, boolean bDeferred) {
+		if (Entry.bDeferredForConcurrency == bDeferred) {
+			return;
+		}
+		Entry.bDeferredForConcurrency = bDeferred;
+		if (bDeferred) {
+			++DeferredUnlimitedCount;
+		} else {
+			--DeferredUnlimitedCount;
+		}
+	}
+
+	private void StartDeferredUnlimitedEntriesLocked(boolean bCallerChecksAllCompleted) {
+		if (!bBandwidthLimitingEnabled || DeferredUnlimitedCount <= 0 || bDrainingDeferredUnlimited || bCancellingAll || DownloadBandwidthLimiter.IsLimited() || PausedAll.get()) {
+			return;
+		}
+		bDrainingDeferredUnlimited = true;
+		final boolean bPrevAllowAllCompleted = bAllowCheckIfAllDownloadsCompleted;
+		// Suppress CheckIfAllDownloadsCompleted inside nested StartOrQueue disk completions so a caller
+		// that also invokes CheckIfAllDownloadsCompleted cannot fire OnAllCompleted twice.
+		bAllowCheckIfAllDownloadsCompleted = false;
+		boolean bCompletedAnyFromDisk = false;
+		try {
+			while (DeferredUnlimitedCount > 0 && !DownloadBandwidthLimiter.IsLimited() && !PausedAll.get() && !bCancellingAll) {
+				final int Available = MaxConcurrentDownloads - ActiveThrottledCount - ActiveUnlimitedCount;
+				if (Available <= 0) {
+					break;
+				}
+				DownloadEntry Next = null;
+				for (DownloadEntry Entry : Entries.values()) {
+					if (Entry.bDeferredForConcurrency && Entry.State == EState.RUNNING
+							&& Entry.currentCall == null && !HasActiveWriterLocked(Entry) && !Entry.bPendingMigration
+							&& !Entry.UserPaused && !Entry.Cancelled && !Entry.bFinishing) {
+						Next = Entry;
+						break;
+					}
+				}
+				if (Next == null) {
+					break;
+				}
+				SetDeferredForConcurrencyLocked(Next, false);
+				final int SizeBefore = Entries.size();
+				StartOrQueue(Next);
+				if (Entries.size() < SizeBefore) {
+					bCompletedAnyFromDisk = true;
+				}
+			}
+		} finally {
+			bAllowCheckIfAllDownloadsCompleted = bPrevAllowAllCompleted;
+			bDrainingDeferredUnlimited = false;
+		}
+		if (!bCallerChecksAllCompleted && bCompletedAnyFromDisk && Entries.isEmpty()) {
+			CheckIfAllDownloadsCompleted();
+		}
+	}
+
+	public synchronized void SetMaxConcurrent(int MaxConcurrent) {
+		this.MaxConcurrentDownloads = Math.max(1, MaxConcurrent);
+		UpdateWorkerConcurrencyLocked();
+		StartDeferredUnlimitedEntriesLocked(false);
 	}
 
 	public synchronized void SetAsyncDownloaderListener(AsyncDownloaderListener Listner) { 
@@ -102,6 +268,10 @@ public class AsyncDownloader {
 			return true;
 		}
 		Existing.Listener = Listener;
+		// Reset listener-specific notification state so the replacement listener receives OnStart
+		// and progress updates (preserving StartTime/metrics for the new listener instance).
+		Existing.bStartedNotified = false;
+		Existing.MaxReportedProgress = 0L;
 		//Log.debug("Submit: pre-Existing, updated Listener");
 		return false;
 	}
@@ -126,11 +296,17 @@ public class AsyncDownloader {
 		}
 		// Clear so Resume's StartOrQueue sees no live call. The cancelled call's callback is then rejected as stale,
 		// which is right: this method has already parked the entry and fired OnPaused.
-		Entry.currentCall = null;
+		ClearEntryCallLocked(Entry);
+		Entry.bPendingMigration = false;
+		Entry.bParkedForZeroBudget = false;
+		SetDeferredForConcurrencyLocked(Entry, false);
 		ReleaseWorker(Entry);
 		Entry.State = EState.PAUSED;
 		Entry.Listener.OnPaused(Id);
 		Entry.Attempts = 0;
+		if (bBandwidthLimitingEnabled && !DownloadBandwidthLimiter.IsLimited()) {
+			StartDeferredUnlimitedEntriesLocked(false);
+		}
 	}
 
 	public synchronized void PauseAll() {
@@ -187,22 +363,30 @@ public class AsyncDownloader {
 		if (c != null) {
 			c.cancel();
 		}
-		Entry.currentCall = null;
+		ClearEntryCallLocked(Entry);
+		Entry.bPendingMigration = false;
+		Entry.bParkedForZeroBudget = false;
+		SetDeferredForConcurrencyLocked(Entry, false);
 		ReleaseWorker(Entry);
 		Entry.State = EState.CANCELLED;
+		if (bBandwidthLimitingEnabled && !DownloadBandwidthLimiter.IsLimited()) {
+			StartDeferredUnlimitedEntriesLocked(true);
+		}
 		CheckIfAllDownloadsCompleted();
 	}
 
 	public synchronized void CancelAll() {
 		//Log.debug("CancelAll");
 
-		// do not fire the AllDownloadsComplete if we're cancelling them all
+		// do not fire the AllDownloadsComplete or start deferred entries while cancelling them all
 		bAllowCheckIfAllDownloadsCompleted = false;
+		bCancellingAll = true;
 		try {
 			for (String Id : new ArrayList<>(Entries.keySet())) {
 				Cancel(Id);
 			}
 		} finally {
+			bCancellingAll = false;
 			bAllowCheckIfAllDownloadsCompleted = true;
 		}
 	}
@@ -223,13 +407,25 @@ public class AsyncDownloader {
 		if (c != null) {
 			c.cancel();
 		}
-		OldEntry.currentCall = null;
+		ClearEntryCallLocked(OldEntry);
+		OldEntry.bPendingMigration = false;
+		OldEntry.bParkedForZeroBudget = false;
+		SetDeferredForConcurrencyLocked(OldEntry, false);
 		ReleaseWorker(OldEntry);
 		OldEntry.State = EState.CANCELLED;
 
+		// Insert the replacement entry before draining deferred entries so a synchronous disk completion
+		// inside StartDeferredUnlimitedEntriesLocked cannot observe an empty Entries map and fire OnAllCompleted.
 		DownloadEntry NewEntry = new DownloadEntry(Req, Listener);
 		NewEntry.UserPaused = false;
+		// Preserve listener notification state across Retry since the same Listener instance is reused.
+		NewEntry.bStartedNotified = OldEntry.bStartedNotified;
+		NewEntry.MaxReportedProgress = OldEntry.MaxReportedProgress;
 		Entries.put(Req.Id, NewEntry);
+
+		if (bBandwidthLimitingEnabled && !DownloadBandwidthLimiter.IsLimited()) {
+			StartDeferredUnlimitedEntriesLocked(false);
+		}
 
 		// try it again :)
 		StartOrQueue(NewEntry);
@@ -270,7 +466,8 @@ public class AsyncDownloader {
 			// marked RUNNING. Use two signals to confirm a real connection:
 			//   - bResponseReceived: HTTP response headers received (connection established)
 			//   - DownloadedSoFar > 0: body data is flowing
-			if (e.State == EState.RUNNING && (e.bResponseReceived || e.DownloadedSoFar > 0)) {
+			if (e.State == EState.RUNNING && !e.bDeferredForConcurrency && e.currentCall != null
+					&& (e.bResponseReceived || e.DownloadedSoFar > 0)) {
 				result.add(entry.getKey());
 			}
 		}
@@ -308,8 +505,19 @@ public class AsyncDownloader {
 		{
 			Entry.State = EState.COMPLETED;
 			Entry.DownloadedSoFar = Length;
-			Entry.Listener.OnStart(Entry.Request.Id, "Completed", System.currentTimeMillis());
-			Entry.Listener.OnProgress(Entry.Request.Id, Length);
+			if (!bBandwidthLimitingEnabled) {
+				Entry.Listener.OnStart(Entry.Request.Id, "Completed", System.currentTimeMillis());
+				Entry.Listener.OnProgress(Entry.Request.Id, Length);
+			} else {
+				if (!Entry.bStartedNotified) {
+					Entry.bStartedNotified = true;
+					Entry.Listener.OnStart(Entry.Request.Id, "Completed", System.currentTimeMillis());
+				}
+				if (Length > Entry.MaxReportedProgress) {
+					Entry.MaxReportedProgress = Length;
+					Entry.Listener.OnProgress(Entry.Request.Id, Length);
+				}
+			}
 			Entry.Listener.OnSuccess(Entry.Request.Id, file);
 			DeleteResumeRecordIfHandedOver(file);
 		}
@@ -595,12 +803,22 @@ public class AsyncDownloader {
 			}
 			return;
 		}
-		if (Entry.currentCall != null) {
-			// A retry scheduled by HandleAttemptFailure can race a Resume that already restarted this entry.
-			// Starting again would orphan the outstanding worker charge and put a second writer on the file.
-			Log.debug("StartOrQueue: already in flight, not starting again | Id=" + Entry.Request.Id);
+		if (Entry.currentCall != null || (bBandwidthLimitingEnabled && Entry.bPendingMigration)) {
+			// A retry scheduled by HandleAttemptFailure can race a Resume that already restarted this entry,
+			// or a transport migration is waiting for the superseded file writer to exit before restarting.
+			Log.debug("StartOrQueue: already in flight or migrating, not starting again | Id=" + Entry.Request.Id);
 			return;
 		}
+		if (bBandwidthLimitingEnabled && HasActiveWriterLocked(Entry)) {
+			// A superseded writer for this file (e.g., cancelled during Pause/Migration/Retry/Cancel+Submit)
+			// has not exited onResponse yet. Defer starting until ActiveWritersByPath drains to 0.
+			Entry.State = EState.RUNNING;
+			Entry.bPendingMigration = true;
+			Log.debug("StartOrQueue: waiting for previous writer to exit | Id=" + Entry.Request.Id);
+			return;
+		}
+		Entry.bParkedForZeroBudget = false;
+		SetDeferredForConcurrencyLocked(Entry, false);
 		//Log.debug("StartOrQueue: started work on Id " + Entry.Request.Id);
 
 		try {
@@ -651,6 +869,69 @@ public class AsyncDownloader {
 			// Representation the bytes on disk came from; resumes are only accepted against it.
 			final String ResumeETag = (CurrentLen > 0 && Record != null) ? Record.ETag : null;
 
+			if (CurrentLen > 0 && CurrentLen == Entry.Request.TotalSize) {
+				// File is already complete on disk: hand it over immediately without waiting for a network concurrency slot.
+				// Flush before the file is handed over and renamed. The flush runs on FinishExecutor so the downloader
+				// monitor is not held; bFinishing meanwhile keeps the entry from being started or paused.
+				if (bDurable) {
+					Entry.bFinishing = true;
+					final long FinalLen = CurrentLen;
+					try {
+						FinishExecutor.execute(() -> {
+							Throwable FlushError = null;
+							try (FileChannel Channel = FileChannel.open(file.toPath(), StandardOpenOption.WRITE)) {
+								Channel.force(false);
+							} catch (Throwable e) {
+								// Must not escape: bFinishing would stay set.
+								FlushError = e;
+							}
+							synchronized (AsyncDownloader.this) {
+								Entry.bFinishing = false;
+								if (Entries.get(Entry.Request.Id) != Entry) {
+									return;	// cancelled or retried meanwhile; a retry's new entry finishes on its own
+								}
+								if (FlushError != null) {
+									HandleAttemptFailure(Entry, null, FlushError, null);
+									return;
+								}
+								CompleteFromDisk(Entry, file, FinalLen);
+							}
+							CheckIfAllDownloadsCompleted();
+						});
+					} catch (Throwable t) {
+						Entry.bFinishing = false;	// never scheduled (e.g. rejected after shutdown)
+						throw t;
+					}
+					return;
+				}
+				synchronized(this) {
+					CompleteFromDisk(Entry, file, CurrentLen);
+				}
+				CheckIfAllDownloadsCompleted();
+				return;
+			}
+
+			if (bBandwidthLimitingEnabled && DownloadBandwidthLimiter.IsSuspended()) {
+				// Budget is 0 (checked after disk-complete handoff so already-complete files need no network budget):
+				// park without opening a socket so servers/CDNs never time out idle connections and consume retries.
+				Entry.State = EState.RUNNING;
+				Entry.bResponseReceived = false;
+				Entry.DownloadedSoFar = CurrentLen;
+				Entry.bParkedForZeroBudget = true;
+				return;
+			}
+
+			// Keep aggregate concurrency <= MaxConcurrentDownloads while any non-resumable throttled calls are still
+			// draining after a return to unlimited mode. O(1) fast path when no throttled calls are active.
+			if (bBandwidthLimitingEnabled && ActiveThrottledCount > 0 && !DownloadBandwidthLimiter.IsLimited()) {
+				if ((ActiveThrottledCount + ActiveUnlimitedCount) >= MaxConcurrentDownloads) {
+					Entry.State = EState.RUNNING;
+					Entry.bResponseReceived = false;
+					SetDeferredForConcurrencyLocked(Entry, true);
+					return;
+				}
+			}
+
 			URL NextUrl = new URL(Entry.Request.Urls[Entry.UrlIndex % Entry.Request.Urls.length]);
 			Request.Builder rb = new Request.Builder().url(NextUrl);
 			if (Entry.Request.Headers != null) {
@@ -674,45 +955,6 @@ public class AsyncDownloader {
 						rb.header("If-Range", ResumeETag);
 					}
 					//Log.debug("StartOrQueue: requesting partial content for id " + Entry.Request.Id + " | Offset " + CurrentLen);
-				} else if (CurrentLen == Entry.Request.TotalSize) {
-					// Flush before the file is handed over and renamed. The flush runs on FinishExecutor so the downloader
-					// monitor is not held; bFinishing meanwhile keeps the entry from being started or paused.
-					if (bDurable) {
-						Entry.bFinishing = true;
-						final long FinalLen = CurrentLen;
-						try {
-							FinishExecutor.execute(() -> {
-								Throwable FlushError = null;
-								try (FileChannel Channel = FileChannel.open(file.toPath(), StandardOpenOption.WRITE)) {
-									Channel.force(false);
-								} catch (Throwable e) {
-									// Must not escape: bFinishing would stay set.
-									FlushError = e;
-								}
-								synchronized (AsyncDownloader.this) {
-									Entry.bFinishing = false;
-									if (Entries.get(Entry.Request.Id) != Entry) {
-										return;	// cancelled or retried meanwhile; a retry's new entry finishes on its own
-									}
-									if (FlushError != null) {
-										HandleAttemptFailure(Entry, null, FlushError, null);
-										return;
-									}
-									CompleteFromDisk(Entry, file, FinalLen);
-								}
-								CheckIfAllDownloadsCompleted();
-							});
-						} catch (Throwable t) {
-							Entry.bFinishing = false;	// never scheduled (e.g. rejected after shutdown)
-							throw t;
-						}
-						return;
-					}
-					synchronized(this) {
-						CompleteFromDisk(Entry, file, CurrentLen);
-					}
-					CheckIfAllDownloadsCompleted();
-					return;
 				} else if (Entry.Request.TotalSize > 0) {
 					// Bigger than expected: request the whole file (truncated in place on the full response, not deleted).
 					Log.error("StartOrQueue: requesting full file because current file size is too big (" + CurrentLen + " > " + Entry.Request.TotalSize + ")");
@@ -727,15 +969,24 @@ public class AsyncDownloader {
 			Entry.bResponseReceived = false;
 			Entry.DownloadedSoFar = CurrentLen;
 
-			AssignWorker(Entry, Entry.Request.TotalSize - CurrentLen);
-
-			Call Call = Workers[Entry.WorkerIndex].newCall(Request);
-			Entry.currentCall = Call;
+			final boolean bUseThrottled = bBandwidthLimitingEnabled && DownloadBandwidthLimiter.IsLimited();
+			final Call Call;
+			if (bUseThrottled) {
+				EnsureThrottledWorker();
+				Call = ThrottledWorker.newCall(Request);
+			} else {
+				AssignWorker(Entry, Entry.Request.TotalSize - CurrentLen);
+				Call = Workers[Entry.WorkerIndex].newCall(Request);
+			}
+			SetEntryCallLocked(Entry, Call, bUseThrottled);
 			final Object syncRoot = this;
 			Call.enqueue(new Callback() {
 				@Override public void onFailure(@NonNull Call Call, @NonNull IOException Except) {
 					Log.error("onFailure: error: failed to begin downloading | Id=" + Entry.Request.Id + " | Exception=" + Except);
 					HandleAttemptFailure(Entry, Call, Except, NextUrl);
+					if (bBandwidthLimitingEnabled) {
+						FinishPendingMigrationIfIdle(Entry);
+					}
 				}
 
 				@Override public void onResponse(@NonNull Call Call, @NonNull Response Response) {
@@ -747,10 +998,16 @@ public class AsyncDownloader {
 						if (Entry.currentCall != Call) {
 							Log.debug("onResponse: ignoring stale response from a superseded call | Id=" + Entry.Request.Id);
 							Response.close();
+							if (bBandwidthLimitingEnabled) {
+								FinishPendingMigrationIfIdleLocked(Entry);
+							}
 							return;
 						}
+						if (bBandwidthLimitingEnabled) {
+							IncrementActiveWriterLocked(Entry);
+						}
 					}
-
+					try {
 					Entry.bResponseReceived = true;
 
 					String DebugString = "";
@@ -794,7 +1051,12 @@ public class AsyncDownloader {
 						}
 						DebugString = Builder.toString();
 					}
-					Entry.Listener.OnStart(Entry.Request.Id, DebugString, System.currentTimeMillis());
+					if (!bBandwidthLimitingEnabled) {
+						Entry.Listener.OnStart(Entry.Request.Id, DebugString, System.currentTimeMillis());
+					} else if (!Entry.bStartedNotified) {
+						Entry.bStartedNotified = true;
+						Entry.Listener.OnStart(Entry.Request.Id, DebugString, System.currentTimeMillis());
+					}
 
 					try (Response response = Response) {
 						Log.debug("onResponse: protocol=" + response.protocol() + " | Id=" + Entry.Request.Id);
@@ -853,7 +1115,12 @@ public class AsyncDownloader {
 							}
 						}
 						// Representation recorded for the bytes this attempt writes.
+						// StartOrQueue only emits If-Range for quoted strong ETags, and ResumeRecord.Write drops ETags
+						// whose UTF-8 encoding exceeds ResumeRecord.MAX_ETAG_BYTES, so require both for safe migration resume.
 						final String RecordETag = bIsPartial ? ResumeETag : response.header("ETag");
+						Entry.bHasStrongResumeValidator = IsStrongETag(RecordETag)
+								&& RecordETag.startsWith("\"")
+								&& RecordETag.getBytes(StandardCharsets.UTF_8).length <= ResumeRecord.MAX_ETAG_BYTES;
 
 						// check if the total matches what we expect
 						final long FileOnDiskLen = bIsPartial ? RequestedOffset : 0L;
@@ -920,6 +1187,8 @@ public class AsyncDownloader {
 
 							// Checkpoints: flush the partial file, then record the flushed offset. CheckpointScheduler decides when.
 							long LastCheckpointPos = WritePos;
+							final long CallStartNanos = System.nanoTime();
+							final long CallStartZeroBudgetNanos = DownloadBandwidthLimiter.GetCumulativeZeroBudgetNanos();
 							final AtomicLong Backlog = Checkpoints.Register();
 							try {
 							while (!Source.exhausted()) {
@@ -935,8 +1204,28 @@ public class AsyncDownloader {
 								}
 
 								WritePos += NumBytesRead;
+								if (Entry.Request.TotalSize > 0 && WritePos > Entry.Request.TotalSize) {
+									throw new IOException("body exceeded expected size: " + WritePos + " > " + Entry.Request.TotalSize);
+								}
+								if (Entry.Request.TotalSize <= 0 && bUseThrottled) {
+									// ThrottledWorker disables OkHttp's whole-call timeout so 0-budget holds do not abort transfers.
+									// Bound unknown-size streaming responses by CallTimeoutNanos of non-suspended wall time (excluding
+									// cumulative 0-budget suspension intervals) so an unbounded chunked response cannot exhaust storage.
+									final long ElapsedWallNanos = Math.max(0L, System.nanoTime() - CallStartNanos);
+									final long ZeroBudgetNanos = Math.max(0L, DownloadBandwidthLimiter.GetCumulativeZeroBudgetNanos() - CallStartZeroBudgetNanos);
+									if ((ElapsedWallNanos - ZeroBudgetNanos) > CallTimeoutNanos) {
+										throw new IOException("throttled unknown-size download exceeded call timeout");
+									}
+								}
 								Entry.DownloadedSoFar = WritePos;
-								Entry.Listener.OnProgress(Entry.Request.Id, WritePos);
+								if (!bBandwidthLimitingEnabled) {
+									Entry.Listener.OnProgress(Entry.Request.Id, WritePos);
+								} else if (WritePos > Entry.MaxReportedProgress) {
+									// Clamp reported progress monotonically when bandwidth limiting is enabled so a
+									// forced restart from byte 0 (migration without a strong ETag) never emits negative deltas.
+									Entry.MaxReportedProgress = WritePos;
+									Entry.Listener.OnProgress(Entry.Request.Id, WritePos);
+								}
 
 								if (DurableSyncInterval > 0 && Checkpoints.ShouldCheckpoint(Backlog, WritePos - LastCheckpointPos)) {
 									Channel.force(false);
@@ -991,13 +1280,23 @@ public class AsyncDownloader {
 						if (Entries.remove(Entry.Request.Id) != null)
 						{
 							Entry.State = EState.COMPLETED;
-							Entry.currentCall = null;
+							ClearEntryCallLocked(Entry);
 							Entry.Listener.OnSuccess(Entry.Request.Id, file);
 							DeleteResumeRecordIfHandedOver(file);
 						}
 						ReleaseWorker(Entry);
+						if (bBandwidthLimitingEnabled && !DownloadBandwidthLimiter.IsLimited()) {
+							StartDeferredUnlimitedEntriesLocked(true);
+						}
 					}
 					CheckIfAllDownloadsCompleted();
+					} finally {
+						if (bBandwidthLimitingEnabled) {
+							synchronized (syncRoot) {
+								DecrementActiveWriterLocked(Entry);
+							}
+						}
+					}
 				}
 			});
 
@@ -1015,8 +1314,11 @@ public class AsyncDownloader {
 			Log.debug("HandleAttemptFailure: ignoring stale failure from a superseded call | Id=" + Entry.Request.Id);
 			return;
 		}
-		Entry.currentCall = null;
+		ClearEntryCallLocked(Entry);
 		ReleaseWorker(Entry);
+		if (bBandwidthLimitingEnabled && !DownloadBandwidthLimiter.IsLimited()) {
+			StartDeferredUnlimitedEntriesLocked(false);
+		}
 		if (Entry.UserPaused || PausedAll.get()) {
 			//Log.debug("HandleAttemptFailure: Id=" + Entry.Request.Id + " | User parked or PausedAll true, parking");
 			Entry.State = EState.PAUSED;
@@ -1079,6 +1381,211 @@ public class AsyncDownloader {
 
 	private static final Pattern ContentRangePattern = Pattern.compile("^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$", Pattern.CASE_INSENSITIVE);
 
+	// Called on the thread that flipped DownloadBandwidthLimiter between unlimited (-1), throttled (> 0), and suspended (0).
+	// Dispatches off the caller thread (typically the JNI/game thread) onto Scheduler so SetLimit never blocks on
+	// downloader I/O or lock contention.
+	private void OnBandwidthLimitModeChanged(boolean bLimited, boolean bSuspended) {
+		Scheduler.execute(this::MigrateActiveDownloadsForTransportMode);
+	}
+
+	// Completes a deferred transport migration once the superseded call's writer has exited onResponse/onFailure.
+	private synchronized void FinishPendingMigrationIfIdle(DownloadEntry Entry) {
+		FinishPendingMigrationIfIdleLocked(Entry);
+	}
+
+	private void FinishPendingMigrationIfIdleLocked(DownloadEntry Entry) {
+		if (!Entry.bPendingMigration || HasActiveWriterLocked(Entry)) {
+			return;
+		}
+		Entry.bPendingMigration = false;
+		if (Entries.get(Entry.Request.Id) != Entry || Entry.State != EState.RUNNING
+				|| Entry.UserPaused || Entry.Cancelled || PausedAll.get()) {
+			return;
+		}
+		if (DownloadBandwidthLimiter.IsSuspended()) {
+			// Budget is 0: stay parked without starting a socket; resuming budget > 0 or -1 will wake this entry.
+			Entry.bParkedForZeroBudget = true;
+			return;
+		}
+		if (Entry.currentCall == null) {
+			final DownloadEntry TargetEntry = Entry;
+			Scheduler.execute(() -> {
+				synchronized (AsyncDownloader.this) {
+					if (Entries.get(TargetEntry.Request.Id) == TargetEntry
+							&& TargetEntry.State == EState.RUNNING
+							&& TargetEntry.currentCall == null
+							&& !TargetEntry.bPendingMigration
+							&& !TargetEntry.bParkedForZeroBudget
+							&& !HasActiveWriterLocked(TargetEntry)) {
+						StartOrQueue(TargetEntry);
+					}
+				}
+			});
+		}
+	}
+
+	private void MigrateActiveDownloadsForTransportMode() {
+		if (!bBandwidthLimitingEnabled) {
+			return;
+		}
+		final boolean bTargetThrottled;
+		final boolean bTargetSuspended;
+		final int MigratedCount;
+		synchronized (this) {
+			if (PausedAll.get()) {
+				return;
+			}
+			// Re-check live state so a quick flip back does not migrate in the wrong direction.
+			bTargetThrottled = DownloadBandwidthLimiter.IsLimited();
+			bTargetSuspended = DownloadBandwidthLimiter.IsSuspended();
+			if (bTargetThrottled && !bTargetSuspended) {
+				EnsureThrottledWorker();
+				ThrottledWorker.dispatcher().setMaxRequests(MaxConcurrentDownloads);
+				ThrottledWorker.dispatcher().setMaxRequestsPerHost(MaxConcurrentDownloads);
+			} else if (!bTargetThrottled && ThrottledWorker == null) {
+				return;
+			}
+			int Count = 0;
+			for (DownloadEntry Entry : Entries.values()) {
+				// Re-check live limiter mode per entry so a flip mid-loop does not cancel or restart in the wrong direction.
+				if (DownloadBandwidthLimiter.IsLimited() != bTargetThrottled || DownloadBandwidthLimiter.IsSuspended() != bTargetSuspended) {
+					break;
+				}
+				if (Entry.State != EState.RUNNING || Entry.bFinishing || Entry.UserPaused || Entry.Cancelled) {
+					continue;
+				}
+
+				if (bTargetSuspended) {
+					// Zero budget: cancel and park active calls (both HTTP/2 and HTTP/1.1) without charging a retry
+					// attempt so idle connections aren't held open until servers/CDNs close them and burn retry budgets.
+					SetDeferredForConcurrencyLocked(Entry, false);
+					if (Entry.currentCall == null) {
+						if (!Entry.bPendingMigration) {
+							Entry.bParkedForZeroBudget = true;
+						}
+						continue;
+					}
+					final boolean bCanResumeWithValidator = DurableSyncInterval > 0
+							&& Entry.Request.bResumeIfPossible
+							&& Entry.Request.TotalSize > 0
+							&& Entry.bHasStrongResumeValidator;
+					final boolean bHasUnvalidatedPartialOnDisk = DurableSyncInterval <= 0
+							&& Entry.Request.bResumeIfPossible
+							&& Entry.Request.TotalSize > 0
+							&& Entry.Request.TargetFile.length() > 0L;
+					final boolean bActiveOrReceived = Entry.bResponseReceived || Entry.bWriterActive;
+					if ((bActiveOrReceived || bHasUnvalidatedPartialOnDisk) && !bCanResumeWithValidator) {
+						Entry.bRestartFromScratch = true;
+					}
+					Call OldCall = Entry.currentCall;
+					ClearEntryCallLocked(Entry);
+					ReleaseWorker(Entry);
+					Entry.bResponseReceived = false;
+					Entry.bPendingMigration = false;
+					Entry.bParkedForZeroBudget = true;
+					++Count;
+					OldCall.cancel();
+					continue;
+				}
+
+				// Non-zero budget (either positive throttled or unlimited): resume any entries parked at 0 budget.
+				if (Entry.bParkedForZeroBudget) {
+					Entry.bParkedForZeroBudget = false;
+					if (Entry.currentCall == null && !Entry.bPendingMigration) {
+						StartOrQueue(Entry);
+						++Count;
+					}
+					continue;
+				}
+
+				if (Entry.bDeferredForConcurrency) {
+					if (bTargetThrottled) {
+						SetDeferredForConcurrencyLocked(Entry, false);
+						if (Entry.currentCall == null && !Entry.bPendingMigration) {
+							// StartOrQueue checks HasActiveWriterLocked(Entry) and sets bPendingMigration = true
+							// if another writer still owns the target path, so DecrementActiveWriterLocked wakes it.
+							StartOrQueue(Entry);
+						}
+					}
+					continue;
+				}
+				if (Entry.currentCall == null || Entry.bOnThrottledWorker == bTargetThrottled) {
+					continue;
+				}
+				// Entering limited mode always migrates immediately so HTTP/2 receive windows cannot keep draining
+				// into gameplay. A partial file can only be safely resumed across a migration when durable resume
+				// records are enabled AND the active response provided a strong ETag validator (so StartOrQueue
+				// has a ResumeETag to send in If-Range and verify on 206). Otherwise:
+				//   - Returning to unlimited leaves the active throttled call running (the rate cap is already
+				//     lifted) so progress is not discarded.
+				//   - Entering limited mode cancels the HTTP/2 call and forces a clean restart from byte 0 rather
+				//     than appending an unvalidated 206 to bytes written by the old attempt (or a pre-existing
+				//     unvalidated partial file when durable sync is disabled and headers have not arrived yet).
+				final boolean bCanResumeWithValidator = DurableSyncInterval > 0
+						&& Entry.Request.bResumeIfPossible
+						&& Entry.Request.TotalSize > 0
+						&& Entry.bHasStrongResumeValidator;
+				final boolean bHasUnvalidatedPartialOnDisk = DurableSyncInterval <= 0
+						&& Entry.Request.bResumeIfPossible
+						&& Entry.Request.TotalSize > 0
+						&& Entry.Request.TargetFile.length() > 0L;
+				final boolean bActiveOrReceived = Entry.bResponseReceived || Entry.bWriterActive;
+				final boolean bCannotResumeSafely = (bActiveOrReceived || bHasUnvalidatedPartialOnDisk) && !bCanResumeWithValidator;
+				if (!bTargetThrottled && (bCannotResumeSafely || Entry.bRestartFromScratch)) {
+					// Leave non-resumable or already-restarting throttled calls running when returning to unlimited
+					// (the rate cap is already lifted) so progress is not repeatedly discarded across mode flips.
+					continue;
+				}
+				if (bTargetThrottled && bCannotResumeSafely) {
+					Entry.bRestartFromScratch = true;
+				}
+				Call OldCall = Entry.currentCall;
+				ClearEntryCallLocked(Entry);
+				ReleaseWorker(Entry);
+				++Count;
+				// If a writer is currently inside onResponse for this file, defer StartOrQueue until that writer
+				// exits its finally block so the replacement never races the old FileChannel. Otherwise start
+				// immediately after cancelling the queued/connecting call.
+				if (HasActiveWriterLocked(Entry)) {
+					Entry.bPendingMigration = true;
+					OldCall.cancel();
+				} else {
+					OldCall.cancel();
+					final DownloadEntry TargetEntry = Entry;
+					Scheduler.execute(() -> {
+						synchronized (AsyncDownloader.this) {
+							if (Entries.get(TargetEntry.Request.Id) == TargetEntry
+									&& TargetEntry.State == EState.RUNNING
+									&& TargetEntry.currentCall == null
+									&& !TargetEntry.bPendingMigration
+									&& !TargetEntry.bParkedForZeroBudget
+									&& !HasActiveWriterLocked(TargetEntry)) {
+								StartOrQueue(TargetEntry);
+							}
+						}
+					});
+				}
+			}
+			MigratedCount = Count;
+			if (!DownloadBandwidthLimiter.IsLimited()) {
+				StartDeferredUnlimitedEntriesLocked(false);
+			}
+		}
+		if ((bTargetThrottled || bTargetSuspended) && DownloadBandwidthLimiter.IsLimited()) {
+			// Evict idle connections outside the downloader monitor so pooled sockets close cleanly.
+			for (OkHttpClient Worker : Workers) {
+				Worker.connectionPool().evictAll();
+			}
+			if (bTargetSuspended && ThrottledWorker != null) {
+				ThrottledWorker.connectionPool().evictAll();
+			}
+		}
+		if (MigratedCount > 0) {
+			final String ModeDesc = bTargetSuspended ? "parked (0 budget)" : (bTargetThrottled ? "throttled HTTP/1.1" : "unlimited HTTP/2");
+			Log.debug("MigrateActiveDownloadsForTransportMode: transitioned " + MigratedCount + " download(s) to " + ModeDesc);
+		}
+	}
+
 	private synchronized void CheckIfAllDownloadsCompleted() {
 		Log.debug("CheckIfAllDownloadsCompleted: Entries.size()=" + Entries.size());
 		if (!bAllowCheckIfAllDownloadsCompleted) {
@@ -1117,17 +1624,24 @@ public class AsyncDownloader {
 	private enum EState { PENDING, RUNNING, PAUSED, COMPLETED, FAILED, CANCELLED }
 
 	private final OkHttpClient[] Workers;		// one ConnectionPool each, so same-host HTTP/2 transfers don't coalesce onto a single connection
+	private final boolean bBandwidthLimitingEnabled; // latched at construction from bgdl.Http1BandwidthLimiting so disabling restores exact baseline behavior
+	private volatile @Nullable OkHttpClient ThrottledWorker; // stock HTTP/1.1 pool used only while a finite bandwidth limit (> 0) is active
+	private final @Nullable DownloadBandwidthLimiter.ModeListener BandwidthModeListener; // strong ref paired with DownloadBandwidthLimiter's weak listener list
 	private final long[] WorkerLoad;			// in-flight bytes per worker
 	private final int[] WorkerActive;			// in-flight calls per worker
+	private int MaxConcurrentDownloads;			// requested aggregate concurrency cap
 	private int SlotsPerWorker;					// max concurrent calls per worker
 	private final ConcurrentHashMap<String, DownloadEntry> Entries = new ConcurrentHashMap<>();
 	private final AtomicBoolean PausedAll = new AtomicBoolean(false);								// if this is set, all new downloads will ALSO be paused!
 	private volatile @Nullable AsyncDownloaderListener DownloaderListener;
 	private Logger Log = new Logger("UE", "AsyncDownloader");
 	private boolean bAllowCheckIfAllDownloadsCompleted = true;
+	private boolean bCancellingAll = false;
+	private boolean bDrainingDeferredUnlimited = false;
 
 	private static final long MB = 1024L * 1024L;
 	private final long DurableSyncInterval;		// checkpoint partial files after at least this many bytes; 0 = never
+	private final long CallTimeoutNanos;		// active transfer duration cap for throttled unknown-size streams
 	private final CheckpointScheduler Checkpoints;
 
 	// Partial files this process has written or already rolled back: their length can be trusted on resume. Any other
@@ -1149,6 +1663,14 @@ public class AsyncDownloader {
 		volatile boolean Cancelled = false;
 		volatile boolean bRestartFromScratch = false; // a 206 did not match the requested range; next attempt requests the whole file
 		volatile boolean bFinishing = false;	// complete on disk; final flush running on FinishExecutor before hand-over
+		volatile boolean bOnThrottledWorker = false; // true when currentCall was issued on ThrottledWorker (HTTP/1.1)
+		volatile boolean bWriterActive = false;	// true while an onResponse callback owns the partial FileChannel
+		volatile boolean bPendingMigration = false; // waiting for bWriterActive to clear before restarting on target transport
+		volatile boolean bParkedForZeroBudget = false; // parked cleanly without an open socket while budget is 0 (no retry attempt charged)
+		volatile boolean bDeferredForConcurrency = false; // queued locally while lingering throttled calls occupy MaxConcurrentDownloads
+		volatile boolean bHasStrongResumeValidator = false; // true when current response provided a strong ETag for Range resume
+		volatile boolean bStartedNotified = false; // true once Listener.OnStart has fired for this entry
+		volatile long MaxReportedProgress = 0L; // high-water mark for monotonic Listener.OnProgress reporting
 
 		DownloadEntry(AsyncDownloadRequest Request, AsyncDownloadRequestListener Listener) {
 			this.Request = Request;

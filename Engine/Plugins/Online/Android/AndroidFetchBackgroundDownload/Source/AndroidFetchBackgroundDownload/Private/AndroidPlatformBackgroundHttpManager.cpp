@@ -3,6 +3,8 @@
 
 #include "AndroidPlatformBackgroundHttpManager.h"
 
+#include "AndroidDownloadBandwidthLimiter.h"
+
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ScopeRWLock.h"
 #include "Misc/CoreDelegates.h"
@@ -267,6 +269,26 @@ void FAndroidPlatformBackgroundHttpManager::SetCellularPreference(int32 Value)
 void FAndroidPlatformBackgroundHttpManager::SetLimitedDataPreference(int32 Value)
 {
 	// Not implemented yet, as it is not used.
+}
+
+bool FAndroidPlatformBackgroundHttpManager::SupportsDownloadBandwidthLimiting() const
+{
+	return UE::Online::Download::Android::BandwidthLimiter::IsEnabled();
+}
+
+bool FAndroidPlatformBackgroundHttpManager::SetDownloadBandwidthLimit(int64 BytesPerSecond)
+{
+	return UE::Online::Download::Android::BandwidthLimiter::SetLimitBytesPerSecond(BytesPerSecond);
+}
+
+int64 FAndroidPlatformBackgroundHttpManager::GetDownloadBandwidthLimit() const
+{
+	return UE::Online::Download::Android::BandwidthLimiter::GetLimitBytesPerSecond();
+}
+
+uint64 FAndroidPlatformBackgroundHttpManager::GetTotalDownloadedBytes() const
+{
+	return UE::Online::Download::Android::BandwidthLimiter::GetTotalReceivedBytes();
 }
 
 void FAndroidPlatformBackgroundHttpManager::ActivatePendingRequests()

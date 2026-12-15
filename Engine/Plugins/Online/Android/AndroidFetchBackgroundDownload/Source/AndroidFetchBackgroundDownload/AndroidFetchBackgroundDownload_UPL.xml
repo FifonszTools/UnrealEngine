@@ -46,6 +46,10 @@
 			public *;
 			}
 
+			-keep class com.epicgames.unreal.download.DownloadBandwidthLimiter {
+			public *;
+			}
+
 			-keep class com.epicgames.unreal.download.UEDownloadWorker {
 			public *;
 			}

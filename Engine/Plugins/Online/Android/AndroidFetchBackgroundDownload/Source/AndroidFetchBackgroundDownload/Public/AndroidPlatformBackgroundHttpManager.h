@@ -48,6 +48,10 @@ public:
 	virtual void SetCellularPreference(int32 Value) override;
 	virtual void SetLimitedDataPreference(int32 Value) override;
 	virtual bool IsGenericImplementation() const override { return false; }
+	virtual bool SupportsDownloadBandwidthLimiting() const override;
+	virtual bool SetDownloadBandwidthLimit(int64 BytesPerSecond) override;
+	virtual int64 GetDownloadBandwidthLimit() const override;
+	virtual uint64 GetTotalDownloadedBytes() const override;
 	bool Tick(float DeltaTime) override;
 	
 protected:

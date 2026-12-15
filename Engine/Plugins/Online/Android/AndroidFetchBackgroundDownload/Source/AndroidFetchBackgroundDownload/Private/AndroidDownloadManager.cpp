@@ -3,6 +3,8 @@
 
 #include "AndroidDownloadManager.h"
 
+#include "AndroidDownloadBandwidthLimiter.h"
+
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CoreDelegates.h"
 
@@ -371,6 +373,31 @@ namespace UE::Online::Download::Android
 		}
 		
 		FileHashHelper->SaveData();
+	}
+
+	bool FDownloadManager::SupportsDownloadBandwidthLimiting() const
+	{
+		return BandwidthLimiter::IsEnabled();
+	}
+
+	bool FDownloadManager::SetDownloadBandwidthLimit(int64 BytesPerSecond)
+	{
+		return BandwidthLimiter::SetLimitBytesPerSecond(BytesPerSecond);
+	}
+
+	int64 FDownloadManager::GetDownloadBandwidthLimit() const
+	{
+		return BandwidthLimiter::GetLimitBytesPerSecond();
+	}
+
+	uint64 FDownloadManager::GetTotalDownloadedBytes() const
+	{
+		return BandwidthLimiter::GetTotalReceivedBytes();
+	}
+
+	bool FDownloadManager::HasDownloadRequests() const
+	{
+		return !Requests.IsEmpty();
 	}
 	
 	void FDownloadManager::FRequest::RotateURLList()

@@ -71,6 +71,12 @@ namespace UE::Online::Download::Android
 		
 		virtual void CleanUpDataAfterCompletingRequest(const FBackgroundHttpRequestPtr Request) override;
 
+		virtual bool SupportsDownloadBandwidthLimiting() const override;
+		virtual bool SetDownloadBandwidthLimit(int64 BytesPerSecond) override;
+		virtual int64 GetDownloadBandwidthLimit() const override;
+		virtual uint64 GetTotalDownloadedBytes() const override;
+		virtual bool HasDownloadRequests() const override;
+
 #if !UE_BUILD_SHIPPING
 		void RestartAllDownloads();
 #endif
