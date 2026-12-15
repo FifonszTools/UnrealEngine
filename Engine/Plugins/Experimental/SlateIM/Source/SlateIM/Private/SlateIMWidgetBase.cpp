@@ -7,10 +7,80 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Docking/SDockingTabStack.h"
 #include "Framework/Docking/TabManager.h"
+#include "GenericPlatform/GenericPlatformInputPump.h"
 #include "SlateIM.h"
 #include "Misc/SlateIMLogging.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Widgets/SNullWidget.h"
+#include "Widgets/SWindow.h"
+
+namespace UE::SlateIM::Private
+{
+	/*
+	  * Blocks gameplay input from the input pump while a SlateIM tool window is the active window in a game build.
+	  * Slate already sends input to the focused tool window, but consumers such as PhysicsAsyncInput read the pump directly.
+	  * All tools share one block. The developer console uses the same pump block.
+	*/
+	class FGameInputBlock
+	{
+	public:
+		static FGameInputBlock& Get()
+		{
+			static FGameInputBlock Instance;
+			return Instance;
+		}
+
+		// Call each frame. ToolName is unique for each live tool, because tab spawners use the same name.
+		void Update(FName ToolName, const TSharedPtr<SWindow>& ToolWindow)
+		{
+#if ALLOW_CONSOLE // The pump has the gameplay block only in console builds.
+			// Not in the editor: a docked tab shares the main window with the PIE viewport.
+			const bool bToolWindowActive = !GIsEditor && ToolWindow.IsValid() && ToolWindow == FSlateApplication::Get().GetActiveTopLevelRegularWindow();
+
+			if (bToolWindowActive)
+			{
+				Tools.Add(ToolName);
+			}
+			else
+			{
+				Tools.Remove(ToolName);
+			}
+			Apply();
+#endif
+		}
+
+		void Release(FName ToolName)
+		{
+#if ALLOW_CONSOLE
+			if (Tools.Remove(ToolName) > 0)
+			{
+				Apply();
+			}
+#endif
+		}
+
+#if ALLOW_CONSOLE
+	private:
+		void Apply()
+		{
+			// The first block also flushes the keys that the blocked consumers hold.
+			if (!Tools.IsEmpty() && !bHoldsPumpBlock)
+			{
+				FGenericPlatformInputPump::Get().AddGameplayInputBlock();
+				bHoldsPumpBlock = true;
+			}
+			else if (Tools.IsEmpty() && bHoldsPumpBlock)
+			{
+				FGenericPlatformInputPump::Get().RemoveGameplayInputBlock();
+				bHoldsPumpBlock = false;
+			}
+		}
+
+		TSet<FName> Tools;
+		bool bHoldsPumpBlock = false;
+#endif
+	};
+}
 
 FSlateIMWidgetBase::FSlateIMWidgetBase(const FStringView& Name)
 	: WidgetName(Name)
@@ -40,6 +110,9 @@ void FSlateIMWidgetBase::DisableWidget()
 		FSlateApplication::Get().OnPreTick().Remove(TickHandle);
 		TickHandle.Reset();
 	}
+
+	// A tool that stops drawing cannot release the block in its draw.
+	UE::SlateIM::Private::FGameInputBlock::Get().Release(GetWidgetName());
 }
 
 FSlateIMWidgetWithCommandBase::FSlateIMWidgetWithCommandBase(const TCHAR* Command, const TCHAR* CommandHelp)
@@ -147,6 +220,8 @@ void FSlateIMNomadTabBase::DrawWidget(float DeltaTime)
 			return;
 		}
 	}
+
+	UE::SlateIM::Private::FGameInputBlock::Get().Update(GetWidgetName(), RootTabPin->GetParentWindow());
 
 	TSharedPtr<SWidget> NewExposedWidget;
 	if (SlateIM::BeginExposedRoot(GetWidgetName(), NewExposedWidget))
