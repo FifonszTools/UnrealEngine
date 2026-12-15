@@ -1450,6 +1450,22 @@ void FLinuxApplication::ProcessDeferredMessage( SDL_Event Event )
 
 	case SDL_EVENT_DROP_COMPLETE:
 		{
+			// Slate drops at the cursor position in the window under the cursor, but Wayland sends no pointer motion or
+			// crossing events during a drag from another application, so both are from before the drag. Use the drop
+			// position and window SDL reports instead. A drag that leaves without dropping also ends here, with
+			// nothing queued, and must not move them.
+			if (DragAndDropQueue.Num() > 0 || DragAndDropTextQueue.Num() > 0)
+			{
+				CurrentUnderCursorWindow = CurrentEventWindow;
+				FWindowProperties Props;
+				GetWindowPropertiesInEventLoop(NativeWindow, Props);
+				int32 BorderSizeX, BorderSizeY;
+				CurrentEventWindow->GetNativeBordersSize(BorderSizeX, BorderSizeY);
+				static_cast<FLinuxCursor*>(Cursor.Get())->SetCachedPosition(
+					static_cast<float>(Event.drop.x + Props.Location.X + BorderSizeX),
+					static_cast<float>(Event.drop.y + Props.Location.Y + BorderSizeY));
+			}
+
 			if (DragAndDropQueue.Num() > 0)
 			{
 				MessageHandler->OnDragEnterFiles(CurrentEventWindow.ToSharedRef(), DragAndDropQueue);
