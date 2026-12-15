@@ -6,6 +6,7 @@
 #include "Dom/JsonObject.h"
 #include "Engine/Level.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/SkinnedAssetAsyncCompileUtils.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshSourceData.h"
@@ -139,9 +140,9 @@ namespace UE::NaniteDisplacedMesh::Private::DumpMeshStats
 		return true;
 	}
 
-	// Warn when the run won't force fresh builds: the byte breakdown only populates on a genuine rebuild
-	// (-DDC=Cold). On a warm cache, pre-feature meshes report stats_populated=false with zero byte
-	// columns; runtime/fallback/LOD stats populate regardless.
+	// Warn when the run won't force fresh static and displaced builds (-DDC=Cold): those read the byte
+	// breakdown from the cache, where pre-feature entries report stats_populated=false with zero byte
+	// columns. Skeletal meshes are always rebuilt; runtime/fallback/LOD stats populate regardless.
 	static void WarnIfNoForcedRebuild()
 	{
 		const TCHAR* CmdLine = FCommandLine::Get();
@@ -153,8 +154,8 @@ namespace UE::NaniteDisplacedMesh::Private::DumpMeshStats
 				"-DDC=Cold is NOT set. The per-category byte breakdown reflects whatever is already in "
 				"the DDC: meshes built before this feature shipped report stats_populated=false with "
 				"all-zero byte columns. Re-invoke with -DDC=Cold to force a genuine rebuild of every mesh "
-				"and populate the byte stats (static and displaced). Runtime stats, fallback type and LOD "
-				"info are populated regardless. Note: -DDC-Verify forces displaced-mesh rebuilds only, "
+				"and populate the byte stats (static and displaced; skeletal meshes are always rebuilt). "
+				"Runtime stats, fallback type and LOD info are populated regardless. Note: -DDC-Verify forces displaced-mesh rebuilds only, "
 				"not static, so it does NOT reliably populate static byte stats.");
 		}
 	}
@@ -1025,83 +1026,41 @@ namespace UE::NaniteDisplacedMesh::Private::DumpMeshStats
 			Out.AssetType = TEXT("SkeletalMesh");
 			Out.MeshKind  = EMeshKind::SkeletalMesh;
 
-			ITargetPlatform* RunningPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
-			const bool bRunningPlatform = (&TargetPlatform == RunningPlatform);
-
-			FSkeletalMeshRenderData* RenderData = nullptr;
-
-#if WITH_EDITOR
-			if (bRunningPlatform)
+			auto CollectSkeletal = [SkeletalMesh, &TargetPlatform, &Out](FSkeletalMeshRenderData* RenderData) -> bool
 			{
-				// CacheDerivedData() is private on USkeletalMesh, so build via the public Build() entry
-				// point and wait for completion (populates NaniteMeshDataStats on a -DDC=Cold rebuild).
-				SkeletalMesh->Build();
-				if (SkeletalMesh->IsCompiling())
-				{
-					USkinnedAsset* PendingAssets[] = { SkeletalMesh };
-					FSkinnedAssetCompilingManager::Get().FinishCompilation(PendingAssets);
-				}
-				RenderData = SkeletalMesh->GetResourceForRendering();
-			}
-			else
-			{
-				// Non-running platform: the (deprecated in 5.4) scoped API is the only public way to get
-				// platform-specific skeletal render data. Data lives only for this scope, so collect within it.
-				PRAGMA_DISABLE_DEPRECATION_WARNINGS
-				FScopedSkeletalMeshRenderData Scoped(SkeletalMesh);
-				USkeletalMesh::GetPlatformSkeletalMeshRenderData(&TargetPlatform, Scoped);
-				FSkeletalMeshRenderData* ScopedData = const_cast<FSkeletalMeshRenderData*>(Scoped.GetData());
-				PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-				if (!ScopedData || ScopedData->LODRenderData.Num() == 0)
+				if (!RenderData || RenderData->LODRenderData.Num() == 0)
 				{
 					UE_LOGF(LogDumpNaniteMeshStats, Warning, "Skeletal mesh '%ls' has no render data for platform %ls",
 						*SkeletalMesh->GetPathName(), *TargetPlatform.PlatformName());
 					return false;
 				}
 
-				if (Nanite::FResources* Res = ScopedData->NaniteResourcesPtr.Get())
+				if (Nanite::FResources* Res = RenderData->NaniteResourcesPtr.Get())
 				{
 					CollectResourceScalars(*Res, Out);
 				}
+
 #if WITH_EDITORONLY_DATA
-				if (const Nanite::FNaniteMeshDataStats* Stats = ScopedData->NaniteMeshDataStats.Get())
+				if (const Nanite::FNaniteMeshDataStats* Stats = RenderData->NaniteMeshDataStats.Get())
 				{
 					Out.ByteStats       = *Stats;
 					Out.bStatsPopulated = !Stats->IsEmpty();
 				}
 #endif
-				CollectSkeletalMeshLodFallbackTypeAndSettings(*SkeletalMesh, *ScopedData, Out);
+
+				CollectSkeletalMeshLodFallbackTypeAndSettings(*SkeletalMesh, *RenderData, Out);
 				FinalizeNaniteSplit(Out);
 				return true;
-			}
+			};
+
+#if WITH_EDITOR
+			bool bCollected = false;
+			UDumpNaniteMeshStatsCommandlet::RebuildSkeletalMeshRenderData(*SkeletalMesh, TargetPlatform,
+				[&CollectSkeletal, &bCollected](FSkeletalMeshRenderData* RenderData) { bCollected = CollectSkeletal(RenderData); });
+			return bCollected;
 #else
-			RenderData = SkeletalMesh->GetResourceForRendering();
+			return CollectSkeletal(SkeletalMesh->GetResourceForRendering());
 #endif // WITH_EDITOR
-
-			if (!RenderData || RenderData->LODRenderData.Num() == 0)
-			{
-				UE_LOGF(LogDumpNaniteMeshStats, Warning, "Skeletal mesh '%ls' has no render data for platform %ls",
-					*SkeletalMesh->GetPathName(), *TargetPlatform.PlatformName());
-				return false;
-			}
-
-			if (Nanite::FResources* Res = RenderData->NaniteResourcesPtr.Get())
-			{
-				CollectResourceScalars(*Res, Out);
-			}
-
-#if WITH_EDITORONLY_DATA
-			if (const Nanite::FNaniteMeshDataStats* Stats = RenderData->NaniteMeshDataStats.Get())
-			{
-				Out.ByteStats       = *Stats;
-				Out.bStatsPopulated = !Stats->IsEmpty();
-			}
-#endif
-
-			CollectSkeletalMeshLodFallbackTypeAndSettings(*SkeletalMesh, *RenderData, Out);
-			FinalizeNaniteSplit(Out);
-			return true;
 		}
 
 		return false;
@@ -2407,6 +2366,42 @@ UDumpNaniteMeshStatsCommandlet::UDumpNaniteMeshStatsCommandlet(const FObjectInit
 	: Super(Init)
 {
 }
+
+#if WITH_EDITOR
+void UDumpNaniteMeshStatsCommandlet::RebuildSkeletalMeshRenderData(USkeletalMesh& SkeletalMesh, const ITargetPlatform& TargetPlatform,
+	TFunctionRef<void(FSkeletalMeshRenderData*)> UseRenderData)
+{
+	// Loading the mesh already built and cached its render data, so a plain rebuild would read that back. A new
+	// derived data GUID makes the build miss the cache. The commandlet never saves, so the GUID change stays in memory.
+	SkeletalMesh.InvalidateDeriveDataCacheGUID();
+
+	if (&TargetPlatform == GetTargetPlatformManagerRef().GetRunningTargetPlatform())
+	{
+		// CacheDerivedData() is private on USkeletalMesh, so build through the public Build() and wait for it.
+		SkeletalMesh.Build();
+		if (SkeletalMesh.IsCompiling())
+		{
+			USkinnedAsset* PendingAssets[] = { &SkeletalMesh };
+			FSkinnedAssetCompilingManager::Get().FinishCompilation(PendingAssets);
+		}
+		UseRenderData(SkeletalMesh.GetResourceForRendering());
+		return;
+	}
+
+	// The (deprecated in 5.4) scoped API is the only public way to get another platform's skeletal render data. It
+	// lives only for this scope, so the caller uses it here.
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FScopedSkeletalMeshRenderData Scoped(&SkeletalMesh);
+	{
+		// The scope locks the mesh's properties for this thread's build. Without the build scope, reading them here
+		// (the platform build and the caller's collection both do) waits on that same lock and never returns.
+		FSkinnedAssetAsyncBuildScope AsyncBuildScope(&SkeletalMesh);
+		USkeletalMesh::GetPlatformSkeletalMeshRenderData(&TargetPlatform, Scoped);
+		UseRenderData(const_cast<FSkeletalMeshRenderData*>(Scoped.GetData()));
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+#endif
 
 int32 UDumpNaniteMeshStatsCommandlet::Main(const FString& FullCommandLine)
 {
