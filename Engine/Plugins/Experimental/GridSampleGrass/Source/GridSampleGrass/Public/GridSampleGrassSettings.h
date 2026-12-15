@@ -647,7 +647,7 @@ struct FGridSampleGrassImpostorTuning
 	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Capture", meta = (ClampMin = 2, ClampMax = 16))
 	int32 AzimuthCount = 8;
 
-	/** Pixel size of each photo. Raise it if cards look blurry; it halves itself on low-end devices, which is why the floor is 64. The atlas is this squared times Azimuth Count times the number of grass types. */
+	/** Pixel size of each photo. Raise it if cards look blurry. The atlas is this squared times Azimuth Count times the number of grass types. */
 	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Capture", meta = (ClampMin = 64, ClampMax = 512))
 	int32 CaptureTileSizePx = 128;
 

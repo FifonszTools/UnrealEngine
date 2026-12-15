@@ -2635,7 +2635,7 @@ void UGridSampleGrassComponent::OnRegister()
 	// No card ring means nothing to capture into, and the atlas is the largest allocation here.
 	const int32 Quality = GridSampleGrassCVars::GetQualityAnyThread();
 	const bool bUsesCards = DrawTuning.Lod.RingSet.UsesImpostorCards(Quality, DrawTuning.GridResolution, DrawTuning.CellSizeCm, DrawTuning.Lod.RingBoundaryJitterCm, GridSampleGrassCVars::GetForceRing());
-	const int32 AtlasTilePx = Quality >= 2 ? DrawTuning.Impostor.CaptureTileSizePx : DrawTuning.Impostor.CaptureTileSizePx / 2;
+	const int32 AtlasTilePx = DrawTuning.Impostor.CaptureTileSizePx;
 	const int32 NumTypes = FMath::Clamp(DrawTuning.GrassTypes.Num(), 1, GridSampleGrassMaxTypes);
 	const int32 NumAzimuths = FMath::Clamp(DrawTuning.Impostor.AzimuthCount, GridSampleGrassMinAzimuths, GridSampleGrassMaxAzimuths);
 	const int32 MaxTileStride = GMaxTextureDimensions / FMath::Max(NumAzimuths, NumTypes);
