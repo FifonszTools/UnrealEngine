@@ -54,36 +54,37 @@ namespace UE::WindowsPlatformFile::Private
 	/** The compression unit with the usual 4 KiB clusters, and the smallest one reported */
 	constexpr int64 MinDeallocationGranularity = 64 << 10;
 
-	/** DeviceIoControl that also works on a handle opened with FILE_FLAG_OVERLAPPED. GetLastError reports why it failed. */
+	/**
+	 * DeviceIoControl without an OVERLAPPED, for write handles, which OpenWrite never opens with FILE_FLAG_OVERLAPPED.
+	 * GetLastError reports why it failed.
+	 */
 	static bool FileSystemControl(HANDLE FileHandle, DWORD ControlCode, void* InBuffer, DWORD InBufferSize)
 	{
-		OVERLAPPED Overlapped = {};
-		Overlapped.hEvent = CreateEventW(nullptr, /*bManualReset*/ true, /*bInitialState*/ false, nullptr);
-		if (Overlapped.hEvent == nullptr)
-		{
-			return false;
-		}
-
 		DWORD BytesReturned = 0;
-		BOOL bOk = DeviceIoControl(FileHandle, ControlCode, InBuffer, InBufferSize, nullptr, 0, &BytesReturned, &Overlapped);
-		if (!bOk && GetLastError() == ERROR_IO_PENDING)
-		{
-			bOk = GetOverlappedResult(FileHandle, &Overlapped, &BytesReturned, /*bWait*/ true);
-		}
-
-		const DWORD Error = bOk ? NO_ERROR : GetLastError();
-		CloseHandle(Overlapped.hEvent);
-		SetLastError(Error);
-		return bOk != 0;
+		return DeviceIoControl(FileHandle, ControlCode, InBuffer, InBufferSize, nullptr, 0, &BytesReturned, nullptr) != 0;
 	}
 
-	/** Bytes allocated to an open file. For a sparse file that is what GetCompressedFileSizeW reports. */
+	/**
+	 * Bytes allocated to an open file, or -1 with GetLastError set. Unlike FSCTL_QUERY_ALLOCATED_RANGES, not affected by
+	 * the file being mapped.
+	 */
 	static int64 GetAllocatedSize(HANDLE FileHandle)
 	{
-		FILE_COMPRESSION_INFO CompressionInfo = {};
-		if (GetFileInformationByHandleEx(FileHandle, FileCompressionInfo, &CompressionInfo, sizeof(CompressionInfo)))
+		FILE_BASIC_INFO BasicInfo = {};
+		if (!GetFileInformationByHandleEx(FileHandle, FileBasicInfo, &BasicInfo, sizeof(BasicInfo)))
 		{
-			return CompressionInfo.CompressedFileSize.QuadPart;
+			return -1;
+		}
+
+		// FileCompressionInfo succeeds for every file, but only counts allocation for a sparse or compressed one; for
+		// other files it reports the file size
+		if ((BasicInfo.FileAttributes & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED)) != 0)
+		{
+			FILE_COMPRESSION_INFO CompressionInfo = {};
+			if (GetFileInformationByHandleEx(FileHandle, FileCompressionInfo, &CompressionInfo, sizeof(CompressionInfo)))
+			{
+				return CompressionInfo.CompressedFileSize.QuadPart;
+			}
 		}
 
 		FILE_STANDARD_INFO StandardInfo = {};
@@ -743,15 +744,18 @@ class FFileHandleWindows : public IFileHandle
 	/** Known to be sparse. Only true is kept: another handle can make the file sparse. */
 	bool bIsSparse = false;
 
-	bool IsSparse()
+	TValueOrError<bool, UE::UnifiedError::FError> IsSparse()
 	{
 		if (!bIsSparse)
 		{
 			FILE_BASIC_INFO BasicInfo = {};
-			bIsSparse = GetFileInformationByHandleEx(FileHandle, FileBasicInfo, &BasicInfo, sizeof(BasicInfo))
-				&& (BasicInfo.FileAttributes & FILE_ATTRIBUTE_SPARSE_FILE) != 0;
+			if (!GetFileInformationByHandleEx(FileHandle, FileBasicInfo, &BasicInfo, sizeof(BasicInfo)))
+			{
+				return MakeError(UE::Core::SystemError(GetLastError()));
+			}
+			bIsSparse = (BasicInfo.FileAttributes & FILE_ATTRIBUTE_SPARSE_FILE) != 0;
 		}
-		return bIsSparse;
+		return MakeValue(bIsSparse);
 	}
 
 	FORCEINLINE bool UpdatedNonOverlappedPos()
@@ -1105,7 +1109,12 @@ public:
 			return MakeError(UE::Core::ArgumentError(TEXT("this"), TEXT("the handle is not open for writing")));
 		}
 		// FSCTL_SET_ZERO_DATA on a file that isn't sparse writes zeros over the range and frees nothing
-		if (!IsSparse())
+		TValueOrError<bool, UE::UnifiedError::FError> SparseResult = IsSparse();
+		if (SparseResult.HasError())
+		{
+			return MakeError(SparseResult.StealError());
+		}
+		if (!SparseResult.GetValue())
 		{
 			return MakeError(UE::Core::ArgumentError(TEXT("this"), TEXT("the file is not sparse, call SetSparse first")));
 		}
@@ -1473,14 +1482,17 @@ int64 FWindowsPlatformFile::GetAllocatedFileSize(const TCHAR* Filename)
 		return -1;
 	}
 
-	// Unlike FSCTL_QUERY_ALLOCATED_RANGES, this is not affected by the file being mapped
-	DWORD SizeHigh = 0;
-	const DWORD SizeLow = GetCompressedFileSizeW(*NormalizedFilename, &SizeHigh);
-	if (SizeLow == INVALID_FILE_SIZE && GetLastError() != NO_ERROR)
+	// Attribute-only access isn't checked against the share modes of other handles, so this works while the file is open
+	// or mapped
+	HANDLE Handle = CreateFileW(*NormalizedFilename, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (Handle == INVALID_HANDLE_VALUE)
 	{
 		return -1;
 	}
-	return (int64(SizeHigh) << 32) | int64(SizeLow);
+	const int64 AllocatedSize = UE::WindowsPlatformFile::Private::GetAllocatedSize(Handle);
+	CloseHandle(Handle);
+	return AllocatedSize;
 }
 
 int64 FWindowsPlatformFile::FileSize(const TCHAR* Filename)

@@ -116,7 +116,8 @@ public:
 	 * may be zeroed or left as they are. Doesn't move the file position.
 	 * Open the handle with IPlatformFile::OpenWrite and bAppend = true, so the file isn't truncated. A mapping of the file
 	 * that must stay open during the call has to be opened with IPlatformFile::EOpenMappedFlags::AllowWrite and without
-	 * OpenForWrite, or the file can't be opened for writing.
+	 * OpenForWrite, and the handle then needs bAllowRead = true too, or the file can't be opened for writing (on Windows
+	 * it fails with a sharing violation).
 	 * The file must be sparse (see SetSparse), or UE::Core::ArgumentError is returned. Call SetSparse before the first
 	 * write. On some platforms a file made sparse after it was written through the same
 	 * handle doesn't report the freed storage until that handle is closed.
