@@ -152,6 +152,9 @@ private:
 	mutable TSharedPtr<FAdvancedPreviewScene> AdvancedPreviewScene;
 	mutable TObjectPtr<USceneCaptureComponent2D> SceneCaptureComponent = nullptr;
 
+	/** View family target of buffer visualization renders, which keeps their final color: the buffer is drawn into the output's render target. */
+	mutable TObjectPtr<UTextureRenderTarget2D> BufferVisualizationFamilyTarget = nullptr;
+
 	mutable TObjectPtr<UNiagaraComponent> SimCachePreviewComponent = nullptr;
 	mutable TSharedPtr<FAdvancedPreviewScene> SimCacheAdvancedPreviewScene;
 

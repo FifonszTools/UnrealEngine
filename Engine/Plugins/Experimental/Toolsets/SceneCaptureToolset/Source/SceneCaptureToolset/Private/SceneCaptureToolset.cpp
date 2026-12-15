@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "SceneCaptureToolset.h"
+#include "ShowFlags/DebugShowFlags.h"
 #include "ShowFlags/VisualizeShowFlags.h"
 #include "ShowFlags/PostProcessShowFlags.h"
 
@@ -43,10 +44,12 @@
 #include "MegaLightsVisualizationData.h"
 #include "Misc/App.h"
 #include "NaniteVisualizationData.h"
+#include "PostProcess/PostProcessEndpoints.h"
 #include "RendererInterface.h"
 #include "Rendering/RenderingCommon.h"
 #include "Rendering/SlateRenderer.h"
 #include "RenderingThread.h"
+#include "RenderRequest.h"
 #include "RHICommandList.h"
 #include "RenderUtils.h"
 #include "RHIShaderPlatform.h"
@@ -898,14 +901,17 @@ namespace
 	}
 
 	// ScreenPercentage scales internal resolution without changing the output dimensions.
-	void RenderViewFamilyOffscreen(
+	// Fails if the mode is drawn with on-screen debug, which the ShowFlag.OnScreenDebug console command forces off.
+	// For a buffer mode, OutBufferRequest gets a request for the buffer's endpoint, whose response tells whether the buffer was drawn.
+	bool RenderViewFamilyOffscreen(
 		UWorld*                 World,
 		const FSceneCaptureCamera&     Camera,
 		const FResolvedMode&    Mode,
 		float                   ScreenPercentage,
 		FTextureRenderTargetResource& RenderTargetResource,
 		const FIntPoint&        Dims,
-		FSceneViewStateInterface* ViewState)
+		FSceneViewStateInterface* ViewState,
+		TSharedPtr<const UE::Renderer::Requests::FRequest>& OutBufferRequest)
 	{
 		const FIntRect ViewRect(0, 0, Dims.X, Dims.Y);
 		const bool bPerspective = (Camera.ProjectionMode == ECameraProjectionMode::Perspective);
@@ -953,13 +959,27 @@ namespace
 			break;
 		}
 
+		FEngineShowFlags OnScreenDebugShowFlags = ViewFamily.EngineShowFlags;
+		const bool bDrawnWithOnScreenDebug = DisableOnScreenDebugVisualizations(OnScreenDebugShowFlags);
+
 		// Apply lighting and material overrides in addition to the view-mode flags.
 		// Preserve tonemapping for post-tonemap buffer channels.
 		EngineShowFlagOverride(ESFIM_Game, ViewFamily.ViewMode, ViewFamily.EngineShowFlags, /*bCanDisableTonemapper=*/false);
+		if (bDrawnWithOnScreenDebug && !ViewFamily.EngineShowFlags.As<FDebugShowFlags>().OnScreenDebug)
+		{
+			// The override turned the mode off: the capture would be the lit scene.
+			return false;
+		}
 
 		// Match the engine viewport lifecycle: extensions finalize family flags before the view is built.
 		ViewFamily.EngineShowFlags.AsMutable<FPostProcessShowFlags>().SetScreenPercentage(ScreenPercentage < 1.0f);
 		ViewFamily.SetScreenPercentageInterface(new FLegacyScreenPercentageDriver(ViewFamily, ScreenPercentage));
+		// The view-mode compositor draws most captured modes, e.g. buffer visualizations, and only runs with OnScreenDebug; some modes
+		// draw their labels with ShaderPrint. Extensions may disable both, e.g. AutomationUtils' gameplay screenshot extension through
+		// DisableAdvancedFeatures, which would capture the lit scene or an incomplete mode. Restored for those modes only, as it also
+		// turns on the other on-screen debug output, e.g. VisualizeTexture.
+		const bool bOnScreenDebug = ViewFamily.EngineShowFlags.As<FDebugShowFlags>().OnScreenDebug;
+		const bool bShaderPrint = ViewFamily.EngineShowFlags.As<FDebugShowFlags>().ShaderPrint;
 		ViewFamily.ViewExtensions = GEngine->ViewExtensions->GatherActiveExtensions(FSceneViewExtensionContext(ViewFamily.Scene));
 		for (const FSceneViewExtensionRef& Extension : ViewFamily.ViewExtensions)
 		{
@@ -998,13 +1018,31 @@ namespace
 		{
 			Extension->SetupView(ViewFamily, *NewView);
 		}
+		if (bDrawnWithOnScreenDebug)
+		{
+			ViewFamily.EngineShowFlags.AsMutable<FDebugShowFlags>().SetOnScreenDebug(bOnScreenDebug);
+			ViewFamily.EngineShowFlags.AsMutable<FDebugShowFlags>().SetShaderPrint(bShaderPrint);
+		}
 
 		// Extensions may alter the final show flags. Apply material overrides last, like engine viewports.
 		NewView->SetOverrideParameters(ViewFamily.EngineShowFlags);
 
 		if (Mode.BufferTargetName.IsValid())
 		{
-			NewView->CurrentBufferVisualizationMode = Mode.BufferTargetName;
+			NewView->BufferVisualizationViewMode = Mode.BufferTargetName;
+
+			// The compositor draws a failure message instead of a buffer whose endpoint fails, e.g. one whose material can't run.
+			const FName Endpoint = UE::Renderer::BufferMaterials::Endpoints::GetEndpointName(Mode.BufferTargetName);
+			if (!Endpoint.IsNone())
+			{
+				TSharedRef<UE::Renderer::Requests::FRequest> Request = MakeShared<UE::Renderer::Requests::FRequest>();
+				Request->Endpoint = Endpoint;
+				Request->Context = ViewFamily.RenderContext;
+				Request->AcceptedAccess = ERenderEndpointAccess::Internal;
+				Request->CreateDefaultResponsePool(1);
+				ViewFamily.RenderRequests.Add(Request);
+				OutBufferRequest = Request;
+			}
 		}
 
 		// Subsystem visualizers require a per-view sub-mode as well as the show flag.
@@ -1022,6 +1060,7 @@ namespace
 
 		GetRendererModule().BeginRenderingViewFamily(&Canvas, &ViewFamily);
 		Canvas.Flush_GameThread();
+		return true;
 	}
 
 	// Debug geometry uses engine materials that are not among the world's mesh materials.
@@ -1229,6 +1268,8 @@ TArray<FColor> USceneCaptureToolset::CaptureModePixels(
 	FSceneCaptureMetadata& OutMetadata,
 	TArray<FString>& OutWarnings)
 {
+	using namespace UE;
+
 	if (Options.Width <= 0 || Options.Height <= 0)
 	{
 		RaiseCaptureError(TEXT("Capture: Width and Height must both be greater than zero."));
@@ -1436,13 +1477,32 @@ TArray<FColor> USceneCaptureToolset::CaptureModePixels(
 	}
 	// Exposure metering requires view state. Keep it through readback, with no history shared between calls.
 	FSceneViewStateReference ViewState;
-	RenderViewFamilyOffscreen(World, Camera, Resolved, ClampedSP, *Resource, Dims, ViewState.GetForWorld(World));
+	TSharedPtr<const Renderer::Requests::FRequest> BufferRequest;
+	if (!RenderViewFamilyOffscreen(World, Camera, Resolved, ClampedSP, *Resource, Dims, ViewState.GetForWorld(World), BufferRequest))
+	{
+		RaiseCaptureError(FString::Printf(
+			TEXT("Capture: mode '%s' is drawn with on-screen debug, which ShowFlag.OnScreenDebug forces off."),
+			*OutMetadata.Mode));
+		return {};
+	}
 
 	TArray<FColor> Pixels;
 	if (!Resource->ReadPixels(Pixels))
 	{
 		RaiseCaptureError(TEXT("Capture: ReadPixels failed."));
 		return {};
+	}
+
+	// ReadPixels flushed the render, which queued its response.
+	if (BufferRequest)
+	{
+		const Renderer::Requests::FResponseHandle Response = BufferRequest->DequeueResponse();
+		if (!Response || Renderer::Requests::IsError(Response->ResultCode))
+		{
+			RaiseCaptureError(FString::Printf(TEXT("Capture: buffer '%s' was not rendered: %s"),
+				*OutMetadata.Mode, Response ? *Response->Reason.ToString() : TEXT("no response")));
+			return {};
+		}
 	}
 
 	if (Pixels.Num() != Dims.X * Dims.Y)

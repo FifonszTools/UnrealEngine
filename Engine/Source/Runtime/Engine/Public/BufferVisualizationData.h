@@ -53,6 +53,14 @@ public:
 		}
 	}
 
+	template<class T> void ForEachMaterial(T&& Callback) const
+	{
+		for (TMaterialMap::TConstIterator It = MaterialMap.CreateConstIterator(); It; ++It)
+		{
+			Callback(It.Key(), It.Value().Material);
+		}
+	}
+
 	/** Return the console command name for enabling single buffer visualization */
 	static const TCHAR* GetVisualizationTargetConsoleCommandName()
 	{

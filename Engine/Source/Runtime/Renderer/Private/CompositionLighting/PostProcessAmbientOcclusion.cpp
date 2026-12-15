@@ -686,6 +686,7 @@ public:
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, SSAOSmoothOutputViewport)
 		SHADER_PARAMETER(FScreenTransform, SSAOSmoothOutputToInput)
+		SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, SSAOSmoothInputViewport)
 
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SSAOSmoothInputTexture)
 		SHADER_PARAMETER_SAMPLER(SamplerState, SSAOSmoothInputSampler)
@@ -711,6 +712,7 @@ public:
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, SSAOSmoothOutputViewport)
 		SHADER_PARAMETER(FScreenTransform, SSAOSmoothOutputToInput)
+		SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, SSAOSmoothInputViewport)
 
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SSAOSmoothInputTexture)
 		SHADER_PARAMETER_SAMPLER(SamplerState, SSAOSmoothInputSampler)
@@ -740,6 +742,7 @@ void AddAmbientOcclusionSmoothPass(
 		FAmbientOcclusionSmoothPS::FParameters* PassParameters = GraphBuilder.AllocParameters<FAmbientOcclusionSmoothPS::FParameters>();
 		PassParameters->SSAOSmoothOutputViewport = OutputViewportParameters;
 		PassParameters->SSAOSmoothOutputToInput = FScreenTransform::ChangeTextureUVCoordinateFromTo(OutputViewport, InputViewport);
+		PassParameters->SSAOSmoothInputViewport = InputViewportParameters;
 		PassParameters->SSAOSmoothInputTexture = Input.Texture;
 		PassParameters->SSAOSmoothInputSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 		PassParameters->RenderTargets[0] = Output.GetRenderTargetBinding();
@@ -760,6 +763,7 @@ void AddAmbientOcclusionSmoothPass(
 		FAmbientOcclusionSmoothCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FAmbientOcclusionSmoothCS::FParameters>();
 		PassParameters->SSAOSmoothOutputViewport = OutputViewportParameters;
 		PassParameters->SSAOSmoothOutputToInput = FScreenTransform::ChangeTextureUVCoordinateFromTo(OutputViewport, InputViewport);
+		PassParameters->SSAOSmoothInputViewport = InputViewportParameters;
 		PassParameters->SSAOSmoothInputTexture = Input.Texture;
 		PassParameters->SSAOSmoothInputSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 		PassParameters->SSAOSmoothOutputTexture = GraphBuilder.CreateUAV(Output.Texture);
@@ -1074,7 +1078,8 @@ static void AddAmbientOcclusionPass(
 			AOType == ESSAOType::EAsyncCS ? ERDGPassFlags::AsyncCompute : ERDGPassFlags::Compute,
 			ComputeShader,
 			PassParameters,
-			FComputeShaderUtils::GetGroupCount(OutputViewport.Rect.Size(), 16));
+			// One more texel than the viewport: the border bilinear upsampling of the edge pixels reads, see MainCS.
+			FComputeShaderUtils::GetGroupCount(OutputViewport.Rect.Size() + FIntPoint(1, 1), 16));
 	}
 	else
 	{

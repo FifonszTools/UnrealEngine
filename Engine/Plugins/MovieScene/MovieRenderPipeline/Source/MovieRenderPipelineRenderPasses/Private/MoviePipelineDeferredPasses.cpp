@@ -21,6 +21,7 @@
 #include "ImagePixelData.h"
 #include "MoviePipelineOutputBuilder.h"
 #include "BufferVisualizationData.h"
+#include "PostProcessMaterialCapture.h"
 #include "Containers/Array.h"
 #include "FinalPostProcessSettings.h"
 #include "Materials/Material.h"
@@ -402,6 +403,12 @@ void UMoviePipelineDeferredPassBase::SetupImpl(const MoviePipeline::FMoviePipeli
 
 void UMoviePipelineDeferredPassBase::TeardownImpl()
 {
+	// Pending captures' callbacks reference this pass, so they get their outcome before it's torn down.
+	UE::PostProcessMaterialCapture::FlushCaptures(PendingCaptureRequests);
+	PendingCaptureRequests.Reset();
+	// Teardown waited for the accumulations before this, but the flushed captures can start more.
+	WaitUntilTasksComplete();
+
 	ActivePostProcessMaterials.Reset();
 	ActiveHighPrecisionPostProcessMaterials.Reset();
 	UniqueStencilLayerNames.Reset();
@@ -564,8 +571,29 @@ void UMoviePipelineDeferredPassBase::AddViewExtensions(FSceneViewFamilyContext& 
 	}
 }
 
+/** Pushed for a failed post process material capture, so that the pass's accumulator and the output merger still complete the frame. */
+static void PushBlankPixels(FImagePixelPipe& Pipe, FIntPoint Size)
+{
+	const int64 NumPixels = int64(Size.X) * Size.Y;
+	if (Pipe.bIsExpecting32BitPixelData)
+	{
+		TArray64<FLinearColor> Pixels;
+		Pixels.SetNumZeroed(NumPixels);
+		Pipe.Push(MakeUnique<TImagePixelData<FLinearColor>>(Size, MoveTemp(Pixels)));
+	}
+	else
+	{
+		TArray64<FFloat16Color> Pixels;
+		Pixels.SetNumZeroed(NumPixels);
+		Pipe.Push(MakeUnique<TImagePixelData<FFloat16Color>>(Size, MoveTemp(Pixels)));
+	}
+}
+
 void UMoviePipelineDeferredPassBase::RenderSample_GameThreadImpl(const FMoviePipelineRenderPassMetrics& InSampleState)
 {
+	using namespace UE;
+	using namespace UE::Renderer::Requests;
+
 	// Wait for a surface to be available to write to. This will stall the game thread while the RHI/Render Thread catch up.
 	Super::RenderSample_GameThreadImpl(InSampleState);
 
@@ -614,38 +642,44 @@ void UMoviePipelineDeferredPassBase::RenderSample_GameThreadImpl(const FMoviePip
 				TSharedPtr<FSceneViewFamilyContext> ViewFamily = CalculateViewFamily(InOutSampleState, &Payload);
 
 				// Add post-processing materials if needed
-				FSceneView* View = const_cast<FSceneView*>(ViewFamily->Views[0]);
-				View->FinalPostProcessSettings.BufferVisualizationOverviewMaterials.Empty();
-				View->FinalPostProcessSettings.BufferVisualizationPipes.Empty();
-
-				for (UMaterialInterface* Material : ActivePostProcessMaterials)
+				const FSceneView* View = ViewFamily->Views[0];
+				for (UMaterialInterface* VisMaterial : ActivePostProcessMaterials)
 				{
-					if (Material)
-					{
-						View->FinalPostProcessSettings.BufferVisualizationOverviewMaterials.Add(Material);
-					}
-				}
-
-				for (UMaterialInterface* VisMaterial : View->FinalPostProcessSettings.BufferVisualizationOverviewMaterials)
-				{
-					// If this was just to contribute to the history buffer, no need to go any further.
-					if (InOutSampleState.bDiscardResult)
+					// If this was just to contribute to the history buffer or auto exposure, no need to go any further.
+					if (!VisMaterial || InOutSampleState.bDiscardResult || bAutoExposurePass)
 					{
 						continue;
 					}
 
 					FMoviePipelinePassIdentifier LayerPassIdentifier = FMoviePipelinePassIdentifier(PassIdentifier.Name + GetNameForPostProcessMaterial(VisMaterial), PassIdentifierForCurrentCamera.CameraName);
 
+					// 32-bit post processing promotes the buffer pipes' output to 32-bit float.
+					static const TConsoleVariableData<int32>* CVarPostProcessingColorFormat = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.PostProcessingColorFormat"));
+					check(CVarPostProcessingColorFormat);
+
 					auto BufferPipe = MakeShared<FImagePixelPipe, ESPMode::ThreadSafe>();
-					BufferPipe->bIsExpecting32BitPixelData = ActiveHighPrecisionPostProcessMaterials.Contains(VisMaterial);
+					BufferPipe->bIsExpecting32BitPixelData = ActiveHighPrecisionPostProcessMaterials.Contains(VisMaterial) || CVarPostProcessingColorFormat->GetValueOnGameThread() == 1;
 					BufferPipe->AddEndpoint(MakeForwardingEndpoint(LayerPassIdentifier, InOutSampleState));
-
-					View->FinalPostProcessSettings.BufferVisualizationPipes.Add(VisMaterial->GetFName(), BufferPipe);
+					
+					const TSharedPtr<const FRequest> Request = PostProcessMaterialCapture::CreateRequest(
+						*ViewFamily, 
+						*View, 
+						VisMaterial, 
+						{BufferPipe->bIsExpecting32BitPixelData});
+					if (Request)
+					{
+						PendingCaptureRequests.RemoveAll([](const TWeakPtr<const FRequest>& PendingRequest) { return !PendingRequest.IsValid(); });
+						PendingCaptureRequests.Add(Request);
+						PostProcessMaterialCapture::AddPipeCapture(Request.ToSharedRef(), BufferPipe, PostProcessMaterialCapture::ECaptureValues::Data).Next([BufferPipe, Size = InOutSampleState.BackbufferSize, MaterialName = VisMaterial->GetName()](bool bPushed)
+						{
+							if (!bPushed)
+							{
+								UE_LOGF(LogMovieRenderPipeline, Warning, "Failed to capture post process material %ls, writing a blank image instead.", *MaterialName);
+								PushBlankPixels(*BufferPipe, Size);
+							}
+						});
+					}
 				}
-
-
-				int32 NumValidMaterials = View->FinalPostProcessSettings.BufferVisualizationPipes.Num();
-				View->FinalPostProcessSettings.bBufferVisualizationDumpRequired = NumValidMaterials > 0;
 
 				// Submit to be rendered. Main render pass always uses target 0.
 				TWeakObjectPtr<UTextureRenderTarget2D> ViewRenderTarget = GetOrCreateViewRenderTarget(InOutSampleState.BackbufferSize, (IViewCalcPayload*)(&Payload));

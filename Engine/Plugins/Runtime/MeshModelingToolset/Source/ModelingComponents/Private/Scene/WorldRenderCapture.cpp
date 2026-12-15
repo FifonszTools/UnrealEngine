@@ -13,6 +13,8 @@
 #include "Engine/TextureRenderTarget2D.h"
 #include "Materials/Material.h"
 #include "BufferVisualizationData.h"
+#include "PostProcessMaterialCapture.h"
+#include "RenderRequest.h"
 #include "GameFramework/WorldSettings.h"
 #include "LegacyScreenPercentageDriver.h"
 #include "EngineModule.h"
@@ -363,8 +365,9 @@ namespace Internal
 /**
  * Render the scene to the provided canvas. Will potentially perform the render multiple times, depending on the value of
  * the warmup frames CVar. This is needed to ensure the VT/Nanite are primed properly before capturing the scene.
+ * AddFinalRenderDumps adds the buffer visualization dumps to the family before its final render, and they're written once it returns.
  */
-static void PerformSceneRender(FCanvas* Canvas, FSceneViewFamily* ViewFamily)
+static void PerformSceneRender(FCanvas* Canvas, FSceneViewFamily* ViewFamily, TFunctionRef<void()> AddFinalRenderDumps = [] {})
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(Internal::PerformSceneRender);
 
@@ -375,11 +378,31 @@ static void PerformSceneRender(FCanvas* Canvas, FSceneViewFamily* ViewFamily)
 		int32 NumRender = 1 + CVarModelingWorldRenderCaptureWarmupFrames.GetValueOnGameThread();
 		for (int32 i = 0; i < NumRender; i++)
 		{
+			if (i == NumRender - 1)
+			{
+				AddFinalRenderDumps();
+			}
 			GetRendererModule().BeginRenderingViewFamily(Canvas, ViewFamily);
+
+			if (i < NumRender - 1 && !ViewFamily->RenderRequests.IsEmpty())
+			{
+				// Returns the warmup render's responses to their pools, so the following renders answer the requests too, e.g. so a
+				// captured material keeps priming the virtual texture pages it samples.
+				ENQUEUE_RENDER_COMMAND(DropWarmupResponses)([Requests = ViewFamily->RenderRequests](FRHICommandListImmediate&)
+				{
+					for (const TSharedRef<const Renderer::Requests::FRequest>& Request : Requests)
+					{
+						while (Request->DequeueResponse())
+						{
+						}
+					}
+				});
+			}
 		}
 
 		// Flush rendering commands, may queue assets compilation (shaders)
 		FlushRenderingCommands();
+		PostProcessMaterialCapture::FlushCaptures(TArray<TWeakPtr<const Renderer::Requests::FRequest>>(ViewFamily->RenderRequests));
 
 		// If there are assets to be compiled, we need to wait for compilation to finish and start render over
 		bCompiledAssets = FAssetCompilingManager::Get().GetNumRemainingAssets() > 0;
@@ -551,6 +574,8 @@ bool FWorldRenderCapture::CaptureUsingPostProcessMaterialPipe(
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("FWorldRenderCapture_%s"), DebugImageName));
 
+	using namespace UE;
+
 	if (!ensure(PostProcessMaterial))
 	{
 		return false;
@@ -605,21 +630,13 @@ bool FWorldRenderCapture::CaptureUsingPostProcessMaterialPipe(
 	//
 	TUniquePtr<FImagePixelData> PostProcessPassPixelData;
 
-	// clear any existing PostProcess materials and add our own
-	NewView->FinalPostProcessSettings.BufferVisualizationOverviewMaterials.Empty();
-	NewView->FinalPostProcessSettings.BufferVisualizationOverviewMaterials.Add(PostProcessMaterial);
-
 	// create new FImagePixelPipe and add output lambda that takes ownership of the data
-	NewView->FinalPostProcessSettings.BufferVisualizationPipes.Empty();
-	TSharedPtr<FImagePixelPipe, ESPMode::ThreadSafe> ImagePixelPipe = MakeShared<FImagePixelPipe, ESPMode::ThreadSafe>();
+	TSharedRef<FImagePixelPipe, ESPMode::ThreadSafe> ImagePixelPipe = MakeShared<FImagePixelPipe, ESPMode::ThreadSafe>();
 	ImagePixelPipe->bIsExpecting32BitPixelData = true;
 	ImagePixelPipe->AddEndpoint([&PostProcessPassPixelData](TUniquePtr<FImagePixelData>&& Data) {
 		PostProcessPassPixelData = MoveTemp(Data);
 	});
-	NewView->FinalPostProcessSettings.BufferVisualizationPipes.Add(PostProcessMaterial->GetFName(), ImagePixelPipe);
 
-	// enable buffer visualization writing
-	NewView->FinalPostProcessSettings.bBufferVisualizationDumpRequired = true;
 	NewView->EndFinalPostprocessSettings(ViewInitOptions);
 
 	// can we fully disable auto-exposure?
@@ -629,14 +646,30 @@ bool FWorldRenderCapture::CaptureUsingPostProcessMaterialPipe(
 	FCanvas Canvas = FCanvas(RenderTargetResource, nullptr, this->World, this->World->GetShaderPlatform(), FCanvas::CDM_DeferDrawing, 1.0f);
 	Canvas.Clear(FLinearColor::Transparent);
 
-	UE::Internal::PerformSceneRender(&Canvas, &ViewFamily);
+	// Requested for the warmup renders too, so the material primes the virtual texture pages it samples. PerformSceneRender drops the
+	// warmup renders' responses, and the capture is added before the final render, so it reads that render's response.
+	const TSharedPtr<const Renderer::Requests::FRequest> CaptureRequest = PostProcessMaterialCapture::CreateRequest(
+		ViewFamily, 
+		*NewView, 
+		PostProcessMaterial, 
+		{ImagePixelPipe->bIsExpecting32BitPixelData});
+	UE::Internal::PerformSceneRender(&Canvas, &ViewFamily, [&ImagePixelPipe, &CaptureRequest, &PostProcessPassPixelData]
+	{
+		// A failed capture pushes nothing, so the pixels of an earlier attempt would otherwise be taken as this one's.
+		PostProcessPassPixelData.Reset();
+		if (CaptureRequest)
+		{
+			// The materials output data, e.g. packed metallic/roughness, typically at the default after-tonemapping location: keep their values.
+			PostProcessMaterialCapture::AddPipeCapture(CaptureRequest.ToSharedRef(), ImagePixelPipe, PostProcessMaterialCapture::ECaptureValues::Data);
+		}
+	});
 
 	// Cache the view/projection matricies we used to render the scene
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	LastCaptureViewMatrices = NewView->ViewMatrices;
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	if (ensure(PostProcessPassPixelData.IsValid()) == false)
+	if (!ensureMsgf(PostProcessPassPixelData.IsValid(), TEXT("Failed to capture post process material %s."), *GetNameSafe(PostProcessMaterial)))
 	{
 		return false;
 	}

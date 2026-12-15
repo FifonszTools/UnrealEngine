@@ -494,19 +494,19 @@ class FImageWriteQueueModule : public IImageWriteQueueModule
 		return *Queue;
 	}
 
-	virtual TFuture<bool> AddFileReadback(const TSharedRef<const UE::Renderer::Requests::FRequest>& Request, FName Output, const FImageWriteTaskOptions& Options, EGammaSpace Encoding) override
+	virtual TFuture<bool> AddFileReadback(const TSharedRef<const UE::Renderer::Requests::FRequest>& Request, FName Output, const FImageWriteTaskOptions& Options, FReadbackSourceEncoding&& GetSource, EGammaSpace Target) override
 	{
-		return AddReadback(Request, Output, [this, &Options, Encoding](TPromise<bool>&& Completion)
+		return AddReadback(Request, Output, [this, &Options, &GetSource, Target](TPromise<bool>&& Completion)
 		{
-			return UE::ImageWriteQueue::Private::MakeReadbackFileSink(Queue.ToSharedRef(), Options, Encoding, MoveTemp(Completion));
+			return UE::ImageWriteQueue::Private::MakeReadbackFileSink(Queue.ToSharedRef(), Options, MoveTemp(GetSource), Target, MoveTemp(Completion));
 		});
 	}
 
-	virtual TFuture<bool> AddPipeReadback(const TSharedRef<const UE::Renderer::Requests::FRequest>& Request, FName Output, const TSharedRef<FImagePixelPipe, ESPMode::ThreadSafe>& Pipe, EGammaSpace Encoding) override
+	virtual TFuture<bool> AddPipeReadback(const TSharedRef<const UE::Renderer::Requests::FRequest>& Request, FName Output, const TSharedRef<FImagePixelPipe, ESPMode::ThreadSafe>& Pipe, FReadbackSourceEncoding&& GetSource, EGammaSpace Target) override
 	{
-		return AddReadback(Request, Output, [&Pipe, Encoding](TPromise<bool>&& Completion)
+		return AddReadback(Request, Output, [&Pipe, &GetSource, Target](TPromise<bool>&& Completion)
 		{
-			return UE::ImageWriteQueue::Private::MakeReadbackPipeSink(Pipe, Encoding, MoveTemp(Completion));
+			return UE::ImageWriteQueue::Private::MakeReadbackPipeSink(Pipe, MoveTemp(GetSource), Target, MoveTemp(Completion));
 		});
 	}
 
@@ -517,6 +517,8 @@ class FImageWriteQueueModule : public IImageWriteQueueModule
 	template <typename MakeSinkType>
 	TFuture<bool> AddReadback(const TSharedRef<const UE::Renderer::Requests::FRequest>& Request, FName Output, MakeSinkType&& MakeSink)
 	{
+		using namespace UE;
+
 		check(IsInGameThread());
 
 		TPromise<bool> Completion;
@@ -529,7 +531,7 @@ class FImageWriteQueueModule : public IImageWriteQueueModule
 			return Future;
 		}
 
-		UE::Renderer::Requests::Readback::Add(Request, Output, UE::Renderer::Requests::Readback::FSink(MakeSink(MoveTemp(Completion)), this));
+		Renderer::Requests::Readback::Add(Request, Output, Renderer::Requests::Readback::FSink(MakeSink(MoveTemp(Completion)), this));
 		return Future;
 	}
 

@@ -3,7 +3,6 @@
 
 #include "LandscapeMaterialExporter.h"
 #include "ShowFlags/LightingShowFlags.h"
-#include "ShowFlags/VisualizeShowFlags.h"
 #include "ShowFlags/PostProcessShowFlags.h"
 
 #if WITH_EDITOR
@@ -14,8 +13,12 @@
 #include "LandscapeProxy.h"
 #include "LegacyScreenPercentageDriver.h"
 #include "MaterialUtilities.h"
+#include "PostProcess/PostProcessEndpoints.h"
 #include "PrimitiveSceneProxy.h"
 #include "RendererInterface.h"
+#include "RenderingThread.h"
+#include "RenderRequest.h"
+#include "RenderResponseReadback.h"
 #include "SceneView.h"
 #include "SceneViewExtension.h"
 #include "SceneViewStateReference.h"
@@ -33,11 +36,20 @@ static TAutoConsoleVariable<int32> CVarMaterialUtilitiesWarmupFrames(
 
 namespace
 {
+	/** Gamma of buffers stored linearly. */
+	constexpr float LinearGamma = 1.0f;
+
+	/** Gamma of buffers stored in gamma space, e.g. base color. */
+	constexpr float DisplayGamma = 2.2f;
+
 	/**
 	 * Renders the scene a number of times equal to the value specified in CVarMaterialUtilitiesWarmupFrames.
 	 * This is needed to ensure various rendering systems are primed properly before capturing.
+	 * The family's requests also run in the warmup renders, e.g. so their materials prime virtual textures. Their responses are dropped,
+	 * returning them to the pools so every warmup render answers the requests, and AddReadback is called right before the final render,
+	 * so it reads that render's response.
 	 */
-	void PerformSceneRender(FCanvas& Canvas, FSceneViewFamily& ViewFamily, FSceneView& View, bool bWithWarmup)
+	void PerformSceneRender(FCanvas& Canvas, FSceneViewFamily& ViewFamily, FSceneView& View, bool bWithWarmup, TFunctionRef<void()> AddReadback)
 	{
 		if (bWithWarmup)
 		{
@@ -48,33 +60,102 @@ namespace
 				View.OverrideFrameIndexValue = i;
 
 				GetRendererModule().BeginRenderingViewFamily(&Canvas, &ViewFamily);
+
+				ENQUEUE_RENDER_COMMAND(DropWarmupResponses)([Requests = ViewFamily.RenderRequests](FRHICommandListImmediate&)
+				{
+					for (const TSharedRef<const UE::Renderer::Requests::FRequest>& Request : Requests)
+					{
+						while (Request->DequeueResponse())
+						{
+						}
+					}
+				});
 			}
 		}
 
 		// Do final capture with deterministic frame index 0.
 		View.OverrideFrameIndexValue = 0;
 
+		AddReadback();
 		GetRendererModule().BeginRenderingViewFamily(&Canvas, &ViewFamily);
 	}
 
-	void RenderSceneToTexture(
+	FORCEINLINE FLinearColor ToLinearColor(const FFloat16Color& Pixel)
+	{
+		return Pixel.GetFloats();
+	}
+
+	FORCEINLINE FLinearColor ToLinearColor(const FLinearColor& Pixel)
+	{
+		return Pixel;
+	}
+
+	/** Converts float pixels to opaque 8-bit samples. Templated so the per-pixel loop has no format or gamma branches. */
+	template<typename TPixel, bool bApplyInverseGamma>
+	void ConvertPixelsToSamples(const UE::Renderer::Requests::Readback::FPixels& Pixels, float InverseGamma, TArray<FColor>& OutSamples)
+	{
+		const int64 RowPitchInBytes = int64(Pixels.RowPitchInPixels) * sizeof(TPixel);
+		OutSamples.SetNumUninitialized(Pixels.Size.X * Pixels.Size.Y);
+		for (int32 Y = 0; Y < Pixels.Size.Y; ++Y)
+		{
+			const TPixel* Row = reinterpret_cast<const TPixel*>(Pixels.Data + Y * RowPitchInBytes);
+			FColor* SampleRow = OutSamples.GetData() + int64(Y) * Pixels.Size.X;
+			for (int32 X = 0; X < Pixels.Size.X; ++X)
+			{
+				FLinearColor Sample = ToLinearColor(Row[X]);
+				Sample.R = FMath::Max(Sample.R, 0.0f);
+				Sample.G = FMath::Max(Sample.G, 0.0f);
+				Sample.B = FMath::Max(Sample.B, 0.0f);
+				if constexpr (bApplyInverseGamma)
+				{
+					Sample.R = FMath::Pow(Sample.R, InverseGamma);
+					Sample.G = FMath::Pow(Sample.G, InverseGamma);
+					Sample.B = FMath::Pow(Sample.B, InverseGamma);
+				}
+
+				// The response's alpha is the material's (0 unless it outputs opacity as alpha); flattened property samples are opaque.
+				Sample.A = 1.0f;
+				SampleRow[X] = Sample.ToFColor(false);
+			}
+		}
+	}
+
+	template<typename TPixel>
+	void ConvertPixelsToSamples(const UE::Renderer::Requests::Readback::FPixels& Pixels, float InverseGamma, TArray<FColor>& OutSamples)
+	{
+		if (InverseGamma != LinearGamma)
+		{
+			ConvertPixelsToSamples<TPixel, true>(Pixels, InverseGamma, OutSamples);
+		}
+		else
+		{
+			ConvertPixelsToSamples<TPixel, false>(Pixels, InverseGamma, OutSamples);
+		}
+	}
+
+	/**
+	 * Returns false, with transparent OutSamples, when the buffer couldn't be captured.
+	 * Buffers before tonemapping are encoded with Gamma (1 keeps them linear).
+	 */
+	bool RenderSceneToTexture(
 		FSceneInterface* Scene,
-		const FName& VisualizationMode,
+		const FName& BufferMaterialEntryName,
 		const FVector& ViewOrigin,
 		const FMatrix& ViewRotationMatrix,
 		const FMatrix& ProjectionMatrix,
 		const TSet<FPrimitiveComponentId>& ShowOnlyPrimitives,
 		const TSet<FPrimitiveComponentId>& HiddenPrimitives,
 		FIntPoint TargetSize,
-		float TargetGamma,
+		float Gamma,
 		bool bPerformWarmpup,
 		TArray<FColor>& OutSamples)
 	{
+		using namespace UE;
+
 		auto RenderTargetTexture = NewObject<UTextureRenderTarget2D>();
 		check(RenderTargetTexture);
 		RenderTargetTexture->AddToRoot();
 		RenderTargetTexture->ClearColor = FLinearColor::Transparent;
-		RenderTargetTexture->TargetGamma = TargetGamma;
 		RenderTargetTexture->InitCustomFormat(TargetSize.X, TargetSize.Y, PF_FloatRGBA, false);
 		FTextureRenderTargetResource* RenderTargetResource = RenderTargetTexture->GameThread_GetRenderTargetResource();
 
@@ -83,9 +164,8 @@ namespace
 				.SetTime(FGameTime::GetTimeSinceAppStart())
 			);
 
-		// To enable visualization mode
+		// The buffer visualization materials render in the post-process chain.
 		ViewFamily.EngineShowFlags.AsMutable<FPostProcessShowFlags>().SetPostProcessing(true);
-		ViewFamily.EngineShowFlags.AsMutable<FVisualizeShowFlags>().SetVisualizeBuffer(true);
 		ViewFamily.EngineShowFlags.AsMutable<FPostProcessShowFlags>().SetTonemapper(false);
 		ViewFamily.EngineShowFlags.AsMutable<FPostProcessShowFlags>().SetScreenPercentage(false);
 		ViewFamily.EngineShowFlags.AsMutable<FLightingShowFlags>().SetMegaLights(false);
@@ -105,8 +185,54 @@ namespace
 		ViewInitOptions.HiddenPrimitives = HiddenPrimitives;
 
 		FSceneView* NewView = new FSceneView(ViewInitOptions);
-		NewView->CurrentBufferVisualizationMode = VisualizationMode;
 		ViewFamily.Views.Add(NewView);
+
+		using namespace UE::Renderer::Requests;
+		TSharedRef<FRequest> Request = MakeShared<FRequest>();
+		Request->Endpoint = Renderer::BufferMaterials::Endpoints::GetEndpointName(BufferMaterialEntryName);
+		Request->AcceptedAccess = ERenderEndpointAccess::Internal;
+		Request->CreateDefaultResponsePool(1);
+		ViewFamily.RenderRequests.Add(Request);
+
+		// The sink runs on the rendering thread, and Readback::Flush below waits until it got its outcome.
+		struct FCapture
+		{
+			TArray<FColor> Samples;
+			FString Reason;
+		};
+		const TSharedRef<FCapture, ESPMode::ThreadSafe> Capture = MakeShared<FCapture, ESPMode::ThreadSafe>();
+
+		const auto AddReadback = [&Request, Capture, TargetSize, Gamma]()
+		{
+			Readback::Add(Request, Renderer::BufferMaterials::Endpoints::Output,
+				[Capture, TargetSize, Gamma](const Readback::FResult& Result)
+			{
+				if (!Result.HasPixels())
+				{
+					Capture->Reason = Result.Reason.ToString();
+					return;
+				}
+
+				const Readback::FPixels& Pixels = Result.Pixels;
+				if (Pixels.Size != TargetSize || (Pixels.Format != PF_FloatRGBA && Pixels.Format != PF_A32B32G32R32F))
+				{
+					Capture->Reason = FString::Printf(TEXT("Unexpected %dx%d %s output."), Pixels.Size.X, Pixels.Size.Y, GPixelFormats[Pixels.Format].Name);
+					return;
+				}
+
+				const FPostProcessMaterialResponseData* Data = Result.Data.GetPtr<FPostProcessMaterialResponseData>();
+				const float InverseGamma = (Data && Data->bBeforeTonemapping) ? 1.0f / Gamma : LinearGamma;
+
+				if (Pixels.Format == PF_FloatRGBA)
+				{
+					ConvertPixelsToSamples<FFloat16Color>(Pixels, InverseGamma, Capture->Samples);
+				}
+				else
+				{
+					ConvertPixelsToSamples<FLinearColor>(Pixels, InverseGamma, Capture->Samples);
+				}
+			});
+		};
 
 		ViewFamily.SetScreenPercentageInterface(new FLegacyScreenPercentageDriver(
 			ViewFamily, /* GlobalResolutionFraction = */ 1.0f));
@@ -121,19 +247,26 @@ namespace
 			Extension->SetupView(ViewFamily, *NewView);
 		}
 
-		PerformSceneRender(Canvas, ViewFamily, *NewView, bPerformWarmpup);
-
-		// Copy the contents of the remote texture to system memory
-		OutSamples.SetNumUninitialized(TargetSize.X*TargetSize.Y);
-		FReadSurfaceDataFlags ReadSurfaceDataFlags;
-		ReadSurfaceDataFlags.SetLinearToGamma(false);
-		RenderTargetResource->ReadPixelsPtr(OutSamples.GetData(), ReadSurfaceDataFlags, FIntRect(0, 0, TargetSize.X, TargetSize.Y));
+		PerformSceneRender(Canvas, ViewFamily, *NewView, bPerformWarmpup, AddReadback);
+		Readback::Flush({Request});
 
 		RenderTargetTexture->RemoveFromRoot();
 		RenderTargetTexture = nullptr;
+
+		if (Capture->Samples.Num() != TargetSize.X * TargetSize.Y)
+		{
+			const FString Reason = Capture->Reason.IsEmpty() ? FString(TEXT("No render answered the request.")) : Capture->Reason;
+			UE_LOGF(LogLandscapeMaterialExporter, Error, "RenderSceneToTexture - Failed to render buffer %ls: %ls", *BufferMaterialEntryName.ToString(), *Reason);
+			OutSamples.Init(FColor::Transparent, TargetSize.X * TargetSize.Y);
+			return false;
+		}
+
+		OutSamples = MoveTemp(Capture->Samples);
+		return true;
 	}
 
-	void RenderSceneToTextures(
+	/** Returns false when a property couldn't be captured. */
+	bool RenderSceneToTextures(
 		FSceneInterface* Scene,
 		const FVector& ViewOrigin,
 		const FMatrix& ViewRotationMatrix,
@@ -142,28 +275,29 @@ namespace
 		const TSet<FPrimitiveComponentId>& HiddenPrimitives,
 		FFlattenMaterial& OutFlattenMaterial)
 	{
-		TMap<EFlattenMaterialProperties, TPair<FName, float>>	SupportedProperties; // Property -> VisualisationMode|Gamma
-		SupportedProperties.Add(EFlattenMaterialProperties::Diffuse) = TPair<FName, float>(FName("BaseColor"), true);	// BaseColor to gamma space
-		SupportedProperties.Add(EFlattenMaterialProperties::Normal) = TPair<FName, float>(FName("WorldNormal"), false);	// Dump normal texture in linear space
-		SupportedProperties.Add(EFlattenMaterialProperties::Metallic) = TPair<FName, float>(FName("Metallic"), false);	// Dump metallic texture in linear space
-		SupportedProperties.Add(EFlattenMaterialProperties::Roughness) = TPair<FName, float>(FName("Roughness"), true);	// Roughness material powers color by 2.2, transform it back to linear
-		SupportedProperties.Add(EFlattenMaterialProperties::Specular) = TPair<FName, float>(FName("Specular"), false);	// Dump specular texture in linear space
+		TMap<EFlattenMaterialProperties, TPair<FName, float>> SupportedProperties; // Property -> BufferMaterialEntryName|Gamma
+		SupportedProperties.Add(EFlattenMaterialProperties::Diffuse) = TPair<FName, float>(FName("BaseColor"), DisplayGamma);	// BaseColor to gamma space
+		SupportedProperties.Add(EFlattenMaterialProperties::Normal) = TPair<FName, float>(FName("WorldNormal"), LinearGamma);	// Dump normal texture in linear space
+		SupportedProperties.Add(EFlattenMaterialProperties::Metallic) = TPair<FName, float>(FName("Metallic"), LinearGamma);	// Dump metallic texture in linear space
+		SupportedProperties.Add(EFlattenMaterialProperties::Roughness) = TPair<FName, float>(FName("Roughness"), DisplayGamma);	// Roughness material powers color by 2.2, transform it back to linear
+		SupportedProperties.Add(EFlattenMaterialProperties::Specular) = TPair<FName, float>(FName("Specular"), LinearGamma);	// Dump specular texture in linear space
 
+		// A failed property still gets (transparent) samples of its size and the others are still captured, so callers that bake the
+		// result regardless get complete data.
+		bool bSuccess = true;
 		bool bPerformWarmpup = true;
 		for (int32 PropertyIndex = 0; PropertyIndex < (int32)EFlattenMaterialProperties::NumFlattenMaterialProperties; ++PropertyIndex)
 		{
 			const EFlattenMaterialProperties Property = (EFlattenMaterialProperties)PropertyIndex;
 			if (OutFlattenMaterial.ShouldGenerateDataForProperty(Property))
 			{
-				TPair<FName, float>* PropertyInfo = SupportedProperties.Find(Property);
+				const TPair<FName, float>* PropertyInfo = SupportedProperties.Find(Property);
 				if (PropertyInfo)
 				{
 					TArray<FColor>& Samples = OutFlattenMaterial.GetPropertySamples(Property);
 					const FIntPoint& Size = OutFlattenMaterial.GetPropertySize(Property);
-					const FName VisModeName = PropertyInfo->Key;
-					const float Gamma = PropertyInfo->Value ? 2.2f : 1.0f;
 
-					RenderSceneToTexture(Scene, VisModeName, ViewOrigin, ViewRotationMatrix, ProjectionMatrix, ShowOnlyPrimitives, HiddenPrimitives, Size, Gamma, bPerformWarmpup, Samples);
+					bSuccess &= RenderSceneToTexture(Scene, PropertyInfo->Key, ViewOrigin, ViewRotationMatrix, ProjectionMatrix, ShowOnlyPrimitives, HiddenPrimitives, Size, PropertyInfo->Value, bPerformWarmpup, Samples);
 					bPerformWarmpup = false; // Perform warmup only on first render
 				}
 				else
@@ -172,6 +306,8 @@ namespace
 				}
 			}
 		}
+
+		return bSuccess;
 	}
 
 	bool ExportLandscapeMaterial_Internal(const ALandscapeProxy* InLandscape, const TSet<FPrimitiveComponentId>& ShowOnlyPrimitives, const TSet<FPrimitiveComponentId>& HiddenPrimitives, FFlattenMaterial& OutFlattenMaterial)
@@ -200,10 +336,10 @@ namespace
 
 		FSceneInterface* Scene = InLandscape->GetWorld()->Scene;
 
-		RenderSceneToTextures(Scene, ViewOrigin, ViewRotationMatrix, ProjectionMatrix, ShowOnlyPrimitives, HiddenPrimitives, OutFlattenMaterial);
+		const bool bSuccess = RenderSceneToTextures(Scene, ViewOrigin, ViewRotationMatrix, ProjectionMatrix, ShowOnlyPrimitives, HiddenPrimitives, OutFlattenMaterial);
 
 		OutFlattenMaterial.MaterialId = InLandscape->GetLandscapeGuid();
-		return true;
+		return bSuccess;
 	}
 }
 
@@ -284,11 +420,9 @@ bool FLandscapeMaterialExporter::ExportBaseColor(ULandscapeComponent* LandscapeC
 
 	FIntPoint TargetSize(TextureSize, TextureSize);
 
-	// Render diffuse texture using BufferVisualizationMode=BaseColor
+	// Render diffuse texture using the BufferMaterials.BaseColor endpoint
 	static const FName BaseColorName("BaseColor");
-	const float BaseColorGamma = 2.2f;
-	RenderSceneToTexture(Scene, BaseColorName, ViewOrigin, ViewRotationMatrix, ProjectionMatrix, ShowOnlyPrimitives, HiddenPrimitives, TargetSize, BaseColorGamma, true, OutSamples);
-	return true;
+	return RenderSceneToTexture(Scene, BaseColorName, ViewOrigin, ViewRotationMatrix, ProjectionMatrix, ShowOnlyPrimitives, HiddenPrimitives, TargetSize, DisplayGamma, true, OutSamples);
 }
 
 #endif // WITH_EDITOR

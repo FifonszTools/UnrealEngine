@@ -58,6 +58,9 @@ namespace UE::Renderer::Requests::Readback
 		}
 
 		/** Rendering thread. Called with the readback's outcome, on success or failure, usually at the end of a frame after the render.
+		 *  Sinks get their outcomes in the order the readbacks were added, successes and failures alike, e.g. the samples of a capture in render
+		 *  order: a readback still waiting for a response holds back later outcomes, for at most a few frames before it fails. Flush and Cancel
+		 *  pass the outcomes they wait for without waiting for earlier readbacks of other requests or owners.
 		 *  Copy the pixels before returning, the data pointer is only valid for the duration of the callback. Can't call Flush or Cancel.
 		 */
 		TUniqueFunction<void(const FResult&)> Function;

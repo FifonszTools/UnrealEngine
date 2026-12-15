@@ -54,7 +54,6 @@ public class Renderer : ModuleRules
 				"ApplicationCore",
 				"RenderAssets",
 				"RenderCore",
-				"ImageWriteQueue",
 				"RHI",
 				"MaterialShaderQualitySettings",
 				"StateStream",

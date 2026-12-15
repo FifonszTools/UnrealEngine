@@ -65,7 +65,7 @@ void UMovieGraphApplyViewportLookNode::UpdateSceneView(FSceneView* InSceneView) 
 {
 	if (InSceneView && ViewportSnapshot.bIsValid)
 	{
-		InSceneView->CurrentBufferVisualizationMode = ViewportSnapshot.BufferVisualization;
+		InSceneView->BufferVisualizationViewMode = ViewportSnapshot.BufferVisualization;
 		InSceneView->CurrentNaniteVisualizationMode = ViewportSnapshot.NaniteVisualization;
 		InSceneView->CurrentLumenVisualizationMode = ViewportSnapshot.LumenVisualization;
 		InSceneView->CurrentMegaLightsVisualizationMode = ViewportSnapshot.MegaLightsVisualization;
@@ -84,7 +84,7 @@ void UMovieGraphApplyViewportLookNode::UpdateSceneView(FSceneView* InSceneView) 
 	{
 		// Note: Most of the scene view is set up in the deferred pass; these are the settings that are not handled there.
 		
-		InSceneView->CurrentBufferVisualizationMode = ViewportClient->CurrentBufferVisualizationMode;
+		InSceneView->BufferVisualizationViewMode = ViewportClient->CurrentBufferVisualizationMode;
 		InSceneView->CurrentNaniteVisualizationMode = ViewportClient->CurrentNaniteVisualizationMode;
 		InSceneView->CurrentLumenVisualizationMode = ViewportClient->CurrentLumenVisualizationMode;
 		InSceneView->CurrentMegaLightsVisualizationMode = ViewportClient->CurrentMegaLightsVisualizationMode;

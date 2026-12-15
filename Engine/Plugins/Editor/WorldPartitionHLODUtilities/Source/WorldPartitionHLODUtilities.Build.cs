@@ -35,6 +35,7 @@ public class WorldPartitionHLODUtilities : ModuleRules
 				"MeshDescription",
 				"MeshMergeUtilities",
 				"RenderCore",
+				"Renderer",
 				"RHI",
 				"ScreenShotComparison",
 				"ScreenShotComparisonTools",

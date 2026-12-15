@@ -8,6 +8,7 @@
 #define UE_API MOVIERENDERPIPELINERENDERPASSES_API
 
 struct FSceneViewStateSystemMemoryMirror;
+namespace UE::Renderer::Requests { class FRequest; }
 
 namespace UE::MovieGraph::Rendering
 {
@@ -149,6 +150,9 @@ namespace UE::MovieGraph::Rendering
 
 		// Used when using Page to System Memory
 		TPimplPtr<FSceneViewStateSystemMemoryMirror> SystemMemoryMirror;
+
+		/** The requests of the post process material captures in flight, flushed on teardown. Expired once their capture finished. */
+		TArray<TWeakPtr<const UE::Renderer::Requests::FRequest>> PendingCaptureRequests;
 
 		/**
 		 * When true (default), CreateConfiguredView() calls SystemMemoryMirrorRestore() on the view state

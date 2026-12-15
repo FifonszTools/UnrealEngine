@@ -2,7 +2,6 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "NiagaraBakerRenderer.h"
-#include "ShowFlags/VisualizeShowFlags.h"
 #include "ShowFlags/PostProcessShowFlags.h"
 #include "Materials/MaterialInterfaceEngineData.h"
 #include "NiagaraBakerSettings.h"
@@ -35,11 +34,17 @@
 #include "BufferVisualizationData.h"
 #include "CanvasTypes.h"
 #include "CanvasItem.h"
+#include "ClearQuad.h"
 #include "EngineModule.h"
 #include "IImageWrapperModule.h"
 #include "IImageWrapper.h"
 #include "ImageWrapperHelper.h"
 #include "LegacyScreenPercentageDriver.h"
+#include "PostProcess/PostProcessEndpoints.h"
+#include "RenderGraphBuilder.h"
+#include "RenderGraphUtils.h"
+#include "RenderRequest.h"
+#include "RenderingThread.h"
 #include "UObject/Package.h"
 #include "TextureResource.h"
 #include "SceneInterface.h"
@@ -631,6 +636,8 @@ void FNiagaraBakerRenderer::RenderSceneCapture(UTextureRenderTarget2D* RenderTar
 
 void FNiagaraBakerRenderer::RenderBufferVisualization(UTextureRenderTarget2D* RenderTarget, FName BufferVisualizationMode) const
 {
+	using namespace UE;
+
 	UNiagaraBakerSettings* BakerSettings = GetBakerSettings();
 	if (!RenderTarget || !BakerSettings)
 	{
@@ -641,12 +648,31 @@ void FNiagaraBakerRenderer::RenderBufferVisualization(UTextureRenderTarget2D* Re
 	const float WorldTime = GetWorldTime();
 	UWorld* World = GetWorld();
 
-	FCanvas Canvas(RenderTarget->GameThread_GetRenderTargetResource(), nullptr, FGameTime::CreateUndilated(WorldTime, FApp::GetDeltaTime()), GetShaderPlatform());
+	FTextureRenderTargetResource* RenderTargetResource = RenderTarget->GameThread_GetRenderTargetResource();
+	FCanvas Canvas(RenderTargetResource, nullptr, FGameTime::CreateUndilated(WorldTime, FApp::GetDeltaTime()), GetShaderPlatform());
 	Canvas.Clear(FLinearColor::Black);
+
+	FRenderTarget* FamilyRenderTarget = RenderTargetResource;
+	if (!BufferVisualizationMode.IsNone())
+	{
+		const EPixelFormat Format = RenderTarget->GetFormat();
+		if (!BufferVisualizationFamilyTarget || BufferVisualizationFamilyTarget->GetFormat() != Format
+			|| BufferVisualizationFamilyTarget->TargetGamma != RenderTarget->TargetGamma || BufferVisualizationFamilyTarget->bForceLinearGamma != RenderTarget->bForceLinearGamma)
+		{
+			BufferVisualizationFamilyTarget = NewObject<UTextureRenderTarget2D>(GetTransientPackage());
+			BufferVisualizationFamilyTarget->TargetGamma = RenderTarget->TargetGamma;
+			BufferVisualizationFamilyTarget->InitCustomFormat(ViewRect.Width(), ViewRect.Height(), Format, RenderTarget->bForceLinearGamma);
+		}
+		else if (BufferVisualizationFamilyTarget->SizeX != ViewRect.Width() || BufferVisualizationFamilyTarget->SizeY != ViewRect.Height())
+		{
+			BufferVisualizationFamilyTarget->ResizeTarget(ViewRect.Width(), ViewRect.Height());
+		}
+		FamilyRenderTarget = BufferVisualizationFamilyTarget->GameThread_GetRenderTargetResource();
+	}
 
 	// Create View Family
 	FSceneViewFamilyContext ViewFamily(
-		FSceneViewFamily::ConstructionValues(RenderTarget->GameThread_GetRenderTargetResource(), World->Scene, FEngineShowFlags(ESFIM_Game))
+		FSceneViewFamily::ConstructionValues(FamilyRenderTarget, World->Scene, FEngineShowFlags(ESFIM_Game))
 		.SetTime(FGameTime::CreateUndilated(WorldTime, FApp::GetDeltaTime()))
 	);
 	
@@ -655,13 +681,30 @@ void FNiagaraBakerRenderer::RenderBufferVisualization(UTextureRenderTarget2D* Re
 	//ViewFamily.EngineShowFlags.MotionBlur = 0;
 	//ViewFamily.EngineShowFlags.SetDistanceCulledPrimitives(true); // show distance culled objects
 	//ViewFamily.EngineShowFlags.SetPostProcessing(false);
-	
-	if (BufferVisualizationMode.IsValid())
+
+	TSharedPtr<Renderer::Requests::FRequest> BufferRequest;
+	if (!BufferVisualizationMode.IsNone())
 	{
 		ViewFamily.EngineShowFlags.AsMutable<FPostProcessShowFlags>().SetPostProcessing(true);
-		ViewFamily.EngineShowFlags.AsMutable<FVisualizeShowFlags>().SetVisualizeBuffer(true);
 		ViewFamily.EngineShowFlags.AsMutable<FPostProcessShowFlags>().SetTonemapper(false);
-		ViewFamily.EngineShowFlags.AsMutable<FPostProcessShowFlags>().SetScreenPercentage(false);
+
+		BufferRequest = MakeShared<Renderer::Requests::FRequest>();
+		BufferRequest->Endpoint = Renderer::BufferMaterials::Endpoints::GetEndpointName(BufferVisualizationMode);
+		BufferRequest->AcceptedAccess = ERenderEndpointAccess::Internal;
+		ViewFamily.RenderRequests.Add(BufferRequest.ToSharedRef());
+
+		// The material's output is written as is: linear for materials before tonemapping, like the scene capture bindings,
+		// which the RGBA16F baked textures and ExportImage expect.
+		// The render target's texture is only known on the rendering thread once its resource is initialized.
+		ENQUEUE_RENDER_COMMAND(NiagaraBakerBufferTarget)([BufferRequest, RenderTargetResource](FRHICommandListImmediate&)
+		{
+			Renderer::Requests::FResponse PoolResponse;
+			PoolResponse.Textures.Add({ Renderer::BufferMaterials::Endpoints::Output, CreateRenderTarget(RenderTargetResource->GetRenderTargetTexture(), TEXT("NiagaraBaker.RenderTarget")) });
+
+			TArray<Renderer::Requests::FResponse> Pool;
+			Pool.Add(MoveTemp(PoolResponse));
+			BufferRequest->SetResponsePool(MoveTemp(Pool));
+		});
 	}
 	
 	FSceneViewInitOptions ViewInitOptions;
@@ -678,7 +721,6 @@ void FNiagaraBakerRenderer::RenderBufferVisualization(UTextureRenderTarget2D* Re
 	}
 	
 	FSceneView* NewView = new FSceneView(ViewInitOptions);
-	NewView->CurrentBufferVisualizationMode = BufferVisualizationMode;
 	ViewFamily.Views.Add(NewView);
 	
 	ViewFamily.SetScreenPercentageInterface(new FLegacyScreenPercentageDriver(ViewFamily, 1.0f));
@@ -686,6 +728,35 @@ void FNiagaraBakerRenderer::RenderBufferVisualization(UTextureRenderTarget2D* Re
 	GetRendererModule().BeginRenderingViewFamily(&Canvas, &ViewFamily);
 
 	Canvas.Flush_GameThread();
+
+	if (BufferRequest)
+	{
+		ENQUEUE_RENDER_COMMAND(NiagaraBakerOpaqueBuffer)([BufferRequest, RenderTargetResource](FRHICommandListImmediate& RHICmdList)
+		{
+			using namespace UE::Renderer::Requests;
+
+			const FResponseHandle Response = BufferRequest->DequeueResponse();
+			if (!Response || Response->ResultCode != EResultCode::Ok)
+			{
+				UE_LOGF(LogNiagaraEditor, Warning, "Baker capture of buffer %ls failed.", *BufferRequest->Endpoint.ToString());
+				return;
+			}
+
+			// The response's alpha is the material's (0 unless it outputs opacity as alpha), not coverage. Baker outputs use alpha as
+			// coverage (1 = opaque, see RenderSceneCapture), so buffer captures are opaque.
+			FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("NiagaraBakerOpaqueAlpha"));
+			FRDGTextureRef Target = GraphBuilder.RegisterExternalTexture(CreateRenderTarget(RenderTargetResource->GetRenderTargetTexture(), TEXT("NiagaraBaker.RenderTarget")));
+			FRenderTargetParameters* PassParameters = GraphBuilder.AllocParameters<FRenderTargetParameters>();
+			PassParameters->RenderTargets[0] = FRenderTargetBinding(Target, ERenderTargetLoadAction::ELoad);
+			const FIntPoint Extent = Target->Desc.Extent;
+			GraphBuilder.AddPass(RDG_EVENT_NAME("OpaqueAlpha"), PassParameters, ERDGPassFlags::Raster, [Extent](FRHICommandList& InRHICmdList)
+			{
+				InRHICmdList.SetViewport(0.0f, 0.0f, 0.0f, float(Extent.X), float(Extent.Y), 1.0f);
+				DrawClearQuadAlpha(InRHICmdList, 1.0f);
+			});
+			GraphBuilder.Execute();
+		});
+	}
 }
 
 void FNiagaraBakerRenderer::RenderDataInterface(UTextureRenderTarget2D* RenderTarget, FName BindingName) const
@@ -1003,6 +1074,7 @@ void FNiagaraBakerRenderer::AddReferencedObjects(FReferenceCollector& Collector)
 	Collector.AddReferencedObject(BakerSettingsOverride);
 	Collector.AddReferencedObject(PreviewComponent);
 	Collector.AddReferencedObject(SceneCaptureComponent);
+	Collector.AddReferencedObject(BufferVisualizationFamilyTarget);
 	Collector.AddReferencedObject(SimCachePreviewComponent);
 	Collector.AddReferencedObject(SVTPreviewComponent);
 }

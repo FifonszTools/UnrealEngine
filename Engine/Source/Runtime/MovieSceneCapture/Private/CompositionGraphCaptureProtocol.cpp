@@ -5,7 +5,6 @@
 #include "ShowFlags/PostProcessShowFlags.h"
 #include "Materials/MaterialInterfaceEngineData.h"
 #include "Misc/CommandLine.h"
-#include "HAL/IConsoleManager.h"
 #include "EngineGlobals.h"
 #include "Engine/Scene.h"
 #include "Materials/MaterialInterface.h"
@@ -15,10 +14,13 @@
 #include "SceneViewExtension.h"
 #include "Materials/Material.h"
 #include "BufferVisualizationData.h"
+#include "PostProcessMaterialCapture.h"
 #include "MovieSceneCaptureModule.h"
 #include "MovieSceneCaptureSettings.h"
 #include "Widgets/SWindow.h"
 #include "HDRHelper.h"
+#include "IImageWrapper.h"
+#include "Algo/AllOf.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CompositionGraphCaptureProtocol)
 
@@ -35,19 +37,6 @@ struct FFrameCaptureViewExtension : public FSceneViewExtensionBase
 		, PostProcessingMaterial(InPostProcessingMaterial)
 		, bDisableScreenPercentage(bInDisableScreenPercentage)
 	{
-		CVarDumpFrames = IConsoleManager::Get().FindConsoleVariable(TEXT("r.BufferVisualizationDumpFrames"));
-		CVarDumpFramesAsHDR = IConsoleManager::Get().FindConsoleVariable(TEXT("r.BufferVisualizationDumpFramesAsHDR"));
-		CVarHDRCompressionQuality = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SaveEXR.CompressionQuality"));
-
-		RestoreDumpHDR = CVarDumpFramesAsHDR->GetInt();
-		RestoreHDRCompressionQuality = CVarHDRCompressionQuality->GetInt();
-
-		Disable();
-	}
-
-	virtual ~FFrameCaptureViewExtension()
-	{
-		Disable();
 	}
 
 	bool IsEnabled() const
@@ -60,56 +49,86 @@ struct FFrameCaptureViewExtension : public FSceneViewExtensionBase
 		OutputFilename = MoveTemp(InFilename);
 
 		bNeedsCapture = true;
-
-		CVarDumpFrames->Set(1);
-		CVarDumpFramesAsHDR->Set(bCaptureFramesInHDR);
-		CVarHDRCompressionQuality->Set(HDRCompressionQuality);
 	}
 
-	void Disable(bool bFinalize = false)
+	void Disable()
 	{
-		if (bNeedsCapture || bFinalize)
+		bNeedsCapture = false;
+	}
+
+	/** Whether the render passes of the captured frames are written, or failed. */
+	bool HasWrittenCaptures() const
+	{
+		return Algo::AllOf(PendingCaptures, [](const TFuture<void>& Capture) { return Capture.IsReady(); });
+	}
+
+	/** Reads back and writes the captures of the frames rendered so far, for a finalize that doesn't wait for HasWrittenCaptures. */
+	void FlushCaptures()
+	{
+		UE::PostProcessMaterialCapture::FlushCaptures(PendingRequests);
+		PendingRequests.Reset();
+
+		// The file writes run on the image write queue's threads.
+		for (const TFuture<void>& Capture : PendingCaptures)
 		{
-			bNeedsCapture = false;
-			if (bFinalize)
-			{
-				RestoreDumpHDR = 0;
-				RestoreHDRCompressionQuality = 0;
-			}
-			CVarDumpFramesAsHDR->Set(RestoreDumpHDR);
-			CVarHDRCompressionQuality->Set(RestoreHDRCompressionQuality);
-			CVarDumpFrames->Set(0);
+			Capture.Wait();
 		}
+		PendingCaptures.Reset();
 	}
 
 	virtual void SetupView(FSceneViewFamily& InViewFamily, FSceneView& InView) override
 	{
+		using namespace UE;
+
 		if (!bNeedsCapture)
 		{
 			return;
 		}
 
-		InView.FinalPostProcessSettings.bBufferVisualizationDumpRequired = true;
-		InView.FinalPostProcessSettings.BufferVisualizationOverviewMaterials.Empty();
-		InView.FinalPostProcessSettings.BufferVisualizationDumpBaseFilename = MoveTemp(OutputFilename);
+		PendingCaptures.RemoveAll([](const TFuture<void>& Capture) { return Capture.IsReady(); });
+		PendingRequests.RemoveAll([](const TWeakPtr<const Renderer::Requests::FRequest>& Request) { return !Request.IsValid(); });
+
+		// HDRCompressionQuality is 0 for no compression, 1 for the default.
+		const EImageCompressionQuality CompressionQuality = bCaptureFramesInHDR && HDRCompressionQuality == 0 ? EImageCompressionQuality::Uncompressed : EImageCompressionQuality::Default;
+		const PostProcessMaterialCapture::FFileCaptureOptions Options
+		{
+			bCaptureFramesInHDR ? EImageFormat::EXR : EImageFormat::PNG,
+			int32(CompressionQuality)
+		};
 
 		struct FIterator
 		{
-			FFinalPostProcessSettings& FinalPostProcessSettings;
+			FSceneViewFamily& ViewFamily;
+			const FSceneView& View;
 			const TArray<FString>& RenderPasses;
-
-			FIterator(FFinalPostProcessSettings& InFinalPostProcessSettings, const TArray<FString>& InRenderPasses)
-				: FinalPostProcessSettings(InFinalPostProcessSettings), RenderPasses(InRenderPasses)
-			{}
+			const FString BaseFilename;
+			const PostProcessMaterialCapture::FFileCaptureOptions Options;
+			TArray<TFuture<void>>& PendingCaptures;
+			TArray<TWeakPtr<const Renderer::Requests::FRequest>>& PendingRequests;
 
 			void ProcessValue(const FString& InName, UMaterialInterface* Material, const FText& InText)
 			{
 				if (!RenderPasses.Num() || RenderPasses.Contains(InName) || RenderPasses.Contains(InText.ToString()))
 				{
-					FinalPostProcessSettings.BufferVisualizationOverviewMaterials.Add(Material);
+					const TSharedPtr<const Renderer::Requests::FRequest> Request = PostProcessMaterialCapture::CreateRequest(ViewFamily, View, Material, {Options.Format == EImageFormat::EXR});
+					if(!ensure(Request))
+					{
+						return;
+					}
+
+					PendingRequests.Add(Request);
+					PendingCaptures.Add(
+						PostProcessMaterialCapture::AddFileCapture(Request.ToSharedRef(), BaseFilename, Options)
+							.Next([MaterialName = Material->GetName(), BaseFilename = BaseFilename](bool bWritten)
+						{
+							if (!bWritten)
+							{
+								UE_LOGF(LogMovieSceneCapture, Warning, "Failed to capture render pass %ls of %ls.", *MaterialName, *BaseFilename);
+							}
+						}));
 				}
 			}
-		} Iterator(InView.FinalPostProcessSettings, RenderPasses);
+		} Iterator{InViewFamily, InView, RenderPasses, MoveTemp(OutputFilename), Options, PendingCaptures, PendingRequests};
 		GetBufferVisualizationData().IterateOverAvailableMaterials(Iterator);
 
 		if (PostProcessingMaterial)
@@ -142,6 +161,10 @@ private:
 	bool bNeedsCapture;
 	FString OutputFilename;
 
+	/** The captures are read back and written after their frame's render, asynchronously. */
+	TArray<TFuture<void>> PendingCaptures;
+	TArray<TWeakPtr<const UE::Renderer::Requests::FRequest>> PendingRequests;
+
 	bool bCaptureFramesInHDR;
 	int32 HDRCompressionQuality;
 	int32 CaptureGamut;
@@ -149,13 +172,6 @@ private:
 	UMaterialInterface* PostProcessingMaterial;
 
 	bool bDisableScreenPercentage;
-
-	IConsoleVariable* CVarDumpFrames;
-	IConsoleVariable* CVarDumpFramesAsHDR;
-	IConsoleVariable* CVarHDRCompressionQuality;
-
-	int32 RestoreDumpHDR;
-	int32 RestoreHDRCompressionQuality;
 };
 
 bool UCompositionGraphCaptureProtocol::SetupImpl()
@@ -248,7 +264,8 @@ void UCompositionGraphCaptureProtocol::FinalizeImpl()
 	TSharedPtr<SWindow> CustomWindow = InitSettings->SceneViewport->FindWindow();
 	HDRRemoveCustomMetaData(CustomWindow->GetNativeWindow()->GetOSWindowHandle());
 
-	ViewExtension->Disable(true);
+	ViewExtension->FlushCaptures();
+	ViewExtension->Disable();
 }
 
 void UCompositionGraphCaptureProtocol::CaptureFrameImpl(const FFrameMetrics& FrameMetrics)
@@ -258,14 +275,5 @@ void UCompositionGraphCaptureProtocol::CaptureFrameImpl(const FFrameMetrics& Fra
 
 bool UCompositionGraphCaptureProtocol::HasFinishedProcessingImpl() const
 {
-	return !ViewExtension->IsEnabled();
-}
-
-void UCompositionGraphCaptureProtocol::TickImpl()
-{
-	// If the extension is not enabled, ensure all the CVars have been reset on tick
-	if (ViewExtension.IsValid() && !ViewExtension->IsEnabled())
-	{
-		ViewExtension->Disable();
-	}
+	return !ViewExtension->IsEnabled() && ViewExtension->HasWrittenCaptures();
 }

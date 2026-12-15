@@ -360,7 +360,7 @@ protected:
 		const FRenderCaptureConfig& Config = {});
 
 	/**
-	 * Renders the given PostProcessMaterial and captures its output using BufferVisualizationPipes, which grabs the material output before
+	 * Renders the given PostProcessMaterial and captures its output with a buffer visualization pipe dump, which grabs the material output before
 	 * any gamma correction is applied
 	 */
 	UE_API bool CaptureUsingPostProcessMaterialPipe(

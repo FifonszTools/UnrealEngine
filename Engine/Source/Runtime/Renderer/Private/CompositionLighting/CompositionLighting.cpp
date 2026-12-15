@@ -12,6 +12,8 @@
 #include "ReflectionEnvironmentSceneExtension.h"
 #include "SkyLightSceneProxy.h"
 #include "PostProcess/PostProcessing.h"
+#include "PostProcess/PostProcessMaterialEndpoints.h"
+#include "Algo/AnyOf.h"
 #include "CompositionLighting/PostProcessAmbientOcclusion.h"
 #include "Decals/DecalRendering.h"
 #include "PostProcess/PostProcessSubsurface.h"
@@ -20,6 +22,7 @@
 #include "RayTracing/RaytracingOptions.h"
 #include "SceneTextureParameters.h"
 #include "RenderGraphUtils.h"
+#include "ClearQuad.h"
 #include "SceneViewState.h"
 
 DECLARE_GPU_STAT_NAMED(CompositionBeforeBasePass, TEXT("Composition BeforeBasePass") );
@@ -77,6 +80,16 @@ static bool IsSkylightActive(const FViewInfo& View)
 		&& View.Family->EngineShowFlags.As<FLightingShowFlags>().SkyLighting;
 }
 
+// Family-wide, like the VisualizeBuffer show flag: the SSAO texture is shared by the family's views, and a view that doesn't render
+// its region would leave it undefined for that view's materials reading it.
+static bool IsAmbientOcclusionReadByPostProcessMaterialEndpoints(const FSceneViewFamily& ViewFamily)
+{
+	return Algo::AnyOf(ViewFamily.Views, [](const FSceneView* FamilyView)
+	{
+		return IsSceneTextureReadByPostProcessMaterialEndpoints(static_cast<const FViewInfo&>(*FamilyView), PPI_AmbientOcclusion);
+	});
+}
+
 bool ShouldRenderScreenSpaceAmbientOcclusion(const FViewInfo& View, bool bLumenWantsSSAO)
 {
 	bool bEnabled = true;
@@ -86,7 +99,8 @@ bool ShouldRenderScreenSpaceAmbientOcclusion(const FViewInfo& View, bool bLumenW
 		&& View.FinalPostProcessSettings.AmbientOcclusionRadius >= 0.1f
 		&& !View.Family->UseDebugViewPS()
 		&& (FSSAOHelper::GetNumAmbientOcclusionLevels() != 0)
-		&& (FSSAOHelper::IsBasePassAmbientOcclusionRequired(View) || IsAmbientCubemapPassRequired(View) || IsReflectionEnvironmentActive(View) || IsSkylightActive(View) || IsForwardShadingEnabled(View.GetShaderPlatform()) || View.Family->EngineShowFlags.As<FVisualizeShowFlags>().VisualizeBuffer || bLumenWantsSSAO);
+		&& (FSSAOHelper::IsBasePassAmbientOcclusionRequired(View) || IsAmbientCubemapPassRequired(View) || IsReflectionEnvironmentActive(View) || IsSkylightActive(View) || IsForwardShadingEnabled(View.GetShaderPlatform()) || View.Family->EngineShowFlags.As<FVisualizeShowFlags>().VisualizeBuffer
+			|| IsAmbientOcclusionReadByPostProcessMaterialEndpoints(*View.Family) || bLumenWantsSSAO);
 
 	return bEnabled;
 }
@@ -412,6 +426,37 @@ void FCompositionLighting::TryInit()
 	bInitialized = true;
 }
 
+void FCompositionLighting::ClearUnrenderedSSAO(FRDGBuilder& GraphBuilder, bool bBeforeBasePass)
+{
+	// The family's views share the SSAO texture, and once one view produces it, every view's passes read it instead of the white
+	// fallback. Views that don't render SSAO get the fallback's white instead of undefined texels. Before the base pass, that
+	// includes views rendering SSAO after it: forward base passes sample the produced texture and skip after-base-pass SSAO.
+	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
+	{
+		const FAOConfig& ViewConfig = ViewAOConfigs[ViewIndex];
+		if (ViewConfig.Levels > 0 && (!bBeforeBasePass || ViewConfig.SSAOLocation == ESSAOLocation::BeforeBasePass))
+		{
+			continue;
+		}
+
+		const FViewInfo& View = Views[ViewIndex];
+		RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
+
+		// Loads, unlike AddClearRenderTargetPass with a viewport: other views' regions must survive.
+		FRenderTargetParameters* PassParameters = GraphBuilder.AllocParameters<FRenderTargetParameters>();
+		PassParameters->RenderTargets[0] = FRenderTargetBinding(SceneTextures.ScreenSpaceAO, ERenderTargetLoadAction::ELoad);
+		GraphBuilder.AddPass(
+			RDG_EVENT_NAME("ClearUnrenderedSSAO"),
+			PassParameters,
+			ERDGPassFlags::Raster,
+			[ViewRect = View.ViewRect](FRDGAsyncTask, FRHICommandList& RHICmdList)
+			{
+				RHICmdList.SetViewport(float(ViewRect.Min.X), float(ViewRect.Min.Y), 0.0f, float(ViewRect.Max.X), float(ViewRect.Max.Y), 1.0f);
+				DrawClearQuad(RHICmdList, FLinearColor::White);
+			});
+	}
+}
+
 void FCompositionLighting::ProcessBeforeBasePass(FRDGBuilder& GraphBuilder, FDBufferTextures& DBufferTextures, const FSubstrateSceneData& SubstrateSceneData)
 {
 	if (HasRayTracedOverlay(ViewFamily))
@@ -453,9 +498,18 @@ void FCompositionLighting::ProcessBeforeBasePass(FRDGBuilder& GraphBuilder, FDBu
 			// Before the base pass the GBuffer isn't written yet: normals come from depth.
 			FSSAOInputs Inputs = GetSSAOInputs(GraphBuilder, View, SceneTextures, EGBufferAccess::NotAvailable);
 			Inputs.Settings = ViewConfig.SSAOSettings;
-			Inputs.Output = FScreenPassRenderTarget(SceneTextures.ScreenSpaceAO, View.ViewRect, ERenderTargetLoadAction::ENoAction);
+			// Loads once produced: the family's views share the texture, and other views' regions must survive.
+			const ERenderTargetLoadAction LoadAction = SceneTextures.ScreenSpaceAO->HasBeenProduced() ? ERenderTargetLoadAction::ELoad : ERenderTargetLoadAction::ENoAction;
+			Inputs.Output = FScreenPassRenderTarget(SceneTextures.ScreenSpaceAO, View.ViewRect, LoadAction);
 			AddSSAOPasses(GraphBuilder, Inputs);
 		}
+	}
+
+	// Only when SSAO is produced before the base pass: producing it early for after-base-pass SSAO would have forward base passes
+	// sample those views' regions before they're rendered.
+	if (Algo::AnyOf(ViewAOConfigs, [](const FAOConfig& ViewConfig) { return ViewConfig.SSAOLocation == ESSAOLocation::BeforeBasePass; }))
+	{
+		ClearUnrenderedSSAO(GraphBuilder, true);
 	}
 }
 
@@ -543,6 +597,12 @@ void FCompositionLighting::ProcessAfterBasePass(FRDGBuilder& GraphBuilder, EProc
 				}
 			}
 		}
+	}
+
+	if (Mode != EProcessAfterBasePassMode::OnlyBeforeLightingDecals && !IsForwardShadingEnabled(ViewFamily.GetShaderPlatform())
+		&& Algo::AnyOf(ViewAOConfigs, [](const FAOConfig& ViewConfig) { return ViewConfig.Levels > 0; }))
+	{
+		ClearUnrenderedSSAO(GraphBuilder, false);
 	}
 }
 

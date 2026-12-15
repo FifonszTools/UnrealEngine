@@ -306,6 +306,14 @@ void UMovieGraphDefaultRenderer::TeardownRenderingPipelineForShot(UMoviePipeline
 		RenderPassesInUse.Reset();
 	}
 
+	// Passes flush their pending post process material captures on teardown, which can start more accumulations.
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(MRQ_WaitForTeardownAccumulationTasksFinished);
+
+		UE::Tasks::Wait(OutstandingTasks);
+		OutstandingTasks.Empty();
+	}
+
 	// ToDo: This could probably be preserved across shots to avoid allocations
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MRQ_ResetPooledData);

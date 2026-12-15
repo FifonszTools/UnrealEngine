@@ -25,6 +25,7 @@
 #include "MeshMaterialShader.h"
 #include "MeshPassProcessor.inl"
 #include "Misc/LargeWorldCoordinates.h"
+#include "Algo/AnyOf.h"
 #include "Nanite/NaniteComposition.h"
 #include "Nanite/NaniteMaterialsSceneExtension.h"
 #include "Nanite/NaniteCullRaster.h"
@@ -32,6 +33,7 @@
 #include "Nanite/NaniteVisibility.h"
 #include "PrimitiveSceneInfo.h"
 #include "PrimitiveSceneProxy.h"
+#include "PostProcess/PostProcessMaterialEndpoints.h"
 #include "PSOPrecache.h"
 #include "PSOPrecacheMaterial.h"
 #include "PSOPrecacheSettings.h"
@@ -52,6 +54,7 @@
 #include "SceneUtils.h"
 #include "SceneView.h"
 #include "Shader.h"
+#include "ShowFlags/VisualizeShowFlags.h"
 #include "ShaderParameterMacros.h"
 #include "ShaderParameterMetadata.h"
 #include "Stats/Stats.h"
@@ -288,6 +291,16 @@ bool FSceneRenderer::RenderCustomDepthPass(
 	}
 
 	RDG_CSV_STAT_EXCLUSIVE_SCOPE(GraphBuilder, RenderCustomDepthPass);
+
+	// Buffer visualization and buffer captures show custom stencil even when nothing writes it, so it's cleared rather than left undefined.
+	// Decided for the family: its views share the texture, so a later view's capture reads what earlier views produced. The first pass
+	// producing the texture clears (mesh pass or Nanite), later ones load, keeping the stencil the earlier views wrote.
+	if (CustomDepthTextures.StencilAction == ERenderTargetLoadAction::ENoAction
+		&& (ViewFamily.EngineShowFlags.As<FVisualizeShowFlags>().VisualizeBuffer
+			|| Algo::AnyOf(Views, [](const FViewInfo& View) { return IsSceneTextureReadByPostProcessMaterialEndpoints(View, PPI_CustomStencil); })))
+	{
+		CustomDepthTextures.StencilAction = ERenderTargetLoadAction::EClear;
+	}
 	RDG_EVENT_SCOPE_STAT(GraphBuilder, CustomDepth, "CustomDepth");
 
 	// Render non-Nanite Custom Depth primitives
@@ -306,7 +319,7 @@ bool FSceneRenderer::RenderCustomDepthPass(
 			PassParameters->View = TempViewParams[ViewIndex].ViewParams;
 
 			const ERenderTargetLoadAction DepthLoadAction = GetLoadActionIfProduced(CustomDepthTextures.Depth, CustomDepthTextures.DepthAction);
-			const ERenderTargetLoadAction StencilLoadAction = (View.Family->ViewMode == VMI_VisualizeBuffer) ? ERenderTargetLoadAction::EClear : GetLoadActionIfProduced(CustomDepthTextures.Depth, CustomDepthTextures.StencilAction);
+			const ERenderTargetLoadAction StencilLoadAction = GetLoadActionIfProduced(CustomDepthTextures.Depth, CustomDepthTextures.StencilAction);
 
 			PassParameters->RenderTargets.DepthStencil = FDepthStencilBinding(
 				CustomDepthTextures.Depth,

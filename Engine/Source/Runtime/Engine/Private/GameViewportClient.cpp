@@ -1848,7 +1848,7 @@ void UGameViewportClient::Draw(const FViewportDrawContext& DrawContext)
 
                     View->SetOverrideParameters(View->Family->EngineShowFlags);
 
-					View->CurrentBufferVisualizationMode = CurrentBufferVisualizationMode;
+					View->BufferVisualizationViewMode = CurrentBufferVisualizationMode;
 					View->CurrentNaniteVisualizationMode = CurrentNaniteVisualizationMode;
 					View->CurrentLumenVisualizationMode = CurrentLumenVisualizationMode;
 					View->CurrentMegaLightsVisualizationMode = CurrentMegaLightsVisualizationMode;

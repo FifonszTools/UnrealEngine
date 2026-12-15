@@ -8,17 +8,24 @@
 #include "Engine/BlendableInterface.h"
 #include "Engine/EngineTypes.h"
 
+enum class EPostProcessMaterialEndpointPrecision : uint8;
+
 class FFinalPostProcessSettings;
 class FMaterialRenderProxy;
 class FSceneView;
 class FTexture;
+
+namespace UE::Renderer::Requests
+{
+	class FRequest;
+}
 
 /** A post process material, resolved on the game thread from the UMaterialInterface it was referenced by. */
 struct FPostProcessMaterialRenderInput
 {
 	const FMaterialRenderProxy* MaterialProxy = nullptr;
 
-	/** Name of the material interface. Buffer visualization pipes and display names are keyed by it. */
+	/** Name of the material interface. Display names are keyed by it. */
 	FName Name;
 
 	/** Name of the first material interface up the parent chain that isn't a dynamic instance. */
@@ -37,14 +44,34 @@ struct FPostProcessMaterialRenderInput
 	}
 };
 
+/** The buffer visualization overview shows the first this many overview materials, as a 4x4 grid. */
+constexpr int32 MaxBufferVisualizationOverviewTiles = 16;
+
 /** One entry of the buffer visualization overview, in the same order as the settings' overview materials. */
 struct FBufferVisualizationOverviewRenderInput
 {
-	/** Unset when the settings entry or its base material is null. */
+	/** None when the settings entry is null. */
+	FName MaterialName;
+
+	/** The material's entry in the buffer visualization registry, e.g. ShadingModel, or None if it isn't registered. */
+	FName MaterialEntryName;
+};
+
+/**
+ * A post process material the view renders beside its post processing chain for endpoint requests: the PostProcess.Material
+ * requests naming it, and the BufferMaterials.* endpoints of the buffer visualization material entries it is, which render it at Default precision.
+ */
+struct FRequestedPostProcessMaterial
+{
 	FPostProcessMaterialRenderInput Material;
 
-	/** Blendable location of the base material, which decides where in the post process chain the entry renders. */
-	EBlendableLocation PassLocation = BL_MAX;
+	EPostProcessMaterialEndpointPrecision Precision{};
+
+	/** The BufferMaterials.* endpoints of the targets shown by the view's buffer visualization mode, and those its family's requests name. */
+	TArray<FName, TInlineAllocator<1>> BufferVisualizationEndpoints;
+
+	/** The view's PostProcess.Material requests for the material and precision. */
+	TArray<const UE::Renderer::Requests::FRequest*, TInlineAllocator<1>> Requests;
 };
 
 /** One color grading or look transform LUT, chosen on the game thread from the view's post process settings. */
@@ -90,8 +117,8 @@ struct FPostProcessRenderInputs
 
 	TArray<FBufferVisualizationOverviewRenderInput> BufferVisualizationOverviewMaterials;
 
-	/** Base material of the view's buffer visualization mode, when buffer visualization is shown. */
-	FPostProcessMaterialRenderInput BufferVisualizationMaterial;
+	/** Distinct per material and precision. */
+	TArray<FRequestedPostProcessMaterial> RequestedMaterials;
 
 	FPostProcessMaterialRenderInput VisualizeCalibrationColorMaterial;
 	FPostProcessMaterialRenderInput VisualizeCalibrationGrayscaleMaterial;

@@ -2042,13 +2042,7 @@ void FSceneView::ConfigureBufferVisualizationSettings()
 
 	if (bVisualizationRequired || bBufferDumpingRequired)
 	{
-		FinalPostProcessSettings.bBufferVisualizationDumpRequired = bBufferDumpingRequired;
 		FinalPostProcessSettings.BufferVisualizationOverviewMaterials.Empty();
-
-		if (bBufferDumpingRequired)
-		{
-			FinalPostProcessSettings.BufferVisualizationDumpBaseFilename = FPaths::GetBaseFilename(FScreenshotRequest::GetFilename(), false);
-		}
 
 		// Get the list of requested buffers from the console
 		static IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.BufferVisualizationOverviewTargets"));

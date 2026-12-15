@@ -180,7 +180,7 @@ namespace UE
 		{
             View->SetOverrideParameters(View->Family->EngineShowFlags);
 			static const FName BufferVisualizationMode(TEXT("WorldNormal"));
-			View->CurrentBufferVisualizationMode = BufferVisualizationMode;
+			View->BufferVisualizationViewMode = BufferVisualizationMode;
 		}
 	}
 }

@@ -36,6 +36,12 @@ public:
 private:
 	void TryInit();
 
+	/**
+	 * Clears the regions of views that don't render SSAO to white. Call after the views' SSAO passes of that stage: they can write past their
+	 * view rect (compute SSAO rounds up its groups). bBeforeBasePass also clears views that render SSAO after the base pass.
+	 */
+	void ClearUnrenderedSSAO(FRDGBuilder& GraphBuilder, bool bBeforeBasePass);
+
 	const TArrayView<FViewInfo> Views;
 	const FSceneViewFamily& ViewFamily;
 	const FSceneTextures& SceneTextures;

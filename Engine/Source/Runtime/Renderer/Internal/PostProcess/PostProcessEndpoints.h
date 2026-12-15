@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "Misc/StringBuilder.h"
+#include "Rendering/PostProcessMaterialEndpoint.h"
 #include "UObject/NameTypes.h"
 #include "UObject/ObjectMacros.h"
 
@@ -65,4 +67,37 @@ namespace UE::Renderer::PostProcess::Endpoints
 	 * (Rec.709 primaries, 1.0 = SDR reference white), coverage in alpha. Only offered when an overlay is drawn. Output: Color.
 	 */
 	inline const FLazyName AuthoringOverlay(TEXT("PostProcess.AuthoringOverlay"));
+}
+
+namespace UE::Renderer::BufferMaterials::Endpoints
+{
+	/** Prefix of the BufferMaterials.* endpoints: one per material entry of the buffer visualization registry, e.g. BufferMaterials.BaseColor. */
+	inline constexpr FStringView Prefix = TEXTVIEW("BufferMaterials.");
+
+	/** The output of the BufferMaterials.* endpoints, the same as PostProcess.Material's. Data: FPostProcessMaterialResponseData. */
+	inline const FLazyName& Output = UE::Renderer::PostProcess::Endpoints::PostProcessMaterialOutput;
+
+	/**
+	 * The endpoint of a buffer visualization material entry, a key of [Engine.BufferVisualizationMaterials], or None if the prefixed name
+	 * doesn't fit in an FName.
+	 */
+	inline FName GetEndpointName(FName MaterialEntryName)
+	{
+		// The number suffix isn't part of the stored name, so only the plain name counts against NAME_SIZE.
+		TStringBuilder<64> Endpoint;
+		Endpoint << Prefix;
+		MaterialEntryName.GetDisplayNameEntry()->AppendNameToString(Endpoint);
+		return Endpoint.Len() < NAME_SIZE ? FName(Endpoint.ToView(), MaterialEntryName.GetNumber()) : FName();
+	}
+
+	/** The buffer visualization material entry of a BufferMaterials.* endpoint, or None for other endpoints. */
+	inline FName GetMaterialEntryName(FName Endpoint)
+	{
+		TStringBuilder<64> Name;
+		Endpoint.GetDisplayNameEntry()->AppendNameToString(Name);
+		const FStringView NameView = Name.ToView();
+		return NameView.StartsWith(Prefix, ESearchCase::IgnoreCase) && NameView.Len() > Prefix.Len() 
+			? FName(NameView.RightChop(Prefix.Len()), Endpoint.GetNumber()) 
+			: FName();
+	}
 }

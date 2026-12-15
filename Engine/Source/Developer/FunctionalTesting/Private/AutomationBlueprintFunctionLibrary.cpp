@@ -177,7 +177,7 @@ public:
 
 		//	if (GetBufferVisualizationData().GetMaterial(Options.VisualizeBuffer) == NULL)
 		//	{
-		//		InView.CurrentBufferVisualizationMode = Options.VisualizeBuffer;
+		//		InView.BufferVisualizationViewMode = Options.VisualizeBuffer;
 		//	}
 		//}
 	}

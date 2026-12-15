@@ -1,6 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #include "HighResScreenshot.h"
+#include "PostProcessMaterialCapture.h"
+#include "FinalPostProcessSettings.h"
+#include "Misc/DelayedAutoRegister.h"
+#include "Misc/Paths.h"
+#include "SceneView.h"
+#include "SceneViewExtension.h"
+#include "ShowFlags/EditorShowFlags.h"
+#include "UnrealClient.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "ImageWriteTask.h"
@@ -79,7 +87,7 @@ void FHighResScreenshotConfig::Init()
 #endif
 }
 
-void FHighResScreenshotConfig::PopulateImageTaskParams(FImageWriteTask& InOutTask)
+void FHighResScreenshotConfig::GetImageFormat(EImageFormat& OutFormat, int32& OutCompressionQuality) const
 {
 	static const TConsoleVariableData<int32>* CVarDumpFramesAsHDR = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.BufferVisualizationDumpFramesAsHDR"));
 
@@ -87,14 +95,191 @@ void FHighResScreenshotConfig::PopulateImageTaskParams(FImageWriteTask& InOutTas
 
 	const bool bLocalCaptureHDR = bCaptureHDREnabledInUI || CVarDumpFramesAsHDR->GetValueOnAnyThread();
 
-	InOutTask.Format = bLocalCaptureHDR ? EImageFormat::EXR : EImageFormat::PNG;
+	OutFormat = bLocalCaptureHDR ? EImageFormat::EXR : EImageFormat::PNG;
 
-	InOutTask.CompressionQuality = (int32)EImageCompressionQuality::Default;
+	OutCompressionQuality = (int32)EImageCompressionQuality::Default;
 	if (bLocalCaptureHDR && CVarSaveEXRCompressionQuality.GetValueOnAnyThread() == 0)
 	{
-		InOutTask.CompressionQuality = (int32)EImageCompressionQuality::Uncompressed;
+		OutCompressionQuality = (int32)EImageCompressionQuality::Uncompressed;
 	}
 }
+
+void FHighResScreenshotConfig::PopulateImageTaskParams(FImageWriteTask& InOutTask)
+{
+	GetImageFormat(InOutTask.Format, InOutTask.CompressionQuality);
+}
+
+void FHighResScreenshotConfig::PopulateCaptureOptions(UE::PostProcessMaterialCapture::FFileCaptureOptions& InOutOptions) const
+{
+	GetImageFormat(InOutOptions.Format, InOutOptions.CompressionQuality);
+}
+
+/** The high resolution screenshot's capture region, as the crop of the view. Empty if the region is outside the view. */
+static TOptional<FBox2f> GetCaptureRegionCrop(const FSceneView& View)
+{
+	const FIntRect CaptureRegion = GetHighResScreenshotConfig().CaptureRegion;
+	const FIntRect ViewRect = View.UnscaledViewRect;
+	if (!GIsHighResScreenshot || CaptureRegion.Area() == 0 || ViewRect.Area() == 0)
+	{
+		return {};
+	}
+
+	// The region is in render target pixels, but buffers only cover the view: dumps can't include parts of the region outside it,
+	// such as letterbox bars, so they can be smaller than the screenshot.
+	FIntRect ViewCaptureRegion = CaptureRegion;
+	ViewCaptureRegion.Clip(ViewRect);
+	if (ViewCaptureRegion != CaptureRegion)
+	{
+		UE_LOGF(LogHighResScreenshot, Warning, "The screenshot capture region extends outside the view, buffer dumps only cover the part inside it.");
+	}
+
+	const FVector2f ViewSize(ViewRect.Size());
+	const FVector2f Min = FVector2f(ViewCaptureRegion.Min - ViewRect.Min) / ViewSize;
+	const FVector2f Max = FVector2f(ViewCaptureRegion.Max - ViewRect.Min) / ViewSize;
+	return FBox2f(Min, Max);
+}
+
+namespace UE::HighResScreenshot::Private
+{
+
+/** Whether the families rendered this frame dump their buffer visualization materials. */
+static bool IsBufferVisualizationDumpRequested()
+{
+	static const TConsoleVariableData<int32>* CVarDumpFrames = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.BufferVisualizationDumpFrames"));
+
+	const bool bDumpHighResolutionScreenshot = GIsHighResScreenshot && GetHighResScreenshotConfig().bDumpBufferVisualizationTargets;
+	const bool bScreenshot = FScreenshotRequest::IsScreenshotRequested() || GIsHighResScreenshot || GIsDumpingMovie;
+	return bScreenshot && (CVarDumpFrames->GetValueOnGameThread() != 0 || bDumpHighResolutionScreenshot);
+}
+
+/**
+ * Dumps the views' BufferVisualizationOverviewMaterials to files, cropped to the high resolution screenshot's capture region.
+ * FilenameSuffix is appended to the screenshot's base filename; the view index is appended too when the family has several views.
+ */
+static void AddBufferVisualizationDumps(FSceneViewFamily& ViewFamily, const FString& FilenameSuffix)
+{
+	using namespace UE;
+
+	static const TConsoleVariableData<int32>* CVarPostProcessingColorFormat = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.PostProcessingColorFormat"));
+
+	const FString FamilyBaseFilename = FPaths::GetBaseFilename(FScreenshotRequest::GetFilename(), false) + FilenameSuffix;
+
+	PostProcessMaterialCapture::FFileCaptureOptions Options;
+	GetHighResScreenshotConfig().PopulateCaptureOptions(Options);
+
+	// EXR dumps were half float, full float with 32-bit post processing.
+	const bool bFloat32 = Options.Format == EImageFormat::EXR && CVarPostProcessingColorFormat->GetValueOnGameThread() == 1;
+
+	for (int32 ViewIndex = 0; ViewIndex < ViewFamily.Views.Num(); ++ViewIndex)
+	{
+		const FSceneView* View = ViewFamily.Views[ViewIndex];
+		const FString BaseFilename = ViewFamily.Views.Num() > 1 ? FString::Printf(TEXT("%s_View%d"), *FamilyBaseFilename, ViewIndex) : FamilyBaseFilename;
+		const TOptional<FBox2f> Crop = GetCaptureRegionCrop(*View);
+		if (Crop.IsSet() && Crop->GetArea() <= 0.0f)
+		{
+			continue;
+		}
+		for (UMaterialInterface* Material : View->FinalPostProcessSettings.BufferVisualizationOverviewMaterials)
+		{
+			// Empty overview slots are null.
+			if (!Material)
+			{
+				continue;
+			}
+
+			const TSharedPtr<const Renderer::Requests::FRequest> Request = PostProcessMaterialCapture::CreateRequest(ViewFamily, *View, Material, {bFloat32, Crop});
+			if (!ensure(Request))
+			{
+				continue;
+			}
+			PostProcessMaterialCapture::AddFileCapture(Request.ToSharedRef(), BaseFilename, Options).Next([MaterialName = Material->GetName(), BaseFilename](bool bWritten)
+			{
+				if (!bWritten)
+				{
+					UE_LOGF(LogHighResScreenshot, Warning, "Failed to dump buffer visualization material %ls of screenshot %ls.", *MaterialName, *BaseFilename);
+				}
+			});
+		}
+	}
+}
+
+/**
+ * Dumps the buffer visualization materials of the families rendered while a screenshot is taken or a movie is dumped, so that viewport
+ * clients don't each have to. Added on the game thread before the family is captured for rendering, when its views are final.
+ */
+class FBufferVisualizationDumpExtension final : public FSceneViewExtensionBase
+{
+public:
+	FBufferVisualizationDumpExtension(const FAutoRegister& AutoRegister)
+		: FSceneViewExtensionBase(AutoRegister)
+	{
+	}
+
+	virtual bool IsActiveThisFrame_Internal(const FSceneViewExtensionContext& Context) const override
+	{
+		return IsInGameThread() && IsBufferVisualizationDumpRequested();
+	}
+
+	virtual void BeginRenderViewFamily(FSceneViewFamily& ViewFamily) override
+	{
+		if (!IsInGameThread() || !IsDumpedFamily(ViewFamily))
+		{
+			return;
+		}
+
+		if (FamilyFrameNumber != GFrameCounter)
+		{
+			FamilyFrameNumber = GFrameCounter;
+			NumFamiliesThisFrame = 0;
+		}
+		const int32 FamilyIndex = NumFamiliesThisFrame++;
+
+		AddBufferVisualizationDumps(ViewFamily, GetFilenameSuffix(ViewFamily, FamilyIndex));
+	}
+
+private:
+	static bool IsDumpedFamily(const FSceneViewFamily& ViewFamily)
+	{
+		// Only the presented image is dumped: not hit proxies, thumbnails, or captures that only feed into it.
+		if (ViewFamily.Views.IsEmpty() || ViewFamily.bThumbnailRendering || ViewFamily.EngineShowFlags.As<FEditorShowFlags>().HitProxies)
+		{
+			return false;
+		}
+		const FSceneView* FirstView = ViewFamily.Views[0];
+		return !FirstView->bIsSceneCapture && !FirstView->bIsReflectionCapture && !FirstView->bIsPlanarReflection;
+	}
+
+	/** Tells apart the dumps of the families rendered for one screenshot, e.g. split viewports or nDisplay viewports and eyes. */
+	static FString GetFilenameSuffix(const FSceneViewFamily& ViewFamily, int32 FamilyIndex)
+	{
+		FString Suffix;
+		if (!ViewFamily.ProfileDescription.IsEmpty())
+		{
+			// nDisplay renders a family for each viewport and eye, with the viewport ID as profile description.
+			Suffix = TEXT("_") + ViewFamily.ProfileDescription;
+			const int32 StereoViewIndex = ViewFamily.Views[0]->StereoViewIndex;
+			if (StereoViewIndex != INDEX_NONE)
+			{
+				Suffix += FString::Printf(TEXT("_Eye%d"), StereoViewIndex);
+			}
+		}
+		else if (FamilyIndex > 0)
+		{
+			Suffix = FString::Printf(TEXT("_Family%d"), FamilyIndex);
+		}
+		return FPaths::MakeValidFileName(Suffix);
+	}
+
+	uint64 FamilyFrameNumber = 0;
+	int32 NumFamiliesThisFrame = 0;
+};
+
+static FDelayedAutoRegisterHelper GBufferVisualizationDumpRegistration(EDelayedRegisterRunPhase::EndOfEngineInit, []
+{
+	static TSharedPtr<FBufferVisualizationDumpExtension, ESPMode::ThreadSafe> Extension = FSceneViewExtensions::NewExtension<FBufferVisualizationDumpExtension>();
+});
+
+} // namespace UE::HighResScreenshot::Private
 
 void FHighResScreenshotConfig::ChangeViewport(TWeakPtr<FSceneViewport> InViewport)
 {

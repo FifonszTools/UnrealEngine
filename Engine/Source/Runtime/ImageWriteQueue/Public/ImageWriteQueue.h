@@ -9,6 +9,7 @@
 #include "Logging/LogMacros.h"
 #include "Logging/LogMacros.h"
 #include "Misc/CoreDefines.h"
+#include "Misc/Optional.h"
 #include "Modules/ModuleInterface.h"
 #include "Templates/Function.h"
 #include "Templates/SharedPointer.h"
@@ -19,6 +20,7 @@ DECLARE_LOG_CATEGORY_EXTERN(LogImageWriteQueue, Warning, Warning);
 
 class IImageWriteTaskBase;
 struct FImagePixelPipe;
+struct FInstancedStruct;
 
 namespace UE::Renderer::Requests
 {
@@ -73,6 +75,12 @@ class IImageWriteQueueModule : public IModuleInterface
 public:
 
 	/**
+	 * Rendering thread. Returns the transfer function of a readback's values from the response's data (Readback::FResult::Data), as
+	 * it can vary per render, e.g. with the output device. Invalid, or one the readback can't decode, fails the readback.
+	 */
+	using FReadbackSourceEncoding = TUniqueFunction<EGammaSpace(const FInstancedStruct& ResponseData)>;
+
+	/**
 	 * Access a global queue of image writing tasks
 	 */
 	virtual IImageWriteQueue& GetWriteQueue() = 0;
@@ -82,16 +90,21 @@ public:
 	 * Call on game thread. 
 	 * The returned future is set once the file is written, false if the readback or write failed.
 	 * It may be set on a write thread before the queue retires the write, so its continuations must not wait on the queue (CreateFence, BeginShutdown).
-	 * Encoding is the transfer function of the read back color values, Linear or sRGB, see AddPipeReadback.
+	 * GetSource returns the transfer function of the read back values, Target is the one the file stores, see AddPipeReadback.
+	 * Store float formats (EXR, HDR) as Linear. Values that aren't color pass Linear for both: they're written unchanged, e.g. float to PNG as 16-bit, and
+	 * only quantized in 8-bit formats (BMP, JPEG, TGA).
 	 */
-	virtual TFuture<bool> AddFileReadback(const TSharedRef<const UE::Renderer::Requests::FRequest>& Request, FName Output, const FImageWriteTaskOptions& Options, EGammaSpace Encoding) = 0;
+	virtual TFuture<bool> AddFileReadback(const TSharedRef<const UE::Renderer::Requests::FRequest>& Request, FName Output, const FImageWriteTaskOptions& Options, FReadbackSourceEncoding&& GetSource, EGammaSpace Target) = 0;
 
 	/**
 	 * Reads back Output of the request's next response, and pushes the pixels into Pipe. 
 	 * Call on game thread. 
 	 * The returned future is set to whether the pixels were pushed.
-	 * Encoding is the transfer function of the read back color values. 
-	 * 8-bit pixels are pushed as FColor with that encoding; others as linear float pixels, decoding sRGB values.
+	 * GetSource returns the transfer function of the read back values: Linear, sRGB, or Pow22 for float pixels. Target is the one of the
+	 * pushed pixels, Linear or sRGB:
+	 * - Equal encodings leave the values unchanged; Target sRGB only quantizes float values to 8-bit.
+	 * - Target sRGB pushes 8-bit sRGB codes (FColor), encoding linear values.
+	 * - Target Linear keeps float precision, decoding the values; 8-bit sRGB pixels are decoded to float.
 	 */
-	virtual TFuture<bool> AddPipeReadback(const TSharedRef<const UE::Renderer::Requests::FRequest>& Request, FName Output, const TSharedRef<FImagePixelPipe, ESPMode::ThreadSafe>& Pipe, EGammaSpace Encoding) = 0;
+	virtual TFuture<bool> AddPipeReadback(const TSharedRef<const UE::Renderer::Requests::FRequest>& Request, FName Output, const TSharedRef<FImagePixelPipe, ESPMode::ThreadSafe>& Pipe, FReadbackSourceEncoding&& GetSource, EGammaSpace Target) = 0;
 };

@@ -19,6 +19,7 @@ class FSceneViewFamily;
 class FSceneView;
 struct FAccumulatorPool;
 struct FSceneViewStateSystemMemoryMirror;
+namespace UE::Renderer::Requests { class FRequest; }
 
 USTRUCT(BlueprintType)
 struct FMoviePipelinePostProcessPass
@@ -227,6 +228,8 @@ protected:
 
 	TArray<FMultiCameraViewStateData> CameraViewStateData;
 
+	/** The requests of the post process material captures in flight, flushed on teardown. Expired once their capture finished. */
+	TArray<TWeakPtr<const UE::Renderer::Requests::FRequest>> PendingCaptureRequests;
 	// Cache the custom stencil value. Only has meaning if they have stencil layers.
 	TOptional<int32> PreviousCustomDepthValue;
 	UE_DEPRECATED(5.5, "PreviousDumpFramesValue has been deprecated.")

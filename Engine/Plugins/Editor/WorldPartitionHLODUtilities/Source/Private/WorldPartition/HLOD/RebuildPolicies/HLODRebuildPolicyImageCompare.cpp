@@ -39,6 +39,9 @@
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
 #include "ObjectCacheContext.h"
+#include "PostProcess/PostProcessEndpoints.h"
+#include "RenderRequest.h"
+#include "RenderResponseReadback.h"
 #include "RenderingThread.h"
 #include "RHIGPUReadback.h"
 #include "SceneInterface.h"
@@ -58,19 +61,20 @@ struct FSceneCaptureConfig
 {
 	uint8					BytesPerPixel;
 	const TCHAR*			CaptureName;
-	EViewModeIndex			ViewModeIndex;
-	FName					VisualizationMode;
+
+	/** Key of [Engine.BufferVisualizationMaterials] to capture through its BufferMaterials.* endpoint, or None to capture the final color. */
+	FName					BufferMaterialEntryName;
 };
 
 const FSceneCaptureConfig CaptureConfigs[EHLODCaptureImageType::Num] =
 {
-	{ 1,	TEXT("Alpha"),		VMI_Lit,				NAME_None },
-	{ 3,	TEXT("BaseColor"),	VMI_VisualizeBuffer,	TEXT("BaseColor") },
-	{ 3,	TEXT("Normal"),		VMI_VisualizeBuffer,	TEXT("WorldNormal") },
-	{ 3,	TEXT("Emissive"),	VMI_VisualizeBuffer,	TEXT("PreTonemapHDRColor") },
-	{ 1,	TEXT("Metallic"),	VMI_VisualizeBuffer,	TEXT("Metallic") },
-	{ 1,	TEXT("Roughness"),	VMI_VisualizeBuffer,	TEXT("Roughness") },
-	{ 1,	TEXT("Specular"),	VMI_VisualizeBuffer,	TEXT("Specular") },
+	{ 1,	TEXT("Alpha"),		NAME_None },
+	{ 3,	TEXT("BaseColor"),	TEXT("BaseColor") },
+	{ 3,	TEXT("Normal"),		TEXT("WorldNormal") },
+	{ 3,	TEXT("Emissive"),	TEXT("PreTonemapHDRColor") },
+	{ 1,	TEXT("Metallic"),	TEXT("Metallic") },
+	{ 1,	TEXT("Roughness"),	TEXT("Roughness") },
+	{ 1,	TEXT("Specular"),	TEXT("Specular") },
 };
 
 const FRotator CaptureAngles[] =
@@ -229,12 +233,25 @@ static void PerformViewWarmup(FCanvas* InCanvas, FSceneViewFamily* InViewFamily,
 	} while (bCompilingAssets || NumRender < InWarmupFrameCount);
 }
 
-static TSharedPtr<FRHIGPUTextureReadback> RenderSceneToTexture(FSceneInterface* InScene, const bool bInPerformWarmup, uint32 InWarmupFrameCount, EHLODCaptureImageType InCaptureType, const FVector& InViewOrigin, const FRotator& InViewRotation, const FMatrix& InProjectionMatrix, const TSet<FPrimitiveComponentId>& InVisibleComponents, UTextureRenderTarget2D* InRenderTargetTexture)
+/** Outcome of the buffer captures, set by their readbacks on the rendering thread. */
+struct FBufferCaptureStatus
 {
+	FThreadSafeBool bFailed;
+};
+
+/**
+ * Renders the capture. The final color is copied into the returned readback. A buffer capture instead returns null and adds
+ * its request to OutBufferRequests: its readback writes OutBufferPixels, or sets InBufferStatus's bFailed.
+ */
+static TSharedPtr<FRHIGPUTextureReadback> RenderSceneToTexture(FSceneInterface* InScene, const bool bInPerformWarmup, uint32 InWarmupFrameCount, EHLODCaptureImageType InCaptureType, const FVector& InViewOrigin, const FRotator& InViewRotation, const FMatrix& InProjectionMatrix, const TSet<FPrimitiveComponentId>& InVisibleComponents, UTextureRenderTarget2D* InRenderTargetTexture, TArray<FColor>& OutBufferPixels, TArray<TSharedRef<const UE::Renderer::Requests::FRequest>>& OutBufferRequests, const TSharedRef<FBufferCaptureStatus, ESPMode::ThreadSafe>& InBufferStatus)
+{
+	using namespace UE;
+
 	const FSceneCaptureConfig& CaptureConfig = CaptureConfigs[InCaptureType];
+	const bool bBufferCapture = !CaptureConfig.BufferMaterialEntryName.IsNone();
 
 	FEngineShowFlags ShowFlags(ESFIM_Game);
-	ApplyViewMode(CaptureConfig.ViewModeIndex, /*bPerspective=*/false, ShowFlags);
+	ApplyViewMode(VMI_Lit, /*bPerspective=*/false, ShowFlags);
 	ShowFlags.DisableAdvancedFeatures();
 	ShowFlags.AsMutable<FLightingShowFlags>().SetAmbientCubemap(false);
 	ShowFlags.AsMutable<FLightingShowFlags>().SetAmbientOcclusion(false);
@@ -274,8 +291,7 @@ static TSharedPtr<FRHIGPUTextureReadback> RenderSceneToTexture(FSceneInterface* 
 	ShowFlags.AsMutable<FLightingShowFlags>().SetVolumetricFog(false);
 	ShowFlags.AsMutable<FLightingShowFlags>().SetVolumetricLightmap(false);	
 	
-	ShowFlags.AsMutable<FVisualizeShowFlags>().SetVisualizeBuffer(CaptureConfig.ViewModeIndex == VMI_VisualizeBuffer);
-	ShowFlags.AsMutable<FPostProcessShowFlags>().SetPostProcessMaterial(CaptureConfig.ViewModeIndex == VMI_VisualizeBuffer);
+	ShowFlags.AsMutable<FPostProcessShowFlags>().SetPostProcessMaterial(bBufferCapture);
 
 	ShowFlags.AsMutable<FLightingShowFlags>().SetLighting(InCaptureType == EHLODCaptureImageType::Capture_Emissive);
 	
@@ -314,7 +330,6 @@ static TSharedPtr<FRHIGPUTextureReadback> RenderSceneToTexture(FSceneInterface* 
 	}
 
 	FSceneView* NewView = new FSceneView(ViewInitOptions);
-	NewView->CurrentBufferVisualizationMode = CaptureConfig.VisualizationMode;
 	ViewFamily.Views.Add(NewView);
 
 	// View extensions should have a chance at changing ViewFamily and View (while it's still mutable, since ViewFamily.Views contains const FSceneView pointers) before rendering :
@@ -331,11 +346,67 @@ static TSharedPtr<FRHIGPUTextureReadback> RenderSceneToTexture(FSceneInterface* 
 		PerformViewWarmup(&Canvas, &ViewFamily, InWarmupFrameCount);
 	}
 
+	if (bBufferCapture)
+	{
+		using namespace UE::Renderer::Requests;
+
+		// Requested with the final render only, so the warmup renders don't use up its response pool.
+		const TSharedRef<FRequest> BufferRequest = MakeShared<FRequest>();
+		BufferRequest->Endpoint = Renderer::BufferMaterials::Endpoints::GetEndpointName(CaptureConfig.BufferMaterialEntryName);
+		BufferRequest->AcceptedAccess = ERenderEndpointAccess::Internal;
+		BufferRequest->CreateDefaultResponsePool(1);
+		ViewFamily.RenderRequests.Add(BufferRequest);
+		OutBufferRequests.Add(BufferRequest);
+
+		// The sink runs on the rendering thread; the caller's Readback::Flush waits for it. OutBufferPixels outlives the flush.
+		Readback::Add(BufferRequest, Renderer::BufferMaterials::Endpoints::Output,
+			[Pixels = &OutBufferPixels, Size = FIntPoint(InRenderTargetTexture->SizeX, InRenderTargetTexture->SizeY), DisplayGamma = GEngine->GetDisplayGamma(), Status = InBufferStatus, Endpoint = BufferRequest->Endpoint](const Readback::FResult& Result)
+		{
+			const Readback::FPixels& Source = Result.Pixels;
+			if (!Result.HasPixels() || Source.Size != Size || (Source.Format != PF_FloatRGBA && Source.Format != PF_A32B32G32R32F))
+			{
+				UE_LOGF(LogTemp, Warning, "HLOD capture of %ls failed: %ls", *Endpoint.ToString(), Result.HasPixels() ? TEXT("unexpected output") : *Result.Reason.ToString());
+				Status->bFailed = true;
+				return;
+			}
+
+			// Encoded like the former buffer visualization captures: buffers before tonemapping are linear, so they get the
+			// display gamma. The alpha is replaced by the alpha mask's afterwards.
+			const FPostProcessMaterialResponseData* Data = Result.Data.GetPtr<FPostProcessMaterialResponseData>();
+			const float InverseGamma = (Data && Data->bBeforeTonemapping) ? 1.0f / DisplayGamma : 1.0f;
+
+			const int64 RowPitchInBytes = int64(Source.RowPitchInPixels) * GPixelFormats[Source.Format].BlockBytes;
+			Pixels->SetNumUninitialized(Size.X * Size.Y);
+			for (int32 Y = 0; Y < Size.Y; ++Y)
+			{
+				const uint8* SourceRow = Source.Data + Y * RowPitchInBytes;
+				FColor* PixelRow = Pixels->GetData() + int64(Y) * Size.X;
+				for (int32 X = 0; X < Size.X; ++X)
+				{
+					const FLinearColor Sample = Source.Format == PF_FloatRGBA
+						? reinterpret_cast<const FFloat16Color*>(SourceRow)[X].GetFloats()
+						: reinterpret_cast<const FLinearColor*>(SourceRow)[X];
+
+					const FLinearColor Encoded(
+						FMath::Pow(FMath::Max(Sample.R, 0.0f), InverseGamma),
+						FMath::Pow(FMath::Max(Sample.G, 0.0f), InverseGamma),
+						FMath::Pow(FMath::Max(Sample.B, 0.0f), InverseGamma),
+						1.0f);
+					PixelRow[X] = Encoded.ToFColor(false);
+				}
+			}
+		});
+	}
+
 	PerformSceneRender(&Canvas, &ViewFamily);
 
-	TSharedPtr<FRHIGPUTextureReadback> ReadbackRequest = MakeShared<FRHIGPUTextureReadback>(TEXT("HLODSceneCaptureReadback"));
+	if (bBufferCapture)
+	{
+		return nullptr;
+	}
 
-	ENQUEUE_RENDER_COMMAND(HLODSceneCapture)([ReadbackRequest = ReadbackRequest, RenderTargetResource](FRHICommandListImmediate& RHICmdList) mutable
+	TSharedPtr<FRHIGPUTextureReadback> ReadbackRequest = MakeShared<FRHIGPUTextureReadback>(TEXT("HLODSceneCaptureReadback"));
+	ENQUEUE_RENDER_COMMAND(HLODSceneCapture)([ReadbackRequest = ReadbackRequest, RenderTargetResource](FRHICommandListImmediate& RHICmdList)
 	{
 		ReadbackRequest->EnqueueCopy(RHICmdList, RenderTargetResource->GetRenderTargetTexture());
 	});
@@ -382,6 +453,8 @@ UHLODRebuildPolicyImageCompare::UHLODRebuildPolicyImageCompare(const FObjectInit
 UHLODRebuildPolicyData* UHLODRebuildPolicyImageCompare::ComputeDataForRebuildPolicy(const AWorldPartitionHLOD* InHLODActor, const TArray<UActorComponent*>& InSourceComponents, const UHLODRebuildPolicyData* InExistingPolicyData) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UHLODRebuildPolicyImageCompare::ComputeDataForRebuildPolicy);
+
+	using namespace UE;
 
 	if (InSourceComponents.IsEmpty())
 	{
@@ -438,6 +511,9 @@ UHLODRebuildPolicyData* UHLODRebuildPolicyImageCompare::ComputeDataForRebuildPol
 	// Flag kept to ensure we perform warmup of the scene only once
 	bool bPerformedWarmup = false;
 
+	TArray<TSharedRef<const Renderer::Requests::FRequest>> BufferRequests;
+	const TSharedRef<FBufferCaptureStatus, ESPMode::ThreadSafe> BufferStatus = MakeShared<FBufferCaptureStatus, ESPMode::ThreadSafe>();
+
 	// Struct used to enqueue and process readback operations
 	struct FPendingReadback
 	{
@@ -478,7 +554,14 @@ UHLODRebuildPolicyData* UHLODRebuildPolicyImageCompare::ComputeDataForRebuildPol
 				CaptureFrame.CameraRotation,
 				ProjectionMatrix,
 				VisibleComponents,
-				RenderTargetTexture);
+				RenderTargetTexture,
+				CaptureFrame.Images[CaptureType].Pixels,
+				BufferRequests,
+				BufferStatus);
+			if (!TextureReadback)
+			{
+				continue;
+			}
 
 			FPendingReadback PendingReadback = { AngleIndex, CaptureType, RenderTargetTexture, TextureReadback, CaptureFrame.Images[CaptureType].Pixels };
 			ENQUEUE_RENDER_COMMAND(PerformReadback)(
@@ -513,7 +596,16 @@ UHLODRebuildPolicyData* UHLODRebuildPolicyImageCompare::ComputeDataForRebuildPol
 		bPerformedWarmup = true;
 	}
 
+	Renderer::Requests::Readback::Flush(BufferRequests);
 	FlushRenderingCommands();
+
+	// A missing property capture would be compared as if the property changed, so the images are dropped instead: Evaluate approves
+	// rebuilds from data without images, as it can't tell whether the source changed.
+	if (BufferStatus->bFailed)
+	{
+		ImageData->CaptureFrames.Empty();
+		return ImageData;
+	}
 
 	// Finalize captured data
 	// Alpha mask -> Fill RGB as 255,255,255. Captured alpha is actually the inverse, so we need to reverse it.
@@ -860,12 +952,20 @@ static void ExecuteDebugComparison(const TArray<FComparisonResult>& InComparison
 }
 
 
+static bool HasOutdatedDataVersion(const UHLODRebuildPolicyImageData& Data);
+
 EHLODRebuildPolicyDecision UHLODRebuildPolicyImageCompare::Evaluate(const AWorldPartitionHLOD* InHLODActor, const UHLODRebuildPolicyData* InOldData, const UHLODRebuildPolicyData* InNewData, FString& OutReason) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UHLODRebuildPolicyImageCompare::Evaluate);
 
 	const UHLODRebuildPolicyImageData* OldData = Cast<UHLODRebuildPolicyImageData>(InOldData);
 	const UHLODRebuildPolicyImageData* NewData = CastChecked<UHLODRebuildPolicyImageData>(InNewData);
+
+	if (NewData->CaptureFrames.IsEmpty())
+	{
+		OutReason = TEXT("images failed to capture");
+		return EHLODRebuildPolicyDecision::ApproveRebuild;
+	}
 
 	if (OldData == nullptr)
 	{
@@ -881,6 +981,12 @@ EHLODRebuildPolicyDecision UHLODRebuildPolicyImageCompare::Evaluate(const AWorld
 	if (OldData->HLODLayerHash != NewData->HLODLayerHash)
 	{
 		OutReason = TEXT("hlod layer settings were modified");
+		return EHLODRebuildPolicyDecision::ApproveRebuild;
+	}
+
+	if (OldData->CaptureFrames.IsEmpty())
+	{
+		OutReason = TEXT("old images failed to capture");
 		return EHLODRebuildPolicyDecision::ApproveRebuild;
 	}
 
@@ -912,6 +1018,13 @@ EHLODRebuildPolicyDecision UHLODRebuildPolicyImageCompare::Evaluate(const AWorld
 				return EHLODRebuildPolicyDecision::None;
 			}
 		}
+	}
+
+	// The old images were captured differently, so rebuild to capture a baseline that can be compared.
+	if (HasOutdatedDataVersion(*OldData))
+	{
+		OutReason = TEXT("old images were captured with an older data version");
+		return EHLODRebuildPolicyDecision::ApproveRebuild;
 	}
 
 	// Ensure stored images are available in uncompressed state
@@ -984,7 +1097,30 @@ void UHLODRebuildPolicyImageData::PreSave(FObjectPreSaveContext InObjectSaveCont
 }
 
 static const ANSICHAR	HLOD_IMAGE_COMPARISON_MAGIC_MARKER[] = "HLOD_IMAGE_COMPARISON_MAGIC_MARKER";
-static const uint32		HLOD_IMAGE_COMPARISON_DATA_VERSION = 0;
+// 1: buffer captures come from the BufferMaterials endpoints, with a different encoding than the former buffer visualization captures.
+static const uint32		HLOD_IMAGE_COMPARISON_DATA_VERSION = 1;
+
+/** Whether the first stored image has another data version than the current one. All of a capture's images share it. */
+static bool HasOutdatedDataVersion(const UHLODRebuildPolicyImageData& Data)
+{
+	for (const FHLODCaptureFrame& CaptureFrame : Data.CaptureFrames)
+	{
+		for (const FHLODCaptureImage& CaptureImage : CaptureFrame.Images)
+		{
+			if (CaptureImage.PixelsCompressed.Num() < int32(sizeof(HLOD_IMAGE_COMPARISON_MAGIC_MARKER) - 1 + sizeof(uint8)))
+			{
+				continue;
+			}
+
+			FMemoryReader Reader(CaptureImage.PixelsCompressed, /*bIsPersistent*/ true);
+			Reader.Seek(sizeof(HLOD_IMAGE_COMPARISON_MAGIC_MARKER) - 1);
+			uint8 DataVersion = HLOD_IMAGE_COMPARISON_DATA_VERSION;
+			Reader << DataVersion;
+			return DataVersion != HLOD_IMAGE_COMPARISON_DATA_VERSION;
+		}
+	}
+	return false;
+}
 
 void UHLODRebuildPolicyImageData::CompressData() const
 {
@@ -1121,9 +1257,15 @@ bool UHLODRebuildPolicyImageData::DecompressData() const
 				continue;
 			}
 
-			// Version - Currently unused but might be useful to extend/modify the stored data in the future
+			// Images of another version were captured differently, so they can't be compared.
 			uint8 DataVersion = HLOD_IMAGE_COMPARISON_DATA_VERSION;
 			Reader << DataVersion;
+			if (DataVersion != HLOD_IMAGE_COMPARISON_DATA_VERSION)
+			{
+				UE_LOGF(LogTemp, Log, "HLOD image data version %d differs from %d (angle %d, image %d).", DataVersion, HLOD_IMAGE_COMPARISON_DATA_VERSION, AngleIndex, ImageIndex);
+				ErrorCount++;
+				continue;
+			}
 
 			// Image name (discarded after read; only used for external tooling)
 			int32 ImageNameLen = 0;
@@ -1193,6 +1335,12 @@ bool UHLODRebuildPolicyImageData::DecompressData() const
 					CaptureImage.Pixels[iPixel] = FColor(255, 255, 255, UncompressedBuffer[iPixel]);
 				}
 			}
+			// The other images take the alpha mask's alpha, which is empty when it failed to decompress.
+			else if (CaptureFrame.Images[Capture_AlphaMask].Pixels.Num() != CaptureImage.Pixels.Num())
+			{
+				CaptureImage.Pixels.Empty();
+				ErrorCount++;
+			}
 			else if (CaptureImage.BytesPerPixel == 1)
 			{
 				for (int32 iPixel = 0; iPixel < CaptureImage.Pixels.Num(); ++iPixel)
@@ -1221,7 +1369,8 @@ bool UHLODRebuildPolicyImageData::DecompressData() const
 		}
 	});
 
-	MutableThis.bNeedsDataDecompression = false;
+	// On failure, the images may be partially restored: keep decompressing (and failing) on later calls rather than reading them.
+	MutableThis.bNeedsDataDecompression = ErrorCount != 0;
 
 	return ErrorCount == 0;
 }

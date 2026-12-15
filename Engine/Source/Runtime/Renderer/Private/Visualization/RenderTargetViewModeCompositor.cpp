@@ -5,6 +5,7 @@
 #include "ShowFlags/DebugShowFlags.h"
 #include "ShowFlags/EditorShowFlags.h"
 #include "AmbientLightingVolumeVisualization.h"
+#include "BufferVisualization.h"
 #include "CanvasTypes.h"
 #include "ColorScopesVisualization.h"
 #include "CSMDepthBuffersVisualization.h"
@@ -388,6 +389,7 @@ namespace UE::Renderer::ViewModes
 			DepthOfField::ViewModes::CreateRenderTargetCompositor(),
 			ShadingModels::ViewModes::CreateRenderTargetCompositor(),
 			GBufferHints::ViewModes::CreateRenderTargetCompositor(),
+			BufferVisualization::ViewModes::CreateRenderTargetCompositor(),
 			IlluminanceMeter::ViewModes::CreateRenderTargetCompositor(),
 			Subsurface::ViewModes::CreateRenderTargetCompositor(),
 			VirtualTexture::ViewModes::CreateRenderTargetCompositor(),

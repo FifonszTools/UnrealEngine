@@ -60,25 +60,29 @@ namespace UE::Renderer::Requests::Readback
 			--NumUnfinishedReadbacks;
 		}
 
-		/** Logs why nothing was read back and passes it to the sink. */
-		void Fail(FPendingReadback& Pending, EResultCode ResultCode, FText&& Reason)
+		/** Logs why nothing was read back, and returns it as a result. */
+		FResult MakeFailure(const FPendingReadback& Pending, EResultCode ResultCode, FText&& Reason)
 		{
 			UE_LOGF(LogRenderResponseReadback, Warning, "Can't read back the %ls response: %ls", *Pending.Request->Endpoint.ToString(), *Reason.ToString());
 
 			FResult Result;
 			Result.ResultCode = ResultCode;
 			Result.Reason = MoveTemp(Reason);
-			Finish(Pending, Result);
+			return Result;
+		}
+
+		/** Logs why nothing was read back and passes it to the sink. */
+		void Fail(FPendingReadback& Pending, EResultCode ResultCode, FText&& Reason)
+		{
+			Finish(Pending, MakeFailure(Pending, ResultCode, MoveTemp(Reason)));
 		}
 
 		/** Frames a request may go unanswered, e.g. while its view family isn't rendered, before its readback is dropped. */
 		constexpr int32 MaxFramesWithoutResponse = 4;
 
-		/** Rendering thread. The readbacks waiting for a response, see Add. */
-		TArray<FPendingReadback> PendingReadbacks;
-
 		FDelegateHandle EndFrameHandle;
 
+		/** A readback, from Add until its sink got its outcome. */
 		struct FReadback
 		{
 			explicit FReadback(FPendingReadback&& InPending)
@@ -87,20 +91,70 @@ namespace UE::Renderer::Requests::Readback
 			}
 
 			FPendingReadback Pending;
-			FRHIGPUTextureReadback Readback{TEXT("RenderResponseReadback")};
+			/** Set once the copy is enqueued. Unset for a Failure: the readback creates a GPU fence. */
+			TOptional<FRHIGPUTextureReadback> Readback;
 			FInstancedStruct Data;
 			EPixelFormat Format = PF_Unknown;
 			FIntPoint Size = FIntPoint::ZeroValue;
 			int64 StagingBytes = 0;
+
+			/** Set, without a copy, for a readback that failed. */
+			TOptional<FResult> Failure;
+
+			/** Still waiting for a response: neither copying nor failed. */
+			bool IsWaiting() const
+			{
+				return !Readback && !Failure;
+			}
 		};
 
-		/** Rendering thread. The readbacks whose copy is enqueued, oldest first. */
-		TArray<TUniquePtr<FReadback>> InFlightReadbacks;
+		/**
+		 * Rendering thread. The readbacks whose sink didn't get its outcome yet, in the order they were added. Sinks get their outcomes in this
+		 * order, see FSink::Function, e.g. the samples of a capture in render order: a readback still waiting for a response holds back the
+		 * outcomes of the readbacks added after it, for at most MaxFramesWithoutResponse frames.
+		 */
+		TArray<TUniquePtr<FReadback>> Readbacks;
 
-		/** Rendering thread. Staging memory InFlightReadbacks hold. */
+		/** Rendering thread. Whether FinishReadbacks is iterating Readbacks. */
+		bool bFinishingReadbacks = false;
+
+		/** Rendering thread. Readbacks added by sinks while FinishReadbacks iterates Readbacks, with their selection, appended after it. */
+		TArray<TPair<FPendingReadback, EResponseSelection>> DeferredReadbacks;
+
+		/**
+		 * Whether waiting for the GPU frees all copies in flight: no readback waits for a response before one of them, which would hold
+		 * back their outcomes, see Readbacks. This includes a readback whose copy isn't enqueued yet.
+		 */
+		bool CanFreeCopiesInFlight()
+		{
+			bool bAnyWaiting = false;
+			for (const TUniquePtr<FReadback>& Readback : Readbacks)
+			{
+				if (Readback->IsWaiting())
+				{
+					bAnyWaiting = true;
+				}
+				else if (bAnyWaiting && Readback->StagingBytes > 0)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
+		/** Sets the readback's failure; its sink gets it in order, see Readbacks. */
+		void SetFailure(FReadback& Readback, EResultCode ResultCode, FText&& Reason)
+		{
+			Readback.Failure = MakeFailure(Readback.Pending, ResultCode, MoveTemp(Reason));
+		}
+
+		/** Rendering thread. Staging memory the readbacks with an enqueued copy hold. */
 		int64 InFlightBytes = 0;
 
-		/** Bytes of staging memory readbacks may hold at once, before the next one waits for the GPU. Multi-sample captures queue many. */
+		/**
+		 * Bytes of staging memory readbacks may hold at once, before the next one waits for the GPU. Multi-sample captures queue many.
+		 * Copies held back by an earlier readback still waiting for a response stay held, see Readbacks, so this can be exceeded for a few frames.
+		 */
 		constexpr int64 MaxInFlightBytes = 256ll << 20;
 
 		/**
@@ -134,13 +188,51 @@ namespace UE::Renderer::Requests::Readback
 			return Align(int64(Size.X) * GPixelFormats[Format].BlockBytes, StagingRowPitchAlignment) * Size.Y;
 		}
 
-		/**
-		 * Passes the pixels of the in-flight readbacks whose copy the GPU finished to their sinks, in the order the copies were enqueued.
-		 * If bWait, waits for the GPU to finish all of them.
-		 */
-		void FinishReadbacks(FRHICommandListImmediate& RHICmdList, bool bWait)
+		/** Passes the readback's failure, or its pixels, to its sink. */
+		void Deliver(FReadback& Readback)
 		{
-			if (InFlightReadbacks.IsEmpty())
+			if (Readback.Failure)
+			{
+				Finish(Readback.Pending, *Readback.Failure);
+				return;
+			}
+
+			InFlightBytes -= Readback.StagingBytes;
+
+			FResult Result;
+			Result.Data = MoveTemp(Readback.Data);
+			Result.Pixels.Format = Readback.Format;
+			Result.Pixels.Size = Readback.Size;
+			Result.Pixels.Data = static_cast<const uint8*>(Readback.Readback->Lock(Result.Pixels.RowPitchInPixels));
+			if (!Result.HasPixels())
+			{
+				Fail(Readback.Pending, EResultCode::InternalError, INVTEXT("The staging texture couldn't be mapped."));
+				return;
+			}
+
+			Finish(Readback.Pending, Result);
+			Readback.Readback->Unlock();
+		}
+
+		/** Which outcomes FinishReadbacks passes to the sinks. */
+		enum class EDelivery : uint8
+		{
+			/** In the order the readbacks were added, up to the first one still waiting for a response or for its copy. */
+			InOrder,
+
+			/** All available ones, also those held back by an earlier readback, for Flush and Cancel, which wait for their outcomes. */
+			Available,
+		};
+
+		/**
+		 * Passes the outcomes of the failed readbacks and of those whose copy the GPU finished to their sinks, as Delivery allows.
+		 * If bWait, waits for the GPU to finish all copies.
+		 */
+		void AddReadback(FPendingReadback&& Pending, EResponseSelection Selection);
+
+		void FinishReadbacks(FRHICommandListImmediate& RHICmdList, bool bWait, EDelivery Delivery)
+		{
+			if (Readbacks.IsEmpty())
 			{
 				return;
 			}
@@ -150,34 +242,41 @@ namespace UE::Renderer::Requests::Readback
 				RHICmdList.SubmitAndBlockUntilGPUIdle();
 			}
 
-			int32 NumFinished = 0;
-			for (; NumFinished < InFlightReadbacks.Num(); ++NumFinished)
+			bool bAnyFinished = false;
 			{
-				FReadback& Readback = *InFlightReadbacks[NumFinished];
-				if (!bWait && !Readback.Readback.IsReady())
+				TGuardValue<bool> FinishingGuard(bFinishingReadbacks, true);
+				for (TUniquePtr<FReadback>& Readback : Readbacks)
 				{
-					break;
+					const bool bReady = Readback->Failure || (Readback->Readback && (bWait || Readback->Readback->IsReady()));
+					if (!bReady)
+					{
+						if (Delivery == EDelivery::InOrder)
+						{
+							break;
+						}
+						continue;
+					}
+
+					Deliver(*Readback);
+					// Releases the staging memory.
+					Readback.Reset();
+					bAnyFinished = true;
 				}
-
-				InFlightBytes -= Readback.StagingBytes;
-
-				FResult Result;
-				Result.Data = MoveTemp(Readback.Data);
-				Result.Pixels.Format = Readback.Format;
-				Result.Pixels.Size = Readback.Size;
-				Result.Pixels.Data = static_cast<const uint8*>(Readback.Readback.Lock(Result.Pixels.RowPitchInPixels));
-				if (!Result.HasPixels())
-				{
-					Fail(Readback.Pending, EResultCode::InternalError, INVTEXT("The staging texture couldn't be mapped."));
-					continue;
-				}
-
-				Finish(Readback.Pending, Result);
-				Readback.Readback.Unlock();
 			}
 
-			// Releases the staging memory.
-			InFlightReadbacks.RemoveAt(0, NumFinished);
+			if (bAnyFinished)
+			{
+				Readbacks.RemoveAll([](const TUniquePtr<FReadback>& Readback)
+				{
+					return !Readback;
+				});
+			}
+
+			for (TPair<FPendingReadback, EResponseSelection>& Deferred : DeferredReadbacks)
+			{
+				AddReadback(MoveTemp(Deferred.Key), Deferred.Value);
+			}
+			DeferredReadbacks.Reset();
 
 			// The GPU is idle, so the released staging textures can be deleted now rather than deferred, before more are allocated.
 			if (bWait)
@@ -186,49 +285,65 @@ namespace UE::Renderer::Requests::Readback
 			}
 		}
 
+		/** Adds the readback after the ones added so far, see Add. */
+		void AddReadback(FPendingReadback&& Pending, EResponseSelection Selection)
+		{
+			// Responses are queued on this thread, so the ones queued so far answer renders enqueued before this readback. They belong
+			// to an earlier readback of the request if one still waits. Otherwise Latest keeps the newest, and nobody reads the others back.
+			const bool bRequestHasPendingReadback = Readbacks.ContainsByPredicate([&Pending](const TUniquePtr<FReadback>& Other)
+			{
+				return Other->IsWaiting() && Other->Pending.Request == Pending.Request;
+			});
+			if (!bRequestHasPendingReadback)
+			{
+				while (FResponseHandle Response = Pending.Request->DequeueResponse())
+				{
+					if (Selection == EResponseSelection::Latest)
+					{
+						Pending.Response = MoveTemp(Response);
+					}
+				}
+			}
+
+			Readbacks.Add(MakeUnique<FReadback>(MoveTemp(Pending)));
+		}
+
 		/**
-		 * Enqueues copies of the answered responses of Requests, or of all pending readbacks if Requests is null. Their sinks get the
-		 * pixels from FinishReadbacks, once the GPU finished the copies.
+		 * Enqueues copies of the answered responses of the waiting readbacks of Requests, or of all waiting readbacks if Requests is null.
+		 * Their sinks get the pixels from FinishReadbacks, once the GPU finished the copies.
 		 */
 		void ReadPendingResponses(FRHICommandListImmediate& RHICmdList, bool bCountUnanswered, const TArray<TSharedRef<const FRequest>>* Requests = nullptr)
 		{
-			if (PendingReadbacks.IsEmpty())
+			// The FinishReadbacks call below only removes readbacks ahead of the first waiting one, so these stay alive.
+			TArray<FReadback*, TInlineAllocator<16>> Waiting;
+			for (const TUniquePtr<FReadback>& Readback : Readbacks)
 			{
-				return;
+				if (Readback->IsWaiting() && (!Requests || Requests->Contains(Readback->Pending.Request)))
+				{
+					Waiting.Add(Readback.Get());
+				}
 			}
-
-			TArray<FPendingReadback> Pendings = MoveTemp(PendingReadbacks);
-			PendingReadbacks.Reset();
 
 			// Each request's response is dequeued once and shared by all its readbacks, e.g. of different outputs.
 			// Destroying a handle returns the response to the pool, after the copies below are enqueued; 
 			// the GPU copies before later renders write the pooled textures again.
 			TMap<const FRequest*, FResponseHandle, TInlineSetAllocator<16>> Responses;
 
-			for (FPendingReadback& Pending : Pendings)
+			for (FReadback* Readback : Waiting)
 			{
-				if (Requests && !Requests->Contains(Pending.Request))
-				{
-					PendingReadbacks.Add(MoveTemp(Pending));
-					continue;
-				}
-
+				FPendingReadback& Pending = Readback->Pending;
 				FResponseHandle* ResponseHandle = Responses.Find(&Pending.Request.Get());
 				if (!ResponseHandle)
 				{
-					// Only the request's first pending readback can hold a response, see Add, so later ones share it.
+					// Only the request's first waiting readback can hold a response, see Add, so later ones share it.
 					ResponseHandle = &Responses.Add(&Pending.Request.Get(), Pending.Response ? MoveTemp(Pending.Response) : Pending.Request->DequeueResponse());
 				}
 				const FResponseHandle& Response = *ResponseHandle;
 				if (!Response)
 				{
-					if (!bCountUnanswered || (++Pending.FramesWithoutResponse) <= MaxFramesWithoutResponse)
+					if (bCountUnanswered && (++Pending.FramesWithoutResponse) > MaxFramesWithoutResponse)
 					{
-						PendingReadbacks.Add(MoveTemp(Pending));
-					}
-					else
-					{
-						Fail(Pending, EResultCode::InternalError, INVTEXT("No render answered the request."));
+						SetFailure(*Readback, EResultCode::InternalError, INVTEXT("No render answered the request."));
 					}
 					continue;
 				}
@@ -236,14 +351,14 @@ namespace UE::Renderer::Requests::Readback
 				// Only complete responses are read back: Partial ones may hold outputs the render didn't write.
 				if (Response->ResultCode != EResultCode::Ok)
 				{
-					Fail(Pending, Response->ResultCode, CopyTemp(Response->Reason));
+					SetFailure(*Readback, Response->ResultCode, CopyTemp(Response->Reason));
 					continue;
 				}
 
 				const FResponseTexture* Output = FindOutput(*Response, Pending.Output);
 				if (!Output)
 				{
-					Fail(Pending, EResultCode::BadRequest, FText::Format(INVTEXT("The endpoint produces no output {0}."), FText::FromName(Pending.Output)));
+					SetFailure(*Readback, EResultCode::BadRequest, FText::Format(INVTEXT("The endpoint produces no output {0}."), FText::FromName(Pending.Output)));
 					continue;
 				}
 
@@ -251,7 +366,7 @@ namespace UE::Renderer::Requests::Readback
 				const EPixelFormat Format = Texture->GetFormat();
 				if (!IsReadableTexture(*Texture))
 				{
-					Fail(Pending, EResultCode::NotImplemented, FText::Format(INVTEXT("The output is not a single-sample, uncompressed, single-plane color 2D texture, {0}."), FText::FromString(GPixelFormats[Format].Name)));
+					SetFailure(*Readback, EResultCode::NotImplemented, FText::Format(INVTEXT("The output is not a single-sample, uncompressed, single-plane color 2D texture, {0}."), FText::FromString(GPixelFormats[Format].Name)));
 					continue;
 				}
 
@@ -259,7 +374,7 @@ namespace UE::Renderer::Requests::Readback
 				// e.g. 12-byte PF_R32G32B32F.
 				if (!FMath::IsPowerOfTwo(GPixelFormats[Format].BlockBytes))
 				{
-					Fail(Pending, EResultCode::NotImplemented, FText::Format(INVTEXT("The output's pixel size isn't a power of two, {0}."), FText::FromString(GPixelFormats[Format].Name)));
+					SetFailure(*Readback, EResultCode::NotImplemented, FText::Format(INVTEXT("The output's pixel size isn't a power of two, {0}."), FText::FromString(GPixelFormats[Format].Name)));
 					continue;
 				}
 
@@ -267,42 +382,38 @@ namespace UE::Renderer::Requests::Readback
 				// later, which this doesn't count; only a GPU wait, which ends with an immediate deletion, can free them sooner.
 				const FIntRect Rect = Output->Transform.Viewport;
 				const int64 Bytes = GetStagingBytes(Format, Rect.Size());
-				if (InFlightBytes > 0 && InFlightBytes + Bytes > MaxInFlightBytes)
+				if (InFlightBytes > 0 && InFlightBytes + Bytes > MaxInFlightBytes && CanFreeCopiesInFlight())
 				{
-					FinishReadbacks(RHICmdList, true);
+					FinishReadbacks(RHICmdList, true, EDelivery::InOrder);
 				}
 				InFlightBytes += Bytes;
 
-				FReadback& Readback = *InFlightReadbacks.Add_GetRef(MakeUnique<FReadback>(MoveTemp(Pending)));
-				Readback.Data = Response->Data;
-				Readback.Format = Format;
-				Readback.Size = Rect.Size();
-				Readback.StagingBytes = Bytes;
+				Readback->Data = Response->Data;
+				Readback->Format = Format;
+				Readback->Size = Rect.Size();
+				Readback->StagingBytes = Bytes;
 
 				// Exported responses hold their contents on GPU0, which the readback's lock reads.
 				SCOPED_GPU_MASK(RHICmdList, FRHIGPUMask::GPU0());
 
 				// The broker leaves exported response textures in SRVMask.
 				RHICmdList.Transition(FRHITransitionInfo(Texture, ERHIAccess::SRVMask, ERHIAccess::CopySrc));
-				Readback.Readback.EnqueueCopy(RHICmdList, Texture, FResolveRect(Rect.Min.X, Rect.Min.Y, Rect.Max.X, Rect.Max.Y));
+				Readback->Readback.Emplace(TEXT("RenderResponseReadback"));
+				Readback->Readback->EnqueueCopy(RHICmdList, Texture, FResolveRect(Rect.Min.X, Rect.Min.Y, Rect.Max.X, Rect.Max.Y));
 				RHICmdList.Transition(FRHITransitionInfo(Texture, ERHIAccess::CopySrc, ERHIAccess::SRVMask));
 			}
 		}
 
-		/** Fails the pending readbacks for which ShouldFail returns true. */
+		/** Fails the waiting readbacks for which ShouldFail returns true. */
 		template <typename PredicateType>
-		void FailPendingReadbacks(EResultCode ResultCode, const FText& Reason, PredicateType&& ShouldFail)
+		void FailWaitingReadbacks(EResultCode ResultCode, const FText& Reason, PredicateType&& ShouldFail)
 		{
-			TArray<FPendingReadback> Pendings = MoveTemp(PendingReadbacks);
-			PendingReadbacks.Reset();
-			for (FPendingReadback& Pending : Pendings)
+			for (const TUniquePtr<FReadback>& Readback : Readbacks)
 			{
-				if (!ShouldFail(Pending))
+				if (Readback->IsWaiting() && ShouldFail(Readback->Pending))
 				{
-					PendingReadbacks.Add(MoveTemp(Pending));
-					continue;
+					SetFailure(*Readback, ResultCode, CopyTemp(Reason));
 				}
-				Fail(Pending, ResultCode, CopyTemp(Reason));
 			}
 		}
 
@@ -310,7 +421,7 @@ namespace UE::Renderer::Requests::Readback
 		{
 			FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
 			ReadPendingResponses(RHICmdList, true);
-			FinishReadbacks(RHICmdList, false);
+			FinishReadbacks(RHICmdList, false, EDelivery::InOrder);
 		}
 	}
 
@@ -329,24 +440,13 @@ namespace UE::Renderer::Requests::Readback
 				EndFrameHandle = FCoreDelegates::OnEndFrameRT.AddStatic(&ReadAtEndOfFrame);
 			}
 
-			// Responses are queued on this thread, so the ones queued so far answer renders enqueued before this readback. They belong
-			// to an earlier readback of the request if one still waits. Otherwise Latest keeps the newest, and nobody reads the others back.
-			const bool bRequestHasPendingReadback = PendingReadbacks.ContainsByPredicate([&Pending](const FPendingReadback& Other)
+			// A sink adding a readback runs this immediately without a rendering thread, while FinishReadbacks iterates Readbacks.
+			if (bFinishingReadbacks)
 			{
-				return Other.Request == Pending.Request;
-			});
-			if (!bRequestHasPendingReadback)
-			{
-				while (FResponseHandle Response = Pending.Request->DequeueResponse())
-				{
-					if (Selection == EResponseSelection::Latest)
-					{
-						Pending.Response = MoveTemp(Response);
-					}
-				}
+				DeferredReadbacks.Emplace(MoveTemp(Pending), Selection);
+				return;
 			}
-
-			PendingReadbacks.Add(MoveTemp(Pending));
+			AddReadback(MoveTemp(Pending), Selection);
 		});
 	}
 
@@ -379,12 +479,12 @@ namespace UE::Renderer::Requests::Readback
 			[Requests = TArray<TSharedRef<const FRequest>>(Requests)](FRHICommandListImmediate& RHICmdList)
 		{
 			ReadPendingResponses(RHICmdList, false, &Requests);
-			FinishReadbacks(RHICmdList, true);
 			// The renders enqueued so far have all run, so these requests could only be answered by a later render.
-			FailPendingReadbacks(EResultCode::Unavailable, INVTEXT("No render enqueued before the flush answered the request."), [&Requests](const FPendingReadback& Pending)
+			FailWaitingReadbacks(EResultCode::Unavailable, INVTEXT("No render enqueued before the flush answered the request."), [&Requests](const FPendingReadback& Pending)
 			{
 				return Requests.Contains(Pending.Request);
 			});
+			FinishReadbacks(RHICmdList, true, EDelivery::Available);
 		});
 		FlushRenderingCommands();
 	}
@@ -404,11 +504,11 @@ namespace UE::Renderer::Requests::Readback
 		ENQUEUE_RENDER_COMMAND(CancelRenderResponseReadbacks)(
 			[Reason, SinkOwner](FRHICommandListImmediate& RHICmdList)
 		{
-			FailPendingReadbacks(EResultCode::Unavailable, Reason, [SinkOwner](const FPendingReadback& Pending)
+			FailWaitingReadbacks(EResultCode::Unavailable, Reason, [SinkOwner](const FPendingReadback& Pending)
 			{
 				return Pending.Sink.Owner == SinkOwner;
 			});
-			FinishReadbacks(RHICmdList, true);
+			FinishReadbacks(RHICmdList, true, EDelivery::Available);
 		});
 		FlushRenderingCommands();
 	}

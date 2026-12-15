@@ -6,6 +6,7 @@
 =============================================================================*/
 
 #include "CoreMinimal.h"
+#include "Algo/AnyOf.h"
 #include "BlendableManager.h"
 #include "ClearQuad.h"
 #include "VolumetricFog.h"
@@ -91,6 +92,7 @@
 #include "PostProcess/PostProcessEyeAdaptation.h"
 #include "PostProcess/PostProcessing.h"
 #include "PostProcess/PostProcessMaterial.h"
+#include "PostProcess/PostProcessMaterialEndpoints.h"
 #include "PostProcess/MobilePostProcessInputs.h"
 #include "PostProcess/PostProcessTonemap.h"
 #include "PostProcess/SceneFilterRendering.h"
@@ -228,10 +230,21 @@ static FMobileCustomDepthStencilUsage GetCustomDepthStencilUsage(const FViewInfo
 
 		if (!CustomDepthStencilUsage.bSamplesCustomStencil)
 		{
-			// Find out whether post-process materials use CustomDepth/Stencil lookups
-			for (const FPostProcessMaterialRenderInput& PostProcessMaterial : View.GetPostProcessRenderInputs().Materials)
+			// Find out whether post-process materials use CustomDepth/Stencil lookups, including those rendered only for endpoints
+			const FPostProcessRenderInputs& PostProcessRenderInputs = View.GetPostProcessRenderInputs();
+			TArray<const FPostProcessMaterialRenderInput*, TInlineAllocator<16>> PostProcessMaterials;
+			for (const FPostProcessMaterialRenderInput& PostProcessMaterial : PostProcessRenderInputs.Materials)
 			{
-				const FMaterialRenderProxy* Proxy = PostProcessMaterial.MaterialProxy;
+				PostProcessMaterials.Add(&PostProcessMaterial);
+			}
+			for (const FRequestedPostProcessMaterial& RequestedMaterial : PostProcessRenderInputs.RequestedMaterials)
+			{
+				PostProcessMaterials.Add(&RequestedMaterial.Material);
+			}
+
+			for (const FPostProcessMaterialRenderInput* PostProcessMaterial : PostProcessMaterials)
+			{
+				const FMaterialRenderProxy* Proxy = PostProcessMaterial->MaterialProxy;
 				check(Proxy);
 
 				const FMaterial& Material = Proxy->GetIncompleteMaterialWithFallback(View.GetFeatureLevel());
@@ -446,6 +459,11 @@ static bool PostProcessUsesSceneDepth(const FViewInfo& View)
 		{
 			return true;
 		}
+	}
+
+	if (IsSceneTextureReadByPostProcessMaterialEndpoints(View, PPI_SceneDepth))
+	{
+		return true;
 	}
 	
 	return View.bIsSceneCapture;
@@ -802,7 +820,9 @@ void FMobileSceneRenderer::InitViews(
 	// On PowerVR we see flickering of shadows and depths not updating correctly if targets are discarded.
 	const bool bForceDepthResolve = (CVarMobileForceDepthResolve.GetValueOnRenderThread() == 1);
 	const bool bSeparateTranslucencyActive = IsMobileSeparateTranslucencyActive(Views.GetData(), Views.Num()); 
-	const bool bPostProcessUsesSceneDepth = PostProcessUsesSceneDepth(Views[0]);
+	// Endpoint requests are per view, so any view's can need the depth.
+	const bool bPostProcessUsesSceneDepth = PostProcessUsesSceneDepth(Views[0])
+		|| Algo::AnyOf(Views, [](const FViewInfo& View) { return IsSceneTextureReadByPostProcessMaterialEndpoints(View, PPI_SceneDepth); });
 	const bool bRequireSeparateViewPass = Views.Num() > 1 && !Views[0].bIsMobileMultiViewEnabled;
 	const bool bRequiresMultiPass = RequiresMultiPass(NumMSAASamples, ShaderPlatform);
 	const bool bVisualizeCSMOverlay = Views.Num() > 0 && UE::Renderer::CSMOverlay::HasEndpointRequest(Views[0]);
@@ -863,7 +883,10 @@ void FMobileSceneRenderer::InitViews(
     SceneTexturesConfig.NumSamples = NumMSAASamples;
 	SceneTexturesConfig.ExtraSceneColorCreateFlags |= (bTonemapSubpassInline ? TexCreate_InputAttachmentRead : TexCreate_None);
     SceneTexturesConfig.BuildSceneColorAndDepthFlags();
-	const bool bStoreGBuffer = ShouldStoreMobileGBuffer(bDeferredShading, bRequiresMultiPass, GraphBuilder.IsDumpingFrame(), bRequireSeparateViewPass);
+	// Endpoint materials read the GBuffer in post processing, where memoryless (tile-local) GBuffer textures can't be bound. Pixel local
+	// storage never writes the GBuffer textures, so the endpoints fail those requests instead.
+	const bool bEndpointsReadGBuffer = bDeferredShading && !UsingPixelLocalStorage(ShaderPlatform) && Algo::AnyOf(Views, [](const FViewInfo& View) { return IsGBufferReadByPostProcessMaterialEndpoints(View); });
+	const bool bStoreGBuffer = ShouldStoreMobileGBuffer(bDeferredShading, bRequiresMultiPass, GraphBuilder.IsDumpingFrame(), bRequireSeparateViewPass) || bEndpointsReadGBuffer;
 	if (bDeferredShading) 
 	{
 		SceneTexturesConfig.SetupMobileGBufferFlags(bStoreGBuffer);
@@ -2701,7 +2724,7 @@ void MobileDeferredCopyBuffer(FRHICommandList& RHICmdList, const FViewInfo& View
 		VertexShader);
 }
 
-static bool UsingPixelLocalStorage(const FStaticShaderPlatform ShaderPlatform)
+bool UsingPixelLocalStorage(const FStaticShaderPlatform ShaderPlatform)
 {
 	return IsAndroidOpenGLESPlatform(ShaderPlatform) && GSupportsPixelLocalStorage && GSupportsShaderDepthStencilFetch;
 }
@@ -3372,7 +3395,7 @@ void FMobileSceneRenderer::RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FS
 				}
 			}
 
-			AddBeforeFogPostProcessMaterialPasses(GraphBuilder, View, CurrentViewIndex, SceneTextures);
+			AddBeforeFogPostProcessMaterialPasses(GraphBuilder, *this, View, ViewContext.ViewIndex, SceneTextures);
 
 			{
 				FMobileDeferredFogPassParameters* PassParameters = GraphBuilder.AllocParameters<FMobileDeferredFogPassParameters>();

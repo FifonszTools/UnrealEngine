@@ -9,6 +9,8 @@
 
 #include "Evaluation/PreAnimatedState/MovieSceneRestoreStateParams.h"
 #include "ImageWriteStream.h"
+#include "ImageWriteTypes.h"
+#include "HighResScreenshot.h"
 #include "ImagePixelData.h"
 #include "SceneView.h"
 #include "Protocols/UserDefinedCaptureProtocol.h"
@@ -16,6 +18,7 @@
 #include "CompositingElement.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "BufferVisualizationData.h"
+#include "PostProcessMaterialCapture.h"
 
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
@@ -25,19 +28,53 @@
 // Shared persistent data key that pertains to all capture tracks for a sequence
 static FSharedPersistentDataKey ComposureExportSharedKey(FMovieSceneSharedDataId::Allocate(), FMovieSceneEvaluationOperand());
 
+/** Quantizes float pixels to 8-bit without encoding them; 8-bit pixels pass through. */
+static TUniquePtr<FImagePixelData> QuantizeToColor(TUniquePtr<FImagePixelData>&& PixelData)
+{
+	const void* RawData = nullptr;
+	int64 RawSize = 0;
+	if (!PixelData || PixelData->GetType() == EImagePixelType::Color || !PixelData->GetRawData(RawData, RawSize))
+	{
+		return MoveTemp(PixelData);
+	}
+
+	const FIntPoint Size = PixelData->GetSize();
+	TArray64<FColor> Colors;
+	Colors.SetNumUninitialized(int64(Size.X) * Size.Y);
+	if (PixelData->GetType() == EImagePixelType::Float16)
+	{
+		const FFloat16Color* Source = static_cast<const FFloat16Color*>(RawData);
+		for (int64 Index = 0; Index < Colors.Num(); ++Index)
+		{
+			Colors[Index] = FLinearColor(Source[Index]).ToFColor(false);
+		}
+	}
+	else
+	{
+		const FLinearColor* Source = static_cast<const FLinearColor*>(RawData);
+		for (int64 Index = 0; Index < Colors.Num(); ++Index)
+		{
+			Colors[Index] = Source[Index].ToFColor(false);
+		}
+	}
+	TUniquePtr<FImagePixelData> Result = MakeUnique<TImagePixelData<FColor>>(Size, MoveTemp(Colors));
+	Result->SetSRGB(false);
+	return Result;
+}
+
 /** Iterator used to gather valid visualization targets */
 struct FBufferVisualizationIterator
 {
 	/** Array view of the desired buffer names to capture */
 	TArrayView<const FString> BuffersToCapture;
-	/** Reference to the post processing settings to add vialization materials to */
-	FFinalPostProcessSettings& FinalPostProcessSettings;
+	/** The visualization materials of the buffers to capture */
+	TArray<UMaterialInterface*>& Materials;
 
 	void ProcessValue(const FString& InName, UMaterialInterface* Material, const FText& InText)
 	{
 		if (BuffersToCapture.Contains(InName) || BuffersToCapture.Contains(InText.ToString()))
 		{
-			FinalPostProcessSettings.BufferVisualizationOverviewMaterials.Add(Material);
+			Materials.Add(Material);
 		}
 	}
 };
@@ -273,37 +310,81 @@ void FExportIntermediateBuffersViewExtension::SetupViewFamily( FSceneViewFamily&
 
 void FExportIntermediateBuffersViewExtension::SetupView(FSceneViewFamily& InViewFamily, FSceneView& InView)
 {
-	InView.FinalPostProcessSettings.BufferVisualizationOverviewMaterials.Empty();
-	InView.FinalPostProcessSettings.BufferVisualizationPipes.Empty();
+	using namespace UE;
 
 	UUserDefinedCaptureProtocol* CaptureProtocol = Cast<UUserDefinedCaptureProtocol>(UMovieSceneCaptureEnvironment::FindImageCaptureProtocol());
 	check(CaptureProtocol);
 
 	FFrameMetrics CurrentFrameMetrics = CaptureProtocol->GetCurrentFrameMetrics();
 
-	FBufferVisualizationIterator Iterator{BuffersToCapture, InView.FinalPostProcessSettings};
+	TArray<UMaterialInterface*> Materials;
+	FBufferVisualizationIterator Iterator{BuffersToCapture, Materials};
 	GetBufferVisualizationData().IterateOverAvailableMaterials(Iterator);
 
 	FCapturedPixelsID BufferID;
 	BufferID.Identifiers.Add("Element", BaseBufferName);
 
 
-	for (UMaterialInterface* VisMaterial : Iterator.FinalPostProcessSettings.BufferVisualizationOverviewMaterials)
+	// Buffers are exported at full float precision when dumping frames as HDR, and for HDR screenshots with r.PostProcessingColorFormat 1.
+	// Other HDR screenshots use the default half float.
+	static const TConsoleVariableData<int32>* CVarDumpFramesAsHDR = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.BufferVisualizationDumpFramesAsHDR"));
+	static const TConsoleVariableData<int32>* CVarPostProcessingColorFormat = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.PostProcessingColorFormat"));
+	const bool bDumpFramesAsHDR = CVarDumpFramesAsHDR && CVarDumpFramesAsHDR->GetValueOnGameThread() != 0;
+	const bool bFullFloatPostProcessing = CVarPostProcessingColorFormat && CVarPostProcessingColorFormat->GetValueOnGameThread() == 1;
+	const bool bFloat32 = bDumpFramesAsHDR || (GetHighResScreenshotConfig().bCaptureHDR && bFullFloatPostProcessing);
+
+	// The protocol only accepts 8-bit pixels for BMP and JPEG.
+	const UUserDefinedImageCaptureProtocol* ImageCaptureProtocol = Cast<UUserDefinedImageCaptureProtocol>(CaptureProtocol);
+	const bool bRequires8Bit = ImageCaptureProtocol && (ImageCaptureProtocol->Format == EDesiredImageFormat::BMP || ImageCaptureProtocol->Format == EDesiredImageFormat::JPG);
+
+	int32 NumCaptures = 0;
+	for (UMaterialInterface* VisMaterial : Materials)
 	{
+		const TSharedPtr<const Renderer::Requests::FRequest> Request = PostProcessMaterialCapture::CreateRequest(InViewFamily, InView, VisMaterial, {bFloat32});
+		if (!Request)
+		{
+			continue;
+		}
+
 		BufferID.Identifiers.Add("Pass", VisMaterial->GetFName());
 
 		auto BufferPipe = MakeShared<FImagePixelPipe, ESPMode::ThreadSafe>();
-		BufferPipe->AddEndpoint(MakeForwardingEndpoint(BufferID, CurrentFrameMetrics));
+		BufferPipe->bIsExpecting32BitPixelData = bFloat32;
+		if (!bRequires8Bit)
+		{
+			BufferPipe->AddEndpoint(MakeForwardingEndpoint(BufferID, CurrentFrameMetrics));
+		}
+		else
+		{
+			BufferPipe->AddEndpoint([Forward = MakeForwardingEndpoint(BufferID, CurrentFrameMetrics)](TUniquePtr<FImagePixelData>&& PixelData)
+			{
+				Forward(QuantizeToColor(MoveTemp(PixelData)));
+			});
+		}
 
-		InView.FinalPostProcessSettings.BufferVisualizationPipes.Add(VisMaterial->GetFName(), BufferPipe);
+		// Buffers are forwarded as rendered, since they can be data rather than display color; 8-bit formats store the quantized values.
+		const PostProcessMaterialCapture::ECaptureValues PipeValues = PostProcessMaterialCapture::ECaptureValues::Data;
+		// A failed capture never reaches the protocol, so it stops waiting for it.
+		PostProcessMaterialCapture::AddPipeCapture(Request.ToSharedRef(), BufferPipe, PipeValues).Next([WeakCaptureProtocol = TWeakObjectPtr<UUserDefinedCaptureProtocol>(CaptureProtocol), MaterialName = VisMaterial->GetName()](bool bPushed)
+		{
+			if (!bPushed)
+			{
+				UE_LOGF(LogMovieScene, Warning, "Failed to capture composure buffer %ls, the frame's export is missing it.", *MaterialName);
+				AsyncTask(ENamedThreads::GameThread, [WeakCaptureProtocol]
+				{
+					if (UUserDefinedCaptureProtocol* Protocol = WeakCaptureProtocol.Get())
+					{
+						Protocol->ReportOutstandingWork(-1);
+					}
+				});
+			}
+		});
+		++NumCaptures;
 	}
 
-
-	int32 NumValidMaterials = InView.FinalPostProcessSettings.BufferVisualizationPipes.Num();
-	if (NumValidMaterials > 0)
+	if (NumCaptures > 0)
 	{
-		CaptureProtocol->ReportOutstandingWork(NumValidMaterials);
-		InView.FinalPostProcessSettings.bBufferVisualizationDumpRequired = true;
+		CaptureProtocol->ReportOutstandingWork(NumCaptures);
 	}
 }
 

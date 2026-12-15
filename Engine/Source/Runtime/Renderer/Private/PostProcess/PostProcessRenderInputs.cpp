@@ -13,6 +13,8 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialRenderProxyDependencies.h"
+#include "PostProcess/PostProcessEndpoints.h"
+#include "RenderRequest.h"
 #include "SceneView.h"
 #include "TextureResource.h"
 #include "Textures/DefaultTextures.h"
@@ -122,30 +124,130 @@ namespace UE::PostProcessRenderInputs::Private
 		}
 	}
 
+	/** Null unless the material is a post process material. */
+	static FRequestedPostProcessMaterial* FindOrAddRequestedMaterial(const UMaterialInterface* MaterialInterface, EPostProcessMaterialEndpointPrecision Precision, FPostProcessRenderInputs& OutInputs)
+	{
+		if (!MaterialInterface || !MaterialInterface->IsPostProcessMaterial())
+		{
+			return nullptr;
+		}
+
+		FPostProcessMaterialRenderInput Material = CaptureMaterial(MaterialInterface);
+		FRequestedPostProcessMaterial* Entry = OutInputs.RequestedMaterials.FindByPredicate([&Material, Precision](const FRequestedPostProcessMaterial& Existing)
+		{
+			return Existing.Material.MaterialProxy == Material.MaterialProxy && Existing.Precision == Precision;
+		});
+		if (!Entry)
+		{
+			Entry = &OutInputs.RequestedMaterials.AddDefaulted_GetRef();
+			Entry->Material = MoveTemp(Material);
+			Entry->Precision = Precision;
+		}
+		return Entry;
+	}
+
+	/** Whether the view's render answers the request: the broker leaves requests of other render contexts to their renders. */
+	static bool IsRequestForView(const Renderer::Requests::FRequest& Request, const FSceneView& View, int32 ViewIndex)
+	{
+		return Request.ViewIndex == ViewIndex && Request.Context == View.Family->RenderContext;
+	}
+
+	static void AddBufferVisualizationMaterialEntry(FName MaterialEntryName, FPostProcessRenderInputs& OutInputs)
+	{
+		const FName Endpoint = MaterialEntryName.IsNone() ? FName() : Renderer::BufferMaterials::Endpoints::GetEndpointName(MaterialEntryName);
+		const bool bAdded = OutInputs.RequestedMaterials.ContainsByPredicate([Endpoint](const FRequestedPostProcessMaterial& Entry)
+		{
+			return Entry.BufferVisualizationEndpoints.Contains(Endpoint);
+		});
+		if (Endpoint.IsNone() || bAdded)
+		{
+			return;
+		}
+
+		const UMaterialInterface* MaterialInterface = GetBufferVisualizationData().GetMaterial(MaterialEntryName);
+		if (FRequestedPostProcessMaterial* Entry = FindOrAddRequestedMaterial(MaterialInterface, EPostProcessMaterialEndpointPrecision::Default, OutInputs))
+		{
+			Entry->BufferVisualizationEndpoints.Add(Endpoint);
+		}
+	}
+
+	/** The registry entry names of the materials, the keys of r.BufferVisualizationTarget, rather than the material asset names. */
+	static TMap<const UMaterialInterface*, FName> GetBufferVisualizationMaterialEntryNames()
+	{
+		TMap<const UMaterialInterface*, FName> Names;
+		GetBufferVisualizationData().ForEachMaterial([&Names](FName MaterialEntryName, const UMaterialInterface* Material)
+		{
+			Names.FindOrAdd(Material, MaterialEntryName);
+		});
+		return Names;
+	}
+
 	static void CaptureBufferVisualization(const FSceneView& View, FPostProcessRenderInputs& OutInputs)
 	{
 		const FFinalPostProcessSettings& Settings = View.FinalPostProcessSettings;
-
-		if (View.Family->EngineShowFlags.As<FVisualizeShowFlags>().VisualizeBuffer && GetBufferVisualizationData().IsInitialized())
+		if (!GetBufferVisualizationData().IsInitialized())
 		{
-			const UMaterialInterface* VisMaterial = GetBufferVisualizationData().GetMaterial(View.CurrentBufferVisualizationMode);
-			const UMaterial* Material = VisMaterial ? VisMaterial->GetMaterial() : nullptr;
+			return;
+		}
 
-			if (Material && Material->IsPostProcessMaterial())
+		const bool bOverviewShown = View.Family->EngineShowFlags.As<FVisualizeShowFlags>().VisualizeBuffer && View.BufferVisualizationViewMode.IsNone();
+		if (View.Family->EngineShowFlags.As<FVisualizeShowFlags>().VisualizeBuffer && !bOverviewShown)
+		{
+			AddBufferVisualizationMaterialEntry(View.BufferVisualizationViewMode, OutInputs);
+		}
+
+		const int32 ViewIndex = View.Family->Views.IndexOfByKey(&View);
+		for (const TSharedRef<const Renderer::Requests::FRequest>& Request : View.Family->RenderRequests)
+		{
+			if (IsRequestForView(*Request, View, ViewIndex))
 			{
-				OutInputs.BufferVisualizationMaterial = CaptureMaterial(Material);
+				AddBufferVisualizationMaterialEntry(Renderer::BufferMaterials::Endpoints::GetMaterialEntryName(Request->Endpoint), OutInputs);
 			}
 		}
 
+		if (Settings.BufferVisualizationOverviewMaterials.IsEmpty())
+		{
+			return;
+		}
+
+		const TMap<const UMaterialInterface*, FName> MaterialEntryNames = GetBufferVisualizationMaterialEntryNames();
 		OutInputs.BufferVisualizationOverviewMaterials.Reserve(Settings.BufferVisualizationOverviewMaterials.Num());
 		for (const UMaterialInterface* MaterialInterface : Settings.BufferVisualizationOverviewMaterials)
 		{
 			FBufferVisualizationOverviewRenderInput& Entry = OutInputs.BufferVisualizationOverviewMaterials.AddDefaulted_GetRef();
 
-			if (const UMaterial* BaseMaterial = MaterialInterface ? MaterialInterface->GetMaterial() : nullptr)
+			if (MaterialInterface)
 			{
-				Entry.Material = CaptureMaterial(MaterialInterface);
-				Entry.PassLocation = BaseMaterial->BlendableLocation;
+				Entry.MaterialName = MaterialInterface->GetFName();
+				Entry.MaterialEntryName = MaterialEntryNames.FindRef(MaterialInterface);
+				if (bOverviewShown && OutInputs.BufferVisualizationOverviewMaterials.Num() <= MaxBufferVisualizationOverviewTiles)
+				{
+					AddBufferVisualizationMaterialEntry(Entry.MaterialEntryName, OutInputs);
+				}
+			}
+		}
+	}
+
+	static void CapturePostProcessMaterialRequests(const FSceneView& View, FPostProcessRenderInputs& OutInputs)
+	{
+		if (View.Family->RenderRequests.IsEmpty())
+		{
+			return;
+		}
+
+		const int32 ViewIndex = View.Family->Views.IndexOfByKey(&View);
+		for (const TSharedRef<const Renderer::Requests::FRequest>& Request : View.Family->RenderRequests)
+		{
+			if (Request->Endpoint != Renderer::PostProcess::Endpoints::PostProcessMaterialEndpoint || !IsRequestForView(*Request, View, ViewIndex))
+			{
+				continue;
+			}
+
+			// A parameter type mismatch fails the request when it's offered, a request in no entry when it's answered.
+			const FPostProcessMaterialEndpointParameters* Parameters = Request->Parameters.GetPtr<FPostProcessMaterialEndpointParameters>();
+			if (FRequestedPostProcessMaterial* Entry = Parameters ? FindOrAddRequestedMaterial(Parameters->Material.Get(), Parameters->Precision, OutInputs) : nullptr)
+			{
+				Entry->Requests.Add(&Request.Get());
 			}
 		}
 	}
@@ -197,6 +299,7 @@ void CapturePostProcessRenderInputs(const FSceneView& View, FPostProcessRenderIn
 
 	CaptureMaterials(Settings, OutInputs);
 	CaptureBufferVisualization(View, OutInputs);
+	CapturePostProcessMaterialRequests(View, OutInputs);
 
 	OutInputs.VisualizeCalibrationColorMaterial = CaptureMaterial(Settings.VisualizeCalibrationColorMaterial);
 	OutInputs.VisualizeCalibrationGrayscaleMaterial = CaptureMaterial(Settings.VisualizeCalibrationGrayscaleMaterial);

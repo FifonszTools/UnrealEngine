@@ -4555,7 +4555,7 @@ void FEditorViewportClient::SetupViewForRendering(FSceneViewFamily& ViewFamily, 
 {
     View.SetOverrideParameters(ViewFamily.EngineShowFlags);
 
-	View.CurrentBufferVisualizationMode = CurrentBufferVisualizationMode;
+	View.BufferVisualizationViewMode = CurrentBufferVisualizationMode;
 	View.CurrentNaniteVisualizationMode = CurrentNaniteVisualizationMode;
 	View.CurrentLumenVisualizationMode = CurrentLumenVisualizationMode;
 	View.CurrentMegaLightsVisualizationMode = CurrentMegaLightsVisualizationMode;
@@ -4710,6 +4710,12 @@ void FEditorViewportClient::Draw(const FViewportDrawContext& DrawContext)
 	const bool bVisualizeGPUSkinCache = CurrentViewMode == VMI_VisualizeGPUSkinCache && CurrentGPUSkinCacheVisualizationMode != NAME_None;
 	const bool bCanDisableTonemapper = bVisualizeBufferEnabled || bVisualizeGPUSkinCache || (bRayTracingDebugEnabled && !GetRayTracingVisualizationData().GetModeTonemapped(CurrentRayTracingDebugVisualizationMode));
 	const bool bIsGeometryInspectionMode = CurrentViewMode == VMI_Clay || CurrentViewMode == VMI_Zebra || CurrentViewMode == VMI_FrontBackFace || CurrentViewMode == VMI_RandomColor;
+
+	// The renderer draws buffer visualization only with on-screen debug, which preview viewports that disable advanced features keep off.
+	if (bVisualizeBufferEnabled)
+	{
+		ViewFamily.EngineShowFlags.AsMutable<FDebugShowFlags>().SetOnScreenDebug(true);
+	}
 
 	EngineShowFlagOverride(ESFIM_Editor, ViewFamily.ViewMode, ViewFamily.EngineShowFlags, bCanDisableTonemapper);
 	EngineShowFlagOrthographicOverride(IsPerspective(), ViewFamily.EngineShowFlags);
@@ -6827,7 +6833,7 @@ void ClipBitmapDataScreenshotDataEditor(bool& bWriteAlpha, TArray<FColorType>& B
 		int32 NewWidth = CaptureMaxX - CaptureMinX;
 		int32 NewHeight = CaptureMaxY - CaptureMinY;
 
-		if (NewWidth > 0 && NewHeight > 0 && NewWidth != OldWidth && NewHeight != OldHeight)
+		if (NewWidth > 0 && NewHeight > 0 && (NewWidth != OldWidth || NewHeight != OldHeight))
 		{
 			FColorType* const Data = Bitmap.GetData();
 

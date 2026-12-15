@@ -263,16 +263,22 @@ bool DisableOnScreenDebugVisualizations(FEngineShowFlags& EngineShowFlags)
 	Disable(FVisualizeShowFlags::IndexOf(FVisualizeShowFlags::EIndex::VisualizeAmbientLightingVolumes));
 	Disable(FVisualizeShowFlags::IndexOf(FVisualizeShowFlags::EIndex::VisualizeVirtualShadowMap));
 	Disable(FVisualizeShowFlags::IndexOf(FVisualizeShowFlags::EIndex::VisualizePostProcessStack));
+	Disable(FVisualizeShowFlags::IndexOf(FVisualizeShowFlags::EIndex::VisualizeBuffer));
 
 	return bAnyEnabled;
 }
 
 void EngineShowFlagOverride(EShowFlagInitMode ShowFlagInitMode, EViewModeIndex ViewModeIndex, FEngineShowFlags& EngineShowFlags, bool bCanDisableTonemapper)
 {
-	if (!EngineShowFlags.As<FDebugShowFlags>().OnScreenDebug)
+	// The flags forced at the end decide whether the renderer draws on-screen debug visualizations.
+	FEngineShowFlags ForcedShowFlags = EngineShowFlags;
+	ForcedShowFlags.ApplyForcedFlags();
+	if (!ForcedShowFlags.As<FDebugShowFlags>().OnScreenDebug)
 	{
 		// The renderer doesn't draw these without on-screen debug: render the view as lit instead, without the view mode's
 		// overrides below (e.g. no lighting for shader complexity), rather than with the overrides and no view mode.
+		// Buffer visualization's only override below, disabling the tonemapper, follows its show flag, which is cleared here. Reapplying
+		// the lit view mode for it would only undo the caller's own show flags.
 		if (IsOnScreenDebugViewMode(ViewModeIndex))
 		{
 			ApplyViewMode(VMI_Lit, true, EngineShowFlags);

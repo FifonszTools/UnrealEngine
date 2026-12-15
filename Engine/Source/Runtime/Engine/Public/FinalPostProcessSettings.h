@@ -7,8 +7,6 @@
 #include "Engine/Scene.h"
 #include "BlendableManager.h"
 
-struct FImagePixelPipe;
-
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UTexture;
@@ -24,7 +22,6 @@ public:
 	, HighResScreenshotMaterial(NULL)
 	, HighResScreenshotMaskMaterial(NULL)
 	, HighResScreenshotCaptureRegionMaterial(NULL)
-	, bBufferVisualizationDumpRequired(false)
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	, bBufferVisualizationOverviewTargetIsSelected(false)
 #endif
@@ -193,21 +190,11 @@ public:
 	// Material to use for rendering the high resolution screenshot capture region. Post processing only draws the region if this material is set.
 	UMaterialInstanceDynamic* HighResScreenshotCaptureRegionMaterial;
 
-	// Current buffer visualization dumping settings
-	bool bBufferVisualizationDumpRequired;
-	FString BufferVisualizationDumpBaseFilename;
-
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	// Optional selected buffer in the buffer visualization overview
 	bool bBufferVisualizationOverviewTargetIsSelected;
 	FString BufferVisualizationOverviewSelectedTargetMaterialName;
 #endif
-
-	/**
-	 * A map of buffer visualization material names to visualization pipes onto which each intermediate render target will be pushed, if set.
-	 * Will always be used if set, regardless of r.BufferVisualizationDumpFrames
-	 */
-	TMap<FName, TSharedPtr<FImagePixelPipe, ESPMode::ThreadSafe>> BufferVisualizationPipes;
 
 	// Maintains a container with IBlendableInterface objects and their data
 	FBlendableManager BlendableManager;

@@ -2882,6 +2882,9 @@ FGraphEventRef CreateCompatibilityGraphEvent(PrerequisiteTaskCollectionType&& Pr
 
 typedef TArray<FRDGTextureRef, TInlineAllocator<6>> FColorTargets;
 
+/** Whether mobile deferred shading keeps the GBuffer in pixel local storage, which leaves the GBuffer textures unwritten. */
+bool UsingPixelLocalStorage(const FStaticShaderPlatform ShaderPlatform);
+
 /**
  * Renderer that implements simple forward shading and associated features.
  */

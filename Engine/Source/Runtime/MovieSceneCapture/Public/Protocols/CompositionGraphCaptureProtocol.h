@@ -87,7 +87,6 @@ public:
 	/**~ UMovieSceneCaptureProtocolBase implementation */
 	MOVIESCENECAPTURE_API virtual bool SetupImpl() override;
 	MOVIESCENECAPTURE_API virtual void CaptureFrameImpl(const FFrameMetrics& FrameMetrics) override;
-	MOVIESCENECAPTURE_API virtual void TickImpl() override;
 	MOVIESCENECAPTURE_API virtual void FinalizeImpl() override;
 	MOVIESCENECAPTURE_API virtual bool HasFinishedProcessingImpl() const override;
 	MOVIESCENECAPTURE_API virtual void OnReleaseConfigImpl(FMovieSceneCaptureSettings& InSettings) override;

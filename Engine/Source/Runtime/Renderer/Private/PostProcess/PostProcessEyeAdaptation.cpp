@@ -231,7 +231,7 @@ namespace EyeAdaptation
 			&& !ViewFamily.EngineShowFlags.As<FViewModeShowFlags>().LODColoration
 			&& !ViewFamily.EngineShowFlags.As<FViewModeShowFlags>().HLODColoration
 			&& !ViewFamily.EngineShowFlags.As<FEditorShowFlags>().ActorColoration
-			&& ((!ViewFamily.EngineShowFlags.As<FVisualizeShowFlags>().VisualizeBuffer) || View.CurrentBufferVisualizationMode != NAME_None)   // disable pre-exposure for the buffer visualization modes
+			&& ((!ViewFamily.EngineShowFlags.As<FVisualizeShowFlags>().VisualizeBuffer) || View.BufferVisualizationViewMode != NAME_None)   // disable pre-exposure for the buffer visualization modes
 			&& (!ViewFamily.EngineShowFlags.As<FLightingShowFlags>().PathTracing || PathTracing::NeedsTonemapping())                     // Either we aren't using path tracing at all, or we are using a path tracing mode that needs tone-mapping
 			&& (!ViewFamily.EngineShowFlags.As<FViewModeShowFlags>().RayTracingDebug || RaytracingDebugViewModeNeedsTonemapping(View)); // Either we aren't using RT debug at all, or we are using a mode that needs tone-mapping
 
@@ -517,7 +517,7 @@ bool IsAutoExposureDebugMode(const FViewInfo& View)
 
 	return View.Family->UseDebugViewPS() ||
 		!EngineShowFlags.As<FLightingShowFlags>().Lighting ||
-		(EngineShowFlags.As<FVisualizeShowFlags>().VisualizeBuffer && View.CurrentBufferVisualizationMode != NAME_None && !GetBufferVisualizationData().GetMaterialApplyAutoExposure(View.CurrentBufferVisualizationMode)) ||
+		(EngineShowFlags.As<FVisualizeShowFlags>().VisualizeBuffer && View.BufferVisualizationViewMode != NAME_None && !GetBufferVisualizationData().GetMaterialApplyAutoExposure(View.BufferVisualizationViewMode)) ||
 		
 		// NOTE: Debug modes that are not tonemapped (such as normals, basecolor, etc ...) should not have exposure applied
 		(EngineShowFlags.As<FViewModeShowFlags>().RayTracingDebug && !RaytracingDebugViewModeNeedsTonemapping(View)) ||

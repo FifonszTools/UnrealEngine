@@ -424,8 +424,11 @@ public:
 
 	EDrawDynamicFlags::Type DrawDynamicFlags;
 
-	/** Current buffer visualization mode */
-	FName CurrentBufferVisualizationMode;
+	/**
+	 * The buffer shown by the buffer visualization view mode. For viewport visualization only.
+	 * To read a buffer, request its BufferMaterials.* endpoint instead, see UE::Renderer::BufferMaterials::Endpoints.
+	 */
+	FName BufferVisualizationViewMode;
 
 	/** Current Nanite visualization mode */
 	FName CurrentNaniteVisualizationMode;

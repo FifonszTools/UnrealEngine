@@ -9,6 +9,12 @@ class IImageWrapper;
 class UMaterial;
 class FImageWriteTask;
 class IImageWriteQueue;
+enum class EImageFormat : int8;
+
+namespace UE::PostProcessMaterialCapture
+{
+	struct FFileCaptureOptions;
+}
 
 DECLARE_LOG_CATEGORY_EXTERN(LogHighResScreenshot, Log, All);
 
@@ -46,6 +52,9 @@ struct FHighResScreenshotConfig
 	/** Populate the specified task with parameters from the current high-res screenshot request */
 	ENGINE_API void PopulateImageTaskParams(FImageWriteTask& InOutTask);
 
+	/** Populate the format of the specified post process material capture options from the current high-res screenshot request */
+	void PopulateCaptureOptions(UE::PostProcessMaterialCapture::FFileCaptureOptions& InOutOptions) const;
+
 	/** Point the screenshot UI at a different viewport **/
 	ENGINE_API void ChangeViewport(TWeakPtr<FSceneViewport> InViewport);
 
@@ -72,6 +81,9 @@ struct FHighResScreenshotConfig
 
 	/** Configure screenshot mask is enabled */
 	ENGINE_API void SetMaskEnabled(bool bShouldMaskBeEnabled);
+
+private:
+	void GetImageFormat(EImageFormat& OutFormat, int32& OutCompressionQuality) const;
 };
 
 ENGINE_API FHighResScreenshotConfig& GetHighResScreenshotConfig();

@@ -3268,7 +3268,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 		{
 			if (!bHasRayTracedOverlay)
 			{
-				AddBeforeFogPostProcessMaterialPasses(GraphBuilder, Views, SceneTextures);
+				AddBeforeFogPostProcessMaterialPasses(GraphBuilder, *this, SceneTextures);
 			}
 
 			// Draw Lightshafts

@@ -21,6 +21,7 @@ using FPostProcessMaterialChain = TArray<const FPostProcessMaterialRenderInput*,
 FPostProcessMaterialChain GetPostProcessMaterialChain(const FViewInfo& View, EBlendableLocation Location);
 
 struct FSceneTextures;
+class FSceneRendererBase;
 
 BEGIN_SHADER_PARAMETER_STRUCT(FPostProcessMaterialParameters, )
 	SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
@@ -57,6 +58,17 @@ FScreenPassTexture AddPostProcessMaterialPass(
 	const FPostProcessMaterialInputs& Inputs,
 	const FMaterialRenderProxy* MaterialProxy);
 
+/**
+ * Renders a material apart from its location's chain, e.g. for an endpoint: binds its User Scene Texture inputs like the chain, but writes a
+ * texture of its own, never the scene color input, and not its User Scene Texture output, so it doesn't affect the chain.
+ */
+FScreenPassTexture AddStandalonePostProcessMaterialPass(
+	FRDGBuilder& GraphBuilder,
+	const FViewInfo& View,
+	int32 ViewIndex,
+	const FPostProcessMaterialInputs& Inputs,
+	const FPostProcessMaterialRenderInput& Material);
+
 FScreenPassTexture AddPostProcessMaterialChain(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
@@ -91,12 +103,21 @@ FScreenPassTexture AddHighResolutionScreenshotMaskPass(
 	const FHighResolutionScreenshotMaskInputs& Inputs);
 
 /**
- * Runs the BL_SceneColorBeforeFog post process material chain for one view, and copies the result back into the scene color view rect.
+ * Runs the BL_SceneColorBeforeFog post process material chain for one view, and copies the result back into the scene color view rect,
+ * and answers the endpoint requests for materials at that location.
  * Must be called outside of any render pass, after opaque lighting and before fog / sky atmosphere / clouds / translucency.
- * Skip if the chain is empty, post processing is disabled, Forward Shading is used or the view is a scene / reflection capture.
+ * Skip if the chain is empty and no endpoint requests it, post processing is disabled, Forward Shading is used or the view is a scene / reflection capture.
  * Returns true if passes were added.
  */
-bool AddBeforeFogPostProcessMaterialPasses(FRDGBuilder& GraphBuilder, const FViewInfo& View, int32 ViewIndex, const FSceneTextures& SceneTextures);
+bool AddBeforeFogPostProcessMaterialPasses(FRDGBuilder& GraphBuilder, const FSceneRendererBase& SceneRenderer, const FViewInfo& View, int32 ViewIndex, const FSceneTextures& SceneTextures);
 
-/** Calls AddBeforeFogPostProcessMaterialPasses for every view. */
-void AddBeforeFogPostProcessMaterialPasses(FRDGBuilder& GraphBuilder, TArrayView<const FViewInfo> Views, const FSceneTextures& SceneTextures);
+/**
+ * Whether the material reads PostProcessInput1 (AfterDOF translucency), which isn't available at BL_SceneColorBeforeFog. 
+ */
+bool ReadsInputUnavailableBeforeFog(const FViewInfo& View, const FPostProcessMaterialRenderInput& Material);
+
+/** Whether the material's shader map, if compiled, reads the scene texture. */
+bool UsesSceneTexture(const FViewInfo& View, const FPostProcessMaterialRenderInput& Material, ESceneTextureId SceneTexture);
+
+/** Calls AddBeforeFogPostProcessMaterialPasses for every view of the scene renderer. */
+void AddBeforeFogPostProcessMaterialPasses(FRDGBuilder& GraphBuilder, const FSceneRendererBase& SceneRenderer, const FSceneTextures& SceneTextures);

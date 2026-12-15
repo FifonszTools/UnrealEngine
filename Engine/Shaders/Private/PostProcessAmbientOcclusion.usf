@@ -527,6 +527,16 @@ void MainCS(
 	float ScaleFactor = ScreenSpaceAOParams[2].x;
 	
 	int2 PixelPos = DispatchThreadId + AOViewport_ViewportMin; 
+
+	// The dispatch rounds the viewport up to whole thread groups. The texture is shared by the family's views, so don't write into a
+	// neighboring view's region, past the one texel border that bilinear upsampling of the view's edge pixels reads. Views are rendered
+	// in order, left to right and top to bottom, so a following neighbor overwrites the border with its own values. A view at the
+	// texture's edge has no border.
+	if (any(PixelPos > AOViewport_ViewportMax) || any(PixelPos >= int2(AOViewport_Extent)))
+	{
+		return;
+	}
+
 	float2 PixelCenter = (float2)PixelPos + float2(0.5, 0.5);
 	
 	// todo: move to a function
@@ -559,21 +569,29 @@ void MainCS(
 #endif
 
 SCREEN_PASS_TEXTURE_VIEWPORT(SSAOSmoothOutputViewport)
+SCREEN_PASS_TEXTURE_VIEWPORT(SSAOSmoothInputViewport)
 FScreenTransform SSAOSmoothOutputToInput;
 
 Texture2D SSAOSmoothInputTexture;
 SamplerState SSAOSmoothInputSampler;
 
+float SampleSSAOSmoothInput(float2 UV)
+{
+	// The input outside the view rect is unwritten, or belongs to another view of the family.
+	return SSAOSmoothInputTexture.SampleLevel(SSAOSmoothInputSampler, clamp(UV, SSAOSmoothInputViewport_UVViewportBilinearMin, SSAOSmoothInputViewport_UVViewportBilinearMax), 0).r;
+}
+
 float SSAOSmoothPSandCS(in float2 UV)
 {
 	float2 SampleUV = ApplyScreenTransform(UV, SSAOSmoothOutputToInput);
+	float2 TexelSize = SSAOSmoothInputViewport_ExtentInverse;
 
 	// Use a 4x4 box filter because the random texture is tiled 4x4
 	float Result;
-	Result = SSAOSmoothInputTexture.SampleLevel(SSAOSmoothInputSampler, SampleUV, 0).r;
-	Result += SSAOSmoothInputTexture.SampleLevel(SSAOSmoothInputSampler, SampleUV, 0, int2(2, 0)).r;
-	Result += SSAOSmoothInputTexture.SampleLevel(SSAOSmoothInputSampler, SampleUV, 0, int2(0, 2)).r;
-	Result += SSAOSmoothInputTexture.SampleLevel(SSAOSmoothInputSampler, SampleUV, 0, int2(2, 2)).r;
+	Result = SampleSSAOSmoothInput(SampleUV);
+	Result += SampleSSAOSmoothInput(SampleUV + float2(2, 0) * TexelSize);
+	Result += SampleSSAOSmoothInput(SampleUV + float2(0, 2) * TexelSize);
+	Result += SampleSSAOSmoothInput(SampleUV + float2(2, 2) * TexelSize);
 
 	return Result * 0.25;
 }

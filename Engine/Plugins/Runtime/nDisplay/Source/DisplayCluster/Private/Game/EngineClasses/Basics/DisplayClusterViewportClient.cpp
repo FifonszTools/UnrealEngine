@@ -498,7 +498,7 @@ void UDisplayClusterViewportClient::Draw(const FViewportDrawContext& DrawContext
 
                     View->SetOverrideParameters(View->Family->EngineShowFlags);
 
-					View->CurrentBufferVisualizationMode = GetCurrentBufferVisualizationMode();
+					View->BufferVisualizationViewMode = GetCurrentBufferVisualizationMode();
 
 					View->CameraConstrainedViewRect = View->UnscaledViewRect;
 

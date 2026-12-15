@@ -31,6 +31,7 @@
 #include "PipelineStateCache.h"
 #include "PostProcess/PostProcessing.h"
 #include "PostProcess/PostProcessMobile.h"
+#include "PostProcess/PostProcessMaterialEndpoints.h"
 #include "BufferVisualizationData.h"
 #include "SceneTextureParameters.h"
 #include "SystemTextures.h"
@@ -427,7 +428,7 @@ static void GetMaterialInfo(
 		Material = MaterialProxy->GetMaterialNoFallback(InFeatureLevel);
 		if (Material && Material->GetMaterialDomain() == MD_PostProcess)
 		{
-			const bool bManualStencilTest = Inputs.bManualStencilTest && Material->IsStencilTestEnabled();
+			const bool bManualStencilTest = Inputs.bManualStencilTest && Material->IsStencilTestEnabled() && IsPostProcessStencilTestAllowed();
 			if (GetMaterialShaders(*Material, ShaderPlatform, bManualStencilTest, bNeuralPostProcessPrepass, bPathTracingEnabled, OutVertexShader, OutPixelShader))
 			{
 				break;
@@ -503,7 +504,10 @@ FPostProcessMaterialParameters* GetPostProcessMaterialParameters(
 	PostProcessMaterialParameters->RenderTargets[0] = Output.GetRenderTargetBinding();
 
 	// The target color will be decoded if bForceIntermediateTarget is true in any case, but we might still need to decode the input color
-	PostProcessMaterialParameters->bMetalMSAAHDRDecode = Inputs.bMetalMSAAHDRDecode ? 1 : 0;
+	// Only scene color is MSAA encoded: a User Scene Texture bound to input 0 instead is already linear.
+	const bool bInput0IsSceneColor = !Inputs.bUserSceneTexturesSet[(uint32)EPostProcessMaterialInput::SceneColor]
+		|| Inputs.UserSceneTextures[(uint32)EPostProcessMaterialInput::SceneColor].TextureSRV == Inputs.Textures[(uint32)EPostProcessMaterialInput::SceneColor].TextureSRV;
+	PostProcessMaterialParameters->bMetalMSAAHDRDecode = Inputs.bMetalMSAAHDRDecode && bInput0IsSceneColor ? 1 : 0;
 
 	if (DepthStencilTexture)
 	{
@@ -612,7 +616,7 @@ FPostProcessMaterialParameters* GetPostProcessMaterialParameters(
 			OutlineLerpTexture = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(FIntPoint(1, 1), PF_R16_UINT, FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_UAV), TEXT("OutlineLerp.Dummy"));
 		}
 		PostProcessMaterialParameters->bOutlineLerpSideOutput = bOutlineLerpSideOutput;
-		PostProcessMaterialParameters->bOutlineLerpStencilTest = bOutlineLerpSideOutput && Material->IsStencilTestEnabled() && (DepthStencilTexture != nullptr || Inputs.bManualStencilTest);
+		PostProcessMaterialParameters->bOutlineLerpStencilTest = bOutlineLerpSideOutput && Material->IsStencilTestEnabled() && IsPostProcessStencilTestAllowed() && (DepthStencilTexture != nullptr || Inputs.bManualStencilTest);
 		PostProcessMaterialParameters->OutlineLerpOutput = OutlineLerpTexture ? GraphBuilder.CreateUAV(OutlineLerpTexture) : nullptr;
 	}
 
@@ -780,7 +784,7 @@ const FMaterial* GetPostProcessMaterialToRender(const FViewInfo& View, bool bMan
 		{
 			TShaderRef<FPostProcessMaterialVS> VertexShader;
 			TShaderRef<FPostProcessMaterialPS> PixelShader;
-			if (GetMaterialShaders(*Material, View.GetShaderPlatform(), bManualStencilTest && Material->IsStencilTestEnabled(), false, bPathTracingEnabled, VertexShader, PixelShader))
+			if (GetMaterialShaders(*Material, View.GetShaderPlatform(), bManualStencilTest && Material->IsStencilTestEnabled() && IsPostProcessStencilTestAllowed(), false, bPathTracingEnabled, VertexShader, PixelShader))
 			{
 				return Material;
 			}
@@ -1205,22 +1209,32 @@ static bool CanRunBeforeFogPostProcessMaterials(const FViewInfo& View, const FSc
 	return true;
 }
 
-bool AddBeforeFogPostProcessMaterialPasses(FRDGBuilder& GraphBuilder, const FViewInfo& View, int32 ViewIndex, const FSceneTextures& SceneTextures)
+bool UsesSceneTexture(const FViewInfo& View, const FPostProcessMaterialRenderInput& Material, ESceneTextureId SceneTexture)
+{
+	const FMaterial* MaterialResource = Material.MaterialProxy ? Material.MaterialProxy->GetMaterialNoFallback(View.FeatureLevel) : nullptr;
+	const FMaterialShaderMap* MaterialShaderMap = MaterialResource ? MaterialResource->GetRenderingThreadShaderMap() : nullptr;
+	return MaterialShaderMap && MaterialShaderMap->UsesSceneTexture(SceneTexture);
+}
+
+bool ReadsInputUnavailableBeforeFog(const FViewInfo& View, const FPostProcessMaterialRenderInput& Material)
+{
+	return UsesSceneTexture(View, Material, PPI_PostProcessInput1);
+}
+
+bool AddBeforeFogPostProcessMaterialPasses(FRDGBuilder& GraphBuilder, const FSceneRendererBase& SceneRenderer, const FViewInfo& View, int32 ViewIndex, const FSceneTextures& SceneTextures)
 {
 	FPostProcessMaterialChain MaterialChain = GetPostProcessMaterialChain(View, BL_SceneColorBeforeFog);
+	const bool bHasEndpoints = HasPostProcessMaterialEndpointsAt(View, BL_SceneColorBeforeFog);
 
-	if (MaterialChain.IsEmpty() || !CanRunBeforeFogPostProcessMaterials(View, &SceneTextures, /*bWarn*/ true))
+	if ((MaterialChain.IsEmpty() && !bHasEndpoints) || !CanRunBeforeFogPostProcessMaterials(View, &SceneTextures, /*bWarn*/ !MaterialChain.IsEmpty()))
 	{
 		return false;
 	}
 
-	// PostProcessInput1 accesses generate compile errors are based on the base material's location (the shader map is shared with instances and is not keyed on the instance location override). 
-	// So an instance overriding its location to BeforeFog can reach this point with a shader that reads input that should not be allowed: skip such materials with a one-time warning.
+	// Skip materials reading an input that isn't available here, with a one-time warning.
 	MaterialChain.RemoveAll([&View](const FPostProcessMaterialRenderInput* ChainMaterial)
 	{
-		const FMaterial* Material = ChainMaterial->MaterialProxy ? ChainMaterial->MaterialProxy->GetMaterialNoFallback(View.FeatureLevel) : nullptr;
-		const FMaterialShaderMap* MaterialShaderMap = Material ? Material->GetRenderingThreadShaderMap() : nullptr;
-		if (MaterialShaderMap && (MaterialShaderMap->UsesSceneTexture(PPI_PostProcessInput1)))
+		if (ReadsInputUnavailableBeforeFog(View, *ChainMaterial))
 		{
 		#if !(UE_BUILD_SHIPPING)
 			static TSet<FString> WarnedMaterials;
@@ -1236,7 +1250,7 @@ bool AddBeforeFogPostProcessMaterialPasses(FRDGBuilder& GraphBuilder, const FVie
 		return false;
 	});
 
-	if (MaterialChain.IsEmpty())
+	if (MaterialChain.IsEmpty() && !bHasEndpoints)
 	{
 		return false;
 	}
@@ -1260,8 +1274,16 @@ bool AddBeforeFogPostProcessMaterialPasses(FRDGBuilder& GraphBuilder, const FVie
 	Inputs.SetInput(GraphBuilder, EPostProcessMaterialInput::SceneColor, SceneColor);
 	Inputs.SceneTextures = CreateSceneTextureShaderParameters(GraphBuilder, &SceneTextures, View.GetFeatureLevel(), SetupMode);
 	Inputs.CustomDepthTexture = SceneTextures.CustomDepth.Depth;
+	Inputs.bManualStencilTest = SceneTextures.CustomDepth.bSeparateStencilBuffer;
 
-	const FScreenPassTexture Output = AddPostProcessMaterialChain(GraphBuilder, View, ViewIndex, Inputs, MaterialChain);
+	FScreenPassTexture Output;
+	if (!MaterialChain.IsEmpty())
+	{
+		Output = AddPostProcessMaterialChain(GraphBuilder, View, ViewIndex, PreserveInputForPostProcessMaterialEndpoints(View, BL_SceneColorBeforeFog, Inputs), MaterialChain);
+	}
+
+	// Before the copy back, so they read the chain's input, as at the other locations.
+	AddPostProcessMaterialEndpointPasses(GraphBuilder, View, ViewIndex, BL_SceneColorBeforeFog, Inputs, GetPostProcessMaterialEndpointState(SceneRenderer, ViewIndex));
 
 	// The chain cannot read and write scene color at the same time: copy its output back into the scene color view rect.
 	if (Output.Texture && Output.Texture != SceneColorTexture)
@@ -1272,12 +1294,13 @@ bool AddBeforeFogPostProcessMaterialPasses(FRDGBuilder& GraphBuilder, const FVie
 	return true;
 }
 
-void AddBeforeFogPostProcessMaterialPasses(FRDGBuilder& GraphBuilder, TArrayView<const FViewInfo> Views, const FSceneTextures& SceneTextures)
+void AddBeforeFogPostProcessMaterialPasses(FRDGBuilder& GraphBuilder, const FSceneRendererBase& SceneRenderer, const FSceneTextures& SceneTextures)
 {
+	const TArray<FViewInfo>& Views = SceneRenderer.Views;
 	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
 	{
 		RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1, "View%d", ViewIndex);
-		AddBeforeFogPostProcessMaterialPasses(GraphBuilder, Views[ViewIndex], ViewIndex, SceneTextures);
+		AddBeforeFogPostProcessMaterialPasses(GraphBuilder, SceneRenderer, Views[ViewIndex], ViewIndex, SceneTextures);
 	}
 }
 
@@ -1333,6 +1356,96 @@ static void RemoveCollidingUserSceneTextureInputs(FPostProcessMaterialInputs& Pa
 	}
 }
 
+/**
+ * Binds the material's User Scene Texture inputs, with its material instance overrides, to Inputs; the name SceneColor binds SceneColorInput.
+ * Returns whether it found the input its output resolution is relative to, in OutResolutionRelativeToInput.
+ */
+static bool SetUserSceneTextureInputs(
+	FRDGBuilder& GraphBuilder,
+	const FViewInfo& View,
+	int32 ViewIndex,
+	const FPostProcessMaterialRenderInput& ChainMaterial,
+	const FMaterialShaderMap& MaterialShaderMap,
+	const FScreenPassTextureSlice& SceneColorInput,
+	FPostProcessMaterialInputs& Inputs,
+	FName& OutResolutionRelativeToInput)
+{
+	bool bFoundResolutionRelativeToInput = false;
+	FName ResolutionRelativeToInput = NAME_None;
+	const FSceneTextures& SceneTextures = View.GetSceneTextures();
+	const FMaterialRenderProxy* MaterialProxy = ChainMaterial.MaterialProxy;
+	FScreenPassTextureSlice DecodedSceneColorInput;
+
+	TConstArrayView<FScriptName> UserSceneTextureInputs = MaterialShaderMap.GetUserSceneTextureInputs();
+	if (!UserSceneTextureInputs.IsEmpty())
+	{
+		// We need to apply material instance input overrides to ResolutionRelativeToInput as well, so get the name here to
+		// handle that in the input loop.
+		ResolutionRelativeToInput = FName(MaterialShaderMap.GetResolutionRelativeToInput());
+
+		int32 PostProcessIndex = 0;
+		for (int32 UserIndex = 0; UserIndex < UserSceneTextureInputs.Num();)
+		{
+			check(PostProcessIndex < kPostProcessMaterialInputCountMax);
+		
+			// Skip over this slot if it's used by a SceneTexture node
+			if (!MaterialShaderMap.UsesSceneTexture(PPI_PostProcessInput0 + PostProcessIndex))
+			{
+				FName UserSceneTextureInput(UserSceneTextureInputs[UserIndex]);
+				bool bIsResolutionSource = ResolutionRelativeToInput == UserSceneTextureInputs[UserIndex];
+
+				MaterialProxy->GetUserSceneTextureOverride(UserSceneTextureInput);
+
+				if (bIsResolutionSource)
+				{
+					// Copy the overridden input to ResolutionRelativeToInput, and track that we found it
+					ResolutionRelativeToInput = UserSceneTextureInput;
+					bFoundResolutionRelativeToInput = true;
+				}
+
+				// Not used as a SceneTexture, so it's used by the next UserSceneTexture.  The special name "SceneColor" indicates use of
+				// "SceneColor" as input.
+				if (UserSceneTextureInput == NAME_SceneColor)
+				{
+					// The shader only decodes Metal MSAA HDR scene color in input 0, so other inputs get a decoded copy.
+					if (Inputs.bMetalMSAAHDRDecode && PostProcessIndex != 0)
+					{
+						if (!DecodedSceneColorInput.IsValid())
+						{
+							const FScreenPassTexture EncodedSceneColor = FScreenPassTexture::CopyFromSlice(GraphBuilder, SceneColorInput);
+							const FScreenPassRenderTarget DecodedSceneColor = FScreenPassRenderTarget::CreateFromInput(GraphBuilder, EncodedSceneColor, ERenderTargetLoadAction::ENoAction, TEXT("PostProcessMaterial.DecodedSceneColor"));
+							AddMobileMSAADecodeAndDrawTexturePass(GraphBuilder, View, EncodedSceneColor, DecodedSceneColor);
+							DecodedSceneColorInput = FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, DecodedSceneColor);
+						}
+						Inputs.SetUserSceneTextureInput((EPostProcessMaterialInput)PostProcessIndex, DecodedSceneColorInput);
+					}
+					else
+					{
+						Inputs.SetUserSceneTextureInput((EPostProcessMaterialInput)PostProcessIndex, SceneColorInput);
+					}
+
+					// Need to disable optimization that attempts to reuse SceneColor as the output, when SceneColor isn't used as an input.  Normally
+					// the use of SceneColor as an input is detected by the flags on the original FMaterialShaderMap (accessed via the UsesSceneTexture
+					// function), but those flags won't be set if a UserSceneTexture input is overridden to point at SceneColor.
+					Inputs.bAllowSceneColorInputAsOutput = false;
+
+					// Handle automatic propagation of scene color alpha from a UserSceneTexture input
+					Inputs.UserSceneTextureSceneColorInput = PostProcessIndex + (uint32)PPI_PostProcessInput0;
+				}
+				else
+				{
+					Inputs.SetUserSceneTextureInput((EPostProcessMaterialInput)PostProcessIndex, SceneTextures.GetUserSceneTexture(GraphBuilder, View, ViewIndex, UserSceneTextureInput, &ChainMaterial));
+				}
+				UserIndex++;
+			}
+			PostProcessIndex++;
+		}
+	}
+
+	OutResolutionRelativeToInput = ResolutionRelativeToInput;
+	return bFoundResolutionRelativeToInput;
+}
+
 FScreenPassTexture AddPostProcessMaterialChain(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
@@ -1383,6 +1496,11 @@ FScreenPassTexture AddPostProcessMaterialChain(
 		FPostProcessMaterialInputs Inputs = InputsTemplate;
 		Inputs.SetInput(MaterialInput, CurrentInput);
 
+		// Only the first material in the chain needs to decode the input color. Set before binding User Scene Textures, which decode
+		// scene color for inputs other than input 0.
+		Inputs.bMetalMSAAHDRDecode = Inputs.bMetalMSAAHDRDecode && bFirstMaterialInChain;
+		bFirstMaterialInChain = false;
+
 		// Get UserSceneTexture inputs and output from material if present
 		const FMaterialRenderProxy* MaterialProxy = ChainMaterial->MaterialProxy;
 		const FMaterial* Material = MaterialProxy->GetMaterialNoFallback(View.FeatureLevel);
@@ -1395,61 +1513,10 @@ FScreenPassTexture AddPostProcessMaterialChain(
 			const FMaterialShaderMap* MaterialShaderMap = Material->GetRenderingThreadShaderMap();
 			const FSceneTextures& SceneTextures = View.GetSceneTextures();
 
-			bool bFoundResolutionRelativeToInput = false;
-			FName ResolutionRelativeToInput = NAME_None;
+			UserSceneTextureInputNum = MaterialShaderMap->GetUserSceneTextureInputs().Num();
 
-			TConstArrayView<FScriptName> UserSceneTextureInputs = MaterialShaderMap->GetUserSceneTextureInputs();
-			if (!UserSceneTextureInputs.IsEmpty())
-			{
-				UserSceneTextureInputNum = UserSceneTextureInputs.Num();
-
-				// We need to apply material instance input overrides to ResolutionRelativeToInput as well, so get the name here to
-				// handle that in the input loop.
-				ResolutionRelativeToInput = FName(MaterialShaderMap->GetResolutionRelativeToInput());
-
-				int32 PostProcessIndex = 0;
-				for (int32 UserIndex = 0; UserIndex < UserSceneTextureInputs.Num();)
-				{
-					check(PostProcessIndex < kPostProcessMaterialInputCountMax);
-				
-					// Skip over this slot if it's used by a SceneTexture node
-					if (!MaterialShaderMap->UsesSceneTexture(PPI_PostProcessInput0 + PostProcessIndex))
-					{
-						FName UserSceneTextureInput(UserSceneTextureInputs[UserIndex]);
-						bool bIsResolutionSource = ResolutionRelativeToInput == UserSceneTextureInputs[UserIndex];
-
-						MaterialProxy->GetUserSceneTextureOverride(UserSceneTextureInput);
-
-						if (bIsResolutionSource)
-						{
-							// Copy the overridden input to ResolutionRelativeToInput, and track that we found it
-							ResolutionRelativeToInput = UserSceneTextureInput;
-							bFoundResolutionRelativeToInput = true;
-						}
-
-						// Not used as a SceneTexture, so it's used by the next UserSceneTexture.  The special name "SceneColor" indicates use of
-						// "SceneColor" as input.
-						if (UserSceneTextureInput == NAME_SceneColor)
-						{
-							Inputs.SetUserSceneTextureInput((EPostProcessMaterialInput)PostProcessIndex, CurrentInput);
-
-							// Need to disable optimization that attempts to reuse SceneColor as the output, when SceneColor isn't used as an input.  Normally
-							// the use of SceneColor as an input is detected by the flags on the original FMaterialShaderMap (accessed via the UsesSceneTexture
-							// function), but those flags won't be set if a UserSceneTexture input is overridden to point at SceneColor.
-							Inputs.bAllowSceneColorInputAsOutput = false;
-
-							// Handle automatic propagation of scene color alpha from a UserSceneTexture input
-							Inputs.UserSceneTextureSceneColorInput = PostProcessIndex + (uint32)PPI_PostProcessInput0;
-						}
-						else
-						{
-							Inputs.SetUserSceneTextureInput((EPostProcessMaterialInput)PostProcessIndex, SceneTextures.GetUserSceneTexture(GraphBuilder, View, ViewIndex, UserSceneTextureInput, ChainMaterial));
-						}
-						UserIndex++;
-					}
-					PostProcessIndex++;
-				}
-			}
+			FName ResolutionRelativeToInput;
+			const bool bFoundResolutionRelativeToInput = SetUserSceneTextureInputs(GraphBuilder, View, ViewIndex, *ChainMaterial, *MaterialShaderMap, CurrentInput, Inputs, ResolutionRelativeToInput);
 
 #if WITH_EDITOR
 			// If this blendable is being previewed, don't write to the UserSceneTexture -- instead it will write to SceneColor
@@ -1502,10 +1569,7 @@ FScreenPassTexture AddPostProcessMaterialChain(
 				}
 			}
 		}
-		
-		// Only the first material in the chain needs to decode the input color
-		Inputs.bMetalMSAAHDRDecode = Inputs.bMetalMSAAHDRDecode && bFirstMaterialInChain;
-		bFirstMaterialInChain = false;
+
 
 		if (!UserSceneTextureOutput.IsNone())
 		{
@@ -1562,7 +1626,90 @@ FScreenPassTexture AddPostProcessMaterialChain(
 	return Outputs;
 }
 
-extern void AddDumpToColorArrayPass(FRDGBuilder& GraphBuilder, FScreenPassTexture Input, TArray<FColor>* OutputColorArray, FIntPoint* OutputExtents);
+FScreenPassTexture AddStandalonePostProcessMaterialPass(
+	FRDGBuilder& GraphBuilder,
+	const FViewInfo& View,
+	int32 ViewIndex,
+	const FPostProcessMaterialInputs& Inputs,
+	const FPostProcessMaterialRenderInput& Material)
+{
+	// The input the material composites onto, which a User Scene Texture named SceneColor also binds: separate translucency at
+	// TranslucencyAfterDOF, as in the chain.
+	const FScreenPassTextureSlice SceneColorInput = Inputs.GetSceneColorOutput(Material.Location);
+
+	FPostProcessMaterialInputs MaterialInputs = Inputs;
+	MaterialInputs.bAllowSceneColorInputAsOutput = false;
+
+#if !UE_BUILD_SHIPPING
+	const int32 NumUserSceneTextureEvents = View.GetSceneTextures().UserSceneTextureEvents.Num();
+#endif
+
+	if (const FMaterial* MaterialResource = Material.MaterialProxy->GetMaterialNoFallback(View.FeatureLevel))
+	{
+		FName ResolutionRelativeToInput;
+		SetUserSceneTextureInputs(GraphBuilder, View, ViewIndex, Material, *MaterialResource->GetRenderingThreadShaderMap(), SceneColorInput, MaterialInputs, ResolutionRelativeToInput);
+	}
+
+	FScreenPassTexture Output = AddPostProcessMaterialPass(GraphBuilder, View, MaterialInputs, Material.MaterialProxy);
+
+#if !UE_BUILD_SHIPPING
+	// Close the input events of this pass, as the chain does, so they aren't attributed to the next pass.
+	if (View.GetSceneTextures().UserSceneTextureEvents.Num() > NumUserSceneTextureEvents)
+	{
+		View.GetSceneTextures().UserSceneTextureEvents.Add({ EUserSceneTextureEvent::Pass, NAME_None, 0, (uint16)ViewIndex, &Material });
+	}
+#endif
+
+	// A pass skipped by its stencil test returns its input (or a copy of an input slice, in the input's format), which later passes may
+	// overwrite. We don't want it to be overwritten, so copy.
+	const bool bOutputIsInput = Output.Texture == SceneColorInput.TextureSRV->Desc.Texture;
+	const bool bOutputHasWrongFormat = Inputs.OutputFormat != PF_Unknown && Output.Texture->Desc.Format != Inputs.OutputFormat;
+	if (bOutputIsInput || bOutputHasWrongFormat)
+	{
+		FRDGTextureDesc OutputDesc = Output.Texture->Desc;
+		OutputDesc.Reset();
+		if (Inputs.OutputFormat != PF_Unknown)
+		{
+			OutputDesc.Format = Inputs.OutputFormat;
+		}
+
+		const FScreenPassRenderTarget PrivateOutput(GraphBuilder.CreateTexture(OutputDesc, TEXT("PostProcessMaterial.PrivateOutput")), Output.ViewRect, ERenderTargetLoadAction::ENoAction);
+		if (Inputs.bMetalMSAAHDRDecode)
+		{
+			AddMobileMSAADecodeAndDrawTexturePass(GraphBuilder, View, Output, PrivateOutput);
+		}
+		else
+		{
+			AddDrawTexturePass(GraphBuilder, View, Output, PrivateOutput);
+		}
+		Output = PrivateOutput;
+	}
+
+	return Output;
+}
+
+static void AddDumpToColorArrayPass(FRDGBuilder& GraphBuilder, FScreenPassTexture Input, TArray<FColor>* OutputColorArray, FIntPoint* OutputExtents)
+{
+	check(Input.IsValid());
+	check(OutputColorArray);
+	AddReadbackTexturePass(GraphBuilder, RDG_EVENT_NAME("DumpToPipe(%s)", Input.Texture->Name), Input.Texture,
+		[Input, OutputColorArray, OutputExtents](FRHICommandListImmediate& RHICmdList)
+	{
+		// By design, we want the whole surface, not the view rectangle, as this code is used for generating a screenshot
+		// mask surface that needs to match the corresponding screenshot color surface.  The scene may render as a viewport
+		// inside a larger surface, but the screenshot logic emits the entire surface, not just the viewport, and we must
+		// do the same for correct results (also to prevent an assert in FHighResScreenshotConfig::MergeMaskIntoAlpha).
+		// See FSceneView, UnscaledViewRect versus UnconstrainedViewRect.
+		FIntRect WholeSurfaceRect;
+		WholeSurfaceRect.Min = FIntPoint(0, 0);
+		WholeSurfaceRect.Max = Input.Texture->Desc.Extent;
+
+		FReadSurfaceDataFlags ReadDataFlags;
+		ReadDataFlags.SetSkipSourceTransitions(true);
+		RHICmdList.ReadSurfaceData(Input.Texture->GetRHI(), WholeSurfaceRect, *OutputColorArray, ReadDataFlags);
+		*OutputExtents = Input.Texture->Desc.Extent;
+	});
+}
 
 bool IsHighResolutionScreenshotMaskEnabled(const FViewInfo& View)
 {
@@ -1607,10 +1754,10 @@ bool IsPathTracingVarianceTextureRequiredInPostProcessMaterial(const FViewInfo& 
 		}
 	}
 
-	// Check buffer visualization pipes
-	for (const FBufferVisualizationOverviewRenderInput& OverviewMaterial : View.GetPostProcessRenderInputs().BufferVisualizationOverviewMaterials)
+	// Check the materials of PostProcess.Material and BufferMaterials.* endpoints
+	for (const FRequestedPostProcessMaterial& RequestedMaterial : View.GetPostProcessRenderInputs().RequestedMaterials)
 	{
-		if (CheckIfPathTracingVarianceTextureIsRequried(OverviewMaterial.Material))
+		if (CheckIfPathTracingVarianceTextureIsRequried(RequestedMaterial.Material))
 		{
 			bIsPathTracingVarianceTextureRequired = true;
 			break;

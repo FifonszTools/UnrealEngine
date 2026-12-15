@@ -27,6 +27,7 @@
 #include "PostProcess/PostProcessInputs.h"
 #include "SceneManagement.h"
 #include "SceneRenderTargetParameters.h"
+#include "PostProcessMaterialCapture.h"
 #include "SceneView.h"
 #include "Tasks/Task.h"
 #include "TextureResource.h"
@@ -43,30 +44,46 @@ BEGIN_SHADER_PARAMETER_STRUCT(FBufferVisDepthDecompressParameters, )
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D<float>, SceneDepth)
 END_SHADER_PARAMETER_STRUCT()
 
-// Scene view extension that forces depth buffer decompression before post-processing begins.
-// This ensures buffer visualization post-process materials (WorldDepth, etc.) can correctly
-// read SceneDepth on all GPU vendors.
+// Scene view extension that forces depth buffer decompression before the post-process materials run: after the base pass for
+// those at Scene Color Before Fog, which run before post processing, and before post processing for the others. This ensures
+// buffer visualization post-process materials (WorldDepth, etc.) can correctly read SceneDepth on all GPU vendors.
 class FMovieGraphDepthDecompressExtension : public ISceneViewExtension
 {
 public:
 	virtual ~FMovieGraphDepthDecompressExtension() = default;
 
+	virtual void PostRenderBasePassDeferred_RenderThread(FRDGBuilder& GraphBuilder, FSceneView& InView, const FRenderTargetBindingSlots& RenderTargets, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures) override
+	{
+		if (SceneTextures)
+		{
+			AddDecompressDepthPass(GraphBuilder, SceneTextures->GetContents()->SceneDepthTexture);
+		}
+	}
+
 	virtual void PrePostProcessPass_RenderThread(FRDGBuilder& GraphBuilder, const FSceneView& InView, const FPostProcessingInputs& Inputs) override
 	{
 		if (Inputs.SceneTextures)
 		{
-			if (const FRDGTextureRef SceneDepthTexture = (*Inputs.SceneTextures)->SceneDepthTexture)
-			{
-				FBufferVisDepthDecompressParameters* DecompressParams = GraphBuilder.AllocParameters<FBufferVisDepthDecompressParameters>();
-				DecompressParams->SceneDepth = SceneDepthTexture;
-				GraphBuilder.AddPass(
-					RDG_EVENT_NAME("MRG_DecompressDepthForBufferVisualization"),
-					DecompressParams,
-					ERDGPassFlags::Copy | ERDGPassFlags::NeverCull,
-					[](FRDGAsyncTask, FRHICommandList&) {}
-				);
-			}
+			AddDecompressDepthPass(GraphBuilder, (*Inputs.SceneTextures)->SceneDepthTexture);
 		}
+	}
+
+private:
+	static void AddDecompressDepthPass(FRDGBuilder& GraphBuilder, FRDGTextureRef SceneDepthTexture)
+	{
+		if (!SceneDepthTexture)
+		{
+			return;
+		}
+
+		FBufferVisDepthDecompressParameters* DecompressParams = GraphBuilder.AllocParameters<FBufferVisDepthDecompressParameters>();
+		DecompressParams->SceneDepth = SceneDepthTexture;
+		GraphBuilder.AddPass(
+			RDG_EVENT_NAME("MRG_DecompressDepthForBufferVisualization"),
+			DecompressParams,
+			ERDGPassFlags::Copy | ERDGPassFlags::NeverCull,
+			[](FRDGAsyncTask, FRHICommandList&) {}
+		);
 	}
 };
 
@@ -305,6 +322,10 @@ void FMovieGraphDeferredPass::Setup(TWeakObjectPtr<UMovieGraphDefaultRenderer> I
 
 void FMovieGraphDeferredPass::Teardown()
 {
+	// Pending captures' callbacks reference this pass, so they get their outcome before it's torn down.
+	UE::PostProcessMaterialCapture::FlushCaptures(PendingCaptureRequests);
+	PendingCaptureRequests.Reset();
+
 	for (TPair<FIntPoint, FSceneViewStateReference>& ViewState : SceneViewStates)
 	{
 		ViewState.Value.Destroy();
@@ -473,8 +494,28 @@ FMovieGraphDeferredPass::FCreateViewResult FMovieGraphDeferredPass::CreateConfig
 	return Result;
 }
 
+/** Pushed for a failed post process material capture, so that the pass's accumulator and the output merger still complete the frame. */
+static void PushBlankPixels(FImagePixelPipe& Pipe, FIntPoint Size)
+{
+	const int64 NumPixels = int64(Size.X) * Size.Y;
+	if (Pipe.bIsExpecting32BitPixelData)
+	{
+		TArray64<FLinearColor> Pixels;
+		Pixels.SetNumZeroed(NumPixels);
+		Pipe.Push(MakeUnique<TImagePixelData<FLinearColor>>(Size, MoveTemp(Pixels)));
+	}
+	else
+	{
+		TArray64<FFloat16Color> Pixels;
+		Pixels.SetNumZeroed(NumPixels);
+		Pipe.Push(MakeUnique<TImagePixelData<FFloat16Color>>(Size, MoveTemp(Pixels)));
+	}
+}
+
 void FMovieGraphDeferredPass::Render(const FMovieGraphTraversalContext& InFrameTraversalContext, const FMovieGraphTimeStepData& InTimeData)
 {
+	using namespace UE;
+
 	// ToDo: InFrameTraversalContext includes a copy of TimeData, but may be the one cached at the first temporal sample,
 	// maybe we can combine, maybe we can't?
 	TObjectPtr<UMovieGraphDefaultRenderer> GraphRenderer = GetRenderer().Get();
@@ -643,6 +684,7 @@ void FMovieGraphDeferredPass::Render(const FMovieGraphTraversalContext& InFrameT
 				// If this was just to contribute to the history buffer, no need to go any further. Never discard if we're writing individual samples, though.
 				bool bRenderPass = (!InTimeData.bDiscardOutput && !ShouldDiscardOutput(ViewFamily, CameraInfo)) || SampleState.bWriteSampleToDisk;
 
+				int32 NumValidMaterials = 0;
 				if (UMovieGraphImagePassBaseNode* ParentNode = bRenderAdditionalPostProcessMaterials ? GetParentNode(InFrameTraversalContext.Time.EvaluatedConfig) : nullptr)
 				{
 					// The output merger can't finish a frame that has two outputs it can't tell apart, or a pass whose material's image is
@@ -693,13 +735,12 @@ void FMovieGraphDeferredPass::Render(const FMovieGraphTraversalContext& InFrameT
 				
 						auto BufferPipe = MakeShared<FImagePixelPipe, ESPMode::ThreadSafe>();
 				
-						NewView->FinalPostProcessSettings.BufferVisualizationOverviewMaterials.Add(Material);
-				
 						// The operations copy the operators' settings, so that outputs can run them on any thread.
 						TArray<FMovieGraphImageOperation> ImageOperations = UE::MovieGraph::MakeImageOperations(PostProcessPass.Operators);
 
-						// Image operators need more than 8 bits per channel.
-						if (PostProcessPass.bHighPrecisionOutput || !ImageOperations.IsEmpty())
+						// Image operators need more than 8 bits per channel. With 32-bit post processing, the output is 32-bit float too.
+						static const TConsoleVariableData<int32>* CVarPostProcessingColorFormat = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.PostProcessingColorFormat"));
+						if (PostProcessPass.bHighPrecisionOutput || !ImageOperations.IsEmpty() || CVarPostProcessingColorFormat->GetValueOnGameThread() == 1)
 						{
 							HighPrecisionMaterials.Add(Material);
 							BufferPipe->bIsExpecting32BitPixelData = true;
@@ -738,12 +779,25 @@ void FMovieGraphDeferredPass::Render(const FMovieGraphTraversalContext& InFrameT
 						PassSampleState.CompositingSortOrder = SampleState.CompositingSortOrder + 1;
 						BufferPipe->AddEndpoint(MakeForwardingEndpoint(PassSampleState, InTimeData));
 
-						NewView->FinalPostProcessSettings.BufferVisualizationPipes.Add(Material->GetFName(), BufferPipe);
+						if (const TSharedPtr<const Renderer::Requests::FRequest> Request = PostProcessMaterialCapture::CreateRequest(*ViewFamily, *NewView, Material, {BufferPipe->bIsExpecting32BitPixelData}))
+						{
+							PendingCaptureRequests.RemoveAll([](const TWeakPtr<const Renderer::Requests::FRequest>& PendingRequest) { return !PendingRequest.IsValid(); });
+							PendingCaptureRequests.Add(Request);
+
+							PostProcessMaterialCapture::AddPipeCapture(Request.ToSharedRef(), BufferPipe, PostProcessMaterialCapture::ECaptureValues::Data)
+								.Next([BufferPipe, Size = PassSampleState.BackbufferResolution, MaterialName = Material->GetName()](bool bPushed)
+							{
+								if (!bPushed)
+								{
+									UE_LOGF(LogMovieRenderPipeline, Warning, "Failed to capture post process material %ls, writing a blank image instead.", *MaterialName);
+									PushBlankPixels(*BufferPipe, Size);
+								}
+							});
+							++NumValidMaterials;
+						}
 					}
 				}
 
-				int32 NumValidMaterials = NewView->FinalPostProcessSettings.BufferVisualizationPipes.Num();
-				NewView->FinalPostProcessSettings.bBufferVisualizationDumpRequired = NumValidMaterials > 0;
 				NewView->FinalPostProcessSettings.bOverride_PathTracingEnableDenoiser = true;
 
 				// The denoiser is disabled during warm-up frames.

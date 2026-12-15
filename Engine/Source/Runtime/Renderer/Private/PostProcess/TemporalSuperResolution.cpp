@@ -2357,7 +2357,7 @@ FDefaultTemporalUpscaler::FOutputs AddTemporalSuperResolutionPasses(
 	static FName OverviewName = FName("Overview");
 	static FName PerformanceOverviewName = FName("PerformanceOverview");
 	bHasSeparateTranslucency &= 
-		   (!View.Family->EngineShowFlags.As<FVisualizeShowFlags>().VisualizeBuffer    || (View.Family->EngineShowFlags.As<FVisualizeShowFlags>().VisualizeBuffer    && View.CurrentBufferVisualizationMode == OverviewName))
+		   (!View.Family->EngineShowFlags.As<FVisualizeShowFlags>().VisualizeBuffer    || (View.Family->EngineShowFlags.As<FVisualizeShowFlags>().VisualizeBuffer    && View.BufferVisualizationViewMode == OverviewName))
 		&& (!View.Family->EngineShowFlags.As<FVisualizeShowFlags>().VisualizeNanite    || (View.Family->EngineShowFlags.As<FVisualizeShowFlags>().VisualizeNanite    && View.CurrentNaniteVisualizationMode == OverviewName))
 		&& (!View.Family->EngineShowFlags.As<FVisualizeShowFlags>().VisualizeLumen     || (View.Family->EngineShowFlags.As<FVisualizeShowFlags>().VisualizeLumen     && (View.CurrentLumenVisualizationMode  == OverviewName || View.CurrentLumenVisualizationMode == PerformanceOverviewName)))
 		&& (!View.Family->EngineShowFlags.As<FVisualizeShowFlags>().VisualizeGroom     || (View.Family->EngineShowFlags.As<FVisualizeShowFlags>().VisualizeGroom     && View.CurrentGroomVisualizationMode  == OverviewName));
