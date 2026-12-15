@@ -134,8 +134,13 @@ FPreparedDefault FDefaultStructs::Prepare(const UScriptStruct* Struct)
 			Out.Static = DefaultInstance;
 		}
 	}
-	else if (!!(Struct->StructFlags & STRUCT_ZeroConstructor) || Ops == nullptr)
+	else if (!!(Struct->StructFlags & STRUCT_ZeroConstructor))
 	{
+		Out.Kind = FPreparedDefault::EKind::Zeroes;
+	}
+	else if (Ops == nullptr)
+	{
+		// Todo: InitializeStruct() can make non-zero members, e.g. a native struct in a property bag
 		Out.Kind = FPreparedDefault::EKind::Zeroes;
 	}
 	else

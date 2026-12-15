@@ -21,11 +21,7 @@ struct FInterfaceBinding final : FRefCountedCustomBinding
 
 	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override
 	{
-		const void* Default = Base.Get();
-		if (!Default || DiffCustom(Src, Default, Ctx))
-		{
-			Save(Dst, *static_cast<const FScriptInterface*>(Src), Ctx);
-		}
+		Save(Dst, *static_cast<const FScriptInterface*>(Src), Ctx);
 	}
 
 	virtual void LoadCustom(void* Dst, FStructLoadView Src, ECustomLoadMethod Method) const override

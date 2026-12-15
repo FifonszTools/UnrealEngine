@@ -337,7 +337,7 @@ public:
 			FByteReader ObjIt(It.GrabSlice(NumBytes));
 			CHECK(ObjIt.Grab<uint32>() == Magics[3]);
 			FStructSchemaId Schema = { ObjIt.Grab<uint32>() };
-			Objects.Add({ { Schema, Batch }, ObjIt });
+			Objects.Add(FStructView::Make({ Schema, Batch }, ObjIt, It.Peek()));
 		}
 		
 		CHECK(It.Grab<uint32>() == Magics[4]);
@@ -420,6 +420,17 @@ public:
 		PrintLoadStruct(*LoadBatchIds, In, LoadIdx);
 		LoadStruct(&Out, In.Values, In.Schema.Id, *Plans);
 		++LoadIdx;
+	}
+
+	// Constructs the type of the next object as if it was saved without members
+	template<class T>
+	T ConstructMemberless() const
+	{
+		alignas(T) uint8 Buffer[sizeof(T)];
+		ConstructAndLoadStruct(Buffer, FStructView::MakeValues(FMemoryView()), Objects[LoadIdx].Schema.Id, *Plans);
+		T* Tmp = reinterpret_cast<T*>(Buffer);
+		ON_SCOPE_EXIT { Tmp->~T(); };
+		return MoveTemp(*Tmp);
 	}
 
 	const FBatchIds&				GetBatchIds() { return *LoadBatchIds; }
@@ -1519,6 +1530,9 @@ TEST_CASE_NAMED(FNessUeCoreTest, "System::Core::Serialization::Ness::Core", "[Co
 			}, 
 			[](FBatchLoader& Batch)
 			{
+				// Default-constructed when loaded into unconstructed memory
+				CHECK(Batch.ConstructMemberless<FTransform>().Equals(FTransform(), 0.0));
+
 				CHECK(Batch.Load<FTransform>().Equals(FTransform(), 0.0));
 
 				FTransform TranslateY(				FQuat(1, 2, 3, 4), FVector(5, 5, 5), FVector(6, 7, 8));
@@ -2163,6 +2177,83 @@ NESS_TEST_BEGIN_MEMBERS(FPointHolder, FNoState, FNoState)
 	NESS_TEST_MEMBER(Point)
 	NESS_TEST_MEMBER(Int)
 NESS_TEST_END_MEMBERS()
+
+	// Counts the instances that were loaded
+	inline static int32 NumLoaded = 0;
+	static void FinishLoad(FLoadScope&) { ++NumLoaded; }
+};
+
+// Lacks a default constructor, new instances are made by FNoDefaultCtorSerializer::ConstructDefault()
+struct FNoDefaultCtor
+{
+	int32 X;
+	int32 Y;
+	explicit FNoDefaultCtor(int32 InX, int32 InY = 2) : X(InX), Y(InY) {}
+	bool operator==(const FNoDefaultCtor&) const = default;
+};
+NESS_NAME_STRUCT(Ness::Test, FNoDefaultCtor);
+
+struct FNoDefaultCtorSerializer
+{
+NESS_TEST_BEGIN_MEMBERS(FNoDefaultCtor, FNoState, FNoState)
+	NESS_TEST_MEMBER(X)
+	NESS_TEST_MEMBER(Y)
+NESS_TEST_END_MEMBERS()
+
+	static void ConstructDefault(void* Dst) { ::new (Dst) FNoDefaultCtor(1); }
+
+	// Counts the instances that were loaded
+	inline static int32 NumLoaded = 0;
+	static void FinishLoad(FLoadScope&) { ++NumLoaded; }
+};
+
+// Ranges of sparse custom-bound structs. An item that equals the default instance of its type is saved without members.
+struct FMemberlessItems
+{
+	TArray<FPointHolder>	Items;
+	TArray<FNoDefaultCtor>	Unconstructed;
+	bool operator==(const FMemberlessItems&) const = default;
+};
+NESS_NAME_STRUCT(Ness::Test, FMemberlessItems);
+
+struct FMemberlessItemsSerializer
+{
+NESS_TEST_BEGIN_MEMBERS(FMemberlessItems, FNoState, FNoState)
+	NESS_TEST_MEMBER(Items)
+	NESS_TEST_MEMBER(Unconstructed)
+NESS_TEST_END_MEMBERS()
+};
+
+// Dense struct with a sparse custom-bound member, which is saved without members when it equals the baseline's
+struct FDenseOuter
+{
+	FPointHolder	Holder;
+	int32			Int = 0;
+	bool operator==(const FDenseOuter&) const = default;
+};
+NESS_NAME_STRUCT(Ness::Test, FDenseOuter);
+
+struct FDenseOuterSerializer
+{
+NESS_TEST_BEGIN_MEMBERS(FDenseOuter, FNoState, FNoState)
+	NESS_TEST_MEMBER(Holder)
+	NESS_TEST_MEMBER(Int)
+NESS_TEST_END_MEMBERS()
+};
+
+// Pairs that lack a default constructor, since FNDC does, whose elements are constructed when loaded
+struct FMemberlessPairs
+{
+	TArray<TPair<FNDC, FPointHolder>> Pairs;
+	bool operator==(const FMemberlessPairs&) const = default;
+};
+NESS_NAME_STRUCT(Ness::Test, FMemberlessPairs);
+
+struct FMemberlessPairsSerializer
+{
+NESS_TEST_BEGIN_MEMBERS(FMemberlessPairs, FNoState, FNoState)
+	NESS_TEST_MEMBER(Pairs)
+NESS_TEST_END_MEMBERS()
 };
 
 // Only has a super, i.e. zero named members
@@ -2468,6 +2559,94 @@ TEST_CASE_NAMED(FNessMemberwiseTest, "System::Core::Serialization::Ness::Memberw
 				// With context defaults only members that differ from the registered default instance are saved
 				CHECK(Batch.Load(FPointHolder{{-1, -2}, -3}) == FPointHolder{{-1, -2}, 6});
 				CHECK(Batch.Load(FPointHolder{{-1, -2}, -3}) == FPointHolder{{4, 0}, -3});
+			});
+	}
+
+	// A sparse custom-bound struct that equals what it is saved from is saved without members and isn't loaded
+	SECTION("MemberwiseMemberless")
+	{
+		TScopedMemberwiseBinding<TDenseMemberwiseBinding<FDensePointSerializer>> Point;
+		TScopedMemberwiseBinding<TSparseMemberwiseBinding<FPointHolderSerializer>> Holder;
+		TScopedMemberwiseBinding<TSparseMemberwiseBinding<FMemberlessItemsSerializer>> Items;
+		TScopedMemberwiseBinding<TDenseMemberwiseBinding<FDenseOuterSerializer>> Outer;
+
+		// Both the default instance and items that weren't saved are made by ConstructDefault()
+		TOptional<TSparseMemberwiseBinding<FNoDefaultCtorSerializer>> NoDefaultCtor;
+		const FBindId NoDefaultCtorId = BindMemberwise<TSparseMemberwiseBinding<FNoDefaultCtorSerializer>, FDefaultRuntime, true>(NoDefaultCtor);
+		ON_SCOPE_EXIT
+		{
+			FDefaultRuntime::EditDefaults()->Drop(NoDefaultCtorId);
+			GCustoms.DropStruct(NoDefaultCtorId);
+		};
+
+		static const auto MakeItems = []()
+		{
+			// Every other item equals the default instance of its type
+			FMemberlessItems Out;
+			Out.Items = {FPointHolder{{0, 0}, 5}, FPointHolder{}, FPointHolder{{3, 4}, 0}, FPointHolder{}};
+			Out.Unconstructed.Emplace(7, 8);
+			Out.Unconstructed.Emplace(1);
+			Out.Unconstructed.Emplace(1, 9);
+			Out.Unconstructed.Emplace(1, 2);
+			return Out;
+		};
+
+		Run([](FBatchSaver& Batch)
+			{
+				Batch.Defaults = FDefaultRuntime::GetDefaults();
+				Batch.Save(MakeItems());
+
+				// The holder equals the baseline's, a dense struct saves it anyway
+				const FDenseOuter Base{{{1, 2}, 3}, 4};
+				REQUIRE(Batch.SaveDelta(FDenseOuter{Base.Holder, 5}, Base));
+			},
+			[](FBatchLoader& Batch)
+			{
+				// Only the two items of each range that differ from the default instance were saved and are loaded
+				const int32 NumHoldersBefore = FPointHolderSerializer::NumLoaded;
+				const int32 NumNoDefaultCtorsBefore = FNoDefaultCtorSerializer::NumLoaded;
+				CHECK(Batch.Load<FMemberlessItems>() == MakeItems());
+				CHECK(FPointHolderSerializer::NumLoaded - NumHoldersBefore == 2);
+				CHECK(FNoDefaultCtorSerializer::NumLoaded - NumNoDefaultCtorsBefore == 2);
+
+				// The baseline changed the holder after saving, a struct that wasn't saved follows it
+				const FDenseOuter Drifted{{{6, 7}, 8}, 9};
+				const int32 NumHoldersBeforeOuter = FPointHolderSerializer::NumLoaded;
+				CHECK(Batch.Load(Drifted) == FDenseOuter{Drifted.Holder, 5});
+				CHECK(FPointHolderSerializer::NumLoaded == NumHoldersBeforeOuter);
+			});
+	}
+
+	// A pair that lacks a default constructor constructs its elements when loaded.
+	// A default-constructible element that was saved without members is constructed and isn't loaded.
+	SECTION("MemberwiseMemberlessPairElements")
+	{
+		TScopedMemberwiseBinding<TDenseMemberwiseBinding<FDensePointSerializer>> Point;
+		TScopedMemberwiseBinding<TSparseMemberwiseBinding<FPointHolderSerializer>> Holder;
+		BindCustomStructOnce<FNDC, FNDCBinding, FDefaultRuntime>(); // Other test cases bind it once too
+		TScopedDefaultStructBinding<TPair<FNDC, FPointHolder>> Pair;
+		TScopedMemberwiseBinding<TSparseMemberwiseBinding<FMemberlessPairsSerializer>> Pairs;
+
+		static const auto MakePairs = []()
+		{
+			// The holder of the first pair equals the default instance of its type
+			FMemberlessPairs Out;
+			Out.Pairs.Emplace(FNDC(1), FPointHolder{});
+			Out.Pairs.Emplace(FNDC(7), FPointHolder{{3, 4}, 5});
+			return Out;
+		};
+
+		Run([](FBatchSaver& Batch)
+			{
+				Batch.Defaults = FDefaultRuntime::GetDefaults();
+				Batch.Save(MakePairs());
+			},
+			[](FBatchLoader& Batch)
+			{
+				// Only the holder that differs from the default instance was saved and is loaded
+				const int32 NumHoldersBefore = FPointHolderSerializer::NumLoaded;
+				CHECK(Batch.Load<FMemberlessPairs>() == MakePairs());
+				CHECK(FPointHolderSerializer::NumLoaded - NumHoldersBefore == 1);
 			});
 	}
 

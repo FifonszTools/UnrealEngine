@@ -226,12 +226,14 @@ void FStructSchemaBuilder::NoteMembersRecursively(const FBuiltStruct& Struct)
 {
 	checkf(Declaration.Occupancy != EMemberPresence::RequireAll || Struct.NumMembers == Declaration.NumMembers,
 		TEXT("'%s' with %d members noted while declared to always have all %d members"), *AllSchemas.GetDebug().Print(Declaration.Id), Struct.NumMembers, Declaration.NumMembers);
-	MinMembers = FMath::Min(MinMembers, Struct.NumMembers);
-	
+
+	// A struct without members isn't loaded and doesn't decide if the schema is dense
 	if (Struct.NumMembers == 0)
 	{
 		return;
 	}
+
+	MinMembers = FMath::Min(MinMembers, Struct.NumMembers);
 
 	const int32 NumNoted = NotedMembers.Num();
 	int32 NoteIdx = 0;

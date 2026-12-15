@@ -622,7 +622,7 @@ public:
 					}
 					else
 					{
-						Item.Load(Dst.AddDefaulted_GetRef());
+						Item.Load(Dst.Emplace_GetRef());
 					}
 				}
 			}
@@ -1269,8 +1269,13 @@ struct TMemberwiseBinding : TMemberwiseBase<Serializer>, ICustomBinding
 		}
 		else
 		{
-			checkf(false, TEXT("Add a static Serializer::ConstructDefault(void*), e.g. via UE_NESS_CONSTRUCT_DEFAULT_WITH, to load new instances of memberwise-bound types that lack a default constructor"));
+			static_assert(std::is_default_constructible_v<T>, "Add a static Serializer::ConstructDefault(void*), e.g. via UE_NESS_CONSTRUCT_DEFAULT_WITH, to load new instances of memberwise-bound types that lack a default constructor");
 		}
+	}
+
+	virtual void InitCustom(void* Dst) const override
+	{
+		Construct(Dst);
 	}
 
 	// Load custom member with a member pointer or synthetic member without one

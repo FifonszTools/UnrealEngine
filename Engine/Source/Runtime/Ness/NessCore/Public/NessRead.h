@@ -169,6 +169,13 @@ struct FStructView
 {
 	FStructSchemaHandle		Schema;
 	FByteReader				Values;
+
+	static FStructView 		Make(FStructSchemaHandle Schema, FMemoryView Slice)						{ return { Schema, MakeValues(Slice) };	}
+	static FStructView		Make(FStructSchemaHandle Schema, FByteReader Values, const void* End)	{ return { Schema, Values.Peek() == End ? FByteReader(NoValues, NoValues) : Values };}
+	static FByteReader		MakeValues(FMemoryView Slice) 											{ return Slice.IsEmpty() ? FByteReader(NoValues, NoValues) : FByteReader(Slice); }
+	static bool				IsMemberless(FByteReader InValues)										{ return InValues.Peek() == NoValues; }
+	
+	UE_API static const uint8 NoValues[1]; // Memberless sentinel
 };
 
 //////////////////////////////////////////////////////////////////////////
@@ -538,7 +545,7 @@ public:
 	, ByteIt(Data)
 	{}
 
-	FStructView operator*() const { return { Schema, FByteReader(ByteIt.PeekSkippableSlice()) }; }
+	FStructView operator*() const { return FStructView::Make(Schema, ByteIt.PeekSkippableSlice()); }
 	bool operator!=(const FStructRangeIterator& Rhs) const { return ByteIt.Peek() != Rhs.ByteIt.Peek(); };
 	void operator++() { (void)ByteIt.GrabSkippableSlice(); }
 };
@@ -587,12 +594,14 @@ private:
 
 //////////////////////////////////////////////////////////////////////////
 
+struct FStructViewWithMembers : FStructView {};
+
 // Iterates over struct members
 class FMemberReader
 {
 public:
-	explicit FMemberReader(FStructView Struct) : FMemberReader(Struct.Schema.Resolve(), Struct.Values, Struct.Schema.Batch) {}
-	UE_API FMemberReader(const FStructSchema& Schema, FByteReader Values, FSchemaBatchId InBatch);
+	UE_API explicit FMemberReader(FStructView Struct);
+	UE_API explicit FMemberReader(FStructViewWithMembers Struct);
 
 	bool						HasMore() const			{ return MemberIdx < NumMembers; }
 	bool						HasSuper() const		{ return UsesSuper && MemberIdx == 0; }		
@@ -636,6 +645,8 @@ protected: // for unit tests
 #if DO_CHECK
 	const uint32			NumInnerSchemas;		// Number of static structs and enums
 #endif
+
+	FMemberReader(const FStructSchema& Schema, FByteReader Values, FSchemaBatchId InBatch);
 
 	const FMemberType*		GetMemberTypes() const;
 	const FMemberType*		GetRangeTypes() const;

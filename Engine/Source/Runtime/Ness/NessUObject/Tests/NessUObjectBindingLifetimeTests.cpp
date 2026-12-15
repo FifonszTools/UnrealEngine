@@ -5,26 +5,39 @@
 
 #include "Math/Vector.h"
 #include "NessDrainBinding.h"
+#include "NessBindBatch.h"
 #include "NessBindEnum.h"
+#include "NessBindInstancedStruct.h"
 #include "NessBindMap.h"
 #include "NessBindOverridableContainer.h"
 #include "NessBindStruct.h"
+#include "NessBuild.h"
+#include "NessBuildSchema.h"
 #include "NessDeclare.h"
+#include "NessLoad.h"
 #include "NessLog.h"
 #include "NessMount.h"
 #include "NessPropertyBindingFactories.h"
+#include "NessSave.h"
+#include "NessSaveOverridableInternal.h"
+#include "NessSpecify.h"
 #include "NessUObjectDynamicIdsInternal.h"
 #include "NessUObjectGlobals.h"
 #include "NessUObjectStatsInternal.h"
 #include "NessVisitMember.h"
+#include "NessWrite.h"
 #include "Logging/StructuredLog.h"
+#include "Serialization/ArchiveSerializedPropertyChain.h"
+#include "StructUtils/InstancedStruct.h"
 #include "StructUtils/PropertyBag.h"
 #include "Templates/Function.h"
 #include "Tests/TestHarnessAdapter.h"
 #include "UObject/Class.h"
 #include "UObject/Interface.h"
+#include "UObject/OverriddenPropertySet.h"
 #include "UObject/Package.h"
 #include "UObject/PropertyOptional.h"
+#include "UObject/StructOnScope.h"
 #include "UObject/UnrealType.h"
 #include "UObject/UObjectGlobals.h"
 
@@ -1314,6 +1327,203 @@ TEST_CASE_NAMED(FNessUObjectBindQueueTest, "System::Core::Serialization::Ness::U
 
 		DropStruct(Owner);
 		DropStruct(Leaf);
+	}
+}
+
+// Saves a struct and loads it on top of Dst
+static void Roundtrip(FBindId Id, void* Dst, TFunctionRef<FBuiltStruct* (const FSaveContext&)> Save, const FCustomBindings& Customs = GUE.Customs)
+{
+	FScratchAllocator Scratch;
+	const FBindings Bindings(GUE.Schemas, Customs);
+	const FSaveContext Ctx{FBindContext{Bindings, GetUEDynamicIds()}, Scratch, &GUE.Defaults};
+	const FBuiltStruct* Built = Save(Ctx);
+
+	const FBindDeclarations Types(GUE.Enums, Bindings);
+	FSchemasBuilder SchemaBuilders(GIds.Indexer, Types, Scratch, ESchemaFormat::InMemoryNames);
+	SchemaBuilders.NoteStructAndMembers(Id, *Built);
+	FBuiltSchemas Schemas = SchemaBuilders.Build();
+	TArray<FStructId> RuntimeIds = ExtractRuntimeIds(Schemas);
+
+	FWriter Writer(GIds.Indexer, Types, Schemas, ESchemaFormat::InMemoryNames);
+	TArray64<uint8> SchemaData;
+	TArray64<uint8> Values;
+	Writer.WriteSchemas(/* out */ SchemaData);
+	Writer.WriteMembers(/* out */ Values, Id, *Built);
+
+	FSchemaBatchId Batch = MountReadSchemas(ValidateSchemas(MakeMemoryView(SchemaData)));
+	FLoadBatchPtr Plans = CreateLoadPlans(Batch, Bindings, RuntimeIds, ESchemaFormat::InMemoryNames);
+	LoadStruct(Dst, FStructView::MakeValues(MakeMemoryView(Values)), Writer.GetWriteId(Id).Get(), *Plans);
+	Plans.Reset();
+	UnmountReadSchemas(Batch);
+}
+
+TEST_CASE_NAMED(FNessUObjectMapDeltaTest, "System::Core::Serialization::Ness::UObject::MapDelta", "[Core][Ness]")
+{
+	SECTION("ExistingKeyGetsDefaultValue")
+	{
+		// TMap<int64, FLeaf> where FLeaf is a sparse struct with a single int32
+		const UPropertyBag* Leaf = MakeIntBag(TEXT("MapDeltaLeaf"));
+		FPropertyBagPropertyDesc Desc(MakeUniqueMemberName(TEXT("MapDelta")), EPropertyBagContainerType::Map, EPropertyBagPropertyType::Struct, Leaf, CPF_Edit, EPropertyBagPropertyType::Int64);
+		const UPropertyBag* Bag = UPropertyBag::GetOrCreateFromDescs({Desc});
+		const FMapProperty* Map = CastFieldChecked<FMapProperty>(Bag->FindPropertyByName(Desc.Name));
+
+		auto Num = [Map](FStructOnScope& Owner)
+		{
+			return FScriptMapHelper(Map, Map->ContainerPtrToValuePtr<void>(Owner.GetStructMemory())).Num();
+		};
+		auto Value = [Map](FStructOnScope& Owner, int64 Key) -> int32&
+		{
+			FScriptMapHelper Helper(Map, Map->ContainerPtrToValuePtr<void>(Owner.GetStructMemory()));
+			return *static_cast<int32*>(Helper.FindOrAdd(&Key));
+		};
+
+		// The value of key 1 changes from 5 to the type default, which is saved without members
+		FStructOnScope Base(Bag), Src(Bag), Dst(Bag);
+		Value(Base, 1) = 5;
+		Value(Src, 1) = 0;
+		Value(Src, 2) = 7;
+		Bag->CopyScriptStruct(Dst.GetStructMemory(), Base.GetStructMemory());
+
+		FBindId Id = BindStruct(Bag);
+		Roundtrip(Id, Dst.GetStructMemory(), [&](const FSaveContext& Ctx) { return SaveStructDelta(Src.GetStructMemory(), FBaseline(Base.GetStructMemory()), Id, Ctx); });
+		DropStruct(Bag);
+		DropStruct(Leaf);
+
+		CHECK(Num(Dst) == 2);
+		CHECK(Value(Dst, 1) == 0);
+		CHECK(Value(Dst, 2) == 7);
+		CHECK(Num(Dst) == 2); // Value() adds a missing key
+	}
+}
+
+// Saves struct pointers by address, which lets instanced structs roundtrip in memory
+struct FStructPtrBatch
+{
+	template<typename T> struct Tag {};
+
+	static FSoleMemberSpec Spec(Tag<TObjectPtr<const UScriptStruct>>, FDeclId Id)
+	{
+		return {Id, GIds.Members.Id, Specify<uint64>()};
+	}
+
+	static void Save(FMemberBuilder& Out, TObjectPtr<const UScriptStruct> In, const FSaveContext&)
+	{
+		Out.Add(GIds.Members.Id, reinterpret_cast<const uint64&>(In));
+	}
+
+	static constexpr void Plan(Tag<TObjectPtr<const UScriptStruct>>, FMemcpyLoadPlan& Out)
+	{
+		Out.Size = sizeof(TObjectPtr<const UScriptStruct>);
+	}
+};
+
+TEST_CASE_NAMED(FNessUObjectOverrideDeltaTest, "System::Core::Serialization::Ness::UObject::OverrideDelta", "[Core][Ness]")
+{
+	SECTION("DenseStructMemberGetsDefaultValue")
+	{
+		// A class with an atomic struct, which has a sparse struct member with a single int32
+		UScriptStruct* Leaf = NewObject<UScriptStruct>(GetTransientPackage(), MakeUniqueMemberName(TEXT("OverrideLeaf")));
+		FIntProperty* X = new FIntProperty(Leaf, TEXT("X"));
+		Leaf->AddCppProperty(X);
+		Leaf->StaticLink(/*bRelinkExistingProperties*/ true);
+
+		UScriptStruct* Atomic = NewObject<UScriptStruct>(GetTransientPackage(), MakeUniqueMemberName(TEXT("OverrideAtomic")));
+		Atomic->StructFlags = EStructFlags(Atomic->StructFlags | STRUCT_Atomic);
+		FStructProperty* AtomicLeaf = new FStructProperty(Atomic, TEXT("Leaf"));
+		AtomicLeaf->Struct = Leaf;
+		Atomic->AddCppProperty(AtomicLeaf);
+		Atomic->StaticLink(/*bRelinkExistingProperties*/ true);
+
+		UClass* Class = NewObject<UClass>(GetTransientPackage(), MakeUniqueMemberName(TEXT("OverrideClass")), RF_Transient);
+		Class->SetSuperStruct(UObject::StaticClass());
+		FStructProperty* ClassAtomic = new FStructProperty(Class, TEXT("Atomic"));
+		ClassAtomic->Struct = Atomic;
+		Class->AddCppProperty(ClassAtomic);
+		Class->Bind();
+		Class->StaticLink(/*bRelinkExistingProperties*/ true);
+		Class->AssembleReferenceTokenStream();
+
+		auto Value = [=](UObject* Object) -> int32&
+		{
+			void* Struct = ClassAtomic->ContainerPtrToValuePtr<void>(Object);
+			return *X->ContainerPtrToValuePtr<int32>(AtomicLeaf->ContainerPtrToValuePtr<void>(Struct));
+		};
+
+		// The instance replaces the atomic struct and its leaf changes from 5 to the type default
+		UObject* Arch = NewObject<UObject>(GetTransientPackage(), Class);
+		UObject* Src = NewObject<UObject>(GetTransientPackage(), Class);
+		UObject* Dst = NewObject<UObject>(GetTransientPackage(), Class);
+		Value(Arch) = 5;
+		Value(Src) = 0;
+		Value(Dst) = 5;
+
+		FOverriddenPropertySet Overrides(Src);
+		FArchiveSerializedPropertyChain Chain;
+		Overrides.RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Replace, &Chain, ClassAtomic);
+
+		FBindId Id = BindStruct(Class);
+		Roundtrip(Id, Dst, [&](const FSaveContext& Ctx) { return SaveStructOverrides(Overrides, FBaseline(Arch), Id, Ctx); });
+		DropStruct(Class);
+		DropStruct(Atomic);
+		DropStruct(Leaf);
+
+		CHECK(Value(Dst) == 0);
+	}
+
+	SECTION("ReplacedInstancedStructGetsDefaultValue")
+	{
+		// A class with an instanced struct, which holds a sparse struct with a single int32
+		UScriptStruct* Leaf = NewObject<UScriptStruct>(GetTransientPackage(), MakeUniqueMemberName(TEXT("OverrideLeaf")));
+		FIntProperty* X = new FIntProperty(Leaf, TEXT("X"));
+		Leaf->AddCppProperty(X);
+		Leaf->StaticLink(/*bRelinkExistingProperties*/ true);
+
+		UClass* Class = NewObject<UClass>(GetTransientPackage(), MakeUniqueMemberName(TEXT("OverrideClass")), RF_Transient);
+		Class->SetSuperStruct(UObject::StaticClass());
+		FStructProperty* ClassInstanced = new FStructProperty(Class, TEXT("Instanced"));
+		ClassInstanced->Struct = TBaseStructure<FInstancedStruct>::Get();
+		Class->AddCppProperty(ClassInstanced);
+		Class->Bind();
+		Class->StaticLink(/*bRelinkExistingProperties*/ true);
+		Class->AssembleReferenceTokenStream();
+
+		auto Value = [=](UObject* Object) -> int32&
+		{
+			FInstancedStruct* Instanced = ClassInstanced->ContainerPtrToValuePtr<FInstancedStruct>(Object);
+			if (!Instanced->IsValid())
+			{
+				Instanced->InitializeAs(Leaf);
+			}
+			return *X->ContainerPtrToValuePtr<int32>(Instanced->GetMutableMemory());
+		};
+
+		// The instance replaces the instanced struct and its leaf changes from 5 to the type default
+		UObject* Arch = NewObject<UObject>(GetTransientPackage(), Class);
+		UObject* Src = NewObject<UObject>(GetTransientPackage(), Class);
+		UObject* Dst = NewObject<UObject>(GetTransientPackage(), Class);
+		Value(Arch) = 5;
+		Value(Src) = 0;
+		Value(Dst) = 5;
+
+		FOverriddenPropertySet Overrides(Src);
+		FArchiveSerializedPropertyChain Chain;
+		Overrides.RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Replace, &Chain, ClassInstanced);
+
+		// Already bound when Ness is enabled
+		TOptional<TScopedStructBinding<FInstancedStruct, FDefaultRuntime>> InstancedStruct;
+		if (!GUE.Customs.FindStruct(GIds.Structs.InstancedStruct))
+		{
+			InstancedStruct.Emplace(GIds.Structs.InstancedStruct);
+		}
+		TCustomPropertyBindings<FStructPtrBatch> Customs(GUE.Customs);
+		FBindId Id = BindStruct(Class);
+		BindStruct(Leaf);
+		Roundtrip(Id, Dst, [&](const FSaveContext& Ctx) { return SaveStructOverrides(Overrides, FBaseline(Arch), Id, Ctx); }, Customs.Overlay);
+		DropStruct(Class);
+		DropStruct(Leaf);
+
+		CHECK(ClassInstanced->ContainerPtrToValuePtr<FInstancedStruct>(Dst)->IsValid()); // Value() makes a missing instance
+		CHECK(Value(Dst) == 0);
 	}
 }
 

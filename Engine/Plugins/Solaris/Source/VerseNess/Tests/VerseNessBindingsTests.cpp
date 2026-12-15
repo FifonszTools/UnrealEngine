@@ -185,7 +185,7 @@ static bool RoundtripDynValue(const FDynamicallyTypedValue& Src)
 	// Loaded on top of another value, which every saved value must replace
 	FDynamicallyTypedValue Dst = MakeTypedValue(FRuntimeTypeInt64::Get());
 	*static_cast<int64*>(Dst.GetDataPointer()) = 7;
-	LoadStruct(&Dst, FByteReader(FMemoryView(MemberBytes.GetData(), (uint64)MemberBytes.Num())), WriteId, *Plans);
+	LoadStruct(&Dst, FStructView::MakeValues(FMemoryView(MemberBytes.GetData(), (uint64)MemberBytes.Num())), WriteId, *Plans);
 
 	Plans.Reset();
 	UnmountReadSchemas(Batch);

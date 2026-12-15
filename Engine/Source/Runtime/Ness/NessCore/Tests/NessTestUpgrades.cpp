@@ -331,7 +331,7 @@ public:
 			FByteReader RootIt(It.GrabSlice(NumBytes));
 			CHECK(RootIt.Grab<uint32>() == TestMagics[3]);
 			FStructSchemaId Schema = { RootIt.Grab<uint32>() };
-			Roots.Add({ { Schema, Batch }, RootIt });
+			Roots.Add(FStructView::Make({ Schema, Batch }, RootIt, It.Peek()));
 		}
 		
 		CHECK(It.Grab<uint32>() == TestMagics[4]);

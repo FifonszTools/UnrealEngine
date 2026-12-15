@@ -67,6 +67,7 @@ struct TCustomBinding : CustomBinding
 
 	static constexpr uint32 N = sizeof(CustomBinding::MemberIds) / sizeof(CustomBinding::MemberIds[0]);
 	static constexpr bool bFastLoad = requires(FMemcpyLoadPlan& O) { CustomBinding::Plan(O); };
+	static_assert(!bFastLoad || GetOccupancyOf<CustomBinding>() == EMemberPresence::RequireAll, "Only structs that always save all members can load via memcpy");
 
 	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, TDependent<T>::Baseline Base, const FSaveContext& Ctx) override
 	{

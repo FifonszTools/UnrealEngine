@@ -108,23 +108,17 @@ FDelegateBinding::FDelegateBinding(TPropertySpecifier<2>& Out)
 void FDelegateBinding::Save(FMemberBuilder& Dst, const FScriptDelegate& Src, const FScriptDelegate* Default, const FSaveContext& Ctx) const
 {
 	FDelegateAccess::FReadScope Scope(Src);
-	if (FName Function = Src.*GDelegateFunctionName; Function != FName())
-	{
-		Dst.AddStruct(GIds.Members.Object, GIds.Structs.WeakObjectPtr, SaveStruct(&(Src.*GDelegateObject), GIds.Structs.WeakObjectPtr, Ctx));
-		Dst.AddStruct(GIds.Members.Function, GIds.Structs.Name, SaveStruct(&Function, GIds.Structs.Name, Ctx));
-	}
+	Dst.AddStruct(GIds.Members.Object, GIds.Structs.WeakObjectPtr, SaveStruct(&(Src.*GDelegateObject), GIds.Structs.WeakObjectPtr, Ctx));
+	Dst.AddStruct(GIds.Members.Function, GIds.Structs.Name, SaveStruct(&(Src.*GDelegateFunctionName), GIds.Structs.Name, Ctx));
 }
 
 void FDelegateBinding::Load(FScriptDelegate& Dst, FStructLoadView Src, ECustomLoadMethod Method) const
 {
 	FMemberLoader Members(Src);
-	if (Members.HasMore())
-	{
-		FDelegateAccess::FWriteScope Scope(Dst);
-		LoadStruct(&(Dst.*GDelegateObject), Members.GrabStruct());
-		LoadStruct(&(Dst.*GDelegateFunctionName), Members.GrabStruct());
-	}
-	else
+	FDelegateAccess::FWriteScope Scope(Dst);
+	LoadStruct(&(Dst.*GDelegateObject), Members.GrabStruct());
+	LoadStruct(&(Dst.*GDelegateFunctionName), Members.GrabStruct());
+	if ((Dst.*GDelegateFunctionName).IsNone())
 	{
 		Dst.Clear();
 	}
@@ -282,11 +276,7 @@ struct FMulticastSparseDelegateBinding final : FRefCountedCustomBinding
 
 	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override
 	{
-		const void* Default = Base.Get();
-		if (!Default || DiffCustom(Src, Default, Ctx))
-		{
-			Save(Dst, *static_cast<const FSparseDelegate*>(Src), Ctx);
-		}
+		Save(Dst, *static_cast<const FSparseDelegate*>(Src), Ctx);
 	}
 
 	virtual void LoadCustom(void* Dst, FStructLoadView Src, ECustomLoadMethod Method) const override
@@ -331,12 +321,13 @@ struct FMulticastSparseDelegateBinding final : FRefCountedCustomBinding
 			Dst.*GSparseDelegateIsBound = false;
 		}
 
+		// An unbound delegate is saved without invocations
 		FMemberLoader Members(Src);
-		if (Members.HasMore())
+		FMulticastScriptDelegate Tmp;
+		LoadMulticastDelegate(Tmp, Members);
+		if (Tmp.IsBound())
 		{
 			UObject* Owner = FSparseDelegateStorage::ResolveSparseOwner(Dst, OwningClassName, DelegateName);
-			FMulticastScriptDelegate Tmp;
-			LoadMulticastDelegate(Tmp, Members);
 			FSparseDelegateStorage::SetMulticastDelegate(Owner, DelegateName, MoveTemp(Tmp));
 			Dst.*GSparseDelegateIsBound = true;
 		}

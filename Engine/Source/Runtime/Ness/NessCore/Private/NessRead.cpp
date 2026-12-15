@@ -61,6 +61,37 @@ const FMemberType*	FMemberReader::GetRangeTypes() const	{ return FStructSchema::
 const FSchemaId*	FMemberReader::GetInnerSchemas() const	{ return FStructSchema::GetInnerSchemas(Footer, NumMembers, NumRangeTypes, NumMembers - UsesSuper); }
 const FMemberId*	FMemberReader::GetMemberNames() const	{ return FStructSchema::GetMemberNames(Footer, NumMembers, NumRangeTypes); }
 
+const uint8 FStructView::NoValues[1] = {};
+
+FMemberReader::FMemberReader(FStructView Struct)
+: FMemberReader(Struct.Schema.Resolve(), Struct.Values, Struct.Schema.Batch)
+{
+	if (FStructView::IsMemberless(Struct.Values))
+	{
+		// All members were read
+		MemberIdx = NumMembers;
+		RangeTypeIdx = NumRangeTypes;
+#if DO_CHECK
+		InnerSchemaIdx = NumInnerSchemas;
+#endif
+	}
+	else if (IsSparse)
+	{
+		SkipMissingSparseMembers();
+	}
+}
+
+FMemberReader::FMemberReader(FStructViewWithMembers Struct)
+: FMemberReader(Struct.Schema.Resolve(), Struct.Values, Struct.Schema.Batch)
+{
+	checkSlow(NumMembers == 0 || !FStructView::IsMemberless(Struct.Values));
+
+	if (IsSparse)
+	{
+		SkipMissingSparseMembers();
+	}
+}
+
 FMemberReader::FMemberReader(const FStructSchema& Schema, FByteReader Values, FSchemaBatchId InBatch)
 : Footer(Schema.Footer)
 , Batch(InBatch)
@@ -78,11 +109,6 @@ FMemberReader::FMemberReader(const FStructSchema& Schema, FByteReader Values, FS
 	check(InnerSchemaIdx <= NumInnerSchemas);
 #endif
 	checkf(NumRangeTypes != 0xFFFFu, TEXT("GrabRangeTypes() doesn't check for wrap-around"));
-
-	if (IsSparse)
-	{
-		SkipMissingSparseMembers();
-	}
 }
 
 FOptionalMemberId FMemberReader::PeekName() const
@@ -199,7 +225,7 @@ FStructView FMemberReader::GrabStruct()
 
 	AdvanceToNextMember();
 
-	return { { Struct, Batch }, FByteReader(Values) };
+	return FStructView::Make({ Struct, Batch }, Values);
 }
 
 TConstArrayView<FMemberType> FMemberReader::GrabRangeTypes()

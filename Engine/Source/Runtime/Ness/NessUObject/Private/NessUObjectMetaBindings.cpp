@@ -1412,10 +1412,8 @@ FPropertyBagContainerTypesBinding::FPropertyBagContainerTypesBinding(TPropertySp
 
 void FPropertyBagContainerTypesBinding::Save(FMemberBuilder& Dst, const FPropertyBagContainerTypes& Src, const FPropertyBagContainerTypes* /*Default*/, const FSaveContext& Ctx) const
 {
-	if (Src.Num() > 0)
-	{
-		Dst.AddRange(MemberIds[0], BuildEnumRange(Ctx.Scratch, ContainerTypeEnumId, MakeArrayView(Src.begin(), static_cast<int32>(Src.Num()))));
-	}
+	// Saved even if empty, a struct without members isn't loaded
+	Dst.AddRange(MemberIds[0], BuildEnumRange(Ctx.Scratch, ContainerTypeEnumId, MakeArrayView(Src.begin(), static_cast<int32>(Src.Num()))));
 }
 
 void FPropertyBagContainerTypesBinding::Load(FPropertyBagContainerTypes& Dst, FStructLoadView Src, ECustomLoadMethod) const

@@ -195,7 +195,7 @@ public:
 	, ByteIt(Data)
 	{}
 
-	FStructLoadView operator*() const { return { Schema, FByteReader(ByteIt.PeekSkippableSlice()) }; }
+	FStructLoadView operator*() const { return { Schema, FStructView::MakeValues(ByteIt.PeekSkippableSlice()) }; }
 	bool operator!=(const FStructRangeLoadIterator& Rhs) const { return ByteIt.Peek() != Rhs.ByteIt.Peek(); };
 	void operator++() { (void)ByteIt.GrabSkippableSlice(); }
 };
@@ -205,6 +205,7 @@ public:
 class FMemberLoader
 {
 public:
+	// @pre the struct has members, unless its schema has none. LoadStruct() handles a struct without members.
 	UE_API explicit FMemberLoader(FStructLoadView Struct);
 
 	bool							HasMore() const				{ return Reader.HasMore(); }

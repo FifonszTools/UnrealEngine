@@ -233,6 +233,9 @@ enum ECustomLoadMethod { Construct, Assign };
 /// * custom delta semantics
 /// * other runtime representations than struct/class, e.g. serialize database
 /// * optimizations of very common structs
+///
+/// A struct saved without members won't be loaded.
+/// SaveCustom() must save a difference if DiffCustom() returns true.
 struct ICustomBinding
 {
 	virtual ~ICustomBinding() {}
@@ -240,11 +243,9 @@ struct ICustomBinding
 	virtual void	LoadCustom(void* Dst, FStructLoadView Src, ECustomLoadMethod Method) const = 0;
 	virtual bool	DiffCustom(const void* StructA, const void* StructB, const FBindContext& Ctx) const = 0;
 
-	// Overload to load via a single memcpy call instead of LoadCustom, Out.Offset is 0 by default
-	virtual void	PlanCustom(FMemcpyLoadPlan& Out) const {}
-
-	// Overload to track the first or all diffing members, see FDiffTree
-	UE_API virtual bool	DiffCustom(const void* StructA, const void* StructB, FDiffContext& Ctx) const;
+	UE_API	virtual void	InitCustom(void* Dst) const; // Overload to construct a struct that was saved without members
+			virtual void	PlanCustom(FMemcpyLoadPlan& Out) const {} // Overload to load via a single memcpy call instead of LoadCustom, Out.Offset is 0 by default. Requires EMemberPresence::RequireAll.
+	UE_API	virtual bool	DiffCustom(const void* StructA, const void* StructB, FDiffContext& Ctx) const; // Overload to track the first or all diffing members, see FDiffTree			
 	
 };
 

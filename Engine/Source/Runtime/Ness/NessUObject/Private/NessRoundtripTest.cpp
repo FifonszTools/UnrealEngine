@@ -402,7 +402,7 @@ public:
 			verify(ObjIt.Grab<uint32>() == FMagics::SliceMarker);
 			FStructSchemaId Id = { ObjIt.Grab<uint32>() };
 			check(Id != FStructSchemaId{});
-			Objects.Add({ { Id, Batch }, ObjIt });
+			Objects.Add(FStructView::Make({ Id, Batch }, ObjIt, It.Peek()));
 		}
 		check(!Objects.IsEmpty());
 		
@@ -2100,7 +2100,7 @@ public:
 	{	
 		FByteReader ObjIt(It.GrabSlice(NumBytes));
 		FStructSchemaId Schema = { ObjIt.Grab<uint32>() };
-		OutObjects.Add({ { Schema, Batch }, ObjIt });
+		OutObjects.Add(FStructView::Make({ Schema, Batch }, ObjIt, It.Peek()));
 	}
 	
 	return Batch;
@@ -2199,7 +2199,7 @@ public:
 				FByteReader ObjIt(It.GrabSlice(NumBytes));
 				verify(ObjIt.Grab<uint32>() == FMagics::SliceMarker);
 				FStructSchemaId Id = { ObjIt.Grab<uint32>() };
-				Objects.Add({ { Id, Batch }, ObjIt });
+				Objects.Add(FStructView::Make({ Id, Batch }, ObjIt, It.Peek()));
 			}
 		}
 
@@ -2212,7 +2212,7 @@ public:
 				FByteReader InstanceIt(It.GrabSlice(NumBytes));
 				(void)InstanceIt.Grab<uint32>(); // object index
 				const FStructSchemaId DefaultInstanceId = { InstanceIt.Grab<uint32>() };
-				DefaultInstances.Add({ { DefaultInstanceId, Batch }, InstanceIt });
+				DefaultInstances.Add(FStructView::Make({ DefaultInstanceId, Batch }, InstanceIt, It.Peek()));
 			}
 		}
 
@@ -2224,7 +2224,7 @@ public:
 			{
 				FByteReader BagIt(It.GrabSlice(NumBytes));
 				const FStructSchemaId PropertyBagId = { BagIt.Grab<uint32>() };
-				PropertyBags.Add({ { PropertyBagId, Batch }, BagIt });
+				PropertyBags.Add(FStructView::Make({ PropertyBagId, Batch }, BagIt, It.Peek()));
 			}
 		}
 

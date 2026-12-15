@@ -222,35 +222,29 @@ struct TSetPropertyBinding : IItemRangeBinding, FRefCountedCustomBinding
 		TArray<uint8, TInlineAllocator<64>> TmpData;
 		TmpData.SetNumUninitialized(Inner.Size);
 		void* Tmp = TmpData.GetData();
-		Inner.InitItem(Tmp);
 
 		auto HashFn = MakeHashFn(Inner);
 		auto IdenticalFn = MakeIdenticalFn(Inner);
-		auto ConstructFn = [this, Tmp](void* Elem)
-		{
-			FMemory::Memcpy(Elem, Tmp, Inner.Size);	// Move construct Elem (assuming trivial relocatability)
-			Inner.InitItem(Tmp);					// Reinit moved from tmp
-		};
 
 		if constexpr (ElemKind == EPropertyKind::Range)
 		{
 			TConstArrayView<FRangeBinding> InnerBindings = Range.InnerBindings;
 			for (FRangeLoadView Item : Src.AsRanges())
 			{
+				TScopedItem Scope(Inner, Tmp);
 				LoadRange(Tmp, Item, InnerBindings);
-				Dst.FindOrAdd(Tmp, Layout, HashFn, IdenticalFn, ConstructFn);
+				Dst.FindOrAdd(Tmp, Layout, HashFn, IdenticalFn, [&Scope](void* Elem) { Scope.Relocate(Elem); });
 			}
 		}
 		else
 		{
 			for (FStructLoadView Item : Src.AsStructs())
 			{
+				TScopedItem Scope(Inner, Tmp);
 				LoadStruct(Tmp, Item);
-				Dst.FindOrAdd(Tmp, Layout, HashFn, IdenticalFn, ConstructFn);
+				Dst.FindOrAdd(Tmp, Layout, HashFn, IdenticalFn, [&Scope](void* Elem) { Scope.Relocate(Elem); });
 			}
 		}
-
-		Inner.DestroyItem(Tmp);
 	}
 
 	inline void Remove(FScriptSet& Dst, FRangeLoadView Src) const requires(bLeaves)
@@ -265,11 +259,11 @@ struct TSetPropertyBinding : IItemRangeBinding, FRefCountedCustomBinding
 	{
 		TArray<uint8, TInlineAllocator<64>> Buffer;
 		Buffer.SetNumUninitialized(Inner.Size);
-		Inner.InitItem(Buffer.GetData());
 		void* Tmp = Buffer.GetData();
 
 		if constexpr (ElemKind == EPropertyKind::Range)
 		{
+			TScopedItem Scope(Inner, Tmp);
 			TConstArrayView<FRangeBinding> Inners = Range.InnerBindings;
 			for (FRangeLoadView Item : Src.AsRanges())
 			{
@@ -281,12 +275,11 @@ struct TSetPropertyBinding : IItemRangeBinding, FRefCountedCustomBinding
 		{
 			for (FStructLoadView Item : Src.AsStructs())
 			{
+				TScopedItem Scope(Inner, Tmp);
 				LoadStruct(Tmp, Item);
 				RemoveElem(Dst, Tmp);
 			}
 		}
-
-		Inner.DestroyItem(Tmp);
 	}
 
 	inline void DestroyRemoved(FScriptSet& Dst, int32 Idx) const

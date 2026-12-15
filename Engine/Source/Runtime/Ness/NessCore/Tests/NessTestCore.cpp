@@ -351,7 +351,7 @@ public:
 			FByteReader ObjIt(It.GrabSlice(NumBytes));
 			CHECK(ObjIt.Grab<uint32>() == TestMagics[3]);
 			FStructSchemaId Schema = { ObjIt.Grab<uint32>() };
-			Objects.Add({ { Schema, Batch }, ObjIt });
+			Objects.Add(FStructView::Make({ Schema, Batch }, ObjIt, It.Peek()));
 		}
 		
 		CHECK(It.Grab<uint32>() == TestMagics[4]);
@@ -1885,7 +1885,7 @@ static FSchemaBatchId ParseBatch(TArray64<uint8>& OutData, TArray<FStructView>& 
 	{	
 		FByteReader ObjIt(It.GrabSlice(NumBytes));
 		FStructSchemaId Schema = { ObjIt.Grab<uint32>() };
-		OutObjects.Add({ { Schema, Batch }, ObjIt });
+		OutObjects.Add(FStructView::Make({ Schema, Batch }, ObjIt, It.Peek()));
 	}
 	
 	return Batch;

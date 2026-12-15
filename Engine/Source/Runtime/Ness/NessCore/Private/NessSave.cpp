@@ -217,6 +217,14 @@ const FStructDeclaration& SaveSuperStructDelta(FMemberBuilder& Out, const void* 
 
 //////////////////////////////////////////////////////////////////////////
 
+// A struct without members isn't loaded, so one that differs from its baseline must save a member
+static void SaveCustomDiff(ICustomBinding& Custom, FMemberBuilder& Out, const void* Struct, FValidBaseline Base, FBindId Id, const FSaveContext& Ctx)
+{
+	Custom.SaveCustom(Out, Struct, Base, Ctx);
+	checkf(!Out.IsEmpty() || (Ctx.GetDeclaration(Id).NumMembers == 0 && !Ctx.GetDeclaration(Id).Super), TEXT("The custom binding of '%s' saved no members of a struct that differs from its baseline"), *Ctx.GetDebug().Print(Id));
+}
+
+// Saves nothing if the struct equals its baseline or, lacking one, the default instance of its type
 template<typename BaselineType, typename ContextType>
 void SaveCustom(ICustomBinding& Custom, FMemberBuilder& Out, const void* Struct, BaselineType Base, FBindId Id, const ContextType& Ctx)
 {
@@ -224,18 +232,19 @@ void SaveCustom(ICustomBinding& Custom, FMemberBuilder& Out, const void* Struct,
 	{
 		if (Custom.DiffCustom(Struct, Base.Get(), Ctx))
 		{
-			Custom.SaveCustom(Out, Struct, Base, Ctx);
+			SaveCustomDiff(Custom, Out, Struct, Base, Id, Ctx);
 		}
 	}
 	else if (const void* Default = Ctx.GetDefault(Id))
 	{
 		if (Custom.DiffCustom(Struct, Default, Ctx))
 		{
-			Custom.SaveCustom(Out, Struct, FValidBaseline(Default), Ctx);
+			SaveCustomDiff(Custom, Out, Struct, FValidBaseline(Default), Id, Ctx);
 		}
 	}
 	else
 	{
+		// A binding may save nothing here, e.g. for a null value, since loading then leaves a new instance as it is
 		Custom.SaveCustom(Out, Struct, FNoBaseline{}, Ctx);
 	}
 }
@@ -247,7 +256,7 @@ void SaveCustomIfDiff(ICustomBinding& Custom, FMemberBuilder& Out, const void* S
 {
 	if (Custom.DiffCustom(Struct, Base.Get(), Ctx))
 	{
-		Custom.SaveCustom(Out, Struct, Base, Ctx);
+		SaveCustomDiff(Custom, Out, Struct, Base, Id, Ctx);
 	}
 }
 

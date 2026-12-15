@@ -38,6 +38,11 @@ uint32 FSchemaBinding::CalculateSize() const
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
+void ICustomBinding::InitCustom(void* Dst) const
+{
+	checkf(false, TEXT("A struct saved without members is loaded into unconstructed memory. Its custom binding must overload InitCustom() to construct it."));
+}
+
 bool ICustomBinding::DiffCustom(const void* StructA, const void* StructB, FDiffContext& Ctx) const
 {
 	// Use faster non-tracking diff used by delta saving by default
@@ -356,6 +361,10 @@ FCustomBindings::~FCustomBindings() {}
 
 void FCustomBindings::BindStruct(FBindId Id, ICustomBinding& Binding, FStructDeclarationPtr&& Declaration, TConstArrayView<FInnerStruct> LoweredInners)
 {
+	// A struct that is saved without members isn't loaded
+	checkf(Declaration->Occupancy == EMemberPresence::AllowSparse || Declaration->NumMembers > 0,
+		TEXT("'%s' requires all members but declares none"), *Map.Debug.Print(Id));
+
 	FInnersHandle StoredInners = StoreInners(/* out */ BottomInners, LoweredInners);
 	check(Algo::Compare(LoweredInners, FetchInners(BottomInners, StoredInners)));
 	Map.Bind(Id, Binding, MoveTemp(Declaration), StoredInners);

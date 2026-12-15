@@ -175,7 +175,10 @@ static void SaveSchemaBoundStructOverrides(FMemberBuilder& Out, const void* Stru
 		}
 		else
 		{
-			SaveNamedMembers(Out, Struct, It, Declaration.GetMemberOrder(), Ctx);
+			// Loaded on top of archetype values, not default instances
+			FSaveContext NoDefaults(Ctx);
+			NoDefaults.Defaults = nullptr;
+			SaveNamedMembers(Out, Struct, It, Declaration.GetMemberOrder(), NoDefaults);
 		}
 	}
 }
@@ -189,7 +192,10 @@ static const FStructDeclaration& SaveStructOverrides(FMemberBuilder& Out, const 
 	{
 		if (IsOverridden(Override))
 		{
-			Binding.AsMutableCustomForSave().SaveCustom(Out, Struct, Base, Ctx);
+			// Without baseline it's loaded on top of archetype values, not default instances
+			FSaveContext NoDefaults(Ctx);
+			NoDefaults.Defaults = nullptr;
+			Binding.AsMutableCustomForSave().SaveCustom(Out, Struct, Base, Base.Get() ? Ctx : NoDefaults);
 		}
 	}
 	else

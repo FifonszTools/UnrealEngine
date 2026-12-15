@@ -300,7 +300,7 @@ public:
 	FSourceStructRangeReader(FStructRange Structs, uint64 Num) : SourceIt(Structs.Source), NumLeft(Num) {}
 
 	bool			HasMore() const							{ return NumLeft > 0; }
-	FStructView		GrabView(FStructSchemaHandle Schema)	{ return {Schema, FByteReader(GrabSlice())}; }	
+	FStructView		GrabView(FStructSchemaHandle Schema)	{ return FStructView::Make(Schema, GrabSlice()); }	
 	FMemoryView		GrabSlice()
 	{
 		check(NumLeft);
@@ -1729,7 +1729,7 @@ static FStructRange LoosenStructRangeOnly(FLooseNestedRange Range, FSchemaId Sch
 	{
 		const FMemoryView Bytes = SourceIt.GrabSlice();
 		Out[Idx].Meta.Num = Bytes.GetSize();
-		Out[Idx].Data.Struct.Source = static_cast<const uint8*>(Bytes.GetData());
+		Out[Idx].Data.Struct.Source = FStructView::MakeValues(Bytes).Peek();
 	}
 	return { .Loose = Out };
 }

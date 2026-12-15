@@ -565,15 +565,8 @@ void FVerseFunctionBinding::Save(FMemberBuilder& Dst, const FVerseFunction& Src,
 
 void FVerseFunctionBinding::Load(FVerseFunction& Dst, FStructLoadView Src, ECustomLoadMethod Method) const
 {
-	FMemberLoader Members(Src);
-	if (!Members.HasMore())
-	{
-		// Equals what it was saved from, e.g. as a member of a dense struct.
-		// Todo: Remove this branch once a struct that was saved without members is no longer loaded
-		return;
-	}
-
 	::Verse::FLegacyFunction& Function = Dst.GetLegacyFunction();
+	FMemberLoader Members(Src);
 	if (Members.PeekName() == ToOptional(MemberIds[0]))
 	{
 		Function = ::Verse::FLegacyFunction();
@@ -717,22 +710,15 @@ void FDynamicallyTypedValueBinding::LoadCustom(void* Dst, FStructLoadView Src, E
 	Type& Value = *static_cast<Type*>(Dst);
 
 	FMemberLoader Members(Src);
-	if (!Members.HasMore())
-	{
-		// Equals what it was saved from, e.g. as a member of a dense struct.
-		// Todo: Remove this branch once a struct that was saved without members is no longer loaded
-		return;
-	}
-
 	if (Members.PeekKind() == EMemberKind::Leaf && Members.PeekType().AsLeaf().Type != ELeafType::Enum)
 	{
 		// The type of the leaf conveys the kind
-		const FLeafView Leaf = Members.GrabLeaf();
-		if (Leaf.Leaf == ReflectLeaf<bool>)						LoadLeafValue<bool>(Value, FRuntimeTypeLogic::Get(), Leaf);
-		else if (Leaf.Leaf == ReflectLeaf<double>)				LoadLeafValue<double>(Value, FRuntimeTypeFloat::Get(), Leaf);
-		else if (Leaf.Leaf == ReflectLeaf<verse::char8>)		LoadLeafValue<verse::char8>(Value, FRuntimeTypeChar8::Get(), Leaf);
-		else if (Leaf.Leaf == ReflectLeaf<verse::char32>)		LoadLeafValue<verse::char32>(Value, FRuntimeTypeChar32::Get(), Leaf);
-		else													LoadLeafValue<int64>(Value, FRuntimeTypeInt64::Get(), Leaf);
+		const FLeafView In = Members.GrabLeaf();
+		if (In.Leaf == ReflectLeaf<bool>)						LoadLeafValue<bool>(Value, FRuntimeTypeLogic::Get(), In);
+		else if (In.Leaf == ReflectLeaf<double>)				LoadLeafValue<double>(Value, FRuntimeTypeFloat::Get(), In);
+		else if (In.Leaf == ReflectLeaf<verse::char8>)			LoadLeafValue<verse::char8>(Value, FRuntimeTypeChar8::Get(), In);
+		else if (In.Leaf == ReflectLeaf<verse::char32>)			LoadLeafValue<verse::char32>(Value, FRuntimeTypeChar32::Get(), In);
+		else													LoadLeafValue<int64>(Value, FRuntimeTypeInt64::Get(), In);
 		return;
 	}
 

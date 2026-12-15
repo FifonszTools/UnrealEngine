@@ -579,6 +579,7 @@ struct FTransformBinding : ICustomBinding
 	UE_API void	Load(FTransform& Dst, FStructLoadView Src, ECustomLoadMethod Method) const;
 	UE_API bool Diff(const FTransform& A, const FTransform& B, FDiffContext& Ctx) const;
 	inline static  bool Diff(const FTransform& A, const FTransform& B, const FBindContext&) { return !A.Equals(B, 0.0); }
+	virtual void InitCustom(void* Dst) const override { ::new (Dst) FTransform(); }
 };
 
 //////////////////////////////////////////////////////////////////////////
@@ -883,7 +884,7 @@ struct TBaseDeltaBinding : ICustomBinding, FBaseDeltaBinding
 		{
 			if constexpr (std::is_default_constructible_v<T>)
 			{
-				T Tmp;
+				T Tmp{};
 				LoadStruct(&Tmp, Item);
 				ApplyItem<Op>(Out, MoveTemp(Tmp));
 			}
@@ -1155,7 +1156,7 @@ struct TRangeCustomBinding : ICustomBinding
 	inline void Load(TRange<T>& Dst, FStructLoadView Src, ECustomLoadMethod Method) const
 	{
 		FMemberLoader Members(Src);
-		T LowerValue, UpperValue;
+		T LowerValue{}, UpperValue{};
 		Values.LoadMember(/* out */ LowerValue, /* in-out */ Members);
 		Values.LoadMember(/* out */ UpperValue, /* in-out */ Members);
 		const EBoundType LowerType = static_cast<EBoundType>(Members.GrabLeaf().As<uint8, BoundTypeLeaf>());

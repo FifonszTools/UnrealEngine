@@ -655,7 +655,7 @@ public:
 				++Idx;
 			}
 		}
-		else
+		else if (Struct.NumMembers) // A memberless struct has no value bytes, not even bits to skip missing members
 		{
 			for (const FBuiltMember& Member : MakeArrayView(Struct.Members, Struct.NumMembers))
 			{

@@ -1693,7 +1693,7 @@ void FMemberPrinter::PrintRanges(FRangeType RangeType, const FNestedRangeView& N
 
 void FMemberPrinter::PrintMembersInternal(FStructType StructType, FStructView StructView, const FStructSchema& Schema)
 {
-	FMemberReader It(Schema, StructView.Values, StructView.Schema.Batch);
+	FMemberReader It(StructView);
 
 	const bool HasMembers = StructType.IsDynamic || It.HasMore();
 	if (HasMembers)

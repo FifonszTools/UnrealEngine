@@ -402,6 +402,36 @@ struct TLeafRangeSerializer
 	}
 };
 
+// Temporary item that lives in reused buffer
+template<class Serializer>
+struct TScopedItem
+{
+	UE_NONCOPYABLE(TScopedItem);
+	TScopedItem(const Serializer& InInner, void* Storage)
+	: Inner(InInner)
+	, Item(Storage)
+	{
+		Inner.InitItem(Item);
+	}
+	~TScopedItem()
+	{
+		if (Item)
+		{
+			Inner.DestroyItem(Item);
+		}
+	}
+
+	// Assumes trivial relocatability
+	void Relocate(void* Dst)
+	{
+		FMemory::Memcpy(Dst, Item, Inner.Size);
+		Item = nullptr;
+	}
+
+	const Serializer&	Inner;
+	void*				Item;
+};
+
 struct FStructRangeSerializer
 {
 	using RangeSaver = FStructRangeSaver;
@@ -439,7 +469,7 @@ struct FStructRangeSerializer
 
 	void LoadItem(void* Dst, FByteReader& SrcBytes, FBitCacheReader&, FOptionalSchemaId LoadId, const FLoadBatch& Batch) const
 	{
-		LoadStruct(Dst, FByteReader(SrcBytes.GrabSkippableSlice()), static_cast<FStructSchemaId>(LoadId.Get()), Batch);
+		LoadStruct(Dst, FStructView::MakeValues(SrcBytes.GrabSkippableSlice()), static_cast<FStructSchemaId>(LoadId.Get()), Batch);
 	}
 };
 

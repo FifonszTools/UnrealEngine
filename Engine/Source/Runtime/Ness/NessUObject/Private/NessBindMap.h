@@ -253,32 +253,30 @@ struct TMapPropertyCustomBinding : TMapPropertyItemBinding<KeyKind, ValueKind>, 
 		TArray<uint8, TInlineAllocator<32>> TmpData;
 		TmpData.SetNumUninitialized(InnerKey.Size);
 		void* TmpKey = TmpData.GetData();
-		InnerKey.InitItem(TmpKey);
 
 		auto HashFn = MakeHashFn(InnerKey);
 		auto IdenticalFn = MakeIdenticalFn(InnerKey);
-		auto ConstructFn = [this, TmpKey](void* Pair)
-		{
-			FMemory::Memcpy(Pair, TmpKey, InnerKey.Size);							// Move construct key (assuming trivial relocatability)
-			InnerKey.InitItem(TmpKey);												// Reinit moved from tmp key
-			InnerValue.InitItem(static_cast<uint8*>(Pair) + Layout.ValueOffset);	// Default construct value
-		};
 
 		FOptionalSchemaId InnerLoadIds[2];
 		FStructRangeLoadView Structs = Src.AsStructs();
 		Structs.GetSchema().GetInnerLoadIds(/* out */ MakeArrayView(InnerLoadIds));
 		for (FStructLoadView Struct : Structs)
 		{
+			TScopedItem Key(InnerKey, TmpKey);
+
 			// Equivalent to LoadStruct(It, Struct);
 			FBitCacheReader Bits;
 			KeyRange.LoadItem(/* out*/ TmpKey,	/* in-out */ Struct.Values, /* in-out */ Bits, InnerLoadIds[0], Struct.Schema.Batch);
 
-			void* Value = Dst.FindOrAdd(TmpKey, Layout, HashFn, IdenticalFn, ConstructFn);
+			void* Value = Dst.FindOrAdd(TmpKey, Layout, HashFn, IdenticalFn, [&Key](void* Pair) { Key.Relocate(Pair); });
+			if (/* Key not relocated -> Value exists */ Key.Item)
+			{
+				InnerValue.DestroyItem(Value);
+			}
+			InnerValue.InitItem(Value);
 
 			ValueRange.LoadItem(/* out */ Value, /* in-out */ Struct.Values, /* in-out */ Bits, InnerLoadIds[1], Struct.Schema.Batch);
 		}
-
-		InnerKey.DestroyItem(TmpKey);
 	}
 
 	inline void Remove(FScriptMap& Dst, FRangeLoadView Src) const
@@ -311,13 +309,12 @@ struct TMapPropertyCustomBinding : TMapPropertyItemBinding<KeyKind, ValueKind>, 
 		Buffer.SetNumUninitialized(InnerKey.Size);
 		void* Tmp = Buffer.GetData();
 
-		InnerKey.InitItem(Tmp);
 		for (FStructLoadView Item : Src.AsStructs())
 		{
+			TScopedItem Scope(InnerKey, Tmp);
 			LoadStruct(Tmp, Item);
 			RemoveKey(Dst, Tmp);
 		}
-		InnerKey.DestroyItem(Tmp);
 	}
 
 	virtual bool DiffCustom(const void* A, const void* B, const FBindContext&) const override

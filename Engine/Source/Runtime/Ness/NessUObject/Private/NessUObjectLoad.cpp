@@ -227,7 +227,7 @@ FPackageBatchLoader::FPackageBatchLoader(const IPackageBatchResolver& InResolver
 			FByteReader ObjIt(It.GrabSlice(NumBytes));
 			verify(ObjIt.Grab<uint32>() == FMagics::SliceMarker);
 			const FStructSchemaId Id = { ObjIt.Grab<uint32>() };
-			Objects.Add({ { Id, Batch.MountedBatch }, ObjIt});
+			Objects.Add(FStructView::Make({ Id, Batch.MountedBatch }, ObjIt, It.Peek()));
 		}
 	}
 
@@ -249,7 +249,7 @@ FPackageBatchLoader::FPackageBatchLoader(const IPackageBatchResolver& InResolver
 			FByteReader InstanceIt(It.GrabSlice(NumBytes));
 			const int32 ObjectIndex = IntCastChecked<int32>(InstanceIt.Grab<uint32>());
 			const FStructSchemaId DefaultInstanceId = { InstanceIt.Grab<uint32>() };
-			DefaultInstanceViews.Add(ObjectIndex, { { DefaultInstanceId, Batch.MountedBatch }, InstanceIt });
+			DefaultInstanceViews.Add(ObjectIndex, FStructView::Make({ DefaultInstanceId, Batch.MountedBatch }, InstanceIt, It.Peek()));
 		}
 	}
 
@@ -261,7 +261,7 @@ FPackageBatchLoader::FPackageBatchLoader(const IPackageBatchResolver& InResolver
 			FByteReader PropertyBagIt(It.GrabSlice(NumBytes));
 			const FStructSchemaId Id = { PropertyBagIt.Grab<uint32>() };
 			check(FBindId(Batch.LoadStructIds[Id.Idx]) == GIds.Structs.PropertyBagMeta);
-			PropertyBagViews.Add({ { Id, Batch.MountedBatch }, PropertyBagIt });
+			PropertyBagViews.Add(FStructView::Make({ Id, Batch.MountedBatch }, PropertyBagIt, It.Peek()));
 		}
 	}
 }

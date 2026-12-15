@@ -61,7 +61,7 @@ struct TStructSerializer : FSplitStructId
 	{
 		if constexpr (std::is_default_constructible_v<T>)
 		{
-			LoadMember(*new (Dst) T, Src);
+			LoadMember(*new (Dst) T(), Src);
 		}
 		else
 		{

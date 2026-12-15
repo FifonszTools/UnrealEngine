@@ -547,10 +547,15 @@ struct FNessBindingScope
 	const FVerseFunctionProperty DefaultVerseFunctionProperty{FFieldVariant{}, FName{}};
 	const FVerseClassProperty DefaultVerseClassProperty{FFieldVariant{}, FName{}};
 
+	const FScriptDelegate DefaultDelegate;
+
 	FNessBindingScope()
 	: FNessBindingCapture()
 	{
 		GUE.Defaults.BindZeroes<FMulticastScriptDelegate>(InlineMulticast.BindId);
+
+		// An unbound delegate isn't saved. Not zeroes since comparing delegates updates their access detector.
+		GUE.Defaults.BindStatic(GIds.Structs.Delegate, &DefaultDelegate);
 
 		// Base properties; with unique schemas for saving/loading
 		GUE.Defaults.BindStatic(GIds.Properties.Property, &DefaultProperty);
@@ -611,6 +616,7 @@ struct FNessBindingScope
 	~FNessBindingScope()
 	{
 		GUE.Defaults.Drop(InlineMulticast.BindId);
+		GUE.Defaults.Drop(GIds.Structs.Delegate);
 
 		// Base properties; with unique schemas for saving/loading
 		GUE.Defaults.Drop(GIds.Properties.Property);

@@ -288,13 +288,12 @@ struct TOverridableMapBinding : TMapPropertyCustomBinding<KeyKind, ValueKind>
 		TArray<uint8, TInlineAllocator<64>> Buffer;
 		Buffer.SetNumUninitialized(InnerKey.Size);
 		void* Tmp = Buffer.GetData();
-		InnerKey.InitItem(Tmp);
 		for (FStructLoadView Item : Src.AsStructs())
 		{
+			TScopedItem Scope(InnerKey, Tmp);
 			LoadStruct(Tmp, Item);
 			RestoreMapProperty(Map, Tmp, EOverriddenPropertyOperation::Remove, Overrides);
 		}
-		InnerKey.DestroyItem(Tmp);
 	}
 
 	inline void RestoreOverrides(const FScriptMap& Map, FRangeLoadView Src,
@@ -320,8 +319,7 @@ struct TOverridableMapBinding : TMapPropertyCustomBinding<KeyKind, ValueKind>
 				Buffer.SetNumUninitialized(Layout.SetLayout.Size);
 				void* Tmp = Buffer.GetData();
 
-				InnerKey.InitItem(Tmp);
-				InnerValue.InitItem(static_cast<uint8*>(Tmp) + Layout.ValueOffset);
+				TScopedItem ValueScope(InnerValue, static_cast<uint8*>(Tmp) + Layout.ValueOffset);
 
 				if (!Src.IsEmpty())
 				{
@@ -330,13 +328,11 @@ struct TOverridableMapBinding : TMapPropertyCustomBinding<KeyKind, ValueKind>
 					Structs.GetSchema().GetInnerLoadIds(/* out */ MakeArrayView(InnerLoadIds));
 					for (FStructLoadView Struct : Structs)
 					{
+						TScopedItem KeyScope(InnerKey, Tmp);
 						LoadStruct(Tmp, Struct);
 						RestoreMapProperty(Map, Tmp, Operation, *Overrides);
 					}
 				}
-
-				InnerKey.DestroyItem(Tmp);
-				InnerValue.DestroyItem(static_cast<uint8*>(Tmp) + Layout.ValueOffset);
 			}
 			else
 			{

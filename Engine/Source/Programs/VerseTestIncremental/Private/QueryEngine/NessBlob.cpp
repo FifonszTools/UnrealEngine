@@ -303,6 +303,6 @@ TArray64<uint8> SaveNessBlobUntyped(const void* Struct, Ness::FSplitStructId Id)
 
 bool LoadNessBlobUntyped(FMemoryView Blob, void* Struct, Ness::FSplitStructId Id)
 {
-	Ness::LoadStruct(Struct, Ness::FByteReader(Blob), GNessRootSchemaId, *GetNessTypeSchemas(Id).Plans);
+	Ness::LoadStruct(Struct, Ness::FStructView::MakeValues(Blob), GNessRootSchemaId, *GetNessTypeSchemas(Id).Plans);
 	return true;
 }

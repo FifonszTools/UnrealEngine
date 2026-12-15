@@ -802,6 +802,7 @@ private:
 			Custom.PlanCustom(Memcpy);
 			if (Memcpy.Size)
 			{
+				checkf(Decl && Decl->Occupancy == EMemberPresence::RequireAll, TEXT("'%s' must always save all members to load via memcpy"), *Bindings.GetDebug().Print(Mapping.Id));
 				return FLoadStructPlan(Memcpy);
 			}
 
@@ -1102,6 +1103,10 @@ inline static FMemberBindType ToBindType(FMemberType Member)
 	}
 }
 
+static void LoadStructMembers(void* Dst, FByteReader Src, FStructSchemaId LoadId, const FLoadBatch& Batch);
+static void ConstructAndLoadStructMembers(void* Dst, FByteReader Src, FStructSchemaId LoadId, const FLoadBatch& Batch);
+static void ConstructMemberlessStruct(void* Dst, FStructSchemaId LoadId, const FLoadBatch& Batch);
+
 class FRangeLoader
 {
 public:
@@ -1236,14 +1241,24 @@ public:
 		{
 			for (uint8* It = Items.Data; It != End; It += ItemSize)
 			{
-				Ness::ConstructAndLoadStruct(It, FByteReader(ByteIt.GrabSkippableSlice()), Id, Batch);
+				if (FMemoryView Slice = ByteIt.GrabSkippableSlice(); Slice.IsEmpty())
+				{
+					ConstructMemberlessStruct(It, Id, Batch);
+				}
+				else
+				{
+					ConstructAndLoadStructMembers(It, FByteReader(Slice), Id, Batch);
+				}
 			}
 		}
 		else
 		{
 			for (uint8* It = Items.Data; It != End; It += ItemSize)
 			{
-				Ness::LoadStruct(It, FByteReader(ByteIt.GrabSkippableSlice()), Id, Batch);
+				if (FMemoryView Slice = ByteIt.GrabSkippableSlice(); !Slice.IsEmpty())
+				{
+					LoadStructMembers(It, FByteReader(Slice), Id, Batch);
+				}
 			}
 		}
 	}
@@ -1373,7 +1388,10 @@ private:
 
 	void LoadMemberStruct(uint8* Member, FStructSchemaId Id)
 	{
-		Ness::LoadStruct(Member, FByteReader(ByteIt.GrabSkippableSlice()), Id, Batch);
+		if (FMemoryView Slice = ByteIt.GrabSkippableSlice(); !Slice.IsEmpty())
+		{
+			LoadStructMembers(Member, FByteReader(Slice), Id, Batch);
+		}
 	}
 
 	void LoadMemberRange(uint8* Member, const FLoadRangePlan& Plan)
@@ -1385,7 +1403,7 @@ private:
 
 ////////////////////////////////////////////////////////////////////////////
 
-void LoadStruct(void* Dst, FByteReader Src, FStructSchemaId LoadId, const FLoadBatch& Batch)
+static void LoadStructMembers(void* Dst, FByteReader Src, FStructSchemaId LoadId, const FLoadBatch& Batch)
 {
 	FLoadStructPlan Plan = Batch[LoadId];
 	
@@ -1414,7 +1432,7 @@ void LoadStruct(void* Dst, FByteReader Src, FStructSchemaId LoadId, const FLoadB
 	}
 }
 
-void ConstructAndLoadStruct(void* Dst, FByteReader Src, FStructSchemaId Id, const FLoadBatch& Batch)
+static void ConstructAndLoadStructMembers(void* Dst, FByteReader Src, FStructSchemaId Id, const FLoadBatch& Batch)
 {
 	FLoadStructPlan Plan = Batch[Id];
 	checkf(!Plan.IsSchema(), TEXT("Non-default constructible types requires ICustomBinding or in rare cases memcpying"));
@@ -1428,6 +1446,33 @@ void ConstructAndLoadStruct(void* Dst, FByteReader Src, FStructSchemaId Id, cons
 	{
 		FSchemaLoadHandle Schema{Id, Batch};
 		Plan.AsCustom().LoadCustom(Dst, { Schema, Src }, ECustomLoadMethod::Construct);
+	}
+}
+
+static void ConstructMemberlessStruct(void* Dst, FStructSchemaId Id, const FLoadBatch& Batch)
+{
+	FLoadStructPlan Plan = Batch[Id];
+	checkf(Plan.IsCustom(), TEXT("Non-default constructible types require a ICustomBinding, load id %d"), Id.Idx);
+	Plan.AsCustom().InitCustom(Dst);
+}
+
+void LoadStruct(void* Dst, FByteReader Src, FStructSchemaId LoadId, const FLoadBatch& Batch)
+{
+	if (!FStructView::IsMemberless(Src))
+	{
+		LoadStructMembers(Dst, Src, LoadId, Batch);
+	}
+}
+
+void ConstructAndLoadStruct(void* Dst, FByteReader Src, FStructSchemaId LoadId, const FLoadBatch& Batch)
+{
+	if (FStructView::IsMemberless(Src))
+	{
+		ConstructMemberlessStruct(Dst, LoadId, Batch);
+	}
+	else
+	{
+		ConstructAndLoadStructMembers(Dst, Src, LoadId, Batch);
 	}
 }
 
@@ -1468,10 +1513,10 @@ FNestedRangeLoadView FRangeLoadView::AsRanges() const
 
 ////////////////////////////////////////////////////////////////////////////
 
-static FStructView ToReadView(FStructLoadView In)
+static FStructViewWithMembers ToReadView(FStructLoadView In)
 {
 	FStructSchemaHandle ReadSchema = { In.Schema.Batch.GetReadId(In.Schema.LoadId), In.Schema.Batch.BatchId };
-	return { ReadSchema, In.Values };
+	return {{ ReadSchema, In.Values }};
 }
 
 struct FMemberReaderAccess : FMemberReader
