@@ -1164,7 +1164,7 @@ public:
 	void SetNetDriverName(FName NewNetDriverNamed);
 
 	/** Set the NetDriver's NetDriverDefinition. */
-	void SetNetDriverDefinition(FName NewNetDriverDefinition);
+	ENGINE_API void SetNetDriverDefinition(FName NewNetDriverDefinition);
 
 	/** Get the NetDriver's NetDriverDefinition. */
 	FName GetNetDriverDefinition() const { return NetDriverDefinition; }

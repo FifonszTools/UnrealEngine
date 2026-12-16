@@ -7,9 +7,15 @@
 
 // Globals
 
-CORE_API TAutoConsoleVariable<int32> CVarMaxNetStringSize(TEXT("net.MaxNetStringSize"), 16 * 1024 * 1024, TEXT("Maximum allowed size for strings sent/received by the netcode (in bytes)."));
+static int32 GMaxNetStringSize = 16 * 1024 * 1024;
+static FAutoConsoleVariableRef CVarMaxNetStringSize(TEXT("net.MaxNetStringSize"), GMaxNetStringSize, TEXT("Maximum allowed size for strings sent/received by the netcode (in bytes)."));
 
 FBitArchive::FBitArchive()
 {
-	ArMaxSerializeSize = CVarMaxNetStringSize.GetValueOnAnyThread();
+	ArMaxSerializeSize = GetMaxNetStringSize();
+}
+
+int32 FBitArchive::GetMaxNetStringSize()
+{
+	return GMaxNetStringSize;
 }

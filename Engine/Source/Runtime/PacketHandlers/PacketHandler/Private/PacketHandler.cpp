@@ -113,6 +113,82 @@ namespace UE
   #define NET_LIGHTWEIGHT_TIME_GUARD_END( Name, NameStringCode )
 #endif
 
+namespace UE::Handler::Private
+{
+	/** Per-thread reader reused by PacketHandler::Incoming_Internal across packets instead of allocating a new reader per packet. */
+	struct FThreadIncomingReader
+	{
+		FBitReader Reader;
+		bool bInUse = false;
+	};
+
+	static FThreadIncomingReader& GetThreadIncomingReader()
+	{
+		static thread_local FThreadIncomingReader ThreadReader;
+
+		return ThreadReader;
+	}
+
+	/**
+	 * Maximum packet size whose buffer is retained on the reusable incoming reader (sized to the largest UDP datagram).
+	 * Larger packets (e.g., from stream-based drivers) allocate a temporary buffer that is freed on the next packet.
+	 */
+	static constexpr int64 MaxThreadReaderBits = 64 * 1024 * 8;
+
+	/**
+	 * Borrows the calling thread's reusable reader, or uses a local reader for reentrant Incoming_Internal calls
+	 * on the same thread or packets larger than MaxThreadReaderBits.
+	 */
+	class FScopedIncomingReader
+	{
+	public:
+		explicit FScopedIncomingReader(int64 PacketBits)
+			: ThreadReader(GetThreadIncomingReader())
+			, bUsesThreadReader(!ThreadReader.bInUse && PacketBits <= MaxThreadReaderBits)
+		{
+			if (bUsesThreadReader)
+			{
+				ThreadReader.bInUse = true;
+
+				// Match a freshly constructed reader's state, since ResetData only clears ArIsError.
+				ThreadReader.Reader.ArMaxSerializeSize = FBitArchive::GetMaxNetStringSize();
+				ThreadReader.Reader.ArIsCriticalError = false;
+			}
+			else
+			{
+				LocalReader.Emplace();
+			}
+		}
+
+		~FScopedIncomingReader()
+		{
+			if (bUsesThreadReader)
+			{
+				ThreadReader.bInUse = false;
+			}
+		}
+
+		UE_NONCOPYABLE(FScopedIncomingReader);
+
+		FBitReader& Get()
+		{
+			return bUsesThreadReader ? ThreadReader.Reader : LocalReader.GetValue();
+		}
+
+	private:
+		FThreadIncomingReader& ThreadReader;
+		TOptional<FBitReader> LocalReader;
+		const bool bUsesThreadReader;
+	};
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+const TArray<uint8>& PacketHandler::GetIncomingReaderBufferForTests()
+{
+	return UE::Handler::Private::GetThreadIncomingReader().Reader.GetBuffer();
+}
+#endif
+
 template<typename OutType, typename InType>
 OutType IntCastLog(InType In)
 {
@@ -141,6 +217,8 @@ PacketHandler::PacketHandler(FDDoSDetection* InDDoS/*=nullptr*/)
 	, bRawSend(false)
 	, bBeganHandshaking(false)
 	, bConnectionlessHandler(false)
+	, bPacketNotifications(false)
+	, bDeliversConnectionNotices(false)
 	, MaxPacketBits(0)
 	, DDoS(InDDoS)
 	, LowLevelSendDel()
@@ -351,6 +429,46 @@ void PacketHandler::NotifyDictionaryIndex(uint8 DictionaryIndex)
 			CurComponent->NotifyDictionaryIndex(DictionaryIndex);
 		}
 	}
+}
+
+void PacketHandler::NotifyConnectionCompression(UE::Handler::EConnectionCompression ConnectionCompression)
+{
+	for (const TSharedPtr<HandlerComponent>& CurComponent : HandlerComponents)
+	{
+		if (CurComponent.IsValid())
+		{
+			CurComponent->NotifyConnectionCompression(ConnectionCompression);
+		}
+	}
+}
+
+void PacketHandler::ForwardLastIncomingPacketId(int32 PacketId)
+{
+	for (const TSharedPtr<HandlerComponent>& CurComponent : HandlerComponents)
+	{
+		CurComponent->NotifyLastIncomingPacketId(PacketId);
+	}
+}
+
+void PacketHandler::ForwardIncomingPacketAccepted(int32 PacketId, TConstArrayView<uint8> PacketBytes)
+{
+	for (const TSharedPtr<HandlerComponent>& CurComponent : HandlerComponents)
+	{
+		CurComponent->NotifyIncomingPacketAccepted(PacketId, PacketBytes);
+	}
+}
+
+void PacketHandler::ForwardPacketDelivery(int32 PacketId, bool bDelivered)
+{
+	for (const TSharedPtr<HandlerComponent>& CurComponent : HandlerComponents)
+	{
+		CurComponent->NotifyPacketDelivery(PacketId, bDelivered);
+	}
+}
+
+bool PacketHandler::IsFirstComponent(const HandlerComponent& Component) const
+{
+	return HandlerComponents.Num() > 0 && HandlerComponents[0].Get() == &Component;
 }
 
 void PacketHandler::AddHandler(TSharedPtr<HandlerComponent>& NewHandler, bool bDeferInitialize/*=false*/)
@@ -630,7 +748,11 @@ EIncomingResult PacketHandler::Incoming_Internal(FReceivedPacketView& PacketView
 
 	if (ReturnVal == EIncomingResult::Success)
 	{
-		FBitReader ProcessedPacketReader(DataView.GetMutableData(), CountBits);
+		UE::Handler::Private::FScopedIncomingReader IncomingReader(CountBits);
+		FBitReader& ProcessedPacketReader = IncomingReader.Get();
+
+		ProcessedPacketReader.ResetData(DataView.GetData(), CountBits);
+
 		FIncomingPacketRef PacketRef = {ProcessedPacketReader, PacketView.Address, PacketView.Traits};
 
 		FPacketAudit::CheckStage(TEXT("PostPacketHandler"), ProcessedPacketReader);
@@ -950,41 +1072,23 @@ void PacketHandler::LogHandlerComponentList()
 
 void PacketHandler::ReplaceIncomingPacket(FBitReader& ReplacementPacket)
 {
-	if (ReplacementPacket.GetPosBits() == 0 || ReplacementPacket.GetBitsLeft() == 0)
+	using namespace UE::Handler::Private;
+
+	RealignPacket(ReplacementPacket);
+
+	if (ReplacementPacket.GetBitsLeft() > MaxThreadReaderBits || IncomingPacket.GetBuffer().Max() > (MaxThreadReaderBits / 8))
 	{
-		IncomingPacket = MoveTemp(ReplacementPacket);
+		IncomingPacket = FBitReader(ReplacementPacket.GetData(), ReplacementPacket.GetBitsLeft());
 	}
 	else
 	{
-		// @todo #JohnB: Make this directly adjust and write into IncomingPacket's buffer, instead of copying - very inefficient
-		TArray<uint8> TempPacketData;
-		TempPacketData.AddUninitialized(IntCastLog<int32, int64>(ReplacementPacket.GetBytesLeft()));
-		TempPacketData[TempPacketData.Num()-1] = 0;
-
-		int64 NewPacketSizeBits = ReplacementPacket.GetBitsLeft();
-
-		ReplacementPacket.SerializeBits(TempPacketData.GetData(), NewPacketSizeBits);
-		IncomingPacket.SetData(MoveTemp(TempPacketData), NewPacketSizeBits);
+		IncomingPacket.ResetData(ReplacementPacket.GetData(), ReplacementPacket.GetBitsLeft());
 	}
 }
 
 void PacketHandler::RealignPacket(FBitReader& Packet)
 {
-	if (Packet.GetPosBits() != 0)
-	{
-		const int32 BitsLeft = IntCastLog<int32, int64>(Packet.GetBitsLeft());
-
-		if (BitsLeft > 0)
-		{
-			// @todo #JohnB: Based on above - when you optimize above, optimize this too
-			TArray<uint8> TempPacketData;
-			TempPacketData.AddUninitialized(IntCastLog<int32, int64>(Packet.GetBytesLeft()));
-			TempPacketData[TempPacketData.Num()-1] = 0;
-
-			Packet.SerializeBits(TempPacketData.GetData(), BitsLeft);
-			Packet.SetData(MoveTemp(TempPacketData), BitsLeft);
-		}
-	}
+	Packet.DiscardReadBits();
 }
 
 void PacketHandler::SendHandlerPacket(HandlerComponent* InComponent, FBitWriter& Writer, FOutPacketTraits& Traits)

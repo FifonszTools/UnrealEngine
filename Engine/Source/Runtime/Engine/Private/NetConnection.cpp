@@ -55,6 +55,9 @@
 #include "Iris/ReplicationSystem/Filtering/NetObjectFilter.h"
 #include "Net/Iris/ReplicationSystem/EngineReplicationBridge.h"
 #include "Iris/ReplicationSystem/NetTokenStore.h"
+#include "Net/PacketCompression.h"
+#include "Net/PacketCompressionCodec.h"
+#include "Net/PacketCompressionHandlerComponent.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NetConnection)
 
@@ -828,9 +831,31 @@ void UNetConnection::InitHandler()
 			if (StatelessConnectComponent.IsValid())
 			{
 				StatelessConnectHandlerComponent* CurComponent = StatelessConnectComponent.Pin().Get();
-				
-				CurComponent->SetDriver(Driver);
+
+				// Register before SetDriver, which copies handshake data onto a server connection.
+				CurComponent->SetPacketCompressionModeReceivedCallback([this](FPacketCompressionMode InMode) { return SetPacketCompressionMode(InMode); });
+
+				const FPacketCompressionHandlerComponent* PacketCompressionComponent = FPacketCompressionHandlerComponent::Find(*Handler);
+
+				if (Mode == UE::Handler::Mode::Client && PacketCompressionComponent != nullptr)
+				{
+					const FPacketCompressionMode RequestedMode = GetRequestedPacketCompressionMode(Driver->GetNetDriverDefinition());
+
+					if (PacketCompressionComponent->CanTakeMode(RequestedMode))
+					{
+						CurComponent->SetRequestedPacketCompressionMode(RequestedMode);
+					}
+					else
+					{
+						PacketCompression::Private::LogErrorOnce(FString::Printf(TEXT("The requested packet compression mode ServerToClient=%s, ClientToServer=%s needs %s first in the PacketHandler components of %s. Requesting none."),
+							*LexToString(RequestedMode.ServerToClient), *LexToString(RequestedMode.ClientToServer), FPacketCompressionHandlerComponent::ComponentName,
+							*Driver->GetNetDriverDefinition().ToString()));
+					}
+				}
+
 				CurComponent->SetHandshakeFailureCallback([this](FStatelessHandshakeFailureInfo FailureInfo){this->OnStatelessHandshakeFailure(FailureInfo);});
+				CurComponent->SetDriver(Driver);
+				Handler->SetDeliversConnectionNotices();
 			}
 
 
@@ -895,6 +920,108 @@ void UNetConnection::OnStatelessHandshakeFailure(UE::Net::FStatelessHandshakeFai
 			StatelessConnectComponent.Pin().Get()->NotifyHandshakeBegin();
 		}
 	}
+	else if (HandshakeFailureInfo.FailureReason == EHandshakeFailureReason::UnsupportedPacketCompression)
+	{
+		Close(ENetCloseResult::OutdatedClient);
+	}
+}
+
+bool UNetConnection::SetPacketCompressionMode(UE::Net::FPacketCompressionMode InPacketCompressionMode)
+{
+	using namespace UE::Net;
+
+	if (InPacketCompressionMode == GetPacketCompressionMode())
+	{
+		return true;
+	}
+
+	FPacketCompressionHandlerComponent* PacketCompressionComponent = Handler.IsValid() ? FPacketCompressionHandlerComponent::Find(*Handler) : nullptr;
+	const bool bComponentMissing = PacketCompression::UsesPacketCompressionResources(InPacketCompressionMode) &&
+									(PacketCompressionComponent == nullptr || !PacketCompressionComponent->CanTakeMode(InPacketCompressionMode));
+
+	if (!IsPacketCompressionModeUsable(InPacketCompressionMode) || bComponentMissing)
+	{
+		UE_LOGF(LogNet, Warning, "Refusing a packet compression mode which this connection cannot use (ServerToClient=%ls, ClientToServer=%ls). %ls",
+				*LexToString(InPacketCompressionMode.ServerToClient), *LexToString(InPacketCompressionMode.ClientToServer), *Describe());
+
+		PacketCompression::ReleasePacketCompressionResourcesIfUnused();
+
+		return false;
+	}
+
+	if (OutTotalPackets > 0 || InTotalPackets > 0)
+	{
+		UE_LOGF(LogNet, Warning, "Ignoring a packet compression mode change after game packets were sent or received (ServerToClient=%ls, ClientToServer=%ls). %ls",
+				*LexToString(InPacketCompressionMode.ServerToClient), *LexToString(InPacketCompressionMode.ClientToServer), *Describe());
+
+		return false;
+	}
+
+	const bool bIsClient = Driver != nullptr && Driver->ServerConnection != nullptr;
+	const FPacketCompressionCodecId OutgoingCodec = bIsClient ? InPacketCompressionMode.ClientToServer : InPacketCompressionMode.ServerToClient;
+	const FPacketCompressionCodecId IncomingCodec = bIsClient ? InPacketCompressionMode.ServerToClient : InPacketCompressionMode.ClientToServer;
+
+	if (PacketCompressionComponent != nullptr &&
+		!PacketCompressionComponent->SetPacketCompressionMode(InPacketCompressionMode, Driver != nullptr && Driver->GetNetDriverDefinition() == NAME_GameNetDriver))
+	{
+		UE_LOGF(LogNet, Warning, "Refusing a packet compression mode which this connection cannot use (ServerToClient=%ls, ClientToServer=%ls). %ls",
+				*LexToString(InPacketCompressionMode.ServerToClient), *LexToString(InPacketCompressionMode.ClientToServer), *Describe());
+
+		PacketCompression::ReleasePacketCompressionResourcesIfUnused();
+
+		return false;
+	}
+
+	if (Handler.IsValid())
+	{
+		UE::Handler::EConnectionCompression ConnectionCompression = UE::Handler::EConnectionCompression::None;
+
+		if (OutgoingCodec != FPacketCompressionCodecId::Default)
+		{
+			ConnectionCompression |= UE::Handler::EConnectionCompression::Outgoing;
+		}
+
+		if (IncomingCodec != FPacketCompressionCodecId::Default)
+		{
+			ConnectionCompression |= UE::Handler::EConnectionCompression::Incoming;
+		}
+
+		Handler->NotifyConnectionCompression(ConnectionCompression);
+
+		MaxPacketHandlerBits = Handler->GetTotalReservedPacketBits();
+	}
+
+	if (SendBuffer.GetMaxBits() > 0 && ensureMsgf(SendBuffer.GetNumBits() == 0, TEXT("Packet compression mode set after data was written. %s"), *Describe()))
+	{
+		InitSendBuffer();
+	}
+
+	UE_CLOGF(!InPacketCompressionMode.IsDefault(), LogNet, Log, "Packet compression of %ls: ServerToClient=%ls, ClientToServer=%ls", *GetName(),
+			*LexToString(InPacketCompressionMode.ServerToClient), *LexToString(InPacketCompressionMode.ClientToServer));
+
+	return true;
+}
+
+UE::Net::FPacketCompressionMode UNetConnection::GetPacketCompressionMode() const
+{
+	if (UChildConnection* ChildConnection = const_cast<UNetConnection*>(this)->GetUChildConnection())
+	{
+		if (const UNetConnection* ParentConnection = ChildConnection->GetParentConnection())
+		{
+			return ParentConnection->GetPacketCompressionMode();
+		}
+	}
+
+	const TSharedPtr<StatelessConnectHandlerComponent> StatelessConnect = StatelessConnectComponent.Pin();
+
+	return StatelessConnect.IsValid() ? StatelessConnect->GetChallengePacketCompressionMode() : UE::Net::FPacketCompressionMode();
+}
+
+const UE::Net::FPacketCompressionStats* UNetConnection::GetPacketCompressionStats() const
+{
+	const FPacketCompressionHandlerComponent* PacketCompressionComponent = Handler.IsValid() ? FPacketCompressionHandlerComponent::Find(*Handler) : nullptr;
+
+	return PacketCompressionComponent != nullptr ? PacketCompressionComponent->GetStats() : nullptr;
 }
 
 void UNetConnection::NotifyAnalyticsProvider()
@@ -1565,6 +1692,7 @@ void UNetConnection::CleanUp()
 	// Reset FaultRecovery before Handler so FaultManager does not keep raw pointers to destroyed HandlerComponent fault handlers.
 	FaultRecovery.Reset();
 	Handler.Reset();
+	UE::Net::PacketCompression::ReleasePacketCompressionResourcesIfUnused();
 
 	SetClientLoginState(EClientLoginState::CleanedUp);
 
@@ -2369,6 +2497,8 @@ void UNetConnection::HandleRawPacket(TArrayView<uint8> PacketData, bool bDeliver
 		FReceivedPacketView PacketView;
 
 		PacketView.DataView = {Data, Count, ECountUnits::Bytes};
+
+		Handler->NotifyLastIncomingPacketId(InPacketId);
 
 		EIncomingResult IncomingResult = Handler->Incoming(PacketView);
 
@@ -3844,6 +3974,11 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader, bool bIsReinjectedPacke
 					return;
 				}
 
+				if (Handler.IsValid())
+				{
+					Handler->NotifyPacketDelivery(LastNotifiedPacketId, bDelivered);
+				}
+
 				if (bDelivered)
 				{
 					ReceivedAck(LastNotifiedPacketId, ChannelsToClose, CurrentReceiveTimeInS);
@@ -3988,6 +4123,11 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader, bool bIsReinjectedPacke
 		else
 		{
 			PacketNotify.AckSeq(InPacketId);
+
+			if (Handler.IsValid())
+			{
+				Handler->NotifyIncomingPacketAccepted(InPacketId, MakeArrayView(Reader.GetData(), static_cast<int32>(Reader.GetNumBytes())));
+			}
 
 			// Keep stats happy
 			++OutTotalAcks;

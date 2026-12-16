@@ -18,5 +18,8 @@ public:
 	 */
 	CORE_API FBitArchive();
 
+	/** Maximum string or name size (in bytes) accepted by net archives, configured by net.MaxNetStringSize. Used to initialize ArMaxSerializeSize on construction. */
+	static CORE_API int32 GetMaxNetStringSize();
+
 	virtual void SerializeBitsWithOffset( void* Src, int32 SourceBit, int64 LengthBits ) PURE_VIRTUAL(FBitArchive::SerializeBitsWithOffset,);
 };

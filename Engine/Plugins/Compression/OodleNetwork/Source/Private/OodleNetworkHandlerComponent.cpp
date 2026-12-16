@@ -150,6 +150,10 @@ typedef TMap<FString, TSharedPtr<FOodleNetworkDictionary>> FDictionaryMap;
 /** Persistent map of loaded dictionaries */
 static FDictionaryMap DictionaryMap;
 
+#if WITH_DEV_AUTOMATION_TESTS
+static int32 GNumDictionaryLoadsForTests = 0;
+#endif
+
 
 /** Whether or not Oodle is presently force-enabled */
 static bool bOodleForceEnable = false;
@@ -380,6 +384,12 @@ void OodleNetworkHandlerComponent::CountBytes(FArchive& Ar) const
 	Ar.CountBytes(SizeOfThis, SizeOfThis);
 }
 
+/** Returns true if the connection handles compression in both directions itself, so OodleNetwork doesn't process its packets or need a dictionary. */
+static bool BypassesBothDirections(UE::Handler::EConnectionCompression ConnectionCompression)
+{
+	return EnumHasAllFlags(ConnectionCompression, UE::Handler::EConnectionCompression::Outgoing | UE::Handler::EConnectionCompression::Incoming);
+}
+
 void OodleNetworkHandlerComponent::InitFirstRunConfig()
 {
 	// Check that the OodleNetworkHandlerComponent section exists, and if not, init with defaults
@@ -519,7 +529,10 @@ void OodleNetworkHandlerComponent::Initialize()
 
 		EOodleNetworkEnableMode EnableMode = (Handler->Mode == UE::Handler::Mode::Server ? ServerEnableMode : ClientEnableMode);
 
-		if (EnableMode == EOodleNetworkEnableMode::AlwaysEnabled)
+		// If the owner delivers connection notices on the client, defer dictionary loading until the handshake completes.
+		const bool bWaitForHandshake = Handler->Mode == UE::Handler::Mode::Client && Handler->DeliversConnectionNotices();
+
+		if (EnableMode == EOodleNetworkEnableMode::AlwaysEnabled && !bWaitForHandshake && !BypassesBothDirections(ConnectionCompression))
 		{
 			InitializeDictionaries();
 		}
@@ -537,21 +550,55 @@ void OodleNetworkHandlerComponent::InitFaultRecovery(UE::Net::FNetConnectionFaul
 
 void OodleNetworkHandlerComponent::NotifyDictionaryIndex(uint8 InDictionaryIndex)
 {
-	if (InDictionaryIndex != DictionaryIndex)
+	const bool bNewIndex = InDictionaryIndex != DictionaryIndex;
+
+	bDictionaryIndexReceived = true;
+
+	if (bNewIndex)
 	{
 		DictionaryIndex = InDictionaryIndex;
 		bDictionaryPairUnavailable = false;
+	}
 
-		// Load the new pair now if dictionaries are in use, or with AlwaysEnabled. Otherwise the first compressed packet loads it.
-		// bEnableOodle stays false until Initialize reads the config, so before Initialize this loads nothing, and Initialize loads the pair.
+	const EOodleNetworkEnableMode EnableMode = (Handler->Mode == UE::Handler::Mode::Server ? ServerEnableMode : ClientEnableMode);
+	const bool bLoadPair = bInitializedDictionaries ? bNewIndex : EnableMode == EOodleNetworkEnableMode::AlwaysEnabled;
+
+	if (bEnableOodle && bLoadPair && !BypassesBothDirections(ConnectionCompression))
+	{
+		FreeDictionary(ServerDictionary);
+		FreeDictionary(ClientDictionary);
+
+		InitializeDictionaries();
+		CountCompressionEnabled();
+	}
+}
+
+void OodleNetworkHandlerComponent::NotifyConnectionCompression(UE::Handler::EConnectionCompression InConnectionCompression)
+{
+	const bool bSetsBypass = !BypassesBothDirections(ConnectionCompression) && BypassesBothDirections(InConnectionCompression);
+	const bool bClearsBypass = BypassesBothDirections(ConnectionCompression) && !BypassesBothDirections(InConnectionCompression);
+
+	ConnectionCompression = InConnectionCompression;
+
+	// Release dictionaries while both directions are bypassed so clearing the bypass reloads the pair for the current index.
+	if (bSetsBypass && bInitializedDictionaries)
+	{
+		FreeDictionary(ServerDictionary);
+		FreeDictionary(ClientDictionary);
+
+		bInitializedDictionaries = false;
+	}
+
+	// Dictionaries were skipped while both directions were bypassed (for example, before falling back to Default).
+	if (bClearsBypass && bEnableOodle && !bInitializedDictionaries)
+	{
 		const EOodleNetworkEnableMode EnableMode = (Handler->Mode == UE::Handler::Mode::Server ? ServerEnableMode : ClientEnableMode);
+		const bool bWaitForHandshake = Handler->Mode == UE::Handler::Mode::Client && Handler->DeliversConnectionNotices() && !bDictionaryIndexReceived;
 
-		if (bEnableOodle && (bInitializedDictionaries || EnableMode == EOodleNetworkEnableMode::AlwaysEnabled))
+		if (EnableMode == EOodleNetworkEnableMode::AlwaysEnabled && !bWaitForHandshake)
 		{
-			FreeDictionary(ServerDictionary);
-			FreeDictionary(ClientDictionary);
-
 			InitializeDictionaries();
+			CountCompressionEnabled();
 		}
 	}
 }
@@ -729,6 +776,18 @@ void OodleNetworkHandlerComponent::RemoteInitializeDictionaries()
 		FOodleNetworkAnalyticsVars* AnalyticsVars = NetAnalyticsData->GetLocalData();
 
 		AnalyticsVars->NumOodleNetworkHandlersCompressionEnabled++;
+		bCountedCompressionEnabled = true;
+	}
+}
+
+void OodleNetworkHandlerComponent::CountCompressionEnabled()
+{
+	FOodleNetworkAnalyticsVars* AnalyticsVars = (bOodleNetworkAnalytics && NetAnalyticsData.IsValid()) ? NetAnalyticsData->GetLocalData() : nullptr;
+
+	if (!bCountedCompressionEnabled && AnalyticsVars != nullptr && IsCompressionActive())
+	{
+		AnalyticsVars->NumOodleNetworkHandlersCompressionEnabled++;
+		bCountedCompressionEnabled = true;
 	}
 }
 
@@ -787,6 +846,10 @@ void OodleNetworkHandlerComponent::InitializeDictionary(FString FilePath, TShare
 
 				DictionaryRef = &DictionaryMap.Add(FilePath, MakeShareable(NewDictionary));
 
+#if WITH_DEV_AUTOMATION_TESTS
+				GNumDictionaryLoadsForTests++;
+#endif
+
 
 				if (CompactCompressorState != nullptr)
 				{
@@ -823,6 +886,18 @@ void OodleNetworkHandlerComponent::InitializeDictionary(FString FilePath, TShare
 		OutDictionary = *DictionaryRef;
 	}
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+int32 OodleNetworkHandlerComponent::GetNumDictionaryLoadsForTests()
+{
+	return GNumDictionaryLoadsForTests;
+}
+
+int32 OodleNetworkHandlerComponent::GetNumHeldDictionariesForTests()
+{
+	return DictionaryMap.Num();
+}
+#endif
 
 void OodleNetworkHandlerComponent::FreeDictionary(TSharedPtr<FOodleNetworkDictionary>& InDictionary)
 {
@@ -1132,7 +1207,7 @@ void OodleNetworkHandlerComponent::Incoming(FIncomingPacketRef PacketRef)
 	check(Packet.GetPosBits() == 0);
 #endif
 
-	if (bEnableOodle)
+	if (bEnableOodle && !EnumHasAnyFlags(ConnectionCompression, UE::Handler::EConnectionCompression::Incoming))
 	{
 		// The selected pair failed to load: close at the first packet of any kind. Waiting for a compressed packet would let the
 		// connection run uncompressed, as with WhenCompressedPacketReceived the other end may never compress.
@@ -1153,10 +1228,17 @@ void OodleNetworkHandlerComponent::Incoming(FIncomingPacketRef PacketRef)
 		{
 			const bool bIsServer = (Handler->Mode == UE::Handler::Mode::Server);
 
-			// Lazy-loading of dictionary when EOodleNetworkEnableMode::WhenCompressedPacketReceived is active
-			if (!bInitializedDictionaries && (bIsServer ? ServerEnableMode : ClientEnableMode) == EOodleNetworkEnableMode::WhenCompressedPacketReceived)
+			if (!bInitializedDictionaries)
 			{
-				RemoteInitializeDictionaries();
+				if ((bIsServer ? ServerEnableMode : ClientEnableMode) == EOodleNetworkEnableMode::WhenCompressedPacketReceived)
+				{
+					RemoteInitializeDictionaries();
+				}
+				else
+				{
+					InitializeDictionaries();
+					CountCompressionEnabled();
+				}
 
 				if (bDictionaryPairUnavailable)
 				{
@@ -1338,7 +1420,7 @@ void OodleNetworkHandlerComponent::Incoming(FIncomingPacketRef PacketRef)
 
 void OodleNetworkHandlerComponent::Outgoing(FBitWriter& Packet, FOutPacketTraits& Traits)
 {
-	if (bEnableOodle)
+	if (bEnableOodle && !EnumHasAnyFlags(ConnectionCompression, UE::Handler::EConnectionCompression::Outgoing))
 	{
 #if !UE_BUILD_SHIPPING || OODLE_DEV_SHIPPING
 		if (bCaptureMode && Handler->Mode == UE::Handler::Mode::Server && OutPacketLog != nullptr)
@@ -1640,7 +1722,7 @@ int32 OodleNetworkHandlerComponent::GetReservedPacketBits() const
 {
 	// Worst case is 16 bits - up to two bytes that encode uncompressed packet size
 	// For uncompressed packets it will just 1 byte, which is less
-	return bEnableOodle ? 16 : 0;
+	return (bEnableOodle && !EnumHasAnyFlags(ConnectionCompression, UE::Handler::EConnectionCompression::Outgoing)) ? 16 : 0;
 }
 
 void OodleNetworkHandlerComponent::NotifyAnalyticsProvider()
@@ -1675,6 +1757,7 @@ void OodleNetworkHandlerComponent::NotifyAnalyticsProvider()
 				if (IsCompressionActive())
 				{
 					AnalyticsVars->NumOodleNetworkHandlersCompressionEnabled++;
+					bCountedCompressionEnabled = true;
 				}
 			}
 		}

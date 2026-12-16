@@ -3,6 +3,7 @@
 
 #include "PacketHandlers/EngineHandlerComponentFactory.h"
 #include "PacketHandlers/StatelessConnectHandlerComponent.h"
+#include "Net/PacketCompressionHandlerComponent.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(EngineHandlerComponentFactory)
 
@@ -20,6 +21,10 @@ TSharedPtr<HandlerComponent> UEngineHandlerComponentFactory::CreateComponentInst
 	if (Options == TEXT("StatelessConnectHandlerComponent"))
 	{
 		return MakeShareable(new StatelessConnectHandlerComponent);
+	}
+	else if (Options == FPacketCompressionHandlerComponent::ComponentName)
+	{
+		return MakeShared<FPacketCompressionHandlerComponent>();
 	}
 
 	return nullptr;

@@ -4,7 +4,9 @@
 #pragma once
 
 #include "PacketHandler.h"
+#include "Containers/StaticArray.h"
 #include "IPAddress.h"
+#include "Net/PacketCompressionTypes.h"
 
 
 DECLARE_LOG_CATEGORY_EXTERN(LogHandshake, Log, All);
@@ -38,8 +40,9 @@ namespace UE::Net
 		SessionClientId			= 3,	// Added SessionId (index of server game session) and ClientId (clientside index of NetConnection)
 		NetCLUpgradeMessage		= 4,	// Added stateless handshake level NMT_Upgrade message, to allow Network CL checks to be permanently enabled
 		DictionaryIndex			= 5,	// Added a server-selected compression dictionary index, to the final handshake Ack packet
+		PacketCompressionMode	= 6,	// Added client-requested packet compression mode to Response packets and server-selected mode to Ack packets
 
-		Latest					= DictionaryIndex
+		Latest					= PacketCompressionMode
 	};
 
 	/** List of EHandshakeVersion's which break net compatibility (sorted from earliest to latest) */
@@ -80,7 +83,8 @@ namespace UE::Net
 	enum class EHandshakeFailureReason
 	{
 		None,
-		WrongVersion		// Client/Server have incompatible versions
+		WrongVersion,					// Client/Server have incompatible versions
+		UnsupportedPacketCompression	// The connection cannot use the packet compression mode selected during the handshake
 	};
 
 	/**
@@ -126,6 +130,7 @@ class StatelessConnectHandlerComponent : public HandlerComponent
 
 	friend struct FStatelessConnectHandlerComponentTestAccess;
 	friend struct FStatelessConnectHandlerComponentDictionaryIndexTestAccess;
+	friend struct FStatelessConnectHandlerComponentPacketCompressionTestAccess;
 
 private:
 	/** Common parameters for all 'Send*' functions which send packets to clients */
@@ -166,7 +171,8 @@ public:
 	ENGINE_API void InitFromConnectionless(StatelessConnectHandlerComponent* InConnectionlessHandler);
 
 	/**
-	 * Set a callback for notifying of handshake failure (clientside only).
+	 * Set a callback for handshake failure notifications.
+	 * Invoked on the client, and on the server if a connection rejects the handshake's packet compression mode.
 	 *
 	 * @param InHandshakeFailureFunc	The callback to use for notification.
 	 */
@@ -183,6 +189,40 @@ public:
 	 * @param InDictionaryIndexFunc		The callback to use.
 	 */
 	ENGINE_API void SetDictionaryIndexCallback(TFunction<uint8()> InDictionaryIndexFunc);
+
+	/**
+	 * Set a server-side callback to choose the packet compression mode sent to clients in the final handshake Ack.
+	 * Receives the mode requested by the client in its challenge response (or Default in both directions if none).
+	 *
+	 * Called on the game thread once per handshake that passes the challenge, excluding restarted handshakes
+	 * (which keep their original mode). Skipped -- falling back to Default -- when no callback is bound, when
+	 * the client is older than EHandshakeVersion::PacketCompressionMode, or when the client cannot accept modes.
+	 * If a client's packet compression component isn't first in its PacketHandler, any mode requiring raw connection
+	 * packets falls back to Default.
+	 *
+	 * @param InPacketCompressionModeFunc	The callback to use.
+	 */
+	ENGINE_API void SetPacketCompressionModeCallback(TFunction<UE::Net::FPacketCompressionMode(UE::Net::FPacketCompressionMode)> InPacketCompressionModeFunc);
+
+	/**
+	 * Set a callback notified of this connection's negotiated packet compression mode.
+	 * Invoked on the client from the final handshake Ack (before handshake completion), and on the server from
+	 * InitFromConnectionless -- and again with Default if the client cannot use that mode and requests Default
+	 * with the connection's cookie. Not called for restarted handshakes, which keep their existing mode.
+	 *
+	 * The callback returns true if the connection accepted the mode; this component only stores accepted modes.
+	 *
+	 * @param InPacketCompressionModeReceivedFunc	The callback to use.
+	 */
+	ENGINE_API void SetPacketCompressionModeReceivedCallback(TFunction<bool(UE::Net::FPacketCompressionMode)> InPacketCompressionModeReceivedFunc);
+
+	/**
+	 * Set the packet compression mode requested in the client's challenge response (client-side only).
+	 * The server makes the final decision and may ignore the request.
+	 *
+	 * @param InRequestedPacketCompressionMode	The mode to request (Default in both directions means no preference).
+	 */
+	ENGINE_API void SetRequestedPacketCompressionMode(UE::Net::FPacketCompressionMode InRequestedPacketCompressionMode);
 
 	/**
 	 * Whether or not this HandlerComponent supports running its Outgoing logic on multiple separate connections simultaneously.
@@ -225,9 +265,10 @@ private:
 	 * @param ClientSentHandshakePacketCount	The number of handshake packets the client has sent (for debugging/packet-analysis)
 	 * @param InCookie							The cookie value to send
 	 * @param InDictionaryIndex					The compression dictionary index to send (EHandshakeVersion::DictionaryIndex and later)
+	 * @param InPacketCompressionMode			The packet compression mode to send (EHandshakeVersion::PacketCompressionMode and later)
 	 */
 	void SendChallengeAck(FCommonSendToClientParams CommonParams, uint8 ClientSentHandshakePacketCount, uint8 InCookie[COOKIE_BYTE_SIZE],
-							uint8 InDictionaryIndex);
+							uint8 InDictionaryIndex, UE::Net::FPacketCompressionMode InPacketCompressionMode);
 
 	/**
 	 * Constructs and sends a request to resend the cookie, from the server to the client.
@@ -254,7 +295,7 @@ private:
 	 * @param ClientID									The client-specified connection id.
 	 * @param HandshakePacketModifier					Flags/modifiers affecting how the packet will be handled.
 	 */
-	void BeginHandshakePacket(FBitWriter& HandshakePacket, EHandshakePacketType HandshakePacketType, EHandshakeVersion HandshakeVersion,
+	ENGINE_API void BeginHandshakePacket(FBitWriter& HandshakePacket, EHandshakePacketType HandshakePacketType, EHandshakeVersion HandshakeVersion,
 								uint8 SentHandshakePacketCount_LocalOrRemote, uint32 ClientID,
 								EHandshakePacketModifier HandshakePacketModifier=EHandshakePacketModifier::None);
 
@@ -284,7 +325,81 @@ private:
 	 * @param HandshakePacket	The handshake packet to be aligned.
 	 * @param HandshakeVersion	The handshake format version to use when sending
 	 */
-	void CapHandshakePacket(FBitWriter& HandshakePacket, EHandshakeVersion HandshakeVersion);
+	ENGINE_API void CapHandshakePacket(FBitWriter& HandshakePacket, EHandshakeVersion HandshakeVersion);
+
+	/**
+	 * Forwards the negotiated packet compression mode to the received callback and stores it if accepted.
+	 *
+	 * @return	True if the connection accepted the mode.
+	 */
+	ENGINE_API bool SetChallengePacketCompressionMode(UE::Net::FPacketCompressionMode InPacketCompressionMode);
+
+	/**
+	 * Client-side: applies the mode from the final handshake Ack to the connection.
+	 * Returns false if this client cannot use the mode (e.g., an unregistered codec) or if a non-Default mode
+	 * arrives while renegotiating Default.
+	 */
+	bool TakeAckPacketCompressionMode(UE::Net::FPacketCompressionMode Mode);
+
+	/** Reports a packet compression handshake failure via the failure callback (at most once). */
+	void FailPacketCompressionHandshake(UE::Net::FPacketCompressionMode Mode);
+
+	/**
+	 * Client-side: handles an Ack carrying a non-Default mode that this client cannot use.
+	 * Adopts the Ack's cookie for subsequent challenge responses signaling no mode support and waits for a
+	 * Default Ack. The first call sends the response immediately, logs an error, and triggers an ensure;
+	 * subsequent calls leave retries to Tick().
+	 */
+	void RenegotiateDefaultPacketCompressionMode(UE::Net::FPacketCompressionMode Mode, const uint8 (&AckCookie)[COOKIE_BYTE_SIZE]);
+
+	/** Client-side: records a COOKIE_BYTE_SIZE cookie expected on the Ack for a sent challenge response. */
+	ENGINE_API void AddSentChallengeResponseCookie(const uint8* Cookie);
+
+	/** Client-side: returns true if the COOKIE_BYTE_SIZE cookie on an Ack matches one of this client's sent challenge responses. */
+	bool IsSentChallengeResponseCookie(const uint8* Cookie) const;
+
+	/**
+	 * Server-side: handles a client that was assigned a non-Default mode and resent its challenge response
+	 * (with the connection's cookie) signaling it cannot accept a mode. Logs an error, ensures, and switches
+	 * the connection to Default. If the connection rejects Default (e.g., game packets were already sent or received),
+	 * logs a warning and keeps the existing mode.
+	 */
+	void MoveToDefaultPacketCompressionMode();
+
+	/** Returns true if this connection's PacketHandler has a packet compression component that can accept Mode. */
+	bool CanTakePacketCompressionMode(UE::Net::FPacketCompressionMode Mode) const;
+
+	/**
+	 * Client-side: builds the challenge response request flag indicating what modes this client supports
+	 * and whether it is requesting OutRequestedMode. Clients without a packet compression component, or
+	 * currently renegotiating Default, send 0 (no mode support) so the server falls back to Default.
+	 * Clients whose packet compression component is not first in the PacketHandler send 3 so the server
+	 * only selects modes that don't require raw connection packets.
+	 *
+	 * @param OutRequestedMode	Mode to include in the response, or Default in both directions for no preference.
+	 */
+	ENGINE_API uint8 GetPacketCompressionRequest(UE::Net::FPacketCompressionMode& OutRequestedMode) const;
+
+	/** Level of packet compression mode support reported by a client's challenge response. */
+	enum class EPacketCompressionRequestSupport : uint8
+	{
+		/** No support; the server assigns Default. Unknown request flags also map here. */
+		None,
+
+		/** Only modes whose codecs don't need raw connection packets (component is not first in the PacketHandler). */
+		NoConnectionPacketCodecs,
+
+		/** All modes supported. */
+		All,
+	};
+
+	/**
+	 * Server-side: decodes a challenge response's request flag and mode.
+	 * Returns the client's support level and writes the requested mode to OutRequestedMode (or Default in both
+	 * directions if none was requested, the mode is invalid, or the client cannot support it).
+	 */
+	static ENGINE_API EPacketCompressionRequestSupport ParsePacketCompressionRequest(uint8 RequestFlag, UE::Net::FPacketCompressionMode RequestedMode,
+																						UE::Net::FPacketCompressionMode& OutRequestedMode);
 
 public:
 	/**
@@ -323,6 +438,12 @@ public:
 		return LastChallengeDictionaryIndex;
 	}
 
+	/** Packet compression mode from the last successful challenge (sent by the server, received by the client). */
+	inline UE::Net::FPacketCompressionMode GetChallengePacketCompressionMode() const
+	{
+		return LastChallengePacketCompressionMode;
+	}
+
 	/**
 	 * When a restarted handshake is completed, this is used to match it up with the existing NetConnection
 	 *
@@ -341,6 +462,7 @@ public:
 	{
 		LastChallengeSuccessAddress = nullptr;
 		LastChallengeDictionaryIndex = 0;
+		LastChallengePacketCompressionMode = UE::Net::FPacketCompressionMode();
 		bRestartedHandshake = false;
 		LastServerSequence = 0;
 		LastClientSequence = 0;
@@ -417,9 +539,18 @@ private:
 		/** The server-selected compression dictionary index, from the final handshake Ack packet (0 before EHandshakeVersion::DictionaryIndex) */
 		uint8 DictionaryIndex = 0;
 
+		/** Client's packet compression request flag from the Response packet (0, meaning unsupported, before EHandshakeVersion::PacketCompressionMode). */
+		uint8 PacketCompressionRequest = 0;
+
+		/** Packet compression mode requested in the client's Response packet (Default before EHandshakeVersion::PacketCompressionMode). */
+		UE::Net::FPacketCompressionMode RequestedPacketCompressionMode;
+
+		/** Server-selected packet compression mode from the final Ack packet (Default before EHandshakeVersion::PacketCompressionMode). */
+		UE::Net::FPacketCompressionMode PacketCompressionMode;
+
 
 	public:
-		FParsedHandshakeData();
+		ENGINE_API FParsedHandshakeData();
 	};
 
 
@@ -430,7 +561,7 @@ private:
 	 * @param OutResult		The parsed handshake data, if successful
 	 * @return				Whether or not the handshake packet was parsed successfully
 	 */
-	bool ParseHandshakePacket(FBitReader& Packet, FParsedHandshakeData& OutResult) const;
+	ENGINE_API bool ParseHandshakePacket(FBitReader& Packet, FParsedHandshakeData& OutResult) const;
 
 	bool ParseHandshakePacketOriginal(FBitReader& Packet, FParsedHandshakeData& OutResult) const;
 
@@ -441,7 +572,7 @@ private:
 	 * @param OutTargetVersion	The target handshake protocol version to use, for the new connection
 	 * @return					Whether or not the checks successfully validated that the version is correct, and that communication can continue
 	 */
-	bool CheckVersion(const FParsedHandshakeData& HandshakeData, EHandshakeVersion& OutTargetVersion) const;
+	ENGINE_API bool CheckVersion(const FParsedHandshakeData& HandshakeData, EHandshakeVersion& OutTargetVersion) const;
 
 	/**
 	 * Takes the client address plus server timestamp, and outputs a deterministic cookie value
@@ -509,6 +640,24 @@ private:
 	/** Callback for choosing the compression dictionary index, sent to clients */
 	TFunction<uint8()> DictionaryIndexCallback;
 
+	/** Packet compression mode from the last successful handshake (server-side: sent in Ack and reused for Ack resends; client-side: received in Ack). */
+	UE::Net::FPacketCompressionMode LastChallengePacketCompressionMode;
+
+	/** Callback for choosing the packet compression mode sent to clients. */
+	TFunction<UE::Net::FPacketCompressionMode(UE::Net::FPacketCompressionMode)> PacketCompressionModeCallback;
+
+	/** Callback notified when this connection's handshake packet compression mode is received. */
+	TFunction<bool(UE::Net::FPacketCompressionMode)> PacketCompressionModeReceivedCallback;
+
+	/** Guards against failing the connection multiple times when handshake packets are resent. */
+	bool bPacketCompressionHandshakeFailed = false;
+
+	/** Client-side: true while waiting for a Default Ack after telling the server we cannot use the assigned mode. */
+	bool bRenegotiatingPacketCompression = false;
+
+	/** Server-side: true once this connection has rejected a client's request for Default, suppressing repeated log warnings. */
+	bool bRefusedDefaultPacketCompression = false;
+
 	/** The minimum supported client version, for all connections - for setting minimum bounds for the restart handshake (not aware of version) */
 	EHandshakeVersion MinClientHandshakeVersion;
 
@@ -550,6 +699,18 @@ private:
 
 	/** The Cookie value of the last challenge response sent. Will differ from AuthorisedCookie, if a handshake retry is triggered. */
 	uint8 LastCookie[COOKIE_BYTE_SIZE];
+
+	/** Maximum number of challenge response cookies kept in SentChallengeResponseCookies (enough to cover resent initial packets over a long RTT). */
+	static constexpr int32 MaxSentChallengeResponseCookies = 32;
+
+	/**
+	 * Distinct cookies expected on the final Ack for challenge responses sent since this handshake began or restarted
+	 * (evicts oldest first). Any Ack with an unrecognized cookie is ignored.
+	 */
+	TArray<TStaticArray<uint8, COOKIE_BYTE_SIZE>, TInlineAllocator<4>> SentChallengeResponseCookies;
+
+	/** Packet compression mode requested in the challenge response. */
+	UE::Net::FPacketCompressionMode RequestedPacketCompressionMode;
 
 
 	/** Both Serverside and Clientside variables */

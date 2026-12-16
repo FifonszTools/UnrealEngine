@@ -391,6 +391,15 @@ public:
 
 	/** Selects the dictionary pair which both ends use, and replaces dictionaries which are already loaded */
 	UE_API virtual void NotifyDictionaryIndex(uint8 InDictionaryIndex) override;
+
+	/**
+	 * Skips compression and omits the marker byte for any direction handled by the connection itself.
+	 * If both directions are bypassed before dictionaries are loaded, loading is deferred until a later
+	 * notification hands a direction back to OodleNetwork. Dictionaries then load according to the enable
+	 * mode: immediately for AlwaysEnabled (once the handshake completes on clients), or on the first
+	 * compressed packet otherwise.
+	 */
+	UE_API virtual void NotifyConnectionCompression(UE::Handler::EConnectionCompression InConnectionCompression) override;
 	UE_API virtual bool IsValid() const override;
 	UE_API virtual void Incoming(FIncomingPacketRef PacketRef) override;
 	UE_API virtual void Outgoing(FBitWriter& Packet, FOutPacketTraits& Traits) override;
@@ -444,10 +453,22 @@ public:
 	/** Whether or not InitializeDictionaries was ever called */
 	bool bInitializedDictionaries;
 
+#if WITH_DEV_AUTOMATION_TESTS
+public:
+	/** For tests: total number of dictionary files loaded since startup. */
+	static UE_API int32 GetNumDictionaryLoadsForTests();
+
+	/** For tests: number of currently loaded dictionaries held by handlers. */
+	static UE_API int32 GetNumHeldDictionariesForTests();
+#endif
+
 
 private:
 	/** Initializes the dictionaries of the selected 'DictionaryPairs' entry. A failure is fatal on the server, and sets bDictionaryPairUnavailable on the client. */
 	void InitializeDictionaryPair();
+
+	/** Increments the analytics counter for compression-enabled handlers at most once, if compression is active and analytics are available. */
+	void CountCompressionEnabled();
 
 	/** Fault handler for Oodle-Network-specific errors, that may trigger NetConnection Close */
 	FOodleNetworkFaultHandler OodleNetworkFaultHandler;
@@ -457,6 +478,15 @@ private:
 
 	/** Clientside: the selected pair failed to load. The connection fails closed: Incoming rejects the next packet of any kind. */
 	bool bDictionaryPairUnavailable = false;
+
+	/** Whether this handler has already been counted as compression-enabled in analytics. */
+	bool bCountedCompressionEnabled = false;
+
+	/** Whether NotifyDictionaryIndex has been received. For clients whose owner delivers connection notices, this indicates the handshake has completed. */
+	bool bDictionaryIndexReceived = false;
+
+	/** Directions whose compression is handled by the connection itself rather than OodleNetwork. */
+	UE::Handler::EConnectionCompression ConnectionCompression = UE::Handler::EConnectionCompression::None;
 };
 
 

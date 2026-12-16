@@ -20,6 +20,7 @@
 #include "Engine/NetDriver.h"
 #include "Net/DataBunch.h"
 #include "Net/NetPacketNotify.h"
+#include "Net/PacketCompressionTypes.h"
 #include "Engine/Player.h"
 #include "Engine/Channel.h"
 #include "ProfilingDebugging/Histogram.h"
@@ -461,6 +462,14 @@ public:
 	/** Reference to the PacketHandler component, for managing stateless connection handshakes */
 	TWeakPtr<StatelessConnectHandlerComponent> StatelessConnectComponent;
 
+	/** Returns this connection's packet compression mode (or its parent's for child connections). Starts as Default in both directions until set by the stateless handshake. */
+	ENGINE_API UE::Net::FPacketCompressionMode GetPacketCompressionMode() const;
+
+	/**
+	 * Returns packet compression counters for directions using a non-Default codec, or nullptr if stats are not tracked.
+	 * Only connections on the game net driver with a packet compression handler component track stats, keeping counters scoped to game traffic.
+	 */
+	ENGINE_API const UE::Net::FPacketCompressionStats* GetPacketCompressionStats() const;
 
 	/** Whether this channel needs to byte swap all data or not */
 	bool			bNeedsByteSwapping;
@@ -1542,6 +1551,19 @@ public:
 private:
 	/** Handle a raw packet. If !bDeliver, only control data such as ACKs are processed, the main payload is ignored. */
 	void HandleRawPacket(TArrayView<uint8> PacketData, bool bDeliver);
+
+	/**
+	 * Sets this connection's packet compression mode from the stateless handshake component.
+	 * Called on the server when adopting handshake data (or falling back to Default if the client cannot use the mode),
+	 * and on the client before the handshake completes.
+	 *
+	 * Rejected if game packets have already been sent or received (the remote peer wouldn't know about the change),
+	 * if IsPacketCompressionModeUsable fails, or if a framing codec is requested without a compatible packet compression
+	 * component in the PacketHandler. Recomputes reserved PacketHandler bits and reinitializes the send buffer on success.
+	 *
+	 * @return	True if the connection accepted the mode.
+	 */
+	bool SetPacketCompressionMode(UE::Net::FPacketCompressionMode InPacketCompressionMode);
 
 	void RestoreRemappedChannel(const int32 ChIndex);
 

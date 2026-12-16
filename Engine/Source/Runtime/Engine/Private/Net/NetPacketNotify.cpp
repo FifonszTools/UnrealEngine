@@ -294,3 +294,17 @@ FNetPacketNotify::SequenceNumberT FNetPacketNotify::CommitAndIncrementOutSeq()
 	return ++OutSeq;
 }
 
+bool FNetPacketNotify::PeekSequence(TConstArrayView<uint8> Packet, SequenceNumberT& OutSeq)
+{
+	if (Packet.Num() < static_cast<int32>(sizeof(uint32)))
+	{
+		return false;
+	}
+
+	const uint32 PackedHeader = static_cast<uint32>(Packet[0]) | (static_cast<uint32>(Packet[1]) << 8) | (static_cast<uint32>(Packet[2]) << 16) |
+								(static_cast<uint32>(Packet[3]) << 24);
+
+	OutSeq = FPackedHeader::GetSeq(PackedHeader);
+
+	return true;
+}

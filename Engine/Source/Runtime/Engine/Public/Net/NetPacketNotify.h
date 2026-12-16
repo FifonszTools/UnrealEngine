@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Containers/ArrayView.h"
 #include "EngineLogs.h"
 #include "HAL/UnrealMemory.h"
 #include "Logging/LogMacros.h"
@@ -64,10 +65,10 @@ public:
 	};
 
 	/** Constructor */
-	FNetPacketNotify();
+	ENGINE_API FNetPacketNotify();
 
 	/** Init notification with expected initial sequence numbers */
-	void Init(SequenceNumberT InitialInSeq, SequenceNumberT InitialOutSeq);
+	ENGINE_API void Init(SequenceNumberT InitialInSeq, SequenceNumberT InitialOutSeq);
 
 	/** Mark Seq as received and update current InSeq, missing sequence numbers will be marked as lost */
 	void AckSeq(SequenceNumberT Seq) { AckSeq(Seq, true); }
@@ -76,16 +77,19 @@ public:
 	void NakSeq(SequenceNumberT Seq) { AckSeq(Seq, false); }
 
 	/** Increment outgoing seq number and commit data*/
-	SequenceNumberT CommitAndIncrementOutSeq();
+	ENGINE_API SequenceNumberT CommitAndIncrementOutSeq();
 
 	/** Write NotificationHeader, and update outgoing ack record 
 		if bRefresh is true we will attempt to refresh a previously written header if the resulting size will be the same as the already written header.
 		returns true if data was written, and false if no data was written which might be the case if we try to rewrite an existing header but the required size differs.
 	*/
-	bool WriteHeader(FBitWriter& Writer, bool bRefresh = false);
+	ENGINE_API bool WriteHeader(FBitWriter& Writer, bool bRefresh = false);
 	
 	/** Read header from stream */
-	bool ReadHeader(FNotificationHeader& Data, FBitReader& Reader) const;
+	ENGINE_API bool ReadHeader(FNotificationHeader& Data, FBitReader& Reader) const;
+
+	/** Reads the packet sequence number from the packed header written by WriteHeader at bit 0. Returns false if the packet is shorter than the packed header. */
+	static ENGINE_API bool PeekSequence(TConstArrayView<uint8> Packet, SequenceNumberT& OutSeq);
 
 	/**
 	 * Gets the delta between the present sequence, and the sequence inside the specified header - if the delta is positive
@@ -170,8 +174,8 @@ private:
 
 private:
 
-	SequenceNumberT UpdateInAckSeqAck(SequenceNumberT::DifferenceT AckCount, SequenceNumberT AckedSeq);
-	SequenceNumberT::DifferenceT InternalUpdate(const FNotificationHeader& NotificationData, SequenceNumberT::DifferenceT InSeqDelta);
+	ENGINE_API SequenceNumberT UpdateInAckSeqAck(SequenceNumberT::DifferenceT AckCount, SequenceNumberT AckedSeq);
+	ENGINE_API SequenceNumberT::DifferenceT InternalUpdate(const FNotificationHeader& NotificationData, SequenceNumberT::DifferenceT InSeqDelta);
 
 	// Returns true if sequence history contains any packets marked as received for which we have not yet received an ack
 	bool GetHasUnacknowledgedAcks() const;
@@ -184,7 +188,7 @@ private:
 
 	template<class Functor>
 	inline void ProcessReceivedAcks(const FNotificationHeader& NotificationData, Functor&& InFunc);
-	void AckSeq(SequenceNumberT AckedSeq, bool IsAck);
+	ENGINE_API void AckSeq(SequenceNumberT AckedSeq, bool IsAck);
 
 #if WITH_AUTOMATION_WORKER
 	friend UE::Net::Private::FNetPacketNotifyTestUtil;

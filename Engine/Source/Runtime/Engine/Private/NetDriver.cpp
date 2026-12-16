@@ -20,6 +20,9 @@
 #include "UObject/UObjectIterator.h"
 #include "Net/Core/Trace/Private/NetTraceInternal.h"
 #include "PacketHandlers/StatelessConnectHandlerComponent.h"
+#include "Net/PacketCompression.h"
+#include "Net/PacketCompressionCodec.h"
+#include "Net/PacketCompressionHandlerComponent.h"
 #include "Engine/LocalPlayer.h"
 #include "DrawDebugHelpers.h"
 #include "Stats/StatsTrace.h"
@@ -2306,6 +2309,21 @@ void UNetDriver::InitConnectionlessHandler()
 			{
 				StatelessConnectComponent.Pin()->SetDriver(this);
 				StatelessConnectComponent.Pin()->SetDictionaryIndexCallback(DictionaryIndexCallback);
+				StatelessConnectComponent.Pin()->SetPacketCompressionModeCallback([this](UE::Net::FPacketCompressionMode RequestedMode)
+					{
+						const UE::Net::FPacketCompressionMode Mode = UE::Net::SelectPacketCompressionMode(GetNetDriverDefinition(), GetWorld(), RequestedMode);
+
+						if (!FPacketCompressionHandlerComponent::CanConfiguredChainTakeMode(GetNetDriverDefinition(), Mode))
+						{
+							UE::Net::PacketCompression::Private::LogErrorOnce(FString::Printf(TEXT("Packet compression mode ServerToClient=%s, ClientToServer=%s needs %s %s the PacketHandler components of %s. The connection uses Default."),
+								*UE::Net::LexToString(Mode.ServerToClient), *UE::Net::LexToString(Mode.ClientToServer), FPacketCompressionHandlerComponent::ComponentName,
+								UE::Net::PacketCompression::NeedsFirstPacketHandlerComponent(Mode) ? TEXT("first in") : TEXT("in"), *GetNetDriverDefinition().ToString()));
+
+							return UE::Net::FPacketCompressionMode();
+						}
+
+						return Mode;
+					});
 			}
 
 			ConnectionlessHandler->InitializeComponents();

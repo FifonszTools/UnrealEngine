@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "Containers/Queue.h"
 #include "Containers/UnrealString.h"
 #include "CoreMinimal.h"
@@ -116,6 +117,20 @@ namespace UE
 				Initialized         // Initialized on both local and remote instances
 			};
 		}
+
+		/**
+		 * Directions on a connection that use a non-Default packet compression codec (handled by the packet
+		 * compression component or left uncompressed). Other compression/marking components should leave these
+		 * directions untouched.
+		 */
+		enum class EConnectionCompression : uint8
+		{
+			None		= 0x00,
+			Outgoing	= 0x01,
+			Incoming	= 0x02
+		};
+
+		ENUM_CLASS_FLAGS(EConnectionCompression);
 	}
 }
 
@@ -319,6 +334,65 @@ public:
 	 * @param DictionaryIndex	The dictionary index, from the stateless connection handshake
 	 */
 	PACKETHANDLER_API void NotifyDictionaryIndex(uint8 DictionaryIndex);
+
+	/**
+	 * Notifies every HandlerComponent which directions use a non-Default packet compression codec.
+	 *
+	 * @param ConnectionCompression		Directions using a non-Default packet compression codec.
+	 */
+	PACKETHANDLER_API void NotifyConnectionCompression(UE::Handler::EConnectionCompression ConnectionCompression);
+
+	/**
+	 * Forwards the connection's latest incoming packet ID to every HandlerComponent if packet notifications are enabled.
+	 * Call before passing each incoming packet to Incoming().
+	 *
+	 * @param PacketId	Full ID of the most recent incoming packet processed by the connection.
+	 */
+	void NotifyLastIncomingPacketId(int32 PacketId)
+	{
+		if (bPacketNotifications)
+		{
+			ForwardLastIncomingPacketId(PacketId);
+		}
+	}
+
+	/**
+	 * Forwards an accepted and acknowledged incoming game packet to every HandlerComponent if packet notifications are enabled.
+	 *
+	 * @param PacketId		Full ID of the packet.
+	 * @param PacketBytes	Packet bytes before the termination bit, as read by the connection.
+	 */
+	void NotifyIncomingPacketAccepted(int32 PacketId, TConstArrayView<uint8> PacketBytes)
+	{
+		if (bPacketNotifications)
+		{
+			ForwardIncomingPacketAccepted(PacketId, PacketBytes);
+		}
+	}
+
+	/**
+	 * Forwards the delivery outcome of an outgoing game packet to every HandlerComponent if packet notifications are enabled.
+	 * Must be called in packet ID order for each notified packet.
+	 *
+	 * @param PacketId		Full ID of the packet.
+	 * @param bDelivered	True if the remote peer acknowledged the packet.
+	 */
+	void NotifyPacketDelivery(int32 PacketId, bool bDelivered)
+	{
+		if (bPacketNotifications)
+		{
+			ForwardPacketDelivery(PacketId, bDelivered);
+		}
+	}
+
+	/** Enables forwarding of packet notifications to components. Components that need them should call this before the first game packet. */
+	void EnablePacketNotifications()
+	{
+		bPacketNotifications = true;
+	}
+
+	/** Returns true if Component is first in this handler's chain (processes outgoing packets first and incoming packets last). */
+	PACKETHANDLER_API bool IsFirstComponent(const HandlerComponent& Component) const;
 
 
 	PACKETHANDLER_API void Tick(float DeltaTime);
@@ -630,6 +704,16 @@ public:
 	/** Returns the analytics aggregator */
 	TSharedPtr<FNetAnalyticsAggregator> GetAggregator() const { return Aggregator; }
 
+	/**
+	 * Indicates that this handler's owner (such as UNetConnection) will deliver NotifyConnectionCompression and
+	 * NotifyDictionaryIndex before the first game packet, allowing components to defer loading compression state
+	 * until then. Call before InitializeComponents().
+	 */
+	void SetDeliversConnectionNotices() { bDeliversConnectionNotices = true; }
+
+	/** Returns true if the owner delivers NotifyConnectionCompression and NotifyDictionaryIndex before the first game packet. */
+	bool DeliversConnectionNotices() const { return bDeliversConnectionNotices; }
+
 
 private:
 	/**
@@ -663,6 +747,18 @@ private:
 	 */
 	PACKETHANDLER_API void RealignPacket(FBitReader& Packet);
 
+	PACKETHANDLER_API void ForwardLastIncomingPacketId(int32 PacketId);
+	PACKETHANDLER_API void ForwardIncomingPacketAccepted(int32 PacketId, TConstArrayView<uint8> PacketBytes);
+	PACKETHANDLER_API void ForwardPacketDelivery(int32 PacketId, bool bDelivered);
+
+#if WITH_DEV_AUTOMATION_TESTS
+public:
+	/** For tests: returns the buffer of the thread-local reader used by Incoming() on the calling thread (shared across handlers on that thread). */
+	static PACKETHANDLER_API const TArray<uint8>& GetIncomingReaderBufferForTests();
+
+private:
+#endif
+
 
 public:
 	/** Mode of the handler, Client or Server */
@@ -675,6 +771,8 @@ public:
 
 private:
 
+	friend struct FPacketHandlerIncomingTestAccess;
+
 	/** State of the handler */
 	UE::Handler::State State;
 
@@ -686,6 +784,12 @@ private:
 
 	/** Whether or not this PacketHandler handles connectionless (i.e. non-UNetConnection) data */
 	uint8 bConnectionlessHandler:1;
+
+	/** Whether any component has enabled packet notifications. */
+	uint8 bPacketNotifications:1;
+
+	/** Whether the owner delivers NotifyConnectionCompression and NotifyDictionaryIndex before the first game packet. */
+	uint8 bDeliversConnectionNotices:1;
 
 	/** The maximum supported packet size (reflects UNetConnection::MaxPacket) */
 	uint32 MaxPacketBits;
@@ -891,6 +995,50 @@ public:
 	 * @param DictionaryIndex	The dictionary index
 	 */
 	virtual void NotifyDictionaryIndex(uint8 DictionaryIndex)
+	{
+	}
+
+	/**
+	 * Notifies this component which directions use a non-Default packet compression codec (negotiated during the stateless handshake).
+	 * Delivered to both ends before the first game packet (on the server, before InitializeComponents). Components that compress
+	 * or mark packets should leave those directions untouched and skip allocating compression state for them.
+	 * Callers should re-query PacketHandler::GetTotalReservedPacketBits() afterward, as GetReservedPacketBits() may change.
+	 *
+	 * @param ConnectionCompression		Directions using a non-Default packet compression codec.
+	 */
+	virtual void NotifyConnectionCompression(UE::Handler::EConnectionCompression ConnectionCompression)
+	{
+	}
+
+	/**
+	 * Notifies this component of the connection's latest incoming packet ID before each packet reaches Incoming().
+	 * Only called after a component invokes PacketHandler::EnablePacketNotifications().
+	 *
+	 * @param PacketId	Full ID of the most recent incoming packet processed by the connection.
+	 */
+	virtual void NotifyLastIncomingPacketId(int32 PacketId)
+	{
+	}
+
+	/**
+	 * Notifies this component of an incoming game packet that the connection accepted and acknowledged.
+	 * Only called after a component invokes PacketHandler::EnablePacketNotifications().
+	 *
+	 * @param PacketId		Full ID of the packet.
+	 * @param PacketBytes	Packet bytes before the termination bit, as read by the connection.
+	 */
+	virtual void NotifyIncomingPacketAccepted(int32 PacketId, TConstArrayView<uint8> PacketBytes)
+	{
+	}
+
+	/**
+	 * Notifies this component of an outgoing game packet's delivery outcome, in packet ID order.
+	 * Only called after a component invokes PacketHandler::EnablePacketNotifications().
+	 *
+	 * @param PacketId		Full ID of the packet.
+	 * @param bDelivered	True if the remote peer acknowledged the packet.
+	 */
+	virtual void NotifyPacketDelivery(int32 PacketId, bool bDelivered)
 	{
 	}
 
