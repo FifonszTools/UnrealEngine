@@ -14,8 +14,10 @@
 #include "RealtimeRecorderLog.h"
 #include "RecorderH264.h"
 #include "RecorderVideoEncoder.h"
+#include "RenderCommandFence.h"
 #include "RenderingThread.h"
 #include "RHI.h"
+#include "RHICommandList.h"
 #include "Video/Encoders/Configs/VideoEncoderConfigH264.h"
 #include "Video/Encoders/Configs/VideoEncoderConfigVP9.h"
 #include "Video/Resources/D3D/VideoResourceD3D.h"
@@ -293,7 +295,16 @@ namespace UE::RealtimeRecorder
 						ZeroPixels.SetNumZeroed(static_cast<int64>(Size.X) * static_cast<int64>(Size.Y) * 4);
 						RHICmdList.UpdateTexture2D(Resource->GetRaw().Texture, 0, FUpdateTextureRegion2D(0, 0, 0, 0, Size.X, Size.Y), static_cast<uint32>(Size.X) * 4, ZeroPixels.GetData());
 						RHICmdList.Transition(FRHITransitionInfo(Resource->GetRaw().Texture, ERHIAccess::Unknown, ERHIAccess::CopyDest));
-						RHICmdList.SubmitAndBlockUntilGPUIdle();
+						// The encoder reads outside the RHI. Submit the upload before waiting, even when no present follows.
+						const FGPUFenceRHIRef UploadFence = RHICreateGPUFence(TEXT("RealtimeRecorderProbeUpload"));
+						if (!UploadFence.IsValid())
+						{
+							ProbeResult = FAVResult(EAVResult::ErrorCreating, TEXT("could not create the probe upload fence"));
+							return;
+						}
+						RHICmdList.WriteGPUFence(UploadFence);
+						RHICmdList.ImmediateFlush(EImmediateFlushType::DispatchToRHIThread, ERHISubmitFlags::SubmitToGPU);
+						UploadFence->Wait(RHICmdList, RHICmdList.GetGPUMask());
 						ProbeResult = Encoder->SendFrame(Resource, 0, true);
 						if (ProbeResult.IsSuccess() && InterfaceType == ERHIInterfaceType::Metal)
 						{
@@ -323,7 +334,10 @@ namespace UE::RealtimeRecorder
 							}
 						}
 					});
-				FlushRenderingCommands();
+				// Keep the probe result alive through every render-command exit, including failed opens.
+				FRenderCommandFence ProbeComplete;
+				ProbeComplete.BeginFence(FRenderCommandFence::ESyncDepth::RenderThread);
+				ProbeComplete.Wait();
 				if (ProbeResult.IsNotSuccess())
 				{
 					ProbeResult.Handle();
