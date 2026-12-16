@@ -17,6 +17,7 @@
 #include "MassSettingsDetails.generated.h"
 
 class FDetailWidgetRow;
+class FTransactionObjectEvent;
 class IDetailChildrenBuilder;
 class IDetailGroup;
 class IDetailLayoutBuilder;
@@ -149,8 +150,11 @@ protected:
  * summary, so the details panel's built-in search filters the list. The grouping mode lives on the builder -
  * seeded from UMassProcessorListEditorSettings and written back on change - so concurrently open lists stay
  * self-consistent; changing it regenerates only the list's children, so the rest of the page keeps its
- * expansion and search state. Edits to a processor's properties and changes to the array itself regenerate
- * the children too, keeping each row's group, summary and the group counts in agreement.
+ * expansion and search state. Edits to a processor's properties, changes to the array itself and transactions
+ * touching a listed processor (undo, redo, or a transacted edit made outside this panel) regenerate the children
+ * too, keeping each row's group, summary and the group counts in agreement. A panel edit regenerates at once, so
+ * the row has moved when the edit returns; the transaction and count-change paths regenerate on the node's tick,
+ * after the transaction system has finished with every object involved.
  *
  * The opt-in only takes effect for arrays sitting directly under their settings object, which the
  * collapseCategories default inherited from UMassModuleSettings guarantees; on a dontCollapseCategories
@@ -167,16 +171,33 @@ public:
 	virtual void GenerateHeaderRowContent(FDetailWidgetRow& NodeRow) override;
 	virtual void GenerateChildContent(IDetailChildrenBuilder& ChildrenBuilder) override;
 	virtual FName GetName() const override { return NodeName; }
+	virtual void Tick(float DeltaTime) override;
+
+	/** Unconditionally true: the details tree registers the node as tickable only if this holds when it creates the node, and re-checks it every frame before forwarding the tick, so the deferred regeneration needs a steady answer whether or not one is pending at that moment. */
+	virtual bool RequiresTick() const override { return true; }
 
 	/** The default null implementation would leave the node without a property path, disabling focus navigation, copy/paste and reset-to-default. */
 	virtual TSharedPtr<IPropertyHandle> GetPropertyHandle() const override { return ProcessorCDOsHandle; }
 
 protected:
-	/** Regenerates the list so the changed processor's row reflects its new group/summary, revealing it in its new group. */
+	/** Regenerates the list at once so the changed processor's row reflects its new group/summary, revealing it in its new group. */
 	void OnProcessorPropertyChanged(const FPropertyChangedEvent& PropertyChangedEvent);
 
-	/** Regenerates the list when the array changes without a details-panel edit (e.g. OnModulePackagesUnloaded pruning entries), keeping the rows in agreement with the polled header count. */
+	/** Queues a regeneration when the array changes without a details-panel edit (e.g. OnModulePackagesUnloaded pruning entries), keeping the rows in agreement with the polled header count. */
 	void OnNumProcessorsChanged();
+
+	/**
+	 * Queues a regeneration for an undo, redo or finalized transaction that touched a listed processor (or a
+	 * nested subobject of one) or the array property itself - the paths the property-node notifications never
+	 * see, which otherwise leave the baked rows stale.
+	 */
+	void HandleObjectTransacted(UObject* Object, const FTransactionObjectEvent& TransactionEvent);
+
+	/** Whether Processor is one of the array's current elements. */
+	bool IsListedProcessor(const UMassProcessor& Processor) const;
+
+	/** Marks the children stale; Tick performs the actual regeneration. */
+	void RequestRegenerate();
 
 	TSharedRef<IPropertyHandle> ProcessorCDOsHandle;
 
@@ -195,7 +216,13 @@ protected:
 	/** Unregistered in the destructor; the array's property node outlives this builder across layout rebuilds. */
 	FDelegateHandle OnNumProcessorsChangedHandle;
 
-	/** Whether the property-node multicasts are already bound; SetOnRebuildChildren runs again when the details tree wraps this reused builder in a fresh tree node, and the property node underneath is unchanged, so rebinding its add-only multicasts would accumulate duplicates. */
+	/** Unregistered in the destructor; the global transaction multicast outlives every builder. */
+	FDelegateHandle OnObjectTransactedHandle;
+
+	/** Set by the transaction and count-change paths, consumed by Tick, so a frame's worth of notifications regenerates the children once. */
+	bool bRegeneratePending = false;
+
+	/** Whether the property-node multicasts are already bound; SetOnRebuildChildren runs again when the details tree wraps this reused builder in a fresh tree node, and the property node underneath is unchanged, so rebinding its add-only multicasts would accumulate duplicates. The transaction multicast is bound under the same guard because AddSP needs the shared reference the constructor cannot provide. */
 	bool bPropertyNodeCallbacksBound = false;
 
 	/** Backing storage for the grouping dropdown; SComboBox holds a raw pointer to its options array. */

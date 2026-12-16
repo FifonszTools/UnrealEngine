@@ -15,6 +15,7 @@
 #include "Mass/Processor.h"
 #include "MassSettings.h"
 #include "Misc/Optional.h"
+#include "Misc/TransactionObjectEvent.h"
 #include "PropertyHandle.h"
 #include "UObject/Class.h"
 #include "UObject/Package.h"
@@ -336,6 +337,16 @@ namespace UE::Mass::Editor::Private
 			/*InPropagateToChildren=*/true);
 	}
 
+	/** The processor an edit or transaction belongs to: the object itself, or the owner of a nested instanced subobject. */
+	const UMassProcessor* FindOwningProcessor(const UObject* Object)
+	{
+		const UMassProcessor* Processor = Cast<const UMassProcessor>(Object);
+		if (Processor == nullptr && Object != nullptr)
+		{
+			Processor = Object->GetTypedOuter<UMassProcessor>();
+		}
+		return Processor;
+	}
 } // namespace UE::Mass::Editor::Private
 
 TSharedRef<IDetailCustomization> FMassSettingsDetails::MakeInstance()
@@ -573,6 +584,7 @@ FMassProcessorListBuilder::~FMassProcessorListBuilder()
 	{
 		ProcessorsArrayHandle->UnregisterOnNumElementsChanged(OnNumProcessorsChangedHandle);
 	}
+	FCoreUObjectDelegates::OnObjectTransacted.Remove(OnObjectTransactedHandle);
 }
 
 void FMassProcessorListBuilder::SetOnRebuildChildren(FSimpleDelegate InOnRegenerateChildren)
@@ -604,6 +616,13 @@ void FMassProcessorListBuilder::SetOnRebuildChildren(FSimpleDelegate InOnRegener
 	{
 		OnNumProcessorsChangedHandle = ProcessorsArrayHandle->SetOnNumElementsChanged(FSimpleDelegate::CreateSP(this, &FMassProcessorListBuilder::OnNumProcessorsChanged));
 	}
+
+	// undo and redo restore the processors' properties without any property-node notification (the details
+	// view only invalidates its cached values), and the owning settings object sees a property-less
+	// PostEditChange it ignores. The editor's post-undo delegates would cover undo and redo, but only the
+	// per-object transaction multicast also reports finalized transactions made outside this panel, and it
+	// lets each builder filter down to the processors it lists
+	OnObjectTransactedHandle = FCoreUObjectDelegates::OnObjectTransacted.AddSP(this, &FMassProcessorListBuilder::HandleObjectTransacted);
 }
 
 void FMassProcessorListBuilder::GenerateHeaderRowContent(FDetailWidgetRow& NodeRow)
@@ -829,7 +848,7 @@ void FMassProcessorListBuilder::GenerateChildContent(IDetailChildrenBuilder& Chi
 		Row->ShowPropertyButtons(false);
 		Row->OverrideResetToDefault(CreateProcessorResetToDefaultOverride());
 
-		// a baked snapshot is safe here because OnProcessorPropertyChanged regenerates the list on edits,
+		// a baked snapshot is safe here because edits and transactions on the processors queue a regeneration,
 		// and it keeps the description consistent with the row's group and the group counts
 		const FText Description = GetProcessorDescription(*Entry.Processor);
 
@@ -901,26 +920,101 @@ void FMassProcessorListBuilder::OnProcessorPropertyChanged(const FPropertyChange
 
 	for (int32 ObjectIndex = 0; ObjectIndex < PropertyChangedEvent.GetNumObjectsBeingEdited(); ++ObjectIndex)
 	{
-		const UObject* EditedObject = PropertyChangedEvent.GetObjectBeingEdited(ObjectIndex);
-		const UMassProcessor* EditedProcessor = Cast<const UMassProcessor>(EditedObject);
-		if (EditedProcessor == nullptr && EditedObject != nullptr)
-		{
-			// the edit may land on a nested instanced subobject; the row to reveal is its owning processor
-			EditedProcessor = EditedObject->GetTypedOuter<UMassProcessor>();
-		}
-		if (EditedProcessor != nullptr)
+		if (const UMassProcessor* EditedProcessor = UE::Mass::Editor::Private::FindOwningProcessor(PropertyChangedEvent.GetObjectBeingEdited(ObjectIndex)))
 		{
 			ProcessorToReveal = EditedProcessor;
 			break;
 		}
 	}
 
+	// synchronous, so the row has moved by the time the edit returns to the panel. The transaction this edit
+	// finalizes a moment later queues one more rebuild of the same state; that costs one list regeneration per
+	// edit and keeps the two paths independent of each other
 	OnRegenerateChildren.ExecuteIfBound();
 }
 
 void FMassProcessorListBuilder::OnNumProcessorsChanged()
 {
-	OnRegenerateChildren.ExecuteIfBound();
+	RequestRegenerate();
+}
+
+void FMassProcessorListBuilder::HandleObjectTransacted(UObject* Object, const FTransactionObjectEvent& TransactionEvent)
+{
+	// snapshots are the mid-gesture states of an interactive change; the finalized event that ends the gesture
+	// is the one worth a rebuild. Finalized events also cover transacted edits made outside this panel, which
+	// never reach OnProcessorPropertyChanged - for the panel's own edits the pending flag folds both into one rebuild
+	const ETransactionObjectEventType EventType = TransactionEvent.GetEventType();
+	if (EventType != ETransactionObjectEventType::UndoRedo && EventType != ETransactionObjectEventType::Finalized)
+	{
+		return;
+	}
+
+	// every transacted object in the editor passes through here while a list is open, so the class test and the
+	// property-name test run before anything that touches the property handles
+	if (const UMassProcessor* TransactedProcessor = UE::Mass::Editor::Private::FindOwningProcessor(Object))
+	{
+		if (IsListedProcessor(*TransactedProcessor))
+		{
+			// a row whose processor was just killed must not be revealed; the reverse case never arises for CDOs
+			if (TransactionEvent.HasPendingKillChange() == false)
+			{
+				ProcessorToReveal = TransactedProcessor;
+			}
+			RequestRegenerate();
+		}
+		return;
+	}
+
+	// the owner transacting the array property itself means elements were reassigned without a count change
+	// (count changes already arrive through OnNumProcessorsChanged, and the panel cannot add to or remove from an
+	// EditFixedSize array); the rows and the group counts are stale just as after a processor edit
+	const FProperty* ArrayProperty = ProcessorCDOsHandle->GetProperty();
+	if (ArrayProperty != nullptr && TransactionEvent.GetChangedProperties().Contains(ArrayProperty->GetFName()))
+	{
+		TArray<UObject*> OuterObjects;
+		ProcessorCDOsHandle->GetOuterObjects(OuterObjects);
+		if (OuterObjects.Contains(Object))
+		{
+			RequestRegenerate();
+		}
+	}
+}
+
+bool FMassProcessorListBuilder::IsListedProcessor(const UMassProcessor& Processor) const
+{
+	const TSharedPtr<IPropertyHandleArray> ProcessorsArrayHandle = ProcessorCDOsHandle->AsArray();
+	if (ProcessorsArrayHandle.IsValid() == false)
+	{
+		return false;
+	}
+
+	uint32 NumElements = 0;
+	ProcessorsArrayHandle->GetNumElements(NumElements);
+	for (uint32 ElementIndex = 0; ElementIndex < NumElements; ++ElementIndex)
+	{
+		UObject* ElementObject = nullptr;
+		if (ProcessorsArrayHandle->GetElement(static_cast<int32>(ElementIndex))->GetValue(ElementObject) == FPropertyAccess::Success && ElementObject == &Processor)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void FMassProcessorListBuilder::RequestRegenerate()
+{
+	bRegeneratePending = true;
+}
+
+void FMassProcessorListBuilder::Tick(float /*DeltaTime*/)
+{
+	// deferred past the notification that queued it: a transaction's per-object broadcasts arrive while the
+	// transactor is still applying the transaction
+	if (bRegeneratePending)
+	{
+		bRegeneratePending = false;
+		OnRegenerateChildren.ExecuteIfBound();
+	}
 }
 
 #undef LOCTEXT_NAMESPACE
