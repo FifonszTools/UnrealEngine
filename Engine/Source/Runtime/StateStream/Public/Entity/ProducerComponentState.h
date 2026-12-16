@@ -200,8 +200,12 @@ namespace UE::StateStream::Private
 		template<bool bInitFromPrevious>
 		ComponentType& WriteSingleValue(const int32 EntityIndex, const FChunkedBitArray& ValidEntities);
 
-		/** Where a write that must be dropped goes: a value nobody reads, started afresh */
-		static ComponentType& GetDroppedValue();
+		/** Where a write that must be dropped goes: a value nobody reads, started afresh, of its own per write (no thread-local
+		 *  storage, which some platforms' monolithic links reject). It lives until the tick closes. Any thread. */
+		ComponentType& GetDroppedValue();
+
+		/** The values of the dropped writes go. Producer thread, the writers done. */
+		void FreeDroppedValues();
 
 		/** The first values of a page the close accepts: those of live entities. A write on an entity an earlier tick deleted
 		 *  is reported and dropped. */
@@ -242,6 +246,9 @@ namespace UE::StateStream::Private
 
 		/** The blocks taken for a page another thread claimed first: free again as the tick closes */
 		FPow2ChunkedArray<FValuePageBlock*> SpareBlocks;
+
+		/** The values the dropped writes of the open tick went to, one per write: freed as the tick closes */
+		FPow2ChunkedArray<ComponentType*> DroppedValues;
 
 		/** Serializes the growth of OpenBlocks */
 		alignas(PLATFORM_CACHE_LINE_SIZE) UE::FMutex CoverLock;
@@ -315,6 +322,7 @@ namespace UE::StateStream::Private
 			}
 		}
 		FreeSpareBlocks();
+		FreeDroppedValues();
 
 		// Its values go with it: the ticks let go of the snapshots they replaced before the states go (see
 		// TEntityProducerProxy's destructor)
@@ -338,6 +346,7 @@ namespace UE::StateStream::Private
 	void TProducerComponentState<EntityType, ComponentType>::CloseTickValues(FProducerTickUpdates& TickUpdates, const FTickCloseContext& CloseContext)
 	{
 		// Producer thread, the writers done
+		FreeDroppedValues();
 		if (ClaimedPages.Num() == 0 && RemovedPages.IsEmpty())
 		{
 			// Nothing wrote the component: the tick holds nothing of it. But a join tick, which names its pages as they are.
@@ -582,7 +591,8 @@ namespace UE::StateStream::Private
 	uint64 TProducerComponentState<EntityType, ComponentType>::GetAllocatedSize() const
 	{
 		uint64 NumBytes = sizeof(*this) + Super::GetAllocatedSize() + OpenBlocks.GetAllocatedSize() + ClaimedPages.GetAllocatedSize() + ClaimedStarts.GetAllocatedSize() + ClaimedWords.GetAllocatedSize()
-			+ RemovedPages.GetAllocatedSize() + ClosingPages.GetAllocatedSize() + BlockPool.GetAllocatedSize() + LastPages.GetAllocatedSize();
+			+ RemovedPages.GetAllocatedSize() + ClosingPages.GetAllocatedSize() + BlockPool.GetAllocatedSize() + LastPages.GetAllocatedSize()
+			+ DroppedValues.GetAllocatedSize() + static_cast<uint64>(DroppedValues.Num()) * sizeof(ComponentType);
 		for (const FPageSnapshotPtr& LastPage : LastPages)
 		{
 			NumBytes += LastPage ? LastPage->GetAllocatedSize() : 0;
@@ -894,9 +904,24 @@ namespace UE::StateStream::Private
 	template<typename EntityType, typename ComponentType>
 	ComponentType& TProducerComponentState<EntityType, ComponentType>::GetDroppedValue()
 	{
-		static thread_local ComponentType DroppedValue;
-		DroppedValue = ComponentType();
-		return DroppedValue;
+		// A value of its own, which no other writer shares: the close of the tick frees it, so it raises the component
+		ComponentType* const DroppedValue = new ComponentType();
+		DroppedValues.Add(DroppedValue);
+		ClosingBit.RaiseWordBit();
+		return *DroppedValue;
+	}
+
+	template<typename EntityType, typename ComponentType>
+	void TProducerComponentState<EntityType, ComponentType>::FreeDroppedValues()
+	{
+		if (DroppedValues.Num() > 0)
+		{
+			DroppedValues.ForEachElement([](ComponentType* const DroppedValue)
+			{
+				delete DroppedValue;
+			});
+			DroppedValues.ResetKeepingCapacity();
+		}
 	}
 
 	template<typename EntityType, typename ComponentType>
