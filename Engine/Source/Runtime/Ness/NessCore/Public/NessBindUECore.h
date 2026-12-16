@@ -554,23 +554,25 @@ struct TMapBinding : public TSetBinding<TPair<K, V>, KeyFuncs, SetAllocator>
 
 //////////////////////////////////////////////////////////////////////////
 
-//TODO: Consider macroifying parts of this, e.g NESS_CUSTOM_BIND(UE_API, FTransform, Transform, Translate, Rotate, Scale)
-struct FTransformBinding : ICustomBinding
+struct FTransformBindingBase
+{
+	const FMemberId					MemberIds[3];
+	const FDualStructId				VectorId;
+	const FDualStructId				QuatId;
+	const FPredeclaration			VectorDeclaration;
+	const FPredeclaration			QuatDeclaration;
+
+	UE_API FTransformBindingBase(FPredeclarations& Predeclarations, FDualStructId InVectorId, FDualStructId InQuatId, FMemberId (*IndexMember)(FAnsiStringView));
+};
+
+struct FTransformBinding : ICustomBinding, FTransformBindingBase
 {
 	using Type = FTransform;
 	enum class EMember : uint8 { Translate, Rotate, Scale };
 
-	const FMemberId					MemberIds[3];
-	const FDualStructId				VectorId;
-	const FDualStructId				QuatId;
-	mutable FStructDeclarationPtr	VectorDeclaration;
-	mutable FStructDeclarationPtr	QuatDeclaration;
-
 	template<class Ids>
 	FTransformBinding(TCustomSpecifier<Ids, 3>& Spec)
-	: MemberIds{Ids::IndexMember("Translate"), Ids::IndexMember("Rotate"), Ids::IndexMember("Scale")}
-	, VectorId(GetStructId<Ids, FVector>())
-	, QuatId(GetStructId<Ids, FQuat>())
+	: FTransformBindingBase(Spec.Predeclarations, GetStructId<Ids, FVector>(), GetStructId<Ids, FQuat>(), &Ids::IndexMember)
 	{
 		Spec.SetMembers(VectorId, QuatId, VectorId);
 	}

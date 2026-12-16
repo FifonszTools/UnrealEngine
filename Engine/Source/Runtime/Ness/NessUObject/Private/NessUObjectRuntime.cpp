@@ -372,8 +372,8 @@ const IDynamicIds& GetUEDynamicIds() { return GUEDynamicIds; }
 
 FGlobals::FGlobals(const FGlobalIds& Ids)
 : Enums(Ids.Debug)
-, Schemas(Ids.Debug)
-, Customs(Ids.Debug)
+, Schemas(Ids.Debug, Predeclarations)
+, Customs(Ids.Debug, Predeclarations)
 , Factories(MakeUnique<FPropertyBindingFactories>())
 {}
 
@@ -388,6 +388,11 @@ FGlobals GUE(GIds);
 FEnumDeclarations& FDefaultRuntime::GetEnums()
 {
 	return GUE.Enums;
+}
+
+FPredeclarations& FDefaultRuntime::GetPredeclarations()
+{
+	return GUE.Predeclarations;
 }
 
 FSchemaBindings& FDefaultRuntime::GetSchemas()

@@ -116,6 +116,9 @@ struct FMapMemberBindings
 	FMemberBinding Pair;
 };
 
+// Predeclares the pair of a map binding, which builds its pairs itself
+FPredeclaration PredeclarePair(const FMapMemberBindings& Bindings);
+
 template <EPropertyKind KeyKind, EPropertyKind ValueKind>
 struct TMapPropertyCustomBinding : TMapPropertyItemBinding<KeyKind, ValueKind>, FRefCountedCustomBinding
 {
@@ -139,7 +142,7 @@ struct TMapPropertyCustomBinding : TMapPropertyItemBinding<KeyKind, ValueKind>, 
 	: Super(Map)
 	, KeyRange(Members.Key)
 	, ValueRange(Members.Value)
-	, PairRange(Members.Pair, KeyRange.GetMemberBinding(), ValueRange.GetMemberBinding(), Members.Value.Offset)
+	, PairRange(Members.Pair, KeyRange.GetMemberBinding(), ValueRange.GetMemberBinding(), Members.Value.Offset, PredeclarePair(Members))
 	{}
 
 	FStructDeclarationPtr Declare(FDeclId Id) const

@@ -48,8 +48,9 @@ static void PrintLoadStruct(const FBatchIds&, FStructView, int32) {}
 static TIdIndexer<FSensitiveName>	GNames;
 static FDebugIds					GDebug(GNames);
 static FEnumDeclarations			GEnums(GDebug);
-static FSchemaBindings				GSchemas(GDebug);
-static FCustomBindingsBottom		GCustoms(GDebug);
+static FPredeclarations				GPredeclarations;
+static FSchemaBindings				GSchemas(GDebug, GPredeclarations);
+static FCustomBindingsBottom		GCustoms(GDebug, GPredeclarations);
 static FTestDefaultStructs			GDefaults;
 
 struct FIds
@@ -77,6 +78,7 @@ struct FDefaultRuntime
 	template<class T> using CustomBindings = TCustomBind<T>;
 
 	static FEnumDeclarations&		GetEnums()			{ return GEnums; }
+	static FPredeclarations&		GetPredeclarations(){ return GPredeclarations; }
 	static FSchemaBindings&			GetSchemas()		{ return GSchemas; }
 	static FCustomBindings&			GetCustoms()		{ return GCustoms; }
 	static IDefaultStructs*			GetDefaults()		{ return &GDefaults; }
@@ -1546,6 +1548,64 @@ TEST_CASE_NAMED(FNessUeCoreTest, "System::Core::Serialization::Ness::Core", "[Co
 			});
 	}
 
+	SECTION("Predeclarations")
+	{
+		// FTransformBinding predeclares vectors and quats, so they can be bound after it and dropped before it
+		TScopedDefaultStructBinding<FTransform> Transform;
+		const FStructDeclaration& Predeclared = *Transform.VectorDeclaration;
+		for (int32 Rebind = 0; Rebind < 2; ++Rebind)
+		{
+			TScopedDefaultStructBinding<FVector> Vector;
+			TScopedDefaultStructBinding<FQuat> Quat;
+			CHECK(MatchesWithoutMetadata(GSchemas.GetDeclaration(Vector.BindId), Predeclared));
+			CHECK(MatchesWithoutMetadata(GSchemas.GetDeclaration(Quat.BindId), *Transform.QuatDeclaration));
+
+			static const FTransform Saved(FQuat(1, 2, 3, 4), FVector(5, 5, 5), FVector(6, 7, 8));
+			Run([](FBatchSaver& Batch)
+				{
+					Batch.Save(FTransform(Saved));
+				},
+				[](FBatchLoader& Batch)
+				{
+					CHECK(Batch.Load<FTransform>().Equals(Saved, 0.0));
+				});
+
+			// Saving left no reference to the bound declarations outside the declaration table
+			CHECK(GSchemas.GetDeclaration(Vector.BindId).RefCount.load() == 1);
+			CHECK(GSchemas.GetDeclaration(Quat.BindId).RefCount.load() == 1);
+		}
+
+		// The same struct with other members doesn't match
+		const FDeclId VectorId = Predeclared.Id;
+		const FMemberId Names[] = {FIds::IndexMember("X"), FIds::IndexMember("Y"), FIds::IndexMember("Z"), FIds::IndexMember("W")};
+		const FMemberSpec Doubles[] = {Specify<double>(), Specify<double>(), Specify<double>(), Specify<double>()};
+		const FMemberSpec Floats[] = {Specify<float>(), Specify<float>(), Specify<float>()};
+		const FStructSpec Spec = {VectorId, NoId, 0, EMemberPresence::RequireAll, MakeArrayView(Names, 3), MakeArrayView(Doubles, 3)};
+		CHECK(MatchesWithoutMetadata(Predeclared, *Declare(Spec)));
+		CHECK(!MatchesWithoutMetadata(Predeclared, *Declare({VectorId, NoId, 0, EMemberPresence::RequireAll, MakeArrayView(Names, 3), Floats})));
+		CHECK(!MatchesWithoutMetadata(Predeclared, *Declare({VectorId, NoId, 0, EMemberPresence::AllowSparse, MakeArrayView(Names, 3), MakeArrayView(Doubles, 3)})));
+		CHECK(!MatchesWithoutMetadata(Predeclared, *Declare({VectorId, NoId, 1, EMemberPresence::RequireAll, MakeArrayView(Names, 3), MakeArrayView(Doubles, 3)})));
+		CHECK(!MatchesWithoutMetadata(Predeclared, *Declare({VectorId, NoId, 0, EMemberPresence::RequireAll, Names, Doubles})));
+
+		// Bindings that predeclare the same struct share one declaration, which is dropped with the last of them
+		CHECK(Predeclared.RefCount.load() == 2);
+		{
+			const FPredeclaration Other(GPredeclarations, Spec);
+			CHECK(&*Other == &Predeclared);
+			CHECK(Predeclared.RefCount.load() == 3);
+		}
+		CHECK(Predeclared.RefCount.load() == 2);
+
+		// Once dropped, a struct can be predeclared with other members
+		const FDeclId IntId = GetDeclId(IndexStruct<FIds, FInt>());
+		{
+			const FPredeclaration Dropped(GPredeclarations, {IntId, NoId, 0, EMemberPresence::RequireAll, MakeArrayView(Names, 3), MakeArrayView(Doubles, 3)});
+		}
+		const FStructSpec FloatSpec = {IntId, NoId, 0, EMemberPresence::RequireAll, MakeArrayView(Names, 3), Floats};
+		const FPredeclaration Other(GPredeclarations, FloatSpec);
+		CHECK(MatchesWithoutMetadata(*Other, *Declare(FloatSpec)));
+	}
+
 	SECTION("TVariant")
 	{
 		TScopedDefaultStructBinding<FInt> Int;
@@ -1778,7 +1838,7 @@ struct TScopedMemberwiseBinding
 	static constexpr bool					bSparse = Binding::Occupancy == EMemberPresence::AllowSparse;
 
 	FSplitStructId							Id;
-	TCustomSpecifier<FIds, Binding::NumNamed>		Spec;
+	TCustomSpecifier<FIds, Binding::NumNamed>		Spec{GPredeclarations};
 	Binding									Instance;
 	const typename Binding::Type			Default{}; // Only bound by sparse bindings
 

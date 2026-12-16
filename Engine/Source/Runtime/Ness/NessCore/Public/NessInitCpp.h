@@ -12,6 +12,8 @@
 namespace Ness
 {
 
+class FPredeclarations;
+
 // Works around C++'s lack of templated nullary constructors
 template<class Ids>
 struct TInit {};
@@ -22,9 +24,10 @@ using InnerStructArray = TArray<FInnerStruct, TInlineAllocator<8>>;
 struct FCustomInit
 {
 	UE_NONCOPYABLE(FCustomInit);
-	FCustomInit() = default;
+	explicit FCustomInit(FPredeclarations& InPredeclarations) : Predeclarations(InPredeclarations) {}
 
 	InnerStructArray				LoweredInners;
+	FPredeclarations&				Predeclarations;
 
 	// Only needed for inner structs that might get type-erased/lowered
 	void RegisterInnerStruct(FSplitStructId InnerId, TConstArrayView<FMemberId> Names)
@@ -42,13 +45,17 @@ struct FCustomInit
 // Helps custom binding constructors create ids and register types that might get type-erased 
 template<class Ids>
 struct TCustomInit : FCustomInit, TInit<Ids>
-{};
+{
+	using FCustomInit::FCustomInit;
+};
 
 // Constructor API for static custom bindings to create ids, register type-erased inner structs
 // and specify member types, inheritance and version 
 template<class Ids, uint32 N>
 struct TCustomSpecifier : TCustomInit<Ids>
 {
+	using TCustomInit<Ids>::TCustomInit;
+
 	FOptionalDeclId					Super;
 	uint16							Version = 0;
 	std::array<FMemberSpec, N>		Members;

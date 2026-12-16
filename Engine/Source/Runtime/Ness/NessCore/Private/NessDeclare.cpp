@@ -231,6 +231,16 @@ FStructDeclarationPtr Declare(FStructSpec In)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
+bool MatchesWithoutMetadata(const FStructDeclaration& A, const FStructDeclaration& B)
+{
+	return	A.Id == B.Id && A.Super == B.Super && A.Version == B.Version && A.Occupancy == B.Occupancy &&
+			Algo::Compare(A.GetMemberOrder(), B.GetMemberOrder()) &&
+			Algo::Compare(MakeArrayView(A.GetInnerIds(), A.NumInnerIds), MakeArrayView(B.GetInnerIds(), B.NumInnerIds)) &&
+			Algo::Compare(MakeArrayView(A.GetTypes(), A.NumMembers + A.NumInnerRanges), MakeArrayView(B.GetTypes(), B.NumMembers + B.NumInnerRanges));
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////
+
 FMemberSpec::FMemberSpec(ESizeType MaxSize, FMemberSpec Inner)
 : FMemberSpec(Inner)
 {

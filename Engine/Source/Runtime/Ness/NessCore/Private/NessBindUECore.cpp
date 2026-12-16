@@ -67,17 +67,25 @@ FNameEntryId FSensitiveName::InitDisplayId(FName Name)
 #endif
 #endif
 
+static FPredeclaration PredeclareDenseXYZW(FPredeclarations& Predeclarations, FMemberId (*IndexMember)(FAnsiStringView), FDeclId Id, int32 Num)
+{
+	const FMemberId Names[] = {IndexMember("X"), IndexMember("Y"), IndexMember("Z"), IndexMember("W")};
+	const FMemberSpec Types[] = {Specify<double>(), Specify<double>(), Specify<double>(), Specify<double>()};
+	return FPredeclaration(Predeclarations, {Id, NoId, 0, EMemberPresence::RequireAll, MakeArrayView(Names).Left(Num), MakeArrayView(Types).Left(Num)});
+}
+
+FTransformBindingBase::FTransformBindingBase(FPredeclarations& Predeclarations, FDualStructId InVectorId, FDualStructId InQuatId, FMemberId (*IndexMember)(FAnsiStringView))
+: MemberIds{IndexMember("Translate"), IndexMember("Rotate"), IndexMember("Scale")}
+, VectorId(InVectorId)
+, QuatId(InQuatId)
+, VectorDeclaration(PredeclareDenseXYZW(Predeclarations, IndexMember, VectorId, 3))
+, QuatDeclaration(PredeclareDenseXYZW(Predeclarations, IndexMember, QuatId, 4))
+{}
+
 void FTransformBinding::Save(FMemberBuilder& Dst, const FTransform& Src, const FTransform* Default, const FSaveContext& Ctx) const
 {
 	static_assert(std::is_same_v<decltype(FTransform().GetTranslation().X), double>);
 	
-	// Lazily cache declarations on first save, then hoist them to the stack
-	if (!VectorDeclaration)
-	{
-		VectorDeclaration = &Ctx.GetDeclaration(VectorId);
-		QuatDeclaration = &Ctx.GetDeclaration(QuatId);
-	}
-	checkSlow(VectorDeclaration == &Ctx.GetDeclaration(VectorId) && QuatDeclaration == &Ctx.GetDeclaration(QuatId));
 	const FStructDeclaration& VectorDecl = *VectorDeclaration;
 	const FStructDeclaration& QuatDecl = *QuatDeclaration;
 

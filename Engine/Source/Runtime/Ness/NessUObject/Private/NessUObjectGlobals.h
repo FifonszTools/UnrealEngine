@@ -28,6 +28,7 @@ struct FGlobals
 	~FGlobals();
 
 	FEnumDeclarations			Enums;
+	FPredeclarations			Predeclarations;
 	FSchemaBindings				Schemas;
 	FCustomBindingsBottom		Customs;
 	FDefaultStructs				Defaults;

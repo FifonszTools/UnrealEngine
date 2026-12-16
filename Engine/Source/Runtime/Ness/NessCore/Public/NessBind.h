@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Containers/ArrayView.h"
+#include "Containers/Map.h"
 #include "Containers/SparseSet.h"
 #include "Memory/MemoryFwd.h"
 #include "Memory/MemoryView.h"
@@ -12,6 +13,7 @@
 #include "NessReflectLeaf.h"
 #include "NessSplitTypes.h"
 #include "NessTypes.h"
+#include "Templates/RefCounting.h"
 
 #define UE_API NESSCORE_API
 
@@ -22,6 +24,7 @@ class FBaseline;
 struct FBindContext;
 struct FBuiltRange;
 struct FBuiltStruct;
+class FCustomBindings;
 struct FCustomBindingHandle;
 struct FDiffContext;
 class FIdIndexerBase;
@@ -30,6 +33,7 @@ class FMemberBuilder;
 struct FMemcpyLoadPlan;
 class FRangeLoader;
 struct FSchemaBatch;
+class FSchemaBindings;
 class FScratchAllocator;
 struct FStructLoadView;
 class FRangeBinding;
@@ -224,6 +228,44 @@ UE_API FStructMemberBinding GetInnerStruct(FRangeMemberBinding In); // @pre In.I
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
+// Stores predeclarations that are validated against binding declarations, they must match but either can come first
+class FPredeclarations
+{
+public:
+	UE_NONCOPYABLE(FPredeclarations);
+	FPredeclarations() = default;
+
+	UE_API void									Validate(const FStructDeclaration& Bound) const;
+	void										InitBindings(const FSchemaBindings& In)	{ check(!Schemas); Schemas = &In; }
+	void										InitBindings(const FCustomBindings& In)	{ check(!Customs); Customs = &In; }
+
+private:
+	friend class FPredeclaration;
+	TMap<FDeclId, FStructDeclarationPtr>		Declarations;
+	const FSchemaBindings*						Schemas = nullptr;
+	const FCustomBindings*						Customs = nullptr;
+	
+	FStructDeclarationPtr						DeclareOrValidate(const FStructSpec& Spec);
+	void										Drop(FStructDeclarationPtr&& Declaration);
+};
+
+// Avoids declaration lookup in optimized SaveCustom bypassing inner bindings
+class FPredeclaration
+{
+public:
+	UE_API FPredeclaration(FPredeclarations& InPredeclarations, const FStructSpec& Spec);
+	FPredeclaration(FPredeclaration&&) = default;
+	UE_API ~FPredeclaration();
+
+	const FStructDeclaration&					operator*() const { return *Declaration; }
+
+private:
+	FPredeclarations&							Predeclarations;
+	FStructDeclarationPtr						Declaration;
+};
+
+////////////////////////////////////////////////////////////////////////////////////////////////
+
 enum ECustomLoadMethod { Construct, Assign };
 
 /// Load/save a struct with custom code to handle:
@@ -291,15 +333,17 @@ public:
 	UE_API const ICustomBinding*		FindStruct(FBindId Id, const FStructDeclaration*& OutDeclaration, TConstArrayView<FInnerStruct>& OutLoweredInners) const;
 	UE_API const FStructDeclaration*	FindDeclaration(FBindId Id) const;
 	UE_API void							DropStruct(FBindId Id);
+	UE_API void							Validate(const FStructDeclaration& Predeclared) const; // Doesn't validate lowered custom bindings
 
 	virtual FCustomBindingHandle				Find(FBindId Id) const = 0;
 protected:
-	UE_API FCustomBindings(TArray<FInnerStruct>& Inners, FDebugIds Dbg);
+	UE_API FCustomBindings(TArray<FInnerStruct>& Inners, FDebugIds Dbg, FPredeclarations& InPredeclarations);
 	UE_API FCustomBindings(const FCustomBindings* Under);
 	UE_API ~FCustomBindings();
 
 	FCustomBindingMap							Map;
 	TArray<FInnerStruct>&						BottomInners;
+	const FPredeclarations&						Predeclarations;
 };
 
 class FCustomBindingsBottom final : public FCustomBindings
@@ -307,7 +351,7 @@ class FCustomBindingsBottom final : public FCustomBindings
 	mutable TArray<FInnerStruct>			AllInners;
 	UE_API virtual FCustomBindingHandle		Find(FBindId Id) const override;	
 public:
-	explicit FCustomBindingsBottom(FDebugIds Dbg) : FCustomBindings(/* unconstructed */  AllInners, Dbg) {} //-V1050
+	FCustomBindingsBottom(FDebugIds Dbg, FPredeclarations& Predeclarations) : FCustomBindings(/* unconstructed */  AllInners, Dbg, Predeclarations) {} //-V1050
 };
 
 class FCustomBindingsOverlay final : public FCustomBindings
@@ -557,7 +601,7 @@ class FSchemaBindings
 {
 public:
 	UE_NONCOPYABLE(FSchemaBindings);
-	UE_API explicit FSchemaBindings(FDebugIds In);
+	UE_API FSchemaBindings(FDebugIds In, FPredeclarations& InPredeclarations);
 	UE_API ~FSchemaBindings();
 	
 	UE_API void									BindStruct(FBindId Id, TConstArrayView<FMemberBinding> Members, FStructSpec Decl);
@@ -572,6 +616,8 @@ public:
 
 	UE_API const FStructDeclaration&			GetDeclaration(FBindId Id) const;
 	UE_API const FStructDeclaration*			FindDeclaration(FBindId Id) const;
+	UE_API void									Validate(const FStructDeclaration& Predeclared) const;
+
 	FDebugIds									GetDebug() const { return Debug; }
 
 private:
@@ -579,6 +625,7 @@ private:
 	TArray<TUniquePtr<FSchemaBinding>>			Bindings;
 	TArray<TUniquePtr<FSchemaBinding>>			RetiredBindings;
 	TArray<FStructDeclarationPtr>				RetiredDeclarations;
+	const FPredeclarations&						Predeclarations;
 	FDebugIds									Debug;
 
 	FSchemaBinding*								Bind(FBindId Id, TConstArrayView<FMemberBinding> Members, FDeclId DeclId);

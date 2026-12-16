@@ -2026,7 +2026,7 @@ FBindId BindMemberwise(TOptional<Binding>& Out)
 	using Serializer = typename Binding::SerializerType;
 	static_assert(!bBindDefault || !HasAlternateId<Serializer>);
 
-	TCustomSpecifier<Ids, Binding::NumNamed> Spec;
+	TCustomSpecifier<Ids, Binding::NumNamed> Spec(Runtime::GetPredeclarations());
 	Binding& Instance = Out.Emplace(Spec);
 
 	const FSplitStructId Id = IndexBindingId<Ids, typename Binding::Type, Serializer>();
@@ -2056,7 +2056,7 @@ FBindId BindInterlaced(TOptional<Binding>& Out)
 	using Ids = typename Runtime::Ids;
 	using Serializer = typename Binding::SerializerType;
 
-	TCustomSpecifier<Ids, Binding::NumNamed> Spec;
+	TCustomSpecifier<Ids, Binding::NumNamed> Spec(Runtime::GetPredeclarations());
 	Binding& Instance = Out.Emplace(Spec);
 
 	const FSplitStructId Id = IndexStruct<Ids, typename Binding::Type>();
@@ -2080,7 +2080,7 @@ FBindId BindNamedCustomStruct(TOptional<TCustomBinding<typename Binding::Type, B
 	using Ids = typename Runtime::Ids;
 
 	const FSplitStructId Id = IndexBindingId<Ids, typename Binding::Type, Binding>();
-	TCustomSpecifier<Ids, TCustomBinding<typename Binding::Type, Binding>::N> Spec;
+	TCustomSpecifier<Ids, TCustomBinding<typename Binding::Type, Binding>::N> Spec(Runtime::GetPredeclarations());
 	BindCustomStruct<Runtime>(Id, Out.Emplace(Spec), Spec);
 	return Id.BindId;
 }

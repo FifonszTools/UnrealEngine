@@ -68,6 +68,15 @@ FRefCountedCustomBinding* MakeMapBinding(FMapProperty* Property, FMapMemberBindi
 	}
 }
 
+FPredeclaration PredeclarePair(const FMapMemberBindings& Bindings)
+{
+	const FBindId PairId = Bindings.Pair.InnermostId.Get().AsStructBindId();
+	const FMemberId Names[2] = { GIds.Members.Key, GIds.Members.Value };
+	const FMemberSpec Specs[2] = { ToSpec(Bindings.Key), ToSpec(Bindings.Value) };
+	// FPairBindings::Bind() has bound the pair that Bindings.Pair ids
+	return FPredeclaration(GUE.Predeclarations, {GUE.Schemas.GetStruct(PairId).DeclId, NoId, 0, EMemberPresence::RequireAll, Names, Specs});
+}
+
 FBindId UnbindMapCustom(TMap<FBindId, FRefCountedMapBinding>& Cache, FBindId CustomId)
 {
 	FRefCountedMapBinding& Cached = Cache.FindChecked(CustomId);

@@ -116,6 +116,7 @@ struct FDefaultRuntime
 	template<class T> using CustomBindings = TCustomBind<T>;
 
 	UE_API static FEnumDeclarations&		GetEnums();
+	UE_API static FPredeclarations&			GetPredeclarations();
 	UE_API static FSchemaBindings&			GetSchemas();
 	UE_API static FCustomBindings&			GetCustoms();
 	UE_API static FDefaultStructs*			EditDefaults();

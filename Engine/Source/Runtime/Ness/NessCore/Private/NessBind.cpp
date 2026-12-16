@@ -314,6 +314,14 @@ void FCustomBindingMap::Drop(FBindId Id)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
+static void CheckPredeclared(const FStructDeclaration& Bound, const FStructDeclaration& Predeclared, const FDebugIds& Debug)
+{
+	checkf(MatchesWithoutMetadata(Bound, Predeclared),
+		TEXT("'%s' is declared with other members than a binding that builds it has predeclared"), *Debug.Print(Bound.Id));
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////
+
 static FInnersHandle StoreInners(TArray<FInnerStruct>& All, TConstArrayView<FInnerStruct> In)
 {
 	if (uint32 Num = static_cast<uint32>(In.Num()))
@@ -355,12 +363,21 @@ static void ValidateStructSpec(const FStructSpec& Spec, const FDebugIds& Ids)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
-FCustomBindings::FCustomBindings(TArray<FInnerStruct>& Inners, FDebugIds Dbg) : Map(Dbg), BottomInners(Inners) {}
-FCustomBindings::FCustomBindings(const FCustomBindings* Under) : Map(Under->Map.Debug), BottomInners(Under->BottomInners) {}
+FCustomBindings::FCustomBindings(TArray<FInnerStruct>& Inners, FDebugIds Dbg, FPredeclarations& Predecls)
+: Map(Dbg)
+, BottomInners(Inners)
+, Predeclarations(Predecls)
+{
+	Predecls.InitBindings(*this);
+}
+
+FCustomBindings::FCustomBindings(const FCustomBindings* Under) : Map(Under->Map.Debug), BottomInners(Under->BottomInners), Predeclarations(Under->Predeclarations) {}
 FCustomBindings::~FCustomBindings() {}
 
 void FCustomBindings::BindStruct(FBindId Id, ICustomBinding& Binding, FStructDeclarationPtr&& Declaration, TConstArrayView<FInnerStruct> LoweredInners)
 {
+	Predeclarations.Validate(*Declaration);
+
 	// A struct that is saved without members isn't loaded
 	checkf(Declaration->Occupancy == EMemberPresence::AllowSparse || Declaration->NumMembers > 0,
 		TEXT("'%s' requires all members but declares none"), *Map.Debug.Print(Id));
@@ -419,6 +436,15 @@ void FCustomBindings::DropStruct(FBindId Id)
 	Map.Drop(Id);
 }
 
+void FCustomBindings::Validate(const FStructDeclaration& Predeclared) const
+{
+	FCustomBindingHandle Bound = Find(UpCast(Predeclared.Id));
+	if (Bound && Bound.GetDeclaration()->Id == Predeclared.Id)
+	{
+		CheckPredeclared(*Bound.GetDeclaration(), Predeclared, Map.Debug);
+	}
+}
+
 FCustomBindingHandle FCustomBindingsBottom::Find(FBindId Id) const
 {
 	return Map.Find(Id);
@@ -463,8 +489,66 @@ FSplitType FMemberBinding::IndexParameterName(FIdIndexerBase& Ids) const
 	return {BindType, DeclType};
 }
 
-FSchemaBindings::FSchemaBindings(FDebugIds In) : Debug(In) {}
+FSchemaBindings::FSchemaBindings(FDebugIds In, FPredeclarations& InPredeclarations)
+: Predeclarations(InPredeclarations)
+, Debug(In)
+{
+	InPredeclarations.InitBindings(*this);
+}
+
 FSchemaBindings::~FSchemaBindings() {}
+
+void FPredeclarations::Validate(const FStructDeclaration& Bound) const
+{
+#if DO_CHECK
+	if (const FStructDeclarationPtr* Predeclared = Declarations.Find(Bound.Id))
+	{
+		CheckPredeclared(Bound, **Predeclared, Schemas->GetDebug());
+	}
+#endif
+}
+
+FStructDeclarationPtr FPredeclarations::DeclareOrValidate(const FStructSpec& Spec)
+{
+	if (const FStructDeclarationPtr* Shared = Declarations.Find(Spec.Id))
+	{
+		checkf(MatchesWithoutMetadata(**Shared, *Declare(Spec)), TEXT("'%s' is predeclared with other members by another binding"), *Schemas->GetDebug().Print(Spec.Id));
+		return *Shared;
+	}
+
+	FStructDeclarationPtr Out = Declarations.Add(Spec.Id, Declare(Spec));
+#if DO_CHECK
+	checkf(Schemas && Customs, TEXT("The bindings of the runtime aren't constructed yet"));
+	Schemas->Validate(*Out);
+	Customs->Validate(*Out);
+#endif
+	return Out;
+}
+
+void FPredeclarations::Drop(FStructDeclarationPtr&& Declaration)
+{
+	const FDeclId Id = Declaration->Id;
+	Declaration = nullptr;
+	if (Declarations.FindChecked(Id)->RefCount.load(std::memory_order_relaxed) == 1)
+	{
+		Declarations.Remove(Id);
+	}
+}
+
+FPredeclaration::FPredeclaration(FPredeclarations& InPredeclarations, const FStructSpec& Spec)
+: Predeclarations(InPredeclarations)
+, Declaration(InPredeclarations.DeclareOrValidate(Spec))
+{}
+
+FPredeclaration::~FPredeclaration()
+{
+	if (Declaration)
+	{
+		Predeclarations.Drop(MoveTemp(Declaration));
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////
 
 static uint16 CountInnerIds(TConstArrayView<FMemberBinding> Members)
 {
@@ -649,7 +733,9 @@ void FSchemaBindings::BindStruct(FBindId Id, TConstArrayView<FMemberBinding> Mem
 		}
 	}
 	check(InnerIds.Num() == Schema->NumInnerIds);
-	DeclareOrValidate(/* in-out */ At(Spec.Id), Spec, InnerIds, *Schema, Debug);
+	FStructDeclarationPtr& Decl = At(Spec.Id);
+	DeclareOrValidate(/* in-out */ Decl, Spec, InnerIds, *Schema, Debug);
+	Predeclarations.Validate(*Decl);
 }
 
 void FSchemaBindings::BindStruct(FBindId Id, TConstArrayView<FMemberBinding> Members, FStructDeclarationPtr&& InDecl)
@@ -667,6 +753,7 @@ void FSchemaBindings::BindStruct(FBindId Id, TConstArrayView<FMemberBinding> Mem
 	FStructDeclarationPtr& OutDecl = At(InDecl->Id);
 	check(OutDecl == nullptr || OutDecl == InDecl); // Require exact pointer equality for now
 	OutDecl = InDecl;
+	Predeclarations.Validate(*OutDecl);
 }
 
 const FSchemaBinding* FSchemaBindings::FindStruct(FBindId Id) const
@@ -710,6 +797,15 @@ const FStructDeclaration* FSchemaBindings::FindDeclaration(FBindId Id) const
 		return Declarations[Binding->DeclId.Idx];
 	}
 	return nullptr;
+}
+
+void FSchemaBindings::Validate(const FStructDeclaration& Predeclared) const
+{
+	const uint32 Idx = Predeclared.Id.Idx;
+	if (Idx < static_cast<uint32>(Declarations.Num()) && Declarations[Idx])
+	{
+		CheckPredeclared(*Declarations[Idx], Predeclared, Debug);
+	}
 }
 
 void FSchemaBindings::DropStruct(FBindId Id)

@@ -547,26 +547,20 @@ struct TPairRangeSerializer : public FStructRangeSerializer
 	uint64										ValueOffset;
 	KeyBindingType								KeyMemberBinding;
 	ValueBindingType							ValueMemberBinding;
-	mutable FStructDeclarationPtr				DeclarationPtr;
+	const FPredeclaration						Declaration;
 
-	TPairRangeSerializer(FMemberBinding Pair, const KeyBindingType& InKeyMemberBinding, const ValueBindingType& InValueMemberBinding, uint64 InValueOffset)
+	TPairRangeSerializer(FMemberBinding Pair, const KeyBindingType& InKeyMemberBinding, const ValueBindingType& InValueMemberBinding, uint64 InValueOffset, FPredeclaration&& InDeclaration)
 	: FStructRangeSerializer(Pair)
 	, ValueOffset(InValueOffset)
 	, KeyMemberBinding(InKeyMemberBinding)
 	, ValueMemberBinding(InValueMemberBinding)
+	, Declaration(MoveTemp(InDeclaration))
 	{
 		check(Pair.InnermostType.IsStruct());
 	}
 
 	inline FBuiltStruct* SaveItem(const void* In, const FSaveContext& Ctx) const
 	{
-		if (!DeclarationPtr)
-		{
-			DeclarationPtr = &Ctx.GetDeclaration(SaveId);
-		}
-
-		const FStructDeclaration& Declaration = *DeclarationPtr;
-
 		// todo: find a way to reuse this instead of reconstructing (might be able to keep as a reusable mutable member if there are no thread safety concerns)
 		FMemberBuilder Builder;
 		const uint8* Pair = static_cast<const uint8*>(In);
@@ -576,7 +570,7 @@ struct TPairRangeSerializer : public FStructRangeSerializer
 		NoDefaults.Defaults = nullptr;
 		SaveMember(Builder, Pair,				GIds.Members.Key,	NoDefaults, KeyMemberBinding);
 		SaveMember(Builder, Pair + ValueOffset,	GIds.Members.Value,	Ctx,		ValueMemberBinding);
-		return Builder.BuildAndReset(Ctx.Scratch, Declaration, Ctx.GetDebug());
+		return Builder.BuildAndReset(Ctx.Scratch, *Declaration, Ctx.GetDebug());
 	}
 };
 

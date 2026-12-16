@@ -122,6 +122,8 @@ using FStructDeclarationPtr = ::TRefCountPtr<const FStructDeclaration>;
 
 UE_API FStructDeclarationPtr Declare(FStructSpec Spec);
 
+UE_API bool MatchesWithoutMetadata(const FStructDeclaration& A, const FStructDeclaration& B);
+
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
 struct IDeclarations

@@ -36,8 +36,9 @@ namespace Ness::Upgrade::Test
 static TIdIndexer<FAnsiString>	GIds;
 static FDebugIds				GDebug(GIds);
 static FEnumDeclarations		GEnums(GDebug);
-static FSchemaBindings			GSchemas(GDebug);
-static FCustomBindingsBottom	GCustoms(GDebug);
+static FPredeclarations			GPredeclarations;
+static FSchemaBindings			GSchemas(GDebug, GPredeclarations);
+static FCustomBindingsBottom	GCustoms(GDebug, GPredeclarations);
 static FTestDefaultStructs		GDefaults;
 static FCustomBindingsOverlay	GDeltaCustoms(GCustoms);
 static FBindDeclarations		GDeltaDeclarations(GEnums, {GSchemas, GDeltaCustoms});
@@ -71,6 +72,7 @@ struct FDefaultRuntime
 	template<class T> using CustomBindings = TCustomBind<T>;
 
 	static FEnumDeclarations&		GetEnums()			{ return GEnums; }
+	static FPredeclarations&		GetPredeclarations(){ return GPredeclarations; }
 	static FSchemaBindings&			GetSchemas()		{ return GSchemas; }
 	static FCustomBindings&			GetCustoms()		{ return GCustoms; }
 	static IDefaultStructs*			GetDefaults()		{ return &GDefaults; }

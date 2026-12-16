@@ -144,7 +144,7 @@ struct TScopedStructBinding : FSplitStructId, TCustomBinding<T, CustomBinding>
 	static constexpr uint32 N = TCustomBinding<T, CustomBinding>::N;
 
 	explicit TScopedStructBinding()	: TScopedStructBinding(IndexBindingId<Ids, T, CustomBinding>()) {}
-	explicit TScopedStructBinding(FSplitStructId Both) : TScopedStructBinding(Both, TCustomSpecifier<Ids, N>()) {}
+	explicit TScopedStructBinding(FSplitStructId Both) : TScopedStructBinding(Both, TCustomSpecifier<Ids, N>(Runtime::GetPredeclarations())) {}
 	
 	TScopedStructBinding(FSplitStructId Both, TCustomSpecifier<Ids, N>&& Init)
 	: FSplitStructId(Both)
