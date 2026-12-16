@@ -115,12 +115,34 @@ void CSourcePackage::GenerateFingerprint(uLang::TSRef<uLang::ISolFingerprintGene
             {
                 return LHS->GetPath().ToStringView() < RHS->GetPath().ToStringView();
             });
+        
+        const CUTF8StringView DirPath = GetDirPath().ToStringView();
+        const auto IsSeparator = [](UTF8Char Char)
+            {
+                return Char == '/' || Char == '\\';
+            };
         for (const uLang::ISourceSnippet* SourceSnippet : Snippets)
         {
             uLang::TOptional<uLang::CUTF8String> Text = SourceSnippet->GetText();
             if (Text.IsSet())
             {
-                Generator->Update(SourceSnippet->GetPath().AsCString(), SourceSnippet->GetPath().ByteLen(), CUTF8String("Snippet Path - %s", *SourceSnippet->GetPath()).AsCString());
+            	// Make the path relative to the project directory to keep fingerprints stable if the plugin moves but all content is the same
+                const CUTF8String SnippetPath = SourceSnippet->GetPath();
+                CUTF8StringView PathToHash = SnippetPath.ToStringView();
+                if (DirPath.IsFilled() && PathToHash.StartsWith(DirPath))
+                {
+                    const CUTF8StringView RelativePath = PathToHash.SubViewTrimBegin(DirPath.ByteLen());
+                    if (IsSeparator(DirPath.LastByte()))
+                    {
+                        PathToHash = RelativePath;
+                    }
+                    else if (IsSeparator(RelativePath.FirstByte()))
+                    {
+                        PathToHash = RelativePath.SubViewTrimBegin(1);
+                    }
+                }
+                const CUTF8String PathLabel("Snippet Path - %.*s", PathToHash.ByteLen(), PathToHash.Data());
+                Generator->Update(PathToHash.Data(), PathToHash.ByteLen(), PathLabel.AsCString());
                 Generator->Update(Text->AsCString(), Text->ByteLen(), CUTF8String("Snippet - %s", *SourceSnippet->GetPath()).AsCString());
             }
         }
