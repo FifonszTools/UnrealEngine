@@ -18,6 +18,8 @@
 #include "SlateGlobals.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Application/SlateUser.h"
+#include "Input/Reply.h"
+#include "Layout/WidgetPath.h"
 #include "Widgets/SWindow.h"
 #include "Widgets/SLeafWidget.h"
 #include "Widgets/SCompoundWidget.h"
@@ -25,6 +27,8 @@
 #include "GenericPlatform/GenericWindow.h"
 #include "GenericPlatform/GenericWindowDefinition.h"
 #include "GenericPlatform/ICursor.h"
+#include "HAL/PlatformApplicationMisc.h"
+#include "Misc/App.h"
 
 namespace
 {
@@ -481,6 +485,142 @@ namespace
 		return bAllPassed;
 	}
 	
+	bool TestClipRectEquals(
+		FAutomationTestBase* Test,
+		const TCHAR* What,
+		const FMockCursorForLockTest& MockCursor,
+		int32 Left,
+		int32 Top,
+		int32 Right,
+		int32 Bottom)
+	{
+		if (!Test->TestTrue(FString::Printf(TEXT("%s: Lock() was called with bounds"), What),
+			MockCursor.bLockWasCalled && MockCursor.bHasCapturedBounds))
+		{
+			return false;
+		}
+
+		const RECT& Captured = MockCursor.CapturedBounds;
+		const bool bMatches = Captured.left == Left && Captured.top == Top && Captured.right == Right && Captured.bottom == Bottom;
+		if (!bMatches)
+		{
+			Test->AddError(FString::Printf(TEXT("%s: expected clip rect (%i, %i, %i, %i), got (%i, %i, %i, %i)"), What,
+				Left, Top, Right, Bottom, Captured.left, Captured.top, Captured.right, Captured.bottom));
+		}
+		return bMatches;
+	}
+
+	bool TestClipCleared(FAutomationTestBase* Test, const TCHAR* What, const FMockCursorForLockTest& MockCursor)
+	{
+		return Test->TestTrue(FString::Printf(TEXT("%s: Lock() was called with null bounds"), What),
+			MockCursor.bLockWasCalled && !MockCursor.bHasCapturedBounds);
+	}
+
+	/** Swaps a mock cursor into the cursor user for the scope of a test, and restores the user's lock and cursor afterwards. */
+	struct FScopedMockCursor
+	{
+		explicit FScopedMockCursor(const TSharedRef<FSlateUser>& InUser)
+			: User(InUser)
+			, MockCursor(MakeShared<FMockCursorForLockTest>())
+			, OriginalCursor(InUser->GetCursor())
+		{
+			User->OverrideCursor(MockCursor);
+			User->UnlockCursor();
+			MockCursor->Reset();
+		}
+
+		~FScopedMockCursor()
+		{
+			User->UnlockCursor();
+			User->OverrideCursor(OriginalCursor);
+		}
+
+		TSharedRef<FSlateUser> User;
+		TSharedRef<FMockCursorForLockTest> MockCursor;
+		TSharedPtr<ICursor> OriginalCursor;
+	};
+
+	/**
+	 * Runs the scope as an embedded application whose focus the test sets, so the rect lock's foreground check doesn't depend on, or change,
+	 * the application's activation state. Deactivating the application would dismiss menus and drop input state, and an embedded application
+	 * ignores activation changes.
+	 */
+	struct FScopedEmbeddedAppFocus
+	{
+		explicit FScopedEmbeddedAppFocus(bool bInHasFocus)
+			: bWasEmbedded(GUELibraryOverrideSettings.bIsEmbedded)
+		{
+			bHasFocus = bInHasFocus;
+			GUELibraryOverrideSettings.bIsEmbedded = true;
+			FApp::SetHasFocusFunction(&HasFocus);
+		}
+
+		~FScopedEmbeddedAppFocus()
+		{
+			// Every desktop platform installs this function at startup, and FApp doesn't expose the current one
+			FApp::SetHasFocusFunction(&FPlatformApplicationMisc::IsThisApplicationForeground);
+			GUELibraryOverrideSettings.bIsEmbedded = bWasEmbedded;
+		}
+
+		void SetHasFocus(bool bInHasFocus)
+		{
+			bHasFocus = bInHasFocus;
+		}
+
+	private:
+		static bool HasFocus()
+		{
+			return bHasFocus;
+		}
+
+		static inline bool bHasFocus = true;
+		bool bWasEmbedded;
+	};
+
+	/** Sets the application's activation through the platform message handler, and restores the state the test found when the scope ends. */
+	struct FScopedApplicationActivation
+	{
+		explicit FScopedApplicationActivation(bool bActive)
+			: bWasActive(FSlateApplication::Get().IsActive())
+		{
+			Set(bActive);
+		}
+
+		~FScopedApplicationActivation()
+		{
+			Set(bWasActive);
+		}
+
+		void Set(bool bActive)
+		{
+			FSlateApplication::Get().OnApplicationActivationChanged(bActive);
+		}
+
+	private:
+		bool bWasActive;
+	};
+
+	/** Creates a window whose native window reports itself as foreground, so a widget lock inside it applies. */
+	TSharedRef<SWindow> MakeCursorLockTestWindow(const TSharedRef<SWidget>& Content)
+	{
+		TSharedRef<SWindow> TestWindow = SNew(SWindow)
+			.UseOSWindowBorder(false)
+			.ClientSize(FVector2f(100.0f, 100.0f))
+			.ScreenPosition(FVector2f(WindowOriginX, WindowOriginY))
+			.AutoCenter(EAutoCenter::None)
+			.CreateTitleBar(false)
+			.SizingRule(ESizingRule::FixedSize)
+			.SupportsMaximize(false)
+			.SupportsMinimize(false)
+			.HasCloseButton(false)
+			[
+				Content
+			];
+		TestWindow->SetNativeWindow(MakeShared<FMockForegroundWindow>());
+		FSlateApplication::Get().ForceRedrawWindow(TestWindow);
+		return TestWindow;
+	}
+
 	constexpr EAutomationTestFlags SlateUserCursorLockTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext |
 		EAutomationTestFlags::ProgramContext | EAutomationTestFlags::LowPriority | EAutomationTestFlags::EngineFilter;
 
@@ -500,6 +640,390 @@ namespace UE::Slate::Test
 	bool FSlateUserCursorLockBorderedTest::RunTest(const FString& Parameters)
 	{
 		return RunCursorLockRoundingTestsForWindowConfig(this, /*bUseOSWindowBorder*/ true, "Bordered");
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSlateUserCursorLockRectTest, "Slate.User.CursorLock.Rect", SlateUserCursorLockTestFlags)
+
+	bool FSlateUserCursorLockRectTest::RunTest(const FString& Parameters)
+	{
+		if (!TestTrue(TEXT("FSlateApplication is initialized"), FSlateApplication::IsInitialized()))
+		{
+			return false;
+		}
+
+		TSharedPtr<FSlateUser> CursorUser = FSlateApplication::Get().GetCursorUser();
+		if (!TestNotNull(TEXT("Cursor user"), CursorUser.Get()))
+		{
+			return false;
+		}
+
+		{
+			FScopedEmbeddedAppFocus AppFocus(/*bHasFocus*/ true);
+			FScopedMockCursor Scope(CursorUser.ToSharedRef());
+			FMockCursorForLockTest& MockCursor = *Scope.MockCursor;
+
+			// Fractional edges round inward so the clip stays inside the rect
+			CursorUser->LockCursorToRect(FSlateRect(100.4f, 200.6f, 300.6f, 400.4f));
+			TestClipRectEquals(this, TEXT("Rect lock"), MockCursor, 101, 201, 300, 400);
+			TestTrue(TEXT("Rect lock: IsCursorLocked"), CursorUser->IsCursorLocked());
+
+			MockCursor.Reset();
+			CursorUser->LockCursorToRect(FSlateRect(100.4f, 200.6f, 300.6f, 400.4f));
+			TestFalse(TEXT("Unchanged rect: Lock() isn't called again"), MockCursor.bLockWasCalled);
+
+			MockCursor.Reset();
+			CursorUser->UpdateCursor();
+			TestFalse(TEXT("UpdateCursor keeps the rect lock: Lock() isn't called"), MockCursor.bLockWasCalled);
+			TestTrue(TEXT("UpdateCursor keeps the rect lock: IsCursorLocked"), CursorUser->IsCursorLocked());
+
+			MockCursor.Reset();
+			CursorUser->LockCursorToRect(FSlateRect(10.0f, 20.0f, 30.0f, 40.0f));
+			TestClipRectEquals(this, TEXT("Changed rect"), MockCursor, 10, 20, 30, 40);
+
+			MockCursor.Reset();
+			CursorUser->UnlockCursor();
+			TestClipCleared(this, TEXT("UnlockCursor"), MockCursor);
+			TestFalse(TEXT("UnlockCursor: IsCursorLocked"), CursorUser->IsCursorLocked());
+
+			// The clip isn't applied while another application has focus, and a rect lock held at that point is released
+			CursorUser->LockCursorToRect(FSlateRect(10.0f, 20.0f, 30.0f, 40.0f));
+			AppFocus.SetHasFocus(false);
+			MockCursor.Reset();
+			CursorUser->LockCursorToRect(FSlateRect(10.0f, 20.0f, 30.0f, 40.0f));
+			TestClipCleared(this, TEXT("Unfocused application, held lock"), MockCursor);
+			TestFalse(TEXT("Unfocused application: IsCursorLocked"), CursorUser->IsCursorLocked());
+
+			MockCursor.Reset();
+			CursorUser->LockCursorToRect(FSlateRect(10.0f, 20.0f, 30.0f, 40.0f));
+			TestFalse(TEXT("Unfocused application, no lock held: Lock() isn't called"), MockCursor.bLockWasCalled);
+
+			AppFocus.SetHasFocus(true);
+			MockCursor.Reset();
+			CursorUser->LockCursorToRect(FSlateRect(10.0f, 20.0f, 30.0f, 40.0f));
+			TestClipRectEquals(this, TEXT("Refocused application"), MockCursor, 10, 20, 30, 40);
+		}
+
+		// Outside an embedded application the check follows the application's activation, which is left as the test found it
+		if (!GUELibraryOverrideSettings.bIsEmbedded)
+		{
+			FScopedMockCursor Scope(CursorUser.ToSharedRef());
+			FMockCursorForLockTest& MockCursor = *Scope.MockCursor;
+
+			CursorUser->LockCursorToRect(FSlateRect(10.0f, 20.0f, 30.0f, 40.0f));
+			if (FSlateApplication::Get().IsActive())
+			{
+				TestClipRectEquals(this, TEXT("Active application"), MockCursor, 10, 20, 30, 40);
+			}
+			else
+			{
+				TestFalse(TEXT("Inactive application: Lock() isn't called"), MockCursor.bLockWasCalled);
+			}
+		}
+
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSlateUserCursorLockRectNoWholePixelTest, "Slate.User.CursorLock.RectNoWholePixel", SlateUserCursorLockTestFlags)
+
+	bool FSlateUserCursorLockRectNoWholePixelTest::RunTest(const FString& Parameters)
+	{
+		if (!TestTrue(TEXT("FSlateApplication is initialized"), FSlateApplication::IsInitialized()))
+		{
+			return false;
+		}
+
+		TSharedPtr<FSlateUser> CursorUser = FSlateApplication::Get().GetCursorUser();
+		if (!TestNotNull(TEXT("Cursor user"), CursorUser.Get()))
+		{
+			return false;
+		}
+
+		// The refused rect reports an ensure, once per session
+		AddExpectedError(TEXT("Ensure condition failed"), EAutomationExpectedErrorFlags::Contains, -1);
+		AddExpectedError(TEXT("Attempting to LockCursorToRect()"), EAutomationExpectedErrorFlags::Contains, -1);
+		AddExpectedError(TEXT("Handled ensure"), EAutomationExpectedErrorFlags::Contains, -1);
+		AddExpectedError(TEXT("Stack:"), EAutomationExpectedErrorFlags::Contains, -1);
+		AddExpectedError(TEXT("\\[Callstack\\]"), EAutomationExpectedErrorFlags::Contains, -1);
+		AddExpectedError(TEXT("^$"), EAutomationExpectedErrorFlags::Contains, -1);
+
+		{
+			FScopedEmbeddedAppFocus AppFocus(/*bHasFocus*/ true);
+			FScopedMockCursor Scope(CursorUser.ToSharedRef());
+			FMockCursorForLockTest& MockCursor = *Scope.MockCursor;
+
+			// Rounding inward leaves no whole pixel, and the platform cursors can't clip to an inverted rect
+			CursorUser->LockCursorToRect(FSlateRect(100.2f, 200.2f, 100.8f, 200.8f));
+			TestFalse(TEXT("Sub-pixel rect: Lock() isn't called"), MockCursor.bLockWasCalled);
+			TestFalse(TEXT("Sub-pixel rect: IsCursorLocked"), CursorUser->IsCursorLocked());
+
+			// A refused rect leaves a held lock alone
+			CursorUser->LockCursorToRect(FSlateRect(10.0f, 20.0f, 30.0f, 40.0f));
+			MockCursor.Reset();
+			CursorUser->LockCursorToRect(FSlateRect(10.2f, 20.0f, 10.8f, 40.0f));
+			TestFalse(TEXT("Sub-pixel width with a lock held: Lock() isn't called"), MockCursor.bLockWasCalled);
+			TestTrue(TEXT("Sub-pixel width with a lock held: IsCursorLocked"), CursorUser->IsCursorLocked());
+		}
+
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSlateUserCursorLockRectCursorSwapTest, "Slate.User.CursorLock.RectCursorSwap", SlateUserCursorLockTestFlags)
+
+	bool FSlateUserCursorLockRectCursorSwapTest::RunTest(const FString& Parameters)
+	{
+		if (!TestTrue(TEXT("FSlateApplication is initialized"), FSlateApplication::IsInitialized()))
+		{
+			return false;
+		}
+
+		TSharedPtr<FSlateUser> CursorUser = FSlateApplication::Get().GetCursorUser();
+		if (!TestNotNull(TEXT("Cursor user"), CursorUser.Get()))
+		{
+			return false;
+		}
+
+		{
+			FScopedEmbeddedAppFocus AppFocus(/*bHasFocus*/ true);
+			FScopedMockCursor Scope(CursorUser.ToSharedRef());
+			FMockCursorForLockTest& FirstCursor = *Scope.MockCursor;
+			const TSharedRef<FMockCursorForLockTest> SecondCursorRef = MakeShared<FMockCursorForLockTest>();
+			FMockCursorForLockTest& SecondCursor = *SecondCursorRef;
+
+			// Swapping cursors the way UsePlatformCursorForCursorUser does, then repeating the rect, moves the lock to the new cursor
+			CursorUser->LockCursorToRect(FSlateRect(10.0f, 20.0f, 30.0f, 40.0f));
+			CursorUser->OverrideCursor(SecondCursorRef);
+			FirstCursor.Reset();
+			CursorUser->LockCursorToRect(FSlateRect(10.0f, 20.0f, 30.0f, 40.0f));
+			TestClipRectEquals(this, TEXT("Same rect after a cursor swap"), SecondCursor, 10, 20, 30, 40);
+			TestClipCleared(this, TEXT("Same rect after a cursor swap, replaced cursor"), FirstCursor);
+
+			// UpdateCursor moves the lock without another call
+			CursorUser->OverrideCursor(Scope.MockCursor);
+			FirstCursor.Reset();
+			SecondCursor.Reset();
+			CursorUser->UpdateCursor();
+			TestClipRectEquals(this, TEXT("UpdateCursor after a cursor swap"), FirstCursor, 10, 20, 30, 40);
+			TestClipCleared(this, TEXT("UpdateCursor after a cursor swap, replaced cursor"), SecondCursor);
+
+			FirstCursor.Reset();
+			CursorUser->UpdateCursor();
+			TestFalse(TEXT("UpdateCursor once the lock has moved: Lock() isn't called"), FirstCursor.bLockWasCalled);
+
+			// UnlockCursor releases the replaced cursor's clip as well
+			CursorUser->OverrideCursor(SecondCursorRef);
+			FirstCursor.Reset();
+			SecondCursor.Reset();
+			CursorUser->UnlockCursor();
+			TestClipCleared(this, TEXT("UnlockCursor after a cursor swap"), SecondCursor);
+			TestClipCleared(this, TEXT("UnlockCursor after a cursor swap, replaced cursor"), FirstCursor);
+			TestFalse(TEXT("UnlockCursor after a cursor swap: IsCursorLocked"), CursorUser->IsCursorLocked());
+		}
+
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSlateUserCursorLockRectReleaseMouseLockTest, "Slate.User.CursorLock.RectReleaseMouseLock",
+		SlateUserCursorLockTestFlags)
+
+	bool FSlateUserCursorLockRectReleaseMouseLockTest::RunTest(const FString& Parameters)
+	{
+		if (!TestTrue(TEXT("FSlateApplication is initialized"), FSlateApplication::IsInitialized()))
+		{
+			return false;
+		}
+
+		TSharedPtr<FSlateUser> CursorUser = FSlateApplication::Get().GetCursorUser();
+		if (!TestNotNull(TEXT("Cursor user"), CursorUser.Get()))
+		{
+			return false;
+		}
+
+		// ProcessReply applies a reply's mouse lock only while the application is active, and an embedded application ignores activation changes
+		if (GUELibraryOverrideSettings.bIsEmbedded)
+		{
+			AddInfo(TEXT("Skipped: the application is embedded"));
+			return true;
+		}
+
+		TSharedRef<STestWidgetWithKnownSize> TestWidget = SNew(STestWidgetWithKnownSize)
+			.DesiredWidth(100.0f)
+			.DesiredHeight(100.0f);
+		TSharedRef<SWindow> TestWindow = MakeCursorLockTestWindow(TestWidget);
+
+		const bool bWasFastWidgetPathEnabled = GSlateFastWidgetPath;
+		GSlateFastWidgetPath = true;
+
+		{
+			FScopedApplicationActivation Activation(/*bActive*/ true);
+			FScopedEmbeddedAppFocus AppFocus(/*bHasFocus*/ true);
+			FScopedMockCursor Scope(CursorUser.ToSharedRef());
+			FMockCursorForLockTest& MockCursor = *Scope.MockCursor;
+			const int32 UserIndex = CursorUser->GetUserIndex();
+
+			// A game viewport whose lock mode isn't DoNotLock sends LockMouseToWidget on every mouse down and ReleaseMouseLock on mouse up with
+			// a visible cursor, so neither reply may release a rect lock
+			CursorUser->LockCursorToRect(FSlateRect(10.0f, 20.0f, 30.0f, 40.0f));
+			MockCursor.Reset();
+			FSlateApplication::Get().ProcessReply(FWidgetPath(), FReply::Handled().LockMouseToWidget(TestWidget), nullptr, nullptr, UserIndex);
+			TestFalse(TEXT("LockMouseToWidget reply: Lock() isn't called"), MockCursor.bLockWasCalled);
+			TestTrue(TEXT("LockMouseToWidget reply: rect lock is kept"), CursorUser->IsCursorLockedToRect());
+
+			MockCursor.Reset();
+			FSlateApplication::Get().ProcessReply(FWidgetPath(), FReply::Handled().ReleaseMouseLock(), nullptr, nullptr, UserIndex);
+			TestFalse(TEXT("ReleaseMouseLock reply: Lock() isn't called"), MockCursor.bLockWasCalled);
+			TestTrue(TEXT("ReleaseMouseLock reply: IsCursorLocked"), CursorUser->IsCursorLocked());
+
+			MockCursor.Reset();
+			CursorUser->LockCursorToRect(FSlateRect(10.0f, 20.0f, 30.0f, 40.0f));
+			TestFalse(TEXT("Same rect after the replies: Lock() isn't called"), MockCursor.bLockWasCalled);
+
+			MockCursor.Reset();
+			FSlateApplication::Get().ResetToDefaultPointerInputSettings();
+			TestClipCleared(this, TEXT("ResetToDefaultPointerInputSettings"), MockCursor);
+			TestFalse(TEXT("ResetToDefaultPointerInputSettings: IsCursorLocked"), CursorUser->IsCursorLocked());
+
+			// Without a rect lock, the reply locks to its widget as before
+			const FSlateRect WidgetRect = TestWidget->GetCachedGeometry().GetLayoutBoundingRect();
+			MockCursor.Reset();
+			FSlateApplication::Get().ProcessReply(FWidgetPath(), FReply::Handled().LockMouseToWidget(TestWidget), nullptr, nullptr, UserIndex);
+			TestClipRectEquals(this, TEXT("LockMouseToWidget reply without a rect lock"), MockCursor,
+				FMath::RoundToPositiveInfinity(WidgetRect.Left), FMath::RoundToPositiveInfinity(WidgetRect.Top),
+				FMath::RoundToNegativeInfinity(WidgetRect.Right), FMath::RoundToNegativeInfinity(WidgetRect.Bottom));
+			TestTrue(TEXT("LockMouseToWidget reply without a rect lock: IsCursorLocked"), CursorUser->IsCursorLocked());
+			TestFalse(TEXT("LockMouseToWidget reply without a rect lock: IsCursorLockedToRect"), CursorUser->IsCursorLockedToRect());
+
+			MockCursor.Reset();
+			FSlateApplication::Get().ProcessReply(FWidgetPath(), FReply::Handled().ReleaseMouseLock(), nullptr, nullptr, UserIndex);
+			TestClipCleared(this, TEXT("ReleaseMouseLock reply after the reply's widget lock"), MockCursor);
+			TestFalse(TEXT("ReleaseMouseLock reply after the reply's widget lock: IsCursorLocked"), CursorUser->IsCursorLocked());
+		}
+
+		FSlateApplication::Get().DestroyWindowImmediately(TestWindow);
+		GSlateFastWidgetPath = bWasFastWidgetPathEnabled;
+
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSlateUserCursorLockRectAppDeactivationTest, "Slate.User.CursorLock.RectAppDeactivation",
+		SlateUserCursorLockTestFlags)
+
+	bool FSlateUserCursorLockRectAppDeactivationTest::RunTest(const FString& Parameters)
+	{
+		if (!TestTrue(TEXT("FSlateApplication is initialized"), FSlateApplication::IsInitialized()))
+		{
+			return false;
+		}
+
+		TSharedPtr<FSlateUser> CursorUser = FSlateApplication::Get().GetCursorUser();
+		if (!TestNotNull(TEXT("Cursor user"), CursorUser.Get()))
+		{
+			return false;
+		}
+
+		// An embedded application ignores activation changes
+		if (GUELibraryOverrideSettings.bIsEmbedded)
+		{
+			AddInfo(TEXT("Skipped: the application is embedded"));
+			return true;
+		}
+
+		{
+			// Linux deactivates the application without deactivating its windows, so this is the only notification it gets
+			FScopedApplicationActivation Activation(/*bActive*/ true);
+			FScopedMockCursor Scope(CursorUser.ToSharedRef());
+			FMockCursorForLockTest& MockCursor = *Scope.MockCursor;
+
+			CursorUser->LockCursorToRect(FSlateRect(10.0f, 20.0f, 30.0f, 40.0f));
+			TestClipRectEquals(this, TEXT("Rect lock"), MockCursor, 10, 20, 30, 40);
+
+			MockCursor.Reset();
+			Activation.Set(false);
+			TestClipCleared(this, TEXT("Application deactivation"), MockCursor);
+			TestFalse(TEXT("Application deactivation: IsCursorLocked"), CursorUser->IsCursorLocked());
+
+			Activation.Set(true);
+			TestFalse(TEXT("Application reactivation: IsCursorLocked"), CursorUser->IsCursorLocked());
+		}
+
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSlateUserCursorLockRectAndWidgetTest, "Slate.User.CursorLock.RectAndWidget", SlateUserCursorLockTestFlags)
+
+	bool FSlateUserCursorLockRectAndWidgetTest::RunTest(const FString& Parameters)
+	{
+		if (!TestTrue(TEXT("FSlateApplication is initialized"), FSlateApplication::IsInitialized()))
+		{
+			return false;
+		}
+
+		TSharedPtr<FSlateUser> CursorUser = FSlateApplication::Get().GetCursorUser();
+		if (!TestNotNull(TEXT("Cursor user"), CursorUser.Get()))
+		{
+			return false;
+		}
+
+		TSharedRef<STestWidgetWithKnownSize> TestWidget = SNew(STestWidgetWithKnownSize)
+			.DesiredWidth(100.0f)
+			.DesiredHeight(100.0f);
+
+		TSharedRef<SWindow> TestWindow = MakeCursorLockTestWindow(TestWidget);
+
+		const bool bWasFastWidgetPathEnabled = GSlateFastWidgetPath;
+		GSlateFastWidgetPath = true;
+
+		{
+			FScopedEmbeddedAppFocus AppFocus(/*bHasFocus*/ true);
+			FScopedMockCursor Scope(CursorUser.ToSharedRef());
+			FMockCursorForLockTest& MockCursor = *Scope.MockCursor;
+
+			const FSlateRect WidgetRect = TestWidget->GetCachedGeometry().GetLayoutBoundingRect();
+			const int32 WidgetLeft = FMath::RoundToPositiveInfinity(WidgetRect.Left);
+			const int32 WidgetTop = FMath::RoundToPositiveInfinity(WidgetRect.Top);
+			const int32 WidgetRight = FMath::RoundToNegativeInfinity(WidgetRect.Right);
+			const int32 WidgetBottom = FMath::RoundToNegativeInfinity(WidgetRect.Bottom);
+
+			CursorUser->LockCursor(TestWidget);
+			TestClipRectEquals(this, TEXT("Widget lock"), MockCursor, WidgetLeft, WidgetTop, WidgetRight, WidgetBottom);
+			TestTrue(TEXT("Widget lock: IsCursorLocked"), CursorUser->IsCursorLocked());
+
+			MockCursor.Reset();
+			FSlateApplication::Get().ProcessReply(FWidgetPath(), FReply::Handled().ReleaseMouseLock(), nullptr, nullptr, CursorUser->GetUserIndex());
+			TestClipCleared(this, TEXT("ReleaseMouseLock reply after widget lock"), MockCursor);
+			TestFalse(TEXT("ReleaseMouseLock reply after widget lock: IsCursorLocked"), CursorUser->IsCursorLocked());
+
+			MockCursor.Reset();
+			CursorUser->LockCursor(TestWidget);
+			TestClipRectEquals(this, TEXT("Widget lock again"), MockCursor, WidgetLeft, WidgetTop, WidgetRight, WidgetBottom);
+
+			MockCursor.Reset();
+			CursorUser->LockCursorToRect(FSlateRect(500.0f, 600.0f, 700.0f, 800.0f));
+			TestClipRectEquals(this, TEXT("Rect lock replaces widget lock"), MockCursor, 500, 600, 700, 800);
+
+			MockCursor.Reset();
+			CursorUser->LockCursor(TestWidget);
+			TestClipRectEquals(this, TEXT("Widget lock replaces rect lock"), MockCursor, WidgetLeft, WidgetTop, WidgetRight, WidgetBottom);
+
+			MockCursor.Reset();
+			CursorUser->LockCursorToRect(FSlateRect(500.0f, 600.0f, 700.0f, 800.0f));
+			TestClipRectEquals(this, TEXT("Rect lock replaces widget lock again"), MockCursor, 500, 600, 700, 800);
+
+			// The replaced widget lock mustn't come back to release the rect lock once its widget is gone
+			FSlateApplication::Get().DestroyWindowImmediately(TestWindow);
+			MockCursor.Reset();
+			CursorUser->UpdateCursor();
+			TestFalse(TEXT("Replaced widget lock: Lock() isn't called when its widget goes away"), MockCursor.bLockWasCalled);
+			TestTrue(TEXT("Replaced widget lock: rect lock is kept"), CursorUser->IsCursorLocked());
+
+			MockCursor.Reset();
+			CursorUser->UnlockCursor();
+			TestClipCleared(this, TEXT("UnlockCursor after rect lock"), MockCursor);
+			TestFalse(TEXT("UnlockCursor after rect lock: IsCursorLocked"), CursorUser->IsCursorLocked());
+		}
+
+		GSlateFastWidgetPath = bWasFastWidgetPathEnabled;
+
+		return true;
 	}
 } // namespace UE::Slate::Test
 

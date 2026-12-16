@@ -3124,6 +3124,17 @@ void FSlateApplication::ResetToDefaultInputSettings()
 	ResetToDefaultPointerInputSettings();
 }
 
+namespace UE::Slate::Private
+{
+	static void ReleaseCursorRectLock(FSlateUser& User)
+	{
+		if (User.IsCursorLockedToRect())
+		{
+			User.UnlockCursor();
+		}
+	}
+}
+
 void FSlateApplication::ResetToDefaultPointerInputSettings()
 {
 	//@todo DanH: Leaving unchanged during the FSlateUser updates, but this seems to be overkill to loop through every single captor
@@ -3135,6 +3146,9 @@ void FSlateApplication::ResetToDefaultPointerInputSettings()
 			ProcessReply(CaptorPath, FReply::Handled().ReleaseMouseCapture(), nullptr, nullptr);
 		}
 		User.GetCursor()->SetType(EMouseCursor::Default);
+
+		// A ReleaseMouseLock reply leaves a rect lock in place, but a reset (window deactivation, the console opening) releases it
+		UE::Slate::Private::ReleaseCursorRectLock(User);
 	});
 
 	ProcessReply(FWidgetPath(), FReply::Handled().ReleaseMouseLock(), nullptr, nullptr);
@@ -3951,7 +3965,7 @@ void FSlateApplication::ProcessReply( const FWidgetPath& CurrentEventPath, const
 		if (TheReply.GetMouseLockWidget())
 		{
 			// The reply requested mouse lock so tell the native application to lock the mouse to the widget receiving the event
-			SlateUser->LockCursor(TheReply.GetMouseLockWidget().ToSharedRef());
+			SlateUser->LockCursorFromWidget(TheReply.GetMouseLockWidget().ToSharedRef());
 		}
 	}
 
@@ -3982,7 +3996,7 @@ void FSlateApplication::ProcessReply( const FWidgetPath& CurrentEventPath, const
 	// Releasing Mouse Lock
 	if (TheReply.ShouldReleaseMouseLock())
 	{
-		SlateUser->UnlockCursor();
+		SlateUser->UnlockCursorFromWidget();
 	}
 	
 	// If we have a valid Navigation request attempt the navigation.
@@ -7850,6 +7864,11 @@ void FSlateApplication::ProcessApplicationActivationEvent(bool InAppActivated)
 			{
 				User.CancelDragDrop();
 			}
+		});
+
+		// Linux deactivates the application without deactivating its windows, so the window deactivation reset doesn't release a rect lock there
+		ForEachUser([](FSlateUser& User) {
+			UE::Slate::Private::ReleaseCursorRectLock(User);
 		});
 
 		// Clear the pressed buttons when we deactivate the application, the button state can no longer be trusted.

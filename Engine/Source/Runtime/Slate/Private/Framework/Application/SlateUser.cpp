@@ -959,6 +959,22 @@ void FSlateUser::QueryCursor()
 	}
 }
 
+namespace UE::Slate::Private
+{
+	// Note: Slate uses floating point bounds, but the cursor needs integers. Round the clip rect inwardly, to guarantee it remains inside the
+	// widget.  Truncating the left and/or top would cause the clip rect to fall outside the geometry in cases where the widget's left/top
+	// coordinates are fractional.
+	static RECT RoundCursorLockBoundsInward(const FSlateRect& DesktopRect)
+	{
+		RECT ClipRect;
+		ClipRect.left = FMath::RoundToPositiveInfinity(DesktopRect.Left);
+		ClipRect.top = FMath::RoundToPositiveInfinity(DesktopRect.Top);
+		ClipRect.right = FMath::RoundToNegativeInfinity(DesktopRect.Right);
+		ClipRect.bottom = FMath::RoundToNegativeInfinity(DesktopRect.Bottom);
+		return ClipRect;
+	}
+}
+
 void FSlateUser::LockCursor(const TSharedRef<SWidget>& Widget)
 {
 	if (Cursor)
@@ -968,9 +984,67 @@ void FSlateUser::LockCursor(const TSharedRef<SWidget>& Widget)
 		const bool bFoundWidget = FSlateApplication::Get().GeneratePathToWidgetUnchecked(Widget, WidgetPath);
 		if (ensureMsgf(bFoundWidget, TEXT("Attempting to LockCursor() to widget but could not find widget %s"), *Widget->ToString()))
 		{
+			const bool bWasLockedToRect = LockingRect.IsSet();
+			LockingRect.Reset();
+			ReleaseRectLockOnReplacedCursor();
 			LockCursorInternal(WidgetPath);
+
+			// A widget lock that couldn't apply mustn't leave the cursor confined to the rect it replaces
+			if (bWasLockedToRect && !LockingWidgetPath.IsValid())
+			{
+				Cursor->Lock(nullptr);
+			}
 		}
 	}
+}
+
+void FSlateUser::LockCursorFromWidget(const TSharedRef<SWidget>& Widget)
+{
+	if (!LockingRect.IsSet())
+	{
+		LockCursor(Widget);
+	}
+}
+
+void FSlateUser::LockCursorToRect(const FSlateRect& DesktopRect)
+{
+	if (!Cursor)
+	{
+		return;
+	}
+
+	// The cursor clips to whole pixels, so a rect that rounds inward to nothing can't be applied
+	const RECT ClipRect = UE::Slate::Private::RoundCursorLockBoundsInward(DesktopRect);
+	if (!ensureMsgf(DesktopRect.IsValid() && ClipRect.right > ClipRect.left && ClipRect.bottom > ClipRect.top,
+		TEXT("Attempting to LockCursorToRect() with a rect that is inverted or contains no whole pixel %s"), *DesktopRect.ToString()))
+	{
+		return;
+	}
+
+	// Matches the widget lock's foreground check: a rect has no window, so confining the cursor while another application has focus is avoided
+	// by checking the application instead. An embedded application doesn't track activation, so it asks the platform.
+	const bool bIsAppForeground = GUELibraryOverrideSettings.bIsEmbedded ? FApp::HasFocus() : FSlateApplication::Get().IsActive();
+	if (!bIsAppForeground)
+	{
+		// Only release a lock this user holds; clearing the clip otherwise could undo another application's
+		if (LockingRect.IsSet() || LockingWidgetPath.IsValid())
+		{
+			UnlockCursor();
+		}
+		return;
+	}
+
+	if (LockingRect.IsSet() && LockingRect.GetValue() == DesktopRect && RectLockCursor.HasSameObject(Cursor.Get()))
+	{
+		return;
+	}
+
+	ReleaseRectLockOnReplacedCursor();
+	LockingWidgetPath = FWeakWidgetPath();
+	LockingRect = DesktopRect;
+	RectLockCursor = Cursor;
+	LastComputedLockBounds = DesktopRect;
+	ApplyCursorLockBounds(DesktopRect);
 }
 
 void FSlateUser::UnlockCursor()
@@ -978,12 +1052,27 @@ void FSlateUser::UnlockCursor()
 	if (Cursor)
 	{
 		Cursor->Lock(nullptr);
+		ReleaseRectLockOnReplacedCursor();
 		LockingWidgetPath = FWeakWidgetPath();
+		LockingRect.Reset();
+	}
+}
+
+void FSlateUser::UnlockCursorFromWidget()
+{
+	if (!LockingRect.IsSet())
+	{
+		UnlockCursor();
 	}
 }
 
 bool FSlateUser::IsCursorLocked() const
 {
+	if (LockingRect.IsSet())
+	{
+		return true;
+	}
+
 	return LockingWidgetPath.IsValid()
 		&& LockingWidgetPath.ToWidgetPath(FWeakWidgetPath::EInterruptedPathHandling::ReturnInvalid).IsValid();
 }
@@ -1014,6 +1103,12 @@ void FSlateUser::UpdateCursor()
 			UnlockCursor();
 		}
 	}	
+	else if (LockingRect.IsSet() && !RectLockCursor.HasSameObject(Cursor.Get()))
+	{
+		// The cursor was replaced since the rect lock was applied
+		const FSlateRect DesktopRect = LockingRect.GetValue();
+		LockCursorToRect(DesktopRect);
+	}
 
 	// When Slate captures the mouse, it is up to us to set the cursor because the OS assumes that we own the mouse.
 	if (HasAnyCapture() || bQueryCursorRequested)
@@ -1090,18 +1185,27 @@ void FSlateUser::LockCursorInternal(const FWidgetPath& WidgetPath)
 			SlateClipRect.Bottom = ((SlateClipRect.Bottom - SlateClipRect.Top) * DisplayDistortion.Y) + SlateClipRect.Top;
 		}
 
-		// Note: Slate uses floating point bounds, but the cursor needs integers. Round the clip rect inwardly, to guarantee it remains inside the
-		// widget.  Truncating the left and/or top would cause the clip rect to fall outside the geometry in cases where the widget's left/top
-		// coordinates are fractional.
-		RECT ClipRect;
-		ClipRect.left = FMath::RoundToPositiveInfinity(SlateClipRect.Left);
-		ClipRect.top = FMath::RoundToPositiveInfinity(SlateClipRect.Top);
-		ClipRect.right = FMath::RoundToNegativeInfinity(SlateClipRect.Right);
-		ClipRect.bottom = FMath::RoundToNegativeInfinity(SlateClipRect.Bottom);
-
-		// Lock the cursor to the widget
-		Cursor->Lock(&ClipRect);
+		ApplyCursorLockBounds(SlateClipRect);
 	}
+}
+
+void FSlateUser::ApplyCursorLockBounds(const FSlateRect& DesktopRect)
+{
+	check(Cursor);
+
+	const RECT ClipRect = UE::Slate::Private::RoundCursorLockBoundsInward(DesktopRect);
+	Cursor->Lock(&ClipRect);
+}
+
+void FSlateUser::ReleaseRectLockOnReplacedCursor()
+{
+	// A cursor swapped out by OverrideCursor keeps its clip unless it's released here
+	const TSharedPtr<ICursor> LockedCursor = RectLockCursor.Pin();
+	if (LockedCursor && LockedCursor != Cursor)
+	{
+		LockedCursor->Lock(nullptr);
+	}
+	RectLockCursor.Reset();
 }
 
 TSharedRef<SWindow> FSlateUser::GetOrCreateTooltipWindow(TSharedPtr<SWindow> OwnerWindow)

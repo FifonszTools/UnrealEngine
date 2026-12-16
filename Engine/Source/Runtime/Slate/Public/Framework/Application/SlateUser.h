@@ -151,10 +151,32 @@ SLATE_SCOPE:
 	SLATE_API bool SynthesizeCursorMoveIfNeeded();
 
 	TSharedPtr<ICursor> GetCursor() const { return Cursor; }
+	/** Locks the cursor to a widget, replacing any widget or rect lock. */
 	SLATE_API void LockCursor(const TSharedRef<SWidget>& Widget);
+	/**
+	 * Locks the cursor to a widget unless a rect lock is held; what a LockMouseToWidget reply does. Widgets send that reply routinely (a game
+	 * viewport on every mouse down it captures), and a rect lock isn't theirs to replace.
+	 */
+	SLATE_API void LockCursorFromWidget(const TSharedRef<SWidget>& Widget);
+	/**
+	 * Locks the cursor to a desktop-space rect, in pixels, replacing any widget lock. The rect doesn't follow layout; an unchanged rect is a no-op.
+	 * Between this, LockCursor and UnlockCursor the last call wins; a LockMouseToWidget or ReleaseMouseLock reply leaves the rect in place.
+	 * Window or application deactivation, the console opening, unregistering the game viewport, PIE pause, PIE's Get Mouse Control and a
+	 * call while the application is inactive release the rect lock, and nothing applies it again. Callers that need it held apply it again on
+	 * their own trigger, such as the game viewport taking mouse capture again, rather than every frame, which would undo those releases.
+	 * The rect must contain at least one whole pixel once its edges are rounded inward.
+	 */
+	SLATE_API void LockCursorToRect(const FSlateRect& DesktopRect);
+	/** Releases the cursor lock, whether it's held by a widget or a rect. */
 	SLATE_API void UnlockCursor();
+	/**
+	 * Releases a widget lock and leaves a rect lock in place; what a ReleaseMouseLock reply does. Widgets send that reply routinely (on mouse up,
+	 * on input mode changes), and a rect lock isn't theirs to release.
+	 */
+	SLATE_API void UnlockCursorFromWidget();
 	SLATE_API void UpdateCursor();
 	SLATE_API bool IsCursorLocked() const;
+	bool IsCursorLockedToRect() const { return LockingRect.IsSet(); }
 	SLATE_API void ProcessCursorReply(const FCursorReply& CursorReply);
 	void RequestCursorQuery() { bQueryCursorRequested = true; }
 	SLATE_API void QueryCursor();
@@ -204,6 +226,8 @@ private:
 	SLATE_API FSlateUser(FPlatformUserId InPlatformUser, TSharedPtr<ICursor> InCursor);
 	SLATE_API void UpdatePointerPosition(uint32 PointerIndex, const FVector2f& Position);
 	SLATE_API void LockCursorInternal(const FWidgetPath& WidgetPath);
+	SLATE_API void ApplyCursorLockBounds(const FSlateRect& DesktopRect);
+	SLATE_API void ReleaseRectLockOnReplacedCursor();
 	SLATE_API TSharedRef<SWindow> GetOrCreateTooltipWindow(TSharedPtr<SWindow> OwnerWindow = nullptr);
 
 #if WITH_SLATE_DEBUGGING
@@ -307,6 +331,12 @@ private:
 
 	/** Desktop Space Rect that bounds the cursor. */
 	FSlateRect LastComputedLockBounds;
+
+	/** Rect that holds the cursor lock when it's locked to a rect rather than a widget; unset otherwise. */
+	TOptional<FSlateRect> LockingRect;
+
+	/** Cursor the rect lock was applied to. OverrideCursor doesn't carry a lock over to the cursor it swaps in. */
+	TWeakPtr<ICursor> RectLockCursor;
 
 	/** Per-owner tooltip windows. On Wayland, tooltips are xdg_popups that must be parented
 	 *  to the correct toplevel. Each toplevel gets its own tooltip window. */
