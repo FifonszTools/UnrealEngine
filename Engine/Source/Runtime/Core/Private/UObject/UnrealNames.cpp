@@ -5,11 +5,7 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "UObject/NameBatchSerialization.h"
 #include "Async/Async.h"
-#include "Async/SharedLock.h"
-#include "Async/SharedMutex.h"
-#include "Async/UniqueLock.h"
 #include "Misc/AssertionMacros.h"
-#include "Misc/Fork.h"
 #include "Misc/MessageDialog.h"
 #include "Misc/OutputDeviceHelper.h"
 #include "Misc/Paths.h"
@@ -1190,7 +1186,6 @@ FORCEINLINE TOptional<FNameEntryId> GetExistingComparisonId(const FNumberedNameD
 struct FNullScopeLock
 {
 	FNullScopeLock(FRWLock&) {}
-	FNullScopeLock(UE::FSharedMutex&) {}
 };
 
 // One name to be loaded in a large batch
@@ -1233,12 +1228,9 @@ public:
 	~FNamePoolShardBase()
 	{
 		FMemory::Free(Slots);
-		FMemory::Free(SlotsBeforeFork);
 		UsedSlots = 0;
 		CapacityMask = 0;
 		Slots = nullptr;
-		SlotsBeforeFork = nullptr;
-		CapacityMaskBeforeFork = 0;
 		NumCreatedEntries = 0;
 		NumCreatedWideEntries = 0;
 	}
@@ -1251,14 +1243,10 @@ public:
 protected:
 	enum { LoadFactorQuotient = 9, LoadFactorDivisor = 10 }; // I.e. realloc slots when 90% full
 
-	mutable UE::FSharedMutex Lock;
+	mutable FRWLock Lock;
 	uint32 UsedSlots = 0;
 	TSAN_ATOMIC(uint32) CapacityMask = 0;
-	uint32 CapacityMaskBeforeFork = 0;
 	FNameSlot* Slots = nullptr;
-	// A forked process keeps the slots that it shares with its parent unchanged and adds new names to a table of its own in Slots.
-	// Otherwise each name it adds would copy a memory page of the shared table.
-	FNameSlot* SlotsBeforeFork = nullptr;
 	FNameEntryAllocator* Entries = nullptr;
 	std::atomic<uint32> NumCreatedEntries{0};
 	std::atomic<uint32> NumCreatedWideEntries{0};
@@ -1316,7 +1304,7 @@ public:
 
 	void LogStatsCsv(FOutputDevice& Ar) const
 	{
-		UE::TSharedLock _(Lock);
+		FRWScopeLock _(Lock, FRWScopeLockType::SLT_ReadOnly);
 
 		TMap<uint32, int32> CountByUnmaskedIndex;
 		TMap<uint32, int32> CountByMaskedIndex;
@@ -1398,30 +1386,18 @@ public:
 		FNameEntryId Result;
 		UE_AUTORTFM_OPEN
 		{
-			UE::TSharedLock _(Lock);
+			FRWScopeLock _(Lock, FRWScopeLockType::SLT_ReadOnly);
 
-			if (const FNameSlot* SlotBeforeFork = ProbeBeforeFork(Value))
-			{
-				Result = SlotBeforeFork->GetId();
-			}
-			else
-			{
-				FNameSlot& Slot = Probe(Value);
-				Result = Slot.GetId();
-			}
+			FNameSlot& Slot = Probe(Value);
+			Result = Slot.GetId();
 		};
 		return Result;
 	}
 
+	template<class ScopeLock = FWriteScopeLock>
 	FORCEINLINE FNameEntryId Insert(const FNameValue<Sensitivity>& Value, bool& bCreatedNewEntry)
 	{
-		UE::TUniqueLock _(Lock);
-		SeparateSlotsAfterFork();
-		if (const FNameSlot* SlotBeforeFork = ProbeBeforeFork(Value))
-		{
-			return SlotBeforeFork->GetId();
-		}
-
+		ScopeLock _(Lock);
 		FNameSlot& Slot = Probe(Value);
 
 		if (Slot.Used())
@@ -1430,37 +1406,27 @@ public:
 		}
 
 		bCreatedNewEntry = true;
-		return CreateAndInsertEntry<FWriteScopeLock>(Slot, Value);
+		return CreateAndInsertEntry<ScopeLock>(Slot, Value);
 	}
 
 	void InsertExistingEntry(FNameHash Hash, FNameEntryId ExistingId)
 	{
-		InsertExistingEntryImpl<UE::TUniqueLock<UE::FSharedMutex>>(Hash, ExistingId);
+		InsertExistingEntryImpl<FWriteScopeLock>(Hash, ExistingId);
 	}
 
 #if UE_FNAME_OUTLINE_NUMBER
 	FNameEntryId FindWithNumber(const FNumberedNameValue<Sensitivity>& Value) const
 	{
-		UE::TSharedLock _(Lock);
-
-		if (const FNameSlot* SlotBeforeFork = ProbeWithNumberBeforeFork(Value))
-		{
-			return SlotBeforeFork->GetId();
-		}
+		FRWScopeLock _(Lock, FRWScopeLockType::SLT_ReadOnly);
 
 		FNameSlot& Slot = ProbeWithNumber(Value);
 		return Slot.GetId();
 	}
 
+	template<class ScopeLock = FWriteScopeLock>
 	FNameEntryId InsertWithNumber(const FNumberedNameValue<Sensitivity>& Value, bool& bCreatedNewEntry)
 	{
-		UE::TUniqueLock _(Lock);
-		SeparateSlotsAfterFork();
-		if (const FNameSlot* SlotBeforeFork = ProbeWithNumberBeforeFork(Value))
-		{
-			return SlotBeforeFork->GetId();
-		}
-
+		ScopeLock _(Lock);
 		FNameSlot& Slot = ProbeWithNumber(Value);
 
 		if (Slot.Used())
@@ -1469,13 +1435,13 @@ public:
 		}
 
 		bCreatedNewEntry = true;
-		return CreateAndInsertEntryWithNumber<FWriteScopeLock>(Slot, Value);
+		return CreateAndInsertEntryWithNumber<ScopeLock>(Slot, Value);
 	}
 
 #if WITH_CASE_PRESERVING_NAME
 	void InsertExistingEntryWithNumber(FNumberedNameValue<Sensitivity> Value)
 	{
-		InsertExistingEntryWithNumberImpl<UE::TUniqueLock<UE::FSharedMutex>>(Value);
+		InsertExistingEntryWithNumberImpl<FWriteScopeLock>(Value);
 	}
 #endif // WITH_CASE_PRESERVING_NAME
 #endif // UE_FNAME_OUTLINE_NUMBER
@@ -1487,11 +1453,6 @@ private:
 		FNameSlot NewLookup(ExistingId, Hash.SlotProbeHash);
 
 		ShardScopeLock _(Lock);
-		SeparateSlotsAfterFork();
-		if (ProbeBeforeFork(Hash.UnmaskedSlotIndex, [=](FNameSlot Old) { return Old == NewLookup; }))
-		{
-			return;
-		}
 		 
 		FNameSlot& Slot = Probe(Hash.UnmaskedSlotIndex, [=](FNameSlot Old) { return Old == NewLookup; });
 		if (!Slot.Used())
@@ -1507,11 +1468,6 @@ private:
 		FNameSlot NewLookup(Value.ComparisonId, Value.Hash.SlotProbeHash);
 
 		ShardScopeLock _(Lock);
-		SeparateSlotsAfterFork();
-		if (ProbeWithNumberBeforeFork(Value))
-		{
-			return;
-		}
 
 		FNameSlot& Slot = ProbeWithNumber(Value);
 
@@ -1532,8 +1488,7 @@ public:
 
 		uint32 ProbeLookAhead = FMath::Min(Batch.Num() - 1, 4);
 
-		UE::TUniqueLock _(Lock);
-		SeparateSlotsAfterFork();
+		FWriteScopeLock _(Lock);
 		
 		// Prefetch first items and prepare an iterator that's ProbeLookAhead items ahead
 		for (uint32 BatchIdx = 0; BatchIdx < ProbeLookAhead; ++BatchIdx)
@@ -1563,8 +1518,7 @@ public:
 				
 				// Probe and write Request.Out without branching.
 				// It'll be overwritten below if bOutCreatedNewEntry is false.
-				const FNameSlot* SlotBeforeFork = ProbeBeforeFork(Request.In);
-				FNameSlot Slot = SlotBeforeFork ? *SlotBeforeFork : Probe(Request.In);
+				FNameSlot Slot = Probe(Request.In);
 				Request.SetOut(Slot.GetId());
 				Request.bOutCreatedNewEntry = !Slot.Used();
 				NumNewSlots += !Slot.Used();
@@ -1599,7 +1553,7 @@ public:
 
 	void Reserve(uint32 Num)
 	{
-		ReserveImpl<UE::TUniqueLock<UE::FSharedMutex>>(Num);
+		ReserveImpl<FWriteScopeLock>(Num);
 	}
 
 private:
@@ -1722,54 +1676,6 @@ private:
 		// I'd rather avoid even more prefetching complexity. --jtorp
 	}
 
-	/** Moves the slots shared with the parent process aside before a forked process adds its first name. Requires the write lock. */
-	FORCEINLINE void SeparateSlotsAfterFork()
-	{
-#if UE_SERVER
-		if (SlotsBeforeFork == nullptr && FForkProcessHelper::IsForkedChildProcess())
-		{
-			SlotsBeforeFork = Slots;
-			CapacityMaskBeforeFork = CapacityMask;
-			Slots = (FNameSlot*)FMemory::Malloc(FNamePoolInitialSlotsPerShard * sizeof(FNameSlot), alignof(FNameSlot));
-			memset(Slots, 0, FNamePoolInitialSlotsPerShard * sizeof(FNameSlot));
-			CapacityMask = FNamePoolInitialSlotsPerShard - 1;
-			UsedSlots = 0;
-		}
-#endif
-	}
-
-	/** Find the slot shared with the parent process that fulfills the predicate, or null */
-	template<class PredicateFn>
-	FORCEINLINE const FNameSlot* ProbeBeforeFork(uint32 UnmaskedSlotIndex, PredicateFn Predicate) const
-	{
-#if UE_SERVER
-		if (SlotsBeforeFork != nullptr)
-		{
-			const uint32 Mask = CapacityMaskBeforeFork;
-			for (uint32 I = FNameHash::GetProbeStart(UnmaskedSlotIndex, Mask); true; I = (I + 1) & Mask)
-			{
-				const FNameSlot& Slot = SlotsBeforeFork[I];
-				if (!Slot.Used())
-				{
-					return nullptr;
-				}
-				if (Predicate(Slot))
-				{
-					return &Slot;
-				}
-			}
-		}
-#endif
-		return nullptr;
-	}
-
-	FORCEINLINE const FNameSlot* ProbeBeforeFork(const FNameValue<Sensitivity>& Value) const
-	{
-		return ProbeBeforeFork(Value.Hash.UnmaskedSlotIndex,
-			[&](FNameSlot Slot)	{ return Slot.GetProbeHash() == Value.Hash.SlotProbeHash &&
-									EntryEqualsValue<Sensitivity>(Entries->Resolve(Slot.GetId()), Value); });
-	}
-
 	/** Find slot containing value or the first free slot that should be used to store it  */
 	FORCEINLINE FNameSlot& Probe(const FNameValue<Sensitivity>& Value) const
 	{
@@ -1794,13 +1700,6 @@ private:
 	}
 
 #if UE_FNAME_OUTLINE_NUMBER
-	FORCEINLINE const FNameSlot* ProbeWithNumberBeforeFork(const FNumberedNameValue<Sensitivity>& Value) const
-	{
-		return ProbeBeforeFork(Value.Hash.UnmaskedSlotIndex,
-			[&](FNameSlot Slot) { return Slot.GetProbeHash() == Value.Hash.SlotProbeHash &&
-			EntryEqualsValue(Entries->Resolve(Slot.GetId()), Value); });
-	}
-
 	/** Find slot containing value or the first free slot that should be used to store it  */
 	FORCEINLINE FNameSlot& ProbeWithNumber(const FNumberedNameValue<Sensitivity>& Value) const
 	{
@@ -1836,11 +1735,6 @@ private:
 		}
 	}
 };
-
-static_assert(sizeof(FNamePoolShard<ENameCase::IgnoreCase>) <= PLATFORM_CACHE_LINE_SIZE, "A name pool shard must fit in one cache line");
-#if WITH_CASE_PRESERVING_NAME
-static_assert(sizeof(FNamePoolShard<ENameCase::CaseSensitive>) <= PLATFORM_CACHE_LINE_SIZE, "A name pool shard must fit in one cache line");
-#endif
 
 
 class FNamePool
