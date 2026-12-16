@@ -3,24 +3,31 @@
 
 #if WITH_LOW_LEVEL_TESTS && WITH_EDITOR
 
+#include "Containers/StringConv.h"
 #include "MaterialKeyGeneratorContext.h"
 #include "MaterialShared.h"
+#include "Materials/MaterialAttributeDefinitions.h"
 #include "Materials/MaterialShaderMapKey.h"
+#include "Math/UnrealMathUtility.h"
+#include "Misc/App.h"
+#include "Misc/StringBuilder.h"
 #include "RHIStrings.h"
 #include "Serialization/CompactBinary.h"
 #include "Serialization/CompactBinaryWriter.h"
+#include "Serialization/ShaderKeyGenerator.h"
+#include "Shader.h"
+#include "ShaderCore.h"
 #include "ShaderFormatRegistry.h"
+#include "ShaderGenerationUtil.h"
 #include "StaticParameterSet.h"
+#include "Templates/FunctionFwd.h"
 #include "TestHarness.h"
 
 #include <string>
+#include <vector>
 
 namespace UE::MaterialBuild::Tests
 {
-
-// A failure in the pinned cases below means the shader map key changed, and every shader map cached under the old key
-// is compiled again. If the change is intended, such as a version bump, update the expected value in the same change.
-// If it is not, the change invalidates everyone's shader DDC and must be fixed instead.
 
 TEST_CASE("MaterialBuild::MaterialShaderMapKey::IRTranslationVersionIsStable", "[MaterialBuild][MaterialShaderMapKey]")
 {
@@ -29,61 +36,189 @@ TEST_CASE("MaterialBuild::MaterialShaderMapKey::IRTranslationVersionIsStable", "
 }
 
 #if PLATFORM_WINDOWS
-#if 0
-// Disabled: it pins hashes of shader sources and the shader format version, so it breaks on unrelated shader edits.
-static std::string AsStdString(const FUtf8String& Key)
+static std::string AsStdString(FUtf8StringView Text)
 {
-	return std::string(reinterpret_cast<const char*>(*Key), Key.Len());
+	return std::string(reinterpret_cast<const char*>(Text.GetData()), Text.Len());
 }
 
-TEST_CASE("MaterialBuild::MaterialShaderMapKey::KeyStringIsStable", "[MaterialBuild][MaterialShaderMapKey]")
+// Returns the text a key generator writes for what AppendPart appends.
+static std::string KeyText(TFunctionRef<void(FShaderKeyGenerator&)> AppendPart)
 {
-	// The whole key for fixed inputs, so a change to any part of it or to its format fails, not only a version bump.
-	// It also holds what the test process loads: the engine config and console variables, the D3D shader format version
-	// and the hash of the material template and its includes. A failure after editing those shaders is expected; a failure
-	// with no change at all points at a local config or console variable override. The strings are Win64 captures.
-	// Looking up the version of a shader format the process does not have is fatal. MaterialBuildTests links
-	// ShaderFormatD3D, but a test target built as a program, such as UnrealEditorTests, links no shader format modules.
-	if (!UE::ShaderFormats::Find(LegacyShaderPlatformToShaderFormat(SP_PCD3D_SM6)))
+	TUtf8StringBuilder<2048> Builder;
+	{
+		FShaderKeyGenerator KeyGen(Builder);
+		AppendPart(KeyGen);
+	}
+	return AsStdString(Builder.ToView());
+}
+
+// A part of a key that differs between two processes whose keys have the same layout: a version, or what the process
+// loaded of the engine config and console variables.
+struct FKeyPart
+{
+	// Stands for the part in a masked key, as "<Name>".
+	const char* Name;
+
+	// The text right before the part. It stays in the masked key.
+	std::string Prefix;
+
+	// The text of the part, or empty when the part is whatever follows Prefix up to the next separator.
+	std::string Text;
+};
+
+// Returns Key with each part replaced by its name. The parts are looked for in the order given, each after the one
+// before it, so a part that moved or is gone fails here and the rest of the key is left as it is.
+static std::string MaskKeyParts(const std::string& Key, const std::vector<FKeyPart>& Parts)
+{
+	std::string Masked;
+	size_t Cursor = 0;
+	for (const FKeyPart& Part : Parts)
+	{
+		const size_t Found = Key.find(Part.Prefix + Part.Text, Cursor);
+		if (Found == std::string::npos)
+		{
+			FAIL_CHECK("The key has no " << Part.Name << " where its layout puts it: " << Key);
+			break;
+		}
+
+		const size_t PartBegin = Found + Part.Prefix.size();
+		const size_t PartEnd = Part.Text.empty() ? FMath::Min(Key.find('_', PartBegin), Key.size()) : PartBegin + Part.Text.size();
+		Masked.append(Key, Cursor, PartBegin - Cursor);
+		Masked.append("<").append(Part.Name).append(">");
+		Cursor = PartEnd;
+	}
+	Masked.append(Key, Cursor, std::string::npos);
+	return Masked;
+}
+
+// The D3D shader format the keys below are built for. Looking up the version of a shader format the process does not
+// have is fatal: MaterialBuildTests links ShaderFormatD3D, but a test target built as a program, such as
+// UnrealEditorTests, links no shader format modules.
+static bool HasKeyShaderFormat()
+{
+	return UE::ShaderFormats::Find(LegacyShaderPlatformToShaderFormat(SP_PCD3D_SM6)) != nullptr;
+}
+
+TEST_CASE("MaterialBuild::MaterialShaderMapKey::KeyLayoutIsStable", "[MaterialBuild][MaterialShaderMapKey]")
+{
+	// Pins what the key is made of and in which order, with every version and every setting of the process masked out.
+	// It does not fail when a version is bumped, a shader is edited, or a config value or console variable differs: those
+	// change the key on purpose. It fails when a part is added, removed, moved or written differently, which gives every
+	// material shader map a new key, so they are all compiled again. If that is intended, update the expected strings in
+	// the same change; if it is not, the change must be fixed.
+	if (!HasKeyShaderFormat())
 	{
 		SKIP("The D3D shader format is not linked into this test target; MaterialBuildTests runs this test");
 	}
 
+	const EShaderPlatform Platform = SP_PCD3D_SM6;
 	FMaterialShaderMapId ShaderMapId;
 	ShaderMapId.LayoutParams.InitializeForCurrent();
 	const FConservativeShaderParameters ShaderParameters;
 
+	std::vector<FKeyPart> Parts = {
+		{ "MaterialShaderMapVersion", "MATSM_", "" },
+		{ "ShaderFormatVersion", KeyText([Platform](FShaderKeyGenerator& KeyGen) { KeyGen.Append(LegacyShaderPlatformToShaderFormat(Platform)); KeyGen.AppendSeparator(); }), "" },
+		{ "Globals", "", KeyText([Platform](FShaderKeyGenerator& KeyGen) { ShaderMapAppendKey(Platform, KeyGen); }) },
+		{ "LayoutParams", "", KeyText([&ShaderMapId](FShaderKeyGenerator& KeyGen) { KeyGen << ShaderMapId.LayoutParams; }) },
+		{ "ShaderMapContentLayout", "", KeyText([&ShaderMapId](FShaderKeyGenerator& KeyGen) { KeyGen.Append(GetShaderTypeLayoutHash(StaticGetTypeLayoutDesc<FMaterialShaderMapContent>(), ShaderMapId.LayoutParams)); }) },
+		{ "AttributeDefinitions", "", KeyText([](FShaderKeyGenerator& KeyGen) { FMaterialAttributeDefinitions::AppendDDCKey(KeyGen); }) },
+		{ "GBuffer", "", KeyText([Platform](FShaderKeyGenerator& KeyGen) { FShaderCompileUtilities::AppendGBufferDDCKey(Platform, KeyGen); }) },
+		{ "TemplateHash", "_MatTransl_" + AsStdString(FTCHARToUTF8(FApp::GetProjectName())), "" },
+		{ "TranslationVersion", "_", "" },
+	};
+
 	ShaderMapId.bUsingNewHLSLGenerator = false;
-	const FUtf8String LegacyKey = GetMaterialShaderMapKeyString(ShaderMapId, ShaderParameters, SP_PCD3D_SM6, false);
-	CHECK(AsStdString(LegacyKey) ==
-		"MATSM_C99A781E39594CC7B1BF53994336A0A8_PCD3D_SM6_2976037860__r.Material.Translator.DefaultProfile_2_"
-		"SMRC2_BC5N_NoCCBN_NoAVBOIT_NoIris_DEV_CSP_SL_LWC2_VOP_0_PreExp_NoDBuf_CEPNone_DXC1_LTRRT_SHBLURTRANS_STRDSTRIP_"
-		"sdct_VT-0-1-1-0_MIN_SHRC_DF_MS_T0_MS_T1_BNDLSRT_SSBL-RT_Aniso-1_ComprOodle_Compr2_Lev4_"
-		"ExclNonPipSh-1_LWC-2097152_19545175_Caps10_SKPassThrough0_"
-		"Nanite-Spline0Skinned0Assemblies0Voxels0Curves0Translucency000000000000000000000000000000000_High_"
-		"SM5_FL_0000000d_MFA_00000008_V_B6A0A753ED62499D8F30931E61FCAB050_0__"
-		"D1B3DAAC8C47E7F833C879D66E39CBEB60F866C4__0000003_EMH_"
-		"af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262_"
-		"832BCA007A2C4164BA2FB30C8CD0F64684ACE108_001_101_5;\n_MatTransl_"
-		"f593fa32ebc97e737d63e4a2584266ce9832b9b993406648ff3c1d43c0f119d8_520C262CA95546FF9490857C255B2F40_");
+	const FUtf8String LegacyKey = GetMaterialShaderMapKeyString(ShaderMapId, ShaderParameters, Platform, false);
+	CHECK(MaskKeyParts(AsStdString(LegacyKey), Parts) ==
+		"MATSM_<MaterialShaderMapVersion>_PCD3D_SM6_<ShaderFormatVersion>_<Globals>"
+		"00000000000000000000000000000000_High_SM5_<LayoutParams>0_0__<ShaderMapContentLayout>__0000003"
+		"_EMH_af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262_"
+		"<AttributeDefinitions><GBuffer>_MatTransl_<TemplateHash>_<TranslationVersion>_");
 
 	// The MIR key adds the MIR translation version and the settings MIR translation depends on.
+	Parts.push_back({ "MIRVersion", "_MIRVer_", "" });
+	Parts.push_back({ "MaxLoopIterations", "_MaxLoopIterations_", "" });
+	Parts.push_back({ "ClampNearZeroDivisors", "_ClampNearZeroDivisors_", "" });
+
 	ShaderMapId.bUsingNewHLSLGenerator = true;
-	const FUtf8String MIRKey = GetMaterialShaderMapKeyString(ShaderMapId, ShaderParameters, SP_PCD3D_SM6, false);
-	CHECK(AsStdString(MIRKey) ==
-		"MATSM_C99A781E39594CC7B1BF53994336A0A8_PCD3D_SM6_2976037860__r.Material.Translator.DefaultProfile_2_"
-		"SMRC2_BC5N_NoCCBN_NoAVBOIT_NoIris_DEV_CSP_SL_LWC2_VOP_0_PreExp_NoDBuf_CEPNone_DXC1_LTRRT_SHBLURTRANS_STRDSTRIP_"
-		"sdct_VT-0-1-1-0_MIN_SHRC_DF_MS_T0_MS_T1_BNDLSRT_SSBL-RT_Aniso-1_ComprOodle_Compr2_Lev4_"
-		"ExclNonPipSh-1_LWC-2097152_19545175_Caps10_SKPassThrough0_"
-		"Nanite-Spline0Skinned0Assemblies0Voxels0Curves0Translucency000000000000000000000000000000000_High_"
-		"SM5_FL_0000000d_MFA_00000008_V_B6A0A753ED62499D8F30931E61FCAB050_0__"
-		"D1B3DAAC8C47E7F833C879D66E39CBEB60F866C4__0000103_EMH_"
-		"af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262_"
-		"832BCA007A2C4164BA2FB30C8CD0F64684ACE108_001_101_5;\n_MatTransl_"
-		"f593fa32ebc97e737d63e4a2584266ce9832b9b993406648ff3c1d43c0f119d8_520C262CA95546FF9490857C255B2F40__MIRVer_"
-		"E7B7A2C6C808400691FF8C3F909D60D9__MaxLoopIterations_256__ClampNearZeroDivisors_1_");
+	const FUtf8String MIRKey = GetMaterialShaderMapKeyString(ShaderMapId, ShaderParameters, Platform, false);
+	CHECK(MaskKeyParts(AsStdString(MIRKey), Parts) ==
+		"MATSM_<MaterialShaderMapVersion>_PCD3D_SM6_<ShaderFormatVersion>_<Globals>"
+		"00000000000000000000000000000000_High_SM5_<LayoutParams>0_0__<ShaderMapContentLayout>__0000103"
+		"_EMH_af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262_"
+		"<AttributeDefinitions><GBuffer>_MatTransl_<TemplateHash>_<TranslationVersion>_"
+		"_MIRVer_<MIRVersion>__MaxLoopIterations_<MaxLoopIterations>__ClampNearZeroDivisors_<ClampNearZeroDivisors>_");
 }
-#endif
+
+TEST_CASE("MaterialBuild::MaterialShaderMapKey::KeyFollowsItsInputs", "[MaterialBuild][MaterialShaderMapKey]")
+{
+	// What a key must do whatever its layout: the same inputs give the same key, and each input that selects different
+	// shaders gives another one.
+	if (!HasKeyShaderFormat())
+	{
+		SKIP("The D3D shader format is not linked into this test target; MaterialBuildTests runs this test");
+	}
+
+	const auto MakeKey = [](const FMaterialShaderMapId& ShaderMapId)
+	{
+		return GetMaterialShaderMapKeyString(ShaderMapId, FConservativeShaderParameters(), SP_PCD3D_SM6, false);
+	};
+
+	FMaterialShaderMapId BaseId;
+	BaseId.LayoutParams.InitializeForCurrent();
+	BaseId.QualityLevel = EMaterialQualityLevel::High;
+	BaseId.FeatureLevel = ERHIFeatureLevel::SM5;
+	const FUtf8String BaseKey = MakeKey(BaseId);
+
+	CHECK(MakeKey(BaseId) == BaseKey);
+
+	FMaterialShaderMapId Id = BaseId;
+
+	SECTION("The quality level")
+	{
+		Id.QualityLevel = EMaterialQualityLevel::Low;
+		CHECK(MakeKey(Id) != BaseKey);
+	}
+
+	SECTION("The feature level")
+	{
+		Id.FeatureLevel = ERHIFeatureLevel::ES3_1;
+		CHECK(MakeKey(Id) != BaseKey);
+	}
+
+	SECTION("The base material")
+	{
+		Id.BaseMaterialPathHash = BaseId.BaseMaterialPathHash + 1;
+		CHECK(MakeKey(Id) != BaseKey);
+	}
+
+	SECTION("The usage")
+	{
+		Id.Usage = EMaterialShaderMapUsage::LightmassExportEmissive;
+		CHECK(MakeKey(Id) != BaseKey);
+	}
+
+	SECTION("A static switch")
+	{
+		FStaticParameterSet Parameters;
+		Parameters.StaticSwitchParameters.Emplace(FMaterialParameterInfo(TEXT("Switch")), true, true, FGuid(1, 2, 3, 4));
+		Id.UpdateFromParameterSet(Parameters);
+		CHECK(MakeKey(Id) != BaseKey);
+	}
+
+	SECTION("The simplified ray tracing material")
+	{
+		Id.bSimplifiedRayTracingMaterial = !BaseId.bSimplifiedRayTracingMaterial;
+		CHECK(MakeKey(Id) != BaseKey);
+	}
+
+	SECTION("The translator")
+	{
+		Id.bUsingNewHLSLGenerator = !BaseId.bUsingNewHLSLGenerator;
+		CHECK(MakeKey(Id) != BaseKey);
+	}
+}
 #endif // PLATFORM_WINDOWS
 
 TEST_CASE("MaterialBuild::MaterialShaderMapKey::RecordedKeyRoundTrips", "[MaterialBuild][MaterialShaderMapKey]")
