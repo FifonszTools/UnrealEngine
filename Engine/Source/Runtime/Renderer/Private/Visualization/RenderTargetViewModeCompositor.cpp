@@ -405,6 +405,7 @@ namespace UE::Renderer::ViewModes
 			PostProcessStack::ViewModes::CreateRenderTargetCompositor(),
 			AmbientLightingVolume::ViewModes::CreateRenderTargetCompositor(),
 			VirtualShadowMap::ViewModes::CreateRenderTargetCompositor(),
+			GBufferHints::ViewModes::CreatePickingRenderTargetCompositor(),
 			VisualizeTexture::CreateRenderTargetCompositor(),
 		};
 

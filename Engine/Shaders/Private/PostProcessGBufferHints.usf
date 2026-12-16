@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#if SHADER_GBUFFER_PICKING
+#if SHADER_GBUFFER_PICK
 #define ALLOW_SSS_MATERIAL_OVERRIDE 0
 #endif
 
@@ -128,16 +128,96 @@ void VisualizePS(float4 SvPosition : SV_POSITION, out float4 OutColor : SV_Targe
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
-// Debug
-#if SHADER_GBUFFER_PICKING
+// GBuffer.Pick layout, documented in its endpoint description in GBufferHintsVisualization.cpp.
+#if SHADER_GBUFFER_PICK || SHADER_GBUFFER_PICK_PRINT
+
+// Writes the PickElementCount elements of GBufferHintsVisualization.cpp.
+void PackGBufferPick(RWBuffer<float4> Output, FGBufferData Data, float3 TranslatedWorldPosition)
+{
+	Output[0] = float4(Data.WorldNormal, Data.Depth);
+	Output[1] = float4(Data.WorldTangent, Data.Anisotropy);
+	Output[2] = float4(Data.BaseColor, Data.Metallic);
+	Output[3] = float4(Data.DiffuseColor, Data.Specular);
+	Output[4] = float4(Data.SpecularColor, Data.Roughness);
+	Output[5] = Data.CustomData;
+	Output[6] = Data.PrecomputedShadowFactors;
+	Output[7] = float4(Data.GenericAO, Data.GBufferAO, Data.IndirectIrradiance, Data.PerObjectGBufferData);
+	Output[8] = float4(TranslatedWorldPosition, 0.0f);
+	Output[9] = float4(asfloat(Data.ShadingModelID), asfloat(Data.SelectiveOutputMask), asfloat(Data.DiffuseIndirectSampleOcclusion), 0.0f);
+}
+
+FGBufferData UnpackGBufferPick(Buffer<float4> Input, out float3 OutTranslatedWorldPosition)
+{
+	FGBufferData Data = (FGBufferData)0;
+
+	const float4 Element0 = Input[0];
+	const float4 Element1 = Input[1];
+	const float4 Element2 = Input[2];
+	const float4 Element3 = Input[3];
+	const float4 Element4 = Input[4];
+	const float4 Element7 = Input[7];
+	const float4 Element9 = Input[9];
+
+	Data.WorldNormal = Element0.xyz;
+	Data.Depth = Element0.w;
+	Data.WorldTangent = Element1.xyz;
+	Data.Anisotropy = Element1.w;
+	Data.BaseColor = Element2.xyz;
+	Data.Metallic = Element2.w;
+	Data.DiffuseColor = Element3.xyz;
+	Data.Specular = Element3.w;
+	Data.SpecularColor = Element4.xyz;
+	Data.Roughness = Element4.w;
+	Data.CustomData = Input[5];
+	Data.PrecomputedShadowFactors = Input[6];
+	Data.GenericAO = Element7.x;
+	Data.GBufferAO = Element7.y;
+	Data.IndirectIrradiance = Element7.z;
+	Data.PerObjectGBufferData = Element7.w;
+	OutTranslatedWorldPosition = Input[8].xyz;
+	Data.ShadingModelID = asuint(Element9.x);
+	Data.SelectiveOutputMask = asuint(Element9.y);
+	Data.DiffuseIndirectSampleOcclusion = asuint(Element9.z);
+
+	return Data;
+}
+
+#endif // SHADER_GBUFFER_PICK || SHADER_GBUFFER_PICK_PRINT
+
+////////////////////////////////////////////////////////////////////////////////////////////////
+// GBuffer.Pick
+#if SHADER_GBUFFER_PICK
+
+#include "SceneTextureParameters.ush"
+#include "PositionReconstructionCommon.ush"
+
+RWBuffer<float4> RWPick;
+// In the GBuffer.
+int2 PickPixelPosition;
+
+[numthreads(1, 1, 1)]
+void PickCS()
+{
+#if (!SUBSTRATE_ENABLED || SUBSTRATE_GBUFFER_FORMAT==0) && SUPPORT_GBUFFER_FETCH
+	const FScreenSpaceData ScreenSpaceData = GetScreenSpaceDataUint(PickPixelPosition, true);
+	const FGBufferData Data = ScreenSpaceData.GBuffer;
+	const float2 UV = (PickPixelPosition + 0.5f) * View.BufferSizeAndInvSize.zw;
+	PackGBufferPick(RWPick, Data, ReconstructTranslatedWorldPositionFromDepth(UV, Data.Depth));
+#endif
+}
+
+#endif // SHADER_GBUFFER_PICK
+
+////////////////////////////////////////////////////////////////////////////////////////////////
+// Prints GBuffer.Pick
+#if SHADER_GBUFFER_PICK_PRINT
 
 #include "ShaderPrint.ush"
 #include "ShaderPrintNames.ush"
-#include "SceneTextureParameters.ush"
-#include "DeferredShadingCommon.ush"
 #include "ShadingModels.ush"
 #include "SubsurfaceProfileCommon.ush"
-#include "PositionReconstructionCommon.ush"
+
+Buffer<float4> Pick;
 
 void Newline(inout FShaderPrintContext Ctx, inout float2 MaxRect)
 {
@@ -156,15 +236,15 @@ void PrintBackgroundRect(inout FShaderPrintContext Ctx, float2 StartRect, float2
 }
 
 [numthreads(1, 1, 1)]
-void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
+void PrintCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 {
 #if (!SUBSTRATE_ENABLED || SUBSTRATE_GBUFFER_FORMAT==0) && SUPPORT_GBUFFER_FETCH
 	// Draw stats
 	if (all(DispatchThreadId == 0))
 	{
 		FShaderPrintContext Ctx = InitShaderPrintContext(true, uint2(50, 50));
-		const FScreenSpaceData ScreenSpaceData = GetScreenSpaceDataUint(ShaderPrintData.CursorCoord * View.ViewResolutionFraction, true);
-		const FGBufferData Data = ScreenSpaceData.GBuffer;
+		float3 TranslatedWorldPosition;
+		const FGBufferData Data = UnpackGBufferPick(Pick, TranslatedWorldPosition);
 
 		float2 RectMin = Ctx.Pos;
 		float2 RectMax = Ctx.StartPos;
@@ -259,21 +339,11 @@ void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 		PrintBackgroundRect(Ctx, RectMin, RectMax);
 		Newline(Ctx);
 		
-		// Draw tangent vector (strands)
-		{
-			const float2 UV = (ShaderPrintData.CursorCoord + 0.5f) * View.BufferSizeAndInvSize.zw;
-			const float3 WorldPosition = ReconstructTranslatedWorldPositionFromDepth(UV, Data.Depth);
-			AddLineTWS(WorldPosition, WorldPosition + Data.WorldNormal, ColorRed, ColorYellow);
-		}
-
-		if (CLEAR_COAT_BOTTOM_NORMAL && Data.Anisotropy != 0)
-		{
-			const float2 UV = (ShaderPrintData.CursorCoord + 0.5f) * View.BufferSizeAndInvSize.zw;
-			const float3 WorldPosition = ReconstructTranslatedWorldPositionFromDepth(UV, Data.Depth);
-			AddLineTWS(WorldPosition, WorldPosition + Data.WorldNormal, ColorRed, ColorYellow);
-		}
+		// Draw the normal. Its length grows with depth to keep a roughly constant size on screen.
+		const float NormalLength = 0.025f * Data.Depth;
+		AddLineTWS(TranslatedWorldPosition, TranslatedWorldPosition + Data.WorldNormal * NormalLength, ColorRed, ColorYellow);
 	}
 #endif
 }
 
-#endif // SHADER_GBUFFER_PICKING
+#endif // SHADER_GBUFFER_PICK_PRINT

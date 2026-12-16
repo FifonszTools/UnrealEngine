@@ -223,13 +223,6 @@ TAutoConsoleVariable<int32> CVarPostProcessingForceAsyncDispatch(
 	ECVF_RenderThreadSafe);
 #endif
 
-#if WITH_EDITOR
-TAutoConsoleVariable<int32> CVarGBufferPicking(
-	TEXT("r.PostProcessing.GBufferPicking"), 0,
-	TEXT("Evaluate GBuffer value for debugging purpose."),
-	ECVF_RenderThreadSafe);
-#endif
-
 #if !(UE_BUILD_SHIPPING)
 TAutoConsoleVariable<int32> CVarUserSceneTextureDebug(
 	TEXT("r.PostProcessing.UserSceneTextureDebug"),
@@ -286,10 +279,6 @@ private:
 	FRDGBuilder& GraphBuilder;
 	ESyncComputeBudget Budget;
 };
-
-#if WITH_EDITOR
-static void AddGBufferPicking(FRDGBuilder& GraphBuilder, const FViewInfo& View, const TRDGUniformBufferRef<FSceneTextureUniformParameters>& SceneTextures);
-#endif 
 
 EDownsampleQuality GetDownsampleQuality(const TAutoConsoleVariable<int32>& CVar)
 {
@@ -2276,13 +2265,6 @@ void AddPostProcessingPasses(
 			AddTestImagePass(GraphBuilder, View, SceneColor);
 		}
 
-		#if WITH_EDITOR
-		if (CVarGBufferPicking.GetValueOnRenderThread())
-		{
-			AddGBufferPicking(GraphBuilder, View, Inputs.SceneTextures);
-		}
-		#endif
-
 		if (ShaderPrint::IsEnabled(View.ShaderPrintData))
 		{
 			ShaderPrint::DrawGlobalToView(GraphBuilder, View, SceneColor, SceneDepth);
@@ -4223,59 +4205,3 @@ static void AddUserSceneTextureDebugPass(FRDGBuilder& GraphBuilder, const FViewI
 }
 #endif  // !UE_BUILD_SHIPPING
 
-// Shader for visualizing GBuffer values
-class FGBufferPickingCS : public FGlobalShader
-{
-	DECLARE_GLOBAL_SHADER(FGBufferPickingCS);
-	SHADER_USE_PARAMETER_STRUCT(FGBufferPickingCS, FGlobalShader);
-
-	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTexturesStruct)
-		SHADER_PARAMETER_STRUCT_INCLUDE(ShaderPrint::FShaderParameters, ShaderPrintParameters)
-		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
-	END_SHADER_PARAMETER_STRUCT()
-
-public:
-	static bool IsSupported(EShaderPlatform Platform)
-	{
-		return
-			IsPCPlatform(Platform) && // Only on PC because some platforms have trouble to compile this shader. See JIRA UE-370697.
-			IsFeatureLevelSupported(Platform, ERHIFeatureLevel::SM5) &&
-			ShaderPrint::IsSupported(Platform) &&
-			(!Substrate::IsSubstrateEnabled() || Substrate::IsSubstrateBlendableGBufferEnabled(Platform));
-	}
-	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) 
-	{ 
-		return IsSupported(Parameters.Platform) && EnumHasAllFlags(Parameters.Flags, EShaderPermutationFlags::HasEditorOnlyData);
-	}
-	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
-	{
-		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
-		ShaderPrint::ModifyCompilationEnvironment(Parameters, OutEnvironment);
-
-		OutEnvironment.SetDefine(TEXT("SHADER_GBUFFER_PICKING"), 1);
-	}
-};
-
-IMPLEMENT_GLOBAL_SHADER(FGBufferPickingCS, "/Engine/Private/PostProcessGBufferHints.usf", "MainCS", SF_Compute);
-
-#if WITH_EDITOR
-static void AddGBufferPicking(FRDGBuilder& GraphBuilder, const FViewInfo& View, const TRDGUniformBufferRef<FSceneTextureUniformParameters>& SceneTextures)
-{
-	if (CVarGBufferPicking.GetValueOnRenderThread() <= 0 || !FGBufferPickingCS::IsSupported(View.Family->GetShaderPlatform()))
-	{
-		return;
-	}
-
-	// Force ShaderPrint on.
-	ShaderPrint::SetEnabled(true);
-
-	FGBufferPickingCS::FParameters* Parameters = GraphBuilder.AllocParameters<FGBufferPickingCS::FParameters>();
-	Parameters->ViewUniformBuffer = View.ViewUniformBuffer;
-	Parameters->SceneTexturesStruct = SceneTextures;
-	ShaderPrint::SetParameters(GraphBuilder, View.ShaderPrintData, Parameters->ShaderPrintParameters);
-
-	TShaderMapRef<FGBufferPickingCS> ComputeShader(View.ShaderMap);
-	FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("Debug::GBufferPicking"), ComputeShader, Parameters, FIntVector(1,1,1));
-}
-#endif
