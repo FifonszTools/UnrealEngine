@@ -106,6 +106,10 @@ public:
 	/** Draws the selected body's occupancy cells through its editor component visualizer. */
 	UE_API void DrawOccupancy(const FVector& ViewPosition, FPrimitiveDrawInterface* PDI) const;
 
+	/** The Details panel evaluates this condition per actor when the selection contains different water body types. */
+	UFUNCTION()
+	bool SupportsWavesWithoutAtlas() const { return GetWaterBodyType() != EWaterBodyType::River; }
+
 	/** Details dropdown restrictions for the selected wave source. */
 	UFUNCTION(CallInEditor)
 	TArray<FString> GetRestrictedWaveDirectionModes() const;
@@ -161,7 +165,7 @@ protected:
 	EWaterBodyType WaterBodyType;
 
 	// #todo_water: This should be moved to the component when component subobjects are supported
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Instanced, Category = Waves, DisplayName = "Waves Source", meta = (Tooltip = ""))
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Instanced, Category = Waves, DisplayName = "Waves Source", meta = (Tooltip = "", EditCondition = "Water.WaterInputsSubsystem.IsWaterAtlasEnabled || SupportsWavesWithoutAtlas", EditConditionHides))
 	TObjectPtr<UWaterWavesBase> WaterWaves = nullptr;
 
 	UPROPERTY(EditAnywhere, Category = "Waves", meta = (ShowOnlyInnerProperties))
