@@ -15,7 +15,7 @@
 namespace UE::LazyObjectPathResolver::Private
 {
 #if WITH_EDITOR
-	UE_PRIVATE_DEFINE_LOG_CATEGORY(LogLazyObjectPath, Log, All);
+	DEFINE_LOG_CATEGORY_STATIC(LogLazyObjectPath, Log, All);
 
 	static TMap<FGuid, FSoftObjectPath> GGuidToPath;
 	static const TCHAR* const SectionName = TEXT("LazyObjectGuidMap");
