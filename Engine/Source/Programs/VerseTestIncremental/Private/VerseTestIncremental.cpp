@@ -50,6 +50,7 @@
 #include "Containers/StringView.h"
 #include "Containers/UnrealString.h"
 #include "CoreGlobals.h"
+#include "HAL/Event.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformMisc.h"
@@ -62,10 +63,12 @@
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/OutputDeviceStdOut.h"
 #include "Misc/Paths.h"
+#include "Misc/Parse.h"
 #include "Misc/StringBuilder.h"
 #include "Misc/ScopeExit.h"
 #include "Modules/Boilerplate/ModuleBoilerplate.h"
 #include "Modules/ModuleManager.h"
+#include "ProfilingDebugging/TraceAuxiliary.h"
 
 #include "uLang/Common/Common.h"
 #include "uLang/Common/Text/FilePathUtils.h"
@@ -4803,13 +4806,48 @@ private:
 	TArray<uLang::CUTF8String> SemaPartsPaths;
 };
 
+// The command line the trace is started from. Each run writes a file of its own: the start time is added to the
+// name. Without -tracefile or -tracehost the file is <project>_<start time>.utrace in the directory
+// VerseQueryTraceView lists.
+static FString MakeTraceCommandLine()
+{
+	FString CommandLine = FCommandLine::Get();
+
+	FString Target;
+	if (!FParse::Value(*CommandLine, TEXT("-tracefile="), Target) && !FParse::Value(*CommandLine, TEXT("-tracehost"), Target))
+	{
+		TArray<FString> Tokens;
+		TArray<FString> Switches;
+		FCommandLine::Parse(*CommandLine, Tokens, Switches);
+
+		FString Name = TEXT("VerseTestIncremental");
+		for (const FString& Token : Tokens)
+		{
+			if (!Token.EndsWith(TEXT(".exe")))
+			{
+				// The name of a test project can have a dot: Incremental.C
+				Name = FPaths::GetCleanFilename(Token);
+				Name.RemoveFromEnd(TEXT(".vproject"));
+				break;
+			}
+		}
+
+		const FString Directory = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::EngineDir(), TEXT("Programs/VerseTestIncremental/Saved/Traces")));
+		CommandLine += FString::Printf(TEXT(" -tracefile=\"%s\""), *FPaths::Combine(Directory, Name + TEXT(".utrace")));
+	}
+
+	CommandLine += TEXT(" -tracefiletimestamps");
+	return CommandLine;
+}
+
 static void PrintUsage()
 {
-	UE_LOGF(LogVerseTestIncremental, Display, "Usage: VerseTestIncremental [project] [-run=\"command;command;...\"] [-dialect=BPVerse]");
+	UE_LOGF(LogVerseTestIncremental, Display, "Usage: VerseTestIncremental [project] [-run=\"command;command;...\"] [-dialect=BPVerse] [-trace=VerseQuery]");
 	UE_LOGF(LogVerseTestIncremental, Display, "");
 	UE_LOGF(LogVerseTestIncremental, Display, "With -dialect=BPVerse, every package is compiled as BPVerse.");
 	UE_LOGF(LogVerseTestIncremental, Display, "With -run, the commands are executed in order and the program exits. Without it, commands are read from");
 	UE_LOGF(LogVerseTestIncremental, Display, "standard input until `exit`.");
+	UE_LOGF(LogVerseTestIncremental, Display, "With -trace=VerseQuery, the executions of the queries are traced to a file for VerseQueryTraceView.");
 }
 
 AUTORTFM_DISABLE int main(int ArgC, char* ArgV[])
@@ -4832,6 +4870,28 @@ AUTORTFM_DISABLE int main(int ArgC, char* ArgV[])
 		if (!IsEngineExitRequested())
 		{
 			RequestEngineExit(TEXT("VerseTestIncremental completed"));
+		}
+	};
+
+	// -trace=VerseQuery writes the query engine's events for VerseQueryTraceView
+	FString TraceChannels;
+	const bool bTrace = FParse::Value(FCommandLine::Get(), TEXT("-trace="), TraceChannels, false);
+	if (bTrace)
+	{
+		FTraceAuxiliary::Initialize(*MakeTraceCommandLine());
+	}
+	ON_SCOPE_EXIT
+	{
+		if (bTrace && FTraceAuxiliary::IsConnected())
+		{
+			// The file is complete once the trace has closed
+			FEventRef TraceClosedEvent(EEventMode::ManualReset);
+			const FDelegateHandle TraceClosedHandle = FTraceAuxiliary::OnClosed.AddLambda([&TraceClosedEvent]() { TraceClosedEvent->Trigger(); });
+			if (FTraceAuxiliary::Stop())
+			{
+				TraceClosedEvent->Wait();
+			}
+			FTraceAuxiliary::OnClosed.Remove(TraceClosedHandle);
 		}
 	};
 

@@ -147,6 +147,21 @@ The project also has the package `Digest`, which is compiled from its digest and
 
 `semacompare` fails the host, exit code 1, where the `relations:`, `idents:`, `exprs:` or `digest:` line has a `different`, `legacy only` or `queries only` count above 0. A fact line that is `legacy only`, `queries only` or `not handled` does not fail it, so read the first line. `DoSemaWork.md` has how the corpus grows and what to run before a change to semantic analysis is submitted.
 
+## Tracing the queries
+
+`-trace=VerseQuery` writes a `.utrace` file with an event for each start, resume, suspend, wake and end of a query's execution (`Private/QueryEngine/QueryTrace.h`). Nothing is traced without `-trace`. Each run writes a file of its own, `<project>_<start time>.utrace` in `Engine/Programs/VerseTestIncremental/Saved/Traces`. `-tracefile=<path>` names another file, and the start time is added to that name too. `-trace` takes any channels of Unreal Trace, so `-trace=VerseQuery,cpu,log` gives a file Unreal Insights shows as well.
+
+```
+Engine\Binaries\Win64\VerseTestIncremental.exe Incremental.C -run="build" -trace=VerseQuery
+```
+
+`VerseQueryTraceView` (`Engine/Source/Programs/VerseQueryTraceView`) lists the files of that directory, the newest first, and opens each in a tab. `-File=<path>` opens a file from elsewhere, and its directory is listed from then on. In a tab, each execution is a bar from its start to its end, on the first row that is free at its first turn, solid while the query runs and faded while it is suspended. A graph above the rows has two lines: the executions the session holds, and those of them that are ready to run or running.
+
+```
+Engine\Build\BatchFiles\Build.bat VerseQueryTraceView Win64 Development -WaitMutex
+Engine\Binaries\Win64\VerseQueryTraceView.exe
+```
+
 ## What is not tested
 
 - Through the queries, only the parser asserts, `assert_semantic_error` and `assert_valid` with no arguments. An `assert_valid` is analyzed as far as the queries go, not through IR generation as the runner does, and the queries report nothing for code they do not analyze yet: what it tests today is that they report no glitch for valid code.

@@ -5,6 +5,7 @@
 
 #include "QueryEngine/QueryContextImpl.h"
 #include "QueryEngine/QueryInvalidation.h"
+#include "QueryEngine/QueryTrace.h"
 
 #include "HAL/IConsoleManager.h"
 #include "HAL/UnrealMemory.h"
@@ -19,6 +20,11 @@ static TAutoConsoleVariable<bool> CVarPedanticContentHash(
 	TEXT("VerseIncremental.PedanticContentHash"),
 	true,
 	TEXT("When a typed data item is finalized, load its saved blob into a scratch value, save that again, and report an error if the hash differs from the content hash."));
+
+static uint64 GetTraceId(const FExecutingQuery& Query)
+{
+	return static_cast<uint64>(reinterpret_cast<UPTRINT>(&Query));
+}
 
 FIoHash IQuerySession::MakeQueryOutputIdentity(const FIoHash& QueryIdentity)
 {
@@ -165,6 +171,8 @@ void FQuerySession::Execute(const TQueryHandleUntyped& Target)
 		Executing->Context.WaitingOnIdentity = FIoHash();
 		Executing->Context.FilledIdentities.Reset();
 
+		const uint64 TraceId = GetTraceId(*Executing);
+		QueryTrace::Resume(TraceId);
 		{
 			TGuardValue<IQueryContext*> CurrentContextGuard(GCurrentQueryContext, &Executing->Context);
 			Executing->Fiber.Resume();
@@ -172,6 +180,8 @@ void FQuerySession::Execute(const TQueryHandleUntyped& Target)
 
 		if (Executing->Fiber.IsFinished())
 		{
+			QueryTrace::End(TraceId);
+
 			Executing->Record.State = EQueryExecutionState::Completed;
 			++QueryCounters.FindOrAdd(Executing->Record.Request.BaseIdentity).NumRun;
 
@@ -213,10 +223,20 @@ void FQuerySession::Execute(const TQueryHandleUntyped& Target)
 
 		if (!Executing->Fiber.IsFinished())
 		{
+			QueryTrace::Suspend(TraceId);
+
 			checkf(!Executing->Context.WaitingOnIdentity.IsZero(), TEXT("A query suspended without a handle to wait on."));
 
 			Executing->WaitingOnIdentity = Executing->Context.WaitingOnIdentity;
-			(WaitOnForwardEnd(*Executing) ? WaitingForDependency : ReadyToExecute).Add(MoveTemp(Executing));
+			if (WaitOnForwardEnd(*Executing))
+			{
+				WaitingForDependency.Add(MoveTemp(Executing));
+			}
+			else
+			{
+				QueryTrace::Wake(TraceId);
+				ReadyToExecute.Add(MoveTemp(Executing));
+			}
 		}
 
 		WakeWaitingQueries(FilledIdentities);
@@ -238,7 +258,8 @@ void FQuerySession::StartReadyPendingQueries()
 			Record.State = EQueryExecutionState::Executing;
 			const FQueryRegistration* Registration = FindRegistration(Record.Request.BaseIdentity);
 			check(Registration != nullptr);
-			ReadyToExecute.Add(MakeUnique<FExecutingQuery>(Record, *this, *Registration, FiberPool));
+			const TUniquePtr<FExecutingQuery>& Executing = ReadyToExecute.Add_GetRef(MakeUnique<FExecutingQuery>(Record, *this, *Registration, FiberPool));
+			QueryTrace::Start(GetTraceId(*Executing), Registration->Name);
 			PendingQueries.RemoveAt(Index);
 		}
 		else
@@ -276,6 +297,7 @@ void FQuerySession::WakeWaitingQueries(const TArray<FIoHash>& FilledIdentities)
 	{
 		if (FilledIdentities.Contains(WaitingForDependency[Index]->WaitingOnIdentity) && !WaitOnForwardEnd(*WaitingForDependency[Index]))
 		{
+			QueryTrace::Wake(GetTraceId(*WaitingForDependency[Index]));
 			ReadyToExecute.Add(MoveTemp(WaitingForDependency[Index]));
 			WaitingForDependency.RemoveAt(Index);
 		}
