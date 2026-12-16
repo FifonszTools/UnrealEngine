@@ -29,8 +29,24 @@ namespace LoreSourceControlHandlers
 
 	bool CanUnarchiveBranch(const FString& InRepositoryRoot, const FString& InTargetBranchId, FText* OutErrorMessage = nullptr);
 	bool UnarchiveBranch(const FString& InRepositoryRoot, const FString& InTargetBranchId);
-	/** Asks the server, as the branch cache can lag behind an archive made elsewhere; a failed request reads as not archived */
-	bool IsBranchRemotelyArchived(const FString& InRepositoryRoot, const FString& InBranchId);
+
+	/** Blocked while the active editor modes don't allow auto-saving, as the world reload could lose their work in progress */
+	bool CanSyncLatest();
+	/** Syncs every project to its latest revision once the user decides what happens to the changes made while any of them is rewound; returns false when cancelled or failed */
+	bool SyncLatest();
+	/** Like SyncLatest, for a known latest revision of InRepositoryRoot; only that repository's changes count as made while rewound */
+	bool SyncToLatestRevision(const FString& InRepositoryRoot, const FString& InLatestRevisionId);
+	/** Brings the Branch History panel back into focus after the world reload, when it had it */
+	bool SyncToRevision(const FString& InRevisionId);
+	/** Empty versions are compatible, as is any version while the compatibility check is disabled */
+	bool IsCompatibleWithEditor(const FString& InCompatibilityVersion);
+	/** A zero InRevisionNumber means the latest revision, without naming its version */
+	void ShowNotCompatibleDialog(uint64 InRevisionNumber, const FString& InRevisionCompatibilityVersion);
+
+	/** Blocked while the active editor modes don't allow auto-saving, as the world reload could lose their work in progress */
+	bool CanCheckInChanges();
+	/** Opens the check-in dialog, restoring the archived local branches first once the user agrees; ignored while that dialog is open */
+	void CheckInChanges();
 
 	/** Blocked while the active editor modes don't allow auto-saving */
 	bool CanRestoreAsLatest();

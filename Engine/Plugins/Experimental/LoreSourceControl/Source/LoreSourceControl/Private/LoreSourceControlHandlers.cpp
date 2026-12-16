@@ -3,13 +3,16 @@
 
 #include "LoreSourceControlHandlers.h"
 #include "LoreSourceControlModule.h"
+#include "Algo/AnyOf.h"
 #include "UnsavedAssetsTrackerModule.h"
 #include "LoreSourceControlPrivateOperations.h"
 #include "FileHelpers.h"
 #include "Framework/Docking/TabManager.h"
 #include "Logging/MessageLog.h"
 #include "Misc/MessageDialog.h"
+#include "Misc/Paths.h"
 #include "Misc/ScopedSlowTask.h"
+#include "Misc/StringBuilder.h"
 #include "SourceControlWindows.h"
 #include "SourceControlHelpers.h"
 #include "SourceControlProviders.h"
@@ -18,6 +21,7 @@
 #include "LoreSourceControlUtils.h"
 #include "ILoreSourceControlBranchExplorerController.h"
 #include "LoreSourceControlCached.h"
+#include "LoreSourceControlCVars.h"
 #include "LoreSourceControlAPI.h"
 #include "LoreSourceControlPersonalBranch.h"
 #include "LoreSourceControlOperations.h"
@@ -25,6 +29,7 @@
 #include "LoreSourceControlBranchExplorerUtils.h"
 #include "SLoreRestoreAsLatest.h"
 #include "SourceControlOperations.h"
+#include "ISourceControlModule.h"
 #include "Dialog/SMessageDialog.h"
 #include "EditorModeManager.h"
 #include "Framework/Application/SlateApplication.h"
@@ -33,6 +38,17 @@
 #include "UObject/Linker.h"
 
 #define LOCTEXT_NAMESPACE "LoreSourceControlHandlers"
+
+/** Matches the button order of the Changes Made While Rewound dialog */
+enum class EChangesMadeWhileRewoundChoice : int32
+{
+	BringChanges = 0,
+	Revert = 1,
+	Cancel = 2,
+};
+
+/** Set while the check-in dialog is open, which a second request must not open again */
+static bool bCheckInDialogOpen = false;
 
 static FLoreSourceControlBranchPtr GetPersonalBranchFor(const FString& InRepositoryRoot, const FString& InParentBranchId)
 {
@@ -879,7 +895,8 @@ bool LoreSourceControlHandlers::UnarchiveBranch(const FString& InRepositoryRoot,
 	return bResult;
 }
 
-bool LoreSourceControlHandlers::IsBranchRemotelyArchived(const FString& InRepositoryRoot, const FString& InBranchId)
+/** Asks the server, as the branch cache can lag behind an archive made elsewhere; a failed request reads as not archived */
+static bool IsBranchRemotelyArchived(const FString& InRepositoryRoot, const FString& InBranchId)
 {
 	if (InRepositoryRoot.IsEmpty() || InBranchId.IsEmpty())
 	{
@@ -895,6 +912,339 @@ bool LoreSourceControlHandlers::IsBranchRemotelyArchived(const FString& InReposi
 	}
 
 	return Operation->GetBranchInfo().FindRef(ELoreBranchInfoKeys::DeletedRemote).ToBool();
+}
+
+/** Falls back to the editor's project directory when no source control projects are registered */
+static TArray<FString> GetProjectDirectories()
+{
+	TArray<FString> ProjectDirectories;
+
+	const TArray<FSourceControlProjectInfo>& Projects = LoreSourceControlUtils::GetSourceControlProjects();
+	if (Projects.Num() > 0)
+	{
+		for (const FSourceControlProjectInfo& Project : Projects)
+		{
+			if (Project.ProjectDirectory.Len() > 0)
+			{
+				ProjectDirectories.Add(Project.ProjectDirectory);
+			}
+		}
+	}
+	else
+	{
+		const FString ProjectDirectory = LoreSourceControlUtils::GetSourceControlProjectDir();
+		if (ProjectDirectory.Len() > 0)
+		{
+			ProjectDirectories.Add(ProjectDirectory);
+		}
+	}
+
+	return ProjectDirectories;
+}
+
+/** One compatible project is enough to let the sync go through */
+static bool HasCompatibleLatestRevision()
+{
+	const TArray<FString> ProjectDirectories = GetProjectDirectories();
+	for (const FString& ProjectDirectory : ProjectDirectories)
+	{
+		const FString RepositoryRoot = LoreSourceControlUtils::FindRepositoryRoot(ProjectDirectory);
+		const FString LocalBranchId = LoreSourceControlCached::GetLocalBranchId(RepositoryRoot);
+		const FString RemoteBranchHead = LoreSourceControlCached::GetBranchHeadIdRemote(RepositoryRoot, LocalBranchId);
+		if (LoreSourceControlHandlers::IsCompatibleWithEditor(LoreSourceControlCached::GetRevisionCompatibilityVersion(RepositoryRoot, RemoteBranchHead)))
+		{
+			return true;
+		}
+	}
+
+	return ProjectDirectories.IsEmpty();
+}
+
+static EChangesMadeWhileRewoundChoice ShowChangesMadeWhileRewoundDialog(TConstArrayView<FString> InRewoundRepositoryRoots)
+{
+	if (!LoreSourceControlUtils::CanPromptUser())
+	{
+		UE_LOGF(LogSourceControl, Warning, "Not syncing while rewound: that would discard changes made while rewound.");
+		return EChangesMadeWhileRewoundChoice::Cancel;
+	}
+
+	FText Message;
+	if (InRewoundRepositoryRoots.Num() == 1)
+	{
+		const uint64 RewoundNumber = LoreSourceControlCached::GetRevisionNumber(LoreSourceControlCached::GetLocalRevisionId(InRewoundRepositoryRoots[0]));
+		Message = FText::Format(LOCTEXT("SyncLatestWhileRewoundMessage",
+			"You have made changes while rewound to revision {0}. You can either bring your changes "
+			"forward alongside the latest revision, or revert your changes and sync a clean copy of the latest revision."), RewoundNumber);
+	}
+	else
+	{
+		TStringBuilder<1024> Builder;
+		Builder.Append(LOCTEXT("SyncLatestWhileRewoundMultipleMessage1", "You have made changes while these projects are rewound:\n").ToString());
+		for (const FString& RepositoryRoot : InRewoundRepositoryRoots)
+		{
+			const uint64 RewoundNumber = LoreSourceControlCached::GetRevisionNumber(LoreSourceControlCached::GetLocalRevisionId(RepositoryRoot));
+			Builder.Append(FText::Format(LOCTEXT("SyncLatestWhileRewoundMultipleEntry", "- '{0}' at revision {1}\n"), FText::FromString(FPaths::GetCleanFilename(RepositoryRoot)), RewoundNumber).ToString());
+		}
+		Builder.Append(TEXT("\n"));
+		Builder.Append(LOCTEXT("SyncLatestWhileRewoundMultipleMessage2",
+			"You can either bring your changes forward alongside the latest revisions, "
+			"or revert your changes and sync a clean copy of the latest revisions.").ToString());
+		Message = FText::FromString(Builder.ToString());
+	}
+
+	const TSharedRef<SMessageDialog> Dialog = SNew(SMessageDialog)
+		.Title(LOCTEXT("SyncLatestWhileRewoundTitle", "Changes Made While Rewound"))
+		.Message(Message)
+		.Icon(FAppStyle::GetBrush("Icons.WarningWithColor.Large"))
+		.Buttons({
+			SMessageDialog::FButton(LOCTEXT("SyncLatestWhileRewoundDialog_CheckinText", "Bring my changes and sync"))
+			.SetPrimary(true),
+			SMessageDialog::FButton(LOCTEXT("SyncLatestWhileRewound_RevertText", "Revert my changes and sync")),
+			SMessageDialog::FButton(LOCTEXT("SyncLatestWhileRewound_CancelText", "Cancel"))
+			});
+
+	return static_cast<EChangesMadeWhileRewoundChoice>(Dialog->ShowModal(static_cast<int32>(EChangesMadeWhileRewoundChoice::Cancel)));
+}
+
+/** Returns whether the sync goes ahead, which it does with no changes made while rewound, or once the user brings them along or reverts them */
+static bool ResolveChangesMadeWhileRewound(TConstArrayView<FString> InRepositoryRoots)
+{
+	const TArray<FString> RewoundRepositoryRoots = InRepositoryRoots.FilterByPredicate(
+		[](const FString& RepositoryRoot)
+		{
+			return LoreSourceControlCached::GetLocalRewound(RepositoryRoot);
+		}
+	);
+	if (RewoundRepositoryRoots.IsEmpty())
+	{
+		return true;
+	}
+
+	if (LoreSourceControlHandlers::CanBackupLocalChanges())
+	{
+		LoreSourceControlHandlers::BackupLocalChanges(/*bInInteractive*/false);
+	}
+
+	// Changes in a project that isn't rewound sync as usual, so only the rewound ones need a decision
+	const bool bHasChangesToCheckIn = Algo::AnyOf(RewoundRepositoryRoots,
+		[](const FString& RepositoryRoot)
+		{
+			return LoreSourceControlStatus::HasChangesToCheckIn(RepositoryRoot);
+		}
+	);
+	if (!bHasChangesToCheckIn)
+	{
+		return true;
+	}
+
+	const EChangesMadeWhileRewoundChoice Choice = ShowChangesMadeWhileRewoundDialog(RewoundRepositoryRoots);
+	if (Choice == EChangesMadeWhileRewoundChoice::BringChanges)
+	{
+		return true;
+	}
+
+	if (Choice == EChangesMadeWhileRewoundChoice::Revert)
+	{
+		return LoreSourceControlHandlers::RevertAllChanges();
+	}
+
+	return false;
+}
+
+static bool SyncAndRefocusBranchHistory(TFunctionRef<bool()> InSync)
+{
+	// The world reload takes the focus away from the panel
+	const bool bBranchHistoryActive = FLoreSourceControlModule::Get().IsBranchHistoryActive();
+	if (!InSync())
+	{
+		return false;
+	}
+
+	if (bBranchHistoryActive && !FLoreSourceControlModule::Get().IsConflictResolutionActive())
+	{
+		FLoreSourceControlModule::Get().RequestBranchHistoryPanelFocus();
+	}
+	return true;
+}
+
+bool LoreSourceControlHandlers::CanSyncLatest()
+{
+	return GLevelEditorModeTools().CanAutoSave();
+}
+
+bool LoreSourceControlHandlers::SyncLatest()
+{
+	if (!HasCompatibleLatestRevision())
+	{
+		ShowNotCompatibleDialog(0, FString());
+		return false;
+	}
+
+	const TArray<FString> RepositoryRoots = LoreSourceControlUtils::GetSourceControlRepositories();
+	if (!ResolveChangesMadeWhileRewound(RepositoryRoots))
+	{
+		return false;
+	}
+
+	return SyncAndRefocusBranchHistory([]() { return FSourceControlWindows::SyncLatest(); });
+}
+
+bool LoreSourceControlHandlers::SyncToLatestRevision(const FString& InRepositoryRoot, const FString& InLatestRevisionId)
+{
+	if (!ResolveChangesMadeWhileRewound(MakeArrayView(&InRepositoryRoot, 1)))
+	{
+		return false;
+	}
+
+	return SyncToRevision(InLatestRevisionId);
+}
+
+bool LoreSourceControlHandlers::SyncToRevision(const FString& InRevisionId)
+{
+	return SyncAndRefocusBranchHistory([&InRevisionId]() { return FSourceControlWindows::SyncRevision(InRevisionId); });
+}
+
+bool LoreSourceControlHandlers::IsCompatibleWithEditor(const FString& InCompatibilityVersion)
+{
+	if (InCompatibilityVersion.IsEmpty())
+	{
+		return true;
+	}
+
+	if (!LoreSourceControlCVars::CVarLoreRevisionControlCompatibilityCheckV2.GetValueOnAnyThread())
+	{
+		return true;
+	}
+
+	if (!FLoreSourceControlModule::Get().OnVersionCompatible().IsBound())
+	{
+		return true;
+	}
+
+	return FLoreSourceControlModule::Get().OnVersionCompatible().Execute(InCompatibilityVersion);
+}
+
+void LoreSourceControlHandlers::ShowNotCompatibleDialog(uint64 InRevisionNumber, const FString& InRevisionCompatibilityVersion)
+{
+	const FString EditorVersion = FLoreSourceControlModule::Get().GetCompatibilityVersion();
+
+	const FText Message = InRevisionNumber == 0
+		? FText::Format(LOCTEXT("SyncNotCompatibleMessageWithoutContext",
+			"Your editor version ({0}) is not compatible with the version that the latest revision was created in. Please update your editor."),
+			FText::FromString(EditorVersion))
+		: FText::Format(LOCTEXT("SyncNotCompatibleMessage",
+			"Your editor version ({0}) is not compatible with the version that revision {1} was created in ({2}). Please update your editor."),
+			FText::FromString(EditorVersion),
+			InRevisionNumber,
+			FText::FromString(InRevisionCompatibilityVersion));
+
+	if (!LoreSourceControlUtils::CanPromptUser())
+	{
+		UE_LOGF(LogSourceControl, Warning, "%ls", *Message.ToString());
+		return;
+	}
+
+	const TSharedRef<SMessageDialog> Dialog = SNew(SMessageDialog)
+		.Title(LOCTEXT("SyncNotCompatibleTitle", "Editor version not compatible"))
+		.Message(Message)
+		.Icon(FAppStyle::GetBrush("Icons.WarningWithColor.Large"))
+		.Buttons({
+			SMessageDialog::FButton(LOCTEXT("SyncNotCompatibleTitle_DismissText", "Dismiss"))
+			.SetPrimary(true)
+			});
+
+	Dialog->ShowModal();
+}
+
+bool LoreSourceControlHandlers::CanCheckInChanges()
+{
+	return GLevelEditorModeTools().CanAutoSave();
+}
+
+/** Pairs of repository root and branch id, for every project whose local branch is archived on the server */
+static TArray<TPair<FString, FString>> FindBranchesToUnarchive()
+{
+	TArray<TPair<FString, FString>> BranchesToUnarchive;
+	for (const FString& ProjectDirectory : GetProjectDirectories())
+	{
+		const FString RepositoryRoot = LoreSourceControlUtils::FindRepositoryRoot(ProjectDirectory);
+		const FString LocalBranchId = LoreSourceControlCached::GetLocalBranchId(RepositoryRoot);
+		if (IsBranchRemotelyArchived(RepositoryRoot, LocalBranchId))
+		{
+			BranchesToUnarchive.AddUnique(TPair<FString, FString>(RepositoryRoot, LocalBranchId));
+		}
+	}
+
+	return BranchesToUnarchive;
+}
+
+static bool ShowUnarchiveOnCheckInDialog(TConstArrayView<TPair<FString, FString>> InBranchesToUnarchive)
+{
+	if (!LoreSourceControlUtils::CanPromptUser())
+	{
+		return true;
+	}
+
+	enum { Unarchive_Continue = 0, Unarchive_Cancel = 1 };
+
+	TStringBuilder<4096> Builder;
+	Builder.Append(LOCTEXT("UnarchiveOnCheckInMessage1", "The following branch(es) are currently archived on the server:\n").ToString());
+	for (const TPair<FString, FString>& Entry : InBranchesToUnarchive)
+	{
+		const FString& RepositoryRoot = Entry.Key;
+		const FString& LocalBranchId = Entry.Value;
+		Builder.Append(FString::Printf(TEXT("- '%s' on '%s'\n"), *LoreSourceControlCached::GetBranchName(RepositoryRoot, LocalBranchId), *FPaths::GetCleanFilename(RepositoryRoot)));
+	}
+	Builder.Append(TEXT("\n"));
+	Builder.Append(LOCTEXT("UnarchiveOnCheckInMessage2",
+		"To commit your changes, the branch(es) must first be restored. "
+		"If you continue, the branch(es) will be restored before committing the changes.\n\n"
+		"Do you want to restore the branch(es) and continue?").ToString());
+
+	const TSharedRef<SMessageDialog> Dialog = SNew(SMessageDialog)
+		.Title(LOCTEXT("UnarchiveOnCheckInTitle", "Target Branch is Archived"))
+		.Message(FText::FromString(Builder.ToString()))
+		.Icon(FAppStyle::GetBrush("Icons.WarningWithColor.Large"))
+		.Buttons({
+			SMessageDialog::FButton(LOCTEXT("UnarchiveOnCheckInDialog_ContinueText", "Restore and Continue"))
+			.SetPrimary(true),
+			SMessageDialog::FButton(LOCTEXT("UnarchiveOnCheckInDialog_CancelText", "Cancel"))
+			});
+
+	return Dialog->ShowModal(Unarchive_Cancel) == Unarchive_Continue;
+}
+
+void LoreSourceControlHandlers::CheckInChanges()
+{
+	if (bCheckInDialogOpen)
+	{
+		return;
+	}
+
+	const TArray<TPair<FString, FString>> BranchesToUnarchive = FindBranchesToUnarchive();
+	if (!BranchesToUnarchive.IsEmpty())
+	{
+		if (!ShowUnarchiveOnCheckInDialog(BranchesToUnarchive))
+		{
+			return;
+		}
+
+		for (const TPair<FString, FString>& Entry : BranchesToUnarchive)
+		{
+			// UnarchiveBranch notifies its own failure
+			if (!UnarchiveBranch(Entry.Key, Entry.Value))
+			{
+				return;
+			}
+		}
+	}
+
+	bCheckInDialogOpen = FSourceControlWindows::ChoosePackagesToCheckIn(FSourceControlWindowsOnCheckInComplete::CreateLambda(
+		[](const FCheckinResultInfo&)
+		{
+			bCheckInDialogOpen = false;
+		}
+	));
 }
 
 bool LoreSourceControlHandlers::CanRestoreAsLatest()

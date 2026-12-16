@@ -6,6 +6,7 @@
 #include "LoreSourceControlBranchHistoryController.h"
 #include "LoreSourceControlBranchExplorerController.h"
 #include "LoreSourceControlCached.h"
+#include "LoreSourceControlHandlers.h"
 #include "LoreSourceControlCVars.h"
 #include "LoreSourceControlOperations.h"
 #include "LoreSourceControlUtils.h"
@@ -185,84 +186,82 @@ void FLoreSourceControlModule::StartupModule()
 	TSharedPtr<ILoreSourceControlBranchHistoryController> BranchHistoryController = LoreSourceControlBranchHistoryController::Get();
 	TSharedPtr<ILoreSourceControlBranchExplorerController> BranchExplorerController = LoreSourceControlBranchExplorerController::Get();
 
-	// Bind SSourceControlControls to the branch history controller
-	if (BranchHistoryController.IsValid())
-	{
-		SSourceControlControls::SetNumConflictsRemaining(
-			FNumConflicts::CreateLambda(
-				[]()
-				{
-					return IsUsingLoreSourceControl() ? FLoreSourceControlModule::Get().GetProvider().GetNumConflictsRemaining() : 0;
-				}
-			)
-		);
-		SSourceControlControls::SetNumConflictsUpcoming(
-			FNumConflicts::CreateLambda(
-				[]()
-				{
-					return IsUsingLoreSourceControl() ? FLoreSourceControlModule::Get().GetProvider().GetNumConflictsUpcoming() : 0;
-				}
-			)
-		);
-		SSourceControlControls::SetIsSyncLatestEnabled(
-			FIsEnabled::CreateLambda(
-				[BranchHistoryController]()
-				{
-					return BranchHistoryController->IsSyncLatestAllowed();
-				}
-			)
-		);
-		SSourceControlControls::SetIsCheckInChangesEnabled(
-			FIsEnabled::CreateLambda(
-				[BranchHistoryController]()
-				{
-					return BranchHistoryController->IsCheckInChangesAllowed() && !Algo::AnyOf(LoreSourceControlUtils::GetSourceControlRepositories(), &LoreSourceControlCached::GetLocalRewound);
-				}
-			)
-		);
-		SSourceControlControls::SetIsRestoreAsLatestEnabled(
-			FIsEnabled::CreateLambda(
-				[BranchHistoryController]()
-				{
-					return BranchHistoryController->IsRewound();
-				}
-			)
-		);
+	SSourceControlControls::SetNumConflictsRemaining(
+		FNumConflicts::CreateLambda(
+			[]()
+			{
+				return IsUsingLoreSourceControl() ? FLoreSourceControlModule::Get().GetProvider().GetNumConflictsRemaining() : 0;
+			}
+		)
+	);
+	SSourceControlControls::SetNumConflictsUpcoming(
+		FNumConflicts::CreateLambda(
+			[]()
+			{
+				return IsUsingLoreSourceControl() ? FLoreSourceControlModule::Get().GetProvider().GetNumConflictsUpcoming() : 0;
+			}
+		)
+	);
+	SSourceControlControls::SetIsSyncLatestEnabled(
+		FIsEnabled::CreateLambda(
+			[]()
+			{
+				return LoreSourceControlHandlers::CanSyncLatest();
+			}
+		)
+	);
+	SSourceControlControls::SetIsCheckInChangesEnabled(
+		FIsEnabled::CreateLambda(
+			[]()
+			{
+				return LoreSourceControlHandlers::CanCheckInChanges() && !Algo::AnyOf(LoreSourceControlUtils::GetSourceControlRepositories(), &LoreSourceControlCached::GetLocalRewound);
+			}
+		)
+	);
+	SSourceControlControls::SetIsRestoreAsLatestEnabled(
+		FIsEnabled::CreateLambda(
+			[]()
+			{
+				return Algo::AnyOf(LoreSourceControlUtils::GetSourceControlRepositories(), &LoreSourceControlCached::GetLocalRewound);
+			}
+		)
+	);
 
-		SSourceControlControls::SetIsSyncLatestVisible(
-			FIsVisible::CreateLambda(
-				[BranchHistoryController]()
-				{
-					return IsUsingLoreSourceControl();
-				}
-			)
-		);
-		SSourceControlControls::SetIsCheckInChangesVisible(
-			FIsVisible::CreateLambda(
-				[BranchHistoryController]()
-				{
-					return IsUsingLoreSourceControl();
-				}
-			)
-		);
+	SSourceControlControls::SetIsSyncLatestVisible(
+		FIsVisible::CreateLambda(
+			[]()
+			{
+				return IsUsingLoreSourceControl();
+			}
+		)
+	);
+	SSourceControlControls::SetIsCheckInChangesVisible(
+		FIsVisible::CreateLambda(
+			[]()
+			{
+				return IsUsingLoreSourceControl();
+			}
+		)
+	);
 
-		SSourceControlControls::SetOnSyncLatestClicked(
-			FOnClicked::CreateLambda(
-				[BranchHistoryController]()
-				{
-					return BranchHistoryController->SyncLatest();
-				}
-			)
-		);
-		SSourceControlControls::SetOnCheckInChangesClicked(
-			FOnClicked::CreateLambda(
-				[BranchHistoryController]()
-				{
-					return BranchHistoryController->CheckInChanges();
-				}
-			)
-		);
-	}
+	SSourceControlControls::SetOnSyncLatestClicked(
+		FOnClicked::CreateLambda(
+			[]()
+			{
+				LoreSourceControlHandlers::SyncLatest();
+				return FReply::Handled();
+			}
+		)
+	);
+	SSourceControlControls::SetOnCheckInChangesClicked(
+		FOnClicked::CreateLambda(
+			[]()
+			{
+				LoreSourceControlHandlers::CheckInChanges();
+				return FReply::Handled();
+			}
+		)
+	);
 
 	// Register our menu extensions
 	LoreMenuExtensions->RegisterMenuExtensions();

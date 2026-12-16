@@ -3,7 +3,6 @@
 
 #include "LoreSourceControlBranchExplorerController.h"
 #include "LoreSourceControlPrivateOperations.h"
-#include "LoreSourceControlBranchHistoryController.h"
 #include "LoreSourceControlModule.h"
 #include "LoreSourceControlNotification.h"
 #include "ISourceControlModule.h"
@@ -11,7 +10,6 @@
 #include "ILoreSourceControlSlateModule.h"
 #include "Editor.h"
 #include "StatusBarSubsystem.h"
-#include "SourceControlWindows.h"
 #include "LoreSourceControlHandlers.h"
 #include "LoreSourceControlCached.h"
 #include "LoreSourceControlPersonalBranch.h"
@@ -856,13 +854,16 @@ public:
 			return NotValid(LOCTEXT("CanSyncToRevisionConflict", "Can't sync while there is a pending conflict."));
 		}
 
-		if (!LoreSourceControlBranchHistoryController::Get()->IsSyncLatestAllowed())
+		if (!LoreSourceControlHandlers::CanSyncLatest())
 		{
 			return NotValid(LOCTEXT("CanSyncToRevisionNotAllowed", "Can't sync while the current editor mode has work in progress."));
 		}
 
-		// With a personal branch the sync becomes a merge of already merged history, which changes nothing
-		if (LoreSourceControlPersonalBranch::IsActive(CurrentRepositoryRoot) || FUnsavedAssetsTrackerModule::Get().GetUnsavedAssetNum() > 0)
+		// With a personal branch the sync becomes a merge of already merged history, which changes nothing.
+		// Without personal branches, saved changes stay as uncommitted files instead.
+		if (LoreSourceControlPersonalBranch::IsActive(CurrentRepositoryRoot)
+			|| FUnsavedAssetsTrackerModule::Get().GetUnsavedAssetNum() > 0
+			|| LoreSourceControlStatus::HasChangesToCheckIn(CurrentRepositoryRoot))
 		{
 			return NotValid(LOCTEXT("CanSyncToRevisionPendingChanges", "Can't sync while there are pending changes. Commit or revert them first."));
 		}
@@ -879,18 +880,7 @@ public:
 			return false;
 		}
 
-		const bool bBranchHistoryActive = FLoreSourceControlModule::Get().IsBranchHistoryActive();
-		if (!FSourceControlWindows::SyncRevision(InRevisionId))
-		{
-			return false;
-		}
-
-		const bool bConflictResolutionActive = FLoreSourceControlModule::Get().IsConflictResolutionActive();
-		if (bBranchHistoryActive && !bConflictResolutionActive)
-		{
-			FLoreSourceControlModule::Get().RequestBranchHistoryPanelFocus();
-		}
-		return true;
+		return LoreSourceControlHandlers::SyncToRevision(InRevisionId);
 	}
 
 	virtual void RestoreAsLatest(const FString& InRevisionId) override
