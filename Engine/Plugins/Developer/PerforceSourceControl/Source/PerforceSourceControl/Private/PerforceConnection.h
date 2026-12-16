@@ -8,6 +8,7 @@
 #include "PerforceSourceControlCommand.h"
 #include "Memory/SharedBuffer.h"
 
+class FP4ClientUser;
 class FPerforceSourceControlProvider;
 struct FScWorkspaceInfo;
 
@@ -190,6 +191,27 @@ public:
 	bool RunCommand(const FString& InCommand, const TArray<FString>& InParameters, FP4RecordSet& OutRecordSet, TArray<FSharedBuffer>* OutData, FSourceControlResultInfo& OutResultInfo, FOnIsCancelled InIsCancelled, bool& OutConnectionDropped, ERunCommandFlags RunFlags = ERunCommandFlags::Default);
 
 	/**
+	 * Runs 'p4 print -q' on a single file and writes its contents to a local file as they are received.
+	 * The local path is never sent to the server, so it can hold characters that the server's charset cannot,
+	 * and the file is written in chunks rather than held in memory as a whole.
+	 * Text files get the line endings, encoding and BOM that 'p4 print -o' would have written them with.
+	 * The file is first written to a .tmp file next to InLocalFilePath, so that it can be renamed into place on the same volume.
+	 * Executable file types get the executable bit on Linux and Mac. Unlike 'p4 print -o', a symlink is written as a file holding its target.
+	 *
+	 * @param InDepotFile			The file to print, as passed to 'p4 print'.
+	 * @param InLocalFilePath		The local file to write, created along with its directory if needed.
+	 * @param OutRecordSet			The tagged output of 'p4 print', one record for the printed file.
+	 * @param OutResultInfo			Struct that will end up containing info and error messages for the command.
+	 * @param InIsCancelled			Delegate allowing the canceling of the command if needed.
+	 * @param OutConnectionDropped	Set to true if the connection was dropped while the command ran.
+	 * @param RunFlags				Options for running the command, @see ERunCommandFlags.
+	 *
+	 * @return True if the whole file was written to InLocalFilePath, replacing it even if read-only, and the print had no blocking errors.
+	 *         On failure InLocalFilePath is left as it was, as far as the file system allows.
+	 */
+	bool PrintToFile(const FString& InDepotFile, const FString& InLocalFilePath, FP4RecordSet& OutRecordSet, FSourceControlResultInfo& OutResultInfo, FOnIsCancelled InIsCancelled, bool& OutConnectionDropped, ERunCommandFlags RunFlags = ERunCommandFlags::Default);
+
+	/**
 	 * Creates a changelist with the specified description
 	 */
 	int32 CreatePendingChangelist(const FText &Description, const TArray<FString>& InFiles, FOnIsCancelled InIsCancelled, FSourceControlResultInfo& OutResultInfo);
@@ -273,8 +295,22 @@ private:
 	/** Runs a command on the server and records it for idle expiry and for retiring busy connections */
 	void RunClientCommand(const char* InCommand, ClientUser* InUser);
 
+	/** Runs a perforce command, passing its results to InUser, and returns true if the command returned any records */
+	bool RunCommandWithClientUser(const FString& InCommand, const TArray<FString>& InParameters, FP4ClientUser& InUser, FOnIsCancelled InIsCancelled, bool& OutConnectionDropped, ERunCommandFlags RunFlags);
+
+	/** Replaces InFilePath, even if read-only, with InNewFilePath. On failure InFilePath is left as it was, as far as the file system allows. */
+	static bool ReplaceFile(const FString& InFilePath, const FString& InNewFilePath, FSourceControlResultInfo& OutResultInfo);
+
 	/** Sets ClientRoot from the value reported by the server, normalized so that it ends with a separator or is null */
 	void SetClientRoot(const FString& InClientRoot);
+
+	/**
+	 * Returns the LineEnd option of the client workspace, which decides how PrintToFile writes text files, or "local" if it can't be read.
+	 * Errors are only added to OutResultInfo when the connection dropped.
+	 */
+	const FString& GetClientLineEnd(FSourceControlResultInfo& OutResultInfo, FOnIsCancelled InIsCancelled, bool& OutConnectionDropped);
+
+	TOptional<FString> ClientLineEnd;
 
 	/** Returns true if the result has errors other than warnings the warning policy tolerates */
 	bool HasBlockingErrors(const FSourceControlResultInfo& InResultInfo) const;

@@ -1311,16 +1311,13 @@ bool FPerforceSourceControlProvider::QueryStateBranchConfig(const FString& Confi
 	{
 		FPerforceConnection& Connection = ScopedConnection.GetConnection();
 		FP4RecordSet Records;
-		TArray<FString> Parameters;
 		FSourceControlResultInfo ResultInfo;
-		Parameters.Add(TEXT("-o"));
-		Parameters.Add(*ConfigDest);
-		Parameters.Add(*ConfigSrc);
 
 		FText GeneralErrorMessage = LOCTEXT("StatusBranchConfigGeneralFailure", "Unable to retrieve status branch configuration from depot");
 
+		// UE-411479: written locally, not with 'p4 print -o'
 		bool bConnectionDropped = false;
-		if (Connection.RunCommand(TEXT("print"), Parameters, Records, ResultInfo, FOnIsCancelled(), bConnectionDropped))
+		if (Connection.PrintToFile(ConfigSrc, ConfigDest, Records, ResultInfo, FOnIsCancelled(), bConnectionDropped))
 		{
 			if (Records.Num() < 1 || Records[0][TEXT("depotFile")] != ConfigSrc)
 			{

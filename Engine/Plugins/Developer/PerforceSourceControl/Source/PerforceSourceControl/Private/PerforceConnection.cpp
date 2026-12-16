@@ -5,12 +5,14 @@
 
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformFileManager.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "ISourceControlModule.h"
 #include "Logging/MessageLog.h"
 #include "Memory/SharedBuffer.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/PathViews.h"
 #include "Misc/ScopeExit.h"
@@ -18,9 +20,27 @@
 #include "PerforceSourceControlProvider.h"
 #include "PerforceSourceControlSettings.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "Serialization/MemoryWriter.h"
 #include "SourceControlOperations.h"
 
 #include <atomic>
+
+THIRD_PARTY_INCLUDES_START
+#if PLATFORM_WINDOWS
+// p4api is built with OS_NT, which isn't defined here, so stdhdrs.h gives P4MT the non-Windows definition
+#pragma push_macro("P4MT")
+#undef P4MT
+#define P4MT __declspec(thread)
+#endif
+#include <p4/debug.h>
+#if PLATFORM_WINDOWS
+#pragma pop_macro("P4MT")
+#endif
+THIRD_PARTY_INCLUDES_END
+
+#if PLATFORM_MAC || PLATFORM_LINUX
+#include <sys/stat.h>
+#endif
 
 #define LOCTEXT_NAMESPACE "PerforceConnection"
 
@@ -787,6 +807,273 @@ public:
 	FString Password;
 };
 
+enum class EP4LineEnd : uint8
+{
+	LF,
+	CRLF,
+	CR,
+};
+
+static EP4LineEnd GetLineEnd(const FString& InClientLineEnd)
+{
+	if (InClientLineEnd == TEXT("unix") || InClientLineEnd == TEXT("share"))
+	{
+		return EP4LineEnd::LF;
+	}
+	else if (InClientLineEnd == TEXT("mac"))
+	{
+		return EP4LineEnd::CR;
+	}
+	else if (InClientLineEnd == TEXT("win"))
+	{
+		return EP4LineEnd::CRLF;
+	}
+
+	// "local", which is also what Perforce uses without a workspace
+	return PLATFORM_WINDOWS ? EP4LineEnd::CRLF : EP4LineEnd::LF;
+}
+
+static FStringView GetBaseFileType(FStringView InFileType)
+{
+	int32 ModifiersIndex = INDEX_NONE;
+	return InFileType.FindChar(TEXT('+'), ModifiersIndex) ? InFileType.Left(ModifiersIndex) : InFileType;
+}
+
+#if PLATFORM_MAC || PLATFORM_LINUX
+static bool IsExecutableFileType(FStringView InFileType)
+{
+	int32 Index = INDEX_NONE;
+	if (InFileType.FindChar(TEXT('+'), Index) && InFileType.RightChop(Index + 1).FindChar(TEXT('x'), Index))
+	{
+		return true;
+	}
+
+	const FStringView BaseFileType = GetBaseFileType(InFileType);
+	for (const TCHAR* ExecutableType : { TEXT("xtext"), TEXT("kxtext"), TEXT("cxtext"), TEXT("xltext"), TEXT("xbinary"), TEXT("uxbinary"), TEXT("xtempobj"), TEXT("xunicode"), TEXT("xutf8"), TEXT("xutf16") })
+	{
+		if (BaseFileType == ExecutableType)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+/** Adds an execute bit for each read bit of a file, as 'p4 print -o' does for executable file types */
+static bool SetExecutable(const FString& InFilePath)
+{
+	const FTCHARToUTF8 FilePathUtf8(*IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*InFilePath));
+	struct stat FileInfo;
+	if (stat(FilePathUtf8.Get(), &FileInfo) != 0)
+	{
+		return false;
+	}
+	const mode_t ExeFlags = (FileInfo.st_mode & (S_IRUSR | S_IRGRP | S_IROTH)) >> 2;
+	return chmod(FilePathUtf8.Get(), FileInfo.st_mode | ExeFlags) == 0;
+}
+#endif
+
+/**
+ * Custom ClientUser class for 'p4 print', writing the contents of the printed file to a local file as they are received.
+ * The server sends text as UTF-8 with LF line endings, which is converted the way 'p4 print -o' writes the file locally.
+ */
+static bool ShouldWriteUTF8BOM()
+{
+	const int32 UTF8BOM = p4tunable.GetLevel("filesys.utf8bom");
+	return UTF8BOM == 1 || (UTF8BOM == 2 && PLATFORM_WINDOWS);
+}
+
+class FP4PrintToFileClientUser : public FP4ClientUser
+{
+public:
+	FP4PrintToFileClientUser(FArchive& InFileWriter, EP4LineEnd InLineEnd, FP4RecordSet& InRecords, EP4ClientUserFlags InFlags, FSourceControlResultInfo& OutResultInfo)
+		: FP4ClientUser(InRecords, InFlags, OutResultInfo)
+		, FileWriter(InFileWriter)
+		, LineEnd(InLineEnd)
+	{
+	}
+
+	virtual void OutputText(const char* DataPtr, int DataLength) override
+	{
+		if (IsFirstFileData(DataLength))
+		{
+			ServerBytesReceived += DataLength;
+			WriteText(DataPtr, DataLength);
+		}
+	}
+
+	virtual void OutputBinary(const char* DataPtr, int DataLength) override
+	{
+		if (IsFirstFileData(DataLength))
+		{
+			ServerBytesReceived += DataLength;
+			FileWriter.Serialize(const_cast<char*>(DataPtr), DataLength);
+		}
+	}
+
+	void WritePendingText()
+	{
+		if (PendingUTF8.IsEmpty())
+		{
+			// An empty file is left empty, without a BOM, as 'p4 print -o' writes it
+			return;
+		}
+
+		if (Encoding == ETextEncoding::UTF8WithBOM)
+		{
+			WriteUTF8Start();
+		}
+		else
+		{
+			WriteUTF16(PendingUTF8.GetData(), PendingUTF8.Num());
+			PendingUTF8.Reset();
+		}
+	}
+
+	int64 GetServerBytesReceived() const
+	{
+		return ServerBytesReceived;
+	}
+
+private:
+	enum class ETextEncoding : uint8
+	{
+		Unchanged,
+		UTF8WithBOM,
+		UTF16WithBOM,
+	};
+
+	bool IsFirstFileData(int DataLength) const
+	{
+		return Records.Num() == 1 && DataLength > 0;
+	}
+
+	void WriteText(const char* DataPtr, int DataLength)
+	{
+		if (!bStartedText)
+		{
+			bStartedText = true;
+
+			const FStringView BaseFileType = GetBaseFileType(Records[0](TEXT("type")));
+			if (BaseFileType.EndsWith(TEXT("utf16")))
+			{
+				Encoding = ETextEncoding::UTF16WithBOM;
+				const uint8 BOM[] = { 0xFF, 0xFE };
+				FileWriter.Serialize(const_cast<uint8*>(BOM), sizeof(BOM));
+			}
+			else if (BaseFileType.EndsWith(TEXT("utf8")) && ShouldWriteUTF8BOM())
+			{
+				Encoding = ETextEncoding::UTF8WithBOM;
+			}
+		}
+
+		if (Encoding == ETextEncoding::UTF16WithBOM)
+		{
+			// A chunk can end part way through a character, which is held back until the next chunk completes it
+			PendingUTF8.Append(reinterpret_cast<const uint8*>(DataPtr), DataLength);
+			const int32 CompleteLength = GetCompleteUTF8Length(PendingUTF8);
+			WriteUTF16(PendingUTF8.GetData(), CompleteLength);
+			PendingUTF8.RemoveAt(0, CompleteLength, EAllowShrinking::No);
+		}
+		else if (Encoding == ETextEncoding::UTF8WithBOM && !bWroteUTF8Start)
+		{
+			// Telling whether the file already starts with a BOM takes its first 3 bytes, which can arrive over several chunks
+			PendingUTF8.Append(reinterpret_cast<const uint8*>(DataPtr), DataLength);
+			if (PendingUTF8.Num() >= 3)
+			{
+				WriteUTF8Start();
+			}
+		}
+		else
+		{
+			WriteLines(DataPtr, DataLength);
+		}
+	}
+
+	/** Writes the BOM of a utf8 file, unless its content already starts with one, followed by the content held back to check */
+	void WriteUTF8Start()
+	{
+		bWroteUTF8Start = true;
+
+		const uint8 BOM[] = { 0xEF, 0xBB, 0xBF };
+		const bool bHasBOM = PendingUTF8.Num() >= UE_ARRAY_COUNT(BOM) && FMemory::Memcmp(PendingUTF8.GetData(), BOM, sizeof(BOM)) == 0;
+		if (!bHasBOM)
+		{
+			FileWriter.Serialize(const_cast<uint8*>(BOM), sizeof(BOM));
+		}
+
+		WriteLines(reinterpret_cast<const char*>(PendingUTF8.GetData()), PendingUTF8.Num());
+		PendingUTF8.Reset();
+	}
+
+	void WriteUTF16(const uint8* DataPtr, int32 DataLength)
+	{
+		if (DataLength > 0)
+		{
+			const auto UTF16 = StringCast<UTF16CHAR>(reinterpret_cast<const UTF8CHAR*>(DataPtr), DataLength);
+			WriteLines(UTF16.Get(), UTF16.Length());
+		}
+	}
+
+	static int32 GetCompleteUTF8Length(const TArray<uint8>& Bytes)
+	{
+		const int32 Num = Bytes.Num();
+		for (int32 Back = 1; Back <= FMath::Min(Num, 4); ++Back)
+		{
+			const uint8 Byte = Bytes[Num - Back];
+			const bool bIsContinuationByte = (Byte & 0xC0) == 0x80;
+			if (!bIsContinuationByte)
+			{
+				const int32 CharLength = Byte >= 0xF0 ? 4 : Byte >= 0xE0 ? 3 : Byte >= 0xC0 ? 2 : 1;
+				return CharLength > Back ? Num - Back : Num;
+			}
+		}
+		return Num;
+	}
+
+	template<typename CharType>
+	void WriteLines(const CharType* Chars, int32 NumChars)
+	{
+		if (LineEnd == EP4LineEnd::LF)
+		{
+			FileWriter.Serialize(const_cast<CharType*>(Chars), NumChars * sizeof(CharType));
+			return;
+		}
+
+		TArray<CharType> Converted;
+		Converted.Reserve(NumChars + NumChars / 16);
+		for (int32 Index = 0; Index < NumChars; ++Index)
+		{
+			if (Chars[Index] == CharType('\n'))
+			{
+				Converted.Add(CharType('\r'));
+				if (LineEnd == EP4LineEnd::CRLF)
+				{
+					Converted.Add(CharType('\n'));
+				}
+			}
+			else
+			{
+				Converted.Add(Chars[Index]);
+			}
+		}
+		FileWriter.Serialize(Converted.GetData(), Converted.Num() * sizeof(CharType));
+	}
+
+	FArchive& FileWriter;
+
+	EP4LineEnd LineEnd;
+
+	ETextEncoding Encoding = ETextEncoding::Unchanged;
+	bool bStartedText = false;
+
+	TArray<uint8> PendingUTF8;
+
+	bool bWroteUTF8Start = false;
+
+	int64 ServerBytesReceived = 0;
+};
+
 
 class FP4KeepAlive : public KeepAlive
 {
@@ -1475,6 +1762,207 @@ bool FPerforceConnection::RunCommand(	const FString& InCommand, const TArray<FSt
                                         TArray<FSharedBuffer>* OutData, FSourceControlResultInfo& OutResultInfo,
                                         FOnIsCancelled InIsCancelled, bool& OutConnectionDropped, ERunCommandFlags RunFlags)
 {
+	EP4ClientUserFlags ClientUserFlags = EP4ClientUserFlags::None;
+	ClientUserFlags |= bIsUnicode ? EP4ClientUserFlags::UnicodeServer : EP4ClientUserFlags::None;
+	ClientUserFlags |= OutData != nullptr ? EP4ClientUserFlags::CollectData : EP4ClientUserFlags::None;
+
+	FP4ClientUser User(OutRecordSet, ClientUserFlags, OutResultInfo);
+
+	const bool bResult = RunCommandWithClientUser(InCommand, InParameters, User, InIsCancelled, OutConnectionDropped, RunFlags);
+
+	if (OutData != nullptr)
+	{
+		*OutData = User.ReleaseData();
+	}
+
+	return bResult;
+}
+
+bool FPerforceConnection::PrintToFile(	const FString& InDepotFile, const FString& InLocalFilePath, FP4RecordSet& OutRecordSet,
+										FSourceControlResultInfo& OutResultInfo, FOnIsCancelled InIsCancelled, bool& OutConnectionDropped, ERunCommandFlags RunFlags)
+{
+	FSourceControlResultInfo PrintResultInfo;
+	ON_SCOPE_EXIT
+	{
+		OutResultInfo.Append(PrintResultInfo);
+	};
+
+	const EP4LineEnd LineEnd = GetLineEnd(GetClientLineEnd(PrintResultInfo, InIsCancelled, OutConnectionDropped));
+	if (OutConnectionDropped)
+	{
+		return false;
+	}
+
+	const FString TempFilePath = FPaths::CreateTempFilename(*FPaths::GetPath(InLocalFilePath), *FPaths::GetBaseFilename(InLocalFilePath).Left(8));
+	TUniquePtr<FArchive> FileWriter(IFileManager::Get().CreateFileWriter(*TempFilePath));
+	if (!FileWriter.IsValid())
+	{
+		PrintResultInfo.ErrorMessages.Add(FText::Format(LOCTEXT("P4Client_PrintToFileOpenFailed", "Failed to open '{0}' for writing"), FText::FromString(TempFilePath)));
+		return false;
+	}
+
+	TArray<FString> Parameters;
+	Parameters.Add(TEXT("-q")); // Do not print the header, we only want the actual file contents
+	Parameters.Add(InDepotFile);
+
+	const EP4ClientUserFlags ClientUserFlags = bIsUnicode ? EP4ClientUserFlags::UnicodeServer : EP4ClientUserFlags::None;
+	FP4PrintToFileClientUser User(*FileWriter, LineEnd, OutRecordSet, ClientUserFlags, PrintResultInfo);
+
+	bool bSuccess = RunCommandWithClientUser(TEXT("print"), Parameters, User, InIsCancelled, OutConnectionDropped, RunFlags);
+	User.WritePendingText();
+
+	// A print that was cut short still returns its record, and not every record has a fileSize to check the length against
+	if (OutConnectionDropped || (InIsCancelled.IsBound() && InIsCancelled.Execute()))
+	{
+		PrintResultInfo.ErrorMessages.Add(FText::Format(LOCTEXT("P4Client_PrintToFileInterrupted", "Printing '{0}' was cancelled or lost its connection"), FText::FromString(InDepotFile)));
+		bSuccess = false;
+	}
+
+	if (!FileWriter->Close())
+	{
+		PrintResultInfo.ErrorMessages.Add(FText::Format(LOCTEXT("P4Client_PrintToFileWriteFailed", "Failed to write '{0}'"), FText::FromString(TempFilePath)));
+		bSuccess = false;
+	}
+	FileWriter.Reset();
+
+	if (bSuccess)
+	{
+		if (OutRecordSet.Num() != 1)
+		{
+			PrintResultInfo.ErrorMessages.Add(FText::Format(LOCTEXT("P4Client_PrintToFileMultipleFiles", "Expected one file to write to '{0}' but '{1}' matched {2} files"),
+				FText::FromString(InLocalFilePath), FText::FromString(InDepotFile), OutRecordSet.Num()));
+			bSuccess = false;
+		}
+		else
+		{
+			// The size is checked to catch a print that was cancelled or cut short part way through the file.
+			// fileSize is the number of bytes the server sends, after keyword expansion: text in unicode, utf8 and
+			// utf16 files is sent as UTF-8, as a unicode server connection is set to UTF-8.
+			const FString& SizeAsString = OutRecordSet[0](TEXT("fileSize"));
+			const int64 ExpectedSize = FCString::Atoi64(*SizeAsString);
+			if (!SizeAsString.IsEmpty() && User.GetServerBytesReceived() != ExpectedSize)
+			{
+				PrintResultInfo.ErrorMessages.Add(FText::Format(LOCTEXT("P4Client_PrintToFileIncomplete", "Received {0} of {1} bytes of '{2}'"),
+					User.GetServerBytesReceived(), ExpectedSize, FText::FromString(OutRecordSet[0](TEXT("depotFile")))));
+				bSuccess = false;
+			}
+		}
+	}
+
+#if PLATFORM_MAC || PLATFORM_LINUX
+	if (bSuccess && IsExecutableFileType(OutRecordSet[0](TEXT("type"))) && !SetExecutable(TempFilePath))
+	{
+		PrintResultInfo.ErrorMessages.Add(FText::Format(LOCTEXT("P4Client_PrintToFileExecutableFailed", "Failed to make '{0}' executable"), FText::FromString(TempFilePath)));
+		bSuccess = false;
+	}
+#endif
+
+	if (bSuccess && HasBlockingErrors(PrintResultInfo))
+	{
+		bSuccess = false;
+	}
+
+	if (bSuccess)
+	{
+		bSuccess = ReplaceFile(InLocalFilePath, TempFilePath, PrintResultInfo);
+	}
+
+	if (!bSuccess)
+	{
+		IFileManager::Get().Delete(*TempFilePath, false, false, true);
+	}
+
+	return bSuccess;
+}
+
+bool FPerforceConnection::ReplaceFile(const FString& InFilePath, const FString& InNewFilePath, FSourceControlResultInfo& OutResultInfo)
+{
+	IFileManager& FileManager = IFileManager::Get();
+
+	// IFileManager::Move's own retries take seconds and log errors, which callers that disabled error logging don't want.
+	// A short quiet retry still covers a file briefly held open by a virus scanner or indexer.
+	auto MoveQuietly = [&FileManager](const FString& InTo, const FString& InFrom)
+	{
+		const bool bReplace = false;
+		const bool bEvenIfReadOnly = false;
+		const bool bAttributes = false;
+		const bool bDoNotRetryOrError = true;
+		static constexpr float RetryDelaysSeconds[] = { 0.0f, 0.01f, 0.03f, 0.06f, 0.15f };
+		for (float RetryDelaySeconds : RetryDelaysSeconds)
+		{
+			FPlatformProcess::Sleep(RetryDelaySeconds);
+			if (FileManager.Move(*InTo, *InFrom, bReplace, bEvenIfReadOnly, bAttributes, bDoNotRetryOrError))
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+
+	// IFileManager::Move deletes the existing file before moving, which loses it if the move then fails, and can't delete a read-only file.
+	// The existing file is renamed aside instead, which works on a read-only file too, so that it can be put back as it was.
+	FString AsideFilePath;
+	if (FileManager.FileExists(*InFilePath))
+	{
+		AsideFilePath = FPaths::CreateTempFilename(*FPaths::GetPath(InFilePath), *FPaths::GetBaseFilename(InFilePath).Left(8));
+		if (!MoveQuietly(AsideFilePath, InFilePath))
+		{
+			OutResultInfo.ErrorMessages.Add(FText::Format(LOCTEXT("P4Client_ReplaceFileAsideFailed", "Failed to replace '{0}', it could not be renamed"), FText::FromString(InFilePath)));
+			return false;
+		}
+	}
+
+	if (!MoveQuietly(InFilePath, InNewFilePath))
+	{
+		OutResultInfo.ErrorMessages.Add(FText::Format(LOCTEXT("P4Client_ReplaceFileMoveFailed", "Failed to move '{0}' to '{1}'"), FText::FromString(InNewFilePath), FText::FromString(InFilePath)));
+		if (!AsideFilePath.IsEmpty() && !MoveQuietly(InFilePath, AsideFilePath))
+		{
+			OutResultInfo.ErrorMessages.Add(FText::Format(LOCTEXT("P4Client_ReplaceFileRestoreFailed", "The previous '{0}' was left at '{1}'"), FText::FromString(InFilePath), FText::FromString(AsideFilePath)));
+		}
+		return false;
+	}
+
+	if (!AsideFilePath.IsEmpty())
+	{
+		const bool bRequireExists = false;
+		const bool bEvenReadOnly = true;
+		const bool bQuiet = true;
+		FileManager.Delete(*AsideFilePath, bRequireExists, bEvenReadOnly, bQuiet);
+	}
+	return true;
+}
+
+const FString& FPerforceConnection::GetClientLineEnd(FSourceControlResultInfo& OutResultInfo, FOnIsCancelled InIsCancelled, bool& OutConnectionDropped)
+{
+	if (!ClientLineEnd.IsSet())
+	{
+		TArray<FString> Parameters;
+		Parameters.Add(TEXT("-o"));
+
+		FP4RecordSet Records;
+		FSourceControlResultInfo ResultInfo;
+		const bool bGotSpec = RunCommand(TEXT("client"), Parameters, Records, nullptr, ResultInfo, InIsCancelled, OutConnectionDropped, ERunCommandFlags::DisableCommandLogging);
+		if (!bGotSpec || OutConnectionDropped || Records[0](TEXT("LineEnd")).IsEmpty())
+		{
+			if (OutConnectionDropped)
+			{
+				OutResultInfo.Append(ResultInfo);
+			}
+
+			// Not kept, so that a failure such as an expired ticket doesn't decide the line endings of later prints
+			static const FString DefaultLineEnd = TEXT("local");
+			return DefaultLineEnd;
+		}
+
+		ClientLineEnd = Records[0](TEXT("LineEnd"));
+	}
+
+	return ClientLineEnd.GetValue();
+}
+
+bool FPerforceConnection::RunCommandWithClientUser(	const FString& InCommand, const TArray<FString>& InParameters, FP4ClientUser& InUser,
+													FOnIsCancelled InIsCancelled, bool& OutConnectionDropped, ERunCommandFlags RunFlags)
+{
 	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("FPerforceConnection::RunCommand_%s"), *InCommand));
 
 	if (!bEstablishedConnection || bDebugBreakConnection)
@@ -1522,29 +2010,20 @@ bool FPerforceConnection::RunCommand(	const FString& InCommand, const TArray<FSt
 	FP4KeepAlive KeepAlive(InIsCancelled);
 	P4Client.SetBreak(&KeepAlive);
 
-	OutRecordSet.Reset();
+	InUser.Records.Reset();
 
-	EP4ClientUserFlags ClientUserFlags = EP4ClientUserFlags::None;
-	ClientUserFlags |= bIsUnicode ? EP4ClientUserFlags::UnicodeServer : EP4ClientUserFlags::None;
-	ClientUserFlags |= OutData != nullptr ? EP4ClientUserFlags::CollectData : EP4ClientUserFlags::None;
-	
-	FP4ClientUser User(OutRecordSet, ClientUserFlags, OutResultInfo);
-	User.RecordWarningsIn(WarningPolicy.RecordedWarnings);
+	InUser.RecordWarningsIn(WarningPolicy.RecordedWarnings);
+
 	if (EnumHasAllFlags(RunFlags, ERunCommandFlags::Quiet))
 	{
-		User.SetQuiet();
+		InUser.SetQuiet();
 	}
 
-	RunClientCommand(FROM_TCHAR(*InCommand, bIsUnicode), &User);
+	RunClientCommand(FROM_TCHAR(*InCommand, bIsUnicode), &InUser);
 	if ( P4Client.Dropped() )
 	{
 		OutConnectionDropped = true;
 	}
-
-	if (OutData != nullptr)
-	{
-		*OutData = User.ReleaseData();
-	}	
 
 	P4Client.SetBreak(nullptr);
 
@@ -1560,12 +2039,12 @@ bool FPerforceConnection::RunCommand(	const FString& InCommand, const TArray<FSt
 	{
 		if (WarningPolicy.RecordedWarnings == nullptr || WarningPolicy.RecordedWarnings->IsEmpty())
 		{
-			SCCProvider.SetLastErrors(OutResultInfo.ErrorMessages);
+			SCCProvider.SetLastErrors(InUser.ResultInfo.ErrorMessages);
 		}
 		else
 		{
 			// Warnings the command tolerates are not errors of the connection
-			SCCProvider.SetLastErrors(UE::PerforceSourceControl::GetBlockingErrors(OutResultInfo, *WarningPolicy.RecordedWarnings, WarningPolicy.bTreatWarningsAsErrors));
+			SCCProvider.SetLastErrors(UE::PerforceSourceControl::GetBlockingErrors(InUser.ResultInfo, *WarningPolicy.RecordedWarnings, WarningPolicy.bTreatWarningsAsErrors));
 		}
 	}
 
@@ -1582,7 +2061,7 @@ bool FPerforceConnection::RunCommand(	const FString& InCommand, const TArray<FSt
 		}
 	}
 
-	return OutRecordSet.Num() > 0;
+	return InUser.Records.Num() > 0;
 }
 
 void FPerforceConnection::RunClientCommand(const char* InCommand, ClientUser* InUser)
@@ -2145,6 +2624,352 @@ bool FPerforceWarningSeverityTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("With TreatWarningsAsErrors a connection step keeps every message as an error"), Errors.Num(), 2);
 		TestEqual(TEXT("With TreatWarningsAsErrors a connection step tolerates nothing"), ToleratedWarnings.Num(), 0);
 	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPerforcePrintToFileTest, "System.SourceControl.Perforce.PrintToFile",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPerforcePrintToFileTest::RunTest(const FString& Parameters)
+{
+	ISourceControlProvider& Provider = ISourceControlModule::Get().GetProvider();
+	if (Provider.GetName() != FName(TEXT("Perforce")) || !Provider.IsAvailable())
+	{
+		AddInfo(TEXT("Skipped, the Perforce provider is not enabled and connected"));
+		return true;
+	}
+
+	FScopedPerforceConnection ScopedConnection(EConcurrency::Synchronous, static_cast<FPerforceSourceControlProvider&>(Provider));
+	if (!TestTrue(TEXT("Connected to Perforce"), ScopedConnection.IsValid()))
+	{
+		return false;
+	}
+	FPerforceConnection& Connection = ScopedConnection.GetConnection();
+
+	const FString OutputDir = FPaths::ConvertRelativePathToFull(FPaths::AutomationTransientDir() / TEXT("PerforcePrintToFile\u00C9mile"));
+	IFileManager::Get().DeleteDirectory(*OutputDir, false, true);
+	ON_SCOPE_EXIT
+	{
+		IFileManager::Get().DeleteDirectory(*OutputDir, false, true);
+	};
+
+#if PLATFORM_MAC || PLATFORM_LINUX
+	auto GetExecuteBits = [](const FString& InFilePath) -> int32
+	{
+		struct stat FileInfo;
+		return stat(TCHAR_TO_UTF8(*InFilePath), &FileInfo) == 0 ? int32(FileInfo.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) : -1;
+	};
+#endif
+
+	// Each revision the workspace has is printed and compared with the file 'p4 sync' wrote, which gets the same
+	// line endings, encoding and permissions as 'p4 print -o'
+	struct FEngineFile
+	{
+		const TCHAR* Path;
+		const TCHAR* ExpectedType;
+	};
+	const FEngineFile EngineFiles[] =
+	{
+		{ TEXT("Config/BaseEngine.ini"),										TEXT("text") },
+		{ TEXT("Build/Android/Prebuilt/bsdsignal/build.bat"),					TEXT("text+x") },
+		{ TEXT("Build/BatchFiles/Linux/Build.sh"),								TEXT("binary+Dx") },
+		{ TEXT("Build/Android/Java/gradle/gradlew"),							TEXT("binary") },
+		{ TEXT("Build/BatchFiles/Linux/dpkg-query.tps"),						TEXT("utf8") },
+		{ TEXT("Build/Mac/RadioEffectUnit/English.lproj/Localizable.strings"),	TEXT("utf16") },
+	};
+
+	FString FileForReadOnlyCheck;
+
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(EngineFiles); ++Index)
+	{
+		const TCHAR* EngineFile = EngineFiles[Index].Path;
+		const FString WorkspaceFile = FPaths::ConvertRelativePathToFull(FPaths::EngineDir() / EngineFile);
+		if (!IFileManager::Get().FileExists(*WorkspaceFile))
+		{
+			AddWarning(FString::Printf(TEXT("Skipped %s, which is not in the workspace"), EngineFile));
+			continue;
+		}
+
+		// The workspace file is only what 'p4 sync' wrote if the workspace has a revision of it, it isn't opened,
+		// and it wasn't edited without being opened ('p4 diff -se' returns a record for each such file)
+		{
+			FP4RecordSet StatRecords;
+			FP4RecordSet DiffRecords;
+			FSourceControlResultInfo StatResultInfo;
+			bool bStatConnectionDropped = false;
+			TArray<FString> StatParameters;
+			StatParameters.Add(WorkspaceFile);
+			Connection.RunCommand(TEXT("fstat"), StatParameters, StatRecords, StatResultInfo, FOnIsCancelled(), bStatConnectionDropped);
+
+			TArray<FString> DiffParameters;
+			DiffParameters.Add(TEXT("-se"));
+			DiffParameters.Add(WorkspaceFile);
+			FSourceControlResultInfo DiffResultInfo;
+			Connection.RunCommand(TEXT("diff"), DiffParameters, DiffRecords, DiffResultInfo, FOnIsCancelled(), bStatConnectionDropped);
+
+			// A diff that failed can't tell whether the file was edited, and returns no records either way
+			const bool bDiffFailed = bStatConnectionDropped || !DiffResultInfo.ErrorMessages.IsEmpty();
+
+			if (StatRecords.Num() != 1 || StatRecords[0](TEXT("haveRev")).IsEmpty() || !StatRecords[0](TEXT("action")).IsEmpty() || bDiffFailed || DiffRecords.Num() > 0)
+			{
+				AddInfo(FString::Printf(TEXT("Skipped %s, which is not a synced, unopened and unedited file of the connected workspace"), EngineFile));
+				continue;
+			}
+		}
+
+		const FString PrintedFile = OutputDir / FString::FromInt(Index) / FPaths::GetCleanFilename(EngineFile);
+		FP4RecordSet Records;
+		FSourceControlResultInfo ResultInfo;
+		bool bConnectionDropped = false;
+		if (!TestTrue(FString::Printf(TEXT("Printed %s"), EngineFile), Connection.PrintToFile(WorkspaceFile + TEXT("#have"), PrintedFile, Records, ResultInfo, FOnIsCancelled(), bConnectionDropped)))
+		{
+			for (const FText& ErrorMessage : ResultInfo.ErrorMessages)
+			{
+				AddError(ErrorMessage.ToString());
+			}
+			continue;
+		}
+		const FString& FileType = Records[0](TEXT("type"));
+		if (FileType != EngineFiles[Index].ExpectedType)
+		{
+			AddWarning(FString::Printf(TEXT("%s is now %s, so %s files are no longer covered"), EngineFile, *FileType, EngineFiles[Index].ExpectedType));
+		}
+		if (FileForReadOnlyCheck.IsEmpty())
+		{
+			FileForReadOnlyCheck = WorkspaceFile;
+		}
+
+		TArray64<uint8> Expected;
+		TArray64<uint8> Printed;
+		FFileHelper::LoadFileToArray(Expected, *WorkspaceFile);
+		FFileHelper::LoadFileToArray(Printed, *PrintedFile);
+		TestTrue(FString::Printf(TEXT("%s matches the workspace file"), EngineFile), Printed == Expected);
+
+#if PLATFORM_MAC || PLATFORM_LINUX
+		TestEqual(FString::Printf(TEXT("%s has the execute bits of the workspace file"), EngineFile), GetExecuteBits(PrintedFile), GetExecuteBits(WorkspaceFile));
+#endif
+	}
+
+	// Like 'p4 print -o', a print replaces a read-only file. This only tests something on Windows, where a read-only
+	// file can't be deleted; Mac and Linux replace it either way.
+	if (!FileForReadOnlyCheck.IsEmpty())
+	{
+		const FString ReadOnlyFile = OutputDir / TEXT("ReadOnly") / FPaths::GetCleanFilename(FileForReadOnlyCheck);
+		FFileHelper::SaveStringToFile(TEXT("Old"), *ReadOnlyFile);
+		IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
+		PlatformFile.SetReadOnly(*ReadOnlyFile, true);
+		ON_SCOPE_EXIT
+		{
+			// So that the output directory can be deleted if the print left the file read-only
+			PlatformFile.SetReadOnly(*ReadOnlyFile, false);
+		};
+
+		FP4RecordSet Records;
+		FSourceControlResultInfo ResultInfo;
+		bool bConnectionDropped = false;
+		const bool bPrinted = Connection.PrintToFile(FileForReadOnlyCheck + TEXT("#have"), ReadOnlyFile, Records, ResultInfo, FOnIsCancelled(), bConnectionDropped);
+		if (!TestTrue(TEXT("Printing over a read-only file succeeds"), bPrinted))
+		{
+			for (const FText& ErrorMessage : ResultInfo.ErrorMessages)
+			{
+				AddError(ErrorMessage.ToString());
+			}
+		}
+
+		TArray64<uint8> Expected;
+		TArray64<uint8> Printed;
+		FFileHelper::LoadFileToArray(Expected, *FileForReadOnlyCheck);
+		FFileHelper::LoadFileToArray(Printed, *ReadOnlyFile);
+		TestTrue(TEXT("The read-only file was replaced by the printed file"), Printed == Expected);
+	}
+
+	{
+		const FString KeptDir = OutputDir / TEXT("Kept");
+		const FString KeptFile = KeptDir / TEXT("Kept.txt");
+		FFileHelper::SaveStringToFile(TEXT("Kept"), *KeptFile);
+
+		FP4RecordSet Records;
+		FSourceControlResultInfo ResultInfo;
+		bool bConnectionDropped = false;
+		const FString NoRevision = FPaths::ConvertRelativePathToFull(FPaths::EngineDir() / EngineFiles[0].Path) + TEXT("#0");
+		TestFalse(TEXT("Printing a revision that does not exist fails"), Connection.PrintToFile(NoRevision, KeptFile, Records, ResultInfo, FOnIsCancelled(), bConnectionDropped));
+
+		FString KeptContents;
+		FFileHelper::LoadFileToString(KeptContents, *KeptFile);
+		TestEqual(TEXT("A failed print leaves the existing file as it was"), KeptContents, FString(TEXT("Kept")));
+
+		TArray<FString> FilesLeft;
+		IFileManager::Get().FindFiles(FilesLeft, *(KeptDir / TEXT("*")), true, false);
+		TestEqual(TEXT("A failed print leaves no temp file behind"), FilesLeft.Num(), 1);
+	}
+
+	if (!FileForReadOnlyCheck.IsEmpty())
+	{
+		const FString PrintedFile = OutputDir / TEXT("EarlierError") / FPaths::GetCleanFilename(FileForReadOnlyCheck);
+		FP4RecordSet Records;
+		FSourceControlResultInfo ResultInfo;
+		ResultInfo.ErrorMessages.Add(FText::FromString(TEXT("An error from an earlier command")));
+		bool bConnectionDropped = false;
+		TestTrue(TEXT("A print is not failed by errors already in its result"), Connection.PrintToFile(FileForReadOnlyCheck + TEXT("#have"), PrintedFile, Records, ResultInfo, FOnIsCancelled(), bConnectionDropped));
+		TestTrue(TEXT("A print after an earlier error writes the file"), IFileManager::Get().FileExists(*PrintedFile));
+		TestEqual(TEXT("A print keeps the errors already in its result"), ResultInfo.ErrorMessages.Num(), 1);
+	}
+
+	// Last, as cancelling can drop the connection
+	if (!FileForReadOnlyCheck.IsEmpty())
+	{
+		const FString CancelledDir = OutputDir / TEXT("Cancelled");
+		const FString CancelledFile = CancelledDir / FPaths::GetCleanFilename(FileForReadOnlyCheck);
+		FFileHelper::SaveStringToFile(TEXT("Kept"), *CancelledFile);
+
+		FP4RecordSet Records;
+		FSourceControlResultInfo ResultInfo;
+		bool bConnectionDropped = false;
+		const FOnIsCancelled IsCancelled = FOnIsCancelled::CreateLambda([]() { return true; });
+		TestFalse(TEXT("A cancelled print fails"), Connection.PrintToFile(FileForReadOnlyCheck + TEXT("#have"), CancelledFile, Records, ResultInfo, IsCancelled, bConnectionDropped));
+
+		FString KeptContents;
+		FFileHelper::LoadFileToString(KeptContents, *CancelledFile);
+		TestEqual(TEXT("A cancelled print leaves the existing file as it was"), KeptContents, FString(TEXT("Kept")));
+
+		TArray<FString> FilesLeft;
+		IFileManager::Get().FindFiles(FilesLeft, *(CancelledDir / TEXT("*")), true, false);
+		TestEqual(TEXT("A cancelled print leaves no temp file behind"), FilesLeft.Num(), 1);
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPerforcePrintToFileClientUserTest, "System.SourceControl.Perforce.PrintToFileClientUser",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPerforcePrintToFileClientUserTest::RunTest(const FString& Parameters)
+{
+	auto Print = [](const TCHAR* InFileType, EP4LineEnd InLineEnd, std::initializer_list<FAnsiStringView> InChunks, int64* OutBytesReceived = nullptr)
+	{
+		TArray<uint8> Written;
+		FMemoryWriter Writer(Written);
+		FP4RecordSet Records;
+		Records.AddDefaulted_GetRef().Add(TEXT("type"), InFileType);
+		FSourceControlResultInfo ResultInfo;
+		FP4PrintToFileClientUser User(Writer, InLineEnd, Records, EP4ClientUserFlags::None, ResultInfo);
+		for (FAnsiStringView Chunk : InChunks)
+		{
+			User.OutputText(Chunk.GetData(), Chunk.Len());
+		}
+		User.WritePendingText();
+		if (OutBytesReceived)
+		{
+			*OutBytesReceived = User.GetServerBytesReceived();
+		}
+		return Written;
+	};
+	auto TestBytes = [this](const TCHAR* InWhat, const TArray<uint8>& InActual, std::initializer_list<uint8> InExpected)
+	{
+		TestTrue(InWhat, InActual == TArray<uint8>(InExpected));
+	};
+
+	int64 BytesReceived = 0;
+	TestBytes(TEXT("A utf16 character split across chunks is converted whole, with CRLF line endings"),
+		Print(TEXT("utf16"), EP4LineEnd::CRLF, { "caf\xC3", "\xA9\nx\n" }, &BytesReceived),
+		{ 0xFF, 0xFE, 'c', 0, 'a', 0, 'f', 0, 0xE9, 0, '\r', 0, '\n', 0, 'x', 0, '\r', 0, '\n', 0 });
+	TestEqual(TEXT("The bytes received are the bytes the server sent, before conversion"), BytesReceived, int64(8));
+
+	TestBytes(TEXT("A 4-byte utf16 character split after its first byte is converted whole"),
+		Print(TEXT("utf16"), EP4LineEnd::LF, { "\xF0", "\x9F\x98\x80" }),
+		{ 0xFF, 0xFE, 0x3D, 0xD8, 0x00, 0xDE });
+
+	TestBytes(TEXT("A utf8 file gets a BOM"), Print(TEXT("utf8"), EP4LineEnd::LF, { "ab", "c" }), { 0xEF, 0xBB, 0xBF, 'a', 'b', 'c' });
+	TestBytes(TEXT("A utf8 file shorter than a BOM gets a BOM"), Print(TEXT("utf8"), EP4LineEnd::LF, { "a" }), { 0xEF, 0xBB, 0xBF, 'a' });
+	TestBytes(TEXT("A utf8 file that starts with a BOM split across chunks gets no second BOM"),
+		Print(TEXT("utf8+x"), EP4LineEnd::CRLF, { "\xEF", "\xBB\xBF" "a\n" }), { 0xEF, 0xBB, 0xBF, 'a', '\r', '\n' });
+	TestBytes(TEXT("An empty utf8 file stays empty"), Print(TEXT("utf8"), EP4LineEnd::LF, {}), {});
+	TestBytes(TEXT("A text file gets mac line endings"), Print(TEXT("text"), EP4LineEnd::CR, { "a\nb\n" }), { 'a', '\r', 'b', '\r' });
+
+	{
+		const bool bWasSet = p4tunable.IsSet("filesys.utf8bom") != 0;
+		const int32 OriginalLevel = p4tunable.GetLevel("filesys.utf8bom");
+		ON_SCOPE_EXIT
+		{
+			if (bWasSet)
+			{
+				p4tunable.Set(TCHAR_TO_ANSI(*FString::Printf(TEXT("filesys.utf8bom=%d"), OriginalLevel)));
+			}
+			else
+			{
+				p4tunable.Unset("filesys.utf8bom");
+			}
+		};
+
+		p4tunable.Set("filesys.utf8bom=0");
+		TestBytes(TEXT("filesys.utf8bom=0 writes a utf8 file without a BOM"), Print(TEXT("utf8"), EP4LineEnd::LF, { "ab" }), { 'a', 'b' });
+
+		p4tunable.Set("filesys.utf8bom=2");
+		if (PLATFORM_WINDOWS)
+		{
+			TestBytes(TEXT("filesys.utf8bom=2 writes a BOM on Windows"), Print(TEXT("utf8"), EP4LineEnd::LF, { "ab" }), { 0xEF, 0xBB, 0xBF, 'a', 'b' });
+		}
+		else
+		{
+			TestBytes(TEXT("filesys.utf8bom=2 writes no BOM outside Windows"), Print(TEXT("utf8"), EP4LineEnd::LF, { "ab" }), { 'a', 'b' });
+		}
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPerforceDownloadFileTest, "System.SourceControl.Perforce.DownloadFile",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPerforceDownloadFileTest::RunTest(const FString& Parameters)
+{
+	ISourceControlProvider& Provider = ISourceControlModule::Get().GetProvider();
+	if (Provider.GetName() != FName(TEXT("Perforce")) || !Provider.IsAvailable())
+	{
+		AddInfo(TEXT("Skipped, the Perforce provider is not enabled and connected"));
+		return true;
+	}
+
+	const FString TargetDir = FPaths::ConvertRelativePathToFull(FPaths::AutomationTransientDir() / TEXT("PerforceDownloadFile\u00C9mile"));
+	IFileManager::Get().DeleteDirectory(*TargetDir, false, true);
+	ON_SCOPE_EXIT
+	{
+		IFileManager::Get().DeleteDirectory(*TargetDir, false, true);
+	};
+
+	const FString SyncedFile = FPaths::ConvertRelativePathToFull(FPaths::EngineDir() / TEXT("Config/BaseEngine.ini"));
+	{
+		TSharedRef<FDownloadFile> Operation = ISourceControlOperation::Create<FDownloadFile>(TargetDir);
+		TestEqual(TEXT("Downloading a file succeeds"), Provider.Execute(Operation, TArray<FString>{ SyncedFile }, EConcurrency::Synchronous), ECommandResult::Succeeded);
+		TestTrue(TEXT("The downloaded file is in the target directory"), IFileManager::Get().FileSize(*(TargetDir / FPaths::GetCleanFilename(SyncedFile))) > 0);
+	}
+
+	const FString MissingFiles[] =
+	{
+		FPaths::ConvertRelativePathToFull(FPaths::EngineDir() / TEXT("Config/NotInTheDepotForDownloadFileTest.ini")),
+		SyncedFile + TEXT("@1"),
+	};
+	const bool bIsRegex = false;
+	AddExpectedError(TEXT("Failed to download '"), EAutomationExpectedErrorFlags::Contains, UE_ARRAY_COUNT(MissingFiles), bIsRegex);
+	for (const FString& MissingFile : MissingFiles)
+	{
+		const FString TargetFile = TargetDir / FPaths::GetCleanFilename(MissingFile);
+		FFileHelper::SaveStringToFile(TEXT("Old"), *TargetFile);
+
+		TSharedRef<FDownloadFile> Operation = ISourceControlOperation::Create<FDownloadFile>(TargetDir);
+		TestEqual(FString::Printf(TEXT("Downloading %s, which has no such revision, fails"), *MissingFile),
+			Provider.Execute(Operation, TArray<FString>{ MissingFile }, EConcurrency::Synchronous), ECommandResult::Failed);
+
+		FString Contents;
+		FFileHelper::LoadFileToString(Contents, *TargetFile);
+		TestEqual(FString::Printf(TEXT("A failed download of %s leaves the existing file as it was"), *MissingFile), Contents, FString(TEXT("Old")));
+		IFileManager::Get().Delete(*TargetFile);
+	}
+
+	TArray<FString> FilesLeft;
+	IFileManager::Get().FindFiles(FilesLeft, *(TargetDir / TEXT("*")), true, false);
+	TestEqual(TEXT("Failed downloads leave no temp file behind"), FilesLeft.Num(), 1);
 
 	return true;
 }

@@ -234,6 +234,28 @@ static bool IsDeleteAction(const FString& Action)
 	return Action == TEXT("delete") || Action == TEXT("move/delete") || Action == TEXT("deleted");
 }
 
+/** Gives a command an empty ResultInfo for one file, then appends that file's messages to the messages from before */
+class FScopedFileResultInfo
+{
+public:
+	explicit FScopedFileResultInfo(FSourceControlResultInfo& InResultInfo)
+		: ResultInfo(InResultInfo)
+		, EarlierResultInfo(MoveTemp(InResultInfo))
+	{
+		ResultInfo = FSourceControlResultInfo();
+	}
+
+	~FScopedFileResultInfo()
+	{
+		EarlierResultInfo.Append(ResultInfo);
+		ResultInfo = MoveTemp(EarlierResultInfo);
+	}
+
+private:
+	FSourceControlResultInfo& ResultInfo;
+	FSourceControlResultInfo EarlierResultInfo;
+};
+
 /**
  * Remove redundant errors (that contain a particular string) and also
  * update the commands success status if all errors were removed.
@@ -3448,58 +3470,41 @@ bool FPerforceDownloadFileWorker::Execute(FPerforceSourceControlCommand& InComma
 			bool bAllFilesDownloaded = InCommand.Files.Num() > 0;
 			for (const FString& TargetFilePath : InCommand.Files)
 			{
-				// First we will stream to a temp file before moving it to the final location if the download was successful.
-				// This will prevent us from overwriting files with partial data in case of an error.
-
-				Parameters.Add(TEXT("-o"));
-				const FString BaseFilename = FPaths::GetBaseFilename(TargetFilePath);
-				const FString TempFilePath = FPaths::CreateTempFilename(*FPaths::ProjectSavedDir(), *BaseFilename.Left(32));
-				Parameters.Add(TempFilePath);
-
-				Parameters.Add(TEXT("-q")); // Do not print the header, we only want the actual file contents
-				Parameters.Add(TargetFilePath);
-
-				const ERunCommandFlags Flags = Operation->ShouldLogToStdOutput() ? ERunCommandFlags::Default : ERunCommandFlags::DisableCommandLogging;
-
-				InCommand.bCommandSuccessful = Connection.RunCommand(	TEXT("print"), Parameters, Records, nullptr, InCommand.ResultInfo, 
-																		FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), 
-																		InCommand.bConnectionDropped, Flags);
-
-				const bool bMoveToInfo = true;
-				RemoveRedundantErrors(InCommand, TEXT(" - no such file(s)."), bMoveToInfo);
-				RemoveRedundantErrors(InCommand, TEXT(" - file(s) not on client"), bMoveToInfo);
-				RemoveRedundantErrors(InCommand, TEXT("' is not under client's root '"), bMoveToInfo);
-				RemoveRedundantErrors(InCommand, TEXT(" - no file(s) at that changelist number."), bMoveToInfo);
-				ReplaceErrors(InCommand, TEXT(" - must refer to client"), TEXT(" - no such depot!"), bMoveToInfo);
-
-				if (InCommand.bCommandSuccessful)
+				if (InCommand.IsCanceled() || InCommand.bConnectionDropped)
 				{
-					// To avoid Move() logging errors, first test if file exists
-					// This ensures we respect what's specified by the operation using ISourceControlOperation::ShouldLogErrors()
-					if (IFileManager::Get().FileExists(*TempFilePath))
-					{
-						const FString FinalTargetPath = TargetDirectory / FPaths::GetCleanFilename(TargetFilePath);
-						if (IFileManager::Get().Move(*FinalTargetPath, *TempFilePath) == false)
-						{
-							// Give error 
-							const FString ErrorMsg = FString::Printf(TEXT("Failed to move '%s' to '%s'"), *TempFilePath, *FinalTargetPath);
-							InCommand.ResultInfo.ErrorMessages.Add(FText::FromString(ErrorMsg));
-							InCommand.bCommandSuccessful = false;
-						}
-					}
-					else
-					{
-						// Give error 
-						const FString ErrorMsg = FString::Printf(TEXT("Failed to download '%s' to '%s'"), *TargetFilePath, *TempFilePath);
-						InCommand.ResultInfo.ErrorMessages.Add(FText::FromString(ErrorMsg));
-						InCommand.bCommandSuccessful = false;
-					}
+					InCommand.ResultInfo.ErrorMessages.Add(FText::Format(LOCTEXT("DownloadFileInterrupted", "Downloading stopped before '{0}', the operation was cancelled or lost its connection"), FText::FromString(TargetFilePath)));
+					bAllFilesDownloaded = false;
+					break;
 				}
 
-				bAllFilesDownloaded &= InCommand.bCommandSuccessful;
+				{
+					FScopedFileResultInfo FileResultInfo(InCommand.ResultInfo);
+
+					const FString FinalTargetPath = TargetDirectory / FPaths::GetCleanFilename(TargetFilePath);
+					const ERunCommandFlags Flags = Operation->ShouldLogToStdOutput() ? ERunCommandFlags::Default : ERunCommandFlags::DisableCommandLogging;
+
+					// UE-411479: written locally, not with 'p4 print -o'
+					const bool bDownloaded = Connection.PrintToFile(	TargetFilePath, FinalTargetPath, Records, InCommand.ResultInfo,
+																		FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled),
+																		InCommand.bConnectionDropped, Flags);
+					InCommand.bCommandSuccessful = bDownloaded;
+
+					const bool bMoveToInfo = true;
+					RemoveRedundantErrors(InCommand, TEXT(" - no such file(s)."), bMoveToInfo);
+					RemoveRedundantErrors(InCommand, TEXT(" - file(s) not on client"), bMoveToInfo);
+					RemoveRedundantErrors(InCommand, TEXT("' is not under client's root '"), bMoveToInfo);
+					RemoveRedundantErrors(InCommand, TEXT(" - no file(s) at that changelist number."), bMoveToInfo);
+					ReplaceErrors(InCommand, TEXT(" - must refer to client"), TEXT(" - no such depot!"), bMoveToInfo);
+
+					if (!bDownloaded && !InCommand.HasBlockingErrors())
+					{
+						InCommand.ResultInfo.ErrorMessages.Add(FText::Format(LOCTEXT("DownloadFileFailed", "Failed to download '{0}' to '{1}'"), FText::FromString(TargetFilePath), FText::FromString(FinalTargetPath)));
+					}
+
+					bAllFilesDownloaded &= bDownloaded;
+				}
 
 				// Keep the already allocated memory for future files to prevent reallocation
-				Parameters.Reset();
 				Records.Reset();
 			}
 
