@@ -3797,6 +3797,7 @@ TSharedRef<SListView<FChangelistTreeItemPtr>> SSourceControlChangelistsWidget::C
 		.OnGenerateRow(this, &SSourceControlChangelistsWidget::OnGenerateRow)
 		.SelectionMode(ESelectionMode::Multi)
 		.OnContextMenuOpening(this, &SSourceControlChangelistsWidget::OnOpenContextMenu)
+		.OnMouseButtonDoubleClick(this, &SSourceControlChangelistsWidget::OnItemDoubleClicked)
 		.HeaderRow
 		(
 			SNew(SHeaderRow)
