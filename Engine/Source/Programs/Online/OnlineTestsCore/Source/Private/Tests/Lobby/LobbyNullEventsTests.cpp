@@ -301,7 +301,7 @@ LOBBY_NULL_EVENTS_TEST_CASE("Null CreateLobby, JoinLobby with a new LocalName, t
 			// Pins current Null behaviour: FLobbiesNull emits no lobby events (differs from the ILobbies docs; see file header).
 			CheckNoLobbyEvents(*EventLog, "JoinLobby");
 		});
-	// Cleanup: Null removes only the last LocalName (hidden case in LobbyNullJoinTests.cpp); the other entry goes away with the per-case services instance.
+	// Cleanup: Null LeaveLobby removes the lobby under every LocalName (LeaveLobby case in LobbyNullJoinTests.cpp).
 	AddLeaveLobbyStep(LoginPipeline, AccountId, LobbyId);
 	LoginPipeline.EmplaceLambda([EventLog, &EventHandles](const IOnlineServicesPtr& OnlineSubsystem)
 		{

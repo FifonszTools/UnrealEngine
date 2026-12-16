@@ -126,13 +126,22 @@ private:
 		return RemoveLobbyFromName(Lobby->Data->LocalName);
 	}
 
+	// Removes the lobby under every local name it is held by (JoinLobby can add a second name for the same lobby).
 	// returns true if a named lobby was removed
 	bool RemoveLobbyFromId(const FLobbyId& LobbyId)
 	{
 		TSharedPtr<FLobbyNull> Lobby = GetLobby(LobbyId);
 		if(Lobby)
 		{
-			int32 NumRemoved = NamedLobbies.Remove(Lobby->Data->LocalName);
+			int32 NumRemoved = 0;
+			for (TMap<FName, TSharedRef<FLobbyNull>>::TIterator It = NamedLobbies.CreateIterator(); It; ++It)
+			{
+				if (It.Value() == Lobby)
+				{
+					It.RemoveCurrent();
+					++NumRemoved;
+				}
+			}
 			AllLobbies.Remove(LobbyId);
 			return NumRemoved > 0;
 		}

@@ -135,7 +135,7 @@ LOBBY_NULL_JOIN_TEST_CASE("Null JoinLobby with a new LocalName joins the lobby t
 			// Pins current FLobbiesNull::GetJoinedLobbies behaviour: one entry per NamedLobbies key, so A and B both list the lobby.
 			CHECK(CountJoinedEntries(OnlineSubsystem, AccountId, LobbyId) == 2);
 		});
-	// Cleanup: Null removes only the last LocalName (see hidden case below); the other entry goes away with the per-case services instance.
+	// Cleanup: Null LeaveLobby removes the lobby under every LocalName (see the LeaveLobby case below).
 	AddLeaveLobbyStep(LoginPipeline, AccountId, LobbyId);
 
 	RunToCompletion();
@@ -177,7 +177,7 @@ LOBBY_NULL_JOIN_TEST_CASE("Null JoinLobby with a LocalName already in use fails 
 			// The failed join adds no entry: still one per name (A, B).
 			CHECK(CountJoinedEntries(OnlineSubsystem, AccountId, LobbyId) == 2);
 		});
-	// Cleanup: Null removes only the last LocalName (see hidden case below); the other entry goes away with the per-case services instance.
+	// Cleanup: Null LeaveLobby removes the lobby under every LocalName (see the LeaveLobby case below).
 	AddLeaveLobbyStep(LoginPipeline, AccountId, LobbyId);
 
 	RunToCompletion();
@@ -220,7 +220,7 @@ LOBBY_NULL_JOIN_TEST_CASE("Null JoinLobby with a LobbyId that was never created 
 			REQUIRE(JoinUnknownResult->IsError());
 			CHECK(JoinUnknownResult->GetErrorValue() == UE::Online::Errors::RequestFailure());
 		});
-	// Cleanup: Null removes only the last LocalName (see hidden case below); the other entry goes away with the per-case services instance.
+	// Cleanup: Null LeaveLobby removes the lobby under every LocalName (see the LeaveLobby case below).
 	AddLeaveLobbyStep(LoginPipeline, AccountId, LobbyId);
 
 	RunToCompletion();
@@ -261,15 +261,13 @@ LOBBY_NULL_JOIN_TEST_CASE("Null JoinLobby with bPresenceEnabled fails with Inval
 			REQUIRE(JoinNoPresenceResult.IsSet());
 			CHECK_OP(JoinNoPresenceResult.GetValue());
 		});
-	// Cleanup: Null removes only the last LocalName (see hidden case below); the other entry goes away with the per-case services instance.
+	// Cleanup: Null LeaveLobby removes the lobby under every LocalName (see the LeaveLobby case below).
 	AddLeaveLobbyStep(LoginPipeline, AccountId, LobbyId);
 
 	RunToCompletion();
 }
 
-// [.] Null bug FORT-1215123: FLobbiesNull::RemoveLobbyFromId removes only the lobby's last LocalName, so a lobby joined
-// under 2 local names stays in GetJoinedLobbies after LeaveLobby. Un-hide when fixed.
-LOBBY_NULL_JOIN_TEST_CASE("Null LeaveLobby for every local name removes the lobby from GetJoinedLobbies", "[.]")
+LOBBY_NULL_JOIN_TEST_CASE("Null LeaveLobby removes the lobby under every local name from GetJoinedLobbies")
 {
 	if (GetServiceType() != UE::Online::EOnlineServices::Null || !PLATFORM_DESKTOP)
 	{
@@ -304,11 +302,10 @@ LOBBY_NULL_JOIN_TEST_CASE("Null LeaveLobby for every local name removes the lobb
 			REQUIRE_OP(JoinResult.GetValue());
 			REQUIRE(CountJoinedEntries(OnlineSubsystem, AccountId, LobbyId) == 2);
 		});
-	// One LeaveLobby per local name (A and B).
-	AddLeaveLobbyStep(LoginPipeline, AccountId, LobbyId);
 	AddLeaveLobbyStep(LoginPipeline, AccountId, LobbyId);
 	LoginPipeline.EmplaceLambda([&AccountId, &LobbyId](const IOnlineServicesPtr& OnlineSubsystem)
 		{
+			// One LeaveLobby removes every local name (A and B).
 			CHECK(CountJoinedEntries(OnlineSubsystem, AccountId, LobbyId) == 0);
 		});
 
