@@ -3,9 +3,9 @@
 
 #pragma once
 
-#include "QueryEngine/Fiber.h"
-#include "QueryEngine/QueryContextImpl.h"
+#include "QueryEngine/QueryExecutor.h"
 #include "QueryEngine/QueryHandleIdentity.h"
+#include "QueryEngine/QueryList.h"
 #include "QueryEngine/QuerySession.h"
 
 #include "Containers/Array.h"
@@ -31,40 +31,12 @@ struct FHandleEntry
 	const FDataItemType* Type = nullptr;
 	FIoHash SchemaHash; // Of Type when the content was saved. Zero if Type is null.
 	void* Object = nullptr; // Live object, a cache: loaded from the content when first read. Null if Type is packed, as the content is read in place.
-};
 
-struct FExecutingQuery
-{
-	FExecutingQuery(FExecutionRecord& InRecord, IQuerySession& Session, const FQueryRegistration& InRegistration, FFiberPool& FiberPool)
-		: Record(InRecord)
-		, Registration(InRegistration)
-		, Context(Session, InRecord.Request.Identity, InRegistration)
-		, Fiber(FiberPool, [this]() { Run(); })
-	{
-	}
+	// The first of the queries that have a result in which they opened the handle, see FOpenerLink
+	FOpenerLink* FirstOpener = nullptr;
 
-	void Run()
-	{
-		Registration.Invoke(Registration.Function, Context, MakeHandleIdentity(Record.Request.Identity, 0), MakeMemoryView(Record.Request.Arguments));
-	}
-
-	FExecutionRecord& Record;
-
-	const FQueryRegistration& Registration;
-
-	FQueryContext Context;
-
-	FFiber Fiber;
-
-	// Pending handle the session wakes the query on: the end of the forwards from the one it suspended on
-	FIoHash WaitingOnIdentity;
-};
-
-// A suspect query that was requested, and how far through its recorded opens the check has got
-struct FSuspectCheck
-{
-	FExecutionRecord* Record = nullptr;
-	int32 NumOpensChecked = 0;
+	// Queued and checked queries that go no further until the handle is bound. Only a pending handle that is not forwarded has any.
+	TQueryList<FExecutionRecord> Waiting;
 };
 
 class FQuerySession final : public IQuerySession
@@ -111,7 +83,11 @@ protected:
 
 private:
 	// Calls the function of every FQueryRegistrar, then finalizes every registration. Can be called again.
-	void RegisterQueries();
+	// True if a query the session had already has another ReuseResult than before.
+	bool RegisterQueries();
+
+	// True if a type in SchemaHashes has another schema hash than the one there, which is then replaced
+	bool UpdateSchemaHashes();
 
 	// Null if no query with the base identity is registered
 	const FQueryRegistration* FindRegistration(const FIoHash& BaseIdentity) const;
@@ -126,22 +102,20 @@ private:
 	// Queues the query to run, and demands its input handles.
 	void QueueToRun(FExecutionRecord& Record);
 
-	// Moves every check in SuspectChecks as far as it can go. A check requests each handle the old run opened, in
-	// order, and stops at one that is not finalized yet. If every one has the content hash the old run saw, the
-	// query's handles are bound to the content hashes of the old result and it is completed without running.
-	// At the first that differs the query is queued to run.
-	void AdvanceSuspectChecks();
+	// Moves each of RecordsToAdvance as far as it can go, until there is none
+	void AdvanceRecords();
 
-	bool AreInputsFilled(const FQueryRequest& Request);
+	// Starts the queued query if each of its inputs is finalized. If not, it waits on the first that is not.
+	void AdvanceQueuedQuery(FExecutionRecord& Record);
 
-	// PendingQueries -> ReadyToExecute, for those with all inputs filled
-	void StartReadyPendingQueries();
+	// Requests each handle the old run of the suspect query opened, in order. The query waits on one that is not
+	// finalized yet. If every one has the content hash the old run saw, the query's handles are bound to the content
+	// hashes of the old result and it is completed without running. At the first that differs the query is queued to run.
+	void AdvanceSuspectCheck(FExecutionRecord& Record);
 
-	// Moves the query's WaitingOnIdentity to the end of its forwards, and requests that handle. False if it is finalized.
-	bool WaitOnForwardEnd(FExecutingQuery& Query);
-
-	// WaitingForDependency -> ReadyToExecute, for those waiting on one of the handles, unless it was forwarded to a pending one
-	void WakeWaitingQueries(const TArray<FIoHash>& FilledIdentities);
+	// The handle was finalized or forwarded. What waits on it goes on, unless it was forwarded to a handle that is
+	// pending, which they then wait on.
+	void OnHandleBound(const FIoHash& Identity);
 
 	void DestroyLiveObjects();
 
@@ -152,7 +126,7 @@ private:
 	FHandleEntry& GetPendingHandleEntry(const FIoHash& Identity);
 
 	// Pending to orphaned, for each of OldHandles that is not in NewHandles, and its metadata.
-	// Asserts that no query waits on one: what led it there should have run again first.
+	// Asserts that no queued or checked query waits on one: what led it there should have run again first.
 	void OrphanHandles(const TArray<FIoHash>& OldHandles, const TArray<FIoHash>& NewHandles);
 
 	// The entry at the end of the forwarding chain. Asserts that none on the way is orphaned.
@@ -187,17 +161,24 @@ private:
 	bool bRegistering = false;
 
 	TMap<FIoHash, TUniquePtr<FExecutionRecord>> ExecutionRecords;
+
+	// Each query that completed a run while it was registered as external, in the order they first did
+	TArray<FExecutionRecord*> ExternalRecords;
 	TMap<FIoHash, FHandleEntry> Handles;
 	TMap<FIoHash, TArray64<uint8>> Contents;
 
 	// By Ness type name: each type a query opened a handle as
 	TMap<FString, const FDataItemType*> SchemaTypes;
 
-	// Before the queries that run on its fibers, so that it outlives them
-	FFiberPool FiberPool;
+	// Each type a query opened a handle as or finalized one with, and its schema hash at the time
+	TMap<const FDataItemType*, FIoHash> SchemaHashes;
 
-	TArray<FSuspectCheck> SuspectChecks;
-	TArray<FExecutionRecord*> PendingQueries;
-	TArray<TUniquePtr<FExecutingQuery>> WaitingForDependency;
-	TArray<TUniquePtr<FExecutingQuery>> ReadyToExecute;
+	FQueryExecutor Executor;
+
+	// Queued and checked queries to look at: new ones, and those that waited on a handle that is now finalized
+	TQueryList<FExecutionRecord> RecordsToAdvance;
+
+	// Number of queries that are queued, and that are checked
+	int32 NumQueued = 0;
+	int32 NumChecking = 0;
 };

@@ -90,6 +90,19 @@ struct FQueryResult
 	FIoHash ReuseResult; // FQueryRegistration::GetReuseResult when the query ran
 };
 
+struct FExecutionRecord;
+
+// Of a query that has a result, one for each handle it opened: where it is among the queries that opened that handle
+struct FOpenerLink
+{
+	FExecutionRecord* Opener = nullptr;
+
+	FOpenerLink* Next = nullptr;
+
+	// Null of the first, which the handle points to
+	FOpenerLink* Previous = nullptr;
+};
+
 struct FExecutionRecord
 {
 	EQueryExecutionState State = EQueryExecutionState::Requested;
@@ -99,6 +112,20 @@ struct FExecutionRecord
 
 	// Handles the last run made, its output first. Kept when the result is not.
 	TArray<FIoHash> CreatedHandles;
+
+	// One for each of Result.OpenedHandles, in order. Not resized while linked: the links point into it.
+	TArray<FOpenerLink> OpenerLinks;
+
+	// Where the session goes on from when it next looks at the query: those before it need no more looking at.
+	// Of a queued query, the index of the first of its inputs that may not be finalized.
+	// Of one that is checked, the index of the first handle the old run opened that is still to compare.
+	int32 NextDependencyIndex = 0;
+
+	// The one after it in the list it is in, see TQueryList
+	FExecutionRecord* Next = nullptr;
+
+	// The session has it among its external queries
+	bool bListedAsExternal = false;
 };
 
 // A completed query registered as EQueryValidation::External

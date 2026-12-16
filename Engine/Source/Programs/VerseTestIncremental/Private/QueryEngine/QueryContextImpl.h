@@ -38,9 +38,6 @@ public:
 	// Types the query read handles as, each once
 	TArray<const FDataItemType*> OpenedTypes;
 
-	// Handles finalized or forwarded since the fiber was last resumed
-	TArray<FIoHash> FilledIdentities;
-
 	// Handle the query suspended on, zero if none
 	FIoHash WaitingOnIdentity;
 

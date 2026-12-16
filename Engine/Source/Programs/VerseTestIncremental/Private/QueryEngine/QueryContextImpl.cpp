@@ -65,28 +65,24 @@ void FQueryContext::FinalizeHandle(const FIoHash& Identity, TArray64<uint8>&& Sa
 {
 	CheckProducesHandle(Identity);
 	Session.FinalizeDataItem(Identity, MoveTemp(Saved), Type);
-	FilledIdentities.Add(Identity);
 }
 
 void FQueryContext::FinalizeHandleBytes(const FIoHash& Identity, TArray64<uint8>&& Bytes)
 {
 	CheckProducesHandle(Identity);
 	Session.FinalizeDataItemBytes(Identity, MoveTemp(Bytes));
-	FilledIdentities.Add(Identity);
 }
 
 void FQueryContext::FinalizeHandleEmpty(const FIoHash& Identity)
 {
 	CheckProducesHandle(Identity);
 	Session.FinalizeEmptyDataItem(Identity);
-	FilledIdentities.Add(Identity);
 }
 
 void FQueryContext::FinalizeHandleForward(const FIoHash& Identity, const FIoHash& Target)
 {
 	CheckProducesHandle(Identity);
 	Session.ForwardDataItem(Identity, Target);
-	FilledIdentities.Add(Identity);
 }
 
 FIoHash FQueryContext::CreateHandleIdentity()

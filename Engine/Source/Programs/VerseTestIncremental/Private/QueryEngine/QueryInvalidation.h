@@ -3,8 +3,8 @@
 
 #pragma once
 
+#include "Containers/ArrayView.h"
 #include "Containers/Map.h"
-#include "Containers/Set.h"
 #include "Containers/UnrealString.h"
 #include "IO/IoHash.h"
 #include "Templates/UniquePtr.h"
@@ -13,6 +13,12 @@ struct FDataItemType;
 struct FExecutionRecord;
 struct FHandleEntry;
 class FQueryRegistration;
+
+// Links the query among the openers of each handle its result says it opened. It must not be linked.
+void LinkOpenedHandles(FExecutionRecord& Record, TMap<FIoHash, FHandleEntry>& Handles);
+
+// Unlinks the query from the openers of the handles it opened, and empties its result
+void DropQueryResult(FExecutionRecord& Record, TMap<FIoHash, FHandleEntry>& Handles);
 
 /**
  * The stale check, run at the start of a build. Runs no query.
@@ -24,5 +30,9 @@ class FQueryRegistration;
  * So does every completed query that produced a typed value saved with a schema hash its type no longer has.
  * Every completed query that opened a handle of a stale or suspect query becomes suspect, and keeps its result.
  * The handles of both are set back to pending with no content hash.
+ *
+ * Only the queries in ChangedExternalQueries and those that opened a handle of an invalidated query are looked at,
+ * unless bCheckEveryQuery: pass it when a ReuseResult or a schema hash may not be what a result was made with.
+ * With VerseIncremental.PedanticInvalidation, asserts that the states are those a check of every query gives.
  */
-void InvalidateQueries(TMap<FIoHash, TUniquePtr<FExecutionRecord>>& ExecutionRecords, TMap<FIoHash, FHandleEntry>& Handles, const TMap<FString, const FDataItemType*>& SchemaTypes, const TMap<FIoHash, TUniquePtr<FQueryRegistration>>& Registrations, const TSet<FIoHash>& ChangedExternalQueries);
+void InvalidateQueries(TMap<FIoHash, TUniquePtr<FExecutionRecord>>& ExecutionRecords, TMap<FIoHash, FHandleEntry>& Handles, const TMap<FString, const FDataItemType*>& SchemaTypes, const TMap<FIoHash, TUniquePtr<FQueryRegistration>>& Registrations, TConstArrayView<FIoHash> ChangedExternalQueries, bool bCheckEveryQuery);

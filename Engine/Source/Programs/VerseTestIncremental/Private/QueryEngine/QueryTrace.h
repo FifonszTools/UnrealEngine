@@ -4,11 +4,21 @@
 #pragma once
 
 #include "HAL/Platform.h"
+#include "HAL/UnrealMemory.h"
+#include "IO/IoHash.h"
 
 // Events of the VerseQuery trace channel, which VerseQueryTraceView reads.
 // An execution is one run of a query on a fiber. Its id is unique among the executions that have not ended.
 namespace QueryTrace
 {
+	// The id of the execution of a query: a query has one execution at a time
+	inline uint64 GetExecutionId(const FIoHash& QueryIdentity)
+	{
+		uint64 ExecutionId;
+		FMemory::Memcpy(&ExecutionId, QueryIdentity.GetBytes(), sizeof(ExecutionId));
+		return ExecutionId;
+	}
+
 	// The execution exists and is ready for its first turn
 	void Start(uint64 ExecutionId, const ANSICHAR* QueryName);
 
