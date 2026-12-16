@@ -442,9 +442,23 @@ EM_BOOL FWasmInputInterface::KeyCallbackBrowserThread(int eventType, const Emscr
 	if (processingBehavior == WASM_INPUT_EVENT_PROCESS_SUPPRESS_ACTION_NO) return EM_FALSE;
 
 	// This is where we decide which keys should be suppressed from getting the default browser event handling behavior.
-	// If we do not suppress a KeyDown event, it gets transformed to a KeyPress event in the browser. In practically all cases, this is
-	// desirable. Browsers don't do any default navigation activities on KeyDown or KeyUp events, only on KeyPress events, so suppress
-	// browser's default event handling only on KeyPresses. By default, try to be minimal and only suppress the fewest amount of inputs.
+	// Suppressing a KeyDown also cancels its KeyPress, so most keys are only suppressed on KeyPress.
+	// Ctrl/Alt/Meta shortcuts run on KeyDown, so suppress those there, but only when the canvas itself has focus.
+	const bool bCanvasFocused = EM_ASM_INT({return document.activeElement === Module['canvas'] ? 1 : 0;}) != 0;
+	const bool bGameHasKeyboard = bCanvasFocused || pointerlockStatus.isActive || fullscreenStatus.isFullscreen;
+	if (eventType == EMSCRIPTEN_EVENT_KEYDOWN && bGameHasKeyboard)
+	{
+		// Mac Option and Windows AltGr (reported as Ctrl+Alt) type characters, so they are not shortcuts.
+		static const bool bIsMacBrowser = EM_ASM_INT({return /Mac|iPhone|iPad/.test(navigator.platform) ? 1 : 0;}) != 0;
+		const bool bAltShortcut = e->altKey && !e->ctrlKey && !bIsMacBrowser;
+		const bool bCtrlShortcut = e->ctrlKey && !e->altKey;
+		const bool bFunctionKey = e->code[0] == 'F' && e->code[1] >= '0' && e->code[1] <= '9'; // Leave F5, F11, F12 etc. to the browser
+		if ((bCtrlShortcut || bAltShortcut || e->metaKey) && !bFunctionKey)
+		{
+			return EM_TRUE;
+		}
+	}
+
 	if (eventType == EMSCRIPTEN_EVENT_KEYPRESS)
 	{
 		if (pointerlockStatus.isActive // If we have pointer lock, take keyboard input exclusively (browser overrides esc key though)
