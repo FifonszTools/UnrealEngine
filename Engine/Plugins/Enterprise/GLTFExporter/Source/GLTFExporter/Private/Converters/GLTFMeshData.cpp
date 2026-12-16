@@ -88,6 +88,10 @@ FGLTFMeshData::FGLTFMeshData(const USkeletalMesh* SkeletalMesh, const USkeletalM
 #if WITH_EDITOR
 	const IMeshMergeUtilities& MeshMergeUtilities = FModuleManager::Get().LoadModuleChecked<IMeshMergeModule>("MeshMergeUtilities").GetUtilities();
 	FStaticMeshAttributes(Description).Register();
+
+	// RetrieveMeshDescription crashes when a section refers to a material slot that does not exist (for example, after a script
+	// removed the slot). The description then stays empty, and the mesh data is not used for baking.
+	const bool bCanRetrieveMeshDescription = !FGLTFMeshUtilities::HasSectionWithMissingMaterialSlot(SkeletalMesh, LODIndex);
 #endif
 
 	if (SkeletalMeshComponent != nullptr)
@@ -96,11 +100,15 @@ FGLTFMeshData::FGLTFMeshData(const USkeletalMesh* SkeletalMesh, const USkeletalM
 
 #if WITH_EDITOR
 		PrimitiveData = { SkeletalMeshComponent };
-		MeshMergeUtilities.RetrieveMeshDescription(SkeletalMeshComponent, LODIndex, Description, true);
 
-		// Unlike for a static mesh component, the mesh description is retrieved in component space. Material baking expects it
-		// in world space when it is baked with the component's primitive data.
-		FStaticMeshOperations::ApplyTransform(Description, PrimitiveData.LocalToWorld);
+		if (bCanRetrieveMeshDescription)
+		{
+			MeshMergeUtilities.RetrieveMeshDescription(SkeletalMeshComponent, LODIndex, Description, true);
+
+			// Unlike for a static mesh component, the mesh description is retrieved in component space. Material baking expects it
+			// in world space when it is baked with the component's primitive data.
+			FStaticMeshOperations::ApplyTransform(Description, PrimitiveData.LocalToWorld);
+		}
 #endif
 	}
 	else
@@ -115,7 +123,8 @@ FGLTFMeshData::FGLTFMeshData(const USkeletalMesh* SkeletalMesh, const USkeletalM
 		// Writing a custom utility function that would work on a "standalone" skeletal mesh is problematic
 		// since we would need to implement an equivalent of USkinnedMeshComponent::GetCPUSkinnedVertices too.
 
-		if (UWorld* World = GEditor->GetEditorWorldContext().World())
+		UWorld* World = GEditor->GetEditorWorldContext().World();
+		if (World != nullptr && bCanRetrieveMeshDescription)
 		{
 			FActorSpawnParameters SpawnParams;
 			SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
