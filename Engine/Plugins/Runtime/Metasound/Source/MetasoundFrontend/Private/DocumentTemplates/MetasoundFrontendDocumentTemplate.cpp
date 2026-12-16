@@ -27,9 +27,14 @@ bool FMetaSoundFrontendDocumentTemplate::ConfigureDocument(FMetaSoundFrontendDoc
 	// (ex. MetaSound sources need  the source interface to properly initialize a null-rendering
 	// MetaSound generator.)
 	TArray<FMetasoundFrontendVersion> InitVersions = ISearchEngine::Get().FindUClassDefaultInterfaceVersions(OutBuilder.GetBuilderClassPath());
-	FModifyInterfaceOptions Options({ }, MoveTemp(InitVersions));
-	const bool bInterfacesModified = OutBuilder.ModifyInterfaces(MoveTemp(Options));
-	ensureMsgf(bInterfacesModified, TEXT("Failed to apply default interfaces when configuring default MetaSound template"));
+
+	// A class with no default interfaces, such as a Patch, has nothing to add to the cleared document.
+	if (!InitVersions.IsEmpty())
+	{
+		FModifyInterfaceOptions Options({ }, MoveTemp(InitVersions));
+		const bool bInterfacesModified = OutBuilder.ModifyInterfaces(MoveTemp(Options));
+		ensureMsgf(bInterfacesModified, TEXT("Failed to apply default interfaces when configuring default MetaSound template"));
+	}
 
 	return true;
 }
