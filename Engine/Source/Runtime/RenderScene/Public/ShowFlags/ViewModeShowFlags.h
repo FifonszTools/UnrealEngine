@@ -61,5 +61,5 @@
 	FixedFlag(0, FrontBackFace, NSLOCTEXT("UnrealEd", "FrontBackFace", "Front/Back Face"), .DefaultOn = EShowFlagInitModes::None) \
 	FixedFlag(0, RandomColor, NSLOCTEXT("UnrealEd", "RandomColor", "RandomColor"), .DefaultOn = EShowFlagInitModes::None)
 
-UE_DECLARE_MODULAR_SHOW_FLAGS(FViewModeShowFlags, VIEW_MODE_SHOW_FLAGS, ENGINE_API)
+UE_DECLARE_MODULAR_SHOW_FLAGS(FViewModeShowFlags, VIEW_MODE_SHOW_FLAGS, RENDERSCENE_API)
 #undef VIEW_MODE_SHOW_FLAGS

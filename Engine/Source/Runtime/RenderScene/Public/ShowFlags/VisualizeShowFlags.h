@@ -82,5 +82,5 @@
 	FixedFlag(0, VisualizeShadowCasters, NSLOCTEXT("UnrealEd", "VisualizeShadowCasters", "Visualize VSM Shadow Casters"), .DefaultOn = EShowFlagInitModes::None, .Group = SFG_Hidden) \
 	FixedFlag(0, VisualizeFarShadowCasters, NSLOCTEXT("UnrealEd", "VisualizeFarShadowCasters", "Visualize Far Shadow Casters"), .DefaultOn = EShowFlagInitModes::None, .Group = SFG_Hidden)
 
-UE_DECLARE_MODULAR_SHOW_FLAGS(FVisualizeShowFlags, VISUALIZE_SHOW_FLAGS, ENGINE_API)
+UE_DECLARE_MODULAR_SHOW_FLAGS(FVisualizeShowFlags, VISUALIZE_SHOW_FLAGS, RENDERSCENE_API)
 #undef VISUALIZE_SHOW_FLAGS

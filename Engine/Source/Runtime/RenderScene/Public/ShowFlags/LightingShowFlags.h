@@ -74,5 +74,5 @@
 	/** Contribution from sky light, not fixed in Shipping because it's exposed in SceneCapture */ \
 	Flag(SkyLighting, NSLOCTEXT("UnrealEd", "SkyLightingSF", "Sky Lighting"), .Group = SFG_LightTypes)
 
-UE_DECLARE_MODULAR_SHOW_FLAGS(FLightingShowFlags, LIGHTING_SHOW_FLAGS, ENGINE_API)
+UE_DECLARE_MODULAR_SHOW_FLAGS(FLightingShowFlags, LIGHTING_SHOW_FLAGS, RENDERSCENE_API)
 #undef LIGHTING_SHOW_FLAGS

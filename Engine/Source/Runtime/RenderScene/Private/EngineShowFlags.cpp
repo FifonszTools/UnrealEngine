@@ -12,6 +12,13 @@
 #include "Misc/TransactionallySafeRWLock.h"
 #include "Async/Async.h"
 #include "Modules/ModuleManager.h"
+#include "ShowFlags/DebugShowFlags.h"
+#include "ShowFlags/EditorShowFlags.h"
+#include "ShowFlags/LightingShowFlags.h"
+#include "ShowFlags/PostProcessShowFlags.h"
+#include "ShowFlags/PrimitiveShowFlags.h"
+#include "ShowFlags/ViewModeShowFlags.h"
+#include "ShowFlags/VisualizeShowFlags.h"
 
 static const TCHAR* const ShowFlagConsoleVariableHelp =
 	TEXT("Allows to override a specific showflag (works in editor and game, \"show\" only works in game and UI only in editor)\n")
@@ -1011,3 +1018,10 @@ int32 FShowFlagByName::GetIndex() const
 
 // Registration broadcasts OnCustomShowFlagRegistered, so keep this after its definition
 UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FCoreShowFlags, , SFG_Normal)
+UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FPostProcessShowFlags, , SFG_PostProcess)
+UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FLightingShowFlags, , SFG_LightingFeatures)
+UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FPrimitiveShowFlags, , SFG_Advanced)
+UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FEditorShowFlags, , SFG_Advanced)
+UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FViewModeShowFlags, , SFG_Hidden)
+UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FVisualizeShowFlags, , SFG_Visualize)
+UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FDebugShowFlags, , SFG_Developer)

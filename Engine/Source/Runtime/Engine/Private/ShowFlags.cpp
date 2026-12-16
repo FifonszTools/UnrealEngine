@@ -16,14 +16,6 @@
 #include "ShowFlags/ViewModeShowFlags.h"
 #include "ShowFlags/VisualizeShowFlags.h"
 
-UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FPostProcessShowFlags, , SFG_PostProcess)
-UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FLightingShowFlags, , SFG_LightingFeatures)
-UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FPrimitiveShowFlags, , SFG_Advanced)
-UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FEditorShowFlags, , SFG_Advanced)
-UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FViewModeShowFlags, , SFG_Hidden)
-UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FVisualizeShowFlags, , SFG_Visualize)
-UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FDebugShowFlags, , SFG_Developer)
-
 void ApplyViewMode(EViewModeIndex ViewModeIndex, bool bPerspective, FEngineShowFlags& EngineShowFlags)
 {
 	bool bPostProcessing = true;

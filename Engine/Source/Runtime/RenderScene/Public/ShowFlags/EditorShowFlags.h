@@ -74,5 +74,5 @@
 	/** Render objects with colors based on what the actors coloring handlers provides */ \
 	FixedFlag(0, ActorColoration, NSLOCTEXT("UnrealEd", "ActorColorationSF", "Actor Coloration"), .DefaultOn = EShowFlagInitModes::None, .Group = SFG_Transient)
 
-UE_DECLARE_MODULAR_SHOW_FLAGS(FEditorShowFlags, EDITOR_SHOW_FLAGS, ENGINE_API)
+UE_DECLARE_MODULAR_SHOW_FLAGS(FEditorShowFlags, EDITOR_SHOW_FLAGS, RENDERSCENE_API)
 #undef EDITOR_SHOW_FLAGS

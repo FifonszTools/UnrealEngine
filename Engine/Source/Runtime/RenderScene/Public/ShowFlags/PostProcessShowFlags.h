@@ -59,5 +59,5 @@
 	/** Whether to render in stereoscopic 3d, not fixed in Shipping because it's used by StereoRendering */ \
 	Flag(StereoRendering, NSLOCTEXT("UnrealEd", "StereoRenderingSF", "Stereoscopic Rendering"), .DefaultOn = EShowFlagInitModes::None, .Group = SFG_Hidden, .PresetModes = EShowFlagPresetModes::OffWithDisableAdvancedFeatures)
 
-UE_DECLARE_MODULAR_SHOW_FLAGS(FPostProcessShowFlags, POST_PROCESS_SHOW_FLAGS, ENGINE_API)
+UE_DECLARE_MODULAR_SHOW_FLAGS(FPostProcessShowFlags, POST_PROCESS_SHOW_FLAGS, RENDERSCENE_API)
 #undef POST_PROCESS_SHOW_FLAGS

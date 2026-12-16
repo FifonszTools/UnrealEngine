@@ -60,5 +60,5 @@
 	FixedFlag(0, Wireframe, NSLOCTEXT("UnrealEd", "WireframeSF", "Wireframe"), .DefaultOn = EShowFlagInitModes::None, .Group = SFG_Hidden) \
 	FixedFlag(1, Materials, NSLOCTEXT("UnrealEd", "MaterialsSF", "Materials"), .Group = SFG_Hidden)
 
-UE_DECLARE_MODULAR_SHOW_FLAGS(FPrimitiveShowFlags, PRIMITIVE_SHOW_FLAGS, ENGINE_API)
+UE_DECLARE_MODULAR_SHOW_FLAGS(FPrimitiveShowFlags, PRIMITIVE_SHOW_FLAGS, RENDERSCENE_API)
 #undef PRIMITIVE_SHOW_FLAGS

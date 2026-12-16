@@ -44,5 +44,5 @@
 	/** Input Debug Visualizer */ \
 	FixedFlag(0, InputDebugVisualizer, NSLOCTEXT("UnrealEd", "InputDebugVisualizer", "Input Debug Visualizer"), .Group = SFG_Hidden)
 
-UE_DECLARE_MODULAR_SHOW_FLAGS(FDebugShowFlags, DEBUG_SHOW_FLAGS, ENGINE_API)
+UE_DECLARE_MODULAR_SHOW_FLAGS(FDebugShowFlags, DEBUG_SHOW_FLAGS, RENDERSCENE_API)
 #undef DEBUG_SHOW_FLAGS
