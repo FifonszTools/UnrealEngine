@@ -549,6 +549,19 @@ void SPanelHelpButton::Construct(const FArguments& InArgs)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+TSharedRef<SWidget> SPanelHelpButton::MakeTabWellHelpButton(FOnGetPanelHelpContent InOnGetContent)
+{
+	return SNew(SBox)
+		.VAlign(VAlign_Center)
+		.Padding(FMargin(0.0f, 0.0f, 4.0f, 0.0f))
+		[
+			SNew(SPanelHelpButton)
+			.OnGetContent(MoveTemp(InOnGetContent))
+		];
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 EVisibility SPanelHelpButton::GetAutoVisibility() const
 {
 	if (TSharedPtr<SDockTab> Tab = ParentTabWeak.Pin())

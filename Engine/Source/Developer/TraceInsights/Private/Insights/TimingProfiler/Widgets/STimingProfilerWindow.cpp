@@ -98,6 +98,8 @@ void STimingProfilerWindow::Reset()
 {
 	if (FrameTrack)
 	{
+		// A new session starts on Game frames again, as a new window does.
+		FrameTrack->SetSelectedFrameType(TraceFrameType_Game);
 		FrameTrack->Reset();
 	}
 
@@ -148,20 +150,6 @@ void STimingProfilerWindow::Reset()
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-// The help button shown at the right side of a panel tab's tab well (for the foreground tab).
-static TSharedRef<SWidget> MakeTabWellHelpButton(FOnGetPanelHelpContent InOnGetContent)
-{
-	return SNew(SBox)
-		.VAlign(VAlign_Center)
-		.Padding(FMargin(0.0f, 0.0f, 4.0f, 0.0f))
-		[
-			SNew(SPanelHelpButton)
-			.OnGetContent(InOnGetContent)
-		];
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-
 BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 TSharedRef<SDockTab> STimingProfilerWindow::SpawnTab_FramesTrack(const FSpawnTabArgs& Args)
 {
@@ -172,7 +160,7 @@ TSharedRef<SDockTab> STimingProfilerWindow::SpawnTab_FramesTrack(const FSpawnTab
 		.TabRole(ETabRole::PanelTab)
 		.TabWellContentRight()
 		[
-			MakeTabWellHelpButton(FOnGetPanelHelpContent::CreateStatic(&SFrameTrack::GetPanelHelpContent))
+			SPanelHelpButton::MakeTabWellHelpButton(FOnGetPanelHelpContent::CreateStatic(&SFrameTrack::GetPanelHelpContent))
 		]
 		[
 			SAssignNew(FrameTrack, SFrameTrack)
@@ -209,7 +197,7 @@ TSharedRef<SDockTab> STimingProfilerWindow::SpawnTab_TimingView(const FSpawnTabA
 		.TabRole(ETabRole::PanelTab)
 		.TabWellContentRight()
 		[
-			MakeTabWellHelpButton(FOnGetPanelHelpContent::CreateStatic(&STimingView::GetPanelHelpContent))
+			SPanelHelpButton::MakeTabWellHelpButton(FOnGetPanelHelpContent::CreateStatic(&STimingView::GetPanelHelpContent))
 		]
 		[
 			SAssignNew(TimingView, STimingView, FInsightsManagerTabs::TimingProfilerTabId)

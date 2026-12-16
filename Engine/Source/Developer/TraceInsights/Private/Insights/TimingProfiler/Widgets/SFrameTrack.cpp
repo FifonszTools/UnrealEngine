@@ -12,9 +12,13 @@
 #include "Modules/ModuleManager.h"
 #include "Rendering/DrawElements.h"
 #include "Styling/AppStyle.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SScrollBar.h"
+#include "Widgets/Text/STextBlock.h"
 
 // TraceServices
 #include "Common/ProviderLock.h"
@@ -41,6 +45,7 @@
 #include "Insights/TimingProfiler/Tracks/ThreadTimingTrack.h"
 #include "Insights/TimingProfiler/ViewModels/FrameStatsHelper.h"
 #include "Insights/TimingProfiler/ViewModels/FrameTrackHelper.h"
+#include "Insights/TimingProfiler/ViewModels/FrameTypeViewModel.h"
 #include "Insights/TimingProfiler/ViewModels/ThreadTimingSharedState.h"
 #include "Insights/TimingProfiler/Widgets/STimingProfilerWindow.h"
 #include "Insights/TimingProfilerCommon.h"
@@ -79,22 +84,27 @@ SFrameTrack::~SFrameTrack()
 		}
 	}
 
-	TSharedPtr<FTimingProfilerManager> ProfilerManager = FTimingProfilerManager::Get();
-	TSharedPtr<STimingProfilerWindow> ProfilerWindow = ProfilerManager.IsValid() ? ProfilerManager->GetProfilerWindow() : nullptr;
-	if (ProfilerWindow.IsValid())
+	TArray<uint32> TimerIds;
+	for (TSharedPtr<FFrameTrackSeries>& Series : AllSeries)
 	{
-		TArray<uint32> TimerIds;
-		for (TSharedPtr<FFrameTrackSeries>& Series : AllSeries)
+		if (Series->Is<FTimerFrameStatsTrackSeries>())
 		{
-			if (Series->Is<FTimerFrameStatsTrackSeries>())
-			{
-				TimerIds.Add(Series->As<FTimerFrameStatsTrackSeries>().GetTimerId());
-			}
+			TimerIds.Add(Series->As<FTimerFrameStatsTrackSeries>().GetTimerId());
 		}
-		AllSeries.Reset();
-		for (uint32 TimerId : TimerIds)
+	}
+
+	// Only a graph with timer series reaches the Timing Insights window, so a graph of another tab never does.
+	if (TimerIds.Num() > 0)
+	{
+		TSharedPtr<FTimingProfilerManager> ProfilerManager = FTimingProfilerManager::Get();
+		TSharedPtr<STimingProfilerWindow> ProfilerWindow = ProfilerManager.IsValid() ? ProfilerManager->GetProfilerWindow() : nullptr;
+		if (ProfilerWindow.IsValid())
 		{
-			ProfilerWindow->OnTimerAddedToGraphsChanged(TimerId);
+			AllSeries.Reset();
+			for (uint32 TimerId : TimerIds)
+			{
+				ProfilerWindow->OnTimerAddedToGraphsChanged(TimerId);
+			}
 		}
 	}
 }
@@ -124,6 +134,10 @@ void SFrameTrack::Reset()
 	bZoomTimingViewOnFrameSelection = Settings.IsAutoZoomOnFrameSelectionEnabled();
 
 	AnalysisSyncNextTimestamp = 0;
+	for (TOptional<int32>& FrameCount : LastFrameCounts)
+	{
+		FrameCount.Reset();
+	}
 
 	bShowUpperThresholdLine = Settings.IsShowUpperThresholdLineEnabled();
 	bShowLowerThresholdLine = Settings.IsShowLowerThresholdLineEnabled();
@@ -186,7 +200,7 @@ FPanelHelpContent SFrameTrack::GetPanelHelpContent()
 
 	Content.WhatLines.Add(NSLOCTEXT("InsightsPanelHelp", "Frames_What1", "Each bar is a frame. The taller the bar, the more time that frame took."));
 	Content.WhatLines.Add(NSLOCTEXT("InsightsPanelHelp", "Frames_What2", "When zoomed out, one bar represents several frames and shows the slowest of them."));
-	Content.WhatLines.Add(NSLOCTEXT("InsightsPanelHelp", "Frames_What3", "Game and rendering frames are shown in the same view and either type can be toggled off."));
+	Content.WhatLines.Add(NSLOCTEXT("InsightsPanelHelp", "Frames_What3", "One frame type is shown at a time. Pick it in the dropdown in the corner."));
 
 	Content.WhyLines.Add(NSLOCTEXT("InsightsPanelHelp", "Frames_Why1", "Your frames should be consistently under the lower (green) threshold line for best performance, and never above the upper (red) line."));
 	Content.WhyLines.Add(NSLOCTEXT("InsightsPanelHelp", "Frames_Why2", "A bar much taller than the ones next to it is a hitch, and usually worth clicking first."));
@@ -235,6 +249,47 @@ FPanelHelpContent SFrameTrack::GetPanelHelpContent()
 
 void SFrameTrack::Construct(const FArguments& InArgs)
 {
+	SAssignNew(FallbackHelpButton, SPanelHelpButton)
+	.OnGetContent(this, &SFrameTrack::GetHelpContent)
+	.bVisibleOnlyWhenTabWellHidden(true)
+	.BackgroundBrush(FInsightsStyle::GetBrush("PanelHelp.Background")) // opaque rounded backing over the custom-painted track
+	.FixedSize(22.0f);
+
+	FrameTypeControl =
+		SNew(SBorder)
+		.BorderImage(FInsightsStyle::GetBrush("PanelHelp.Background")) // opaque backing over the custom-painted track
+		.Padding(FMargin(4.0f, 0.0f))
+		[
+			SNew(SComboButton)
+			.ComboButtonStyle(FAppStyle::Get(), "SimpleComboButton")
+			.ContentPadding(FMargin(0.0f, 1.0f))
+			.ToolTipText(LOCTEXT("FrameTypeComboToolTip", "The frame type the graph shows."))
+			.OnGetMenuContent(this, &SFrameTrack::MakeFrameTypeMenu)
+			.ButtonContent()
+			[
+				SNew(SHorizontalBox)
+
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.Text(this, &SFrameTrack::GetSelectedFrameTypeText)
+				]
+
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
+				[
+					SNew(SImage)
+					.Image(FAppStyle::GetBrush("Icons.FilledCircle"))
+					.DesiredSizeOverride(FVector2D(12.0, 12.0))
+					.ColorAndOpacity(this, &SFrameTrack::GetSelectedFrameTypeColor)
+				]
+			]
+		];
+
 	ChildSlot
 	[
 		SNew(SOverlay)
@@ -253,21 +308,19 @@ void SFrameTrack::Construct(const FArguments& InArgs)
 			.OnUserScrolled(this, &SFrameTrack::HorizontalScrollBar_OnUserScrolled)
 		]
 
-		// The button sits in the top corner opposite to the vertical axis labels
-		// (initially left, as the labels start on the right side; see Tick).
+		// The corner controls, in both tabs, in the top corner opposite to the vertical axis labels (see Tick).
+		// Whenever the tab well shows, the in panel help button collapses and the dropdown moves to the edge.
 		+ SOverlay::Slot()
-		.Expose(HelpButtonSlot)
+		.Expose(CornerControlsSlot)
 		.HAlign(HAlign_Left)
 		.VAlign(VAlign_Top)
-		.Padding(FMargin(6.0f, 6.0f, 6.0f, 0.0f)) // top offset clears the horizontal scrollbar
+		.Padding(FMargin(0.0f, 6.0f, 0.0f, 0.0f)) // top offset clears the horizontal scrollbar
 		[
-			SAssignNew(FallbackHelpButton, SPanelHelpButton)
-			.OnGetContent_Static(&SFrameTrack::GetPanelHelpContent)
-			.bVisibleOnlyWhenTabWellHidden(true)
-			.BackgroundBrush(FInsightsStyle::GetBrush("PanelHelp.Background")) // opaque rounded backing over the custom-painted track
-			.FixedSize(22.0f)
+			SAssignNew(CornerControlsBox, SHorizontalBox)
 		]
 	];
+
+	PlaceCornerControls(false);
 
 	UpdateHorizontalScrollBar();
 
@@ -355,14 +408,10 @@ void SFrameTrack::UnregisterTimingViewCallbacks()
 
 void SFrameTrack::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
 {
-	// Keep the help button in the top corner opposite to the vertical axis labels.
-	if (HelpButtonSlot)
+	// Keep the corner controls in the top corner opposite to the vertical axis labels.
+	if (bCornerControlsOnRightSide != bDrawVerticalAxisLabelsOnLeftSide)
 	{
-		const EHorizontalAlignment DesiredHAlign = bDrawVerticalAxisLabelsOnLeftSide ? HAlign_Right : HAlign_Left;
-		if (HelpButtonSlot->GetHorizontalAlignment() != DesiredHAlign)
-		{
-			HelpButtonSlot->SetHorizontalAlignment(DesiredHAlign);
-		}
+		PlaceCornerControls(bDrawVerticalAxisLabelsOnLeftSide);
 	}
 
 	TSharedPtr<STimingView> OldTimingView = TimingViewWeak.Pin();
@@ -425,6 +474,7 @@ void SFrameTrack::Tick(const FGeometry& AllottedGeometry, const double InCurrent
 				TSharedPtr<FFrameTrackSeries> SeriesPtr = FindOrAddSeries(static_cast<ETraceFrameType>(FrameType));
 
 				int32 NumFrames = static_cast<int32>(FramesProvider.GetFrameCount(static_cast<ETraceFrameType>(FrameType)));
+				LastFrameCounts[FrameType] = NumFrames;
 				if (NumFrames > ViewportX.GetMaxValue())
 				{
 					ViewportX.SetMinMaxInterval(0, NumFrames);
@@ -436,6 +486,13 @@ void SFrameTrack::Tick(const FGeometry& AllottedGeometry, const double InCurrent
 						bAutoZoom = true;
 					}
 				}
+			}
+		}
+		else
+		{
+			for (TOptional<int32>& FrameCount : LastFrameCounts)
+			{
+				FrameCount.Reset();
 			}
 		}
 	}
@@ -474,6 +531,7 @@ TSharedRef<FFrameTrackSeries> SFrameTrack::FindOrAddSeries(ETraceFrameType Frame
 	TSharedRef<FFrameTrackSeries> SeriesRef = MakeShared<FFrameTrackSeries>(FrameType);
 	SeriesRef->SetColor(FFrameTrackDrawHelper::GetColorByFrameType(FrameType));
 	SeriesRef->SetName(FFrameTrackDrawHelper::FrameTypeToText(FrameType));
+	SeriesRef->SetVisibility(FrameType == SelectedFrameType);
 	AllSeries.Add(SeriesRef);
 	return SeriesRef;
 }
@@ -816,8 +874,9 @@ int32 SFrameTrack::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeom
 
 		NumDrawSamples = Helper.GetNumDrawSamples();
 
-		TSharedPtr<FFrameTrackSeries> GameFrameSeries = FindSeries(TraceFrameType_Game);
-		if (GameFrameSeries.IsValid())
+		// The horizontal axis counts frames of the selected type, so the range is located in the series of that type.
+		TSharedPtr<FFrameTrackSeries> SelectedFrameSeries = FindSeries(SelectedFrameType);
+		if (SelectedFrameSeries.IsValid())
 		{
 			TSharedPtr<STimingView> TimingView = GetTimingView();
 			if (TimingView.IsValid())
@@ -825,7 +884,7 @@ int32 SFrameTrack::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeom
 				// Highlight the area corresponding to viewport of Timing View.
 				const double StartTime = TimingView->GetViewport().GetStartTime();
 				const double EndTime = TimingView->GetViewport().GetEndTime();
-				Helper.DrawHighlightedInterval(*GameFrameSeries, StartTime, EndTime);
+				Helper.DrawHighlightedInterval(*SelectedFrameSeries, StartTime, EndTime);
 			}
 		}
 
@@ -841,12 +900,14 @@ int32 SFrameTrack::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeom
 
 				for (const FUserAnnotation& Annotation : AnnotationStore->GetAllAnnotations())
 				{
-					if (!Annotation.bVisible || Annotation.GameFrameNumber == 0)
+					// The horizontal axis counts frames of the selected type, so the marker stands at the frame number of that type.
+					const uint32 FrameNumber = (SelectedFrameType == TraceFrameType_Rendering) ? Annotation.RenderFrameNumber : Annotation.GameFrameNumber;
+					if (!Annotation.bVisible || FrameNumber == 0)
 					{
 						continue;
 					}
 
-					const float X = ViewportX.GetOffsetForValue(static_cast<int32>(Annotation.GameFrameNumber));
+					const float X = ViewportX.GetOffsetForValue(static_cast<int32>(FrameNumber));
 					if (X >= -HeadW && X <= ViewWidth + HeadW)
 					{
 						const FLinearColor HeadColor(Annotation.Color.R, Annotation.Color.G, Annotation.Color.B, 0.9f);
@@ -957,7 +1018,19 @@ int32 SFrameTrack::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeom
 				CX = TooltipSizeX;
 			}
 
-			constexpr float BoxY = 11.0f;
+			// The corner controls draw over the graph, so a tooltip that would pass under them moves down below them.
+			float BoxY = 11.0f;
+			if (CornerControlsSlot && CornerControlsBox.IsValid())
+			{
+				const FMargin CornerPadding = CornerControlsSlot->GetPadding();
+				const float CornerWidth = static_cast<float>(CornerControlsBox->GetDesiredSize().X);
+				const float CornerBottom = CornerPadding.Top + static_cast<float>(CornerControlsBox->GetDesiredSize().Y);
+				const float CornerLeft = bCornerControlsOnRightSide ? ViewportX.GetSize() - CornerPadding.Right - CornerWidth : CornerPadding.Left;
+				if (CX - TooltipSizeX < CornerLeft + CornerWidth && CX + TooltipSizeX > CornerLeft && BoxY < CornerBottom)
+				{
+					BoxY = FMath::RoundToFloat(CornerBottom) + 2.0f;
+				}
+			}
 			constexpr float BoxH = 26.0f;
 			constexpr float LineDY = 12.0f;
 
@@ -1541,73 +1614,65 @@ FCursorReply SFrameTrack::OnCursorQuery(const FGeometry& MyGeometry, const FPoin
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+static TSharedRef<SWidget> MakeColorDotMenuWidget(FLinearColor InIconColor, FText InText)
+{
+	return SNew(SHorizontalBox)
+
+	+ SHorizontalBox::Slot()
+	.FillWidth(1.0f)
+	.VAlign(VAlign_Center)
+	[
+		SNew(STextBlock)
+		.Text(MoveTemp(InText))
+	]
+
+	+ SHorizontalBox::Slot()
+	.Padding(FMargin(8.0f, 0.0f, 8.0f, 0.0f))
+	.AutoWidth()
+	.VAlign(VAlign_Center)
+	[
+		SNew(SImage)
+		.Image(FAppStyle::GetBrush("Icons.FilledCircle"))
+		.DesiredSizeOverride(FVector2D(12.0, 12.0))
+		.ColorAndOpacity(InIconColor)
+	];
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void SFrameTrack::ShowContextMenu(const FPointerEvent& MouseEvent)
 {
 	const bool bShouldCloseWindowAfterMenuSelection = true;
 	FMenuBuilder MenuBuilder(bShouldCloseWindowAfterMenuSelection, NULL);
 
-	auto CreateSeriesMenuWidget = [](FLinearColor InIconColor, FText InText) -> TSharedRef<SWidget>
-	{
-		return SNew(SHorizontalBox)
+	BuildContextMenu(MenuBuilder);
 
-		+ SHorizontalBox::Slot()
-		.FillWidth(1.0f)
-		.VAlign(VAlign_Center)
-		[
-			SNew(STextBlock)
-			.Text(InText)
-		]
+	TSharedRef<SWidget> MenuWidget = MenuBuilder.MakeWidget();
 
-		+ SHorizontalBox::Slot()
-		.Padding(FMargin(8.0f, 0.0f, 8.0f, 0.0f))
-		.AutoWidth()
-		.VAlign(VAlign_Center)
-		[
-			SNew(SImage)
-			.Image(FAppStyle::GetBrush("Icons.FilledCircle"))
-			.DesiredSizeOverride(FVector2D(12.0, 12.0))
-			.ColorAndOpacity(InIconColor)
-		];
-	};
+	FWidgetPath EventPath = MouseEvent.GetEventPath() != nullptr ? *MouseEvent.GetEventPath() : FWidgetPath();
+	const FVector2f ScreenSpacePosition = MouseEvent.GetScreenSpacePosition();
+	FSlateApplication::Get().PushMenu(SharedThis(this), EventPath, MenuWidget, ScreenSpacePosition, FPopupTransitionEffect::ContextMenu);
+}
 
-	MenuBuilder.BeginSection("Frames", LOCTEXT("ContextMenu_Section_Frames", "Frames"));
-	{
-		FUIAction Action_ShowGameFrames
-		(
-			FExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_ShowFrameSeries_Execute, TraceFrameType_Game),
-			FCanExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_ShowFrameSeries_CanExecute, TraceFrameType_Game),
-			FIsActionChecked::CreateSP(this, &SFrameTrack::ContextMenu_ShowFrameSeries_IsChecked, TraceFrameType_Game)
-		);
-		MenuBuilder.AddMenuEntry
-		(
-			Action_ShowGameFrames,
-			CreateSeriesMenuWidget(
-				FLinearColor(0.3f, 0.3f, 0.7f, 1.0f),
-				LOCTEXT("ContextMenu_ShowGameFrames", "Game Frames")),
-			NAME_None,
-			LOCTEXT("ContextMenu_ShowGameFrames_Desc", "Shows/hides the Game frames."),
-			EUserInterfaceActionType::ToggleButton
-		);
+////////////////////////////////////////////////////////////////////////////////////////////////////
 
-		FUIAction Action_ShowRenderingFrames
-		(
-			FExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_ShowFrameSeries_Execute, TraceFrameType_Rendering),
-			FCanExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_ShowFrameSeries_CanExecute, TraceFrameType_Rendering),
-			FIsActionChecked::CreateSP(this, &SFrameTrack::ContextMenu_ShowFrameSeries_IsChecked, TraceFrameType_Rendering)
-		);
-		MenuBuilder.AddMenuEntry
-		(
-			Action_ShowRenderingFrames,
-			CreateSeriesMenuWidget(
-				FLinearColor(0.7f, 0.3f, 0.3f, 1.0f),
-				LOCTEXT("ContextMenu_ShowRenderingFrames", "Rendering Frames")),
-			NAME_None,
-			LOCTEXT("ContextMenu_ShowRenderingFrames_Desc", "Shows/hides the Rendering frames."),
-			EUserInterfaceActionType::ToggleButton
-		);
-	}
-	MenuBuilder.EndSection();
+void SFrameTrack::BuildContextMenu(FMenuBuilder& MenuBuilder)
+{
+	BuildTimersMenuSection(MenuBuilder);
 
+	MenuBuilder.AddSeparator();
+
+	BuildThresholdsMenuSection(MenuBuilder);
+
+	BuildZoomMenuSection(MenuBuilder);
+
+	CreateSelectedFrameMenu(MenuBuilder);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SFrameTrack::BuildTimersMenuSection(FMenuBuilder& MenuBuilder)
+{
 	MenuBuilder.BeginSection("Timers", LOCTEXT("ContextMenu_Section_Timers", "Timers"));
 
 	for (TSharedPtr<FFrameTrackSeries> Series : AllSeries)
@@ -1629,7 +1694,7 @@ void SFrameTrack::ShowContextMenu(const FPointerEvent& MouseEvent)
 		MenuBuilder.AddMenuEntry
 		(
 			Action_ShowFrameStatsSeries,
-			CreateSeriesMenuWidget(TimerSeries.GetColor(), TimerSeries.GetName()),
+			MakeColorDotMenuWidget(TimerSeries.GetColor(), TimerSeries.GetName()),
 			NAME_None,
 			FText::Format(LOCTEXT("ContextMenu_ShowFrameStatsSeries_Desc", "Shows/hides the {0} timer series."), TimerSeries.GetName()),
 			EUserInterfaceActionType::ToggleButton
@@ -1637,9 +1702,12 @@ void SFrameTrack::ShowContextMenu(const FPointerEvent& MouseEvent)
 	}
 
 	MenuBuilder.EndSection();
+}
 
-	MenuBuilder.AddSeparator();
+////////////////////////////////////////////////////////////////////////////////////////////////////
 
+void SFrameTrack::BuildThresholdsMenuSection(FMenuBuilder& MenuBuilder)
+{
 	MenuBuilder.AddSubMenu
 	(
 		LOCTEXT("ContextMenu_ThresholdsSubMenu", "Setup Thresholds"),
@@ -1648,50 +1716,199 @@ void SFrameTrack::ShowContextMenu(const FPointerEvent& MouseEvent)
 		false,
 		FSlateIcon()
 	);
+}
 
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SFrameTrack::BuildZoomMenuSection(FMenuBuilder& MenuBuilder)
+{
 	MenuBuilder.BeginSection("Zoom", LOCTEXT("ContextMenu_Section_Zoom", "Zoom"));
 	{
-		FUIAction Action_AutoZoom
-		(
-			FExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_AutoZoom_Execute),
-			FCanExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_AutoZoom_CanExecute),
-			FIsActionChecked::CreateSP(this, &SFrameTrack::ContextMenu_AutoZoom_IsChecked)
-		);
-		MenuBuilder.AddMenuEntry
-		(
-			LOCTEXT("ContextMenu_AutoZoom", "Auto Zoom"),
-			LOCTEXT("ContextMenu_AutoZoom_Desc", "Enables auto zoom. Makes the entire session time range to fit into the Frames track's view."),
-			FSlateIcon(),
-			Action_AutoZoom,
-			NAME_None,
-			EUserInterfaceActionType::ToggleButton
-		);
+		BuildAutoZoomMenuEntry(MenuBuilder, LOCTEXT("ContextMenu_AutoZoom_Desc", "Enables auto zoom. Makes the entire session time range to fit into the Frames track's view."));
+		BuildZoomTimingViewMenuEntry(MenuBuilder);
+	}
+	MenuBuilder.EndSection();
+}
 
-		FUIAction Action_ZoomTimingViewOnFrameSelection
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SFrameTrack::BuildAutoZoomMenuEntry(FMenuBuilder& MenuBuilder, const FText& ToolTip)
+{
+	FUIAction Action_AutoZoom
+	(
+		FExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_AutoZoom_Execute),
+		FCanExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_AutoZoom_CanExecute),
+		FIsActionChecked::CreateSP(this, &SFrameTrack::ContextMenu_AutoZoom_IsChecked)
+	);
+	MenuBuilder.AddMenuEntry
+	(
+		LOCTEXT("ContextMenu_AutoZoom", "Auto Zoom"),
+		ToolTip,
+		FSlateIcon(),
+		Action_AutoZoom,
+		NAME_None,
+		EUserInterfaceActionType::ToggleButton
+	);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SFrameTrack::BuildZoomTimingViewMenuEntry(FMenuBuilder& MenuBuilder)
+{
+	FUIAction Action_ZoomTimingViewOnFrameSelection
+	(
+		FExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_ZoomTimingViewOnFrameSelection_Execute),
+		FCanExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_ZoomTimingViewOnFrameSelection_CanExecute),
+		FIsActionChecked::CreateSP(this, &SFrameTrack::ContextMenu_ZoomTimingViewOnFrameSelection_IsChecked)
+	);
+	MenuBuilder.AddMenuEntry
+	(
+		LOCTEXT("ContextMenu_ZoomTimingViewOnFrameSelection", "Zoom Timing View on Frame Selection"),
+		LOCTEXT("ContextMenu_ZoomTimingViewOnFrameSelection_Desc", "If enabled, the Timing view will also be zoomed when a frame is selected.\n(This option is persistent to the UnrealInsightsSettings.ini file.)"),
+		FSlateIcon(),
+		Action_ZoomTimingViewOnFrameSelection,
+		NAME_None,
+		EUserInterfaceActionType::ToggleButton
+	);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FPanelHelpContent SFrameTrack::GetHelpContent() const
+{
+	return GetPanelHelpContent();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+TOptional<int32> SFrameTrack::GetLastFrameCount(ETraceFrameType FrameType) const
+{
+	return (FrameType >= 0 && FrameType < TraceFrameType_Count) ? LastFrameCounts[FrameType] : TOptional<int32>();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SFrameTrack::SetSelectedFrameType(ETraceFrameType InFrameType)
+{
+	if (SelectedFrameType != InFrameType)
+	{
+		SelectedFrameType = InFrameType;
+		UpdateFrameSeriesVisibility();
+		OnSelectedFrameTypeChanged();
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SFrameTrack::UpdateFrameSeriesVisibility()
+{
+	for (int32 FrameType = 0; FrameType < TraceFrameType_Count; ++FrameType)
+	{
+		TSharedPtr<FFrameTrackSeries> Series = FindSeries(static_cast<ETraceFrameType>(FrameType));
+		if (Series.IsValid())
+		{
+			Series->SetVisibility(FrameType == SelectedFrameType);
+		}
+	}
+	HoveredSample.Reset();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+TSharedRef<SWidget> SFrameTrack::MakeFrameTypeMenu()
+{
+	const bool bShouldCloseWindowAfterMenuSelection = true;
+	FMenuBuilder MenuBuilder(bShouldCloseWindowAfterMenuSelection, nullptr);
+	MenuBuilder.SetSearchable(false);
+
+	MenuBuilder.BeginSection("FrameType", LOCTEXT("ContextMenu_Section_FrameType", "Frame Type"));
+	for (const FFrameTypeViewModel& ViewModel : FFrameTypeCollectionViewModel::GetAll())
+	{
+		FUIAction Action
 		(
-			FExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_ZoomTimingViewOnFrameSelection_Execute),
-			FCanExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_ZoomTimingViewOnFrameSelection_CanExecute),
-			FIsActionChecked::CreateSP(this, &SFrameTrack::ContextMenu_ZoomTimingViewOnFrameSelection_IsChecked)
+			FExecuteAction::CreateSP(this, &SFrameTrack::FrameTypeMenu_Execute, ViewModel.FrameType),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateSP(this, &SFrameTrack::FrameTypeMenu_IsChecked, ViewModel.FrameType)
 		);
 		MenuBuilder.AddMenuEntry
 		(
-			LOCTEXT("ContextMenu_ZoomTimingViewOnFrameSelection", "Zoom Timing View on Frame Selection"),
-			LOCTEXT("ContextMenu_ZoomTimingViewOnFrameSelection_Desc", "If enabled, the Timing view will also be zoomed when a frame is selected.\n(This option is persistent to the UnrealInsightsSettings.ini file.)"),
-			FSlateIcon(),
-			Action_ZoomTimingViewOnFrameSelection,
+			Action,
+			MakeColorDotMenuWidget(ViewModel.Color, ViewModel.DisplayName),
 			NAME_None,
-			EUserInterfaceActionType::ToggleButton
+			ViewModel.MenuToolTip,
+			EUserInterfaceActionType::RadioButton
 		);
 	}
 	MenuBuilder.EndSection();
 
-	CreateSelectedFrameMenu(MenuBuilder);
+	return MenuBuilder.MakeWidget();
+}
 
-	TSharedRef<SWidget> MenuWidget = MenuBuilder.MakeWidget();
+////////////////////////////////////////////////////////////////////////////////////////////////////
 
-	FWidgetPath EventPath = MouseEvent.GetEventPath() != nullptr ? *MouseEvent.GetEventPath() : FWidgetPath();
-	const FVector2f ScreenSpacePosition = MouseEvent.GetScreenSpacePosition();
-	FSlateApplication::Get().PushMenu(SharedThis(this), EventPath, MenuWidget, ScreenSpacePosition, FPopupTransitionEffect::ContextMenu);
+void SFrameTrack::FrameTypeMenu_Execute(ETraceFrameType InFrameType)
+{
+	SetSelectedFrameType(InFrameType);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool SFrameTrack::FrameTypeMenu_IsChecked(ETraceFrameType InFrameType) const
+{
+	return SelectedFrameType == InFrameType;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FText SFrameTrack::GetSelectedFrameTypeText() const
+{
+	const FFrameTypeViewModel* ViewModel = FFrameTypeCollectionViewModel::Find(SelectedFrameType);
+	return ViewModel ? ViewModel->DisplayName : FText::GetEmpty();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FSlateColor SFrameTrack::GetSelectedFrameTypeColor() const
+{
+	const FFrameTypeViewModel* ViewModel = FFrameTypeCollectionViewModel::Find(SelectedFrameType);
+	return ViewModel ? FSlateColor(ViewModel->Color) : FSlateColor::UseForeground();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SFrameTrack::PlaceCornerControls(bool bOnRightSide)
+{
+	bCornerControlsOnRightSide = bOnRightSide;
+
+	if (CornerControlsSlot)
+	{
+		CornerControlsSlot->SetHorizontalAlignment(bOnRightSide ? HAlign_Right : HAlign_Left);
+	}
+
+	if (!CornerControlsBox.IsValid() || !FallbackHelpButton.IsValid() || !FrameTypeControl.IsValid())
+	{
+		return;
+	}
+
+	// The help button touches the edge and the dropdown sits on its inner side, so the right corner mirrors the left one.
+	// The gap is padding of the help button slot, so it goes away with the help button whenever the tab well shows.
+	CornerControlsBox->ClearChildren();
+
+	CornerControlsBox->AddSlot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(bOnRightSide ? FMargin(0.0f) : FMargin(0.0f, 0.0f, 4.0f, 0.0f))
+		[
+			bOnRightSide ? FrameTypeControl.ToSharedRef() : FallbackHelpButton.ToSharedRef()
+		];
+
+	CornerControlsBox->AddSlot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(bOnRightSide ? FMargin(4.0f, 0.0f, 0.0f, 0.0f) : FMargin(0.0f))
+		[
+			bOnRightSide ? FallbackHelpButton.ToSharedRef() : FrameTypeControl.ToSharedRef()
+		];
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -2080,32 +2297,6 @@ void SFrameTrack::CreateSelectedFrameMenu(FMenuBuilder& MenuBuilder)
 	);
 
 	MenuBuilder.EndSection();
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-
-void SFrameTrack::ContextMenu_ShowFrameSeries_Execute(ETraceFrameType FrameType)
-{
-	TSharedPtr<FFrameTrackSeries> Series = FindSeries(FrameType);
-	if (Series.IsValid())
-	{
-		Series->SetVisibility(!Series->IsVisible());
-	}
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-
-bool SFrameTrack::ContextMenu_ShowFrameSeries_CanExecute(ETraceFrameType FrameType) const
-{
-	return true;
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-
-bool SFrameTrack::ContextMenu_ShowFrameSeries_IsChecked(ETraceFrameType FrameType) const
-{
-	TSharedPtr<FFrameTrackSeries> Series = FindSeries(FrameType);
-	return Series.IsValid() ? Series->IsVisible() : false;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

@@ -88,6 +88,9 @@ public:
 	/** Sets the tab hosting this panel; used to query tab well visibility. Can be called after Construct. */
 	void SetParentTab(const TWeakPtr<SDockTab>& InParentTab) { ParentTabWeak = InParentTab; }
 
+	/** The help button shown at the right side of a panel tab's tab well (for the foreground tab). */
+	static TSharedRef<SWidget> MakeTabWellHelpButton(FOnGetPanelHelpContent InOnGetContent);
+
 private:
 	EVisibility GetAutoVisibility() const;
 

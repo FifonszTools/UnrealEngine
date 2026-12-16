@@ -8,6 +8,8 @@
 #include "Input/CursorReply.h"
 #include "Input/Reply.h"
 #include "Layout/Geometry.h"
+#include "Misc/Optional.h"
+#include "ProfilingDebugging/MiscTrace.h" // for ETraceFrameType
 #include "Rendering/RenderingCommon.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SCompoundWidget.h"
@@ -22,6 +24,7 @@
 
 class FMenuBuilder;
 class SDockTab;
+class SHorizontalBox;
 class SScrollBar;
 
 namespace UE::Insights
@@ -161,7 +164,45 @@ public:
 	uint32 GetNumSeriesForTimer(uint32 TimerId) const;
 	TArray<TSharedPtr<FFrameTrackSeries>>& GetSeries() { return AllSeries; };
 
+	/** The selected frame type. The graph shows the frame bars of this type only. */
+	ETraceFrameType GetSelectedFrameType() const { return SelectedFrameType; }
+	void SetSelectedFrameType(ETraceFrameType InFrameType);
+
 protected:
+	/** Called once after the selected frame type really changed, whether the user or the owner changed it. */
+	virtual void OnSelectedFrameTypeChanged() {}
+
+	/** The content of the help button popover. Defaults to the Timing Insights Frames panel help. */
+	virtual FPanelHelpContent GetHelpContent() const;
+
+	/** Fills the right click menu. The default builds the Timing Insights menu from the section builders below. */
+	virtual void BuildContextMenu(FMenuBuilder& MenuBuilder);
+
+	void BuildTimersMenuSection(FMenuBuilder& MenuBuilder);
+	void BuildThresholdsMenuSection(FMenuBuilder& MenuBuilder);
+	void BuildZoomMenuSection(FMenuBuilder& MenuBuilder);
+
+	/** The Auto Zoom entry, shared by the menus of both tabs. Each menu gives its own tooltip. */
+	void BuildAutoZoomMenuEntry(FMenuBuilder& MenuBuilder, const FText& ToolTip);
+
+	/** The entry that zooms the Timing view too. Timing Insights only. */
+	void BuildZoomTimingViewMenuEntry(FMenuBuilder& MenuBuilder);
+
+	/** @return the frame count of a frame type at the last poll of the session, or unset until a poll has read a session. */
+	TOptional<int32> GetLastFrameCount(ETraceFrameType FrameType) const;
+
+	TSharedRef<SWidget> MakeFrameTypeMenu();
+	void FrameTypeMenu_Execute(ETraceFrameType InFrameType);
+	bool FrameTypeMenu_IsChecked(ETraceFrameType InFrameType) const;
+	FText GetSelectedFrameTypeText() const;
+	FSlateColor GetSelectedFrameTypeColor() const;
+
+	/** Puts the corner controls in the top corner of the given side, with the help button at the edge. */
+	void PlaceCornerControls(bool bOnRightSide);
+
+	/** Shows the frame bar series of the selected type and hides the frame bar series of the other types. Timer series keep their visibility. */
+	void UpdateFrameSeriesVisibility();
+
 	TSharedRef<FFrameTrackSeries> FindOrAddSeries(ETraceFrameType FrameType);
 	TSharedPtr<FFrameTrackSeries> FindSeries(ETraceFrameType FrameType) const;
 	TSharedPtr<FFrameTrackSeries> FindFrameStatsSeries(ETraceFrameType FrameType, uint32 TimerId) const;
@@ -181,10 +222,6 @@ protected:
 	void SetThresholdsFPS(double InUpperThresholdFPS, double InLowerThresholdFPS);
 	TSharedRef<SWidget> CreateThresholdPresetsWidget();
 	void CreateSelectedFrameMenu(FMenuBuilder& MenuBuilder);
-
-	void ContextMenu_ShowFrameSeries_Execute(ETraceFrameType FrameType);
-	bool ContextMenu_ShowFrameSeries_CanExecute(ETraceFrameType FrameType) const;
-	bool ContextMenu_ShowFrameSeries_IsChecked(ETraceFrameType FrameType) const;
 
 	void ContextMenu_ShowFrameStats_Execute(ETraceFrameType FrameType, uint32 TimerId);
 	bool ContextMenu_ShowFrameStats_CanExecute(ETraceFrameType FrameType, uint32 TimerId) const;
@@ -214,7 +251,8 @@ protected:
 
 	void ZoomHorizontally(const float Delta, const float X);
 
-	TSharedPtr<STimingView> GetTimingView() const;
+	/** The Timing view a click moves. With null, a click moves no Timing view, no Timing view range is drawn and a timer series is computed from all timelines. */
+	virtual TSharedPtr<STimingView> GetTimingView() const;
 	void RegisterTimingViewCallbacks();
 	void UnregisterTimingViewCallbacks();
 
@@ -237,6 +275,9 @@ protected:
 	bool bZoomTimingViewOnFrameSelection = false;
 
 	uint64 AnalysisSyncNextTimestamp = 0;
+
+	/** The frame count of each frame type at the last poll of the session. */
+	TOptional<int32> LastFrameCounts[TraceFrameType_Count];
 
 	//////////////////////////////////////////////////
 	// Thresholds
@@ -263,8 +304,20 @@ protected:
 	/** The help button overlaid in a top corner while the tab well is hidden. */
 	TSharedPtr<SPanelHelpButton> FallbackHelpButton;
 
-	/** The overlay slot of the help button; its alignment follows the opposite side of the vertical axis labels. */
-	SOverlay::FOverlaySlot* HelpButtonSlot = nullptr;
+	/** The overlay slot of the corner controls. Its alignment follows the opposite side of the vertical axis labels. */
+	SOverlay::FOverlaySlot* CornerControlsSlot = nullptr;
+
+	/** The box that holds the help button and the frame type dropdown. The help button is the child next to the graph edge on either side. */
+	TSharedPtr<SHorizontalBox> CornerControlsBox;
+
+	/** The frame type dropdown, with its opaque backing. */
+	TSharedPtr<SWidget> FrameTypeControl;
+
+	/** True while the corner controls sit in the top right corner. */
+	bool bCornerControlsOnRightSide = false;
+
+	/** The selected frame type. Only the frame bars of this type are shown. */
+	ETraceFrameType SelectedFrameType = TraceFrameType_Game;
 
 	//////////////////////////////////////////////////
 	// Panning and Zooming behaviors
