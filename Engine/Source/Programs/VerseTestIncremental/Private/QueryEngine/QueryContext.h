@@ -25,13 +25,25 @@ public:
 	virtual ~IQueryContext() = default;
 
 	/**
-	 * Asks for the output of a sub-query. If it is queued, it runs after the calling query returns or suspends.
+	 * Asks for the output of a sub-query. The sub-query does not run until the output is demanded, which reading it does.
 	 * See IQuerySession::RequestQuery.
 	 */
 	template <typename... TParams, typename... TArgs>
 	auto Execute(void (*Function)(IQueryContext&, TParams...), TArgs&&... Args)
 	{
 		return GetSession().RequestQuery(Function, Forward<TArgs>(Args)...);
+	}
+
+	/**
+	 * As Execute, and demands the output, see TQueryHandleUntyped::Demand: for an output the calling query goes on to read.
+	 * The sub-query is queued, and runs after the calling query returns or suspends.
+	 */
+	template <typename... TParams, typename... TArgs>
+	auto ExecuteAndDemand(void (*Function)(IQueryContext&, TParams...), TArgs&&... Args)
+	{
+		auto Output = GetSession().RequestQuery(Function, Forward<TArgs>(Args)...);
+		Output.Demand();
+		return Output;
 	}
 
 	template <typename T>

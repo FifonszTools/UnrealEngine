@@ -88,6 +88,15 @@ FIoHash TQueryHandleUntyped::GetMetadataIdentity() const
 	return Identity.IsZero() ? FIoHash() : MakeMetadataIdentity(Identity);
 }
 
+void TQueryHandleUntyped::Demand() const
+{
+	if (!Identity.IsZero())
+	{
+		check(GCurrentQuerySession != nullptr);
+		GCurrentQuerySession->DemandDataItem(Identity);
+	}
+}
+
 const void* TQueryHandleUntyped::GetUntyped(const FDataItemType* ReaderType) const
 {
 	if (Identity.IsZero())

@@ -158,7 +158,7 @@ TArray<FExternalQuery> FQuerySession::GetExternalQueries() const
 void FQuerySession::Execute(const TQueryHandleUntyped& Target)
 {
 	check(!Target.Identity.IsZero());
-	RequestHandle(Target.Identity);
+	DemandHandle(Target.Identity);
 
 	AdvanceSuspectChecks();
 	StartReadyPendingQueries();
@@ -286,8 +286,8 @@ bool FQuerySession::WaitOnForwardEnd(FExecutingQuery& Query)
 	checkf(Handle->State != EDataItemState::Orphaned, TEXT("Handle %ls is orphaned: the query that made it ran again and did not make it."), *LexToString(Query.WaitingOnIdentity));
 	checkf(Handle->ProducingQuery != Query.Record.Request.Identity, TEXT("A query read handle %ls, which is forwarded to one it produces and has not finalized."), *LexToString(Query.WaitingOnIdentity));
 
-	// The query may have got the handle from a result it opened, with nothing asking for the query that produces it.
-	RequestHandle(Query.WaitingOnIdentity);
+	// Nothing else may have demanded the handle.
+	DemandHandle(Query.WaitingOnIdentity);
 	return true;
 }
 
@@ -461,6 +461,17 @@ void FQuerySession::ForwardDataItem(const FIoHash& Identity, const FIoHash& Targ
 
 	Handle.ForwardedTo = Target;
 	Handle.State = EDataItemState::Finalized;
+
+	// Those that asked for this handle did so before it had a forward.
+	if (Handle.bDemanded)
+	{
+		DemandHandle(Target);
+	}
+}
+
+void FQuerySession::DemandDataItem(const FIoHash& Identity)
+{
+	DemandHandle(Identity);
 }
 
 FIoHash FQuerySession::GetDataItemForward(const FIoHash& Identity)
@@ -567,6 +578,7 @@ void FQuerySession::OrphanHandles(const TArray<FIoHash>& OldHandles, const TArra
 			FHandleEntry& Handle = Handles.FindChecked(Identity);
 			check(Handle.State == EDataItemState::Pending && Handle.Object == nullptr);
 			Handle.State = EDataItemState::Orphaned;
+			Handle.bDemanded = false;
 
 			for (const TUniquePtr<FExecutingQuery>& Waiting : WaitingForDependency)
 			{
@@ -604,7 +616,7 @@ FHandleEntry& FQuerySession::GetFinalizedHandleEntry(const FIoHash& Identity)
 	return Handle;
 }
 
-void FQuerySession::EnqueueQuery(FQueryRequest&& Query)
+void FQuerySession::AddQuery(FQueryRequest&& Query)
 {
 	check(!ExecutionRecords.Contains(Query.Identity));
 
@@ -613,27 +625,27 @@ void FQuerySession::EnqueueQuery(FQueryRequest&& Query)
 	const FIoHash Identity = Query.Identity;
 	TUniquePtr<FExecutionRecord>& Record = ExecutionRecords.Add(Identity, MakeUnique<FExecutionRecord>());
 	Record->Request = MoveTemp(Query);
-	PendingQueries.Add(Record.Get());
-
-	// An input may be forwarded, by a query that is still complete, to a handle whose query is not.
-	for (const FIoHash& InputIdentity : Record->Request.InputHandleDependencies)
-	{
-		RequestHandle(InputIdentity);
-	}
 }
 
-void FQuerySession::RequeueQuery(const FIoHash& QueryIdentity)
+void FQuerySession::DemandQuery(const FIoHash& QueryIdentity)
 {
 	FExecutionRecord& Record = *ExecutionRecords.FindChecked(QueryIdentity);
-	if (Record.State == EQueryExecutionState::Stale)
+	switch (Record.State)
 	{
+	case EQueryExecutionState::Requested:
+	case EQueryExecutionState::Stale:
 		QueueToRun(Record);
-	}
-	else
-	{
-		check(Record.State == EQueryExecutionState::Suspect);
+		break;
+	case EQueryExecutionState::Suspect:
 		Record.State = EQueryExecutionState::Checking;
 		SuspectChecks.Add(FSuspectCheck{&Record});
+		break;
+	case EQueryExecutionState::NotRequested:
+	case EQueryExecutionState::Queued:
+	case EQueryExecutionState::Executing:
+	case EQueryExecutionState::Completed:
+	case EQueryExecutionState::Checking:
+		break;
 	}
 }
 
@@ -644,20 +656,20 @@ void FQuerySession::QueueToRun(FExecutionRecord& Record)
 
 	for (const FIoHash& InputIdentity : Record.Request.InputHandleDependencies)
 	{
-		RequestHandle(InputIdentity);
+		DemandHandle(InputIdentity);
 	}
 }
 
-void FQuerySession::RequestHandle(const FIoHash& HandleIdentity)
+void FQuerySession::DemandHandle(const FIoHash& HandleIdentity)
 {
-	for (FIoHash Link = HandleIdentity; !Link.IsZero(); Link = GetHandleEntry(Link).ForwardedTo)
+	FIoHash NextLink;
+	for (FIoHash Link = HandleIdentity; !Link.IsZero(); Link = NextLink)
 	{
-		const FIoHash ProducingQuery = GetHandleEntry(Link).ProducingQuery;
-		const EQueryExecutionState State = GetQueryExecutionState(ProducingQuery);
-		if (State == EQueryExecutionState::Stale || State == EQueryExecutionState::Suspect)
-		{
-			RequeueQuery(ProducingQuery);
-		}
+		FHandleEntry& Handle = GetHandleEntry(Link);
+		Handle.bDemanded = true;
+		NextLink = Handle.ForwardedTo;
+
+		DemandQuery(Handle.ProducingQuery);
 	}
 }
 
@@ -681,7 +693,7 @@ void FQuerySession::AdvanceSuspectChecks()
 			for (; NumOpensChecked < Result.OpenedHandles.Num(); ++NumOpensChecked)
 			{
 				const FOpenedHandle& Opened = Result.OpenedHandles[NumOpensChecked];
-				RequestHandle(Opened.Identity);
+				DemandHandle(Opened.Identity);
 
 				const FHandleEntry& Handle = GetForwardedHandleEntry(Opened.Identity);
 				if (Handle.State != EDataItemState::Finalized)
@@ -727,7 +739,10 @@ void FQuerySession::AdvanceSuspectChecks()
 				BoundIdentities.Add(Identity);
 
 				// Those that asked for this handle did so before it had a forward.
-				RequestHandle(ForwardedTo);
+				if (Handle.bDemanded)
+				{
+					DemandHandle(ForwardedTo);
+				}
 			};
 
 			for (int32 HandleIndex = 0; HandleIndex < Record.CreatedHandles.Num(); ++HandleIndex)

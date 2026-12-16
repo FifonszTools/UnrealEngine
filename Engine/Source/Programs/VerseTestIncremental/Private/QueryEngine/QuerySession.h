@@ -31,11 +31,12 @@ enum class EDataItemState : uint8
 enum class EQueryExecutionState : uint8
 {
 	NotRequested, // Never asked for
+	Requested,    // Asked for, and no handle it produces is demanded. Queued when one is.
 	Queued,       // Waiting for its inputs
 	Executing,    // Started, running or suspended
 	Completed,
-	Stale,        // Invalidated, has no result. Runs when next requested.
-	Suspect,      // Invalidated, kept its result. Checked when next requested.
+	Stale,        // Invalidated, has no result. Runs when a handle it produces is next demanded.
+	Suspect,      // Invalidated, kept its result. Checked when a handle it produces is next demanded.
 	Checking,     // Was suspect. Reused if every handle it opened has the content hash it saw, queued to run otherwise.
 };
 
@@ -91,7 +92,7 @@ struct FQueryResult
 
 struct FExecutionRecord
 {
-	EQueryExecutionState State = EQueryExecutionState::Queued;
+	EQueryExecutionState State = EQueryExecutionState::Requested;
 
 	FQueryRequest Request;
 	FQueryResult Result;
@@ -146,8 +147,8 @@ public:
 	/**
 	 * Asks for the output of a query. The query's parameter after the context is its output handle, the rest are its
 	 * inputs and are what is passed here. Returns the handle to read the output from.
-	 * If a query with the same function and inputs was asked for before and is not stale or suspect, nothing is
-	 * queued. Otherwise the query is queued, for Execute() to check or run.
+	 * Nothing is queued: the query is checked or run once a handle it produces is demanded, see DemandDataItem.
+	 * Reading the output demands it.
 	 */
 	template <typename TOutput, typename... TInputs, typename... TArgs>
 	auto RequestQuery(void (*Function)(IQueryContext&, TOutput, TInputs...), TArgs&&... Args)
@@ -172,12 +173,12 @@ public:
 		switch (GetQueryExecutionState(Query.Identity))
 		{
 		case EQueryExecutionState::NotRequested:
-			EnqueueQuery(MoveTemp(Query));
+			AddQuery(MoveTemp(Query));
 			break;
 		case EQueryExecutionState::Stale:
 		case EQueryExecutionState::Suspect:
-			RequeueQuery(Query.Identity);
 			break;
+		case EQueryExecutionState::Requested:
 		case EQueryExecutionState::Queued:
 		case EQueryExecutionState::Checking:
 		case EQueryExecutionState::Executing:
@@ -268,6 +269,12 @@ public:
 	/** The slot this one was forwarded to, zero if it was not forwarded. */
 	virtual FIoHash GetDataItemForward(const FIoHash& Identity) = 0;
 
+	/**
+	 * The slot is going to be read: the query that fills it in is queued, to run or to be checked, unless it is
+	 * already, and so is the one of each slot it is forwarded to, now or later. Waits for nothing.
+	 */
+	virtual void DemandDataItem(const FIoHash& Identity) = 0;
+
 	virtual EDataItemState GetDataItemState(const FIoHash& Identity) = 0;
 
 	/** Identity of the query that fills the handle in. */
@@ -292,11 +299,8 @@ protected:
 	virtual FQueryRegistration* ReinitializeQueryRegistration(UPTRINT Function, const ANSICHAR* Name) = 0;
 	virtual const FQueryRegistration& FindQueryRegistrationByAddress(UPTRINT Function) = 0;
 
-	/** Makes the execution record of the query, queues it, and creates the slot of its output. */
-	virtual void EnqueueQuery(FQueryRequest&& Query) = 0;
-
-	/** A stale query is queued to run. A suspect one is queued to be checked. */
-	virtual void RequeueQuery(const FIoHash& QueryIdentity) = 0;
+	/** Makes the execution record of the query, and creates the slot of its output. */
+	virtual void AddQuery(FQueryRequest&& Query) = 0;
 
 private:
 	// Identity of the handle a query's output is read from

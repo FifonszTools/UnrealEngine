@@ -21,6 +21,9 @@ struct FHandleEntry
 	// Whether it can be read is the state at the end of the forwarding chain, see GetDataItemState.
 	EDataItemState State = EDataItemState::Pending;
 
+	// See DemandHandle. What it is forwarded to is then asked for too.
+	bool bDemanded = false;
+
 	FIoHash ProducingQuery;
 	FIoHash ForwardedTo; // Handle that has the value instead of this one. Zero if not forwarded.
 	FIoHash ContentHash; // zero until finalized
@@ -92,6 +95,7 @@ public:
 
 	virtual void ForwardDataItem(const FIoHash& Identity, const FIoHash& Target) override;
 	virtual FIoHash GetDataItemForward(const FIoHash& Identity) override;
+	virtual void DemandDataItem(const FIoHash& Identity) override;
 
 	virtual EDataItemState GetDataItemState(const FIoHash& Identity) override;
 	virtual FIoHash GetDataItemProducingQuery(const FIoHash& Identity) override;
@@ -103,8 +107,7 @@ protected:
 	virtual FQueryRegistration& AddQueryRegistration(TUniquePtr<FQueryRegistration>&& Registration) override;
 	virtual FQueryRegistration* ReinitializeQueryRegistration(UPTRINT Function, const ANSICHAR* Name) override;
 	virtual const FQueryRegistration& FindQueryRegistrationByAddress(UPTRINT Function) override;
-	virtual void EnqueueQuery(FQueryRequest&& Query) override;
-	virtual void RequeueQuery(const FIoHash& QueryIdentity) override;
+	virtual void AddQuery(FQueryRequest&& Query) override;
 
 private:
 	// Calls the function of every FQueryRegistrar, then finalizes every registration. Can be called again.
@@ -113,10 +116,14 @@ private:
 	// Null if no query with the base identity is registered
 	const FQueryRegistration* FindRegistration(const FIoHash& BaseIdentity) const;
 
-	// Requeues the query that produces the handle if it is stale or suspect, and the same for each handle it forwards to
-	void RequestHandle(const FIoHash& HandleIdentity);
+	// Demands the query that produces the handle, and the same for each handle it forwards to.
+	// Each is marked as demanded, so that a forward it gets later is followed when it is made.
+	void DemandHandle(const FIoHash& HandleIdentity);
 
-	// Queues the query to run, and requests its input handles: nothing else asks for them when a query runs again.
+	// A query that was only requested, or is stale, is queued to run. A suspect one is queued to be checked.
+	void DemandQuery(const FIoHash& QueryIdentity);
+
+	// Queues the query to run, and demands its input handles.
 	void QueueToRun(FExecutionRecord& Record);
 
 	// Moves every check in SuspectChecks as far as it can go. A check requests each handle the old run opened, in

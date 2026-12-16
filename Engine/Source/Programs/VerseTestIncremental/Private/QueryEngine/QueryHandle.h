@@ -48,6 +48,13 @@ public:
 	template <typename TMetadata>
 	TQueryHandle<TMetadata> GetMetadataHandle() const;
 
+	/**
+	 * Tells the session that the handle is going to be read, so that what fills it in can go ahead. Does not wait:
+	 * a query demands each handle it needs, then reads them. Reads nothing, so the query does not depend on the
+	 * handle until it reads it. Nothing for a null handle.
+	 */
+	void Demand() const;
+
 	/** ReaderType is the type the caller reads the value as: the type it was finalized as, or a declared base of it. */
 	const void* GetUntyped(const FDataItemType* ReaderType) const;
 
