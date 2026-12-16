@@ -726,7 +726,50 @@ void FLinkerLoad::PRIVATE_PatchNewObjectIntoExport(UObject* OldObject, UObject* 
 
 struct FLinkerLoad::FExportPatchContext
 {
-	TMap<const FLinkerLoad*, TMap<int32, TArray<int32>>> ChildExportsByLinker;
+	/** The direct child exports of every export of one linker. */
+	struct FChildExportIndex
+	{
+		/**
+		 * The children of export N are Children[FirstChildByOuter[N]] up to, not including, Children[FirstChildByOuter[N + 1]],
+		 * in export order. Empty until Build is called.
+		 */
+		TArray<int32> FirstChildByOuter;
+		TArray<int32> Children;
+
+		void Build(TConstArrayView<FObjectExport> Exports)
+		{
+			const int32 NumExports = Exports.Num();
+			FirstChildByOuter.Init(0, NumExports + 1);
+			for (const FObjectExport& Export : Exports)
+			{
+				if (Export.OuterIndex.IsExport() && Exports.IsValidIndex(Export.OuterIndex.ToExport()))
+				{
+					++FirstChildByOuter[Export.OuterIndex.ToExport() + 1];
+				}
+			}
+			for (int32 OuterIndex = 0; OuterIndex < NumExports; ++OuterIndex)
+			{
+				FirstChildByOuter[OuterIndex + 1] += FirstChildByOuter[OuterIndex];
+			}
+
+			Children.SetNumUninitialized(FirstChildByOuter[NumExports]);
+			TArray<int32> NextChildByOuter = FirstChildByOuter;
+			for (int32 ChildIndex = 0; ChildIndex < NumExports; ++ChildIndex)
+			{
+				const FPackageIndex OuterIndex = Exports[ChildIndex].OuterIndex;
+				if (OuterIndex.IsExport() && Exports.IsValidIndex(OuterIndex.ToExport()))
+				{
+					Children[NextChildByOuter[OuterIndex.ToExport()]++] = ChildIndex;
+				}
+			}
+		}
+	};
+
+	/**
+	 * An entry is added, empty, by the first child query for a linker, and built by the second.
+	 * Most patched exports have no child exports, and for those one scan of the export table is cheaper than building the index.
+	 */
+	TMap<const FLinkerLoad*, FChildExportIndex> ChildExportsByLinker;
 };
 
 void FLinkerLoad::PRIVATE_PatchNewObjectsIntoExports(TConstArrayView<TPair<UObject*, UObject*>> Replacements,
@@ -763,7 +806,8 @@ void FLinkerLoad::PRIVATE_PatchNewObjectsIntoExports(TConstArrayView<TPair<UObje
 void FLinkerLoad::PRIVATE_PatchNewObjectIntoExport(int32 OldExportIndex, UObject* NewObject,
 	FUObjectSerializeContext* InLoadContext, bool bHideGarbageObjects)
 {
-	PatchNewObjectIntoExportInternal(OldExportIndex, NewObject, InLoadContext, bHideGarbageObjects, nullptr);
+	FExportPatchContext PatchContext;
+	PatchNewObjectIntoExportInternal(OldExportIndex, NewObject, InLoadContext, bHideGarbageObjects, &PatchContext);
 }
 
 void FLinkerLoad::PatchNewObjectIntoExportInternal(int32 OldExportIndex, UObject* NewObject,
@@ -890,11 +934,12 @@ void FLinkerLoad::InvalidateExport(UObject* OldObject, bool bHideGarbageObjects)
 		// We need to do this because an invalidation of an outer implies an invalidation of the child objects.
 		// We have to use children in the linker map rather than children in the in-memory OldObject because children
 		// of the in-memory object may have been renamed out of the object by e.g. blueprint reinstancing.
+		FExportPatchContext PatchContext;
 		TArray<int32> ChildExports;
-		OldObjectLinker->FindDirectChildExportsFromExportTable(CachedLinkerIndex, ChildExports);
+		OldObjectLinker->FindDirectChildExportsFromExportTable(CachedLinkerIndex, ChildExports, &PatchContext);
 		for (int32 ChildExport : ChildExports)
 		{
-			OldObjectLinker->InvalidateExportIndex(ChildExport, bHideGarbageObjects);
+			OldObjectLinker->InvalidateExportIndex(ChildExport, bHideGarbageObjects, &PatchContext);
 		}
 	}
 }
@@ -903,24 +948,21 @@ void FLinkerLoad::FindDirectChildExportsFromExportTable(int32 ExportIndex, TArra
 {
 	if (PatchContext)
 	{
-		TMap<int32, TArray<int32>>* ChildExportsByOuter = PatchContext->ChildExportsByLinker.Find(this);
-		if (!ChildExportsByOuter)
+		if (FExportPatchContext::FChildExportIndex* ChildExportIndex = PatchContext->ChildExportsByLinker.Find(this))
 		{
-			ChildExportsByOuter = &PatchContext->ChildExportsByLinker.Add(this);
-			for (int32 ChildIndex = 0; ChildIndex < ExportMap.Num(); ++ChildIndex)
+			if (ChildExportIndex->FirstChildByOuter.Num() != ExportMap.Num() + 1)
 			{
-				const FPackageIndex OuterIndex = ExportMap[ChildIndex].OuterIndex;
-				if (OuterIndex.IsExport())
-				{
-					ChildExportsByOuter->FindOrAdd(OuterIndex.ToExport()).Add(ChildIndex);
-				}
+				ChildExportIndex->Build(ExportMap);
 			}
+			if (ExportMap.IsValidIndex(ExportIndex))
+			{
+				const int32 FirstChild = ChildExportIndex->FirstChildByOuter[ExportIndex];
+				const int32 NumChildren = ChildExportIndex->FirstChildByOuter[ExportIndex + 1] - FirstChild;
+				OutChildExports.Append(MakeConstArrayView(ChildExportIndex->Children.GetData() + FirstChild, NumChildren));
+			}
+			return;
 		}
-		if (const TArray<int32>* Children = ChildExportsByOuter->Find(ExportIndex))
-		{
-			OutChildExports.Append(*Children);
-		}
-		return;
+		PatchContext->ChildExportsByLinker.Add(this);
 	}
 
 	int32 NumExports = ExportMap.Num();
