@@ -2957,6 +2957,7 @@ void CaptureSceneIntoScratchCubemap(
 		}
 
 		FSceneViewFamilyContext ViewFamily( ViewFamilyInit );
+		ViewFamily.FrameCounter = GFrameCounter;
 
 		// Disable features that are not desired when capturing the scene
 		ViewFamily.EngineShowFlags.AsMutable<FPostProcessShowFlags>().PostProcessing = 0;

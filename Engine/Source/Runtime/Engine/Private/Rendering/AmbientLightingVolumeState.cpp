@@ -46,8 +46,8 @@ bool FAmbientLightingVolumeViewFeedback::IsWithinCullDistanceOfAnyViewGT(float C
 	}
 
 	// The render thread trails the game thread by a frame or two, so allow a few frames before considering the volume culled, i.e. too far away from any views).
-	constexpr uint32 MaxFrameLatency = 3;
-	return (GFrameNumber - LastFrameWithinCullDistance.load(std::memory_order_relaxed)) <= MaxFrameLatency;
+	constexpr uint64 MaxFrameLatency = 3;
+	return (GFrameCounter - LastFrameWithinCullDistance.load(std::memory_order_relaxed)) <= MaxFrameLatency;
 }
 
 FLinearColor FAmbientLightingVolumeRenderData::SanitizeTint(const FLinearColor& In)

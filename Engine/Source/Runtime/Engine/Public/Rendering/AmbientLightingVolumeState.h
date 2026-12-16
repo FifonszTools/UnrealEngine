@@ -94,10 +94,11 @@ class FAmbientLightingVolumeViewFeedback : public FRefCountedObject
 {
 public:
 	/**
-	 * Last GFrameNumberRenderThread in which any view (non reflection capture) was within CullDistance of the volume.
+	 * Game thread GFrameCounter of the last view family with a view (non reflection capture) within CullDistance of the volume.
 	 * Written on the render thread, read on the game thread to skip runtime capture updates of volumes culled for every view.
+	 * Not GFrameNumberRenderThread: render frames without a game tick (high-res screenshots, cubemap captures) advance it alone.
 	 */
-	std::atomic<uint32> LastFrameWithinCullDistance = 0;
+	std::atomic<uint64> LastFrameWithinCullDistance = 0;
 
 	/** True if a view rendered in the last few frames was within CullDistance, or CullDistance is disabled. Game thread. */
 	ENGINE_API bool IsWithinCullDistanceOfAnyViewGT(float CullDistance) const;

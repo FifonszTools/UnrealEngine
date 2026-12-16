@@ -1097,7 +1097,7 @@ void FReflectionEnvironmentSceneExtension::FRenderer::SetupSceneReflectionCaptur
 				if (VolumeProxy->CullDistance > 0.0f
 					&& FVector::DistSquared(ViewOrigin, VolumeProxy->VolumeTransform.GetTranslation()) < FMath::Square(double(VolumeProxy->CullDistance)))
 				{
-					VolumeProxy->ViewFeedback->LastFrameWithinCullDistance.store(GFrameNumberRenderThread, std::memory_order_relaxed);
+					VolumeProxy->ViewFeedback->LastFrameWithinCullDistance.store(View.Family->FrameCounter, std::memory_order_relaxed);
 				}
 			}
 		}

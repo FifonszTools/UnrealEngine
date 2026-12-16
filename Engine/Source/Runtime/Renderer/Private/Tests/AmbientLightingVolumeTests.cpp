@@ -11,6 +11,7 @@
 #include "Components/SkyLightComponent.h"
 #include "Engine/AmbientLightingVolume.h"
 #include "Engine/SkyLight.h"
+#include "Engine/SphereReflectionCapture.h"
 #include "Engine/TextureCube.h"
 #include "Engine/World.h"
 #include "HAL/Event.h"
@@ -160,6 +161,27 @@ private:
 namespace AmbientLightingVolumeTests
 {
 
+/** A movable sky light at the origin whose cubemap is captured before returning. */
+USkyLightComponent* SpawnCapturedSkyLight(FSceneSystemTestWorld& World, ESkyLightSourceType SourceType, UTextureCube* Cubemap = nullptr)
+{
+	ASkyLight* SkyLightActor = World.GetWorld()->SpawnActor<ASkyLight>();
+	USkyLightComponent* SkyLight = SkyLightActor ? SkyLightActor->GetLightComponent() : nullptr;
+	if (!SkyLight)
+	{
+		return nullptr;
+	}
+	SkyLight->SetMobility(EComponentMobility::Movable);
+	SkyLight->SourceType = SourceType;
+	SkyLight->Cubemap = Cubemap;
+	SkyLight->CubemapResolution = 32;
+	SkyLight->MarkRenderStateDirty();
+	World.UpdateScene();
+	World.FinishCompilation();
+	USkyLightComponent::UpdateSkyCaptureContents(World.GetWorld());
+	World.UpdateScene();
+	return SkyLight;
+}
+
 /** A floor, a few cubes, a dim sun and a movable sky light from a specified cubemap: the volumes tint the sky lighting, which dominates. */
 void BuildStage(FAutomationTestBase& Test, FSceneSystemTestWorld& World)
 {
@@ -170,23 +192,8 @@ void BuildStage(FAutomationTestBase& Test, FSceneSystemTestWorld& World)
 	}
 	World.SpawnDirectionalLight(FRotator(-35.0, 150.0, 0.0), 1.0f);
 
-	ASkyLight* SkyLightActor = World.GetWorld()->SpawnActor<ASkyLight>();
-	USkyLightComponent* SkyLight = SkyLightActor ? SkyLightActor->GetLightComponent() : nullptr;
 	UTextureCube* Cubemap = LoadGrayCubemap();
-	Test.TestTrue(TEXT("The sky light spawns with its cubemap"), SkyLight && Cubemap);
-	if (!SkyLight || !Cubemap)
-	{
-		return;
-	}
-	SkyLight->SetMobility(EComponentMobility::Movable);
-	SkyLight->SourceType = SLS_SpecifiedCubemap;
-	SkyLight->Cubemap = Cubemap;
-	SkyLight->CubemapResolution = 32;
-	SkyLight->MarkRenderStateDirty();
-	World.UpdateScene();
-	World.FinishCompilation();
-	USkyLightComponent::UpdateSkyCaptureContents(World.GetWorld());
-	World.UpdateScene();
+	Test.TestTrue(TEXT("The sky light spawns with its cubemap"), Cubemap && SpawnCapturedSkyLight(World, SLS_SpecifiedCubemap, Cubemap));
 }
 
 FFrameCaptureSettings MakeCaptureSettings()
@@ -749,19 +756,74 @@ bool FAmbientLightingVolumeCaptureViewFeedbackTest::RunTest(const FString& Param
 	UTEST_NOT_NULL(TEXT("The volume actor spawns"), Volume);
 	World.UpdateScene();
 	auto IsWithinCullDistance = [Volume]() { return GetCaptureRecord(*Volume).ViewFeedback->IsWithinCullDistanceOfAnyViewGT(Volume->CullDistance); };
-	TestFalse(TEXT("No view has rendered within the cull distance yet"), IsWithinCullDistance());
-
+	auto CaptureFrame = [&World]()
 	{
 		FSceneFrameCapture Capture(World, FFrameCaptureSettings());
 		Capture.PinCVar(TEXT("r.AmbientLightingVolume"), 1);
 		Capture.Capture();
-	}
+	};
+	TestFalse(TEXT("No view has rendered within the cull distance yet"), IsWithinCullDistance());
+
+	CaptureFrame();
 	TestTrue(TEXT("A view within the cull distance reaches the game thread"), IsWithinCullDistance());
 
 	// Main's proxy started each render state unstamped; the record's feedback must too.
-	Volume->MarkRenderStateDirty();
-	World.UpdateScene();
+	auto Recreate = [&World, Volume]()
+	{
+		Volume->MarkRenderStateDirty();
+		World.UpdateScene();
+	};
+	Recreate();
 	TestFalse(TEXT("A recreate starts unstamped"), IsWithinCullDistance());
+
+	{
+		const FScopedCVar<int32> AmbientLightingVolume(TEXT("r.AmbientLightingVolume"), 1);
+		UTEST_NOT_NULL(TEXT("The sky light spawns"), SpawnCapturedSkyLight(World, SLS_CapturedScene));
+	}
+	TestTrue(TEXT("A sky light capture within the cull distance stamps the volume"), IsWithinCullDistance());
+
+	if (!SupportsTextureCubeArray(GMaxRHIFeatureLevel))
+	{
+		AddInfo(TEXT("Skipped render frames without a game tick: reflection captures need cubemap arrays."));
+		return true;
+	}
+
+	// Reflection captures outside the tick render a frame each without a game tick, as high-res screenshots do, so GFrameNumberRenderThread runs ahead of the game thread.
+	struct FFrameNumbers
+	{
+		uint32 Game = 0;
+		uint32 Render = 0;
+	};
+	auto ReadFrameNumbers = [&World]()
+	{
+		FFrameNumbers FrameNumbers{ .Game = GFrameNumber };
+		World.ReadRenderThread([&FrameNumbers](FScene&) { FrameNumbers.Render = GFrameNumberRenderThread; });
+		return FrameNumbers;
+	};
+	Recreate();
+	const FFrameNumbers Before = ReadFrameNumbers();
+
+	// Pinned until the last render: the capture array is sized from r.ReflectionCaptureResolution.
+	const FScopedCVar<int32> ReflectionCapturesEnabled(TEXT("r.ReflectionCapture.Enabled"), 1);
+	const FScopedCVar<int32> ReflectionEnvironment(TEXT("r.ReflectionEnvironment"), 1);
+	const FScopedCVar<int32> ReflectionCaptureResolution(TEXT("r.ReflectionCaptureResolution"), 32);
+	const FScopedCVar<int32> ReflectionCaptureSupersampleFactor(TEXT("r.ReflectionCaptureSupersampleFactor"), 1);
+	for (int32 Index = 0; Index < 5; ++Index)
+	{
+		// Beyond the cull distance, so the captures don't stamp the volume themselves
+		World.GetWorld()->SpawnActor<ASphereReflectionCapture>(FVector(-20000.0, 2000.0 * Index, 0.0), FRotator::ZeroRotator);
+	}
+	World.UpdateScene();
+	// Captures do nothing at all while shaders or textures compile.
+	World.FinishCompilation();
+	World.GetScene().UpdateReflectionCaptures(/*bInsideTick*/ false, nullptr, /*bVerifyOnlyCapturing*/ false, /*bCapturingForMobile*/ false);
+
+	const FFrameNumbers After = ReadFrameNumbers();
+	const int64 RenderOnlyFrames = int64(After.Render - Before.Render) - int64(After.Game - Before.Game);
+	TestTrue(TEXT("The reflection captures run the render thread more frames ahead than the feedback's latency"), RenderOnlyFrames > 3);
+	CaptureFrame();
+	TestTrue(TEXT("A view within the cull distance reaches the game thread after render frames without a game tick"), IsWithinCullDistance());
+	FlushRenderingCommands();
 	return true;
 }
 
