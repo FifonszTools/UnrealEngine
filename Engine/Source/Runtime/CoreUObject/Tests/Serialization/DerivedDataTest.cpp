@@ -6,8 +6,13 @@
 #include "Serialization/DerivedData.h"
 
 #include "Algo/Compare.h"
+#include "Async/Mutex.h"
+#include "Async/UniqueLock.h"
 #include "HAL/Event.h"
+#include "IO/IoDispatcher.h"
+#include "IO/IoDispatcherBackend.h"
 #include "IO/IoHash.h"
+#include "IO/PackageId.h"
 #include "Memory/CompositeBuffer.h"
 #include "Memory/SharedBuffer.h"
 #include "Misc/StringBuilder.h"
@@ -51,6 +56,116 @@ static FSharedBuffer MakeSharedBuffer(uint64& Counter, uint64 Size)
 	++Counter;
 	return Unique.MoveToShared();
 }
+
+/** Initializes the I/O dispatcher for the scope if nothing else has. */
+class FIoDispatcherScope
+{
+public:
+	FIoDispatcherScope()
+	{
+		if (!FIoDispatcher::IsInitialized())
+		{
+			FIoDispatcher::Initialize();
+			bInitialized = true;
+		}
+		FIoDispatcher::InitializePostSettings();
+	}
+
+	~FIoDispatcherScope()
+	{
+		if (bInitialized)
+		{
+			FIoDispatcher::Shutdown();
+		}
+	}
+
+private:
+	bool bInitialized = false;
+};
+
+/** Backend that serves one chunk from memory. */
+class FMemoryIoBackend final : public IIoDispatcherBackend
+{
+public:
+	FMemoryIoBackend(const FIoChunkId& InChunkId, const FSharedBuffer& InData)
+		: ChunkId(InChunkId)
+		, Data(InData)
+	{
+	}
+
+	virtual void Initialize(TSharedRef<const FIoDispatcherBackendContext> InContext) override
+	{
+		Context = InContext;
+	}
+
+	virtual void ResolveIoRequests(FIoRequestList Requests, FIoRequestList& OutUnresolved) override
+	{
+		while (FIoRequestImpl* Request = Requests.PopHead())
+		{
+			if (Request->ChunkId != ChunkId)
+			{
+				OutUnresolved.AddTail(Request);
+				continue;
+			}
+
+			const FMemoryView View = Data.GetView().Mid(Request->Options.GetOffset(), Request->Options.GetSize());
+			Request->CreateBuffer(View.GetSize());
+			FMemory::Memcpy(Request->GetBuffer().GetData(), View.GetData(), View.GetSize());
+
+			TUniqueLock Lock(Mutex);
+			Request->NextRequest = Completed;
+			Completed = Request;
+		}
+		Context->WakeUpDispatcherThreadDelegate.ExecuteIfBound();
+	}
+
+	virtual FIoRequestImpl* GetCompletedIoRequests() override
+	{
+		TUniqueLock Lock(Mutex);
+		FIoRequestImpl* Requests = Completed;
+		Completed = nullptr;
+		return Requests;
+	}
+
+	virtual void CancelIoRequest(FIoRequestImpl* Request) override
+	{
+	}
+
+	virtual void UpdatePriorityForIoRequest(FIoRequestImpl* Request) override
+	{
+	}
+
+	virtual bool DoesChunkExist(const FIoChunkId& InChunkId) const override
+	{
+		return InChunkId == ChunkId;
+	}
+
+	virtual TIoStatusOr<uint64> GetSizeForChunk(const FIoChunkId& InChunkId) const override
+	{
+		if (InChunkId == ChunkId)
+		{
+			return Data.GetSize();
+		}
+		return FIoStatus(EIoErrorCode::NotFound);
+	}
+
+	virtual TIoStatusOr<FIoMappedRegion> OpenMapped(const FIoChunkId& InChunkId, const FIoReadOptions& Options) override
+	{
+		return FIoStatus(EIoErrorCode::NotFound);
+	}
+
+	virtual const TCHAR* GetName() const override
+	{
+		return TEXT("DerivedDataTest");
+	}
+
+private:
+	FIoChunkId ChunkId;
+	FSharedBuffer Data;
+	TSharedPtr<const FIoDispatcherBackendContext> Context;
+	FMutex Mutex;
+	FIoRequestImpl* Completed = nullptr;
+};
 
 #if WITH_EDITORONLY_DATA
 using DerivedData::Private::GetEditorDataCount;
@@ -114,12 +229,12 @@ TEST_CASE("CoreUObject::Serialization::DerivedData", "[CoreUObject][Serializatio
 
 		CHECK(DerivedData.IsNull());
 		CHECK_FALSE(DerivedData);
-		CHECK(DerivedData.GetFlags() == EDerivedDataFlags::None);
 		CHECK(WriteToString<64>(DerivedData) == TEXTVIEW("Null"));
 		CHECK(DerivedData.ReferenceEquals(FDerivedData::Null));
 		CHECK(DerivedData.ReferenceHash() == FDerivedData::Null.ReferenceHash());
 	#if WITH_EDITORONLY_DATA
 		CHECK(DerivedData.GetName().IsEmpty());
+		CHECK(DerivedData.GetFlags() == EDerivedDataFlags::None);
 	#endif
 
 		FEventRef Event;
@@ -169,14 +284,13 @@ TEST_CASE("CoreUObject::Serialization::DerivedData", "[CoreUObject][Serializatio
 	SECTION("Cooked")
 	{
 		const FIoChunkId ChunkId = CreateIoChunkId(0x0123456789abcdef, 0, EIoChunkType::DerivedData);
-		const FDerivedData DerivedData(ChunkId, EDerivedDataFlags::Optional);
-		const FDerivedData DerivedDataCopy(ChunkId, EDerivedDataFlags::Required);
+		const FDerivedData DerivedData(ChunkId);
+		const FDerivedData DerivedDataCopy(ChunkId);
 
 		CHECK_FALSE(DerivedData.IsNull());
 		CHECK(DerivedData);
 		CHECK(DerivedData.IsCooked());
 		CHECK(DerivedData.GetChunkId() == ChunkId);
-		CHECK(DerivedData.GetFlags() == EDerivedDataFlags::Optional);
 		CHECK(WriteToString<64>(DerivedData).ToView() == WriteToString<64>(TEXTVIEW("Chunk: ID "), ChunkId));
 		CHECK(DerivedData.ReferenceEquals(DerivedDataCopy));
 		CHECK(DerivedData.ReferenceHash() == DerivedDataCopy.ReferenceHash());
@@ -188,15 +302,131 @@ TEST_CASE("CoreUObject::Serialization::DerivedData", "[CoreUObject][Serializatio
 			FDerivedData Saved = DerivedData;
 			Saved.Serialize(Writer, nullptr);
 		}
-		CHECK(Bytes.Num() == 16);
+		// Only a package archive stores derived data. Any other persistent archive stores the index of a null reference.
+		CHECK(Bytes.Num() == sizeof(int32));
 
-		FDerivedData Loaded;
+		FDerivedData Loaded = DerivedData;
 		{
 			FMemoryReader Reader(Bytes, /*bIsPersistent*/ true);
 			Loaded.Serialize(Reader, nullptr);
 		}
-		CHECK(Loaded.GetChunkId() == ChunkId);
-		CHECK(Loaded.GetFlags() == EDerivedDataFlags::Optional);
+		CHECK(Loaded.IsNull());
+	}
+
+	SECTION("CookedChunk")
+	{
+		const FIoDispatcherScope IoDispatcherScope;
+		FIoDispatcher& IoDispatcher = FIoDispatcher::Get();
+
+		const FPackageId PackageId = FPackageId::FromValue(0x0123456789abcdef);
+		const FPackageId OtherPackageId = FPackageId::FromValue(0xfedcba9876543210);
+
+		const FIoChunkId ChunkId = CreateDerivedDataChunkId(PackageId, 7, EIoDerivedDataChunkFlags::None);
+		const FIoChunkId OptionalChunkId = CreateDerivedDataChunkId(PackageId, 7, EIoDerivedDataChunkFlags::Optional);
+		const FIoChunkId OptionalSegmentChunkId = CreateDerivedDataChunkId(PackageId, 7, EIoDerivedDataChunkFlags::OptionalSegment);
+		CHECK(ChunkId.GetChunkType() == EIoChunkType::DerivedData);
+		CHECK(GetIoChunkPackageId(ChunkId) == PackageId);
+
+		// The ID is unique to the package, the index, and the flags.
+		CHECK(ChunkId == CreateDerivedDataChunkId(PackageId, 7, EIoDerivedDataChunkFlags::None));
+		CHECK(ChunkId != CreateDerivedDataChunkId(PackageId, 8, EIoDerivedDataChunkFlags::None));
+		CHECK(ChunkId != CreateDerivedDataChunkId(OtherPackageId, 7, EIoDerivedDataChunkFlags::None));
+		CHECK(ChunkId != OptionalChunkId);
+		CHECK(ChunkId != OptionalSegmentChunkId);
+		CHECK(OptionalChunkId != OptionalSegmentChunkId);
+
+		CHECK_FALSE(IsOptionalIoChunkId(ChunkId));
+		CHECK(IsOptionalIoChunkId(OptionalChunkId));
+		CHECK_FALSE(IsOptionalIoChunkId(OptionalSegmentChunkId));
+		CHECK(IsOptionalIoChunkId(CreateDerivedDataChunkId(PackageId, (1 << 22) - 1, EIoDerivedDataChunkFlags::Optional | EIoDerivedDataChunkFlags::OptionalSegment)));
+		CHECK_FALSE(IsOptionalIoChunkId(CreateDerivedDataChunkId(PackageId, (1 << 22) - 1, EIoDerivedDataChunkFlags::None)));
+		CHECK(IsOptionalIoChunkId(CreateBulkDataIoChunkId(PackageId.Value(), 0, 0, EIoChunkType::OptionalBulkData)));
+		CHECK_FALSE(IsOptionalIoChunkId(CreateBulkDataIoChunkId(PackageId.Value(), 0, 0, EIoChunkType::BulkData)));
+		CHECK_FALSE(IsOptionalIoChunkId(FIoChunkId::InvalidChunkId));
+
+		// The data is a range of a bulk data chunk, as it is in a cooked package.
+		constexpr uint64 DataOffset = 256;
+		constexpr uint64 DataSize = 1024;
+		const FSharedBuffer BulkData = MakeSharedBuffer(Counter, 4096);
+		const FMemoryView Data = BulkData.GetView().Mid(DataOffset, DataSize);
+		const FIoChunkId BulkDataChunkId = CreateBulkDataIoChunkId(PackageId.Value(), 0, 0, EIoChunkType::BulkData);
+		IoDispatcher.Mount(MakeShared<FMemoryIoBackend>(BulkDataChunkId, BulkData));
+
+		const FDerivedData DerivedData(ChunkId);
+		CHECK(DerivedData.IsCooked());
+
+		struct FResult
+		{
+			EDerivedDataIoStatus Status = EDerivedDataIoStatus::Unknown;
+			uint64 Size = 0;
+			FSharedBuffer Data;
+		};
+
+		const auto Dispatch = [&DerivedData](const FDerivedDataIoOptions& Options, FResult& OutRead, FResult& OutExists)
+		{
+			FEventRef Event;
+			FDerivedDataIoResponse Response;
+			FDerivedDataIoBatch Batch;
+			const FDerivedDataIoRequest Read = Batch.Read(DerivedData, Options);
+			const FDerivedDataIoRequest Exists = Batch.Exists(DerivedData, FDerivedDataIoOptions(Options.GetOffset(), Options.GetSize()));
+			Batch.Dispatch(Response, [&Event] { Event->Trigger(); });
+			Event->Wait();
+			OutRead = {Response.GetStatus(Read), Response.GetSize(Read), Response.GetData(Read)};
+			OutExists = {Response.GetStatus(Exists), Response.GetSize(Exists)};
+		};
+
+		FResult Read;
+		FResult Exists;
+
+		// Requests fail until the ID is mapped.
+		Dispatch({}, Read, Exists);
+		CHECK(Read.Status == EDerivedDataIoStatus::Error);
+		CHECK(Exists.Status == EDerivedDataIoStatus::Error);
+		CHECK_FALSE(IoDispatcher.DoesChunkExist(ChunkId));
+
+		IoDispatcher.AddDerivedDataChunk(ChunkId, BulkDataChunkId, DataOffset, DataSize);
+		CHECK(IoDispatcher.DoesChunkExist(ChunkId));
+		CHECK(IoDispatcher.GetSizeForChunk(ChunkId).ConsumeValueOrDie() == DataSize);
+		CHECK_FALSE(IoDispatcher.DoesChunkExist(OptionalChunkId));
+
+		Dispatch({}, Read, Exists);
+		CHECK(Read.Status == EDerivedDataIoStatus::Ok);
+		CHECK(Read.Size == DataSize);
+		CHECK(Read.Data.GetView().EqualBytes(Data));
+		CHECK(Exists.Status == EDerivedDataIoStatus::Ok);
+		CHECK(Exists.Size == DataSize);
+
+		// Offsets are relative to the data and the size is limited to the data.
+		Dispatch(FDerivedDataIoOptions(1000), Read, Exists);
+		CHECK(Read.Status == EDerivedDataIoStatus::Ok);
+		CHECK(Read.Data.GetView().EqualBytes(Data.Mid(1000)));
+		CHECK(Exists.Status == EDerivedDataIoStatus::Ok);
+		CHECK(Exists.Size == DataSize - 1000);
+
+		Dispatch(FDerivedDataIoOptions(100, 50), Read, Exists);
+		CHECK(Read.Status == EDerivedDataIoStatus::Ok);
+		CHECK(Read.Data.GetView().EqualBytes(Data.Mid(100, 50)));
+		CHECK(Exists.Size == 50);
+
+		uint8 Target[64];
+		Dispatch(FDerivedDataIoOptions(MakeMemoryView(Target), 512), Read, Exists);
+		CHECK(Read.Status == EDerivedDataIoStatus::Ok);
+		CHECK(Read.Data.GetData() == Target);
+		CHECK(MakeMemoryView(Target).EqualBytes(Data.Mid(512, sizeof(Target))));
+
+		// A read that starts past the end of the data fails without reaching the chunk that stores it.
+		Dispatch(FDerivedDataIoOptions(2048), Read, Exists);
+		CHECK(Read.Status == EDerivedDataIoStatus::Error);
+
+		// Requests fail once the package is removed.
+		IoDispatcher.RemoveDerivedDataChunks(OtherPackageId);
+		CHECK(IoDispatcher.DoesChunkExist(ChunkId));
+		IoDispatcher.RemoveDerivedDataChunks(PackageId);
+		CHECK_FALSE(IoDispatcher.DoesChunkExist(ChunkId));
+		Dispatch({}, Read, Exists);
+		CHECK(Read.Status == EDerivedDataIoStatus::Error);
+		CHECK(Exists.Status == EDerivedDataIoStatus::Error);
+		CHECK(Exists.Size == 0);
 	}
 
 #if WITH_EDITORONLY_DATA
@@ -319,7 +549,7 @@ TEST_CASE("CoreUObject::Serialization::DerivedData", "[CoreUObject][Serializatio
 			FMemoryWriter Writer(Bytes, /*bIsPersistent*/ true);
 			Saved.Serialize(Writer, nullptr);
 		}
-		CHECK(Bytes.Num() == 16);
+		CHECK(Bytes.Num() == sizeof(int32));
 		CHECK(IsEditorData(Saved));
 
 		FDerivedData Loaded(TEXTVIEW("Loaded"), Source);
@@ -329,7 +559,7 @@ TEST_CASE("CoreUObject::Serialization::DerivedData", "[CoreUObject][Serializatio
 			Loaded.Serialize(Reader, nullptr);
 		}
 		CHECK(Loaded.IsNull());
-		CHECK(Loaded.GetFlags() == EDerivedDataFlags::MemoryMapped);
+		CHECK(Loaded.GetFlags() == EDerivedDataFlags::None);
 		CHECK(GetEditorDataCount() == InitialCount - 1);
 	}
 

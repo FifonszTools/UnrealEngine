@@ -172,6 +172,11 @@ public:
 		return InnerArchive.SerializeBulkData(BulkData, Params);
 	}
 
+	virtual bool SerializeDerivedData(UE::FDerivedData& DerivedData, UObject* Owner) override
+	{
+		return InnerArchive.SerializeDerivedData(DerivedData, Owner);
+	}
+
 	virtual bool Precache(int64 PrecacheOffset, int64 PrecacheSize) override
 	{
 		return InnerArchive.Precache(PrecacheOffset, PrecacheSize);

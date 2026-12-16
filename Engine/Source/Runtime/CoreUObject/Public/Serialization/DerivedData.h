@@ -28,7 +28,11 @@ namespace UE::DerivedData::Private { class FIoResponse; }
 namespace UE
 {
 
-/** Flags that modify how this derived data is saved and how it may be loaded. */
+/**
+ * Flags that modify how this derived data is saved.
+ *
+ * A reference holds flags only until it is saved. Query a loaded reference by its chunk ID, as in IsOptionalIoChunkId.
+ */
 enum class EDerivedDataFlags : uint32
 {
 	None            = 0,
@@ -62,7 +66,7 @@ public:
 	FDerivedData() = default;
 
 	/** Constructs a cooked reference. The chunk type must not be EditorDerivedData. */
-	UE_API explicit FDerivedData(const FIoChunkId& ChunkId, EDerivedDataFlags Flags);
+	UE_API explicit FDerivedData(const FIoChunkId& ChunkId);
 
 	/** Resets the reference to null. */
 	inline void Reset() { *this = FDerivedData(); }
@@ -81,9 +85,6 @@ public:
 
 	/** Returns the chunk ID. Editor chunk IDs are only meaningful within the current process. */
 	inline const FIoChunkId& GetChunkId() const { return ChunkId; }
-
-	/** Returns the flags, which are mainly relevant for staged references. */
-	inline EDerivedDataFlags GetFlags() const { return Flags; }
 
 	/** Appends the name and description of this reference to the builder. */
 	UE_API friend FStringBuilderBase& operator<<(FStringBuilderBase& Builder, const FDerivedData& DerivedData);
@@ -111,6 +112,9 @@ public:
 	/** Returns the name of the reference if available. */
 	UE_API FSharedString GetName() const;
 
+	/** Returns the flags that control how this reference is saved. A cooked reference has none. */
+	inline EDerivedDataFlags GetFlags() const { return Flags; }
+
 	/** Overwrites the existing flags. Flags belong to this reference and are not shared with its copies. */
 	UE_API void SetFlags(EDerivedDataFlags Flags);
 
@@ -126,7 +130,9 @@ private:
 
 private:
 	FIoChunkId ChunkId{};
+#if WITH_EDITORONLY_DATA
 	EDerivedDataFlags Flags = EDerivedDataFlags::None;
+#endif
 
 	friend DerivedData::Private::FIoResponse;
 };

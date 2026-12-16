@@ -351,11 +351,11 @@ public:
 
 #if WITH_EDITORONLY_DATA
 	/**
-	 * Adds the derived data to the package. This is only supported when saving a cooked package.
+	 * Saves the derived data to the same payload archives as bulk data, and saves its data resource index.
 	 *
-	 * @return A reference that can be used to load the derived data from the cooked package.
+	 * This is only supported when saving a cooked package.
 	 */
-	UE::FDerivedData AddDerivedData(const UE::FDerivedData& Data);
+	virtual bool SerializeDerivedData(UE::FDerivedData& DerivedData, UObject* Owner) override;
 #endif // WITH_EDITORONLY_DATA
 
 	virtual bool SerializeBulkData(FBulkData& BulkData, const FBulkDataSerializationParams& Params) override;
@@ -387,11 +387,6 @@ private:
 	FSaveContext* SaveContext = nullptr;
 	/** Optional log output to bubble errors back up. */
 	FOutputDevice* LogOutput = nullptr;
-
-#if WITH_EDITORONLY_DATA
-	/** The index of the last derived data chunk added to the package. */
-	int32 LastDerivedDataIndex = -1;
-#endif
 
 #if WITH_EDITOR
 	/** Map from bulk data object to resource index. */

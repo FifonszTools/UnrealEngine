@@ -322,6 +322,22 @@ public:
 	CORE_API TIoStatusOr<uint64>	GetSizeForChunk(const FIoChunkId& ChunkId) const;
 	CORE_API int64					GetTotalLoaded() const;
 
+	/**
+	 * Maps the chunk ID of a derived data reference to the range of the chunk that stores its data.
+	 *
+	 * Reads and polling methods that are given the derived data chunk ID are resolved to that range, with offsets
+	 * relative to the start of the range. A request resolves when it is created, and is unaffected by a later removal.
+	 *
+	 * @param DerivedDataChunkId   An ID from CreateDerivedDataChunkId.
+	 * @param ChunkId              The chunk that contains the data, such as the bulk data chunk of the package.
+	 * @param Offset               The offset of the data from the start of the chunk.
+	 * @param Size                 The size of the data.
+	 */
+	UE_INTERNAL CORE_API void		AddDerivedDataChunk(const FIoChunkId& DerivedDataChunkId, const FIoChunkId& ChunkId, uint64 Offset, uint64 Size);
+
+	/** Removes every derived data chunk ID that was added for the package. New requests on those IDs fail after this. */
+	UE_INTERNAL CORE_API void		RemoveDerivedDataChunks(const FPackageId& PackageId);
+
 	// Events
 	CORE_API FIoSignatureErrorDelegate& OnSignatureError();
 

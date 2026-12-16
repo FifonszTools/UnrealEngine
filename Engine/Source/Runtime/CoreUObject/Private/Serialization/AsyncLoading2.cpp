@@ -81,6 +81,7 @@
 #include "UObject/GCObject.h"
 #include "UObject/ObjectRedirector.h"
 #include "Serialization/BulkData.h"
+#include "Serialization/DerivedData.h"
 #include "Serialization/LargeMemoryReader.h"
 #include "Serialization/MemoryReader.h"
 #include "UObject/UObjectClusters.h"
@@ -2170,6 +2171,8 @@ public:
 
 			// We should be the last remaining refcount
 			check(RemovedPackageRef->GetRefCount() == 1);
+
+			FIoDispatcher::Get().RemoveDerivedDataChunks(PackageId);
 		}
 
 		return RemovedPackageRef;
@@ -3458,6 +3461,78 @@ public:
 			}
 		}
 
+		return true;
+	}
+
+	inline virtual bool SerializeDerivedData(UE::FDerivedData& DerivedData, UObject* Owner) override
+	{
+		using namespace UE;
+
+		FArchive& Ar = *this;
+		int32 EntryIndex = INDEX_NONE;
+		Ar << EntryIndex;
+		if (EntryIndex == INDEX_NONE)
+		{
+			DerivedData.Reset();
+			return true;
+		}
+
+		if (UNLIKELY(!HeaderData->BulkDataLookupTable.IsValidIndex(EntryIndex)))
+		{
+			// An archive that is already in error does not read the index, so only the first failure is logged
+			if (!IsError())
+			{
+				UE_ASYNC_PACKAGE_LOG(Error, *PackageDesc, "FExportArchive::SerializeDerivedData",
+					"Bulk data lookup table index %d is out of range (num %d)", EntryIndex, HeaderData->BulkDataLookupTable.Num());
+			}
+			DerivedData.Reset();
+			SetError();
+			return true;
+		}
+
+		const FZenBulkDataLookupTableEntry& Entry = HeaderData->BulkDataLookupTable[EntryIndex];
+		const FPackageId& PackageId = PackageDesc->PackageIdToLoad;
+		const uint16 ChunkIndex = bIsOptionalSegment ? 1 : 0;
+
+		// The reference saves no chunk ID. It follows from where the cook stored the payload.
+		EIoDerivedDataChunkFlags ChunkFlags = bIsOptionalSegment ? EIoDerivedDataChunkFlags::OptionalSegment : EIoDerivedDataChunkFlags::None;
+		EIoChunkType ChunkType = EIoChunkType::BulkData;
+		FBulkDataCookedIndex CookedIndex = Entry.CookedIndex;
+		if ((Entry.Flags & BULKDATA_MemoryMappedPayload) != 0)
+		{
+			ChunkType = EIoChunkType::MemoryMappedBulkData;
+#if UE_DISABLE_COOKEDINDEX_FOR_MEMORYMAPPED
+			CookedIndex = FBulkDataCookedIndex::Default;
+#endif //UE_DISABLE_COOKEDINDEX_FOR_MEMORYMAPPED
+		}
+		else if ((Entry.Flags & BULKDATA_OptionalPayload) != 0)
+		{
+			ChunkFlags |= EIoDerivedDataChunkFlags::Optional;
+			ChunkType = EIoChunkType::OptionalBulkData;
+		}
+
+		FIoChunkId DataChunkId = CreateBulkDataIoChunkId(PackageId.Value(), ChunkIndex, CookedIndex.GetValue(), ChunkType);
+		uint64 DataOffset = static_cast<uint64>(Entry.SerialOffset);
+
+		// Data in both required and optional content is not flagged as optional because it is always available
+		if ((Entry.Flags & BULKDATA_DuplicateNonOptionalPayload) != 0)
+		{
+#if UE_DISABLE_COOKEDINDEX_FOR_NONDUPLICATE
+			CookedIndex = FBulkDataCookedIndex::Default;
+#endif //UE_DISABLE_COOKEDINDEX_FOR_NONDUPLICATE
+
+			const FIoChunkId OptionalChunkId = CreateBulkDataIoChunkId(PackageId.Value(), ChunkIndex, CookedIndex.GetValue(), EIoChunkType::OptionalBulkData);
+			if (IoDispatcher.DoesChunkExist(OptionalChunkId))
+			{
+				DataChunkId = OptionalChunkId;
+				DataOffset = static_cast<uint64>(Entry.DuplicateSerialOffset);
+			}
+		}
+
+		// The chunk ID is keyed by the package that is being loaded into, because that is the package that is removed.
+		const FIoChunkId ChunkId = CreateDerivedDataChunkId(PackageDesc->UPackageId, EntryIndex, ChunkFlags);
+		IoDispatcher.AddDerivedDataChunk(ChunkId, DataChunkId, DataOffset, static_cast<uint64>(Entry.SerialSize));
+		DerivedData = FDerivedData(ChunkId);
 		return true;
 	}
 	//~ End FArchive::FLinkerLoad Interface

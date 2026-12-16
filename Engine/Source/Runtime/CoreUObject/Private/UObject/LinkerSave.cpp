@@ -24,7 +24,10 @@
 #include "UObject/UnrealType.h"
 #include "UObject/UObjectThreadContext.h"
 #if WITH_EDITORONLY_DATA
-#include "IO/IoDispatcher.h"
+#include "Async/ManualResetEvent.h"
+#include "Memory/MemoryView.h"
+#include "Memory/SharedBuffer.h"
+#include "Misc/StringBuilder.h"
 #include "Serialization/DerivedData.h"
 #endif
 
@@ -595,24 +598,64 @@ void FLinkerSave::SetFilterEditorOnly(bool bInFilterEditorOnly)
 }
 
 #if WITH_EDITORONLY_DATA
-UE::FDerivedData FLinkerSave::AddDerivedData(const UE::FDerivedData& Data)
+bool FLinkerSave::SerializeDerivedData(UE::FDerivedData& DerivedData, UObject* Owner)
 {
-	UE_LOGF(LogLinker, Warning, "Data will not be able to load because derived data is not saved yet.");
+	using namespace UE;
 
-	const FPackageId PackageId = FPackageId::FromName(LinkerRoot->GetFName());
-	const int32 ChunkIndex = ++LastDerivedDataIndex;
-	checkf(ChunkIndex >= 0 && ChunkIndex < (1 << 24), TEXT("ChunkIndex %d is out of range."), ChunkIndex);
+	if (!IsCooking())
+	{
+		return false;
+	}
 
-	// PackageId                 ChunkIndex Type
-	// [00 01 02 03 04 05 06 07] [08 09 10] [11]
-	uint8 ChunkIdBytes[sizeof(FIoChunkId)]{};
-	*reinterpret_cast<uint8*>(&ChunkIdBytes[11]) = static_cast<uint8>(EIoChunkType::DerivedData);
-	*reinterpret_cast<uint32*>(&ChunkIdBytes[7]) = NETWORK_ORDER32(ChunkIndex);
-	*reinterpret_cast<uint64*>(&ChunkIdBytes[0]) = PackageId.Value();
+	const EDerivedDataFlags Flags = DerivedData.GetFlags();
+	const bool bRequired = EnumHasAnyFlags(Flags, EDerivedDataFlags::Required);
+	const bool bOptional = EnumHasAnyFlags(Flags, EDerivedDataFlags::Optional);
 
-	FIoChunkId ChunkId;
-	ChunkId.Set(ChunkIdBytes, sizeof(ChunkIdBytes));
-	return UE::FDerivedData(ChunkId, Data.GetFlags());
+	// Only editor data has a payload to save, and only when it is staged.
+	if (DerivedData.GetChunkId().GetChunkType() != EIoChunkType::EditorDerivedData || !(bRequired || bOptional))
+	{
+		int32 DataIndex = INDEX_NONE;
+		FArchive& Ar = *this;
+		Ar << DataIndex;
+		return true;
+	}
+
+	// The flags are not saved with the reference. Loading derives them from these bulk data flags.
+	uint32 BulkDataFlags = BULKDATA_Force_NOT_InlinePayload | BULKDATA_Size64Bit;
+	if (bOptional)
+	{
+		// Bulk data does not support memory-mapped optional data. Optional takes priority over memory-mapped here.
+		BulkDataFlags |= bRequired ? BULKDATA_DuplicateNonOptionalPayload : BULKDATA_OptionalPayload;
+	}
+	else if (EnumHasAnyFlags(Flags, EDerivedDataFlags::MemoryMapped))
+	{
+		BulkDataFlags |= BULKDATA_MemoryMappedPayload;
+	}
+
+	// TEMPORARY: The payload is fetched and saved as bulk data until the cook can reference it without loading it.
+	FByteBulkData BulkData;
+	{
+		FManualResetEvent BatchComplete;
+		FDerivedDataIoBatch Batch;
+		const FDerivedDataIoRequest Request = Batch.Read(DerivedData);
+		FDerivedDataIoResponse Response;
+		Batch.Dispatch(Response, [&BatchComplete] { BatchComplete.Notify(); });
+		BatchComplete.Wait();
+
+		const FSharedBuffer Data = Response.GetData(Request);
+		checkf(Data, TEXT("FDerivedData failed to save because data was not fetched. %s"), *WriteToString<256>(DerivedData));
+
+		BulkData.Lock(LOCK_READ_WRITE);
+		MakeMemoryView(BulkData.Realloc(Data.GetSize()), Data.GetSize()).CopyFrom(Data);
+		BulkData.Unlock();
+		BulkData.SetBulkDataFlags(BulkDataFlags);
+	}
+
+	// Saves the payload to the archive selected by the flags and saves the data resource index to this archive.
+	const int32 ElementSize = 1;
+	const bool bSerialized = SerializeBulkData(BulkData, FBulkDataSerializationParams{Owner, ElementSize, EFileRegionType::None, EBulkDataMappingMode::None});
+	checkf(bSerialized, TEXT("FDerivedData failed to save because its payload was skipped. %s"), *WriteToString<256>(DerivedData));
+	return true;
 }
 #endif // WITH_EDITORONLY_DATA
 

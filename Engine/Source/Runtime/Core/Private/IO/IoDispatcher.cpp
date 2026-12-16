@@ -3,6 +3,8 @@
 
 #include "IO/IoDispatcher.h"
 #include "Async/Mutex.h"
+#include "Async/SharedLock.h"
+#include "Async/SharedMutex.h"
 #include "Async/UniqueLock.h"
 #include "Async/Fundamental/Scheduler.h"
 #include "Containers/Ticker.h"
@@ -18,8 +20,8 @@
 #include "IO/IoDispatcherPrivate.h"
 #include "IO/IoDispatcherRequestObserver.h"
 #include "IO/IoOffsetLength.h"
+#include "IO/PackageId.h"
 #include "IO/PlatformIoDispatcher.h"
-#include "Misc/ScopeRWLock.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/Fork.h"
 #include "Misc/PreForkThreads.h"
@@ -500,6 +502,14 @@ class FIoDispatcherImpl
 	: public FRunnable
 {
 public:
+	/** The range of a chunk that stores the data of a derived data reference. */
+	struct FDerivedDataChunk
+	{
+		FIoChunkId ChunkId;
+		uint64 Offset = 0;
+		uint64 Size = 0;
+	};
+
 	FIoDispatcherImpl(bool bInIsMultithreaded)
 		: BackendContext(MakeShared<FIoDispatcherBackendContext>())
 	{
@@ -645,13 +655,17 @@ public:
 		DispatcherEvent->Trigger();
 	}
 
-	TIoStatusOr<FIoMappedRegion> OpenMapped(const FIoChunkId& ChunkId, const FIoReadOptions& Options)
+	TIoStatusOr<FIoMappedRegion> OpenMapped(const FIoChunkId& InChunkId, const FIoReadOptions& InOptions)
 	{
 		TIoStatusOr<FIoMappedRegion> OutResult{FIoStatus(EIoErrorCode::NotFound)};
 
+		FIoChunkId ChunkId = InChunkId;
+		FIoReadOptions Options = InOptions;
+		ResolveDerivedDataChunk(ChunkId, Options);
+
 		if (ChunkId.IsValid())
 		{
-			FReadScopeLock _(BackendsLock);
+			UE::TSharedLock Lock(BackendsLock);
 
 			for (const FBackendAndPriority& Backend : Backends)
 			{
@@ -690,7 +704,7 @@ public:
 		}
 		int32 Index = INDEX_NONE;
 		{
-			FWriteScopeLock _(BackendsLock);
+			UE::TUniqueLock Lock(BackendsLock);
 			Index = Algo::LowerBoundBy(Backends, Priority, &FBackendAndPriority::Key, TGreater<>());
 			Backends.Insert(MakeTuple(Priority, Backend), Index);
 			MountedBackendCount.store(Backends.Num(), std::memory_order_relaxed);
@@ -704,9 +718,69 @@ public:
 		}
 	}
 
-	AUTORTFM_OPEN bool DoesChunkExist(const FIoChunkId& ChunkId) const
+	void AddDerivedDataChunk(const FIoChunkId& DerivedDataChunkId, const FIoChunkId& ChunkId, uint64 Offset, uint64 Size)
 	{
-		FReadScopeLock _(BackendsLock);
+		checkf(DerivedDataChunkId.GetChunkType() == EIoChunkType::DerivedData && ChunkId.GetChunkType() != EIoChunkType::DerivedData,
+			TEXT("A derived data chunk must map from a DerivedData chunk ID to a chunk of another type. From '%s' to '%s'."),
+			*LexToString(DerivedDataChunkId), *LexToString(ChunkId));
+		UE::TUniqueLock Lock(DerivedDataChunksLock);
+		DerivedDataChunks.FindOrAdd(GetIoChunkPackageId(DerivedDataChunkId)).Add(DerivedDataChunkId, FDerivedDataChunk{ChunkId, Offset, Size});
+	}
+
+	void RemoveDerivedDataChunks(const FPackageId& PackageId)
+	{
+		// Freed outside of the lock
+		TMap<FIoChunkId, FDerivedDataChunk> Removed;
+		UE::TUniqueLock Lock(DerivedDataChunksLock);
+		DerivedDataChunks.RemoveAndCopyValue(PackageId, Removed);
+	}
+
+	/** Finds the range of a chunk that a derived data chunk ID was mapped to by AddDerivedDataChunk. */
+	bool TryFindDerivedDataChunk(const FIoChunkId& DerivedDataChunkId, FDerivedDataChunk& OutChunk) const
+	{
+		if (DerivedDataChunkId.GetChunkType() != EIoChunkType::DerivedData)
+		{
+			return false;
+		}
+
+		UE::TSharedLock Lock(DerivedDataChunksLock);
+		const TMap<FIoChunkId, FDerivedDataChunk>* PackageChunks = DerivedDataChunks.Find(GetIoChunkPackageId(DerivedDataChunkId));
+		const FDerivedDataChunk* Chunk = PackageChunks ? PackageChunks->Find(DerivedDataChunkId) : nullptr;
+		if (!Chunk)
+		{
+			return false;
+		}
+		OutChunk = *Chunk;
+		return true;
+	}
+
+	/**
+	 * Replaces the chunk ID and range of a derived data reference with the chunk and range that store its data.
+	 *
+	 * Leaves any other chunk ID unchanged. Also leaves a derived data chunk ID unchanged when it is not mapped or the
+	 * range starts past the end of its data, which no backend resolves, to fail the request as not found.
+	 */
+	void ResolveDerivedDataChunk(FIoChunkId& ChunkId, FIoReadOptions& Options) const
+	{
+		FDerivedDataChunk Chunk;
+		if (!TryFindDerivedDataChunk(ChunkId, Chunk) || Options.GetOffset() > Chunk.Size)
+		{
+			return;
+		}
+
+		const uint64 Size = FMath::Min(Options.GetSize(), Chunk.Size - Options.GetOffset());
+		UE_LOGF(LogIoDispatcher, Verbose, "Resolved derived data chunk '%ls' offset %" UINT64_FMT " size %" UINT64_FMT " to chunk '%ls' offset %" UINT64_FMT,
+			*LexToString(ChunkId), Options.GetOffset(), Size, *LexToString(Chunk.ChunkId), Chunk.Offset + Options.GetOffset());
+		Options.SetRange(Chunk.Offset + Options.GetOffset(), Size);
+		ChunkId = Chunk.ChunkId;
+	}
+
+	AUTORTFM_OPEN bool DoesChunkExist(const FIoChunkId& InChunkId) const
+	{
+		FDerivedDataChunk DerivedDataChunk;
+		const FIoChunkId& ChunkId = TryFindDerivedDataChunk(InChunkId, DerivedDataChunk) ? DerivedDataChunk.ChunkId : InChunkId;
+
+		UE::TSharedLock Lock(BackendsLock);
 		for (const FBackendAndPriority& Backend : Backends)
 		{
 			if (Backend.Value->DoesChunkExist(ChunkId))
@@ -719,7 +793,7 @@ public:
 
 	AUTORTFM_OPEN bool DoesChunkExistAbovePriority(const FIoChunkId& ChunkId, int32 Priority) const
 	{
-		FReadScopeLock _(BackendsLock);
+		UE::TSharedLock Lock(BackendsLock);
 		for (const FBackendAndPriority& Backend : Backends)
 		{
 			// Backends are sorted by descending priority, see Mount
@@ -737,7 +811,7 @@ public:
 
 	AUTORTFM_OPEN bool DoesChunkExist(const FIoChunkId& ChunkId, const FIoOffsetAndLength& ChunkRange) const
 	{
-		FReadScopeLock _(BackendsLock);
+		UE::TSharedLock Lock(BackendsLock);
 		for (const FBackendAndPriority& Backend : Backends)
 		{
 			if (Backend.Value->DoesChunkExist(ChunkId, ChunkRange))
@@ -748,18 +822,23 @@ public:
 		return false;
 	}
 
-	TIoStatusOr<uint64> GetSizeForChunk(const FIoChunkId& ChunkId) const
+	TIoStatusOr<uint64> GetSizeForChunk(const FIoChunkId& InChunkId) const
 	{
+		FDerivedDataChunk DerivedDataChunk;
+		const bool bIsDerivedData = TryFindDerivedDataChunk(InChunkId, DerivedDataChunk);
+		const FIoChunkId& ChunkId = bIsDerivedData ? DerivedDataChunk.ChunkId : InChunkId;
+
 		// Only attempt to find the size if the FIoChunkId is valid
 		if (ChunkId.IsValid())
 		{
-			FReadScopeLock _(BackendsLock);
+			UE::TSharedLock Lock(BackendsLock);
 			for (const FBackendAndPriority& Backend : Backends)
 			{
 				TIoStatusOr<uint64> Result = Backend.Value->GetSizeForChunk(ChunkId);
 				if (Result.IsOk())
 				{
-					return Result;
+					// The backend reports the size of the whole chunk, which stores more than the data of this reference
+					return bIsDerivedData ? DerivedDataChunk.Size : Result;
 				}
 			}
 			return FIoStatus(EIoErrorCode::NotFound);
@@ -775,7 +854,7 @@ public:
 		// Only attempt to find the size if the FIoChunkId is valid
 		if (ChunkId.IsValid())
 		{
-			FReadScopeLock _(BackendsLock);
+			UE::TSharedLock Lock(BackendsLock);
 			for (const FBackendAndPriority& Backend : Backends)
 			{
 				TIoStatusOr<uint64> Result = Backend.Value->GetSizeForChunk(ChunkId, ChunkRange, OutAvailable);
@@ -985,7 +1064,7 @@ private:
 		// Completion callbacks can issue requests, which locks BackendsLock, and it does not support recursive locking.
 		FIoRequestList CompletedRequests;
 		{
-			FReadScopeLock _(BackendsLock);
+			UE::TSharedLock Lock(BackendsLock);
 			for (const FBackendAndPriority& Backend : Backends)
 			{
 				if (FIoRequestImpl* CompletedRequestsHead = Backend.Value->GetCompletedIoRequests())
@@ -1153,7 +1232,7 @@ private:
 				TRACE_CPUPROFILER_EVENT_SCOPE(ResolveRequest);
 				FIoRequestList Unresolved;
 				{
-					FReadScopeLock _(BackendsLock);
+					UE::TSharedLock Lock(BackendsLock);
 					for (const FBackendAndPriority& Backend : Backends)
 					{
 						for (FIoRequestImpl& Request : Batch)
@@ -1243,7 +1322,7 @@ private:
 	FIoMountedContainerMeta ContainerMeta;
 	TSharedRef<FIoDispatcherBackendContext> BackendContext;
 	FDelegateHandle MemoryTrimDelegateHandle;
-	mutable FRWLock BackendsLock;
+	mutable UE::FSharedMutex BackendsLock;
 	TArray<FBackendAndPriority> Backends;
 	std::atomic<int32> MountedBackendCount = 0;
 	FIoRequestAllocator* RequestAllocator = nullptr;
@@ -1264,6 +1343,9 @@ private:
 	FDelegateHandle OversubscriptionLimitReached;
 	FDelegateHandle StopPreForkThreadsHandle;
 	bool bUsePreForkThread = false;
+	mutable UE::FSharedMutex DerivedDataChunksLock;
+	/** Keyed by package to remove the chunks of a package when the loader removes it. */
+	TMap<FPackageId, TMap<FIoChunkId, FDerivedDataChunk>> DerivedDataChunks;
 };
 
 FIoDispatcher::FIoDispatcher()
@@ -1317,6 +1399,18 @@ TIoStatusOr<uint64>
 FIoDispatcher::GetSizeForChunk(const FIoChunkId& ChunkId, const FIoOffsetAndLength& ChunkRange, uint64& OutAvailable) const
 {
 	return Impl->GetSizeForChunk(ChunkId, ChunkRange, OutAvailable);
+}
+
+void
+FIoDispatcher::AddDerivedDataChunk(const FIoChunkId& DerivedDataChunkId, const FIoChunkId& ChunkId, uint64 Offset, uint64 Size)
+{
+	Impl->AddDerivedDataChunk(DerivedDataChunkId, ChunkId, Offset, Size);
+}
+
+void
+FIoDispatcher::RemoveDerivedDataChunks(const FPackageId& PackageId)
+{
+	Impl->RemoveDerivedDataChunks(PackageId);
 }
 
 void FIoDispatcher::MountContainerMeta(const FString& FilePath)
@@ -1432,8 +1526,13 @@ FIoBatch::operator=(FIoBatch&& Other)
 }
 
 FIoRequestImpl*
-FIoBatch::ReadInternal(const FIoChunkId& ChunkId, const FIoReadOptions& Options, int32 Priority)
+FIoBatch::ReadInternal(const FIoChunkId& InChunkId, const FIoReadOptions& InOptions, int32 Priority)
 {
+	// Resolved here and not on the dispatcher thread, to let a request outlive the removal of its package
+	FIoChunkId ChunkId = InChunkId;
+	FIoReadOptions Options = InOptions;
+	Dispatcher->ResolveDerivedDataChunk(ChunkId, Options);
+
 	FIoRequestImpl* Request = Dispatcher->RequestAllocator->AllocRequest(ChunkId, Options);
 	Request->Priority = Priority;
 	Request->AddRef();

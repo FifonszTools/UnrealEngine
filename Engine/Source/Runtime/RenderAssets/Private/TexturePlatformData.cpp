@@ -5,9 +5,11 @@
 
 #include "Algo/AllOf.h"
 #include "Engine/Texture.h"
+#include "Engine/Texture2D.h"
 #include "RenderAssetsLogs.h"
 #include "HAL/IConsoleManager.h"
 #include "Interfaces/ITextureFormat.h"
+#include "IO/IoChunkId.h"
 #include "Serialization/DerivedData.h"
 #include "Texture2DMipMap.h"
 #include "TextureHostPrivate.h"
@@ -223,7 +225,7 @@ int32 FTexturePlatformData::GetNumNonOptionalMips() const
 
 		for (const FTexture2DMipMap& Mip : Mips)
 		{
-			if ((Mip.DerivedData && !EnumHasAnyFlags(Mip.DerivedData.GetFlags(), UE::EDerivedDataFlags::Required)) || Mip.BulkData.IsOptional())
+			if (IsOptionalIoChunkId(Mip.DerivedData.GetChunkId()) || Mip.BulkData.IsOptional())
 			{
 				--NumNonOptionalMips;
 			}
@@ -423,7 +425,8 @@ static void SerializePlatformData(
 	bool bUsingDerivedData = false;
 	if (bCooked)
 	{
-		bUsingDerivedData = !bIsVirtual && Ar.IsSaving() && Ar.IsFilterEditorOnly();
+		// Only 2D textures stream from derived data, and the mip size checks below do not handle volume textures.
+		bUsingDerivedData = !bIsVirtual && Ar.IsSaving() && Ar.IsFilterEditorOnly() && !!Cast<UTexture2D>(Texture);
 	#if WITH_EDITOR
 		bUsingDerivedData &= CVarTexturesCookToDerivedDataReferences.GetValueOnAnyThread() != 0;
 	#endif

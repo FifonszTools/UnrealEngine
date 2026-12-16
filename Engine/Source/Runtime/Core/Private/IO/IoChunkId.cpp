@@ -132,6 +132,54 @@ FPackageId GetIoChunkPackageId(const FIoChunkId& ChunkId)
 	return FPackageId::FromValue(Value);
 }
 
+namespace UE::IoChunkId::Private
+{
+
+// A derived data chunk ID stores its flags in the top bits of the 24 bits that follow the package ID, above the index.
+static constexpr int32 DerivedDataIndexBits = 22;
+static constexpr uint32 DerivedDataIndexMask = (1 << DerivedDataIndexBits) - 1;
+
+} // UE::IoChunkId::Private
+
+FIoChunkId CreateDerivedDataChunkId(const FPackageId& PackageId, const int32 DataIndex, const EIoDerivedDataChunkFlags Flags)
+{
+	using namespace UE::IoChunkId::Private;
+
+	checkf(DataIndex >= 0 && uint32(DataIndex) <= DerivedDataIndexMask,
+		TEXT("Derived data index %d is out of range for package 0x%" UINT64_x_FMT "."), DataIndex, PackageId.Value());
+	const uint32 IndexAndFlags = uint32(DataIndex) | (uint32(Flags) << DerivedDataIndexBits);
+
+	uint8 Data[IdSize] = { 0 };
+	const uint64 PackageIdValue = PackageId.Value();
+	FMemory::Memcpy(&Data[ChunkIdOffset], &PackageIdValue, sizeof(PackageIdValue));
+	Data[ChunkIndexOffset] = uint8(IndexAndFlags >> 16);
+	Data[ChunkIndexOffset + 1] = uint8(IndexAndFlags >> 8);
+	Data[ChunkGroupOffset] = uint8(IndexAndFlags);
+	Data[ChunkTypeOffset] = static_cast<uint8>(EIoChunkType::DerivedData);
+
+	FIoChunkId ChunkId;
+	ChunkId.Set(Data, IdSize);
+	return ChunkId;
+}
+
+bool IsOptionalIoChunkId(const FIoChunkId& ChunkId)
+{
+	using namespace UE::IoChunkId::Private;
+
+	switch (ChunkId.GetChunkType())
+	{
+	case EIoChunkType::OptionalBulkData:
+		return true;
+	case EIoChunkType::DerivedData:
+	{
+		const uint8 Flags = uint8(ChunkId.GetData()[ChunkIndexOffset] >> (DerivedDataIndexBits - 16));
+		return EnumHasAnyFlags(EIoDerivedDataChunkFlags(Flags), EIoDerivedDataChunkFlags::Optional);
+	}
+	default:
+		return false;
+	}
+}
+
 FIoChunkId CreateExternalFileChunkId(const FStringView Filename)
 {
 	check(Filename.Len() > 0);

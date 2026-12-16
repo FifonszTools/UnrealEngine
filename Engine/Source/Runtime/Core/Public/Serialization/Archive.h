@@ -39,6 +39,7 @@ class FText;
 class ITargetPlatform;
 class UObject;
 namespace Verse { struct VCell; }
+namespace UE { class FDerivedData; }
 namespace UE::Serialization{ class FEditorBulkData; }
 struct FArchiveSavePackageData;
 struct FArchiveSerializedPropertyChain;
@@ -1780,6 +1781,19 @@ public:
 	 */
 	virtual bool SerializeBulkData(FBulkData& BulkData, const FBulkDataSerializationParams& Params)
 	{ 
+		return false;
+	}
+
+	/**
+	 * Serialize a derived data reference.
+	 *
+	 * @param	DerivedData		Derived data reference to serialize
+	 * @param	Owner			Object that owns the reference, if any
+	 *
+	 * @return true if the reference was serialized, false to fallback to serializing a null reference
+	 */
+	virtual bool SerializeDerivedData(UE::FDerivedData& DerivedData, UObject* Owner)
+	{
 		return false;
 	}
 

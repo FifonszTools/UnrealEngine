@@ -7,6 +7,7 @@
 #include "Containers/StringFwd.h"
 #include "Memory/MemoryView.h"
 #include "Misc/ByteSwap.h"
+#include "Misc/EnumClassFlags.h"
 #include "String/BytesToHex.h"
 
 class FArchive;
@@ -254,10 +255,44 @@ inline uint16 GetIoChunkIndex(const FIoChunkId& ChunkId)
 CORE_API FIoChunkId CreatePackageDataChunkId(const FPackageId& PackageId);
 
 /**
- * Returns the package ID of a package data or bulkdata I/O chunk ID. Inverse of CreatePackageDataChunkId and of the
- * package ID passed to CreateBulkDataIoChunkId. Other chunk types do not hold a package ID.
+ * Returns the package ID of a package data, bulkdata, or derived data I/O chunk ID.
+ *
+ * Inverse of CreatePackageDataChunkId and of the package ID passed to CreateBulkDataIoChunkId or CreateDerivedDataChunkId.
+ * Other chunk types do not hold a package ID.
  */
 CORE_API FPackageId GetIoChunkPackageId(const FIoChunkId& ChunkId);
+
+/** Flags stored in the I/O chunk ID of a derived data reference. */
+enum class EIoDerivedDataChunkFlags : uint8
+{
+	None            = 0,
+	/** The data was staged with optional content only and may be absent. */
+	Optional        = 1 << 0,
+	/** The reference was loaded from the optional segment of its package. */
+	OptionalSegment = 1 << 1,
+};
+
+ENUM_CLASS_FLAGS(EIoDerivedDataChunkFlags);
+
+/**
+ * Returns the I/O chunk ID of a derived data reference in a package.
+ *
+ * The ID is unique to the package, the index, and the flags. It does not name a chunk in a container.
+ * The I/O dispatcher resolves it to the range of the chunk that stores the data,
+ * once the loader has mapped it with AddDerivedDataChunk.
+ *
+ * @param PackageId   The package that references the data.
+ * @param DataIndex   The index of the data in the data resources of the package header.
+ * @param Flags       Flags that can be queried from the ID, such as by IsOptionalIoChunkId.
+ */
+CORE_API FIoChunkId CreateDerivedDataChunkId(const FPackageId& PackageId, int32 DataIndex, EIoDerivedDataChunkFlags Flags);
+
+/**
+ * Returns whether the I/O chunk ID is for optional data, which may be absent from an install.
+ *
+ * True for optional bulk data and for a derived data reference created with EIoDerivedDataChunkFlags::Optional.
+ */
+CORE_API bool IsOptionalIoChunkId(const FIoChunkId& ChunkId);
 
 /** Returns a file data I/O chunk ID for the specified filename. */
 CORE_API FIoChunkId CreateExternalFileChunkId(const FStringView Filename);

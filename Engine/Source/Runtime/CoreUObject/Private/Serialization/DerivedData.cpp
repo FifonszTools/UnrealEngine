@@ -5,6 +5,7 @@
 
 #include "Containers/ArrayView.h"
 #include "IO/IoDispatcher.h"
+#include "Logging/LogMacros.h"
 #include "Memory/SharedBuffer.h"
 #include "Misc/StringBuilder.h"
 #include "Misc/TVariant.h"
@@ -26,24 +27,14 @@
 #include "DerivedDataValue.h"
 #include "DerivedDataValueId.h"
 #include "IO/IoHash.h"
-#include "Logging/LogMacros.h"
 #include "Memory/CompositeBuffer.h"
 #include "Templates/UniquePtr.h"
-#include "UObject/LinkerSave.h"
 #endif // WITH_EDITORONLY_DATA
 
-
-///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// TEMPORARY SERIALIZATION AS BULK DATA
 #if WITH_EDITORONLY_DATA
-#include "Async/ManualResetEvent.h"
-#include "Serialization/BulkData.h"
-#endif // WITH_EDITORONLY_DATA
-// TEMPORARY SERIALIZATION AS BULK DATA
-///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
 static_assert(sizeof(UE::FDerivedData) == 16);
-#if !WITH_EDITORONLY_DATA
+#else
+static_assert(sizeof(UE::FDerivedData) == sizeof(FIoChunkId));
 static_assert(std::is_trivially_copyable_v<UE::FDerivedData>);
 static_assert(std::is_trivially_destructible_v<UE::FDerivedData>);
 #endif
@@ -53,14 +44,6 @@ namespace UE::DerivedData::Private { class FIoResponseDispatcher; }
 namespace UE::DerivedData::Private
 {
 
-/** Serializes the on-disk format of a reference, which is the 12 raw chunk ID bytes followed by the flags. */
-static void SerializeChunkIdAndFlags(FArchive& Ar, FIoChunkId& ChunkId, EDerivedDataFlags& Flags)
-{
-	static_assert(sizeof(FIoChunkId) == 12);
-	Ar << ChunkId;
-	Ar << Flags;
-}
-
 static bool IsEditorDataChunkId(const FIoChunkId& ChunkId)
 {
 	return ChunkId.GetChunkType() == EIoChunkType::EditorDerivedData;
@@ -68,8 +51,9 @@ static bool IsEditorDataChunkId(const FIoChunkId& ChunkId)
 
 } // UE::DerivedData::Private
 
-#if WITH_EDITORONLY_DATA
 DEFINE_LOG_CATEGORY_STATIC(LogDerivedDataReference, Log, All);
+
+#if WITH_EDITORONLY_DATA
 
 namespace UE::DerivedData::Private
 {
@@ -455,9 +439,8 @@ namespace UE
 
 const FDerivedData FDerivedData::Null;
 
-FDerivedData::FDerivedData(const FIoChunkId& InChunkId, const EDerivedDataFlags InFlags)
+FDerivedData::FDerivedData(const FIoChunkId& InChunkId)
 	: ChunkId(InChunkId)
-	, Flags(InFlags)
 {
 	checkf(!DerivedData::Private::IsEditorDataChunkId(ChunkId),
 		TEXT("A cooked FDerivedData may not use an EditorDerivedData chunk ID. ID %s"), *WriteToString<32>(ChunkId));
@@ -527,96 +510,24 @@ void FDerivedData::Serialize(FArchive& Ar, UObject* Owner)
 		return;
 	}
 
+	if (Ar.SerializeDerivedData(*this, Owner))
+	{
+		return;
+	}
+
 #if WITH_EDITORONLY_DATA
-	if (Ar.IsSaving() && IsEditorDataChunkId(ChunkId) && EnumHasAnyFlags(Flags, EDerivedDataFlags::Required | EDerivedDataFlags::Optional))
-	{
-		checkf(Ar.IsCooking(),
-			TEXT("FEditorData for FDerivedData only supports saving to cooked packages. %s"), *WriteToString<256>(*this));
-		FLinkerSave* Linker = Cast<FLinkerSave>(Ar.GetLinker());
-		checkf(Linker, TEXT("Serializing FDerivedData requires a linker. %s"), *WriteToString<256>(*this));
-
-		///////////////////////////////////////////////////////////////////////////////////////////////////////////////
-		// TEMPORARY SERIALIZATION AS BULK DATA
-#if 1
-		const FDerivedData LinkerData = Linker->AddDerivedData(*this);
-		uint8 CookedChunkIdBytes[sizeof(FIoChunkId)];
-		FMemory::Memcpy(CookedChunkIdBytes, LinkerData.ChunkId.GetData(), sizeof(CookedChunkIdBytes));
-		CookedChunkIdBytes[8] = 0;
-		CookedChunkIdBytes[9] = 0;
-		CookedChunkIdBytes[10] = 0;
-		CookedChunkIdBytes[11] = uint8(EIoChunkType::BulkData);
-
-		uint32 BulkDataFlags = BULKDATA_PayloadAtEndOfFile | BULKDATA_Size64Bit | BULKDATA_NoOffsetFixUp;
-		// Required AND Optional is the equivalent of DuplicateNonOptional, which is implemented by writing appending
-		// the bulk data twice, but that may have different offsets, and this stores one offset. Only save as Required.
-		if (EnumHasAnyFlags(Flags, EDerivedDataFlags::Optional) && !EnumHasAnyFlags(Flags, EDerivedDataFlags::Required))
-		{
-			BulkDataFlags |= BULKDATA_OptionalPayload;
-			CookedChunkIdBytes[11] = uint8(EIoChunkType::OptionalBulkData);
-		}
-		// Bulk Data does not support memory-mapped optional data. Optional takes priority over memory-mapped here.
-		else if (EnumHasAnyFlags(Flags, EDerivedDataFlags::MemoryMapped))
-		{
-			BulkDataFlags |= BULKDATA_MemoryMappedPayload;
-			CookedChunkIdBytes[11] = uint8(EIoChunkType::MemoryMappedBulkData);
-		}
-
-		// The linker serializes the payload into its own writer before SerializeBulkData returns.
-		FByteBulkData BulkData;
-
-		// Blocking read to populate the bulk data to be serialized later by the linker.
-		{
-			FManualResetEvent BatchComplete;
-			FDerivedDataIoBatch Batch;
-			FDerivedDataIoRequest Request = Batch.Read(*this);
-			FDerivedDataIoResponse Response;
-			Batch.Dispatch(Response, [&BatchComplete] { BatchComplete.Notify(); });
-			BatchComplete.Wait();
-
-			const FSharedBuffer Data = Response.GetData(Request);
-			checkf(Data, TEXT("FDerivedData failed to save because data was not fetched. %s"), *WriteToString<256>(*this));
-
-			BulkData.Lock(LOCK_READ_WRITE);
-			MakeMemoryView(BulkData.Realloc(Data.GetSize()), Data.GetSize()).CopyFrom(Data);
-			BulkData.Unlock();
-			BulkData.SetBulkDataFlags(BulkDataFlags | BULKDATA_Force_NOT_InlinePayload);
-		}
-
-		const int32 ElementSize = 1;
-		const EFileRegionType FileRegionType = EFileRegionType::None;
-		Ar.SerializeBulkData(BulkData, FBulkDataSerializationParams {Owner, ElementSize, FileRegionType, EBulkDataMappingMode::None});
-
-		FIoChunkId CookedChunkId;
-		CookedChunkId.Set(CookedChunkIdBytes, sizeof(CookedChunkIdBytes));
-		EDerivedDataFlags CookedFlags = LinkerData.Flags;
-		return SerializeChunkIdAndFlags(Ar, CookedChunkId, CookedFlags);
-
-		// TEMPORARY SERIALIZATION AS BULK DATA
-		///////////////////////////////////////////////////////////////////////////////////////////////////////////////
-#else
-		FDerivedData LinkerData = Linker->AddDerivedData(*this);
-		return SerializeChunkIdAndFlags(Ar, LinkerData.ChunkId, LinkerData.Flags);
-#endif
-	}
+	checkf(!Ar.IsSaving() || !IsEditorDataChunkId(ChunkId) || !EnumHasAnyFlags(Flags, EDerivedDataFlags::Required | EDerivedDataFlags::Optional),
+		TEXT("FEditorData for FDerivedData only supports saving to cooked packages. %s"), *WriteToString<256>(*this));
 #endif
 
-	// Editor chunk IDs are process-local and must never be serialized.
-	if (Ar.IsSaving())
+	// Only an archive that stores derived data can save a reference that loads. Any other saves a null reference.
+	int32 DataIndex = INDEX_NONE;
+	Ar << DataIndex;
+	if (Ar.IsLoading())
 	{
-		FIoChunkId SavedChunkId = IsEditorDataChunkId(ChunkId) ? FIoChunkId{} : ChunkId;
-		EDerivedDataFlags SavedFlags = Flags;
-		SerializeChunkIdAndFlags(Ar, SavedChunkId, SavedFlags);
-	}
-	else
-	{
-		FIoChunkId LoadedChunkId{};
-		EDerivedDataFlags LoadedFlags = EDerivedDataFlags::None;
-		SerializeChunkIdAndFlags(Ar, LoadedChunkId, LoadedFlags);
-		if (IsEditorDataChunkId(LoadedChunkId))
-		{
-			LoadedChunkId = FIoChunkId{};
-		}
-		*this = FDerivedData(LoadedChunkId, LoadedFlags);
+		UE_CLOGF(DataIndex != INDEX_NONE, LogDerivedDataReference, Warning,
+			"FDerivedData with index %d was loaded as null because the archive does not store derived data.", DataIndex);
+		Reset();
 	}
 }
 
