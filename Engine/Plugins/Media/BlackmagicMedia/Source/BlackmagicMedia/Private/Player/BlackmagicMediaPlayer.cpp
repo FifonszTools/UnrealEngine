@@ -12,6 +12,7 @@
 #include "IMediaEventSink.h"
 #include "IMediaIOCoreModule.h"
 #include "IMediaOptions.h"
+#include "MediaErrorInfo.h"
 #include "MediaIOCoreDeinterlacer.h"
 #include "MediaIOCoreEncodeTime.h"
 #include "MediaIOCoreFileWriter.h"
@@ -168,6 +169,17 @@ namespace BlackmagicMediaPlayerHelpers
 
 		virtual void OnInitializationCompleted(bool bSuccess) override
 		{
+			// A new channel whose listener setup fails reports the failure twice.
+			if (!bSuccess && MediaState != EMediaState::Error)
+			{
+				FScopeLock Lock(&CallbackLock);
+				if (MediaPlayer != nullptr)
+				{
+					const TCHAR* Message = TEXT("The Blackmagic channel could not be initialized: check the device, the input and the video format.");
+					UE_LOGF(LogBlackmagicMedia, Warning, "%ls", Message);
+					MediaPlayer->EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::DeviceUnavailable, Message));
+				}
+			}
 			MediaState = bSuccess ? EMediaState::Playing : EMediaState::Error;
 		}
 
@@ -201,7 +213,11 @@ namespace BlackmagicMediaPlayerHelpers
 				{
 					if (!MediaPlayer->bAutoDetect)
 					{
-						UE_LOGF(LogBlackmagicMedia, Error, "There is no video input for '%ls'.", *MediaPlayer->GetUrl());
+						if (MediaState != EMediaState::Error)
+						{
+							UE_LOGF(LogBlackmagicMedia, Error, "There is no video input for '%ls'.", *MediaPlayer->GetUrl());
+							MediaPlayer->EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::SourceNotFound, TEXT("No video signal was detected on the Blackmagic input.")));
+						}
 						MediaState = EMediaState::Error;
 					}
 					else
@@ -495,7 +511,12 @@ namespace BlackmagicMediaPlayerHelpers
 			}
 			else
 			{
-				UE_LOGF(LogBlackmagicMedia, Error, "The video format changed for '%ls'.", *MediaPlayer->GetUrl());
+				if (MediaState != EMediaState::Error)
+				{
+					UE_LOGF(LogBlackmagicMedia, Error, "The video format changed for '%ls'.", *MediaPlayer->GetUrl());
+					MediaPlayer->EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::InvalidSettings,
+						TEXT("The video format of the Blackmagic input no longer matches the source's settings.")));
+				}
 				MediaState = EMediaState::Error;
 			}
 		}
@@ -685,6 +706,9 @@ bool FBlackmagicMediaPlayer::Open(const FString& Url, const IMediaOptions* Optio
 
 	if (!bSuccess)
 	{
+		const TCHAR* Message = TEXT("The Blackmagic channel could not be opened: check the device.");
+		UE_LOGF(LogBlackmagicMedia, Warning, "%ls", Message);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::DeviceUnavailable, Message));
 		EventCallback->Uninitialize();
 		EventCallback = nullptr;
 	}
