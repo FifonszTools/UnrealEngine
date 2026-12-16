@@ -8,6 +8,7 @@
 #include "CoreTypes.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
+#include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "LODUtilities.h"
@@ -16,6 +17,9 @@
 #include "MeshDescription.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Guid.h"
+#include "Misc/PackageName.h"
+#include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "ReferenceSkeleton.h"
 #include "Rendering/MorphTargetVertexInfoBuffers.h"
 #include "Rendering/SkeletalMeshLODModel.h"
@@ -30,6 +34,8 @@
 #include "StaticMeshOperations.h"
 #include "Templates/Tuple.h"
 #include "UObject/Package.h"
+#include "UObject/SavePackage.h"
+#include "UObject/UObjectGlobals.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -740,6 +746,194 @@ bool FSkeletalMeshDirectLODMaterialMapTest::RunTest(const FString& Parameters)
 	if (LOD2Info->LODMaterialMap.IsValidIndex(0))
 	{
 		TestEqual(TEXT("Legacy reconstructed generated LOD keeps override slot"), LOD2Info->LODMaterialMap[0], OverrideSlotLOD2);
+	}
+
+	// Case 3: Dropped base section on a generated LOD with explicit identity LODMaterialMap entries and preserved
+	// UserSectionsData across rebuild and package save/reload.
+	{
+		const FString UniqueSuffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		const FString MountRoot = FString::Printf(TEXT("/DirectLODMaterialMapTest_%s/"), *UniqueSuffix);
+		const FString MountDir = FPaths::AutomationTransientDir() / FString::Printf(TEXT("DirectLODMaterialMapTest_%s/"), *UniqueSuffix);
+		IFileManager::Get().DeleteDirectory(*MountDir, /*RequireExists*/ false, /*Tree*/ true);
+		IFileManager::Get().MakeDirectory(*MountDir, /*Tree*/ true);
+		FPackageName::RegisterMountPoint(MountRoot, MountDir);
+		ON_SCOPE_EXIT
+		{
+			FPackageName::UnRegisterMountPoint(MountRoot, MountDir);
+			IFileManager::Get().DeleteDirectory(*MountDir, /*RequireExists*/ false, /*Tree*/ true);
+		};
+
+		const FString PackagePath = MountRoot + TEXT("SKM_DroppedSectionIdentityMap");
+		const FString ObjectName = TEXT("SKM_DroppedSectionIdentityMap");
+		const FString ObjectPath = PackagePath + TEXT(".") + ObjectName;
+		const FString PackageFilename = FPackageName::LongPackageNameToFilename(PackagePath, FPackageName::GetAssetPackageExtension());
+
+		FString SavedDerivedDataKey;
+		TArray<int32> ExpectedLOD1MaterialMap;
+		int32 ExpectedLOD1UserSectionCount = 0;
+
+		{
+			UPackage* TempPackage = CreatePackage(*PackagePath);
+			USkeletalMesh* TestMesh = Cast<USkeletalMesh>(StaticDuplicateObject(SourceMesh, TempPackage, *ObjectName));
+			if (!TestNotNull(TEXT("DroppedSection: duplicated mesh into temp package"), TestMesh))
+			{
+				return false;
+			}
+			TestMesh->SetFlags(RF_Public | RF_Standalone);
+			ON_SCOPE_EXIT
+			{
+				TestMesh->ClearFlags(RF_Standalone);
+			};
+			USkinnedAsset* TestSkinnedAssets[] = { TestMesh };
+			FSkinnedAssetCompilingManager::Get().FinishCompilation(TestSkinnedAssets);
+
+			FMeshDescription* LOD0Mesh = TestMesh->GetMeshDescription(0);
+			if (!TestNotNull(TEXT("DroppedSection: LOD 0 has a mesh description"), LOD0Mesh))
+			{
+				return false;
+			}
+
+			// Split LOD 0 into 3 distinct material sections so excluding section 0 leaves 2 surviving sections {1, 2} on LOD 1.
+			while (TestMesh->GetMaterials().Num() < 3)
+			{
+				const int32 NewSlotIndex = TestMesh->GetMaterials().Num();
+				const FName SlotName(*FString::Printf(TEXT("ExtraSlot_%d"), NewSlotIndex));
+				TestMesh->GetMaterials().Add(FSkeletalMaterial(nullptr, true, false, SlotName, SlotName));
+			}
+
+			{
+				FSkeletalMeshAttributes MeshAttributes(*LOD0Mesh);
+				TPolygonGroupAttributesRef<FName> GroupSlotNames = MeshAttributes.GetPolygonGroupMaterialSlotNames();
+				while (LOD0Mesh->PolygonGroups().Num() < 3)
+				{
+					LOD0Mesh->CreatePolygonGroup();
+				}
+				TArray<FPolygonGroupID, TInlineAllocator<4>> GroupIDs;
+				for (const FPolygonGroupID ExistingGroupID : LOD0Mesh->PolygonGroups().GetElementIDs())
+				{
+					if (GroupIDs.Num() < 3)
+					{
+						GroupSlotNames[ExistingGroupID] = TestMesh->GetMaterials()[GroupIDs.Num()].ImportedMaterialSlotName;
+						GroupIDs.Add(ExistingGroupID);
+					}
+				}
+				TArray<FPolygonID> AllPolygons;
+				AllPolygons.Reserve(LOD0Mesh->Polygons().Num());
+				for (const FPolygonID PolyID : LOD0Mesh->Polygons().GetElementIDs())
+				{
+					AllPolygons.Add(PolyID);
+				}
+				int32 PolyCounter = 0;
+				for (const FPolygonID PolyID : AllPolygons)
+				{
+					const int32 TargetBucket = (PolyCounter < 24) ? 0 : ((PolyCounter % 2 == 0) ? 1 : 2);
+					LOD0Mesh->SetPolygonPolygonGroup(PolyID, GroupIDs[TargetBucket]);
+					++PolyCounter;
+				}
+			}
+
+			TestMesh->CommitMeshDescription(0, CommitParams);
+
+			FLODUtilities::RegenerateLOD(TestMesh, GetTargetPlatformManagerRef().GetRunningTargetPlatform(), /*NewLODCount*/ 2, /*bRegenerateEvenIfImported*/ true, /*bGenerateBaseLOD*/ false);
+			FSkinnedAssetCompilingManager::Get().FinishCompilation(TestSkinnedAssets);
+
+			FSkeletalMeshLODInfo* TestLOD0Info = TestMesh->GetLODInfo(0);
+			FSkeletalMeshLODInfo* TestLOD1Info = TestMesh->GetLODInfo(1);
+			TestLOD0Info->LODMaterialMap = { 0, 1, 2 };
+			TestLOD1Info->LODMaterialMap = { 0, 1, 2 };
+			TestLOD1Info->ReductionSettings.TerminationCriterion = SMTC_NumOfTriangles;
+			TestLOD1Info->ReductionSettings.NumOfTrianglesPercentage = 0.8f;
+			TestLOD1Info->ReductionSettings.BaseLOD = 0;
+			RebuildAndWait(*TestMesh);
+
+			FSkeletalMeshModel* TestModel = TestMesh->GetImportedModel();
+			if (!TestEqual(TEXT("DroppedSection: initial LOD 0 section count"), TestModel->LODModels[0].Sections.Num(), 3)
+				|| !TestEqual(TEXT("DroppedSection: initial LOD 1 section count"), TestModel->LODModels[1].Sections.Num(), 3))
+			{
+				return false;
+			}
+
+			// Give each LOD 1 UserSectionsData entry a distinct setting so we can verify surviving sections stay bound
+			// to their original UserSectionsData keys {1, 2} (rather than shifting onto dropped key 0) across rebuilds and reload.
+			TestModel->LODModels[1].UserSectionsData.FindOrAdd(0).bCastShadow = false;
+			TestModel->LODModels[1].UserSectionsData.FindOrAdd(1).bCastShadow = true;
+			TestModel->LODModels[1].UserSectionsData.FindOrAdd(2).bCastShadow = false;
+
+			// Exclude section 0 after LOD 0 so LOD 1 drops MaterialIndex 0 while retaining all 3 UserSectionsData entries.
+			TestModel->LODModels[0].Sections[0].GenerateUpToLodIndex = 0;
+			TestModel->LODModels[0].UserSectionsData.FindOrAdd(0).GenerateUpToLodIndex = 0;
+			RebuildAndWait(*TestMesh);
+
+			ExpectedLOD1MaterialMap = { 1, 2 };
+			ExpectedLOD1UserSectionCount = 3;
+			TestEqual(TEXT("DroppedSection: LOD 1 has 2 surviving sections after exclusion"), TestModel->LODModels[1].Sections.Num(), 2);
+			TestEqual(TEXT("DroppedSection: LOD 1 retains 3 UserSectionsData entries"), TestModel->LODModels[1].UserSectionsData.Num(), ExpectedLOD1UserSectionCount);
+			TestEqual(TEXT("DroppedSection: LOD 1 keeps identity LODMaterialMap {1, 2} after first rebuild"), TestLOD1Info->LODMaterialMap, ExpectedLOD1MaterialMap);
+			if (TestModel->LODModels[1].Sections.Num() == 2)
+			{
+				TestEqual(TEXT("DroppedSection: LOD 1 section 0 keeps OriginalDataSectionIndex 1 after first rebuild"), TestModel->LODModels[1].Sections[0].OriginalDataSectionIndex, 1);
+				TestEqual(TEXT("DroppedSection: LOD 1 section 1 keeps OriginalDataSectionIndex 2 after first rebuild"), TestModel->LODModels[1].Sections[1].OriginalDataSectionIndex, 2);
+			}
+
+			// A second rebuild must keep the exact same identity LODMaterialMap, UserSectionsData count, section key bindings,
+			// and LODModel DDC ID, with pre-build DerivedDataKey matching post-build GetDerivedDataKey().
+			const FString LODModelIdBeforeSecondRebuild = TestModel->GetLODModelIdString();
+			RebuildAndWait(*TestMesh);
+			const FString LODModelIdAfterSecondRebuild = TestModel->GetLODModelIdString();
+			const FString KeyAfterSecondRebuild = TestMesh->GetDerivedDataKey();
+
+			TestEqual(TEXT("DroppedSection: LOD 1 keeps identity LODMaterialMap {1, 2} on second rebuild"), TestLOD1Info->LODMaterialMap, ExpectedLOD1MaterialMap);
+			TestEqual(TEXT("DroppedSection: LOD 1 UserSectionsData count does not grow on second rebuild"), TestModel->LODModels[1].UserSectionsData.Num(), ExpectedLOD1UserSectionCount);
+			if (TestModel->LODModels[1].Sections.Num() == 2)
+			{
+				TestEqual(TEXT("DroppedSection: LOD 1 section 0 keeps OriginalDataSectionIndex 1 on second rebuild"), TestModel->LODModels[1].Sections[0].OriginalDataSectionIndex, 1);
+				TestEqual(TEXT("DroppedSection: LOD 1 section 1 keeps OriginalDataSectionIndex 2 on second rebuild"), TestModel->LODModels[1].Sections[1].OriginalDataSectionIndex, 2);
+				TestTrue(TEXT("DroppedSection: LOD 1 section 0 keeps bCastShadow=true on second rebuild"), TestModel->LODModels[1].UserSectionsData.FindChecked(1).bCastShadow);
+				TestFalse(TEXT("DroppedSection: LOD 1 section 1 keeps bCastShadow=false on second rebuild"), TestModel->LODModels[1].UserSectionsData.FindChecked(2).bCastShadow);
+			}
+			TestEqual(TEXT("DroppedSection: GetLODModelIdString is stable across rebuild"), LODModelIdAfterSecondRebuild, LODModelIdBeforeSecondRebuild);
+			if (TestNotNull(TEXT("DroppedSection: RenderData exists after second rebuild"), TestMesh->GetResourceForRendering()))
+			{
+				TestEqual(TEXT("DroppedSection: pre-build and post-build DDC keys match"), KeyAfterSecondRebuild, TestMesh->GetResourceForRendering()->DerivedDataKey);
+			}
+
+			SavedDerivedDataKey = KeyAfterSecondRebuild;
+			TempPackage->MarkAsFullyLoaded();
+			if (!TestTrue(TEXT("DroppedSection: temp package saves"), UPackage::SavePackage(TempPackage, TestMesh, *PackageFilename, FSavePackageArgs())))
+			{
+				return false;
+			}
+		}
+
+		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+		if (!TestNull(TEXT("DroppedSection: temp package collected before reload"), FindObject<UPackage>(nullptr, *PackagePath)))
+		{
+			return false;
+		}
+
+		USkeletalMesh* ReloadedMesh = LoadObject<USkeletalMesh>(nullptr, *ObjectPath);
+		if (!TestNotNull(TEXT("DroppedSection: saved mesh reloads"), ReloadedMesh))
+		{
+			return false;
+		}
+		ON_SCOPE_EXIT
+		{
+			ReloadedMesh->ClearFlags(RF_Standalone);
+		};
+		USkinnedAsset* ReloadedAssets[] = { ReloadedMesh };
+		FSkinnedAssetCompilingManager::Get().FinishCompilation(ReloadedAssets);
+
+		TestEqual(TEXT("DroppedSection: reloaded mesh preserves saved DDC key"), ReloadedMesh->GetDerivedDataKey(), SavedDerivedDataKey);
+		const FSkeletalMeshLODModel& ReloadedLOD1Model = ReloadedMesh->GetImportedModel()->LODModels[1];
+		TestEqual(TEXT("DroppedSection: reloaded LOD 1 preserves 3 UserSectionsData entries across PostLoad"),
+			ReloadedLOD1Model.UserSectionsData.Num(), ExpectedLOD1UserSectionCount);
+		if (ReloadedLOD1Model.Sections.Num() == 2)
+		{
+			TestEqual(TEXT("DroppedSection: reloaded LOD 1 section 0 keeps OriginalDataSectionIndex 1"), ReloadedLOD1Model.Sections[0].OriginalDataSectionIndex, 1);
+			TestEqual(TEXT("DroppedSection: reloaded LOD 1 section 1 keeps OriginalDataSectionIndex 2"), ReloadedLOD1Model.Sections[1].OriginalDataSectionIndex, 2);
+		}
+		TestEqual(TEXT("DroppedSection: reloaded LOD 1 preserves identity LODMaterialMap {1, 2}"),
+			ReloadedMesh->GetLODInfo(1)->LODMaterialMap, ExpectedLOD1MaterialMap);
 	}
 
 	return true;

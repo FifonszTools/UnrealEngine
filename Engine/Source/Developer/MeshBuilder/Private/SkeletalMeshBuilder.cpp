@@ -4040,7 +4040,6 @@ static void RestoreGeneratedLODUserSectionsData(TConstArrayView<FPreviousSection
 	}
 
 	TBitArray<> MatchedRebuiltSections(false, LODModel.Sections.Num());
-	int32 NumMissingSections = 0;
 	int32 MaxAssignedOriginalIndex = -1;
 	for (int32 PreviousSectionIndex = 0; PreviousSectionIndex < PreviousSections.Num(); ++PreviousSectionIndex)
 	{
@@ -4050,13 +4049,9 @@ static void RestoreGeneratedLODUserSectionsData(TConstArrayView<FPreviousSection
 		}
 
 		const int32 MatchedSectionIndex = MatchedSectionIndices[PreviousSectionIndex];
-		if (MatchedSectionIndex == INDEX_NONE)
+		if (MatchedSectionIndex != INDEX_NONE)
 		{
-			++NumMissingSections;
-		}
-		else
-		{
-			LODModel.Sections[MatchedSectionIndex].OriginalDataSectionIndex += NumMissingSections;
+			LODModel.Sections[MatchedSectionIndex].OriginalDataSectionIndex = PreviousSections[PreviousSectionIndex].OriginalDataSectionIndex;
 			MatchedRebuiltSections[MatchedSectionIndex] = true;
 			MaxAssignedOriginalIndex = FMath::Max(MaxAssignedOriginalIndex, LODModel.Sections[MatchedSectionIndex].OriginalDataSectionIndex);
 		}
@@ -4274,6 +4269,40 @@ bool FSkeletalMeshBuilder::BuildLODs(FSkeletalMeshRenderData& OutRenderData, USk
 			const TArray<FSkelMeshSection>* BaseSections = (State.Kind == ELODBuildKind::Generated && SkeletalMeshModel->LODModels.IsValidIndex(State.BaseLODIndex))
 				? &SkeletalMeshModel->LODModels[State.BaseLODIndex].Sections
 				: nullptr;
+
+			// When BaseSections->Num() != Sections.Num(), count each base-LOD parent section's MaterialIndex so explicit
+			// identity LODMaterialMap entries (MaterialIndex == MaterialMapOverride) whose material already comes from a
+			// surviving base section are distinguished from legacy UE4 generated LODModels that stored an out-of-base
+			// override in Section.MaterialIndex.
+			TMap<int32, int32> RemainingBaseMaterialCounts;
+			if (BaseSections && LODInfo && !LODInfo->LODMaterialMap.IsEmpty() && BaseSections->Num() != Sections.Num())
+			{
+				RemainingBaseMaterialCounts.Reserve(BaseSections->Num());
+				for (const FSkelMeshSection& BaseSection : *BaseSections)
+				{
+					if (BaseSection.ChunkedParentSectionIndex == INDEX_NONE)
+					{
+						++RemainingBaseMaterialCounts.FindOrAdd(BaseSection.MaterialIndex, 0);
+					}
+				}
+				for (int32 SectionIndex = 0; SectionIndex < Sections.Num(); ++SectionIndex)
+				{
+					const FSkelMeshSection& Section = Sections[SectionIndex];
+					if (Section.ChunkedParentSectionIndex != INDEX_NONE)
+					{
+						continue;
+					}
+					const int32 MaterialMapOverride = LODInfo->LODMaterialMap.IsValidIndex(SectionIndex) ? LODInfo->LODMaterialMap[SectionIndex] : INDEX_NONE;
+					if (MaterialMapOverride == INDEX_NONE || Section.MaterialIndex != MaterialMapOverride)
+					{
+						if (int32* Count = RemainingBaseMaterialCounts.Find(Section.MaterialIndex); Count && *Count > 0)
+						{
+							--(*Count);
+						}
+					}
+				}
+			}
+
 			State.PreviousSections.Reserve(Sections.Num());
 			for (int32 SectionIndex = 0; SectionIndex < Sections.Num(); ++SectionIndex)
 			{
@@ -4285,13 +4314,49 @@ bool FSkeletalMeshBuilder::BuildLODs(FSkeletalMeshRenderData& OutRenderData, USk
 				// overridden material index directly in Section.MaterialIndex instead of the base LOD's material index.
 				if (BaseSections && MaterialMapOverride != INDEX_NONE && MaterialIndex == MaterialMapOverride)
 				{
-					if (BaseSections->Num() == Sections.Num())
+					if (Section.ChunkedParentSectionIndex != INDEX_NONE)
+					{
+						if (State.PreviousSections.IsValidIndex(Section.ChunkedParentSectionIndex))
+						{
+							MaterialIndex = State.PreviousSections[Section.ChunkedParentSectionIndex].MaterialIndex;
+						}
+					}
+					else if (BaseSections->Num() == Sections.Num())
 					{
 						MaterialIndex = (*BaseSections)[SectionIndex].MaterialIndex;
 					}
-					else if (BaseSections->IsValidIndex(Section.OriginalDataSectionIndex))
+					else
 					{
-						MaterialIndex = (*BaseSections)[Section.OriginalDataSectionIndex].MaterialIndex;
+						int32* ExistingBaseCount = RemainingBaseMaterialCounts.Find(MaterialIndex);
+						if (ExistingBaseCount && *ExistingBaseCount > 0)
+						{
+							--(*ExistingBaseCount);
+						}
+						else if (BaseSections->IsValidIndex(Section.OriginalDataSectionIndex))
+						{
+							const int32 CandidateMaterialIndex = (*BaseSections)[Section.OriginalDataSectionIndex].MaterialIndex;
+							int32* CandidateCount = RemainingBaseMaterialCounts.Find(CandidateMaterialIndex);
+							if (CandidateCount && *CandidateCount > 0)
+							{
+								MaterialIndex = CandidateMaterialIndex;
+								--(*CandidateCount);
+							}
+							else
+							{
+								for (const FSkelMeshSection& BaseSection : *BaseSections)
+								{
+									if (BaseSection.ChunkedParentSectionIndex == INDEX_NONE)
+									{
+										if (int32* FallbackCount = RemainingBaseMaterialCounts.Find(BaseSection.MaterialIndex); FallbackCount && *FallbackCount > 0)
+										{
+											MaterialIndex = BaseSection.MaterialIndex;
+											--(*FallbackCount);
+											break;
+										}
+									}
+								}
+							}
+						}
 					}
 				}
 

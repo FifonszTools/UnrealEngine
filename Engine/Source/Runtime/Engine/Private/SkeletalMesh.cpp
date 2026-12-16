@@ -83,6 +83,10 @@
 #if WITH_EDITOR
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/AssetData.h"
+#include "Cooker/CookDependencyContext.h"
+#include "Cooker/CookEvents.h"
+#include "Serialization/CompactBinary.h"
+#include "Serialization/CompactBinaryWriter.h"
 #include "Rendering/SkeletalMeshModel.h"
 #include "Editor/IEditorMeshBuilderProvider.h"
 #include "Interfaces/ITargetPlatform.h"
@@ -3757,34 +3761,37 @@ void USkeletalMesh::PostLoadValidateUserSectionData()
 		FSkeletalMeshLODModel& BaseReductionLODModel = GetImportedModel()->LODModels[ReductionBaseLOD];
 		FSkeletalMeshLODModel& ThisLODModel = GetImportedModel()->LODModels[LodIndex];
 		const int32 SectionNum = ThisLODModel.Sections.Num();
-		const int32 UserSectionsDataNum = ThisLODModel.UserSectionsData.Num();
-		const int32 BaseUserSectionsDataNum = BaseReductionLODModel.UserSectionsData.Num();
-		//We must make sure the result is similar to what the reduction will give. So we will not have more user section data then the number we have for the base LOD.
-		//Because reduction reset the UserSectionData to the number of parent section after the reduction.
-		const bool bIsInlineReduction = LodIndex == ReductionBaseLOD;
-		bool bLODHaveSectionIssue = !bIsInlineReduction && ( (UserSectionsDataNum > SectionNum) || (UserSectionsDataNum > BaseUserSectionsDataNum) );
-		if (!bLODHaveSectionIssue)
+		bool bLODHaveSectionIssue = false;
 		{
-			//See if more then one section use the same UserSectionData
-			TBitArray<> AvailableUserSectionData;
-			AvailableUserSectionData.Init(true, ThisLODModel.UserSectionsData.Num());
+			// Reduction preserves UserSectionsData entries from dropped sections so their settings survive if a later rebuild brings
+			// those sections back, leaving UserSectionsData larger than Sections and OriginalDataSectionIndex non-contiguous.
+			// Validate that every parent section maps to its own existing UserSectionsData entry.
+			TSet<int32> UsedOriginalDataSectionIndices;
+			UsedOriginalDataSectionIndices.Reserve(SectionNum);
 			for (int32 SectionIndex = 0; SectionIndex < SectionNum; ++SectionIndex)
 			{
-				FSkelMeshSection& Section = ThisLODModel.Sections[SectionIndex];
+				const FSkelMeshSection& Section = ThisLODModel.Sections[SectionIndex];
 				if (Section.ChunkedParentSectionIndex != INDEX_NONE)
 				{
+					if (!ThisLODModel.Sections.IsValidIndex(Section.ChunkedParentSectionIndex)
+						|| Section.OriginalDataSectionIndex != ThisLODModel.Sections[Section.ChunkedParentSectionIndex].OriginalDataSectionIndex)
+					{
+						bLODHaveSectionIssue = true;
+						break;
+					}
 					continue;
 				}
-				if (!AvailableUserSectionData.IsValidIndex(Section.OriginalDataSectionIndex) || !AvailableUserSectionData[Section.OriginalDataSectionIndex])
+
+				bool bAlreadyUsed = false;
+				UsedOriginalDataSectionIndices.Add(Section.OriginalDataSectionIndex, &bAlreadyUsed);
+				if (bAlreadyUsed || Section.OriginalDataSectionIndex < 0 || !ThisLODModel.UserSectionsData.Contains(Section.OriginalDataSectionIndex))
 				{
 					bLODHaveSectionIssue = true;
 					break;
 				}
-				AvailableUserSectionData[Section.OriginalDataSectionIndex] = false;
 			}
 			if (!bLODHaveSectionIssue)
 			{
-				//Everything is good nothing to fix
 				continue;
 			}
 		}
@@ -4058,7 +4065,9 @@ void USkeletalMesh::PostLoadRecoverConvertLODModelsToMeshDescription()
 			ReductionSettings.TerminationCriterion = SMTC_NumOfTriangles;
 			MeshLODInfo->bHasBeenSimplified = false;
 		}
-		else if (MeshLODInfo->LODMaterialMap.IsEmpty())
+		else if (MeshLODInfo->LODMaterialMap.IsEmpty()
+			&& GetLinkerCustomVersion(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::MeshDescriptionForSkeletalMesh
+			&& GetImportedModel()->LODModels.IsValidIndex(MeshLODInfo->ReductionSettings.BaseLOD))
 		{
 			// Generated LODs (not inline) do not need imported data. We do need a material map though,
 			// because in many cases the map was not created when a section material got overridden, so reconstruct one if it isn't available.
@@ -4080,18 +4089,37 @@ void USkeletalMesh::PostLoadRecoverConvertLODModelsToMeshDescription()
 			}
 			else
 			{
+				// On a generated LOD that dropped base sections, OriginalDataSectionIndex is numbered within the generated LOD
+				// rather than indexing BaseLODModel.Sections. Only treat a section's MaterialIndex as a legacy override when
+				// BaseLODModel does not have an unclaimed parent section with that MaterialIndex.
+				TMap<int32, int32> RemainingBaseMaterialCounts;
+				RemainingBaseMaterialCounts.Reserve(BaseLODModel.Sections.Num());
+				for (const FSkelMeshSection& BaseSection : BaseLODModel.Sections)
+				{
+					if (BaseSection.ChunkedParentSectionIndex == INDEX_NONE)
+					{
+						++RemainingBaseMaterialCounts.FindOrAdd(BaseSection.MaterialIndex, 0);
+					}
+				}
 				for (int32 SectionIndex = 0; SectionIndex < LODModel.Sections.Num(); SectionIndex++)
 				{
-					const int32 BaseSectionIndex = LODModel.Sections[SectionIndex].OriginalDataSectionIndex;
-					
-					if (BaseLODModel.Sections.IsValidIndex(BaseSectionIndex))
+					const FSkelMeshSection& Section = LODModel.Sections[SectionIndex];
+					if (Section.ChunkedParentSectionIndex != INDEX_NONE)
 					{
-						const int32 MaterialIndex = LODModel.Sections[SectionIndex].MaterialIndex;
-
-						if (BaseLODModel.Sections[BaseSectionIndex].MaterialIndex != MaterialIndex)
+						if (MaterialMap.IsValidIndex(Section.ChunkedParentSectionIndex))
 						{
-							MaterialMap[SectionIndex] = MaterialIndex;
+							MaterialMap[SectionIndex] = MaterialMap[Section.ChunkedParentSectionIndex];
 						}
+						continue;
+					}
+					int32* ExistingBaseCount = RemainingBaseMaterialCounts.Find(Section.MaterialIndex);
+					if (ExistingBaseCount && *ExistingBaseCount > 0)
+					{
+						--(*ExistingBaseCount);
+					}
+					else
+					{
+						MaterialMap[SectionIndex] = Section.MaterialIndex;
 					}
 				}
 			}
@@ -4508,7 +4536,7 @@ static const TCHAR* const GNaniteClothDataVersion = TEXT("_NSKCLOTH_18");
 void USkeletalMesh::AppendToClassSchema(FAppendToClassSchemaContext& Context)
 {
 	Super::AppendToClassSchema(Context);
-	
+
 	// Adding this invalidates skeletal mesh cook data when render data serialization changes
 	const FString& DerivedDataVersion = GetSkeletalMeshDerivedDataVersion();
 	Context.Update(*DerivedDataVersion, DerivedDataVersion.Len() * sizeof(**DerivedDataVersion));
@@ -4518,7 +4546,79 @@ void USkeletalMesh::AppendToClassSchema(FAppendToClassSchemaContext& Context)
 	Context.Update(*CachedNaniteVersion, CachedNaniteVersion.Len() * sizeof(**CachedNaniteVersion));
 
 	Context.Update(GNaniteClothDataVersion, FCString::Strlen(GNaniteClothDataVersion) * sizeof(TCHAR));
+
+	// One-time bootstrap token so incremental cooks populate per-instance BuildVersion cook dependencies
+	// recorded in USkeletalMesh::OnCookEvent. Future per-BuildVersion bumps belong in GetBuildVersionKeySuffix.
+	static const TCHAR* const GSkeletalMeshBuildVersionCookDepBootstrap = TEXT("SKBV_COOKDEP_1");
+	Context.Update(GSkeletalMeshBuildVersionCookDepBootstrap, FCString::Strlen(GSkeletalMeshBuildVersionCookDepBootstrap) * sizeof(TCHAR));
 }
+
+#if WITH_EDITOR
+// Per-BuildVersion DDC and incremental-cook key suffix. Use this if an issue was discovered for a specific
+// build version that affects DDC-stored data that needs invalidating, but only for that build version.
+// Both USkeletalMesh::BuildDerivedDataKey and HashSkeletalMeshBuildVersionForCook consume this function directly,
+// so bumping a version's suffix here updates both the DDC key and incremental-cook invalidation together
+// (affecting only meshes built with that ESkeletalMeshBuildVersion).
+static FString GetBuildVersionKeySuffix(ESkeletalMeshBuildVersion InBuildVersion)
+{
+	if (InBuildVersion == ESkeletalMeshBuildVersion::Initial)
+	{
+		return FString();
+	}
+
+	const TCHAR* BumpSuffix = TEXT("");
+	switch (InBuildVersion)
+	{
+	case ESkeletalMeshBuildVersion::DirectMeshDescriptionConversion:
+		// Best to pick a series of random numbers to avoid an issue with fixes in branches landing on the
+		// same bump suffix.
+		BumpSuffix = TEXT("_a7a6a32b");
+		break;
+	default:
+		break;
+	}
+	return FString::Printf(TEXT("_SKBV%d%s"), static_cast<int32>(InBuildVersion), BumpSuffix);
+}
+
+namespace UE::SkeletalMesh::Private
+{
+constexpr int32 SkeletalMeshBuildVersionForCookSchemaVersion = 1;
+
+void HashSkeletalMeshBuildVersionForCook(FCbFieldViewIterator Args, UE::Cook::FCookDependencyContext& Context)
+{
+	FCbFieldViewIterator ArgField(Args);
+	const int32 Version = (ArgField++).AsInt32();
+	if (Version != SkeletalMeshBuildVersionForCookSchemaVersion)
+	{
+		Context.LogError(FString::Printf(TEXT("Unsupported version %d."), Version));
+		return;
+	}
+	const ESkeletalMeshBuildVersion MeshBuildVersion = static_cast<ESkeletalMeshBuildVersion>((ArgField++).AsInt32());
+	const FString KeySuffix = GetBuildVersionKeySuffix(MeshBuildVersion);
+	Context.Update(*KeySuffix, KeySuffix.Len() * sizeof(TCHAR));
+}
+
+UE_COOK_DEPENDENCY_FUNCTION(HashSkeletalMeshBuildVersionForCook, HashSkeletalMeshBuildVersionForCook);
+
+void RecordSkeletalMeshBuildVersionForCook(UE::Cook::FCookEventContext& CookContext, ESkeletalMeshBuildVersion MeshBuildVersion)
+{
+	FCbWriter Writer;
+	Writer << SkeletalMeshBuildVersionForCookSchemaVersion;
+	Writer << static_cast<int32>(MeshBuildVersion);
+	CookContext.AddLoadBuildDependency(UE::Cook::FCookDependency::Function(
+		UE_COOK_DEPENDENCY_FUNCTION_CALL(HashSkeletalMeshBuildVersionForCook), Writer.Save()));
+}
+} // namespace UE::SkeletalMesh::Private
+
+void USkeletalMesh::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
+{
+	Super::OnCookEvent(CookEvent, CookContext);
+	if (CookEvent == UE::Cook::ECookEvent::PlatformCookDependencies && CookContext.IsCooking())
+	{
+		UE::SkeletalMesh::Private::RecordSkeletalMeshBuildVersionForCook(CookContext, BuildVersion);
+	}
+}
+#endif // WITH_EDITOR
 
 void USkeletalMesh::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
 {
@@ -6721,16 +6821,8 @@ FString USkeletalMesh::BuildDerivedDataKey(const ITargetPlatform* TargetPlatform
 	const bool bStoreDuplicatedVertices = GPUSkinCacheStoreDuplicatedVertices();
 	KeySuffix += bStoreDuplicatedVertices ? TEXT("_SDV_1") : TEXT("_SDV_0");
 	
-	// Include the render mesh build version, if set to non-default.
-	if (BuildVersion != ESkeletalMeshBuildVersion::Initial)
-	{
-		const TCHAR* BumpSuffix = TEXT("");
-		if (BuildVersion == ESkeletalMeshBuildVersion::DirectMeshDescriptionConversion)
-		{
-			BumpSuffix = TEXT("a");
-		}
-		KeySuffix += FString::Printf(TEXT("_SKBV%d%s"), static_cast<int32>(BuildVersion), BumpSuffix);
-	}
+	// Include the render mesh build version, if set to non-default (shared with incremental-cook dependency hashing).
+	KeySuffix += GetBuildVersionKeySuffix(BuildVersion);
 
 	// Invalidate the DDC for meshes that use the "Optimize For Instancing" (unified bone map)
 	// path so they rebuild with the unified-bone-map-aware RequiredBones/reparent-target fixes.
