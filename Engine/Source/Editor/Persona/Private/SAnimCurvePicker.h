@@ -88,4 +88,7 @@ private:
 
 	/** Whether we should show other skeleton's curves */
 	bool bShowOtherSkeletonCurves;
+
+	/** Whether we should show the curves from Compatible Skeletons */
+	bool bShowCompatibleSkeletonCurves;
 };

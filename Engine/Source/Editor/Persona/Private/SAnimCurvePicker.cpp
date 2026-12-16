@@ -31,6 +31,7 @@ void SAnimCurvePicker::Construct(const FArguments& InArgs, const USkeleton* InSk
 	IsCurveNameMarkedForExclusion = InArgs._IsCurveNameMarkedForExclusion;
 	Skeleton = InSkeleton;
 	bShowOtherSkeletonCurves = false;
+	bShowCompatibleSkeletonCurves = true;
 
 	SAssignNew(SearchBox, SSearchBox)
 	.HintText(LOCTEXT("SearchBoxHint", "Search"))
@@ -106,7 +107,33 @@ void SAnimCurvePicker::Construct(const FArguments& InArgs, const USkeleton* InSk
 			.Padding(HorizontalPadding, VerticalPadding)
 			[
 				SNew(SCheckBox)
-				.ToolTipText(LOCTEXT("ShowOtherSkeletonsTooltip", "Whether to show all curves or just the curves from the current skeleton"))
+				.ToolTipText(LOCTEXT("ShowCompatibleSkeletonsTooltip", "Whether to show the curves from the current skeleton and its Compatible Skeletons or just the curves from the current skeleton"))
+				.IsEnabled_Lambda([this]()
+				{
+					return !bShowOtherSkeletonCurves;
+				})
+				.IsChecked_Lambda([this]()
+				{
+					return bShowCompatibleSkeletonCurves ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+				})
+				.OnCheckStateChanged_Lambda([this](ECheckBoxState InState)
+				{
+					bShowCompatibleSkeletonCurves = (InState == ECheckBoxState::Checked);
+					RefreshListItems();
+				})
+				.Content()
+				[
+					SNew(STextBlock)
+					.Text(LOCTEXT("ShowCompatibleSkeletons", "Show curves from Compatible Skeletons"))
+				]
+			];
+
+		VerticalBox->AddSlot()
+			.AutoHeight()
+			.Padding(HorizontalPadding, VerticalPadding)
+			[
+				SNew(SCheckBox)
+				.ToolTipText(LOCTEXT("ShowOtherSkeletonsTooltip", "Show curves in any skeleton"))
 				.IsChecked_Lambda([this]()
 				{
 					return bShowOtherSkeletonCurves ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
@@ -200,10 +227,13 @@ void SAnimCurvePicker::RefreshListItems()
 		// We use the asset registry to query all assets (optionally with the supplied skeleton) and accumulate their curve names
 		const FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
 
+		TMap<FString, bool> SkeletonCompatibility;
+
 		FARFilter Filter;
 		Filter.bRecursiveClasses = true;
 		Filter.ClassPaths.Append({ UAnimationAsset::StaticClass()->GetClassPathName(), USkeletalMesh::StaticClass()->GetClassPathName() } );
-		if (bShowOtherSkeletonCurves)
+		// When dealing with all skeletons, compatible skeletons, or no current skeleton, retrieve curves from asset data
+		if (bShowOtherSkeletonCurves || bShowCompatibleSkeletonCurves || !CurrentSkeleton)
 		{
 			Filter.ClassPaths.Add(USkeleton::StaticClass()->GetClassPathName());
 		}
@@ -214,13 +244,25 @@ void SAnimCurvePicker::RefreshListItems()
 		// Build set of unique curve smart names
 		for (FAssetData& AssetData : FoundAssetData)
 		{
-			if(!bShowOtherSkeletonCurves && !CurrentSkeletonName.IsEmpty())
+			if(!bShowOtherSkeletonCurves && CurrentSkeleton)
 			{
-				// Check skeleton tag
-				const FString SkeletonName = AssetData.GetTagValueRef<FString>(USkeleton::StaticClass()->GetFName());
+				// Check skeleton tag. A skeleton asset has no skeleton tag, so its own name is used.
+				const FString SkeletonName = AssetData.GetClass() == USkeleton::StaticClass()
+					? AssetData.GetExportTextName()
+					: AssetData.GetTagValueRef<FString>(USkeleton::StaticClass()->GetFName());
 				if(SkeletonName != CurrentSkeletonName)
 				{
-					continue;
+					if(!bShowCompatibleSkeletonCurves)
+					{
+						continue;
+					}
+
+					const bool* CachedCompatibility = SkeletonCompatibility.Find(SkeletonName);
+					const bool bIsCompatible = CachedCompatibility ? *CachedCompatibility : SkeletonCompatibility.Add(SkeletonName, CurrentSkeleton->IsCompatibleForEditor(SkeletonName));
+					if(!bIsCompatible)
+					{
+						continue;
+					}
 				}
 			}
 			
