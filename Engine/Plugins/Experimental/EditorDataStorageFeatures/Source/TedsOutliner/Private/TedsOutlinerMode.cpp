@@ -3,6 +3,7 @@
 
 #include "TedsOutlinerMode.h"
 
+#include "Algo/AllOf.h"
 #include "Editor.h"
 #include "EditorActorFolders.h"
 #include "LevelEditor.h"
@@ -579,6 +580,8 @@ FSceneOutlinerDragValidationInfo FTedsOutlinerMode::ValidateDrop(const ISceneOut
 						if (DropSystem->CreateInputRows(InputRows, DraggedRowHandles.GetRows(), TargetRow, true))
 						{
 							bool bResult = DropSystem->Test(InputRows.GetRows()) == InputRows.Num();
+							const bool bChangesNothing = bResult && Algo::AllOf(InputRows.GetRows(),
+								[Storage](RowHandle InputRow) { return Storage->HasColumns<Operations::FNoChangeTag>(InputRow); });
 
 							FText Description;
 							for (RowHandle InputRow : InputRows.GetRows())
@@ -604,7 +607,7 @@ FSceneOutlinerDragValidationInfo FTedsOutlinerMode::ValidateDrop(const ISceneOut
 
 							DropSystem->RemoveInputRows(InputRows.GetRows());
 
-							return { bResult ? ESceneOutlinerDropCompatibility::CompatibleGeneric : ESceneOutlinerDropCompatibility::IncompatibleGeneric, MoveTemp(Description) };
+							return { bResult && !bChangesNothing ? ESceneOutlinerDropCompatibility::CompatibleGeneric : ESceneOutlinerDropCompatibility::IncompatibleGeneric, MoveTemp(Description) };
 						}
 					}
 				}

@@ -27,7 +27,7 @@ static bool Probe(const ICoreProvider& Storage, RowHandle InputRow)
 	return Storage.IsDerivedFromTable(SourceRow, ActorCompatibility::StandardActorTableName);
 }
 
-static TOptional<FResult> ReparentActorToFolder(RowHandle SourceRow, AActor* SourceActor,
+static TOptional<FResult> ReparentActorToFolder(ICoreProvider& Storage, RowHandle InputRow, RowHandle SourceRow, AActor* SourceActor,
 	const FFolder& TargetFolder, FText* OutDescription, bool bApply)
 {
 	// Cannot move across levels (different root object).
@@ -73,6 +73,7 @@ static TOptional<FResult> ReparentActorToFolder(RowHandle SourceRow, AActor* Sou
 				? LOCTEXT("AlreadyAtWorldRoot", "Actor is already at world root.")
 				: LOCTEXT("AlreadyInFolder", "Actor is already in this folder.");
 		}
+		Storage.AddColumn<FNoChangeTag>(InputRow);
 		return FResult();
 	}
 
@@ -135,7 +136,7 @@ static TOptional<FResult> ReparentActor(ICoreProvider& Storage, RowHandle InputR
 	// Folder target takes precedence: if the drop target exposes a folder, treat as a folder reparent.
 	if (const FFolderCompatibilityColumn* FolderColumn = Storage.GetColumn<FFolderCompatibilityColumn>(TargetRow))
 	{
-		return ReparentActorToFolder(SourceRow, SourceActor, FolderColumn->Folder, OutDescription, bApply);
+		return ReparentActorToFolder(Storage, InputRow, SourceRow, SourceActor, FolderColumn->Folder, OutDescription, bApply);
 	}
 
 	// World row: treat as a drop onto the world root folder (clears folder path, detaches any attach parent).
@@ -151,7 +152,7 @@ static TOptional<FResult> ReparentActor(ICoreProvider& Storage, RowHandle InputR
 			}
 			return {};
 		}
-		return ReparentActorToFolder(SourceRow, SourceActor, FFolder::GetWorldRootFolder(TargetWorld), OutDescription, bApply);
+		return ReparentActorToFolder(Storage, InputRow, SourceRow, SourceActor, FFolder::GetWorldRootFolder(TargetWorld), OutDescription, bApply);
 	}
 
 	Utilities::FActorLevelPair Target;
@@ -177,6 +178,7 @@ static TOptional<FResult> ReparentActor(ICoreProvider& Storage, RowHandle InputR
 			*OutDescription = FText::Format(LOCTEXT("AlreadyAttached", "Actor is already attached to '{0}'."),
 				FText::FromString(Target.Actor->GetActorLabel()));
 		}
+		Storage.AddColumn<FNoChangeTag>(InputRow);
 		return FResult();
 	}
 

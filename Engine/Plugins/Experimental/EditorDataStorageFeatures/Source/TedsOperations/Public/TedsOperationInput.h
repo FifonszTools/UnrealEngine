@@ -31,6 +31,12 @@ struct FOperationTestResultTag final : public FEditorDataStorageTag
 	GENERATED_BODY()
 };
 
+USTRUCT(meta = (DisplayName = "Operation No Change"))
+struct FOperationNoChangeTag final : public FEditorDataStorageTag
+{
+	GENERATED_BODY()
+};
+
 USTRUCT(meta = (DisplayName = "Operation Result"))
 struct FOperationResultColumn final : public FEditorDataStorageColumn
 {
@@ -47,6 +53,8 @@ using FSourceColumn = FOperationSourceColumn;
 using FDescriptionColumn = FOperationDescriptionColumn;
 /** Denotes that the test operation has been successful. */
 using FTestResultTag = FOperationTestResultTag;
+/** Denotes that the operation succeeds but leaves everything as it is. */
+using FNoChangeTag = FOperationNoChangeTag;
 /** Denotes that the operation has been sucessful. */
 using FResultColumn = FOperationResultColumn;
 
