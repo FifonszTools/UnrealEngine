@@ -12,6 +12,7 @@
 #include "HZB.h"
 #include "AmbientLightingVolumeRendering.h"
 #include "LumenWorldCache.h"
+#include "Engine/RendererSettings.h"
 
 DECLARE_UNIFORM_BUFFER_STRUCT(FSceneUniformParameters, RENDERER_API)
 
@@ -19,12 +20,6 @@ class FLumenCardUpdateContext;
 namespace LumenRadianceCache { class FRadianceCacheInputs; }
 class FViewFamilyInfo;
 class FViewInfo;
-
-enum class ELumenScreenTracingSource
-{
-	SceneColor,
-	AntialiasedSceneColorWithTranslucency
-};
 
 class FHemisphereDirectionSampleGenerator
 {
