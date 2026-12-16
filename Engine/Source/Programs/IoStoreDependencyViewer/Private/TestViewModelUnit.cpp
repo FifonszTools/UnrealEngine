@@ -962,6 +962,58 @@ namespace ViewModelTest
 		Result.Report(TEXT("On a 1M-node graph a click recomputes only the selection's set, and a repeat nothing"),
 			!Click.bMatchedSets && Click.bSelectedSet && !Repeat.bMatchedSets && !Repeat.bSelectedSet);
 	}
+
+	FContainerLoadStats MakeLoadStats(int32 Attempted, TArray<TPair<FString, int32>> Reasons, bool bFinished = true)
+	{
+		FContainerLoadStats Stats;
+		Stats.Attempted = Attempted;
+		for (const TPair<FString, int32>& Reason : Reasons)
+		{
+			Stats.FailureReasons.Add(Reason.Key, Reason.Value);
+			Stats.Failed += Reason.Value;
+		}
+		Stats.Loaded = Attempted - Stats.Failed;
+		Stats.bFinished = bFinished;
+		return Stats;
+	}
+
+	/**
+	 * DescribePartialLoad decides whether the GUI shows its partial-load banner. The case that
+	 * matters is the one from the field: every .utoc rejected for its TOC version while the
+	 * .uondemandtoc files still fill the view.
+	 */
+	void RunPartialLoadBannerTests(FTestResult& Result)
+	{
+		const FString VersionReason = TEXT("Container was built by a newer engine than this tool: TOC version 12, highest supported 11.");
+
+		Result.Report(TEXT("A complete load shows no banner"),
+			DescribePartialLoad(MakeLoadStats(174, {})).IsEmpty());
+
+		const FString Field = DescribePartialLoad(MakeLoadStats(174, { { VersionReason, 105 } }));
+		Result.Report(TEXT("105 of 174 containers rejected shows a banner with both counts and the reason"),
+			Field.Contains(TEXT("105 of 174 containers failed")) && Field.Contains(TEXT("105 container(s): ") + VersionReason),
+			Field);
+
+		Result.Report(TEXT("A load that never finished shows a banner even with nothing failed yet"),
+			!DescribePartialLoad(MakeLoadStats(0, {}, /*bFinished*/ false)).IsEmpty());
+
+		TArray<TPair<FString, int32>> Many = { { TEXT("r1"), 1 }, { TEXT("r5"), 5 }, { TEXT("r2"), 2 }, { TEXT("r4"), 4 }, { TEXT("r3"), 3 } };
+		const FString Capped = DescribePartialLoad(MakeLoadStats(20, Many));
+		const int32 R5 = Capped.Find(TEXT("5 container(s): r5"));
+		const int32 R4 = Capped.Find(TEXT("4 container(s): r4"));
+		const int32 R3 = Capped.Find(TEXT("3 container(s): r3"));
+		Result.Report(TEXT("Banner lists the reasons covering the most containers first, capped, and counts the rest"),
+			R5 != INDEX_NONE && R5 < R4 && R4 < R3 && !Capped.Contains(TEXT(": r2")) && !Capped.Contains(TEXT(": r1"))
+				&& Capped.Contains(TEXT("and 2 more reason(s)")),
+			Capped);
+
+		const FString LongReason = FString::ChrN(5000, TEXT('x'));
+		const FString Long = DescribePartialLoad(MakeLoadStats(10, { { LongReason, 1 } }));
+		Result.Report(TEXT("A very long reason is cut so the banner keeps a bounded height"),
+			Long.Contains(FString::ChrN(MaxPartialLoadBannerReasonLength - 3, TEXT('x')) + TEXT("..."))
+				&& !Long.Contains(FString::ChrN(MaxPartialLoadBannerReasonLength - 2, TEXT('x'))),
+			Long.Left(300));
+	}
 }
 
 bool RunTestViewModelUnit()
@@ -983,6 +1035,7 @@ bool RunTestViewModelUnit()
 	ViewModelTest::RunSearchPathCacheTests(Result);
 	ViewModelTest::RunLargeGraphSearchPathTest(Result);
 	ViewModelTest::RunReferencerPathTests(Result);
+	ViewModelTest::RunPartialLoadBannerTests(Result);
 
 	UE_LOGF(LogViewModelTest, Display, "========================================");
 	UE_LOGF(LogViewModelTest, Display, "Summary: %d passed, %d failed", Result.NumPassed, Result.NumFailed);

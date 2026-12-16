@@ -170,6 +170,25 @@ namespace IoStoreViewer
 	EVariantRefresh DecideVariantRefresh(bool bHasSelection, EGraphViewMode ViewMode);
 
 	/**
+	 * Text for the banner the viewer shows over a load that did not read every container.
+	 *
+	 * The asset list and graph look the same whether they hold a whole build or part of one: a
+	 * Main build whose 105 .utoc files were all rejected as a newer TOC version still filled the
+	 * view from its 69 .uondemandtoc files, and only the log said so. This is the on-screen half.
+	 *
+	 * Reasons are listed most containers first and capped at MaxPartialLoadBannerReasons; the
+	 * rest are counted, not dropped silently, and the log has them all. Each reason is cut to
+	 * MaxPartialLoadBannerReasonLength characters so a long one cannot push the graph off screen.
+	 *
+	 * @return empty when Stats.IsComplete(); otherwise a first line naming the failed and
+	 *         attempted counts (or that the load did not finish), then one line per reason.
+	 */
+	FString DescribePartialLoad(const FContainerLoadStats& Stats);
+
+	inline constexpr int32 MaxPartialLoadBannerReasons = 3;
+	inline constexpr int32 MaxPartialLoadBannerReasonLength = 200;
+
+	/**
 	 * One kind of edge, as indices into the node array that owns the nodes, so a per-frame walk
 	 * can reach an endpoint without pinning a weak pointer.
 	 *

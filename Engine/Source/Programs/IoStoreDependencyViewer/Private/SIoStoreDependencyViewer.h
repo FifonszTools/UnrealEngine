@@ -210,6 +210,10 @@ private:
 	/** Layout controls: shown wherever the shared layout code runs. */
 	EVisibility GetContainerControlsVisibility() const;
 
+	/** Partial-load banner: shown while PartialLoadBannerText is set. */
+	EVisibility GetPartialLoadBannerVisibility() const;
+	FText GetPartialLoadBannerText() const;
+
 	/** Controls that only the container graph can act on. */
 	EVisibility GetContainerOnlyControlsVisibility() const;
 
@@ -286,6 +290,13 @@ private:
 	TSharedPtr<SListView<TSharedPtr<FAssetDependency>>> SoftDependenciesListView;
 	TSharedPtr<SListView<TSharedPtr<FAssetDependency>>> ReferencersListView;
 	TSharedPtr<STextBlock> StatusText;
+
+	/**
+	 * IoStoreViewer::DescribePartialLoad of the last finished load; empty hides the banner.
+	 * Widget-owned and set on the game thread when a load finalizes, so painting the banner
+	 * never reads the loader's stats.
+	 */
+	FString PartialLoadBannerText;
 	TSharedPtr<SMultiLineEditableText> AssetInfoText;
 	TSharedPtr<SDependencyGraphPanel> GraphPanel;
 	TSharedPtr<SSearchBox> SearchBox;

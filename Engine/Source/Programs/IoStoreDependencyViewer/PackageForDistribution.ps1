@@ -91,6 +91,15 @@ Write-Host "  Path: $ExePath"
 Write-Host "  Size: $((Get-Item $ExePath).Length / 1MB | ForEach-Object { "{0:N2} MB" -f $_ })"
 Write-Host ""
 
+# Refuse a binary built from source older than this branch: it would reject every container of the
+# branch's builds and say so only in its log.
+& (Join-Path $PSScriptRoot "CheckTocVersion.ps1") -ExePath $ExePath
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Not packaging: IoStoreDependencyViewer.exe cannot read this branch's container TOC version (see above)."
+    exit 1
+}
+Write-Host ""
+
 # Clean and create temp directory
 if (Test-Path $TempDir) {
     Remove-Item $TempDir -Recurse -Force

@@ -349,6 +349,35 @@ void SIoStoreDependencyViewer::Construct(const FArguments& InArgs)
 			]
 		]
 
+		// Partial-load banner: the list and graph below look the same over part of a build as
+		// over all of it, so a load that rejected containers has to say so on screen.
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding(2.0f)
+		[
+			SNew(SBorder)
+			.Visibility(this, &SIoStoreDependencyViewer::GetPartialLoadBannerVisibility)
+			.BorderImage(FAppStyle::GetBrush("WhiteBrush"))
+			.BorderBackgroundColor(FLinearColor(0.55f, 0.12f, 0.0f))
+			.Padding(6.0f)
+			[
+				// Wrapping in a narrow window can still make the text tall; past this height it
+				// scrolls so the panels below keep their space.
+				SNew(SBox)
+				.MaxDesiredHeight(96.0f)
+				[
+					SNew(SScrollBox)
+					+ SScrollBox::Slot()
+					[
+						SNew(STextBlock)
+						.Text(this, &SIoStoreDependencyViewer::GetPartialLoadBannerText)
+						.ColorAndOpacity(FLinearColor::White)
+						.AutoWrapText(true)
+					]
+				]
+			]
+		]
+
 		// Main content area
 		+ SVerticalBox::Slot()
 		.FillHeight(1.0f)
@@ -1232,6 +1261,7 @@ void SIoStoreDependencyViewer::ClearAllData()
 	CurrentReferencers.Empty();
 	CurrentSelectedAsset.Reset();
 	CurrentSearchText.Empty();
+	PartialLoadBannerText.Empty();
 
 	NavigationHistory.Empty();
 	NavigationHistoryIndex = -1;
@@ -1874,6 +1904,16 @@ EVisibility SIoStoreDependencyViewer::GetContainerOnlyControlsVisibility() const
 	return CurrentGraphViewMode == EGraphViewMode::ContainerDependencies
 		? EVisibility::Visible
 		: EVisibility::Collapsed;
+}
+
+EVisibility SIoStoreDependencyViewer::GetPartialLoadBannerVisibility() const
+{
+	return PartialLoadBannerText.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible;
+}
+
+FText SIoStoreDependencyViewer::GetPartialLoadBannerText() const
+{
+	return FText::FromString(PartialLoadBannerText);
 }
 
 EVisibility SIoStoreDependencyViewer::GetContainerControlsVisibility() const
@@ -2788,13 +2828,31 @@ void SIoStoreDependencyViewer::FinalizeAsyncLoad()
 	const int32 AssetCount = Loader->ActiveGraph()->GetAssetCount();
 	FString BuildSource = Loader->GetLoadedBuildSource();
 
+	// The asset count cannot tell a whole build from part of one; the load stats can.
+	const FContainerLoadStats LoadStats = Loader->GetContainerLoadStats();
+	PartialLoadBannerText = IoStoreViewer::DescribePartialLoad(LoadStats);
+	const bool bPartial = !PartialLoadBannerText.IsEmpty();
+	if (bPartial)
+	{
+		UE_LOGF(LogIoStoreDependencyViewer, Warning, "Partial-load banner shown: %ls", *PartialLoadBannerText.Replace(TEXT("\n"), TEXT(" | ")));
+	}
+
 	// Update asset list on main thread (safe — Slate widget access)
 	UpdateAssetList();
 
+	// Failed of Attempted means nothing for a load that stopped before its summary.
+	const FString PartialSummary = LoadStats.bFinished
+		? FString::Printf(TEXT("%d of %d containers failed"), LoadStats.Failed, LoadStats.Attempted)
+		: FString(TEXT("the container load did not finish"));
+
 	if (ActiveProgressDialog.IsValid())
 	{
-		ActiveProgressDialog->SetProgressText(
-			FString::Printf(TEXT("Complete! Loaded %d total assets."), AssetCount));
+		// Not every failure reaches the dialog's error list (an on-demand TOC rejected as a
+		// whole is only counted), so point at the banner and the log instead.
+		ActiveProgressDialog->SetProgressText(bPartial
+			? FString::Printf(TEXT("PARTIAL: loaded %d assets, but %s. See the banner and the log."),
+				AssetCount, *PartialSummary)
+			: FString::Printf(TEXT("Complete! Loaded %d total assets."), AssetCount));
 		ActiveProgressDialog->SetFinished();
 
 		// In automation/script mode, auto-close the dialog so the next step can proceed.
@@ -2815,8 +2873,10 @@ void SIoStoreDependencyViewer::FinalizeAsyncLoad()
 	{
 		if (AssetCount > 0)
 		{
-			StatusText->SetText(FText::FromString(FString::Printf(TEXT("Loaded: %s (%d assets)"),
-				*BuildSource, AssetCount)));
+			StatusText->SetText(FText::FromString(bPartial
+				? FString::Printf(TEXT("PARTIAL: %s (%d assets; %s)"),
+					*BuildSource, AssetCount, *PartialSummary)
+				: FString::Printf(TEXT("Loaded: %s (%d assets)"), *BuildSource, AssetCount)));
 		}
 		else
 		{
@@ -2925,6 +2985,8 @@ bool SIoStoreDependencyViewer::ExportViewStateToJson(const FString& OutputPath) 
 	Root->SetNumberField(TEXT("highlightedNodeCount"), GraphPanel.IsValid() ? GraphPanel->GetHighlightedNodeCount() : 0);
 	Root->SetNumberField(TEXT("graphBuildCount"), GraphBuildCount);
 	Root->SetNumberField(TEXT("filteredAssetCount"), FilteredAssets.Num());
+	// The banner's text, empty while it is hidden.
+	Root->SetStringField(TEXT("partialLoadBanner"), PartialLoadBannerText);
 
 	FString Json;
 	TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Json);

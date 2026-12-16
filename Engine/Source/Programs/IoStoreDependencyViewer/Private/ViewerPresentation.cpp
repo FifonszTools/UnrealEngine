@@ -160,6 +160,39 @@ namespace IoStoreViewer
 			ViewMode == EGraphViewMode::ContainerDependencies;
 		return bNothingToRebuild ? EVariantRefresh::None : EVariantRefresh::WholeGraph;
 	}
+
+	FString DescribePartialLoad(const FContainerLoadStats& Stats)
+	{
+		if (Stats.IsComplete())
+		{
+			return FString();
+		}
+
+		// Failed of Attempted, as the CLI reports it: Loaded understates what is on screen,
+		// because a .uondemandtoc counts as one failure when any container inside it fails.
+		FString Text = Stats.bFinished
+			? FString::Printf(TEXT("PARTIAL LOAD: %d of %d containers failed to load. This view shows only part of the build."),
+				Stats.Failed, Stats.Attempted)
+			: FString(TEXT("PARTIAL LOAD: the container load did not finish. This view may show only part of the build."));
+
+		TArray<TPair<FString, int32>> Reasons = Stats.FailureReasons.Array();
+		Reasons.StableSort([](const TPair<FString, int32>& A, const TPair<FString, int32>& B) { return A.Value > B.Value; });
+
+		const int32 Shown = FMath::Min(Reasons.Num(), MaxPartialLoadBannerReasons);
+		for (int32 Index = 0; Index < Shown; ++Index)
+		{
+			const FString& Reason = Reasons[Index].Key;
+			const FString ShownReason = Reason.Len() > MaxPartialLoadBannerReasonLength
+				? Reason.Left(MaxPartialLoadBannerReasonLength - 3) + TEXT("...")
+				: Reason;
+			Text += FString::Printf(TEXT("\n%d container(s): %s"), Reasons[Index].Value, *ShownReason);
+		}
+		if (Reasons.Num() > Shown)
+		{
+			Text += FString::Printf(TEXT("\n...and %d more reason(s); see the log."), Reasons.Num() - Shown);
+		}
+		return Text;
+	}
 }
 
 namespace IoStoreViewer
