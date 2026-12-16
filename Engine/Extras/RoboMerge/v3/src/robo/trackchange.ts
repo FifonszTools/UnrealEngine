@@ -5,13 +5,13 @@ import { ContextualLogger, sanitizeError } from '../common/logger';
 import { DescribeEntry, DescribeResult, IntegratedRecord, isExecP4Error, PerforceContext } from '../common/perforce';
 import { Graph, Node } from './graph';
 import { NodeBotInterface } from './bot-interfaces';
-import { BranchGraphInterface } from './branch-interfaces';
+import { Branch, BranchGraphInterface } from './branch-interfaces';
 import { backoutDisabledReason } from './backout-policy';
 import { OperationReturnType } from './ipc';
 import { isMergeOf, sourceChainCLs } from './source-tags';
 import { Status } from './status';
 import { ADMIN_TAG } from './log-access';
-import { PendingHop, PROJECTION_MODES, ProjectionArgs, ProjectionMode, fullLiveStatus, projectPending, ReachedChange, viewerLiveStatus } from './projection';
+import { branchesAt, branchStream, streamOfNode, PendingHop, PROJECTION_MODES, ProjectionArgs, ProjectionMode, fullLiveStatus, projectPending, ReachedChange, viewerLiveStatus } from './projection';
 import { BotStatusSnapshot } from './query-ipc';
 import { StatusViewer } from './status-views';
 
@@ -64,6 +64,8 @@ export interface TrackChangeResults {
     partialMessage?: string
     // Set when the tracked CL itself carries #ROBOMERGE-TRACK-IGNORE.
     unreliableMessage?: string
+    // Set when the tracked CL is not submitted yet: there is no history, only where it would go
+    notSubmittedMessage?: string
     // Merges still to come (see projection.ts), and when each bot's status they come from was taken
     pending?: PendingHop[]
     statusAsOf?: {bot: string, takenAt: string, ageSeconds: number}[]
@@ -72,7 +74,10 @@ export interface TrackChangeResults {
 }
 
 // A change the trace found, without its files yet
-type TracedChange = Omit<ReachedChange, 'files' | 'filesTruncated'> & {serverId?: string}
+type TracedChange = Omit<ReachedChange, 'files' | 'filesTruncated'> & {serverId?: string
+    // already read, for a change not submitted yet: its opened and shelved files
+    files?: string[]
+}
 
 type PendingMergesArgs = Omit<ProjectionArgs, 'live' | 'fullLive' | 'reached'> & {
     reached: TracedChange[]
@@ -99,7 +104,7 @@ export async function addPendingMerges(data: TrackChangeResults, args: PendingMe
                 .map(entry => entry.depotFile))
         // one more than kept, to tell a list that was cut short
         const reached: ReachedChange[] = await Promise.all(args.reached.map(async change => {
-            const files = await describeFiles(change.cl, change.serverId, PROJECTION_MAX_FILES + 1)
+            const files = change.files || await describeFiles(change.cl, change.serverId, PROJECTION_MAX_FILES + 1)
             return {...change, files: files.slice(0, PROJECTION_MAX_FILES), filesTruncated: files.length > PROJECTION_MAX_FILES}
         }))
         const snapshots = await args.liveStatus()
@@ -111,7 +116,10 @@ export async function addPendingMerges(data: TrackChangeResults, args: PendingMe
             .map(hop => hop.route[0]))
         const now = Date.now()
         data.pending = result.pending.filter(hop => !filteredSources.has(hop.route[0]))
-        data.statusAsOf = [...new Set(data.pending.filter(hop => hop.from.cl !== undefined).map(hop => hop.from.node.split(':')[0]))].flatMap(bot => {
+        // a change not submitted yet has no status behind its merges
+        const notSubmittedCls = new Set(args.reached.filter(change => change.notSubmitted).map(change => change.cl))
+        data.statusAsOf = [...new Set(data.pending.filter(hop => hop.from.cl !== undefined && !notSubmittedCls.has(hop.from.cl))
+            .map(hop => hop.from.node.split(':')[0]))].flatMap(bot => {
             const takenAt = live.snapshotTime(bot)
             return takenAt === undefined ? [] : [{bot, takenAt: new Date(takenAt).toISOString(), ageSeconds: Math.round((now - takenAt) / 1000)}]
         })
@@ -125,6 +133,88 @@ export async function addPendingMerges(data: TrackChangeResults, args: PendingMe
         delete data.statusAsOf
         data.projectionMessage = 'Could not work out pending merges: showing the trace only.'
     }
+}
+
+/**
+ * A change not submitted yet: its opened files, read from the server its workspace is on, and its shelved files.
+ * Up to maxFiles of each.
+ */
+export async function notSubmittedFiles(p4: PerforceContext, cl: number, desc: DescribeResult, maxFiles: number, logger: ContextualLogger) {
+    let opened: DescribeResult | null = null
+    try {
+        const edge = desc.client ? await p4.getWorkspaceEdgeServer(desc.client) : null
+        if (edge !== false) {
+            opened = await p4.describe(cl, {maxFiles, ...(edge ? {serverAddress: edge.address} : {})})
+        }
+    }
+    catch (err) {
+        logger.warn(sanitizeError(`Could not read the opened files of CL ${cl}; using its shelved files (${err instanceof Error ? err.name : typeof err})`))
+    }
+    const shelved = await p4.describe(cl, {maxFiles, includeShelved: true})
+    return [...new Set([...(opened && opened.entries || []), ...(shelved.entries || [])].map(entry => entry.depotFile))]
+}
+
+type NotSubmittedArgs = {
+    graph: Graph
+    cl: TrackedCL
+    desc: DescribeResult
+    // its opened and shelved files
+    files: string[]
+    swarmURL?: string
+    visible: (branch: Branch) => boolean
+    listed: (source: Branch, target: Branch, targetStream: string) => boolean
+    userTags: Set<string>
+    logger: ContextualLogger
+    projection?: {mode: 'next' | 'full', viewer: StatusViewer, liveStatus: () => Promise<BotStatusSnapshot[]>, deadlineReached: () => boolean}
+}
+
+/**
+ * A change not submitted yet has no history to trace: lists it, and where it would merge once submitted from each stream
+ * its files are in. Returns why there is nothing to show, if there isn't.
+ */
+export async function addNotSubmittedChange(data: TrackChangeResults, args: NotSubmittedArgs): Promise<string | undefined> {
+    const {graph, cl, desc, files} = args
+    if (files.length === 0) {
+        return `CL# ${cl.cl} is not submitted, and RoboMerge can't see any files in it: shelve it to see where it would go.`
+    }
+    // each stream the files are in, by a branch on it the viewer may see and the filters list
+    const streams = new Map<string, {node: Node, branch: Branch}>()
+    // a branch the viewer may see, but that the filters leave out
+    let filteredOut = false
+    for (const file of files) {
+        const stream = getStreamFromPath(file)
+        let node: Node | undefined
+        try {
+            node = stream ? graph.findNodeForStream(stream, file) : undefined
+        }
+        catch {
+        }
+        const seen = node ? branchesAt(graph, node, streamOfNode(graph, node)).filter(args.visible) : []
+        const branch = seen.find(branch => args.listed(branch, branch, branchStream(branch)))
+        filteredOut = filteredOut || (seen.length > 0 && !branch)
+        if (node && branch && !streams.has(branchStream(branch).toLowerCase())) {
+            streams.set(branchStream(branch).toLowerCase(), {node, branch})
+        }
+    }
+    if (streams.size === 0) {
+        return filteredOut ? `CL# ${cl.cl} is not submitted, and the bots, streams and depots filters leave out every branch its files are in.`
+            : `CL# ${cl.cl} is not submitted, and none of its files are in a branch RoboMerge monitors that you can see.`
+    }
+    const found = [...streams.values()]
+    data.notSubmittedMessage = args.projection
+        ? `CL# ${cl.cl} is not submitted yet: the merges shown are where it would go once submitted, with the current branchmaps.`
+        : `CL# ${cl.cl} is not submitted yet: show pending merges to see where it would go once submitted.`
+    data.changes[`${cl.cl}`] = {streamDisplayName: found.map(stream => branchStream(stream.branch)).join(', '),
+        swarmLink: args.swarmURL ? `${args.swarmURL}/changes/${cl.cl}` : undefined,
+        mergeMethod: 'notSubmitted', backoutDisabledReason: 'A change that is not submitted cannot be backed out.'}
+    if (args.projection) {
+        await addPendingMerges(data, {graph, mode: args.projection.mode, logger: args.logger, visible: args.visible, listed: args.listed,
+            reached: found.map(stream => ({cl: cl.cl, serverId: cl.serverId, node: stream.node, description: desc.description, user: desc.user,
+                files, notSubmitted: true as const})),
+            liveStatus: args.projection.liveStatus, userTags: args.userTags, viewer: args.projection.viewer,
+            deadlineReached: args.projection.deadlineReached})
+    }
+    return undefined
 }
 
 // Wall-clock budget before trackChange returns whatever it has gathered so far.
@@ -342,6 +432,14 @@ export async function trackChange(source: TrackSource, logger: ContextualLogger,
     })()
 
     const graph = source.graph
+    const visible = (branch: Branch) => Status.includeBranch(branch.visibility, userTags, logger)
+        && isBotVisibleToUser(branch.parent.botname, graph, userTags, logger)
+    const listed = (sourceBranch: Branch, _targetBranch: Branch, targetStream: string) => {
+        const upperStream = targetStream.toUpperCase()
+        return (botFilter.length == 0 || botFilter.includes(sourceBranch.parent.botname.toUpperCase()))
+            && (depotFilter.length == 0 || depotFilter.some(depot => upperStream.startsWith(depot)))
+            && (streamFilter.length == 0 || streamFilter.some(re => upperStream.match(re)))
+    }
     let data: TrackChangeResults = {originalCL: initialCL, swarmURL: PerforceContext.getServerContext(logger).swarmURL, changes: {}}
 
     // First error from a parallel considerCL; once set, no new lookups start.
@@ -433,6 +531,7 @@ export async function trackChange(source: TrackSource, logger: ContextualLogger,
     // CLs carrying #ROBOMERGE-TRACK-IGNORE, so each is described only once
     const excludedCLs = new Set<string>()
     let trackedDesc: DescribeResult | undefined
+    let notSubmittedDesc: DescribeResult | undefined
 
     let sourceChain: TrackedCL[] = []
     // 'excluded': the CL carries #ROBOMERGE-TRACK-IGNORE and must not be used as a source or
@@ -460,6 +559,10 @@ export async function trackChange(source: TrackSource, logger: ContextualLogger,
         let p4 = PerforceContext.getServerContext(logger, cl.serverId)
         try {
             let desc = await p4.describe(cl.cl, { maxFiles: 1 })
+            if (opts?.initialSubmit && desc.status && desc.status !== 'submitted') {
+                notSubmittedDesc = desc
+                return true
+            }
             if (opts?.initialSubmit && desc.status !== 'submitted') {
                 const statusDesc = desc.status ? `is ${desc.status}` : `has no status (unexpected describe response)`
                 throw new Error(`Cannot trace CL# ${cl.cl}: changelist ${statusDesc}. Only submitted changelists can be traced.`)
@@ -579,6 +682,16 @@ export async function trackChange(source: TrackSource, logger: ContextualLogger,
     try {
         if (!(await gatherCLInfo(initialCL, {initialSubmit: true}))) {
             return {success: false, message: `Unable to lookup CL# ${initialCL.cl}`}
+        }
+        if (notSubmittedDesc) {
+            const p4 = PerforceContext.getServerContext(logger, initialCL.serverId)
+            // one more than kept, to tell a list that was cut short
+            const files = await notSubmittedFiles(p4, initialCL.cl, notSubmittedDesc, PROJECTION_MAX_FILES + 1, logger)
+            const nothing = await addNotSubmittedChange(data, {graph, cl: initialCL, desc: notSubmittedDesc, files, swarmURL: p4.swarmURL,
+                visible, listed, logger, userTags, ...(projection && projection.mode !== 'none' && source.liveStatus
+                    ? {projection: {mode: projection.mode, viewer: projection.viewer, liveStatus: source.liveStatus,
+                        deadlineReached: () => Date.now() - deadlineStart > TRACKCHANGE_DEADLINE_MS}} : {})})
+            return nothing ? {success: false, message: nothing} : {success: true, data}
         }
 
         for (let i=0; i < sourceChain.length; i++) {
@@ -928,15 +1041,7 @@ export async function trackChange(source: TrackSource, logger: ContextualLogger,
                 }
             }
             await addPendingMerges(data, {graph, mode: projection.mode, reached, liveStatus: source.liveStatus,
-                userTags, viewer: projection.viewer, logger,
-                visible: branch => Status.includeBranch(branch.visibility, userTags, logger)
-                    && isBotVisibleToUser(branch.parent.botname, graph, userTags, logger),
-                listed: (sourceBranch, _targetBranch, targetStream) => {
-                    const upperStream = targetStream.toUpperCase()
-                    return (botFilter.length == 0 || botFilter.includes(sourceBranch.parent.botname.toUpperCase()))
-                        && (depotFilter.length == 0 || depotFilter.some(depot => upperStream.startsWith(depot)))
-                        && (streamFilter.length == 0 || streamFilter.some(re => upperStream.match(re)))
-                },
+                userTags, viewer: projection.viewer, logger, visible, listed,
                 deadlineReached: () => Date.now() - deadlineStart > TRACKCHANGE_DEADLINE_MS})
         }
     }

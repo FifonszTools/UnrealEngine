@@ -5,6 +5,7 @@
 // each pending merge waits, and chaining predicted merges node to node.
 
 import { ContextualLogger } from '../common/logger'
+import { PerforceContext } from '../common/perforce'
 import { VersionReader } from '../common/version'
 import { Branch, ChangeInfo, MergeAction } from './branch-interfaces'
 import { parseIncognitoStripLines } from './bot-process-args'
@@ -17,7 +18,7 @@ import { RoboArgs } from './roboargs'
 import { BranchStatus } from './status-types'
 import { ChangelistFilter, changelistFilters } from './targets'
 import { traceRoute, TraceRouteArgs } from './trace-route'
-import { addPendingMerges, trackChangeRequest, TrackChangeResults } from './trackchange'
+import { addNotSubmittedChange, addPendingMerges, notSubmittedFiles, trackChange, trackChangeRequest, TrackChangeResults } from './trackchange'
 
 const colors = require('colors')
 colors.enable()
@@ -701,9 +702,9 @@ export async function runTests(parentLogger: ContextualLogger) {
 		})
 
 		const trace = (from: string, to: string, fields: {cl?: number, description?: string, files?: string[], userTags?: Set<string>,
-				describe?: TraceRouteArgs['describe'], deadlineReached?: () => boolean} = {}) =>
+				describe?: TraceRouteArgs['describe'], deadlineReached?: () => boolean, notSubmittedFiles?: TraceRouteArgs['notSubmittedFiles']} = {}) =>
 			traceRoute({graph: sibGraph, cl: fields.cl || 100, from, to, logger, liveStatus: sibSnapshots, userTags: fields.userTags,
-				deadlineReached: fields.deadlineReached,
+				deadlineReached: fields.deadlineReached, notSubmittedFiles: fields.notSubmittedFiles,
 				describe: fields.describe || (async () => ({user: 'alice', status: 'submitted', path: '', date: null,
 					description: fields.description || 'Fix', entries: (fields.files || ['//Sib/Main/a.txt']).map(depotFile => ({depotFile} as any))}))})
 
@@ -723,7 +724,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 			// Main's status is at the CL already
 			assertEq(await trace('SIB:Main', 'SIB:Rel', {description: 'Fix\n#robomerge Nowhere'}), 'INVALID_CHANGELIST_DESCRIPTION', 'syntax error')
 			assertEq(await trace('SIB:Main', 'SIB:Rel', {files: ['//Sib/Dev/a.txt']}), 'CHANGELIST_NOT_IN_SOURCE_BRANCH', 'CL elsewhere')
-			assertEq(await trace('SIB:Main', 'SIB:Rel', {files: []}), 'CHANGELIST_NOT_IN_SOURCE_BRANCH', 'no files')
+			assertEq(await trace('SIB:Main', 'SIB:Rel', {files: []}), 'CHANGELIST_HAS_NO_FILES', 'no files')
 			assertEq(await trace('SIB:Main', 'SIB:Rel', {describe: async () => { throw [new Error('P4 Error'), '100 - no such changelist.\n'] }}),
 				'CHANGELIST_NOT_FOUND', 'no CL')
 			assertEq(await trace('SIB:Main', 'SIB:Rel', {describe: async () => { throw new Error('connection refused') }}), 'PERFORCE_ERROR', 'p4 failed')
@@ -773,6 +774,129 @@ export async function runTests(parentLogger: ContextualLogger) {
 			finally {
 				toFar.branchspec.delete('FAR')
 				forgetBranchViews(['SIB'])
+			}
+		})
+
+		// ---------------- a change not submitted yet ----------------
+
+		await check('a change not submitted yet: its first merges wait on the submit, whatever the status says of its CL', async () => {
+			// Main's status is at CL 100 already
+			const project = (description: string) => projectPending({graph: sibGraph, mode: 'full', live: sibLive, fullLive: sibLive,
+				visible: () => true, listed: () => true, logger, reached: [{cl: 100, node: sibGraph.getNode(makeTargetName('SIB' as BotName, 'Main'))!,
+					description, user: 'alice', files: ['//Sib/Main/a.txt'], filesTruncated: false, notSubmitted: true}]})
+			const {pending} = await project('Fix\n#robomerge Rel')
+			assertEq(pending.map(hop => [hop.from.node, hop.targetNode, hop.state, hop.reason, hop.from.cl]), [
+				['SIB:Main', 'SIB:Dev', 'after', 'after it is submitted', 100],
+				['SIB:Dev', 'SIB:Rel', 'after', 'after Main -> Dev', undefined],
+				['HID:Dev', 'HID:Vault', 'after', 'after Main -> Dev', undefined]
+			], 'route')
+			assertEq((await project('Fix\n#robomerge Nowhere')).pending.map(hop => [hop.from.node, hop.state]),
+				[['SIB:Main', 'syntax-error'], ['SIB:__MainFar__', 'syntax-error']], 'a syntax error shows')
+		})
+
+		await check('Track Change lists a change not submitted yet, and where it would go', async () => {
+			const data: TrackChangeResults = {originalCL: {cl: 100}, changes: {}}
+			const args = {graph: sibGraph, cl: {cl: 100}, desc: {description: 'Fix\n#robomerge Rel', user: 'alice'} as any,
+				files: ['//Elsewhere/x.txt', '//Sib/Main/a.txt'], swarmURL: 'https://swarm', visible: () => true, listed: () => true,
+				userTags: new Set<string>(), logger}
+			await addNotSubmittedChange(data, {...args, projection: {mode: 'full', viewer: {who: 'bob', isAdmin: false},
+				liveStatus: sibSnapshots, deadlineReached: () => false}})
+			assertEq(data.changes['100'], {streamDisplayName: '//Sib/Main', swarmLink: 'https://swarm/changes/100', mergeMethod: 'notSubmitted',
+				backoutDisabledReason: 'A change that is not submitted cannot be backed out.'}, 'listed')
+			assert(!!data.notSubmittedMessage, 'says it is not submitted')
+			assertEq((data.pending || []).map(hop => [hop.targetNode, hop.reason]),
+				[['SIB:Dev', 'after it is submitted'], ['SIB:Rel', 'after Main -> Dev'], ['HID:Vault', 'after Main -> Dev']], 'pending')
+
+			const elsewhere: TrackChangeResults = {originalCL: {cl: 100}, changes: {}}
+			await addNotSubmittedChange(elsewhere, {...args, files: ['//Elsewhere/x.txt']})
+			assertEq([elsewhere.changes, elsewhere.notSubmittedMessage], [{}, undefined], 'nothing for files no bot monitors')
+			const hidden: TrackChangeResults = {originalCL: {cl: 100}, changes: {}}
+			await addNotSubmittedChange(hidden, {...args, visible: (branch: Branch) => branch.parent.botname !== 'SIB'})
+			assertEq(hidden.changes, {}, 'nor for a branch the viewer may not see')
+		})
+
+		await check('trace_route traces a change not submitted yet from its opened and shelved files', async () => {
+			const pendingDescribe = async () => ({user: 'alice', status: 'pending', path: '', date: null, description: 'Fix\n#robomerge Rel', entries: []})
+			assertEq(await trace('SIB:Main', 'SIB:Rel', {describe: pendingDescribe, notSubmittedFiles: async () => ['//Sib/Main/a.txt']}),
+				[{name: 'SIB:Main', stream: '//Sib/Main', lastCl: 100}, {name: 'SIB:Dev', stream: '//Sib/Dev', lastCl: 50}], 'route')
+			assertEq(await trace('SIB:Main', 'SIB:Rel', {describe: pendingDescribe, notSubmittedFiles: async () => []}), 'CHANGELIST_HAS_NO_FILES', 'empty')
+		})
+
+		await check('a change not submitted yet: opened files are read from its workspace\'s server, shelved ones as well', async () => {
+			const calls: any[] = []
+			const fakeP4 = (edge: any) => ({
+				getWorkspaceEdgeServer: async () => edge,
+				describe: async (_cl: number, opts: any) => {
+					calls.push(opts)
+					return {entries: opts.includeShelved ? [{depotFile: '//Sib/Main/a.txt'}, {depotFile: '//Sib/Main/b.txt'}] : [{depotFile: '//Sib/Main/a.txt'}]}
+				}
+			}) as any
+			const desc = {client: 'ws'} as any
+			assertEq(await notSubmittedFiles(fakeP4({id: 'edge1', address: 'edge:1666'}), 100, desc, 1001, logger), ['//Sib/Main/a.txt', '//Sib/Main/b.txt'], 'union')
+			assertEq(calls, [{maxFiles: 1001, serverAddress: 'edge:1666'}, {maxFiles: 1001, includeShelved: true}], 'opened from the edge')
+			calls.length = 0
+			assertEq(await notSubmittedFiles(fakeP4(false), 100, desc, 1001, logger), ['//Sib/Main/a.txt', '//Sib/Main/b.txt'], 'unreachable edge: shelved only')
+			assertEq(calls, [{maxFiles: 1001, includeShelved: true}], 'no opened describe')
+		})
+
+		await check('Track Change on a change not submitted yet: each stream its files are in, and why there may be nothing', async () => {
+			const args = {graph: sibGraph, cl: {cl: 100}, desc: {description: 'Fix\n#robomerge Rel', user: 'alice'} as any,
+				files: ['//Sib/Dev/b.txt', '//Sib/Main/a.txt'], visible: () => true, listed: () => true, userTags: new Set<string>(), logger}
+			const projection = {mode: 'full' as const, viewer: {who: 'bob', isAdmin: false}, liveStatus: sibSnapshots, deadlineReached: () => false}
+			const both: TrackChangeResults = {originalCL: {cl: 100}, changes: {}}
+			assertEq(await addNotSubmittedChange(both, {...args, projection}), undefined, 'something to show')
+			assertEq(both.changes['100'].streamDisplayName, '//Sib/Dev, //Sib/Main', 'both streams')
+			// in Dev already, so Main's merge to Dev is not one to come
+			assertEq((both.pending || []).map(hop => [hop.from.node, hop.targetNode]).sort(),
+				[['HID:Dev', 'HID:Vault'], ['SIB:Dev', 'SIB:Rel']], 'merges from each stream it is in')
+			assertEq(both.statusAsOf, [], 'no status behind them')
+
+			// the bots filter lists a stream two bots watch by either
+			const byHid: TrackChangeResults = {originalCL: {cl: 100}, changes: {}}
+			await addNotSubmittedChange(byHid, {...args, files: ['//Sib/Dev/b.txt'], listed: (source: Branch) => source.parent.botname === 'HID'})
+			assertEq(byHid.changes['100'] && byHid.changes['100'].streamDisplayName, '//Sib/Dev', 'listed by its other bot')
+			assert(!!byHid.notSubmittedMessage && byHid.notSubmittedMessage.includes('show pending merges'), 'without pending merges, says how to see them')
+
+			const byUnique: TrackChangeResults = {originalCL: {cl: 100}, changes: {}}
+			await addNotSubmittedChange(byUnique, {...args, files: ['//Sib/Main/a.txt'], listed: (source: Branch) => source.name === '__MainFar__'})
+			assertEq(byUnique.changes['100'] && byUnique.changes['100'].streamDisplayName, '//Sib/Main', 'listed by a uniqueBranch node on the path')
+			assert(/filters leave out/.test(await addNotSubmittedChange({originalCL: {cl: 100}, changes: {}}, {...args, listed: () => false}) || ''),
+				'left out by the filters: says so')
+
+			const none: TrackChangeResults = {originalCL: {cl: 100}, changes: {}}
+			assert(!!(await addNotSubmittedChange(none, {...args, files: []})), 'empty: says why')
+			assert(!!(await addNotSubmittedChange(none, {...args, files: ['//Elsewhere/x.txt']})), 'unmonitored: says why')
+			assertEq(none.changes, {}, 'nothing listed')
+		})
+
+		await check('a change not submitted yet: a manual merge still shows as one', async () => {
+			const {pending} = await projectPending({graph: sibGraph, mode: 'next', live: sibLive, fullLive: sibLive, visible: () => true,
+				listed: () => true, logger, reached: [{cl: 100, node: sibGraph.getNode(makeTargetName('SIB' as BotName, 'Main'))!,
+					description: 'Fix\n#robomerge ~Dev', user: 'alice', files: ['//Sib/Main/a.txt'], filesTruncated: false, notSubmitted: true}]})
+			assertEq(pending.map(hop => [hop.targetNode, hop.state, hop.reason]), [['SIB:Dev', 'manual', 'shelved for a manual merge once submitted']], 'manual')
+		})
+
+		await check('trackChange takes a change not submitted yet down its own path', async () => {
+			const savedGet = PerforceContext.getServerContext
+			let shelvedFiles = ['//Sib/Main/a.txt']
+			const fakeP4 = {swarmURL: 'https://swarm', getWorkspaceEdgeServer: async () => null,
+				describe: async (_cl: number, opts: any) => ({user: 'alice', status: 'pending', client: 'ws', path: '', date: null,
+					description: 'Fix\n#robomerge Rel', entries: opts && opts.includeShelved ? shelvedFiles.map(depotFile => ({depotFile})) : []})}
+			;(PerforceContext as any).getServerContext = () => fakeP4
+			try {
+				const source = {graph: sibGraph, branchGraphs: [], liveStatus: sibSnapshots}
+				const viewer = {who: 'bob', isAdmin: false}
+				const full = await trackChange(source, logger, {cl: 100}, new Set(['fte']), {}, {mode: 'full', viewer})
+				assertEq([full.success, full.data && full.data.changes['100'].mergeMethod, (full.data && full.data.pending || []).map(hop => hop.targetNode)],
+					[true, 'notSubmitted', ['SIB:Dev', 'SIB:Rel']], 'full route, not through the bot an fte viewer may not see')
+				const none = await trackChange(source, logger, {cl: 100}, new Set(['fte']), {}, {mode: 'none', viewer})
+				assertEq([none.success, none.data && none.data.pending], [true, undefined], 'no pending merges asked for')
+				shelvedFiles = []
+				const empty = await trackChange(source, logger, {cl: 100}, new Set(['fte']), {}, {mode: 'full', viewer})
+				assert(!empty.success && /can't see any files/.test(empty.message || ''), 'empty: says why')
+			}
+			finally {
+				(PerforceContext as any).getServerContext = savedGet
 			}
 		})
 	}

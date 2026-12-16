@@ -99,12 +99,12 @@ export const MCP_TOOLS: MCPTool[] = [
 	},
 	{
 		name: 'trace_route',
-		description: 'Trace the route the bots would merge a changelist along, from the branch it was submitted in to another branch, worked out as track_change projects pending merges, with the current branchmaps. Lists each branch the change merges out of on the way, with its stream and last processed CL. A merge shelved for someone to finish by hand (~) is followed on, as the change goes once it is submitted. Merges into or out of branches you cannot see are not followed, so a change that only gets there through one is reported as not reaching the target.',
+		description: 'Trace the route the bots would merge a changelist along, from the branch it was submitted in (or, for a pending or shelved changelist, the branch it would be submitted in) to another branch, worked out as track_change projects pending merges, with the current branchmaps. Lists each branch the change merges out of on the way, with its stream and last processed CL. A merge shelved for someone to finish by hand (~) is followed on, as the change goes once it is submitted. Merges into or out of branches you cannot see are not followed, so a change that only gets there through one is reported as not reaching the target.',
 		inputSchema: {
 			type: 'object',
 			properties: {
 				cl: clArg,
-				from: {type: 'string', description: 'The branch the changelist was submitted in: a branch name, bot:branch, or stream path.'},
+				from: {type: 'string', description: 'The branch the changelist was (or would be) submitted in: a branch name, bot:branch, or stream path.'},
 				to: {type: 'string', description: 'The branch to trace to: a branch name, bot:branch, or stream path.'}
 			},
 			required: ['cl', 'from', 'to'],
@@ -114,7 +114,7 @@ export const MCP_TOOLS: MCPTool[] = [
 	},
 	{
 		name: 'track_change',
-		description: 'Track a changelist through the RoboMerge merge graph: changes, the CLs it has been merged as; pending, the merges still to come as the bots would work them out, each with a state and a reason (what it waits on); statusAsOf, how old the bot status behind them is.',
+		description: 'Track a changelist through the RoboMerge merge graph: changes, the CLs it has been merged as; pending, the merges still to come as the bots would work them out, each with a state and a reason (what it waits on); statusAsOf, how old the bot status behind them is. A pending or shelved changelist has no history: changes lists only it (in each stream its files are in), notSubmittedMessage says so, and pending shows where it would merge once submitted. One with no files RoboMerge can see, or none in a branch it monitors, is refused with the reason.',
 		inputSchema: {
 			type: 'object',
 			properties: {

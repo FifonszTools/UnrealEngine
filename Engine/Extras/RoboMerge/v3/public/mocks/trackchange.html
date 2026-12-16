@@ -101,6 +101,34 @@
 				}
 			};
 
+			// a shelved change: no history, only where it would merge once submitted (?state=unsubmitted)
+			const SHELF_CL = 53200001;
+			const mockNotSubmittedData = {
+				data: {
+					originalCL: { cl: SHELF_CL },
+					swarmURL: SWARM,
+					notSubmittedMessage: `CL# ${SHELF_CL} is not submitted yet: the merges shown are where it would go once submitted, with the current branchmaps.`,
+					changes: {
+						[SHELF_CL]: {
+							streamDisplayName: '//Test/Main',
+							swarmLink: `${SWARM}/changes/${SHELF_CL}`,
+							mergeMethod: 'notSubmitted',
+							backoutDisabledReason: 'A change that is not submitted cannot be backed out.'
+						}
+					},
+					pending: [
+						{target: '//Test/Dev-Main', targetNode: 'TEST:Dev-Main', from: {node: 'TEST:Main', stream: '//Test/Main', cl: SHELF_CL, reached: true},
+							route: ['TEST:Main', 'TEST:Dev-Main'], state: 'after', reason: 'after it is submitted', predicted: true},
+						{target: '//Test/Release-1.0', targetNode: 'TEST:Release-1.0', from: {node: 'TEST:Main', stream: '//Test/Main', cl: SHELF_CL, reached: true},
+							route: ['TEST:Main', 'TEST:Release-1.0'], state: 'after', reason: 'after it is submitted', predicted: true},
+						{target: '//Test/Dev-Feature', targetNode: 'TEST:Dev-Feature', from: {node: 'TEST:Dev-Main', stream: '//Test/Dev-Main'},
+							route: ['TEST:Main', 'TEST:Dev-Main', 'TEST:Dev-Feature'], state: 'after', reason: 'after Main -> Dev-Main',
+							after: 'Main -> Dev-Main', predicted: true}
+					],
+					statusAsOf: []
+				}
+			};
+
 			const origAjax = $.ajax.bind($);
 			$.ajax = function (settings) {
 				if (typeof settings === 'string') settings = { url: settings };
@@ -115,13 +143,14 @@
 				if (url.startsWith('/trackchange')) {
 					// as the server: none drops the pending merges, next those after the first on a route
 					const projection = new URLSearchParams(url.split('?')[1] || '').get('projection') || 'next';
-					const data = {...mockTrackChangeData.data};
+					const notSubmitted = new URLSearchParams(window.location.search).get('state') === 'unsubmitted';
+					const data = {...(notSubmitted ? mockNotSubmittedData : mockTrackChangeData).data};
 					if (projection === 'none') {
 						delete data.pending;
 						delete data.statusAsOf;
 					}
 					else if (projection === 'next') {
-						data.pending = data.pending.filter(hop => hop.state !== 'after');
+						data.pending = data.pending.filter(hop => hop.from.cl !== undefined);
 					}
 					return reply({data});
 				}
@@ -160,6 +189,7 @@
 <div class="mock-banner">
 	<strong>MOCK · /trackchange</strong>
 	<span>— preview of trackchange with a canned multi-bot fanout. Reconsider buttons are inert.</span>
+	<a href="/mocks/trackchange.html?state=unsubmitted">not submitted</a>
 	<a href="/mocks/">dashboard</a>
 	<a href="/mocks/approve.html">approve</a>
 	<a href="/mocks/allbots.html">allbots</a>
@@ -189,6 +219,7 @@
 	<div id="success-panel" style="display:none;">
 		<div id="unreliable-banner" class="alert alert-warning" role="alert" style="display:none; margin-bottom: 1em;"></div>
 		<div id="partial-banner" class="alert alert-warning" role="alert" style="display:none; margin-bottom: 1em;"></div>
+		<div id="not-submitted-banner" class="alert alert-info" role="alert" style="display:none; margin-bottom: 1em;"></div>
 		<div id="changes" style="display:none;"></div>
 		<div id="projection-toggle" class="text-center" style="margin-bottom: 1em;">
 			Pending merges:
