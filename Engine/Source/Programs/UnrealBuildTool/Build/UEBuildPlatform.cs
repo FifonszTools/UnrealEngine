@@ -873,7 +873,7 @@ namespace UnrealBuildTool
 		}
 
 		/// <summary>
-		/// If this platform supports context-sensitive PGO (-CSPGOProfile and -CSPGOOptimize)
+		/// Whether this platform supports context-sensitive PGO training and optimization.
 		/// </summary>
 		public virtual bool SupportsContextSensitivePGO()
 		{

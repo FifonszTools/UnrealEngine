@@ -48,6 +48,12 @@ namespace UnrealBuildTool
 			}
 		}
 
+		/// <summary>
+		/// Whether optimized links should consume context-sensitive profile records when available.
+		/// </summary>
+		private bool UseContextSensitiveProfile => Target.bPGOOptimize && !Target.bCSPGOProfile && Target.WindowsPlatform.Compiler.IsClang() && !Target.WindowsPlatform.bSampleBasedPGO
+			&& UEBuildPlatform.GetBuildPlatform(Target.Platform).SupportsContextSensitivePGO();
+
 		public override FileReference? GetCppCompilerPath()
 		{
 			return EnvVars.CompilerPath;
@@ -238,9 +244,9 @@ namespace UnrealBuildTool
 				{
 					lines.Add("Using Context-Sensitive Profile Guided Instrumentation (CS-PGI)");
 				}
-				else if (Target.bCSPGOOptimize)
+				else if (UseContextSensitiveProfile)
 				{
-					lines.Add("Using Context-Sensitive Profile Guided Optimization (CS-PGO)");
+					lines.Add("Using Context-Sensitive Profile Guided Optimization (CS-PGO) for profiles with context-sensitive records");
 				}
 			}
 			else if (Target.bPGOProfile)
@@ -3781,7 +3787,7 @@ namespace UnrealBuildTool
 				linkAction.CanExecuteRemotely = false;
 			}
 
-			if (EnvVars.Compiler.IsClang() && (Target.WindowsPlatform.bSampleBasedPGO || Target.bCSPGOOptimize) && linkEnvironment.PGOOptimize)
+			if (EnvVars.Compiler.IsClang() && (Target.WindowsPlatform.bSampleBasedPGO || UseContextSensitiveProfile) && linkEnvironment.PGOOptimize)
 			{
 				linkAction.PrerequisiteItems.Add(FileItem.GetItemByFileReference(linkEnvironment.PGOProfileFile));
 			}
@@ -3974,9 +3980,11 @@ namespace UnrealBuildTool
 							{
 								remoteCompilerArguments.Add("-fcs-profile-generate");
 							}
-							else if (pgoOptimize && Target.bCSPGOOptimize)
+							else if (pgoOptimize && UseContextSensitiveProfile)
 							{
 								remoteCompilerArguments.Add($"-fprofile-use=\"{NormalizeCommandLinePath(linkEnvironment.PGOProfileFile, linkEnvironment.RootPaths)}\"");
+								// Profile mismatch warnings are disabled for compile actions by default and are far too verbose here too.
+								remoteCompilerArguments.Add("-Wno-backend-plugin");
 							}
 							AddThinLTODistributorArguments(arguments, EnvVars.CompilerPath, linkEnvironment.RootPaths, lldLink: true, remoteCompilerArguments);
 
@@ -4055,7 +4063,7 @@ namespace UnrealBuildTool
 					// Keep the profile runtime: ThinLTO inserts CS instrumentation after its compile-time reference is removed.
 					arguments.Add("/include:__llvm_profile_runtime");
 				}
-				else if (Target.bCSPGOOptimize)
+				else if (UseContextSensitiveProfile)
 				{
 					arguments.Add($"/lto-cs-profile-file:\"{linkEnvironment.PGOProfileFile}\"");
 				}
