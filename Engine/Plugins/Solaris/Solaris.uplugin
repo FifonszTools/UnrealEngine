@@ -20,15 +20,6 @@
 	],
 	"Modules": [
 		{
-			"Name": "BPVerseInterop",
-			"Type": "RuntimeAndProgram",
-			"LoadingPhase": "PreDefault",
-			"ProgramAllowList": [
-				"tLangVPL"
-			],
-			"PlatformDenyList": [ "TVOS" ]
-		},
-		{
 			"Name": "Solaris",
 			"Type": "RuntimeAndProgram",
 			"LoadingPhase": "PreDefault",
