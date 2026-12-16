@@ -7,6 +7,7 @@
 #include "Android/AndroidPlatformFile.h"
 #include "AndroidCameraSettings.h"
 #include "IMediaEventSink.h"
+#include "MediaErrorInfo.h"
 #include "MediaSamples.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/Guid.h"
@@ -227,6 +228,7 @@ bool FAndroidCameraPlayer::Open(const FString& Url, const IMediaOptions* /*Optio
 
 	if (CurrentState == EMediaState::Error)
 	{
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Android camera player could not be created.")));
 		return false;
 	}
 
@@ -247,6 +249,7 @@ bool FAndroidCameraPlayer::Open(const FString& Url, const IMediaOptions* /*Optio
 		if (!JavaCameraPlayer->SetDataSource(FilePath))
 		{
 			UE_LOGF(LogAndroidCamera, Warning, "Failed to set data source for vidcam %ls", *FilePath);
+			EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The camera could not be opened.")));
 			return false;
 		}
 	}
@@ -255,6 +258,7 @@ bool FAndroidCameraPlayer::Open(const FString& Url, const IMediaOptions* /*Optio
 		if (!JavaCameraPlayer->SetDataSource(Url))
 		{
 			UE_LOGF(LogAndroidCamera, Warning, "Failed to set data source for URL %ls", *Url);
+			EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The camera could not be opened.")));
 			return false;
 		}
 	}

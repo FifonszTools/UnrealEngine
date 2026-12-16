@@ -7,6 +7,7 @@
 #include "Android/AndroidPlatformFile.h"
 #include "AndroidMediaSettings.h"
 #include "IMediaEventSink.h"
+#include "MediaErrorInfo.h"
 #include "MediaSamples.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/Guid.h"
@@ -251,6 +252,7 @@ bool FAndroidMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Option
 
 	if (CurrentState == EMediaState::Error)
 	{
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Android media player could not be created.")));
 		return false;
 	}
 
@@ -281,6 +283,7 @@ bool FAndroidMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Option
 			if (PakPlatformFile == nullptr || !PakPlatformFile->FindFileInPakFiles(*FilePath, Location))
 			{
 				UE_LOGF(LogAndroidMedia, Warning, "File doesn't exist %ls.", *FilePath);
+				EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::SourceNotFound, TEXT("The media file was not found on the device or in a PAK file.")));
 				return false;
 			}
 
@@ -302,6 +305,7 @@ bool FAndroidMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Option
 				if (!JavaMediaPlayer->SetDataSource(FileRootPath, FileOffset, FileSize))
 				{
 					UE_LOGF(LogAndroidMedia, Warning, "Failed to set data source for file in PAK %ls", *FilePath);
+					EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Android media player could not read the media file from its PAK file.")));
 					return false;
 				}
 			}
@@ -311,6 +315,7 @@ bool FAndroidMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Option
 				if (FAndroidMisc::GetAndroidBuildVersion() < 23)
 				{
 					UE_LOGF(LogAndroidMedia, Warning, "File cannot be played on this version of Android due to PAK file with compression or encryption: %ls.", *FilePath);
+					EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::UnsupportedMedia, TEXT("Media in a compressed or encrypted PAK file needs Android 6.0 or later.")));
 					return false;
 				}
 
@@ -318,6 +323,7 @@ bool FAndroidMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Option
 				if (!JavaMediaPlayer->SetDataSource(Archive))
 				{
 					UE_LOGF(LogAndroidMedia, Warning, "Failed to set data source for archive %ls", *FilePath);
+					EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Android media player could not read the media archive.")));
 					return false;
 				}
 			}
@@ -335,6 +341,7 @@ bool FAndroidMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Option
 				if (!JavaMediaPlayer->SetDataSource(PlatformFile.GetAssetManager(), FileRootPath, FileOffset, FileSize))
 				{
 					UE_LOGF(LogAndroidMedia, Warning, "Failed to set data source for asset %ls", *FilePath);
+					EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Android media player could not read the media asset.")));
 					return false;
 				}
 			}
@@ -343,6 +350,7 @@ bool FAndroidMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Option
 				if (!JavaMediaPlayer->SetDataSource(FileRootPath, FileOffset, FileSize))
 				{
 					UE_LOGF(LogAndroidMedia, Warning, "Failed to set data source for file %ls", *FilePath);
+					EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Android media player could not read the media file.")));
 					return false;
 				}
 			}
@@ -354,6 +362,7 @@ bool FAndroidMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Option
 		if (!JavaMediaPlayer->SetDataSource(Url))
 		{
 			UE_LOGF(LogAndroidMedia, Warning, "Failed to set data source for URL %ls", *Url);
+			EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Android media player could not open the URL.")));
 			return false;
 		}
 	}
@@ -365,6 +374,7 @@ bool FAndroidMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Option
 	if (!JavaMediaPlayer->PrepareAsync())
 	{
 		UE_LOGF(LogAndroidMedia, Warning, "Failed to prepare media source %ls", *Url);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Android media player could not prepare the media.")));
 		return false;
 	}
 
@@ -374,6 +384,7 @@ bool FAndroidMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Option
 	if (!JavaMediaPlayer->Prepare())
 	{
 		UE_LOGF(LogAndroidMedia, Warning, "Failed to prepare media source %ls", *Url);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Android media player could not prepare the media.")));
 		return false;
 	}
 
@@ -390,18 +401,21 @@ bool FAndroidMediaPlayer::Open(const TSharedRef<FArchive, ESPMode::ThreadSafe>& 
 
 	if (CurrentState == EMediaState::Error)
 	{
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Android media player could not be created.")));
 		return false;
 	}
 
 	if (Archive->TotalSize() == 0)
 	{
 		UE_LOGF(LogAndroidMedia, Verbose, "Player %p: Cannot open media from archive (archive is empty)", this);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::CorruptMedia, TEXT("The media archive is empty.")));
 		return false;
 	}
 
 	if (OriginalUrl.IsEmpty())
 	{
 		UE_LOGF(LogAndroidMedia, Verbose, "Player %p: Cannot open media from archive (no original URL provided)", this);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::InvalidSettings, TEXT("No original URL was given for the media archive.")));
 		return false;
 	}
 
@@ -411,12 +425,14 @@ bool FAndroidMediaPlayer::Open(const TSharedRef<FArchive, ESPMode::ThreadSafe>& 
 	if (FAndroidMisc::GetAndroidBuildVersion() < 23)
 	{
 		UE_LOGF(LogAndroidMedia, Warning, "File cannot be played on this version of Android due to PAK file with compression or encryption: %ls.", *OriginalUrl);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::UnsupportedMedia, TEXT("Media in a compressed or encrypted PAK file needs Android 6.0 or later.")));
 		return false;
 	}
 
 	if (!JavaMediaPlayer->SetDataSource(Archive))
 	{
 		UE_LOGF(LogAndroidMedia, Warning, "Failed to set data source for archive %ls", *OriginalUrl);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Android media player could not read the media archive.")));
 		return false;
 	}
 
@@ -427,6 +443,7 @@ bool FAndroidMediaPlayer::Open(const TSharedRef<FArchive, ESPMode::ThreadSafe>& 
 	if (!JavaMediaPlayer->PrepareAsync())
 	{
 		UE_LOGF(LogAndroidMedia, Warning, "Failed to prepare media source %ls", *OriginalUrl);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Android media player could not prepare the media.")));
 		return false;
 	}
 
@@ -436,6 +453,7 @@ bool FAndroidMediaPlayer::Open(const TSharedRef<FArchive, ESPMode::ThreadSafe>& 
 	if (!JavaMediaPlayer->Prepare())
 	{
 		UE_LOGF(LogAndroidMedia, Warning, "Failed to prepare media source %ls", *OriginalUrl);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Android media player could not prepare the media.")));
 		return false;
 	}
 
