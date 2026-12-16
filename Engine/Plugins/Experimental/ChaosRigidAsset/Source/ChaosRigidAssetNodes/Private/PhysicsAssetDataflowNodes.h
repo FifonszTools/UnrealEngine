@@ -99,6 +99,31 @@ private:
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /**
+ * Output a physics asset picked in the details panel
+ */
+USTRUCT()
+struct FDataflowGetPhysicsAsset : public FRigidDataflowNode
+{
+	GENERATED_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FDataflowGetPhysicsAsset, "Get Physics Asset", "PhysicsAsset", "Physics Asset Get Read")
+
+public:
+
+	FDataflowGetPhysicsAsset(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
+
+private:
+
+	UPROPERTY(EditAnywhere, Category = Asset, meta = (DataflowOutput))
+	TObjectPtr<UPhysicsAsset> PhysicsAsset = nullptr;
+
+	void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+	bool SupportsAssetProperty(UObject* Asset) const override;
+	void SetAssetProperty(UObject* Asset) override;
+};
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+/**
  * Add a shape to an aggregate geometry
  */
 USTRUCT()

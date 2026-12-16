@@ -93,7 +93,10 @@ void UE::Dataflow::RegisterPhysicsAssetNodes()
 	// Asset state
 	DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowPhysicsAssetMakeState);
 	DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowPhysicsAssetToState);
+	DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowGetPhysicsAsset);
 	DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowPhysicsAssetAddBody);
+
+	DATAFLOW_NODE_REGISTER_GETTER_FOR_ASSET(UPhysicsAsset, FDataflowGetPhysicsAsset);
 
 	// Body Setup
 	DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowMakeBody);
@@ -1006,6 +1009,33 @@ void FDataflowPhysicsAssetToState::Evaluate(UE::Dataflow::FContext& Context, con
 		}
 
 		SetValue(Context, NewState, &State);
+	}
+}
+
+FDataflowGetPhysicsAsset::FDataflowGetPhysicsAsset(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid /*= FGuid::NewGuid()*/)
+	: FRigidDataflowNode(InParam, InGuid)
+{
+	AddOutputs(PhysicsAsset);
+}
+
+void FDataflowGetPhysicsAsset::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
+{
+	if(Out->IsA(&PhysicsAsset))
+	{
+		SetValue(Context, PhysicsAsset, &PhysicsAsset);
+	}
+}
+
+bool FDataflowGetPhysicsAsset::SupportsAssetProperty(UObject* Asset) const
+{
+	return Cast<UPhysicsAsset>(Asset) != nullptr;
+}
+
+void FDataflowGetPhysicsAsset::SetAssetProperty(UObject* Asset)
+{
+	if (UPhysicsAsset* InPhysicsAsset = Cast<UPhysicsAsset>(Asset))
+	{
+		PhysicsAsset = InPhysicsAsset;
 	}
 }
 
