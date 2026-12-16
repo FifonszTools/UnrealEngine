@@ -109,6 +109,7 @@ protected:
 	//~ Begin FSlateInvalidationRoot interface
 	UMG_API virtual TSharedRef<SWidget> GetRootWidget() override;
 	UMG_API virtual int32 PaintSlowPath(const FSlateInvalidationContext& Context) override;
+	virtual bool IsListRootPaintedInParentGeometry() const override { return bListRootPaintedInParentGeometry; }
 
 	enum class EPaintRetainedContentResult
 	{
@@ -171,6 +172,9 @@ private:
 
 	bool bRenderRequested;
 	bool bInvalidSizeLogged;
+
+	/** False when the last slow path painted the child without the rotation, shear or flip of the retainer's geometry. */
+	bool bListRootPaintedInParentGeometry = true;
 
 	double LastDrawTime;
 	int64 LastTickedFrame;

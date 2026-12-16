@@ -1086,12 +1086,12 @@ void SWidget::UpdateFastPathRenderTransform_Widget(const FSlateRenderTransform& 
 	}
 }
 
-void SWidget::UpdateFastPathRenderTransform(const FSlateRenderTransform& Delta, FHittestGrid* RootHittestGrid, const TOptional<FSlateClippingState>& InheritedClipState, const FSlateRect& InheritedCullingBounds)
+bool SWidget::UpdateFastPathRenderTransform(const FSlateRenderTransform& Delta, FHittestGrid* RootHittestGrid, const TOptional<FSlateClippingState>& InheritedClipState, const FSlateRect& InheritedCullingBounds)
 {
 	// A widget that is not in a widget list repaints, which rebuilds its geometry.
 	if (!FastPathProxyHandle.IsValid(this))
 	{
-		return;
+		return false;
 	}
 
 	// What a widget hands down to the widgets below it.
@@ -1119,6 +1119,9 @@ void SWidget::UpdateFastPathRenderTransform(const FSlateRenderTransform& Delta, 
 	// The first entry stands in for this widget's parent. It holds what this widget inherits.
 	TArray<FChildState, TInlineAllocator<16>> Stack;
 	Stack.Emplace(MyProxy.ParentIndex, InheritedClipState, InheritedCullingBounds);
+
+	// A widget that was culled when it last painted has nothing cached to move
+	bool bMovedCachedElements = false;
 
 	FSlateInvalidationWidgetIndex Index = MyProxy.Index;
 	while (Index != EndIndex && WidgetList.IsValidIndex(Index))
@@ -1157,13 +1160,14 @@ void SWidget::UpdateFastPathRenderTransform(const FSlateRenderTransform& Delta, 
 			FSlateRect ChildCullingBounds;
 			const FChildState& Parent = Stack.Last();
 			Widget->UpdateFastPathRenderTransform_Widget(Delta, RootHittestGrid, Parent.ClipState, Parent.CullingBounds, !bHasListChildren && !bIsNestedRoot, ChildClipState, ChildCullingBounds);
+			bMovedCachedElements |= Widget->PersistentState.CachedElementHandle.HasCachedElements();
 
 			if (bIsNestedRoot)
 			{
 				// Each child walks the nested root's widget list.
-				Widget->GetAllChildren()->ForEachWidget([&Delta, RootHittestGrid, &ChildClipState, &ChildCullingBounds](SWidget& Child)
+				Widget->GetAllChildren()->ForEachWidget([&Delta, RootHittestGrid, &ChildClipState, &ChildCullingBounds, &bMovedCachedElements](SWidget& Child)
 					{
-						Child.UpdateFastPathRenderTransform(Delta, RootHittestGrid, ChildClipState, ChildCullingBounds);
+						bMovedCachedElements |= Child.UpdateFastPathRenderTransform(Delta, RootHittestGrid, ChildClipState, ChildCullingBounds);
 					});
 			}
 			else if (bHasListChildren)
@@ -1174,6 +1178,8 @@ void SWidget::UpdateFastPathRenderTransform(const FSlateRenderTransform& Delta, 
 
 		Index = NextIndex;
 	}
+
+	return bMovedCachedElements;
 }
 
 void SWidget::UpdateFastPathVolatility(bool bParentVolatile)

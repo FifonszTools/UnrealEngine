@@ -757,6 +757,11 @@ int32 SRetainerWidget::PaintSlowPath(const FSlateInvalidationContext& Context)
 	SimplifiedRenderTransform = Concatenate(SimplifiedRenderTransform, Inverse(ScalePosTransform));
 	const FGeometry NewPaintSpaceGeometry = FGeometry::MakeRoot(OriginalPaintSpaceGeometry.GetLocalSize(), FSlateLayoutTransform(OriginalPaintSpaceGeometry.Scale, OriginalPaintSpaceGeometry.AbsolutePosition)).MakeChild(SimplifiedRenderTransform, FVector2f::ZeroVector);
 
+	// The child is painted in the retainer's own geometry only when that geometry is a pure positive scale, with no rotation, shear or flip for the simplification to drop
+	float M00, M01, M10, M11;
+	OriginalPaintSpaceGeometry.GetAccumulatedRenderTransform().GetMatrix().GetMatrix(M00, M01, M10, M11);
+	bListRootPaintedInParentGeometry = M01 == 0.0f && M10 == 0.0f && M00 > 0.0f && M11 > 0.0f;
+
 	if (GSlateEnableRetainedRenderingHittestRemap)
 	{
 		// Get the delta from simplified render transform to the original (should contain just the missing rotation about retainer pivot)

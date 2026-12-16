@@ -129,6 +129,8 @@ public:
 		int32 PreviousOutgoingLayerId = INDEX_NONE;
 		int32 NewOutgoingLayerId = INDEX_NONE;
 		bool bPainted = false;
+		/** The render transform fast path moved cached drawing of the widget or a widget below it, without a repaint. */
+		bool bMovedCachedElements = false;
 	};
 
 	/**

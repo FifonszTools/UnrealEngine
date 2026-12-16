@@ -138,6 +138,12 @@ public:
 	 */
 	virtual bool CanCacheThisFrame() const { return true; };
 
+	/**
+	 * @return if the last slow path painted the root of the widget list in the geometry of its paint parent.
+	 * The render transform fast path derives a new transform from that geometry, so it can only move the list root when this is true.
+	 */
+	virtual bool IsListRootPaintedInParentGeometry() const { return true; }
+
 #if WITH_SLATE_DEBUGGING
 	/** @return the last paint type the invalidation root handle used. */
 	ESlateInvalidationPaintType GetLastPaintType() const { return LastPaintType; }

@@ -796,8 +796,9 @@ private:
 	 * @param RootHittestGrid The hittest grid of the invalidation root which is usually the SWindow.
 	 * @param InheritedClipState The clipping state that's inherited or recomputed from the parent.
 	 * @param InheritedCullingBounds The culling bounds this widget inherits from its parent.
+	 * @return true if it moved any cached drawing.
 	 */
-	UE_API void UpdateFastPathRenderTransform(const FSlateRenderTransform& Delta, FHittestGrid* RootHittestGrid, const TOptional<FSlateClippingState>& InheritedClipState, const FSlateRect& InheritedCullingBounds);
+	UE_API bool UpdateFastPathRenderTransform(const FSlateRenderTransform& Delta, FHittestGrid* RootHittestGrid, const TOptional<FSlateClippingState>& InheritedClipState, const FSlateRect& InheritedCullingBounds);
 
 	/**
 	 * The part of UpdateFastPathRenderTransform that applies to this widget alone.

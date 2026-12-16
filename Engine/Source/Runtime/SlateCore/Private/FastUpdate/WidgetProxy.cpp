@@ -28,6 +28,15 @@ namespace UE::Slate
 		true,
 		TEXT("Used to enable a fast path for render transforms"),
 		ECVF_Default);
+
+	/**
+	 * The render transform fast path derives a widget's new transform from the geometry of its paint parent.
+	 * @return if that is correct for the root of the widget list: it has a paint parent, and its invalidation root paints it in that geometry.
+	 */
+	bool CanFastPathListRootRenderTransform(const SWidget& ListRoot, const FSlateInvalidationRoot& Root)
+	{
+		return ListRoot.GetPersistentState().PaintParent.IsValid() && Root.IsListRootPaintedInParentGeometry();
+	}
 }
 
 FWidgetProxy::FWidgetProxy(SWidget& InWidget)
@@ -173,23 +182,33 @@ void FWidgetProxy::ProcessLayoutInvalidation(FSlateInvalidationWidgetPostHeap& U
 	}
 
 	const bool bRenderTransformFastPathEnabled = UE::Slate::CVarSlateEnableRenderTransformFastPath.GetValueOnGameThread();
+	const bool bRenderTransformInvalidated = EnumHasAnyFlags(CurrentInvalidateReason, EInvalidateWidgetReason::RenderTransform);
+	const bool bIsInvalidationListRoot = ParentIndex == FSlateInvalidationWidgetIndex::Invalid;
+	const bool bFastPathCanMoveWidget = bRenderTransformFastPathEnabled && (!bIsInvalidationListRoot || UE::Slate::CanFastPathListRootRenderTransform(*WidgetPtr, Root));
 
 	// Note even if volatile we need to recompute desired size. We do not need to invalidate parents though if they are volatile since they will naturally redraw this widget
 	if (!WidgetPtr->IsVolatileIndirectly() && Visibility.IsVisible())
 	{
 		// Set the value directly instead of calling AddUpdateFlags as an optimization
 		WidgetPtr->UpdateFlags |= EWidgetUpdateFlags::NeedsRepaint;
-		if (bRenderTransformFastPathEnabled && EnumHasAnyFlags(CurrentInvalidateReason, EInvalidateWidgetReason::RenderTransform))
+		// A list root that the fast path can't move gets its new render transform from the rebuild below, which does not clear NeedsRenderTransform
+		if (bRenderTransformInvalidated && bFastPathCanMoveWidget)
 		{
 			WidgetPtr->UpdateFlags |= EWidgetUpdateFlags::NeedsRenderTransform;
 		}
 	}
 
+	// The invalidation list root has no parent in the list to arrange it, so when the fast path can't move it, a new render transform needs the invalidation root rebuilt.
+	if (bRenderTransformInvalidated && bIsInvalidationListRoot && !bFastPathCanMoveWidget)
+	{
+		Root.InvalidateRootLayout(WidgetPtr);
+	}
+
 	// If the desired size changed, invalidate the parent if it is visible
-	const bool bForceParentInvalidation = !bRenderTransformFastPathEnabled && EnumHasAnyFlags(CurrentInvalidateReason, EInvalidateWidgetReason::RenderTransform);
+	const bool bForceParentInvalidation = !bRenderTransformFastPathEnabled && bRenderTransformInvalidated;
 	if (NewDesiredSize != CurrentDesiredSize || bNeedsPostVisibilityUpdate || bForceParentInvalidation)
 	{
-		if (ParentIndex != FSlateInvalidationWidgetIndex::Invalid)
+		if (!bIsInvalidationListRoot)
 		{
 			FWidgetProxy& ParentProxy = FastWidgetPathList[ParentIndex];
 			if (ParentIndex == FastWidgetPathList.FirstIndex())
@@ -220,8 +239,10 @@ bool FWidgetProxy::ProcessPostInvalidation(FSlateInvalidationWidgetPostHeap& Upd
 	bool bWidgetNeedsUpdate = false;
 	SWidget* WidgetPtr = GetWidget();
 	const bool bRenderTransformFastPathEnabled = UE::Slate::CVarSlateEnableRenderTransformFastPath.GetValueOnGameThread();
+	const bool bIsInvalidationListRoot = ParentIndex == FSlateInvalidationWidgetIndex::Invalid;
+	const bool bFastPathCanMoveWidget = bRenderTransformFastPathEnabled && (!bIsInvalidationListRoot || UE::Slate::CanFastPathListRootRenderTransform(*WidgetPtr, Root));
 
-	if (Visibility.IsVisible() && ParentIndex != FSlateInvalidationWidgetIndex::Invalid && !WidgetPtr->bPrepassLayoutScaleMultiplierSet)
+	if (Visibility.IsVisible() && !bIsInvalidationListRoot && !WidgetPtr->bPrepassLayoutScaleMultiplierSet)
 	{
 		SCOPE_CYCLE_SWIDGET(WidgetPtr);
 		// If this widget has never been prepassed make sure the parent prepasses it to set the correct multiplier
@@ -257,7 +278,15 @@ bool FWidgetProxy::ProcessPostInvalidation(FSlateInvalidationWidgetPostHeap& Upd
 		// apply the new render transform before painting.
 		if (bRenderTransformFastPathEnabled && EnumHasAnyFlags(CurrentInvalidateReason, EInvalidateWidgetReason::RenderTransform))
 		{
-			WidgetPtr->UpdateFlags |= EWidgetUpdateFlags::NeedsRenderTransform;
+			if (bFastPathCanMoveWidget)
+			{
+				WidgetPtr->UpdateFlags |= EWidgetUpdateFlags::NeedsRenderTransform;
+			}
+			else
+			{
+				// The fast path can't move this list root, so rebuild the invalidation root.
+				Root.InvalidateRootLayout(WidgetPtr);
+			}
 		}
 
 		bWidgetNeedsUpdate = true;
@@ -267,21 +296,22 @@ bool FWidgetProxy::ProcessPostInvalidation(FSlateInvalidationWidgetPostHeap& Upd
 		// Skip prepass and parent invalidation - geometry hasn't changed, just the transform.
 		if (!WidgetPtr->IsVolatileIndirectly() && Visibility.IsVisible())
 		{
-			// The render-transform fast path recomputes this widget's new accumulated transform from its parent's
-			// geometry. The invalidation list root has no parent in the list, so it can't be fast-pathed and must
-			// take a full repaint instead. A widget that clips inside its own OnPaint is the same story - that
-			// clip can't be rebuilt from geometry, so it repaints rather than moving its cached drawing.
-			const bool bClipsWhilePainting = WidgetPtr->GetPersistentState().bClipsInOnPaint;
-			
-			const bool bCanFastPath = ParentIndex != FSlateInvalidationWidgetIndex::Invalid
-				&& !bClipsWhilePainting;
-			WidgetPtr->UpdateFlags |= bCanFastPath
-				? EWidgetUpdateFlags::NeedsRenderTransform
-				: EWidgetUpdateFlags::NeedsRepaint;
-
-			if (bClipsWhilePainting)
+			if (bFastPathCanMoveWidget)
 			{
+				// The render-transform fast path recomputes this widget's new accumulated transform from its paint parent's
+				// geometry. A widget that clips inside its own OnPaint can't have that clip rebuilt from geometry, so
+				// it repaints rather than moving its cached drawing, and Repaint applies the new transform first.
 				WidgetPtr->UpdateFlags |= EWidgetUpdateFlags::NeedsRenderTransform;
+				if (WidgetPtr->GetPersistentState().bClipsInOnPaint)
+				{
+					WidgetPtr->UpdateFlags |= EWidgetUpdateFlags::NeedsRepaint;
+				}
+			}
+			else
+			{
+				// The invalidation list root has no paint parent, or the invalidation root paints it in a space of its own
+				// (SRetainerWidget drops its rotation), so the fast path can't move it. Rebuild the invalidation root.
+				Root.InvalidateRootLayout(WidgetPtr);
 			}
 		}
 		bWidgetNeedsUpdate = true;
@@ -484,7 +514,7 @@ FWidgetProxy::FUpdateResult FWidgetProxy::UpdateRenderTransform(const FPaintArgs
 	{
 		FHittestGrid* HittestGrid = &PaintArgs.GetHittestGrid();
 
-		WidgetPtr->UpdateFastPathRenderTransform(WinDelta.GetValue(), HittestGrid, MyState.InitialClipState, MyState.CullingBounds);
+		Result.bMovedCachedElements = WidgetPtr->UpdateFastPathRenderTransform(WinDelta.GetValue(), HittestGrid, MyState.InitialClipState, MyState.CullingBounds);
 	}
 	else if (!UE::Slate::CanDeriveRenderTransformDelta(MyState))
 	{

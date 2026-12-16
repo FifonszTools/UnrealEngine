@@ -699,6 +699,9 @@ bool FSlateInvalidationRoot::PaintFastPath_UpdateNextWidget(const FSlateInvalida
 
 		// NB WidgetPtr can now be invalid. The widget can now be collapsed.
 
+		// Moved drawing changes the output as a repaint does, so a root that draws to a render target (SRetainerWidget) must redraw it
+		bNeedsPaint = UpdateResult.bMovedCachedElements;
+
 		if (UpdateResult.bPainted)
 		{
 			bNeedsPaint = true;
@@ -1414,6 +1417,8 @@ void FSlateInvalidationRoot::ClearAllFastPathData(bool bClearResourcesImmediatel
 	FastWidgetPathList->ForEachWidget([bClearResourcesImmediately](SWidget& Widget)
 		{
 			Widget.PersistentState.CachedElementHandle = FSlateCachedElementsHandle::Invalid;
+			// The slow path lays out every widget again, so a render transform change waiting for the fast path is already applied
+			EnumRemoveFlags(Widget.UpdateFlags, EWidgetUpdateFlags::NeedsRenderTransform);
 			if (bClearResourcesImmediately)
 			{
 				Widget.FastPathProxyHandle = FWidgetProxyHandle();
