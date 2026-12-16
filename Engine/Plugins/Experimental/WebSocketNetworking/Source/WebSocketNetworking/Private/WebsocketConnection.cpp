@@ -190,10 +190,15 @@ void UWebSocketConnection::ReceivedRawPacket(void* Data,int32 Count)
 					InitSequence(ClientSequence, ServerSequence);
 				}
 
+				// This connection was created before its challenge, so it takes the handshake's data, packet compression mode and dictionary index now,
+				// as a connection created after the challenge does when it gets its driver
+				if (TSharedPtr<StatelessConnectHandlerComponent> ConnectionStatelessConnect = StatelessConnectComponent.Pin())
+				{
+					ConnectionStatelessConnect->SetDriver(Driver);
+				}
+
 				if (Handler.IsValid())
 				{
-					// This connection's components were initialized before the challenge, so they get the index from the handshake now
-					Handler->NotifyDictionaryIndex(StatelessConnect->GetChallengeDictionaryIndex());
 					Handler->BeginHandshaking();
 				}
 
