@@ -841,6 +841,191 @@ export async function runTests(parentLogger: ContextualLogger) {
 		await check('a skip still does not route the change', async () => {
 			assertEq(trainTargets('R1', '#robomerge -OldBeta').errors, [], 'skip of a branch the change does not reach')
 		})
+
+		// ---------------- a stream whose incoming and outgoing edges are on different nodes ----------------
+
+		// Main -> __In__ (forced), Main -> __InAll__; Out -> Main, Out -> Next (forced). All three of
+		// __In__, __InAll__ and Out watch the whole of //Split/Perf, so any merge into it is seen by Out.
+		const splitBot = (inOptions: object = {}, outOptions: object = {}, extraBranches: object[] = []): BotText => ({name: 'SPLIT', config: {
+			isDefaultBot: true,
+			branches: [
+				{name: 'Main', rootPath: '//Split/Main/...', flowsTo: ['__In__', '__InAll__'], forceFlowTo: ['__In__']},
+				{name: 'Out', rootPath: '//Split/Perf/...', flowsTo: ['Main', 'Next'], forceFlowTo: ['Next'], ...outOptions},
+				{name: '__In__', rootPath: '//Split/Perf/...', uniqueBranch: true, isDefaultBot: false, ...inOptions},
+				{name: '__InAll__', rootPath: '//Split/Perf/...', uniqueBranch: true, isDefaultBot: false},
+				{name: 'Next', rootPath: '//Split/Next/...'},
+				...extraBranches
+			]
+		}})
+		const split = await buildUbergraph(logger, [splitBot()])
+		const modePrefix: {[mode: string]: string} = {skip: '-', null: '!', manual: '~'}
+		const mode = (m: string) => modePrefix[m] || ''
+		// as targetsFrom, with the node's forced targets as defaults
+		const botTargets = (world: World, bot: string, node: string, description: string, typedByUser = false) => {
+			const branch = branchOf(world, bot, node)
+			const parsed = parse(logger, world, bot, description, node, branch.isDefaultBot)
+			const info: any = {}
+			const result = computeTargets(branch, world.ubergraph, 1, info, parsed.arguments, branch.forceFlowTo, logger, null,
+				typedByUser ? [] : parsed.writtenArguments)
+			return {errors: info.errors || [], merges: (result ? result[0] : []).map(a =>
+				[mode(a.mergeMode) + a.branch.name, ...a.furtherMerges.map(fm => mode(fm.mergeMode) + fm.branchName)].join('>'))}
+		}
+		const splitTargets = (world: World, node: string, description: string, typedByUser = false) =>
+			botTargets(world, 'SPLIT', node, description, typedByUser)
+
+		await check('a merge mode for a branch past the stream is carried by the merge into it', async () => {
+			assertEq(splitTargets(split, 'Main', '#robomerge[SPLIT] -Next'), {errors: [], merges: ['__In__>-Next']}, 'skip')
+			assertEq(splitTargets(split, 'Main', '#robomerge[SPLIT] !Next'), {errors: [], merges: ['__In__>!Next']}, 'null')
+			assertEq(splitTargets(split, 'Main', '#robomerge[SPLIT] ~Next'), {errors: [], merges: ['__In__>~Next']}, 'manual')
+			assertEq(splitTargets(split, 'Main', '#robomerge[SPLIT] Next'), {errors: [], merges: ['__In__>Next']}, 'plain')
+		})
+
+		await check('the node with the outgoing edge acts on the carried mode; the others leave it to that node', async () => {
+			const carried = '#ROBOMERGE[SPLIT]: !Next'
+			assertEq(splitTargets(split, 'Out', carried), {errors: [], merges: ['!Next']}, 'Out null merges')
+			assertEq(splitTargets(split, '__In__', carried), {errors: [], merges: []}, '__In__ leaves it')
+			assertEq(splitTargets(split, '__InAll__', carried), {errors: [], merges: []}, '__InAll__ leaves it')
+		})
+
+		await check('only nodes watching the same path as the merge are followed', async () => {
+			const subpath = await buildUbergraph(logger, [splitBot({rootPath: '//Split/Perf/Sub/...'})])
+			assertEq(splitTargets(subpath, 'Main', '#robomerge[SPLIT] Next'), {errors: [], merges: ['__In__', '__InAll__>Next']},
+				'reached through the node watching the whole stream instead')
+			// known gap: Out does see a merge into the subpath, but only exact root paths are matched
+			assertEq(splitTargets(subpath, 'Main', '#robomerge[SPLIT] -Next'), {errors: [], merges: ['__In__']}, 'skip not carried')
+		})
+
+		await check('a route found without the other nodes in a stream is kept', async () => {
+			assertEq(targetsFrom(sameStream, 'Staging', '#robomerge Side'), {errors: [], merges: ['__MainAuto__>Side']}, 'not via Main')
+		})
+
+		await check('a route does not go on from the source\'s own stream', async () => {
+			const withSide = await buildUbergraph(logger, [splitBot({}, {}, [
+				{name: '__Side__', rootPath: '//Split/Perf/...', uniqueBranch: true, flowsTo: ['Side']},
+				{name: 'Side', rootPath: '//Split/Side/...'}
+			])])
+			assertEq(splitTargets(withSide, 'Out', '#robomerge[SPLIT] Side'), {errors: [], merges: ['Next']}, 'left to __Side__')
+			assertEq(splitTargets(withSide, 'Out', '#robomerge[SPLIT] Side', true).errors, [`Branch 'Side' is not reachable from 'Out'`],
+				'not back through Main and __In__')
+		})
+
+		await check('a null merge past another node in a stream is routed back through the node the change lands on', async () => {
+			// Src -> A, Src -> Q on demand; Q -> B, S -> X -> H forced; A, B and S share a path
+			const hold = await buildUbergraph(logger, [{name: 'HOLD', config: {
+				isDefaultBot: true,
+				branches: [
+					{name: 'Src', rootPath: '//Hold/Src/...', flowsTo: ['A', 'Q']},
+					{name: 'Q', rootPath: '//Hold/Q/...', flowsTo: ['B'], forceFlowTo: ['B']},
+					{name: 'A', rootPath: '//Hold/Shared/...', uniqueBranch: true},
+					{name: 'B', rootPath: '//Hold/Shared/...', uniqueBranch: true},
+					{name: 'S', rootPath: '//Hold/Shared/...', uniqueBranch: true, flowsTo: ['X'], forceFlowTo: ['X']},
+					{name: 'X', rootPath: '//Hold/X/...', flowsTo: ['H'], forceFlowTo: ['H']},
+					{name: 'H', rootPath: '//Hold/H/...'}
+				]
+			}}])
+			assertEq(botTargets(hold, 'HOLD', 'Src', '#robomerge B !H'), {errors: [], merges: ['Q>B>X>!H']}, 'through B')
+			assertEq(botTargets(hold, 'HOLD', 'Src', '#robomerge X !H'), {errors: [], merges: ['A>X>!H']}, 'through A')
+		})
+
+		await check('a node takes a target it reaches through more than one stream', async () => {
+			// Main -> __In__ forced; Out -> Mid; __MidOut__ -> Far; __In__ and Out share a path, Mid and __MidOut__ another
+			const hopBot = (outOptions: object = {}): BotText => ({name: 'HOP', config: {
+				isDefaultBot: true,
+				branches: [
+					{name: 'Main', rootPath: '//Hop/Main/...', flowsTo: ['__In__'], forceFlowTo: ['__In__']},
+					{name: '__In__', rootPath: '//Hop/Perf/...', uniqueBranch: true},
+					{name: 'Out', rootPath: '//Hop/Perf/...', flowsTo: ['Mid'], ...outOptions},
+					{name: 'Mid', rootPath: '//Hop/Mid/...'},
+					{name: '__MidOut__', rootPath: '//Hop/Mid/...', uniqueBranch: true, flowsTo: ['Far']},
+					{name: 'Far', rootPath: '//Hop/Far/...'},
+					{name: 'Island', rootPath: '//Hop/Island/...'}
+				]
+			}})
+			const hop = await buildUbergraph(logger, [hopBot()])
+			assertEq(botTargets(hop, 'HOP', 'Main', '#robomerge Far'), {errors: [], merges: ['__In__>Mid>Far']}, 'planned at Main')
+			assertEq(botTargets(hop, 'HOP', '__In__', '#ROBOMERGE[HOP]: Far'), {errors: [], merges: []}, 'left to Out on landing')
+			assertEq(botTargets(hop, 'HOP', 'Out', '#ROBOMERGE[HOP]: Far'), {errors: [], merges: ['Mid>Far']}, 'merged by Out')
+			assertEq(botTargets(hop, 'HOP', 'Main', '#robomerge Mid ~Far'), {errors: [], merges: ['__In__>Mid>~Far']}, 'manual, planned at Main')
+			assertEq(botTargets(hop, 'HOP', '__In__', '#ROBOMERGE[HOP]: Mid !Far'), {errors: [], merges: []},
+				'null, left to Out on landing along with the merge it follows')
+			assertEq(botTargets(hop, 'HOP', '__In__', '#ROBOMERGE[HOP]: Far, Island').errors,
+				[`Branch 'Far' is not reachable from '__In__'`, `Branch 'Island' is not reachable from '__In__'`],
+				'Out errors on Island too, so merges neither')
+			const outIgnoresIsland = await buildUbergraph(logger, [hopBot({branchNamesToIgnore: ['Island']})])
+			assertEq(botTargets(outIgnoresIsland, 'HOP', '__In__', '#ROBOMERGE[HOP]: Far, Island').errors,
+				[`Branch 'Island' is not reachable from '__In__'`], 'Far left to Out, Island still an error')
+		})
+
+		await check('a target is not handed to a node in the stream that would hand it back', async () => {
+			// A -> X -> T; B -> M forced; __MOut__ -> T; A and B share a path, M and __MOut__ another
+			const back = await buildUbergraph(logger, [{name: 'BACK', config: {
+				isDefaultBot: true,
+				branches: [
+					{name: 'A', rootPath: '//Back/Perf/...', flowsTo: ['X']},
+					{name: 'B', rootPath: '//Back/Perf/...', uniqueBranch: true, flowsTo: ['M'], forceFlowTo: ['M']},
+					{name: 'X', rootPath: '//Back/X/...', flowsTo: ['T']},
+					{name: 'M', rootPath: '//Back/M/...'},
+					{name: '__MOut__', rootPath: '//Back/M/...', uniqueBranch: true, flowsTo: ['T']},
+					{name: 'T', rootPath: '//Back/T/...'}
+				]
+			}}])
+			// B leaves T to A, whose flow reaches it, so A reports it rather than leaving it to B
+			assertEq(botTargets(back, 'BACK', 'B', '#robomerge -X T'), {errors: [], merges: ['M']}, 'B leaves it to A')
+			assertEq(botTargets(back, 'BACK', 'A', '#robomerge -X T').errors, [`Branch 'T' is not reachable from 'A'`], 'A reports it')
+		})
+
+		await check('a target is only left to a node in the stream that merges it with its own targets', async () => {
+			// A -> Y -> FB and B -> Z -> FA on demand; A forces FA, B forces FB; Y2 -> T and Z2 -> T forced;
+			// A and B share a path, as do Y and Y2, and Z and Z2
+			const cross = await buildUbergraph(logger, [{name: 'CROSS', config: {
+				isDefaultBot: true,
+				branches: [
+					{name: 'A', rootPath: '//Cross/Perf/...', flowsTo: ['FA', 'Y'], forceFlowTo: ['FA']},
+					{name: 'B', rootPath: '//Cross/Perf/...', uniqueBranch: true, flowsTo: ['FB', 'Z'], forceFlowTo: ['FB']},
+					{name: 'Y', rootPath: '//Cross/Y/...', flowsTo: ['FB']},
+					{name: 'Y2', rootPath: '//Cross/Y/...', uniqueBranch: true, flowsTo: ['T'], forceFlowTo: ['T']},
+					{name: 'Z', rootPath: '//Cross/Z/...', flowsTo: ['FA']},
+					{name: 'Z2', rootPath: '//Cross/Z/...', uniqueBranch: true, flowsTo: ['T'], forceFlowTo: ['T']},
+					{name: 'FA', rootPath: '//Cross/FA/...'},
+					{name: 'FB', rootPath: '//Cross/FB/...'},
+					{name: 'T', rootPath: '//Cross/T/...'}
+				]
+			}}])
+			assertEq(botTargets(cross, 'CROSS', 'A', '#robomerge !T').errors, [`Branch 'T' is not reachable from 'A'`], 'A reports it')
+			assertEq(botTargets(cross, 'CROSS', 'B', '#robomerge !T').errors, [`Branch 'T' is not reachable from 'B'`], 'B reports it')
+		})
+
+		await check('each of two nodes in a stream that reach a target through another stream merges it', async () => {
+			// A -> M and B -> M; __MOut__ -> Far; A and B share a path, M and __MOut__ another
+			const sym = await buildUbergraph(logger, [{name: 'SYM', config: {
+				isDefaultBot: true,
+				branches: [
+					{name: 'A', rootPath: '//Sym/Perf/...', flowsTo: ['M']},
+					{name: 'B', rootPath: '//Sym/Perf/...', uniqueBranch: true, flowsTo: ['M']},
+					{name: 'M', rootPath: '//Sym/M/...'},
+					{name: '__MOut__', rootPath: '//Sym/M/...', uniqueBranch: true, flowsTo: ['Far']},
+					{name: 'Far', rootPath: '//Sym/Far/...'}
+				]
+			}}])
+			assertEq(botTargets(sym, 'SYM', 'A', '#robomerge Far'), {errors: [], merges: ['M>Far']}, 'A')
+			assertEq(botTargets(sym, 'SYM', 'B', '#robomerge Far'), {errors: [], merges: ['M>Far']}, 'B')
+		})
+
+		await check('a route only goes on from a node that would act on the change', async () => {
+			const outNotDefault = await buildUbergraph(logger, [splitBot({isDefaultBot: true}, {isDefaultBot: false})])
+			assertEq(splitTargets(outNotDefault, 'Main', '#robomerge[SPLIT] Next'), {errors: [], merges: ['__In__', '__InAll__>Next']},
+				'not through the default node')
+			assertEq(splitTargets(outNotDefault, '__InAll__', '#ROBOMERGE[SPLIT]: Next'), {errors: [], merges: []}, 'left to Out on landing')
+			assertEq(splitTargets(outNotDefault, '__In__', '#ROBOMERGE[SPLIT]: Next').errors, [`Branch 'Next' is not reachable from '__In__'`],
+				'not left to Out from the default node')
+			assertEq(splitTargets(outNotDefault, 'Main', '#robomerge[SPLIT] !Next').errors, [`Branch 'Next' is not reachable from 'Main'`],
+				'a null merge has no automatic route')
+			assertEq(splitTargets(outNotDefault, 'Main', '#robomerge[SPLIT] -Next'), {errors: [], merges: ['__In__>-Next']},
+				'forced flow from a node that does not read untagged commands is still skipped')
+			const outIgnores = await buildUbergraph(logger, [splitBot({}, {branchNamesToIgnore: ['Next']})])
+			assertEq(splitTargets(outIgnores, 'Main', '#robomerge[SPLIT] Next').errors, [`Branch 'Next' is not reachable from 'Main'`],
+				'Out ignores the name')
+		})
 	}
 	catch (err) {
 		assert(false, `suite threw: ${err instanceof Error ? err.stack : err}`)

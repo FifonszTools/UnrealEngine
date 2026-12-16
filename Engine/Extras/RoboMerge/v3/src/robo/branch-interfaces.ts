@@ -165,6 +165,8 @@ export interface BranchGraphInterface {
 	branches: Branch[]
 
 	getBranchesMonitoringSameStreamAs(branch: Branch): Branch[] | null
+	getBranchesSeeingChangesTo(branch: Branch): Branch[]
+	getBranchesActingOnChangesTo(branch: Branch): Branch[]
 
 	// todo: make a better utility for this
 	_computeReachableFrom(visited: Set<Branch>, flowKey: string, branch: Branch): Set<string>

@@ -1110,7 +1110,8 @@ function computeTargetsImpl(
 	commandArguments: Readonly<string[]>,
 	defaultTargets: Readonly<string[]>,
 	logger: ContextualLogger,
-	namesOtherNodesSee: Readonly<string[]>
+	namesOtherNodesSee: Readonly<string[]>,
+	leaveToNodesThatMergeIt = true // false when working out what another node merges, so two nodes never defer to each other
 ): ComputeTargetsResult {
 
 	// list of branch names and merge mode (default targets first, so merge mode gets overwritten if added explicitly)
@@ -1197,28 +1198,80 @@ function computeTargetsImpl(
 		return { computeResult: null, errors }
 	}
 
-	let {status, integrations, unreachable, onDemandOnly} = ubergraph.computeImplicitTargets(sourceNode, requestedTargets, [botname])
+	const nodeOf = (branch: Branch) => ubergraph.getNode(makeTargetName(botname, branch.upperName))
+
+	// For routing from a node: each node outside its own stream mapped to the other nodes on that path that
+	// would act on a change merged there. A node ignoring any of the names is left out, which errs safe.
+	const otherNodesOnPathFrom = (from: Branch, names: string[]) => {
+		const ownStream = new Set([from, ...branchGraph.getBranchesSeeingChangesTo(from)])
+		const alsoSeenBy = new Map<Node, Node[]>()
+		for (const branch of branchGraph.branches) {
+			const node = nodeOf(branch)
+			if (!node || ownStream.has(branch)) {
+				continue
+			}
+			const others = branchGraph.getBranchesActingOnChangesTo(branch)
+				.filter(other => !nodeBranchNamesToIgnore(other).some(name => names.indexOf(name) >= 0))
+				.map(nodeOf)
+				.filter((other): other is Node => !!other && other !== node)
+			if (others.length > 0) {
+				alsoSeenBy.set(node, others)
+			}
+		}
+		return alsoSeenBy
+	}
+
+	// every name asked for, including any later left to another node, for the ignore check on routes onward
+	const requestedNames = [...requestedTargets.keys()].map(node => targetNameOfNode.get(node)!.toUpperCase())
+
+	// whether another node in this stream takes a target, by the check made before any routing onward from other nodes
+	const reachesPlainly = (other: Branch, target: Branch) =>
+		other === target || (other.reachable || []).indexOf(target.upperName) >= 0
+
+	// the branches another node in this stream merges to, working out its own targets for the change
+	const mergedBy = (other: Branch) => {
+		const {computeResult} = computeTargetsImpl(other, ubergraph, cl, commandArguments, other.forceFlowTo, logger, namesOtherNodesSee, false)
+		return new Set(computeResult && computeResult.merges ? [...computeResult.merges].flatMap(([direct, further]) => [direct, ...further]) : [])
+	}
 
 	// a name written in the description that another node of this bot watching the same path
 	// reaches is that node's to merge, not an error here
-	if (status !== 'succeeded' && unreachable && namesOtherNodesSee.length > 0) {
-		const seen = new Set(namesOtherNodesSee.map(arg => ('-!~'.indexOf(arg[0]) >= 0 ? arg.substring(1) : arg).toUpperCase()))
-		const rootPath = sourceBranch.rootPath.toLowerCase()
-		const otherNodes = branchGraph.branches.filter(other =>
-			other !== sourceBranch && other.rootPath.toLowerCase() === rootPath &&
-			(other.isDefaultBot || !sourceBranch.isDefaultBot))
+	const writtenNames = new Set(namesOtherNodesSee.map(arg => ('-!~'.indexOf(arg[0]) >= 0 ? arg.substring(1) : arg).toUpperCase()))
+	const otherNodes = branchGraph.getBranchesActingOnChangesTo(sourceBranch)
+	const handOff = (unreachable: Node[], reaches: (other: Branch, target: Branch) => boolean) => {
 		const forOtherNode = unreachable.filter(node => {
 			const name = targetNameOfNode.get(node)
-			const target = name && seen.has(name.toUpperCase()) && branchGraph.getBranch(name)
+			const target = name && writtenNames.has(name.toUpperCase()) && branchGraph.getBranch(name)
 			return target && otherNodes.some(other =>
-				nodeBranchNamesToIgnore(other).indexOf(name.toUpperCase()) < 0 &&
-				(other === target || (other.reachable || []).indexOf(target.upperName) >= 0))
+				nodeBranchNamesToIgnore(other).indexOf(name.toUpperCase()) < 0 && reaches(other, target))
 		})
-		if (forOtherNode.length > 0) {
-			for (const node of forOtherNode) {
-				requestedTargets.delete(node)
-			}
-			({status, integrations, unreachable, onDemandOnly} = ubergraph.computeImplicitTargets(sourceNode, requestedTargets, [botname]))
+		for (const node of forOtherNode) {
+			requestedTargets.delete(node)
+		}
+		return forOtherNode.length > 0
+	}
+
+	let {status, integrations, unreachable, onDemandOnly} = ubergraph.computeImplicitTargets(sourceNode, requestedTargets, [botname])
+
+	if (status !== 'succeeded' && handOff(unreachable || [], reachesPlainly)) {
+		({status, integrations, unreachable, onDemandOnly} = ubergraph.computeImplicitTargets(sourceNode, requestedTargets, [botname]))
+	}
+
+	// A merge into a stream is seen by every node of the bot on that path, so a target still unreachable may be
+	// reached onward from one of them. Failing that, it is left to another node in this stream that merges it.
+	if (status !== 'succeeded') {
+		const alsoSeenBy = otherNodesOnPathFrom(sourceBranch, requestedNames)
+		let viaOtherNodes = ubergraph.computeImplicitTargets(sourceNode, requestedTargets, [botname], alsoSeenBy)
+		let handedOff = false
+		if (viaOtherNodes.status !== 'succeeded' && leaveToNodesThatMergeIt) {
+			const merges = new Map(otherNodes.map(other => [other, mergedBy(other)]))
+			handedOff = handOff(viaOtherNodes.unreachable || [], (other, target) => merges.get(other)!.has(target))
+		}
+		if (handedOff) {
+			viaOtherNodes = ubergraph.computeImplicitTargets(sourceNode, requestedTargets, [botname], alsoSeenBy)
+		}
+		if (handedOff || viaOtherNodes.status === 'succeeded') {
+			({status, integrations, unreachable, onDemandOnly} = viaOtherNodes)
 		}
 	}
 

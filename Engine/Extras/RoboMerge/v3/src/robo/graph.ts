@@ -110,8 +110,8 @@ export class GraphAPI {
 		return this.graph.findAllRoutesBetween(src, target, flags, skip)
 	}
 
-	computeImplicitTargets(source: Node, requestedTargets: Map<Node, MergeMode>, allowedBots?: string[]) {
-		return this.graph.computeImplicitTargets(source, requestedTargets, allowedBots)
+	computeImplicitTargets(source: Node, requestedTargets: Map<Node, MergeMode>, allowedBots?: string[], alsoSeenBy?: Map<Node, Node[]>) {
+		return this.graph.computeImplicitTargets(source, requestedTargets, allowedBots, alsoSeenBy)
 	}
 }
 
@@ -309,9 +309,10 @@ export class Graph {
 	 *   edges from the source or from a branch on a plain target's route. The only on-demand edge they
 	 *   may cross is one that ends at the target itself.
 	 * - Skip targets are not routed to; they stop routes through them.
+	 * alsoSeenBy: for a node, the other nodes that see every change merged into it; the change flows on from them too.
 	 * onDemandOnly: the unreachable null or manual targets that an on-demand edge would reach.
 	 */
-	computeImplicitTargets(source: Node, requestedTargets: Map<Node, MergeMode>, allowedBots?: string[])
+	computeImplicitTargets(source: Node, requestedTargets: Map<Node, MergeMode>, allowedBots?: string[], alsoSeenBy?: Map<Node, Node[]>)
 		: {status: Success, integrations?: ComputeResult, unreachable?: Node[], onDemandOnly?: Node[]} {
 
 		const targetsToFind = new Set<Node>()
@@ -332,8 +333,19 @@ export class Graph {
 		const holdBack = new Set(holdBackTargets)
 
 		const edgesFrom = (node: Node) => {
-			const edges = [...(this.edgesBySource.get(node) || [])]
+			const edges = [node, ...(alsoSeenBy?.get(node) || [])].flatMap(from => [...(this.edgesBySource.get(from) || [])])
 			return allowedBots ? edges.filter(e => allowedBots.indexOf(e.bot) >= 0) : edges
+		}
+
+		// the node a route took an edge from, where that is another node seeing the change rather than the edge's source
+		const takenFrom = new Map<Edge, Node>()
+		const take = (edge: Edge, from: Node) => {
+			if (edge.source === from) {
+				takenFrom.delete(edge)
+			}
+			else {
+				takenFrom.set(edge, from)
+			}
 		}
 
 		// initial edge to follow, then subsequent
@@ -357,8 +369,9 @@ export class Graph {
 
 		let branchPaths: [Node, Edge[], Edge[]][] = [[source, [], []]]
 
-		// branches found over an on-demand edge, flooded from once the current boundary is exhausted
-		let onDemand: [Node, Edge[], Edge[]][] = []
+		// branches found over an on-demand edge, with the branch the edge was taken from,
+		// flooded from once the current boundary is exhausted
+		let onDemand: [Node, Edge[], Edge[], Node][] = []
 
 		const seen = new Set([source])
 		while (targetsToFind.size !== 0) {
@@ -370,8 +383,7 @@ export class Graph {
 				const targetPaths: [Node, Edge[], Edge[]][] = []
 				let fromBranchStart = 0
 				let fromBranch: Node | null = null
-				for (const [node, explicit, implicit] of onDemand) {
-					const via = implicit[implicit.length - 1].source
+				for (const [node, explicit, implicit, via] of onDemand) {
 					if (via !== fromBranch) {
 						fromBranch = via
 						fromBranchStart = targetPaths.length
@@ -380,6 +392,7 @@ export class Graph {
 						continue
 
 					seen.add(node)
+					take(implicit[implicit.length - 1], via)
 					if (targetsToFind.has(node)) {
 						targetPaths.splice(fromBranchStart, 0, [node, [...explicit, ...implicit], []])
 					}
@@ -407,11 +420,12 @@ export class Graph {
 						continue
 
 					if (!edge.flags.has('automatic')) {
-						onDemand.push([node, explicit, [...implicit, edge]])
+						onDemand.push([node, explicit, [...implicit, edge], sourceNode])
 						continue
 					}
 
 					seen.add(node)
+					take(edge, sourceNode)
 					anyUnseen = true
 
 					if (targetsToFind.has(node)) {
@@ -462,6 +476,7 @@ export class Graph {
 
 					for (const edge of edgesFrom(node)) {
 						if (edge.flags.has('automatic') && !reached.has(edge.target)) {
+							take(edge, node)
 							reached.add(edge.target)
 							flowsVia.set(edge.target, edge)
 							queue.push(edge.target)
@@ -478,9 +493,11 @@ export class Graph {
 					if (reached.has(target))
 						continue
 
-					const edge = [...reached].filter(node => !skipNodes.has(node))
-						.flatMap(edgesFrom).find(edge => edge.target === target)
-					if (edge) {
+					const hit = [...reached].filter(node => !skipNodes.has(node))
+						.flatMap(node => edgesFrom(node).map(edge => ({node, edge}))).find(({edge}) => edge.target === target)
+					if (hit) {
+						const {node, edge} = hit
+						take(edge, node)
 						reached.add(target)
 						flowsVia.set(target, edge)
 						flowOnFrom([target])
@@ -506,7 +523,7 @@ export class Graph {
 				for (let node = target; node !== source; ) {
 					const edge = flowsVia.get(node) || routedVia.get(node)!
 					path.unshift(edge)
-					node = edge.source
+					node = takenFrom.get(edge) || edge.source
 				}
 				record(path)
 			}
