@@ -1132,6 +1132,62 @@ BEGIN_DEFINE_SPEC(
 		return Pin ? FloatOf(Pin->Value) : -1.0f;
 	}
 
+	TOptional<FMetasoundFrontendClassName> AddPatchNodesThenRenamePatchInput()
+	{
+		UMetaSoundPatch* Patch = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundPatch(CreateFolder, MakeCreateAssetName()));
+		if (!TestNotNull(TEXT("Patch"), Patch))
+		{
+			return { };
+		}
+		ExpectNoRaise([Patch]()
+		{
+			UMetaSoundEditorSubsystem::CreateGraphInput(Patch, "Rate", "Float");
+			UMetaSoundEditorSubsystem::CreateGraphInput(Patch, "Depth", "Float");
+			UMetaSoundEditorSubsystem::SetMetaSoundAccessFlags(Patch, { EMetasoundFrontendClassAccessFlags::Referenceable });
+		});
+
+		FMetasoundFrontendClassName PatchClass;
+		for (int32 Count = 0; Count < 2; ++Count)
+		{
+			EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
+			const FMetaSoundNodeHandle Handle = AssetBuilder().AddNode(TScriptInterface<IMetaSoundDocumentInterface>(Patch), Result);
+			if (!TestEqual(TEXT("Added a patch node"), Result, EMetaSoundBuilderResult::Succeeded))
+			{
+				return { };
+			}
+			PatchClass = ReadNode(Handle.NodeID).ClassName;
+		}
+		ExpectNoRaise([Patch]() { UMetaSoundEditorSubsystem::SetGraphInputName(Patch, "Rate", "Speed"); });
+		return PatchClass;
+	}
+
+	FMetaSoundNodeInstance TestAddReturnsNewNode(TFunctionRef<FMetaSoundNodeInstance()> Add)
+	{
+		TSet<FGuid> NodeIDsBefore;
+		for (const FMetaSoundNodeInstance& Node : GetNodes())
+		{
+			NodeIDsBefore.Add(Node.NodeID);
+		}
+		FMetaSoundNodeInstance Added;
+		ExpectNoRaise([&Added, &Add]() { Added = Add(); });
+		TestFalse(TEXT("Returned node existed before the add"), NodeIDsBefore.Contains(Added.NodeID));
+		TestNotNull(TEXT("Returned node listed"), FindListed(GetNodes(), Added.NodeID));
+		return Added;
+	}
+
+	void TestPatchNodesSynced(const FMetasoundFrontendClassName& PatchClass, int32 ExpectedCount)
+	{
+		int32 SyncedCount = 0;
+		for (const FMetaSoundNodeInstance& Node : GetNodes())
+		{
+			if (Node.ClassName == PatchClass && FindPin(GetNodePins(Node.Ref).Inputs, "Speed"))
+			{
+				++SyncedCount;
+			}
+		}
+		TestEqual(TEXT("Patch nodes with the renamed input"), SyncedCount, ExpectedCount);
+	}
+
 END_DEFINE_SPEC(FMetaSoundEditorSubsystemAssetSpec)
 
 void FMetaSoundEditorSubsystemAssetSpec::Define()
@@ -4399,6 +4455,65 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 				ExpectRaise(FString::Printf(TEXT("'%s' holds the value of variable 'Count'. Remove the variable instead"), *OwnRef),
 					[this, &OwnRef]() { UMetaSoundEditorSubsystem::RemoveNode(MetaSound.Get(), DefaultPage, OwnRef); });
 			}
+		});
+	});
+
+	Describe(TEXT("Adds that sync other nodes"), [this]()
+	{
+		const FName VariableName = "Count";
+
+		AfterEach([this]()
+		{
+			DestroyCreatedAssets();
+			Metasound::Frontend::INodeClassRegistry::Get()->WaitForAsyncGraphRegistration(AssetBaseChecked().GetGraphRegistryKey());
+		});
+
+		It(TEXT("AddNode returns the node it added when the add syncs nodes of a patch whose input was renamed"), [this]()
+		{
+			const TOptional<FMetasoundFrontendClassName> PatchClass = AddPatchNodesThenRenamePatchInput();
+			if (!PatchClass.IsSet())
+			{
+				return;
+			}
+			const FMetaSoundNodeInstance Added = TestAddReturnsNewNode([this, &PatchClass]() { return UMetaSoundEditorSubsystem::AddNode(MetaSound.Get(), DefaultPage, *PatchClass); });
+			TestTrue(TEXT("Returned node's class"), Added.ClassName == *PatchClass);
+			TestPatchNodesSynced(*PatchClass, 3);
+		});
+
+		It(TEXT("AddVariableGetNode returns the node it added when the add syncs other nodes"), [this, VariableName]()
+		{
+			const TOptional<FMetasoundFrontendClassName> PatchClass = AddPatchNodesThenRenamePatchInput();
+			if (!PatchClass.IsSet())
+			{
+				return;
+			}
+			const FMetaSoundNodeInstance Added = TestAddReturnsNewNode([this, VariableName]() { return UMetaSoundEditorSubsystem::AddVariableGetNode(MetaSound.Get(), DefaultPage, VariableName); });
+			TestTrue(TEXT("Returned a Get node"), Added.Ref.StartsWith(TEXT("Variable.Get.Count_")));
+			TestPatchNodesSynced(*PatchClass, 2);
+		});
+
+		It(TEXT("AddVariableGetDelayedNode returns the node it added when the add syncs other nodes"), [this, VariableName]()
+		{
+			const TOptional<FMetasoundFrontendClassName> PatchClass = AddPatchNodesThenRenamePatchInput();
+			if (!PatchClass.IsSet())
+			{
+				return;
+			}
+			const FMetaSoundNodeInstance Added = TestAddReturnsNewNode([this, VariableName]() { return UMetaSoundEditorSubsystem::AddVariableGetDelayedNode(MetaSound.Get(), DefaultPage, VariableName); });
+			TestTrue(TEXT("Returned a Get Delayed node"), Added.Ref.StartsWith(TEXT("Variable.GetDelayed.Count_")));
+			TestPatchNodesSynced(*PatchClass, 2);
+		});
+
+		It(TEXT("AddVariableSetNode returns the node it added when the add syncs other nodes"), [this, VariableName]()
+		{
+			const TOptional<FMetasoundFrontendClassName> PatchClass = AddPatchNodesThenRenamePatchInput();
+			if (!PatchClass.IsSet())
+			{
+				return;
+			}
+			const FMetaSoundNodeInstance Added = TestAddReturnsNewNode([this, VariableName]() { return UMetaSoundEditorSubsystem::AddVariableSetNode(MetaSound.Get(), DefaultPage, VariableName); });
+			TestTrue(TEXT("Returned a Set node"), Added.Ref.StartsWith(TEXT("Variable.Set.Count_")));
+			TestPatchNodesSynced(*PatchClass, 2);
 		});
 	});
 

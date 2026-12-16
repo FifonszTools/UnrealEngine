@@ -1326,7 +1326,7 @@ namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private
 		return Child && Parent->AddingReferenceCausesLoop(*Child);
 	}
 
-	FMetaSoundNodeInstance PlaceAddedNode(UObject& MetaSound, FMetaSoundFrontendDocumentBuilder& DocBuilder, const FGuid& PageID, const FGuid& NewNodeID)
+	FMetaSoundNodeInstance PlaceAddedNode(UObject& MetaSound, FMetaSoundFrontendDocumentBuilder& DocBuilder, const FGuid& PageID, FGuid NewNodeID)
 	{
 		Metasound::Editor::PlaceNodes(DocBuilder, PageID, { NewNodeID });
 		FinishNodeEdit(MetaSound, { NewNodeID });
