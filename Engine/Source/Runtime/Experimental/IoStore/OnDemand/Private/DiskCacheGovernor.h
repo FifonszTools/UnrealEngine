@@ -5,7 +5,6 @@
 
 #include "Misc/CoreMiscDefines.h"
 #include "Templates/UniquePtr.h"
-#include "PlatformWriteMonitorModule.h"
 #include <atomic>
 
 namespace UE::IoStore
@@ -94,41 +93,5 @@ private:
 
 	FCacheState StreamingCacheState;
 };
-
-////////////////////////////////////////////////////////////////////////////////
-// IDiskCacheGovernor implementation that paces writes by honoring the live
-// FPlatformWriteInfo budget reported by IPlatformWriteMonitorModule each frame.
-//
-// Manages both IAS (streaming cache) and IAD (install cache) write bandwidth.
-class FPlatformWriteMonitorGovernor : public IDiskCacheGovernor
-{
-public:
-	FPlatformWriteMonitorGovernor();
-	~FPlatformWriteMonitorGovernor();
-	UE_NONCOPYABLE(FPlatformWriteMonitorGovernor);
-
-	void	ConfigureStreamingCache(const FConfig& InConfig) override;
-	int32	TryBeginWriteToStreamingCache(uint32 InDemandPercent, uint32 InMinAllowanceBytes, uint32 InMaxAllowanceBytes) override;
-	int32	EndWriteToStreamingCache(uint32 InUnusedAllowance, uint32 InPostFlushDemand, uint32 InFlushJournalBytes = 0) override;
-	void	OnInstallCacheFlushed(uint64 InByteCount, uint32 InOpCount) override {}
-	int32	TryBeginWriteToInstallCache(uint32 InDemandPercent, uint32 InMinAllowanceBytes, uint32 InMaxAllowanceBytes) override;
-	int32	EndWriteToInstallCache(uint32 InUnusedAllowance, uint32 InPostFlushDemand, uint32 FlushJournalBytes = 0) override;
-
-private:
-	IPlatformWriteMonitorModule::EWriteUrgency ToUrgency(uint32 DemandPercent) const;
-
-	static const uint32 IasOpsPerFlush = 3; // WriteFile .jrn + CreateFile .jrn reopen + CreateFile .bin reopen
-
-	IPlatformWriteMonitorModule::FSubscriberHandle IasHandle = IPlatformWriteMonitorModule::InvalidSubscriberHandle;
-	IPlatformWriteMonitorModule::FSubscriberHandle IadHandle = IPlatformWriteMonitorModule::InvalidSubscriberHandle;
-	uint32					    IasOpCount = 0;
-	uint32					    IasMaxWritesBeforeFlush = 1;
-	uint32						IasLastAllowedBytes = 0;
-	uint32						IadLastAllowedBytes = 0;
-	int32						IasIdleWaitCycles = 0;
-
-	FDemand	Demand;
-};
-
 
 } // namespace UE::IoStore

@@ -7,9 +7,8 @@ public class IoStoreOnDemand : ModuleRules
 {
 	public IoStoreOnDemand(ReadOnlyTargetRules Target) : base(Target)
 	{
-		PublicIncludePathModuleNames.Add("DownlinkBandwidthAllocator");
+		PrivateIncludePathModuleNames.Add("DownlinkBandwidthAllocator");
 
-		PublicDependencyModuleNames.Add("PlatformWriteMonitor");
 		PrivateDependencyModuleNames.AddRange(
 			new string[] {
 				"Analytics",
@@ -19,6 +18,7 @@ public class IoStoreOnDemand : ModuleRules
 				"IoStoreHttpClient",
 				"IoStoreOnDemandCore",
 				"Json",
+				"PlatformWriteMonitor",
 				"TraceLog"
 			}
 		);
