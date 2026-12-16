@@ -83,6 +83,16 @@ struct FHistogram
 	/** Same as DumpToJsonString2 but uses a DefaultConvertBinToLabel. */
 	CORE_API FString DumpToJsonString2() const;
 
+	/**
+	 * Returns a CSV string with columns Bin,Count,Sum,Avg, or an empty string when there are no bins.
+	 * Calls ConvertBinToLabel with each bin's MinValue and UpperBound to produce the Bin column.
+	 * Labels containing commas, quotes, or newlines are quoted per RFC 4180.
+	 */
+	CORE_API FString DumpToCSVString(TFunctionRef<FString(double, double)> ConvertBinToLabel) const;
+
+	/** Same as DumpToCSVString but uses DefaultConvertBinToLabel. */
+	CORE_API FString DumpToCSVString() const;
+
 	/** Default stringifier for bins for use with DumpToJsonString. Truncates to int and uses Plus as the suffix for the last bin. ie. [0.0, 3.75, 9.8] -> 0_3, 3_9, 9_Plus */
 	static CORE_API FString DefaultConvertBinToLabel(double MinValue, double UpperBound);
 

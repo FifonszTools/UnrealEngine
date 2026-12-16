@@ -3,7 +3,9 @@
 
 #include "ProfilingDebugging/Histogram.h"
 
+#include "Containers/StringView.h"
 #include "Logging/LogCategory.h"
+#include "Misc/StringBuilder.h"
 #include "Templates/Function.h"
 #include "Trace/Detail/Channel.h"
 
@@ -178,6 +180,66 @@ FString FHistogram::DumpToJsonString2(TFunctionRef<FString (double, double)> Con
 FString FHistogram::DumpToJsonString2() const
 {
 	return DumpToJsonString2(&DefaultConvertBinToLabel);
+}
+
+namespace UE::Histogram::Private
+{
+
+static void AppendCSVField(FStringBuilderBase& Builder, const FStringView Field)
+{
+	bool bNeedsQuoting = false;
+	for (const TCHAR Ch : Field)
+	{
+		if (Ch == TEXT(',') || Ch == TEXT('"') || Ch == TEXT('\n') || Ch == TEXT('\r'))
+		{
+			bNeedsQuoting = true;
+			break;
+		}
+	}
+
+	if (!bNeedsQuoting)
+	{
+		Builder.Append(Field);
+		return;
+	}
+
+	Builder.AppendChar(TEXT('"'));
+	for (const TCHAR Ch : Field)
+	{
+		if (Ch == TEXT('"'))
+		{
+			Builder.AppendChar(TEXT('"'));
+		}
+		Builder.AppendChar(Ch);
+	}
+	Builder.AppendChar(TEXT('"'));
+}
+
+} // namespace UE::Histogram::Private
+
+FString FHistogram::DumpToCSVString(const TFunctionRef<FString(double, double)> ConvertBinToLabel) const
+{
+	if (UNLIKELY(Bins.IsEmpty()))
+	{
+		return FString();
+	}
+
+	TStringBuilder<512> Builder;
+	Builder.Append(TEXT("Bin,Count,Sum,Avg"));
+	for (const FBin& Bin : Bins)
+	{
+		const double Avg = Bin.Count != 0 ? Bin.Sum / static_cast<double>(Bin.Count) : 0.0;
+		const FString Label = ConvertBinToLabel(Bin.MinValue, Bin.UpperBound);
+		Builder.AppendChar(TEXT('\n'));
+		UE::Histogram::Private::AppendCSVField(Builder, Label);
+		Builder.Appendf(TEXT(",%d,%.5f,%.5f"), Bin.Count, Bin.Sum, Avg);
+	}
+	return FString(Builder);
+}
+
+FString FHistogram::DumpToCSVString() const
+{
+	return DumpToCSVString(&DefaultConvertBinToLabel);
 }
 
 FString FHistogram::DefaultConvertBinToLabel(double MinValue, double UpperBound)
