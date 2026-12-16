@@ -214,6 +214,16 @@ DECLARE_DELEGATE_RetVal_TwoParams(bool, FCadenceMapLocalFrameToStepFraction, uin
 /** CLIENT, a recorder outside Cadence: replace what the local player executed for Action near LocalFrame with what the server accepted, or cancel it when the server rejected it (bRejected); true when it changed something, with the frame it changed in OutPatchedFrame, so a resim re-raises it. */
 DECLARE_DELEGATE_RetVal_SixParams(bool, FCadencePatchLocalVerseInput, const APlayerController& /*PC*/, uint64 /*LocalFrame*/, const UInputAction* /*Action*/, const FCadenceInputEntry& /*Accepted*/, bool /*bRejected*/, uint64& /*OutPatchedFrame*/);
 
+/** A copy of one world's input diagnostic counters (cadence.Input.DumpState), counted since the last dump. */
+struct FCadenceInputDiagnosticCounters
+{
+	int32 HeldForwardDropped = 0;
+	int32 StarvedServerFrames = 0;
+	int32 ReconcileOutOfWindow = 0;
+	int32 PrunedSources = 0;
+	FCadenceInputNetStats NetStats;
+};
+
 /** Enhanced Input apply context for one (PlayerId, pawn): system-owned UEnhancedInputComponent carrying REPLAYED Blueprint bindings (built via UInputDelegateBinding like PawnClientRestart); deliberately no player-input object (dispatch needs FInputActionInstance + bindings, not UPlayerInput); used server-side (remote client) and client-side (ROLE_SimulatedProxy). */
 USTRUCT()
 struct FCadenceApplyContext
@@ -408,6 +418,19 @@ public:
 
 	/** Log this world's diagnostic counters (cadence.Input.DumpState) and reset them. */
 	CADENCE_API void DumpAndResetDiagnosticCounters();
+
+	/** This world's diagnostic counters as they are now; unlike DumpAndResetDiagnosticCounters, neither logs nor resets them. */
+	FCadenceInputDiagnosticCounters GetDiagnosticCounters() const
+	{
+		check(IsInGameThread());
+		FCadenceInputDiagnosticCounters Counters;
+		Counters.HeldForwardDropped = DiagHeldForwardDropped;
+		Counters.StarvedServerFrames = DiagStarvedServerFrames;
+		Counters.ReconcileOutOfWindow = DiagReconcileOutOfWindow;
+		Counters.PrunedSources = DiagPrunedSources;
+		Counters.NetStats = NetStats;
+		return Counters;
+	}
 
 	/** SERVER: apply Action's input from remote players and ask clients to send it, for a consumer that binds no input component the server fires (OnServerInputApplied); actions bound on a player's input sinks are subscribed automatically. */
 	CADENCE_API void AddServerInputSubscription(const UInputAction* Action, ETriggerEvent TriggerEventMask);
