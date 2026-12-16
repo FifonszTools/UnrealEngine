@@ -4588,6 +4588,11 @@ IVisibilityTaskData* FSceneRenderer::OnRenderBegin(FRDGBuilder& GraphBuilder, co
 		SceneUpdateParameters.Callbacks.PostStaticMeshUpdate(UE::Tasks::FTask{});
 	}
 
+	if (FRendererModuleExtensions* RendererModuleExtensions = FRendererModuleExtensions::GetPtr())
+	{
+		RendererModuleExtensions->OnRenderBegin(*Scene, GraphBuilder);
+	}
+
 	FSceneTexturesConfig::Set(GetActiveSceneTexturesConfig());
 
 	// Notify StereoRenderingDevice about new ViewRects
@@ -5947,8 +5952,9 @@ public:
 			// Lexical, not a member: sync scopes close in LIFO order on the global manager, and this object's lifetime is the caller's.
 			FRendererSceneDataScope SceneDataSyncScope(GraphBuilder, Scene.GetShaderPlatform());
 			Scene.UpdateAllPrimitiveSceneInfos(GraphBuilder);
+			SceneDataSyncScope.End();
 		}
-		
+
 		GPUScene.BeginRender(GraphBuilder, GPUSceneDynamicContext);
 
 		GPUScene.FillSceneUniformBuffer(GraphBuilder, Renderer.GetSceneUniforms());

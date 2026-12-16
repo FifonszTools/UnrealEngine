@@ -229,7 +229,7 @@ public:
 	/**
 	 * Creates the renderer-global extensions and closes their registration. Called once, after RHI initialization and the
 	 * startup module phases up to PostDefault, before any scene exists. Extensions registered later are never created.
-	 * Later calls do nothing.
+	 * Flushes rendering commands, so the extensions exist when it returns. Later calls do nothing.
 	 */
 	virtual void CreateExtensions() = 0;
 

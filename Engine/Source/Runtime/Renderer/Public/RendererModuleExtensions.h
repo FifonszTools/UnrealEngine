@@ -23,7 +23,7 @@ struct FRendererModulePhaseContext
 /**
  * Renderer-global counterpart of ISceneExtension: one instance per renderer. Created after RHI initialization and the
  * PostDefault module phase, before the first scene; destroyed at engine exit, possibly before scenes owned by rooted
- * objects are released. Must live in a module loaded by PostDefault. Every hook runs on the render thread.
+ * objects are released. Must live in a module that is loaded by PostDefault and stays loaded until engine exit. Every hook runs on the render thread.
  */
 class IRendererModuleExtension
 {
@@ -49,6 +49,13 @@ public:
 	 */
 	virtual void RunPhase(FRendererModulePhaseContext& Context) {}
 
+	/**
+	 * Called when every outermost FRendererSceneDataScope ends (FRendererSceneDataScope::End), with the builder RunPhase got, before it executes.
+	 * The last point for an extension to finish what it began in the scope. Tasks launched in the scope may still be running: they are joined when the scope closes, after this.
+	 * Must be cheap when there is nothing to do.
+	 */
+	virtual void EndPhase(FRendererModulePhaseContext& Context) {}
+
 	// FScene::Update hooks, in call order. The Post hooks run after the scene extension updater hook of the same step.
 
 	/** Before lights and primitives are updated (the scene extensions' PreSceneUpdate runs after lights). */
@@ -65,6 +72,15 @@ public:
 
 	/** Once the GPU-Scene upload is recorded. */
 	virtual void PostGPUSceneUpdate(FScene& Scene, FRDGBuilder& GraphBuilder) {}
+
+	/**
+	 * Called by each scene renderer that renders, as it begins, after its scene update or, on a renderer without one, where the update would have run.
+	 * The renderer's visibility tasks are already launched by then: what an extension finishes here is not seen by this render's visibility and relevance, which must not read it.
+	 * Renderers that share one scene update each call it, so a scene can get several calls for one update.
+	 * Rendering through IRendererModule::BeginScenePrimitiveRendering has no scene renderer and does not call it.
+	 * The last point to finish an update whose results the passes of this render use; what the renderer requests is served by the next update phase.
+	 */
+	virtual void OnRenderBegin(FScene& Scene, FRDGBuilder& GraphBuilder) {}
 
 	/** Called before destruction, outside any sync scope, in reverse registration order. */
 	virtual void Shutdown() {}
@@ -83,18 +99,20 @@ public:
 	/** Registration happens at module load; a factory registered after CloseRegistration is never instanced. */
 	RENDERER_API void Register(IRendererModuleExtensionFactory& Factory);
 
-	/** Game thread, when the extensions are about to be created. */
-	void CloseRegistration()
-	{
-		bRegistrationClosed = true;
-	}
-
 	bool IsRegistrationClosed() const
 	{
 		return bRegistrationClosed;
 	}
 
 private:
+	friend class FRendererModule;
+
+	/** Game thread, when the extensions are about to be created. */
+	void CloseRegistration()
+	{
+		bRegistrationClosed = true;
+	}
+
 	bool bRegistrationClosed = false;
 };
 
@@ -139,36 +157,51 @@ public:
 		return Instance;
 	}
 
+private:
+	friend class FRendererModule;
+	friend class FRendererSceneDataScope;
+	friend class FScene;
+	friend class FSceneRenderer;
+
 	static void Create();
 	static void Destroy();
 
 	void RunResourcePhase(FRDGBuilder& GraphBuilder, EShaderPlatform ShaderPlatform);
+	void RunEndPhase(FRDGBuilder& GraphBuilder, EShaderPlatform ShaderPlatform);
 	void PreSceneUpdate(FScene& Scene, FRDGBuilder& GraphBuilder);
 	void PostSceneLightsUpdate(FScene& Scene, FRDGBuilder& GraphBuilder);
 	void PostSceneUpdate(FScene& Scene, FRDGBuilder& GraphBuilder);
 	void PostStaticMeshUpdate(FScene& Scene, FRDGBuilder& GraphBuilder);
 	void PostGPUSceneUpdate(FScene& Scene, FRDGBuilder& GraphBuilder);
+	void OnRenderBegin(FScene& Scene, FRDGBuilder& GraphBuilder);
 
-private:
 	FRendererModuleExtensions();
 	~FRendererModuleExtensions();
 
 	TUniquePtr<SceneData::FLifetimeDomain> LifetimeDomain;
 
-	static FRendererModuleExtensions* Instance;
+	RENDERER_API static FRendererModuleExtensions* Instance;
 };
 
 /**
- * Global SceneData sync scope for renderer work. The outermost one runs the resource phase on the given builder, before
- * anything else records SceneData work in the scope. Declare it after the builder, like a bare FSyncScope.
+ * Global SceneData sync scope for renderer work.
+ * The outermost one runs the resource phase on the given builder, before anything else records SceneData work in the scope, and the end phase at End, which the owner calls before the builder executes.
+ * Declare it after the builder, like a bare FSyncScope.
  */
 class FRendererSceneDataScope
 {
 public:
-	FRendererSceneDataScope(FRDGBuilder& GraphBuilder, EShaderPlatform ShaderPlatform);
+	RENDERER_API FRendererSceneDataScope(FRDGBuilder& GraphBuilder, EShaderPlatform ShaderPlatform);
+	RENDERER_API ~FRendererSceneDataScope();
 	UE_NONCOPYABLE(FRendererSceneDataScope);
 
+	/** Runs the end phase on the scope's builder; call before it executes. Outermost scope only, once; a no-op otherwise. */
+	RENDERER_API void End();
+
 private:
+	FRDGBuilder& GraphBuilder;
+	EShaderPlatform ShaderPlatform;
 	bool bOutermost;
+	bool bEnded = false;
 	SceneData::FSyncScope SyncScope;
 };

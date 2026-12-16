@@ -968,6 +968,7 @@ void FSceneRenderProcessor::Execute()
 					GraphBuilder.SetFlushResourcesRHI();
 				}
 
+				SceneDataSyncScope->End();
 				GraphBuilder.Execute();
 
 				SceneDataSyncScope.Reset();

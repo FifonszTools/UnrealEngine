@@ -33,6 +33,7 @@ enum class ESceneUpdateHook : uint8
 	PostSceneUpdate,
 	PostStaticMeshUpdate,
 	PostGPUSceneUpdate,
+	OnRenderBegin,
 };
 
 /** Counts its hook calls; render thread only, read by the tests after a flush. */
@@ -51,6 +52,20 @@ public:
 	virtual void RunPhase(FRendererModulePhaseContext& Context) override
 	{
 		++PhaseCount;
+	}
+
+	virtual void EndPhase(FRendererModulePhaseContext& Context) override
+	{
+		++EndPhaseCount;
+		LastEndPhaseBuilder = &Context.GraphBuilder;
+		if (bAddEndPhasePass)
+		{
+			// Recording a pass proves the builder has not executed yet; it runs only if recorded before Execute.
+			Context.GraphBuilder.AddPass(RDG_EVENT_NAME("RendererModuleExtensionTests.EndPhase"), ERDGPassFlags::None, [this](FRHICommandList&)
+			{
+				bEndPhasePassRan = true;
+			});
+		}
 	}
 
 	virtual void PreSceneUpdate(FScene& Scene, FRDGBuilder& GraphBuilder) override
@@ -78,9 +93,18 @@ public:
 		Record(Scene, ESceneUpdateHook::PostGPUSceneUpdate);
 	}
 
+	virtual void OnRenderBegin(FScene& Scene, FRDGBuilder& GraphBuilder) override
+	{
+		Record(Scene, ESceneUpdateHook::OnRenderBegin);
+	}
+
 	FScene* WatchedScene = nullptr;
 	TArray<ESceneUpdateHook> WatchedSceneHooks;
 	int32 PhaseCount = 0;
+	int32 EndPhaseCount = 0;
+	const FRDGBuilder* LastEndPhaseBuilder = nullptr;
+	bool bAddEndPhasePass = false;
+	bool bEndPhasePassRan = false;
 	bool bInitialized = false;
 
 private:
@@ -183,7 +207,9 @@ bool FRendererModuleExtensionsOutermostPhaseTest::RunTest(const FString& Paramet
 				const int32 BeforeNested = Counting->PhaseCount;
 				FRendererSceneDataScope NestedScope(GraphBuilder, GMaxRHIShaderPlatform);
 				NestedDelta = Counting->PhaseCount - BeforeNested;
+				NestedScope.End();
 			}
+			OuterScope.End();
 		}
 		GraphBuilder.Execute();
 	});
@@ -195,6 +221,70 @@ bool FRendererModuleExtensionsOutermostPhaseTest::RunTest(const FString& Paramet
 	}
 	TestEqual(TEXT("The outermost scope runs the phase once"), OuterDelta, 1);
 	TestEqual(TEXT("A nested scope runs no phase"), NestedDelta, 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRendererModuleExtensionsEndPhaseTest, UE_RENDERER_MODULE_EXTENSION_TEST_ROOT ".EndPhaseRunsOnceAtOutermostScopeEnd", TestFlags)
+bool FRendererModuleExtensionsEndPhaseTest::RunTest(const FString& Parameters)
+{
+	if (!CanRun(*this))
+	{
+		return true;
+	}
+
+	bool bFound = false;
+	int32 OpenDelta = INDEX_NONE;
+	int32 NestedEndDelta = INDEX_NONE;
+	int32 EndDelta = INDEX_NONE;
+	int32 RepeatedEndDelta = INDEX_NONE;
+	bool bScopeBuilder = false;
+	bool bPassRan = false;
+	ENQUEUE_RENDER_COMMAND(RendererModuleExtensionsEndPhaseTest)([&bFound, &OpenDelta, &NestedEndDelta, &EndDelta, &RepeatedEndDelta, &bScopeBuilder, &bPassRan](FRHICommandListImmediate& RHICmdList)
+	{
+		FCountingExtension* Counting = FRendererModuleExtensions::Get().GetExtensionPtr<FCountingExtension>();
+		if (!Counting)
+		{
+			return;
+		}
+		bFound = true;
+		Counting->LastEndPhaseBuilder = nullptr;
+		Counting->bEndPhasePassRan = false;
+
+		FRDGBuilder GraphBuilder(RHICmdList);
+		const int32 Before = Counting->EndPhaseCount;
+		{
+			FRendererSceneDataScope OuterScope(GraphBuilder, GMaxRHIShaderPlatform);
+			OpenDelta = Counting->EndPhaseCount - Before;
+			{
+				FRendererSceneDataScope NestedScope(GraphBuilder, GMaxRHIShaderPlatform);
+				NestedScope.End();
+				NestedEndDelta = Counting->EndPhaseCount - Before;
+			}
+			Counting->bAddEndPhasePass = true;
+			OuterScope.End();
+			Counting->bAddEndPhasePass = false;
+			EndDelta = Counting->EndPhaseCount - Before;
+			OuterScope.End();
+			RepeatedEndDelta = Counting->EndPhaseCount - Before;
+		}
+		bScopeBuilder = Counting->LastEndPhaseBuilder == &GraphBuilder;
+		GraphBuilder.Execute();
+		FRDGBuilder::WaitForAsyncExecuteTask();
+		bPassRan = Counting->bEndPhasePassRan;
+		Counting->LastEndPhaseBuilder = nullptr;
+	});
+	FlushRenderingCommands();
+
+	if (!TestTrue(TEXT("The counting extension exists"), bFound))
+	{
+		return true;
+	}
+	TestEqual(TEXT("Opening a scope runs no end phase"), OpenDelta, 0);
+	TestEqual(TEXT("Ending a nested scope runs no end phase"), NestedEndDelta, 0);
+	TestEqual(TEXT("Ending the outermost scope runs the end phase once"), EndDelta, 1);
+	TestEqual(TEXT("Ending the outermost scope again runs no end phase"), RepeatedEndDelta, 1);
+	TestTrue(TEXT("The end phase gets the scope's builder"), bScopeBuilder);
+	TestTrue(TEXT("A pass recorded in the end phase runs, so the builder had not executed yet"), bPassRan);
 	return true;
 }
 
@@ -238,10 +328,12 @@ bool FRendererModuleExtensionsSceneUpdateHooksTest::RunTest(const FString& Param
 	bool bFound = false;
 	int32 PhaseDelta = INDEX_NONE;
 	int32 CommandListPhaseDelta = INDEX_NONE;
+	int32 EndPhaseDelta = INDEX_NONE;
+	int32 CommandListEndPhaseDelta = INDEX_NONE;
 	TArray<ESceneUpdateHook> Hooks;
 	{
 		UE::RenderCommandPipe::FSyncScope SyncScope;
-		ENQUEUE_SCENE_UPDATE(RendererModuleExtensionsSceneUpdateHooksTest, World->Scene)([Scene, &bFound, &PhaseDelta, &CommandListPhaseDelta, &Hooks](FRHICommandListImmediate& RHICmdList)
+		ENQUEUE_SCENE_UPDATE(RendererModuleExtensionsSceneUpdateHooksTest, World->Scene)([Scene, &bFound, &PhaseDelta, &CommandListPhaseDelta, &EndPhaseDelta, &CommandListEndPhaseDelta, &Hooks](FRHICommandListImmediate& RHICmdList)
 		{
 			FCountingExtension* Counting = FRendererModuleExtensions::Get().GetExtensionPtr<FCountingExtension>();
 			if (!Counting)
@@ -253,20 +345,25 @@ bool FRendererModuleExtensionsSceneUpdateHooksTest::RunTest(const FString& Param
 			Counting->WatchedScene = Scene;
 			Counting->WatchedSceneHooks.Reset();
 			const int32 PhaseBefore = Counting->PhaseCount;
+			const int32 EndPhaseBefore = Counting->EndPhaseCount;
 			Scene->StartFrame();
 			{
 				FRDGBuilder GraphBuilder(RHICmdList);
 				FRendererSceneDataScope SceneDataScope(GraphBuilder, Scene->GetShaderPlatform());
 				Scene->UpdateAllPrimitiveSceneInfos(GraphBuilder, EUpdateAllPrimitiveSceneInfosAsyncOps::None);
+				SceneDataScope.End();
 				GraphBuilder.Execute();
 			}
 			PhaseDelta = Counting->PhaseCount - PhaseBefore;
+			EndPhaseDelta = Counting->EndPhaseCount - EndPhaseBefore;
 			Hooks = MoveTemp(Counting->WatchedSceneHooks);
 
 			// The command list overload, used by FScene::EndFrame and world offsetting, must run the phase too.
 			const int32 CommandListPhaseBefore = Counting->PhaseCount;
+			const int32 CommandListEndPhaseBefore = Counting->EndPhaseCount;
 			Scene->UpdateAllPrimitiveSceneInfos(RHICmdList);
 			CommandListPhaseDelta = Counting->PhaseCount - CommandListPhaseBefore;
+			CommandListEndPhaseDelta = Counting->EndPhaseCount - CommandListEndPhaseBefore;
 
 			Counting->WatchedScene = nullptr;
 		});
@@ -289,7 +386,10 @@ bool FRendererModuleExtensionsSceneUpdateHooksTest::RunTest(const FString& Param
 
 	TestEqual(TEXT("The scene update's scope runs the phase once"), PhaseDelta, 1);
 	TestTrue(TEXT("The scene update runs each scene update hook for its scene once, in order"), Hooks == ExpectedHooks);
+	TestFalse(TEXT("The render begin hook is not part of a scene update"), Hooks.Contains(ESceneUpdateHook::OnRenderBegin));
 	TestEqual(TEXT("The command list scene update runs the phase once"), CommandListPhaseDelta, 1);
+	TestEqual(TEXT("The scene update's scope runs the end phase once"), EndPhaseDelta, 1);
+	TestEqual(TEXT("The command list scene update runs the end phase once"), CommandListEndPhaseDelta, 1);
 	return true;
 }
 

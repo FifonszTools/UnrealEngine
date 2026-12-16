@@ -2126,6 +2126,7 @@ void FScene::Release()
 				// Declared after the builder so its wait for the update's tasks runs before the builder's allocations go away.
 				FRendererSceneDataScope SceneDataSyncScope(GraphBuilder, Scene->GetShaderPlatform());
 				Scene->Update(GraphBuilder, UpdateParameters);
+				SceneDataSyncScope.End();
 				GraphBuilder.Execute();
 			}
 
@@ -2510,6 +2511,7 @@ void FScene::UpdateAllPrimitiveSceneInfos(FRHICommandListImmediate& RHICmdList, 
 	FUpdateParameters Parameters;
 	Parameters.Time = Time;
 	Update(GraphBuilder, Parameters);
+	SceneDataSyncScope.End();
 	GraphBuilder.Execute();
 }
 

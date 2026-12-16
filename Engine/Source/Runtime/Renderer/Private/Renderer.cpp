@@ -240,6 +240,9 @@ void FRendererModule::CreateExtensions()
 	{
 		FRendererModuleExtensions::Create();
 	});
+
+	// TODO: Remove when scene extensions are created on the render thread. Until then a scene constructed on the game thread reads the extensions as soon as this returns.
+	FlushRenderingCommands();
 }
 
 void FRendererModule::DestroyExtensions()

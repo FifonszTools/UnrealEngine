@@ -103,6 +103,17 @@ void FRendererModuleExtensions::RunResourcePhase(FRDGBuilder& GraphBuilder, ESha
 	}
 }
 
+void FRendererModuleExtensions::RunEndPhase(FRDGBuilder& GraphBuilder, EShaderPlatform ShaderPlatform)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FRendererModuleExtensions::RunEndPhase);
+
+	FRendererModulePhaseContext Context{ GraphBuilder, ShaderPlatform };
+	for (IRendererModuleExtension* Extension : Extensions)
+	{
+		Extension->EndPhase(Context);
+	}
+}
+
 void FRendererModuleExtensions::PreSceneUpdate(FScene& Scene, FRDGBuilder& GraphBuilder)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FRendererModuleExtensions::PreSceneUpdate);
@@ -153,8 +164,20 @@ void FRendererModuleExtensions::PostGPUSceneUpdate(FScene& Scene, FRDGBuilder& G
 	}
 }
 
-FRendererSceneDataScope::FRendererSceneDataScope(FRDGBuilder& GraphBuilder, EShaderPlatform ShaderPlatform)
-	: bOutermost(!SceneData::FDependencyManager::GetGlobal().IsInSyncScope())
+void FRendererModuleExtensions::OnRenderBegin(FScene& Scene, FRDGBuilder& GraphBuilder)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FRendererModuleExtensions::OnRenderBegin);
+
+	for (IRendererModuleExtension* Extension : Extensions)
+	{
+		Extension->OnRenderBegin(Scene, GraphBuilder);
+	}
+}
+
+FRendererSceneDataScope::FRendererSceneDataScope(FRDGBuilder& InGraphBuilder, EShaderPlatform InShaderPlatform)
+	: GraphBuilder(InGraphBuilder)
+	, ShaderPlatform(InShaderPlatform)
+	, bOutermost(!SceneData::FDependencyManager::GetGlobal().IsInSyncScope())
 	, SyncScope(SceneData::FDependencyManager::GetGlobal())
 {
 	if (bOutermost)
@@ -163,5 +186,23 @@ FRendererSceneDataScope::FRendererSceneDataScope(FRDGBuilder& GraphBuilder, ESha
 		{
 			Extensions->RunResourcePhase(GraphBuilder, ShaderPlatform);
 		}
+	}
+}
+
+FRendererSceneDataScope::~FRendererSceneDataScope()
+{
+	checkf(!bOutermost || bEnded, TEXT("An outermost FRendererSceneDataScope closed without End(); call End() before its graph builder executes."));
+}
+
+void FRendererSceneDataScope::End()
+{
+	if (!bOutermost || bEnded)
+	{
+		return;
+	}
+	bEnded = true;
+	if (FRendererModuleExtensions* Extensions = FRendererModuleExtensions::GetPtr())
+	{
+		Extensions->RunEndPhase(GraphBuilder, ShaderPlatform);
 	}
 }
