@@ -53,12 +53,12 @@ static bool GLoadingHooksReportEnabled = false;
 static FAutoConsoleVariableRef CVarLoadingHooksReport(
 	TEXT("ness.UE.Diagnostic.EnableLoadingHooksReport"),
 	GLoadingHooksReportEnabled,
-	TEXT("Records how the Ness load hooks load each package and export, see SnapshotLoadingHooksReport"));
+	TEXT("Records how the Ness load hooks load each package and export, see GetLoadingHooksReport"));
 
 static FCriticalSection GLoadingHooksReportLock;
 static FLoadingHooksReport GLoadingHooksReport;
 
-FLoadingHooksReport SnapshotLoadingHooksReport()
+FLoadingHooksReport GetLoadingHooksReport()
 {
 	FScopeLock ScopeLock(&GLoadingHooksReportLock);
 	return GLoadingHooksReport;
@@ -75,7 +75,7 @@ static FLoadingHooksReport::FPackage& FindOrAddReportPackage(const FLinkerLoad& 
 	return Package;
 }
 
-void ReportPackageLoad(const FLinkerLoad* LinkerLoad, EHookPackageLoad Load)
+static void ReportPackageLoad(const FLinkerLoad* LinkerLoad, FLoadingHooksReport::EPackageLoad Load)
 {
 	if (!GLoadingHooksReportEnabled || LinkerLoad == nullptr)
 	{
@@ -86,7 +86,7 @@ void ReportPackageLoad(const FLinkerLoad* LinkerLoad, EHookPackageLoad Load)
 	FindOrAddReportPackage(*LinkerLoad).Package = Load;
 }
 
-void ReportExportLoad(const FLinkerLoad* LinkerLoad, int32 ExportIndex, EHookExportLoad Load)
+static void ReportExportLoad(const FLinkerLoad* LinkerLoad, int32 ExportIndex, FLoadingHooksReport::EExportLoad Load)
 {
 	if (!GLoadingHooksReportEnabled || LinkerLoad == nullptr)
 	{
@@ -94,7 +94,7 @@ void ReportExportLoad(const FLinkerLoad* LinkerLoad, int32 ExportIndex, EHookExp
 	}
 
 	FScopeLock ScopeLock(&GLoadingHooksReportLock);
-	TArray<EHookExportLoad>& Exports = FindOrAddReportPackage(*LinkerLoad).Exports;
+	TArray<FLoadingHooksReport::EExportLoad>& Exports = FindOrAddReportPackage(*LinkerLoad).Exports;
 	if (Exports.IsValidIndex(ExportIndex))
 	{
 		Exports[ExportIndex] = Load;
@@ -102,6 +102,12 @@ void ReportExportLoad(const FLinkerLoad* LinkerLoad, int32 ExportIndex, EHookExp
 }
 
 } // namespace Diagnostic
+
+#define UE_NESS_HOOKS_REPORT_PACKAGE(LinkerLoad, Load)				Diagnostic::ReportPackageLoad(LinkerLoad, Diagnostic::FLoadingHooksReport::EPackageLoad::Load)
+#define UE_NESS_HOOKS_REPORT_EXPORT(LinkerLoad, ExportIndex, Load)	Diagnostic::ReportExportLoad(LinkerLoad, ExportIndex, Diagnostic::FLoadingHooksReport::EExportLoad::Load)
+#else
+#define UE_NESS_HOOKS_REPORT_PACKAGE(LinkerLoad, Load)
+#define UE_NESS_HOOKS_REPORT_EXPORT(LinkerLoad, ExportIndex, Load)
 #endif // UE_NESS_HOOKS_REPORT
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -132,7 +138,7 @@ bool FLoadingHooks::OnSerializeProperties(FArchive& Archive, UObject* Object)
 	{
 		return false;
 	}
-	UE_NESS_HOOKS_REPORT_EXPORT(Object->GetLinker(), ExportIndex, Diagnostic::EHookExportLoad::Properties);
+	UE_NESS_HOOKS_REPORT_EXPORT(Object->GetLinker(), ExportIndex, Properties);
 
 #if WITH_EDITOR
 	const FObjectExport& Export = Object->GetLinker()->ExportMap[ExportIndex];
@@ -186,7 +192,7 @@ bool FLoadingHooks::OnSerializeObject(FArchive& Archive, UObject* Object)
 	}
 
 	BatchLoader.LoadObject(Object, ExportIndex);
-	UE_NESS_HOOKS_REPORT_EXPORT(Object->GetLinker(), ExportIndex, Diagnostic::EHookExportLoad::Full);
+	UE_NESS_HOOKS_REPORT_EXPORT(Object->GetLinker(), ExportIndex, Full);
 	return true;
 }
 
@@ -271,7 +277,7 @@ bool ShouldUseHooks(FArchive& Archive, const UObject* Object)
 	// to do some impersonation as well).
 	if (::UE::FPropertyBagRepository::IsPropertyBagPlaceholderObject(Object))
 	{
-		UE_NESS_HOOKS_REPORT_EXPORT(Object->GetLinker(), Object->GetLinkerIndex(), Diagnostic::EHookExportLoad::Ignored);
+		UE_NESS_HOOKS_REPORT_EXPORT(Object->GetLinker(), Object->GetLinkerIndex(), Ignored);
 		return false;
 	}
 
@@ -284,7 +290,7 @@ static FLoadingHooks* BeginHooks(UPTRINT Key)
 	int64 PacketOffset = FindUObjectPacket(Linker);
 	if (PacketOffset < 0)
 	{
-		UE_NESS_HOOKS_REPORT_PACKAGE(&Linker, Diagnostic::EHookPackageLoad::NoPacket);
+		UE_NESS_HOOKS_REPORT_PACKAGE(&Linker, NoPacket);
 		return nullptr;
 	}
 
@@ -314,14 +320,14 @@ static FLoadingHooks* FindOrInstallHooks(UPTRINT Key)
 	{
 		const FLinkerLoad& Linker = *(FLinkerLoad*)Key;
 		UE_LOGFMT(LogNessUObject, Warning, "Ness schema mismatch in {Package}; skipping Ness serialization", Linker.LinkerRoot ? Linker.LinkerRoot->GetName() : FString(TEXT("<unknown>")));
-		UE_NESS_HOOKS_REPORT_PACKAGE(&Linker, Diagnostic::EHookPackageLoad::SchemaMismatch);
+		UE_NESS_HOOKS_REPORT_PACKAGE(&Linker, SchemaMismatch);
 		PublishHooks(Key, nullptr);
 		delete Hooks;
 		return nullptr;
 	}
 
 	PublishHooks(Key, Hooks);
-	UE_NESS_HOOKS_REPORT_PACKAGE((const FLinkerLoad*)Key, Diagnostic::EHookPackageLoad::Hooked);
+	UE_NESS_HOOKS_REPORT_PACKAGE((const FLinkerLoad*)Key, Hooked);
 	Hooks->Prepare();
 	return Hooks;
 }
@@ -393,7 +399,7 @@ void SetObjectPacketReportEnabled(bool bEnabled)
 	GObjectPacketReportEnabled = bEnabled;
 }
 
-FUObjectPacketReport SnapshotObjectPacketReport()
+FUObjectPacketReport GetObjectPacketReport()
 {
 	FScopeLock ScopeLock(&GObjectPacketReportLock);
 	return GObjectPacketReport;
@@ -499,7 +505,7 @@ void SetObjectPacketReportEnabled(bool bEnabled)
 {
 }
 
-FUObjectPacketReport SnapshotObjectPacketReport()
+FUObjectPacketReport GetObjectPacketReport()
 {
 	return FUObjectPacketReport();
 }

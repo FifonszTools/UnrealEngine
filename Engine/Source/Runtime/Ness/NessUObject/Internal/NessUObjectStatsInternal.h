@@ -87,6 +87,6 @@ struct FUObjectPacketReport
 };
 
 NESSUOBJECT_API void SetObjectPacketReportEnabled(bool bEnabled);
-NESSUOBJECT_API FUObjectPacketReport SnapshotObjectPacketReport();
+NESSUOBJECT_API FUObjectPacketReport GetObjectPacketReport();
 
 } // namespace Ness::UE
