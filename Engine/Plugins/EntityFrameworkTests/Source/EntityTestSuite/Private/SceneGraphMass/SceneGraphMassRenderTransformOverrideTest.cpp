@@ -744,7 +744,7 @@ bool FSceneGraphMassRenderTransformOverrideISMSlotTest::RunTest(const FString& P
 // On the auto-ISM path, a render signal that leaves a mesh under an override where it is rendered leaves its group alone.
 // A change of the entity's render offset under a mesh override raises one.
 // The group's bounds stand in for the refresh: the test writes a marker in them, which a refresh overwrites.
-// A refresh places the bounds at the group's render pose.
+// Auto-ISM groups omit FTransformFragment, so a refresh places their bounds at FMassRenderISMFragment::GroupTransform.
 //-----------------------------------------------------------------------------
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSceneGraphMassRenderTransformOverrideISMUnchangedSlotTest, TEST_NAME_ROOT ".ISMUnchangedSlotSkipsGroupRefresh", WorldTestFlags)
 bool FSceneGraphMassRenderTransformOverrideISMUnchangedSlotTest::RunTest(const FString& Parameters)
@@ -801,17 +801,19 @@ bool FSceneGraphMassRenderTransformOverrideISMUnchangedSlotTest::RunTest(const F
 	RunProcessor(Fixture, DirtyProcessor);
 	UTEST_FALSE(TEXT("A slot that moves refreshes the group"), GroupPrimitiveFragment.WorldBounds.Origin.Equals(BoundsMarker));
 
-	// Adding the offset moves the group to another archetype, so its fragments are read again from here on.
 	const FMassEntityHandle GroupHandle = LinkFragment->LinkedEntityHandle;
 	const FVector RefreshedOrigin = GroupPrimitiveFragment.WorldBounds.Origin;
 	const FVector GroupOffset(0.0, 0.0, 5000.0);
-	Fixture.EntityManager->AddFragmentToEntity(GroupHandle, FMassRenderOffsetFragment::StaticStruct());
-	Fixture.EntityManager->GetFragmentDataChecked<FMassRenderOffsetFragment>(GroupHandle).Translation = GroupOffset;
+	const FMassEntityView GroupView(*Fixture.EntityManager, GroupHandle);
+	UTEST_NULL(TEXT("An auto-ISM group omits FTransformFragment"), GroupView.GetFragmentDataPtr<FTransformFragment>());
+	FMassRenderISMFragment& GroupISMFragment = GroupView.GetFragmentData<FMassRenderISMFragment>();
+	UTEST_TRUE(TEXT("An auto-ISM group starts at identity GroupTransform"), GroupISMFragment.GroupTransform.Equals(FTransform::Identity));
+	GroupISMFragment.GroupTransform.SetLocation(GroupOffset);
 	MeshComponent->SetRenderTransformOverride(OverrideTransform);
 	RunProcessor(Fixture, DirtyProcessor);
 	MeshComponent->ClearRenderTransformOverride();
 	RunProcessor(Fixture, DirtyProcessor);
-	UTEST_TRUE(TEXT("A refresh places the bounds at the group's render pose"),
+	UTEST_TRUE(TEXT("A refresh places the bounds at the group's transform"),
 		FMassEntityView(*Fixture.EntityManager, GroupHandle).GetFragmentData<FMassRenderPrimitiveFragment>().WorldBounds.Origin.Equals(RefreshedOrigin + GroupOffset));
 	return true;
 }
