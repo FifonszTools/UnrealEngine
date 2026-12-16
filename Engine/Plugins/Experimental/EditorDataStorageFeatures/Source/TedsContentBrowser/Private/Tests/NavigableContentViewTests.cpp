@@ -370,7 +370,7 @@ namespace TedsContentBrowser::Tests
  * Checks SNavigableContentView, the view of a content source in the Content Browser, on rows of a test table. Each test
  * builds its rows in a fixture, and the fixture removes them
  */
-BEGIN_DEFINE_SPEC(FNavigableContentViewSpec, "Editor.TedsContentBrowser.NavigableContentView",
+BEGIN_DEFINE_SPEC(FNavigableContentViewSpec, "VEI.TedsContentBrowser.NavigableContentView",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 	UE::Editor::DataStorage::ICoreProvider* Storage = nullptr;

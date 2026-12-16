@@ -50,7 +50,7 @@ public:
 /**
  * Checks the Verse content source on Verse path rows staged under a domain of their own. AfterEach removes the rows
  */
-BEGIN_DEFINE_SPEC(FVerseContentSourceSpec, "Editor.VerseContentBrowser.ContentSource",
+BEGIN_DEFINE_SPEC(FVerseContentSourceSpec, "VEI.VerseContentBrowser.ContentSource",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 	UE::Editor::DataStorage::ICoreProvider* Storage = nullptr;

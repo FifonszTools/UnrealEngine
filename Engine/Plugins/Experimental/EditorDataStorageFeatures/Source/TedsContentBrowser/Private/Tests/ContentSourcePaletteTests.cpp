@@ -26,7 +26,7 @@ namespace TedsContentBrowser::Private::Palettes::Tests
 	static const FName VerseSource(TEXT("VerseContentSource"));
 }
 
-BEGIN_DEFINE_SPEC(FContentSourcePaletteSpec, "Editor.TedsContentBrowser.Palettes",
+BEGIN_DEFINE_SPEC(FContentSourcePaletteSpec, "VEI.TedsContentBrowser.Palettes",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 	// The settings of the user before each test, put back after it
 	TArray<FContentSourcePalette> SavedPalettes;

@@ -11,7 +11,7 @@
 #include "Misc/AutomationTest.h"
 #include "Widgets/ContentSourceSync.h"
 
-BEGIN_DEFINE_SPEC(FContentSourceSyncSpec, "Editor.TedsContentBrowser.ContentSourceSync",
+BEGIN_DEFINE_SPEC(FContentSourceSyncSpec, "VEI.TedsContentBrowser.ContentSourceSync",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 	UE::Editor::DataStorage::ICoreProvider* Storage = nullptr;
 	TArray<UE::Editor::DataStorage::RowHandle> AddedRows;
