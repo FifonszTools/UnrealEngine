@@ -13,6 +13,7 @@ namespace Chaos::SpatialPartition
 	// A binary tree of aabbs that allows efficient runtime changes.
 	// The tree will attempt to balance itself for optimal query performance (typically a surface area heuristic).
 	// Insertion, Update, and Removal are typical log(n). Queries are also typically log(n).
+	// Queries only check against the expanded aabb.
 	class FDynamicAabbTree
 	{
 	public:
@@ -64,9 +65,6 @@ namespace Chaos::SpatialPartition
 		void RemoveLeaf(int32 LeafIndex, bool bDoRotation);
 		// Returns true if the handle index refers to a live leaf. Otherwise reports it with an ensure.
 		bool ValidateHandleIndex(const int32 NodeIndex) const;
-
-		void SelfQuery(FSelfQueryVisitor& Visitor, const int32 NodeIndex) const;
-		void SelfQuery(FSelfQueryVisitor& Visitor, const int32 NodeIndex0, const int32 NodeIndex1) const;
 
 		FConfig Config;
 		int32 RootIndex = INDEX_NONE;

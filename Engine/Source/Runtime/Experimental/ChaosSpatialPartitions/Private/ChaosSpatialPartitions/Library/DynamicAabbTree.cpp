@@ -120,8 +120,120 @@ namespace Chaos::SpatialPartition
 			return;
 		}
 
-		// TODO: Currently recursive (was also in legacy). Investigate a stack approach?
-		SelfQuery(Visitor, RootIndex);
+		// A self query is a tandem traversal of the two children of every internal node.
+		// Explicit stacks are used instead of recursion so the depth isn't bounded by the call stack.
+		// A child pair is only kept if it overlaps; when both do, one is pushed and the other is continued in place.
+		struct FNodePair
+		{
+			int32 Node0Index;
+			int32 Node1Index;
+		};
+		constexpr int32 MaxStackNumOnSystemStack = 255;
+		TArray<int32, TSizedInlineAllocator<MaxStackNumOnSystemStack, 32>> NodeStack;
+		TArray<FNodePair, TSizedInlineAllocator<MaxStackNumOnSystemStack, 32>> NodePairStack;
+
+		// Walk every node. At each internal node, find the overlapping leaf pairs between its two children.
+		NodeStack.Push(RootIndex);
+		while (!NodeStack.IsEmpty())
+		{
+			const FAabbTreeNode& Node = Nodes[NodeStack.Pop(EAllowShrinking::No)];
+			if (AabbTreeAlgorithm::IsLeaf(Node))
+			{
+				continue;
+			}
+
+			NodeStack.Push(Node.Right);
+			NodeStack.Push(Node.Left);
+
+			// Test the left subtree against the right subtree until every overlapping pair is done.
+			// The tandem traversal tests pairs before continuing with them (see below), so the first pair is tested here.
+			if (!Nodes[Node.Left].Aabb.Intersects(Nodes[Node.Right].Aabb))
+			{
+				continue;
+			}
+
+			// Tandem traversal of the two children.
+			FNodePair Pair{ Node.Left, Node.Right };
+			while (true)
+			{
+				const FAabbTreeNode& Node0 = Nodes[Pair.Node0Index];
+				const FAabbTreeNode& Node1 = Nodes[Pair.Node1Index];
+				const bool bIsNode0Leaf = AabbTreeAlgorithm::IsLeaf(Node0);
+				const bool bIsNode1Leaf = AabbTreeAlgorithm::IsLeaf(Node1);
+				// If we have two leaves then visit, otherwise split the nodes.
+				if (bIsNode0Leaf && bIsNode1Leaf)
+				{
+					Visitor.Visit(Node0.UserData, Node1.UserData);
+				}
+				else
+				{
+					int32 SplitLeftIndex = INDEX_NONE;
+					int32 SplitRightIndex = INDEX_NONE;
+					int32 OtherIndex = INDEX_NONE;
+					// If only one node is internal, split that one. If both are internal, decide which to split.
+					if (bIsNode0Leaf)
+					{
+						SplitLeftIndex = Node1.Left;
+						SplitRightIndex = Node1.Right;
+						OtherIndex = Pair.Node0Index;
+					}
+					else if (bIsNode1Leaf)
+					{
+						SplitLeftIndex = Node0.Left;
+						SplitRightIndex = Node0.Right;
+						OtherIndex = Pair.Node1Index;
+					}
+					else
+					{
+						// Both nodes are internal. There's 3 choices: Split 0, Split 1, Split both.
+						// Split the larger one (surface area heuristic). The larger surface area will cause more overlaps, so we want to reduce that quicker.
+						const FReal Area0 = Node0.Aabb.GetArea();
+						const FReal Area1 = Node1.Aabb.GetArea();
+						if (Area0 > Area1)
+						{
+							SplitLeftIndex = Node0.Left;
+							SplitRightIndex = Node0.Right;
+							OtherIndex = Pair.Node1Index;
+						}
+						else
+						{
+							SplitLeftIndex = Node1.Left;
+							SplitRightIndex = Node1.Right;
+							OtherIndex = Pair.Node0Index;
+						}
+					}
+
+					// This is the overlap test that would normally be at the top of the loop. Doing it here avoids pushing
+					// pairs that don't overlap, and lets one overlapping pair continue in place instead of being pushed.
+					const FAABB3& OtherAabb = Nodes[OtherIndex].Aabb;
+					const bool bLeftOverlaps = Nodes[SplitLeftIndex].Aabb.Intersects(OtherAabb);
+					const bool bRightOverlaps = Nodes[SplitRightIndex].Aabb.Intersects(OtherAabb);
+					if (bLeftOverlaps && bRightOverlaps)
+					{
+						NodePairStack.Push(FNodePair{ SplitRightIndex, OtherIndex });
+						Pair = FNodePair{ SplitLeftIndex, OtherIndex };
+						continue;
+					}
+					else if (bLeftOverlaps)
+					{
+						Pair = FNodePair{ SplitLeftIndex, OtherIndex };
+						continue;
+					}
+					else if (bRightOverlaps)
+					{
+						Pair = FNodePair{ SplitRightIndex, OtherIndex };
+						continue;
+					}
+				}
+
+				// If no pairs are pending, the subtree test is done, so go back to walking the nodes. Otherwise continue with a pending pair.
+				if (NodePairStack.IsEmpty())
+				{
+					break;
+				}
+				Pair = NodePairStack.Pop(EAllowShrinking::No);
+			}
+		}
 	}
 
 	void FDynamicAabbTree::Dump(TArray<FAabbTreeNode>& OutData, int32& OutRootIndex) const
@@ -239,68 +351,5 @@ namespace Chaos::SpatialPartition
 		const bool bIsFreed = bIsValidIndex && AabbTreeAlgorithm::IsFreed(Nodes[NodeIndex]);
 		const bool bIsLeaf = bIsValidIndex && AabbTreeAlgorithm::IsLeaf(Nodes[NodeIndex]);
 		return ensureMsgf(bIsValidIndex && !bIsFreed && bIsLeaf, TEXT("FDynamicAabbTree: bad handle. Index(%d), ValidIndex(%d), Freed(%d), Leaf(%d), NumNodes(%d)"), NodeIndex, bIsValidIndex, bIsFreed, bIsLeaf, Nodes.Num());
-	}
-
-	void FDynamicAabbTree::SelfQuery(FSelfQueryVisitor& Visitor, const int32 NodeIndex) const
-	{
-		// Doing a self query can be efficiently implemented by turning it into two separate queries:
-		// 1. Do a tandem traversal of the left tree vs. the right tree.
-		// 2. Recursively traverse left and right.
-		const FAabbTreeNode& Node = Nodes[NodeIndex];
-		if (AabbTreeAlgorithm::IsLeaf(Node))
-		{
-			return;
-		}
-
-		SelfQuery(Visitor, Node.Left);
-		SelfQuery(Visitor, Node.Right);
-		SelfQuery(Visitor, Node.Left, Node.Right);
-	}
-
-	void FDynamicAabbTree::SelfQuery(FSelfQueryVisitor& Visitor, const int32 Node0Index, const int32 Node1Index) const
-	{
-		const FAabbTreeNode& Node0 = Nodes[Node0Index];
-		const FAabbTreeNode& Node1 = Nodes[Node1Index];
-		// Node's don't intersect, there's nothing further to do
-		if (!Node0.Aabb.Intersects(Node1.Aabb))
-		{
-			return;
-		}
-
-		const bool bIsNode0Leaf = AabbTreeAlgorithm::IsLeaf(Node0);
-		const bool bIsNode1Leaf = AabbTreeAlgorithm::IsLeaf(Node1);
-		if (bIsNode0Leaf && bIsNode1Leaf)
-		{
-			Visitor.Visit(Node0.UserData, Node1.UserData);
-			return;
-		}
-		else if (bIsNode0Leaf)
-		{
-			SelfQuery(Visitor, Node0Index, Node1.Left);
-			SelfQuery(Visitor, Node0Index, Node1.Right);
-		}
-		else if (bIsNode1Leaf)
-		{
-			SelfQuery(Visitor, Node0.Left, Node1Index);
-			SelfQuery(Visitor, Node0.Right, Node1Index);
-		}
-		else
-		{
-			// Both nodes are internal. There's 3 choices: Split 0, Split 1, Split both.
-			// Do a surface area heuristic to break down the larger one.
-			// The idea is that the larger surface area will cause more overlaps, so we want to reduce that quicker.
-			const FReal Area0 = Node0.Aabb.GetArea();
-			const FReal Area1 = Node1.Aabb.GetArea();
-			if (Area0 > Area1)
-			{
-				SelfQuery(Visitor, Node0.Left, Node1Index);
-				SelfQuery(Visitor, Node0.Right, Node1Index);
-			}
-			else
-			{
-				SelfQuery(Visitor, Node0Index, Node1.Left);
-				SelfQuery(Visitor, Node0Index, Node1.Right);
-			}
-		}
 	}
 } // namespace Chaos::SpatialPartition
