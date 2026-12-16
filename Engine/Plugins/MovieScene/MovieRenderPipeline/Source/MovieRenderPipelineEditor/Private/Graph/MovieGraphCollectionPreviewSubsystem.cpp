@@ -17,6 +17,8 @@
 #include "GameFramework/Actor.h"
 #include "Graph/MovieEdGraphNode.h"
 #include "Graph/MovieGraphConfig.h"
+#include "Graph/MovieGraphCollectionEvaluationContext.h"
+#include "Elements/Framework/TypedElementSelectionSet.h"
 #include "Graph/MovieGraphNode.h"
 #include "Graph/Nodes/MovieGraphCollectionNode.h"
 #include "Kismet/KismetSystemLibrary.h"
@@ -61,6 +63,16 @@ namespace UE::MovieGraph::CollectionPreview::Private
 	UMovieGraphCollectionPreviewSubsystem* GetSubsystem()
 	{
 		return GEditor ? GEditor->GetEditorSubsystem<UMovieGraphCollectionPreviewSubsystem>() : nullptr;
+	}
+
+	void VisitEditorMatches(const UMovieGraphCollection* Collection, const UWorld* World, FMovieGraphCollectionEditorMatchVisitor Visitor)
+	{
+		if (Collection && World)
+		{
+			FMovieGraphCollectionEvaluationContext EvaluationContext(World);
+			Collection->EvaluateMatches(EvaluationContext);
+			EvaluationContext.VisitEditorMatches(Visitor);
+		}
 	}
 
 	FText GetModeDisplayText(const EMovieGraphCollectionPreviewMode InMode)
@@ -288,6 +300,7 @@ void UMovieGraphCollectionPreviewSubsystem::StopPreview()
 	PreviewPrimitiveIds.Empty();
 	NumMatchedActors = 0;
 	NumMatchedComponents = 0;
+	NumOtherMatches = 0;
 	NumUnaffectedMatches = 0;
 	bPreviewOutOfDate = false;
 
@@ -311,14 +324,33 @@ EMovieGraphCollectionPreviewMode UMovieGraphCollectionPreviewSubsystem::GetPrevi
 
 FMovieGraphEvaluationResult UMovieGraphCollectionPreviewSubsystem::GetPreviewEvaluationResult() const
 {
-	const UMovieGraphCollection* Collection = PreviewedCollection.Get();
-	const UWorld* World = UE::MovieGraph::CollectionPreview::Private::GetEditorWorld();
-	if (!Collection || !World)
+	using namespace UE::MovieGraph::CollectionPreview::Private;
+	FMovieGraphEvaluationResult Result;
+	VisitEditorMatches(PreviewedCollection.Get(), GetEditorWorld(), [&Result](const FMovieGraphCollectionEditorMatchView& Match)
 	{
-		return FMovieGraphEvaluationResult();
-	}
+		if (AActor* Actor = Cast<AActor>(Match.Object))
+		{
+			Result.MatchingActors.Add(Actor);
+		}
+		else if (UActorComponent* Component = Cast<UActorComponent>(Match.Object))
+		{
+			Result.MatchingComponents.Add(Component);
+		}
+	});
+	return Result;
+}
 
-	return Collection->EvaluateActorsAndComponents(World);
+TArray<FMovieGraphEditorCollectionMatch> UMovieGraphCollectionPreviewSubsystem::GetCollectionMatches(const UMovieGraphCollection* InCollection, const UWorld* InWorld) const
+{
+	using namespace UE::MovieGraph::CollectionPreview::Private;
+	TArray<FMovieGraphEditorCollectionMatch> Result;
+	VisitEditorMatches(InCollection, InWorld ? InWorld : GetEditorWorld(), [&Result](const FMovieGraphCollectionEditorMatchView& Match)
+	{
+		FMovieGraphEditorCollectionMatch& Entry = Result.AddDefaulted_GetRef();
+		Entry.Name = Match.Name;
+		Entry.Object = Match.Object;
+	});
+	return Result;
 }
 
 bool UMovieGraphCollectionPreviewSubsystem::IsPreviewing(const UMovieGraphCollection* InCollection, const EMovieGraphCollectionPreviewMode InMode) const
@@ -396,50 +428,35 @@ void UMovieGraphCollectionPreviewSubsystem::Reevaluate()
 	PreviewPrimitiveIds.Reset();
 	NumMatchedActors = 0;
 	NumMatchedComponents = 0;
+	NumOtherMatches = 0;
 	NumUnaffectedMatches = 0;
 
 	UWorld* World = UE::MovieGraph::CollectionPreview::Private::GetEditorWorld();
 	PreviewWorld = World;
 
-	const UMovieGraphCollection* Collection = PreviewedCollection.Get();
-	if (Collection && World)
+	UE::MovieGraph::CollectionPreview::Private::VisitEditorMatches(PreviewedCollection.Get(), World, [this](const FMovieGraphCollectionEditorMatchView& Match)
 	{
-		const FMovieGraphEvaluationResult EvaluationResult = Collection->EvaluateActorsAndComponents(World);
-		NumMatchedActors = EvaluationResult.MatchingActors.Num();
-		NumMatchedComponents = EvaluationResult.MatchingComponents.Num();
-
-		for (const TObjectPtr<AActor>& Actor : EvaluationResult.MatchingActors)
+		if (Match.Object && Match.Object->IsA<AActor>())
 		{
-			if (!IsValid(Actor))
-			{
-				continue;
-			}
-
-			constexpr bool bIncludeFromChildActors = true;
-			const TInlineComponentArray<UPrimitiveComponent*> PrimitiveComponents(Actor, bIncludeFromChildActors);
-			for (const UPrimitiveComponent* PrimitiveComponent : PrimitiveComponents)
-			{
-				PreviewPrimitiveIds.Add(PrimitiveComponent->GetPrimitiveSceneId());
-			}
-
-			if (PrimitiveComponents.IsEmpty())
-			{
-				++NumUnaffectedMatches;
-			}
+			++NumMatchedActors;
 		}
-
-		for (const TObjectPtr<UActorComponent>& Component : EvaluationResult.MatchingComponents)
+		else if (Match.Object && Match.Object->IsA<UActorComponent>())
 		{
-			if (const UPrimitiveComponent* PrimitiveComponent = Cast<UPrimitiveComponent>(Component))
-			{
-				PreviewPrimitiveIds.Add(PrimitiveComponent->GetPrimitiveSceneId());
-			}
-			else if (IsValid(Component))
-			{
-				++NumUnaffectedMatches;
-			}
+			++NumMatchedComponents;
 		}
-	}
+		else
+		{
+			++NumOtherMatches;
+		}
+		for (FPrimitiveComponentId Id : Match.PrimitiveIds)
+		{
+			PreviewPrimitiveIds.Add(Id);
+		}
+		if (Match.PrimitiveIds.IsEmpty())
+		{
+			++NumUnaffectedMatches;
+		}
+	});
 
 	RedrawViewports(World);
 }
@@ -510,8 +527,8 @@ void UMovieGraphCollectionPreviewSubsystem::UpdateNotification()
 	}
 
 	FText SubText = FText::Format(
-		LOCTEXT("PreviewNotification_SubText", "{0} {0}|plural(one=actor,other=actors), {1} {1}|plural(one=component,other=components) matched (loaded actors only)."),
-		NumMatchedActors, NumMatchedComponents);
+		LOCTEXT("PreviewNotification_SubText", "Found {0} {0}|plural(one=actor,other=actors), {1} {1}|plural(one=component,other=components) and {2} other {2}|plural(one=match,other=matches)."),
+		NumMatchedActors, NumMatchedComponents, NumOtherMatches);
 	if (NumUnaffectedMatches > 0)
 	{
 		SubText = FText::Format(
@@ -658,14 +675,9 @@ bool UMovieGraphCollectionPreviewSubsystem::IsRelevantObject(const UObject* InOb
 		return true;
 	}
 
-	// Label, tag, folder, layer, and component changes on actors can change what the collection matches
-	if (InObject->IsA<AActor>() || InObject->IsA<UActorComponent>())
-	{
-		const UWorld* World = PreviewWorld.Get();
-		return World && (InObject->GetWorld() == World);
-	}
-
-	return false;
+	// A change to any object in the world can affect whether it matches the collection.
+	const UWorld* World = PreviewWorld.Get();
+	return World && InObject->GetWorld() == World;
 }
 
 namespace UE::MovieGraph::CollectionPreview
@@ -683,8 +695,8 @@ namespace UE::MovieGraph::CollectionPreview
 		{
 			FMenuEntry& SelectEntry = MenuEntries.AddDefaulted_GetRef();
 			SelectEntry.Name = TEXT("SelectInOutliner");
-			SelectEntry.Label = LOCTEXT("SelectInOutliner_Label", "Select Actors in Outliner");
-			SelectEntry.ToolTip = LOCTEXT("SelectInOutliner_Tooltip", "Evaluate the collection and select the matched actors (and the owners of matched components) in the Outliner.");
+			SelectEntry.Label = LOCTEXT("SelectInOutliner_Label", "Select in Outliner");
+			SelectEntry.ToolTip = LOCTEXT("SelectInOutliner_Tooltip", "Select collection matches in the Outliner. Matched actor components select their owners.");
 			SelectEntry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), TEXT("FoliageEditMode.SelectAll"));
 			SelectEntry.Action = FUIAction(
 				FExecuteAction::CreateLambda([WeakCollection]()
@@ -781,32 +793,45 @@ namespace UE::MovieGraph::CollectionPreview
 			return;
 		}
 
-		const FMovieGraphEvaluationResult EvaluationResult = InCollection->EvaluateActorsAndComponents(World);
-
-		// Components can't be selected in the Outliner, so select the actors that own them instead
 		TSet<AActor*> ActorsToSelect;
-		ActorsToSelect.Reserve(EvaluationResult.MatchingActors.Num() + EvaluationResult.MatchingComponents.Num());
-		for (const TObjectPtr<AActor>& Actor : EvaluationResult.MatchingActors)
+		TArray<FTypedElementHandle> ElementsToSelect;
+		Private::VisitEditorMatches(InCollection, World, [&ActorsToSelect, &ElementsToSelect](const FMovieGraphCollectionEditorMatchView& Match)
 		{
-			if (IsValid(Actor))
+			if (Match.GetSelectionElement)
+			{
+				if (FTypedElementHandle Element = Match.GetSelectionElement(Match.Object))
+				{
+					ElementsToSelect.Add(MoveTemp(Element));
+				}
+			}
+			else if (AActor* Actor = Cast<AActor>(Match.Object))
 			{
 				ActorsToSelect.Add(Actor);
 			}
-		}
-		for (const TObjectPtr<UActorComponent>& Component : EvaluationResult.MatchingComponents)
-		{
-			if (AActor* OwningActor = IsValid(Component) ? Component->GetOwner() : nullptr)
+			else if (const UActorComponent* Component = Cast<UActorComponent>(Match.Object))
 			{
-				ActorsToSelect.Add(OwningActor);
+				if (AActor* Owner = Component->GetOwner())
+				{
+					ActorsToSelect.Add(Owner);
+				}
 			}
-		}
+		});
 
-		const FScopedTransaction Transaction(LOCTEXT("SelectCollectionActors", "Select Collection Actors"));
+		const FScopedTransaction Transaction(LOCTEXT("SelectCollectionMatches", "Select Collection Matches"));
 
 		USelection* SelectedActors = GEditor->GetSelectedActors();
 		SelectedActors->Modify();
 		SelectedActors->BeginBatchSelectOperation();
-		SelectedActors->DeselectAll();
+		UTypedElementSelectionSet* SelectionSet = SelectedActors->GetElementSelectionSet();
+		const FTypedElementSelectionOptions Options = FTypedElementSelectionOptions().SetAllowHidden(true);
+		if (SelectionSet)
+		{
+			SelectionSet->ClearSelection(Options);
+		}
+		else
+		{
+			SelectedActors->DeselectAll();
+		}
 
 		for (AActor* Actor : ActorsToSelect)
 		{
@@ -816,6 +841,10 @@ namespace UE::MovieGraph::CollectionPreview
 			GEditor->SelectActor(Actor, bShouldSelect, bNotifyAfterSelect, bSelectEvenIfHidden);
 		}
 
+		if (SelectionSet && !ElementsToSelect.IsEmpty())
+		{
+			SelectionSet->SelectElements(ElementsToSelect, Options);
+		}
 		constexpr bool bNotify = false;
 		SelectedActors->EndBatchSelectOperation(bNotify);
 		GEditor->NoteSelectionChange();

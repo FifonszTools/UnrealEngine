@@ -37,6 +37,21 @@ namespace UE::MovieGraph::CollectionPreview::Tests
 	struct FSubsystemTestAccessor;
 }
 
+/** A single collection match returned for editor inspection. */
+USTRUCT(meta=(PythonType))
+struct FMovieGraphEditorCollectionMatch
+{
+	GENERATED_BODY()
+
+	/** The display name of the match. */
+	UPROPERTY(meta=(PythonReadOnly))
+	FString Name;
+
+	/** The object associated with the match, or nullptr if the match has no corresponding UObject. */
+	UPROPERTY(meta=(PythonReadOnly))
+	TObjectPtr<UObject> Object = nullptr;
+};
+
 /** How a previewed collection is shown in the level editor viewports. */
 UENUM(BlueprintType)
 enum class EMovieGraphCollectionPreviewMode : uint8
@@ -52,7 +67,7 @@ enum class EMovieGraphCollectionPreviewMode : uint8
  * Previews a collection in the level editor viewports without modifying any actor or component state. The preview is transient: it is never
  * saved, never transacted, and is cleared when the map changes or the owning graph editor closes. Only one collection can be previewed at a time.
  *
- * The preview only reflects loaded actors, and only affects primitives: lights, fog, and other non-primitive components keep affecting the
+ * The preview includes only loaded matches and affects only primitives. Lights, fog and other non-primitive components keep affecting the
  * viewport. Depending on the renderer features in use, hidden primitives may still contribute to shadows, reflections, or GI. Renders (Movie
  * Render Queue, Quick Render) are never affected. Changes to the collection or world mark the preview out of date; use Refresh Preview to
  * update the snapshot shown in the viewports.
@@ -93,12 +108,15 @@ public:
 	UE_API EMovieGraphCollectionPreviewMode GetPreviewMode() const;
 
 	/**
-	 * Evaluates the previewed collection against the editor world and returns the result. The subsystem does not hold on to matched actors,
-	 * so this always performs a fresh evaluation. It does not refresh the viewport snapshot or clear its out-of-date indicator. Returns an empty
-	 * result if no preview is active.
+	 * Returns the actors and components matched by a fresh evaluation of the active preview. Use GetCollectionMatches() to include
+	 * matches from all sources. Returns an empty result when the preview is inactive.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Movie Graph|Collection Preview")
 	UE_API FMovieGraphEvaluationResult GetPreviewEvaluationResult() const;
+
+	/** Returns collection matches from all sources in the given world. Defaults to the editor world. */
+	UFUNCTION(meta=(PythonCallable), Category = "Movie Graph|Collection Preview")
+	UE_API TArray<FMovieGraphEditorCollectionMatch> GetCollectionMatches(const UMovieGraphCollection* InCollection, const UWorld* InWorld = nullptr) const;
 
 	/** Determines if the given collection is being previewed with the given mode. */
 	UE_API bool IsPreviewing(const UMovieGraphCollection* InCollection, const EMovieGraphCollectionPreviewMode InMode) const;
@@ -189,7 +207,10 @@ private:
 	/** Number of components matched by the latest evaluation. */
 	int32 NumMatchedComponents = 0;
 
-	/** Number of matched actors/components which have nothing drawable, and are therefore not affected by the preview. */
+	/** Number of matches in the latest evaluation that are neither actors nor actor components, including matches without a UObject. */
+	int32 NumOtherMatches = 0;
+
+	/** Number of matches with nothing drawable for the preview to affect. */
 	int32 NumUnaffectedMatches = 0;
 
 	/** Whether relevant edits have occurred since the snapshot was evaluated. */
@@ -219,8 +240,7 @@ namespace UE::MovieGraph::CollectionPreview
 	UE_API TArray<FMenuEntry> GetMenuEntries(UMovieGraphCollection* InCollection);
 
 	/**
-	 * Evaluates the collection against the editor world and replaces the Outliner selection with the matched actors, plus the owning actors of
-	 * matched components. The selection change is a single undoable transaction.
+	 * Selects collection matches in the Outliner. Components select their owning actors, and other sources provide selection elements. The selection change is a single undoable transaction.
 	 */
 	UE_API void SelectInOutliner(const UMovieGraphCollection* InCollection);
 

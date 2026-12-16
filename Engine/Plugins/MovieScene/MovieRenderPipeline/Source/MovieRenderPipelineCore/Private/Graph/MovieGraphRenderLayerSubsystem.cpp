@@ -3,6 +3,10 @@
 
 #include "Graph/MovieGraphRenderLayerSubsystem.h"
 
+#include "Graph/MovieGraphCollectionEvaluationContext.h"
+#include "Graph/MovieGraphNameMatcher.h"
+#include "MovieGraphActorCollectionCompatibility.h"
+
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/VolumetricCloudComponent.h"
@@ -25,6 +29,7 @@
 #include "Styling/AppStyle.h"
 #include "Styling/SlateIconFinder.h"
 #include "UObject/Package.h"
+#include "UObject/UnrealType.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SMultiLineEditableTextBox.h"
 #include "Widgets/Layout/SSpacer.h"
@@ -124,12 +129,26 @@ namespace UE::MovieGraph::Private
 
 void UMovieGraphMaterialModifier::ApplyModifier(const UWorld* World)
 {
-	UMaterialInterface* NewMaterial = Material.LoadSynchronous();
-	if (!NewMaterial)
+	if (UMaterialInterface* NewMaterial = Material.LoadSynchronous())
 	{
-		return;
+		// When the factory is registered, ApplyToCollectionMatches() handles actors through the actor source.
+		// Use the legacy path only when the factory is unset to avoid applying the modifier twice.
+		if (World && !UE::MovieGraph::Private::GetActorEvaluationFactory())
+		{
+			ApplyLegacyActorChanges(World, NewMaterial);
+		}
+		ApplyToCollectionMatches(World);
 	}
+}
 
+void UMovieGraphMaterialModifier::UndoModifier()
+{
+	UndoChangesToCollectionMatches();
+	UndoLegacyActorChanges();
+}
+
+void UMovieGraphMaterialModifier::ApplyLegacyActorChanges(const UWorld* World, UMaterialInterface* NewMaterial)
+{
 	ModifiedComponents.Empty();
 	
 	for (const UMovieGraphCollection* Collection : Collections)
@@ -155,7 +174,7 @@ void UMovieGraphMaterialModifier::ApplyModifier(const UWorld* World)
 	}
 }
 
-void UMovieGraphMaterialModifier::UndoModifier()
+void UMovieGraphMaterialModifier::UndoLegacyActorChanges()
 {
 	for (const FComponentToMaterialMap::ElementType& ModifiedComponent : ModifiedComponents) 
 	{
@@ -222,6 +241,24 @@ void UMovieGraphRenderPropertyModifier::PostEditChangeProperty(FPropertyChangedE
 #endif
 
 void UMovieGraphRenderPropertyModifier::ApplyModifier(const UWorld* World)
+{
+	ValidateProjectSettings();
+	// When the factory is registered, ApplyToCollectionMatches() handles actors through the actor source.
+	// Use the legacy path only when the factory is unset to avoid applying the modifier twice.
+	if (World && !UE::MovieGraph::Private::GetActorEvaluationFactory())
+	{
+		ApplyLegacyActorChanges(World);
+	}
+	ApplyToCollectionMatches(World);
+}
+
+void UMovieGraphRenderPropertyModifier::UndoModifier()
+{
+	UndoChangesToCollectionMatches();
+	UndoLegacyActorChanges();
+}
+
+void UMovieGraphRenderPropertyModifier::ApplyLegacyActorChanges(const UWorld* World)
 {
 	auto CacheComponentState = [this](USceneComponent* InComponent)
 	{
@@ -291,8 +328,6 @@ void UMovieGraphRenderPropertyModifier::ApplyModifier(const UWorld* World)
 	CachedActorState.Empty();
 	CachedComponentState.Empty();
 
-	ValidateProjectSettings();
-	
 	// Cache matching actor/component state for all collections before applying the modifier.
 	for (const UMovieGraphCollection* Collection : Collections)
 	{
@@ -333,7 +368,7 @@ void UMovieGraphRenderPropertyModifier::ApplyModifier(const UWorld* World)
 	SetActorAndComponentState({}, {}, bUseStateFromNode);
 }
 
-void UMovieGraphRenderPropertyModifier::UndoModifier()
+void UMovieGraphRenderPropertyModifier::UndoLegacyActorChanges()
 {
 	constexpr bool bUseStateFromNode = false;
 	SetActorAndComponentState(CachedActorState, CachedComponentState, bUseStateFromNode);
@@ -534,6 +569,32 @@ void UMovieGraphRenderPropertyModifier::ValidateProjectSettings() const
 #else
 		UE_LOGF(LogMovieRenderPipeline, Warning, "Both \"Alpha Output\" and \"Support Primitive Alpha Holdout\" project settings must be enabled, otherwise holdout modifiers will not work properly.");
 #endif
+	}
+}
+
+void UMovieGraphCollectionModifier::ApplyToCollectionMatches(const UWorld* World)
+{
+	if (!World || Collections.IsEmpty())
+	{
+		return;
+	}
+	FMovieGraphCollectionEvaluationContext EvaluationContext(World);
+	for (const UMovieGraphCollection* Collection : Collections)
+	{
+		if (Collection)
+		{
+			Collection->EvaluateSourceMatches(EvaluationContext);
+		}
+	}
+	EvaluationContext.ApplyModifier(*this, UndoFunctions);
+}
+
+void UMovieGraphCollectionModifier::UndoChangesToCollectionMatches()
+{
+	TArray<TUniqueFunction<void()>> Changes = MoveTemp(UndoFunctions);
+	for (int32 Index = Changes.Num() - 1; Index >= 0; --Index)
+	{
+		Changes[Index]();
 	}
 }
 
@@ -1605,30 +1666,23 @@ TArray<TSharedRef<SWidget>> UMovieGraphConditionGroupQuery_ActorTagName::GetWidg
 void UMovieGraphConditionGroupQuery_ActorName::Evaluate(const TArray<AActor*>& InActorsToQuery, const UWorld* InWorld, TSet<AActor*>& OutMatchingActors) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UMovieGraphConditionGroupQuery_ActorName::Evaluate);
-	
-	// Quick early-out if "*" is used as the wildcard. Faster than doing the wildcard matching.
-	if (WildcardSearch == TEXT("*"))
+
+	const FMovieGraphNameMatcher Matcher(WildcardSearch);
+	if (Matcher.MatchesAll())
 	{
 		OutMatchingActors.Append(InActorsToQuery);
 		return;
 	}
 
-	// Actor names can be specified on multiple lines
-	TArray<FString> AllActorNames;
-	WildcardSearch.ParseIntoArrayLines(AllActorNames);
-
+#if WITH_EDITOR
 	for (AActor* Actor : InActorsToQuery)
 	{
-#if WITH_EDITOR
-		for (const FString& ActorName : AllActorNames)
+		if (Matcher.Matches(Actor->GetActorLabel()))
 		{
-			if (Actor->GetActorLabel().MatchesWildcard(ActorName))
-			{
-				OutMatchingActors.Add(Actor);
-			}
+			OutMatchingActors.Add(Actor);
 		}
-#endif
 	}
+#endif
 }
 
 const FSlateIcon& UMovieGraphConditionGroupQuery_ActorName::GetIcon() const
@@ -1679,6 +1733,7 @@ TArray<TSharedRef<SWidget>> UMovieGraphConditionGroupQuery_ActorName::GetWidgets
 			.Padding(7.f, 2.f)
 			[
 				SNew(SMultiLineEditableTextBox)
+				.ToolTipText(FindFieldChecked<FProperty>(StaticClass(), GET_MEMBER_NAME_CHECKED(UMovieGraphConditionGroupQuery_ActorName, WildcardSearch))->GetToolTipText())
 				.Text_Lambda([this]() { return FText::FromString(WildcardSearch); })
 				.OnTextCommitted_Lambda([this](const FText& InText, ETextCommit::Type TextCommitType)
 				{
@@ -3984,6 +4039,69 @@ FMovieGraphEvaluationResult UMovieGraphCollection::EvaluateActorsAndComponents(c
 	}
 	
 	return FinalResult;
+}
+
+namespace UE::MovieGraph::Private
+{
+	template<typename OperationType>
+	void CombineMatches(TSet<FMovieGraphCollectionMatchId>& Result, const TSet<FMovieGraphCollectionMatchId>& Matches, OperationType Operation)
+	{
+		switch (Operation)
+		{
+		case OperationType::Add:
+			Result.Append(Matches);
+			break;
+		case OperationType::And:
+			Result = Result.Intersect(Matches);
+			break;
+		case OperationType::Subtract:
+			Result = Result.Difference(Matches);
+			break;
+		}
+	}
+}
+
+void UMovieGraphCollection::EvaluateMatches(FMovieGraphCollectionEvaluationContext& InOutEvaluationContext) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UMovieGraphCollection::EvaluateMatches);
+
+#if WITH_EDITOR
+	if (InOutEvaluationContext.LegacyActorMatches.IsSet())
+	{
+		InOutEvaluationContext.LegacyActorMatches->Append(EvaluateActorsAndComponents(InOutEvaluationContext.World));
+	}
+#endif
+	EvaluateSourceMatches(InOutEvaluationContext);
+}
+
+void UMovieGraphCollection::EvaluateSourceMatches(FMovieGraphCollectionEvaluationContext& InOutEvaluationContext) const
+{
+	for (FMovieGraphCollectionEvaluationContext::FSourceState& Source : InOutEvaluationContext.Sources)
+	{
+		TSet<FMovieGraphCollectionMatchId> CollectionMatches;
+		TSet<FMovieGraphCollectionMatchId> GroupMatches;
+		TSet<FMovieGraphCollectionMatchId> QueryMatches;
+		for (const UMovieGraphConditionGroup* Group : ConditionGroups)
+		{
+			if (!Group)
+			{
+				continue;
+			}
+
+			GroupMatches.Reset();
+			for (const UMovieGraphConditionGroupQueryBase* Query : Group->GetQueries())
+			{
+				if (Query && Query->IsEnabled())
+				{
+					QueryMatches.Reset();
+					Source.Evaluation->EvaluateQuery(*Query, QueryMatches);
+					UE::MovieGraph::Private::CombineMatches(GroupMatches, QueryMatches, Query->GetOperationType());
+				}
+			}
+			UE::MovieGraph::Private::CombineMatches(CollectionMatches, GroupMatches, Group->GetOperationType());
+		}
+		Source.Matches.Append(CollectionMatches);
+	}
 }
 
 UMovieGraphConditionGroup* UMovieGraphCollection::AddConditionGroup()
