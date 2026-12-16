@@ -22,20 +22,6 @@ static FAutoConsoleVariableRef CVarForceConnectionViewerPriority(
 	TEXT("Force the connection's player controller and viewing pawn as topmost priority.")
 );
 
-bool bAutoRegisterReplicatedProperties = true;
-static FAutoConsoleVariableRef CVarAutoRegisterReplicatedProperties(
-	TEXT("Net.AutoRegisterReplicatedProperties"),
-	bAutoRegisterReplicatedProperties,
-	TEXT("Automatically register replicated variables if they are not registered by the class in GetLifetimeReplicatedProps."), 
-	ECVF_Default);
-
-bool bEnsureForMissingProperties = false;
-static FAutoConsoleVariableRef CVarEnsureForMissingProperties(
-	TEXT("Net.EnsureOnMissingReplicatedPropertiesRegister"),
-	bEnsureForMissingProperties,
-	TEXT("Ensure when we detect a missing replicated property in GetLifetimeReplicatedProps of the class."),
-	ECVF_Default);
-
 /*
  * FastArrays and other custom delta properties may have order dependencies due to callbacks being fired during serialization at which time other custom delta properties have not yet received their state.
  * This cvar toggles the behavior between using the RepIndex of the property or the order of appearance in the lifetime property array filled during a GetLifetimeReplicatedProps() call.

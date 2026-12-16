@@ -2885,21 +2885,9 @@ SIZE_T FReplicationStateDescriptorBuilder::CreateDescriptorsForClass(FResult& Cr
 			RegisteredProperty.SetBit(LifetimeProperty.RepIndex);
 		}
 
-		RegisteredProperty.ForAllUnsetBits([&LifeTimeProperties, InObjectClass](uint32 Index)
+		RegisteredProperty.ForAllUnsetBits([&LifeTimeProperties](uint32 Index)
 		{
 			LifeTimeProperties[Index].RepIndex = static_cast<uint16>(Index);
-
-			if (UE::Net::bAutoRegisterReplicatedProperties == false)
-			{
-				// Never replicate this property when auto-registration is disabled
-				LifeTimeProperties[Index].Condition = COND_Never;
-
-				if (UE::Net::bEnsureForMissingProperties)
-				{
-					ensureMsgf(false, TEXT("Property %s::%s (SourceClass: %s) was not registered in GetLifetimeReplicatedProps. This property will not be replicated. Use DISABLE_REPLICATED_PROPERTY if not replicating was intentional."), 
-							   *GetNameSafe(InObjectClass), *GetNameSafe(InObjectClass->ClassReps[Index].Property), *GetNameSafe(InObjectClass->ClassReps[Index].Property->GetOwnerClass()));
-				}
-			}
 		});
 	}
 

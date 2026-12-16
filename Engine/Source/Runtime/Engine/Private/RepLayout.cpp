@@ -6276,21 +6276,9 @@ void FRepLayout::InitFromClass(
 			RegisteredProperties.SetBit(UserProp.RepIndex);
 		}
 
-		RegisteredProperties.ForAllUnsetBits([&LifetimeProps, InObjectClass](uint32 Index)
+		RegisteredProperties.ForAllUnsetBits([&LifetimeProps](uint32 Index)
 		{
-			const uint32 PropIndex = LifetimeProps.Emplace(FLifetimeProperty(Index));
-
-			// Check if the registration is missing if we don't automatically replicate unregistered variables
-			if (!UE::Net::bAutoRegisterReplicatedProperties)
-			{
-				LifetimeProps[PropIndex].Condition = COND_Never;
-
-				if (UE::Net::bEnsureForMissingProperties)
-				{
-					ensureMsgf(false, TEXT("Property %s::%s (SourceClass: %s) was not registered in GetLifetimeReplicatedProps. This property will not be replicated. Use DISABLE_REPLICATED_PROPERTY if not replicating was intentional."), 
-							   *GetNameSafe(InObjectClass), *GetNameSafe(InObjectClass->ClassReps[Index].Property), *GetNameSafe(InObjectClass->ClassReps[Index].Property->GetOwnerClass()));
-				}
-			}
+			LifetimeProps.Emplace(FLifetimeProperty(Index));
 		});
 	}
 
