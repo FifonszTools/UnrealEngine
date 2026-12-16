@@ -369,6 +369,15 @@ FMorphVertexBuffer& FMorphVertexBufferPool::GetMorphVertexBufferForWriting()
 	return MorphVertexBuffers[CurrentBuffer];
 }
 
+FMorphVertexBuffer* FMorphVertexBufferPool::TryGetMorphVertexBufferForWriting()
+{
+	if (!MorphVertexBuffers[CurrentBuffer].VertexBufferRHI.IsValid())
+	{
+		return nullptr;
+	}
+	return &MorphVertexBuffers[CurrentBuffer];
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 
 class FSkeletalMeshUpdatePacketGPUSkin final : public TSkeletalMeshUpdatePacket<FSkeletalMeshObjectGPUSkin, FDynamicSkelMeshObjectDataGPUSkin>
@@ -1075,9 +1084,8 @@ void FSkeletalMeshObjectGPUSkin::ProcessUpdatedDynamicData(FRHICommandList& RHIC
 				}
 			}
 			// The update is still set to true when transitioning from morphs to no-morphs. We need to clear out the previous buffer contents.
-			else if (bMorphNeedsUpdate && LOD.MorphVertexBufferPool->IsInitialized())
+			else if (bMorphNeedsUpdate && (MorphVertexBuffer = LOD.MorphVertexBufferPool->TryGetMorphVertexBufferForWriting()) != nullptr)
 			{
-				MorphVertexBuffer = &LOD.MorphVertexBufferPool->GetMorphVertexBufferForWriting();
 				MorphVertexBuffer->bNeedsInitialClear = true;
 				bMorphNeedsUpdate = false;
 			}

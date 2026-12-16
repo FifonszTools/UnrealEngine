@@ -354,6 +354,7 @@ public:
 	 */
 	const FMorphVertexBuffer* TryGetMorphVertexBufferForReading(bool bPrevious) const;
 	FMorphVertexBuffer& GetMorphVertexBufferForWriting();
+	FMorphVertexBuffer* TryGetMorphVertexBufferForWriting();
 
 private:
 	/** Resolves which MorphVertexBuffers[] slot a reader should observe */
