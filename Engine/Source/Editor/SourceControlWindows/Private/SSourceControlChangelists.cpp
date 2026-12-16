@@ -973,6 +973,15 @@ void SSourceControlChangelistsWidget::Tick(const FGeometry& AllottedGeometry, co
 	}
 }
 
+static TSharedRef<FUpdatePendingChangelistsStatus, ESPMode::ThreadSafe> MakeRefreshAllChangelistsOperation()
+{
+	TSharedRef<FUpdatePendingChangelistsStatus, ESPMode::ThreadSafe> UpdatePendingChangelistsOperation = ISourceControlOperation::Create<FUpdatePendingChangelistsStatus>();
+	UpdatePendingChangelistsOperation->SetUpdateAllChangelists(true);
+	UpdatePendingChangelistsOperation->SetUpdateFilesStates(true);
+	UpdatePendingChangelistsOperation->SetUpdateShelvedFilesStates(true);
+	return UpdatePendingChangelistsOperation;
+}
+
 void SSourceControlChangelistsWidget::RequestChangelistsRefresh()
 {
 	bool bAnyProviderAvailable = false;
@@ -982,10 +991,7 @@ void SSourceControlChangelistsWidget::RequestChangelistsRefresh()
 		bAnyProviderAvailable = true;
 		StartRefreshStatus();
 
-		TSharedRef<FUpdatePendingChangelistsStatus, ESPMode::ThreadSafe> UpdatePendingChangelistsOperation = ISourceControlOperation::Create<FUpdatePendingChangelistsStatus>();
-		UpdatePendingChangelistsOperation->SetUpdateAllChangelists(true);
-		UpdatePendingChangelistsOperation->SetUpdateFilesStates(true);
-		UpdatePendingChangelistsOperation->SetUpdateShelvedFilesStates(true);
+		TSharedRef<FUpdatePendingChangelistsStatus, ESPMode::ThreadSafe> UpdatePendingChangelistsOperation = MakeRefreshAllChangelistsOperation();
 
 		ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
 		SourceControlProvider.Execute(UpdatePendingChangelistsOperation, EConcurrency::Asynchronous, FSourceControlOperationComplete::CreateSP(this, &SSourceControlChangelistsWidget::OnChangelistsStatusUpdated));
@@ -2591,6 +2597,24 @@ void SSourceControlChangelistsWidget::OnSubmitChangelist()
 		return;
 	}
 
+	ChangelistState = RefreshChangelistStateBeforeSubmit(ChangelistState.ToSharedRef());
+	FText FailureMessage;
+	if (!ChangelistState)
+	{
+		FailureMessage = LOCTEXT("Cannot_Submit_Changelist_No_Longer_Exists", "The changelist no longer exists. It was submitted or deleted outside the editor.");
+	}
+	if (!ChangelistState || !CanSubmitChangelistState(ChangelistState, &FailureMessage))
+	{
+		FNotificationInfo Info(FText::Format(LOCTEXT("Cannot_Submit_Changelist_After_Refresh", "Cannot submit the changelist: {0}"), FailureMessage));
+		Info.ExpireDuration = 8.0f;
+		if (TSharedPtr<SNotificationItem> Notification = FSlateNotificationManager::Get().AddNotification(Info))
+		{
+			Notification->SetCompletionState(SNotificationItem::CS_Fail);
+		}
+		OnRefreshUI(ERefreshFlags::SourceControlChangelists);
+		return;
+	}
+
 	// first check if there is a submit override bound
 	if (ISourceControlModule::GetSubmitOverrides().SubmitOverrideDelegate.IsBound())
 	{
@@ -2775,6 +2799,19 @@ FText SSourceControlChangelistsWidget::GetCanSubmitChangelistToolTip() const
 	return LOCTEXT("SourceControl_SubmitChangeslit_Tooltip", "Submits a changelist");
 }
 
+FSourceControlChangelistStatePtr SSourceControlChangelistsWidget::RefreshChangelistStateBeforeSubmit(const FSourceControlChangelistStateRef& InChangelistState)
+{
+	// A submit override may write the description it is given back to the server, so it must not get one cached before an edit made outside the editor.
+	Execute(LOCTEXT("Updating_Changelist_Before_Submit", "Updating changelist..."), MakeRefreshAllChangelistsOperation(), EConcurrency::Synchronous, FSourceControlOperationComplete());
+
+	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
+	const FSourceControlChangelistRef Changelist = InChangelistState->GetChangelist();
+	const FString Identifier = Changelist->GetIdentifier();
+	const bool bStillListed = SourceControlProvider.GetChangelists(EStateCacheUsage::Use).ContainsByPredicate(
+		[&Identifier](const FSourceControlChangelistRef& Listed) { return Listed->GetIdentifier() == Identifier; });
+	return bStillListed ? SourceControlProvider.GetState(Changelist, EStateCacheUsage::Use) : nullptr;
+}
+
 bool SSourceControlChangelistsWidget::CanSubmitChangelist() const
 {
 	return CanSubmitChangelist(/*OutFailureMessage*/nullptr);
@@ -2782,8 +2819,11 @@ bool SSourceControlChangelistsWidget::CanSubmitChangelist() const
 
 bool SSourceControlChangelistsWidget::CanSubmitChangelist(FText* OutFailureMessage) const
 {
-	FSourceControlChangelistStatePtr Changelist = GetCurrentChangelistState();
+	return CanSubmitChangelistState(GetCurrentChangelistState(), OutFailureMessage);
+}
 
+bool SSourceControlChangelistsWidget::CanSubmitChangelistState(const FSourceControlChangelistStatePtr& Changelist, FText* OutFailureMessage)
+{
 	if (Changelist == nullptr)
 	{
 		if (OutFailureMessage)

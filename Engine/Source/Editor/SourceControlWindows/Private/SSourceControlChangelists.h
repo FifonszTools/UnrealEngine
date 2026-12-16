@@ -158,9 +158,11 @@ private:
 	bool CanDeleteChangelist(FText* OutFailureMessage) const;
 	void OnEditChangelist();
 	void OnSubmitChangelist();
+	FSourceControlChangelistStatePtr RefreshChangelistStateBeforeSubmit(const FSourceControlChangelistStateRef& InChangelistState);
 	FText GetCanSubmitChangelistToolTip() const;
 	bool CanSubmitChangelist() const;
 	bool CanSubmitChangelist(FText* OutFailureMessage) const;
+	static bool CanSubmitChangelistState(const FSourceControlChangelistStatePtr& Changelist, FText* OutFailureMessage);
 	void OnValidateChangelist();
 	bool CanValidateChangelist() const;
 

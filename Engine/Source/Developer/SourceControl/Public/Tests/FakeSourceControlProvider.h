@@ -291,6 +291,15 @@ namespace UE::SourceControl::Testing
 		/// Registers a pending changelist so GetChangelists() and GetState(changelists) report it.
 		SOURCECONTROL_API void AddChangelist(FFakeChangelistData InChangelist);
 
+		/// Changes the description of a registered changelist on the server, as a tool outside the editor does. Like Perforce,
+		/// the provider reports the new description only once a changelists update covering it has run: an FUpdatePendingChangelistsStatus,
+		/// or GetChangelists/GetState(changelists) with ForceUpdate.
+		SOURCECONTROL_API void SetServerChangelistDescription(const FString& Identifier, const FString& Description);
+
+		/// Removes a registered changelist on the server, as a submit or delete outside the editor does. The provider stops
+		/// reporting it once a changelists update covering it has run, as for SetServerChangelistDescription.
+		SOURCECONTROL_API void RemoveServerChangelist(const FString& Identifier);
+
 		/// Identifier and description of the most recent successful FEditChangelist op.
 		FString LastEditedChangelistId;
 		FString LastEditedDescription;
@@ -495,6 +504,13 @@ namespace UE::SourceControl::Testing
 		FName InstanceName;
 		TMap<FString, FFakeSourceControlStateData> StateByFile;
 		TArray<FFakeChangelistData> ChangelistData;
+
+		TMap<FString, FString> PendingServerDescriptionsByChangelistId;
+		TSet<FString> PendingServerRemovalsByChangelistId;
+
+		void ReadAllServerChangelistChanges();
+		void ReadServerChangelistChanges(const TArray<FSourceControlChangelistRef>& InChangelists);
+		void ReadCoveredServerChangelistChanges(TFunctionRef<bool(const FString& Identifier)> IsCovered);
 
 		// Mirrors Perforce: reading changelists or their states with ForceUpdate clears the cached
 		// changelists' files, and only a refresh that requests files states restores them.

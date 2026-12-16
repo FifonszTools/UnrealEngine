@@ -184,11 +184,51 @@ namespace UE::SourceControl::Testing
 		ChangelistData.Add(MoveTemp(InChangelist));
 	}
 
+	void FFakeSourceControlProvider::SetServerChangelistDescription(const FString& Identifier, const FString& Description)
+	{
+		PendingServerDescriptionsByChangelistId.Add(Identifier, Description);
+	}
+
+	void FFakeSourceControlProvider::RemoveServerChangelist(const FString& Identifier)
+	{
+		PendingServerRemovalsByChangelistId.Add(Identifier);
+	}
+
+	void FFakeSourceControlProvider::ReadAllServerChangelistChanges()
+	{
+		ReadCoveredServerChangelistChanges([](const FString&) { return true; });
+	}
+
+	void FFakeSourceControlProvider::ReadServerChangelistChanges(const TArray<FSourceControlChangelistRef>& InChangelists)
+	{
+		ReadCoveredServerChangelistChanges([&InChangelists](const FString& Identifier)
+		{
+			return InChangelists.ContainsByPredicate([&Identifier](const FSourceControlChangelistRef& Changelist) { return Changelist->GetIdentifier() == Identifier; });
+		});
+	}
+
+	void FFakeSourceControlProvider::ReadCoveredServerChangelistChanges(TFunctionRef<bool(const FString& Identifier)> IsCovered)
+	{
+		ChangelistData.RemoveAll([this, &IsCovered](const FFakeChangelistData& Data)
+		{
+			return IsCovered(Data.Identifier) && PendingServerRemovalsByChangelistId.Remove(Data.Identifier) > 0;
+		});
+		for (FFakeChangelistData& Data : ChangelistData)
+		{
+			FString Description;
+			if (IsCovered(Data.Identifier) && PendingServerDescriptionsByChangelistId.RemoveAndCopyValue(Data.Identifier, Description))
+			{
+				Data.Description = MoveTemp(Description);
+			}
+		}
+	}
+
 	TArray<FSourceControlChangelistRef> FFakeSourceControlProvider::GetChangelists(EStateCacheUsage::Type InStateCacheUsage)
 	{
 		if (InStateCacheUsage == EStateCacheUsage::ForceUpdate)
 		{
 			bChangelistFilesLoaded = false;
+			ReadAllServerChangelistChanges();
 		}
 
 		TArray<FSourceControlChangelistRef> Changelists;
@@ -207,6 +247,7 @@ namespace UE::SourceControl::Testing
 		if (InStateCacheUsage == EStateCacheUsage::ForceUpdate)
 		{
 			bChangelistFilesLoaded = false;
+			ReadServerChangelistChanges(InChangelists);
 		}
 
 		OutState.Reset(InChangelists.Num());
@@ -276,6 +317,14 @@ namespace UE::SourceControl::Testing
 			bChangelistFilesLoaded = UpdateOp->ShouldUpdateFilesStates();
 			bLastChangelistsUpdateRequestedFiles = UpdateOp->ShouldUpdateFilesStates();
 			bLastChangelistsUpdateRequestedShelvedFiles = UpdateOp->ShouldUpdateShelvedFilesStates();
+			if (UpdateOp->ShouldUpdateAllChangelists())
+			{
+				ReadAllServerChangelistChanges();
+			}
+			else
+			{
+				ReadServerChangelistChanges(UpdateOp->GetChangelistsToUpdate());
+			}
 		}
 		if (Outcome == ECommandResult::Failed && !FailureErrorMessages.IsEmpty())
 		{
