@@ -16,6 +16,7 @@ public class Buoyancy : ModuleRules
 				"Engine",
 				"Water",
 				"ChaosUserDataPT",
+				"ProceduralMeshComponent",
 			}
 		);
 

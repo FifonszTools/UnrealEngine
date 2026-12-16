@@ -1,0 +1,490 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+// Must match UNiagaraDataInterfaceFluidBodyForces::MaxSlots and the NDIFluidBodyForcesLocal buffer layout and precisions.
+// The buffer starts with the tick header (fluid time and tick count summed on the GPU), then the per slot sums.
+#ifndef NFBF_DEFINES
+#define NFBF_DEFINES
+#define NFBF_MAX_SLOTS 16
+#define NFBF_NUM_HEADER_INTS 2
+#define NFBF_NUM_ATTRIBUTES 64
+#define NFBF_SLOT_OFFSET(Slot) (NFBF_NUM_HEADER_INTS + (Slot) * NFBF_NUM_ATTRIBUTES)
+// The header's ints and the sums of a slot, named as in NDIFluidBodyForcesLocal::Header and ::Attribute. A name with
+// several ints (a vector's components, a set of moments) is their first.
+#define NFBF_HEADER_TICK_TIME 0
+#define NFBF_HEADER_TICK_COUNT 1
+#define NFBF_ATTRIBUTE_IMPULSE 0
+#define NFBF_ATTRIBUTE_ANGULAR_IMPULSE 3
+#define NFBF_ATTRIBUTE_WET_CELLS 6
+#define NFBF_ATTRIBUTE_DRY_CELLS 7
+#define NFBF_ATTRIBUTE_FLUID_VELOCITY 8
+#define NFBF_ATTRIBUTE_WATERPLANE_AREA 11
+#define NFBF_ATTRIBUTE_WATERPLANE_MOMENTS 12
+#define NFBF_ATTRIBUTE_SUBMERGED_MOMENT 15
+#define NFBF_ATTRIBUTE_WATERLINE_HEIGHT 16
+#define NFBF_ATTRIBUTE_WATERLINE_CELLS 17
+#define NFBF_ATTRIBUTE_FAR_FIELD_VELOCITY 18
+#define NFBF_ATTRIBUTE_FAR_FIELD_CELLS 21
+#define NFBF_ATTRIBUTE_FRICTION_IMPULSE 22
+#define NFBF_ATTRIBUTE_FRICTION_ANGULAR_IMPULSE 25
+#define NFBF_ATTRIBUTE_DELTA_VELOCITY 28
+#define NFBF_ATTRIBUTE_DELTA_ANGULAR_VELOCITY 31
+#define NFBF_ATTRIBUTE_IMPLICIT_IMPULSE 34
+#define NFBF_ATTRIBUTE_IMPLICIT_ANGULAR_IMPULSE 37
+#define NFBF_ATTRIBUTE_IMPLICIT_ITERATIONS 40
+#define NFBF_ATTRIBUTE_IMPLICIT_RESIDUAL 41
+#define NFBF_ATTRIBUTE_IMPLICIT_ANGULAR_RESIDUAL 44
+#define NFBF_ATTRIBUTE_IMPLICIT_STEP 47
+#define NFBF_ATTRIBUTE_IMPLICIT_ANGULAR_STEP 50
+#define NFBF_ATTRIBUTE_IMPLICIT_FACE_COUNT 53
+#define NFBF_ATTRIBUTE_IMPLICIT_OUT_OF_RANGE 54
+#define NFBF_ATTRIBUTE_FAR_FIELD_SURFACE_HEIGHT 55
+#define NFBF_ATTRIBUTE_FAR_FIELD_SURFACE_CELLS 56
+#define NFBF_ATTRIBUTE_FAR_FIELD_SURFACE_POSITION 57
+#define NFBF_ATTRIBUTE_FAR_FIELD_SURFACE_MOMENTS 59
+#define NFBF_TIME_PRECISION 1000000.0
+#define NFBF_VELOCITY_PRECISION 100.0
+#define NFBF_FAR_FIELD_VELOCITY_PRECISION 10.0
+#define NFBF_FRICTION_FORCE_PRECISION 100.0
+#define NFBF_FRICTION_TORQUE_PRECISION 10.0
+#define NFBF_AREA_PRECISION 10.0
+#define NFBF_MOMENT_PRECISION 1.0
+#define NFBF_HEIGHT_PRECISION 10.0
+#define NFBF_SURFACE_POSITION_PRECISION 10.0
+#define NFBF_SURFACE_MOMENT_PRECISION 10.0
+#define NFBF_DELTA_VELOCITY_PRECISION 10000.0
+#define NFBF_DELTA_ANGULAR_VELOCITY_PRECISION 100000.0
+#define NFBF_STEP_PRECISION 10000.0
+// The box the sums' precisions are sized for (a 122 x 46 x 12 cm board): its volume, cm^3, and its largest half extent, cm
+#define NFBF_REFERENCE_VOLUME 67344.0
+#define NFBF_REFERENCE_REACH 61.0
+
+// Free functions go inside the guard: a shader with several of these data interfaces must declare them once.
+
+// Into the frame of a unit quaternion: rotates by its conjugate
+float3 NFBF_Unrotate(float4 Quat, float3 Vector)
+{
+	return Vector + 2.0 * cross(-Quat.xyz, cross(-Quat.xyz, Vector) + Quat.w * Vector);
+}
+
+// A box's mean length along a direction given in its own frame (its volume over the area it shows that direction):
+// the box's length for a board that runs straight, its width for one that slides beam-on
+float NFBF_BoxLengthAlong(float3 BoxDirection, float3 Extent)
+{
+	return 2.0 / max(dot(abs(BoxDirection), 1.0 / Extent), 1e-6);
+}
+
+// ITTC-57 flat-plate friction coefficient. The Reynolds number is clamped so the coefficient stays finite at a crawl.
+float NFBF_FrictionCoefficient(float Speed, float Length, float KinematicViscosity)
+{
+	const float Reynolds = max(Speed * Length / KinematicViscosity, 1e4);
+	const float LogTerm = log10(Reynolds) - 2.0;
+	return 0.075 / (LogTerm * LogTerm);
+}
+#endif
+
+int				{ParameterName}_NumSlots;
+float			{ParameterName}_ForcePrecision;
+float			{ParameterName}_TorquePrecision;
+float			{ParameterName}_FarFieldBandMinCells;
+float			{ParameterName}_FarFieldBandMaxCells;
+float			{ParameterName}_SkinFrictionScale;
+float			{ParameterName}_KinematicViscosity;
+float			{ParameterName}_HeaveDampingRatio;
+float			{ParameterName}_TiltDampingRatio;
+float4			{ParameterName}_SlotCenterRadius[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotBoxCenter[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotBoxRotation[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotBoxExtent[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotLinearVelocity[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotAngularVelocity[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotFarFieldVelocity[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotMassInertia[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotMassRotation[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotExternalAcceleration[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotAddedMass[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotAddedInertia[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotStiffness[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotSurfaceVelocity[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotSurfaceAngularVelocity[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotVelocityGain[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotAngularVelocityGain[NFBF_MAX_SLOTS];
+float4			{ParameterName}_SlotSurfaceSumShift[NFBF_MAX_SLOTS];
+RWBuffer<int>	{ParameterName}_ForceBuffer;
+
+// The sums are int32 and their precisions are sized for a small body. A bigger one gets coarser counts: forces by the
+// volume of its box (the water it can displace, whatever it weighs), lengths by its reach (areas by the square, second
+// moments by the fourth power), so that a big hull's sums stay as far inside the range as a board's.
+// NDIFluidBodyForcesLocal::FSlotScales divides them out again.
+float GetSlotForceScale_{ParameterName}(int Slot)
+{
+	const float3 Extent = {ParameterName}_SlotBoxExtent[Slot].xyz;
+	return min(1.0, NFBF_REFERENCE_VOLUME / max(8.0 * Extent.x * Extent.y * Extent.z, 1.0));
+}
+
+float GetSlotLengthScale_{ParameterName}(int Slot)
+{
+	const float3 Extent = {ParameterName}_SlotBoxExtent[Slot].xyz;
+	return min(1.0, NFBF_REFERENCE_REACH / max(max(Extent.x, Extent.y), max(Extent.z, 1.0)));
+}
+
+void GetNumSlots_{ParameterName}(out int OutNumSlots)
+{
+	OutNumSlots = {ParameterName}_NumSlots;
+}
+
+void GetSlotBounds_{ParameterName}(in int Slot, out bool OutValid, out float3 OutCenterOfMass, out float OutRadius)
+{
+	// An empty slot has a negative radius
+	const float4 CenterRadius = (Slot >= 0 && Slot < {ParameterName}_NumSlots) ? {ParameterName}_SlotCenterRadius[Slot] : float4(0, 0, 0, -1);
+	OutValid = CenterRadius.w >= 0;
+	OutCenterOfMass = CenterRadius.xyz;
+	OutRadius = max(CenterRadius.w, 0);
+}
+
+// The band of fluid outside each body's bounding box that the far-field velocity is averaged over, in cells
+void GetFarFieldBand_{ParameterName}(out float OutMinCells, out float OutMaxCells)
+{
+	OutMinCells = {ParameterName}_FarFieldBandMinCells;
+	OutMaxCells = {ParameterName}_FarFieldBandMaxCells;
+}
+
+// Signed distance from a simulation space position to the slot's oriented bounding box, negative inside; far away for an
+// empty slot
+void GetSlotBoxDistance_{ParameterName}(in int Slot, in float3 Position, out float OutDistance)
+{
+	OutDistance = 1e30;
+	if (Slot >= 0 && Slot < {ParameterName}_NumSlots && {ParameterName}_SlotCenterRadius[Slot].w >= 0)
+	{
+		const float3 Offset = Position - {ParameterName}_SlotBoxCenter[Slot].xyz;
+		const float3 Local = NFBF_Unrotate({ParameterName}_SlotBoxRotation[Slot], Offset);
+		const float3 Outside = abs(Local) - {ParameterName}_SlotBoxExtent[Slot].xyz;
+		OutDistance = length(max(Outside, 0.0)) + min(max(Outside.x, max(Outside.y, Outside.z)), 0.0);
+	}
+}
+
+// Call once per tick (from one thread) with the tick's fluid time step, so the readback knows the fluid time the sums cover.
+// The sum is in microseconds and a tick adds at least one: a readback whose ticks add up to no time is dropped whole,
+// and one with a tick in it must not be.
+void AccumulateTick_{ParameterName}(in float DeltaTime, out bool OutSuccess)
+{
+	OutSuccess = DeltaTime > 0;
+	if (OutSuccess)
+	{
+		InterlockedAdd({ParameterName}_ForceBuffer[NFBF_HEADER_TICK_TIME], max(int(round(DeltaTime * NFBF_TIME_PRECISION)), 1));
+		InterlockedAdd({ParameterName}_ForceBuffer[NFBF_HEADER_TICK_COUNT], 1);
+	}
+}
+
+void AccumulateSlotForce_{ParameterName}(in int Slot, in float3 Force, in float3 Torque, in float DeltaTime, out bool OutSuccess)
+{
+	OutSuccess = Slot >= 0 && Slot < {ParameterName}_NumSlots;
+	if (OutSuccess)
+	{
+		// Sum impulses with each tick's own time step, so that ticks batched into one frame add up correctly
+		const float ForceScale = GetSlotForceScale_{ParameterName}(Slot);
+		const float LengthScale = GetSlotLengthScale_{ParameterName}(Slot);
+		const int3 FixedForce = int3(round(Force * (DeltaTime * {ParameterName}_ForcePrecision * ForceScale)));
+		const int3 FixedTorque = int3(round(Torque * (DeltaTime * {ParameterName}_TorquePrecision * ForceScale * LengthScale)));
+		const int Offset = NFBF_SLOT_OFFSET(Slot);
+
+		InterlockedAdd({ParameterName}_ForceBuffer[Offset + NFBF_ATTRIBUTE_IMPULSE + 0], FixedForce.x);
+		InterlockedAdd({ParameterName}_ForceBuffer[Offset + NFBF_ATTRIBUTE_IMPULSE + 1], FixedForce.y);
+		InterlockedAdd({ParameterName}_ForceBuffer[Offset + NFBF_ATTRIBUTE_IMPULSE + 2], FixedForce.z);
+		InterlockedAdd({ParameterName}_ForceBuffer[Offset + NFBF_ATTRIBUTE_ANGULAR_IMPULSE + 0], FixedTorque.x);
+		InterlockedAdd({ParameterName}_ForceBuffer[Offset + NFBF_ATTRIBUTE_ANGULAR_IMPULSE + 1], FixedTorque.y);
+		InterlockedAdd({ParameterName}_ForceBuffer[Offset + NFBF_ATTRIBUTE_ANGULAR_IMPULSE + 2], FixedTorque.z);
+	}
+}
+
+// The caller sums the moments over the cell's solid faces at their own centroids (see ComputeHydrostaticStiffness):
+// WaterplaneArea = sum(s.z), WaterplaneMoments = sum((y^2, x^2, x y) s.z), SubmergedMoment = sum(z^2 / 2 s.z)
+void AccumulateSlotWetCell_{ParameterName}(in int Slot, in float WaterplaneArea, in float3 WaterplaneMoments, in float SubmergedMoment, in float3 FluidVelocity, out bool OutSuccess)
+{
+	OutSuccess = Slot >= 0 && Slot < {ParameterName}_NumSlots;
+	if (OutSuccess)
+	{
+		const int3 FixedVelocity = int3(round(FluidVelocity * NFBF_VELOCITY_PRECISION));
+		const float AreaScale = GetSlotLengthScale_{ParameterName}(Slot) * GetSlotLengthScale_{ParameterName}(Slot);
+		const float MomentScale = AreaScale * AreaScale;
+		const int FixedArea = int(round(WaterplaneArea * (NFBF_AREA_PRECISION * AreaScale)));
+		const int3 FixedMoments = int3(round(WaterplaneMoments * (NFBF_MOMENT_PRECISION * MomentScale)));
+		const int FixedSubmergedMoment = int(round(SubmergedMoment * (NFBF_MOMENT_PRECISION * MomentScale)));
+		const int BufferOffset = NFBF_SLOT_OFFSET(Slot);
+
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_WET_CELLS], 1);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FLUID_VELOCITY + 0], FixedVelocity.x);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FLUID_VELOCITY + 1], FixedVelocity.y);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FLUID_VELOCITY + 2], FixedVelocity.z);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_WATERPLANE_AREA], FixedArea);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_WATERPLANE_MOMENTS + 0], FixedMoments.x);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_WATERPLANE_MOMENTS + 1], FixedMoments.y);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_WATERPLANE_MOMENTS + 2], FixedMoments.z);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_SUBMERGED_MOMENT], FixedSubmergedMoment);
+	}
+}
+
+void AccumulateSlotWaterline_{ParameterName}(in int Slot, in float Height, out bool OutSuccess)
+{
+	OutSuccess = Slot >= 0 && Slot < {ParameterName}_NumSlots;
+	if (OutSuccess)
+	{
+		const float HeightScale = NFBF_HEIGHT_PRECISION * GetSlotLengthScale_{ParameterName}(Slot);
+		const int BufferOffset = NFBF_SLOT_OFFSET(Slot);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_WATERLINE_HEIGHT], int(round(Height * HeightScale)));
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_WATERLINE_CELLS], 1);
+	}
+}
+
+void AccumulateSlotDryCell_{ParameterName}(in int Slot, out bool OutSuccess)
+{
+	OutSuccess = Slot >= 0 && Slot < {ParameterName}_NumSlots;
+	if (OutSuccess)
+	{
+		InterlockedAdd({ParameterName}_ForceBuffer[NFBF_SLOT_OFFSET(Slot) + NFBF_ATTRIBUTE_DRY_CELLS], 1);
+	}
+}
+
+// A fluid cell inside the far-field band of the slot's body (GetSlotBoxDistance between the GetFarFieldBand limits times
+// the cell size): its velocity goes into the mean the drag is relative to
+void AccumulateSlotFarFieldCell_{ParameterName}(in int Slot, in float3 FluidVelocity, out bool OutSuccess)
+{
+	OutSuccess = Slot >= 0 && Slot < {ParameterName}_NumSlots;
+	if (OutSuccess)
+	{
+		const int3 FixedVelocity = int3(round(FluidVelocity * NFBF_FAR_FIELD_VELOCITY_PRECISION));
+		const int BufferOffset = NFBF_SLOT_OFFSET(Slot);
+
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FAR_FIELD_VELOCITY + 0], FixedVelocity.x);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FAR_FIELD_VELOCITY + 1], FixedVelocity.y);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FAR_FIELD_VELOCITY + 2], FixedVelocity.z);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FAR_FIELD_CELLS], 1);
+	}
+}
+
+// A cell of the slot's far-field band whose upper neighbor is empty: the free surface is at that neighbor's center
+// (where the pressure solve puts zero pressure), Offset from the slot's center of mass. The sums are those of a least
+// squares plane through these points: the height and the slopes of the water surface around the body. They are taken
+// about where the center of mass was at the first tick the slot's sums hold (SlotSurfaceSumShift is this tick's center
+// of mass from there), so the points of every tick of a readback are in one frame while the body moves.
+void AccumulateSlotFarFieldSurface_{ParameterName}(in int Slot, in float3 Offset, out bool OutSuccess)
+{
+	OutSuccess = Slot >= 0 && Slot < {ParameterName}_NumSlots;
+	if (OutSuccess)
+	{
+		const float LengthScale = GetSlotLengthScale_{ParameterName}(Slot);
+		const float HeightScale = NFBF_HEIGHT_PRECISION * LengthScale;
+		const float PositionScale = NFBF_SURFACE_POSITION_PRECISION * LengthScale;
+		const float MomentScale = NFBF_SURFACE_MOMENT_PRECISION * LengthScale * LengthScale;
+		const int BufferOffset = NFBF_SLOT_OFFSET(Slot);
+		const float3 Point = Offset + {ParameterName}_SlotSurfaceSumShift[Slot].xyz;
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FAR_FIELD_SURFACE_HEIGHT], int(round(Point.z * HeightScale)));
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FAR_FIELD_SURFACE_CELLS], 1);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FAR_FIELD_SURFACE_POSITION + 0], int(round(Point.x * PositionScale)));
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FAR_FIELD_SURFACE_POSITION + 1], int(round(Point.y * PositionScale)));
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FAR_FIELD_SURFACE_MOMENTS + 0], int(round(Point.x * Point.x * MomentScale)));
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FAR_FIELD_SURFACE_MOMENTS + 1], int(round(Point.y * Point.y * MomentScale)));
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FAR_FIELD_SURFACE_MOMENTS + 2], int(round(Point.x * Point.y * MomentScale)));
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FAR_FIELD_SURFACE_MOMENTS + 3], int(round(Point.x * Point.z * MomentScale)));
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FAR_FIELD_SURFACE_MOMENTS + 4], int(round(Point.y * Point.z * MomentScale)));
+	}
+}
+
+// Skin friction on one wetted facet, dyne (the fluid's implicit density of 1 g/cm^3, like the pressure force): ITTC-57
+// flat-plate friction on the body's length along the flow, on the tangential part of the water's velocity (the previous
+// readback's far field) relative to the facet's own velocity. The flow drags the body along. HullPoint is relative to
+// the slot's center of mass, SolidFaceArea the cell's solid face area vector from the fluid into the body.
+float3 GetSlotSkinFriction_{ParameterName}(int Slot, float3 HullPoint, float3 SolidFaceArea)
+{
+	const float Area = length(SolidFaceArea);
+	const float4 FarField = {ParameterName}_SlotFarFieldVelocity[Slot];
+	const float3 FluidVelocity = FarField.w > 0 ? FarField.xyz : float3(0, 0, 0);
+	const float3 SurfaceVelocity = {ParameterName}_SlotLinearVelocity[Slot].xyz + cross({ParameterName}_SlotAngularVelocity[Slot].xyz, HullPoint);
+	const float3 Relative = FluidVelocity - SurfaceVelocity;
+	const float3 Normal = SolidFaceArea / max(Area, 1e-6);
+	const float3 Tangential = Relative - dot(Relative, Normal) * Normal;
+	const float Speed = length(Tangential);
+
+	float3 Force = float3(0, 0, 0);
+	if (Area > 0 && Speed > 1e-3)
+	{
+		// The Reynolds number is the whole relative flow's, over the box's length along it; only the force is the
+		// tangential part's
+		const float RelativeSpeed = length(Relative);
+		const float3 BoxFlowDirection = NFBF_Unrotate({ParameterName}_SlotBoxRotation[Slot], Relative / max(RelativeSpeed, 1e-6));
+		const float Length = NFBF_BoxLengthAlong(BoxFlowDirection, max({ParameterName}_SlotBoxExtent[Slot].xyz, 1e-3));
+		const float Coefficient = NFBF_FrictionCoefficient(RelativeSpeed, Length, {ParameterName}_KinematicViscosity);
+		Force = (0.5 * Coefficient * {ParameterName}_SkinFrictionScale * Speed * Area) * Tangential;
+	}
+	return Force;
+}
+
+// Adds one wetted facet's skin friction (GetSlotSkinFriction) to the slot's friction sums. A facet's friction is
+// thousands of times smaller than its pressure force, so it gets its own fixed point.
+void AccumulateSlotSkinFriction_{ParameterName}(in int Slot, in float3 HullPoint, in float3 SolidFaceArea, in float DeltaTime, out bool OutSuccess)
+{
+	OutSuccess = Slot >= 0 && Slot < {ParameterName}_NumSlots;
+	if (OutSuccess && {ParameterName}_SkinFrictionScale > 0)
+	{
+		const float3 Force = GetSlotSkinFriction_{ParameterName}(Slot, HullPoint, SolidFaceArea);
+		const float3 Torque = cross(HullPoint, Force);
+		// Friction goes with the wetted area, its torque with the area times the reach
+		const float LengthScale = GetSlotLengthScale_{ParameterName}(Slot);
+		const float AreaScale = LengthScale * LengthScale;
+		const int3 FixedForce = int3(round(Force * (DeltaTime * NFBF_FRICTION_FORCE_PRECISION * AreaScale)));
+		const int3 FixedTorque = int3(round(Torque * (DeltaTime * NFBF_FRICTION_TORQUE_PRECISION * AreaScale * LengthScale)));
+		const int BufferOffset = NFBF_SLOT_OFFSET(Slot);
+
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FRICTION_IMPULSE + 0], FixedForce.x);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FRICTION_IMPULSE + 1], FixedForce.y);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FRICTION_IMPULSE + 2], FixedForce.z);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FRICTION_ANGULAR_IMPULSE + 0], FixedTorque.x);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FRICTION_ANGULAR_IMPULSE + 1], FixedTorque.y);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_FRICTION_ANGULAR_IMPULSE + 2], FixedTorque.z);
+	}
+}
+
+void GetSlotPose_{ParameterName}(in int Slot, out bool OutValid, out float4 OutRotation, out float3 OutBoxCenter, out float3 OutBoxExtent)
+{
+	OutValid = Slot >= 0 && Slot < {ParameterName}_NumSlots && {ParameterName}_SlotCenterRadius[Slot].w >= 0;
+	OutRotation = OutValid ? {ParameterName}_SlotBoxRotation[Slot] : float4(0, 0, 0, 1);
+	OutBoxCenter = OutValid ? {ParameterName}_SlotBoxCenter[Slot].xyz : float3(0, 0, 0);
+	OutBoxExtent = OutValid ? {ParameterName}_SlotBoxExtent[Slot].xyz : float3(0, 0, 0);
+}
+
+void GetSlotVelocity_{ParameterName}(in int Slot, out float3 OutLinearVelocity, out float3 OutAngularVelocity)
+{
+	const bool bValid = Slot >= 0 && Slot < {ParameterName}_NumSlots && {ParameterName}_SlotCenterRadius[Slot].w >= 0;
+	OutLinearVelocity = bValid ? {ParameterName}_SlotLinearVelocity[Slot].xyz : float3(0, 0, 0);
+	OutAngularVelocity = bValid ? {ParameterName}_SlotAngularVelocity[Slot].xyz : float3(0, 0, 0);
+}
+
+// Mass properties for the implicit coupling in the fluid's units: mass (g), inertia about the body's mass axes (g cm^2)
+// with their world rotation, the acceleration the body would have out of the fluid (cm/s^2), and the added mass and
+// inertia estimates (body axes, g and g cm^2) from the previous readback
+void GetSlotMassProperties_{ParameterName}(in int Slot, out float OutMass, out float3 OutInertia, out float4 OutInertiaRotation, out float3 OutExternalAcceleration, out float3 OutAddedMass, out float3 OutAddedInertia)
+{
+	const bool bValid = Slot >= 0 && Slot < {ParameterName}_NumSlots && {ParameterName}_SlotCenterRadius[Slot].w >= 0;
+	const float4 MassInertia = bValid ? {ParameterName}_SlotMassInertia[Slot] : float4(0, 0, 0, 0);
+	OutMass = MassInertia.w;
+	OutInertia = MassInertia.xyz;
+	OutInertiaRotation = bValid ? {ParameterName}_SlotMassRotation[Slot] : float4(0, 0, 0, 1);
+	OutExternalAcceleration = bValid ? {ParameterName}_SlotExternalAcceleration[Slot].xyz : float3(0, 0, 0);
+	OutAddedMass = bValid ? {ParameterName}_SlotAddedMass[Slot].xyz : float3(0, 0, 0);
+	OutAddedInertia = bValid ? {ParameterName}_SlotAddedInertia[Slot].xyz : float3(0, 0, 0);
+}
+
+// The fluid's heave and tilt damping ratios (fractions of critical), for the implicit damping in the body solve
+void GetDampingRatios_{ParameterName}(out float OutHeaveDampingRatio, out float OutTiltDampingRatio)
+{
+	OutHeaveDampingRatio = {ParameterName}_HeaveDampingRatio;
+	OutTiltDampingRatio = {ParameterName}_TiltDampingRatio;
+}
+
+// How the water surface around the slot's body moved up to the previous readback, world axes: the rate it rose with
+// (cm/s) and the rate it tilted with about X and Y (rad/s). The body solve's damping and latency force act on the
+// body's motion against it. Zero until that has been measured.
+void GetSlotSurfaceMotion_{ParameterName}(in int Slot, out float3 OutVelocity, out float3 OutAngularVelocity)
+{
+	const bool bValid = Slot >= 0 && Slot < {ParameterName}_NumSlots && {ParameterName}_SlotCenterRadius[Slot].w >= 0;
+	OutVelocity = bValid ? {ParameterName}_SlotSurfaceVelocity[Slot].xyz : float3(0, 0, 0);
+	OutAngularVelocity = bValid ? {ParameterName}_SlotSurfaceAngularVelocity[Slot].xyz : float3(0, 0, 0);
+}
+
+// How many frames behind the fluid the physics thread is: the lag of the result it is applying to the slot's body, 0
+// when it applies none and for a body a contact holds. With a lag the implicit solve starts each step from the velocity
+// it solved that many steps back, with 0 from the velocity the body was captured with.
+void GetSlotResultLag_{ParameterName}(in int Slot, out int OutLagFrames)
+{
+	const bool bValid = Slot >= 0 && Slot < {ParameterName}_NumSlots && {ParameterName}_SlotCenterRadius[Slot].w >= 0;
+	OutLagFrames = bValid ? int({ParameterName}_SlotExternalAcceleration[Slot].w) : 0;
+}
+
+// What the physics thread measured the slot's body gaining from outside since the previous tick, world axes (cm/s,
+// rad/s): its velocity change beyond the fluid's, gravity's and that of the forces the solve is told (pushes, impacts).
+// The implicit solve adds it to the velocity it starts from. Zero for a body a contact holds.
+void GetSlotVelocityGain_{ParameterName}(in int Slot, out float3 OutVelocityGain, out float3 OutAngularVelocityGain)
+{
+	const bool bValid = Slot >= 0 && Slot < {ParameterName}_NumSlots && {ParameterName}_SlotCenterRadius[Slot].w >= 0;
+	OutVelocityGain = bValid ? {ParameterName}_SlotVelocityGain[Slot].xyz : float3(0, 0, 0);
+	OutAngularVelocityGain = bValid ? {ParameterName}_SlotAngularVelocityGain[Slot].xyz : float3(0, 0, 0);
+}
+
+// The hydrostatic stiffness of the slot's body from the previous readback, in the fluid's units: heave -dFz/dz (g/s^2)
+// and tilt -dT/dTheta about the world X and Y axes with the cross term (g cm^2/s^2). Times the distance the body moves
+// over the readback latency it is the force change the result will meet when it lands, which the body solve takes as
+// an external force.
+void GetSlotStiffness_{ParameterName}(in int Slot, out float OutHeaveStiffness, out float3 OutTiltStiffness)
+{
+	const bool bValid = Slot >= 0 && Slot < {ParameterName}_NumSlots && {ParameterName}_SlotCenterRadius[Slot].w >= 0;
+	const float4 Stiffness = bValid ? {ParameterName}_SlotStiffness[Slot] : float4(0, 0, 0, 0);
+	OutHeaveStiffness = Stiffness.w;
+	OutTiltStiffness = Stiffness.xyz;
+}
+
+// The implicit coupling's result for the slot's body this tick, from one thread per body: the velocity the solve ended
+// the body with less the velocity it was captured with, the pressure force the solve ended with, summed as an impulse
+// like AccumulateSlotForce, and the solve iterations the body went through (with zero the physics thread applies
+// nothing). The velocity change and the iterations are stored, not summed: of several ticks in one readback the last is
+// the one that goes with the slot table the readback travels with.
+void AccumulateSlotDeltaVelocity_{ParameterName}(in int Slot, in float3 DeltaVelocity, in float3 DeltaAngularVelocity, in float3 Force, in float3 Torque, in int Iterations, in float DeltaTime, out bool OutSuccess)
+{
+	OutSuccess = Slot >= 0 && Slot < {ParameterName}_NumSlots;
+	if (OutSuccess)
+	{
+		const int3 FixedDeltaVelocity = int3(round(DeltaVelocity * NFBF_DELTA_VELOCITY_PRECISION));
+		const int3 FixedDeltaAngularVelocity = int3(round(DeltaAngularVelocity * NFBF_DELTA_ANGULAR_VELOCITY_PRECISION));
+		const float ForceScale = GetSlotForceScale_{ParameterName}(Slot);
+		const float LengthScale = GetSlotLengthScale_{ParameterName}(Slot);
+		const int3 FixedForce = int3(round(Force * (DeltaTime * {ParameterName}_ForcePrecision * ForceScale)));
+		const int3 FixedTorque = int3(round(Torque * (DeltaTime * {ParameterName}_TorquePrecision * ForceScale * LengthScale)));
+		const int BufferOffset = NFBF_SLOT_OFFSET(Slot);
+
+		{ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_DELTA_VELOCITY + 0] = FixedDeltaVelocity.x;
+		{ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_DELTA_VELOCITY + 1] = FixedDeltaVelocity.y;
+		{ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_DELTA_VELOCITY + 2] = FixedDeltaVelocity.z;
+		{ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_DELTA_ANGULAR_VELOCITY + 0] = FixedDeltaAngularVelocity.x;
+		{ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_DELTA_ANGULAR_VELOCITY + 1] = FixedDeltaAngularVelocity.y;
+		{ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_DELTA_ANGULAR_VELOCITY + 2] = FixedDeltaAngularVelocity.z;
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_IMPULSE + 0], FixedForce.x);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_IMPULSE + 1], FixedForce.y);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_IMPULSE + 2], FixedForce.z);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_ANGULAR_IMPULSE + 0], FixedTorque.x);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_ANGULAR_IMPULSE + 1], FixedTorque.y);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_ANGULAR_IMPULSE + 2], FixedTorque.z);
+		{ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_ITERATIONS] = max(Iterations, 0);
+	}
+}
+
+// How the implicit solve's last pass ended for the slot's body, next to AccumulateSlotDeltaVelocity: the residual of
+// its update and the faces that pushed, which are the last tick's like the velocity change they belong to, and the
+// relaxation step per axis, summed over the ticks of a readback. A face count of -1 says the solve's force left the
+// range of its sums (a pressure spike it dropped): no face pushed, and the tick is counted for the physics thread's
+// warning.
+void AccumulateSlotConvergence_{ParameterName}(in int Slot, in float3 Residual, in float3 AngularResidual, in float3 Step, in float3 AngularStep, in int FaceCount, out bool OutSuccess)
+{
+	OutSuccess = Slot >= 0 && Slot < {ParameterName}_NumSlots;
+	if (OutSuccess)
+	{
+		const int3 FixedResidual = int3(round(Residual * NFBF_DELTA_VELOCITY_PRECISION));
+		const int3 FixedAngularResidual = int3(round(AngularResidual * NFBF_DELTA_ANGULAR_VELOCITY_PRECISION));
+		const int3 FixedStep = int3(round(Step * NFBF_STEP_PRECISION));
+		const int3 FixedAngularStep = int3(round(AngularStep * NFBF_STEP_PRECISION));
+		const int BufferOffset = NFBF_SLOT_OFFSET(Slot);
+
+		{ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_RESIDUAL + 0] = FixedResidual.x;
+		{ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_RESIDUAL + 1] = FixedResidual.y;
+		{ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_RESIDUAL + 2] = FixedResidual.z;
+		{ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_ANGULAR_RESIDUAL + 0] = FixedAngularResidual.x;
+		{ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_ANGULAR_RESIDUAL + 1] = FixedAngularResidual.y;
+		{ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_ANGULAR_RESIDUAL + 2] = FixedAngularResidual.z;
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_STEP + 0], FixedStep.x);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_STEP + 1], FixedStep.y);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_STEP + 2], FixedStep.z);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_ANGULAR_STEP + 0], FixedAngularStep.x);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_ANGULAR_STEP + 1], FixedAngularStep.y);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_ANGULAR_STEP + 2], FixedAngularStep.z);
+		{ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_FACE_COUNT] = max(FaceCount, 0);
+		InterlockedAdd({ParameterName}_ForceBuffer[BufferOffset + NFBF_ATTRIBUTE_IMPLICIT_OUT_OF_RANGE], FaceCount < 0 ? 1 : 0);
+	}
+}
