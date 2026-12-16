@@ -78,6 +78,15 @@ bool AddBoolMemberVariable(FName VariableName);
 /** Builds TestBP with WidgetA and WidgetB, each with one graph write to Visibility. */
 void BuildTwoWidgetsWithVisibilityWrites();
 
+/** Builds and compiles TestBP with one variable TextBlock, "Label", as its root. */
+void BuildParentWithLabel();
+
+/** Creates and compiles a Widget Blueprint that derives from the compiled ParentBlueprint and adds no widgets. */
+UWidgetBlueprint* MakeChildWidgetBlueprint(const UWidgetBlueprint* ParentBlueprint);
+
+/** Wires the EventName override in Blueprint's event graph to a SetVisibility call on "Label". */
+bool AddLabelVisibilitySetter(UWidgetBlueprint* Blueprint, FName EventName);
+
 END_DEFINE_SPEC(FWidgetPropertyTracerTest)
 
 UK2Node_VariableGet* FWidgetPropertyTracerTest::AddSelfVariableGetNode(UEdGraph* Graph, FName VariableName)
@@ -192,6 +201,44 @@ void FWidgetPropertyTracerTest::BuildTwoWidgetsWithVisibilityWrites()
 	CallNodeB->FindPin(UEdGraphSchema_K2::PN_Self)->MakeLinkTo(GetB->GetValuePin());
 	UK2Node_Event* ConstructEvent = AddOverrideEventNode(EventGraph, TEXT("Construct"), UUserWidget::StaticClass());
 	ConstructEvent->FindPin(UEdGraphSchema_K2::PN_Then)->MakeLinkTo(CallNodeB->FindPin(UEdGraphSchema_K2::PN_Execute));
+}
+
+void FWidgetPropertyTracerTest::BuildParentWithLabel()
+{
+	TestBP = UE::UMGEditor::Tests::MakeEmptyWidgetBlueprintForTest(TEXT("WBP_TracerParent_"), TestCounter);
+	UTextBlock* Label = TestBP->WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("Label"));
+	TestBP->WidgetTree->RootWidget = Label;
+	Label->bIsVariable = true;
+	FKismetEditorUtilities::CompileBlueprint(TestBP);
+}
+
+bool FWidgetPropertyTracerTest::AddLabelVisibilitySetter(UWidgetBlueprint* Blueprint, FName EventName)
+{
+	UEdGraph* EventGraph = Blueprint && Blueprint->UbergraphPages.Num() > 0 ? ToRawPtr(Blueprint->UbergraphPages[0]) : nullptr;
+	if (!EventGraph)
+	{
+		return false;
+	}
+	UK2Node_VariableGet* LabelGet = AddSelfVariableGetNode(EventGraph, TEXT("Label"));
+	UK2Node_CallFunction* CallNode = AddCallFunctionNode(EventGraph, UWidget::StaticClass()->FindFunctionByName(TEXT("SetVisibility")));
+	CallNode->FindPin(UEdGraphSchema_K2::PN_Self)->MakeLinkTo(LabelGet->GetValuePin());
+	UK2Node_Event* Event = AddOverrideEventNode(EventGraph, EventName, UUserWidget::StaticClass());
+	Event->FindPin(UEdGraphSchema_K2::PN_Then)->MakeLinkTo(CallNode->FindPin(UEdGraphSchema_K2::PN_Execute));
+	return true;
+}
+
+UWidgetBlueprint* FWidgetPropertyTracerTest::MakeChildWidgetBlueprint(const UWidgetBlueprint* ParentBlueprint)
+{
+	const FString ChildName = FString::Printf(TEXT("WBP_TracerChild_%d"), TestCounter++);
+	UPackage* ChildPackage = CreatePackage(*(UE::UMGEditor::Tests::TestMountPoint / ChildName));
+	UWidgetBlueprint* ChildBlueprint = UWidgetBlueprintEditorSubsystem::CreateWidgetBlueprint(
+		ChildPackage, FName(*ChildName), BPTYPE_Normal,
+		TSubclassOf<UUserWidget>(ParentBlueprint->GeneratedClass.Get()), nullptr, NAME_None, /*bRegisterAndCompile=*/false);
+	if (ChildBlueprint)
+	{
+		FKismetEditorUtilities::CompileBlueprint(ChildBlueprint);
+	}
+	return ChildBlueprint;
 }
 
 void FWidgetPropertyTracerTest::Define()
@@ -1179,6 +1226,102 @@ void FWidgetPropertyTracerTest::Define()
 				TestTrue(TEXT("names the bound function"), LegacyEntry->SourceDetail.Contains(TEXT("GetSoloText")));
 				TestTrue(TEXT("no static value, since it is computed at runtime"), LegacyEntry->ExportedValue.IsEmpty());
 			}
+		});
+
+		It("traces a child Widget Blueprint's inherited widget through the parent's designer value", [this]()
+		{
+			BuildParentWithLabel();
+			CastChecked<UTextBlock>(TestBP->WidgetTree->FindWidget(TEXT("Label")))->SetVisibility(ESlateVisibility::Hidden);
+			const UWidgetBlueprint* ChildBP = MakeChildWidgetBlueprint(TestBP);
+			TestNotNull(TEXT("child created"), ChildBP);
+			if (!ChildBP)
+			{
+				return;
+			}
+
+			const FWidgetPropertyOverrideResult Result = UWidgetBlueprintEditorSubsystem::Get()->TraceWidgetPropertyOverrides(ChildBP, TEXT("Visibility"), TEXT("Label"));
+			const FWidgetPropertyOverrideEntry* ArchetypeEntry = Result.Chains.FindByPredicate([](const FWidgetPropertyOverrideEntry& Entry)
+			{
+				return Entry.Source == EWidgetPropertyAssignmentSource::WidgetTreeArchetype;
+			});
+			TestNotNull(TEXT("WidgetTreeArchetype row from the parent's tree"), ArchetypeEntry);
+			if (ArchetypeEntry)
+			{
+				TestTrue(TEXT("the parent's Hidden value"), ArchetypeEntry->ExportedValue.Contains(TEXT("Hidden")));
+			}
+		});
+
+		It("lists the parent's graph setter before a child graph setter on the inherited widget, the child's winning", [this]()
+		{
+			BuildParentWithLabel();
+			TestTrue(TEXT("parent setter wired"), AddLabelVisibilitySetter(TestBP, TEXT("PreConstruct")));
+			FKismetEditorUtilities::CompileBlueprint(TestBP);
+			UWidgetBlueprint* ChildBP = MakeChildWidgetBlueprint(TestBP);
+			TestNotNull(TEXT("child created"), ChildBP);
+			if (!AddLabelVisibilitySetter(ChildBP, TEXT("Construct")))
+			{
+				AddError(TEXT("child setter not wired"));
+				return;
+			}
+
+			const FWidgetPropertyOverrideResult Result = UWidgetBlueprintEditorSubsystem::Get()->TraceWidgetPropertyOverrides(ChildBP, TEXT("Visibility"), TEXT("Label"));
+			const int32 ParentSetterIndex = Result.Chains.IndexOfByPredicate([](const FWidgetPropertyOverrideEntry& Entry)
+			{
+				return Entry.Source == EWidgetPropertyAssignmentSource::PreConstructSetter;
+			});
+			const int32 ChildSetterIndex = Result.Chains.IndexOfByPredicate([](const FWidgetPropertyOverrideEntry& Entry)
+			{
+				return Entry.Source == EWidgetPropertyAssignmentSource::ConstructSetter;
+			});
+			TestNotEqual(TEXT("the parent's setter is listed"), ParentSetterIndex, static_cast<int32>(INDEX_NONE));
+			TestNotEqual(TEXT("the child's setter is listed"), ChildSetterIndex, static_cast<int32>(INDEX_NONE));
+			TestTrue(TEXT("the parent's row comes first"), ParentSetterIndex < ChildSetterIndex);
+			TestEqual(TEXT("one Winner"), Result.Winners.Num(), 1);
+			if (Result.Winners.Num() == 1)
+			{
+				TestEqual(TEXT("the child's setter wins"), Result.Winners[0].WinningSource, EWidgetPropertyAssignmentSource::ConstructSetter);
+			}
+		});
+
+		It("ignores the designer values of an ancestor whose tree a descendant's own root replaces", [this]()
+		{
+			BuildParentWithLabel();
+			CastChecked<UTextBlock>(TestBP->WidgetTree->FindWidget(TEXT("Label")))->SetVisibility(ESlateVisibility::Hidden);
+			const UWidgetBlueprint* ChildBP = MakeChildWidgetBlueprint(TestBP);
+			UWidgetBlueprint* GrandchildBP = ChildBP ? MakeChildWidgetBlueprint(ChildBP) : nullptr;
+			TestNotNull(TEXT("grandchild created"), GrandchildBP);
+			if (!GrandchildBP)
+			{
+				return;
+			}
+			GrandchildBP->WidgetTree->RootWidget = GrandchildBP->WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("Other"));
+
+			const FWidgetPropertyOverrideResult Result = UWidgetBlueprintEditorSubsystem::Get()->TraceWidgetPropertyOverrides(GrandchildBP, TEXT("Visibility"), TEXT("Label"));
+			TestEqual(TEXT("no rows for a widget outside the layout"), Result.Chains.Num(), 0);
+		});
+
+		It("traces a child Widget Blueprint's inherited widget through the parent's legacy property binding", [this]()
+		{
+			BuildParentWithLabel();
+			FDelegateEditorBinding LegacyBinding;
+			LegacyBinding.ObjectName = TEXT("Label");
+			LegacyBinding.PropertyName = TEXT("Text");
+			LegacyBinding.FunctionName = TEXT("GetLabelText");
+			LegacyBinding.Kind = EBindingKind::Function;
+			TestBP->Bindings.Add(LegacyBinding);
+			const UWidgetBlueprint* ChildBP = MakeChildWidgetBlueprint(TestBP);
+			TestNotNull(TEXT("child created"), ChildBP);
+			if (!ChildBP)
+			{
+				return;
+			}
+
+			const FWidgetPropertyOverrideResult Result = UWidgetBlueprintEditorSubsystem::Get()->TraceWidgetPropertyOverrides(ChildBP, TEXT("Text"), TEXT("Label"));
+			const FWidgetPropertyOverrideEntry* LegacyEntry = Result.Chains.FindByPredicate([](const FWidgetPropertyOverrideEntry& Entry)
+			{
+				return Entry.Source == EWidgetPropertyAssignmentSource::LegacyBinding;
+			});
+			TestNotNull(TEXT("LegacyBinding row from the parent"), LegacyEntry);
 		});
 
 

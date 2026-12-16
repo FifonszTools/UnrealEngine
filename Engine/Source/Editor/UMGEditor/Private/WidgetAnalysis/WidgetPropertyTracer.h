@@ -46,4 +46,7 @@ public:
 
 	/** Collects every graph in WidgetBlueprint, including compiled duplicate graphs GetAllGraphs misses. */
 	static void CollectAllGraphs(const UWidgetBlueprint* WidgetBlueprint, TArray<UEdGraph*>& OutGraphs);
+
+	/** WidgetBlueprint and its Widget Blueprint ancestors, ancestors first as they run. Stops at a native or cooked parent. */
+	static TArray<const UWidgetBlueprint*> GetWidgetBlueprintChain(const UWidgetBlueprint* WidgetBlueprint);
 };

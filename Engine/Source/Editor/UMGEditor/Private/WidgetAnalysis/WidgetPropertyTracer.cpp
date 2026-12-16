@@ -43,8 +43,33 @@ void FWidgetPropertyTracer::CollectAllGraphs(const UWidgetBlueprint* WidgetBluep
 	}, EGetObjectsFlags::IncludeNestedObjects);
 }
 
+TArray<const UWidgetBlueprint*> FWidgetPropertyTracer::GetWidgetBlueprintChain(const UWidgetBlueprint* WidgetBlueprint)
+{
+	TArray<const UWidgetBlueprint*> Chain;
+	for (const UWidgetBlueprint* Current = WidgetBlueprint; Current;
+		Current = Cast<UWidgetBlueprint>(UBlueprint::GetBlueprintFromClass(Current->ParentClass)))
+	{
+		Chain.Insert(Current, 0);
+	}
+	return Chain;
+}
+
 namespace
 {
+	// The given blueprint's tree holds the widget, else the nearest ancestor's.
+	const UWidgetTree* FindWidgetTreeInChain(const TArray<const UWidgetBlueprint*>& BlueprintChain, FName WidgetName)
+	{
+		for (int32 Index = BlueprintChain.Num() - 1; Index >= 0; --Index)
+		{
+			const UWidgetTree* WidgetTree = BlueprintChain[Index]->WidgetTree;
+			if (WidgetTree && WidgetTree->FindWidget(WidgetName))
+			{
+				return WidgetTree;
+			}
+		}
+		return nullptr;
+	}
+
 	// Tree widgets count only if marked as variables; inherited ones come from the generated class.
 	bool IsWidgetVariable(const UWidgetTree* WidgetTree, const UClass* GeneratedClass, FName VariableName)
 	{
@@ -429,8 +454,13 @@ TArray<FTracedPropertyWrite> FWidgetPropertyTracer::TraceWrites(const UWidgetBlu
 		return Writes;
 	}
 
+	// Ancestor graphs run before the given blueprint's, so their writes come first.
+	const TArray<const UWidgetBlueprint*> BlueprintChain = FWidgetPropertyTracer::GetWidgetBlueprintChain(WidgetBlueprint);
 	TArray<UEdGraph*> AllGraphs;
-	FWidgetPropertyTracer::CollectAllGraphs(WidgetBlueprint, AllGraphs);
+	for (const UWidgetBlueprint* Blueprint : BlueprintChain)
+	{
+		FWidgetPropertyTracer::CollectAllGraphs(Blueprint, AllGraphs);
+	}
 	const TSet<UEdGraphNode*> PreConstructReachableNodes = CollectReachableNodesFromEvent(AllGraphs, FName("PreConstruct"));
 	const TSet<UEdGraphNode*> ConstructReachableNodes = CollectReachableNodesFromEvent(AllGraphs, FName("Construct"));
 	const TSet<UEdGraphNode*> UnconditionallyReachableNodes = CollectUnconditionallyReachableNodes(AllGraphs);
@@ -459,7 +489,8 @@ TArray<FTracedPropertyWrite> FWidgetPropertyTracer::TraceWrites(const UWidgetBlu
 	TSet<const UClass*> ClassesWithBuiltSetterIndex;
 	for (FName WidgetVariableName : WidgetVariableNames)
 	{
-		const UClass* WidgetClass = ResolveWidgetClassForVariable(WidgetTree, GeneratedClass, WidgetVariableName);
+		const UWidgetTree* OwningTree = FindWidgetTreeInChain(BlueprintChain, WidgetVariableName);
+		const UClass* WidgetClass = ResolveWidgetClassForVariable(OwningTree, GeneratedClass, WidgetVariableName);
 		TMap<FName, const FProperty*>& SetterIndex = PropertySetterIndexByClass.FindOrAdd(WidgetClass);
 
 		bool bAlreadyBuilt = false;
@@ -469,7 +500,7 @@ TArray<FTracedPropertyWrite> FWidgetPropertyTracer::TraceWrites(const UWidgetBlu
 			BuildPropertySetterIndexForClass(WidgetClass, SetterIndex);
 		}
 
-		TraceWritesForWidget(AllGraphs, WidgetTree, WidgetVariableName, PreConstructReachableNodes, ConstructReachableNodes, UnconditionallyReachableNodes, SetterIndex, Writes);
+		TraceWritesForWidget(AllGraphs, OwningTree, WidgetVariableName, PreConstructReachableNodes, ConstructReachableNodes, UnconditionallyReachableNodes, SetterIndex, Writes);
 	}
 
 	// Collapse duplicate compiled graph copies, OR-ing flags; NodeGuid keeps distinct writes apart.

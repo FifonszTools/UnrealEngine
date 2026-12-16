@@ -410,7 +410,7 @@ namespace
 	}
 
 	// Always reported: an MVVM binding can apply after Construct.
-	void ReadBindingOrigins(const UWidgetBlueprint& WidgetBlueprint, const FStringView PropertyNameFilter, TArray<FWidgetPropertyOverrideEntry>& OutOrigins)
+	void ReadViewBindingOrigins(const UWidgetBlueprint& WidgetBlueprint, const FStringView PropertyNameFilter, TArray<FWidgetPropertyOverrideEntry>& OutOrigins)
 	{
 		UMVVMBlueprintView* View = FWidgetMVVMBindingUtils::FindView(&WidgetBlueprint);
 		if (!View)
@@ -452,6 +452,22 @@ namespace
 			Origin.ApplicationStatus = Binding.bEnabled && Binding.bCompile ? EWidgetPropertyApplicationStatus::DeclaredButUnconfirmed : EWidgetPropertyApplicationStatus::KnownNotApplied;
 			Origin.SourceDetail = FString::Printf(TEXT("Widget=%s; MVVM binding from ViewModel=%s"),
 				*Resolved.WidgetName.ToString(), *FString::Join(SourceNames, TEXT(", ")));
+		}
+	}
+
+	// A parent's bindings apply before the child's, so they are read first. Stops at a native or cooked class, which has no source View.
+	void ReadBindingOrigins(const UWidgetBlueprint& WidgetBlueprint, const FStringView PropertyNameFilter, TArray<FWidgetPropertyOverrideEntry>& OutOrigins)
+	{
+		TArray<const UWidgetBlueprint*> BlueprintChain;
+		for (const UWidgetBlueprint* Current = &WidgetBlueprint; Current;
+			Current = Current->ParentClass ? Cast<UWidgetBlueprint>(Current->ParentClass->ClassGeneratedBy) : nullptr)
+		{
+			BlueprintChain.Insert(Current, 0);
+		}
+
+		for (const UWidgetBlueprint* Blueprint : BlueprintChain)
+		{
+			ReadViewBindingOrigins(*Blueprint, PropertyNameFilter, OutOrigins);
 		}
 	}
 

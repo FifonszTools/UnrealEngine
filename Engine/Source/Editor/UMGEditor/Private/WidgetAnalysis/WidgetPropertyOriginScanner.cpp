@@ -3,7 +3,9 @@
 
 #include "WidgetPropertyOriginScanner.h"
 #include "WidgetBlueprintAnalysisExtensions.h"
+#include "WidgetBlueprintEditorSubsystem.h"
 #include "WidgetPropertyReflectionUtils.h"
+#include "WidgetPropertyTracer.h"
 #include "WidgetBlueprintAnalysisTypes.h"
 #include "WidgetBlueprint.h"
 #include "Blueprint/UserWidget.h"
@@ -274,8 +276,19 @@ TArray<FWidgetPropertyOverrideEntry> FWidgetPropertyOriginScanner::ScanOrigins(c
 		return Origins;
 	}
 
-	ScanClassDefaultArchetypeAndVariantOrigins(WidgetBlueprint, GraphCoveredWidgetProperties, PropertyNameFilter, Origins);
-	ScanLegacyBindingOrigins(WidgetBlueprint, GraphCoveredWidgetProperties, PropertyNameFilter, Origins);
+	// An inherited widget lives in an ancestor's tree and bindings, which run before the given blueprint's.
+	// The layout starts at the nearest blueprint with a root; the widgets of a farther ancestor are not in it.
+	const UWidgetBlueprint* TreeOwner = UWidgetBlueprintEditorSubsystem::FindWidgetTreeOwningBlueprint(WidgetBlueprint);
+	bool bReachedTreeOwner = false;
+	for (const UWidgetBlueprint* Blueprint : FWidgetPropertyTracer::GetWidgetBlueprintChain(WidgetBlueprint))
+	{
+		bReachedTreeOwner |= Blueprint == TreeOwner;
+		if (bReachedTreeOwner && Blueprint->WidgetTree)
+		{
+			ScanClassDefaultArchetypeAndVariantOrigins(Blueprint, GraphCoveredWidgetProperties, PropertyNameFilter, Origins);
+		}
+		ScanLegacyBindingOrigins(Blueprint, GraphCoveredWidgetProperties, PropertyNameFilter, Origins);
+	}
 	// Always reported, even where a graph writes the property: an extension's write can apply after Construct.
 	UE::WidgetAnalysis::Private::ForEachAnalysisExtension([WidgetBlueprint, &PropertyNameFilter, &Origins](const UE::WidgetAnalysis::FAnalysisExtension& Extension)
 	{

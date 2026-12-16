@@ -167,6 +167,67 @@ void FWidgetPropertyTracerMVVMTest::Define()
 			}
 		});
 
+		It("reports the MVVMBinding a parent Widget Blueprint declares when tracing a child that has no View", [this]()
+		{
+			UMVVMEditorSubsystem* Subsystem = GEditor ? GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>() : nullptr;
+			TestNotNull(TEXT("MVVM editor subsystem available"), Subsystem);
+			if (!Subsystem)
+			{
+				return;
+			}
+
+			UWidgetBlueprint* ParentBP = WidgetAnalysisMVVMTest::MakeEmptyWidgetBlueprintForTest(TEXT("WBP_TracerParent_"), TestCounter);
+			UWidgetConnectionMapperTestWidget* Widget = ParentBP->WidgetTree->ConstructWidget<UWidgetConnectionMapperTestWidget>(UWidgetConnectionMapperTestWidget::StaticClass(), TEXT("Solo"));
+			ParentBP->WidgetTree->RootWidget = Widget;
+			Subsystem->RequestView(ParentBP);
+			const FGuid ViewModelId = Subsystem->AddViewModel(ParentBP, UWidgetConnectionMapperTestViewModel::StaticClass());
+
+			FProperty* TestFieldProperty = UWidgetConnectionMapperTestViewModel::StaticClass()->FindPropertyByName(TEXT("TestField"));
+			FProperty* IntDestinationProperty = UWidgetConnectionMapperTestWidget::StaticClass()->FindPropertyByName(TEXT("IntDestination"));
+			TestNotNull(TEXT("TestField property exists"), TestFieldProperty);
+			TestNotNull(TEXT("IntDestination property exists"), IntDestinationProperty);
+			if (!TestFieldProperty || !IntDestinationProperty)
+			{
+				return;
+			}
+
+			FMVVMBlueprintViewBinding& Binding = Subsystem->AddBinding(ParentBP);
+			Binding.BindingType = EMVVMBindingMode::OneWayToDestination;
+			Binding.SourcePath.SetViewModelId(ViewModelId);
+			Binding.SourcePath.AppendPropertyPath(ParentBP, UE::MVVM::FMVVMConstFieldVariant(TestFieldProperty));
+			Binding.DestinationPath.SetWidgetName(TEXT("Solo"));
+			Binding.DestinationPath.AppendPropertyPath(ParentBP, UE::MVVM::FMVVMConstFieldVariant(IntDestinationProperty));
+
+			FKismetEditorUtilities::CompileBlueprint(ParentBP, EBlueprintCompileOptions::SkipSave | EBlueprintCompileOptions::SkipGarbageCollection);
+			TestNotNull(TEXT("parent generated class"), ParentBP->GeneratedClass.Get());
+			if (!ParentBP->GeneratedClass)
+			{
+				return;
+			}
+
+			const FString ChildName = FString::Printf(TEXT("WBP_TracerChild_%d"), TestCounter++);
+			UPackage* ChildPackage = CreatePackage(*(WidgetAnalysisMVVMTest::TestMountPoint / ChildName));
+			TestBP = UWidgetBlueprintEditorSubsystem::CreateWidgetBlueprint(
+				ChildPackage, FName(*ChildName), BPTYPE_Normal,
+				TSubclassOf<UUserWidget>(ParentBP->GeneratedClass.Get()), nullptr, NAME_None, /*bRegisterAndCompile=*/false);
+			TestNotNull(TEXT("child widget blueprint"), TestBP);
+			if (!TestBP)
+			{
+				return;
+			}
+
+			const FWidgetPropertyOverrideResult Result = UWidgetBlueprintEditorSubsystem::Get()->TraceWidgetPropertyOverrides(TestBP, TEXT("IntDestination"));
+			const FWidgetPropertyOverrideEntry* BindingEntry = Result.Chains.FindByPredicate([](const FWidgetPropertyOverrideEntry& Entry)
+			{
+				return Entry.Source == EWidgetPropertyAssignmentSource::MVVMBinding;
+			});
+			TestNotNull(TEXT("MVVMBinding row from the parent's View"), BindingEntry);
+			if (BindingEntry)
+			{
+				TestTrue(TEXT("names the source ViewModel field"), BindingEntry->SourceDetail.Contains(TEXT("TestField")));
+			}
+		});
+
 		It("names the ViewModel field an MVVM binding reads through a conversion function", [this]()
 		{
 			TestBP = WidgetAnalysisMVVMTest::MakeEmptyWidgetBlueprintForTest(TEXT("WBP_TracerFR4_"), TestCounter);
