@@ -25,9 +25,9 @@ namespace ReparentFolder_Private
 
 static bool Probe(const ICoreProvider& Storage, RowHandle InputRow)
 {
-	// Just test that the source is a folder.
+	// Just test that the source is an actor folder.
 	RowHandle SourceRow = Utilities::GetSourceRow(Storage, InputRow);
-	return Storage.HasColumns<FFolderTag>(SourceRow);
+	return Storage.HasColumns<FFolderTag, FFolderCompatibilityColumn>(SourceRow);
 }
 
 static TOptional<FResult> ReparentFolder(ICoreProvider& Storage, RowHandle InputRow, bool bApply)
@@ -143,6 +143,7 @@ static TOptional<FResult> ReparentFolder(ICoreProvider& Storage, RowHandle Input
 		{
 			*OutDescription = LOCTEXT("AlreadyParented", "Folder is already at this location.");
 		}
+		Storage.AddColumn<FNoChangeTag>(InputRow);
 		return FResult();
 	}
 

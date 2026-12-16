@@ -697,7 +697,7 @@ void FTedsSceneOutlinerWidgetConstructor::GetShowOptionsFilters(UE::Editor::Data
 			nullptr,
 			[FolderParentTag](TConstQueryContext<CurrentTableInfo> Context)
 			 {
-				return !Context.CurrentTableHasColumns<FFolderCompatibilityColumn>() || Context.CurrentTableHasColumns({FolderParentTag});
+				return !Context.CurrentTableHasColumns<FFolderTag>() || Context.CurrentTableHasColumns({FolderParentTag});
 			 }));
 	}
 	else
@@ -711,7 +711,7 @@ void FTedsSceneOutlinerWidgetConstructor::GetShowOptionsFilters(UE::Editor::Data
 			nullptr,
 			[DataStorage, Hierarchy](TConstQueryContext<CurrentRowInfo, CurrentTableInfo> Context)
 			 {
-				return !Context.CurrentTableHasColumns<FFolderCompatibilityColumn>() || DataStorage->HasChildren(Hierarchy, Context.GetCurrentRow());
+				return !Context.CurrentTableHasColumns<FFolderTag>() || DataStorage->HasChildren(Hierarchy, Context.GetCurrentRow());
 			 }));
 	}
 }
@@ -1054,6 +1054,18 @@ void FTedsSceneOutlinerWidgetConstructor::GetExpansionStateBridge(UE::Editor::Ou
 					// set the value via the API for now and eventually we can just directly add/remove the tag
 					FActorFolders::Get().SetIsFolderExpanded(*WorldColumn->World.Get(), FolderColumn->Folder, bIsExpanded);
 				}
+				// Other folders have no state outside TEDS
+				else if (!FolderColumn && Storage->HasColumns<FFolderTag>(Row))
+				{
+					if (bIsExpanded)
+					{
+						Storage->AddColumn<FExpandedInUITag>(Row);
+					}
+					else
+					{
+						Storage->RemoveColumn<FExpandedInUITag>(Row);
+					}
+				}
 			}
 		});
 	
@@ -1062,7 +1074,7 @@ void FTedsSceneOutlinerWidgetConstructor::GetExpansionStateBridge(UE::Editor::Ou
 			if (ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName))
 			{
 				// Folders can directly check FExpandedInUITag right now
-				if (Storage->HasColumns<FFolderCompatibilityColumn>(Row))
+				if (Storage->HasColumns<FFolderTag>(Row))
 				{
 					return Storage->HasColumns<FExpandedInUITag>(Row);
 				}

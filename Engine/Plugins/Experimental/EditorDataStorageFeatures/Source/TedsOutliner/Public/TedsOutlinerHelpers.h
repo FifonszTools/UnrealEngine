@@ -9,6 +9,9 @@
 #include "SceneOutlinerFwd.h"
 #include "Columns/TedsOutlinerColumns.h"
 #include "Elements/Interfaces/TypedElementDataStorageCompatibilityInterface.h"
+#include "Elements/Framework/TypedElementRowHandleArray.h"
+#include "Elements/Framework/TypedElementRowHandleArrayView.h"
+#include "Templates/Function.h"
 
 namespace UE::Editor::Outliner
 {
@@ -16,8 +19,10 @@ namespace UE::Editor::Outliner
 }
 
 class FTedsOutlinerColumnDescription;
+class SInlineEditableTextBlock;
 class SSceneOutliner;
 struct FToolMenuSection;
+class UToolMenu;
 
 // Helper functions for Teds Outliner related functionality
 namespace UE::Editor::Outliner::Helpers
@@ -32,7 +37,14 @@ namespace UE::Editor::Outliner::Helpers
 	// Adds a "Select" submenu for Immediate Children and All Descendants that acts on the given outliner items
 	TEDSOUTLINER_API void AddSelectDescendantsSubMenu(FToolMenuSection& Section, TArray<FSceneOutlinerTreeItemPtr> Items, 
 		TWeakPtr<SSceneOutliner> WeakOutliner, bool bKeepRootSelected);
-	
+
+	// Adds a "Move To" submenu with a picker of the candidate rows the drop operations can move every selected row to.
+	// GatherCandidates fills in the candidates when the submenu opens, and candidates where nothing would change are left out.
+	// Picking one applies those drop operations. AddEntriesAbovePicker can add entries above the picker.
+	TEDSOUTLINER_API void AddMoveToSubMenu(FToolMenuSection& Section, DataStorage::FRowHandleArrayView SelectedRows,
+		TFunction<void(DataStorage::FRowHandleArray&)> GatherCandidates, TFunction<void(UToolMenu&)> AddEntriesAbovePicker = nullptr,
+		FName EntryName = "MoveTo");
+
 	// Register a dealiaser for the given outliner, overriding any previously registered ones.
 	// Returns false if the registration failed, mostly commonly because the Outliner doesn't have a unique OutlinerIdentifier specificed
 	TEDSOUTLINER_API bool RegisterOutlinerDealiaser(DataStorage::ICoreProvider* Storage, TSharedRef<ISceneOutliner> InOutliner, const FTreeItemIDDealiaser& InDealiaser);
@@ -79,6 +91,13 @@ namespace UE::Editor::Outliner::Helpers
 	// Helper function to get the Outliner Display color for a text/icon item label widget
 	TEDSOUTLINER_API TAttribute<FSlateColor> GetLabelWidgetForegroundColor(TNotNull<DataStorage::ICoreProvider*> DataStorage, DataStorage::RowHandle DataRow, 
 		DataStorage::RowHandle WidgetRow);
+
+	// Checks what any folder name needs without looking at other rows: not blank, not too long, and no / or \.
+	TEDSOUTLINER_API bool ValidateFolderName(const FText& Label, FText& OutErrorMessage);
+
+	// Lets the Outliner and the table viewer holding the widget row start editing the text block, the table viewer through renaming its selection
+	void BindLabelEnterEditMode(DataStorage::ICoreProvider* DataStorage, DataStorage::RowHandle DataRow, DataStorage::RowHandle WidgetRow,
+		const TSharedRef<SInlineEditableTextBlock>& TextBlock);
 
 	// Helper function to resolve the row handle from a SceneOutlinerTreeItem
 	DataStorage::RowHandle GetRowHandleFromOutlinerItem(DataStorage::ICoreProvider& DataStorage, const DataStorage::ICompatibilityProvider& Compatibility, const DataStorage::RowHandle OutlinerRow, const ISceneOutlinerTreeItem& Item);

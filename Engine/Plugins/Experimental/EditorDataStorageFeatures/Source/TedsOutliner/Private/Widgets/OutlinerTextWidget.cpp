@@ -97,78 +97,10 @@ namespace UE::Editor::Outliner::TextWidget::Private
 				.DoubleSelectDelay(0.0f)
 			);
 
-			BindTableViewerRenameDelegate();
+			Helpers::BindLabelEnterEditMode(DataStorage, DataRow, WidgetRow, SharedThis(this));
 		}
 
 		virtual ~SOutlinerEditableTextWidget() override = default;
-
-	protected:
-
-		void BindTableViewerRenameDelegate()
-		{
-			// The Teds Outliner directly uses this column to enter edit mode
-			DataStorage->AddColumn<FWidgetEnterEditModeColumn>(WidgetRow, FWidgetEnterEditModeColumn{
-				.OnEnterEditMode = MakeShared<FSimpleDelegate>(FSimpleDelegate::CreateLambda([this]()
-				{
-					EnterEditingMode();
-				}))
-				});
-
-			// The table viewer, if present, is the grandparent widget of our widget row (Table -> Row -> Cell)
-			const DataStorage::RowHandle ParentRow = DataStorage::TableViewerUtils::GetTableViewerUiRow(DataStorage, WidgetRow);
-
-			if (DataStorage->IsRowAvailable(ParentRow))
-			{
-				// Bind to selection change on the table viewer
-				if (DataStorage::FTableViewerSelectionChangedColumn* SelectionChangedColumn =
-					DataStorage->GetColumn<DataStorage::FTableViewerSelectionChangedColumn>(ParentRow))
-				{
-					if (!SelectionChangedColumn->OnSelectionChanged)
-					{
-						SelectionChangedColumn->OnSelectionChanged = MakeShared<FSimpleMulticastDelegate>();
-					}
-					SelectionChangedColumn->OnSelectionChanged->AddSP(this, &SOutlinerEditableTextWidget::OnTableViewerSelectionChanged, ParentRow);
-					
-					// When a label widget is first created, the selection change event has already been fired before we get here so the selection change
-					// delegate never executes. To make sure the active rename item is updated correctly we run it manually on construction.
-					OnTableViewerSelectionChanged(ParentRow);
-				}
-			}
-		}
-
-		void OnTableViewerSelectionChanged(DataStorage::RowHandle TableViewerRow)
-		{
-			DataStorage::FTableViewerRenameSelectionColumn* RenameColumn = DataStorage->GetColumn<DataStorage::FTableViewerRenameSelectionColumn>(TableViewerRow);
-			DataStorage::FTableViewerReferenceColumn* ReferenceColumn = DataStorage->GetColumn<FTedsTableViewerReferenceColumn>(TableViewerRow);
-
-			// On selection change, if the data row for this widget is selected add it as 'active' for the rename. So when FTableViewerRenameSelectionColumn
-			// is called on the table viewer the event is propagated to this widget
-			if (RenameColumn && ReferenceColumn)
-			{
-				if (RenameColumn->OnRenameSelection)
-				{
-					RenameColumn->OnRenameSelection->RemoveAll(this);
-				}
-
-				if (TSharedPtr<DataStorage::ITableViewer> TableViewer = ReferenceColumn->TableViewerWeak.Pin())
-				{
-					TableViewer->ForEachSelectedRow([this, RenameColumn](DataStorage::RowHandle SelectedRow)
-						{
-							if (SelectedRow == DataRow)
-							{
-								if (!RenameColumn->OnRenameSelection)
-								{
-									RenameColumn->OnRenameSelection = MakeShared<FSimpleMulticastDelegate>();
-								}
-								RenameColumn->OnRenameSelection->AddSPLambda(this, [this]()
-									{
-										EnterEditingMode();
-									});
-							}
-						});
-				}
-			}
-		}
 
 	protected:
 

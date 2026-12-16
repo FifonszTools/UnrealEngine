@@ -47,6 +47,9 @@
 #include "ActorFolders/TedsActorFolderUtils.h"
 #include "ActorFolders/TypedElements/ActorFolderTypedElementSupport.h"
 #include "DragAndDrop/DropOperationSystem.h"
+#include "DragAndDrop/Widgets/WidgetDropHandler.h"
+#include "Misc/ScopeExit.h"
+#include "TedsOperationInput.h"
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/WorldPartitionActorDescInstance.h"
 #include "WorldPartition/ActorDescContainerInstance.h"
@@ -188,7 +191,7 @@ namespace UE::Editor::Outliner::Helpers
 
 				auto IsFolderRow = [&Storage](RowHandle Row)
 					{
-						return Storage.HasColumns<FFolderCompatibilityColumn>(Row);
+						return Storage.HasColumns<FFolderTag>(Row);
 					};
 
 				const int32 NumFolders = Selection.Count(IsFolderRow);
@@ -206,29 +209,32 @@ namespace UE::Editor::Outliner::Helpers
 					const FSlateIcon NewFolderIcon(FAppStyle::GetAppStyleSetName(), "SceneOutliner.NewFolderIcon");
 
 					// Create Sub Folder
-					Section.AddMenuEntry(
-						"CreateSubFolder",
-						LOCTEXT("CreateSubFolder", "Create Sub Folder"),
-						FText(),
-						NewFolderIcon,
-						FUIAction(FExecuteAction::CreateLambda([SelectedFolder, WeakOutliner, World]()
-							{
-								ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
-								if (!Storage)
+					if (Storage.HasColumns<FFolderCompatibilityColumn>(GetRow(SelectedFolder)))
+					{
+						Section.AddMenuEntry(
+							"CreateSubFolder",
+							LOCTEXT("CreateSubFolder", "Create Sub Folder"),
+							FText(),
+							NewFolderIcon,
+							FUIAction(FExecuteAction::CreateLambda([SelectedFolder, WeakOutliner, World]()
 								{
-									return;
-								}
+									ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
+									if (!Storage)
+									{
+										return;
+									}
 
-								if (!World.IsValid())
-								{
-									return;
-								}
+									if (!World.IsValid())
+									{
+										return;
+									}
 
-								if (const TSharedPtr<SSceneOutliner> OutlinerPinned = WeakOutliner.Pin())
-								{
-									Helpers::CreateFolder(*Storage, *OutlinerPinned, *World, SelectedFolder);
-								}
-							})));
+									if (const TSharedPtr<SSceneOutliner> OutlinerPinned = WeakOutliner.Pin())
+									{
+										Helpers::CreateFolder(*Storage, *OutlinerPinned, *World, SelectedFolder);
+									}
+								})));
+					}
 
 					// Duplicate Hierarchy
 					Section.AddMenuEntry(
@@ -283,7 +289,51 @@ namespace UE::Editor::Outliner::Helpers
 				}
 			}
 
-			// Build the "Move To" submenu from TEDS folder rows rather than going through SSceneOutliner::FillFoldersSubMenu.
+			// Offers the folders in the trees the selection is in, with the rows that hold them and the tree roots, since those hold items outside any folder
+			static void GatherMoveToCandidates(const ICoreProvider& Storage, TConstArrayView<FSceneOutlinerTreeItemPtr> SelectedItems, FRowHandleArray& OutCandidates)
+			{
+				TSet<FSceneOutlinerTreeItemPtr> Roots;
+				for (const FSceneOutlinerTreeItemPtr& Item : SelectedItems)
+				{
+					FSceneOutlinerTreeItemPtr Root = Item;
+					while (Root.IsValid() && Root->GetParent().IsValid())
+					{
+						Root = Root->GetParent();
+					}
+					if (Root.IsValid())
+					{
+						Roots.Add(Root);
+					}
+				}
+
+				TArray<FSceneOutlinerTreeItemPtr> Pending = Roots.Array();
+				for (const FSceneOutlinerTreeItemPtr& Root : Pending)
+				{
+					OutCandidates.Add(GetRow(Root));
+				}
+				while (!Pending.IsEmpty())
+				{
+					const FSceneOutlinerTreeItemPtr Item = Pending.Pop(EAllowShrinking::No);
+					bool bHoldsFolder = false;
+					for (const TWeakPtr<ISceneOutlinerTreeItem>& Child : Item->GetChildren())
+					{
+						if (FSceneOutlinerTreeItemPtr ChildPinned = Child.Pin())
+						{
+							if (const RowHandle ChildRow = GetRow(ChildPinned); ChildRow != InvalidRowHandle && Storage.HasColumns<FFolderTag>(ChildRow))
+							{
+								OutCandidates.Add(ChildRow);
+								bHoldsFolder = true;
+							}
+							Pending.Add(MoveTemp(ChildPinned));
+						}
+					}
+					if (bHoldsFolder)
+					{
+						OutCandidates.Add(GetRow(Item));
+					}
+				}
+			}
+
 			static void AddMoveToSection(
 				UToolMenu* InMenu,
 				const FTedsSelection& Selection,
@@ -291,264 +341,113 @@ namespace UE::Editor::Outliner::Helpers
 				TWeakPtr<SSceneOutliner> WeakOutliner,
 				TWeakObjectPtr<UWorld> World)
 			{
-				const TArray<FSceneOutlinerTreeItemPtr> SelectedItems = Selection.GetItems();
-				
-				// Get the Target Root Object of the selection
-				FFolder::FRootObject TargetRootObject;
+				FRowHandleArray SelectedRows;
+				Selection.ForEach([](RowHandle) { return true; }, [&SelectedRows](RowHandle Row, const FSceneOutlinerTreeItemPtr&)
+					{
+						SelectedRows.Add(Row);
+					});
+				if (SelectedRows.IsEmpty())
 				{
-					TOptional<FFolder::FRootObject> CommonRootObject;
-				
-					for (const FSceneOutlinerTreeItemPtr& Item : SelectedItems)
+					return;
+				}
+
+				auto GatherCandidates = [SelectedItems = Selection.GetItems(), World](FRowHandleArray& OutCandidates)
 					{
-						if (Item.IsValid())
+						const ICoreProvider* Storage = GetDataStorageFeature<ICoreProvider>(StorageFeatureName);
+						const ICompatibilityProvider* StorageCompat = GetDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName);
+						if (!Storage || !StorageCompat)
 						{
-							if (!CommonRootObject.IsSet())
-							{
-								CommonRootObject = Item->GetRootObject();
-							}
-							else if (CommonRootObject.GetValue() != Item->GetRootObject())
-							{
-								TargetRootObject = FFolder::GetInvalidRootObject();
-								break;
-							}
+							return;
 						}
-					}
-					TargetRootObject = CommonRootObject.Get(FFolder::GetInvalidRootObject());
-					if (!FFolder::IsRootObjectValid(TargetRootObject))
+						if (World.IsValid())
+						{
+							OutCandidates.Add(StorageCompat->FindRowWithCompatibleObject(World.Get()));
+						}
+						GatherMoveToCandidates(*Storage, SelectedItems, OutCandidates);
+					};
+
+				// Creating an actor folder for the selection only applies when everything selected can go in one
+				const bool bAllActorFolderItems = Selection.Count([&Storage](RowHandle Row)
 					{
-						return;
-					}
+						return Storage.HasColumns<FFolderCompatibilityColumn>(Row) || Storage.IsDerivedFromTable(Row, ActorCompatibility::StandardActorTableName);
+					}) == Selection.Num();
+				TFunction<void(UToolMenu&)> AddEntriesAbovePicker;
+				if (bAllActorFolderItems)
+				{
+					AddEntriesAbovePicker = [WeakOutliner, SelectedItems = Selection.GetItems(), World](UToolMenu& SubMenu)
+						{
+							FToolMenuSection& NewSection = SubMenu.AddSection("CreateNew");
+							NewSection.AddMenuEntry(
+								"CreateNew",
+								LOCTEXT("CreateNew", "Create New Folder"),
+								LOCTEXT("CreateNew_ToolTip", "Move to a new folder"),
+								FSlateIcon(FAppStyle::GetAppStyleSetName(), "SceneOutliner.NewFolderIcon"),
+								FUIAction(FExecuteAction::CreateLambda([WeakOutliner, SelectedItems, World]()
+									{
+										ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
+										const TSharedPtr<SSceneOutliner> OutlinerPinned = WeakOutliner.Pin();
+										if (Storage && World.IsValid() && OutlinerPinned)
+										{
+											Helpers::CreateFolderForSelection(*Storage, *OutlinerPinned, *World, SelectedItems);
+										}
+									})));
+						};
 				}
 
 				FToolMenuSection& MainSection = InMenu->FindOrAddSection(
 					"MainSection",
 					LOCTEXT("OutlinerSectionName", "Outliner"),
 					FToolMenuInsert(NAME_None, EToolMenuInsertType::Last));
-				MainSection.AddSubMenu(
-					"MoveActorsTo",
-					LOCTEXT("MoveActorsTo", "Move To"),
-					LOCTEXT("MoveActorsTo_Tooltip", "Move selection to another folder"),
-					FNewToolMenuDelegate::CreateLambda([WeakOutliner, TargetRootObject, SelectedItems, World](UToolMenu* InSubMenu)
-						{
-							using namespace UE::Editor::DataStorage::Picker;
-							using namespace UE::Editor::DataStorage::QueryStack;
-							using namespace UE::Editor::DataStorage::Queries;
+				Helpers::AddMoveToSubMenu(MainSection, SelectedRows.GetRows(), MoveTemp(GatherCandidates), MoveTemp(AddEntriesAbovePicker), "MoveActorsTo");
+			}
 
-							ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
-							ICompatibilityProvider* StorageCompat = GetMutableDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName);
-							if (!Storage || !StorageCompat)
-							{
-								return;
-							}
-							
-							auto GetFolderFromItem = [Storage](const FSceneOutlinerTreeItemPtr& Item)
-							{
-								if (!Item.IsValid())
-								{
-									return FFolder::GetInvalidFolder();
-								}
-								if (const FTedsOutlinerTreeItem* FolderItem = Item->CastTo<FTedsOutlinerTreeItem>())
-								{
-									const RowHandle Row = FolderItem->GetRowHandle();
-									if (const FFolderCompatibilityColumn* FolderColumn = Storage->GetColumn<FFolderCompatibilityColumn>(Row))
-									{
-										return FolderColumn->Folder;
-									}
-								}
-								return FFolder::GetInvalidFolder();
-							};
-							
-							// A parent folder is only a pointless destination when every selected item is already in it
-							const FSceneOutlinerTreeItemPtr FirstParent = SelectedItems.IsEmpty() ? nullptr : SelectedItems[0]->GetParent();
-							const bool bAllSameParent = Algo::AllOf(SelectedItems, [&FirstParent](const FSceneOutlinerTreeItemPtr& Item)
-							{
-								return Item->GetParent() == FirstParent;
-							});
+			// The candidates every selected row can be dropped on, leaving out those where nothing would change
+			static FRowHandleArray FindMoveTargets(ICoreProvider& Storage, FRowHandleArrayView SelectedRows, FRowHandleArrayView CandidateRows)
+			{
+				FRowHandleArray Targets;
+				UDropOperationSystem* DropSystem = Storage.FindFactory<UDropOperationSystem>();
+				if (!DropSystem)
+				{
+					return Targets;
+				}
 
-							TSet<FFolder> ExcludedParents;
-							FRowHandleArray SelectedRows;
-							SelectedRows.Reserve(SelectedItems.Num());
-							for (const FSceneOutlinerTreeItemPtr& Item : SelectedItems)
-							{
-								if (const RowHandle Row = GetRow(Item); Row != InvalidRowHandle)
-								{
-									SelectedRows.Add(Row);
-								}
+				TSet<RowHandle> Visited;
+				for (const RowHandle Candidate : CandidateRows)
+				{
+					bool bAlreadyVisited = false;
+					Visited.Add(Candidate, &bAlreadyVisited);
+					FRowHandleArray InputRows;
+					if (bAlreadyVisited || !Storage.IsRowAvailable(Candidate)
+						|| !DropSystem->CreateInputRows(InputRows, SelectedRows, Candidate, /*bAddDescription*/ false))
+					{
+						continue;
+					}
 
-								const FSceneOutlinerTreeItemPtr Parent = Item->GetParent();
-								const FFolder ParentFolder = GetFolderFromItem(Parent);
+					const bool bAllDroppable = DropSystem->Test(InputRows.GetRows()) == InputRows.Num();
+					const bool bChangesNothing = Algo::AllOf(InputRows.GetRows(),
+						[&Storage](RowHandle InputRow) { return Storage.HasColumns<Operations::FNoChangeTag>(InputRow); });
+					if (bAllDroppable && !bChangesNothing)
+					{
+						Targets.Add(Candidate);
+					}
+					DropSystem->RemoveInputRows(InputRows.GetRows());
+				}
+				return Targets;
+			}
 
-								if (ParentFolder.IsValid() && bAllSameParent)
-								{
-									auto FolderHasOtherSubFolders = [&Item, GetFolderFromItem](const TWeakPtr<ISceneOutlinerTreeItem>& WeakItem)
-									{
-										if (WeakItem.Pin() != Item && GetFolderFromItem(WeakItem.Pin()).IsValid())
-										{
-											return true;
-										}
-										return false;
-									};
-
-									// Exclude this items direct parent if it is a folder and has no other subfolders we can move to
-									bool bFolderHasSubFolders = false;
-									for (const TWeakPtr<ISceneOutlinerTreeItem>& ItemPtr : Parent->GetChildren())
-									{
-										if (FolderHasOtherSubFolders(ItemPtr))
-										{
-											bFolderHasSubFolders = true;
-											break;
-										}
-									}
-									
-									if (!bFolderHasSubFolders)
-									{
-										ExcludedParents.Add(ParentFolder);
-									}
-								}
-									
-								if (const FFolder Folder = GetFolderFromItem(Item); Folder.IsValid())
-								{
-									// Cannot move into itself, or any child
-									ExcludedParents.Add(Folder);
-								}
-							}
-							
-							// Determine whether moving the selection to the World root is valid
-							const RowHandle WorldRow = StorageCompat->FindRowWithCompatibleObject(World.Get());
-							bool bMoveToRootValid = false;
-							if (Storage->IsRowAvailable(WorldRow) && !SelectedRows.IsEmpty())
-							{
-								if (UDropOperationSystem* DropSystem = Storage->FindFactory<UDropOperationSystem>())
-								{
-									FRowHandleArray InputRows;
-									if (DropSystem->CreateInputRows(InputRows, SelectedRows.GetRows(), WorldRow, /*bAddDescription*/ false))
-									{
-										bMoveToRootValid = DropSystem->Test(InputRows.GetRows()) == InputRows.Num();
-										DropSystem->RemoveInputRows(InputRows.GetRows());
-									}
-								}
-							}
-
-							// Keep "Create New Folder" as a one-click entry above the picker for feature parity
-							const FSlateIcon NewFolderIcon(FAppStyle::GetAppStyleSetName(), "SceneOutliner.NewFolderIcon");
-							FToolMenuSection& NewSection = InSubMenu->AddSection("CreateNew");
-							NewSection.AddMenuEntry(
-								"CreateNew",
-								LOCTEXT("CreateNew", "Create New Folder"),
-								LOCTEXT("CreateNew_ToolTip", "Move to a new folder"),
-								NewFolderIcon,
-								FUIAction(FExecuteAction::CreateLambda([WeakOutliner, SelectedItems, World]()
-									{
-										ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
-										if (!Storage)
-										{
-											return;
-										}
-
-										if (!World.IsValid())
-										{
-											return;
-										}
-
-										if (const TSharedPtr<SSceneOutliner> OutlinerPinned = WeakOutliner.Pin())
-										{
-											Helpers::CreateFolderForSelection(*Storage, *OutlinerPinned, *World, SelectedItems);
-										}
-									})));
-							
-							FRowHandleArray FolderRows;
-							if (World.IsValid())
-							{
-								FActorFolders::Get().ForEachFolderWithRootObject(*World.Get(), TargetRootObject,
-									[Storage, &FolderRows, ExcludedParents](const FFolder& Folder)
-									{
-										for (const FFolder& Parent : ExcludedParents)
-										{
-											if (Folder == Parent || Folder.IsChildOf(Parent))
-											{
-												return true; // Skip this folder
-											}
-										}
-
-										if (const RowHandle Row = DataStorage::ActorFolders::LookupMappedRow(Storage, Folder); Storage->IsRowAvailable(Row))
-										{
-											FolderRows.Add(Row);
-										}
-										return true;
-									});
-							}
-							TSharedPtr<IRowNode> FolderNode = MakeShared<FRowArrayNode>(FolderRows);
-
-							// Display the World object (root drop target) only when moving to root is valid, pinned on top.
-							TSharedPtr<IRowNode> MergedNode = FolderNode;
-							if (bMoveToRootValid && Storage->IsRowAvailable(WorldRow))
-							{
-								FRowHandleArray WorldRows;
-								WorldRows.Add(WorldRow);
-								TSharedPtr<FRowArrayNode> WorldNode = MakeShared<FRowArrayNode>(WorldRows);
-
-								// Merge the World node first so it's pinned at the top
-								const TSharedPtr<IRowNode> MergeInputs[] = { WorldNode, FolderNode };
-								MergedNode = MakeShared<FRowMergeNode>(MergeInputs, FRowMergeNode::EMergeApproach::Append);
-							}
-
-							// Sort with the same HybridSort the Outliner uses
-							TSharedPtr<IRowNode> SortedNode = MakeShared<FRowSortNode>(
-								*Storage, MergedNode, MakeShared<FOutlinerLabelWidgetSorter>());
-
-							// Mark the label column as editable so the folder label widget renders enabled instead of greyed out.
-							const TArray<TSharedPtr<FColumnMetaData>> PickerColumnMetaData = {
-								MakeShared<FColumnMetaData>(FTypedElementLabelColumn::StaticStruct(), FColumnMetaData::EFlags::IsMutable)
-							};
-
-							const TSharedRef<SWidget> PickerWidget =
-								SNew(SEverythingPicker)
-								.MinDesiredWidth(200.f)
-								.MaxDesiredHeight(400.f)
-								.ShowTabLabelWhenSingle(false)
-								+ SEverythingPicker::Context()
-								.Label(LOCTEXT("MoveToFoldersTab", "Folders"))
-								[
-									SNew(SObjectReferenceContextView)
-										.QueryStack(SortedNode)
-										.ColumnMetaData(PickerColumnMetaData)
-										.HierarchyHandle(Storage->FindHierarchyByName(UTedsEditorHierarchyFactory::EditorObjectHierarchyName))
-										.SearchingEnabled(true)
-										.FocusSearchBoxWhenOpened(true)
-										.Columns({ FTypedElementLabelColumn::StaticStruct() })
-										.OnSelectionChanged(FOnSelectionChanged::CreateLambda(
-											[WeakOutliner](RowHandle Row, ESelectInfo::Type)
-											{
-												ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
-												if (!Storage)
-												{
-													return;
-												}
-
-												FFolder NewFolder = FFolder::GetInvalidFolder();
-
-												// Allow only Folder and World rows
-												if (const FFolderCompatibilityColumn* FolderColumn = Storage->GetColumn<FFolderCompatibilityColumn>(Row))
-												{
-													NewFolder = FolderColumn->Folder;
-												}
-												else if (!Storage->HasColumns<FWorldTag>(Row))
-												{
-													return;
-												}
-
-												// We can use the SSceneOutliner::MoveSelectionTo here
-												if (TSharedPtr<SSceneOutliner> Outliner = WeakOutliner.Pin())
-												{
-													Outliner->MoveSelectionTo(NewFolder);
-												}
-												FSlateApplication::Get().DismissAllMenus();
-											}))
-								];
-
-							FToolMenuSection& PickerSection = InSubMenu->AddSection("MoveToPickerSection", LOCTEXT("ExistingFolders", "Existing:"));
-							PickerSection.AddEntry(FToolMenuEntry::InitWidget("MoveToPicker", PickerWidget, FText::GetEmpty()));
-						}));
+			static void MoveRowsTo(ICoreProvider& Storage, FRowHandleArrayView SelectedRows, RowHandle Target)
+			{
+				UDropOperationSystem* DropSystem = Storage.FindFactory<UDropOperationSystem>();
+				FRowHandleArray InputRows;
+				if (DropSystem && DropSystem->CreateInputRows(InputRows, SelectedRows, Target, /*bAddDescription*/ true))
+				{
+					ON_SCOPE_EXIT{ DropSystem->RemoveInputRows(InputRows.GetRows()); };
+					{
+						const FScopedTransaction Transaction(LOCTEXT("MoveOutlinerItems", "Move Outliner Items"));
+						DropSystem->Apply(InputRows.GetRows());
+					}
+					FWidgetDropHandler::ShowErrorNotifications(Storage, InputRows.GetRows());
+				}
 			}
 
 			static void AddActorEditorContextSection(
@@ -558,6 +457,17 @@ namespace UE::Editor::Outliner::Helpers
 				TWeakPtr<SSceneOutliner> WeakOutliner,
 				TWeakObjectPtr<UWorld> World)
 			{
+				// The current folder is an actor folder, so it means nothing unless an actor, an actor folder or the world is selected
+				const bool bAnyActorItem = Selection.Count([&Storage](RowHandle Row)
+					{
+						return Storage.HasColumns<FFolderCompatibilityColumn>(Row) || Storage.IsDerivedFromTable(Row, ActorCompatibility::StandardActorTableName)
+							|| Storage.IsInTable(Row, "Editor_World");
+					}) > 0;
+				if (!bAnyActorItem)
+				{
+					return;
+				}
+
 				FToolMenuSection& EditorContextSection = InMenu->FindOrAddSection(
 					"ActorEditorContextSection",
 					LOCTEXT("ActorEditorContextSectionName", "Actor Editor Context"),
@@ -1231,6 +1141,77 @@ namespace UE::Editor::Outliner::Helpers
 		}
 	}
 	
+	void AddMoveToSubMenu(FToolMenuSection& Section, FRowHandleArrayView SelectedRows, TFunction<void(FRowHandleArray&)> GatherCandidates,
+		TFunction<void(UToolMenu&)> AddEntriesAbovePicker, FName EntryName)
+	{
+		Section.AddSubMenu(
+			EntryName,
+			LOCTEXT("MoveActorsTo", "Move To"),
+			LOCTEXT("MoveActorsTo_Tooltip", "Move selection to another folder"),
+			FNewToolMenuDelegate::CreateLambda([Selected = FRowHandleArray(SelectedRows), GatherCandidates = MoveTemp(GatherCandidates),
+				AddEntriesAbovePicker = MoveTemp(AddEntriesAbovePicker)](UToolMenu* InSubMenu)
+				{
+					using namespace UE::Editor::DataStorage::Picker;
+					using namespace UE::Editor::DataStorage::QueryStack;
+					using namespace UE::Editor::DataStorage::Queries;
+
+					ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
+					if (!Storage)
+					{
+						return;
+					}
+
+					if (AddEntriesAbovePicker)
+					{
+						AddEntriesAbovePicker(*InSubMenu);
+					}
+
+					FRowHandleArray Candidates;
+					if (GatherCandidates)
+					{
+						GatherCandidates(Candidates);
+					}
+					const FRowHandleArray Targets = Private::Folder::FindMoveTargets(*Storage, Selected.GetRows(), Candidates.GetRows());
+					const TSharedPtr<IRowNode> SortedNode = MakeShared<FRowSortNode>(
+						*Storage, MakeShared<FRowArrayNode>(Targets), MakeShared<FOutlinerLabelWidgetSorter>());
+
+					// Mark the label column as editable so the folder label widget renders enabled instead of greyed out.
+					const TArray<TSharedPtr<FColumnMetaData>> PickerColumnMetaData = {
+						MakeShared<FColumnMetaData>(FTypedElementLabelColumn::StaticStruct(), FColumnMetaData::EFlags::IsMutable)
+					};
+
+					const TSharedRef<SWidget> PickerWidget =
+						SNew(SEverythingPicker)
+						.MinDesiredWidth(200.f)
+						.MaxDesiredHeight(400.f)
+						.ShowTabLabelWhenSingle(false)
+						+ SEverythingPicker::Context()
+						.Label(LOCTEXT("MoveToFoldersTab", "Folders"))
+						[
+							SNew(SObjectReferenceContextView)
+								.QueryStack(SortedNode)
+								.ColumnMetaData(PickerColumnMetaData)
+								.HierarchyHandle(Storage->FindHierarchyByName(UTedsEditorHierarchyFactory::EditorObjectHierarchyName))
+								.SearchingEnabled(true)
+								.FocusSearchBoxWhenOpened(true)
+								.Columns({ FTypedElementLabelColumn::StaticStruct() })
+								.OnSelectionChanged(FOnSelectionChanged::CreateLambda(
+									[Selected, Targets](RowHandle Row, ESelectInfo::Type)
+									{
+										ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
+										if (Storage && Targets.Contains(Row))
+										{
+											FSlateApplication::Get().DismissAllMenus();
+											Private::Folder::MoveRowsTo(*Storage, Selected.GetRows(), Row);
+										}
+									}))
+						];
+
+					FToolMenuSection& PickerSection = InSubMenu->AddSection("MoveToPickerSection", LOCTEXT("ExistingFolders", "Existing:"));
+					PickerSection.AddEntry(FToolMenuEntry::InitWidget("MoveToPicker", PickerWidget, FText::GetEmpty()));
+				}));
+	}
+
 	void AddSelectDescendantsSubMenu(FToolMenuSection& Section, TArray<FSceneOutlinerTreeItemPtr> Items, 
 		TWeakPtr<SSceneOutliner> WeakOutliner, bool bKeepRootSelected)
 	{

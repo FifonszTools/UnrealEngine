@@ -10,6 +10,7 @@
 #include "Elements/Columns/TypedElementCompatibilityColumns.h"
 #include "Elements/Columns/TypedElementLabelColumns.h"
 #include "Elements/Columns/TypedElementFolderColumns.h"
+#include "Elements/Columns/TypedElementIconOverrideColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Columns/TypedElementSlateWidgetColumns.h"
 #include "Elements/Framework/TypedElementAttributeBinding.h"
@@ -17,8 +18,10 @@
 #include "ISceneOutliner.h"
 #include "SceneOutlinerHelpers.h"
 #include "TedsOutlinerHelpers.h"
+#include "TedsTableViewerUtils.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/SOverlay.h"
 #include "Widgets/SNullWidget.h"
 #include "Widgets/Text/SInlineEditableTextBlock.h"
 #include "Widgets/Text/STextBlock.h"
@@ -87,7 +90,7 @@ namespace UE::Editor::Outliner::FolderLabel::Private
 
 			return FText::Format(LOCTEXT("DataLayerTooltipText", "{0}{1}"), FText::FromString(LabelColumn->Label), Description);
 		}
-		return FText();
+		return LabelColumn ? FText::FromString(LabelColumn->Label) : FText();
 	}
 
 	static FSlateColor GetForegroundColor(UE::Editor::DataStorage::ICoreProvider* DataStorage,
@@ -130,11 +133,11 @@ void UOutlinerFolderLabelWidgetFactory::RegisterWidgetConstructors(UE::Editor::D
 
 	DataStorageUi.RegisterWidgetFactory<FOutlinerFolderIconWidgetConstructor>(
 		DataStorageUi.FindPurpose(IUiProvider::FPurposeInfo("SceneOutliner", "RowLabel", "Icon").GeneratePurposeID()),
-		TColumn<FFolderTag>() && TColumn<FFolderCompatibilityColumn>());
+		TColumn<FFolderTag>());
 
 	DataStorageUi.RegisterWidgetFactory<FOutlinerFolderTextWidgetConstructor>(
 		DataStorageUi.FindPurpose(IUiProvider::FPurposeInfo("SceneOutliner", "RowLabel", "Text").GeneratePurposeID()),
-		TColumn<FTypedElementLabelColumn>() && TColumn<FFolderTag>() && TColumn<FFolderCompatibilityColumn>());
+		TColumn<FTypedElementLabelColumn>() && TColumn<FFolderTag>());
 }
 
 // 
@@ -157,9 +160,8 @@ TSharedPtr<SWidget> FOutlinerFolderIconWidgetConstructor::CreateWidget(UE::Edito
 		return SNullWidget::NullWidget;
 	}
 
-	return SNew(SBox)
-		.WidthOverride(16.0f)
-		.HeightOverride(16.0f)
+	const TSharedRef<SOverlay> Overlay = SNew(SOverlay);
+	Overlay->AddSlot()
 		[
 			SNew(SImage)
 				.Image_Lambda([DataStorage, TargetRow, WidgetRow]()
@@ -180,6 +182,32 @@ TSharedPtr<SWidget> FOutlinerFolderIconWidgetConstructor::CreateWidget(UE::Edito
 						: FAppStyle::GetBrush("SceneOutliner.FolderClosed");
 				})
 		];
+
+	// A folder shows its open and closed states, which one override icon can't, so an icon override is drawn as a badge on the folder
+	// instead of replacing it
+	if (DataStorage->HasColumns<FTypedElementIconOverrideColumn>(TargetRow))
+	{
+		Overlay->AddSlot()
+			.HAlign(HAlign_Right)
+			.VAlign(VAlign_Bottom)
+			[
+				SNew(SBox)
+					.WidthOverride(8.0f)
+					.HeightOverride(8.0f)
+					[
+						SNew(SImage)
+							.ColorAndOpacity(FSlateColor::UseForeground())
+							.Image(TableViewerUtils::GetIconForRow(DataStorage, TargetRow))
+					]
+			];
+	}
+
+	return SNew(SBox)
+		.WidthOverride(16.0f)
+		.HeightOverride(16.0f)
+		[
+			Overlay
+		];
 }
 
 // 
@@ -188,6 +216,11 @@ TSharedPtr<SWidget> FOutlinerFolderIconWidgetConstructor::CreateWidget(UE::Edito
 
 FOutlinerFolderTextWidgetConstructor::FOutlinerFolderTextWidgetConstructor()
 	: FSimpleWidgetConstructor(StaticStruct())
+{
+}
+
+FOutlinerFolderTextWidgetConstructor::FOutlinerFolderTextWidgetConstructor(const UScriptStruct* InTypeInfo)
+	: FSimpleWidgetConstructor(InTypeInfo)
 {
 }
 
@@ -217,61 +250,8 @@ TSharedPtr<SWidget> FOutlinerFolderTextWidgetConstructor::CreateWidget(UE::Edito
 
 	if (bEditable)
 	{
-		FAttributeBinder WidgetRowBinder(WidgetRow, DataStorage);
-
-		TSharedPtr<SInlineEditableTextBlock> TextBlock = SNew(SInlineEditableTextBlock)
-			.HighlightText(UE::Editor::Outliner::Helpers::GetHighlightTextAttribute(DataStorage, WidgetRow))
-			.OnTextCommitted_Lambda(
-				[DataStorage, TargetRow](const FText& NewText, ETextCommit::Type CommitInfo)
-				{
-					// This callback happens on the game thread so it's safe to directly call into the data storage.
-					FString NewLabelText = NewText.ToString();
-					if (FTypedElementLabelHashColumn* LabelHashColumn = DataStorage->GetColumn<FTypedElementLabelHashColumn>(TargetRow))
-					{
-						LabelHashColumn->LabelHash = CityHash64(reinterpret_cast<const char*>(*NewLabelText), NewLabelText.Len() * sizeof(**NewLabelText));
-					}
-					if (FTypedElementLabelColumn* LabelColumn = DataStorage->GetColumn<FTypedElementLabelColumn>(TargetRow))
-					{
-						LabelColumn->Label = MoveTemp(NewLabelText);
-					}
-					DataStorage->AddColumn<FTypedElementSyncBackToWorldTag>(TargetRow);
-				})
-			.OnVerifyTextChanged_Lambda([DataStorage, TargetRow](const FText& Label, FText& ErrorMessage)
-				{
-					const FFolderCompatibilityColumn* FolderCompatibilityColumn = DataStorage->GetColumn<FFolderCompatibilityColumn>(TargetRow);
-					const FTypedElementWorldColumn* WorldColumn = DataStorage->GetColumn<FTypedElementWorldColumn>(TargetRow);
-
-					if (FolderCompatibilityColumn && WorldColumn)
-					{
-						return SceneOutliner::FSceneOutlinerHelpers::ValidateFolderName(FolderCompatibilityColumn->Folder, WorldColumn->World.Get(),
-							Label, ErrorMessage);
-					}
-
-					ErrorMessage = LOCTEXT("MissingColumns", "Could not find folder information to rename.");
-
-					return false;
-				})
-			.Text_Static(&UE::Editor::Outliner::FolderLabel::Private::GetDisplayText, DataStorage, TargetRow, WidgetRow)
-			.ToolTipText_Static(&UE::Editor::Outliner::FolderLabel::Private::GetTooltipText, DataStorage, TargetRow)
-			.ColorAndOpacity_Static(&UE::Editor::Outliner::FolderLabel::Private::GetForegroundColor, DataStorage, TargetRow, WidgetRow)
-			.IsSelected(WidgetRowBinder.BindEvent(&FExternalWidgetSelectionColumn::IsSelected))
-			.OnEnterEditingMode_Lambda([DataStorage, WidgetRow]()
-			{
-				DataStorage->AddColumn<FIsInEditingModeTag>(WidgetRow);
-			})
-			.OnExitEditingMode_Lambda([DataStorage, WidgetRow]()
-			{
-				DataStorage->RemoveColumn<FIsInEditingModeTag>(WidgetRow);
-			})
-			.DoubleSelectDelay(0.f);
-
-		DataStorage->AddColumn<FWidgetEnterEditModeColumn>(WidgetRow, FWidgetEnterEditModeColumn{
-				.OnEnterEditMode = MakeShared<FSimpleDelegate>(FSimpleDelegate::CreateLambda([TextBlock]()
-				{
-					TextBlock->EnterEditingMode();
-				}))
-			});
-
+		TSharedRef<SInlineEditableTextBlock> TextBlock = CreateEditableTextBlock(DataStorage, TargetRow, WidgetRow);
+		UE::Editor::Outliner::Helpers::BindLabelEnterEditMode(DataStorage, TargetRow, WidgetRow, TextBlock);
 		return TextBlock;
 	}
 
@@ -282,6 +262,58 @@ TSharedPtr<SWidget> FOutlinerFolderTextWidgetConstructor::CreateWidget(UE::Edito
 		.Text(TargetRowBinder.BindText(&FTypedElementLabelColumn::Label))
 		.ToolTipText(TargetRowBinder.BindText(&FTypedElementLabelColumn::Label))
 		.HighlightText(UE::Editor::Outliner::Helpers::GetHighlightTextAttribute(DataStorage, WidgetRow));
+}
+
+TSharedRef<SInlineEditableTextBlock> FOutlinerFolderTextWidgetConstructor::CreateEditableTextBlock(UE::Editor::DataStorage::ICoreProvider* DataStorage,
+	UE::Editor::DataStorage::RowHandle TargetRow, UE::Editor::DataStorage::RowHandle WidgetRow)
+{
+	using namespace UE::Editor::DataStorage;
+
+	FAttributeBinder WidgetRowBinder(WidgetRow, DataStorage);
+
+	return SNew(SInlineEditableTextBlock)
+		.HighlightText(UE::Editor::Outliner::Helpers::GetHighlightTextAttribute(DataStorage, WidgetRow))
+		.OnTextCommitted_Lambda(
+			[DataStorage, TargetRow](const FText& NewText, ETextCommit::Type CommitInfo)
+			{
+				// This callback happens on the game thread so it's safe to directly call into the data storage.
+				FString NewLabelText = NewText.ToString();
+				if (FTypedElementLabelHashColumn* LabelHashColumn = DataStorage->GetColumn<FTypedElementLabelHashColumn>(TargetRow))
+				{
+					LabelHashColumn->LabelHash = CityHash64(reinterpret_cast<const char*>(*NewLabelText), NewLabelText.Len() * sizeof(**NewLabelText));
+				}
+				if (FTypedElementLabelColumn* LabelColumn = DataStorage->GetColumn<FTypedElementLabelColumn>(TargetRow))
+				{
+					LabelColumn->Label = MoveTemp(NewLabelText);
+				}
+				DataStorage->AddColumn<FTypedElementSyncBackToWorldTag>(TargetRow);
+			})
+		.OnVerifyTextChanged_Lambda([DataStorage, TargetRow](const FText& Label, FText& ErrorMessage)
+			{
+				const FFolderCompatibilityColumn* FolderCompatibilityColumn = DataStorage->GetColumn<FFolderCompatibilityColumn>(TargetRow);
+				const FTypedElementWorldColumn* WorldColumn = DataStorage->GetColumn<FTypedElementWorldColumn>(TargetRow);
+
+				if (FolderCompatibilityColumn && WorldColumn)
+				{
+					return SceneOutliner::FSceneOutlinerHelpers::ValidateFolderName(FolderCompatibilityColumn->Folder, WorldColumn->World.Get(),
+						Label, ErrorMessage);
+				}
+
+				return UE::Editor::Outliner::Helpers::ValidateFolderName(Label, ErrorMessage);
+			})
+		.Text_Static(&UE::Editor::Outliner::FolderLabel::Private::GetDisplayText, DataStorage, TargetRow, WidgetRow)
+		.ToolTipText_Static(&UE::Editor::Outliner::FolderLabel::Private::GetTooltipText, DataStorage, TargetRow)
+		.ColorAndOpacity_Static(&UE::Editor::Outliner::FolderLabel::Private::GetForegroundColor, DataStorage, TargetRow, WidgetRow)
+		.IsSelected(WidgetRowBinder.BindEvent(&FExternalWidgetSelectionColumn::IsSelected))
+		.OnEnterEditingMode_Lambda([DataStorage, WidgetRow]()
+		{
+			DataStorage->AddColumn<FIsInEditingModeTag>(WidgetRow);
+		})
+		.OnExitEditingMode_Lambda([DataStorage, WidgetRow]()
+		{
+			DataStorage->RemoveColumn<FIsInEditingModeTag>(WidgetRow);
+		})
+		.DoubleSelectDelay(0.f);
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -12,6 +12,7 @@
 
 #include "OutlinerFolderLabelWidget.generated.h"
 
+class SInlineEditableTextBlock;
 class UScriptStruct;
 struct ISceneOutlinerTreeItem;
 
@@ -53,6 +54,7 @@ struct FOutlinerFolderTextWidgetConstructor : public FSimpleWidgetConstructor
 
 public:
 	TEDSOUTLINER_API FOutlinerFolderTextWidgetConstructor();
+	TEDSOUTLINER_API explicit FOutlinerFolderTextWidgetConstructor(const UScriptStruct* InTypeInfo);
 	~FOutlinerFolderTextWidgetConstructor() override = default;
 
 	TEDSOUTLINER_API virtual TSharedPtr<SWidget> CreateWidget(
@@ -61,4 +63,9 @@ public:
 		UE::Editor::DataStorage::RowHandle TargetRow,
 		UE::Editor::DataStorage::RowHandle WidgetRow,
 		const UE::Editor::DataStorage::FMetaDataView& Arguments) override;
+
+protected:
+	// Creates the text block of a folder whose label can be edited. Override to change how a new name is validated.
+	TEDSOUTLINER_API virtual TSharedRef<SInlineEditableTextBlock> CreateEditableTextBlock(UE::Editor::DataStorage::ICoreProvider* DataStorage,
+		UE::Editor::DataStorage::RowHandle TargetRow, UE::Editor::DataStorage::RowHandle WidgetRow);
 };

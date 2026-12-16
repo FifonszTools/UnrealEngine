@@ -26,7 +26,11 @@
 #include "TedsOutlinerItem.h"
 #include "Filters/CustomClassFilterData.h"
 #include "TedsTableViewerUtils.h"
+#include "ITedsTableViewer.h"
+#include "TedsTableViewerWidgetColumns.h"
 #include "Columns/SceneOutlinerColumns.h"
+#include "Columns/SlateDelegateColumns.h"
+#include "Widgets/Text/SInlineEditableTextBlock.h"
 #include "Columns/TedsLevelInstanceColumns.h"
 #include "Factories/TedsEditorHierarchyFactory.h"
 #include "Elements/Columns/TypedElementCompatibilityColumns.h"
@@ -535,7 +539,101 @@ namespace UE::Editor::Outliner::Helpers
 		}
 		LegacyFilters.CustomFilters.Empty();
 	}
-	
+
+	namespace Private
+	{
+		// Routes the table viewer's rename of its selection to the text block while its data row is selected
+		void UpdateTableViewerRenameBinding(DataStorage::ICoreProvider* DataStorage, DataStorage::RowHandle TableViewerRow, DataStorage::RowHandle DataRow,
+			SInlineEditableTextBlock& TextBlock)
+		{
+			using namespace UE::Editor::DataStorage;
+
+			FTableViewerRenameSelectionColumn* RenameColumn = DataStorage->GetColumn<FTableViewerRenameSelectionColumn>(TableViewerRow);
+			const FTableViewerReferenceColumn* ReferenceColumn = DataStorage->GetColumn<FTableViewerReferenceColumn>(TableViewerRow);
+			if (!RenameColumn || !ReferenceColumn)
+			{
+				return;
+			}
+
+			if (RenameColumn->OnRenameSelection)
+			{
+				RenameColumn->OnRenameSelection->RemoveAll(&TextBlock);
+			}
+
+			if (TSharedPtr<ITableViewer> TableViewer = ReferenceColumn->TableViewerWeak.Pin())
+			{
+				TableViewer->ForEachSelectedRow([DataRow, RenameColumn, &TextBlock](RowHandle SelectedRow)
+					{
+						if (SelectedRow == DataRow)
+						{
+							if (!RenameColumn->OnRenameSelection)
+							{
+								RenameColumn->OnRenameSelection = MakeShared<FSimpleMulticastDelegate>();
+							}
+							RenameColumn->OnRenameSelection->AddSP(&TextBlock, &SInlineEditableTextBlock::EnterEditingMode);
+						}
+					});
+			}
+		}
+	}
+
+	bool ValidateFolderName(const FText& Label, FText& OutErrorMessage)
+	{
+		const FString Name = Label.ToString().TrimStartAndEnd();
+		if (Name.IsEmpty())
+		{
+			OutErrorMessage = NSLOCTEXT("TedsOutlinerHelpers", "RenameFailed_LeftBlank", "Names cannot be left blank");
+			return false;
+		}
+		if (Name.Len() >= NAME_SIZE)
+		{
+			OutErrorMessage = FText::Format(NSLOCTEXT("TedsOutlinerHelpers", "RenameFailed_TooLong", "Names must be less than {0} characters long."), NAME_SIZE);
+			return false;
+		}
+		if (Name.Contains(TEXT("/")) || Name.Contains(TEXT("\\")))
+		{
+			OutErrorMessage = NSLOCTEXT("TedsOutlinerHelpers", "RenameFailed_InvalidChar", "Folder names cannot contain / or \\.");
+			return false;
+		}
+		return true;
+	}
+
+	void BindLabelEnterEditMode(DataStorage::ICoreProvider* DataStorage, DataStorage::RowHandle DataRow, DataStorage::RowHandle WidgetRow,
+		const TSharedRef<SInlineEditableTextBlock>& TextBlock)
+	{
+		using namespace UE::Editor::DataStorage;
+
+		DataStorage->AddColumn<FWidgetEnterEditModeColumn>(WidgetRow, FWidgetEnterEditModeColumn{
+			.OnEnterEditMode = MakeShared<FSimpleDelegate>(FSimpleDelegate::CreateSP(TextBlock, &SInlineEditableTextBlock::EnterEditingMode))
+			});
+
+		// The table viewer, if present, is the grandparent widget of the widget row (Table -> Row -> Cell)
+		const RowHandle TableViewerRow = TableViewerUtils::GetTableViewerUiRow(DataStorage, WidgetRow);
+		if (!DataStorage->IsRowAvailable(TableViewerRow))
+		{
+			return;
+		}
+
+		if (FTableViewerSelectionChangedColumn* SelectionChangedColumn = DataStorage->GetColumn<FTableViewerSelectionChangedColumn>(TableViewerRow))
+		{
+			if (!SelectionChangedColumn->OnSelectionChanged)
+			{
+				SelectionChangedColumn->OnSelectionChanged = MakeShared<FSimpleMulticastDelegate>();
+			}
+			SelectionChangedColumn->OnSelectionChanged->AddSPLambda(&TextBlock.Get(),
+				[DataStorage, TableViewerRow, DataRow, WeakTextBlock = TWeakPtr<SInlineEditableTextBlock>(TextBlock)]()
+				{
+					if (TSharedPtr<SInlineEditableTextBlock> PinnedTextBlock = WeakTextBlock.Pin())
+					{
+						Private::UpdateTableViewerRenameBinding(DataStorage, TableViewerRow, DataRow, *PinnedTextBlock);
+					}
+				});
+
+			// The selection may have changed before the widget was created, so the binding is brought up to date now
+			Private::UpdateTableViewerRenameBinding(DataStorage, TableViewerRow, DataRow, *TextBlock);
+		}
+	}
+
 	TAttribute<FSlateColor> GetLabelWidgetForegroundColor(TNotNull<DataStorage::ICoreProvider*> DataStorage, DataStorage::RowHandle DataRow, 
     	DataStorage::RowHandle WidgetRow)
     {

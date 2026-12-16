@@ -3,7 +3,6 @@
 
 #include "Widgets/OutlinerLabelWidget.h"
 
-#include "ActorFolders/ActorFolderColumns.h"
 #include "Columns/SlateHeaderColumns.h"
 #include "Elements/Columns/TypedElementCompatibilityColumns.h"
 #include "Elements/Columns/TypedElementFolderColumns.h"
@@ -69,7 +68,7 @@ namespace UE::Editor::DataStorage
 			return 1;
 		}
 		
-		if(Storage.TableHasColumns<FFolderCompatibilityColumn>(Table))
+		if(Storage.TableHasColumns<FFolderTag>(Table))
 		{
 			return 2;
 		}
