@@ -8,5 +8,9 @@ public class OnlineTracingInterface : ModuleRules
 	public OnlineTracingInterface(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PublicDependencyModuleNames.Add("Core");
+
+		// Test-only seams compile into every low-level test target. WITH_LOW_LEVEL_TESTS alone is not enough: it is 0
+		// in an explicit test target such as OnlineTracingTests.
+		PublicDefinitions.Add("UE_ONLINE_TRACING_TEST_SEAMS=" + (Target.WithLowLevelTests || Target.ExplicitTestsTarget ? "1" : "0"));
 	}
 }

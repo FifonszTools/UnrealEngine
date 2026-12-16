@@ -3,6 +3,7 @@
 
 #include "Online/Trace/Span.h"
 
+#include "AutoRTFM.h"
 #include "Containers/UnrealString.h"
 #include "Misc/AssertionMacros.h"
 #include "Online/Trace/TraceProvider.h"
@@ -36,7 +37,29 @@ FSpanHandle StartSpanInProvider(const FTraceScope& Scope, const FSpanName Name, 
 	{
 		return FSpanAccess::MakeUnrecordedHandle(Parent);
 	}
-	const FSpanHandle Started = Provider->StartSpan(FSpanStartRequest{ Scope, Name, Kind, Parent });
+	const FSpanStartRequest Request{ Scope, Name, Kind, Parent };
+	FSpanHandle Started;
+	if (AutoRTFM::IsClosed())
+	{
+		// The provider is not transactional. An abort ends the span the transaction started, and its rollback restores
+		// the thread's span context stack.
+		UE_AUTORTFM_OPEN
+		{
+			Started = Provider->StartSpan(Request);
+		};
+		if (FSpanAccess::IsRecorded(Started))
+		{
+			AutoRTFM::PushOnAbortHandler(FSpanAccess::GetAbortKey(Started), [Started]()
+			{
+				FSpanAccess::AddEvent(Started, "aborted");
+				Started.End();
+			});
+		}
+	}
+	else
+	{
+		Started = Provider->StartSpan(Request);
+	}
 	const FSpanContext& Context = Started.GetContext();
 	ensureMsgf(!FSpanAccess::IsRecorded(Started) || Context.IsValid(),
 		TEXT("A trace provider recorded span %s without a valid context, so nothing can be parented to it."), *DescribeSpan(Scope, Name));

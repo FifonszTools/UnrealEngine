@@ -5,9 +5,9 @@
 #include "Containers/Array.h"
 #include "Containers/StringConv.h"
 #include "Containers/UnrealString.h"
-#include "Logging/LogMacros.h"
 #include "Logging/StructuredLog.h"
 #include "Online/Trace/OnlineTracing.h"
+#include "Online/Trace/OnlineTracingLog.h"
 #include "Online/Trace/TraceProvider.h"
 #include "SpanTestUtils.h"
 #include "TestDeclarations.h"
@@ -23,9 +23,7 @@ THIRD_PARTY_INCLUDES_END
 
 // The cost of each call site in a disabled scope, or on a span that is not recording, against its budget over an
 // empty loop. Run by hand when a change touches code a disabled call site runs: build OnlineTracingTests in Test and
-// run it with "[Benchmark]" --log. Each site's line says whether it is within the budget; none fails the run.
-
-DEFINE_LOG_CATEGORY_STATIC(LogOnlineTracing, Log, All);
+// run it with "[Benchmark]" --log. Each site's line gives its own budget and whether it is within; none fails the run.
 
 namespace UE::Online::Trace::Benchmark
 {
@@ -35,8 +33,11 @@ namespace
 	/** Sites run per measured call, so the clock's resolution is far below one call. */
 	constexpr int32 NumSitesPerRun = 1000;
 
-	/** What a disabled call site may cost over the empty loop, in nanoseconds. */
-	constexpr double BudgetNs = 2.0;
+	/** A write site, the anonymous span or a start with an explicit parent, over the empty loop, in nanoseconds. */
+	constexpr double DefaultBudgetNs = 2.0;
+
+	/** A start that reads the thread's current context, and ACTIVATE, which makes the same exported calls. */
+	constexpr double CurrentContextBudgetNs = 5.0;
 
 	/** The span and parent a site reads, as instrumented code reads them from its own members. */
 	struct FSiteInputs
@@ -93,20 +94,27 @@ namespace
 		}
 	};
 
-	const TCHAR* const EmptyLoop = TEXT("empty loop");
-	const TCHAR* const SiteNames[] =
+	/** A measured site and its own budget. */
+	struct FSite
 	{
-		TEXT("SET_ATTR on a disabled span"),
-		TEXT("SET_ATTR_SAMPLED on a disabled span"),
-		TEXT("ADD_EVENT with an attribute on a disabled span"),
-		TEXT("SET_OK on a disabled span"),
-		TEXT("SET_ERROR on a disabled span"),
-		TEXT("IS_RECORDING on a disabled span"),
-		TEXT("ACTIVATE of a span that is not recording"),
-		TEXT("anonymous SPAN in a disabled scope"),
-		TEXT("StartSpan with an explicit parent in a disabled scope"),
-		TEXT("StartSpan with the current span as parent in a disabled scope"),
-		TEXT("SCOPED_SPAN in a disabled scope"),
+		const TCHAR* Name;
+		double BudgetNs = DefaultBudgetNs;
+	};
+
+	const TCHAR* const EmptyLoop = TEXT("empty loop");
+	const FSite Sites[] =
+	{
+		{ TEXT("SET_ATTR on a disabled span") },
+		{ TEXT("SET_ATTR_SAMPLED on a disabled span") },
+		{ TEXT("ADD_EVENT with an attribute on a disabled span") },
+		{ TEXT("SET_OK on a disabled span") },
+		{ TEXT("SET_ERROR on a disabled span") },
+		{ TEXT("IS_RECORDING on a disabled span") },
+		{ TEXT("ACTIVATE of a span that is not recording"), CurrentContextBudgetNs },
+		{ TEXT("anonymous SPAN in a disabled scope") },
+		{ TEXT("StartSpan with an explicit parent in a disabled scope") },
+		{ TEXT("StartSpan with the current span as parent in a disabled scope"), CurrentContextBudgetNs },
+		{ TEXT("SCOPED_SPAN in a disabled scope"), CurrentContextBudgetNs },
 	};
 }
 
@@ -254,18 +262,23 @@ TEST_CASE("Benchmark - call sites in a disabled scope against an empty loop", "[
 	const double EmptyLoopNs = *EmptyLoopMean;
 	const double EmptyLoopNsPerSite = EmptyLoopNs / NumSitesPerRun;
 	UE_LOGFMT(LogOnlineTracing, Display, "Site=[{site}], NsPerSite=[{ns_per_site}]", EmptyLoop, EmptyLoopNsPerSite);
-	for (const TCHAR* const SiteName : SiteNames)
+	int32 NumOverBudget = 0;
+	for (const FSite& Site : Sites)
 	{
-		const double* const SiteMean = FindMeasuredMean(SiteName);
+		const double* const SiteMean = FindMeasuredMean(Site.Name);
 		REQUIRE(SiteMean != nullptr);
 		const double SiteNs = *SiteMean;
 		const double NsPerSite = SiteNs / NumSitesPerRun;
 		const double NsOverEmptyLoop = (SiteNs - EmptyLoopNs) / NumSitesPerRun;
 		const double Ratio = SiteNs / EmptyLoopNs;
-		const bool bWithinBudget = NsOverEmptyLoop <= BudgetNs;
+		const bool bWithinBudget = NsOverEmptyLoop <= Site.BudgetNs;
 		UE_LOGFMT(LogOnlineTracing, Display, "Site=[{site}], NsPerSite=[{ns_per_site}], NsOverEmptyLoop=[{ns_over_empty_loop}], Ratio=[{ratio}], Budget=[{budget}], Within=[{within}]",
-			SiteName, NsPerSite, NsOverEmptyLoop, Ratio, BudgetNs, bWithinBudget);
+			Site.Name, NsPerSite, NsOverEmptyLoop, Ratio, Site.BudgetNs, bWithinBudget);
+		NumOverBudget += bWithinBudget ? 0 : 1;
 	}
+	// One line to read first; an over-budget site fails no run, so it stays at Display.
+	const int32 NumSites = UE_ARRAY_COUNT(Sites);
+	UE_LOGFMT(LogOnlineTracing, Display, "Benchmark summary. Sites=[{sites}], OverBudget=[{over_budget}]", NumSites, NumOverBudget);
 }
 
 } // UE::Online::Trace::Benchmark

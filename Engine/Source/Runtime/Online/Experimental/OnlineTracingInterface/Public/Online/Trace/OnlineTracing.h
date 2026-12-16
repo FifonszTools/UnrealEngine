@@ -15,6 +15,7 @@
 #include "Online/Trace/SpanHandle.h"
 #include "Online/Trace/SpanName.h"
 #include "Online/Trace/TraceIds.h"
+#include "Online/Trace/TraceLogIds.h"
 #include "Online/Trace/Traceparent.h"
 #include "Online/Trace/TraceScope.h"
 #include "Online/Trace/TraceTypes.h"
