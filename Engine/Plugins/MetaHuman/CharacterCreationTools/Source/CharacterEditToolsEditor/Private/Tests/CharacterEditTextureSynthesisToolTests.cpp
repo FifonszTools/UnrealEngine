@@ -5339,6 +5339,17 @@ namespace UE::CharacterEditToolsEditor::TextureSynthesisToolTests
 		return Value ? TOptional<FLinearColor>(Value->ParameterValue) : TOptional<FLinearColor>();
 	}
 
+	/** Whether the texture synthesis tool hands the material edit tool a write of the bound color parameter. */
+	bool WritesBoundColor(const FTestCharacter& InCharacter)
+	{
+		const FCharacterMaterialEditParameterTarget BoundTarget{ FCharacterMaterialMeshSlot{ TEXT("Face"), TEXT("Skin") }, BindingColorParameterName };
+		return InCharacter.MaterialTool->GetExternalWrites(InCharacter.TextureSynthesisTool->GetFName()).ContainsByPredicate(
+			[&BoundTarget](const FCharacterMaterialEditWrite& InWrite)
+			{
+				return InWrite.Target == BoundTarget;
+			});
+	}
+
 	bool IsBoundColor(const FTestCharacter& InCharacter, const FColor& InColor)
 	{
 		const TOptional<FLinearColor> Color = GetBoundColor(InCharacter);
@@ -5375,8 +5386,7 @@ bool FCharacterEditTextureSynthesisToolParameterBindingsWithResultTest::RunTest(
 	};
 
 	TestTrue(TEXT("A synthesizing tool with a head writes the parameter bindings"), Character.TextureSynthesisTool->OwnsParameterBindings());
-	TestTrue(TEXT("The material edit tool leaves the bound parameter to it"), Character.MaterialTool->GetClaimedParameters().Contains(
-		FCharacterMaterialEditParameterTarget{ FCharacterMaterialMeshSlot{ TEXT("Face"), TEXT("Skin") }, BindingColorParameterName }));
+	TestTrue(TEXT("The tool writes the bound parameter over the mapping"), WritesBoundColor(Character));
 	TestTrue(TEXT("Opening writes the color of the shown texture"), IsBoundColor(Character, OpenColor));
 
 	// A drag: each move requests a texture; the color changes only with a shown texture, and to the inputs it was made from.
@@ -5539,7 +5549,7 @@ bool FCharacterEditTextureSynthesisToolParameterBindingsFallbackTest::RunTest(co
 			Character.Destroy();
 		};
 		TestFalse(TEXT("Without a head the tool leaves the bindings to the mapping"), Character.TextureSynthesisTool->OwnsParameterBindings());
-		TestTrue(TEXT("Nothing is claimed"), Character.MaterialTool->GetClaimedParameters().IsEmpty());
+		TestFalse(TEXT("The tool does not write the bound parameter"), WritesBoundColor(Character));
 		const FColor EditedColor(200, 100, 50, 255);
 		Character.Preview(MakeSkinColorInputs(EditedColor));
 		TestEqual(TEXT("Without a head nothing is requested"), Character.Log->NumRequests, 0);
@@ -5601,7 +5611,7 @@ bool FCharacterEditTextureSynthesisToolParameterBindingsFallbackTest::RunTest(co
 		Character.MaterialTool->SetActiveAppearance(PlainAppearanceName);
 		Character.Settle();
 		TestFalse(TEXT("An appearance without texture synthesis leaves the bindings"), Character.TextureSynthesisTool->OwnsParameterBindings());
-		TestTrue(TEXT("Nothing is claimed on it"), Character.MaterialTool->GetClaimedParameters().IsEmpty());
+		TestFalse(TEXT("The tool does not write the bound parameter on it"), WritesBoundColor(Character));
 	}
 	return true;
 }

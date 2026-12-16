@@ -71,6 +71,6 @@ public:
 	//~Begin UCharacterMaterialEditMapping interface
 	virtual TArray<FName> GetMappedProperties() const override;
 	virtual void GetWrittenParameters(TArray<FCharacterMaterialEditParameterTarget>& OutTargets) const override;
-	virtual void Apply(const FCharacterMaterialEditApplyContext& InContext) const override;
+	virtual void GatherWrites(const FCharacterMaterialEditApplyContext& InContext, TArray<FCharacterMaterialEditWrite>& OutWrites) const override;
 	//~End UCharacterMaterialEditMapping interface
 };

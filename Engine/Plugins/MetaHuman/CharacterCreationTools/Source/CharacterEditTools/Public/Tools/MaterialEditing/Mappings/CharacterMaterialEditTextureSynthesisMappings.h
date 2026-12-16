@@ -10,6 +10,8 @@
 #include "Tools/MaterialEditing/Mappings/CharacterMaterialEditMapping.h"
 #include "UObject/NameTypes.h"
 #include "UObject/PropertyText.h"
+#include "Templates/Function.h"
+
 #include "CharacterMaterialEditTextureSynthesisMappings.generated.h"
 
 #define UE_API CHARACTEREDITTOOLS_API
@@ -158,9 +160,9 @@ struct FCharacterTextureSynthesisSetup
 
 /**
  * Maps texture synthesis to the config whose property bag holds its inputs: per set of appearances, the inputs property,
- * the slots each output goes to and the inputs written straight to material parameters. Applies only the parameter bindings, of
+ * the slots each output goes to and the inputs written straight to material parameters. Writes only the parameter bindings, of
  * the entry of the shown appearance when it uses texture synthesis: synthesis is asynchronous and per character, so the
- * texture synthesis tool writes the synthesized textures when they arrive.
+ * texture synthesis tool adds the writes of the synthesized textures when they arrive.
  */
 UCLASS(MinimalAPI, EditInlineNew, DisplayName = "Texture Synthesis Mappings")
 class UCharacterMaterialEditTextureSynthesisMappings : public UCharacterMaterialEditMapping
@@ -190,11 +192,24 @@ public:
 	static UE_API FConstStructView ReadInputs(FName InInputsProperty, const UScriptStruct* InInputsStruct, FConstStructView InState);
 
 	/**
-	 * Writes InMapping's parameter bindings from InInputs, a value of its model's inputs struct (not the property bag),
-	 * onto InTargets' materials. Claims are not checked: the claimant writes through this.
+	 * Adds the writes of InMapping's parameter bindings from InInputs, a value of its model's inputs struct (not the property bag),
+	 * at InPriority.
 	 */
-	static UE_API void ApplyParameterBindings(const FCharacterMaterialEditTextureSynthesisMapping& InMapping, FConstStructView InInputs,
-		TConstArrayView<FCharacterMaterialEditTarget> InTargets);
+	static UE_API void GatherParameterBindingWrites(
+		const FCharacterMaterialEditTextureSynthesisMapping& InMapping,
+		FConstStructView InInputs,
+		ECharacterMaterialEditWritePriority InPriority,
+		TArray<FCharacterMaterialEditWrite>& OutWrites);
+
+	/**
+	 * Adds the writes of InMapping's texture bindings whose output InFindTexture has a texture for: the texture and the scalars the
+	 * material reads it with, on every bound slot, at InPriority.
+	 */
+	static UE_API void GatherTextureBindingWrites(
+		const FCharacterMaterialEditTextureSynthesisMapping& InMapping,
+		TFunctionRef<UTexture*(FName)> InFindTexture,
+		ECharacterMaterialEditWritePriority InPriority,
+		TArray<FCharacterMaterialEditWrite>& OutWrites);
 
 	/** The entry that names InAppearanceName, else the first entry with no appearances; null when none applies. */
 	UE_API const FCharacterMaterialEditTextureSynthesisMapping* FindMapping(FName InAppearanceName) const;
@@ -222,10 +237,17 @@ public:
 	UE_API virtual void GetWrittenParameters(TArray<FCharacterMaterialEditParameterTarget>& OutTargets) const override;
 
 	/**
-	 * Writes the parameter bindings of the entry of the context's appearance, when that appearance uses texture synthesis,
-	 * but for those the context claims for the texture synthesis tool.
+	 * The parameter bindings of the entry of InAppearanceName, when that appearance uses texture synthesis: what GatherWrites
+	 * writes. The textures are the texture synthesis tool's and need no restoring on a new material, which it writes again.
 	 */
-	UE_API virtual void Apply(const FCharacterMaterialEditApplyContext& InContext) const override;
+	UE_API virtual void GetWrittenParametersForAppearance(FName InAppearanceName, TArray<FCharacterMaterialEditParameterTarget>& OutTargets) const override;
+
+	/**
+	 * The parameter bindings of the entry of the context's appearance, when that appearance uses texture synthesis, from the
+	 * edited state. The texture synthesis tool adds the textures and, while a texture is to come, the bindings of the inputs it
+	 * was made from, at a higher priority.
+	 */
+	UE_API virtual void GatherWrites(const FCharacterMaterialEditApplyContext& InContext, TArray<FCharacterMaterialEditWrite>& OutWrites) const override;
 	//~End UCharacterMaterialEditMapping interface
 
 #if WITH_EDITOR

@@ -38,15 +38,6 @@ enum class ETextureSynthesisOutputUsage : uint8;
 
 namespace UE::CharacterEditTextureSynthesisTool
 {
-	/** The parameters written to one slot material, removed again when no texture of their output is shown. */
-	struct FWrittenSlotParameters
-	{
-		TWeakObjectPtr<UMaterialInstanceDynamic> Material;
-		FName Output;
-		FName TextureParameter;
-		TArray<FName> ScalarParameters;
-	};
-
 	/** The source key of a character's inputs (empty when none). */
 	struct FSourceKeys
 	{
@@ -90,13 +81,16 @@ namespace UE::CharacterEditTextureSynthesisTool
  *   texture and no texture is left for the garbage collector per result. Another size or format makes a new one; leaving
  *   texture synthesis releases them.
  *
- * Each binding writes its texture parameter and its scalar parameters on every path that shows a texture. With no
- * texture to show, what it wrote is removed so the slot falls back to the material's own values.
+ * Writes: the tool writes nothing itself. It hands the material edit tool its writes (SetExternalWrites) at the Generated
+ * priority, which the material edit tool resolves with the mappings': each binding's texture and scalar parameters while a
+ * texture of its output is shown. A custom texture the user picks (Override) beats them; plain mapping values and defaults
+ * (Normal, Fallback) don't, so an edit of another config never takes the texture off. With no texture to show, the parameters
+ * fall back to the mappings' values or the material's own.
  *
  * Parameter bindings: while a result can come (a session whose model has not failed, and a head when the model needs
- * one) the tool claims the bindings' parameters from the material edit tool and writes them with the textures, from the
- * inputs the shown textures were made from (a result's request, or the inputs recorded with a stored texture), so both
- * change in the same frame and a bake sees them together. Otherwise the mapping writes them on every edit.
+ * one) the tool also writes the bindings' parameters, from the inputs the shown textures were made from (a result's request,
+ * or the inputs recorded with a stored texture), so both change in the same frame and a bake sees them together. Otherwise the
+ * mapping writes them on every edit.
  *
  * Only appearances whose settings allow texture synthesis activate the tool. The session is created for the model of
  * the active appearance, loads again when its model options change, is replaced when an appearance of another model
@@ -330,13 +324,10 @@ private:
 	void RequestTexture(FConstStructView InInputs, const FString& InSourceKey, UE::TextureSynthesis::ETextureSynthesisOutputMemory InMemory);
 
 	/**
-	 * Claims the active mapping's parameter bindings while a result can come, else gives them back. Taking them writes
-	 * the values of the shown textures; giving them back while active writes the working inputs, as the mapping would.
+	 * Writes the active mapping's parameter bindings while a result can come, else leaves them to the mapping. Taking them writes
+	 * the values of the shown textures; leaving them while active lets the working inputs through, as the mapping writes them.
 	 */
 	void UpdateParameterBindingsOwnership();
-
-	/** Writes the parameter bindings onto InTargets from DisplayInputs, or the working inputs while nothing is shown; only while owned. */
-	void ApplyParameterBindings(TConstArrayView<FCharacterMaterialEditTarget> InTargets);
 
 	/** The source keys of InInputs with the settings the session loaded. */
 	UE::CharacterEditTextureSynthesisTool::FSourceKeys MakeSourceKeys(FConstStructView InInputs) const;
@@ -411,14 +402,11 @@ private:
 	void ReleaseOutputTextures();
 
 	/**
-	 * Writes the shown textures and the bindings' scalar parameters onto the bound slots' materials; a binding with no
-	 * texture to show is cleared instead. Returns the parameters written ("Mesh.Slot:Parameter, ...").
+	 * Hands the material edit tool what the tool writes now (see the class comment): the shown textures with their bindings'
+	 * scalar parameters and, while owned, the parameter bindings from DisplayInputs (else the working inputs). Returns the
+	 * parameters handed over ("Mesh.Slot:Parameter=Value, ..."), for the log.
 	 */
-	FString ApplyToMaterials();
-	FString ApplyToMaterials(TConstArrayView<FCharacterMaterialEditTarget> InTargets);
-
-	/** Removes what ApplyToMaterials wrote, for every output or those InKeep rejects. Returns the parameters cleared. */
-	FString ClearFromMaterials(TFunctionRef<bool(FName)> InKeep = [](FName) { return false; });
+	FString PublishWrites();
 
 	/** Bakes the material edit tool's preview again so it holds the shown texture, if it is baked and auto bake is on. */
 	void RebakeMaterialEditPreview();
@@ -487,15 +475,11 @@ private:
 	/** The inputs DisplayTextures were made from, which the parameter bindings are written from; empty while nothing is shown. */
 	FInstancedStruct DisplayInputs;
 
-	/** Whether the tool claims the parameter bindings (UpdateParameterBindingsOwnership), and which. */
+	/** Whether the tool writes the parameter bindings (UpdateParameterBindingsOwnership). */
 	bool bOwnsParameterBindings = false;
-	TArray<FCharacterMaterialEditParameterTarget> ClaimedParameterTargets;
 
 	/** See GetDisplayRevision; advanced by ResetDisplay, which every change of what is shown goes through. */
 	uint32 DisplayRevision = 0;
-
-	/** What ApplyToMaterials wrote; rebuilt slot materials carry none of it. */
-	TArray<UE::CharacterEditTextureSynthesisTool::FWrittenSlotParameters> WrittenParameters;
 
 	/**
 	 * The latest request's result, kept so a commit can store it without a new request. Its GPU images are the only GPU

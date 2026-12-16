@@ -5,7 +5,6 @@
 
 #include "Algo/Transform.h"
 #include "Containers/Set.h"
-#include "Materials/MaterialInstanceDynamic.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CharacterMaterialEditUVMappings)
 
@@ -30,38 +29,27 @@ void UCharacterMaterialEditUVMappings::GetWrittenParameters(TArray<FCharacterMat
 	}
 }
 
-void UCharacterMaterialEditUVMappings::Apply(const FCharacterMaterialEditApplyContext& InContext) const
+void UCharacterMaterialEditUVMappings::GatherWrites(const FCharacterMaterialEditApplyContext& InContext, TArray<FCharacterMaterialEditWrite>& OutWrites) const
 {
-	// Each entry reads its U/V properties once and writes them onto every targeted slot's MID.
+	// Each entry reads its U/V properties once and writes them onto every targeted slot.
 	// ColorPickerTexture is UI-only and intentionally not written.
 	for (const FCharacterMaterialEditUVMapping& Mapping : Mappings)
 	{
 		float UValue = 0.0f;
-		const bool bHasU = InContext.TryReadScalar(Mapping.PropertyU, UValue);
+		const bool bHasU = !Mapping.ParameterU.IsNone() && InContext.TryReadScalar(Mapping.PropertyU, UValue);
 
 		float VValue = 0.0f;
-		const bool bHasV = InContext.TryReadScalar(Mapping.PropertyV, VValue);
-
-		if (!bHasU && !bHasV)
-		{
-			continue;
-		}
+		const bool bHasV = !Mapping.ParameterV.IsNone() && InContext.TryReadScalar(Mapping.PropertyV, VValue);
 
 		for (const FCharacterMaterialMeshSlot& Slot : Mapping.TargetMaterialSlots)
 		{
-			UMaterialInstanceDynamic* Material = InContext.ResolveSlotMaterial(Slot);
-			if (!IsValid(Material))
+			if (bHasU)
 			{
-				continue;
+				OutWrites.Add(FCharacterMaterialEditWrite::MakeScalar(Slot, Mapping.ParameterU, UValue));
 			}
-
-			if (bHasU && InContext.CanWriteParameter(Slot, Mapping.ParameterU))
+			if (bHasV)
 			{
-				Material->SetScalarParameterValue(Mapping.ParameterU, UValue);
-			}
-			if (bHasV && InContext.CanWriteParameter(Slot, Mapping.ParameterV))
-			{
-				Material->SetScalarParameterValue(Mapping.ParameterV, VValue);
+				OutWrites.Add(FCharacterMaterialEditWrite::MakeScalar(Slot, Mapping.ParameterV, VValue));
 			}
 		}
 	}

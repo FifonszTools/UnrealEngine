@@ -5,6 +5,7 @@
 
 #include "Algo/Find.h"
 #include "CharacterEditToolsLog.h"
+#include "Engine/Texture.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialParameters.h"
 #include "TextureSynthesisConfig.h"
@@ -278,17 +279,16 @@ FConstStructView UCharacterMaterialEditTextureSynthesisMappings::ReadInputs(FNam
 	return Context.TryReadStruct(InInputsProperty, InInputsStruct);
 }
 
-void UCharacterMaterialEditTextureSynthesisMappings::ApplyParameterBindings(const FCharacterMaterialEditTextureSynthesisMapping& InMapping, FConstStructView InInputs,
-	TConstArrayView<FCharacterMaterialEditTarget> InTargets)
+void UCharacterMaterialEditTextureSynthesisMappings::GatherParameterBindingWrites(const FCharacterMaterialEditTextureSynthesisMapping& InMapping, FConstStructView InInputs,
+	ECharacterMaterialEditWritePriority InPriority, TArray<FCharacterMaterialEditWrite>& OutWrites)
 {
-	if (!InInputs.IsValid() || InTargets.IsEmpty())
+	if (!InInputs.IsValid())
 	{
 		return;
 	}
 
 	FCharacterMaterialEditApplyContext Context;
 	Context.StateView = InInputs;
-	Context.TargetMaterials = InTargets;
 	for (const FCharacterTextureSynthesisParameterBinding& Binding : InMapping.ParameterBindings)
 	{
 		if (!Binding.IsComplete())
@@ -299,7 +299,42 @@ void UCharacterMaterialEditTextureSynthesisMappings::ApplyParameterBindings(cons
 		const TOptional<ECharacterMaterialEditParameterType> ParameterType = GetMaterialEditParameterTypeOf(Context.FindProperty(Binding.InputField));
 		if (ParameterType.IsSet())
 		{
-			ApplyToSlots(Context, Binding.InputField, ParameterType.GetValue(), Binding.TargetMaterialSlots, Binding.MaterialParameter);
+			FSlotWriteParams Params;
+			Params.PropertyName = Binding.InputField;
+			Params.ParameterType = ParameterType.GetValue();
+			Params.Slots = Binding.TargetMaterialSlots;
+			Params.MaterialParameter = Binding.MaterialParameter;
+			Params.Priority = InPriority;
+			GatherSlotWrites(Context, Params, OutWrites);
+		}
+	}
+}
+
+void UCharacterMaterialEditTextureSynthesisMappings::GatherTextureBindingWrites(const FCharacterMaterialEditTextureSynthesisMapping& InMapping,
+	TFunctionRef<UTexture*(FName)> InFindTexture, ECharacterMaterialEditWritePriority InPriority, TArray<FCharacterMaterialEditWrite>& OutWrites)
+{
+	for (const FCharacterTextureSynthesisBinding& Binding : InMapping.TextureBindings)
+	{
+		UTexture* Texture = Binding.TextureParameter.IsNone() ? nullptr : InFindTexture(Binding.Output);
+		if (!Texture)
+		{
+			continue;
+		}
+
+		for (const FCharacterMaterialMeshSlot& Slot : Binding.TargetMaterialSlots)
+		{
+			OutWrites.Add(FCharacterMaterialEditWrite::MakeTexture(Slot, Binding.TextureParameter, Texture, InPriority));
+
+			// The material reads the texture only with these, so they go wherever the texture goes: and not where a restriction
+			// refuses the texture parameter.
+			for (const FCharacterTextureSynthesisScalarParameter& Scalar : Binding.ScalarParameters)
+			{
+				if (!Scalar.Name.IsNone())
+				{
+					FCharacterMaterialEditWrite& ScalarWrite = OutWrites.Add_GetRef(FCharacterMaterialEditWrite::MakeScalar(Slot, Scalar.Name, Scalar.Value, InPriority));
+					ScalarWrite.RequiredParameter = Binding.TextureParameter;
+				}
+			}
 		}
 	}
 }
@@ -463,7 +498,22 @@ void UCharacterMaterialEditTextureSynthesisMappings::GetWrittenParameters(TArray
 	}
 }
 
-void UCharacterMaterialEditTextureSynthesisMappings::Apply(const FCharacterMaterialEditApplyContext& InContext) const
+void UCharacterMaterialEditTextureSynthesisMappings::GetWrittenParametersForAppearance(FName InAppearanceName, TArray<FCharacterMaterialEditParameterTarget>& OutTargets) const
+{
+	const UCharacterMaterialEditConfigSet* ConfigSet = GetOwningConfigSet();
+	const UCharacterMaterialAppearance* Appearance = IsValid(ConfigSet) ? ConfigSet->FindAppearance(InAppearanceName) : nullptr;
+	if (!UE::CharacterEditTools::TextureSynthesisMappings::Private::GetModelSettings(Appearance))
+	{
+		return;
+	}
+
+	if (const FCharacterMaterialEditTextureSynthesisMapping* Mapping = FindMapping(InAppearanceName))
+	{
+		OutTargets.Append(Mapping->GetParameterBindingTargets());
+	}
+}
+
+void UCharacterMaterialEditTextureSynthesisMappings::GatherWrites(const FCharacterMaterialEditApplyContext& InContext, TArray<FCharacterMaterialEditWrite>& OutWrites) const
 {
 	// Only the shown appearance's entry applies, and only when that appearance synthesizes: the materials of the other
 	// appearances own these parameters.
@@ -496,7 +546,13 @@ void UCharacterMaterialEditTextureSynthesisMappings::Apply(const FCharacterMater
 			continue;
 		}
 
-		ApplyToSlots(InContext, InputPath, ParameterType.GetValue(), Binding.TargetMaterialSlots, Binding.MaterialParameter);
+		FSlotWriteParams Params;
+		Params.PropertyName = InputPath;
+		Params.ParameterType = ParameterType.GetValue();
+		Params.Slots = Binding.TargetMaterialSlots;
+		Params.MaterialParameter = Binding.MaterialParameter;
+		Params.Priority = ECharacterMaterialEditWritePriority::Normal;
+		GatherSlotWrites(InContext, Params, OutWrites);
 	}
 }
 

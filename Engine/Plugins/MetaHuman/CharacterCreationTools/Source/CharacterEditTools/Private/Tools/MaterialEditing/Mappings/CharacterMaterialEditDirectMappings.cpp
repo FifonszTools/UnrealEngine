@@ -28,10 +28,16 @@ void UCharacterMaterialEditDirectMappings::GetWrittenParameters(TArray<FCharacte
 	}
 }
 
-void UCharacterMaterialEditDirectMappings::Apply(const FCharacterMaterialEditApplyContext& InContext) const
+void UCharacterMaterialEditDirectMappings::GatherWrites(const FCharacterMaterialEditApplyContext& InContext, TArray<FCharacterMaterialEditWrite>& OutWrites) const
 {
 	for (const FCharacterMaterialEditDirectMapping& Mapping : DirectMappings)
 	{
-		ApplyToSlots(InContext, Mapping.PropertyName, Mapping.ParameterType, Mapping.TargetMaterialSlots, Mapping.MaterialParameter);
+		FSlotWriteParams Params;
+		Params.PropertyName = Mapping.PropertyName;
+		Params.ParameterType = Mapping.ParameterType;
+		Params.Slots = Mapping.TargetMaterialSlots;
+		Params.MaterialParameter = Mapping.MaterialParameter;
+		Params.Priority = ECharacterMaterialEditWritePriority::Normal;
+		GatherSlotWrites(InContext, Params, OutWrites);
 	}
 }

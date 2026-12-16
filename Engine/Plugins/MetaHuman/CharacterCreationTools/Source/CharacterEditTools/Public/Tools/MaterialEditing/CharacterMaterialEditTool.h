@@ -15,6 +15,7 @@
 #include "StructUtils/InstancedStruct.h"
 #include "StructUtils/PropertyBag.h"
 #include "Tools/CharacterEditToolBase.h"
+#include "Tools/MaterialEditing/CharacterMaterialEditWriteResolver.h"
 #include "Tools/MaterialEditing/CharacterMaterialOverrideState.h"
 #include "Tools/MaterialEditing/Mappings/CharacterMaterialEditMapping.h"
 #include "UObject/NameTypes.h"
@@ -166,22 +167,21 @@ public:
 
 	/**
 	 * Fired when the slot materials were rebuilt and every config's parameters written onto them, before a baked preview
-	 * is baked from them. Listeners that write parameters of their own (GetTargetMaterials) write them here, so the bake
+	 * is baked from them. Listeners whose writes depend on the appearance (SetExternalWrites) update them here, so the bake
 	 * sees them. Not fired for parameter-only edits, which keep the slot materials.
 	 */
 	FOnCharacterMaterialEditParametersApplied OnParametersApplied;
 
 	/**
 	 * Applies InState through InConfig's mappings onto InTargets' MIDs, for hosts that own their materials (e.g. assembly)
-	 * and need no tool. InAppearanceName is the appearance the targets show, for mappings scoped to appearances.
-	 * InClaimedParameters are left to another writer (ClaimParameters).
+	 * and need no tool. InAppearanceName is the appearance the targets show, for mappings scoped to appearances. The
+	 * config's written parameters that nothing writes get the parent's value back.
 	 */
 	UE_API static void ApplyMaterialEditMappings(
 		TNotNull<const UCharacterMaterialEditConfig*> InConfig,
 		FConstStructView InState,
 		TConstArrayView<FCharacterMaterialEditTarget> InTargets,
-		FName InAppearanceName = NAME_None,
-		TConstArrayView<FCharacterMaterialEditParameterTarget> InClaimedParameters = {});
+		FName InAppearanceName = NAME_None);
 
 	/** Seeds config set and state. Call once; applies nothing until targets are attached. */
 	UFUNCTION(BlueprintCallable, Category = "CharacterEdit|Material Edit")
@@ -386,23 +386,23 @@ public:
 
 	/**
 	 * The slot materials the parameter mappings write, as they are now: one entry per resolved slot of the attached
-	 * meshes, with the edit restrictions of any override on it. For tools that write parameters the mappings declare
-	 * but apply themselves (texture synthesis). The materials are replaced on every OnParametersApplied, which carries them.
+	 * meshes, with the edit restrictions of any override on it. The materials are replaced on every OnParametersApplied,
+	 * which carries them.
 	 */
 	UE_API TArray<FCharacterMaterialEditTarget> GetTargetMaterials() const;
 
 	/**
-	 * Leaves InParameters to InWriter, replacing its earlier claim: the mappings stop writing them, so that a tool that
-	 * writes them together with something that arrives later (texture synthesis, with its textures) is not overtaken by
-	 * an edit. Writes nothing; the claimant writes them.
+	 * Sets what InWriter, a tool with content of its own (texture synthesis), writes on the slot materials while the active
+	 * appearance is the one shown now, replacing its earlier writes, and applies the parameters. Its writes are resolved with
+	 * the mappings' by priority; what it no longer writes gets the parent's value back unless a mapping writes it.
 	 */
-	UE_API void ClaimParameters(FName InWriter, TArray<FCharacterMaterialEditParameterTarget> InParameters);
+	UE_API void SetExternalWrites(FName InWriter, TArray<FCharacterMaterialEditWrite> InWrites);
 
-	/** Gives InWriter's parameters back to the mappings, which write them at their config's next application. */
-	UE_API void ReleaseParameters(FName InWriter);
+	/** Removes InWriter's writes (SetExternalWrites) and applies the parameters. */
+	UE_API void ClearExternalWrites(FName InWriter);
 
-	/** Every parameter a writer claims (ClaimParameters). */
-	UE_API TArray<FCharacterMaterialEditParameterTarget> GetClaimedParameters() const;
+	/** What InWriter writes (SetExternalWrites); empty when it writes nothing. */
+	UE_API TArray<FCharacterMaterialEditWrite> GetExternalWrites(FName InWriter) const;
 
 	/** Names of the configs whose parameters this tool edits. */
 	UFUNCTION(BlueprintPure, Category = "CharacterEdit|Material Edit|Parameters")
@@ -490,10 +490,11 @@ private:
 	void ApplyMaterialOverrides();
 
 	/**
-	 * Writes the working parameters of InConfigName, or of every config when it is None, onto the targets' slot MIDs.
-	 * Skipped during a temporary appearance.
+	 * Resolves the writes of every config's working parameters and of the external writers onto the targets' slot MIDs. Only
+	 * what changed since the last resolve is written. Skipped during a temporary appearance. Where configs write the same
+	 * parameter at the same priority, the config edited last wins, so InEditedConfigName (an edit just made) becomes the last.
 	 */
-	void ApplyParameters(FName InConfigName = NAME_None);
+	void ApplyParameters(FName InEditedConfigName = NAME_None);
 
 	/** Shows the baked materials of the active appearance on its bound slots, baking first when none are current. */
 	void ApplyBakedMaterials();
@@ -562,8 +563,21 @@ private:
 	/** Set while OnParametersApplied is broadcast: the application that is running bakes next, so a rebake only requests it. */
 	bool bBroadcastingParametersApplied = false;
 
-	/** The parameters each writer claims; see ClaimParameters. */
-	TMap<FName, TArray<FCharacterMaterialEditParameterTarget>> ParameterClaims;
+	/** What one external writer writes, and the appearance it writes for. */
+	struct FExternalWrites
+	{
+		FName AppearanceName;
+		TArray<FCharacterMaterialEditWrite> Writes;
+	};
+
+	/** The writes of each external writer; see SetExternalWrites. */
+	TMap<FName, FExternalWrites> ExternalWrites;
+
+	/** The configs that were edited, oldest first: the order of their writes after those of the configs never edited. */
+	TArray<FName> EditedConfigOrder;
+
+	/** Decides what lands on the slot materials and remembers what it wrote there. */
+	FCharacterMaterialEditWriteResolver WriteResolver;
 
 	/** Slot materials replaced since the last restore, in replacement order. */
 	UPROPERTY(VisibleAnywhere, Category = "Preview", Transient, NonTransactional)

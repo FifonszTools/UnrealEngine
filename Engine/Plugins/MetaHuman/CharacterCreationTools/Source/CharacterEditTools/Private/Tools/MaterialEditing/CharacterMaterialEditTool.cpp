@@ -120,7 +120,7 @@ namespace
 
 	/**
 	 * The slot parameters InConfigSet's mappings write outside Apply() while InAppearanceName is active. Those writes go straight
-	 * to the slot MIDs, bypassing CanWriteParameter.
+	 * to the slot MIDs, bypassing the slot restrictions.
 	 */
 	TArray<FCharacterMaterialEditParameterTarget> GetParametersWrittenOutsideApply(const UCharacterMaterialEditConfigSet* InConfigSet, FName InAppearanceName)
 	{
@@ -179,23 +179,28 @@ void UCharacterMaterialEditTool::ApplyMaterialEditMappings(
 	TNotNull<const UCharacterMaterialEditConfig*> InConfig,
 	FConstStructView InState,
 	TConstArrayView<FCharacterMaterialEditTarget> InTargets,
-	FName InAppearanceName,
-	TConstArrayView<FCharacterMaterialEditParameterTarget> InClaimedParameters)
+	FName InAppearanceName)
 {
 	if (!InState.GetScriptStruct() || InTargets.IsEmpty())
 	{
 		return;
 	}
 
-	// Each mapping reads its source value(s) and writes its target slots' MIDs.
-	const FCharacterMaterialEditApplyContext ApplyContext{ InState, InTargets, InAppearanceName, InClaimedParameters };
+	const FCharacterMaterialEditApplyContext ApplyContext{ InState, InTargets, InAppearanceName };
+	TArray<FCharacterMaterialEditWrite> Writes;
+	TArray<FCharacterMaterialEditParameterTarget> RestoreTargets;
 	for (const TObjectPtr<UCharacterMaterialEditMapping>& Mapping : InConfig->Mappings)
 	{
 		if (IsValid(Mapping))
 		{
-			Mapping->Apply(ApplyContext);
+			Mapping->GatherWrites(ApplyContext, Writes);
+			if (!Mapping->WritesSlotsOutsideApply())
+			{
+				Mapping->GetWrittenParametersForAppearance(InAppearanceName, RestoreTargets);
+			}
 		}
 	}
+	FCharacterMaterialEditWriteResolver::ResolveOnce(Writes, InTargets, RestoreTargets);
 }
 
 void UCharacterMaterialEditTool::Initialize(const FInitParams& InParams)
@@ -318,7 +323,9 @@ void UCharacterMaterialEditTool::Shutdown()
 	BakedAppearance = NAME_None;
 	TargetMeshesByName.Reset();
 	ResolvedSlotsByMesh.Reset();
-	ParameterClaims.Reset();
+	ExternalWrites.Reset();
+	EditedConfigOrder.Reset();
+	WriteResolver.Reset();
 	Super::Shutdown();
 }
 
@@ -593,57 +600,106 @@ TArray<FCharacterMaterialEditTarget> UCharacterMaterialEditTool::GetTargetMateri
 	return Targets;
 }
 
-void UCharacterMaterialEditTool::ClaimParameters(FName InWriter, TArray<FCharacterMaterialEditParameterTarget> InParameters)
+void UCharacterMaterialEditTool::SetExternalWrites(FName InWriter, TArray<FCharacterMaterialEditWrite> InWrites)
 {
-	if (InParameters.IsEmpty())
+	if (InWrites.IsEmpty())
 	{
-		ReleaseParameters(InWriter);
+		ClearExternalWrites(InWriter);
 		return;
 	}
-	ParameterClaims.Add(InWriter, MoveTemp(InParameters));
+
+	FExternalWrites& Writer = ExternalWrites.FindOrAdd(InWriter);
+	Writer.AppearanceName = GetActiveAppearance();
+	Writer.Writes = MoveTemp(InWrites);
+	ApplyParameters();
 }
 
-void UCharacterMaterialEditTool::ReleaseParameters(FName InWriter)
+void UCharacterMaterialEditTool::ClearExternalWrites(FName InWriter)
 {
-	ParameterClaims.Remove(InWriter);
-}
-
-TArray<FCharacterMaterialEditParameterTarget> UCharacterMaterialEditTool::GetClaimedParameters() const
-{
-	TArray<FCharacterMaterialEditParameterTarget> Claimed;
-	for (const TPair<FName, TArray<FCharacterMaterialEditParameterTarget>>& Claim : ParameterClaims)
+	if (ExternalWrites.Remove(InWriter) > 0)
 	{
-		Claimed.Append(Claim.Value);
+		ApplyParameters();
 	}
-	return Claimed;
 }
 
-void UCharacterMaterialEditTool::ApplyParameters(FName InConfigName)
+TArray<FCharacterMaterialEditWrite> UCharacterMaterialEditTool::GetExternalWrites(FName InWriter) const
 {
+	const FExternalWrites* Writer = ExternalWrites.Find(InWriter);
+	return Writer ? Writer->Writes : TArray<FCharacterMaterialEditWrite>();
+}
+
+void UCharacterMaterialEditTool::ApplyParameters(FName InEditedConfigName)
+{
+	if (!InEditedConfigName.IsNone())
+	{
+		EditedConfigOrder.RemoveSingle(InEditedConfigName);
+		EditedConfigOrder.Add(InEditedConfigName);
+	}
+
 	// Parameter mappings must not overwrite a temporary appearance's own parameters (e.g. a matcap's color).
-	if (!IsValid(ConfigSet) || !PreviewAppearance.IsNone() || WorkingParameterStates.IsEmpty())
+	if (!IsValid(ConfigSet) || !PreviewAppearance.IsNone())
 	{
 		return;
 	}
 
-	const TArray<FCharacterMaterialEditTarget> Targets = GetTargetMaterials();
-	const FName AppearanceName = GetActiveAppearance();
-	const TArray<FCharacterMaterialEditParameterTarget> ClaimedParameters = GetClaimedParameters();
-
-	// Reapplying the other configs on a single-config edit would let an unchanged config that maps the same
-	// parameter overwrite the edit, and would rerun their texture loads on every drag.
+	// The configs never edited first, then the edited ones oldest first, so of equal priorities the last edited config wins.
+	TArray<FName> ConfigNames;
 	for (const TPair<FName, FInstancedStruct>& StatePair : WorkingParameterStates)
 	{
-		if (!InConfigName.IsNone() && StatePair.Key != InConfigName)
+		if (!EditedConfigOrder.Contains(StatePair.Key))
+		{
+			ConfigNames.Add(StatePair.Key);
+		}
+	}
+	for (const FName EditedConfigName : EditedConfigOrder)
+	{
+		if (WorkingParameterStates.Contains(EditedConfigName))
+		{
+			ConfigNames.Add(EditedConfigName);
+		}
+	}
+
+	// Every config's writes are gathered on every edit, which reads the states but loads nothing: the resolver writes only what
+	// changed, so an unchanged config neither overwrites the edit nor reloads its textures.
+	const FName AppearanceName = GetActiveAppearance();
+	TArray<FCharacterMaterialEditWrite> Writes;
+	TArray<FCharacterMaterialEditParameterTarget> RestoreTargets;
+	for (const FName ConfigName : ConfigNames)
+	{
+		const FInstancedStruct& State = WorkingParameterStates[ConfigName];
+		const UCharacterMaterialEditConfig* Config = ConfigSet->FindConfig(ConfigName);
+		if (!Config || !State.GetScriptStruct())
 		{
 			continue;
 		}
 
-		if (const UCharacterMaterialEditConfig* Config = ConfigSet->FindConfig(StatePair.Key))
+		const FCharacterMaterialEditApplyContext ApplyContext{ FConstStructView(State), {}, AppearanceName };
+		for (const TObjectPtr<UCharacterMaterialEditMapping>& Mapping : Config->Mappings)
 		{
-			ApplyMaterialEditMappings(Config, FConstStructView(StatePair.Value), Targets, AppearanceName, ClaimedParameters);
+			if (!IsValid(Mapping))
+			{
+				continue;
+			}
+
+			Mapping->GatherWrites(ApplyContext, Writes);
+			if (!Mapping->WritesSlotsOutsideApply())
+			{
+				Mapping->GetWrittenParametersForAppearance(AppearanceName, RestoreTargets);
+			}
 		}
 	}
+
+	// A writer's writes were made for the appearance it saw; until it updates them (OnParametersApplied), another appearance gets none.
+	for (const TPair<FName, FExternalWrites>& Writer : ExternalWrites)
+	{
+		if (Writer.Value.AppearanceName == AppearanceName)
+		{
+			Writes.Append(Writer.Value.Writes);
+		}
+	}
+
+	const FString Changes = WriteResolver.Resolve(Writes, GetTargetMaterials(), RestoreTargets);
+	UE_CLOGF(!Changes.IsEmpty(), LogCharacterEditTools, VeryVerbose, "Material edit tool '%ls': parameters %ls", *ToolName.ToString(), *Changes);
 }
 
 void UCharacterMaterialEditTool::SetActiveAppearance(FName InAppearanceName)
@@ -1529,6 +1585,9 @@ void UCharacterMaterialEditTool::ReconcileAfterUndo()
 		if (!PreUndoState || *PreUndoState != StatePair.Value)
 		{
 			WorkingParameterStates.Add(StatePair.Key, StatePair.Value);
+
+			// A restored state was not just edited: an uncommitted preview of another config goes over it.
+			EditedConfigOrder.RemoveSingle(StatePair.Key);
 		}
 	}
 

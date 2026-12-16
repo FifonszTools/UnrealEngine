@@ -394,8 +394,8 @@ bool FCharacterMaterialTextureSelectionTypedCustomSwitchesTest::RunTest(const FS
 	MappingBase->Apply(Context);
 	TestTrue(TEXT("Named custom texture is applied independent of binding order"), Material->K2_GetTextureParameterValue(ParameterA) == CustomTextureA.Get());
 	TestTrue(TEXT("Empty custom texture restores its parent material value"), Material->K2_GetTextureParameterValue(ParameterB) == ParentTextureB.Get());
-	TestTrue(TEXT("Empty custom texture without a parent value restores the engine default"),
-		GEngine && GEngine->DefaultTexture && Material->K2_GetTextureParameterValue(ParameterC) == GEngine->DefaultTexture.Get());
+	TestTrue(TEXT("Empty custom texture without a parent value drops its override"),
+		Material->K2_GetTextureParameterValue(ParameterC) == nullptr);
 	TestEqual(TEXT("First custom switch activates"), Material->K2_GetScalarParameterValue(SwitchA), 1.0f);
 	TestEqual(TEXT("Empty custom texture still activates its switch"), Material->K2_GetScalarParameterValue(SwitchB), 1.0f);
 	TestEqual(TEXT("Binding with no switch leaves unrelated scalar untouched"), Material->K2_GetScalarParameterValue(UnrelatedScalar), 0.375f);
@@ -434,12 +434,8 @@ bool FCharacterMaterialTextureSelectionTypedCustomSwitchesTest::RunTest(const FS
 	Material->SetScalarParameterValue(SwitchA, 1.0f);
 	Material->SetScalarParameterValue(SwitchB, 1.0f);
 	MappingBase->Apply(Context);
-	TestNotNull(TEXT("Engine default texture is available for an unmapped typed preset"), GEngine ? GEngine->DefaultTexture.Get() : nullptr);
-	if (GEngine && GEngine->DefaultTexture)
-	{
-		TestTrue(TEXT("Unmapped typed preset restores the engine default when no parent value exists"),
-			Material->K2_GetTextureParameterValue(ParameterA) == GEngine->DefaultTexture.Get());
-	}
+	TestTrue(TEXT("Unmapped typed preset drops its override when no parent value exists"),
+		Material->K2_GetTextureParameterValue(ParameterA) == nullptr);
 	TestEqual(TEXT("Unmapped typed preset still resets configured switches"), Material->K2_GetScalarParameterValue(SwitchA), 0.0f);
 	TestEqual(TEXT("Unmapped typed preset resets every configured switch"), Material->K2_GetScalarParameterValue(SwitchB), 0.0f);
 
@@ -449,11 +445,12 @@ bool FCharacterMaterialTextureSelectionTypedCustomSwitchesTest::RunTest(const FS
 		Material->SetTextureParameterValue(ParameterA, StaleTextureA.Get());
 		Material->SetScalarParameterValue(SwitchA, 0.625f);
 		MappingBase->Apply(Context);
+		// A rejected selection writes nothing, so what the mapping writes falls back to the material's own values.
 		const FString PropertyName = UnsupportedPropertyName.ToString();
-		TestTrue(FString::Printf(TEXT("Rejected %s selection leaves existing MID texture unchanged"), *PropertyName),
-			Material->K2_GetTextureParameterValue(ParameterA) == StaleTextureA.Get());
-		TestEqual(FString::Printf(TEXT("Rejected %s selection leaves existing MID switch unchanged"), *PropertyName),
-			Material->K2_GetScalarParameterValue(SwitchA), 0.625f);
+		TestTrue(FString::Printf(TEXT("Rejected %s selection drops its texture override"), *PropertyName),
+			Material->K2_GetTextureParameterValue(ParameterA) == nullptr);
+		TestEqual(FString::Printf(TEXT("Rejected %s selection restores the switch"), *PropertyName),
+			Material->K2_GetScalarParameterValue(SwitchA), 0.0f);
 	}
 
 	Mapping.PropertyName = SelectionProperty;
@@ -653,18 +650,14 @@ bool FCharacterMaterialTextureSelectionTypedBindingSlotIsolationTest::RunTest(co
 	TestEqual(TEXT("All-slot binding resets first slot's switch without a preset"), MaterialA->K2_GetScalarParameterValue(AllSlotsSwitchParameter), 0.0f);
 	TestEqual(TEXT("All-slot binding resets second slot's switch without a preset"), MaterialB->K2_GetScalarParameterValue(AllSlotsSwitchParameter), 0.0f);
 	TestEqual(TEXT("All-slot switch reset excludes context-only slots"), MaterialSameNameDifferentMesh->K2_GetScalarParameterValue(AllSlotsSwitchParameter), 0.25f);
-	TestNotNull(TEXT("Engine default texture is available for disabled custom bindings"), GEngine ? GEngine->DefaultTexture.Get() : nullptr);
-	if (GEngine && GEngine->DefaultTexture)
-	{
-		TestTrue(TEXT("Disabling custom textures restores first slot's distinct parent texture"),
-			MaterialA->K2_GetTextureParameterValue(SharedTextureParameter) == ParentTextureA.Get());
-		TestTrue(TEXT("Disabling custom textures restores second slot's distinct parent texture"),
-			MaterialB->K2_GetTextureParameterValue(SharedTextureParameter) == ParentTextureB.Get());
-		TestTrue(TEXT("All-slot binding without parent texture restores engine default on first slot"),
-			MaterialA->K2_GetTextureParameterValue(AllSlotsTextureParameter) == GEngine->DefaultTexture.Get());
-		TestTrue(TEXT("All-slot binding without parent texture restores engine default on second slot"),
-			MaterialB->K2_GetTextureParameterValue(AllSlotsTextureParameter) == GEngine->DefaultTexture.Get());
-	}
+	TestTrue(TEXT("Disabling custom textures restores first slot's distinct parent texture"),
+		MaterialA->K2_GetTextureParameterValue(SharedTextureParameter) == ParentTextureA.Get());
+	TestTrue(TEXT("Disabling custom textures restores second slot's distinct parent texture"),
+		MaterialB->K2_GetTextureParameterValue(SharedTextureParameter) == ParentTextureB.Get());
+	TestTrue(TEXT("All-slot binding without parent texture drops its override on first slot"),
+		MaterialA->K2_GetTextureParameterValue(AllSlotsTextureParameter) == nullptr);
+	TestTrue(TEXT("All-slot binding without parent texture drops its override on second slot"),
+		MaterialB->K2_GetTextureParameterValue(AllSlotsTextureParameter) == nullptr);
 	TestTrue(TEXT("Disabled binding leaves same-name context-only slot texture untouched"),
 		MaterialSameNameDifferentMesh->K2_GetTextureParameterValue(SharedTextureParameter) == InitialTextureC.Get());
 	TestTrue(TEXT("All-slot reset leaves context-only slot texture untouched"),
@@ -698,13 +691,10 @@ bool FCharacterMaterialTextureSelectionTypedBindingSlotIsolationTest::RunTest(co
 		MaterialSameNameDifferentMesh->K2_GetTextureParameterValue(SharedTextureParameter) == InitialTextureC.Get());
 	TestTrue(TEXT("Disallowing all-slot reset leaves context-only slot unchanged"),
 		MaterialSameNameDifferentMesh->K2_GetTextureParameterValue(AllSlotsTextureParameter) == InitialTextureC.Get());
-	if (GEngine && GEngine->DefaultTexture)
-	{
-		TestTrue(TEXT("Disallowing custom textures restores engine default on first slot"),
-			MaterialA->K2_GetTextureParameterValue(AllSlotsTextureParameter) == GEngine->DefaultTexture.Get());
-		TestTrue(TEXT("Disallowing custom textures restores engine default on second slot"),
-			MaterialB->K2_GetTextureParameterValue(AllSlotsTextureParameter) == GEngine->DefaultTexture.Get());
-	}
+	TestTrue(TEXT("Disallowing custom textures drops its override on first slot"),
+		MaterialA->K2_GetTextureParameterValue(AllSlotsTextureParameter) == nullptr);
+	TestTrue(TEXT("Disallowing custom textures drops its override on second slot"),
+		MaterialB->K2_GetTextureParameterValue(AllSlotsTextureParameter) == nullptr);
 	return true;
 }
 
@@ -869,15 +859,10 @@ bool FCharacterMaterialTextureSelectionPresetFallbackTest::RunTest(const FString
 		Material0->K2_GetTextureParameterValue(UnrelatedParameter) == UnrelatedTexture0.Get());
 	TestTrue(TEXT("Preset application leaves unrelated parameter on second slot untouched"),
 		Material1->K2_GetTextureParameterValue(UnrelatedParameter) == UnrelatedTexture1.Get());
-	TestNotNull(TEXT("Engine default texture is available for missing preset without parent value"),
-		GEngine ? GEngine->DefaultTexture.Get() : nullptr);
-	if (GEngine && GEngine->DefaultTexture)
-	{
-		TestTrue(TEXT("Missing preset asset without parent texture restores the engine default"),
-			Material0->K2_GetTextureParameterValue(ParameterD) == GEngine->DefaultTexture.Get());
-		TestTrue(TEXT("Missing preset asset without parent texture restores engine default on second slot"),
-			Material1->K2_GetTextureParameterValue(ParameterD) == GEngine->DefaultTexture.Get());
-	}
+	TestTrue(TEXT("Missing preset asset without parent texture drops its override"),
+		Material0->K2_GetTextureParameterValue(ParameterD) == nullptr);
+	TestTrue(TEXT("Missing preset asset without parent texture drops its override on second slot"),
+		Material1->K2_GetTextureParameterValue(ParameterD) == nullptr);
 	return true;
 }
 

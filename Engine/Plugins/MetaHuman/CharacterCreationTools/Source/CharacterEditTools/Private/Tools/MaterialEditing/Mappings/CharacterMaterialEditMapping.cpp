@@ -5,7 +5,6 @@
 
 // Core
 #include "Containers/UnrealString.h"
-#include "Templates/Function.h"
 #include "Math/Color.h"
 
 // CoreUObject
@@ -13,12 +12,12 @@
 
 // Engine
 #include "Engine/Texture.h"
-#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 
 // CharacterEditTools
 #include "Tools/MaterialEditing/CharacterMaterialEditConfig.h"
 #include "Tools/MaterialEditing/CharacterMaterialEditLeafStructRegistry.h"
+#include "Tools/MaterialEditing/CharacterMaterialEditWriteResolver.h"
 #include "Tools/MaterialEditing/Mappings/CharacterMaterialEditTextureSelectionMappings.h"
 #include "Tools/MaterialEditing/Mappings/CharacterMaterialEditTextureSynthesisMappings.h"
 
@@ -63,6 +62,95 @@ namespace
 	}
 }
 
+uint32 GetTypeHash(const FCharacterMaterialEditParameterTarget& InTarget)
+{
+	return HashCombineFast(HashCombineFast(GetTypeHash(InTarget.Slot.MeshName), GetTypeHash(InTarget.Slot.MaterialSlotName)), GetTypeHash(InTarget.Parameter));
+}
+
+uint32 GetTypeHash(const FCharacterMaterialEditWriteKey& InKey)
+{
+	return HashCombineFast(GetTypeHash(InKey.Target), GetTypeHash(static_cast<uint8>(InKey.Type)));
+}
+
+FCharacterMaterialEditWrite FCharacterMaterialEditWrite::MakeScalar(const FCharacterMaterialMeshSlot& InSlot, FName InParameter, float InValue,
+	ECharacterMaterialEditWritePriority InPriority)
+{
+	FCharacterMaterialEditWrite Write;
+	Write.Target = { InSlot, InParameter };
+	Write.Priority = InPriority;
+	Write.Type = ECharacterMaterialEditParameterType::Scalar;
+	Write.Scalar = InValue;
+	return Write;
+}
+
+FCharacterMaterialEditWrite FCharacterMaterialEditWrite::MakeVector(const FCharacterMaterialMeshSlot& InSlot, FName InParameter, const FLinearColor& InValue,
+	ECharacterMaterialEditWritePriority InPriority)
+{
+	FCharacterMaterialEditWrite Write;
+	Write.Target = { InSlot, InParameter };
+	Write.Priority = InPriority;
+	Write.Type = ECharacterMaterialEditParameterType::Vector;
+	Write.Vector = InValue;
+	return Write;
+}
+
+FCharacterMaterialEditWrite FCharacterMaterialEditWrite::MakeTexture(const FCharacterMaterialMeshSlot& InSlot, FName InParameter, const TSoftObjectPtr<UTexture>& InValue,
+	ECharacterMaterialEditWritePriority InPriority)
+{
+	FCharacterMaterialEditWrite Write;
+	Write.Target = { InSlot, InParameter };
+	Write.Priority = InPriority;
+	Write.Type = ECharacterMaterialEditParameterType::Texture;
+	Write.Texture = InValue;
+	return Write;
+}
+
+bool FCharacterMaterialEditWrite::HasSameValue(const FCharacterMaterialEditWrite& InOther) const
+{
+	if (Type != InOther.Type)
+	{
+		return false;
+	}
+
+	switch (Type)
+	{
+		case ECharacterMaterialEditParameterType::Vector:
+			return Vector == InOther.Vector;
+
+		case ECharacterMaterialEditParameterType::Texture:
+			return Texture == InOther.Texture;
+
+		default:
+			return Scalar == InOther.Scalar;
+	}
+}
+
+FCharacterMaterialEditWriteKey FCharacterMaterialEditWrite::GetKey() const
+{
+	// A toggle is written as a scalar (see MakeScalar), so Type is already the storage type.
+	return { Target, Type };
+}
+
+FString FCharacterMaterialEditWrite::ToString() const
+{
+	FString Value;
+	switch (Type)
+	{
+		case ECharacterMaterialEditParameterType::Vector:
+			Value = Vector.ToString();
+			break;
+
+		case ECharacterMaterialEditParameterType::Texture:
+			Value = Texture.IsNull() ? FString(TEXT("none")) : Texture.ToSoftObjectPath().GetAssetName();
+			break;
+
+		default:
+			Value = FString::SanitizeFloat(Scalar);
+			break;
+	}
+	return FString::Printf(TEXT("%s.%s:%s=%s"), *Target.Slot.MeshName.ToString(), *Target.Slot.MaterialSlotName.ToString(), *Target.Parameter.ToString(), *Value);
+}
+
 TArray<FName> UCharacterMaterialEditMapping::GetMappedProperties() const
 {
 	return {};
@@ -82,8 +170,20 @@ bool UCharacterMaterialEditMapping::WritesSlotsOutsideApply() const
 	return false;
 }
 
+void UCharacterMaterialEditMapping::GatherWrites(const FCharacterMaterialEditApplyContext& InContext, TArray<FCharacterMaterialEditWrite>& OutWrites) const
+{
+}
+
 void UCharacterMaterialEditMapping::Apply(const FCharacterMaterialEditApplyContext& InContext) const
 {
+	TArray<FCharacterMaterialEditWrite> Writes;
+	GatherWrites(InContext, Writes);
+	TArray<FCharacterMaterialEditParameterTarget> RestoreTargets;
+	if (!WritesSlotsOutsideApply())
+	{
+		GetWrittenParametersForAppearance(InContext.AppearanceName, RestoreTargets);
+	}
+	FCharacterMaterialEditWriteResolver::ResolveOnce(Writes, InContext.TargetMaterials, RestoreTargets);
 }
 
 TOptional<ECharacterMaterialEditParameterType> GetMaterialEditParameterTypeOf(const FProperty* InProperty)
@@ -117,67 +217,63 @@ TOptional<ECharacterMaterialEditParameterType> GetMaterialEditParameterTypeOf(co
 	return {};
 }
 
-void UCharacterMaterialEditMapping::ApplyToSlots(const FCharacterMaterialEditApplyContext& InContext, FName InPropertyName, ECharacterMaterialEditParameterType InType,
-	TConstArrayView<FCharacterMaterialMeshSlot> InSlots, FName InParameter)
+void UCharacterMaterialEditMapping::GatherSlotWrites(
+	const FCharacterMaterialEditApplyContext& InContext,
+	const FSlotWriteParams& InParams,
+	TArray<FCharacterMaterialEditWrite>& OutWrites)
 {
-	// The value is read once, then fanned out across every targeted slot's MID.
-	TFunction<void(UMaterialInstanceDynamic&)> Write;
-	switch (InType)
-	{
-	case ECharacterMaterialEditParameterType::Toggle:
-	case ECharacterMaterialEditParameterType::Scalar:
-	{
-		float ScalarValue = 0.0f;
-		if (InContext.TryReadScalar(InPropertyName, ScalarValue))
-		{
-			Write = [InParameter, ScalarValue](UMaterialInstanceDynamic& InMaterial)
-			{
-				InMaterial.SetScalarParameterValue(InParameter, ScalarValue);
-			};
-		}
-		break;
-	}
-
-	case ECharacterMaterialEditParameterType::Vector:
-	{
-		FLinearColor ColorValue = FLinearColor::Black;
-		if (InContext.TryReadColor(InPropertyName, ColorValue))
-		{
-			Write = [InParameter, ColorValue](UMaterialInstanceDynamic& InMaterial)
-			{
-				InMaterial.SetVectorParameterValue(InParameter, ColorValue);
-			};
-		}
-		break;
-	}
-
-	case ECharacterMaterialEditParameterType::Texture:
-	{
-		UTexture* TextureValue = nullptr;
-		if (InContext.TryReadTexture(InPropertyName, TextureValue))
-		{
-			Write = [InParameter, TextureValue](UMaterialInstanceDynamic& InMaterial)
-			{
-				InMaterial.SetTextureParameterValue(InParameter, TextureValue);
-			};
-		}
-		break;
-	}
-
-	default:
-		checkNoEntry();
-	}
-
-	if (!Write)
+	if (InParams.MaterialParameter.IsNone())
 	{
 		return;
 	}
-	for (const FCharacterMaterialMeshSlot& Slot : InSlots)
+
+	// The value is read once, then fanned out across every targeted slot.
+	FCharacterMaterialEditWrite Write;
+	switch (InParams.ParameterType)
 	{
-		if (UMaterialInstanceDynamic* Material = InContext.ResolveSlotMaterial(Slot); IsValid(Material) && InContext.CanWriteParameter(Slot, InParameter))
+		case ECharacterMaterialEditParameterType::Toggle:
+		case ECharacterMaterialEditParameterType::Scalar:
 		{
-			Write(*Material);
+			float ScalarValue = 0.0f;
+			if (!InContext.TryReadScalar(InParams.PropertyName, ScalarValue))
+			{
+				return;
+			}
+			Write = FCharacterMaterialEditWrite::MakeScalar(FCharacterMaterialMeshSlot(), InParams.MaterialParameter, ScalarValue, InParams.Priority);
+			break;
 		}
+
+		case ECharacterMaterialEditParameterType::Vector:
+		{
+			FLinearColor ColorValue = FLinearColor::Black;
+			if (!InContext.TryReadColor(InParams.PropertyName, ColorValue))
+			{
+				return;
+			}
+			Write = FCharacterMaterialEditWrite::MakeVector(FCharacterMaterialMeshSlot(), InParams.MaterialParameter, ColorValue, InParams.Priority);
+			break;
+		}
+
+		case ECharacterMaterialEditParameterType::Texture:
+		{
+			TSoftObjectPtr<UTexture> TextureValue;
+			if (!InContext.TryReadSoftTexture(InParams.PropertyName, TextureValue))
+			{
+				return;
+			}
+			Write = FCharacterMaterialEditWrite::MakeTexture(FCharacterMaterialMeshSlot(), InParams.MaterialParameter, TextureValue, InParams.Priority);
+			break;
+		}
+
+		default:
+			checkNoEntry();
+			return;
+	}
+
+	for (const FCharacterMaterialMeshSlot& Slot : InParams.Slots)
+	{
+		Write.Target.Slot = Slot;
+		OutWrites.Add(Write);
 	}
 }
 
@@ -185,31 +281,6 @@ const FProperty* FCharacterMaterialEditApplyContext::FindProperty(FName InName) 
 {
 	const void* Container = nullptr;
 	return ResolvePropertyPath(StateView, InName, Container);
-}
-
-UMaterialInstanceDynamic* FCharacterMaterialEditApplyContext::ResolveSlotMaterial(const FCharacterMaterialMeshSlot& InSlot) const
-{
-	for (const FCharacterMaterialEditTarget& Target : TargetMaterials)
-	{
-		if (Target.Slot.MeshName == InSlot.MeshName && Target.Slot.MaterialSlotName == InSlot.MaterialSlotName)
-		{
-			return Target.bAcceptsEdits ? Target.Material.Get() : nullptr;
-		}
-	}
-	return nullptr;
-}
-
-bool FCharacterMaterialEditApplyContext::CanWriteParameter(const FCharacterMaterialMeshSlot& InSlot, FName InParameterName) const
-{
-	for (const FCharacterMaterialEditTarget& Target : TargetMaterials)
-	{
-		if (Target.Slot.MeshName == InSlot.MeshName && Target.Slot.MaterialSlotName == InSlot.MaterialSlotName)
-		{
-			return Target.bAcceptsEdits && !Target.SkippedParameters.Contains(InParameterName)
-				&& !ClaimedParameters.Contains(FCharacterMaterialEditParameterTarget{ InSlot, InParameterName });
-		}
-	}
-	return false;
 }
 
 bool FCharacterMaterialEditApplyContext::TryReadScalar(FName InName, float& OutValue) const
@@ -341,6 +412,30 @@ bool FCharacterMaterialEditApplyContext::TryReadTexture(FName InName, UTexture*&
 	}
 
 	return false;
+}
+
+bool FCharacterMaterialEditApplyContext::TryReadSoftTexture(FName InName, TSoftObjectPtr<UTexture>& OutTexture) const
+{
+	const void* Container = nullptr;
+	const FProperty* Property = ResolvePropertyPath(StateView, InName, Container);
+
+	// Soft and hard object properties share this base; only textures read as texture parameters.
+	const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property);
+	if (!ObjectProperty || !ObjectProperty->PropertyClass || !ObjectProperty->PropertyClass->IsChildOf<UTexture>())
+	{
+		return false;
+	}
+
+	if (const FSoftObjectProperty* SoftObjectProperty = CastField<FSoftObjectProperty>(Property))
+	{
+		const FSoftObjectPtr& SoftPtr = SoftObjectProperty->GetPropertyValue_InContainer(Container);
+		OutTexture = TSoftObjectPtr<UTexture>(SoftPtr.ToSoftObjectPath());
+	}
+	else
+	{
+		OutTexture = Cast<UTexture>(ObjectProperty->GetObjectPropertyValue_InContainer(Container));
+	}
+	return true;
 }
 
 const UCharacterMaterialEditConfig* UCharacterMaterialEditMapping::GetOwningConfig() const

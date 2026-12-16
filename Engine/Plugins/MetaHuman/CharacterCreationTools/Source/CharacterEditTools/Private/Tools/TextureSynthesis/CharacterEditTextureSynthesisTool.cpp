@@ -109,52 +109,6 @@ namespace UE::CharacterEditTextureSynthesisTool::Private
 		return InKey.IsEmpty() ? FString(TEXT("none")) : InKey.Left(12);
 	}
 
-	/**
-	 * Removes InMaterial's overrides of InTextureParameter and InScalarParameters so they read the parent's values again;
-	 * other overrides stay. A dynamic instance can't remove one override, so each is set to the parent's value and then
-	 * dropped from the instance's overrides. Returns whether any was there.
-	 */
-	bool RemoveParameterOverrides(UMaterialInstanceDynamic& InMaterial, FName InTextureParameter, TConstArrayView<FName> InScalarParameters)
-	{
-		const auto IsTexture = [InTextureParameter](const FTextureParameterValue& InValue)
-		{
-			return !InTextureParameter.IsNone() && InValue.ParameterInfo.Name == InTextureParameter;
-		};
-		const UMaterialInterface* Parent = InMaterial.Parent;
-		bool bRemoved = false;
-		if (InMaterial.TextureParameterValues.ContainsByPredicate(IsTexture))
-		{
-			UTexture* ParentTexture = nullptr;
-			if (Parent)
-			{
-				Parent->GetTextureParameterValue(FHashedMaterialParameterInfo(InTextureParameter), ParentTexture);
-			}
-			InMaterial.SetTextureParameterValue(InTextureParameter, ParentTexture);
-			InMaterial.TextureParameterValues.RemoveAll(IsTexture);
-			bRemoved = true;
-		}
-		for (const FName ScalarParameter : InScalarParameters)
-		{
-			const auto IsScalar = [ScalarParameter](const FScalarParameterValue& InValue)
-			{
-				return InValue.ParameterInfo.Name == ScalarParameter;
-			};
-			if (!InMaterial.ScalarParameterValues.ContainsByPredicate(IsScalar))
-			{
-				continue;
-			}
-			float ParentValue = 0.0f;
-			if (Parent)
-			{
-				Parent->GetScalarParameterValue(FHashedMaterialParameterInfo(ScalarParameter), ParentValue);
-			}
-			InMaterial.SetScalarParameterValue(ScalarParameter, ParentValue);
-			InMaterial.ScalarParameterValues.RemoveAll(IsScalar);
-			bRemoved = true;
-		}
-		return bRemoved;
-	}
-
 	/** A copy of InInputs that outlives the state it was read from. */
 	FInstancedStruct CopyInputs(FConstStructView InInputs)
 	{
@@ -451,17 +405,15 @@ void UCharacterEditTextureSynthesisTool::Shutdown()
 	FinishPendingStore();
 	if (UCharacterMaterialEditTool* Tool = MaterialEditTool.Get())
 	{
-		Tool->ReleaseParameters(GetFName());
 		Tool->OnChanged.RemoveAll(this);
 		Tool->OnCommitted.RemoveAll(this);
 		Tool->OnParametersApplied.RemoveAll(this);
+
+		// The slots get the mappings' values or their own back.
+		Tool->ClearExternalWrites(GetFName());
 	}
 	MaterialEditTool.Reset();
 	bOwnsParameterBindings = false;
-	ClaimedParameterTargets.Reset();
-
-	// The material edit tool restores the slots' own materials when it shuts down, so nothing is cleared here.
-	WrittenParameters.Reset();
 	ReleaseSession(/*bInShutdown*/ true);
 	HeadMesh.Reset();
 	ReleaseOutputTextures();
@@ -703,12 +655,9 @@ void UCharacterEditTextureSynthesisTool::HandleMaterialEditChanged(FConstStructV
 	}
 
 	// With no texture shown there is nothing to wait for, so the bindings follow the edit.
-	if (!DisplayInputs.IsValid())
+	if (!DisplayInputs.IsValid() && bOwnsParameterBindings)
 	{
-		if (const UCharacterMaterialEditTool* Tool = MaterialEditTool.Get())
-		{
-			ApplyParameterBindings(Tool->GetTargetMaterials());
-		}
+		PublishWrites();
 	}
 }
 
@@ -762,19 +711,14 @@ void UCharacterEditTextureSynthesisTool::HandleMaterialEditCommitted(FConstStruc
 
 void UCharacterEditTextureSynthesisTool::HandleParametersApplied(TConstArrayView<FCharacterMaterialEditTarget> InTargets)
 {
-	// New slot materials have none of the texture parameters; an appearance switch may also have changed the bindings.
-	// Becoming active shows the stored texture, which writes it already.
-	WrittenParameters.Reset();
+	// An appearance switch may have changed the bindings. Becoming active shows the stored texture, which hands its writes
+	// over already; otherwise they are handed over again, for the targets the rebuild may have changed.
 	const uint32 PreviousRevision = DisplayRevision;
 	UpdateActivation();
-	if (!DisplayTextures.IsEmpty() && DisplayRevision == PreviousRevision)
+	if (DisplayRevision == PreviousRevision)
 	{
-		const FString Written = ApplyToMaterials(InTargets);
+		const FString Written = PublishWrites();
 		UE_LOGF(LogCharacterEditTools, Verbose, "Texture synthesis tool '%ls': the rebuilt slot materials get the shown texture again: %ls", GetLogName(), *Written);
-	}
-	else
-	{
-		ApplyParameterBindings(InTargets);
 	}
 }
 
@@ -835,8 +779,7 @@ void UCharacterEditTextureSynthesisTool::UpdateActivation()
 			GetLogName(), *AppearanceName.ToString(), Session ? TEXT("released") : TEXT("none"));
 		ReleaseSession();
 		ReleaseOutputTextures();
-		const FString Cleared = ClearFromMaterials();
-		UE_CLOGF(!Cleared.IsEmpty(), LogCharacterEditTools, Log, "Texture synthesis tool '%ls': overrides removed from the slot materials: %ls", GetLogName(), *Cleared);
+		PublishWrites();
 		return;
 	}
 
@@ -979,12 +922,10 @@ void UCharacterEditTextureSynthesisTool::UpdateActiveMapping(const FCharacterMat
 		return;
 	}
 
-	// A binding may have moved to other slots or parameters, so the overrides it wrote must not stay behind.
-	const FString Cleared = ClearFromMaterials();
+	// A binding may have moved to other slots or parameters; what the old one wrote goes back to the mappings' values.
 	ActiveMapping = InMapping;
-	const FString Written = ApplyToMaterials();
-	UE_CLOGF(bActive, LogCharacterEditTools, Log, "Texture synthesis tool '%ls': the mapping entry changed: overrides removed from %ls; shown textures written to %ls", GetLogName(),
-		Cleared.IsEmpty() ? TEXT("no slot") : *Cleared, *Written);
+	const FString Written = PublishWrites();
+	UE_CLOGF(bActive, LogCharacterEditTools, Log, "Texture synthesis tool '%ls': the mapping entry changed: writes %ls", GetLogName(), *Written);
 }
 
 void UCharacterEditTextureSynthesisTool::ShutdownSession()
@@ -1194,10 +1135,7 @@ void UCharacterEditTextureSynthesisTool::HandleResult(uint64 InRequestId, FStrin
 			if (bOwnsParameterBindings)
 			{
 				DisplayInputs = MoveTemp(InInputs);
-				if (const UCharacterMaterialEditTool* Tool = MaterialEditTool.Get())
-				{
-					ApplyParameterBindings(Tool->GetTargetMaterials());
-				}
+				PublishWrites();
 			}
 		}
 		else
@@ -1482,15 +1420,8 @@ void UCharacterEditTextureSynthesisTool::ShowStoredTexture(const TCHAR* InWhy)
 		DisplayInputs = UE::CharacterEditTextureSynthesisTool::Private::CopyInputs(ReadInputs(/*bInCommitted*/ true, CommittedStorage));
 	}
 
-	const FString Written = ApplyToMaterials();
-	if (!Shown.IsEmpty())
-	{
-		UE_LOGF(LogCharacterEditTools, Log, "Texture synthesis tool '%ls': stored texture shown (%ls): %ls, written to %ls", GetLogName(), InWhy, *Shown, *Written);
-	}
-	else
-	{
-		UE_CLOGF(Written.Contains(TEXT("removed")), LogCharacterEditTools, Log, "Texture synthesis tool '%ls': overrides removed from the slot materials: %ls", GetLogName(), *Written);
-	}
+	const FString Written = PublishWrites();
+	UE_CLOGF(!Shown.IsEmpty(), LogCharacterEditTools, Log, "Texture synthesis tool '%ls': stored texture shown (%ls): %ls, writes %ls", GetLogName(), InWhy, *Shown, *Written);
 }
 
 FString UCharacterEditTextureSynthesisTool::ShowResult(const UE::TextureSynthesis::FTextureSynthesisResult& InResult, const FString& InSourceKey, FConstStructView InInputs)
@@ -1524,7 +1455,7 @@ FString UCharacterEditTextureSynthesisTool::ShowResult(const UE::TextureSynthesi
 		}
 	}
 	DisplayKey = bAllShown ? InSourceKey : FString();
-	return ApplyToMaterials();
+	return PublishWrites();
 }
 
 FString UCharacterEditTextureSynthesisTool::ShowResultTimed(uint64 InRequestId, const UE::TextureSynthesis::FTextureSynthesisResult& InResult, const FString& InSourceKey,
@@ -1658,161 +1589,70 @@ bool UCharacterEditTextureSynthesisTool::IsCPUMipStaleForTests(FName InOutput) c
 }
 #endif
 
-FString UCharacterEditTextureSynthesisTool::ApplyToMaterials()
+FString UCharacterEditTextureSynthesisTool::PublishWrites()
 {
-	const UCharacterMaterialEditTool* Tool = MaterialEditTool.Get();
-	return Tool ? ApplyToMaterials(Tool->GetTargetMaterials()) : FString(TEXT("nothing (no material edit tool)"));
-}
-
-FString UCharacterEditTextureSynthesisTool::ApplyToMaterials(TConstArrayView<FCharacterMaterialEditTarget> InTargets)
-{
-	const UCharacterMaterialEditTool* Tool = MaterialEditTool.Get();
-
-	// Without a texture of its output to show, what an earlier one wrote goes, so the material shows its own values again.
-	const FString Cleared = ClearFromMaterials([this](FName InOutput) { return DisplayTextures.Contains(InOutput); });
-	ApplyParameterBindings(InTargets);
-
-	// Like the parameter mappings, a temporary appearance keeps its own parameters.
-	if (!bActive || !Tool || DisplayTextures.IsEmpty() || !Tool->GetPreviewAppearance().IsNone())
+	UCharacterMaterialEditTool* Tool = MaterialEditTool.Get();
+	if (!Tool)
 	{
-		return Cleared.IsEmpty() ? FString(TEXT("nothing (inactive, no texture, or a temporary appearance)"))
-			: FString::Printf(TEXT("nothing (no texture); removed %s"), *Cleared);
+		return FString(TEXT("nothing (no material edit tool)"));
 	}
 
-	FString Written;
-	FCharacterMaterialEditApplyContext Context;
-	Context.TargetMaterials = InTargets;
-	for (const FCharacterTextureSynthesisBinding& Binding : ActiveMapping.TextureBindings)
+	TArray<FCharacterMaterialEditWrite> Writes;
+	if (bActive)
 	{
-		UTexture2D* Texture = DisplayTextures.FindRef(Binding.Output);
-		if (!Texture || Binding.TextureParameter.IsNone())
+		UCharacterMaterialEditTextureSynthesisMappings::GatherTextureBindingWrites(ActiveMapping,
+			[this](FName InOutput) -> UTexture*
+			{
+				return DisplayTextures.FindRef(InOutput);
+			},
+			ECharacterMaterialEditWritePriority::Generated, Writes);
+		if (bOwnsParameterBindings)
 		{
-			continue;
-		}
-
-		for (const FCharacterMaterialMeshSlot& Slot : Binding.TargetMaterialSlots)
-		{
-			UMaterialInstanceDynamic* Material = Context.ResolveSlotMaterial(Slot);
-			if (!IsValid(Material) || !Context.CanWriteParameter(Slot, Binding.TextureParameter))
-			{
-				continue;
-			}
-
-			UE::CharacterEditTextureSynthesisTool::FWrittenSlotParameters* Record = WrittenParameters.FindByPredicate(
-				[Material, &Binding](const UE::CharacterEditTextureSynthesisTool::FWrittenSlotParameters& InRecord)
-				{
-					return InRecord.Material.Get() == Material && InRecord.TextureParameter == Binding.TextureParameter;
-				});
-			if (!Record)
-			{
-				Record = &WrittenParameters.AddDefaulted_GetRef();
-				Record->Material = Material;
-				Record->TextureParameter = Binding.TextureParameter;
-			}
-			Record->Output = Binding.Output;
-
-			Material->SetTextureParameterValue(Binding.TextureParameter, Texture);
-			Written += FString::Printf(TEXT("%s%s.%s:%s"), Written.IsEmpty() ? TEXT("") : TEXT(", "), *Slot.MeshName.ToString(),
-				*Slot.MaterialSlotName.ToString(), *Binding.TextureParameter.ToString());
-
-			// The material reads the texture only with these, so they go wherever the texture goes.
-			for (const FCharacterTextureSynthesisScalarParameter& Scalar : Binding.ScalarParameters)
-			{
-				if (Scalar.Name.IsNone() || !Context.CanWriteParameter(Slot, Scalar.Name))
-				{
-					continue;
-				}
-
-				Material->SetScalarParameterValue(Scalar.Name, Scalar.Value);
-				Record->ScalarParameters.AddUnique(Scalar.Name);
-				Written += FString::Printf(TEXT(", %s.%s:%s=%g"), *Slot.MeshName.ToString(), *Slot.MaterialSlotName.ToString(),
-					*Scalar.Name.ToString(), Scalar.Value);
-			}
+			FInstancedStruct StateStorage;
+			const FConstStructView Inputs = DisplayInputs.IsValid() ? FConstStructView(DisplayInputs) : ReadInputs(/*bInCommitted*/ false, StateStorage);
+			UCharacterMaterialEditTextureSynthesisMappings::GatherParameterBindingWrites(ActiveMapping, Inputs, ECharacterMaterialEditWritePriority::Generated, Writes);
 		}
 	}
-	return Written.IsEmpty() ? FString(TEXT("no slot (no bound slot material is there)")) : Written;
-}
 
-FString UCharacterEditTextureSynthesisTool::ClearFromMaterials(TFunctionRef<bool(FName)> InKeep)
-{
-	FString Cleared;
-	TArray<UE::CharacterEditTextureSynthesisTool::FWrittenSlotParameters> Kept;
-	for (const UE::CharacterEditTextureSynthesisTool::FWrittenSlotParameters& Record : WrittenParameters)
+	FString Written = FString::JoinBy(Writes, TEXT(", "),
+		[](const FCharacterMaterialEditWrite& InWrite)
+		{
+			return InWrite.ToString();
+		});
+	if (Written.IsEmpty())
 	{
-		if (InKeep(Record.Output))
-		{
-			Kept.Add(Record);
-			continue;
-		}
-
-		UMaterialInstanceDynamic* Material = Record.Material.Get();
-		if (IsValid(Material) && UE::CharacterEditTextureSynthesisTool::Private::RemoveParameterOverrides(*Material, Record.TextureParameter, Record.ScalarParameters))
-		{
-			Cleared += FString::Printf(TEXT("%s%s:%s"), Cleared.IsEmpty() ? TEXT("") : TEXT(", "), *Material->GetName(), *Record.TextureParameter.ToString());
-			for (const FName ScalarParameter : Record.ScalarParameters)
-			{
-				Cleared += FString::Printf(TEXT(",%s"), *ScalarParameter.ToString());
-			}
-		}
+		Written = TEXT("nothing");
 	}
-	WrittenParameters = MoveTemp(Kept);
-	return Cleared;
+	Tool->SetExternalWrites(GetFName(), MoveTemp(Writes));
+	return Written;
 }
 
 void UCharacterEditTextureSynthesisTool::UpdateParameterBindingsOwnership()
 {
-	UCharacterMaterialEditTool* Tool = MaterialEditTool.Get();
-	TArray<FCharacterMaterialEditParameterTarget> Targets = bActive ? ActiveMapping.GetParameterBindingTargets() : TArray<FCharacterMaterialEditParameterTarget>();
+	const UCharacterMaterialEditTool* Tool = MaterialEditTool.Get();
 
 	// While loading a result is still to come; a failed load, no session or no head means none will.
-	const bool bOwns = Tool && bActive && bSynthesize && Session.IsValid() && ModelError.IsEmpty() && HasHeadForRequests() && !Targets.IsEmpty();
-	if (bOwns == bOwnsParameterBindings && (!bOwns || Targets == ClaimedParameterTargets))
+	const bool bOwns = Tool && bActive && bSynthesize && Session.IsValid() && ModelError.IsEmpty() && HasHeadForRequests()
+		&& !ActiveMapping.GetParameterBindingTargets().IsEmpty();
+	if (bOwns == bOwnsParameterBindings)
 	{
 		return;
 	}
 
-	const bool bWasOwned = bOwnsParameterBindings;
 	bOwnsParameterBindings = bOwns;
-	ClaimedParameterTargets = bOwns ? Targets : TArray<FCharacterMaterialEditParameterTarget>();
-	if (!Tool)
-	{
-		return;
-	}
-
 	if (bOwns)
 	{
-		Tool->ClaimParameters(GetFName(), MoveTemp(Targets));
-		UE_CLOGF(!bWasOwned, LogCharacterEditTools, Log, "Texture synthesis tool '%ls': writes the parameter bindings with the textures (%d parameter(s))", GetLogName(),
-			ClaimedParameterTargets.Num());
-		ApplyParameterBindings(Tool->GetTargetMaterials());
-		return;
+		UE_LOGF(LogCharacterEditTools, Log, "Texture synthesis tool '%ls': writes the parameter bindings with the textures", GetLogName());
 	}
-
-	Tool->ReleaseParameters(GetFName());
-	UE_LOGF(LogCharacterEditTools, Log, "Texture synthesis tool '%ls': no texture can come (%ls): the mapping writes the parameter bindings on every edit again", GetLogName(),
-		!bActive ? TEXT("inactive") : (!Session.IsValid() ? TEXT("no session") : (!ModelError.IsEmpty() ? TEXT("the model failed to load")
-			: (!HasHeadForRequests() ? TEXT("no head") : TEXT("no parameter binding")))));
-
-	// The mapping writes them only at the next edit, so the working inputs go to the materials now, as it would write them.
-	FInstancedStruct StateStorage;
-	const FConstStructView Inputs = ReadInputs(/*bInCommitted*/ false, StateStorage);
-	if (bActive && Inputs.IsValid() && Tool->GetPreviewAppearance().IsNone())
+	else
 	{
-		UCharacterMaterialEditTextureSynthesisMappings::ApplyParameterBindings(ActiveMapping, Inputs, Tool->GetTargetMaterials());
-	}
-}
-
-void UCharacterEditTextureSynthesisTool::ApplyParameterBindings(TConstArrayView<FCharacterMaterialEditTarget> InTargets)
-{
-	const UCharacterMaterialEditTool* Tool = MaterialEditTool.Get();
-	if (!bOwnsParameterBindings || !bActive || !Tool || !Tool->GetPreviewAppearance().IsNone())
-	{
-		return;
+		UE_LOGF(LogCharacterEditTools, Log, "Texture synthesis tool '%ls': no texture can come (%ls): the mapping writes the parameter bindings on every edit again", GetLogName(),
+			!bActive ? TEXT("inactive") : (!Session.IsValid() ? TEXT("no session") : (!ModelError.IsEmpty() ? TEXT("the model failed to load")
+				: (!HasHeadForRequests() ? TEXT("no head") : TEXT("no parameter binding")))));
 	}
 
-	FInstancedStruct StateStorage;
-	const FConstStructView Inputs = DisplayInputs.IsValid() ? FConstStructView(DisplayInputs) : ReadInputs(/*bInCommitted*/ false, StateStorage);
-	UCharacterMaterialEditTextureSynthesisMappings::ApplyParameterBindings(ActiveMapping, Inputs, InTargets);
+	// The writes change now, not at the next edit: leaving them lets the mapping's working values through at once.
+	PublishWrites();
 }
 
 void UCharacterEditTextureSynthesisTool::RebakeMaterialEditPreview()

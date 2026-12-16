@@ -5,32 +5,9 @@
 
 #include "Algo/Find.h"
 #include "Containers/Set.h"
-#include "Engine/Engine.h"
 #include "Engine/Texture2D.h"
-#include "Materials/MaterialInstanceDynamic.h"
-#include "UObject/StrongObjectPtr.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CharacterMaterialEditTextureSelectionMappings)
-
-namespace
-{
-	void ApplyTexture(TNotNull<UMaterialInstanceDynamic*> Material, FName ParameterName, UTexture* Texture)
-	{
-		if (!Texture && Material->Parent)
-		{
-			// Null does not clear a MID override; explicitly restore its parent's effective texture instead.
-			Material->Parent->GetTextureParameterValue(ParameterName, Texture);
-		}
-		if (!Texture && GEngine)
-		{
-			Texture = GEngine->DefaultTexture;
-		}
-		if (Texture)
-		{
-			Material->SetTextureParameterValue(ParameterName, Texture);
-		}
-	}
-}
 
 TArray<FName> UCharacterMaterialEditTextureSelectionMappings::GetMappedProperties() const
 {
@@ -75,7 +52,7 @@ void UCharacterMaterialEditTextureSelectionMappings::GetWrittenParameters(TArray
 	}
 }
 
-void UCharacterMaterialEditTextureSelectionMappings::Apply(const FCharacterMaterialEditApplyContext& InContext) const
+void UCharacterMaterialEditTextureSelectionMappings::GatherWrites(const FCharacterMaterialEditApplyContext& InContext, TArray<FCharacterMaterialEditWrite>& OutWrites) const
 {
 	for (const FCharacterMaterialEditTextureSelectionMapping& Mapping : Mappings)
 	{
@@ -85,7 +62,12 @@ void UCharacterMaterialEditTextureSelectionMappings::Apply(const FCharacterMater
 			continue;
 		}
 
+		// A custom texture is the user's explicit choice, so it beats generated content. With custom textures off, the switches only
+		// default to off: whatever else writes them (a synthesized texture) keeps them. A parameter left unwritten, such as a preset
+		// parameter no custom texture covers, gets the parent's value back.
 		const bool bUseCustomTextures = SelectionState->bAllowCustomTextures && SelectionState->bUseCustomTextures;
+		const ECharacterMaterialEditWritePriority SwitchPriority = bUseCustomTextures ? ECharacterMaterialEditWritePriority::Override
+			: ECharacterMaterialEditWritePriority::Fallback;
 		for (const FCharacterMaterialCustomTextureBinding& Binding : Mapping.CustomTextureBindings)
 		{
 			TConstArrayView<FCharacterMaterialMeshSlot> TargetSlots = Mapping.TargetMaterialSlots;
@@ -98,65 +80,26 @@ void UCharacterMaterialEditTextureSelectionMappings::Apply(const FCharacterMater
 				TargetSlots = TargetSlots.Slice(Binding.TargetMaterialSlotIndex, 1);
 			}
 
+			const FCharacterMaterialEditCustomTexture* CustomTexture = bUseCustomTextures
+				? Algo::FindBy(SelectionState->CustomTextures, Binding.TextureName, &FCharacterMaterialEditCustomTexture::TextureName)
+				: nullptr;
+			const bool bWritesTexture = !Binding.MaterialParameter.IsNone() && CustomTexture && !CustomTexture->DefaultTexture.IsNull();
 			for (const FCharacterMaterialMeshSlot& BindingSlot : TargetSlots)
 			{
-				UMaterialInstanceDynamic* Material = InContext.ResolveSlotMaterial(BindingSlot);
-				if (!IsValid(Material))
+				if (!Binding.CustomTextureSwitchParameter.IsNone())
 				{
-					continue;
+					OutWrites.Add(FCharacterMaterialEditWrite::MakeScalar(BindingSlot, Binding.CustomTextureSwitchParameter, bUseCustomTextures ? 1.0f : 0.0f,
+						SwitchPriority));
 				}
-				const bool bCanWriteSwitch = !Binding.CustomTextureSwitchParameter.IsNone()
-					&& InContext.CanWriteParameter(BindingSlot, Binding.CustomTextureSwitchParameter);
-				if (bCanWriteSwitch)
+				if (bWritesTexture)
 				{
-					// Reset the switch even when there is no matching preset to restore below.
-					Material->SetScalarParameterValue(Binding.CustomTextureSwitchParameter, bUseCustomTextures ? 1.0f : 0.0f);
-				}
-				const bool bCanWriteTexture = !Binding.MaterialParameter.IsNone()
-					&& InContext.CanWriteParameter(BindingSlot, Binding.MaterialParameter);
-				if (bCanWriteTexture)
-				{
-					const FCharacterMaterialEditCustomTexture* CustomTexture = bUseCustomTextures
-						? Algo::FindBy(SelectionState->CustomTextures, Binding.TextureName, &FCharacterMaterialEditCustomTexture::TextureName)
-						: nullptr;
-					const TStrongObjectPtr<UTexture> Texture(CustomTexture ? CustomTexture->DefaultTexture.LoadSynchronous() : nullptr);
-					// Restore binding-only parameters when custom mode is off; preset writes below take precedence.
-					ApplyTexture(Material, Binding.MaterialParameter, Texture.Get());
+					OutWrites.Add(FCharacterMaterialEditWrite::MakeTexture(BindingSlot, Binding.MaterialParameter, CustomTexture->DefaultTexture,
+						ECharacterMaterialEditWritePriority::Override));
 				}
 			}
 		}
 		if (bUseCustomTextures)
 		{
-			// Reused preview MIDs must not retain preset textures that fresh pipeline MIDs would inherit.
-			for (int32 SlotIndex = 0; SlotIndex < Mapping.TargetMaterialSlots.Num(); ++SlotIndex)
-			{
-				const FCharacterMaterialMeshSlot& Slot = Mapping.TargetMaterialSlots[SlotIndex];
-				UMaterialInstanceDynamic* Material = InContext.ResolveSlotMaterial(Slot);
-				if (!IsValid(Material))
-				{
-					continue;
-				}
-
-				for (const FName ParameterName : Mapping.MaterialParameterNames)
-				{
-					if (ParameterName.IsNone() || !InContext.CanWriteParameter(Slot, ParameterName))
-					{
-						continue;
-					}
-
-					const bool bHasCustomBinding = Mapping.CustomTextureBindings.ContainsByPredicate(
-						[ParameterName, SlotIndex](const FCharacterMaterialCustomTextureBinding& Binding)
-						{
-							const bool bTargetsSlot = Binding.TargetMaterialSlotIndex == INDEX_NONE
-								|| Binding.TargetMaterialSlotIndex == SlotIndex;
-							return bTargetsSlot && Binding.MaterialParameter == ParameterName;
-						});
-					if (!bHasCustomBinding)
-					{
-						ApplyTexture(Material, ParameterName, nullptr);
-					}
-				}
-			}
 			continue;
 		}
 
@@ -168,27 +111,15 @@ void UCharacterMaterialEditTextureSelectionMappings::Apply(const FCharacterMater
 		}
 
 		const int32 NumParameters = FMath::Min(Mapping.MaterialParameterNames.Num(), Selection->MaterialParameterValues.Num());
-		TArray<TStrongObjectPtr<UTexture>> Textures;
-		Textures.Reserve(NumParameters);
-		for (int32 ParameterIndex = 0; ParameterIndex < NumParameters; ++ParameterIndex)
-		{
-			Textures.Emplace(Selection->MaterialParameterValues[ParameterIndex].LoadSynchronous());
-		}
-
 		for (const FCharacterMaterialMeshSlot& Slot : Mapping.TargetMaterialSlots)
 		{
-			UMaterialInstanceDynamic* Material = InContext.ResolveSlotMaterial(Slot);
-			if (!IsValid(Material))
-			{
-				continue;
-			}
-
-			for (int32 ParameterIndex = 0; ParameterIndex < Textures.Num(); ++ParameterIndex)
+			for (int32 ParameterIndex = 0; ParameterIndex < NumParameters; ++ParameterIndex)
 			{
 				const FName ParameterName = Mapping.MaterialParameterNames[ParameterIndex];
-				if (InContext.CanWriteParameter(Slot, ParameterName))
+				const TSoftObjectPtr<UTexture2D>& Texture = Selection->MaterialParameterValues[ParameterIndex];
+				if (!ParameterName.IsNone() && !Texture.IsNull())
 				{
-					ApplyTexture(Material, ParameterName, Textures[ParameterIndex].Get());
+					OutWrites.Add(FCharacterMaterialEditWrite::MakeTexture(Slot, ParameterName, TSoftObjectPtr<UTexture>(Texture.ToSoftObjectPath())));
 				}
 			}
 		}
