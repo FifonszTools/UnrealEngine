@@ -2823,7 +2823,7 @@ void UE::Cook::FShaderCooker::FinishPopulateShaderLibrary(const ITargetPlatform*
 		FZenShaderCookState::FTarget* State = ZenShaderCookState ? &ZenShaderCookState->Targets.FindOrAdd(TargetPlatform) : nullptr;
 		IShaderLibraryOplog* Oplog = State ? FindOrOpenShaderLibraryOplog(*State, Cooker, TargetPlatform, Error) : nullptr;
 		bool bPopulated = false;
-		if (Oplog && Name == TEXT("Global"))
+		if (State && Oplog && Name == TEXT("Global"))
 		{
 			TArray<FShaderLibraryPublishedInput> Inputs;
 			TArray<FUnreadableShaderLibraryInput> Unreadable;
@@ -2839,7 +2839,7 @@ void UE::Cook::FShaderCooker::FinishPopulateShaderLibrary(const ITargetPlatform*
 			}
 			State->bGlobalPopulated = bPopulated;
 		}
-		else if (Oplog)
+		else if (State && Oplog)
 		{
 			// Only what the package libraries published is read here. A cook that read it for its reuse decisions does
 			// not read it again.
