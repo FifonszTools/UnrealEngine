@@ -15,6 +15,7 @@ namespace UnrealBuildTool.Rules
 					"Core",
 					"CoreUObject",
 					"AnimationCore",
+					"AnimGraphRuntime",
 					"RigVM",
 					"Engine",
 					"UAF",

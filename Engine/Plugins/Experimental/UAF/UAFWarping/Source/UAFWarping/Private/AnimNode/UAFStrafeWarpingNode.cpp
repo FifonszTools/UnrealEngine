@@ -7,10 +7,13 @@
 #include "Module/UAFMeshTransformComponent.h"
 #include "TwoBoneIK.h"
 #include "UAF/AnimNodeCore/UAFAnimNodeUpdate.h"
+#include "UAF/AnimNodes/IUAFAnimNodeDescValidationSink.h"
 #include "UAF/AnimNodes/UAFRootTransform.h"
 #include "UAF/AnimOpCore/UAFAnimOpValueEvaluator.h"
 #include "UAF/ValueRuntime/Transformers/BoneSpace.h"
 #include "VisualLogger/VisualLogger.h"
+
+#define LOCTEXT_NAMESPACE "UAFStrafeWarpingNode"
 
 namespace UE::UAF
 {
@@ -716,4 +719,13 @@ FUAFAnimNodePtr FUAFStrafeWarpingNodeDesc::CreateInstance(FUAFAnimGraphUpdateCon
 	return MakeAnimNode<FUAFStrafeWarpingNode>(Context, *this);
 }
 
+#if WITH_EDITORONLY_DATA
+void FUAFStrafeWarpingNodeDesc::Validate(IUAFAnimNodeDescValidationSink& Sink) const
+{
+	Sink.AddWarning(LOCTEXT("StrafeWarpingDeprecated", "@@ is Strafe Warping, which is deprecated. Use Locomotion Warping instead."));
+}
+#endif
+
 } // namespace UE::UAF
+
+#undef LOCTEXT_NAMESPACE

@@ -21,6 +21,7 @@ public class UAFWarpingTests : TestModuleRules
 		PrivateDependencyModuleNames.AddRange(
 			// Any private dependencies to link against
 			new string[] {
+				"AnimGraphRuntime",
 				"Core",
 				"CoreUObject",
 				"Engine",

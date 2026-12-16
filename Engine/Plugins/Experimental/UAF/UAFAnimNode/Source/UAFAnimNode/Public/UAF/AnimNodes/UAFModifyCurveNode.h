@@ -127,7 +127,8 @@ namespace UE::UAF
 	 *
 	 * Modifier that applies the configured curve modifications to its child's output pose.
 	 * The node applies the overlay weight itself, scaling each curve write, so no pose
-	 * duplicate/blend chain is needed for a per-curve alpha. See FUAFSteeringNode for the pattern.
+	 * duplicate/blend chain is needed for a per-curve alpha.
+	 * See FRotationWarpingNode for the pattern.
 	 */
 	struct FUAFModifyCurveNode : public FUAFModifierAnimNode
 	{
