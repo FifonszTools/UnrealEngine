@@ -195,6 +195,15 @@ public:
 	virtual void GetPythonContentModules(TArray<FPythonContentModuleInfo>& OutContentModules) const = 0;
 
 	/**
+	 * Append candidates admitted by the current startup permissions. Candidate paths must belong to mounted content roots.
+	 * Works with the interpreter disabled; does not register content, initialize Python, or execute scripts.
+	 * Call on the game thread. Uses the same admission rule as startup, including restrictive mode and developer overrides.
+	 */
+	virtual void GetPermittedPythonContentModules(
+		TConstArrayView<FPythonContentModuleInfo> Candidates,
+		TArray<FPythonContentModuleInfo>& OutContentModules) const = 0;
+
+	/**
 	 * Load the Python Content Module by name (eg, "MyPlugin") for an already mounted content root, or re-evaluate its start-up script
 	 * permission if it is already loaded. Python Content Modules are loaded automatically when content is mounted, so this is only
 	 * needed to bring back a content module that was explicitly unloaded via UnloadPythonContentModule.

@@ -155,6 +155,9 @@ public:
 	virtual FOnPythonContentModuleEvent& OnPythonContentModuleUnloading() override;
 	virtual FOnPythonContentModuleEvent& OnPythonContentModuleUnloaded() override;
 	virtual void GetPythonContentModules(TArray<FPythonContentModuleInfo>& OutContentModules) const override;
+	virtual void GetPermittedPythonContentModules(
+		TConstArrayView<FPythonContentModuleInfo> Candidates,
+		TArray<FPythonContentModuleInfo>& OutContentModules) const override;
 	virtual bool LoadPythonContentModule(const FString& InContentModuleName) override;
 	virtual bool IsPythonContentModulePending(const FString& InContentModuleName) const override;
 	virtual bool UnloadPythonContentModule(const FString& InContentModuleName) override;

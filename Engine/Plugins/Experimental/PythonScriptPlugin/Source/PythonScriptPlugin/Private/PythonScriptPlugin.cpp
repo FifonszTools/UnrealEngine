@@ -1165,6 +1165,24 @@ void FPythonScriptPlugin::GetPythonContentModules(TArray<FPythonContentModuleInf
 #endif	// WITH_PYTHON
 }
 
+void FPythonScriptPlugin::GetPermittedPythonContentModules(
+	TConstArrayView<FPythonContentModuleInfo> Candidates,
+	TArray<FPythonContentModuleInfo>& OutContentModules) const
+{
+#if WITH_PYTHON
+	check(IsInGameThread());
+	const FPathPermissionList Permissions = BuildStartupScriptPermissionList();
+	for (const FPythonContentModuleInfo& Candidate : Candidates)
+	{
+		if (PyUtil::IsValidPythonContentModuleName(Candidate.Name) && (!StartupScriptAllowAllOwners.IsEmpty()
+			|| IsStartupScriptPermitted(Candidate.PythonPath / TEXT("init_unreal.py"), Permissions)))
+		{
+			OutContentModules.Add(Candidate);
+		}
+	}
+#endif // WITH_PYTHON
+}
+
 bool FPythonScriptPlugin::LoadPythonContentModule(const FString& InContentModuleName)
 {
 #if WITH_PYTHON
