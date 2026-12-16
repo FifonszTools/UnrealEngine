@@ -424,10 +424,7 @@ void UPCGSubsystem::Tick(float DeltaSeconds)
 	
 	TrackingManager->Tick();
 
-	if (PCGWorldActor)
-	{
-		RuntimeGenScheduler->Tick(PCGWorldActor, DeltaSeconds, EndTime);
-	}
+	RuntimeGenScheduler->Tick(PCGWorldActor, DeltaSeconds, EndTime);
 }
 
 APCGWorldActor* UPCGSubsystem::GetPCGWorldActor()
@@ -718,25 +715,17 @@ void UPCGSubsystem::UnregisterPCGWorldActor(APCGWorldActor* InActor)
 
 void UPCGSubsystem::OnOriginalExecutionSourceRegistered(IPCGGraphExecutionSource* InExecutionSource)
 {
-	// @todo_pcg: support execution source
 	if (RuntimeGenScheduler)
 	{
-		if (UPCGComponent* PCGComponent = Cast<UPCGComponent>(InExecutionSource))
-		{
-			RuntimeGenScheduler->OnOriginalComponentRegistered(PCGComponent);
-		}
+		RuntimeGenScheduler->OnOriginalExecutionSourceRegistered(InExecutionSource);
 	}
 }
 
 void UPCGSubsystem::OnOriginalExecutionSourceUnregistered(IPCGGraphExecutionSource* InExecutionSource)
 {
-	// @todo_pcg: support execution source
 	if (RuntimeGenScheduler)
 	{
-		if (UPCGComponent* PCGComponent = Cast<UPCGComponent>(InExecutionSource))
-		{
-			RuntimeGenScheduler->OnOriginalComponentUnregistered(PCGComponent);
-		}
+		RuntimeGenScheduler->OnOriginalExecutionSourceUnregistered(InExecutionSource);
 	}
 
 #if WITH_EDITOR
@@ -749,16 +738,9 @@ void UPCGSubsystem::OnOriginalExecutionSourceUnregistered(IPCGGraphExecutionSour
 
 void UPCGSubsystem::OnOriginalExecutionSourceReplaced(const IPCGGraphExecutionSource* InOldExecutionSource, IPCGGraphExecutionSource* InNewExecutionSource)
 {
-	// @todo_pcg: support execution source
 	if (RuntimeGenScheduler)
 	{
-		const UPCGComponent* OldPCGComponent = Cast<UPCGComponent>(InOldExecutionSource);
-		UPCGComponent* NewPCGComponent = Cast<UPCGComponent>(InNewExecutionSource);
-
-		if (OldPCGComponent && NewPCGComponent)
-		{
-			RuntimeGenScheduler->OnOriginalComponentReplaced(OldPCGComponent, NewPCGComponent);
-		}
+		RuntimeGenScheduler->OnOriginalExecutionSourceReplaced(InOldExecutionSource, InNewExecutionSource);
 	}
 }
 

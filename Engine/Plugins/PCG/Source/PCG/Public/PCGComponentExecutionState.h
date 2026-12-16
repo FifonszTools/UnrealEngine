@@ -21,6 +21,8 @@ public:
 	virtual const FPCGRuntimeGenerationRadii& GetGenerationRadii() const override;
 	virtual double GetGenerationRadiusFromGrid(uint32 InGrid) const override;
 	virtual double GetCleanupRadiusFromGrid(uint32 InGrid) const override;
+	virtual IPCGGraphExecutionSource* CreateLocalSource(const FPCGGridDescriptor& GridDescriptor, const FIntVector& CellCoords) override;
+	virtual void DestroyLocalSource(IPCGGraphExecutionSource* InLocalSource) override;
 
 private:
 	UPCGComponent* GetComponent() const;

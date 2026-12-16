@@ -80,8 +80,7 @@ struct FPCGVirtualTexturePrimingInfo
 /**
  * The Runtime Generation Scheduler system handles the scheduling of PCG Components marked as GenerateAtRuntime.
  * It searches the level for Partitioned and Non-Partitioned execution sources in range of the currently active
- * UPCGGenSources in the level, and schedules them efficiently based on their UPCGSchedulingPolicy, creating 
- * APCGPartitionActors as necessary to support hierarchical generation.
+ * UPCGGenSources in the level, and schedules them efficiently based on their UPCGSchedulingPolicy.
  *
  * APCGPartitionActors can be created/destroyed on demand or provided by a dynamically growing pool of actors. If
  * enabled, the pool will double in capacity anytime the number of available PAs reaches zero.
@@ -102,11 +101,12 @@ public:
 	FPCGRuntimeGenScheduler& operator=(const FPCGRuntimeGenScheduler& other) = delete;
 	FPCGRuntimeGenScheduler& operator=(FPCGRuntimeGenScheduler&& other) = delete; 
 
+	/** InPCGWorldActor can be null. The world then runs on the default generation sources, and only schedules the sources that keep nothing on partition actors. */
 	void Tick(APCGWorldActor* InPCGWorldActor, double InDeltaTime, double InEndTime);
 
-	void OnOriginalComponentRegistered(UPCGComponent* InOriginalComponent);
-	void OnOriginalComponentUnregistered(UPCGComponent* InOriginalComponent);
-	void OnOriginalComponentReplaced(const UPCGComponent* InOldComponent, UPCGComponent* InNewComponent);
+	void OnOriginalExecutionSourceRegistered(IPCGGraphExecutionSource* InOriginalSource);
+	void OnOriginalExecutionSourceUnregistered(IPCGGraphExecutionSource* InOriginalSource);
+	void OnOriginalExecutionSourceReplaced(const IPCGGraphExecutionSource* InOldSource, IPCGGraphExecutionSource* InNewSource);
 
 	/** Destroy all runtime gen partition actors (both generated and pooled). Executed in next tick. */
 	void FlushAllGeneratedActors() { bActorFlushRequested = true; }
@@ -126,6 +126,12 @@ public:
 	/** Whether this source has queued generation or a deferred refresh. Returns false when runtime generation is paused or disabled.
 	 * Call on the game thread. Does not predict future eligibility. */
 	PCG_API bool IsGenerationPending(IPCGGraphExecutionSource* InExecutionSource) const;
+
+	/** Puts a local component of InOriginalComponent on the runtime partition actor of a grid cell, which comes from the pool or is created. */
+	IPCGGraphExecutionSource* CreateLocalSourceOnPartitionActor(UPCGComponent* InOriginalComponent, const FPCGGridDescriptor& GridDescriptor, const FIntVector& GridCoords);
+
+	/** Removes the local component of InOriginalComponent from the partition actor it is on, along with what it generated. */
+	void DestroyLocalSourceOnPartitionActor(UPCGComponent* InOriginalComponent, IPCGGraphExecutionSource* InLocalSource);
 
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	UE_DEPRECATED(6.0, "Actor componentless runtime generation is no longer supported. This always returns nullptr.")
@@ -181,6 +187,9 @@ protected:
 
 		FPCGGridDescriptor GetGridDescriptor() const;
 
+		bool IsPendingRegeneration() const { return bPendingRegeneration; }
+		void SetPendingRegeneration(bool bInPendingRegeneration) const { bPendingRegeneration = bInPendingRegeneration; }
+
 	private:
 		bool bUse2DGrid = false;
 		uint32 GridSize = 0;
@@ -192,6 +201,9 @@ protected:
 		mutable TWeakInterfacePtr<IPCGGraphExecutionSource> CachedLocalSource;
 
 		mutable TOptional<FBox> CachedBounds;
+
+		/** True while a refreshed local source waits to be generated again. It is still cleaned up if it leaves range first. */
+		mutable bool bPendingRegeneration = false;
 
 		friend uint32 GetTypeHash(const FGridGenerationKey& In)
 		{

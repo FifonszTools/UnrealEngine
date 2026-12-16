@@ -203,7 +203,10 @@ void FPCGGenSourceManager::UpdatePerTickGenSources(const APCGWorldActor* InPCGWo
 	const bool bIsServer = PCGHelpers::IsListenServer(Context.World) || PCGHelpers::IsDedicatedServer(Context.World);
 	const int32 ServerMode = PCGGenSourceManager::CVarServerRuntimeGenerationMode.GetValueOnAnyThread();
 
-	if (InPCGWorldActor->bTreatPlayerControllersAsGenerationSources && (!bIsServer || ServerMode > 0))
+	// When there is no PCG world actor, always treat player controllers as generation sources.
+	const bool bTreatPlayerControllersAsGenerationSources = !InPCGWorldActor || InPCGWorldActor->bTreatPlayerControllersAsGenerationSources;
+
+	if (bTreatPlayerControllersAsGenerationSources && (!bIsServer || ServerMode > 0))
 	{
 		// Update existing sources or add new ones
 		for (auto It = Context.World->GetPlayerControllerIterator(); It; ++It)

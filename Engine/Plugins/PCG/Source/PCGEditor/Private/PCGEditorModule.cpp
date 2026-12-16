@@ -397,7 +397,8 @@ bool FPCGEditorModule::ShouldTreatViewportAsGenerationSourceInternal(const APCGW
 	switch (Value)
 	{
 		case EPCGTreatViewportAsGenerationSource::PCGWorldActor:
-			return InPCGWorldActor && InPCGWorldActor->bTreatEditorViewportAsGenerationSource;
+			// A world with no PCG world actor always treats the viewport as a generation source.
+			return !InPCGWorldActor || InPCGWorldActor->bTreatEditorViewportAsGenerationSource;
 		case EPCGTreatViewportAsGenerationSource::Always:
 			return true;
 		case EPCGTreatViewportAsGenerationSource::Never:

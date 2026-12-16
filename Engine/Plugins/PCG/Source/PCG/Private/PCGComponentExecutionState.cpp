@@ -4,6 +4,8 @@
 #include "PCGComponentExecutionState.h"
 
 #include "PCGComponent.h"
+#include "PCGSubsystem.h"
+#include "RuntimeGen/PCGRuntimeGenScheduler.h"
 
 FPCGComponentExecutionState::FPCGComponentExecutionState(UPCGComponent* InComponent)
 	: FPCGComponentBaseExecutionState(InComponent)
@@ -49,4 +51,39 @@ double FPCGComponentExecutionState::GetGenerationRadiusFromGrid(uint32 InGrid) c
 double FPCGComponentExecutionState::GetCleanupRadiusFromGrid(uint32 InGrid) const
 {
 	return GetComponent()->GetCleanupRadiusFromGrid(InGrid);
+}
+
+IPCGGraphExecutionSource* FPCGComponentExecutionState::CreateLocalSource(const FPCGGridDescriptor& GridDescriptor, const FIntVector& CellCoords)
+{
+	// A local component has no local sources of its own.
+	if (!ensure(!IsLocalSource()))
+	{
+		return nullptr;
+	}
+
+	UPCGComponent* PCGComponent = GetComponent();
+
+	// Only a component generated at runtime creates its local components on demand.
+	if (!PCGComponent->IsManagedByRuntimeGenSystem())
+	{
+		return nullptr;
+	}
+
+	const UPCGSubsystem* Subsystem = UPCGSubsystem::GetInstance(GetWorld());
+	FPCGRuntimeGenScheduler* Scheduler = Subsystem ? Subsystem->GetRuntimeGenScheduler() : nullptr;
+	return Scheduler ? Scheduler->CreateLocalSourceOnPartitionActor(PCGComponent, GridDescriptor, CellCoords) : nullptr;
+}
+
+void FPCGComponentExecutionState::DestroyLocalSource(IPCGGraphExecutionSource* InLocalSource)
+{
+	if (!ensure(!IsLocalSource()))
+	{
+		return;
+	}
+
+	const UPCGSubsystem* Subsystem = UPCGSubsystem::GetInstance(GetWorld());
+	if (FPCGRuntimeGenScheduler* Scheduler = Subsystem ? Subsystem->GetRuntimeGenScheduler() : nullptr)
+	{
+		Scheduler->DestroyLocalSourceOnPartitionActor(GetComponent(), InLocalSource);
+	}
 }

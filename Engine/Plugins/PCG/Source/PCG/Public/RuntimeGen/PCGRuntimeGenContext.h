@@ -13,6 +13,9 @@ struct FPCGRuntimeGenContext
 	const APCGWorldActor* PCGWorldActor = nullptr;
 
 	bool bAnyRuntimeGenSourcesExist = false;
+
+	/** True if any runtime generation source is a PCG component, whose local sources live on partition actors. */
+	bool bAnySourcesUsePartitionActors = false;
 	bool bAnySourcesUseFrustumCulling = false;
 	bool bAnySourcesUse2DGrids = false;
 	bool bAnySourcesUse3DGrids = false;

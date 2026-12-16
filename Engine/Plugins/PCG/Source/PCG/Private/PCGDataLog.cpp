@@ -890,6 +890,15 @@ void LogElementOutput(const IPCGElement& InElement, const FPCGContext& InContext
 		Label = FString::Printf(TEXT("Compute Graph%s"), *IndexSuffix);
 	}
 
+	// A hierarchical graph runs its smaller grid levels once per grid cell, each on a local execution source. Name the cell, so the blocks of one cell
+	// can be told apart from those of the others.
+	if (const IPCGGraphExecutionSource* ExecutionSource = InContext.ExecutionSource.Get(); ExecutionSource && ExecutionSource->GetExecutionState().IsLocalSource())
+	{
+		const IPCGGraphExecutionState& ExecutionState = ExecutionSource->GetExecutionState();
+		const FIntVector CellCoords = ExecutionState.GetGenerationGridCoords();
+		Label += FString::Printf(TEXT(" [Cell: %u (%d, %d, %d)]"), ExecutionState.GetGenerationGridSize(), CellCoords.X, CellCoords.Y, CellCoords.Z);
+	}
+
 	// Compute graph elements execute collections of nodes, so discover from the stack if needed.
 	const UPCGNode* OriginatingNode = InContext.Node;
 	if (!OriginatingNode)

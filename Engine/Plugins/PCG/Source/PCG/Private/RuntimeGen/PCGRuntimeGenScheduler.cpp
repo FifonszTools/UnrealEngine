@@ -228,6 +228,12 @@ namespace PCGRuntimeGenSchedulerHelpers
 
 	static FStatsOverlay Stats;
 #endif // PCG_RGS_ONSCREENDEBUGMESSAGES
+
+	static bool UsesPartitionActors(const IPCGGraphExecutionSource* InExecutionSource)
+	{
+		// Only true for PCG Components.
+		return Cast<UPCGComponent>(InExecutionSource) != nullptr;
+	}
 }
 
 FPCGGridDescriptor FPCGRuntimeGenScheduler::FGridGenerationKey::GetGridDescriptor() const
@@ -344,7 +350,7 @@ void FPCGRuntimeGenScheduler::OnSourceGenerationDone(IPCGBaseSubsystem* /*InSubs
 
 void FPCGRuntimeGenScheduler::Tick(APCGWorldActor* InPCGWorldActor, double InDeltaTime, double InEndTime)
 {
-	check(InPCGWorldActor && GenSourceManager);
+	check(GenSourceManager);
 
 	// 0. Preamble - check if we should be active in this world and do lazy initialization.
 
@@ -399,7 +405,7 @@ void FPCGRuntimeGenScheduler::Tick(APCGWorldActor* InPCGWorldActor, double InDel
 	}
 
 	// Initialize RuntimeGen PA pool if necessary. If PoolSize is 0, then we have not initialized the pool yet.
-	if (!GenSources.IsEmpty() || !GeneratedSources.IsEmpty())
+	if (InPCGWorldActor && Context.bAnySourcesUsePartitionActors && (!GenSources.IsEmpty() || !GeneratedSources.IsEmpty()))
 	{
 		if (PartitionActorPoolSize == 0 && PCGRuntimeGenSchedulerHelpers::CVarRuntimeGenerationEnablePooling.GetValueOnAnyThread())
 		{
@@ -749,7 +755,7 @@ void FPCGRuntimeGenScheduler::TickQueueSourcesForGeneration(
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGRuntimeGenScheduler::TickQueueSourcesForGeneration);
 
-	check(Inputs.PCGWorldActor && Inputs.GenSources);
+	check(Inputs.GenSources);
 
 	// Data layer state changes invalidate cached streaming-complete results and resolved data layer instance names.
 	if (const AWorldDataLayers* WorldDataLayers = Context.World ? Context.World->GetWorldDataLayers() : nullptr)
@@ -865,6 +871,11 @@ void FPCGRuntimeGenScheduler::TickQueueSourcesForGeneration(
 		const IPCGGraphExecutionState& OriginalExecutionState = OriginalExecutionSource->GetExecutionState();
 
 		if (!OriginalExecutionState.GetGraph() || !OriginalExecutionState.IsActive())
+		{
+			continue;
+		}
+
+		if (!Inputs.PCGWorldActor && PCGRuntimeGenSchedulerHelpers::UsesPartitionActors(OriginalExecutionSource))
 		{
 			continue;
 		}
@@ -1064,8 +1075,8 @@ void FPCGRuntimeGenScheduler::TickQueueSourcesForGeneration(
 								FIntVector GridCoords(X, Y, Z);
 								FGridGenerationKey Key(GridSize, GridCoords, OriginalExecutionSource);
 
-								// Ignore execution sources that have already been generated or marked for generation.
-								if (Inputs.GeneratedSources->Find({ GridSize, GridCoords, OriginalExecutionSource }))
+								// Ignore execution sources that have already been generated or marked for generation. One that a refresh left in place is generated again.
+								if (const FGridGenerationKey* GeneratedKey = Inputs.GeneratedSources->Find(Key); GeneratedKey && !GeneratedKey->IsPendingRegeneration())
 								{
 									continue;
 								}
@@ -1162,6 +1173,11 @@ void FPCGRuntimeGenScheduler::TickQueueSourcesForGeneration(
 			continue;
 		}
 
+		if (!Inputs.PCGWorldActor && PCGRuntimeGenSchedulerHelpers::UsesPartitionActors(OriginalExecutionSource))
+		{
+			continue;
+		}
+
 		// todo_pcg: Worth adding change detection here? Decide on quantization - perhaps a proportion of minimum volume extent or such?
 		
 		// The generation key for a non-partitioned execution source should always have unbounded grid size and 0,0,0 cell coord.
@@ -1245,8 +1261,6 @@ void FPCGRuntimeGenScheduler::TickQueueSourcesForGeneration(
 void FPCGRuntimeGenScheduler::TickCleanup(const TSet<IPCGGenSourceBase*>& InGenSources, const APCGWorldActor* InPCGWorldActor, double InEndTime)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGRuntimeGenScheduler::TickCleanup);
-
-	check(InPCGWorldActor);
 
 	auto CheckIfAllGenSourcesWantToCleanup = [&InGenSources](const UPCGSchedulingPolicyBase* Policy, const FPCGGridDescriptor& GridDescriptor, const FBox& GridBounds, const double& CleanupRadiusSquared)
 	{
@@ -1512,74 +1526,11 @@ void FPCGRuntimeGenScheduler::TickScheduleGeneration(TMap<FGridGenerationKey, do
 
 			if (!LocalSource)
 			{
-				if (UPCGComponent* OriginalComponent = Cast<UPCGComponent>(OriginalSource))
+				LocalSource = OriginalExecutionState.CreateLocalSource(GridDescriptor, GridCoords);
+
+				if (!ensure(LocalSource))
 				{
-					// Grab local component and PA if they exist already.
-					TObjectPtr<APCGPartitionActor> PartitionActor = LocalSource ? LocalSource->GetExecutionState().GetTypedTarget<APCGPartitionActor>() : nullptr;
-
-					if (!LocalSource || !ensure(PartitionActor))
-					{
-						// Local component & PA do not exist, create them.
-						if (PCGRuntimeGenSchedulerHelpers::CVarRuntimeGenerationEnablePooling.GetValueOnAnyThread())
-						{
-							// Get RuntimeGenPA from pool.
-							PartitionActor = GetPartitionActorFromPool(GridDescriptor, GridCoords);
-
-							if (PCGRuntimeGenSchedulerHelpers::CVarRuntimeGenerationEnableDebugging.GetValueOnAnyThread())
-							{
-								UE_LOGF(LogPCG, Warning, "[RUNTIMEGEN] UNPOOL PARTITION ACTOR: '%ls' (priority %lf, %d remaining out of %d)",
-									*APCGPartitionActor::GetPCGPartitionActorName(GridDescriptor, GridCoords),
-									Priority,
-									PartitionActorPool.Num(),
-									PartitionActorPoolSize);
-							}
-						}
-						else
-						{
-							if (PCGRuntimeGenSchedulerHelpers::CVarRuntimeGenerationEnableDebugging.GetValueOnAnyThread())
-							{
-								UE_LOGF(LogPCG, Warning, "[RUNTIMEGEN] CREATE PARTITION ACTOR: '%ls' (priority %lf)",
-									*APCGPartitionActor::GetPCGPartitionActorName(GridDescriptor, GridCoords),
-									Priority);
-							}
-
-							// Find or Create RuntimeGenPA.
-							PartitionActor = Subsystem->FindOrCreatePCGPartitionActor(
-								GridDescriptor,
-								GridCoords,
-								/*bCanCreateActor=*/true,
-								PCGRuntimeGenSchedulerHelpers::CVarHideActorsFromOutliner.GetValueOnAnyThread());
-						}
-
-						if (!ensure(PartitionActor))
-						{
-							continue;
-						}
-
-						// Update component mapping for this PA (add local component).
-						{
-							PCG::TUniqueScopeLock WriteLock(TrackingManager->ComponentToPartitionActorsMapLock);
-							TSet<TObjectPtr<APCGPartitionActor>>* PartitionActorsPtr = TrackingManager->ComponentToPartitionActorsMap.Find(OriginalComponent);
-
-							if (!PartitionActorsPtr)
-							{
-								PartitionActorsPtr = &TrackingManager->ComponentToPartitionActorsMap.Emplace(OriginalComponent);
-							}
-
-							// Log this original component before setting up the PA, so that we early out from RefreshExecutionSource if it gets called
-							// in the AddGraphInstance call below.
-							OriginalSourceBeingRegistered = OriginalComponent;
-
-							PartitionActor->AddGraphInstance(OriginalComponent);
-
-							OriginalSourceBeingRegistered = nullptr;
-
-							PartitionActorsPtr->Add(PartitionActor);
-						}
-
-						// Create local component.
-						LocalSource = PartitionActor->GetLocalComponentBase(OriginalComponent);
-					}
+					continue;
 				}
 			}
 
@@ -1628,6 +1579,104 @@ void FPCGRuntimeGenScheduler::TickScheduleGeneration(TMap<FGridGenerationKey, do
 #if PCG_RGS_ONSCREENDEBUGMESSAGES
 	PCGRuntimeGenSchedulerHelpers::Stats.NumGeneratingComponents = NumGenerating;
 #endif
+}
+
+IPCGGraphExecutionSource* FPCGRuntimeGenScheduler::CreateLocalSourceOnPartitionActor(UPCGComponent* InOriginalComponent, const FPCGGridDescriptor& GridDescriptor, const FIntVector& GridCoords)
+{
+	check(Subsystem && TrackingManager);
+
+	if (!InOriginalComponent)
+	{
+		return nullptr;
+	}
+
+	TObjectPtr<APCGPartitionActor> PartitionActor = nullptr;
+
+	if (PCGRuntimeGenSchedulerHelpers::CVarRuntimeGenerationEnablePooling.GetValueOnAnyThread())
+	{
+		// Get RuntimeGenPA from pool.
+		PartitionActor = GetPartitionActorFromPool(GridDescriptor, GridCoords);
+
+		if (PCGRuntimeGenSchedulerHelpers::CVarRuntimeGenerationEnableDebugging.GetValueOnAnyThread())
+		{
+			UE_LOGF(LogPCG, Warning, "[RUNTIMEGEN] UNPOOL PARTITION ACTOR: '%ls' (%d remaining out of %d)",
+				*APCGPartitionActor::GetPCGPartitionActorName(GridDescriptor, GridCoords),
+				PartitionActorPool.Num(),
+				PartitionActorPoolSize);
+		}
+	}
+	else
+	{
+		if (PCGRuntimeGenSchedulerHelpers::CVarRuntimeGenerationEnableDebugging.GetValueOnAnyThread())
+		{
+			UE_LOGF(LogPCG, Warning, "[RUNTIMEGEN] CREATE PARTITION ACTOR: '%ls'", *APCGPartitionActor::GetPCGPartitionActorName(GridDescriptor, GridCoords));
+		}
+
+		// Find or Create RuntimeGenPA.
+		PartitionActor = Subsystem->FindOrCreatePCGPartitionActor(
+			GridDescriptor,
+			GridCoords,
+			/*bCanCreateActor=*/true,
+			PCGRuntimeGenSchedulerHelpers::CVarHideActorsFromOutliner.GetValueOnAnyThread());
+	}
+
+	if (!ensure(PartitionActor))
+	{
+		return nullptr;
+	}
+
+	// Update component mapping for this PA (add local component).
+	{
+		PCG::TUniqueScopeLock WriteLock(TrackingManager->ComponentToPartitionActorsMapLock);
+		TSet<TObjectPtr<APCGPartitionActor>>* PartitionActorsPtr = TrackingManager->ComponentToPartitionActorsMap.Find(InOriginalComponent);
+
+		if (!PartitionActorsPtr)
+		{
+			PartitionActorsPtr = &TrackingManager->ComponentToPartitionActorsMap.Emplace(InOriginalComponent);
+		}
+
+		// Log this original component before setting up the PA, so that we early out from RefreshExecutionSource if it gets called
+		// in the AddGraphInstance call below.
+		OriginalSourceBeingRegistered = InOriginalComponent;
+
+		PartitionActor->AddGraphInstance(InOriginalComponent);
+
+		OriginalSourceBeingRegistered = nullptr;
+
+		PartitionActorsPtr->Add(PartitionActor);
+	}
+
+	// Create local component.
+	return PartitionActor->GetLocalComponentBase(InOriginalComponent);
+}
+
+void FPCGRuntimeGenScheduler::DestroyLocalSourceOnPartitionActor(UPCGComponent* InOriginalComponent, IPCGGraphExecutionSource* InLocalSource)
+{
+	check(TrackingManager);
+
+	APCGPartitionActor* PartitionActor = InLocalSource ? InLocalSource->GetExecutionState().GetTypedTarget<APCGPartitionActor>() : nullptr;
+
+	if (!PartitionActor || !InOriginalComponent)
+	{
+		return;
+	}
+
+	// This performs a CleanupLocalImmediate for us, no need to clean up ourselves.
+	PartitionActor->RemoveGraphInstance(InOriginalComponent);
+
+	// Remove component mapping.
+	PCG::TUniqueScopeLock WriteLock(TrackingManager->ComponentToPartitionActorsMapLock);
+	TSet<TObjectPtr<APCGPartitionActor>>* PartitionActorsPtr = TrackingManager->ComponentToPartitionActorsMap.Find(InOriginalComponent);
+
+	if (PartitionActorsPtr)
+	{
+		PartitionActorsPtr->Remove(PartitionActor);
+
+		if (PartitionActorsPtr->IsEmpty())
+		{
+			TrackingManager->ComponentToPartitionActorsMap.Remove(InOriginalComponent);
+		}
+	}
 }
 
 void FPCGRuntimeGenScheduler::TickRequestVirtualTexturePriming(const TSet<IPCGGenSourceBase*>& InGenSources)
@@ -1777,10 +1826,16 @@ void FPCGRuntimeGenScheduler::TickRequestVirtualTexturePriming(const TSet<IPCGGe
 
 void FPCGRuntimeGenScheduler::TickCVars(const APCGWorldActor* InPCGWorldActor)
 {
-	if (bActorFlushRequested && Subsystem && Subsystem->GetPCGWorldActor())
+	const bool bUsesPartitionActorPool = InPCGWorldActor && (Context.bAnySourcesUsePartitionActors || PartitionActorPoolSize > 0);
+
+	if (bActorFlushRequested)
 	{
-		CleanupLocalSources(Subsystem->GetPCGWorldActor());
-		ResetPartitionActorPoolToSize(PCGRuntimeGenSchedulerHelpers::CVarRuntimeGenerationBasePoolSize.GetValueOnAnyThread());
+		CleanupLocalSources(InPCGWorldActor);
+
+		if (bUsesPartitionActorPool)
+		{
+			ResetPartitionActorPoolToSize(PCGRuntimeGenSchedulerHelpers::CVarRuntimeGenerationBasePoolSize.GetValueOnAnyThread());
+		}
 	}
 	bActorFlushRequested = false;
 
@@ -1806,7 +1861,11 @@ void FPCGRuntimeGenScheduler::TickCVars(const APCGWorldActor* InPCGWorldActor)
 			BasePoolSizeLastFrame = BasePoolSize;
 
 			CleanupLocalSources(InPCGWorldActor);
-			ResetPartitionActorPoolToSize(BasePoolSize);
+
+			if (bUsesPartitionActorPool)
+			{
+				ResetPartitionActorPoolToSize(BasePoolSize);
+			}
 		}
 	}
 
@@ -1823,10 +1882,10 @@ void FPCGRuntimeGenScheduler::TickCVars(const APCGWorldActor* InPCGWorldActor)
 #endif // WITH_EDITOR
 }
 
-void FPCGRuntimeGenScheduler::OnOriginalComponentRegistered(UPCGComponent* InOriginalComponent)
+void FPCGRuntimeGenScheduler::OnOriginalExecutionSourceRegistered(IPCGGraphExecutionSource* InOriginalSource)
 {
-	// Ensure we are non-local runtime managed component.
-	if (!InOriginalComponent || !InOriginalComponent->IsManagedByRuntimeGenSystem() || InOriginalComponent->IsLocalComponent())
+	// Ensure we are a non-local runtime managed execution source.
+	if (!InOriginalSource || !InOriginalSource->GetExecutionState().IsManagedByRuntimeGenSystem() || InOriginalSource->GetExecutionState().IsLocalSource())
 	{
 		return;
 	}
@@ -1834,26 +1893,30 @@ void FPCGRuntimeGenScheduler::OnOriginalComponentRegistered(UPCGComponent* InOri
 	// Enable the RT UV cache so it's warm before the first GPU ray trace dispatch.
 	PCGRayTracingUVCache::RequestEnable_GameThread(Context.World ? Context.World->Scene : nullptr);
 
-	// When an original/non-partitioned component is registered, we need to dirty the state.
+	// When an original/non-partitioned execution source is registered, we need to dirty the state.
 	bContextDirty = true;
 
 	TimeToNextTick = 0.0f;
 
+	// Graph parameter events and virtual texture priming are only supported for PCG components.
+	if (UPCGComponent* OriginalComponent = Cast<UPCGComponent>(InOriginalSource))
+	{
 #if WITH_EDITOR
-	RegisterGraphParameterChangedEvent(InOriginalComponent);
+		RegisterGraphParameterChangedEvent(OriginalComponent);
 #endif
 
-	CacheVirtualTexturePrimingInfos(InOriginalComponent);
+		CacheVirtualTexturePrimingInfos(OriginalComponent);
+	}
 }
 
-void FPCGRuntimeGenScheduler::OnOriginalComponentUnregistered(UPCGComponent* InOriginalComponent)
+void FPCGRuntimeGenScheduler::OnOriginalExecutionSourceUnregistered(IPCGGraphExecutionSource* InOriginalSource)
 {
-	if (!InOriginalComponent || InOriginalComponent->IsLocalComponent())
+	if (!InOriginalSource || InOriginalSource->GetExecutionState().IsLocalSource())
 	{
 		return;
 	}
 
-	// When an original/non-partitioned component is unregistered, we need to dirty the state.
+	// When an original/non-partitioned execution source is unregistered, we need to dirty the state.
 	bContextDirty = true;
 
 	TimeToNextTick = 0.0f;
@@ -1861,17 +1924,20 @@ void FPCGRuntimeGenScheduler::OnOriginalComponentUnregistered(UPCGComponent* InO
 	// Make sure we perform a scan for cells that need cleanup on next tick.
 	bCleanupScanRequired = true;
 
+	if (const UPCGComponent* OriginalComponent = Cast<UPCGComponent>(InOriginalSource))
+	{
 #if WITH_EDITOR
-	UnregisterGraphParameterChangedEvent(InOriginalComponent);
+		UnregisterGraphParameterChangedEvent(OriginalComponent);
 #endif
 
-	CachedPrimingInfos.Remove(InOriginalComponent);
+		CachedPrimingInfos.Remove(OriginalComponent);
+	}
 
-	// Gather all generated components which originated from this original component.
+	// Gather all generated execution sources which originated from this original execution source.
 	TSet<FGridGenerationKey> KeysToCleanup;
 	for (FGridGenerationKey GenerationKey : GeneratedSources)
 	{
-		if (GenerationKey.GetOriginalSource() == InOriginalComponent)
+		if (GenerationKey.GetOriginalSource() == InOriginalSource)
 		{
 			KeysToCleanup.Add(GenerationKey);
 		}
@@ -1891,7 +1957,7 @@ void FPCGRuntimeGenScheduler::OnOriginalComponentUnregistered(UPCGComponent* InO
 		const bool bIsOriginalSource = GridDescriptor.GetGridSize() == PCGHiGenGrid::UnboundedGridSize();
 
 		// Get the generated execution source for this key (might be a local execution source).
-		IPCGGraphExecutionSource* SourceToCleanup = bIsOriginalSource ? InOriginalComponent : InOriginalComponent->GetExecutionState().GetLocalSource(GridDescriptor, GenerationKey.GetGridCoords());
+		IPCGGraphExecutionSource* SourceToCleanup = bIsOriginalSource ? InOriginalSource : InOriginalSource->GetExecutionState().GetLocalSource(GridDescriptor, GenerationKey.GetGridCoords());
 
 		// It is possible for a PartitionActor's LocalSource to have been cleaned up by the APCGPartitionActor::EndPlay call depending on the order in which actors get called
 		if (SourceToCleanup)
@@ -1905,34 +1971,40 @@ void FPCGRuntimeGenScheduler::OnOriginalComponentUnregistered(UPCGComponent* InO
 		GeneratedSources.Remove(InvalidKey);
 	}
 
-	CleanupRemainingSources(InOriginalComponent);
+	CleanupRemainingSources(InOriginalSource);
 }
 
-void FPCGRuntimeGenScheduler::OnOriginalComponentReplaced(const UPCGComponent* InOldComponent, UPCGComponent* InNewComponent)
+void FPCGRuntimeGenScheduler::OnOriginalExecutionSourceReplaced(const IPCGGraphExecutionSource* InOldSource, IPCGGraphExecutionSource* InNewSource)
 {
-	if (!InOldComponent || !InNewComponent)
+	if (!InOldSource || !InNewSource)
 	{
 		return;
 	}
 
 	for (FGridGenerationKey& GenerationKey : GeneratedSources)
 	{
-		if (GenerationKey.GetOriginalSourceEvenIfGarbage() == InOldComponent)
+		if (GenerationKey.GetOriginalSourceEvenIfGarbage() == InOldSource)
 		{
-			GenerationKey.SetOriginalSource(InNewComponent);
+			GenerationKey.SetOriginalSource(Cast<UObject>(InNewSource));
 		}
 	}
 
-	TArray<FPCGVirtualTexturePrimingInfo> PrimingInfos;
-	if (CachedPrimingInfos.RemoveAndCopyValue(InOldComponent, PrimingInfos))
+	const UPCGComponent* OldComponent = Cast<UPCGComponent>(InOldSource);
+	UPCGComponent* NewComponent = Cast<UPCGComponent>(InNewSource);
+
+	if (OldComponent && NewComponent)
 	{
-		CachedPrimingInfos.Add(InNewComponent, PrimingInfos);
-	}
+		TArray<FPCGVirtualTexturePrimingInfo> PrimingInfos;
+		if (CachedPrimingInfos.RemoveAndCopyValue(OldComponent, PrimingInfos))
+		{
+			CachedPrimingInfos.Add(NewComponent, PrimingInfos);
+		}
 
 #if WITH_EDITOR
-	UnregisterGraphParameterChangedEvent(InOldComponent);
-	RegisterGraphParameterChangedEvent(InNewComponent);
+		UnregisterGraphParameterChangedEvent(OldComponent);
+		RegisterGraphParameterChangedEvent(NewComponent);
 #endif
+	}
 }
 
 #if WITH_EDITOR
@@ -1940,11 +2012,11 @@ void FPCGRuntimeGenScheduler::OnObjectsReplaced(const TMap<UObject*, UObject*>& 
 {
 	for (const TPair<UObject*, UObject*>& OldToNew : InOldToNewInstances)
 	{
-		UPCGComponent* OldComponent = Cast<UPCGComponent>(OldToNew.Key);
-		UPCGComponent* NewComponent = Cast<UPCGComponent>(OldToNew.Value);
+		const IPCGGraphExecutionSource* OldSource = Cast<IPCGGraphExecutionSource>(OldToNew.Key);
+		IPCGGraphExecutionSource* NewSource = Cast<IPCGGraphExecutionSource>(OldToNew.Value);
 
-		// Replace all usage of OldComponent with NewComponent.
-		OnOriginalComponentReplaced(OldComponent, NewComponent);
+		// Replace all usage of OldSource with NewSource.
+		OnOriginalExecutionSourceReplaced(OldSource, NewSource);
 	}
 }
 #endif
@@ -2000,8 +2072,6 @@ void FPCGRuntimeGenScheduler::CleanupRemainingSources(IPCGGraphExecutionSource* 
 void FPCGRuntimeGenScheduler::CleanupLocalSources(const APCGWorldActor* InPCGWorldActor)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGRuntimeGenScheduler::CleanupLocalSources);
-
-	check(InPCGWorldActor);
 
 	// Generated Entry Key, Local/Generated Source
 	using ExecutionSourceToClean = TTuple<FGridGenerationKey, IPCGGraphExecutionSource*>;
@@ -2113,25 +2183,7 @@ void FPCGRuntimeGenScheduler::CleanupLocalSource(APCGPartitionActor* InPartition
 			++PCGRuntimeGenSchedulerHelpers::Stats.CleanupCallCounter;
 #endif
 
-			if (UPCGComponent* OriginalComponent = Cast<UPCGComponent>(OriginalExecutionSource); InPartitionActor && ensure(OriginalComponent))
-			{
-				// This performs a CleanupLocalImmediate for us, no need to clean up ourselves.
-				InPartitionActor->RemoveGraphInstance(OriginalComponent);
-	
-				// Remove component mapping.
-				PCG::TUniqueScopeLock WriteLock(TrackingManager->ComponentToPartitionActorsMapLock);
-				TSet<TObjectPtr<APCGPartitionActor>>* PartitionActorsPtr = TrackingManager->ComponentToPartitionActorsMap.Find(OriginalComponent);
-	
-				if (PartitionActorsPtr)
-				{
-					PartitionActorsPtr->Remove(InPartitionActor);
-	
-					if (PartitionActorsPtr->IsEmpty())
-					{
-						TrackingManager->ComponentToPartitionActorsMap.Remove(OriginalComponent);
-					}
-				}
-			}
+			OriginalExecutionSource->GetExecutionState().DestroyLocalSource(InLocalSource);
 		}
 	}
 
@@ -2223,8 +2275,10 @@ void FPCGRuntimeGenScheduler::CleanupDelayedRefreshSources()
 
 	// Check that each refreshed local source is still intersecting its original source.
 	// If it is not, it would be leaked instead of refreshed, so we should force a full cleanup.
-	for (const FGridGenerationKey& GenerationKey : SourcesToRemoveLocal)
+	for (auto KeyIt = SourcesToRemoveLocal.CreateIterator(); KeyIt; ++KeyIt)
 	{
+		const FGridGenerationKey& GenerationKey = *KeyIt;
+
 		if (!GenerationKey.IsValid())
 		{
 			continue;
@@ -2258,6 +2312,13 @@ void FPCGRuntimeGenScheduler::CleanupDelayedRefreshSources()
 			{
 				CleanupSource(GenerationKey, LocalSource);
 			}
+			else if (const FGridGenerationKey* GeneratedKey = GeneratedSources.Find(GenerationKey))
+			{
+				// The local source stays, and is only generated again if it is still in generation range. Keeping its key lets the cleanup
+				// pass release it once it is out of cleanup range, whether or not it was generated again.
+				GeneratedKey->SetPendingRegeneration(true);
+				KeyIt.RemoveCurrent();
+			}
 		}
 		else
 		{
@@ -2282,15 +2343,14 @@ void FPCGRuntimeGenScheduler::RefreshExecutionSource(IPCGGraphExecutionSource* I
 
 	IPCGGraphExecutionState& ExecutionState = InExecutionSource->GetExecutionState();
 	IPCGGraphExecutionSource* OriginalSource = ExecutionState.GetOriginalSource();
-	UPCGComponent* OriginalComponent = Cast<UPCGComponent>(OriginalSource);
 
-	if (!OriginalSource || !OriginalComponent)
+	if (!OriginalSource)
 	{
 		return;
 	}
 
 	// If we are mid way through setting up an original source, early out from this refresh. This guards against refreshes triggered during execution source registration.
-	if (OriginalComponent == OriginalSourceBeingRegistered)
+	if (OriginalSource == OriginalSourceBeingRegistered)
 	{
 		return;
 	}
@@ -2358,7 +2418,10 @@ void FPCGRuntimeGenScheduler::RefreshExecutionSource(IPCGGraphExecutionSource* I
 						LocalExecutionState.Cleanup(CleanupParams);
 
 						// We need to make sure that the next time this is generated that it matches the original
-						if (UPCGComponentBase* LocalComponent = Cast<UPCGComponentBase>(LocalSource))
+						UPCGComponentBase* LocalComponent = Cast<UPCGComponentBase>(LocalSource);
+						const UPCGComponent* OriginalComponent = Cast<UPCGComponent>(OriginalSource);
+
+						if (LocalComponent && OriginalComponent)
 						{
 							LocalComponent->SynchronizeFromOriginal(OriginalComponent);
 						}
@@ -2618,6 +2681,7 @@ void FPCGRuntimeGenScheduler::RefreshContext()
 	Context.bAnySourcesUse3DGrids = false;
 	Context.bAnySourcesUseFrustumCulling = false;
 	Context.bAnyRuntimeGenSourcesExist = false;
+	Context.bAnySourcesUsePartitionActors = false;
 
 	auto ProcessExecutionSources = [&ContextInner=Context](const TSet<IPCGGraphExecutionSource*>& InExecutionSources)
 	{
@@ -2626,6 +2690,7 @@ void FPCGRuntimeGenScheduler::RefreshContext()
 			if (ExecutionSource && ExecutionSource->GetExecutionState().IsManagedByRuntimeGenSystem())
 			{
 				ContextInner.bAnyRuntimeGenSourcesExist = true;
+				ContextInner.bAnySourcesUsePartitionActors |= PCGRuntimeGenSchedulerHelpers::UsesPartitionActors(ExecutionSource);
 
 				const bool bUses2DGrid = ExecutionSource->GetExecutionState().Use2DGrid();
 				ContextInner.bAnySourcesUse2DGrids |= bUses2DGrid;

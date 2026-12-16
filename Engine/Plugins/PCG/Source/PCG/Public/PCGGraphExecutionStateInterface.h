@@ -238,6 +238,12 @@ public:
 	/** Retrieves a local execution source using grid descriptor and grid coordinates, returns nullptr if no such execution source is found. */
 	virtual IPCGGraphExecutionSource* GetLocalSource(const FPCGGridDescriptor& GridDescriptor, const FIntVector& CellCoords) const { return nullptr; }
 
+	/** Creates a local execution source for the given grid cell. */
+	virtual IPCGGraphExecutionSource* CreateLocalSource(const FPCGGridDescriptor& GridDescriptor, const FIntVector& CellCoords) { return nullptr; }
+
+	/** Destroys a local execution source. */
+	virtual void DestroyLocalSource(IPCGGraphExecutionSource* InLocalSource) {}
+
 	/** Returns true if this execution source uses partitioned generation. */
 	virtual bool IsPartitioned() const { return false; }
 
