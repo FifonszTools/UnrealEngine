@@ -5,6 +5,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Containers/Map.h"
 #include "Entity.h"
 #include "EntityMassHelper.h"
 #include "EntityTestUtils.h"
@@ -502,6 +503,119 @@ bool FSceneGraphMassRenderOffsetUnrelatedMoveTest::RunTest(const FString& Parame
 
 	UTEST_TRUE(TEXT("Removing the head from the scene succeeds"), Head->RemoveFromParentNative());
 	UTEST_TRUE(TEXT("Removing the entity elsewhere from the scene succeeds"), Elsewhere->RemoveFromParentNative());
+	return true;
+}
+
+/** Draws each listed transform at its given pose, simulating a handler that offsets followers with their head. */
+struct FChainRenderOffsetHandler final : public IReplicatedMovementHandler
+{
+	virtual bool GetRenderTransform(const UObject* Replicated, FTransform& OutWorld) const override
+	{
+		if (const FTransform* Pose = DrawnAt.Find(Replicated))
+		{
+			OutWorld = *Pose;
+			return true;
+		}
+		return false;
+	}
+
+	TMap<const UObject*, FTransform> DrawnAt;
+};
+
+/** World pose of a transform simulated at SimulatedLocation when its head at HeadLocation is drawn at OffsetPose. */
+static FTransform PoseDrawnWithHead(const FVector& SimulatedLocation, const FVector& HeadLocation)
+{
+	return FTransform(SimulatedLocation - HeadLocation) * OffsetPose(FTransform(HeadLocation));
+}
+
+/** Expected world translation delta from simulated to drawn pose, computed independently of PoseDrawnWithHead. */
+static FVector TranslationDrawnWithHead(const FVector& SimulatedLocation, const FVector& HeadLocation)
+{
+	const FVector FromHead = SimulatedLocation - HeadLocation;
+	return OffsetRotation.RotateVector(FromHead) + OffsetTranslation - FromHead;
+}
+
+// Signaling and moving a head in one frame hides the render signal behind the move for every dependent.
+// Each dependent still takes its offset because its parent is queued, at any chain depth.
+// A lone move of the leaf then updates its carried offset because the head's rotation turns it about the head.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSceneGraphMassRenderOffsetMovedChainTest, TEST_NAME_ROOT ".MovedChainTakesOffsetAtAnyDepth", WorldTestFlags)
+bool FSceneGraphMassRenderOffsetMovedChainTest::RunTest(const FString& Parameters)
+{
+	const UE::Mass::Test::FInProgressTestScope TestScope;
+	SceneGraphTestFixtures::FSceneGraphGameWorldFixture Fixture;
+	if (!Fixture.Initialize(*this))
+	{
+		return false;
+	}
+
+	verse::entity* Head = Fixture.CreateDetachedChild(*this);
+	verse::entity* Middle = Fixture.CreateDetachedChild(*this);
+	verse::entity* Leaf = Fixture.CreateDetachedChild(*this);
+	if (!Head || !Middle || !Leaf)
+	{
+		return false;
+	}
+	UTEST_TRUE(TEXT("Adding the head succeeds"), Fixture.RootEntity->AddEntitiesNative({ Head }));
+	UTEST_TRUE(TEXT("Adding the middle under the head succeeds"), Head->AddEntitiesNative({ Middle }));
+	UTEST_TRUE(TEXT("Adding the leaf under the middle succeeds"), Middle->AddEntitiesNative({ Leaf }));
+	verse::transform_component* HeadTransform = Head->GetComponentByType<verse::transform_component>();
+	verse::transform_component* MiddleTransform = Middle->GetComponentByType<verse::transform_component>();
+	verse::transform_component* LeafTransform = Leaf->GetComponentByType<verse::transform_component>();
+	UTEST_NOT_NULL(TEXT("The head has a transform"), HeadTransform);
+	UTEST_NOT_NULL(TEXT("The middle has a transform"), MiddleTransform);
+	UTEST_NOT_NULL(TEXT("The leaf has a transform"), LeafTransform);
+
+	const FVector MiddleFromHead(0.0, 100.0, 0.0);
+	const FVector LeafFromMiddle(100.0, 0.0, 0.0);
+	MiddleTransform->SetLocalFTransform(FTransform(MiddleFromHead));
+	LeafTransform->SetLocalFTransform(FTransform(LeafFromMiddle));
+	Fixture.TickWorldAndSendEndOfFrameUpdates();
+	UTEST_NULL(TEXT("The leaf carries no render offset before anything is drawn away"), UE::SceneGraphAPI::Mass::GetEntityView(Leaf).GetFragmentDataPtr<FMassRenderOffsetFragment>());
+
+	UWorld* World = Fixture.WorldWrapper.GetTestWorld();
+	UTEST_NULL(TEXT("The test world starts with no movement handler"), World->GetReplicatedMovementHandler());
+	FChainRenderOffsetHandler Handler;
+	World->SetReplicatedMovementHandler(&Handler);
+	ON_SCOPE_EXIT
+	{
+		World->ClearReplicatedMovementHandler(&Handler);
+	};
+
+	// Signal and move the head in one frame so dependents see a move rather than a no-move render signal.
+	const FVector HeadLocation(50.0, 0.0, 0.0);
+	const FVector MiddleLocation = HeadLocation + MiddleFromHead;
+	const FVector LeafLocation = MiddleLocation + LeafFromMiddle;
+	Handler.DrawnAt.Add(HeadTransform, PoseDrawnWithHead(HeadLocation, HeadLocation));
+	Handler.DrawnAt.Add(MiddleTransform, PoseDrawnWithHead(MiddleLocation, HeadLocation));
+	Handler.DrawnAt.Add(LeafTransform, PoseDrawnWithHead(LeafLocation, HeadLocation));
+	HeadTransform->SignalRenderTransformChanged();
+	HeadTransform->SetLocalFTransform(FTransform(HeadLocation));
+	Fixture.TickWorldAndSendEndOfFrameUpdates();
+	UTEST_TRUE(TEXT("The leaf follows the move of the head"), LeafTransform->GetGlobalFTransform().GetLocation().Equals(LeafLocation));
+
+	const FMassRenderOffsetFragment* MiddleOffset = UE::SceneGraphAPI::Mass::GetEntityView(Middle).GetFragmentDataPtr<FMassRenderOffsetFragment>();
+	UTEST_NOT_NULL(TEXT("The middle, moved by a head queued for its render offset, takes its own"), MiddleOffset);
+	UTEST_TRUE(TEXT("The middle's fragment carries its offset")
+		, MiddleOffset->Translation.Equals(TranslationDrawnWithHead(MiddleLocation, HeadLocation)) && MiddleOffset->Rotation.Equals(OffsetRotation));
+	const FMassRenderOffsetFragment* LeafOffset = UE::SceneGraphAPI::Mass::GetEntityView(Leaf).GetFragmentDataPtr<FMassRenderOffsetFragment>();
+	UTEST_NOT_NULL(TEXT("The leaf, moved by a middle queued for its render offset, takes its own"), LeafOffset);
+	UTEST_TRUE(TEXT("The leaf's fragment carries its offset")
+		, LeafOffset->Translation.Equals(TranslationDrawnWithHead(LeafLocation, HeadLocation)) && LeafOffset->Rotation.Equals(OffsetRotation));
+
+	// Moving the leaf alone without a render signal still re-evaluates its carried FMassRenderOffsetFragment.
+	// Move off OffsetRotation's axis (FVector::ForwardVector) so the carried translation offset changes.
+	const FVector MovedLeafLocation = MiddleLocation + FVector(100.0, 200.0, 0.0);
+	Handler.DrawnAt.Add(LeafTransform, PoseDrawnWithHead(MovedLeafLocation, HeadLocation));
+	LeafTransform->SetLocalFTransform(FTransform(MovedLeafLocation - MiddleLocation));
+	Fixture.TickWorldAndSendEndOfFrameUpdates();
+	UTEST_FALSE(TEXT("A move of the leaf about the head changes how far from where it is simulated it is drawn")
+		, TranslationDrawnWithHead(MovedLeafLocation, HeadLocation).Equals(TranslationDrawnWithHead(LeafLocation, HeadLocation)));
+	LeafOffset = UE::SceneGraphAPI::Mass::GetEntityView(Leaf).GetFragmentDataPtr<FMassRenderOffsetFragment>();
+	UTEST_NOT_NULL(TEXT("The leaf still carries a render offset after its own move"), LeafOffset);
+	UTEST_TRUE(TEXT("The leaf's fragment carries the offset of where it moved to")
+		, LeafOffset->Translation.Equals(TranslationDrawnWithHead(MovedLeafLocation, HeadLocation)) && LeafOffset->Rotation.Equals(OffsetRotation));
+
+	UTEST_TRUE(TEXT("Removing the head from the scene succeeds"), Head->RemoveFromParentNative());
 	return true;
 }
 
