@@ -13,6 +13,7 @@
 #include "RigMapperGraph/RigMapperDefinitionEditorGraphNode.h"
 #include "RigMapperGraph/RigMapperDefinitionEditorGraphSchema.h"
 #include "RigMapperGraphScriptTypes.h"
+#include "RigMapperUtils.h"
 #include "ScopedTransaction.h"
 
 #define LOCTEXT_NAMESPACE "RigMapperGraphEditService"
@@ -905,6 +906,579 @@ FRigMapperGraphEditService::FResult FRigMapperGraphEditService::SetMathOp(
 	MathNode->UpdateNodeFields();
 	Notify(*Graph);
 	return Ok(MathNode, TEXT("Updated MathOp."));
+}
+
+FRigMapperScriptBulkMappingResult FRigMapperGraphEditService::AddMappingsBulk(URigMapperDefinition* InDefinition,
+	const TArray<FRigMapperScriptBulkMappingItem>& InItems)
+{
+	using namespace UE::RigMapper::GraphEdit::Private;
+
+	FRigMapperScriptBulkMappingResult Result;
+	if (InItems.IsEmpty())
+	{
+		Result.Status = TEXT("No mappings were given.");
+		return Result;
+	}
+	if (InItems.Num() > MaxBulkMappingBatchSize)
+	{
+		Result.Status = FString::Printf(TEXT("Batch has %d mappings, exceeding the maximum of %d."),
+			InItems.Num(), MaxBulkMappingBatchSize);
+		return Result;
+	}
+
+	FResult Failure;
+	URigMapperDefinitionEditorGraph* Graph = PrepareWrite(InDefinition, Failure);
+	if (!Graph)
+	{
+		Result.Status = Failure.Error;
+		return Result;
+	}
+	const URigMapperDefinitionEditorGraphSchema* Schema = Cast<URigMapperDefinitionEditorGraphSchema>(Graph->GetSchema());
+	if (!Schema)
+	{
+		Result.Status = TEXT("The graph has no RigMapper schema.");
+		return Result;
+	}
+
+	// Stage the full batch against a virtual view of the graph before mutating anything so that
+	// inter-item clashes, cycles and occupied pins are caught with all-or-nothing semantics.
+	TMap<FString, ERigMapperFeatureType> PlannedFeatureTypes;
+	TMap<FString, TArray<FString>> PlannedFeatureInputs;
+	TMap<FString, FString> PlannedOutputDrivers;
+	TSet<FString> ConfiguredFeaturesInBatch;
+
+	auto ResolveFeatureType = [Graph, &PlannedFeatureTypes](const FString& InName) -> TOptional<ERigMapperFeatureType>
+	{
+		if (const ERigMapperFeatureType* Planned = PlannedFeatureTypes.Find(InName))
+		{
+			return *Planned;
+		}
+		if (const URigMapperDefinitionEditorGraphNode* Existing = Graph->FindFeatureNodeByName(InName))
+		{
+			return Existing->GetNodeType();
+		}
+		return TOptional<ERigMapperFeatureType>();
+	};
+
+	auto CollectUpstreamDrivers = [Graph, &PlannedFeatureInputs](const FString& InName, TArray<FString>& OutDrivers)
+	{
+		if (const TArray<FString>* Planned = PlannedFeatureInputs.Find(InName))
+		{
+			OutDrivers.Append(*Planned);
+			return;
+		}
+		if (const URigMapperDefinitionEditorGraphNode* Existing = Graph->FindFeatureNodeByName(InName))
+		{
+			for (const UEdGraphPin* Pin : Existing->GetInputPins())
+			{
+				if (Pin && Pin->LinkedTo.Num() > 0)
+				{
+					if (const URigMapperDefinitionEditorGraphNode* Driver =
+						Cast<URigMapperDefinitionEditorGraphNode>(Pin->LinkedTo[0]->GetOwningNode()))
+					{
+						OutDrivers.Add(Driver->NodeName);
+					}
+				}
+			}
+		}
+	};
+
+	auto WouldCreateCycleInPlanned = [&CollectUpstreamDrivers](const FString& InFromName, const FString& InToName) -> bool
+	{
+		if (InFromName.Equals(InToName, ESearchCase::IgnoreCase))
+		{
+			return true;
+		}
+		TArray<FString> Stack;
+		TSet<FString> Visited;
+		Stack.Add(InFromName);
+		while (Stack.Num() > 0)
+		{
+			FString Current = MoveTemp(Stack.Last());
+			Stack.SetNum(Stack.Num() - 1, EAllowShrinking::No);
+			if (Visited.Contains(Current))
+			{
+				continue;
+			}
+			Visited.Add(Current);
+			if (Current.Equals(InToName, ESearchCase::IgnoreCase))
+			{
+				return true;
+			}
+			TArray<FString> Upstream;
+			CollectUpstreamDrivers(Current, Upstream);
+			for (FString& Driver : Upstream)
+			{
+				if (!Visited.Contains(Driver))
+				{
+					Stack.Add(MoveTemp(Driver));
+				}
+			}
+		}
+		return false;
+	};
+
+	auto GenerateUniquePlannedFeatureName = [Graph, &PlannedFeatureTypes](const FString& InBaseName, ERigMapperFeatureType InType) -> FString
+	{
+		TArray<FString> ExistingNames;
+		Graph->GetExistingNodeNames(InType, ExistingNames);
+		for (const TPair<FString, ERigMapperFeatureType>& Pair : PlannedFeatureTypes)
+		{
+			ExistingNames.Add(Pair.Key);
+		}
+		FString Candidate = FRigMapperUtils::GenerateUniqueFeatureName(ExistingNames, InBaseName, InType);
+		// Feature/input namespace is shared across all non-output types; ensure no collision with other feature kinds.
+		int32 Suffix = 1;
+		while (Graph->FindFeatureNodeByName(Candidate) || PlannedFeatureTypes.Contains(Candidate))
+		{
+			Candidate = FString::Printf(TEXT("%s_%d"), *InBaseName, Suffix++);
+		}
+		return Candidate;
+	};
+
+	struct FPlannedItem
+	{
+		ERigMapperScriptBulkMappingKind Kind = ERigMapperScriptBulkMappingKind::DirectLink;
+		FString SourceName;
+		FString FeatureName;
+		FString OutputName;
+		TArray<FRigMapperScriptWeightedInput> WeightedInputs;
+		bool bSetRange = false;
+		FRigMapperFeatureRange Range;
+		TArray<FRigMapperSdkKey> SortedSdkKeys;
+	};
+
+	TArray<FPlannedItem> PlannedItems;
+	PlannedItems.Reserve(InItems.Num());
+	Result.ItemResults.Reserve(InItems.Num());
+	int32 FailedCount = 0;
+
+	for (int32 Index = 0; Index < InItems.Num(); ++Index)
+	{
+		const FRigMapperScriptBulkMappingItem& Item = InItems[Index];
+		FRigMapperScriptBulkMappingItemResult& ItemResult = Result.ItemResults.AddDefaulted_GetRef();
+		ItemResult.Index = Index;
+		ItemResult.OutputName = Item.OutputName;
+
+		auto FailItem = [&ItemResult, &FailedCount](const FString& InError)
+		{
+			ItemResult.bSucceeded = false;
+			ItemResult.Status = InError;
+			++FailedCount;
+		};
+
+		if (Item.OutputName.IsEmpty())
+		{
+			FailItem(TEXT("OutputName is empty."));
+			continue;
+		}
+		URigMapperDefinitionEditorGraphNode* ExistingOutput = Graph->FindOutputNodeByName(Item.OutputName);
+		if (ExistingOutput && ExistingOutput->GetNodeType() != ERigMapperFeatureType::Output)
+		{
+			FailItem(FString::Printf(TEXT("Output '%s' already exists as a NullOutput and cannot be linked."), *Item.OutputName));
+			continue;
+		}
+
+		FPlannedItem Planned;
+		Planned.Kind = Item.Kind;
+		Planned.OutputName = Item.OutputName;
+		FString DriverName;
+
+		if (Item.Kind == ERigMapperScriptBulkMappingKind::DirectLink)
+		{
+			if (Item.SourceName.IsEmpty())
+			{
+				FailItem(TEXT("DirectLink requires a non-empty SourceName."));
+				continue;
+			}
+			if (!Item.FeatureName.IsEmpty())
+			{
+				FailItem(TEXT("DirectLink does not accept FeatureName."));
+				continue;
+			}
+			Planned.SourceName = Item.SourceName;
+			DriverName = Item.SourceName;
+		}
+		else if (Item.Kind == ERigMapperScriptBulkMappingKind::WeightedSum)
+		{
+			if (Item.WeightedInputs.Num() < 1)
+			{
+				FailItem(TEXT("A WeightedSum needs at least one input."));
+				continue;
+			}
+			bool bWeightsValid = true;
+			for (const FRigMapperScriptWeightedInput& Input : Item.WeightedInputs)
+			{
+				if (!FMath::IsFinite(Input.Weight))
+				{
+					FailItem(TEXT("WeightedSum weights must be finite."));
+					bWeightsValid = false;
+					break;
+				}
+			}
+			if (!bWeightsValid)
+			{
+				continue;
+			}
+			if (Item.bSetRange && ((Item.Range.bHasLowerBound && !FMath::IsFinite(Item.Range.LowerBound))
+				|| (Item.Range.bHasUpperBound && !FMath::IsFinite(Item.Range.UpperBound))))
+			{
+				FailItem(TEXT("WeightedSum range bounds must be finite."));
+				continue;
+			}
+			if (Item.bSetRange && Item.Range.bHasLowerBound && Item.Range.bHasUpperBound && Item.Range.LowerBound > Item.Range.UpperBound)
+			{
+				FailItem(TEXT("WeightedSum range lower bound is above the upper bound."));
+				continue;
+			}
+			TSet<FString> SeenNames;
+			bool bDuplicateInput = false;
+			for (const FRigMapperScriptWeightedInput& Input : Item.WeightedInputs)
+			{
+				if (!Input.Name.IsEmpty() && SeenNames.Contains(Input.Name))
+				{
+					FailItem(FString::Printf(TEXT("WeightedSum input '%s' is listed twice."), *Input.Name));
+					bDuplicateInput = true;
+					break;
+				}
+				SeenNames.Add(Input.Name);
+			}
+			if (bDuplicateInput)
+			{
+				continue;
+			}
+
+			FString ResolvedFeatureName = Item.FeatureName;
+			if (ResolvedFeatureName.IsEmpty())
+			{
+				ResolvedFeatureName = GenerateUniquePlannedFeatureName(Item.OutputName, ERigMapperFeatureType::WeightedSum);
+			}
+			else
+			{
+				if (ConfiguredFeaturesInBatch.Contains(ResolvedFeatureName))
+				{
+					FailItem(FString::Printf(TEXT("Feature '%s' is configured more than once in this batch."), *ResolvedFeatureName));
+					continue;
+				}
+				const TOptional<ERigMapperFeatureType> ExistingType = ResolveFeatureType(ResolvedFeatureName);
+				if (ExistingType.IsSet() && ExistingType.GetValue() != ERigMapperFeatureType::WeightedSum)
+				{
+					FailItem(FString::Printf(TEXT("Node '%s' already exists with a different kind."), *ResolvedFeatureName));
+					continue;
+				}
+				if (const URigMapperDefinitionEditorGraphNode* ExistingWs = Graph->FindFeatureNodeByName(ResolvedFeatureName))
+				{
+					bool bHasLinkedPin = false;
+					for (const UEdGraphPin* Pin : ExistingWs->GetInputPins())
+					{
+						if (Pin && Pin->LinkedTo.Num() > 0)
+						{
+							bHasLinkedPin = true;
+							break;
+						}
+					}
+					if (bHasLinkedPin && !Item.bReplaceExisting)
+					{
+						FailItem(FString::Printf(
+							TEXT("WeightedSum '%s' already has linked inputs. Pass bReplaceExisting=true to replace them."),
+							*ResolvedFeatureName));
+						continue;
+					}
+				}
+			}
+
+			bool bCycleDetected = false;
+			for (const FRigMapperScriptWeightedInput& Input : Item.WeightedInputs)
+			{
+				if (!Input.Name.IsEmpty() && WouldCreateCycleInPlanned(Input.Name, ResolvedFeatureName))
+				{
+					FailItem(FString::Printf(TEXT("Connecting '%s' into '%s' would create a cycle."), *Input.Name, *ResolvedFeatureName));
+					bCycleDetected = true;
+					break;
+				}
+			}
+			if (bCycleDetected)
+			{
+				continue;
+			}
+
+			Planned.FeatureName = ResolvedFeatureName;
+			Planned.WeightedInputs = Item.WeightedInputs;
+			Planned.bSetRange = Item.bSetRange;
+			Planned.Range = Item.Range;
+			DriverName = ResolvedFeatureName;
+		}
+		else if (Item.Kind == ERigMapperScriptBulkMappingKind::SDK)
+		{
+			if (Item.SourceName.IsEmpty())
+			{
+				FailItem(TEXT("SDK mapping requires a non-empty SourceName."));
+				continue;
+			}
+			if (Item.SdkKeys.Num() < 2)
+			{
+				FailItem(TEXT("An SDK needs at least two keys."));
+				continue;
+			}
+			bool bKeysFinite = true;
+			for (const FRigMapperSdkKey& Key : Item.SdkKeys)
+			{
+				if (!FMath::IsFinite(Key.In) || !FMath::IsFinite(Key.Out))
+				{
+					FailItem(TEXT("SDK keys must be finite."));
+					bKeysFinite = false;
+					break;
+				}
+			}
+			if (!bKeysFinite)
+			{
+				continue;
+			}
+			TArray<FRigMapperSdkKey> SortedKeys = Item.SdkKeys;
+			SortedKeys.Sort([](const FRigMapperSdkKey& Left, const FRigMapperSdkKey& Right)
+			{
+				return Left.In < Right.In;
+			});
+			bool bDuplicateKeyIn = false;
+			for (int32 KeyIndex = 1; KeyIndex < SortedKeys.Num(); ++KeyIndex)
+			{
+				if (SortedKeys[KeyIndex].In == SortedKeys[KeyIndex - 1].In)
+				{
+					FailItem(TEXT("SDK keys must not share an In value."));
+					bDuplicateKeyIn = true;
+					break;
+				}
+			}
+			if (bDuplicateKeyIn)
+			{
+				continue;
+			}
+
+			FString ResolvedFeatureName = Item.FeatureName;
+			if (ResolvedFeatureName.IsEmpty())
+			{
+				ResolvedFeatureName = GenerateUniquePlannedFeatureName(Item.OutputName, ERigMapperFeatureType::SDK);
+			}
+			else
+			{
+				if (ConfiguredFeaturesInBatch.Contains(ResolvedFeatureName))
+				{
+					FailItem(FString::Printf(TEXT("Feature '%s' is configured more than once in this batch."), *ResolvedFeatureName));
+					continue;
+				}
+				const TOptional<ERigMapperFeatureType> ExistingType = ResolveFeatureType(ResolvedFeatureName);
+				if (ExistingType.IsSet() && ExistingType.GetValue() != ERigMapperFeatureType::SDK)
+				{
+					FailItem(FString::Printf(TEXT("Node '%s' already exists with a different kind."), *ResolvedFeatureName));
+					continue;
+				}
+				if (const URigMapperDefinitionEditorGraphNode* ExistingSdk = Graph->FindFeatureNodeByName(ResolvedFeatureName))
+				{
+					if (!Item.bReplaceExisting && ExistingSdk->GetInputPins().Num() > 0 && ExistingSdk->GetInputPins()[0]->LinkedTo.Num() > 0)
+					{
+						FailItem(FString::Printf(
+							TEXT("SDK '%s' already has a linked input. Pass bReplaceExisting=true to replace its driver or keys."),
+							*ResolvedFeatureName));
+						continue;
+					}
+				}
+			}
+
+			if (WouldCreateCycleInPlanned(Item.SourceName, ResolvedFeatureName))
+			{
+				FailItem(FString::Printf(TEXT("Connecting '%s' into '%s' would create a cycle."), *Item.SourceName, *ResolvedFeatureName));
+				continue;
+			}
+
+			Planned.SourceName = Item.SourceName;
+			Planned.FeatureName = ResolvedFeatureName;
+			Planned.SortedSdkKeys = MoveTemp(SortedKeys);
+			DriverName = ResolvedFeatureName;
+		}
+		else
+		{
+			FailItem(FString::Printf(TEXT("Unknown bulk mapping kind %d."), static_cast<int32>(Item.Kind)));
+			continue;
+		}
+
+		// Check output pin occupancy against both earlier items in this batch and the existing graph.
+		FString CurrentOutputDriver;
+		if (const FString* PlannedDriver = PlannedOutputDrivers.Find(Item.OutputName))
+		{
+			CurrentOutputDriver = *PlannedDriver;
+		}
+		else if (ExistingOutput && ExistingOutput->GetInputPins().Num() > 0 && ExistingOutput->GetInputPins()[0]->LinkedTo.Num() > 0)
+		{
+			if (const URigMapperDefinitionEditorGraphNode* ExistingDriver =
+				Cast<URigMapperDefinitionEditorGraphNode>(ExistingOutput->GetInputPins()[0]->LinkedTo[0]->GetOwningNode()))
+			{
+				CurrentOutputDriver = ExistingDriver->NodeName;
+			}
+		}
+		if (!CurrentOutputDriver.IsEmpty() && !CurrentOutputDriver.Equals(DriverName, ESearchCase::CaseSensitive) && !Item.bReplaceExisting)
+		{
+			FailItem(FString::Printf(
+				TEXT("Output '%s' is already driven by '%s'. Pass bReplaceExisting=true to replace it."),
+				*Item.OutputName, *CurrentOutputDriver));
+			continue;
+		}
+
+		// Item passed preflight: record its effects on the virtual graph for subsequent items.
+		if (Planned.Kind == ERigMapperScriptBulkMappingKind::DirectLink)
+		{
+			if (!ResolveFeatureType(Planned.SourceName).IsSet())
+			{
+				PlannedFeatureTypes.Add(Planned.SourceName, ERigMapperFeatureType::Input);
+			}
+		}
+		else if (Planned.Kind == ERigMapperScriptBulkMappingKind::WeightedSum)
+		{
+			TArray<FString> InputDrivers;
+			for (const FRigMapperScriptWeightedInput& Input : Planned.WeightedInputs)
+			{
+				if (!Input.Name.IsEmpty())
+				{
+					if (!ResolveFeatureType(Input.Name).IsSet())
+					{
+						PlannedFeatureTypes.Add(Input.Name, ERigMapperFeatureType::Input);
+					}
+					InputDrivers.Add(Input.Name);
+				}
+			}
+			PlannedFeatureTypes.Add(Planned.FeatureName, ERigMapperFeatureType::WeightedSum);
+			PlannedFeatureInputs.Add(Planned.FeatureName, MoveTemp(InputDrivers));
+			ConfiguredFeaturesInBatch.Add(Planned.FeatureName);
+		}
+		else if (Planned.Kind == ERigMapperScriptBulkMappingKind::SDK)
+		{
+			if (!ResolveFeatureType(Planned.SourceName).IsSet())
+			{
+				PlannedFeatureTypes.Add(Planned.SourceName, ERigMapperFeatureType::Input);
+			}
+			PlannedFeatureTypes.Add(Planned.FeatureName, ERigMapperFeatureType::SDK);
+			PlannedFeatureInputs.Add(Planned.FeatureName, { Planned.SourceName });
+			ConfiguredFeaturesInBatch.Add(Planned.FeatureName);
+		}
+		PlannedOutputDrivers.Add(Planned.OutputName, DriverName);
+
+		ItemResult.bSucceeded = true;
+		ItemResult.Status = TEXT("Preflight passed.");
+		ItemResult.FeatureName = Planned.FeatureName;
+		PlannedItems.Add(MoveTemp(Planned));
+	}
+
+	if (FailedCount > 0)
+	{
+		Result.Status = FString::Printf(TEXT("Preflight failed for %d of %d mapping(s); nothing was changed."),
+			FailedCount, InItems.Num());
+		return Result;
+	}
+
+	// All items validated: commit the whole batch in one undo transaction.
+	FScopedTransaction Transaction(LOCTEXT("AddMappingsBulk", "Bulk Create RigMapper Mappings"));
+	Graph->Modify();
+
+	TSet<const UEdGraphNode*> CreatedNodes;
+	TSet<const UEdGraphNode*> ModifiedNodes;
+
+	auto RecordModified = [&CreatedNodes, &ModifiedNodes, &Result](const URigMapperDefinitionEditorGraphNode* InNode)
+	{
+		if (InNode && !CreatedNodes.Contains(InNode) && !ModifiedNodes.Contains(InNode))
+		{
+			ModifiedNodes.Add(InNode);
+			Result.ModifiedNodeNames.Add(InNode->NodeName);
+		}
+	};
+
+	auto EnsureNode = [Graph, &CreatedNodes, &RecordModified, &Result](ERigMapperFeatureType InType, const FString& InName)
+		-> URigMapperDefinitionEditorGraphNode*
+	{
+		const bool bIsOutput = InType == ERigMapperFeatureType::Output || InType == ERigMapperFeatureType::NullOutput;
+		URigMapperDefinitionEditorGraphNode* Existing = bIsOutput
+			? Graph->FindOutputNodeByName(InName)
+			: Graph->FindFeatureNodeByName(InName);
+		if (Existing)
+		{
+			Existing->Modify();
+			RecordModified(Existing);
+			return Existing;
+		}
+		const FVector2f Location(Graph->GetNextNodeSlotPosition(InType));
+		URigMapperDefinitionEditorGraphNode* Created = Graph->CreateGraphNode(InType, nullptr, Location, false, InName);
+		check(Created);
+		CreatedNodes.Add(Created);
+		Result.CreatedNodeNames.Add(Created->NodeName);
+		return Created;
+	};
+
+	for (int32 Index = 0; Index < PlannedItems.Num(); ++Index)
+	{
+		const FPlannedItem& Planned = PlannedItems[Index];
+		URigMapperDefinitionEditorGraphNode* DriverNode = nullptr;
+
+		if (Planned.Kind == ERigMapperScriptBulkMappingKind::DirectLink)
+		{
+			DriverNode = EnsureNode(ERigMapperFeatureType::Input, Planned.SourceName);
+		}
+		else if (Planned.Kind == ERigMapperScriptBulkMappingKind::WeightedSum)
+		{
+			URigMapperDefinitionEditorGraphNode* FeatureBase = EnsureNode(ERigMapperFeatureType::WeightedSum, Planned.FeatureName);
+			URigMapperDefinitionEditorGraphNode_WeightedSum* WsNode = CastChecked<URigMapperDefinitionEditorGraphNode_WeightedSum>(FeatureBase);
+			WsNode->WeightedInputs.Reset();
+			for (const FRigMapperScriptWeightedInput& Input : Planned.WeightedInputs)
+			{
+				WsNode->WeightedInputs.Add(FRigMapperWsInput(Input.Name, Input.Weight));
+			}
+			if (Planned.bSetRange)
+			{
+				WsNode->Range = Planned.Range;
+			}
+			while (WsNode->GetInputPins().Num() < Planned.WeightedInputs.Num())
+			{
+				WsNode->CreateInputPin();
+			}
+			while (WsNode->GetInputPins().Num() > FMath::Max(WsNode->GetMinInputPinCount(), Planned.WeightedInputs.Num()))
+			{
+				WsNode->RemoveInputPin(WsNode->GetInputPins().Last());
+			}
+			for (int32 PinIndex = 0; PinIndex < Planned.WeightedInputs.Num() && PinIndex < WsNode->GetInputPins().Num(); ++PinIndex)
+			{
+				URigMapperDefinitionEditorGraphNode* Source = Planned.WeightedInputs[PinIndex].Name.IsEmpty()
+					? nullptr
+					: EnsureNode(ERigMapperFeatureType::Input, Planned.WeightedInputs[PinIndex].Name);
+				LinkInputPin(*Schema, *WsNode, *WsNode->GetInputPins()[PinIndex], Source);
+			}
+			WsNode->UpdateNodeFields();
+			DriverNode = WsNode;
+		}
+		else if (Planned.Kind == ERigMapperScriptBulkMappingKind::SDK)
+		{
+			URigMapperDefinitionEditorGraphNode* SourceNode = EnsureNode(ERigMapperFeatureType::Input, Planned.SourceName);
+			URigMapperDefinitionEditorGraphNode* FeatureBase = EnsureNode(ERigMapperFeatureType::SDK, Planned.FeatureName);
+			URigMapperDefinitionEditorGraphNode_SDK* SdkNode = CastChecked<URigMapperDefinitionEditorGraphNode_SDK>(FeatureBase);
+			SdkNode->Keys = Planned.SortedSdkKeys;
+			if (SdkNode->GetInputPins().Num() > 0)
+			{
+				LinkInputPin(*Schema, *SdkNode, *SdkNode->GetInputPins()[0], SourceNode);
+			}
+			SdkNode->UpdateNodeFields();
+			DriverNode = SdkNode;
+		}
+
+		URigMapperDefinitionEditorGraphNode* OutputNode = EnsureNode(ERigMapperFeatureType::Output, Planned.OutputName);
+		if (OutputNode->GetInputPins().Num() > 0)
+		{
+			LinkInputPin(*Schema, *OutputNode, *OutputNode->GetInputPins()[0], DriverNode);
+		}
+		OutputNode->UpdateNodeFields();
+		Result.ItemResults[Index].Status = TEXT("Applied.");
+	}
+
+	Notify(*Graph);
+	Result.bSucceeded = true;
+	Result.Status = FString::Printf(TEXT("Applied %d mapping(s) (%d node(s) created, %d existing node(s) updated)."),
+		PlannedItems.Num(), Result.CreatedNodeNames.Num(), Result.ModifiedNodeNames.Num());
+	return Result;
 }
 
 FRigMapperGraphEditService::FResult FRigMapperGraphEditService::LayoutNodes(URigMapperDefinition* InDefinition)

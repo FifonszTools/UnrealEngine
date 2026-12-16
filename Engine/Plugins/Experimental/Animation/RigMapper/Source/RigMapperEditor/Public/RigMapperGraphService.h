@@ -79,6 +79,18 @@ public:
 		ERigMapperMathOperation Operation, const TArray<FRigMapperScriptMathOperand>& Operands);
 
 	/**
+	 * Create and wire a batch of DirectLink, WeightedSum and/or SDK mappings in one undo transaction.
+	 * Missing input, feature and output nodes are created automatically; existing nodes are reused when
+	 * their kind matches. Preflights the whole batch before mutating (sync conflicts, name/kind clashes,
+	 * cycles, occupied pins without bReplaceExisting, SDK/WeightedSum parameter rules, batch size cap):
+	 * on any failure nothing changes and ItemResults reports every failing item. Rejections are returned
+	 * in the result instead of raised so per-item diagnostics reach the caller.
+	 */
+	UFUNCTION(meta = (AICallable, PythonCallable, AIAccessMode = "Write"), Category = "RigMapperGraph")
+	static UE_API FRigMapperScriptBulkMappingResult AddMappingsBulk(URigMapperDefinition* Definition,
+		const TArray<FRigMapperScriptBulkMappingItem>& Mappings);
+
+	/**
 	 * Select nodes in the open definition editor, framing the result. Fails without changing the
 	 * live selection if the editor is not open or any name is missing. Empty Names clears the
 	 * selection.

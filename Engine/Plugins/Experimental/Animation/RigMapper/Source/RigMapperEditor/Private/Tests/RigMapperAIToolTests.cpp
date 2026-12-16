@@ -75,6 +75,7 @@ namespace UE::RigMapper::AIToolTests::Private
 					{ TEXT("SetNodePosition"), Write },
 					{ TEXT("SetWeightedSum"), Write },
 					{ TEXT("SetSdkKeys"), Write },
+					{ TEXT("AddMappingsBulk"), Write },
 					{ TEXT("SetMathOp"), Write },
 					{ TEXT("SelectNodes"), Write },
 					{ TEXT("FocusNode"), Write },

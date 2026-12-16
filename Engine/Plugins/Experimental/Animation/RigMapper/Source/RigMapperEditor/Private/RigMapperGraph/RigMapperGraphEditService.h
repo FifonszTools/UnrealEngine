@@ -16,6 +16,8 @@ class URigMapperDefinitionEditorGraphNode;
 class UEdGraphNode_Comment;
 struct FRigMapperFeatureRange;
 struct FRigMapperSdkKey;
+struct FRigMapperScriptBulkMappingItem;
+struct FRigMapperScriptBulkMappingResult;
 struct FRigMapperScriptCommentUpdate;
 struct FRigMapperScriptLinkSpec;
 struct FRigMapperScriptMathOperand;
@@ -52,6 +54,14 @@ public:
 	static FResult SetSdkKeys(URigMapperDefinition* InDefinition, const FString& InName, const TArray<FRigMapperSdkKey>& InKeys);
 	static FResult SetMathOp(URigMapperDefinition* InDefinition, const FString& InName,
 		ERigMapperMathOperation InOperation, const TArray<FRigMapperScriptMathOperand>& InOperands);
+	/** Maximum number of mappings accepted in one AddMappingsBulk call. */
+	static constexpr int32 MaxBulkMappingBatchSize = 512;
+	/**
+	 * Create and wire a batch of DirectLink, WeightedSum and/or SDK mappings in one undo transaction.
+	 * Preflights the whole batch before mutating; any failure leaves the graph and definition untouched.
+	 */
+	static FRigMapperScriptBulkMappingResult AddMappingsBulk(URigMapperDefinition* InDefinition,
+		const TArray<FRigMapperScriptBulkMappingItem>& InItems);
 	/** Auto-arrange every node. Visual only: the definition mapping is unchanged and stays in sync. */
 	static FResult LayoutNodes(URigMapperDefinition* InDefinition);
 	/**

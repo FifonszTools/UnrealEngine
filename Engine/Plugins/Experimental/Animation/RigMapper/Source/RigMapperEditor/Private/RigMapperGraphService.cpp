@@ -162,6 +162,18 @@ FRigMapperScriptGraphEditResult URigMapperGraphService::SetMathOp(URigMapperDefi
 		FRigMapperGraphEditService::SetMathOp(Definition, Name, Operation, Operands));
 }
 
+FRigMapperScriptBulkMappingResult URigMapperGraphService::AddMappingsBulk(URigMapperDefinition* Definition,
+	const TArray<FRigMapperScriptBulkMappingItem>& Mappings)
+{
+	FRigMapperScriptBulkMappingResult Result = FRigMapperGraphEditService::AddMappingsBulk(Definition, Mappings);
+	FString UnusedError;
+	if (Definition && UE::RigMapper::AssetAccess::CanReadAsset(*Definition, UnusedError))
+	{
+		Result.Document = URigMapperDefinitionService::GetDocument(Definition);
+	}
+	return Result;
+}
+
 FRigMapperScriptSelectionResult URigMapperGraphService::SelectNodes(URigMapperDefinition* Definition, const TArray<FString>& Names)
 {
 	FRigMapperScriptSelectionResult Result;

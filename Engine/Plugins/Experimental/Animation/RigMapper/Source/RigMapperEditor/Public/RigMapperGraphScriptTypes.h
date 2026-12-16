@@ -293,3 +293,109 @@ struct FRigMapperScriptFocusState
 	UPROPERTY(BlueprintReadOnly, Category = "RigMapperGraph")
 	TArray<FString> FocusedNames;
 };
+
+/** Kind of mapping created by one entry of AddMappingsBulk. */
+UENUM(BlueprintType)
+enum class ERigMapperScriptBulkMappingKind : uint8
+{
+	/** Direct link from SourceName (input or feature) into OutputName. */
+	DirectLink,
+	/** WeightedSum feature (WeightedInputs + optional Range) driving OutputName. */
+	WeightedSum,
+	/** SDK feature (SourceName + SdkKeys) driving OutputName. */
+	SDK,
+};
+
+/** One mapping to create and wire in AddMappingsBulk. */
+USTRUCT(MinimalAPI, BlueprintType)
+struct FRigMapperScriptBulkMappingItem
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, Category = "RigMapperGraph")
+	ERigMapperScriptBulkMappingKind Kind = ERigMapperScriptBulkMappingKind::DirectLink;
+
+	/** Driver input/feature name for DirectLink and SDK; created as an Input node if absent. */
+	UPROPERTY(BlueprintReadWrite, Category = "RigMapperGraph")
+	FString SourceName;
+
+	/** Destination output node name; created as an Output node if absent. */
+	UPROPERTY(BlueprintReadWrite, Category = "RigMapperGraph")
+	FString OutputName;
+
+	/**
+	 * Optional feature node name for WeightedSum and SDK. Empty generates a unique name; non-empty
+	 * reuses an existing feature of the same kind (requiring bReplaceExisting if already wired) or creates it.
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "RigMapperGraph")
+	FString FeatureName;
+
+	/** Ordered inputs and weights for WeightedSum; missing named drivers are created as Input nodes. */
+	UPROPERTY(BlueprintReadWrite, Category = "RigMapperGraph")
+	TArray<FRigMapperScriptWeightedInput> WeightedInputs;
+
+	/** When true on WeightedSum, applies Range to the feature. */
+	UPROPERTY(BlueprintReadWrite, Category = "RigMapperGraph")
+	bool bSetRange = false;
+
+	UPROPERTY(BlueprintReadWrite, Category = "RigMapperGraph")
+	FRigMapperFeatureRange Range;
+
+	/** Keys for SDK (at least two, finite, unique In values). */
+	UPROPERTY(BlueprintReadWrite, Category = "RigMapperGraph")
+	TArray<FRigMapperSdkKey> SdkKeys;
+
+	/** Required to change an output's driver or reconfigure a WeightedSum or SDK with linked inputs. */
+	UPROPERTY(BlueprintReadWrite, Category = "RigMapperGraph")
+	bool bReplaceExisting = false;
+};
+
+/** Per-item diagnostic from AddMappingsBulk. */
+USTRUCT(MinimalAPI, BlueprintType)
+struct FRigMapperScriptBulkMappingItemResult
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperGraph")
+	int32 Index = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperGraph")
+	bool bSucceeded = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperGraph")
+	FString Status;
+
+	/** Created or reused feature node name (WeightedSum/SDK), or empty for DirectLink. */
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperGraph")
+	FString FeatureName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperGraph")
+	FString OutputName;
+};
+
+/** Result of AddMappingsBulk. All-or-nothing: on failure nothing was mutated and no undo entry was recorded. */
+USTRUCT(MinimalAPI, BlueprintType)
+struct FRigMapperScriptBulkMappingResult
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperGraph")
+	bool bSucceeded = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperGraph")
+	FString Status;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperGraph")
+	TArray<FRigMapperScriptBulkMappingItemResult> ItemResults;
+
+	/** Names of nodes newly created by the batch. */
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperGraph")
+	TArray<FString> CreatedNodeNames;
+
+	/** Names of existing nodes whose pins or parameters were updated by the batch. */
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperGraph")
+	TArray<FString> ModifiedNodeNames;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperGraph")
+	FRigMapperScriptDocumentInfo Document;
+};
