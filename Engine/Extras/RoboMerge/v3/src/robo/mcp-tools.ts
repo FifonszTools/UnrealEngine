@@ -99,13 +99,13 @@ export const MCP_TOOLS: MCPTool[] = [
 	},
 	{
 		name: 'trace_route',
-		description: 'Trace the merge route a changelist would take between two branches. Shows each hop in the path with the branch name, stream, and last processed CL.',
+		description: 'Trace the route the bots would merge a changelist along, from the branch it was submitted in to another branch, worked out as track_change projects pending merges, with the current branchmaps. Lists each branch the change merges out of on the way, with its stream and last processed CL. A merge shelved for someone to finish by hand (~) is followed on, as the change goes once it is submitted. Merges into or out of branches you cannot see are not followed, so a change that only gets there through one is reported as not reaching the target.',
 		inputSchema: {
 			type: 'object',
 			properties: {
 				cl: clArg,
-				from: {type: 'string', description: 'Source branch name.'},
-				to: {type: 'string', description: 'Target branch name.'}
+				from: {type: 'string', description: 'The branch the changelist was submitted in: a branch name, bot:branch, or stream path.'},
+				to: {type: 'string', description: 'The branch to trace to: a branch name, bot:branch, or stream path.'}
 			},
 			required: ['cl', 'from', 'to'],
 			additionalProperties: false

@@ -5,7 +5,7 @@ import winston = require('winston');
 import { ContextualLogger, sanitizeError } from '../common/logger';
 import { buildViewMapper, P4ViewMapper } from '../common/p4-view-mapper';
 import { Change, PerforceContext } from '../common/perforce';
-import { Branch, BranchGraphInterface } from './branch-interfaces';
+import { Branch } from './branch-interfaces';
 import { EdgeOptions } from './branchdefs';
 import { BotName, Graph, GraphAPI, makeTargetName, Node } from './graph';
 import { buildMergeDescription, implicitCommandsDescription, mergeDescriptionEdge } from './merge-description';
@@ -48,6 +48,8 @@ export type PendingHop = WaitingReason & {
 	from: {node: string, stream: string, cl?: number, reached?: true}
 	route: string[]			// nodes from the one the change reached
 	predicted: true
+	// the projection couldn't work this out, and went no further from here
+	failed?: true
 }
 
 export interface BotRunState {
@@ -247,6 +249,8 @@ export interface ProjectionArgs {
 	listed: (source: Branch, target: Branch, targetStream: string) => boolean
 	// stop with what has been found so far
 	deadlineReached?: () => boolean
+	// go on past a merge shelved for someone to finish, as the change does once they submit it
+	followManual?: boolean
 	// a branchspec's View lines; by default from the server, through the cache below
 	branchView?: (serverId: string | undefined, name: string, logger: ContextualLogger) => Promise<string[]>
 	logger: ContextualLogger
@@ -261,22 +265,28 @@ export interface ProjectionResult {
 // The target code logs as a bot would (deferrals, excluded authors, filter results): none of that is for this log
 const QUIET_LOGGER = new ContextualLogger('Projection', winston.createLogger({silent: true}), {unstored: true})
 
-// The nodebots at a node: one for each bot monitoring its stream
-function branchesAt(graph: Graph, node: Node) {
+function allBranches(graph: Graph) {
 	const branches: Branch[] = []
-	const seen = new Set<BranchGraphInterface>()
-	for (const branchGraph of graph.branchGraphAliases.values()) {
-		if (seen.has(branchGraph)) {
-			continue
-		}
-		seen.add(branchGraph)
-		for (const branch of branchGraph.branches) {
-			if (branch.bot && graph.getNode(makeTargetName(branchGraph.botname as BotName, branch.name)) === node) {
-				branches.push(branch)
-			}
-		}
+	for (const branchGraph of new Set(graph.branchGraphAliases.values())) {
+		branches.push(...branchGraph.branches)
 	}
 	return branches
+}
+
+function nodeOfBranch(graph: Graph, branch: Branch) {
+	return graph.getNode(makeTargetName(branch.parent.botname as BotName, branch.name))
+}
+
+// The stream a node merges into: a uniqueBranch node is named for its branch, not its stream
+function streamOfNode(graph: Graph, node: Node) {
+	const branch = allBranches(graph).find(branch => nodeOfBranch(graph, branch) === node)
+	return branch ? branchStream(branch) : node.stream
+}
+
+// The nodebots that see a change in a stream: every one whose root path is the stream, a uniqueBranch node's included
+function branchesAt(graph: Graph, node: Node, stream: string) {
+	return allBranches(graph).filter(branch => branch.bot
+		&& (nodeOfBranch(graph, branch) === node || branchStream(branch).toLowerCase() === stream.toLowerCase()))
 }
 
 function nodeName(branch: Branch) {
@@ -339,7 +349,7 @@ function branchViewMapper(botname: string, serverId: string | undefined, name: s
 }
 
 // The stream (and subpath) a branch merges into, as its node's stream is unless it is a uniqueBranch, named for the branch
-function branchStream(branch: Branch) {
+export function branchStream(branch: Branch) {
 	return branch.rootPath.replace(/\/\.\.\.$/, '')
 }
 
@@ -378,19 +388,19 @@ export async function projectPending(args: ProjectionArgs): Promise<ProjectionRe
 	const fetchView: ViewFetch = args.branchView || ((serverId, name, logger) =>
 		PerforceContext.getServerContext(logger, serverId).branchView(name))
 	// streams, not nodes: a uniqueBranch node has a node of its own in a stream the change may be in already
-	const reachedStreams = new Set(args.reached.map(change => change.node.stream.toLowerCase()))
+	const reachedStreams = new Set(args.reached.map(change => streamOfNode(args.graph, change.node).toLowerCase()))
 	// each target stream gets one merge: the first route to it
 	const targeted = new Set<string>()
 	const pending: PendingHop[] = []
 
 	const steps: Step[] = args.reached.map(change => ({node: change.node, cl: change.cl, description: change.description,
-		user: change.user, route: [], stream: change.node.stream, files: change.files, filesUnknown: change.filesTruncated}))
+		user: change.user, route: [], stream: streamOfNode(args.graph, change.node), files: change.files, filesUnknown: change.filesTruncated}))
 	for (let index = 0; index < steps.length; ++index) {
 		if (args.deadlineReached && args.deadlineReached()) {
 			return {pending, partial: true}
 		}
 		const step = steps[index]
-		for (const source of branchesAt(args.graph, step.node)) {
+		for (const source of branchesAt(args.graph, step.node, step.stream)) {
 			if (!args.visible(source)) {
 				continue
 			}
@@ -401,7 +411,7 @@ export async function projectPending(args: ProjectionArgs): Promise<ProjectionRe
 				if (args.listed(source, source, step.stream)) {
 					pending.push({...waiting, target: step.stream, targetNode: nodeName(source),
 						from: {node: nodeName(source), stream: step.stream, ...(step.after ? {} : {cl: step.cl, reached: true})},
-						route: sourceRoute, predicted: true})
+						route: sourceRoute, predicted: true, failed: true})
 				}
 			}
 
@@ -455,7 +465,7 @@ export async function projectPending(args: ProjectionArgs): Promise<ProjectionRe
 						targeted.add(targetStream.toLowerCase())
 						if (args.visible(target) && args.listed(source, target, targetStream)) {
 							pending.push({state: 'no-state', reason: `could not read the branchspec for ${source.displayName} -> ${target.displayName}`,
-								target: targetStream, targetNode: nodeName(target), from: hopFrom, route, predicted: true})
+								target: targetStream, targetNode: nodeName(target), from: hopFrom, route, predicted: true, failed: true})
 						}
 						continue
 					}
@@ -496,7 +506,7 @@ export async function projectPending(args: ProjectionArgs): Promise<ProjectionRe
 					}
 
 					// a manual merge is shelved for someone to finish, so where it goes after that is up to them
-					if (args.mode === 'full' && !manual) {
+					if (args.mode === 'full' && (!manual || args.followManual)) {
 						// the merge as the edge would write it, read again at the target
 						const description = buildMergeDescription(info, action, mergeDescriptionEdge(source, target, options),
 							implicitCommandsDescription(options.implicitCommands || []))

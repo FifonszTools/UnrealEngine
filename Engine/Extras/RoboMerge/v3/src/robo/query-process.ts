@@ -15,6 +15,7 @@ import { buildQueryGraph, PublishedBranchmap, QueryGraph } from './query-graph';
 import { applyQuerySettings, BotStatusSnapshot, QuerySettings, runningQueryProcessCommands } from './query-ipc';
 import { setGlobalAnalytics } from './roboanalytics';
 import { RoboArgs } from './roboargs';
+import { traceRouteRequest } from './trace-route';
 import { trackChangeRequest } from './trackchange';
 import { forgetBranchViews } from './projection';
 
@@ -30,6 +31,7 @@ const MEM_USAGE_INTERVAL_SECONDS = 5 * 60
 
 const queryLogger = new ContextualLogger('Query')
 const trackChangeLogger = new ContextualLogger('Track Change')
+const traceRouteLogger = new ContextualLogger('Trace Route')
 VersionReader.init(queryLogger)
 
 // the bot process's settings, so p4 runs the same way here
@@ -81,6 +83,11 @@ async function dispatch(msg: Message): Promise<OperationReturnType> {
 			const source = perforceReady && graph ? {graph: graph.graph, branchGraphs: graph.branchGraphs,
 				liveStatus: async () => [...botStatuses.values()]} : null
 			return trackChangeRequest(source, trackChangeLogger, msg.args![0], msg.args![1])
+		}
+		case 'traceRoute': {
+			const graph = queryGraph
+			const source = perforceReady && graph ? {graph: graph.graph, liveStatus: async () => [...botStatuses.values()]} : null
+			return traceRouteRequest(source, traceRouteLogger, msg.args![0], msg.args![1])
 		}
 		case 'getCallerStats': return getCallerStats(msg.args![0] as string | undefined)
 		case 'getRunningCommands': return {statusCode: 200, message: 'OK', data: runningQueryProcessCommands()}

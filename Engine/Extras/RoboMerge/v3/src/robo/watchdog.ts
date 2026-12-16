@@ -31,7 +31,7 @@ VersionReader.init(watchdogStartupLogger)
 const ENTRY_POINT = 'dist/robo/robo.js'
 // answers the messages in QUERY_MESSAGES, so they can't slow the bots
 const QUERY_ENTRY_POINT = 'dist/robo/query-process.js'
-const QUERY_MESSAGES: ReadonlySet<string> = new Set(['trackChange'])
+const QUERY_MESSAGES: ReadonlySet<string> = new Set(['trackChange', 'traceRoute'])
 // P4 Tasks lists the bots' commands without the query process's rather than wait on a busy one
 const RUNNING_COMMANDS_TIMEOUT_MS = 5000
 const RESPAWN_DELAY = 30
