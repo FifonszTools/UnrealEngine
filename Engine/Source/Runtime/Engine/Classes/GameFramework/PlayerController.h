@@ -1536,8 +1536,15 @@ public:
 	UFUNCTION(reliable, server, WithValidation, SealedEvent)
 	ENGINE_API void ServerUpdateMultipleLevelsVisibility( const TArray<FUpdateLevelVisibilityLevelInfo>& LevelVisibilities );
 
-	UFUNCTION(Reliable, Server, SealedEvent)
-	ENGINE_API void ServerUpdateContainerVisibility(UObject* Container, bool bVisible);
+	/**
+	 * Called when the client adds/removes a streamed replication container package.
+	 * The server will only replicate objects grouped under this container once the client reports it visible.
+	 *
+	 * @param PackageName	Package name of the container whose visibility state changed.
+	 * @param bVisible		Whether the container is now visible on the client.
+	 */
+	UFUNCTION(Reliable, Server, WithValidation, SealedEvent)
+	ENGINE_API void ServerUpdateContainerVisibility(FName PackageName, bool bVisible);
 
 	/** Used by client to request server to confirm current viewtarget (server will respond with ClientSetViewTarget() ). */
 	UFUNCTION(reliable, server, WithValidation)

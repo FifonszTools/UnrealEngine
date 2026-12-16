@@ -3,9 +3,9 @@
 
 #include "Streaming/EntityInitializer.h"
 #include "Streaming/EntityStreamingCellInstance.h"
+#include "Engine/NetConnection.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
-#include "UObject/Package.h"
 #include "UObject/LinkerInstancingContext.h"
 
 IEntityInitializer::IEntityInitializer(const FParams& InParams)
@@ -41,22 +41,17 @@ void IEntityInitializer::UpdateServerVisibility()
 	}
 #endif // !WITH_EDITOR
 
-	FString CellPackageName = CellPackageFName.ToString();
-
-#if WITH_EDITOR
-	if (Params.PIEInstanceID != INDEX_NONE)
-	{
-		CellPackageName = UWorld::ConvertToPIEPackageName(CellPackageName, Params.PIEInstanceID);
-	}
-#endif // WITH_EDITOR
-
-	UPackage* Package = CastChecked<UPackage>(StaticFindObject(UPackage::StaticClass(), nullptr, *CellPackageName, EFindObjectFlags::ExactClass));
-
 	for (FConstPlayerControllerIterator ControllerIt = Params.World->GetPlayerControllerIterator(); ControllerIt; ++ControllerIt)
 	{
 		if (APlayerController* PlayerActor = ControllerIt->Get())
 		{
-			PlayerActor->ServerUpdateContainerVisibility(Package, Params.Mode == EMode::Initialize);
+			if (UNetConnection* NetConnection = PlayerActor->GetNetConnection(); NetConnection && NetConnection->GetUChildConnection() != nullptr)
+			{
+				continue;
+			}
+
+			const FName RemappedPackageName = PlayerActor->NetworkRemapPath(CellPackageFName, false);
+			PlayerActor->ServerUpdateContainerVisibility(RemappedPackageName, Params.Mode == EMode::Initialize);
 		}
 	}
 }

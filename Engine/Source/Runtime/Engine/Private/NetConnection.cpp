@@ -1088,6 +1088,7 @@ void UNetConnection::Serialize( FArchive& Ar )
 		GRANULAR_NETWORK_MEMORY_TRACKING_TRACK("DormantReplicatorSet", DormantReplicatorSet.CountBytes(Ar));
 
 		GRANULAR_NETWORK_MEMORY_TRACKING_TRACK("ClientVisibleLevelNames", ClientVisibleLevelNames.CountBytes(Ar));
+		GRANULAR_NETWORK_MEMORY_TRACKING_TRACK("ClientVisibleContainerNames", ClientVisibleContainerNames.CountBytes(Ar));
 		GRANULAR_NETWORK_MEMORY_TRACKING_TRACK("ClientVisibleActorOuters", ClientVisibleActorOuters.CountBytes(Ar));
 
 		GRANULAR_NETWORK_MEMORY_TRACKING_TRACK("ActorsStarvedByClassTimeMap",
@@ -2143,20 +2144,88 @@ void UNetConnection::UpdateLevelVisibilityInternal(const FUpdateLevelVisibilityL
 	}
 }
 
-void UNetConnection::UpdateContainerVisibility(UObject* Container, bool bVisible)
+void UNetConnection::UpdateContainerVisibility(FName PackageName, bool bVisible)
 {
-	UpdateContainerVisibilityInternal(Container, bVisible);
+	// Strip the PIE prefix so names match the server container groups, which are compared without it.
+#if WITH_EDITOR
+	const FName NormalizedPackageName = FName(*UWorld::RemovePIEPrefix(PackageName.ToString()));
+#else
+	const FName NormalizedPackageName = PackageName;
+#endif
+
+	if (Driver && Driver->GetWorld())
+	{
+		// Defer visibility updates during seamless travel until ResetGameWorldState completes the transition.
+		if (Driver->GetWorld()->IsInSeamlessTravel())
+		{
+			PendingUpdateContainerVisibility.FindOrAdd(NormalizedPackageName) = bVisible;
+		}
+	}
+
+	UpdateContainerVisibilityInternal(NormalizedPackageName, bVisible);
+
+	NotifyConnectionUpdated();
 }
 
-void UNetConnection::UpdateContainerVisibilityInternal(UObject* Container, bool bVisible)
+// PackageName is expected to have its PIE prefix already stripped by UpdateContainerVisibility.
+void UNetConnection::UpdateContainerVisibilityInternal(FName PackageName, bool bVisible)
 {
-	if (UReplicationSystem* ReplicationSystem = Driver->GetReplicationSystem())
+	if (bVisible)
+	{
+		ClientVisibleContainerNames.Add(PackageName);
+		UE_LOGF(LogPlayerController, Verbose, "ServerUpdateContainerVisibility() Added '%ls'", *PackageName.ToString());
+	}
+	else
+	{
+		ClientVisibleContainerNames.Remove(PackageName);
+		UE_LOGF(LogPlayerController, Verbose, "ServerUpdateContainerVisibility() Removed '%ls'", *PackageName.ToString());
+	}
+
+	if (UReplicationSystem* ReplicationSystem = Driver ? Driver->GetReplicationSystem() : nullptr)
 	{
 		const UObjectReplicationBridge* ReplicationBridge = ReplicationSystem->GetReplicationBridge();
-		UE::Net::FNetObjectGroupHandle ContainerGroupHandle = ReplicationBridge->GetContainerGroup(Container);
+		auto FindContainerGroup = [ReplicationBridge](const FString& InPackageName) -> UE::Net::FNetObjectGroupHandle
+		{
+			if (const UPackage* Package = FindPackage(nullptr, *InPackageName))
+			{
+				return ReplicationBridge->GetContainerGroup(Package);
+			}
+			return UE::Net::FNetObjectGroupHandle();
+		};
+
+		FString LoadedPackageName = PackageName.ToString();
+#if WITH_EDITOR
+		if (GEngine)
+		{
+			GEngine->NetworkRemapPath(this, LoadedPackageName, true);
+		}
+#endif
+
+		UE::Net::FNetObjectGroupHandle ContainerGroupHandle = FindContainerGroup(LoadedPackageName);
+#if WITH_EDITOR
+		if (!ContainerGroupHandle.IsValid())
+		{
+			if (const UPackage* WorldPackage = Driver->GetWorldPackage())
+			{
+				const int32 PIEInstanceID = WorldPackage->GetPIEInstanceID();
+				if (PIEInstanceID != INDEX_NONE)
+				{
+					const FString PIEPackageName = UWorld::ConvertToPIEPackageName(PackageName.ToString(), PIEInstanceID);
+					if (PIEPackageName != LoadedPackageName)
+					{
+						ContainerGroupHandle = FindContainerGroup(PIEPackageName);
+					}
+				}
+			}
+		}
+#endif
+
 		if (ContainerGroupHandle.IsValid())
 		{
-			ReplicationSystem->SetGroupFilterStatus(ContainerGroupHandle, GetConnectionHandle().GetParentConnectionId(), bVisible ? UE::Net::ENetFilterStatus::Allow : UE::Net::ENetFilterStatus::Disallow);
+			const UPackage* WorldPackage = Driver->GetWorldPackage();
+			const bool bIsSameWorld = (WorldPackage != nullptr) && (WorldPackage->GetFName() == ClientWorldPackageName);
+			const UE::Net::ENetFilterStatus FilterStatus = (bVisible && bIsSameWorld) ? UE::Net::ENetFilterStatus::Allow : UE::Net::ENetFilterStatus::Disallow;
+			ReplicationSystem->SetGroupFilterStatus(ContainerGroupHandle, GetConnectionHandle().GetParentConnectionId(), FilterStatus);
 		}
 	}
 }
@@ -5997,6 +6066,7 @@ void UNetConnection::ResetGameWorldState()
 	ResetDestructionInfos();
 	ClientPendingStreamingStatusRequest.Empty();
 	ClientVisibleLevelNames.Empty();
+	ClientVisibleContainerNames.Empty();
 	ClientMakingVisibleLevelNames.Empty();
 	KeepProcessingActorChannelBunchesMap.Empty();
 	CleanupDormantActorState();
@@ -6012,6 +6082,12 @@ void UNetConnection::ResetGameWorldState()
 		UpdateLevelVisibilityInternal(Pending.Value);
 	}
 	PendingUpdateLevelVisibility.Empty();
+
+	for (const TPair<FName, bool>& Pending : PendingUpdateContainerVisibility)
+	{
+		UpdateContainerVisibilityInternal(Pending.Key, Pending.Value);
+	}
+	PendingUpdateContainerVisibility.Empty();
 }
 
 void UNetConnection::CleanupDormantActorState()

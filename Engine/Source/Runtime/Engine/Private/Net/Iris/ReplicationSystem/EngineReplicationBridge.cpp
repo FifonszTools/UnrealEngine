@@ -1432,7 +1432,7 @@ void UEngineReplicationBridge::AddRootObjectToContainerGroup(const UObject* Root
 				UE_LOGF_BRIDGEID(LogIris, Verbose, "Created new GroupIndex: %u for Level: %ls using Package Unique Name: %ls", LevelGroup.GetGroupIndex(), ToCStr(PackageName), ToCStr(LevelGroupPackageUniqueName));
 
 				// Update the filtering status of the group based on current level visibility for all connections
-				NetDriver->UpdateGroupFilterStatusForLevel(Level, LevelGroup);
+				NetDriver->UpdateGroupFilterStatusForContainer(Level, LevelGroup);
 			}
 
 			const UE::Net::FNetRefHandle RootObjectRefHandle = GetReplicatedRefHandle(RootObject);
@@ -1452,6 +1452,9 @@ void UEngineReplicationBridge::AddRootObjectToContainerGroup(const UObject* Root
 			ContainerGroup = CreateContainerGroup(Package, ContainerName);
 
 			UE_LOGF_BRIDGEID(LogIris, Verbose, "Created new GroupIndex: %u for Level: %ls using Package Unique Name: %ls", ContainerGroup.GetGroupIndex(), ToCStr(ContainerName.ToString()), ToCStr(ContainerName.ToString()));
+
+			// Update the filtering status of the group based on current container visibility for all connections
+			NetDriver->UpdateGroupFilterStatusForContainer(Package, ContainerGroup);
 		}
 
 		const UE::Net::FNetRefHandle RootObjectRefHandle = GetReplicatedRefHandle(RootObject);

@@ -899,11 +899,17 @@ public:
 	 */
 	TSet<FName> ClientVisibleLevelNames;
 
+	/**
+	 * On the server, the package names of streaming containers that the client has reported visible.
+	 * In editor builds, PIE prefixes are stripped so visibility reported before the server creates a PIE package matches when it loads.
+	 */
+	TSet<FName> ClientVisibleContainerNames;
+
 	/** Called by PlayerController to tell connection about client level visibility change */
 	ENGINE_API void UpdateLevelVisibility(const struct FUpdateLevelVisibilityLevelInfo& LevelVisibility);
 
 	/** Called by PlayerController to tell connection about client container visibility change */
-	ENGINE_API void UpdateContainerVisibility(UObject* Container, bool bVisible);
+	ENGINE_API void UpdateContainerVisibility(FName PackageName, bool bVisible);
 
 	const TSet<FName>& GetClientMakingVisibleLevelNames() const { return ClientMakingVisibleLevelNames; }
 	
@@ -1805,6 +1811,9 @@ private:
 	/** This is used to capture visibility updates while the server is in transition and deffer the update until the server has completed the transition */
 	TMap<FName, FUpdateLevelVisibilityLevelInfo> PendingUpdateLevelVisibility;
 
+	/** This is used to capture container visibility updates while the server is in transition and defer the update until the server has completed the transition */
+	TMap<FName, bool> PendingUpdateContainerVisibility;
+
 	/** This is used to track any pending streaming status requests the server has sent */
 	TMap<FName, FNetLevelVisibilityTransactionId> ClientPendingStreamingStatusRequest;
 
@@ -1817,7 +1826,7 @@ private:
 	void UpdateLevelVisibilityInternal(const struct FUpdateLevelVisibilityLevelInfo& LevelVisibility);
 
 	/** Called by PlayerController to tell connection about client container visibility change */
-	void UpdateContainerVisibilityInternal(UObject* Container, bool bVisible);
+	void UpdateContainerVisibilityInternal(FName PackageName, bool bVisible);
 
 	/** Called internally to update cached acceleration map */
 	bool UpdateCachedLevelVisibility(const FName& PackageName) const;

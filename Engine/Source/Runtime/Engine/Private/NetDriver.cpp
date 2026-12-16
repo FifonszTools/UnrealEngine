@@ -7467,18 +7467,72 @@ bool UNetDriver::InitReplicationBridgeClass()
 	return ReplicationBridgeClass != nullptr;
 }
 
-void UNetDriver::UpdateGroupFilterStatusForLevel(const ULevel* Level, UE::Net::FNetObjectGroupHandle LevelGroupHandle)
+namespace UE::Net::Driver::Private
+{
+	/** Returns the package name a connection reports visibility for. Level is non-null for a ULevel container, otherwise Package is the UPackage container. */
+	static FName GetContainerPackageName(const ULevel* Level, const UPackage* Package)
+	{
+		if (Level)
+		{
+			return Level->GetOutermost()->GetFName();
+		}
+
+		// Client-reported container names have their PIE prefix stripped, see UNetConnection::UpdateContainerVisibility.
+#if WITH_EDITOR
+		return FName(*UWorld::RemovePIEPrefix(Package->GetName()));
+#else
+		return Package->GetFName();
+#endif
+	}
+
+	/** A ULevel container is visible if it is the persistent level or the client has streamed it in. A UPackage container is visible if the client has reported it visible. */
+	static bool IsContainerVisibleForConnection(const ULevel* Level, FName ContainerPackageName, const UNetConnection* Connection)
+	{
+		if (Level)
+		{
+			return Level->IsPersistentLevel() || Connection->ClientVisibleLevelNames.Contains(ContainerPackageName);
+		}
+
+		return Connection->ClientVisibleContainerNames.Contains(ContainerPackageName);
+	}
+
+	static TOptional<bool> GetContainerVisibilityForConnection(const UObject* Container, const UNetConnection* Connection)
+	{
+		const ULevel* Level = Cast<ULevel>(Container);
+		const UPackage* Package = Level ? nullptr : Cast<UPackage>(Container);
+		if (Level == nullptr && Package == nullptr)
+		{
+			return TOptional<bool>();
+		}
+
+		return IsContainerVisibleForConnection(Level, GetContainerPackageName(Level, Package), Connection);
+	}
+}
+
+void UNetDriver::UpdateGroupFilterStatusForContainer(const UObject* Container, UE::Net::FNetObjectGroupHandle ContainerGroupHandle)
 {
 	using namespace UE::Net;
 
-	if (ReplicationSystem == nullptr || !ensure(ReplicationSystem->IsValidGroup(LevelGroupHandle)))
+	if (ReplicationSystem == nullptr || Container == nullptr || !ensure(ReplicationSystem->IsValidGroup(ContainerGroupHandle)))
 	{
 		return;
 	}
 
-	const FName WorldPackageName = GetWorldPackage()->GetFName();
-	const FName LevelPackageName = Level->GetOutermost()->GetFName();
-	const bool bIsPersistentLevel = Level->IsPersistentLevel();
+	const UPackage* CurrentWorldPackage = GetWorldPackage();
+	if (CurrentWorldPackage == nullptr)
+	{
+		return;
+	}
+
+	const ULevel* Level = Cast<ULevel>(Container);
+	const UPackage* Package = Level ? nullptr : Cast<UPackage>(Container);
+	if (!ensureMsgf(Level != nullptr || Package != nullptr, TEXT("Iris requires replicated container group to be a ULevel or a UPackage, Container: %s"), ToCStr(GetFullNameSafe(Container))))
+	{
+		return;
+	}
+
+	const FName WorldPackageName = CurrentWorldPackage->GetFName();
+	const FName ContainerPackageName = UE::Net::Driver::Private::GetContainerPackageName(Level, Package);
 
 	// Build connection mask
 	FNetBitArray ConnectionMask(ReplicationSystem->GetMaxConnectionCount());
@@ -7491,15 +7545,15 @@ void UNetDriver::UpdateGroupFilterStatusForLevel(const ULevel* Level, UE::Net::F
 			continue;
 		}
 
-		// For a level to be visible the client world need to match ours. 
+		// For a container to be visible the client world needs to match ours.
 		const bool bIsSameWorld = (WorldPackageName == Connection->GetClientWorldPackageName());
-		// If the world matches then the level is loaded if it's persistent or if the client has streamed it in.
-		const bool bIsVisible = bIsSameWorld && (bIsPersistentLevel || Connection->ClientVisibleLevelNames.Contains(LevelPackageName));
+		// If the world matches then the container is visible if it's a persistent level or if the client has streamed it in.
+		const bool bIsVisible = bIsSameWorld && UE::Net::Driver::Private::IsContainerVisibleForConnection(Level, ContainerPackageName, Connection);
 		ConnectionMask.SetBitValue(ConnectionId, bIsVisible);
 	}
 
 	// Set group filter status
-	ReplicationSystem->SetGroupFilterStatus(LevelGroupHandle, ConnectionMask, ENetFilterStatus::Allow);
+	ReplicationSystem->SetGroupFilterStatus(ContainerGroupHandle, ConnectionMask, ENetFilterStatus::Allow);
 }
 
 void UNetDriver::DisallowReplicationOfAllLevelGroupsForConnection(UE::Net::FConnectionHandle ConnectionHandle)
@@ -7553,10 +7607,12 @@ void UNetDriver::UpdateGroupFilterStatusForAllLevelsForConnection(UE::Net::FConn
 	const TMap<FObjectKey, UE::Net::FNetObjectGroupHandle>& ContainerGroups = Bridge->GetAllContainerGroups();
 	for (const TMap<FObjectKey, UE::Net::FNetObjectGroupHandle>::ElementType& ContainerAndGroup : ContainerGroups)
 	{
-		if (const ULevel* Level = Cast<ULevel>(ContainerAndGroup.Key.ResolveObjectPtr()))
+		if (const UObject* Container = ContainerAndGroup.Key.ResolveObjectPtr())
 		{
-			const bool bIsVisible = (Level->IsPersistentLevel() || Connection->ClientVisibleLevelNames.Contains(Level->GetOutermost()->GetFName()));
-			ReplicationSystem->SetGroupFilterStatus(ContainerAndGroup.Value, ConnectionId, bIsVisible ? UE::Net::ENetFilterStatus::Allow : UE::Net::ENetFilterStatus::Disallow);
+			if (const TOptional<bool> bIsVisible = UE::Net::Driver::Private::GetContainerVisibilityForConnection(Container, Connection))
+			{
+				ReplicationSystem->SetGroupFilterStatus(ContainerAndGroup.Value, ConnectionId, bIsVisible.GetValue() ? UE::Net::ENetFilterStatus::Allow : UE::Net::ENetFilterStatus::Disallow);
+			}
 		}
 	}
 }
@@ -7579,9 +7635,9 @@ void UNetDriver::UpdateGroupFilterStatusForAllLevelsForAllConnections()
 	const TMap<FObjectKey, UE::Net::FNetObjectGroupHandle>& ContainerGroups = Bridge->GetAllContainerGroups();
 	for (const TMap<FObjectKey, UE::Net::FNetObjectGroupHandle>::ElementType& ContainerAndGroup : ContainerGroups)
 	{
-		if (const ULevel* Level = Cast<ULevel>(ContainerAndGroup.Key.ResolveObjectPtr()))
+		if (const UObject* Container = ContainerAndGroup.Key.ResolveObjectPtr())
 		{
-			UpdateGroupFilterStatusForLevel(Level, ContainerAndGroup.Value);
+			UpdateGroupFilterStatusForContainer(Container, ContainerAndGroup.Value);
 		}
 	}
 }

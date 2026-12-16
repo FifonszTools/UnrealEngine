@@ -534,12 +534,34 @@ bool APlayerController::ServerUpdateLevelVisibility_Validate(const FUpdateLevelV
 	return true;
 }
 
-void APlayerController::ServerUpdateContainerVisibility_Implementation(UObject* Container, bool bVisible)
+void APlayerController::ServerUpdateContainerVisibility_Implementation(FName PackageName, bool bVisible)
 {
 	if (UNetConnection* Connection = Cast<UNetConnection>(Player))
 	{
-		Connection->UpdateContainerVisibility(Container, bVisible);
+		if (UChildConnection* ChildConnection = Connection->GetUChildConnection())
+		{
+			Connection = ChildConnection->Parent;
+		}
+
+		if (Connection)
+		{
+			Connection->UpdateContainerVisibility(PackageName, bVisible);
+		}
 	}
+}
+
+bool APlayerController::ServerUpdateContainerVisibility_Validate(FName PackageName, bool bVisible)
+{
+	RPC_VALIDATE(PackageName.IsValid());
+
+	FText Reason;
+	if (!FPackageName::IsValidTextForLongPackageName(PackageName.ToString(), &Reason))
+	{
+		UE_LOGF(LogPlayerController, Warning, "ServerUpdateContainerVisibility() Invalid package name: %ls (%ls)", *PackageName.ToString(), *Reason.ToString());
+		return false;
+	}
+
+	return true;
 }
 
 void APlayerController::ServerUpdateMultipleLevelsVisibility_Implementation( const TArray<FUpdateLevelVisibilityLevelInfo>& LevelVisibilities )
