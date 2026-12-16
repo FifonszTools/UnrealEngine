@@ -233,6 +233,7 @@ bool UMetaHumanSkeletalMeshEditTool::InitFromConfig(const FInitParams& InParams,
 		FMetaHumanSkelMeshToolNeckAdaptParams FixedBodyNeckAdaptParams;
 		FixedBodyNeckAdaptParams.CombinedArchetypeDna = CombinedBodyDnaReader;
 		FixedBodyCombinedMesh = CombinedBodyMesh;
+		FixedBodyMesh = ResolvedBodyMesh->Mesh.LoadSynchronous();
 		FixedBodyNeckAdaptParams.GetCombinedBodyMesh = [this](EMetaHumanBodyType) -> USkeletalMesh*
 			{
 				return FixedBodyCombinedMesh;
@@ -804,7 +805,6 @@ UMetaHumanSkeletalMeshEditTool::FGeneratedTarget UMetaHumanSkeletalMeshEditTool:
 			const FFaceState& MaterializedFace = *InCommittedFace;
 			const FMetaHumanRigEvaluatedState FaceEval = MaterializedFace.Evaluate();
 
-			const bool bUpdateNeutral = ShouldUpdateNeutralOnReproduce();
 			UE::MetaHuman::MeshOps::ReproduceFaceAfterBody(
 				FaceMesh,
 				MakeFaceBindPoseSource(*InCommittedBody),
@@ -812,9 +812,10 @@ UMetaHumanSkeletalMeshEditTool::FGeneratedTarget UMetaHumanSkeletalMeshEditTool:
 				MaterializedFace,
 				FaceEval,
 				ELodUpdateOption::All,
-				bUpdateNeutral,
+				/*bInUpdateNeutral*/ true,
 				nullptr,
 				nullptr);
+			BindFaceJointsToState(FaceMesh, FaceDnaMap, MaterializedFace);
 
 			FMetaHumanSkeletalMeshUtils::UpdateMeshDescriptionFromLODModelVerticesNormalsAndTangents(FaceMesh);
 			USkelMeshDNAUtils::RebuildRenderData(FaceMesh);
@@ -838,6 +839,15 @@ UMetaHumanSkeletalMeshEditTool::FGeneratedTarget UMetaHumanSkeletalMeshEditTool:
 		}
 	}
 
+	// As for a face built from its state, the joints shared with the body take the body's bind pose. A face DNA does not name
+	// the joints above its top joint, which would otherwise keep the archetype's.
+	if (bFaceIsDnaDriven && CommittedEditState.bFixedBodyType)
+	{
+		UE::MetaHuman::MeshOps::UpdateBindPose(MakeFaceBindPoseSource(*BodyState), FaceMesh);
+		// The mesh description was synced above and stores the bone poses too.
+		FMetaHumanSkeletalMeshUtils::UpdateMeshDescriptionFromLODModel(FaceMesh);
+	}
+
 	Result.Mesh = TStrongObjectPtr<USkeletalMesh>(FaceMesh);
 	Result.DnaMap = FaceDnaMap;
 
@@ -849,8 +859,9 @@ UE::MetaHuman::MeshOps::FFaceBindPoseSource UMetaHumanSkeletalMeshEditTool::Make
 	UE::MetaHuman::MeshOps::FFaceBindPoseSource Source;
 	if (CommittedEditState.bFixedBodyType || NeckAdaptParams.IsSet())
 	{
-		// Use the selected catalog's combined mesh, not the body target; unresolved selections make UpdateBindPose a no-op.
-		Source.CombinedOrBodyMesh = FixedBodyCombinedMesh;
+		// The selected catalog body is what the body target is a copy of, and it is known before that target is built or
+		// rebuilt for a new selection. An unresolved selection makes UpdateBindPose a no-op.
+		Source.CombinedOrBodyMesh = FixedBodyMesh;
 		// Fixed mode uses combined-archetype joint names to filter bind-pose sync, matching neck adaptation's joint set.
 		Source.ArchetypeBodyDna = NeckAdaptParams.IsSet()
 			? NeckAdaptParams->CombinedArchetypeDna
@@ -866,6 +877,31 @@ UE::MetaHuman::MeshOps::FFaceBindPoseSource UMetaHumanSkeletalMeshEditTool::Make
 	// else: neither a fixed body nor a body model - an empty source; the bind-pose sync is a uniform no-op.
 
 	return Source;
+}
+
+void UMetaHumanSkeletalMeshEditTool::BindFaceJointsToState(USkeletalMesh* InFaceMesh, const TSharedPtr<FDNAToSkelMeshMap>& InOutFaceDnaMap, const FFaceState& InFaceState) const
+{
+	if (!CommittedEditState.bFixedBodyType || CommittedEditState.bHasFaceDNA || !InFaceMesh || !InOutFaceDnaMap.IsValid())
+	{
+		return;
+	}
+
+	// The joints shared with the body are left to the body alignment, as the bind pose sync of the other modes does.
+	const UE::MetaHuman::MeshOps::FFaceBindPoseSource BindPoseSource = MakeFaceBindPoseSource(*BodyState);
+	const TSharedPtr<IDNAReader> MeshDna = USkelMeshDNAUtils::GetDNAReader(InFaceMesh);
+	const TSharedPtr<IDNAReader> StateDna = UE::MetaHuman::StateOps::FaceStateToDna(InFaceState, MeshDna);
+	if (!BindPoseSource.ArchetypeBodyDna.IsValid() || !StateDna.IsValid())
+	{
+		UE_LOGF(LogMetaHumanTechEditTools, Warning,
+			"Tool '%ls': the face of '%ls' keeps the archetype eye and face joints, because %ls.", *ToolName.ToString(), *InFaceMesh->GetName(),
+			BindPoseSource.ArchetypeBodyDna.IsValid() ? TEXT("no DNA could be built from the face state") : TEXT("the body's joint names are unknown"));
+		return;
+	}
+
+	TSharedRef<FDNAToSkelMeshMap> FaceDnaMap = InOutFaceDnaMap.ToSharedRef();
+	UE::MetaHuman::MeshOps::BindFaceJointsToStateDna(InFaceMesh, FaceDnaMap, StateDna.ToSharedRef(), *BindPoseSource.ArchetypeBodyDna,
+		Config ? Config->GetCharacterOrientation() : EMetaHumanCharacterOrientation::Y_UP);
+	*InOutFaceDnaMap = *FaceDnaMap;
 }
 
 FMetaHumanSkelMeshToolMeshTargets UMetaHumanSkeletalMeshEditTool::RebuildTargets(EMetaHumanSkelMeshRebuildScope InScope) const
@@ -1558,9 +1594,10 @@ bool UMetaHumanSkeletalMeshEditTool::SetFixedBodyMesh(FName InBodyMeshName)
 		FSharedBuffer AdaptedFaceBuffer;
 		AdaptedFace->Serialize(AdaptedFaceBuffer);
 		
-		// Set FixedBodyCombinedMesh before reproduction because MakeFaceBindPoseSource reads it.
-		// It is NonTransactional; reconciliation restores it from the committed body name.
+		// Set the selection's meshes before reproduction because MakeNeckAdaptInputs and MakeFaceBindPoseSource read them.
+		// They are NonTransactional; reconciliation restores them from the committed body name.
 		FixedBodyCombinedMesh = NewCombinedMesh;
+		FixedBodyMesh = BodyDefinition->Mesh.LoadSynchronous();
 
 		// Update the attached face mesh; do nothing when detached. A face built from the dropped DNA is replaced by the rebuild
 		// below instead, as writing state positions into it would not match its DNA-built vertices.
@@ -1600,6 +1637,7 @@ bool UMetaHumanSkeletalMeshEditTool::SetFixedBodyMesh(FName InBodyMeshName)
 			Modify();
 
 			FixedBodyCombinedMesh = NewCombinedMesh;
+			FixedBodyMesh = BodyDefinition->Mesh.LoadSynchronous();
 			CommittedEditState.BodyMeshName = BodyDefinition->Name;
 			LastMaterializedFixedBodyName = CommittedEditState.BodyMeshName;
 			CommittedEditState.FaceEvaluationSettings = FaceEvaluationSettings;
@@ -1642,11 +1680,6 @@ TSharedRef<const UMetaHumanSkeletalMeshEditTool::FBodyState> UMetaHumanSkeletalM
 bool UMetaHumanSkeletalMeshEditTool::IsBodyModelValid() const
 {
 	return IdentityModels.IsValid() && IdentityModels->Body.IsValid();
-}
-
-bool UMetaHumanSkeletalMeshEditTool::ShouldUpdateNeutralOnReproduce() const
-{
-	return CommittedEditState.bFixedBodyType ? CommittedEditState.bHasFaceDNA : true;
 }
 
 TArray<FName> UMetaHumanSkeletalMeshEditTool::GetOptionalHeadFitPartNames() const
@@ -1881,10 +1914,8 @@ bool UMetaHumanSkeletalMeshEditTool::ReproduceAdaptedFaceIntoTarget(const FFaceS
 		PreviewMergedHeadAndBodyMesh,
 		&PreviewMergedMeshMapping);
 
-	if (ShouldUpdateNeutralOnReproduce())
-	{
-		UE::MetaHuman::MeshOps::UpdateBindPose(MakeFaceBindPoseSource(*BodyState), FaceMesh);
-	}
+	UE::MetaHuman::MeshOps::UpdateBindPose(MakeFaceBindPoseSource(*BodyState), FaceMesh);
+	BindFaceJointsToState(FaceMesh, FaceDnaMap, InAdaptedFaceState);
 
 	// A body switch reuses the face target, so its neck weights must follow the new combined mesh.
 	if (CommittedEditState.bFixedBodyType && !CommittedEditState.bHasFaceDNA && NeckAdaptParams.IsSet()
@@ -2037,6 +2068,10 @@ void UMetaHumanSkeletalMeshEditTool::UpdateFaceFromBody(ELodUpdateOption InLodUp
 			bInUpdateNeutral, 
 			PreviewMergedHeadAndBodyMesh, 
 			&PreviewMergedMeshMapping);
+		if (bInUpdateNeutral)
+		{
+			BindFaceJointsToState(FaceMesh, FaceDnaMap, *NewFace);
+		}
 		OnFaceMeshUpdated.Broadcast(/*bNeedsUpdateComponent*/ false);
 	}
 }
@@ -2734,6 +2769,7 @@ void UMetaHumanSkeletalMeshEditTool::ReconcileToCommittedState()
 		const bool bFixedBodyContextChanged = LastMaterializedFixedBodyName != CommittedEditState.BodyMeshName
 			|| FixedBodyCombinedMesh != NewCombinedMesh;
 		FixedBodyCombinedMesh = NewCombinedMesh;
+		FixedBodyMesh = BodyDefinition ? BodyDefinition->Mesh.LoadSynchronous() : nullptr;
 		if (!FixedBodyCombinedMesh)
 		{
 			UE_LOGF(LogMetaHumanTechEditTools, Error,

@@ -205,12 +205,12 @@ namespace UE::MetaHuman
 		void UpdateBodyMeshNeutralJointsFromState(USkeletalMesh* InBodyMesh, const FBodyState& InBodyState, TSharedRef<IDNAReader> InArchetypeBodyDna);
 		
 		/**
-		 * bUseJointTransforms selects solved BodyState neutral transforms or the fixed catalog's combined mesh.
+		 * bUseJointTransforms selects solved BodyState neutral transforms or the fixed catalog's body mesh.
 		 * Solved transforms may differ from the archetype; an empty source makes UpdateBindPose a no-op.
 		 */
 		struct FFaceBindPoseSource
 		{
-			// Fixed mode uses the selected catalog's combined mesh, not an attached body target.
+			// Fixed mode uses the selected catalog's body mesh, which the body target is a copy of.
 			// The archetype body joint filter excludes bones absent from the reader.
 			
 			USkeletalMesh* CombinedOrBodyMesh = nullptr;
@@ -228,6 +228,18 @@ namespace UE::MetaHuman
 		// Writes face bind pose from joint transforms or name-matched source-mesh bones, filtered when archetype DNA is supplied.
 		// Empty sources do nothing; no delegate is broadcast.
 		void UpdateBindPose(const FFaceBindPoseSource& InSource, USkeletalMesh* InTargetFaceMesh);
+
+		// Binds the face-only joints of InFaceMesh (DNA joints below the top joint, not named in InBodyJointsDna, with the same
+		// parent in the mesh) to the neutral pose of InStateDna, and attaches InStateDna to the mesh. Only the bind pose changes:
+		// vertices stay where they are, and joints shared with the body keep the pose the body alignment gives them. RigLogic
+		// then poses the face joints about the pivots the face state was fitted with. Rebuilds the mesh and InOutFaceDnaMap.
+		// Returns the number of joints bound. No delegate is broadcast.
+		int32 BindFaceJointsToStateDna(
+			USkeletalMesh* InFaceMesh,
+			TSharedRef<FDNAToSkelMeshMap>& InOutFaceDnaMap,
+			TSharedRef<IDNAReader> InStateDna,
+			const IDNAReader& InBodyJointsDna,
+			EMetaHumanCharacterOrientation InOrientation);
 
 		// -- Face-from-body reproduction. UCLASS installs the StateOps face-state result before calling this --
 		// Updates caller-owned face mesh/map from installed, evaluated state, then optionally syncs bind pose from

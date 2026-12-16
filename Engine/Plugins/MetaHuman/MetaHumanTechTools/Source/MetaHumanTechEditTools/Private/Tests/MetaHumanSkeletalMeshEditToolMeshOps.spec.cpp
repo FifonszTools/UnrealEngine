@@ -12,6 +12,7 @@
 
 #include "MetaHumanMeshMerge.h"
 #include "MetaHumanRigEvaluatedState.h"
+#include "MetaHumanSkeletalMeshUtils.h"
 
 #include "DNAReader.h"
 #include "DNAAsset.h"
@@ -2038,6 +2039,148 @@ void FMetaHumanSkeletalMeshEditToolMeshOpsSpec::Define()
 				{
 					AddInfo(TEXT("The body rebuild left every shared joint at the face's prior pose, so the match assertion above could not distinguish the pull from a no-op on this fixture."));
 				}
+			});
+
+			It("BindFaceJointsToStateDna binds the face-only joints to the state DNA without moving a vertex or a body joint", [this]()
+			{
+				if (!SharedModels || !PristineMeshes || !SharedModels->BodyArchetypeDna.IsValid())
+				{
+					return;
+				}
+
+				FFixture Fixture;
+				TSharedPtr<FFaceState> FaceState;
+				TSharedPtr<FBodyState> BodyState;
+				if (!PrepareDualFixture(Fixture, FaceState, BodyState))
+				{
+					return;
+				}
+				const UMetaHumanSkeletalMeshEditToolConfig* Config = SkelMeshToolTest::GetSharedTestIdentityConfig();
+				TSharedPtr<FBodyState> Reshaped = SkelMeshToolTest::RequireDistinctPreset(*this, *BodyState);
+				if (!TestNotNull(TEXT("Shared identity config"), Config) || !Reshaped.IsValid())
+				{
+					return;
+				}
+
+				// A face fitted to a reshaped body has its own eye and face joints, while the mesh keeps the archetype's.
+				const TSharedRef<FFaceState> FittedFace = StateOps::FaceFromBodyCore(*FaceState, *Reshaped);
+				const TSharedPtr<IDNAReader> StateDna = StateOps::FaceStateToDna(*FittedFace, USkelMeshDNAUtils::GetDNAReader(Fixture.FaceMesh.Get()));
+				if (!TestTrue(TEXT("The fitted face state builds a DNA"), StateDna.IsValid()))
+				{
+					return;
+				}
+
+				USkeletalMesh* FaceMesh = Fixture.FaceMesh.Get();
+				const FReferenceSkeleton& RefSkeleton = FaceMesh->GetRefSkeleton();
+				TSet<FName> BodyJointNames;
+				for (uint16 JointIndex = 0; JointIndex < SharedModels->BodyArchetypeDna->GetJointCount(); ++JointIndex)
+				{
+					BodyJointNames.Add(FName(*SharedModels->BodyArchetypeDna->GetJointName(JointIndex)));
+				}
+
+				// Expected local pose of each face-only joint, read from the state DNA as UE::MetaHuman::UpdateJoints reads it.
+				TMap<int32, FTransform> ExpectedFaceOnlyPoses;
+				const TArray<FTransform> RefPoseBefore = SkelMeshToolTest::SnapshotRefPose(FaceMesh);
+				int32 NumJointsThatMove = 0;
+				for (uint16 JointIndex = 0; JointIndex < StateDna->GetJointCount(); ++JointIndex)
+				{
+					const uint16 ParentJointIndex = StateDna->GetJointParentIndex(JointIndex);
+					const FName JointName(*StateDna->GetJointName(JointIndex));
+					const int32 BoneIndex = RefSkeleton.FindRawBoneIndex(JointName);
+					if (ParentJointIndex == JointIndex || BodyJointNames.Contains(JointName) || BoneIndex == INDEX_NONE)
+					{
+						continue;
+					}
+					const FVector Rotation = StateDna->GetNeutralJointRotation(JointIndex);
+					FTransform Expected(FRotator(Rotation.X, Rotation.Y, Rotation.Z), StateDna->GetNeutralJointTranslation(JointIndex));
+					Expected.NormalizeRotation();
+					ExpectedFaceOnlyPoses.Add(BoneIndex, Expected);
+					NumJointsThatMove += RefPoseBefore[BoneIndex].Equals(Expected, ChangedTolerance) ? 0 : 1;
+				}
+				if (!TestTrue(TEXT("PREMISE: the fitted state moves face-only joints away from the mesh bind pose"), NumJointsThatMove > 0))
+				{
+					return;
+				}
+
+				// The mesh rebuild may reorder the LOD model's vertices and split seam vertices, and rebuilds the DNA map for that, so
+				// every DNA vertex is read through the map of its own side.
+				TSharedRef<FDNAToSkelMeshMap> FaceDnaMap = Fixture.FaceDnaMap.ToSharedRef();
+				const auto ReadDnaVertices = [this, FaceMesh, &FaceDnaMap](const TCHAR* InSide)
+				{
+					TMap<TPair<int32, int32>, TArray<FVector3f>> Vertices;
+					for (int32 LodIndex = 0; LodIndex < FaceDnaMap->ImportDNAVtxToUEVtxIndex.Num(); ++LodIndex)
+					{
+						for (int32 MeshIndex = 0; MeshIndex < FaceDnaMap->ImportDNAVtxToUEVtxIndex[LodIndex].Num(); ++MeshIndex)
+						{
+							if (FaceDnaMap->ImportDNAVtxToUEVtxIndex[LodIndex][MeshIndex].IsEmpty())
+							{
+								continue;
+							}
+							TArray<FVector3f>& MeshVertices = Vertices.Add({ LodIndex, MeshIndex });
+							TestTrue(*FString::Printf(TEXT("%s: LOD %d DNA mesh %d reads through the DNA map"), InSide, LodIndex, MeshIndex),
+								FMetaHumanSkeletalMeshUtils::GetSkeletalMeshVertices(FaceMesh, LodIndex, &FaceDnaMap.Get(), MeshIndex, MeshVertices));
+						}
+					}
+					return Vertices;
+				};
+				const TMap<TPair<int32, int32>, TArray<FVector3f>> VerticesBefore = ReadDnaVertices(TEXT("Before"));
+				if (!TestFalse(TEXT("The face has DNA-mapped vertices"), VerticesBefore.IsEmpty()))
+				{
+					return;
+				}
+
+				const int32 NumBound = MeshOps::BindFaceJointsToStateDna(FaceMesh, FaceDnaMap, StateDna.ToSharedRef(), *SharedModels->BodyArchetypeDna,
+					Config->GetCharacterOrientation());
+				TestEqual(TEXT("Every face-only joint is bound"), NumBound, ExpectedFaceOnlyPoses.Num());
+
+				const TMap<TPair<int32, int32>, TArray<FVector3f>> VerticesAfter = ReadDnaVertices(TEXT("After"));
+				TestEqual(TEXT("The same DNA meshes are mapped"), VerticesAfter.Num(), VerticesBefore.Num());
+				for (const TPair<TPair<int32, int32>, TArray<FVector3f>>& Before : VerticesBefore)
+				{
+					const TArray<FVector3f>* After = VerticesAfter.Find(Before.Key);
+					float MaxDelta = 0.0f;
+					const bool bSamePositions = After && SkelMeshToolTest::CompareVertices(Before.Value, *After, UntouchedTolerance, MaxDelta);
+					TestTrue(*FString::Printf(TEXT("LOD %d DNA mesh %d vertices do not move (largest move %g cm)"), Before.Key.Key, Before.Key.Value, MaxDelta),
+						bSamePositions);
+				}
+
+				const TArray<FTransform>& RefPoseAfter = RefSkeleton.GetRawRefBonePose();
+				bool bFaceOnlyJointsMatchState = true;
+				bool bOtherJointsUntouched = true;
+				for (int32 BoneIndex = 0; BoneIndex < RefPoseAfter.Num(); ++BoneIndex)
+				{
+					if (const FTransform* Expected = ExpectedFaceOnlyPoses.Find(BoneIndex))
+					{
+						bFaceOnlyJointsMatchState &= RefPoseAfter[BoneIndex].Equals(*Expected, RefPoseTolerance);
+					}
+					else
+					{
+						bOtherJointsUntouched &= RefPoseAfter[BoneIndex].Equals(RefPoseBefore[BoneIndex], UntouchedTolerance);
+					}
+				}
+				TestTrue(TEXT("Face-only joints take the state DNA's neutral pose"), bFaceOnlyJointsMatchState);
+				TestTrue(TEXT("Joints shared with the body and the root keep their bind pose"), bOtherJointsUntouched);
+
+				// Skinning at rest leaves every vertex in place only if the inverse bind matrices follow the new bind pose.
+				TArray<FTransform> ComponentPose;
+				FAnimationRuntime::FillUpComponentSpaceTransforms(RefSkeleton, RefPoseAfter, ComponentPose);
+				const TArray<FMatrix44f>& InverseBindMatrices = FaceMesh->GetRefBasesInvMatrix();
+				bool bInverseBindMatchesBindPose = InverseBindMatrices.Num() == ComponentPose.Num();
+				for (int32 BoneIndex = 0; bInverseBindMatchesBindPose && BoneIndex < ComponentPose.Num(); ++BoneIndex)
+				{
+					const FMatrix44f RestSkinning = InverseBindMatrices[BoneIndex] * FMatrix44f(ComponentPose[BoneIndex].ToMatrixWithScale());
+					bInverseBindMatchesBindPose = RestSkinning.Equals(FMatrix44f::Identity, RestoredTolerance);
+				}
+				TestTrue(TEXT("Inverse bind matrices match the new bind pose"), bInverseBindMatchesBindPose);
+
+				const TSharedPtr<IDNAReader> MeshDna = USkelMeshDNAUtils::GetDNAReader(FaceMesh);
+				bool bMeshCarriesStateDna = MeshDna.IsValid() && MeshDna->GetJointCount() == StateDna->GetJointCount();
+				for (uint16 JointIndex = 0; bMeshCarriesStateDna && JointIndex < StateDna->GetJointCount(); ++JointIndex)
+				{
+					bMeshCarriesStateDna = MeshDna->GetNeutralJointTranslation(JointIndex).Equals(StateDna->GetNeutralJointTranslation(JointIndex), RefPoseTolerance)
+						&& MeshDna->GetNeutralJointRotation(JointIndex).Equals(StateDna->GetNeutralJointRotation(JointIndex), RefPoseTolerance);
+				}
+				TestTrue(TEXT("The mesh carries the state DNA, so RigLogic's neutral pose is the bind pose"), bMeshCarriesStateDna);
 			});
 
 			It("Each reproduce touches only its own mesh and never the caller's states", [this]()

@@ -12,12 +12,15 @@
 
 #include "DNA.h"
 #include "DNAReader.h"
+#include "DNAUtils.h"
 #include "Animation/AnimInstance.h"
 #include "Engine/SkeletalMesh.h"
 #include "MetaHumanRigEvaluatedState.h"
 #include "Misc/FileHelper.h"
+#include "ReferenceSkeleton.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "SkelMeshDNAUtils.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
@@ -2611,6 +2614,278 @@ void FMetaHumanSkeletalMeshEditToolSpec::Define()
 				Tool.Commit();
 				TestEqual(TEXT("State commit preserves DNA bytes"), Tool.GetCommittedState().FaceDNABuffer, Dna);
 				Tool.RevertToCommitted();
+			});
+
+			for (const bool bFixedBody : { false, true })
+			{
+				It(bFixedBody ? "Fixed-body faces bind to their face state's joints unless a face DNA is committed" : "Parametric faces keep their bind pose when face joints are bound to the state", [this, bFixedBody]()
+				{
+					if (!SharedModels || !PristineMeshes)
+					{
+						return;
+					}
+					FInitializedToolFixture Fixture = PrepareInitializedTool(!bFixedBody);
+					if (!Fixture.IsUsable())
+					{
+						return;
+					}
+					UMetaHumanSkeletalMeshEditTool& Tool = *Fixture.Tool;
+					USkeletalMesh* FaceMesh = Fixture.FaceMesh.Get();
+					const TSharedPtr<FDNAToSkelMeshMap> FaceDnaMap = Tool.GetAttachedTargets().FaceDnaMap;
+					const TSharedPtr<const IDNAReader> BodyJointsDna = Tool.MakeFaceBindPoseSource(*Tool.BodyState).ArchetypeBodyDna;
+					const TSharedPtr<IDNAReader> StateDna = StateOps::FaceStateToDna(*Tool.FaceState, USkelMeshDNAUtils::GetDNAReader(FaceMesh));
+					if (!TestTrue(TEXT("Face DNA map, body joint names and state DNA"), FaceDnaMap.IsValid() && BodyJointsDna.IsValid() && StateDna.IsValid()))
+					{
+						return;
+					}
+
+					// The local bind pose of every face-only joint: a DNA joint below the top joint that the body does not have.
+					TSet<FName> BodyJointNames;
+					for (uint16 JointIndex = 0; JointIndex < BodyJointsDna->GetJointCount(); ++JointIndex)
+					{
+						BodyJointNames.Add(FName(*BodyJointsDna->GetJointName(JointIndex)));
+					}
+					const FReferenceSkeleton& RefSkeleton = FaceMesh->GetRefSkeleton();
+					TMap<int32, FTransform> StatePoses;
+					for (uint16 JointIndex = 0; JointIndex < StateDna->GetJointCount(); ++JointIndex)
+					{
+						const FName JointName(*StateDna->GetJointName(JointIndex));
+						const int32 BoneIndex = RefSkeleton.FindRawBoneIndex(JointName);
+						if (StateDna->GetJointParentIndex(JointIndex) != JointIndex && !BodyJointNames.Contains(JointName) && BoneIndex != INDEX_NONE)
+						{
+							const FVector Rotation = StateDna->GetNeutralJointRotation(JointIndex);
+							FTransform Pose(FRotator(Rotation.X, Rotation.Y, Rotation.Z), StateDna->GetNeutralJointTranslation(JointIndex));
+							Pose.NormalizeRotation();
+							StatePoses.Add(BoneIndex, Pose);
+						}
+					}
+					if (!TestTrue(TEXT("The face has face-only joints"), StatePoses.Num() > 0))
+					{
+						return;
+					}
+					for (const TCHAR* EyeJoint : { TEXT("FACIAL_L_Eye"), TEXT("FACIAL_R_Eye") })
+					{
+						const int32 EyeBone = RefSkeleton.FindRawBoneIndex(FName(EyeJoint));
+						TestTrue(FString::Printf(TEXT("The face-only joints checked include %s"), EyeJoint), EyeBone != INDEX_NONE && StatePoses.Contains(EyeBone));
+					}
+					const auto FaceOnlyJointsMatchState = [&RefSkeleton, &StatePoses]()
+					{
+						for (const TPair<int32, FTransform>& Entry : StatePoses)
+						{
+							if (!RefSkeleton.GetRawRefBonePose()[Entry.Key].Equals(Entry.Value, ChangedTolerance))
+							{
+								return false;
+							}
+						}
+						return true;
+					};
+					if (bFixedBody)
+					{
+						TestTrue(TEXT("The generated fixed-body face is bound to its face state's joints"), FaceOnlyJointsMatchState());
+					}
+
+					// Move every face-only joint off the state's pose, the way an archetype bind pose or a stored face DNA leaves it.
+					const FVector Offset(0.0, 0.0, 1.0);
+					{
+						FReferenceSkeletonModifier Modifier(FaceMesh->GetRefSkeleton(), FaceMesh->GetSkeleton());
+						for (const TPair<int32, FTransform>& Entry : StatePoses)
+						{
+							FTransform Moved = Entry.Value;
+							Moved.AddToTranslation(Offset);
+							Modifier.UpdateRefPoseTransform(Entry.Key, Moved);
+						}
+					}
+					const TArray<FTransform> MovedPose = SkelMeshToolTest::SnapshotRefPose(FaceMesh);
+
+					const bool bHadFaceDna = Tool.CommittedEditState.bHasFaceDNA;
+					Tool.CommittedEditState.bHasFaceDNA = true;
+					Tool.BindFaceJointsToState(FaceMesh, FaceDnaMap, *Tool.FaceState);
+					TestTrue(TEXT("A committed face DNA keeps its own joints"), SkelMeshToolTest::RefPosesMatch(MovedPose, SkelMeshToolTest::SnapshotRefPose(FaceMesh), UntouchedTolerance));
+
+					Tool.CommittedEditState.bHasFaceDNA = false;
+					Tool.BindFaceJointsToState(FaceMesh, FaceDnaMap, *Tool.FaceState);
+					if (bFixedBody)
+					{
+						TestTrue(TEXT("Without a face DNA, the face-only joints return to the face state's joints"), FaceOnlyJointsMatchState());
+					}
+					else
+					{
+						TestTrue(TEXT("A parametric face keeps its bind pose"), SkelMeshToolTest::RefPosesMatch(MovedPose, SkelMeshToolTest::SnapshotRefPose(FaceMesh), UntouchedTolerance));
+					}
+					Tool.CommittedEditState.bHasFaceDNA = bHadFaceDna;
+				});
+			}
+
+			It("Fixed-body faces without a face DNA take the built body's shared joints and keep their own face joints", [this]()
+			{
+				if (!SharedModels || !PristineMeshes)
+				{
+					return;
+				}
+				const UMetaHumanSkeletalMeshEditToolConfig* SharedConfig = SkelMeshToolTest::GetSharedFixedBodyTestIdentityConfig();
+				if (!TestNotNull(TEXT("Fixed identity config"), SharedConfig) || !TestEqual(TEXT("One catalog body"), SharedConfig->BodyMeshSet.Num(), 1))
+				{
+					return;
+				}
+				USkeletalMesh* CatalogBody = SharedConfig->BodyMeshSet[0].Mesh.LoadSynchronous();
+				const USkeletalMesh* FaceArchetype = SharedConfig->FaceArchetypeMesh.LoadSynchronous();
+				const TSharedPtr<IDNAReader> BodyJointsDna = SharedConfig->LoadCombinedBodyDnaReader();
+				if (!TestTrue(TEXT("Catalog body, face archetype and body joint names"), CatalogBody && FaceArchetype && BodyJointsDna.IsValid()))
+				{
+					return;
+				}
+				TSet<FName> BodyJointNames;
+				for (uint16 JointIndex = 0; JointIndex < BodyJointsDna->GetJointCount(); ++JointIndex)
+				{
+					BodyJointNames.Add(FName(*BodyJointsDna->GetJointName(JointIndex)));
+				}
+
+				// A second catalog body whose shared joints sit higher than the first one's, as the Fort bodies' head chains sit
+				// above the face archetype's.
+				const FVector SharedJointOffset(0.0, 0.0, 1.0);
+				TStrongObjectPtr<USkeletalMesh> RaisedBody(DuplicateObject<USkeletalMesh>(CatalogBody, GetTransientPackage()));
+				{
+					FReferenceSkeletonModifier Modifier(RaisedBody->GetRefSkeleton(), RaisedBody->GetSkeleton());
+					const FReferenceSkeleton& RaisedSkeleton = RaisedBody->GetRefSkeleton();
+					for (int32 BoneIndex = 0; BoneIndex < RaisedSkeleton.GetRawBoneNum(); ++BoneIndex)
+					{
+						if (BodyJointNames.Contains(RaisedSkeleton.GetBoneName(BoneIndex)))
+						{
+							FTransform Raised = RaisedSkeleton.GetRawRefBonePose()[BoneIndex];
+							Raised.AddToTranslation(SharedJointOffset);
+							Modifier.UpdateRefPoseTransform(BoneIndex, Raised);
+						}
+					}
+				}
+				const FName RaisedBodyName(TEXT("RaisedTestBody"));
+				TStrongObjectPtr<UMetaHumanSkeletalMeshEditToolConfig> Config = MakeIsolatedIdentityConfig(*SharedConfig);
+				FMetaHumanIdentityBodyMesh RaisedEntry = Config->BodyMeshSet[0];
+				RaisedEntry.Name = RaisedBodyName;
+				RaisedEntry.Mesh = RaisedBody.Get();
+				Config->BodyMeshSet.Add(RaisedEntry);
+
+				// Every face joint the bind-pose filter names has the built body's bind pose (so not the face archetype's), and
+				// every other joint of InFaceJointsDna keeps that DNA's neutral pose.
+				const FReferenceSkeleton& ArchetypeSkeleton = FaceArchetype->GetRefSkeleton();
+				const auto TestFaceAlignedToBody = [this, &BodyJointNames, &ArchetypeSkeleton](const FString& InCase,
+					TNotNull<const UMetaHumanSkeletalMeshEditTool*> InTool, const USkeletalMesh* InFace, const USkeletalMesh* InBody,
+					const TSharedPtr<IDNAReader>& InFaceJointsDna, bool bInHasFaceDna)
+				{
+					if (InFace == nullptr || InBody == nullptr || !InFaceJointsDna.IsValid())
+					{
+						AddError(InCase + TEXT(": missing face, body or face joint DNA"));
+						return;
+					}
+					TestEqual(InCase + TEXT(": committed face DNA"), InTool->GetCommittedState().bHasFaceDNA, bInHasFaceDna);
+					const IDNAReader& JointsDna = *InFaceJointsDna;
+					const FReferenceSkeleton& FaceSkeleton = InFace->GetRefSkeleton();
+					const FReferenceSkeleton& BodySkeleton = InBody->GetRefSkeleton();
+					int32 NumShared = 0;
+					int32 NumOffArchetype = 0;
+					int32 NumFaceOnly = 0;
+					TArray<FString> Mismatches;
+					for (int32 FaceBone = 0; FaceBone < FaceSkeleton.GetRawBoneNum(); ++FaceBone)
+					{
+						const FName BoneName = FaceSkeleton.GetBoneName(FaceBone);
+						const int32 BodyBone = BodySkeleton.FindRawBoneIndex(BoneName);
+						if (!BodyJointNames.Contains(BoneName) || BodyBone == INDEX_NONE)
+						{
+							continue;
+						}
+						++NumShared;
+						const FTransform& FacePose = FaceSkeleton.GetRawRefBonePose()[FaceBone];
+						const FTransform& BodyPose = BodySkeleton.GetRawRefBonePose()[BodyBone];
+						const int32 ArchetypeBone = ArchetypeSkeleton.FindRawBoneIndex(BoneName);
+						if (ArchetypeBone != INDEX_NONE && !ArchetypeSkeleton.GetRawRefBonePose()[ArchetypeBone].Equals(FacePose, ChangedTolerance))
+						{
+							++NumOffArchetype;
+						}
+						if (!FacePose.Equals(BodyPose, RestoredTolerance))
+						{
+							Mismatches.Add(FString::Printf(TEXT("%s (%.4f cm from the body)"), *BoneName.ToString(),
+								FVector::Dist(FacePose.GetTranslation(), BodyPose.GetTranslation())));
+						}
+					}
+					for (uint16 JointIndex = 0; JointIndex < JointsDna.GetJointCount(); ++JointIndex)
+					{
+						const FName JointName(*JointsDna.GetJointName(JointIndex));
+						const int32 FaceBone = FaceSkeleton.FindRawBoneIndex(JointName);
+						if (JointsDna.GetJointParentIndex(JointIndex) == JointIndex || BodyJointNames.Contains(JointName) || FaceBone == INDEX_NONE)
+						{
+							continue;
+						}
+						++NumFaceOnly;
+						const FVector Rotation = JointsDna.GetNeutralJointRotation(JointIndex);
+						FTransform StatePose(FRotator(Rotation.X, Rotation.Y, Rotation.Z), JointsDna.GetNeutralJointTranslation(JointIndex));
+						StatePose.NormalizeRotation();
+						if (!FaceSkeleton.GetRawRefBonePose()[FaceBone].Equals(StatePose, ChangedTolerance))
+						{
+							Mismatches.Add(FString::Printf(TEXT("face joint %s is off its DNA pose"), *JointName.ToString()));
+						}
+					}
+					TestTrue(InCase + TEXT(": the face shares joints with the body and has its own"), NumShared > 0 && NumFaceOnly > 0);
+					TestTrue(InCase + TEXT(": the face's shared joints are not the face archetype's"), NumOffArchetype > 0);
+					TestTrue(InCase + TEXT(": shared joints match the built body and face joints their DNA: ") + FString::Join(Mismatches, TEXT(", ")),
+						Mismatches.IsEmpty());
+				};
+
+				// Built for the raised body from the start, as the character editor and the assembly build a saved character.
+				UMetaHumanSkeletalMeshEditTool::FEditState RaisedSeed;
+				if (!TestTrue(TEXT("Archetype edit state"), SkelMeshToolTest::MakeArchetypeEditState(RaisedSeed)))
+				{
+					return;
+				}
+				UMetaHumanSkeletalMeshEditTool::FEditState FirstSeed = RaisedSeed;
+				RaisedSeed.BodyMeshName = RaisedBodyName;
+				TStrongObjectPtr<UMetaHumanSkeletalMeshEditTool> BuiltTool(NewObject<UMetaHumanSkeletalMeshEditTool>(GetTransientPackage()));
+				UMetaHumanSkeletalMeshEditTool::FInitParams BuiltParams{ .Config = Config.Get(), .InitialState = RaisedSeed };
+				if (!TestTrue(TEXT("Initialize on the raised body"), BuiltTool->Initialize(BuiltParams)))
+				{
+					return;
+				}
+				const FMetaHumanSkelMeshToolMeshTargets Built = BuiltTool->RebuildTargetsAndAttach();
+				TStrongObjectPtr<USkeletalMesh> BuiltFace(Built.FaceMesh);
+				TStrongObjectPtr<USkeletalMesh> BuiltBody(Built.BodyMesh);
+				TestEqual(TEXT("The raised body is selected"), BuiltTool->GetSelectedBodyMesh(), RaisedBodyName);
+				const auto MakeStateDna = [](const UMetaHumanSkeletalMeshEditTool* InTool, USkeletalMesh* InFace)
+				{
+					return InFace ? StateOps::FaceStateToDna(*InTool->FaceState, USkelMeshDNAUtils::GetDNAReader(InFace)) : TSharedPtr<IDNAReader>();
+				};
+				TestFaceAlignedToBody(TEXT("Initial build"), BuiltTool.Get(), BuiltFace.Get(), BuiltBody.Get(),
+					MakeStateDna(BuiltTool.Get(), BuiltFace.Get()), /*bInHasFaceDna*/ false);
+
+				// The same face rebuilt from a stored face DNA (as an autorigged or preset character keeps it) takes the built body's
+				// shared joints too.
+				const TSharedPtr<IDNAReader> FaceDna = MakeStateDna(BuiltTool.Get(), BuiltFace.Get());
+				if (TestTrue(TEXT("Face DNA from the face state"), FaceDna.IsValid()))
+				{
+					SaveDNAToBuffer(FaceDna.Get(), EDNADataLayer::All, BuiltTool->CommittedEditState.FaceDNABuffer);
+					BuiltTool->CommittedEditState.bHasFaceDNA = true;
+					const FMetaHumanSkelMeshToolMeshTargets DnaBuilt = BuiltTool->RebuildTargetsAndAttach(EMetaHumanSkelMeshRebuildScope::Face);
+					TStrongObjectPtr<USkeletalMesh> DnaFace(DnaBuilt.FaceMesh);
+					TestFaceAlignedToBody(TEXT("Face DNA build"), BuiltTool.Get(), DnaFace.Get(), BuiltBody.Get(), FaceDna, /*bInHasFaceDna*/ true);
+				}
+
+				// Switched to the raised body after the first build: the attached face is reproduced and the body rebuilt.
+				TStrongObjectPtr<UMetaHumanSkeletalMeshEditTool> SwitchedTool(NewObject<UMetaHumanSkeletalMeshEditTool>(GetTransientPackage()));
+				UMetaHumanSkeletalMeshEditTool::FInitParams SwitchedParams{ .Config = Config.Get(), .InitialState = FirstSeed };
+				if (!TestTrue(TEXT("Initialize on the first body"), SwitchedTool->Initialize(SwitchedParams)))
+				{
+					return;
+				}
+				const FMetaHumanSkelMeshToolMeshTargets First = SwitchedTool->RebuildTargetsAndAttach();
+				TStrongObjectPtr<USkeletalMesh> FirstFace(First.FaceMesh);
+				TStrongObjectPtr<USkeletalMesh> FirstBody(First.BodyMesh);
+				if (!TestTrue(TEXT("Select the raised body"), SwitchedTool->SetFixedBodyMesh(RaisedBodyName)))
+				{
+					return;
+				}
+				const FMetaHumanSkelMeshToolMeshTargets Switched = SwitchedTool->RebuildTargetsAndAttach(EMetaHumanSkelMeshRebuildScope::Invalidated);
+				TStrongObjectPtr<USkeletalMesh> SwitchedBody(Switched.BodyMesh);
+				TestTrue(TEXT("The face target is kept across the body switch"), Switched.FaceMesh == FirstFace.Get());
+				TestTrue(TEXT("The body target is rebuilt for the new body"), Switched.BodyMesh != FirstBody.Get());
+				TestFaceAlignedToBody(TEXT("Body switch"), SwitchedTool.Get(), FirstFace.Get(), SwitchedBody.Get(),
+					MakeStateDna(SwitchedTool.Get(), FirstFace.Get()), /*bInHasFaceDna*/ false);
 			});
 		});
 

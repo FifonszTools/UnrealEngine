@@ -1021,11 +1021,18 @@ private:
 	FGeneratedTarget GenerateFaceTarget(const TSharedPtr<const FFaceState>& InCommittedFace, const TSharedPtr<const FBodyState>& InCommittedBody) const;
 
 	/**
-	 * Fixed mode uses the selected combined mesh filtered by combined-archetype joints; parametric mode uses BodyState
-	 * neutral transforms keyed by body-archetype DNA.
+	 * Fixed mode uses the selected catalog body, the mesh GenerateBodyTarget duplicates, filtered by combined-archetype joints;
+	 * parametric mode uses BodyState neutral transforms keyed by body-archetype DNA.
 	 * Otherwise returns an empty source, so UpdateBindPose does nothing.
 	 */
 	UE::MetaHuman::MeshOps::FFaceBindPoseSource MakeFaceBindPoseSource(const FBodyState& InBodyState) const;
+
+	/**
+	 * For a fixed-body face built from the face state (no committed face DNA), binds the face joints to the joints fitted with
+	 * InFaceState and attaches that state's DNA, without moving vertices, so the face blinks and looks about its own eyes.
+	 * Does nothing for other faces: a committed face DNA already sets the joints, and parametric faces keep their bind pose sync.
+	 */
+	void BindFaceJointsToState(USkeletalMesh* InFaceMesh, const TSharedPtr<FDNAToSkelMeshMap>& InOutFaceDnaMap, const FFaceState& InFaceState) const;
 
 	/**
 	 * Uses AdaptNeckState with the fixed combined mesh when neck-adapt data exists; otherwise uses FaceFromBodyCore with a
@@ -1044,8 +1051,7 @@ private:
 	void SetBodyMeshTarget(USkeletalMesh* InBodyMesh, TSharedPtr<FDNAToSkelMeshMap> InBodyDnaMap);
 
 	/**
-	 * Writes an already-adapted face state to its target, syncing the bind pose when ShouldUpdateNeutralOnReproduce()
-	 * is true; does not adapt or broadcast.
+	 * Writes an already-adapted face state to its target and syncs its bind pose to the body; does not adapt or broadcast.
 	 * Returns false without a mesh or map.
 	 */
 	bool ReproduceAdaptedFaceIntoTarget(const FFaceState& InAdaptedFaceState);
@@ -1125,13 +1131,6 @@ private:
 	USkeletalMesh* GetBodyMeshTarget() const;
 	TSharedPtr<FDNAToSkelMeshMap> GetFaceDnaMap() const;
 	TSharedPtr<FDNAToSkelMeshMap> GetBodyDnaMap() const;
-
-	/**
-	 * Requests bind-pose sync in parametric mode; missing body-archetype DNA makes the write a no-op and Initialize warns
-	 * once.
-	 * Fixed mode requests sync only with committed face DNA; otherwise the face is already neck-adapted to the catalog body.
-	 */
-	bool ShouldUpdateNeutralOnReproduce() const;
 
 	/**
 	 * Generates the full rig DNA from the face state, loading the autorig data from the config's face identity model on first use.
@@ -1254,6 +1253,10 @@ private:
 	// Combined mesh corresponding to the current fixed body selection.
 	UPROPERTY(NonTransactional, VisibleInstanceOnly, Category = "Debug")
 	TObjectPtr<USkeletalMesh> FixedBodyCombinedMesh;
+
+	// Catalog body mesh of the current fixed body selection: the face's shared joints are aligned to it.
+	UPROPERTY(NonTransactional, VisibleInstanceOnly, Category = "Debug")
+	TObjectPtr<USkeletalMesh> FixedBodyMesh;
 
 	// Nontransactional observation for reconciliation; CommittedEditState owns the selection.
 	FName LastMaterializedFixedBodyName = NAME_None;

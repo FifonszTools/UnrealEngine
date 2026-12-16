@@ -290,6 +290,63 @@ namespace UE::MetaHuman::MeshOps
 		// else: empty source (no body model and no fixed body) - the uniform no-op.
 	}
 
+	int32 BindFaceJointsToStateDna(
+		USkeletalMesh* InFaceMesh,
+		TSharedRef<FDNAToSkelMeshMap>& InOutFaceDnaMap,
+		TSharedRef<IDNAReader> InStateDna,
+		const IDNAReader& InBodyJointsDna,
+		EMetaHumanCharacterOrientation InOrientation)
+	{
+		TSet<FName> BodyJointNames;
+		BodyJointNames.Reserve(InBodyJointsDna.GetJointCount());
+		for (uint16 JointIndex = 0; JointIndex < InBodyJointsDna.GetJointCount(); ++JointIndex)
+		{
+			BodyJointNames.Add(FName(*InBodyJointsDna.GetJointName(JointIndex)));
+		}
+
+		int32 NumRebound = 0;
+		double MaxTranslationChange = 0.0;
+		{	// Scoping of RefSkelModifier
+			FReferenceSkeletonModifier RefSkelModifier(InFaceMesh->GetRefSkeleton(), InFaceMesh->GetSkeleton());
+			const FReferenceSkeleton& RefSkeleton = InFaceMesh->GetRefSkeleton();
+			for (uint16 JointIndex = 0; JointIndex < InStateDna->GetJointCount(); ++JointIndex)
+			{
+				const uint16 ParentJointIndex = InStateDna->GetJointParentIndex(JointIndex);
+				const FName JointName(*InStateDna->GetJointName(JointIndex));
+				if (ParentJointIndex == JointIndex || BodyJointNames.Contains(JointName))
+				{
+					continue;
+				}
+				const int32 BoneIndex = RefSkeleton.FindRawBoneIndex(JointName);
+				const int32 ParentBoneIndex = BoneIndex != INDEX_NONE ? RefSkeleton.GetRawParentIndex(BoneIndex) : INDEX_NONE;
+				if (ParentBoneIndex == INDEX_NONE || RefSkeleton.GetBoneName(ParentBoneIndex) != FName(*InStateDna->GetJointName(ParentJointIndex)))
+				{
+					continue;
+				}
+
+				// The local pose of a joint below the DNA's top joint, read as UE::MetaHuman::UpdateJoints reads it.
+				const FVector Translation = InStateDna->GetNeutralJointTranslation(JointIndex);
+				const FVector Rotation = InStateDna->GetNeutralJointRotation(JointIndex);
+				FTransform LocalTransform(FRotator(Rotation.X, Rotation.Y, Rotation.Z), Translation);
+				LocalTransform.NormalizeRotation();
+
+				MaxTranslationChange = FMath::Max(MaxTranslationChange,
+					FVector::Dist(RefSkeleton.GetRawRefBonePose()[BoneIndex].GetTranslation(), LocalTransform.GetTranslation()));
+				RefSkelModifier.UpdateRefPoseTransform(BoneIndex, LocalTransform);
+				++NumRebound;
+			}
+		}
+		InFaceMesh->GetRefBasesInvMatrix().Reset();
+		InFaceMesh->CalculateInvRefMatrices(); // RefSkelModifier must be destroyed before inverse matrices are updated.
+
+		// Attaches the state DNA and syncs the mesh description to the new bind pose; vertex positions are not read from the DNA.
+		FMetaHumanSkeletalMeshUtils::UpdateSkelMeshFromDNA(InStateDna, FMetaHumanSkeletalMeshUtils::EUpdateFlags::DNA, InOutFaceDnaMap, InOrientation, InFaceMesh);
+
+		UE_LOGF(LogMetaHumanTechEditTools, Verbose, "Bound %d face joints of '%ls' to the face state's joints (largest move %.4f cm).",
+			NumRebound, *InFaceMesh->GetName(), MaxTranslationChange);
+		return NumRebound;
+	}
+
 	// Updates the mesh from installed face state without broadcasting; preview updates need a mesh and valid mapping.
 	void ReproduceFaceAfterBody(
 		USkeletalMesh* InFaceMesh, 
