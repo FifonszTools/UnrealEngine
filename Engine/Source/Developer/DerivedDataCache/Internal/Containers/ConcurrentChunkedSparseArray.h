@@ -261,7 +261,7 @@ private:
 			{
 				return NextArray;
 			}
-			FMemory::Free(NextArray);
+			FMemory::Free(NextArray); //-V611
 		}
 		while (ElementIndex >= Array->ChunkCount * ElementsPerChunk);
 		return Array;
