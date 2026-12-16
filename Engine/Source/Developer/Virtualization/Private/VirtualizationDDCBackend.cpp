@@ -3,11 +3,18 @@
 
 #include "VirtualizationDDCBackend.h"
 
-#include "Misc/Parse.h"
+#include "CoreGlobals.h"
 #include "DerivedDataCache.h"
+#include "DerivedDataCacheInterface.h"
 #include "DerivedDataCacheRecord.h"
+#include "DerivedDataConfig.h"
 #include "DerivedDataRequestOwner.h"
 #include "DerivedDataValue.h"
+#include "Misc/CommandLine.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/CoreMisc.h"
+#include "Misc/Parse.h"
+#include "Misc/StringBuilder.h"
 
 namespace UE::Virtualization
 {
@@ -25,6 +32,15 @@ FDDCBackend::FDDCBackend(FStringView ProjectName, FStringView ConfigName, FStrin
 	, QueryPolicy(UE::DerivedData::ECachePolicy::None)
 {
 	
+}
+
+FDDCBackend::~FDDCBackend()
+{
+	if (DedicatedCache.IsValid())
+	{
+		DedicatedCache->SetShuttingDown();
+		DedicatedCache->WaitForIdle();
+	}
 }
 
 bool FDDCBackend::Initialize(const FString& ConfigEntry)
@@ -67,7 +83,121 @@ bool FDDCBackend::Initialize(const FString& ConfigEntry)
 
 	Bucket = UE::DerivedData::FCacheBucket(BucketName);
 
+	InitializeCache(ConfigEntry);
+
 	return true;	
+}
+
+void FDDCBackend::InitializeCache(const FString& ConfigEntry)
+{
+	FString GraphNameOrConfig;
+	FParse::Value(*ConfigEntry, TEXT("Graph="), GraphNameOrConfig);
+
+	FString ReuseGlobalGraphsValue;
+	FParse::Value(*ConfigEntry, TEXT("ReuseGlobalGraphs="), ReuseGlobalGraphsValue);
+
+	TArray<FString> ReuseGlobalGraphs;
+	ReuseGlobalGraphsValue.ParseIntoArray(ReuseGlobalGraphs, TEXT(","));
+	for (FString& GraphName : ReuseGlobalGraphs)
+	{
+		GraphName.TrimStartAndEndInline();
+	}
+
+	// Inline graph configs contain separators so the whole value is read up to the next whitespace.
+	const TCHAR* CmdLine = FCommandLine::Get();
+	FString CmdLineGraphNameOrConfig;
+	if (FParse::Value(CmdLine, TEXT("-VADDCGraph="), CmdLineGraphNameOrConfig, /*bShouldStopOnSeparator*/ false))
+	{
+		UE_LOGF(LogVirtualization, Display, "[%ls] DDC graph overridden from the cmdline: '%ls'", *GetDebugName(), *CmdLineGraphNameOrConfig);
+		GraphNameOrConfig = MoveTemp(CmdLineGraphNameOrConfig);
+
+		// A graph chosen on the command line is always used, whichever graph the global cache was created from.
+		ReuseGlobalGraphs.Reset();
+	}
+
+	if (GraphNameOrConfig.IsEmpty())
+	{
+		UE_LOGF(LogVirtualization, Log, "[%ls] No DDC graph set, using the global DDC cache", *GetDebugName());
+		return;
+	}
+
+	// Inline configs are never treated as matching the global graph, even if their content is the same, because
+	// the global graph name does not show the inline store settings that can make two graphs behave differently.
+	const bool bIsInlineConfig = GraphNameOrConfig.StartsWith(TEXT("("));
+
+	// Off the main thread we must not create the global cache, so only a cache that already exists is checked.
+	const bool bIsOnMainThread = IsInGameThread();
+	FDerivedDataCacheInterface* GlobalCache = bIsOnMainThread ? GetDerivedDataCache() : TryGetDerivedDataCache();
+
+	if (!bIsInlineConfig && GlobalCache != nullptr && GraphNameOrConfig.Equals(GlobalCache->GetGraphName(), ESearchCase::IgnoreCase))
+	{
+		UE_LOGF(LogVirtualization, Display, "[%ls] DDC graph '%ls' is shared with the global DDC cache", *GetDebugName(), *GraphNameOrConfig);
+		return;
+	}
+
+	if (GlobalCache != nullptr && !ReuseGlobalGraphs.IsEmpty())
+	{
+		const FString GlobalGraphName = GlobalCache->GetGraphName();
+		const bool bReuseGlobalGraph = ReuseGlobalGraphs.ContainsByPredicate([&GlobalGraphName](const FString& GraphName)
+			{
+				return GraphName.Equals(GlobalGraphName, ESearchCase::IgnoreCase);
+			});
+
+		if (bReuseGlobalGraph)
+		{
+			UE_LOGF(LogVirtualization, Display, "[%ls] Global DDC graph '%ls' is in ReuseGlobalGraphs, using the global DDC cache instead of DDC graph '%ls'",
+				*GetDebugName(), *GlobalGraphName, *GraphNameOrConfig);
+			return;
+		}
+	}
+
+	// UE::DerivedData::CreateCache must be called from the main thread once the config system is ready.
+	if (!bIsOnMainThread)
+	{
+		UE_LOGF(LogVirtualization, Warning, "[%ls] DDC graph '%ls' was not created because the backend was not initialized on the main thread, falling back to the global DDC cache",
+			*GetDebugName(), *GraphNameOrConfig);
+		return;
+	}
+
+	if (GlobalCache == nullptr || GConfig == nullptr || !GConfig->IsReadyForUse())
+	{
+		UE_LOGF(LogVirtualization, Warning, "[%ls] DDC graph '%ls' was not created because the DDC is not available, falling back to the global DDC cache",
+			*GetDebugName(), *GraphNameOrConfig);
+		return;
+	}
+
+	if (!bIsInlineConfig)
+	{
+		TStringBuilder<256> GraphConfig;
+		if (!UE::DerivedData::TryFindCacheGraphConfig(GraphNameOrConfig, GraphConfig))
+		{
+			UE_LOGF(LogVirtualization, Warning, "[%ls] DDC graph '%ls' was not created because it is not in [DerivedDataCacheGraphs], falling back to the global DDC cache",
+				*GetDebugName(), *GraphNameOrConfig);
+			return;
+		}
+	}
+
+	DedicatedCache.Reset(UE::DerivedData::CreateCache(GraphNameOrConfig));
+
+	if (DedicatedCache.IsValid())
+	{
+		UE_LOGF(LogVirtualization, Display, "[%ls] Created dedicated DDC graph '%ls'", *GetDebugName(), *GraphNameOrConfig);
+	}
+	else
+	{
+		UE_LOGF(LogVirtualization, Warning, "[%ls] DDC graph '%ls' failed to create, falling back to the global DDC cache",
+			*GetDebugName(), *GraphNameOrConfig);
+	}
+}
+
+UE::DerivedData::ICache& FDDCBackend::GetCache() const
+{
+	if (DedicatedCache.IsValid())
+	{
+		return *DedicatedCache;
+	}
+
+	return UE::DerivedData::GetCache();
 }
 
 IVirtualizationBackend::EConnectionStatus FDDCBackend::OnConnect()
@@ -79,7 +209,7 @@ bool FDDCBackend::PushData(TArrayView<FPushRequest> Requests, EPushFlags Flags)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FDDCBackend::PushData);
 
-	UE::DerivedData::ICache& Cache = UE::DerivedData::GetCache();
+	UE::DerivedData::ICache& Cache = GetCache();
 
 	UE::DerivedData::FRequestOwner Owner(UE::DerivedData::EPriority::Normal);
 
@@ -137,7 +267,7 @@ bool FDDCBackend::PullData(TArrayView<FPullRequest> Requests, EPullFlags Flags, 
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FDDCBackend::PullData);
 
-	UE::DerivedData::ICache& Cache = UE::DerivedData::GetCache();
+	UE::DerivedData::ICache& Cache = GetCache();
 
 	UE::DerivedData::FRequestOwner Owner(UE::DerivedData::EPriority::Normal);
 
@@ -171,7 +301,7 @@ bool FDDCBackend::DoesPayloadExist(const FIoHash& Id)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FDDCBackend::DoesPayloadExist);
 
-	UE::DerivedData::ICache& Cache = UE::DerivedData::GetCache();
+	UE::DerivedData::ICache& Cache = GetCache();
 
 	UE::DerivedData::FCacheKey Key;
 	Key.Bucket = Bucket;
