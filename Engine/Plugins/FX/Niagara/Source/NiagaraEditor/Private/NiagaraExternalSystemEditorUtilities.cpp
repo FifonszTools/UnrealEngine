@@ -439,6 +439,19 @@ namespace
 
 		return bSuccess;
 	}
+
+	/** Reads a user variable's default in the float layout of its type. A Position keeps a double FVector, which the store reads at full precision. */
+	void GetUserVariableDefault(const FNiagaraExt_UserVariable& Variable, FNiagaraVariant& OutValue, FNiagaraExternalEditContext& Context)
+	{
+		if (Variable.Type == FNiagaraTypeDefinition::GetPositionDef())
+		{
+			Variable.DefaultValue.Get(OutValue, Context);
+		}
+		else
+		{
+			Variable.DefaultValue.Get(Variable.Type, OutValue, Context);
+		}
+	}
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -2267,10 +2280,12 @@ bool UNiagaraExternalEditUtilities::CanAddUserVariable(UNiagaraSystem* System, c
 	}
 
 	FNiagaraVariant DefaultValue;
-	Variable.DefaultValue.Get(DefaultValue, Context);
+	GetUserVariableDefault(Variable, DefaultValue, Context);
 	if (!DefaultValue.IsValidParameterValue(Variable.Type))
 	{
-		Context.Error(FText::Format(NSLOCTEXT("NiagaraExternalEdit", "UserVariable_Add_WrongDefault", "Cannot add user variable '{0}': its default value is not a {1}."), FText::FromName(Variable.Name), Variable.Type.GetNameText()));
+		// Name both structs: Niagara displays Vector3f as Vector, which also names the CoreUObject double vector.
+		const UObject* ExpectedType = Variable.Type.IsEnum() ? static_cast<const UObject*>(Variable.Type.GetEnum()) : Variable.Type.GetStruct();
+		Context.Error(FText::Format(NSLOCTEXT("NiagaraExternalEdit", "UserVariable_Add_WrongDefault", "Cannot add user variable '{0}': its default value is a {1}, and its type needs a {2}."), FText::FromName(Variable.Name), FText::FromString(GetPathNameSafe(Variable.DefaultValue.GetScriptStruct())), FText::FromString(GetPathNameSafe(ExpectedType))));
 		return false;
 	}
 
@@ -2310,7 +2325,7 @@ void UNiagaraExternalEditUtilities::AddUserVariable(UNiagaraSystem* System, cons
 	FNiagaraVariableBase Var(Variable.Type, Variable.Name);
 	FNiagaraUserRedirectionParameterStore::MakeUserVariable(Var);
 	FNiagaraVariant DefaultValue;
-	Variable.DefaultValue.Get(DefaultValue, Context);
+	GetUserVariableDefault(Variable, DefaultValue, Context);
 
 	// The shared operations copy a data interface default into the system's own instance, which the store setter cannot do.
 	const FScopedTransaction Transaction(LOCTEXT("ExternalAddUserVariable", "External System Add User Variable"));
