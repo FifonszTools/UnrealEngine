@@ -361,7 +361,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 	UE_API const UStaticMesh* GetGroupStaticMesh() const;
 	int32 OnISMComponentReferenceStored() { return ++ISMComponentReferencesCount; }
-	int32 OnISMComponentReferenceReleased() { ensure(ISMComponentReferencesCount >= 0); return --ISMComponentReferencesCount; }
+	int32 OnISMComponentReferenceReleased() { ensure(ISMComponentReferencesCount > 0); return --ISMComponentReferencesCount; }
 
 	void ResetAccumulatedData()
 	{

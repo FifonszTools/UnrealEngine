@@ -240,8 +240,9 @@ public:
 	MASSREPRESENTATION_API const FMassInstancedSkinnedMeshComponentSharedData* GetSharedDataForInstancedSkinnedMeshComponent(const UInstancedSkinnedMeshComponent* InstancedSkinnedMeshComponent) const;
 
 	/**
-	 * Removes all data associated with a given VisualizationIndex. Note that this is safe to do only if there are no
-	 * entities relying on this index. No entity data patching will take place. A pinned desc is removed by its last unpin.
+	 * Removes the bookkeeping associated with a given VisualizationHandle. Safe only when no entities rely on this handle,
+	 * since no entity data patching takes place. A pinned desc is removed by its last unpin. A component's shared data and
+	 * map entry stay while another desc references it, and components themselves stay registered.
 	 */
 	MASSREPRESENTATION_API void RemoveSkinnedMeshInstanceVisualDesc(const FSkinnedMeshInstanceVisualizationDescHandle VisualizationHandle);
 
@@ -298,7 +299,10 @@ protected:
 	UE_DEPRECATED(5.9, "External ID tracking is no longer supported.")
 	MASSREPRESENTATION_API void HandleChangesWithExternalIDTrackingForComponent(UInstancedSkinnedMeshComponent& InstancedSkinnedMeshComponent, FMassInstancedSkinnedMeshComponentSharedData& SharedData);
 
-	/** Removes all data associated with VisualizationHandle. The caller holds write access on InstancedSkinnedMeshInfosDetector. */
+	/**
+	 * Removes the bookkeeping associated with VisualizationHandle, dropping each component's shared data and map entry once
+	 * its last referencing desc is freed while leaving components registered. Caller holds write access on InstancedSkinnedMeshInfosDetector.
+	 */
 	MASSREPRESENTATION_API void FreeSkinnedMeshInstanceVisualDesc(const FSkinnedMeshInstanceVisualizationDescHandle VisualizationHandle);
 
 	/** Resolve bone attachments for ISKM descs that specify AttachParentMeshIndex, and for entity attachments. */
@@ -349,7 +353,7 @@ protected:
 	/** Indices to InstancedSkinnedMeshInfos that have been released and can be reused */
 	TArray<FSkinnedMeshInstanceVisualizationDescHandle> InstancedSkinnedMeshInfosFreeIndices;
 
-	/** Mapping from InstancedSkinnedMeshComponent (indicated by FInstancedSkinnedMeshComponentSharedDataKey) to corresponding SkinnedMeshInstanceVisualizationDescHandle */
+	/** Maps each tracked component to the desc that created it. Other descs can share it, so the handle may be stale or reused while kept alive. */
 	TMap<FInstancedSkinnedMeshComponentSharedDataKey, FSkinnedMeshInstanceVisualizationDescHandle> InstancedSkinnedMeshComponentMap;
 
 	FMassInstancedSkinnedMeshComponentSharedDataMap InstancedSkinnedMeshComponentSharedData;

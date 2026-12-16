@@ -2207,7 +2207,8 @@ void UMassVisualizationComponent::UnpinSkinnedMeshInstanceVisualDesc(const FSkin
 void UMassVisualizationComponent::FreeSkinnedMeshInstanceVisualDesc(const FSkinnedMeshInstanceVisualizationDescHandle VisualizationHandle)
 {
 	FMassInstancedSkinnedMeshInfo& Info = InstancedSkinnedMeshInfos[VisualizationHandle.ToIndex()];
-	if (Info.IsValid())
+	// A built desc can have no LOD significance ranges, and it still holds a reference on each of its components.
+	if (!Info.InstancedSkinnedMeshComponents.IsEmpty())
 	{
 		TArray<FInstancedSkinnedMeshComponentSharedDataKey, TInlineAllocator<32>> RemovedChildKeys;
 		for (TWeakObjectPtr<UInstancedSkinnedMeshComponent> InstancedSkinnedMeshComponent : InstancedSkinnedMeshInfos[VisualizationHandle.ToIndex()].InstancedSkinnedMeshComponents)
@@ -2218,15 +2219,20 @@ void UMassVisualizationComponent::FreeSkinnedMeshInstanceVisualDesc(const FSkinn
 				continue;
 			}
 
-			const bool bValidKey = InstancedSkinnedMeshComponentMap.Contains(InstancedSkinnedMeshComponent.Get());
-			checkf(bValidKey, TEXT("Failed to find Instanced Mesh in InstancedSkinnedMeshComponentMap, path: %s"), *InstancedSkinnedMeshComponent->GetPathName());
-			if (bValidKey)
+			// Mesh entries with the same GetTypeHash, in this or other descs, share this component, so only its last user
+			// drops its shared data. The component itself stays registered.
+			FMassInstancedSkinnedMeshComponentSharedData* const SharedData =
+				InstancedSkinnedMeshComponentSharedData.Find(InstancedSkinnedMeshComponent.Get());
+			if (SharedData && SharedData->OnInstancedSkinnedMeshComponentReferenceReleased() > 0)
 			{
-				const FSkinnedMeshInstanceVisualizationDescHandle StoredVisualizationDescHandle = InstancedSkinnedMeshComponentMap.FindAndRemoveChecked(InstancedSkinnedMeshComponent.Get());
-				ensure(StoredVisualizationDescHandle == VisualizationHandle);
+				continue;
 			}
 
-			if (FMassInstancedSkinnedMeshComponentSharedData* SharedData = InstancedSkinnedMeshComponentSharedData.Find(InstancedSkinnedMeshComponent.Get()))
+			const bool bValidKey = InstancedSkinnedMeshComponentMap.Remove(InstancedSkinnedMeshComponent.Get()) > 0;
+			checkf(bValidKey, TEXT("Failed to find Instanced Mesh in InstancedSkinnedMeshComponentMap, path: %s"),
+				*InstancedSkinnedMeshComponent->GetPathName());
+
+			if (SharedData)
 			{
 				FMassInstancedSkinnedMeshComponentSharedData::FEntityToTrackIdMap& TrackMap = SharedData->GetMutableEntityToTrackMap();
 				TArray<FMassEntityHandle> TrackedEntities;
@@ -2257,7 +2263,7 @@ void UMassVisualizationComponent::FreeSkinnedMeshInstanceVisualDesc(const FSkinn
 			InstancedSkinnedMeshComponentSharedData.Remove(InstancedSkinnedMeshComponent.Get());
 		}
 
-		// Parents in other descs can list these children.
+		// Surviving parents, including this desc's shared ones, can list these children.
 		if (!RemovedChildKeys.IsEmpty())
 		{
 			for (int32 SharedDataIndex = 0; SharedDataIndex < InstancedSkinnedMeshComponentSharedData.Num(); ++SharedDataIndex)

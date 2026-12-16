@@ -49,7 +49,7 @@ protected:
 
 	/**
 	 * A desc of ParentAssets followed by ChildAsset, which attaches to AttachBoneName on ParentAssets[ParentMeshIndex].
-	 * Equal mesh entries share one component across descs.
+	 * Mesh entries with the same GetTypeHash share one component across descs.
 	 */
 	FSkinnedMeshInstanceVisualizationDescHandle RegisterDesc(
 		TConstArrayView<USkinnedAsset*> ParentAssets,
@@ -337,29 +337,36 @@ IMPLEMENT_AI_INSTANT_TEST_WITH_FLAGS(FAttachmentChildWithoutSocketDrainsQueueTes
 	, "System.Mass.Representation.Attachment.ChildWithoutSocketDrainsQueue", WorldTestFlags);
 
 
-/** A child component shared by two descs, whose removal with one desc must leave no key on the other desc's parent. */
+/** A parent component shared by two descs, which must drop the key of a child freed with one desc and keep the other desc's child. */
 struct FAttachmentRemovedDescPrunesChildKeysTest : FRepresentationAttachmentTestBase
 {
 	virtual bool InstantTest() override
 	{
 		const int32 ParentMeshIndex = 0;
-		USkinnedAsset* const ChildMesh = NewAutoDestroyObject<USkeletalMesh>();
-		USkinnedAsset* const RemovedParentMeshes[] = { MakeTransientMeshWithBone(AttachBoneName) };
-		USkinnedAsset* const KeptParentMeshes[] = { MakeTransientMeshWithBone(AttachBoneName) };
-		const FSkinnedMeshInstanceVisualizationDescHandle RemovedHandle = RegisterDesc(RemovedParentMeshes, ChildMesh, ParentMeshIndex);
-		const FSkinnedMeshInstanceVisualizationDescHandle KeptHandle = RegisterDesc(KeptParentMeshes, ChildMesh, ParentMeshIndex);
+		const int32 ChildMeshIndex = 1;
+		USkinnedAsset* const SharedParentMeshes[] = { MakeTransientMeshWithBone(AttachBoneName) };
+		const FSkinnedMeshInstanceVisualizationDescHandle RemovedHandle =
+			RegisterDesc(SharedParentMeshes, NewAutoDestroyObject<USkeletalMesh>(), ParentMeshIndex);
+		const FSkinnedMeshInstanceVisualizationDescHandle KeptHandle =
+			RegisterDesc(SharedParentMeshes, NewAutoDestroyObject<USkeletalMesh>(), ParentMeshIndex);
 		AITEST_TRUE("Setup: both descs are expected to register", RemovedHandle.IsValid() && KeptHandle.IsValid() && RemovedHandle != KeptHandle);
 		AITEST_TRUE("Setup: a frame is expected to run", RunFrame({}));
 
 		const FMassInstancedSkinnedMeshComponentSharedData* KeptParentSharedData = FindDescMeshSharedData(KeptHandle, ParentMeshIndex);
+		const FMassInstancedSkinnedMeshComponentSharedData* const KeptChildSharedData = FindDescMeshSharedData(KeptHandle, ChildMeshIndex);
 		AITEST_NOT_NULL("Setup: the kept parent is expected to have shared data", KeptParentSharedData);
-		AITEST_EQUAL("Setup: the kept parent is expected to list the shared child", KeptParentSharedData->GetAttachmentChildKeys().Num(), 1);
+		AITEST_NOT_NULL("Setup: the kept child is expected to have shared data", KeptChildSharedData);
+		AITEST_TRUE("Setup: both descs are expected to share the parent component"
+			, KeptParentSharedData == FindDescMeshSharedData(RemovedHandle, ParentMeshIndex));
+		AITEST_EQUAL("Setup: the shared parent is expected to list both children", KeptParentSharedData->GetAttachmentChildKeys().Num(), 2);
+		const FInstancedSkinnedMeshComponentSharedDataKey KeptChildKey(KeptChildSharedData->GetInstancedSkinnedMeshComponent());
 
 		UMassRepresentationSubsystem& RepresentationSubsystem = *CharacterSubsystem;
 		RepresentationSubsystem.RemoveSkinnedMeshVisualizationDesc(RemovedHandle);
 		KeptParentSharedData = FindDescMeshSharedData(KeptHandle, ParentMeshIndex);
 		AITEST_NOT_NULL("The kept parent is expected to keep its shared data", KeptParentSharedData);
-		AITEST_TRUE("The kept parent is expected to drop the removed child's key", KeptParentSharedData->GetAttachmentChildKeys().IsEmpty());
+		AITEST_EQUAL("The kept parent is expected to drop the removed child's key", KeptParentSharedData->GetAttachmentChildKeys().Num(), 1);
+		AITEST_TRUE("The kept parent is expected to keep the kept child's key", KeptParentSharedData->GetAttachmentChildKeys()[0] == KeptChildKey);
 		return true;
 	}
 };
@@ -483,6 +490,224 @@ struct FRepresentationLookupBuildsUnbuiltDescTest : FRepresentationAttachmentTes
 };
 IMPLEMENT_AI_INSTANT_TEST_WITH_FLAGS(FRepresentationLookupBuildsUnbuiltDescTest
 	, "System.Mass.Representation.Desc.LookupBuildsUnbuiltDesc", WorldTestFlags);
+
+
+/** Descs with distinct parents that share their child component, as mesh entries with the same GetTypeHash do. The first desc builds it. */
+struct FRepresentationSharedComponentTestBase : FRepresentationAttachmentTestBase
+{
+protected:
+	static constexpr int32 ParentMeshIndex = 0;
+	static constexpr int32 ChildMeshIndex = 1;
+
+	USkinnedAsset* SharedChildMesh = nullptr;
+
+	FSkinnedMeshInstanceVisualizationDescHandle RegisterSharingDesc()
+	{
+		if (SharedChildMesh == nullptr)
+		{
+			SharedChildMesh = NewAutoDestroyObject<USkeletalMesh>();
+		}
+		USkinnedAsset* const ParentMeshes[] = { MakeTransientMeshWithBone(AttachBoneName) };
+		return RegisterDesc(ParentMeshes, SharedChildMesh, ParentMeshIndex);
+	}
+
+	const FMassInstancedSkinnedMeshComponentSharedData* FindComponentSharedData(const UInstancedSkinnedMeshComponent* Component) const
+	{
+		const UMassVisualizationComponent* const VisualizationComponent = CharacterSubsystem->GetVisualizationComponent();
+		return VisualizationComponent ? VisualizationComponent->GetSharedDataForInstancedSkinnedMeshComponent(Component) : nullptr;
+	}
+};
+
+
+struct FRepresentationFreeKeepsComponentSharedWithLiveDescTest : FRepresentationSharedComponentTestBase
+{
+	virtual bool InstantTest() override
+	{
+		const FSkinnedMeshInstanceVisualizationDescHandle FreedHandle = RegisterSharingDesc();
+		const FSkinnedMeshInstanceVisualizationDescHandle KeptHandle = RegisterSharingDesc();
+		AITEST_TRUE("Setup: both descs are expected to register", FreedHandle.IsValid() && KeptHandle.IsValid() && FreedHandle != KeptHandle);
+
+		const FMassEntityHandle KeptEntity = CreateTestEntity();
+		const FPlacement Frame[] = { { KeptHandle, KeptEntity } };
+		AITEST_TRUE("Setup: the first frame is expected to place the kept entity", RunFrame(Frame));
+		FMassInstancedSkinnedMeshComponentSharedData* const SharedChild = FindDescMeshSharedData(KeptHandle, ChildMeshIndex);
+		AITEST_NOT_NULL("Setup: the kept child is expected to have shared data", SharedChild);
+		AITEST_TRUE("Setup: both descs are expected to share the child component"
+			, SharedChild == FindDescMeshSharedData(FreedHandle, ChildMeshIndex));
+		const UInstancedSkinnedMeshComponent* const ChildComponent = SharedChild->GetInstancedSkinnedMeshComponent();
+		AITEST_NOT_NULL("Setup: the shared child is expected to have a component", ChildComponent);
+		const FInstancedSkinnedMeshComponentSharedDataKey SharedChildKey(ChildComponent);
+		const FMassInstancedSkinnedMeshComponentSharedData* KeptParent = FindDescMeshSharedData(KeptHandle, ParentMeshIndex);
+		AITEST_NOT_NULL("Setup: the kept parent is expected to have shared data", KeptParent);
+		AITEST_TRUE("Setup: the kept parent is expected to list the shared child", KeptParent->GetAttachmentChildKeys().Contains(SharedChildKey));
+		const FPrimitiveInstanceId ChildInstance = FindInstanceId(KeptHandle, ChildMeshIndex, KeptEntity);
+		AITEST_TRUE("Setup: the kept entity is expected to have a child instance", ChildInstance.IsValid());
+		const int32 InstanceCount = ChildComponent->GetInstanceCount();
+		const int32 StandInTrackId = 7;
+		bool bAlreadyPresent = false;
+		SharedChild->GetMutableEntityToTrackMap().FindOrAddId(KeptEntity, StandInTrackId, bAlreadyPresent);
+		AITEST_FALSE("Setup: the kept entity is expected to hold no track yet", bAlreadyPresent);
+
+		UMassRepresentationSubsystem& RepresentationSubsystem = *CharacterSubsystem;
+		RepresentationSubsystem.RemoveSkinnedMeshVisualizationDesc(FreedHandle);
+		const FMassInstancedSkinnedMeshComponentSharedData* const KeptChild = FindDescMeshSharedData(KeptHandle, ChildMeshIndex);
+		AITEST_NOT_NULL("The kept desc is expected to keep the shared child's data", KeptChild);
+		AITEST_TRUE("The kept desc is expected to keep the same child component"
+			, KeptChild->GetInstancedSkinnedMeshComponent() == ChildComponent);
+		AITEST_TRUE("The visualization component is expected to keep tracking the child component"
+			, FindComponentSharedData(ChildComponent) == KeptChild);
+		AITEST_EQUAL("The child component is expected to keep its instances", ChildComponent->GetInstanceCount(), InstanceCount);
+		AITEST_TRUE("The kept entity is expected to keep its child instance"
+			, FindInstanceId(KeptHandle, ChildMeshIndex, KeptEntity) == ChildInstance);
+		KeptParent = FindDescMeshSharedData(KeptHandle, ParentMeshIndex);
+		AITEST_NOT_NULL("The kept parent is expected to keep its shared data", KeptParent);
+		AITEST_TRUE("The kept parent is expected to keep listing the shared child", KeptParent->GetAttachmentChildKeys().Contains(SharedChildKey));
+		const int32* const KeptTrackId = KeptChild->GetEntityToTrackMap().Find(KeptEntity);
+		AITEST_TRUE("The kept entity is expected to keep its track", KeptTrackId != nullptr && *KeptTrackId == StandInTrackId);
+		// No transform provider allocated the stand-in id, so it must not reach DeallocateTrack.
+		FindDescMeshSharedData(KeptHandle, ChildMeshIndex)->GetMutableEntityToTrackMap().Remove(KeptEntity);
+
+		AITEST_TRUE("A later frame is expected to place the kept entity", RunFrame(Frame));
+		AITEST_TRUE("The child instance is expected to survive a later frame"
+			, FindInstanceId(KeptHandle, ChildMeshIndex, KeptEntity) == ChildInstance);
+		AITEST_EQUAL("The child component is expected to keep its instance count", ChildComponent->GetInstanceCount(), InstanceCount);
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST_WITH_FLAGS(FRepresentationFreeKeepsComponentSharedWithLiveDescTest
+	, "System.Mass.Representation.Desc.FreeKeepsComponentSharedWithLiveDesc", WorldTestFlags);
+
+
+struct FRepresentationFreeingAllSharingDescsDropsSharedDataTest : FRepresentationSharedComponentTestBase
+{
+	virtual bool InstantTest() override
+	{
+		const FSkinnedMeshInstanceVisualizationDescHandle FirstHandle = RegisterSharingDesc();
+		const FSkinnedMeshInstanceVisualizationDescHandle SecondHandle = RegisterSharingDesc();
+		AITEST_TRUE("Setup: both descs are expected to register"
+			, FirstHandle.IsValid() && SecondHandle.IsValid() && FirstHandle != SecondHandle);
+		const FMassInstancedSkinnedMeshComponentSharedData* const SharedChild = FindDescMeshSharedData(SecondHandle, ChildMeshIndex);
+		AITEST_NOT_NULL("Setup: the shared child is expected to have shared data", SharedChild);
+		AITEST_TRUE("Setup: both descs are expected to share the child component"
+			, SharedChild == FindDescMeshSharedData(FirstHandle, ChildMeshIndex));
+		const UInstancedSkinnedMeshComponent* const ChildComponent = SharedChild->GetInstancedSkinnedMeshComponent();
+
+		UMassRepresentationSubsystem& RepresentationSubsystem = *CharacterSubsystem;
+		RepresentationSubsystem.RemoveSkinnedMeshVisualizationDesc(FirstHandle);
+		RepresentationSubsystem.RemoveSkinnedMeshVisualizationDesc(SecondHandle);
+		AITEST_NULL("Freeing the last desc that uses the child component is expected to drop its shared data"
+			, FindComponentSharedData(ChildComponent));
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST_WITH_FLAGS(FRepresentationFreeingAllSharingDescsDropsSharedDataTest
+	, "System.Mass.Representation.Desc.FreeingAllSharingDescsDropsSharedData", WorldTestFlags);
+
+
+/** Frees the desc that did not build the shared component first, so the building desc is its last user. */
+struct FRepresentationFreeingLaterDescFirstKeepsComponentTest : FRepresentationSharedComponentTestBase
+{
+	virtual bool InstantTest() override
+	{
+		const FSkinnedMeshInstanceVisualizationDescHandle BuildingHandle = RegisterSharingDesc();
+		const FSkinnedMeshInstanceVisualizationDescHandle LaterHandle = RegisterSharingDesc();
+		AITEST_TRUE("Setup: both descs are expected to register"
+			, BuildingHandle.IsValid() && LaterHandle.IsValid() && BuildingHandle != LaterHandle);
+		const FMassInstancedSkinnedMeshComponentSharedData* const SharedChild = FindDescMeshSharedData(BuildingHandle, ChildMeshIndex);
+		AITEST_NOT_NULL("Setup: the shared child is expected to have shared data", SharedChild);
+		AITEST_TRUE("Setup: both descs are expected to share the child component"
+			, SharedChild == FindDescMeshSharedData(LaterHandle, ChildMeshIndex));
+		const UInstancedSkinnedMeshComponent* const ChildComponent = SharedChild->GetInstancedSkinnedMeshComponent();
+
+		UMassRepresentationSubsystem& RepresentationSubsystem = *CharacterSubsystem;
+		RepresentationSubsystem.RemoveSkinnedMeshVisualizationDesc(LaterHandle);
+		const FMassInstancedSkinnedMeshComponentSharedData* const BuildingChild = FindDescMeshSharedData(BuildingHandle, ChildMeshIndex);
+		AITEST_NOT_NULL("The building desc is expected to keep the shared child's data", BuildingChild);
+		AITEST_TRUE("The building desc is expected to keep the same child component"
+			, BuildingChild->GetInstancedSkinnedMeshComponent() == ChildComponent);
+
+		RepresentationSubsystem.RemoveSkinnedMeshVisualizationDesc(BuildingHandle);
+		AITEST_NULL("Freeing the building desc last is expected to drop the child's shared data", FindComponentSharedData(ChildComponent));
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST_WITH_FLAGS(FRepresentationFreeingLaterDescFirstKeepsComponentTest
+	, "System.Mass.Representation.Desc.FreeingLaterDescFirstKeepsComponent", WorldTestFlags);
+
+
+/** A desc whose meshes all use one LOD significance builds no significance ranges, and still releases the component it shares. */
+struct FRepresentationDescWithoutLODRangesReleasesSharedComponentTest : FRepresentationSharedComponentTestBase
+{
+	virtual bool InstantTest() override
+	{
+		const FSkinnedMeshInstanceVisualizationDescHandle RangedHandle = RegisterSharingDesc();
+		AITEST_TRUE("Setup: the ranged desc is expected to register", RangedHandle.IsValid());
+		const FMassInstancedSkinnedMeshComponentSharedData* const SharedChild = FindDescMeshSharedData(RangedHandle, ChildMeshIndex);
+		AITEST_NOT_NULL("Setup: the shared child is expected to have shared data", SharedChild);
+		const UInstancedSkinnedMeshComponent* const ChildComponent = SharedChild->GetInstancedSkinnedMeshComponent();
+
+		const float SingleLODSignificance = static_cast<float>(EMassLOD::High);
+		FSkinnedMeshInstanceVisualizationDesc Desc;
+		FMassSkinnedMeshInstanceVisualizationMeshDesc& ParentDesc = Desc.Meshes.AddDefaulted_GetRef();
+		ParentDesc.Asset = MakeTransientMeshWithBone(AttachBoneName);
+		FMassSkinnedMeshInstanceVisualizationMeshDesc& ChildDesc = Desc.Meshes.AddDefaulted_GetRef();
+		ChildDesc.Asset = SharedChildMesh;
+		ChildDesc.AttachParentMeshIndex = ParentMeshIndex;
+		ChildDesc.AttachSocketName = AttachBoneName;
+		for (FMassSkinnedMeshInstanceVisualizationMeshDesc& MeshDesc : Desc.Meshes)
+		{
+			MeshDesc.MinLODSignificance = SingleLODSignificance;
+			MeshDesc.MaxLODSignificance = SingleLODSignificance;
+		}
+		UMassRepresentationSubsystem& RepresentationSubsystem = *CharacterSubsystem;
+		const FSkinnedMeshInstanceVisualizationDescHandle RangelessHandle = RepresentationSubsystem.FindOrAddSkinnedMeshVisualizationDesc(Desc);
+		AITEST_TRUE("Setup: the rangeless desc is expected to register", RangelessHandle.IsValid() && RangelessHandle != RangedHandle);
+		AITEST_EQUAL("Setup: the rangeless desc is expected to have no LOD significance ranges"
+			, RepresentationSubsystem.GetMutableInstancedSkinnedMeshInfos()[RangelessHandle.ToIndex()].GetLODSignificanceRangesNum(), 0);
+
+		RepresentationSubsystem.RemoveSkinnedMeshVisualizationDesc(RangedHandle);
+		AITEST_NOT_NULL("The rangeless desc is expected to keep the shared child's data after the ranged desc is freed"
+			, FindComponentSharedData(ChildComponent));
+
+		RepresentationSubsystem.RemoveSkinnedMeshVisualizationDesc(RangelessHandle);
+		AITEST_NULL("Freeing the rangeless desc last is expected to drop the child's shared data", FindComponentSharedData(ChildComponent));
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST_WITH_FLAGS(FRepresentationDescWithoutLODRangesReleasesSharedComponentTest
+	, "System.Mass.Representation.Desc.DescWithoutLODRangesReleasesSharedComponent", WorldTestFlags);
+
+
+/** A desc registered after a pinned desc's removal shares its component, and the last unpin frees the pinned desc. */
+struct FRepresentationLastUnpinKeepsComponentOfLaterDescTest : FRepresentationSharedComponentTestBase
+{
+	virtual bool InstantTest() override
+	{
+		UMassRepresentationSubsystem& RepresentationSubsystem = *CharacterSubsystem;
+		const FSkinnedMeshInstanceVisualizationDescHandle PinnedHandle = RegisterSharingDesc();
+		AITEST_TRUE("Setup: the pinned desc is expected to register", PinnedHandle.IsValid());
+		RepresentationSubsystem.PinSkinnedMeshVisualizationDesc(PinnedHandle);
+		RepresentationSubsystem.RemoveSkinnedMeshVisualizationDesc(PinnedHandle);
+
+		const FSkinnedMeshInstanceVisualizationDescHandle LaterHandle = RegisterSharingDesc();
+		AITEST_TRUE("Setup: the later desc is expected to register", LaterHandle.IsValid() && LaterHandle != PinnedHandle);
+		const FMassInstancedSkinnedMeshComponentSharedData* const SharedChild = FindDescMeshSharedData(LaterHandle, ChildMeshIndex);
+		AITEST_NOT_NULL("Setup: the later child is expected to have shared data", SharedChild);
+		AITEST_TRUE("Setup: both descs are expected to share the child component"
+			, SharedChild == FindDescMeshSharedData(PinnedHandle, ChildMeshIndex));
+		const UInstancedSkinnedMeshComponent* const ChildComponent = SharedChild->GetInstancedSkinnedMeshComponent();
+
+		RepresentationSubsystem.UnpinSkinnedMeshVisualizationDesc(PinnedHandle);
+		AITEST_NULL("Setup: the last unpin is expected to free the pinned desc", FindDescMeshSharedData(PinnedHandle, ParentMeshIndex));
+		const FMassInstancedSkinnedMeshComponentSharedData* const LaterChild = FindDescMeshSharedData(LaterHandle, ChildMeshIndex);
+		AITEST_NOT_NULL("The later desc is expected to keep the shared child's data", LaterChild);
+		AITEST_TRUE("The later desc is expected to keep the same child component"
+			, LaterChild->GetInstancedSkinnedMeshComponent() == ChildComponent);
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST_WITH_FLAGS(FRepresentationLastUnpinKeepsComponentOfLaterDescTest
+	, "System.Mass.Representation.Desc.LastUnpinKeepsComponentOfLaterDesc", WorldTestFlags);
 
 
 /** A body desc and a separate child desc joined per entity through UMassVisualizationComponent::SetEntityAttachment. */
