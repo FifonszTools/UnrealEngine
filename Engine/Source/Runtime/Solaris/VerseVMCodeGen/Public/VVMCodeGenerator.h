@@ -101,6 +101,12 @@ public:
 	CCodeResult(FRegisterIndex Register)
 		: Tag(ECodeResultTag::RegisterIndex)
 		, Index(Register.Index) {}
+	CCodeResult(FValueOperand Operand)
+		: Tag(Operand.IsRegister() ? ECodeResultTag::RegisterIndex : ECodeResultTag::ConstantIndex)
+		, Index(Operand.IsRegister() ? Operand.AsRegister().Index : Operand.AsConstant().Index)
+	{
+		checkSlow(Operand);
+	}
 
 	bool IsVoid() const { return Tag == ECodeResultTag::Void; }
 	bool IsValue() const { return Tag == ECodeResultTag::Value; }

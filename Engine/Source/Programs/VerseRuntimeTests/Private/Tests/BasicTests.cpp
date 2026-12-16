@@ -4777,7 +4777,7 @@ void FVerseVMBasicTestFixture::Define()
 				Emitter.Call(
 					ScratchRegister, RetryOnceBlockConstant, TArray<FValueOperand>{PlaceholderRegister},
 					TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bCalleeYields*/ false);
-				Emitter.Move(PlaceholderRegister, ArgumentRegister);
+				Emitter.Unify(PlaceholderRegister, ArgumentRegister);
 				Emitter.Add(ResultRegister, ArgumentRegister, FiveConstant);
 				Emitter.Return(ResultRegister);
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -4819,7 +4819,7 @@ void FVerseVMBasicTestFixture::Define()
 				Emitter.Call(
 					ScratchRegister, RetryOnceBlockConstant, TArray<FValueOperand>{PlaceholderRegister},
 					TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bCalleeYields*/ false);
-				Emitter.Move(PlaceholderRegister, FiveConstant);
+				Emitter.Unify(PlaceholderRegister, FiveConstant);
 				Emitter.Return(FiveConstant);
 				VFunction& Function = MakeFunction(Context, Emitter);
 

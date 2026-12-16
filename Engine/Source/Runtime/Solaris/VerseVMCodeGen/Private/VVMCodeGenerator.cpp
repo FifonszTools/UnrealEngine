@@ -296,10 +296,8 @@ AUTORTFM_DISABLE static CCodeResult EmitComparableEqualOp(
 	const VIntrinsics& Intrinsics)
 {
 	checkSlow(Arguments.Num() == 2);
-	const FRegisterIndex Result = Emitter.AllocateRegister(Location);
-	Emitter.Move(Location, Result, Arguments[0]);
-	Emitter.Move(Location, Result, Arguments[1]);
-	return Result;
+	Emitter.Unify(Location, Arguments[0], Arguments[1]);
+	return Arguments[0];
 }
 
 template <typename Op>
@@ -2619,7 +2617,7 @@ public:
 		Emitter.BindLabel(RhsLabel);
 		CompileEndBranchScope(Location, EndOrLabel, [&] {
 			CCodeResult Rhs = CompileExpression(*IrNode.Rhs());
-			Emitter.MoveTrailed(Location, Register, AsValueOperand(Rhs));
+			Emitter.Unify(Location, Register, AsValueOperand(Rhs));
 		});
 
 		Emitter.BindLabel(EndOrLabel);
@@ -3110,10 +3108,10 @@ public:
 						LoopCodeGenerator.CompileExpression(*SubExpr);
 					}
 					LoopCodeGenerator.PopFailureContext(Location, OldContext, GuardEndLabel);
-					LoopCodeGenerator.Emitter.Move(Location, LoopCodeGenerator.Emitter.Argument(2), LoopCodeGenerator.Emitter.AllocateConstant(GlobalTrue()));
+					LoopCodeGenerator.Emitter.Unify(Location, LoopCodeGenerator.Emitter.Argument(2), LoopCodeGenerator.Emitter.AllocateConstant(GlobalTrue()));
 					LoopCodeGenerator.Emitter.EndBranch(Location, GuardEndLabel);
 					LoopCodeGenerator.Emitter.BindLabel(DomainFailedLabel);
-					LoopCodeGenerator.Emitter.Move(Location, LoopCodeGenerator.Emitter.Argument(2), LoopCodeGenerator.Emitter.AllocateConstant(GlobalFalse()));
+					LoopCodeGenerator.Emitter.Unify(Location, LoopCodeGenerator.Emitter.Argument(2), LoopCodeGenerator.Emitter.AllocateConstant(GlobalFalse()));
 					LoopCodeGenerator.Emitter.EndBranch(Location, GuardEndLabel);
 					LoopCodeGenerator.Emitter.BindLabel(GuardEndLabel);
 					return CCodeResult{};
@@ -3150,9 +3148,8 @@ public:
 				AsValueOperand(Emitter.Self()),
 				ParentScope);
 		}
-		FRegisterIndex Task = Emitter.AllocateRegister(Location);
 		auto GetSpawnedFunction = [&]() -> VFunction& {
-			const uint32 NumParams = 2;
+			const uint32 NumParams = 1;
 			const uint32 NumNamedParams = 0;
 			FVmCodeGeneratorImpl SpawnCodeGenerator = MakeNested(VUniqueString::New(Config.Context, "__SpawnedFunction__"), Location, NumParams, NumNamedParams);
 			SpawnCodeGenerator.Emitter.MarkCompilerGenerated();
@@ -3160,15 +3157,15 @@ public:
 			FRegisterIndex NoRegister = SpawnCodeGenerator.Emitter.NoRegister();
 			SpawnCodeGenerator.CompileTaskBody(Location, NoRegister, NoRegister, FValueOperand(), FValueOperand(), [&] {
 				FRegisterIndex InnerLoopFunction = SpawnCodeGenerator.Emitter.Argument(0);
-				FRegisterIndex InnerTask = SpawnCodeGenerator.Emitter.Argument(1);
-				SpawnCodeGenerator.Emitter.SelfTask(Location, InnerTask);
+				FRegisterIndex CurrentTask = SpawnCodeGenerator.Emitter.AllocateRegister(Location);
+				SpawnCodeGenerator.Emitter.SelfTask(Location, CurrentTask);
 
 				SpawnCodeGenerator.Emitter.CallTask(
 					Location,
 					SpawnCodeGenerator.Emitter.AllocateRegister(Location),
-					/*Parent*/ InnerTask,
+					/*Parent*/ CurrentTask,
 					InnerLoopFunction,
-					TArray<FValueOperand>{InnerLoopFunction, InnerTask, SpawnCodeGenerator.Emitter.AllocateConstant(GlobalTrue())});
+					TArray<FValueOperand>{InnerLoopFunction, CurrentTask, SpawnCodeGenerator.Emitter.AllocateConstant(GlobalTrue())});
 				FOpEmitter::FLabel ResumeLabel = SpawnCodeGenerator.Emitter.AllocateLabel();
 				SpawnCodeGenerator.Emitter.Yield(Location, ResumeLabel);
 				SpawnCodeGenerator.Emitter.BindLabel(ResumeLabel);
@@ -3178,12 +3175,13 @@ public:
 			return VFunction::New(Config.Context, VValue(SpawnCodeGenerator.MakeProcedure()), /*Self*/ VValue());
 		};
 
+		FRegisterIndex Task = Emitter.AllocateRegister(Location);
 		Emitter.CallTask(
 			Location,
-			Emitter.AllocateRegister(Location),
+			Task,
 			/*Parent*/ FValueOperand(),
 			Emitter.AllocateConstant(GetSpawnedFunction()),
-			/*Arguments*/ TArray<FValueOperand>{LoopFunction, Task});
+			/*Arguments*/ TArray<FValueOperand>{LoopFunction});
 		return Task;
 	}
 
@@ -3360,7 +3358,9 @@ public:
 			VersePathData);
 		CodeGenerator.CompileParameters(Function);
 		CodeGenerator.CompileFunctionBody(Function);
-		CompileClosure(Location, Result, CodeGenerator.MakeProcedure(), CompileSelf(Location), Function);
+		FRegisterIndex Closure = Emitter.AllocateRegister(Location);
+		CompileClosure(Location, Closure, CodeGenerator.MakeProcedure(), CompileSelf(Location), Function);
+		Emitter.Unify(Location, Result, Closure);
 		return Result;
 	}
 
@@ -3541,7 +3541,7 @@ public:
 		Emitter.Freeze(Location, FrozenLeft, MeltedLeft);
 		FOpEmitter::FLabel ElseLabel = Emitter.AllocateLabel();
 		auto OldContext = PushFailureContext(Location, ElseLabel);
-		Emitter.MoveNonComparable(Location, FrozenLeft, AsValueOperand(FrozenRight));
+		Emitter.UnifyNonComparable(Location, FrozenLeft, AsValueOperand(FrozenRight));
 		FOpEmitter::FLabel EndLabel = Emitter.AllocateLabel();
 		PopFailureContext(Location, OldContext, EndLabel);
 		Emitter.Jump(Location, BeginLabel);
@@ -3561,18 +3561,18 @@ public:
 	}
 
 	// F(ExtraArgs...) := Right(ExtraArgs...)
-	// Loop(Loop, F, Task, ExtraArgs...) :=
+	// Loop(Task, Loop, F, ExtraArgs...) :=
 	//   loop:
-	//     X := await_next_set. F(ExtraArgs...)
+	//     X := await. F(ExtraArgs...)
 	//     Y := Freeze(Get(ExtraArgs...))
 	//     if (Y <> X):
 	//       break
-	//   branch(Task). Loop(Loop, F, Task, ExtraArgs...)
+	//   branch(Task). Loop(Task, Loop, F, ExtraArgs...)
 	//   Set(Melt(X), Task, ExtraArgs...)
 	// X := F()
-	// spawn:
-	//   Task := SelfTask
-	//   branch(Task). Loop(Loop, F, Task, ExtraArgs...)
+	// Task := spawn:
+	//   CurrentTask := SelfTask
+	//   branch(CurrentTask). Loop(CurrentTask, Loop, F, ExtraArgs...)
 	//   yield
 	// Set(Melt(X), Task, ExtraArgs...)
 	// X
@@ -3636,8 +3636,8 @@ public:
 						LoopCodeGenerator.Emitter.CallTask(
 							Location,
 							LoopCodeGenerator.Emitter.AllocateRegister(Location),
-							/*Parent*/ LoopCodeGenerator.Emitter.Argument(2),
-							/*Callee*/ LoopCodeGenerator.Emitter.Argument(0),
+							/*Parent*/ LoopCodeGenerator.Emitter.Argument(0),
+							/*Callee*/ LoopCodeGenerator.Emitter.Argument(1),
 							::MoveTemp(Arguments));
 						LoopCodeGenerator.InvokeWithArguments(
 							CompileSet,
@@ -3645,7 +3645,7 @@ public:
 							std::make_integer_sequence<uint32, sizeof...(TExtraArgs)>{},
 							LoopCodeGenerator,
 							MeltedRight,
-							LoopCodeGenerator.Emitter.Argument(2));
+							LoopCodeGenerator.Emitter.Argument(0));
 					},
 					[&] {
 						TArray<FValueOperand> Arguments;
@@ -3659,7 +3659,7 @@ public:
 						LoopCodeGenerator.Emitter.Call(
 							Location,
 							Result,
-							LoopCodeGenerator.Emitter.Argument(1),
+							LoopCodeGenerator.Emitter.Argument(2),
 							Arguments,
 							/*NamedArguments*/ TArray<TWriteBarrier<VUniqueString>>{},
 							/*NamedArgumentValues*/ TArray<FValueOperand>{},
@@ -3677,34 +3677,19 @@ public:
 		}
 		FRegisterIndex Task = Emitter.AllocateRegister(Location);
 
-		// F(ExtraArgs...) := Right(ExtraArgs...)
-		// Loop(Loop, F, Task, ExtraArgs...) :=
-		//   loop:
-		//     X := await. F(ExtraArgs...)
-		//     Y := Freeze(Get(ExtraArgs...))
-		//     if (Y <> X):
-		//       break
-		//   branch(Task). Loop(Loop, F, Task, ExtraArgs...)
-		//   Set(Melt(X), Task, ExtraArgs...)
-		// X := F()
-		// spawn:
-		//   Task := SelfTask
-		//   branch(Task). Loop(Loop, F, Task, ExtraArgs...)
-		//   yield
-		// Set(Melt(X), Task, ExtraArgs...)
-		// X
-
 		auto GetSpawnedFunction = [&]() -> VFunction& {
-			const uint32 NumParams = 3 + sizeof...(TExtraArgs);
+			const uint32 NumParams = 2 + sizeof...(TExtraArgs);
 			const uint32 NumNamedParams = 0;
 			FVmCodeGeneratorImpl SpawnCodeGenerator = MakeNested(VUniqueString::New(Config.Context, "__SpawnedFunction__"), Location, NumParams, NumNamedParams);
 			SpawnCodeGenerator.Emitter.MarkCompilerGenerated();
 			FRegisterIndex NoRegister = SpawnCodeGenerator.Emitter.NoRegister();
 			SpawnCodeGenerator.CompileTaskBody(Location, NoRegister, NoRegister, FValueOperand(), FValueOperand(), [&] {
 				FRegisterIndex InnerLoopFunction = SpawnCodeGenerator.Emitter.Argument(0);
-				FRegisterIndex InnerTask = SpawnCodeGenerator.Emitter.Argument(2);
-				SpawnCodeGenerator.Emitter.SelfTask(Location, InnerTask);
+				FRegisterIndex CurrentTask = SpawnCodeGenerator.Emitter.AllocateRegister(Location);
+				SpawnCodeGenerator.Emitter.SelfTask(Location, CurrentTask);
 				TArray<FValueOperand> Arguments;
+				Arguments.Reserve(1 + NumParams);
+				Arguments.Push(CurrentTask);
 				for (uint32 I = 0; I < NumParams; ++I)
 				{
 					Arguments.Push(SpawnCodeGenerator.Emitter.Argument(I));
@@ -3713,7 +3698,7 @@ public:
 				SpawnCodeGenerator.Emitter.CallTask(
 					Location,
 					SpawnCodeGenerator.Emitter.AllocateRegister(Location),
-					/*Parent*/ InnerTask,
+					/*Parent*/ CurrentTask,
 					InnerLoopFunction,
 					Arguments);
 				FOpEmitter::FLabel ResumeLabel = SpawnCodeGenerator.Emitter.AllocateLabel();
@@ -3727,10 +3712,10 @@ public:
 
 		Emitter.CallTask(
 			Location,
-			Emitter.AllocateRegister(Location),
+			Task,
 			/*Parent*/ FValueOperand(),
 			Emitter.AllocateConstant(GetSpawnedFunction()),
-			/*Arguments*/ TArray<FValueOperand>{LoopFunction, RightFunction, Task, ExtraArgs...});
+			/*Arguments*/ TArray<FValueOperand>{LoopFunction, RightFunction, ExtraArgs...});
 		FRegisterIndex FrozenRight = Emitter.AllocateRegister(Location);
 		Emitter.Call(
 			Location,
@@ -4774,7 +4759,7 @@ public:
 					CCodeResult Then = CompileExpression(*IrNode.GetThenClause());
 					if (bHasResult)
 					{
-						Emitter.MoveTrailed(Location, Result.AsRegisterIndex(), AsValueOperand(Then));
+						Emitter.Unify(Location, Result.AsRegisterIndex(), AsValueOperand(Then));
 					}
 				}
 				return CCodeResult();
@@ -4787,7 +4772,7 @@ public:
 				CCodeResult Else = CompileExpression(*IrNode.GetElseClause());
 				if (bHasResult)
 				{
-					Emitter.MoveTrailed(Location, Result.AsRegisterIndex(), AsValueOperand(Else));
+					Emitter.Unify(Location, Result.AsRegisterIndex(), AsValueOperand(Else));
 				}
 			});
 		}
@@ -4993,7 +4978,7 @@ public:
 				CCodeResult Value = IteratedBody ? CompileExpression(*IteratedBody) : CCodeResult();
 				if (!Value.IsVoid())
 				{
-					Emitter.Move(Location, Result.AsRegisterIndex(), AsValueOperand(Value));
+					Emitter.Unify(Location, Result.AsRegisterIndex(), AsValueOperand(Value));
 				}
 			});
 		}
@@ -5003,7 +4988,7 @@ public:
 		{
 			FRegisterIndex ImmutableResult = Emitter.AllocateRegister(Location);
 			Emitter.InPlaceMakeImmutable(Location, ImmutableResult, MutableResult);
-			Emitter.MoveTrailed(Location, ResultRegister, ImmutableResult);
+			Emitter.Unify(Location, ResultRegister, ImmutableResult);
 			Emitter.EndBranch(Location, LoopDoneLabel);
 		}
 		else
@@ -5609,30 +5594,16 @@ public:
 			// so that we minimize the number of supensions being created.
 
 			// Unify the `VClass` result with the placeholder in the symbol table at runtime.
-			VUniqueString& Name = ToUniqueString(Config.Context, Definition.GetName());
-			FRegisterIndex ClassRegister = Emitter.AllocateRegister(Config.Context, Name, DefinitionLocation);
-			Emitter.Move(DefinitionLocation, ClassRegister, NewClassRegister);
-			Emitter.Move(DefinitionLocation, ClassRegister, AsValueOperand(Outer->Lookup(&Definition)));
-
-			FRegisterIndex ScopeRegister = Emitter.AllocateRegister(DefinitionLocation);
-			Emitter.Move(DefinitionLocation, ScopeRegister, NewScopeRegister);
-			Emitter.Move(DefinitionLocation, ScopeRegister, AsValueOperand(Outer->Lookup({&Definition, ESymbolEntryType::Scope})));
-
-			FRegisterIndex ArchetypeRegister = Emitter.AllocateRegister(DefinitionLocation);
-			Emitter.Move(DefinitionLocation, ArchetypeRegister, NewArchetypeRegister);
-			Emitter.Move(DefinitionLocation, ArchetypeRegister, AsValueOperand(Outer->Lookup({&Definition, ESymbolEntryType::Archetype})));
-
-			FRegisterIndex ConstructorRegister = Emitter.AllocateRegister(DefinitionLocation);
-			Emitter.Move(DefinitionLocation, ConstructorRegister, ConstructorFunction);
-			Emitter.Move(DefinitionLocation, ConstructorRegister, AsValueOperand(Outer->Lookup({&Definition, ESymbolEntryType::Constructor})));
+			Emitter.Unify(DefinitionLocation, NewClassRegister, AsValueOperand(Outer->Lookup(&Definition)));
+			Emitter.Unify(DefinitionLocation, NewScopeRegister, AsValueOperand(Outer->Lookup({&Definition, ESymbolEntryType::Scope})));
+			Emitter.Unify(DefinitionLocation, NewArchetypeRegister, AsValueOperand(Outer->Lookup({&Definition, ESymbolEntryType::Archetype})));
+			Emitter.Unify(DefinitionLocation, ConstructorFunction, AsValueOperand(Outer->Lookup({&Definition, ESymbolEntryType::Constructor})));
 
 			if (!CVarUObjectLeniency.GetValueOnAnyThread())
 			{
 				if (Kind == VClass::EKind::Class)
 				{
-					FRegisterIndex BlocksRegister = Emitter.AllocateRegister(DefinitionLocation);
-					Emitter.Move(DefinitionLocation, BlocksRegister, BlocksFunction);
-					Emitter.Move(DefinitionLocation, BlocksRegister, AsValueOperand(Outer->Lookup({&Definition, ESymbolEntryType::Blocks})));
+					Emitter.Unify(DefinitionLocation, BlocksFunction, AsValueOperand(Outer->Lookup({&Definition, ESymbolEntryType::Blocks})));
 				}
 			}
 
@@ -6324,9 +6295,6 @@ public:
 		const uLang::CDataDefinition& DataDefinition = static_cast<const uLang::CDataDefinition&>(Definition);
 		FLocation Location = GetLocation(DataDefinition);
 		const uLang::CExpressionBase& Value = *DataDefinition.GetIrNode(true)->Value();
-		VUniqueString& Name = ToUniqueString(Config.Context, DataDefinition.GetName());
-		FRegisterIndex Result = Emitter.AllocateRegisterNoReset(Config.Context, Name);
-
 		V_DIE_IF(DataDefinition.IsLive());
 		if (DataDefinition.IsVar())
 		{
@@ -6339,7 +6307,8 @@ public:
 			const uLang::CClass& KeyClass = AsMap.GetKeyType()->GetNormalType().AsChecked<uLang::CClass>();
 
 			V_DIE_UNLESS(AsMap.IsWeak() && KeyClass.IsModuleScopedVarWeakMapKey());
-			Emitter.Reset(Location, Result);
+			VUniqueString& Name = ToUniqueString(Config.Context, DataDefinition.GetName());
+			FRegisterIndex Result = Emitter.AllocateRegister(Config.Context, Name, Location);
 			Emitter.NewPersistentOrSessionWeakMapRef(Location, Result);
 
 			if (KeyClass.IsPersistent())
@@ -6370,15 +6339,13 @@ public:
 				TArray<FValueOperand, TInlineAllocator<2>> Arguments = {AsValueOperand(VValue(Package)), Result};
 				EmitMakeSessionVar(Emitter, Location, Arguments, Config.OutProgram.GetIntrinsics());
 			}
-			Emitter.Move(Location, Result, AsValueOperand(Outer->Lookup(&DataDefinition)));
+			Emitter.Unify(Location, Result, AsValueOperand(Outer->Lookup(&DataDefinition)));
 		}
 		else
 		{
 			FValueOperand ValueDomainOperand = CompileValueDomain(DataDefinition);
 			CCodeResult ExpressionValue = CompileCallValueDomain(Location, ValueDomainOperand, CompileExpression(Value));
-			Emitter.Reset(Location, Result);
-			Emitter.Move(Location, Result, AsValueOperand(ExpressionValue));
-			Emitter.Move(Location, Result, AsValueOperand(Outer->Lookup(&DataDefinition)));
+			Emitter.Unify(Location, AsValueOperand(ExpressionValue), AsValueOperand(Outer->Lookup(&DataDefinition)));
 		}
 	}
 
@@ -6472,11 +6439,8 @@ public:
 
 		V_DIE_IF(FunctionResult.IsVoid());
 
-		VUniqueString& Name = ToUniqueString(Config.Context, Function.GetName());
 		FLocation DefinitionLocation = GetLocation(Function);
-		FRegisterIndex RegisterToUnify = Emitter.AllocateRegister(Config.Context, Name, DefinitionLocation);
-		Emitter.Move(DefinitionLocation, RegisterToUnify, AsValueOperand(FunctionResult));
-		Emitter.Move(DefinitionLocation, RegisterToUnify, AsValueOperand(SymbolToResult.Lookup(&Function)));
+		Emitter.Unify(DefinitionLocation, AsValueOperand(FunctionResult), AsValueOperand(SymbolToResult.Lookup(&Function)));
 	}
 
 	/// Compile a user-facing entry point for a constructor function. This procedure only allocates
@@ -6607,9 +6571,7 @@ public:
 
 		// Now unify the constructor function archetype with the placeholder that we first created in the first pass of `CompilePackage`.
 		FLocation Location = GetLocation(Function);
-		FRegisterIndex ConstructorFunctionArchetypeRegister = Emitter.AllocateRegister(Location);
-		Emitter.Move(Location, ConstructorFunctionArchetypeRegister, AsValueOperand(CCodeResult(*ConstructorFunctionArchetype)));
-		Emitter.Move(Location, ConstructorFunctionArchetypeRegister, AsValueOperand(SymbolToResult.Lookup({&Function, ESymbolEntryType::Archetype})));
+		Emitter.Unify(Location, AsValueOperand(CCodeResult(*ConstructorFunctionArchetype)), AsValueOperand(SymbolToResult.Lookup({&Function, ESymbolEntryType::Archetype})));
 
 		VUniqueString& ProcedurePath = VUniqueString::New(Config.Context, ProcedureDecoratedName(Function));
 
@@ -6637,17 +6599,8 @@ public:
 		// We unify the wrapper function itself with the actual function AST definition, since that's what most
 		// callers would be expected to actually call when they lookup the function AST definition itself for
 		// invoking.
-		const FUtf8String ConstructorWrapperFunctionRegisterName = FUtf8String::Printf("%s", Function.GetName().AsCString());
-		FRegisterIndex ConstructorWrapperFunctionRegister = Emitter.AllocateRegister(
-			Config.Context,
-			VUniqueString::New(Config.Context, ConstructorWrapperFunctionRegisterName),
-			Location);
-		Emitter.Move(Location, ConstructorWrapperFunctionRegister, Emitter.AllocateConstant(WrapperConstructorFunction));
-		Emitter.Move(Location, ConstructorWrapperFunctionRegister, AsValueOperand(SymbolToResult.Lookup(&Function)));
-
-		FRegisterIndex ConstructorBodyFunctionRegister = Emitter.AllocateRegister(Location);
-		Emitter.Move(Location, ConstructorBodyFunctionRegister, Emitter.AllocateConstant(*ConstructorBodyFunction));
-		Emitter.Move(Location, ConstructorBodyFunctionRegister, AsValueOperand(SymbolToResult.Lookup({&Function, ESymbolEntryType::Constructor})));
+		Emitter.Unify(Location, Emitter.AllocateConstant(WrapperConstructorFunction), AsValueOperand(SymbolToResult.Lookup(&Function)));
+		Emitter.Unify(Location, Emitter.AllocateConstant(*ConstructorBodyFunction), AsValueOperand(SymbolToResult.Lookup({&Function, ESymbolEntryType::Constructor})));
 	}
 
 	void CompileEnumeration(const uLang::CDefinition& Definition, CSymbolToResult* Outer, VPackage& Package)
@@ -7013,10 +6966,10 @@ public:
 
 			FLocation Location = EmptyLocation();
 			FRegisterIndex ModuleRegister = ModuleCodeGenerator.Emitter.AllocateRegister(Location);
-			ModuleCodeGenerator.Emitter.Move(Location, ModuleRegister, ModuleConstant);
 			FConstantIndex PackageConstant = ModuleCodeGenerator.Emitter.AllocateConstant(Package);
 			VUniqueString& ModuleName = ToUniqueString(Config.Context, ModuleNameString);
 			ModuleCodeGenerator.Emitter.BeginModule(Location, Config.Context, ModuleRegister, PackageConstant, ModuleName);
+			ModuleCodeGenerator.Emitter.Unify(Location, ModuleRegister, ModuleConstant);
 		}
 
 		// Pass 2 - Compile definitions and generate code to unify them with their placeholders.

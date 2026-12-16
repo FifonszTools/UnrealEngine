@@ -87,13 +87,12 @@ assert_bytecode:
     # CHECK: [[R:r[0-9]+]] = Lte(LeftSource: [[X]], RightSource: c{{[0-9]+}}=10)
     X <= 10
 
-# X = 5 -> equality is unification: the comparison register takes X, then the literal (chosen equal to X
-# so the block also passes when executed).
+# X = 5 -> equality is unification: unifies X with the literal (chosen equal to X so the block also passes
+# when executed).
 assert_bytecode:
     # CHECK: [[X:r[0-9]+]] = Move(Source: c{{[0-9]+}}=5)
-    # CHECK: [[EQ:r[0-9]+]] = Move(Source: [[X]])
     X := 5
-    # CHECK: [[EQ]] = Move(Source: c{{[0-9]+}}=5)
+    # CHECK: Unify(Left: [[X]], Right: c{{[0-9]+}}=5)
     X = 5
 
 # X <> 3 -> Neq
@@ -122,7 +121,7 @@ assert_bytecode:
     # CHECK: EndBranch(Done: [[LEND]])
     # CHECK: [[LALT]]:
     # CHECK: [[ALT:r[0-9]+]] = Lt(LeftSource: [[X]], RightSource: c{{[0-9]+}}=10)
-    # CHECK: [[RES]] = MoveTrailed(Source: [[ALT]])
+    # CHECK: Unify(Left: [[RES]], Right: [[ALT]])
     # CHECK: EndBranch(Done: [[LEND]])
     (X > 100) or (X < 10)
 

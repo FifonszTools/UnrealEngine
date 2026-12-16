@@ -83,7 +83,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				const FOpEmitter::FLabel LoopLabel = Emitter.AllocateAndBindLabel();
 				Emitter.BeginFailureContext(NonZeroLabel, Id);
-				Emitter.Move(ArgumentRegister, ZeroConstant);
+				Emitter.Unify(ArgumentRegister, ZeroConstant);
 				Emitter.EndFailureContext(DoneLabel, Id);
 				Emitter.Return(ResultRegister);
 
@@ -97,7 +97,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Reset(Temp);
 				Emitter.Sub(Temp, ArgumentRegister, OneConstant);
 				Emitter.Reset(ArgumentRegister);
-				Emitter.Move(ArgumentRegister, Temp);
+				Emitter.Unify(ArgumentRegister, Temp);
 				Emitter.Jump(LoopLabel);
 				Emitter.BindLabel(DoneLabel);
 
@@ -132,9 +132,9 @@ void FVerseVMBytecodeTestFixture::Define()
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				const FOpEmitter::FLabel LoopLabel = Emitter.AllocateAndBindLabel();
 				Emitter.BeginFailureContext(NonZeroLabel, Id);
-				Emitter.Move(ArgumentRegister, ZeroConstant);
+				Emitter.Unify(ArgumentRegister, ZeroConstant);
 				Emitter.EndFailureContext(DoneLabel, Id);
-				Emitter.Move(StartRegister, OneConstant);
+				Emitter.Unify(StartRegister, OneConstant);
 				Emitter.Return(ResultRegister);
 
 				Emitter.BindLabel(NonZeroLabel);
@@ -147,7 +147,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Reset(Temp);
 				Emitter.Sub(Temp, ArgumentRegister, OneConstant);
 				Emitter.Reset(ArgumentRegister);
-				Emitter.Move(ArgumentRegister, Temp);
+				Emitter.Unify(ArgumentRegister, Temp);
 				Emitter.Jump(LoopLabel);
 				Emitter.BindLabel(DoneLabel);
 
@@ -183,7 +183,7 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(NonZeroLabel, Id);
-				Emitter.Move(ArgumentRegister, ZeroConstant);
+				Emitter.Unify(ArgumentRegister, ZeroConstant);
 				Emitter.EndFailureContext(DoneLabel, Id);
 				Emitter.Return(OneConstant);
 
@@ -240,7 +240,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				const FRegisterIndex ResultRegister = Emitter.AllocateRegister();
 				const FConstantIndex OneConstant = Emitter.AllocateConstant(VInt(1));
 				Emitter.Add(ResultRegister, OneConstant, RHSRegister);
-				Emitter.Move(RHSRegister, ArgumentRegister);
+				Emitter.Unify(RHSRegister, ArgumentRegister);
 				Emitter.Return(ResultRegister);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -268,8 +268,8 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				Emitter.Add(Temp1, OneConstant, RHSRegister);
 				Emitter.Add(Temp2, RHSRegister2, RHSRegister);
-				Emitter.Move(RHSRegister, ArgumentRegister);
-				Emitter.Move(RHSRegister2, ArgumentRegister);
+				Emitter.Unify(RHSRegister, ArgumentRegister);
+				Emitter.Unify(RHSRegister2, ArgumentRegister);
 				Emitter.Return(Temp2);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -297,8 +297,8 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				Emitter.Add(Temp1, OneConstant, RHSRegister);
 				Emitter.Add(Temp2, RHSRegister2, Temp1);
-				Emitter.Move(RHSRegister, ArgumentRegister);
-				Emitter.Move(RHSRegister2, ArgumentRegister);
+				Emitter.Unify(RHSRegister, ArgumentRegister);
+				Emitter.Unify(RHSRegister2, ArgumentRegister);
 				Emitter.Return(Temp2);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -324,7 +324,7 @@ void FVerseVMBytecodeTestFixture::Define()
 					const FConstantIndex OneConstant = Emitter.AllocateConstant(VInt(1));
 					const FConstantIndex FortyTwo = Emitter.AllocateConstant(VInt(42));
 
-					Emitter.Move(ArgumentRegister, OneConstant);
+					Emitter.Unify(ArgumentRegister, OneConstant);
 					Emitter.Return(FortyTwo);
 
 					SetArgumentFunc = &MakeFunction(Context, Emitter);
@@ -383,7 +383,9 @@ void FVerseVMBytecodeTestFixture::Define()
 					const FConstantIndex FunctionConstant = Emitter.AllocateConstant(VValue(*ReturnFunc));
 
 					Emitter.Call(CallResult, FunctionConstant, TArray<FValueOperand>{InputRegister}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
-					Emitter.Add(InputRegister, ArgumentRegister, ArgumentRegister);
+					const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp, ArgumentRegister, ArgumentRegister);
+					Emitter.Unify(InputRegister, UnifyTemp);
 					Emitter.Return(CallResult);
 
 					VFunction& Function = MakeFunction(Context, Emitter);
@@ -410,7 +412,9 @@ void FVerseVMBytecodeTestFixture::Define()
 					const FConstantIndex OneConstant = Emitter.AllocateConstant(VInt(1));
 					const FRegisterIndex ResultRegister = Emitter.AllocateRegister();
 
-					Emitter.Add(ArgumentRegister, ResultRegister, OneConstant);
+					const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp, ResultRegister, OneConstant);
+					Emitter.Unify(ArgumentRegister, UnifyTemp);
 					Emitter.Return(ResultRegister);
 
 					ReturnFunc = &MakeFunction(Context, Emitter);
@@ -425,7 +429,7 @@ void FVerseVMBytecodeTestFixture::Define()
 					const FConstantIndex FunctionConstant = Emitter.AllocateConstant(VValue(*ReturnFunc));
 
 					Emitter.Call(CallResult, FunctionConstant, TArray<FValueOperand>{CalleeAddResult}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
-					Emitter.Move(CallResult, ArgumentRegister);
+					Emitter.Unify(CallResult, ArgumentRegister);
 					Emitter.Return(CalleeAddResult);
 
 					VFunction& Function = MakeFunction(Context, Emitter);
@@ -477,7 +481,7 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.Call(Return3, Callee, TArray<FValueOperand>{Arg}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
 					Emitter.Call(Return4, Callee, TArray<FValueOperand>{Arg}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
 
-					Emitter.Move(Callee, FunctionConstant);
+					Emitter.Unify(Callee, FunctionConstant);
 					Emitter.Add(Temp1, Return1, Return2);
 					Emitter.Add(Temp2, Return3, Return4);
 					Emitter.Add(Temp3, Temp1, Temp2);
@@ -552,14 +556,14 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.Call(Return3, Callee, TArray<FValueOperand>{}, NamedArgs, TArray<FValueOperand>{Arg30, Arg50}, /*bSuspends*/ false);        //-20
 					Emitter.Call(Return4, Callee, TArray<FValueOperand>{}, NamedArgsReverse, TArray<FValueOperand>{Arg20, Arg50}, /*bSuspends*/ false); // 30
 
-					Emitter.Move(Arg10, Emitter.AllocateConstant(VInt(10)));
+					Emitter.Unify(Arg10, Emitter.AllocateConstant(VInt(10)));
 
 					Emitter.Add(Temp1, Return1, Return2); // 30
 					Emitter.Sub(Temp2, Return3, Return4); //-50
 					Emitter.Mul(Temp3, Temp1, Temp2);     //-1500
 					Emitter.Add(Temp4, Temp3, ArgumentRegister);
 
-					Emitter.Move(Callee, FunctionConstant);
+					Emitter.Unify(Callee, FunctionConstant);
 
 					Emitter.Return(Temp4);
 
@@ -586,8 +590,8 @@ void FVerseVMBytecodeTestFixture::Define()
 				const FRegisterIndex ResultRegister = Emitter.AllocateRegister();
 				const FConstantIndex OneConstant = Emitter.AllocateConstant(VInt(1));
 				Emitter.Add(ResultRegister, LHSRegister, RHSRegister);
-				Emitter.Move(RHSRegister, ArgumentRegister);
-				Emitter.Move(LHSRegister, OneConstant);
+				Emitter.Unify(RHSRegister, ArgumentRegister);
+				Emitter.Unify(LHSRegister, OneConstant);
 				Emitter.Return(ResultRegister);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -618,7 +622,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Add(Temp1, OneConstant, RHSRegister);
 				Emitter.Add(Temp2, OneConstant, RHSRegister);
 				Emitter.Add(Temp3, OneConstant, RHSRegister);
-				Emitter.Move(RHSRegister, ArgumentRegister);
+				Emitter.Unify(RHSRegister, ArgumentRegister);
 				Emitter.Add(Temp4, Temp1, Temp2);
 				Emitter.Add(Temp5, Temp4, Temp3);
 				Emitter.Return(Temp5);
@@ -653,7 +657,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Add(Temp3, OneConstant, RHSRegister);
 				Emitter.Add(Temp4, Temp1, Temp2);
 				Emitter.Add(Temp5, Temp4, Temp3);
-				Emitter.Move(RHSRegister, ArgumentRegister);
+				Emitter.Unify(RHSRegister, ArgumentRegister);
 				Emitter.Return(Temp5);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -681,8 +685,8 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				Emitter.Add(Temp1, XRegister, YRegister);                   // Add will first suspend on `X` since it is not concrete.
 				Emitter.Neg(Temp2, YRegister);                              // Neg suspends because `Y` is not concrete.
-				Emitter.Move(XRegister, Emitter.AllocateConstant(VInt(3))); // Now `X` is concrete and unblocks `Add` in the suspension loop, which re-suspends on trying to add `Y`. `Neg` is still suspended on `Y`.
-				Emitter.Move(YRegister, Emitter.AllocateConstant(VInt(4))); // Now `Add` unsuspends, then `Neg` should also un-suspend as well.
+				Emitter.Unify(XRegister, Emitter.AllocateConstant(VInt(3))); // Now `X` is concrete and unblocks `Add` in the suspension loop, which re-suspends on trying to add `Y`. `Neg` is still suspended on `Y`.
+				Emitter.Unify(YRegister, Emitter.AllocateConstant(VInt(4))); // Now `Add` unsuspends, then `Neg` should also un-suspend as well.
 				Emitter.Add(Temp3, Temp1, Temp2);                           // This is just to check the result and that we didn't drop any suspensions from the queues. Should be `(3 + 4) + (-4)`
 				Emitter.Return(Temp3);
 
@@ -718,8 +722,8 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Add(Temp2, OneConstant, RHSRegister);
 				Emitter.Add(Temp3, OneConstant, RHSRegister2);
 				Emitter.Add(Temp4, OneConstant, RHSRegister2);
-				Emitter.Move(RHSRegister, RHSRegister2);
-				Emitter.Move(RHSRegister, ArgumentRegister);
+				Emitter.Unify(RHSRegister, RHSRegister2);
+				Emitter.Unify(RHSRegister, ArgumentRegister);
 
 				Emitter.Add(Temp5, Temp1, Temp2);
 				Emitter.Add(Temp6, Temp3, Temp4);
@@ -758,8 +762,8 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Add(Temp2, OneConstant, RHSRegister);
 				Emitter.Add(Temp3, OneConstant, RHSRegister2);
 				Emitter.Add(Temp4, OneConstant, RHSRegister2);
-				Emitter.Move(RHSRegister2, RHSRegister);
-				Emitter.Move(RHSRegister, ArgumentRegister);
+				Emitter.Unify(RHSRegister2, RHSRegister);
+				Emitter.Unify(RHSRegister, ArgumentRegister);
 
 				Emitter.Add(Temp5, Temp1, Temp2);
 				Emitter.Add(Temp6, Temp3, Temp4);
@@ -801,8 +805,8 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Add(Temp5, Temp1, Temp2);
 				Emitter.Add(Temp6, Temp3, Temp4);
 				Emitter.Add(Temp7, Temp5, Temp6);
-				Emitter.Move(RHSRegister2, RHSRegister);
-				Emitter.Move(RHSRegister, ArgumentRegister);
+				Emitter.Unify(RHSRegister2, RHSRegister);
+				Emitter.Unify(RHSRegister, ArgumentRegister);
 
 				Emitter.Return(Temp7);
 
@@ -841,8 +845,8 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Add(Temp5, Temp1, Temp2);
 				Emitter.Add(Temp6, Temp3, Temp4);
 				Emitter.Add(Temp7, Temp5, Temp6);
-				Emitter.Move(RHSRegister, ArgumentRegister);
-				Emitter.Move(RHSRegister2, RHSRegister);
+				Emitter.Unify(RHSRegister, ArgumentRegister);
+				Emitter.Unify(RHSRegister2, RHSRegister);
 
 				Emitter.Return(Temp7);
 
@@ -881,8 +885,8 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Add(Temp5, Temp1, Temp2);
 				Emitter.Add(Temp6, Temp3, Temp4);
 				Emitter.Add(Temp7, Temp5, Temp6);
-				Emitter.Move(RHSRegister2, ArgumentRegister);
-				Emitter.Move(RHSRegister, RHSRegister2);
+				Emitter.Unify(RHSRegister2, ArgumentRegister);
+				Emitter.Unify(RHSRegister, RHSRegister2);
 
 				Emitter.Return(Temp7);
 
@@ -918,8 +922,8 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Add(Temp2, OneConstant, RHSRegister);
 				Emitter.Add(Temp3, OneConstant, RHSRegister2);
 				Emitter.Add(Temp4, OneConstant, RHSRegister2);
-				Emitter.Move(RHSRegister2, RHSRegister);
-				Emitter.Move(RHSRegister2, ArgumentRegister);
+				Emitter.Unify(RHSRegister2, RHSRegister);
+				Emitter.Unify(RHSRegister2, ArgumentRegister);
 
 				Emitter.Add(Temp5, Temp1, Temp2);
 				Emitter.Add(Temp6, Temp3, Temp4);
@@ -1001,7 +1005,9 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				Emitter.RefSet(Var, ArgumentRegister);
 				Emitter.RefGet(Return, Var);
-				Emitter.NewRef(Var, FValueOperand{});
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.NewRef(UnifyTemp, FValueOperand{});
+				Emitter.Unify(Var, UnifyTemp);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -1031,10 +1037,14 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Sub(Return, Temp2, Temp1);
 				Emitter.NewRef(Var1, FValueOperand{});
 				Emitter.RefSet(Var2, One);
-				Emitter.RefGet(Temp1, Var2);
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.RefGet(UnifyTemp, Var2);
+				Emitter.Unify(Temp1, UnifyTemp);
 				Emitter.RefSet(Var1, FortyTwo);
-				Emitter.RefGet(Temp2, Var2);
-				Emitter.Move(Var1, Var2);
+				const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+				Emitter.RefGet(UnifyTemp2, Var2);
+				Emitter.Unify(Temp2, UnifyTemp2);
+				Emitter.Unify(Var1, Var2);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -1064,7 +1074,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.RefSet(Var, Value);
 				Emitter.RefGet(Temp, Var);
 				Emitter.Add(Return, Temp, OneConstant);
-				Emitter.Move(Value, ArgumentRegister);
+				Emitter.Unify(Value, ArgumentRegister);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -1094,7 +1104,9 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.NewRef(Var, FValueOperand{});
 				Emitter.RefSet(Var, Value);
 				Emitter.Add(Return, Temp, OneConstant);
-				Emitter.RefGet(Temp, Var);
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.RefGet(UnifyTemp, Var);
+				Emitter.Unify(Temp, UnifyTemp);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -1123,8 +1135,10 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.NewRef(Var, FValueOperand{});
 				Emitter.RefSet(Var, Value);
 				Emitter.Add(Return, Temp, OneConstant);
-				Emitter.Move(Value, ArgumentRegister);
-				Emitter.RefGet(Temp, Var);
+				Emitter.Unify(Value, ArgumentRegister);
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.RefGet(UnifyTemp, Var);
+				Emitter.Unify(Temp, UnifyTemp);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -1153,8 +1167,10 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.NewRef(Var, FValueOperand{});
 				Emitter.RefSet(Var, Value);
 				Emitter.Add(Return, Temp, OneConstant);
-				Emitter.RefGet(Temp, Var);
-				Emitter.Move(Value, ArgumentRegister);
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.RefGet(UnifyTemp, Var);
+				Emitter.Unify(Temp, UnifyTemp);
+				Emitter.Unify(Value, ArgumentRegister);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -1215,7 +1231,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Add(Temp2, Temp, FortyTwo);
 				Emitter.RefSet(VarConstant, Temp2);
 
-				Emitter.Move(Func, MulByTwoConst);
+				Emitter.Unify(Func, MulByTwoConst);
 
 				Emitter.Return(Temp2);
 
@@ -1282,7 +1298,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.RefGet(Temp3, VarConstant);
 				Emitter.Add(Temp5, Temp3, Temp4);
 
-				Emitter.Move(Func, MulByTwoConst);
+				Emitter.Unify(Func, MulByTwoConst);
 
 				Emitter.Return(Temp5);
 
@@ -1316,7 +1332,7 @@ void FVerseVMBytecodeTestFixture::Define()
 
 					FFailureContextId Id = Emitter.GetNextFailureContextId();
 					Emitter.BeginFailureContext(NotOne, Id);
-					Emitter.Move(ArgumentRegister, One);
+					Emitter.Unify(ArgumentRegister, One);
 					Emitter.EndFailureContext(DoneLabel, Id);
 					Emitter.Return(One);
 
@@ -1347,7 +1363,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				FFailureContextId Id2 = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(NotOne, Id2);
 				Emitter.Call(CallResult, InnerFunc, TArray<FValueOperand>{ArgumentRegister}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
-				Emitter.Move(CallResult, One);
+				Emitter.Unify(CallResult, One);
 				Emitter.EndFailureContext(DoneLabel, Id2);
 				Emitter.Return(TwoValue);
 
@@ -1386,7 +1402,7 @@ void FVerseVMBytecodeTestFixture::Define()
 					const FConstantIndex One = Emitter.AllocateConstant(VInt(1));
 					const FConstantIndex FortyTwo = Emitter.AllocateConstant(VInt(42));
 
-					Emitter.Move(ArgumentRegister, One);
+					Emitter.Unify(ArgumentRegister, One);
 					Emitter.Return(ArgumentRegister);
 					EqualOne = &MakeFunction(Context, Emitter);
 				}
@@ -1456,12 +1472,12 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(Return42, Id);
 
 				Emitter.BeginFailureContext(CheckForTwo, Id2);
-				Emitter.Move(ArgumentRegister, One);
+				Emitter.Unify(ArgumentRegister, One);
 				Emitter.EndFailureContext(DoneLabel, Id2);
 				Emitter.Jump(IsOne);
 
 				Emitter.BindLabel(CheckForTwo);
-				Emitter.Move(ArgumentRegister, Two);
+				Emitter.Unify(ArgumentRegister, Two);
 				Emitter.BindLabel(IsOne);
 				Emitter.EndFailureContext(DoneLabel, Id);
 				Emitter.Return(ArgumentRegister);
@@ -1584,7 +1600,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				const FRegisterIndex Return = Emitter.AllocateRegister();
 
 				Emitter.NewMutableArray(MutableArray, TArray<FValueOperand>{Temp0, Temp1});
-				Emitter.Move(Temp0, ThreeConstant);                      // Array is now {3, placeholder}
+				Emitter.Unify(Temp0, ThreeConstant);                      // Array is now {3, placeholder}
 				Emitter.CallSet(MutableArray, OneConstant, TwoConstant); // Array is now {3, 2}
 				Emitter.Call(Temp2, MutableArray, TArray<FValueOperand>{ZeroConstant}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
 				Emitter.Call(Temp3, MutableArray, TArray<FValueOperand>{OneConstant}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
@@ -1665,7 +1681,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.NewArray(Array2, TArray<FValueOperand>{Temp1, Temp2});
 
 				// Array2 = Array1
-				Emitter.Move(Array2, Array);
+				Emitter.Unify(Array2, Array);
 
 				// return First + 10 * Second
 				Emitter.Reset(Temp1);
@@ -1709,7 +1725,9 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Add(Return, Temp1, Temp2);
 
 				// Create Array
-				Emitter.NewArray(Array, TArray<FValueOperand>{OneConstant, ArgumentRegister});
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.NewArray(UnifyTemp, TArray<FValueOperand>{OneConstant, ArgumentRegister});
+				Emitter.Unify(Array, UnifyTemp);
 
 				Emitter.Return(Return);
 
@@ -1752,10 +1770,10 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				// Give values to the parts of the Array
 				Emitter.Call(Temp0, Array, TArray<FValueOperand>{ZeroConstant}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
-				Emitter.Move(Temp0, OneConstant);
+				Emitter.Unify(Temp0, OneConstant);
 				Emitter.Reset(Temp0);
 				Emitter.Call(Temp0, Array, TArray<FValueOperand>{OneConstant}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
-				Emitter.Move(Temp0, ArgumentRegister);
+				Emitter.Unify(Temp0, ArgumentRegister);
 
 				Emitter.Return(Return);
 
@@ -1809,10 +1827,14 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Move(Array2, Array);
 
 				// First : int
-				Emitter.NewRef(First, FValueOperand{});
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.NewRef(UnifyTemp, FValueOperand{});
+				Emitter.Unify(First, UnifyTemp);
 
 				// Second : int
-				Emitter.NewRef(Second, FValueOperand{});
+				const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+				Emitter.NewRef(UnifyTemp2, FValueOperand{});
+				Emitter.Unify(Second, UnifyTemp2);
 
 				// Array2 := (First, Second), except we haven't created the Array yet
 				Emitter.RefGet(Temp3, First);
@@ -1820,13 +1842,17 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				// Array := (1, Argument), except we haven't created the Array yet
 				Emitter.Call(Temp7, Array, TArray<FValueOperand>{ZeroConstant}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
-				Emitter.Move(Temp7, OneConstant);
+				Emitter.Unify(Temp7, OneConstant);
 				Emitter.Call(Temp8, Array, TArray<FValueOperand>{OneConstant}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
-				Emitter.Move(Temp8, ArgumentRegister);
+				Emitter.Unify(Temp8, ArgumentRegister);
 
 				// Define the Arrays last
-				Emitter.NewArray(Array, TArray<FValueOperand>{OneConstant, ArgumentRegister});
-				Emitter.NewArray(Array2, TArray<FValueOperand>{Temp3, Temp5});
+				const FRegisterIndex UnifyTemp3 = Emitter.AllocateRegister();
+				Emitter.NewArray(UnifyTemp3, TArray<FValueOperand>{OneConstant, ArgumentRegister});
+				Emitter.Unify(Array, UnifyTemp3);
+				const FRegisterIndex UnifyTemp4 = Emitter.AllocateRegister();
+				Emitter.NewArray(UnifyTemp4, TArray<FValueOperand>{Temp3, Temp5});
+				Emitter.Unify(Array2, UnifyTemp4);
 
 				Emitter.Return(Return);
 
@@ -1878,10 +1904,14 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Move(Array2, Array);
 
 				// First : int
-				Emitter.NewRef(First, FValueOperand{});
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.NewRef(UnifyTemp, FValueOperand{});
+				Emitter.Unify(First, UnifyTemp);
 
 				// Second : int
-				Emitter.NewRef(Second, FValueOperand{});
+				const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+				Emitter.NewRef(UnifyTemp2, FValueOperand{});
+				Emitter.Unify(Second, UnifyTemp2);
 
 				// Array2 := (First, Second), except we haven't created the Array yet
 				Emitter.RefGet(Temp3, First);
@@ -1889,12 +1919,14 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				// Array := (1, Argument), except we haven't created the Array yet
 				Emitter.Call(Temp7, Array, TArray<FValueOperand>{ZeroConstant}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
-				Emitter.Move(Temp7, OneConstant);
+				Emitter.Unify(Temp7, OneConstant);
 				Emitter.Call(Temp8, Array, TArray<FValueOperand>{OneConstant}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
-				Emitter.Move(Temp8, ArgumentRegister);
+				Emitter.Unify(Temp8, ArgumentRegister);
 
 				// Define the other Array at the end
-				Emitter.NewArray(Array2, TArray<FValueOperand>{Temp3, Temp5});
+				const FRegisterIndex UnifyTemp3 = Emitter.AllocateRegister();
+				Emitter.NewArray(UnifyTemp3, TArray<FValueOperand>{Temp3, Temp5});
+				Emitter.Unify(Array2, UnifyTemp3);
 
 				Emitter.Return(Return);
 
@@ -1943,10 +1975,14 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Add(Return, Temp2, Temp1);
 
 				// First : int
-				Emitter.NewRef(First, FValueOperand{});
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.NewRef(UnifyTemp, FValueOperand{});
+				Emitter.Unify(First, UnifyTemp);
 
 				// Second : int
-				Emitter.NewRef(Second, FValueOperand{});
+				const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+				Emitter.NewRef(UnifyTemp2, FValueOperand{});
+				Emitter.Unify(Second, UnifyTemp2);
 
 				// Array2 := (First, Second), except we haven't created the Array yet
 				Emitter.RefGet(Temp3, First);
@@ -1954,12 +1990,14 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				// Array := (1, Argument), except we haven't created the Array yet
 				Emitter.Call(Temp7, Array, TArray<FValueOperand>{ZeroConstant}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
-				Emitter.Move(Temp7, OneConstant);
+				Emitter.Unify(Temp7, OneConstant);
 				Emitter.Call(Temp8, Array, TArray<FValueOperand>{OneConstant}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
-				Emitter.Move(Temp8, ArgumentRegister);
+				Emitter.Unify(Temp8, ArgumentRegister);
 
 				// Define the other Array at the end
-				Emitter.NewArray(Array, TArray<FValueOperand>{Temp3, Temp5});
+				const FRegisterIndex UnifyTemp3 = Emitter.AllocateRegister();
+				Emitter.NewArray(UnifyTemp3, TArray<FValueOperand>{Temp3, Temp5});
+				Emitter.Unify(Array, UnifyTemp3);
 
 				// Array2 = Array1
 				Emitter.Move(Array2, Array);
@@ -2143,7 +2181,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				const FRegisterIndex Return = Emitter.AllocateRegister();
 
 				Emitter.NewMutableArray(MutableArray, TArray<FValueOperand>{Temp0, Temp1});
-				Emitter.Move(Temp0, ThreeConstant);                      // Array is now {3, placeholder}
+				Emitter.Unify(Temp0, ThreeConstant);                      // Array is now {3, placeholder}
 				Emitter.CallSet(MutableArray, OneConstant, TwoConstant); // Array is now {3, 2}
 				Emitter.Call(Temp2, MutableArray, TArray<FValueOperand>{ZeroConstant}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
 				Emitter.Call(Temp3, MutableArray, TArray<FValueOperand>{OneConstant}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
@@ -2225,8 +2263,10 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.RefSet(Var, OneConstant);
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(OnFail, Id);
-				Emitter.Add(AddResult, OneValue, OneConstant); // this will fail, 2 != 42
-				Emitter.Move(OneValue, OneConstant);
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Add(UnifyTemp, OneValue, OneConstant);
+				Emitter.Unify(AddResult, UnifyTemp); // this will fail, 2 != 42
+				Emitter.Unify(OneValue, OneConstant);
 				Emitter.EndFailureContext(Done, Id);
 				Emitter.EndBranch(Done);
 
@@ -2271,7 +2311,9 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.RefSet(Var, OneConstant);
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(OnFail, Id);
-				Emitter.Add(AddResult, OneValue, OneConstant); // this will fail, 2 != 42
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Add(UnifyTemp, OneValue, OneConstant);
+				Emitter.Unify(AddResult, UnifyTemp); // this will fail, 2 != 42
 				Emitter.EndFailureContext(Done, Id);
 				Emitter.EndBranch(Done);
 
@@ -2280,7 +2322,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.EndBranch(Done);
 
 				Emitter.BindLabel(Done);
-				Emitter.Move(OneValue, OneConstant);
+				Emitter.Unify(OneValue, OneConstant);
 				Emitter.RefGet(Return, Var);
 				Emitter.Return(Return);
 
@@ -2319,7 +2361,9 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.RefSet(Var, OneConstant);
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(OnFail, Id);
-				Emitter.Add(OneValue, TestValue, ZeroConstant); // Fails if argument doesn't equal 1
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Add(UnifyTemp, TestValue, ZeroConstant);
+				Emitter.Unify(OneValue, UnifyTemp); // Fails if argument doesn't equal 1
 				Emitter.EndFailureContext(Done, Id);
 				Emitter.RefSet(Var, FortyThree);
 				Emitter.EndBranch(Done);
@@ -2330,7 +2374,7 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				Emitter.BindLabel(Done);
 				Emitter.RefGet(Return, Var); // Make sure this waits till effeects in the if/then/else
-				Emitter.Move(TestValue, ArgumentRegister);
+				Emitter.Unify(TestValue, ArgumentRegister);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -2382,7 +2426,9 @@ void FVerseVMBytecodeTestFixture::Define()
 					const FOpEmitter::FLabel InnerFail = Emitter.AllocateLabel();
 					const FOpEmitter::FLabel InnerDone = Emitter.AllocateLabel();
 					Emitter.BeginFailureContext(InnerFail, Id2);
-					Emitter.Add(OneValue, LenientArg, ZeroConstant); // arg == 1?
+					const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp, LenientArg, ZeroConstant);
+					Emitter.Unify(OneValue, UnifyTemp); // arg == 1?
 					Emitter.EndFailureContext(InnerDone, Id2);
 					Emitter.RefSet(Var, Ten);
 					Emitter.EndBranch(InnerDone);
@@ -2407,7 +2453,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.EndBranch(Done);
 
 				Emitter.BindLabel(Done);
-				Emitter.Move(LenientArg, ArgumentRegister);
+				Emitter.Unify(LenientArg, ArgumentRegister);
 				Emitter.RefGet(Return, Var);
 				Emitter.Return(Return);
 
@@ -2453,13 +2499,15 @@ void FVerseVMBytecodeTestFixture::Define()
 					const FOpEmitter::FLabel InnerFail = Emitter.AllocateLabel();
 					const FOpEmitter::FLabel InnerDone = Emitter.AllocateLabel();
 					Emitter.BeginFailureContext(InnerFail, Id2);
-					Emitter.Add(OneValue, LenientArg, ZeroConstant); // arg == 1?
+					const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp, LenientArg, ZeroConstant);
+					Emitter.Unify(OneValue, UnifyTemp); // arg == 1?
 					Emitter.EndFailureContext(InnerDone, Id2);
-					Emitter.Move(OneValue, TwoConstant); // fail
+					Emitter.Unify(OneValue, TwoConstant); // fail
 					Emitter.EndBranch(InnerDone);
 
 					Emitter.BindLabel(InnerFail);
-					Emitter.Move(OneValue, TwoConstant); // fail
+					Emitter.Unify(OneValue, TwoConstant); // fail
 					Emitter.EndBranch(InnerDone);
 
 					Emitter.BindLabel(InnerDone);
@@ -2473,7 +2521,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.EndBranch(Done);
 
 				Emitter.BindLabel(Done);
-				Emitter.Move(LenientArg, ArgumentRegister);
+				Emitter.Unify(LenientArg, ArgumentRegister);
 				Emitter.RefGet(Return, Var);
 				Emitter.Return(Return);
 
@@ -2523,7 +2571,9 @@ void FVerseVMBytecodeTestFixture::Define()
 					const FOpEmitter::FLabel InnerFail = Emitter.AllocateLabel();
 					FFailureContextId Id2 = Emitter.GetNextFailureContextId();
 					Emitter.BeginFailureContext(InnerFail, Id2);
-					Emitter.Add(OneValue, LenientArg, ZeroConstant); // arg == 1?
+					const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp, LenientArg, ZeroConstant);
+					Emitter.Unify(OneValue, UnifyTemp); // arg == 1?
 					Emitter.EndFailureContext(InnerDone, Id2);
 					Emitter.RefSet(Var, Ten);
 					Emitter.EndBranch(InnerDone);
@@ -2546,7 +2596,7 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				Emitter.BindLabel(Done);
 				Emitter.RefGet(Return, Var);
-				Emitter.Move(LenientArg, ArgumentRegister);
+				Emitter.Unify(LenientArg, ArgumentRegister);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -2618,7 +2668,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(NotFive, Id);
 				Emitter.Reset(Temp);
 				Emitter.RefGet(Temp, Counter);
-				Emitter.Move(Temp, Five);
+				Emitter.Unify(Temp, Five);
 				Emitter.EndFailureContext(Done, Id);
 				Emitter.EndBranch(Done);
 
@@ -2632,7 +2682,9 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				FFailureContextId Id2 = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(LoopAround, Id2);
-				Emitter.Add(LenientOne, LenientOne, Zero); // always true
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Add(UnifyTemp, LenientOne, Zero);
+				Emitter.Unify(LenientOne, UnifyTemp); // always true
 				Emitter.EndFailureContext(LoopAround, Id2);
 
 				Emitter.Reset(Temp);
@@ -2647,7 +2699,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.EndBranch(LoopAround);
 
 				Emitter.BindLabel(LoopAround);
-				Emitter.Move(LenientOne, One);
+				Emitter.Unify(LenientOne, One);
 				Emitter.Jump(LoopHeader);
 
 				Emitter.BindLabel(Done);
@@ -2720,7 +2772,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(NotFive, Id);
 				Emitter.Reset(Temp);
 				Emitter.RefGet(Temp, Counter);
-				Emitter.Move(Temp, Five);
+				Emitter.Unify(Temp, Five);
 				Emitter.EndFailureContext(Done, Id);
 				Emitter.EndBranch(Done);
 
@@ -2734,7 +2786,9 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				FFailureContextId Id2 = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(LoopAround, Id2);
-				Emitter.Add(LenientOne, LenientOne, Zero); // always true
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Add(UnifyTemp, LenientOne, Zero);
+				Emitter.Unify(LenientOne, UnifyTemp); // always true
 				Emitter.EndFailureContext(LoopAround, Id2);
 
 				Emitter.Reset(Temp);
@@ -2749,7 +2803,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.EndBranch(LoopAround);
 
 				Emitter.BindLabel(LoopAround);
-				Emitter.Move(LenientOne, One);
+				Emitter.Unify(LenientOne, One);
 				Emitter.Jump(LoopHeader);
 
 				Emitter.BindLabel(Done);
@@ -2793,7 +2847,9 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(Done, Id);
-				Emitter.Add(LenientOne, LenientOne, Zero); // succeeds always
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Add(UnifyTemp, LenientOne, Zero);
+				Emitter.Unify(LenientOne, UnifyTemp); // succeeds always
 				Emitter.EndFailureContext(Done, Id);
 				Emitter.Add(Temp1, ValueOne, ValueTwo);
 				Emitter.RefSet(Var, Temp1);
@@ -2804,11 +2860,11 @@ void FVerseVMBytecodeTestFixture::Define()
 				// frame should be captured, so this shouldn't matter
 				Emitter.Reset(ValueOne);
 				Emitter.Reset(ValueTwo);
-				Emitter.Move(ValueOne, FortyTwo);
-				Emitter.Move(ValueTwo, FortyTwo);
+				Emitter.Unify(ValueOne, FortyTwo);
+				Emitter.Unify(ValueTwo, FortyTwo);
 
 				Emitter.RefGet(Temp2, Var);
-				Emitter.Move(LenientOne, One);
+				Emitter.Unify(LenientOne, One);
 				Emitter.Return(Temp2);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -2847,7 +2903,9 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(Done, Id);
-				Emitter.Add(LenientOne, LenientOne, Zero); // succeeds always
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Add(UnifyTemp, LenientOne, Zero);
+				Emitter.Unify(LenientOne, UnifyTemp); // succeeds always
 				Emitter.EndFailureContext(Done, Id);
 				Emitter.Add(Temp1, ValueOne, ValueTwo);
 				Emitter.RefSet(Var, Temp1);
@@ -2856,9 +2914,9 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BindLabel(Done);
 
 				Emitter.RefGet(Temp2, Var);
-				Emitter.Move(LenientOne, One);
-				Emitter.Move(ValueOne, One);
-				Emitter.Move(ValueTwo, Two);
+				Emitter.Unify(LenientOne, One);
+				Emitter.Unify(ValueOne, One);
+				Emitter.Unify(ValueTwo, Two);
 				Emitter.Return(Temp2);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -2897,7 +2955,9 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(Done, Id);
-				Emitter.Add(LenientOne, LenientOne, Zero); // succeeds always
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Add(UnifyTemp, LenientOne, Zero);
+				Emitter.Unify(LenientOne, UnifyTemp); // succeeds always
 				Emitter.EndFailureContext(Done, Id);
 				Emitter.Add(Temp1, ValueOne, ValueTwo);
 				Emitter.RefSet(Var, Temp1);
@@ -2906,9 +2966,9 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BindLabel(Done);
 
 				Emitter.RefGet(Temp2, Var);
-				Emitter.Move(ValueOne, One);
-				Emitter.Move(ValueTwo, Two);
-				Emitter.Move(LenientOne, One);
+				Emitter.Unify(ValueOne, One);
+				Emitter.Unify(ValueTwo, Two);
+				Emitter.Unify(LenientOne, One);
 				Emitter.Return(Temp2);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -2944,13 +3004,15 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(Done, Id);
-				Emitter.Add(OneValue, LenientArgument, Zero);
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Add(UnifyTemp, LenientArgument, Zero);
+				Emitter.Unify(OneValue, UnifyTemp);
 				Emitter.EndFailureContext(Done, Id);
 				Emitter.BindLabel(Done);
 
 				Emitter.RefSet(Var, Two);
 				Emitter.RefGet(Return, Var);
-				Emitter.Move(LenientArgument, ArgumentRegister);
+				Emitter.Unify(LenientArgument, ArgumentRegister);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -2990,8 +3052,8 @@ void FVerseVMBytecodeTestFixture::Define()
 				const FRegisterIndex LenientFunc = Emitter.AllocateRegister();
 
 				Emitter.Call(Return, LenientFunc, TArray<FValueOperand>{LenientArg}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false);
-				Emitter.Move(LenientFunc, Emitter.AllocateConstant(VValue(*MakeMoreSuspensions)));
-				Emitter.Move(LenientArg, ArgumentRegister);
+				Emitter.Unify(LenientFunc, Emitter.AllocateConstant(VValue(*MakeMoreSuspensions)));
+				Emitter.Unify(LenientArg, ArgumentRegister);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -3052,9 +3114,14 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotInSet1, Id);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Neq(RegTempLogicResult, RegValue, Const0_0);
-				Emitter.Neq(RegTempLogicResult, RegTempLogicResult, Const1_5);
-				Emitter.Neq(RegTempLogicResult, RegTempLogicResult, Const2_7);
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Neq(UnifyTemp, RegTempLogicResult, Const1_5);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp);
+				const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+				Emitter.Neq(UnifyTemp2, RegTempLogicResult, Const2_7);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp2);
 				Emitter.EndFailureContext(LabelNotInSet1, Id);
 
 				Emitter.RefSet(ConstValue, Const40_1);
@@ -3065,9 +3132,14 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotInSet2, Id2);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Neq(RegTempLogicResult, RegValue, Const123_0);
-				Emitter.Neq(RegTempLogicResult, RegTempLogicResult, Const100_5);
-				Emitter.Neq(RegTempLogicResult, RegTempLogicResult, Const32_9);
+				const FRegisterIndex UnifyTemp3 = Emitter.AllocateRegister();
+				Emitter.Neq(UnifyTemp3, RegTempLogicResult, Const100_5);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp3);
+				const FRegisterIndex UnifyTemp4 = Emitter.AllocateRegister();
+				Emitter.Neq(UnifyTemp4, RegTempLogicResult, Const32_9);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp4);
 				Emitter.EndFailureContext(LabelNotInSet2, Id2);
 
 				Emitter.RefSet(ConstValue, Const32_9);
@@ -3078,6 +3150,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotOurOriginalValue, Id3);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Neq(RegTempLogicResult, RegValue, Const5_3);
 				Emitter.EndFailureContext(LabelNotOurOriginalValue, Id3);
 
@@ -3147,9 +3220,14 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotInSet1, Id);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lt(RegTempLogicResult, RegValue, Const0_0);
-				Emitter.Lt(RegTempLogicResult, RegTempLogicResult, Const1_5);
-				Emitter.Lt(RegTempLogicResult, RegTempLogicResult, Const2_7);
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Lt(UnifyTemp, RegTempLogicResult, Const1_5);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp);
+				const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+				Emitter.Lt(UnifyTemp2, RegTempLogicResult, Const2_7);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp2);
 				Emitter.EndFailureContext(LabelNotInSet1, Id);
 
 				Emitter.RefSet(ConstValue, Const40_1);
@@ -3160,9 +3238,14 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotInSet2, Id2);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lt(RegTempLogicResult, RegValue, Const123_0);
-				Emitter.Lt(RegTempLogicResult, RegTempLogicResult, Const100_5);
-				Emitter.Lt(RegTempLogicResult, RegTempLogicResult, Const32_9);
+				const FRegisterIndex UnifyTemp3 = Emitter.AllocateRegister();
+				Emitter.Lt(UnifyTemp3, RegTempLogicResult, Const100_5);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp3);
+				const FRegisterIndex UnifyTemp4 = Emitter.AllocateRegister();
+				Emitter.Lt(UnifyTemp4, RegTempLogicResult, Const32_9);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp4);
 				Emitter.EndFailureContext(LabelNotInSet2, Id2);
 
 				Emitter.RefSet(ConstValue, Const32_9);
@@ -3173,6 +3256,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotOurOriginalValue, Id3);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lt(RegTempLogicResult, RegValue, Const5_3);
 				Emitter.EndFailureContext(LabelNotOurOriginalValue, Id3);
 
@@ -3242,9 +3326,14 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotInSet1, Id);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lte(RegTempLogicResult, RegValue, Const0_0);
-				Emitter.Lte(RegTempLogicResult, RegTempLogicResult, Const1_5);
-				Emitter.Lte(RegTempLogicResult, RegTempLogicResult, Const2_7);
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Lte(UnifyTemp, RegTempLogicResult, Const1_5);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp);
+				const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+				Emitter.Lte(UnifyTemp2, RegTempLogicResult, Const2_7);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp2);
 				Emitter.EndFailureContext(LabelNotInSet1, Id);
 
 				Emitter.RefSet(ConstValue, Const40_1);
@@ -3255,9 +3344,14 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotInSet2, Id2);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lte(RegTempLogicResult, RegValue, Const123_0);
-				Emitter.Lte(RegTempLogicResult, RegTempLogicResult, Const100_5);
-				Emitter.Lte(RegTempLogicResult, RegTempLogicResult, Const32_9);
+				const FRegisterIndex UnifyTemp3 = Emitter.AllocateRegister();
+				Emitter.Lte(UnifyTemp3, RegTempLogicResult, Const100_5);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp3);
+				const FRegisterIndex UnifyTemp4 = Emitter.AllocateRegister();
+				Emitter.Lte(UnifyTemp4, RegTempLogicResult, Const32_9);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp4);
 				Emitter.EndFailureContext(LabelNotInSet2, Id2);
 
 				Emitter.RefSet(ConstValue, Const32_9);
@@ -3268,6 +3362,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotOurOriginalValue, Id3);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lte(RegTempLogicResult, RegValue, Const5_3);
 				Emitter.EndFailureContext(LabelNotOurOriginalValue, Id3);
 
@@ -3337,9 +3432,14 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotInSet1, Id);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Gt(RegTempLogicResult, RegValue, Const0_0);
-				Emitter.Gt(RegTempLogicResult, RegTempLogicResult, Const1_5);
-				Emitter.Gt(RegTempLogicResult, RegTempLogicResult, Const2_7);
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Gt(UnifyTemp, RegTempLogicResult, Const1_5);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp);
+				const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+				Emitter.Gt(UnifyTemp2, RegTempLogicResult, Const2_7);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp2);
 				Emitter.EndFailureContext(LabelNotInSet1, Id);
 
 				Emitter.RefSet(ConstValue, Const40_1);
@@ -3350,9 +3450,14 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotInSet2, Id2);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Gt(RegTempLogicResult, RegValue, Const123_0);
-				Emitter.Gt(RegTempLogicResult, RegTempLogicResult, Const100_5);
-				Emitter.Gt(RegTempLogicResult, RegTempLogicResult, Const32_9);
+				const FRegisterIndex UnifyTemp3 = Emitter.AllocateRegister();
+				Emitter.Gt(UnifyTemp3, RegTempLogicResult, Const100_5);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp3);
+				const FRegisterIndex UnifyTemp4 = Emitter.AllocateRegister();
+				Emitter.Gt(UnifyTemp4, RegTempLogicResult, Const32_9);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp4);
 				Emitter.EndFailureContext(LabelNotInSet2, Id2);
 
 				Emitter.RefSet(ConstValue, Const32_9);
@@ -3363,6 +3468,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotOurOriginalValue, Id3);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Gt(RegTempLogicResult, RegValue, Const5_3);
 				Emitter.EndFailureContext(LabelNotOurOriginalValue, Id3);
 
@@ -3431,9 +3537,14 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotInSet1, Id);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Gte(RegTempLogicResult, RegValue, Const0_0);
-				Emitter.Gte(RegTempLogicResult, RegTempLogicResult, Const1_5);
-				Emitter.Gte(RegTempLogicResult, RegTempLogicResult, Const2_7);
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Gte(UnifyTemp, RegTempLogicResult, Const1_5);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp);
+				const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+				Emitter.Gte(UnifyTemp2, RegTempLogicResult, Const2_7);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp2);
 				Emitter.EndFailureContext(LabelNotInSet1, Id);
 
 				Emitter.RefSet(ConstValue, Const40_1);
@@ -3444,9 +3555,14 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotInSet2, Id2);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Gte(RegTempLogicResult, RegValue, Const123_0);
-				Emitter.Gte(RegTempLogicResult, RegTempLogicResult, Const100_5);
-				Emitter.Gte(RegTempLogicResult, RegTempLogicResult, Const32_9);
+				const FRegisterIndex UnifyTemp3 = Emitter.AllocateRegister();
+				Emitter.Gte(UnifyTemp3, RegTempLogicResult, Const100_5);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp3);
+				const FRegisterIndex UnifyTemp4 = Emitter.AllocateRegister();
+				Emitter.Gte(UnifyTemp4, RegTempLogicResult, Const32_9);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp4);
 				Emitter.EndFailureContext(LabelNotInSet2, Id2);
 
 				Emitter.RefSet(ConstValue, Const32_9);
@@ -3457,6 +3573,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotOurOriginalValue, Id3);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Gte(RegTempLogicResult, RegValue, Const5_3);
 				Emitter.EndFailureContext(LabelNotOurOriginalValue, Id3);
 
@@ -3511,6 +3628,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
 				Emitter.Reset(RegTempLogicResult);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Neq(RegTempLogicResult, RegValue, ConstNaN);
 				Emitter.EndFailureContext(LabelAfterComparison, Id);
 
@@ -3562,6 +3680,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelComparisonFail, Id);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lt(RegTempLogicResult, RegValue, ConstNaN);
 				Emitter.EndFailureContext(LabelComparisonFail, Id);
@@ -3615,6 +3734,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
 				Emitter.Reset(RegTempLogicResult);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lte(RegTempLogicResult, RegValue, ConstNaN);
 				Emitter.EndFailureContext(LabelComparisonFail, Id);
 
@@ -3667,6 +3787,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
 				Emitter.Reset(RegTempLogicResult);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Gt(RegTempLogicResult, RegValue, ConstNaN);
 				Emitter.EndFailureContext(LabelComparisonFail, Id);
 
@@ -3718,6 +3839,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelComparisonFail, Id);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Reset(RegTempLogicResult);
 				Emitter.Gte(RegTempLogicResult, RegValue, ConstNaN);
 				Emitter.EndFailureContext(LabelComparisonFail, Id);
@@ -4363,7 +4485,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				// Unify Array2[1] = 2 which allows the comparison to continue
 				Emitter.Reset(RegArrayElem);
 				Emitter.Call(RegArrayElem, RegArray2, TArray<FValueOperand>{Const1}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false); // Get Array2 element 1 = 2
-				Emitter.Move(RegArrayElem, Const2);
+				Emitter.Unify(RegArrayElem, Const2);
 
 				Emitter.Return(ConstValue);
 
@@ -4450,12 +4572,12 @@ void FVerseVMBytecodeTestFixture::Define()
 				// Unify Array1[3] = 4 which allows the comparison to continue
 				Emitter.Reset(RegArrayElem);
 				Emitter.Call(RegArrayElem, RegArray1, TArray<FValueOperand>{Const3}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false); // Get Array1 element 3 = 4
-				Emitter.Move(RegArrayElem, Const4);
+				Emitter.Unify(RegArrayElem, Const4);
 
 				// Unify Array2[1] = 2 which allows the comparison to continue
 				Emitter.Reset(RegArrayElem);
 				Emitter.Call(RegArrayElem, RegArray2, TArray<FValueOperand>{Const1}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}, /*bSuspends*/ false); // Get Array2 element 1 = 2
-				Emitter.Move(RegArrayElem, Const2);
+				Emitter.Unify(RegArrayElem, Const2);
 
 				Emitter.Return(ConstValue);
 
@@ -4626,12 +4748,16 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BindLabel(LabelAfterComparison);
 
 				// Now we can fill out our values to complete the comparison
-				Emitter.RefGet(RegValue1, ConstValue1);
-				Emitter.Move(RegValue1, Const123);
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.RefGet(UnifyTemp, ConstValue1);
+				Emitter.Unify(RegValue1, UnifyTemp);
+				Emitter.Unify(RegValue1, Const123);
 				Emitter.RefSet(ConstValue1, RegValue1);
 
-				Emitter.RefGet(RegValue2, ConstValue2);
-				Emitter.Move(RegValue2, Const987);
+				const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+				Emitter.RefGet(UnifyTemp2, ConstValue2);
+				Emitter.Unify(RegValue2, UnifyTemp2);
+				Emitter.Unify(RegValue2, Const987);
 				Emitter.RefSet(ConstValue2, RegValue2);
 
 				// --------------------
@@ -4726,12 +4852,16 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BindLabel(LabelAfterComparison);
 
 				// Now we can fill out our values to complete the comparison
-				Emitter.RefGet(RegValue1, ConstValue1);
-				Emitter.Move(RegValue1, Const123);
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.RefGet(UnifyTemp, ConstValue1);
+				Emitter.Unify(RegValue1, UnifyTemp);
+				Emitter.Unify(RegValue1, Const123);
 				Emitter.RefSet(ConstValue1, RegValue1);
 
-				Emitter.RefGet(RegValue2, ConstValue2);
-				Emitter.Move(RegValue2, Const987);
+				const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+				Emitter.RefGet(UnifyTemp2, ConstValue2);
+				Emitter.Unify(RegValue2, UnifyTemp2);
+				Emitter.Unify(RegValue2, Const987);
 				Emitter.RefSet(ConstValue2, RegValue2);
 
 				// --------------------
@@ -4825,12 +4955,16 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BindLabel(LabelAfterComparison);
 
 				// Now we can fill out our values to complete the comparison
-				Emitter.RefGet(RegValue1, ConstValue1);
-				Emitter.Move(RegValue1, Const123);
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.RefGet(UnifyTemp, ConstValue1);
+				Emitter.Unify(RegValue1, UnifyTemp);
+				Emitter.Unify(RegValue1, Const123);
 				Emitter.RefSet(ConstValue1, RegValue1);
 
-				Emitter.RefGet(RegValue2, ConstValue2);
-				Emitter.Move(RegValue2, Const123);
+				const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+				Emitter.RefGet(UnifyTemp2, ConstValue2);
+				Emitter.Unify(RegValue2, UnifyTemp2);
+				Emitter.Unify(RegValue2, Const123);
 				Emitter.RefSet(ConstValue2, RegValue2);
 
 				// --------------------
@@ -4925,12 +5059,16 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BindLabel(LabelAfterComparison);
 
 				// Now we can fill out our values to complete the comparison
-				Emitter.RefGet(RegValue1, ConstValue1);
-				Emitter.Move(RegValue1, Const765);
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.RefGet(UnifyTemp, ConstValue1);
+				Emitter.Unify(RegValue1, UnifyTemp);
+				Emitter.Unify(RegValue1, Const765);
 				Emitter.RefSet(ConstValue1, RegValue1);
 
-				Emitter.RefGet(RegValue2, ConstValue2);
-				Emitter.Move(RegValue2, Const876);
+				const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+				Emitter.RefGet(UnifyTemp2, ConstValue2);
+				Emitter.Unify(RegValue2, UnifyTemp2);
+				Emitter.Unify(RegValue2, Const876);
 				Emitter.RefSet(ConstValue2, RegValue2);
 
 				// --------------------
@@ -5017,6 +5155,7 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				// LogicResult = Value < 32;
 				Emitter.Reset(RegTempLogicResult);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lt(RegTempLogicResult, RegValue, Const32);
 				Emitter.EndFailureContext(LabelDone, Id);
 				// break
@@ -5031,6 +5170,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
 
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lt(RegTempLogicResult, RegValue, Const64);
 				Emitter.EndFailureContext(LabelDone, Id2);
@@ -5049,6 +5189,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.RefGet(RegValue, ConstValue);
 
 				Emitter.Reset(RegTempLogicResult);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lt(RegTempLogicResult, RegValue, Const128);
 				Emitter.EndFailureContext(LabelDone, Id3);
 
@@ -5066,6 +5207,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.RefGet(RegValue, ConstValue);
 
 				Emitter.Reset(RegTempLogicResult);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lt(RegTempLogicResult, RegValue, Const256);
 				Emitter.EndFailureContext(LabelDone, Id4);
 
@@ -5082,6 +5224,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
 
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lt(RegTempLogicResult, RegValue, Const512);
 				Emitter.EndFailureContext(LabelDone, Id5);
@@ -5206,6 +5349,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.RefGet(RegValue, ConstValue);
 
 				Emitter.Reset(RegTempLogicResult);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lte(RegTempLogicResult, RegValue, Const32);
 				Emitter.EndFailureContext(LabelDone, Id);
 
@@ -5220,6 +5364,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
 
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lte(RegTempLogicResult, RegValue, Const64);
 				Emitter.EndFailureContext(LabelDone, Id2);
@@ -5238,6 +5383,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.RefGet(RegValue, ConstValue);
 
 				Emitter.Reset(RegTempLogicResult);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lte(RegTempLogicResult, RegValue, Const128);
 				Emitter.EndFailureContext(LabelDone, Id3);
 
@@ -5255,6 +5401,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.RefGet(RegValue, ConstValue);
 
 				Emitter.Reset(RegTempLogicResult);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lte(RegTempLogicResult, RegValue, Const256);
 				Emitter.EndFailureContext(LabelDone, Id4);
 
@@ -5271,6 +5418,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
 
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Reset(RegTempLogicResult);
 				Emitter.Lte(RegTempLogicResult, RegValue, Const512);
 				Emitter.EndFailureContext(LabelDone, Id5);
@@ -5378,8 +5526,11 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
 				Emitter.Reset(RegTempLogicResult);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Gt(RegTempLogicResult, RegValue, Const12);
-				Emitter.Lt(RegTempLogicResult, RegTempLogicResult, Const250); // can we reuse?
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Lt(UnifyTemp, RegTempLogicResult, Const250);
+				Emitter.Unify(RegTempLogicResult, UnifyTemp); // can we reuse?
 				Emitter.EndFailureContext(LabelDone, Id);
 
 				// value *= 3
@@ -5397,6 +5548,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BeginFailureContext(LabelNotTooLarge, Id2);
 				Emitter.Reset(RegValue);
 				Emitter.RefGet(RegValue, ConstValue);
+				Emitter.Reset(RegTempLogicResult);
 				Emitter.Reset(RegTempLogicResult);
 				Emitter.Gte(RegTempLogicResult, RegValue, Const576);
 				Emitter.EndFailureContext(LabelDone, Id2);
@@ -5516,7 +5668,9 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				FFailureContextId Id2 = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(LabelAfterIfElse, Id2);
-				Emitter.Add(RegLenientOne, RegLenientOne, ConstZero); // always true
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Add(UnifyTemp, RegLenientOne, ConstZero);
+				Emitter.Unify(RegLenientOne, UnifyTemp); // always true
 				Emitter.EndFailureContext(LabelAfterIfElse, Id2);
 
 				// set Counter2 += Counter1 * 2;
@@ -5554,7 +5708,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BindLabel(LabelAfterIfElse);
 
 				// One = 1 (unify)
-				Emitter.Move(RegLenientOne, ConstOne);
+				Emitter.Unify(RegLenientOne, ConstOne);
 
 				// Loop to the top
 				Emitter.Jump(LabelLoopHeader);
@@ -5627,12 +5781,9 @@ void FVerseVMBytecodeTestFixture::Define()
 				const auto Neq = [](FEmptyLocationOpEmitter& E, FRegisterIndex L, FConstantIndex R) {
 					E.Neq(E.AllocateRegister(), L, R);
 				};
-				// There is no regular `Eq` opcode; moving both operands into one register makes the
-				// second Move unify them and fast-fail if they differ, which expresses equality.
+				// Unify expresses equality, failing if the operands differ.
 				const auto Eq = [](FEmptyLocationOpEmitter& E, FRegisterIndex L, FConstantIndex R) {
-					const FRegisterIndex Reg = E.AllocateRegister();
-					E.Move(Reg, L);
-					E.Move(Reg, R);
+					E.Unify(L, R);
 				};
 
 				// 987/23 ~= 42.913, so the ints 42 and 43 straddle it.
@@ -5846,11 +5997,9 @@ void FVerseVMBytecodeTestFixture::Define()
 				const auto NeqFF = [](FEmptyLocationOpEmitter& E, FRegisterIndex Tok, FRegisterIndex L, FConstantIndex R, FOpEmitter::FLabel Fail) {
 					E.NeqFastFail(E.AllocateRegister(), Tok, L, R, Fail);
 				};
-				// In a normal failure context, equality is two Moves into one register (the second unifies and fails if unequal).
+				// In a normal failure context, equality unifies L with R (failing if unequal).
 				const auto Eq = [](FEmptyLocationOpEmitter& E, FRegisterIndex L, FConstantIndex R) {
-					const FRegisterIndex Reg = E.AllocateRegister();
-					E.Move(Reg, L);
-					E.Move(Reg, R);
+					E.Unify(L, R);
 				};
 				const auto Neq = [](FEmptyLocationOpEmitter& E, FRegisterIndex L, FConstantIndex R) {
 					E.Neq(E.AllocateRegister(), L, R);
@@ -5898,7 +6047,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(Done, Id);
 				Emitter.RefSet(Var, Two);
-				Emitter.Move(OneValue, Zero);
+				Emitter.Unify(OneValue, Zero);
 				Emitter.EndFailureContext(Done, Id);
 				Emitter.BindLabel(Done);
 
@@ -5945,7 +6094,7 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp, Var);
 					Emitter.Add(Temp2, Temp, One);
 					Emitter.RefSet(Var, Temp2);
-					Emitter.Move(ArgumentRegister, One); // arg == 1?
+					Emitter.Unify(ArgumentRegister, One); // arg == 1?
 					Emitter.EndFailureContext(InnerDone, Id2);
 					Emitter.BindLabel(InnerDone);
 				}
@@ -5999,7 +6148,7 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.EndFailureContext(InnerDone, Id2);
 					Emitter.BindLabel(InnerDone);
 				}
-				Emitter.Move(ArgumentRegister, One); // arg == 1?
+				Emitter.Unify(ArgumentRegister, One); // arg == 1?
 				Emitter.EndFailureContext(OuterDone, Id);
 				Emitter.BindLabel(OuterDone);
 
@@ -6051,11 +6200,11 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp, Var);
 					Emitter.Add(Temp2, Temp, One);
 					Emitter.RefSet(Var, Temp2);
-					Emitter.Move(ArgumentRegister, One); // arg == 1?
+					Emitter.Unify(ArgumentRegister, One); // arg == 1?
 					Emitter.EndFailureContext(InnerDone, Id2);
 					Emitter.BindLabel(InnerDone);
 				}
-				Emitter.Move(OneValue, ZeroValue); // fail
+				Emitter.Unify(OneValue, ZeroValue); // fail
 				Emitter.EndFailureContext(OuterDone, Id);
 				Emitter.BindLabel(OuterDone);
 
@@ -6106,7 +6255,9 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp, Var);
 					Emitter.Add(Temp2, Temp, One);
 					Emitter.RefSet(Var, Temp2);
-					Emitter.Add(OneValue, ArgumentRegister, LenientZero); // arg == 1?
+					const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp, ArgumentRegister, LenientZero);
+					Emitter.Unify(OneValue, UnifyTemp); // arg == 1?
 					Emitter.EndFailureContext(InnerDone, Id2);
 					Emitter.BindLabel(InnerDone);
 				}
@@ -6114,7 +6265,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BindLabel(OuterDone);
 
 				Emitter.RefGet(Return, Var);
-				Emitter.Move(LenientZero, Zero);
+				Emitter.Unify(LenientZero, Zero);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -6161,7 +6312,7 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp, Var);
 					Emitter.Add(Temp2, Temp, One);
 					Emitter.RefSet(Var, Temp2);
-					Emitter.Move(ArgumentRegister, One); // arg == 1?
+					Emitter.Unify(ArgumentRegister, One); // arg == 1?
 					Emitter.EndFailureContext(InnerDone, Id2);
 					Emitter.BindLabel(InnerDone);
 
@@ -6173,7 +6324,7 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp, Var);
 					Emitter.Mul(Temp2, Temp, Two);
 					Emitter.RefSet(Var, Temp2);
-					Emitter.Move(ArgumentRegister, Zero); // arg == 0?
+					Emitter.Unify(ArgumentRegister, Zero); // arg == 0?
 					Emitter.EndFailureContext(InnerDone2, Id3);
 					Emitter.BindLabel(InnerDone2);
 				}
@@ -6227,7 +6378,7 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp, Var);
 					Emitter.Add(Temp2, Temp, One);
 					Emitter.RefSet(Var, Temp2);
-					Emitter.Move(ArgumentRegister, One); // arg == 1?
+					Emitter.Unify(ArgumentRegister, One); // arg == 1?
 					Emitter.EndFailureContext(InnerDone, Id2);
 					Emitter.BindLabel(InnerDone);
 
@@ -6239,7 +6390,7 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp, Var);
 					Emitter.Mul(Temp2, Temp, Two);
 					Emitter.RefSet(Var, Temp2);
-					Emitter.Move(ArgumentRegister, One); // arg == 1?
+					Emitter.Unify(ArgumentRegister, One); // arg == 1?
 					Emitter.EndFailureContext(InnerDone2, Id3);
 					Emitter.BindLabel(InnerDone2);
 				}
@@ -6294,7 +6445,9 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp, Var);
 					Emitter.Add(Temp2, Temp, One);
 					Emitter.RefSet(Var, Temp2);
-					Emitter.Add(ArgumentRegister, One, LenientZero); // arg == 1?
+					const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp, One, LenientZero);
+					Emitter.Unify(ArgumentRegister, UnifyTemp); // arg == 1?
 					Emitter.EndFailureContext(InnerDone, Id2);
 					Emitter.BindLabel(InnerDone);
 
@@ -6306,7 +6459,9 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp, Var);
 					Emitter.Mul(Temp2, Temp, Two);
 					Emitter.RefSet(Var, Temp2);
-					Emitter.Add(ArgumentRegister, Zero, LenientZero); // arg == 0?
+					const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp2, Zero, LenientZero);
+					Emitter.Unify(ArgumentRegister, UnifyTemp2); // arg == 0?
 					Emitter.EndFailureContext(InnerDone2, Id3);
 					Emitter.BindLabel(InnerDone2);
 				}
@@ -6314,7 +6469,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BindLabel(OuterDone);
 
 				Emitter.RefGet(Return, Var);
-				Emitter.Move(LenientZero, Zero);
+				Emitter.Unify(LenientZero, Zero);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -6364,7 +6519,9 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp1, Var);
 					Emitter.Add(Temp2, Temp1, One);
 					Emitter.RefSet(Var, Temp2);
-					Emitter.Add(ArgumentRegister, One, LenientZero); // arg == 1?
+					const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp, One, LenientZero);
+					Emitter.Unify(ArgumentRegister, UnifyTemp); // arg == 1?
 					Emitter.EndFailureContext(InnerDone, Id2);
 					Emitter.BindLabel(InnerDone);
 
@@ -6373,7 +6530,9 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp3, Var);
 					Emitter.Mul(Temp4, Temp3, Two);
 					Emitter.RefSet(Var, Temp4);
-					Emitter.Add(ArgumentRegister, One, LenientZero); // arg == 1?
+					const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp2, One, LenientZero);
+					Emitter.Unify(ArgumentRegister, UnifyTemp2); // arg == 1?
 					Emitter.EndFailureContext(InnerDone2, Id3);
 					Emitter.BindLabel(InnerDone2);
 				}
@@ -6381,7 +6540,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BindLabel(OuterDone);
 
 				Emitter.RefGet(Return, Var);
-				Emitter.Move(LenientZero, Zero);
+				Emitter.Unify(LenientZero, Zero);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -6430,7 +6589,9 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp, Var);
 					Emitter.Add(Temp2, Temp, One);
 					Emitter.RefSet(Var, Temp2);
-					Emitter.Add(ArgumentRegister, One, LenientZero2); // arg == 1?
+					const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp, One, LenientZero2);
+					Emitter.Unify(ArgumentRegister, UnifyTemp); // arg == 1?
 					Emitter.EndFailureContext(InnerDone, Id2);
 					Emitter.BindLabel(InnerDone);
 
@@ -6442,17 +6603,21 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp, Var);
 					Emitter.Mul(Temp2, Temp, Two);
 					Emitter.RefSet(Var, Temp2);
-					Emitter.Add(ArgumentRegister, One, LenientZero2); // arg == 1?
+					const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp2, One, LenientZero2);
+					Emitter.Unify(ArgumentRegister, UnifyTemp2); // arg == 1?
 					Emitter.EndFailureContext(InnerDone2, Id3);
 					Emitter.BindLabel(InnerDone2);
 				}
-				Emitter.Add(ArgumentRegister, One, LenientZero); // arg == 1?
+				const FRegisterIndex UnifyTemp3 = Emitter.AllocateRegister();
+				Emitter.Add(UnifyTemp3, One, LenientZero);
+				Emitter.Unify(ArgumentRegister, UnifyTemp3); // arg == 1?
 				Emitter.EndFailureContext(OuterDone, Id);
 				Emitter.BindLabel(OuterDone);
 
 				Emitter.RefGet(Return, Var);
-				Emitter.Move(LenientZero, Zero);
-				Emitter.Move(LenientZero2, Zero);
+				Emitter.Unify(LenientZero, Zero);
+				Emitter.Unify(LenientZero2, Zero);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -6495,7 +6660,9 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(OuterFail, Id);
-				Emitter.Add(ArgumentRegister, One, LenientZero); // arg == 1?
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Add(UnifyTemp, One, LenientZero);
+				Emitter.Unify(ArgumentRegister, UnifyTemp); // arg == 1?
 				Emitter.RefSet(Var, Two);
 				{
 					FFailureContextId Id2 = Emitter.GetNextFailureContextId();
@@ -6503,7 +6670,9 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp, Var);
 					Emitter.Add(Temp2, Temp, One);
 					Emitter.RefSet(Var, Temp2);
-					Emitter.Add(ArgumentRegister, One, LenientZero2); // arg == 1?
+					const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp2, One, LenientZero2);
+					Emitter.Unify(ArgumentRegister, UnifyTemp2); // arg == 1?
 					Emitter.EndFailureContext(InnerDone, Id2);
 					Emitter.BindLabel(InnerDone);
 				}
@@ -6524,8 +6693,8 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BindLabel(OuterDone);
 
 				Emitter.RefGet(Return, Var);
-				Emitter.Move(LenientZero, Zero);
-				Emitter.Move(LenientZero2, Zero);
+				Emitter.Unify(LenientZero, Zero);
+				Emitter.Unify(LenientZero2, Zero);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -6569,7 +6738,9 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(OuterFail, Id);
-				Emitter.Add(ArgumentRegister, One, LenientZero); // arg == 1?
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Add(UnifyTemp, One, LenientZero);
+				Emitter.Unify(ArgumentRegister, UnifyTemp); // arg == 1?
 				Emitter.RefSet(LenientVar, Two);
 				{
 					FFailureContextId Id2 = Emitter.GetNextFailureContextId();
@@ -6577,7 +6748,9 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp, LenientVar);
 					Emitter.Add(Temp2, Temp, One);
 					Emitter.RefSet(LenientVar, Temp2);
-					Emitter.Add(ArgumentRegister, One, LenientZero2); // arg == 1?
+					const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp2, One, LenientZero2);
+					Emitter.Unify(ArgumentRegister, UnifyTemp2); // arg == 1?
 					Emitter.EndFailureContext(InnerDone, Id2);
 					Emitter.BindLabel(InnerDone);
 				}
@@ -6598,9 +6771,9 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BindLabel(OuterDone);
 
 				Emitter.RefGet(Return, LenientVar);
-				Emitter.Move(LenientVar, Var);
-				Emitter.Move(LenientZero, Zero);
-				Emitter.Move(LenientZero2, Zero);
+				Emitter.Unify(LenientVar, Var);
+				Emitter.Unify(LenientZero, Zero);
+				Emitter.Unify(LenientZero2, Zero);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -6644,7 +6817,9 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(OuterFail, Id);
-				Emitter.Add(ArgumentRegister, One, LenientZero); // arg == 1?
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Add(UnifyTemp, One, LenientZero);
+				Emitter.Unify(ArgumentRegister, UnifyTemp); // arg == 1?
 				Emitter.RefSet(LenientVar, Two);
 				{
 					FFailureContextId Id2 = Emitter.GetNextFailureContextId();
@@ -6652,7 +6827,9 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp, LenientVar);
 					Emitter.Add(Temp2, Temp, One);
 					Emitter.RefSet(LenientVar, Temp2);
-					Emitter.Add(ArgumentRegister, One, LenientZero2); // arg == 1?
+					const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp2, One, LenientZero2);
+					Emitter.Unify(ArgumentRegister, UnifyTemp2); // arg == 1?
 					Emitter.EndFailureContext(InnerDone, Id2);
 					Emitter.BindLabel(InnerDone);
 				}
@@ -6673,9 +6850,9 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BindLabel(OuterDone);
 
 				Emitter.RefGet(Return, LenientVar);
-				Emitter.Move(LenientZero, Zero);
-				Emitter.Move(LenientZero2, Zero);
-				Emitter.Move(LenientVar, Var);
+				Emitter.Unify(LenientZero, Zero);
+				Emitter.Unify(LenientZero2, Zero);
+				Emitter.Unify(LenientVar, Var);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -6719,7 +6896,9 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(OuterFail, Id);
-				Emitter.Add(ArgumentRegister, One, LenientZero); // arg == 1?
+				const FRegisterIndex UnifyTemp = Emitter.AllocateRegister();
+				Emitter.Add(UnifyTemp, One, LenientZero);
+				Emitter.Unify(ArgumentRegister, UnifyTemp); // arg == 1?
 				Emitter.RefSet(LenientVar, Two);
 				{
 					FFailureContextId Id2 = Emitter.GetNextFailureContextId();
@@ -6727,7 +6906,9 @@ void FVerseVMBytecodeTestFixture::Define()
 					Emitter.RefGet(Temp, LenientVar);
 					Emitter.Add(Temp2, Temp, One);
 					Emitter.RefSet(LenientVar, Temp2);
-					Emitter.Add(ArgumentRegister, One, LenientZero2); // arg == 1?
+					const FRegisterIndex UnifyTemp2 = Emitter.AllocateRegister();
+					Emitter.Add(UnifyTemp2, One, LenientZero2);
+					Emitter.Unify(ArgumentRegister, UnifyTemp2); // arg == 1?
 					Emitter.EndFailureContext(InnerDone, Id2);
 					Emitter.BindLabel(InnerDone);
 				}
@@ -6748,9 +6929,9 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.BindLabel(OuterDone);
 
 				Emitter.RefGet(Return, LenientVar);
-				Emitter.Move(LenientZero, Zero);
-				Emitter.Move(LenientZero2, Zero);
-				Emitter.Move(LenientVar, Var);
+				Emitter.Unify(LenientZero, Zero);
+				Emitter.Unify(LenientZero2, Zero);
+				Emitter.Unify(LenientVar, Var);
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -6972,7 +7153,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				FFailureContextId Id = Emitter.GetNextFailureContextId();
 				Emitter.BeginFailureContext(OnNotEqual, Id);
 				Emitter.RefGet(TempReg2, Temp1);
-				Emitter.Move(TempReg, TempReg2);
+				Emitter.Unify(TempReg, TempReg2);
 				Emitter.EndFailureContext(OnNotEqual, Id);
 
 				Emitter.Move(Return, True);
@@ -7231,7 +7412,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.Length(Temp, NewMutableMap);
 				Emitter.Reset(Temp2);
 				Emitter.Length(Temp2, ExpectedMap);
-				Emitter.Move(Temp, Temp2);
+				Emitter.Unify(Temp, Temp2);
 				Emitter.EndFailureContext(FailedEqualMaps, Id3);
 
 				Emitter.Move(Return, True);
@@ -7575,7 +7756,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.NewArray(ArrayReg3, TArray<FValueOperand>{ArrayReg1, ArrayReg2});
 
 				Emitter.Melt(MeltResult, ArrayReg3);
-				Emitter.Move(Blank, ArgumentRegister);
+				Emitter.Unify(Blank, ArgumentRegister);
 
 				Emitter.Return(MeltResult);
 
@@ -7609,7 +7790,7 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				Emitter.RefGet(Temp, Blank); // should suspend and create placeholder effect token
 				Emitter.Melt(MeltResult, Temp);
-				Emitter.Move(Blank, VarConstant);
+				Emitter.Unify(Blank, VarConstant);
 
 				Emitter.Return(MeltResult);
 
@@ -7642,7 +7823,7 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				Emitter.RefGet(Temp, Blank); // should suspend and create placeholder effect token
 				Emitter.Freeze(FreezeResult, Temp);
-				Emitter.Move(Blank, VarConstant);
+				Emitter.Unify(Blank, VarConstant);
 
 				Emitter.Return(FreezeResult);
 
@@ -7676,7 +7857,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.FastAppendToArray(ArrayReg, Blank);
 				Emitter.FreezeIfAccessor(FrozenArr, ArrayReg);
 				Emitter.LengthWithEffects(Len, FrozenArr);
-				Emitter.Move(Blank, AppendArrConst);
+				Emitter.Unify(Blank, AppendArrConst);
 				Emitter.Return(Len);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -7709,7 +7890,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.FreezeIfAccessor(FrozenArr, ArrayReg);
 				Emitter.LengthWithEffects(Len, FrozenArr);           // the effect token ensures that this instruction runs before
 				Emitter.FastAppendToArray(ArrayReg, AppendArrConst); // this instruction
-				Emitter.Move(Blank, AppendArrConst);
+				Emitter.Unify(Blank, AppendArrConst);
 				Emitter.Return(Len);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -7742,7 +7923,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.FreezeIfAccessor(FrozenArr, ArrayReg);
 				Emitter.FastAppendToArray(ArrayReg, AppendArrConst);
 				Emitter.LengthWithEffects(Len, FrozenArr); // the effect token ensures that this instruction runs after the above instruction
-				Emitter.Move(Blank, AppendArrConst);
+				Emitter.Unify(Blank, AppendArrConst);
 				Emitter.Return(Len);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -7771,7 +7952,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				Emitter.NewMutableArray(ArrayReg, TArray<FValueOperand>{OneConstant, TwoConstant});
 				Emitter.RefSet(VarConstant, ArrayReg); // Suspend on a placeholder
 				Emitter.LengthWithEffects(Len, Blank);
-				Emitter.Move(Blank, VarConstant);
+				Emitter.Unify(Blank, VarConstant);
 
 				Emitter.Return(Len);
 
@@ -7834,7 +8015,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				}
 				Emitter.BindLabel(Done);
 
-				Emitter.Move(Blank, OneConstant); // unify to unblock suspensions
+				Emitter.Unify(Blank, OneConstant); // unify to unblock suspensions
 				Emitter.Return(Return);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -8157,7 +8338,7 @@ void FVerseVMBytecodeTestFixture::Define()
 					[&] { Emitter.Move(SetValue, TwoConstant); });
 
 				// unsuspend
-				Emitter.Move(TestValue, Emitter.Argument(0));
+				Emitter.Unify(TestValue, Emitter.Argument(0));
 
 				// return val
 				Emitter.Return(SetValue);
@@ -8203,7 +8384,7 @@ void FVerseVMBytecodeTestFixture::Define()
 					});
 
 				// unsuspend
-				Emitter.Move(TestValue, Emitter.Argument(0));
+				Emitter.Unify(TestValue, Emitter.Argument(0));
 
 				// return val
 				const FRegisterIndex Ret = Emitter.AllocateRegister();
@@ -8252,7 +8433,7 @@ void FVerseVMBytecodeTestFixture::Define()
 					[&] { Emitter.Move(SetValue, TwoConstant); });
 
 				// unsuspend
-				Emitter.Move(TestValue, Emitter.Argument(0));
+				Emitter.Unify(TestValue, Emitter.Argument(0));
 
 				// return val
 				Emitter.Return(SetValue);
@@ -8281,7 +8462,7 @@ void FVerseVMBytecodeTestFixture::Define()
 					[&] { Emitter.RefGet(Emitter.AllocateRegister(), Emitter.Argument(0)); },
 					[&] { Emitter.RefGet(Emitter.AllocateRegister(), Emitter.Argument(1)); });
 				Emitter.EndAwait();
-				Emitter.Move(TestValue, Emitter.Argument(2));
+				Emitter.Unify(TestValue, Emitter.Argument(2));
 				Emitter.Yield(AwaitPC);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -8338,10 +8519,10 @@ void FVerseVMBytecodeTestFixture::Define()
 						const FRegisterIndex TestValue1 = Emitter.AllocateRegister();
 						const FRegisterIndex TestValue2 = Emitter.AllocateRegister();
 						Emitter.NeqFastFail(Emitter.AllocateRegister(), Token, TestValue1, ZeroConstant, Fail);
-						Emitter.Move(TestValue1, OneConstant);
+						Emitter.Unify(TestValue1, OneConstant);
 
 						Emitter.NeqFastFail(Emitter.AllocateRegister(), Token, TestValue2, ZeroConstant, Fail);
-						Emitter.Move(TestValue2, OneConstant);
+						Emitter.Unify(TestValue2, OneConstant);
 					},
 					[&] {
 						const FRegisterIndex LoadedValue = Emitter.AllocateRegister();
@@ -8392,7 +8573,7 @@ void FVerseVMBytecodeTestFixture::Define()
 							},
 							[&] {},
 							[&] { Emitter.Err(); });
-						Emitter.Move(TestValue1, OneConstant);
+						Emitter.Unify(TestValue1, OneConstant);
 
 						CompileIf(
 							Emitter,
@@ -8402,7 +8583,7 @@ void FVerseVMBytecodeTestFixture::Define()
 							},
 							[&] {},
 							[&] { Emitter.Err(); });
-						Emitter.Move(TestValue2, OneConstant);
+						Emitter.Unify(TestValue2, OneConstant);
 					},
 					[&] {
 						const FRegisterIndex LoadedValue = Emitter.AllocateRegister();
@@ -8468,7 +8649,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				const FRegisterIndex LoadedValue = Emitter.AllocateRegister();
 				Emitter.RefGet(LoadedValue, Var);
 
-				Emitter.Move(TestValue, OneConstant);
+				Emitter.Unify(TestValue, OneConstant);
 
 				Emitter.Return(LoadedValue);
 
@@ -8520,7 +8701,7 @@ void FVerseVMBytecodeTestFixture::Define()
 						Emitter.RefSet(Var, Plus1);
 					});
 
-				Emitter.Move(TestValue, OneConstant);
+				Emitter.Unify(TestValue, OneConstant);
 
 				const FRegisterIndex LoadedValue = Emitter.AllocateRegister();
 				Emitter.RefGet(LoadedValue, Var);
@@ -8575,7 +8756,7 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				const FRegisterIndex LoadedValue = Emitter.AllocateRegister();
 				Emitter.RefGet(LoadedValue, Var);
-				Emitter.Move(TestValue, ZeroConstant);
+				Emitter.Unify(TestValue, ZeroConstant);
 				Emitter.Return(LoadedValue);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -8643,7 +8824,7 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				FRegisterIndex LoadedValue = Emitter.AllocateRegister();
 				Emitter.RefGet(LoadedValue, Var);
-				Emitter.Move(TestValue, ZeroConstant);
+				Emitter.Unify(TestValue, ZeroConstant);
 				Emitter.Return(LoadedValue);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -8718,7 +8899,7 @@ void FVerseVMBytecodeTestFixture::Define()
 
 				FRegisterIndex LoadedValue = Emitter.AllocateRegister();
 				Emitter.RefGet(LoadedValue, Var);
-				Emitter.Move(TestValue, ZeroConstant);
+				Emitter.Unify(TestValue, ZeroConstant);
 				Emitter.Return(LoadedValue);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -8807,8 +8988,8 @@ void FVerseVMBytecodeTestFixture::Define()
 				const FConstantIndex PayloadValue = Emitter.AllocateConstant(VInt(42));
 
 				Emitter.NewUnionVariant(VariantResult, TagRegister, PayloadRegister);
-				Emitter.Move(TagRegister, RealTagConstant);
-				Emitter.Move(PayloadRegister, PayloadValue);
+				Emitter.Unify(TagRegister, RealTagConstant);
+				Emitter.Unify(PayloadRegister, PayloadValue);
 				Emitter.Return(VariantResult);
 
 				VFunction& Function = MakeFunction(Context, Emitter);

@@ -425,7 +425,7 @@ void FVerseVMFailureContextReuseTestFixture::Define()
 				Emitter.EndFailureContext(FirstDoneLabel, FirstId);
 				Emitter.BindLabel(FirstFailedLabel);
 				Emitter.BindLabel(FirstDoneLabel);
-				Emitter.Move(PlaceholderRegister, ArgumentRegister);
+				Emitter.Unify(PlaceholderRegister, ArgumentRegister);
 
 				const FOpEmitter::FLabel SecondFailedLabel = Emitter.AllocateLabel();
 				const FOpEmitter::FLabel SecondDoneLabel = Emitter.AllocateLabel();

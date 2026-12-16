@@ -477,7 +477,7 @@ void FVerseVMVNITestFixture::Define()
 				const FConstantIndex FunctionConstant = Emitter.AllocateConstant(VFunction::New(Context, Add42Function, GlobalFalse()));
 
 				Emitter.Call(ResultRegister, FunctionConstant, TArray<FValueOperand>{TempRegister}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{}); // Pass in a placeholder
-				Emitter.Move(TempRegister, ArgumentRegister);                                                                                                         // Then later assign to the placeholder
+				Emitter.Unify(TempRegister, ArgumentRegister);                                                                                                        // Then later assign to the placeholder
 				Emitter.Return(ResultRegister);
 
 				VFunction& Function = MakeFunction(Context, Emitter);
@@ -935,7 +935,7 @@ void FVerseVMVNITestFixture::Define()
 			Emitter.NewArray(ArrayRegister, TArray<FValueOperand>{TempRegister, ArgumentRegister});
 			Emitter.BeginTask(TaskRegister, FValueOperand(), /*bAddToTaskGroup*/ false, YieldLabel);
 			Emitter.Call(CallRegister, SumConstant, TArray<FValueOperand>{ArrayRegister}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{});
-			Emitter.Move(TempRegister, FortySevenElevenConstant);
+			Emitter.Unify(TempRegister, FortySevenElevenConstant);
 			Emitter.Add(ResultRegister, CallRegister, ZeroConstant);
 			Emitter.EndTask(Emitter.NoRegister(), Emitter.NoRegister(), ZeroConstant, FValueOperand(), FValueOperand());
 			Emitter.BindLabel(YieldLabel);
@@ -977,7 +977,7 @@ void FVerseVMVNITestFixture::Define()
 			Emitter.Add(ResultRegister, CallRegister, ZeroConstant);
 			Emitter.EndTask(Emitter.NoRegister(), Emitter.NoRegister(), ZeroConstant, FValueOperand(), FValueOperand());
 			Emitter.BindLabel(YieldLabel);
-			Emitter.Move(TempRegister, FortySevenElevenConstant);
+			Emitter.Unify(TempRegister, FortySevenElevenConstant);
 			Emitter.Call(Emitter.AllocateRegister(), ResumeConstant, TArray<FValueOperand>{}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{});
 			Emitter.Return(ResultRegister);
 
@@ -1016,7 +1016,7 @@ void FVerseVMVNITestFixture::Define()
 			Emitter.BeginTask(OuterTaskRegister, FValueOperand(), /*bAddToTaskGroup*/ false, OuterYieldLabel);
 			Emitter.Call(CallRegister, SumConstant, TArray<FValueOperand>{ArrayRegister}, TArray<TWriteBarrier<VUniqueString>>{}, TArray<FValueOperand>{});
 			Emitter.BeginTask(InnerTaskRegister, FValueOperand(), /*bAddToTaskGroup*/ false, InnerYieldLabel);
-			Emitter.Move(TempRegister, FortySevenElevenConstant);
+			Emitter.Unify(TempRegister, FortySevenElevenConstant);
 			Emitter.EndTask(Emitter.NoRegister(), Emitter.NoRegister(), ZeroConstant, FValueOperand(), FValueOperand());
 			Emitter.BindLabel(InnerYieldLabel);
 			Emitter.Add(ResultRegister, CallRegister, ZeroConstant);
@@ -1481,10 +1481,8 @@ void FVerseVMVNITestFixture::Define()
 				// Take an integer argument and compare with CompareAgainst. Fail if not equal
 				FEmptyLocationOpEmitter Emitter(Context, 1, 0);
 				const FRegisterIndex ArgumentRegister = Emitter.Argument(0);
-				const FRegisterIndex ResultRegister = Emitter.AllocateRegister();
 				const FConstantIndex CompareConstant = Emitter.AllocateConstant(VInt(CompareAgainst));
-				Emitter.Move(ResultRegister, CompareConstant);
-				Emitter.Move(ResultRegister, ArgumentRegister);
+				Emitter.Unify(CompareConstant, ArgumentRegister);
 				Emitter.Return(Emitter.AllocateConstant(GlobalFalse()));
 
 				Functor = &MakeFunction(Context, Emitter);

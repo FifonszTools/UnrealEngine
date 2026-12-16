@@ -1087,76 +1087,94 @@ class AUTORTFM_DISABLE FInterpreter
 		}
 	}
 
-	static ECompares Def(FRunningContext Context, FTrail& Trail, VValue ResultSlot, VValue Value, VSuspension*& SuspensionsToFire)
+	static ECompares Unify(FRunningContext Context, FTrail& Trail, VValue Left, VValue Right, VSuspension*& SuspensionsToFire)
 	{
 		// The comparison returns equal if we encounter a placeholder
-		return VValue::Equal(Context, ResultSlot, Value, [&](VValue Left, VValue Right) {
+		return VValue::Equal(Context, Left, Right, [&](VValue LeftPlaceholder, VValue RightPlaceholder) {
 			// Given how the interpreter is structured, we know these must be resolved
 			// to placeholders. They can't be pointing to values or we should be using
 			// the value they point to.
-			checkSlow(!Left.IsPlaceholder() || Left.Follow().IsPlaceholder());
-			checkSlow(!Right.IsPlaceholder() || Right.Follow().IsPlaceholder());
+			checkSlow(!LeftPlaceholder.IsPlaceholder() || LeftPlaceholder.Follow().IsPlaceholder());
+			checkSlow(!RightPlaceholder.IsPlaceholder() || RightPlaceholder.Follow().IsPlaceholder());
 
-			if (Left.IsPlaceholder())
+			if (LeftPlaceholder.IsPlaceholder())
 			{
-				if (Right.IsPlaceholder())
+				if (RightPlaceholder.IsPlaceholder())
 				{
-					Left.GetRootPlaceholder().Unify(Context, Trail, Right.GetRootPlaceholder());
+					LeftPlaceholder.GetRootPlaceholder().Unify(Context, Trail, RightPlaceholder.GetRootPlaceholder());
 				}
 				else
 				{
-					AddSuspension(Context, SuspensionsToFire, Left.GetRootPlaceholder().SetValue(Context, Right));
+					AddSuspension(Context, SuspensionsToFire, LeftPlaceholder.GetRootPlaceholder().SetValue(Context, RightPlaceholder));
 				}
 			}
 			else
 			{
-				AddSuspension(Context, SuspensionsToFire, Right.GetRootPlaceholder().SetValue(Context, Left));
+				AddSuspension(Context, SuspensionsToFire, RightPlaceholder.GetRootPlaceholder().SetValue(Context, LeftPlaceholder));
 			}
 		});
 	}
 
-	ECompares Def(FTrail& Trail, VValue ResultSlot, VValue Value)
+	ECompares Unify(FTrail& Trail, VValue Left, VValue Right)
 	{
-		return Def(Context, Trail, ResultSlot, Value, UnblockedSuspensionQueue);
+		return Unify(Context, Trail, Left, Right, UnblockedSuspensionQueue);
+	}
+
+	V_FORCEINLINE static ECompares Unify(FRunningContext Context, FTrail& Trail, VRestValue& Left, VValue Right, VSuspension*& SuspensionsToFire)
+	{
+		// TODO: This needs to consider split depth eventually.
+		if (LIKELY(Left.CanDefQuickly()))
+		{
+			Left.SetTrailed(Context, Trail, Right);
+			return ECompares::Eq;
+		}
+		return Unify(Context, Trail, Left.Get(Context), Right, SuspensionsToFire);
+	}
+
+	V_FORCEINLINE ECompares Unify(FTrail& Trail, VRestValue& Left, VValue Right)
+	{
+		return Unify(Context, Trail, Left, Right, UnblockedSuspensionQueue);
+	}
+
+	V_FORCEINLINE ECompares Unify(FTrail& Trail, FValueOperand Left, FValueOperand Right)
+	{
+		if (Left.IsRegister())
+		{
+			return Unify(Trail, State.Frame->GetRegisters()[Left.AsRegister().Index], GetOperand(Right));
+		}
+		if (Right.IsRegister())
+		{
+			return Unify(Trail, State.Frame->GetRegisters()[Right.AsRegister().Index], GetOperand(Left));
+		}
+		return Unify(Trail, GetOperand(Left), GetOperand(Right));
+	}
+
+	V_FORCEINLINE static ECompares UnifyNonTrailed(FRunningContext Context, FTrail& Trail, VRestValue& Left, VValue Right, VSuspension*& SuspensionsToFire)
+	{
+		// TODO: This needs to consider split depth eventually.
+		if (LIKELY(Left.CanDefQuickly()))
+		{
+			V_PGO_CALLSITE_FORCEINLINE Left.Set(Context, Right);
+			return ECompares::Eq;
+		}
+		return Unify(Context, Trail, Left.Get(Context), Right, SuspensionsToFire);
+	}
+
+	V_FORCEINLINE ECompares UnifyNonTrailed(FTrail& Trail, VRestValue& Left, VValue Right)
+	{
+		return UnifyNonTrailed(Context, Trail, Left, Right, UnblockedSuspensionQueue);
 	}
 
 	ECompares Def(FTrail& Trail, const TWriteBarrier<VValue>& ResultSlot, VValue Value)
 	{
-		return Def(Trail, GetOperand(ResultSlot), Value);
-	}
-
-	V_FORCEINLINE static ECompares Def(FRunningContext Context, FTrail& Trail, VRestValue& ResultSlot, VValue Value, VSuspension*& SuspensionsToFire)
-	{
-		// TODO: This needs to consider split depth eventually.
-		if (LIKELY(ResultSlot.CanDefQuickly()))
-		{
-			// Note: once `Move` no longer immediately follows `Reset`, this
-			// `Set` will need to be `SetTrailed`.
-			V_PGO_CALLSITE_FORCEINLINE ResultSlot.Set(Context, Value);
-			return ECompares::Eq;
-		}
-		return Def(Context, Trail, ResultSlot.Get(Context), Value, SuspensionsToFire);
+		return Unify(Trail, GetOperand(ResultSlot), Value);
 	}
 
 	V_FORCEINLINE ECompares Def(FTrail& Trail, VRestValue& ResultSlot, VValue Value)
 	{
-		return Def(Context, Trail, ResultSlot, Value, UnblockedSuspensionQueue);
-	}
-
-	V_FORCEINLINE static ECompares DefTrailed(FRunningContext Context, FTrail& Trail, VRestValue& ResultSlot, VValue Value, VSuspension*& SuspensionsToFire)
-	{
-		// TODO: This needs to consider split depth eventually.
-		if (LIKELY(ResultSlot.CanDefQuickly()))
-		{
-			ResultSlot.SetTrailed(Context, Trail, Value);
-			return ECompares::Eq;
-		}
-		return Def(Context, Trail, ResultSlot.Get(Context), Value, SuspensionsToFire);
-	}
-
-	V_FORCEINLINE ECompares DefTrailed(FTrail& Trail, VRestValue& ResultSlot, VValue Value)
-	{
-		return DefTrailed(Context, Trail, ResultSlot, Value, UnblockedSuspensionQueue);
+		// Note: once `Move` no longer immediately follows `Reset`, this
+		// `UnifyNonTrailed` will need to be `Unify`.
+		return UnifyNonTrailed(Trail, ResultSlot, Value);
 	}
 
 	V_FORCEINLINE ECompares Def(FTrail& Trail, FRegisterIndex ResultSlot, VValue Value)
@@ -1164,17 +1182,12 @@ class AUTORTFM_DISABLE FInterpreter
 		return Def(Trail, State.Frame->GetRegisters()[ResultSlot.Index], Value);
 	}
 
-	V_FORCEINLINE ECompares DefTrailed(FTrail& Trail, FRegisterIndex ResultSlot, VValue Value)
-	{
-		return DefTrailed(Trail, State.Frame->GetRegisters()[ResultSlot.Index], Value);
-	}
-
 	// Never used as an actual instruction operand- just for CallSetter to ignore a return value.
 	V_FORCEINLINE ECompares Def(FTrail& Trail, VRestValue* ResultSlot, VValue Value)
 	{
 		if (ResultSlot)
 		{
-			return Def(Context, Trail, *ResultSlot, Value, UnblockedSuspensionQueue);
+			return UnifyNonTrailed(Trail, *ResultSlot, Value);
 		}
 		else
 		{
@@ -1191,11 +1204,11 @@ class AUTORTFM_DISABLE FInterpreter
 			{
 				if constexpr (bTrailed)
 				{
-					return DefTrailed(Context, Trail, *ReturnSlot.RestValue, Value, SuspensionsToFire);
+					return Unify(Context, Trail, *ReturnSlot.RestValue, Value, SuspensionsToFire);
 				}
 				else
 				{
-					return Def(Context, Trail, *ReturnSlot.RestValue, Value, SuspensionsToFire);
+					return UnifyNonTrailed(Context, Trail, *ReturnSlot.RestValue, Value, SuspensionsToFire);
 				}
 			}
 			else
@@ -1207,7 +1220,7 @@ class AUTORTFM_DISABLE FInterpreter
 		{
 			checkSlow(ReturnSlot.Kind == FReturnSlot::EReturnKind::Value);
 			// If this ends up doing a placeholder unification, placeholder unifications are always trailed.
-			return Def(Context, Trail, ReturnSlot.Value.Get(), Value, SuspensionsToFire);
+			return Unify(Context, Trail, ReturnSlot.Value.Get(), Value, SuspensionsToFire);
 		}
 	}
 
@@ -1286,12 +1299,12 @@ class AUTORTFM_DISABLE FInterpreter
 			// def of the effect token isn't always right.
 
 			// This can't fail.
-			Def(ParentFailure->Trail, FailureContext.DoneEffectToken, Interpreter.EffectToken.Get(Context));
+			Unify(ParentFailure->Trail, FailureContext.DoneEffectToken, Interpreter.EffectToken.Get(Context));
 		}
 		else
 		{
 			// This can't fail.
-			Def(ParentFailure->Trail, FailureContext.DoneEffectToken, NextEffectToken);
+			Unify(ParentFailure->Trail, FailureContext.DoneEffectToken, NextEffectToken);
 		}
 
 		if (ParentFailure && !ParentFailure->bFailed)
@@ -1605,7 +1618,7 @@ class AUTORTFM_DISABLE FInterpreter
 					LambdaSuspension.FailureContext->Transaction.Commit(TheContext);
 				}
 				VValue NextEffectToken = LambdaSuspension.Args()[0].Get();
-				FInterpreter::Def(TheContext, LambdaSuspension.FailureContext->Parent->Trail, NextEffectToken, VValue::EffectDoneMarker(), SuspensionsToFire);
+				FInterpreter::Unify(TheContext, LambdaSuspension.FailureContext->Parent->Trail, NextEffectToken, VValue::EffectDoneMarker(), SuspensionsToFire);
 			},
 			NextEffectToken);
 
@@ -1623,6 +1636,12 @@ class AUTORTFM_DISABLE FInterpreter
 
 #define DEF(Result, Value) \
 	DEF_RESULT_HELPER(Def(_FailureContext->Trail, Result, Value))
+
+#define UNIFY(Left, Right) \
+	DEF_RESULT_HELPER(Unify(_FailureContext->Trail, Left, Right))
+
+#define UNIFY_NON_TRAILED(Left, Right) \
+	DEF_RESULT_HELPER(UnifyNonTrailed(_FailureContext->Trail, Left, Right))
 
 #define DEF_RESULT_HELPER(Result)             \
 	switch (Result)                           \
@@ -1718,7 +1737,7 @@ class AUTORTFM_DISABLE FInterpreter
 			FastContext->Suspensions++;
 			checkSlow(!FastContext->FailurePC || FastContext->FailurePC == OnFailure);
 			FastContext->FailurePC = OnFailure;
-			Def(Trail, State.Registers[LeniencyIndicator.Index], VValue(*FastContext));
+			UnifyNonTrailed(Trail, State.Registers[LeniencyIndicator.Index], VValue(*FastContext));
 			return *FastContext;
 		}
 		else
@@ -1819,12 +1838,12 @@ class AUTORTFM_DISABLE FInterpreter
 			}
 
 			// This can't fail.
-			Def(EnclosingFailureContext->Trail, FastFailureContext.DoneEffectToken, Interpreter.EffectToken.Get(Context));
+			Unify(EnclosingFailureContext->Trail, FastFailureContext.DoneEffectToken, Interpreter.EffectToken.Get(Context));
 		}
 		else
 		{
 			// This can't fail.
-			Def(EnclosingFailureContext->Trail, FastFailureContext.DoneEffectToken, FastFailureContext.IncomingEffectToken.Get(Context));
+			Unify(EnclosingFailureContext->Trail, FastFailureContext.DoneEffectToken, FastFailureContext.IncomingEffectToken.Get(Context));
 		}
 
 		// Now that we have executed, unblock our parent, if any.
@@ -3403,7 +3422,7 @@ class AUTORTFM_DISABLE FInterpreter
 		if (StructShape)
 		{
 			VShape& Shape = ShapeResult.Value.StaticCast<VShape>();
-			ECompares Compares = DefTrailed(_FailureContext->Trail, *StructShape, Shape);
+			ECompares Compares = Unify(_FailureContext->Trail, *StructShape, Shape);
 			V_DIE_UNLESS(Compares == ECompares::Eq);
 
 			if (GUObjectArray.IsDisregardForGC(Struct))
@@ -4042,7 +4061,7 @@ class AUTORTFM_DISABLE FInterpreter
 			{
 				case EFieldType::Offset:
 					checkSlow(Object->IsA<VValueObject>());
-					DEF(Object->GetFieldData(*EmergentType->CppClassInfo)[Field.Index], ValueOperand);
+					UNIFY_NON_TRAILED(Object->GetFieldData(*EmergentType->CppClassInfo)[Field.Index], ValueOperand);
 					break;
 
 				// NOTE: VNativeRef::Set only makes sense here because UnifyField is only used for initialization.
@@ -4056,7 +4075,7 @@ class AUTORTFM_DISABLE FInterpreter
 					OP_RESULT_HELPER(Result);
 					if (VValue Placeholder = Wrapper->UnifyField(Context, FieldIndex))
 					{
-						DEF(Placeholder, ValueOperand);
+						UNIFY(Placeholder, ValueOperand);
 					}
 					break;
 				}
@@ -4067,7 +4086,7 @@ class AUTORTFM_DISABLE FInterpreter
 					VRestValue& Slot = *Field.UProperty->ContainerPtrToValuePtr<VRestValue>(Object->GetData(*EmergentType->CppClassInfo));
 					if (GUObjectLeniency)
 					{
-						DEF(Slot, ValueOperand);
+						UNIFY_NON_TRAILED(Slot, ValueOperand);
 					}
 					else
 					{
@@ -4075,7 +4094,7 @@ class AUTORTFM_DISABLE FInterpreter
 					}
 					if (VValue Placeholder = Wrapper->UnifyField(Context, FieldIndex))
 					{
-						DEF(Placeholder, ValueOperand);
+						UNIFY(Placeholder, ValueOperand);
 					}
 					break;
 				}
@@ -4103,7 +4122,7 @@ class AUTORTFM_DISABLE FInterpreter
 					OP_RESULT_HELPER(Result);
 					if (VValue Placeholder = Wrapper->UnifyField(Context, FieldIndex))
 					{
-						DEF(Placeholder, ValueOperand);
+						UNIFY(Placeholder, ValueOperand);
 					}
 					break;
 				}
@@ -4118,7 +4137,7 @@ class AUTORTFM_DISABLE FInterpreter
 
 					if (GUObjectLeniency)
 					{
-						DEF(Slot, ValueOperand);
+						UNIFY_NON_TRAILED(Slot, ValueOperand);
 					}
 					else
 					{
@@ -4128,7 +4147,7 @@ class AUTORTFM_DISABLE FInterpreter
 
 					if (VValue Placeholder = Wrapper->UnifyField(Context, FieldIndex))
 					{
-						DEF(Placeholder, ValueOperand);
+						UNIFY(Placeholder, ValueOperand);
 					}
 					break;
 				}
@@ -4147,7 +4166,7 @@ class AUTORTFM_DISABLE FInterpreter
 
 		if (!IsSuspensionOp<OpType>() && !GUObjectLeniency)
 		{
-			DEF(EffectToken, IncomingEffectToken);
+			UNIFY_NON_TRAILED(EffectToken, IncomingEffectToken);
 		}
 		return {FOpResult::Return};
 	}
@@ -4206,7 +4225,7 @@ class AUTORTFM_DISABLE FInterpreter
 					checkSlow(Object->IsA<VValueObject>());
 					VRef& Var = VRef::New(Context, ValueDomainOperand);
 					Var.SetNonTransactionally(Context, ValueOperand);
-					DEF(Object->GetFieldData(*EmergentType->CppClassInfo)[Field.Index], Var);
+					UNIFY_NON_TRAILED(Object->GetFieldData(*EmergentType->CppClassInfo)[Field.Index], Var);
 					break;
 				}
 
@@ -4219,7 +4238,7 @@ class AUTORTFM_DISABLE FInterpreter
 					VRestValue& Slot = *Field.UProperty->ContainerPtrToValuePtr<VRestValue>(Object->GetData(*EmergentType->CppClassInfo));
 					if (GUObjectLeniency)
 					{
-						DEF(Slot, Var);
+						UNIFY_NON_TRAILED(Slot, Var);
 					}
 					else
 					{
@@ -4228,7 +4247,7 @@ class AUTORTFM_DISABLE FInterpreter
 
 					if (VValue Placeholder = Wrapper->UnifyField(Context, FieldIndex))
 					{
-						DEF(Placeholder, Var);
+						UNIFY(Placeholder, Var);
 					}
 					break;
 				}
@@ -4258,7 +4277,7 @@ class AUTORTFM_DISABLE FInterpreter
 					{
 						if (VValue Placeholder = Wrapper->UnifyField(Context, FieldIndex))
 						{
-							DEF(Placeholder, Ref);
+							UNIFY(Placeholder, Ref);
 						}
 					}
 					break;
@@ -4286,7 +4305,7 @@ class AUTORTFM_DISABLE FInterpreter
 					OP_RESULT_HELPER(Result);
 					if (VValue Placeholder = Wrapper->UnifyField(Context, FieldIndex))
 					{
-						DEF(Placeholder, VNativeRef::New(Context, NativeObject, Field.UProperty, Field.bPredicts));
+						UNIFY(Placeholder, VNativeRef::New(Context, NativeObject, Field.UProperty, Field.bPredicts));
 					}
 					break;
 				}
@@ -4313,7 +4332,7 @@ class AUTORTFM_DISABLE FInterpreter
 					{
 						if (GUObjectLeniency)
 						{
-							DEF(Slot, Var);
+							UNIFY_NON_TRAILED(Slot, Var);
 						}
 						else
 						{
@@ -4323,7 +4342,7 @@ class AUTORTFM_DISABLE FInterpreter
 					}
 					if (VValue Placeholder = Wrapper->UnifyField(Context, FieldIndex))
 					{
-						DEF(Placeholder, Var);
+						UNIFY(Placeholder, Var);
 					}
 					break;
 				}
@@ -4351,7 +4370,7 @@ class AUTORTFM_DISABLE FInterpreter
 					}
 					if (VValue Placeholder = Wrapper->UnifyField(Context, FieldIndex))
 					{
-						DEF(Placeholder, Ref);
+						UNIFY(Placeholder, Ref);
 					}
 					break;
 				}
@@ -4624,7 +4643,7 @@ class AUTORTFM_DISABLE FInterpreter
 
 		if (Result.IsReturn() && !IsSuspensionOp<OpType>() && !GUObjectLeniency)
 		{
-			DEF(EffectToken, IncomingEffectToken);
+			UNIFY_NON_TRAILED(EffectToken, IncomingEffectToken);
 		}
 		return Result;
 	}
@@ -4652,7 +4671,7 @@ class AUTORTFM_DISABLE FInterpreter
 			{
 				REQUIRE_CONCRETE(Wrapper->Fields[FieldIndex].Get(Context));
 			}
-			DEF(Wrapper->SelfPlaceholder, Wrapper->WrappedObject());
+			UNIFY(Wrapper->SelfPlaceholder, Wrapper->WrappedObject());
 		}
 
 		if (!GUObjectLeniency)
@@ -5274,11 +5293,11 @@ class AUTORTFM_DISABLE FInterpreter
 			ECompares Result;
 			if constexpr (bTrailed)
 			{
-				Result = DefTrailed(Trail, State.Frame->ReturnSlot.EffectToken, IncomingEffectToken);
+				Result = Unify(Trail, State.Frame->ReturnSlot.EffectToken, IncomingEffectToken);
 			}
 			else
 			{
-				Result = Def(Trail, State.Frame->ReturnSlot.EffectToken, IncomingEffectToken);
+				Result = UnifyNonTrailed(Trail, State.Frame->ReturnSlot.EffectToken, IncomingEffectToken);
 			}
 			checkSlow(Result == ECompares::Eq);
 		}
@@ -5434,7 +5453,7 @@ class AUTORTFM_DISABLE FInterpreter
 		BumpEffectEpoch();                                                                             \
 		REQUIRE_CONCRETE(IncomingEffectToken);                                                         \
 		OP_IMPL_HELPER(OpImpl, NextPC, static_cast<const VValue&>(IncomingEffectToken), ##__VA_ARGS__) \
-		DEF(EffectToken, IncomingEffectToken);                                                         \
+		UNIFY_NON_TRAILED(EffectToken, IncomingEffectToken);                                           \
 	}                                                                                                  \
 	END_OP_CASE(OpName)
 
@@ -5816,21 +5835,21 @@ class AUTORTFM_DISABLE FInterpreter
 	}
 	END_OP_CASE(Move)
 
-	BEGIN_OP_CASE(MoveTrailed)
+	BEGIN_OP_CASE(Unify)
 	{
 		// TODO SOL-4459: This doesn't work with leniency and failure. For example,
-		// if both Dest/Source are placeholders of split depth not of the current
-		// context, a suspension should be enqueued on both `Dest` and `Source`.
-		DEF_RESULT_HELPER(DefTrailed(_FailureContext->Trail, Op.Dest, GetOperand(Op.Source)));
+		// if both Left/Right are placeholders of split depth not of the current
+		// context, a suspension should be enqueued on both `Left` and `Right`.
+		UNIFY(Op.Left, Op.Right);
 	}
-	END_OP_CASE(MoveTrailed)
+	END_OP_CASE(Unify)
 
-	BEGIN_OP_CASE(MoveNonComparable)
+	BEGIN_OP_CASE(UnifyNonComparable)
 	{
 		// TODO SOL-4459: This doesn't work with leniency and failure. For example,
-		// if both Dest/Source are placeholders of split depth not of the current
-		// context, a suspension should be enqueued on both `Dest` and `Source`.
-		switch (Def(_FailureContext->Trail, Op.Dest, GetOperand(Op.Source)))
+		// if both Left/Right are placeholders of split depth not of the current
+		// context, a suspension should be enqueued on both `Left` and `Right`.
+		switch (Unify(_FailureContext->Trail, Op.Left, Op.Right))
 		{
 			case ECompares::Eq:
 				break;
@@ -5843,7 +5862,7 @@ class AUTORTFM_DISABLE FInterpreter
 				VERSE_UNREACHABLE();
 		}
 	}
-	END_OP_CASE(MoveNonComparable)
+	END_OP_CASE(UnifyNonComparable)
 
 	BEGIN_OP_CASE(ResetNonTrailed)
 	{

@@ -103,7 +103,7 @@ AUTORTFM_DISABLE void EmitCallBlockOnArgument(FRunningContext Context, FEmptyLoc
 // Binds argument 0's placeholder, resuming the suspended call before the next opcode.
 AUTORTFM_DISABLE void EmitBindArgument(FEmptyLocationOpEmitter& Emitter)
 {
-	Emitter.Move(Emitter.Argument(0), Emitter.AllocateConstant(VValue::FromInt32(7)));
+	Emitter.Unify(Emitter.Argument(0), Emitter.AllocateConstant(VValue::FromInt32(7)));
 }
 
 // Records runtime errors from all threads with their ThisThreadTag.

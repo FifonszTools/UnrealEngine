@@ -141,7 +141,7 @@ void FVerseVMBytecodeAnalysisTestFixture::Define()
 				const FOpEmitter::FLabel BeforeBeginFailureContext = Emitter.AllocateAndBindLabel();
 				Emitter.BeginFailureContext(OnFail, Id);
 				const FOpEmitter::FLabel BeforeTest = Emitter.AllocateAndBindLabel();
-				Emitter.Move(Arg, OneConstant);
+				Emitter.Unify(Arg, OneConstant);
 				Emitter.EndFailureContext(DoneLabel, Id);
 				Emitter.Jump(DoneLabel);
 

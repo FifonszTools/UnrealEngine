@@ -27,7 +27,7 @@ assert_bytecode:
 #   * initialises the iterator and loops at LTOP: test the range bound (Lte yielding the current I),
 #   * advances the iterator (Add) and jumps back to LTOP,
 #   * evaluates the body (Mul, for I*I) and appends it (ArrayAdd),
-#   * on exit (LEXIT:) freezes the result (InPlaceMakeImmutable) and trails it out (MoveTrailed),
+#   * on exit (LEXIT:) freezes the result (InPlaceMakeImmutable) and unifies it out (Unify),
 #   * then `Squares.Length > 0` reads the length and compares it.
 assert_bytecode:
     # CHECK: [[RESULT:r[0-9]+]] = NewMutableArray(Values: ())
@@ -53,7 +53,7 @@ assert_bytecode:
     # CHECK: Jump(JumpOffset: [[LADV]])
     # CHECK: [[LEXIT]]:
     # CHECK: [[FROZEN:r[0-9]+]] = InPlaceMakeImmutable(Container: [[RESULT]])
-    # CHECK: r{{[0-9]+}} = MoveTrailed(Source: [[FROZEN]])
+    # CHECK: Unify(Left: r{{[0-9]+}}, Right: [[FROZEN]])
     # CHECK: [[LDONE]]:
     # CHECK: [[SQUARES:r[0-9]+]] = Move(Source: r{{[0-9]+}})
     # CHECK: [[LENGTH:r[0-9]+]] = Length(Container: [[SQUARES]])

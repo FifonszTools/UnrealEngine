@@ -1093,7 +1093,7 @@ void FVerseVMThreadingTestFixture::Define()
 						TArray<TWriteBarrier<VUniqueString>>{},
 						TArray<FValueOperand>{},
 						/*bCalleeYields*/ false);
-					Emitter.Move(Emitter.Argument(0), Emitter.Argument(1));
+					Emitter.Unify(Emitter.Argument(0), Emitter.Argument(1));
 				};
 				int32 CachedOpOffset = 0;
 				if (Case == 0)
@@ -1233,7 +1233,7 @@ void FVerseVMThreadingTestFixture::Define()
 
 			// Binds the placeholder that the first function is suspended on.
 			FEmptyLocationOpEmitter BindEmitter(Context, 2, 0);
-			BindEmitter.Move(BindEmitter.Argument(0), BindEmitter.Argument(1));
+			BindEmitter.Unify(BindEmitter.Argument(0), BindEmitter.Argument(1));
 			BindEmitter.Return(BindEmitter.AllocateConstant(GlobalFalse()));
 			Bind.Set(Context, &MakeFunction(Context, BindEmitter));
 
