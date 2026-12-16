@@ -333,6 +333,7 @@ protected:
 	static UE_API bool IsCreateOnCompileSet(EDisplayOnCompile InCreateOnCompile);
 
 	UE_API void OpenCreateNativeBaseClassDialog();
+	UE_DEPRECATED(6.0, "Use UWidgetBlueprintEditorSubsystem::ReparentToNativeClass, which the Create Native Base Class dialog calls.")
 	UE_API void OnCreateNativeBaseClassSuccessfully(const FString& InClassName, const FString& InClassPath, const FString& InModuleName);
 	UE_API TSharedPtr<ISequencer> CreateSequencerWidgetInternal();
 

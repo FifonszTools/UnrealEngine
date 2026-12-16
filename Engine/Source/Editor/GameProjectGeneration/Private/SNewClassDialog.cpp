@@ -31,7 +31,6 @@
 #include "DesktopPlatformModule.h"
 #include "IDocumentation.h"
 #include "EditorClassUtils.h"
-#include "UObject/UObjectHash.h"
 #include "Widgets/Workflow/SWizard.h"
 #include "Widgets/Input/SHyperlink.h"
 #include "TutorialMetaData.h"
@@ -49,6 +48,7 @@
 #include "ClassIconFinder.h"
 #include "SWarningOrErrorBox.h"
 #include "Dialog/DialogCommands.h"
+#include "NativeClassEditorSubsystem.h"
 
 #define LOCTEXT_NAMESPACE "GameProjectGeneration"
 
@@ -1263,14 +1263,11 @@ void SNewClassDialog::FinishClicked()
 			}
 
 			// Sync the content browser to the new class
-			UPackage* const ClassPackage = FindPackage(nullptr, *(FString("/Script/") + SelectedModuleInfo->ModuleName));
-			if ( ClassPackage )
+			const TValueOrError<UClass*, FString> NewClass = UNativeClassEditorSubsystem::FindAddedNativeClass(SelectedModuleInfo->ModuleName,
+				NewClassName);
+			if ( NewClass.HasValue() )
 			{
-				UClass* const NewClass = static_cast<UClass*>(FindObjectWithOuter(ClassPackage, UClass::StaticClass(), *NewClassName));
-				if ( NewClass )
-				{
-					GEditor->SyncBrowserToObject(NewClass);
-				}
+				GEditor->SyncBrowserToObject(NewClass.GetValue());
 			}
 
 			// Successfully created the code and potentially opened the IDE. Close the dialog.
@@ -1410,50 +1407,11 @@ GameProjectUtils::EClassLocation SNewClassDialog::IsClassLocationActive() const
 
 void SNewClassDialog::OnClassLocationChanged(GameProjectUtils::EClassLocation InLocation)
 {
-	const FString AbsoluteClassPath = FPaths::ConvertRelativePathToFull(NewClassPath) / ""; // Ensure trailing /
-
-	GameProjectUtils::EClassLocation TmpClassLocation = GameProjectUtils::EClassLocation::UserDefined;
-	GameProjectUtils::GetClassLocation(AbsoluteClassPath, *SelectedModuleInfo, TmpClassLocation);
-
-	const FString RootPath = SelectedModuleInfo->ModuleSourcePath;
-	const FString PublicPath = RootPath / "Public" / "";		// Ensure trailing /
-	const FString PrivatePath = RootPath / "Private" / "";		// Ensure trailing /
-
 	// Update the class path to be rooted to the Public or Private folder based on InVisibility
-	switch (InLocation)
+	if (InLocation == GameProjectUtils::EClassLocation::Public || InLocation == GameProjectUtils::EClassLocation::Private)
 	{
-	case GameProjectUtils::EClassLocation::Public:
-		if (AbsoluteClassPath.StartsWith(PrivatePath))
-		{
-			NewClassPath = AbsoluteClassPath.Replace(*PrivatePath, *PublicPath);
-		}
-		else if (AbsoluteClassPath.StartsWith(RootPath))
-		{
-			NewClassPath = AbsoluteClassPath.Replace(*RootPath, *PublicPath);
-		}
-		else
-		{
-			NewClassPath = PublicPath;
-		}
-		break;
-
-	case GameProjectUtils::EClassLocation::Private:
-		if (AbsoluteClassPath.StartsWith(PublicPath))
-		{
-			NewClassPath = AbsoluteClassPath.Replace(*PublicPath, *PrivatePath);
-		}
-		else if (AbsoluteClassPath.StartsWith(RootPath))
-		{
-			NewClassPath = AbsoluteClassPath.Replace(*RootPath, *PrivatePath);
-		}
-		else
-		{
-			NewClassPath = PrivatePath;
-		}
-		break;
-
-	default:
-		break;
+		NewClassPath = UNativeClassEditorSubsystem::GetClassPathInLocation(NewClassPath, *SelectedModuleInfo,
+			InLocation == GameProjectUtils::EClassLocation::Public ? ENativeClassHeaderLocation::Public : ENativeClassHeaderLocation::Private);
 	}
 
 	// Will update ClassVisibility correctly
@@ -1508,13 +1466,12 @@ void SNewClassDialog::UpdateInputValidity()
 	}
 	else
 	{
-		// Validate the path first since this has the side effect of updating the UI
-		bLastInputValidityCheckSuccessful = GameProjectUtils::CalculateSourcePaths(NewClassPath, *SelectedModuleInfo, CalculatedClassHeaderName, CalculatedClassSourceName, &LastInputValidityErrorText);
-		CalculatedClassHeaderName /= ParentClassInfo.GetHeaderFilename(NewClassName);
-		CalculatedClassSourceName /= ParentClassInfo.GetSourceFilename(NewClassName);
+		const ENativeClassInvalidInput InvalidInput = UNativeClassEditorSubsystem::ValidateNativeClass(NewClassName, NewClassPath,
+			*SelectedModuleInfo, ParentClassInfo, CalculatedClassHeaderName, CalculatedClassSourceName, LastInputValidityErrorText);
+		bLastInputValidityCheckSuccessful = InvalidInput == ENativeClassInvalidInput::None;
 
 		// If the source paths check as succeeded, check to see if we're using a Public/Private class
-		if(bLastInputValidityCheckSuccessful)
+		if(InvalidInput != ENativeClassInvalidInput::ClassPath)
 		{
 			GameProjectUtils::GetClassLocation(NewClassPath, *SelectedModuleInfo, ClassLocation);
 
@@ -1527,28 +1484,6 @@ void SNewClassDialog::UpdateInputValidity()
 		else
 		{
 			ClassLocation = GameProjectUtils::EClassLocation::UserDefined;
-		}
-
-		// Validate the class name only if the path is valid
-		if ( bLastInputValidityCheckSuccessful )
-		{
-			const TSet<FString>& DisallowedHeaderNames = FSourceCodeNavigation::GetSourceFileDatabase().GetDisallowedHeaderNames();
-			bLastInputValidityCheckSuccessful = GameProjectUtils::IsValidClassNameForCreation(NewClassName, *SelectedModuleInfo, DisallowedHeaderNames, LastInputValidityErrorText);
-		}
-
-		// Validate that the class is valid for the currently selected module
-		// As a project can have multiple modules, this lets us update the class validity as the user changes the target module
-		if ( bLastInputValidityCheckSuccessful && ParentClassInfo.BaseClass )
-		{
-			bLastInputValidityCheckSuccessful = GameProjectUtils::IsValidBaseClassForCreation(ParentClassInfo.BaseClass, *SelectedModuleInfo);
-			if ( !bLastInputValidityCheckSuccessful )
-			{
-				LastInputValidityErrorText = FText::Format(
-					LOCTEXT("NewClassError_InvalidBaseClassForModule", "{0} cannot be used as a base class in the {1} module. Please make sure that {0} is API exported."),
-					FText::FromString(ParentClassInfo.BaseClass->GetName()),
-					FText::FromString(SelectedModuleInfo->ModuleName)
-					);
-			}
 		}
 	}
 

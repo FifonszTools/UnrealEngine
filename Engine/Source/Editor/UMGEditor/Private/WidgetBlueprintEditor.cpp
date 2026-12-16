@@ -535,22 +535,38 @@ bool FWidgetBlueprintEditor::IsDismissOnCompileSet(EDisplayOnCompile InDismissOn
 
 void FWidgetBlueprintEditor::OpenCreateNativeBaseClassDialog()
 {
+	UWidgetBlueprint* WidgetBlueprint = GetWidgetBlueprintObj();
 	FGameProjectGenerationModule::Get().OpenAddCodeToProjectDialog(
 		FAddToProjectConfig()
 		.DefaultClassPrefix(TEXT(""))
-		.DefaultClassName(GetWidgetBlueprintObj()->GetName() + TEXT("Base"))
-		.ParentClass(GetWidgetBlueprintObj()->ParentClass)
+		.DefaultClassName(WidgetBlueprint->GetName() + TEXT("Base"))
+		.ParentClass(WidgetBlueprint->ParentClass)
 		.ParentWindow(FGlobalTabmanager::Get()->GetRootWindow())
-		.OnAddedToProject(FOnAddedToProject::CreateSP(this, &FWidgetBlueprintEditor::OnCreateNativeBaseClassSuccessfully))
+		.OnAddedToProject(FOnAddedToProject::CreateWeakLambda(WidgetBlueprint,
+			[WidgetBlueprint](const FString& ClassName, const FString& /*ClassPath*/, const FString& ModuleName)
+			{
+				TValueOrError<UClass*, FString> NewParentClass = UWidgetBlueprintEditorSubsystem::ReparentToNativeClass(WidgetBlueprint,
+					ModuleName, ClassName);
+				if (NewParentClass.HasError())
+				{
+					FNotificationInfo Info(FText::Format(LOCTEXT("NativeBaseClassNotReparented", "{0} was not reparented to {1}. {2}"),
+						FText::FromString(WidgetBlueprint->GetName()), FText::FromString(ClassName), FText::FromString(NewParentClass.GetError())));
+					Info.ExpireDuration = 10.0f;
+					if (TSharedPtr<SNotificationItem> Notification = FSlateNotificationManager::Get().AddNotification(Info))
+					{
+						Notification->SetCompletionState(SNotificationItem::CS_Fail);
+					}
+				}
+			}))
 	);
 }
 
-void FWidgetBlueprintEditor::OnCreateNativeBaseClassSuccessfully(const FString& InClassName, const FString& InClassPath, const FString& InModuleName)
+void FWidgetBlueprintEditor::OnCreateNativeBaseClassSuccessfully(const FString& InClassName, const FString& /*InClassPath*/,
+	const FString& InModuleName)
 {
-	UClass* NewNativeClass = FindObject<UClass>(FTopLevelAssetPath(*InClassPath, *InClassName));
-	if (NewNativeClass)
+	if (UWidgetBlueprint* WidgetBlueprint = GetWidgetBlueprintObj())
 	{
-		ReparentBlueprint_NewParentChosen(NewNativeClass);
+		UWidgetBlueprintEditorSubsystem::ReparentToNativeClass(WidgetBlueprint, InModuleName, InClassName);
 	}
 }
 

@@ -18,6 +18,7 @@
 #include "Misc/AssertionMacros.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopedSlowTask.h"
+#include "NativeClassEditorSubsystem.h"
 #include "SNewClassDialog.h"
 #include "SProjectBrowser.h"
 #include "SProjectDialog.h"
@@ -38,11 +39,12 @@ DEFINE_LOG_CATEGORY(LogGameProjectGeneration);
 void FGameProjectGenerationModule::StartupModule()
 {
 	LoadTemplateCategories();
+	NativeClassToolsetRegistration.Emplace(UNativeClassEditorSubsystem::StaticClass());
 }
 
 void FGameProjectGenerationModule::ShutdownModule()
 {
-	
+	NativeClassToolsetRegistration.Reset();
 }
 
 TSharedRef<class SWidget> FGameProjectGenerationModule::CreateGameProjectDialog(bool bAllowProjectOpening, bool bAllowProjectCreate)

@@ -13,6 +13,8 @@
 #include "WidgetBlueprintEditorUtils.h"
 #include "EditorSubsystem.h"
 #include "MovieSceneBindingProxy.h"
+#include "NativeClassEditorSubsystem.h"
+#include "Templates/ValueOrError.h"
 #include "UObject/Object.h"
 #include "UObject/SoftObjectPath.h"
 #include "ToolsetCore/ToolsetProvider.h"
@@ -693,6 +695,27 @@ public:
 	UE_API UWidgetBlueprint* CreateWidgetBlueprint(const FString& FolderPath, const FString& AssetName, TSubclassOf<UUserWidget> ParentClass);
 
 	/**
+	 * Creates a C++ class deriving from the Widget Blueprint's parent class and reparents the blueprint to it, as File > Create
+	 * Native Base Class does. Writes and compiles the class like NativeClassEditorSubsystem.CreateNativeClass, with the same
+	 * blocking Hot Reload, side effects and errors, so it raises before writing anything while Live Coding runs. Also raises
+	 * when the blueprint is hidden or read-only or its parent is a Blueprint class. The reparent compiles the blueprint and is
+	 * one undo step; the files and the module compile are not undoable.
+	 * @param WidgetBlueprint The Widget Blueprint to give a C++ base class.
+	 * @param ClassName Class name without its U prefix; empty uses "<blueprint name>Base".
+	 * @param ModuleName One of the module names NativeClassEditorSubsystem.GetNativeClassModules returns; a Runtime one unless the
+	 *        blueprint is editor-only, since packaged games leave Editor modules out.
+	 * @param HeaderLocation Public puts the header in the module's Public folder and the source in Private; Private puts both in Private.
+	 * @param bOpenInIDE Opens both files in the source code editor set in Editor Preferences.
+	 */
+	UFUNCTION(meta = (PythonCallable, AICallable, AIAccessMode = "Execute"), Category = "UMG|Creation")
+	UE_API FNativeClassCreation CreateNativeBaseClass(UWidgetBlueprint* WidgetBlueprint, const FString& ClassName, const FString& ModuleName,
+		ENativeClassHeaderLocation HeaderLocation = ENativeClassHeaderLocation::Public, bool bOpenInIDE = false);
+
+	/** Reparents WidgetBlueprint to the class just added to ModuleName as one undo step and compiles it; the New C++ Class dialog uses it too. */
+	static UE_API TValueOrError<UClass*, FString> ReparentToNativeClass(UWidgetBlueprint* WidgetBlueprint,
+		const FString& ModuleName, const FString& ClassName);
+
+	/**
 	 * Adds a widget to the tree at the specified position.
 	 * When ParentWidget is null and no root exists, the new widget becomes the root of the tree.
 	 * @param WidgetBlueprint The widget blueprint to modify.
@@ -1331,8 +1354,8 @@ public:
 	//~ Begin IToolsetProvider
 	virtual bool UsesInstanceDispatch() const override { return true; }
 	UE_API virtual UObject* ResolveToolDispatchTarget() const override;
-	// Hides the Blueprint-graph authoring tools (widget-variable toggling, delegate binding)
-	// when the host is restricted.
+	// Hides the Blueprint-graph authoring tools (widget-variable toggling, delegate binding) and C++ class
+	// creation when the host is restricted.
 	UE_API virtual TArray<FName> GetToolsToHide_Implementation(const TScriptInterface<IToolsetPermissionProvider>& Provider) const override;
 	//~ End IToolsetProvider
 

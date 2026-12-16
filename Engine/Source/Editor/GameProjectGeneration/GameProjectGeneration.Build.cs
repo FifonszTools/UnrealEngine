@@ -13,7 +13,9 @@ public class GameProjectGeneration : ModuleRules
 
 		PublicDependencyModuleNames.AddRange(
 			new string[] {
+				"EditorSubsystem",
 				"HardwareTargeting",
+				"ToolsetCore",
 			}
 		);
 
@@ -47,7 +49,6 @@ public class GameProjectGeneration : ModuleRules
 				"SourceControl",
  				"TargetPlatform",
 				"EditorFramework",
-				"EditorSubsystem",
 				"EditorViewport",
 				"UnrealEd",
 				"BlueprintGraph",

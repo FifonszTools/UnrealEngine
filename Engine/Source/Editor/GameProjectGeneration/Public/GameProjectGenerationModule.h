@@ -12,10 +12,12 @@
 #include "CoreMinimal.h"
 #include "Delegates/Delegate.h"
 #include "HAL/Platform.h"
+#include "Misc/Optional.h"
 #include "ModuleDescriptor.h"
 #include "Modules/ModuleInterface.h"
 #include "Modules/ModuleManager.h"
 #include "Templates/SharedPointer.h"
+#include "ToolsetCore/ToolsetRegistration.h"
 #include "UObject/NameTypes.h"
 
 class FText;
@@ -162,6 +164,8 @@ private:
 
 	/** Map of template categories from type to ptr */
 	FTemplateCategoryMap TemplateCategories;
+
+	TOptional<UE::Toolset::FToolsetRegistration> NativeClassToolsetRegistration;
 
 	void LoadTemplateCategories();
 };

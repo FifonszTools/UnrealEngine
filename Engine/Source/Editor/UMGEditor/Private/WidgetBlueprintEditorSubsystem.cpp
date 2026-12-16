@@ -15,6 +15,7 @@
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
 #include "Blueprint/WidgetNavigation.h"
 #include "Blueprint/WidgetTree.h"
+#include "BlueprintEditorLibrary.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/ContentWidget.h"
@@ -3340,6 +3341,7 @@ TArray<FName> UWidgetBlueprintEditorSubsystem::GetToolsToHide_Implementation(con
 	// event nodes - that a restricted host shouldn't offer. BindToEventProperty has a deprecated overload, so
 	// its name cannot be checked at compile time. The analysis tools read assets without folder
 	// permission checks (GetViewModelConnectionMap searches every Widget Blueprint), so they stay hidden.
+	// CreateNativeBaseClass writes and compiles C++.
 	return {
 		GET_FUNCTION_NAME_CHECKED(UWidgetBlueprintEditorSubsystem, ToggleWidgetAsVariable),
 		GET_FUNCTION_NAME_CHECKED(UWidgetBlueprintEditorSubsystem, SetWidgetVariableCategory),
@@ -3348,7 +3350,8 @@ TArray<FName> UWidgetBlueprintEditorSubsystem::GetToolsToHide_Implementation(con
 		GET_FUNCTION_NAME_CHECKED(UWidgetBlueprintEditorSubsystem, GetWidgetTreeDepth),
 		GET_FUNCTION_NAME_CHECKED(UWidgetBlueprintEditorSubsystem, TraceWidgetPropertyOverrides),
 		GET_FUNCTION_NAME_CHECKED(UWidgetBlueprintEditorSubsystem, GetWidgetConnectionMap),
-		GET_FUNCTION_NAME_CHECKED(UWidgetBlueprintEditorSubsystem, GetViewModelConnectionMap)
+		GET_FUNCTION_NAME_CHECKED(UWidgetBlueprintEditorSubsystem, GetViewModelConnectionMap),
+		GET_FUNCTION_NAME_CHECKED(UWidgetBlueprintEditorSubsystem, CreateNativeBaseClass)
 	};
 }
 
@@ -3500,6 +3503,86 @@ UWidgetBlueprint* UWidgetBlueprintEditorSubsystem::CreateWidgetBlueprint(const F
 	}
 
 	return BP;
+}
+
+FNativeClassCreation UWidgetBlueprintEditorSubsystem::CreateNativeBaseClass(UWidgetBlueprint* WidgetBlueprint, const FString& ClassName,
+	const FString& ModuleName, ENativeClassHeaderLocation HeaderLocation, bool bOpenInIDE)
+{
+	if (!WidgetBlueprint)
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("CreateNativeBaseClass: WidgetBlueprint is required."));
+		return FNativeClassCreation();
+	}
+
+	if (AssetScriptingUtils::GetAssetAccess(*WidgetBlueprint, /*bRequireWritable*/ true) != AssetScriptingUtils::EAssetAccess::Allowed)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(
+			TEXT("CreateNativeBaseClass: %s is hidden or read-only in this editor."), *WidgetBlueprint->GetName()));
+		return FNativeClassCreation();
+	}
+
+	UClass* ParentClass = WidgetBlueprint->ParentClass;
+	if (!ParentClass || !ParentClass->HasAnyClassFlags(CLASS_Native))
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(
+			TEXT("CreateNativeBaseClass: The parent class of %s, %s, is a Blueprint class; a C++ class can only derive from a C++ class."),
+			*WidgetBlueprint->GetName(), *GetNameSafe(ParentClass)));
+		return FNativeClassCreation();
+	}
+
+	const FString NewClassName = ClassName.IsEmpty() ? WidgetBlueprint->GetName() + TEXT("Base") : ClassName;
+	TValueOrError<FNativeClassCreation, FString> Creation = GEditor->GetEditorSubsystem<UNativeClassEditorSubsystem>()->AddNativeClass(
+		ParentClass, NewClassName, ModuleName, HeaderLocation, bOpenInIDE);
+	if (Creation.HasError())
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("CreateNativeBaseClass: ") + Creation.GetError());
+		return FNativeClassCreation();
+	}
+
+	TValueOrError<UClass*, FString> NewParentClass = ReparentToNativeClass(WidgetBlueprint, Creation.GetValue().ModuleName, NewClassName);
+	if (NewParentClass.HasError())
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("CreateNativeBaseClass: %s was created in %s and %s, but %s"),
+			*NewClassName, *Creation.GetValue().HeaderFilePath, *Creation.GetValue().SourceFilePath, *NewParentClass.GetError()));
+		return FNativeClassCreation();
+	}
+	return Creation.StealValue();
+}
+
+TValueOrError<UClass*, FString> UWidgetBlueprintEditorSubsystem::ReparentToNativeClass(UWidgetBlueprint* WidgetBlueprint, const FString& ModuleName,
+	const FString& ClassName)
+{
+	if (!WidgetBlueprint)
+	{
+		return MakeError(TEXT("WidgetBlueprint is required."));
+	}
+
+	TValueOrError<UClass*, FString> NativeClass = UNativeClassEditorSubsystem::FindAddedNativeClass(ModuleName, ClassName);
+	if (NativeClass.HasError() || WidgetBlueprint->ParentClass == NativeClass.GetValue())
+	{
+		return NativeClass;
+	}
+
+	UClass* NewParentClass = NativeClass.GetValue();
+	// The dialog does not block the editor, so the blueprint's parent can change before the class compiles.
+	if (!NewParentClass->IsChildOf(WidgetBlueprint->ParentClass))
+	{
+		return MakeError(FString::Printf(TEXT("%s does not derive from %s, the current parent of %s."),
+			*NewParentClass->GetName(), *GetNameSafe(WidgetBlueprint->ParentClass), *WidgetBlueprint->GetName()));
+	}
+	if (!UBlueprintEditorLibrary::CanReparentBlueprint(WidgetBlueprint, NewParentClass))
+	{
+		return MakeError(FString::Printf(TEXT("%s cannot be reparented to %s."), *WidgetBlueprint->GetName(), *NewParentClass->GetName()));
+	}
+	// The reparent compile would replace bytecode that the paused script frame still runs.
+	if (FSlateApplication::IsInitialized() && FSlateApplication::Get().InKismetDebuggingMode())
+	{
+		return MakeError(TEXT("Not supported while Blueprint execution is paused at a breakpoint."));
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("ReparentToNativeClass", "Reparent Blueprint"));
+	UBlueprintEditorLibrary::ReparentBlueprint(WidgetBlueprint, NewParentClass);
+	return NativeClass;
 }
 
 bool UWidgetBlueprintEditorSubsystem::BindToEventProperty(UWidgetBlueprint* WidgetBlueprint, FName EventName, FName PropertyName, UClass* PropertyClass, bool bShouldJumpToNode)

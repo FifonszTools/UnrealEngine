@@ -23,6 +23,27 @@
 #include "TemplateCategory.h"
 #include "TemplateItem.h"
 
+#include "AddToProjectConfig.h"
+#include "Blueprint/ScriptExceptionCapture.h"
+#include "Editor/EditorPerProjectUserSettings.h"
+#include "Editor/UnrealEdEngine.h"
+#include "Engine/Blueprint.h"
+#include "Interfaces/IProjectManager.h"
+#include "Kismet2/KismetEditorUtilities.h"
+#include "Misc/ScopeExit.h"
+#include "ModuleDescriptor.h"
+#include "Modules/ModuleManager.h"
+#include "NativeClassEditorSubsystem.h"
+#include "Preferences/UnrealEdOptions.h"
+#include "SourceCodeNavigation.h"
+#include "UObject/Interface.h"
+#include "UObject/Package.h"
+#include "UnrealEdGlobals.h"
+
+#if WITH_LIVE_CODING
+#include "ILiveCodingModule.h"
+#endif
+
 #if WITH_DEV_AUTOMATION_TESTS
 
 DEFINE_LOG_CATEGORY_STATIC(LogGameProjectGenerationTests, Log, All);
@@ -363,6 +384,262 @@ bool FCreateCPPTemplateProjectAutomationTests::RunTest(const FString& Parameters
 
 	return (OutMatchedProjectsDesk == OutCreatedProjectsDesk) && (OutMatchedProjectsMob == OutCreatedProjectsMob);
 
+}
+
+BEGIN_DEFINE_SPEC(FNativeClassEditorSubsystemSpec, "Editor.GameProjectGeneration.NativeClassEditorSubsystem",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	UNativeClassEditorSubsystem* Subsystem = nullptr;
+	TArray<FNativeClassModule> Modules;
+	UUnrealEdOptions::FIsCPPAllowed SavedIsCPPAllowed;
+
+	void TestRefused(const TCHAR* What, UClass* ParentClass, const FString& ClassName, const FString& ModuleName, const TCHAR* ExpectedReason)
+	{
+		TValueOrError<FNativeClassCreation, FString> Creation = Subsystem->AddNativeClass(ParentClass, ClassName, ModuleName,
+			ENativeClassHeaderLocation::Public, false);
+		if (TestTrue(FString::Printf(TEXT("%s is refused"), What), Creation.HasError()))
+		{
+			TestTrue(FString::Printf(TEXT("%s: '%s' names the reason '%s'"), What, *Creation.GetError(), ExpectedReason),
+				Creation.GetError().Contains(ExpectedReason));
+		}
+	}
+
+	/** The files of every class this spec tries to add; a refused request writes none. */
+	TArray<FString> FindSpecSourceFiles() const
+	{
+		TArray<FString> Files;
+		IFileManager::Get().FindFilesRecursive(Files, *FPaths::GameSourceDir(), TEXT("*NativeClassSpec*"), true, false);
+		return Files;
+	}
+END_DEFINE_SPEC(FNativeClassEditorSubsystemSpec)
+
+void FNativeClassEditorSubsystemSpec::Define()
+{
+	BeforeEach([this]()
+	{
+		Subsystem = GEditor->GetEditorSubsystem<UNativeClassEditorSubsystem>();
+		Modules = Subsystem->GetNativeClassModules();
+		// Hosts such as UEFN disallow C++, which would hide every other refusal.
+		UUnrealEdOptions* Options = GUnrealEd->GetUnrealEdOptions();
+		SavedIsCPPAllowed = Options->OnIsCPPAllowed();
+		Options->OnIsCPPAllowed().BindLambda([]() { return true; });
+	});
+
+	AfterEach([this]()
+	{
+		GUnrealEd->GetUnrealEdOptions()->OnIsCPPAllowed() = SavedIsCPPAllowed;
+	});
+
+	It("dispatches tools to the editor's subsystem and exposes them to Python only", [this]()
+	{
+		const UNativeClassEditorSubsystem* DefaultObject = GetDefault<UNativeClassEditorSubsystem>();
+		TestTrue(TEXT("uses instance dispatch"), DefaultObject->UsesInstanceDispatch());
+		TestTrue(TEXT("dispatches to the live subsystem"), DefaultObject->ResolveToolDispatchTarget() == Subsystem);
+
+		const TPair<FName, const TCHAR*> Tools[] = {
+			{ GET_FUNCTION_NAME_CHECKED(UNativeClassEditorSubsystem, GetNativeClassModules), TEXT("Read") },
+			{ GET_FUNCTION_NAME_CHECKED(UNativeClassEditorSubsystem, CreateNativeClass), TEXT("Execute") },
+		};
+		for (const TPair<FName, const TCHAR*>& Tool : Tools)
+		{
+			const UFunction* Function = UNativeClassEditorSubsystem::StaticClass()->FindFunctionByName(Tool.Key);
+			if (TestNotNull(*Tool.Key.ToString(), Function))
+			{
+				TestTrue(FString::Printf(TEXT("%s is PythonCallable"), *Tool.Key.ToString()), Function->HasMetaData(TEXT("PythonCallable")));
+				TestTrue(FString::Printf(TEXT("%s is AICallable"), *Tool.Key.ToString()), Function->HasMetaData(TEXT("AICallable")));
+				TestEqual(FString::Printf(TEXT("%s access mode"), *Tool.Key.ToString()), Function->GetMetaData(TEXT("AIAccessMode")),
+					FString(Tool.Value));
+				TestFalse(FString::Printf(TEXT("%s is not BlueprintCallable"), *Tool.Key.ToString()),
+					Function->HasAnyFunctionFlags(FUNC_BlueprintCallable));
+			}
+		}
+	});
+
+	It("lists the project's modules, then the modules of its plugins that the editor knows", [this]()
+	{
+		if (!IProjectManager::Get().GetCurrentProject())
+		{
+			TestTrue(TEXT("lists no module without a project"), Modules.IsEmpty());
+			return;
+		}
+		const TArray<FModuleContextInfo>& ProjectModules = GameProjectUtils::GetCurrentProjectModules();
+		const TArray<FModuleContextInfo> PluginModules = GameProjectUtils::GetCurrentProjectPluginModules();
+		if (!TestTrue(TEXT("lists every project module"), Modules.Num() >= ProjectModules.Num()))
+		{
+			return;
+		}
+		// A project without code lists a module whose folder does not exist yet.
+		const bool bHasCode = GameProjectUtils::ProjectHasCodeFiles();
+		for (int32 Index = 0; Index < Modules.Num(); ++Index)
+		{
+			const FNativeClassModule& Module = Modules[Index];
+			const bool bIsPluginModule = Index >= ProjectModules.Num();
+			const FModuleContextInfo* Expected = bIsPluginModule
+				? PluginModules.FindByPredicate([&Module](const FModuleContextInfo& Info) { return Info.ModuleName == Module.ModuleName; })
+				: &ProjectModules[Index];
+			if (!TestNotNull(*FString::Printf(TEXT("%s is a project or project plugin module"), *Module.ModuleName), Expected))
+			{
+				continue;
+			}
+			FModuleStatus ModuleStatus;
+			TestEqual(TEXT("module name"), Module.ModuleName, Expected->ModuleName);
+			TestEqual(TEXT("host type"), Module.HostType, FString(EHostType::ToString(Expected->ModuleType)));
+			TestTrue(TEXT("plugin flag"), Module.bIsPluginModule == bIsPluginModule);
+			TestTrue(FString::Printf(TEXT("%s is known to the module manager"), *Module.ModuleName),
+				!bIsPluginModule || FModuleManager::Get().QueryModule(FName(*Module.ModuleName), ModuleStatus));
+			TestTrue(FString::Printf(TEXT("%s exists"), *Module.SourcePath), !bHasCode || IFileManager::Get().DirectoryExists(*Module.SourcePath));
+		}
+	});
+
+	It("refuses an invalid request before writing anything", [this]()
+	{
+		if (Modules.IsEmpty())
+		{
+			AddInfo(TEXT("The project has no C++ module, so only the parent checks run."));
+		}
+		const FString ModuleName = Modules.IsEmpty() ? FString(TEXT("NoModule")) : Modules[0].ModuleName;
+
+		UBlueprint* Blueprint = FKismetEditorUtilities::CreateBlueprint(UObject::StaticClass(), GetTransientPackage(),
+			MakeUniqueObjectName(GetTransientPackage(), UBlueprint::StaticClass(), TEXT("BP_NativeClassSpec")), BPTYPE_Normal);
+		ON_SCOPE_EXIT
+		{
+			Blueprint->MarkAsGarbage();
+		};
+
+		UClass* ObjectClass = UObject::StaticClass();
+		TestRefused(TEXT("a null parent"), nullptr, TEXT("NativeClassSpecA"), ModuleName, TEXT("ParentClass is required"));
+		TestRefused(TEXT("a Blueprint parent"), Blueprint->GeneratedClass, TEXT("NativeClassSpecB"), ModuleName, TEXT("is a Blueprint class"));
+		if (!Modules.IsEmpty())
+		{
+			TestRefused(TEXT("an unknown module"), ObjectClass, TEXT("NativeClassSpecC"), TEXT("NoSuchModule_NativeClassSpec"),
+				TEXT("'NoSuchModule_NativeClassSpec'"));
+			TestRefused(TEXT("an unknown module, listing the modules"), ObjectClass, TEXT("NativeClassSpecC"), TEXT("NoSuchModule_NativeClassSpec"),
+				*ModuleName);
+			TestRefused(TEXT("an interface parent"), UInterface::StaticClass(), TEXT("NativeClassSpecD"), ModuleName,
+				TEXT("cannot be used as a base class"));
+			TestRefused(TEXT("an empty name"), ObjectClass, FString(), ModuleName, TEXT("Invalid ClassName"));
+			TestRefused(TEXT("a name with a space"), ObjectClass, TEXT("NativeClassSpec E"), ModuleName, TEXT("space"));
+			TestRefused(TEXT("a name starting with a digit"), ObjectClass, TEXT("1NativeClassSpec"), ModuleName, TEXT("alphabetic"));
+			TestRefused(TEXT("a name with an illegal character"), ObjectClass, TEXT("NativeClassSpec-F"), ModuleName, TEXT("may not contain"));
+			TestRefused(TEXT("a name that is too long"), ObjectClass, TEXT("NativeClassSpecWithAVeryLongClassName"), ModuleName,
+				TEXT("must not be longer"));
+			TestRefused(TEXT("a name already used"), ObjectClass, TEXT("Object"), ModuleName, TEXT("already used"));
+		}
+
+		GUnrealEd->GetUnrealEdOptions()->OnIsCPPAllowed().BindLambda([]() { return false; });
+		TestRefused(TEXT("a request while C++ is disabled"), ObjectClass, TEXT("NativeClassSpecG"), ModuleName, TEXT("disabled in this editor"));
+
+		TestTrue(TEXT("no file was written"), FindSpecSourceFiles().IsEmpty());
+	});
+
+	It("refuses a valid request when the class could not load in this session", [this]()
+	{
+		if (Modules.IsEmpty() || !GameProjectUtils::ProjectHasCodeFiles() || !FSourceCodeNavigation::IsCompilerAvailable())
+		{
+			AddInfo(TEXT("The project has no C++ code or this editor has no compiler; skipped."));
+			return;
+		}
+#if WITH_LIVE_CODING
+		const ILiveCodingModule* LiveCoding = FModuleManager::GetModulePtr<ILiveCodingModule>(LIVE_CODING_MODULE_NAME);
+		if (LiveCoding && (LiveCoding->IsEnabledForSession() || LiveCoding->HasStarted()))
+		{
+			TestRefused(TEXT("a request while Live Coding runs"), UObject::StaticClass(), TEXT("NativeClassSpecH"), Modules[0].ModuleName,
+				TEXT("Live Coding is running"));
+			TestTrue(TEXT("no file was written"), FindSpecSourceFiles().IsEmpty());
+			return;
+		}
+#endif
+		UEditorPerProjectUserSettings* Settings = GetMutableDefault<UEditorPerProjectUserSettings>();
+		const bool bSavedHotReloadNewClasses = Settings->bAutomaticallyHotReloadNewClasses;
+		Settings->bAutomaticallyHotReloadNewClasses = false;
+		ON_SCOPE_EXIT
+		{
+			Settings->bAutomaticallyHotReloadNewClasses = bSavedHotReloadNewClasses;
+		};
+		TestRefused(TEXT("a request while Hot Reload of new classes is off"), UObject::StaticClass(), TEXT("NativeClassSpecH"), Modules[0].ModuleName,
+			TEXT("Automatically Compile Newly Added C++ Classes is off"));
+		TestTrue(TEXT("no file was written"), FindSpecSourceFiles().IsEmpty());
+	});
+
+	It("raises the reason from script", [this]()
+	{
+		FScopedScriptExceptionCapture Capture;
+		FNativeClassCreation Creation;
+		FScopedScriptExceptionCapture::CallWithinScriptContext([this, &Creation]()
+		{
+			Creation = Subsystem->CreateNativeClass(nullptr, TEXT("NativeClassSpecI"), FString());
+		});
+		TestEqual(TEXT("raised message"), Capture.GetCapturedMessage(), FString(TEXT("CreateNativeClass: ParentClass is required.")));
+		TestNull(TEXT("no class"), Creation.Class.Get());
+	});
+
+	It("finds a loaded class and explains a missing one", [this]()
+	{
+		TValueOrError<UClass*, FString> Found = UNativeClassEditorSubsystem::FindAddedNativeClass(TEXT("CoreUObject"), TEXT("Object"));
+		TestTrue(TEXT("finds /Script/CoreUObject.Object"), Found.HasValue() && Found.GetValue() == UObject::StaticClass());
+
+		TValueOrError<UClass*, FString> Missing = UNativeClassEditorSubsystem::FindAddedNativeClass(TEXT("CoreUObject"),
+			TEXT("NativeClassSpecMissing"));
+		TestTrue(TEXT("explains a missing class"), Missing.HasError() && Missing.GetError().StartsWith(TEXT("NativeClassSpecMissing is not loaded")));
+	});
+
+	It("checks a new class as the New C++ Class dialog does: the folder, then the name, then the parent class", [this]()
+	{
+		if (!IProjectManager::Get().GetCurrentProject() || !GameProjectUtils::ProjectHasCodeFiles()
+			|| GameProjectUtils::GetCurrentProjectModules().IsEmpty())
+		{
+			AddInfo(TEXT("The project has no C++ code; skipped."));
+			return;
+		}
+		const FModuleContextInfo& Module = GameProjectUtils::GetCurrentProjectModules()[0];
+		const FString ClassPath = UNativeClassEditorSubsystem::GetClassPathInLocation(Module.ModuleSourcePath, Module,
+			ENativeClassHeaderLocation::Public);
+		const FNewClassInfo ObjectClassInfo(UObject::StaticClass());
+		const FNewClassInfo InterfaceClassInfo(UInterface::StaticClass());
+		FString HeaderFilePath;
+		FString SourceFilePath;
+		FText FailReason;
+
+		TestTrue(TEXT("a valid class"), UNativeClassEditorSubsystem::ValidateNativeClass(TEXT("NativeClassSpecJ"), ClassPath, Module, ObjectClassInfo,
+			HeaderFilePath, SourceFilePath, FailReason) == ENativeClassInvalidInput::None);
+		TestEqual(TEXT("header file"), HeaderFilePath, Module.ModuleSourcePath / TEXT("Public/NativeClassSpecJ.h"));
+		TestEqual(TEXT("source file"), SourceFilePath, Module.ModuleSourcePath / TEXT("Private/NativeClassSpecJ.cpp"));
+
+		const FString OutsidePath = FPaths::ConvertRelativePathToFull(FPaths::ProjectIntermediateDir());
+		TestTrue(TEXT("a folder outside the module"), UNativeClassEditorSubsystem::ValidateNativeClass(TEXT("NativeClassSpecJ"), OutsidePath, Module,
+			ObjectClassInfo, HeaderFilePath, SourceFilePath, FailReason) == ENativeClassInvalidInput::ClassPath);
+		TestFalse(TEXT("explains the folder"), FailReason.IsEmpty());
+		TestEqual(TEXT("header file in the refused folder"), HeaderFilePath, OutsidePath / TEXT("NativeClassSpecJ.h"));
+
+		TestTrue(TEXT("an invalid name before an interface parent"), UNativeClassEditorSubsystem::ValidateNativeClass(TEXT("NativeClassSpec K"),
+			ClassPath, Module, InterfaceClassInfo, HeaderFilePath, SourceFilePath, FailReason) == ENativeClassInvalidInput::ClassName);
+		TestTrue(TEXT("an interface parent"), UNativeClassEditorSubsystem::ValidateNativeClass(TEXT("NativeClassSpecL"), ClassPath, Module,
+			InterfaceClassInfo, HeaderFilePath, SourceFilePath, FailReason) == ENativeClassInvalidInput::ParentClass);
+		TestEqual(TEXT("the dialog's parent class message"), FailReason.ToString(), FString::Printf(
+			TEXT("Interface cannot be used as a base class in the %s module. Please make sure that Interface is API exported."), *Module.ModuleName));
+		TestTrue(TEXT("no file was written"), FindSpecSourceFiles().IsEmpty());
+	});
+
+	It("moves a class path into the module's Public or Private folder as the New C++ Class dialog's buttons do", [this]()
+	{
+		FModuleContextInfo Module;
+		Module.ModuleName = TEXT("NativeClassSpecModule");
+		Module.ModuleSourcePath = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("Source/NativeClassSpecModule/"));
+		const FString& Root = Module.ModuleSourcePath;
+		const auto GetPath = [&Module](const FString& ClassPath, ENativeClassHeaderLocation HeaderLocation)
+		{
+			return UNativeClassEditorSubsystem::GetClassPathInLocation(ClassPath, Module, HeaderLocation);
+		};
+
+		const ENativeClassHeaderLocation ToPublic = ENativeClassHeaderLocation::Public;
+		const ENativeClassHeaderLocation ToPrivate = ENativeClassHeaderLocation::Private;
+		TestEqual(TEXT("module folder to Public"), GetPath(Root, ToPublic), Root / TEXT("Public/"));
+		TestEqual(TEXT("module folder to Private"), GetPath(Root, ToPrivate), Root / TEXT("Private/"));
+		TestEqual(TEXT("Private subfolder to Public"), GetPath(Root / TEXT("Private/Sub"), ToPublic), Root / TEXT("Public/Sub/"));
+		TestEqual(TEXT("Public subfolder to Private"), GetPath(Root / TEXT("Public/Sub/"), ToPrivate), Root / TEXT("Private/Sub/"));
+		TestEqual(TEXT("other subfolder to Public"), GetPath(Root / TEXT("Classes/Sub/"), ToPublic), Root / TEXT("Public/Classes/Sub/"));
+		TestEqual(TEXT("folder outside the module to Public"),
+			GetPath(FPaths::ConvertRelativePathToFull(FPaths::ProjectIntermediateDir()), ToPublic), Root / TEXT("Public/"));
+	});
 }
 
 #endif //WITH_DEV_AUTOMATION_TESTS

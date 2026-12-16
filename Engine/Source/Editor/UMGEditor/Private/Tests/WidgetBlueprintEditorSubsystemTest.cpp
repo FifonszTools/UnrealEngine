@@ -39,6 +39,7 @@
 #include "EdGraphSchema_K2.h"
 #include "Editor/EditorEngine.h"
 #include "Editor/TransBuffer.h"
+#include "Editor/UnrealEdEngine.h"
 #include "Engine/Blueprint.h"
 #include "HAL/PlatformTime.h"
 #include "HAL/FileManager.h"
@@ -60,15 +61,19 @@
 #include "Misc/App.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/FileHelper.h"
+#include "Misc/NamePermissionList.h"
 #include "Misc/ObjectThumbnail.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "ObjectTools.h"
 #include "Misc/ITransaction.h"
 #include "Misc/ScopeExit.h"
 #include "PlayInEditorDataTypes.h"
+#include "Preferences/UnrealEdOptions.h"
 #include "ScopedTransaction.h"
 #include "Settings/WidgetDesignerSettings.h"
 #include "Subsystems/AssetEditorSubsystem.h"
+#include "IAssetTools.h"
 #include "IHasClipboardExtensibility.h"
 #include "UMGEditorModule.h"
 #include "UMGEditorProjectSettings.h"
@@ -80,6 +85,7 @@
 #include "UObject/SavePackage.h"
 #include "UObject/PropertyAccessUtil.h"
 #include "UObject/UnrealType.h"
+#include "UnrealEdGlobals.h"
 #include "WidgetBlueprint.h"
 #include "WidgetBlueprintEditor.h"
 #include "WidgetBlueprintEditorSubsystem.h"
@@ -329,6 +335,194 @@ void FWidgetBlueprintEditorSubsystemSpec_CreateWidgetBlueprint::Define()
 		{
 			TestTrue(TEXT("root is a canvas"), Blueprint->WidgetTree->RootWidget && Blueprint->WidgetTree->RootWidget->IsA<UCanvasPanel>());
 		}
+	});
+}
+
+// ============================================================================
+// CreateNativeBaseClass
+// ============================================================================
+
+BEGIN_DEFINE_SPEC(FWidgetBlueprintEditorSubsystemSpec_CreateNativeBaseClass,
+	"Editor.UMG.WidgetBlueprint.EditorSubsystem.CreateNativeBaseClass", UE::UMGEditor::Tests::Flags)
+	UUnrealEdOptions::FIsCPPAllowed SavedIsCPPAllowed;
+
+	/** Calls CreateNativeBaseClass from script and returns the error it raised. */
+	FString CallCreateNativeBaseClass(UWidgetBlueprint* Blueprint, const FString& ClassName, const FString& ModuleName)
+	{
+		UE::UMGEditor::Tests::FScriptCall Call(OpTest::Utils(), GET_FUNCTION_NAME_CHECKED(UWidgetBlueprintEditorSubsystem, CreateNativeBaseClass));
+		Call.Param<UWidgetBlueprint*>(TEXT("WidgetBlueprint")) = Blueprint;
+		Call.Param<FString>(TEXT("ClassName")) = ClassName;
+		Call.Param<FString>(TEXT("ModuleName")) = ModuleName;
+		return Call.CallAndCaptureErrors();
+	}
+
+	/** The files of every class this spec tries to create; a refused call writes none. */
+	TArray<FString> FindSpecSourceFiles() const
+	{
+		TArray<FString> Files;
+		IFileManager::Get().FindFilesRecursive(Files, *FPaths::GameSourceDir(), TEXT("*NativeBaseSpec*"), true, false);
+		return Files;
+	}
+END_DEFINE_SPEC(FWidgetBlueprintEditorSubsystemSpec_CreateNativeBaseClass)
+
+void FWidgetBlueprintEditorSubsystemSpec_CreateNativeBaseClass::Define()
+{
+	BeforeAll([this]()
+	{
+		UE::UMGEditor::Tests::RegisterTestMountPoint();
+	});
+
+	AfterAll([this]()
+	{
+		UE::UMGEditor::Tests::UnregisterTestMountPoint();
+	});
+
+	// Hosts such as UEFN disallow C++, which would hide every other refusal.
+	BeforeEach([this]()
+	{
+		UUnrealEdOptions* Options = GUnrealEd->GetUnrealEdOptions();
+		SavedIsCPPAllowed = Options->OnIsCPPAllowed();
+		Options->OnIsCPPAllowed().BindLambda([]() { return true; });
+	});
+
+	AfterEach([this]()
+	{
+		GUnrealEd->GetUnrealEdOptions()->OnIsCPPAllowed() = SavedIsCPPAllowed;
+	});
+
+	It("is a Python and AI tool, not a Blueprint function", [this]()
+	{
+		const UFunction* Function = UWidgetBlueprintEditorSubsystem::StaticClass()->FindFunctionByName(
+			GET_FUNCTION_NAME_CHECKED(UWidgetBlueprintEditorSubsystem, CreateNativeBaseClass));
+		if (TestNotNull(TEXT("CreateNativeBaseClass"), Function))
+		{
+			TestTrue(TEXT("PythonCallable"), Function->HasMetaData(TEXT("PythonCallable")));
+			TestTrue(TEXT("AICallable"), Function->HasMetaData(TEXT("AICallable")));
+			TestEqual(TEXT("access mode"), Function->GetMetaData(TEXT("AIAccessMode")), FString(TEXT("Execute")));
+			TestFalse(TEXT("not BlueprintCallable"), Function->HasAnyFunctionFlags(FUNC_BlueprintCallable));
+		}
+	});
+
+	It("raises before writing anything when the blueprint or the class request is invalid", [this]()
+	{
+		const TArray<FNativeClassModule> Modules = GEditor->GetEditorSubsystem<UNativeClassEditorSubsystem>()->GetNativeClassModules();
+		UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(TEXT("NativeBase"));
+		UWidgetBlueprint* ChildBlueprint = OpTest::CreateBlueprint(TEXT("NativeBaseChild"), nullptr, Blueprint->GeneratedClass.Get());
+
+		TestEqual(TEXT("a null blueprint"), CallCreateNativeBaseClass(nullptr, TEXT("NativeBaseSpecA"), TEXT("Any")),
+			FString(TEXT("CreateNativeBaseClass: WidgetBlueprint is required.")));
+		TestTrue(TEXT("a Blueprint parent"), CallCreateNativeBaseClass(ChildBlueprint, TEXT("NativeBaseSpecB"), TEXT("Any"))
+			.Contains(TEXT("is a Blueprint class")));
+		if (!Modules.IsEmpty())
+		{
+			TestTrue(TEXT("an unknown module"), CallCreateNativeBaseClass(Blueprint, TEXT("NativeBaseSpecC"), TEXT("NoSuchModule_NativeBaseSpec"))
+				.StartsWith(TEXT("CreateNativeBaseClass: No project module is named 'NoSuchModule_NativeBaseSpec'")));
+			TestTrue(TEXT("a name with a space"), CallCreateNativeBaseClass(Blueprint, TEXT("NativeBaseSpec D"), Modules[0].ModuleName)
+				.StartsWith(TEXT("CreateNativeBaseClass: Invalid ClassName 'NativeBaseSpec D'")));
+		}
+		TestTrue(TEXT("the blueprint keeps its parent"), Blueprint->ParentClass == UUserWidget::StaticClass());
+		TestTrue(TEXT("no file was written"), FindSpecSourceFiles().IsEmpty());
+	});
+
+	It("raises before writing anything when the blueprint is hidden or read-only", [this]()
+	{
+		UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(TEXT("NativeBaseRestricted"));
+		const FName PermissionOwner(TEXT("WidgetBlueprintEditorSubsystemSpec_CreateNativeBaseClass"));
+		const FString FolderPath = FPackageName::GetLongPackagePath(Blueprint->GetPackage()->GetName());
+		const FString Expected = FString::Printf(TEXT("CreateNativeBaseClass: %s is hidden or read-only in this editor."), *Blueprint->GetName());
+		for (const bool bHidden : { true, false })
+		{
+			const TSharedRef<FPathPermissionList> Folders = bHidden
+				? IAssetTools::Get().GetFolderPermissionList()
+				: IAssetTools::Get().GetWritableFolderPermissionList();
+			Folders->AddDenyListItem(PermissionOwner, FolderPath);
+			const FString Error = CallCreateNativeBaseClass(Blueprint, TEXT("NativeBaseSpecE"), TEXT("Any"));
+			Folders->UnregisterOwner(PermissionOwner);
+			TestEqual(bHidden ? TEXT("a hidden blueprint") : TEXT("a read-only blueprint"), Error, Expected);
+		}
+		TestTrue(TEXT("the blueprint keeps its parent"), Blueprint->ParentClass == UUserWidget::StaticClass());
+		TestTrue(TEXT("no file was written"), FindSpecSourceFiles().IsEmpty());
+	});
+
+	It("reparents the blueprint to an added class in one undo step", [this]()
+	{
+		UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(TEXT("NativeBaseReparent"));
+		OpTest::ResetUndo();
+		const OpTest::FUndoProbe Probe;
+
+		TValueOrError<UClass*, FString> NewParentClass = UWidgetBlueprintEditorSubsystem::ReparentToNativeClass(
+			Blueprint, TEXT("UMGEditor"), TEXT("UMGEditorTestWidgetCountingPreConstruct"));
+		TestTrue(TEXT("returns the class"),
+			NewParentClass.HasValue() && NewParentClass.GetValue() == UUMGEditorTestWidgetCountingPreConstruct::StaticClass());
+		TestTrue(TEXT("parent class"), Blueprint->ParentClass == UUMGEditorTestWidgetCountingPreConstruct::StaticClass());
+		TestTrue(TEXT("compiled against the new parent"),
+			Blueprint->GeneratedClass && Blueprint->GeneratedClass->IsChildOf(UUMGEditorTestWidgetCountingPreConstruct::StaticClass()));
+		TestEqual(TEXT("undo entries"), Probe.NewEntries(), 1);
+
+		TestTrue(TEXT("a second call keeps the parent"), UWidgetBlueprintEditorSubsystem::ReparentToNativeClass(
+			Blueprint, TEXT("UMGEditor"), TEXT("UMGEditorTestWidgetCountingPreConstruct")).HasValue());
+		TestEqual(TEXT("undo entries after a second call"), Probe.NewEntries(), 1);
+
+		GEditor->UndoTransaction();
+		TestTrue(TEXT("undo restores the parent"), Blueprint->ParentClass == UUserWidget::StaticClass());
+		TestTrue(TEXT("compiles after the undo"), OpTest::Utils()->CompileWidgetBlueprint(Blueprint));
+	});
+
+	It("explains a class that is not loaded and leaves the blueprint unchanged", [this]()
+	{
+		UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(TEXT("NativeBaseMissing"));
+		OpTest::ResetUndo();
+		const OpTest::FUndoProbe Probe;
+
+		TValueOrError<UClass*, FString> NewParentClass = UWidgetBlueprintEditorSubsystem::ReparentToNativeClass(
+			Blueprint, TEXT("UMGEditor"), TEXT("NativeBaseSpecMissing"));
+		TestTrue(TEXT("explains the missing class"),
+			NewParentClass.HasError() && NewParentClass.GetError().StartsWith(TEXT("NativeBaseSpecMissing is not loaded")));
+		TestTrue(TEXT("the blueprint keeps its parent"), Blueprint->ParentClass == UUserWidget::StaticClass());
+		TestEqual(TEXT("undo entries"), Probe.NewEntries(), 0);
+	});
+
+	It("refuses a null blueprint", [this]()
+	{
+		TValueOrError<UClass*, FString> NewParentClass = UWidgetBlueprintEditorSubsystem::ReparentToNativeClass(
+			nullptr, TEXT("UMGEditor"), TEXT("UMGEditorTestWidgetCountingPreConstruct"));
+		TestTrue(TEXT("explains the null blueprint"),
+			NewParentClass.HasError() && NewParentClass.GetError() == TEXT("WidgetBlueprint is required."));
+	});
+
+	It("refuses a class that does not derive from the blueprint's current parent", [this]()
+	{
+		UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(TEXT("NativeBaseParentChanged"), nullptr,
+			UUMGEditorTestWidgetCountingPreConstruct::StaticClass());
+		OpTest::ResetUndo();
+		const OpTest::FUndoProbe Probe;
+
+		TValueOrError<UClass*, FString> NewParentClass = UWidgetBlueprintEditorSubsystem::ReparentToNativeClass(
+			Blueprint, TEXT("UMG"), TEXT("UserWidget"));
+		TestTrue(TEXT("names the current parent"),
+			NewParentClass.HasError() && NewParentClass.GetError().Contains(TEXT("the current parent of WBP_NativeBaseParentChanged")));
+		TestTrue(TEXT("the blueprint keeps its parent"), Blueprint->ParentClass == UUMGEditorTestWidgetCountingPreConstruct::StaticClass());
+		TestEqual(TEXT("undo entries"), Probe.NewEntries(), 0);
+	});
+
+	It("refuses to reparent while Blueprint execution is paused at a breakpoint", [this]()
+	{
+		UWidgetBlueprint* Blueprint = OpTest::CreateBlueprint(TEXT("NativeBaseAtBreakpoint"));
+		OpTest::ResetUndo();
+		const OpTest::FUndoProbe Probe;
+		{
+			// The debugger sets this flag while a breakpoint holds the game thread in its nested Slate loop.
+			TGuardValue<bool> PausedAtBreakpoint(GIntraFrameDebuggingGameThread, true);
+			TValueOrError<UClass*, FString> NewParentClass = UWidgetBlueprintEditorSubsystem::ReparentToNativeClass(
+				Blueprint, TEXT("UMGEditor"), TEXT("UMGEditorTestWidgetCountingPreConstruct"));
+			TestTrue(TEXT("explains the breakpoint"), NewParentClass.HasError()
+				&& NewParentClass.GetError() == TEXT("Not supported while Blueprint execution is paused at a breakpoint."));
+		}
+		TestTrue(TEXT("the blueprint keeps its parent"), Blueprint->ParentClass == UUserWidget::StaticClass());
+		TestEqual(TEXT("undo entries"), Probe.NewEntries(), 0);
+
+		TestTrue(TEXT("reparents once execution resumes"), UWidgetBlueprintEditorSubsystem::ReparentToNativeClass(
+			Blueprint, TEXT("UMGEditor"), TEXT("UMGEditorTestWidgetCountingPreConstruct")).HasValue());
 	});
 }
 

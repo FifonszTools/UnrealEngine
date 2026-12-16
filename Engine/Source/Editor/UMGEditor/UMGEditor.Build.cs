@@ -23,10 +23,17 @@ public class UMGEditor : ModuleRules
 				"ToolsetCore",
 			});
 
+		PublicIncludePathModuleNames.AddRange(
+			new string[]
+			{
+				"GameProjectGeneration",
+			});
+
 		PrivateDependencyModuleNames.AddRange(
 			new string[] {
 				"AssetDefinition",
 				"AssetRegistry",
+				"BlueprintEditorLibrary",
 				"ClassViewer",
 				"Core",
 				"CoreUObject",
