@@ -3551,6 +3551,7 @@ void FControlRigBaseEditor::UpdateRigVMHostImpl()
 					CDO->ShapeLibraries = GetControlRigAssetInterface()->GetShapeLibraries();
 				}
 			}
+			GetControlRigAssetInterface()->UpdateCachedShapeLibraryNames(/*bAllowLoad=*/true);
 
 			CacheNameLists();
 
