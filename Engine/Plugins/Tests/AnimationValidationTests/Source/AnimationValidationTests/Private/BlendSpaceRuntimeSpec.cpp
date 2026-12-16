@@ -191,6 +191,8 @@ void UAnimationValidationSpec_BlendSpaceRuntime::Define()
 		It(TEXT("moves sample weight at the weight speed"), [this, RootOf]()
 		{
 			BlendSpace().TargetWeightInterpolationSpeedPerSec = 1.0f;
+			// Smoothing (on by default) eases the weights in and out; without it they move at the constant speed
+			BlendSpace().bTargetWeightInterpolationEaseInOut = false;
 
 			// Long enough for the first sample to reach full weight at one per second
 			FBlendSpacePlayer Player(BlendSpace(), 0.0f);
