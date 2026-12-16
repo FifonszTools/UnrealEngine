@@ -44,6 +44,7 @@ struct FParticleSystemEntityComponentImpl : public FParticleSystemEntityComponen
 	virtual bool IsInitialized() const override;
 	virtual ENiagaraSystemRuntimeRequirement GetCapabilities() const override { return OwnerCapabilities; }
 	virtual void SetWorldTransform(const FTransform& InTransform) override;
+	virtual bool WantsWorldTransform() const override;
 
 	virtual void Activate(bool bReset) override;
 	virtual void Deactivate() override;
@@ -316,6 +317,9 @@ private:
 	//~ End rendering
 
 	uint8 bActive : 1 = false;
+
+	/** Stopped with particles left to finish, until the instance completes. Kept here because the instance's own state is written by its concurrent tick. */
+	uint8 bFinishing : 1 = false;
 
 	/**
 	 * Set when a destroy request stopped this effect while it was playing, so the rebuild request that follows restarts

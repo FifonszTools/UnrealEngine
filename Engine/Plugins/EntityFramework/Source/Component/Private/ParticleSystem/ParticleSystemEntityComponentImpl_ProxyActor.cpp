@@ -112,6 +112,13 @@ void FParticleSystemEntityComponentImpl_ProxyActor::SetWorldTransform(const FTra
 	}
 }
 
+bool FParticleSystemEntityComponentImpl_ProxyActor::WantsWorldTransform() const
+{
+	// Registered covers an effect the scalability manager culled: it reads as inactive, and the manager wakes it by where it is.
+	const UNiagaraComponent* NiagaraComponent = GetNiagaraComponent();
+	return NiagaraComponent && (NiagaraComponent->IsActive() || NiagaraComponent->IsAwaitingActivation() || NiagaraComponent->IsRegisteredWithScalabilityManager());
+}
+
 void FParticleSystemEntityComponentImpl_ProxyActor::Activate(bool bReset)
 {
 	if (UNiagaraComponent* NiagaraComponent = GetNiagaraComponent())
@@ -120,10 +127,16 @@ void FParticleSystemEntityComponentImpl_ProxyActor::Activate(bool bReset)
 		// Commit callbacks preserve the order of playback and proxy destruction.
 		// UNiagaraComponent::IsActive() reflects committed playback, not pending changes.
 		TWeakObjectPtr<UNiagaraComponent> WeakNiagaraComponent(NiagaraComponent);
-		UE_AUTORTFM_ONCOMMIT(WeakNiagaraComponent, bReset)
+		const TOptional<FTransform> OwnerTransform = GetOwnerGlobalTransform();
+		UE_AUTORTFM_ONCOMMIT(WeakNiagaraComponent, OwnerTransform, bReset)
 		{
 			if (UNiagaraComponent* Component = WeakNiagaraComponent.Get())
 			{
+				// The entity could have moved while the effect was idle. See WantsWorldTransform.
+				if (OwnerTransform.IsSet())
+				{
+					Component->SetWorldTransform(*OwnerTransform);
+				}
 				Component->Activate(bReset);
 			}
 		};
@@ -290,7 +303,9 @@ void FParticleSystemEntityComponentImpl_ProxyActor::SetVariableArrayPosition(FNa
 		// instance will pick. Shifted here rather than written to the store directly, so the editor variant is still kept.
 		if (!NiagaraComponent->GetSystemInstanceController().IsValid())
 		{
-			const FVector TileOrigin = verse::particle_system_component_private::GetLWCTileOriginForLocation(NiagaraComponent->GetAsset(), NiagaraComponent->GetComponentLocation());
+			// From the entity rather than the component, which an idle host does not keep up. See WantsWorldTransform.
+			const TOptional<FTransform> OwnerTransform = GetOwnerGlobalTransform();
+			const FVector TileOrigin = verse::particle_system_component_private::GetLWCTileOriginForLocation(NiagaraComponent->GetAsset(), OwnerTransform.IsSet() ? OwnerTransform->GetLocation() : NiagaraComponent->GetComponentLocation());
 			for (FVector& Value : Values)
 			{
 				Value -= TileOrigin;
@@ -407,10 +422,16 @@ void FParticleSystemEntityComponentImpl_ProxyActor::ResetInLevel()
 	if (UNiagaraComponent* NiagaraComponent = GetNiagaraComponent())
 	{
 		TWeakObjectPtr<UNiagaraComponent> WeakNiagaraComponent(NiagaraComponent);
-		UE_AUTORTFM_ONCOMMIT(WeakNiagaraComponent)
+		const TOptional<FTransform> OwnerTransform = GetOwnerGlobalTransform();
+		UE_AUTORTFM_ONCOMMIT(WeakNiagaraComponent, OwnerTransform)
 		{
 			if (UNiagaraComponent* Component = WeakNiagaraComponent.Get())
 			{
+				// Plays the effect, so an idle host is placed first as Activate places it.
+				if (OwnerTransform.IsSet())
+				{
+					Component->SetWorldTransform(*OwnerTransform);
+				}
 				Component->ReinitializeSystem();
 			}
 		};

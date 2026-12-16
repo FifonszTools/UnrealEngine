@@ -844,6 +844,9 @@ namespace FCoreComponentTest
 						const bool bHasProxyActor = FindProxyActorLocation<AParticleSystemProxyActor>().IsSet();
 						TestEqual(TEXT("Expecting the effect on the host under test"), bHasProxyActor, Host == EParticleSystemHost::ProxyActor);
 
+						// The empty system is idle as soon as it plays, and an idle host stops following its entity.
+						ParticleSystem->SetDebugHostFinishing();
+
 						const TOptional<FTransform> HostTransform = ParticleSystem->GetDebugHostTransform();
 						return HostTransform ? TOptional<FVector>(HostTransform->GetLocation()) : NullOpt;
 					});

@@ -491,11 +491,11 @@ EParticleSystemHostActivity FParticleSystemEntityComponentImpl::GetDebugActivity
 		return EParticleSystemHostActivity::Playing;
 	}
 
-	bool bFinishing = SystemInstanceController.IsValid() && !SystemInstanceController->IsComplete();
+	bool bInstanceFinishing = SystemInstanceController.IsValid() && !SystemInstanceController->IsComplete();
 #if WITH_DEV_AUTOMATION_TESTS
-	bFinishing |= bDebugFinishing;
+	bInstanceFinishing |= bDebugFinishing;
 #endif
-	return bFinishing ? EParticleSystemHostActivity::Finishing : EParticleSystemHostActivity::Stopped;
+	return bInstanceFinishing ? EParticleSystemHostActivity::Finishing : EParticleSystemHostActivity::Stopped;
 }
 
 void FParticleSystemEntityComponentImpl::SetWorldTransform(const FTransform& InTransform)
@@ -532,6 +532,19 @@ void FParticleSystemEntityComponentImpl::SetWorldTransform(const FTransform& InT
 			// No ApplyOverrideOwnerWorldVelocity: it is only read on the first tick. See CreateSystemInstance.
 		}
 	}
+}
+
+bool FParticleSystemEntityComponentImpl::WantsWorldTransform() const
+{
+#if WITH_DEV_AUTOMATION_TESTS
+	if (bDebugFinishing)
+	{
+		return true;
+	}
+#endif
+
+	// Registered covers an effect the scalability manager culled, which it wakes by where it is.
+	return bActive || bAwaitingActivation || bRestartOnRebuildRequest || bFinishing || IsRegisteredWithScalabilityManager();
 }
 
 bool FParticleSystemEntityComponentImpl::CreateSystemInstance()
@@ -657,6 +670,7 @@ void FParticleSystemEntityComponentImpl::UnbindSystemInstanceDelegates()
 void FParticleSystemEntityComponentImpl::DestroySystemInstance()
 {
 	bActive = false;
+	bFinishing = false;
 	bPausedByScalability = false;
 
 	// The proxy holds a reference to the controller, so the primitive has to go first.
@@ -695,6 +709,12 @@ void FParticleSystemEntityComponentImpl::ActivateInternal(bool bReset, bool bIsS
 {
 	// Activation resets or completes an existing instance.
 	FParticleSystemRenderDynamicDataQueue::WaitForInFlightSends();
+
+	// The entity could have moved while the effect was idle. See WantsWorldTransform.
+	if (TOptional<FTransform> OwnerTransform = GetOwnerGlobalTransform())
+	{
+		SetWorldTransform(*OwnerTransform);
+	}
 
 	// Any activation decides the effect's state; a rebuild request still pending from a destroy must not repeat it.
 	SetRestartOnRebuildRequest(false);
@@ -820,6 +840,7 @@ void FParticleSystemEntityComponentImpl::ActivateInternal(bool bReset, bool bIsS
 	}
 
 	bActive = true;
+	bFinishing = false;
 
 	// Seeded now rather than at the first post tick, so a fresh effect does not read as "never rendered".
 	PushHostStateToInstance();
@@ -960,7 +981,8 @@ void FParticleSystemEntityComponentImpl::DeactivateInternal(bool bIsScalabilityC
 		SetPausedInternal(false, false);
 	}
 
-	// Before the controller: OnSystemComplete reads bActive to tell a natural completion from this one.
+	// Before the controller: OnSystemComplete reads bActive to tell a natural completion from this one, and clears bFinishing.
+	bFinishing |= bActive;
 	bActive = false;
 
 	if (SystemInstanceController.IsValid())
@@ -996,6 +1018,7 @@ void FParticleSystemEntityComponentImpl::DeactivateImmediateInternal(bool bIsSca
 
 	// Before the controller: OnSystemComplete reads bActive to tell a natural completion from this one.
 	bActive = false;
+	bFinishing = false;
 
 	// Completes the instance. OnSystemComplete tears the render state down, except for a cull, which keeps it.
 	if (SystemInstanceController.IsValid())
@@ -1166,6 +1189,7 @@ void FParticleSystemEntityComponentImpl::OnSystemComplete(bool bExternalCompleti
 	// on its own while playing. A cull completes it too, but that has to stay registered for the manager to wake it.
 	[[maybe_unused]] const bool bCompletedWhilePlaying = bActive && !bIsCulledByScalability;
 	bActive = false;
+	bFinishing = false;
 
 	if (!bIsCulledByScalability)
 	{
@@ -1226,7 +1250,9 @@ FNDIArrayParameterOwner FParticleSystemEntityComponentImpl::MakeArrayParameterOw
 	else
 	{
 		// Initialize seeds the store before any instance exists, or the values would land relative to the origin.
-		SystemWorldPos = verse::particle_system_component_private::GetLWCTileOriginForLocation(Asset, WorldTransform.GetLocation());
+		// From the entity rather than WorldTransform, which an idle host does not keep up. See WantsWorldTransform.
+		const TOptional<FTransform> OwnerTransform = GetOwnerGlobalTransform();
+		SystemWorldPos = verse::particle_system_component_private::GetLWCTileOriginForLocation(Asset, OwnerTransform.IsSet() ? OwnerTransform->GetLocation() : WorldTransform.GetLocation());
 	}
 
 	return FNDIArrayParameterOwner(OverrideParameters, Asset, SystemWorldPos);

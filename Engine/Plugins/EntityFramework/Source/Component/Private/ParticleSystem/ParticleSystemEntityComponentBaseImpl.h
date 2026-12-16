@@ -60,6 +60,9 @@ struct FParticleSystemEntityComponentBaseImpl
 
 	virtual void SetWorldTransform(const FTransform& InTransform) = 0;
 
+	/** False while nothing reads where the host is placed. The owner then stops pushing the transform, and Activate places the host again. */
+	virtual bool WantsWorldTransform() const = 0;
+
 	//~ Begin activation
 	virtual void Activate(bool bReset) = 0;
 	virtual void Deactivate() = 0;

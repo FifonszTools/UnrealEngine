@@ -27,6 +27,7 @@
 #include "VersePredicts.h"
 #include "VerseVM/VVMNames.h"
 
+#include "AutoRTFM.h"
 #include "HAL/IConsoleManager.h"
 #include "ProfilingDebugging/ResourceSize.h"
 
@@ -52,6 +53,16 @@ namespace ParticleSystemEntityComponentCVars
 	{
 		return GDirectSimulation >= 2;
 	}
+
+	int32 GSkipIdleTransformUpdates = 2;
+	FAutoConsoleVariableRef CVarSkipIdleTransformUpdates(
+		TEXT("SceneGraph.ParticleSystem.Rollback.SkipIdleTransformUpdates"),
+		GSkipIdleTransformUpdates,
+		TEXT("Rollback switch, to be removed. What a particle_system_component whose effect is not playing does when its entity moves. The effect is placed again when it next plays. A change applies to each effect the next time it plays.\n")
+		TEXT("  0: Follows the entity.\n")
+		TEXT("  1: Does not follow the entity, and keeps listening for its moves.\n")
+		TEXT("  2 or more: Does not follow the entity, and stops listening for its moves until the effect next plays. (default)"),
+		ECVF_Default);
 }
 
 namespace ParticleSystemEntityComponentPrivate
@@ -137,14 +148,8 @@ void particle_system_component::OnAddedToSceneInternal()
 	bool bIsDedicatedServer = GetWorldChecked()->GetNetMode() == NM_DedicatedServer;
 	if (bWantsImplementation.Get() && !bIsDedicatedServer)
 	{
-		// Consumes the finalized entity transform right after the TransformComputation graph. Registered before the host is
-		// created, since a recreate or SetExternalRuntimeRequirements can replace it later; UpdateTransform tolerates none.
-		FUpdateDependencies Deps;
-		Deps.SignaledBy.Add(TransformComponent->GetTransformChangedConnector());
-		UpdateTransformConnector = UWorldExecutionSubsystem::GetPrePhysicsTransformUpdatedOrGlobal(GetWorld()).RegisterObject(this, &particle_system_component::UpdateTransform, Deps);
-
-		// Re-consumes transforms written after physics so the effect doesn't render a frame behind the entity's meshes
-		UpdateTransformEndFrameConnector = UWorldExecutionSubsystem::GetEndFrameOrGlobal(GetWorld()).RegisterObject(this, &particle_system_component::UpdateTransform, Deps);
+		// Registered before the host is created, since a recreate or SetExternalRuntimeRequirements can replace it later; UpdateTransform tolerates none.
+		RegisterTransformUpdates();
 
 		if (CreateAndInitializeImplementation())
 		{
@@ -175,14 +180,7 @@ void particle_system_component::OnRemovingFromSceneInternal()
 {
 	PredictedPlayback.OnLeftScene();
 
-	if (UpdateTransformConnector.IsConnected())
-	{
-		FExecutionManager::Get().Unregister(UpdateTransformConnector);
-	}
-	if (UpdateTransformEndFrameConnector.IsConnected())
-	{
-		FExecutionManager::Get().Unregister(UpdateTransformEndFrameConnector);
-	}
+	UnregisterTransformUpdates();
 
 	DestroyImplementationSafely();
 
@@ -522,7 +520,9 @@ bool particle_system_component::CreateAndInitializeImplementation()
 				UNiagaraComponent* ProxyNiagaraComponent = GetNiagaraComponent();
 				if (ProxyNiagaraComponent && ProxyNiagaraComponent == WeakNiagaraComponent.Get() && !ProxyNiagaraComponent->IsActive())
 				{
-					ProxyNiagaraComponent->ReinitializeSystem();
+					// Through the host, which places an idle effect at the entity before it plays.
+					RegisterTransformUpdates();
+					Implementation->ResetInLevel();
 				}
 			}));
 		});
@@ -622,6 +622,7 @@ void particle_system_component::RequestRecreateImplementation(bool bActivate)
 		// Nothing to reset on an implementation that has only just been created.
 		if (CreateAndInitializeImplementation() && bActivate)
 		{
+			RegisterTransformUpdates();
 			Implementation->Activate(/*bReset*/ true);
 		}
 	}));
@@ -632,10 +633,49 @@ void particle_system_component::RequestRecreateImplementation(bool bActivate)
 // apply it the same frame: the proxy actor moves at once, the direct host pushes its primitive if it already ticked.
 void particle_system_component::UpdateTransform(/*const*/ float DeltaTime)
 {
-	if (Implementation)
+	if (!Implementation)
+	{
+		return;
+	}
+
+	if (Implementation->WantsWorldTransform() || ParticleSystemEntityComponentCVars::GSkipIdleTransformUpdates <= 0)
 	{
 		// Where the entity is drawn, so a Cadence correction fades on the effect in step with the entity's meshes.
 		Implementation->SetWorldTransform(UE::SceneGraphAPI::GetRenderGlobalFTransform(GetEntityChecked()));
+	}
+	else if (ParticleSystemEntityComponentCVars::GSkipIdleTransformUpdates >= 2 && !AutoRTFM::IsTransactional())
+	{
+		// Idle, so the effect stops listening until it is next activated. Not inside a transaction: the proxy actor host
+		// activates at the commit, and until then an effect about to play still reads as idle.
+		UnregisterTransformUpdates();
+	}
+}
+
+void particle_system_component::RegisterTransformUpdates()
+{
+	if (UpdateTransformConnector.IsConnected() || !TransformComponent.IsValid())
+	{
+		return;
+	}
+
+	// Consumes the finalized entity transform right after the TransformComputation graph.
+	FUpdateDependencies Deps;
+	Deps.SignaledBy.Add(TransformComponent->GetTransformChangedConnector());
+	UpdateTransformConnector = UWorldExecutionSubsystem::GetPrePhysicsTransformUpdatedOrGlobal(GetWorld()).RegisterObject(this, &particle_system_component::UpdateTransform, Deps);
+
+	// Re-consumes transforms written after physics so the effect doesn't render a frame behind the entity's meshes
+	UpdateTransformEndFrameConnector = UWorldExecutionSubsystem::GetEndFrameOrGlobal(GetWorld()).RegisterObject(this, &particle_system_component::UpdateTransform, Deps);
+}
+
+void particle_system_component::UnregisterTransformUpdates()
+{
+	if (UpdateTransformConnector.IsConnected())
+	{
+		FExecutionManager::Get().Unregister(UpdateTransformConnector);
+	}
+	if (UpdateTransformEndFrameConnector.IsConnected())
+	{
+		FExecutionManager::Get().Unregister(UpdateTransformEndFrameConnector);
 	}
 }
 
@@ -735,6 +775,7 @@ void particle_system_component::SetExternalRuntimeRequirements(ENiagaraSystemRun
 	DestroyImplementationSafely();
 	if (CreateAndInitializeImplementation() && bWasPlaying)
 	{
+		RegisterTransformUpdates();
 		Implementation->Activate(true);
 	}
 }
@@ -760,6 +801,7 @@ void particle_system_component::ResetInLevel()
 {
 	if (Implementation)
 	{
+		RegisterTransformUpdates();
 		Implementation->ResetInLevel();
 	}
 }
@@ -1116,6 +1158,7 @@ void particle_system_component::OnRep_Enabled()
 			// A recreate still pending must carry the enable over to the replacement.
 			bRecreateShouldActivate = true;
 		#endif
+			RegisterTransformUpdates();
 			Implementation->Activate(true);
 		}
 	}
@@ -1158,6 +1201,7 @@ void particle_system_component::OnPlayStop()
 	#endif
 		if (Implementation)
 		{
+			RegisterTransformUpdates();
 			Implementation->Activate(true);
 		}
 		UE::SceneGraphPlayback::OnPlaybackDecision().Broadcast(*this, UE::SceneGraphPlayback::EPlaybackDecision::Start);
@@ -1200,6 +1244,7 @@ void particle_system_component::PresentPlayback(const UE::SceneGraphPlayback::EP
 	{
 		if (bStart)
 		{
+			RegisterTransformUpdates();
 			Implementation->Activate(true);
 		}
 		else

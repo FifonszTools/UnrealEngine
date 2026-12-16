@@ -169,6 +169,10 @@ private:
 	/** Called when transform is modified, to push it to the implementation */
 	void UpdateTransform(/*const*/ float DeltaTime);
 
+	/** UpdateTransform unregisters itself once the effect is idle, so this is called again before anything that plays it. Does nothing while registered. */
+	void RegisterTransformUpdates();
+	void UnregisterTransformUpdates();
+
 	/** Get niagara system from ParticleSystemAsset */
 	UNiagaraSystem* GetNiagaraSystemFromAsset() const;
 

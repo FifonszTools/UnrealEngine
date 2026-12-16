@@ -28,6 +28,7 @@ struct FParticleSystemEntityComponentImpl_ProxyActor : public FParticleSystemEnt
 	virtual ENiagaraSystemRuntimeRequirement GetCapabilities() const override { return OwnerCapabilities; }
 
 	virtual void SetWorldTransform(const FTransform& InTransform) override;
+	virtual bool WantsWorldTransform() const override;
 
 	virtual void Activate(bool bReset) override;
 	virtual void Deactivate() override;
