@@ -236,7 +236,8 @@ function createGraph(changes, pending) {
 	for (let change in changes) {
 		const changeDetails = changes[change]
 		let attrs = [
-			['label', `<<b>${getStreamGraphName(changeDetails.streamDisplayName)}</b><br/>${change}>`],
+			// a change not submitted yet may be in several streams
+			['label', `<<b>${changeDetails.streamDisplayName.split(', ').map(getStreamGraphName).join(', ')}</b><br/>${change}>`],
 			['tooltip', changeDetails.swarmLink ? `"${changeDetails.swarmLink}"` : `"CL# ${change}"`],
 			['target', `"_blank"`],
 			['margin', `"0.5,0.1"`],
@@ -364,6 +365,11 @@ async function buildResults(data) {
 		if (data.data.partialMessage) {
 			$('#partial-banner', $successPanel)
 				.text(data.data.partialMessage)
+				.show();
+		}
+		if (data.data.notSubmittedMessage) {
+			$('#not-submitted-banner', $successPanel)
+				.text(data.data.notSubmittedMessage)
 				.show();
 		}
 		$('#changes', $successPanel).html(await generateChangeList(data.data));

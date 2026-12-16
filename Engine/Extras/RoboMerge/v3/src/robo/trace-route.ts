@@ -13,7 +13,7 @@ import { branchStream, fullLiveStatus, LiveStatus, projectPending, ProjectionArg
 import { BotStatusSnapshot } from './query-ipc'
 import { roboAnalytics } from './roboanalytics'
 import { Status } from './status'
-import { isUnderPrefix } from './trackchange'
+import { isUnderPrefix, notSubmittedFiles } from './trackchange'
 
 /** A branch the change merges out of on the way */
 export interface TraceHop {
@@ -33,6 +33,8 @@ export interface TraceRouteArgs {
 	liveStatus: () => Promise<BotStatusSnapshot[]>
 	// by default from the source branch's server
 	describe?: (serverId: string | undefined, cl: number, maxFiles: number) => Promise<DescribeResult>
+	// a change not submitted yet's opened and shelved files; by default as Track Change reads them
+	notSubmittedFiles?: (serverId: string | undefined, cl: number, desc: DescribeResult, maxFiles: number) => Promise<string[]>
 	// by default once the request has run for TRACE_DEADLINE_MS
 	deadlineReached?: () => boolean
 	// a branchspec's View lines; by default from the server
@@ -138,12 +140,19 @@ export async function traceRoute(args: TraceRouteArgs): Promise<TraceHop[] | str
 		return 'UNKNOWN_SOURCE_BRANCH'
 	}
 
+	const serverId = fromBranch.config.streamServer
 	const describe = args.describe || ((serverId: string | undefined, cl: number, maxFiles: number) =>
 		PerforceContext.getServerContext(logger, serverId).describe(cl, {maxFiles}))
+	const readNotSubmitted = args.notSubmittedFiles || ((serverId: string | undefined, cl: number, desc: DescribeResult, maxFiles: number) =>
+		notSubmittedFiles(PerforceContext.getServerContext(logger, serverId), cl, desc, maxFiles, logger))
 	let change: DescribeResult | undefined
+	let files: string[] = []
 	try {
 		// one more than kept, to tell a list that was cut short
-		change = await describe(fromBranch.config.streamServer, args.cl, TRACE_MAX_FILES + 1)
+		change = await describe(serverId, args.cl, TRACE_MAX_FILES + 1)
+		files = change.status && change.status !== 'submitted'
+			? await readNotSubmitted(serverId, args.cl, change, TRACE_MAX_FILES + 1)
+			: (change.entries || []).map(entry => entry.depotFile)
 	}
 	catch (err) {
 		if (!(isExecP4Error(err) && err[1].includes('no such changelist'))) {
@@ -155,7 +164,9 @@ export async function traceRoute(args: TraceRouteArgs): Promise<TraceHop[] | str
 	if (!change || !change.status) {
 		return 'CHANGELIST_NOT_FOUND'
 	}
-	const files = (change.entries || []).map(entry => entry.depotFile)
+	if (files.length === 0) {
+		return 'CHANGELIST_HAS_NO_FILES'
+	}
 	if (!files.some(file => isUnderPrefix(file, fromStream))) {
 		return 'CHANGELIST_NOT_IN_SOURCE_BRANCH'
 	}
@@ -163,7 +174,8 @@ export async function traceRoute(args: TraceRouteArgs): Promise<TraceHop[] | str
 	const fullLive = fullLiveStatus(await args.liveStatus())
 	const {pending, partial} = await projectPending({graph, mode: 'full', logger, followManual: true,
 		reached: [{cl: args.cl, node: fromNode, description: change.description, user: change.user,
-			files: files.slice(0, TRACE_MAX_FILES), filesTruncated: files.length > TRACE_MAX_FILES}],
+			files: files.slice(0, TRACE_MAX_FILES), filesTruncated: files.length > TRACE_MAX_FILES,
+			...(change.status !== 'submitted' ? {notSubmitted: true as const} : {})}],
 		// no status for what merges wait on, so a syntax error shows even where the node has moved past it
 		live: new LiveStatus([], new Map), fullLive,
 		visible, listed: () => true, deadlineReached, branchView: args.branchView})

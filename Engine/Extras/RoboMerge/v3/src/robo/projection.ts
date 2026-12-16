@@ -233,6 +233,8 @@ export interface ReachedChange {
 	// the change's files, and whether there were more than these
 	files: string[]
 	filesTruncated: boolean
+	// not submitted yet: worked out as it would be once submitted, when it gets a new CL number
+	notSubmitted?: true
 }
 
 export interface ProjectionArgs {
@@ -278,13 +280,13 @@ function nodeOfBranch(graph: Graph, branch: Branch) {
 }
 
 // The stream a node merges into: a uniqueBranch node is named for its branch, not its stream
-function streamOfNode(graph: Graph, node: Node) {
+export function streamOfNode(graph: Graph, node: Node) {
 	const branch = allBranches(graph).find(branch => nodeOfBranch(graph, branch) === node)
 	return branch ? branchStream(branch) : node.stream
 }
 
 // The nodebots that see a change in a stream: every one whose root path is the stream, a uniqueBranch node's included
-function branchesAt(graph: Graph, node: Node, stream: string) {
+export function branchesAt(graph: Graph, node: Node, stream: string) {
 	return allBranches(graph).filter(branch => branch.bot
 		&& (nodeOfBranch(graph, branch) === node || branchStream(branch).toLowerCase() === stream.toLowerCase()))
 }
@@ -301,6 +303,8 @@ type Step = {
 	route: string[]
 	// the pending merge this step is after, for a predicted node
 	after?: string
+	// the bots' status says nothing about a change not submitted yet
+	notSubmitted?: true
 	stream: string
 	// the change's files as they are at this node; unknown when the list was cut short or couldn't be mapped
 	files: string[]
@@ -394,7 +398,8 @@ export async function projectPending(args: ProjectionArgs): Promise<ProjectionRe
 	const pending: PendingHop[] = []
 
 	const steps: Step[] = args.reached.map(change => ({node: change.node, cl: change.cl, description: change.description,
-		user: change.user, route: [], stream: streamOfNode(args.graph, change.node), files: change.files, filesUnknown: change.filesTruncated}))
+		user: change.user, route: [], stream: streamOfNode(args.graph, change.node), files: change.files, filesUnknown: change.filesTruncated,
+		...(change.notSubmitted ? {notSubmitted: true as const} : {})}))
 	for (let index = 0; index < steps.length; ++index) {
 		if (args.deadlineReached && args.deadlineReached()) {
 			return {pending, partial: true}
@@ -422,9 +427,9 @@ export async function projectPending(args: ProjectionArgs): Promise<ProjectionRe
 					}
 				}
 
-				// a predicted merge has no CL for a default bot to have processed
+				// a predicted merge, or a change not submitted yet, has no CL for a default bot to have processed
 				const ctx: ChangeTargetsContext = {branch: source, ubergraph, logger: QUIET_LOGGER,
-					defaultBotLastCl: defaultBotBranch => step.after ? undefined : args.fullLive.node(defaultBotBranch.parent.botname, defaultBotBranch.name)?.last_cl}
+					defaultBotLastCl: defaultBotBranch => step.after || step.notSubmitted ? undefined : args.fullLive.node(defaultBotBranch.parent.botname, defaultBotBranch.name)?.last_cl}
 				const change: Change = {change: step.cl, client: '', user: step.user, desc: step.description}
 				change.user = await changeAuthor(source, change, QUIET_LOGGER)
 				let info = await parseChangeTargets(ctx, {...change})
@@ -436,7 +441,7 @@ export async function projectPending(args: ProjectionArgs): Promise<ProjectionRe
 
 				if (info.errors) {
 					// a reached node shows it only until it moves past the change (a skip, or a reconsider)
-					const node = step.after ? undefined : args.live.node(botname, source.name)
+					const node = step.after || step.notSubmitted ? undefined : args.live.node(botname, source.name)
 					const movedPast = !!node && typeof node.last_cl === 'number' && node.last_cl >= step.cl
 						&& !(node.blockage && node.blockage.change === step.cl)
 					if (!movedPast) {
@@ -484,6 +489,13 @@ export async function projectPending(args: ProjectionArgs): Promise<ProjectionRe
 					let waiting: WaitingReason
 					if (step.after) {
 						waiting = {state: 'after', reason: `after ${step.after}`, after: step.after}
+					}
+					else if (step.notSubmitted) {
+						// what the edge itself does still shows; the status can't say anything of the change yet
+						const filter = options.changelistFilter && changelistFilters.get(options.changelistFilter.name)
+						waiting = manual ? {state: 'manual', reason: 'shelved for a manual merge once submitted'}
+							: filter && filter.submitPhase ? {state: 'decided-at-submit', reason: `${options.changelistFilter!.name} filter decides at submit, once submitted`}
+							: {state: 'after', reason: 'after it is submitted'}
 					}
 					else if (deferred) {
 						waiting = {state: 'waiting-node', reason: `waiting for the default bot at ${source.displayName}`}
