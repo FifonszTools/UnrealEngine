@@ -32,7 +32,7 @@ namespace WaveTable
 		{
 		public:
 			UE_API FBankEditorBase();
-			virtual ~FBankEditorBase() = default;
+			UE_API virtual ~FBankEditorBase();
 
 			UE_API void Init(const EToolkitMode::Type Mode, const TSharedPtr<IToolkitHost>& InitToolkitHost, UObject* InParentObject);
 
@@ -123,6 +123,10 @@ namespace WaveTable
 			UE_API void ClearExpressionCurve(int32 InTransformIndex);
 
 			UE_API bool RequiresNewCurve(int32 InTransformIndex, const FRichCurve& InRichCurve) const;
+
+			UE_API void OnObjectPropertyChanged(UObject* InObject, FPropertyChangedEvent& InPropertyChangedEvent);
+
+			FDelegateHandle ObjectPropertyChangedHandle;
 
 			TSharedPtr<FUICommandList> ToolbarCurveTargetCommands;
 

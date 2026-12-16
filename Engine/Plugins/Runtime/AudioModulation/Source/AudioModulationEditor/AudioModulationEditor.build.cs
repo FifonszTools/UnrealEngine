@@ -47,6 +47,8 @@ public class AudioModulationEditor : ModuleRules
 		PublicDependencyModuleNames.AddRange(
 			new string[]
 			{
+				"AudioModulation",
+				"EditorSubsystem",
 				"Sequencer",
 				"MovieSceneTools"
 			}

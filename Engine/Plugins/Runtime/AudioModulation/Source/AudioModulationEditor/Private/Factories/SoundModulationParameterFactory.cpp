@@ -4,6 +4,7 @@
 #include "SoundModulationParameterFactory.h"
 
 #include "AudioAnalytics.h"
+#include "AudioEditorScriptingUtils.h"
 #include "ClassViewerFilter.h"
 #include "SoundModulationParameter.h"
 #include "Kismet2/SClassPickerDialog.h"
@@ -72,9 +73,11 @@ bool USoundModulationParameterFactory::ConfigureProperties()
 UObject* USoundModulationParameterFactory::FactoryCreateNew(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags, UObject* Context, FFeedbackContext* Warn)
 {
 	USoundModulationParameter* NewParameter = nullptr;
-	if (ParameterClass != nullptr)
+	UClass* ClassToCreate = ParameterClass ? ParameterClass : InClass;
+	if (ClassToCreate && ClassToCreate->IsChildOf<USoundModulationParameter>() && !ClassToCreate->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists)
+		&& UE::Audio::EditorScripting::CheckCanCreateAssetClass(TEXT("SoundModulationParameterFactory"), ClassToCreate))
 	{
-		NewParameter = NewObject<USoundModulationParameter>(InParent, ParameterClass, InName, Flags);
+		NewParameter = NewObject<USoundModulationParameter>(InParent, ClassToCreate, InName, Flags);
 
 		Audio::Analytics::RecordEvent_Usage(TEXT("AudioModulation.ModulationParameterCreated"));
 	}

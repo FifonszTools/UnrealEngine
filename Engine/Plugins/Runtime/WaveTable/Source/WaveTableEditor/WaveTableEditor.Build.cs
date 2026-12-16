@@ -7,6 +7,9 @@ public class WaveTableEditor : ModuleRules
 {
 	public WaveTableEditor(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// The bank editor binds FCoreUObjectDelegates::OnObjectPropertyChanged, which is transactionally safe.
+		AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
+
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			"AssetTools",
