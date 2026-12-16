@@ -14,14 +14,20 @@ public class CommonUIDebugging : ModuleRules
 			"CoreUObject",
 			"Engine",
 			"SlateCore",
+			"InputCore",
 			"CommonUI",
 			"CommonInput",
+			"ToolsetCore",
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
+			"EditorSubsystem",
 			"UnrealEd",
-			"InputCore",
+			"AssetTools",
+			"AsyncFunctionResult",
+			"DeveloperSettings",
+			"EnhancedInput",
 			"Slate",
 			"UMG",
 			"GameplayTags",

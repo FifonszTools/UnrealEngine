@@ -41,7 +41,6 @@ private:
 	void ResetAccumulation();
 
 	void OnStartLogging();
-	void OnStopLogging();
 	void OnClearLog();
 
 	bool IsLoggingChecked() const;

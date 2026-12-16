@@ -30,6 +30,19 @@ namespace CommonUIDebuggingTest
 		EAutomationTestFlags::CriticalPriority;
 }
 
+// The event logger and the widget iterator see every activatable widget alive in the editor, so
+// assertions have to address this test's own widgets by a name nothing else can collide with.
+static FString UniqueName(const TCHAR* Prefix)
+{
+	return FString::Printf(TEXT("%s_%s"), Prefix, *FGuid::NewGuid().ToString(EGuidFormats::Digits));
+}
+
+// The no-session error paths cannot be asserted while a session is running.
+static bool IsPIERunning()
+{
+	return CommonUIQuery::ResolvePIEGameInstance() != nullptr;
+}
+
 BEGIN_DEFINE_SPEC(FCommonUIDebuggingSpec, "CommonUI.Debugging", CommonUIDebuggingTest::Flags)
 
 	// Fixture widgets are reachable only from here, so without a strong reference a GC between
@@ -81,19 +94,6 @@ BEGIN_DEFINE_SPEC(FCommonUIDebuggingSpec, "CommonUI.Debugging", CommonUIDebuggin
 		GEngine->DestroyWorldContext(FixtureWorld);
 		FixtureWorld->DestroyWorld(/*bBroadcastWorldDestroyedEvent=*/false);
 		FixtureWorld = nullptr;
-	}
-
-	// The event logger and the widget iterator see every activatable widget alive in the editor, so
-	// assertions have to address this test's own widgets by a name nothing else can collide with.
-	static FString UniqueName(const TCHAR* Prefix)
-	{
-		return FString::Printf(TEXT("%s_%s"), Prefix, *FGuid::NewGuid().ToString(EGuidFormats::Digits));
-	}
-
-	// The no-session error paths cannot be asserted while a session is running.
-	static bool IsPIERunning()
-	{
-		return CommonUIQuery::ResolvePIEGameInstance() != nullptr;
 	}
 
 	static const FCommonUIOverlayEntry* FindEntry(const TArray<FCommonUIOverlayEntry>& Entries, const UWidget* Widget)
@@ -1957,6 +1957,824 @@ void FCommonUIDebuggingSpec::Define()
 			TestFalse(TEXT("Player extras fail without a session"), CommonUITreeGraphReader::ReadPlayerExtras(0, Routing, Focus));
 			TestEqual(TEXT("Routing is left at its default"), Routing.LocalPlayerIndex, static_cast<int32>(INDEX_NONE));
 			TestEqual(TEXT("Focus is left at its default"), Focus.LocalPlayerIndex, static_cast<int32>(INDEX_NONE));
+		});
+	});
+}
+
+#include "AsyncFunctionResult/AsyncFunctionResultVoid.h"
+#include "Blueprint/ScriptExceptionCapture.h"
+#include "CommonInputBaseTypes.h"
+#include "CommonInputSubsystem.h"
+#include "CommonUIDebuggerSubsystem.h"
+#include "CommonUITypes.h"
+#include "Editor.h"
+#include "Engine/DataTable.h"
+#include "Engine/GameInstance.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/LocalPlayer.h"
+#include "Input/CommonUIActionRouterBase.h"
+#include "InputAction.h"
+#include "Misc/ScopedCVar.h"
+#include "ToolsetCore/ToolsetProvider.h"
+#include <limits>
+
+namespace CommonUIDebuggerSubsystemTest
+{
+	// The reviewed tool list: a new tool fails the surface test until it is added here with its access mode
+	const TSet<FName> ReadTools = {
+		TEXT("GetActivatableTree"), TEXT("GetInputRoutingState"), TEXT("GetFocusState"), TEXT("GetActionBindings"),
+		TEXT("GetEventLoggingStatus"), TEXT("GetLoggedEvents"), TEXT("GetEventTimeline"), TEXT("GetInputTypeLocks"),
+		TEXT("IsTreeVisualizationEnabled"), TEXT("GetInputActionDisplay"), TEXT("GetInputActionDisplayForRow"), TEXT("GetAnalogCursorState") };
+	const TSet<FName> WriteTools = {
+		TEXT("StartEventLogging"), TEXT("StopEventLogging"), TEXT("ClearEventLog"), TEXT("ActivateWidget"), TEXT("DeactivateWidget"),
+		TEXT("RefreshActiveRootFocus"), TEXT("SetInputTypeLock"), TEXT("RemoveInputTypeLock"), TEXT("SetTreeVisualization"),
+		TEXT("TriggerUIAction"), TEXT("HoldUIActionAsync") };
+
+	// Reaches the row's protected keys; it adds no members, so AddRow copies it as a plain row
+	struct FInputActionRowForTest : public FCommonInputActionDataBase
+	{
+		FInputActionRowForTest(const FKey& KeyboardKey, const FKey& GamepadKey)
+		{
+			KeyboardInputTypeInfo.SetKey(KeyboardKey);
+			DefaultGamepadInputTypeInfo.SetKey(GamepadKey);
+		}
+	};
+
+	const FName InputActionRowName = TEXT("Back");
+	const FText InputActionRowText = INVTEXT("Debugger spec row");
+
+	FDataTableRowHandle MakeInputActionRow(FName OverrideGamepad = NAME_None)
+	{
+		FInputActionRowForTest Row(EKeys::Escape, EKeys::Gamepad_FaceButton_Right);
+		Row.DisplayName = InputActionRowText;
+		if (!OverrideGamepad.IsNone())
+		{
+			FCommonInputTypeInfo OverrideInfo;
+			OverrideInfo.SetKey(EKeys::Gamepad_FaceButton_Bottom);
+			Row.AddGamepadInputOverride(OverrideGamepad, OverrideInfo);
+		}
+
+		UDataTable* Table = NewObject<UDataTable>(GetTransientPackage());
+		Table->RowStruct = FCommonInputActionDataBase::StaticStruct();
+		Table->AddRow(InputActionRowName, Row);
+
+		FDataTableRowHandle Handle;
+		Handle.DataTable = Table;
+		Handle.RowName = InputActionRowName;
+		return Handle;
+	}
+}
+
+BEGIN_DEFINE_SPEC(FCommonUIDebuggerSubsystemSpec, "Editor.CommonUI.DebuggerSubsystem", CommonUIDebuggingTest::Flags)
+
+	UCommonUIDebuggerSubsystem* Debugger = nullptr;
+
+	// Fixture widgets are reachable only from here, so they need a strong reference to survive a GC.
+	TArray<TStrongObjectPtr<UCommonActivatableWidget>> Widgets;
+
+	UWorld* World = nullptr;
+	TStrongObjectPtr<UGameViewportClient> GameViewport;
+	TStrongObjectPtr<ULocalPlayer> LocalPlayer;
+	bool bWasGarbageEliminationEnabled = true;
+
+	/**
+	 * A PIE-typed world with a game instance and a local player, which CommonUIQuery resolves as the PIE session.
+	 * It has no player controller or viewport widget, so mapping contexts map no keys and the cursor never follows focus.
+	 */
+	void CreatePlayerWorld()
+	{
+		// Garbage elimination would break a reference cycle that keeps the world in projects that turn it off
+		bWasGarbageEliminationEnabled = UObjectBaseUtility::IsGarbageEliminationEnabled();
+		UObjectBaseUtility::ForceSetGarbageEliminationEnabledForTest(false);
+		AddExpectedError(TEXT("Null player input"), EAutomationExpectedErrorFlags::Contains, -1);
+
+		World = UWorld::CreateWorld(EWorldType::PIE, /*bInformEngineOfWorld=*/false, MakeUniqueObjectName(GetTransientPackage(),
+			UWorld::StaticClass(), TEXT("CommonUIDebuggerSubsystemWorld")));
+		World->SetShouldTick(false);
+		FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::PIE);
+		Context.SetCurrentWorld(World);
+		World->SetGameInstance(NewObject<UGameInstance>(GEngine));
+
+		// The router numbers its player through the game instance, which a local player reaches through its viewport client
+		GameViewport.Reset(NewObject<UGameViewportClient>(GEngine));
+		GameViewport->Init(Context, World->GetGameInstance(), /*bCreateNewAudioDevice=*/false);
+		LocalPlayer.Reset(NewObject<ULocalPlayer>(GEngine));
+		{
+			// The router's check of the project's game viewport client class is not about this fixture
+			const FScopedCVar<bool> SkipViewportClientCheck(TEXT("CommonUI.Debug.CheckGameViewportClientValid"), false);
+			World->GetGameInstance()->AddLocalPlayer(LocalPlayer.Get(), FPlatformUserId::CreateFromInternalId(0));
+		}
+		LocalPlayer->ViewportClient = GameViewport.Get();
+	}
+
+	void DestroyPlayerWorld()
+	{
+		if (!World)
+		{
+			return;
+		}
+
+		World->GetGameInstance()->RemoveLocalPlayer(LocalPlayer.Get());
+		LocalPlayer.Reset();
+		GameViewport.Reset();
+		const TWeakObjectPtr<UWorld> WeakWorld(World);
+		GEngine->DestroyWorldContext(World);
+		World->DestroyWorld(/*bBroadcastWorldDestroyedEvent=*/false);
+		World = nullptr;
+		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+		TestNull(TEXT("The test world after garbage collection"), WeakWorld.Get(/*bEvenIfGarbage=*/true));
+		UObjectBaseUtility::ForceSetGarbageEliminationEnabledForTest(bWasGarbageEliminationEnabled);
+	}
+
+	// Outered to the fixture world, which the event logger requires of the widgets it logs.
+	UCommonActivatableWidget* MakeWidget(const FString& Name)
+	{
+		UCommonActivatableWidget* Widget = NewObject<UCommonActivatableWidget>(World, FName(*Name));
+		Widgets.Add(TStrongObjectPtr<UCommonActivatableWidget>(Widget));
+		return Widget;
+	}
+
+	// A direct call has no script frame, so a raise is only seen when the call runs inside one.
+	FString CaptureRaise(TFunction<void()> Body)
+	{
+		FScopedScriptExceptionCapture Capture;
+		FScopedScriptExceptionCapture::CallWithinScriptContext(MoveTemp(Body));
+		return Capture.GetCapturedMessage();
+	}
+
+	static const FCommonUIEvent* FindEvent(const TArray<FCommonUIEvent>& Events, const FString& WidgetName, ECommonUIDebuggingEventType Type)
+	{
+		return Events.FindByPredicate([&WidgetName, Type](const FCommonUIEvent& Event)
+		{
+			return Event.EventType == Type && Event.WidgetName == WidgetName;
+		});
+	}
+
+END_DEFINE_SPEC(FCommonUIDebuggerSubsystemSpec)
+
+void FCommonUIDebuggerSubsystemSpec::Define()
+{
+	using namespace CommonUIDebuggerSubsystemTest;
+
+	BeforeEach([this]()
+	{
+		Debugger = GEditor->GetEditorSubsystem<UCommonUIDebuggerSubsystem>();
+	});
+
+	AfterEach([this]()
+	{
+		FCommonUIEventLogger::Get().Stop();
+		FCommonUIEventLogger::Get().Clear();
+		// The widgets are outered to the fixture world, so they go first.
+		Widgets.Reset();
+		DestroyPlayerWorld();
+	});
+
+	Describe(TEXT("Surface"), [this]()
+	{
+		It(TEXT("dispatches every tool to the editor's subsystem"), [this]()
+		{
+			const UCommonUIDebuggerSubsystem* Default = GetDefault<UCommonUIDebuggerSubsystem>();
+			TestTrue(TEXT("The class is a toolset provider"),
+				UCommonUIDebuggerSubsystem::StaticClass()->ImplementsInterface(UToolsetProvider::StaticClass()));
+			TestTrue(TEXT("Tools dispatch on an instance"), Default->UsesInstanceDispatch());
+			TestTrue(TEXT("The dispatch target is the editor's subsystem"), Default->ResolveToolDispatchTarget() == Debugger);
+		});
+
+		It(TEXT("exposes each reviewed tool to Python and AI tools with its access mode and never to Blueprint"), [this]()
+		{
+			int32 NumTools = 0;
+			for (TFieldIterator<UFunction> FunctionIt(UCommonUIDebuggerSubsystem::StaticClass(), EFieldIteratorFlags::ExcludeSuper);
+				FunctionIt; ++FunctionIt)
+			{
+				const UFunction* Function = *FunctionIt;
+				const FString Name = Function->GetName();
+				const FString ExpectedMode = ReadTools.Contains(Function->GetFName()) ? TEXT("Read")
+					: WriteTools.Contains(Function->GetFName()) ? TEXT("Write") : TEXT("");
+				if (!TestFalse(FString::Printf(TEXT("%s is in the reviewed tool list"), *Name), ExpectedMode.IsEmpty()))
+				{
+					continue;
+				}
+
+				++NumTools;
+				TestTrue(FString::Printf(TEXT("%s is PythonCallable"), *Name), Function->HasMetaData(TEXT("PythonCallable")));
+				TestTrue(FString::Printf(TEXT("%s is AICallable"), *Name), Function->HasMetaData(TEXT("AICallable")));
+				TestEqual(FString::Printf(TEXT("%s access mode"), *Name), Function->GetMetaData(TEXT("AIAccessMode")), ExpectedMode);
+				TestFalse(FString::Printf(TEXT("%s is not BlueprintCallable"), *Name), Function->HasAnyFunctionFlags(FUNC_BlueprintCallable));
+			}
+			TestEqual(TEXT("Every reviewed tool exists"), NumTools, ReadTools.Num() + WriteTools.Num());
+		});
+	});
+
+	Describe(TEXT("EventLog"), [this]()
+	{
+		BeforeEach([this]()
+		{
+			CreatePlayerWorld();
+		});
+
+		It(TEXT("logs activation and deactivation with the widget name and class"), [this]()
+		{
+			const FString Name = UniqueName(TEXT("LoggedWidget"));
+			UCommonActivatableWidget* Widget = MakeWidget(Name);
+
+			Debugger->StartEventLogging();
+			Widget->ActivateWidget();
+			Widget->DeactivateWidget();
+			Debugger->StopEventLogging();
+
+			TArray<FCommonUIEvent> Events;
+			FCommonUIEventLogger::Get().GetEventsOldestFirst(Events);
+
+			const FCommonUIEvent* Activated = FindEvent(Events, Name, ECommonUIDebuggingEventType::Activated);
+			const FCommonUIEvent* Deactivated = FindEvent(Events, Name, ECommonUIDebuggingEventType::Deactivated);
+			if (TestNotNull(TEXT("Activation logged"), Activated) && TestNotNull(TEXT("Deactivation logged"), Deactivated))
+			{
+				TestEqual(TEXT("Widget class logged"), Activated->WidgetClass, UCommonActivatableWidget::StaticClass()->GetName());
+				TestTrue(TEXT("Activation precedes deactivation"), Activated->Seq < Deactivated->Seq);
+				TestEqual(TEXT("No callstack captured by default"), Activated->CallstackAddrs.Num(), 0);
+			}
+		});
+
+		It(TEXT("ignores events broadcast while not logging"), [this]()
+		{
+			const FString Name = UniqueName(TEXT("UnloggedWidget"));
+			UCommonActivatableWidget* Widget = MakeWidget(Name);
+
+			Widget->ActivateWidget();
+
+			TArray<FCommonUIEvent> Events;
+			FCommonUIEventLogger::Get().GetEventsOldestFirst(Events);
+			TestNull(TEXT("Nothing logged before Start"), FindEvent(Events, Name, ECommonUIDebuggingEventType::Activated));
+		});
+
+		It(TEXT("logs widget rebuilds"), [this]()
+		{
+			const FString Name = UniqueName(TEXT("RebuiltWidget"));
+			UCommonActivatableWidget* Widget = MakeWidget(Name);
+
+			Debugger->StartEventLogging();
+			UCommonActivatableWidget::OnRebuilding.Broadcast(*Widget);
+			Debugger->StopEventLogging();
+
+			TArray<FCommonUIEvent> Events;
+			FCommonUIEventLogger::Get().GetEventsOldestFirst(Events);
+			TestNotNull(TEXT("Rebuild logged"), FindEvent(Events, Name, ECommonUIDebuggingEventType::WidgetRebuilt));
+		});
+
+		It(TEXT("captures raw callstack addresses and defers symbolication to query time"), [this]()
+		{
+			const FString Name = UniqueName(TEXT("CallstackWidget"));
+			UCommonActivatableWidget* Widget = MakeWidget(Name);
+
+			Debugger->StartEventLogging(/*bCaptureCallstacks=*/true);
+			Widget->ActivateWidget();
+			Debugger->StopEventLogging();
+
+			TArray<FCommonUIEvent> Events;
+			FCommonUIEventLogger::Get().GetEventsOldestFirst(Events);
+			const FCommonUIEvent* Logged = FindEvent(Events, Name, ECommonUIDebuggingEventType::Activated);
+			if (TestNotNull(TEXT("Activation logged"), Logged))
+			{
+				TestTrue(TEXT("Callstack addresses captured"), Logged->CallstackAddrs.Num() > 0);
+				TestEqual(TEXT("Names not resolved at capture time"), Logged->Callstack.Num(), 0);
+			}
+
+			const TArray<FCommonUIEvent> Queried = Debugger->GetLoggedEvents(Name, TEXT(""), -1, 50, /*bIncludeCallstacks=*/true);
+			if (TestEqual(TEXT("One event matches the widget name"), Queried.Num(), 1))
+			{
+				TestTrue(TEXT("Query symbolicates when asked"), Queried[0].Callstack.Num() > 0);
+			}
+
+			const TArray<FCommonUIEvent> WithoutCallstacks = Debugger->GetLoggedEvents(Name, TEXT(""), -1, 50, /*bIncludeCallstacks=*/false);
+			if (TestEqual(TEXT("One event matches the widget name"), WithoutCallstacks.Num(), 1))
+			{
+				TestEqual(TEXT("Query omits callstacks when not asked"), WithoutCallstacks[0].Callstack.Num(), 0);
+			}
+		});
+
+		It(TEXT("reports status and clears the buffer on restart"), [this]()
+		{
+			UCommonActivatableWidget* Widget = MakeWidget(UniqueName(TEXT("StatusWidget")));
+
+			Debugger->StartEventLogging();
+			Widget->ActivateWidget();
+
+			const FCommonUIEventLoggerStatus Status = Debugger->GetEventLoggingStatus();
+			TestTrue(TEXT("Status reports logging"), Status.bLogging);
+			TestTrue(TEXT("Status counts the event"), Status.EventCount > 0);
+			TestTrue(TEXT("Status reports a time span"), Status.LastTimeSeconds >= Status.FirstTimeSeconds);
+			TestEqual(TEXT("Nothing dropped"), Status.DroppedCount, 0);
+
+			Debugger->StartEventLogging();
+			TestEqual(TEXT("Restart clears the buffer"), Debugger->GetEventLoggingStatus().EventCount, 0);
+
+			Debugger->StopEventLogging();
+			const FCommonUIEventLoggerStatus Stopped = Debugger->GetEventLoggingStatus();
+			TestFalse(TEXT("Status reports stopped"), Stopped.bLogging);
+			TestEqual(TEXT("Stop unsubscribes the players"), Stopped.SubscribedPlayerCount, 0);
+		});
+
+		It(TEXT("clears the log and keeps logging"), [this]()
+		{
+			UCommonActivatableWidget* Widget = MakeWidget(UniqueName(TEXT("ClearedWidget")));
+
+			Debugger->StartEventLogging();
+			Widget->ActivateWidget();
+			TestTrue(TEXT("The activation is logged"), Debugger->GetEventLoggingStatus().EventCount > 0);
+
+			Debugger->ClearEventLog();
+			const FCommonUIEventLoggerStatus Cleared = Debugger->GetEventLoggingStatus();
+			TestEqual(TEXT("Clear empties the log"), Cleared.EventCount, 0);
+			TestTrue(TEXT("Logging continues after a clear"), Cleared.bLogging);
+		});
+
+		It(TEXT("raises for a buffer size out of range and leaves the logger stopped"), [this]()
+		{
+			const FString TooSmall = CaptureRaise([this]() { Debugger->StartEventLogging(/*bCaptureCallstacks=*/false, /*BufferSize=*/0); });
+			TestTrue(TEXT("A zero buffer raises"), TooSmall.Contains(TEXT("StartEventLogging: BufferSize must be at least 1")));
+
+			const FString TooLarge = CaptureRaise([this]()
+			{
+				Debugger->StartEventLogging(/*bCaptureCallstacks=*/false, CommonUIDebuggingTypes::MaxEventBufferSize + 1);
+			});
+			TestTrue(TEXT("A buffer over the cap raises"), TooLarge.Contains(TEXT("BufferSize can be at most")));
+			TestFalse(TEXT("Logging did not start"), Debugger->GetEventLoggingStatus().bLogging);
+		});
+	});
+
+	Describe(TEXT("EventQueries"), [this]()
+	{
+		BeforeEach([this]()
+		{
+			CreatePlayerWorld();
+		});
+
+		It(TEXT("filters by widget name, event type and count"), [this]()
+		{
+			const FString Kept = UniqueName(TEXT("KeptWidget"));
+			const FString Other = UniqueName(TEXT("OtherWidget"));
+			UCommonActivatableWidget* KeptWidget = MakeWidget(Kept);
+			UCommonActivatableWidget* OtherWidget = MakeWidget(Other);
+
+			Debugger->StartEventLogging();
+			KeptWidget->ActivateWidget();
+			KeptWidget->DeactivateWidget();
+			OtherWidget->ActivateWidget();
+			Debugger->StopEventLogging();
+
+			TestEqual(TEXT("Name filter keeps only that widget's events"), Debugger->GetLoggedEvents(Kept).Num(), 2);
+
+			const TArray<FCommonUIEvent> ByType = Debugger->GetLoggedEvents(Kept, TEXT("Activated"));
+			if (TestEqual(TEXT("Type filter keeps one event"), ByType.Num(), 1))
+			{
+				TestEqual(TEXT("Type filter keeps the activation"), ByType[0].EventType, ECommonUIDebuggingEventType::Activated);
+			}
+
+			const TArray<FCommonUIEvent> Capped = Debugger->GetLoggedEvents(Kept, TEXT(""), -1, 1);
+			if (TestEqual(TEXT("MaxCount caps the result"), Capped.Num(), 1))
+			{
+				TestEqual(TEXT("The newest event is kept"), Capped[0].EventType, ECommonUIDebuggingEventType::Deactivated);
+			}
+		});
+
+		It(TEXT("returns the timeline oldest-first"), [this]()
+		{
+			const FString Name = UniqueName(TEXT("TimelineWidget"));
+			UCommonActivatableWidget* Widget = MakeWidget(Name);
+
+			Debugger->StartEventLogging();
+			Widget->ActivateWidget();
+			Widget->DeactivateWidget();
+			Debugger->StopEventLogging();
+
+			TArray<FCommonUIEvent> Entries = Debugger->GetEventTimeline();
+			Entries.RemoveAll([&Name](const FCommonUIEvent& Entry) { return Entry.WidgetName != Name; });
+
+			if (TestEqual(TEXT("Both events in the timeline"), Entries.Num(), 2))
+			{
+				TestEqual(TEXT("Oldest entry first"), Entries[0].EventType, ECommonUIDebuggingEventType::Activated);
+				TestEqual(TEXT("Newest entry last"), Entries[1].EventType, ECommonUIDebuggingEventType::Deactivated);
+				TestTrue(TEXT("Sequence numbers ascend"), Entries[0].Seq < Entries[1].Seq);
+			}
+		});
+
+		It(TEXT("leaves callstacks out of the timeline even when they were captured"), [this]()
+		{
+			const FString Name = UniqueName(TEXT("TimelineCallstackWidget"));
+			UCommonActivatableWidget* Widget = MakeWidget(Name);
+
+			Debugger->StartEventLogging(/*bCaptureCallstacks=*/true);
+			Widget->ActivateWidget();
+			Debugger->StopEventLogging();
+
+			TArray<FCommonUIEvent> Entries = Debugger->GetEventTimeline();
+			Entries.RemoveAll([&Name](const FCommonUIEvent& Entry) { return Entry.WidgetName != Name; });
+
+			if (TestEqual(TEXT("The activation is in the timeline"), Entries.Num(), 1))
+			{
+				TestEqual(TEXT("No callstack frames"), Entries[0].Callstack.Num(), 0);
+			}
+		});
+
+		It(TEXT("keeps the most recent entries when the timeline is capped"), [this]()
+		{
+			const FString Name = UniqueName(TEXT("CappedTimelineWidget"));
+			UCommonActivatableWidget* Widget = MakeWidget(Name);
+
+			Debugger->StartEventLogging();
+			Widget->ActivateWidget();
+			Widget->DeactivateWidget();
+			Debugger->StopEventLogging();
+
+			const TArray<FCommonUIEvent> Entries = Debugger->GetEventTimeline(1);
+			if (TestEqual(TEXT("MaxCount caps the timeline"), Entries.Num(), 1))
+			{
+				TestEqual(TEXT("The most recent entry is kept"), Entries[0].WidgetName, Name);
+				TestEqual(TEXT("The most recent entry is the deactivation"), Entries[0].EventType, ECommonUIDebuggingEventType::Deactivated);
+			}
+		});
+
+		It(TEXT("raises for an unknown event type filter"), [this]()
+		{
+			TArray<FCommonUIEvent> Events;
+			const FString EventsError = CaptureRaise([this, &Events]() { Events = Debugger->GetLoggedEvents(TEXT(""), TEXT("NotAnEventType")); });
+			TestTrue(TEXT("Unknown filter raises"), EventsError.Contains(TEXT("GetLoggedEvents: Unknown EventTypeFilter")));
+			TestTrue(TEXT("The error lists the accepted values"), EventsError.Contains(TEXT("Activated")));
+			TestEqual(TEXT("Unknown filter yields nothing"), Events.Num(), 0);
+
+			TArray<FCommonUIEvent> Timeline;
+			const FString TimelineError = CaptureRaise([this, &Timeline]() { Timeline = Debugger->GetEventTimeline(200, TEXT("NotAnEventType")); });
+			TestTrue(TEXT("Unknown filter raises for the timeline too"), TimelineError.Contains(TEXT("GetEventTimeline: Unknown EventTypeFilter")));
+			TestEqual(TEXT("Unknown filter yields no timeline"), Timeline.Num(), 0);
+		});
+
+		It(TEXT("raises for a player index that names nobody"), [this]()
+		{
+			const FString Error = CaptureRaise([this]() { Debugger->GetLoggedEvents(TEXT(""), TEXT(""), /*LocalPlayerIndex=*/7); });
+			TestTrue(TEXT("An unknown player raises"), Error.Contains(TEXT("There is no local player 7")));
+		});
+	});
+
+	Describe(TEXT("InputTypeLocks"), [this]()
+	{
+		It(TEXT("raises for Count before touching the session"), [this]()
+		{
+			const FString Error = CaptureRaise([this]() { Debugger->SetInputTypeLock(ECommonInputType::Count); });
+			TestTrue(TEXT("Count raises"), Error.Contains(TEXT("SetInputTypeLock: InputType Count is not an input type")));
+			TestTrue(TEXT("The error lists the accepted values"), Error.Contains(TEXT("Gamepad")));
+		});
+
+		It(TEXT("raises for an empty reason"), [this]()
+		{
+			const FString Error = CaptureRaise([this]() { Debugger->SetInputTypeLock(ECommonInputType::Gamepad, TEXT("")); });
+			TestTrue(TEXT("An empty reason raises"), Error.Contains(TEXT("Reason is empty")));
+		});
+
+		Describe(TEXT("with a local player"), [this]()
+		{
+			BeforeEach([this]()
+			{
+				CreatePlayerWorld();
+			});
+
+			It(TEXT("sets, lists and removes a lock"), [this]()
+			{
+				if (!UCommonInputPlatformSettings::Get()->SupportsInputType(ECommonInputType::Gamepad))
+				{
+					AddInfo(TEXT("Skipped: this platform's Common Input settings do not support Gamepad."));
+					return;
+				}
+
+				const FString Reason = UniqueName(TEXT("DebuggerSpecLock"));
+				const FString SetError = CaptureRaise([this, &Reason]() { Debugger->SetInputTypeLock(ECommonInputType::Gamepad, Reason); });
+				TestEqual(TEXT("Setting the lock raises nothing"), SetError, FString());
+
+				const TArray<FCommonUIInputTypeLock> Locks = Debugger->GetInputTypeLocks();
+				const FCommonUIInputTypeLock* Lock = Locks.FindByPredicate([&Reason](const FCommonUIInputTypeLock& Entry)
+				{
+					return Entry.Reason == FName(*Reason);
+				});
+				if (TestNotNull(TEXT("The lock is listed"), Lock))
+				{
+					TestEqual(TEXT("The lock's input type"), Lock->InputType, ECommonInputType::Gamepad);
+				}
+
+				Debugger->RemoveInputTypeLock(Reason);
+				TestEqual(TEXT("No lock is left"), Debugger->GetInputTypeLocks().Num(), 0);
+			});
+
+			It(TEXT("raises when removing a lock the player does not hold"), [this]()
+			{
+				const FString Error = CaptureRaise([this]() { Debugger->RemoveInputTypeLock(TEXT("NotALock")); });
+				TestTrue(TEXT("Removing an unknown lock raises"),
+					Error.Contains(TEXT("RemoveInputTypeLock: Player 0 holds no input type lock with reason 'NotALock'")));
+			});
+
+			It(TEXT("raises for a player that does not exist"), [this]()
+			{
+				const FString Error = CaptureRaise([this]() { Debugger->GetInputTypeLocks(/*LocalPlayerIndex=*/7); });
+				TestTrue(TEXT("An unknown player raises"), Error.Contains(TEXT("local player 7")));
+			});
+		});
+	});
+
+	Describe(TEXT("InputActionDisplay"), [this]()
+	{
+		It(TEXT("raises for a null action, Count and an unknown gamepad before touching the session"), [this]()
+		{
+			UInputAction* Action = NewObject<UInputAction>(GetTransientPackage());
+			const FString NullError = CaptureRaise([this]() { Debugger->GetInputActionDisplay(nullptr, ECommonInputType::Gamepad); });
+			TestTrue(TEXT("A null action raises"), NullError.Contains(TEXT("GetInputActionDisplay: InputAction is null")));
+
+			const FString CountError = CaptureRaise([this, Action]() { Debugger->GetInputActionDisplay(Action, ECommonInputType::Count); });
+			TestTrue(TEXT("Count raises"), CountError.Contains(TEXT("InputType Count is not an input type")));
+
+			const FString GamepadError = CaptureRaise([this, Action]()
+			{
+				Debugger->GetInputActionDisplay(Action, ECommonInputType::Gamepad, TEXT("NoSuchPad"));
+			});
+			TestTrue(TEXT("An unknown gamepad raises"), GamepadError.Contains(TEXT("Unknown gamepad 'NoSuchPad'")));
+			TestTrue(TEXT("The error lists the registered gamepads"), GamepadError.Contains(TEXT("Generic")));
+		});
+
+		Describe(TEXT("with a local player"), [this]()
+		{
+			BeforeEach([this]()
+			{
+				CreatePlayerWorld();
+			});
+
+			It(TEXT("reports the action's text and the player's gamepad, and no key when no mapping context maps the action"), [this]()
+			{
+				if (!CommonUI::IsEnhancedInputSupportEnabled())
+				{
+					AddInfo(TEXT("Skipped: Enhanced Input support is off in this project's Common Input settings."));
+					return;
+				}
+
+				UInputAction* Action = NewObject<UInputAction>(GetTransientPackage());
+				Action->ActionDescription = INVTEXT("Debugger spec action");
+				const UCommonInputSubsystem* InputSubsystem = LocalPlayer->GetSubsystem<UCommonInputSubsystem>();
+				const ECommonInputType InputTypeBefore = InputSubsystem->GetCurrentInputType();
+
+				FCommonUIInputActionDisplay Display;
+				const FString Error = CaptureRaise([this, Action, &Display]()
+				{
+					Display = Debugger->GetInputActionDisplay(Action, ECommonInputType::Gamepad);
+				});
+				TestEqual(TEXT("Nothing raises"), Error, FString());
+				TestEqual(TEXT("The input type asked for"), Display.InputType, ECommonInputType::Gamepad);
+				TestEqual(TEXT("No gamepad name resolves to the player's gamepad"), Display.GamepadName, InputSubsystem->GetCurrentGamepadName());
+				TestTrue(TEXT("The display text is the action's description"), Display.DisplayText.EqualTo(Action->ActionDescription));
+				TestEqual(TEXT("No key is mapped"), Display.MappedKeys.Num(), 0);
+				TestFalse(TEXT("No key is displayed"), Display.DisplayedKey.IsValid());
+				TestFalse(TEXT("No icon is found"), Display.bHasIcon);
+				TestEqual(TEXT("The player's input type is unchanged"), InputSubsystem->GetCurrentInputType(), InputTypeBefore);
+			});
+
+			It(TEXT("raises for a player that does not exist"), [this]()
+			{
+				if (!CommonUI::IsEnhancedInputSupportEnabled())
+				{
+					AddInfo(TEXT("Skipped: Enhanced Input support is off in this project's Common Input settings."));
+					return;
+				}
+
+				UInputAction* Action = NewObject<UInputAction>(GetTransientPackage());
+				const FString Error = CaptureRaise([this, Action]()
+				{
+					Debugger->GetInputActionDisplay(Action, ECommonInputType::Gamepad, NAME_None, /*LocalPlayerIndex=*/7);
+				});
+				TestTrue(TEXT("An unknown player raises"), Error.Contains(TEXT("local player 7")));
+			});
+		});
+	});
+
+	Describe(TEXT("InputActionDisplayForRow"), [this]()
+	{
+		It(TEXT("raises for a null table, another row struct, a missing row, Count and an unknown gamepad before touching the session"), [this]()
+		{
+			const FString NullError = CaptureRaise([this]()
+			{
+				Debugger->GetInputActionDisplayForRow(FDataTableRowHandle(), ECommonInputType::Gamepad);
+			});
+			TestTrue(TEXT("A null table raises"), NullError.Contains(TEXT("GetInputActionDisplayForRow: The row's DataTable is null")));
+
+			UDataTable* OtherTable = NewObject<UDataTable>(GetTransientPackage());
+			OtherTable->RowStruct = FTableRowBase::StaticStruct();
+			FDataTableRowHandle OtherRow;
+			OtherRow.DataTable = OtherTable;
+			OtherRow.RowName = InputActionRowName;
+			const FString StructError = CaptureRaise([this, &OtherRow]()
+			{
+				Debugger->GetInputActionDisplayForRow(OtherRow, ECommonInputType::Gamepad);
+			});
+			TestTrue(TEXT("Another row struct raises"), StructError.Contains(TEXT("has row struct TableRowBase")));
+
+			FDataTableRowHandle MissingRow = MakeInputActionRow();
+			MissingRow.RowName = TEXT("NoSuchRow");
+			const FString RowError = CaptureRaise([this, &MissingRow]()
+			{
+				Debugger->GetInputActionDisplayForRow(MissingRow, ECommonInputType::Gamepad);
+			});
+			TestTrue(TEXT("A missing row raises"), RowError.Contains(TEXT("has no row 'NoSuchRow'")));
+
+			const FDataTableRowHandle Row = MakeInputActionRow();
+			const FString CountError = CaptureRaise([this, &Row]() { Debugger->GetInputActionDisplayForRow(Row, ECommonInputType::Count); });
+			TestTrue(TEXT("Count raises"), CountError.Contains(TEXT("InputType Count is not an input type")));
+
+			const FString GamepadError = CaptureRaise([this, &Row]()
+			{
+				Debugger->GetInputActionDisplayForRow(Row, ECommonInputType::Gamepad, TEXT("NoSuchPad"));
+			});
+			TestTrue(TEXT("An unknown gamepad raises"), GamepadError.Contains(TEXT("Unknown gamepad 'NoSuchPad'")));
+		});
+
+		Describe(TEXT("with a local player"), [this]()
+		{
+			BeforeEach([this]()
+			{
+				CreatePlayerWorld();
+			});
+
+			It(TEXT("reports the row's keys and text for each input type, and the gamepad's override"), [this]()
+			{
+				const TArray<FName>& RegisteredGamepads = UCommonInputBaseControllerData::GetRegisteredGamepads();
+				if (RegisteredGamepads.IsEmpty())
+				{
+					AddInfo(TEXT("Skipped: this project's Common Input settings register no gamepad."));
+					return;
+				}
+
+				const FName OverrideGamepad = RegisteredGamepads[0];
+				const FDataTableRowHandle Row = MakeInputActionRow(OverrideGamepad);
+				const UCommonInputSubsystem* InputSubsystem = LocalPlayer->GetSubsystem<UCommonInputSubsystem>();
+				const ECommonInputType InputTypeBefore = InputSubsystem->GetCurrentInputType();
+
+				FCommonUIInputActionDisplay Keyboard;
+				const FString KeyboardError = CaptureRaise([this, &Row, &Keyboard]()
+				{
+					Keyboard = Debugger->GetInputActionDisplayForRow(Row, ECommonInputType::MouseAndKeyboard);
+				});
+				TestEqual(TEXT("Nothing raises for MouseAndKeyboard"), KeyboardError, FString());
+				TestEqual(TEXT("The keyboard key"), Keyboard.DisplayedKey, EKeys::Escape);
+				TestTrue(TEXT("The display text is the row's display name"), Keyboard.DisplayText.EqualTo(InputActionRowText));
+				TestEqual(TEXT("No gamepad name resolves to the player's gamepad"), Keyboard.GamepadName, InputSubsystem->GetCurrentGamepadName());
+
+				FCommonUIInputActionDisplay Gamepad;
+				const FString GamepadError = CaptureRaise([this, &Row, &Gamepad, OverrideGamepad]()
+				{
+					Gamepad = Debugger->GetInputActionDisplayForRow(Row, ECommonInputType::Gamepad, OverrideGamepad);
+				});
+				TestEqual(TEXT("Nothing raises for Gamepad"), GamepadError, FString());
+				TestEqual(TEXT("The gamepad asked for"), Gamepad.GamepadName, OverrideGamepad);
+				TestEqual(TEXT("The gamepad's override key"), Gamepad.DisplayedKey, EKeys::Gamepad_FaceButton_Bottom);
+				TestEqual(TEXT("The keys of every input type"), Gamepad.MappedKeys, TArray<FKey>{ EKeys::Escape, EKeys::Gamepad_FaceButton_Bottom });
+
+				FCommonUIInputActionDisplay Touch;
+				const FString TouchError = CaptureRaise([this, &Row, &Touch]()
+				{
+					Touch = Debugger->GetInputActionDisplayForRow(Row, ECommonInputType::Touch);
+				});
+				TestEqual(TEXT("Nothing raises for Touch"), TouchError, FString());
+				TestFalse(TEXT("No touch key is displayed"), Touch.DisplayedKey.IsValid());
+				TestFalse(TEXT("No touch icon is found"), Touch.bHasIcon);
+				TestEqual(TEXT("The player's input type is unchanged"), InputSubsystem->GetCurrentInputType(), InputTypeBefore);
+			});
+
+			It(TEXT("raises for a player that does not exist"), [this]()
+			{
+				const FDataTableRowHandle Row = MakeInputActionRow();
+				const FString Error = CaptureRaise([this, &Row]()
+				{
+					Debugger->GetInputActionDisplayForRow(Row, ECommonInputType::Gamepad, NAME_None, /*LocalPlayerIndex=*/7);
+				});
+				TestTrue(TEXT("An unknown player raises"), Error.Contains(TEXT("local player 7")));
+			});
+		});
+	});
+
+	Describe(TEXT("UIActions"), [this]()
+	{
+		It(TEXT("fails a hold for a negative or non-finite hold time before touching the session"), [this]()
+		{
+			const UAsyncFunctionResultVoid* Negative = Debugger->HoldUIActionAsync(TEXT("AnyAction"), -1.f);
+			TestTrue(TEXT("A negative hold time fails at once"), Negative->bIsComplete
+				&& Negative->Error.Contains(TEXT("HoldUIActionAsync: HoldSeconds must be 0 or more")));
+
+			const UAsyncFunctionResultVoid* NotFinite = Debugger->HoldUIActionAsync(TEXT("AnyAction"), std::numeric_limits<float>::infinity());
+			TestTrue(TEXT("An infinite hold time fails at once"), NotFinite->bIsComplete && NotFinite->Error.Contains(TEXT("HoldSeconds")));
+		});
+
+		Describe(TEXT("with a local player"), [this]()
+		{
+			BeforeEach([this]()
+			{
+				CreatePlayerWorld();
+			});
+
+			It(TEXT("raises for an action the player has no active binding for"), [this]()
+			{
+				TestNotNull(TEXT("The player has a router"), LocalPlayer->GetSubsystem<UCommonUIActionRouterBase>());
+
+				const FString TriggerError = CaptureRaise([this]() { Debugger->TriggerUIAction(TEXT("NoSuchAction")); });
+				TestTrue(TEXT("Triggering an unknown action raises"),
+					TriggerError.Contains(TEXT("TriggerUIAction: No active UI action named 'NoSuchAction'")));
+
+				const UAsyncFunctionResultVoid* Hold = Debugger->HoldUIActionAsync(TEXT("NoSuchAction"), 0.1f);
+				TestTrue(TEXT("Holding an unknown action fails at once"), Hold->bIsComplete
+					&& Hold->Error.Contains(TEXT("HoldUIActionAsync: No active UI action named 'NoSuchAction'")));
+			});
+
+			It(TEXT("raises for a player that does not exist"), [this]()
+			{
+				const FString TriggerError = CaptureRaise([this]() { Debugger->TriggerUIAction(TEXT("AnyAction"), /*LocalPlayerIndex=*/7); });
+				TestTrue(TEXT("Triggering for an unknown player raises"), TriggerError.Contains(TEXT("local player 7")));
+
+				const UAsyncFunctionResultVoid* Hold = Debugger->HoldUIActionAsync(TEXT("AnyAction"), 0.1f, /*LocalPlayerIndex=*/7);
+				TestTrue(TEXT("Holding for an unknown player fails at once"), Hold->bIsComplete && Hold->Error.Contains(TEXT("local player 7")));
+			});
+		});
+	});
+
+	Describe(TEXT("AnalogCursor"), [this]()
+	{
+		BeforeEach([this]()
+		{
+			CreatePlayerWorld();
+		});
+
+		It(TEXT("reads the player's analog cursor, which does not follow focus without a game viewport"), [this]()
+		{
+			FCommonUIAnalogCursorState State;
+			const FString Error = CaptureRaise([this, &State]() { State = Debugger->GetAnalogCursorState(); });
+			TestEqual(TEXT("Nothing raises"), Error, FString());
+			TestEqual(TEXT("The player index"), State.LocalPlayerIndex, 0);
+			TestFalse(TEXT("The cursor does not follow focus"), State.bFollowsFocus);
+			TestEqual(TEXT("No cursor target without the focus link"), State.CursorTarget, FString());
+		});
+
+		It(TEXT("raises for a player that does not exist"), [this]()
+		{
+			const FString Error = CaptureRaise([this]() { Debugger->GetAnalogCursorState(/*LocalPlayerIndex=*/7); });
+			TestTrue(TEXT("An unknown player raises"), Error.Contains(TEXT("local player 7")));
+		});
+	});
+
+	Describe(TEXT("NoSession"), [this]()
+	{
+		It(TEXT("raises for every tool that needs a session"), [this]()
+		{
+			if (IsPIERunning())
+			{
+				AddInfo(TEXT("Skipped: a PIE session is running, so the no-session error paths are unreachable."));
+				return;
+			}
+
+			struct FSessionCall
+			{
+				const TCHAR* Name;
+				TFunction<void()> Call;
+			};
+
+			UInputAction* Action = NewObject<UInputAction>(GetTransientPackage());
+			const FDataTableRowHandle Row = MakeInputActionRow();
+			TArray<FSessionCall> Calls = {
+				{ TEXT("GetActivatableTree"), [this]() { Debugger->GetActivatableTree(); } },
+				{ TEXT("GetInputRoutingState"), [this]() { Debugger->GetInputRoutingState(); } },
+				{ TEXT("GetFocusState"), [this]() { Debugger->GetFocusState(); } },
+				{ TEXT("GetActionBindings"), [this]() { Debugger->GetActionBindings(); } },
+				{ TEXT("ActivateWidget"), [this]() { Debugger->ActivateWidget(TEXT("Anything")); } },
+				{ TEXT("DeactivateWidget"), [this]() { Debugger->DeactivateWidget(TEXT("Anything")); } },
+				{ TEXT("RefreshActiveRootFocus"), [this]() { Debugger->RefreshActiveRootFocus(); } },
+				{ TEXT("SetInputTypeLock"), [this]() { Debugger->SetInputTypeLock(ECommonInputType::Gamepad); } },
+				{ TEXT("RemoveInputTypeLock"), [this]() { Debugger->RemoveInputTypeLock(); } },
+				{ TEXT("GetInputTypeLocks"), [this]() { Debugger->GetInputTypeLocks(); } },
+				{ TEXT("SetTreeVisualization"), [this]() { Debugger->SetTreeVisualization(true); } },
+				{ TEXT("GetInputActionDisplayForRow"), [this, Row]() { Debugger->GetInputActionDisplayForRow(Row, ECommonInputType::Gamepad); } },
+				{ TEXT("TriggerUIAction"), [this]() { Debugger->TriggerUIAction(TEXT("AnyAction")); } },
+				{ TEXT("GetAnalogCursorState"), [this]() { Debugger->GetAnalogCursorState(); } } };
+			// With Enhanced Input support off, GetInputActionDisplay raises for that before it looks for a session
+			if (CommonUI::IsEnhancedInputSupportEnabled())
+			{
+				Calls.Add({ TEXT("GetInputActionDisplay"),
+					[this, Action]() { Debugger->GetInputActionDisplay(Action, ECommonInputType::Gamepad); } });
+			}
+			for (const FSessionCall& SessionCall : Calls)
+			{
+				TestTrue(FString::Printf(TEXT("%s raises"), SessionCall.Name), CaptureRaise(SessionCall.Call).Contains(TEXT("No PIE session")));
+			}
+
+			const UAsyncFunctionResultVoid* Hold = Debugger->HoldUIActionAsync(TEXT("AnyAction"), 0.1f);
+			TestTrue(TEXT("HoldUIActionAsync fails at once"), Hold->bIsComplete && Hold->Error.Contains(TEXT("No PIE session")));
+		});
+
+		It(TEXT("disables the visualization without raising"), [this]()
+		{
+			const FString Error = CaptureRaise([this]() { Debugger->SetTreeVisualization(false); });
+			TestEqual(TEXT("Disabling an already-disabled overlay is silent"), Error, FString());
+			TestFalse(TEXT("The overlay is disabled"), Debugger->IsTreeVisualizationEnabled());
 		});
 	});
 }

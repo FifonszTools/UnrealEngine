@@ -128,8 +128,8 @@ a button through its threshold is not pressed by driving its axis key.
   value can read 0. A driven gamepad key does not switch CommonUI or the engine's input device tracking to
   gamepad: CommonUI takes the device from Slate input, and the engine's tracking from Slate input and device
   connections; PlayCheck's input passes through neither, so prompts, glyphs and device settings that follow them
-  stay on mouse and keyboard. To film CommonUI's gamepad prompts, lock its
-  type first with CommonUIToolset.CommonUIToolset SetInputTypeLock (inputType Gamepad, a reason of your own so no
+  stay on mouse and keyboard. To film CommonUI's gamepad prompts, lock its type first with
+  CommonUIDebugging.CommonUIDebuggerSubsystem SetInputTypeLock (inputType Gamepad, a reason of your own so no
   other caller's lock is replaced), whose LocalPlayerIndex counts the session's local players from 0 and is not a
   player number. The lock switches CommonUI only: anything that follows the engine's input device tracking stays on
   mouse and keyboard. GetInputRoutingState shows the current type, and RemoveInputTypeLock with the same reason and
@@ -404,8 +404,8 @@ below are in each client's manifest):
 - BugItGo turns ghost mode on as it moves the player (no collision, flying): run Walk after it when collision matters,
   or place the player with PlacePlayer instead.
 - Before writing a probe of your own, see whether a read tool answers it: PlayCheckSceneToolset.SceneQueryToolset
-  CompareWorlds (the server and every client in one frame), CommonUIToolset.CommonUIToolset (focus, input routing,
-  action bindings), GASToolsets.AbilitySystemInspectorToolset (attributes, effects, abilities, tags), and the
+  CompareWorlds (the server and every client in one frame), CommonUIDebugging.CommonUIDebuggerSubsystem (focus, input
+  routing, action bindings), GASToolsets.AbilitySystemInspectorToolset (attributes, effects, abilities, tags), and the
   Unreal Insights MCP server for traces.
 - For multi-client, late-join or map-travel tests that must repeat reliably, write a Modular Test Framework test
   rather than scripting play by hand: ModularTestToolset.ModularTestToolset CreateTest writes a stub to fill in and

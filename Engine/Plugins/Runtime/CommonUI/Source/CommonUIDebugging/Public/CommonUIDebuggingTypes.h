@@ -2,6 +2,9 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #pragma once
 #include "CoreMinimal.h"
+#include "CommonInputTypeEnum.h"
+#include "InputCoreTypes.h"
+#include "Styling/SlateBrush.h"
 #include "CommonUIDebuggingTypes.generated.h"
 
 #define UE_API COMMONUIDEBUGGING_API
@@ -560,6 +563,103 @@ struct FCommonUIEventLoggerStatus
 	/** Routers currently subscribed (one per local player with a router). */
 	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
 	int32 SubscribedPlayerCount = 0;
+};
+
+/** One input type lock a player holds. */
+USTRUCT(BlueprintType)
+struct FCommonUIInputTypeLock
+{
+	GENERATED_BODY()
+
+	/** The key the lock was added under; removing the lock takes the same reason. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	FName Reason;
+
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	ECommonInputType InputType = ECommonInputType::MouseAndKeyboard;
+};
+
+/** The keys and the icon CommonUI shows for an Enhanced Input or data-table input action, for one input type and gamepad. */
+USTRUCT(BlueprintType)
+struct FCommonUIInputActionDisplay
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	ECommonInputType InputType = ECommonInputType::MouseAndKeyboard;
+
+	/** The gamepad whose icons were looked up: the one asked for, else the player's current gamepad. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	FName GamepadName;
+
+	/** Every key bound to the action for any input type, by the player's active mapping contexts or by the data-table row. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	TArray<FKey> MappedKeys;
+
+	/** The key an action widget shows for InputType; invalid when there is none. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	FKey DisplayedKey;
+
+	/** The brush an action widget draws for DisplayedKey; draws nothing when bHasIcon is false. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	FSlateBrush Icon;
+
+	/** Whether the Common Input controller data has a brush for DisplayedKey. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	bool bHasIcon = false;
+
+	/** The text an action widget shows next to the icon: the action's description or the row's display name. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	FText DisplayText;
+};
+
+/** A player's CommonUI analog cursor, the cursor that gamepad and virtual pointer input drive. */
+USTRUCT(BlueprintType)
+struct FCommonUIAnalogCursorState
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	int32 LocalPlayerIndex = INDEX_NONE;
+
+	/** The virtual pointer is turned on (CommonUI.EnableVirtualPointer) and not hidden. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	bool bVirtualPointerEnabled = false;
+
+	/** The virtual pointer is on and the player uses a gamepad or simulated touch. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	bool bUsingVirtualPointer = false;
+
+	/** Touch input is simulated with the mouse. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	bool bUsingFakeTouch = false;
+
+	/** Analog movement is on; the stick also moves the cursor freely while the virtual pointer is in use on gamepad. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	bool bAnalogMovementEnabled = false;
+
+	/** The cursor moves onto the widget that has focus. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	bool bFollowsFocus = false;
+
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	bool bCursorVisible = false;
+
+	/** Cursor position in Slate desktop pixels. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	FVector2D ScreenPosition = FVector2D::ZeroVector;
+
+	/** Cursor position in the game viewport's local units, as WidgetLayoutLibrary.GetMousePositionOnViewport reports it. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	FVector2D ViewportPosition = FVector2D::ZeroVector;
+
+	/** The widget under the cursor, named as the Widget Reflector names it; empty when there is none. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	FString HoveredWidget;
+
+	/** The widget the cursor last moved onto while following focus; empty when it does not follow focus. */
+	UPROPERTY(BlueprintReadOnly, Category="CommonUIDebugging")
+	FString CursorTarget;
 };
 
 namespace CommonUIDebuggingTypes

@@ -236,10 +236,7 @@ void FCommonAnalogCursor::Tick(const float DeltaTime, FSlateApplication& SlateAp
 	// Refreshing visibility per tick to address multiplayer p2 cursor visibility getting stuck
 	RefreshCursorVisibility();
 
-	// UE-380247: enter when gamepad drove the cursor (ActiveInputMethod thrashes under VP).
-	const bool bVPGamepadDriven = IsVirtualPointerEnabled() && bLastCursorInputWasGamepad;
-	// Don't bother trying to do anything while the game viewport has capture
-	if ((IsUsingGamepad() || IsUsingVirtualPointer() || bVPGamepadDriven) && IsGameViewportInFocusPathWithoutCapture())
+	if (CanTickMoveCursor())
 	{
 		// The game viewport can't have been focused without a user, so we're quite safe to assume/enforce validity of the user here
 		const TSharedRef<FSlateUser> SlateUser = SlateApp.GetUser(GetOwnerUserIndex()).ToSharedRef();
@@ -253,8 +250,7 @@ void FCommonAnalogCursor::Tick(const float DeltaTime, FSlateApplication& SlateAp
 			return;
 		}
 #endif
-		// UE-380247: clamp cursor to viewport only when gamepad drove it.
-		if (bIsAnalogMovementEnabled || (IsUsingVirtualPointer() && bLastCursorInputWasGamepad))
+		if (IsCursorMovedFreely())
 		{
 			LastCursorTarget.Reset();
 			const FVector2D NewPosition = CalculateTickedCursorPosition(DeltaTime, SlateApp, SlateUser);
@@ -892,6 +888,34 @@ void FCommonAnalogCursor::OnVirtualAcceptHoldCanceled()
 TWeakPtr<SWidget> FCommonAnalogCursor::GetLastCursorTarget() const 
 { 
 	return LastCursorTarget; 
+}
+
+bool FCommonAnalogCursor::CanTickMoveCursor() const
+{
+	// Gamepad input that drove the virtual pointer counts too, since ActiveInputMethod thrashes while it is on
+	const bool bVPGamepadDriven = IsVirtualPointerEnabled() && bLastCursorInputWasGamepad;
+	return (IsUsingGamepad() || IsUsingVirtualPointer() || bVPGamepadDriven) && IsGameViewportInFocusPathWithoutCapture();
+}
+
+bool FCommonAnalogCursor::IsCursorMovedFreely() const
+{
+	// The virtual pointer is clamped to the viewport only when the gamepad drove it
+	return bIsAnalogMovementEnabled || (IsUsingVirtualPointer() && bLastCursorInputWasGamepad);
+}
+
+bool FCommonAnalogCursor::IsCursorLinkedToFocus() const
+{
+	if (!CanTickMoveCursor())
+	{
+		return false;
+	}
+#if WITH_EDITOR
+	if (!IsViewportWindowInFocusPath(ActionRouter))
+	{
+		return false;
+	}
+#endif
+	return !IsCursorMovedFreely() && UCommonUIInputSettings::Get().ShouldLinkCursorToGamepadFocus();
 }
 
 //void FCommonAnalogCursor::SetCursorMovementStick(EAnalogStick InCursorMovementStick)
