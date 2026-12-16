@@ -42,6 +42,9 @@ public:
 	/** Activates the Eyes tool. */
 	TSharedPtr<FUICommandInfo> BeginEyesTool;
 
+	/** Activates the Teeth tool. */
+	TSharedPtr<FUICommandInfo> BeginTeethTool;
+
 	/** Activates the Makeup tool. */
 	TSharedPtr<FUICommandInfo> BeginMakeupTool;
 
@@ -87,6 +90,8 @@ protected:
 		REGISTER_CHARACTER_TOOL_COMMAND(LoadMaterialsTools, "Materials", "Use the materials controls to customize the character's appearance.", "Materials", RadioButton);
 
 		REGISTER_CHARACTER_TOOL_COMMAND(BeginEyesTool, "Eyes", "Customize the look of the character's eyes.", "Eyes", ToggleButton);
+
+		REGISTER_CHARACTER_TOOL_COMMAND(BeginTeethTool, "Teeth", "Customize the look of the character's teeth.", "Teeth", ToggleButton);
 
 		REGISTER_CHARACTER_TOOL_COMMAND(BeginMakeupTool, "Makeup", "Customize the character's makeup.", "Makeup", ToggleButton);
 

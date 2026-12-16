@@ -37,6 +37,7 @@ FCharacterEditToolsEditorStyle::FCharacterEditToolsEditorStyle()
 	Set(TEXT("CharacterEditTools.Materials"), new IMAGE_BRUSH_SVG("UI/Icons/Ribbon_Materials", CoreStyleConstants::Icon16x16));
 	Set(TEXT("CharacterEditTools.HeadAndBody"), new IMAGE_BRUSH_SVG("UI/Icons/Ribbon_HeadAndBody", CoreStyleConstants::Icon16x16));
 	Set(TEXT("CharacterEditTools.Eyes"), new IMAGE_BRUSH_SVG("UI/Icons/Tool_Materials_Eyes", CoreStyleConstants::Icon16x16));
+	Set(TEXT("CharacterEditTools.Teeth"), new IMAGE_BRUSH_SVG("UI/Icons/Tool_Materials_Teeth", CoreStyleConstants::Icon16x16));
 	Set(TEXT("CharacterEditTools.Makeup"), new IMAGE_BRUSH_SVG("UI/Icons/Tool_Materials_Makeup", CoreStyleConstants::Icon16x16));
 	Set(TEXT("CharacterEditTools.Skin"), new IMAGE_BRUSH_SVG("UI/Icons/Tool_Materials_Skin", CoreStyleConstants::Icon16x16));
 	Set(TEXT("CharacterEditTools.Sculpt"), new IMAGE_BRUSH_SVG("UI/Icons/Tool_Head_Sculpt", CoreStyleConstants::Icon16x16));
