@@ -18,6 +18,14 @@
 #define EG_SESSIONS_JOINSESSIONS_MULTIACCOUNT_TAG SESSIONS_TAG "[joinsession][MultiAccount]"
 #define SESSIONS_TEST_CASE(x, ...) ONLINE_TEST_CASE(x, SESSIONS_TAG __VA_ARGS__)
 
+// disable: N-29 ticket=FORT-1198512 review=2027-01-08
+// The multi-account JoinSession error cases are verified on EpicGame and on Null (Windows, Linux); other services and platforms skip them.
+static bool IsMultiAccountJoinErrorVerified(UE::Online::EOnlineServices Service)
+{
+	return Service == UE::Online::EOnlineServices::EpicGame || (Service == UE::Online::EOnlineServices::Null && (PLATFORM_WINDOWS || PLATFORM_LINUX));
+}
+static const char* const MultiAccountJoinErrorSkipReason = "EpicGame and Null on Windows and Linux only: not yet verified on other services or platforms";
+
 SESSIONS_TEST_CASE("If I call JoinSession with an invalid account id, I get an error", EG_SESSIONS_JOINSESSIONS_TAG)
 {
 	FJoinSession::Params OpJoinParams;
@@ -101,11 +109,12 @@ SESSIONS_TEST_CASE("If I call JoinSession with an empty session name, I get an e
 	RunToCompletion();
 }
 
-SESSIONS_TEST_CASE("If I call JoinSession with an name already in use, I get an error", EG_SESSIONS_JOINSESSIONS_MULTIACCOUNT_TAG)
+// [findsessions_search]: needs a successful Null LAN search.
+SESSIONS_TEST_CASE("If I call JoinSession with an name already in use, I get an error", EG_SESSIONS_JOINSESSIONS_MULTIACCOUNT_TAG "[findsessions_search]")
 {
-	if (GetServiceType() != UE::Online::EOnlineServices::EpicGame)
+	if (!IsMultiAccountJoinErrorVerified(GetServiceType()))
 	{
-		SKIP("EpicGame only: not yet verified on other services");
+		SKIP(MultiAccountJoinErrorSkipReason);
 	}
 
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogEOSSDK, ELogVerbosity::NoLogging);
@@ -321,11 +330,12 @@ SESSIONS_TEST_CASE("If I call JoinSession with a valid but unregistered session 
 	RunToCompletion();
 }
 
-SESSIONS_TEST_CASE("If I call JoinSession for a session I'm already registered in, I get an error", EG_SESSIONS_JOINSESSIONS_MULTIACCOUNT_TAG)
+// [findsessions_search]: needs a successful Null LAN search.
+SESSIONS_TEST_CASE("If I call JoinSession for a session I'm already registered in, I get an error", EG_SESSIONS_JOINSESSIONS_MULTIACCOUNT_TAG "[findsessions_search]")
 {
-	if (GetServiceType() != UE::Online::EOnlineServices::EpicGame)
+	if (!IsMultiAccountJoinErrorVerified(GetServiceType()))
 	{
-		SKIP("EpicGame only: not yet verified on other services");
+		SKIP(MultiAccountJoinErrorSkipReason);
 	}
 
 	FAccountId FirstAccountId, SecondAccountId;
@@ -401,11 +411,12 @@ SESSIONS_TEST_CASE("If I call JoinSession for a session I'm already registered i
 	RunToCompletion();
 }
 
-SESSIONS_TEST_CASE("If I call JoinSession for a session that is not joinable, I get an error", EG_SESSIONS_JOINSESSIONS_MULTIACCOUNT_TAG)
+// [findsessions_search]: needs a successful Null LAN search.
+SESSIONS_TEST_CASE("If I call JoinSession for a session that is not joinable, I get an error", EG_SESSIONS_JOINSESSIONS_MULTIACCOUNT_TAG "[findsessions_search]")
 {
-	if (GetServiceType() != UE::Online::EOnlineServices::EpicGame)
+	if (!IsMultiAccountJoinErrorVerified(GetServiceType()))
 	{
-		SKIP("EpicGame only: not yet verified on other services");
+		SKIP(MultiAccountJoinErrorSkipReason);
 	}
 
 	int32 TestAccountIndex = 7;
