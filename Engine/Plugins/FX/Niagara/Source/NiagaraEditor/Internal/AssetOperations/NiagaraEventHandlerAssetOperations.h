@@ -6,6 +6,8 @@
 #include "NiagaraEventHandlerHandle.h"
 #include "NiagaraEmitter.h"
 
+#define UE_API NIAGARAEDITOR_API
+
 struct FNiagaraEmitterHandle;
 
 namespace UE::Niagara::AssetOperations
@@ -20,7 +22,7 @@ namespace UE::Niagara::AssetOperations
 	 * Creates the script and output graph. Only authored settings are copied from Properties. A valid UsageId keys the script, refused when another event or simulation stage script of the
 	 * emitter has it; invalid gives a new one.
 	 */
-	FNiagaraEventHandlerHandle CreateEventHandler(const FNiagaraEmitterHandle& EmitterHandle, const FNiagaraEventScriptProperties& Properties = FNiagaraEventScriptProperties(), bool bShouldTransact = true, const FGuid& UsageId = FGuid());
+	UE_API FNiagaraEventHandlerHandle CreateEventHandler(const FNiagaraEmitterHandle& EmitterHandle, const FNiagaraEventScriptProperties& Properties = FNiagaraEventScriptProperties(), bool bShouldTransact = true, const FGuid& UsageId = FGuid());
 
 	/** Removes the handler and its graph traversal; inherited and detached scripts are refused. */
 	bool RemoveEventHandler(const FNiagaraEventHandlerHandle& EventHandler, bool bShouldTransact = true);
@@ -34,3 +36,5 @@ namespace UE::Niagara::AssetOperations
 	bool ResetEventHandlerToBase(const FNiagaraEventHandlerHandle& EventHandler, bool bShouldTransact = true);
 
 }
+
+#undef UE_API

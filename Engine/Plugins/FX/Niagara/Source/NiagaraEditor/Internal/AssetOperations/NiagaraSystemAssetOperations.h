@@ -59,9 +59,9 @@ namespace UE::Niagara::AssetOperations
 	 * In placeholder systems, bCreateCopy selects duplication instead of direct insertion.
 	 * Returns an invalid guid, with no edit, when CanAddEmitters is false.
 	 */
-	FGuid AddEmitter(UNiagaraSystem& System, UNiagaraEmitter& Emitter, FGuid EmitterVersion, bool bCreateCopy = true, bool bShouldTransact = true);
+	UE_API FGuid AddEmitter(UNiagaraSystem& System, UNiagaraEmitter& Emitter, FGuid EmitterVersion, bool bCreateCopy = true, bool bShouldTransact = true);
 
-	void DeleteEmitters(UNiagaraSystem& System, const TSet<FGuid>& EmitterHandleIds, bool bShouldTransact = true);
+	UE_API void DeleteEmitters(UNiagaraSystem& System, const TSet<FGuid>& EmitterHandleIds, bool bShouldTransact = true);
 
 	/** DeleteEmitters for one emitter, addressed by its handle; the handle is matched to the system's by id. */
 	void DeleteEmitter(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, bool bShouldTransact = true);
@@ -132,13 +132,13 @@ namespace UE::Niagara::AssetOperations
 	bool IsUserParameterNameAvailable(const UNiagaraSystem& System, const FNiagaraVariableBase& Parameter);
 
 	/** Creates a qualified User parameter with its initial value in one transaction. Rejects any existing name. */
-	bool CreateUserParameter(UNiagaraSystem& System, const FNiagaraVariableBase& UserParameter, const FNiagaraVariant& InitialValue, bool bShouldTransact = true);
+	UE_API bool CreateUserParameter(UNiagaraSystem& System, const FNiagaraVariableBase& UserParameter, const FNiagaraVariant& InitialValue, bool bShouldTransact = true);
 
 	/** Reads authored defaults, with positions returned as FVector bytes. DI results borrow the system-owned instance; callers needing detached edits must duplicate it. */
 	bool GetUserParameterDefaultValue(const UNiagaraSystem& System, const FNiagaraVariableBase& UserParameter, FNiagaraVariant& OutValue);
 
 	/** Rejects missing parameters and incompatible payloads before mutation. Positions accept FVector or FNiagaraPosition bytes without coordinate rebasing. */
-	bool SetUserParameterDefaultValue(UNiagaraSystem& System, const FNiagaraVariableBase& UserParameter, const FNiagaraVariant& DefaultValue, bool bShouldTransact = true);
+	UE_API bool SetUserParameterDefaultValue(UNiagaraSystem& System, const FNiagaraVariableBase& UserParameter, const FNiagaraVariant& DefaultValue, bool bShouldTransact = true);
 
 	/** Whether RemoveUserParameter would remove UserParameter: one of System's User parameters, named with or without its User namespace. */
 	bool CanRemoveUserParameter(const UNiagaraSystem& System, const FNiagaraVariableBase& UserParameter, FText& OutReason);
@@ -147,7 +147,7 @@ namespace UE::Niagara::AssetOperations
 	 * Removes a User parameter as the parameter panel deletes it: bindings to it are cleared, renderer attribute bindings to it reset, and stack
 	 * inputs that read it take its current value. Compilation is caller controlled. False, with nothing changed and OutReason saying why, when refused.
 	 */
-	bool RemoveUserParameter(UNiagaraSystem& System, const FNiagaraVariableBase& UserParameter, FText* OutReason = nullptr, bool bShouldTransact = true);
+	UE_API bool RemoveUserParameter(UNiagaraSystem& System, const FNiagaraVariableBase& UserParameter, FText* OutReason = nullptr, bool bShouldTransact = true);
 }
 
 #undef UE_API

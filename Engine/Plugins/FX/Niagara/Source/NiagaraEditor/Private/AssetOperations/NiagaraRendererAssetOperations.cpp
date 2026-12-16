@@ -22,6 +22,7 @@
 #include "NiagaraScript.h"
 #include "NiagaraScriptMergeManager.h"
 #include "NiagaraScriptSource.h"
+#include "NiagaraSimulationStageBase.h"
 #include "NiagaraStackEditorData.h"
 #include "ScopedTransaction.h"
 #include "Stateless/NiagaraStatelessEmitter.h"
@@ -75,6 +76,26 @@ namespace NiagaraRendererAssetOperationsLocal
 	static bool IsValidRendererInsertIndex(const FNiagaraEmitterHandle& EmitterHandle, int32 Index)
 	{
 		return Index == INDEX_NONE || (Index >= 0 && Index <= GetRenderers(EmitterHandle).Num());
+	}
+
+	/** The summary view and merge tell an emitter's renderers, simulation stages and graph nodes apart by this one id. */
+	static bool IsMergeIdTaken(const FNiagaraEmitterHandle& EmitterHandle, const FGuid& MergeId)
+	{
+		if (GetRenderers(EmitterHandle).ContainsByPredicate([&MergeId](const UNiagaraRendererProperties* Renderer) { return Renderer != nullptr && Renderer->GetMergeId() == MergeId; }))
+		{
+			return true;
+		}
+		const FVersionedNiagaraEmitterData* EmitterData = EmitterHandle.GetEmitterMode() == ENiagaraEmitterMode::Standard ? EmitterHandle.GetEmitterData() : nullptr;
+		if (EmitterData == nullptr)
+		{
+			return false;
+		}
+		if (EmitterData->GetSimulationStages().ContainsByPredicate([&MergeId](const UNiagaraSimulationStageBase* Stage) { return Stage != nullptr && Stage->GetMergeId() == MergeId; }))
+		{
+			return true;
+		}
+		const UNiagaraScriptSource* Source = Cast<UNiagaraScriptSource>(EmitterData->GraphSource);
+		return Source != nullptr && Source->NodeGraph != nullptr && Source->NodeGraph->Nodes.ContainsByPredicate([&MergeId](const UEdGraphNode* Node) { return Node != nullptr && Node->NodeGuid == MergeId; });
 	}
 
 	/** Adds a renderer created for the emitter at Index, then gives a standard emitter the attributes it requires and resets its running instances. */
@@ -244,8 +265,17 @@ UNiagaraRendererProperties* AddRenderer(const FNiagaraEmitterHandle& EmitterHand
 
 UNiagaraRendererProperties* AddRendererCopy(const FNiagaraEmitterHandle& EmitterHandle, const UNiagaraRendererProperties& Source, int32 Index, bool bShouldTransact, TArray<FNiagaraVariable>* OutAddedAttributes)
 {
+	FAddRendererCopyOptions Options;
+	Options.Index = Index;
+	return AddRendererCopy(EmitterHandle, Source, Options, bShouldTransact, OutAddedAttributes);
+}
+
+UNiagaraRendererProperties* AddRendererCopy(const FNiagaraEmitterHandle& EmitterHandle, const UNiagaraRendererProperties& Source, const FAddRendererCopyOptions& Options, bool bShouldTransact, TArray<FNiagaraVariable>* OutAddedAttributes)
+{
+	const int32 Index = Options.Index;
 	UObject* Owner = NiagaraRendererAssetOperationsLocal::FindRendererOwner(EmitterHandle);
-	if (Owner == nullptr || !IsRendererClassSupported(EmitterHandle, Source.GetClass()) || !NiagaraRendererAssetOperationsLocal::IsValidRendererInsertIndex(EmitterHandle, Index))
+	const bool bMergeIdTaken = Options.MergeId.IsValid() && NiagaraRendererAssetOperationsLocal::IsMergeIdTaken(EmitterHandle, Options.MergeId);
+	if (Owner == nullptr || !IsRendererClassSupported(EmitterHandle, Source.GetClass()) || !NiagaraRendererAssetOperationsLocal::IsValidRendererInsertIndex(EmitterHandle, Index) || bMergeIdTaken)
 	{
 		return nullptr;
 	}
@@ -264,6 +294,10 @@ UNiagaraRendererProperties* AddRendererCopy(const FNiagaraEmitterHandle& Emitter
 
 	const FScopedTransaction Transaction(FNiagaraEditorUtilities::MakeEmitterObjectTransactionText(LOCTEXT("CopyRenderer", "Copy renderer"), Owner, Source.GetClass()->GetDisplayNameText()), bShouldTransact);
 	UNiagaraRendererProperties* Renderer = Source.StaticDuplicateWithNewMergeId(Owner);
+	if (Options.MergeId.IsValid())
+	{
+		Renderer->SetMergeId(Options.MergeId);
+	}
 	NiagaraRendererAssetOperationsLocal::AddCreatedRenderer(EmitterHandle, *Renderer, Index, OutAddedAttributes);
 	NiagaraRendererAssetOperationsLocal::SetRendererStackEditorData(EmitterHandle, *Renderer, StackNote, DisplayName);
 	return Renderer;

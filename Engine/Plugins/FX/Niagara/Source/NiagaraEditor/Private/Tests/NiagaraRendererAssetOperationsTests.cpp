@@ -24,7 +24,9 @@
 #include "NiagaraEmitter.h"
 #include "NiagaraEmitterEditorData.h"
 #include "NiagaraEmitterHandle.h"
+#include "NiagaraGraph.h"
 #include "NiagaraMessages.h"
+#include "NiagaraScriptSource.h"
 #include "NiagaraSpriteRendererProperties.h"
 #include "NiagaraStackEditorData.h"
 #include "NiagaraSystem.h"
@@ -398,6 +400,54 @@ void FNiagaraRendererAssetOperationsSpec::Define()
 				TestEqual(TEXT("One composed undo"), Transactions->GetQueueLength(), 1);
 				TestTrue(TEXT("Undo composed copies"), GEditor->UndoTransaction());
 				TestEqual(TEXT("Undo removes both copies"), Renderers(), OriginalOrder);
+			});
+
+			It("Copies placed by options take the given index and merge id, and undo", [this]()
+			{
+				FAddRendererCopyOptions Options;
+				Options.Index = 1;
+				Options.MergeId = FGuid::NewGuid();
+				UNiagaraRendererProperties* Copy = AddRendererCopy(GetEmitterHandle(), *OriginalOrder[2], Options);
+				if (!TestNotNull(TEXT("The copy is added"), Copy))
+				{
+					return;
+				}
+				TestEqual(TEXT("The copy takes the given merge id"), Copy->GetMergeId(), Options.MergeId);
+				TestEqual(TEXT("The copy is placed at the given index"), Renderers(), TArray<UNiagaraRendererProperties*>({OriginalOrder[0], Copy, OriginalOrder[1], OriginalOrder[2]}));
+				TestEqual(TEXT("The copy is one undo entry"), Transactions->GetQueueLength(), 1);
+				TestTrue(TEXT("Undo succeeds"), GEditor->UndoTransaction());
+				TestEqual(TEXT("Undo restores the original renderers"), Renderers(), OriginalOrder);
+			});
+
+			It("Copies placed by options refuse a merge id another renderer holds with no edit effects", [this]()
+			{
+				FAddRendererCopyOptions Options;
+				Options.MergeId = OriginalOrder[0]->GetMergeId();
+				TestNull(TEXT("A held merge id is refused"), AddRendererCopy(GetEmitterHandle(), *OriginalOrder[1], Options));
+				TestEqual(TEXT("Renderers unchanged"), Renderers(), OriginalOrder);
+				TestEqual(TEXT("No notification"), Notifications, 0);
+				TestEqual(TEXT("No undo entry"), Transactions->GetQueueLength(), 0);
+			});
+
+			It("Copies placed by options refuse a merge id a graph node of the emitter holds with no edit effects", [this]()
+			{
+				const FVersionedNiagaraEmitterData* EmitterData = bUseStateless ? nullptr : GetEmitterHandle().GetEmitterData();
+				const UNiagaraScriptSource* Source = EmitterData != nullptr ? Cast<UNiagaraScriptSource>(EmitterData->GraphSource) : nullptr;
+				if (bUseStateless)
+				{
+					return;
+				}
+				if (Source == nullptr || Source->NodeGraph == nullptr || Source->NodeGraph->Nodes.IsEmpty())
+				{
+					AddError(TEXT("The emitter has no graph nodes"));
+					return;
+				}
+				FAddRendererCopyOptions Options;
+				Options.MergeId = Source->NodeGraph->Nodes[0]->NodeGuid;
+				TestNull(TEXT("A graph node's id is refused"), AddRendererCopy(GetEmitterHandle(), *OriginalOrder[1], Options));
+				TestEqual(TEXT("Renderers unchanged"), Renderers(), OriginalOrder);
+				TestEqual(TEXT("No notification"), Notifications, 0);
+				TestEqual(TEXT("No undo entry"), Transactions->GetQueueLength(), 0);
 			});
 
 			It("Stack owners resolve reinitialized handle view models and reject reset or expired views", [this]()

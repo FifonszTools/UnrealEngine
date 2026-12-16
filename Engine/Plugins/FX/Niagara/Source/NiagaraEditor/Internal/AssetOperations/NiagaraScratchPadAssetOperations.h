@@ -10,6 +10,8 @@
 #include "UObject/NameTypes.h"
 #include "UObject/ObjectPtr.h"
 
+#define UE_API NIAGARAEDITOR_API
+
 class FText;
 class UNiagaraScript;
 class UNiagaraSystem;
@@ -42,10 +44,10 @@ namespace UE::Niagara::AssetOperations
 	 * Adds a copy of Source to Owner's scratch pads, named Name, and returns it; a removed scratch pad holding Name is renamed aside. When
 	 * CanNameScratchPad refuses Name, the copy takes a unique name based on it if bMakeUnique, else nothing changes and the result is null.
 	 */
-	UNiagaraScript* AddScratchPad(UObject& Owner, TArray<TObjectPtr<UNiagaraScript>>& Scripts, const UNiagaraScript& Source, FName Name, bool bMakeUnique, bool bShouldTransact = true);
+	UE_API UNiagaraScript* AddScratchPad(UObject& Owner, TArray<TObjectPtr<UNiagaraScript>>& Scripts, const UNiagaraScript& Source, FName Name, bool bMakeUnique, bool bShouldTransact = true);
 
 	/** Removes a scratch pad from its owner's list and has the function calls to it call nothing, leaving the stacks that held them as they are. */
-	void RemoveScratchPad(UObject& Owner, TArray<TObjectPtr<UNiagaraScript>>& Scripts, UNiagaraScript& Script, bool bShouldTransact = true);
+	UE_API void RemoveScratchPad(UObject& Owner, TArray<TObjectPtr<UNiagaraScript>>& Scripts, UNiagaraScript& Script, bool bShouldTransact = true);
 
 	/**
 	 * Deletes a scratch pad of System or of one of its emitters, as the scratch pad panel does: the modules calling it leave System's stacks, the
@@ -75,3 +77,5 @@ namespace UE::Niagara::AssetOperations
 	/** Updates every function call to Script for a changed signature and has their graphs recompile, as applying a scratch pad does. */
 	void RefreshScriptCallers(UNiagaraScript& Script, const TCHAR* Reason, bool bShouldTransact = true);
 }
+
+#undef UE_API

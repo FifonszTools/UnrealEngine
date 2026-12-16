@@ -73,7 +73,7 @@ namespace UE::Niagara::AssetOperations
 	FOnInputValueChanged& OnInputValueChanged();
 
 	/** The system's own stacks: spawn, then update. */
-	TArray<FNiagaraStackHandle> GetSystemStacks(const UNiagaraSystem& System);
+	UE_API TArray<FNiagaraStackHandle> GetSystemStacks(const UNiagaraSystem& System);
 
 	/**
 	 * The stacks of one of the system's emitters: emitter spawn, emitter update, particle spawn, particle update, then each event handler and
@@ -83,7 +83,7 @@ namespace UE::Niagara::AssetOperations
 	TArray<FNiagaraStackHandle> GetEmitterStacks(const UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle);
 
 	/** The modules of a stack in execution order. Empty for an invalid handle and for a stack System does not have. */
-	TArray<FNiagaraModuleHandle> GetModules(UNiagaraSystem& System, const FNiagaraStackHandle& Stack);
+	UE_API TArray<FNiagaraModuleHandle> GetModules(UNiagaraSystem& System, const FNiagaraStackHandle& Stack);
 
 	/** BaseEmitter is selected by the caller; an empty context treats modules as non-inherited. False for a module System does not have. */
 	bool CanMoveAndDeleteModule(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, FVersionedNiagaraEmitter BaseEmitter);
@@ -96,7 +96,7 @@ namespace UE::Niagara::AssetOperations
 	 * RemoveUnreferencedParameterUsers does, and running instances are reset. Successful removal publishes OnModuleRemoved. False, with nothing
 	 * changed, for a module System does not have.
 	 */
-	bool RemoveModule(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, bool bShouldTransact = true);
+	UE_API bool RemoveModule(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, bool bShouldTransact = true);
 
 	/**
 	 * Moves a module within its stack so it runs at Index in execution order afterwards, INDEX_NONE last; the modules in between shift by one. The

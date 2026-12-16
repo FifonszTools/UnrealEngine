@@ -6,6 +6,8 @@
 #include "NiagaraEmitter.h"
 #include "Templates/SubclassOf.h"
 
+#define UE_API NIAGARAEDITOR_API
+
 class UNiagaraSimulationStageBase;
 
 namespace UE::Niagara::AssetOperations
@@ -22,7 +24,7 @@ namespace UE::Niagara::AssetOperations
 	 * Adds a stage with its script and output graph at TargetIndex (INDEX_NONE appends); null on an invalid class, index or emitter. A valid UsageId keys the script, refused when another event
 	 * or simulation stage script of the emitter has it; invalid keys it by the stage's merge id, as the stack's add menu does.
 	 */
-	UNiagaraSimulationStageBase* AddSimulationStage(const FVersionedNiagaraEmitter& VersionedEmitter, TSubclassOf<UNiagaraSimulationStageBase> StageClass, int32 TargetIndex = INDEX_NONE, bool bShouldTransact = true, const FGuid& UsageId = FGuid());
+	UE_API UNiagaraSimulationStageBase* AddSimulationStage(const FVersionedNiagaraEmitter& VersionedEmitter, TSubclassOf<UNiagaraSimulationStageBase> StageClass, int32 TargetIndex = INDEX_NONE, bool bShouldTransact = true, const FGuid& UsageId = FGuid());
 
 	/** Removes the stage and the graph nodes of its script. Returns false for an inherited stage or one not in its emitter's stage list. */
 	bool RemoveSimulationStage(UNiagaraSimulationStageBase& SimulationStage, bool bShouldTransact = true);
@@ -30,3 +32,5 @@ namespace UE::Niagara::AssetOperations
 	/** Inserts the stage before the one currently at TargetIndex (the stage count appends); false for inherited, detached or out of range. */
 	bool MoveSimulationStage(UNiagaraSimulationStageBase& SimulationStage, int32 TargetIndex, bool bShouldTransact = true);
 }
+
+#undef UE_API

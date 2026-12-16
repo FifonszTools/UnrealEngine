@@ -6,7 +6,10 @@
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "CoreTypes.h"
+#include "Misc/Guid.h"
 #include "Templates/SubclassOf.h"
+
+#define UE_API NIAGARAEDITOR_API
 
 class UClass;
 class UNiagaraClipboardRenderer;
@@ -18,6 +21,15 @@ struct FVersionedNiagaraEmitterData;
 
 namespace UE::Niagara::AssetOperations
 {
+	/** How AddRendererCopy places its copy. */
+	struct FAddRendererCopyOptions
+	{
+		/** Where the copy goes in the renderer list; INDEX_NONE appends. */
+		int32 Index = INDEX_NONE;
+		/** The copy's merge id, which a child emitter matches its parent's renderers by; invalid gives a new one. */
+		FGuid MergeId;
+	};
+
 	/** The renderers of the handle's stateless emitter, or of its selected version for a standard emitter; empty when it has neither. */
 	TConstArrayView<UNiagaraRendererProperties*> GetRenderers(const FNiagaraEmitterHandle& EmitterHandle);
 
@@ -46,6 +58,9 @@ namespace UE::Niagara::AssetOperations
 	 * nothing changed, for a class IsRendererClassSupported refuses or an index outside [0, NumRenderers].
 	 */
 	UNiagaraRendererProperties* AddRendererCopy(const FNiagaraEmitterHandle& EmitterHandle, const UNiagaraRendererProperties& Source, int32 Index = INDEX_NONE, bool bShouldTransact = true, TArray<FNiagaraVariable>* OutAddedAttributes = nullptr);
+
+	/** AddRendererCopy placed as Options give; also null, with nothing changed, for a merge id the emitter already gives a renderer, simulation stage or graph node. */
+	UE_API UNiagaraRendererProperties* AddRendererCopy(const FNiagaraEmitterHandle& EmitterHandle, const UNiagaraRendererProperties& Source, const FAddRendererCopyOptions& Options, bool bShouldTransact = true, TArray<FNiagaraVariable>* OutAddedAttributes = nullptr);
 
 	/** AddRendererCopy of a copied renderer, which takes the stack note and custom display name the clipboard carries. Null, with nothing changed, as AddRendererCopy refuses, or for a clipboard entry without a renderer. */
 	UNiagaraRendererProperties* PasteRenderer(const FNiagaraEmitterHandle& EmitterHandle, const UNiagaraClipboardRenderer& ClipboardRenderer, int32 Index = INDEX_NONE, bool bShouldTransact = true, TArray<FNiagaraVariable>* OutAddedAttributes = nullptr);
@@ -89,3 +104,5 @@ namespace UE::Niagara::AssetOperations
 	 */
 	bool MoveRenderer(const FNiagaraEmitterHandle& EmitterHandle, UNiagaraRendererProperties* Renderer, int32 NewIndex, bool bShouldTransact = true);
 }
+
+#undef UE_API
