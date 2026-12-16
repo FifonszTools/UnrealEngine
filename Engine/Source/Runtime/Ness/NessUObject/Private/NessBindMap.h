@@ -209,7 +209,7 @@ struct TMapPropertyCustomBinding : TMapPropertyItemBinding<KeyKind, ValueKind>, 
 	}
 #endif
 
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const override
 	{
 		SaveSetDelta(*this, Dst, *static_cast<const FScriptMap*>(Src), static_cast<const FScriptMap*>(Base.Get()), Ctx);
 	}

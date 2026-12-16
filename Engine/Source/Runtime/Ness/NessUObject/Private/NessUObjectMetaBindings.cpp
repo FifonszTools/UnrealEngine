@@ -483,7 +483,7 @@ FArrayPropertyBinding::FArrayPropertyBinding(FInnerPropertyId InInner)
 	, MemberSpecs(Inner.Id)
 {}
 
-void FArrayPropertyBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx)
+void FArrayPropertyBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const
 {
 	const FArrayProperty& Property = *static_cast<const FArrayProperty*>(Src);
 	const FArrayProperty* Default = static_cast<const FArrayProperty*>(Base.Get());
@@ -514,7 +514,7 @@ FSetPropertyBinding::FSetPropertyBinding(FInnerPropertyId InElement)
 	, MemberSpecs(Element.Id)
 {}
 
-void FSetPropertyBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx)
+void FSetPropertyBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const
 {
 	const FSetProperty& Property = *static_cast<const FSetProperty*>(Src);
 	const FSetProperty* Default = static_cast<const FSetProperty*>(Base.Get());
@@ -545,7 +545,7 @@ FMapPropertyBinding::FMapPropertyBinding(FInnerPropertyId InKey, FInnerPropertyI
 	, MemberSpecs(Key.Id, Value.Id)
 {}
 
-void FMapPropertyBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx)
+void FMapPropertyBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const
 {
 	const FMapProperty& Property = *static_cast<const FMapProperty*>(Src);
 	const FMapProperty* Default = static_cast<const FMapProperty*>(Base.Get());
@@ -581,7 +581,7 @@ FOptionalPropertyBinding::FOptionalPropertyBinding(FInnerPropertyId InValue)
 	, MemberSpecs(Value.Id)
 {}
 
-void FOptionalPropertyBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx)
+void FOptionalPropertyBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const
 {
 	const FOptionalProperty& Property = *static_cast<const FOptionalProperty*>(Src);
 	const FOptionalProperty* Default = static_cast<const FOptionalProperty*>(Base.Get());
@@ -631,7 +631,7 @@ FEnumPropertyBinding::FEnumPropertyBinding(FInnerPropertyId InUnderlying)
 	, MemberSpecs(Underlying.Id, GIds.Structs.ObjectPtr)
 {}
 
-void FEnumPropertyBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx)
+void FEnumPropertyBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const
 {
 	using namespace FEnumProperty_Private;
 	const FEnumProperty& Property = *static_cast<const FEnumProperty*>(Src);

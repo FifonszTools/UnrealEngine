@@ -447,7 +447,7 @@ struct FOverridableArrayPropertyBinding : IItemRangeBinding, FRefCountedCustomBi
 		Ctx.Items.Set(Array.GetData(), static_cast<uint64>(NewNum), static_cast<uint32>(Stride));
 	}
 
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const override
 	{
 		const FOverridableScriptArray& Array = *static_cast<const FOverridableScriptArray*>(Src);
 		const FOverriddenPropertySet* Overrides = GetSaveOverrides();

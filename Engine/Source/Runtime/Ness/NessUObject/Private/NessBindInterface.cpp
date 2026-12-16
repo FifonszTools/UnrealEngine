@@ -19,7 +19,7 @@ struct FInterfaceBinding final : FRefCountedCustomBinding
 
 	const TObjectPtr<UClass> InterfaceClass;
 
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const override
 	{
 		Save(Dst, *static_cast<const FScriptInterface*>(Src), Ctx);
 	}

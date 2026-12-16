@@ -274,7 +274,7 @@ struct FMulticastSparseDelegateBinding final : FRefCountedCustomBinding
 	const FName OwningClassName;
 	const FName DelegateName;
 
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const override
 	{
 		Save(Dst, *static_cast<const FSparseDelegate*>(Src), Ctx);
 	}

@@ -634,7 +634,7 @@ struct FTrackedBinding final : FRefCountedCustomBinding
 	virtual ~FTrackedBinding() override { --NumAlive; }
 
 	using ICustomBinding::DiffCustom;
-	virtual void SaveCustom(FMemberBuilder&, const void*, FBaseline, const FSaveContext&) override {}
+	virtual void SaveCustom(FMemberBuilder&, const void*, FBaseline, const FSaveContext&) const override {}
 	virtual void LoadCustom(void*, FStructLoadView, ECustomLoadMethod) const override {}
 	virtual bool DiffCustom(const void*, const void*, const FBindContext&) const override { return false; }
 

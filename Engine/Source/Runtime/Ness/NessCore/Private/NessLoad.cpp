@@ -311,7 +311,7 @@ struct FMemberLoadBinder : FMemberBinderBase
 
 struct FLoadBindingBase : ICustomBinding
 {
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override final { unimplemented(); }
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const override final { unimplemented(); }
 	virtual bool DiffCustom(const void*, const void*, const FBindContext&) const override final { unimplemented(); return false; }
 };
 struct FTypeErasedLoadBinding final : FLoadBindingBase

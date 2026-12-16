@@ -58,7 +58,7 @@ struct TCustomPropertyBinding final
 
 	BatchType& Batch;
 
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const override
 	{
 		Batch.Save(Dst, *static_cast<const Type*>(Src), Ctx);
 	}

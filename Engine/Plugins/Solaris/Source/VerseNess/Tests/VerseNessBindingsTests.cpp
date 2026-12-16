@@ -25,7 +25,7 @@ namespace Ness::UE::Test
 
 struct FObjectHandleBinding final : ICustomBinding
 {
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline, const FSaveContext& Ctx) override
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline, const FSaveContext& Ctx) const override
 	{
 		static_assert(sizeof(FObjectHandle) == sizeof(uint64));
 		uint64 Bits;

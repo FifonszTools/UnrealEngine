@@ -80,7 +80,7 @@ struct FDynamicallyTypedValueBinding final : ICustomBinding
 	const FVerseRuntimeTypeIds& TypeIds;
 	const FVerseValueWrapperIds& WrapperIds;
 
-	virtual void	SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline, const FSaveContext& Ctx) override;
+	virtual void	SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline, const FSaveContext& Ctx) const override;
 	virtual void	LoadCustom(void* Dst, FStructLoadView Src, ECustomLoadMethod Method) const override;
 	virtual bool	DiffCustom(const void* A, const void* B, const FBindContext& Ctx) const override;
 

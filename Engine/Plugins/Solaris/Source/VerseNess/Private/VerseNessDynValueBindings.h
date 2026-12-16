@@ -82,7 +82,7 @@ struct FRuntimeTypeKindBinding final : ICustomBinding
 	const ::UE::Verse::FRuntimeType::EKind Kind;
 	const FVerseRuntimeTypeIds& TypeIds;
 
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline, const FSaveContext& Ctx) override;
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline, const FSaveContext& Ctx) const override;
 	virtual void LoadCustom(void* Dst, FStructLoadView Src, ECustomLoadMethod Method) const override;
 	virtual bool DiffCustom(const void* A, const void* B, const FBindContext&) const override;
 };
@@ -95,9 +95,9 @@ struct FRuntimeTypeKindBinding final : ICustomBinding
 // carries no type info to dispatch a binding on, so no method here is ever invoked.
 struct FValueWrapperBinding final : ICustomBinding
 {
-	virtual void SaveCustom(FMemberBuilder&, const void*, FBaseline, const FSaveContext&) override		{ unimplemented(); }
-	virtual void LoadCustom(void*, FStructLoadView, ECustomLoadMethod) const override					{ unimplemented(); }
-	virtual bool DiffCustom(const void*, const void*, const FBindContext&) const override				{ unimplemented(); return false; }
+	virtual void SaveCustom(FMemberBuilder&, const void*, FBaseline, const FSaveContext&) const override	{ unimplemented(); }
+	virtual void LoadCustom(void*, FStructLoadView, ECustomLoadMethod) const override						{ unimplemented(); }
+	virtual bool DiffCustom(const void*, const void*, const FBindContext&) const override					{ unimplemented(); return false; }
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////

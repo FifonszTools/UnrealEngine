@@ -97,11 +97,12 @@ struct FNameBinding final : ICustomBinding
 {
 	const FDualStructId	Id;
 	const FMemberId		IdxName;
-	TSet<FName>			Names;
+	TSet<FName>&		Names;
 
-	FNameBinding()
+	explicit FNameBinding(TSet<FName>& InNames)
 	: Id(IndexStruct<FIds, FName>())
 	, IdxName(FIds::IndexMember("Idx"))
+	, Names(InNames)
 	{}
 
 	FStructDeclarationPtr Declare() const
@@ -109,7 +110,7 @@ struct FNameBinding final : ICustomBinding
 		return Ness::Declare({Id, NoId, 0, EMemberPresence::RequireAll, {IdxName}, {Specify<int32>()}});
 	}
 
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline, const FSaveContext& Ctx) override
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline, const FSaveContext& Ctx) const override
 	{
 		FSetElementId Idx = Names.Add(*static_cast<const FName*>(Src));
 		Dst.Add(IdxName, Idx.AsInteger());
@@ -149,15 +150,17 @@ public:
 private:
 	using IdBuiltStructPair = TPair<FStructId, const FBuiltStruct*>;
 	TArray<IdBuiltStructPair>	SavedObjects;
-	FNameBinding				SavedNames;
+	TSet<FName>					SavedNames;
+	FNameBinding				NameBinding;
 	FCustomBindingsOverlay		Customs;
 	mutable FScratchAllocator	Scratch;
 };
 
 FBatchSaver::FBatchSaver(const FCustomBindings& Underlay)
-: Customs(Underlay)
+: NameBinding(SavedNames)
+, Customs(Underlay)
 {
-	Customs.BindStruct(UpCast(SavedNames.Id), SavedNames, SavedNames.Declare(), {});
+	Customs.BindStruct(UpCast(NameBinding.Id), NameBinding, NameBinding.Declare(), {});
 }
 
 template<class T>
@@ -250,7 +253,7 @@ TArray64<uint8> FBatchSaver::Write(TArray<FStructId>* OutMemoryIds) const
 	WriteInt(Out, Magics[4]);
 	
 	// Write names
-	WriteNumAndArray(Out, SavedNames.Names.Array());
+	WriteNumAndArray(Out, SavedNames.Array());
 	WriteInt(Out, Magics[5]);
 		
 	return Out;
@@ -295,7 +298,8 @@ class FBatchLoader
 {
 public:
 	FBatchLoader(FMemoryView Data, const FCustomBindings& Underlay, TConstArrayView<FStructId> InRuntimeIds)
-	: Customs(Underlay)
+	: NameBinding(LoadedNames)
+	, Customs(Underlay)
 	, Format(InRuntimeIds.IsEmpty() ? ESchemaFormat::StableNames : ESchemaFormat::InMemoryNames)
 	{
 		// Read ids
@@ -344,7 +348,7 @@ public:
 		CHECK(!Objects.IsEmpty());
 
 		// Read names and bind custom loader
-		NameBinding.Names.Append(GrabNumAndArray<FName>(It));
+		LoadedNames.Append(GrabNumAndArray<FName>(It));
 		Customs.BindStruct(UpCast(NameBinding.Id), NameBinding, NameBinding.Declare(), {});
 		CHECK(It.Grab<uint32>() == Magics[5]);
 
@@ -439,6 +443,7 @@ private:
 	const FSchemaBatch*				SavedSchemas;
 	const FSchemaBatch*				TranslatedSchemas = nullptr;
 	TConstArrayView<FSensitiveName>	Names;
+	TSet<FName>						LoadedNames;
 	FNameBinding					NameBinding;
 	TUniquePtr<FBatchIds>			LoadBatchIds;
 	FCustomBindingsOverlay			Customs;

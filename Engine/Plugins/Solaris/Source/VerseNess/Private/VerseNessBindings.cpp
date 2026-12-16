@@ -87,7 +87,7 @@ static FRuntimeType* LoadTypeDescriptor(FMemberLoader& Members)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
-void FRuntimeTypeKindBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline, const FSaveContext& Ctx)
+void FRuntimeTypeKindBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline, const FSaveContext& Ctx) const
 {
 	using EKind = FRuntimeType::EKind;
 
@@ -673,7 +673,7 @@ static void LoadLeafValue(::UE::FDynamicallyTypedValue& Dst, FRuntimeType& Type,
 	*static_cast<T*>(Dst.GetDataPointer()) = Src.As<T>();
 }
 
-void FDynamicallyTypedValueBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline, const FSaveContext& Ctx)
+void FDynamicallyTypedValueBinding::SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline, const FSaveContext& Ctx) const
 {
 	const Type& Value = *static_cast<const Type*>(Src);
 	const ::UE::FDynamicallyTypedValueType& ValueType = Value.GetType();

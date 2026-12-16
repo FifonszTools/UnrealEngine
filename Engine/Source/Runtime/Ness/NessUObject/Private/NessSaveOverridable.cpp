@@ -195,7 +195,7 @@ static const FStructDeclaration& SaveStructOverrides(FMemberBuilder& Out, const 
 			// Without baseline it's loaded on top of archetype values, not default instances
 			FSaveContext NoDefaults(Ctx);
 			NoDefaults.Defaults = nullptr;
-			Binding.AsMutableCustomForSave().SaveCustom(Out, Struct, Base, Base.Get() ? Ctx : NoDefaults);
+			Binding.AsCustom().SaveCustom(Out, Struct, Base, Base.Get() ? Ctx : NoDefaults);
 		}
 	}
 	else

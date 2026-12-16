@@ -1513,7 +1513,7 @@ struct TDenseMemberwiseBinding final : TMemberwiseBinding<Serializer>
 	static_assert(!Super::bHasSuper, "Dense structs can't have a super, use TSparseMemberwiseBinding");
 	static constexpr EMemberPresence Occupancy = EMemberPresence::RequireAll;
 
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const override
 	{
 		FMemberwiseSaver Saver {Dst, {Ctx}};
 		typename Super::FSaveScope Op = Super::MakeSaveScope(Src, Base, Ctx);
@@ -1553,7 +1553,7 @@ struct TSparseMemberwiseBinding final : TMemberwiseBinding<Serializer>
 
 	static constexpr EMemberPresence Occupancy = EMemberPresence::AllowSparse;
 
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const override
 	{
 		FMemberwiseSaver Saver {Dst, {Ctx}};
 		FSaveScope Op = Super::MakeSaveScope(Src, Base, Ctx);
@@ -1834,7 +1834,7 @@ struct TInterlacedMemberwiseBinding final : TMemberwiseBinding<Serializer>
 		return NullOpt;
 	}
 
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const override
 	{
 		FMemberwiseSaver Saver {Dst, {Ctx}};
 		FSaveScope Op = Super::MakeSaveScope(Src, Base, Ctx);

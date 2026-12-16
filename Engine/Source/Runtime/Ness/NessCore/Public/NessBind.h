@@ -239,7 +239,7 @@ enum ECustomLoadMethod { Construct, Assign };
 struct ICustomBinding
 {
 	virtual ~ICustomBinding() {}
-	virtual void	SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) = 0;
+	virtual void	SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const = 0;
 	virtual void	LoadCustom(void* Dst, FStructLoadView Src, ECustomLoadMethod Method) const = 0;
 	virtual bool	DiffCustom(const void* StructA, const void* StructB, const FBindContext& Ctx) const = 0;
 
@@ -628,7 +628,6 @@ public:
 	bool						IsCustom() const		{ return !!(Handle & CustomBit); }
 	const FSchemaBinding&		AsSchema() const		{ check(IsSchema()); return *reinterpret_cast<const FSchemaBinding*>(Handle); }
 	const ICustomBinding&		AsCustom() const		{ check(IsCustom()); return *reinterpret_cast<const ICustomBinding*>(Handle & ~CustomBit); }
-	ICustomBinding&				AsMutableCustomForSave() const	{ return const_cast<ICustomBinding&>(AsCustom()); }
 
 private:
 	static constexpr uint64		CustomBit = 1;

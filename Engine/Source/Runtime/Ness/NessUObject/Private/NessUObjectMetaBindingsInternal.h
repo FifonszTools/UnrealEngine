@@ -377,7 +377,7 @@ struct FArrayPropertyBinding final : ICustomBinding
 	const FInnerPropertyId Inner;
 	const TStaticArray<FMemberSpec, NumMembers> MemberSpecs;
 
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override;
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const override;
 	virtual void LoadCustom(void* Dst, FStructLoadView Src, ECustomLoadMethod Method) const override;
 	virtual bool DiffCustom(const void* A, const void* B, const FBindContext& Ctx) const override { return A != B; }
 };
@@ -390,7 +390,7 @@ struct FSetPropertyBinding final : ICustomBinding
 	const FInnerPropertyId Element;
 	const TStaticArray<FMemberSpec, NumMembers> MemberSpecs;
 
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override;
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const override;
 	virtual void LoadCustom(void* Dst, FStructLoadView Src, ECustomLoadMethod Method) const override;
 	virtual bool DiffCustom(const void* A, const void* B, const FBindContext& Ctx) const override { return A != B; }
 };
@@ -404,7 +404,7 @@ struct FMapPropertyBinding final : ICustomBinding
 	const FInnerPropertyId Value;
 	const TStaticArray<FMemberSpec, NumMembers> MemberSpecs;
 
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override;
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const override;
 	virtual void LoadCustom(void* Dst, FStructLoadView Src, ECustomLoadMethod Method) const override;
 	virtual bool DiffCustom(const void* A, const void* B, const FBindContext& Ctx) const override { return A != B; }
 };
@@ -417,7 +417,7 @@ struct FOptionalPropertyBinding final : ICustomBinding
 	const FInnerPropertyId Value;
 	const TStaticArray<FMemberSpec, NumMembers> MemberSpecs;
 
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override;
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const override;
 	virtual void LoadCustom(void* Dst, FStructLoadView Src, ECustomLoadMethod Method) const override;
 	virtual bool DiffCustom(const void* A, const void* B, const FBindContext& Ctx) const override { return A != B; }
 };
@@ -440,7 +440,7 @@ struct FEnumPropertyBinding final : ICustomBinding
 	const FInnerPropertyId Underlying;
 	const TStaticArray<FMemberSpec, NumMembers> MemberSpecs;
 
-	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) override;
+	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, FBaseline Base, const FSaveContext& Ctx) const override;
 	virtual void LoadCustom(void* Dst, FStructLoadView Src, ECustomLoadMethod Method) const override;
 	virtual bool DiffCustom(const void* A, const void* B, const FBindContext& Ctx) const override { return A != B; }
 };

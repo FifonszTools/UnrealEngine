@@ -218,7 +218,7 @@ const FStructDeclaration& SaveSuperStructDelta(FMemberBuilder& Out, const void* 
 //////////////////////////////////////////////////////////////////////////
 
 // A struct without members isn't loaded, so one that differs from its baseline must save a member
-static void SaveCustomDiff(ICustomBinding& Custom, FMemberBuilder& Out, const void* Struct, FValidBaseline Base, FBindId Id, const FSaveContext& Ctx)
+static void SaveCustomDiff(const ICustomBinding& Custom, FMemberBuilder& Out, const void* Struct, FValidBaseline Base, FBindId Id, const FSaveContext& Ctx)
 {
 	Custom.SaveCustom(Out, Struct, Base, Ctx);
 	checkf(!Out.IsEmpty() || (Ctx.GetDeclaration(Id).NumMembers == 0 && !Ctx.GetDeclaration(Id).Super), TEXT("The custom binding of '%s' saved no members of a struct that differs from its baseline"), *Ctx.GetDebug().Print(Id));
@@ -226,7 +226,7 @@ static void SaveCustomDiff(ICustomBinding& Custom, FMemberBuilder& Out, const vo
 
 // Saves nothing if the struct equals its baseline or, lacking one, the default instance of its type
 template<typename BaselineType, typename ContextType>
-void SaveCustom(ICustomBinding& Custom, FMemberBuilder& Out, const void* Struct, BaselineType Base, FBindId Id, const ContextType& Ctx)
+void SaveCustom(const ICustomBinding& Custom, FMemberBuilder& Out, const void* Struct, BaselineType Base, FBindId Id, const ContextType& Ctx)
 {
 	if constexpr (BaselineType::bValid)
 	{
@@ -252,7 +252,7 @@ void SaveCustom(ICustomBinding& Custom, FMemberBuilder& Out, const void* Struct,
 //////////////////////////////////////////////////////////////////////////
 
 template<typename ContextType>
-void SaveCustomIfDiff(ICustomBinding& Custom, FMemberBuilder& Out, const void* Struct, FValidBaseline Base, FBindId Id, const ContextType& Ctx)
+void SaveCustomIfDiff(const ICustomBinding& Custom, FMemberBuilder& Out, const void* Struct, FValidBaseline Base, FBindId Id, const ContextType& Ctx)
 {
 	if (Custom.DiffCustom(Struct, Base.Get(), Ctx))
 	{
@@ -381,7 +381,7 @@ void SaveResolvedStructDelta(FMemberBuilder& Out, const void* Struct, BaselineTy
 {
 	if (Binding.IsCustom())
 	{
-		ICustomBinding& Custom = Binding.AsMutableCustomForSave();
+		const ICustomBinding& Custom = Binding.AsCustom();
 		if (Declaration.Occupancy == EMemberPresence::RequireAll)
 		{
 			Custom.SaveCustom(Out, Struct, Base, Ctx);
@@ -459,7 +459,7 @@ const FStructDeclaration& SaveStructDeltaIfDiff(FMemberBuilder& Out, const void*
 	FStructBinding Binding = Ctx.GetStruct(Id, /* out */ Declaration);
 	if (Binding.IsCustom())
 	{
-		SaveCustomIfDiff(Binding.AsMutableCustomForSave(), Out, Struct, Base, Id, Ctx);
+		SaveCustomIfDiff(Binding.AsCustom(), Out, Struct, Base, Id, Ctx);
 	}
 	else
 	{
@@ -775,7 +775,7 @@ void SaveStructFull(FMemberBuilder& Out, const void* Struct, FBindId Id, FStruct
 	if (Binding.IsCustom())
 	{
 		// Unlike SaveCustom() this never delta-saves sparse structs from their context default
-		Binding.AsMutableCustomForSave().SaveCustom(Out, Struct, FNoBaseline{}, Ctx);
+		Binding.AsCustom().SaveCustom(Out, Struct, FNoBaseline{}, Ctx);
 	}
 	else if (Ctx.Defaults)
 	{
