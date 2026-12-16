@@ -45,6 +45,7 @@
 #include "Misc/PackageName.h"
 #include "Prefabs/EntityPrefabEditorMode.h"
 #include "PropertyEditorUtils.h"
+#include "ScopedTransaction.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "UnrealEdGlobals.h" //GUnrealEd
 #include "UObject/Linker.h"
@@ -648,9 +649,16 @@ void UE::SceneGraphEditorUtil::CreatePrefabFromEntities_UIAction(TArrayView<cons
 							SelectionSetIt->DeselectElements(Handles, SelectionOptions);
 						}
 
+						// Covers selecting the instance, so that undo doesn't leave it selected once destroyed. The deselection above
+						// stays out: a selection change recorded before the instance exists cannot be redone.
+						TOptional<FScopedTransaction> Transaction(InPlace, LOCTEXT("CreatePrefabFromEntities", "Create Prefab"));
+
 						if (verse::entity* PrefabInstanceEntity = UE::SceneGraphUtil::CreatePrefabFromEntities(Entities, PrefabAsset))
 						{
 							UE::SceneGraphEditorUtil::AddEntityToLevelEditorSelection(PrefabInstanceEntity);
+
+							// Opening the prefab editor is not part of the undo step.
+							Transaction.Reset();
 
 							// Open the editor for the new blueprint
 							if (UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>())

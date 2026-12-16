@@ -515,6 +515,20 @@ bool UE::SceneGraphUtil::CanCreatePrefabFromEntities(TArrayView<const TNotNull<v
 	return true;
 }
 
+#if WITH_EDITORONLY_DATA
+// Reinternalize all owned entities since we use reinstanciation + copy properties and this will not reinternalize properly during prefab creation
+static void ReinternalizeOwnedEntities(TNotNull<verse::entity*> Entity)
+{
+	// Not recorded: undo would restore the setting without its external packages and RF_HasDynamicImports.
+	TGuardValue<ITransaction*> NoUndo(GUndo, nullptr);
+	FForEachEntityHelper::ForEachEntityAndDescendants(Entity, [](TNotNull<verse::entity*> Descendant)
+	{
+		UE::SceneGraphUtil::SetOwnedEntitiesAsExternalFiles(Descendant, false);
+		return true;
+	});
+}
+#endif
+
 verse::entity* UE::SceneGraphUtil::CreatePrefabFromEntity(TNotNull<verse::entity*> Entity, TNotNull<UEntityPrefab*> Prefab)
 {
 	UWorld* World = Entity->GetWorld();
@@ -525,12 +539,7 @@ verse::entity* UE::SceneGraphUtil::CreatePrefabFromEntity(TNotNull<verse::entity
 	}
 
 #if WITH_EDITORONLY_DATA
-	// Reinternalize all owned entities since we use reinstanciation + copy properties and this will not reinternalize properly during prefab creation
-	FForEachEntityHelper::ForEachEntityAndDescendants(Entity, [](TNotNull<verse::entity*> Descendant)
-	{
-		SetOwnedEntitiesAsExternalFiles(Descendant, false);
-		return true;
-	});
+	ReinternalizeOwnedEntities(Entity);
 #endif
 
 	TNotNull<ALevelEntity*> Level = ALevelEntity::GetLevelEntityActorChecked(Entity);
@@ -553,6 +562,14 @@ verse::entity* UE::SceneGraphUtil::CreatePrefabFromEntities(TArrayView<const TNo
 	{
 		return nullptr;
 	}
+
+#if WITH_EDITORONLY_DATA
+	// Before grouping: an entity that grouping records with the setting still on would get it back on undo.
+	for (TNotNull<verse::entity*> TopLevelEntity : TopLevelEntities)
+	{
+		ReinternalizeOwnedEntities(TopLevelEntity);
+	}
+#endif
 
 	verse::entity* Entity = TopLevelEntities.Num() > 1 ? GroupEntities(TopLevelEntities) : static_cast<verse::entity*>(TopLevelEntities[0]);
 

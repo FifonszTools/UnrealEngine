@@ -40,6 +40,7 @@
 #include "Selection.h"
 #include "SLevelViewport.h"
 #include "Subsystems/AssetEditorSubsystem.h"
+#include "Subsystems/EditorElementSubsystem.h"
 #include "Templates/SharedPointer.h"
 #include "TransformEntityComponent.h"
 #include "Widgets/Docking/SDockTab.h"
@@ -563,6 +564,163 @@ namespace FEntityEditorWorkflowTests
 					FAssetRegistryModule& AssetRegistryModule = FModuleManager::GetModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
 					const FAssetData AssetData = AssetRegistryModule.Get().GetAssetByObjectPath(FSoftObjectPath(PrefabAsset));
 					TestTrue(TEXT("Prefab is visible in the asset registry"), AssetData.IsValid());
+				});
+
+				It("Undo of creating a prefab from a child entity restores it under its parent with its transform", [this]()
+				{
+					UWorld* World = Helpers::GetTestWorld();
+					verse::entity* Parent = CreateEntityInLevel(World);
+					REQUIRE(TestNotNull("Parent", Parent));
+					verse::entity* Child = CreateEntityInLevel(World, Parent);
+					REQUIRE(TestNotNull("Child", Child));
+
+					verse::transform_component* ParentTransform = UE::SceneGraphAPI::GetOrCreateComponentByType<verse::transform_component>(Parent);
+					verse::transform_component* ChildTransform = UE::SceneGraphAPI::GetOrCreateComponentByType<verse::transform_component>(Child);
+					REQUIRE(TestNotNull("ParentTransform", ParentTransform));
+					REQUIRE(TestNotNull("ChildTransform", ChildTransform));
+					ParentTransform->SetGlobalFTransform(FTransform(FRotator(0.0, 90.0, 0.0), FVector(100.0, 0.0, 0.0)));
+					ChildTransform->SetLocalFTransform(FTransform(FRotator(0.0, 45.0, 0.0), FVector(0.0, 50.0, 0.0), FVector(2.0)));
+					const FTransform ChildLocalTransform = ChildTransform->GetLocalFTransform();
+
+					FString AssetName = TEXT("TestUndoCreatePrefab");
+					FString PackageName;
+					MakeUniqueAssetPath(TEXT("/Game"), PackageName, AssetName);
+					UEntityPrefab* PrefabAsset = UE::SceneGraphUtil::CreateEmptyPrefab(AssetName, PackageName);
+					REQUIRE(TestNotNull("PrefabAsset", PrefabAsset));
+					TempAssets.Add(PrefabAsset);
+
+					verse::entity* Instance = UE::SceneGraphUtil::CreatePrefabFromEntity(Child, PrefabAsset);
+					REQUIRE(TestNotNull("Instance", Instance));
+
+					auto IsOwnedByParent = [Parent](const verse::entity* Entity)
+					{
+						return Entity->GetParentNative() == Parent && Parent->GetEntities().ContainsByPredicate([Entity](const TObjectPtr<verse::entity>& Owned) { return Owned == Entity; });
+					};
+
+					for (int32 Pass = 0; Pass < 2; ++Pass)
+					{
+						TestTrue(TEXT("The instance is under the parent"), IsValid(Instance) && IsOwnedByParent(Instance));
+						TestTrue(TEXT("The instance is in the world"), Instance->GetWorld() == World);
+						TestFalse(TEXT("The source entity is destroyed"), IsValid(Child));
+						TestEqual(TEXT("The parent has one child"), Parent->GetEntities().Num(), 1);
+
+						GEditor->UndoTransaction();
+
+						TestFalse(TEXT("Undo removes the instance"), IsValid(Instance));
+						REQUIRE(TestTrue(TEXT("Undo restores the source entity"), IsValid(Child)));
+						TestTrue(TEXT("The source entity is back under the parent"), IsOwnedByParent(Child));
+						TestTrue(TEXT("The source entity is in the world"), Child->GetWorld() == World);
+						TestEqual(TEXT("The parent has one child after undo"), Parent->GetEntities().Num(), 1);
+						TestTrue(TEXT("The source entity has its local transform back"), ChildTransform->GetLocalFTransform().Equals(ChildLocalTransform));
+						TestTrue(TEXT("The source entity owns its transform component"), Child->GetComponentByType<verse::transform_component>() == ChildTransform);
+						TestFalse(TEXT("The source entity's transform component is not an archetype"), ChildTransform->HasAnyFlags(RF_ArchetypeObject));
+
+						GEditor->RedoTransaction();
+					}
+
+					TestTrue(TEXT("Redo restores the instance"), IsValid(Instance) && IsOwnedByParent(Instance));
+					TestTrue(TEXT("The instance is in the world after redo"), Instance->GetWorld() == World);
+					TestFalse(TEXT("The source entity is destroyed after redo"), IsValid(Child));
+					TestEqual(TEXT("The parent has one child after redo"), Parent->GetEntities().Num(), 1);
+				});
+
+				It("Undo of creating a prefab clears the selection and redo selects the instance", [this]()
+				{
+					UWorld* World = Helpers::GetTestWorld();
+					verse::entity* Parent = CreateEntityInLevel(World);
+					REQUIRE(TestNotNull("Parent", Parent));
+					verse::entity* Child = CreateEntityInLevel(World, Parent);
+					REQUIRE(TestNotNull("Child", Child));
+
+					FString AssetName = TEXT("TestUndoCreatePrefabSelection");
+					FString PackageName;
+					MakeUniqueAssetPath(TEXT("/Game"), PackageName, AssetName);
+					UEntityPrefab* PrefabAsset = UE::SceneGraphUtil::CreateEmptyPrefab(AssetName, PackageName);
+					REQUIRE(TestNotNull("PrefabAsset", PrefabAsset));
+					TempAssets.Add(PrefabAsset);
+
+					GEditor->GetSelectedActors()->DeselectAll();
+					UE::SceneGraphEditorUtil::AddEntityToLevelEditorSelection(Child);
+
+					// Same order as the Create Prefab action: the source is deselected before the transaction opens.
+					UE::SceneGraphEditorUtil::RemoveEntityFromLevelEditorSelection(Child, /*bDeselectChildren*/false);
+
+					verse::entity* Instance = nullptr;
+					{
+						const FScopedTransaction Transaction(LOCTEXT("CreatePrefabAndSelect", "Create Prefab"));
+						Instance = UE::SceneGraphUtil::CreatePrefabFromEntity(Child, PrefabAsset);
+						REQUIRE(TestNotNull("Instance", Instance));
+						UE::SceneGraphEditorUtil::AddEntityToLevelEditorSelection(Instance);
+					}
+
+					const UTypedElementSelectionSet* SelectionSet = GEditor->GetSelectedActors()->GetElementSelectionSet();
+					auto IsInSelectionSet = [SelectionSet](const verse::entity* Entity)
+					{
+						const FTypedElementHandle Handle = UE::EntityTypedElementSupport::GetEntitySelectionElement(Entity);
+						return Handle && SelectionSet->GetSelectedElementHandles().Contains(Handle);
+					};
+					auto IsMovable = [SelectionSet, World](const verse::entity* Entity)
+					{
+						const FTypedElementListRef Movable = UEditorElementSubsystem::GetEditorManipulableElements(UEditorElementSubsystem::GetEditorNormalizedSelectionSet(*SelectionSet), UE::Widget::WM_Translate, World);
+						return Movable->Contains(UE::EntityTypedElementSupport::GetEntitySelectionElement(Entity));
+					};
+
+					for (int32 Pass = 0; Pass < 2; ++Pass)
+					{
+						TestTrue(TEXT("The instance is in the selection set"), IsInSelectionSet(Instance));
+						TestTrue(TEXT("The instance is movable"), IsMovable(Instance));
+						TestEqual(TEXT("One element is selected"), SelectionSet->GetNumSelectedElements(), 1);
+
+						GEditor->UndoTransaction();
+
+						TestEqual(TEXT("Nothing is selected after undo"), SelectionSet->GetNumSelectedElements(), 0);
+
+						GEditor->RedoTransaction();
+					}
+
+					TestTrue(TEXT("The instance is in the selection set after redo"), IsInSelectionSet(Instance));
+					TestTrue(TEXT("The instance is movable after redo"), IsMovable(Instance));
+				});
+
+				It("Undo of creating a prefab from an entity saved as external files keeps its setting and flag consistent", [this]()
+				{
+					UWorld* World = Helpers::GetTestWorld();
+
+					// A second entity makes the conversion group the selection first, which records the entities earlier.
+					for (const bool bWithSibling : { false, true })
+					{
+						verse::entity* Parent = CreateEntityInLevel(World);
+						REQUIRE(TestNotNull("Parent", Parent));
+						verse::entity* Child = CreateEntityInLevel(World, Parent);
+						REQUIRE(TestNotNull("Child", Child));
+						UE::SceneGraphUtil::SetOwnedEntitiesAsExternalFiles(Child, true);
+
+						TArray<TNotNull<verse::entity*>> EntitiesToConvert = { Child };
+						if (bWithSibling)
+						{
+							verse::entity* Sibling = CreateEntityInLevel(World, Parent);
+							REQUIRE(TestNotNull("Sibling", Sibling));
+							EntitiesToConvert.Add(Sibling);
+						}
+
+						FString AssetName = TEXT("TestUndoCreatePrefabExternalFiles");
+						FString PackageName;
+						MakeUniqueAssetPath(TEXT("/Game"), PackageName, AssetName);
+						UEntityPrefab* PrefabAsset = UE::SceneGraphUtil::CreateEmptyPrefab(AssetName, PackageName);
+						REQUIRE(TestNotNull("PrefabAsset", PrefabAsset));
+						TempAssets.Add(PrefabAsset);
+
+						{
+							// The Create Prefab action wraps the conversion in its own transaction.
+							const FScopedTransaction Transaction(LOCTEXT("CreatePrefabExternalFiles", "Create Prefab"));
+							REQUIRE(TestNotNull("Instance", UE::SceneGraphUtil::CreatePrefabFromEntities(EntitiesToConvert, PrefabAsset)));
+						}
+
+						GEditor->UndoTransaction();
+
+						REQUIRE(TestTrue(TEXT("Undo restores the source entity"), IsValid(Child) && Child->GetParentNative() == Parent));
+						TestEqual(TEXT("The external files setting matches the dynamic imports flag"), Child->GetSaveOwnedEntitiesAsExternalFiles(), Child->HasAnyFlags(RF_HasDynamicImports));
+					}
 				});
 
 				It("Force-deleting a prefab asset succeeds without crashing", [this]()

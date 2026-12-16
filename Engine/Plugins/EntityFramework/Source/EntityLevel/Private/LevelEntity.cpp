@@ -2271,29 +2271,35 @@ verse::entity* ALevelEntity::CreatePrefabFromEntity(TNotNull<verse::entity*> Sou
 	ETransformElements Elements = ETransformElements::None;
 	FTransform SavedTransform;
 
+	// Abort if any owned entities use external packages since we use reinstanciation + copy properties and this will not deal with this properly
+	bool bCancelCreation = false;
+	FForEachEntityHelper::ForEachEntityAndDescendants(SourceEntity, [&bCancelCreation, SourceEntity](TNotNull<verse::entity*> Descendant)
+	{
+		ensureAlwaysMsgf(!Descendant->GetSaveOwnedEntitiesAsExternalFiles(), TEXT("Entity %s can't be converted to a prefab, one of it's owned entity %s is saving it's sub entities as external files"), *SourceEntity->GetFullName(), *Descendant->GetFullName());
+		if (Descendant->GetSaveOwnedEntitiesAsExternalFiles())
+		{
+			bCancelCreation = true;
+		}
+		return true;
+	});
+
+	if (bCancelCreation)
+	{
+		return nullptr;
+	}
+
+	// Opened before the source entity is changed, so that undo restores it under its parent with its transform.
+	FScopedTransaction CreatePrefabTransaction(LOCTEXT("CreatePrefab", "Prefab"));
+	SourceEntity->Modify(/*bAlwaysMarkDirty*/false);
+
 	// Copy Entity tree to asset's CDO
 	{
 		verse::entity* NewEntityCDO = CastChecked<verse::entity>(Prefab->GeneratedClass->GetDefaultObject());
 
-		// Abort if any owned entities use external packages since we use reinstanciation + copy properties and this will not deal with this properly		
-		bool bCancelCreation = false;
-		FForEachEntityHelper::ForEachEntityAndDescendants(SourceEntity, [&bCancelCreation, SourceEntity](TNotNull<verse::entity*> Descendant)
-		{
-			ensureAlwaysMsgf(!Descendant->GetSaveOwnedEntitiesAsExternalFiles(), TEXT("Entity %s can't be converted to a prefab, one of it's owned entity %s is saving it's sub entities as external files"), *SourceEntity->GetFullName(), *Descendant->GetFullName());
-			if (Descendant->GetSaveOwnedEntitiesAsExternalFiles())
-			{
-				bCancelCreation = true;
-			}
-			return true;
-		});
-
-		if (bCancelCreation)
-		{
-			return nullptr;
-		}
-		
 		if (verse::transform_component* TransComp = SourceEntity->GetComponentByType<verse::transform_component>())
 		{
+			TransComp->Modify(/*bAlwaysMarkDirty*/false);
+
 			FName UEVerseLocalTransformName = Verse::Names::VersePropToUEFName(TEXT("LocalTransformInternal"));
 			FProperty* TransformProperty = verse::transform_component::StaticClass()->FindPropertyByName(UEVerseLocalTransformName);
 			checkf(TransformProperty, TEXT("Expecting to have a Transform property"));
@@ -2416,11 +2422,17 @@ verse::entity* ALevelEntity::CreatePrefabFromEntity(TNotNull<verse::entity*> Sou
 
 		UE::SceneGraphAPI::RemoveOwnedEntity(ParentEntity, SourceEntity);
 
+		// We generally don't make asset creation undoable: undoing the CDO copy or the compile puts us into an invalid state.
+		TGuardValue<ITransaction*> NoUndo(GUndo, nullptr);
+
 		// Before copying into the CDO, make sure all subobjects are default subobjects
-		ForEachObjectWithOuter(SourceEntity, [](UObject* SubObject)
+		TArray<TPair<UObject*, EObjectFlags>> AddedSubObjectFlags;
+		ForEachObjectWithOuter(SourceEntity, [&AddedSubObjectFlags](UObject* SubObject)
 		{
 			// All subobjects should be considered archetypes
-			SubObject->SetFlags(RF_Public | RF_ArchetypeObject);
+			const EObjectFlags ArchetypeFlags = RF_Public | RF_ArchetypeObject;
+			AddedSubObjectFlags.Emplace(SubObject, ArchetypeFlags & ~SubObject->GetFlags());
+			SubObject->SetFlags(ArchetypeFlags);
 		});
 
 		TMap<UClass*, UClass*> InOutOldToNewClassMap;
@@ -2438,14 +2450,15 @@ verse::entity* ALevelEntity::CreatePrefabFromEntity(TNotNull<verse::entity*> Sou
 		{
 			UEngine::CopyPropertiesForUnrelatedObjects(Pair.Key, Pair.Value, Params);
 		}
+
+		// Undo brings the source entity back, and its subobjects must not stay archetypes.
+		for (const TPair<UObject*, EObjectFlags>& Pair : AddedSubObjectFlags)
+		{
+			Pair.Key->ClearFlags(Pair.Value);
+		}
+
+		FKismetEditorUtilities::CompileBlueprint(Prefab, EBlueprintCompileOptions::SkipSave);
 	}
-
-	FKismetEditorUtilities::CompileBlueprint(Prefab, EBlueprintCompileOptions::SkipSave);
-
-	// It is important that we don't try to transact the blueprint compilation above. We generally don't make
-	// asset creation undoable, and trying to undo the above puts us into an invalid state. However, we do want 
-	// to be able to undo the entity swap below.
-	FScopedTransaction CreatePrefabTransaction(LOCTEXT("CreatePrefab", "Prefab"));
 
 	// Destroy passed entity to recreate with new prefab
 	AEntityProxyActor* DestProxy = GetEntityProxyFromEntity(SourceEntity);
