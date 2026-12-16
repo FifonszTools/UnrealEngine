@@ -51,8 +51,7 @@ static bool HasMemberOverrides(const FProperty* Property, FStructView Serialized
 
 	// A custom binding saves the struct whole, see SaveStructOverrides
 	const FStructDeclaration* Declaration = nullptr;
-	TConstArrayView<FInnerStruct> LoweredInners;
-	if (!Ctx.FindStruct(BindId, /* out */ Declaration, /* out */ LoweredInners).IsSchema())
+	if (!Ctx.FindStruct(BindId, /* out */ Declaration).IsSchema())
 	{
 		return false;
 	}

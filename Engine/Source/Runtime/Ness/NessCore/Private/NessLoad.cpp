@@ -802,7 +802,9 @@ private:
 			Custom.PlanCustom(Memcpy);
 			if (Memcpy.Size)
 			{
-				checkf(Decl && Decl->Occupancy == EMemberPresence::RequireAll, TEXT("'%s' must always save all members to load via memcpy"), *Bindings.GetDebug().Print(Mapping.Id));
+				checkf(Decl && Decl->Occupancy == EMemberPresence::RequireAll && 
+					(From.NumMembers == 0 || (From.IsDense && From.NumMembers == Decl->NumMembers)),
+					TEXT("'%s' must always save all members to load via memcpy"), *Bindings.GetDebug().Print(Mapping.Id));
 				return FLoadStructPlan(Memcpy);
 			}
 

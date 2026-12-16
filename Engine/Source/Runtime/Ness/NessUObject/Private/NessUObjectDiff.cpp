@@ -961,11 +961,18 @@ bool DiffStructs(const void* A, const void* B, const UStruct* Struct, FDiffObjec
 		{
 			continue;
 		}
-		const void* ValueA = Property->ContainerPtrToValuePtr<void>(A);
-		const void* ValueB = Property->ContainerPtrToValuePtr<void>(B);
-		if (DiffProperties(ValueA, ValueB, Property, Ctx))
+		for (int32 Idx = 0; Idx < Property->ArrayDim; ++Idx)
 		{
-			return true;
+			const void* ValueA = Property->ContainerPtrToValuePtr<void>(A, Idx);
+			const void* ValueB = Property->ContainerPtrToValuePtr<void>(B, Idx);
+			if (DiffProperties(ValueA, ValueB, Property, Ctx))
+			{
+				if (Property->ArrayDim > 1)
+				{
+					AddDiff({ EDiffObjectNodeType::Property, ValueA, ValueB, Property, static_cast<uint64>(Idx) }, Ctx);
+				}
+				return true;
+			}
 		}
 	}
 	return false;
