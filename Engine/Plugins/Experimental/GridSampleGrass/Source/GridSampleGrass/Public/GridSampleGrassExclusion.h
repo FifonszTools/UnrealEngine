@@ -86,9 +86,14 @@ namespace GridSampleGrassExclusion
 		/** Collision edits can leave the mesh and its render bounds unchanged. */
 		FGuid CollisionGuid;
 
+		bool Equals(const FMeshInstance& Other, double TransformTolerance) const
+		{
+			return StaticMesh == Other.StaticMesh && CollisionGuid == Other.CollisionGuid && LocalBounds == Other.LocalBounds && Transform.Equals(Other.Transform, TransformTolerance);
+		}
+
 		bool operator==(const FMeshInstance& Other) const
 		{
-			return StaticMesh == Other.StaticMesh && CollisionGuid == Other.CollisionGuid && LocalBounds == Other.LocalBounds && Transform.Equals(Other.Transform, UE_DOUBLE_SMALL_NUMBER);
+			return Equals(Other, UE_DOUBLE_SMALL_NUMBER);
 		}
 	};
 
@@ -103,10 +108,18 @@ namespace GridSampleGrassExclusion
 	GRIDSAMPLEGRASS_API void SetMeshSource(const UObject* Source, const FSettings& Settings, const TArray<FMeshInstance>& Meshes, int32 UpdateFrameInterval = 0);
 	GRIDSAMPLEGRASS_API void RemoveMeshSource(const UObject* Source);
 
-	/** Trace the real outline of some meshes seen from above, in the XY plane of OutlineSpace. */
+	/** Trace the real outline of some meshes seen from above, in the XY plane of OutlineSpace. Of separate pieces only the largest is returned. */
 	GRIDSAMPLEGRASS_API bool TraceMeshOutline(TConstArrayView<FMeshInstance> Meshes, const FTransform& OutlineSpace, TArray<FVector2D>& OutPoints);
+	/** The same trace, but with one outline for each separate piece of the meshes, largest first. Only the eight largest pieces are returned. False when there is nothing to trace. */
+	GRIDSAMPLEGRASS_API bool TraceMeshOutlines(TConstArrayView<FMeshInstance> Meshes, const FTransform& OutlineSpace, TArray<TArray<FVector2D>>& OutParts);
 
-	/** True for an actor mesh that shapes an exclusion. Hidden helpers such as collision boxes do not count, the shape follows what can be seen. */
+	/** The one rule for which meshes give grass and exclusions their shape, for actor and entity meshes alike. Hidden helpers such as collision boxes do not count, the shape follows what can be seen in game. */
+	inline bool CountsTowardShape(bool bInWorld, bool bVisibleInGame, bool bEditorOnly)
+	{
+		return bInWorld && bVisibleInGame && !bEditorOnly;
+	}
+
+	/** True for an actor mesh that shapes an exclusion, see CountsTowardShape. */
 	GRIDSAMPLEGRASS_API bool IsFootprintMesh(const UMeshComponent* Mesh);
 
 	/** Coverage edge width in cells. CPU and shader checks must use the same width. */

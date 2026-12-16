@@ -8,11 +8,13 @@
 #include "Entity.h"
 #include "Containers/Ticker.h"
 #include "Components/ActorComponent.h"
+#include "GridSampleGrassExclusion.h"
 #include "GridSampleGrassPreset.h"
 #include "UpdateConnector.h"
 #include "UObject/UnrealType.h"
 #include "GridSampleGrass.grid_sample_grass_preset.gen.h"
 #include "GridSampleGrass.grid_sample_grass_component.gen.h"
+#include "GridSampleGrass.grid_sample_grass_exclusion_shape.gen.h"
 #include "GridSampleGrass.grid_sample_grass_tuning.gen.h"
 #include "GridSampleGrass.grid_sample_grass_outline.gen.h"
 #include "GridSampleGrassEntityComponent.generated.h"
@@ -42,6 +44,13 @@ class UGridSampleGrassOutlineComponent : public UActorComponent
 
 public:
 	virtual bool IsEditorOnly() const override { return true; }
+};
+
+/** Stands for one further piece of a grass entity's mesh, so each piece can be its own patch in the grass field. */
+UCLASS(MinimalAPI, Transient)
+class UGridSampleGrassPieceSource : public UObject
+{
+	GENERATED_BODY()
 };
 
 namespace verse
@@ -76,6 +85,8 @@ namespace GridSampleGrassSceneGraph
 		{
 			return Meshes;
 		}
+		/** The meshes that give grass and exclusions their shape. Hidden helpers such as collision boxes do not count, the shape follows what can be seen. */
+		void GatherVisibleMeshes(TArray<GridSampleGrassExclusion::FMeshInstance>& OutMeshes) const;
 
 	private:
 		void Scan();
@@ -130,14 +141,27 @@ public:
 	GRIDSAMPLEGRASSSCENEGRAPH_API UGridSampleGrassPreset* GetPresetAsset() const;
 	GRIDSAMPLEGRASSSCENEGRAPH_API void SetPresetAsset(UGridSampleGrassPreset* Preset);
 	const FGridSampleGrassTuning& GetLocalTuning() const { return _Tuning.Get(); }
-	const FGridSampleGrassEntityOutline& GetOutline() const { return _Outline.Get(); }
-	GRIDSAMPLEGRASSSCENEGRAPH_API void SetOutline(const FGridSampleGrassEntityOutline& Outline);
-	GRIDSAMPLEGRASSSCENEGRAPH_API FGridSampleGrassEntityOutline MakeDefaultOutline() const;
-	void SampleOutline(TArray<FVector2D>& OutPoints) const;
+	/** The hand-drawn outlines. Each one with enough points grows its own patch while Shape is Custom Outline. */
+	TConstArrayView<FGridSampleGrassEntityOutline> GetOutlines() const { return _Outlines.Get(); }
+	GRIDSAMPLEGRASSSCENEGRAPH_API void SetOutlines(const TArray<FGridSampleGrassEntityOutline>& Outlines);
+	/** One outline for each mesh piece, to start drawing from. A plain square when there is no mesh. */
+	GRIDSAMPLEGRASSSCENEGRAPH_API TArray<FGridSampleGrassEntityOutline> MakeDefaultOutlines() const;
+	/** How many patches this component grows, one for each mesh piece or usable custom outline. */
+	GRIDSAMPLEGRASSSCENEGRAPH_API int32 NumPieces() const;
+	/** The outline of one patch as straight pieces in the entity's own space. Piece zero is the component's own patch. */
+	GRIDSAMPLEGRASSSCENEGRAPH_API void GetPieceOutline(int32 Piece, TArray<FVector2D>& OutPoints) const;
 	GRIDSAMPLEGRASSSCENEGRAPH_API FTransform GetGrassTransform() const;
-	GRIDSAMPLEGRASSSCENEGRAPH_API EGridSampleGrassMemberIssue BuildOutline(FGridSampleGrassMemberOutline& OutOutline) const;
+	GRIDSAMPLEGRASSSCENEGRAPH_API EGridSampleGrassMemberIssue BuildOutline(FGridSampleGrassMemberOutline& OutOutline, int32 Piece = 0) const;
+	/** True when the grass follows the traced shape of its meshes. */
+	bool UsesMeshFootprint() const { return !UsesCustomOutline() && !OwnerMeshPieces.IsEmpty(); }
 	GRIDSAMPLEGRASSSCENEGRAPH_API bool GetUseOwnerBounds(Eaccessor);
 	GRIDSAMPLEGRASSSCENEGRAPH_API void SetUseOwnerBounds(Eaccessor, bool Value);
+	GRIDSAMPLEGRASSSCENEGRAPH_API Egrid_sample_grass_exclusion_shape GetShape(Eaccessor);
+	GRIDSAMPLEGRASSSCENEGRAPH_API void SetShape(Eaccessor, Egrid_sample_grass_exclusion_shape Value);
+	/** True when the authored outline was chosen as the shape, even while it has too few points to be used. */
+	bool HasCustomOutlineShape() const { return _Shape.Get() == Egrid_sample_grass_exclusion_shape::CustomOutline; }
+	/** True when the grass uses its authored outlines. With no outline of enough points the mesh footprint settings apply instead. */
+	bool UsesCustomOutline() const { return HasCustomOutlineShape() && _Outlines.Get().ContainsByPredicate([](const FGridSampleGrassEntityOutline& Outline) { return Outline.Points.Num() >= GridSampleGrassExclusion::FSettings::MinOutlinePoints; }); }
 	GRIDSAMPLEGRASSSCENEGRAPH_API UGridSampleGrassComponent* GetField() const;
 	GRIDSAMPLEGRASSSCENEGRAPH_API TOptional<TNonNullPtr<grid_sample_grass_preset>> GetPreset(Eaccessor);
 	GRIDSAMPLEGRASSSCENEGRAPH_API void SetPreset(Eaccessor, const TOptional<TNonNullPtr<grid_sample_grass_preset>>& Value);
@@ -160,13 +184,13 @@ public:
 	GRIDSAMPLEGRASSSCENEGRAPH_API void SetLocalTuning(const FGridSampleGrassTuning& Tuning);
 	GRIDSAMPLEGRASSSCENEGRAPH_API FText GetPlacementIssue() const;
 	GRIDSAMPLEGRASSSCENEGRAPH_API FText GetShapeSource() const;
-	bool UsesManualDimensions() const { return _Outline.Get().Points.IsEmpty() && (!_UseOwnerBounds.Get() || !OwnerBounds.IsValid); }
+	bool UsesLandscapeHeight() const { return _UseLandscapeHeight.Get(); }
 	bool IsHideBelowFieldEnabled() const { return _HideBelowField.Get(); }
 	GRIDSAMPLEGRASSSCENEGRAPH_API virtual void SetHiddenInEditor(bool bHidden) override;
 	GRIDSAMPLEGRASSSCENEGRAPH_API virtual void PostEditUndo() override;
 	GRIDSAMPLEGRASSSCENEGRAPH_API virtual void PostEditChangeProperty(FPropertyChangedEvent& Event) override;
 	GRIDSAMPLEGRASSSCENEGRAPH_API UGridSampleGrassOutlineComponent* GetOutlinePreview();
-	GRIDSAMPLEGRASSSCENEGRAPH_API void EditOutline(const FGridSampleGrassEntityOutline& Outline, EPropertyChangeType::Type ChangeType = EPropertyChangeType::ValueSet);
+	GRIDSAMPLEGRASSSCENEGRAPH_API void EditOutlines(const TArray<FGridSampleGrassEntityOutline>& Outlines, EPropertyChangeType::Type ChangeType = EPropertyChangeType::ValueSet);
 #endif
 
 private:
@@ -174,15 +198,19 @@ private:
 	void OnRep__Preset();
 	TPtr<FGridSampleGrassTuning> _Tuning;
 	void OnTuningChanged();
+	TPtr<TArray<FGridSampleGrassEntityOutline>> _Outlines;
+	void OnRep__Outlines();
+	/** The single outline of older content. MigrateOldShape moves it into _Outlines. */
 	TPtr<FGridSampleGrassEntityOutline> _Outline;
 	void OnRep__Outline();
+	/** Turns the shape settings of older content into a custom outline, so saved grass keeps its place. */
+	void MigrateOldShape();
+	/** Kept so older content loads. Grass now takes its shape from its meshes or from custom outlines only. */
 	TPtr<bool> _UseOwnerBounds;
 	void OnRep__UseOwnerBounds();
 	TObjectPtr<UGridSampleGrassPreset> LocalPreset;
-	FBox OwnerBounds = FBox(ForceInit);
-	FBox GatherOwnerBounds() const;
 	void UpdateMeshTracking();
-	void UpdateOwnerBounds();
+	void OnOwnerMeshesChanged();
 	/** Joins the world's grass field and follows the entity's meshes and transform. */
 	void StartGrass();
 #if WITH_EDITOR
@@ -190,6 +218,23 @@ private:
 	static void HandleRenderingAvailable();
 	static UE::RenderCore::FOnRenderingAvailableRegistration RenderingAvailableRegistration;
 #endif // WITH_EDITOR
+	TPtr<Egrid_sample_grass_exclusion_shape> _Shape;
+	void OnRep__Shape();
+	/** The separate pieces of the owner meshes seen from above, in the entity's own space, largest first. Empty when there is no visible mesh. */
+	TArray<TArray<FVector2D>> OwnerMeshPieces;
+	/** One for every patch after the first, registered with the field as a patch of its own. */
+	TArray<TObjectPtr<UGridSampleGrassPieceSource>> ExtraPieces;
+	/** Registers or removes patches until there is one for each further mesh piece or custom outline. */
+	void SyncExtraPieces(bool bMarkDirty);
+	void GatherExtraPiece(FGridSampleGrassMemberData& Data, int32 Piece);
+	/** The settings every patch of this component shares. */
+	void FillMemberSettings(FGridSampleGrassMemberData& Data);
+	/** The meshes the outline was traced from, relative to the entity, so unchanged meshes are not traced again. */
+	TArray<GridSampleGrassExclusion::FMeshInstance> TracedMeshes;
+	/** Top of the traced meshes in the entity's own space. Only meaningful while TracedMeshes has entries. */
+	double OwnerMeshTopCm = 0.0;
+	/** True when the outline changed. */
+	bool UpdateOwnerMeshOutline();
 	GridSampleGrassSceneGraph::FMeshObserver MeshObserver;
 	void SetEnabled(bool Value);
 	TPtr<bool> _Enabled;

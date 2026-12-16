@@ -573,6 +573,47 @@ FCollisionOutline GatherSimpleCollision(const UStaticMesh& StaticMesh)
 	return Outline;
 }
 
+// The outline mask holds 0 for empty, 1 for mesh and 2 for mesh that is already traced. Only the value 1 has its lowest bit set.
+constexpr uint64 FilledTexelWord = 0x0101010101010101ull;
+
+// The first texel holding 1 from Index up to End, or End when there is none. Steps eight texels at a time where it can.
+int32 FindFilledTexel(const uint8* Row, int32 Index, int32 End)
+{
+	uint64 Word = 0;
+	for (; Index + 8 <= End; Index += 8)
+	{
+		FMemory::Memcpy(&Word, Row + Index, sizeof(Word));
+		if ((Word & FilledTexelWord) != 0)
+		{
+			break;
+		}
+	}
+	while (Index < End && Row[Index] != 1)
+	{
+		++Index;
+	}
+	return Index;
+}
+
+// Just past the run of texels holding 1 that starts at Index, never past End.
+int32 FindFilledRunEnd(const uint8* Row, int32 Index, int32 End)
+{
+	uint64 Word = 0;
+	for (; Index + 8 <= End; Index += 8)
+	{
+		FMemory::Memcpy(&Word, Row + Index, sizeof(Word));
+		if (Word != FilledTexelWord)
+		{
+			break;
+		}
+	}
+	while (Index < End && Row[Index] == 1)
+	{
+		++Index;
+	}
+	return Index;
+}
+
 // Outlines seen from above of some triangles, three corners each. One per separate part, largest first.
 void TraceTopDownOutlines(TConstArrayView<FVector2D> Corners, TArray<TArray<FVector2D>>& OutParts)
 {
@@ -587,8 +628,10 @@ void TraceTopDownOutlines(TConstArrayView<FVector2D> Corners, TArray<TArray<FVec
 	{
 		return;
 	}
-	// Paint the triangles into a small top-down mask. Finer detail than this is lost in the grass grid anyway.
-	constexpr int32 MaskResolution = 128;
+	// Paint the triangles into a top-down mask. It aims at ten centimetre texels, so shapes many metres across are not off by a metre or more.
+	// Small shapes keep at least 128 texels. The cap keeps one trace to about a megabyte, and callers only trace again when a mesh changes.
+	constexpr double TargetTexelCm = 10.0;
+	const int32 MaskResolution = (int32)FMath::Clamp(FMath::CeilToDouble(Extent.GetMax() / TargetTexelCm), 128.0, 1024.0);
 	const double TexelCm = Extent.GetMax() / MaskResolution;
 	// One empty texel all around, so the outline never touches the mask border.
 	const FIntPoint MaskSize(FMath::CeilToInt32(Extent.X / TexelCm) + 2, FMath::CeilToInt32(Extent.Y / TexelCm) + 2);
@@ -613,15 +656,46 @@ void TraceTopDownOutlines(TConstArrayView<FVector2D> Corners, TArray<TArray<FVec
 		const double Sign = TwiceArea > 0.0 ? 1.0 : -1.0;
 		// Just under half a texel, so thin parts are not lost and edges on a texel border do not grow.
 		constexpr double Slack = 0.49;
+		const FVector2D Starts[3] = { A, B, C };
+		const FVector2D Edges[3] = { B - A, C - B, A - C };
+		const double Limits[3] = { -Slack * Edges[0].Size(), -Slack * Edges[1].Size(), -Slack * Edges[2].Size() };
+		const auto IsInside = [&Starts, &Edges, &Limits, Sign](int32 X, int32 Y)
+		{
+			const FVector2D Center(X + 0.5, Y + 0.5);
+			return Sign * FVector2D::CrossProduct(Edges[0], Center - Starts[0]) >= Limits[0] && Sign * FVector2D::CrossProduct(Edges[1], Center - Starts[1]) >= Limits[1] && Sign * FVector2D::CrossProduct(Edges[2], Center - Starts[2]) >= Limits[2];
+		};
 		for (int32 Y = Min.Y; Y <= Max.Y; ++Y)
 		{
-			for (int32 X = Min.X; X <= Max.X; ++X)
+			// A triangle covers one unbroken run of texels on a row. Work out roughly where it starts and ends, then let the exact test settle the two ends.
+			double RunStart = Min.X;
+			double RunEnd = Max.X;
+			for (int32 Edge = 0; Edge < 3; ++Edge)
 			{
-				const FVector2D Center(X + 0.5, Y + 0.5);
-				if (Sign * FVector2D::CrossProduct(B - A, Center - A) >= -Slack * (B - A).Size() && Sign * FVector2D::CrossProduct(C - B, Center - B) >= -Slack * (C - B).Size() && Sign * FVector2D::CrossProduct(A - C, Center - C) >= -Slack * (A - C).Size())
+				const double AtRowStart = Sign * FVector2D::CrossProduct(Edges[Edge], FVector2D(0.5, Y + 0.5) - Starts[Edge]) - Limits[Edge];
+				const double PerTexel = -Sign * Edges[Edge].Y;
+				if (PerTexel > 0.0)
 				{
-					Mask[Y * MaskSize.X + X] = 1;
+					RunStart = FMath::Max(RunStart, -AtRowStart / PerTexel);
 				}
+				else if (PerTexel < 0.0)
+				{
+					RunEnd = FMath::Min(RunEnd, -AtRowStart / PerTexel);
+				}
+			}
+			// Kept inside the row before rounding, an edge that is almost level gives a huge number here.
+			int32 FirstX = FMath::Max(Min.X, FMath::FloorToInt32(FMath::Min(RunStart, Max.X + 2.0)) - 1);
+			int32 LastX = FMath::Min(Max.X, FMath::CeilToInt32(FMath::Max(RunEnd, Min.X - 2.0)) + 1);
+			while (FirstX <= LastX && !IsInside(FirstX, Y))
+			{
+				++FirstX;
+			}
+			while (LastX >= FirstX && !IsInside(LastX, Y))
+			{
+				--LastX;
+			}
+			if (FirstX <= LastX)
+			{
+				FMemory::Memset(&Mask[Y * MaskSize.X + FirstX], 1, LastX - FirstX + 1);
 			}
 		}
 	}
@@ -642,12 +716,8 @@ void TraceTopDownOutlines(TConstArrayView<FVector2D> Corners, TArray<TArray<FVec
 	TArray<FIntPoint> Pending;
 	for (int32 StartY = 0; StartY < MaskSize.Y; ++StartY)
 	{
-		for (int32 StartX = 0; StartX < MaskSize.X; ++StartX)
+		for (int32 StartX = FindFilledTexel(&Mask[StartY * MaskSize.X], 0, MaskSize.X); StartX < MaskSize.X; StartX = FindFilledTexel(&Mask[StartY * MaskSize.X], StartX + 1, MaskSize.X))
 		{
-			if (!IsFilled(StartX, StartY))
-			{
-				continue;
-			}
 			UE::Geometry::FPolygon2d Polygon;
 			const FIntPoint Start(StartX, StartY);
 			FIntPoint Position = Start;
@@ -669,22 +739,37 @@ void TraceTopDownOutlines(TConstArrayView<FVector2D> Corners, TArray<TArray<FVec
 				}
 				Position += Steps[Direction];
 			}
-			// Mark this part as done, parts joined only by a corner count as separate.
+			// Mark this part as done, parts joined only by a corner count as separate. Whole runs of a row are marked at once.
 			int32 FilledTexels = 0;
 			Pending.Reset();
 			Pending.Add(Start);
-			Mask[Start.Y * MaskSize.X + Start.X] = 2;
 			while (!Pending.IsEmpty())
 			{
-				const FIntPoint Texel = Pending.Pop(EAllowShrinking::No);
-				++FilledTexels;
-				for (const FIntPoint& Step : Steps)
+				const FIntPoint Seed = Pending.Pop(EAllowShrinking::No);
+				if (!IsFilled(Seed.X, Seed.Y))
 				{
-					const FIntPoint Next = Texel + Step;
-					if (IsFilled(Next.X, Next.Y))
+					continue;
+				}
+				uint8* Row = &Mask[Seed.Y * MaskSize.X];
+				int32 Left = Seed.X;
+				while (Left > 0 && Row[Left - 1] == 1)
+				{
+					--Left;
+				}
+				const int32 PastRight = FindFilledRunEnd(Row, Seed.X, MaskSize.X);
+				FMemory::Memset(Row + Left, 2, PastRight - Left);
+				FilledTexels += PastRight - Left;
+				for (const int32 NextY : { Seed.Y - 1, Seed.Y + 1 })
+				{
+					if (NextY < 0 || NextY >= MaskSize.Y)
 					{
-						Mask[Next.Y * MaskSize.X + Next.X] = 2;
-						Pending.Add(Next);
+						continue;
+					}
+					const uint8* NextRow = &Mask[NextY * MaskSize.X];
+					// One seed at the start of each run above and below is enough.
+					for (int32 X = FindFilledTexel(NextRow, Left, PastRight); X < PastRight; X = FindFilledTexel(NextRow, FindFilledRunEnd(NextRow, X, PastRight), PastRight))
+					{
+						Pending.Add(FIntPoint(X, NextY));
 					}
 				}
 			}
@@ -697,32 +782,28 @@ void TraceTopDownOutlines(TConstArrayView<FVector2D> Corners, TArray<TArray<FVec
 		}
 	}
 	Parts.Sort([](const FPart& A, const FPart& B) { return A.FilledTexels > B.FilledTexels; });
-	// Smooth away the texel stair steps until each outline is easy to edit by hand.
+	// Smooth away the texel stair steps until each outline is within its point limit.
+	// The same limit for coarse and fine, so a fine outline never takes more of the shared vertex budget than a coarse one.
 	constexpr int32 MaxOutlineVertices = 48;
 	constexpr int32 MaxSimplifyPasses = 6;
 	constexpr int32 MaxParts = 8;
 	for (FPart& Part : Parts)
 	{
+		if (OutParts.Num() >= MaxParts)
+		{
+			break;
+		}
 		double ToleranceCm = 1.5 * TexelCm;
 		for (int32 Pass = 0; Pass < MaxSimplifyPasses && (Pass == 0 || Part.Polygon.VertexCount() > MaxOutlineVertices); ++Pass)
 		{
 			Part.Polygon.Simplify(0.5 * TexelCm, ToleranceCm);
 			ToleranceCm *= 2.0;
 		}
-		if (Part.Polygon.VertexCount() >= 3 && Part.Polygon.VertexCount() <= MaxOutlineVertices && OutParts.Num() < MaxParts)
+		if (Part.Polygon.VertexCount() >= 3 && Part.Polygon.VertexCount() <= MaxOutlineVertices)
 		{
 			OutParts.Emplace(Part.Polygon.GetVertices());
 		}
 	}
-}
-
-// The largest part only, for an outline that is edited as one loop.
-bool TraceTopDownOutline(TConstArrayView<FVector2D> Corners, TArray<FVector2D>& OutPoints)
-{
-	TArray<TArray<FVector2D>> Parts;
-	TraceTopDownOutlines(Corners, Parts);
-	OutPoints = Parts.IsEmpty() ? TArray<FVector2D>() : MoveTemp(Parts[0]);
-	return !OutPoints.IsEmpty();
 }
 
 // Hand over every complex collision triangle corner of a mesh, in mesh space. False when the mesh has none.
@@ -1035,10 +1116,19 @@ bool GridSampleGrassExclusion::IsFootprintMesh(const UMeshComponent* Mesh)
 	}
 	// A mesh hidden in game is skipped in the editor too, so the editor shows the grass the game will have.
 	const AActor* Owner = Mesh->GetOwner();
-	return Owner && !Mesh->IsEditorOnly() && Mesh->IsRegistered() && Mesh->GetVisibleFlag() && !Mesh->bHiddenInGame && !Owner->IsHidden();
+	return Owner && CountsTowardShape(Mesh->IsRegistered(), Mesh->GetVisibleFlag() && !Mesh->bHiddenInGame && !Owner->IsHidden(), Mesh->IsEditorOnly());
 }
 
 bool GridSampleGrassExclusion::TraceMeshOutline(TConstArrayView<FMeshInstance> Meshes, const FTransform& OutlineSpace, TArray<FVector2D>& OutPoints)
+{
+	// The largest part only, for an outline that is edited as one loop.
+	TArray<TArray<FVector2D>> Parts;
+	TraceMeshOutlines(Meshes, OutlineSpace, Parts);
+	OutPoints = Parts.IsEmpty() ? TArray<FVector2D>() : MoveTemp(Parts[0]);
+	return !OutPoints.IsEmpty();
+}
+
+bool GridSampleGrassExclusion::TraceMeshOutlines(TConstArrayView<FMeshInstance> Meshes, const FTransform& OutlineSpace, TArray<TArray<FVector2D>>& OutParts)
 {
 	TArray<FVector2D> Corners;
 	for (const FMeshInstance& Mesh : Meshes)
@@ -1061,7 +1151,8 @@ bool GridSampleGrassExclusion::TraceMeshOutline(TConstArrayView<FMeshInstance> M
 			}
 		}
 	}
-	return TraceTopDownOutline(Corners, OutPoints);
+	TraceTopDownOutlines(Corners, OutParts);
+	return !OutParts.IsEmpty();
 }
 
 void GridSampleGrassExclusion::SetMeshSource(const UObject* Source, const FSettings& Settings, const TArray<FMeshInstance>& Meshes, int32 UpdateFrameInterval)

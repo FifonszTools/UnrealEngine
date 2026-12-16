@@ -23,7 +23,7 @@ GridSampleGrass<epic_internal> := module:
     @import_as("/Script/GridSampleGrassSceneGraph.FGridSampleGrassEntityOutline")
     grid_sample_grass_outline<native><epic_internal> := struct<concrete>{}
 
-    @doc("Grows grass inside an entity outline or rectangle. Patches with matching settings share one grass field.")
+    @doc("Grows grass on the footprint of the entity's meshes or inside custom outlines. Patches with matching settings share one grass field.")
     grid_sample_grass_component<native><epic_internal> := class<final_super>(component, enableable):
 
         OnInitializedInternal<native><override>():void
@@ -48,20 +48,38 @@ GridSampleGrass<epic_internal> := module:
         # Saved with the entity. Runtime native tuning changes are not replicated.
         var _Tuning<private><native>:grid_sample_grass_tuning = MakeDefaultTuning()
 
+        @doc("Selects whether the grass shape comes from the meshes (`MeshFootprint`) or the authored outline (`CustomOutline`). `MeshFootprint` follows the outline of the visible meshes of this entity and everything below it, seen from above, and places the grass on top of them. With no visible mesh there is no grass. Meshes that touch are followed as one shape, and up to eight separate pieces each get their own grass. `CustomOutline` uses the authored outlines, one patch of grass each. With no outline of three or more points it behaves as `MeshFootprint`. The outlines are kept while `MeshFootprint` is chosen.")
+        var Shape<epic_internal><getter(GetShape)><setter(SetShape)>:grid_sample_grass_exclusion_shape = external{}
+        GetShape<private><native>(:accessor)<transacts>:grid_sample_grass_exclusion_shape
+        SetShape<private><native>(:accessor, Value:grid_sample_grass_exclusion_shape)<transacts>:void
         @editable{EditorIgnoreAccessSpecifiers := true}
-        @display_name("Custom Outline")
-        @tool_tip("A closed outline in local centimeters. With points present, this replaces owner bounds and manual dimensions.")
+        @display_name("Shape")
+        @tool_tip("Mesh Footprint follows the outline of the visible meshes of this entity and everything below it, seen from above, and moves the grass up to their top. With no visible mesh there is no grass. Meshes that touch are followed as one shape, and up to eight separate pieces each get their own grass. Custom Outline uses the drawn outlines instead, one patch of grass each. They are kept when switching back to Mesh Footprint.")
+        @replicated("RepNotify")
+        var _Shape<private><native>:grid_sample_grass_exclusion_shape = grid_sample_grass_exclusion_shape.MeshFootprint
+        OnRep__Shape<native>():void
+
+        @editable{EditorIgnoreAccessSpecifiers := true}
+        @display_name("Custom Outlines")
+        @tool_tip("Closed outlines in local centimeters, used when Shape is Custom Outline. Each outline grows its own patch of grass. They start as a copy of the shapes the grass has at that moment.")
+        @replicated("RepNotify")
+        var _Outlines<private><native>:[]grid_sample_grass_outline = array{}
+        OnRep__Outlines<native>():void
+
+        # The single outline saved by older content. It is moved into the list above when the entity loads, and the editor does not show it.
+        @editable{EditorIgnoreAccessSpecifiers := true}
         @replicated("RepNotify")
         var _Outline<private><native>:grid_sample_grass_outline = grid_sample_grass_outline{}
         OnRep__Outline<native>():void
 
-        @doc("Fits an empty outline to descendant mesh bounds. Manual dimensions apply when no usable meshes exist.")
+        @doc("Used to fit a rectangle to the meshes below the entity, or to switch to a rectangle of a typed size.")
+        @deprecated{Message := "Grass takes its shape from its meshes or from custom outlines. This setting has no effect."}
         var UseOwnerBounds<epic_internal><getter(GetUseOwnerBounds)><setter(SetUseOwnerBounds)>:logic = external{}
         GetUseOwnerBounds<private><native>(:accessor)<transacts>:logic
         SetUseOwnerBounds<private><native>(:accessor, Value:logic)<transacts>:void
         @editable{EditorIgnoreAccessSpecifiers := true}
         @display_name("Use Owner Bounds")
-        @tool_tip("Fit the rectangle to the entity's meshes and their children. With no mesh bounds, use the manual dimensions.")
+        @tool_tip("No longer used. Grass takes its shape from its meshes or from custom outlines.")
         @replicated("RepNotify")
         var _UseOwnerBounds<private><native>:logic = true
         OnRep__UseOwnerBounds<native>():void
@@ -79,24 +97,26 @@ GridSampleGrass<epic_internal> := module:
         var _Enabled<private><native>:logic = true
         OnRep__Enabled<native>():void
 
-        @doc("Half the manual width in centimeters, before entity scale. Used when no outline or owner bounds apply.")
+        @doc("Used to be half the width of a rectangle of a typed size, in centimeters.")
+        @deprecated{Message := "Grass takes its shape from its meshes or from custom outlines. This setting has no effect."}
         var HalfWidthCm<epic_internal><getter(GetHalfWidthCm)><setter(SetHalfWidthCm)>:float = external{}
         GetHalfWidthCm<private><native>(:accessor)<transacts>:float
         SetHalfWidthCm<private><native>(:accessor, Value:float)<transacts>:void
         @editable{EditorIgnoreAccessSpecifiers := true}
         @display_name("Half Width (cm)")
-        @tool_tip("Half the local width. Entity and parent scale also affect the patch.")
+        @tool_tip("No longer used. Grass takes its shape from its meshes or from custom outlines.")
         @replicated("RepNotify")
         var _HalfWidthCm<private><native>:float = 10000.0
         OnRep__HalfWidthCm<native>():void
 
-        @doc("Half the manual depth in centimeters, before entity scale. Used when no outline or owner bounds apply.")
+        @doc("Used to be half the depth of a rectangle of a typed size, in centimeters.")
+        @deprecated{Message := "Grass takes its shape from its meshes or from custom outlines. This setting has no effect."}
         var HalfDepthCm<epic_internal><getter(GetHalfDepthCm)><setter(SetHalfDepthCm)>:float = external{}
         GetHalfDepthCm<private><native>(:accessor)<transacts>:float
         SetHalfDepthCm<private><native>(:accessor, Value:float)<transacts>:void
         @editable{EditorIgnoreAccessSpecifiers := true}
         @display_name("Half Depth (cm)")
-        @tool_tip("Half the local depth. Entity and parent scale also affect the patch.")
+        @tool_tip("No longer used. Grass takes its shape from its meshes or from custom outlines.")
         @replicated("RepNotify")
         var _HalfDepthCm<private><native>:float = 10000.0
         OnRep__HalfDepthCm<native>():void

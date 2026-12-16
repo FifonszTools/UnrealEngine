@@ -344,21 +344,7 @@ void grid_sample_grass_exclusion_component::GatherExclusion()
 		// A fade start that is not above the max gap does nothing, so it counts as 0 and changing it does not redo the exclusion.
 		Settings.FadeStartGapCm = (FMath::IsFinite(FadeStart) && FadeStart > Settings.MaxGroundGapCm) ? FadeStart : 0.0f;
 	}
-	Meshes.Reset();
-	for (const GridSampleGrassSceneGraph::FMeshObserver::FMeshSubscription& Entry : MeshObserver.GetMeshes())
-	{
-		// Hidden helpers such as collision boxes do not count, the shape follows what can be seen.
-		if (mesh_component* Mesh = Entry.Mesh.Get(); Mesh && Mesh->IsInScene() && Mesh->IsEnabled() && Mesh->IsVisible())
-		{
-			FBoundedBox Bounds;
-			Mesh->GetBoundedLocalBox(Bounds);
-			const FTransform Transform = Mesh->GetRenderTransform();
-			if (Bounds.bValid && !Transform.ContainsNaN())
-			{
-				Meshes.Add({Cast<UStaticMesh>(Mesh->GetUEAsset()), FBoundedBox::ToFBox(Bounds), Transform});
-			}
-		}
-	}
+	MeshObserver.GatherVisibleMeshes(Meshes);
 	if (HasCustomOutlineShape())
 	{
 		TArray<FVector2D> OutlinePoints;
