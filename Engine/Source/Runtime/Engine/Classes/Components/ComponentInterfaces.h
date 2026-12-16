@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "PrimitiveComponentId.h"
 #include "Templates/RefCounting.h"
 #include "Templates/Function.h"
@@ -18,11 +19,14 @@ class UStreamableRenderAsset;
 class USkinnedAsset;
 class FPrimitiveSceneProxy;
 class FSkeletalMeshObject;
+class FSkinWeightVertexBuffer;
+struct FReferenceSkeleton;
 class UMaterialInterface;
 class HHitProxy;
 class FStreamingTextureLevelContext;
 struct FRenderAssetOwnerStreamingState;
 struct FStreamingRenderAssetPrimitiveInfo;
+namespace UE::Anim { struct FMeshAttributeContainer; }
 
 struct FPrimitiveLODStats
 {
@@ -246,6 +250,28 @@ public:
 	virtual int32 GetRenderLODIndex() const
 	{
 		return INDEX_NONE;
+	}
+	// Animation attributes of the pose the host renders, or null when the host has none. Not pure so existing hosts compile.
+	virtual const UE::Anim::FMeshAttributeContainer* GetCustomAttributes() const
+	{
+		return nullptr;
+	}
+	// Skin weights the host renders this LOD with (its own override weights or the mesh's), or null when it does not know.
+	// Not pure so existing hosts compile.
+	virtual const FSkinWeightVertexBuffer* GetSkinWeightBuffer(int32 LODIndex) const
+	{
+		return nullptr;
+	}
+
+	/**
+	 * Component space transforms of the pose the host renders.
+	 * Returns the host's own transforms, or a view of OutScratchTransforms when it assembles them for InRefSkeleton (leader pose).
+	 * The count can differ from InRefSkeleton, so callers check it. Valid on the game thread for the current frame.
+	 * Not pure so existing hosts compile. The default returns no transforms.
+	 */
+	virtual TConstArrayView<FTransform> GetPoseComponentSpaceTransforms(const FReferenceSkeleton& InRefSkeleton, TArray<FTransform>& OutScratchTransforms) const
+	{
+		return {};
 	}
 
 	virtual IPrimitiveComponent* GetPrimitiveComponentInterface() = 0;

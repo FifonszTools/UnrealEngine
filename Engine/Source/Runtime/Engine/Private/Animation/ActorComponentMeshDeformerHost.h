@@ -12,6 +12,9 @@ namespace UE::MeshDeformer::Private
 	{
 	public:
 		virtual void ForEachBindingCandidate(UObject* InHost, TFunctionRef<EIteration(UObject*)> InFunction) const override;
+		virtual void MarkRenderDynamicDataDirty(UObject* InHost) const override;
+		virtual bool GetWorldTransform(const UObject* InObject, FTransform& OutTransform) const override;
+		virtual bool HasMeshDeformer(const UObject* InHost, int32 LODIndex) const override;
 
 		// Stateless, so every actor component shares this instance.
 		static FActorComponentMeshDeformerHost& Get();

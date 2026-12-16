@@ -595,10 +595,11 @@ void UOptimusDeformerInstance::SetupFromDeformer(UOptimusDeformer* InDeformer)
 				PrimitiveComponent->MarkRenderStateDirty();
 			}
 		}
-		// Dirty dynamic data is an actor component mechanism; other hosts send their dynamic data themselves (cast-audit.md).
-		if (UActorComponent* HostComponent = Cast<UActorComponent>(HostObject))
+		// Actor components send their dynamic render data only when it is marked dirty.
+		// Other hosts decide through their IMeshDeformerHost.
+		if (const IMeshDeformerHost* MeshDeformerHost = TComponentInterfaceProvider<IMeshDeformerHost>::Provides(HostObject))
 		{
-			HostComponent->MarkRenderDynamicDataDirty();
+			MeshDeformerHost->MarkRenderDynamicDataDirty(HostObject);
 		}
 	}
 }

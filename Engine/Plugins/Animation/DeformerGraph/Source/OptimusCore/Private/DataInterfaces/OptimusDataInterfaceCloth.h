@@ -13,7 +13,6 @@
 class FClothDataInterfaceParameters;
 class FSceneInterface;
 class FSkeletalMeshObject;
-class USkinnedMeshComponent;
 
 /** Compute Framework Data Interface for reading cloth data. */
 UCLASS(MinimalAPI, Category = ComputeFramework)
@@ -51,7 +50,8 @@ class UOptimusClothDataProvider : public UComputeDataProvider
 	GENERATED_BODY()
 
 public:
-	TWeakObjectPtr<USkinnedMeshComponent> SkinnedMesh = nullptr;
+	// The binding object. Its IPrimitiveComponent and ISkinnedMeshComponent describe the simulated mesh.
+	TWeakObjectPtr<UObject> SkinnedMesh = nullptr;
 
 	//~ Begin UComputeDataProvider Interface
 	FComputeDataProviderRenderProxy* GetRenderProxy() override;
@@ -61,7 +61,7 @@ public:
 class FOptimusClothDataProviderProxy : public FComputeDataProviderRenderProxy
 {
 public:
-	FOptimusClothDataProviderProxy(USkinnedMeshComponent* SkinnedMeshComponent);
+	FOptimusClothDataProviderProxy(UObject* InBindingObject);
 
 	//~ Begin FComputeDataProviderRenderProxy Interface
 	bool IsValid(FValidationData const& InValidationData) const override;

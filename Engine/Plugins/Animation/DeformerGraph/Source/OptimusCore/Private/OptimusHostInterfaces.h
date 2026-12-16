@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Animation/MeshDeformerHost.h"
 #include "Components/ComponentInterfaces.h"
 
 class UObject;
@@ -22,5 +23,11 @@ namespace Optimus
 	inline ISkinnedMeshComponent* GetSkinnedMesh(UObject* InBindingObject)
 	{
 		return InBindingObject ? TComponentInterfaceProvider<ISkinnedMeshComponent>::Provides(InBindingObject) : nullptr;
+	}
+
+	// The IMeshDeformerHost the component interface registry resolves for InObject, or null when it has none (or InObject is null).
+	inline IMeshDeformerHost* GetMeshDeformerHost(UObject* InObject)
+	{
+		return InObject ? TComponentInterfaceProvider<IMeshDeformerHost>::Provides(InObject) : nullptr;
 	}
 }

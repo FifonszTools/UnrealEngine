@@ -15,6 +15,7 @@
 #include "ComputeFramework/ShaderParameterMetadataAllocation.h"
 #include "Animation/BuiltInAttributeTypes.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "OptimusHostInterfaces.h"
 #include "ShaderParameterMetadataBuilder.h"
 #include "ComputeFramework/ComputeMetadataBuilder.h"
 #include "StructUtils/UserDefinedStruct.h"
@@ -436,7 +437,7 @@ void UOptimusAnimAttributeDataInterface::GetShaderHash(FString& InOutKey) const
 UComputeDataProvider* UOptimusAnimAttributeDataInterface::CreateDataProvider(TObjectPtr<UObject> InBinding, uint64 InInputMask, uint64 InOutputMask) const
 {
 	UOptimusAnimAttributeDataProvider* Provider = NewObject<UOptimusAnimAttributeDataProvider>();
-	Provider->Init(Cast<USkeletalMeshComponent>(InBinding), AttributeArray.InnerArray);
+	Provider->Init(InBinding, AttributeArray.InnerArray);
 	return Provider;
 }
 
@@ -563,11 +564,13 @@ FOptimusAnimAttributeRuntimeData::FOptimusAnimAttributeRuntimeData(
 }
 
 void UOptimusAnimAttributeDataProvider::Init(
-	USkeletalMeshComponent* InSkeletalMesh,
+	UObject* InSkeletalMesh,
 	const TArray<FOptimusAnimAttributeDescription>& InAttributeArray
 	)
 {
 	SkeletalMesh = InSkeletalMesh;
+	const ISkinnedMeshComponent* SkinnedMeshInterface = Optimus::GetSkinnedMesh(InSkeletalMesh);
+	const USkinnedAsset* SkinnedAsset = SkinnedMeshInterface ? SkinnedMeshInterface->GetSkinnedAsset() : nullptr;
 
 	// Convert description to runtime data
 	for (const FOptimusAnimAttributeDescription& Attribute : InAttributeArray)
@@ -579,11 +582,11 @@ void UOptimusAnimAttributeDataProvider::Init(
 	{
 		// Skip this step in case that there is no skeletal mesh, this can happen if
 		// the preview scene does not have a preview mesh assigned
-		if (SkeletalMesh.IsValid() && SkeletalMesh->GetSkeletalMeshAsset())
+		if (SkinnedAsset)
 		{
 			if (Attribute.BoneName != NAME_None)
 			{
-				Attribute.CachedBoneIndex = SkeletalMesh->GetSkeletalMeshAsset()->GetRefSkeleton().FindBoneIndex(Attribute.BoneName);
+				Attribute.CachedBoneIndex = SkinnedAsset->GetRefSkeleton().FindBoneIndex(Attribute.BoneName);
 			}
 			else
 			{
@@ -634,10 +637,9 @@ FComputeDataProviderRenderProxy* UOptimusAnimAttributeDataProvider::GetRenderPro
 	
 	const FOptimusDataTypeRegistry& Registry = FOptimusDataTypeRegistry::Get();
 	
-	// A host that is not a skeletal mesh component (a Scene Graph mesh) has no attributes, so every attribute takes its default value.
-	// TODO: Reject such hosts when the deformer binds them, once data interfaces can check what they need from the host.
-	const USkeletalMeshComponent* SkeletalMeshComponent = SkeletalMesh.Get();
-	const UE::Anim::FMeshAttributeContainer* AttributeContainer = SkeletalMeshComponent ? &SkeletalMeshComponent->GetCustomAttributes() : nullptr;
+	// A host without attributes (or a binding that is gone) gets the default values.
+	const ISkinnedMeshComponent* SkinnedMeshInterface = Optimus::GetSkinnedMesh(SkeletalMesh.Get());
+	const UE::Anim::FMeshAttributeContainer* AttributeContainer = SkinnedMeshInterface ? SkinnedMeshInterface->GetCustomAttributes() : nullptr;
 	
 	for (int32 Index = 0; Index < AttributeRuntimeData.Num(); ++Index)
 	{

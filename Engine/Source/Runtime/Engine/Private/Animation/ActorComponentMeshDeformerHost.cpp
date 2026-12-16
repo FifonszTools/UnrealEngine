@@ -4,6 +4,8 @@
 #include "Animation/ActorComponentMeshDeformerHost.h"
 
 #include "Components/ActorComponent.h"
+#include "Components/SceneComponent.h"
+#include "Components/SkinnedMeshComponent.h"
 #include "GameFramework/Actor.h"
 
 namespace UE::MeshDeformer::Private
@@ -27,6 +29,34 @@ namespace UE::MeshDeformer::Private
 				return;
 			}
 		}
+	}
+
+	void FActorComponentMeshDeformerHost::MarkRenderDynamicDataDirty(UObject* InHost) const
+	{
+		if (UActorComponent* HostComponent = Cast<UActorComponent>(InHost))
+		{
+			HostComponent->MarkRenderDynamicDataDirty();
+		}
+	}
+
+	bool FActorComponentMeshDeformerHost::GetWorldTransform(const UObject* InObject, FTransform& OutTransform) const
+	{
+		if (const USceneComponent* SceneComponent = Cast<USceneComponent>(InObject))
+		{
+			OutTransform = SceneComponent->GetComponentTransform();
+			return true;
+		}
+		return false;
+	}
+
+	bool FActorComponentMeshDeformerHost::HasMeshDeformer(const UObject* InHost, int32 LODIndex) const
+	{
+		// Only skinned mesh components know which LODs run their deformer.
+		if (const USkinnedMeshComponent* SkinnedMeshComponent = Cast<USkinnedMeshComponent>(InHost))
+		{
+			return SkinnedMeshComponent->HasMeshDeformer(LODIndex);
+		}
+		return true;
 	}
 
 	FActorComponentMeshDeformerHost& FActorComponentMeshDeformerHost::Get()

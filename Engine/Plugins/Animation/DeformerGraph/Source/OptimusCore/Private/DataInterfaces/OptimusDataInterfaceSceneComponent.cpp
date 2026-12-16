@@ -96,11 +96,10 @@ FOptimusSceneComponentDataProviderProxy::FOptimusSceneComponentDataProviderProxy
 		bIsValid = true;
 		WorldTransform = PrimitiveComponent->GetTransform();
 	}
-	// A scene component that is not a primitive has no component interface.
-	else if (const USceneComponent* SceneComponent = Cast<USceneComponent>(InBindingObject))
+	// Objects without IPrimitiveComponent, such as a scene component that is not a primitive, report it through their deformer host.
+	else if (const IMeshDeformerHost* MeshDeformerHost = Optimus::GetMeshDeformerHost(InBindingObject))
 	{
-		bIsValid = true;
-		WorldTransform = SceneComponent->GetComponentTransform();
+		bIsValid = MeshDeformerHost->GetWorldTransform(InBindingObject, WorldTransform);
 	}
 }
 

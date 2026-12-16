@@ -13,7 +13,6 @@
 
 #define UE_API OPTIMUSCORE_API
 
-class USkeletalMeshComponent;
 class UOptimusValueContainer;
 class FRDGBuilder;
 class FRDGBuffer;
@@ -201,11 +200,12 @@ public:
 	UOptimusAnimAttributeDataProvider() = default;
 	
 	void Init(
-		USkeletalMeshComponent* InSkeletalMesh,
+		UObject* InSkeletalMesh,
 		const TArray<FOptimusAnimAttributeDescription>& InAttributeArray
 	);
 	
-	TWeakObjectPtr<USkeletalMeshComponent> SkeletalMesh = nullptr;
+	// The binding object. Its ISkinnedMeshComponent provides the skeleton and the attributes.
+	TWeakObjectPtr<UObject> SkeletalMesh = nullptr;
 
 	TArray<FOptimusAnimAttributeRuntimeData> AttributeRuntimeData;
 

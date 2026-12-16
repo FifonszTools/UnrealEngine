@@ -22,6 +22,7 @@
 #include "Misc/App.h"
 #include "Misc/AutomationTest.h"
 #include "OptimusHelpers.h"
+#include "OptimusHostInterfaces.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/TextBuffer.h"
 #include "OptimusComputeGraph.h"
@@ -38,6 +39,7 @@
 #include "StateStream/StateStreamGameInterface.h"
 #include "Tests/AutomationCommon.h"
 #include "Tests/OptimusComponentSourceTestTypes.h"
+#include "UObject/Package.h"
 #include "UObject/UnrealType.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOptimusSkinnedMeshComponentSourceRenderLodTest, "System.Plugins.DeformerGraph.ComponentSource.SkinnedMeshUsesRenderLOD",
@@ -384,6 +386,41 @@ bool FOptimusSkinnedMeshComponentSourceObjectApiTest::RunTest(const FString& Par
 		TestEqual(*FString::Printf(TEXT("One count per section for %s"), *Domain.ToString()), ObjectCounts.Num(), NumSections);
 		TestTrue(*FString::Printf(TEXT("Object and component counts match for %s"), *Domain.ToString()), ObjectCounts == ComponentCounts);
 	}
+
+	// Skin weight profile requests ask the deformer host which LODs run a deformer.
+	const IMeshDeformerHost* DeformerHost = Optimus::GetMeshDeformerHost(Component);
+	if (!TestNotNull(TEXT("A skeletal mesh component has a mesh deformer host"), DeformerHost))
+	{
+		return false;
+	}
+	auto CheckHasMeshDeformer = [this, Component, SkeletalMesh, DeformerHost](const TCHAR* InCase)
+	{
+		for (int32 LODIndex = 0; LODIndex < SkeletalMesh->GetLODNum(); ++LODIndex)
+		{
+			TestEqual(*FString::Printf(TEXT("%s: the actor host reports whether LOD %d runs a mesh deformer"), InCase, LODIndex),
+				DeformerHost->HasMeshDeformer(Component, LODIndex), Component->HasMeshDeformer(LODIndex));
+		}
+	};
+	CheckHasMeshDeformer(TEXT("No deformer"));
+	TestFalse(TEXT("No deformer runs at LOD 0"), DeformerHost->HasMeshDeformer(Component, 0));
+	Component->SetMeshDeformer(NewObject<UOptimusDeformer>(GetTransientPackage(), NAME_None, RF_Transient));
+	CheckHasMeshDeformer(TEXT("With a deformer"));
+	TestTrue(TEXT("The deformer runs at LOD 0"), DeformerHost->HasMeshDeformer(Component, 0));
+	Component->SetMeshDeformer(nullptr);
+
+	// Anim attribute providers read the attributes of the pose through the interface.
+	TestTrue(TEXT("The actor interface reports the component's anim attributes"),
+		Component->GetSkinnedMeshComponentInterface()->GetCustomAttributes() == &Component->GetCustomAttributes());
+
+	// The advanced skeleton provider reads the pose and the rendered weights through the interface.
+	const ISkinnedMeshComponent* SkinnedMeshInterface = Component->GetSkinnedMeshComponentInterface();
+	TArray<FTransform> ScratchTransforms;
+	const TConstArrayView<FTransform> PoseTransforms = SkinnedMeshInterface->GetPoseComponentSpaceTransforms(SkeletalMesh->GetRefSkeleton(), ScratchTransforms);
+	TestTrue(TEXT("The actor interface reports the component space transforms without copying them"),
+		PoseTransforms.GetData() == Component->GetComponentSpaceTransforms().GetData()
+		&& PoseTransforms.Num() == Component->GetComponentSpaceTransforms().Num()
+		&& ScratchTransforms.IsEmpty());
+	TestTrue(TEXT("The actor interface reports the rendered skin weights"), SkinnedMeshInterface->GetSkinWeightBuffer(0) == Component->GetSkinWeightBuffer(0));
 	return true;
 }
 

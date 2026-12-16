@@ -223,7 +223,8 @@ class UOptimusAdvancedSkeletonDataProvider :
 public:
 	void SetDeformerInstance(UOptimusDeformerInstance* InInstance) override;
 	
-	TWeakObjectPtr<USkeletalMeshComponent> SkeletalMesh = nullptr;
+	// The binding object. Its ISkinnedMeshComponent and IPrimitiveComponent provide the pose, weights and render state.
+	TWeakObjectPtr<UObject> SkeletalMesh = nullptr;
 
 	TArray<FOptimusAnimAttributeBufferRuntimeData> AttributeBufferRuntimeData;
 
@@ -250,7 +251,7 @@ public:
 
 	void Init(
 		const UOptimusAdvancedSkeletonDataInterface* InDataInterface,
-		USkeletalMeshComponent* InSkeletalMesh
+		UObject* InSkeletalMesh
 	);
 
 	/**

@@ -16,5 +16,8 @@ public:
 	virtual FSkeletalMeshObject* GetMeshObject() const override;
 	virtual int32 GetPredictedLODLevel() const override;
 	virtual int32 GetRenderLODIndex() const override;
+	virtual const UE::Anim::FMeshAttributeContainer* GetCustomAttributes() const override;
+	virtual const FSkinWeightVertexBuffer* GetSkinWeightBuffer(int32 LODIndex) const override;
+	virtual TConstArrayView<FTransform> GetPoseComponentSpaceTransforms(const FReferenceSkeleton& InRefSkeleton, TArray<FTransform>& OutScratchTransforms) const override;
 	virtual IPrimitiveComponent* GetPrimitiveComponentInterface() override;
 };

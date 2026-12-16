@@ -21,7 +21,6 @@ class FShaderParametersMetadata;
 class FShaderParametersMetadataBuilder;
 struct FShaderValueTypeHandle;
 class UActorComponent;
-class USkeletalMeshComponent;
 class FSkeletalMeshLODRenderData;
 class FSkeletalMeshObject;
 struct FSkinWeightVertexBufferInfo;
@@ -182,13 +181,17 @@ namespace Optimus
 	/** Returns true when the LOD contains the profile but its weights haven't loaded yet. False for NAME_None and for a LOD without the profile, which reads the regular skin weights. */
 	bool IsSkinWeightProfileLoading(const FSkeletalMeshLODRenderData& InLODRenderData, FName InSkinWeightProfile);
 	
-	void RequestSkinWeightProfileForDeformer(USkeletalMeshComponent* InSkeletalMeshComponent, FName InSkinWeightProfile, TOptional<int32> InLOD = {});
+	/**
+	 * Request the skin weight profile for the LODs of a host that run a mesh deformer (only InLOD when set).
+	 * The host reaches its mesh object, asset and world through the component interface registry. Hosts without ISkinnedMeshComponent are ignored.
+	 */
+	void RequestSkinWeightProfileForDeformer(UObject* InHost, FName InSkinWeightProfile, TOptional<int32> InLOD = {});
 
 	/**
-	 * Resolves the skin weight buffer a deformer should bind for a LOD. A profile explicitly requested by the data interface
-	 * takes precedence; otherwise the mesh object's resolved buffer is used so the component's active skin weight profile /
-	 * override weights are respected, falling back to the LOD render data buffer for mesh objects that don't provide one.
-	 * If no buffer can be found, the returned InputWeightStreamSRV is invalid; it is up to the caller to handle that.
+	 * Resolves the skin weight buffer a deformer should bind for a LOD. A profile explicitly requested by the data interface takes precedence.
+	 * Otherwise the mesh object's resolved buffer is used so the component's active skin weight profile / override weights are respected,
+	 * falling back to the LOD render data buffer for mesh objects that don't provide one.
+	 * If no buffer can be found, the returned InputWeightStreamSRV is invalid. It is up to the caller to handle that.
 	 */
 	OPTIMUSCORE_API FSkinWeightVertexBufferInfo GetSkinWeightBufferInfo(const FSkeletalMeshObject& InMeshObject, int32 InLodIndex, const FSkeletalMeshLODRenderData& InLodRenderData, FName InSkinWeightProfile = NAME_None);
 }

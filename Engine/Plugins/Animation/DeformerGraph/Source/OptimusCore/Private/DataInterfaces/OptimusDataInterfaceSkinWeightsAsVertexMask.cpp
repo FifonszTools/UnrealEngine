@@ -189,9 +189,7 @@ void UOptimusSkinWeightsAsVertexMaskDataProvider::Init(const UOptimusSkinWeights
 
 void UOptimusSkinWeightsAsVertexMaskDataProvider::RequestSkinWeightProfile(TOptional<int32> InLOD) const
 {
-	// Skin weight profile requests are a skeletal mesh component feature with no component interface yet. Other hosts read
-	// the weights their mesh object binds.
-	Optimus::RequestSkinWeightProfileForDeformer(Cast<USkeletalMeshComponent>(SkeletalMesh.Get()), SkinWeightProfile, InLOD);
+	Optimus::RequestSkinWeightProfileForDeformer(SkeletalMesh.Get(), SkinWeightProfile, InLOD);
 }
 
 FComputeDataProviderRenderProxy* UOptimusSkinWeightsAsVertexMaskDataProvider::GetRenderProxy()
@@ -419,22 +417,24 @@ FComputeDataProviderRenderProxy* UOptimusSkinWeightsAsVertexMaskDataProvider::Ge
 					{
 						if (WeakThis.IsValid())
 						{
-							// Editor-only debug draw reads the component space bone transforms, which only skeletal mesh components expose.
-							USkeletalMeshComponent* Mesh = Cast<USkeletalMeshComponent>(WeakThis->SkeletalMesh.Get());
-							ISkinnedMeshComponent* SkinnedMeshInterface = Mesh ? Mesh->GetSkinnedMeshComponentInterface() : nullptr;
-							if (USkinnedAsset* SkinnedAsset = SkinnedMeshInterface ? SkinnedMeshInterface->GetSkinnedAsset() : nullptr)
+							const ISkinnedMeshComponent* SkinnedMeshInterface = Optimus::GetSkinnedMesh(WeakThis->SkeletalMesh.Get());
+							const IPrimitiveComponent* PrimitiveComponent = SkinnedMeshInterface ? SkinnedMeshInterface->GetPrimitiveComponentInterface() : nullptr;
+							const USkinnedAsset* SkinnedAsset = SkinnedMeshInterface ? SkinnedMeshInterface->GetSkinnedAsset() : nullptr;
+							if (SkinnedAsset && PrimitiveComponent)
 							{
 								const FReferenceSkeleton& RefSkeleton = SkinnedAsset->GetRefSkeleton();
-								const TArray<FTransform>& CurrentComponentSpaceBoneMatrix = Mesh->GetComponentSpaceTransforms();
+								TArray<FTransform> ScratchTransforms;
+								const TConstArrayView<FTransform> CurrentComponentSpaceBoneMatrix = SkinnedMeshInterface->GetPoseComponentSpaceTransforms(RefSkeleton, ScratchTransforms);
+								const FTransform ComponentTransform = PrimitiveComponent->GetTransform();
 
 								for (int32 Index = 0; Index < CurrentComponentSpaceBoneMatrix.Num(); Index++)
 								{
 									int32 ParentIndex = RefSkeleton.GetParentIndex(Index);
 									if (ParentIndex != INDEX_NONE && WeakThis->CachedSelectedBones.Contains(ParentIndex))
 									{
-										const FTransform& Child = CurrentComponentSpaceBoneMatrix[Index] * Mesh->GetComponentTransform();
-										const FTransform& Parent = CurrentComponentSpaceBoneMatrix[ParentIndex] * Mesh->GetComponentTransform();
-										DrawDebugLine(Mesh->GetWorld(), Child.GetLocation(), Parent.GetLocation(), WeakThis->DebugDrawColor, false, -1, SDPG_Foreground);
+										const FTransform& Child = CurrentComponentSpaceBoneMatrix[Index] * ComponentTransform;
+										const FTransform& Parent = CurrentComponentSpaceBoneMatrix[ParentIndex] * ComponentTransform;
+										DrawDebugLine(PrimitiveComponent->GetWorld(), Child.GetLocation(), Parent.GetLocation(), WeakThis->DebugDrawColor, false, -1, SDPG_Foreground);
 									}
 								}
 							}

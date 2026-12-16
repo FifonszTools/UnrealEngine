@@ -4,6 +4,7 @@
 #include "Animation/MeshDeformerHost.h"
 #include "Components/SceneComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/TimelineComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Misc/AutomationTest.h"
@@ -63,6 +64,17 @@ bool FMeshDeformerHostActorComponentCandidatesTest::RunTest(const FString& Param
 		return EIteration::Break;
 	});
 	TestEqual(TEXT("Break stops the enumeration"), NumVisited, 1);
+
+	// A scene component that is not a primitive reports its transform through the host.
+	Root->SetWorldLocation(FVector(10.0, 20.0, 30.0));
+	FTransform RootTransform;
+	TestTrue(TEXT("A scene component reports a world transform"), Host->GetWorldTransform(Root, RootTransform));
+	TestTrue(TEXT("The reported transform is the component transform"), RootTransform.Equals(Root->GetComponentTransform()));
+
+	// A component without a transform reports none.
+	UActorComponent* PlainComponent = NewObject<UTimelineComponent>(GetTransientPackage(), NAME_None, RF_Transient);
+	FTransform PlainTransform;
+	TestFalse(TEXT("A component that is not a scene component reports no world transform"), Host->GetWorldTransform(PlainComponent, PlainTransform));
 
 	// A component without an owning actor has nothing to bind against besides itself.
 	USkeletalMeshComponent* OrphanMesh = NewObject<USkeletalMeshComponent>(GetTransientPackage(), NAME_None, RF_Transient);

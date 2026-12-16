@@ -102,11 +102,10 @@ FComputeDataProviderRenderProxy* UOptimusSceneDataProvider::GetRenderProxy()
 
 FOptimusSceneDataProviderProxy::FOptimusSceneDataProviderProxy(UObject* InBindingObject)
 {
-	bIsValid = InBindingObject != nullptr;
-
-	// Hosts that are not components report their world and scene through IPrimitiveComponent. A plain scene component
-	// has no primitive interface and reads them from its world, as before.
+	// Hosts that are not components report their world and scene through IPrimitiveComponent.
+	// Objects without it, such as a scene component that is not a primitive, are valid through their deformer host and read them from their world.
 	const IPrimitiveComponent* PrimitiveComponent = Optimus::GetPrimitive(InBindingObject);
+	bIsValid = PrimitiveComponent != nullptr || Optimus::GetMeshDeformerHost(InBindingObject) != nullptr;
 	UWorld* World = PrimitiveComponent ? PrimitiveComponent->GetWorld() : (bIsValid ? InBindingObject->GetWorld() : nullptr);
 	FSceneInterface* Scene = PrimitiveComponent ? PrimitiveComponent->GetScene() : (World ? World->Scene : nullptr);
 

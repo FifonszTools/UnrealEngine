@@ -22,6 +22,8 @@
 #include "ComputeFramework/ComputeMetadataBuilder.h"
 #include "ComputeFramework/ShaderParameterMetadataAllocation.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/SkinnedMeshComponent.h"
+#include "OptimusHostInterfaces.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(OptimusDataInterfaceAdvancedSkeleton)
 
@@ -478,7 +480,10 @@ FOptimusAnimAttributeBufferRuntimeData::FOptimusAnimAttributeBufferRuntimeData(c
 UComputeDataProvider* UOptimusAdvancedSkeletonDataInterface::CreateDataProvider(TObjectPtr<UObject> InBinding, uint64 InInputMask, uint64 InOutputMask) const
 {
 	UOptimusAdvancedSkeletonDataProvider* Provider = NewObject<UOptimusAdvancedSkeletonDataProvider>();
-	Provider->Init(this, Cast<USkeletalMeshComponent>(InBinding));
+	// Among skinned mesh components only skeletal mesh components have the pose and weights this interface reads.
+	// TODO: Replace this class check with a check of what the host provides (pose and skin weights).
+	const bool bIsUnsupportedComponent = InBinding && InBinding->IsA<USkinnedMeshComponent>() && !InBinding->IsA<USkeletalMeshComponent>();
+	Provider->Init(this, bIsUnsupportedComponent ? nullptr : InBinding.Get());
 	return Provider;
 }
 void FOptimusBoneTransformBuffer::SetData(FSkeletalMeshLODRenderData const& InLodRenderData, const TArray<FTransform>& InBoneTransforms, bool bUnifiedBoneMap)
@@ -546,7 +551,7 @@ void UOptimusAdvancedSkeletonDataProvider::SetDeformerInstance(UOptimusDeformerI
 	WeakDeformerInstance = InInstance;
 }
 
-void UOptimusAdvancedSkeletonDataProvider::Init(const UOptimusAdvancedSkeletonDataInterface* InDataInterface, USkeletalMeshComponent* InSkeletalMesh)
+void UOptimusAdvancedSkeletonDataProvider::Init(const UOptimusAdvancedSkeletonDataInterface* InDataInterface, UObject* InSkeletalMesh)
 {
 	WeakDataInterface = InDataInterface;
 	bEnableLayeredSkinning = InDataInterface->bEnableLayeredSkinning;
@@ -609,6 +614,12 @@ bool UOptimusAdvancedSkeletonDataProvider::ComputeBoneTransformsForLayeredSkinni
 	const FSkinWeightVertexBuffer& InComponentSkinWeights,
 	const FReferenceSkeleton& InRefSkeleton)
 {
+	const ISkinnedMeshComponent* SkinnedMeshInterface = Optimus::GetSkinnedMesh(SkeletalMesh.Get());
+	if (!SkinnedMeshInterface)
+	{
+		return false;
+	}
+
 	// The deformer's render state revision only follows its own host's weights, so another bound component's weights are read on every use.
 	const UOptimusDeformerInstance* DeformerInstance = WeakDeformerInstance.Get();
 	const bool bRevisionTracksWeights = DeformerInstance && DeformerInstance->GetHost() == SkeletalMesh.Get();
@@ -713,53 +724,8 @@ bool UOptimusAdvancedSkeletonDataProvider::ComputeBoneTransformsForLayeredSkinni
 		}
 	}
 	
-	// A leader pose follower has no transforms of its own, so it poses like its skinning does.
-	// Through the leader bone map, a mapped bone takes the leader's transform and a bone hidden on the leader collapses onto its parent.
-	// Unmapped bones and bones outside the leader's valid mesh pose compose their ref pose onto the parent.
-	// Parents precede children, so the parent is always filled.
-	const USkinnedMeshComponent* LeaderPoseComponent = SkeletalMesh->LeaderPoseComponent.Get();
-	const TArray<int32>& LeaderBoneMap = SkeletalMesh->GetLeaderBoneMap();
-	const bool bMapLeaderPose = LeaderPoseComponent && LeaderBoneMap.Num() == InRefSkeleton.GetNum();
-	TArray<FTransform> FollowerComponentSpaceTransforms;
-	if (bMapLeaderPose)
-	{
-		const TArray<FTransform>& LeaderComponentSpaceTransforms = LeaderPoseComponent->GetComponentSpaceTransforms();
-		const TArray<uint8>& LeaderBoneVisibilityStates = LeaderPoseComponent->GetBoneVisibilityStates();
-		const TBitArray<>& LeaderValidMeshPose = LeaderPoseComponent->GetValidMeshPoseTransforms();
-		const bool bCheckLeaderValidMeshPose = UE::Anim::bUseSafeMeshPoseIndices && !LeaderValidMeshPose.IsEmpty();
-#if !UE_BUILD_SHIPPING
-		const bool bForceShowHiddenBones = GSkinnedMeshForceShowHiddenBones;
-#else
-		const bool bForceShowHiddenBones = false;
-#endif
-		FollowerComponentSpaceTransforms.SetNumUninitialized(InRefSkeleton.GetNum());
-		for (int32 BoneIndex = 0; BoneIndex < FollowerComponentSpaceTransforms.Num(); ++BoneIndex)
-		{
-			const int32 LeaderBoneIndex = LeaderBoneMap[BoneIndex];
-			const int32 ParentIndex = InRefSkeleton.GetParentIndex(BoneIndex);
-			const bool bLeaderBoneHasValidPose = !bCheckLeaderValidMeshPose || (LeaderValidMeshPose.IsValidIndex(LeaderBoneIndex) && LeaderValidMeshPose[LeaderBoneIndex]);
-			if (!LeaderComponentSpaceTransforms.IsValidIndex(LeaderBoneIndex) || !bLeaderBoneHasValidPose)
-			{
-				const FTransform& RefBoneTransform = InitialBoneSpaceTransforms[BoneIndex];
-				FollowerComponentSpaceTransforms[BoneIndex] = ParentIndex != INDEX_NONE ? RefBoneTransform * FollowerComponentSpaceTransforms[ParentIndex] : RefBoneTransform;
-				continue;
-			}
-
-			const bool bIsLeaderBoneHidden = !bForceShowHiddenBones && LeaderBoneVisibilityStates.IsValidIndex(LeaderBoneIndex) && LeaderBoneVisibilityStates[LeaderBoneIndex] != BVS_Visible;
-			if (bIsLeaderBoneHidden && ParentIndex != INDEX_NONE)
-			{
-				FTransform HiddenBoneTransform = FollowerComponentSpaceTransforms[ParentIndex];
-				HiddenBoneTransform.SetScale3D(FVector::ZeroVector);
-				FollowerComponentSpaceTransforms[BoneIndex] = HiddenBoneTransform;
-				continue;
-			}
-
-			FollowerComponentSpaceTransforms[BoneIndex] = LeaderComponentSpaceTransforms[LeaderBoneIndex];
-		}
-	}
-
-	const USkinnedMeshComponent* PoseComponent = LeaderPoseComponent ? LeaderPoseComponent : SkeletalMesh.Get();
-	const TArray<FTransform>& CurrentComponentSpaceBoneMatrix = bMapLeaderPose ? FollowerComponentSpaceTransforms : PoseComponent->GetComponentSpaceTransforms();
+	TArray<FTransform> ScratchTransforms;
+	const TConstArrayView<FTransform> CurrentComponentSpaceBoneMatrix = SkinnedMeshInterface->GetPoseComponentSpaceTransforms(InRefSkeleton, ScratchTransforms);
 	if (CurrentComponentSpaceBoneMatrix.Num() != InRefSkeleton.GetNum())
 	{
 		return false;
@@ -808,7 +774,9 @@ FComputeDataProviderRenderProxy* UOptimusAdvancedSkeletonDataProvider::GetRender
 {
 	FOptimusAdvancedSkeletonDataProviderProxy* Proxy = new FOptimusAdvancedSkeletonDataProviderProxy();
 
-	if (SkeletalMesh.IsValid() && SkeletalMesh->MeshObject)
+	const ISkinnedMeshComponent* SkinnedMeshInterface = Optimus::GetSkinnedMesh(SkeletalMesh.Get());
+	const IPrimitiveComponent* PrimitiveComponent = SkinnedMeshInterface ? SkinnedMeshInterface->GetPrimitiveComponentInterface() : nullptr;
+	if (SkinnedMeshInterface && PrimitiveComponent && SkinnedMeshInterface->GetMeshObject())
 	{
 		const UOptimusAdvancedSkeletonDataInterface* DataInterface = WeakDataInterface.Get();
 		UOptimusDeformerInstance* DeformerInstance = WeakDeformerInstance.Get();
@@ -831,9 +799,17 @@ FComputeDataProviderRenderProxy* UOptimusAdvancedSkeletonDataProvider::GetRender
 			}
 		}
 		
-		FSkeletalMeshObject* SkeletalMeshObject = SkeletalMesh->MeshObject;
-		const int32 LodIndex = FMath::Max(SkeletalMesh->GetRenderLODIndex(), 0);
+		FSkeletalMeshObject* SkeletalMeshObject = SkinnedMeshInterface->GetMeshObject();
 		const FSkeletalMeshRenderData& SkeletalMeshRenderData = SkeletalMeshObject->GetSkeletalMeshRenderData();
+		const USkinnedAsset* SkinnedAsset = SkinnedMeshInterface->GetSkinnedAsset();
+		if (!SkinnedAsset || SkeletalMeshRenderData.LODRenderData.IsEmpty())
+		{
+			return Proxy;
+		}
+		// Hosts that do not know their render LOD report INDEX_NONE and use their predicted LOD.
+		const int32 RenderLodIndex = SkinnedMeshInterface->GetRenderLODIndex();
+		const int32 LodIndex = FMath::Clamp(
+			RenderLodIndex != INDEX_NONE ? RenderLodIndex : SkinnedMeshInterface->GetPredictedLODLevel(), 0, SkeletalMeshRenderData.LODRenderData.Num() - 1);
 		const FSkeletalMeshLODRenderData& LodRenderData = SkeletalMeshRenderData.LODRenderData[LodIndex];
 
 		if (Optimus::IsSkinWeightProfileLoading(LodRenderData, SkinWeightProfile))
@@ -842,12 +818,12 @@ FComputeDataProviderRenderProxy* UOptimusAdvancedSkeletonDataProvider::GetRender
 		}
 		else
 		{
-			const FReferenceSkeleton& RefSkeleton = SkeletalMesh->GetSkinnedAsset()->GetRefSkeleton();
+			const FReferenceSkeleton& RefSkeleton = SkinnedAsset->GetRefSkeleton();
 			
 			TArray<FTransform> LayeredBoneMatrices;
 			if (bEnableLayeredSkinning)
 			{
-				const FSkinWeightVertexBuffer* ComponentSkinWeights = SkeletalMesh->GetSkinWeightBuffer(LodIndex);
+				const FSkinWeightVertexBuffer* ComponentSkinWeights = SkinnedMeshInterface->GetSkinWeightBuffer(LodIndex);
 				if (!ComponentSkinWeights || !ComputeBoneTransformsForLayeredSkinning(LayeredBoneMatrices, LodIndex, LodRenderData, *ComponentSkinWeights, RefSkeleton))
 				{
 					return Proxy;
@@ -855,7 +831,8 @@ FComputeDataProviderRenderProxy* UOptimusAdvancedSkeletonDataProvider::GetRender
 			}
 			
 			// Per-Bone Animation Attributes
-			const UE::Anim::FMeshAttributeContainer& AttributeContainer = SkeletalMesh->GetCustomAttributes();
+			// A host without attributes gets the default values.
+			const UE::Anim::FMeshAttributeContainer* AttributeContainer = SkinnedMeshInterface->GetCustomAttributes();
 
 			TArray<TArray<uint8>> Attributes;
 			
@@ -879,7 +856,7 @@ FComputeDataProviderRenderProxy* UOptimusAdvancedSkeletonDataProvider::GetRender
 					{
 						UScriptStruct* AttributeType = AttributeData.AttributeType;
 				
-						if (const uint8* Attribute = AttributeContainer.Find(AttributeType, Id))
+						if (const uint8* Attribute = AttributeContainer ? AttributeContainer->Find(AttributeType, Id) : nullptr)
 						{
 							bIsValueSet = true;
 						
@@ -909,8 +886,8 @@ FComputeDataProviderRenderProxy* UOptimusAdvancedSkeletonDataProvider::GetRender
 			
 
 			// Pipe data into proxy
-			Proxy->SceneInterface = SkeletalMesh->GetScene();
-			Proxy->ComponentId = SkeletalMesh->GetPrimitiveSceneId();
+			Proxy->SceneInterface = PrimitiveComponent->GetScene();
+			Proxy->ComponentId = PrimitiveComponent->GetPrimitiveSceneId();
 			
 			Proxy->SkinWeightProfile = SkinWeightProfile;
 			Proxy->ParameterBuffer.AddDefaulted(ParameterBufferSize);

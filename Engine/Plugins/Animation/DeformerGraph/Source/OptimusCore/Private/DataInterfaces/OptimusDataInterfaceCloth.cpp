@@ -9,6 +9,7 @@
 #include "GPUSkinVertexFactory.h"
 #include "ShaderParameterMetadataBuilder.h"
 #include "OptimusDataDomain.h"
+#include "OptimusHostInterfaces.h"
 #include "Rendering/SkeletalMeshLODRenderData.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "SceneInterface.h"
@@ -123,7 +124,7 @@ void UOptimusClothDataInterface::GetHLSL(FString& OutHLSL, FString const& InData
 UComputeDataProvider* UOptimusClothDataInterface::CreateDataProvider(TObjectPtr<UObject> InBinding, uint64 InInputMask, uint64 InOutputMask) const
 {
 	UOptimusClothDataProvider* Provider = NewObject<UOptimusClothDataProvider>();
-	Provider->SkinnedMesh = Cast<USkinnedMeshComponent>(InBinding);
+	Provider->SkinnedMesh = InBinding;
 	return Provider;
 }
 
@@ -134,18 +135,23 @@ FComputeDataProviderRenderProxy* UOptimusClothDataProvider::GetRenderProxy()
 }
 
 
-FOptimusClothDataProviderProxy::FOptimusClothDataProviderProxy(USkinnedMeshComponent* SkinnedMeshComponent)
+FOptimusClothDataProviderProxy::FOptimusClothDataProviderProxy(UObject* InBindingObject)
 {
-	if (SkinnedMeshComponent != nullptr && SkinnedMeshComponent->IsRegistered())
+	const ISkinnedMeshComponent* SkinnedMeshComponent = Optimus::GetSkinnedMesh(InBindingObject);
+	const IPrimitiveComponent* PrimitiveComponent = SkinnedMeshComponent ? SkinnedMeshComponent->GetPrimitiveComponentInterface() : nullptr;
+	if (PrimitiveComponent != nullptr && PrimitiveComponent->IsRegistered())
 	{
-		SceneInterface = SkinnedMeshComponent->GetScene();
-		ComponentId = SkinnedMeshComponent->GetPrimitiveSceneId();
-		FrameNumber = SkinnedMeshComponent->GetScene() != nullptr ? SkinnedMeshComponent->GetScene()->GetFrameNumber() + 1 : 0; // +1 matches the logic for FrameNumberToPrepare in FSkeletalMeshObjectGPUSkin::Update()
+		SceneInterface = PrimitiveComponent->GetScene();
+		ComponentId = PrimitiveComponent->GetPrimitiveSceneId();
+		FrameNumber = SceneInterface != nullptr ? SceneInterface->GetFrameNumber() + 1 : 0; // +1 matches the logic for FrameNumberToPrepare in FSkeletalMeshObjectGPUSkin::Update()
 
-		if (USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(SkinnedMeshComponent))
+		MeshScale = (FVector3f)PrimitiveComponent->GetTransform().GetScale3D();
+
+		// Hosts without a cloth blend weight use the full simulation.
+		// TODO: Read the blend weight the renderer uses for the cloth and remove this cast.
+		if (const USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(InBindingObject))
 		{
 			ClothBlendWeight = SkeletalMeshComponent->ClothBlendWeight;
-			MeshScale = (FVector3f)SkeletalMeshComponent->GetComponentScale();
 		}
 	}
 }
