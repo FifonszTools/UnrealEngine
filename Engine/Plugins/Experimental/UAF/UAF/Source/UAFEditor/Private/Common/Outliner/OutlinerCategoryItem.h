@@ -36,6 +36,8 @@ struct FOutlinerCategoryItem : FOutlinerItem
 
 	virtual FText GetToolTipText() const override;
 
+	const FSlateBrush* GetIconBrush() const;
+
 	FString CategoryName;
 	FString ParentCategoryName;
 	FString CategoryPath;

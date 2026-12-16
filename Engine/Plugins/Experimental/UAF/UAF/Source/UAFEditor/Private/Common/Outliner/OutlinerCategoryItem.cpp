@@ -6,8 +6,10 @@
 #include "ISceneOutliner.h"
 #include "OutlinerEntryItem.h"
 #include "CommonOutlinerMode.h"
+#include "Styling/AppStyle.h"
 #include "Styling/StarshipCoreStyle.h"
 #include "OutlinerDragDropOps.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Text/SInlineEditableTextBlock.h"
 #include "AnimNextRigVMAsset.h"
 
@@ -37,6 +39,14 @@ class SOutlinerCategoryLabel : FSceneOutlinerCommonLabelData, public SCompoundWi
 			.VAlign(VAlign_Center)
 			.Padding(2.0f, 2.0f)
 			[
+				SNew(SImage)
+				.Image(this, &SOutlinerCategoryLabel::GetIcon)
+			]
+			+SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(2.0f, 2.0f)
+			[
 				SAssignNew(TextBlock, SInlineEditableTextBlock)
 				.Font(FStyleFonts::Get().NormalBold)
 				.Text(this, &SOutlinerCategoryLabel::GetDisplayText)
@@ -47,6 +57,15 @@ class SOutlinerCategoryLabel : FSceneOutlinerCommonLabelData, public SCompoundWi
 				.OnVerifyTextChanged(this, &SOutlinerCategoryLabel::OnVerifyTextChanged)
 			]
 		];
+	}
+
+	const FSlateBrush* GetIcon() const
+	{
+		if (const TSharedPtr<FOutlinerCategoryItem> Item = TreeItem.Pin())
+		{
+			return Item->GetIconBrush();
+		}
+		return FAppStyle::Get().GetBrush(TEXT("SceneOutliner.FolderClosed"));
 	}
 
 	FText GetDisplayText() const
@@ -115,6 +134,13 @@ TSharedRef<SWidget> FOutlinerCategoryItem::GenerateLabelWidget(ISceneOutliner& O
 	RenameRequestEvent.BindSP(LabelWidget->TextBlock.Get(), &SInlineEditableTextBlock::EnterEditingMode);
 
 	return LabelWidget;
+}
+
+const FSlateBrush* FOutlinerCategoryItem::GetIconBrush() const
+{
+	// Folder icon for the category row: open when expanded and it has children, else closed
+	const bool bShowOpen = Flags.bIsExpanded && !GetChildren().IsEmpty();
+	return FAppStyle::Get().GetBrush(bShowOpen ? TEXT("SceneOutliner.FolderOpen") : TEXT("SceneOutliner.FolderClosed"));
 }
 
 FString FOutlinerCategoryItem::GetDisplayString() const
