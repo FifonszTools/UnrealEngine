@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/ArrayView.h"
 #include "Misc/Attribute.h"
 #include "Framework/Text/TextLayout.h"
 #include "Framework/Text/ISlateLineHighlighter.h"
@@ -15,6 +16,101 @@ class FWidgetStyle;
 struct FGeometry;
 struct FSlateBrush;
 struct FTextBlockStyle;
+
+/** Outcome of relocating a text range across one or more FTextEditChange operations. */
+enum class ETextEditRelocateResult : uint8
+{
+	/** Range was not affected by the edit. */
+	Unchanged,
+
+	/** Range was shifted intact (edit occurred strictly before it). */
+	Moved,
+
+	/** Edit occurred inside or partially overlapped the range; range was adjusted to the surviving span. */
+	Modified,
+
+	/** The entire range was deleted/overwritten, or the document was fully replaced. */
+	Removed,
+};
+
+/**
+ * Describes a content-free text edit in (LineIndex, Offset) coordinates: the span [Start, OldEnd)
+ * in the previous document was replaced by [Start, NewEnd) in the new document.
+ * Locations are in the text layout's (displayed) line/offset space (matching GetPlainText()), which
+ * matches GetText() only when the marshaller does not add or remove characters.
+ */
+struct FTextEditChange
+{
+	/** Where the edit begins (identical in both the old and new document). */
+	FTextLocation Start;
+
+	/** End of the removed range in the old document. Equal to Start for pure insertions. */
+	FTextLocation OldEnd;
+
+	/** End of the inserted range in the new document. Equal to Start for pure deletions. */
+	FTextLocation NewEnd;
+
+	/** True when the entire document was replaced externally (e.g. SetText, RestoreOriginalText, VirtualKeyboard). */
+	bool bIsFullReplacement = false;
+
+	FTextEditChange() = default;
+
+	FTextEditChange(const FTextLocation& InStart, const FTextLocation& InOldEnd, const FTextLocation& InNewEnd, bool bInIsFullReplacement = false)
+		: Start(InStart)
+		, OldEnd(InOldEnd)
+		, NewEnd(InNewEnd)
+		, bIsFullReplacement(bInIsFullReplacement)
+	{
+	}
+
+	static FTextEditChange MakeFullReplacement()
+	{
+		return FTextEditChange(FTextLocation(), FTextLocation(), FTextLocation(), /*bInIsFullReplacement=*/true);
+	}
+
+	/** Returns the exact inverse edit (replaces [Start, NewEnd) back with [Start, OldEnd)). */
+	FTextEditChange MakeInverse() const
+	{
+		return FTextEditChange(Start, NewEnd, OldEnd, bIsFullReplacement);
+	}
+
+	bool operator==(const FTextEditChange& Other) const
+	{
+		return Start == Other.Start
+			&& OldEnd == Other.OldEnd
+			&& NewEnd == Other.NewEnd
+			&& bIsFullReplacement == Other.bIsFullReplacement;
+	}
+
+	bool operator!=(const FTextEditChange& Other) const
+	{
+		return !(*this == Other);
+	}
+
+	/**
+	 * Relocate a single text location across this edit.
+	 *
+	 * @param InOutLocation Location to update in-place.
+	 * @param bBiasRight    When InOutLocation == Start, true shifts it to NewEnd (moves past inserted text); false keeps it at Start.
+	 * @return true if the location survived; false if it lay strictly inside a deleted span or the document was fully replaced.
+	 */
+	SLATE_API bool Relocate(FTextLocation& InOutLocation, bool bBiasRight = true) const;
+
+	/**
+	 * Relocate a text range [Begin, End) across this edit.
+	 * Normalizes InOutRange so that LocationA <= LocationB.
+	 */
+	SLATE_API ETextEditRelocateResult Relocate(FTextSelection& InOutRange) const;
+
+	/**
+	 * Relocate a text range across a sequence of edits in chronological order.
+	 * Short-circuits and returns Removed as soon as any edit removes/invalidates the range.
+	 */
+	static SLATE_API ETextEditRelocateResult Relocate(FTextSelection& InOutRange, TArrayView<const FTextEditChange> InChanges);
+};
+
+/** Delegate invoked when editable text is modified, reporting content-free location/extent edit changes. */
+DECLARE_DELEGATE_OneParam(FOnTextEdited, TArrayView<const FTextEditChange>);
 
 namespace SlateEditableTextTypes
 {
@@ -110,6 +206,12 @@ struct FUndoState
 
 	/** Cursor data */
 	FCursorInfo CursorInfo;
+
+	/** Forward edit changes that transitioned from this undo state to the subsequent state (inverted on Undo, replayed on Redo). */
+	TArray<FTextEditChange, TInlineAllocator<1>> ForwardChanges;
+
+	/** True if ForwardChanges accurately describes the transition out of this undo state. */
+	bool bHasTrackedChanges = false;
 };
 
 /** Information needed to be able to scroll to a given point */

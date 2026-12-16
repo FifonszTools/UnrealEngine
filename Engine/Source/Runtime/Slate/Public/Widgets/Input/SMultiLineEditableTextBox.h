@@ -191,6 +191,9 @@ public:
 		/** Called whenever the text is changed programmatically or interactively by the user */
 		SLATE_EVENT( FOnTextChanged, OnTextChanged )
 
+		/** Called whenever the text is edited, reporting content-free location and extent changes */
+		SLATE_EVENT( FOnTextEdited, OnTextEdited )
+
 		/** Called whenever the text is committed.  This happens when the user presses enter or the text box loses focus. */
 		SLATE_EVENT( FOnTextCommitted, OnTextCommitted )
 
@@ -524,7 +527,16 @@ public:
 
 
 	/**
-	 * 
+	 * Sets the delegate invoked when the text is edited, reporting content-free location and extent changes.
+	 * Note: Bind during setup before the widget accepts input; changing the listener while an edit transaction
+	 * (such as IME composition) is open can leave tracked undo history incomplete for that transaction.
+	 *
+	 * @param InOnTextEdited			Delegate to call when text edits occur
+	 */
+	SLATE_API void SetOnTextEdited(FOnTextEdited InOnTextEdited);
+
+	/**
+	 *
 	 */
 	SLATE_API void ForceScroll(int32 UserIndex, float ScrollAxisMagnitude);
 

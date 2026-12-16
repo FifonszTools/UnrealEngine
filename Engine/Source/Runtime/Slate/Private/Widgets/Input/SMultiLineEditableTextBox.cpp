@@ -108,6 +108,7 @@ void SMultiLineEditableTextBox::Construct(const FArguments& InArgs)
 					.OnIsTypedCharValid( InArgs._OnIsTypedCharValid )
 					.OnBeginTextEdit( InArgs._OnBeginTextEdit )
 					.OnTextChanged(this, &SMultiLineEditableTextBox::OnEditableTextChanged)
+					.OnTextEdited( InArgs._OnTextEdited )
 					.OnTextCommitted(this, &SMultiLineEditableTextBox::OnEditableTextCommitted)
 					.OnCursorMoved( InArgs._OnCursorMoved )
 					.ContextMenuExtender( InArgs._ContextMenuExtender )
@@ -651,6 +652,11 @@ void SMultiLineEditableTextBox::SetOnKeyCharHandler(FOnKeyChar InOnKeyCharHandle
 void SMultiLineEditableTextBox::SetOnKeyDownHandler(FOnKeyDown InOnKeyDownHandler)
 {
 	EditableText->SetOnKeyDownHandler(MoveTemp(InOnKeyDownHandler));
+}
+
+void SMultiLineEditableTextBox::SetOnTextEdited(FOnTextEdited InOnTextEdited)
+{
+	EditableText->SetOnTextEdited(MoveTemp(InOnTextEdited));
 }
 
 void SMultiLineEditableTextBox::ForceScroll(int32 UserIndex, float ScrollAxisMagnitude)

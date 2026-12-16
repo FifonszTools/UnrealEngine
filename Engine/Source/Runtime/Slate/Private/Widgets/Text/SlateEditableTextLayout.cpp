@@ -185,6 +185,10 @@ void FSlateEditableTextLayout::Construct(TAttribute<FText> InInitialText, FTextB
 	SelectionStart = TOptional<FTextLocation>();
 	CurrentUndoLevel = INDEX_NONE;
 	NumTransactionsOpened = 0;
+	PendingEditChanges.Reset();
+	FlushedEditChangeCount = 0;
+	bTransactionHadUntrackedChange = false;
+	bHasUntrackedTextChange = false;
 
 	bIsDragSelecting = false;
 	bWasFocusedByLastMouseDown = false;
@@ -1625,6 +1629,7 @@ bool FSlateEditableTextLayout::HandleBackspace()
 					// Update the cursor so it appears at the end of the previous line,
 					// as we're going to delete the imaginary \n separating them
 					FinalCursorLocation = FTextLocation(PreviousLineIndex, CachePreviousLinesCurrentLength);
+					RecordEditChange(FTextEditChange(FinalCursorLocation, FTextLocation(PreviousLineIndex + 1, 0), FinalCursorLocation));
 				}
 			}
 			// else do nothing as the FinalCursorLocation is already correct
@@ -1638,6 +1643,7 @@ bool FSlateEditableTextLayout::HandleBackspace()
 			{
 				// Adjust caret to the left
 				FinalCursorLocation = FTextLocation(CursorInteractionPosition, -GraphemeSize);
+				RecordEditChange(FTextEditChange(DeleteSelection.GetBeginning(), DeleteSelection.GetEnd(), DeleteSelection.GetBeginning()));
 			}
 		}
 
@@ -1676,7 +1682,11 @@ bool FSlateEditableTextLayout::HandleDelete()
 			// And if the current line isn't the very last line then...
 			if (Lines.IsValidIndex(CursorInteractionPosition.GetLineIndex() + 1))
 			{
-				TextLayout->RemoveLine(CursorInteractionPosition.GetLineIndex());
+				const int32 LineIndex = CursorInteractionPosition.GetLineIndex();
+				if (TextLayout->RemoveLine(LineIndex))
+				{
+					RecordEditChange(FTextEditChange(FTextLocation(LineIndex, 0), FTextLocation(LineIndex + 1, 0), FTextLocation(LineIndex, 0)));
+				}
 			}
 			// else do nothing as the FinalCursorLocation is already correct
 		}
@@ -1685,9 +1695,11 @@ bool FSlateEditableTextLayout::HandleDelete()
 			// And if the current line isn't the very last line then...
 			if (Lines.IsValidIndex(CursorInteractionPosition.GetLineIndex() + 1))
 			{
-				if (TextLayout->JoinLineWithNextLine(CursorInteractionPosition.GetLineIndex()))
+				const int32 LineIndex = CursorInteractionPosition.GetLineIndex();
+				const int32 LineLen = Line.Text->Len();
+				if (TextLayout->JoinLineWithNextLine(LineIndex))
 				{
-					//else do nothing as the FinalCursorLocation is already correct
+					RecordEditChange(FTextEditChange(FTextLocation(LineIndex, LineLen), FTextLocation(LineIndex + 1, 0), FTextLocation(LineIndex, LineLen)));
 				}
 			}
 			// else do nothing as the FinalCursorLocation is already correct
@@ -1697,7 +1709,10 @@ bool FSlateEditableTextLayout::HandleDelete()
 			// Delete grapheme to the right of the caret
 			const FTextSelection DeleteSelection = TextLayout->GetGraphemeAt(CursorInteractionPosition);
 			const int32 GraphemeSize = DeleteSelection.GetEnd().GetOffset() - DeleteSelection.GetBeginning().GetOffset();
-			TextLayout->RemoveAt(DeleteSelection.GetBeginning(), GraphemeSize);
+			if (TextLayout->RemoveAt(DeleteSelection.GetBeginning(), GraphemeSize))
+			{
+				RecordEditChange(FTextEditChange(DeleteSelection.GetBeginning(), DeleteSelection.GetEnd(), DeleteSelection.GetBeginning()));
+			}
 			// do nothing to the cursor as the FinalCursorLocation is already correct
 		}
 
@@ -1732,11 +1747,16 @@ bool FSlateEditableTextLayout::HandleTypeChar(const TCHAR InChar)
 		const FTextLayout::FLineModel& Line = Lines[CursorInteractionPosition.GetLineIndex()];
 
 		// Insert character at caret position
-		TextLayout->InsertAt(CursorInteractionPosition, InChar);
+		const bool bInserted = TextLayout->InsertAt(CursorInteractionPosition, InChar);
 
 		// Advance caret position
 		ClearSelection();
 		const FTextLocation FinalCursorLocation = FTextLocation(CursorInteractionPosition.GetLineIndex(), FMath::Min(CursorInteractionPosition.GetOffset() + 1, Line.Text->Len()));
+
+		if (bInserted && FinalCursorLocation != CursorInteractionPosition)
+		{
+			RecordEditChange(FTextEditChange(CursorInteractionPosition, CursorInteractionPosition, FinalCursorLocation));
+		}
 
 		CursorInfo.SetCursorLocationAndCalculateAlignment(*TextLayout, FinalCursorLocation);
 		UpdateCursorHighlight();
@@ -1838,6 +1858,7 @@ void FSlateEditableTextLayout::DeleteSelectedText()
 		int32 SelectionEndLineIndex = Selection.GetEnd().GetLineIndex();
 		int32 SelectionEndLineOffset = Selection.GetEnd().GetOffset();
 
+		FTextLocation DeletedEnd = Selection.GetEnd();
 		if (SelectionBeginningLineIndex == SelectionEndLineIndex)
 		{
 			TextLayout->RemoveAt(FTextLocation(SelectionBeginningLineIndex, SelectionBeginningLineOffset), SelectionEndLineOffset - SelectionBeginningLineOffset);
@@ -1850,6 +1871,12 @@ void FSlateEditableTextLayout::DeleteSelectedText()
 
 			if (EndLine.Text->Len() == SelectionEndLineOffset)
 			{
+				if (Lines.IsValidIndex(SelectionEndLineIndex + 1))
+				{
+					// Removing EndLine and then calling JoinLineWithNextLine(SelectionBeginningLineIndex) below also consumes
+					// the line break after EndLine, joining SelectionBeginningLineIndex with SelectionEndLineIndex + 1.
+					DeletedEnd = FTextLocation(SelectionEndLineIndex + 1, 0);
+				}
 				TextLayout->RemoveLine(SelectionEndLineIndex);
 			}
 			else
@@ -1882,6 +1909,8 @@ void FSlateEditableTextLayout::DeleteSelectedText()
 		const FTextLocation FinalCursorLocation = FTextLocation(SelectionBeginningLineIndex, SelectionBeginningLineOffset);
 		CursorInfo.SetCursorLocationAndCalculateAlignment(*TextLayout, FinalCursorLocation);
 		UpdateCursorHighlight();
+
+		RecordEditChange(FTextEditChange(Selection.GetBeginning(), DeletedEnd, Selection.GetBeginning()));
 	}
 }
 
@@ -2226,6 +2255,8 @@ void FSlateEditableTextLayout::InsertTextAtCursorImpl(const FString& InString)
 
 	// Insert each line
 	{
+		const FTextLocation InsertStartLocation = CursorInfo.GetCursorInteractionLocation();
+
 		bool bIsFirstLine = true;
 		for (const FTextRange& LineRange : LineRanges)
 		{
@@ -2256,6 +2287,12 @@ void FSlateEditableTextLayout::InsertTextAtCursorImpl(const FString& InString)
 			CursorInfo.SetCursorLocationAndCalculateAlignment(*TextLayout, NewCursorPosition);
 		}
 
+		const FTextLocation InsertEndLocation = CursorInfo.GetCursorInteractionLocation();
+		if (InsertEndLocation != InsertStartLocation)
+		{
+			RecordEditChange(FTextEditChange(InsertStartLocation, InsertStartLocation, InsertEndLocation));
+		}
+
 		UpdateCursorHighlight();
 	}
 }
@@ -2276,6 +2313,7 @@ void FSlateEditableTextLayout::InsertNewLineAtCursorImpl()
 		// Adjust the cursor position to be at the beginning of the new line
 		const FTextLocation NewCursorPosition = FTextLocation(CursorInteractionPosition.GetLineIndex() + 1, 0);
 		CursorInfo.SetCursorLocationAndCalculateAlignment(*TextLayout, NewCursorPosition);
+		RecordEditChange(FTextEditChange(CursorInteractionPosition, CursorInteractionPosition, NewCursorPosition));
 	}
 
 	ClearSelection();
@@ -2325,6 +2363,11 @@ void FSlateEditableTextLayout::InsertRunAtCursor(TSharedRef<IRun> InRun)
 	const TArray<FTextLayout::FLineModel>& Lines = TextLayout->GetLineModels();
 	const FTextLayout::FLineModel& Line = Lines[CursorInteractionPosition.GetLineIndex()];
 	const FTextLocation FinalCursorLocation = FTextLocation(CursorInteractionPosition.GetLineIndex(), FMath::Min(CursorInteractionPosition.GetOffset() + InRunText.Len(), Line.Text->Len()));
+
+	if (FinalCursorLocation != CursorInteractionPosition)
+	{
+		RecordEditChange(FTextEditChange(CursorInteractionPosition, CursorInteractionPosition, FinalCursorLocation));
+	}
 
 	CursorInfo.SetCursorLocationAndCalculateAlignment(*TextLayout, FinalCursorLocation);
 	UpdateCursorHighlight();
@@ -3366,8 +3409,13 @@ void FSlateEditableTextLayout::RestoreOriginalText()
 {
 	if (HasTextChangedFromOriginal())
 	{
-		SetEditableText(OriginalText.Text);
+		const bool bWasUpdated = SetEditableText(OriginalText.Text);
 		TextLayout->UpdateIfNeeded();
+
+		if (bWasUpdated)
+		{
+			HandleUntrackedTextReplacement();
+		}
 
 		// Let outsiders know that the text content has been changed
 		OwnerWidget->OnTextCommitted(OriginalText.Text, ETextCommit::OnCleared);
@@ -3399,6 +3447,10 @@ void FSlateEditableTextLayout::BeginEditTransaction()
 
 	// We're starting to (potentially) change text
 	// Save off an undo state in case we actually change the text
+	PendingEditChanges.Reset();
+	FlushedEditChangeCount = 0;
+	bTransactionHadUntrackedChange = false;
+
 	StateBeforeChangingText = SlateEditableTextTypes::FUndoState();
 	MakeUndoState(StateBeforeChangingText.GetValue());
 }
@@ -3466,9 +3518,16 @@ void FSlateEditableTextLayout::EndEditTransaction()
 		}
 
 		// Text was actually changed, so push the undo state we previously saved off
+		if (OwnerWidget->IsTextEditTrackingEnabled() && !bTransactionHadUntrackedChange)
+		{
+			StateBeforeChangingText.GetValue().ForwardChanges = PendingEditChanges;
+			StateBeforeChangingText.GetValue().bHasTrackedChanges = true;
+		}
 		PushUndoState(StateBeforeChangingText.GetValue());
 
 		TextLayout->UpdateIfNeeded();
+
+		FlushPendingEditChanges();
 
 		// Let outsiders know that the text content has been changed
 		BroadcastOnTextChanged(EditedText);
@@ -3487,6 +3546,9 @@ void FSlateEditableTextLayout::EndEditTransaction()
 	}
 
 	// We're done with this state data now. Clear out any old data.
+	PendingEditChanges.Reset();
+	FlushedEditChangeCount = 0;
+	bTransactionHadUntrackedChange = false;
 	StateBeforeChangingText.Reset();
 }
 
@@ -3500,7 +3562,14 @@ void FSlateEditableTextLayout::PushUndoState(const SlateEditableTextTypes::FUndo
 
 		// Reset undo level as we haven't undone anything since this latest undo
 		CurrentUndoLevel = INDEX_NONE;
+
+		if (bHasUntrackedTextChange && UndoStates.Num() > 0)
+		{
+			UndoStates.Last().ForwardChanges.Reset();
+			UndoStates.Last().bHasTrackedChanges = false;
+		}
 	}
+	bHasUntrackedTextChange = false;
 
 	// Cache new undo state
 	UndoStates.Add(InUndoState);
@@ -3515,6 +3584,7 @@ void FSlateEditableTextLayout::PushUndoState(const SlateEditableTextTypes::FUndo
 void FSlateEditableTextLayout::ClearUndoStates()
 {
 	CurrentUndoLevel = INDEX_NONE;
+	bHasUntrackedTextChange = false;
 	UndoStates.Empty();
 }
 
@@ -3542,6 +3612,13 @@ void FSlateEditableTextLayout::Undo()
 {
 	if (!OwnerWidget->IsTextReadOnly() && UndoStates.Num() > 0 && !TextInputMethodContext->IsComposing())
 	{
+		const bool bCanUndo = (CurrentUndoLevel == INDEX_NONE || CurrentUndoLevel > 0);
+		const bool bCrossedUntrackedChange = bCanUndo && bHasUntrackedTextChange;
+		if (bCanUndo)
+		{
+			bHasUntrackedTextChange = false;
+		}
+
 		// Restore from undo state
 		int32 UndoStateIndex;
 		if (CurrentUndoLevel == INDEX_NONE)
@@ -3569,10 +3646,29 @@ void FSlateEditableTextLayout::Undo()
 				// Take a copy, as the OnTextChanged/OnCursorMoved callbacks below run external code that may still modify UndoStates.
 				const SlateEditableTextTypes::FUndoState UndoState = UndoStates[UndoStateIndex];
 
+				const bool bWasUpdated = SetEditableText(UndoState.Text);
 				SaveText(UndoState.Text);
 
-				if (SetEditableText(UndoState.Text))
+				if (bWasUpdated)
 				{
+					if (OwnerWidget->IsTextEditTrackingEnabled())
+					{
+						if (UndoState.bHasTrackedChanges && !bCrossedUntrackedChange)
+						{
+							TArray<FTextEditChange, TInlineAllocator<1>> InverseChanges;
+							InverseChanges.Reserve(UndoState.ForwardChanges.Num());
+							for (int32 ChangeIdx = UndoState.ForwardChanges.Num() - 1; ChangeIdx >= 0; --ChangeIdx)
+							{
+								InverseChanges.Add(UndoState.ForwardChanges[ChangeIdx].MakeInverse());
+							}
+							BroadcastEditChanges(InverseChanges);
+						}
+						else
+						{
+							BroadcastFullTextReplacement();
+						}
+					}
+
 					// Let outsiders know that the text content has been changed
 					BroadcastOnTextChanged(UndoState.Text);
 				}
@@ -3606,16 +3702,33 @@ void FSlateEditableTextLayout::Redo()
 		const int32 NextUndoLevel = CurrentUndoLevel + 1;
 		if (UndoStates.Num() > NextUndoLevel)
 		{
+			const bool bCrossedUntrackedChange = bHasUntrackedTextChange;
+			bHasUntrackedTextChange = false;
+
 			// Restore from undo state
 			{
 				// NOTE: It's important the no code called here creates or destroys undo states!
 				// Take a copy, as the OnTextChanged/OnCursorMoved callbacks below run external code that may still modify UndoStates.
 				const SlateEditableTextTypes::FUndoState UndoState = UndoStates[NextUndoLevel];
+				const SlateEditableTextTypes::FUndoState PreviousState = UndoStates[CurrentUndoLevel];
 
+				const bool bWasUpdated = SetEditableText(UndoState.Text);
 				SaveText(UndoState.Text);
 
-				if (SetEditableText(UndoState.Text))
+				if (bWasUpdated)
 				{
+					if (OwnerWidget->IsTextEditTrackingEnabled())
+					{
+						if (PreviousState.bHasTrackedChanges && !bCrossedUntrackedChange)
+						{
+							BroadcastEditChanges(PreviousState.ForwardChanges);
+						}
+						else
+						{
+							BroadcastFullTextReplacement();
+						}
+					}
+
 					// Let outsiders know that the text content has been changed
 					BroadcastOnTextChanged(UndoState.Text);
 				}
@@ -3685,8 +3798,12 @@ void FSlateEditableTextLayout::UpdateTextChangedByVirtualKeyboard()
 {
 	if (bTextChangedByVirtualKeyboard)
 	{
-		SetEditableText(VirtualKeyboardText);
+		const bool bWasUpdated = SetEditableText(VirtualKeyboardText);
 		TextLayout->UpdateIfNeeded();
+		if (bWasUpdated)
+		{
+			HandleUntrackedTextReplacement();
+		}
 		// Let outsiders know that the text content has been changed
 		BroadcastOnTextChanged(GetEditableText());
 		bTextChangedByVirtualKeyboard = false;
@@ -4440,6 +4557,7 @@ void FSlateEditableTextLayout::FTextInputMethodContext::SetTextInRange(const uin
 	{
 		OwnerLayout->SaveText(EditedText);
 		OwnerLayout->TextLayout->UpdateIfNeeded();
+		OwnerLayout->FlushPendingEditChanges();
 		OwnerLayout->BroadcastOnTextChanged(EditedText);
 	}
 }
@@ -4617,6 +4735,110 @@ void FSlateEditableTextLayout::BroadcastOnTextChanged(const FText& InText)
 	OwnerWidget->OnTextChanged(InText);
 }
 
+void FSlateEditableTextLayout::RecordEditChange(const FTextEditChange& InChange)
+{
+	if (!InChange.bIsFullReplacement && InChange.Start == InChange.OldEnd && InChange.Start == InChange.NewEnd)
+	{
+		return;
+	}
+
+	if (!OwnerWidget->IsTextEditTrackingEnabled())
+	{
+		if (NumTransactionsOpened > 0)
+		{
+			bTransactionHadUntrackedChange = true;
+		}
+		else
+		{
+			InvalidateTrackedUndoState();
+		}
+		return;
+	}
+
+	if (NumTransactionsOpened > 0)
+	{
+		// Coalesce a pure deletion followed immediately by a pure insertion at the same Start (e.g. type/paste/Enter over selection)
+		// into a single replacement edit, as long as the previous edit has not already been flushed.
+		if (PendingEditChanges.Num() > FlushedEditChangeCount && !InChange.bIsFullReplacement)
+		{
+			FTextEditChange& Prev = PendingEditChanges.Last();
+			if (!Prev.bIsFullReplacement
+				&& Prev.NewEnd == Prev.Start
+				&& InChange.Start == Prev.Start
+				&& InChange.OldEnd == Prev.Start)
+			{
+				Prev.NewEnd = InChange.NewEnd;
+				return;
+			}
+		}
+
+		PendingEditChanges.Add(InChange);
+	}
+	else
+	{
+		InvalidateTrackedUndoState();
+		BroadcastEditChanges(MakeArrayView(&InChange, 1));
+	}
+}
+
+void FSlateEditableTextLayout::FlushPendingEditChanges()
+{
+	if (!OwnerWidget->IsTextEditTrackingEnabled() || PendingEditChanges.Num() <= FlushedEditChangeCount)
+	{
+		return;
+	}
+
+	// Copy out the unflushed slice and advance FlushedEditChangeCount before invoking the delegate for re-entrancy safety.
+	TArray<FTextEditChange, TInlineAllocator<1>> ChangesToBroadcast;
+	ChangesToBroadcast.Append(PendingEditChanges.GetData() + FlushedEditChangeCount, PendingEditChanges.Num() - FlushedEditChangeCount);
+	FlushedEditChangeCount = PendingEditChanges.Num();
+
+	BroadcastEditChanges(ChangesToBroadcast);
+}
+
+void FSlateEditableTextLayout::BroadcastEditChanges(TArrayView<const FTextEditChange> InChanges)
+{
+	if (!InChanges.IsEmpty() && OwnerWidget->IsTextEditTrackingEnabled())
+	{
+		OwnerWidget->OnTextEdited(InChanges);
+	}
+}
+
+void FSlateEditableTextLayout::BroadcastFullTextReplacement()
+{
+	if (OwnerWidget->IsTextEditTrackingEnabled())
+	{
+		const FTextEditChange FullReplacement = FTextEditChange::MakeFullReplacement();
+		OwnerWidget->OnTextEdited(MakeArrayView(&FullReplacement, 1));
+	}
+}
+
+void FSlateEditableTextLayout::InvalidateTrackedUndoState()
+{
+	if (CurrentUndoLevel == INDEX_NONE && UndoStates.Num() > 0)
+	{
+		UndoStates.Last().ForwardChanges.Reset();
+		UndoStates.Last().bHasTrackedChanges = false;
+	}
+
+	bHasUntrackedTextChange = true;
+}
+
+void FSlateEditableTextLayout::HandleUntrackedTextReplacement()
+{
+	PendingEditChanges.Reset();
+	FlushedEditChangeCount = 0;
+
+	if (NumTransactionsOpened > 0)
+	{
+		bTransactionHadUntrackedChange = true;
+	}
+
+	InvalidateTrackedUndoState();
+
+	BroadcastFullTextReplacement();
+}
+
 void FSlateEditableTextLayout::OnBoundTextChanged()
 {
 	const TSharedRef<SWidget> Widget = OwnerWidget->GetSlateWidget();
@@ -4647,6 +4869,11 @@ void FSlateEditableTextLayout::OnBoundTextChanged()
 		if (bForceBoundTextReview && Widget->HasAnyUserFocus().IsSet() && !bWasFocusedByLastMouseDown)
 		{
 			JumpTo(ETextLocation::EndOfDocument, ECursorAction::MoveCursor);
+		}
+
+		if (bHasTextChanged || bForceRefresh)
+		{
+			HandleUntrackedTextReplacement();
 		}
 
 		// Let outsiders know that the text content has been changed

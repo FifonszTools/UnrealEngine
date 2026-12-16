@@ -567,6 +567,24 @@ private:
 	/** Function to call OnTextChanged on the owner widget and to properly set the PreviousText. */
 	void BroadcastOnTextChanged(const FText& InText);
 
+	/** Record an incremental edit change (coalesced within an open transaction, or broadcast immediately outside one). */
+	void RecordEditChange(const FTextEditChange& InChange);
+
+	/** Broadcast any unflushed edit changes accumulated in PendingEditChanges. */
+	void FlushPendingEditChanges();
+
+	/** Broadcast a batch of edit changes to the owner widget if edit tracking is enabled. */
+	void BroadcastEditChanges(TArrayView<const FTextEditChange> InChanges);
+
+	/** Broadcast a full-document replacement notification to the owner widget if edit tracking is enabled. */
+	void BroadcastFullTextReplacement();
+
+	/** Mark the current undo boundary as having an untracked text modification outside an undo transaction. */
+	void InvalidateTrackedUndoState();
+
+	/** Invalidate tracked undo deltas across an untracked external text change and broadcast a full-document replacement. */
+	void HandleUntrackedTextReplacement();
+
 	/** Function called when the BoundText attribute changes. */
 	static void OnBoundTextChanged(SWidget& Widget, FSlateEditableTextLayout& SlateTextLayout)
 	{
@@ -854,6 +872,18 @@ private:
 
 	/** Track the number transactions that are opened */
 	int32 NumTransactionsOpened;
+
+	/** Incremental edit changes accumulated during the currently open edit transaction */
+	TArray<FTextEditChange, TInlineAllocator<1>> PendingEditChanges;
+
+	/** Number of entries in PendingEditChanges already broadcast (e.g. during an incremental IME composition) */
+	int32 FlushedEditChangeCount = 0;
+
+	/** True when the current open transaction included an edit or replacement not captured in PendingEditChanges */
+	bool bTransactionHadUntrackedChange = false;
+
+	/** True when the document changed outside the undo stack since the last undo state was pushed or restored; the next Undo or Redo step emits a full replacement */
+	bool bHasUntrackedTextChange = false;
 
 	/** Original text undo state */
 	SlateEditableTextTypes::FUndoState OriginalText;

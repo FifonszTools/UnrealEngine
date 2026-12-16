@@ -9,6 +9,170 @@
 #include "Framework/Text/ILayoutBlock.h"
 #include "Framework/Text/TextEditHelper.h"
 
+namespace
+{
+	/** Shifts a location known to satisfy Location >= OldEnd across an edit replacing [Start, OldEnd) with [Start, NewEnd). */
+	FTextLocation ShiftLocationAfterEdit(const FTextLocation& Location, const FTextLocation& OldEnd, const FTextLocation& NewEnd)
+	{
+		if (Location.GetLineIndex() == OldEnd.GetLineIndex())
+		{
+			return FTextLocation(NewEnd.GetLineIndex(), NewEnd.GetOffset() + (Location.GetOffset() - OldEnd.GetOffset()));
+		}
+
+		return FTextLocation(Location.GetLineIndex() + (NewEnd.GetLineIndex() - OldEnd.GetLineIndex()), Location.GetOffset());
+	}
+}
+
+bool FTextEditChange::Relocate(FTextLocation& InOutLocation, bool bBiasRight) const
+{
+	if (bIsFullReplacement)
+	{
+		return false;
+	}
+
+	if (InOutLocation < Start)
+	{
+		return true;
+	}
+
+	if (InOutLocation == Start)
+	{
+		if (bBiasRight)
+		{
+			InOutLocation = NewEnd;
+		}
+		return true;
+	}
+
+	// InOutLocation > Start
+	if (!(InOutLocation < OldEnd))
+	{
+		InOutLocation = ShiftLocationAfterEdit(InOutLocation, OldEnd, NewEnd);
+		return true;
+	}
+
+	// Start < InOutLocation < OldEnd: strictly inside the deleted/overwritten span.
+	InOutLocation = Start;
+	return false;
+}
+
+ETextEditRelocateResult FTextEditChange::Relocate(FTextSelection& InOutRange) const
+{
+	if (bIsFullReplacement)
+	{
+		InOutRange = FTextSelection();
+		return ETextEditRelocateResult::Removed;
+	}
+
+	const FTextLocation Begin = InOutRange.GetBeginning();
+	const FTextLocation End = InOutRange.GetEnd();
+	InOutRange = FTextSelection(Begin, End);
+
+	if (Start == OldEnd && Start == NewEnd)
+	{
+		return ETextEditRelocateResult::Unchanged;
+	}
+
+	// Zero-length (point) range.
+	if (Begin == End)
+	{
+		if (Begin < Start)
+		{
+			return ETextEditRelocateResult::Unchanged;
+		}
+
+		if (Begin == Start)
+		{
+			if (NewEnd == Start)
+			{
+				return ETextEditRelocateResult::Unchanged;
+			}
+
+			InOutRange = FTextSelection(NewEnd, NewEnd);
+			return ETextEditRelocateResult::Moved;
+		}
+
+		if (!(Begin < OldEnd))
+		{
+			const FTextLocation Shifted = ShiftLocationAfterEdit(Begin, OldEnd, NewEnd);
+			InOutRange = FTextSelection(Shifted, Shifted);
+			return (Shifted == Begin) ? ETextEditRelocateResult::Unchanged : ETextEditRelocateResult::Moved;
+		}
+
+		// Start < Begin < OldEnd: point lay strictly inside the deleted span.
+		InOutRange = FTextSelection(Start, Start);
+		return ETextEditRelocateResult::Removed;
+	}
+
+	// Non-empty range [Begin, End).
+
+	// Edit starts at or after End: range is completely unaffected (typing right at End does not extend the range).
+	if (!(Start < End))
+	{
+		return ETextEditRelocateResult::Unchanged;
+	}
+
+	// Edit ends at or before Begin: shift the entire range intact (inserting right at Begin pushes the range forward).
+	if (!(Begin < OldEnd))
+	{
+		const FTextLocation NewBegin = ShiftLocationAfterEdit(Begin, OldEnd, NewEnd);
+		const FTextLocation NewEndLoc = ShiftLocationAfterEdit(End, OldEnd, NewEnd);
+		InOutRange = FTextSelection(NewBegin, NewEndLoc);
+		return (NewBegin == Begin && NewEndLoc == End) ? ETextEditRelocateResult::Unchanged : ETextEditRelocateResult::Moved;
+	}
+
+	// Edit completely covers [Begin, End): Start <= Begin && End <= OldEnd (since Begin < End, Start < OldEnd).
+	if (!(Begin < Start) && !(OldEnd < End))
+	{
+		InOutRange = FTextSelection(Start, Start);
+		return ETextEditRelocateResult::Removed;
+	}
+
+	// Edit is strictly inside or partially overlaps one edge of [Begin, End).
+	const FTextLocation NewBegin = (Begin < Start) ? Begin : NewEnd;
+	const FTextLocation NewEndLoc = (!(End < OldEnd)) ? ShiftLocationAfterEdit(End, OldEnd, NewEnd) : Start;
+
+	if (!(NewBegin < NewEndLoc))
+	{
+		InOutRange = FTextSelection(Start, Start);
+		return ETextEditRelocateResult::Removed;
+	}
+
+	InOutRange = FTextSelection(NewBegin, NewEndLoc);
+	return ETextEditRelocateResult::Modified;
+}
+
+ETextEditRelocateResult FTextEditChange::Relocate(FTextSelection& InOutRange, TArrayView<const FTextEditChange> InChanges)
+{
+	if (InChanges.IsEmpty())
+	{
+		InOutRange = FTextSelection(InOutRange.GetBeginning(), InOutRange.GetEnd());
+		return ETextEditRelocateResult::Unchanged;
+	}
+
+	ETextEditRelocateResult CombinedResult = ETextEditRelocateResult::Unchanged;
+
+	for (const FTextEditChange& Change : InChanges)
+	{
+		const ETextEditRelocateResult StepResult = Change.Relocate(InOutRange);
+		if (StepResult == ETextEditRelocateResult::Removed)
+		{
+			return ETextEditRelocateResult::Removed;
+		}
+
+		if (StepResult == ETextEditRelocateResult::Modified)
+		{
+			CombinedResult = ETextEditRelocateResult::Modified;
+		}
+		else if (StepResult == ETextEditRelocateResult::Moved && CombinedResult == ETextEditRelocateResult::Unchanged)
+		{
+			CombinedResult = ETextEditRelocateResult::Moved;
+		}
+	}
+
+	return CombinedResult;
+}
+
 namespace SlateEditableTextTypes
 {
 

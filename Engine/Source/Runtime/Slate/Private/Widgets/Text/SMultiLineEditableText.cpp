@@ -49,6 +49,7 @@ void SMultiLineEditableText::Construct( const FArguments& InArgs )
 	OnIsTypedCharValid = InArgs._OnIsTypedCharValid;
 	OnBeginTextEditCallback = InArgs._OnBeginTextEdit;
 	OnTextChangedCallback = InArgs._OnTextChanged;
+	OnTextEditedCallback = InArgs._OnTextEdited;
 	OnTextCommittedCallback = InArgs._OnTextCommitted;
 	OnCursorMovedCallback = InArgs._OnCursorMoved;
 	bAllowMultiLine = InArgs._AllowMultiLine;
@@ -470,6 +471,16 @@ void SMultiLineEditableText::OnBeginTextEdit(const FText& InText)
 void SMultiLineEditableText::OnTextChanged(const FText& InText)
 {
 	OnTextChangedCallback.ExecuteIfBound(InText);
+}
+
+bool SMultiLineEditableText::IsTextEditTrackingEnabled() const
+{
+	return OnTextEditedCallback.IsBound();
+}
+
+void SMultiLineEditableText::OnTextEdited(TArrayView<const FTextEditChange> InChanges)
+{
+	OnTextEditedCallback.ExecuteIfBound(InChanges);
 }
 
 void SMultiLineEditableText::OnTextCommitted(const FText& InText, const ETextCommit::Type InTextAction)

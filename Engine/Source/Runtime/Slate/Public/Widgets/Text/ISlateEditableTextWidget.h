@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/ArrayView.h"
 #include "Layout/Visibility.h"
 #include "Widgets/SWidget.h"
 #include "Framework/Application/IMenu.h"
@@ -11,6 +12,7 @@
 
 #include "ISlateEditableTextWidget.generated.h"
 
+struct FTextEditChange;
 struct FTextLocation;
 
 enum class ECursorMoveMethod
@@ -276,6 +278,12 @@ public:
 
 	/** Called when the text has been changed by an edit operation */
 	virtual void OnTextChanged(const FText& InText) = 0;
+
+	/** Returns true if the widget has an active listener for fine-grained edit changes */
+	virtual bool IsTextEditTrackingEnabled() const { return false; }
+
+	/** Called when the text has been edited, reporting content-free location and extent changes */
+	virtual void OnTextEdited(TArrayView<const FTextEditChange> InChanges) {}
 
 	/** Called when the text control has committed its current edit changes */
 	virtual void OnTextCommitted(const FText& InText, const ETextCommit::Type InTextAction) = 0;

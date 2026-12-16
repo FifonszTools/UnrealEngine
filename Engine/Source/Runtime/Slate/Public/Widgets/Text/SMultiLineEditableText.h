@@ -90,6 +90,7 @@ public:
 		, _JustificationMethod( ETextJustifyMethod::InterWord )
 		, _JustifiedLines( ETextJustifyLines::None )
 		, _OnTextChanged()
+		, _OnTextEdited()
 		, _OnTextCommitted()
 		, _AllowMultiLine(true)
 		, _SelectAllTextWhenFocused(false)
@@ -184,6 +185,9 @@ public:
 
 		/** Called whenever the text is changed programmatically or interactively by the user */
 		SLATE_EVENT(FOnTextChanged, OnTextChanged)
+
+		/** Called whenever the text is edited, reporting content-free location and extent changes */
+		SLATE_EVENT(FOnTextEdited, OnTextEdited)
 
 		/** Called whenever the text is committed.  This happens when the user presses enter or the text box loses focus. */
 		SLATE_EVENT(FOnTextCommitted, OnTextCommitted)
@@ -485,6 +489,18 @@ public:
 	SLATE_API void Refresh();
 
 	/**
+	 * Sets the delegate invoked when the text is edited, reporting content-free location and extent changes.
+	 * Note: Bind during setup before the widget accepts input; changing the listener while an edit transaction
+	 * (such as IME composition) is open can leave tracked undo history incomplete for that transaction.
+	 *
+	 * @param InOnTextEdited			Delegate to call when text edits occur
+	 */
+	void SetOnTextEdited(FOnTextEdited InOnTextEdited)
+	{
+		OnTextEditedCallback = MoveTemp(InOnTextEdited);
+	}
+
+	/**
 	 * Sets the OnKeyCharHandler to provide first chance handling of the OnKeyChar event
 	 *
 	 * @param InOnKeyCharHandler			Delegate to call during OnKeyChar event
@@ -591,6 +607,8 @@ protected:
 	SLATE_API virtual TSharedPtr<SWidget> BuildContextMenuContent() const override;
 	SLATE_API virtual void OnBeginTextEdit(const FText& InText) override;
 	SLATE_API virtual void OnTextChanged(const FText& InText) override;
+	SLATE_API virtual bool IsTextEditTrackingEnabled() const override;
+	SLATE_API virtual void OnTextEdited(TArrayView<const FTextEditChange> InChanges) override;
 	SLATE_API virtual void OnTextCommitted(const FText& InText, const ETextCommit::Type InTextAction) override;
 	SLATE_API virtual void OnCursorMoved(const FTextLocation& InLocation) override;
 	SLATE_API virtual float UpdateAndClampHorizontalScrollBar(const float InViewOffset, const float InViewFraction, const EVisibility InVisibilityOverride) override;
@@ -657,6 +675,9 @@ protected:
 
 	/** Called whenever the text is changed programmatically or interactively by the user */
 	FOnTextChanged OnTextChangedCallback;
+
+	/** Called whenever the text is edited, reporting content-free location and extent changes */
+	FOnTextEdited OnTextEditedCallback;
 
 	/** Called whenever the text is committed.  This happens when the user presses enter or the text box loses focus. */
 	FOnTextCommitted OnTextCommittedCallback;
