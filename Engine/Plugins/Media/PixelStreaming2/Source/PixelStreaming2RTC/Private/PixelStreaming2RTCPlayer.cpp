@@ -6,6 +6,7 @@
 #include "GenericPlatform/GenericPlatformHttp.h"
 #include "IMediaAudioSample.h"
 #include "IMediaTextureSample.h"
+#include "MediaErrorInfo.h"
 #include "MediaObjectPool.h"
 #include "Logging.h"
 #include "UtilsString.h"
@@ -203,12 +204,13 @@ namespace UE::PixelStreaming2
 
 	uint32_t FPixelStreaming2RTCStreamPlayer::PlayerId = 0;
 
-	FPixelStreaming2RTCStreamPlayer::FPixelStreaming2RTCStreamPlayer()
+	FPixelStreaming2RTCStreamPlayer::FPixelStreaming2RTCStreamPlayer(IMediaEventSink& InEventSink)
 		: SelectedAudioTrack(INDEX_NONE)
 		, SelectedVideoTrack(INDEX_NONE)
 		, Samples(MakeShared<FMediaSamples, ESPMode::ThreadSafe>())
 		, AudioSamplePool(new FPixelStreaming2AudioSamplePool)
 		, VideoSamplePool(new FPixelStreaming2TextureSamplePool)
+		, EventSink(InEventSink)
 	{
 		PlayerName = FString::Printf(TEXT("FPixelStreaming2RTCStreamPlayer%d"), PlayerId++);
 		OnStatsReadyHandle = FPixelStreaming2RTCModule::GetModule()->GetStatsCollector()->OnStatsReady.AddRaw(this, &FPixelStreaming2RTCStreamPlayer::OnStatsReady);
@@ -275,17 +277,21 @@ namespace UE::PixelStreaming2
 			if (const EpicRtcErrorCode Result = SafeConference->CreateSession(SessionConfig, EpicRtcSession.GetInitReference()); Result != EpicRtcErrorCode::Ok)
 			{
 				UE_LOGFMT(LogPixelStreaming2RTC, Error, "Failed to create EpicRtc session, CreateSession returned: {Result}", ToString(Result));
+				EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, FString::Printf(TEXT("Could not create the Pixel Streaming session: %s."), *ToString(Result))));
 				return false;
 			}
 
 			if (const EpicRtcErrorCode Result = EpicRtcSession->Connect(); Result != EpicRtcErrorCode::Ok)
 			{
 				UE_LOGFMT(LogPixelStreaming2RTC, Error, "Failed to connect EpicRtcSession. Connect returned: {Result}", ToString(Result));
+				EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::SourceNotFound, FString::Printf(TEXT("Could not connect to the signalling server: %s."), *ToString(Result))));
 				return false;
 			}
 		}
 		else
 		{
+			UE_LOGFMT(LogPixelStreaming2RTC, Error, "The Pixel Streaming conference is not available.");
+			EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Pixel Streaming conference is not available.")));
 			return false;
 		}
 

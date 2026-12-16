@@ -5,6 +5,7 @@
 
 #include "Containers/Utf8String.h"
 #include "Containers/UnrealString.h"
+#include "IMediaEventSink.h"
 #include "EpicRtcAudioSink.h"
 #include "EpicRtcAudioTrackObserver.h"
 #include "EpicRtcAudioTrackObserverFactory.h"
@@ -49,7 +50,8 @@ namespace UE::PixelStreaming2
 		public TSharedFromThis<FPixelStreaming2RTCStreamPlayer>
 	{
 	public:
-		FPixelStreaming2RTCStreamPlayer();
+		/** @param InEventSink Receives the player's media events and errors. */
+		explicit FPixelStreaming2RTCStreamPlayer(IMediaEventSink& InEventSink);
 		virtual ~FPixelStreaming2RTCStreamPlayer();
 
 		// Begin IMediaPlayer
@@ -182,6 +184,9 @@ namespace UE::PixelStreaming2
 
 	private:
 		EpicRtcSessionState SessionState = EpicRtcSessionState::Disconnected;
+
+		/** Receives the player's media events and errors. */
+		IMediaEventSink& EventSink;
 
 		// Begin EpicRtc Classes
 		TRefCountPtr<EpicRtcConferenceInterface> EpicRtcConference;

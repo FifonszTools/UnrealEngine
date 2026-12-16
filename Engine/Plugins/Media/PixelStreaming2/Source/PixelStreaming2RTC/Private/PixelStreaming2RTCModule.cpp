@@ -314,7 +314,7 @@ namespace UE::PixelStreaming2
 	 */
 	TSharedPtr<IMediaPlayer> FPixelStreaming2RTCModule::CreatePlayer(IMediaEventSink& EventSink)
 	{
-		return MakeShared<FPixelStreaming2RTCStreamPlayer>();
+		return MakeShared<FPixelStreaming2RTCStreamPlayer>(EventSink);
 	}
 
 	FName FPixelStreaming2RTCModule::GetPlayerName() const
