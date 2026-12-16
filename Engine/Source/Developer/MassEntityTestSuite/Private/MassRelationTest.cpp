@@ -718,6 +718,39 @@ namespace UE::Mass::Test::Relations
 	};
 	IMPLEMENT_AI_INSTANT_TEST(FExclusivity, "System.Mass.Relations.Exclusivity");
 
+	struct FReparentBackBeforeEvictedRelationIsDestroyed : FRelationTestBase
+	{
+		virtual bool InstantTest() override
+		{
+			TArray<FMassEntityHandle> Entities;
+			EntityManager->BatchCreateEntities(IntsArchetype, 3, Entities);
+			const FMassEntityHandle Child = Entities[0];
+			const FMassEntityHandle FirstParent = Entities[1];
+			const FMassEntityHandle OtherParent = Entities[2];
+
+			RelationshipManagerPtr->CreateRelationInstance(RelationTypeHandle, Child, FirstParent);
+			EntityManager->FlushCommands();
+			{
+				// holds back the destruction of the relation entity evicted by the first re-parent until the child is back under FirstParent
+				TSharedRef<FMassObserverManager::FObserverLock> ObserversLock = EntityManager->GetOrMakeObserversLock();
+				RelationshipManagerPtr->CreateRelationInstance(RelationTypeHandle, Child, OtherParent);
+				RelationshipManagerPtr->CreateRelationInstance(RelationTypeHandle, Child, FirstParent);
+			}
+			EntityManager->FlushCommands();
+
+			const TArray<FMassEntityHandle> Parents = RelationshipManagerPtr->GetRelationObjects(RelationTypeHandle, Child);
+			AITEST_EQUAL("Destroying the evicted relation entity leaves the child's newer relation to the same parent in place, and only that one"
+				, Parents.Num(), 1);
+			AITEST_EQUAL("The child's parent", Parents[0], FirstParent);
+			const TArray<FMassEntityHandle> Children = RelationshipManagerPtr->GetRelationSubjects(RelationTypeHandle, FirstParent);
+			AITEST_EQUAL("The first parent lists the child once", Children.Num(), 1);
+			AITEST_EQUAL("The first parent's child", Children[0], Child);
+
+			return true;
+		}
+	};
+	IMPLEMENT_AI_INSTANT_TEST(FReparentBackBeforeEvictedRelationIsDestroyed, "System.Mass.Relations.ReparentBackBeforeEvictedRelationIsDestroyed");
+
 	struct FInvalidRelations : FRelationTestBase
 	{
 		virtual bool InstantTest() override

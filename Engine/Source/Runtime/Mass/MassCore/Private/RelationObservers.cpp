@@ -18,6 +18,9 @@ namespace UE::Mass::Relations::Private
 	 * A handle whose relation entity is not active yields no fragment and is skipped whole. That includes a relation entity still
 	 * reserved because its creation is deferred: destroying RoleEntity in that window does not cascade to the partner, and the
 	 * relation entity, once created, outlives RoleEntity.
+	 * The same window defeats exclusive-role eviction in FRelationManager: giving a participant a new partner while the relation entity
+	 * of its previous relation is still reserved does not destroy that relation entity.
+	 * It is created later and stays live, so the previous partner keeps listing the participant and its destruction policy still applies to it.
 	 * @param EntityManager owner of the entities referenced by Container
 	 * @param RoleEntity the participant being destroyed
 	 * @param PartnerRole the role the partners play, i.e. the role whose handles Container holds
@@ -209,11 +212,19 @@ void UMassRelationEntityDestruction::Execute(FMassEntityManager& EntityManager, 
 		{
 			const FMassEntityHandle Subject = RelationFragments[EntityIt].Subject;
 			const FMassEntityHandle Object = RelationFragments[EntityIt].Object;
+			// a participant pair can be related again before this relation entity's deferred destruction runs,
+			// so only the entries naming this relation entity go, not every entry naming the partner
+			const auto NamesThisRelationWith = [RelationEntityIndex = ExecutionContext.GetEntity(EntityIt).Index](const FMassEntityHandle RoleEntity)
+			{
+				return [RelationEntityIndex, RoleEntityIndex = RoleEntity.Index](const FMassRelationRoleInstanceHandle& InstanceHandle)
+				{
+					return InstanceHandle.GetRoleEntityIndex() == RoleEntityIndex && InstanceHandle.GetRelationEntityIndex() == RelationEntityIndex;
+				};
+			};
 			if (UE::Mass::FRelationData::FRelationInstanceData* InstanceData = RelationData.RoleMap.Find(Subject))
 			{
 				(*InstanceData)[static_cast<int32>(UE::Mass::ERelationRole::Object)].RemoveAllSwap(
-					FMassRelationRoleInstanceHandle::FMassRelationRoleInstanceHandleFinder(Object)
-					, EAllowShrinking::No);
+					NamesThisRelationWith(Object), EAllowShrinking::No);
 				if (InstanceData->IsEmpty())
 				{
 					RelationData.RoleMap.Remove(Subject);
@@ -222,8 +233,7 @@ void UMassRelationEntityDestruction::Execute(FMassEntityManager& EntityManager, 
 			if (UE::Mass::FRelationData::FRelationInstanceData* InstanceData = RelationData.RoleMap.Find(Object))
 			{
 				(*InstanceData)[static_cast<int32>(UE::Mass::ERelationRole::Subject)].RemoveAllSwap(
-					FMassRelationRoleInstanceHandle::FMassRelationRoleInstanceHandleFinder(Subject)
-					, EAllowShrinking::No);
+					NamesThisRelationWith(Subject), EAllowShrinking::No);
 				if (InstanceData->IsEmpty())
 				{
 					RelationData.RoleMap.Remove(Object);

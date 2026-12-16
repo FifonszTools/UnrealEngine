@@ -689,6 +689,34 @@ TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::Exclusivity", "[Mass]
 	CHECK(RelationshipManagerPtr->GetRelationObjects(LocalRelationTypeHandle, Entities[ChildIndex])[0] == Entities[NewParentIndex]);
 }
 
+TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::ReparentBackBeforeEvictedRelationIsDestroyed", "[Mass][Relation]")
+{
+	TArray<FMassEntityHandle> Entities;
+	EntityManager->BatchCreateEntities(IntsArchetype, 3, Entities);
+	const FMassEntityHandle Child = Entities[0];
+	const FMassEntityHandle FirstParent = Entities[1];
+	const FMassEntityHandle OtherParent = Entities[2];
+
+	RelationshipManagerPtr->CreateRelationInstance(RelationTypeHandle, Child, FirstParent);
+	EntityManager->FlushCommands();
+	{
+		// holds back the destruction of the relation entity evicted by the first re-parent until the child is back under FirstParent
+		TSharedRef<FMassObserverManager::FObserverLock> ObserversLock = EntityManager->GetOrMakeObserversLock();
+		RelationshipManagerPtr->CreateRelationInstance(RelationTypeHandle, Child, OtherParent);
+		RelationshipManagerPtr->CreateRelationInstance(RelationTypeHandle, Child, FirstParent);
+	}
+	EntityManager->FlushCommands();
+
+	const TArray<FMassEntityHandle> Parents = RelationshipManagerPtr->GetRelationObjects(RelationTypeHandle, Child);
+	INFO("Destroying the evicted relation entity leaves the child's newer relation to the same parent in place, and only that one");
+	REQUIRE(Parents.Num() == 1);
+	CHECK(Parents[0] == FirstParent);
+	const TArray<FMassEntityHandle> Children = RelationshipManagerPtr->GetRelationSubjects(RelationTypeHandle, FirstParent);
+	INFO("The first parent lists the child once");
+	REQUIRE(Children.Num() == 1);
+	CHECK(Children[0] == Child);
+}
+
 TEST_CASE_METHOD(FMassLLTRelationFixture, "Mass::Relation::InvalidRelations", "[Mass][Relation]")
 {
 	if (FEntityBuilder::GetDefaultValueOfForceDeferredCommit())
