@@ -58,9 +58,10 @@ bool FMVVMConversionFunctionPinFieldFilterTest::RunTest(const FString& Parameter
 	UTEST_NOT_NULL("Widget blueprint", WidgetBlueprint);
 	ON_SCOPE_EXIT
 	{
-		// The undo buffer still references the blueprint, so it is left to the garbage collector.
+		// The undo buffer can still reference the blueprint, so it is marked garbage instead of waiting for the garbage collector.
 		Package->SetDirtyFlag(false);
 		WidgetBlueprint->ClearFlags(RF_Public | RF_Standalone);
+		WidgetBlueprint->MarkAsGarbage();
 	};
 	UTEST_NOT_NULL("MVVM view", Subsystem->RequestView(WidgetBlueprint));
 

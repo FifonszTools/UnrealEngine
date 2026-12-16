@@ -24,6 +24,7 @@
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "MVVMBlueprintView.h"
 #include "MVVMBlueprintViewConversionFunction.h"
 #include "MVVMDeveloperProjectSettings.h"
@@ -123,6 +124,12 @@ namespace MaterialParameterValidatorTests
 			return false;
 		}
 		Blueprint->SetFlags(RF_Transient);
+		ON_SCOPE_EXIT
+		{
+			// The factory creates the Blueprint as a standalone asset, which keeps it loaded after the test and lists it in the PIE compile errors.
+			Blueprint->ClearFlags(RF_Public | RF_Standalone);
+			Blueprint->MarkAsGarbage();
+		};
 		UImage* Image = Blueprint->WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), TEXT("Img"));
 		Blueprint->WidgetTree->RootWidget = Image;
 		Image->bIsVariable = true;
