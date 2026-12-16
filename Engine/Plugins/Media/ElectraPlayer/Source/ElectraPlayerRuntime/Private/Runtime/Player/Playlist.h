@@ -77,6 +77,13 @@ namespace Electra
 			{ return CleanedURL; }
 			const TArray<FURL_RFC3986::FQueryParam>& GetUrlFragmentParams() const
 			{ return UrlFragmentParams; }
+			void RemoveUrlFragmentParams(const TArray<FString>& InNames)
+			{
+				UrlFragmentParams.RemoveAll([&InNames](const FURL_RFC3986::FQueryParam& InParam)
+				{
+					return InNames.Contains(InParam.Name);
+				});
+			}
 		private:
 			FString SourceURL;
 			FString CleanedURL;

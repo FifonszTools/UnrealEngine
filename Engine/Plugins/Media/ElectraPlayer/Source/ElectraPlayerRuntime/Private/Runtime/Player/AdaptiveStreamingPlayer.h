@@ -210,8 +210,10 @@ public:
 	 *
 	 * Setting a playback range during playback will result in an immediate seek to the current
 	 * playback position. Frame accurate seeking is recommended.
+	 *
+	 * While synchronized playback is engaged the range is ignored and false is returned.
 	 */
-	virtual void SetPlaybackRange(const FPlaybackRange& InPlaybackRange) = 0;
+	virtual bool SetPlaybackRange(const FPlaybackRange& InPlaybackRange) = 0;
 	virtual void GetPlaybackRange(FPlaybackRange& OutPlaybackRange) = 0;
 
 
@@ -267,6 +269,56 @@ public:
 	};
 	virtual void SetPlayRate(double InDesiredPlayRate, const FTrickplayParams& InParameters) = 0;
 	virtual double GetPlayRate() const = 0;
+
+
+	//-------------------------------------------------------------------------
+	// Synchronized playback functions
+	//
+	enum class ESyncTimeOp
+	{
+		//! Engage synchronized playback by seeking to the target. If already engaged this forces a re-seek.
+		//! Static closes the difference once and then runs freely. Dynamic maintains sync continuously
+		//! and switches to the Live ABR, which remains after leaving.
+		Start,
+		//! Re-anchor the synchronization.
+		Update,
+		//! Leave synchronized playback seamlessly at the current position.
+		Stop
+	};
+	enum class ESyncPlaybackState
+	{
+		Inactive,
+		WaitingForStart,
+		Synchronizing,
+		InSync,
+		Ended
+	};
+	struct FSyncParams
+	{
+		//! Static only synchronizes once while dynamic attempts to keep synchronization during playout.
+		bool bAsStatic = false;
+		//! Minimum and maximum playback rate to slow down and catch up with.
+		double MinRate = 0.9;
+		double MaxRate = 1.1;
+		//! Seconds added to the target of a seek, except near the start or the end of the playback range.
+		double SeekLead = 0.5;
+		//! Seconds after the start of the playback range below which a seek gets no lead.
+		double LateJoinThreshold = 2.0;
+		//! Difference in seconds above which a seek is performed instead of a playback rate change.
+		double ReseekLimit = 4.0;
+		//! Difference in seconds below which playback is considered in sync.
+		double Deadband = 0.12;
+	};
+	/**
+	 * Sets, updates or stops synchronized playback.
+	 * Only the difference InCurrent - InStart matters. It is the position into the media, measured
+	 * from the start of the playback range. The times are ignored for `Stop`.
+	 * The parameters are used by `Start` only. If null the defaults are used.
+	 * A seek or a play rate change to anything other than 0 or 1 leaves synchronized playback.
+	 */
+	virtual bool SetSyncTime(const FTimeValue& InStart, const FTimeValue& InCurrent, ESyncTimeOp InOp, const FSyncParams* InParams) = 0;
+	//! Returns the current state of synchronized playback.
+	virtual ESyncPlaybackState GetSyncPlaybackState() const = 0;
 
 
 	//-------------------------------------------------------------------------

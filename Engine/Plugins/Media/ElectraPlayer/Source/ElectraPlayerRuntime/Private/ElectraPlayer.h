@@ -118,6 +118,8 @@ public:
 	bool Seek(const FTimespan& InNewTime, const FMediaSeekParams& InAdditionalParams) override;
 	TRange<FTimespan> GetPlaybackTimeRange(EMediaTimeRangeType InRangeToGet) const override;
 	bool SetPlaybackTimeRange(const TRange<FTimespan>& InTimeRange) override;
+	bool SetSyncTime(const FTimespan& InStart, const FTimespan& InCurrent, EMediaSyncTimeOp InOp, const FMediaSyncParams* InParams) override;
+	EMediaSyncPlaybackState GetSyncPlaybackState() const override;
 
 	//-------------------------------------------------------------------------
 	// Methods from IMediaTracks
@@ -788,6 +790,15 @@ private:
 	TSharedPtr<IAsyncResourceReleaseNotification, ESPMode::ThreadSafe> AsyncResourceReleaseNotification;
 
 	TRange<FTimespan> CurrentPlaybackRange;
+	struct FPendingSyncTime
+	{
+		FTimespan Start;
+		FTimespan Current;
+		EMediaSyncTimeOp Op;
+		FMediaSyncParams Params;
+	};
+	// Synchronized playback set before Open(), applied once the player has been created.
+	TOptional<FPendingSyncTime> PendingSyncTime;
 	FPlayerState PlayerState;
 	bool bHasPendingError = false;
 	bool bHasClosedDueToError = false;

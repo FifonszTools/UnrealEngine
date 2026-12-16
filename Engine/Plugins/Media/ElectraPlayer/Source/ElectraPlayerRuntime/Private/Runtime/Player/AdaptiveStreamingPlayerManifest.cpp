@@ -267,6 +267,7 @@ void FAdaptiveStreamingPlayer::InternalLoadManifest(const FString& InURL, const 
 					PlaybackState.GetLoopState(ls);
 					URL = EventReplayParams.GetCleanedURL();
 					EventReplayParams.SetLoopingAtStart(ls.bIsEnabled);
+					SyncPlaybackMapURLFragment(URL);
 				}
 				for(auto p : EventReplayParams.GetUrlFragmentParams())
 				{
@@ -404,6 +405,7 @@ bool FAdaptiveStreamingPlayer::SelectManifest()
 
 
 		// Let the ABR know the format as well.
+		SyncPlaybackPrepareABRSelection(ManifestReader->GetMediaFormatType());
 		StreamSelector->SetFormatType(ManifestReader->GetMediaFormatType());
 
 		// Live streams must not use any cache!

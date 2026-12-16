@@ -1160,12 +1160,15 @@ public:
 	void Pause() override;
 	void Resume() override;
 	void Stop() override;
-	void SetPlaybackRange(const FPlaybackRange& InPlaybackRange) override;
+	bool SetPlaybackRange(const FPlaybackRange& InPlaybackRange) override;
 	void GetPlaybackRange(FPlaybackRange& OutPlaybackRange) override;
 	void SetLooping(const FLoopParam& InLoopParams) override;
 	TRangeSet<double> GetSupportedRates(EPlaybackRateType InForPlayRateType) override;
 	void SetPlayRate(double InDesiredPlayRate, const FTrickplayParams& InParameters) override;
 	double GetPlayRate() const override;
+
+	bool SetSyncTime(const FTimeValue& InStart, const FTimeValue& InCurrent, ESyncTimeOp InOp, const FSyncParams* InParams) override;
+	ESyncPlaybackState GetSyncPlaybackState() const override;
 
 	FErrorDetail GetError() const override;
 
@@ -2039,7 +2042,7 @@ private:
 		bool HasPendingSeek()
 		{
 			FScopeLock lock(&Lock);
-			return PendingRequest.IsSet();
+			return PendingRequest.IsSet() || PendingSyncRequest.IsSet();
 		}
 
 		bool bPrerollDone = false;
@@ -2051,6 +2054,67 @@ private:
 		// The pending request must be accessed under lock since it is written to by the main thread and read from the worker thread!
 		TOptional<FSeekParam> PendingRequest;
 		FTimeRange PlayrangeOnRequest;
+		// A seek issued by synchronized playback. Unlike a user seek this does not leave synchronized playback.
+		TOptional<FSeekParam> PendingSyncRequest;
+		FTimeRange PlayrangeOnSyncRequest;
+	};
+
+	struct FSyncPlaybackVars
+	{
+		enum class EMode
+		{
+			None,
+			Static,
+			Dynamic
+		};
+
+		struct FRequest
+		{
+			FTimeValue Elapsed;
+			ESyncTimeOp Op = ESyncTimeOp::Stop;
+			FSyncParams Params;
+		};
+
+		// Latency reported to the Live ABR as its target. The ABR sees this plus the sync error as the
+		// current latency and thereby controls the error towards zero. This matches the default
+		// target latency of the Live ABR.
+		static constexpr double kControlLatency = 6.0;
+		// The Live ABR changes the rate only outside 2% of its target latency.
+		static constexpr double kLiveABRDeadband = 0.02 * kControlLatency;
+		// Smallest re-seek limit, to stay clear of the error a seek itself leaves.
+		static constexpr double kMinReseekLimit = 1.0;
+
+		// Accessed under lock, written to by the API and read by the worker thread.
+		mutable FCriticalSection Lock;
+		TArray<FRequest> PendingRequests;
+		bool bLeaveRequested = false;
+		bool bIsEngagedForAPI = false;
+		// The parameters of the most recent start, for the Live ABR which may be created before the worker thread handles it.
+		FSyncParams ABRParams;
+
+		// Worker thread only.
+		FSyncParams Params;
+		EMode Mode = EMode::None;
+		bool bLiveABRSwitchPending = false;
+		bool bIsEngaged = false;
+		bool bStartPending = false;
+		bool bIsWaitingForStart = false;
+		// Holds the pipeline paused at the range start until the event begins.
+		bool bHoldForStart = false;
+		bool bHasEnded = false;
+		bool bClockIsRunning = false;
+		bool bCatchUpActive = false;
+		FTimeValue Elapsed0;
+		double LocalT0 = 0.0;
+
+		// Read by the ABR on other threads.
+		// Set when the ABR has been switched to the Live ABR. It is never reset.
+		std::atomic<bool> bLiveABRActive { false };
+		std::atomic<bool> bDynamicControlActive { false };
+		std::atomic<bool> bRateInterceptActive { false };
+		std::atomic<int64> ErrorHNS { 0 };
+		std::atomic<double> ABRRequestedRate { 1.0 };
+		std::atomic<ESyncPlaybackState> State { ESyncPlaybackState::Inactive };
 	};
 
 	struct FStreamBitrateInfo
@@ -2251,6 +2315,21 @@ private:
 	void InternalStartoverAtCurrentPosition();
 	void InternalStartoverAtLiveEdge();
 
+	void HandleSyncPlayback();
+	void SyncPlaybackMapURLFragment(FString& InOutURL);
+	void SyncPlaybackLeave();
+	FTimeValue SyncPlaybackGetElapsed(double InNow) const;
+	bool SyncPlaybackGetRange(FTimeRange& OutRange);
+	FTimeValue SyncPlaybackGetTarget(double InNow, bool& bOutIsPastEnd);
+	bool SyncPlaybackSelfControlsRate() const;
+	FTimeValue SyncPlaybackAddSeekLead(const FTimeValue& InTarget);
+	void SyncPlaybackIssueSeek(const FTimeValue& InTarget);
+	bool SyncPlaybackRedirectStart(FTimeValue& OutStartTime);
+	void SyncPlaybackSwitchToLiveABR();
+	void SyncPlaybackPrepareABRSelection(EMediaFormatType InFormatType);
+	TSharedPtrTS<const FLowLatencyDescriptor> SyncPlaybackGetLowLatencyDescriptor() const;
+	void InternalSetRenderRateScale(double InRenderRateScale);
+
 	void UpdateDiagnostics();
 	void UpdateFrameStats(bool bFinal);
 	void HandleNewBufferedData();
@@ -2420,6 +2499,7 @@ private:
 	FPrerollVars														PrerollVars;
 	FPostrollVars														PostrollVars;
 	FSeekVars															SeekVars;
+	FSyncPlaybackVars													SyncVars;
 	EPlayerState														LastBufferingState;
 	double																RenderRateScale;
 	FTimeValue															RebufferDetectedAtPlayPos;

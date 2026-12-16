@@ -654,6 +654,13 @@ bool FElectraPlayer::OpenInternal(const FString& InUrl, const IMediaOptions* InO
 	{
 		SetPlaybackTimeRange(CurrentPlaybackRange);
 	}
+	// Synchronized playback must be applied after the playback range since the range is ignored while it is engaged.
+	if (PendingSyncTime.IsSet())
+	{
+		const FPendingSyncTime Pending = PendingSyncTime.GetValue();
+		PendingSyncTime.Reset();
+		SetSyncTime(Pending.Start, Pending.Current, Pending.Op, &Pending.Params);
+	}
 	// Issue load of the playlist.
 	UE_LOGF(LogElectraPlayer, Log, "[%u] IMediaPlayer::Open(%ls) (Player=%ls, MaxHeight=%d, MaxHeightAbove30fps=%d, InitialBitrate=%d, MimeType=%ls, LiveOffsetS=%.3f, NoPreload=%d, RebufferIsError=%d, Language=V:%ls/A:%ls/S:%ls, TrackIdx=V:%d/A:%d/S:%d)",
 		PlayerUniqueID, *MediaUtils::RedactURL(MediaUrl), *PlayerGuid.ToString(),
@@ -693,6 +700,7 @@ void FElectraPlayer::CloseInternal()
 	PlaystartOptions.TimeOffset.Reset();
 	PlaystartOptions.InitialAudioTrackAttributes.Reset();
 	CurrentPlaybackRange = TRange<FTimespan>::Empty();
+	PendingSyncTime.Reset();
 	bFrameAccurateSeeking.Reset();
 	bEnableLooping.Reset();
 
@@ -937,19 +945,27 @@ void FElectraPlayer::TriggerFirstSeekIfNecessary()
 		auto Player = CurrentPlayer;
 		if (Player.IsValid())
 		{
-			// If the media is flagged as a replay event then the start time is also implicitly provided and we must not set one.
-			IAdaptiveStreamingPlayer::FEventReplayState evtrs;
-			Player->AdaptivePlayer->GetReplayEventState(evtrs);
-			if (evtrs.bIsReplayEvent)
+			// Synchronized playback performs the start itself. A seek would leave it.
+			if (Player->AdaptivePlayer->GetSyncPlaybackState() != IAdaptiveStreamingPlayer::ESyncPlaybackState::Inactive)
 			{
-				playParam.Time.SetToInvalid();
+				UE_LOGF(LogElectraPlayer, Log, "[%u] Initial start position determined by synchronized playback", PlayerUniqueID);
 			}
-			UE_LOGF(LogElectraPlayer, Log, "[%u] Initial start position sent to player (OptionsOffsetS=%.3f, QueryStartS=%.3f, Replay=%ls, TargetS=%.3f)", PlayerUniqueID,
-				PlaystartOptions.TimeOffset.IsSet() ? PlaystartOptions.TimeOffset.GetValue().GetTotalSeconds() : -1.0,
-				PlaystartPos.IsValid() ? FTimespan(PlaystartPos.GetInt64()).GetTotalSeconds() : -1.0,
-				evtrs.bIsReplayEvent ? TEXT("true") : TEXT("false"),
-				playParam.Time.IsValid() ? playParam.Time.GetAsSeconds() : -1.0);
-			Player->AdaptivePlayer->SeekTo(playParam);
+			else
+			{
+				// If the media is flagged as a replay event then the start time is also implicitly provided and we must not set one.
+				IAdaptiveStreamingPlayer::FEventReplayState evtrs;
+				Player->AdaptivePlayer->GetReplayEventState(evtrs);
+				if (evtrs.bIsReplayEvent)
+				{
+					playParam.Time.SetToInvalid();
+				}
+				UE_LOGF(LogElectraPlayer, Log, "[%u] Initial start position sent to player (OptionsOffsetS=%.3f, QueryStartS=%.3f, Replay=%ls, TargetS=%.3f)", PlayerUniqueID,
+					PlaystartOptions.TimeOffset.IsSet() ? PlaystartOptions.TimeOffset.GetValue().GetTotalSeconds() : -1.0,
+					PlaystartPos.IsValid() ? FTimespan(PlaystartPos.GetInt64()).GetTotalSeconds() : -1.0,
+					evtrs.bIsReplayEvent ? TEXT("true") : TEXT("false"),
+					playParam.Time.IsValid() ? playParam.Time.GetAsSeconds() : -1.0);
+				Player->AdaptivePlayer->SeekTo(playParam);
+			}
 		}
 	}
 }
@@ -1536,6 +1552,12 @@ void FElectraPlayer::HandlePlayerEventBufferingStart(Electra::Metrics::EBufferin
 {
 	PlayerState.Status = PlayerState.Status | EMediaStatus::Buffering;
 
+	// Seeks not made through the facade require it to drop its last displayed frame.
+	if (BufferingReason == Electra::Metrics::EBufferingReason::Seeking)
+	{
+		SendMediaSinkEvent(EMediaEvent::Internal_RequestVideoSampleRefresh);
+	}
+
 	// In case a seek was performed right away the reason would be `Seeking`, but we want to
 	// track it as `Initial` for statistics reasons and to make sure we won't miss sending `TracksChanged`.
 	if (bIsFirstBuffering)
@@ -1603,6 +1625,12 @@ void FElectraPlayer::HandlePlayerEventBufferingEnd(Electra::Metrics::EBufferingR
 	//       state from which a playback start is not quite possible yet and would incur a slight delay until it is.
 	//       To avoid this we keep the state as buffering until the pre-rolling phase has also completed.
 	//PlayerState.Status = PlayerState.Status & ~EMediaStatus::Buffering;
+
+	// Seeks not made through the facade require it to drop its last displayed frame.
+	if (BufferingReason == Electra::Metrics::EBufferingReason::Seeking)
+	{
+		SendMediaSinkEvent(EMediaEvent::Internal_RequestVideoSampleRefresh);
+	}
 
 	// In case a seek was performed right away the reason would be `Seeking`, but we want to track it as `Initial` for statistics.
 	if (bIsFirstBuffering)
@@ -3123,6 +3151,10 @@ bool FElectraPlayer::CanControl(EMediaControl InControl) const
 	{
 		return true;
 	}
+	else if (InControl == EMediaControl::SyncPlayback)
+	{
+		return true;
+	}
 	return false;
 }
 
@@ -3318,28 +3350,42 @@ TRange<FTimespan> FElectraPlayer::GetPlaybackTimeRange(EMediaTimeRangeType InRan
 
 bool FElectraPlayer::SetPlaybackTimeRange(const TRange<FTimespan>& InTimeRange)
 {
-	CurrentPlaybackRange = InTimeRange;
 	auto Player = CurrentPlayer;
-	if (Player.IsValid())
+	if (!Player.IsValid())
+	{
+		CurrentPlaybackRange = InTimeRange;
+	}
+	else
 	{
 		// Ranges cannot be set on Live streams.
 		Electra::FTimeValue Dur = Player->AdaptivePlayer->GetDuration();
 		if (Dur.IsValid() && Dur.IsInfinity())
 		{
+			CurrentPlaybackRange = InTimeRange;
 			return false;
 		}
-		if (!CurrentPlaybackRange.IsEmpty())
+		if (InTimeRange.IsEmpty())
+		{
+			CurrentPlaybackRange = InTimeRange;
+		}
+		else
 		{
 			Electra::IAdaptiveStreamingPlayer::FPlaybackRange Range;
-			if (CurrentPlaybackRange.HasLowerBound())
+			if (InTimeRange.HasLowerBound())
 			{
-				Range.Start = Electra::FTimeValue().SetFromTimespan(CurrentPlaybackRange.GetLowerBoundValue());
+				Range.Start = Electra::FTimeValue().SetFromTimespan(InTimeRange.GetLowerBoundValue());
 			}
-			if (CurrentPlaybackRange.HasUpperBound())
+			if (InTimeRange.HasUpperBound())
 			{
-				Range.End = Electra::FTimeValue().SetFromTimespan(CurrentPlaybackRange.GetUpperBoundValue());
+				Range.End = Electra::FTimeValue().SetFromTimespan(InTimeRange.GetUpperBoundValue());
 			}
-			Player->AdaptivePlayer->SetPlaybackRange(Range);
+			// The range is ignored during synchronized playback.
+			if (!Player->AdaptivePlayer->SetPlaybackRange(Range))
+			{
+				UE_LOGF(LogElectraPlayer, Verbose, "[%u] IMediaControls::SetPlaybackTimeRange() ignored during synchronized playback", PlayerUniqueID);
+				return false;
+			}
+			CurrentPlaybackRange = InTimeRange;
 			if (Range.Start.IsSet() && Range.End.IsSet())
 			{
 				UE_LOGF(LogElectraPlayer, Verbose, "[%u] IMediaControls::SetPlaybackTimeRange(%#.4f - %#.4f)", PlayerUniqueID, Range.Start.GetValue().GetAsSeconds(), Range.End.GetValue().GetAsSeconds());
@@ -3355,6 +3401,108 @@ bool FElectraPlayer::SetPlaybackTimeRange(const TRange<FTimespan>& InTimeRange)
 		}
 	}
 	return true;
+}
+
+bool FElectraPlayer::SetSyncTime(const FTimespan& InStart, const FTimespan& InCurrent, EMediaSyncTimeOp InOp, const FMediaSyncParams* InParams)
+{
+	IAdaptiveStreamingPlayer::ESyncTimeOp Op;
+	switch(InOp)
+	{
+		case EMediaSyncTimeOp::Start:
+		{
+			Op = IAdaptiveStreamingPlayer::ESyncTimeOp::Start;
+			break;
+		}
+		case EMediaSyncTimeOp::Update:
+		{
+			Op = IAdaptiveStreamingPlayer::ESyncTimeOp::Update;
+			break;
+		}
+		case EMediaSyncTimeOp::Stop:
+		{
+			Op = IAdaptiveStreamingPlayer::ESyncTimeOp::Stop;
+			break;
+		}
+		default:
+		{
+			return false;
+		}
+	}
+	UE_LOGF(LogElectraPlayer, Verbose, "[%u] IMediaControls::SetSyncTime(%#.4f, %#.4f, %d)", PlayerUniqueID, InStart.GetTotalSeconds(), InCurrent.GetTotalSeconds(), (int32)InOp);
+	const FMediaSyncParams MediaParams = InParams ? *InParams : FMediaSyncParams();
+
+	// Without a player the request is latched and applied when the player is created in Open().
+	auto Player = CurrentPlayer;
+	if (!Player.IsValid())
+	{
+		if (Op == IAdaptiveStreamingPlayer::ESyncTimeOp::Start)
+		{
+			PendingSyncTime = FPendingSyncTime { InStart, InCurrent, InOp, MediaParams };
+			return true;
+		}
+		else if (Op == IAdaptiveStreamingPlayer::ESyncTimeOp::Update)
+		{
+			// An update re-anchors a latched start, which remains a start.
+			if (!PendingSyncTime.IsSet())
+			{
+				return false;
+			}
+			PendingSyncTime->Start = InStart;
+			PendingSyncTime->Current = InCurrent;
+			return true;
+		}
+		PendingSyncTime.Reset();
+		return true;
+	}
+
+	IAdaptiveStreamingPlayer::FSyncParams Params;
+	Params.bAsStatic = MediaParams.bAsStatic;
+	Params.MinRate = MediaParams.MinRate;
+	Params.MaxRate = MediaParams.MaxRate;
+	Params.SeekLead = MediaParams.SeekLead;
+	Params.LateJoinThreshold = MediaParams.LateJoinThreshold;
+	Params.ReseekLimit = MediaParams.ReseekLimit;
+	Params.Deadband = MediaParams.Deadband;
+	const bool bOk = Player->AdaptivePlayer->SetSyncTime(Electra::FTimeValue().SetFromTimespan(InStart), Electra::FTimeValue().SetFromTimespan(InCurrent), Op, &Params);
+	// Synchronized playback performs the start itself, the default initial seek must not happen any more.
+	if (bOk && Op == IAdaptiveStreamingPlayer::ESyncTimeOp::Start)
+	{
+		bInitialSeekPerformed = true;
+	}
+	return bOk;
+}
+
+EMediaSyncPlaybackState FElectraPlayer::GetSyncPlaybackState() const
+{
+	auto Player = CurrentPlayer;
+	if (!Player.IsValid())
+	{
+		// A request latched before Open() is waiting for the player.
+		return PendingSyncTime.IsSet() ? EMediaSyncPlaybackState::WaitingForStart : EMediaSyncPlaybackState::Inactive;
+	}
+	switch(Player->AdaptivePlayer->GetSyncPlaybackState())
+	{
+		case IAdaptiveStreamingPlayer::ESyncPlaybackState::WaitingForStart:
+		{
+			return EMediaSyncPlaybackState::WaitingForStart;
+		}
+		case IAdaptiveStreamingPlayer::ESyncPlaybackState::Synchronizing:
+		{
+			return EMediaSyncPlaybackState::Synchronizing;
+		}
+		case IAdaptiveStreamingPlayer::ESyncPlaybackState::InSync:
+		{
+			return EMediaSyncPlaybackState::InSync;
+		}
+		case IAdaptiveStreamingPlayer::ESyncPlaybackState::Ended:
+		{
+			return EMediaSyncPlaybackState::Ended;
+		}
+		default:
+		{
+			return EMediaSyncPlaybackState::Inactive;
+		}
+	}
 }
 
 bool FElectraPlayer::SetOutputProtectionLevel(EMediaTrackType InTrackType, EMediaObscureOutputLevel InLevel)

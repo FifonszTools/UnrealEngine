@@ -638,9 +638,18 @@ void FAdaptiveStreamingPlayer::FAudioOutput::UpdateUpmix(bool bForce)
 /**
  * Sets the playback range.
  */
-void FAdaptiveStreamingPlayer::SetPlaybackRange(const FPlaybackRange& InPlaybackRange)
+bool FAdaptiveStreamingPlayer::SetPlaybackRange(const FPlaybackRange& InPlaybackRange)
 {
+	// The playback range cannot be changed during synchronized playback.
+	{
+		FScopeLock synclock(&SyncVars.Lock);
+		if (SyncVars.bIsEngagedForAPI)
+		{
+			return false;
+		}
+	}
 	PlaybackState.SetPlayRange(InPlaybackRange);
+	return true;
 }
 
 
@@ -661,6 +670,18 @@ TRangeSet<double> FAdaptiveStreamingPlayer::GetSupportedRates(EPlaybackRateType 
 
 void FAdaptiveStreamingPlayer::SetPlayRate(double InDesiredPlayRate, const FTrickplayParams& InParameters)
 {
+	// A rate other than 0 (pause) or 1 leaves synchronized playback.
+	if (InDesiredPlayRate != 0.0 && InDesiredPlayRate != 1.0)
+	{
+		FScopeLock synclock(&SyncVars.Lock);
+		if (SyncVars.bIsEngagedForAPI)
+		{
+			SyncVars.bIsEngagedForAPI = false;
+			SyncVars.bLeaveRequested = true;
+			SyncVars.PendingRequests.Empty();
+			WorkerThread.TriggerSharedWorkerThread();
+		}
+	}
 	PlaybackState.SetDesiredPlayRate(InDesiredPlayRate, InParameters);
 }
 
@@ -723,6 +744,17 @@ void FAdaptiveStreamingPlayer::Resume()
  */
 void FAdaptiveStreamingPlayer::SeekTo(const FSeekParam& NewPosition)
 {
+	// A user induced seek leaves synchronized playback.
+	{
+		FScopeLock synclock(&SyncVars.Lock);
+		if (SyncVars.bIsEngagedForAPI)
+		{
+			SyncVars.bIsEngagedForAPI = false;
+			SyncVars.bLeaveRequested = true;
+			SyncVars.PendingRequests.Empty();
+		}
+	}
+
 	FTimeRange NewPlayRange = PlaybackState.GetPlayRange();
 	FScopeLock lock(&SeekVars.Lock);
 	SeekVars.PendingRequest = NewPosition;
@@ -1524,7 +1556,7 @@ void FAdaptiveStreamingPlayer::InternalHandleOnce()
 			if (RenderClock->IsRunning())
 			{
 				IMediaRenderClock::ERendererType ClockSource = IMediaRenderClock::ERendererType::Audio;
-				if (DataAvailabilityStateAud.Availability == Metrics::FDataAvailabilityChange::EAvailability::DataNotAvailable)
+				if (bIsAudioDeselected || DataAvailabilityStateAud.Availability == Metrics::FDataAvailabilityChange::EAvailability::DataNotAvailable)
 				{
 					ClockSource = IMediaRenderClock::ERendererType::Video;
 				}
@@ -1547,6 +1579,8 @@ void FAdaptiveStreamingPlayer::InternalHandleOnce()
 		UpdateDiagnostics();
 		// Update frame statistics.
 		UpdateFrameStats(false);
+		// Handle synchronized playback. This may issue a seek request.
+		HandleSyncPlayback();
 		// Handle seek requests.
 		HandleSeeking();
 		// Check for end of stream.
@@ -1590,7 +1624,16 @@ void FAdaptiveStreamingPlayer::InternalHandleOnce()
 			IAdaptiveStreamSelector::EHandlingAction ABRAction = StreamSelector->PeriodicHandle();
 			if (ABRAction == IAdaptiveStreamSelector::EHandlingAction::SeekToLive)
 			{
-				InternalStartoverAtLiveEdge();
+				// With synchronized playback the "Live edge" is the sync target.
+				FTimeValue SyncTarget;
+				if (SyncPlaybackRedirectStart(SyncTarget))
+				{
+					SyncPlaybackIssueSeek(SyncTarget);
+				}
+				else
+				{
+					InternalStartoverAtLiveEdge();
+				}
 			}
 		}
 		// Handle content steering
@@ -1903,9 +1946,14 @@ void FAdaptiveStreamingPlayer::HandlePlayStateChanges()
 			InternalPause();
 		}
 	}
+	// Synchronized playback holds the pipeline until its event starts.
+	else if (SyncVars.bHoldForStart && CurrentState == EPlayerState::eState_Playing)
+	{
+		InternalPause();
+	}
 
 	// Should the player be playing?
-	if (bShouldBePlaying)
+	if (bShouldBePlaying && !SyncVars.bHoldForStart)
 	{
 		// Are we paused and in a state in which we can play?
 		if (CurrentState == EPlayerState::eState_Paused)
@@ -2021,6 +2069,46 @@ void FAdaptiveStreamingPlayer::HandleSeeking()
 			{
 				Manifest->ClearDefaultEndTime();
 			}
+		}
+		SeekVars.ActiveRequest = SeekParam;
+		lock.Unlock();
+		InternalStartAt(SeekVars.ActiveRequest.GetValue(), &SeekPlayrangeOnRequest);
+	}
+	// Is there a pending seek from synchronized playback?
+	else if (SeekVars.PendingSyncRequest.IsSet())
+	{
+		PlaybackState.SetShouldPlayOnLiveEdge(false);
+
+		FSeekParam SeekParam = SeekVars.PendingSyncRequest.GetValue();
+		FTimeRange SeekPlayrangeOnRequest = SeekVars.PlayrangeOnSyncRequest;
+		SeekVars.PendingSyncRequest.Reset();
+		SeekVars.ClearWorkVars();
+
+		// Unlike a user seek this is like starting over internally. The sequence indices and the loop
+		// count are kept as they are since the media sample queues are not aware of this seek.
+		if (SeekVars.bIsPlayStart)
+		{
+			CurrentState = EPlayerState::eState_Buffering;
+			// Nothing has been downloaded yet, so the ABR can be switched.
+			SeekVars.Lock.Unlock();
+			SyncPlaybackSwitchToLiveABR();
+			SeekVars.Lock.Lock();
+		}
+		else
+		{
+			// See above for why the lock is released here.
+			SeekVars.Lock.Unlock();
+			InternalStop(PlayerConfig.bHoldLastFrameDuringSeek);
+			if (Manifest.IsValid())
+			{
+				Manifest->UpdateDynamicRefetchCounter();
+				Manifest->ClearDefaultEndTime();
+			}
+			CurrentState = EPlayerState::eState_Seeking;
+			PlaybackState.GetLoopState(CurrentLoopState);
+			// With all downloads stopped this is where the ABR can be switched.
+			SyncPlaybackSwitchToLiveABR();
+			SeekVars.Lock.Lock();
 		}
 		SeekVars.ActiveRequest = SeekParam;
 		lock.Unlock();
@@ -5048,7 +5136,12 @@ void FAdaptiveStreamingPlayer::InternalRebuffer()
 		{
 			// We do not wait on the current segment that caused the rebuffering to complete and start over.
 			FSeekParam StartAtTime;
-			if (Action.Action == IAdaptiveStreamSelector::FRebufferAction::EAction::GoToLive)
+			// With synchronized playback we restart at the sync target.
+			if (SyncPlaybackRedirectStart(StartAtTime.Time))
+			{
+				PostLog(Facility::EFacility::Player, IInfoLog::ELevel::Info, FString::Printf(TEXT("Rebuffering restarts at the sync target %.3f"), StartAtTime.Time.GetAsSeconds()));
+			}
+			else if (Action.Action == IAdaptiveStreamSelector::FRebufferAction::EAction::GoToLive)
 			{
 				StartAtTime.Time.SetToInvalid();
 				PostLog(Facility::EFacility::Player, IInfoLog::ELevel::Info, FString::Printf(TEXT("Rebuffering jumps to the live edge")));
@@ -5098,25 +5191,49 @@ FTimeValue FAdaptiveStreamingPlayer::ABRGetWallclockTime() const
 }
 bool FAdaptiveStreamingPlayer::ABRIsLive() const
 {
+	// Dynamic synchronized playback switches to the Live ABR for its playback rate control.
+	if (SyncVars.bLiveABRActive)
+	{
+		return true;
+	}
 	TSharedPtrTS<IManifest> Current = Manifest;
 	return Current.IsValid() ? Current->GetPresentationType() == IManifest::EType::Live : false;
 }
 bool FAdaptiveStreamingPlayer::ABRShouldPlayOnLiveEdge() const
 {
+	if (SyncVars.bDynamicControlActive)
+	{
+		return true;
+	}
 	return PlaybackState.GetShouldPlayOnLiveEdge();
 }
 TSharedPtrTS<const FLowLatencyDescriptor> FAdaptiveStreamingPlayer::ABRGetLowLatencyDescriptor() const
 {
+	// Like the desired latency this must not depend on synchronized playback being engaged.
+	if (SyncVars.bLiveABRActive)
+	{
+		return SyncPlaybackGetLowLatencyDescriptor();
+	}
 	TSharedPtrTS<IManifest> Current = Manifest;
 	return Current.IsValid() ? Current->GetLowLatencyDescriptor() : nullptr;
 }
 FTimeValue FAdaptiveStreamingPlayer::ABRGetDesiredLiveEdgeLatency() const
 {
+	// This is queried by the Live ABR when it is created and when the representations change, which
+	// may be while synchronized playback is not engaged. It must therefore not depend on it.
+	if (SyncVars.bLiveABRActive)
+	{
+		return FTimeValue(FSyncPlaybackVars::kControlLatency);
+	}
 	TSharedPtrTS<IManifest> Current = Manifest;
 	return Current.IsValid() ? Current->GetDesiredLiveLatency() : FTimeValue();
 }
 FTimeValue FAdaptiveStreamingPlayer::ABRGetLatency() const
 {
+	if (SyncVars.bDynamicControlActive)
+	{
+		return FTimeValue(FSyncPlaybackVars::kControlLatency) + FTimeValue(SyncVars.ErrorHNS.load());
+	}
 	return PlaybackState.GetCurrentLiveLatency();
 }
 FTimeValue FAdaptiveStreamingPlayer::ABRGetPlaySpeed() const
@@ -5170,6 +5287,16 @@ void FAdaptiveStreamingPlayer::ABRGetStreamBufferStats(IPlayerABRLiveControl::FA
 }
 void FAdaptiveStreamingPlayer::ABRSetRenderRateScale(double InRenderRateScale)
 {
+	// When synchronized playback controls the rate itself the ABR's request is only taken note of.
+	if (SyncVars.bRateInterceptActive)
+	{
+		SyncVars.ABRRequestedRate = InRenderRateScale;
+		return;
+	}
+	InternalSetRenderRateScale(InRenderRateScale);
+}
+void FAdaptiveStreamingPlayer::InternalSetRenderRateScale(double InRenderRateScale)
+{
 	if (AudioOutput.bAudioProcessingPermitted)
 	{
 		RenderRateScale = InRenderRateScale;
@@ -5196,7 +5323,8 @@ double FAdaptiveStreamingPlayer::ABRGetRenderRateScale() const
 
 void FAdaptiveStreamingPlayer::ABRTriggerClockSync(IPlayerABRLiveControl::EClockSyncType InClockSyncType)
 {
-	if (Manifest.IsValid())
+	// The Live ABR used for synchronized playback works on an on-demand presentation without a server clock.
+	if (Manifest.IsValid() && !SyncVars.bLiveABRActive)
 	{
 		Manifest->TriggerClockSync(InClockSyncType == IPlayerABRLiveControl::EClockSyncType::Required ?
 									IManifest::EClockSyncType::Required : IManifest::EClockSyncType::Recommended);
@@ -5205,7 +5333,8 @@ void FAdaptiveStreamingPlayer::ABRTriggerClockSync(IPlayerABRLiveControl::EClock
 
 void FAdaptiveStreamingPlayer::ABRTriggerPlaylistRefresh()
 {
-	if (Manifest.IsValid())
+	// The Live ABR used for synchronized playback works on an on-demand presentation, its assumptions about late segments do not apply.
+	if (Manifest.IsValid() && !SyncVars.bLiveABRActive)
 	{
 		Manifest->TriggerPlaylistRefresh();
 	}

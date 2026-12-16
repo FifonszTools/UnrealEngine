@@ -66,6 +66,7 @@ namespace Electra
 		FAdaptiveStreamSelector(IPlayerSessionServices* PlayerSessionServices, IPlayerABRLiveControl* InPlayerLiveControl);
 		virtual ~FAdaptiveStreamSelector();
 		void SetFormatType(EMediaFormatType FormatType) override;
+		void ReselectABRMethod() override;
 		void SetMaxVideoResolution(int32 MaxWidth, int32 MaxHeight) override;
 		void SetCurrentPlaybackPeriod(EStreamType InStreamType, TSharedPtrTS<IManifest::IPlayPeriod> InCurrentPlayPeriod) override;
 		void SetBandwidth(int64 bitsPerSecond) override;
@@ -180,6 +181,7 @@ namespace Electra
 
 		IPlayerSessionServices* PlayerSessionServices;
 		IPlayerABRLiveControl* PlayerLiveControl;
+		TOptional<EMediaFormatType> FormatType;
 
 		FCriticalSection AccessMutex;
 		TSharedPtrTS<IManifest::IPlayPeriod> CurrentPlayPeriodVideo;
@@ -497,6 +499,7 @@ namespace Electra
 	 */
 	void FAdaptiveStreamSelector::SetFormatType(EMediaFormatType InFormatType)
 	{
+		FormatType = InFormatType;
 		// Multiplexed stream with no bitrate switching alternatives?
 		if (InFormatType == EMediaFormatType::ISOBMFF || InFormatType == EMediaFormatType::MKV)
 		{
@@ -530,6 +533,33 @@ namespace Electra
 		{
 			ABRMethod->GetSwitchParams(BAInstanceConfig);
 		}
+	}
+
+	//-----------------------------------------------------------------------------
+	/**
+	 * Selects the ABR algorithm again with the format set by SetFormatType().
+	 */
+	void FAdaptiveStreamSelector::ReselectABRMethod()
+	{
+		FScopeLock lock(&AccessMutex);
+		if (!FormatType.IsSet())
+		{
+			return;
+		}
+		// Carry the bandwidth estimate over to the new algorithm so it does not start from scratch.
+		const int64 AverageBandwidth = ABRMethod.IsValid() ? ABRMethod->GetAverageBandwidth() : 0;
+		SetFormatType(FormatType.GetValue());
+		if (ABRMethod.IsValid())
+		{
+			if (AverageBandwidth > 0)
+			{
+				ABRMethod->SetBandwidth(AverageBandwidth);
+			}
+			ABRMethod->RepresentationsChanged(EStreamType::Video, CurrentPlayPeriodVideo);
+			ABRMethod->RepresentationsChanged(EStreamType::Audio, CurrentPlayPeriodAudio);
+			ABRMethod->GetSwitchParams(BAInstanceConfig);
+		}
+		UpdateBA();
 	}
 
 	void FAdaptiveStreamSelector::UpdateCurrentPlaybackPeriods()

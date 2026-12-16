@@ -81,6 +81,14 @@ public:
 
 	virtual void SetFormatType(EMediaFormatType FormatType) = 0;
 
+	/**
+	 * Selects the ABR algorithm again, as is done by SetFormatType(), which may result in a different one
+	 * if the player's answers through IPlayerABRLiveControl have changed. The bandwidth estimate is
+	 * carried over and the algorithm is informed about the current representations.
+	 * This must only be called when no segment downloads are active and no metrics are being delivered.
+	 */
+	virtual void ReselectABRMethod() = 0;
+
 	//! Sets the manifest from which to select streams.
 	virtual void SetCurrentPlaybackPeriod(EStreamType InStreamType, TSharedPtrTS<IManifest::IPlayPeriod> CurrentPlayPeriod) = 0;
 
