@@ -1282,7 +1282,14 @@ namespace UE::SemanticSearch::Private::Tests
 			{
 				return false;
 			}
-			const FDateTime StagedTime = IFileManager::Get().GetTimeStamp(*CachePath);
+			// Separate staging from the later rewrite even when the file API reports whole seconds.
+			const FDateTime StagedTime(2001, 1, 1);
+			IFileManager& FileManager = IFileManager::Get();
+			FileManager.SetTimeStamp(*CachePath, StagedTime);
+			if (!TestTrue(TEXT("The staged project cache has the baseline timestamp"), FileManager.GetTimeStamp(*CachePath) == StagedTime))
+			{
+				return false;
+			}
 
 			ISemanticSearchModule& Module = ISemanticSearchModule::Get();
 			ON_SCOPE_EXIT
@@ -1303,16 +1310,19 @@ namespace UE::SemanticSearch::Private::Tests
 
 			Module.UnmountProjectCache(CachePath);
 			TestTrue(TEXT("Unmounting evicts both records"), Fixture.WaitForVectorCount(0));
-			// The index only writes a project cache when asked to, so a new file comes from the unmount and not from the teardown.
-			TestTrue(TEXT("Unmounting writes the project cache file"), PumpGameThreadUntil([&CachePath, &StagedTime]()
+			// Wait for the replacement before opening the cache, whose reader can restore a backup mid-save.
+			if (!TestTrue(TEXT("Unmounting writes the project cache file"), PumpGameThreadUntil([&CachePath, &FileManager, StagedTime]()
 			{
-				return IFileManager::Get().GetTimeStamp(*CachePath) != StagedTime;
-			}, 5.0));
-		}
+				return FileManager.GetTimeStamp(*CachePath) > StagedTime;
+			}, 5.0)))
+			{
+				return false;
+			}
 
-		const TSet<int64> SavedIDs = ModuleApiReadCacheIDs(CachePath);
-		TestTrue(TEXT("The project cache file keeps the staged record"), SavedIDs.Contains(GetAssetIndexID(Cube)));
-		TestTrue(TEXT("The project cache file holds the record added while it was mounted"), SavedIDs.Contains(GetAssetIndexID(Cone)));
+			const TSet<int64> SavedIDs = ModuleApiReadCacheIDs(CachePath);
+			TestTrue(TEXT("The project cache file keeps the staged record"), SavedIDs.Contains(GetAssetIndexID(Cube)));
+			TestTrue(TEXT("The project cache file holds the record added while it was mounted"), SavedIDs.Contains(GetAssetIndexID(Cone)));
+		}
 		return true;
 	}
 
