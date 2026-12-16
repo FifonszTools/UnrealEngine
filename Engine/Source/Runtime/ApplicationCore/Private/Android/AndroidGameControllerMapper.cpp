@@ -348,8 +348,6 @@ namespace GameControllerMapping
 		DeviceCfg->SupportsHat = true;
 		DeviceCfg->RightStickZRZ = true;
 		DeviceCfg->MapRXRYToTriggers = false;
-		DeviceCfg->LTAnalogRangeMinimum = -1.0f;
-		DeviceCfg->RTAnalogRangeMinimum = -1.0f;
 		DeviceCfg->ButtonMapping = ButtonMappings[5];
 		DeviceCfg->DeviceNameIndex = DeviceNames.Add(TEXT("PS5 Wireless Controller"));
 		RegisterDeviceConfig(0x054c, 0x0ce6, DeviceCfg);
@@ -360,6 +358,8 @@ namespace GameControllerMapping
 		DeviceCfg->SupportsHat = true;
 		DeviceCfg->RightStickZRZ = true;
 		DeviceCfg->MapRXRYToTriggers = true;
+		DeviceCfg->LTAnalogRangeMinimum = -1.0f;
+		DeviceCfg->RTAnalogRangeMinimum = -1.0f;
 		DeviceCfg->ButtonMapping = ButtonMappings[4];
 		DeviceCfg->DeviceNameIndex = DeviceNames.Add(TEXT("PS5 Wireless Controller"));
 		RegisterDeviceConfig(0x054c, 0x0ce6, DeviceCfg); // Add to the special device config map
