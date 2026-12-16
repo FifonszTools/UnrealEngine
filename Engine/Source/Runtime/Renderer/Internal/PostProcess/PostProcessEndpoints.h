@@ -78,11 +78,16 @@ namespace UE::Renderer::BufferMaterials::Endpoints
 	inline const FLazyName& Output = UE::Renderer::PostProcess::Endpoints::PostProcessMaterialOutput;
 
 	/**
-	 * The endpoint of a buffer visualization material entry, a key of [Engine.BufferVisualizationMaterials], or None if the prefixed name
-	 * doesn't fit in an FName.
+	 * The endpoint of a buffer visualization material entry, a key of [Engine.BufferVisualizationMaterials], or None if the entry is None or the
+	 * prefixed name doesn't fit in an FName.
 	 */
 	inline FName GetEndpointName(FName MaterialEntryName)
 	{
+		if (MaterialEntryName.IsNone())
+		{
+			return FName();
+		}
+
 		// The number suffix isn't part of the stored name, so only the plain name counts against NAME_SIZE.
 		TStringBuilder<64> Endpoint;
 		Endpoint << Prefix;

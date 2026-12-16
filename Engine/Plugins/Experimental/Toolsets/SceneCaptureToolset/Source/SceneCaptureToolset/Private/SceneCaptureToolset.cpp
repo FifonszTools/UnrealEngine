@@ -1027,7 +1027,7 @@ namespace
 		// Extensions may alter the final show flags. Apply material overrides last, like engine viewports.
 		NewView->SetOverrideParameters(ViewFamily.EngineShowFlags);
 
-		if (Mode.BufferTargetName.IsValid())
+		if (!Mode.BufferTargetName.IsNone())
 		{
 			NewView->BufferVisualizationViewMode = Mode.BufferTargetName;
 
