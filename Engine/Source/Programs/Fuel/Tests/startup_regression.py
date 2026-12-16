@@ -198,6 +198,28 @@ def _():
     return {"unrelated_miss": unrelated, "bounds_type": type(bounds).__name__}
 
 
+@check("types.load_class_by_path_unstarted_module")
+def _():
+    # unreal.load_class is StaticLoadClass, as C++ calls it with a /Script path. Paper2D isn't started at boot, and until
+    # it starts its classes aren't registered (a modular build hasn't loaded its library; the monolithic exe delays its
+    # types), so the load has to start it. Runs before anything names a Paper2D type. A function's path goes through its
+    # class, so loading one has to start its module too (EnhancedInput isn't started at boot either). Loads from a
+    # running module and from a module that isn't in the build are recorded so that a change in what they return shows
+    # in the comparison.
+    library = "/Script/EnhancedInput.EnhancedInputLibrary"
+    require(unreal.find_object(None, library) is None, "EnhancedInputLibrary was already registered")
+    function = unreal.load_object(None, library + ":GetBoundActionValue")
+    require(function is not None, "load_object(" + library + ":GetBoundActionValue) returned None")
+    require(unreal.find_object(None, "/Script/Paper2D.PaperSprite") is None, "PaperSprite was already registered")
+    sprite = unreal.load_class(None, "/Script/Paper2D.PaperSprite")
+    require(sprite is not None, "load_class(/Script/Paper2D.PaperSprite) returned None")
+    again = unreal.load_class(None, "/Script/Paper2D.PaperSprite")
+    running = unreal.load_class(None, "/Script/Engine.StaticMesh")
+    missing = unreal.load_class(None, "/Script/NoSuchModule.NoSuchClass")
+    return {"function": function.get_path_name(), "sprite": sprite.get_path_name(), "same_again": again == sprite,
+            "running": running.get_path_name() if running else None, "missing": missing}
+
+
 @check("types.resolver_unloaded_modules")
 def _():
     # Types from modules boot does not start: each lookup either resolves through the on-demand resolver or not

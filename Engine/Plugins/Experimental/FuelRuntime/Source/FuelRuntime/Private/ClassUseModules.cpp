@@ -13,6 +13,7 @@
 #include "Modules/ModuleManager.h"
 #include "OnDemandModules.h"
 #include "Subsystems/Subsystem.h"
+#include "Templates/Function.h"
 #include "UObject/Class.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
@@ -21,9 +22,16 @@ namespace UE::Fuel::ClassUseModules
 {
 	static bool GEnabled = false;
 
-	// Script packages whose module has started, or can't, by whether it has. Objects are constructed far more often than
-	// modules start, so each package is looked at once.
-	static TMap<FName, bool> GSettledScriptPackages;
+	enum class EModuleState : uint8
+	{
+		Started,
+		NotStarted,
+		NotFound,
+	};
+
+	// Script packages whose module has started or can't, and why. Objects are constructed and loaded far more often
+	// than modules start, so each package is looked at once.
+	static TMap<FName, EModuleState> GSettledScriptPackages;
 
 	// Module libraries loading now, nested. Their static initialization can construct objects, and a module started from
 	// there would process the loading library's half-registered types.
@@ -33,6 +41,34 @@ namespace UE::Fuel::ClassUseModules
 	// constructor can construct objects before the module counts as loaded, and starting it from there would load it a
 	// second time. A load that fails leaves its module here, and it isn't tried again.
 	static TSet<FName> GModulesLoading;
+
+	static bool StartModuleForScriptPackage(FName ScriptPackage, TFunctionRef<FString()> MakeReason)
+	{
+		if (const EModuleState* State = GSettledScriptPackages.Find(ScriptPackage))
+		{
+			return *State == EModuleState::Started;
+		}
+		const FName Module = FPackageName::GetShortFName(ScriptPackage);
+		if (GLibraryLoadDepth > 0 || GModulesLoading.Contains(Module) || IsEngineExitRequested())
+		{
+			return false;
+		}
+
+		EModuleState State = EModuleState::Started;
+		if (!FModuleManager::Get().IsModuleLoaded(Module))
+		{
+			if (!FModuleManager::Get().ModuleExists(*Module.ToString()))
+			{
+				State = EModuleState::NotFound;
+			}
+			else if (!OnDemandModules::StartModule(Module, MakeReason()))
+			{
+				State = EModuleState::NotStarted;
+			}
+		}
+		GSettledScriptPackages.Add(ScriptPackage, State);
+		return State == EModuleState::Started;
+	}
 
 	bool StartModuleForClass(const UClass* ClassToUse, const TCHAR* Use)
 	{
@@ -51,25 +87,10 @@ namespace UE::Fuel::ClassUseModules
 			return false;
 		}
 
-		const FName ScriptPackage = NativeClass->GetOutermost()->GetFName();
-		if (const bool* bStarted = GSettledScriptPackages.Find(ScriptPackage))
+		return StartModuleForScriptPackage(NativeClass->GetOutermost()->GetFName(), [ClassToUse, Use]()
 		{
-			return *bStarted;
-		}
-		const FName Module = FPackageName::GetShortFName(ScriptPackage);
-		if (GLibraryLoadDepth > 0 || GModulesLoading.Contains(Module) || IsEngineExitRequested())
-		{
-			return false;
-		}
-
-		bool bStarted = FModuleManager::Get().IsModuleLoaded(Module);
-		if (!bStarted && FModuleManager::Get().ModuleExists(*Module.ToString()))
-		{
-			const FString Reason = FString::Printf(TEXT("%s %s"), Use, *ClassToUse->GetName());
-			bStarted = OnDemandModules::StartModule(Module, Reason);
-		}
-		GSettledScriptPackages.Add(ScriptPackage, bStarted);
-		return bStarted;
+			return FString::Printf(TEXT("%s %s"), Use, *ClassToUse->GetName());
+		});
 	}
 
 	void StartModulesOnClassUse()
@@ -104,6 +125,39 @@ namespace UE::Fuel::ClassUseModules
 				StartModuleForClass(Object->GetClass(), TEXT("a new"));
 			}
 		});
+		// Until its module starts, a class may not be registered at all, so a load by path wouldn't find it
+		const FDelegateHandle LoadScriptObjectHandle = FCoreUObjectDelegates::OnLoadScriptObject.AddLambda([](FName ScriptPackage, FStringView ObjectName)
+		{
+			// A module started inside another module's change notification would run its whole startup under that
+			// notification's lock, ahead of the listeners still to hear of the change, which can deadlock. The load finds
+			// only what is registered already, and the next one outside a notification starts the module.
+			if (FModuleManager::IsBroadcastingModulesChanged())
+			{
+				return;
+			}
+			// Unlike a constructed object's class, a path can name a module that isn't there yet: a plugin mounted later can
+			// bring it, so a module that wasn't found is looked for again. A wildcard would make the module manager match it
+			// against every module it knows, and a nested package (/Script/A/B) is no module's.
+			const EModuleState* State = GSettledScriptPackages.Find(ScriptPackage);
+			if (!State || *State == EModuleState::NotFound)
+			{
+				const FName Module = FPackageName::GetShortFName(ScriptPackage);
+				FNameBuilder ModuleName(Module);
+				const FNameBuilder PackageName(ScriptPackage);
+				int32 CharIndex = INDEX_NONE;
+				if (PackageName.ToView() != WriteToString<256>(TEXT("/Script/"), ModuleName.ToView()).ToView()
+					|| ModuleName.ToView().FindChar(TEXT('*'), CharIndex) || ModuleName.ToView().FindChar(TEXT('?'), CharIndex)
+					|| (!FModuleManager::Get().IsModuleLoaded(Module) && !FModuleManager::Get().ModuleExists(*ModuleName)))
+				{
+					return;
+				}
+				GSettledScriptPackages.Remove(ScriptPackage);
+			}
+			StartModuleForScriptPackage(ScriptPackage, [ScriptPackage, ObjectName]()
+			{
+				return FString(WriteToString<256>(TEXT("a load of "), ScriptPackage, TEXT("."), ObjectName).ToView());
+			});
+		});
 		// A module unloaded while the host runs is started again by its next use
 		const FDelegateHandle ModulesChangedHandle = FModuleManager::Get().OnModulesChanged().AddLambda([](FName Module, EModuleChangeReason Reason)
 		{
@@ -116,9 +170,10 @@ namespace UE::Fuel::ClassUseModules
 				GSettledScriptPackages.Remove(FName(WriteToString<256>(TEXT("/Script/"), Module).ToView()));
 			}
 		});
-		AddShutdownCleanup(TEXT("class use module start"), [LibraryLoadStartingHandle, LibraryObjectsProcessedHandle, ObjectsProcessedHandle, ConstructedHandle, ModulesChangedHandle]()
+		AddShutdownCleanup(TEXT("class use module start"), [LibraryLoadStartingHandle, LibraryObjectsProcessedHandle, ObjectsProcessedHandle, ConstructedHandle, LoadScriptObjectHandle, ModulesChangedHandle]()
 		{
 			FModuleManager::Get().OnModulesChanged().Remove(ModulesChangedHandle);
+			FCoreUObjectDelegates::OnLoadScriptObject.Remove(LoadScriptObjectHandle);
 			FCoreUObjectDelegates::OnObjectConstructedOnGameThread.Remove(ConstructedHandle);
 			FModuleManager::Get().OnProcessLoadedObjectsCallback().Remove(ObjectsProcessedHandle);
 			FCoreDelegates::GetOnModuleLibraryObjectsProcessed().Remove(LibraryObjectsProcessedHandle);

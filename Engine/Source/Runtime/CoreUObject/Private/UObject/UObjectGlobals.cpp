@@ -34,6 +34,7 @@
 #include "UObject/ObjectVisibility.h"
 #include "UObject/GarbageCollection.h"
 #include "UObject/GCScopeLock.h"
+#include "UObject/StrongObjectPtr.h"
 #include "UObject/Class.h"
 #include "UObject/UObjectPartials.h"
 #include "UObject/CoreRedirects.h"
@@ -227,6 +228,9 @@ FCoreUObjectDelegates::FOnEndLoadPackage FCoreUObjectDelegates::OnEndLoadPackage
 
 #if WITH_EDITOR
 FCoreUObjectDelegates::FOnImportScriptPackage FCoreUObjectDelegates::OnImportScriptPackage;
+// Broadcast before the lookup, whether or not the object exists yet. StaticFindObject doesn't broadcast it, and neither
+// does closed transactional code. A listener may collect garbage.
+FCoreUObjectDelegates::FOnLoadScriptObject FCoreUObjectDelegates::OnLoadScriptObject;
 #endif // WITH_EDITOR
 
 // This map holds raw UClass pointers. It is the responsibility of the callers
@@ -626,6 +630,15 @@ UObject* StaticFindObjectFastSafe(UClass* ObjectClass, UObject* ObjectPackage, F
 void ConstructorHelpers_StripObjectClass2(FStringBuilderBase& PathName, bool bAssertOnBadPath = false);
 bool ResolveName2(UObject*& InPackage, FStringBuilderBase& InOutName, bool Create, bool Throw, uint32 LoadFlags = LOAD_None, const FLinkerInstancingContext* InstancingContext = nullptr);
 
+#if WITH_EDITOR
+// Listeners are added and removed on the game thread, and may do what only the game thread can do outside closed
+// transactional code
+static bool ShouldBroadcastLoadScriptObject()
+{
+	return IsInGameThread() && !AutoRTFM::IsClosed() && FCoreUObjectDelegates::OnLoadScriptObject.IsBound();
+}
+#endif // WITH_EDITOR
+
 // Loading a script type by the path it had before it moved or was renamed follows its CoreRedirect. Finding does not:
 // callers take a successful find as proof that the path is the real path of the type.
 static UObject* LoadRedirectedScriptType(UClass* ObjectClass, const UObject* Outer, FName ObjectName)
@@ -642,6 +655,16 @@ static UObject* LoadRedirectedScriptType(UClass* ObjectClass, const UObject* Out
 	{
 		return nullptr;
 	}
+#if WITH_EDITOR
+	// Listeners hear of the script package the type moved to as well. Only between script packages: the caller keeps the
+	// outer alive while a listener runs only when it is one.
+	if (NewName.PackageName != OldName.PackageName && ShouldBroadcastLoadScriptObject()
+		&& FPackageName::IsScriptPackage(FNameBuilder(OldName.PackageName).ToView())
+		&& FPackageName::IsScriptPackage(FNameBuilder(NewName.PackageName).ToView()))
+	{
+		FCoreUObjectDelegates::OnLoadScriptObject.Broadcast(NewName.PackageName, FNameBuilder(NewName.ObjectName).ToView());
+	}
+#endif // WITH_EDITOR
 	UObject* NewPackage = StaticFindObjectFast(UPackage::StaticClass(), nullptr, NewName.PackageName);
 	return NewPackage ? StaticFindObjectFast(ObjectClass, NewPackage, NewName.ObjectName) : nullptr;
 }
@@ -1500,8 +1523,33 @@ UObject* StaticLoadObjectInternal(UClass* ObjectClass, UObject* InOuter, FString
 	uint32 ResolveFlags = LoadFlags;
 	ResolveFlags &= LOAD_EditorOnly | LOAD_NoVerify | LOAD_DeferDependencyLoads;
 	ResolveFlags |= LOAD_Quiet | LOAD_NoWarn;
+#if WITH_EDITOR
+	UObject* const RequestedOuter = InOuter;
+#endif // WITH_EDITOR
 	// break up the name into packages, returning the innermost name and its outer
 	ResolveName2(InOuter, StrName, true, true, ResolveFlags, InstancingContext);
+
+#if WITH_EDITOR
+	// A listener can collect garbage, while the outer can be a script package ResolveName2 has just created and nothing
+	// references. PKG_CompiledIn alone also marks packages that aren't script packages.
+	TStrongObjectPtr<UObject> OuterReference;
+	if (InOuter && ShouldBroadcastLoadScriptObject() && InOuter->GetOutermost()->HasAnyPackageFlags(PKG_CompiledIn)
+		&& FPackageName::IsScriptPackage(FNameBuilder(InOuter->GetOutermost()->GetFName()).ToView()))
+	{
+		OuterReference.Reset(InOuter);
+		FCoreUObjectDelegates::OnLoadScriptObject.Broadcast(InOuter->GetOutermost()->GetFName(), StrName.ToView());
+
+		// Resolution stops short at an object that isn't registered, as a class of a module yet to start isn't, and leaves
+		// the rest of the path in the name. Resolving again from the start finds what a listener has registered since.
+		constexpr FAsciiSet Delimiters = FAsciiSet(".") + (char)SUBOBJECT_DELIMITER_CHAR;
+		if (FAsciiSet::HasAny(*StrName, Delimiters))
+		{
+			InOuter = RequestedOuter;
+			StrName = InName;
+			ResolveName2(InOuter, StrName, true, true, ResolveFlags, InstancingContext);
+		}
+	}
+#endif // WITH_EDITOR
 
 	if (InOuter)
 	{

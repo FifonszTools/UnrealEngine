@@ -34,6 +34,9 @@ DEFINE_LOG_CATEGORY_STATIC(LogModuleManager, Log, All);
 	CORE_API bool GIsHotReload = false;
 #endif // WITH_HOT_RELOAD
 
+// Per thread: modules load and unload on other threads too
+static thread_local int32 GModulesChangedBroadcastDepth = 0;
+
 #if UE_MERGED_MODULES
 
 	// Toggle switch for merged modules unloading
@@ -447,7 +450,24 @@ void FModuleManager::AddModuleToModulesList(const FName InModuleName, FModuleMan
 	}
 
 	// List of known modules has changed.  Fire callbacks.
-	FModuleManager::Get().ModulesChangedEvent.Broadcast(InModuleName, EModuleChangeReason::PluginDirectoryChanged);
+	FModuleManager::Get().BroadcastModulesChanged(InModuleName, EModuleChangeReason::PluginDirectoryChanged);
+}
+
+void FModuleManager::BroadcastModulesChanged(FName InModuleName, EModuleChangeReason InReason)
+{
+	++GModulesChangedBroadcastDepth;
+	ON_SCOPE_EXIT
+	{
+		--GModulesChangedBroadcastDepth;
+	};
+	ModulesChangedEvent.Broadcast(InModuleName, InReason);
+}
+
+// A broadcast holds the delegate's lock throughout, so whatever its listeners do, loading other modules included, runs
+// under that lock and ahead of the listeners yet to hear of the change
+bool FModuleManager::IsBroadcastingModulesChanged()
+{
+	return GModulesChangedBroadcastDepth > 0;
 }
 
 void FModuleManager::AddModule(const FName InModuleName)
@@ -1208,7 +1228,7 @@ IModuleInterface* FModuleManager::LoadModuleWithFailureReason(const FName InModu
 			ModuleInfo->LoadState = FModuleInfo::ELoadState::Ready;
 
 			// Module was started successfully!  Fire callbacks.
-			ModulesChangedEvent.Broadcast(InModuleName, EModuleChangeReason::ModuleLoaded);
+			BroadcastModulesChanged(InModuleName, EModuleChangeReason::ModuleLoaded);
 
 			// Set the return parameter
 			EnsureModuleFilename();
@@ -1386,7 +1406,7 @@ IModuleInterface* FModuleManager::LoadModuleWithFailureReason(const FName InModu
 							ModuleInfo->LoadState = FModuleInfo::ELoadState::Ready;
 
 							// Module was started successfully!  Fire callbacks.
-							ModulesChangedEvent.Broadcast(InModuleName, EModuleChangeReason::ModuleLoaded);
+							BroadcastModulesChanged(InModuleName, EModuleChangeReason::ModuleLoaded);
 
 							// Set the return parameter
 							EnsureModuleFilename();
@@ -1519,7 +1539,7 @@ bool FModuleManager::UnloadModule( const FName InModuleName, bool bIsShutdown, b
 			else
 			{
 				// A module was successfully unloaded.  Fire callbacks.
-				ModulesChangedEvent.Broadcast( InModuleName, EModuleChangeReason::ModuleUnloaded );
+				BroadcastModulesChanged(InModuleName, EModuleChangeReason::ModuleUnloaded);
 			}
 
 			return true;
@@ -1553,7 +1573,7 @@ void FModuleManager::AbandonModule( const FName InModuleName )
 			ModuleInfo.Module.Reset();
 
 			// A module was successfully unloaded.  Fire callbacks.
-			ModulesChangedEvent.Broadcast( InModuleName, EModuleChangeReason::ModuleUnloaded );
+			BroadcastModulesChanged(InModuleName, EModuleChangeReason::ModuleUnloaded);
 		}
 	}
 }

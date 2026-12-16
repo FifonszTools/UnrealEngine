@@ -10,8 +10,8 @@ class UClass;
 /*
  * Starting the module a native class comes from when the class is first used. A module's library can be loaded, and its
  * classes registered, without the module having started: loading a module that links against it loads it. Its classes
- * then work until they reach what the module's startup sets up (a PCG graph asserts on its module when a node is added).
- * Using a class means constructing an object of it, or asking the engine for it as a subsystem.
+ * then work until they reach what the module's startup sets up.
+ * Using a class means constructing an object of it, asking the engine for it as a subsystem, or loading it by path.
  */
 namespace UE::Fuel::ClassUseModules
 {
@@ -25,9 +25,9 @@ namespace UE::Fuel::ClassUseModules
 	bool StartModuleForClass(const UClass* ClassToUse, const TCHAR* Use);
 
 	/**
-	 * From now on, constructing an object on the game thread starts the module of its class, and StartModuleForClass
-	 * starts modules. Before this, during boot, neither happens. Undone at shutdown. Game thread only, and unsupported with a
-	 * separate async loading thread.
+	 * From now on, constructing an object or loading one by path on the game thread starts the module behind it, and
+	 * StartModuleForClass starts modules. Before this, during boot, none of these happens. Undone at shutdown. Game thread
+	 * only, and unsupported with a separate async loading thread.
 	 */
 	void StartModulesOnClassUse();
 }

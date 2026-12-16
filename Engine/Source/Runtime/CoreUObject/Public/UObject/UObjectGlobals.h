@@ -3518,6 +3518,13 @@ struct FCoreUObjectDelegates
 	 */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnImportScriptPackage, FName /*ScriptPackageName*/);
 	static COREUOBJECT_API FOnImportScriptPackage OnImportScriptPackage;
+
+	/**
+	 * Called on the game thread when StaticLoadObject is about to look up an object in a script package (/Script/<Module>),
+	 * and again for the script package a type redirect moves it to.
+	 */
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnLoadScriptObject, FName /*ScriptPackageName*/, FStringView /*ObjectName*/);
+	static COREUOBJECT_API FOnLoadScriptObject OnLoadScriptObject;
 #endif // WITH_EDITOR
 
 	/** Callback when a package finishes loading via the async loader. Available in all builds (including shipping).

@@ -561,6 +561,9 @@ public:
 		return ModulesChangedEvent;
 	}
 
+	/** Whether the calling thread is inside an OnModulesChanged broadcast. */
+	static CORE_API bool IsBroadcastingModulesChanged();
+
 	/**
 	 * Gets a multicast delegate that is executed when any UObjects need processing after a module was loaded.
 	 * Do not use this delegate if you wish to monitor the registration of UObjects for a module. 
@@ -740,6 +743,8 @@ public:
 	friend FArchive& operator<<( FArchive& Ar, FModuleManager& ModuleManager );
 private:
 	static CORE_API void WarnIfItWasntSafeToLoadHere(const FName InModuleName);
+
+	void BroadcastModulesChanged(FName InModuleName, EModuleChangeReason InReason);
 
 	/** Thread safe module finding routine. */
 	AUTORTFM_OPEN CORE_API ModuleInfoPtr FindModule(FName InModuleName);
