@@ -1617,6 +1617,7 @@ void SPathView::RenameFolderItem(const FContentBrowserItem& InItem)
 			SearchPtr->ClearSearch();
 		}
 		ItemToRename->SetNamingFolder(true);
+		RenamingFolderItem = ItemToRename;
 
 		TreeViewPtr->SetSelection(ItemToRename);
 		TreeViewPtr->RequestScrollIntoView(ItemToRename);
@@ -2538,6 +2539,13 @@ void SPathView::FolderNameChanged(const TSharedPtr<FTreeItem>& TreeItem,
 		}
 	}
 
+	RenamingFolderItem.Reset();
+	if (bItemDataRefreshHeldForNaming)
+	{
+		bItemDataRefreshHeldForNaming = false;
+		bPopulationRequestedAttribute.Assign(*this, true);
+	}
+
 	if (bSuccess && NewItem.IsValid())
 	{
 		// Add result to view
@@ -2624,7 +2632,22 @@ void SPathView::HandleItemDataUpdated(TArrayView<const FContentBrowserItemDataUp
 
 void SPathView::HandleItemDataRefreshed()
 {
-	bPopulationRequestedAttribute.Assign(*this, true);
+	// Repopulating rebuilds the tree rows and ends an open inline name edit; populate once naming ends.
+	if (IsNamingAnyFolder())
+	{
+		bItemDataRefreshHeldForNaming = true;
+	}
+	else
+	{
+		bPopulationRequestedAttribute.Assign(*this, true);
+	}
+}
+
+bool SPathView::IsNamingAnyFolder() const
+{
+	const TSharedPtr<FTreeItem> RenamingItem = RenamingFolderItem.Pin();
+	const bool bIsRenamingFolder = RenamingItem.IsValid() && RenamingItem->IsNamingFolder();
+	return PendingNewFolderContext.IsValid() || bIsRenamingFolder;
 }
 
 void SPathView::HandleSettingChanged(FName PropertyName)

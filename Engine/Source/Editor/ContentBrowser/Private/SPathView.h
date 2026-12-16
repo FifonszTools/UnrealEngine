@@ -305,6 +305,9 @@ protected:
 	/** Handles updating the view when content items are refreshed */
 	void HandleItemDataRefreshed();
 
+	/** Returns true while a new folder is being created or an existing folder is being renamed in the tree. */
+	bool IsNamingAnyFolder() const;
+
 	/** Creates a list item for the tree view */
 	virtual TSharedRef<ITableRow> GenerateTreeRow(TSharedPtr<FTreeItem> TreeItem, const TSharedRef<STableViewBase>& OwnerTable);
 
@@ -516,6 +519,12 @@ protected:
 
 	/** Context information for the folder item that is currently being created, if any */
 	FContentBrowserItemTemporaryContext PendingNewFolderContext;
+
+	/** Existing folder whose inline rename was opened by RenameFolderItem; cleared when its name is committed or canceled. */
+	TWeakPtr<FTreeItem> RenamingFolderItem;
+
+	/** If true, a content items refresh arrived while a folder was being named; the tree repopulates once naming ends. */
+	bool bItemDataRefreshHeldForNaming = false;
 
 	TSharedPtr<SWidget> PathViewWidget;
 

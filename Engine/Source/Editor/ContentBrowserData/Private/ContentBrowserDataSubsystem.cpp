@@ -3,6 +3,8 @@
 
 #include "ContentBrowserDataSubsystem.h"
 
+#include "Algo/Reverse.h"
+#include "Containers/Set.h"
 #include "Containers/StringView.h"
 #include "Containers/Ticker.h"
 #include "ContentBrowserDataSource.h"
@@ -929,7 +931,46 @@ void UContentBrowserDataSubsystem::Tick(const float InDeltaTime)
 
 		bPendingItemDataRefreshedNotification = false;
 		DelayedPendingUpdates.Empty();
+
+		// A refresh re-lists the items that exist but can't report removals or moves, which listeners such as favorites act on.
+		// Newest first, so a removal whose path is added again later in the batch (e.g. a remount) can be dropped.
+		TArray<FContentBrowserItemDataUpdate> RemovedOrMovedUpdates;
+		// A folder and a file can share a virtual path, so additions are tracked per item type.
+		TSet<FName> FolderPathsAddedLater;
+		TSet<FName> FilePathsAddedLater;
+		for (int32 Index = PendingUpdates.Num() - 1; Index >= 0; --Index)
+		{
+			FContentBrowserItemDataUpdate& PendingUpdate = PendingUpdates[Index];
+			const EContentBrowserItemUpdateType UpdateType = PendingUpdate.GetUpdateType();
+			const FContentBrowserItemData& ItemData = PendingUpdate.GetItemData();
+			const FName VirtualPath = ItemData.GetVirtualPath();
+			TSet<FName>* PathsAddedLater = &FilePathsAddedLater;
+			if (ItemData.IsFolder())
+			{
+				PathsAddedLater = &FolderPathsAddedLater;
+			}
+
+			if (UpdateType == EContentBrowserItemUpdateType::Added)
+			{
+				PathsAddedLater->Add(VirtualPath);
+			}
+
+			const bool bIsRemovedForGood = UpdateType == EContentBrowserItemUpdateType::Removed && !PathsAddedLater->Contains(VirtualPath);
+			const bool bIsMoved = UpdateType == EContentBrowserItemUpdateType::Moved;
+			// A data source deactivated since the update was queued may already be destroyed, and listeners dereference the owner.
+			const UContentBrowserDataSource* OwnerDataSource = ItemData.GetOwnerDataSource();
+			if ((bIsRemovedForGood || bIsMoved) && OwnerDataSource != nullptr)
+			{
+				RemovedOrMovedUpdates.Add(MoveTemp(PendingUpdate));
+			}
+		}
 		PendingUpdates.Empty();
+		Algo::Reverse(RemovedOrMovedUpdates);
+
+		if (!RemovedOrMovedUpdates.IsEmpty())
+		{
+			ItemDataUpdatedDelegate.Broadcast(MakeArrayView(RemovedOrMovedUpdates));
+		}
 		ItemDataRefreshedDelegate.Broadcast();
 	}
 

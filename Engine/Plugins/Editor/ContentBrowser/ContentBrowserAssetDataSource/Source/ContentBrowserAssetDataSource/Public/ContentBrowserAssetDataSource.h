@@ -398,6 +398,9 @@ private:
 
 	UE_API void OnAssetsAdded(TConstArrayView<FAssetData> InAssets);
 
+	/** Refreshes the item data once the asset registry's initial search completes, when added items were skipped during it. */
+	UE_API void OnAssetRegistryFilesLoaded();
+
 	UE_API void OnAssetRemoved(const FAssetData& InAssetData);
 
 	UE_API void OnAssetRenamed(const FAssetData& InAssetData, const FString& InOldObjectPath);
@@ -558,6 +561,12 @@ private:
 	 * A cache of folders that have been populated since the last time any new asset folders were added.
 	 */
 	TMap<FName, EContentBrowserFolderAttributes> RecentlyPopulatedAssetFolders;
+
+	/**
+	 * Set when OnAssetsAdded skipped item-added updates during the asset registry's initial search
+	 * (ContentBrowser.SkipItemUpdatesDuringInitialAssetSearch); cleared by OnAssetRegistryFilesLoaded once it requests the refresh.
+	 */
+	bool bItemDataRefreshOwedAfterInitialSearch = false;
 
 	DECLARE_MULTICAST_DELEGATE_SixParams(FOnAssetDataSourcePathAdded, FName, FStringView, uint32, FName, uint32, int32);
 	static UE_API FOnAssetDataSourcePathAdded OnAssetPathAddedDelegate;

@@ -70,6 +70,14 @@ namespace AssetDataSource
 		ECVF_Default
 	);
 
+	bool bSkipItemUpdatesDuringInitialAssetSearch = false;
+	FAutoConsoleVariableRef CVarSkipItemUpdatesDuringInitialAssetSearch(
+		TEXT("ContentBrowser.SkipItemUpdatesDuringInitialAssetSearch"),
+		bSkipItemUpdatesDuringInitialAssetSearch,
+		TEXT("1: While the asset registry's initial search runs, skip per-asset item-added updates and refresh the Content Browser once the search completes. 0: Queue an item-added update for every asset added."),
+		ECVF_Default
+	);
+
 	/** Returns true if IAssetTools::GetAssetPermissionList() filters out the asset's package */
 	bool IsHiddenByAssetPermissionList(IAssetTools* InAssetTools, const FAssetData& InAssetData)
 	{
@@ -191,6 +199,7 @@ void UContentBrowserAssetDataSource::Initialize(const bool InAutoRegister)
 	AssetRegistry->OnAssetUpdatedOnDisk().AddUObject(this, &UContentBrowserAssetDataSource::OnAssetUpdatedOnDisk);
 	AssetRegistry->OnPathsAdded().AddUObject(this, &UContentBrowserAssetDataSource::OnPathsAdded);
 	AssetRegistry->OnPathsRemoved().AddUObject(this, &UContentBrowserAssetDataSource::OnPathsRemoved);
+	AssetRegistry->OnFilesLoaded().AddUObject(this, &UContentBrowserAssetDataSource::OnAssetRegistryFilesLoaded);
 
 	// Listen for when assets are loaded or changed
 	FCoreUObjectDelegates::OnObjectPropertyChanged.AddUObject(this, &UContentBrowserAssetDataSource::OnObjectPropertyChanged);
@@ -3524,27 +3533,59 @@ void UContentBrowserAssetDataSource::OnAssetsAdded(TConstArrayView<FAssetData> I
 		}
 	}
 
-	ParallelFor(InAssets.Num(),
-		[this, &Cache, &InAssets, &Updates](int32 Index)
+	// Building an item update per asset dominates startup; one refresh at OnFilesLoaded covers the whole initial search.
+	// IsLoadingAssets() is true only during the initial search (later plugin-mount searches report through IsGathering()),
+	// so every skipped batch is followed by OnFilesLoaded.
+	if (AssetDataSource::bSkipItemUpdatesDuringInitialAssetSearch && AssetRegistry->IsLoadingAssets())
+	{
+		for (const FAssetData& InAssetData : InAssets)
 		{
-			const FAssetData& InAssetData = InAssets[Index];
-			UE_LOGF(LogContentBrowserAssetDataSource, VeryVerbose, "OnAssetsAdded: %ls", *WriteToString<256>(InAssetData.GetSoftObjectPath()));
 			if (ContentBrowserAssetData::IsPrimaryAsset(InAssetData))
 			{
-				Updates.ProduceItem(Index, FContentBrowserItemDataUpdate::MakeItemAddedUpdate(CreateAssetFileItem(InAssetData)));
+				OnPathPopulated(InAssetData);
 			}
 		}
-	);
+		bItemDataRefreshOwedAfterInitialSearch = true;
+	}
+	else
+	{
+		ParallelFor(InAssets.Num(),
+			[this, &Cache, &InAssets, &Updates](int32 Index)
+			{
+				const FAssetData& InAssetData = InAssets[Index];
+				UE_LOGF(LogContentBrowserAssetDataSource, VeryVerbose, "OnAssetsAdded: %ls", *WriteToString<256>(InAssetData.GetSoftObjectPath()));
+				if (ContentBrowserAssetData::IsPrimaryAsset(InAssetData))
+				{
+					Updates.ProduceItem(Index, FContentBrowserItemDataUpdate::MakeItemAddedUpdate(CreateAssetFileItem(InAssetData)));
+				}
+			}
+		);
 
-	Updates.ConsumeAllLifo(
-		[this, &InAssets](FUpdate&& Update)
-		{
-			// The owner folder of this asset is no longer considered empty
-			OnPathPopulated(InAssets[Update.Index]);
+		Updates.ConsumeAllLifo(
+			[this, &InAssets](FUpdate&& Update)
+			{
+				// The owner folder of this asset is no longer considered empty
+				OnPathPopulated(InAssets[Update.Index]);
 
-			QueueItemDataUpdate(MoveTemp(Update.ItemDataUpdate));
-		}
-	);
+				QueueItemDataUpdate(MoveTemp(Update.ItemDataUpdate));
+			}
+		);
+	}
+}
+
+void UContentBrowserAssetDataSource::OnAssetRegistryFilesLoaded()
+{
+	if (!bItemDataRefreshOwedAfterInitialSearch)
+	{
+		return;
+	}
+
+	TRACE_CPUPROFILER_EVENT_SCOPE(UContentBrowserAssetDataSource::OnAssetRegistryFilesLoaded_DeferredRefresh);
+	UE_LOGF(LogContentBrowserAssetDataSource, Log, "Content Browser: refreshing item data skipped during the initial asset search");
+	bItemDataRefreshOwedAfterInitialSearch = false;
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	NotifyItemDataRefreshed();
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void UContentBrowserAssetDataSource::OnAssetRemoved(const FAssetData& InAssetData)

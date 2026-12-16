@@ -1013,6 +1013,12 @@ private:
 	/** Handles updating the view when content items are changed */
 	UE_API void HandleItemDataUpdated(TArrayView<const FContentBrowserItemDataUpdate> InUpdatedItems);
 
+	/** Requests a full list refresh when content items are refreshed, or holds it until the item being named is committed */
+	UE_API void HandleItemDataRefreshed();
+
+	/** Returns true while an item's name is being edited, including a new item that has been added to the view */
+	UE_API bool IsNamingItem() const;
+
 	/** Notification for when the content browser has completed it's initial search */
 	UE_API void HandleItemDataDiscoveryComplete();
 
@@ -1099,6 +1105,9 @@ private:
 
 	/** If true, the source items will be refreshed next frame. Very slow. */
 	bool bSlowFullListRefreshRequested;
+
+	/** If true, a content items refresh arrived while an item was being named; the full list refresh runs once naming ends. */
+	bool bItemDataRefreshHeldForNaming = false;
 
 	/** If true, the frontend items will be refreshed next frame. Much faster. */
 	bool bQuickFrontendListRefreshRequested;

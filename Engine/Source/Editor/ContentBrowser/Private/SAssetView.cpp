@@ -1268,7 +1268,7 @@ void SAssetView::Construct( const FArguments& InArgs )
 
 	UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
 	ContentBrowserData->OnItemDataUpdated().AddSP(this, &SAssetView::HandleItemDataUpdated);
-	ContentBrowserData->OnItemDataRefreshed().AddSP(this, &SAssetView::RequestSlowFullListRefresh);
+	ContentBrowserData->OnItemDataRefreshed().AddSP(this, &SAssetView::HandleItemDataRefreshed);
 	ContentBrowserData->OnItemDataDiscoveryComplete().AddSP(this, &SAssetView::HandleItemDataDiscoveryComplete);
 	FilterCacheID.Initialaze(ContentBrowserData);
 
@@ -2113,6 +2113,25 @@ void SAssetView::RequestSlowFullListRefresh()
 	bSlowFullListRefreshRequested = true;
 }
 
+void SAssetView::HandleItemDataRefreshed()
+{
+	// Rebuilding the list destroys the widget of an item being named, which ends the naming early.
+	if (IsNamingItem())
+	{
+		bItemDataRefreshHeldForNaming = true;
+	}
+	else
+	{
+		RequestSlowFullListRefresh();
+	}
+}
+
+bool SAssetView::IsNamingItem() const
+{
+	const bool bIsNewItemInView = DeferredItemToCreate.IsValid() && DeferredItemToCreate->bWasAddedToView;
+	return IsRenamingAsset() || bIsNewItemInView;
+}
+
 void SAssetView::RequestQuickFrontendListRefresh()
 {
 	bQuickFrontendListRefreshRequested = true;
@@ -2330,6 +2349,12 @@ void SAssetView::Tick( const FGeometry& AllottedGeometry, const double InCurrent
 		bPendingUpdateThumbnails = false;
 	}
 
+	if (bItemDataRefreshHeldForNaming && !IsNamingItem())
+	{
+		bItemDataRefreshHeldForNaming = false;
+		bSlowFullListRefreshRequested = true;
+	}
+
 	if (bSlowFullListRefreshRequested)
 	{
 		RefreshSourceItems();
@@ -2465,7 +2490,8 @@ void SAssetView::Tick( const FGeometry& AllottedGeometry, const double InCurrent
 	
 		bBulkSelecting = false;
 
-		if (DeferredSyncTimeoutFrames > 0)
+		// The refresh held for naming may bring in the items this sync waits for.
+		if (DeferredSyncTimeoutFrames > 0 && !bItemDataRefreshHeldForNaming)
 		{
 			DeferredSyncTimeoutFrames--;
 
