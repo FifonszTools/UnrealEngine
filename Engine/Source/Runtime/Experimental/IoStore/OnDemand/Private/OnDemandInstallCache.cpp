@@ -55,6 +55,7 @@
 #endif
 
 #if WITH_IOSTORE_ONDEMAND_TESTS
+#include "Logging/LogScopedVerbosityOverride.h"
 #include "Misc/ScopedTemporaryDirectory.h"
 #include "TestHarness.h"
 #include "TestMacros/Assertions.h"
@@ -9957,6 +9958,7 @@ TEST_CASE("IoStore::OnDemand::InstallCache::ParseInstallCacheDiskQuotas", "[IoSt
 
 	SECTION("InvalidTokensAreSkipped")
 	{
+		LOG_SCOPE_VERBOSITY_OVERRIDE(LogIoStoreOnDemand, ELogVerbosity::Fatal);
 		const TStaticArray<int64, EOnDemandInstallCasType::Count> DiskQuotas = CVars::ParseInstallCacheDiskQuotas(TEXTVIEW("General;Unknown=1GB;MMap=NotASize;GfpSharedCache=1.5GB;GfpCache=2GB"));
 		CHECK(DiskQuotas[EOnDemandInstallCasType::General] == -1);
 		CHECK(DiskQuotas[EOnDemandInstallCasType::MMap] == -1);
@@ -10137,6 +10139,7 @@ TEST_CASE("IoStore::OnDemand::InstallCache::DiskQuota", "[IoStoreOnDemand][Insta
 		FScopedInstallCache Cache = OpenCache();
 
 		uint64 OldDiskQuota = 0, NewDiskQuota = 0;
+		LOG_SCOPE_VERBOSITY_OVERRIDE(LogIoStoreOnDemand, ELogVerbosity::Fatal);
 		CHECK(Cache->SetDiskQuota(CasType, MAX_uint64, OldDiskQuota, NewDiskQuota).HasValue());
 		CHECK(NewDiskQuota == MaxRuntimeDiskQuota);
 		CHECK(GetUsage(*Cache).DiskQuota == MaxRuntimeDiskQuota);
@@ -10206,6 +10209,7 @@ TEST_CASE("IoStore::OnDemand::InstallCache::DiskQuota", "[IoStoreOnDemand][Insta
 		Transaction.CriticalError(FCasJournal::EErrorCode::Simulated);
 		REQUIRE(FCasJournal::Commit(MoveTemp(Transaction)).HasValue());
 
+		LOG_SCOPE_VERBOSITY_OVERRIDE(LogIoStoreOnDemand, ELogVerbosity::Fatal);
 		FScopedInstallCache Cache = OpenCache();
 		CHECK(GetUsage(*Cache).DiskQuota == ConfiguredDiskQuota);
 	}

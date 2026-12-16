@@ -22,6 +22,7 @@
 
 #if WITH_IOSTORE_ONDEMAND_TESTS
 #include "Async/ParallelFor.h"
+#include "Logging/LogScopedVerbosityOverride.h"
 #include "TestHarness.h"
 #include "TestMacros/Assertions.h"
 #endif // WITH_IOSTORE_ONDEMAND_TESTS
@@ -551,6 +552,7 @@ TEST_CASE("IoStore::OnDemand::HostGroup::Urls", "[IoStoreOnDemand][HostGroup]")
 		CHECK(DevLast.ValueOrDie() == TArray<FAnsiString>{ "https://live.example.com" });
 
 		// The last url is kept rather than leaving the group empty
+		LOG_SCOPE_VERBOSITY_OVERRIDE(LogIas, ELogVerbosity::Error);
 		TIoStatusOr<TArray<FAnsiString>> AllDev = HostGroupUrls::Normalize({ "https://dev1.example.com", "https://dev2.example.com" }, SkipDev);
 		REQUIRE(AllDev.IsOk());
 		CHECK(AllDev.ValueOrDie() == TArray<FAnsiString>{ "https://dev2.example.com" });
@@ -673,6 +675,8 @@ TEST_CASE("IoStore::OnDemand::HostGroup::Registry", "[IoStoreOnDemand][HostGroup
 	SECTION("DifferentUrlsKeepFirst")
 	{
 		RequireRegister(Registry, Alice, AliceUrls, "");
+
+		LOG_SCOPE_VERBOSITY_OVERRIDE(LogHttpIoDispatcher, ELogVerbosity::Error);
 		RequireRegister(Registry, Alice, OtherUrls, "other");
 		CHECK(GetUrls(Registry.Find(Alice)) == AliceUrls);
 		CHECK(Registry.Find(Alice)->GetTestPath().IsEmpty());
@@ -700,6 +704,9 @@ TEST_CASE("IoStore::OnDemand::HostGroup::Registry", "[IoStoreOnDemand][HostGroup
 	{
 		constexpr int32 NumTasks = 64;
 		std::atomic<int32> NumFailures{ 0 };
+
+		// Half of the tasks register "Even" with different urls, which warns on every attempt
+		LOG_SCOPE_VERBOSITY_OVERRIDE(LogHttpIoDispatcher, ELogVerbosity::Error);
 		ParallelFor(NumTasks, [&Registry, &AliceUrls, &OtherUrls, &NumFailures](int32 TaskIndex)
 		{
 			const FName Name = TaskIndex % 2 == 0 ? FName("Even") : FName("Odd", TaskIndex);

@@ -11,6 +11,7 @@
 #include "Math/UnrealMathUtility.h"
 
 #if WITH_IOSTORE_ONDEMAND_TESTS
+#include "Logging/LogScopedVerbosityOverride.h"
 #include "TestHarness.h"
 #include "TestMacros/Assertions.h"
 #endif // WITH_IOSTORE_ONDEMAND_TESTS
@@ -283,6 +284,7 @@ TEST_CASE("IoStore::OnDemand::HostGroup::Group", "[IoStoreOnDemand][HostGroup]")
 			CHECK(HostGroup->OnFailedResponse() == false);
 		}
 
+		LOG_SCOPE_VERBOSITY_OVERRIDE(LogIas, ELogVerbosity::Error);
 		CHECK(HostGroup->OnFailedResponse());
 		CHECK(HostGroup->IsConnected() == false);
 
