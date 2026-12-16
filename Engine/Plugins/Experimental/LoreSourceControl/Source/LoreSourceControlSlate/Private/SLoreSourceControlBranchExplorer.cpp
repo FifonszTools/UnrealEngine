@@ -861,16 +861,21 @@ public:
 
 		ChildSlot
 		[
-			SNew(SVerticalBox)
-			+ SVerticalBox::Slot()
-			.Padding(0.f)
+			// Narrowest width the vertical layout is designed for; only a request, the hosting layout's own rules win
+			SNew(SBox)
+			.MinDesiredWidth(490.f)
 			[
-				MakeBranchExplorerView()
-			]
-			+ SVerticalBox::Slot()
-			.Padding(0.f)
-			[
-				MakeNoRevisionControlView()
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.Padding(0.f)
+				[
+					MakeBranchExplorerView()
+				]
+				+ SVerticalBox::Slot()
+				.Padding(0.f)
+				[
+					MakeNoRevisionControlView()
+				]
 			]
 		];
 	}
