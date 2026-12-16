@@ -10,12 +10,14 @@
 #include "Mass/Processor.h"
 #include "Mass/PhaseCoordinator.h"
 #include "Mass/ModuleUnloadTypes.h"
+#include "Misc/EnumClassFlags.h"
 #include "MassProcessingPhaseManager.generated.h"
 
 
 struct FMassProcessingPhaseManager;
 class UMassProcessor;
 class UMassCompositeProcessor;
+class UMassEntitySettings;
 struct FMassArchetypeHandle;
 struct FMassEntityManager;
 struct FMassCommandBuffer;
@@ -171,6 +173,23 @@ struct UE_DEPRECATED(6.0, "Use UE::Mass::FPhaseProcessorConfigurationHelper inst
 	bool bIsGameRuntime = true;
 };
 
+/** Options for FMassProcessingPhaseManager::Initialize, decided anew by each call. */
+enum class EMassPhaseManagerInitFlags : uint8
+{
+	None = 0,
+
+	/**
+	 * Receive the processors UMassEntitySettings' processors-added broadcast reports until the next Initialize or Deinitialize:
+	 * auto-registering classes a load-notification rebuild lists whose path the settings have not announced yet.
+	 * Each reported CDO is queued as a seed of its declared phase and instantiated at that phase's next start.
+	 * Meant for managers initialized from the settings' phase configs, which those processors extend.
+	 * A manager built from configs of its own should not set it: it would get base-phase seeds its configs never held,
+	 * which ones depending on load and Initialize timing.
+	 */
+	ReceiveLateLoadedProcessors = 1 << 0,
+};
+ENUM_CLASS_FLAGS(EMassPhaseManagerInitFlags);
+
 /**
  * The world-bound driver of Mass processing phases. Hosts a UE::Mass::FPhaseCoordinator (which owns the
  * phases' processor graphs and execution) plus one FMassProcessingPhase tick function per EMassProcessingPhase,
@@ -235,8 +254,28 @@ public:
 	 *  Calling this function overrides previous configuration of Phases.
 	 *  ProcessingPhasesConfig is copied during the call and no view of it is retained,
 	 *  so callers may pass storage that is later mutated in place, such as the settings CDO's phase configs.
+	 *  Same as the flags overload with EMassPhaseManagerInitFlags::None: the manager does not receive late-loaded processors.
 	 */
 	MASSENTITY_API void Initialize(UObject& InOwner, TConstArrayView<FMassProcessingPhaseConfig> ProcessingPhasesConfig, const FString& DependencyGraphFileName = TEXT(""));
+
+	/**
+	 * Populates the hosted coordinator's phases from ProcessingPhasesConfig, as the overload without flags does, with the given options.
+	 * With EMassPhaseManagerInitFlags::ReceiveLateLoadedProcessors the manager also receives the processors
+	 * UMassEntitySettings' processors-added broadcast reports after this call, until the next Initialize or Deinitialize;
+	 * without it, a subscription a previous Initialize made is dropped.
+	 * Either way, each RegisterDeclaredPhase phase is re-resolved here against the settings' current list,
+	 * so late-loaded members present at this call join it whatever the flags.
+	 * Seed appends still queued for the phases this call redefines, the base phases and this manager's RegisterDeclaredPhase phases, are dropped
+	 * with each phase's accepted seed replacement, so those phases' seeds come from this call alone;
+	 * a declared phase whose replacement FPhaseCoordinator::SetPhaseSeedProcessors rejects keeps its old seeds and its queued appends.
+	 * Appends queued for phases added directly with FPhaseCoordinator::RegisterPhase, not through RegisterDeclaredPhase, stay queued.
+	 * @param InOwner the object the phases' processors are created for; its world decides the tick types on every call,
+	 *	and the execution flags only while neither the constructor nor an earlier Initialize has set them
+	 * @param ProcessingPhasesConfig the base phases' processors, copied during the call
+	 * @param Flags options for this initialization; nothing carries over from a previous call
+	 */
+	MASSENTITY_API void Initialize(UObject& InOwner, TConstArrayView<FMassProcessingPhaseConfig> ProcessingPhasesConfig
+		, EMassPhaseManagerInitFlags Flags);
 
 	/**
 	 * Tears the phases down, disarming execution and unbinding the entity manager (IsRunning reports false
@@ -432,6 +471,27 @@ protected:
 	MASSENTITY_API void OnModulePackagesUnloaded(const UE::Mass::FModuleUnloadManifest& Manifest);
 
 	UE::Mass::FModuleUnloadParticipantHandle UnloadParticipantHandle;
+
+private:
+	/**
+	 * Handler of UMassEntitySettings' processors-added broadcast (UE::Mass::Settings::Private::FProcessorsAddedAccess):
+	 * queues each added CDO as a seed of its declared phase on the coordinator
+	 * (FPhaseCoordinator::AppendPhaseSeedProcessors), so an initialized manager instantiates late-loaded processors at the phase's next start.
+	 * A well-known phase always resolves; another declared name resolves only against this manager's RegisterDeclaredPhase phases,
+	 * the phases whose membership is declarative. A name this manager does not register is skipped quietly.
+	 */
+	void OnProcessorsAdded(TConstArrayView<UMassProcessor*> AddedCDOs);
+
+	void UnsubscribeFromProcessorsAdded();
+
+	FDelegateHandle ProcessorsAddedHandle;
+	TWeakObjectPtr<UMassEntitySettings> SubscribedSettings;
+
+	/**
+	 * The settings' processors-added serial as of the last Initialize: broadcasts at or below it were already accounted for by that Initialize,
+	 * through the copied configs or the declared-phase re-resolution.
+	 */
+	uint32 ProcessorsAddedSerialAtInitialize = 0;
 
 	//-----------------------------------------------------------------------------
 	// DEPRECATED

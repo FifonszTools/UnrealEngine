@@ -9,6 +9,7 @@
 #include "Containers/Set.h"
 #include "Delegates/IDelegateInstance.h"
 #include "Mass/ModuleElementLedger.h"
+#include "ModuleLoadParticipants.h"
 #include "Misc/NotNull.h"
 #include "Misc/TransactionallySafeCriticalSection.h"
 #include "Misc/TransactionallySafeRWLock.h"
@@ -101,6 +102,25 @@ public:
 
 	/** Contract in the public header, on ModuleElementLedger::UnregisterUnloadParticipant. */
 	MASSCORE_API void UnregisterUnloadParticipant(FModuleUnloadParticipantHandle& Handle);
+
+	/** Contract in ModuleLoadParticipants.h, on ModuleElementLedger::RegisterLoadParticipant. */
+	MASSCORE_API FModuleLoadParticipantHandle RegisterLoadParticipant(FModuleLoadParticipantFunction&& Callback, FName DebugName);
+
+	/** Contract in ModuleLoadParticipants.h, on ModuleElementLedger::UnregisterLoadParticipant. */
+	MASSCORE_API void UnregisterLoadParticipant(FModuleLoadParticipantHandle& Handle);
+
+	/** Contract in ModuleLoadParticipants.h, on ModuleElementLedger::IsLoadParticipantRegistrationCurrent. */
+	MASSCORE_API bool IsLoadParticipantRegistrationCurrent(const FModuleLoadParticipantHandle& Handle) const;
+
+	/**
+	 * The OnBeginFrame handler: unbinds itself, then notifies every load participant.
+	 * Game thread only. Public so detached-instance tests can drive the notification without broadcasting the engine-wide delegate.
+	 * A no-op when nothing is pending.
+	 */
+	MASSCORE_API void NotifyLoadParticipants();
+
+	/** @return whether a load notification is pending, i.e. recorded and not yet delivered by NotifyLoadParticipants. */
+	MASSCORE_API bool IsLoadNotificationPending() const;
 
 	MASSCORE_API void RegisterTrackedBaseClass(TNotNull<const UClass*> BaseClass);
 
@@ -222,11 +242,11 @@ private:
 	FDelegateHandle OnPreGarbageCollectHandle;
 
 	/**
-	 * Held by the sweep across every participant callback, and taken by UnregisterUnloadParticipant ahead of Lock,
-	 * so an unregistering thread waits out a callback that may be using its caller. Recursive, so a callback that
-	 * unregisters something (including itself) does not deadlock against the sweep that invoked it.
-	 * One lock for all participants, so a participant callback must not block waiting on another thread: that
-	 * thread could be inside UnregisterUnloadParticipant for an unrelated participant, waiting on this.
+	 * Held by the sweep and by NotifyLoadParticipants across every participant callback, and taken by UnregisterUnloadParticipant
+	 * and UnregisterLoadParticipant ahead of Lock, so an unregistering thread waits out a callback that may be using its caller.
+	 * Recursive, so a callback that unregisters something (including itself) does not deadlock against the walk that invoked it.
+	 * One lock for all participants, unload and load alike, so a participant callback must not block waiting on another thread:
+	 * that thread could be inside an unregistration for an unrelated participant, waiting on this.
 	 */
 	FTransactionallySafeCriticalSection CallbackCS;
 
@@ -252,6 +272,34 @@ private:
 
 	/** The shared tail of both registration overloads: id assignment, the retired gate, the pending diversion. */
 	FModuleUnloadParticipantHandle AddParticipant(FParticipant&& Participant);
+
+	struct FLoadParticipant
+	{
+		uint64 Id = 0;
+		FName DebugName;
+		FModuleLoadParticipantFunction Callback;
+	};
+
+	/**
+	 * Records a late registration or a reload and, on the transition to pending, binds the begin-frame notification.
+	 * Records nothing while no load participant exists. Any thread.
+	 */
+	void QueueLoadNotification();
+
+	/** Binds NotifyLoadParticipants to FCoreDelegates::OnBeginFrame if a notification is still pending. Game thread only. */
+	void BindLoadNotificationToBeginFrame();
+
+#if WITH_RELOAD
+	void OnReloadComplete(EReloadCompleteReason Reason);
+#endif // WITH_RELOAD
+
+	/** Bound only while a load notification is pending. Game-thread-confined, like the delegate it is bound to. */
+	FDelegateHandle OnBeginFrameHandle;
+
+#if WITH_RELOAD
+	/** Live mode only; touched under GLedgerCS like the other subscription handles. */
+	FDelegateHandle OnReloadCompleteHandle;
+#endif // WITH_RELOAD
 
 	/** Set by Retire(), cleared when Get() revives the instance. Guarded by Lock. */
 	bool bRetired = false;
@@ -340,6 +388,12 @@ private:
 	 * replay against the rebuilt record. Guarded by Lock.
 	 */
 	TSet<FName> PackageNamesBeingFlushed;
+
+	/** Notified by NotifyLoadParticipants. Never invoked under Lock: the notification invokes snapshots. Guarded by Lock. */
+	TArray<FLoadParticipant> LoadParticipants;
+
+	/** Set by QueueLoadNotification, cleared by NotifyLoadParticipants; the transition to set is what binds the begin frame. Guarded by Lock. */
+	bool bLoadNotificationPending = false;
 
 #if UE_WITH_MASS_TYPE_LEDGER_DEBUG
 	// for the mirror re-derive in ~FScopedLedgerSwap, which needs the restored instance's actual latch

@@ -19,6 +19,7 @@
 #include "MassSubsystemBase.h"
 #include "Mass/TypeManager.h"
 #include "MassEntitySettings.h"
+#include "MassLateLoadTestUtils.h"
 #include "MassSettings.h"
 #include "MassSystem.h"
 #include "Misc/PackageName.h"
@@ -2196,16 +2197,13 @@ struct FLedger_SettingsSweep_DeadProcessorCDO : FLedgerUnloadingModuleTestBase
 		// roots plugin CDOs
 		Settings->ProcessorCDOs.Add(DyingCDO);
 		Settings->ProcessingPhasesConfig[TouchedPhaseIndex].ProcessorCDOs.Add(DyingCDO);
-		DyingCDO->AddToRoot();
+		FMassEntitySettingsTestAccess::AddListedRoot(*Settings, *DyingCDO);
 		ON_SCOPE_EXIT
 		{
 			// failure-path cleanup: the settings CDO is process-global, so a leftover entry would outlive the test
 			Settings->ProcessorCDOs.Remove(DyingCDO);
 			Settings->ProcessingPhasesConfig[TouchedPhaseIndex].ProcessorCDOs.Remove(DyingCDO);
-			if (DyingCDO->IsRooted())
-			{
-				DyingCDO->RemoveFromRoot();
-			}
+			FMassEntitySettingsTestAccess::ReleaseListedRoot(*Settings, *DyingCDO);
 		};
 
 		AITEST_TRUE("Any USubsystem or FMassSystem wrapper in the fodder package must be a sanctioned sacrificial type"

@@ -166,8 +166,9 @@ void UMassEntityEditorSubsystem::InitializeMassInternals()
 
 	UMassEntitySettings* Settings = GetMutableDefault<UMassEntitySettings>();
 	check(Settings);
-	// Initialize copies the configs, so later in-place rebuilds and module-unload sweeps of the settings array do not reach this phase manager
-	PhaseManager->Initialize(*this, Settings->GetProcessingPhasesConfig());
+	// Initialize copies the configs, so in-place rebuilds and unload sweeps of the settings array cannot invalidate the copy
+	// what load-notification rebuilds add arrives through the ReceiveLateLoadedProcessors flag
+	PhaseManager->Initialize(*this, Settings->GetProcessingPhasesConfig(), EMassPhaseManagerInitFlags::ReceiveLateLoadedProcessors);
 
 	PhaseManager->SetBlockMainThreadDuringProcessing(true);
 

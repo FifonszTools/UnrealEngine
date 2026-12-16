@@ -197,6 +197,8 @@ public:
 	 * Once any phase carries live state (a created processor graph host, bound phase-event delegates,
 	 * or registered/pending dynamic processors) - in practice any time past Initialize - a same-count call is the only supported follow-up:
 	 * the existing slots are updated in place, preserving registered delegates (and leaving phases appended with RegisterPhase untouched).
+	 * Seed additions AppendPhaseSeedProcessors queued for the existing base phases and not yet applied are dropped when the call is accepted;
+	 * they do not count as live state below.
 	 * Changing the number of phases then is rejected whole: it asserts,
 	 * and with DO_CHECK off the call returns with the previous registration untouched.
 	 * Game thread only, between phase executions only (ensured).
@@ -250,6 +252,7 @@ public:
 	 * a group slot's shared host instead has the old seeds' runtime copies evicted.
 	 * Either way, per-instance state of the previous runtime copies does not survive the replacement.
 	 * Dynamic processors are unaffected: they re-slot into the rebuilt graph.
+	 * Seed additions AppendPhaseSeedProcessors queued for the phase and not yet applied are dropped.
 	 * Null seeds are dropped (diagnosed, like RegisterPhase).
 	 * On a grouped member (or a group slot's own seeds) the replacement is held to the group's cross-participant
 	 * seed-class rule - a colliding replacement is rejected whole - and lands in the group's graph through
@@ -262,6 +265,28 @@ public:
 	 *	coordinator, or a call off the game thread or while a phase executed or a boundary drained.
 	 */
 	UE_API bool SetPhaseSeedProcessors(FPhaseHandle Phase, TConstArrayView<UMassProcessor*> SeedProcessors);
+
+	/**
+	 * Queues the given processors for addition to the phase's seed processors.
+	 * Applied with the dynamic-processor operations at the start of the next executed phase.
+	 * Unlike SetPhaseSeedProcessors this keeps the phase's host and its processor instances, state included:
+	 * the next graph rebuild adds one runtime copy per new seed class, filtered by execution flags like every seed.
+	 * A seed whose exact class the phase already seeds is skipped at apply time.
+	 * On a grouped member or a group slot, a class another participant already seeds is rejected (ensure), per the group's seed-class rule.
+	 * Base phases are accepted.
+	 * A replacement of the phase's seeds (Initialize or RegisterPhases for a base phase, SetPhaseSeedProcessors for an appended one)
+	 * drops the additions still queued for it.
+	 * Game thread only.
+	 * @param Phase handle of the phase to extend.
+	 * @param SeedProcessors the processors to add, typically CDOs; null entries are skipped.
+	 */
+	UE_API void AppendPhaseSeedProcessors(FPhaseHandle Phase, TConstArrayView<UMassProcessor*> SeedProcessors);
+
+	/** True between Initialize and Deinitialize. */
+	bool IsInitialized() const
+	{
+		return bIsInitialized;
+	}
 
 	/**
 	 * Attaches the subject phase to the anchor with a persistent ordering edge:
@@ -736,6 +761,16 @@ protected:
 	/** SetPhaseSeedProcessors' validation: one diagnosed (ensure) rule per block. False means the replacement is rejected. */
 	bool ValidateSeedReplacement(FPhaseHandle Phase) const;
 
+	/** Drops the queued AppendPhaseSeedProcessors additions targeting the given phase indices; other queued operations keep their order. */
+	void DiscardPendingSeedProcessorAppends(TConstArrayView<int32> DiscardedPhaseIndices);
+
+	/**
+	 * Whether the pending queue holds an operation other than a seed addition targeting one of the given phase indices.
+	 * Not a pure read: TMpscQueue offers no iteration, so the queue is dequeued and rebuilt in its order, which is why this is non-const.
+	 * Game thread only; relies on every producer enqueueing on the game thread.
+	 */
+	bool HasPendingOperationsBesideSeedAppends(TConstArrayView<int32> SeedAppendPhaseIndices);
+
 	/**
 	 * Executes the deferred phase requests pending at a phase boundary.
 	 * Requests naming the boundary phase itself cannot run inside that phase's completion path -
@@ -856,6 +891,7 @@ protected:
 	UE_API void RegisterDynamicProcessorInternal(TNotNull<UMassProcessor*> Processor, int32 PhaseIndex);
 	UE_API void UnregisterDynamicProcessorInternal(TNotNull<UMassProcessor*> Processor, int32 PhaseIndex);
 	UE_API void RefreshDynamicProcessorSchedulingInternal(TNotNull<UMassProcessor*> Processor, int32 PhaseIndex);
+	UE_API void AppendPhaseSeedProcessorInternal(TNotNull<UMassProcessor*> SeedProcessor, int32 PhaseIndex);
 	UE_API void DrainPendingDynamicProcessorOperations();
 
 	/** Single choke point for dirtying a phase's graph build state from dynamic-processor bookkeeping indices. */
@@ -913,7 +949,8 @@ protected:
 	{
 		Add,
 		Remove,
-		Refresh
+		Refresh,
+		AppendSeed
 	};
 	struct FDynamicProcessorOperation
 	{

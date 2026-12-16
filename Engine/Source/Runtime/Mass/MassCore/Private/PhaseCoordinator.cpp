@@ -193,6 +193,29 @@ namespace Private
 		static std::atomic<uint32> NextCoordinatorSerial{ 1 };
 		return NextCoordinatorSerial.fetch_add(1, std::memory_order_relaxed);
 	}
+
+	/**
+	 * Rebuilds Queue from the elements ShouldKeep accepts, keeping their queued order.
+	 * TMpscQueue offers no iteration, so every element is dequeued and the kept ones re-enqueued;
+	 * the caller guarantees that no producer enqueues in between.
+	 */
+	template<typename ElementType, typename FPredicate>
+	void RetainQueuedIf(TMpscQueue<ElementType>& Queue, FPredicate&& ShouldKeep)
+	{
+		TArray<ElementType> KeptElements;
+		ElementType Element;
+		while (Queue.Dequeue(Element))
+		{
+			if (ShouldKeep(static_cast<const ElementType&>(Element)))
+			{
+				KeptElements.Add(MoveTemp(Element));
+			}
+		}
+		for (ElementType& KeptElement : KeptElements)
+		{
+			Queue.Enqueue(MoveTemp(KeptElement));
+		}
+	}
 } // namespace Private
 
 FPhaseCoordinator::FPhaseCoordinator()
@@ -304,6 +327,14 @@ void FPhaseCoordinator::RegisterPhases(TConstArrayView<FPhaseDescriptor> InPhase
 		, TEXT("%hs called while the coordinator is busy - executing phase index: %d, boundary drain in progress: %hs, chain execution in progress: %hs")
 		, __FUNCTION__, CurrentPhaseIndex, bIsDrainingDeferredPhaseRequests ? "yes" : "no", bIsExecutingAttachedPhases ? "yes" : "no");
 
+	// the base set's new seeds supersede the additions queued for it before; appended phases keep theirs.
+	// Dropped only once the call is accepted, so a rejected reshape leaves the queue untouched.
+	TArray<int32, TInlineAllocator<16>> BasePhaseIndices;
+	for (int32 PhaseIndex = 0; PhaseIndex < NumBasePhases; ++PhaseIndex)
+	{
+		BasePhaseIndices.Add(PhaseIndex);
+	}
+
 	// the shape comparison is against the base set only -
 	// phases appended with RegisterPhase live past the base indices and are not subject to base-set reconfiguration
 	if (NumBasePhases != InPhases.Num())
@@ -318,7 +349,7 @@ void FPhaseCoordinator::RegisterPhases(TConstArrayView<FPhaseDescriptor> InPhase
 					|| PhaseState->OnPhaseStart.IsBound() || PhaseState->OnPhaseEnd.IsBound();
 			})
 			|| DynamicProcessors.IsEmpty() == false
-			|| PendingDynamicProcessors.IsEmpty() == false;
+			|| HasPendingOperationsBesideSeedAppends(BasePhaseIndices);
 		checkf(bAnyLiveState == false
 			, TEXT("%hs: changing the number of registered phases (%d -> %d) is not supported ")
 			TEXT("once any phase has a processor graph, bound delegates, or dynamic processors")
@@ -329,6 +360,7 @@ void FPhaseCoordinator::RegisterPhases(TConstArrayView<FPhaseDescriptor> InPhase
 		{
 			return;
 		}
+		DiscardPendingSeedProcessorAppends(BasePhaseIndices);
 
 		// the new phase set invalidates all previously issued handles - their indices could silently land in the new range,
 		// addressing a different phase.
@@ -352,8 +384,10 @@ void FPhaseCoordinator::RegisterPhases(TConstArrayView<FPhaseDescriptor> InPhase
 	}
 	else
 	{
-		// same shape: update the existing base slots in place,
-		// preserving registered OnPhaseStart/OnPhaseEnd delegates and pending dynamic-processor operations, and leaving any appended phases untouched
+		DiscardPendingSeedProcessorAppends(BasePhaseIndices);
+
+		// same shape: update the existing base slots in place, preserving registered OnPhaseStart/OnPhaseEnd delegates
+		// and the pending dynamic-processor operations other than the base phases' seed additions, and leaving any appended phases untouched
 		for (int32 PhaseIndex = 0; PhaseIndex < InPhases.Num(); ++PhaseIndex)
 		{
 			const FPhaseDescriptor& Descriptor = InPhases[PhaseIndex];
@@ -625,21 +659,13 @@ bool FPhaseCoordinator::RemovePhase(const FPhaseHandle Phase)
 			DynamicProcessorPhaseIndices.RemoveAtSwap(Index, 1, EAllowShrinking::No);
 		}
 	}
-	{
-		TArray<FDynamicProcessorOperation> KeptOperations;
-		FDynamicProcessorOperation Operation;
-		while (PendingDynamicProcessors.Dequeue(Operation))
+	Private::RetainQueuedIf(PendingDynamicProcessors, [PhaseIndex, &StrippedProcessors](const FDynamicProcessorOperation& Operation)
 		{
-			if (Operation.PhaseIndex != PhaseIndex && StrippedProcessors.Contains(Operation.Processor.Get()) == false)
-			{
-				KeptOperations.Add(MoveTemp(Operation));
-			}
-		}
-		for (FDynamicProcessorOperation& KeptOperation : KeptOperations)
-		{
-			PendingDynamicProcessors.Enqueue(MoveTemp(KeptOperation));
-		}
-	}
+			// a seed addition is no dynamic registration and its index is never re-derived, so only its target phase drops it
+			const bool bKeyedByIdentity = Operation.Type != EDynamicProcessorOperationType::AppendSeed;
+			return Operation.PhaseIndex != PhaseIndex
+				&& (bKeyedByIdentity == false || StrippedProcessors.Contains(Operation.Processor.Get()) == false);
+		});
 
 	// deferred requests naming this phase - pending or enqueued later - discard quietly at execution time
 	// with their signals resolved (see ExecuteDeferredRequest); discarding them here would re-order the
@@ -1060,6 +1086,9 @@ bool FPhaseCoordinator::SetPhaseSeedProcessors(const FPhaseHandle Phase, TConstA
 			ReplacedSeedClasses.AddUnique(OldSeed->GetClass());
 		}
 	}
+
+	// the replacement supersedes the additions queued before it
+	DiscardPendingSeedProcessorAppends(MakeArrayView(&PhaseIndex, 1));
 
 	PhaseState.SeedProcessors.Reset(SeedProcessors.Num());
 	int32 NumNullSeeds = 0;
@@ -2349,6 +2378,94 @@ void FPhaseCoordinator::RefreshDynamicProcessorSchedulingInternal(TNotNull<UMass
 	}
 }
 
+void FPhaseCoordinator::AppendPhaseSeedProcessors(const FPhaseHandle Phase, TConstArrayView<UMassProcessor*> SeedProcessors)
+{
+	// queued through the dynamic-processor operations so the seed set never changes under an executing phase,
+	// and so the unload sweep's pending-queue scrub covers it
+	check(IsInGameThread());
+
+	if (ensureMsgf(IsValidHandle(Phase), TEXT("%hs called with an invalid phase handle"), __FUNCTION__))
+	{
+		for (UMassProcessor* SeedProcessor : SeedProcessors)
+		{
+			if (SeedProcessor)
+			{
+				PendingDynamicProcessors.Enqueue(*SeedProcessor, Phase.GetIndex(), EDynamicProcessorOperationType::AppendSeed);
+			}
+		}
+	}
+}
+
+bool FPhaseCoordinator::HasPendingOperationsBesideSeedAppends(TConstArrayView<int32> SeedAppendPhaseIndices)
+{
+	check(IsInGameThread());
+
+	if (PendingDynamicProcessors.IsEmpty())
+	{
+		return false;
+	}
+
+	// every producer and the drain run on the game thread, so nothing is enqueued between the dequeue and the re-enqueue
+	bool bFound = false;
+	Private::RetainQueuedIf(PendingDynamicProcessors, [SeedAppendPhaseIndices, &bFound](const FDynamicProcessorOperation& Operation)
+		{
+			bFound |= Operation.Type != EDynamicProcessorOperationType::AppendSeed || SeedAppendPhaseIndices.Contains(Operation.PhaseIndex) == false;
+			return true;
+		});
+	return bFound;
+}
+
+void FPhaseCoordinator::DiscardPendingSeedProcessorAppends(TConstArrayView<int32> DiscardedPhaseIndices)
+{
+	check(IsInGameThread());
+
+	if (DiscardedPhaseIndices.IsEmpty() || PendingDynamicProcessors.IsEmpty())
+	{
+		return;
+	}
+
+	// every producer and the drain run on the game thread, so nothing is enqueued between the dequeue and the re-enqueue
+	Private::RetainQueuedIf(PendingDynamicProcessors, [DiscardedPhaseIndices](const FDynamicProcessorOperation& Operation)
+		{
+			return Operation.Type != EDynamicProcessorOperationType::AppendSeed || DiscardedPhaseIndices.Contains(Operation.PhaseIndex) == false;
+		});
+}
+
+void FPhaseCoordinator::AppendPhaseSeedProcessorInternal(TNotNull<UMassProcessor*> SeedProcessor, const int32 PhaseIndex)
+{
+	check(IsInGameThread());
+
+	// RemovePhase filters the pending queue by phase index, so reaching a tombstone means that filter broke
+	if (!ensureMsgf(Phases.IsValidIndex(PhaseIndex) && Phases[PhaseIndex]->bIsTombstoned == false
+		, TEXT("%hs: dropping a seed addition targeting a removed phase (slot %d)"), __FUNCTION__, PhaseIndex))
+	{
+		return;
+	}
+
+	FPhaseState& PhaseState = *Phases[PhaseIndex];
+	const UClass* SeedClass = SeedProcessor->GetClass();
+	// by class, not identity: the phase's own seeds may already hold the class - its configured or descriptor seeds, or an earlier append of it
+	if (PhaseState.SeedProcessors.ContainsByPredicate([SeedClass](const TObjectPtr<UMassProcessor>& Seed)
+		{
+			return Seed->GetClass() == SeedClass;
+		}))
+	{
+		return;
+	}
+
+	const int32 CollisionGroupIndex = PhaseState.bIsGroup ? PhaseIndex : PhaseState.OwningGroupIndex;
+	UMassProcessor* const SeedProcessorPtr = SeedProcessor;
+	if (CollisionGroupIndex != INDEX_NONE
+		&& ValidateSeedClassesAgainstGroup(CollisionGroupIndex, MakeArrayView(&SeedProcessorPtr, 1), /*IgnoredIndex=*/PhaseIndex
+			, __FUNCTION__) == false)
+	{
+		return;
+	}
+
+	PhaseState.SeedProcessors.Add(SeedProcessorPtr);
+	MarkPhaseGraphDirty(PhaseIndex);
+}
+
 void FPhaseCoordinator::DrainPendingDynamicProcessorOperations()
 {
 	FDynamicProcessorOperation Operation;
@@ -2364,6 +2481,9 @@ void FPhaseCoordinator::DrainPendingDynamicProcessorOperations()
 			break;
 		case EDynamicProcessorOperationType::Refresh:
 			RefreshDynamicProcessorSchedulingInternal(Operation.Processor.Get(), Operation.PhaseIndex);
+			break;
+		case EDynamicProcessorOperationType::AppendSeed:
+			AppendPhaseSeedProcessorInternal(Operation.Processor.Get(), Operation.PhaseIndex);
 			break;
 		default:
 			checkf(false, TEXT("Unhandled dynamic processor operation type %d."), static_cast<int32>(Operation.Type));
@@ -2523,26 +2643,16 @@ void FPhaseCoordinator::OnModulePackagesUnloaded(const FModuleUnloadManifest& Ma
 
 	// every producer into PendingDynamicProcessors is game-thread-gated (RegisterDynamicProcessor's check), so
 	// this drain cannot race an enqueue
-	{
-		TArray<FDynamicProcessorOperation> KeptOperations;
-		FDynamicProcessorOperation Operation;
-		while (PendingDynamicProcessors.Dequeue(Operation))
+	Private::RetainQueuedIf(PendingDynamicProcessors, [&IsFromUnloadedPackage](const FDynamicProcessorOperation& Operation)
 		{
 			if (IsFromUnloadedPackage(Operation.Processor.Get()))
 			{
 				UE_LOGF(LogMass, Verbose, "OnModulePackagesUnloaded: removed pending dynamic processor %ls (%ls)"
 					, *Operation.Processor->GetName(), *Operation.Processor->GetClass()->GetPackage()->GetName());
+				return false;
 			}
-			else
-			{
-				KeptOperations.Add(MoveTemp(Operation));
-			}
-		}
-		for (FDynamicProcessorOperation& KeptOp : KeptOperations)
-		{
-			PendingDynamicProcessors.Enqueue(MoveTemp(KeptOp));
-		}
-	}
+			return true;
+		});
 
 	// Remove entries from DynamicProcessors
 	for (int32 Index = DynamicProcessors.Num() - 1; Index >= 0; --Index)

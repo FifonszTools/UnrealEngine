@@ -14,6 +14,7 @@
 
 struct FMassEntityManager;
 struct FPropertyChangedEvent;
+class UMassEntitySettings;
 
 /**
  * The two stages of the Mass end-of-frame pass, declared by the render-state and navigation processors through UMassProcessor::ProcessingPhaseName.
@@ -58,6 +59,11 @@ namespace UE::MassEngine::EndOfFrameStageNames
  * The stages are hosted here until MassEngine owns a coordinator of its own.
  * The stages are built at PostInitialize, so the world presents from its first draw, and released at Deinitialize.
  * A module unload drops the stage processors its packages defined.
+ * A processor declaring a stage that registers after the stages were built joins it on the settings' broadcast
+ * (UE::Mass::Settings::Private::FProcessorsAddedAccess),
+ * or at the next pass when the broadcast arrives inside a world tick, a stage, entity processing or a command flush.
+ * Joining on the broadcast initializes the stage processor inside the ledger's load-participant callback,
+ * so its initialization must not block on another thread.
  * Lives in every world that hosts the Mass core (UMassSubsystemBase::DoesCoreSupportWorldType).
  * In editor builds an editor preview world therefore presents from its draws too.
  * The processors get a DeltaTime of the world seconds since the world's previous pass, 0 for the first pass and for a repeat pass in the same frame.
@@ -119,6 +125,15 @@ protected:
 	MASSENGINE_API void OnEngineEndFrame();
 	/** Drops the stage processors the unloaded packages defined, as FPhaseCoordinator does for its phases. */
 	void OnModulePackagesUnloaded(const UE::Mass::FModuleUnloadManifest& Manifest);
+	/**
+	 * FProcessorsAddedAccess::GetOnProcessorsAdded handler: holds the added CDOs declaring a stage,
+	 * and applies them at once when the stages can change.
+	 * A stage processor subscribing to signals at initialization then receives the signals raised before the next pass.
+	 * Runs inside the ledger's load-participant callback, holding its callback lock; see the class doc.
+	 */
+	void OnProcessorsAdded(TConstArrayView<UMassProcessor*> AddedCDOs);
+	/** Adds a runtime copy of each held CDO to its stage, keeping the stage's other processor instances. Never while a stage executes. */
+	void ApplyPendingStageProcessors();
 #if WITH_EDITOR
 	/** An editor edit of the Mass processor list rebuilds the stages. */
 	void RebuildStages(const FPropertyChangedEvent& PropertyChangedEvent);
@@ -143,6 +158,18 @@ protected:
 #if WITH_EDITOR
 	FDelegateHandle SettingsChangeHandle;
 #endif // WITH_EDITOR
+	FDelegateHandle ProcessorsAddedHandle;
+	/**
+	 * The settings CDO every settings delegate here is bound on; kept past the unbind for ReleaseStages.
+	 * Weak: a world purged without cleanup unbinds from BeginDestroy, during the exit purge possibly after the settings CDO.
+	 */
+	TWeakObjectPtr<UMassEntitySettings> SubscribedSettings;
+
+	/** Late-loaded stage processor CDOs waiting for the stages to accept them; held weakly, and the unload sweep drops dying ones. */
+	TArray<TWeakObjectPtr<UMassProcessor>> PendingStageProcessors;
+
+	/** The settings' processors-added serial when the stages were built: broadcasts at or below it are already in the stages. */
+	uint32 ProcessorsAddedSerialAtBuild = 0;
 
 	/** The GFrameCounter of the last pass, so a repeat pass in the same frame hands out a zero DeltaTime. */
 	uint64 LastPassFrame = MAX_uint64;

@@ -233,7 +233,7 @@ void UMassSimulationSubsystem::RebuildTickPipeline()
 	check(Settings);
 	TConstArrayView<FMassProcessingPhaseConfig> ProcessingPhasesConfig = Settings->GetProcessingPhasesConfig();
 
-	PhaseManager->Initialize(*this, ProcessingPhasesConfig);
+	PhaseManager->Initialize(*this, ProcessingPhasesConfig, EMassPhaseManagerInitFlags::ReceiveLateLoadedProcessors);
 }
 
 void UMassSimulationSubsystem::StartSimulation(UWorld& InWorld)

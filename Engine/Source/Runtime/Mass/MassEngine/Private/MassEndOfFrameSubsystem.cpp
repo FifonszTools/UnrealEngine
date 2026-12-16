@@ -15,6 +15,7 @@
 #include "Mass/ProcessingContext.h"
 #include "MassEngineTypes.h"
 #include "MassEntitySettings.h"
+#include "MassEntitySettingsInternal.h"
 #include "MassEntitySubsystem.h"
 #include "MassSignalSubsystem.h"
 #include "Mesh/MassRenderStateTeardown.h"
@@ -75,6 +76,7 @@ void UMassEndOfFrameSubsystem::BeginDestroy()
 
 void UMassEndOfFrameSubsystem::BindDelegates()
 {
+	using UE::Mass::Settings::Private::FProcessorsAddedAccess;
 	EndOfFrameHandle = FWorldDelegates::OnWorldPreSendAllEndOfFrameUpdates.AddUObject(this, &UMassEndOfFrameSubsystem::OnWorldPreSendAllEndOfFrameUpdates);
 	TickEndHandle = FWorldDelegates::OnWorldTickEnd.AddUObject(this, &UMassEndOfFrameSubsystem::OnWorldTickEnd);
 	EngineEndFrameHandle = FCoreDelegates::OnEndFrame.AddUObject(this, &UMassEndOfFrameSubsystem::OnEngineEndFrame);
@@ -92,13 +94,17 @@ void UMassEndOfFrameSubsystem::BindDelegates()
 			, [](UE::Mass::EModuleUnloadDeadline) {}
 			, TEXT("MassEndOfFrameSubsystem"));
 	}
+	SubscribedSettings = GetMutableDefault<UMassEntitySettings>();
 #if WITH_EDITOR
-	SettingsChangeHandle = GetMutableDefault<UMassEntitySettings>()->GetOnSettingsChange().AddUObject(this, &UMassEndOfFrameSubsystem::RebuildStages);
+	SettingsChangeHandle = SubscribedSettings->GetOnSettingsChange().AddUObject(this, &UMassEndOfFrameSubsystem::RebuildStages);
 #endif // WITH_EDITOR
+	ProcessorsAddedHandle = FProcessorsAddedAccess::GetOnProcessorsAdded(*SubscribedSettings.Get())
+		.AddUObject(this, &UMassEndOfFrameSubsystem::OnProcessorsAdded);
 }
 
 void UMassEndOfFrameSubsystem::UnbindDelegates()
 {
+	using UE::Mass::Settings::Private::FProcessorsAddedAccess;
 	ReleaseEndOfFramePoint();
 	FWorldDelegates::OnWorldTickEnd.Remove(TickEndHandle);
 	FCoreDelegates::OnEndFrame.Remove(EngineEndFrameHandle);
@@ -109,16 +115,22 @@ void UMassEndOfFrameSubsystem::UnbindDelegates()
 		UE::Mass::ModuleElementLedger::UnregisterUnloadParticipant(UnloadParticipantHandle);
 	}
 #if WITH_EDITOR
-	if (SettingsChangeHandle.IsValid())
+	if (UMassEntitySettings* Settings = SubscribedSettings.Get())
 	{
-		GetMutableDefault<UMassEntitySettings>()->GetOnSettingsChange().Remove(SettingsChangeHandle);
-		SettingsChangeHandle.Reset();
+		Settings->GetOnSettingsChange().Remove(SettingsChangeHandle);
 	}
+	SettingsChangeHandle.Reset();
 #endif // WITH_EDITOR
+	if (UMassEntitySettings* Settings = SubscribedSettings.Get())
+	{
+		FProcessorsAddedAccess::GetOnProcessorsAdded(*Settings).Remove(ProcessorsAddedHandle);
+	}
+	ProcessorsAddedHandle.Reset();
 }
 
 void UMassEndOfFrameSubsystem::BuildStages()
 {
+	using UE::Mass::Settings::Private::FProcessorsAddedAccess;
 	UMassEntitySettings* Settings = GetMutableDefault<UMassEntitySettings>();
 	if (SettingsInitializedHandle.IsValid())
 	{
@@ -146,6 +158,7 @@ void UMassEndOfFrameSubsystem::BuildStages()
 
 	BuildStage(SetupPipeline, SetupQueue, UE::MassEngine::EndOfFrameStageNames::Setup);
 	BuildStage(ApplyPipeline, ApplyQueue, UE::MassEngine::EndOfFrameStageNames::Apply);
+	ProcessorsAddedSerialAtBuild = FProcessorsAddedAccess::GetProcessorsAddedSerial(*Settings);
 	bStagesBuilt = true;
 
 #if WITH_MASSENTITY_DEBUG
@@ -169,11 +182,11 @@ void UMassEndOfFrameSubsystem::BuildStages()
 
 void UMassEndOfFrameSubsystem::ReleaseStages()
 {
-	if (SettingsInitializedHandle.IsValid())
+	if (UMassEntitySettings* Settings = SubscribedSettings.Get())
 	{
-		GetMutableDefault<UMassEntitySettings>()->GetOnInitialized().Remove(SettingsInitializedHandle);
-		SettingsInitializedHandle.Reset();
+		Settings->GetOnInitialized().Remove(SettingsInitializedHandle);
 	}
+	SettingsInitializedHandle.Reset();
 	if (bStagesBuilt == false)
 	{
 		return;
@@ -182,8 +195,86 @@ void UMassEndOfFrameSubsystem::ReleaseStages()
 	ApplyQueue.SetProcessors({});
 	SetupPipeline.Reset();
 	ApplyPipeline.Reset();
+	PendingStageProcessors.Reset();
 	EntityManager.Reset();
 	bStagesBuilt = false;
+}
+
+void UMassEndOfFrameSubsystem::OnProcessorsAdded(TConstArrayView<UMassProcessor*> AddedCDOs)
+{
+	using UE::Mass::Settings::Private::FProcessorsAddedAccess;
+	// unbuilt stages read the settings when they get built
+	const UMassEntitySettings* Settings = SubscribedSettings.Get();
+	if (bStagesBuilt == false || Settings == nullptr || FProcessorsAddedAccess::GetProcessorsAddedSerial(*Settings) <= ProcessorsAddedSerialAtBuild)
+	{
+		return;
+	}
+	for (UMassProcessor* AddedCDO : AddedCDOs)
+	{
+		const FName DeclaredPhaseName = AddedCDO->GetProcessingPhaseName();
+		if (DeclaredPhaseName == UE::MassEngine::EndOfFrameStageNames::Setup || DeclaredPhaseName == UE::MassEngine::EndOfFrameStageNames::Apply)
+		{
+			PendingStageProcessors.AddUnique(AddedCDO);
+		}
+	}
+
+	// a signal processor subscribes when its instance initializes, so one held until the pass misses the signals raised before it;
+	// held back where the pass would be too, at the engine loop's begin-frame broadcast only by an async processing window still open,
+	// whose workers may signal while subscribing would grow the signal name map
+	const UWorld* World = GetWorld();
+	if (bStageExecuting == false && World != nullptr && World->bInTick == false
+		&& EntityManager->IsProcessing() == false && EntityManager->IsFlushingCommands() == false)
+	{
+		ApplyPendingStageProcessors();
+	}
+}
+
+void UMassEndOfFrameSubsystem::ApplyPendingStageProcessors()
+{
+	if (PendingStageProcessors.IsEmpty())
+	{
+		return;
+	}
+	ensureMsgf(bStageExecuting == false, TEXT("Mass end-of-frame pass: late-loaded stage processors applied while a stage was executing"));
+
+	bool bSetupChanged = false;
+	bool bApplyChanged = false;
+	for (const TWeakObjectPtr<UMassProcessor>& WeakCDO : PendingStageProcessors)
+	{
+		const UMassProcessor* CDO = WeakCDO.Get();
+		if (CDO == nullptr)
+		{
+			continue;
+		}
+		const bool bIsSetup = CDO->GetProcessingPhaseName() == UE::MassEngine::EndOfFrameStageNames::Setup;
+		FMassRuntimePipeline& Pipeline = bIsSetup ? SetupPipeline : ApplyPipeline;
+		const int32 NumBefore = Pipeline.Num();
+		// unique by exact class, and filtered by execution flags, as the stage's own build is
+		Pipeline.AppendUniqueRuntimeProcessorCopies(MakeArrayView(&CDO, 1), *this, EntityManager.ToSharedRef());
+		if (Pipeline.Num() != NumBefore)
+		{
+			UE_LOGF(LogMassEngine, Log, "Mass end-of-frame pass: added late-loaded processor %ls to stage %ls", *CDO->GetName()
+				, *CDO->GetProcessingPhaseName().ToString());
+			if (bIsSetup)
+			{
+				bSetupChanged = true;
+			}
+			else
+			{
+				bApplyChanged = true;
+			}
+		}
+	}
+	PendingStageProcessors.Reset();
+
+	if (bSetupChanged)
+	{
+		SetupQueue.SetProcessors(SetupPipeline.GetProcessorsView());
+	}
+	if (bApplyChanged)
+	{
+		ApplyQueue.SetProcessors(ApplyPipeline.GetProcessorsView());
+	}
 }
 
 #if WITH_EDITOR
@@ -236,6 +327,12 @@ void UMassEndOfFrameSubsystem::OnModulePackagesUnloaded(const UE::Mass::FModuleU
 	};
 	SweepStage(SetupPipeline, SetupQueue);
 	SweepStage(ApplyPipeline, ApplyQueue);
+
+	PendingStageProcessors.RemoveAll([&Manifest](const TWeakObjectPtr<UMassProcessor>& WeakCDO)
+		{
+			const UMassProcessor* CDO = WeakCDO.Get();
+			return CDO == nullptr || Manifest.IsAffected(CDO->GetClass());
+		});
 }
 
 bool UMassEndOfFrameSubsystem::SendEndOfFrameUpdates()
@@ -254,6 +351,7 @@ bool UMassEndOfFrameSubsystem::SendEndOfFrameUpdates()
 		return false;
 	}
 	bTickedSinceLastPass = false;
+	ApplyPendingStageProcessors();
 
 	// World time, so a paused or dilated world hands out the delta it shows and a fixed-step or replay run its own step.
 	const double Now = World->GetTimeSeconds();

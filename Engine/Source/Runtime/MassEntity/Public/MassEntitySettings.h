@@ -7,6 +7,8 @@
 #include "Mass/ModuleUnloadTypes.h"
 #include "MassProcessingPhaseManager.h"
 #include "Mass/Processor.h"
+#include "UObject/ObjectKey.h"
+#include "UObject/TopLevelAssetPath.h"
 #include "MassEntitySettings.generated.h"
 
 #define GET_MASS_CONFIG_VALUE(a) \
@@ -26,6 +28,11 @@ namespace UE::Mass
 	inline const FName ProcessorListMetadataKey = FName("MassProcessorList");
 }
 #endif // WITH_EDITORONLY_DATA
+
+namespace UE::Mass::Settings::Private
+{
+	struct FProcessorsAddedAccess;
+}
 
 /**
  * Implements the settings for the MassEntity module
@@ -124,7 +131,50 @@ private:
 
 	void OnModulePackagesUnloaded(const UE::Mass::FModuleUnloadManifest& Manifest);
 
+	/** Load-participant callback: rebuilds the list, re-describes the changed phases, and broadcasts the new auto-registering CDOs. */
+	void OnLateTypesRegistered();
+
 	UE::Mass::FModuleUnloadParticipantHandle UnloadParticipantHandle;
+	UE::Mass::FModuleLoadParticipantHandle LoadParticipantHandle;
+
+	/**
+	 * Class paths of the list entries as of the initial build and every load-notification rebuild, plus explicit activations.
+	 * What a broadcast's delta is computed against.
+	 * By path so a reinstanced replacement reads as known. Module unloads remove their classes, so a remount reports them again.
+	 * A reload changing a listed class's phase or auto-registration is therefore not pushed to running managers; their next Initialize reads it.
+	 */
+	TSet<FTopLevelAssetPath> AnnouncedProcessorClassPaths;
+
+	/**
+	 * Processor classes swept by a module unload. They stay hashed until the collection that destroys them, possibly across frames,
+	 * and a rebuild in that window must not list them again: it would root CDOs the collection then finds alive in an unloaded module.
+	 * Entries are pruned once they stop resolving.
+	 */
+	TSet<TObjectKey<UClass>> DeadProcessorClasses;
+
+	/**
+	 * The listed CDOs BuildProcessorList rooted; a CDO leaving the list gives back only a root it holds here.
+	 * The root flag is shared: a root already set when the CDO was listed is left alone,
+	 * but one another party sets after the settings rooted it is cleared with theirs.
+	 */
+	TSet<TObjectKey<UMassProcessor>> RootedProcessorCDOs;
+
+#if !NO_LOGGING
+	/**
+	 * Class paths of the auto-registering deprecated processors BuildProcessorList already warned about.
+	 * By path, so a remount or a reinstance under the same path does not warn again: once per class per process, not per rebuild.
+	 */
+	TSet<FTopLevelAssetPath> WarnedDeprecatedProcessorClassPaths;
+#endif // !NO_LOGGING
+
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnProcessorsAdded, TConstArrayView<UMassProcessor*> /*AddedCDOs*/);
+
+	/** Both reached through UE::Mass::Settings::Private::FProcessorsAddedAccess (MassEntitySettingsInternal.h). */
+	FOnProcessorsAdded OnProcessorsAdded;
+	uint32 ProcessorsAddedSerial = 0;
+
+	friend struct FMassEntitySettingsTestAccess;
+	friend struct UE::Mass::Settings::Private::FProcessorsAddedAccess;
 
 public:
 	UPROPERTY(EditDefaultsOnly, Category = Mass, config, AdvancedDisplay)

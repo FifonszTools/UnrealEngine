@@ -3,6 +3,7 @@
 
 #include "MassProcessingPhaseManager.h"
 #include "MassEntitySettings.h"
+#include "MassEntitySettingsInternal.h"
 #include "MassWorldUtils.h"
 #include "Mass/ProcessingTypes.h"
 #include "Mass/Debugger.h"
@@ -143,10 +144,70 @@ FMassProcessingPhaseManager::FMassProcessingPhaseManager(EProcessorExecutionFlag
 FMassProcessingPhaseManager::~FMassProcessingPhaseManager()
 {
 	UE::Mass::ModuleElementLedger::UnregisterUnloadParticipant(UnloadParticipantHandle);
+	UnsubscribeFromProcessorsAdded();
+}
+
+void FMassProcessingPhaseManager::UnsubscribeFromProcessorsAdded()
+{
+	using UE::Mass::Settings::Private::FProcessorsAddedAccess;
+	// weak: a manager outliving Deinitialize can be destroyed after the settings CDO, during the exit purge
+	if (UMassEntitySettings* Settings = SubscribedSettings.Get())
+	{
+		FProcessorsAddedAccess::GetOnProcessorsAdded(*Settings).Remove(ProcessorsAddedHandle);
+	}
+	SubscribedSettings.Reset();
+	ProcessorsAddedHandle.Reset();
+}
+
+void FMassProcessingPhaseManager::OnProcessorsAdded(TConstArrayView<UMassProcessor*> AddedCDOs)
+{
+	using UE::Mass::Settings::Private::FProcessorsAddedAccess;
+	check(IsInGameThread());
+	const UMassEntitySettings* Settings = SubscribedSettings.Get();
+	if (Coordinator.IsInitialized() == false || Settings == nullptr
+		|| FProcessorsAddedAccess::GetProcessorsAddedSerial(*Settings) <= ProcessorsAddedSerialAtInitialize)
+	{
+		return;
+	}
+
+	PruneDeclaredPhaseRegistrations();
+	for (UMassProcessor* AddedCDO : AddedCDOs)
+	{
+		UE::Mass::FPhaseHandle Phase;
+		const EMassProcessingPhase ResolvedPhase = AddedCDO->GetResolvedProcessingPhase();
+		if (ResolvedPhase < EMassProcessingPhase::MAX)
+		{
+			Phase = Coordinator.GetPhaseHandle(ResolvedPhase);
+		}
+		else if (const FDeclaredPhaseRegistration* Registration = DeclaredPhaseRegistrations.FindByPredicate(
+			[DeclaredName = AddedCDO->GetProcessingPhaseName()](const FDeclaredPhaseRegistration& Candidate)
+			{
+				return Candidate.Name == DeclaredName;
+			}))
+		{
+			Phase = Registration->Phase;
+		}
+
+		if (Phase.IsValid() == false)
+		{
+			// a phase registered only on some worlds makes this a legitimate per-world outcome
+			UE_LOGF(LogMass, Verbose, "%hs: %ls declares phase '%ls', which %ls does not register declaratively; not added."
+				, __FUNCTION__, *AddedCDO->GetName(), *AddedCDO->GetProcessingPhaseName().ToString(), *GetName());
+			continue;
+		}
+		Coordinator.AppendPhaseSeedProcessors(Phase, MakeArrayView(&AddedCDO, 1));
+	}
 }
 
 void FMassProcessingPhaseManager::Initialize(UObject& InOwner, TConstArrayView<FMassProcessingPhaseConfig> InProcessingPhasesConfig, const FString& DependencyGraphFileName)
 {
+	Initialize(InOwner, InProcessingPhasesConfig, EMassPhaseManagerInitFlags::None);
+}
+
+void FMassProcessingPhaseManager::Initialize(UObject& InOwner, TConstArrayView<FMassProcessingPhaseConfig> InProcessingPhasesConfig
+	, const EMassPhaseManagerInitFlags Flags)
+{
+	using UE::Mass::Settings::Private::FProcessorsAddedAccess;
 	UWorld* World = InOwner.GetWorld();
 
 	Owner = &InOwner;
@@ -161,7 +222,27 @@ void FMassProcessingPhaseManager::Initialize(UObject& InOwner, TConstArrayView<F
 		ProcessingPhase.SupportedTickTypes = SupportedTickTypes;
 	}
 
+	// replacing the base phases' seeds here and the declared phases' below drops the appends an earlier subscription left queued for them;
+	// phases added directly with RegisterPhase, not through RegisterDeclaredPhase, are not redefined here, so their queued appends stay
 	Coordinator.Initialize(InOwner, UE::Mass::Private::BuildCanonicalPhaseDescriptors(InProcessingPhasesConfig), ProcessorExecutionFlags);
+
+	// subscribing in the same call that copies the configs leaves no broadcast unseen in between;
+	// the serial only skips the broadcasts this call accounts for, through the copied configs or the declared-phase re-resolution below
+	UMassEntitySettings* Settings = GetMutableDefault<UMassEntitySettings>();
+	ProcessorsAddedSerialAtInitialize = FProcessorsAddedAccess::GetProcessorsAddedSerial(*Settings);
+	if (EnumHasAnyFlags(Flags, EMassPhaseManagerInitFlags::ReceiveLateLoadedProcessors))
+	{
+		if (ProcessorsAddedHandle.IsValid() == false)
+		{
+			SubscribedSettings = Settings;
+			ProcessorsAddedHandle = FProcessorsAddedAccess::GetOnProcessorsAdded(*Settings)
+				.AddRaw(this, &FMassProcessingPhaseManager::OnProcessorsAdded);
+		}
+	}
+	else
+	{
+		UnsubscribeFromProcessorsAdded();
+	}
 
 	// re-resolve declaratively registered phases' seeds, matching the cadence at which the canonical
 	// descriptors above just re-read the base phases' seeds from settings
@@ -226,6 +307,7 @@ void FMassProcessingPhaseManager::OnModulePackagesUnloaded(const UE::Mass::FModu
 
 void FMassProcessingPhaseManager::Deinitialize()
 {
+	UnsubscribeFromProcessorsAdded();
 	DynamicProcessorRegistrations.Reset();
 	Coordinator.Deinitialize();
 }

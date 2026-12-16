@@ -156,6 +156,29 @@ private:
 	uint32 Generation = 0;
 };
 
+/**
+ * Identifies a registered load participant. Same generation semantics as FModuleUnloadParticipantHandle: a handle
+ * surviving a ledger retire/revive cycle stops passing ModuleElementLedger::IsLoadParticipantRegistrationCurrent.
+ */
+struct FModuleLoadParticipantHandle
+{
+	bool IsValid() const
+	{
+		return Id != 0;
+	}
+
+	void Reset()
+	{
+		Id = 0;
+		Generation = 0;
+	}
+
+private:
+	friend class FModuleElementLedger;
+	uint64 Id = 0;
+	uint32 Generation = 0;
+};
+
 /** Identifies a single raw-callable provenance registration, made via ModuleElementLedger::RegisterCallableProvenance. */
 struct FCallableProvenanceHandle
 {

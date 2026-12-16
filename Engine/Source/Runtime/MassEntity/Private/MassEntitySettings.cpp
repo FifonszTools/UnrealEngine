@@ -3,6 +3,7 @@
 
 #include "MassEntitySettings.h"
 #include "Mass/ModuleElementLedger.h"
+#include "ModuleLoadParticipants.h"
 #include "MassProcessingPhaseManager.h"
 #include "MassLogging.h"
 #include "UObject/UObjectHash.h"
@@ -63,6 +64,13 @@ void UMassEntitySettings::PostInitProperties()
 			UnloadParticipantHandle = UE::Mass::ModuleElementLedger::RegisterManifestUnloadParticipant(
 				MoveTemp(SweepDeadProcessorCDOs), MoveTemp(DeadlineUnreachable), TEXT("MassEntitySettings"));
 		}
+		if (UE::Mass::ModuleElementLedger::IsLoadParticipantRegistrationCurrent(LoadParticipantHandle) == false)
+		{
+			LoadParticipantHandle = UE::Mass::ModuleElementLedger::RegisterLoadParticipant([this]()
+				{
+					OnLateTypesRegistered();
+				}, TEXT("MassEntitySettings"));
+		}
 
 		UE::Mass::SetDefaultChunkMemorySize(ChunkMemorySize);
 
@@ -86,6 +94,7 @@ void UMassEntitySettings::BeginDestroy()
 {
 	FCoreDelegates::GetOnPostEngineInit().RemoveAll(this);
 	UE::Mass::ModuleElementLedger::UnregisterUnloadParticipant(UnloadParticipantHandle);
+	UE::Mass::ModuleElementLedger::UnregisterLoadParticipant(LoadParticipantHandle);
 	Super::BeginDestroy();
 }
 
@@ -97,10 +106,23 @@ void UMassEntitySettings::OnPostEngineInit()
 
 void UMassEntitySettings::OnModulePackagesUnloaded(const UE::Mass::FModuleUnloadManifest& Manifest)
 {
+	// every dying class, listed or not: one loaded and unloaded between two rebuilds was never listed, yet stays hashed until the collection.
+	// Evaluated now rather than by retaining the manifest, whose package-name backstop would also match a remounted module's new classes.
+	TArray<UClass*> ProcessorClasses;
+	GetDerivedClasses(UMassProcessor::StaticClass(), ProcessorClasses);
+	for (UClass* ProcessorClass : ProcessorClasses)
+	{
+		if (Manifest.IsAffected(ProcessorClass))
+		{
+			DeadProcessorClasses.Add(TObjectKey<UClass>(ProcessorClass));
+			AnnouncedProcessorClassPaths.Remove(ProcessorClass->GetClassPathName());
+		}
+	}
+
 	// Unroot before dropping: BuildProcessorList roots plugin CDOs while this settings CDO is disregard-for-GC.
 	for (const TObjectPtr<UMassProcessor>& CDO : ProcessorCDOs)
 	{
-		if (CDO && Manifest.IsAffected(CDO->GetClass()) && CDO->IsRooted())
+		if (CDO && Manifest.IsAffected(CDO->GetClass()) && RootedProcessorCDOs.Remove(CDO.Get()) > 0)
 		{
 			CDO->RemoveFromRoot();
 		}
@@ -146,7 +168,57 @@ void UMassEntitySettings::BuildProcessorListAndPhases()
 	BuildPhases();
 	bInitialized = true;
 
+	for (const TObjectPtr<UMassProcessor>& ProcessorCDO : ProcessorCDOs)
+	{
+		AnnouncedProcessorClassPaths.Add(ProcessorCDO->GetClass()->GetClassPathName());
+	}
+
 	OnInitializedEvent.Broadcast();
+}
+
+void UMassEntitySettings::OnLateTypesRegistered()
+{
+	check(IsInGameThread());
+	// before the initial build there is nothing to extend: that build lists every class loaded by then
+	if (bInitialized == false)
+	{
+		return;
+	}
+
+	TArray<TObjectPtr<UMassProcessor>> PreviousBuckets[static_cast<int32>(EMassProcessingPhase::MAX)];
+	for (int32 PhaseIndex = 0; PhaseIndex < static_cast<int32>(EMassProcessingPhase::MAX); ++PhaseIndex)
+	{
+		PreviousBuckets[PhaseIndex] = ProcessingPhasesConfig[PhaseIndex].ProcessorCDOs;
+	}
+
+	BuildProcessorList();
+
+	TArray<UMassProcessor*> AddedCDOs;
+	for (const TObjectPtr<UMassProcessor>& ProcessorCDO : ProcessorCDOs)
+	{
+		bool bAlreadyAnnounced = false;
+		AnnouncedProcessorClassPaths.Add(ProcessorCDO->GetClass()->GetClassPathName(), &bAlreadyAnnounced);
+		if (bAlreadyAnnounced == false && ProcessorCDO->ShouldAutoAddToGlobalList())
+		{
+			AddedCDOs.Add(ProcessorCDO);
+		}
+	}
+
+	for (int32 PhaseIndex = 0; PhaseIndex < static_cast<int32>(EMassProcessingPhase::MAX); ++PhaseIndex)
+	{
+		if (ProcessingPhasesConfig[PhaseIndex].ProcessorCDOs != PreviousBuckets[PhaseIndex])
+		{
+			BuildPhase(PhaseIndex);
+		}
+	}
+
+	if (AddedCDOs.Num() > 0)
+	{
+		UE_LOGF(LogMass, Log, "%hs: %d processor(s) registered after the processor list was built join it, %ls first."
+			, __FUNCTION__, AddedCDOs.Num(), *AddedCDOs[0]->GetName());
+		++ProcessorsAddedSerial;
+		OnProcessorsAdded.Broadcast(AddedCDOs);
+	}
 }
 
 void UMassEntitySettings::BuildPhases()
@@ -182,19 +254,53 @@ void UMassEntitySettings::BuildPhase(const int32 PhaseIndex)
 void UMassEntitySettings::BuildProcessorList()
 {
 	// the per-phase buckets are RebuildPhaseBuckets' to reset
+	TArray<TObjectPtr<UMassProcessor>> PreviousProcessorCDOs = MoveTemp(ProcessorCDOs);
 	ProcessorCDOs.Reset();
+
+	// garbage-tolerant: a class marked garbage ahead of its collection is still in the hash GetDerivedClasses walks
+	for (TSet<TObjectKey<UClass>>::TIterator It = DeadProcessorClasses.CreateIterator(); It; ++It)
+	{
+		if (It->ResolveObjectPtrEvenIfGarbage() == nullptr)
+		{
+			It.RemoveCurrent();
+		}
+	}
 
 	TArray<UClass*> SubClasses;
 	GetDerivedClasses(UMassProcessor::StaticClass(), SubClasses);
 
 	for (int i = SubClasses.Num() - 1; i >= 0; --i)
 	{
-		if (SubClasses[i]->HasAnyClassFlags(CLASS_Abstract))
+		// reload renames a replaced class into the transient package before reinstancing flags it CLASS_NewerVersionExists
+		if (SubClasses[i]->HasAnyClassFlags(CLASS_Abstract | CLASS_NewerVersionExists)
+			|| SubClasses[i]->GetOutermost() == GetTransientPackage()
+			|| DeadProcessorClasses.Contains(TObjectKey<UClass>(SubClasses[i])))
 		{
 			continue;
 		}
 
-		UMassProcessor* ProcessorCDO = GetMutableDefault<UMassProcessor>(SubClasses[i]);
+		// fetched ahead of the deprecated skip in every config: with compiled-in CDO pre-creation disabled this creates the CDO,
+		// and an observer CDO registers with the observer registry on creation
+		UMassProcessor* ProcessorCDO = CastChecked<UMassProcessor>(SubClasses[i]->GetDefaultObject());
+
+		// a deprecated class is kept out of the processor list and the phase buckets; an observer still registers through its CDO above
+		if (SubClasses[i]->HasAnyClassFlags(CLASS_Deprecated))
+		{
+#if !NO_LOGGING
+			bool bAlreadyWarned = false;
+			if (ProcessorCDO->ShouldAutoAddToGlobalList())
+			{
+				WarnedDeprecatedProcessorClassPaths.Add(SubClasses[i]->GetClassPathName(), &bAlreadyWarned);
+				if (bAlreadyWarned == false)
+				{
+					UE_LOGF(LogMass, Warning, "%hs: %ls is deprecated and no longer joins the processor list, although it auto-registers."
+						, __FUNCTION__, *SubClasses[i]->GetName());
+				}
+			}
+#endif // !NO_LOGGING
+			continue;
+		}
+
 		// we explicitly restrict adding UMassCompositeProcessor. If needed by specific project a derived class can be added
 		if (ProcessorCDO && SubClasses[i] != UMassCompositeProcessor::StaticClass()
 #if WITH_EDITOR
@@ -204,12 +310,31 @@ void UMassEntitySettings::BuildProcessorList()
 		{
 			// Observers might register later than the GC disregard window, causing a GC mismatch between this early-initialized class and them.
 			const bool bIsDisregardForGC = GUObjectArray.IsDisregardForGC(this);
-			if (bIsDisregardForGC && !(GUObjectArray.IsDisregardForGC(ProcessorCDO) || ProcessorCDO->HasAnyFlags(RF_MarkAsRootSet)))
+			if (bIsDisregardForGC && !(GUObjectArray.IsDisregardForGC(ProcessorCDO) || ProcessorCDO->IsRooted()))
 			{
 				ProcessorCDO->AddToRoot();
+				RootedProcessorCDOs.Add(ProcessorCDO);
 			}
 
 			ProcessorCDOs.Add(ProcessorCDO);
+		}
+	}
+
+	// the root added above outlives the listing, so an entry this rebuild dropped (a replaced or hidden class) gives it back
+	if (RootedProcessorCDOs.Num() > 0 && PreviousProcessorCDOs.Num() > 0)
+	{
+		TSet<const UMassProcessor*> ListedCDOs;
+		ListedCDOs.Reserve(ProcessorCDOs.Num());
+		for (const TObjectPtr<UMassProcessor>& ProcessorCDO : ProcessorCDOs)
+		{
+			ListedCDOs.Add(ProcessorCDO);
+		}
+		for (const TObjectPtr<UMassProcessor>& PreviousCDO : PreviousProcessorCDOs)
+		{
+			if (PreviousCDO && ListedCDOs.Contains(PreviousCDO) == false && RootedProcessorCDOs.Remove(PreviousCDO.Get()) > 0)
+			{
+				PreviousCDO->RemoveFromRoot();
+			}
 		}
 	}
 
@@ -282,6 +407,8 @@ void UMassEntitySettings::AddToActiveProcessorsList(TSubclassOf<UMassProcessor> 
 			ensureMsgf(ProcessorCDO->ShouldAutoAddToGlobalList() == false, TEXT("%s missing from the global list while it's already marked to be auto-added"), *ProcessorCDO->GetName());
 			ProcessorCDOs.Add(ProcessorCDO);
 			ProcessorCDO->SetShouldAutoRegisterWithGlobalList(true);
+			// an explicit activation is never pushed into running worlds through OnProcessorsAdded
+			AnnouncedProcessorClassPaths.Add(ProcessorClass->GetClassPathName());
 		}
 	}
 }

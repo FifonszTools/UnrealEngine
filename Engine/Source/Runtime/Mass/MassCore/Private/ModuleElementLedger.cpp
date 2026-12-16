@@ -292,11 +292,18 @@ void FModuleElementLedger::Initialize()
 		// the backstop for a deferred event no boundary flushed, and the parked-work deadline: manifest
 		// participants holding GC-visible references must apply before the collection
 		OnPreGarbageCollectHandle = FCoreUObjectDelegates::GetPreGarbageCollectDelegate().AddRaw(this, &FModuleElementLedger::OnPreGarbageCollect);
+
+#if WITH_RELOAD
+		OnReloadCompleteHandle = FCoreUObjectDelegates::ReloadCompleteDelegate.AddRaw(this, &FModuleElementLedger::OnReloadComplete);
+#endif // WITH_RELOAD
 	}
 
 	// The backfill is as much a part of revival as of construction: while retired the ledger was unsubscribed from
 	// the registration delegate, so anything that registered in that window can only be recovered by enumerating.
 	BackfillLoadedPackages();
+
+	// load participants accepted while an off-game-thread initialization was pending were never notified of what the backfill records
+	QueueLoadNotification();
 
 	// types registered while this ledger was not subscribed were never reported to the entity managers' element type sweep
 	Private::MarkElementTypeSweepPending();
@@ -352,6 +359,17 @@ void FModuleElementLedger::Retire()
 		OnPackagesUnloadedHandle.Reset();
 		OnPreExitHandle.Reset();
 		OnPreGarbageCollectHandle.Reset();
+#if WITH_RELOAD
+		FCoreUObjectDelegates::ReloadCompleteDelegate.Remove(OnReloadCompleteHandle);
+		OnReloadCompleteHandle.Reset();
+#endif // WITH_RELOAD
+	}
+
+	// the load participants are cleared below, so a pending notification has nobody left to reach
+	if (OnBeginFrameHandle.IsValid())
+	{
+		FCoreDelegates::OnBeginFrame.Remove(OnBeginFrameHandle);
+		OnBeginFrameHandle.Reset();
 	}
 
 	// drawn while only GLedgerCS is held: taking it under Lock would reverse the stated GLedgerCS -> Lock order
@@ -390,6 +408,13 @@ void FModuleElementLedger::Retire()
 	Participants.Empty();
 	PendingParticipants.Empty();
 	ParticipantsUnregisteredDuringSweep.Empty();
+	for (const FLoadParticipant& Participant : LoadParticipants)
+	{
+		UE_LOGF(LogMass, Verbose, "%s: load participant %ls was still registered at ledger retirement."
+			, __FUNCTION__, *Participant.DebugName.ToString());
+	}
+	LoadParticipants.Empty();
+	bLoadNotificationPending = false;
 	// A deferred event wiped here is lost for good - retirement means this code is about to be unmapped, so a
 	// replay is off the table. Reachable only when the ledger's own module unloads with another event still
 	// latched, at which point every dependent module's participants are already gone with their modules; the
@@ -451,7 +476,12 @@ FModuleElementLedger::~FModuleElementLedger()
 		FCoreUObjectDelegates::CompiledInUObjectsRemovedDelegate.Remove(OnPackagesUnloadedHandle);
 		FCoreDelegates::OnPreExit.Remove(OnPreExitHandle);
 		FCoreUObjectDelegates::GetPreGarbageCollectDelegate().Remove(OnPreGarbageCollectHandle);
+#if WITH_RELOAD
+		FCoreUObjectDelegates::ReloadCompleteDelegate.Remove(OnReloadCompleteHandle);
+#endif // WITH_RELOAD
 	}
+	// either mode: a detached instance binds the begin frame too, and its owning test may destroy it with a notification pending
+	FCoreDelegates::OnBeginFrame.Remove(OnBeginFrameHandle);
 }
 
 //----------------------------------------------------------------------//
@@ -505,6 +535,9 @@ void FModuleElementLedger::OnCompiledInUObjectsRegistered(const FName ModuleName
 	}
 
 	Private::MarkElementTypeSweepPending();
+
+	// ahead of the name gate: delayed compiled-in types (RegisterDelayedCompiledInTypes) register under no module name
+	QueueLoadNotification();
 
 	if (ModuleName.IsNone())
 	{
@@ -939,6 +972,172 @@ void FModuleElementLedger::UnregisterUnloadParticipant(FModuleUnloadParticipantH
 	}
 	Handle.Reset();
 }
+
+//----------------------------------------------------------------------//
+// FModuleElementLedger - load participants
+//----------------------------------------------------------------------//
+FModuleLoadParticipantHandle FModuleElementLedger::RegisterLoadParticipant(FModuleLoadParticipantFunction&& Callback, const FName DebugName)
+{
+	FModuleLoadParticipantHandle Handle;
+
+	if (!testableEnsureMsgf(static_cast<bool>(Callback)
+		, "Attempting to register load participant %ls with an unbound callback.", *DebugName.ToString()))
+	{
+		return Handle;
+	}
+
+	// ahead of Lock for the GLedgerCS -> Lock order, as in AddParticipant
+	Handle.Id = Private::MakeParticipantId();
+
+	UE::TWriteScopeLock ScopeLock(Lock);
+	if (!testableEnsureMsgf(bRetired == false
+		, "Attempting to register load participant %ls with a retired ledger. Registration rejected.", *DebugName.ToString()))
+	{
+		Handle.Reset();
+		return Handle;
+	}
+
+	// a notification in flight walks a snapshot, so appending here is safe and the newcomer is first reached by the next one
+	LoadParticipants.Add(FLoadParticipant{ Handle.Id, DebugName, MoveTemp(Callback) });
+	Handle.Generation = LedgerGeneration;
+	return Handle;
+}
+
+void FModuleElementLedger::UnregisterLoadParticipant(FModuleLoadParticipantHandle& Handle)
+{
+	if (Handle.IsValid() == false)
+	{
+		return;
+	}
+
+	// same reason and order as UnregisterUnloadParticipant: waits out a notification executing the caller's callback
+	UE::TScopeLock CallbackScopeLock(CallbackCS);
+	{
+		UE::TWriteScopeLock ScopeLock(Lock);
+		LoadParticipants.RemoveAll([Id = Handle.Id](const FLoadParticipant& Participant)
+			{
+				return Participant.Id == Id;
+			});
+	}
+	Handle.Reset();
+}
+
+bool FModuleElementLedger::IsLoadParticipantRegistrationCurrent(const FModuleLoadParticipantHandle& Handle) const
+{
+	UE::TReadScopeLock ScopeLock(Lock);
+	return Handle.IsValid() && Handle.Generation == LedgerGeneration;
+}
+
+bool FModuleElementLedger::IsLoadNotificationPending() const
+{
+	UE::TReadScopeLock ScopeLock(Lock);
+	return bLoadNotificationPending;
+}
+
+void FModuleElementLedger::QueueLoadNotification()
+{
+	bool bBecamePending = false;
+	{
+		UE::TWriteScopeLock ScopeLock(Lock);
+		if (bRetired || LoadParticipants.IsEmpty())
+		{
+			return;
+		}
+		bBecamePending = (bLoadNotificationPending == false);
+		bLoadNotificationPending = true;
+	}
+
+	if (bBecamePending == false)
+	{
+		return;
+	}
+
+	if (IsInGameThread())
+	{
+		BindLoadNotificationToBeginFrame();
+	}
+	else if (Mode == EMode::Live)
+	{
+		// the multicast delegate has no synchronization of its own; the identity check is the same as Initialize's deferred task
+		AsyncTask(ENamedThreads::GameThread, [Self = this]()
+		{
+			UE::TScopeLock ScopeLock(Private::GLedgerCS);
+			if (Private::GLedger.Get() == Self)
+			{
+				Self->BindLoadNotificationToBeginFrame();
+			}
+		});
+	}
+	else
+	{
+		testableEnsureMsgf(false, "A detached module-element ledger recorded a late registration off the game thread;"
+			" its notification stays pending until NotifyLoadParticipants is called directly.");
+	}
+}
+
+void FModuleElementLedger::BindLoadNotificationToBeginFrame()
+{
+	check(IsInGameThread());
+	// a direct NotifyLoadParticipants call can consume the record before a deferred bind lands
+	if (OnBeginFrameHandle.IsValid() == false && IsLoadNotificationPending())
+	{
+		OnBeginFrameHandle = FCoreDelegates::OnBeginFrame.AddRaw(this, &FModuleElementLedger::NotifyLoadParticipants);
+	}
+}
+
+void FModuleElementLedger::NotifyLoadParticipants()
+{
+	if (!testableEnsureMsgf(IsInGameThread(), "Load participants have to be notified on the game thread. Keeping the notification pending."))
+	{
+		return;
+	}
+
+	// removing a binding from inside its own broadcast is supported; a participant queueing another notification binds afresh for the next frame
+	if (OnBeginFrameHandle.IsValid())
+	{
+		FCoreDelegates::OnBeginFrame.Remove(OnBeginFrameHandle);
+		OnBeginFrameHandle.Reset();
+	}
+
+	// held across the callbacks so an unregistering owner cannot destroy itself under its running callback; the copies die inside this scope too
+	UE::TScopeLock CallbackScopeLock(CallbackCS);
+
+	TArray<FLoadParticipant> Snapshot;
+	{
+		UE::TWriteScopeLock ScopeLock(Lock);
+		if (bLoadNotificationPending == false)
+		{
+			return;
+		}
+		bLoadNotificationPending = false;
+		Snapshot = LoadParticipants;
+	}
+
+	for (const FLoadParticipant& Participant : Snapshot)
+	{
+		{
+			// a callback earlier in this walk may have unregistered a later participant
+			UE::TReadScopeLock ScopeLock(Lock);
+			const bool bStillRegistered = LoadParticipants.ContainsByPredicate([Id = Participant.Id](const FLoadParticipant& Registered)
+				{
+					return Registered.Id == Id;
+				});
+			if (bStillRegistered == false)
+			{
+				continue;
+			}
+		}
+		Participant.Callback();
+	}
+}
+
+#if WITH_RELOAD
+void FModuleElementLedger::OnReloadComplete(const EReloadCompleteReason /*Reason*/)
+{
+	// reinstancing flags the replaced classes CLASS_NewerVersionExists only now, so the participants get another look next frame
+	QueueLoadNotification();
+}
+#endif // WITH_RELOAD
 
 //----------------------------------------------------------------------//
 // FModuleElementLedger - unload flow
@@ -1578,6 +1777,11 @@ FScopedLedgerSwap::~FScopedLedgerSwap()
 	Private::GLedger.Reset();
 	Private::GLedger = MoveTemp(StashedLedger);
 	Private::GAnySweepDeferred = Private::GLedger.IsValid() && Private::GLedger->bSweepDeferred.load(std::memory_order_relaxed);
+	// a load-notification bind task that landed during the swap skipped the stashed instance, which stays pending until bound
+	if (Private::GLedger.IsValid() && IsInGameThread())
+	{
+		Private::GLedger->BindLoadNotificationToBeginFrame();
+	}
 }
 #endif // UE_WITH_MASS_TYPE_LEDGER_DEBUG
 
@@ -1631,6 +1835,27 @@ bool IsParticipantRegistrationCurrent(const FModuleUnloadParticipantHandle& Hand
 	}
 	// no ledger means no registrations at all; reporting stale lets the holder's re-registration path recreate it
 	return false;
+}
+
+FModuleLoadParticipantHandle RegisterLoadParticipant(FModuleLoadParticipantFunction&& Callback, const FName DebugName)
+{
+	// same route and lock-order argument as RegisterUnloadParticipant above
+	return FModuleElementLedger::Get().RegisterLoadParticipant(MoveTemp(Callback), DebugName);
+}
+
+void UnregisterLoadParticipant(FModuleLoadParticipantHandle& Handle)
+{
+	if (FModuleElementLedger* Ledger = FModuleElementLedger::TryGet())
+	{
+		Ledger->UnregisterLoadParticipant(Handle);
+	}
+	Handle.Reset();
+}
+
+bool IsLoadParticipantRegistrationCurrent(const FModuleLoadParticipantHandle& Handle)
+{
+	const FModuleElementLedger* Ledger = FModuleElementLedger::TryGet();
+	return Ledger && Ledger->IsLoadParticipantRegistrationCurrent(Handle);
 }
 
 bool IsRetiredAtExit()
