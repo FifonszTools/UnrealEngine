@@ -7501,7 +7501,9 @@ URigVMFunctionReferenceNode* URigVMController::PromoteCollapseNodeToFunctionRefe
 
 		if (bSetupUndoRedo)
 		{
-			GetActionStack()->AddAction(FRigVMPromoteNodeAction(this, InCollapseNode, NodeName, FString()));
+			FRigVMPromoteNodeAction PromoteAction(this, InCollapseNode, NodeName, FString());
+			PromoteAction.SetTitle(TEXT("Promote To Function"));
+			GetActionStack()->AddAction(PromoteAction);
 		}
 	}
 
@@ -7583,7 +7585,9 @@ URigVMCollapseNode* URigVMController::PromoteFunctionReferenceNodeToCollapseNode
 
 	if (bSetupUndoRedo)
 	{
-		GetActionStack()->AddAction(FRigVMPromoteNodeAction(this, InFunctionRefNode, NodeName, FunctionDefinition->GetPathName()));
+		FRigVMPromoteNodeAction PromoteAction(this, InFunctionRefNode, NodeName, FunctionDefinition->GetPathName());
+		PromoteAction.SetTitle(TEXT("Promote To Collapse Node"));
+		GetActionStack()->AddAction(PromoteAction);
 	}
 
 	FastBreakLinkedPaths(LinkedPaths);
@@ -8276,6 +8280,7 @@ bool URigVMController::RenameNode(URigVMNode* InNode, const FName& InNewName, bo
 	if (bSetupUndoRedo)
 	{
 		Action = FRigVMRenameNodeAction(this, InNode->GetFName(), ValidNewName);
+		Action.SetTitle(Cast<URigVMFunctionLibrary>(InNode->GetGraph()) ? TEXT("Rename Function") : TEXT("Rename Node"));
 		GetActionStack()->BeginAction(Action);
 	}
 
@@ -14743,6 +14748,7 @@ FName URigVMController::AddExposedPin_Internal(const FName& InPinName, ERigVMPin
 	FRigVMAddExposedPinAction Action(this, Pin);
 	if (bSetupUndoRedo)
 	{
+		Action.SetTitle(TEXT("Add Exposed Pin"));
 		GetActionStack()->BeginAction(Action);
 	}
 
@@ -14922,6 +14928,7 @@ bool URigVMController::RemoveExposedPin_Internal(const FName& InPinName, bool bS
 	FRigVMRemoveExposedPinAction Action(this, Pin);
 	if (bSetupUndoRedo)
 	{
+		Action.SetTitle(TEXT("Remove Exposed Pin"));
 		GetActionStack()->BeginAction(Action);
 	}
 
@@ -15066,6 +15073,7 @@ bool URigVMController::RenameExposedPin(const FName& InOldPinName, const FName& 
 	if (bSetupUndoRedo)
 	{
 		Action = FRigVMRenameExposedPinAction(this, Pin->GetFName(), PinName);
+		Action.SetTitle(TEXT("Rename Exposed Pin"));
 		GetActionStack()->BeginAction(Action);
 	}
 
@@ -15527,6 +15535,7 @@ bool URigVMController::SetExposedPinIndex(const FName& InPinName, int32 InNewInd
 	
 	if (bSetupUndoRedo)
 	{
+		PinIndexAction.SetTitle(TEXT("Set Exposed Pin Index"));
 		GetActionStack()->AddAction(PinIndexAction);
 	}
 
@@ -15625,6 +15634,7 @@ bool URigVMController::MarkExposedPinAsInputVariable(const FName& InPinName, boo
 	FRigVMMarkExposedPinAsInputVariableAction PinExternalVariableAction(this, Pin, bDefinedAsExternalVariable);
 	if (bSetupUndoRedo)
 	{
+		PinExternalVariableAction.SetTitle(bDefinedAsExternalVariable ? TEXT("Mark Exposed Pin As Input Variable") : TEXT("Mark Exposed Pin As Argument"));
 		GetActionStack()->BeginAction(PinExternalVariableAction);
 	}
 	
