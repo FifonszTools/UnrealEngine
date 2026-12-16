@@ -65,7 +65,7 @@ namespace UE::StateStream
 		};
 
 		//~ Begin FStateStreamConsumer interface
-		virtual void PublishProducerTicks(uint32 LaneId, TArray<FPublishedProducerTick>&& Batch) override;
+		virtual void PublishProducerTicks(uint32 LaneId, StateStreamTime LaneTime, TArray<FPublishedProducerTick>&& Batch) override;
 		//~ End FStateStreamConsumer interface
 
 		/** Makes room for the render data bindings of the entity types EntityTypeIds (GetEntityTypeId), whose streams the scene subscribes to.

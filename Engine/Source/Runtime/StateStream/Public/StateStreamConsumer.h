@@ -36,17 +36,24 @@ namespace UE::StateStream
 	 *  it without claiming the consumer's lifetime. */
 	struct FConsumerFrameTime
 	{
-		/** Time of the newest delivered tick on the slowest lane read; each delivered batch updates it */
+		/** The time the slowest lane read has published up to; each delivered batch updates it */
 		std::atomic<StateStreamTime> PublishedTime{0};
 
 		/** Record the time a lane's delivered batch reaches, and retarget to the oldest across lanes so no lane
 		 *  is interpolated past what it has published. Call in order with the batch becoming visible. */
-		UE_API void PublishLaneTime(uint32 LaneId, TConstArrayView<FPublishedProducerTick> Batch);
+		UE_API void PublishLaneTime(uint32 LaneId, StateStreamTime LaneTime);
 
-		/** Stop a lane the consumer no longer reads from holding the target back. */
+		/** Whether a frame may open at Time: no later than every lane read published up to. True while none published yet. */
+		UE_API bool IsTimePublished(StateStreamTime Time);
+
+		/** Stop a lane the consumer no longer reads from holding the target back: the target moves to the oldest time across
+		 *  the lanes still read. */
 		UE_API void RemoveLane(uint32 LaneId);
 
 	private:
+		/** Set the target to the oldest time across LaneTimes, which holds one at least. Under LaneTimesLock. */
+		void RetargetPublishedTime();
+
 		/** Time each lane's newest delivered batch reaches. Guarded because the default transport publishes
 		 *  from every producer thread. */
 		TMap<uint32, StateStreamTime> LaneTimes;
@@ -121,10 +128,11 @@ namespace UE::StateStream
 			RemoveStateStreams({TEntityStateStream<EntityType>::Id});
 		}
 
-		/** Called on the producer's thread with the ticks it just closed on LaneId. The default queues them for
-		 *  BeginConsumerFrame; override to order them against the consumer's own work, then ApplyPublishedTicks
+		/** Called on the producer's thread with the ticks it just closed on LaneId at LaneTime: those of this consumer's
+		 *  streams that had something new, none when they all hold as they are up to LaneTime. The default queues them
+		 *  for BeginConsumerFrame; override to order them against the consumer's own work, then ApplyPublishedTicks
 		 *  and FConsumerFrameTime::PublishLaneTime. */
-		UE_API virtual void PublishProducerTicks(uint32 LaneId, TArray<FPublishedProducerTick>&& Batch);
+		UE_API virtual void PublishProducerTicks(uint32 LaneId, StateStreamTime LaneTime, TArray<FPublishedProducerTick>&& Batch);
 
 		/** Have the next frame interpolate at Time instead of the published target (the oldest newest tick across
 		 *  lanes). Consumer thread, before the frame opens; deliveries never override it, and it applies to that

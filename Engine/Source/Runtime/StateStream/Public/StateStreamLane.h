@@ -6,6 +6,7 @@
 #include "Async/Mutex.h"
 #include "Containers/Array.h"
 #include "HAL/Platform.h"
+#include "Misc/Optional.h"
 #include "StateStreamInterface.h"
 #include "StateStreamTypeId.h"
 #include "Templates/RefCounting.h"
@@ -24,14 +25,6 @@ namespace UE::StateStream
 	{
 		IStateStream* Stream = nullptr;
 		TRefCountPtr<FStateStreamTick> Tick;
-	};
-
-	/** How a lane's tick closes. Every close publishes now (tick fusing is gone): both modes close the same way, kept for
-	 *  their callers until they stop passing one. */
-	enum class ETickCloseMode : uint8
-	{
-		AllowFuse,
-		Force,
 	};
 }
 
@@ -90,6 +83,14 @@ namespace UE::StateStream::Private
 		/** Newest closed tick per stream, delivered to each consumer joining that stream. Older ticks stay
 		 *  reachable through the chain. Guarded by ConsumerLock. */
 		TArray<FPublishedProducerTick> NewestTicks;
+
+		/** The time of the lane's last close, unset before its first one. Every consumer of the lane is told it, with the
+		 *  ticks published or alone when its streams had nothing new. Written by the producer's thread, under ConsumerLock. */
+		TOptional<StateStreamTime> SealedTime;
+
+		/** The time the lane was at before SealedTime: the ticks closed at SealedTime start there (see
+		 *  FStateStreamTick::StartTime). Written with SealedTime. */
+		StateStreamTime StartTime = 0;
 
 		/** The retained ticks the last stalled-consumer warning reported, 0 while none is stalled: the next warning comes at
 		 *  twice as many (see FStateStreamManager::CheckRetainedTicks). Producer thread only. */

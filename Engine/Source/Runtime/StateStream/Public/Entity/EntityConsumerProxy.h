@@ -255,9 +255,13 @@ namespace UE::StateStream::Private
 		 *  window in the same frame would be empty and drop the first one's events. */
 		void AdvanceFrameWindow(StateStreamTime AbsoluteTime);
 
-		/** Store a tick of the window in RetainedTicks, with the newest retired tick it carries, and take its entity
-		 *  events */
-		void StoreRetainedTick(TProducerPublishedTick<EntityType>& Tick);
+		/** The frame takes in nothing, as the one before it (see bWasQuietFrame): the window moves to the frame's tick, and
+		 *  nothing else is done for it, by the window, the components or the frame's end. False when the frame has something to
+		 *  take in or to finish: it is advanced in full. */
+		bool TrySkipQuietFrame(StateStreamTime AbsoluteTime);
+
+		/** Take in the entity events of a tick of the window */
+		void TakeTickEvents(TProducerPublishedTick<EntityType>& Tick);
 
 		/** Interpolate one component to the frame's window, once per frame */
 		void InterpolateComponent(int32 ComponentId);
@@ -334,13 +338,6 @@ namespace UE::StateStream::Private
 		 *  tick it had queued (a render command) while the producer drops the proxy. Taken after the lane's consumer lock. */
 		UE::FMutex PublishLock;
 
-		/** The join tick the proxy starts from, its stream's first tick retired; 0 when it starts from the first tick. Its first
-		 *  frame takes the tick's live entities in as created, and every value it lists as valid. */
-		uint32 JoinTickIndex = 0;
-
-		/** The ticks the component stores read */
-		FRetainedTickRing RetainedTicks;
-
 		/** GetStatMemory's entity bytes, written by RefreshDebugData while the stat is shown */
 		std::atomic<uint64> EntityBytes = 0;
 
@@ -371,6 +368,15 @@ namespace UE::StateStream::Private
 
 		/** Frames since the blends' lists were last trimmed (see FConsumerReplayFrame::bTrimSlack) */
 		int32 TrimCounter = 0;
+
+		/** Whether the last frame ended took in nothing: no tick, no command, no deletion, landing on its tick. Run in full,
+		 *  such a frame leaves nothing for the next one to clear or end: it cleared the tags and marks of the frame before
+		 *  it, ended its blend and trimmed. A frame taking in nothing after it is skipped (see TrySkipQuietFrame), and so are
+		 *  those after that one. Most streams change in few frames, and publish no tick in the others. */
+		bool bWasQuietFrame = false;
+
+		/** Whether the frame is skipped (see TrySkipQuietFrame): set as its window advances, cleared by GarbageCollectData */
+		bool bIsSkippedFrame = false;
 
 		/** The entity tags of the (LastTickIndex, InterpolatedTick] window. The components' Valid and Dirty bits are in
 		 *  their stores. */
@@ -432,7 +438,7 @@ namespace UE::StateStream::Private
 		FStreamMemoryStats Stats;
 		Stats.EntityBytes = EntityTags.GetAllocatedSize() + ConsumerEntities.GetAllocatedSize() + PendingDeletions.GetAllocatedSize()
 			+ DeleteCommands.GetAllocatedSize() + CreateCommands.GetAllocatedSize();
-		Stats.OverheadBytes = sizeof(*this) + ConsumerComponents.GetAllocatedSize() + ConsumerSystems.GetAllocatedSize() + RetainedTicks.GetAllocatedSize();
+		Stats.OverheadBytes = sizeof(*this) + ConsumerComponents.GetAllocatedSize() + ConsumerSystems.GetAllocatedSize() + ReplayFrame.FrameTicks.GetAllocatedSize();
 		ForEachComponentState([&Stats](const TConsumerBaseState<EntityType>& State)
 		{
 			Stats.ComponentBytes += State.GetAllocatedSize();
@@ -489,34 +495,20 @@ namespace UE::StateStream::Private
 		TProducerPublishedTick<EntityType>* const NewTick = static_cast<TProducerPublishedTick<EntityType>*>(Tick.GetReference());
 		if (!OldestTick && NewTick)
 		{
-			// The chain start, walked to with no time check: the first window must see every Created event. Tick indices start
-			// at 1: a later start means the producer retired ticks this proxy never saw, so it starts from the newest join tick,
-			// which lists every page holding values and the live entities. With none yet, the producer is asked for one, and
-			// the proxy shows nothing until it comes.
-			TProducerPublishedTick<EntityType>* ChainStart = NewTick;
-			TProducerPublishedTick<EntityType>* NewestJoinTick = NewTick->TickUpdates.bIsJoinTick ? NewTick : nullptr;
-			while (TProducerPublishedTick<EntityType>* const OlderTick = ChainStart->PreviousTick.GetReference())
+			// A proxy starts from a join tick, which names every component's values and the live entities: the newest one the
+			// chain holds. The proxy asked for one as it attached, so the stream's first tick is one for a proxy attached
+			// before it. With none in the chain, the producer is asked again, and the proxy shows nothing until it comes.
+			TProducerPublishedTick<EntityType>* JoinTick = NewTick;
+			while (JoinTick && !JoinTick->TickUpdates.IsJoinTick())
 			{
-				ChainStart = OlderTick;
-				if (!NewestJoinTick && ChainStart->TickUpdates.bIsJoinTick)
-				{
-					NewestJoinTick = ChainStart;
-				}
+				JoinTick = JoinTick->PreviousTick.GetReference();
 			}
-			if (ChainStart->TickIndex == 1)
-			{
-				OldestTick = ChainStart;
-			}
-			else if (NewestJoinTick)
-			{
-				OldestTick = NewestJoinTick;
-				JoinTickIndex = NewestJoinTick->TickIndex;
-			}
-			else
+			if (!JoinTick)
 			{
 				StateStream.ProducerProxy.RequestJoinTick();
 				return;
 			}
+			OldestTick = JoinTick;
 		}
 		PublishedTick = NewTick;
 	}
@@ -530,7 +522,7 @@ namespace UE::StateStream::Private
 	template<typename EntityType>
 	void TEntityConsumerProxy<EntityType>::DropProxy()
 	{
-		// The producer frees what the state points into once it sees the flag: let go of first
+		// The producer retires the ticks the state reads once it sees the flag: let go of first
 		UE::TUniqueLock Lock(PublishLock);
 		ResetProxyState();
 		bIsDropped.store(true, std::memory_order_release);
@@ -563,7 +555,6 @@ namespace UE::StateStream::Private
 		PublishedTick = nullptr;
 		InterpolatedTick = nullptr;
 		OldestTick = nullptr;
-		RetainedTicks = FRetainedTickRing();
 		InterpolatedTime = 0;
 		LastTickIndex = 0;
 		bIsWindowAdvanced = false;
@@ -571,6 +562,8 @@ namespace UE::StateStream::Private
 		RequestedTime = 0;
 		ReplayFrame = FConsumerReplayFrame();
 		TrimCounter = 0;
+		bWasQuietFrame = false;
+		bIsSkippedFrame = false;
 		// Its memory goes too: a dropped proxy may wait long for its next consumer
 		EntityTags.EmptyAllBits();
 		ConsumerEntities.EmptyAllBits();
@@ -579,7 +572,6 @@ namespace UE::StateStream::Private
 		bTookDeletions = false;
 		DeleteCommands.Empty();
 		CreateCommands.Empty();
-		JoinTickIndex = 0;
 		ForEachComponentState([](TConsumerBaseState<EntityType>& State)
 		{
 			State.ResetConsumerState();
@@ -869,6 +861,10 @@ namespace UE::StateStream::Private
 	template<typename EntityType>
 	void TEntityConsumerProxy<EntityType>::InterpolateRemainingComponents()
 	{
+		if (bIsSkippedFrame)
+		{
+			return;
+		}
 		const typename TEntityProducerProxy<EntityType>::FComponentTable& ProducerComponents = StateStream.ProducerProxy.GetProducerComponents();
 		TArray<int32, TInlineAllocator<32>> ComponentIds;
 		for (int32 ComponentId = 0; ComponentId < ProducerComponents.Num(); ++ComponentId)
@@ -885,7 +881,7 @@ namespace UE::StateStream::Private
 		{
 			for (uint32 TickIndex = ReplayFrame.AppliedRange.Min; TickIndex <= ReplayFrame.InterpolatedIndex; ++TickIndex)
 			{
-				const FProducerTickUpdates& TickUpdates = RetainedTicks.GetTickUpdates(TickIndex);
+				const FProducerTickUpdates& TickUpdates = ReplayFrame.GetTickUpdates(TickIndex);
 				for (const int32 ComponentId : ComponentIds)
 				{
 					if (const FTickBaseState* ComponentValues = TickUpdates.FindComponentValues(ComponentId))
@@ -952,21 +948,18 @@ namespace UE::StateStream::Private
 		TConsumerBaseState<EntityType>* ComponentStore = ConsumerComponents.Find(ComponentId);
 		if (!ComponentStore)
 		{
-			ComponentStore = ConsumerComponents.PublishOrGet(ComponentId, ProducerComponents.Find(ComponentId)->MakeConsumerState(RetainedTicks));
+			ComponentStore = ConsumerComponents.PublishOrGet(ComponentId, ProducerComponents.Find(ComponentId)->MakeConsumerState());
 		}
 		ComponentStore->ReplayConsumerFrame(ReplayFrame);
 		return true;
 	}
 
 	template<typename EntityType>
-	void TEntityConsumerProxy<EntityType>::StoreRetainedTick(TProducerPublishedTick<EntityType>& Tick)
+	void TEntityConsumerProxy<EntityType>::TakeTickEvents(TProducerPublishedTick<EntityType>& Tick)
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(StateStream::StoreRetainedTick);
-		RetainedTicks.RetiredIndex = Tick.RetiredIndex;
-		RetainedTicks.SetTickUpdates(Tick.TickIndex, &Tick.TickUpdates);
-
+		TRACE_CPUPROFILER_EVENT_SCOPE(StateStream::TakeTickEvents);
 		// The join tick the proxy starts from: its live entities are new to the consumer
-		if (Tick.TickIndex == JoinTickIndex)
+		if (Tick.TickIndex == ReplayFrame.JoinTickIndex)
 		{
 			const FChunkedBitArray& JoinEntities = *Tick.TickUpdates.JoinEntities;
 			ConsumerEntities.OrSetWordsSingleWriter(JoinEntities);
@@ -1024,11 +1017,12 @@ namespace UE::StateStream::Private
 		// writes consumer-owned state. Serialized against GarbageCollectData by the caller's frame order (interpolate -> readers -> GC), not a lock.
 
 		// No published tick yet (e.g. a stream claimed without a reservation, before its first close) means no
-		// data to interpolate, so the frame skips the stream.
-		if (PublishedTick && AbsoluteTime < TNumericLimits<StateStreamTime>::Max())
+		// data to interpolate, so the frame skips the stream. A newest tick older than the frame's time holds at it: the
+		// stream published nothing since.
+
+		if (TrySkipQuietFrame(AbsoluteTime))
 		{
-			checkf(PublishedTick->TickTime >= AbsoluteTime,
-				TEXT("Game tick not yet published to be used by interpolation"));
+			return;
 		}
 
 		if(PublishedTick )
@@ -1065,21 +1059,41 @@ namespace UE::StateStream::Private
 			// the chain's first tick is included only then.
 			LastTickIndex = InterpolatedTick ? InterpolatedTick->TickIndex : 0;
 
+			// The proxy's first frame starts from a join tick (see SetPublishedTick): it takes the tick's live entities in as
+			// created, and every value it lists as valid
+			ReplayFrame.JoinTickIndex = InterpolatedTick ? 0 : OldestTick->TickIndex;
+
 			// The last frame's GC kept OldestTick on the tick it applied through: this frame applies the ticks after it,
 			// or every tick from the chain start on the first frame
 			ReplayFrame.AppliedRange.Min = InterpolatedTick ? OldestTick->TickIndex + 1 : OldestTick->TickIndex;
 			TProducerPublishedTick<EntityType>* WindowTick = InterpolatedTick ? InterpolatedTick.GetReference() : OldestTick.GetReference();
 			if (!InterpolatedTick)
 			{
-				StoreRetainedTick(*WindowTick);
+				TakeTickEvents(*WindowTick);
 			}
 			while (WindowTick != LastTick.GetReference())
 			{
 				check(WindowTick->NextTick);
 				WindowTick = WindowTick->NextTick;
-				StoreRetainedTick(*WindowTick);
+				TakeTickEvents(*WindowTick);
 			}
 			InterpolatedTick = LastTick;
+
+			// The ticks the frame's replays read, from the first one it applies to the interpolated one: the chain from
+			// OldestTick on, listed again as the window moved. No NextTick is read past the interpolated tick, whose own the
+			// producer may be linking.
+			ReplayFrame.FrameTicks.Reset();
+			for (TProducerPublishedTick<EntityType>* FrameTick = OldestTick.GetReference(); ; FrameTick = FrameTick->NextTick)
+			{
+				if (FrameTick->TickIndex >= ReplayFrame.AppliedRange.Min)
+				{
+					ReplayFrame.FrameTicks.Add(&FrameTick->TickUpdates);
+				}
+				if (FrameTick == InterpolatedTick.GetReference())
+				{
+					break;
+				}
+			}
 
 			// The ticks up to the lerp start show as written, the ones after it blend toward the interpolated tick's time.
 			// Landing on that time, or with nothing older to lerp from, everything shows as written.
@@ -1088,16 +1102,23 @@ namespace UE::StateStream::Private
 			ReplayFrame.AppliedRange.Max = bLandsOnInterpolatedTick ? InterpolatedTick->TickIndex : LerpStartTick->TickIndex;
 			ReplayFrame.InterpolatedIndex = InterpolatedTick->TickIndex;
 			ReplayFrame.NumEntities = NumEntities;
-			ReplayFrame.InterpolateContext.Factor = bLandsOnInterpolatedTick ? 1.0 :
-				(double(AbsoluteTime) - double(LerpStartTick->TickTime)) / (double(InterpolatedTick->TickTime) - double(LerpStartTick->TickTime));
+			double BlendFactor = 1.0;
+			if (!bLandsOnInterpolatedTick)
+			{
+				// The blend starts when the stream began to change toward the interpolated tick: later than the lerp start
+				// tick's time when the stream published nothing for a while (see FStateStreamTick::StartTime)
+				const double BlendStart = double(InterpolatedTick->StartTime);
+				BlendFactor = (double(AbsoluteTime) - BlendStart) / (double(InterpolatedTick->TickTime) - BlendStart);
+			}
+			ReplayFrame.InterpolateContext.Factor = BlendFactor;
 
 			// A deleted entity's final visit shows its value at the lerp start, and the frames after show it no component
 			ReplayFrame.DeletedEntities = bTookDeletions ? &GetFrameTag(EEntityTagType::Deleted) : nullptr;
 			ReplayFrame.LiveEntities = PendingDeletions.IsEmpty() ? nullptr : &ConsumerEntities;
 			TrimCounter = TrimCounter + 1 < IdleTrimCycles ? TrimCounter + 1 : 0;
-			ReplayFrame.bTrimSlack = TrimCounter == 0;
-			ReplayFrame.JoinTickIndex = JoinTickIndex;
-			ReplayFrame.JoinedEntities = JoinTickIndex ? OldestTick->TickUpdates.JoinEntities.Get() : nullptr;
+			// A frame taking no tick in (its window did not move) trims too: the frames after it may be skipped
+			ReplayFrame.bTrimSlack = TrimCounter == 0 || (LastTickIndex == InterpolatedTick->TickIndex && bLandsOnInterpolatedTick);
+			ReplayFrame.JoinedEntities = ReplayFrame.JoinTickIndex ? OldestTick->TickUpdates.JoinEntities.Get() : nullptr;
 
 			if (CanDebugStateStream() && CanDebugType<EntityType>())
 			{
@@ -1132,6 +1153,43 @@ namespace UE::StateStream::Private
 	}
 
 	template<typename EntityType>
+	bool TEntityConsumerProxy<EntityType>::TrySkipQuietFrame(const StateStreamTime AbsoluteTime)
+	{
+		bIsSkippedFrame = false;
+		if (!bWasQuietFrame || !PublishedTick || !InterpolatedTick || !CreateCommands.IsEmpty() || !DeleteCommands.IsEmpty())
+		{
+			return false;
+		}
+
+		// The frame's tick, found as a full advance finds it: the one the last frame landed on, when the stream published
+		// nothing since (a stream with nothing new publishes no tick)
+		const TProducerPublishedTick<EntityType>* const LastTick = FindKeyframeTick(PublishedTick.GetReference(), OldestTick.GetReference(), AbsoluteTime);
+		if (LastTick != InterpolatedTick.GetReference() || LastTick->TickTime > AbsoluteTime)
+		{
+			return false;
+		}
+
+		// The window stays on the tick. The frame applies and blends nothing: its replay names no tick, and every component
+		// counts as interpolated, so none replays.
+		LastTickIndex = LastTick->TickIndex;
+		InterpolatedTime = LastTick->TickTime;
+		ReplayFrame.FrameTicks.Reset();
+		ReplayFrame.AppliedRange.Min = LastTick->TickIndex + 1;
+		ReplayFrame.AppliedRange.Max = LastTick->TickIndex;
+		ReplayFrame.InterpolatedIndex = LastTick->TickIndex;
+		ReplayFrame.InterpolateContext.Factor = 1.0;
+		ReplayFrame.DeletedEntities = nullptr;
+		ReplayFrame.LiveEntities = nullptr;
+		ReplayFrame.bTrimSlack = false;
+		for (std::atomic<uint64>& IdWord : InterpolatedComponentIds)
+		{
+			IdWord.store(~0ull, std::memory_order_relaxed);
+		}
+		bIsSkippedFrame = true;
+		return true;
+	}
+
+	template<typename EntityType>
 	void TEntityConsumerProxy<EntityType>::SetFrameTag(const int32 TagId, const int32 EntityIndex)
 	{
 		// The consumer thread is the only one to grow the tags
@@ -1145,6 +1203,9 @@ namespace UE::StateStream::Private
 
 		// The frame's readers visited the commands sent before it (ForeachCreatedCommands, ForeachDeletedCommands): the next frame gets the
 		// ones sent after. Also when the window did not advance, so no command is visited twice.
+		// A frame took no tick in when its window did not move: LastTickIndex is the interpolated tick's own then.
+		const bool bIsQuietFrame = InterpolatedTick && LastTickIndex == InterpolatedTick->TickIndex && InterpolatedTick->TickTime == InterpolatedTime
+			&& CreateCommands.IsEmpty() && DeleteCommands.IsEmpty() && !bTookDeletions && PendingDeletions.IsEmpty();
 		CreateCommands.Reset();
 		DeleteCommands.Reset();
 
@@ -1153,11 +1214,14 @@ namespace UE::StateStream::Private
 		// Runs after every reader of the frame has observed the window, which the caller orders (interpolate -> readers -> GC).
 		if (bIsWindowAdvanced)
 		{
+			bWasQuietFrame = bIsQuietFrame;
+		}
+		if (bIsWindowAdvanced && !bIsSkippedFrame)
+		{
 			// Every component applies the frame's ticks, also those the frame did not read: the frame after goes on from them
 			InterpolateRemainingComponents();
 
 			// A join tick is taken in by the first frame only
-			JoinTickIndex = 0;
 			ReplayFrame.JoinTickIndex = 0;
 			ReplayFrame.JoinedEntities = nullptr;
 
@@ -1182,6 +1246,7 @@ namespace UE::StateStream::Private
 			bTookDeletions = false;
 		}
 		bIsWindowAdvanced = false;
+		bIsSkippedFrame = false;
 		ClearInterpolatedComponents();
 
 		if (OldestTick)
@@ -1204,7 +1269,7 @@ namespace UE::StateStream::Private
 				DroppedWords.Reset();
 				for (const FDeletedEntityTick& Deletion : PendingDeletions)
 				{
-					if (Deletion.TickIndex >= LastTick->TickIndex)
+					if (Deletion.TickIndex > LastTick->TickIndex)
 					{
 						PendingDeletions[NumKeptDeletions++] = Deletion;
 						continue;
@@ -1269,7 +1334,7 @@ namespace UE::StateStream::Private
 		// InterpolateStateStreamData, so it can never overlap the replay rewriting the store's pages and masks
 		// (which only runs inside InterpolateFrameData). Do NOT call this from parallel tasks or
 		// from anything that can execute during interpolation without reintroducing synchronization.
-		// The returned reference points into the store's start values, a block it shares, or this frame's blends.
+		// The returned reference points into a block the store's start pages name, which the producer keeps, or this frame's blends.
 		if (const ComponentType* ComponentData = FindComponentData<ComponentType>(EntityIndex))
 		{
 			return *ComponentData;
@@ -1323,7 +1388,7 @@ namespace UE::StateStream::Private
 		const int32 TagId = Private::GetTagTypeId<EntityType, TagType>();
 		for (uint32 TickIndex = ReplayFrame.AppliedRange.Max + 1; TickIndex <= ReplayFrame.InterpolatedIndex; ++TickIndex)
 		{
-			RetainedTicks.GetTickUpdates(TickIndex).TaggedEntities.ForEachElement([TagId, &Function](const FEntityTagEvent& TagEvent)
+			ReplayFrame.GetTickUpdates(TickIndex).TaggedEntities.ForEachElement([TagId, &Function](const FEntityTagEvent& TagEvent)
 			{
 				if (TagEvent.TagId == TagId)
 				{

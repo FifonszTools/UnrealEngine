@@ -130,15 +130,16 @@ namespace UE::StateStream
 		 *  and tagged entities, a consumer's entity tags and live entities */
 		uint64 EntityBytes = 0;
 
-		/** Held per component, summed over them: the bases of the newest values (which the ticks' and the consumers' snapshots
-		 *  share), the states' tables and bits, the writer threads' bits and values, the ticks' values, a consumer's states */
+		/** Held per component, summed over them: the blocks of the newest values (which the consumers show too), the states'
+		 *  lists, bits and free blocks, the ticks' lists and the blocks they wrote that newer writes
+		 *  replaced, a consumer's states */
 		uint64 ComponentBytes = 0;
 
-		/** The values of ComponentBytes: the producer's bases, its ticks' and its writer threads' values. A base a newer one
-		 *  replaced, which older snapshots still hold, is uncounted. */
+		/** The values of ComponentBytes: the blocks of the producer's newest values, and those its retained ticks wrote that
+		 *  newer writes replaced. A replaced block whose tick retired, which a newer tick still holds for a consumer, is uncounted. */
 		uint64 ValueBytes = 0;
 
-		/** Held for neither: the proxies, the ticks and their tables, the writer threads */
+		/** Held for neither: the proxies, the ticks and their tables */
 		uint64 OverheadBytes = 0;
 
 		uint64 GetTotalBytes() const

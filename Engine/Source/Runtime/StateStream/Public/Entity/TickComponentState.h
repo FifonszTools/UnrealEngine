@@ -3,139 +3,151 @@
 #pragma once
 
 // Internal to the entity state stream: include "EntityStateStream.h" rather than this header directly.
-// The values one tick holds of one component, and the lookups of a value across the retained ticks.
+// What one tick holds of one component it wrote: the pages it changed, and the snapshots theirs took the place of.
 
-#include "Containers/ValueDataArray.h"
-#include "Containers/ValuePageArray.h"
+#include "Algo/BinarySearch.h"
+#include "Containers/Array.h"
 #include "Containers/ValuePageSnapshot.h"
+#include "Entity/EntityStreamConstants.h"
 #include "Entity/EntityTickUpdates.h"
+#include "HAL/PlatformMisc.h"
+#include "Math/UnrealMathUtility.h"
 
 namespace UE::StateStream::Private
 {
-	/** One component's values in one tick: the pages it touched, in page order, each as of the tick (see TValuePageSnapshot):
-	 *  every page it wrote, and every page holding values the tick carried. A page's values are a view of the tick's write
-	 *  values (the views the writers wrote in place) or close values (the pages whose values grew), over a base the tick
-	 *  shares with the other snapshots listing it. Filled by the producer as the tick closes, immutable once published, let go of by
-	 *  one thread: the producer's, or that of the last consumer holding it. */
+	/** One component in one tick that wrote it: the pages the tick changed, in page order, each with its snapshot as of the
+	 *  tick. A tick holds no picture of the pages it did not change: the producer keeps the newest snapshot of every page
+	 *  (TProducerComponentState::LastPages) and a consumer the one it shows (TConsumerComponentState::LerpPages), each kept
+	 *  up from these lists. But a join tick, which names every page, written or not, for the consumers starting from it.
+	 *  A page's snapshot lives from the tick that made it until every consumer applied the tick that replaced it: none shows
+	 *  the replaced snapshot from then on. So the tick holds the snapshots its own took the place of, and lets go
+	 *  of them once the producer finds every consumer applied it (TEntityProducerProxy::ReleaseTickUpdates), while it may
+	 *  stay as its stream's newest tick. A replaced snapshot goes with the blocks the tick's own snapshot of the page did not keep:
+	 *  it was the last to name them.
+	 *  Filled by the producer as the tick closes, what the consumers read of it immutable once published, destroyed by the
+	 *  producer as the tick retires. */
 	template<typename ComponentType>
 	struct TTickComponentState final : public FTickBaseState
 	{
 		using FValuePageSnapshot = TValuePageSnapshot<ComponentType>;
 
-		/** A page the tick touched: the entities it wrote (none for a page only carried), those given their first value, and the
-		 *  page as of the tick. Zero-constructible. */
+		/** A page the tick changed: the entities it wrote (none for a page it only took deleted entities' values out of), those
+		 *  given their first value, and the page as of the tick. A consumer applying the tick reads the three one page after the
+		 *  other, and no snapshot. */
 		struct FTickValuePage
 		{
 			int32 PageIndex = 0;
 			uint64 WrittenMask = 0;
 			uint64 AddedMask = 0;
-			FValuePageSnapshot TickSnapshot;
+			const FValuePageSnapshot* TickSnapshot = nullptr;
 		};
 
+		/** A snapshot the tick's own took the place of, held, and the places of its blocks that the tick's snapshot of the
+		 *  page did not keep, a bit per place: discarded with it */
+		struct FPastValuePage
+		{
+			FValuePageSnapshot* PastSnapshot = nullptr;
+			uint64 DroppedSources = 0;
+		};
+
+		virtual ~TTickComponentState() override;
+
 		//~ Begin FTickBaseState interface
-		virtual void ResetForReuse() override;
 		virtual uint64 GetAllocatedSize() const override;
 		virtual uint64 GetValueSize() const override;
 		virtual void OrEntityBits(FChunkedBitArray& Bits) const override;
-		virtual bool IsEmpty() const override;
 		//~ End FTickBaseState interface
 
-		/** The tick's value of an entity, null when it wrote none */
-		const ComponentType* FindEntityValue(const int32 EntityIndex) const;
+		/** Let go of the snapshots the tick's own took the place of: no consumer shows them once each applied the tick, and
+		 *  the producer destroys the tick's state then. Producer thread. */
+		void ReleasePastPages();
 
-		/** The pages touched; their values, the write values: laid out at open, before any page is listed, written in place, and
-		 *  let go of as the tick retires (see TProducerComponentState::RetireTickValues) */
-		TValuePageArray<FTickValuePage, ComponentType> TickPages;
+		/** What the tick lists of a page, when it changed it: else null */
+		const FTickValuePage* FindTickPage(const int32 PageIndex) const;
 
-		/** The values of the pages that grew (a spawn): emptied as the tick is pooled */
-		TValueDataArray<ComponentType> CloseData;
+		/** The pages the tick changed, in page order */
+		TArray<FTickValuePage> TickPages;
 
-		/** A join tick's entities holding a value of the component as of its close, null on another tick. A page's base may
-		 *  still hold the value of an entity deleted since, whose index a new entity took: the joiner shows only these. */
-		TUniquePtr<FChunkedBitArray> JoinValueBits;
+		/** Of a join tick: per value page, its snapshot as of the tick, null for a page holding no value. Not held: a
+		 *  snapshot listed lives until every consumer applied the tick that replaces it, and this tick retired by then. */
+		TArray<const FValuePageSnapshot*> JoinPages;
+
+		/** The snapshots the tick's own took the place of, in page order: let go of once every consumer applied the tick, with
+		 *  the tick at the latest. Producer thread only: no consumer reads it. */
+		TArray<FPastValuePage> PastPages;
 	};
-
-	/** A retained tick's values of a component, null when it holds none */
-	template<typename ComponentType>
-	const TTickComponentState<ComponentType>* FindTickState(const FRetainedTickRing& Ticks, const uint32 TickIndex, const uint32 ComponentTypeId);
-
-	/** The value of an entity in the newest of the retained ticks after OlderTickIndex up to NewestTickIndex that wrote it, null
-	 *  when none did */
-	template<typename ComponentType>
-	const ComponentType* FindNewestValue(const FRetainedTickRing& Ticks, const uint32 ComponentTypeId, const uint32 NewestTickIndex,
-		const uint32 OlderTickIndex, const int32 EntityIndex);
 
 	//~ TTickComponentState
 
 	template<typename ComponentType>
-	void TTickComponentState<ComponentType>::ResetForReuse()
+	TTickComponentState<ComponentType>::~TTickComponentState()
 	{
-		// The references on the pages' bases let go of
-		TickPages.ResetListedPages(true /*bTrimSlack*/);
-		CloseData.EmptyArrayValues();
-		JoinValueBits.Reset();
-		NumValues = 0;
-		NumAddedValues = 0;
+		ReleasePastPages();
+	}
+
+	template<typename ComponentType>
+	void TTickComponentState<ComponentType>::ReleasePastPages()
+	{
+		// In page order. Each snapshot is memory of its own, as its blocks are: the snapshot of a page a few ahead is asked
+		// for, then the first block it discards, so the waits overlap, as when the pages close (measured: letting go of the
+		// 1563 pages a tick written on workers replaced went from 0.087 to 0.051 ms; a tick replacing a few pages pays about
+		// 5% for it)
+		const int32 NumPastPages = PastPages.Num();
+		const FPastValuePage* const DestroyedPages = PastPages.GetData();
+		for (int32 PageSlot = 0; PageSlot < NumPastPages; ++PageSlot)
+		{
+			if (PageSlot + 2 * ClosePrefetchDistance < NumPastPages)
+			{
+				FPlatformMisc::Prefetch(DestroyedPages[PageSlot + 2 * ClosePrefetchDistance].PastSnapshot);
+			}
+			if (PageSlot + ClosePrefetchDistance < NumPastPages)
+			{
+				const FPastValuePage& AheadPage = DestroyedPages[PageSlot + ClosePrefetchDistance];
+				if (AheadPage.DroppedSources != 0)
+				{
+					FPlatformMisc::Prefetch(AheadPage.PastSnapshot->PageSources.GetData()[FMath::CountTrailingZeros64(AheadPage.DroppedSources)].PageBlock);
+				}
+			}
+			DestroyedPages[PageSlot].PastSnapshot->DestroyPageSnapshot(DestroyedPages[PageSlot].DroppedSources);
+		}
+		PastPages.Empty();
+	}
+
+	template<typename ComponentType>
+	const typename TTickComponentState<ComponentType>::FTickValuePage* TTickComponentState<ComponentType>::FindTickPage(const int32 PageIndex) const
+	{
+		const int32 PageSlot = Algo::LowerBoundBy(TickPages, PageIndex, &FTickValuePage::PageIndex);
+		return TickPages.IsValidIndex(PageSlot) && TickPages[PageSlot].PageIndex == PageIndex ? &TickPages[PageSlot] : nullptr;
 	}
 
 	template<typename ComponentType>
 	uint64 TTickComponentState<ComponentType>::GetAllocatedSize() const
 	{
-		return sizeof(*this) + TickPages.GetAllocatedSize() + CloseData.GetAllocatedSize() + (JoinValueBits ? JoinValueBits->GetAllocatedSize() : 0);
+		// Its lists and the blocks it wrote: its snapshots are the producer's, or the newer tick's that replaced them
+		return sizeof(*this) + TickPages.GetAllocatedSize() + JoinPages.GetAllocatedSize() + PastPages.GetAllocatedSize() + GetValueSize();
 	}
 
 	template<typename ComponentType>
 	uint64 TTickComponentState<ComponentType>::GetValueSize() const
 	{
-		return TickPages.GetPageValues().GetAllocatedSize() + CloseData.GetAllocatedSize();
-	}
-
-	template<typename ComponentType>
-	bool TTickComponentState<ComponentType>::IsEmpty() const
-	{
-		return TickPages.PageEntries.IsEmpty();
+		uint64 NumBytes = 0;
+		for (const FTickValuePage& TickPage : TickPages)
+		{
+			const TValuePageBlock<ComponentType>* const WrittenBlock = TickPage.TickSnapshot->FindWrittenBlock(TickPage.WrittenMask);
+			NumBytes += WrittenBlock ? WrittenBlock->GetAllocatedSize() : 0;
+		}
+		return NumBytes;
 	}
 
 	template<typename ComponentType>
 	void TTickComponentState<ComponentType>::OrEntityBits(FChunkedBitArray& Bits) const
 	{
-		for (const FTickValuePage& TickPage : TickPages.PageEntries)
+		for (const FTickValuePage& TickPage : TickPages)
 		{
 			if (TickPage.WrittenMask != 0 && TickPage.PageIndex < Bits.GetNumWords())
 			{
 				Bits.OrWordSingleWriter(TickPage.PageIndex, TickPage.WrittenMask);
 			}
 		}
-	}
-
-	template<typename ComponentType>
-	const ComponentType* TTickComponentState<ComponentType>::FindEntityValue(const int32 EntityIndex) const
-	{
-		const FTickValuePage* const TickPage = TickPages.FindListedPage(EntityIndex >> ValuePageShift);
-		const int32 LocalEntity = EntityIndex & (ValuePageSize - 1);
-		return TickPage && (TickPage->WrittenMask & (1ull << LocalEntity)) ? TickPage->TickSnapshot.FindEntityValue(LocalEntity) : nullptr;
-	}
-
-	//~ Lookups
-
-	template<typename ComponentType>
-	const TTickComponentState<ComponentType>* FindTickState(const FRetainedTickRing& Ticks, const uint32 TickIndex, const uint32 ComponentTypeId)
-	{
-		return static_cast<const TTickComponentState<ComponentType>*>(Ticks.GetTickUpdates(TickIndex).FindComponentValues(ComponentTypeId));
-	}
-
-	template<typename ComponentType>
-	const ComponentType* FindNewestValue(const FRetainedTickRing& Ticks, const uint32 ComponentTypeId, const uint32 NewestTickIndex,
-		const uint32 OlderTickIndex, const int32 EntityIndex)
-	{
-		for (uint32 TickIndex = NewestTickIndex; TickIndex > OlderTickIndex; --TickIndex)
-		{
-			const TTickComponentState<ComponentType>* const TickValues = FindTickState<ComponentType>(Ticks, TickIndex, ComponentTypeId);
-			if (const ComponentType* const Value = TickValues ? TickValues->FindEntityValue(EntityIndex) : nullptr)
-			{
-				return Value;
-			}
-		}
-		return nullptr;
 	}
 }

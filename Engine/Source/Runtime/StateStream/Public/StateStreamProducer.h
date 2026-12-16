@@ -5,6 +5,8 @@
 
 #include "Async/SharedRecursiveMutex.h"
 #include "AutoRTFM.h"
+#include "Containers/Array.h"
+#include "Containers/ContainerAllocationPolicies.h"
 #include "EntityStateStream.h"
 #include "Misc/Optional.h"
 #include "StateStreamDefinitions.h"
@@ -105,16 +107,18 @@ namespace UE::StateStream
 
 		/** Close this lane's tick at Time. Every lane must use the same clock (world time): a consumer
 		 *  interpolates all its lanes at a single position. A Time earlier than the last close's (an editor tool rewinding its world's
-		 *  time, the Niagara baker) closes a tick that rewinds the clock: a consumer never blends across it (see
-		 *  FStateStreamTick::bRewindsClock). CloseMode changes nothing (see ETickCloseMode). */
-		UE_API void EndProducerTick(StateStreamTime Time, ETickCloseMode CloseMode = ETickCloseMode::AllowFuse);
+		 *  time, the Niagara baker) closes a tick that starts a timeline: a consumer never blends across it (see
+		 *  FStateStreamTick::StartsNewTimeline). */
+		UE_API void EndProducerTick(StateStreamTime Time);
 
 		/** Close this lane's tick at Time and open the next at once: an FProducerWriteScope waiting meanwhile opens in the next
 		 *  tick, never between two. Waits for the open write scopes to close first. Returns the tick lock, still held: no write scope
 		 *  opens in the next tick until it is destroyed, so what the producer thread does meanwhile (enqueue the render command consuming
 		 *  the sealed tick) comes before any write to it from another thread. A caller with nothing to order lets it go at once. From
-		 *  closed (AutoRTFM) code it comes back released: an abort would never let it go (ENQUEUE_SCENE_UPDATE seals at commit instead). */
-		UE_API FProducerTickLock SealProducerTick(StateStreamTime Time, ETickCloseMode CloseMode = ETickCloseMode::AllowFuse);
+		 *  closed (AutoRTFM) code it comes back released: an abort would never let it go (ENQUEUE_SCENE_UPDATE seals at commit instead).
+		 *  A stream the seal has nothing to do on (see IProducerProxy::HasSealWork) keeps its tick open across it, untouched: a frame seals
+		 *  several times, and most streams are written in one of them at most. */
+		UE_API FProducerTickLock SealProducerTick(StateStreamTime Time);
 
 		/** True between BeginProducerTick and EndProducerTick. A single frame may open and close several ticks. */
 		bool IsInTick() const { return bIsInTick; }
@@ -152,8 +156,19 @@ namespace UE::StateStream
 		/** See the typed constructor, which keeps setup code from passing a raw lane id. */
 		UE_API FStateStreamProducer(TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> InManager, uint32 InLaneId);
 
+		/** Streams of the lane: a few, so the list of those a seal works on allocates nothing */
+		using FLaneStreamList = TArray<IStateStream*, TInlineAllocator<16>>;
+
 		/** TickMutex held exclusive, once the open write scopes closed */
 		AUTORTFM_OPEN FProducerTickLock LockProducerTick();
+
+		/** Close the tick of ClosedStreams at Time and publish what they hold. NumLaneStreams: the lane's streams, those not
+		 *  closed counted as skipped. The tick lock is held. */
+		void CloseLaneStreams(StateStreamTime Time, const FLaneStreamList& ClosedStreams, int32 NumLaneStreams);
+
+		/** Open a tick on OpenedStreams, and on the streams the lane adopts meanwhile: those past its first NumLaneStreams. The
+		 *  tick lock is held. */
+		void OpenLaneStreams(const FLaneStreamList& OpenedStreams, int32 NumLaneStreams);
 
 		/** Whether a write scope holds TickMutex shared */
 		AUTORTFM_OPEN bool HasWriteScopes() const { return TickMutex.IsLockShared(); }

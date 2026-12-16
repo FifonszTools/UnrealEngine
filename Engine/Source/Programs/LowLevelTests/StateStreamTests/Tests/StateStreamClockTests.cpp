@@ -41,15 +41,19 @@ TEST_CASE("StateStream::TickSearchStopsAtRewind", "[StateStream]")
 	// Closed at 100, 200, 50 (rewind), 50 (a second seal in that frame), 150, 20 (rewind), 10 (rewind), 40
 	constexpr int32 NumTicks = 8;
 	const StateStreamTime TickTimes[NumTicks] = {100, 200, 50, 50, 150, 20, 10, 40};
+
+	// The time the lane was at before each tick's, as the lane sets it: the tick's own time for the first tick and after a
+	// clock gone back, which start a timeline
+	const StateStreamTime StartTimes[NumTicks] = {100, 100, 50, 50, 50, 20, 10, 10};
 	TRefCountPtr<FTick> Ticks[NumTicks];
 	for (int32 Index = 0; Index < NumTicks; ++Index)
 	{
 		Ticks[Index] = MakeRefCount<FTick>();
 		Ticks[Index]->TickIndex = static_cast<uint32>(Index + 1);
 		Ticks[Index]->TickTime = TickTimes[Index];
+		Ticks[Index]->StartTime = StartTimes[Index];
 		if (Index > 0)
 		{
-			Ticks[Index]->bRewindsClock = TickTimes[Index] < TickTimes[Index - 1];
 			Ticks[Index]->PreviousTick = Ticks[Index - 1];
 			Ticks[Index - 1]->NextTick = Ticks[Index].GetReference();
 		}
@@ -159,6 +163,6 @@ TEST_CASE("StateStream::RewoundClockStartsTicksOver", "[StateStream]")
 
 	// The owner's forced close at teardown takes the world's time too, rewound or not
 	EntityA.ReleaseEntityData();
-	Producer.EndProducerTick(30, ETickCloseMode::Force);
+	Producer.EndProducerTick(30);
 	Consumer.RemoveStateStream(StateStreamPtr);
 }

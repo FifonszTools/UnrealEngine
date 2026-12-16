@@ -13,10 +13,18 @@
 // can be diffed line by line. The scenarios map to pending design decisions:
 //   SteadyStateTick        - per-phase cost vs entity count and dirty ratio (CoW tick sharing?)
 //   ScaleAndSeals          - cost and topology footprint at 100k-1M entities, several seals and consumers (delta ticks?)
-//   StalledConsumer        - how a consumer that stops collecting fuses the lane for every other one (per-consumer cap?)
+//   SealedFrame            - the engine frame's seals over a primitive-like scene, most of them writing little (skip quiet closes?)
+//   QuietSeals             - one tick writing every value, then seals writing nothing: what each of them adds
+//   ReplayFrameProfile     - ReplayFrame's frames, enough of them for a sampling profiler to split a seal (no rows to compare)
+//   RetirementProfile      - Retirement's 1% row, enough frames for a sampling profiler to split an open (no rows to compare)
+//   ReplayFrame            - the frame of a replay capture on a low-spec console: seven streams, three seals, one consumer frame (where does a frame's time go?)
+//   WriteFloor             - every value written every tick, against the same writes into plain arrays (what is left to gain on a write?)
+//   EntityLookups          - one entity's value read at a time, in pages written by few ticks and by many (cap a page's sources?)
+//   DenseValues            - every value written every tick, on one thread and on workers, and bone arrays (what a full rewrite costs)
+//   StalledConsumer        - what a consumer that stops collecting makes the lane retain for every other one (per-consumer cap?)
 //   InterpolationBreakdown - serial interpolation ceiling per component shape (ParallelFor win?)
 //   SparseComponent        - does a sparse heavy component pay for crowd size? (transient dense list?)
-//   SpawnChurn             - allocation steadiness under churn (tick pool + partition chunk recycling)
+//   SpawnChurn             - allocation steadiness under churn (partition chunk recycling)
 //   QueryFilter            - filter DSL evaluation cost at scale
 
 #include "TestHarness.h"
@@ -73,6 +81,25 @@ namespace UE::StateStream
 		const FPerfCompactTransformComponent& From, const FPerfCompactTransformComponent& To)
 	{
 		StateStreamInterpolate(Context, Out.Transform, From.Transform, To.Transform);
+	}
+
+	/** The primitive stream's transform component: its bounds, matrix and attachment root, the size of the production one */
+	struct FPerfPrimitiveTransformComponent
+	{
+		static inline constexpr const TCHAR* DebugName = TEXT("PerfPrimitiveTransform");
+		FBoxSphereBounds WorldBounds = FBoxSphereBounds(ForceInit);
+		FBoxSphereBounds LocalBounds = FBoxSphereBounds(ForceInit);
+		FMatrix LocalToWorld = FMatrix::Identity;
+		FVector AttachmentRootPosition = FVector::ZeroVector;
+	};
+
+	FORCEINLINE void StateStreamInterpolate(const FStateStreamInterpolateContext& Context, FPerfPrimitiveTransformComponent& Out,
+		const FPerfPrimitiveTransformComponent& From, const FPerfPrimitiveTransformComponent& To)
+	{
+		StateStreamInterpolate(Context, Out.WorldBounds, From.WorldBounds, To.WorldBounds);
+		StateStreamInterpolate(Context, Out.LocalBounds, From.LocalBounds, To.LocalBounds);
+		StateStreamInterpolate(Context, Out.LocalToWorld, From.LocalToWorld, To.LocalToWorld);
+		StateStreamInterpolate(Context, Out.AttachmentRootPosition, From.AttachmentRootPosition, To.AttachmentRootPosition);
 	}
 
 	/** Interpolated bounds - a mid-weight per-member interpolated component */
@@ -175,6 +202,19 @@ namespace UE::StateStream
 	// More consumer types for the multi-consumer scenarios. Uniquely named: type ids hash the type's spelling.
 	struct FPerfThirdConsumerType {};
 	struct FPerfFourthConsumerType {};
+
+	/** The names of the streams beside the primitive one in the replay frame scenario */
+	inline constexpr const TCHAR* GPerfSideNames[] = { TEXT("PerfSideSky"), TEXT("PerfSideLight"), TEXT("PerfSideFog"), TEXT("PerfSideSkyLight"),
+		TEXT("PerfSideCloud"), TEXT("PerfSideOther") };
+
+	/** An entity of a stream beside the primitive one: a distinct Id makes a distinct stream */
+	template<int32 Id>
+	struct TPerfSideEntity
+	{
+		TPerfSideEntity() {}
+		static inline constexpr const TCHAR* DebugName = GPerfSideNames[Id];
+		uint32 EntityIndex = 0;
+	};
 }
 
 namespace
@@ -187,7 +227,7 @@ namespace
 	using FSmall2 = TPerfSmallComponent<2>;
 	using FSmall3 = TPerfSmallComponent<3>;
 
-	constexpr int32 GWarmupFrames = 8;    // covers the tick-pool warm-up (MaxPooledTicks)
+	constexpr int32 GWarmupFrames = 8;
 	constexpr int32 GMeasuredFrames = 32;
 
 	/** One single-threaded game->render pipeline over a perf entity stream, with per-call timing.
@@ -256,7 +296,10 @@ namespace
 		}
 
 		/** Close and reopen the tick at the frame's time, like each ENQUEUE_SCENE_UPDATE does mid-frame */
-		double Seal() { return Time([this]{ Producer->EndProducerTick(TickTime()); Producer->BeginProducerTick(); }); }
+		double Seal() { return Time([this]{ Producer->SealProducerTick(TickTime()); }); }
+
+		/** The open of a Seal, timed apart from its close (EndTick): the frame's next tick, at the same time */
+		double ReopenTick() { return Time([this]{ Producer->BeginProducerTick(); }); }
 
 		double RenderMidAll()
 		{
@@ -682,11 +725,11 @@ namespace
 	}
 
 	/** One row of what the producer and its consumers hold besides the component values */
-	void PrintMemoryStats(const char* Scenario, const char* Config, const FStreamMemoryStats& Stats, const uint32 NumRetainedTicks, const int32 NumPooledTicks)
+	void PrintMemoryStats(const char* Scenario, const char* Config, const FStreamMemoryStats& Stats, const uint32 NumRetainedTicks)
 	{
-		printf("  %-22s | %-38s | held %8.1f MB = entities %8.1f + components %8.1f + overhead %8.1f (%u retained + %d pooled ticks)\n",
+		printf("  %-22s | %-38s | held %8.1f MB = entities %8.1f + components %8.1f + overhead %8.1f (%u retained ticks)\n",
 			Scenario, Config, ToMB(Stats.GetBookkeepingBytes()), ToMB(Stats.EntityBytes), ToMB(Stats.ComponentBytes - Stats.ValueBytes),
-			ToMB(Stats.OverheadBytes), NumRetainedTicks, NumPooledTicks);
+			ToMB(Stats.OverheadBytes), NumRetainedTicks);
 	}
 
 	void RunScaleAndSealsCase(const int32 NumEntities, const int32 DirtyPercent, const int32 NumSeals, const int32 NumConsumers)
@@ -741,14 +784,13 @@ namespace
 
 		const FStreamMemoryStats MemoryStats = Pipeline.GetMemoryStats();
 		const uint32 NumRetainedTicks = Pipeline.Game().NumProducerTicks();
-		const int32 NumPooledTicks = Pipeline.Game().NumPooledTicks();
 
 		char Config[64];
 		snprintf(Config, sizeof(Config), "%d ent, %d%% dirty, %d seal, %d cons", NumEntities, DirtyPercent, NumSeals, NumConsumers);
 		ProducerSamples.PrintRow("ScaleAndSeals", Config, "Producer frame");
 		ConsumerSamples.PrintRow("ScaleAndSeals", Config, "BeginConsumerFrame");
 		GarbageCollectSamples.PrintRow("ScaleAndSeals", Config, "EndConsumerFrame");
-		PrintMemoryStats("ScaleAndSeals", Config, MemoryStats, NumRetainedTicks, NumPooledTicks);
+		PrintMemoryStats("ScaleAndSeals", Config, MemoryStats, NumRetainedTicks);
 		printf("  %-22s | %-38s | process memory +%8.1f MB\n", "ScaleAndSeals", Config, UsedPhysicalMB() - StartMB);
 
 		ReleaseHandles(Pipeline, Handles);
@@ -836,7 +878,7 @@ namespace
 		printf("  %-22s | %-38s | peak %u retained ticks, %7.1f MB held | process memory peak +%8.1f MB, end +%8.1f MB, retained after resume %u\n",
 			"StalledConsumer", Config, PeakRetainedTicks, ToMB(PeakHeldBytes), PeakMB - StartMB, UsedPhysicalMB() - StartMB,
 			Pipeline.Game().NumProducerTicks());
-		PrintMemoryStats("StalledConsumer", Config, Pipeline.GetMemoryStats(), Pipeline.Game().NumProducerTicks(), Pipeline.Game().NumPooledTicks());
+		PrintMemoryStats("StalledConsumer", Config, Pipeline.GetMemoryStats(), Pipeline.Game().NumProducerTicks());
 
 		ReleaseHandles(Pipeline, Handles);
 		Pipeline.Exit();
@@ -1446,7 +1488,7 @@ TEST_CASE("StateStream::ConcurrentGameRenderStress", "[StateStream]")
 			using FStateStreamConsumer::FStateStreamConsumer;
 			virtual ~FHandoffStreamConsumer() override { Shutdown(); }
 
-			virtual void PublishProducerTicks(uint32 InLaneId, TArray<FPublishedProducerTick>&& Batch) override
+			virtual void PublishProducerTicks(uint32 InLaneId, StateStreamTime InLaneTime, TArray<FPublishedProducerTick>&& Batch) override
 			{
 				// Called synchronously from EndProducerTick on the game thread, so the tick stamps set
 				// just before that call are the ones this batch belongs to.
@@ -1677,7 +1719,7 @@ TEST_CASE("StateStreamPerf::ScaleAndSeals", "[StateStream][Perf][.]")
 TEST_CASE("StateStreamPerf::StalledConsumer", "[StateStream][Perf][.]")
 {
 	printf("\n-- StalledConsumer: one of two consumers stops collecting, then resumes --\n");
-	printf("   Decision input: how soon the lane fuses, how long the other consumer is blocked, what memory it costs\n");
+	printf("   Decision input: how many ticks the lane retains, how long the other consumer is held back, what memory it costs\n");
 	for (const int32 NumSeals : {1, 4})
 	{
 		RunStalledConsumerCase(NumSeals);
@@ -2214,7 +2256,7 @@ static void RunSpawnChurnCase(const int32 BaseEntities, const int32 ChurnPerFram
 TEST_CASE("StateStreamPerf::SpawnChurn", "[StateStream][Perf][.]")
 {
 	printf("\n-- SpawnChurn: spawns + deletes per frame over an entity base --\n");
-	printf("   Decision input: cold-vs-steady delta shows tick-pool effectiveness; memory shows chunk recycling\n");
+	printf("   Decision input: the cold-vs-steady delta; memory shows chunk recycling\n");
 	RunSpawnChurnCase(10000, 1000);
 	RunSpawnChurnCase(100000, 1000);
 	RunSpawnChurnCase(1000000, 10000);
@@ -3041,7 +3083,7 @@ namespace
 
 	/** 1M entities spawned with a 56-byte FInterpolatedTransform (every page written whole), then every Nth written each tick:
 	 *  retirement's cost when the producer opens a tick, as the spawn tick retires and then steadily, and the Base values held */
-	void RunRetirementCase(const int32 DirtyPercent)
+	void RunRetirementCase(const int32 DirtyPercent, const int32 NumMeasuredFrames)
 	{
 		constexpr int32 NumEntities = 1000000;
 		FPerfPipeline Pipeline;
@@ -3064,7 +3106,7 @@ namespace
 		}
 		FPhaseSamples OpenSamples;
 		double SpawnRetireSeconds = 0.0;
-		for (int32 FrameIndex = 0; FrameIndex < GWarmupFrames + GMeasuredFrames; ++FrameIndex)
+		for (int32 FrameIndex = 0; FrameIndex < GWarmupFrames + NumMeasuredFrames; ++FrameIndex)
 		{
 			// The first opens retire the spawn tick, once the consumer moved past it
 			const double OpenSeconds = Pipeline.BeginTick();
@@ -3103,8 +3145,20 @@ TEST_CASE("StateStreamPerf::Retirement", "[StateStream][Perf][.]")
 	printf("\n-- Retirement: 1M entities spawned (pages written whole), then part written each tick; retirement runs as the producer opens a tick --\n");
 	for (const int32 DirtyPercent : {0, 1, 10, 100})
 	{
-		RunRetirementCase(DirtyPercent);
+		RunRetirementCase(DirtyPercent, GMeasuredFrames);
 	}
+}
+
+// Run by name only, as ReplayFrameProfile
+TEST_CASE("StateStreamPerf::RetirementProfile", "[Profile][.]")
+{
+	printf("\n-- RetirementProfile: the frames of Retirement's 1%% row, for a sampling profiler --\n");
+	printf("   One entity in a hundred is written, so most pages hold one written value: each open destroys a table whose chunks"
+		" were all replaced. An open takes a fraction of a millisecond, so the case runs the frames it takes for the opens to hold"
+		" about a second of samples.\n");
+	constexpr int32 DirtyPercent = 1;
+	constexpr int32 NumMeasuredFrames = 4000;
+	RunRetirementCase(DirtyPercent, NumMeasuredFrames);
 }
 
 namespace
@@ -3495,5 +3549,1347 @@ TEST_CASE("StateStreamPerf::IdleStream", "[StateStream][Perf][.]")
 	if (bStartedTaskGraph)
 	{
 		CleanupTaskGraph();
+	}
+}
+
+namespace
+{
+	/** Every member of a primitive's transform, as a move assigns them */
+	void SetPrimitiveTransform(FPerfPrimitiveTransformComponent& Component, const double Position)
+	{
+		Component.WorldBounds = FBoxSphereBounds(FVector(Position, 0.0, 0.0), FVector(50.0), 50.0);
+		Component.LocalBounds = FBoxSphereBounds(FVector::ZeroVector, FVector(50.0), 50.0);
+		Component.LocalToWorld = FMatrix::Identity;
+		Component.LocalToWorld.M[3][0] = Position;
+		Component.AttachmentRootPosition = FVector(Position, 0.0, 0.0);
+	}
+
+	/** A move as a primitive publishes it: the whole transform component overwritten */
+	void MovePrimitiveEntity(const FPerfHandle& Handle, const double Position)
+	{
+		Handle.OverwriteComponentData([Position](FPerfPrimitiveTransformComponent& Component)
+		{
+			SetPrimitiveTransform(Component, Position);
+		});
+	}
+
+	/** A primitive-like entity: the transform every move writes, and four small components written once */
+	FPerfHandle SpawnPrimitiveEntity(FPerfPipeline& Pipeline, const EEntityMobility Mobility, const double Position)
+	{
+		FPerfHandle Handle = Pipeline.Game().AddEntityData(FPerfEntity(), 0 /*SourceTypeId*/, Mobility);
+		MovePrimitiveEntity(Handle, Position);
+		Handle.SetComponentData(FSmall0());
+		Handle.SetComponentData(FSmall1());
+		Handle.SetComponentData(FSmall2());
+		Handle.SetComponentData(FSmall3());
+		return Handle;
+	}
+
+	/** The entities a consumer walk visits: those written since its last frame, or all those holding the component */
+	enum class EPerfWalk : uint8
+	{
+		Dirty,
+		Valid,
+	};
+
+	/** When a consumer frame runs: on the newest tick's time, or halfway between the last frame's ticks and this frame's */
+	enum class EPerfFrameTime : uint8
+	{
+		LockStep,
+		MidFrame,
+	};
+
+	/** What a walk reads of each value it visits */
+	FORCEINLINE double ReadPerfValue(const FPerfPrimitiveTransformComponent& Component)
+	{
+		return Component.LocalToWorld.M[3][0];
+	}
+
+	FORCEINLINE double ReadPerfValue(const FPerfBonesComponent& Component)
+	{
+		return Component.Bones[0].M[3][0];
+	}
+
+	/** A walk of the production consumer over a component, inside its frame, every value read: the seconds it took */
+	template<typename ComponentType>
+	double WalkProductionComponents(FPerfPipeline& Pipeline, const EPerfWalk Walk, double& InOutChecksum, int32& OutNumVisited)
+	{
+		OutNumVisited = 0;
+		return FPerfPipeline::Time([&Pipeline, Walk, &InOutChecksum, &OutNumVisited]
+		{
+			Pipeline.Render().QueryComponentData<ComponentType>([&InOutChecksum, &OutNumVisited](const ComponentType& Component, int32, bool, bool)
+			{
+				InOutChecksum += ReadPerfValue(Component);
+				++OutNumVisited;
+			}, Walk == EPerfWalk::Dirty);
+		});
+	}
+
+	/** One copy of every value of a primitive-like scene: what its streams cannot hold less than */
+	uint64 GetPrimitiveFloorBytes(const int32 NumEntities)
+	{
+		return uint64(NumEntities) * (sizeof(FPerfPrimitiveTransformComponent) + sizeof(FSmall0) + sizeof(FSmall1) + sizeof(FSmall2) + sizeof(FSmall3));
+	}
+
+	/** One row of what the production streams hold, producer and consumer, against the floor */
+	void PrintProductionMemory(const char* Scenario, const char* Config, const uint64 FloorBytes, const FStreamMemoryStats& Stats)
+	{
+		printf("  %-22s | %-38s | memory           | floor %7.2f MB | held %7.2f MB = values %7.2f + their tables and bits %7.2f + entities %7.2f + overhead %7.2f\n",
+			Scenario, Config, ToMB(FloorBytes), ToMB(Stats.GetTotalBytes()), ToMB(Stats.ValueBytes), ToMB(Stats.ComponentBytes - Stats.ValueBytes),
+			ToMB(Stats.EntityBytes), ToMB(Stats.OverheadBytes));
+	}
+
+	void KeepLargestMemory(FStreamMemoryStats& InOutLargest, const FStreamMemoryStats& Stats)
+	{
+		if (Stats.GetTotalBytes() > InOutLargest.GetTotalBytes())
+		{
+			InOutLargest = Stats;
+		}
+	}
+
+	/** One engine frame over a primitive-like scene, sealed NumSeals times as the engine seals it. The frame's first tick takes the
+	 *  world tick's spawns and releases, and the FX tick's seal closes it (3 seals). The end-of-frame updates' moves come next, closed
+	 *  by the viewport's seal, the only one whose command updates the scene in a frame that renders: its consumer frame, in lock step
+	 *  (at the tick's time) or mid-frame (halfway from the last frame's time), takes in every tick closed since the last one. The end-of-frame seal then closes a tick nothing wrote
+	 *  (2 seals and more). */
+	void RunSealedFrameCase(const int32 NumSeals, const int32 NumMoving, const EPerfFrameTime FrameTime)
+	{
+		constexpr int32 NumStaticEntities = 100000;
+		constexpr int32 NumDynamicEntities = 8192;
+		constexpr int32 NumRespawnedEntities = 16;
+		constexpr int32 NumEntityComponents = 5;
+
+		constexpr int32 NumWarmupFrames = 16;
+		constexpr int32 NumMeasuredFrames = 64;
+
+		// Frames after the measured ones, where the held memory is read without disturbing a timing
+		constexpr int32 NumMemoryFrames = 8;
+		constexpr int32 NumEntities = NumStaticEntities + NumDynamicEntities + NumRespawnedEntities;
+
+		// Static entities, then the dynamic ones, in value pages of their own (see EEntityMobility): the last of them respawn every frame
+		FPerfPipeline Pipeline;
+		TArray<FPerfHandle> Handles;
+		Handles.Reserve(NumStaticEntities + NumDynamicEntities + NumRespawnedEntities);
+		Pipeline.BeginTick();
+		for (int32 EntityIndex = 0; EntityIndex < NumStaticEntities; ++EntityIndex)
+		{
+			Handles.Add(SpawnPrimitiveEntity(Pipeline, EEntityMobility::Static, double(EntityIndex)));
+		}
+		for (int32 EntityIndex = 0; EntityIndex < NumDynamicEntities + NumRespawnedEntities; ++EntityIndex)
+		{
+			Handles.Add(SpawnPrimitiveEntity(Pipeline, EEntityMobility::Dynamic, double(EntityIndex)));
+		}
+		Pipeline.EndTick();
+		Pipeline.RenderExact();
+		Pipeline.GarbageCollect();
+
+		// The movers: the same dynamic entities every frame, picked at random
+		TArray<int32> MovingIndices;
+		MovingIndices.Reserve(NumDynamicEntities);
+		for (int32 EntityIndex = 0; EntityIndex < NumDynamicEntities; ++EntityIndex)
+		{
+			MovingIndices.Add(NumStaticEntities + EntityIndex);
+		}
+		FRandomStream Random(1234);
+		for (int32 PickIndex = 0; PickIndex < NumMoving; ++PickIndex)
+		{
+			MovingIndices.Swap(PickIndex, Random.RandRange(PickIndex, NumDynamicEntities - 1));
+		}
+		MovingIndices.SetNum(NumMoving);
+
+		FPhaseSamples OpenSamples, WriteSamples, FxCloseSamples, ViewportCloseSamples, EndFrameCloseSamples, ProducerSamples;
+		FPhaseSamples BeginSamples, RetireSamples, DirtyWalkSamples, ValidWalkSamples;
+		FTickCloseCounts UnmeasuredCounts;
+		FTickCloseCounts MeasuredCounts;
+		FStreamMemoryStats LargestMemory;
+		double WriteCounter = 0.0;
+		double Checksum = 0.0;
+		int32 NumMeasuredDirtyVisits = 0;
+		int32 NumMeasuredValidVisits = 0;
+		for (int32 FrameIndex = 0; FrameIndex < NumWarmupFrames + NumMeasuredFrames + NumMemoryFrames; ++FrameIndex)
+		{
+			const bool bIsMeasured = FrameIndex >= NumWarmupFrames && FrameIndex < NumWarmupFrames + NumMeasuredFrames;
+			const bool bReadsMemory = FrameIndex >= NumWarmupFrames + NumMeasuredFrames;
+			FTickCloseCounts& CloseCounts = bIsMeasured ? MeasuredCounts : UnmeasuredCounts;
+			const auto CloseTick = [&Pipeline, &CloseCounts]()
+			{
+				const double CloseSeconds = Pipeline.EndTick();
+				Pipeline.Game().AccumulateCloseCounts(CloseCounts);
+				return CloseSeconds;
+			};
+
+			double OpenSeconds = Pipeline.BeginTick();
+			double WriteSeconds = FPerfPipeline::Time([&Pipeline, &Handles, &WriteCounter]
+			{
+				for (int32 HandleIndex = NumStaticEntities + NumDynamicEntities; HandleIndex < Handles.Num(); ++HandleIndex)
+				{
+					Handles[HandleIndex].ReleaseEntityData();
+					Handles[HandleIndex] = SpawnPrimitiveEntity(Pipeline, EEntityMobility::Dynamic, WriteCounter += 1.0);
+				}
+			});
+			double FxCloseSeconds = 0.0;
+			if (NumSeals >= 3)
+			{
+				FxCloseSeconds = CloseTick();
+				OpenSeconds += Pipeline.ReopenTick();
+			}
+
+			WriteSeconds += FPerfPipeline::Time([&Handles, &MovingIndices, &WriteCounter]
+			{
+				for (const int32 HandleIndex : MovingIndices)
+				{
+					MovePrimitiveEntity(Handles[HandleIndex], WriteCounter += 1.0);
+				}
+			});
+			const double ViewportCloseSeconds = CloseTick();
+
+			// The frame holds the most right before its consumer frame, and the least at its end
+			if (bReadsMemory)
+			{
+				KeepLargestMemory(LargestMemory, Pipeline.GetMemoryStats());
+			}
+			const double BeginSeconds = FrameTime == EPerfFrameTime::LockStep ? Pipeline.RenderExact() : Pipeline.RenderMid();
+			int32 NumDirtyVisits = 0;
+			int32 NumValidVisits = 0;
+			const double DirtyWalkSeconds = WalkProductionComponents<FPerfPrimitiveTransformComponent>(Pipeline, EPerfWalk::Dirty, Checksum, NumDirtyVisits);
+			const double ValidWalkSeconds = WalkProductionComponents<FPerfPrimitiveTransformComponent>(Pipeline, EPerfWalk::Valid, Checksum, NumValidVisits);
+			const double RetireSeconds = Pipeline.GarbageCollect();
+
+			double EndFrameCloseSeconds = 0.0;
+			if (NumSeals >= 2)
+			{
+				OpenSeconds += Pipeline.ReopenTick();
+				EndFrameCloseSeconds = CloseTick();
+			}
+			if (bReadsMemory)
+			{
+				KeepLargestMemory(LargestMemory, Pipeline.GetMemoryStats());
+			}
+
+			if (bIsMeasured)
+			{
+				OpenSamples.Add(OpenSeconds);
+				WriteSamples.Add(WriteSeconds);
+				FxCloseSamples.Add(FxCloseSeconds);
+				ViewportCloseSamples.Add(ViewportCloseSeconds);
+				EndFrameCloseSamples.Add(EndFrameCloseSeconds);
+				ProducerSamples.Add(OpenSeconds + WriteSeconds + FxCloseSeconds + ViewportCloseSeconds + EndFrameCloseSeconds);
+				BeginSamples.Add(BeginSeconds);
+				RetireSamples.Add(RetireSeconds);
+				DirtyWalkSamples.Add(DirtyWalkSeconds);
+				ValidWalkSamples.Add(ValidWalkSeconds);
+				NumMeasuredDirtyVisits += NumDirtyVisits;
+				NumMeasuredValidVisits += NumValidVisits;
+			}
+		}
+
+		CHECK(Checksum != 0.0);
+		if (FrameTime == EPerfFrameTime::LockStep)
+		{
+			CHECK_EQUAL(NumMeasuredDirtyVisits, NumMeasuredFrames * (NumMoving + NumRespawnedEntities));
+			CHECK_EQUAL(NumMeasuredValidVisits, NumMeasuredFrames * NumEntities);
+		}
+		CHECK_EQUAL(MeasuredCounts.NumWrittenValues, NumMeasuredFrames * (NumMoving + NumRespawnedEntities * NumEntityComponents));
+		CHECK_EQUAL(MeasuredCounts.NumCreatedEntities, NumMeasuredFrames * NumRespawnedEntities);
+		CHECK_EQUAL(MeasuredCounts.NumDeletedEntities, NumMeasuredFrames * NumRespawnedEntities);
+
+		char Config[64];
+		snprintf(Config, sizeof(Config), "%d seal%s, %4d moving, %s", NumSeals, NumSeals > 1 ? "s" : "", NumMoving,
+			FrameTime == EPerfFrameTime::LockStep ? "lock step" : "mid-frame");
+		OpenSamples.PrintRow("SealedFrame", Config, "opens");
+		WriteSamples.PrintRow("SealedFrame", Config, "writes");
+		if (NumSeals >= 3)
+		{
+			FxCloseSamples.PrintRow("SealedFrame", Config, "close FX tick");
+		}
+		ViewportCloseSamples.PrintRow("SealedFrame", Config, "close viewport");
+		if (NumSeals >= 2)
+		{
+			EndFrameCloseSamples.PrintRow("SealedFrame", Config, "close end frame");
+		}
+		ProducerSamples.PrintRow("SealedFrame", Config, "producer frame");
+		BeginSamples.PrintRow("SealedFrame", Config, "apply + blend");
+		RetireSamples.PrintRow("SealedFrame", Config, "retire");
+		DirtyWalkSamples.PrintRow("SealedFrame", Config, "dirty walk");
+		ValidWalkSamples.PrintRow("SealedFrame", Config, "valid walk");
+		PrintProductionMemory("SealedFrame", Config, GetPrimitiveFloorBytes(NumEntities), LargestMemory);
+
+		const double PerFrame = 1.0 / double(NumMeasuredFrames);
+		printf("  %-22s | %-38s | per frame: %.1f of %.1f stream closes quiet | %.1f pages listed | values: %.1f written, %.1f moved to dense blocks"
+			" | %d ticks retained at most | walks: %.1f dirty and %.1f valid values\n",
+			"SealedFrame", Config, MeasuredCounts.NumQuietStreams * PerFrame, MeasuredCounts.NumStreams * PerFrame, MeasuredCounts.NumListedPages * PerFrame,
+			MeasuredCounts.NumWrittenValues * PerFrame, MeasuredCounts.NumCloseValues * PerFrame,
+			MeasuredCounts.MaxRetainedTicks, NumMeasuredDirtyVisits * PerFrame, NumMeasuredValidVisits * PerFrame);
+
+		ReleaseHandles(Pipeline, Handles);
+		Pipeline.Exit();
+	}
+}
+
+TEST_CASE("StateStreamPerf::SealedFrame", "[StateStream][Perf][.]")
+{
+	printf("\n-- SealedFrame: 100000 static and 8192 dynamic primitive-like entities (a %d-byte transform and 4 small components), some of the dynamic"
+		" ones moving and 16 respawned every frame; the frame sealed as the engine seals it, a consumer frame at the viewport's seal --\n",
+		int32(sizeof(FPerfPrimitiveTransformComponent)));
+	printf("   1 seal: one tick per frame. 2 seals: the viewport's, then the end of frame's, which wrote nothing. 3 seals: the FX tick's first, with the frame's spawns\n");
+	printf("   Lock step: the consumer frame lands on the newest tick. Mid-frame: halfway between the last frame's ticks and this one's, so the"
+		" entities written this frame are blended\n");
+	printf("   Decision input: what the seals writing little cost against the 1-seal rows, and what their closes did (pages listed, values moved)\n");
+	for (const int32 NumMoving : {256, 2048})
+	{
+		for (const int32 NumSeals : {1, 2, 3})
+		{
+			RunSealedFrameCase(NumSeals, NumMoving, EPerfFrameTime::LockStep);
+			RunSealedFrameCase(NumSeals, NumMoving, EPerfFrameTime::MidFrame);
+		}
+	}
+}
+
+namespace
+{
+	/** The threads writing a tick */
+	enum class EPerfWriters : uint8
+	{
+		GameThread,
+		Workers,
+	};
+
+	constexpr int32 NumDenseEntities = 100000;
+	constexpr int32 LastDenseFrameIndex = GWarmupFrames + GMeasuredFrames - 1;
+	constexpr uint64 DenseFloorBytes = uint64(NumDenseEntities) * sizeof(FPerfPrimitiveTransformComponent);
+
+	/** Every entity's transform overwritten every tick, one tick per frame, a lock-step consumer frame after each */
+	void RunDenseValuesCase(const EPerfWriters Writers)
+	{
+		FPerfPipeline Pipeline;
+		TArray<FPerfHandle> Handles;
+		Handles.Reserve(NumDenseEntities);
+		Pipeline.BeginTick();
+		for (int32 EntityIndex = 0; EntityIndex < NumDenseEntities; ++EntityIndex)
+		{
+			FPerfHandle& Handle = Handles.Add_GetRef(Pipeline.Game().AddEntityData(FPerfEntity()));
+			MovePrimitiveEntity(Handle, double(EntityIndex));
+		}
+		Pipeline.EndTick();
+		Pipeline.RenderExact();
+		Pipeline.GarbageCollect();
+
+		FPhaseSamples OpenSamples, WriteSamples, CloseSamples, BeginSamples, RetireSamples, DirtyWalkSamples, ValidWalkSamples;
+		FStreamMemoryStats Memory;
+		double Checksum = 0.0;
+		for (int32 FrameIndex = 0; FrameIndex <= LastDenseFrameIndex; ++FrameIndex)
+		{
+			const double OpenSeconds = Pipeline.BeginTick();
+			const double Position = double(FrameIndex);
+			const double WriteSeconds = FPerfPipeline::Time([&Handles, Position, Writers]
+			{
+				if (Writers == EPerfWriters::GameThread)
+				{
+					for (int32 EntityIndex = 0; EntityIndex < NumDenseEntities; ++EntityIndex)
+					{
+						MovePrimitiveEntity(Handles[EntityIndex], Position + EntityIndex);
+					}
+				}
+				else
+				{
+					ParallelFor(NumDenseEntities, [&Handles, Position](const int32 EntityIndex)
+					{
+						FTaskTagScope WriterScope(ETaskTag::EParallelGameThread);
+						MovePrimitiveEntity(Handles[EntityIndex], Position + EntityIndex);
+					});
+				}
+			});
+			const double CloseSeconds = Pipeline.EndTick();
+			if (FrameIndex == LastDenseFrameIndex)
+			{
+				Memory = Pipeline.GetMemoryStats();
+			}
+			const double BeginSeconds = Pipeline.RenderExact();
+			int32 NumDirtyVisits = 0;
+			int32 NumValidVisits = 0;
+			const double DirtyWalkSeconds = WalkProductionComponents<FPerfPrimitiveTransformComponent>(Pipeline, EPerfWalk::Dirty, Checksum, NumDirtyVisits);
+			const double ValidWalkSeconds = WalkProductionComponents<FPerfPrimitiveTransformComponent>(Pipeline, EPerfWalk::Valid, Checksum, NumValidVisits);
+			const double RetireSeconds = Pipeline.GarbageCollect();
+			CHECK_EQUAL(NumDirtyVisits, NumDenseEntities);
+			CHECK_EQUAL(NumValidVisits, NumDenseEntities);
+			if (FrameIndex >= GWarmupFrames)
+			{
+				OpenSamples.Add(OpenSeconds);
+				WriteSamples.Add(WriteSeconds);
+				CloseSamples.Add(CloseSeconds);
+				BeginSamples.Add(BeginSeconds);
+				RetireSamples.Add(RetireSeconds);
+				DirtyWalkSamples.Add(DirtyWalkSeconds);
+				ValidWalkSamples.Add(ValidWalkSeconds);
+			}
+		}
+		char Config[64];
+		snprintf(Config, sizeof(Config), "%s", Writers == EPerfWriters::GameThread ? "1 writer" : "workers");
+		OpenSamples.PrintRow("DenseValues", Config, "open");
+		WriteSamples.PrintRow("DenseValues", Config, "writes");
+		CloseSamples.PrintRow("DenseValues", Config, "close");
+		BeginSamples.PrintRow("DenseValues", Config, "apply + blend");
+		RetireSamples.PrintRow("DenseValues", Config, "retire");
+		DirtyWalkSamples.PrintRow("DenseValues", Config, "dirty walk");
+		ValidWalkSamples.PrintRow("DenseValues", Config, "valid walk");
+		PrintProductionMemory("DenseValues", Config, DenseFloorBytes, Memory);
+		ReleaseHandles(Pipeline, Handles);
+		Pipeline.Exit();
+	}
+
+	constexpr int32 NumPerfBones = 32;
+
+	void SetPerfBones(FPerfBonesComponent& Component, const float Seed)
+	{
+		Component.Bones.SetNum(NumPerfBones);
+		for (FMatrix44f& Bone : Component.Bones)
+		{
+			Bone = FMatrix44f::Identity;
+			Bone.M[3][0] = Seed;
+		}
+	}
+
+	/** Which bone arrays a tick of RunBoneValuesCase leaves unwritten */
+	enum class EBoneWriteSet : uint8
+	{
+		/** The same entity of every eight, every tick: the entities left out keep their spawn's blocks alive */
+		Fixed,
+
+		/** Another entity of every eight each tick: every tick leaves its page's last block with values no entity reads anymore,
+		 *  next to the ones still read */
+		Rotating,
+	};
+
+	/** Bone arrays, seven entities of eight animated every tick, a lock-step consumer frame after each. The values are heavy. */
+	void RunBoneValuesCase(const EBoneWriteSet WriteSet)
+	{
+		const char* const Config = WriteSet == EBoneWriteSet::Rotating ? "32 bones, rotating" : "32 bones";
+		const char* const MemoryConfig = WriteSet == EBoneWriteSet::Rotating ? "32 bones, rotating, arrays uncounted" : "32 bones, arrays uncounted";
+		constexpr int32 NumEntities = 8192;
+		constexpr int32 NumAnimated = NumEntities - NumEntities / 8;
+		constexpr int32 LastFrameIndex = GWarmupFrames + GMeasuredFrames - 1;
+		constexpr uint64 FloorBytes = uint64(NumEntities) * (sizeof(FPerfBonesComponent) + NumPerfBones * sizeof(FMatrix44f));
+
+		{
+			FPerfPipeline Pipeline;
+			TArray<FPerfHandle> Handles;
+			Handles.Reserve(NumEntities);
+			Pipeline.BeginTick();
+			for (int32 EntityIndex = 0; EntityIndex < NumEntities; ++EntityIndex)
+			{
+				FPerfHandle& Handle = Handles.Add_GetRef(Pipeline.Game().AddEntityData(FPerfEntity()));
+				Handle.OverwriteComponentData([Seed = float(EntityIndex)](FPerfBonesComponent& Component)
+				{
+					SetPerfBones(Component, Seed);
+				});
+			}
+			Pipeline.EndTick();
+			Pipeline.RenderExact();
+			Pipeline.GarbageCollect();
+
+			FPhaseSamples OpenSamples, WriteSamples, CloseSamples, BeginSamples, RetireSamples, DirtyWalkSamples, ValidWalkSamples;
+			FStreamMemoryStats Memory;
+			double Checksum = 0.0;
+			for (int32 FrameIndex = 0; FrameIndex <= LastFrameIndex; ++FrameIndex)
+			{
+				const double OpenSeconds = Pipeline.BeginTick();
+				const int32 SkippedOffset = WriteSet == EBoneWriteSet::Rotating ? FrameIndex : 0;
+				const double WriteSeconds = FPerfPipeline::Time([&Handles, FrameIndex, SkippedOffset]
+				{
+					for (int32 EntityIndex = 0; EntityIndex < NumEntities; ++EntityIndex)
+					{
+						if ((EntityIndex + SkippedOffset) % 8 != 0)
+						{
+							Handles[EntityIndex].OverwriteComponentData([Seed = float(FrameIndex + EntityIndex)](FPerfBonesComponent& Component)
+							{
+								SetPerfBones(Component, Seed);
+							});
+						}
+					}
+				});
+				const double CloseSeconds = Pipeline.EndTick();
+				if (FrameIndex == LastFrameIndex)
+				{
+					Memory = Pipeline.GetMemoryStats();
+				}
+				const double BeginSeconds = Pipeline.RenderExact();
+				int32 NumDirtyVisits = 0;
+				int32 NumValidVisits = 0;
+				const double DirtyWalkSeconds = WalkProductionComponents<FPerfBonesComponent>(Pipeline, EPerfWalk::Dirty, Checksum, NumDirtyVisits);
+				const double ValidWalkSeconds = WalkProductionComponents<FPerfBonesComponent>(Pipeline, EPerfWalk::Valid, Checksum, NumValidVisits);
+				const double RetireSeconds = Pipeline.GarbageCollect();
+				CHECK_EQUAL(NumDirtyVisits, NumAnimated);
+				CHECK_EQUAL(NumValidVisits, NumEntities);
+				if (FrameIndex >= GWarmupFrames)
+				{
+					OpenSamples.Add(OpenSeconds);
+					WriteSamples.Add(WriteSeconds);
+					CloseSamples.Add(CloseSeconds);
+					BeginSamples.Add(BeginSeconds);
+					RetireSamples.Add(RetireSeconds);
+					DirtyWalkSamples.Add(DirtyWalkSeconds);
+					ValidWalkSamples.Add(ValidWalkSeconds);
+				}
+			}
+			OpenSamples.PrintRow("BoneValues", Config, "open");
+			WriteSamples.PrintRow("BoneValues", Config, "writes");
+			CloseSamples.PrintRow("BoneValues", Config, "close");
+			BeginSamples.PrintRow("BoneValues", Config, "apply + blend");
+			RetireSamples.PrintRow("BoneValues", Config, "retire");
+			DirtyWalkSamples.PrintRow("BoneValues", Config, "dirty walk");
+			ValidWalkSamples.PrintRow("BoneValues", Config, "valid walk");
+			PrintProductionMemory("BoneValues", MemoryConfig, FloorBytes, Memory);
+			ReleaseHandles(Pipeline, Handles);
+			Pipeline.Exit();
+		}
+	}
+}
+
+TEST_CASE("StateStreamPerf::DenseValues", "[StateStream][Perf][.]")
+{
+	printf("\n-- DenseValues: 100000 transforms all overwritten every tick, on one thread then on workers; BoneValues: 8192 arrays of 32 bones, seven of"
+		" eight written every tick, the same ones or another set each tick (rotating). A lock-step consumer frame after each tick --\n");
+	printf("   apply + blend is BeginConsumerFrame, retire is EndConsumerFrame. The walks visit the values the frame shows as written since its last one,"
+		" then all of them, reading each\n");
+	printf("   Memory: read at the last frame. The floor is one copy of every live value\n");
+	printf("   Decision input: what a tick rewriting every value costs each step, and what it holds\n");
+	const bool bStartedTaskGraph = !FTaskGraphInterface::IsRunning();
+	if (bStartedTaskGraph)
+	{
+		InitTaskGraph(true /*bMultiThreaded*/);
+	}
+	for (const EPerfWriters Writers : {EPerfWriters::GameThread, EPerfWriters::Workers})
+	{
+		RunDenseValuesCase(Writers);
+	}
+	RunBoneValuesCase(EBoneWriteSet::Fixed);
+	RunBoneValuesCase(EBoneWriteSet::Rotating);
+	if (bStartedTaskGraph)
+	{
+		CleanupTaskGraph();
+	}
+}
+
+namespace
+{
+	/** A frame whose first tick overwrites every transform, followed by NumQuietSeals seals that write nothing, then a lock-step
+	 *  consumer frame */
+	void RunQuietSealsCase(const int32 NumQuietSeals)
+	{
+		FPerfPipeline Pipeline;
+		TArray<FPerfHandle> Handles;
+		Handles.Reserve(NumDenseEntities);
+		Pipeline.BeginTick();
+		for (int32 EntityIndex = 0; EntityIndex < NumDenseEntities; ++EntityIndex)
+		{
+			FPerfHandle& Handle = Handles.Add_GetRef(Pipeline.Game().AddEntityData(FPerfEntity()));
+			MovePrimitiveEntity(Handle, double(EntityIndex));
+		}
+		Pipeline.EndTick();
+		Pipeline.RenderExact();
+		Pipeline.GarbageCollect();
+
+		FPhaseSamples OpenSamples, WriteSamples, CloseSamples, QuietSamples, BeginSamples, RetireSamples, FrameSamples;
+		for (int32 FrameIndex = 0; FrameIndex <= LastDenseFrameIndex; ++FrameIndex)
+		{
+			const double OpenSeconds = Pipeline.BeginTick();
+			const double Position = double(FrameIndex);
+			const double WriteSeconds = FPerfPipeline::Time([&Handles, Position]
+			{
+				for (int32 EntityIndex = 0; EntityIndex < NumDenseEntities; ++EntityIndex)
+				{
+					MovePrimitiveEntity(Handles[EntityIndex], Position + EntityIndex);
+				}
+			});
+			const double CloseSeconds = Pipeline.EndTick();
+			double QuietSeconds = 0.0;
+			for (int32 SealIndex = 0; SealIndex < NumQuietSeals; ++SealIndex)
+			{
+				QuietSeconds += Pipeline.ReopenTick();
+				QuietSeconds += Pipeline.EndTick();
+			}
+			const double BeginSeconds = Pipeline.RenderExact();
+			const double RetireSeconds = Pipeline.GarbageCollect();
+			if (FrameIndex >= GWarmupFrames)
+			{
+				OpenSamples.Add(OpenSeconds);
+				WriteSamples.Add(WriteSeconds);
+				CloseSamples.Add(CloseSeconds);
+				QuietSamples.Add(QuietSeconds);
+				BeginSamples.Add(BeginSeconds);
+				RetireSamples.Add(RetireSeconds);
+				FrameSamples.Add(OpenSeconds + WriteSeconds + CloseSeconds + QuietSeconds + BeginSeconds + RetireSeconds);
+			}
+		}
+		char Config[64];
+		snprintf(Config, sizeof(Config), "%d quiet seals", NumQuietSeals);
+		OpenSamples.PrintRow("QuietSeals", Config, "open");
+		WriteSamples.PrintRow("QuietSeals", Config, "writes");
+		CloseSamples.PrintRow("QuietSeals", Config, "close");
+		QuietSamples.PrintRow("QuietSeals", Config, "quiet seals");
+		BeginSamples.PrintRow("QuietSeals", Config, "apply + blend");
+		RetireSamples.PrintRow("QuietSeals", Config, "retire");
+		FrameSamples.PrintRow("QuietSeals", Config, "whole frame");
+		ReleaseHandles(Pipeline, Handles);
+		Pipeline.Exit();
+	}
+}
+
+namespace
+{
+	enum class ESealCaches : uint8
+	{
+		Warm,
+		Cold,
+	};
+
+	/** Writes through a buffer larger than the CPU caches: what runs next finds none of its memory in them */
+	void EvictCpuCaches()
+	{
+		static TArray<uint8> EvictionBuffer;
+		if (EvictionBuffer.IsEmpty())
+		{
+			EvictionBuffer.SetNumZeroed(128 * 1024 * 1024);
+		}
+		for (int32 Offset = 0; Offset < EvictionBuffer.Num(); Offset += PLATFORM_CACHE_LINE_SIZE)
+		{
+			++EvictionBuffer[Offset];
+		}
+	}
+
+	/** A frame as the game seals it: a first tick moving a few of 2000 six-component entities, sealed, then two seals that
+	 *  write nothing, at the frame's time, then a lock-step consumer frame. Cold: the caches are emptied before each quiet
+	 *  seal, as the frame's other work leaves them between two seals. */
+	void RunSpacedSealsCase(const ESealCaches Caches)
+	{
+		constexpr int32 NumEntities = 2000;
+		constexpr int32 NumMovedEntities = 16;
+		constexpr int32 NumFrames = 48;
+		FPerfPipeline Pipeline;
+		TArray<FPerfHandle> Handles;
+		Handles.Reserve(NumEntities);
+		Pipeline.BeginTick();
+		for (int32 EntityIndex = 0; EntityIndex < NumEntities; ++EntityIndex)
+		{
+			Handles.Add(SpawnFullEntity(Pipeline, double(EntityIndex)));
+		}
+		Pipeline.EndTick();
+		Pipeline.RenderExact();
+		Pipeline.GarbageCollect();
+
+		FPhaseSamples SealSamples, BeginSamples, RetireSamples;
+		for (int32 FrameIndex = 0; FrameIndex < NumFrames; ++FrameIndex)
+		{
+			Pipeline.BeginTick();
+			for (int32 MoveIndex = 0; MoveIndex < NumMovedEntities; ++MoveIndex)
+			{
+				FPerfTransformComponent Transform;
+				Transform.Matrix.M[3][0] = double(FrameIndex + MoveIndex);
+				Handles[(FrameIndex * NumMovedEntities + MoveIndex) % NumEntities].SetComponentData(MoveTemp(Transform));
+			}
+			Pipeline.Seal();
+			for (int32 SealIndex = 0; SealIndex < 2; ++SealIndex)
+			{
+				if (Caches == ESealCaches::Cold)
+				{
+					EvictCpuCaches();
+				}
+				const double SealSeconds = Pipeline.Seal();
+				if (FrameIndex >= GWarmupFrames)
+				{
+					SealSamples.Add(SealSeconds);
+				}
+			}
+			Pipeline.EndTick();
+			const double BeginSeconds = Pipeline.RenderExact();
+			const double RetireSeconds = Pipeline.GarbageCollect();
+			if (FrameIndex >= GWarmupFrames)
+			{
+				BeginSamples.Add(BeginSeconds);
+				RetireSamples.Add(RetireSeconds);
+			}
+		}
+		const char* const Config = Caches == ESealCaches::Cold ? "2 quiet seals, cold caches" : "2 quiet seals, warm caches";
+		SealSamples.PrintRow("QuietSeals", Config, "one quiet seal");
+		BeginSamples.PrintRow("QuietSeals", Config, "apply + blend");
+		RetireSamples.PrintRow("QuietSeals", Config, "retire");
+		ReleaseHandles(Pipeline, Handles);
+		Pipeline.Exit();
+	}
+}
+
+namespace
+{
+	/** A stream nothing writes anymore: 2000 six-component entities written once, then frames of three seals with nothing
+	 *  written and a lock-step consumer frame. Cold: the caches are emptied before the consumer's frame begins and before
+	 *  it ends. */
+	void RunIdleFramesCase(const ESealCaches Caches)
+	{
+		constexpr int32 NumEntities = 2000;
+		constexpr int32 NumFrames = 64;
+		FPerfPipeline Pipeline;
+		TArray<FPerfHandle> Handles;
+		Handles.Reserve(NumEntities);
+		Pipeline.BeginTick();
+		for (int32 EntityIndex = 0; EntityIndex < NumEntities; ++EntityIndex)
+		{
+			Handles.Add(SpawnFullEntity(Pipeline, double(EntityIndex)));
+		}
+		Pipeline.EndTick();
+		Pipeline.RenderExact();
+		Pipeline.GarbageCollect();
+
+		FPhaseSamples SealSamples, BeginSamples, EndSamples;
+		for (int32 FrameIndex = 0; FrameIndex < NumFrames; ++FrameIndex)
+		{
+			Pipeline.BeginTick();
+			const double SealSeconds = Pipeline.Seal() + Pipeline.Seal();
+			Pipeline.EndTick();
+			if (Caches == ESealCaches::Cold)
+			{
+				EvictCpuCaches();
+			}
+			const double BeginSeconds = Pipeline.RenderExact();
+			if (Caches == ESealCaches::Cold)
+			{
+				EvictCpuCaches();
+			}
+			const double EndSeconds = Pipeline.GarbageCollect();
+			if (FrameIndex >= 2 * GWarmupFrames)
+			{
+				SealSamples.Add(SealSeconds);
+				BeginSamples.Add(BeginSeconds);
+				EndSamples.Add(EndSeconds);
+			}
+		}
+		const char* const Config = Caches == ESealCaches::Cold ? "idle stream, cold caches" : "idle stream, warm caches";
+		SealSamples.PrintRow("QuietSeals", Config, "three seals");
+		BeginSamples.PrintRow("QuietSeals", Config, "consumer begin");
+		EndSamples.PrintRow("QuietSeals", Config, "consumer end");
+		ReleaseHandles(Pipeline, Handles);
+		Pipeline.Exit();
+	}
+}
+
+TEST_CASE("StateStreamPerf::QuietSeals", "[StateStream][Perf][.]")
+{
+	printf("\n-- QuietSeals: 100000 transforms all overwritten in a frame's first tick, then seals that write nothing, then a lock-step consumer"
+		" frame --\n");
+	printf("   quiet seals is all of them added up: an open and a close each\n");
+	printf("   Decision input: what the seals that write nothing add to the frame, against the tick that wrote\n");
+	for (const int32 NumQuietSeals : {0, 1, 10, 100})
+	{
+		RunQuietSealsCase(NumQuietSeals);
+	}
+
+	printf("   Then 2000 six-component entities, 16 moved in a frame's first tick, and two quiet seals (SealProducerTick), with the\n");
+	printf("   caches as the loop leaves them (warm) or emptied before each (cold), as a frame's other work leaves them in game\n");
+	for (const ESealCaches Caches : {ESealCaches::Warm, ESealCaches::Cold})
+	{
+		RunSpacedSealsCase(Caches);
+	}
+
+	printf("   Then the same entities written once and never again: frames of three seals and a lock-step consumer frame\n");
+	for (const ESealCaches Caches : {ESealCaches::Warm, ESealCaches::Cold})
+	{
+		RunIdleFramesCase(Caches);
+	}
+}
+
+namespace
+{
+	/** A stream beside the primitive one, in a pipeline's lane and read by its consumer: its entities hold two small components */
+	template<int32 Id>
+	struct TPerfSideStream
+	{
+		using FSideEntity = TPerfSideEntity<Id>;
+
+		TEntityStateStream<FSideEntity>* const StreamPtr = new TEntityStateStream<FSideEntity>();
+		TArray<TStateStreamHandle<FSideEntity>> Handles;
+
+		/** Before the lane's first tick opens */
+		void JoinPerfPipeline(FPerfPipeline& Pipeline)
+		{
+			Pipeline.Manager.RegisterStateStream<FTestProducerType>(StreamPtr);
+			Pipeline.Consumer->AddStateStream(StreamPtr);
+		}
+
+		void SpawnSideEntities(const int32 NumEntities)
+		{
+			for (int32 EntityIndex = 0; EntityIndex < NumEntities; ++EntityIndex)
+			{
+				Handles.Add(GetProducerProxy(*StreamPtr).AddEntityData(FSideEntity()));
+				Handles.Last().SetComponentData(FSmall0());
+				Handles.Last().SetComponentData(FSmall1());
+			}
+		}
+
+		/** The first NumEntities write their first NumComponents components */
+		void WriteSideEntities(const int32 NumEntities, const int32 NumComponents, const float Value)
+		{
+			for (int32 EntityIndex = 0; EntityIndex < NumEntities; ++EntityIndex)
+			{
+				FSmall0 First;
+				First.Value = Value;
+				Handles[EntityIndex].SetComponentData(MoveTemp(First));
+				if (NumComponents > 1)
+				{
+					FSmall1 Second;
+					Second.Value = Value;
+					Handles[EntityIndex].SetComponentData(MoveTemp(Second));
+				}
+			}
+		}
+
+		void ReleaseSideEntities()
+		{
+			for (TStateStreamHandle<FSideEntity>& Handle : Handles)
+			{
+				Handle.ReleaseEntityData();
+			}
+		}
+	};
+
+	/** A primitive's small component of index ComponentIndex (1 to 4) written */
+	void WritePrimitiveSmall(const FPerfHandle& Handle, const int32 ComponentIndex, const float Value)
+	{
+		switch (ComponentIndex)
+		{
+		case 1: { FSmall0 Small; Small.Value = Value; Handle.SetComponentData(MoveTemp(Small)); break; }
+		case 2: { FSmall1 Small; Small.Value = Value; Handle.SetComponentData(MoveTemp(Small)); break; }
+		case 3: { FSmall2 Small; Small.Value = Value; Handle.SetComponentData(MoveTemp(Small)); break; }
+		default: { FSmall3 Small; Small.Value = Value; Handle.SetComponentData(MoveTemp(Small)); break; }
+		}
+	}
+
+	/** The entry of a table of percentages that Roll, 0 to 99, falls in */
+	int32 PickPercentEntry(const TConstArrayView<int32> Percents, const int32 Roll)
+	{
+		int32 Total = 0;
+		for (int32 EntryIndex = 0; EntryIndex < Percents.Num(); ++EntryIndex)
+		{
+			Total += Percents[EntryIndex];
+			if (Roll < Total)
+			{
+				return EntryIndex;
+			}
+		}
+		return Percents.Num() - 1;
+	}
+
+	/** A row of a phase whose frames differ: its mean, which a capture's per-frame average compares to, before its median */
+	void PrintMeanRow(const char* Scenario, const char* Config, const char* Phase, TArray<double>& Seconds, const double SealsMean)
+	{
+		double Total = 0.0;
+		for (const double Sample : Seconds)
+		{
+			Total += Sample;
+		}
+		Seconds.Sort();
+		const int32 Count = Seconds.Num();
+		const double Mean = Total / double(Count);
+		printf("  %-22s | %-38s | %-16s | mean %9.4f | med %9.4f | p95 %9.4f | max %9.4f | %5.1f%% of the seals\n", Scenario, Config, Phase, Mean * 1000.0,
+			Seconds[Count / 2] * 1000.0, Seconds[Count * 95 / 100] * 1000.0, Seconds[Count - 1] * 1000.0, 100.0 * Mean / SealsMean);
+	}
+
+	/**
+	 * The frame of a replay capture on a low-spec console (2026-12), as its counters and its trace describe it. Seven streams in the
+	 * game's lane, one consumer in lock step, and three seals a frame, all at the frame's time:
+	 *  - the FX tick's, after the world tick: in some frames a burst of primitives released and spawned, and a light written;
+	 *  - the viewport's, after the end-of-frame updates: a few primitives moved, in few pages, the sky and a light written in some
+	 *    frames. The consumer's frame begins after it;
+	 *  - the end of frame's: in few frames, a few primitives moved again. The consumer's frame ends before it or after it, as the
+	 *    capture's render thread does: the ticks it lets go of retire at this seal, or at the next frame's first.
+	 * How many of a primitive's components each seal closes is drawn per frame from the capture's own distribution. Four streams are
+	 * never written. Cold: the caches are emptied before each seal and before the consumer's frame begins and ends, as the frame's
+	 * other work leaves them.
+	 */
+	void RunReplayFrameCase(const ESealCaches Caches, const int32 NumMeasuredFrames)
+	{
+		constexpr int32 NumStaticEntities = 20000;
+		constexpr int32 NumDynamicEntities = 4096;
+		constexpr int32 NumChurnEntities = 64;
+		constexpr int32 NumMoverPages = 8;
+		constexpr int32 NumPageMovers = 3;
+		constexpr int32 NumMovers = NumMoverPages * NumPageMovers;
+		constexpr int32 NumLateMovers = 4;
+		constexpr int32 NumLights = 64;
+		constexpr int32 NumWrittenLights = 2;
+		constexpr int32 NumQuietEntities = 4;
+		constexpr int32 NumWarmupFrames = 32;
+
+		// Percent of the capture's frames in which a seal closes 0, 1, 2... components of the primitive stream
+		static const int32 WorldTickComponents[] = { 44, 18, 10, 15, 12, 1 };
+		static const int32 ViewportComponents[] = { 0, 41, 34, 18, 5, 2 };
+
+		// Percent of the capture's frames with each of the other writes
+		constexpr int32 LateMovePercent = 13;
+		constexpr int32 SkyWritePercent = 56;
+		constexpr int32 ViewportLightPercent = 24;
+		constexpr int32 WorldLightPercent = 12;
+
+		// Percent of the frames whose consumer frame ends after the frame's last seal: what it lets go of then retires at the next
+		// frame's first seal. Set so the three seals keep the capture's shares of their sum.
+		constexpr int32 LateFramePercent = 35;
+
+		// The primitives a burst releases and spawns, in turn: 9 a frame on average, a quarter of them in a page kept sparse
+		static const int32 BurstSizes[] = { 8, 8, 12, 36 };
+
+		// How many of the movers write each component past the transform, which all of them write
+		static const int32 NumComponentMovers[] = { NumMovers, 10, 5, 5, 5 };
+
+		FPerfPipeline Pipeline;
+		TPerfSideStream<0> SkyStream;
+		TPerfSideStream<1> LightStream;
+		TPerfSideStream<2> FogStream;
+		TPerfSideStream<3> SkyLightStream;
+		TPerfSideStream<4> CloudStream;
+		TPerfSideStream<5> OtherStream;
+		const auto ForEachSide = [&SkyStream, &LightStream, &FogStream, &SkyLightStream, &CloudStream, &OtherStream](const auto& Function)
+		{
+			Function(SkyStream);
+			Function(LightStream);
+			Function(FogStream);
+			Function(SkyLightStream);
+			Function(CloudStream);
+			Function(OtherStream);
+		};
+		struct FSealedStream
+		{
+			IProducerProxy* ProducerProxy = nullptr;
+			TFunction<uint32()> FindNewestIndex;
+		};
+		TArray<FSealedStream, TInlineAllocator<8>> SealedStreams;
+		SealedStreams.Add(FSealedStream{&Pipeline.StateStream.GetProducerProxy(), [&Pipeline]()
+		{
+			return Pipeline.Game().GetProducerTick<EComponentTickType::Newest>()->TickIndex;
+		}});
+		ForEachSide([&Pipeline, &SealedStreams](auto& SideStream)
+		{
+			SideStream.JoinPerfPipeline(Pipeline);
+			SealedStreams.Add(FSealedStream{&SideStream.StreamPtr->GetProducerProxy(), [&SideStream]()
+			{
+				return GetProducerProxy(*SideStream.StreamPtr).template GetProducerTick<EComponentTickType::Newest>()->TickIndex;
+			}});
+		});
+
+		// Static primitives, then the dynamic ones in value pages of their own, the last of them released and spawned in bursts
+		TArray<FPerfHandle> Handles;
+		Handles.Reserve(NumStaticEntities + NumDynamicEntities + NumChurnEntities);
+		Pipeline.BeginTick();
+		for (int32 EntityIndex = 0; EntityIndex < NumStaticEntities; ++EntityIndex)
+		{
+			Handles.Add(SpawnPrimitiveEntity(Pipeline, EEntityMobility::Static, double(EntityIndex)));
+		}
+		for (int32 EntityIndex = 0; EntityIndex < NumDynamicEntities + NumChurnEntities; ++EntityIndex)
+		{
+			Handles.Add(SpawnPrimitiveEntity(Pipeline, EEntityMobility::Dynamic, double(EntityIndex)));
+		}
+		SkyStream.SpawnSideEntities(1);
+		LightStream.SpawnSideEntities(NumLights);
+		FogStream.SpawnSideEntities(NumQuietEntities);
+		SkyLightStream.SpawnSideEntities(NumQuietEntities);
+		CloudStream.SpawnSideEntities(NumQuietEntities);
+		OtherStream.SpawnSideEntities(NumQuietEntities);
+		Pipeline.Seal();
+		Pipeline.RenderExact();
+		Pipeline.GarbageCollect();
+
+		// The movers: a few entities of a few pages spread over the dynamic ones
+		TArray<int32, TInlineAllocator<NumMovers>> MoverIndices;
+		for (int32 PageIndex = 0; PageIndex < NumMoverPages; ++PageIndex)
+		{
+			const int32 FirstPageEntity = NumStaticEntities + PageIndex * (NumDynamicEntities / NumMoverPages);
+			for (int32 MoverIndex = 0; MoverIndex < NumPageMovers; ++MoverIndex)
+			{
+				MoverIndices.Add(FirstPageEntity + 1 + MoverIndex * 20);
+			}
+		}
+
+		// A seal, its seconds, the streams it worked on and the counts of the ticks it published. The caches are emptied after the
+		// streams were asked.
+		FTickCloseCounts MeasuredCounts;
+		FTickCloseCounts UnmeasuredCounts;
+		int32 NumMeasuredStreams = 0;
+		int32 NumMeasuredTicks = 0;
+		bool bIsMeasured = false;
+		const auto SealCountedTick = [&Pipeline, &SealedStreams, &MeasuredCounts, &UnmeasuredCounts, &NumMeasuredStreams, &NumMeasuredTicks, &bIsMeasured, Caches]()
+		{
+			TArray<uint32, TInlineAllocator<8>> NewestIndices;
+			int32 NumWorkedStreams = 0;
+			for (const FSealedStream& SealedStream : SealedStreams)
+			{
+				NewestIndices.Add(SealedStream.FindNewestIndex());
+				NumWorkedStreams += SealedStream.ProducerProxy->HasSealWork(Pipeline.TickTime()) ? 1 : 0;
+			}
+			if (Caches == ESealCaches::Cold)
+			{
+				EvictCpuCaches();
+			}
+			const double SealSeconds = Pipeline.Seal();
+			for (int32 StreamIndex = 0; StreamIndex < SealedStreams.Num(); ++StreamIndex)
+			{
+				if (SealedStreams[StreamIndex].FindNewestIndex() != NewestIndices[StreamIndex])
+				{
+					SealedStreams[StreamIndex].ProducerProxy->AccumulateCloseCounts(bIsMeasured ? MeasuredCounts : UnmeasuredCounts);
+					NumMeasuredTicks += bIsMeasured ? 1 : 0;
+				}
+			}
+			NumMeasuredStreams += bIsMeasured ? NumWorkedStreams : 0;
+			return SealSeconds;
+		};
+
+		TArray<double> FxSealSeconds, ViewportSealSeconds, EndSealSeconds, AllSealSeconds, BeginSeconds, EndSeconds;
+		FRandomStream Random(4321);
+		const int32 FirstChurnEntity = NumStaticEntities + NumDynamicEntities;
+		int32 BurstIndex = 0;
+		int32 ChurnCursor = 0;
+		double WriteCounter = 0.0;
+		for (int32 FrameIndex = 0; FrameIndex < NumWarmupFrames + NumMeasuredFrames; ++FrameIndex)
+		{
+			bIsMeasured = FrameIndex >= NumWarmupFrames;
+			++Pipeline.Frame;
+
+			// The world tick: a burst of primitives released and spawned, each writing as many components as the seal closes
+			const int32 NumWorldComponents = PickPercentEntry(MakeArrayView(WorldTickComponents), Random.RandRange(0, 99));
+			if (NumWorldComponents > 0)
+			{
+				const int32 BurstSize = BurstSizes[BurstIndex++ % UE_ARRAY_COUNT(BurstSizes)];
+				for (int32 SpawnIndex = 0; SpawnIndex < BurstSize; ++SpawnIndex)
+				{
+					FPerfHandle& Handle = Handles[FirstChurnEntity + (ChurnCursor++ % NumChurnEntities)];
+					Handle.ReleaseEntityData();
+					Handle = Pipeline.Game().AddEntityData(FPerfEntity(), 0 /*SourceTypeId*/, EEntityMobility::Dynamic);
+					MovePrimitiveEntity(Handle, WriteCounter += 1.0);
+					for (int32 ComponentIndex = 1; ComponentIndex < NumWorldComponents; ++ComponentIndex)
+					{
+						WritePrimitiveSmall(Handle, ComponentIndex, float(WriteCounter));
+					}
+				}
+			}
+			if (Random.RandRange(0, 99) < WorldLightPercent)
+			{
+				LightStream.WriteSideEntities(NumWrittenLights, 1, float(WriteCounter += 1.0));
+			}
+			const double FxSeconds = SealCountedTick();
+
+			// The end-of-frame updates: the movers, then the sky and a light in some frames
+			const int32 NumViewportComponents = PickPercentEntry(MakeArrayView(ViewportComponents), Random.RandRange(0, 99));
+			for (int32 ComponentIndex = 0; ComponentIndex < NumViewportComponents; ++ComponentIndex)
+			{
+				for (int32 MoverIndex = 0; MoverIndex < NumComponentMovers[ComponentIndex]; ++MoverIndex)
+				{
+					const FPerfHandle& Handle = Handles[MoverIndices[MoverIndex]];
+					if (ComponentIndex == 0)
+					{
+						MovePrimitiveEntity(Handle, WriteCounter += 1.0);
+					}
+					else
+					{
+						WritePrimitiveSmall(Handle, ComponentIndex, float(WriteCounter += 1.0));
+					}
+				}
+			}
+			if (Random.RandRange(0, 99) < SkyWritePercent)
+			{
+				SkyStream.WriteSideEntities(1, 2, float(WriteCounter += 1.0));
+			}
+			if (Random.RandRange(0, 99) < ViewportLightPercent)
+			{
+				LightStream.WriteSideEntities(NumWrittenLights, 1, float(WriteCounter += 1.0));
+			}
+			const double ViewportSeconds = SealCountedTick();
+
+			// The consumer's frame, in lock step
+			if (Caches == ESealCaches::Cold)
+			{
+				EvictCpuCaches();
+			}
+			const double FrameBeginSeconds = Pipeline.RenderExact();
+			const auto EndConsumerFrame = [&Pipeline, Caches]()
+			{
+				if (Caches == ESealCaches::Cold)
+				{
+					EvictCpuCaches();
+				}
+				return Pipeline.GarbageCollect();
+			};
+			const bool bEndsLate = Random.RandRange(0, 99) < LateFramePercent;
+			double FrameEndSeconds = bEndsLate ? 0.0 : EndConsumerFrame();
+
+			// The end of the frame: a few movers again, in few frames
+			if (Random.RandRange(0, 99) < LateMovePercent)
+			{
+				for (int32 MoverIndex = NumMovers - NumLateMovers; MoverIndex < NumMovers; ++MoverIndex)
+				{
+					const FPerfHandle& Handle = Handles[MoverIndices[MoverIndex]];
+					MovePrimitiveEntity(Handle, WriteCounter += 1.0);
+					WritePrimitiveSmall(Handle, 1, float(WriteCounter));
+				}
+			}
+			const double EndFrameSeconds = SealCountedTick();
+			if (bEndsLate)
+			{
+				FrameEndSeconds = EndConsumerFrame();
+			}
+
+			if (bIsMeasured)
+			{
+				FxSealSeconds.Add(FxSeconds);
+				ViewportSealSeconds.Add(ViewportSeconds);
+				EndSealSeconds.Add(EndFrameSeconds);
+				AllSealSeconds.Add(FxSeconds + ViewportSeconds + EndFrameSeconds);
+				BeginSeconds.Add(FrameBeginSeconds);
+				EndSeconds.Add(FrameEndSeconds);
+			}
+		}
+
+		double SealsMean = 0.0;
+		for (const double Sample : AllSealSeconds)
+		{
+			SealsMean += Sample / double(NumMeasuredFrames);
+		}
+		const char* const Config = Caches == ESealCaches::Cold ? "cold caches" : "warm caches";
+		PrintMeanRow("ReplayFrame", Config, "seal 1 FX tick", FxSealSeconds, SealsMean);
+		PrintMeanRow("ReplayFrame", Config, "seal 2 viewport", ViewportSealSeconds, SealsMean);
+		PrintMeanRow("ReplayFrame", Config, "seal 3 end frame", EndSealSeconds, SealsMean);
+		PrintMeanRow("ReplayFrame", Config, "three seals", AllSealSeconds, SealsMean);
+		PrintMeanRow("ReplayFrame", Config, "consumer begin", BeginSeconds, SealsMean);
+		PrintMeanRow("ReplayFrame", Config, "consumer end", EndSeconds, SealsMean);
+
+		const double PerFrame = 1.0 / double(NumMeasuredFrames);
+		printf("  %-22s | %-38s | per frame: %.1f of 21 stream seals with work, %.1f ticks published | values: %.1f written on %.1f pages, %.1f moved to dense blocks"
+			" | entities: %.1f created, %.1f deleted | %d ticks retained at most\n",
+			"ReplayFrame", Config, NumMeasuredStreams * PerFrame, NumMeasuredTicks * PerFrame, MeasuredCounts.NumWrittenValues * PerFrame, MeasuredCounts.NumListedPages * PerFrame,
+			MeasuredCounts.NumCloseValues * PerFrame, MeasuredCounts.NumCreatedEntities * PerFrame, MeasuredCounts.NumDeletedEntities * PerFrame,
+			MeasuredCounts.MaxRetainedTicks);
+
+		for (FPerfHandle& Handle : Handles)
+		{
+			Handle.ReleaseEntityData();
+		}
+		ForEachSide([](auto& SideStream)
+		{
+			SideStream.ReleaseSideEntities();
+		});
+		Pipeline.EndTick();
+		Pipeline.Exit();
+	}
+}
+
+TEST_CASE("StateStreamPerf::ReplayFrame", "[StateStream][Perf][.]")
+{
+	printf("\n-- ReplayFrame: the frame of a replay capture on a low-spec console. Seven streams, three seals a frame and one consumer frame in lock"
+		" step, over 24160 primitive-like entities and 81 entities of six other streams --\n");
+	printf("   The capture, per frame: 59 values written on 18 pages, 44 of them moved to dense blocks, 9 entities created and 9 deleted;"
+		" the seals take 37%%, 34%% and 30%% of their sum, and the consumer's frame 44%% of it (30%% to begin, 15%% to end)\n");
+	printf("   Decision input: whether the rows keep those proportions, so that a change measured here says something of the capture\n");
+	constexpr int32 NumMeasuredFrames = 256;
+	for (const ESealCaches Caches : {ESealCaches::Warm, ESealCaches::Cold})
+	{
+		RunReplayFrameCase(Caches, NumMeasuredFrames);
+	}
+}
+
+// Run by name only: it takes minutes, so it carries none of the tags a run of the other cases names
+TEST_CASE("StateStreamPerf::ReplayFrameProfile", "[Profile][.]")
+{
+	printf("\n-- ReplayFrameProfile: the frames of ReplayFrame, for a sampling profiler --\n");
+	printf("   The warm frames run first, then the cold ones: a seal takes a few microseconds, so each part runs the frames it takes for"
+		" the seals to hold about a second of samples. Emptying the caches takes most of the cold part's time.\n");
+	constexpr int32 NumWarmFrames = 60000;
+	constexpr int32 NumColdFrames = 5000;
+	RunReplayFrameCase(ESealCaches::Warm, NumWarmFrames);
+	RunReplayFrameCase(ESealCaches::Cold, NumColdFrames);
+}
+
+namespace
+{
+	/** The writes of the dense rows with no stream under them: every transform assigned in a plain array. One array written again
+	 *  every frame, or two in turn, as any store must that keeps the last tick's values readable while the next one is written.
+	 *  Every value is read back twice between two frames, as the dense rows' walks read them. */
+	void RunDenseWriteFloorCase(const EPerfWriters Writers, const int32 NumArrays)
+	{
+		check(NumArrays == 1 || NumArrays == 2);
+		TArray<FPerfPrimitiveTransformComponent> Arrays[2];
+		Arrays[0].SetNum(NumDenseEntities);
+		if (NumArrays == 2)
+		{
+			Arrays[1].SetNum(NumDenseEntities);
+		}
+
+		FPhaseSamples WriteSamples;
+		double Checksum = 0.0;
+		for (int32 FrameIndex = 0; FrameIndex <= LastDenseFrameIndex; ++FrameIndex)
+		{
+			TArray<FPerfPrimitiveTransformComponent>& Values = Arrays[NumArrays == 2 ? (FrameIndex & 1) : 0];
+			const double Position = double(FrameIndex);
+			const double WriteSeconds = FPerfPipeline::Time([&Values, Position, Writers]
+			{
+				if (Writers == EPerfWriters::GameThread)
+				{
+					for (int32 EntityIndex = 0; EntityIndex < NumDenseEntities; ++EntityIndex)
+					{
+						SetPrimitiveTransform(Values[EntityIndex], Position + EntityIndex);
+					}
+				}
+				else
+				{
+					ParallelFor(NumDenseEntities, [&Values, Position](const int32 EntityIndex)
+					{
+						SetPrimitiveTransform(Values[EntityIndex], Position + EntityIndex);
+					});
+				}
+			});
+			for (int32 ReadIndex = 0; ReadIndex < 2; ++ReadIndex)
+			{
+				for (const FPerfPrimitiveTransformComponent& Value : Values)
+				{
+					Checksum += ReadPerfValue(Value);
+				}
+			}
+			if (FrameIndex >= GWarmupFrames)
+			{
+				WriteSamples.Add(WriteSeconds);
+			}
+		}
+		CHECK(Checksum != 0.0);
+
+		char Config[64];
+		snprintf(Config, sizeof(Config), "plain array%s, %s", NumArrays > 1 ? "s, two in turn" : "", Writers == EPerfWriters::GameThread ? "1 writer" : "workers");
+		WriteSamples.PrintRow("WriteFloor", Config, "writes");
+	}
+}
+
+TEST_CASE("StateStreamPerf::WriteFloor", "[StateStream][Perf][.]")
+{
+	printf("\n-- WriteFloor: 100000 transforms (%d bytes each) all overwritten every tick: into plain arrays, then through the stream"
+		" (its DenseValues rows) --\n", int32(sizeof(FPerfPrimitiveTransformComponent)));
+	printf("   Decision input: how far the stream's writes are from assigning the same values in an array\n");
+	const bool bStartedTaskGraph = !FTaskGraphInterface::IsRunning();
+	if (bStartedTaskGraph)
+	{
+		InitTaskGraph(true /*bMultiThreaded*/);
+	}
+	for (const EPerfWriters Writers : {EPerfWriters::GameThread, EPerfWriters::Workers})
+	{
+		RunDenseWriteFloorCase(Writers, 1);
+		RunDenseWriteFloorCase(Writers, 2);
+		RunDenseValuesCase(Writers);
+	}
+	if (bStartedTaskGraph)
+	{
+		CleanupTaskGraph();
+	}
+}
+
+namespace
+{
+	/** How the entities of the lookup rows came to hold their values */
+	enum class EPerfLookupFill : uint8
+	{
+		/** All spawned in one tick, a quarter of them moved every frame after */
+		Movers,
+
+		/** Two spawned per tick, never written again: a page takes 32 ticks to fill */
+		Trickle,
+	};
+
+	constexpr int32 NumLookupEntities = 8192;
+	constexpr int32 NumLookupMovers = NumLookupEntities / 4;
+	constexpr int32 NumLookupFrames = 64;
+
+	/** The order the lookups visit the entities in: shuffled, as a consumer reading the entities of its own lists does */
+	TArray<int32> MakeLookupOrder()
+	{
+		TArray<int32> LookupOrder;
+		LookupOrder.Reserve(NumLookupEntities);
+		for (int32 OrderIndex = 0; OrderIndex < NumLookupEntities; ++OrderIndex)
+		{
+			LookupOrder.Add(OrderIndex);
+		}
+		FRandomStream Random(4321);
+		for (int32 OrderIndex = 0; OrderIndex < NumLookupEntities - 1; ++OrderIndex)
+		{
+			LookupOrder.Swap(OrderIndex, Random.RandRange(OrderIndex, NumLookupEntities - 1));
+		}
+		return LookupOrder;
+	}
+
+	void PrintLookupRows(const char* Config, FPhaseSamples& LookupSamples, FPhaseSamples& ValidWalkSamples)
+	{
+		LookupSamples.Seconds.Sort();
+		const double MedianSeconds = LookupSamples.Seconds[LookupSamples.Seconds.Num() / 2];
+		LookupSamples.PrintRow("EntityLookups", Config, "lookups");
+		ValidWalkSamples.PrintRow("EntityLookups", Config, "valid walk");
+		printf("  %-22s | %-38s | %.1f ns per lookup\n", "EntityLookups", Config, MedianSeconds * 1.0e9 / double(NumLookupEntities));
+	}
+
+	/** Every entity's transform looked up one at a time on the consumer, in shuffled order, then walked */
+	void RunEntityLookupCase(const EPerfLookupFill Fill)
+	{
+		FPerfPipeline Pipeline;
+		TArray<FPerfHandle> Handles;
+		Handles.Reserve(NumLookupEntities);
+		const int32 NumSpawnTicks = Fill == EPerfLookupFill::Movers ? 1 : NumLookupEntities / 2;
+		for (int32 TickIndex = 0; TickIndex < NumSpawnTicks; ++TickIndex)
+		{
+			Pipeline.BeginTick();
+			for (int32 SpawnIndex = 0; SpawnIndex < NumLookupEntities / NumSpawnTicks; ++SpawnIndex)
+			{
+				FPerfHandle& Handle = Handles.Add_GetRef(Pipeline.Game().AddEntityData(FPerfEntity()));
+				MovePrimitiveEntity(Handle, double(Handles.Num()));
+			}
+			Pipeline.EndTick();
+			Pipeline.RenderExact();
+			Pipeline.GarbageCollect();
+		}
+
+		const TArray<int32> LookupOrder = MakeLookupOrder();
+		FPhaseSamples LookupSamples, ValidWalkSamples;
+		double Checksum = 0.0;
+		for (int32 FrameIndex = 0; FrameIndex < GWarmupFrames + NumLookupFrames; ++FrameIndex)
+		{
+			Pipeline.BeginTick();
+			for (int32 MoverIndex = 0; Fill == EPerfLookupFill::Movers && MoverIndex < NumLookupMovers; ++MoverIndex)
+			{
+				MovePrimitiveEntity(Handles[LookupOrder[MoverIndex]], double(FrameIndex + MoverIndex));
+			}
+			Pipeline.EndTick();
+			Pipeline.RenderExact();
+			const double LookupSeconds = FPerfPipeline::Time([&Pipeline, &Handles, &LookupOrder, &Checksum]
+			{
+				const Private::TEntityConsumerProxy<FPerfEntity>& Render = Pipeline.Render();
+				for (const int32 HandleIndex : LookupOrder)
+				{
+					Checksum += ReadPerfValue(Render.GetComponentData<FPerfPrimitiveTransformComponent>(Handles[HandleIndex].GetEntityIndex()));
+				}
+			});
+			int32 NumValidVisits = 0;
+			const double ValidWalkSeconds = WalkProductionComponents<FPerfPrimitiveTransformComponent>(Pipeline, EPerfWalk::Valid, Checksum, NumValidVisits);
+			Pipeline.GarbageCollect();
+			CHECK_EQUAL(NumValidVisits, NumLookupEntities);
+			if (FrameIndex >= GWarmupFrames)
+			{
+				LookupSamples.Add(LookupSeconds);
+				ValidWalkSamples.Add(ValidWalkSeconds);
+			}
+		}
+		CHECK(Checksum != 0.0);
+		PrintLookupRows(Fill == EPerfLookupFill::Movers ? "one spawn tick, movers" : "two spawned per tick", LookupSamples, ValidWalkSamples);
+		ReleaseHandles(Pipeline, Handles);
+		Pipeline.Exit();
+	}
+}
+
+TEST_CASE("StateStreamPerf::EntityLookups", "[StateStream][Perf][.]")
+{
+	printf("\n-- EntityLookups: %d transforms looked up one entity at a time on the consumer, in shuffled order, then walked --\n", NumLookupEntities);
+	printf("   One spawn tick, movers: a quarter of the entities rewritten every frame, so a page lists two blocks. Two spawned per tick: never written"
+		" again, so a page filled over 32 ticks lists 32 blocks\n");
+	printf("   Decision input: what a page listing many blocks costs a lookup and a walk, against a page listing few\n");
+	for (const EPerfLookupFill Fill : {EPerfLookupFill::Movers, EPerfLookupFill::Trickle})
+	{
+		RunEntityLookupCase(Fill);
 	}
 }

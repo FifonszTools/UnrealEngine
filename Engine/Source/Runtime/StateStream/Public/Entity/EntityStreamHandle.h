@@ -157,7 +157,7 @@ namespace UE::StateStream
 		template<TFixedString PayloadName, typename ConsumerType, typename... AllArgs>
 		void EnqueueQuerySystem(AllArgs&&... Args) const;
 
-		/** Check if this thread wrote a component in the open producer tick. Consumer code asks the consumer
+		/** Check if the open producer tick wrote a component, on whichever thread. Consumer code asks the consumer
 		 *  instead: it sees the consumed window, not the tick being built. */
 		template<typename ComponentType>
 		bool IsComponentDirty() const;

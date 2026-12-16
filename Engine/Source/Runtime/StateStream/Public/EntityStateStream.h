@@ -2,6 +2,8 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #pragma once
 
+#include <atomic>
+
 #include "StateStreamInterface.h"
 #include "StateStreamMath.h"
 #include "StateStreamCreator.h"
@@ -26,7 +28,6 @@ namespace UE::StateStream
 #include "Containers/BitArrayTable.h"
 #include "Entity/EntityStreamHandle.h"
 #include "Entity/EntityTickUpdates.h"
-#include "Entity/WriterTickData.h"
 #include "Entity/EntityDataStore.h"
 #include "Entity/TickComponentState.h"
 #include "Entity/ProducerComponentState.h"
@@ -164,6 +165,11 @@ namespace UE::StateStream
 
 		/** One consumer proxy per consumer type, each interpolating for its own consumer */
 		Private::TPublishOncePtr<Private::TEntityConsumerProxy<EntityType>> ConsumerProxies[Private::MaxConsumerTypes];
+
+		/** The slots of ConsumerProxies in use: one past the highest consumer type a proxy was made for. Raised before the proxy
+		 *  shows in its slot, so a walk of the slots below it misses no proxy. Few consumer types read a stream, and the
+		 *  producer walks them at every seal. */
+		std::atomic<uint32> NumProxySlots = 0;
 	};
 
 	template<typename EntityType>
@@ -201,7 +207,8 @@ namespace UE::StateStream
 	{
 		int32 SlowestConsumerTypeId = INDEX_NONE;
 		uint32 ConsumedTickIndex = MAX_uint32;
-		for (uint32 ConsumerTypeId = 0; ConsumerTypeId < Private::MaxConsumerTypes; ++ConsumerTypeId)
+		const uint32 NumSlots = NumProxySlots.load(std::memory_order_acquire);
+		for (uint32 ConsumerTypeId = 0; ConsumerTypeId < NumSlots; ++ConsumerTypeId)
 		{
 			const Private::TEntityConsumerProxy<EntityType>* Proxy = ConsumerProxies[ConsumerTypeId].Get();
 			if (Proxy && !Proxy->IsDropped())
@@ -355,6 +362,12 @@ namespace UE::StateStream
 		{
 			return *Proxy;
 		}
+
+		// The slots in use cover the proxy before it shows in its slot (see NumProxySlots)
+		uint32 NumSlots = NumProxySlots.load(std::memory_order_relaxed);
+		while (NumSlots <= ConsumerTypeId && !NumProxySlots.compare_exchange_weak(NumSlots, ConsumerTypeId + 1, std::memory_order_release, std::memory_order_relaxed))
+		{
+		}
 		return *ConsumerProxy.PublishOrGet(MakeUnique<Private::TEntityConsumerProxy<EntityType>>(*this, ConsumerTypeId));
 	}
 
@@ -363,9 +376,10 @@ namespace UE::StateStream
 	{
 		uint32 ConsumedTickIndex = MAX_uint32;
 		bool bHasConsumerProxy = false;
-		for (const Private::TPublishOncePtr<Private::TEntityConsumerProxy<EntityType>>& ConsumerProxy : ConsumerProxies)
+		const uint32 NumSlots = NumProxySlots.load(std::memory_order_acquire);
+		for (uint32 ConsumerTypeId = 0; ConsumerTypeId < NumSlots; ++ConsumerTypeId)
 		{
-			if (const Private::TEntityConsumerProxy<EntityType>* Proxy = ConsumerProxy.Get())
+			if (const Private::TEntityConsumerProxy<EntityType>* Proxy = ConsumerProxies[ConsumerTypeId].Get())
 			{
 				bHasConsumerProxy = true;
 				if (!Proxy->IsDropped())

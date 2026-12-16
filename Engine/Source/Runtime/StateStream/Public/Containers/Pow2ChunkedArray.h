@@ -136,9 +136,8 @@ public:
 	/** Destruct every element and free every bucket. NOT thread-safe. */
 	inline void Reset();
 
-	/** Destruct every element. Keeps the buckets they filled plus the next one, so a refill of about the same
-	 *  size allocates nothing, and frees the rest, so one large fill is not held for good (pooled per-tick lists).
-	 *  NOT thread-safe. */
+	/** Destruct every element and keep every bucket, so a refill allocates nothing: for a list emptied and filled again
+	 *  each tick. NOT thread-safe. */
 	inline void ResetKeepingCapacity();
 
 	/** Number of elements the allocated buckets hold */
@@ -251,7 +250,7 @@ T* FPow2ChunkedArray<T, InlineBuckets>::GetSlotPtr(uint32 Index)
 template<typename T, uint32 InlineBuckets>
 void FPow2ChunkedArray<T, InlineBuckets>::Reset()
 {
-	// Visit every bucket, not only those covering Size: ResetKeepingCapacity keeps one past them
+	// Visit every bucket, not only those covering Size: ResetKeepingCapacity keeps them all
 	uint32 Left = Size;
 	for (uint32 BucketIndex=0; BucketIndex < BucketCount; ++BucketIndex)
 	{
@@ -288,19 +287,6 @@ void FPow2ChunkedArray<T, InlineBuckets>::ResetKeepingCapacity()
 		for (uint32 Index = 0; Index < NumElements; ++Index)
 		{
 			GetSlotPtr(Index)->~T();
-		}
-	}
-	std::atomic<void*>* const Table = BucketTable.load(std::memory_order_relaxed);
-	const uint32 FirstFreedBucket = NumElements ? GetBucketIndex(NumElements - 1) + 2 : 1;
-	for (uint32 BucketIndex = FirstFreedBucket; BucketIndex < BucketCount; ++BucketIndex)
-	{
-		if (BucketIndex < InlineBuckets)
-		{
-			FMemory::Free(InlineSlots[BucketIndex].exchange(nullptr, std::memory_order_relaxed));
-		}
-		else if (Table)
-		{
-			FMemory::Free(Table[BucketIndex - InlineBuckets].exchange(nullptr, std::memory_order_relaxed));
 		}
 	}
 	Size = 0;

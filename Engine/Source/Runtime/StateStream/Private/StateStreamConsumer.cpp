@@ -7,44 +7,45 @@
 #include "Math/UnrealMathUtility.h"
 #include "Misc/Optional.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "ProfilingDebugging/CsvProfiler.h"
 #include "StateStreamDebugRenderer.h"
 #include "StateStreamInterface.h"
 #include "StateStreamManager.h"
 
 namespace UE::StateStream
 {
-	void FConsumerFrameTime::PublishLaneTime(uint32 LaneId, TConstArrayView<FPublishedProducerTick> Batch)
+	void FConsumerFrameTime::PublishLaneTime(uint32 LaneId, StateStreamTime LaneTime)
 	{
-		// A batch held for a late consumer can mix closes, so it only reaches as far as its oldest tick.
-		TOptional<StateStreamTime> BatchTime;
-		for (const FPublishedProducerTick& Published : Batch)
-		{
-			if (Published.Tick)
-			{
-				BatchTime = BatchTime.IsSet() ? FMath::Min(BatchTime.GetValue(), Published.Tick->TickTime) : Published.Tick->TickTime;
-			}
-		}
-
-		if (!BatchTime.IsSet())
-		{
-			return;
-		}
-
 		UE::TUniqueLock Lock(LaneTimesLock);
-		LaneTimes.Add(LaneId, BatchTime.GetValue());
+		LaneTimes.Add(LaneId, LaneTime);
+		RetargetPublishedTime();
+	}
 
-		StateStreamTime Target = BatchTime.GetValue();
-		for (const TPair<uint32, StateStreamTime>& LaneTime : LaneTimes)
-		{
-			Target = FMath::Min(Target, LaneTime.Value);
-		}
-		PublishedTime.store(Target, std::memory_order_relaxed);
+	bool FConsumerFrameTime::IsTimePublished(StateStreamTime Time)
+	{
+		UE::TUniqueLock Lock(LaneTimesLock);
+		return LaneTimes.IsEmpty() || Time <= PublishedTime.load(std::memory_order_relaxed);
 	}
 
 	void FConsumerFrameTime::RemoveLane(uint32 LaneId)
 	{
 		UE::TUniqueLock Lock(LaneTimesLock);
-		LaneTimes.Remove(LaneId);
+
+		// The lane may be the one that held the target back. With none left, the target stays: no lane says how far a frame may go.
+		if (LaneTimes.Remove(LaneId) > 0 && !LaneTimes.IsEmpty())
+		{
+			RetargetPublishedTime();
+		}
+	}
+
+	void FConsumerFrameTime::RetargetPublishedTime()
+	{
+		StateStreamTime Target = TNumericLimits<StateStreamTime>::Max();
+		for (const TPair<uint32, StateStreamTime>& LaneTime : LaneTimes)
+		{
+			Target = FMath::Min(Target, LaneTime.Value);
+		}
+		PublishedTime.store(Target, std::memory_order_relaxed);
 	}
 
 	FStateStreamConsumer::FStateStreamConsumer(TSharedPtr<FStateStreamManager, ESPMode::ThreadSafe> InManager, uint32 InConsumerTypeId)
@@ -147,13 +148,16 @@ namespace UE::StateStream
 		}
 	}
 
-	void FStateStreamConsumer::PublishProducerTicks(uint32 LaneId, TArray<FPublishedProducerTick>&& Batch)
+	void FStateStreamConsumer::PublishProducerTicks(uint32 LaneId, StateStreamTime LaneTime, TArray<FPublishedProducerTick>&& Batch)
 	{
 		// Retargeted under the lock that queues the batch: BeginConsumerFrame reads the target before taking the
 		// batches, so it never sees a target ahead of them.
 		UE::TUniqueLock Lock(PendingBatchesLock);
-		FrameTime->PublishLaneTime(LaneId, Batch);
-		PendingBatches.Add(FPendingBatch{LaneId, MoveTemp(Batch)});
+		FrameTime->PublishLaneTime(LaneId, LaneTime);
+		if (!Batch.IsEmpty())
+		{
+			PendingBatches.Add(FPendingBatch{LaneId, MoveTemp(Batch)});
+		}
 	}
 
 	void FStateStreamConsumer::RequestInterpolationTime(StateStreamTime Time)
@@ -210,6 +214,11 @@ namespace UE::StateStream
 
 		InterpolationTime = RequestedTime.Get(FrameTime->PublishedTime.load(std::memory_order_relaxed));
 
+		// Checked before the batches are taken, which hold at least what the published time says. A stream with nothing new
+		// publishes no tick, so its own newest tick's time says nothing of how far the frame may go.
+		checkf(InterpolationTime == TNumericLimits<StateStreamTime>::Max() || FrameTime->IsTimePublished(InterpolationTime),
+			TEXT("Game tick not yet published to be used by interpolation"));
+
 		// Interpolation reads the valid tick these batches publish. Apply outside the lock so a producer
 		// closing a tick never waits on this frame.
 		TArray<FPendingBatch> Batches;
@@ -235,6 +244,7 @@ namespace UE::StateStream
 	void FStateStreamConsumer::BeginConsumerFrame()
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(StateStream::BeginConsumerFrame);
+		CSV_SCOPED_TIMING_STAT(StateStream, ConsumerBegin);
 		OpenConsumerFrame();
 
 		TRACE_CPUPROFILER_EVENT_SCOPE(StateStream::InterpolateFrameData);
@@ -259,6 +269,7 @@ namespace UE::StateStream
 	void FStateStreamConsumer::EndConsumerFrame()
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(StateStream::EndConsumerFrame);
+		CSV_SCOPED_TIMING_STAT(StateStream, ConsumerEnd);
 		CheckConsumerThread(TEXT("EndConsumerFrame"));
 
 		// Runs after every reader of the frame, which the caller orders (see TEntityConsumerProxy::GarbageCollectData).

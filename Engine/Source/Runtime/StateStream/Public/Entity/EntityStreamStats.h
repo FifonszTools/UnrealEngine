@@ -64,9 +64,6 @@ namespace UE::StateStream::Private
 		/** Bytes the producer holds */
 		FStreamMemoryStats ProducerMemory;
 
-		/** Ticks pooled for reuse */
-		int32 NumPooledTicks = 0;
-
 		/** Filled only while the stream's details are expanded */
 		TArray<FComponentRow> ComponentRows;
 	};
@@ -76,6 +73,12 @@ namespace UE::StateStream::Private
 	class FEntityStreamStats
 	{
 	public:
+		/** Whether a draw asked for a snapshot since the last one was built: the request stays. Any thread. */
+		bool HasSnapshotRequest() const
+		{
+			return bSnapshotRequested.load(std::memory_order_relaxed);
+		}
+
 		/** Whether a draw asked for a snapshot since the last one was built. Producer thread. */
 		FORCEINLINE bool TakeSnapshotRequest()
 		{

@@ -20,6 +20,23 @@ struct FIndexedBitWord
 	uint64 WordBits = 0;
 };
 
+/** One bit of a word that several threads raise bits in and one thread takes whole: what they leave that thread to do, by
+ *  index. Unbound, raising it does nothing. */
+struct FSharedWordBit
+{
+	/** Raises the bit. Any thread: one load when it is raised already. */
+	FORCEINLINE void RaiseWordBit() const
+	{
+		if (BitWord && (BitWord->load(std::memory_order_relaxed) & BitMask) == 0)
+		{
+			BitWord->fetch_or(BitMask, std::memory_order_relaxed);
+		}
+	}
+
+	std::atomic<uint64>* BitWord = nullptr;
+	uint64 BitMask = 0;
+};
+
 /** Grow-safe, pointer-stable bitset. Words never move, so lock-free readers stay valid while the owner grows
  *  it; the caller serializes growth (PadToNum, ClearAllBits). SetWordBit and ClearWordBit are atomic per word; the
  *  *SingleWriter functions use plain stores, for a bitset with one writer. A per-word summary lets iteration skip
@@ -99,12 +116,6 @@ public:
 
 	/** Clear Bits from one word, and the word's summary bit when it empties. Single writer. */
 	FORCEINLINE void ClearWordBitsSingleWriter(int32 WordIndex, uint64 Bits);
-
-	/** A published word, null past them: a reader of bits of the same word looks it up once */
-	FORCEINLINE const std::atomic<uint64>* FindWord(const int32 WordIndex) const
-	{
-		return (WordIndex >= 0 && WordIndex < GetNumWords()) ? &Words[static_cast<uint32>(WordIndex)] : nullptr;
-	}
 
 	/** Sets (bSetBits) or clears bits of a single-writer array through a word held aside, written back when a bit of another
 	 *  word comes: runs of mostly ascending indices cost one memory update per word instead of one per bit. The array reads

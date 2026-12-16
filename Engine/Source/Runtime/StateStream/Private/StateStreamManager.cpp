@@ -8,6 +8,7 @@
 #include "Async/UniqueLock.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
+#include "Math/UnrealMathUtility.h"
 #include "UObject/NameTypes.h"
 
 #include <atomic>
@@ -89,10 +90,9 @@ static TAutoConsoleVariable<int32> CVarDebugEntityIndex(
 static TAutoConsoleVariable<int32> CVarLogPageCloses(
 	TEXT("r.StateStream.LogPageCloses"),
 	0,
-	TEXT("Log the pages each producer close lists, narrowed to one entity type by r.StateStream.DebugEntityName.\n")
+	TEXT("Log what each producer close does, narrowed to one entity type by r.StateStream.DebugEntityName.\n")
 	TEXT("0: no log\n")
-	TEXT("1: per component closed, its pages listed and written, its entities written per page, its bases rebuilt and values carried\n")
-	TEXT("2: also per page listed, its partition (source type, mobility), its counts, and what the close did with its base\n"),
+	TEXT("1: per component closed, its pages changed and written, its values written, added and moved to dense blocks\n"),
 	ECVF_Default
 );
 
@@ -125,9 +125,9 @@ int32 GetDebugEntityIndex()
 	return CVarDebugEntityIndex.GetValueOnAnyThread();
 }
 
-int32 GetLogPageCloses()
+bool ShouldLogPageCloses()
 {
-	return CVarLogPageCloses.GetValueOnAnyThread();
+	return CVarLogPageCloses.GetValueOnAnyThread() != 0;
 }
 
 void FStateStreamManager::ClaimProducerLane(uint32 LaneId, UE::StateStream::FStateStreamProducer& Producer)
@@ -166,7 +166,8 @@ static void JoinConsumerStreams(uint32 LaneId, Private::FStateStreamLane& Lane, 
 	}
 	if (!NewestTicks.IsEmpty())
 	{
-		Consumer.PublishProducerTicks(LaneId, MoveTemp(NewestTicks));
+		// At the lane's time, not the ticks': a stream with nothing new since its newest tick holds as that tick left it
+		Consumer.PublishProducerTicks(LaneId, Lane.SealedTime.GetValue(), MoveTemp(NewestTicks));
 	}
 }
 
@@ -429,7 +430,7 @@ bool FStateStreamManager::FindStreamLaneId(uint32 StreamId, uint32& OutLaneId) c
 	return Private::FStateStreamCreator::FindDeclaredLaneId(StreamId, OutLaneId);
 }
 
-void FStateStreamManager::OpenLaneTick(uint32 LaneId)
+void FStateStreamManager::OpenLaneTick(uint32 LaneId, TConstArrayView<IStateStream*> ReclaimedStreams)
 {
 	check(LaneId < Private::MaxLanes);
 
@@ -443,7 +444,7 @@ void FStateStreamManager::OpenLaneTick(uint32 LaneId)
 
 	// Under the lock a consumer proxy attaches under: an attached proxy holds back every tick until it took its first ones
 	// in, so no retirement unlinks the chain its first frame walks
-	for (IStateStream* Stream : Lane.StateStreams)
+	for (IStateStream* Stream : ReclaimedStreams)
 	{
 		Stream->GetProducerProxy().ReclaimRetiredTicks();
 	}
@@ -479,14 +480,14 @@ bool FStateStreamManager::HaveConsumersReachedLatestTick()
 	return true;
 }
 
-void FStateStreamManager::CheckRetainedTicks(uint32 LaneId)
+void FStateStreamManager::CheckRetainedTicks(uint32 LaneId, TConstArrayView<IStateStream*> CheckedStreams)
 {
 	check(LaneId < Private::MaxLanes);
 
 	Private::FStateStreamLane& Lane = Lanes[LaneId];
 	IStateStream* StalledStream = nullptr;
 	int32 StalledConsumerTypeId = INDEX_NONE;
-	for (IStateStream* Stream : Lane.StateStreams)
+	for (IStateStream* Stream : CheckedStreams)
 	{
 		IProducerProxy& ProducerProxy = Stream->GetProducerProxy();
 		while (ProducerProxy.HoldsManyTicks())
@@ -539,13 +540,16 @@ void FStateStreamManager::CheckRetainedTicks(uint32 LaneId)
 	}
 }
 
-void FStateStreamManager::CloseLaneTick(uint32 LaneId, TArray<UE::StateStream::FPublishedProducerTick>&& Batch)
+void FStateStreamManager::CloseLaneTick(uint32 LaneId, StateStreamTime Time, TConstArrayView<UE::StateStream::FPublishedProducerTick> Batch)
 {
 	check(LaneId < Private::MaxLanes);
 
 	Private::FStateStreamLane& Lane = Lanes[LaneId];
 
-	if (Batch.IsEmpty())
+	// A close with nothing to publish, at the time of the last one, tells the consumers nothing. One at another time tells them
+	// the lane's streams hold as they are up to it. The producer's thread is the only writer of the lane's time.
+	const bool bMovesTime = !Lane.SealedTime.IsSet() || Lane.SealedTime.GetValue() != Time;
+	if (Batch.IsEmpty() && !bMovesTime)
 	{
 		return;
 	}
@@ -553,11 +557,21 @@ void FStateStreamManager::CloseLaneTick(uint32 LaneId, TArray<UE::StateStream::F
 	// Held across the hand-off rather than just the pointer read: releasing it in between would leave
 	// a window for the consumer to be destroyed after it was chosen but before it is called.
 	UE::TUniqueLock Lock(Lane.ConsumerLock);
+	if (bMovesTime)
+	{
+		// The lane's first close starts at its own time
+		Lane.StartTime = Lane.SealedTime.Get(Time);
+		Lane.SealedTime = Time;
+	}
 
 	// Kept for consumers joining later, e.g. across a scene recreate. Only the newest tick per stream, since
 	// a consumer walks back through the chain for the rest.
 	for (const UE::StateStream::FPublishedProducerTick& Published : Batch)
 	{
+		// The streams closed now began to change at the time the lane was at before, set here, before a consumer sees the
+		// tick. Never later than the tick's own time: after a clock gone back, the tick starts a timeline.
+		Published.Tick->StartTime = FMath::Min(Lane.StartTime, Time);
+
 		UE::StateStream::FPublishedProducerTick* Newest = Lane.NewestTicks.FindByPredicate(
 			[&Published](const UE::StateStream::FPublishedProducerTick& Entry) { return Entry.Stream == Published.Stream; });
 		if (Newest)
@@ -570,44 +584,51 @@ void FStateStreamManager::CloseLaneTick(uint32 LaneId, TArray<UE::StateStream::F
 		}
 	}
 
-	// Each consumer gets only the streams it reads, still in the lane's order.
+	// Each consumer gets only the streams it reads.
 	struct FDestinationBatch
 	{
 		UE::StateStream::FStateStreamConsumer* Consumer = nullptr;
 		TArray<UE::StateStream::FPublishedProducerTick> Ticks;
 	};
 	TArray<FDestinationBatch, TInlineAllocator<4>> DestinationBatches;
-	for (const UE::StateStream::FPublishedProducerTick& Published : Batch)
+
+	// A new time is told to every consumer of the lane, also one none of whose streams is in Batch: its batch is empty
+	for (const Private::FStreamSubscription& Subscription : Lane.Subscriptions)
 	{
-		for (const Private::FStreamSubscription& Subscription : Lane.Subscriptions)
+		const UE::StateStream::FPublishedProducerTick* const Published = Batch.FindByPredicate(
+			[&Subscription](const UE::StateStream::FPublishedProducerTick& Entry) { return Entry.Stream == Subscription.Stream; });
+		if (!Published && !bMovesTime)
 		{
-			if (Subscription.Stream != Published.Stream)
+			continue;
+		}
+
+		// A reservation can overlap the consumer still holding the stream, e.g. across a scene recreate. Both get
+		// the tick: the holder keeps reading until it releases, and the reserver must not start its claim behind.
+		UE::StateStream::FStateStreamConsumer* const Destinations[] = { Subscription.Consumer,
+			Subscription.ReservedConsumer != Subscription.Consumer ? Subscription.ReservedConsumer : nullptr };
+		for (UE::StateStream::FStateStreamConsumer* Destination : Destinations)
+		{
+			if (!Destination)
 			{
 				continue;
 			}
-			// A reservation can overlap the consumer still holding the stream, e.g. across a scene recreate. Both get
-			// the tick: the holder keeps reading until it releases, and the reserver must not start its claim behind.
-			UE::StateStream::FStateStreamConsumer* const Destinations[] = { Subscription.Consumer,
-				Subscription.ReservedConsumer != Subscription.Consumer ? Subscription.ReservedConsumer : nullptr };
-			for (UE::StateStream::FStateStreamConsumer* Destination : Destinations)
+			FDestinationBatch* DestinationBatch = DestinationBatches.FindByPredicate(
+				[Destination](const FDestinationBatch& Entry) { return Entry.Consumer == Destination; });
+			if (!DestinationBatch)
 			{
-				if (!Destination)
-				{
-					continue;
-				}
-				FDestinationBatch* DestinationBatch = DestinationBatches.FindByPredicate(
-					[Destination](const FDestinationBatch& Entry) { return Entry.Consumer == Destination; });
-				if (!DestinationBatch)
-				{
-					DestinationBatch = &DestinationBatches.Add_GetRef(FDestinationBatch{Destination});
-				}
-				DestinationBatch->Ticks.Add(Published);
+				// The consumer keeps its ticks past this call: one allocation, with room for the lane's whole batch
+				DestinationBatch = &DestinationBatches.Add_GetRef(FDestinationBatch{Destination});
+				DestinationBatch->Ticks.Reserve(Batch.Num());
+			}
+			if (Published)
+			{
+				DestinationBatch->Ticks.Add(*Published);
 			}
 		}
 	}
 	for (FDestinationBatch& DestinationBatch : DestinationBatches)
 	{
-		DestinationBatch.Consumer->PublishProducerTicks(LaneId, MoveTemp(DestinationBatch.Ticks));
+		DestinationBatch.Consumer->PublishProducerTicks(LaneId, Time, MoveTemp(DestinationBatch.Ticks));
 	}
 }
 

@@ -45,9 +45,9 @@ UE_API uint64 GetDebugEntityNameId();
  *  index filtering. Driven by r.StateStream.DebugEntityIndex. */
 UE_API int32 GetDebugEntityIndex();
 
-/** How much a producer close logs of its pages, for r.StateStream.LogPageCloses: 0 nothing, 1 a line per component closed,
- *  2 also a line per page listed. Narrowed to one entity type by r.StateStream.DebugEntityName. */
-UE_API int32 GetLogPageCloses();
+/** Whether a producer close logs a line per component closed, for r.StateStream.LogPageCloses. Narrowed to one entity type
+ *  by r.StateStream.DebugEntityName. */
+UE_API bool ShouldLogPageCloses();
 
 /** Owns the lanes and their state streams, which it creates as consumers subscribe to them. Producers and
  *  consumers hold it shared; there is one per world. */
@@ -59,22 +59,24 @@ public:
 	
 	/** Open this lane's tick. Lane state only - the producer ticks its own streams (see
 	 *  FStateStreamProducer::BeginProducerTick), the same way a consumer drives its own - except for the streams
-	 *  consumers created off the producer's timeline, which the producer adopts here, and the retired ticks, reclaimed here
-	 *  under the consumer lock (see IProducerProxy::ReclaimRetiredTicks). */
-	UE_API void OpenLaneTick(uint32 LaneId);
+	 *  consumers created off the producer's timeline, which the producer adopts here, and the retired ticks of
+	 *  ReclaimedStreams, reclaimed here under the consumer lock (see IProducerProxy::ReclaimRetiredTicks). */
+	UE_API void OpenLaneTick(uint32 LaneId, TConstArrayView<IStateStream*> ReclaimedStreams);
 
-	/** For each of the lane's streams holding many ticks (see IProducerProxy::HoldsManyTicks), what holds them:
+	/** For each of CheckedStreams, the lane's streams about to close, holding many ticks (see IProducerProxy::HoldsManyTicks), what holds them:
 	 *  - no consumer proxy: the stream retires them, a first consumer starts from a join tick;
 	 *  - a consumer type with no consumer left (its scene gone): its proxy lets go of them, and a consumer claiming it later
 	 *    starts from a join tick;
 	 *  - a subscribed consumer that stopped collecting: the ticks are kept, however many, and a warning is logged, again
 	 *    each time they double, then once it caught up.
 	 *  Producer thread, before the lane's close. */
-	UE_API void CheckRetainedTicks(uint32 LaneId);
+	UE_API void CheckRetainedTicks(uint32 LaneId, TConstArrayView<IStateStream*> CheckedStreams);
 
-	/** Close this lane's tick and hand each consumer the part of Batch on the streams it reads, under
-	 *  ConsumerLock so none can be destroyed between being chosen and being called. */
-	UE_API void CloseLaneTick(uint32 LaneId, TArray<UE::StateStream::FPublishedProducerTick>&& Batch);
+	/** Close this lane's tick at Time and hand each consumer the part of Batch on the streams it reads, in an array of its
+	 *  own to keep, under ConsumerLock so none can be destroyed between being chosen and being called. Every consumer of
+	 *  the lane is told a new Time, also with none of its streams in Batch: a stream with nothing new publishes no tick,
+	 *  and holds as it is up to that time. */
+	UE_API void CloseLaneTick(uint32 LaneId, StateStreamTime Time, TConstArrayView<UE::StateStream::FPublishedProducerTick> Batch);
 
 	/** Bind a producer to its lane, and release it again. Asserts the lane is not already claimed. */
 	UE_API void ClaimProducerLane(uint32 LaneId, UE::StateStream::FStateStreamProducer& Producer);

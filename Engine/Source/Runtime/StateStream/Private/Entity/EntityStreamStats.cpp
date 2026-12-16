@@ -33,13 +33,13 @@ namespace UE::StateStream::Private
 		// Ticks comes from the live counter, the rest from the snapshot, at most one producer tick old. The component rows' Memory
 		// adds up to Components.
 		TStringBuilder<256> EntityLine;
-		EntityLine.Appendf(TEXT("%s [%s]  Entities: %d (+%d removed)  |  Components: %d  |  Ticks: %d (+%d pooled)  |  Memory: Entities = %s  |  Components = %s  |  Overhead = %s  |  Total = %s"),
+		EntityLine.Appendf(TEXT("%s [%s]  Entities: %d (+%d removed)  |  Components: %d  |  Ticks: %d  |  Memory: Entities = %s  |  Components = %s  |  Overhead = %s  |  Total = %s"),
 			bExpanded ? TEXT("-") : TEXT("+"),
 			StreamName,
 			Snapshot.NumLiveEntities,
 			Snapshot.NumRemovedEntities,
 			Snapshot.NumComponents,
-			NumTicks, Snapshot.NumPooledTicks,
+			NumTicks,
 			*IStateStreamDebugRenderer::FormatMemorySize(StreamMemory.EntityBytes),
 			*IStateStreamDebugRenderer::FormatMemorySize(StreamMemory.ComponentBytes),
 			*IStateStreamDebugRenderer::FormatMemorySize(StreamMemory.OverheadBytes),
@@ -68,7 +68,7 @@ namespace UE::StateStream::Private
 				break;
 			}
 
-			// Memory: the component's whole cost, its value blocks, the producer's tables and ticks for it, and the consumers' stores
+			// Memory: the component's whole cost, its value blocks, the producer's lists and ticks for it, and the consumers' stores
 			const FEntityStreamSnapshot::FComponentRow& Row = Snapshot.ComponentRows[RowIndex];
 			const FString RowValues[] = {
 				Row.Name,

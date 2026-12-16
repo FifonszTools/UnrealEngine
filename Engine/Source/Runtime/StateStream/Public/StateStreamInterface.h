@@ -23,15 +23,54 @@ namespace Private
 class FStateStreamTick : public UE::Private::FQueryableRefCountedObject
 {
 public:
+	/** Whether no blend leads to this tick: it is the first of a timeline, closed by its lane's first close or at a time
+	 *  the lane's clock went back to (an editor tool rewinding its world's time). A consumer never blends across it, and a
+	 *  time before it lands on it. */
+	bool StartsNewTimeline() const
+	{
+		return StartTime >= TickTime;
+	}
+
 	/** Time the producer closed this tick at, which interpolation targets */
 	StateStreamTime TickTime = 0;
 
+	/** The time its lane was at before TickTime: the stream showed the tick before this one until then, and a blend toward
+	 *  this tick starts there. A stream publishes no tick at a time it has nothing new for, so this is later than the time
+	 *  of the tick before when the stream went quiet in between. The ticks several closes of one frame publish share it.
+	 *  TickTime itself for a tick that starts a timeline. Set by the lane as it publishes the tick. */
+	StateStreamTime StartTime = 0;
+
 	/** Monotonic index of this tick within its stream */
 	uint32 TickIndex = 0;
+};
 
-	/** Closed at a time earlier than the tick before it (the producer's clock went back): a consumer never blends across it, and
-	 *  a time before it lands on it */
-	bool bRewindsClock = false;
+/** What closing a tick did, summed over the streams of a lane for the stats. A quiet stream's tick wrote no value and created,
+ *  deleted or tagged no entity: it holds nothing. */
+struct FTickCloseCounts
+{
+	/** Streams closed, and those of them whose tick wrote no value and created, deleted or tagged no entity */
+	int32 NumStreams = 0;
+	int32 NumQuietStreams = 0;
+
+	/** The quiet streams that published no tick: closed at their newest tick's time, theirs showed a consumer nothing new */
+	int32 NumSkippedStreams = 0;
+
+	/** Entities the ticks created and deleted */
+	int32 NumCreatedEntities = 0;
+	int32 NumDeletedEntities = 0;
+
+	/** Value pages the ticks list: those written, and those deleted entities' values were taken out of */
+	int32 NumListedPages = 0;
+
+	/** Values the ticks wrote */
+	int32 NumWrittenValues = 0;
+
+	/** Values the closes moved to dense blocks, those of the pages written by a few entities, or copied out of
+	 *  a block left holding a value no entity reads anymore */
+	int32 NumCloseValues = 0;
+
+	/** The most closed ticks a stream retains */
+	int32 MaxRetainedTicks = 0;
 };
 
 /** Producer side of one state stream: the tick boundaries its lane's producer drives. */
@@ -41,8 +80,16 @@ public:
 	/** Open the tick that writes land in */
 	virtual void OpenCurrentTick() = 0;
 
-	/** Close the current tick, stamped with Time. Returns it type-erased for publication (no RenderCore needed), or null if the stream publishes none. */
+	/** Close the current tick, stamped with Time. Returns it type-erased for publication (no RenderCore needed), or null if the stream publishes
+	 *  none: the next open then goes on with the tick. */
 	virtual TRefCountPtr<FStateStreamTick> CloseCurrentTick(StateStreamTime Time) = 0;
+
+	/** Whether a seal at Time (see FStateStreamProducer::SealProducerTick) has anything to do on the stream: a tick to close and publish,
+	 *  or something to free as the next one opens. A stream with none keeps its tick open across the seal, untouched. Producer thread. */
+	virtual bool HasSealWork(StateStreamTime Time) const
+	{
+		return true;
+	}
 
 	/** Free the ticks, entities and component data older than what the consumer still retains. Under the lane's consumer
 	 *  lock, which a consumer proxy attaches under: a new proxy's first frame walks the chain these unlink. */
@@ -60,6 +107,9 @@ public:
 	{
 		return 0;
 	}
+
+	/** Add to InOutCounts what the last close did. Producer thread, once a tick closed. */
+	virtual void AccumulateCloseCounts(FTickCloseCounts& InOutCounts) const {}
 
 	/** With no consumer proxy, the ticks are kept for a first consumer to read the stream from its first tick: retire every
 	 *  one but the newest instead, a consumer coming later starts from a join tick. Under the lane's consumer lock, which

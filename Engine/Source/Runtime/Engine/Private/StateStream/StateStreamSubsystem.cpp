@@ -51,7 +51,7 @@ void UStateStreamSubsystem::Deinitialize()
 	{
 		if (GameProducer && GameProducer->IsInTick())
 		{
-			GameProducer->EndProducerTick(World->GetTimeSeconds(), UE::StateStream::ETickCloseMode::Force);
+			GameProducer->EndProducerTick(World->GetTimeSeconds());
 		}
 	}
 
@@ -81,6 +81,8 @@ UE::StateStream::FProducerTickLock UStateStreamSubsystem::SubmitProducerTicks()
 	UWorld* World = GetWorld();
 	if (GameProducer && World)
 	{
+		// The whole seal, its waits included: StateStream/OpenTick and CloseTick are the producer's share of it
+		CSV_SCOPED_TIMING_STAT(StateStream, Seal);
 		CSV_CUSTOM_STAT(StateStream, SealsPerFrame, 1, ECsvCustomStatOp::Accumulate);
 
 		// Async end-of-frame updates write the tick from task threads (light transforms, render state recreation) while the
