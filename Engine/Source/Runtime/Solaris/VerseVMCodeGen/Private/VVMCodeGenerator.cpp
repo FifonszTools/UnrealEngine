@@ -4386,7 +4386,7 @@ public:
 			Emitter.Melt(ValueLocation, MeltedValue, AsValueOperand(ValueResult));
 
 			const bool bCheckIfVariableAllocationIsAllowed = ShouldCheckIfVariableAllocationIsAllowed(*BaseDataDefinition);
-			if (CVarUObjectLeniency.GetValueOnAnyThread())
+			if (GUObjectLeniency)
 			{
 				Emitter.InitializeVar(Location, Config.Context, Emitter.AllocateRegister(Location), IncomingToken, ObjectRegister, FieldName, MeltedValue, ValueDomainOperand, bCheckIfVariableAllocationIsAllowed);
 				Emitter.Move(Location, CreateFieldToken, IncomingToken);
@@ -5390,7 +5390,7 @@ public:
 				bIsCurrentlyCompilingConstructorBody);
 			CodeGenerator.Emitter.SetDefinitionLocation(GetLocation(Definition));
 			TOptional<FVmCodeGeneratorImpl> BlocksCodeGenerator;
-			if (!CVarUObjectLeniency.GetValueOnAnyThread())
+			if (!GUObjectLeniency)
 			{
 				if (Kind == VClass::EKind::Class)
 				{
@@ -5427,7 +5427,7 @@ public:
 				Attributes);
 			Constructor = &CodeGenerator.MakeProcedure();
 
-			if (!CVarUObjectLeniency.GetValueOnAnyThread())
+			if (!GUObjectLeniency)
 			{
 				if (Kind == VClass::EKind::Class)
 				{
@@ -5525,7 +5525,7 @@ public:
 			Suspension = ConstructorPlaceholder.SetValue(Config.Context, NewClass.GetConstructor());
 			V_DIE_IF(Suspension);
 
-			if (!CVarUObjectLeniency.GetValueOnAnyThread())
+			if (!GUObjectLeniency)
 			{
 				if (Kind == VClass::EKind::Class)
 				{
@@ -5599,7 +5599,7 @@ public:
 			Emitter.Unify(DefinitionLocation, NewArchetypeRegister, AsValueOperand(Outer->Lookup({&Definition, ESymbolEntryType::Archetype})));
 			Emitter.Unify(DefinitionLocation, ConstructorFunction, AsValueOperand(Outer->Lookup({&Definition, ESymbolEntryType::Constructor})));
 
-			if (!CVarUObjectLeniency.GetValueOnAnyThread())
+			if (!GUObjectLeniency)
 			{
 				if (Kind == VClass::EKind::Class)
 				{
@@ -5716,7 +5716,7 @@ public:
 			{
 				// Arguments of parametric types are not supported yet, so set to false (= unknown type) and hope it's not used
 				SymbolToResult.Bind(TypeVariable._TypeVariable->_ExplicitParam, CCodeResult(GlobalFalse()));
-				if (!CVarUObjectLeniency.GetValueOnAnyThread())
+				if (!GUObjectLeniency)
 				{
 					if (Kind == VClass::EKind::Class)
 					{
@@ -5733,7 +5733,7 @@ public:
 		Emitter.JumpIfDefaultSubObject(DefinitionLocation, Emitter.Self(), AfterConstructorLabel);
 
 		TOptional<FOpEmitter::FLabel> AfterBlocksLabel;
-		if (!CVarUObjectLeniency.GetValueOnAnyThread())
+		if (!GUObjectLeniency)
 		{
 			if (Kind == VClass::EKind::Class)
 			{
@@ -5817,7 +5817,7 @@ public:
 			{
 				uLang::CExprCodeBlock& CodeBlock = static_cast<uLang::CExprCodeBlock&>(*Member);
 
-				if (CVarUObjectLeniency.GetValueOnAnyThread())
+				if (GUObjectLeniency)
 				{
 					// Don't run blocks when constructing a CDO or rematerializing a persistent object.
 					FLocation MemberLocation = GetLocation(*Member);
@@ -5840,7 +5840,7 @@ public:
 			}
 		}
 
-		if (!CVarUObjectLeniency.GetValueOnAnyThread())
+		if (!GUObjectLeniency)
 		{
 			if (Kind == VClass::EKind::Class)
 			{
@@ -5998,7 +5998,7 @@ public:
 				Emitter.Melt(ValueLocation, MeltedValue, AsValueOperand(Value));
 
 				const bool bCheckIfVariableAllocationIsAllowed = ShouldCheckIfVariableAllocationIsAllowed(*BaseDataDefinition);
-				if (CVarUObjectLeniency.GetValueOnAnyThread())
+				if (GUObjectLeniency)
 				{
 					Emitter.InitializeVar(Location, Config.Context, Emitter.AllocateRegister(Location), IncomingToken, Emitter.Self(), Name, MeltedValue, ValueDomainOperand, bCheckIfVariableAllocationIsAllowed);
 					Emitter.Move(Location, CreateFieldToken, IncomingToken);
@@ -6799,7 +6799,7 @@ public:
 					Environment.Prepare({&Class, ESymbolEntryType::Constructor}, Constructor.Get(Config.Context));
 					Package.AddDefinition(Config.Context, VUniqueString::New(Config.Context, ConstructorDecoratedName(Class)), Constructor.Get(Config.Context));
 
-					if (!CVarUObjectLeniency.GetValueOnAnyThread())
+					if (!GUObjectLeniency)
 					{
 						if (Class.GetClassKind() == uLang::EClassKind::Class)
 						{

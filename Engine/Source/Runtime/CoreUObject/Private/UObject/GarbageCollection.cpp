@@ -4261,7 +4261,7 @@ AUTORTFM_DISABLE static FORCEINLINE void StopVerseGC(bool bPerformFullPurge)
 		Verse::FIOContext Context = Verse::FIOContextPromise{};
 		// A full purge promises that everything is collected when it returns, so it waits for the Verse cycle.
 		// Otherwise the next cycle or the exit purge waits (WaitForVersePostMarking).
-		const bool bConcurrentPostMarking = Verse::CVarConcurrentPostMarking.GetValueOnAnyThread() && !bPerformFullPurge;
+		const bool bConcurrentPostMarking = Verse::GConcurrentPostMarking && !bPerformFullPurge;
 		Verse::FHeap::ExternallySynchronouslyTerminateGC(Context);
 		if (!bConcurrentPostMarking)
 		{

@@ -9263,7 +9263,7 @@ AUTORTFM_DISABLE void RunTestScript(const CUTF8String& SourceFilePath, const boo
         Settings.bGenerateAutoRTFMBytecode = bGenerateAutoRTFMBytecode;
         Settings.Dialect = GState.Dialect;
 #if WITH_VERSE_VM
-        Settings.bUObjectLeniency = Verse::CVarUObjectLeniency.GetValueOnAnyThread();
+        Settings.bUObjectLeniency = Verse::GUObjectLeniency;
 #endif
         uLang::SBuildParams BuildParams{._Dialect = Settings.Dialect,
                                         ._bGenerateDigests = Settings.bGenerateDigests,
@@ -10523,7 +10523,7 @@ TOptional<EVerseTrue> IsUObject(const FVerseValue& Value)
 double GetCVarUObjectProbability()
 {
 #if WITH_VERSE_VM
-    return ::Verse::CVarUObjectProbability.GetValueOnAnyThread();
+    return ::Verse::GUObjectProbability;
 #else
     return 1.0;
 #endif

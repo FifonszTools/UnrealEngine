@@ -21,7 +21,7 @@ extern COREUOBJECT_API TAutoConsoleVariable<bool> CVarTraceSingleStep;
 extern COREUOBJECT_API TAutoConsoleVariable<bool> CVarDumpBytecode;
 extern COREUOBJECT_API TAutoConsoleVariable<bool> CVarDumpBytecodeAsCFG;
 extern COREUOBJECT_API TAutoConsoleVariable<int32> CVarHeapMinimumTrigger;
-extern COREUOBJECT_API TAutoConsoleVariable<bool> CVarConcurrentPostMarking;
+extern COREUOBJECT_API FAutoConsoleVariableRef CVarConcurrentPostMarking;
 namespace BytecodeRegisterAllocation
 {
 enum EBytecodeRegisterAllocation : int32
@@ -32,17 +32,17 @@ enum EBytecodeRegisterAllocation : int32
 };
 } // namespace BytecodeRegisterAllocation
 extern COREUOBJECT_API TAutoConsoleVariable<int32> CVarBytecodeRegisterAllocation;
-extern COREUOBJECT_API TAutoConsoleVariable<float> CVarUObjectProbability;
+extern COREUOBJECT_API FAutoConsoleVariableRef CVarUObjectProbability;
+extern COREUOBJECT_API FAutoConsoleVariableRef CVarUObjectLeniency;
 extern COREUOBJECT_API FRandomStream RandomUObjectProbability;
-extern COREUOBJECT_API TAutoConsoleVariable<bool> CVarUObjectLeniency;
-// The value of `CVarUObjectLeniency`, kept in sync by its change delegate. Read this on hot paths instead of the CVar,
-// whose `GetValueOnAnyThread` does a thread check on every read.  Only written by the CVar's change delegate (and once
-// at startup); set the CVar rather than assigning this.
-extern COREUOBJECT_API bool GUObjectLeniency;
 extern COREUOBJECT_API TAutoConsoleVariable<bool> CVarEnableVerseUnions;
 extern COREUOBJECT_API TAutoConsoleVariable<bool> CVarEnableReactiveProgramming;
 extern COREUOBJECT_API TAutoConsoleVariable<bool> CVarEnableFunctionReport;
+
 extern COREUOBJECT_API bool GAlwaysAllocateHeapFrames;
+extern COREUOBJECT_API bool GConcurrentPostMarking;
+extern COREUOBJECT_API bool GUObjectLeniency;
+extern COREUOBJECT_API float GUObjectProbability;
 extern COREUOBJECT_API TAutoConsoleVariable<int32> CVarSamplingProfilerIntervalUs;
 extern COREUOBJECT_API TAutoConsoleVariable<bool> CVarSamplingProfilerPreciseTiming;
 extern COREUOBJECT_API TAutoConsoleVariable<int32> CVarSamplingProfilerMinIntervalUs;

@@ -3593,7 +3593,7 @@ class AUTORTFM_DISABLE FInterpreter
 				// subset of code that uses native Verse interop.
 				if (!bNativeRepresentation)
 				{
-					const float UObjectProbability = CVarUObjectProbability.GetValueOnAnyThread();
+					const float UObjectProbability = GUObjectProbability;
 					bNativeRepresentation = UObjectProbability > 0.0f && (UObjectProbability > RandomUObjectProbability.FRand());
 				}
 			}

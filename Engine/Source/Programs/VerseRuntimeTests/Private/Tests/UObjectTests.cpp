@@ -263,7 +263,7 @@ void FVerseVMUObjectTestFixture::Define()
 
 	Describe("verse.UObjectLeniency", [this]() {
 		It("is mirrored into GUObjectLeniency when set", [this]() {
-			const bool bOriginal = Verse::CVarUObjectLeniency.GetValueOnAnyThread();
+			const bool bOriginal = Verse::CVarUObjectLeniency->GetBool();
 			TestEqual(TEXT("The mirror starts out equal to the CVar"), Verse::GUObjectLeniency, bOriginal);
 			Verse::CVarUObjectLeniency->Set(!bOriginal, ECVF_SetByCode);
 			TestEqual(TEXT("Setting the CVar updates the mirror"), Verse::GUObjectLeniency, !bOriginal);

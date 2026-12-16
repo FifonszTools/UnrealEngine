@@ -8163,7 +8163,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				}
 
 				VProcedure* CBlocks = nullptr;
-				if (!CVarUObjectLeniency.GetValueOnAnyThread())
+				if (!GUObjectLeniency)
 				{
 					FEmptyLocationOpEmitter Emitter(Context, 0, 0);
 					Emitter.Return(Emitter.AllocateConstant(GlobalFalse()));
@@ -8240,7 +8240,7 @@ void FVerseVMBytecodeTestFixture::Define()
 				}
 
 				VProcedure* DBlocks = nullptr;
-				if (!CVarUObjectLeniency.GetValueOnAnyThread())
+				if (!GUObjectLeniency)
 				{
 					FEmptyLocationOpEmitter Emitter(Context, 0, 0);
 					Emitter.Return(Emitter.AllocateConstant(GlobalFalse()));

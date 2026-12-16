@@ -27,29 +27,18 @@ TAutoConsoleVariable<bool> CVarTraceSingleStep(TEXT("verse.Trace.SingleStep"), f
 TAutoConsoleVariable<bool> CVarDumpBytecode(TEXT("verse.DumpBytecode"), false, TEXT("When true, dump bytecode of all functions."), ECVF_Default);
 TAutoConsoleVariable<bool> CVarDumpBytecodeAsCFG(TEXT("verse.DumpBytecodeAsCFG"), false, TEXT("When true, bytecode dumps as a CFG with liveness info.\n"), ECVF_Default);
 TAutoConsoleVariable<int32> CVarHeapMinimumTrigger(TEXT("verse.HeapMinimumTrigger"), 100 * 1024 * 1024, TEXT("Minimum trigger used by FHeap"), ECVF_Default);
-TAutoConsoleVariable<bool> CVarConcurrentPostMarking(TEXT("verse.ConcurrentPostMarking"), false, TEXT("When true, FrankenGC collections that aren't full purges don't wait for Verse census, destructors and sweep, which then run concurrently with the game thread."), ECVF_ReadOnly);
+bool GConcurrentPostMarking = false;
+FAutoConsoleVariableRef CVarConcurrentPostMarking(TEXT("verse.ConcurrentPostMarking"), GConcurrentPostMarking, TEXT("When true, FrankenGC collections that aren't full purges don't wait for Verse census, destructors and sweep, which then run concurrently with the game thread."), ECVF_ReadOnly);
 TAutoConsoleVariable<int32> CVarBytecodeRegisterAllocation(
 	TEXT("verse.BytecodeRegisterAllocation"),
 	static_cast<int32>(BytecodeRegisterAllocation::Off),
 	TEXT("When 2, run register allocation over bytecode.  When 1, still set register live ranges based on liveness.  Otherwise, set live ranges to entire procedure.\n"),
 	ECVF_Default);
-TAutoConsoleVariable<float> CVarUObjectProbability(TEXT("verse.UObjectProbablity"), 0.0f, TEXT("Probability (0.0..1.0) that we substitute VObjects with UObjects upon creation (for testing only)."), ECVF_Default);
+float GUObjectProbability = 0.0f;
+FAutoConsoleVariableRef CVarUObjectProbability(TEXT("verse.UObjectProbablity"), GUObjectProbability, TEXT("Probability (0.0..1.0) that we substitute VObjects with UObjects upon creation (for testing only)."), ECVF_Default);
 FRandomStream RandomUObjectProbability{42}; // Constant seed so sequence is deterministic
 bool GUObjectLeniency = false;
-TAutoConsoleVariable<bool> CVarUObjectLeniency(
-	TEXT("verse.UObjectLeniency"),
-	GUObjectLeniency,
-	TEXT("When true, UObject allocation is done without the effect token in the open (see SOL-8757)."),
-	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* Variable) {
-		GUObjectLeniency = Variable->GetBool();
-	}),
-	ECVF_Default);
-// The delegate is attached after the CVar registers, so a value applied during registration (one read from an ini or
-// the command line before this module's static initialization) doesn't reach it.  Sync once here.
-static const bool bUObjectLeniencyMirrorInitialized = [] {
-	GUObjectLeniency = CVarUObjectLeniency.GetValueOnAnyThread();
-	return true;
-}();
+FAutoConsoleVariableRef CVarUObjectLeniency(TEXT("verse.UObjectLeniency"), GUObjectLeniency, TEXT("When true, UObject allocation is done without the effect token in the open (see SOL-8757)."), ECVF_Default);
 TAutoConsoleVariable<bool> CVarEnableVerseUnions(TEXT("verse.EnableUnions"), false, TEXT("When true, the union macro is available to every Verse program compiled in this process, bypassing the epic-internal access check. VerseVM only."), ECVF_Default);
 TAutoConsoleVariable<bool> CVarEnableReactiveProgramming(TEXT("verse.EnableReactiveProgramming"), false, TEXT("When true, live variables and the await, when, upon and batch macros are available to every Verse program compiled in this process. VerseVM only. Off until reactive programming ships."), ECVF_Default);
 TAutoConsoleVariable<bool> CVarEnableFunctionReport(TEXT("verse.EnableFunctionReport"), true, TEXT("When false, codegen doesn't add functions to the Verse function report. Only affects code compiled afterwards."), ECVF_Default);

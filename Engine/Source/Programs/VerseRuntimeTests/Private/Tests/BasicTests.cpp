@@ -2981,7 +2981,7 @@ void FVerseVMBasicTestFixture::Define()
 				}
 
 				VProcedure* Blocks = nullptr;
-				if (!CVarUObjectLeniency.GetValueOnAnyThread())
+				if (!GUObjectLeniency)
 				{
 					FEmptyLocationOpEmitter Emitter(Context, 0, 0);
 					Emitter.Return(Emitter.AllocateConstant(GlobalFalse()));
@@ -3056,7 +3056,7 @@ void FVerseVMBasicTestFixture::Define()
 				}
 
 				VProcedure* Blocks = nullptr;
-				if (!CVarUObjectLeniency.GetValueOnAnyThread())
+				if (!GUObjectLeniency)
 				{
 					FEmptyLocationOpEmitter Emitter(Context, 0, 0);
 					Emitter.Return(Emitter.AllocateConstant(GlobalFalse()));

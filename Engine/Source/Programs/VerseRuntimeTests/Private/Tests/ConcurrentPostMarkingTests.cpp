@@ -186,7 +186,7 @@ void FVerseVMConcurrentPostMarkingTestFixture::Define()
 	BeforeEach([] {
 		// The suite may run with the CVar on. It picks a native struct's space when it is allocated,
 		// so no native struct may stay alive across a change: each test collects what it allocates before changing it back.
-		bSavedConcurrentPostMarking = CVarConcurrentPostMarking.GetValueOnAnyThread();
+		bSavedConcurrentPostMarking = GConcurrentPostMarking;
 		VerseRuntimeTestsCpp::EnterFrankenGCContext();
 		VerseRuntimeTestsCpp::ExitVMContext();
 	});
@@ -451,7 +451,7 @@ void FVerseVMConcurrentPostMarkingTestFixture::Define()
 	});
 
 	It("A native struct and its UScriptStruct collected together are destroyed once with the struct intact, and on the game thread with the CVar on", [this] {
-		const bool bSavedCVar = CVarConcurrentPostMarking.GetValueOnAnyThread();
+		const bool bSavedCVar = GConcurrentPostMarking;
 		for (const bool bConcurrentPostMarking : {false, true})
 		for (const bool bTimeSliced : {false, true})
 		{

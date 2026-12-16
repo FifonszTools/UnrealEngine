@@ -56,7 +56,7 @@ inline std::byte* VNativeStruct::AllocateCell(FAllocationContext Context, size_t
 	}
 	// Only the external controller destroys these during termination, while the UScriptStructs are intact, which lets the
 	// collector run its destructors concurrently with the game thread.
-	FSubspace* Space = CVarConcurrentPostMarking.GetValueOnAnyThread() ? FHeap::ExternalDestructorSpace : FHeap::DestructorSpace;
+	FSubspace* Space = GConcurrentPostMarking ? FHeap::ExternalDestructorSpace : FHeap::DestructorSpace;
 	return Context.Allocate(Space, ByteSize);
 }
 

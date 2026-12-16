@@ -2590,7 +2590,7 @@ void FExecutionResultTestFixture::Define()
 			});
 			It("destroys native structs once, and on the game thread with concurrent post-marking", [this] {
 #if WITH_VERSE_VM
-				const bool bSavedConcurrentPostMarking = Verse::CVarConcurrentPostMarking.GetValueOnAnyThread();
+				const bool bSavedConcurrentPostMarking = Verse::GConcurrentPostMarking;
 				for (const bool bConcurrentPostMarking : {false, true})
 				{
 					Verse::CVarConcurrentPostMarking->Set(bConcurrentPostMarking);

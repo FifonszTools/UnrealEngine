@@ -81,7 +81,7 @@ AUTORTFM_DISABLE inline VClass& MakeTestClass(FRunningContext Context, const TAr
 		nullptr, nullptr, NativeStruct ? VValue(NativeStruct) : VValue(), false,
 		VClass::EKind::Struct,
 		NativeStruct ? VClass::EFlags::NativeRepresentation : VClass::EFlags::None, VClass::EExtraFlags::None, {}, Archetype, Body,
-		CVarUObjectLeniency.GetValueOnAnyThread() ? nullptr : &Body);
+		GUObjectLeniency ? nullptr : &Body);
 }
 
 template <typename... ArgTypes>
