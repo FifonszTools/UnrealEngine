@@ -318,7 +318,11 @@ namespace
 		using namespace UE::Editor::DataStorage;
 
 		const TCHAR* Kind = TEXT("Unknown");
-		if (Storage.HasColumns<FVersePathKindDomainTag>(Row))
+		if (Storage.HasColumns<FVersePathKindRootTag>(Row))
+		{
+			Kind = TEXT("Root");
+		}
+		else if (Storage.HasColumns<FVersePathKindDomainTag>(Row))
 		{
 			Kind = TEXT("Domain");
 		}
@@ -363,6 +367,10 @@ namespace
 		if (Storage.HasColumns<FVersePathAccessAuthoredTag>(Row))
 		{
 			Tags += TEXT(" authored");
+		}
+		if (VersePathRowUtils::IsStubRow(Storage, Row))
+		{
+			Tags += TEXT(" stub");
 		}
 
 		FString Access;
@@ -426,8 +434,8 @@ namespace
 						Current = Storage->GetRelationObject(VersePathChildOf, Current);
 					}
 				}
-				Chain.Add(Row);
 				Algo::Reverse(Chain);
+				Chain.Add(Row);
 
 				FString RunningPath;
 				UE_LOGF(LogTedsVersePathRegistry, Log,
@@ -435,9 +443,20 @@ namespace
 
 				for (RowHandle R : Chain)
 				{
-					const FVersePathNameSegmentColumn* Seg = Storage->GetColumn<FVersePathNameSegmentColumn>(R);
-					RunningPath += TEXT("/");
-					RunningPath += Seg ? Seg->NameSegment.ToString() : TEXT("?");
+					// The root row's segment is the root path itself, so it starts the path rather than adding to it.
+					if (Storage->HasColumns<FVersePathKindRootTag>(R))
+					{
+						RunningPath = FString(VersePathRowUtils::RootVersePath);
+					}
+					else
+					{
+						const FVersePathNameSegmentColumn* Seg = Storage->GetColumn<FVersePathNameSegmentColumn>(R);
+						if (!RunningPath.EndsWith(TEXT("/")))
+						{
+							RunningPath += TEXT("/");
+						}
+						RunningPath += Seg ? Seg->NameSegment.ToString() : TEXT("?");
+					}
 
 					UE_LOGF(LogTedsVersePathRegistry, Log, "  row=%-20llu  %-50ls  %ls",
 						R.AsNumber(), *RunningPath, *FormatVersePathRowColumns(*Storage, R));
