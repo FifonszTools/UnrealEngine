@@ -11,6 +11,7 @@
 #include "Engine/World.h"
 #include "Math/UnrealMathUtility.h"
 #include "Retargeter/IKRetargeter.h"
+#include "RigMapperDefinition.h"
 #include "Tools/AnimationPreview/CharacterAnimationPreviewAnimInstance.h"
 #include "Tools/AnimationPreview/CharacterAnimationPreviewConfig.h"
 #include "Tools/AnimationPreview/CharacterAnimationPreviewDrivingActor.h"
@@ -42,6 +43,7 @@ bool UCharacterAnimationPreviewTool::Initialize(const FCharacterAnimationPreview
 	ToolName = InParams.ToolName;
 	PrimaryAnimation = nullptr;
 	SecondaryAnimation = nullptr;
+	FaceRigMapperDefinition = nullptr;
 	bIsPlaying = false;
 	bIsPaused = true;
 	bIsScrubbing = false;
@@ -95,6 +97,7 @@ void UCharacterAnimationPreviewTool::Shutdown()
 	PreviewAnimInstanceClass = nullptr;
 	PrimaryAnimation = nullptr;
 	SecondaryAnimation = nullptr;
+	FaceRigMapperDefinition = nullptr;
 	Super::Shutdown();
 }
 
@@ -182,6 +185,7 @@ void UCharacterAnimationPreviewTool::BindPreviewTarget()
 
 	ICharacterAnimationPreviewTarget::Execute_SetAnimationPreviewSource(PreviewTarget.GetObject(), DrivingActor->GetSkeletalMeshComponent(), Retargeter);
 	bIsPreviewTargetBound = true;
+	ApplyFaceRigMapperDefinition();
 
 	// The target may still reinitialize the source anim instance while binding, so push the state back afterwards.
 	if (UCharacterAnimationPreviewAnimInstance* PreviewInstance = GetPreviewAnimInstance())
@@ -228,6 +232,22 @@ void UCharacterAnimationPreviewTool::ApplyDrivingMeshOffset()
 	{
 		DrivingActor->SetActorRelativeLocation(DrivingMeshOffset);
 	}
+}
+
+void UCharacterAnimationPreviewTool::ApplyFaceRigMapperDefinition()
+{
+	if (bIsPreviewTargetBound && IsValid(PreviewTarget.GetObject()))
+	{
+		URigMapperDefinition* Definition = IsValid(FaceRigMapperDefinition) ? FaceRigMapperDefinition.Get() : nullptr;
+		ICharacterAnimationPreviewTarget::Execute_SetFaceRigMapperDefinition(PreviewTarget.GetObject(), Definition);
+	}
+}
+
+void UCharacterAnimationPreviewTool::SetFaceRigMapperDefinition(URigMapperDefinition* InDefinition)
+{
+	FaceRigMapperDefinition = InDefinition;
+	ApplyFaceRigMapperDefinition();
+	NotifyChanged();
 }
 
 void UCharacterAnimationPreviewTool::LogTransportCommand(const TCHAR* InCommand) const
@@ -522,6 +542,11 @@ void UCharacterAnimationPreviewTool::PostEditChangeProperty(FPropertyChangedEven
 	else if (PropertyName == GET_MEMBER_NAME_CHECKED(UCharacterAnimationPreviewTool, PlaybackSpeed))
 	{
 		SetAnimationPlayRate(PlaybackSpeed);
+	}
+	else if (PropertyName == GET_MEMBER_NAME_CHECKED(UCharacterAnimationPreviewTool, FaceRigMapperDefinition))
+	{
+		ApplyFaceRigMapperDefinition();
+		NotifyChanged();
 	}
 }
 #endif

@@ -64,6 +64,10 @@
 			"Enabled": true
 		},
 		{
+			"Name": "RigMapper",
+			"Enabled": true
+		},
+		{
 			"Name": "GeometryProcessing",
 			"Enabled": true
 		},

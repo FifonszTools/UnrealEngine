@@ -20,6 +20,7 @@ class UAnimSequenceBase;
 class UCharacterAnimationPreviewAnimInstance;
 class UCharacterAnimationPreviewConfig;
 class UIKRetargeter;
+class URigMapperDefinition;
 class UWorld;
 
 USTRUCT(BlueprintType)
@@ -87,6 +88,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CharacterEdit|Animation Preview")
 	UE_API void SetAnimation(UAnimSequenceBase* InPrimaryAnimation, UAnimSequenceBase* InSecondaryAnimation);
 
+	/** Overrides the RigMapper definition applied to the target's face post-process AnimBP (null = passthrough). */
+	UFUNCTION(BlueprintCallable, Category = "CharacterEdit|Animation Preview")
+	UE_API void SetFaceRigMapperDefinition(URigMapperDefinition* InDefinition);
+
 	UFUNCTION(BlueprintCallable, Category = "CharacterEdit|Animation Preview")
 	UE_API void PlayAnimation();
 
@@ -142,6 +147,7 @@ private:
 	void UnbindPreviewTarget();
 	void ApplyVisibility();
 	void ApplyDrivingMeshOffset();
+	void ApplyFaceRigMapperDefinition();
 
 	/** Logs a transport command with the resulting play state, or warns that it only updated cached state. */
 	void LogTransportCommand(const TCHAR* InCommand) const;
@@ -173,6 +179,10 @@ private:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Transient, NonTransactional, Category = "Animation", meta = (AllowPrivateAccess = "true", GetAssetFilter = "ShouldFilterAnimation"))
 	TObjectPtr<UAnimSequenceBase> SecondaryAnimation;
+
+	/** Optional RigMapper definition applied before RigLogic on the face post-process AnimBP (null = passthrough). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Transient, NonTransactional, Category = "Animation", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<URigMapperDefinition> FaceRigMapperDefinition;
 
 	/** Unsigned speed; playback direction is owned by the transport. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Transient, NonTransactional, Category = "Animation", meta = (AllowPrivateAccess = "true", ClampMin = "0.05", ClampMax = "10.0"))

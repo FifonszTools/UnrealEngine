@@ -11,6 +11,7 @@
 #define UE_API CHARACTEREDITTOOLS_API
 
 class UIKRetargeter;
+class URigMapperDefinition;
 class USkeletalMeshComponent;
 
 UINTERFACE(MinimalAPI, BlueprintType, meta = (DisplayName = "Character Animation Preview Target"))
@@ -36,6 +37,10 @@ public:
 
 	UFUNCTION(BlueprintNativeEvent, Category = "CharacterEdit|Animation Preview")
 	UE_API void ClearAnimationPreviewSource();
+
+	/** Updates the RigMapper definition applied to the target's face post-process AnimBP (null = passthrough). */
+	UFUNCTION(BlueprintNativeEvent, Category = "CharacterEdit|Animation Preview")
+	UE_API void SetFaceRigMapperDefinition(URigMapperDefinition* InDefinition);
 };
 
 #undef UE_API
