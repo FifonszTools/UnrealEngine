@@ -50,6 +50,8 @@ Multiple branches can be separated by commas and/or spaces. Most branches are gi
 
 using the 5.0 alias and allowing RoboMerge to calculate the route from Main to 5.0. On the web page, hover over the box for a stream to see what aliases have been set up.
 
+When there is more than one route, RoboMerge takes the one along automatic merges, even if a route that includes an on-demand merge is shorter.
+
 ### Changelist Description Flags
 **The following flags can be added to RoboMerge commands inside your Perforce commit description:**
 
@@ -65,6 +67,8 @@ using the 5.0 alias and allowing RoboMerge to calculate the route from Main to 5
 Note that `#robomerge none` is now an error, due to confusion surrounding its usage.
 
 Skip, null and manual commands that name the branch the change is submitted to (e.g. `#robomerge -Main` in Main) are errors too. Use `#robomerge ignore` to keep a change from merging anywhere.
+
+Null (`!`) and manual (`~`) commands never send a change through branches nobody asked for: they apply along automatic merges, from the branch the change is in or from a branch named without a prefix, and the only on-demand merge they cross is the one into the branch they name. If reaching the branch takes an on-demand merge into some other branch first, the command is an error; name that branch too, e.g. `#robomerge Release-6.0 ~Main`.
 
 #### Example cases
 Most of the changes are fine but one file should be deadended:
