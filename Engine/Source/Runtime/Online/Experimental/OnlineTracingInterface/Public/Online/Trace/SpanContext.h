@@ -41,29 +41,8 @@ enum class ESpanContextOrigin : uint8
 	UntrustedRemote,
 };
 
-/** Bits for this process only, never serialized; only a provider sets them, on a local context. */
-enum class ESpanLocalFlags : uint8
-{
-	None = 0,
-	/** This process records the span. A child of a local parent records only when its parent has this. */
-	Recorded = 1 << 0,
-	/** This process keeps the span's trace past normal eviction, should it fail; a local child inherits it. */
-	Kept = 1 << 1,
-	/** The span started in a failure-watch scope, or under a local parent that did; a local child inherits it. */
-	Watched = 1 << 2,
-};
-ENUM_CLASS_FLAGS(ESpanLocalFlags)
-
-namespace Private
-{
-	struct FSpanAccess;
-}
-
-/**
- * The ids and flags of a span that travel with work across threads and processes. 32 bytes, aligned to 16, so copies
- * stay cheap and aligned. Types that embed it inherit the alignment.
- */
-class alignas(16) FSpanContext
+/** The ids and flags of a span that travel with work across threads and processes. */
+class FSpanContext
 {
 public:
 	/** An invalid context: no trace, not sampled, local. */
@@ -72,7 +51,6 @@ public:
 	/**
 	 * A context missing either id is the invalid context, whatever flags and origin it is given, and a context from an
 	 * untrusted peer never carries the sampled flag. Code building a context from another process's data passes its origin.
-	 * It has no local flags: only the provider that records the span sets them.
 	 */
 	FSpanContext(const FTraceId& InTraceId, const FSpanId& InSpanId, const ETraceFlags InFlags, const ESpanContextOrigin InOrigin = ESpanContextOrigin::Local)
 	{
@@ -103,30 +81,6 @@ public:
 		return Origin != ESpanContextOrigin::Local;
 	}
 
-	/** A local flag only the OnlineTracing provider sets; a child of a local parent records only when it is set. */
-	bool IsRecorded() const
-	{
-		return EnumHasAnyFlags(LocalFlags, ESpanLocalFlags::Recorded);
-	}
-
-	/** A local flag: see ESpanLocalFlags::Kept. */
-	bool IsKept() const
-	{
-		return EnumHasAnyFlags(LocalFlags, ESpanLocalFlags::Kept);
-	}
-
-	/** A local flag: see ESpanLocalFlags::Watched. */
-	bool IsWatched() const
-	{
-		return EnumHasAnyFlags(LocalFlags, ESpanLocalFlags::Watched);
-	}
-
-	/** -1 for none, and always outside the editor. Local only: set by a provider, inherited by local children. */
-	int16 GetPlayInEditorId() const
-	{
-		return PlayInEditorId;
-	}
-
 	/** True when the context came from a process that is not trusted. False for an invalid context. */
 	bool IsFromUntrustedPeer() const
 	{
@@ -146,26 +100,12 @@ public:
 	bool operator==(const FSpanContext& Other) const = default;
 
 private:
-	friend struct Private::FSpanAccess;
-
 	FTraceId TraceId;
 	FSpanId SpanId;
 	ETraceFlags Flags = ETraceFlags::None;
 	ESpanContextOrigin Origin = ESpanContextOrigin::Local;
-	/** Local only; compared by equality. */
-	ESpanLocalFlags LocalFlags = ESpanLocalFlags::None;
-	/** Always zero: it aligns the instance below, so no byte is indeterminate. */
-	uint8 Reserved = 0;
-	/** Local only, compared by equality; -1 for none. */
-	int16 PlayInEditorId = -1;
-	/** Always zero, so a copy carries no indeterminate bytes and the alignment adds no padding of its own. */
-	uint8 Padding[32 - FTraceId::NumBytes - FSpanId::NumBytes - sizeof(ETraceFlags) - sizeof(ESpanContextOrigin) - sizeof(ESpanLocalFlags) - sizeof(uint8) - sizeof(int16)] = {};
 };
 
 static_assert(std::is_trivially_copyable_v<FSpanContext>);
-static_assert(sizeof(FSpanContext) == 32);
-static_assert(alignof(FSpanContext) == 16);
-// Every byte belongs to a field, so a narrower field shows here instead of as an indeterminate byte.
-static_assert(std::has_unique_object_representations_v<FSpanContext>);
 
 } // UE::Online::Trace

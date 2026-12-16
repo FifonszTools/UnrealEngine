@@ -19,15 +19,8 @@ namespace UE::Online::Trace
  */
 [[nodiscard]] ONLINETRACINGINTERFACE_API FSpanContext GetCurrentSpanContext();
 
-/** Whether the calling thread runs code a provider's drain calls, such as a sink, where a start records nothing. */
-[[nodiscard]] ONLINETRACINGINTERFACE_API bool IsTracingSuppressedOnThisThread();
-
 namespace Private
 {
-	/** One suppression scope on the calling thread; use FTracingSuppressionScope. */
-	ONLINETRACINGINTERFACE_API void EnterTracingSuppression();
-	ONLINETRACINGINTERFACE_API void LeaveTracingSuppression();
-
 	/** Makes Context current on this thread and returns the one it replaced. Activations call it in strict nesting. */
 	ONLINETRACINGINTERFACE_API FSpanContext ExchangeCurrentSpanContext(const FSpanContext& Context);
 
@@ -50,23 +43,5 @@ namespace Private
 	ONLINETRACINGINTERFACE_API void EndActivation(const FSpanContext& Previous, const FSpanContext& Activated, const FActivationRecord& Record);
 #endif
 }
-
-/** Suppresses tracing on the calling thread while it lives; scopes nest. */
-class FTracingSuppressionScope
-{
-public:
-	FTracingSuppressionScope()
-	{
-		Private::EnterTracingSuppression();
-	}
-
-	~FTracingSuppressionScope()
-	{
-		Private::LeaveTracingSuppression();
-	}
-
-	FTracingSuppressionScope(const FTracingSuppressionScope&) = delete;
-	FTracingSuppressionScope& operator=(const FTracingSuppressionScope&) = delete;
-};
 
 } // UE::Online::Trace

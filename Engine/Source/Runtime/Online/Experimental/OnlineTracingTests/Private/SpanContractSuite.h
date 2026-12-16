@@ -24,23 +24,6 @@ namespace UE::Online::Trace::Contract
 
 namespace Private
 {
-	/**
-	 * Whether the factory's provider records no child of a non-recording local parent and nothing under an unsampled
-	 * trusted trace.
-	 */
-	template <typename FactoryType>
-	constexpr bool FollowsRecordingDecisions()
-	{
-		if constexpr (requires { FactoryType::bFollowsRecordingDecisions; })
-		{
-			return FactoryType::bFollowsRecordingDecisions;
-		}
-		else
-		{
-			return false;
-		}
-	}
-
 	/** What the factory recorded for Context: required when State is Recording, and required absent otherwise. */
 	template <typename FactoryType>
 	TOptional<FRecordedSpanView> FindExpected(const FactoryType& Factory, const FSpanContext& Context, const EExpectedSpanState State)
@@ -138,26 +121,9 @@ void ExplicitParentComesFirst()
 
 	SECTION("A remote parent from a trusted peer keeps its trace id and sampling decision.")
 	{
-		const FSpanContext Parent = TestUtils::MakeContext(4, ETraceFlags::Sampled, ESpanContextOrigin::TrustedRemote);
+		const FSpanContext Parent = TestUtils::MakeContext(4, ETraceFlags::None, ESpanContextOrigin::TrustedRemote);
 		const FOwnedSpan Span = StartSpan(OnlineTracingTestScope, "Contract.Child", { .Kind = ESpanKind::Server, .Parent = Parent });
 		Private::CheckSpanState(Factory, Span, Factory.GetChildState(), Parent);
-	}
-
-	SECTION("An unsampled remote parent from a trusted peer: a provider that follows recording decisions drops the span.")
-	{
-		const FSpanContext Parent = TestUtils::MakeContext(5, ETraceFlags::None, ESpanContextOrigin::TrustedRemote);
-		const FOwnedSpan Span = StartSpan(OnlineTracingTestScope, "Contract.Child", { .Kind = ESpanKind::Server, .Parent = Parent });
-		if (Private::FollowsRecordingDecisions<FactoryType>())
-		{
-			CHECK_FALSE(Span.IsRecording());
-			CHECK_FALSE(Span.IsSampled());
-			CHECK(Span.GetContext().GetTraceId() == Parent.GetTraceId());
-			CHECK_FALSE(Span.GetContext().GetSpanId() == Parent.GetSpanId());
-		}
-		else
-		{
-			Private::CheckSpanState(Factory, Span, Factory.GetChildState(), Parent);
-		}
 	}
 
 	SECTION("A remote parent from an untrusted peer keeps its trace id; its sampled flag is dropped and the decision is made again.")
@@ -550,19 +516,11 @@ void OutOfCapacityStillCarriesTheTrace()
 	CHECK_FALSE(Root.IsSampled());
 	CHECK(Factory.GetNumRecorded() == 0);
 
-	// Once there is room again, a dropped span's children still join its trace. A provider that follows recording
-	// decisions records no child of a parent it does not record; the others record it.
+	// Once there is room again, a dropped span's children still join its trace.
 	REQUIRE(Factory.LimitSpans(TNumericLimits<int32>::Max()));
 	const FOwnedSpan Grandchild = StartSpan(OnlineTracingTestScope, "Contract.ChildOfNoRoom", { .Parent = Child });
-	CHECK(Grandchild.GetContext().GetTraceId() == Child.GetContext().GetTraceId());
-	CHECK(Grandchild.IsSampled() == Child.IsSampled());
-	if (Private::FollowsRecordingDecisions<FactoryType>())
-	{
-		CHECK_FALSE(Grandchild.IsRecording());
-		CHECK(Factory.GetNumRecorded() == 0);
-		return;
-	}
 	CHECK(Grandchild.IsRecording());
+	CHECK(Grandchild.GetContext().GetTraceId() == Child.GetContext().GetTraceId());
 	const TOptional<FRecordedSpanView> Recorded = Private::FindExpected(Factory, Grandchild.GetContext(), EExpectedSpanState::Recording);
 	REQUIRE(Recorded.IsSet());
 	CHECK(Recorded->ParentSpanId == Child.GetContext().GetSpanId());

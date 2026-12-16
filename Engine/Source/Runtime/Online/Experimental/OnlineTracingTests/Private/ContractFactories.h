@@ -10,21 +10,17 @@
 #include "Containers/ArrayView.h"
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
-#include "Math/UnrealMathUtility.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/Optional.h"
 #include "Online/Trace/AttributeKey.h"
 #include "Online/Trace/SpanContext.h"
 #include "Online/Trace/SpanName.h"
-#include "Online/Trace/SpanPool.h"
 #include "Online/Trace/SpanRecorder.h"
 #include "Online/Trace/Test/ScopedTestTraceProvider.h"
 #include "Online/Trace/TraceIds.h"
 #include "Online/Trace/TraceProvider.h"
 #include "Online/Trace/TraceScope.h"
 #include "Online/Trace/TraceTypes.h"
-#include "Online/Trace/TracingProvider.h"
-#include "SpanPoolTestUtils.h"
 #include "Templates/Tuple.h"
 
 #include <type_traits>
@@ -281,180 +277,6 @@ private:
 	}
 
 	Test::FScopedTestTraceProvider Fixture;
-};
-
-/**
- * The span pool, with a provider, config and registry of its own; enabling a scope or limiting storage makes the
- * instance again. Reads spans back after a Pump: drained ones from its sink, live ones from the slots, locked.
- */
-class FPoolFactory
-{
-public:
-	using RecorderType = FSpanPool;
-	static constexpr bool bRecords = true;
-	/** It decides who records, as Appendix A says. */
-	static constexpr bool bFollowsRecordingDecisions = true;
-
-	/** The slots the pool has unless a case limits them. */
-	static constexpr int32 DefaultMaxSpans = 64;
-
-	FPoolFactory()
-		: Provider([this](FTracingProviderConfig& Config) { Configure(Config); })
-	{
-		Sink.Registry = &Provider.GetRegistry();
-		Provider.GetPool().AddSnapshotSink(Sink);
-	}
-
-	FPoolFactory(const FPoolFactory&) = delete;
-	FPoolFactory& operator=(const FPoolFactory&) = delete;
-
-	static const ANSICHAR* GetName()
-	{
-		return "Pool";
-	}
-
-	void EnableScope(const FTraceScope& Scope)
-	{
-		EnabledScopes.AddUnique(FString(Scope.GetName()));
-		Remake();
-	}
-
-	EExpectedSpanState GetRootState() const
-	{
-		return EExpectedSpanState::Recording;
-	}
-
-	EExpectedSpanState GetChildState() const
-	{
-		return EExpectedSpanState::Recording;
-	}
-
-	TOptional<FRecordedSpanView> FindRecorded(const FSpanContext& Context) const
-	{
-		Provider.Pump();
-		for (const FDrainedView& Drained : Sink.Views)
-		{
-			if (Drained.TraceId == Context.GetTraceId() && Drained.SpanId == Context.GetSpanId())
-			{
-				return Drained.View;
-			}
-		}
-		const TOptional<FSpanSnapshot> Slot = Provider.FindSlot(Context);
-		if (!Slot.IsSet())
-		{
-			return {};
-		}
-		return MakeView(Provider.GetRegistry(), *Slot);
-	}
-
-	/** Spans drained so far, and the slots that hold a span, recording or ended. */
-	int32 GetNumRecorded() const
-	{
-		Provider.Pump();
-		return Sink.Views.Num() + static_cast<int32>(Provider.Get().GetNumLiveSpans() + Provider.Get().GetNumPendingSpans());
-	}
-
-	bool LimitStorage(const int32 MaxAttributesPerSpan, const int32 MaxEventsPerSpan)
-	{
-		MaxAttributes = MaxAttributesPerSpan;
-		MaxEvents = MaxEventsPerSpan;
-		Remake();
-		return true;
-	}
-
-	/** The pool caps spans in flight, at most its default number of slots. */
-	bool LimitSpans(const int32 MaxSpans)
-	{
-		MaxLiveSpans = FMath::Min(MaxSpans, DefaultMaxSpans);
-		Remake();
-		return true;
-	}
-
-private:
-	/** A drained span as the suite reads it, by its ids. */
-	struct FDrainedView
-	{
-		FTraceId TraceId;
-		FSpanId SpanId;
-		FRecordedSpanView View;
-	};
-
-	/** Keeps what each snapshot it receives says, resolved while the call lasts. */
-	struct FViewSink final : ISpanSnapshotSink
-	{
-		virtual ETracingSink GetSink() const override
-		{
-			return ETracingSink::Otlp;
-		}
-
-		virtual void ReceiveSnapshots(const TConstArrayView<FSpanSnapshot> Snapshots) override
-		{
-			for (const FSpanSnapshot& Snapshot : Snapshots)
-			{
-				Views.Add(FDrainedView{ Snapshot.TraceId, Snapshot.SpanId, MakeView(*Registry, Snapshot) });
-			}
-		}
-
-		const FTraceNameRegistry* Registry = nullptr;
-		TArray<FDrainedView> Views;
-	};
-
-	static FRecordedSpanView MakeView(const FTraceNameRegistry& Registry, const FSpanSnapshot& Snapshot)
-	{
-		FRecordedSpanView View;
-		View.ParentSpanId = Snapshot.ParentSpanId;
-		View.Status = Snapshot.Status;
-		View.ErrorCode = FString(Registry.Resolve(Snapshot.ErrorCode));
-		View.bEnded = Snapshot.State == ESpanSlotState::Ended;
-		View.Int64Attributes = GetInt64Attributes(Registry, Snapshot.Attributes);
-		View.NumAttributes = Snapshot.Attributes.Num();
-		for (const FSpanEventSlot& Event : Snapshot.Events)
-		{
-			const TConstArrayView<FSpanAttributeSlot> Attributes = TConstArrayView<FSpanAttributeSlot>(Snapshot.EventAttributes).Mid(Event.FirstAttribute, Event.NumAttributes);
-			View.Events.Add(FRecordedEventView{ FString(Registry.Resolve(Event.Name)), GetInt64Attributes(Registry, Attributes) });
-		}
-		View.NumDroppedAttributes = Snapshot.NumDroppedAttributes;
-		View.NumDroppedEvents = Snapshot.NumDroppedEvents;
-		return View;
-	}
-
-	void Configure(FTracingProviderConfig& Config) const
-	{
-		Config.EnabledScopes = EnabledScopes;
-		Config.Boot.MaxLiveSpans = MaxLiveSpans;
-		Config.Boot.MaxAttributesPerSpan = MaxAttributes;
-		// An event keeps no more attributes than its span; the default share is lowered with the span's cap, unlogged.
-		Config.Boot.MaxAttributesPerEvent = FMath::Min(Config.Boot.MaxAttributesPerEvent, MaxAttributes);
-		Config.Boot.MaxEventsPerSpan = MaxEvents;
-	}
-
-	void Remake()
-	{
-		Provider.Remake([this](FTracingProviderConfig& Config) { Configure(Config); });
-		Provider.GetPool().AddSnapshotSink(Sink);
-	}
-
-	static TArray<TTuple<FString, int64>> GetInt64Attributes(const FTraceNameRegistry& Registry, const TConstArrayView<FSpanAttributeSlot> Attributes)
-	{
-		TArray<TTuple<FString, int64>> Int64Attributes;
-		for (const FSpanAttributeSlot& Attribute : Attributes)
-		{
-			if (Attribute.Type == EAttributeType::Int64)
-			{
-				Int64Attributes.Emplace(FString(Registry.Resolve(Attribute.Key)), static_cast<int64>(Attribute.Bits));
-			}
-		}
-		return Int64Attributes;
-	}
-
-	TArray<FString> EnabledScopes;
-	int32 MaxLiveSpans = DefaultMaxSpans;
-	int32 MaxAttributes = FTracingBootConfig().MaxAttributesPerSpan;
-	int32 MaxEvents = FTracingBootConfig().MaxEventsPerSpan;
-	/** Declared before the provider, so it outlives the drain the provider runs when it goes. */
-	mutable FViewSink Sink;
-	/** Declared last, so the settings it is made with are set first. */
-	mutable TestUtils::FScopedPoolProvider Provider;
 };
 
 } // UE::Online::Trace::Contract

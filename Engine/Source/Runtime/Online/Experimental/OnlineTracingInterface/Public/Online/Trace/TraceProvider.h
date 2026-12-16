@@ -31,9 +31,6 @@ struct FSpanStartRequest
  * leaves it in memory, so a late write from any thread reaches a live recorder, which ignores it. A test keeps its
  * provider until its spans have ended and its threads have finished, then restores the previous one. Until a
  * provider is installed every scope stays disabled.
- *
- * Every name a provider is given views caller memory, often a module's literals that can unload: valid only during
- * the call. A provider copies what it keeps, or keeps a registry id, valid until the registry's next epoch.
  */
 class ITraceProvider
 {
@@ -51,9 +48,12 @@ public:
 	virtual bool ShouldEnableScope(const FTraceScope& Scope) const = 0;
 
 	/**
-	 * Starts a span in an enabled scope, on any thread. Takes only short leaf locks that never call out, and allocates
-	 * and logs nothing but a name's first refusal. The handle's context is new and local, with a recorder only if this
-	 * provider records the span; a recorded handle whose context is invalid or outside the parent's trace ensures.
+	 * Starts a span in an enabled scope, on any thread, without blocking. Returns a handle from MakeSpanHandle whose
+	 * context is new and local: a new span id in the parent's trace, keeping a local or trusted parent's sampled
+	 * flag, or a new trace at a root; under a parent from an untrusted peer the provider decides sampling. The handle
+	 * has a recorder for a span this provider records, and only the context for one it does not. A recorded handle
+	 * without a valid context, or a context outside a valid parent's trace or with the parent's span id, fails an
+	 * ensure.
 	 */
 	virtual FSpanHandle StartSpan(const FSpanStartRequest& Request) = 0;
 

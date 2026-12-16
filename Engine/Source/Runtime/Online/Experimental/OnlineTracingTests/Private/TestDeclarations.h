@@ -15,7 +15,6 @@ namespace UE::Online::Trace::TestAttributes
 UE_ONLINE_TRACE_DECLARE_ATTRIBUTE(Count, Int64, "test.count", None);
 UE_ONLINE_TRACE_DECLARE_ATTRIBUTE(Flag, Bool, "test.flag", None);
 UE_ONLINE_TRACE_DECLARE_ATTRIBUTE(Ratio, Double, "test.ratio", Pii);
-UE_ONLINE_TRACE_DECLARE_STRING_ATTRIBUTE(Label, "test.label", Sensitive, Identifier, 4096);
-UE_ONLINE_TRACE_DECLARE_STRING_ATTRIBUTE(Note, "test.note", None, Identifier, 4096);
+UE_ONLINE_TRACE_DECLARE_ATTRIBUTE(Label, String, "test.label", Sensitive);
 
 } // UE::Online::Trace::TestAttributes

@@ -8,14 +8,11 @@
 #include "HAL/PreprocessorHelpers.h"
 #include "Online/Trace/OnlineTracingConfig.h"
 #include "Online/Trace/TraceLiteral.h"
-#include "Online/Trace/TraceNameCacheWord.h"
 
 #include <atomic>
 
 namespace UE::Online::Trace
 {
-
-class FTraceNameCache;
 
 namespace Private
 {
@@ -54,17 +51,11 @@ public:
 
 private:
 	friend class Private::FTraceScopeRegistry;
-	friend FTraceNameCache;
-#if UE_ONLINE_TRACING_TEST_SEAMS
-	friend struct FTraceNameCacheWordTestAccess;
-#endif
 
 	std::atomic<bool> bEnabled = false;
 	/** The next registered scope; guarded by the registry. */
 	FTraceScope* NextRegistered = nullptr;
 	FAnsiStringView Name;
-	/** The registry id this scope's name was last given. */
-	FTraceNameCacheWord NameCacheWord;
 };
 
 namespace Private

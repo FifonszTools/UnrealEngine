@@ -21,8 +21,6 @@
 #include "TestMacros/Assertions.h"
 #include "Tests/EnsureScope.h"
 
-#include <type_traits>
-
 // The recorder's own behavior: ids, the rules of span behavior, capacity, sampling, lookups, the fixture and
 // thread safety.
 
@@ -399,7 +397,7 @@ TEST_CASE_METHOD(FScopedTestTraceProvider, "Recorder - a repeated key keeps its 
 namespace ConflictingKeys
 {
 	// Named like TestAttributes::Count, but declared with another type, or with another sensitivity.
-	UE_ONLINE_TRACE_DECLARE_STRING_ATTRIBUTE(CountAsText, "test.count", None, Identifier, 4096);
+	UE_ONLINE_TRACE_DECLARE_ATTRIBUTE(CountAsText, String, "test.count", None);
 	UE_ONLINE_TRACE_DECLARE_ATTRIBUTE(CountAsPii, Int64, "test.count", Pii);
 }
 
@@ -1299,35 +1297,6 @@ TEST_CASE_METHOD(FScopedTestTraceProvider, "Recorder - spans started and written
 	CHECK(Counts.Num() == NumThreads * NumSpansPerThread);
 	CHECK(RequireSpan(Get(), "Recorder.Parent").Events.Num() == NumThreads * NumSpansPerThread);
 	CHECK(Get().GetChildren(RequireSpan(Get(), "Recorder.Parent")).Num() == NumThreads * NumSpansPerThread);
-}
-
-TEST_CASE_METHOD(FScopedTestTraceProvider, "Recorder - keeps its own copy of every name it is given, which is valid only during the call", "[OnlineTracing][Recorder]")
-{
-	// Scope, span, event and key names view the defining module's memory, which can unload: the recorder copies them.
-	static_assert(std::is_same_v<decltype(FRecordedSpan::Scope), FString>);
-	static_assert(std::is_same_v<decltype(FRecordedSpan::Name), FString>);
-	static_assert(std::is_same_v<decltype(FRecordedSpan::ErrorCode), FString>);
-	static_assert(std::is_same_v<decltype(FRecordedEvent::Name), FString>);
-	static_assert(std::is_same_v<decltype(FRecordedAttribute::Name), FString>);
-
-	ANSICHAR Code[] = "recorder.copied";
-	{
-		FOwnedSpan Span = StartSpan(OnlineTracingTestScope, "Recorder.Copied");
-		UE_ONLINE_TRACE_SET_ATTR(Span, TestAttributes::Count, 1);
-		UE_ONLINE_TRACE_ADD_EVENT(Span, "recorder.copied.event");
-		UE_ONLINE_TRACE_SET_ERROR(Span, Code);
-	}
-	// The caller's text changes once the call returns; what was recorded does not.
-	Code[0] = 'X';
-
-	const FRecordedSpan& Recorded = RequireSpan(Get(), "Recorder.Copied");
-	CHECK(IsText(Recorded.Scope, TEXT("OnlineTracing.Test")));
-	CHECK(IsText(Recorded.Name, TEXT("Recorder.Copied")));
-	CHECK(IsText(Recorded.ErrorCode, TEXT("recorder.copied")));
-	REQUIRE(Recorded.Events.Num() == 1);
-	CHECK(IsText(Recorded.Events[0].Name, TEXT("recorder.copied.event")));
-	REQUIRE(Recorded.Attributes.Num() == 1);
-	CHECK(IsText(Recorded.Attributes[0].Name, TEXT("test.count")));
 }
 
 } // UE::Online::Trace::Test

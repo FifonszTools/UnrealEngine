@@ -13,9 +13,7 @@
 
 #include "Containers/UnrealString.h"
 #include "FakeTraceProvider.h"
-#include "Logging/StructuredLog.h"
 #include "Online/Trace/OnlineTracing.h"
-#include "Online/Trace/OnlineTracingLog.h"
 #include "SpanTestUtils.h"
 #include "TestDeclarations.h"
 #include "TestHarness.h"
@@ -205,15 +203,4 @@ TEST_CASE("Compiled out - declarations and the rest of the API are unchanged", "
 	CHECK(TestUtils::IsSameContext(ParseTraceparent(Traceparent.ToView(), EPeerTrust::Trusted), FSpanContext(Context.GetTraceId(), Context.GetSpanId(), ETraceFlags::Sampled, ESpanContextOrigin::TrustedRemote)));
 }
 
-TEST_CASE("Compiled out - the log ids helper and its macro compile and give empty views", "[OnlineTracing][CompiledOut][LogIds]")
-{
-	uint8 TraceBytes[FTraceId::NumBytes] = { 1 };
-	uint8 SpanBytes[FSpanId::NumBytes] = { 1 };
-	const FTraceLogIds Ids(FSpanContext(FTraceId(TraceBytes), FSpanId(SpanBytes), ETraceFlags::Sampled));
-	CHECK(Ids.GetTraceId().IsEmpty());
-	CHECK(Ids.GetSpanId().IsEmpty());
-	CHECK(FTraceLogIds::FromCurrent().GetTraceId().IsEmpty());
-	// Logged at VeryVerbose, so the line is type-checked and never shown.
-	UE_LOGFMT(LogOnlineTracing, VeryVerbose, "Compiled out: trace_id={trace_id} span_id={span_id}", UE_ONLINE_TRACE_LOG_FIELDS(Ids));
-}
 } // UE::Online::Trace

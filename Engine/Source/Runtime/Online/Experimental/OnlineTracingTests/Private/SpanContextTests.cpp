@@ -12,6 +12,10 @@
 namespace UE::Online::Trace
 {
 
+// Every handle and activation copies the context, so it stays two ids and two bytes with no padding: trust lives in
+// the origin rather than a field of its own. Grow it only on purpose.
+static_assert(sizeof(FSpanContext) == FTraceId::NumBytes + FSpanId::NumBytes + sizeof(ETraceFlags) + sizeof(ESpanContextOrigin));
+
 TEST_CASE("FSpanContext - default - invalid, unsampled and local", "[OnlineTracing][SpanContext]")
 {
 	const FSpanContext Context;
