@@ -79,11 +79,6 @@ namespace
 		TEXT("cadence.TimeDilation.Amount"), GCadenceTimeDilationAmount,
 		TEXT("Per-step dilation magnitude (0.01 = 1%). 0 disables dilation."), ECVF_Default);
 
-	bool GCadenceTimeDilationEscalation = true;
-	FAutoConsoleVariableRef CVarCadenceTimeDilationEscalation(
-		TEXT("cadence.TimeDilation.Escalation"), GCadenceTimeDilationEscalation,
-		TEXT("Scale dilation by the buffer-offset count to correct in one cycle."), ECVF_Default);
-
 	float GCadenceTimeDilationEscalationDecay = 0.05f;
 	FAutoConsoleVariableRef CVarCadenceTimeDilationEscalationDecay(
 		TEXT("cadence.TimeDilation.EscalationDecay"), GCadenceTimeDilationEscalationDecay,
@@ -107,17 +102,6 @@ namespace
 		TEXT("cadence.Debug.LogTickOffset"), GCadenceDebugLogTickOffset,
 		TEXT("When non-zero, logs ACadenceClientManager tick-offset handshake state (offset assigned / dilation)."),
 		ECVF_Default);
-
-	int32 GCadenceDebugForceBufferOffset = 0;
-	FAutoConsoleVariableRef CVarCadenceDebugForceBufferOffset(
-		TEXT("cadence.Debug.ForceBufferOffset"), GCadenceDebugForceBufferOffset,
-		TEXT("Server-side dev override: force the dilation control loop's buffer error to this many frames.\n")
-		TEXT("Positive = client appears AHEAD of the buffer target -> Dilation < 1 (client runs fewer sub-ticks,\n")
-		TEXT("sheds buffer); negative = BEHIND -> Dilation > 1 (more sub-ticks, catches up). 0 = off (use the real\n")
-		TEXT("measured offset). It drives the dilation OUTPUT only - the forced offset stays constant, so the\n")
-		TEXT("client dilates persistently in that direction (confirming sign/magnitude and that its sub-tick\n")
-		TEXT("COUNT changes); for closed-loop reconvergence perturb cadence.TickOffset.BufferTime or add Net PktLag."),
-		ECVF_Cheat);
 }
 
 ACadenceClientManager::ACadenceClientManager()
@@ -453,19 +437,7 @@ void ACadenceClientManager::ServerCadenceSendLatestTimestamp_Implementation(int3
 	/** Dilate the client to keep the buffer in check; only a client that reported an offset has a buffer to measure. */
 	if (bNetworkPhysicsTickOffsetAssigned && PredictedServerFrame != INDEX_NONE)
 	{
-		int32 CurrentFrameBufferOffset = SentServerFrame - ActualServerFrame;
-
-		/** Dev override: inject synthetic buffer error for deterministic testing without a latency rig; forced value bypasses escalation clamp. */
-		const int32 ForcedBufferOffset = GCadenceDebugForceBufferOffset;
-		if (ForcedBufferOffset != 0)
-		{
-			CurrentFrameBufferOffset = ForcedBufferOffset;
-		}
-
-		if (GCadenceTimeDilationEscalation == false)
-		{
-			CurrentFrameBufferOffset = FMath::Clamp(CurrentFrameBufferOffset, -1, 1);
-		}
+		const int32 CurrentFrameBufferOffset = SentServerFrame - ActualServerFrame;
 
 		const float TimeDilationDecay = FMath::Clamp(
 			1.0f - (GCadenceTimeDilationEscalationDecay * FMath::Abs(CurrentFrameBufferOffset)),
@@ -479,10 +451,10 @@ void ACadenceClientManager::ServerCadenceSendLatestTimestamp_Implementation(int3
 		if (GCadenceDebugLogTickOffset != 0)
 		{
 			/** Server-side dilation loop: input is buffer error (Offset==0 means on target), output is Dilation multiplier; ServerFrame is the join key with client's ack. */
-			UE_CADENCE_LOG(Log, "ClientManager %ls [server %ls, owner %ls] BufferTarget=%d ServerFrame=%d Predicted=%d Actual=%d Offset=%d%ls -> Dilation=%.4f",
+			UE_CADENCE_LOG(Log, "ClientManager %ls [server %ls, owner %ls] BufferTarget=%d ServerFrame=%d Predicted=%d Actual=%d Offset=%d -> Dilation=%.4f",
 				*GetName(), *CadenceWorldTag(GetWorld()), *GetNameSafe(GetOwner()),
 				BufferTickSize, ServerLocalFrame, PredictedServerFrame, ActualServerFrame, CurrentFrameBufferOffset,
-				(GCadenceDebugForceBufferOffset != 0) ? TEXT(" (forced)") : TEXT(""), CalculatedTimeDilation);
+				CalculatedTimeDilation);
 		}
 	}
 }
@@ -557,17 +529,6 @@ void ACadenceClientManager::ClientCadenceConfig_Implementation(int32 InProtocolV
 	}
 }
 
-namespace
-{
-	int32 GCadenceDebugLogInputRepl = 0;
-	FAutoConsoleVariableRef CVarCadenceDebugLogInputRepl(
-		TEXT("cadence.Debug.LogInputRepl"),
-		GCadenceDebugLogInputRepl,
-		TEXT("When non-zero, logs the server-side landing of replicated Cadence input (each entry's client frame\n")
-		TEXT("mapped to its server frame). Pairs with cadence.Debug.LogInput (the client-side capture/apply trace)."),
-		ECVF_Default);
-}
-
 APlayerController* ACadenceClientManager::ResolveOwnedPlayerController(int32 SourcePlayerId) const
 {
 	APlayerController* OwnerPC = Cast<APlayerController>(GetOwner());
@@ -635,7 +596,7 @@ void ACadenceClientManager::ServerReceiveCadenceInput_Implementation(int32 Sourc
 	APlayerController* PC = ResolveOwnedPlayerController(SourcePlayerId);
 	if (PC == nullptr)
 	{
-		if (GCadenceDebugLogInputRepl != 0)
+		if (UCadenceInputSubsystem::LogsInput())
 		{
 			UE_CADENCE_LOG(Warning, "[server] reject input batch: claimed source pid=%d is not a player on this connection", SourcePlayerId);
 		}
@@ -673,7 +634,7 @@ void ACadenceClientManager::ServerReceiveInputWindow(APlayerController* PC, int3
 	/** The server's current frame in the wire's domain, the physics step under the variable frame: the reference for the frame-stamp bound check and the logged lead. */
 	const UCadenceSubsystem* Cadence = GetWorld() ? GetWorld()->GetSubsystem<UCadenceSubsystem>() : nullptr;
 	const uint64 ServerNow = Cadence ? UCadenceSubsystem::GetCadenceServerFrameNumber(GetWorld()) : 0;
-	const bool bLog = GCadenceDebugLogInputRepl != 0;
+	const bool bLog = UCadenceInputSubsystem::LogsInput();
 
 	if (bLog)
 	{
@@ -998,32 +959,5 @@ void ACadenceClientManager::ClientReceiveCadenceInputHeartbeat_Implementation(co
 	for (const FCadenceInputHeartbeat& Heartbeat : Heartbeats)
 	{
 		UCadenceInputSubsystem::IngestReplicatedInputHeartbeat(World, Heartbeat.SourcePlayerId, static_cast<uint64>(Heartbeat.ServerFrame), static_cast<uint64>(Heartbeat.AcceptedFrame));
-	}
-}
-
-void ACadenceClientManager::ClientReceiveCadenceState_Implementation(UObject* Object, FVector Location, FQuat Rotation, FVector Scale, int32 ServerFrame)
-{
-	UWorld* World = GetWorld();
-	if (Object == nullptr || World == nullptr)
-	{
-		/** Unreliable RPC executes immediately even with an unmapped reference (not delayed like reliable); count drops to measure the open-loop window. Reliable rejected: full precision per tick on reliable is worse than the drop it fixes. */
-		if (Object == nullptr)
-		{
-			++UnresolvedStateReceiveCount;
-
-			/** Throttled: log the first drop then every 30th; the count is the measurement. */
-			if (UnresolvedStateReceiveCount == 1 || (UnresolvedStateReceiveCount % 30) == 0)
-			{
-				UE_CADENCE_LOG(Warning, "[client] state push arrived with an unresolved object reference (sf=%d). %d dropped so far. The object is not (yet) replicated to this connection; it runs uncorrected by this channel until it is.",
-					ServerFrame, UnresolvedStateReceiveCount);
-			}
-		}
-		return;
-	}
-
-	if (UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(World))
-	{
-		/** Normalize: the quaternion crossed the wire. */
-		StateCache->ReceiveOwnerState(Object, Location, Rotation.GetNormalized(), Scale, ServerFrame);
 	}
 }

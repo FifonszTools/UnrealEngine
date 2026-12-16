@@ -67,7 +67,7 @@ struct FCadenceTestPawnParams
 	bool bPushOpaque = true;
 	/** Server: whether each frame's state also goes to the clients that do not own the pawn, stamped like the owner's; off, a simulated proxy is never corrected. */
 	bool bPushToProxies = true;
-	/** Server: whether a frame whose pose and opaque state equal the last push's is not pushed, as a replicated transform is only sent on change; on, a stopped pawn goes silent to its owner too (Cadence's per-frame owner push is declined). */
+	/** Server: whether a frame whose pose and opaque state equal the last push's is not pushed, as a replicated transform is only sent on change; on, a stopped pawn goes silent to its owner too. */
 	bool bPushOnlyWhileMoving = false;
 	/** Server: whether the pawn ignores the input it receives, so the owner predicts a move the server never makes. */
 	bool bServerIgnoresInput = false;
@@ -163,7 +163,7 @@ private:
 	/** Link Index's own tick: its drift, and for link 0 the pull it gives link 1. */
 	void StepLink(int32 Index, float DeltaTime);
 	/** A replayed frame or a partial step (UCadenceSubsystem::OnPredictedStep): the tick's integration again, the pawn's and each link's only while a partial step restored it, as a handler runs for its own object. */
-	void ReplayStep(float DeltaTime);
+	void ResimStep(float DeltaTime);
 	/** Server, after the frame's predicted step: the frame's state to the owner and, with bPushToProxies, to the other clients. */
 	void PushServerState();
 	/** Client: a server state into the state cache at its stamp, the stick and velocity into the same slot. */

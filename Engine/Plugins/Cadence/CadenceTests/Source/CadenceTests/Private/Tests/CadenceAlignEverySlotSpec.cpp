@@ -22,7 +22,7 @@ namespace UE::Cadence::Tests::Private::AlignEverySlotSpec
 		TWeakObjectPtr<AActor> Actor;
 		TWeakObjectPtr<UCadenceSubsystem> Cadence;
 		FVector Velocity = FVector::ZeroVector;
-		FDelegateHandle ReplayHandle;
+		FDelegateHandle ResimHandle;
 
 		void Step(float DeltaTime)
 		{
@@ -47,7 +47,7 @@ namespace UE::Cadence::Tests::Private::AlignEverySlotSpec
 	};
 }
 
-/** cadence.VariableFrame.AlignEveryAuthoritativeSlot: a resim through several slots holding server state aligns each. */
+/** A resim through several slots holding server state aligns each. */
 BEGIN_DEFINE_SPEC(FCadenceAlignEverySlotSpec, "Cadence.Tests.VariableFrame.AlignEverySlot", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 	UE::Cadence::Tests::FFixture Fixture;
 	UE::Cadence::Tests::Private::AlignEverySlotSpec::FMoveTick MoveTick;
@@ -62,7 +62,7 @@ void FCadenceAlignEverySlotSpec::Define()
 	{
 		if (UCadenceSubsystem* Cadence = ClientCadence.Get())
 		{
-			Cadence->OnPredictedStep().Remove(MoveTick.ReplayHandle);
+			Cadence->OnPredictedStep().Remove(MoveTick.ResimHandle);
 		}
 		if (MoveTick.IsTickFunctionRegistered())
 		{
@@ -76,7 +76,6 @@ void FCadenceAlignEverySlotSpec::Define()
 
 	It("keeps a moving object on its path when two server states land in one client frame", [this]()
 	{
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.AlignEveryAuthoritativeSlot"), 1);
 		/** The skip would return to the head before the replay reaches the later slot, which is what this case exercises. */
 		Fixture.CVars.SetInt(TEXT("cadence.Resim.SkipWithinCm"), 0);
 		Fixture.FrameTimes.Reset(UE::Cadence::Tests::FFrameTimes::EMode::VariableIndependent);
@@ -119,7 +118,7 @@ void FCadenceAlignEverySlotSpec::Define()
 		MoveTick.RegisterTickFunction(ClientWorld->PersistentLevel);
 		ClientCadence = UCadenceSubsystem::GetActiveFor(ClientWorld);
 		MoveTick.Cadence = ClientCadence;
-		MoveTick.ReplayHandle = ClientCadence->OnPredictedStep().AddRaw(&MoveTick, &FMoveTick::Step);
+		MoveTick.ResimHandle = ClientCadence->OnPredictedStep().AddRaw(&MoveTick, &FMoveTick::Step);
 
 		/** Slot N + 1 holds the state frame N ended with. */
 		TMap<uint64, FVector> SlotLocations;

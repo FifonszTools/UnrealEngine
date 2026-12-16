@@ -28,7 +28,6 @@
 class AActor;
 class APlayerState;
 class UCadenceSubsystem;
-class UNetConnection;
 class UWorld;
 struct FBodyInstance;
 
@@ -95,12 +94,7 @@ enum class ECadenceProvenance : uint8
 	 * Received beside replication, through the <predicts> payload:
 	 * applied by its caller too, and behind replication's copy of a frame.
 	 */
-	Payload,
-	/**
-	 * Received through Cadence's own push, the owner's per-frame state or an entity keyframe:
-	 * dropped by its caller when the cache declines it.
-	 */
-	StatePush
+	Payload
 };
 
 /** The newest server frame an object holds, with the provenance of its state. */
@@ -117,12 +111,12 @@ struct FCadenceGTResimTarget
 	uint64 LocalFrame = TNumericLimits<uint64>::Max();
 
 	/** Queued for a corrected input rather than a server state, so only a replay can apply it: the aligned compare never skips it. */
-	bool bReplaysInput = false;
+	bool bResimsInput = false;
 
 	/** The state landed past LocalFrame: in a capture a coalesced resim stepped over, or as a replicated transform that differs from its prediction in a later capture than the object's request. The resim restores it on the way, and the aligned compare at the rewind slot never skips it. */
 	bool bLandsLater = false;
 
-	/** Queued so the replay records the object's captures, with no state behind it that disagreed with the prediction: aged out of the history, it is dropped and corrects nothing. Set along with bReplaysInput, since only a replay serves it. */
+	/** Queued so the replay records the object's captures, with no state behind it that disagreed with the prediction: aged out of the history, it is dropped and corrects nothing. Set along with bResimsInput, since only a replay serves it. */
 	bool bRecordsCaptures = false;
 
 	/** The aligned compare never skips it, wherever a later landing or a deferred drive moves the target: the head was built on a misprediction timeout's correction that this target lands or takes back, or it is left over from a ResimSpread that was dropped, whose history behind the resume slot is corrected while the head is not. */
@@ -135,14 +129,11 @@ struct FCadenceGTResimTarget
 	bool bJoinedSinceLastSlice = false;
 };
 
-/** Tracked object plus its state as of the current frame, for the server-side owner-state push (see ReceiveOwnerState). */
+/** A tracked object and its state as of the current frame, in its source's own space. */
 struct FCadenceTrackedState
 {
 	TWeakObjectPtr<UObject> Object;
 	FCadenceBodyState State;
-
-	/** See ICadenceStateSource::GetOwnerStateConnection_GameThread. */
-	TWeakObjectPtr<UNetConnection> OwnerConnection;
 };
 
 /** An object's live state as its source reads it, held across a partial step segment that must not move it (UCadenceStateCacheSubsystem::SaveLiveStates). */
@@ -569,12 +560,6 @@ public:
 	{
 	}
 
-	/** Server: the connection that owns the object but receives no replicated state for it, so it gets the Cadence state push instead; null when every connection gets replicated state. */
-	virtual UNetConnection* GetOwnerStateConnection_GameThread() const
-	{
-		return nullptr;
-	}
-
 	/** Name for logs. */
 	virtual FString GetDebugName() const
 	{
@@ -640,11 +625,7 @@ struct FCadenceStateCacheCounters
 	uint64 NumOpaqueCompares = 0;
 	uint64 NumOpaqueMismatches = 0;
 
-	/** Replicated transforms claimed but not landed because the object's state comes along the <predicts> payload, whose copy of the write lands instead (cadence.VariableFrame.TransformWaitsForPayloadSteps). */
-	uint64 NumReplicationLeftToPayload = 0;
-	/** Of those, the ones landed after all because the payload passed their frame without a copy of the write. */
-	uint64 NumReplicationLandedAfterPayloadWait = 0;
-	/** Replicated transforms kept aside with no resim of their own until the payload stream was past their frame (cadence.VariableFrame.TransformResimsWithPayload). */
+	/** Replicated transforms kept aside with no resim of their own until the payload stream was past their frame. */
 	uint64 NumReplicationAwaitingPayload = 0;
 	/** Of those, the ones queued because the wait ran out before the payload stream reached their frame. */
 	uint64 NumReplicationQueuedAfterPayloadWait = 0;
@@ -660,7 +641,7 @@ struct FCadenceStateCacheCounters
 	uint64 NumBoundaryCapturesMarkedStale = 0;
 	/** Rewinds not queued because every capture at or before the target's frame was one a coalesced resim stepped over, or the source has no slot at the one that was not: the landed state waits in its slot for the next. */
 	uint64 NumRewindsSkippedStaleHistory = 0;
-	/** Captures a coalesced step passed over that were given interpolated predictions and so stayed usable, and the source slots written for them (cadence.Resim.Coalescing.InterpolateFoldedCaptures). */
+	/** Captures a coalesced step passed over that were given interpolated predictions and so stayed usable, and the source slots written for them (InterpolateFoldedCaptures). */
 	uint64 NumCapturesInterpolated = 0;
 	uint64 NumSlotsInterpolated = 0;
 	/** Landings judged after alignment against the vars a coalesced step blended at their capture (cadence.Resim.Coalescing.InterpolatedOpaque 3). */
@@ -682,7 +663,7 @@ public:
 	/** Register a tracked source; Object is the receive-correlation key (what stamps and receives the replicated state: an actor, or an entity's transform component); refuses an attached source; returns SourceId or INDEX_NONE; during a resim the id is returned at once and the source joins when the resim ends; GT. */
 	CADENCE_API int32 RegisterSource(TSharedRef<ICadenceStateSource> Source, UObject* Object);
 
-	/** Register an actor through the built-in provider (transform read straight off the actor); the actor is both source and correlation key; returns SourceId or INDEX_NONE; GT. */
+	/** Register an actor through the built-in provider (transform read straight off the actor); the actor is both source and correlation key; returns SourceId or INDEX_NONE; GT. Refuses an autonomous proxy on its owning client: that client gets no replicated movement for it and Cadence sends no state itself, so such an actor needs a source of its own (RegisterSource) whose server states the caller hands to TryConsumeAuthoritativeState. */
 	CADENCE_API int32 RegisterActorSource(AActor* Actor);
 
 	/** Unregister a source (drops its ring + correlation entry); during a resim it is removed when the resim ends. Game thread. */
@@ -735,9 +716,7 @@ public:
 
 	/** The first capture after FromFrame and at or before ToFrame where a var payload or a timeout-corrected state landed for any source, or an input edge fired, Max when none did: a coalesced resim ends its group before it. GT. */
 	CADENCE_API uint64 FirstBoundaryFrameAfter(uint64 FromFrame, uint64 ToFrame) const;
-	/** The last capture after FromFrame and at or before ToFrame where a var payload or a timeout-corrected state landed for any source, Max when none did: a group that folds over landed states still ends at the newest one, so the recapture after it is fresh and the next landing is judged there. GT. */
-	CADENCE_API uint64 LastBoundaryFrameAfter(uint64 FromFrame, uint64 ToFrame) const;
-	/** The first capture after FromFrame and at or before ToFrame where a misprediction-timeout correction landed, Max when none did: a coalesced group ends before it whatever FoldOverLandedStates says. GT. */
+	/** The first capture after FromFrame and at or before ToFrame where a misprediction-timeout correction landed, Max when none did: a coalesced group ends before it. GT. */
 	CADENCE_API uint64 FirstTimeoutBoundaryFrameAfter(uint64 FromFrame, uint64 ToFrame) const;
 	/** A press or a release of SourcePlayerId (INDEX_NONE: the local player) fired in Frame's forward input dispatch: a coalesced group that re-fires that player ends before Frame and the edge starts the next step, where a handler that sets its state on the edge integrates from it as the server's frame did; kept for a frame whose clock is not written yet; nothing under the fixed tick, whose resims never coalesce. GT. */
 	CADENCE_API void MarkInputEdgeFrame(uint64 Frame, int32 SourcePlayerId);
@@ -751,9 +730,6 @@ public:
 	/** The newest capture at or before Frame that no coalesced resim stepped over, or MAX_uint64 when none is held. GT. */
 	CADENCE_API uint64 FreshFrameAtOrBefore(uint64 Frame) const;
 
-	/** cadence.Resim.Coalescing.InterpolateFoldedCaptures: a coalesced step writes interpolated predictions into the captures it passes over instead of leaving them stale. */
-	CADENCE_API static bool InterpolatesFoldedCaptures();
-
 	/** A summary between Start and End at Alpha in 0..1: position, scale and velocities linear, rotation along the short arc, the sleeping flag Start's. */
 	CADENCE_API static FCadenceBodyState InterpolateBodyState(const FCadenceBodyState& Start, const FCadenceBodyState& End, double Alpha);
 
@@ -766,8 +742,6 @@ public:
 	CADENCE_API void BeginCoalescedResim(TConstArrayView<FCadenceGTResimTarget> Targets, uint64 RewindFrame, uint64 HeadFrame, TArray<uint64, TInlineAllocator<8>>& OutNewestLandedFrames, bool bContinues = false);
 	/** Whether a resim can start from Frame's capture: one is held there and no coalesced step left it stale. A slice of a ResimSpread only ends on such a frame. A source the slices left out so far holds its forward capture there and joins the resim from it, as any source no divergence names does. GT. */
 	CADENCE_API bool IsResumableFrame(uint64 Frame) const;
-	/** The frame of the first capture held at or past Frame, Max when there is none: where a coalesced step of a ResimSpread runs on to, so the slot it leaves can be resumed from. GT. */
-	CADENCE_API uint64 CaptureFrameAtOrPast(uint64 Frame) const;
 	/** The frame of the last capture held at or before Frame, Max when there is none. GT. */
 	CADENCE_API uint64 CaptureFrameAtOrBefore(uint64 Frame) const;
 	/** Counts the times the history was emptied and started over (a budget relatch, an engagement change): a ResimSpread in flight across one has no slot to resume from. */
@@ -780,7 +754,7 @@ public:
 	{
 		return NumRestoresRefusedByLastRewind;
 	}
-	/** The largest lag behind the newest capture, in frames, of any server state that landed in the last 64 to 128 frames: a coalesced group inside that span stays small (cadence.Resim.Coalescing.LandingWindowGroupFrames), so a landing on a stale capture rewinds only a little. GT. */
+	/** The largest lag behind the newest capture, in frames, of any server state that landed in the last 64 to 128 frames: how far behind the head states still land, for the stats. GT. */
 	uint64 RecentLandingLagFrames() const { return FMath::Max(LandingLagMaxCurrent, LandingLagMaxPrevious); }
 
 	/** Whether a rewind to Frame restores Object: it is tracked, valid and unattached, and holds a slot at that capture, a played-back source one at or before it. GT. */
@@ -818,7 +792,7 @@ public:
 	 */
 	CADENCE_API void ConsumeAuthoritativeDependentChange(const UObject* Object, int32 ServerFrame);
 
-	/** Client receive of a tracked source's authoritative opaque state at LocalFrame (state a source caches beyond the summary, such as Verse <predicts> vars): compared with the cached prediction through the source, written into the slot and marked authoritative, and a divergence queues a GT resim. Returns FALSE when state replication or the game-thread resim is off, the object is not tracked or nothing is cached at that frame, so the caller applies the state itself. GT. */
+	/** Client receive of a tracked source's authoritative opaque state at LocalFrame (state a source caches beyond the summary, such as Verse <predicts> vars): compared with the cached prediction through the source, written into the slot and marked authoritative, and a divergence queues a GT resim. Returns FALSE when client prediction is off (cadence.ClientPrediction), the object is not tracked or nothing is cached at that frame, so the caller applies the state itself. GT. */
 	CADENCE_API bool TryConsumeAuthoritativeOpaqueState(const UObject* Object, uint64 LocalFrame, TConstArrayView<uint8> Bytes, int64 ServerStamp = INDEX_NONE);
 
 	/** The opaque state cached for Object at LocalFrame, predicted or authoritative, or false when there is none. GT. */
@@ -880,8 +854,7 @@ public:
 
 	/**
 	 * The <predicts> payload stream has reached ServerFrame, with or without a state for any object:
-	 * a replicated transform whose copy travels along the payload has its resim queued once the stream reaches its frame (cadence.VariableFrame.TransformResimsWithPayload),
-	 * or waits for the payload's copy while the stream is short of it (cadence.VariableFrame.TransformWaitsForPayloadSteps).
+	 * a replicated transform whose copy travels along the payload has its resim queued once the stream reaches its frame.
 	 * Each call also shows the stream alive: a transform that waits is queued on its own only once no payload has come for cadence.VariableFrame.TransformWaitsForPayloadSeconds. GT.
 	 */
 	CADENCE_API void NotePayloadServerFrame(int64 ServerFrame);
@@ -939,15 +912,7 @@ public:
 	/** Whether RestoreForwardStateAtFrame would put every source it restores back: the capture at Frame holds a slot for each tracked, valid, unattached one. A resimulated frame runs every handler, so with a source that capture does not hold no resim may end short of the head. GT. */
 	CADENCE_API bool CanRestoreForwardStateAtFrame(uint64 Frame) const;
 
-	/**
-	 * Client receive for the Cadence state push (an autonomous actor's owner,
-	 * or a tracked entity's keyframe), in the source's own space.
-	 * Same path as TryConsumeAuthoritativeState, and a state it declines is dropped.
-	 * Whether the state was claimed.
-	 */
-	CADENCE_API bool ReceiveOwnerState(UObject* Object, const FVector& X, const FQuat& R, const FVector& S, int32 ServerFrame);
-
-	/** Server: read every valid, unattached tracked object's current state, in each source's own space, for the per-frame state push (ServerPushOwnerStates); sampled at the same frame point as the client capture, so directly comparable. */
+	/** Every valid, unattached tracked object's current state, in each source's own space. */
 	CADENCE_API void ReadTrackedStates(TArray<FCadenceTrackedState>& OutStates) const;
 
 	/** Move the queued game-thread resim requests out (one per object, at its earliest diverged frame) and clear them. */
@@ -1124,7 +1089,7 @@ private:
 		/** Registered with a correlation object: compared, rewound and resimulated (TrackedObjectsById holds the object). */
 		bool bTracked = false;
 
-		/** A payload copy of this source's summary has arrived, so a replicated copy of a newer write can be left to the payload's (cadence.VariableFrame.TransformWaitsForPayloadSteps). */
+		/** A payload copy of this source's summary has arrived, so a replicated copy of a newer write is kept aside until the payload stream is past its frame. */
 		bool bArrivesAlongPayload = false;
 
 		/**
@@ -1206,11 +1171,7 @@ private:
 	/** Ring's slot at Ordinal when it holds Frame, that point's capture frame. */
 	static FStateFrameEntry* SlotAtOrdinal(FSourceRing& Ring, int64 Ordinal, uint64 Frame);
 
-	/** Write whole predicted state (summary + opaque blob) into the slot at Frame's capture point, clearing its authoritative and timeout-correction marks; sizes the ring to the capture points on demand. */
-	void WriteSlot(FSourceRing& Ring, uint64 Frame, const FCadenceSourceState& State);
-	/** WriteSlot with Frame's ordinal already resolved, for the walks that write every source at one frame. */
-	void WriteSlotAtOrdinal(FSourceRing& Ring, int64 Ordinal, uint64 Frame, const FCadenceSourceState& State);
-	/** The same from a summary and opaque bytes read apart, so a capture writes from the scratch buffers. */
+	/** Write whole predicted state (summary + opaque blob) into the slot at Ordinal, Frame's capture point, clearing its authoritative and timeout-correction marks; sizes the ring to the capture points on demand. */
 	void WriteSlotAtOrdinal(FSourceRing& Ring, int64 Ordinal, uint64 Frame, const FCadenceBodyState& Summary, const TArray<uint8>& Opaque);
 
 	/**
@@ -1283,18 +1244,10 @@ private:
 	 */
 	bool IsPlayedBack(const FRegisteredSource& Reg) const;
 
-	/** Stomp Frame's slot with an authoritative summary and record its Provenance, PRESERVING the opaque blob: corrections carry only the transform, and erasing the blob would rewind to the corrected transform with DEFAULT internal state. */
-	void WriteSlotSummaryOnly(FSourceRing& Ring, uint64 Frame, const FCadenceBodyState& Summary, ECadenceProvenance Provenance);
-	/** WriteSlotSummaryOnly with Frame's ordinal already resolved; the slot written, or null when the ordinal is gone. */
+	/** Stomp the slot at Ordinal, Frame's capture point, with an authoritative summary and record its Provenance, PRESERVING the opaque blob: corrections carry only the transform, and erasing the blob would rewind to the corrected transform with DEFAULT internal state; the slot written, or null when the ordinal is gone. */
 	FStateFrameEntry* WriteSlotSummaryOnlyAtOrdinal(FSourceRing& Ring, int64 Ordinal, uint64 Frame, const FCadenceBodyState& Summary, ECadenceProvenance Provenance);
 
-	/**
-	 * TryConsumeAuthoritativeState's body.
-	 * Provenance says how the state reached the cache: replication, the payload or Cadence's own push.
-	 * A declined one still reaches the object unless Cadence pushed it,
-	 * which decides whether its frame counts as received.
-	 * Replication's copy of a frame stands over the payload's.
-	 */
+	/** TryConsumeAuthoritativeState's body. Provenance says how the state reached the cache, replication or the payload: a declined one still reaches the object, so its frame counts as received, and replication's copy of a frame stands over the payload's. */
 	bool ConsumeAuthoritativeState(const UObject* Object, int32 ServerFrame, const FVector& Location, const FQuat& Rotation,
 		const FVector* Scale, const FVector* LinearVelocity, const FVector* AngularVelocity, const bool* bSleeping, ECadenceProvenance Provenance);
 
@@ -1382,7 +1335,7 @@ private:
 	const TArray<FOrderedSource>& GetOrderedSources();
 
 	/** Queue a GT resim from LocalFrame, coalesced per object onto its earliest frame; bLandsLater for a state that landed past it and that the compare at that frame must not skip; bAlwaysResims as FCadenceGTResimTarget says. */
-	void QueueGTResim(UObject* Object, uint64 LocalFrame, bool bReplaysInput = false, bool bLandsLater = false, bool bAlwaysResims = false);
+	void QueueGTResim(UObject* Object, uint64 LocalFrame, bool bResimsInput = false, bool bLandsLater = false, bool bAlwaysResims = false);
 	/** The same for a whole target: one queued to record captures stays so only while every request merged onto its object is. */
 	void QueueGTResim(const FCadenceGTResimTarget& Target);
 	/** The newest capture at or before Ordinal that a coalesced resim did not step over, INDEX_NONE when none is held. */
@@ -1433,16 +1386,16 @@ private:
 	 */
 	TMap<TObjectKey<const UObject>, FCadenceReceivedFrame> NewestReceivedServerFrame;
 
-	/** The newest server frame any <predicts> payload has arrived under, the payload stream's position: a replicated transform whose copy travels along the payload is kept while the stream is a few steps short of its frame (NotePayloadServerFrame). INDEX_NONE before the first payload. */
+	/** The newest server frame any <predicts> payload has arrived under, the payload stream's position: a replicated transform whose copy travels along the payload is kept aside until the stream is past its frame (NotePayloadServerFrame). INDEX_NONE before the first payload. */
 	int32 NewestPayloadServerFrame = INDEX_NONE;
-	/** The client frame a state of NewestPayloadServerFrame lands in: the resim of a replicated transform that arrives older than the payload stream starts there at the earliest, and each waiting transform that payload is the first to reach takes it as its payload's capture (cadence.VariableFrame.TransformResimsWithPayload). Max before a payload maps to a frame. */
+	/** The client frame a state of NewestPayloadServerFrame lands in: the resim of a replicated transform that arrives older than the payload stream starts there at the earliest, and each waiting transform that payload is the first to reach takes it as its payload's capture. Max before a payload maps to a frame. */
 	uint64 NewestPayloadLandingFrame = TNumericLimits<uint64>::Max();
 	/** Real time (UWorld::GetRealTimeSeconds) the newest payload arrived at, whatever frame it stamped: a waiting transform is queued on its own once the stream has been silent for cadence.VariableFrame.TransformWaitsForPayloadSeconds. */
 	double NewestPayloadSeconds = 0.0;
 	/** A payload arrived since the driver's last pass over the waiting transforms: that pass stamps it with its own clock, which a frame's packets are received ahead of. */
 	bool bPayloadSinceLastPass = false;
 
-	/** A replicated state left to the payload's copy of the same write, kept until that copy arrives. */
+	/** A replicated state as it arrived, kept out of the history while it waits for the payload stream. */
 	struct FLeftToPayloadState
 	{
 		int32 ServerFrame = INDEX_NONE;
@@ -1452,21 +1405,11 @@ private:
 		TOptional<FVector> LinearVelocity;
 		TOptional<FVector> AngularVelocity;
 		TOptional<bool> bSleeping;
-		/** World time it was kept at: the wait ends in time when no payload comes at all. */
-		double KeptAtSeconds = 0.0;
 	};
-	/** Per object, the newest replicated state left to the payload (cadence.VariableFrame.TransformWaitsForPayloadSteps): a write the payload never carries would otherwise be lost. */
-	TMap<TObjectKey<const UObject>, FLeftToPayloadState> LeftToPayloadStates;
-	/** True while LandStatesThePayloadLeftOut hands a kept state back in, so it lands and is not kept again. */
-	bool bLandingLeftToPayloadState = false;
-	/** Lands each kept state whose payload copy did not come: the payload stream passed its frame by a step, or the wait ran out. Once per frame, from CaptureFrame. */
-	void LandStatesThePayloadLeftOut();
-	/** Applies a kept state to Object through its source, the object's newest server transform: when the source or the history goes before the payload's copy came, so the object does not stay at the write before it. */
+	/** Applies a kept state to Object through its source, the object's newest server transform: when the source or the history goes before the payload stream reached it, so the object does not stay at the write before it. */
 	bool ApplyKeptStateThroughSource(const UObject* Object, const FLeftToPayloadState& Kept);
-	/** Lands a kept state as the replicated arrival it was, late; a landing the cache declines goes to the source directly. */
-	void LandKeptState(const UObject* Object, const FLeftToPayloadState& Kept);
 
-	/** A replicated transform with no resim queued until the payload stream reaches its frame (cadence.VariableFrame.TransformResimsWithPayload): kept out of every slot meanwhile. */
+	/** A replicated transform with no resim queued until the payload stream reaches its frame: kept out of every slot meanwhile. */
 	struct FTransformAwaitingPayload
 	{
 		TObjectKey<const UObject> Object;
@@ -1685,7 +1628,7 @@ private:
 		int32 SourceId = INDEX_NONE;
 	};
 
-	/** Unregister what Provider supplied, or what every provider supplied when null; Reason goes into the cadence.StateCache.Debug.Log line. */
+	/** Unregister what Provider supplied, or what every provider supplied when null; Reason goes into the cadence.Debug.LogStateCache line. */
 	void UntrackProviderObjects(const ICadenceTrackingProvider* Provider, const TCHAR* Reason);
 
 	/** Cadence stopping ends every provider registration; the next engage re-diffs from scratch. */

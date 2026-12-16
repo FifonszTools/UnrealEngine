@@ -22,7 +22,7 @@ namespace UE::Cadence
 			bool bCommitted = false;
 			/** A server state or an timeout-corrected state landed in some source's slot here: a coalesced resim never steps across it, since only the recapture after the frame before it restores them. */
 			bool bResimBoundary = false;
-			/** A timeout-corrected state landed here: a group ends before it whatever FoldOverLandedStates says, since only its recapture restores the correction. */
+			/** A timeout-corrected state landed here: a group ends before it, since only its recapture restores the correction. */
 			bool bTimeoutBoundary = false;
 			/** A coalesced resim stepped over this point without recapturing it: its predictions are the forward pass's, not the resim's. */
 			bool bStale = false;
@@ -110,8 +110,6 @@ namespace UE::Cadence
 
 		/** The frame of the first resim boundary after FromFrame and at or before ToFrame, Max when there is none. */
 		UE_API uint64 FirstBoundaryFrameAfter(uint64 FromFrame, uint64 ToFrame) const;
-		/** The frame of the last resim boundary after FromFrame and at or before ToFrame, Max when there is none. */
-		UE_API uint64 LastBoundaryFrameAfter(uint64 FromFrame, uint64 ToFrame) const;
 		/** The frame of the first timeout boundary after FromFrame and at or before ToFrame, Max when there is none. */
 		UE_API uint64 FirstTimeoutBoundaryFrameAfter(uint64 FromFrame, uint64 ToFrame) const;
 

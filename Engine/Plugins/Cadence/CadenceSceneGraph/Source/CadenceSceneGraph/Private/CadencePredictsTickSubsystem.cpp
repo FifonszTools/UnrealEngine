@@ -23,7 +23,7 @@ namespace UE::CadenceSceneGraph::Private
 	 * The phases Cadence replays: the ones a tick group runs.
 	 * EndFrame is never predicted.
 	 */
-	TConstArrayView<ETickingGroup> ReplayedPhaseGroups()
+	TConstArrayView<ETickingGroup> ResimulatedPhaseGroups()
 	{
 		static const ETickingGroup Groups[] = { TG_PrePhysics, TG_StartPhysics, TG_DuringPhysics, TG_EndPhysics, TG_PostPhysics };
 		return Groups;
@@ -67,7 +67,7 @@ void UCadencePredictsTickSubsystem::Initialize(FSubsystemCollectionBase& Collect
 
 	/** A forward frame: one node per phase, in the phase's own window, where the server runs its subscriptions. */
 	const FString WorldName = GetWorld()->GetName();
-	for (ETickingGroup Group : UE::CadenceSceneGraph::Private::ReplayedPhaseGroups())
+	for (ETickingGroup Group : UE::CadenceSceneGraph::Private::ResimulatedPhaseGroups())
 	{
 		const verse::execution_listenable* Listenable = TickEvents->GetPhaseListenable(Group);
 		IExecutionPhase* Phase = Listenable != nullptr ? Listenable->GetPhase() : nullptr;
@@ -133,7 +133,7 @@ void UCadencePredictsTickSubsystem::SetPredictedStateOwnerResolver(FCadencePredi
 
 void UCadencePredictsTickSubsystem::StepPhases(float DeltaTime)
 {
-	for (ETickingGroup Group : UE::CadenceSceneGraph::Private::ReplayedPhaseGroups())
+	for (ETickingGroup Group : UE::CadenceSceneGraph::Private::ResimulatedPhaseGroups())
 	{
 		RunDeliveredFunctions(DeltaTime, Group);
 	}
@@ -159,10 +159,10 @@ void UCadencePredictsTickSubsystem::RunDeliveredFunctions(float DeltaTime, ETick
 	const bool bPartialStep = Cadence->IsPartialStepActive();
 	const TSet<UObject*>& PartialStepObjects = Cadence->GetPartialStepObjects();
 	/** Timed as the Verse resim while a resimulated frame or a partial step runs the handlers; a forward frame's handlers are the engine tick's. */
-	TOptional<UE::Cadence::FCadencePerfScope> VerseReplayScope;
+	TOptional<UE::Cadence::FCadencePerfScope> VerseResimScope;
 	if (UCadenceSubsystem::IsResimulatingFrame(World))
 	{
-		VerseReplayScope.Emplace(&Cadence->GetPerfCountersMutable(), UE::Cadence::EPerfPhase::VerseReplay);
+		VerseResimScope.Emplace(&Cadence->GetPerfCountersMutable(), UE::Cadence::EPerfPhase::VerseResim);
 	}
 	if (bPartialStep && PartialStepObjects.IsEmpty())
 	{
@@ -194,7 +194,7 @@ void UCadencePredictsTickSubsystem::RunDeliveredFunctions(float DeltaTime, ETick
 	}
 }
 
-void UCadencePredictsTickSubsystem::GetReplayedHandlerObjects(TArray<UObject*>& OutObjects) const
+void UCadencePredictsTickSubsystem::GetResimulatedHandlerObjects(TArray<UObject*>& OutObjects) const
 {
 	/** Nothing to track while predicted ticking is off. */
 	const verse::tick_events* TickEvents = UE::CadenceSceneGraph::Private::IsPredictsTickEnabled(GetWorld()) ? verse::tick_events::FindForWorld(GetWorld()) : nullptr;
@@ -205,7 +205,7 @@ void UCadencePredictsTickSubsystem::GetReplayedHandlerObjects(TArray<UObject*>& 
 	/** Each object once, in the order first met: an object with several handlers is one source. */
 	TSet<UObject*> Seen;
 	Seen.Append(OutObjects);
-	for (ETickingGroup Group : UE::CadenceSceneGraph::Private::ReplayedPhaseGroups())
+	for (ETickingGroup Group : UE::CadenceSceneGraph::Private::ResimulatedPhaseGroups())
 	{
 		if (const verse::execution_listenable* Listenable = TickEvents->GetPhaseListenable(Group))
 		{

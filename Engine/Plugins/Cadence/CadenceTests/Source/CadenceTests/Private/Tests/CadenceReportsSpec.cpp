@@ -400,7 +400,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FCadenceReportsSpec, UE::Cadence::Tests::FWorldsSpecBa
 	 * The calls a replay makes on the state cache from RewindFrame to the live slot.
 	 * They are the resim bracket, the rewind, then the recapture of every frame up to the present.
 	 */
-	void ReplayFrom(uint64 RewindFrame);
+	void ResimFrom(uint64 RewindFrame);
 
 	/** Checks that a replay handed Source what Expected holds, in order, one per frame of Frames, then had it take its own dependent back. */
 	void CheckRestores(const UE::Cadence::Tests::Private::ReportsSpec::FDependentSource& Source, TConstArrayView<uint64> Frames,
@@ -623,7 +623,7 @@ void FCadenceReportsSpec::CheckRestores(const UE::Cadence::Tests::Private::Repor
 	TestTrue(TEXT("The last call had the source take its own dependent back"), Source.Restores.Last().Restore == ERestore::Live);
 }
 
-void FCadenceReportsSpec::ReplayFrom(uint64 RewindFrame)
+void FCadenceReportsSpec::ResimFrom(uint64 RewindFrame)
 {
 	const uint64 LiveSlotFrame = UCadenceSubsystem::GetCadenceFrameNumber(Fixture.ClientContext.World) + 1;
 	TArray<UObject*> Restored;
@@ -701,10 +701,10 @@ void FCadenceReportsSpec::Define()
 			TestTrue(TEXT("The head is at or past the rewind frame"), Resim->HeadFrame + 1 >= Resim->RewindFrame);
 			/** With the FromClientState alignment the resim starts a capture before the rewind frame, on the client's own state. */
 			const uint64 FramesBeforeRewind = UE::Cadence::Tests::IsAlignmentFromClientState() ? 1 : 0;
-			TestEqual(TEXT("Replays every recorded frame from where the resim starts to the head"), static_cast<uint64>(Resim->ReplayedFrames), Resim->HeadFrame + 1 - Resim->RewindFrame + FramesBeforeRewind);
+			TestEqual(TEXT("Replays every recorded frame from where the resim starts to the head"), static_cast<uint64>(Resim->ResimulatedFrames), Resim->HeadFrame + 1 - Resim->RewindFrame + FramesBeforeRewind);
 			TestTrue(TEXT("At least the corrected actor is a target"), Resim->NumTargets >= 1);
 			TestTrue(TEXT("Measured some CPU time, under a second"), Resim->CpuSeconds > 0.0 && Resim->CpuSeconds < 1.0);
-			AddInfo(FString::Printf(TEXT("Resim over %d frame(s) took %.9f s"), Resim->ReplayedFrames, Resim->CpuSeconds));
+			AddInfo(FString::Printf(TEXT("Resim over %d frame(s) took %.9f s"), Resim->ResimulatedFrames, Resim->CpuSeconds));
 		});
 
 		It("reports a head correction for each object read both before and after a resim, in the order read before it", [this]()
@@ -943,47 +943,6 @@ void FCadenceReportsSpec::Define()
 			TestTrue(FString::Printf(TEXT("The source took the server's scale %s, got %s"), *ServerScale.ToString(), *Source->Scale.ToString()), Source->Scale.Equals(ServerScale, 0.001));
 		});
 
-		It("state push carries the scale", [this]()
-		{
-			UWorld* ClientWorld = Fixture.ClientContext.World;
-			const FVector Location(300.0, 0.0, 50.0);
-			AActor* Actor = SpawnTrackableActor(*ClientWorld, Location);
-			const TSharedRef<FScaleSource> Source = MakeShared<FScaleSource>(Actor);
-			if (Actor == nullptr || StateCache->RegisterSource(Source, Actor) == INDEX_NONE)
-			{
-				AddError(TEXT("Couldn't track a scaled source on the client"));
-				return;
-			}
-			Fixture.Tick(10);
-			uint64 LocalFrame = 0;
-			int32 ServerFrame = 0;
-			if (!FindStampedFrame(2, LocalFrame, ServerFrame))
-			{
-				AddError(TEXT("No recent client frame with a server stamp"));
-				return;
-			}
-			// What ClientReceiveCadenceState hands over: the pose the client predicted and another scale.
-			const FVector ServerScale(3.0, 3.0, 3.0);
-			StateCache->ReceiveOwnerState(Actor, Location, FQuat::Identity, ServerScale, ServerFrame);
-			if (Corrections.Num() != 1)
-			{
-				AddError(FString::Printf(TEXT("Expected one correction report, got %d"), Corrections.Num()));
-				return;
-			}
-			TestEqual(TEXT("A scale error of two, the pushed 3 against the predicted 1"), Corrections[0].ScaleErr, 2.0, 0.001);
-			TestTrue(TEXT("Above the thresholds, by the pushed scale"), Corrections[0].bAboveThreshold);
-
-			Fixture.Tick(3);
-			const FCadenceResimReport* Resim = Resims.FindByPredicate([ClientWorld](const FCadenceResimReport& Report) { return Report.World == ClientWorld; });
-			if (Resim == nullptr)
-			{
-				AddError(TEXT("No resim report from the client"));
-				return;
-			}
-			TestFalse(TEXT("The resim replayed, not skipped on the matching pose"), Resim->bSkipped);
-			TestTrue(FString::Printf(TEXT("The source took the pushed scale %s, got %s"), *ServerScale.ToString(), *Source->Scale.ToString()), Source->Scale.Equals(ServerScale, 0.001));
-		});
-
 		It("reports whether opaque state matched", [this]()
 		{
 			UWorld* ClientWorld = Fixture.ClientContext.World;
@@ -1084,70 +1043,6 @@ void FCadenceReportsSpec::Define()
 			TestTrue(TEXT("The server's opaque state was in the slot when the correction was reported"), StoredWhenReported.Num() == 1 && StoredWhenReported[0] == 7);
 			TestFalse(TEXT("The listener untracked the source"), StateCache->IsTracked(Actor));
 			Fixture.Tick(3);
-		});
-
-		It("a declined owner push leaves no received frame", [this]()
-		{
-			/**
-			 * Untracked, so the cache declines every state:
-			 * the stock path applies what TryConsumeAuthoritativeState declines, the owner-state push drops it.
-			 */
-			const FVector Location(100.0, -100.0, 50.0);
-			AActor* Actor = SpawnTrackableActor(*Fixture.ClientContext.World, Location);
-			if (Actor == nullptr)
-			{
-				AddError(TEXT("Couldn't spawn an actor on the client"));
-				return;
-			}
-			Fixture.Tick(10);
-			uint64 LocalFrame = 0;
-			int32 ServerFrame = 0;
-			if (!FindStampedFrame(2, LocalFrame, ServerFrame))
-			{
-				AddError(TEXT("No recent client frame with a server stamp"));
-				return;
-			}
-			StateCache->ReceiveOwnerState(Actor, Location + FVector(200.0, 0.0, 0.0), FQuat::Identity, FVector::OneVector, ServerFrame);
-			TestFalse(TEXT("A payload copy with an older stamp than a dropped owner push reaches the stock path"),
-				StateCache->TryConsumeAuthoritativeState(Actor, ServerFrame - 1, Location + FVector(100.0, 0.0, 0.0), FQuat::Identity, nullptr, nullptr, nullptr, nullptr,
-					IReplicatedMovementHandler::EChannel::Payload));
-			TestEqual(TEXT("Nothing dropped"), Corrections.Num(), 0);
-
-			TestFalse(TEXT("A stock state at the frame reaches the stock path"), StateCache->TryConsumeAuthoritativeState(Actor, ServerFrame, Location + FVector(200.0, 0.0, 0.0), FQuat::Identity, nullptr, nullptr, nullptr, nullptr));
-			TestTrue(TEXT("A payload copy with an older stamp than an applied state is claimed"),
-				StateCache->TryConsumeAuthoritativeState(Actor, ServerFrame - 1, Location + FVector(100.0, 0.0, 0.0), FQuat::Identity, nullptr, nullptr, nullptr, nullptr,
-					IReplicatedMovementHandler::EChannel::Payload));
-			if (Corrections.Num() != 1)
-			{
-				AddError(FString::Printf(TEXT("Expected one correction report, got %d"), Corrections.Num()));
-				return;
-			}
-			TestTrue(TEXT("Dropped as older than the frame the object holds"), Corrections[0].Dropped == ECadenceDroppedArrival::Older);
-			TestEqual(TEXT("The dropped frame"), Corrections[0].ServerFrame, ServerFrame - 1);
-			TestTrue(TEXT("The actor"), Corrections[0].Object == Actor);
-
-			/**
-			 * Tracked, registered this frame: the ring has no slot for the stamped frame,
-			 * so the push is declined at the no-cached-prediction return,
-			 * which its caller drops, and leaves no mark either.
-			 */
-			AActor* Tracked = SpawnTrackableActor(*Fixture.ClientContext.World, Location + FVector(0.0, 300.0, 0.0));
-			if (Tracked == nullptr || StateCache->RegisterActorSource(Tracked) == INDEX_NONE)
-			{
-				AddError(TEXT("Couldn't track a second actor on the client"));
-				return;
-			}
-			FCadenceSourceState Cached;
-			if (!TestFalse(TEXT("No slot for the stamped frame yet"), StateCache->ReadCapturedState(Tracked, LocalFrame, Cached)))
-			{
-				return;
-			}
-			Corrections.Reset();
-			TestFalse(TEXT("The owner push with no slot to land in is not claimed"), StateCache->ReceiveOwnerState(Tracked, Location + FVector(200.0, 300.0, 0.0), FQuat::Identity, FVector::OneVector, ServerFrame));
-			TestFalse(TEXT("A payload copy with an older stamp than a dropped owner push reaches the stock path, tracked"),
-				StateCache->TryConsumeAuthoritativeState(Tracked, ServerFrame - 1, Location + FVector(100.0, 300.0, 0.0), FQuat::Identity, nullptr, nullptr, nullptr, nullptr,
-					IReplicatedMovementHandler::EChannel::Payload));
-			TestEqual(TEXT("Nothing dropped, tracked"), Corrections.Num(), 0);
 		});
 
 		It("a correction dropped with its source keeps its frame", [this]()
@@ -1293,11 +1188,11 @@ void FCadenceReportsSpec::Define()
 			for (const AActor* Actor : { WrittenLater, WrittenSameFrame })
 			{
 				const TCHAR* When = Actor == WrittenLater ? TEXT("a frame after its add") : TEXT("in the frame of its add");
-				const FCadenceGTResimTarget* Replay = Queued.FindByPredicate([Actor](const FCadenceGTResimTarget& Target) { return Target.Object.Get() == Actor; });
-				if (TestNotNull(*FString::Printf(TEXT("The registration queues a replay for the actor written again %s"), When), Replay))
+				const FCadenceGTResimTarget* Resim = Queued.FindByPredicate([Actor](const FCadenceGTResimTarget& Target) { return Target.Object.Get() == Actor; });
+				if (TestNotNull(*FString::Printf(TEXT("The registration queues a replay for the actor written again %s"), When), Resim))
 				{
-					TestTrue(FString::Printf(TEXT("That replay starts at the capture at or before the add, frame %llu: got frame %llu"), (unsigned long long)CaptureBeforeAdd, (unsigned long long)Replay->LocalFrame), Replay->LocalFrame == CaptureBeforeAdd);
-					TestTrue(FString::Printf(TEXT("Only a replay serves it, and it records captures with nothing to correct from, for the actor written again %s"), When), Replay->bReplaysInput && Replay->bRecordsCaptures);
+					TestTrue(FString::Printf(TEXT("That replay starts at the capture at or before the add, frame %llu: got frame %llu"), (unsigned long long)CaptureBeforeAdd, (unsigned long long)Resim->LocalFrame), Resim->LocalFrame == CaptureBeforeAdd);
+					TestTrue(FString::Printf(TEXT("Only a replay serves it, and it records captures with nothing to correct from, for the actor written again %s"), When), Resim->bResimsInput && Resim->bRecordsCaptures);
 				}
 			}
 			TestFalse(TEXT("The actor nothing wrote again after its add gets no replay"),
@@ -1351,7 +1246,7 @@ void FCadenceReportsSpec::Define()
 			TooOld[1].LocalFrame = OldestRestorable - 1;
 			TooOld[2].Object = Recorded;
 			TooOld[2].LocalFrame = OldestRestorable - 1;
-			TooOld[2].bReplaysInput = true;
+			TooOld[2].bResimsInput = true;
 			TooOld[2].bRecordsCaptures = true;
 			StateCache->RequeuePendingGTResims(TooOld);
 			AddExpectedMessagePlain(TEXT("the oldest the state rings can restore"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
@@ -1541,12 +1436,12 @@ void FCadenceReportsSpec::Define()
 			{
 				return;
 			}
-			Fixture.CVars.SetInt(TEXT("cadence.GTResim.Enable"), 0);
-			TestFalse(TEXT("The game-thread resim reads off"), UCadenceSubsystem::IsGameThreadResimEnabled());
+			Fixture.CVars.SetInt(TEXT("cadence.ClientPrediction"), 0);
+			TestFalse(TEXT("The game-thread resim reads off"), UCadenceSubsystem::IsClientPredictionEnabled());
 			TestFalse(TEXT("Replication's copy of the frame reaches the stock path while the resim is off"),
 				StateCache->TryConsumeAuthoritativeState(Actor, ServerFrame, Location + FVector(200.0, 0.0, 0.0), FQuat::Identity, nullptr, nullptr, nullptr, nullptr));
-			Fixture.CVars.SetInt(TEXT("cadence.GTResim.Enable"), 1);
-			TestTrue(TEXT("The game-thread resim reads on again"), UCadenceSubsystem::IsGameThreadResimEnabled());
+			Fixture.CVars.SetInt(TEXT("cadence.ClientPrediction"), 1);
+			TestTrue(TEXT("The game-thread resim reads on again"), UCadenceSubsystem::IsClientPredictionEnabled());
 
 			/**
 			 * The resim back on, the payload's copy of that frame finds a slot holding the prediction alone:
@@ -1676,7 +1571,6 @@ void FCadenceReportsSpec::Define()
 				return;
 			}
 			// A fade long against the spec: the first correction's offset is still close to whole when the second lands.
-			Fixture.CVars.SetInt(TEXT("cadence.RenderSmoothing.Mode"), 1);
 			Fixture.CVars.SetString(TEXT("cadence.RenderSmoothing.HalfLife"), TEXT("2.0"));
 			Fixture.Tick(10);
 			uint64 LocalFrame = 0;
@@ -1751,7 +1645,7 @@ void FCadenceReportsSpec::Define()
 				Expected.Add({ FTransform(FVector(CapturedX.FindRef(Frame), 0.0, 0.0)), Source->DependentTag });
 			}
 
-			ReplayFrom(RewindFrame);
+			ResimFrom(RewindFrame);
 			CheckRestores(*Source, Frames, Expected);
 			TestEqual(TEXT("The source that never named a dependent got no call"), FreeSource->Restores.Num(), 0);
 		});
@@ -1779,7 +1673,7 @@ void FCadenceReportsSpec::Define()
 			const auto IsLive = [](const FDependentSource::FRestore& Restore) { return Restore.Restore == FDependentSource::ERestore::Live; };
 			const int32 ReadsBefore = Source->NumDependentReads;
 
-			ReplayFrom(RewindFrame);
+			ResimFrom(RewindFrame);
 			TestTrue(FString::Printf(TEXT("A replay up to the live slot handed captures' dependents, then had the source take its own back, once and last: %d calls, %d of them for its own"),
 				Source->Restores.Num(), Source->Restores.FilterByPredicate(IsLive).Num()),
 				Source->Restores.Num() >= 2 && IsLive(Source->Restores.Last()) && Source->Restores.FilterByPredicate(IsLive).Num() == 1);
@@ -1871,7 +1765,7 @@ void FCadenceReportsSpec::Define()
 				Expected.Add({ FTransform(FVector(CapturedX.FindRef(Frame), 0.0, 0.0)), CapturedTag });
 			}
 
-			ReplayFrom(RewindFrame);
+			ResimFrom(RewindFrame);
 			CheckRestores(*Source, Frames, Expected);
 		});
 
@@ -1907,7 +1801,7 @@ void FCadenceReportsSpec::Define()
 				Expected.Add({ FTransform(FVector(CapturedX.FindRef(Frame), 0.0, 0.0)), Source->DependentTag, Followed });
 			}
 
-			ReplayFrom(RewindFrame);
+			ResimFrom(RewindFrame);
 			CheckRestores(*Source, Frames, Expected);
 
 			/** The followed object goes, and the source names none from then on. */
@@ -1918,7 +1812,7 @@ void FCadenceReportsSpec::Define()
 			{
 				Restore.DependentObject = nullptr;
 			}
-			ReplayFrom(RewindFrame);
+			ResimFrom(RewindFrame);
 			CheckRestores(*Source, Frames, Expected);
 		});
 
@@ -1985,7 +1879,7 @@ void FCadenceReportsSpec::Define()
 				PayloadExpected.Add(Recorded);
 			}
 
-			ReplayFrom(RewindFrame);
+			ResimFrom(RewindFrame);
 			CheckRestores(*Sources[0], Frames, Expected);
 			CheckRestores(*Sources[1], PayloadFrames, PayloadExpected);
 		});
@@ -2033,7 +1927,7 @@ void FCadenceReportsSpec::Define()
 				Expected.Add(NamedX != nullptr ? FDependentSource::FRestore{ FTransform(FVector(*NamedX, 0.0, 0.0)), Source->DependentTag } : FDependentSource::FRestore{ FTransform::Identity, 0, nullptr, FDependentSource::ERestore::None });
 			}
 
-			ReplayFrom(RewindFrame);
+			ResimFrom(RewindFrame);
 			CheckRestores(*Source, Frames, Expected);
 		});
 
@@ -2099,7 +1993,7 @@ void FCadenceReportsSpec::Define()
 				SetExpected.Add(Frame < LandedFrame ? Unnamed : InPlace);
 			}
 
-			ReplayFrom(RewindFrame);
+			ResimFrom(RewindFrame);
 			CheckRestores(*ResetSource, Frames, ResetExpected);
 			CheckRestores(*SetSource, Frames, SetExpected);
 		});
@@ -2179,11 +2073,11 @@ void FCadenceReportsSpec::Define()
 			TArray<FDependentSource::FRestore> LateExpected;
 			LateExpected.Init(Moved, LateFrames.Num());
 
-			ReplayFrom(RewindFrame);
+			ResimFrom(RewindFrame);
 			CheckRestores(*Source, Frames, Expected);
 			/** A replay from before a source's first capture leaves that source out: one from that capture hands it its own. */
 			LateSource->Restores.Reset();
-			ReplayFrom(LateFrames[0]);
+			ResimFrom(LateFrames[0]);
 			CheckRestores(*LateSource, LateFrames, LateExpected);
 		});
 
@@ -2266,7 +2160,7 @@ void FCadenceReportsSpec::Define()
 			TArray<FDependentSource::FRestore> Expected;
 			Expected.Init({ FTransform(PresentLocation), PresentTag }, Frames.Num());
 
-			ReplayFrom(Frames[0]);
+			ResimFrom(Frames[0]);
 			CheckRestores(*Source, Frames, Expected);
 		});
 
@@ -2316,7 +2210,7 @@ void FCadenceReportsSpec::Define()
 				Expected.Add({ FTransform(FVector(CapturedX.FindRef(Frame), 0.0, 0.0)), CapturedTag });
 			}
 
-			ReplayFrom(RewindFrame);
+			ResimFrom(RewindFrame);
 			CheckRestores(*Source, Frames, Expected);
 		});
 
@@ -2343,7 +2237,7 @@ void FCadenceReportsSpec::Define()
 			{
 				return;
 			}
-			ReplayFrom(RewindFrame);
+			ResimFrom(RewindFrame);
 			TestEqual(TEXT("With the cvar at 0 the replay handed no dependent transform back"), Source->Restores.Num(), 0);
 
 			/** The cvar back at 1, the captures taken while it was 0 hand back what they recorded. */
@@ -2362,13 +2256,13 @@ void FCadenceReportsSpec::Define()
 			{
 				Expected.Add({ FTransform(FVector(CapturedX.FindRef(Frame), 0.0, 0.0)), Source->DependentTag });
 			}
-			ReplayFrom(RewindFrame);
+			ResimFrom(RewindFrame);
 			CheckRestores(*Source, Frames, Expected);
 		});
 	});
 
 	// Only the variable frame has a skip test.
-	// Only it keeps a replicated state for the payload's copy.
+	// Only it keeps a replicated transform aside for the payload stream.
 	DefineForCadenceMode(UE::Cadence::Tests::ECadenceMode::VariableTick, [this]()
 	{
 		It("undeclared scale is not judged", [this]()
@@ -2405,109 +2299,6 @@ void FCadenceReportsSpec::Define()
 				return;
 			}
 			TestTrue(TEXT("The resim was skipped on the matching pose: the source does not declare its scale"), Resim->bSkipped);
-		});
-
-		It("kept replicated state moves no dependent record", [this]()
-		{
-			/**
-			 * A replicated state kept for the payload's copy lands after its batch, when the dependent in place may be a later frame's.
-			 * A change of dependent filed meanwhile holds from its own frame on.
-			 * The captures before it, the kept state's included, keep what they recorded.
-			 */
-			/** The wait this test judges is the one cadence.VariableFrame.TransformResimsWithPayload 0 keeps: with it on, the state lands in its batch and nothing is kept. */
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.TransformResimsWithPayload"), 0);
-			const IConsoleVariable* ResimsWithPayloadCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("cadence.VariableFrame.TransformResimsWithPayload"));
-			CADENCE_TEST_NOT_NULL(TEXT("cadence.VariableFrame.TransformResimsWithPayload exists"), ResimsWithPayloadCVar);
-			if (!TestTrue(TEXT("cadence.VariableFrame.TransformResimsWithPayload reads 0"), ResimsWithPayloadCVar->GetInt() == 0))
-			{
-				return;
-			}
-			/** Wide enough for the fixture's frames whatever their length: how long a state is kept is not what this test judges. */
-			Fixture.CVars.SetString(TEXT("cadence.VariableFrame.TransformWaitsForPayloadSteps"), TEXT("4"));
-			const IConsoleVariable* WaitCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("cadence.VariableFrame.TransformWaitsForPayloadSteps"));
-			CADENCE_TEST_NOT_NULL(TEXT("cadence.VariableFrame.TransformWaitsForPayloadSteps exists"), WaitCVar);
-			if (!TestTrue(TEXT("cadence.VariableFrame.TransformWaitsForPayloadSteps reads 4"), WaitCVar->GetFloat() == 4.0f))
-			{
-				return;
-			}
-			/** The first frames predate the clocks' stamps: the captures below are taken once a frame carries one, so each of them does. */
-			uint64 PayloadLocal = 0;
-			int32 PayloadServer = 0;
-			for (int32 Step = 0; !FindStampedFrame(0, PayloadLocal, PayloadServer) && Step < 60; ++Step)
-			{
-				Fixture.Tick(1);
-			}
-			const FVector Location(100.0, 300.0, 50.0);
-			AActor* Actor = nullptr;
-			const TSharedPtr<FDependentSource> Source = TrackDependentSource(Location, Actor);
-			if (!Source.IsValid())
-			{
-				return;
-			}
-			TMap<uint64, double> CapturedX;
-			CaptureMovingDependents(MakeArrayView(&Source, 1), CapturedX);
-			/** Three frames, oldest first: the payload stream's, the kept state's right after it, and the change's. */
-			uint64 KeptLocal = 0;
-			uint64 ChangeLocal = 0;
-			int32 KeptServer = 0;
-			int32 ChangeServer = 0;
-			if (!TestTrue(TEXT("A stamped client frame 8 frames back, for the payload stream"), FindStampedFrame(8, PayloadLocal, PayloadServer))
-				|| !TestTrue(TEXT("A stamped client frame 7 frames back, for the kept state"), FindStampedFrame(7, KeptLocal, KeptServer))
-				|| !TestTrue(TEXT("A stamped client frame 3 frames back, for the change"), FindStampedFrame(3, ChangeLocal, ChangeServer)))
-			{
-				return;
-			}
-			const uint64 KeptFrame = StateCache->SnapToCaptureFrame(KeptLocal);
-			const uint64 ChangeFrame = StateCache->SnapToCaptureFrame(ChangeLocal);
-			if (!TestTrue(FString::Printf(TEXT("The three server frames come in order (%d, %d, %d) and the kept state's capture %llu is before the change's %llu"), PayloadServer, KeptServer, ChangeServer,
-				static_cast<unsigned long long>(KeptFrame), static_cast<unsigned long long>(ChangeFrame)), PayloadServer < KeptServer && KeptServer < ChangeServer && KeptFrame < ChangeFrame))
-			{
-				return;
-			}
-			/** A payload copy: the source's state arrives along the payload from here, and the stream stands at that frame. */
-			StateCache->TryConsumeAuthoritativeState(Actor, PayloadServer, Location, FQuat::Identity, nullptr, nullptr, nullptr, nullptr, IReplicatedMovementHandler::EChannel::Payload);
-			Corrections.Reset();
-			TestTrue(TEXT("The replicated state of the next frame is claimed"), StateCache->TryConsumeAuthoritativeState(Actor, KeptServer, Location, FQuat::Identity, nullptr, nullptr, nullptr, nullptr));
-			if (!TestTrue(TEXT("It is kept for the payload's copy"), Corrections.Num() == 1 && Corrections[0].Dropped == ECadenceDroppedArrival::LeftToPayload && Corrections[0].ServerFrame == KeptServer))
-			{
-				return;
-			}
-			/** Another dependent in place, filed at the later frame, as the batch of that frame leaves it. */
-			const FVector PresentLocation(-500.0, 0.0, 0.0);
-			const uint32 CapturedTag = Source->DependentTag;
-			const uint32 PresentTag = CapturedTag + 1;
-			Source->DependentTag = PresentTag;
-			Source->DependentTransform.SetLocation(PresentLocation);
-			StateCache->ConsumeAuthoritativeDependentChange(Actor, ChangeServer);
-			/** The replicated state of that batch lands the kept one first. */
-			const uint64 LandedBefore = StateCache->GetCounters().NumReplicationLandedAfterPayloadWait;
-			StateCache->TryConsumeAuthoritativeState(Actor, ChangeServer, Location, FQuat::Identity, nullptr, nullptr, nullptr, nullptr);
-			if (!TestEqual(TEXT("The newer replicated state landed the kept one"), StateCache->GetCounters().NumReplicationLandedAfterPayloadWait, LandedBefore + 1))
-			{
-				return;
-			}
-			/** The states sit in their slots: the replays they asked for are left out, the test runs its own from further back. */
-			TArray<FCadenceGTResimTarget> Queued;
-			StateCache->TakePendingGTResims(Queued);
-			uint64 RewindFrame = 0;
-			if (!FindCaptureBehind(KeptFrame, 2, RewindFrame))
-			{
-				return;
-			}
-			const TArray<uint64> Frames = CapturedFramesFrom(Actor, RewindFrame);
-			if (!TestTrue(TEXT("The source holds captures from before the kept state's frame to after the change's"),
-				Frames.Num() >= 3 && Frames[0] < KeptFrame && Frames.Contains(KeptFrame) && Frames.Contains(ChangeFrame)))
-			{
-				return;
-			}
-			TArray<FDependentSource::FRestore> Expected;
-			for (const uint64 Frame : Frames)
-			{
-				Expected.Add(Frame < ChangeFrame ? FDependentSource::FRestore{ FTransform(FVector(CapturedX.FindRef(Frame), 0.0, 0.0)), CapturedTag } : FDependentSource::FRestore{ FTransform(PresentLocation), PresentTag });
-			}
-
-			ReplayFrom(RewindFrame);
-			CheckRestores(*Source, Frames, Expected);
 		});
 
 		It("transform the stream has passed lands in the payload's capture", [this]()
@@ -2723,7 +2514,7 @@ void FCadenceReportsSpec::Define()
 		It("waiting transform lands when resim goes off", [this]()
 		{
 			/**
-			 * A replicated transform waits ahead of the payload stream when cadence.GTResim.Enable goes to 0: the resim it was left to will not run.
+			 * A replicated transform waits ahead of the payload stream when cadence.ClientPrediction goes to 0: the resim it was left to will not run.
 			 * It was claimed when it landed, so the object takes it then, and nothing of it is left to queue once the resim is back on.
 			 */
 			/** The first frames predate the clocks' stamps: the captures below are taken once a frame carries one, so each of them does. */
@@ -2762,8 +2553,8 @@ void FCadenceReportsSpec::Define()
 			{
 				return;
 			}
-			Fixture.CVars.SetInt(TEXT("cadence.GTResim.Enable"), 0);
-			if (!TestFalse(TEXT("The game-thread resim reads off"), UCadenceSubsystem::IsGameThreadResimEnabled()))
+			Fixture.CVars.SetInt(TEXT("cadence.ClientPrediction"), 0);
+			if (!TestFalse(TEXT("The game-thread resim reads off"), UCadenceSubsystem::IsClientPredictionEnabled()))
 			{
 				return;
 			}
@@ -2771,8 +2562,8 @@ void FCadenceReportsSpec::Define()
 			TestTrue(FString::Printf(TEXT("The object took the waiting transform when the resim it was left to could not run (up %.1f, the transform at %.1f)"), Actor->GetActorLocation().Z, Moved.Z), FMath::IsNearlyEqual(Actor->GetActorLocation().Z, Moved.Z, 1.0));
 
 			/** The resim back on, for longer than a wait takes to run out: no transform is left waiting, so none is queued. */
-			Fixture.CVars.SetInt(TEXT("cadence.GTResim.Enable"), 1);
-			if (!TestTrue(TEXT("The game-thread resim reads on again"), UCadenceSubsystem::IsGameThreadResimEnabled()))
+			Fixture.CVars.SetInt(TEXT("cadence.ClientPrediction"), 1);
+			if (!TestTrue(TEXT("The game-thread resim reads on again"), UCadenceSubsystem::IsClientPredictionEnabled()))
 			{
 				return;
 			}
@@ -3385,10 +3176,10 @@ void FCadenceReportsSpec::Define()
 			{
 				return;
 			}
-			/** With state replication off the cache turns the newer write away, and the caller applies it as the stock path does. */
-			Fixture.CVars.SetInt(TEXT("cadence.StateReplication.Enable"), 0);
+			/** With client prediction off the cache turns the newer write away, and the caller applies it as the stock path does. */
+			Fixture.CVars.SetInt(TEXT("cadence.ClientPrediction"), 0);
 			const bool bClaimed = StateCache->TryConsumeAuthoritativeState(Actor, NewerServer, MovedAgain, FQuat::Identity, nullptr, nullptr, nullptr, nullptr);
-			Fixture.CVars.SetInt(TEXT("cadence.StateReplication.Enable"), 1);
+			Fixture.CVars.SetInt(TEXT("cadence.ClientPrediction"), 1);
 			if (!TestFalse(TEXT("The newer write is turned away to the stock path"), bClaimed))
 			{
 				return;
@@ -3472,46 +3263,6 @@ void FCadenceReportsSpec::Define()
 			TestTrue(TEXT("The second write, behind the stream by now, does not wait"), StateCache->GetCounters().NumReplicationAwaitingPayload == AwaitingBefore + 1);
 			Fixture.Tick(4);
 			TestTrue(FString::Printf(TEXT("The object ends on the second write (up %.1f, the first at %.1f, the second at %.1f)"), Actor->GetActorLocation().Z, First.Z, Second.Z), FMath::IsNearlyEqual(Actor->GetActorLocation().Z, Second.Z, 1.0));
-		});
-
-		It("transform that waits when TransformResimsWithPayload goes to 0 lands and leaves a newer one standing", [this]()
-		{
-			/** The rule is switched off while a transform waits and a newer transform of the object arrives under the path before. The waiting one still lands when its wait runs out, and not over the newer one. */
-			const FVector Location(100.0, 300.0, 50.0);
-			AActor* Actor = nullptr;
-			int32 PayloadServer = 0;
-			uint64 TransformLocal = 0;
-			uint64 NewerLocal = 0;
-			int32 TransformServer = 0;
-			int32 NewerServer = 0;
-			if (!SetUpPayloadStream(Location, Actor, PayloadServer)
-				|| !TestTrue(TEXT("A stamped client frame 2 frames back, for the transform"), FindStampedFrame(2, TransformLocal, TransformServer))
-				|| !TestTrue(FString::Printf(TEXT("The transform's server frame %d is past the payload stream's %d"), TransformServer, PayloadServer), PayloadServer < TransformServer))
-			{
-				return;
-			}
-			const FVector Moved = Location + FVector(0.0, 0.0, 500.0);
-			const FVector MovedAgain = Location + FVector(0.0, 0.0, 900.0);
-			const uint64 AwaitingBefore = StateCache->GetCounters().NumReplicationAwaitingPayload;
-			StateCache->TryConsumeAuthoritativeState(Actor, TransformServer, Moved, FQuat::Identity, nullptr, nullptr, nullptr, nullptr);
-			if (!TestTrue(TEXT("The replicated transform waits for the payload stream"), StateCache->GetCounters().NumReplicationAwaitingPayload == AwaitingBefore + 1))
-			{
-				return;
-			}
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.TransformResimsWithPayload"), 0);
-			Fixture.Tick(2);
-			if (!TestTrue(TEXT("A stamped client frame for the newer transform"), FindStampedFrame(0, NewerLocal, NewerServer)) || !TestTrue(TEXT("It is newer than the waiting one"), NewerServer > TransformServer))
-			{
-				return;
-			}
-			StateCache->TryConsumeAuthoritativeState(Actor, NewerServer, MovedAgain, FQuat::Identity, nullptr, nullptr, nullptr, nullptr);
-			const UWorld* ClientWorld = Fixture.ClientContext.World;
-			const double Until = ClientWorld->GetRealTimeSeconds() + 1.5;
-			for (int32 Step = 0; ClientWorld->GetRealTimeSeconds() < Until && Step < 1200; ++Step)
-			{
-				Fixture.Tick(1);
-			}
-			TestTrue(FString::Printf(TEXT("The object ends on the newer transform (up %.1f, the waiting one at %.1f, the newer at %.1f)"), Actor->GetActorLocation().Z, Moved.Z, MovedAgain.Z), FMath::IsNearlyEqual(Actor->GetActorLocation().Z, MovedAgain.Z, 1.0));
 		});
 
 		It("waiting transform that lands past the object's request keeps that request from being skipped", [this]()

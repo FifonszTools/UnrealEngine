@@ -55,9 +55,7 @@ namespace UE::Cadence::ModularTests::Private
 	{
 		static const TPair<const TCHAR*, int32> CVars[] = {
 			{ TEXT("cadence.Enable"), 1 }, { TEXT("cadence.FrameModel"), 1 }, { TEXT("cadence.Input.Enable"), 1 },
-			{ TEXT("cadence.Input.FilterBySubscription"), 0 }, { TEXT("cadence.StateReplication.Enable"), 1 },
-			{ TEXT("cadence.PhysicsResim.DriveFromGameThread"), 0 }, { TEXT("cadence.GTResim.Enable"), 1 },
-			{ TEXT("cadence.Resim.MarshalGameThreadWrites"), 0 }, { TEXT("cadence.Resim.AlwaysStepPhysics"), 0 },
+			{ TEXT("cadence.Input.FilterBySubscription"), 0 }, { TEXT("cadence.ClientPrediction"), 1 }, { TEXT("cadence.CoupledPhysics"), 0 },
 			{ TEXT("cadence.VariableFrame.ResimAlways"), 0 }, { TEXT("cadence.Debug.Reports"), 1 },
 		};
 		GSavedCVars.Reset();

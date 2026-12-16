@@ -11,9 +11,6 @@
 /** cadence.VariableFrame.SubStepWeightLevels: whether the server applies a level action as its time-weighted mean per frame. */
 CADENCE_API bool CadenceIsSubStepWeightLevelsEnabled();
 
-/** cadence.VariableFrame.SubStepWeightPress: whether the frame that begins a level activation integrates the mean too, or fires the press whole. */
-CADENCE_API bool CadenceIsSubStepWeightPressEnabled();
-
 /** One change of an input's level: the value held from Instant (a physics step count with fraction) on. */
 struct FCadenceInputLevelChange
 {

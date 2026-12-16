@@ -124,7 +124,7 @@ TOptional<TNonNullPtr<entity>> predicts_transform_probe::LateReadTarget()
 	uint64 Frame = 0;
 	bool bResimulating = false;
 	FrameAndResimulating(Frame, bResimulating);
-	const bool bExposed = bResimulating ? bLateReadTargetInReplays : bLateReadTargetInForwardRuns;
+	const bool bExposed = bResimulating ? bLateReadTargetInResims : bLateReadTargetInForwardRuns;
 	return bExposed ? AsTarget(FindChildAtY(GetEntity(), UE::CadenceSceneGraphTests::PredictedTransformTargets::LateReadY)) : TOptional<TNonNullPtr<entity>>();
 }
 
@@ -145,12 +145,12 @@ TOptional<TNonNullPtr<entity>> predicts_transform_probe::NoTransformTarget()
 	{
 		return TOptional<TNonNullPtr<entity>>();
 	}
-	if (NoTransformTargetInReplaysFromFrame.IsSet())
+	if (NoTransformTargetInResimsFromFrame.IsSet())
 	{
 		uint64 Frame = 0;
 		bool bResimulating = false;
 		FrameAndResimulating(Frame, bResimulating);
-		if (!bResimulating || Frame < NoTransformTargetInReplaysFromFrame.GetValue())
+		if (!bResimulating || Frame < NoTransformTargetInResimsFromFrame.GetValue())
 		{
 			return TOptional<TNonNullPtr<entity>>();
 		}

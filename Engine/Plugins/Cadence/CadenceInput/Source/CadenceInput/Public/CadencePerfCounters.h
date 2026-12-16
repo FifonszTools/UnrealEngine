@@ -38,7 +38,7 @@ namespace UE::Cadence
 		Rewind,
 		HeadRestore,
 		PartialStep,
-		ReplayFrame,
+		ResimFrame,
 		Recapture,
 		PhysicsResim,
 		InputSend,
@@ -46,7 +46,7 @@ namespace UE::Cadence
 		InputApply,
 		InputFanOut,
 		InputRefire,
-		VerseReplay,
+		VerseResim,
 		Record,
 		Count
 	};

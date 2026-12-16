@@ -23,7 +23,7 @@ namespace UE::Cadence::Tests::Private::SharedSlotSpec
 		TWeakObjectPtr<AActor> Actor;
 		TWeakObjectPtr<UCadenceSubsystem> Cadence;
 		FVector Velocity = FVector::ZeroVector;
-		FDelegateHandle ReplayHandle;
+		FDelegateHandle ResimHandle;
 
 		/** Forward from the tick manager, replayed from OnPredictedStep; a partial step moves only the objects it restored. */
 		void Step(float DeltaTime)
@@ -159,7 +159,7 @@ AActor* FCadenceSharedSlotSpec::SpawnMover(UWorld& World, const FVector& Locatio
 	Tick.bCanEverTick = true;
 	Tick.bStartWithTickEnabled = true;
 	Tick.RegisterTickFunction(World.PersistentLevel);
-	Tick.ReplayHandle = ClientCadence->OnPredictedStep().AddRaw(&Tick, &UE::Cadence::Tests::Private::SharedSlotSpec::FMoveTick::Step);
+	Tick.ResimHandle = ClientCadence->OnPredictedStep().AddRaw(&Tick, &UE::Cadence::Tests::Private::SharedSlotSpec::FMoveTick::Step);
 	return Actor;
 }
 
@@ -222,7 +222,7 @@ bool FCadenceSharedSlotSpec::SetUpWithStateForA(uint64& OutSlot, UE::Cadence::Te
 {
 	const TPair<const TCHAR*, int32> CVars[] =
 	{
-		{ TEXT("cadence.VariableFrame.AlignEveryAuthoritativeSlot"), 1 }, { TEXT("cadence.VariableFrame.SkipResimWithinCm"), 0 }, { TEXT("cadence.Debug.Reports"), 1 }
+		{ TEXT("cadence.Resim.SkipWithinCm"), 0 }, { TEXT("cadence.Debug.Reports"), 1 }
 	};
 	if (!SetUpMoving(CVars) || !Prime(UCadenceSubsystem::GetCadenceFrameNumber(Fixture.ClientContext.World) - 5))
 	{
@@ -256,8 +256,8 @@ void FCadenceSharedSlotSpec::ReleaseActors()
 {
 	if (UCadenceSubsystem* Cadence = ClientCadence.Get())
 	{
-		Cadence->OnPredictedStep().Remove(TickA.ReplayHandle);
-		Cadence->OnPredictedStep().Remove(TickB.ReplayHandle);
+		Cadence->OnPredictedStep().Remove(TickA.ResimHandle);
+		Cadence->OnPredictedStep().Remove(TickB.ResimHandle);
 	}
 	for (UE::Cadence::Tests::Private::SharedSlotSpec::FMoveTick* Tick : { &TickA, &TickB })
 	{
@@ -290,7 +290,7 @@ void FCadenceSharedSlotSpec::Define()
 
 	It(TEXT("two objects whose server states land in one slot from different instants: how far each ends off its path"), [this]()
 	{
-		const TPair<const TCHAR*, int32> CVars[] = { { TEXT("cadence.VariableFrame.AlignEveryAuthoritativeSlot"), 1 }, { TEXT("cadence.Resim.SkipWithinCm"), 0 } };
+		const TPair<const TCHAR*, int32> CVars[] = { { TEXT("cadence.Resim.SkipWithinCm"), 0 } };
 		if (!SetUpMoving(CVars) || !Prime(UCadenceSubsystem::GetCadenceFrameNumber(Fixture.ClientContext.World) - 5))
 		{
 			return;
@@ -316,7 +316,7 @@ void FCadenceSharedSlotSpec::Define()
 
 	It(TEXT("an older write behind a newer one in the same slot"), [this]()
 	{
-		const TPair<const TCHAR*, int32> CVars[] = { { TEXT("cadence.VariableFrame.AlignEveryAuthoritativeSlot"), 1 }, { TEXT("cadence.VariableFrame.SkipResimWithinCm"), 0 }, { TEXT("cadence.Debug.Reports"), 1 } };
+		const TPair<const TCHAR*, int32> CVars[] = { { TEXT("cadence.Resim.SkipWithinCm"), 0 }, { TEXT("cadence.Debug.Reports"), 1 } };
 		if (!SetUpMoving(CVars) || !Prime(UCadenceSubsystem::GetCadenceFrameNumber(Fixture.ClientContext.World) - 5))
 		{
 			return;
@@ -458,53 +458,44 @@ void FCadenceSharedSlotSpec::Define()
 		Fixture.Tick(1);
 	});
 
-	for (const int32 EverySlot : { 0, 1 })
+	It(TEXT("server states arriving out of order over two frames leave both objects on their paths"), [this]()
 	{
-		const FString Suffix = FString::Printf(TEXT(" (cadence.VariableFrame.AlignEveryAuthoritativeSlot %d)"), EverySlot);
-
-		It(*(TEXT("server states arriving out of order over two frames leave both objects on their paths") + Suffix), [this, EverySlot]()
+		const TPair<const TCHAR*, int32> CVars[] = { { TEXT("cadence.Resim.SkipWithinCm"), 0 } };
+		if (!SetUpMoving(CVars) || !Prime(UCadenceSubsystem::GetCadenceFrameNumber(Fixture.ClientContext.World) - 6))
 		{
-			const TPair<const TCHAR*, int32> CVars[] = { { TEXT("cadence.VariableFrame.AlignEveryAuthoritativeSlot"), EverySlot }, { TEXT("cadence.Resim.SkipWithinCm"), 0 } };
-			if (!SetUpMoving(CVars) || !Prime(UCadenceSubsystem::GetCadenceFrameNumber(Fixture.ClientContext.World) - 6))
-			{
-				return;
-			}
-			const uint64 Head = UCadenceSubsystem::GetCadenceFrameNumber(Fixture.ClientContext.World);
-			FServerState A1;
-			FServerState B1;
-			FServerState A2;
-			if (!MakeServerState(SlotsA, Head - 4, 0.5, A1) || !MakeServerState(SlotsB, Head - 4, 0.5, B1) || !MakeServerState(SlotsA, Head - 3, 0.5, A2))
-			{
-				return;
-			}
+			return;
+		}
+		const uint64 Head = UCadenceSubsystem::GetCadenceFrameNumber(Fixture.ClientContext.World);
+		FServerState A1;
+		FServerState B1;
+		FServerState A2;
+		if (!MakeServerState(SlotsA, Head - 4, 0.5, A1) || !MakeServerState(SlotsB, Head - 4, 0.5, B1) || !MakeServerState(SlotsA, Head - 3, 0.5, A2))
+		{
+			return;
+		}
 
-			/** Frame 1: only A's older state. */
-			FVector BeforeA = ActorA->GetActorLocation();
-			FVector BeforeB = ActorB->GetActorLocation();
-			StateCache->TryConsumeAuthoritativeState(ActorA.Get(), A1.ServerFrame, A1.Location, FQuat::Identity, nullptr, nullptr, nullptr, nullptr);
-			Fixture.Tick(1);
-			double OffA = 0.0;
-			double OffB = 0.0;
-			MeasureOffPath(*FString::Printf(TEXT("case=OutOfOrder1|every=%d"), EverySlot), BeforeA, BeforeB, OffA, OffB);
-			TestEqual(TEXT("A stays on its path after the first resim (cm)"), OffA, 0.0, 0.5);
-			TestEqual(TEXT("B stays on its path after the first resim (cm)"), OffB, 0.0, 0.5);
-			RecordSlots();
+		/** Frame 1: only A's older state. */
+		FVector BeforeA = ActorA->GetActorLocation();
+		FVector BeforeB = ActorB->GetActorLocation();
+		StateCache->TryConsumeAuthoritativeState(ActorA.Get(), A1.ServerFrame, A1.Location, FQuat::Identity, nullptr, nullptr, nullptr, nullptr);
+		Fixture.Tick(1);
+		double OffA = 0.0;
+		double OffB = 0.0;
+		MeasureOffPath(TEXT("case=OutOfOrder1"), BeforeA, BeforeB, OffA, OffB);
+		TestEqual(TEXT("A stays on its path after the first resim (cm)"), OffA, 0.0, 0.5);
+		TestEqual(TEXT("B stays on its path after the first resim (cm)"), OffB, 0.0, 0.5);
+		RecordSlots();
 
-			/** Frame 2: B's state for the older slot and A's for the newer one. */
-			BeforeA = ActorA->GetActorLocation();
-			BeforeB = ActorB->GetActorLocation();
-			StateCache->TryConsumeAuthoritativeState(ActorB.Get(), B1.ServerFrame, B1.Location, FQuat::Identity, nullptr, nullptr, nullptr, nullptr);
-			StateCache->TryConsumeAuthoritativeState(ActorA.Get(), A2.ServerFrame, A2.Location, FQuat::Identity, nullptr, nullptr, nullptr, nullptr);
-			Fixture.Tick(1);
-			MeasureOffPath(*FString::Printf(TEXT("case=OutOfOrder2|every=%d"), EverySlot), BeforeA, BeforeB, OffA, OffB);
-			/** Without alignment of every authoritative slot the newer state is restored at the server's instant and left there. */
-			if (EverySlot == 1)
-			{
-				TestEqual(TEXT("A stays on its path after the second resim (cm)"), OffA, 0.0, 0.5);
-				TestEqual(TEXT("B stays on its path after the second resim (cm)"), OffB, 0.0, 0.5);
-			}
-		});
-	}
+		/** Frame 2: B's state for the older slot and A's for the newer one. */
+		BeforeA = ActorA->GetActorLocation();
+		BeforeB = ActorB->GetActorLocation();
+		StateCache->TryConsumeAuthoritativeState(ActorB.Get(), B1.ServerFrame, B1.Location, FQuat::Identity, nullptr, nullptr, nullptr, nullptr);
+		StateCache->TryConsumeAuthoritativeState(ActorA.Get(), A2.ServerFrame, A2.Location, FQuat::Identity, nullptr, nullptr, nullptr, nullptr);
+		Fixture.Tick(1);
+		MeasureOffPath(TEXT("case=OutOfOrder2"), BeforeA, BeforeB, OffA, OffB);
+		TestEqual(TEXT("A stays on its path after the second resim (cm)"), OffA, 0.0, 0.5);
+		TestEqual(TEXT("B stays on its path after the second resim (cm)"), OffB, 0.0, 0.5);
+	});
 }
 
 #endif // WITH_AUTOMATION_WORKER

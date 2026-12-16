@@ -173,7 +173,7 @@ DECLARE_DELEGATE_RetVal_OneParam(uint64, FCadenceInputFrameKeyDelegate, const UW
  *
  * The resimulation driver (Cadence) makes these calls:
  * - BeginResimulation.
- * - ResimulateFrame for each replayed frame, or ResimulateFramesFrom for a batch.
+ * - ResimulateFrame for each replayed frame, or ResimulateFrames for a group of them.
  * - EndResimulation.
  * 
  * The class does not record during a resimulation.
@@ -200,10 +200,10 @@ public:
 	/** Returns the Cadence simulation frame that receives new records. */
 	UE_API uint64 GetCurrentCadenceFrame() const;
 
-	/** The resimulation driver sets this while it runs and clears it when it stops. Clearing it drops the record. With CadenceInput.RecordOnlyWhileActive, nothing is recorded while it is clear. */
+	/** The resimulation driver sets this while it runs and clears it when it stops. Clearing it drops the record, and nothing is recorded while it is clear. */
 	UE_API void SetRecordingActive(bool bActive);
 
-	/** True when the input stack records its frames (CadenceInput.EnableRecording, and the driver is running or CadenceInput.RecordOnlyWhileActive is off). */
+	/** True when the input stack records its frames (CadenceInput.EnableRecording, and the driver is running). */
 	UE_API bool IsRecordingEnabled() const;
 
 	/** Broadcast before a recorded dispatch executes any delegate, so a listener can snapshot what they are about to change. */
@@ -258,14 +258,6 @@ public:
 	 * A levels phase raises the held axes' standing levels alone (CadenceSpanLevelStands), of one frame or of a range.
 	 */
 	UE_API bool ResimulateFrames(uint64 FirstFrame, uint64 LastFrame, TConstArrayView<double> FrameWeights, TFunctionRef<bool(const FCadenceInputEventRecord&)> Filter, TFunctionRef<bool(const UInputAction*)> IsCumulative, ECadenceSpanInputPhase Phase = ECadenceSpanInputPhase::All);
-
-	/**
-	 * Replays each buffered frame with CadenceFrame >= FirstCadenceFrame, with the oldest frame
-	 * first. Use this when a resimulation runs all frames from the rewind point to the present.
-	 *
-	 * @return the number of replayed frames.
-	 */
-	UE_API int32 ResimulateFramesFrom(uint64 FirstCadenceFrame);
 
 	/** Ends a resimulation pass. The class records again after this call. */
 	UE_API void EndResimulation();
@@ -323,7 +315,7 @@ private:
 
 	const FCadenceInputFrameRecord* FindFrameRecord(uint64 CadenceFrame) const;
 
-	void ReplayFrameRecord(const FCadenceInputFrameRecord& FrameRecord, TFunctionRef<bool(const FCadenceInputEventRecord&)> Filter);
+	void ResimulateFrameRecord(const FCadenceInputFrameRecord& FrameRecord, TFunctionRef<bool(const FCadenceInputEventRecord&)> Filter);
 
 	/** The buffered frames, with the oldest frame first. CadenceInput.MaxRecordedFrames limits the count. */
 	UPROPERTY(Transient)

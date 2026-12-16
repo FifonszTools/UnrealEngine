@@ -111,14 +111,12 @@ BEGIN_DEFINE_CADENCE_SPEC(FMispredictTimeoutTest, UE::Cadence::Tests::FWorldsSpe
 		Fixture.CVars.SetInt(TEXT("Verse.Predicts.Enabled"), 1);
 		Fixture.CVars.SetInt(TEXT("cadence.Debug.Reports"), 1);
 		Fixture.CVars.SetInt(TEXT("cadence.StateCache.MispredictTimeout.Enable"), 1);
-		/** Fixed Tick keyframes every tracked entity's state to every client: a server that is meant to stay silent would speak. */
-		Fixture.CVars.SetInt(TEXT("cadence.StateCache.EntityKeyframeFrames"), 0);
 		/** CADENCE_TIMEOUT_DIAG in the environment: every arrival, misprediction-timeout correction, resim and render offset of every world in the log. */
 		if (!FPlatformMisc::GetEnvironmentVariable(TEXT("CADENCE_TIMEOUT_DIAG")).IsEmpty())
 		{
-			Fixture.CVars.SetInt(TEXT("cadence.StateCache.Debug.Log"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.GTResim.Debug.Log"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.RenderSmoothing.Debug.Log"), 1);
+			Fixture.CVars.SetInt(TEXT("cadence.Debug.LogStateCache"), 1);
+			Fixture.CVars.SetInt(TEXT("cadence.Debug.LogGTResim"), 1);
+			Fixture.CVars.SetInt(TEXT("cadence.Debug.LogRenderSmoothing"), 1);
 		}
 
 		UE::Cadence::Tests::FFixtureOptions Options = FixtureOptions();
@@ -706,7 +704,7 @@ void FMispredictTimeoutTest::Define()
 				return;
 			}
 			const UCadenceSubsystem* ClientDriver = Fixture.ClientContext.World->GetSubsystem<UCadenceSubsystem>();
-			const uint64 ResimFramesBefore = ClientDriver ? ClientDriver->GetDriverStats().TotalGTReplayFrames : 0;
+			const uint64 ResimFramesBefore = ClientDriver ? ClientDriver->GetDriverStats().TotalGTResimFrames : 0;
 			ClientCorrections.Reset();
 
 			/** The restore shows as the value falling back under what it had climbed to, as above. */
@@ -733,8 +731,8 @@ void FMispredictTimeoutTest::Define()
 			TestTrue(FString::Printf(TEXT("the var had climbed to %lld before the correction and fell back to %lld, the server's 0 plus a bump per frame the landing resimulated and the next (%lld at most)"), (long long)Highest, (long long)Lowest, (long long)BumpsAllowed), Highest >= 3 && Lowest <= BumpsAllowed && Lowest < Highest);
 			TestEqual(TEXT("the clock stayed silent"), ReadHeartbeat(Fixture.ClientContext.World, ClientClock), ClockBefore);
 			TestEqual(TEXT("the server's copy of the var never changed"), ReadClientOnly(Fixture.ServerContext.World, ServerSilent), (int64)0);
-			const uint64 ReplayFrames = ClientDriver ? ClientDriver->GetDriverStats().TotalGTReplayFrames : 0;
-			TestTrue(FString::Printf(TEXT("the misprediction-timeout correction resimulated from the newest capture the server is known past (%llu frame(s) resimulated)"), static_cast<unsigned long long>(ReplayFrames - ResimFramesBefore)), ReplayFrames > ResimFramesBefore);
+			const uint64 ResimFrames = ClientDriver ? ClientDriver->GetDriverStats().TotalGTResimFrames : 0;
+			TestTrue(FString::Printf(TEXT("the misprediction-timeout correction resimulated from the newest capture the server is known past (%llu frame(s) resimulated)"), static_cast<unsigned long long>(ResimFrames - ResimFramesBefore)), ResimFrames > ResimFramesBefore);
 			TestTrue(TEXT("the misprediction-timeout correction landed in the history, at or before the head it was judged at"), FirstTimeoutLandingFor(ClientSilent) <= CorrectionHead);
 			{
 				/** The heard clock must trail the server, never lead it: a stamp mistaken for a step or a step not yet run would both show here. */
@@ -781,7 +779,7 @@ void FMispredictTimeoutTest::Define()
 			}
 			const double DriftPerFrame = (EntityX(ClientMover) - ServerX) / static_cast<double>(FMath::Max<uint64>(ClientFrame() - MoveStartFrame, 1));
 			/** Sampled once the move is under way, so only the correction's resim counts. */
-			const uint64 ResimFramesBefore = ClientDriver ? ClientDriver->GetDriverStats().TotalGTReplayFrames : 0;
+			const uint64 ResimFramesBefore = ClientDriver ? ClientDriver->GetDriverStats().TotalGTResimFrames : 0;
 			ClientCorrections.Reset();
 
 			/** The nearest the entity comes back, counted from the first misprediction-timeout correction on: the samples before it only drift away. */
@@ -807,8 +805,8 @@ void FMispredictTimeoutTest::Define()
 			TestTrue(FString::Printf(TEXT("the entity went back to within %.1f cm of the server's position at least once (nearest %.1f cm; %.1f cm per frame over the frames the landing resimulated, plus 12)"), Allowed, Nearest, DriftPerFrame), Nearest < Allowed);
 			TestTrue(FString::Printf(TEXT("the server's copy never moved (%.1f -> %.1f)"), ServerX, EntityX(ServerMover)), FMath::IsNearlyEqual(EntityX(ServerMover), ServerX, 0.01));
 			TestTrue(FString::Printf(TEXT("the clock's entity stayed still on the server (%.1f -> %.1f)"), ServerClockZ, EntityZ(ServerClock)), FMath::IsNearlyEqual(EntityZ(ServerClock), ServerClockZ, 0.01));
-			const uint64 ReplayFrames = ClientDriver ? ClientDriver->GetDriverStats().TotalGTReplayFrames : 0;
-			TestTrue(FString::Printf(TEXT("the misprediction-timeout correction resimulated the frame it landed at the start of (%llu frame(s) resimulated)"), static_cast<unsigned long long>(ReplayFrames - ResimFramesBefore)), ReplayFrames > ResimFramesBefore);
+			const uint64 ResimFrames = ClientDriver ? ClientDriver->GetDriverStats().TotalGTResimFrames : 0;
+			TestTrue(FString::Printf(TEXT("the misprediction-timeout correction resimulated the frame it landed at the start of (%llu frame(s) resimulated)"), static_cast<unsigned long long>(ResimFrames - ResimFramesBefore)), ResimFrames > ResimFramesBefore);
 			TestTrue(TEXT("the misprediction-timeout correction landed in the history, at or before the head it was judged at"), FirstTimeoutLandingFor(ClientTransform) <= CorrectionHead);
 		});
 
@@ -991,7 +989,7 @@ void FMispredictTimeoutTest::Define()
 			ClientTimeoutLandings.Reset();
 			const uint64 SnapsBefore = ClientStateCache->GetCounters().NumVisualSnaps;
 			const uint64 HeadRestoresBefore = ClientDriver->GetDriverStats().TotalHeadGameThreadResims;
-			const uint64 ResimFramesBefore = ClientDriver->GetDriverStats().TotalGTReplayFrames;
+			const uint64 ResimFramesBefore = ClientDriver->GetDriverStats().TotalGTResimFrames;
 
 			/** Where the entity stands at the end of each client frame against where the client's handler puts it: a correction left standing at the head shows here. */
 			double FarthestFromHeld = 0.0;
@@ -1018,7 +1016,7 @@ void FMispredictTimeoutTest::Define()
 			const uint64 Snaps = ClientStateCache->GetCounters().NumVisualSnaps - SnapsBefore;
 			AddInfo(FString::Printf(TEXT("TIMEOUT|held|%d correction(s), %d in the live slot, %llu visual snap(s), %llu head restore(s), %llu frame(s) resimulated, farthest %.1f cm from the held pose; landings:%s; entity minus held pose per client frame from the first correction:%s"),
 				Landings.Num(), NumLiveLandings(Landings), static_cast<unsigned long long>(Snaps), static_cast<unsigned long long>(ClientDriver->GetDriverStats().TotalHeadGameThreadResims - HeadRestoresBefore),
-				static_cast<unsigned long long>(ClientDriver->GetDriverStats().TotalGTReplayFrames - ResimFramesBefore), FarthestFromHeld, *DescribeLandings(Landings), *Trajectory));
+				static_cast<unsigned long long>(ClientDriver->GetDriverStats().TotalGTResimFrames - ResimFramesBefore), FarthestFromHeld, *DescribeLandings(Landings), *Trajectory));
 			if (!TestTrue(FString::Printf(TEXT("the held pose was corrected by the misprediction timeout within %d ticks:%s"), MaxCorrectionTicks, *DescribeCorrections()), Landings.Num() > 0))
 			{
 				return;
@@ -1167,7 +1165,7 @@ void FMispredictTimeoutTest::Define()
 			TestTrue(FString::Printf(TEXT("one correction per time limit, not one a tick (%d correction(s) in %d ticks)"), Landings.Num(), KeptTicks), Landings.Num() <= KeptTicks / 3);
 			TestEqual(TEXT("no correction landed in the live slot"), NumLiveLandings(Landings), 0);
 			TestTrue(FString::Printf(TEXT("the entity never stood further from the server's position than a correction's resimulated frames and the wait for the next one moved it (farthest %.1f cm, %.1f allowed)"), Kept.SimFarthest, AllowedCm), Kept.SimFarthest <= AllowedCm);
-			/** With the FromClientState alignment on a handler runs once in each part, so a move it makes per run stands further off between corrections and the drawn offset passes its maximum: named in the change, not judged here. */
+			/** With the FromClientState alignment, the variable frame model's, a handler runs once in each part, so a move it makes per run stands further off between corrections and the drawn offset passes its maximum, which Fixed Tick alone is held to here. */
 			if (!UE::Cadence::Tests::IsAlignmentFromClientState())
 			{
 				TestEqual(TEXT("no tracked object's render offset grew past cadence.RenderSmoothing.MaxErrorCm"), static_cast<int64>(ClientStateCache->GetCounters().NumVisualSnaps - SnapsBefore), static_cast<int64>(0));
@@ -1793,10 +1791,10 @@ void FMispredictTimeoutTest::Define()
 			ClientTimeoutLandings.Reset();
 			const int64 Before = ReadServerOnly(Fixture.ClientContext.World, ClientStill);
 			/** With the switch off the stock path applies the server's payloads and the cache lands none: the still probe's baseline is a seed, and has to follow them all the same. */
-			Fixture.CVars.SetInt(TEXT("cadence.StateReplication.Enable"), 0);
+			Fixture.CVars.SetInt(TEXT("cadence.ClientPrediction"), 0);
 			CallOn(Fixture.ServerContext.World, [this]() { ServerStill->BumpServerOnly(verse::FExecutionContext::GetActiveContext()); });
 			const bool bArrived = Fixture.TickUntil([this, Before]() { return ReadServerOnly(Fixture.ClientContext.World, ClientStill) == Before + 1; }, 60);
-			Fixture.CVars.SetInt(TEXT("cadence.StateReplication.Enable"), 1);
+			Fixture.CVars.SetInt(TEXT("cadence.ClientPrediction"), 1);
 			Fixture.Tick(MaxCorrectionTicks);
 			const int64 After = ReadServerOnly(Fixture.ClientContext.World, ClientStill);
 			AddInfo(FString::Printf(TEXT("TIMEOUT|var changed while the cache took no states|%lld -> %lld on the client, %d correction(s)"), static_cast<long long>(Before), static_cast<long long>(After), NumTimeoutCorrectionsFor(ClientStill)));
@@ -1812,7 +1810,7 @@ void FMispredictTimeoutTest::Define()
 			const verse::transform_component* ClientTransform = ClientStill->GetEntity()->GetComponentByType<verse::transform_component>();
 			const FVector ServerBefore = ServerTransform->GetGlobalFTransform().GetLocation();
 			/** With the switch off the stock path applies the server's moves and the cache lands none: the entity's baseline is a seed, and has to follow them all the same. */
-			Fixture.CVars.SetInt(TEXT("cadence.StateReplication.Enable"), 0);
+			Fixture.CVars.SetInt(TEXT("cadence.ClientPrediction"), 0);
 			for (int32 Move = 0; Move < 3; ++Move)
 			{
 				CallOn(Fixture.ServerContext.World, [this]() { ServerStill->NudgeServer(verse::FExecutionContext::GetActiveContext()); });
@@ -1822,7 +1820,7 @@ void FMispredictTimeoutTest::Define()
 			{
 				return FVector::Dist(ClientTransform->GetGlobalFTransform().GetLocation(), ServerTransform->GetGlobalFTransform().GetLocation()) < 0.01;
 			}, 60);
-			Fixture.CVars.SetInt(TEXT("cadence.StateReplication.Enable"), 1);
+			Fixture.CVars.SetInt(TEXT("cadence.ClientPrediction"), 1);
 			const FVector ServerAt = ServerTransform->GetGlobalFTransform().GetLocation();
 			if (!TestTrue(FString::Printf(TEXT("the server's moves reached the client through the stock path within 60 ticks (%.1f cm)"), FVector::Dist(ServerAt, ServerBefore)), bArrived && FVector::Dist(ServerAt, ServerBefore) > 2.5))
 			{

@@ -318,7 +318,6 @@ void FCadencePerfSpec::Define()
 								}
 								/** The shipped budgets, which the fixture's worlds turn off, and a step that costs real time: a resim from a fraction of the 33 ms frame budget to several of them. */
 								Fixture.CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), Variant.Coalescing);
-								Fixture.CVars.SetString(TEXT("cadence.Perf.FrameBudgetPhysicsSteps"), TEXT("2"));
 								Fixture.CVars.SetString(TEXT("cadence.Perf.FrameBudgetMs"), TEXT("33"));
 								Fixture.CVars.SetInt(TEXT("cadence.Resim.ResimSpread.Enable"), Variant.ResimSpread);
 								Fixture.CVars.SetString(TEXT("cadence.Resim.ResimSpread.SliceFrameFraction"), Variant.SliceFrameFraction);

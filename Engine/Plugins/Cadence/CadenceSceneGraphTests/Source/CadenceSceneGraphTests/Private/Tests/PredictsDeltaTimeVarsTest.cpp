@@ -62,7 +62,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsDeltaTimeVarsTest, UE::Cadence::Tests::FSpecB
 	static constexpr int32 WarmUpFrames = 60;
 	/** Frames a case measures: about 2.5 s of 16 ms frames, two or three wraps of the probe's timer. */
 	static constexpr int32 MeasuredFrames = 150;
-	/** Frames every resimulated step folds in the coalesced cases: fewer than a landing's lag back, so the next landings fall in captures a step passed over. */
+	/** Frames every resimulated step folds in the coalesced case: fewer than a landing's lag back, so the next landings fall in captures a step passed over. */
 	static constexpr int32 FoldedGroupFrames = 4;
 	/** Seconds the moving entity moves before it rests, so the client predicted its transform within the history a later state lands in. */
 	static constexpr double MovingSeconds = 1.0;
@@ -76,17 +76,16 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsDeltaTimeVarsTest, UE::Cadence::Tests::FSpecB
 	/** What the client's resims did over a measured window. */
 	struct FWindow
 	{
-		int32 Replayed = 0;
+		int32 Resimulated = 0;
 		int32 Skipped = 0;
-		int32 ReplayedFrames = 0;
+		int32 ResimulatedFrames = 0;
 		int32 OpaqueLandings = 0;
 		int32 Wraps = 0;
 		int32 CapturesInterpolated = 0;
-		int32 JudgedAgainstBlend = 0;
 	};
 
 	/** FoldGroupFrames above 0 folds that many recorded frames into every resimulated step (cadence.Resim.Coalescing.ForceGroupFrames); InterpolatedOpaque at 0 or above sets cadence.Resim.Coalescing.InterpolatedOpaque. */
-	bool SetUpWorlds(UE::Cadence::Tests::FFrameTimes::EMode Mode, const TCHAR* FractionTolerance, int32 JudgeSkipPerSlot, int32 JudgeVarsAligned = -1, bool bMoveEntity = false, int32 FoldGroupFrames = 0, int32 InterpolatedOpaque = -1)
+	bool SetUpWorlds(UE::Cadence::Tests::FFrameTimes::EMode Mode, const TCHAR* FractionTolerance, bool bMoveEntity = false, int32 FoldGroupFrames = 0, int32 InterpolatedOpaque = -1)
 	{
 		ServerParkedEntity = nullptr;
 		ServerMovingEntity = nullptr;
@@ -111,19 +110,11 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsDeltaTimeVarsTest, UE::Cadence::Tests::FSpecB
 		{
 			Fixture.CVars.SetString(TEXT("cadence.Resim.SkipVarFractionTolerance"), FractionTolerance);
 		}
-		if (JudgeSkipPerSlot >= 0)
-		{
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.JudgeSkipPerSlot"), JudgeSkipPerSlot);
-		}
-		if (JudgeVarsAligned >= 0)
-		{
-			Fixture.CVars.SetInt(TEXT("cadence.Resim.JudgeVarsAligned"), JudgeVarsAligned);
-		}
 		/** CADENCE_VERSE_DIAG in the environment: every landing, judge and resim of every world in the log. */
 		if (!FPlatformMisc::GetEnvironmentVariable(TEXT("CADENCE_VERSE_DIAG")).IsEmpty())
 		{
-			Fixture.CVars.SetInt(TEXT("cadence.StateCache.Debug.Log"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.GTResim.Debug.Log"), 1);
+			Fixture.CVars.SetInt(TEXT("cadence.Debug.LogStateCache"), 1);
+			Fixture.CVars.SetInt(TEXT("cadence.Debug.LogGTResim"), 1);
 			Fixture.CVars.SetInt(TEXT("cadence.SceneGraph.LogPredictsVarCorrections"), 1);
 		}
 		Fixture.LagFrames = LagFrames;
@@ -140,7 +131,6 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsDeltaTimeVarsTest, UE::Cadence::Tests::FSpecB
 		{
 			Fixture.CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
 			Fixture.CVars.SetInt(TEXT("cadence.Resim.Coalescing.ForceGroupFrames"), FoldGroupFrames);
-			Fixture.CVars.SetInt(TEXT("cadence.Resim.Coalescing.InterpolateFoldedCaptures"), 1);
 			/** A resim waiting out the guard on a slow machine merges landings, which the counts here would read as skips. */
 			Fixture.CVars.SetInt(TEXT("cadence.Resim.GuardFromPerformanceCollapse"), 0);
 		}
@@ -164,7 +154,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsDeltaTimeVarsTest, UE::Cadence::Tests::FSpecB
 				return false;
 			}
 		}
-		/** A moving entity's transform also replicates on its own, a frame ahead of the payload, so its landings sit at two slots per frame: the per-slot judge's case, kept out of the parked ones. */
+		/** A moving entity's transform also replicates on its own, a frame ahead of the payload, so its landings sit at two slots per frame: a case kept out of the parked ones. */
 		CallOn(Fixture.ServerContext.World, [this, bMoveEntity]() { ServerMoving->SetMoveEntity(verse::FExecutionContext::GetActiveContext(), bMoveEntity); });
 
 		if (!TestTrue(FString::Printf(TEXT("Fixture setup: Cadence engaged on the server and the client within %d ticks"), MaxSetupTicks), Fixture.TickUntilEngaged(MaxSetupTicks)))
@@ -306,14 +296,6 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsDeltaTimeVarsTest, UE::Cadence::Tests::FSpecB
 		return Entity != nullptr ? Entity->GetComponentByType<verse::transform_component>() : nullptr;
 	}
 
-	/** The fixture's server frames are shorter than a physics step, which keeps a replicated transform within the wait for the payload's copy; 0 lands it when it arrives, where a server that ticks once a step puts it. */
-	bool LandReplicatedTransformsOnArrival()
-	{
-		Fixture.CVars.SetString(TEXT("cadence.VariableFrame.TransformWaitsForPayloadSteps"), TEXT("0"));
-		const IConsoleVariable* WaitCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("cadence.VariableFrame.TransformWaitsForPayloadSteps"));
-		return TestTrue(TEXT("cadence.VariableFrame.TransformWaitsForPayloadSteps reads 0"), WaitCVar != nullptr && WaitCVar->GetFloat() == 0.0f);
-	}
-
 	/** Moves the entity for MovingSeconds, so the client predicts its transform, then stops the moves on the server and waits for the client's entity to rest where the server's did. The vars keep integrating, so the payload keeps coming. */
 	bool MoveThenRest()
 	{
@@ -400,21 +382,18 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsDeltaTimeVarsTest, UE::Cadence::Tests::FSpecB
 		{
 			return false;
 		}
-		const uint64 ReplayedBefore = Driver->GetDriverStats().TotalGameThreadResims;
+		const uint64 ResimulatedBefore = Driver->GetDriverStats().TotalGameThreadResims;
 		const uint64 SkippedBefore = Driver->GetDriverStats().TotalSkippedGameThreadResims;
-		const uint64 FramesBefore = Driver->GetDriverStats().TotalGTReplayFrames;
+		const uint64 FramesBefore = Driver->GetDriverStats().TotalGTResimFrames;
 		const uint64 InterpolatedBefore = Driver->GetDriverStats().TotalCapturesInterpolated;
-		const UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(Fixture.ClientContext.World);
-		const uint64 JudgedAgainstBlendBefore = StateCache != nullptr ? StateCache->GetCounters().NumOpaqueJudgedAgainstBlend : 0;
 		const int32 WrapsBefore = FMath::Max(Wraps(Fixture.ClientContext.World, ClientParked), Wraps(Fixture.ClientContext.World, ClientMoving));
 		ClientCorrections.Reset();
 		ClientResims.Reset();
 		Fixture.Tick(Frames);
-		OutWindow.Replayed = static_cast<int32>(Driver->GetDriverStats().TotalGameThreadResims - ReplayedBefore);
+		OutWindow.Resimulated = static_cast<int32>(Driver->GetDriverStats().TotalGameThreadResims - ResimulatedBefore);
 		OutWindow.Skipped = static_cast<int32>(Driver->GetDriverStats().TotalSkippedGameThreadResims - SkippedBefore);
-		OutWindow.ReplayedFrames = static_cast<int32>(Driver->GetDriverStats().TotalGTReplayFrames - FramesBefore);
+		OutWindow.ResimulatedFrames = static_cast<int32>(Driver->GetDriverStats().TotalGTResimFrames - FramesBefore);
 		OutWindow.CapturesInterpolated = static_cast<int32>(Driver->GetDriverStats().TotalCapturesInterpolated - InterpolatedBefore);
-		OutWindow.JudgedAgainstBlend = StateCache != nullptr ? static_cast<int32>(StateCache->GetCounters().NumOpaqueJudgedAgainstBlend - JudgedAgainstBlendBefore) : 0;
 		OutWindow.Wraps = FMath::Max(Wraps(Fixture.ClientContext.World, ClientParked), Wraps(Fixture.ClientContext.World, ClientMoving)) - WrapsBefore;
 		for (const FCadenceCorrectionReport& Report : ClientCorrections)
 		{
@@ -425,7 +404,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsDeltaTimeVarsTest, UE::Cadence::Tests::FSpecB
 
 	FString Describe(const FWindow& Window) const
 	{
-		return FString::Printf(TEXT("%d resim(s) replayed %d frame(s), %d skipped, %d opaque landing(s), %d wrap(s), %d capture(s) interpolated, %d landing(s) judged against a blend"), Window.Replayed, Window.ReplayedFrames, Window.Skipped, Window.OpaqueLandings, Window.Wraps, Window.CapturesInterpolated, Window.JudgedAgainstBlend);
+		return FString::Printf(TEXT("%d resim(s) replayed %d frame(s), %d skipped, %d opaque landing(s), %d wrap(s), %d capture(s) interpolated"), Window.Resimulated, Window.ResimulatedFrames, Window.Skipped, Window.OpaqueLandings, Window.Wraps, Window.CapturesInterpolated);
 	}
 
 	/** The integrating vars confirm the prediction at every landing but the one after a wrap, which each side times on its own clock, and the first after they started. */
@@ -433,7 +412,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsDeltaTimeVarsTest, UE::Cadence::Tests::FSpecB
 	{
 		AddInfo(FString::Printf(TEXT("CADENCEWINDOW|%s"), *Describe(Window)));
 		TestTrue(FString::Printf(TEXT("the landings compared the vars (%s)"), *Describe(Window)), Window.OpaqueLandings > 0);
-		TestTrue(FString::Printf(TEXT("at most a resim per wrap plus one replayed (%s)"), *Describe(Window)), Window.Replayed <= Window.Wraps + 1);
+		TestTrue(FString::Printf(TEXT("at most a resim per wrap plus one replayed (%s)"), *Describe(Window)), Window.Resimulated <= Window.Wraps + 1);
 		TestTrue(FString::Printf(TEXT("the confirming landings skipped their resims (%s)"), *Describe(Window)), Window.Skipped > 0);
 		TestTrue(FString::Printf(TEXT("the client's wraps follow the server's (parked %d vs %d, moving %d vs %d)"),
 			Wraps(Fixture.ClientContext.World, ClientParked), Wraps(Fixture.ServerContext.World, ServerParked), Wraps(Fixture.ClientContext.World, ClientMoving), Wraps(Fixture.ServerContext.World, ServerMoving)),
@@ -477,12 +456,12 @@ void FPredictsDeltaTimeVarsTest::Define()
 		It("integrating vars never resim under the fixed tick, where both sides step the same deltas", [this]()
 		{
 			FWindow Window;
-			if (!SetUpWorlds(FFrameTimes::EMode::Fixed, nullptr, -1) || !RunWindow(Window))
+			if (!SetUpWorlds(FFrameTimes::EMode::Fixed, nullptr) || !RunWindow(Window))
 			{
 				return;
 			}
 			TestTrue(FString::Printf(TEXT("the landings compared the vars (%s)"), *Describe(Window)), Window.OpaqueLandings > 0);
-			TestTrue(FString::Printf(TEXT("no resim replayed (%s)"), *Describe(Window)), Window.Replayed == 0);
+			TestTrue(FString::Printf(TEXT("no resim replayed (%s)"), *Describe(Window)), Window.Resimulated == 0);
 		});
 	});
 
@@ -500,7 +479,7 @@ void FPredictsDeltaTimeVarsTest::Define()
 			It(FString::Printf(TEXT("integrating vars confirm the prediction and skip the resim under %s"), Mode.Value), [this, FrameMode]()
 			{
 				FWindow Window;
-				if (!SetUpWorlds(FrameMode, nullptr, -1) || !RunWindow(Window))
+				if (!SetUpWorlds(FrameMode, nullptr) || !RunWindow(Window))
 				{
 					return;
 				}
@@ -511,7 +490,7 @@ void FPredictsDeltaTimeVarsTest::Define()
 		It("a struct var's floats integrate by DeltaTime and confirm the prediction as float vars do", [this]()
 		{
 			FWindow Window;
-			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, -1) || !RunWindow(Window, /*bSecondOrder*/ false, /*bIntegrateStruct*/ true))
+			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr) || !RunWindow(Window, /*bSecondOrder*/ false, /*bIntegrateStruct*/ true))
 			{
 				return;
 			}
@@ -523,7 +502,7 @@ void FPredictsDeltaTimeVarsTest::Define()
 		It("a change only the server makes resims once and the client takes it", [this]()
 		{
 			FWindow Window;
-			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, -1) || !RunWindow(Window))
+			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr) || !RunWindow(Window))
 			{
 				return;
 			}
@@ -536,67 +515,37 @@ void FPredictsDeltaTimeVarsTest::Define()
 				return;
 			}
 			const double LeadAfter = Travel(Fixture.ClientContext.World, ClientParked) - Travel(Fixture.ServerContext.World, ServerParked);
-			TestTrue(FString::Printf(TEXT("the bump resimulated (%s)"), *Describe(After)), After.Replayed >= 1);
+			TestTrue(FString::Printf(TEXT("the bump resimulated (%s)"), *Describe(After)), After.Resimulated >= 1);
 			TestTrue(FString::Printf(TEXT("the client took the server's 100 (lead %.1f before, %.1f after)"), LeadBefore, LeadAfter), FMath::Abs(LeadAfter - LeadBefore) <= 30.0);
-		});
-
-		It("with cadence.Resim.JudgeVarsAligned 0 nearly every landing resims, as before the aligned judge", [this]()
-		{
-			FWindow Window;
-			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, -1, 0) || !RunWindow(Window))
-			{
-				return;
-			}
-			TestTrue(FString::Printf(TEXT("the landing's compare alone makes the integrating vars resim at nearly every landing (%s)"), *Describe(Window)), Window.Replayed > Window.Wraps + 1 && Window.Replayed * 2 >= Window.OpaqueLandings);
 		});
 
 		It("vars whose integration depends on the frame length confirm the prediction at most landings and correct at the rest", [this]()
 		{
 			FWindow Window;
-			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, -1) || !RunWindow(Window, /*bSecondOrder*/ true))
+			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr) || !RunWindow(Window, /*bSecondOrder*/ true))
 			{
 				return;
 			}
 			/** A 30 Hz server and a faster client integrate a turning path or a decay differently, so these drift apart and need a correction now and then; the aligned judge still skips most landings. */
 			TestTrue(FString::Printf(TEXT("the landings compared the vars (%s)"), *Describe(Window)), Window.OpaqueLandings > 0);
-			TestTrue(FString::Printf(TEXT("fewer than half the landings resimulated (%s)"), *Describe(Window)), Window.Replayed * 2 < Window.OpaqueLandings);
+			TestTrue(FString::Printf(TEXT("fewer than half the landings resimulated (%s)"), *Describe(Window)), Window.Resimulated * 2 < Window.OpaqueLandings);
 			TestTrue(FString::Printf(TEXT("the confirming landings skipped their resims (%s)"), *Describe(Window)), Window.Skipped > 0);
 		});
 
 		It("with cadence.Resim.SkipVarFractionTolerance 0 the frame-length-dependent vars resim at nearly every landing", [this]()
 		{
 			FWindow Window;
-			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, TEXT("0"), -1) || !RunWindow(Window, /*bSecondOrder*/ true))
+			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, TEXT("0")) || !RunWindow(Window, /*bSecondOrder*/ true))
 			{
 				return;
 			}
-			TestTrue(FString::Printf(TEXT("the exact compare rejects the aligned frame-length-dependent vars (%s)"), *Describe(Window)), Window.Replayed > Window.Wraps + 1);
-		});
-
-		It("a moving entity, whose transform lands a slot ahead of its vars, confirms the prediction under the per-slot judge", [this]()
-		{
-			FWindow Window;
-			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, 1, -1, /*bMoveEntity*/ true) || !RunWindow(Window))
-			{
-				return;
-			}
-			ExpectConfirmed(Window);
-		});
-
-		It("under 50 to 100 ms client frames the per-slot judge skips the resim of a moving entity's landings at several slots", [this]()
-		{
-			FWindow Window;
-			if (!SetUpWorlds(FFrameTimes::EMode::VariableSlow, nullptr, 1, -1, /*bMoveEntity*/ true) || !RunWindow(Window))
-			{
-				return;
-			}
-			ExpectConfirmed(Window);
+			TestTrue(FString::Printf(TEXT("the exact compare rejects the aligned frame-length-dependent vars (%s)"), *Describe(Window)), Window.Resimulated > Window.Wraps + 1);
 		});
 
 		It("moving entity confirms at default judge", [this]()
 		{
 			FWindow Window;
-			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, -1, -1, /*bMoveEntity*/ true) || !LandReplicatedTransformsOnArrival() || !RunWindow(Window))
+			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, /*bMoveEntity*/ true) || !RunWindow(Window))
 			{
 				return;
 			}
@@ -607,7 +556,7 @@ void FPredictsDeltaTimeVarsTest::Define()
 		It("moving entity confirms under slow frames", [this]()
 		{
 			FWindow Window;
-			if (!SetUpWorlds(FFrameTimes::EMode::VariableSlow, nullptr, -1, -1, /*bMoveEntity*/ true) || !RunWindow(Window))
+			if (!SetUpWorlds(FFrameTimes::EMode::VariableSlow, nullptr, /*bMoveEntity*/ true) || !RunWindow(Window))
 			{
 				return;
 			}
@@ -617,7 +566,7 @@ void FPredictsDeltaTimeVarsTest::Define()
 
 		It("late replicated transform resims from payload", [this]()
 		{
-			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, -1, -1, /*bMoveEntity*/ true) || !MoveThenRest())
+			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, /*bMoveEntity*/ true) || !MoveThenRest())
 			{
 				return;
 			}
@@ -660,13 +609,13 @@ void FPredictsDeltaTimeVarsTest::Define()
 			TestTrue(FString::Printf(TEXT("the client judged the transform, stamp %d, against its prediction: it was still the replay's to recompute"), LateStamp), JudgedAgainstPrediction(ClientTransform, LateStamp));
 
 			uint64 EarliestRewind = TNumericLimits<uint64>::Max();
-			bool bReplayed = false;
+			bool bResimulated = false;
 			for (const FCadenceResimReport& Resim : ClientResims)
 			{
 				EarliestRewind = FMath::Min(EarliestRewind, Resim.RewindFrame);
-				bReplayed |= !Resim.bSkipped;
+				bResimulated |= !Resim.bSkipped;
 			}
-			TestTrue(TEXT("a resim applied the transform"), bReplayed);
+			TestTrue(TEXT("a resim applied the transform"), bResimulated);
 			TestTrue(FString::Printf(TEXT("no resim rewound before the slot the newest payload landed in (earliest rewind %llu, the payload's slot %llu, the transform's own slot %llu)"),
 				static_cast<unsigned long long>(EarliestRewind), static_cast<unsigned long long>(PayloadFrame), static_cast<unsigned long long>(LateFrame)),
 				EarliestRewind != TNumericLimits<uint64>::Max() && EarliestRewind >= PayloadFrame);
@@ -674,7 +623,7 @@ void FPredictsDeltaTimeVarsTest::Define()
 
 		It("move outside a handler lands", [this]()
 		{
-			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, -1, -1, /*bMoveEntity*/ true) || !MoveThenRest())
+			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, /*bMoveEntity*/ true) || !MoveThenRest())
 			{
 				return;
 			}
@@ -709,7 +658,7 @@ void FPredictsDeltaTimeVarsTest::Define()
 
 		It("move with no payload lands", [this]()
 		{
-			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, -1, -1, /*bMoveEntity*/ true) || !MoveThenRest())
+			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, /*bMoveEntity*/ true) || !MoveThenRest())
 			{
 				return;
 			}
@@ -741,56 +690,16 @@ void FPredictsDeltaTimeVarsTest::Define()
 			TestTrue(FString::Printf(TEXT("the wait running out queued the move's resim, not its landing (%llu queued after their wait before the move, %llu after)"), static_cast<unsigned long long>(QueuedAfterWaitBefore), static_cast<unsigned long long>(QueuedAfterWait)), QueuedAfterWait > QueuedAfterWaitBefore);
 		});
 
-		It("cvar off resims at every landing", [this]()
+		It("with resims folded into coalesced steps and cadence.Resim.Coalescing.InterpolatedOpaque 2, a landing in a capture a step passed over is judged against the step's starting vars: more landings resim than the wraps ask for, fewer than half", [this]()
 		{
 			FWindow Window;
-			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, -1, -1, /*bMoveEntity*/ true) || !LandReplicatedTransformsOnArrival())
-			{
-				return;
-			}
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.TransformResimsWithPayload"), 0);
-			const IConsoleVariable* RuleCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("cadence.VariableFrame.TransformResimsWithPayload"));
-			if (!TestTrue(TEXT("cadence.VariableFrame.TransformResimsWithPayload reads 0"), RuleCVar != nullptr && RuleCVar->GetInt() == 0) || !RunWindow(Window))
-			{
-				return;
-			}
-			/** With the cvar off the transform queues its own resim in its own slot, which no confirming landing can skip. */
-			TestTrue(FString::Printf(TEXT("the transform's own resims keep most landings from skipping (%s)"), *Describe(Window)), Window.Replayed > Window.Wraps + 1 && Window.Replayed > Window.Skipped);
-		});
-
-		It("with resims folded into coalesced steps, a landing in a capture a step passed over is judged against the vars blended to its instant and confirms the prediction", [this]()
-		{
-			FWindow Window;
-			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, -1, -1, /*bMoveEntity*/ false, FoldedGroupFrames) || !RunWindow(Window))
-			{
-				return;
-			}
-			/** With the FromClientState alignment (cadence.VariableFrame.Alignment.FromClientState) every landing confirms at the history or at the server's instant, so no resim runs on to fold frames and there is no folded capture to judge. */
-			if (!UE::Cadence::Tests::IsAlignmentFromClientState())
-			{
-				TestTrue(FString::Printf(TEXT("the coalesced steps interpolated the captures they passed over (%s)"), *Describe(Window)), Window.CapturesInterpolated > 0);
-				TestTrue(FString::Printf(TEXT("landings in those captures were judged against the blended vars (%s)"), *Describe(Window)), Window.JudgedAgainstBlend > 0);
-			}
-			ExpectConfirmed(Window);
-		});
-
-		It("with resims folded into coalesced steps and cadence.Resim.Coalescing.InterpolatedOpaque 2, a landing in a capture a step passed over is judged against the step's starting vars and nearly every landing resims", [this]()
-		{
-			FWindow Window;
-			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, -1, -1, /*bMoveEntity*/ false, FoldedGroupFrames, 2) || !RunWindow(Window))
+			if (!SetUpWorlds(FFrameTimes::EMode::VariableIndependent, nullptr, /*bMoveEntity*/ false, FoldedGroupFrames, 2) || !RunWindow(Window))
 			{
 				return;
 			}
 			TestTrue(FString::Printf(TEXT("the coalesced steps interpolated the captures they passed over (%s)"), *Describe(Window)), Window.CapturesInterpolated > 0);
-			/** With the FromClientState alignment a landing the starting vars differ from is judged again at the server's instant, where most confirm: more resim than the wraps ask for, fewer than half the landings. */
-			if (UE::Cadence::Tests::IsAlignmentFromClientState())
-			{
-				TestTrue(FString::Printf(TEXT("the landings judged against the starting vars resim more than the wraps ask for, at fewer than half the landings, and others are skipped (%s)"), *Describe(Window)), Window.OpaqueLandings > 0 && Window.Replayed > Window.Wraps + 1 && Window.Replayed * 2 < Window.OpaqueLandings && Window.Skipped > 0);
-			}
-			else
-			{
-				TestTrue(FString::Printf(TEXT("the landings judged against the starting vars resim at nearly every landing (%s)"), *Describe(Window)), Window.OpaqueLandings > 0 && Window.Replayed > Window.Wraps + 1 && Window.Replayed * 2 >= Window.OpaqueLandings);
-			}
+			/** A landing the starting vars differ from is judged again at the server's instant, where most confirm: more resim than the wraps ask for, fewer than half the landings. */
+			TestTrue(FString::Printf(TEXT("the landings judged against the starting vars resim more than the wraps ask for, at fewer than half the landings, and others are skipped (%s)"), *Describe(Window)), Window.OpaqueLandings > 0 && Window.Resimulated > Window.Wraps + 1 && Window.Resimulated * 2 < Window.OpaqueLandings && Window.Skipped > 0);
 		});
 	});
 }

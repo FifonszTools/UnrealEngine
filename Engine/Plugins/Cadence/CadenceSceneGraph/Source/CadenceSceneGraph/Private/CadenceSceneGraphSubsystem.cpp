@@ -29,8 +29,6 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CadenceSceneGraphSubsystem)
 
-DEFINE_LOG_CATEGORY_STATIC(LogCadenceSceneGraph, Log, All);
-
 namespace UE::CadenceSceneGraph::Private
 {
 	/**
@@ -53,18 +51,6 @@ namespace UE::CadenceSceneGraph::Private
 	 */
 	constexpr uint64 PredictedAccessKeepFrames = 300;
 	static_assert(PredictedAccessKeepFrames > static_cast<uint64>(UE::Cadence::HistoryFrames), "a predicted access must outlive the state ring");
-
-	static bool GLogPredictedAccessTracking = false;
-	static FAutoConsoleVariableRef CVarLogPredictedAccessTracking(
-		TEXT("cadence.SceneGraph.LogPredictedAccessTracking"),
-		GLogPredictedAccessTracking,
-		TEXT("Log, once per tracked-object sync, how many transforms predicted accesses offer for tracking and how many aged out."));
-
-	static bool GTrackHandlerObjectsWithoutState = true;
-	static FAutoConsoleVariableRef CVarTrackHandlerObjectsWithoutState(
-		TEXT("cadence.SceneGraph.TrackHandlerObjectsWithoutState"),
-		GTrackHandlerObjectsWithoutState,
-		TEXT("Track the object of a <predicts> input handler that has no entity transform and no <predicts> vars, so the state cache names the players it subscribes to as its drivers."));
 }
 
 const APlayerState* UE::CadenceSceneGraph::ResolvePossessingPlayer(const verse::possessable_component* Possessable)
@@ -129,17 +115,10 @@ namespace UE::CadenceSceneGraph
 		TEXT("SceneGraph.Transform.StampReplicatedServerFrame"),
 	};
 
-	/** Verse-side features that Cadence replaces while it runs with cadence.Input.ScheduleForwardedInput 0. The frame-stamped Cadence fan-out carries a player's input to the other clients instead of the VerseInput forward. Released, not inverted, when Cadence stops. */
-	static const TCHAR* const VerseIntegrationCVarNamesOffWhileRunning[] =
-	{
-		TEXT("verse.input.simproxy.Forward"),
-	};
-
-	/** The CVars that decide the sync. A change to either one syncs again. */
+	/** The CVars that decide the sync. A change to one syncs again. */
 	static const TCHAR* const VerseIntegrationSyncTriggers[] =
 	{
 		TEXT("cadence.Enable"),
-		TEXT("cadence.Input.ScheduleForwardedInput"),
 	};
 
 	/**
@@ -156,26 +135,11 @@ namespace UE::CadenceSceneGraph
 	{
 		const IConsoleVariable* CadenceEnable = FindVerseIntegrationCVar(TEXT("cadence.Enable"));
 		const bool bEnable = CadenceEnable != nullptr && CadenceEnable->GetInt() != 0;
-		const bool bReplaceWhileRunning = bEnable && !UCadenceInputSubsystem::SchedulesForwardedInput();
 		for (const TCHAR* Name : VerseIntegrationCVarNames)
 		{
 			if (IConsoleVariable* CVar = FindVerseIntegrationCVar(Name))
 			{
 				CVar->Set(bEnable, ECVF_SetByCode);
-			}
-		}
-		for (const TCHAR* Name : VerseIntegrationCVarNamesOffWhileRunning)
-		{
-			if (IConsoleVariable* CVar = FindVerseIntegrationCVar(Name))
-			{
-				if (bReplaceWhileRunning)
-				{
-					CVar->Set(false, ECVF_SetByCode);
-				}
-				else
-				{
-					CVar->Unset(ECVF_SetByCode);
-				}
 			}
 		}
 	}
@@ -237,7 +201,7 @@ void UCadenceSceneGraphSubsystem::Initialize(FSubsystemCollectionBase& Collectio
 	if (UCadenceInputSubsystem* Input = Collection.InitializeDependency<UCadenceInputSubsystem>())
 	{
 		RemoteInputFiredHandle = Input->OnClientRemoteInputFired.AddUObject(this, &UCadenceSceneGraphSubsystem::SignalRemoteVerseInput);
-		ReplayLocalInputHandle = Input->OnReplayLocalInput.AddUObject(this, &UCadenceSceneGraphSubsystem::ReplayClientVerseInput);
+		ResimLocalInputHandle = Input->OnResimLocalInput.AddUObject(this, &UCadenceSceneGraphSubsystem::ResimClientVerseInput);
 		Input->PatchLocalVerseInputHook.BindUObject(this, &UCadenceSceneGraphSubsystem::PatchClientVerseInput);
 		InputSubsystem = Input;
 	}
@@ -253,8 +217,7 @@ void UCadenceSceneGraphSubsystem::Initialize(FSubsystemCollectionBase& Collectio
 		ForwardFrameCompleteHandle = Cadence->OnForwardFrameComplete().AddUObject(this, &UCadenceSceneGraphSubsystem::HandleForwardFrameComplete);
 	}
 
-	/** Process-wide VerseInput hooks; each handler keeps to this world's components. */
-	ServerInputRaisedHandle = UVerseReplicatedInputDataComponent::OnServerInputRaised().AddUObject(this, &UCadenceSceneGraphSubsystem::RecordServerVerseInput);
+	/** A process-wide VerseInput hook; the handler keeps to this world's components. */
 	ClientInputExecutedHandle = UVerseReplicatedInputDataComponent::OnClientInputExecuted().AddUObject(this, &UCadenceSceneGraphSubsystem::RecordClientVerseInput);
 
 	PossessableAddedHandle = verse::possessable_component::OnAddedToSceneNative().AddUObject(this, &UCadenceSceneGraphSubsystem::HandlePossessableAddedToScene);
@@ -303,19 +266,17 @@ void UCadenceSceneGraphSubsystem::Deinitialize()
 	if (UCadenceInputSubsystem* Input = InputSubsystem.Get())
 	{
 		Input->OnClientRemoteInputFired.Remove(RemoteInputFiredHandle);
-		Input->OnReplayLocalInput.Remove(ReplayLocalInputHandle);
+		Input->OnResimLocalInput.Remove(ResimLocalInputHandle);
 		if (Input->PatchLocalVerseInputHook.IsBoundToObject(this))
 		{
 			Input->PatchLocalVerseInputHook.Unbind();
 		}
 	}
 	RemoteInputFiredHandle.Reset();
-	ReplayLocalInputHandle.Reset();
+	ResimLocalInputHandle.Reset();
 	InputSubsystem.Reset();
 
-	UVerseReplicatedInputDataComponent::OnServerInputRaised().Remove(ServerInputRaisedHandle);
 	UVerseReplicatedInputDataComponent::OnClientInputExecuted().Remove(ClientInputExecutedHandle);
-	ServerInputRaisedHandle.Reset();
 	ClientInputExecutedHandle.Reset();
 	ClientVerseInputRecords.Empty();
 
@@ -348,18 +309,6 @@ void UCadenceSceneGraphSubsystem::Deinitialize()
 	UE::CadenceSceneGraph::UninstallVerseIntegrationCVarSync();
 
 	Super::Deinitialize();
-}
-
-void UCadenceSceneGraphSubsystem::RecordServerVerseInput(UVerseReplicatedInputDataComponent& Component, const UInputAction* Action, const FVector& Value, ETriggerEvent TriggerEvent, float ElapsedTime)
-{
-	UCadenceInputSubsystem* Input = InputSubsystem.Get();
-	const APlayerController* SourcePC = Component.GetOwningPlayerController();
-	/** With cadence.Input.ScheduleForwardedInput the component's own forward carries the input to the other clients, so Cadence's fan-out must not carry it too. */
-	if (Input == nullptr || SourcePC == nullptr || Component.GetWorld() != GetWorld() || UCadenceInputSubsystem::SchedulesForwardedInput())
-	{
-		return;
-	}
-	Input->ServerRecordExternallyAppliedInput(*SourcePC, Action, TriggerEvent, Value, ElapsedTime);
 }
 
 void UCadenceSceneGraphSubsystem::SignalRemoteVerseInput(const APlayerState& SourcePS, const UInputAction* Action, ETriggerEvent TriggerEvent, const FCadenceInputEntry& Entry, uint64 LocalFrame, bool bResim)
@@ -438,9 +387,9 @@ void UCadenceSceneGraphSubsystem::RecordClientVerseInput(UVerseReplicatedInputDa
 	}
 }
 
-void UCadenceSceneGraphSubsystem::ReplayClientVerseInput(const APlayerController& PC, uint64 FirstFrame, uint64 LastFrame, ECadenceReplayInput Mode)
+void UCadenceSceneGraphSubsystem::ResimClientVerseInput(const APlayerController& PC, uint64 FirstFrame, uint64 LastFrame, ECadenceResimInput Mode)
 {
-	UE::Cadence::FCadencePerfScope VerseReplayScope(PerfCounters, UE::Cadence::EPerfPhase::VerseReplay);
+	UE::Cadence::FCadencePerfScope VerseResimScope(PerfCounters, UE::Cadence::EPerfPhase::VerseResim);
 	const TArray<FRecordedVerseInputFrame>* Ring = ClientVerseInputRecords.Find(&PC);
 	if (Ring == nullptr || Ring->IsEmpty())
 	{
@@ -795,7 +744,7 @@ bool UCadenceSceneGraphSubsystem::PatchClientVerseInput(const APlayerController&
 #if WITH_CHAOS_VISUAL_DEBUGGER
 void UCadenceSceneGraphSubsystem::ForEachRecordedVerseInputForVD(const APlayerController& PC, uint64 LocalFrame, TFunctionRef<void(const UInputAction* Action, const FVector& Value, ETriggerEvent TriggerEvent, float ElapsedTime)> Visit) const
 {
-	/** The slot and action checks are ReplayClientVerseInput's, so the records show what a replay of the frame re-raises. */
+	/** The slot and action checks are ResimClientVerseInput's, so the records show what a replay of the frame re-raises. */
 	const TArray<FRecordedVerseInputFrame>* Ring = ClientVerseInputRecords.Find(&PC);
 	if (Ring == nullptr || Ring->IsEmpty())
 	{
@@ -978,22 +927,19 @@ void UCadenceSceneGraphSubsystem::EnsureDriverSources(UWorld& World)
 	{
 		return;
 	}
-	/** TODO: derive the replayed players from the <predicts> input subscriptions in UCadenceSubsystem::GatherReplayPlayers, so a handler object needs no source to name them. */
+	/** TODO: derive the replayed players from the <predicts> input subscriptions in UCadenceSubsystem::GatherResimPlayers, so a handler object needs no source to name them. */
 	TArray<UObject*, TInlineAllocator<16>> DriverOnlyObjects;
-	if (UE::CadenceSceneGraph::Private::GTrackHandlerObjectsWithoutState)
+	/** Copied: GetComponentByType can bring pending components into the scene, whose handlers a gather then walks. */
+	const TArray<TWeakObjectPtr<UObject>> HandlerObjects = SubscribedHandlerObjects;
+	for (const TWeakObjectPtr<UObject>& WeakHandlerObject : HandlerObjects)
 	{
-		/** Copied: GetComponentByType can bring pending components into the scene, whose handlers a gather then walks. */
-		const TArray<TWeakObjectPtr<UObject>> HandlerObjects = SubscribedHandlerObjects;
-		for (const TWeakObjectPtr<UObject>& WeakHandlerObject : HandlerObjects)
+		UObject* HandlerObject = WeakHandlerObject.Get();
+		/** An entity with a transform names its players through the transform's source, and one whose body Chaos simulates is left to the physics resim, as in AddPredictedStateCandidate. */
+		const verse::entity* Entity = UE::CadenceSceneGraph::Private::EntityOwning(HandlerObject);
+		const bool bEntityStateOffered = Entity != nullptr && (Entity->GetComponentByType<verse::transform_component>() != nullptr || Entity->GetComponentByType<verse::physics_replication_component>() != nullptr);
+		if (HandlerObject != nullptr && !bEntityStateOffered)
 		{
-			UObject* HandlerObject = WeakHandlerObject.Get();
-			/** An entity with a transform names its players through the transform's source, and one whose body Chaos simulates is left to the physics resim, as in AddPredictedStateCandidate. */
-			const verse::entity* Entity = UE::CadenceSceneGraph::Private::EntityOwning(HandlerObject);
-			const bool bEntityStateOffered = Entity != nullptr && (Entity->GetComponentByType<verse::transform_component>() != nullptr || Entity->GetComponentByType<verse::physics_replication_component>() != nullptr);
-			if (HandlerObject != nullptr && !bEntityStateOffered)
-			{
-				DriverOnlyObjects.Add(HandlerObject);
-			}
+			DriverOnlyObjects.Add(HandlerObject);
 		}
 	}
 	PredictsVars->SyncDriverSources(DriverOnlyObjects);
@@ -1107,7 +1053,7 @@ void UCadenceSceneGraphSubsystem::GatherTracked_GameThread(UWorld& World, TArray
 	if (const UCadencePredictsTickSubsystem* PredictsTick = World.GetSubsystem<UCadencePredictsTickSubsystem>())
 	{
 		TArray<UObject*> Objects;
-		PredictsTick->GetReplayedHandlerObjects(Objects);
+		PredictsTick->GetResimulatedHandlerObjects(Objects);
 		for (UObject* Object : Objects)
 		{
 			UE::CadenceSceneGraph::AddPredictedStateCandidate(World, Object, Offered, OutCandidates);
@@ -1121,21 +1067,15 @@ void UCadenceSceneGraphSubsystem::GatherTracked_GameThread(UWorld& World, TArray
 	 * The sync runs outside replays, so the frame here is the head.
 	 */
 	const uint64 HeadFrame = UCadenceSubsystem::GetCadenceFrameNumber(&World);
-	int32 AgedOut = 0;
 	for (TMap<TObjectKey<verse::transform_component>, FPredictedAccess>::TIterator It = PredictedAccesses.CreateIterator(); It; ++It)
 	{
 		verse::transform_component* Transform = It.Value().Transform.Get();
 		if (Transform == nullptr || HeadFrame > It.Value().LastAccessFrame + UE::CadenceSceneGraph::Private::PredictedAccessKeepFrames)
 		{
 			It.RemoveCurrent();
-			++AgedOut;
 			continue;
 		}
 		UE::CadenceSceneGraph::AddPredictedStateCandidate(World, Transform, Offered, OutCandidates);
-	}
-	if (UE::CadenceSceneGraph::Private::GLogPredictedAccessTracking)
-	{
-		UE_LOGF(LogCadenceSceneGraph, Log, "[%ls] predicted accesses offer %d transform(s) for tracking at frame %llu, %d aged out", *GetNameSafe(&World), PredictedAccesses.Num(), (unsigned long long)HeadFrame, AgedOut);
 	}
 }
 

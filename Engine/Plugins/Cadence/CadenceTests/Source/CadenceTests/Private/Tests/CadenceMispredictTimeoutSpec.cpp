@@ -75,8 +75,8 @@ bool FCadenceMispredictTimeoutSpec::SetUpWorlds(UE::Cadence::Tests::FFrameTimes:
 	/** CADENCE_TIMEOUT_DIAG in the environment: every arrival, misprediction-timeout correction and resim of every world in the log. */
 	if (!FPlatformMisc::GetEnvironmentVariable(TEXT("CADENCE_TIMEOUT_DIAG")).IsEmpty())
 	{
-		Fixture.CVars.SetInt(TEXT("cadence.StateCache.Debug.Log"), 1);
-		Fixture.CVars.SetInt(TEXT("cadence.GTResim.Debug.Log"), 1);
+		Fixture.CVars.SetInt(TEXT("cadence.Debug.LogStateCache"), 1);
+		Fixture.CVars.SetInt(TEXT("cadence.Debug.LogGTResim"), 1);
 	}
 	Fixture.LagFrames = 3;
 	Fixture.FrameTimes.Reset(Mode);
@@ -347,7 +347,7 @@ void FCadenceMispredictTimeoutSpec::Define()
 			const uint64 DriveFrames = ClientDriver ? FMath::Max<uint64>(ClientDriver->GetCadenceFrameNumber() - DriveStartFrame, 1) : 1;
 			const double DriftPerFrame = (OwnerPawn->GetActorLocation().X - ServerX) / static_cast<double>(DriveFrames);
 			/** Sampled once the drive is under way: the press itself can resim on the observer, and only the correction's resim counts. */
-			const uint64 ResimFramesBefore = ClientDriver ? ClientDriver->GetDriverStats().TotalGTReplayFrames : 0;
+			const uint64 ResimFramesBefore = ClientDriver ? ClientDriver->GetDriverStats().TotalGTResimFrames : 0;
 			/** The nearest the pawn comes back, counted from the first misprediction-timeout correction on: the samples before it only drift away. */
 			double Nearest = TNumericLimits<double>::Max();
 			uint64 CorrectionHead = TNumericLimits<uint64>::Max();
@@ -372,8 +372,8 @@ void FCadenceMispredictTimeoutSpec::Define()
 			const double Allowed = NearestAllowed(DriftPerFrame, Resimulated);
 			TestTrue(FString::Printf(TEXT("the owner's pawn came back to within %.1f cm of the server pawn at least once (nearest %.2f cm; %.1f cm per frame over the frames the landing resimulated, plus 12)"), Allowed, Nearest, DriftPerFrame), Nearest < Allowed);
 			/** The landing resims: the frames from the newest capture the server is known past to the head run again. */
-			const uint64 ReplayFrames = ClientDriver ? ClientDriver->GetDriverStats().TotalGTReplayFrames : 0;
-			TestTrue(FString::Printf(TEXT("the misprediction-timeout correction resimulated from the newest capture the server is known past (%llu frame(s) resimulated)"), static_cast<unsigned long long>(ReplayFrames - ResimFramesBefore)), ReplayFrames > ResimFramesBefore);
+			const uint64 ResimFrames = ClientDriver ? ClientDriver->GetDriverStats().TotalGTResimFrames : 0;
+			TestTrue(FString::Printf(TEXT("the misprediction-timeout correction resimulated from the newest capture the server is known past (%llu frame(s) resimulated)"), static_cast<unsigned long long>(ResimFrames - ResimFramesBefore)), ResimFrames > ResimFramesBefore);
 			TestTrue(FString::Printf(TEXT("the misprediction-timeout correction landed below the head it was judged at (%llu frame(s))"), static_cast<unsigned long long>(Resimulated)), Resimulated > 0);
 			{
 				/** The heard clock must trail the server, never lead it: a stamp mistaken for a step or a step not yet run would both show here. */
@@ -434,7 +434,7 @@ void FCadenceMispredictTimeoutSpec::Define()
 			const uint64 DriveFrames = ObserverDriver ? FMath::Max<uint64>(ObserverDriver->GetCadenceFrameNumber() - DriveStartFrame, 1) : 1;
 			const double DriftPerFrame = (ProxyPawn->GetActorLocation().X - ServerX) / static_cast<double>(DriveFrames);
 			/** Sampled once the drive is under way: the press resims on the observer under ResimOnRemoteMispredict, and only the correction's resim counts. */
-			const uint64 ResimFramesBefore = ObserverDriver ? ObserverDriver->GetDriverStats().TotalGTReplayFrames : 0;
+			const uint64 ResimFramesBefore = ObserverDriver ? ObserverDriver->GetDriverStats().TotalGTResimFrames : 0;
 			/** The nearest the proxy comes back, counted from the first misprediction-timeout correction on: the samples before it only drift away. */
 			double Nearest = TNumericLimits<double>::Max();
 			uint64 CorrectionHead = TNumericLimits<uint64>::Max();
@@ -457,8 +457,8 @@ void FCadenceMispredictTimeoutSpec::Define()
 			const uint64 Resimulated = ResimulatedWindow(CorrectionHead, FirstTimeoutLanding(ObserverProbe, ProxyPawn.Get()));
 			const double Allowed = NearestAllowed(DriftPerFrame, Resimulated);
 			TestTrue(FString::Printf(TEXT("the proxy came back to within %.1f cm of the server pawn at least once (nearest %.2f cm; %.1f cm per frame over the frames the landing resimulated, plus 12)"), Allowed, Nearest, DriftPerFrame), Nearest < Allowed);
-			const uint64 ReplayFrames = ObserverDriver ? ObserverDriver->GetDriverStats().TotalGTReplayFrames : 0;
-			TestTrue(FString::Printf(TEXT("the misprediction-timeout correction resimulated from the newest capture the server is known past (%llu frame(s) resimulated)"), static_cast<unsigned long long>(ReplayFrames - ResimFramesBefore)), ReplayFrames > ResimFramesBefore);
+			const uint64 ResimFrames = ObserverDriver ? ObserverDriver->GetDriverStats().TotalGTResimFrames : 0;
+			TestTrue(FString::Printf(TEXT("the misprediction-timeout correction resimulated from the newest capture the server is known past (%llu frame(s) resimulated)"), static_cast<unsigned long long>(ResimFrames - ResimFramesBefore)), ResimFrames > ResimFramesBefore);
 			TestTrue(FString::Printf(TEXT("the misprediction-timeout correction landed below the head it was judged at (%llu frame(s))"), static_cast<unsigned long long>(Resimulated)), Resimulated > 0);
 		});
 	}

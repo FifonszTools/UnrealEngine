@@ -67,9 +67,6 @@ bool FCadenceOwnerLateForwardSpec::SetUpWorlds(UE::Cadence::Tests::FFrameTimes::
 		return false;
 	}
 	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-	Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
-	Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleForwardedInput"), 1);
-	Fixture.CVars.SetInt(TEXT("cadence.Input.HoldOwnerInputToInstant"), 1);
 	Fixture.Tick(30);
 	return true;
 }
@@ -194,7 +191,7 @@ void FCadenceOwnerLateForwardSpec::Define()
 				FFrameTimes::Name(Mode), State->SentInStep - StepsLate, State->SentInStep, ServerRaisedAt, ServerRaisedForStep,
 				ObserverStoredStep == TNumericLimits<uint64>::Max() ? static_cast<long long>(-1) : static_cast<long long>(ObserverStoredStep), State->ObserverForwardInstant, State->ObserverResimInstant));
 			if (!TestTrue(TEXT("the press reached the server, and 40 frames ran after it, within 400 ticks"), State->bSent && State->FramesAfter >= 40)
-				|| !TestTrue(TEXT("Cadence took the press to schedule (cadence.Input.ScheduleOwnerInput)"), State->bAccepted)
+				|| !TestTrue(TEXT("Cadence took the press to schedule"), State->bAccepted)
 				|| !TestTrue(TEXT("the server raised the press's Started in the frame it arrived in"), ServerRaisedAt >= static_cast<double>(State->SentInStep) && ServerRaisedAt < static_cast<double>(State->SentInStep + 2))
 				|| !TestTrue(TEXT("the observer holds the press's start"), ObserverStoredStep != TNumericLimits<uint64>::Max()))
 			{

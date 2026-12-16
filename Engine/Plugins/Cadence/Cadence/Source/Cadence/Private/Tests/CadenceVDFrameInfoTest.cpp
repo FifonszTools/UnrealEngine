@@ -29,9 +29,9 @@ namespace UE::Cadence::VD::Test
 		Info.TimeSeconds = 123.456;
 		Info.bResimulated = true;
 		Info.RewindSlotStamp = UCadenceSubsystem::EncodeStamp(4318, 5.0 / 64.0);
-		Info.ResimKind = FCadenceVDFrameInfo::ResimKindReplay;
+		Info.ResimKind = FCadenceVDFrameInfo::ResimKindResimFrame;
 		Info.ResimMode = 1;
-		Info.CompareResult = FCadenceVDFrameInfo::CompareReplayed;
+		Info.CompareResult = FCadenceVDFrameInfo::CompareResimulated;
 		Info.CadenceFrameNumber = 98765;
 		Info.ResultsLagSteps = 2.0f;
 		Info.ResultsStep = 4319;

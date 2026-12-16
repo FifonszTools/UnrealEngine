@@ -35,7 +35,7 @@ void predicts_object_var_probe::NoteEntityAsked(TNonNullPtr<entity> Referenced)
 	LastEntityAsked = Referenced.Get();
 	if (UE::WorldTickDriver::IsResimulatingFrame(GetWorld()))
 	{
-		++EntityReplayedRuns;
+		++EntityResimulatedRuns;
 	}
 }
 

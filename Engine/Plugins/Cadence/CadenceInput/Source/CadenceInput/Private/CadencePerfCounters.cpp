@@ -16,7 +16,7 @@ DECLARE_CYCLE_STAT(TEXT("Judge"), STAT_Cadence_Judge, STATGROUP_Cadence);
 DECLARE_CYCLE_STAT(TEXT("Rewind"), STAT_Cadence_Rewind, STATGROUP_Cadence);
 DECLARE_CYCLE_STAT(TEXT("HeadRestore"), STAT_Cadence_HeadRestore, STATGROUP_Cadence);
 DECLARE_CYCLE_STAT(TEXT("PartialStep"), STAT_Cadence_PartialStep, STATGROUP_Cadence);
-DECLARE_CYCLE_STAT(TEXT("ReplayFrame"), STAT_Cadence_ReplayFrame, STATGROUP_Cadence);
+DECLARE_CYCLE_STAT(TEXT("ResimFrame"), STAT_Cadence_ResimFrame, STATGROUP_Cadence);
 DECLARE_CYCLE_STAT(TEXT("Recapture"), STAT_Cadence_Recapture, STATGROUP_Cadence);
 DECLARE_CYCLE_STAT(TEXT("PhysicsResim"), STAT_Cadence_PhysicsResim, STATGROUP_Cadence);
 DECLARE_CYCLE_STAT(TEXT("InputSend"), STAT_Cadence_InputSend, STATGROUP_Cadence);
@@ -24,7 +24,7 @@ DECLARE_CYCLE_STAT(TEXT("InputIngest"), STAT_Cadence_InputIngest, STATGROUP_Cade
 DECLARE_CYCLE_STAT(TEXT("InputApply"), STAT_Cadence_InputApply, STATGROUP_Cadence);
 DECLARE_CYCLE_STAT(TEXT("InputFanOut"), STAT_Cadence_InputFanOut, STATGROUP_Cadence);
 DECLARE_CYCLE_STAT(TEXT("InputRefire"), STAT_Cadence_InputRefire, STATGROUP_Cadence);
-DECLARE_CYCLE_STAT(TEXT("VerseReplay"), STAT_Cadence_VerseReplay, STATGROUP_Cadence);
+DECLARE_CYCLE_STAT(TEXT("VerseResim"), STAT_Cadence_VerseResim, STATGROUP_Cadence);
 DECLARE_CYCLE_STAT(TEXT("Record"), STAT_Cadence_Record, STATGROUP_Cadence);
 
 namespace UE::Cadence
@@ -48,7 +48,7 @@ namespace UE::Cadence
 			{ TEXT("Rewind"), "Rewind" },
 			{ TEXT("HeadRestore"), "HeadRestore" },
 			{ TEXT("PartialStep"), "PartialStep" },
-			{ TEXT("ReplayFrame"), "ReplayFrame" },
+			{ TEXT("ResimFrame"), "ResimFrame" },
 			{ TEXT("Recapture"), "Recapture" },
 			{ TEXT("PhysicsResim"), "PhysicsResim" },
 			{ TEXT("InputSend"), "InputSend" },
@@ -56,7 +56,7 @@ namespace UE::Cadence
 			{ TEXT("InputApply"), "InputApply" },
 			{ TEXT("InputFanOut"), "InputFanOut" },
 			{ TEXT("InputRefire"), "InputRefire" },
-			{ TEXT("VerseReplay"), "VerseReplay" },
+			{ TEXT("VerseResim"), "VerseResim" },
 			{ TEXT("Record"), "Record" },
 		};
 		static_assert(UE_ARRAY_COUNT(GPhaseInfos) == static_cast<int32>(EPerfPhase::Count), "every perf phase needs a name");
@@ -75,7 +75,7 @@ namespace UE::Cadence
 			case EPerfPhase::Rewind: return GET_STATID(STAT_Cadence_Rewind);
 			case EPerfPhase::HeadRestore: return GET_STATID(STAT_Cadence_HeadRestore);
 			case EPerfPhase::PartialStep: return GET_STATID(STAT_Cadence_PartialStep);
-			case EPerfPhase::ReplayFrame: return GET_STATID(STAT_Cadence_ReplayFrame);
+			case EPerfPhase::ResimFrame: return GET_STATID(STAT_Cadence_ResimFrame);
 			case EPerfPhase::Recapture: return GET_STATID(STAT_Cadence_Recapture);
 			case EPerfPhase::PhysicsResim: return GET_STATID(STAT_Cadence_PhysicsResim);
 			case EPerfPhase::InputSend: return GET_STATID(STAT_Cadence_InputSend);
@@ -83,7 +83,7 @@ namespace UE::Cadence
 			case EPerfPhase::InputApply: return GET_STATID(STAT_Cadence_InputApply);
 			case EPerfPhase::InputFanOut: return GET_STATID(STAT_Cadence_InputFanOut);
 			case EPerfPhase::InputRefire: return GET_STATID(STAT_Cadence_InputRefire);
-			case EPerfPhase::VerseReplay: return GET_STATID(STAT_Cadence_VerseReplay);
+			case EPerfPhase::VerseResim: return GET_STATID(STAT_Cadence_VerseResim);
 			case EPerfPhase::Record: return GET_STATID(STAT_Cadence_Record);
 			default: return TStatId();
 			}

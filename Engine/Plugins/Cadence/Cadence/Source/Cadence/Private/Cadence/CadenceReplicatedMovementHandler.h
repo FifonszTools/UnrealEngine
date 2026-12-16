@@ -47,7 +47,7 @@ public:
 			return false;
 		}
 
-		/** Returns false (built-in apply unchanged) when Cadence state replication is off or the object is not tracked. */
+		/** Returns false (built-in apply unchanged) when client prediction is off (cadence.ClientPrediction) or the object is not tracked. */
 		return StateCache.TryConsumeAuthoritativeState(Replicated, ServerFrame, Location, Rotation, Scale, LinearVelocity, AngularVelocity, bSleeping, Channel);
 	}
 

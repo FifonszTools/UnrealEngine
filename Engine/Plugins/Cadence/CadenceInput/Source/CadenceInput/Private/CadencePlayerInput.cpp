@@ -20,12 +20,6 @@ namespace UE::CadenceInput
 		TEXT("1 = UCadencePlayerInput records each executed enhanced input action event delegate per Cadence frame. ")
 		TEXT("0 = stop the recording. The class keeps the existing buffer, and a resimulation can still replay it."));
 
-	static bool bRecordOnlyWhileActive = true;
-	static FAutoConsoleVariableRef CVarRecordOnlyWhileActive(TEXT("CadenceInput.RecordOnlyWhileActive"),
-		bRecordOnlyWhileActive,
-		TEXT("1 = UCadencePlayerInput records only while a resimulation driver (Cadence) has set it active, so a game whose player input class ")
-		TEXT("derives from it pays nothing while Cadence does not run. 0 = record whenever CadenceInput.EnableRecording is on."));
-
 	static int32 MaxRecordedFrames = UCadencePlayerInput::DefaultMaxRecordedFrames;
 	static FAutoConsoleVariableRef CVarMaxRecordedFrames(TEXT("CadenceInput.MaxRecordedFrames"),
 		MaxRecordedFrames,
@@ -132,7 +126,7 @@ void UCadencePlayerInput::SetRecordingActive(bool bActive)
 
 bool UCadencePlayerInput::IsRecordingEnabled() const
 {
-	return UE::CadenceInput::bEnableRecording && (bRecordingActive || !UE::CadenceInput::bRecordOnlyWhileActive);
+	return UE::CadenceInput::bEnableRecording && bRecordingActive;
 }
 
 void UCadencePlayerInput::BeginResimulation()
@@ -244,7 +238,7 @@ bool UCadencePlayerInput::ResimulateFrame(uint64 CadenceFrame, TFunctionRef<bool
 	}
 
 	TGuardValue<bool> ResimGuard(bIsResimulating, true);
-	ReplayFrameRecord(*FrameRecord, Filter);
+	ResimulateFrameRecord(*FrameRecord, Filter);
 	return true;
 }
 
@@ -459,33 +453,6 @@ bool UCadencePlayerInput::ResimulateFrames(uint64 FirstFrame, uint64 LastFrame, 
 		Merged.Template.Binding->Execute(Merged.Template.ActionInstance);
 	}
 	return true;
-}
-
-int32 UCadencePlayerInput::ResimulateFramesFrom(uint64 FirstCadenceFrame)
-{
-	TGuardValue<bool> ResimGuard(bIsResimulating, true);
-
-	// Copy the frame numbers first. A replayed delegate can run gameplay code that changes this
-	// object, for example a trim or a reset of the buffer. Thus do not walk the live array.
-	TArray<uint64, TInlineAllocator<64>> FramesToReplay;
-	for (const FCadenceInputFrameRecord& FrameRecord : RecordedFrames)
-	{
-		if (FrameRecord.CadenceFrame >= FirstCadenceFrame)
-		{
-			FramesToReplay.Add(FrameRecord.CadenceFrame);
-		}
-	}
-
-	int32 NumReplayed = 0;
-	for (const uint64 Frame : FramesToReplay)
-	{
-		if (const FCadenceInputFrameRecord* FrameRecord = FindFrameRecord(Frame))
-		{
-			ReplayFrameRecord(*FrameRecord, [](const FCadenceInputEventRecord&) { return true; });
-			++NumReplayed;
-		}
-	}
-	return NumReplayed;
 }
 
 void UCadencePlayerInput::EndResimulation()
@@ -744,12 +711,12 @@ const FCadenceInputFrameRecord* UCadencePlayerInput::FindFrameRecord(uint64 Cade
 		});
 }
 
-void UCadencePlayerInput::ReplayFrameRecord(const FCadenceInputFrameRecord& FrameRecord, TFunctionRef<bool(const FCadenceInputEventRecord&)> Filter)
+void UCadencePlayerInput::ResimulateFrameRecord(const FCadenceInputFrameRecord& FrameRecord, TFunctionRef<bool(const FCadenceInputEventRecord&)> Filter)
 {
 	// A replayed delegate can run gameplay code that changes the record buffer, for example a
 	// bind, an unbind, or a trim. Thus dispatch from a copy, not from the live array.
-	TArray<FCadenceInputEventRecord> EventsToReplay = FrameRecord.Events;
-	for (const FCadenceInputEventRecord& EventRecord : EventsToReplay)
+	TArray<FCadenceInputEventRecord> EventsToResim = FrameRecord.Events;
+	for (const FCadenceInputEventRecord& EventRecord : EventsToResim)
 	{
 		if (EventRecord.Binding.IsValid() && Filter(EventRecord))
 		{

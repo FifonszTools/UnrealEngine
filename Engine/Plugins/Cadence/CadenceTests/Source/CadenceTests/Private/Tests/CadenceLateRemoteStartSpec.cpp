@@ -162,7 +162,6 @@ bool FCadenceLateRemoteStartSpec::SetUpWorlds(UE::Cadence::Tests::FFrameTimes::E
 		});
 
 	/** The paths under test on, whatever the machine's config says; the cases that test the switch off turn it off. */
-	Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleForwardedInput"), 1);
 	Fixture.CVars.SetInt(TEXT("cadence.Input.ResimOnRemoteMispredict"), 1);
 	Fixture.CVars.SetInt(TEXT("cadence.Input.ResimOnLatePress"), 1);
 	/** A resim reaches the head in the frame it is queued in, whatever pass the run is; the case for a resim cut into slices turns them on. */

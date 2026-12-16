@@ -10,7 +10,6 @@
 #if WITH_CHAOS_VISUAL_DEBUGGER
 #include "Cadence/CadenceStateCacheSubsystem.h"
 #include "Cadence/CadenceVisualDebuggerPrivate.h"
-#include "CadenceLog.h"
 #include "CadenceMemory.h"
 #include "Chaos/Box.h"
 #include "Chaos/ImplicitObject.h"
@@ -32,7 +31,6 @@
 #include "Engine/EngineBaseTypes.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "HAL/IConsoleManager.h"
 #include "Internationalization/Internationalization.h"
 #include "Internationalization/Text.h"
 #include "Math/Box.h"
@@ -331,8 +329,8 @@ namespace UE::Cadence::VD
 		{
 			switch (Kind)
 			{
-			case EGameThreadFrameKind::Replay:
-				return FCadenceVDFrameInfo::ResimKindReplay;
+			case EGameThreadFrameKind::ResimFrame:
+				return FCadenceVDFrameInfo::ResimKindResimFrame;
 			case EGameThreadFrameKind::PartialStep:
 				return FCadenceVDFrameInfo::ResimKindPartialStep;
 			default:
@@ -846,7 +844,7 @@ namespace UE::Cadence::VD
 		++Track.Stats.TracedFrames;
 		switch (Kind)
 		{
-		case EGameThreadFrameKind::Replay:
+		case EGameThreadFrameKind::ResimFrame:
 			++Track.Stats.ResimFrames;
 			break;
 		case EGameThreadFrameKind::PartialStep:
@@ -1109,69 +1107,6 @@ namespace UE::Cadence::VD
 			FChaosVisualDebuggerTrace::TraceSolverStepEnd();
 		}
 	}
-}
-
-namespace UE::Cadence::VD::Private
-{
-	/** Logs one block per world that has a game-thread track, so a PIE session's server and clients all show whichever world the console is in. */
-	static void DumpStatsOfAllWorlds()
-	{
-		UE_LOGF(LogCadence, Display, "cadence.VD.DumpStats: tracing=%d  channels: CadenceGameThread=%d CadenceInputs=%d CadencePredictsVars=%d",
-			FChaosVisualDebuggerTrace::IsTracing() ? 1 : 0, IsGameThreadTrackEnabled() ? 1 : 0, IsInputRecordsEnabled() ? 1 : 0, IsPredictsVarsRecordsEnabled() ? 1 : 0);
-
-		int32 NumDumped = 0;
-		for (const TPair<TObjectKey<UWorld>, TUniquePtr<FGameThreadTrack>>& Entry : GetTracks())
-		{
-			const UWorld* World = Entry.Key.ResolveObjectPtr();
-			if (World == nullptr)
-			{
-				continue;
-			}
-			++NumDumped;
-			const FGameThreadTrack& Track = *Entry.Value;
-			const FCadenceVDStats& S = Track.Stats;
-			UE_LOGF(LogCadence, Display, "=== Cadence VD stats | %ls | solver id %d | raise sources bound=%d ===", *CadenceWorldTag(World), Track.SolverId, AreRaiseSourcesBound(*World) ? 1 : 0);
-			UE_LOGF(LogCadence, Display, "  frames: ForwardFrames=%d ResimFrames=%d PartialStepFrames=%d FrameInfos=%d ResimulatedFrameInfos=%d FrameInfoPhysicsSteps=%lld FramesDroppedNotTracing=%d ForwardFrameOpenDuringResim=%d TracedFrames=%d LastFrameNumber=%d",
-				S.ForwardFrames, S.ResimFrames, S.PartialStepFrames, S.FrameInfos, S.ResimulatedFrameInfos, (long long)S.FrameInfoPhysicsSteps, S.FramesDroppedNotTracing, S.ForwardFrameOpenDuringResim, S.TracedFrames, S.LastFrameNumber);
-			UE_LOGF(LogCadence, Display, "  particles: ParticlesTraced=%d ParticlesWithBodyGeometry=%d ParticlesWithDefaultBox=%d SourcesWithoutPose=%d",
-				S.ParticlesTraced, S.ParticlesWithBodyGeometry, S.ParticlesWithDefaultBox, S.SourcesWithoutPose);
-			UE_LOGF(LogCadence, Display, "  inputs: InputRaisesBuffered=%d InputRaisesOutsideFrame=%d InputRaisesUnmapped=%d InputFramesEmitted=%d InputFramesTracedOnGameThread=%d",
-				S.InputRaisesBuffered, S.InputRaisesOutsideFrame, S.InputRaisesUnmapped, S.InputFramesEmitted, S.InputFramesTracedOnGameThread);
-
-			FString RaisesByRole;
-			const UEnum* RoleEnum = StaticEnum<ECadenceVDInputRole>();
-			for (int32 RoleIndex = 0; RoleIndex < static_cast<int32>(UE_ARRAY_COUNT(S.InputRaisesByRole)); ++RoleIndex)
-			{
-				RaisesByRole += FString::Printf(TEXT("%s%s=%llu"), RoleIndex > 0 ? TEXT(" ") : TEXT(""), *RoleEnum->GetNameStringByValue(RoleIndex), (unsigned long long)S.InputRaisesByRole[RoleIndex]);
-			}
-			UE_LOGF(LogCadence, Display, "  input raises by role: %ls", *RaisesByRole);
-			UE_LOGF(LogCadence, Display, "  payloads: PayloadsTraced=%d FlushesSkipped=%d RecordEntriesDropped=%d",
-				S.PayloadsTraced, S.FlushesSkipped, S.RecordEntriesDropped);
-			UE_LOGF(LogCadence, Display, "  predicts vars: PredictsVarFramesEmitted=%d PredictsVarFramesTracedOnGameThread=%d PredictsVarObjectsUnmapped=%d PredictsVarDecodeFailures=%d",
-				S.PredictsVarFramesEmitted, S.PredictsVarFramesTracedOnGameThread, S.PredictsVarObjectsUnmapped, S.PredictsVarDecodeFailures);
-
-			FString Stages;
-			for (int32 StageIndex = 0; StageIndex < NumGameThreadStageNames; ++StageIndex)
-			{
-				Stages += FString::Printf(TEXT("%s%s=%d"), StageIndex > 0 ? TEXT(" ") : TEXT(""), GameThreadStageNames[StageIndex], S.StageCounts[StageIndex]);
-			}
-			UE_LOGF(LogCadence, Display, "  stages: %ls", *Stages);
-		}
-		if (NumDumped == 0)
-		{
-			UE_LOGF(LogCadence, Display, "cadence.VD.DumpStats: no world has a game-thread track yet (a track exists once a traced frame closed, or a raise or record was counted).");
-		}
-	}
-
-	FAutoConsoleCommandWithWorldAndArgs GCadenceVDDumpStatsCommand(
-		TEXT("cadence.VD.DumpStats"),
-		TEXT("Log the Cadence visual debugger counters of EVERY world that has a game-thread track, not just the console's: each world's net mode, "
-			"track solver id, whether its raise sources are bound, whether CVD is tracing and the three channels, and every FCadenceVDStats counter. "
-			"Use it during PIE to tell whether a world's input raises are being buffered, dropped outside a frame or unmapped."),
-		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
-		{
-			DumpStatsOfAllWorlds();
-		}));
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -98,7 +98,7 @@ FString UE::Cadence::Private::DebugCommands::FormatAnalyticsSnapshot(const FCade
 	UE_CADENCE_APPEND_SNAPSHOT_FIELD(NumSkippedGameThreadResims);
 	UE_CADENCE_APPEND_SNAPSHOT_FIELD(NumAbortedGameThreadResims);
 	UE_CADENCE_APPEND_SNAPSHOT_FIELD(NumAgedOutCorrections);
-	UE_CADENCE_APPEND_SNAPSHOT_FIELD(NumReplayedFrames);
+	UE_CADENCE_APPEND_SNAPSHOT_FIELD(NumResimulatedFrames);
 	UE_CADENCE_APPEND_SNAPSHOT_FIELD(MaxResimSpanFrames);
 	UE_CADENCE_APPEND_SNAPSHOT_FIELD(SumResimSpanFrames);
 	UE_CADENCE_APPEND_SNAPSHOT_FIELD(NumTickOffsetChanges);

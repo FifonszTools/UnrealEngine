@@ -1,13 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 // Cadence.Tests.ResimSpread: a game-thread resim run in slices over several frames ends on the state the resim in one frame gives, keeps the head on its prediction
-// in between, takes the slices its budgets ask for and no more than its limit allows, and ends a slice before the step its predicts budget cannot pay.
+// in between, takes the slices its slice allowance asks for and no more than its limit allows, and ends a slice before the step that allowance cannot pay.
 
 #include "CadencePerfSources.h"
 #include "CadenceTestWorlds.h"
 
 #include "Cadence/CadenceReports.h"
-#include "Cadence/CadenceResimBudget.h"
 #include "Cadence/CadenceStateCacheSubsystem.h"
 #include "Cadence/CadenceSubsystem.h"
 #include "Delegates/IDelegateInstance.h"
@@ -56,10 +55,7 @@ namespace UE::Cadence::Tests::Private::ResimSpreadSpec
 		uint64 NotCheaperFinishes = 0;
 		uint64 Absorbed = 0;
 		uint64 Held = 0;
-		uint64 Drops = 0;
-		uint64 EdgeDrops = 0;
 		uint64 CutAtFrameCap = 0;
-		uint64 OverBudgetTicks = 0;
 		uint64 BudgetWaits = 0;
 		uint64 AgedOut = 0;
 		int32 MostSlices = 0;
@@ -74,82 +70,6 @@ namespace UE::Cadence::Tests::Private::ResimSpreadSpec
 		double MostSecondsPastTimeLimit = 0.0;
 		/** The most client frames a ResimSpread was seen in flight. */
 		int32 MostFramesInFlight = 0;
-	};
-
-	/** A stand-in for the predicts circuit breaker: what the forward tick spent, and a charge for every resim step as it runs, counted off the driver's own step total. A tick past its budget still runs every call; a tripped breaker runs none, and the run's sources ask it and do not move. */
-	struct FFakeBreaker
-	{
-		double BudgetSeconds = 0.010;
-		double ChargePerStepSeconds = 0.0;
-		/** What a tick has spent before any resim step, and for the ticks listed in SpikeTicks instead. */
-		double ForwardSpentSeconds = 0.0;
-		double SpikeSpentSeconds = 0.0;
-		TArray<int32> SpikeTicks;
-		/** Added to the charge of every Nth step (0: never), a step whose cost its average does not tell. */
-		int32 DearStepEvery = 0;
-		double DearStepExtraSeconds = 0.0;
-		double Level = 0.0;
-		double Capacity = 10.0;
-		/** Asked once for every resim step as it is charged: true trips the breaker with that step. */
-		TFunction<bool()> ShouldTripAtStep;
-
-		double Spent = 0.0;
-		uint64 StepsSeen = 0;
-		uint64 StepsAtTickStart = 0;
-		uint64 StepsCharged = 0;
-		bool bTripped = false;
-		int32 Tick = 0;
-
-		void NewTick(uint64 StepsNow)
-		{
-			++Tick;
-			Spent = SpikeTicks.Contains(Tick) ? SpikeSpentSeconds : ForwardSpentSeconds;
-			StepsSeen = StepsNow;
-			StepsAtTickStart = StepsNow;
-		}
-
-		/** The place in its tick of the step ShouldTripAtStep is asked about: 1 for the tick's first. */
-		int32 StepInTick() const
-		{
-			return static_cast<int32>(StepsSeen - StepsAtTickStart) + 1;
-		}
-
-		/** Charges the resim steps begun since the last charge. */
-		void Charge(uint64 StepsNow)
-		{
-			for (; StepsSeen < StepsNow; ++StepsSeen)
-			{
-				/** Once tripped the handlers no longer run, so a step charges nothing more. */
-				if (bTripped)
-				{
-					continue;
-				}
-				++StepsCharged;
-				Spent += ChargePerStepSeconds + ((DearStepEvery > 0 && StepsCharged % static_cast<uint64>(DearStepEvery) == 0) ? DearStepExtraSeconds : 0.0);
-				bTripped = ShouldTripAtStep && ShouldTripAtStep();
-			}
-		}
-
-		/** Whether the resim step now running, the StepsNow-th the driver began, loses its handler calls: the breaker tripped in it or before it. */
-		bool StepLosesCalls(uint64 StepsNow)
-		{
-			Charge(StepsNow);
-			return bTripped;
-		}
-
-		bool Read(uint64 StepsNow, UE::Cadence::FCadencePredictsBudgetState& Out)
-		{
-			Charge(StepsNow);
-			Out.BudgetSeconds = BudgetSeconds;
-			Out.SpentSeconds = Spent;
-			Out.RemainingSeconds = bTripped ? 0.0 : FMath::Max(BudgetSeconds - Spent, 0.0);
-			Out.Level = Level;
-			Out.Capacity = Capacity;
-			/** Past the budget, as the breaker reads a tick it will charge the overrun of; a trip reads so too. */
-			Out.bAbortedThisFrame = Spent > BudgetSeconds || bTripped;
-			Out.bTripped = bTripped;
-			return true;
-		}
 	};
 }
 
@@ -170,8 +90,6 @@ BEGIN_DEFINE_SPEC(FCadenceResimSpreadSpec, "Cadence.Tests.ResimSpread", EAutomat
 	TFunction<void(int32)> BeforeTick;
 	/** Called after every fixture tick of a run with the tick's index, before the run's own feed. */
 	TFunction<void(int32)> AfterTick;
-	UE::Cadence::Tests::Private::ResimSpreadSpec::FFakeBreaker Fake;
-	bool bUseFake = false;
 	/** With bListenToReports a run turns cadence.Debug.Reports on and keeps the client's resim reports and counts its misprediction-timeout corrections. */
 	bool bListenToReports = false;
 	TArray<FCadenceResimReport> ResimReports;
@@ -183,8 +101,6 @@ BEGIN_DEFINE_SPEC(FCadenceResimSpreadSpec, "Cadence.Tests.ResimSpread", EAutomat
 	FDelegateHandle ForwardSleepHandle;
 	/** Whether the slow-client relaxation was engaged after any tick of the run. */
 	bool bSawSlowMode = false;
-	/** The head the client's last forward frame left; every client frame starts a tick of the fake breaker, so a tick is a client frame where a fixture tick holds several. */
-	uint64 LiveHeadFrame = 0;
 	FDelegateHandle ClientFrameHandle;
 	/** The run a client frame's sample goes to; null outside Run. */
 	UE::Cadence::Tests::Private::ResimSpreadSpec::FRunResult* ActiveResult = nullptr;
@@ -195,8 +111,6 @@ BEGIN_DEFINE_SPEC(FCadenceResimSpreadSpec, "Cadence.Tests.ResimSpread", EAutomat
 	int32 FlightFrames = 0;
 	double FlightSeconds = 0.0;
 	double FlightLongestFrameSeconds = 0.0;
-	/** Set by a ShouldTripAtStep that fires once. */
-	bool bFakeTripDone = false;
 	/** Set by a case that stops forcing slices in flight: that flight is long past a time limit it never ran under, and is not held to it. */
 	bool bForcedSlicesEndInFlight = false;
 	/** A second corrected set and its truth, for a case that brings them to life in flight; and what its feed moved the truth by and how many states the cache took. */
@@ -204,12 +118,6 @@ BEGIN_DEFINE_SPEC(FCadenceResimSpreadSpec, "Cadence.Tests.ResimSpread", EAutomat
 	UE::Cadence::Tests::FPerfSourceSet LateReference;
 	double LateOffsetCm = 0.0;
 	int32 LateFed = 0;
-
-	void UseFakeBreaker(const UE::Cadence::Tests::Private::ResimSpreadSpec::FFakeBreaker& InFake)
-	{
-		Fake = InFake;
-		bUseFake = true;
-	}
 
 	void StopListening()
 	{
@@ -262,17 +170,6 @@ BEGIN_DEFINE_SPEC(FCadenceResimSpreadSpec, "Cadence.Tests.ResimSpread", EAutomat
 			MinDiff = FMath::Min(MinDiff, FMath::Abs(A[Index] - (B[Index] + Offset)));
 		}
 		return (MinDiff == TNumericLimits<double>::Max()) ? 0.0 : MinDiff;
-	}
-
-	/** Whether the step a source set is about to take loses its handler calls to the fake breaker, which only a trip does: only a resimulated step or alignment can, a forward tick's charge being given. */
-	bool FakeSkipsStep()
-	{
-		const UCadenceSubsystem* ClientCadence = (Fixture.ClientContext.World != nullptr) ? Fixture.ClientContext.World->GetSubsystem<UCadenceSubsystem>() : nullptr;
-		if (!bUseFake || ClientCadence == nullptr || !UCadenceSubsystem::IsResimulatingFrame(Fixture.ClientContext.World))
-		{
-			return false;
-		}
-		return ClientCadence->IsPartialStepActive() ? Fake.bTripped : Fake.StepLosesCalls(ClientCadence->GetDriverStats().TotalGTReplayFrames);
 	}
 
 	/** Reads what the client frame before this one left: the resims that reached the head and the slices run, per client frame and not per fixture tick, and the spec's own count of how long a ResimSpread has been in flight against what it was allowed. FrameSeconds is the frame time since that frame. */
@@ -354,10 +251,6 @@ BEGIN_DEFINE_SPEC(FCadenceResimSpreadSpec, "Cadence.Tests.ResimSpread", EAutomat
 		/** Every step counts the same on the wall budget, so the slice counts do not depend on the machine. */
 		Fixture.CVars.SetString(TEXT("cadence.Debug.ResimVirtualStepMs"), TEXT("0.001"));
 		Fixture.CVars.SetString(TEXT("cadence.Debug.ResimVirtualSliceOverheadMs"), TEXT("0"));
-		if (bUseFake)
-		{
-			Fixture.CVars.SetInt(TEXT("cadence.Perf.UsePredictsBudget"), 1);
-		}
 		if (ConfigureCVars)
 		{
 			ConfigureCVars(Fixture.CVars);
@@ -374,18 +267,6 @@ BEGIN_DEFINE_SPEC(FCadenceResimSpreadSpec, "Cadence.Tests.ResimSpread", EAutomat
 		{
 			AddError(TEXT("No Cadence subsystem and state cache on both sides"));
 			return false;
-		}
-		if (bUseFake)
-		{
-			UCadenceSubsystem::SetPredictsBudgetReaderForTests([this, ClientCadence](const UWorld* World, UE::Cadence::FCadencePredictsBudgetState& Out)
-			{
-				return World == Fixture.ClientContext.World && Fake.Read(ClientCadence->GetDriverStats().TotalGTReplayFrames, Out);
-			});
-			/** The corrected set loses the steps of a tripped fake breaker, as handler calls after a trip are lost; the truth, the server's, never does. */
-			Sources.ShouldSkipStep = [this]()
-			{
-				return FakeSkipsStep();
-			};
 		}
 		if (bListenToReports)
 		{
@@ -420,17 +301,12 @@ BEGIN_DEFINE_SPEC(FCadenceResimSpreadSpec, "Cadence.Tests.ResimSpread", EAutomat
 		FlightFrames = 0;
 		FlightSeconds = 0.0;
 		FlightLongestFrameSeconds = 0.0;
-		/** After every client frame's forward tick and before its resim: what the frame before left is sampled, and the fake breaker's tick begins with what the forward tick spent. */
+		/** After every client frame's forward tick and before its resim: what the frame before left is sampled. */
 		ClientFrameHandle = ClientCadence->OnForwardFrameComplete().AddLambda([this, ClientCadence]()
 		{
-			LiveHeadFrame = ClientCadence->GetCadenceFrameNumber();
 			if (ActiveResult != nullptr)
 			{
 				SampleClientFrame(ClientCadence->GetDriverStats(), static_cast<double>(Fixture.ClientContext.World->GetDeltaSeconds()), *ActiveResult);
-			}
-			if (bUseFake)
-			{
-				Fake.NewTick(ClientCadence->GetDriverStats().TotalGTReplayFrames);
 			}
 		});
 
@@ -476,7 +352,7 @@ BEGIN_DEFINE_SPEC(FCadenceResimSpreadSpec, "Cadence.Tests.ResimSpread", EAutomat
 		SampleClientFrame(After, 0.0, OutResult);
 		ActiveResult = nullptr;
 		OutResult.Resims = After.TotalGameThreadResims - Before.TotalGameThreadResims;
-		OutResult.Steps = After.TotalGTReplayFrames - Before.TotalGTReplayFrames;
+		OutResult.Steps = After.TotalGTResimFrames - Before.TotalGTResimFrames;
 		OutResult.CoalescedFrames = After.TotalCoalescedFrames - Before.TotalCoalescedFrames;
 		OutResult.Skipped = After.TotalSkippedGameThreadResims - Before.TotalSkippedGameThreadResims;
 		OutResult.ResimSpreads = After.TotalResimSpreads - Before.TotalResimSpreads;
@@ -488,10 +364,7 @@ BEGIN_DEFINE_SPEC(FCadenceResimSpreadSpec, "Cadence.Tests.ResimSpread", EAutomat
 		OutResult.NotCheaperFinishes = After.TotalResimSpreadNotCheaperFinishes - Before.TotalResimSpreadNotCheaperFinishes;
 		OutResult.Absorbed = After.TotalTargetsAbsorbed - Before.TotalTargetsAbsorbed;
 		OutResult.Held = After.TotalTargetsHeld - Before.TotalTargetsHeld;
-		OutResult.Drops = After.TotalResimRecordedDrops - Before.TotalResimRecordedDrops;
-		OutResult.EdgeDrops = After.TotalResimEdgeDrops - Before.TotalResimEdgeDrops;
 		OutResult.CutAtFrameCap = After.TotalGroupsCutAtFrameCap - Before.TotalGroupsCutAtFrameCap;
-		OutResult.OverBudgetTicks = After.TotalResimOverBudgetTicks - Before.TotalResimOverBudgetTicks;
 		OutResult.BudgetWaits = (After.TotalResimDeferredForBudget - Before.TotalResimDeferredForBudget) + (After.TotalResimRejectedByGuard - Before.TotalResimRejectedByGuard);
 		OutResult.AgedOut = Cache->GetCounters().NumAgedOutCorrections - AgedOutBefore;
 		OutResult.PastLimit = After.TotalResimSpreadsPastLimit - Before.TotalResimSpreadsPastLimit;
@@ -518,7 +391,6 @@ BEGIN_DEFINE_SPEC(FCadenceResimSpreadSpec, "Cadence.Tests.ResimSpread", EAutomat
 	void Finish()
 	{
 		StopListening();
-		UCadenceSubsystem::SetPredictsBudgetReaderForTests(nullptr);
 		Sources.Destroy();
 		Reference.Destroy();
 		Late.Destroy();
@@ -527,14 +399,11 @@ BEGIN_DEFINE_SPEC(FCadenceResimSpreadSpec, "Cadence.Tests.ResimSpread", EAutomat
 		ConfigureCVars = nullptr;
 		BeforeTick = nullptr;
 		AfterTick = nullptr;
-		bUseFake = false;
 		bListenToReports = false;
 		ResimReports.Reset();
 		TimeoutCorrections = 0;
 		ForwardSleepSeconds = 0.0f;
 		bSawSlowMode = false;
-		LiveHeadFrame = 0;
-		bFakeTripDone = false;
 		bForcedSlicesEndInFlight = false;
 		LateOffsetCm = 0.0;
 		LateFed = 0;
@@ -545,10 +414,10 @@ BEGIN_DEFINE_SPEC(FCadenceResimSpreadSpec, "Cadence.Tests.ResimSpread", EAutomat
 
 	FString Describe(const UE::Cadence::Tests::Private::ResimSpreadSpec::FRunResult& Result) const
 	{
-		return FString::Printf(TEXT("%llu resim(s), %llu of them ResimSpreads, %llu slice(s), %llu step(s), %llu frame(s) folded, most slices %d, most steps in a slice %d, deepest %d, most frames in flight %d; steps that took a tick over the budget %llu (%llu of them paid for), over-budget ticks %llu, finished for the limit %llu, for no gain %llu, absorbed %llu, left for the judge %llu, dropped %llu"),
+		return FString::Printf(TEXT("%llu resim(s), %llu of them ResimSpreads, %llu slice(s), %llu step(s), %llu frame(s) folded, most slices %d, most steps in a slice %d, deepest %d, most frames in flight %d; finished for the limit %llu, for no gain %llu, absorbed %llu, left for the judge %llu, dropped %llu"),
 			static_cast<unsigned long long>(Result.Resims), static_cast<unsigned long long>(Result.ResimSpreads), static_cast<unsigned long long>(Result.Slices), static_cast<unsigned long long>(Result.Steps), static_cast<unsigned long long>(Result.CoalescedFrames),
 			Result.MostSlices, Result.MostStepsInSlice, Result.DeepestResim, Result.MostFramesInFlight,
-			static_cast<unsigned long long>(Result.Drops), static_cast<unsigned long long>(Result.EdgeDrops), static_cast<unsigned long long>(Result.OverBudgetTicks), static_cast<unsigned long long>(Result.LimitFinishes), static_cast<unsigned long long>(Result.NoGainFinishes),
+			static_cast<unsigned long long>(Result.LimitFinishes), static_cast<unsigned long long>(Result.NoGainFinishes),
 			static_cast<unsigned long long>(Result.Absorbed), static_cast<unsigned long long>(Result.Held), static_cast<unsigned long long>(Result.Aborted));
 	}
 
@@ -712,7 +581,6 @@ void FCadenceResimSpreadSpec::Define()
 			CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
 			CVars.SetInt(TEXT("cadence.Resim.Coalescing.AccurateHeadFrames"), 1);
 			CVars.SetString(TEXT("cadence.Resim.Coalescing.MaxStepMs"), TEXT("300"));
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.LandingWindowGroupFrames"), 0);
 		};
 		ConfigureCVars = [DearHeadRestore](FScopedCVars& CVars)
 		{
@@ -812,7 +680,6 @@ void FCadenceResimSpreadSpec::Define()
 			CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
 			CVars.SetInt(TEXT("cadence.Resim.Coalescing.AccurateHeadFrames"), 1);
 			CVars.SetString(TEXT("cadence.Resim.Coalescing.MaxStepMs"), TEXT("300"));
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.LandingWindowGroupFrames"), 0);
 			CVars.SetInt(TEXT("cadence.Resim.ResimSpread.MaxFrames"), 2);
 		};
 		FRunResult Sliced;
@@ -827,92 +694,17 @@ void FCadenceResimSpreadSpec::Define()
 		TestTrue(FString::Printf(TEXT("the final state is the server's truth (%.4f cm off)"), LargestDifference(Sliced.FinalX, Sliced.FinalTruthX, CurrentTruthOffsetCm)), LargestDifference(Sliced.FinalX, Sliced.FinalTruthX, CurrentTruthOffsetCm) < 0.05);
 	});
 
-	It(TEXT("with cadence.Perf.UsePredictsBudget 0 a spent predicts budget does not shape a resim: the frame's allowance alone does"), [this]()
-	{
-		/** The forward tick has spent the whole predicts budget. Read, that leaves a resim no allowance, so it runs in slices and folds; not read, the slice allowance pays every step and the resim runs exact in one frame. */
-		FFakeBreaker Breaker;
-		Breaker.ChargePerStepSeconds = 0.0025;
-		Breaker.ForwardSpentSeconds = 0.010;
-		auto Limits = [](FScopedCVars& CVars, int32 UsePredictsBudget)
-		{
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.LandingWindowGroupFrames"), 0);
-			CVars.SetInt(TEXT("cadence.Resim.ResimSpread.MaxFrames"), 4);
-			CVars.SetString(TEXT("cadence.Resim.ResimSpread.MaxMs"), TEXT("0"));
-			CVars.SetInt(TEXT("cadence.Perf.UsePredictsBudget"), UsePredictsBudget);
-		};
-		UseFakeBreaker(Breaker);
-		ConfigureCVars = [Limits](FScopedCVars& CVars) { Limits(CVars, 1); };
-		FRunResult Read;
-		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ true, 10, 12, 30, 40, 200, Read))
-		{
-			return;
-		}
-		Finish();
-		UseFakeBreaker(Breaker);
-		ConfigureCVars = [Limits](FScopedCVars& CVars) { Limits(CVars, 0); };
-		FRunResult NotRead;
-		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ true, 10, 12, 30, 40, 200, NotRead))
-		{
-			return;
-		}
-		AddInfo(FString::Printf(TEXT("RESIMSPREAD|predicts budget read|%s"), *Describe(Read)));
-		AddInfo(FString::Printf(TEXT("RESIMSPREAD|predicts budget not read|%s"), *Describe(NotRead)));
-		TestTrue(FString::Printf(TEXT("read, the spent budget spreads the resims and folds them (%s)"), *Describe(Read)), Read.ResimSpreads > 0 && Read.CoalescedFrames > 0);
-		TestTrue(FString::Printf(TEXT("not read, the resims still run (%s)"), *Describe(NotRead)), NotRead.Resims > 0);
-		TestEqual(TEXT("none of them in slices"), static_cast<int64>(NotRead.ResimSpreads), static_cast<int64>(0));
-		TestEqual(TEXT("and none folds a frame"), static_cast<int64>(NotRead.CoalescedFrames), static_cast<int64>(0));
-		TestTrue(FString::Printf(TEXT("the final state is the server's truth (%.4f cm off)"), LargestDifference(NotRead.FinalX, NotRead.FinalTruthX, CurrentTruthOffsetCm)), LargestDifference(NotRead.FinalX, NotRead.FinalTruthX, CurrentTruthOffsetCm) < 0.05);
-	});
-
-	It(TEXT("the breaker's bucket shapes no resim: nearly full, with the tick's budget unspent, the resims run as with it empty"), [this]()
-	{
-		/** A budget that pays every step, so nothing but the bucket differs between the runs: it trails the load by minutes, and what a tick has left of its own budget is what sizes a resim. */
-		FFakeBreaker Breaker;
-		Breaker.ChargePerStepSeconds = 0.0001;
-		auto Limits = [](FScopedCVars& CVars)
-		{
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
-			CVars.SetInt(TEXT("cadence.Resim.ResimSpread.MaxFrames"), 4);
-			CVars.SetString(TEXT("cadence.Resim.ResimSpread.MaxMs"), TEXT("0"));
-		};
-		UseFakeBreaker(Breaker);
-		ConfigureCVars = Limits;
-		FRunResult Empty;
-		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ true, 10, 12, 30, 40, 200, Empty))
-		{
-			return;
-		}
-		Finish();
-		Breaker.Level = 0.95 * Breaker.Capacity;
-		UseFakeBreaker(Breaker);
-		ConfigureCVars = Limits;
-		FRunResult NearlyFull;
-		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ true, 10, 12, 30, 40, 200, NearlyFull))
-		{
-			return;
-		}
-		AddInfo(FString::Printf(TEXT("RESIMSPREAD|bucket empty|%s"), *Describe(Empty)));
-		AddInfo(FString::Printf(TEXT("RESIMSPREAD|bucket nearly full|%s"), *Describe(NearlyFull)));
-		TestTrue(FString::Printf(TEXT("both runs resimulated (%s)"), *Describe(NearlyFull)), Empty.Resims > 0 && NearlyFull.Resims > 0);
-		TestEqual(TEXT("the nearly full bucket spreads no more resims than the empty one"), static_cast<int64>(NearlyFull.ResimSpreads), static_cast<int64>(Empty.ResimSpreads));
-		TestEqual(TEXT("and folds no more frames"), static_cast<int64>(NearlyFull.CoalescedFrames), static_cast<int64>(Empty.CoalescedFrames));
-	});
-
 	It(TEXT("no coalesced step stands for more frames than cadence.Resim.Coalescing.MaxGroupFrames: a resim a little over its budget folds two frames a step, one far over folds the cap and runs the steps that leaves"), [this]()
 	{
-		/** A 10 ms budget and 2.5 ms a step, three steps a slice. Over six slices the resim's frames fold two to a step; over two they would fold four and more, which the cap of three does not let them. */
-		FFakeBreaker Breaker;
-		Breaker.ChargePerStepSeconds = 0.0025;
+		/** A slice allowance of 8.3 ms and 2.5 ms a step, three steps a slice. Over six slices the resim's frames fold two to a step; over two they would fold four and more, which the cap of three does not let them. */
 		auto Limits = [](FScopedCVars& CVars, int32 Slices, int32 MaxGroupFrames)
 		{
+			CVars.SetString(TEXT("cadence.Debug.ResimVirtualStepMs"), TEXT("2.5"));
 			CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.LandingWindowGroupFrames"), 0);
 			CVars.SetInt(TEXT("cadence.Resim.Coalescing.MaxGroupFrames"), MaxGroupFrames);
 			CVars.SetInt(TEXT("cadence.Resim.ResimSpread.MaxFrames"), Slices);
 			CVars.SetString(TEXT("cadence.Resim.ResimSpread.MaxMs"), TEXT("0"));
 		};
-		UseFakeBreaker(Breaker);
 		ConfigureCVars = [Limits](FScopedCVars& CVars) { Limits(CVars, 6, 3); };
 		FRunResult Mild;
 		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ true, 10, 12, 30, 40, 200, Mild))
@@ -920,7 +712,6 @@ void FCadenceResimSpreadSpec::Define()
 			return;
 		}
 		Finish();
-		UseFakeBreaker(Breaker);
 		ConfigureCVars = [Limits](FScopedCVars& CVars) { Limits(CVars, 2, 0); };
 		FRunResult Uncapped;
 		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ true, 10, 12, 30, 40, 200, Uncapped))
@@ -928,7 +719,6 @@ void FCadenceResimSpreadSpec::Define()
 			return;
 		}
 		Finish();
-		UseFakeBreaker(Breaker);
 		ConfigureCVars = [Limits](FScopedCVars& CVars) { Limits(CVars, 2, 3); };
 		FRunResult Capped;
 		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ true, 10, 12, 30, 40, 200, Capped))
@@ -954,7 +744,6 @@ void FCadenceResimSpreadSpec::Define()
 		{
 			CVars.SetString(TEXT("cadence.Debug.ResimVirtualStepMs"), TEXT("1"));
 			CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.LandingWindowGroupFrames"), 0);
 		};
 		ConfigureCVars = Costly;
 		FRunResult ByTime;
@@ -980,50 +769,34 @@ void FCadenceResimSpreadSpec::Define()
 		TestTrue(TEXT("the clamp pays with folded frames"), Clamped.CoalescedFrames > ByTime.CoalescedFrames);
 	});
 
-	It(TEXT("with the predicts budget a slice ends before the step it cannot pay, so no tick goes over the budget where the resim in one frame does"), [this]()
+	It(TEXT("a slice ends before the step its allowance cannot pay: three steps to a slice under a limit of eight frames"), [this]()
 	{
-		/** A 10 ms budget, a 1 ms margin and 2.5 ms a step: a slice pays for three steps, where the resim of some 16 frames in one tick spends 40 ms. */
-		FFakeBreaker Breaker;
-		Breaker.ChargePerStepSeconds = 0.0025;
-		UseFakeBreaker(Breaker);
-		FRunResult Off;
-		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ false, 10, 12, 30, 40, 200, Off))
-		{
-			return;
-		}
-		Finish();
-		UseFakeBreaker(Breaker);
+		/** 16.6 ms frames: a slice may spend 8.3 ms and a step counts 2.5 ms, so a slice pays for three steps of a resim of some 16 frames. */
 		ConfigureCVars = [](FScopedCVars& CVars)
 		{
+			CVars.SetString(TEXT("cadence.Debug.ResimVirtualStepMs"), TEXT("2.5"));
 			CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.LandingWindowGroupFrames"), 0);
 			CVars.SetInt(TEXT("cadence.Resim.ResimSpread.MaxFrames"), 8);
 			CVars.SetString(TEXT("cadence.Resim.ResimSpread.MaxMs"), TEXT("0"));
 		};
-		FRunResult On;
-		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ true, 10, 12, 30, 40, 200, On))
+		FRunResult Sliced;
+		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ true, 10, 12, 30, 40, 200, Sliced))
 		{
 			return;
 		}
-		AddInfo(FString::Printf(TEXT("RESIMSPREAD|predicts off|%s"), *Describe(Off)));
-		AddInfo(FString::Printf(TEXT("RESIMSPREAD|predicts on|%s"), *Describe(On)));
-		TestTrue(FString::Printf(TEXT("in one frame the resims take their ticks over the budget (%s)"), *Describe(Off)), Off.Drops > 0);
-		TestTrue(FString::Printf(TEXT("the resims ran as ResimSpreads (%s)"), *Describe(On)), On.ResimSpreads > 0);
-		TestEqual(TEXT("no step took its tick over the budget"), static_cast<int64>(On.Drops), static_cast<int64>(0));
-		TestTrue(FString::Printf(TEXT("no slice ran more than the three steps the budget pays (%d)"), On.MostStepsInSlice), On.MostStepsInSlice <= 3);
-		TestTrue(FString::Printf(TEXT("the final state is the server's truth (%.4f cm off)"), LargestDifference(On.FinalX, On.FinalTruthX, CurrentTruthOffsetCm)), LargestDifference(On.FinalX, On.FinalTruthX, CurrentTruthOffsetCm) < 0.05);
+		AddInfo(FString::Printf(TEXT("RESIMSPREAD|three steps a slice|%s"), *Describe(Sliced)));
+		TestTrue(FString::Printf(TEXT("the resims ran as ResimSpreads (%s)"), *Describe(Sliced)), Sliced.ResimSpreads > 0);
+		TestEqual(TEXT("the fullest slice ran the three steps its allowance pays and no more"), Sliced.MostStepsInSlice, 3);
+		TestTrue(FString::Printf(TEXT("the final state is the server's truth (%.4f cm off)"), LargestDifference(Sliced.FinalX, Sliced.FinalTruthX, CurrentTruthOffsetCm)), LargestDifference(Sliced.FinalX, Sliced.FinalTruthX, CurrentTruthOffsetCm) < 0.05);
 	});
 
-	It(TEXT("the last slice runs through the budget, so the ResimSpread ends inside its limit with the correction at the head"), [this]()
+	It(TEXT("the last slice runs through its allowance, so the ResimSpread ends inside its limit with the correction at the head"), [this]()
 	{
-		/** A 20 ms budget and two frames allowed: the last slice's steps of 2.5 ms do not fit one tick. It runs them all the same, and every handler call of them with it. */
-		FFakeBreaker Breaker;
-		Breaker.ChargePerStepSeconds = 0.0025;
-		Breaker.BudgetSeconds = 0.020;
-		UseFakeBreaker(Breaker);
+		/** A slice allowance of 8.3 ms pays three steps of 2.5 ms, two frames are allowed and nothing folds: the last slice's steps do not fit its allowance. It runs them all the same. */
 		TruthStepCm = 100.0;
 		ConfigureCVars = [](FScopedCVars& CVars)
 		{
+			CVars.SetString(TEXT("cadence.Debug.ResimVirtualStepMs"), TEXT("2.5"));
 			CVars.SetInt(TEXT("cadence.Resim.ResimSpread.MaxFrames"), 2);
 			CVars.SetString(TEXT("cadence.Resim.ResimSpread.MaxMs"), TEXT("0"));
 		};
@@ -1033,30 +806,28 @@ void FCadenceResimSpreadSpec::Define()
 			return;
 		}
 		const double FinalError = LargestDifference(Capped.FinalX, Capped.FinalTruthX, CurrentTruthOffsetCm);
-		AddInfo(FString::Printf(TEXT("RESIMSPREAD|last slice through the budget|%s; %.3f cm off"), *Describe(Capped), FinalError));
+		/** The last slice runs in the tick after the last one that ended with the ResimSpread in flight. */
+		const int32 LastSliceTick = Capped.InFlightPerTick.FindLast(true) + 1;
+		const int32 LastSliceSteps = Capped.StepsPerTick.IsValidIndex(LastSliceTick) ? Capped.StepsPerTick[LastSliceTick] : 0;
+		AddInfo(FString::Printf(TEXT("RESIMSPREAD|last slice through its allowance|%s; %.3f cm off"), *Describe(Capped), FinalError));
 		TestEqual(TEXT("one ResimSpread"), static_cast<int64>(Capped.ResimSpreads), static_cast<int64>(1));
 		TestEqual(TEXT("it took the two frames of its limit and no more"), Capped.MostSlices, 2);
-		TestTrue(FString::Printf(TEXT("its last slice took its tick over the budget (%llu tick(s))"), static_cast<unsigned long long>(Capped.OverBudgetTicks)), Capped.OverBudgetTicks >= 1);
+		TestTrue(FString::Printf(TEXT("its last slice ran more steps than the three its allowance pays (%d)"), LastSliceSteps), LastSliceSteps > 3);
 		TestTrue(FString::Printf(TEXT("the correction is at the head, nothing of it lost (%.3f cm off)"), FinalError), FinalError < 0.05);
 	});
 
 	for (const FFrameTimes::EMode Mode : { FFrameTimes::EMode::Fixed, FFrameTimes::EMode::VariableFast })
 	{
 		const FString Suffix = FString::Printf(TEXT(" (%s)"), FFrameTimes::Name(Mode));
-		It(*(TEXT("a forward tick that leaves room for one step under the budget does not stall a ResimSpread: every correction reaches the head inside its limit") + Suffix), [this, Mode]()
+		It(*(TEXT("a slice allowance that pays for one step does not stall a ResimSpread: every correction reaches the head inside its limit") + Suffix), [this, Mode]()
 		{
-			/** The forward tick has spent 10 ms of a 14 ms budget and a step charges 2.5 ms: one step fits a tick. A slice that kept one frame a tick, as many as the head moves, once held a resim for seconds; now each slice folds its share of the frames into its steps, and a tick that gains nothing is followed by the last slice. */
-			FFakeBreaker Breaker;
-			Breaker.ChargePerStepSeconds = 0.0025;
-			Breaker.BudgetSeconds = 0.014;
-			/** Under the FromClientState alignment with captures sparser than frames the way to the first capture is two steps, the frames before the frame run in parts and that frame: the tick leaves room for both there. */
-			Breaker.ForwardSpentSeconds = (Mode == FFrameTimes::EMode::VariableFast && UE::Cadence::Tests::IsAlignmentFromClientState()) ? 0.0085 : 0.010;
-			UseFakeBreaker(Breaker);
+			/** A slice may spend 8.3 ms of a 16.6 ms frame, or 2 to 2.5 ms of a fast client's, and a step counts 5 ms there and 1.5 ms here: one step fits a slice. A slice that kept one frame, as many as the head moves, would hold a resim for seconds; each slice folds its share of the frames into its step, and a tick that gains nothing is followed by the last slice. */
+			const TCHAR* StepMs = (Mode == FFrameTimes::EMode::VariableFast) ? TEXT("1.5") : TEXT("5");
 			TruthStepCm = 100.0;
-			ConfigureCVars = [](FScopedCVars& CVars)
+			ConfigureCVars = [StepMs](FScopedCVars& CVars)
 			{
+				CVars.SetString(TEXT("cadence.Debug.ResimVirtualStepMs"), StepMs);
 				CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
-				CVars.SetInt(TEXT("cadence.Resim.Coalescing.LandingWindowGroupFrames"), 0);
 			};
 			FRunResult Saturated;
 			if (!Run(Mode, /*bResimSpread*/ true, 10, 12, 30, 8, 150, Saturated))
@@ -1064,7 +835,7 @@ void FCadenceResimSpreadSpec::Define()
 				return;
 			}
 			const double FinalError = LargestDifference(Saturated.FinalX, Saturated.FinalTruthX, CurrentTruthOffsetCm);
-			AddInfo(FString::Printf(TEXT("RESIMSPREAD|one step fits under the budget|%s; %.3f cm off at the end"), *Describe(Saturated), FinalError));
+			AddInfo(FString::Printf(TEXT("RESIMSPREAD|one step fits a slice|%s; %.3f cm off at the end"), *Describe(Saturated), FinalError));
 			/** Fifteen corrections were fed; one that lands while a ResimSpread is in flight joins it. */
 			TestTrue(FString::Printf(TEXT("the corrections kept reaching the head (%llu resims)"), static_cast<unsigned long long>(Saturated.Resims)), Saturated.Resims >= 8);
 			TestEqual(TEXT("each as a ResimSpread"), static_cast<int64>(Saturated.ResimSpreads), static_cast<int64>(Saturated.Resims));
@@ -1076,67 +847,23 @@ void FCadenceResimSpreadSpec::Define()
 		});
 	}
 
-	It(TEXT("a client with no predicts budget at all still resimulates to the head"), [this]()
+	It(TEXT("forced slices whose allowance pays for no step still resimulate to the head"), [this]()
 	{
-		/** A budget of nothing pays for no step, and every slice runs its steps all the same. */
-		FFakeBreaker Breaker;
-		Breaker.BudgetSeconds = 0.0;
-		UseFakeBreaker(Breaker);
-		ConfigureCVars = [](FScopedCVars& CVars) { CVars.SetInt(TEXT("cadence.Resim.ResimSpread.ForceSlices"), 3); };
+		/** 16.6 ms frames: a slice may spend 8.3 ms and a step counts 20, so no step is paid for, and every forced slice runs its steps all the same. */
+		ConfigureCVars = [](FScopedCVars& CVars)
+		{
+			CVars.SetString(TEXT("cadence.Debug.ResimVirtualStepMs"), TEXT("20"));
+			CVars.SetInt(TEXT("cadence.Resim.ResimSpread.ForceSlices"), 3);
+		};
 		FRunResult NoBudget;
 		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ true, 10, 12, 30, 0, 60, NoBudget))
 		{
 			return;
 		}
-		AddInfo(FString::Printf(TEXT("RESIMSPREAD|no predicts budget|%s"), *Describe(NoBudget)));
+		AddInfo(FString::Printf(TEXT("RESIMSPREAD|forced, nothing paid for|%s"), *Describe(NoBudget)));
 		TestEqual(TEXT("one ResimSpread ran"), static_cast<int64>(NoBudget.ResimSpreads), static_cast<int64>(1));
 		TestEqual(TEXT("in its three slices"), NoBudget.MostSlices, 3);
 		TestTrue(FString::Printf(TEXT("the final state is the server's truth (%.4f cm off)"), LargestDifference(NoBudget.FinalX, NoBudget.FinalTruthX, CurrentTruthOffsetCm)), LargestDifference(NoBudget.FinalX, NoBudget.FinalTruthX, CurrentTruthOffsetCm) < 0.01);
-	});
-
-	It(TEXT("a step that costs more than its average takes a slice over the budget without a margin and not with one"), [this]()
-	{
-		/** A step charges 2 ms against 10 ms and every third one 3.5 ms, more than the average a slice is planned at. With no margin a slice of four steps that holds two of the dear ones goes over; with a margin of 2 ms a slice plans three, which fit whatever they hold. */
-		FFakeBreaker Breaker;
-		Breaker.ChargePerStepSeconds = 0.002;
-		Breaker.DearStepEvery = 3;
-		Breaker.DearStepExtraSeconds = 0.0015;
-		auto Limits = [](FScopedCVars& CVars)
-		{
-			/** The slices fold what their budget does not pay frame by frame, so the budget alone decides whether a tick goes over. */
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.LandingWindowGroupFrames"), 0);
-			CVars.SetInt(TEXT("cadence.Resim.ResimSpread.MaxFrames"), 12);
-			CVars.SetString(TEXT("cadence.Resim.ResimSpread.MaxMs"), TEXT("0"));
-		};
-		UseFakeBreaker(Breaker);
-		ConfigureCVars = [Limits](FScopedCVars& CVars)
-		{
-			Limits(CVars);
-			CVars.SetString(TEXT("cadence.Perf.PredictsBudgetMarginMs"), TEXT("0"));
-		};
-		FRunResult NoMargin;
-		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ true, 10, 12, 30, 40, 200, NoMargin))
-		{
-			return;
-		}
-		Finish();
-		UseFakeBreaker(Breaker);
-		ConfigureCVars = [Limits](FScopedCVars& CVars)
-		{
-			Limits(CVars);
-			CVars.SetString(TEXT("cadence.Perf.PredictsBudgetMarginMs"), TEXT("2"));
-		};
-		FRunResult Margin;
-		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ true, 10, 12, 30, 40, 200, Margin))
-		{
-			return;
-		}
-		AddInfo(FString::Printf(TEXT("RESIMSPREAD|margin 0|%s"), *Describe(NoMargin)));
-		AddInfo(FString::Printf(TEXT("RESIMSPREAD|margin 2|%s"), *Describe(Margin)));
-		TestTrue(FString::Printf(TEXT("without a margin slices take their ticks over the budget (%s)"), *Describe(NoMargin)), NoMargin.OverBudgetTicks > 0);
-		TestEqual(FString::Printf(TEXT("with the margin none does (%s)"), *Describe(Margin)), static_cast<int64>(Margin.OverBudgetTicks), static_cast<int64>(0));
-		TestTrue(FString::Printf(TEXT("and the resims run as ResimSpreads that end at the head, none for a tick that gained nothing (%llu of %llu)"), static_cast<unsigned long long>(Margin.NoGainFinishes), static_cast<unsigned long long>(Margin.ResimSpreads)), Margin.ResimSpreads > 0 && Margin.NoGainFinishes == 0);
 	});
 
 	It(TEXT("turning ResimSpread off in flight drops it, and the correction still reaches the head"), [this]()
@@ -1341,7 +1068,7 @@ void FCadenceResimSpreadSpec::Define()
 		const FCadenceResimReport& Report = ResimReports[0];
 		TestEqual(TEXT("its slices"), Report.Slices, 3);
 		TestEqual(TEXT("the frames it took"), Report.ResimSpreadFrames, 3);
-		TestEqual(TEXT("the frames it resimulated in all"), Report.ReplayedFrames, Sliced.DeepestResim);
+		TestEqual(TEXT("the frames it resimulated in all"), Report.ResimulatedFrames, Sliced.DeepestResim);
 		TestTrue(FString::Printf(TEXT("its cost is its slices' sum, the costliest no more than that (%.3f ms of %.3f ms)"), Report.MaxSliceCpuSeconds * 1000.0, Report.CpuSeconds * 1000.0), Report.MaxSliceCpuSeconds > 0.0 && Report.MaxSliceCpuSeconds <= Report.CpuSeconds);
 		TestTrue(FString::Printf(TEXT("the correction it reports is the feed's step (%.3f cm)"), Report.MaxHeadCorrectionCm), FMath::IsNearlyEqual(Report.MaxHeadCorrectionCm, TruthStepCm, 0.01));
 	});
@@ -1664,11 +1391,11 @@ void FCadenceResimSpreadSpec::Define()
 		{
 			if (Tick == 33)
 			{
-				Fixture.CVars.SetInt(TEXT("cadence.GTResim.Enable"), 0);
+				Fixture.CVars.SetInt(TEXT("cadence.ClientPrediction"), 0);
 			}
 			else if (Tick == 36)
 			{
-				Fixture.CVars.SetInt(TEXT("cadence.GTResim.Enable"), 1);
+				Fixture.CVars.SetInt(TEXT("cadence.ClientPrediction"), 1);
 			}
 		};
 		/** A second truth lands once the resim is back on. */
@@ -1789,20 +1516,16 @@ void FCadenceResimSpreadSpec::Define()
 
 	It(TEXT("a resim allowed one slice never ends short of the head: it runs as with ResimSpread off"), [this]()
 	{
-		/** One frame allowed; the resim's steps of 2.5 ms take its tick over the budget. */
-		FFakeBreaker Breaker;
-		Breaker.ChargePerStepSeconds = 0.0025;
-		Breaker.BudgetSeconds = 0.020;
-		UseFakeBreaker(Breaker);
+		/** One frame allowed, and a slice allowance of 8.3 ms that pays three of the resim's steps at 2.5 ms each: the one slice runs them all. */
 		FRunResult Off;
 		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ false, 10, 12, 30, 20, 120, Off))
 		{
 			return;
 		}
 		Finish();
-		UseFakeBreaker(Breaker);
 		ConfigureCVars = [](FScopedCVars& CVars)
 		{
+			CVars.SetString(TEXT("cadence.Debug.ResimVirtualStepMs"), TEXT("2.5"));
 			CVars.SetInt(TEXT("cadence.Resim.ResimSpread.MaxFrames"), 1);
 			CVars.SetString(TEXT("cadence.Resim.ResimSpread.MaxMs"), TEXT("0"));
 		};
@@ -1816,7 +1539,6 @@ void FCadenceResimSpreadSpec::Define()
 		TestEqual(TEXT("no resim ended short of the head"), static_cast<int64>(On.ResimSpreads), static_cast<int64>(0));
 		TestEqual(TEXT("the same resims"), static_cast<int64>(On.Resims), static_cast<int64>(Off.Resims));
 		TestEqual(TEXT("the same steps"), static_cast<int64>(On.Steps), static_cast<int64>(Off.Steps));
-		TestEqual(TEXT("the same ticks taken over the budget"), static_cast<int64>(On.Drops), static_cast<int64>(Off.Drops));
 		TestTrue(FString::Printf(TEXT("the same final state (%.4f cm apart)"), LargestDifference(On.FinalX, Off.FinalX)), LargestDifference(On.FinalX, Off.FinalX) < 0.01);
 	});
 
@@ -1827,7 +1549,6 @@ void FCadenceResimSpreadSpec::Define()
 		{
 			CVars.SetString(TEXT("cadence.Debug.ResimVirtualStepMs"), TEXT("20"));
 			CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.LandingWindowGroupFrames"), 0);
 		};
 		FRunResult Shared;
 		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ true, 10, 14, 30, 30, 150, Shared))
@@ -1836,8 +1557,8 @@ void FCadenceResimSpreadSpec::Define()
 		}
 		AddInfo(FString::Printf(TEXT("RESIMSPREAD|nothing paid for|%s"), *Describe(Shared)));
 		TestTrue(FString::Printf(TEXT("the resims ran as ResimSpreads (%s)"), *Describe(Shared)), Shared.ResimSpreads > 0 && Shared.ResimSpreads == Shared.Resims);
-		/** Under the FromClientState alignment a first slice runs the frame in parts and then its one step. */
-		TestTrue(FString::Printf(TEXT("no slice ran more than its one step, the first the frame run in parts before it (%d)"), Shared.MostStepsInSlice), Shared.MostStepsInSlice <= (UE::Cadence::Tests::IsAlignmentFromClientState() ? 2 : 1));
+		/** A first slice runs the frame in parts and then its one step. */
+		TestTrue(FString::Printf(TEXT("no slice ran more than its one step, the first the frame run in parts before it (%d)"), Shared.MostStepsInSlice), Shared.MostStepsInSlice <= 2);
 		const int32 FewestSlices = Shared.SlicesPerResim.IsEmpty() ? 0 : FMath::Min(Shared.SlicesPerResim);
 		TestTrue(FString::Printf(TEXT("each took most of the six frames 100 ms allows, none of them one (%d to %d)"), FewestSlices, Shared.MostSlices), FewestSlices >= 4 && Shared.MostSlices <= 6);
 		TestTrue(TEXT("the frames were folded into the steps"), Shared.CoalescedFrames > 0);
@@ -1852,7 +1573,6 @@ void FCadenceResimSpreadSpec::Define()
 			CVars.SetString(TEXT("cadence.Debug.ResimVirtualStepMs"), TEXT("1"));
 			CVars.SetString(TEXT("cadence.Debug.ResimVirtualSliceOverheadMs"), TEXT("0.3"));
 			CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.LandingWindowGroupFrames"), 0);
 			CVars.SetInt(TEXT("cadence.Resim.ResimSpread.MinFrames"), 0);
 		};
 		BeforeTick = [this](int32 Tick)
@@ -1880,14 +1600,12 @@ void FCadenceResimSpreadSpec::Define()
 
 	It(TEXT("a frame rate that falls during a ResimSpread still leaves it its minimum frames, past the time limit"), [this]()
 	{
-		/** As above with the default minimum of three frames, and a predicts budget that pays three steps a tick: the second slice starts past the 100 ms limit and is not the last, the third is. */
-		FFakeBreaker Breaker;
-		Breaker.ChargePerStepSeconds = 0.0025;
-		UseFakeBreaker(Breaker);
+		/** As above with the default minimum of three frames: the second slice starts past the 100 ms limit and is not the last, the third is. */
 		ConfigureCVars = [](FScopedCVars& CVars)
 		{
+			CVars.SetString(TEXT("cadence.Debug.ResimVirtualStepMs"), TEXT("1"));
+			CVars.SetString(TEXT("cadence.Debug.ResimVirtualSliceOverheadMs"), TEXT("0.3"));
 			CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.LandingWindowGroupFrames"), 0);
 		};
 		BeforeTick = [this](int32 Tick)
 		{
@@ -1913,16 +1631,17 @@ void FCadenceResimSpreadSpec::Define()
 
 	It(TEXT("a client at 120 ms frames spreads a resim over its minimum frames, where the time limit alone runs it in one"), [this]()
 	{
-		/** At 120 ms a frame, 100 ms holds no second slice. A 10 ms budget, a 1 ms margin and 2.5 ms a step: with no minimum each resim runs in one tick and folds its frames into the three steps that tick pays; with the default of three frames it runs in slices and folds fewer. */
+		/** At 120 ms a frame, 100 ms holds no second slice. A slice may spend 60 ms and a step counts 17: with no minimum each resim runs in one frame and folds its frames into the three steps that frame pays; with the default of three frames it runs in slices and folds fewer. */
 		/** A client this slow moves its tick offset past the input send window, which Cadence warns of. */
 		AddExpectedMessagePlain(TEXT("Network physics tick offset moved"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
-		FFakeBreaker Breaker;
-		Breaker.ChargePerStepSeconds = 0.0025;
-		UseFakeBreaker(Breaker);
-		ConfigureCVars = [](FScopedCVars& CVars)
+		auto Costly = [](FScopedCVars& CVars)
 		{
+			CVars.SetString(TEXT("cadence.Debug.ResimVirtualStepMs"), TEXT("17"));
 			CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.LandingWindowGroupFrames"), 0);
+		};
+		ConfigureCVars = [Costly](FScopedCVars& CVars)
+		{
+			Costly(CVars);
 			CVars.SetInt(TEXT("cadence.Resim.ResimSpread.MinFrames"), 0);
 		};
 		FRunResult NoMinimum;
@@ -1931,12 +1650,7 @@ void FCadenceResimSpreadSpec::Define()
 			return;
 		}
 		Finish();
-		UseFakeBreaker(Breaker);
-		ConfigureCVars = [](FScopedCVars& CVars)
-		{
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
-			CVars.SetInt(TEXT("cadence.Resim.Coalescing.LandingWindowGroupFrames"), 0);
-		};
+		ConfigureCVars = Costly;
 		FRunResult Minimum;
 		if (!Run(FFrameTimes::EMode::ConstantSlow, /*bResimSpread*/ true, 10, 10, 30, 40, 200, Minimum))
 		{
@@ -1948,16 +1662,12 @@ void FCadenceResimSpreadSpec::Define()
 		TestTrue(FString::Printf(TEXT("with the minimum the resims ran as ResimSpreads (%s)"), *Describe(Minimum)), Minimum.ResimSpreads > 0);
 		TestTrue(FString::Printf(TEXT("none over more than its three frames (%d)"), Minimum.MostSlices), Minimum.MostSlices > 1 && Minimum.MostSlices <= 3);
 		TestTrue(FString::Printf(TEXT("and they folded fewer frames (%llu, %llu with no minimum)"), static_cast<unsigned long long>(Minimum.CoalescedFrames), static_cast<unsigned long long>(NoMinimum.CoalescedFrames)), Minimum.CoalescedFrames < NoMinimum.CoalescedFrames);
-		TestEqual(TEXT("no step took its tick over the budget"), static_cast<int64>(Minimum.Drops), static_cast<int64>(0));
 		TestTrue(FString::Printf(TEXT("the final state is the server's truth (%.4f cm off)"), LargestDifference(Minimum.FinalX, Minimum.FinalTruthX, CurrentTruthOffsetCm)), LargestDifference(Minimum.FinalX, Minimum.FinalTruthX, CurrentTruthOffsetCm) < 0.05);
 	});
 
 	It(TEXT("a state that lands for an object the resume slot does not hold yet is left on the queue and served after the ResimSpread"), [this]()
 	{
 		/** The deep correction of tick 55 runs in slices of two frames. From tick 75 the slices are no longer forced, and the flight is long past its time limit: that tick's slice is the last and runs to the head from a resume slot that still lies before the late set's first capture. */
-		FFakeBreaker Breaker;
-		Breaker.ChargePerStepSeconds = 0.0005;
-		UseFakeBreaker(Breaker);
 		bForcedSlicesEndInFlight = true;
 		BeforeTick = [this](int32 Tick)
 		{
@@ -1973,10 +1683,6 @@ void FCadenceResimSpreadSpec::Define()
 			{
 				Late.Create(Fixture.ClientContext.World, 4, 30.0);
 				LateReference.Create(Fixture.ClientContext.World, 4, 30.0);
-				Late.ShouldSkipStep = [this]()
-				{
-					return FakeSkipsStep();
-				};
 			}
 			/** Its first server state lands in a capture that holds it, past the resume slot, which does not. */
 			if (Tick == 74)
@@ -2001,33 +1707,6 @@ void FCadenceResimSpreadSpec::Define()
 		TestEqual(TEXT("the ResimSpread in flight finished and was not dropped"), static_cast<int64>(Landed.Aborted), static_cast<int64>(0));
 		TestTrue(FString::Printf(TEXT("a resim of their own served them afterwards (%llu resims)"), static_cast<unsigned long long>(Landed.Resims)), Landed.Resims >= 2);
 		TestTrue(FString::Printf(TEXT("the late set ends on its server's truth (%.4f cm off)"), LargestDifference(LateX, LateTruthX, LateOffsetCm)), LateX.Num() == 4 && LargestDifference(LateX, LateTruthX, LateOffsetCm) < 0.01);
-	});
-
-	It(TEXT("a breaker that trips in a slice drops the ResimSpread"), [this]()
-	{
-		/** The second step of the second slice trips the breaker with the tick's time still short of the budget: the calls after the trip no longer run, and with the breaker tripped no slice runs any more. */
-		FFakeBreaker Breaker;
-		Breaker.ChargePerStepSeconds = 0.0005;
-		Breaker.ShouldTripAtStep = [this]()
-		{
-			if (bFakeTripDone || Fake.Tick != 33 || Fake.StepInTick() != 2)
-			{
-				return false;
-			}
-			bFakeTripDone = true;
-			return true;
-		};
-		UseFakeBreaker(Breaker);
-		ConfigureCVars = [](FScopedCVars& CVars) { CVars.SetInt(TEXT("cadence.Resim.ResimSpread.ForceSlices"), 4); };
-		FRunResult Tripped;
-		if (!Run(FFrameTimes::EMode::Fixed, /*bResimSpread*/ true, 10, 12, 30, 0, 40, Tripped))
-		{
-			return;
-		}
-		AddInfo(FString::Printf(TEXT("RESIMSPREAD|breaker trips in a slice|%s"), *Describe(Tripped)));
-		TestTrue(TEXT("the breaker tripped in the second slice"), bFakeTripDone);
-		TestEqual(TEXT("the ResimSpread in flight was dropped"), static_cast<int64>(Tripped.Aborted), static_cast<int64>(1));
-		TestTrue(TEXT("nothing was in flight from the tick after the trip"), Tripped.InFlightPerTick[32] && !Tripped.InFlightPerTick[33]);
 	});
 
 	It(TEXT("corrections a dropped ResimSpread put back keep the misprediction timeout held for as long as a resim of them waits"), [this]()

@@ -66,7 +66,7 @@ namespace UE::Cadence::Reports
 			}
 			UE_LOGF(LogCadence, Log, "[reports] %ls resim lf=%llu..%llu %ls targets=%d maxHead=%.2f cm cpu=%.2f ms | %ls",
 				*CadenceWorldTag(Report.World), (unsigned long long)Report.RewindFrame, (unsigned long long)Report.HeadFrame,
-				Report.bSkipped ? TEXT("skipped") : *FString::Printf(TEXT("replayed=%d"), Report.ReplayedFrames),
+				Report.bSkipped ? TEXT("skipped") : *FString::Printf(TEXT("replayed=%d"), Report.ResimulatedFrames),
 				Report.NumTargets, Report.MaxHeadCorrectionCm, Report.CpuSeconds * 1000.0, *Heads);
 		}
 		OnResim().Broadcast(Report);

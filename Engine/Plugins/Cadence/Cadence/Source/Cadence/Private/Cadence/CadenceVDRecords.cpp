@@ -645,16 +645,16 @@ namespace UE::Cadence::VD
 			}
 		}
 
-		void AddReplayRaises(uint8 ResimKind, uint64 CadenceFrameNumber, TFunctionRef<void(uint64 Frame, FRecordedVerseInputVisitor Visit)> ForEachRecorded, TArray<FCadenceVDInputRaise>& OutRaises)
+		void AddResimRaises(uint8 ResimKind, uint64 CadenceFrameNumber, TFunctionRef<void(uint64 Frame, FRecordedVerseInputVisitor Visit)> ForEachRecorded, TArray<FCadenceVDInputRaise>& OutRaises)
 		{
 			/** Only a replay frame re-raises local input; a partial step steps the restored state without any. */
-			if (ResimKind != FCadenceVDFrameInfo::ResimKindReplay)
+			if (ResimKind != FCadenceVDFrameInfo::ResimKindResimFrame)
 			{
 				return;
 			}
 			ForEachRecorded(CadenceFrameNumber, [&OutRaises, CadenceFrameNumber](const UInputAction* Action, const FVector& Value, ETriggerEvent TriggerEvent, float ElapsedTime)
 			{
-				OutRaises.Add(MakeRaise(Action, Value, TriggerEvent, ElapsedTime, ECadenceVDInputRole::ClientReplay, CadenceFrameNumber, /*bResimulating*/ true));
+				OutRaises.Add(MakeRaise(Action, Value, TriggerEvent, ElapsedTime, ECadenceVDInputRole::ClientResim, CadenceFrameNumber, /*bResimulating*/ true));
 			});
 		}
 
@@ -687,7 +687,7 @@ namespace UE::Cadence::VD
 			LLM_SCOPE_BYTAG(Cadence_VisualDebugger);
 			const uint64 RecordedFrame = UCadenceSubsystem::GetLocalInputFrameKey(World);
 
-			/** Cadence raising the owner's input (cadence.Input.ScheduleOwnerInput) raises it through this component; any other delivery has no raise in progress. */
+			/** Cadence raising the owner's input raises it through this component; any other delivery has no raise in progress. */
 			const UCadenceInputSubsystem* Input = World->GetSubsystem<UCadenceInputSubsystem>();
 			const FCadenceOwnerInputRaise* OwnerRaise = Input ? Input->GetOwnerInputRaiseInProgress() : nullptr;
 			if (OwnerRaise != nullptr && OwnerRaise->Raiser != &Component)
@@ -776,16 +776,16 @@ namespace UE::Cadence::VD
 		}
 
 		/** In a replay frame, buffers what the replay re-raised for each local player without UCadencePlayerInput, which no delegate reports. */
-		static void BufferReplayRaises(const UWorld& World, const FCadenceVDFrameInfo& FrameInfo, FWorldRecords& Records, FCadenceVDStats& Stats)
+		static void BufferResimRaises(const UWorld& World, const FCadenceVDFrameInfo& FrameInfo, FWorldRecords& Records, FCadenceVDStats& Stats)
 		{
 			const FRecordedVerseInputReader& Reader = GetRecordedVerseInputReader();
-			if (FrameInfo.ResimKind != FCadenceVDFrameInfo::ResimKindReplay || !Reader)
+			if (FrameInfo.ResimKind != FCadenceVDFrameInfo::ResimKindResimFrame || !Reader)
 			{
 				return;
 			}
 
 			/** Game thread only, reused so a recording frame allocates nothing per player. */
-			static TArray<FCadenceVDInputRaise> ReplayRaises;
+			static TArray<FCadenceVDInputRaise> ResimRaises;
 			for (FConstPlayerControllerIterator It = World.GetPlayerControllerIterator(); It; ++It)
 			{
 				const APlayerController* PC = It->Get();
@@ -795,9 +795,9 @@ namespace UE::Cadence::VD
 					continue;
 				}
 
-				ReplayRaises.Reset();
-				AddReplayRaises(FrameInfo.ResimKind, FrameInfo.CadenceFrameNumber, [&Reader, PC](uint64 Frame, FRecordedVerseInputVisitor Visit) { Reader(*PC, Frame, Visit); }, ReplayRaises);
-				for (const FCadenceVDInputRaise& Raise : ReplayRaises)
+				ResimRaises.Reset();
+				AddResimRaises(FrameInfo.ResimKind, FrameInfo.CadenceFrameNumber, [&Reader, PC](uint64 Frame, FRecordedVerseInputVisitor Visit) { Reader(*PC, Frame, Visit); }, ResimRaises);
+				for (const FCadenceVDInputRaise& Raise : ResimRaises)
 				{
 					FBufferedRaise& Buffered = Records.FrameRaises.AddDefaulted_GetRef();
 					Buffered.Player = Player;
@@ -998,12 +998,6 @@ namespace UE::Cadence::VD
 			});
 		}
 
-		bool AreRaiseSourcesBound(const UWorld& World)
-		{
-			const FWorldRecords* Records = FindWorldRecords(World);
-			return Records != nullptr && Records->bRaiseSourcesBound;
-		}
-
 		void BeginGameThreadFrameRecords(const UWorld& World)
 		{
 			if (IsInputRecordsEnabled())
@@ -1148,7 +1142,7 @@ namespace UE::Cadence::VD
 		FCadenceVDStats& Stats = Private::FindOrAddStats(World);
 		if (bInputs)
 		{
-			Private::BufferReplayRaises(World, FrameInfo, Records, Stats);
+			Private::BufferResimRaises(World, FrameInfo, Records, Stats);
 			Private::FileInputFrames(World, FrameInfo, Records, Stats);
 		}
 		else

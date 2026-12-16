@@ -447,8 +447,8 @@ private:
 		TOptional<FVector> LastCapturedLocation;
 		uint64 LastCapturedFrame = TNumericLimits<uint64>::Max();
 
-		TOptional<uint64> ReplayedFrame;
-		FMovementSlot ReplayedSlot;
+		TOptional<uint64> ResimulatedFrame;
+		FMovementSlot ResimulatedSlot;
 	};
 
 	void ResolveMovement() const;
@@ -456,7 +456,7 @@ private:
 	bool IsRecordingMovement() const;
 	void HandlePhaseHandlersBegin(ETickingGroup Phase) const;
 	void HandlePhaseHandlersEnd(ETickingGroup Phase) const;
-	void PoseReplayedPhase(ETickingGroup Phase) const;
+	void PoseResimulatedPhase(ETickingGroup Phase) const;
 	bool PosePartialStep() const;
 	void HandleCorrectionApplied(const FCadenceCharacterMovementPredictor::FCorrection& Correction) const;
 

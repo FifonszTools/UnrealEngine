@@ -498,12 +498,12 @@ bool FCadenceVDInputAccumulatorTest::RunTest(const FString& Parameters)
 
 	constexpr int32 ParticleId = 7;
 	const int64 ForwardStamp = UCadenceSubsystem::EncodeStamp(4321, 0.1875);
-	const int64 ReplayStamp = UCadenceSubsystem::EncodeStamp(4319, 0.5);
+	const int64 ResimStamp = UCadenceSubsystem::EncodeStamp(4319, 0.5);
 
 	Private::FAccumulator Accumulator;
 	FCadenceVDStats Stats;
 	AccumulatePhysicsInputFrame(Accumulator, ParticleId, MakeInputFrame(ForwardStamp, 40, FCadenceVDFrameInfo::ResimKindForward, 1), Stats);
-	AccumulatePhysicsInputFrame(Accumulator, ParticleId, MakeInputFrame(ReplayStamp, 38, FCadenceVDFrameInfo::ResimKindReplay, 2), Stats);
+	AccumulatePhysicsInputFrame(Accumulator, ParticleId, MakeInputFrame(ResimStamp, 38, FCadenceVDFrameInfo::ResimKindResimFrame, 2), Stats);
 
 	TestEqual(TEXT("two game-thread frames of one particle accumulate under that one particle"), Accumulator.Num(), 1);
 	TestEqual(TEXT("and count as two input frames"), Stats.InputFramesEmitted, 2);
@@ -527,11 +527,11 @@ bool FCadenceVDInputAccumulatorTest::RunTest(const FString& Parameters)
 			return false;
 		}
 
-		const int64 ExpectedStamps[] = { ForwardStamp, ReplayStamp };
+		const int64 ExpectedStamps[] = { ForwardStamp, ResimStamp };
 		const int64 ExpectedSteps[] = { 4321, 4319 };
 		const float ExpectedFractions[] = { 0.1875f, 0.5f };
 		const uint64 ExpectedFrameNumbers[] = { 40, 38 };
-		const ECadenceVDResimKind ExpectedKinds[] = { ECadenceVDResimKind::Forward, ECadenceVDResimKind::Replay };
+		const ECadenceVDResimKind ExpectedKinds[] = { ECadenceVDResimKind::Forward, ECadenceVDResimKind::ResimFrame };
 		const int32 ExpectedRaises[] = { 1, 2 };
 		for (int32 EntryIndex = 0; EntryIndex < Category.Entries.Num(); ++EntryIndex)
 		{
@@ -1248,7 +1248,7 @@ bool FCadenceVDPredictsVarsAccumulatorTest::RunTest(const FString& Parameters)
 	FCadenceVDStats Stats;
 	AccumulatePhysicsInputFrame(Accumulator, ParticleId, MakeInputFrame(Stamp, 40, FCadenceVDFrameInfo::ResimKindForward, 1), Stats);
 	AccumulatePhysicsPredictsVarsFrame(Accumulator, ParticleId, MakePredictsVarsFrame(Stamp, 40, FCadenceVDFrameInfo::ResimKindForward, 2), Stats);
-	AccumulatePhysicsPredictsVarsFrame(Accumulator, ParticleId, MakePredictsVarsFrame(UCadenceSubsystem::EncodeStamp(4319, 0.1875), 38, FCadenceVDFrameInfo::ResimKindReplay, 1), Stats);
+	AccumulatePhysicsPredictsVarsFrame(Accumulator, ParticleId, MakePredictsVarsFrame(UCadenceSubsystem::EncodeStamp(4319, 0.1875), 38, FCadenceVDFrameInfo::ResimKindResimFrame, 1), Stats);
 	TestEqual(TEXT("two frames with vars count as emitted"), Stats.PredictsVarFramesEmitted, 2);
 
 	const Private::FAccumulated* Accumulated = Accumulator.Find(ParticleId);
@@ -1275,7 +1275,7 @@ bool FCadenceVDPredictsVarsAccumulatorTest::RunTest(const FString& Parameters)
 			TestEqual(TEXT("in order: frame number"), Decoded.CadenceFrameNumber, uint64(38));
 			TestEqual(TEXT("step"), Decoded.Step, int64(4319));
 			TestEqual(TEXT("sub-step fraction"), Decoded.SubStepFraction, 0.1875f, 1.e-6f);
-			TestEqual(TEXT("resim kind"), Decoded.ResimKind, ECadenceVDResimKind::Replay);
+			TestEqual(TEXT("resim kind"), Decoded.ResimKind, ECadenceVDResimKind::ResimFrame);
 			TestEqual(TEXT("object name"), Decoded.ObjectName, FString(TEXT("CadenceVDTestObject")));
 			TestTrue(TEXT("from the state cache"), Decoded.bFromStateCache);
 			if (TestEqual(TEXT("vars"), Decoded.Vars.Num(), 1))
@@ -1663,7 +1663,7 @@ bool FCadenceVDInputRaiseFieldsTest::RunTest(const FString& Parameters)
 
 	Private::FAccumulator Accumulator;
 	FCadenceVDStats Stats;
-	FCadenceVDInputFrame Frame = MakeInputFrame(int64(12) << 6, 12, FCadenceVDFrameInfo::ResimKindReplay, 0);
+	FCadenceVDInputFrame Frame = MakeInputFrame(int64(12) << 6, 12, FCadenceVDFrameInfo::ResimKindResimFrame, 0);
 	Frame.Raises.Add(Raise);
 	AccumulatePhysicsInputFrame(Accumulator, 3, MoveTemp(Frame), Stats);
 	const Chaos::VisualDebugger::FChaosVDParticleExtraData Payload = Private::BuildPayload(Accumulator.FindChecked(3));
@@ -1692,7 +1692,7 @@ bool FCadenceVDInputRaiseFieldsTest::RunTest(const FString& Parameters)
 }
 
 /**
- * A replay frame's ClientReplay raises come from what the replay re-raised for the frame (the recorded inputs), one per input in order, resimulating
+ * A replay frame's ClientResim raises come from what the replay re-raised for the frame (the recorded inputs), one per input in order, resimulating
  * and recorded under the replayed frame; a forward frame and a partial step, which re-raise nothing, ask for nothing and yield none.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCadenceVDReplayRaisesFromRecordTest, "Cadence.Unit.VD.ReplayRaisesFromRecord",
@@ -1707,12 +1707,12 @@ bool FCadenceVDReplayRaisesFromRecordTest::RunTest(const FString& Parameters)
 	UInputAction* Jump = NewObject<UInputAction>(GetTransientPackage(), TEXT("IA_CadenceVDReplayJumpTest"));
 	const FGCObjectScopeGuard JumpGuard(Jump);
 
-	constexpr uint64 ReplayedFrame = 37;
+	constexpr uint64 ResimulatedFrame = 37;
 	TArray<uint64> AskedFrames;
 	const auto ForEachRecorded = [&AskedFrames, Move, Jump](uint64 Frame, FRecordedVerseInputVisitor Visit)
 	{
 		AskedFrames.Add(Frame);
-		if (Frame == ReplayedFrame)
+		if (Frame == ResimulatedFrame)
 		{
 			Visit(Move, FVector(0.0, 1.0, 0.0), ETriggerEvent::Triggered, 0.5f);
 			Visit(Jump, FVector(1.0, 0.0, 0.0), ETriggerEvent::Started, 0.0f);
@@ -1720,10 +1720,10 @@ bool FCadenceVDReplayRaisesFromRecordTest::RunTest(const FString& Parameters)
 	};
 
 	TArray<FCadenceVDInputRaise> Raises;
-	Private::AddReplayRaises(FCadenceVDFrameInfo::ResimKindReplay, ReplayedFrame, ForEachRecorded, Raises);
+	Private::AddResimRaises(FCadenceVDFrameInfo::ResimKindResimFrame, ResimulatedFrame, ForEachRecorded, Raises);
 	if (TestEqual(TEXT("the replay asks for the record once"), AskedFrames.Num(), 1))
 	{
-		TestEqual(TEXT("for the replayed frame"), AskedFrames[0], ReplayedFrame);
+		TestEqual(TEXT("for the replayed frame"), AskedFrames[0], ResimulatedFrame);
 	}
 	if (TestEqual(TEXT("two recorded inputs give two raises"), Raises.Num(), 2))
 	{
@@ -1734,9 +1734,9 @@ bool FCadenceVDReplayRaisesFromRecordTest::RunTest(const FString& Parameters)
 			const FCadenceVDInputRaise& Raise = Raises[Index];
 			TestEqual(FString::Printf(TEXT("raise %d: in the recorded order"), Index), Raise.ActionName, ExpectedActions[Index]);
 			TestEqual(FString::Printf(TEXT("raise %d: trigger event"), Index), Raise.TriggerEvent, ExpectedEvents[Index]);
-			TestEqual(FString::Printf(TEXT("raise %d: ClientReplay"), Index), Raise.Role, ECadenceVDInputRole::ClientReplay);
+			TestEqual(FString::Printf(TEXT("raise %d: ClientResim"), Index), Raise.Role, ECadenceVDInputRole::ClientResim);
 			TestTrue(FString::Printf(TEXT("raise %d: resimulating"), Index), Raise.bResimulating);
-			TestEqual(FString::Printf(TEXT("raise %d: recorded under the replayed frame"), Index), Raise.RecordedFrame, ReplayedFrame);
+			TestEqual(FString::Printf(TEXT("raise %d: recorded under the replayed frame"), Index), Raise.RecordedFrame, ResimulatedFrame);
 		}
 		TestEqual(TEXT("the first raise keeps its value"), Raises[0].Value, FVector(0.0, 1.0, 0.0));
 		TestEqual(TEXT("and its elapsed time"), Raises[0].ElapsedTime, 0.5f);
@@ -1744,13 +1744,13 @@ bool FCadenceVDReplayRaisesFromRecordTest::RunTest(const FString& Parameters)
 
 	Raises.Reset();
 	AskedFrames.Reset();
-	Private::AddReplayRaises(FCadenceVDFrameInfo::ResimKindForward, ReplayedFrame, ForEachRecorded, Raises);
+	Private::AddResimRaises(FCadenceVDFrameInfo::ResimKindForward, ResimulatedFrame, ForEachRecorded, Raises);
 	TestEqual(TEXT("a forward frame yields none"), Raises.Num(), 0);
-	Private::AddReplayRaises(FCadenceVDFrameInfo::ResimKindPartialStep, ReplayedFrame, ForEachRecorded, Raises);
+	Private::AddResimRaises(FCadenceVDFrameInfo::ResimKindPartialStep, ResimulatedFrame, ForEachRecorded, Raises);
 	TestEqual(TEXT("a partial step yields none"), Raises.Num(), 0);
 	TestEqual(TEXT("and neither asks for the record"), AskedFrames.Num(), 0);
 
-	Private::AddReplayRaises(FCadenceVDFrameInfo::ResimKindReplay, ReplayedFrame + 1, ForEachRecorded, Raises);
+	Private::AddResimRaises(FCadenceVDFrameInfo::ResimKindResimFrame, ResimulatedFrame + 1, ForEachRecorded, Raises);
 	TestEqual(TEXT("a replayed frame with nothing recorded yields none"), Raises.Num(), 0);
 	return true;
 }
@@ -1867,7 +1867,7 @@ bool FCadenceVDGameThreadKeyEmissionTest::RunTest(const FString& Parameters)
 	FTestRecordTargets Bodyless;
 	FCadenceVDStats Stats;
 	const uint64 Frames[] = { 40, 41 };
-	const uint8 Kinds[] = { FCadenceVDFrameInfo::ResimKindForward, FCadenceVDFrameInfo::ResimKindReplay };
+	const uint8 Kinds[] = { FCadenceVDFrameInfo::ResimKindForward, FCadenceVDFrameInfo::ResimKindResimFrame };
 	for (int32 FrameIndex = 0; FrameIndex < 2; ++FrameIndex)
 	{
 		Traced.Reset();
@@ -2008,7 +2008,7 @@ bool FCadenceVDVarsUnderOwnerParticleTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("but not to one it did not"), Private::ResolveGameThreadParticleId(Particles, FrameSerial, TracedParticleIds, OrphanSource, *VarsComponent, []() { return 43; }), static_cast<int32>(INDEX_NONE));
 	TestEqual(TEXT("the entity source itself resolves to its own particle"), Private::ResolveGameThreadParticleId(Particles, FrameSerial, TracedParticleIds, OrphanSource, *EntityTransform, NoBody), EntityParticleId);
 
-	FCadenceVDPredictsVarsFrame FrameFields = MakePredictsVarsFrame(int64(800) << 6, 80, FCadenceVDFrameInfo::ResimKindReplay, 0);
+	FCadenceVDPredictsVarsFrame FrameFields = MakePredictsVarsFrame(int64(800) << 6, 80, FCadenceVDFrameInfo::ResimKindResimFrame, 0);
 	FrameFields.bFromStateCache = false;
 	TArray<TPair<int32, Private::FAccumulated>> Traced;
 	const auto Capture = [&Traced](int32 TracedParticleId, const Private::FAccumulated& Accumulated)
@@ -2031,7 +2031,7 @@ bool FCadenceVDVarsUnderOwnerParticleTest::RunTest(const FString& Parameters)
 		if (TestEqual(TEXT("holding the component's vars frame"), Traced[0].Value.VarsFrames.Num(), 1))
 		{
 			TestEqual(TEXT("named for the component"), Traced[0].Value.VarsFrames[0].ObjectName, VarsComponent->GetName());
-			TestEqual(TEXT("of the replayed frame"), Traced[0].Value.VarsFrames[0].ResimKind, ECadenceVDResimKind::Replay);
+			TestEqual(TEXT("of the replayed frame"), Traced[0].Value.VarsFrames[0].ResimKind, ECadenceVDResimKind::ResimFrame);
 		}
 	}
 	TestEqual(TEXT("traced on the game thread"), OwnedStats.PredictsVarFramesTracedOnGameThread, 1);
@@ -2171,7 +2171,7 @@ bool FCadenceVDInputRaisesByRoleTest::RunTest(const FString& Parameters)
 	using namespace UE::Cadence::VD;
 	using namespace UE::Cadence::VD::Test;
 
-	const ECadenceVDInputRole Roles[] = { ECadenceVDInputRole::ClientLocal, ECadenceVDInputRole::ClientReplay, ECadenceVDInputRole::ClientSimProxy, ECadenceVDInputRole::Server };
+	const ECadenceVDInputRole Roles[] = { ECadenceVDInputRole::ClientLocal, ECadenceVDInputRole::ClientResim, ECadenceVDInputRole::ClientSimProxy, ECadenceVDInputRole::Server };
 	const int32 Counts[] = { 1, 2, 3, 4 };
 	constexpr int32 NumRoles = UE_ARRAY_COUNT(Roles);
 	FCadenceVDStats Stats;

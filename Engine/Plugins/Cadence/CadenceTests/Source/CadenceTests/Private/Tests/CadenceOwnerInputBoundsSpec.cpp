@@ -105,8 +105,6 @@ bool FCadenceOwnerInputBoundsSpec::SetUpWorlds(UE::Cadence::Tests::FFrameTimes::
 	}
 
 	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-	Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
-	Fixture.CVars.SetInt(TEXT("cadence.Input.HoldOwnerInputToInstant"), 1);
 	Fixture.Tick(30);
 	return true;
 }
@@ -256,7 +254,7 @@ void FCadenceOwnerInputBoundsSpec::Define()
 			}
 			const FPointerRaises Raises = ReadPointerRaises();
 			AddInfo(FString::Printf(TEXT("OWNERNORING|%s|press for step %lld|raises:%s"), FFrameTimes::Name(Mode), DrainedStep + StepsAhead, *Raises.Sequence.Left(400)));
-			TestTrue(TEXT("Cadence took the press to schedule (cadence.Input.ScheduleOwnerInput)"), bAccepted);
+			TestTrue(TEXT("Cadence took the press to schedule"), bAccepted);
 			TestEqual(FString::Printf(TEXT("the server's listeners get the press's Started once (%s)"), *Raises.Sequence.Left(400)), Raises.NumStarted, 1);
 			TestTrue(FString::Printf(TEXT("and its Triggered (%s)"), *Raises.Sequence.Left(400)), Raises.NumTriggered >= 1);
 		});
@@ -290,7 +288,7 @@ void FCadenceOwnerInputBoundsSpec::Define()
 			}
 			const FPointerRaises Raises = ReadPointerRaises();
 			AddInfo(FString::Printf(TEXT("OWNERFIRSTLATE|%s|press for step %lld, sent in step %lld|raises:%s"), FFrameTimes::Name(Mode), DrainedStep - 1, DrainedStep, *Raises.Sequence.Left(400)));
-			TestTrue(TEXT("Cadence took the press to schedule (cadence.Input.ScheduleOwnerInput)"), bAccepted);
+			TestTrue(TEXT("Cadence took the press to schedule"), bAccepted);
 			TestEqual(FString::Printf(TEXT("the server's listeners get the press's Started once (%s)"), *Raises.Sequence.Left(400)), Raises.NumStarted, 1);
 			TestTrue(FString::Printf(TEXT("in the frame it arrived in (%s)"), *Raises.Sequence.Left(400)), Raises.StartedDrainedInstant >= 0.0 && Raises.StartedDrainedInstant < static_cast<double>(DrainedStep + 1));
 		});
@@ -335,7 +333,7 @@ void FCadenceOwnerInputBoundsSpec::Define()
 			const FPointerRaises Raises = ReadPointerRaises();
 			const double PressInstant = static_cast<double>(DrainedStep + StepsAhead);
 			AddInfo(FString::Printf(TEXT("OWNERDEADRINGS|%s|press for step %lld|raises:%s"), FFrameTimes::Name(Mode), DrainedStep + StepsAhead, *Raises.Sequence.Left(400)));
-			TestTrue(TEXT("Cadence took the press to schedule (cadence.Input.ScheduleOwnerInput)"), bAccepted);
+			TestTrue(TEXT("Cadence took the press to schedule"), bAccepted);
 			TestEqual(FString::Printf(TEXT("the server's listeners get the press's Started once (%s)"), *Raises.Sequence.Left(400)), Raises.NumStarted, 1);
 			TestTrue(FString::Printf(TEXT("from its ring, by a frame that reached its step, not at arrival (%s)"), *Raises.Sequence.Left(400)), Raises.StartedDrainedInstant >= PressInstant);
 		});
@@ -510,7 +508,7 @@ void FCadenceOwnerInputBoundsSpec::Define()
 		{
 			return;
 		}
-		TestTrue(TEXT("Cadence took the press and the release to schedule (cadence.Input.ScheduleOwnerInput)"), State->bAccepted);
+		TestTrue(TEXT("Cadence took the press and the release to schedule"), State->bAccepted);
 		TestTrue(FString::Printf(TEXT("the release is raised after the press it ends (%s)"), *Raises.Sequence.Left(400)), StartedIndex != INDEX_NONE && EndedIndex != INDEX_NONE && StartedIndex < EndedIndex);
 	});
 }

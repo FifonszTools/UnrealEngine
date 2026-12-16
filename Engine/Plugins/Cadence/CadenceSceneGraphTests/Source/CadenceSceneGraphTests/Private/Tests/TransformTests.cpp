@@ -311,19 +311,19 @@ BEGIN_DEFINE_CADENCE_SPEC(FTransformTests, FTransformSpecBase, "Cadence.SceneGra
 	// The state the last forward run before the observed rewind left behind, the first replayed run after it,
 	// the state the forward run after that left, and the state once the frame holding that forward run completed.
 	TOptional<FObservation> ForwardBeforeRewind;
-	TOptional<FObservation> FirstReplayed;
+	TOptional<FObservation> FirstResimulated;
 	TOptional<FObservation> AfterFrame;
 	TOptional<FObservation> LastForward;
 	bool bPreviousRunResimulating = false;
-	bool bForwardRunAfterReplay = false;
+	bool bForwardRunAfterResim = false;
 	double NextCorrectionSeconds = 0.0;
 
 	// Moves of the parent between the end of a forward run and the start of the next with no replay in between:
 	// neither the handler nor a replay made them, so only the stock apply at head can have.
 	// Counted while bCountHeadMoves is set, along with the replayed runs seen.
 	bool bCountHeadMoves = false;
-	int32 HeadMovesWithoutReplay = 0;
-	int32 ReplayedRunsWhileCounting = 0;
+	int32 HeadMovesWithoutResim = 0;
+	int32 ResimulatedRunsWhileCounting = 0;
 	FString HeadMoveSummary;
 
 	// The largest head correction a resim report attributed to the parent
@@ -360,14 +360,14 @@ BEGIN_DEFINE_CADENCE_SPEC(FTransformTests, FTransformSpecBase, "Cadence.SceneGra
 		ClientParentTransform = nullptr;
 		ClientChildTransform = nullptr;
 		ForwardBeforeRewind.Reset();
-		FirstReplayed.Reset();
+		FirstResimulated.Reset();
 		AfterFrame.Reset();
 		LastForward.Reset();
 		bPreviousRunResimulating = false;
-		bForwardRunAfterReplay = false;
+		bForwardRunAfterResim = false;
 		bCountHeadMoves = false;
-		HeadMovesWithoutReplay = 0;
-		ReplayedRunsWhileCounting = 0;
+		HeadMovesWithoutResim = 0;
+		ResimulatedRunsWhileCounting = 0;
 		HeadMoveSummary.Reset();
 		ResimReports = 0;
 		ParentHeadCorrectionCm = 0.0;
@@ -499,31 +499,31 @@ BEGIN_DEFINE_CADENCE_SPEC(FTransformTests, FTransformSpecBase, "Cadence.SceneGra
 	// so it is skipped and the next one observed.
 	void ObserveRunBegin(uint64 Frame, bool bResimulating)
 	{
-		const bool bFirstReplayed = bResimulating && !bPreviousRunResimulating;
+		const bool bFirstResimulated = bResimulating && !bPreviousRunResimulating;
 		if (bCountHeadMoves && bResimulating)
 		{
-			++ReplayedRunsWhileCounting;
+			++ResimulatedRunsWhileCounting;
 		}
 		if (bCountHeadMoves && !bResimulating && !bPreviousRunResimulating && LastForward.IsSet())
 		{
 			const FVector Parent = ClientParentTransform->GetGlobalFTransform().GetLocation();
 			if (!Parent.Equals(LastForward->ParentGlobal))
 			{
-				++HeadMovesWithoutReplay;
-				if (HeadMovesWithoutReplay <= 6)
+				++HeadMovesWithoutResim;
+				if (HeadMovesWithoutResim <= 6)
 				{
 					HeadMoveSummary += FString::Printf(TEXT(" [frame %llu: %s to %s]"), (unsigned long long)Frame, *LastForward->ParentGlobal.ToString(), *Parent.ToString());
 				}
 			}
 		}
 		bPreviousRunResimulating = bResimulating;
-		if (bFirstReplayed && LastForward.IsSet() && !FirstReplayed.IsSet())
+		if (bFirstResimulated && LastForward.IsSet() && !FirstResimulated.IsSet())
 		{
 			const FObservation Seen = Observe(Frame);
 			if (!Seen.ParentGlobal.Equals(LastForward->ParentGlobal))
 			{
 				ForwardBeforeRewind = LastForward;
-				FirstReplayed = Seen;
+				FirstResimulated = Seen;
 			}
 		}
 	}
@@ -537,7 +537,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FTransformTests, FTransformSpecBase, "Cadence.SceneGra
 			return;
 		}
 		LastForward = Observe(Frame);
-		bForwardRunAfterReplay |= FirstReplayed.IsSet();
+		bForwardRunAfterResim |= FirstResimulated.IsSet();
 	}
 
 	// Ticks until a client rewind that moved the parent was observed
@@ -553,7 +553,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FTransformTests, FTransformSpecBase, "Cadence.SceneGra
 				CorrectPredictedVarsSecondsBehindHead(ClientProbe, CorrectionSecondsBack);
 				NextCorrectionSeconds += CorrectionEverySeconds;
 			}
-			return FirstReplayed.IsSet() && bForwardRunAfterReplay;
+			return FirstResimulated.IsSet() && bForwardRunAfterResim;
 		}, MaxRewindSeconds);
 		if (!TestTrue(FString::Printf(TEXT("a client rewind moved the parent and a forward run followed within %.0f s\n%s"), MaxRewindSeconds, *ClientProbe->Dump()), bObserved))
 		{
@@ -562,7 +562,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FTransformTests, FTransformSpecBase, "Cadence.SceneGra
 		AfterFrame = Observe(UCadenceSubsystem::GetCadenceFrameNumber(Fixture.ClientContext.World));
 		AddInfo(FString::Printf(TEXT("after forward frame %llu: parent %s, child %s; first replayed run of frame %llu: parent %s, child direct %s, getter %s; the next forward run (frame %llu) left the parent at %s; after its frame: parent %s, child direct %s, getter %s"),
 			(unsigned long long)ForwardBeforeRewind->Frame, *ForwardBeforeRewind->ParentGlobal.ToString(), *ForwardBeforeRewind->ChildGetterGlobal.ToString(),
-			(unsigned long long)FirstReplayed->Frame, *FirstReplayed->ParentGlobal.ToString(), *FirstReplayed->ChildDirectGlobal.ToString(), *FirstReplayed->ChildGetterGlobal.ToString(),
+			(unsigned long long)FirstResimulated->Frame, *FirstResimulated->ParentGlobal.ToString(), *FirstResimulated->ChildDirectGlobal.ToString(), *FirstResimulated->ChildGetterGlobal.ToString(),
 			(unsigned long long)LastForward->Frame, *LastForward->ParentGlobal.ToString(),
 			*AfterFrame->ParentGlobal.ToString(), *AfterFrame->ChildDirectGlobal.ToString(), *AfterFrame->ChildGetterGlobal.ToString()));
 		return true;
@@ -610,16 +610,16 @@ void FTransformTests::Define()
 				return;
 			}
 			const FObservation& Before = ForwardBeforeRewind.GetValue();
-			const FObservation& Replayed = FirstReplayed.GetValue();
+			const FObservation& Resimulated = FirstResimulated.GetValue();
 			const FObservation& ForwardEnd = LastForward.GetValue();
 			const FObservation& After = AfterFrame.GetValue();
 
 			TestTrue(FString::Printf(TEXT("the direct read at the first replayed run (frame %llu) still holds the global the last forward frame left, %s, while the parent was restored from %s to %s; got %s"),
-				(unsigned long long)Replayed.Frame, *Before.ChildGetterGlobal.ToString(), *Before.ParentGlobal.ToString(), *Replayed.ParentGlobal.ToString(), *Replayed.ChildDirectGlobal.ToString()),
-				Replayed.ChildDirectGlobal.Equals(Before.ChildGetterGlobal));
+				(unsigned long long)Resimulated.Frame, *Before.ChildGetterGlobal.ToString(), *Before.ParentGlobal.ToString(), *Resimulated.ParentGlobal.ToString(), *Resimulated.ChildDirectGlobal.ToString()),
+				Resimulated.ChildDirectGlobal.Equals(Before.ChildGetterGlobal));
 			TestTrue(FString::Printf(TEXT("the getter read at the first replayed run is the restored parent plus the child's offset %s; got %s"),
-				*(Replayed.ParentGlobal + ChildLocalOffset).ToString(), *Replayed.ChildGetterGlobal.ToString()),
-				Replayed.ChildGetterGlobal.Equals(Replayed.ParentGlobal + ChildLocalOffset));
+				*(Resimulated.ParentGlobal + ChildLocalOffset).ToString(), *Resimulated.ChildGetterGlobal.ToString()),
+				Resimulated.ChildGetterGlobal.Equals(Resimulated.ParentGlobal + ChildLocalOffset));
 			// Cadence may move a tracked parent after the frame's last transform graph
 			// (the variable frame's alignment step does),
 			// so once the frame completed the child's cache holds the parent as the forward run left it,
@@ -641,13 +641,13 @@ void FTransformTests::Define()
 				return;
 			}
 			const FObservation& Before = ForwardBeforeRewind.GetValue();
-			const FObservation& Replayed = FirstReplayed.GetValue();
-			const FVector Expected = Replayed.ParentGlobal + ChildLocalOffset;
+			const FObservation& Resimulated = FirstResimulated.GetValue();
+			const FVector Expected = Resimulated.ParentGlobal + ChildLocalOffset;
 
 			TestTrue(FString::Printf(TEXT("the direct read at the first replayed run (frame %llu) is already the restored parent plus the child's offset %s, the last forward global being %s; got %s"),
-				(unsigned long long)Replayed.Frame, *Expected.ToString(), *Before.ChildGetterGlobal.ToString(), *Replayed.ChildDirectGlobal.ToString()),
-				Replayed.ChildDirectGlobal.Equals(Expected));
-			TestTrue(FString::Printf(TEXT("the getter read agrees; got %s"), *Replayed.ChildGetterGlobal.ToString()), Replayed.ChildGetterGlobal.Equals(Expected));
+				(unsigned long long)Resimulated.Frame, *Expected.ToString(), *Before.ChildGetterGlobal.ToString(), *Resimulated.ChildDirectGlobal.ToString()),
+				Resimulated.ChildDirectGlobal.Equals(Expected));
+			TestTrue(FString::Printf(TEXT("the getter read agrees; got %s"), *Resimulated.ChildGetterGlobal.ToString()), Resimulated.ChildGetterGlobal.Equals(Expected));
 		});
 
 		// A predicted mover that stopped writing, which the server then moves on its own while the mover's last write
@@ -686,8 +686,8 @@ void FTransformTests::Define()
 					}
 				}
 			});
-			HeadMovesWithoutReplay = 0;
-			ReplayedRunsWhileCounting = 0;
+			HeadMovesWithoutResim = 0;
+			ResimulatedRunsWhileCounting = 0;
 			HeadMoveSummary.Reset();
 			bCountHeadMoves = true;
 			TickForSeconds(IdleSeconds);
@@ -699,8 +699,8 @@ void FTransformTests::Define()
 			const FVector ServerParent = ServerParentEntity->GetComponentByType<verse::transform_component>()->GetGlobalFTransform().GetLocation();
 			const FVector ClientParent = ClientParentTransform->GetGlobalFTransform().GetLocation();
 			AddInfo(FString::Printf(TEXT("idle %.1f s after the server's %.0f-unit move: %d replayed runs, %d resim reports, the parent's largest reported head correction %.1f units, %d head moves without a replay%s"),
-				IdleSeconds, ServerNudgeX, ReplayedRunsWhileCounting, ResimReports, ParentHeadCorrectionCm, HeadMovesWithoutReplay, *HeadMoveSummary));
-			TestEqual(FString::Printf(TEXT("the parent never moved between two forward runs without a replay in between during the idle %.1f s: %d times it did%s\n%s"), IdleSeconds, HeadMovesWithoutReplay, *HeadMoveSummary, *ClientProbe->Dump()), HeadMovesWithoutReplay, 0);
+				IdleSeconds, ServerNudgeX, ResimulatedRunsWhileCounting, ResimReports, ParentHeadCorrectionCm, HeadMovesWithoutResim, *HeadMoveSummary));
+			TestEqual(FString::Printf(TEXT("the parent never moved between two forward runs without a replay in between during the idle %.1f s: %d times it did%s\n%s"), IdleSeconds, HeadMovesWithoutResim, *HeadMoveSummary, *ClientProbe->Dump()), HeadMovesWithoutResim, 0);
 			TestTrue(FString::Printf(TEXT("a replay carried the server's %.0f-unit move: the largest head correction a resim reported for the parent is %.1f units, within %.0f of it"), ServerNudgeX, ParentHeadCorrectionCm, Tolerance),
 				ParentHeadCorrectionCm >= ServerNudgeX - Tolerance);
 			TestTrue(FString::Printf(TEXT("the client's parent converged on the server's position within %.0f units: client %s, server %s"), Tolerance, *ClientParent.ToString(), *ServerParent.ToString()), FVector::Dist(ClientParent, ServerParent) <= Tolerance);
@@ -832,11 +832,9 @@ BEGIN_DEFINE_CADENCE_SPEC(FRenderSmoothingDependentTests, FTransformTests, "Cade
 	void StartSmoothing(double HalfLifeSeconds)
 	{
 		const FString HalfLife = FString::SanitizeFloat(HalfLifeSeconds);
-		Fixture.CVars.SetInt(TEXT("cadence.RenderSmoothing.Mode"), 1);
 		Fixture.CVars.SetString(TEXT("cadence.RenderSmoothing.HalfLife"), *HalfLife);
 		Fixture.CVars.SetString(TEXT("cadence.RenderSmoothing.AngularHalfLife"), *HalfLife);
 		Fixture.CVars.SetString(TEXT("cadence.RenderSmoothing.MaxErrorCm"), TEXT("500"));
-		Fixture.CVars.SetInt(TEXT("cadence.RenderSmoothing.Scale"), 1);
 		Fixture.CVars.SetString(TEXT("cadence.RenderSmoothing.MinErrorScale"), TEXT("0.001"));
 		Fixture.CVars.SetInt(TEXT("cadence.RenderSmoothing.Enable"), 1);
 	}
@@ -1813,20 +1811,20 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 	// and the resimulations those runs opened.
 	TSet<FObjectKey> ResimulatedOriginProxies;
 	int32 ResimulatedOriginProxiesInTargetEntity = 0;
-	int32 ReplayedRunsWithoutReplicatedProxy = 0;
+	int32 ResimulatedRunsWithoutReplicatedProxy = 0;
 	int32 ObservedResimulations = 0;
-	uint64 LastObservedReplayedFrame = 0;
+	uint64 LastObservedResimulatedFrame = 0;
 
 	// One resimulation as the client probe saw it for a target: the X of its first and last replayed accesses,
 	// the X of the last forward access before it, how many runs it replayed and the seconds they covered.
 	struct FResimPass
 	{
 		uint64 Frame = 0;
-		double FirstReplayedX = 0.0;
-		double LastReplayedX = 0.0;
+		double FirstResimulatedX = 0.0;
+		double LastResimulatedX = 0.0;
 		double LastForwardX = 0.0;
-		int32 ReplayedRuns = 0;
-		double ReplayedSeconds = 0.0;
+		int32 ResimulatedRuns = 0;
+		double ResimulatedSeconds = 0.0;
 	};
 
 	// Server and one client under Cadence.
@@ -1893,9 +1891,9 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 		AddedTransformTimeoutCorrections = 0;
 		ResimulatedOriginProxies.Reset();
 		ResimulatedOriginProxiesInTargetEntity = 0;
-		ReplayedRunsWithoutReplicatedProxy = 0;
+		ResimulatedRunsWithoutReplicatedProxy = 0;
 		ObservedResimulations = 0;
-		LastObservedReplayedFrame = 0;
+		LastObservedResimulatedFrame = 0;
 		Mover = FServerMover();
 		LocalMover = FLocalMover();
 		LastLeadSeconds.Reset();
@@ -2344,7 +2342,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 	// once that read is recorded, to forward runs too, so the head value a replay is compared with exists.
 	// The target moves by the server clock from the start.
 	// False, the error added, when it did not come about; OutGateOpened is the access index the gate opened at.
-	bool OpenLateReadTargetInAReplay(int32& OutGateOpened)
+	bool OpenLateReadTargetInAResim(int32& OutGateOpened)
 	{
 		StartMoving(ServerLateRead, ClientLateRead);
 		ObserveForSeconds(RegistrationSeconds);
@@ -2352,7 +2350,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 		{
 			return false;
 		}
-		ClientProbe->bLateReadTargetInReplays = true;
+		ClientProbe->bLateReadTargetInResims = true;
 		OutGateOpened = ClientProbe->Accesses.Num();
 		const bool bRead = ObserveUntilWithin([this]() { return CountLateReads() > 0; }, RegistrationSeconds);
 		if (!TestTrue(FString::Printf(TEXT("the handler read the late target within %.1f s of exposing it to replayed runs\n%s"), RegistrationSeconds, *ClientProbe->Dump()), bRead))
@@ -2432,7 +2430,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 	// a replayed read lower than the one before it in the same pass.
 	// A server-driven target only moves forward, so a dip is state older than the previous read's.
 	// OutClimbingPasses counts the passes whose reads rose at least once, Summary names the first dips.
-	int32 CountReplayedDips(EPredictedTransformTarget Target, int32 From, int32& OutClimbingPasses, FString& Summary) const
+	int32 CountResimulatedDips(EPredictedTransformTarget Target, int32 From, int32& OutClimbingPasses, FString& Summary) const
 	{
 		int32 Dips = 0;
 		OutClimbingPasses = 0;
@@ -2503,9 +2501,9 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 				if (bPassOpen)
 				{
 					FResimPass& Pass = Passes.Last();
-					Pass.LastReplayedX = Access.X;
-					Pass.ReplayedSeconds += Access.DeltaTime;
-					++Pass.ReplayedRuns;
+					Pass.LastResimulatedX = Access.X;
+					Pass.ResimulatedSeconds += Access.DeltaTime;
+					++Pass.ResimulatedRuns;
 				}
 			}
 			bPreviousResimulating = Access.bResimulating;
@@ -2520,12 +2518,12 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 		int32 Count = 0;
 		for (const FResimPass& Pass : Passes)
 		{
-			const bool bBehind = bStrictly ? (Pass.FirstReplayedX < Pass.LastForwardX) : (Pass.FirstReplayedX <= Pass.LastForwardX + UE_DOUBLE_KINDA_SMALL_NUMBER);
+			const bool bBehind = bStrictly ? (Pass.FirstResimulatedX < Pass.LastForwardX) : (Pass.FirstResimulatedX <= Pass.LastForwardX + UE_DOUBLE_KINDA_SMALL_NUMBER);
 			if (!bBehind)
 			{
 				if (Count == 0)
 				{
-					Summary = FString::Printf(TEXT("first offending pass: replayed %.1f at frame %llu, head %.1f"), Pass.FirstReplayedX, (unsigned long long)Pass.Frame, Pass.LastForwardX);
+					Summary = FString::Printf(TEXT("first offending pass: replayed %.1f at frame %llu, head %.1f"), Pass.FirstResimulatedX, (unsigned long long)Pass.Frame, Pass.LastForwardX);
 				}
 				++Count;
 			}
@@ -2544,7 +2542,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 	// that history's worth of the server's motion, and its reads climb through the landed frames back to the head.
 	// A landing for a frame no prediction wrote is applied at head
 	// and judged by nothing, so no replay starts above the head.
-	void CheckReplayedReadsStartBehindHead(EPredictedTransformTarget Target, verse::entity* ServerEntity, const verse::transform_component* ClientMover)
+	void CheckResimulatedReadsStartBehindHead(EPredictedTransformTarget Target, verse::entity* ServerEntity, const verse::transform_component* ClientMover)
 	{
 		StartMoving(ServerEntity, ClientMover);
 		// Settle: the registration a read should cause and a ring filled behind it, the target moving all along.
@@ -2567,25 +2565,25 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 		FString PassSummary;
 		for (const FResimPass& Pass : Passes)
 		{
-			const double Depth = Pass.LastForwardX - Pass.FirstReplayedX;
+			const double Depth = Pass.LastForwardX - Pass.FirstResimulatedX;
 			const bool bAbove = Depth < -Tolerance;
-			const bool bNotBack = Depth > Tolerance && FMath::Abs(Pass.LastReplayedX - Pass.LastForwardX) > Tolerance;
+			const bool bNotBack = Depth > Tolerance && FMath::Abs(Pass.LastResimulatedX - Pass.LastForwardX) > Tolerance;
 			AboveHead += bAbove ? 1 : 0;
 			NotBackAtHead += bNotBack ? 1 : 0;
 			if (Summary.IsEmpty() && (bAbove || bNotBack))
 			{
-				Summary = FString::Printf(TEXT("first offending pass: frame %llu, %d runs over %.3f s, head %.1f, replayed %.1f to %.1f"), (unsigned long long)Pass.Frame, Pass.ReplayedRuns, Pass.ReplayedSeconds, Pass.LastForwardX, Pass.FirstReplayedX, Pass.LastReplayedX);
+				Summary = FString::Printf(TEXT("first offending pass: frame %llu, %d runs over %.3f s, head %.1f, replayed %.1f to %.1f"), (unsigned long long)Pass.Frame, Pass.ResimulatedRuns, Pass.ResimulatedSeconds, Pass.LastForwardX, Pass.FirstResimulatedX, Pass.LastResimulatedX);
 			}
-			if (Deepest == nullptr || Depth > Deepest->LastForwardX - Deepest->FirstReplayedX)
+			if (Deepest == nullptr || Depth > Deepest->LastForwardX - Deepest->FirstResimulatedX)
 			{
 				Deepest = &Pass;
 			}
 			if (PassSummary.Len() < 900)
 			{
-				PassSummary += FString::Printf(TEXT(" [frame %llu, %d runs over %.3f s: head %.1f, replayed %.1f to %.1f]"), (unsigned long long)Pass.Frame, Pass.ReplayedRuns, Pass.ReplayedSeconds, Pass.LastForwardX, Pass.FirstReplayedX, Pass.LastReplayedX);
+				PassSummary += FString::Printf(TEXT(" [frame %llu, %d runs over %.3f s: head %.1f, replayed %.1f to %.1f]"), (unsigned long long)Pass.Frame, Pass.ResimulatedRuns, Pass.ResimulatedSeconds, Pass.LastForwardX, Pass.FirstResimulatedX, Pass.LastResimulatedX);
 			}
 		}
-		const double DeepestSeconds = Deepest != nullptr ? (Deepest->LastForwardX - Deepest->FirstReplayedX) / ServerSpeedX : 0.0;
+		const double DeepestSeconds = Deepest != nullptr ? (Deepest->LastForwardX - Deepest->FirstResimulatedX) / ServerSpeedX : 0.0;
 		AddInfo(FString::Printf(TEXT("%d resimulations in %.1f s; the client's head leads the target's newest landed state by %.3f s; the deepest replay starts %.3f s of the server's motion below the head, the corrections landing %.2f s behind the newest landing; passes:%s"),
 			Passes.Num(), ObservationSeconds, LastLeadSeconds.Get(0.0), DeepestSeconds, HistorySeconds, *PassSummary));
 
@@ -2712,20 +2710,20 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 	// From here on, at the start of every replayed run of the client's handler:
 	// the proxy the read target composes over where it is not ReplicatedProxy,
 	// and whether the run opens a resimulation, the first replayed run after a forward one or a frame behind the replayed run before it.
-	void WatchReadTargetOriginProxyInReplays(const UObject* ReplicatedProxy)
+	void WatchReadTargetOriginProxyInResims(const UObject* ReplicatedProxy)
 	{
 		ResimulatedOriginProxies.Reset();
 		ResimulatedOriginProxiesInTargetEntity = 0;
-		ReplayedRunsWithoutReplicatedProxy = 0;
+		ResimulatedRunsWithoutReplicatedProxy = 0;
 		ObservedResimulations = 0;
 		ClientProbe->OnRunBegin = [this, ReplicatedProxy](uint64 Frame, bool bResimulating)
 		{
 			if (bResimulating)
 			{
-				ObservedResimulations += (!bPreviousRunResimulating || Frame < LastObservedReplayedFrame) ? 1 : 0;
-				LastObservedReplayedFrame = Frame;
+				ObservedResimulations += (!bPreviousRunResimulating || Frame < LastObservedResimulatedFrame) ? 1 : 0;
+				LastObservedResimulatedFrame = Frame;
 				const UObject* InPlace = UE::FTransformResimulationUtils::GetOriginProxy(*ClientRead);
-				ReplayedRunsWithoutReplicatedProxy += InPlace != ReplicatedProxy ? 1 : 0;
+				ResimulatedRunsWithoutReplicatedProxy += InPlace != ReplicatedProxy ? 1 : 0;
 				if (InPlace != nullptr && InPlace != ReplicatedProxy && !ResimulatedOriginProxies.Contains(FObjectKey(InPlace)))
 				{
 					ResimulatedOriginProxies.Add(FObjectKey(InPlace));
@@ -2823,7 +2821,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 		const double Tolerance = ServerSpeedX * ToleranceSeconds;
 		const TMap<uint64, double> ForwardX = ForwardXByFrame(Target);
 		TOptional<double> LastForwardX;
-		int32 Replayed = 0;
+		int32 Resimulated = 0;
 		int32 BehindSwitch = 0;
 		int32 BehindForward = 0;
 		int32 JumpAhead = 0;
@@ -2847,7 +2845,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 			{
 				continue;
 			}
-			++Replayed;
+			++Resimulated;
 			const bool bBehindSwitch = Access.X < SwitchX - Tolerance;
 			BehindSwitch += bBehindSwitch ? 1 : 0;
 			// The forward run read a frame behind the switch under the origin of that time too, where the client had it then.
@@ -2874,7 +2872,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 			}
 		}
 		AddInfo(FString::Printf(TEXT("%d replayed reads in %.1f s after the switch left the target at %.1f, started at %.1f: %d behind the switch, %d of them behind the forward read of their frame and %d a jump of %.0f ahead of it, %d past the head, %d below the start%s%s"),
-			Replayed, ObservationSeconds, SwitchX, StartX, BehindSwitch, BehindForward, JumpAhead, JumpX, PastHead, BelowStart, *Summary, *BehindForwardSummary));
+			Resimulated, ObservationSeconds, SwitchX, StartX, BehindSwitch, BehindForward, JumpAhead, JumpX, PastHead, BelowStart, *Summary, *BehindForwardSummary));
 		TestTrue(FString::Printf(TEXT("at least one replay reached behind the switch within %.1f s\n%s"), ObservationSeconds, *ClientProbe->Dump()), BehindSwitch >= 1);
 		TestEqual(FString::Printf(TEXT("no replayed read behind the switch is behind the forward read of its frame (within %.0f units), the old origin where the server had it: %d of %d are%s\n%s"), Tolerance, BehindForward, BehindSwitch, *BehindForwardSummary, *ClientProbe->Dump()), BehindForward, 0);
 		TestTrue(FString::Printf(TEXT("at least one replayed read behind the switch is the server's jump of %.0f units ahead of the forward read of its frame, which the jump had not reached (within %.0f units): %d of %d are\n%s"), JumpX, Tolerance, JumpAhead, BehindSwitch, *ClientProbe->Dump()), JumpAhead >= 1);
@@ -2886,11 +2884,11 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 	// a replay must find the target where the forward run found it, give or take what a frame moves.
 	// At least one replay must have reached behind ReachedFrame for the expectation to mean anything:
 	// the client frame from which what the target followed was gone or another thing, or the one the test began observing at.
-	void CheckReplayedReadsMatchForward(EPredictedTransformTarget Target, int32 From, uint64 ReachedFrame)
+	void CheckResimulatedReadsMatchForward(EPredictedTransformTarget Target, int32 From, uint64 ReachedFrame)
 	{
 		const double Tolerance = ServerSpeedX * ToleranceSeconds;
 		const TMap<uint64, double> ForwardX = ForwardXByFrame(Target);
-		int32 Replayed = 0;
+		int32 Resimulated = 0;
 		int32 BehindReached = 0;
 		int32 Off = 0;
 		FString Summary;
@@ -2902,7 +2900,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 			{
 				continue;
 			}
-			++Replayed;
+			++Resimulated;
 			BehindReached += Access.Frame < ReachedFrame ? 1 : 0;
 			if (!FMath::IsNearlyEqual(Access.X, *Forward, Tolerance))
 			{
@@ -2914,9 +2912,9 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictedTransformAccessTests, FTransformSpecBase, "C
 			}
 		}
 		AddInfo(FString::Printf(TEXT("%d replayed reads in %.1f s: %d of frames before frame %llu, %d off the forward read of their frame%s"),
-			Replayed, ObservationSeconds, BehindReached, (unsigned long long)ReachedFrame, Off, *Summary));
+			Resimulated, ObservationSeconds, BehindReached, (unsigned long long)ReachedFrame, Off, *Summary));
 		TestTrue(FString::Printf(TEXT("at least one replay reached behind frame %llu within %.1f s\n%s"), (unsigned long long)ReachedFrame, ObservationSeconds, *ClientProbe->Dump()), BehindReached >= 1);
-		TestEqual(FString::Printf(TEXT("every replayed read is within %.0f units of the forward read of its frame: %d of %d are off%s\n%s"), Tolerance, Off, Replayed, *Summary, *ClientProbe->Dump()), Off, 0);
+		TestEqual(FString::Printf(TEXT("every replayed read is within %.0f units of the forward read of its frame: %d of %d are off%s\n%s"), Tolerance, Off, Resimulated, *Summary, *ClientProbe->Dump()), Off, 0);
 	}
 
 	// Gives ClientTransform's entity an actor as its origin, on the client copy alone, as a client's own code would:
@@ -3315,7 +3313,7 @@ void FPredictedTransformAccessTests::Define()
 			{
 				return;
 			}
-			const int32 ReplayedWritesBefore = ClientProbe->CountAccesses(EPredictedTransformTarget::NoTransformWrite, /*bResimulating*/ true);
+			const int32 ResimulatedWritesBefore = ClientProbe->CountAccesses(EPredictedTransformTarget::NoTransformWrite, /*bResimulating*/ true);
 			const FAddedTransformRewind* Rewind = RewindToBeforeAdd(AddFrame);
 			if (Rewind == nullptr)
 			{
@@ -3324,8 +3322,8 @@ void FPredictedTransformAccessTests::Define()
 			}
 			TestTrue(FString::Printf(TEXT("the rewind to frame %llu, before the add at frame %llu, put the entity back at an identity local: its first replayed run found it at X %.1f"), (unsigned long long)Rewind->Frame, (unsigned long long)AddFrame, Rewind->X),
 				FMath::IsNearlyZero(Rewind->X, 1.0));
-			const int32 ReplayedWrites = ClientProbe->CountAccesses(EPredictedTransformTarget::NoTransformWrite, /*bResimulating*/ true) - ReplayedWritesBefore;
-			TestTrue(FString::Printf(TEXT("the replay made the write again: %d replayed writes\n%s"), ReplayedWrites, *ClientProbe->Dump()), ReplayedWrites > 0);
+			const int32 ResimulatedWrites = ClientProbe->CountAccesses(EPredictedTransformTarget::NoTransformWrite, /*bResimulating*/ true) - ResimulatedWritesBefore;
+			TestTrue(FString::Printf(TEXT("the replay made the write again: %d replayed writes\n%s"), ResimulatedWrites, *ClientProbe->Dump()), ResimulatedWrites > 0);
 			const double ClientX = Added->GetLocalFTransformUntracked().GetLocation().X;
 			TestTrue(FString::Printf(TEXT("the replay left the entity where the prediction put it, at X %.0f: got %.1f"), NoTransformWriteX, ClientX), FMath::IsNearlyEqual(ClientX, NoTransformWriteX, 1.0));
 			TestTrue(TEXT("the entity still holds the one transform component the write added"), ClientNoTransform->GetComponentByType<verse::transform_component>() == Added);
@@ -3368,7 +3366,7 @@ void FPredictedTransformAccessTests::Define()
 					BeforeAdd.Summary.X.IsNearlyZero() && BeforeAdd.Summary.R.Equals(FQuat::Identity) && BeforeAdd.Summary.S.Equals(FVector::OneVector));
 			}
 
-			const int32 ReplayedWritesBefore = ClientProbe->CountAccesses(EPredictedTransformTarget::NoTransformWrite, /*bResimulating*/ true);
+			const int32 ResimulatedWritesBefore = ClientProbe->CountAccesses(EPredictedTransformTarget::NoTransformWrite, /*bResimulating*/ true);
 			const FAddedTransformRewind* Rewind = RewindToBeforeAdd(AddFrame);
 			if (Rewind == nullptr)
 			{
@@ -3377,8 +3375,8 @@ void FPredictedTransformAccessTests::Define()
 			}
 			TestTrue(FString::Printf(TEXT("the rewind to frame %llu, before the add at frame %llu, put the entity back at an identity local: its first replayed run found it at X %.1f"), (unsigned long long)Rewind->Frame, (unsigned long long)AddFrame, Rewind->X),
 				FMath::IsNearlyZero(Rewind->X, 1.0));
-			const int32 ReplayedWrites = ClientProbe->CountAccesses(EPredictedTransformTarget::NoTransformWrite, /*bResimulating*/ true) - ReplayedWritesBefore;
-			TestEqual(FString::Printf(TEXT("the replay made no write to the withdrawn target: %d replayed writes\n%s"), ReplayedWrites, *ClientProbe->Dump()), ReplayedWrites, 0);
+			const int32 ResimulatedWrites = ClientProbe->CountAccesses(EPredictedTransformTarget::NoTransformWrite, /*bResimulating*/ true) - ResimulatedWritesBefore;
+			TestEqual(FString::Printf(TEXT("the replay made no write to the withdrawn target: %d replayed writes\n%s"), ResimulatedWrites, *ClientProbe->Dump()), ResimulatedWrites, 0);
 			const double ClientX = Added->GetLocalFTransformUntracked().GetLocation().X;
 			TestTrue(FString::Printf(TEXT("the replay left the entity at an identity local, the write taken back: got X %.1f"), ClientX), FMath::IsNearlyZero(ClientX, 1.0));
 			TestTrue(TEXT("the entity still holds the one transform component the write added"), ClientNoTransform->GetComponentByType<verse::transform_component>() == Added);
@@ -3577,12 +3575,12 @@ void FPredictedTransformAccessTests::Define()
 			{
 				return;
 			}
-			ClientProbe->NoTransformTargetInReplaysFromFrame = WriteFromFrame;
+			ClientProbe->NoTransformTargetInResimsFromFrame = WriteFromFrame;
 			ClientProbe->bNoTransformTargetExposed = true;
 			// One late correction that deep: the replay it starts is the first run in which the handler writes the child.
 			CorrectPredictedVarsSecondsBehindHead(ClientProbe, WriteSecondsBack);
-			const bool bReplayWrote = TickUntilWithin([this]() { return ClientProbe->CountAccesses(EPredictedTransformTarget::NoTransformWrite, /*bResimulating*/ true) > 0; }, RegistrationSeconds);
-			if (!TestTrue(FString::Printf(TEXT("a replayed run of the client's handler wrote the target within %.1f s of the late correction\n%s"), RegistrationSeconds, *ClientProbe->Dump()), bReplayWrote))
+			const bool bResimWrote = TickUntilWithin([this]() { return ClientProbe->CountAccesses(EPredictedTransformTarget::NoTransformWrite, /*bResimulating*/ true) > 0; }, RegistrationSeconds);
+			if (!TestTrue(FString::Printf(TEXT("a replayed run of the client's handler wrote the target within %.1f s of the late correction\n%s"), RegistrationSeconds, *ClientProbe->Dump()), bResimWrote))
 			{
 				return;
 			}
@@ -3656,8 +3654,8 @@ void FPredictedTransformAccessTests::Define()
 			ClientProbe->bNoTransformTargetExposed = true;
 			// One late correction that deep: the replay it starts adds the component at that frame and moves the entity up to the head.
 			CorrectPredictedVarsSecondsBehindHead(ClientProbe, MoveSecondsBack);
-			const bool bReplayMoved = TickUntilWithin([this]() { return ClientProbe->CountAccesses(EPredictedTransformTarget::NoTransformWrite, /*bResimulating*/ true) > 0; }, RegistrationSeconds);
-			if (!TestTrue(FString::Printf(TEXT("a replayed run of the client's handler moved the target within %.1f s of the late correction\n%s"), RegistrationSeconds, *ClientProbe->Dump()), bReplayMoved))
+			const bool bResimMoved = TickUntilWithin([this]() { return ClientProbe->CountAccesses(EPredictedTransformTarget::NoTransformWrite, /*bResimulating*/ true) > 0; }, RegistrationSeconds);
+			if (!TestTrue(FString::Printf(TEXT("a replayed run of the client's handler moved the target within %.1f s of the late correction\n%s"), RegistrationSeconds, *ClientProbe->Dump()), bResimMoved))
 			{
 				return;
 			}
@@ -3665,18 +3663,18 @@ void FPredictedTransformAccessTests::Define()
 			ENTITY_TEST_NOT_NULL(TEXT("the replayed write gave the entity a transform component"), Added);
 			// The frames that replay moved the entity in: the add's, and the last one before the head.
 			uint64 AddFrame = TNumericLimits<uint64>::Max();
-			uint64 LastReplayedFrame = 0;
+			uint64 LastResimulatedFrame = 0;
 			for (const FPredictedTransformAccess& Access : ClientProbe->Accesses)
 			{
 				if (Access.Target == EPredictedTransformTarget::NoTransformWrite)
 				{
 					AddFrame = FMath::Min(AddFrame, Access.Frame);
-					LastReplayedFrame = FMath::Max(LastReplayedFrame, Access.Frame);
+					LastResimulatedFrame = FMath::Max(LastResimulatedFrame, Access.Frame);
 				}
 			}
 			TestEqual(FString::Printf(TEXT("no forward run moved the target before that replay\n%s"), *ClientProbe->Dump()), ClientProbe->CountAccesses(EPredictedTransformTarget::NoTransformWrite, /*bResimulating*/ false), 0);
-			if (!TestTrue(FString::Printf(TEXT("the replay that added the component went on moving the entity for several frames: it ran frames %llu to %llu\n%s"), (unsigned long long)AddFrame, (unsigned long long)LastReplayedFrame, *ClientProbe->Dump()),
-				LastReplayedFrame > AddFrame + 2))
+			if (!TestTrue(FString::Printf(TEXT("the replay that added the component went on moving the entity for several frames: it ran frames %llu to %llu\n%s"), (unsigned long long)AddFrame, (unsigned long long)LastResimulatedFrame, *ClientProbe->Dump()),
+				LastResimulatedFrame > AddFrame + 2))
 			{
 				return;
 			}
@@ -3689,12 +3687,12 @@ void FPredictedTransformAccessTests::Define()
 			// The captures from the add's to the one after the last frame that replay ran, each one's local X for the log:
 			// how many hold no slot for the component, or do not stand forward of the capture before.
 			FString Captures;
-			auto CountCapturesNotForward = [StateCache, Added, AddFrame, LastReplayedFrame, &Captures]() -> int32
+			auto CountCapturesNotForward = [StateCache, Added, AddFrame, LastResimulatedFrame, &Captures]() -> int32
 			{
 				Captures.Reset();
 				int32 NotForward = 0;
 				TOptional<double> PreviousX;
-				for (uint64 Frame = AddFrame; Frame <= LastReplayedFrame + 1; ++Frame)
+				for (uint64 Frame = AddFrame; Frame <= LastResimulatedFrame + 1; ++Frame)
 				{
 					if (StateCache->FreshFrameAtOrBefore(Frame) != Frame)
 					{
@@ -3715,7 +3713,7 @@ void FPredictedTransformAccessTests::Define()
 			TickUntilWithin([&CountCapturesNotForward]() { return CountCapturesNotForward() == 0; }, CorrectionEverySeconds);
 			const int32 CapturesNotForward = CountCapturesNotForward();
 			TestEqual(FString::Printf(TEXT("every capture from the add at frame %llu to the one after frame %llu, the last that replay ran, holds the pose of its own frame, forward of the capture before: %d do not; captures:%s"),
-				(unsigned long long)AddFrame, (unsigned long long)LastReplayedFrame, CapturesNotForward, *Captures), CapturesNotForward, 0);
+				(unsigned long long)AddFrame, (unsigned long long)LastResimulatedFrame, CapturesNotForward, *Captures), CapturesNotForward, 0);
 			// The forward runs up to here started from what the replay that added the component left.
 			// Nothing tracked the component in that replay, so under the variable frame its alignment steps moved the entity past its frames,
 			// and the replay asked at registration took that back between two forward runs.
@@ -3724,12 +3722,12 @@ void FPredictedTransformAccessTests::Define()
 
 			// A rewind into those frames, halfway between the add and the last of them, then late corrections for a while.
 			const int32 RewindsBefore = AddedTransformRewinds.Num();
-			CorrectPredictedVarsAtFrame(ClientProbe, (AddFrame + LastReplayedFrame) / 2);
+			CorrectPredictedVarsAtFrame(ClientProbe, (AddFrame + LastResimulatedFrame) / 2);
 			ObserveForSeconds(ObservationSeconds);
-			int32 RewindsIntoReplayedFrames = 0;
+			int32 RewindsIntoResimulatedFrames = 0;
 			for (int32 Index = RewindsBefore; Index < AddedTransformRewinds.Num(); ++Index)
 			{
-				RewindsIntoReplayedFrames += (AddedTransformRewinds[Index].Frame > AddFrame && AddedTransformRewinds[Index].Frame <= LastReplayedFrame) ? 1 : 0;
+				RewindsIntoResimulatedFrames += (AddedTransformRewinds[Index].Frame > AddFrame && AddedTransformRewinds[Index].Frame <= LastResimulatedFrame) ? 1 : 0;
 			}
 			int32 Steps = 0;
 			FString WrongSummary;
@@ -3738,10 +3736,10 @@ void FPredictedTransformAccessTests::Define()
 			FString AllWrongSummary;
 			const int32 AllWrong = CountForwardStepsOff(EPredictedTransformTarget::NoTransformWrite, 0, WriteSpeedX, WriteStepTolerance, AllSteps, AllWrongSummary);
 			AddInfo(FString::Printf(TEXT("the handler moves the target from frame %llu on; the replay that added the component ran frames %llu to %llu; %d of the %d rewinds since began in the frames after the add; %d forward runs judged, %d off%s; %d earlier, %d off%s; captures before those rewinds:%s"),
-				(unsigned long long)MoveFromFrame.GetValue(), (unsigned long long)AddFrame, (unsigned long long)LastReplayedFrame, RewindsIntoReplayedFrames, AddedTransformRewinds.Num() - RewindsBefore, Steps, Wrong, *WrongSummary,
+				(unsigned long long)MoveFromFrame.GetValue(), (unsigned long long)AddFrame, (unsigned long long)LastResimulatedFrame, RewindsIntoResimulatedFrames, AddedTransformRewinds.Num() - RewindsBefore, Steps, Wrong, *WrongSummary,
 				AllSteps - Steps, AllWrong - Wrong, *AllWrongSummary, *Captures));
-			TestTrue(FString::Printf(TEXT("a rewind began in the frames that replay ran after the add, %llu to %llu: %d did\n%s"), (unsigned long long)(AddFrame + 1), (unsigned long long)LastReplayedFrame, RewindsIntoReplayedFrames, *ClientProbe->Dump()),
-				RewindsIntoReplayedFrames >= 1);
+			TestTrue(FString::Printf(TEXT("a rewind began in the frames that replay ran after the add, %llu to %llu: %d did\n%s"), (unsigned long long)(AddFrame + 1), (unsigned long long)LastResimulatedFrame, RewindsIntoResimulatedFrames, *ClientProbe->Dump()),
+				RewindsIntoResimulatedFrames >= 1);
 			TestTrue(FString::Printf(TEXT("forward runs moved the target over %.1f s, got %d"), ObservationSeconds, Steps), Steps >= 1);
 			TestEqual(FString::Printf(TEXT("every forward run after the replay asked at registration advanced the entity by the motion of its own delta time, nothing more: %d of %d did not%s\n%s"), Wrong, Steps, *WrongSummary, *ClientProbe->Dump(120)), Wrong, 0);
 		});
@@ -3896,7 +3894,7 @@ void FPredictedTransformAccessTests::Define()
 			{
 				return;
 			}
-			CheckReplayedReadsStartBehindHead(EPredictedTransformTarget::Read, ServerRead, ClientRead);
+			CheckResimulatedReadsStartBehindHead(EPredictedTransformTarget::Read, ServerRead, ClientRead);
 		});
 
 		// The parent moves.
@@ -3907,7 +3905,7 @@ void FPredictedTransformAccessTests::Define()
 			{
 				return;
 			}
-			CheckReplayedReadsStartBehindHead(EPredictedTransformTarget::DescendantRead, ServerDescendantParent, ClientDescendantParent);
+			CheckResimulatedReadsStartBehindHead(EPredictedTransformTarget::DescendantRead, ServerDescendantParent, ClientDescendantParent);
 		});
 
 		// A target predicted code first touches inside a replay: the replayed read registers it
@@ -3915,7 +3913,7 @@ void FPredictedTransformAccessTests::Define()
 		It("first replayed read registers the entity", [this]()
 		{
 			int32 GateOpened = 0;
-			if (!SetUpWorlds(EProbeWorlds::None) || !OpenLateReadTargetInAReplay(GateOpened))
+			if (!SetUpWorlds(EProbeWorlds::None) || !OpenLateReadTargetInAResim(GateOpened))
 			{
 				return;
 			}
@@ -3929,7 +3927,7 @@ void FPredictedTransformAccessTests::Define()
 		It("entity tracked in replay replays history", [this]()
 		{
 			int32 GateOpened = 0;
-			if (!SetUpWorlds(EProbeWorlds::None) || !OpenLateReadTargetInAReplay(GateOpened))
+			if (!SetUpWorlds(EProbeWorlds::None) || !OpenLateReadTargetInAResim(GateOpened))
 			{
 				return;
 			}
@@ -3966,7 +3964,7 @@ void FPredictedTransformAccessTests::Define()
 			}
 			Fixture.CVars.SetInt(TEXT("SceneGraph.Predicts.OriginTransformRead"), 0);
 			ExposeOriginRead();
-			CheckReplayedReadsStartBehindHead(EPredictedTransformTarget::OriginRead, ServerOrigin, ClientOrigin);
+			CheckResimulatedReadsStartBehindHead(EPredictedTransformTarget::OriginRead, ServerOrigin, ClientOrigin);
 		});
 
 		// The origin read target follows the write target, which the client's own handler moves in every run.
@@ -4006,8 +4004,8 @@ void FPredictedTransformAccessTests::Define()
 			const TMap<uint64, double> ForwardWriteX = ForwardXByFrame(EPredictedTransformTarget::Write);
 			TOptional<FPredictedTransformAccess> RunWrite;
 			int32 Runs = 0;
-			int32 ReplayedRuns = 0;
-			int32 ReplayedRunsCarryingMove = 0;
+			int32 ResimulatedRuns = 0;
+			int32 ResimulatedRunsCarryingMove = 0;
 			int32 Off = 0;
 			FString Summary;
 			for (int32 Index = From; Index < ClientProbe->Accesses.Num(); ++Index)
@@ -4027,9 +4025,9 @@ void FPredictedTransformAccessTests::Define()
 					++Runs;
 					if (Access.bResimulating)
 					{
-						++ReplayedRuns;
+						++ResimulatedRuns;
 						const double* ForwardWrite = ForwardWriteX.Find(Access.Frame);
-						ReplayedRunsCarryingMove += (ForwardWrite != nullptr && RunWrite->X - *ForwardWrite >= CarriedMoveX) ? 1 : 0;
+						ResimulatedRunsCarryingMove += (ForwardWrite != nullptr && RunWrite->X - *ForwardWrite >= CarriedMoveX) ? 1 : 0;
 					}
 					if (!FMath::IsNearlyEqual(Access.X, RunWrite->X, Tolerance))
 					{
@@ -4042,10 +4040,10 @@ void FPredictedTransformAccessTests::Define()
 				}
 			}
 			AddInfo(FString::Printf(TEXT("%d runs wrote the origin and read the target in %.1f s after the server's %.0f-unit move of the origin: %d of them replayed, %d of those writing the origin %.0f units or more ahead of the forward write of their frame; %d reads off the write of their run%s"),
-				Runs, ObservationSeconds, ServerNudgeX, ReplayedRuns, ReplayedRunsCarryingMove, CarriedMoveX, Off, *Summary));
-			TestTrue(FString::Printf(TEXT("at least one replayed run wrote the origin and read the target within %.1f s\n%s"), ObservationSeconds, *ClientProbe->Dump()), ReplayedRuns >= 1);
+				Runs, ObservationSeconds, ServerNudgeX, ResimulatedRuns, ResimulatedRunsCarryingMove, CarriedMoveX, Off, *Summary));
+			TestTrue(FString::Printf(TEXT("at least one replayed run wrote the origin and read the target within %.1f s\n%s"), ObservationSeconds, *ClientProbe->Dump()), ResimulatedRuns >= 1);
 			TestTrue(FString::Printf(TEXT("at least one replayed run carried the server's move, writing the origin %.0f units or more ahead of the forward write of its frame: %d of %d did\n%s"),
-				CarriedMoveX, ReplayedRunsCarryingMove, ReplayedRuns, *ClientProbe->Dump()), ReplayedRunsCarryingMove >= 1);
+				CarriedMoveX, ResimulatedRunsCarryingMove, ResimulatedRuns, *ClientProbe->Dump()), ResimulatedRunsCarryingMove >= 1);
 			TestEqual(FString::Printf(TEXT("in every run the read of the origin read target is the write the run just made to its origin (within %.2f units): %d of %d are off%s\n%s"),
 				Tolerance, Off, Runs, *Summary, *ClientProbe->Dump()), Off, 0);
 		});
@@ -4128,7 +4126,7 @@ void FPredictedTransformAccessTests::Define()
 			const UObject* ReplicatedProxy = UE::FTransformResimulationUtils::GetOriginProxy(*ClientOriginRead);
 			const int32 From = ClientProbe->Accesses.Num();
 			ObserveForSeconds(ObservationSeconds);
-			CheckReplayedReadsMatchForward(EPredictedTransformTarget::OriginRead, From, GoneFrame);
+			CheckResimulatedReadsMatchForward(EPredictedTransformTarget::OriginRead, From, GoneFrame);
 			TestTrue(TEXT("the replays over, the origin proxy replication left on the client's target is back in place"),
 				ReplicatedProxy != nullptr && UE::FTransformResimulationUtils::GetOriginProxy(*ClientOriginRead) == ReplicatedProxy);
 		});
@@ -4148,11 +4146,11 @@ void FPredictedTransformAccessTests::Define()
 			{
 				return;
 			}
-			WatchReadTargetOriginProxyInReplays(ReplicatedProxy);
+			WatchReadTargetOriginProxyInResims(ReplicatedProxy);
 			const uint64 ObservedFromFrame = UCadenceSubsystem::GetCadenceFrameNumber(Fixture.ClientContext.World);
 			const int32 From = ClientProbe->Accesses.Num();
 			ObserveForSeconds(ObservationSeconds);
-			CheckReplayedReadsMatchForward(EPredictedTransformTarget::Read, From, ObservedFromFrame);
+			CheckResimulatedReadsMatchForward(EPredictedTransformTarget::Read, From, ObservedFromFrame);
 			AddInfo(FString::Printf(TEXT("%d resimulations observed in %.1f s: %d proxies of the replay's own in place across them, %d of them inside the target's entity"),
 				ObservedResimulations, ObservationSeconds, ResimulatedOriginProxies.Num(), ResimulatedOriginProxiesInTargetEntity));
 			TestTrue(FString::Printf(TEXT("at least three resimulations replayed the target within %.1f s: %d did"), ObservationSeconds, ObservedResimulations), ObservedResimulations >= 3);
@@ -4193,13 +4191,13 @@ void FPredictedTransformAccessTests::Define()
 			// Policy 2 reads as the identity transform with a warning: the handler keeps running, and the late corrections keep rewinding the client.
 			Fixture.CVars.SetInt(TEXT("SceneGraph.Predicts.OriginTransformRead"), 2);
 			AddExpectedMessagePlain(TEXT("can't read the transform"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 0);
-			WatchReadTargetOriginProxyInReplays(ReplicatedProxy);
+			WatchReadTargetOriginProxyInResims(ReplicatedProxy);
 			ObserveForSeconds(ObservationSeconds);
 			AddInfo(FString::Printf(TEXT("%d resimulations observed in %.1f s under the refusing policy: %d proxies of the replay's own in place across them, %d replayed runs without the replicated proxy in place"),
-				ObservedResimulations, ObservationSeconds, ResimulatedOriginProxies.Num(), ReplayedRunsWithoutReplicatedProxy));
+				ObservedResimulations, ObservationSeconds, ResimulatedOriginProxies.Num(), ResimulatedRunsWithoutReplicatedProxy));
 			TestTrue(FString::Printf(TEXT("at least three resimulations replayed the target within %.1f s of the refusal: %d did"), ObservationSeconds, ObservedResimulations), ObservedResimulations >= 3);
 			TestEqual(TEXT("no proxy of the replay's own stands in for the origin once the read is refused"), ResimulatedOriginProxies.Num(), 0);
-			TestEqual(TEXT("every replayed run finds the origin proxy replication left in place"), ReplayedRunsWithoutReplicatedProxy, 0);
+			TestEqual(TEXT("every replayed run finds the origin proxy replication left in place"), ResimulatedRunsWithoutReplicatedProxy, 0);
 			TestTrue(TEXT("the origin proxy replication left on the client's target is in place"),
 				ReplicatedProxy != nullptr && UE::FTransformResimulationUtils::GetOriginProxy(*ClientRead) == ReplicatedProxy);
 		});
@@ -4233,7 +4231,7 @@ void FPredictedTransformAccessTests::Define()
 			const uint64 SetFrame = NewestLandedFrameOf(ClientRead).GetValue();
 			const int32 From = ClientProbe->Accesses.Num();
 			ObserveForSeconds(ObservationSeconds);
-			CheckReplayedReadsMatchForward(EPredictedTransformTarget::Read, From, SetFrame);
+			CheckResimulatedReadsMatchForward(EPredictedTransformTarget::Read, From, SetFrame);
 			TestTrue(TEXT("the replays over, the client's target follows the other origin"),
 				verse::transform_component::GetOriginParentEntity(ClientRead->GetEntity()) == ClientOtherOrigin->GetEntity());
 		});
@@ -4276,7 +4274,7 @@ void FPredictedTransformAccessTests::Define()
 			const uint64 ResetFrame = NewestLandedFrameOf(ClientRead).GetValue();
 			const int32 From = ClientProbe->Accesses.Num();
 			ObserveForSeconds(ObservationSeconds);
-			CheckReplayedReadsMatchForward(EPredictedTransformTarget::Read, From, ResetFrame);
+			CheckResimulatedReadsMatchForward(EPredictedTransformTarget::Read, From, ResetFrame);
 			TestTrue(TEXT("the replays over, the client's target follows its parent"),
 				verse::transform_component::GetOriginParentEntity(ClientRead->GetEntity()) == ClientParent);
 		});
@@ -4648,29 +4646,29 @@ void FPredictedTransformAccessTests::Define()
 			TickForSeconds(ObservationSeconds);
 			const int32 ClientReads = ClientProbe->CountAccesses(EPredictedTransformTarget::Read, /*bResimulating*/ false) - ClientReadsBefore;
 			int32 ForwardReads = 0;
-			int32 ReplayedReadsUnderOrigin = 0;
-			int32 ReplayedReadsBeforeOrigin = 0;
-			int32 ReplayedRunsBeforeOrigin = 0;
+			int32 ResimulatedReadsUnderOrigin = 0;
+			int32 ResimulatedReadsBeforeOrigin = 0;
+			int32 ResimulatedRunsBeforeOrigin = 0;
 			for (int32 Index = From; Index < ClientProbe->Accesses.Num(); ++Index)
 			{
 				const FPredictedTransformAccess& Access = ClientProbe->Accesses[Index];
 				if (Access.Target == EPredictedTransformTarget::DescendantRead)
 				{
 					ForwardReads += Access.bResimulating ? 0 : 1;
-					ReplayedReadsUnderOrigin += (Access.bResimulating && Access.Frame >= FirstFrameUnderOrigin) ? 1 : 0;
-					ReplayedReadsBeforeOrigin += (Access.bResimulating && Access.Frame < FirstFrameUnderOrigin) ? 1 : 0;
+					ResimulatedReadsUnderOrigin += (Access.bResimulating && Access.Frame >= FirstFrameUnderOrigin) ? 1 : 0;
+					ResimulatedReadsBeforeOrigin += (Access.bResimulating && Access.Frame < FirstFrameUnderOrigin) ? 1 : 0;
 				}
 				// The read target is read first in every run, before the run aborts at the descendant.
-				ReplayedRunsBeforeOrigin += (Access.Target == EPredictedTransformTarget::Read && Access.bResimulating && Access.Frame < FirstFrameUnderOrigin) ? 1 : 0;
+				ResimulatedRunsBeforeOrigin += (Access.Target == EPredictedTransformTarget::Read && Access.bResimulating && Access.Frame < FirstFrameUnderOrigin) ? 1 : 0;
 			}
-			TestTrue(FString::Printf(TEXT("at least one replay reached a frame from before the origin reached the client, behind frame %llu: %d replayed runs there"), (unsigned long long)FirstFrameUnderOrigin, ReplayedRunsBeforeOrigin),
-				ReplayedRunsBeforeOrigin >= 1);
+			TestTrue(FString::Printf(TEXT("at least one replay reached a frame from before the origin reached the client, behind frame %llu: %d replayed runs there"), (unsigned long long)FirstFrameUnderOrigin, ResimulatedRunsBeforeOrigin),
+				ResimulatedRunsBeforeOrigin >= 1);
 			TestEqual(FString::Printf(TEXT("the client recorded no replayed read of the descendant in a frame from before the origin reached the client either, behind frame %llu, the replay judging it by the origin in place: %d recorded\n%s"),
-				(unsigned long long)FirstFrameUnderOrigin, ReplayedReadsBeforeOrigin, *ClientProbe->Dump()), ReplayedReadsBeforeOrigin, 0);
+				(unsigned long long)FirstFrameUnderOrigin, ResimulatedReadsBeforeOrigin, *ClientProbe->Dump()), ResimulatedReadsBeforeOrigin, 0);
 			TestTrue(FString::Printf(TEXT("the client kept running its handler over %.1f s, no circuit breaker tripped: %d reads of the read target"), ObservationSeconds, ClientReads), ClientReads > 0);
 			TestEqual(FString::Printf(TEXT("the client recorded no forward read of the descendant under the origin, each run aborted at the read: %d recorded\n%s"), ForwardReads, *ClientProbe->Dump()), ForwardReads, 0);
 			TestEqual(FString::Printf(TEXT("the client recorded no replayed read of the descendant in a frame under the origin, from frame %llu on, each run aborted at the read: %d recorded\n%s"),
-				(unsigned long long)FirstFrameUnderOrigin, ReplayedReadsUnderOrigin, *ClientProbe->Dump()), ReplayedReadsUnderOrigin, 0);
+				(unsigned long long)FirstFrameUnderOrigin, ResimulatedReadsUnderOrigin, *ClientProbe->Dump()), ResimulatedReadsUnderOrigin, 0);
 			// Forward reads only, counted right before the reset, so the resume is judged on forward reads alone.
 			const int32 ForwardDescendantReadsBeforeReset = ClientProbe->CountAccesses(EPredictedTransformTarget::DescendantRead, /*bResimulating*/ false);
 			CallOn(Fixture.ServerContext.World, [this]()
@@ -4842,7 +4840,6 @@ void FPredictedTransformAccessTests::Define()
 			{
 				return;
 			}
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.AlignEveryAuthoritativeSlot"), 1);
 			StartMoving(ServerRead, ClientRead, MoverStepSeconds);
 			ObserveForSeconds(RegistrationSeconds);
 			const int32 From = ClientProbe->Accesses.Num();
@@ -4850,7 +4847,7 @@ void FPredictedTransformAccessTests::Define()
 
 			int32 ClimbingPasses = 0;
 			FString DipSummary;
-			const int32 Dips = CountReplayedDips(EPredictedTransformTarget::Read, From, ClimbingPasses, DipSummary);
+			const int32 Dips = CountResimulatedDips(EPredictedTransformTarget::Read, From, ClimbingPasses, DipSummary);
 			AddInfo(FString::Printf(TEXT("%.1f s of a mover stepping every %.1f s: %d replayed passes crossed a step, %d dips%s"), ObservationSeconds, MoverStepSeconds, ClimbingPasses, Dips, *DipSummary));
 			TestTrue(FString::Printf(TEXT("at least one resimulation replayed reads across a step within %.1f s, got %d\n%s"), ObservationSeconds, ClimbingPasses, *ClientProbe->Dump()), ClimbingPasses >= 1);
 			TestEqual(FString::Printf(TEXT("no replayed read of the stepping target fell below the read before it: %d did%s\n%s"), Dips, *DipSummary, *ClientProbe->Dump(80)), Dips, 0);
@@ -4885,12 +4882,12 @@ void FPredictedTransformAccessTests::Define()
 			// a replay that holds it is what can put it on the live slot.
 			StartMovingLocally(ClientRead);
 			const double LocalSeconds = 2.0 * ObservationSeconds;
-			const int32 ReplayedBefore = ClientProbe->CountAccesses(EPredictedTransformTarget::Read, /*bResimulating*/ true);
+			const int32 ResimulatedBefore = ClientProbe->CountAccesses(EPredictedTransformTarget::Read, /*bResimulating*/ true);
 			ObserveForSeconds(LocalSeconds);
-			const int32 Replayed = ClientProbe->CountAccesses(EPredictedTransformTarget::Read, /*bResimulating*/ true) - ReplayedBefore;
+			const int32 Resimulated = ClientProbe->CountAccesses(EPredictedTransformTarget::Read, /*bResimulating*/ true) - ResimulatedBefore;
 			AddInfo(FString::Printf(TEXT("%.1f s of local motion from X %.1f: %d replayed reads of the target, %d falls%s, the copy now at %.1f"),
-				LocalSeconds, LocalMover.StartX, Replayed, LocalMover.Falls, *LocalMover.FallSummary, ClientRead->GetLocalFTransform().GetLocation().X));
-			TestTrue(FString::Printf(TEXT("resimulations replayed reads of the target during the %.1f s, got %d\n%s"), LocalSeconds, Replayed, *ClientProbe->Dump()), Replayed > 0);
+				LocalSeconds, LocalMover.StartX, Resimulated, LocalMover.Falls, *LocalMover.FallSummary, ClientRead->GetLocalFTransform().GetLocation().X));
+			TestTrue(FString::Printf(TEXT("resimulations replayed reads of the target during the %.1f s, got %d\n%s"), LocalSeconds, Resimulated, *ClientProbe->Dump()), Resimulated > 0);
 			TestEqual(FString::Printf(TEXT("the client's copy never fell below where its own code placed it: %d falls%s\n%s"), LocalMover.Falls, *LocalMover.FallSummary, *ClientProbe->Dump(60)), LocalMover.Falls, 0);
 		});
 
@@ -4910,14 +4907,14 @@ void FPredictedTransformAccessTests::Define()
 			}
 			TickForSeconds(RegistrationSeconds);
 			const int32 From = ClientProbe->Accesses.Num();
-			const int32 ReplayedBefore = ClientProbe->CountAccesses(EPredictedTransformTarget::UnreplicatedWrite, /*bResimulating*/ true);
+			const int32 ResimulatedBefore = ClientProbe->CountAccesses(EPredictedTransformTarget::UnreplicatedWrite, /*bResimulating*/ true);
 			ObserveForSeconds(ObservationSeconds);
 
 			int32 Steps = 0;
 			FString WrongSummary;
 			const int32 Wrong = CountForwardStepsOff(EPredictedTransformTarget::UnreplicatedWrite, From, WriteSpeedX, WriteStepTolerance, Steps, WrongSummary);
 			AddInfo(FString::Printf(TEXT("%d forward runs over %.1f s, %d off%s"), Steps, ObservationSeconds, Wrong, *WrongSummary));
-			TestTrue(FString::Printf(TEXT("the client replayed the write during the window\n%s"), *ClientProbe->Dump()), ClientProbe->CountAccesses(EPredictedTransformTarget::UnreplicatedWrite, /*bResimulating*/ true) > ReplayedBefore);
+			TestTrue(FString::Printf(TEXT("the client replayed the write during the window\n%s"), *ClientProbe->Dump()), ClientProbe->CountAccesses(EPredictedTransformTarget::UnreplicatedWrite, /*bResimulating*/ true) > ResimulatedBefore);
 			TestTrue(FString::Printf(TEXT("forward runs of writes were recorded over %.1f s, got %d"), ObservationSeconds, Steps), Steps >= 1);
 			TestEqual(FString::Printf(TEXT("every forward run advanced the unreplicated target by the motion of its own delta time, nothing more: %d of %d did not%s\n%s"), Wrong, Steps, *WrongSummary, *ClientProbe->Dump(120)), Wrong, 0);
 		});
@@ -4935,7 +4932,7 @@ void FPredictedTransformAccessTests::Define()
 			}
 			TickForSeconds(RegistrationSeconds);
 			const int32 From = ClientProbe->Accesses.Num();
-			const int32 ReplayedBefore = ClientProbe->CountAccesses(EPredictedTransformTarget::ScaleWrite, /*bResimulating*/ true);
+			const int32 ResimulatedBefore = ClientProbe->CountAccesses(EPredictedTransformTarget::ScaleWrite, /*bResimulating*/ true);
 			ObserveForSeconds(ObservationSeconds);
 
 			int32 Steps = 0;
@@ -4943,7 +4940,7 @@ void FPredictedTransformAccessTests::Define()
 			const int32 Wrong = CountForwardStepsOff(EPredictedTransformTarget::ScaleWrite, From, ScaleSpeed, ScaleStepTolerance, Steps, WrongSummary);
 			AddInfo(FString::Printf(TEXT("%d forward runs over %.1f s, %d off%s, the client's scale now %s"), Steps, ObservationSeconds, Wrong, *WrongSummary, *ClientScaleWrite->GetLocalFTransform().GetScale3D().ToString()));
 			TestTrue(FString::Printf(TEXT("the client tracks the scale write target\n%s"), *ClientProbe->Dump()), IsTrackedOnClient(ClientScaleWrite));
-			TestTrue(FString::Printf(TEXT("the client replayed the scale write during the window\n%s"), *ClientProbe->Dump()), ClientProbe->CountAccesses(EPredictedTransformTarget::ScaleWrite, /*bResimulating*/ true) > ReplayedBefore);
+			TestTrue(FString::Printf(TEXT("the client replayed the scale write during the window\n%s"), *ClientProbe->Dump()), ClientProbe->CountAccesses(EPredictedTransformTarget::ScaleWrite, /*bResimulating*/ true) > ResimulatedBefore);
 			TestTrue(FString::Printf(TEXT("forward runs of scale writes were recorded over %.1f s, got %d"), ObservationSeconds, Steps), Steps >= 1);
 			TestEqual(FString::Printf(TEXT("every forward run grew the target by the growth of its own delta time, nothing more: %d of %d did not%s\n%s"), Wrong, Steps, *WrongSummary, *ClientProbe->Dump(120)), Wrong, 0);
 		});
@@ -5129,10 +5126,6 @@ BEGIN_DEFINE_CADENCE_SPEC(FCollectedPickupTests, FTransformSpecBase, "Cadence.Sc
 			return false;
 		}
 		Fixture.CVars.SetInt(TEXT("cadence.Debug.Reports"), 1);
-		// Fixed Tick keyframes every tracked entity's transform to every client through Cadence's own channel.
-		// Here the hide must reach the client through the transform's own channels,
-		// the <predicts> payload and the Iris update the tests hold back.
-		Fixture.CVars.SetInt(TEXT("cadence.StateCache.EntityKeyframeFrames"), 0);
 		// The payload carries the transform of a handler's write,
 		// on by default and pinned since every test here relies on it.
 		Fixture.CVars.SetInt(TEXT("SceneGraph.Predicts.ReplicateTransformAlongPayload"), 1);
@@ -5543,7 +5536,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FCollectedPickupTests, FTransformSpecBase, "Cadence.Sc
 			return true;
 		}, MaxVarSeconds);
 		const int32 ClientHidesAtLanding = ClientProbe->CountAccesses(EPredictedTransformTarget::Collect, /*bResimulating*/ false);
-		const int32 ClientReplayedHidesAtLanding = ClientProbe->CountAccesses(EPredictedTransformTarget::Collect, /*bResimulating*/ true);
+		const int32 ClientResimulatedHidesAtLanding = ClientProbe->CountAccesses(EPredictedTransformTarget::Collect, /*bResimulating*/ true);
 		const double UpAtLanding = ClientPickupUp();
 		if (!TestTrue(FString::Printf(TEXT("the client's Collected followed within %.0f s of the server's collect\n%s"), MaxVarSeconds, *ClientProbe->Dump()), bClientCollected))
 		{
@@ -5617,7 +5610,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FCollectedPickupTests, FTransformSpecBase, "Cadence.Sc
 			}
 		}
 		AddInfo(FString::Printf(TEXT("the server collected %.2f s after the trigger, its pickup at Up %.0f; the client's Collected followed %.2f s later with its pickup at Up %.0f, having hidden it itself in %d forward and %d replayed runs by then; the var landed at lf %llu and the transform %s with it; %d of %d held-back ticks showed the pickup%s; Iris delivered the held transform %.2f s after its replication resumed: %s, the pickup hidden then: %s, %d transform reports after the resume; the pickup's var states the client judged:%s; its transforms:%s"),
-			CollectSeconds - StartSeconds, ServerUp, LandingSeconds - CollectSeconds, UpAtLanding, ClientHidesAtLanding, ClientReplayedHidesAtLanding, (unsigned long long)VarLandingFrame, bTransformLandedWithVar ? TEXT("landed") : TEXT("did not land"), VisibleTicks, HeldTicks, *VisibleSummary,
+			CollectSeconds - StartSeconds, ServerUp, LandingSeconds - CollectSeconds, UpAtLanding, ClientHidesAtLanding, ClientResimulatedHidesAtLanding, (unsigned long long)VarLandingFrame, bTransformLandedWithVar ? TEXT("landed") : TEXT("did not land"), VisibleTicks, HeldTicks, *VisibleSummary,
 			DeliverySeconds - ResumeSeconds, bIrisDelivered ? TEXT("yes") : TEXT("no"), bHiddenAfterResume ? TEXT("yes") : TEXT("no"), PickupTransformCorrections.Num() - TransformCorrectionsAtResume, *Corrections, *TransformCorrections));
 		// The payload carries the hide with the var (SceneGraph.Predicts.ReplicateTransformAlongPayload),
 		// so the two land in one slot and the restore is the server's state.
@@ -5873,148 +5866,6 @@ void FCollectedPickupTests::Define()
 			const bool bOlderRead = StateCache->ReadCapturedState(ClientPickupTransform, OlderFrame, Older);
 			TestTrue(FString::Printf(TEXT("the older copy landed in its own slot as history: X %.1f against %.0f"), bOlderRead ? Older.Summary.X.X : -1.0, HistoryX),
 				bOlderRead && FMath::IsNearlyEqual(Older.Summary.X.X, HistoryX, 1.0));
-		});
-
-		// A keyframe of a write lands it in the slot and applies nothing at the head.
-		// Iris's copy of the same write, under the same stamp, must still apply.
-		It("an Iris update behind a keyframe of the same write applies", [this]()
-		{
-			if (!SetUpWorlds())
-			{
-				return;
-			}
-			verse::transform_component* ServerPickupTransform = ServerPickup->GetComponentByType<verse::transform_component>();
-			UE::Net::Private::FNetPropertyConditionManager::Get().SetPropertyActive(ServerPickupTransform, LocalTransformRepIndex, false);
-			ServerPickupTransform->SetLocalFTransform(FTransform(FVector(MoveX, 0.0, 0.0)));
-			const IReplicatedMovementHandler* ServerHandler = Fixture.ServerContext.World->GetReplicatedMovementHandler();
-			const int32 MoveStamp = ServerHandler != nullptr ? ServerHandler->GetCurrentReplicatedServerFrame() : INDEX_NONE;
-			TickForSeconds(SettleAfterLandingSeconds);
-			if (!TestTrue(FString::Printf(TEXT("the held move did not reach the client: X %.1f"), ClientPickupX()), FMath::IsNearlyEqual(ClientPickupX(), 0.0, 1.0))
-				|| !TestTrue(FString::Printf(TEXT("the move carried a server frame stamp (%d)"), MoveStamp), MoveStamp > 1))
-			{
-				return;
-			}
-
-			UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(Fixture.ClientContext.World);
-			ENTITY_TEST_NOT_NULL(TEXT("the client has a Cadence state cache"), StateCache);
-			uint64 MoveFrame = 0;
-			if (!TestTrue(FString::Printf(TEXT("the move's stamp %d maps to a client frame"), MoveStamp), StateCache->MapServerFrameToLocal(MoveStamp, MoveFrame)))
-			{
-				return;
-			}
-			StateCache->ReceiveOwnerState(ClientPickupTransform, FVector(MoveX, 0.0, 0.0), FQuat::Identity, FVector::OneVector, MoveStamp);
-			FCadenceSourceState Keyframed;
-			const bool bKeyframeRead = StateCache->ReadCapturedState(ClientPickupTransform, MoveFrame, Keyframed);
-			if (!TestTrue(FString::Printf(TEXT("the keyframe landed in the move's slot: X %.1f"), bKeyframeRead ? Keyframed.Summary.X.X : -1.0), bKeyframeRead && FMath::IsNearlyEqual(Keyframed.Summary.X.X, MoveX, 1.0)))
-			{
-				return;
-			}
-			TestTrue(FString::Printf(TEXT("the keyframe applied nothing at the head: X %.1f"), ClientPickupX()), FMath::IsNearlyEqual(ClientPickupX(), 0.0, 1.0));
-
-			const int32 ReportsBeforeIris = PickupTransformCorrections.Num();
-			UE::Net::Private::FNetPropertyConditionManager::Get().SetPropertyActive(ServerPickupTransform, LocalTransformRepIndex, true);
-			const bool bApplied = TickUntilWithin([this]() { return FMath::IsNearlyEqual(ClientPickupX(), MoveX, 1.0); }, MaxLandingSeconds);
-			TestTrue(FString::Printf(TEXT("Iris's copy behind the keyframe moved the pickup: X %.1f against %.0f"), ClientPickupX(), MoveX), bApplied);
-			bool bRepeat = false;
-			for (int32 Index = ReportsBeforeIris; Index < PickupTransformCorrections.Num(); ++Index)
-			{
-				bRepeat |= PickupTransformCorrections[Index].Dropped == ECadenceDroppedArrival::Repeat;
-			}
-			TestTrue(TEXT("Iris's copy was reported as the repeat of the keyframe's landing"), bRepeat);
-		});
-
-		// A keyframe is a snapshot under the current frame, not a write:
-		// on a source nothing predicts it lands and applies nothing,
-		// so Iris's delayed update of the last write, under an older stamp, must still move the head.
-		It("an Iris update older than a keyframe that applied nothing still applies", [this]()
-		{
-			if (!SetUpWorlds())
-			{
-				return;
-			}
-			verse::transform_component* ServerPickupTransform = ServerPickup->GetComponentByType<verse::transform_component>();
-			UE::Net::Private::FNetPropertyConditionManager::Get().SetPropertyActive(ServerPickupTransform, LocalTransformRepIndex, false);
-			ServerPickupTransform->SetLocalFTransform(FTransform(FVector(MoveX, 0.0, 0.0)));
-			const IReplicatedMovementHandler* ServerHandler = Fixture.ServerContext.World->GetReplicatedMovementHandler();
-			const int32 MoveStamp = ServerHandler != nullptr ? ServerHandler->GetCurrentReplicatedServerFrame() : INDEX_NONE;
-			TickForSeconds(SettleAfterLandingSeconds);
-			const int32 KeyframeStamp = ServerHandler != nullptr ? ServerHandler->GetCurrentReplicatedServerFrame() : INDEX_NONE;
-			TickForSeconds(SettleAfterLandingSeconds);
-			if (!TestTrue(FString::Printf(TEXT("the held move did not reach the client: X %.1f"), ClientPickupX()), FMath::IsNearlyEqual(ClientPickupX(), 0.0, 1.0))
-				|| !TestTrue(FString::Printf(TEXT("the keyframe's stamp %d is newer than the move's %d"), KeyframeStamp, MoveStamp), MoveStamp > 1 && KeyframeStamp > MoveStamp))
-			{
-				return;
-			}
-
-			UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(Fixture.ClientContext.World);
-			ENTITY_TEST_NOT_NULL(TEXT("the client has a Cadence state cache"), StateCache);
-			uint64 KeyframeFrame = 0;
-			if (!TestTrue(FString::Printf(TEXT("the keyframe's stamp %d maps to a client frame"), KeyframeStamp), StateCache->MapServerFrameToLocal(KeyframeStamp, KeyframeFrame)))
-			{
-				return;
-			}
-			StateCache->ReceiveOwnerState(ClientPickupTransform, FVector(MoveX, 0.0, 0.0), FQuat::Identity, FVector::OneVector, KeyframeStamp);
-			FCadenceSourceState Keyframed;
-			const bool bKeyframeRead = StateCache->ReadCapturedState(ClientPickupTransform, KeyframeFrame, Keyframed);
-			if (!TestTrue(FString::Printf(TEXT("the keyframe landed in its slot: X %.1f"), bKeyframeRead ? Keyframed.Summary.X.X : -1.0), bKeyframeRead && FMath::IsNearlyEqual(Keyframed.Summary.X.X, MoveX, 1.0)))
-			{
-				return;
-			}
-			TestTrue(FString::Printf(TEXT("the keyframe applied nothing at the head: X %.1f"), ClientPickupX()), FMath::IsNearlyEqual(ClientPickupX(), 0.0, 1.0));
-
-			UE::Net::Private::FNetPropertyConditionManager::Get().SetPropertyActive(ServerPickupTransform, LocalTransformRepIndex, true);
-			const bool bApplied = TickUntilWithin([this]() { return FMath::IsNearlyEqual(ClientPickupX(), MoveX, 1.0); }, MaxLandingSeconds);
-			TestTrue(FString::Printf(TEXT("Iris's update under the older stamp %d moved the pickup: X %.1f against %.0f"), MoveStamp, ClientPickupX(), MoveX), bApplied);
-		});
-
-		// A keyframe landing in the write's own slot, a snapshot a few frames after the write:
-		// Iris's update of the write, older by frame, must still apply.
-		// Fixed Tick has one slot per frame, and a keyframe in the write's frame shares its stamp,
-		// the repeat case above, so this runs under Variable Tick alone.
-		It("an Iris update behind a keyframe in the same slot applies", [this]()
-		{
-			if (CadenceMode == UE::Cadence::Tests::ECadenceMode::FixedTick)
-			{
-				return;
-			}
-			if (!SetUpWorlds())
-			{
-				return;
-			}
-			verse::transform_component* ServerPickupTransform = ServerPickup->GetComponentByType<verse::transform_component>();
-			UE::Net::Private::FNetPropertyConditionManager::Get().SetPropertyActive(ServerPickupTransform, LocalTransformRepIndex, false);
-			ServerPickupTransform->SetLocalFTransform(FTransform(FVector(MoveX, 0.0, 0.0)));
-			const IReplicatedMovementHandler* ServerHandler = Fixture.ServerContext.World->GetReplicatedMovementHandler();
-			const int32 MoveStamp = ServerHandler != nullptr ? ServerHandler->GetCurrentReplicatedServerFrame() : INDEX_NONE;
-			TickForSeconds(SettleAfterLandingSeconds);
-			if (!TestTrue(FString::Printf(TEXT("the held move did not reach the client: X %.1f"), ClientPickupX()), FMath::IsNearlyEqual(ClientPickupX(), 0.0, 1.0))
-				|| !TestTrue(FString::Printf(TEXT("the move carried a server frame stamp (%d)"), MoveStamp), MoveStamp > 1))
-			{
-				return;
-			}
-
-			UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(Fixture.ClientContext.World);
-			ENTITY_TEST_NOT_NULL(TEXT("the client has a Cadence state cache"), StateCache);
-			const int32 KeyframeStamp = MoveStamp + 1;
-			uint64 MoveFrame = 0;
-			uint64 KeyframeFrame = 0;
-			if (!TestTrue(FString::Printf(TEXT("the move's stamp %d and the keyframe's %d map to one client frame"), MoveStamp, KeyframeStamp),
-				StateCache->MapServerFrameToLocal(MoveStamp, MoveFrame) && StateCache->MapServerFrameToLocal(KeyframeStamp, KeyframeFrame) && KeyframeFrame == MoveFrame))
-			{
-				return;
-			}
-			StateCache->ReceiveOwnerState(ClientPickupTransform, FVector(MoveX, 0.0, 0.0), FQuat::Identity, FVector::OneVector, KeyframeStamp);
-			FCadenceSourceState Keyframed;
-			const bool bKeyframeRead = StateCache->ReadCapturedState(ClientPickupTransform, MoveFrame, Keyframed);
-			if (!TestTrue(FString::Printf(TEXT("the keyframe landed in the slot: X %.1f"), bKeyframeRead ? Keyframed.Summary.X.X : -1.0), bKeyframeRead && FMath::IsNearlyEqual(Keyframed.Summary.X.X, MoveX, 1.0)))
-			{
-				return;
-			}
-			TestTrue(FString::Printf(TEXT("the keyframe applied nothing at the head: X %.1f"), ClientPickupX()), FMath::IsNearlyEqual(ClientPickupX(), 0.0, 1.0));
-
-			UE::Net::Private::FNetPropertyConditionManager::Get().SetPropertyActive(ServerPickupTransform, LocalTransformRepIndex, true);
-			const bool bApplied = TickUntilWithin([this]() { return FMath::IsNearlyEqual(ClientPickupX(), MoveX, 1.0); }, MaxLandingSeconds);
-			TestTrue(FString::Printf(TEXT("Iris's update under stamp %d, behind the keyframe in its slot, moved the pickup: X %.1f against %.0f"), MoveStamp, ClientPickupX(), MoveX), bApplied);
 		});
 
 		// The event's handler hides the pickup and marks the transform for the frame's payload.

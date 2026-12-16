@@ -123,14 +123,13 @@ BEGIN_DEFINE_CADENCE_SPEC(FHitchRecoveryTest, UE::Cadence::Tests::FSpecBase, "Ca
 		}
 		Fixture.CVars.SetInt(TEXT("Verse.Predicts.Enabled"), 1);
 		Fixture.CVars.SetInt(TEXT("cadence.Debug.Reports"), 1);
-		Fixture.CVars.SetInt(TEXT("cadence.StateCache.EntityKeyframeFrames"), 0);
 		Fixture.CVars.SetString(TEXT("p.AsyncPhysicsBlockMode"), BlockMode);
 		Fixture.CVars.SetString(TEXT("p.MaxPhysicsStepsPerGameTick"), MaxSteps);
 		/** CADENCE_HITCH_DIAG in the environment: every arrival and resim of every world in the log. */
 		if (!FPlatformMisc::GetEnvironmentVariable(TEXT("CADENCE_HITCH_DIAG")).IsEmpty())
 		{
-			Fixture.CVars.SetInt(TEXT("cadence.StateCache.Debug.Log"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.GTResim.Debug.Log"), 1);
+			Fixture.CVars.SetInt(TEXT("cadence.Debug.LogStateCache"), 1);
+			Fixture.CVars.SetInt(TEXT("cadence.Debug.LogGTResim"), 1);
 		}
 		Fixture.LagFrames = LagFrames;
 		Fixture.FrameTimes.Reset(Mode);

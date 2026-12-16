@@ -442,7 +442,7 @@ void FCadenceEntityTransformStateSource::HandlePhaseHandlersBegin(ETickingGroup 
 	}
 	else if (UCadenceSubsystem::IsResimulatingFrame(World))
 	{
-		PoseReplayedPhase(Phase);
+		PoseResimulatedPhase(Phase);
 	}
 	else
 	{
@@ -482,14 +482,14 @@ void FCadenceEntityTransformStateSource::HandlePhaseHandlersEnd(ETickingGroup Ph
 }
 
 // Frame F's phase poses sit in slot F + 1, the slot its capture wrote. A phase with no pose of its own keeps the latest earlier one; the frame's start came from slot F.
-void FCadenceEntityTransformStateSource::PoseReplayedPhase(ETickingGroup Phase) const
+void FCadenceEntityTransformStateSource::PoseResimulatedPhase(ETickingGroup Phase) const
 {
 	const verse::transform_component* TransformComponent = Transform.Get();
 	const UWorld* World = TransformComponent->GetWorld();
 	const uint64 Frame = UCadenceSubsystem::GetCadenceFrameNumber(World);
 	/** A part that ends at a server's instant reads the pose at that instant, between the captures either side of it, as the partial step's handlers do; the part that ends the step reads the phase's. */
 	const UCadenceSubsystem* Cadence = World->GetSubsystem<UCadenceSubsystem>();
-	const double PartEndInstant = (Cadence != nullptr) ? Cadence->GetReplayedPartEndInstant() : -1.0;
+	const double PartEndInstant = (Cadence != nullptr) ? Cadence->GetResimulatedPartEndInstant() : -1.0;
 	const UCadenceStateCacheSubsystem* PartStateCache = (PartEndInstant >= 0.0) ? UCadenceStateCacheSubsystem::GetActiveFor(World) : nullptr;
 	const double StepSeconds = UCadenceSubsystem::GetPhysicsStepSeconds(World);
 	if (PartStateCache != nullptr && StepSeconds > 0.0)
@@ -528,7 +528,7 @@ void FCadenceEntityTransformStateSource::PoseReplayedPhase(ETickingGroup Phase) 
 			return;
 		}
 	}
-	if (!Movement->ReplayedFrame.IsSet() || *Movement->ReplayedFrame != Frame)
+	if (!Movement->ResimulatedFrame.IsSet() || *Movement->ResimulatedFrame != Frame)
 	{
 		TArray<uint8> Bytes;
 		const UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(World);
@@ -536,12 +536,12 @@ void FCadenceEntityTransformStateSource::PoseReplayedPhase(ETickingGroup Phase) 
 		{
 			Bytes.Reset();
 		}
-		Movement->ReplayedSlot.Read(Bytes);
-		Movement->ReplayedFrame = Frame;
+		Movement->ResimulatedSlot.Read(Bytes);
+		Movement->ResimulatedFrame = Frame;
 	}
 
 	const FMovementPose* Pose = nullptr;
-	for (const FMovementPose& Candidate : Movement->ReplayedSlot.PhasePoses)
+	for (const FMovementPose& Candidate : Movement->ResimulatedSlot.PhasePoses)
 	{
 		if (Candidate.Phase > Phase)
 		{
@@ -563,7 +563,7 @@ bool FCadenceEntityTransformStateSource::PosePartialStep() const
 	const UCadenceSubsystem* Cadence = World->GetSubsystem<UCadenceSubsystem>();
 	const UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(World);
 	const double StepSeconds = UCadenceSubsystem::GetPhysicsStepSeconds(World);
-	const int64 EndStamp = Cadence->GetReplayedFrameStamp();
+	const int64 EndStamp = Cadence->GetResimulatedFrameStamp();
 	if (StateCache == nullptr || StepSeconds <= 0.0 || EndStamp == INDEX_NONE)
 	{
 		return false;
@@ -640,7 +640,7 @@ void FCadenceEntityTransformStateSource::HandleCorrectionApplied(const FCadenceC
 	{
 		return;
 	}
-	Movement->ReplayedFrame.Reset();
+	Movement->ResimulatedFrame.Reset();
 
 	struct FMoveShift
 	{

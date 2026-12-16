@@ -310,14 +310,14 @@ void FPredictsTickEventsTest::Define()
 			const bool bForwardTwice = ClientProbe->RunsPerFrameEqual(EPredictsTickKind::Predicts, false, DoubledFrom, 2, ForwardFrames);
 			TestTrue(FString::Printf(TEXT("exactly two forward runs on every frame since the second registration arrived (%d of %d frames)\n%s"), ForwardFrames, FramesAdvanced, *ClientProbe->Dump()), bForwardTwice && ForwardFrames == FramesAdvanced && FramesAdvanced > 0);
 			// Fixed Tick resimulates on corrections rather than every frame, so a replay past DoubledFrom may take longer than the 60 ticks.
-			int32 ReplayedFrames = 0;
-			Fixture.TickUntil([this, DoubledFrom, &ReplayedFrames]()
+			int32 ResimulatedFrames = 0;
+			Fixture.TickUntil([this, DoubledFrom, &ResimulatedFrames]()
 			{
-				ClientProbe->ReplayedRunsPerReplayEqual(EPredictsTickKind::Predicts, EPredictsTickKind::Heartbeat, DoubledFrom, 2, ReplayedFrames);
-				return ReplayedFrames > 0;
+				ClientProbe->ResimulatedRunsPerResimEqual(EPredictsTickKind::Predicts, EPredictsTickKind::Heartbeat, DoubledFrom, 2, ResimulatedFrames);
+				return ResimulatedFrames > 0;
 			}, 300);
-			const bool bReplayedTwice = ClientProbe->ReplayedRunsPerReplayEqual(EPredictsTickKind::Predicts, EPredictsTickKind::Heartbeat, DoubledFrom, 2, ReplayedFrames);
-			TestTrue(FString::Printf(TEXT("two runs per replay of every frame since then, the heartbeat counting the replays (%d frames)\n%s"), ReplayedFrames, *ClientProbe->Dump()), bReplayedTwice && ReplayedFrames > 0);
+			const bool bResimulatedTwice = ClientProbe->ResimulatedRunsPerResimEqual(EPredictsTickKind::Predicts, EPredictsTickKind::Heartbeat, DoubledFrom, 2, ResimulatedFrames);
+			TestTrue(FString::Printf(TEXT("two runs per replay of every frame since then, the heartbeat counting the replays (%d frames)\n%s"), ResimulatedFrames, *ClientProbe->Dump()), bResimulatedTwice && ResimulatedFrames > 0);
 
 			// The server cancels the second registration alone:
 			// the client drops to one run per frame, the first registration untouched.
@@ -334,14 +334,14 @@ void FPredictsTickEventsTest::Define()
 			ForwardFrames = 0;
 			const bool bForwardOnce = ClientProbe->RunsPerFrameEqual(EPredictsTickKind::Predicts, false, SingledFrom, 1, ForwardFrames);
 			TestTrue(FString::Printf(TEXT("exactly one forward run on every frame since the cancel arrived (%d of %d frames)\n%s"), ForwardFrames, FramesAdvanced, *ClientProbe->Dump()), bForwardOnce && ForwardFrames == FramesAdvanced && FramesAdvanced > 0);
-			ReplayedFrames = 0;
-			Fixture.TickUntil([this, SingledFrom, &ReplayedFrames]()
+			ResimulatedFrames = 0;
+			Fixture.TickUntil([this, SingledFrom, &ResimulatedFrames]()
 			{
-				ClientProbe->ReplayedRunsPerReplayEqual(EPredictsTickKind::Predicts, EPredictsTickKind::Heartbeat, SingledFrom, 1, ReplayedFrames);
-				return ReplayedFrames > 0;
+				ClientProbe->ResimulatedRunsPerResimEqual(EPredictsTickKind::Predicts, EPredictsTickKind::Heartbeat, SingledFrom, 1, ResimulatedFrames);
+				return ResimulatedFrames > 0;
 			}, 300);
-			const bool bReplayedOnce = ClientProbe->ReplayedRunsPerReplayEqual(EPredictsTickKind::Predicts, EPredictsTickKind::Heartbeat, SingledFrom, 1, ReplayedFrames);
-			TestTrue(FString::Printf(TEXT("one run per replay of every frame since then, the heartbeat counting the replays (%d frames)\n%s"), ReplayedFrames, *ClientProbe->Dump()), bReplayedOnce && ReplayedFrames > 0);
+			const bool bResimulatedOnce = ClientProbe->ResimulatedRunsPerResimEqual(EPredictsTickKind::Predicts, EPredictsTickKind::Heartbeat, SingledFrom, 1, ResimulatedFrames);
+			TestTrue(FString::Printf(TEXT("one run per replay of every frame since then, the heartbeat counting the replays (%d frames)\n%s"), ResimulatedFrames, *ClientProbe->Dump()), bResimulatedOnce && ResimulatedFrames > 0);
 		});
 
 		// A plain Verse object the probe creates, no native class and no entity, subscribes its own <predicts> handler:

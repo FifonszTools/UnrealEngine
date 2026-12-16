@@ -84,9 +84,6 @@ namespace UE::Cadence::Tests
 		/** Appends the tracked objects, in creation order. */
 		void GetObjects(TArray<UObject*>& OutObjects) const;
 
-		/** Asked before every step, forward or resimulated: true leaves the objects where they stand, as a handler call the predicts circuit breaker skips leaves its object. Cleared by Destroy. */
-		TFunction<bool()> ShouldSkipStep;
-
 		int32 Num() const
 		{
 			return Objects.Num();

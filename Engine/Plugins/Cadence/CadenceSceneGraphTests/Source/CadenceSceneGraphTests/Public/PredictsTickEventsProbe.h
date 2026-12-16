@@ -50,7 +50,7 @@ public:
 	// True when, on every replayed frame at or past FromFrame, Kind ran Expected times per replay of that frame,
 	// the replays counted by the runs of Reference, a handler registered once.
 	// OutFramesChecked counts those frames.
-	bool ReplayedRunsPerReplayEqual(EPredictsTickKind Kind, EPredictsTickKind Reference, uint64 FromFrame, int32 Expected, int32& OutFramesChecked) const;
+	bool ResimulatedRunsPerResimEqual(EPredictsTickKind Kind, EPredictsTickKind Reference, uint64 FromFrame, int32 Expected, int32& OutFramesChecked) const;
 
 	// True when every resimulated run of Kind is at a frame Kind ran forward.
 	bool ResimulatedRunsAreForwardFrames(EPredictsTickKind Kind) const;

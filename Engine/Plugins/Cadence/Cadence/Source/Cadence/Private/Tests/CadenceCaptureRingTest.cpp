@@ -96,7 +96,7 @@ bool FCadenceCaptureRingTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("empty holds nothing"), Ring.HasAny());
 	}
 
-	/** The boundary searches a coalesced group ends its step at: the first landing after a frame (the group ends before it) and the last one (the group that folds over landings ends at it). */
+	/** The boundary searches a coalesced group ends its step at: the first landing after a frame (the group ends before it). */
 	{
 		constexpr uint64 None = TNumericLimits<uint64>::Max();
 		FCadenceCaptureRing Ring;
@@ -108,22 +108,12 @@ bool FCadenceCaptureRingTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("frame 13 lands"), Ring.CommitBoundary(13));
 		TestTrue(TEXT("frame 17 lands"), Ring.CommitBoundary(17));
 		TestEqual(TEXT("the first boundary after 10 up to 20 is 13"), Ring.FirstBoundaryFrameAfter(10, 20), static_cast<uint64>(13));
-		TestEqual(TEXT("the last boundary after 10 up to 20 is 17"), Ring.LastBoundaryFrameAfter(10, 20), static_cast<uint64>(17));
-		TestEqual(TEXT("the last boundary after 10 up to 16 is 13"), Ring.LastBoundaryFrameAfter(10, 16), static_cast<uint64>(13));
-		TestEqual(TEXT("the range end counts: the last boundary after 10 up to 13 is 13"), Ring.LastBoundaryFrameAfter(10, 13), static_cast<uint64>(13));
-		TestEqual(TEXT("the range start does not: after 13 up to 16 there is none"), Ring.LastBoundaryFrameAfter(13, 16), None);
-		TestEqual(TEXT("after 13 up to 20 the last is 17"), Ring.LastBoundaryFrameAfter(13, 20), static_cast<uint64>(17));
-		TestEqual(TEXT("and the first is 17 as well"), Ring.FirstBoundaryFrameAfter(13, 20), static_cast<uint64>(17));
-		TestEqual(TEXT("after 17 there is none"), Ring.LastBoundaryFrameAfter(17, 20), None);
-		TestEqual(TEXT("an empty range holds none"), Ring.LastBoundaryFrameAfter(12, 12), None);
-		TestEqual(TEXT("a range past the newest frame finds the last held"), Ring.LastBoundaryFrameAfter(10, 99), static_cast<uint64>(17));
-		TestEqual(TEXT("a range before the oldest frame finds nothing"), Ring.LastBoundaryFrameAfter(1, 9), None);
+		TestEqual(TEXT("the range start does not count: the first boundary after 13 up to 20 is 17"), Ring.FirstBoundaryFrameAfter(13, 20), static_cast<uint64>(17));
 		TestEqual(TEXT("no timeout boundary yet"), Ring.FirstTimeoutBoundaryFrameAfter(10, 20), None);
 		TestTrue(TEXT("a timeout correction lands at 15"), Ring.CommitTimeoutBoundary(15));
 		TestEqual(TEXT("the first timeout boundary after 10 is 15"), Ring.FirstTimeoutBoundaryFrameAfter(10, 20), static_cast<uint64>(15));
 		TestEqual(TEXT("and none after 15"), Ring.FirstTimeoutBoundaryFrameAfter(15, 20), None);
 		TestEqual(TEXT("a timeout boundary is a resim boundary too"), Ring.FirstBoundaryFrameAfter(13, 20), static_cast<uint64>(15));
-		TestEqual(TEXT("the last boundary is still 17"), Ring.LastBoundaryFrameAfter(10, 20), static_cast<uint64>(17));
 	}
 	return true;
 }

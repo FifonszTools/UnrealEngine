@@ -86,8 +86,6 @@ bool FCadenceInputStateStampSpec::SetUpWorlds()
 
 	/** Per-part raises at the stamped instant, whatever the machine's config says. */
 	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-	Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
-	Fixture.CVars.SetInt(TEXT("cadence.Input.HoldOwnerInputToInstant"), 1);
 	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 0);
 	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepDrainToStamp"), 1);
 	Fixture.Tick(30);

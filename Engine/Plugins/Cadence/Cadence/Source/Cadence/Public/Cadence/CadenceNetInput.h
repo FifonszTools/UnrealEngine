@@ -218,9 +218,5 @@ struct FCadenceInputNetStats
 	uint64 FanOutBatchesReceived = 0;
 	uint64 FanOutEntriesReceived = 0;
 
-	/** Payload bytes measured with a scratch writer (cadence.Input.MeasureBandwidth); excludes RPC and bunch headers. */
-	uint64 PayloadBytesSent = 0;
-	uint64 FanOutPayloadBytesSent = 0;
-
 	CADENCE_API FString ToString() const;
 };

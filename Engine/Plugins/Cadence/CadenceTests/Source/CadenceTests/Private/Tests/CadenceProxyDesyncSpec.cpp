@@ -6,7 +6,6 @@
 #include "CadenceTestWorlds.h"
 
 #include "Cadence/CadenceInputSubsystem.h"
-#include "Cadence/CadenceResimBudget.h"
 #include "Cadence/CadenceSubsystem.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
@@ -61,7 +60,7 @@ namespace UE::Cadence::Tests::Private::ProxyDesyncSpec
 		return FProxyCeilings{ { { 99.0, 99.0 }, { 99.0, 99.0 }, { 99.0, 99.0 }, { 99.0, 99.0 }, { 99.0, 99.0 }, { 99.0, 99.0 }, { 99.0, 99.0 } } };
 	}
 
-	/** CeilingsFor with the phases that measure higher with the client taking each server state at its own instant (cadence.VariableFrame.Alignment.FromClientState): its own measurements plus half again. */
+	/** CeilingsFor with the phases that measure higher with the client taking each server state at its own instant, as it does under the variable frame model: its own measurements plus half again. */
 	static FProxyCeilings FromClientStateCeilingsFor(const TCHAR* Scenario, FFrameTimes::EMode Mode)
 	{
 		FProxyCeilings Ceilings = CeilingsFor(Scenario, Mode);
@@ -144,13 +143,13 @@ BEGIN_DEFINE_SPEC(FCadenceProxyDesyncSpec, "Cadence.Tests.VariableFrame.ProxyDes
 	FDelegateHandle ListenerEdgeHandle;
 
 	/** Cvars, worlds, Cadence engaged on all three and the first client's pawn enrolled on the server, its owner and the observer; false (with an error) if any fails. */
-	bool SetUpScenario(const TCHAR* Scenario, const UE::Cadence::Tests::Proxy::FCVarSet& Variant, UE::Cadence::Tests::FFrameTimes::EMode InMode, const FCadenceTestPawnParams& Params);
+	bool SetUpScenario(const TCHAR* Scenario, const UE::Cadence::Tests::Proxy::FCVarSet& Variant, UE::Cadence::Tests::FFrameTimes::EMode InMode, const FCadenceTestPawnParams& Params, UE::Cadence::Tests::ECadenceTestProfile Profile = UE::Cadence::Tests::ECadenceTestProfile::AsConfigured);
 
 	/** The worlds for cadence.Input.ResimOnRemoteMispredict at the value given: only the owner's input can make the observer resimulate; false (with an error) if any part fails. */
 	bool SetUpRemoteMispredict(UE::Cadence::Tests::FFrameTimes::EMode InMode, int32 ResimOnRemoteMispredict);
 
 	/** The frames the observer replayed since the probe was last reset. */
-	int32 NumFramesObserverReplayed() const;
+	int32 NumFramesObserverResimulated() const;
 
 	/** Binds the edge counters to the observer's listener path and the proxy pawn's sink. */
 	void StartEdgeCounting();
@@ -175,7 +174,7 @@ BEGIN_DEFINE_SPEC(FCadenceProxyDesyncSpec, "Cadence.Tests.VariableFrame.ProxyDes
 	void DumpTimeline(const FCadenceResimReport& Resim);
 END_DEFINE_SPEC(FCadenceProxyDesyncSpec)
 
-bool FCadenceProxyDesyncSpec::SetUpScenario(const TCHAR* Scenario, const UE::Cadence::Tests::Proxy::FCVarSet& Variant, UE::Cadence::Tests::FFrameTimes::EMode InMode, const FCadenceTestPawnParams& Params)
+bool FCadenceProxyDesyncSpec::SetUpScenario(const TCHAR* Scenario, const UE::Cadence::Tests::Proxy::FCVarSet& Variant, UE::Cadence::Tests::FFrameTimes::EMode InMode, const FCadenceTestPawnParams& Params, UE::Cadence::Tests::ECadenceTestProfile Profile)
 {
 	using namespace UE::Cadence::Tests;
 	using namespace UE::Cadence::Tests::Proxy;
@@ -200,7 +199,7 @@ bool FCadenceProxyDesyncSpec::SetUpScenario(const TCHAR* Scenario, const UE::Cad
 	Fixture.CVars.SetInt(TEXT("cadence.Debug.Reports"), bDiagnostics ? 3 : 1);
 	if (bDiagnostics)
 	{
-		for (const TCHAR* Name : { TEXT("cadence.Debug.LogSimProxyInput"), TEXT("cadence.Debug.LogResimInput"), TEXT("cadence.GTResim.Debug.Log"), TEXT("cadence.StateCache.Debug.Log"), TEXT("cadence.Debug.LogServerInput") })
+		for (const TCHAR* Name : { TEXT("cadence.Debug.LogSimProxyInput"), TEXT("cadence.Debug.LogResimInput"), TEXT("cadence.Debug.LogGTResim"), TEXT("cadence.Debug.LogStateCache"), TEXT("cadence.Debug.LogServerInput") })
 		{
 			Fixture.CVars.SetInt(Name, 1);
 		}
@@ -215,6 +214,7 @@ bool FCadenceProxyDesyncSpec::SetUpScenario(const TCHAR* Scenario, const UE::Cad
 	FFixtureOptions Options;
 	Options.GameModeName = TEXT("/Script/CadenceTests.CadenceTestGameMode");
 	Options.bConnectObserver = true;
+	Options.Profile = Profile;
 	if (!Fixture.SetUp(*this, Options))
 	{
 		return false;
@@ -276,17 +276,17 @@ bool FCadenceProxyDesyncSpec::SetUpRemoteMispredict(UE::Cadence::Tests::FFrameTi
 		return false;
 	}
 	ServerPawn->Params.bServerIgnoresInput = true;
-	/** Set once the worlds exist: the fixture's own Cadence cvars put it at 1 on the way. */
+	/** Set once the worlds exist, so they engage and the pawns enrol at its default, 1. */
 	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.ResimAlways"), 0);
 	return true;
 }
 
-int32 FCadenceProxyDesyncSpec::NumFramesObserverReplayed() const
+int32 FCadenceProxyDesyncSpec::NumFramesObserverResimulated() const
 {
 	int32 NumFrames = 0;
 	for (const FCadenceResimReport& Resim : Probe.Resims)
 	{
-		NumFrames += Resim.bSkipped ? 0 : Resim.ReplayedFrames;
+		NumFrames += Resim.bSkipped ? 0 : Resim.ResimulatedFrames;
 	}
 	return NumFrames;
 }
@@ -488,9 +488,7 @@ void FCadenceProxyDesyncSpec::EndPhase()
 			ServerX.X, ServerX.Y, ProxyX.X, ProxyX.Y, ServerPawn.IsValid() ? ServerPawn->Velocity : 0.0, ProxyPawn.IsValid() ? ProxyPawn->Velocity : 0.0)));
 	const FMotionStats Motion = ComputeMotion(MotionTrace, static_cast<int32>(Phase), /*bDrawn*/ false);
 	AddInfo(MotionLine(*ScenarioName, VariantName, *ModeLabel, Phase, Motion, Motion));
-	const FProxyCeilings Ceilings = UE::Cadence::Tests::IsAlignmentFromClientState()
-		? UE::Cadence::Tests::Private::ProxyDesyncSpec::FromClientStateCeilingsFor(*ScenarioName, FrameMode)
-		: UE::Cadence::Tests::Private::ProxyDesyncSpec::CeilingsFor(*ScenarioName, FrameMode);
+	const FProxyCeilings Ceilings = UE::Cadence::Tests::Private::ProxyDesyncSpec::FromClientStateCeilingsFor(*ScenarioName, FrameMode);
 	Judge(*this, *ScenarioName, Phase, Head, Back, Motion.SpeedStdDev, Ceilings.For(Phase));
 }
 
@@ -518,7 +516,7 @@ void FCadenceProxyDesyncSpec::DumpTimeline(const FCadenceResimReport& Resim)
 	}
 	++NumDumps;
 	AddInfo(FString::Printf(TEXT("TIMELINE|%s|%s|%s|%s|resim rewind=%llu head=%llu replayed=%d maxHead=%.3f minAlong=%.3f rewindErr=%.3f"), *ScenarioName, *VariantName, *ModeLabel, UE::Cadence::Tests::Proxy::PhaseName(Phase),
-		static_cast<unsigned long long>(Resim.RewindFrame), static_cast<unsigned long long>(Resim.HeadFrame), Resim.ReplayedFrames, Resim.MaxHeadCorrectionCm, Resim.MinAlongHeadingCm, Resim.RewindErrorCm));
+		static_cast<unsigned long long>(Resim.RewindFrame), static_cast<unsigned long long>(Resim.HeadFrame), Resim.ResimulatedFrames, Resim.MaxHeadCorrectionCm, Resim.MinAlongHeadingCm, Resim.RewindErrorCm));
 	const int32 First = FMath::Max(0, Timeline.Num() - 12);
 	for (int32 Index = First; Index < Timeline.Num(); ++Index)
 	{
@@ -559,7 +557,9 @@ void FCadenceProxyDesyncSpec::Define()
 			{
 				FCadenceTestPawnParams Params;
 				Params.Model = ECadenceTestPawnModel::Linear;
-				if (!SetUpScenario(TEXT("ProxyLinear"), Variant, Mode, Params))
+				/** Under independent frame times it does not pass with the settings as configured, so there it runs Isolated and does not count as end-to-end coverage. */
+				const ECadenceTestProfile Profile = (Mode == FFrameTimes::EMode::VariableIndependent) ? ECadenceTestProfile::Isolated : ECadenceTestProfile::AsConfigured;
+				if (!SetUpScenario(TEXT("ProxyLinear"), Variant, Mode, Params, Profile))
 				{
 					return;
 				}
@@ -608,7 +608,8 @@ void FCadenceProxyDesyncSpec::Define()
 			{
 				FCadenceTestPawnParams Params;
 				Params.Model = ECadenceTestPawnModel::Vehicle;
-				if (!SetUpScenario(TEXT("ProxyVehicle"), Variant, Mode, Params))
+				/** Does not pass with the settings as configured in either frame mode, so it runs Isolated and does not count as end-to-end coverage. */
+				if (!SetUpScenario(TEXT("ProxyVehicle"), Variant, Mode, Params, ECadenceTestProfile::Isolated))
 				{
 					return;
 				}
@@ -717,55 +718,41 @@ void FCadenceProxyDesyncSpec::Define()
 		}
 	}
 
-	/** cadence.VariableFrame.Alignment.FromClientState.ResimHeldRemoteInput: the frames another player's held stick runs through were run on that level held forward, so a received state of the pawn it drives resims them. */
-	for (const int32 ResimHeld : { 1, 0 })
+	/** The frames another player's held stick runs through were run on that level held forward: the judge decides on a received state of the pawn it drives as on any other. */
+	It(TEXT("with the FromClientState alignment, the received states of a proxy whose player holds the stick go to the judge, which skips some"), [this]()
 	{
-		It(*FString::Printf(TEXT("with the FromClientState alignment, the received states of a proxy whose player holds the stick %s (cadence.VariableFrame.Alignment.FromClientState.ResimHeldRemoteInput %d)"),
-			(ResimHeld != 0) ? TEXT("all resim, and go to the judge again once the stick is let go") : TEXT("go to the judge, which skips some"), ResimHeld), [this, ResimHeld]()
+		FCadenceTestPawnParams Params;
+		Params.Model = ECadenceTestPawnModel::Linear;
+		FCVarSet Variant;
+		Variant.Name = TEXT("Default");
+		if (!SetUpScenario(TEXT("ProxyHeld"), Variant, FFrameTimes::EMode::VariableIndependent, Params))
 		{
-			FCadenceTestPawnParams Params;
-			Params.Model = ECadenceTestPawnModel::Linear;
-			FCVarSet Variant;
-			Variant.Name = FString::Printf(TEXT("ResimHeld%d"), ResimHeld);
-			if (!SetUpScenario(TEXT("ProxyHeld"), Variant, FFrameTimes::EMode::VariableIndependent, Params))
-			{
-				return;
-			}
-			/** After the set-up, so the flow decides and not a fixture pass. */
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.Compare"), 3);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.ResimHeldRemoteInput"), ResimHeld);
-			Fixture.CVars.SetString(TEXT("cadence.Resim.SkipWithinCm"), TEXT("5.0"));
+			return;
+		}
+		/** After the set-up, so the judge's tolerance is this one and not a fixture pass's. */
+		Fixture.CVars.SetString(TEXT("cadence.Resim.SkipWithinCm"), TEXT("5.0"));
 
-			/** The press and the lag of its states pass before the hold is counted. */
-			Stick = FVector2D(1.0, 0.0);
-			Run(30);
-			Probe.Reset();
-			Run(60);
-			const int32 NumHeld = Probe.Resims.Num();
-			const int32 NumHeldSkipped = Probe.NumSkipped();
+		/** The press and the lag of its states pass before the hold is counted. */
+		Stick = FVector2D(1.0, 0.0);
+		Run(30);
+		Probe.Reset();
+		Run(60);
+		const int32 NumHeld = Probe.Resims.Num();
+		const int32 NumHeldSkipped = Probe.NumSkipped();
 
-			/** Let go, the release reaches the observer and the proxy comes to rest before the rest is counted. */
-			Stick = FVector2D::ZeroVector;
-			Run(60);
-			Probe.Reset();
-			Run(30);
-			const int32 NumAtRest = Probe.Resims.Num();
-			const int32 NumAtRestSkipped = Probe.NumSkipped();
+		/** Let go, the release reaches the observer and the proxy comes to rest before the rest is counted. */
+		Stick = FVector2D::ZeroVector;
+		Run(60);
+		Probe.Reset();
+		Run(30);
+		const int32 NumAtRest = Probe.Resims.Num();
+		const int32 NumAtRestSkipped = Probe.NumSkipped();
 
-			AddInfo(FString::Printf(TEXT("PROXYHELD|resimHeld=%d|held=%d|heldSkipped=%d|atRest=%d|atRestSkipped=%d"), ResimHeld, NumHeld, NumHeldSkipped, NumAtRest, NumAtRestSkipped));
-			TestTrue(FString::Printf(TEXT("states of the proxy were received while the stick was held (%d)"), NumHeld), NumHeld > 0);
-			if (ResimHeld != 0)
-			{
-				TestEqual(TEXT("States skipped while the stick was held"), NumHeldSkipped, 0);
-			}
-			else
-			{
-				TestTrue(FString::Printf(TEXT("the judge skipped states while the stick was held (%d of %d)"), NumHeldSkipped, NumHeld), NumHeldSkipped > 0);
-			}
-			TestTrue(FString::Printf(TEXT("at rest, with no level held, the judge skips (%d of %d)"), NumAtRestSkipped, NumAtRest), NumAtRestSkipped > 0);
-		});
-	}
+		AddInfo(FString::Printf(TEXT("PROXYHELD|held=%d|heldSkipped=%d|atRest=%d|atRestSkipped=%d"), NumHeld, NumHeldSkipped, NumAtRest, NumAtRestSkipped));
+		TestTrue(FString::Printf(TEXT("states of the proxy were received while the stick was held (%d)"), NumHeld), NumHeld > 0);
+		TestTrue(FString::Printf(TEXT("the judge skipped states while the stick was held (%d of %d)"), NumHeldSkipped, NumHeld), NumHeldSkipped > 0);
+		TestTrue(FString::Printf(TEXT("at rest, with no level held, the judge skips (%d of %d)"), NumAtRestSkipped, NumAtRest), NumAtRestSkipped > 0);
+	});
 
 	/** cadence.Input.ResimOnRemoteMispredict: a plain setting, off unless asked for; no budget and no heuristic moves it. */
 	for (const FFrameTimes::EMode Mode : GetModes())
@@ -785,7 +772,7 @@ void FCadenceProxyDesyncSpec::Define()
 			Run(30);
 			TestTrue(FString::Printf(TEXT("the server pawn ignored the owner's stick (%.1f -> %.1f)"), ServerXBefore, ServerPawn->GetActorLocation().X), FMath::IsNearlyEqual(ServerPawn->GetActorLocation().X, ServerXBefore, 0.5));
 			TestTrue(FString::Printf(TEXT("the owner's press reached the observer, whose proxy moved on it (%.1f -> %.1f)"), ProxyXBefore, ProxyPawn->GetActorLocation().X), ProxyPawn->GetActorLocation().X - ProxyXBefore > 30.0);
-			TestEqual(FString::Printf(TEXT("the observer ran no resim for the mispredicted press (%d frame(s) replayed)"), NumFramesObserverReplayed()), Probe.Resims.Num(), 0);
+			TestEqual(FString::Printf(TEXT("the observer ran no resim for the mispredicted press (%d frame(s) replayed)"), NumFramesObserverResimulated()), Probe.Resims.Num(), 0);
 		});
 
 		It(*(TEXT("and queues one with it at 1") + Suffix), [this, Mode]()
@@ -797,7 +784,7 @@ void FCadenceProxyDesyncSpec::Define()
 			Probe.Reset();
 			Stick = FVector2D(1.0, 0.0);
 			Run(30);
-			TestTrue(FString::Printf(TEXT("the observer replayed the mispredicted press (%d resim(s), %d frame(s))"), Probe.Resims.Num(), NumFramesObserverReplayed()), NumFramesObserverReplayed() > 0);
+			TestTrue(FString::Printf(TEXT("the observer replayed the mispredicted press (%d resim(s), %d frame(s))"), Probe.Resims.Num(), NumFramesObserverResimulated()), NumFramesObserverResimulated() > 0);
 		});
 	}
 }

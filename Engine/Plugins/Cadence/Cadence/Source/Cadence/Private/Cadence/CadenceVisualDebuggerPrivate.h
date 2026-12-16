@@ -86,9 +86,6 @@ namespace UE::Cadence::VD::Private
 	 */
 	FString DemangleVerseName(FName Name);
 
-	/** True while World's raise sources are bound (see UnbindRecords): what a recording needs for World's input raises to be buffered. Game thread. */
-	bool AreRaiseSourcesBound(const UWorld& World);
-
 	/** Called as a traced game-thread frame of World opens: binds the input records' raise sources while the records are on (see UnbindRecords). */
 	void BeginGameThreadFrameRecords(const UWorld& World);
 

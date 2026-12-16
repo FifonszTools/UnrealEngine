@@ -24,6 +24,25 @@ namespace UE::Cadence::Tests::Private::FixtureSpec
 		return CVar ? CVar->GetInt() : INDEX_NONE;
 	}
 
+	static float GetFloatCVar(const TCHAR* Name)
+	{
+		const IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(Name);
+		return CVar ? CVar->GetFloat() : -1.0f;
+	}
+
+	/** Whether the environment names one of the passes ApplyCadenceCVars sets after the profile. */
+	static bool HasEnvironmentPass()
+	{
+		for (const TCHAR* Name : { TEXT("CADENCE_TEST_CVARS"), TEXT("CADENCE_COALESCE_PASS"), TEXT("CADENCE_RESIMSPREAD_PASS") })
+		{
+			if (!FPlatformMisc::GetEnvironmentVariable(Name).IsEmpty())
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/** A global system not attached to any world, as the engine loop ticks once per frame. */
 	class FCountingTickable : public FTickableGameObject
 	{
@@ -117,6 +136,34 @@ void FCadenceTestWorldsSpec::Define()
 			TestEqual(TEXT("cadence.FrameModel is the mode's after the cvars"), GetIntCVar(TEXT("cadence.FrameModel")), (CadenceMode == ECadenceMode::VariableTick) ? 1 : 0);
 			Fixture.TearDown();
 			TestEqual(TEXT("cadence.FrameModel restored"), GetIntCVar(TEXT("cadence.FrameModel")), FrameModel);
+		});
+
+		It("the AsConfigured profile turns Cadence on and leaves coalescing, ResimSpread, the frame budget and the input subscription filter as they were", [this]()
+		{
+			for (const TCHAR* Name : { TEXT("cadence.Enable"), TEXT("cadence.FrameModel"), TEXT("cadence.CoupledPhysics"), TEXT("cadence.ClientPrediction"), TEXT("cadence.Resim.Coalescing.Enable"), TEXT("cadence.Resim.ResimSpread.Enable"), TEXT("cadence.Perf.FrameBudgetMs"), TEXT("cadence.Input.FilterBySubscription") })
+			{
+				if (!TestNotNull(FString::Printf(TEXT("%s exists"), Name), IConsoleManager::Get().FindConsoleVariable(Name)))
+				{
+					return;
+				}
+			}
+			const int32 Coalescing = GetIntCVar(TEXT("cadence.Resim.Coalescing.Enable"));
+			const int32 ResimSpread = GetIntCVar(TEXT("cadence.Resim.ResimSpread.Enable"));
+			const float FrameBudgetMs = GetFloatCVar(TEXT("cadence.Perf.FrameBudgetMs"));
+			const int32 FilterBySubscription = GetIntCVar(TEXT("cadence.Input.FilterBySubscription"));
+			ApplyCadenceCVars(Fixture.CVars, CadenceMode, ECadenceTestProfile::AsConfigured);
+			TestEqual(TEXT("cadence.Enable is on under the AsConfigured profile"), GetIntCVar(TEXT("cadence.Enable")), 1);
+			TestEqual(TEXT("cadence.FrameModel is the mode's under the AsConfigured profile"), GetIntCVar(TEXT("cadence.FrameModel")), (CadenceMode == ECadenceMode::VariableTick) ? 1 : 0);
+			/** A pass named in the environment sets cvars after the profile, the coupling, client prediction and the four below among them, so those are only checked without one. */
+			if (!HasEnvironmentPass())
+			{
+				TestEqual(TEXT("cadence.CoupledPhysics is on under Fixed Tick alone"), GetIntCVar(TEXT("cadence.CoupledPhysics")), (CadenceMode == ECadenceMode::FixedTick) ? 1 : 0);
+				TestEqual(TEXT("cadence.ClientPrediction is on under the AsConfigured profile"), GetIntCVar(TEXT("cadence.ClientPrediction")), 1);
+				TestEqual(TEXT("cadence.Resim.Coalescing.Enable keeps its value"), GetIntCVar(TEXT("cadence.Resim.Coalescing.Enable")), Coalescing);
+				TestEqual(TEXT("cadence.Resim.ResimSpread.Enable keeps its value"), GetIntCVar(TEXT("cadence.Resim.ResimSpread.Enable")), ResimSpread);
+				TestEqual(TEXT("cadence.Perf.FrameBudgetMs keeps its value"), GetFloatCVar(TEXT("cadence.Perf.FrameBudgetMs")), FrameBudgetMs);
+				TestEqual(TEXT("cadence.Input.FilterBySubscription keeps its value"), GetIntCVar(TEXT("cadence.Input.FilterBySubscription")), FilterBySubscription);
+			}
 		});
 
 		It("nested cvar overrides restore the original", [this]()
@@ -240,8 +287,9 @@ void FCadenceTestWorldsSpec::Define()
 		});
 	});
 
-	It("a missing cvar is a no-op", [this]()
+	It("a missing cvar fails the test and creates nothing", [this]()
 	{
+		AddExpectedMessagePlain(TEXT("FScopedCVars: the console variable cadence.Tests.DoesNotExist"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 2);
 		FScopedCVars CVars;
 		CVars.SetString(TEXT("cadence.Tests.DoesNotExist"), TEXT("x"));
 		CVars.SetInt(TEXT("cadence.Tests.DoesNotExistInt"), 1);

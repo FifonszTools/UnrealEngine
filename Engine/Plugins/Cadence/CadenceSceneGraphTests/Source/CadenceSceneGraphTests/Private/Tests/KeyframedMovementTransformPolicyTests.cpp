@@ -5,7 +5,6 @@
 #include "Entity.h"
 #include "EntityTestUtils.h"
 #include "Engine/World.h"
-#include "HAL/IConsoleManager.h"
 #include "IVersePredictsModule.h"
 #include "KeyframedMovementComponent.h"
 #include "Misc/AutomationTest.h"
@@ -37,25 +36,13 @@ BEGIN_DEFINE_CADENCE_SPEC(FKeyframedMovementTransformPolicyTests, UE::Cadence::T
 		SetupNetTests.SetReplicationSystem(EReplicationSystem::Iris);
 		SetupNetTests.BeforeEach();
 		UE::Cadence::Tests::FFixtureOptions Options = FixtureOptions();
-		bool bPolicyFixtureConfigured = false;
-		Options.OnWorldsCreated = [this, &bPolicyFixtureConfigured](UE::Net::FTestWorlds& Worlds)
+		Options.OnWorldsCreated = [this](UE::Net::FTestWorlds& Worlds)
 		{
 			SetupNetTests.OnTestWorldCreated(Worlds);
-			// [Claude] These specs test policy, not physics replay or periodic entity correction.
-			bPolicyFixtureConfigured = true;
-			for (const TCHAR* Name : {TEXT("cadence.Resim.MarshalGameThreadWrites"), TEXT("cadence.StateCache.EntityKeyframeFrames")})
-			{
-				IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(Name);
-				if (!TestNotNull(FString::Printf(TEXT("policy fixture option %s exists"), Name), CVar))
-				{
-					bPolicyFixtureConfigured = false;
-					continue;
-				}
-				Fixture.CVars.SetInt(Name, 0);
-				bPolicyFixtureConfigured &= TestEqual(FString::Printf(TEXT("policy fixture option %s applied"), Name), CVar->GetInt(), 0);
-			}
+			/** After the mode defaults, before the first network tick: the policy specs run with the physics resim left to physics. */
+			Fixture.CVars.SetInt(TEXT("cadence.CoupledPhysics"), 0);
 		};
-		if (!Fixture.SetUp(*this, Options) || !bPolicyFixtureConfigured)
+		if (!Fixture.SetUp(*this, Options))
 		{
 			return false;
 		}

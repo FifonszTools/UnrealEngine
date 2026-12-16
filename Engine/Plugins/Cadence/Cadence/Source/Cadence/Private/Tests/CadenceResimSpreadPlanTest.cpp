@@ -12,14 +12,12 @@
 
 namespace UE::Cadence::Tests::Private::ResimSpreadPlan
 {
-	/** One resim to plan: the frame's own time, what a step and a slice cost on the wall clock, what a tick's predicts budget gives a slice and a step charges it (0: no predicts budget), and the limits. */
+	/** One resim to plan: the frame's own time, what a step and a slice cost on the wall clock, and the limits. */
 	struct FPlanCase
 	{
 		double BaseFrameMs = 33.3;
 		double StepMs = 3.0;
 		double OverheadMs = 1.0;
-		double PredictsAllowanceMs = 0.0;
-		double ChargeMs = 0.0;
 		float MaxMs = 100.0f;
 		int32 MaxFrames = 0;
 		float Fraction = 0.5f;
@@ -34,11 +32,8 @@ namespace UE::Cadence::Tests::Private::ResimSpreadPlan
 		using namespace UE::Cadence::ResimBudget;
 		const double BaseFrameSeconds = Case.BaseFrameMs * 0.001;
 		const double StepSeconds = Case.StepMs * 0.001;
-		const double ChargeSeconds = Case.ChargeMs * 0.001;
 		const double SliceWallSeconds = SliceAllowanceSeconds(BaseFrameSeconds, Case.Fraction, Case.FrameBudgetMs * 0.001, 2.0f);
-		const bool bPredicts = Case.PredictsAllowanceMs > 0.0;
 		const int32 WallStepsLater = FMath::Max(StepsAffordable(SliceWallSeconds - Case.OverheadMs * 0.001, StepSeconds), 1);
-		const int32 PredictsStepsLater = bPredicts ? StepsAffordable(Case.PredictsAllowanceMs * 0.001, ChargeSeconds) : MAX_int32;
 		/** A budget that pays for no step takes no slice away. */
 		const int32 Allowed = SlicesAllowed(Case.MaxMs, Case.MaxFrames, BaseFrameSeconds, 0.0);
 		/** No group stands for more recorded time than the cap. */
@@ -51,9 +46,8 @@ namespace UE::Cadence::Tests::Private::ResimSpreadPlan
 		{
 			FCadenceSliceSteps Steps;
 			Steps.SlicesLeft = FMath::Max(Allowed - Slice, 1);
-			Steps.StepsPerLaterSlice = FMath::Max(FMath::Min(WallStepsLater, PredictsStepsLater), 1);
+			Steps.StepsPerLaterSlice = WallStepsLater;
 			double WallSpent = Case.OverheadMs * 0.001;
-			double Charged = 0.0;
 			int32 StepsThisSlice = 0;
 			uint64 FramesThisSlice = 0;
 			/** What the slice's first step and the steps it paid for planned to cover: the time cap can leave it short of that. */
@@ -61,11 +55,9 @@ namespace UE::Cadence::Tests::Private::ResimSpreadPlan
 			bool bSuspended = false;
 			while (FramesLeft > 0)
 			{
-				const int32 WallSteps = StepsAffordable(SliceWallSeconds - WallSpent, StepSeconds);
-				const int32 PredictsSteps = bPredicts ? StepsAffordable(Case.PredictsAllowanceMs * 0.001 - Charged, ChargeSeconds) : MAX_int32;
-				Steps.StepsNow = FMath::Min(WallSteps, PredictsSteps);
-				/** A slice makes up what it owes only while the predicts budget pays the step, by the driver's own rule. */
-				if (ShouldEndSlice(Steps, StepsThisSlice, FramesThisSlice, FramesBeforeSliceEnd(PredictsSteps, FramesPlanned, /*bOnlyRanFrameInParts*/ false), /*bNextFrameResumable*/ true))
+				Steps.StepsNow = StepsAffordable(SliceWallSeconds - WallSpent, StepSeconds);
+				/** A slice ends once it covered what its first step and its paid steps planned, by the driver's own rule. */
+				if (ShouldEndSlice(Steps, StepsThisSlice, FramesThisSlice, FramesBeforeSliceEnd(FramesPlanned), /*bNextFrameResumable*/ true))
 				{
 					bSuspended = true;
 					break;
@@ -79,7 +71,6 @@ namespace UE::Cadence::Tests::Private::ResimSpreadPlan
 				const uint64 Group = FMath::Min(Planned, CapFrames);
 				Shape += FString::Printf(TEXT("%s%llu"), (StepsThisSlice == 0) ? ((Slice == 0) ? TEXT("") : TEXT(" | ")) : TEXT("+"), static_cast<unsigned long long>(Group));
 				WallSpent += StepSeconds;
-				Charged += ChargeSeconds;
 				FramesLeft -= Group;
 				FramesThisSlice += Group;
 				++StepsThisSlice;
@@ -179,11 +170,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCadenceResimSpreadSliceOwesTest, "Cadence.Unit
 bool FCadenceResimSpreadSliceOwesTest::RunTest(const FString& Parameters)
 {
 	using namespace UE::Cadence::ResimBudget;
-	TestEqual(TEXT("while the predicts budget pays a step, a slice covers what its paid steps planned"), FramesBeforeSliceEnd(1, 9, false), static_cast<uint64>(9));
-	TestEqual(TEXT("and two frames at least"), FramesBeforeSliceEnd(3, 1, false), static_cast<uint64>(2));
-	TestEqual(TEXT("once it pays for no step, two frames end the slice whatever it planned"), FramesBeforeSliceEnd(0, 9, false), static_cast<uint64>(2));
-	TestEqual(TEXT("or one, when all the slice ran is the frame run in parts"), FramesBeforeSliceEnd(0, 9, true), static_cast<uint64>(1));
-	TestEqual(TEXT("the frame run in parts changes nothing while the budget pays"), FramesBeforeSliceEnd(1, 9, true), static_cast<uint64>(9));
+	TestEqual(TEXT("a slice covers what its paid steps planned"), FramesBeforeSliceEnd(9), static_cast<uint64>(9));
+	TestEqual(TEXT("and two frames at least"), FramesBeforeSliceEnd(1), static_cast<uint64>(2));
 
 	FCadenceSliceSteps Steps;
 	Steps.StepsNow = 3;
@@ -328,12 +316,9 @@ bool FCadenceResimSpreadShapesTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("100 fps, a 1 ms step, 15 frames: exact over five slices"), Plan(15, FPlanCase{ .BaseFrameMs = 10.0, .StepMs = 1.0 }), FString(TEXT("1+1+1+1 | 1+1+1+1 | 1+1+1+1 | 1+1+1+1 | 1+1+1")));
 	TestEqual(TEXT("100 fps with the frame clamp at 3: folds early, exact near the head"), Plan(15, FPlanCase{ .BaseFrameMs = 10.0, .StepMs = 1.0, .MaxFrames = 3 }), FString(TEXT("1+2+2+2 | 2+2+1+1 | 1+1+1+1")));
 	TestEqual(TEXT("100 fps, 31 frames, the frame clamp at 3"), Plan(31, FPlanCase{ .BaseFrameMs = 10.0, .StepMs = 1.0, .MaxFrames = 3 }), FString(TEXT("1+3+3+3 | 3+3+3+3 | 3+3+3+2")));
-	TestEqual(TEXT("a predicts budget that pays one step a tick: two slices of one folded step"), Plan(6, FPlanCase{ .BaseFrameMs = 40.0, .StepMs = 6.0, .PredictsAllowanceMs = 6.0, .ChargeMs = 5.0 }), FString(TEXT("4 | 3")));
 	TestEqual(TEXT("a small resim with one step a slice: two folded pairs"), Plan(3, FPlanCase{ .StepMs = 10.0 }), FString(TEXT("2 | 2")));
 	TestEqual(TEXT("10 fps: one slice allowed, exact while it fits"), Plan(6, FPlanCase{ .BaseFrameMs = 100.0, .StepMs = 5.0 }), FString(TEXT("1+1+1+1+1+1")));
-	TestEqual(TEXT("a predicts budget that cannot pay one step: still the three slices, a folded step each, never the whole resim in one frame"), Plan(6, FPlanCase{ .StepMs = 6.0, .PredictsAllowanceMs = 2.0, .ChargeMs = 5.0 }), FString(TEXT("3 | 3 | 2")));
-	TestEqual(TEXT("the same over 20 frames: shared out evenly"), Plan(20, FPlanCase{ .StepMs = 6.0, .PredictsAllowanceMs = 2.0, .ChargeMs = 5.0 }), FString(TEXT("8 | 7 | 7")));
-	TestEqual(TEXT("60 fps and neither budget pays a step: one folded step in each of the six slices"), Plan(20, FPlanCase{ .BaseFrameMs = 16.7, .StepMs = 20.0, .PredictsAllowanceMs = 1.0, .ChargeMs = 5.0 }), FString(TEXT("5 | 4 | 4 | 4 | 4 | 4")));
+	TestEqual(TEXT("60 fps and the allowance pays no step: one folded step in each of the six slices"), Plan(20, FPlanCase{ .BaseFrameMs = 16.7, .StepMs = 20.0 }), FString(TEXT("5 | 4 | 4 | 4 | 4 | 4")));
 	TestEqual(TEXT("a group the time cap cuts short is made up for in its slice, so the last slice is not left with the rest"), Plan(20, FPlanCase{ .StepMs = 20.0, .MaxStepMs = 100.0 }), FString(TEXT("3+3+3 | 3+3+3 | 3+1")));
 	return true;
 }

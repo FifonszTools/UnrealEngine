@@ -212,27 +212,6 @@ namespace UE::Cadence
 		return TNumericLimits<uint64>::Max();
 	}
 
-	uint64 FCadenceCaptureRing::LastBoundaryFrameAfter(uint64 FromFrame, uint64 ToFrame) const
-	{
-		if (FromFrame >= ToFrame)
-		{
-			return TNumericLimits<uint64>::Max();
-		}
-		for (int64 Ordinal = FindOrdinalAtOrBefore(ToFrame); Ordinal != INDEX_NONE && Ordinal >= Oldest(); --Ordinal)
-		{
-			const FPoint& Point = Points[Ordinal % Points.Num()];
-			if (Point.Frame <= FromFrame)
-			{
-				break;
-			}
-			if (Point.bResimBoundary)
-			{
-				return Point.Frame;
-			}
-		}
-		return TNumericLimits<uint64>::Max();
-	}
-
 	void FCadenceCaptureRing::MarkStaleAt(int64 Ordinal, bool bInStale)
 	{
 		if (FPoint* Point = PointAt(Ordinal))

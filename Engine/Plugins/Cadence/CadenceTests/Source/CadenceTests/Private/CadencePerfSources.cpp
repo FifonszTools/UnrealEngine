@@ -167,7 +167,6 @@ namespace UE::Cadence::Tests
 			StepTick.UnRegisterTickFunction();
 		}
 		StepTick.Owner = nullptr;
-		ShouldSkipStep = nullptr;
 		if (UCadenceStateCacheSubsystem* Cache = StateCache.Get())
 		{
 			for (const int32 SourceId : SourceIds)
@@ -187,7 +186,7 @@ namespace UE::Cadence::Tests
 
 	void FPerfSourceSet::Step(float DeltaTime)
 	{
-		if (Speed == 0.0 || (ShouldSkipStep && ShouldSkipStep()))
+		if (Speed == 0.0)
 		{
 			return;
 		}

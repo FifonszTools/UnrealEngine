@@ -17,7 +17,7 @@
 #if WITH_EDITOR
 #if WITH_AUTOMATION_WORKER
 
-/** The server's input heartbeat under forwarded input (cadence.Input.ScheduleForwardedInput): one entry a step for each player who holds something, none for a player who does not. */
+/** The server's input heartbeat: one entry a step for each player who holds something, none for a player who does not. */
 BEGIN_DEFINE_SPEC(FCadenceInputHeartbeatSpec, "Cadence.Tests.Input.Heartbeat", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 	UE::Cadence::Tests::FFixture Fixture;
 	TWeakObjectPtr<UEnhancedInputLocalPlayerSubsystem> OwnerInput;
@@ -133,14 +133,13 @@ void FCadenceInputHeartbeatSpec::Define()
 			{
 				return;
 			}
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleForwardedInput"), 1);
 			HoldOnceAndSettle();
 
 			const FSent Idle = Run(40, FVector2D::ZeroVector);
 			const FSent Held = Run(40, FVector2D(1.0, 0.0));
 			const FSent Ending = Run(30, FVector2D::ZeroVector);
 			const FSent IdleAgain = Run(40, FVector2D::ZeroVector);
-			AddInfo(FString::Printf(TEXT("HEARTBEAT|%s|forwarded 1|idle %llu entries in %lld steps|held %llu in %lld|ending %llu in %lld|idle again %llu in %lld"), FFrameTimes::Name(Mode),
+			AddInfo(FString::Printf(TEXT("HEARTBEAT|%s|idle %llu entries in %lld steps|held %llu in %lld|ending %llu in %lld|idle again %llu in %lld"), FFrameTimes::Name(Mode),
 				Idle.Entries, Idle.Steps, Held.Entries, Held.Steps, Ending.Entries, Ending.Steps, IdleAgain.Entries, IdleAgain.Steps));
 			const int64 Window = WindowCVar->GetInt();
 			TestEqual(TEXT("with nobody holding, no entry is sent"), static_cast<int64>(Idle.Entries), static_cast<int64>(0));
@@ -149,19 +148,6 @@ void FCadenceInputHeartbeatSpec::Define()
 			TestTrue(FString::Printf(TEXT("the end of the hold is still dated, for no more steps than the replication window and the owner's lead: %llu entries"), Ending.Entries),
 				Ending.Entries >= 1 && static_cast<int64>(Ending.Entries) <= 2 * Window + 8);
 			TestEqual(TEXT("and once that window has passed, no entry is sent again"), static_cast<int64>(IdleAgain.Entries), static_cast<int64>(0));
-		});
-
-		It(*(TEXT("with cadence.Input.ScheduleForwardedInput 0 it names every player with input every step, since it then ends a hold") + Suffix), [this, Mode]()
-		{
-			if (!SetUpWorlds(Mode))
-			{
-				return;
-			}
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleForwardedInput"), 0);
-			HoldOnceAndSettle();
-			const FSent Idle = Run(40, FVector2D::ZeroVector);
-			AddInfo(FString::Printf(TEXT("HEARTBEAT|%s|forwarded 0|idle %llu entries in %lld steps"), FFrameTimes::Name(Mode), Idle.Entries, Idle.Steps));
-			TestTrue(FString::Printf(TEXT("with nobody holding, the owner is still named about once a step: %llu entries in %lld steps"), Idle.Entries, Idle.Steps), Idle.Steps > 0 && static_cast<int64>(Idle.Entries) >= Idle.Steps / 2);
 		});
 	}
 }

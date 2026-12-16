@@ -12,36 +12,14 @@ namespace UE::Cadence::ResimBudget
 		return (Capacity > 0.0) ? FMath::Clamp(Level / Capacity, 0.0, 1.0) : 0.0;
 	}
 
-	double PredictsAllowanceSeconds(double RemainingSeconds, float ReserveMs)
-	{
-		return FMath::Max(FMath::Max(RemainingSeconds, 0.0) - FMath::Max(static_cast<double>(ReserveMs), 0.0) / 1000.0, 0.0);
-	}
-
-	double LowestAllowance(double A, double B)
-	{
-		if (A < 0.0)
-		{
-			return B;
-		}
-		return (B < 0.0) ? A : FMath::Min(A, B);
-	}
-
 	double MaxStepSecondsFrom(float MaxStepMs)
 	{
 		return (MaxStepMs > 0.0f) ? static_cast<double>(MaxStepMs) / 1000.0 : TNumericLimits<double>::Max();
 	}
 
-	double FrameBudgetSeconds(double StepSeconds, float FrameBudgetPhysicsSteps, float FrameBudgetMs)
+	double FrameBudgetSeconds(float FrameBudgetMs)
 	{
-		if (FrameBudgetMs > 0.0f)
-		{
-			return static_cast<double>(FrameBudgetMs) / 1000.0;
-		}
-		if (FrameBudgetPhysicsSteps > 0.0f && StepSeconds > 0.0)
-		{
-			return StepSeconds * static_cast<double>(FrameBudgetPhysicsSteps);
-		}
-		return 0.0;
+		return (FrameBudgetMs > 0.0f) ? static_cast<double>(FrameBudgetMs) / 1000.0 : 0.0;
 	}
 
 	double ResimBudgetSeconds(double FrameBudgetSeconds, double FrameSpendSeconds, float ReserveMs, float FloorMs)
@@ -209,7 +187,7 @@ namespace UE::Cadence::ResimBudget
 		}
 		const int64 LaterSlices = FMath::Max(Steps.SlicesLeft - 1, 0);
 		const int64 StepsNow = FMath::Max<int64>(Steps.StepsNow, bStepRunsUnpaid ? 1 : 0);
-		/** A later slice runs one step whatever its budgets pay, so a resim no budget pays for is still shared out over the slices left, never folded into this one. */
+		/** A later slice runs one step whatever its budget pays, so a resim no budget pays for is still shared out over the slices left, never folded into this one. */
 		const int64 StepsAhead = FMath::Max<int64>(StepsNow + LaterSlices * FMath::Max(Steps.StepsPerLaterSlice, 1), 1);
 		const uint64 FramesAhead = FramesLeft + static_cast<uint64>(LaterSlices);
 		if (static_cast<uint64>(StepsAhead) >= FramesAhead)
@@ -225,13 +203,9 @@ namespace UE::Cadence::ResimBudget
 		return Steps.SlicesLeft > 1 && StepsThisSlice >= 1 && FramesThisSlice >= MinFrames && Steps.StepsNow < 1 && bNextFrameResumable;
 	}
 
-	uint64 FramesBeforeSliceEnd(int32 PredictsSteps, uint64 FramesPlanned, bool bOnlyRanFrameInParts)
+	uint64 FramesBeforeSliceEnd(uint64 FramesPlanned)
 	{
-		if (PredictsSteps >= 1)
-		{
-			return FMath::Max<uint64>(FramesPlanned, 2);
-		}
-		return bOnlyRanFrameInParts ? 1 : 2;
+		return FMath::Max<uint64>(FramesPlanned, 2);
 	}
 
 	uint64 FramesPlannedByStep(const FCadenceSliceSteps& Steps, uint64 FramesLeft, uint64 FramesOwed, bool bSharedOut, uint64 SizedGroupFrames)

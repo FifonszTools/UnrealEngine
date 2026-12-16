@@ -184,10 +184,6 @@ transform_component<native><public> := class<final><final_super>(component):
 }unless something outside Scene Graph drives that transform, such as a character's movement, or it follows an origin, itself or through an ancestor, where the write is refused.")
 (InEntity:entity).SetGlobalTransform<native><public>(NewGlobalTransform:transform)<predicts><transacts>:void
 
-@deprecated{Message := "Use SetGlobalTransform, which carries <predicts>."}
-(InEntity:entity).SetGlobalTransformPredicts<epic_internal>(NewGlobalTransform:transform)<predicts><transacts>:void =
-    InEntity.SetGlobalTransform(NewGlobalTransform)
-
 @doc("Sets the local transform of this entity, in the case the entity does not have a transform_component it will create one and set its local transform")
 (InEntity:entity).SetLocalTransform<native><public>(NewLocalTransform:transform)<transacts>:void
 

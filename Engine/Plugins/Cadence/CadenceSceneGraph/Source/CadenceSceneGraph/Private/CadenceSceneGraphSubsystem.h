@@ -24,7 +24,7 @@ class UCadenceInputSubsystem;
 class UCadenceSubsystem;
 class UInputAction;
 class UVerseReplicatedInputDataComponent;
-enum class ECadenceReplayInput : uint8;
+enum class ECadenceResimInput : uint8;
 struct FCadenceInputEntry;
 struct FPredictsFuncRegistration;
 struct FTickFunction;
@@ -68,7 +68,7 @@ public:
 #if WITH_CHAOS_VISUAL_DEBUGGER
 	/**
 	 * For the Cadence visual debugger's input records: visits the Verse inputs PC executed in LocalFrame, in the order they were executed,
-	 * which is what ReplayClientVerseInput re-raises when a resim replays that frame. Nothing for a frame the ring no longer holds.
+	 * which is what ResimClientVerseInput re-raises when a resim replays that frame. Nothing for a frame the ring no longer holds.
 	 */
 	void ForEachRecordedVerseInputForVD(const APlayerController& PC, uint64 LocalFrame, TFunctionRef<void(const UInputAction* Action, const FVector& Value, ETriggerEvent TriggerEvent, float ElapsedTime)> Visit) const;
 #endif
@@ -77,16 +77,13 @@ private:
 	/** Hands the entity framework's PrePhysics phase to Cadence's after-local-input ordering: otherwise an input-driven move lands after that frame's transform-to-body push, one frame behind the server, which fires input before the world ticks. */
 	void EnsurePrePhysicsOrderedAfterInput();
 
-	/** Server: an input VerseInput raised for a remote player goes into Cadence's applied record, so the fan-out and the owner echo carry it. */
-	void RecordServerVerseInput(UVerseReplicatedInputDataComponent& Component, const UInputAction* Action, const FVector& Value, ETriggerEvent TriggerEvent, float ElapsedTime);
-
-	/** Observer: another player's fanned-out input is signalled on that player's player_input copy, forward and in a resim. */
+	/** Observer: another player's input that Cadence raises is signalled on that player's player_input copy, forward and in a resim. */
 	void SignalRemoteVerseInput(const APlayerState& SourcePS, const UInputAction* Action, ETriggerEvent TriggerEvent, const FCadenceInputEntry& Entry, uint64 LocalFrame, bool bResim);
 
 	/** Owning client without UCadencePlayerInput: the local player's executed Verse inputs are kept per frame for a resim to re-raise. */
 	void RecordClientVerseInput(UVerseReplicatedInputDataComponent& Component, const UInputAction* Action, const FVector& Value, ETriggerEvent TriggerEvent, float ElapsedTime);
 	/** Owning client without UCadencePlayerInput: re-raises the Verse inputs recorded for FirstFrame..LastFrame, one frame exactly as it executed, a coalesced group's frames resolved once per action as the server resolves a frame over its span. */
-	void ReplayClientVerseInput(const APlayerController& PC, uint64 FirstFrame, uint64 LastFrame, ECadenceReplayInput Mode);
+	void ResimClientVerseInput(const APlayerController& PC, uint64 FirstFrame, uint64 LastFrame, ECadenceResimInput Mode);
 
 	void HandlePossessableAddedToScene(verse::possessable_component& Possessable);
 	void HandlePossessableRemovingFromScene(verse::possessable_component& Possessable);
@@ -164,8 +161,7 @@ private:
 
 	TWeakObjectPtr<UCadenceInputSubsystem> InputSubsystem;
 	FDelegateHandle RemoteInputFiredHandle;
-	FDelegateHandle ReplayLocalInputHandle;
-	FDelegateHandle ServerInputRaisedHandle;
+	FDelegateHandle ResimLocalInputHandle;
 	FDelegateHandle ClientInputExecutedHandle;
 
 	/** One executed Verse input of the local player. */

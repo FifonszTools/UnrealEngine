@@ -90,7 +90,7 @@ bool predicts_tick_events_probe::RunsPerFrameEqual(EPredictsTickKind Kind, bool 
 	return true;
 }
 
-bool predicts_tick_events_probe::ReplayedRunsPerReplayEqual(EPredictsTickKind Kind, EPredictsTickKind Reference, uint64 FromFrame, int32 Expected, int32& OutFramesChecked) const
+bool predicts_tick_events_probe::ResimulatedRunsPerResimEqual(EPredictsTickKind Kind, EPredictsTickKind Reference, uint64 FromFrame, int32 Expected, int32& OutFramesChecked) const
 {
 	TMap<uint64, int32> KindRuns;
 	TMap<uint64, int32> ReferenceRuns;

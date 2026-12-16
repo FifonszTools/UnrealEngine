@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
-// The FromClientState alignment (cadence.VariableFrame.Alignment.FromClientState) on objects whose path is known exactly: a server state handed to the client
-// at an instant between two captures, on the path or off it, and where the object stands afterwards under each flow.
+// The FromClientState alignment (a variable-frame resim takes each server state at its own instant) on objects whose path is known exactly:
+// a server state handed to the client at an instant between two captures, on the path or off it, and where the object stands afterwards.
 
 #include "CadenceTestWorlds.h"
 
@@ -58,55 +58,6 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateMechanicsSpec
 		TWeakObjectPtr<AActor> Actor;
 	};
 
-	/** A tracked source of a count alone, which no instant places: the server's count takes its place at the capture. */
-	class FCountSource : public ICadenceStateSource
-	{
-	public:
-		explicit FCountSource(AActor* InActor)
-			: Actor(InActor)
-		{
-		}
-
-		int32 Count = 7;
-
-		virtual bool ReadState_GameThread(FCadenceBodyState& OutState) const override
-		{
-			if (!Actor.IsValid())
-			{
-				return false;
-			}
-			OutState.X = Actor->GetActorLocation();
-			OutState.R = Actor->GetActorQuat();
-			return true;
-		}
-		virtual bool RestoreState_GameThread(const FCadenceBodyState& State) override
-		{
-			return Actor.IsValid() && Actor->SetActorLocationAndRotation(State.X, State.R);
-		}
-		virtual bool IsValid_GameThread() const override
-		{
-			return Actor.IsValid();
-		}
-		virtual void SaveOpaqueState_GameThread(TArray<uint8>& OutBytes) const override
-		{
-			OutBytes.Append(reinterpret_cast<const uint8*>(&Count), sizeof(Count));
-		}
-		virtual void LoadOpaqueState_GameThread(TConstArrayView<uint8> Bytes) override
-		{
-			if (Bytes.Num() == sizeof(Count))
-			{
-				FMemory::Memcpy(&Count, Bytes.GetData(), sizeof(Count));
-			}
-		}
-		virtual bool HasStateToAlign_GameThread(TConstArrayView<uint8> ReceivedOpaque) const override
-		{
-			return false;
-		}
-
-	private:
-		TWeakObjectPtr<AActor> Actor;
-	};
-
 	/** A predicted tick that moves Target at a constant velocity; forward from the tick manager, replayed from OnPredictedStep. It is Owner's handler: a partial step runs it only for Owner, as it runs an entity's handler. */
 	struct FMoveTick : public FTickFunction
 	{
@@ -119,12 +70,9 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateMechanicsSpec
 		FVector Acceleration = FVector::ZeroVector;
 		/** Not zero: the tick moves Target by this much every time it runs, whatever time the run is given. */
 		FVector PerRunStep = FVector::ZeroVector;
-		FDelegateHandle ReplayHandle;
+		FDelegateHandle ResimHandle;
 		/** Runs made while a frame was resimulated or a partial step ran. */
-		int32 NumReplayedRuns = 0;
-		/** Over the runs of resimulated frames and their parts: the furthest the world clock's advance since the run before was from the run's own delta, s. */
-		double MaxClockErrorSeconds = 0.0;
-		double LastReplayedTimeSeconds = -1.0;
+		int32 NumResimulatedRuns = 0;
 		/** What the last forward frame stepped by, s. */
 		double LastForwardSeconds = 0.0;
 
@@ -136,16 +84,9 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateMechanicsSpec
 			{
 				return;
 			}
-			const UWorld* World = Moved->GetWorld();
-			if (UCadenceSubsystem::IsResimulatingFrame(World))
+			if (UCadenceSubsystem::IsResimulatingFrame(Moved->GetWorld()))
 			{
-				++NumReplayedRuns;
-				if (!Driver->IsPartialStepActive())
-				{
-					const double Now = World->GetTimeSeconds();
-					MaxClockErrorSeconds = (LastReplayedTimeSeconds >= 0.0) ? FMath::Max(MaxClockErrorSeconds, FMath::Abs(Now - LastReplayedTimeSeconds - static_cast<double>(DeltaTime))) : MaxClockErrorSeconds;
-					LastReplayedTimeSeconds = Now;
-				}
+				++NumResimulatedRuns;
 			}
 			if (!PerRunStep.IsZero())
 			{
@@ -178,36 +119,24 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateMechanicsSpec
 	static const FVector DriftVelocity(0.0, 150.0, 0.0);
 	static const FVector DriveVelocity(600.0, 0.0, 0.0);
 
-	/** What one server state did to the unit under one flow. */
+	/** What one server state did to the unit. */
 	struct FOutcome
 	{
 		/** How far the unit stands, after the next frame, from where its path and the state's offset put it, cm. */
 		double ErrorCm = 0.0;
-		int32 NumReplayedRuns = 0;
+		int32 NumResimulatedRuns = 0;
 		uint64 NumFromClientStateResims = 0;
 		uint64 NumFrameParts = 0;
 		uint64 NumSkipped = 0;
-		uint64 NumReplayedFrames = 0;
+		uint64 NumResimulatedFrames = 0;
 		uint64 NumAborted = 0;
 		/** FromClientState resims that started at the landing capture for want of a capture before it that held every object. */
 		uint64 NumWithoutCaptureBefore = 0;
-		/** The count the other actor holds afterwards, where the case has one. */
-		int32 CountAfter = 0;
-		/** The furthest a resimulated run of the unit's drift found the world clock from the run before plus its own delta, s. */
-		double MaxClockErrorSeconds = 0.0;
 	};
 
-	/** The values of cadence.VariableFrame.Alignment.FromClientState.Compare the cases run under. */
-	static constexpr int32 CompareServerInstant = 2;
-	static constexpr int32 CompareServerInstantAndCapture = 3;
-	static constexpr int32 ComparePartialStep = 4;
-
-	/** One server state for the unit, and the flow that takes it. */
+	/** One server state for the unit. */
 	struct FCase
 	{
-		/** cadence.VariableFrame.Alignment.FromClientState and cadence.VariableFrame.Alignment.FromClientState.Compare. */
-		bool bFromClientState = true;
-		int32 CompareMode = CompareServerInstantAndCapture;
 		/** Whether a manager that never moves drives the unit along X, or the unit's own second tick does. */
 		bool bManager = false;
 		/** The state stands FractionBack of the way from the capture SlotsBack behind the newest to the one before it. */
@@ -220,24 +149,7 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateMechanicsSpec
 		bool bLateObject = false;
 		/** Input that arrived late: from the capture before the state's on the server drove the unit this many times as fast, which the client learns only as the state arrives. */
 		double LateDriveScale = 1.0;
-		/** cadence.VariableFrame.Alignment.FromClientState.CompareHistoryFirst. */
-		bool bHistoryFirst = true;
-		/** Another tracked actor holds a count no instant places, and the server's count for it lands in the state's capture: 0 none, 1 the count the client holds, 2 another. */
-		int32 CountState = 0;
 	};
-
-	/** Case under the partial step's flow, the FromClientState alignment off. */
-	static FCase WithPartialStep(FCase Case)
-	{
-		Case.bFromClientState = false;
-		return Case;
-	}
-
-	static FCase WithCompare(FCase Case, int32 CompareMode)
-	{
-		Case.CompareMode = CompareMode;
-		return Case;
-	}
 
 	static FCase WithOffsetCm(FCase Case, double OffsetCm)
 	{
@@ -260,7 +172,7 @@ BEGIN_DEFINE_SPEC(FCadenceAlignmentFromClientStateMechanicsSpec, "Cadence.Tests.
 	/** Runs the unit for 30 frames, hands the client Case's server state for it, ticks once and measures. False, with an error, when the worlds or the state could not be made. */
 	bool RunState(const UE::Cadence::Tests::Private::AlignmentFromClientStateMechanicsSpec::FCase& Case, UE::Cadence::Tests::Private::AlignmentFromClientStateMechanicsSpec::FOutcome& OutOutcome);
 	/** A unit on its path gets a payload copy, then a replicated transform no payload carries, OffsetCm above its path, which lands in the capture of another object's later payload; ticks once and measures how far the unit ends from its path plus the offset. bLate: the transform arrives after that payload, not before it. */
-	bool RunOlderTransform(bool bFromClientState, bool bLate, double OffsetCm, double& OutErrorCm);
+	bool RunOlderTransform(bool bLate, double OffsetCm, double& OutErrorCm);
 END_DEFINE_SPEC(FCadenceAlignmentFromClientStateMechanicsSpec)
 
 AActor* FCadenceAlignmentFromClientStateMechanicsSpec::SpawnTracked(UWorld* World, UCadenceStateCacheSubsystem& StateCache)
@@ -282,21 +194,19 @@ void FCadenceAlignmentFromClientStateMechanicsSpec::StartTick(UE::Cadence::Tests
 	Tick.Owner = Owner;
 	Tick.Target = Target;
 	Tick.Velocity = Velocity;
-	Tick.NumReplayedRuns = 0;
-	Tick.MaxClockErrorSeconds = 0.0;
-	Tick.LastReplayedTimeSeconds = -1.0;
+	Tick.NumResimulatedRuns = 0;
 	Tick.Cadence = ClientCadence;
 	Tick.bCanEverTick = true;
 	Tick.bStartWithTickEnabled = true;
 	Tick.RegisterTickFunction(Target->GetLevel());
-	Tick.ReplayHandle = ClientCadence->OnPredictedStep().AddRaw(&Tick, &FMoveTick::Step);
+	Tick.ResimHandle = ClientCadence->OnPredictedStep().AddRaw(&Tick, &FMoveTick::Step);
 }
 
 void FCadenceAlignmentFromClientStateMechanicsSpec::StopTick(UE::Cadence::Tests::Private::AlignmentFromClientStateMechanicsSpec::FMoveTick& Tick)
 {
 	if (UCadenceSubsystem* Cadence = ClientCadence.Get())
 	{
-		Cadence->OnPredictedStep().Remove(Tick.ReplayHandle);
+		Cadence->OnPredictedStep().Remove(Tick.ResimHandle);
 	}
 	if (Tick.IsTickFunctionRegistered())
 	{
@@ -330,11 +240,6 @@ bool FCadenceAlignmentFromClientStateMechanicsSpec::RunState(const UE::Cadence::
 	{
 		return false;
 	}
-	/** After SetUp, so the flow decides and not a fixture pass (CADENCE_TEST_CVARS). */
-	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState"), Case.bFromClientState ? 1 : 0);
-	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.Compare"), Case.CompareMode);
-	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.CompareHistoryFirst"), Case.bHistoryFirst ? 1 : 0);
-	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.RefireHeldInput"), 1);
 	/** The unit's path below is laid along the physics clock, which the ticks then step by. */
 	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.StepWithPhysicsClock"), 1);
 	/** The tolerances the skips below are judged by, whatever a fixture pass set. */
@@ -366,27 +271,6 @@ bool FCadenceAlignmentFromClientStateMechanicsSpec::RunState(const UE::Cadence::
 	StartTick(DriftTick, Unit, Unit, DriftVelocity);
 	StartTick(DriveTick, Manager, Unit, DriveVelocity);
 	const FVector Velocity = DriftVelocity + DriveVelocity;
-	/** The actor whose count the server confirms or corrects in the capture the unit's state lands in. */
-	AActor* Counter = nullptr;
-	TSharedPtr<FCountSource> CountSource;
-	if (Case.CountState != 0)
-	{
-		Counter = ClientWorld->SpawnActor<AActor>();
-		USceneComponent* CounterRoot = (Counter != nullptr) ? NewObject<USceneComponent>(Counter, TEXT("Root")) : nullptr;
-		if (CounterRoot == nullptr)
-		{
-			AddError(TEXT("Couldn't spawn the counting actor on the client"));
-			return false;
-		}
-		Counter->SetRootComponent(CounterRoot);
-		CounterRoot->RegisterComponent();
-		CountSource = MakeShared<FCountSource>(Counter);
-		if (StateCache->RegisterSource(CountSource.ToSharedRef(), Counter) == INDEX_NONE)
-		{
-			AddError(TEXT("Couldn't track the counting actor on the client"));
-			return false;
-		}
-	}
 
 	/** Slot N + 1 holds the state frame N ended with. */
 	TMap<uint64, FVector> SlotLocations;
@@ -436,25 +320,14 @@ bool FCadenceAlignmentFromClientStateMechanicsSpec::RunState(const UE::Cadence::
 
 	const UCadenceSubsystem::FCadenceDriverStats StatsBefore = ClientCadence->GetDriverStats();
 	const FVector Before = Unit->GetActorLocation();
-	DriftTick.NumReplayedRuns = 0;
-	DriveTick.NumReplayedRuns = 0;
-	DriftTick.MaxClockErrorSeconds = 0.0;
-	DriftTick.LastReplayedTimeSeconds = -1.0;
+	DriftTick.NumResimulatedRuns = 0;
+	DriveTick.NumResimulatedRuns = 0;
 	/** The late input is known from here on: a resim and the next frame run on it. */
 	DriveTick.Velocity = DriveVelocity * Case.LateDriveScale;
 	if (!StateCache->TryConsumeAuthoritativeState(Unit, static_cast<int32>(Encoded), ServerLocation, FQuat::Identity, nullptr, nullptr, nullptr, nullptr))
 	{
 		AddError(TEXT("The client's state cache did not take the server state"));
 		return false;
-	}
-	if (CountSource.IsValid())
-	{
-		const int32 ServerCount = CountSource->Count + ((Case.CountState == 2) ? 1 : 0);
-		if (!StateCache->TryConsumeAuthoritativeOpaqueState(Counter, Slot, MakeArrayView(reinterpret_cast<const uint8*>(&ServerCount), sizeof(ServerCount)), Encoded))
-		{
-			AddError(TEXT("The client's state cache did not take the server's count"));
-			return false;
-		}
 	}
 	Fixture.Tick(1);
 
@@ -465,23 +338,21 @@ bool FCadenceAlignmentFromClientStateMechanicsSpec::RunState(const UE::Cadence::
 		? *PreviousLocation + (DriftVelocity + DriveVelocity * Case.LateDriveScale) * (SecondsToHead + DriftTick.LastForwardSeconds) + Offset
 		: Before + Velocity * DriftTick.LastForwardSeconds + Offset;
 	OutOutcome.ErrorCm = FVector::Dist(Unit->GetActorLocation(), Expected);
-	OutOutcome.NumReplayedRuns = DriftTick.NumReplayedRuns + DriveTick.NumReplayedRuns;
-	OutOutcome.MaxClockErrorSeconds = DriftTick.MaxClockErrorSeconds;
+	OutOutcome.NumResimulatedRuns = DriftTick.NumResimulatedRuns + DriveTick.NumResimulatedRuns;
 	OutOutcome.NumFromClientStateResims = StatsAfter.TotalFromClientStateResims - StatsBefore.TotalFromClientStateResims;
 	OutOutcome.NumFrameParts = StatsAfter.TotalFromClientStateParts - StatsBefore.TotalFromClientStateParts;
 	OutOutcome.NumSkipped = StatsAfter.TotalSkippedGameThreadResims - StatsBefore.TotalSkippedGameThreadResims;
-	OutOutcome.NumReplayedFrames = StatsAfter.TotalGTReplayFrames - StatsBefore.TotalGTReplayFrames;
+	OutOutcome.NumResimulatedFrames = StatsAfter.TotalGTResimFrames - StatsBefore.TotalGTResimFrames;
 	OutOutcome.NumAborted = StatsAfter.TotalAbortedGameThreadResims - StatsBefore.TotalAbortedGameThreadResims;
 	OutOutcome.NumWithoutCaptureBefore = StatsAfter.TotalFromClientStateResimsWithoutCaptureBefore - StatsBefore.TotalFromClientStateResimsWithoutCaptureBefore;
-	OutOutcome.CountAfter = CountSource.IsValid() ? CountSource->Count : 0;
-	AddInfo(FString::Printf(TEXT("FROMCLIENTSTATEMECH|flow=%s|compare=%d|manager=%d|slotsBack=%d|fractionBack=%.2f|offset=%.1f|lateDrive=%.1f|lateObject=%d|noCaptureBefore=%llu|error=%.3f|replayedRuns=%d|fromClientStateResims=%llu|parts=%llu|skipped=%llu|replayedFrames=%llu|aborted=%llu|gapMs=%.2f|clockErrorMs=%.4f"),
-		Case.bFromClientState ? TEXT("FromClientState") : TEXT("ToClientState"), Case.CompareMode, Case.bManager ? 1 : 0, Case.SlotsBack, Case.FractionBack, Offset.X, Case.LateDriveScale, Case.bLateObject ? 1 : 0, static_cast<unsigned long long>(OutOutcome.NumWithoutCaptureBefore), OutOutcome.ErrorCm, OutOutcome.NumReplayedRuns,
-		static_cast<unsigned long long>(OutOutcome.NumFromClientStateResims), static_cast<unsigned long long>(OutOutcome.NumFrameParts), static_cast<unsigned long long>(OutOutcome.NumSkipped), static_cast<unsigned long long>(OutOutcome.NumReplayedFrames),
-		static_cast<unsigned long long>(OutOutcome.NumAborted), LeadSeconds * 1000.0, OutOutcome.MaxClockErrorSeconds * 1000.0));
+	AddInfo(FString::Printf(TEXT("FROMCLIENTSTATEMECH|manager=%d|slotsBack=%d|fractionBack=%.2f|offset=%.1f|lateDrive=%.1f|lateObject=%d|noCaptureBefore=%llu|error=%.3f|replayedRuns=%d|fromClientStateResims=%llu|parts=%llu|skipped=%llu|replayedFrames=%llu|aborted=%llu|gapMs=%.2f"),
+		Case.bManager ? 1 : 0, Case.SlotsBack, Case.FractionBack, Offset.X, Case.LateDriveScale, Case.bLateObject ? 1 : 0, static_cast<unsigned long long>(OutOutcome.NumWithoutCaptureBefore), OutOutcome.ErrorCm, OutOutcome.NumResimulatedRuns,
+		static_cast<unsigned long long>(OutOutcome.NumFromClientStateResims), static_cast<unsigned long long>(OutOutcome.NumFrameParts), static_cast<unsigned long long>(OutOutcome.NumSkipped), static_cast<unsigned long long>(OutOutcome.NumResimulatedFrames),
+		static_cast<unsigned long long>(OutOutcome.NumAborted), LeadSeconds * 1000.0));
 	return true;
 }
 
-bool FCadenceAlignmentFromClientStateMechanicsSpec::RunOlderTransform(bool bFromClientState, bool bLate, double OffsetCm, double& OutErrorCm)
+bool FCadenceAlignmentFromClientStateMechanicsSpec::RunOlderTransform(bool bLate, double OffsetCm, double& OutErrorCm)
 {
 	using namespace UE::Cadence::Tests;
 	using namespace UE::Cadence::Tests::Private::AlignmentFromClientStateMechanicsSpec;
@@ -493,10 +364,6 @@ bool FCadenceAlignmentFromClientStateMechanicsSpec::RunOlderTransform(bool bFrom
 	{
 		return false;
 	}
-	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState"), bFromClientState ? 1 : 0);
-	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.Compare"), CompareServerInstantAndCapture);
-	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.CompareHistoryFirst"), 1);
-	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.TransformResimsWithPayload"), 1);
 	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.StepWithPhysicsClock"), 1);
 	Fixture.CVars.SetString(TEXT("cadence.Resim.SkipWithinCm"), TEXT("5.0"));
 	Fixture.CVars.SetString(TEXT("cadence.Resim.SkipWithinMovedFraction"), TEXT("0.3"));
@@ -604,12 +471,12 @@ bool FCadenceAlignmentFromClientStateMechanicsSpec::RunOlderTransform(bool bFrom
 		return false;
 	}
 	OutErrorCm = FVector::Dist(Unit->GetActorLocation(), Before + Velocity * DriftTick.LastForwardSeconds + Offset);
-	AddInfo(FString::Printf(TEXT("FROMCLIENTSTATEMECH|older transform in a payload's capture|flow=%s|late=%d|offset=%.1f|error=%.3f|fromClientStateResims=%llu|noCaptureBefore=%llu|skipped=%llu|replayedFrames=%llu|capturesBefore=%llu"),
-		bFromClientState ? TEXT("FromClientState") : TEXT("ToClientState"), bLate ? 1 : 0, OffsetCm, OutErrorCm,
+	AddInfo(FString::Printf(TEXT("FROMCLIENTSTATEMECH|older transform in a payload's capture|late=%d|offset=%.1f|error=%.3f|fromClientStateResims=%llu|noCaptureBefore=%llu|skipped=%llu|replayedFrames=%llu|capturesBefore=%llu"),
+		bLate ? 1 : 0, OffsetCm, OutErrorCm,
 		static_cast<unsigned long long>(StatsAfter.TotalFromClientStateResims - StatsBefore.TotalFromClientStateResims),
 		static_cast<unsigned long long>(StatsAfter.TotalFromClientStateResimsWithoutCaptureBefore - StatsBefore.TotalFromClientStateResimsWithoutCaptureBefore),
 		static_cast<unsigned long long>(StatsAfter.TotalSkippedGameThreadResims - StatsBefore.TotalSkippedGameThreadResims),
-		static_cast<unsigned long long>(StatsAfter.TotalGTReplayFrames - StatsBefore.TotalGTReplayFrames),
+		static_cast<unsigned long long>(StatsAfter.TotalGTResimFrames - StatsBefore.TotalGTResimFrames),
 		static_cast<unsigned long long>(LaterSlot - TransformSlot)));
 	return true;
 }
@@ -634,125 +501,79 @@ void FCadenceAlignmentFromClientStateMechanicsSpec::Define()
 
 	It("a state on the client's path is skipped with nothing rewound and no handler run", [this, SelfMoved]()
 	{
-		FOutcome ToClientState;
 		FOutcome FromClientState;
-		if (!RunState(WithPartialStep(SelfMoved), ToClientState) || !RunState(SelfMoved, FromClientState))
+		if (!RunState(SelfMoved, FromClientState))
 		{
 			return;
 		}
 		TestTrue(FString::Printf(TEXT("The unit stays on its path under the FromClientState alignment (%.3f cm off)"), FromClientState.ErrorCm), FromClientState.ErrorCm < OnPathCm);
 		TestEqual(TEXT("Resims skipped under the FromClientState alignment"), FromClientState.NumSkipped, static_cast<uint64>(1));
-		TestEqual(TEXT("Handler runs under the FromClientState alignment beyond the forward frame's"), FromClientState.NumReplayedRuns, 0);
-		TestEqual(TEXT("Frames resimulated under the FromClientState alignment"), FromClientState.NumReplayedFrames, static_cast<uint64>(0));
-		TestTrue(FString::Printf(TEXT("The unit stays on its path under the partial step (%.3f cm off)"), ToClientState.ErrorCm), ToClientState.ErrorCm < OnPathCm);
-		TestTrue(TEXT("The partial step ran the unit's handlers to judge the state"), ToClientState.NumReplayedRuns > 0);
+		TestEqual(TEXT("Handler runs under the FromClientState alignment beyond the forward frame's"), FromClientState.NumResimulatedRuns, 0);
+		TestEqual(TEXT("Frames resimulated under the FromClientState alignment"), FromClientState.NumResimulatedFrames, static_cast<uint64>(0));
 	});
 
 	It("a state off the client's path takes its place at the server's instant and the unit goes on from it", [this, SelfMoved]()
 	{
-		FOutcome ToClientState;
 		FOutcome FromClientState;
-		if (!RunState(WithPartialStep(WithOffsetCm(SelfMoved, 20.0)), ToClientState) || !RunState(WithOffsetCm(SelfMoved, 20.0), FromClientState))
+		if (!RunState(WithOffsetCm(SelfMoved, 20.0), FromClientState))
 		{
 			return;
 		}
 		TestTrue(FString::Printf(TEXT("Under the FromClientState alignment the unit ends the state's offset from its path (%.3f cm off that)"), FromClientState.ErrorCm), FromClientState.ErrorCm < OnPathCm);
 		TestEqual(TEXT("FromClientState resims"), FromClientState.NumFromClientStateResims, static_cast<uint64>(1));
 		TestEqual(TEXT("Parts the frame the state was received in ran beyond its first"), FromClientState.NumFrameParts, static_cast<uint64>(1));
-		TestEqual(TEXT("The FromClientState resim starts a frame before the partial step's: frames resimulated"), FromClientState.NumReplayedFrames, ToClientState.NumReplayedFrames + 1);
-		/** A frame's delta is what the physics clock ran, which the world clock's own advance can differ from by a fraction of a millisecond: a part may be no further off than a whole frame is. */
-		TestTrue(FString::Printf(TEXT("A part's run finds the world clock no further from the run before plus its own delta than a whole frame's does (%.4f ms against %.4f)"), FromClientState.MaxClockErrorSeconds * 1000.0, ToClientState.MaxClockErrorSeconds * 1000.0),
-			FromClientState.MaxClockErrorSeconds <= ToClientState.MaxClockErrorSeconds + 1.0e-5);
-		TestTrue(FString::Printf(TEXT("Under the partial step the unit ends there too (%.3f cm off)"), ToClientState.ErrorCm), ToClientState.ErrorCm < OnPathCm);
 	});
 
-	It("a state on the path of a unit a manager moves is left alone, where the partial step takes the unit off its path", [this, Managed]()
+	It("a state on the path of a unit a manager moves is left alone", [this, Managed]()
 	{
-		FOutcome ToClientState;
 		FOutcome FromClientState;
-		if (!RunState(WithPartialStep(Managed), ToClientState) || !RunState(Managed, FromClientState))
+		if (!RunState(Managed, FromClientState))
 		{
 			return;
 		}
 		TestTrue(FString::Printf(TEXT("The unit stays on its path under the FromClientState alignment (%.3f cm off)"), FromClientState.ErrorCm), FromClientState.ErrorCm < OnPathCm);
-		TestEqual(TEXT("Handler runs under the FromClientState alignment beyond the forward frame's"), FromClientState.NumReplayedRuns, 0);
-		/** The partial step runs the unit's handler alone, so the manager's move over the gap is missing from the state it aligns: past the skip tolerance, the resim it starts carries that to the head. */
-		TestTrue(FString::Printf(TEXT("The partial step leaves the unit more than 3 cm off its path (%.3f)"), ToClientState.ErrorCm), ToClientState.ErrorCm > 3.0);
+		TestEqual(TEXT("Resims skipped under the FromClientState alignment"), FromClientState.NumSkipped, static_cast<uint64>(1));
+		TestEqual(TEXT("Handler runs under the FromClientState alignment beyond the forward frame's"), FromClientState.NumResimulatedRuns, 0);
 	});
 
 	It("a state off the path of a unit a manager moves takes its place with the manager's move in it", [this, Managed]()
 	{
-		FOutcome ToClientState;
 		FOutcome FromClientState;
-		if (!RunState(WithPartialStep(WithOffsetCm(Managed, 20.0)), ToClientState) || !RunState(WithOffsetCm(Managed, 20.0), FromClientState))
+		if (!RunState(WithOffsetCm(Managed, 20.0), FromClientState))
 		{
 			return;
 		}
 		TestTrue(FString::Printf(TEXT("Under the FromClientState alignment the unit ends the state's offset from its path (%.3f cm off that)"), FromClientState.ErrorCm), FromClientState.ErrorCm < OnPathCm);
 		TestEqual(TEXT("FromClientState resims"), FromClientState.NumFromClientStateResims, static_cast<uint64>(1));
-		TestTrue(FString::Printf(TEXT("A part's run finds the world clock no further from the run before plus its own delta than a whole frame's does (%.4f ms against %.4f)"), FromClientState.MaxClockErrorSeconds * 1000.0, ToClientState.MaxClockErrorSeconds * 1000.0),
-			FromClientState.MaxClockErrorSeconds <= ToClientState.MaxClockErrorSeconds + 1.0e-5);
-		TestTrue(FString::Printf(TEXT("The partial step leaves the unit more than 3 cm from there (%.3f)"), ToClientState.ErrorCm), ToClientState.ErrorCm > 3.0);
 	});
 
-	It("the resim as its own judge takes a state off the path with one rewind and no partial step, and leaves one on the path alone", [this, Managed]()
+	It("a managed unit behind the server by its manager's move over the gap is corrected by the resim's own judge", [this, Managed]()
 	{
-		FOutcome PartialStepCompared;
-		FOutcome ResimCompared;
-		FOutcome OnPath;
-		if (!RunState(WithCompare(WithOffsetCm(Managed, 20.0), ComparePartialStep), PartialStepCompared) || !RunState(WithOffsetCm(Managed, 20.0), ResimCompared) || !RunState(Managed, OnPath))
-		{
-			return;
-		}
-		TestTrue(FString::Printf(TEXT("The unit ends the state's offset from its path (%.3f cm off that)"), ResimCompared.ErrorCm), ResimCompared.ErrorCm < OnPathCm);
-		TestEqual(TEXT("FromClientState resims"), ResimCompared.NumFromClientStateResims, static_cast<uint64>(1));
-		TestEqual(TEXT("Frames resimulated, as with the partial step's judge"), ResimCompared.NumReplayedFrames, PartialStepCompared.NumReplayedFrames);
-		/** The partial step's judge runs the unit's own handler once more, on a rewind of its own, before the resim starts. */
-		TestTrue(FString::Printf(TEXT("Handler runs without the partial step (%d) are fewer than with it (%d)"), ResimCompared.NumReplayedRuns, PartialStepCompared.NumReplayedRuns), ResimCompared.NumReplayedRuns < PartialStepCompared.NumReplayedRuns);
-		TestEqual(TEXT("A state on the path: resims skipped"), OnPath.NumSkipped, static_cast<uint64>(1));
-		TestEqual(TEXT("A state on the path: handler runs beyond the forward frame's"), OnPath.NumReplayedRuns, 0);
-	});
-
-	It("a managed unit behind the server by its manager's move over the gap is skipped by the partial step's judge and corrected by the resim's own", [this, Managed]()
-	{
-		/** The partial step leaves the manager out, so the state it aligns is short by the manager's move over the gap: a unit that is behind by exactly that looks as predicted. */
+		/** A state aligned by the unit's handler alone is short by the manager's move over the gap, so a unit behind by exactly that looks as predicted there: the resim's own parts run the manager too. */
 		FCase Behind = Managed;
 		Behind.OffsetGapMoves = 1.0;
-		FOutcome PartialStepFlow;
-		FOutcome PartialStepCompared;
-		FOutcome AtInstant;
-		FOutcome AtInstantAndCapture;
-		if (!RunState(WithPartialStep(Behind), PartialStepFlow) || !RunState(WithCompare(Behind, ComparePartialStep), PartialStepCompared) || !RunState(WithCompare(Behind, CompareServerInstant), AtInstant) || !RunState(Behind, AtInstantAndCapture))
+		FOutcome Outcome;
+		if (!RunState(Behind, Outcome))
 		{
 			return;
 		}
-		TestEqual(TEXT("With the FromClientState alignment off: resims skipped"), PartialStepFlow.NumSkipped, static_cast<uint64>(1));
-		TestTrue(FString::Printf(TEXT("With the FromClientState alignment off the unit is left more than 3 cm from the server's (%.3f)"), PartialStepFlow.ErrorCm), PartialStepFlow.ErrorCm > 3.0);
-		TestEqual(TEXT("The partial step as the FromClientState alignment's judge: resims skipped"), PartialStepCompared.NumSkipped, static_cast<uint64>(1));
-		TestTrue(FString::Printf(TEXT("The partial step as the FromClientState alignment's judge leaves the unit more than 3 cm from the server's (%.3f)"), PartialStepCompared.ErrorCm), PartialStepCompared.ErrorCm > 3.0);
-		TestEqual(TEXT("The judge at the server's instant and the capture: FromClientState resims"), AtInstantAndCapture.NumFromClientStateResims, static_cast<uint64>(1));
-		TestTrue(FString::Printf(TEXT("The judge at the server's instant and the capture puts the unit where the server has it (%.3f cm off)"), AtInstantAndCapture.ErrorCm), AtInstantAndCapture.ErrorCm < OnPathCm);
-		TestTrue(FString::Printf(TEXT("The judge at the server's instant alone puts the unit where the server has it (%.3f cm off)"), AtInstant.ErrorCm), AtInstant.ErrorCm < OnPathCm);
+		TestEqual(TEXT("FromClientState resims"), Outcome.NumFromClientStateResims, static_cast<uint64>(1));
+		TestTrue(FString::Printf(TEXT("The resim puts the unit where the server has it (%.3f cm off)"), Outcome.ErrorCm), Outcome.ErrorCm < OnPathCm);
 	});
 
-	It("input that arrived after the frames first ran is resimulated by the judge that asks again at the capture, where the judge at the server's instant alone puts a stale head back", [this, SelfMoved]()
+	It("input that arrived after the frames first ran is resimulated", [this, SelfMoved]()
 	{
 		/** The server drove the unit three times as fast from the capture before the state's on. Re-run with that input the frame meets the server's state at its instant, while the frames since still stand as first run. */
 		FCase LateInput = SelfMoved;
 		LateInput.FractionBack = 0.1;
 		LateInput.LateDriveScale = 3.0;
-		FOutcome PartialStepFlow;
-		FOutcome AtInstant;
-		FOutcome AtInstantAndCapture;
-		if (!RunState(WithPartialStep(LateInput), PartialStepFlow) || !RunState(WithCompare(LateInput, CompareServerInstant), AtInstant) || !RunState(LateInput, AtInstantAndCapture))
+		FOutcome Outcome;
+		if (!RunState(LateInput, Outcome))
 		{
 			return;
 		}
-		TestEqual(TEXT("The judge at the server's instant alone: resims skipped"), AtInstant.NumSkipped, static_cast<uint64>(1));
-		TestTrue(FString::Printf(TEXT("The judge at the server's instant alone leaves the unit more than 20 cm from where the server's drive has it (%.3f)"), AtInstant.ErrorCm), AtInstant.ErrorCm > 20.0);
-		TestEqual(TEXT("The judge at the server's instant and the capture: resims skipped"), AtInstantAndCapture.NumSkipped, static_cast<uint64>(0));
-		TestTrue(FString::Printf(TEXT("The judge at the server's instant and the capture puts the unit where the server's drive has it (%.3f cm off)"), AtInstantAndCapture.ErrorCm), AtInstantAndCapture.ErrorCm < OnPathCm);
-		TestTrue(FString::Printf(TEXT("With the FromClientState alignment off the unit ends there too (%.3f cm off)"), PartialStepFlow.ErrorCm), PartialStepFlow.ErrorCm < OnPathCm);
+		TestEqual(TEXT("Resims skipped"), Outcome.NumSkipped, static_cast<uint64>(0));
+		TestTrue(FString::Printf(TEXT("The resim puts the unit where the server's drive has it (%.3f cm off)"), Outcome.ErrorCm), Outcome.ErrorCm < OnPathCm);
 	});
 
 	It("a state without a velocity leaves the velocity the resim has at the server's instant", [this]()
@@ -765,9 +586,6 @@ void FCadenceAlignmentFromClientStateMechanicsSpec::Define()
 		{
 			return;
 		}
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState"), 1);
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.Compare"), CompareServerInstantAndCapture);
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.CompareHistoryFirst"), 1);
 		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.StepWithPhysicsClock"), 1);
 		Fixture.CVars.SetString(TEXT("cadence.Resim.SkipWithinCm"), TEXT("5.0"));
 		UWorld* ClientWorld = Fixture.ClientContext.World;
@@ -848,9 +666,6 @@ void FCadenceAlignmentFromClientStateMechanicsSpec::Define()
 		{
 			return;
 		}
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState"), 1);
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.Compare"), CompareServerInstantAndCapture);
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.CompareHistoryFirst"), 1);
 		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.StepWithPhysicsClock"), 1);
 		Fixture.CVars.SetString(TEXT("cadence.Resim.SkipWithinCm"), TEXT("5.0"));
 		UWorld* ClientWorld = Fixture.ClientContext.World;
@@ -940,9 +755,6 @@ void FCadenceAlignmentFromClientStateMechanicsSpec::Define()
 		{
 			return;
 		}
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState"), 1);
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.Compare"), CompareServerInstantAndCapture);
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.CompareHistoryFirst"), 1);
 		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.StepWithPhysicsClock"), 1);
 		Fixture.CVars.SetString(TEXT("cadence.Resim.SkipWithinCm"), TEXT("5.0"));
 		UWorld* ClientWorld = Fixture.ClientContext.World;
@@ -1038,7 +850,6 @@ void FCadenceAlignmentFromClientStateMechanicsSpec::Define()
 		{
 			return;
 		}
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState"), 1);
 		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.StepWithPhysicsClock"), 1);
 		UWorld* ClientWorld = Fixture.ClientContext.World;
 		const bool bEngaged = Fixture.TickUntil([this, ClientWorld]()
@@ -1147,97 +958,17 @@ void FCadenceAlignmentFromClientStateMechanicsSpec::Define()
 		TestTrue(FString::Printf(TEXT("With the first step's span unknown the state is taken once, at the capture's end (taken %d, at %.3f of its step)"), UnknownTaken, UnknownAlpha), UnknownTaken == 1 && UnknownAlpha == 1.0);
 	});
 
-	It("a handler that moves a fixed amount per run moves once more in a frame resimulated in parts for another object's state, and not in the flow before", [this]()
+	It("a handler that moves a fixed amount per run moves once more in a frame resimulated in parts for another object's state", [this]()
 	{
 		/** The price of running every handler in each part of a frame run in parts, for a handler that does not integrate the time it is given: the unit gets no state of its own, the other actor gets one inside a frame, and the unit's fixed step per run is counted at the head. */
 		using namespace UE::Cadence::Tests;
 		static const FVector StepPerRun(0.0, 3.0, 0.0);
-		double RunAheadCm[2] = { 0.0, 0.0 };
-		for (const int32 FromClientState : { 0, 1 })
-		{
-			ON_SCOPE_EXIT{ TearDownRun(); };
-			Fixture.FrameTimes.Reset(FFrameTimes::EMode::VariableIndependent);
-			if (!Fixture.SetUp(*this, FFixtureOptions()))
-			{
-				return;
-			}
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState"), FromClientState);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.Compare"), CompareServerInstantAndCapture);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.StepWithPhysicsClock"), 1);
-			Fixture.CVars.SetString(TEXT("cadence.Resim.SkipWithinCm"), TEXT("5.0"));
-			UWorld* ClientWorld = Fixture.ClientContext.World;
-			const bool bEngaged = Fixture.TickUntil([this, ClientWorld]()
-			{
-				return UCadenceSubsystem::GetActiveFor(Fixture.ServerContext.World) != nullptr && UCadenceSubsystem::GetActiveFor(ClientWorld) != nullptr;
-			}, 300);
-			UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(ClientWorld);
-			ClientCadence = UCadenceSubsystem::GetActiveFor(ClientWorld);
-			if (!TestTrue(TEXT("Cadence engaged on the client within 300 ticks"), bEngaged && StateCache != nullptr && ClientCadence.IsValid()) || StateCache == nullptr)
-			{
-				return;
-			}
-			AActor* Unit = SpawnTracked(ClientWorld, *StateCache);
-			AActor* Other = SpawnTracked(ClientWorld, *StateCache);
-			if (!TestTrue(TEXT("Two tracked actors on the client"), Unit != nullptr && Other != nullptr) || Unit == nullptr || Other == nullptr)
-			{
-				return;
-			}
-			DriftTick.PerRunStep = StepPerRun;
-			StartTick(DriftTick, Unit, Unit, FVector::ZeroVector);
-			StartTick(DriveTick, Other, Other, DriveVelocity);
-			TMap<uint64, FVector> OtherAtSlot;
-			for (int32 Index = 0; Index < 30; ++Index)
-			{
-				Fixture.Tick(1);
-				OtherAtSlot.Add(UCadenceSubsystem::GetCadenceFrameNumber(ClientWorld) + 1, Other->GetActorLocation());
-			}
-			/** The other actor's state, 50 cm off its path, halfway into a frame five back. */
-			const double StepSeconds = UCadenceSubsystem::GetPhysicsStepSeconds(ClientWorld);
-			const uint64 Slot = UCadenceSubsystem::GetCadenceFrameNumber(ClientWorld) + 1 - 5;
-			const FCadenceFrameMeta* MetaAt = StateCache->FindFrameMeta(Slot);
-			const FCadenceFrameMeta* MetaBefore = StateCache->FindFrameMeta(Slot - 1);
-			if (!TestTrue(TEXT("Two stamped captures five and six frames back"), StepSeconds > 0.0 && MetaAt != nullptr && MetaBefore != nullptr && MetaAt->ServerStamp != INDEX_NONE && MetaBefore->ServerStamp != INDEX_NONE && OtherAtSlot.Contains(Slot) && OtherAtSlot.Contains(Slot - 1)) || MetaAt == nullptr || MetaBefore == nullptr)
-			{
-				return;
-			}
-			const double InstantAt = static_cast<double>(MetaAt->ServerStamp) + MetaAt->CarrySeconds / StepSeconds;
-			const double InstantBefore = static_cast<double>(MetaBefore->ServerStamp) + MetaBefore->CarrySeconds / StepSeconds;
-			const double InstantInside = InstantBefore + 0.5 * (InstantAt - InstantBefore);
-			const int64 Encoded = UCadenceSubsystem::EncodeStamp(FMath::FloorToInt64(InstantInside), InstantInside - FMath::FloorToDouble(InstantInside));
-			uint64 Mapped = 0;
-			const FVector OtherServerLocation = (OtherAtSlot[Slot - 1] + OtherAtSlot[Slot]) * 0.5 + FVector(0.0, 0.0, 50.0);
-			const UCadenceSubsystem::FCadenceDriverStats StatsBefore = ClientCadence->GetDriverStats();
-			const FVector UnitBefore = Unit->GetActorLocation();
-			if (!TestTrue(TEXT("The state cache takes the other actor's state inside the frame"), StateCache->MapServerFrameToLocal(Encoded, Mapped) && Mapped == Slot
-				&& StateCache->TryConsumeAuthoritativeState(Other, static_cast<int32>(Encoded), OtherServerLocation, FQuat::Identity, nullptr, nullptr, nullptr, nullptr)))
-			{
-				return;
-			}
-			Fixture.Tick(1);
-			const UCadenceSubsystem::FCadenceDriverStats StatsAfter = ClientCadence->GetDriverStats();
-			/** One forward run in the tick: anything past one step is what the resim's runs added. */
-			RunAheadCm[FromClientState] = (Unit->GetActorLocation() - UnitBefore - StepPerRun).Y;
-			AddInfo(FString::Printf(TEXT("FROMCLIENTSTATEMECH|fixed amount per run|fromClientState=%d|resims=%llu|fromClientStateResims=%llu|laterParts=%llu|runAheadCm=%.3f|stepPerRunCm=%.1f"), FromClientState,
-				static_cast<unsigned long long>(StatsAfter.TotalGameThreadResims - StatsBefore.TotalGameThreadResims), static_cast<unsigned long long>(StatsAfter.TotalFromClientStateResims - StatsBefore.TotalFromClientStateResims),
-				static_cast<unsigned long long>(StatsAfter.TotalFromClientStateParts - StatsBefore.TotalFromClientStateParts), RunAheadCm[FromClientState], StepPerRun.Y));
-			TestTrue(TEXT("A resim ran for the other actor's state"), StatsAfter.TotalGameThreadResims > StatsBefore.TotalGameThreadResims);
-		}
-		TestTrue(FString::Printf(TEXT("In the flow before the unit's handler ran as often resimulated as forward (%.3f cm ahead)"), RunAheadCm[0]), FMath::Abs(RunAheadCm[0]) < 0.01);
-		TestTrue(FString::Printf(TEXT("With the FromClientState alignment it ran once more, in the frame's second part (%.3f cm ahead of %.1f per run)"), RunAheadCm[1], StepPerRun.Y), FMath::Abs(RunAheadCm[1] - StepPerRun.Y) < 0.01);
-	});
-
-	It("a FromClientState resim that starts at a capture a resim without the FromClientState alignment corrected starts from the corrected state", [this]()
-	{
-		/** The FromClientState alignment goes on in a running session: a capture the flow before corrected keeps the prediction of its landing, and a FromClientState resim of another object that starts there must not put the unit back on it. */
-		using namespace UE::Cadence::Tests;
 		ON_SCOPE_EXIT{ TearDownRun(); };
 		Fixture.FrameTimes.Reset(FFrameTimes::EMode::VariableIndependent);
 		if (!Fixture.SetUp(*this, FFixtureOptions()))
 		{
 			return;
 		}
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState"), 0);
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.Compare"), CompareServerInstantAndCapture);
 		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.StepWithPhysicsClock"), 1);
 		Fixture.CVars.SetString(TEXT("cadence.Resim.SkipWithinCm"), TEXT("5.0"));
 		UWorld* ClientWorld = Fixture.ClientContext.World;
@@ -1257,181 +988,54 @@ void FCadenceAlignmentFromClientStateMechanicsSpec::Define()
 		{
 			return;
 		}
-		StartTick(DriftTick, Unit, Unit, DriftVelocity);
+		DriftTick.PerRunStep = StepPerRun;
+		StartTick(DriftTick, Unit, Unit, FVector::ZeroVector);
 		StartTick(DriveTick, Other, Other, DriveVelocity);
-		TMap<uint64, FVector> UnitAtSlot;
 		TMap<uint64, FVector> OtherAtSlot;
 		for (int32 Index = 0; Index < 30; ++Index)
 		{
 			Fixture.Tick(1);
-			UnitAtSlot.Add(UCadenceSubsystem::GetCadenceFrameNumber(ClientWorld) + 1, Unit->GetActorLocation());
 			OtherAtSlot.Add(UCadenceSubsystem::GetCadenceFrameNumber(ClientWorld) + 1, Other->GetActorLocation());
 		}
-		/** The stamp of a capture, at its own instant. */
+		/** The other actor's state, 50 cm off its path, halfway into a frame five back. */
 		const double StepSeconds = UCadenceSubsystem::GetPhysicsStepSeconds(ClientWorld);
-		const auto StampOf = [StateCache, StepSeconds](uint64 Slot, int64& OutEncoded)
-		{
-			const FCadenceFrameMeta* Meta = StateCache->FindFrameMeta(Slot);
-			if (Meta == nullptr || Meta->ServerStamp == INDEX_NONE || StepSeconds <= 0.0)
-			{
-				return false;
-			}
-			const double Instant = static_cast<double>(Meta->ServerStamp) + Meta->CarrySeconds / StepSeconds;
-			OutEncoded = UCadenceSubsystem::EncodeStamp(FMath::FloorToInt64(Instant), Instant - FMath::FloorToDouble(Instant));
-			uint64 Mapped = 0;
-			return StateCache->MapServerFrameToLocal(OutEncoded, Mapped) && Mapped == Slot;
-		};
 		const uint64 Slot = UCadenceSubsystem::GetCadenceFrameNumber(ClientWorld) + 1 - 5;
-		int64 UnitStamp = 0;
-		int64 OtherStamp = 0;
-		if (!TestTrue(TEXT("Stamped client captures five and four frames back that their own stamps map onto"), StampOf(Slot, UnitStamp) && StampOf(Slot + 1, OtherStamp) && UnitAtSlot.Contains(Slot) && OtherAtSlot.Contains(Slot + 1)))
-		{
-			return;
-		}
-		/** Without the FromClientState alignment: a state 200 cm off the unit's path, corrected by the flow before. */
-		const FVector Correction(200.0, 0.0, 0.0);
-		FVector Before = Unit->GetActorLocation();
-		if (!TestTrue(TEXT("The state cache takes the unit's state"), StateCache->TryConsumeAuthoritativeState(Unit, static_cast<int32>(UnitStamp), UnitAtSlot[Slot] + Correction, FQuat::Identity, nullptr, nullptr, nullptr, nullptr)))
-		{
-			return;
-		}
-		Fixture.Tick(1);
-		const double CorrectedErrorCm = FVector::Dist(Unit->GetActorLocation(), Before + DriftVelocity * DriftTick.LastForwardSeconds + Correction);
-		if (!TestTrue(FString::Printf(TEXT("The flow before put the unit on the server's state (%.3f cm off)"), CorrectedErrorCm), CorrectedErrorCm < OnPathCm))
-		{
-			return;
-		}
-		/** The FromClientState alignment on, and a state for the other actor in the capture after: its resim starts at the capture the unit was corrected in. */
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState"), 1);
-		const UCadenceSubsystem::FCadenceDriverStats StatsBefore = ClientCadence->GetDriverStats();
-		Before = Unit->GetActorLocation();
-		if (!TestTrue(TEXT("The state cache takes the other actor's state"), StateCache->TryConsumeAuthoritativeState(Other, static_cast<int32>(OtherStamp), OtherAtSlot[Slot + 1] + FVector(50.0, 0.0, 0.0), FQuat::Identity, nullptr, nullptr, nullptr, nullptr)))
-		{
-			return;
-		}
-		Fixture.Tick(1);
-		const uint64 NumFromClientStateResims = ClientCadence->GetDriverStats().TotalFromClientStateResims - StatsBefore.TotalFromClientStateResims;
-		const double ErrorCm = FVector::Dist(Unit->GetActorLocation(), Before + DriftVelocity * DriftTick.LastForwardSeconds);
-		AddInfo(FString::Printf(TEXT("FROMCLIENTSTATEMECH|corrected capture|fromClientStateResims=%llu|error=%.3f"), static_cast<unsigned long long>(NumFromClientStateResims), ErrorCm));
-		TestTrue(TEXT("A FromClientState resim ran for the other actor"), NumFromClientStateResims > 0);
-		TestTrue(FString::Printf(TEXT("The unit kept the correction through the FromClientState resim that started at its capture (%.3f cm off)"), ErrorCm), ErrorCm < OnPathCm);
-	});
-
-	It("a FromClientState resim that starts at a capture a resim without the FromClientState alignment corrected starts from the corrected state, also when the state lay inside the frame", [this]()
-	{
-		/** The FromClientState alignment goes on in a running session: a capture the flow before corrected keeps the prediction of its landing, and a FromClientState resim of another object that starts there must not put the unit back on it. */
-		using namespace UE::Cadence::Tests;
-		ON_SCOPE_EXIT{ TearDownRun(); };
-		Fixture.FrameTimes.Reset(FFrameTimes::EMode::VariableIndependent);
-		if (!Fixture.SetUp(*this, FFixtureOptions()))
-		{
-			return;
-		}
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState"), 0);
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.Compare"), CompareServerInstantAndCapture);
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.StepWithPhysicsClock"), 1);
-		Fixture.CVars.SetString(TEXT("cadence.Resim.SkipWithinCm"), TEXT("5.0"));
-		UWorld* ClientWorld = Fixture.ClientContext.World;
-		const bool bEngaged = Fixture.TickUntil([this, ClientWorld]()
-		{
-			return UCadenceSubsystem::GetActiveFor(Fixture.ServerContext.World) != nullptr && UCadenceSubsystem::GetActiveFor(ClientWorld) != nullptr;
-		}, 300);
-		UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(ClientWorld);
-		ClientCadence = UCadenceSubsystem::GetActiveFor(ClientWorld);
-		if (!TestTrue(TEXT("Cadence engaged on the client within 300 ticks"), bEngaged && StateCache != nullptr && ClientCadence.IsValid()) || StateCache == nullptr)
-		{
-			return;
-		}
-		AActor* Unit = SpawnTracked(ClientWorld, *StateCache);
-		AActor* Other = SpawnTracked(ClientWorld, *StateCache);
-		if (!TestTrue(TEXT("Two tracked actors on the client"), Unit != nullptr && Other != nullptr) || Unit == nullptr || Other == nullptr)
-		{
-			return;
-		}
-		StartTick(DriftTick, Unit, Unit, DriftVelocity);
-		StartTick(DriveTick, Other, Other, DriveVelocity);
-		TMap<uint64, FVector> UnitAtSlot;
-		TMap<uint64, FVector> OtherAtSlot;
-		for (int32 Index = 0; Index < 30; ++Index)
-		{
-			Fixture.Tick(1);
-			UnitAtSlot.Add(UCadenceSubsystem::GetCadenceFrameNumber(ClientWorld) + 1, Unit->GetActorLocation());
-			OtherAtSlot.Add(UCadenceSubsystem::GetCadenceFrameNumber(ClientWorld) + 1, Other->GetActorLocation());
-		}
-		/** The stamp of a capture, at its own instant. */
-		const double StepSeconds = UCadenceSubsystem::GetPhysicsStepSeconds(ClientWorld);
-		const auto StampOf = [StateCache, StepSeconds](uint64 Slot, int64& OutEncoded)
-		{
-			const FCadenceFrameMeta* Meta = StateCache->FindFrameMeta(Slot);
-			if (Meta == nullptr || Meta->ServerStamp == INDEX_NONE || StepSeconds <= 0.0)
-			{
-				return false;
-			}
-			const double Instant = static_cast<double>(Meta->ServerStamp) + Meta->CarrySeconds / StepSeconds;
-			OutEncoded = UCadenceSubsystem::EncodeStamp(FMath::FloorToInt64(Instant), Instant - FMath::FloorToDouble(Instant));
-			uint64 Mapped = 0;
-			return StateCache->MapServerFrameToLocal(OutEncoded, Mapped) && Mapped == Slot;
-		};
-		const uint64 Slot = UCadenceSubsystem::GetCadenceFrameNumber(ClientWorld) + 1 - 5;
-		int64 UnitStamp = 0;
-		int64 OtherStamp = 0;
-		if (!TestTrue(TEXT("Stamped client captures five and four frames back that their own stamps map onto"), StampOf(Slot, UnitStamp) && StampOf(Slot + 1, OtherStamp) && UnitAtSlot.Contains(Slot) && OtherAtSlot.Contains(Slot + 1)))
-		{
-			return;
-		}
-		/** Without the FromClientState alignment: a state 200 cm off the unit's path, corrected by the flow before. */
-		const FVector Correction(200.0, 0.0, 0.0);
-		/** The unit's state lies halfway into the frame its capture ends: the flow before carries it on to the capture. */
 		const FCadenceFrameMeta* MetaAt = StateCache->FindFrameMeta(Slot);
 		const FCadenceFrameMeta* MetaBefore = StateCache->FindFrameMeta(Slot - 1);
-		if (!TestTrue(TEXT("A stamped capture before the unit's"), MetaAt != nullptr && MetaBefore != nullptr && MetaAt->ServerStamp != INDEX_NONE && MetaBefore->ServerStamp != INDEX_NONE && UnitAtSlot.Contains(Slot - 1)) || MetaAt == nullptr || MetaBefore == nullptr)
+		if (!TestTrue(TEXT("Two stamped captures five and six frames back"), StepSeconds > 0.0 && MetaAt != nullptr && MetaBefore != nullptr && MetaAt->ServerStamp != INDEX_NONE && MetaBefore->ServerStamp != INDEX_NONE && OtherAtSlot.Contains(Slot) && OtherAtSlot.Contains(Slot - 1)) || MetaAt == nullptr || MetaBefore == nullptr)
 		{
 			return;
 		}
 		const double InstantAt = static_cast<double>(MetaAt->ServerStamp) + MetaAt->CarrySeconds / StepSeconds;
 		const double InstantBefore = static_cast<double>(MetaBefore->ServerStamp) + MetaBefore->CarrySeconds / StepSeconds;
 		const double InstantInside = InstantBefore + 0.5 * (InstantAt - InstantBefore);
-		UnitStamp = UCadenceSubsystem::EncodeStamp(FMath::FloorToInt64(InstantInside), InstantInside - FMath::FloorToDouble(InstantInside));
-		uint64 MappedInside = 0;
-		if (!TestTrue(TEXT("The instant inside the frame maps onto the unit's capture"), StateCache->MapServerFrameToLocal(UnitStamp, MappedInside) && MappedInside == Slot))
-		{
-			return;
-		}
-		const FVector UnitServerLocation = (UnitAtSlot[Slot - 1] + UnitAtSlot[Slot]) * 0.5 + Correction;
-		FVector Before = Unit->GetActorLocation();
-		if (!TestTrue(TEXT("The state cache takes the unit's state"), StateCache->TryConsumeAuthoritativeState(Unit, static_cast<int32>(UnitStamp), UnitServerLocation, FQuat::Identity, nullptr, nullptr, nullptr, nullptr)))
-		{
-			return;
-		}
-		Fixture.Tick(1);
-		const double CorrectedErrorCm = FVector::Dist(Unit->GetActorLocation(), Before + DriftVelocity * DriftTick.LastForwardSeconds + Correction);
-		if (!TestTrue(FString::Printf(TEXT("The flow before put the unit on the server's state (%.3f cm off)"), CorrectedErrorCm), CorrectedErrorCm < OnPathCm))
-		{
-			return;
-		}
-		/** The FromClientState alignment on, and a state for the other actor in the capture after: its resim starts at the capture the unit was corrected in. */
-		Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState"), 1);
+		const int64 Encoded = UCadenceSubsystem::EncodeStamp(FMath::FloorToInt64(InstantInside), InstantInside - FMath::FloorToDouble(InstantInside));
+		uint64 Mapped = 0;
+		const FVector OtherServerLocation = (OtherAtSlot[Slot - 1] + OtherAtSlot[Slot]) * 0.5 + FVector(0.0, 0.0, 50.0);
 		const UCadenceSubsystem::FCadenceDriverStats StatsBefore = ClientCadence->GetDriverStats();
-		Before = Unit->GetActorLocation();
-		if (!TestTrue(TEXT("The state cache takes the other actor's state"), StateCache->TryConsumeAuthoritativeState(Other, static_cast<int32>(OtherStamp), OtherAtSlot[Slot + 1] + FVector(50.0, 0.0, 0.0), FQuat::Identity, nullptr, nullptr, nullptr, nullptr)))
+		const FVector UnitBefore = Unit->GetActorLocation();
+		if (!TestTrue(TEXT("The state cache takes the other actor's state inside the frame"), StateCache->MapServerFrameToLocal(Encoded, Mapped) && Mapped == Slot
+			&& StateCache->TryConsumeAuthoritativeState(Other, static_cast<int32>(Encoded), OtherServerLocation, FQuat::Identity, nullptr, nullptr, nullptr, nullptr)))
 		{
 			return;
 		}
 		Fixture.Tick(1);
-		const uint64 NumFromClientStateResims = ClientCadence->GetDriverStats().TotalFromClientStateResims - StatsBefore.TotalFromClientStateResims;
-		const double ErrorCm = FVector::Dist(Unit->GetActorLocation(), Before + DriftVelocity * DriftTick.LastForwardSeconds);
-		AddInfo(FString::Printf(TEXT("FROMCLIENTSTATEMECH|corrected capture, state inside the frame|fromClientStateResims=%llu|error=%.3f"), static_cast<unsigned long long>(NumFromClientStateResims), ErrorCm));
-		TestTrue(TEXT("A FromClientState resim ran for the other actor"), NumFromClientStateResims > 0);
-		TestTrue(FString::Printf(TEXT("The unit kept the correction through the FromClientState resim that started at its capture (%.3f cm off)"), ErrorCm), ErrorCm < OnPathCm);
+		const UCadenceSubsystem::FCadenceDriverStats StatsAfter = ClientCadence->GetDriverStats();
+		/** One forward run in the tick: anything past one step is what the resim's runs added. */
+		const double RunAheadCm = (Unit->GetActorLocation() - UnitBefore - StepPerRun).Y;
+		AddInfo(FString::Printf(TEXT("FROMCLIENTSTATEMECH|fixed amount per run|resims=%llu|fromClientStateResims=%llu|laterParts=%llu|runAheadCm=%.3f|stepPerRunCm=%.1f"),
+			static_cast<unsigned long long>(StatsAfter.TotalGameThreadResims - StatsBefore.TotalGameThreadResims), static_cast<unsigned long long>(StatsAfter.TotalFromClientStateResims - StatsBefore.TotalFromClientStateResims),
+			static_cast<unsigned long long>(StatsAfter.TotalFromClientStateParts - StatsBefore.TotalFromClientStateParts), RunAheadCm, StepPerRun.Y));
+		TestTrue(TEXT("A resim ran for the other actor's state"), StatsAfter.TotalGameThreadResims > StatsBefore.TotalGameThreadResims);
+		TestTrue(FString::Printf(TEXT("With the FromClientState alignment it ran once more, in the frame's second part (%.3f cm ahead of %.1f per run)"), RunAheadCm, StepPerRun.Y), FMath::Abs(RunAheadCm - StepPerRun.Y) < 0.01);
 	});
 
 	It("a state received in the capture another object was first captured in is taken from that capture on", [this, SelfMoved]()
 	{
 		FCase LateObject = WithOffsetCm(SelfMoved, 20.0);
 		LateObject.bLateObject = true;
-		FOutcome ToClientState;
 		FOutcome FromClientState;
-		if (!RunState(WithPartialStep(LateObject), ToClientState) || !RunState(LateObject, FromClientState))
+		if (!RunState(LateObject, FromClientState))
 		{
 			return;
 		}
@@ -1439,54 +1043,25 @@ void FCadenceAlignmentFromClientStateMechanicsSpec::Define()
 		TestEqual(TEXT("FromClientState resims that started at the landing capture"), FromClientState.NumWithoutCaptureBefore, static_cast<uint64>(1));
 		TestEqual(TEXT("FromClientState resims"), FromClientState.NumFromClientStateResims, static_cast<uint64>(1));
 		TestEqual(TEXT("Resims dropped"), FromClientState.NumAborted, static_cast<uint64>(0));
-		TestEqual(TEXT("Frames resimulated, as the partial step's resim"), FromClientState.NumReplayedFrames, ToClientState.NumReplayedFrames);
 		TestTrue(FString::Printf(TEXT("The unit ends the state's offset from its path (%.3f cm off that)"), FromClientState.ErrorCm), FromClientState.ErrorCm < OnPathCm);
 	});
 
-	It("a replicated transform older than the payload capture it lands in is stepped from its own instant, as in the flow before", [this]()
+	It("a replicated transform older than the payload capture it lands in is stepped from its own instant", [this]()
 	{
 		/** The unit's own state three captures back lands in the capture of a later payload: on the path it leaves the unit where it is, off it the unit ends that far off, and never the frames between the two behind. */
 		for (const bool bLate : { false, true })
 		{
 			for (const double OffsetCm : { 0.0, 30.0 })
 			{
-				double ToClientStateErrorCm = 0.0;
 				double FromClientStateErrorCm = 0.0;
-				if (!RunOlderTransform(/*bFromClientState*/ false, bLate, OffsetCm, ToClientStateErrorCm) || !RunOlderTransform(/*bFromClientState*/ true, bLate, OffsetCm, FromClientStateErrorCm))
+				if (!RunOlderTransform(bLate, OffsetCm, FromClientStateErrorCm))
 				{
 					return;
 				}
 				const TCHAR* Arrival = bLate ? TEXT("after the payload") : TEXT("kept for the payload");
-				TestTrue(FString::Printf(TEXT("%s, %.0f cm off the path, the flow before: the unit ends on its path plus the offset (%.3f cm off that)"), Arrival, OffsetCm, ToClientStateErrorCm), ToClientStateErrorCm < 2.0);
 				TestTrue(FString::Printf(TEXT("%s, %.0f cm off the path, FromClientState: the unit ends on its path plus the offset (%.3f cm off that)"), Arrival, OffsetCm, FromClientStateErrorCm), FromClientStateErrorCm < 2.0);
 			}
 		}
-	});
-
-	It("a count no instant places that landed as the client holds it leaves the judge at the server's instant free to skip", [this, SelfMoved]()
-	{
-		/** The history check is off, as where it found a difference: the resim's own judge at the server's instant is the one that speaks. */
-		FCase OnPath = WithCompare(SelfMoved, CompareServerInstant);
-		OnPath.bHistoryFirst = false;
-		FCase WithCount = OnPath;
-		WithCount.CountState = 1;
-		FCase WithOtherCount = OnPath;
-		WithOtherCount.CountState = 2;
-		FOutcome Alone;
-		FOutcome Matching;
-		FOutcome Differing;
-		if (!RunState(OnPath, Alone) || !RunState(WithCount, Matching) || !RunState(WithOtherCount, Differing))
-		{
-			return;
-		}
-		AddInfo(FString::Printf(TEXT("FROMCLIENTSTATEMECH|count beside a state on the path|skippedAlone=%llu|skippedMatching=%llu|skippedDiffering=%llu|replayedFramesMatching=%llu|replayedFramesDiffering=%llu|countAfterDiffering=%d"),
-			static_cast<unsigned long long>(Alone.NumSkipped), static_cast<unsigned long long>(Matching.NumSkipped), static_cast<unsigned long long>(Differing.NumSkipped),
-			static_cast<unsigned long long>(Matching.NumReplayedFrames), static_cast<unsigned long long>(Differing.NumReplayedFrames), Differing.CountAfter));
-		TestEqual(TEXT("Resims skipped for the unit's state alone"), Alone.NumSkipped, static_cast<uint64>(1));
-		TestEqual(TEXT("Resims skipped with the count the client holds landing beside it"), Matching.NumSkipped, static_cast<uint64>(1));
-		TestEqual(TEXT("Resims skipped with another count landing beside it"), Differing.NumSkipped, static_cast<uint64>(0));
-		TestEqual(TEXT("The count after the resim for the server's other count"), Differing.CountAfter, 8);
-		TestTrue(FString::Printf(TEXT("The unit stays on its path in all three (%.3f, %.3f, %.3f cm off)"), Alone.ErrorCm, Matching.ErrorCm, Differing.ErrorCm), Alone.ErrorCm < 0.5 && Matching.ErrorCm < 0.5 && Differing.ErrorCm < 0.5);
 	});
 }
 

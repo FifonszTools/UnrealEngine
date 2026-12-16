@@ -105,14 +105,14 @@ public:
 
 	// The late read target is handed to the handler only in the kinds of run switched on here,
 	// so a spec can make its first access a replayed one.
-	bool bLateReadTargetInReplays = false;
+	bool bLateReadTargetInResims = false;
 	bool bLateReadTargetInForwardRuns = false;
 
 	// The child without a transform component is handed to the handler only while a spec switches this on.
 	bool bNoTransformTargetExposed = false;
 	// While set as well, the child is handed out in replayed runs only, and only from this Cadence frame on:
 	// a spec makes the write that adds its component a replayed one, at a frame every later replay finds it at again.
-	TOptional<uint64> NoTransformTargetInReplaysFromFrame;
+	TOptional<uint64> NoTransformTargetInResimsFromFrame;
 	// While set as well, the handler moves the child forward each run instead of placing it, from this Cadence frame on:
 	// in replayed runs at first, so the write that adds its component is a replayed one,
 	// then in forward runs too, once the component is there.

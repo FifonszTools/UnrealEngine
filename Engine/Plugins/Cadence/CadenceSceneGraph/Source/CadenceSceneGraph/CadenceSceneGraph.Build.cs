@@ -26,7 +26,6 @@ namespace UnrealBuildTool.Rules
 					"NetCore",
 					"PhysicsCore",
 					"Verse",
-					"VerseAssets",
 					"VerseEngine",
 					"VerseInput",
 					"VerseNative",

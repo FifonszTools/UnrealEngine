@@ -202,26 +202,13 @@ BEGIN_DEFINE_CADENCE_SPEC(FBridgeTransformPolicyTests, UE::Cadence::Tests::FSpec
 		SetupNetTests.SetReplicationSystem(EReplicationSystem::Iris);
 		SetupNetTests.BeforeEach();
 		UE::Cadence::Tests::FFixtureOptions Options = FixtureOptions();
-		bool bPolicyFixtureConfigured = false;
-		Options.OnWorldsCreated = [this, &bPolicyFixtureConfigured](UE::Net::FTestWorlds& Worlds)
+		Options.OnWorldsCreated = [this](UE::Net::FTestWorlds& Worlds)
 		{
 			SetupNetTests.OnTestWorldCreated(Worlds);
-			// Applied after the mode defaults, before the first network tick: these specs test policy and lifetime,
-			// not physics replay or periodic entity correction. Predicts, replication, and state-cache tracking stay enabled.
-			bPolicyFixtureConfigured = true;
-			for (const TCHAR* Name : {TEXT("cadence.Resim.MarshalGameThreadWrites"), TEXT("cadence.StateCache.EntityKeyframeFrames")})
-			{
-				IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(Name);
-				if (!TestNotNull(FString::Printf(TEXT("policy fixture option %s exists"), Name), CVar))
-				{
-					bPolicyFixtureConfigured = false;
-					continue;
-				}
-				Fixture.CVars.SetInt(Name, 0);
-				bPolicyFixtureConfigured &= TestEqual(FString::Printf(TEXT("policy fixture option %s applied"), Name), CVar->GetInt(), 0);
-			}
+			/** After the mode defaults, before the first network tick: the policy specs run with the physics resim left to physics; predicts, replication and state-cache tracking stay on. */
+			Fixture.CVars.SetInt(TEXT("cadence.CoupledPhysics"), 0);
 		};
-		if (!Fixture.SetUp(*this, Options) || !bPolicyFixtureConfigured || !SetRule(Fixture.ServerContext.World) || !SetRule(Fixture.ClientContext.World))
+		if (!Fixture.SetUp(*this, Options) || !SetRule(Fixture.ServerContext.World) || !SetRule(Fixture.ClientContext.World))
 		{
 			return false;
 		}
@@ -3621,9 +3608,6 @@ void FBridgeTransformPolicyTests::Define()
 				return;
 			}
 			Fixture.CVars.SetInt(TEXT("cadence.ExternalPoseCache"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.Compare"), 3);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.CompareHistoryFirst"), 1);
 
 			/** A client-only actor whose server state lands inside a frame: the resim runs that frame in two parts. */
 			AActor* Unit = World->SpawnActor<AActor>();
@@ -3746,9 +3730,6 @@ void FBridgeTransformPolicyTests::Define()
 				return;
 			}
 			Fixture.CVars.SetInt(TEXT("cadence.ExternalPoseCache"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.Compare"), 3);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState.CompareHistoryFirst"), 1);
 			AActor* Unit = World->SpawnActor<AActor>();
 			USceneComponent* UnitRoot = Unit ? NewObject<USceneComponent>(Unit, TEXT("Root")) : nullptr;
 			if (!TestNotNull(TEXT("client-only actor"), UnitRoot) || !Unit || !UnitRoot)

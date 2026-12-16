@@ -28,18 +28,18 @@ namespace UE::Cadence::Tests::Private::HistoryCoverageSpec
 			ClientWorld = InClientWorld;
 			ResimHandle = UE::Cadence::Reports::OnResim().AddLambda([this](const FCadenceResimReport& Report)
 			{
-				if (Report.World != ClientWorld || Report.bSkipped || Report.ReplayedFrames <= 0)
+				if (Report.World != ClientWorld || Report.bSkipped || Report.ResimulatedFrames <= 0)
 				{
 					return;
 				}
-				++NumReplays;
+				++NumResims;
 				const UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(ClientWorld);
 				const FCadenceFrameMeta* RewindMeta = StateCache ? StateCache->FindFrameMeta(Report.RewindFrame) : nullptr;
 				if (RewindMeta != nullptr && ClientWorld != nullptr)
 				{
 					DeepestReachSeconds = FMath::Max(DeepestReachSeconds, ClientWorld->GetTimeSeconds() - RewindMeta->TimeSeconds);
 				}
-				DeepestReachFrames = FMath::Max(DeepestReachFrames, Report.ReplayedFrames);
+				DeepestReachFrames = FMath::Max(DeepestReachFrames, Report.ResimulatedFrames);
 			});
 			CorrectionHandle = UE::Cadence::Reports::OnCorrection().AddLambda([this](const FCadenceCorrectionReport& Report)
 			{
@@ -63,7 +63,7 @@ namespace UE::Cadence::Tests::Private::HistoryCoverageSpec
 		const UWorld* ClientWorld = nullptr;
 		FDelegateHandle ResimHandle;
 		FDelegateHandle CorrectionHandle;
-		int32 NumReplays = 0;
+		int32 NumResims = 0;
 		int32 NumCorrections = 0;
 		int32 NumTimeoutCorrections = 0;
 		int32 DeepestReachFrames = 0;
@@ -169,7 +169,7 @@ void FCadenceHistoryCoverageSpec::Report(const TCHAR* Scenario)
 	const UCadenceSubsystem* Cadence = UCadenceSubsystem::GetActiveFor(Fixture.ClientContext.World);
 	const int32 Offset = Cadence ? Cadence->GetClientTickOffset() : 0;
 	AddInfo(FString::Printf(TEXT("HISTORY|scenario=%s|lag=%u|offset=%d|depth=%.2f|resims=%d|deepestFrames=%d|deepestSeconds=%.3f|corrections=%d|timed out=%d"),
-		Scenario, Fixture.LagFrames, Offset, HistoryDepthSeconds(), Probe.NumReplays, Probe.DeepestReachFrames, Probe.DeepestReachSeconds, Probe.NumCorrections, Probe.NumTimeoutCorrections));
+		Scenario, Fixture.LagFrames, Offset, HistoryDepthSeconds(), Probe.NumResims, Probe.DeepestReachFrames, Probe.DeepestReachSeconds, Probe.NumCorrections, Probe.NumTimeoutCorrections));
 }
 
 void FCadenceHistoryCoverageSpec::Define()
@@ -191,7 +191,7 @@ void FCadenceHistoryCoverageSpec::Define()
 		}
 		Run(120);
 		Report(TEXT("Inside"));
-		TestTrue(FString::Printf(TEXT("the held-back corrections replayed (%d replays)"), Probe.NumReplays), Probe.NumReplays > 0);
+		TestTrue(FString::Printf(TEXT("the held-back corrections replayed (%d replays)"), Probe.NumResims), Probe.NumResims > 0);
 		TestTrue(FString::Printf(TEXT("the deepest replay reached %.3f s back, inside the %.2f s depth and past 0.3 s"), Probe.DeepestReachSeconds, HistoryDepthSeconds()),
 			Probe.DeepestReachSeconds > 0.3 && Probe.DeepestReachSeconds <= HistoryDepthSeconds() + 0.05);
 		TestEqual(TEXT("nothing was corrected at the head as aged out"), Probe.NumTimeoutCorrections, 0);
@@ -220,7 +220,7 @@ void FCadenceHistoryCoverageSpec::Define()
 		Report(TEXT("Fast"));
 		const UCadenceSubsystem* Cadence = UCadenceSubsystem::GetActiveFor(Fixture.ClientContext.World);
 		const int32 FrameRecords = Cadence ? Cadence->GetHistoryBudget().FrameRecords : 0;
-		TestTrue(FString::Printf(TEXT("the held-back corrections replayed (%d replays)"), Probe.NumReplays), Probe.NumReplays > 0);
+		TestTrue(FString::Printf(TEXT("the held-back corrections replayed (%d replays)"), Probe.NumResims), Probe.NumResims > 0);
 		TestTrue(FString::Printf(TEXT("the deepest replay reached %.3f s back through %d frames (%d frame records held)"), Probe.DeepestReachSeconds, Probe.DeepestReachFrames, FrameRecords), Probe.DeepestReachSeconds > 0.1);
 		TestEqual(TEXT("nothing was corrected at the head as aged out"), Probe.NumTimeoutCorrections, 0);
 	});

@@ -78,7 +78,6 @@ bool FCadenceDuePartOrderSpec::SetUpWorlds(UE::Cadence::Tests::FFrameTimes::EMod
 		return false;
 	}
 	Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-	Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
 	Fixture.Tick(30);
 	return true;
 }
@@ -161,7 +160,7 @@ bool FCadenceDuePartOrderSpec::RunTwoPresses(const TCHAR* ModeName, bool& bOutEa
 	}
 	AddInfo(FString::Printf(TEXT("DUEORDER|%s|both for step %lld, queued late then early|Started raised:%s"), ModeName, State->SentInStep + 2, *Sequence));
 	if (!TestTrue(TEXT("both presses reached the server and four frames past their step ran within 400 ticks"), State->bSent && State->FramesAfter >= 4)
-		|| !TestTrue(TEXT("Cadence took both presses to schedule (cadence.Input.ScheduleOwnerInput)"), State->bAccepted)
+		|| !TestTrue(TEXT("Cadence took both presses to schedule"), State->bAccepted)
 		|| !TestTrue(FString::Printf(TEXT("the server raised a Started for each action (%s)"), *Sequence), LateIndex != INDEX_NONE && EarlyIndex != INDEX_NONE)
 		|| !TestTrue(TEXT("one server frame raised both, so their order is that frame's choice"), LateDrained == EarlyDrained))
 	{

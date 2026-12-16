@@ -44,7 +44,7 @@ namespace UE::Cadence::NetInput
 	/** An action that does not resolve (runtime-created, or not mapped yet) arrives null and only its window is skipped, so it is not a serialization failure. */
 	static void SerializeAction(FArchive& Ar, UPackageMap* Map, TObjectPtr<const UInputAction>& Action)
 	{
-		/** No package map: a bandwidth measurement (cadence.Input.MeasureBandwidth); a placeholder the size of a typical NetGUID stands in for the reference. */
+		/** No package map: the caller serializes outside a connection, so a placeholder the size of a typical NetGUID stands in for the reference. */
 		if (Map == nullptr)
 		{
 			uint32 Placeholder = 0;
@@ -554,10 +554,10 @@ const UInputAction* FCadenceInputSubscriptionArray::FindActionByReplicationId(in
 FString FCadenceInputNetStats::ToString() const
 {
 	return FString::Printf(
-		TEXT("c2s: batches=%llu windows=%llu (byId=%llu, unsubscribedSkipped=%llu) entries=%llu payloadBytes=%llu | ")
+		TEXT("c2s: batches=%llu windows=%llu (byId=%llu, unsubscribedSkipped=%llu) entries=%llu | ")
 		TEXT("server recv: batches=%llu entries=%llu rejected(unknownId=%llu stamp=%llu sanitize=%llu) tickOffsetBuffer(grows=%llu shrinks=%llu) | ")
-		TEXT("s2c: batches=%llu entries=%llu payloadBytes=%llu | client recv: batches=%llu entries=%llu"),
-		BatchesSent, WindowsSent, WindowsSentById, WindowsFilteredUnsubscribed, EntriesSent, PayloadBytesSent,
+		TEXT("s2c: batches=%llu entries=%llu | client recv: batches=%llu entries=%llu"),
+		BatchesSent, WindowsSent, WindowsSentById, WindowsFilteredUnsubscribed, EntriesSent,
 		BatchesReceived, EntriesReceived, WindowsRejectedUnknownId, EntriesRejectedStamp, EntriesRejectedSanitize, TickOffsetBufferGrows, TickOffsetBufferShrinks,
-		FanOutBatchesSent, FanOutEntriesSent, FanOutPayloadBytesSent, FanOutBatchesReceived, FanOutEntriesReceived);
+		FanOutBatchesSent, FanOutEntriesSent, FanOutBatchesReceived, FanOutEntriesReceived);
 }

@@ -54,7 +54,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsObjectVarTest, UE::Cadence::Tests::FWorldsSpe
 	UObject* ClientDecoy = nullptr;
 
 	/** Game-thread resims of the client's world that replayed at least one frame, since the worlds were set up. */
-	int32 ClientReplays = 0;
+	int32 ClientResims = 0;
 	FDelegateHandle ResimHandle;
 
 	static constexpr int32 MaxSetupTicks = 300;
@@ -75,7 +75,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsObjectVarTest, UE::Cadence::Tests::FWorldsSpe
 		ClientTarget = nullptr;
 		ClientOther = nullptr;
 		ClientDecoy = nullptr;
-		ClientReplays = 0;
+		ClientResims = 0;
 
 		SetupNetTests.SetReplicationSystem(EReplicationSystem::Iris);
 		SetupNetTests.BeforeEach();
@@ -125,9 +125,9 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsObjectVarTest, UE::Cadence::Tests::FWorldsSpe
 
 		ResimHandle = UE::Cadence::Reports::OnResim().AddLambda([this](const FCadenceResimReport& Report)
 		{
-			if (Fixture.ClientContext.World != nullptr && Report.World == Fixture.ClientContext.World && Report.ReplayedFrames > 0)
+			if (Fixture.ClientContext.World != nullptr && Report.World == Fixture.ClientContext.World && Report.ResimulatedFrames > 0)
 			{
-				++ClientReplays;
+				++ClientResims;
 			}
 		});
 
@@ -355,14 +355,14 @@ void FPredictsObjectVarTest::Define()
 	{
 		It("a reference in sync is captured and keeps its object while the client replays", [this]()
 		{
-			ClientReplays = 0;
+			ClientResims = 0;
 			bool bReferencesHeld = true;
 			NudgeServerAndTick([this, &bReferencesHeld]()
 			{
 				bReferencesHeld = bReferencesHeld && ReadReference(ClientProbe, "Target") == ClientTarget && ReadReference(ClientProbe, "Other") == ClientOther && ReadReference(ClientProbe, "Decoy") == ClientDecoy;
 			});
 			TestTrue(TEXT("Target, Other and Decoy referenced the same three objects on the client after every frame"), bReferencesHeld);
-			TestTrue(TEXT("the client rewound and replayed frames while the references were watched"), ClientReplays > 0);
+			TestTrue(TEXT("the client rewound and replayed frames while the references were watched"), ClientResims > 0);
 
 #if WITH_CHAOS_VISUAL_DEBUGGER
 			/** The capture a rewind restores from holds the references themselves, read here the way the visual debugger reads a capture. */

@@ -6,39 +6,17 @@
 #include "CoreTypes.h"
 #include "Templates/Function.h"
 
-namespace UE::Cadence
-{
-	/** The predicts circuit breaker as Cadence reads it at a drive or around a step: the per-tick target, what the tick has spent and what is left, and the runaway-abort bucket. */
-	struct FCadencePredictsBudgetState
-	{
-		double BudgetSeconds = 0.0;
-		double SpentSeconds = 0.0;
-		double RemainingSeconds = 0.0;
-		double Level = 0.0;
-		double Capacity = 0.0;
-		/** Whether a client <predicts> call hit a runaway or stall abort this tick. */
-		bool bAbortedThisFrame = false;
-		bool bTripped = false;
-	};
-}
-
-/** The budgets a game-thread resim fits into, the frame's (cadence.Perf.FrameBudget*) and the predicts circuit breaker's (cadence.Perf.UsePredictsBudget), and the sizing of a coalesced resim's steps against them (cadence.Resim.Coalescing.*): pure functions, tested on their own. */
+/** The frame budget a game-thread resim fits into (cadence.Perf.FrameBudgetMs) and the sizing of a coalesced resim's steps against it (cadence.Resim.Coalescing.*): pure functions, tested on their own. */
 namespace UE::Cadence::ResimBudget
 {
-	/** The abort bucket's pressure in 0..1: its level over its capacity; 0 without a capacity. For the driver's stats: no resim is sized by it. */
+	/** The predicts circuit breaker's abort bucket pressure in 0..1: its level over its capacity; 0 without a capacity. For the budget log: no resim is sized by it. */
 	CADENCE_API double Pressure(double Level, double Capacity);
-
-	/** What a resim may charge the predicts budget: what the tick has left of it, less the reserve; never below 0. */
-	CADENCE_API double PredictsAllowanceSeconds(double RemainingSeconds, float ReserveMs);
-
-	/** The tighter of two allowances, a negative one being absent: the lowest present, negative when neither is. */
-	CADENCE_API double LowestAllowance(double A, double B);
 
 	/** The time cap in seconds from cadence.Resim.Coalescing.MaxStepMs; the double's largest value at 0 or below, no cap. */
 	CADENCE_API double MaxStepSecondsFrom(float MaxStepMs);
 
-	/** The frame budget in seconds: FrameBudgetMs when positive, else the physics step times FrameBudgetPhysicsSteps; 0 when neither is set, meaning no frame budget. */
-	CADENCE_API double FrameBudgetSeconds(double StepSeconds, float FrameBudgetPhysicsSteps, float FrameBudgetMs);
+	/** The frame budget in seconds from cadence.Perf.FrameBudgetMs; 0 at 0 or below, meaning no frame budget. */
+	CADENCE_API double FrameBudgetSeconds(float FrameBudgetMs);
 
 	/** What a resim starting now may spend: the frame budget less what the frame has spent and the reserve kept for the frame's tail, never below FloorMs. */
 	CADENCE_API double ResimBudgetSeconds(double FrameBudgetSeconds, double FrameSpendSeconds, float ReserveMs, float FloorMs);
@@ -81,8 +59,8 @@ namespace UE::Cadence::ResimBudget
 	/** Whether a slice ends before its next step: a later slice is allowed, the slice ran a step and covered MinFrames (what its paid steps planned to cover, and two at least so it gains on the head), nothing pays for another step, and the next frame can be resumed from. */
 	CADENCE_API bool ShouldEndSlice(const FCadenceSliceSteps& Steps, int32 StepsThisSlice, uint64 FramesThisSlice, uint64 MinFrames, bool bNextFrameResumable);
 
-	/** The frames a slice covers before its budget may end it: what its paid steps planned to cover, two at least, while the predicts budget pays for a step; two once it pays for none, or one when all the slice ran is the frame run in parts. */
-	CADENCE_API uint64 FramesBeforeSliceEnd(int32 PredictsSteps, uint64 FramesPlanned, bool bOnlyRanFrameInParts);
+	/** The frames a slice covers before its budget may end it: what its paid steps planned to cover, two at least. */
+	CADENCE_API uint64 FramesBeforeSliceEnd(uint64 FramesPlanned);
 
 	/** What a slice's first step or a paid step adds to the frames the slice owes: the group as it was sized, or for a shared-out group while frames are owed, a share of the frames past those, so no frame is counted twice. */
 	CADENCE_API uint64 FramesPlannedByStep(const FCadenceSliceSteps& Steps, uint64 FramesLeft, uint64 FramesOwed, bool bSharedOut, uint64 SizedGroupFrames);

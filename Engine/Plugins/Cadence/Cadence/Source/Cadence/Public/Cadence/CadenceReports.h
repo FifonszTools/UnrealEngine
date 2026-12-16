@@ -16,7 +16,7 @@ class UWorld;
  * so a copy that arrived late, through a stalled payload say, changes nothing.
  * A payload copy of the frame replication already delivered is late the same way, whatever state it carries.
  */
-/** LeftToPayload: a replicated transform claimed but not landed, since the object's state comes along the <predicts> payload and the payload's copy of the write follows. */
+/** LeftToPayload: a replicated transform claimed but not landed, since the object's state comes along the <predicts> payload: it lands once the payload stream has passed its frame. */
 enum class ECadenceDroppedArrival : uint8 { None, Repeat, Older, LeftToPayload };
 
 /** One authoritative state a client compared with its prediction (cadence.Debug.Reports). */
@@ -59,8 +59,8 @@ struct FCadenceResimReport
 	const UWorld* World = nullptr;
 	uint64 RewindFrame = 0;
 	uint64 HeadFrame = 0;
-	/** Recorded frames replayed to get back to the head; 0 when the correction landed on the live slot. A FromClientState resim (cadence.VariableFrame.Alignment.FromClientState) counts the frames from the capture before RewindFrame, which it starts at. */
-	int32 ReplayedFrames = 0;
+	/** Recorded frames replayed to get back to the head; 0 when the correction landed on the live slot. A resim under the variable frame model counts the frames from the capture before RewindFrame, which it starts at. */
+	int32 ResimulatedFrames = 0;
 	int32 NumTargets = 0;
 	/** Wall-clock time the rewind, partial step and replay took; for a resim run as a ResimSpread, the sum over its slices. */
 	double CpuSeconds = 0.0;

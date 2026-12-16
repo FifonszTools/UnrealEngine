@@ -67,8 +67,6 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsVarSeedTest, UE::Cadence::Tests::FWorldsSpecB
 		Fixture.CVars.SetInt(TEXT("cadence.Debug.Reports"), 1);
 		/** Every mispredicted var by name in the log, for a failure's diagnosis. */
 		Fixture.CVars.SetInt(TEXT("cadence.SceneGraph.LogPredictsVarCorrections"), 1);
-		/** Fixed Tick keyframes every tracked entity's state to every client: the lookup var would be sent again. */
-		Fixture.CVars.SetInt(TEXT("cadence.StateCache.EntityKeyframeFrames"), 0);
 
 		UE::Cadence::Tests::FFixtureOptions Options = FixtureOptions();
 		Options.OnWorldsCreated = [this](UE::Net::FTestWorlds& TestWorld) { SetupNetTests.OnTestWorldCreated(TestWorld); };

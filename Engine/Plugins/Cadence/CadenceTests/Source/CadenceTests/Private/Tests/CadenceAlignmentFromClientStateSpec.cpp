@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
-// Where a client's predicted objects stand against the server's, instant for instant, under the two ways a variable-frame resim takes a server state:
-// the partial step that aligns the objects the server sent, and the FromClientState alignment (cadence.VariableFrame.Alignment.FromClientState).
+// Where a client's predicted objects stand against the server's, instant for instant, when a variable-frame resim takes each server state at its own instant
+// (the FromClientState alignment), for predicted code written the ways a partial step of the server's objects alone cannot serve.
 
 #include "CadenceProxyMeasures.h"
 #include "CadenceTestPawn.h"
@@ -36,51 +36,30 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateSpec
 	/** Frames after the last phase, unmeasured: the server reaches the instants the client's last samples were shown at. */
 	static constexpr int32 SettleFrames = 30;
 
-	/** How a resim takes a server state: the cvars of one flow. */
+	/** How a run judges the server states it receives. */
 	struct FFlow
 	{
 		const TCHAR* Name = TEXT("");
-		const TCHAR* FromClientState = TEXT("0");
-		const TCHAR* FromClientStateInput = TEXT("1");
-		/** cadence.VariableFrame.Alignment.FromClientState.Compare: 0 none, 1 the history alone, 2 the server's instant, 3 the server's instant and the capture, 4 the partial step. */
-		const TCHAR* Compare = TEXT("3");
-		/** cadence.VariableFrame.Alignment.FromClientState.CompareHistoryFirst. */
-		const TCHAR* HistoryFirst = TEXT("1");
+		/** With cadence.Resim.SkipWithinCm 0 no judge speaks: every received state the landing found different resims. */
+		bool bNoJudge = false;
 	};
 
-	static const FFlow ToClientStateFlow{ TEXT("ToClientState"), TEXT("0"), TEXT("1"), TEXT("3") };
-	static const FFlow FromClientStateFlow{ TEXT("FromClientState"), TEXT("1"), TEXT("1"), TEXT("3") };
+	static const FFlow FromClientStateFlow{ TEXT("FromClientState") };
+	static const FFlow FromClientStateNoJudgeFlow{ TEXT("FromClientStateNoJudge"), true };
 
-	/** The FromClientState alignment with cadence.VariableFrame.Alignment.FromClientState.RefireHeldInput off, for a matrix run: the frame's input in its first part alone. */
-	static const FFlow FromClientStateInputOffFlow{ TEXT("FromClientStateInput0"), TEXT("1"), TEXT("0"), TEXT("3") };
-	/** The FromClientState alignment with the judge at the server's instant alone, with none and with the history alone, for a matrix run. */
-	static const FFlow FromClientStateCompareResimulatedFlow{ TEXT("FromClientStateCompareInstant"), TEXT("1"), TEXT("1"), TEXT("2") };
-	static const FFlow FromClientStateCompareNoneFlow{ TEXT("FromClientStateCompareNone"), TEXT("1"), TEXT("1"), TEXT("0") };
-	static const FFlow FromClientStateCompareHistoryAloneFlow{ TEXT("FromClientStateCompareHistory"), TEXT("1"), TEXT("1"), TEXT("1") };
-	/** The FromClientState alignment with the partial step as its judge, for a matrix run. */
-	static const FFlow FromClientStateComparePartialStepFlow{ TEXT("FromClientStateComparePartialStep"), TEXT("1"), TEXT("1"), TEXT("4") };
-	/** The judges that run steps of their own, with the history check off: every received state goes through those steps. */
-	static const FFlow FromClientStateInstantNoHistoryFlow{ TEXT("FromClientStateCompareInstantNoHistory"), TEXT("1"), TEXT("1"), TEXT("2"), TEXT("0") };
-	static const FFlow FromClientStateCaptureNoHistoryFlow{ TEXT("FromClientStateCompareCaptureNoHistory"), TEXT("1"), TEXT("1"), TEXT("3"), TEXT("0") };
-	static const FFlow FromClientStatePartialStepNoHistoryFlow{ TEXT("FromClientStateComparePartialStepNoHistory"), TEXT("1"), TEXT("1"), TEXT("4"), TEXT("0") };
-
-	/** One way of writing predicted code, and what each flow is held to on it. */
+	/** One way of writing predicted code, and what a run is held to on it. */
 	struct FScenario
 	{
 		const TCHAR* Name = TEXT("");
 		const TCHAR* What = TEXT("");
 		FCadenceTestPawnParams Params;
 		TArray<FFrameTimes::EMode, TInlineAllocator<4>> Modes;
-		/** Further frame times a matrix run measures and does not judge: a slow client and one that hitches, where a release inside a long frame costs either flow the same. */
+		/** Further frame times a matrix run measures and does not judge: a slow client and one that hitches. */
 		TArray<FFrameTimes::EMode, TInlineAllocator<3>> MatrixModes;
 		/** The FromClientState alignment's ceiling, cm: the furthest any object may be shown from where the server has it at that instant, over the run. */
 		double FromClientStateCeilingCm = 99.0;
-		/** The partial step's floor under independent frame times, cm: how far it is known to leave an object; 0 where it is not expected to. */
-		double ToClientStateFloorCm = 0.0;
-		/** The last phase either flow is judged on; the later ones are reported. */
+		/** The last phase a run is judged on; the later ones are reported. */
 		int32 LastComparedPhase = NumPhases - 1;
-		/** The stick is cached for the tick and cleared by it, in a predicted var or outside any state: every step a judge runs needs the held level raised before it. */
-		bool bInputClearedEveryTick = false;
 		/** Whether the run with no judge is held to the ceiling: not where the handler keeps input no capture holds, which a resim across the press cannot put back. */
 		bool bCompareForcedResims = true;
 		/** Frames each side holds its packets back: with 0 a server state reaches the client in the newest capture it has. */
@@ -109,15 +88,13 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateSpec
 			Scenario.FromClientStateCeilingCm = 0.3;
 		}
 		{
-			/** A stick the tick zeroes needs an input event before every tick. The server raises a held level when a step's entry is due, not every frame: these run with the server at the physics rate, and are judged up to the release, where a server frame with no entry due moves nothing under either flow. */
+			/** A stick the tick zeroes needs an input event before every tick. The server raises a held level when a step's entry is due, not every frame: these run with the server at the physics rate, and are judged up to the release, where a server frame with no entry due moves nothing. */
 			FScenario& Scenario = Scenarios.AddDefaulted_GetRef();
 			Scenario.Name = TEXT("StickZeroedInState");
 			Scenario.What = TEXT("a stick cached in the predicted state and zeroed by every tick");
 			Scenario.Params.Stick = ECadenceTestPawnStick::ZeroedInState;
-			Scenario.bInputClearedEveryTick = true;
 			Scenario.Modes = { EMode::ServerAtStep };
 			Scenario.FromClientStateCeilingCm = 0.3;
-			Scenario.ToClientStateFloorCm = 3.0;
 			Scenario.LastComparedPhase = SteadyPhase;
 		}
 		{
@@ -125,10 +102,8 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateSpec
 			Scenario.Name = TEXT("StickZeroedOutsideState");
 			Scenario.What = TEXT("a stick no predicted state caches, consumed by the tick it is raised in");
 			Scenario.Params.Stick = ECadenceTestPawnStick::ZeroedOutsideState;
-			Scenario.bInputClearedEveryTick = true;
 			Scenario.Modes = { EMode::ServerAtStep };
 			Scenario.FromClientStateCeilingCm = 0.3;
-			Scenario.ToClientStateFloorCm = 3.0;
 			Scenario.LastComparedPhase = SteadyPhase;
 		}
 		{
@@ -142,7 +117,6 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateSpec
 			Scenario.Modes = { EMode::VariableIndependent, EMode::Fixed, EMode::ServerAtStep, EMode::VariableFast };
 			Scenario.MatrixModes = { EMode::VariableSlow, EMode::HitchClient, EMode::ConstantSlow };
 			Scenario.FromClientStateCeilingCm = 1.0;
-			Scenario.ToClientStateFloorCm = 3.0;
 		}
 		{
 			/** The chain with no latency added: the server's states land in the newest captures the client has. */
@@ -155,7 +129,6 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateSpec
 			Scenario.Params.LinkPushPhase[1] = 1;
 			Scenario.Modes = { EMode::VariableIndependent, EMode::ServerAtStep };
 			Scenario.FromClientStateCeilingCm = 1.0;
-			Scenario.ToClientStateFloorCm = 3.0;
 			Scenario.LagFrames = 0;
 		}
 		{
@@ -168,7 +141,6 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateSpec
 			Scenario.Modes = { EMode::VariableIndependent, EMode::Fixed, EMode::ServerAtStep, EMode::VariableFast };
 			Scenario.MatrixModes = { EMode::VariableSlow, EMode::HitchClient };
 			Scenario.FromClientStateCeilingCm = 1.0;
-			Scenario.ToClientStateFloorCm = 3.0;
 		}
 		return Scenarios;
 	}
@@ -181,7 +153,7 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateSpec
 		double MaxHeadCm[NumPhases] = {};
 		int32 NumResims[NumPhases] = {};
 		int32 NumSkipped[NumPhases] = {};
-		int32 NumReplayedFrames[NumPhases] = {};
+		int32 NumResimulatedFrames[NumPhases] = {};
 		/** Where the object the stick moves stood along X on each side as the phase ended, each at its own instant. */
 		double ServerEndX[NumPhases] = {};
 		double ClientEndX[NumPhases] = {};
@@ -195,8 +167,6 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateSpec
 		/** Over the whole run: FromClientState drives whose state was received in the live slot, and FromClientState resims that started at the landing capture for want of one before it. */
 		uint64 NumLiveSlotDrives = 0;
 		uint64 NumWithoutCaptureBefore = 0;
-		/** Per phase: resims the FromClientState alignment started, those a judge of its own steps ended at a match among them. */
-		uint64 NumFromClientStateResims[NumPhases] = {};
 
 		/** The largest error of any object over the phases up to LastPhase. */
 		double WorstErrorCm(int32 LastPhase) const
@@ -227,7 +197,7 @@ namespace UE::Cadence::Tests::Private::AlignmentFromClientStateSpec
 	};
 }
 
-/** Predicted code written the ways the partial step cannot serve, run under both flows on a real server and client. */
+/** Predicted code written the ways a partial step of the server's objects alone cannot serve, run on a real server and client. */
 BEGIN_DEFINE_SPEC(FCadenceAlignmentFromClientStateSpec, "Cadence.Tests.VariableFrame.Alignment.FromClientState", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 	UE::Cadence::Tests::FFixture Fixture;
 	UE::Cadence::Tests::Proxy::FProbe Probe;
@@ -282,10 +252,10 @@ bool FCadenceAlignmentFromClientStateSpec::SetUpRun(const UE::Cadence::Tests::Pr
 		return false;
 	}
 	/** After SetUp, so the flow decides and not a fixture pass (CADENCE_TEST_CVARS). */
-	Fixture.CVars.SetString(TEXT("cadence.VariableFrame.Alignment.FromClientState"), Flow.FromClientState);
-	Fixture.CVars.SetString(TEXT("cadence.VariableFrame.Alignment.FromClientState.RefireHeldInput"), Flow.FromClientStateInput);
-	Fixture.CVars.SetString(TEXT("cadence.VariableFrame.Alignment.FromClientState.Compare"), Flow.Compare);
-	Fixture.CVars.SetString(TEXT("cadence.VariableFrame.Alignment.FromClientState.CompareHistoryFirst"), Flow.HistoryFirst);
+	if (Flow.bNoJudge)
+	{
+		Fixture.CVars.SetInt(TEXT("cadence.Resim.SkipWithinCm"), 0);
+	}
 
 	UWorld* ServerWorld = Fixture.ServerContext.World;
 	UWorld* ClientWorld = Fixture.ClientContext.World;
@@ -416,7 +386,6 @@ bool FCadenceAlignmentFromClientStateSpec::RunScenario(const UE::Cadence::Tests:
 	RunFrames(WarmUpFrames);
 	const UCadenceSubsystem* ClientCadence = UCadenceSubsystem::GetActiveFor(Fixture.ClientContext.World);
 	const UCadenceSubsystem::FCadenceDriverStats StatsBefore = (ClientCadence != nullptr) ? ClientCadence->GetDriverStats() : UCadenceSubsystem::FCadenceDriverStats();
-	uint64 FromClientStateResimsBeforePhase = StatsBefore.TotalFromClientStateResims;
 	double ServerIdleEndX[NumObjects] = {};
 	for (int32 Phase = 0; Phase < NumPhases; ++Phase)
 	{
@@ -437,10 +406,7 @@ bool FCadenceAlignmentFromClientStateSpec::RunScenario(const UE::Cadence::Tests:
 		OutResult.MaxHeadCm[Phase] = Probe.MaxHead();
 		OutResult.NumResims[Phase] = Probe.Resims.Num();
 		OutResult.NumSkipped[Phase] = Probe.NumSkipped();
-		OutResult.NumReplayedFrames[Phase] = Probe.NumReplayedFrames();
-		const uint64 FromClientStateResimsNow = (ClientCadence != nullptr) ? ClientCadence->GetDriverStats().TotalFromClientStateResims : FromClientStateResimsBeforePhase;
-		OutResult.NumFromClientStateResims[Phase] = FromClientStateResimsNow - FromClientStateResimsBeforePhase;
-		FromClientStateResimsBeforePhase = FromClientStateResimsNow;
+		OutResult.NumResimulatedFrames[Phase] = Probe.NumResimulatedFrames();
 	}
 	SampledPhase = INDEX_NONE;
 	RunFrames(SettleFrames);
@@ -465,7 +431,7 @@ bool FCadenceAlignmentFromClientStateSpec::RunScenario(const UE::Cadence::Tests:
 			OutResult.FewestCompared[Phase] = (Object == 0) ? Lead.Num : FMath::Min(OutResult.FewestCompared[Phase], Lead.Num);
 		}
 		AddInfo(FString::Printf(TEXT("FROMCLIENTSTATE|scenario=%s|flow=%s|mode=%s|phase=%s|frames=%d|resims=%d|skipped=%d|replayed=%d|maxHead=%.3f|errPawn=%.3f|errLink0=%.3f|errLink1=%.3f|serverX=%.1f|clientX=%.1f"),
-			Scenario.Name, Flow.Name, FFrameTimes::Name(Mode), PhaseNames[Phase], PhaseFrames[Phase], OutResult.NumResims[Phase], OutResult.NumSkipped[Phase], OutResult.NumReplayedFrames[Phase],
+			Scenario.Name, Flow.Name, FFrameTimes::Name(Mode), PhaseNames[Phase], PhaseFrames[Phase], OutResult.NumResims[Phase], OutResult.NumSkipped[Phase], OutResult.NumResimulatedFrames[Phase],
 			OutResult.MaxHeadCm[Phase], OutResult.MaxErrorCm[Phase][0], OutResult.MaxErrorCm[Phase][1], OutResult.MaxErrorCm[Phase][2], OutResult.ServerEndX[Phase], OutResult.ClientEndX[Phase]));
 	}
 	return true;
@@ -491,7 +457,7 @@ void FCadenceAlignmentFromClientStateSpec::Define()
 		const FScenario* Chain = Scenarios.FindByPredicate([](const FScenario& Scenario) { return FCString::Strcmp(Scenario.Name, TEXT("Chain")) == 0; });
 		ON_SCOPE_EXIT{ TearDownRun(); };
 		/** With no judge every received state resims, so the frames run in parts throughout. */
-		if (Chain == nullptr || !SetUpRun(*Chain, FromClientStateCompareNoneFlow, FFrameTimes::EMode::VariableIndependent))
+		if (Chain == nullptr || !SetUpRun(*Chain, FromClientStateNoJudgeFlow, FFrameTimes::EMode::VariableIndependent))
 		{
 			return;
 		}
@@ -585,7 +551,7 @@ void FCadenceAlignmentFromClientStateSpec::Define()
 		const FScenario* Chain = Scenarios.FindByPredicate([](const FScenario& Scenario) { return FCString::Strcmp(Scenario.Name, TEXT("Chain")) == 0; });
 		ON_SCOPE_EXIT{ TearDownRun(); };
 		/** With no judge every received state resims, so the frames run in parts throughout. */
-		if (Chain == nullptr || !SetUpRun(*Chain, FromClientStateCompareNoneFlow, FFrameTimes::EMode::VariableIndependent))
+		if (Chain == nullptr || !SetUpRun(*Chain, FromClientStateNoJudgeFlow, FFrameTimes::EMode::VariableIndependent))
 		{
 			return;
 		}
@@ -666,30 +632,26 @@ void FCadenceAlignmentFromClientStateSpec::Define()
 		{
 			It(FString::Printf(TEXT("%s stays on the server's path under the FromClientState alignment: %s (%s)"), Scenario.Name, Scenario.What, FFrameTimes::Name(Mode)), [this, Scenario, Mode]()
 			{
-				FResult ToClientState;
 				FResult FromClientState;
-				if (!RunScenario(Scenario, ToClientStateFlow, Mode, ToClientState) || !RunScenario(Scenario, FromClientStateFlow, Mode, FromClientState))
+				if (!RunScenario(Scenario, FromClientStateFlow, Mode, FromClientState))
 				{
 					return;
 				}
-				/** A matrix run also measures the FromClientState alignment under its other input and judge settings, and judges nothing. */
+				/** A matrix run also measures the flow with no judge, and judges nothing. */
 				if (Proxy::IsMatrixRun())
 				{
-					for (const FFlow* Flow : { &FromClientStateInputOffFlow, &FromClientStateCompareResimulatedFlow, &FromClientStateCompareNoneFlow, &FromClientStateCompareHistoryAloneFlow, &FromClientStateComparePartialStepFlow })
-					{
-						FResult Measured;
-						RunScenario(Scenario, *Flow, Mode, Measured);
-					}
+					FResult Measured;
+					RunScenario(Scenario, FromClientStateNoJudgeFlow, Mode, Measured);
 					return;
 				}
 				/** With no judge every received state resims: the steps run in parts themselves are held to the ceiling, where the judged flow skips most of them. */
 				FResult Forced;
-				if (!RunScenario(Scenario, FromClientStateCompareNoneFlow, Mode, Forced))
+				if (!RunScenario(Scenario, FromClientStateNoJudgeFlow, Mode, Forced))
 				{
 					return;
 				}
 				const double ForcedWorstCm = Forced.WorstErrorCm(Scenario.LastComparedPhase);
-				TestTrue(TEXT("With no judge the FromClientState alignment resimulated frames in steady motion"), Forced.NumReplayedFrames[SteadyPhase] > 0);
+				TestTrue(TEXT("With no judge the FromClientState alignment resimulated frames in steady motion"), Forced.NumResimulatedFrames[SteadyPhase] > 0);
 				TestEqual(TEXT("Resims the FromClientState alignment dropped with no judge"), Forced.NumAborted, static_cast<uint64>(0));
 				TestTrue(FString::Printf(TEXT("With every state resimulated every object is shown within %.2f cm of the server's at each instant (%.3f)"), Scenario.FromClientStateCeilingCm, ForcedWorstCm),
 					!Scenario.bCompareForcedResims || (ForcedWorstCm < Scenario.FromClientStateCeilingCm && Forced.ComparedMostOfEachPhase(Scenario.LastComparedPhase)));
@@ -698,47 +660,12 @@ void FCadenceAlignmentFromClientStateSpec::Define()
 				{
 					TestTrue(FString::Printf(TEXT("The stick moved the server's object %d (%.1f cm)"), Object, FromClientState.ServerTravelCm[Object]), FromClientState.ServerTravelCm[Object] > 100.0);
 				}
-				TestTrue(TEXT("Every object was compared at the server's instants of most frames of each judged phase"),
-					FromClientState.ComparedMostOfEachPhase(Scenario.LastComparedPhase) && ToClientState.ComparedMostOfEachPhase(Scenario.LastComparedPhase));
-				/** Input cached for the tick and cleared by it: with the history check off every received state goes through the judge's own steps, which have to raise the held level before each. */
-				if (Scenario.bInputClearedEveryTick)
-				{
-					for (const FFlow* Flow : { &FromClientStateInstantNoHistoryFlow, &FromClientStateCaptureNoHistoryFlow, &FromClientStatePartialStepNoHistoryFlow })
-					{
-						FResult Compared;
-						if (!RunScenario(Scenario, *Flow, Mode, Compared))
-						{
-							return;
-						}
-						const double ComparedWorstCm = Compared.WorstErrorCm(Scenario.LastComparedPhase);
-						TestTrue(FString::Printf(TEXT("%s: every object is shown within %.2f cm of the server's at each instant (%.3f)"), Flow->Name, Scenario.FromClientStateCeilingCm, ComparedWorstCm),
-							ComparedWorstCm < Scenario.FromClientStateCeilingCm && Compared.ComparedMostOfEachPhase(Scenario.LastComparedPhase));
-						TestTrue(FString::Printf(TEXT("%s: received states were judged in steady motion (%d)"), Flow->Name, Compared.NumResims[SteadyPhase]), Compared.NumResims[SteadyPhase] > 0);
-						/** With no history check to end it earlier, a judge that runs the resim's own parts starts a FromClientState resim for every state it judges. */
-						if (Flow != &FromClientStatePartialStepNoHistoryFlow)
-						{
-							TestTrue(FString::Printf(TEXT("%s: the judge ran the resim's own parts for the states of steady motion (%llu FromClientState resims, %d states)"), Flow->Name, static_cast<unsigned long long>(Compared.NumFromClientStateResims[SteadyPhase]), Compared.NumResims[SteadyPhase]),
-								Compared.NumFromClientStateResims[SteadyPhase] >= static_cast<uint64>(Compared.NumResims[SteadyPhase]));
-						}
-						/** The resim's own parts each raise the level, so a state on the path agrees and nothing resims on; the partial step runs with no input and resims what it cannot align. */
-						if (Flow != &FromClientStatePartialStepNoHistoryFlow)
-						{
-							TestEqual(FString::Printf(TEXT("%s: frames resimulated in steady motion"), Flow->Name), Compared.NumReplayedFrames[SteadyPhase], 0);
-						}
-					}
-				}
+				TestTrue(TEXT("Every object was compared at the server's instants of most frames of each judged phase"), FromClientState.ComparedMostOfEachPhase(Scenario.LastComparedPhase));
 				TestTrue(TEXT("The FromClientState alignment took server states in steady motion"), FromClientState.NumResims[SteadyPhase] > 0);
 				TestEqual(TEXT("Resims the FromClientState alignment dropped"), FromClientState.NumAborted, static_cast<uint64>(0));
 				const double FromClientStateWorstCm = FromClientState.WorstErrorCm(Scenario.LastComparedPhase);
-				const double ToClientStateWorstCm = ToClientState.WorstErrorCm(Scenario.LastComparedPhase);
 				TestTrue(FString::Printf(TEXT("Under the FromClientState alignment every object is shown within %.2f cm of the server's at each instant (%.3f)"), Scenario.FromClientStateCeilingCm, FromClientStateWorstCm),
 					FromClientStateWorstCm < Scenario.FromClientStateCeilingCm);
-				/** Lockstep hides the partial step's gap: the server's instants are the client's own, so only the independent modes show what it leaves. */
-				if (Scenario.ToClientStateFloorCm > 0.0 && Mode != FFrameTimes::EMode::Fixed)
-				{
-					TestTrue(FString::Printf(TEXT("The partial step leaves an object more than %.2f cm from the server's (%.3f)"), Scenario.ToClientStateFloorCm, ToClientStateWorstCm),
-						ToClientStateWorstCm > Scenario.ToClientStateFloorCm);
-				}
 			});
 		}
 	}

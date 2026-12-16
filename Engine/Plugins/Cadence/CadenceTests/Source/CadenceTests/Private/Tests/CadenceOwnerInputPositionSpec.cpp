@@ -102,11 +102,11 @@ BEGIN_DEFINE_SPEC(FCadenceOwnerInputPositionSpec, "Cadence.Tests.Input.OwnerPosi
 	/** Fails for every Started or Triggered the server raised with a value that is not the pointer position, and for a click count that is off. */
 	void CheckServerRaises(UE::Cadence::Tests::FFrameTimes::EMode Mode, bool bEveryClickTriggers = true);
 	/** Hands the server a press stamped past what its frame drained to, in the step that frame applied, then a release stamped before a drain, and checks when each is raised. */
-	void RunHeldPress(UE::Cadence::Tests::FFrameTimes::EMode Mode, bool bExpectHeld = true);
+	void RunHeldPress(UE::Cadence::Tests::FFrameTimes::EMode Mode);
 	/** Under weighted levels: a press, a release raised at once, then a press held to its instant, which must be raised from the released level and not from the one the first press left. */
 	void RunHeldPressAfterLateRelease(UE::Cadence::Tests::FFrameTimes::EMode Mode);
-	/** Under weighted levels: a release whose end edge its frame raises after the step, then a press raised at once inside that frame, which comes after the edge and stands; with the hold off, before it. */
-	void RunLatePressInReleaseFrame(UE::Cadence::Tests::FFrameTimes::EMode Mode, bool bExpectEdgeFirst = true);
+	/** Under weighted levels: a release whose end edge its frame raises after the step, then a press raised at once inside that frame, which comes after the edge and stands. */
+	void RunLatePressInReleaseFrame(UE::Cadence::Tests::FFrameTimes::EMode Mode);
 	/** A held level the server let lapse, then the owner's next frame for a step already applied, stamped past the drain: the level resumes at that instant. */
 	void RunHeldLevelAfterLapse(UE::Cadence::Tests::FFrameTimes::EMode Mode);
 	/** A release and a new press, both stamped past the drain in a step already applied: each is raised at its instant with its own events, the release first. */
@@ -118,13 +118,11 @@ BEGIN_DEFINE_SPEC(FCadenceOwnerInputPositionSpec, "Cadence.Tests.Input.OwnerPosi
 	/** Under weighted levels: a release and a new press stamped into one step the server has not applied yet; the frames after the press raise the level the press left. */
 	void RunRepressInOneStep(UE::Cadence::Tests::FFrameTimes::EMode Mode);
 	/** A held release and then a new press stamped earlier in the same step, as a tick offset that moved back stamps it: the press is raised after the release, its two events at one instant. */
-	void RunHeldPressStampedBeforeRelease(UE::Cadence::Tests::FFrameTimes::EMode Mode, bool bExpectHeld = true);
+	void RunHeldPressStampedBeforeRelease(UE::Cadence::Tests::FFrameTimes::EMode Mode);
 	/** Under weighted levels: a tap of one client frame, then a click whose press and release one server frame raises together; the click keeps its Started. */
 	void RunClickAfterTap(UE::Cadence::Tests::FFrameTimes::EMode Mode);
-	/** Under weighted levels and weighted presses: a tap of one client frame is raised once, whole. */
-	void RunTapWithWeightedPress(UE::Cadence::Tests::FFrameTimes::EMode Mode);
 	/** A release held to its instant, then Cadence disengages before that instant: the release is raised at the disengage, once. */
-	void RunHeldReleaseThenDisengage(UE::Cadence::Tests::FFrameTimes::EMode Mode, bool bSwitchOffInstead = false, bool bSwitchOffAtDisengage = false, bool bPressAfterSwitch = false);
+	void RunHeldReleaseThenDisengage(UE::Cadence::Tests::FFrameTimes::EMode Mode);
 	/** The server's Cadence input subsystem, owner input component and player state for the injected cases; false, with an error, when one is missing. */
 	bool FindServerSide(UCadenceInputSubsystem*& OutCadenceInput, UCadenceTestOwnerInputComponent*& OutServer, const APlayerState*& OutServerPS);
 END_DEFINE_SPEC(FCadenceOwnerInputPositionSpec)
@@ -191,8 +189,6 @@ bool FCadenceOwnerInputPositionSpec::SetUpWorlds(UE::Cadence::Tests::FFrameTimes
 			});
 	}
 
-	/** The hold on, whatever the machine's config says; the case that tests it off turns it off. */
-	Fixture.CVars.SetInt(TEXT("cadence.Input.HoldOwnerInputToInstant"), 1);
 	/** The leads settle before anything is sent. */
 	Fixture.Tick(30);
 	return true;
@@ -363,7 +359,7 @@ void FCadenceOwnerInputPositionSpec::CheckServerRaises(UE::Cadence::Tests::FFram
 		FFrameTimes::Name(Mode), NumClicks, GapFrames, NumRaises, NumScheduled, NumPartRaises, NumWholeRaises, NumStarted, NumTriggered, NumCompleted, NumScaledStarted, NumScaledTriggered, NumOutOfOrder, NumBeforeInstant));
 
 	/** Without this the spec would pass on a server that never took the sub-step path. */
-	TestTrue(TEXT("Cadence raised sub-step parts of the owner's input on the server (cadence.Input.ScheduleOwnerInput)"), NumPartRaises > 0);
+	TestTrue(TEXT("Cadence raised sub-step parts of the owner's input on the server"), NumPartRaises > 0);
 	TestEqual(TEXT("the server raised one Started per click"), NumStarted, NumClicks);
 	TestEqual(TEXT("the server raised one Completed per click"), NumCompleted, NumClicks);
 	if (bEveryClickTriggers)
@@ -376,7 +372,7 @@ void FCadenceOwnerInputPositionSpec::CheckServerRaises(UE::Cadence::Tests::FFram
 	TestEqual(FString::Printf(TEXT("no Triggered carries a value other than the pointer position (%s)"), *FString::Join(Examples, TEXT("; "))), NumScaledTriggered, 0);
 }
 
-void FCadenceOwnerInputPositionSpec::RunHeldPress(UE::Cadence::Tests::FFrameTimes::EMode Mode, bool bExpectHeld)
+void FCadenceOwnerInputPositionSpec::RunHeldPress(UE::Cadence::Tests::FFrameTimes::EMode Mode)
 {
 	using namespace UE::Cadence::Tests;
 	using namespace UE::Cadence::Tests::Private::OwnerInputPositionSpec;
@@ -516,28 +512,13 @@ void FCadenceOwnerInputPositionSpec::RunHeldPress(UE::Cadence::Tests::FFrameTime
 	{
 		return;
 	}
-	/** With cadence.Input.HoldOwnerInputToInstant 0: the press is raised in the frame it arrives in, whole, and is a late arrival. */
-	if (!bExpectHeld)
-	{
-		AddInfo(FString::Printf(TEXT("OWNERNOTHELD|%s|press for %d+%.3f, raises %d -> %d, slack %d"), FFrameTimes::Name(Mode), Press.ServerFrame, Press.Fraction, Press.RaisesBefore, Press.RaisesAfter, Press.SlackSteps));
-		TestTrue(TEXT("Cadence took the press to schedule (cadence.Input.ScheduleOwnerInput)"), Press.bAccepted);
-		if (TestEqual(TEXT("with the hold off a press stamped past the frame's drain is raised in the frame it arrives in"), Press.RaisesAfter, Press.RaisesBefore + 2))
-		{
-			const FCadenceTestOwnerInputRaise& Started = Server->ServerRaises[Press.RaisesBefore];
-			const FCadenceTestOwnerInputRaise& Triggered = Server->ServerRaises[Press.RaisesBefore + 1];
-			TestTrue(FString::Printf(TEXT("its Started is raised whole (%s, %s)"), EventName(Started.Event), KindName(Started)), Started.Event == ETriggerEvent::Started && Started.bScheduled && Started.Kind == ECadenceOwnerInputRaiseKind::Whole);
-			TestTrue(FString::Printf(TEXT("its Triggered is raised whole (%s, %s)"), EventName(Triggered.Event), KindName(Triggered)), Triggered.Event == ETriggerEvent::Triggered && Triggered.bScheduled && Triggered.Kind == ECadenceOwnerInputRaiseKind::Whole);
-		}
-		TestTrue(FString::Printf(TEXT("with the hold off the press is a late arrival (slack %d)"), Press.SlackSteps), Press.bSlackSampled && Press.SlackSteps < 0);
-		return;
-	}
 	/** The tick offset buffer grows on late input: a press the server raises at its own instant is none, a release it raises after its instant is. */
 	TestTrue(FString::Printf(TEXT("the held press is an arrival in time, with no step spare (slack %d)"), Press.SlackSteps), Press.bSlackSampled && Press.SlackSteps == 0);
 	TestTrue(FString::Printf(TEXT("the release stamped before the drain is a late arrival (slack %d)"), Release.SlackSteps), Release.bSlackSampled && Release.SlackSteps < 0);
 	AddInfo(FString::Printf(TEXT("OWNERHELD|%s|press for %d+%.3f, raises %d -> %d|release for %d+%.3f, raises %d -> %d|raises in all %d"),
 		FFrameTimes::Name(Mode), Press.ServerFrame, Press.Fraction, Press.RaisesBefore, Press.RaisesAfter, Release.ServerFrame, Release.Fraction, Release.RaisesBefore, Release.RaisesAfter, Server->ServerRaises.Num()));
 
-	TestTrue(TEXT("Cadence took the primer click, the press and the release to schedule (cadence.Input.ScheduleOwnerInput)"), bPrimerAccepted && Press.bAccepted && Release.bAccepted);
+	TestTrue(TEXT("Cadence took the primer click, the press and the release to schedule"), bPrimerAccepted && Press.bAccepted && Release.bAccepted);
 	TestTrue(TEXT("the primer click was raised before the press was handed over"), Press.RaisesBefore >= 3 && Server->ServerRaises[Press.RaisesBefore - 1].Event == ETriggerEvent::Completed);
 	TestEqual(TEXT("a press stamped past the frame's drain is not raised in the frame it arrives in"), Press.RaisesAfter, Press.RaisesBefore);
 
@@ -699,7 +680,7 @@ void FCadenceOwnerInputPositionSpec::RunHeldPressAfterLateRelease(UE::Cadence::T
 	AddInfo(FString::Printf(TEXT("OWNERHELDWEIGHTED|%s|release raises %d -> %d|press for step %d, raises %d -> %d, raised by a frame drained to %.3f|raises in all %d"),
 		FFrameTimes::Name(Mode), ReleaseRaisesBefore, ReleaseRaisesAfter, PressStep, PressRaisesBefore, PressRaisesAfter, DrainedAtPressRaise, Raises.Num()));
 
-	TestTrue(TEXT("Cadence took both presses and the release to schedule (cadence.Input.ScheduleOwnerInput)"), bAccepted);
+	TestTrue(TEXT("Cadence took both presses and the release to schedule"), bAccepted);
 	TestTrue(TEXT("the first press was raised before the release was handed over"), Raises.Num() > 0 && Raises[0].Event == ETriggerEvent::Started && ReleaseRaisesBefore >= 2);
 	TestEqual(TEXT("the release stamped before the frame's drain is raised in the frame it arrives in"), ReleaseRaisesAfter, ReleaseRaisesBefore + 1);
 	TestEqual(TEXT("the press stamped past the frame's drain is not raised in the frame it arrives in"), PressRaisesAfter, PressRaisesBefore);
@@ -725,7 +706,7 @@ void FCadenceOwnerInputPositionSpec::RunHeldPressAfterLateRelease(UE::Cadence::T
 	TestEqual(FString::Printf(TEXT("the press after the release carries its own position, not a mean with the level the release ended (%s)"), *Examples), NumOffPosition, 0);
 }
 
-void FCadenceOwnerInputPositionSpec::RunLatePressInReleaseFrame(UE::Cadence::Tests::FFrameTimes::EMode Mode, bool bExpectEdgeFirst)
+void FCadenceOwnerInputPositionSpec::RunLatePressInReleaseFrame(UE::Cadence::Tests::FFrameTimes::EMode Mode)
 {
 	using namespace UE::Cadence::Tests;
 	using namespace UE::Cadence::Tests::Private::OwnerInputPositionSpec;
@@ -852,18 +833,7 @@ void FCadenceOwnerInputPositionSpec::RunLatePressInReleaseFrame(UE::Cadence::Tes
 		}
 	}
 	AddInfo(FString::Printf(TEXT("OWNERLATEINRELEASE|%s|release for %lld+%.3f|late press raises %d -> %d|raises:%s"), FFrameTimes::Name(Mode), ReleaseStep, ReleaseFraction, RaisesBefore, RaisesAfter, *Sequence.Left(600)));
-	TestTrue(TEXT("Cadence took the press, the release and the late press to schedule (cadence.Input.ScheduleOwnerInput)"), bAccepted);
-	/** With the hold off the press is raised at once and alone, and the release's end edge after the step, as before the hold. */
-	if (!bExpectEdgeFirst)
-	{
-		if (TestEqual(FString::Printf(TEXT("the late press's hand-over raises the press alone (%s)"), *Sequence.Left(400)), RaisesAfter, RaisesBefore + 2))
-		{
-			TestTrue(FString::Printf(TEXT("the late press's Started, whole (%s, %s)"), EventName(Raises[RaisesBefore].Event), KindName(Raises[RaisesBefore])), Raises[RaisesBefore].Event == ETriggerEvent::Started && Raises[RaisesBefore].Kind == ECadenceOwnerInputRaiseKind::Whole);
-			TestTrue(FString::Printf(TEXT("then its Triggered (%s)"), EventName(Raises[RaisesBefore + 1].Event)), Raises[RaisesBefore + 1].Event == ETriggerEvent::Triggered);
-		}
-		TestTrue(FString::Printf(TEXT("the release's end edge is raised after the step, behind the late press (%s)"), *Sequence.Left(400)), NumCompleted == 1 && LastCompleted >= RaisesAfter);
-		return;
-	}
+	TestTrue(TEXT("Cadence took the press, the release and the late press to schedule"), bAccepted);
 	/** The release's end edge, due after the step, is raised before the press that arrived in its frame; then the press, whole. */
 	if (TestEqual(FString::Printf(TEXT("the late press's hand-over raises the release's end edge and the press (%s)"), *Sequence.Left(400)), RaisesAfter, RaisesBefore + 3))
 	{
@@ -989,7 +959,7 @@ void FCadenceOwnerInputPositionSpec::RunHeldLevelAfterLapse(UE::Cadence::Tests::
 		AddError(TEXT("OWNERLAPSE|the server still raised the level when the owner resumed it: there was no lapse, and nothing was checked"));
 		return;
 	}
-	TestTrue(TEXT("Cadence took the press and the resumed level to schedule (cadence.Input.ScheduleOwnerInput)"), bAccepted);
+	TestTrue(TEXT("Cadence took the press and the resumed level to schedule"), bAccepted);
 	TestEqual(TEXT("the resumed level, stamped past the frame's drain, is not raised in the frame it arrives in"), RaisesAfter, RaisesBefore);
 	TestTrue(FString::Printf(TEXT("the server's next raise is the resumed level's Triggered, as a part (%s, %s)"), EventName(Resumed.Event), KindName(Resumed)), Resumed.Event == ETriggerEvent::Triggered && Resumed.bScheduled && Resumed.Kind == ECadenceOwnerInputRaiseKind::Part);
 	TestEqual(TEXT("the resumed level is raised for the step it was stamped with, not held back to the next"), Resumed.ServerFrame, ResumeStep);
@@ -1104,7 +1074,7 @@ void FCadenceOwnerInputPositionSpec::RunHeldReleaseThenPress(UE::Cadence::Tests:
 	}
 	AddInfo(FString::Printf(TEXT("OWNERRELEASEPRESS|%s|release for %d+%.3f, press for %d+%.3f|raises %d -> %d|after:%s"), FFrameTimes::Name(Mode), HeldStep, ReleaseFraction, HeldStep, PressFraction, RaisesBefore, RaisesAfter, *Sequence.Left(600)));
 
-	TestTrue(TEXT("Cadence took the press, the release and the new press to schedule (cadence.Input.ScheduleOwnerInput)"), bAccepted);
+	TestTrue(TEXT("Cadence took the press, the release and the new press to schedule"), bAccepted);
 	TestEqual(TEXT("neither the release nor the new press, both stamped past the frame's drain, is raised in the frame they arrive in"), RaisesAfter, RaisesBefore);
 	/** Under weighted levels a frame that reaches the release alone raises its mean first, so the events are looked up rather than counted off. */
 	int32 EndIndex = INDEX_NONE;
@@ -1161,7 +1131,7 @@ bool FCadenceOwnerInputPositionSpec::FindServerSide(UCadenceInputSubsystem*& Out
 	return true;
 }
 
-void FCadenceOwnerInputPositionSpec::RunHeldReleaseThenDisengage(UE::Cadence::Tests::FFrameTimes::EMode Mode, bool bSwitchOffInstead, bool bSwitchOffAtDisengage, bool bPressAfterSwitch)
+void FCadenceOwnerInputPositionSpec::RunHeldReleaseThenDisengage(UE::Cadence::Tests::FFrameTimes::EMode Mode)
 {
 	using namespace UE::Cadence::Tests;
 	using namespace UE::Cadence::Tests::Private::OwnerInputPositionSpec;
@@ -1240,57 +1210,9 @@ void FCadenceOwnerInputPositionSpec::RunHeldReleaseThenDisengage(UE::Cadence::Te
 		}
 		return Num;
 	};
-	TestTrue(TEXT("Cadence took the press and the release to schedule (cadence.Input.ScheduleOwnerInput)"), bAccepted);
+	TestTrue(TEXT("Cadence took the press and the release to schedule"), bAccepted);
 	const int32 EndedHeld = NumEndedSince(RaisesBefore);
 	TestEqual(TEXT("the release, stamped past the frame's drain, is held"), EndedHeld, 0);
-	/** The hold switched off during the session: the next frame raises what is held at once and whole, as late input is, so nothing held is left for the path before to weigh. */
-	if (bSwitchOffInstead)
-	{
-		Fixture.CVars.SetInt(TEXT("cadence.Input.HoldOwnerInputToInstant"), 0);
-		/** A new press scheduled after the switch and before the frame that drains: what was held is older and is raised ahead of it. */
-		int64 DrainedStep = 0;
-		double DrainedFraction = 0.0;
-		if (bPressAfterSwitch && TestTrue(TEXT("the server has drained a frame, so the new press has an instant to be stamped past"), CadenceInput->GetSubStepDrainedInstant(DrainedStep, DrainedFraction)))
-		{
-			FVerseReplicatedInputEntry Input;
-			Input.InputValue = PointerPosition;
-			Input.TriggerEvent = ETriggerEvent::Started;
-			Input.ServerFrame = static_cast<int32>(DrainedStep);
-			Input.ServerFrameFraction = FVerseReplicatedInputEntry::EncodeStepFraction(static_cast<float>(DrainedFraction + 0.75 * (1.0 - DrainedFraction)));
-			bAccepted &= CadenceInput->ScheduleOwnerInput(*ServerPS, *Action, Input, *Server);
-			int32 EndedAt = INDEX_NONE;
-			int32 StartedAt = INDEX_NONE;
-			for (int32 Index = RaisesBefore; Index < Server->ServerRaises.Num(); ++Index)
-			{
-				EndedAt = (EndedAt == INDEX_NONE && Server->ServerRaises[Index].Event == ETriggerEvent::Completed) ? Index : EndedAt;
-				StartedAt = (StartedAt == INDEX_NONE && Server->ServerRaises[Index].Event == ETriggerEvent::Started) ? Index : StartedAt;
-			}
-			AddInfo(FString::Printf(TEXT("OWNERSWITCHOFFPRESS|%s|after the new press was scheduled: Completed at raise %d, Started at raise %d, of %d"), FFrameTimes::Name(Mode), EndedAt - RaisesBefore, StartedAt - RaisesBefore, Server->ServerRaises.Num() - RaisesBefore));
-			TestTrue(TEXT("the new press is raised when it is scheduled, the hold being off"), StartedAt != INDEX_NONE);
-			TestTrue(TEXT("the held release is raised before the press scheduled after the switch"), EndedAt != INDEX_NONE && StartedAt != INDEX_NONE && EndedAt < StartedAt);
-		}
-		Fixture.Tick(1);
-		const FCadenceTestOwnerInputRaise* Ended = Server->ServerRaises.FindByPredicate([](const FCadenceTestOwnerInputRaise& Raise) { return Raise.Event == ETriggerEvent::Completed; });
-		for (int32 Index = RaisesBefore; Index < Server->ServerRaises.Num(); ++Index)
-		{
-			Ended = (Server->ServerRaises[Index].Event == ETriggerEvent::Completed) ? &Server->ServerRaises[Index] : Ended;
-		}
-		Fixture.Tick(30);
-		AddInfo(FString::Printf(TEXT("OWNERSWITCHOFF|%s|Completed raised %d time(s), as %s"), FFrameTimes::Name(Mode), NumEndedSince(RaisesBefore), NumEndedSince(RaisesBefore) > 0 ? KindName(Server->ServerRaises.Last(0)) : TEXT("none")));
-		TestEqual(TEXT("the held release is raised once after the hold is switched off"), NumEndedSince(RaisesBefore), 1);
-		bool bWhole = false;
-		for (int32 Index = RaisesBefore; Index < Server->ServerRaises.Num(); ++Index)
-		{
-			bWhole |= Server->ServerRaises[Index].Event == ETriggerEvent::Completed && Server->ServerRaises[Index].Kind == ECadenceOwnerInputRaiseKind::Whole;
-		}
-		TestTrue(TEXT("it is raised whole, by the switch, not as a part at its instant"), bWhole);
-		return;
-	}
-	/** The switch and the disengage with no frame between: the disengage still raises what the hold queued. */
-	if (bSwitchOffAtDisengage)
-	{
-		Fixture.CVars.SetInt(TEXT("cadence.Input.HoldOwnerInputToInstant"), 0);
-	}
 	Cadence->Disengage();
 	const int32 EndedAtDisengage = NumEndedSince(RaisesBefore);
 	Fixture.Tick(30);
@@ -1382,7 +1304,7 @@ void FCadenceOwnerInputPositionSpec::RunDisengageInsideWeightedRaise(UE::Cadence
 	}
 	Fixture.Tick(30);
 	AddInfo(FString::Printf(TEXT("OWNERDISENGAGEINRAISE|%s|%d weighted raise(s) before the disengage, %d raise(s) at it, %d after 30 more ticks"), FFrameTimes::Name(Mode), NumWeightedRaises, RaisesAtDisengage, Server->ServerRaises.Num()));
-	TestTrue(TEXT("Cadence took the press and the level changes to schedule (cadence.Input.ScheduleOwnerInput)"), bAccepted);
+	TestTrue(TEXT("Cadence took the press and the level changes to schedule"), bAccepted);
 	TestEqual(TEXT("the frame-end level of the frame the listener ended is not raised into the engagement that is over"), Server->ServerRaises.Num(), RaisesAtDisengage);
 }
 
@@ -1510,7 +1432,7 @@ void FCadenceOwnerInputPositionSpec::RunHeldRepressInOneFrame(UE::Cadence::Tests
 	}
 	AddInfo(FString::Printf(TEXT("OWNERHELDREPRESS|%s|raises %d -> %d|ends %d, level raises after the new press %d, off the position %d|after:%s"), FFrameTimes::Name(Mode), RaisesBefore, RaisesAfter, NumEnded, NumLevelRaisesAfterStart, NumOffLevel, *Sequence.Left(900)));
 
-	TestTrue(TEXT("Cadence took the press, the release and the new press to schedule (cadence.Input.ScheduleOwnerInput)"), bAccepted);
+	TestTrue(TEXT("Cadence took the press, the release and the new press to schedule"), bAccepted);
 	TestEqual(TEXT("the frame, stamped past the drain, is held"), RaisesAfter, RaisesBefore);
 	if (TestTrue(FString::Printf(TEXT("the release's end and the new press's Started are both raised (%s)"), *Sequence.Left(400)), EndIndex != INDEX_NONE && StartIndex != INDEX_NONE))
 	{
@@ -1639,12 +1561,12 @@ void FCadenceOwnerInputPositionSpec::RunRepressInOneStep(UE::Cadence::Tests::FFr
 	}
 	AddInfo(FString::Printf(TEXT("OWNERREPRESS|%s|release for %lld+0.300, press for %lld+%.3f|level raises after the press's frame %d, off the position %d|after:%s"), FFrameTimes::Name(Mode), RepressStep, RepressStep, RepressFraction, NumLevelRaises, NumOffLevel, *Sequence.Left(900)));
 
-	TestTrue(TEXT("Cadence took the press, the release and the new press to schedule (cadence.Input.ScheduleOwnerInput)"), bAccepted);
+	TestTrue(TEXT("Cadence took the press, the release and the new press to schedule"), bAccepted);
 	TestTrue(FString::Printf(TEXT("the frames after the new press's raise the level it left (%s)"), *Sequence.Left(400)), NumLevelRaises > 0);
 	TestEqual(FString::Printf(TEXT("a level pressed again in the step of its release is raised whole by every frame after the press's (%s)"), *Sequence.Left(600)), NumOffLevel, 0);
 }
 
-void FCadenceOwnerInputPositionSpec::RunHeldPressStampedBeforeRelease(UE::Cadence::Tests::FFrameTimes::EMode Mode, bool bExpectHeld)
+void FCadenceOwnerInputPositionSpec::RunHeldPressStampedBeforeRelease(UE::Cadence::Tests::FFrameTimes::EMode Mode)
 {
 	using namespace UE::Cadence::Tests;
 	using namespace UE::Cadence::Tests::Private::OwnerInputPositionSpec;
@@ -1761,21 +1683,7 @@ void FCadenceOwnerInputPositionSpec::RunHeldPressStampedBeforeRelease(UE::Cadenc
 	}
 	AddInfo(FString::Printf(TEXT("OWNERPRESSBEFORERELEASE|%s|release for %d+%.3f, press stamped %d+%.3f|raises %d -> %d|after:%s"), FFrameTimes::Name(Mode), HeldStep, ReleaseFraction, HeldStep, PressStampFraction, RaisesBefore, RaisesAfter, *Sequence.Left(600)));
 
-	TestTrue(TEXT("Cadence took the press, the release and the new press to schedule (cadence.Input.ScheduleOwnerInput)"), bAccepted);
-	/** With the hold off each is raised at once for the instant it was stamped with, as before the hold. */
-	if (!bExpectHeld)
-	{
-		if (TestEqual(TEXT("the release and both events of the new press are raised in the frame they arrive in"), RaisesAfter, RaisesBefore + 3))
-		{
-			const FCadenceTestOwnerInputRaise& Ended = Raises[RaisesBefore];
-			const FCadenceTestOwnerInputRaise& Started = Raises[RaisesBefore + 1];
-			TestTrue(FString::Printf(TEXT("the release is raised whole for its own stamp (%s, %s, %d+%.3f)"), EventName(Ended.Event), KindName(Ended), Ended.ServerFrame, Ended.StepFraction),
-				Ended.Event == ETriggerEvent::Completed && Ended.Kind == ECadenceOwnerInputRaiseKind::Whole && Ended.ServerFrame == HeldStep && Ended.StepFraction == ReleaseFraction);
-			TestTrue(FString::Printf(TEXT("the new press is raised whole for its own stamp, the earlier one, after the release (%s, %s, %d+%.3f)"), EventName(Started.Event), KindName(Started), Started.ServerFrame, Started.StepFraction),
-				Started.Event == ETriggerEvent::Started && Started.Kind == ECadenceOwnerInputRaiseKind::Whole && Started.ServerFrame == HeldStep && Started.StepFraction == PressStampFraction);
-		}
-		return;
-	}
+	TestTrue(TEXT("Cadence took the press, the release and the new press to schedule"), bAccepted);
 	TestEqual(TEXT("neither the release nor the new press is raised in the frame they arrive in"), RaisesAfter, RaisesBefore);
 	if (TestTrue(FString::Printf(TEXT("the release and both events of the new press are raised (%s)"), *Sequence.Left(400)), EndIndex != INDEX_NONE && StartIndex != INDEX_NONE && TriggerIndex != INDEX_NONE))
 	{
@@ -1903,93 +1811,11 @@ void FCadenceOwnerInputPositionSpec::RunClickAfterTap(UE::Cadence::Tests::FFrame
 	}
 	AddInfo(FString::Printf(TEXT("OWNERCLICKAFTERTAP|%s|click for step %lld, its parts raised by one frame: %s|click raises:%s"), FFrameTimes::Name(Mode), ClickStep, bRaisedTogether ? TEXT("yes") : TEXT("no"), *Sequence.Left(400)));
 
-	TestTrue(TEXT("Cadence took the tap and the click to schedule (cadence.Input.ScheduleOwnerInput)"), bAccepted);
+	TestTrue(TEXT("Cadence took the tap and the click to schedule"), bAccepted);
 	TestTrue(TEXT("one server frame raised both parts of the click, where a tap's end could be taken for a press"), bRaisedTogether);
 	TestTrue(FString::Printf(TEXT("the click after a tap raises its Started (%s)"), *Sequence.Left(400)), StartIndex != INDEX_NONE);
 	TestTrue(FString::Printf(TEXT("the click after a tap raises its Triggered after its Started (%s)"), *Sequence.Left(400)), TriggerIndex != INDEX_NONE);
 	TestTrue(FString::Printf(TEXT("the click ends once, after it started (%s)"), *Sequence.Left(400)), NumEnded == 1 && StartIndex != INDEX_NONE && EndIndex > StartIndex);
-}
-
-void FCadenceOwnerInputPositionSpec::RunTapWithWeightedPress(UE::Cadence::Tests::FFrameTimes::EMode Mode)
-{
-	using namespace UE::Cadence::Tests;
-	using namespace UE::Cadence::Tests::Private::OwnerInputPositionSpec;
-
-	UCadenceInputSubsystem* CadenceInput = nullptr;
-	UCadenceTestOwnerInputComponent* Server = nullptr;
-	const APlayerState* ServerPS = nullptr;
-	if (!FindServerSide(CadenceInput, Server, ServerPS))
-	{
-		return;
-	}
-	UWorld* ServerWorld = Fixture.ServerContext.World;
-	const UInputAction* Action = UCadenceTestOwnerInputComponent::GetPointerAction();
-
-	bool bSent = false;
-	bool bAccepted = true;
-	int64 TapStep = 0;
-	int32 FramesAfter = 0;
-
-	const FDelegateHandle PreActorTick = FWorldDelegates::OnWorldPreActorTick.AddLambda(
-		[ServerWorld, CadenceInput, Server, ServerPS, Action, &bSent, &bAccepted, &TapStep, &FramesAfter](UWorld* World, ELevelTick, float)
-		{
-			int64 DrainedStep = 0;
-			double DrainedFraction = 0.0;
-			if (World != ServerWorld || !CadenceInput->GetSubStepDrainedInstant(DrainedStep, DrainedFraction))
-			{
-				return;
-			}
-			if (bSent)
-			{
-				FramesAfter += (DrainedStep > TapStep + 1) ? 1 : 0;
-				return;
-			}
-			/** Press and release in one client frame, one stamp, ahead of the server. */
-			TapStep = DrainedStep + 2;
-			FVerseReplicatedInputEntry Input;
-			Input.ServerFrame = static_cast<int32>(TapStep);
-			Input.ServerFrameFraction = FVerseReplicatedInputEntry::EncodeStepFraction(0.5f);
-			Input.InputValue = PointerPosition;
-			Input.TriggerEvent = ETriggerEvent::Started;
-			bAccepted &= CadenceInput->ScheduleOwnerInput(*ServerPS, *Action, Input, *Server);
-			Input.TriggerEvent = ETriggerEvent::Triggered;
-			bAccepted &= CadenceInput->ScheduleOwnerInput(*ServerPS, *Action, Input, *Server);
-			Input.InputValue = FVector::ZeroVector;
-			Input.TriggerEvent = ETriggerEvent::Completed;
-			bAccepted &= CadenceInput->ScheduleOwnerInput(*ServerPS, *Action, Input, *Server);
-			bSent = true;
-		});
-	for (int32 Tick = 0; Tick < 400 && FramesAfter < 4; ++Tick)
-	{
-		Fixture.Tick(1);
-	}
-	FWorldDelegates::OnWorldPreActorTick.Remove(PreActorTick);
-
-	if (!TestTrue(TEXT("the server was handed the tap and ran past it within 400 ticks"), bSent && FramesAfter >= 4))
-	{
-		return;
-	}
-	const TConstArrayView<FCadenceTestOwnerInputRaise> Raises(Server->ServerRaises);
-	FString Sequence;
-	int32 NumStarted = 0;
-	int32 NumTriggered = 0;
-	int32 NumEnded = 0;
-	for (const FCadenceTestOwnerInputRaise& Raise : Raises)
-	{
-		Sequence += FString::Printf(TEXT(" %s(%s)"), EventName(Raise.Event), KindName(Raise));
-		NumStarted += Raise.Event == ETriggerEvent::Started ? 1 : 0;
-		NumTriggered += Raise.Event == ETriggerEvent::Triggered ? 1 : 0;
-		NumEnded += (Raise.Event == ETriggerEvent::Completed || Raise.Event == ETriggerEvent::Canceled) ? 1 : 0;
-	}
-	AddInfo(FString::Printf(TEXT("OWNERTAPWEIGHTEDPRESS|%s|tap for step %lld|raises:%s"), FFrameTimes::Name(Mode), TapStep, *Sequence.Left(400)));
-
-	TestTrue(TEXT("Cadence took the tap to schedule (cadence.Input.ScheduleOwnerInput)"), bAccepted);
-	TestTrue(FString::Printf(TEXT("the tap is raised once: one Started, one Triggered, one end (%s)"), *Sequence.Left(400)), NumStarted == 1 && NumTriggered == 1 && NumEnded == 1 && Raises.Num() == 3);
-	if (Raises.Num() == 3)
-	{
-		TestTrue(FString::Printf(TEXT("in the order the owner raised it (%s)"), *Sequence.Left(400)), Raises[0].Event == ETriggerEvent::Started && Raises[1].Event == ETriggerEvent::Triggered && Raises[2].Event == ETriggerEvent::Completed);
-		TestTrue(TEXT("with the press's position on Started and Triggered"), Raises[0].Value.Equals(PointerPosition, PositionTolerance) && Raises[1].Value.Equals(PointerPosition, PositionTolerance));
-	}
 }
 
 void FCadenceOwnerInputPositionSpec::CheckObserverEvents(UE::Cadence::Tests::FFrameTimes::EMode Mode)
@@ -2122,23 +1948,8 @@ void FCadenceOwnerInputPositionSpec::Define()
 			}
 			/** The path under test on, whatever the machine's config says; per-part raises, so a part is told from a whole raise by its kind alone. */
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 0);
 			RunHeldPress(Mode);
-		});
-
-		/** The switch for the hold: off, such an input is raised at once, as it was before the hold. */
-		It(*(TEXT("with cadence.Input.HoldOwnerInputToInstant 0 the server raises an owner's input stamped past its frame's end at once") + Suffix), [this, Mode]()
-		{
-			if (!TestNotNull(TEXT("cadence.Input.HoldOwnerInputToInstant exists"), IConsoleManager::Get().FindConsoleVariable(TEXT("cadence.Input.HoldOwnerInputToInstant"))) || !SetUpWorlds(Mode))
-			{
-				return;
-			}
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 0);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.HoldOwnerInputToInstant"), 0);
-			RunHeldPress(Mode, /*bExpectHeld*/ false);
 		});
 
 		/** A release raised at once ends the level the weighting holds, so the next press is a fresh one. */
@@ -2149,10 +1960,8 @@ void FCadenceOwnerInputPositionSpec::Define()
 				return;
 			}
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
-			/** The pointer action weighted as a level, and a fresh press whole. */
+			/** The pointer action weighted as a level. */
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightPress"), 0);
 			Fixture.CVars.SetInt(TEXT("cadence.Input.MaxHeldForwardFrames"), 8);
 			Fixture.CVars.SetString(TEXT("cadence.Input.PerPartActions"), TEXT(""));
 			RunHeldPressAfterLateRelease(Mode);
@@ -2166,9 +1975,7 @@ void FCadenceOwnerInputPositionSpec::Define()
 				return;
 			}
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightPress"), 0);
 			Fixture.CVars.SetString(TEXT("cadence.Input.PerPartActions"), TEXT(""));
 			RunLatePressInReleaseFrame(Mode);
 		});
@@ -2181,7 +1988,6 @@ void FCadenceOwnerInputPositionSpec::Define()
 				return;
 			}
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 0);
 			/** The shipped limit, whatever the machine's config says: the lapse is what the case starts from. */
 			Fixture.CVars.SetInt(TEXT("cadence.Input.MaxHeldForwardFrames"), 8);
@@ -2196,7 +2002,6 @@ void FCadenceOwnerInputPositionSpec::Define()
 				return;
 			}
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 0);
 			RunHeldReleaseThenPress(Mode);
 		});
@@ -2209,9 +2014,7 @@ void FCadenceOwnerInputPositionSpec::Define()
 				return;
 			}
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightPress"), 0);
 			Fixture.CVars.SetString(TEXT("cadence.Input.PerPartActions"), TEXT(""));
 			RunHeldReleaseThenPress(Mode);
 		});
@@ -2224,7 +2027,6 @@ void FCadenceOwnerInputPositionSpec::Define()
 				return;
 			}
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 0);
 			RunHeldReleaseThenDisengage(Mode);
 		});
@@ -2237,36 +2039,10 @@ void FCadenceOwnerInputPositionSpec::Define()
 				return;
 			}
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightPress"), 0);
 			Fixture.CVars.SetInt(TEXT("cadence.Input.MaxHeldForwardFrames"), 8);
 			Fixture.CVars.SetString(TEXT("cadence.Input.PerPartActions"), TEXT(""));
 			RunHeldRepressInOneFrame(Mode);
-		});
-
-		It(*(TEXT("the server raises an owner's held input when cadence.Input.HoldOwnerInputToInstant is switched to 0 and Cadence disengages before the next frame") + Suffix), [this, Mode]()
-		{
-			if (!SetUpWorlds(Mode))
-			{
-				return;
-			}
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 0);
-			RunHeldReleaseThenDisengage(Mode, /*bSwitchOffInstead*/ false, /*bSwitchOffAtDisengage*/ true);
-		});
-
-		It(*(TEXT("the server raises an owner's held input ahead of input scheduled after cadence.Input.HoldOwnerInputToInstant is switched to 0") + Suffix), [this, Mode]()
-		{
-			if (!SetUpWorlds(Mode))
-			{
-				return;
-			}
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 0);
-			RunHeldReleaseThenDisengage(Mode, /*bSwitchOffInstead*/ true, /*bSwitchOffAtDisengage*/ false, /*bPressAfterSwitch*/ true);
 		});
 
 		/** A listener that ends the engagement from inside a weighted raise: the level entry the raise was made for goes with the disengage, and the frame is not written back into it. */
@@ -2277,25 +2053,10 @@ void FCadenceOwnerInputPositionSpec::Define()
 				return;
 			}
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightPress"), 0);
 			Fixture.CVars.SetInt(TEXT("cadence.Input.MaxHeldForwardFrames"), 8);
 			Fixture.CVars.SetString(TEXT("cadence.Input.PerPartActions"), TEXT(""));
 			RunDisengageInsideWeightedRaise(Mode);
-		});
-
-		/** The switch during a session: what the hold has queued does not stay for the path before. */
-		It(*(TEXT("the server raises an owner's held input at once when cadence.Input.HoldOwnerInputToInstant is switched to 0") + Suffix), [this, Mode]()
-		{
-			if (!SetUpWorlds(Mode))
-			{
-				return;
-			}
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 0);
-			RunHeldReleaseThenDisengage(Mode, /*bSwitchOffInstead*/ true);
 		});
 
 		/** A step's last part carries the step's end edge even when it is the new press: the level it left is still held. */
@@ -2306,9 +2067,7 @@ void FCadenceOwnerInputPositionSpec::Define()
 				return;
 			}
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightPress"), 0);
 			Fixture.CVars.SetInt(TEXT("cadence.Input.MaxHeldForwardFrames"), 8);
 			Fixture.CVars.SetString(TEXT("cadence.Input.PerPartActions"), TEXT(""));
 			RunRepressInOneStep(Mode);
@@ -2322,40 +2081,8 @@ void FCadenceOwnerInputPositionSpec::Define()
 				return;
 			}
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.HoldOwnerInputToInstant"), 1);
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 0);
 			RunHeldPressStampedBeforeRelease(Mode);
-		});
-
-		/** The switch for the hold also turns off the order the hold gives stamps: off, a frame stamped earlier keeps its stamp. */
-		It(*(TEXT("with cadence.Input.HoldOwnerInputToInstant 0 the server raises a press stamped before the release before it at once, for its own stamp") + Suffix), [this, Mode]()
-		{
-			if (!SetUpWorlds(Mode))
-			{
-				return;
-			}
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 0);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.HoldOwnerInputToInstant"), 0);
-			RunHeldPressStampedBeforeRelease(Mode, /*bExpectHeld*/ false);
-		});
-
-		/** And the level a whole raise leaves the weighting: off, a late press is raised ahead of the end edge its frame still owes. */
-		It(*(TEXT("with cadence.Input.HoldOwnerInputToInstant 0 and weighted levels a press raised at once in the frame of a release comes before the release's end edge") + Suffix), [this, Mode]()
-		{
-			if (!TestNotNull(TEXT("cadence.Input.PerPartActions exists"), IConsoleManager::Get().FindConsoleVariable(TEXT("cadence.Input.PerPartActions"))) || !SetUpWorlds(Mode))
-			{
-				return;
-			}
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightPress"), 0);
-			Fixture.CVars.SetString(TEXT("cadence.Input.PerPartActions"), TEXT(""));
-			Fixture.CVars.SetInt(TEXT("cadence.Input.HoldOwnerInputToInstant"), 0);
-			RunLatePressInReleaseFrame(Mode, /*bExpectEdgeFirst*/ false);
 		});
 
 		/** A tap that ended is no press for a later release to end as a tap. */
@@ -2366,26 +2093,9 @@ void FCadenceOwnerInputPositionSpec::Define()
 				return;
 			}
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
 			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightPress"), 0);
 			Fixture.CVars.SetString(TEXT("cadence.Input.PerPartActions"), TEXT(""));
 			RunClickAfterTap(Mode);
-		});
-
-		/** A tap of one client frame has no level to weigh. */
-		It(*(TEXT("with weighted levels and cadence.VariableFrame.SubStepWeightPress 1 a one-frame tap is raised once, whole") + Suffix), [this, Mode]()
-		{
-			if (!TestNotNull(TEXT("cadence.Input.PerPartActions exists"), IConsoleManager::Get().FindConsoleVariable(TEXT("cadence.Input.PerPartActions"))) || !SetUpWorlds(Mode))
-			{
-				return;
-			}
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.Input.ScheduleOwnerInput"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightLevels"), 1);
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.SubStepWeightPress"), 1);
-			Fixture.CVars.SetString(TEXT("cadence.Input.PerPartActions"), TEXT(""));
-			RunTapWithWeightedPress(Mode);
 		});
 	}
 }

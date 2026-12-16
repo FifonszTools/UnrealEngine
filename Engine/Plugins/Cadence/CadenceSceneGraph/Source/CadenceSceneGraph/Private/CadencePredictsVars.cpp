@@ -18,12 +18,6 @@ DEFINE_LOG_CATEGORY_STATIC(LogCadencePredicts, Log, All);
 
 namespace UE::CadenceSceneGraph::Private
 {
-	static bool GLogPredictsDirty = false;
-	static FAutoConsoleVariableRef CVarLogPredictsDirty(
-		TEXT("cadence.SceneGraph.LogPredictsDirty"),
-		GLogPredictsDirty,
-		TEXT("Log every MarkPredictsVarDirty / MarkPredictsVarsDirty call."));
-
 	static bool GLogPredicts = false;
 	static FAutoConsoleVariableRef CVarLogPredicts(
 		TEXT("cadence.SceneGraph.LogPredicts"),
@@ -84,8 +78,6 @@ namespace verse
 			return;
 		}
 
-		UE_CLOGF(GLogPredictsDirty, LogCadencePredictsVars, Log, "MarkPredictsVarDirty %ls.%ls",
-			*VerseObject->GetName(), *VerseStringToFString(VarName));
 		const UObject* WorldContext = verse::FContentScopeGuard::GetActiveScope()->GetWorldContext();
 		UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
 		VersePredicts().ServerMarkObjectFieldDirty(World, VerseObject, VarName);
@@ -121,8 +113,6 @@ namespace verse
 		{
 			return;
 		}
-
-		UE_CLOGF(GLogPredictsDirty, LogCadencePredictsVars, Log, "MarkPredictsVarsDirty %ls", *VerseObject->GetName());
 
 		/** PredictsVars holds each class's own vars, so walk the hierarchy. ServerMarkObjectFieldDirty skips @predicts_extern vars itself. */
 		const UVerseClass* VerseClass = CastChecked<UVerseClass>(VerseObject->GetClass());

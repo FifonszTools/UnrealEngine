@@ -3,7 +3,7 @@
 	"Version": 1,
 	"VersionName": "0.1",
 	"FriendlyName": "Cadence SceneGraph",
-	"Description": "Tracks SceneGraph entities a player possesses in the Cadence state cache, so their replicated transforms are compared against the client's prediction for the same frame and corrected by a resimulation; feeds Cadence-replicated input to Verse input on the server and to possessed_input_component everywhere.",
+	"Description": "Tracks SceneGraph entities a player possesses in the Cadence state cache, so their replicated transforms are compared against the client's prediction for the same frame and corrected by a resimulation; records the Verse input a client raises so a resimulation replays it.",
 	"Category": "Physics",
 	"CreatedBy": "Epic Games, Inc.",
 	"CanContainContent": false,

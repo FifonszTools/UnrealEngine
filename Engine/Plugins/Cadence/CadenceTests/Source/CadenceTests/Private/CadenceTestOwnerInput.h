@@ -20,7 +20,7 @@ struct FCadenceTestOwnerInputRaise
 	ETriggerEvent Event = ETriggerEvent::None;
 	/** The elapsed time the event was raised with: for an end, how long its activation lasted. */
 	float ElapsedTime = 0.0f;
-	/** Whether Cadence's scheduler made the raise (cadence.Input.ScheduleOwnerInput); false for the component's own raise. */
+	/** Whether Cadence's scheduler made the raise; false for the component's own raise. */
 	bool bScheduled = false;
 	ECadenceOwnerInputRaiseKind Kind = ECadenceOwnerInputRaiseKind::Whole;
 	/** The step and the fraction of it Cadence raised the event for; unset for the component's own raise. */

@@ -23,6 +23,8 @@
 #include "VersePredictsTypes.h"
 #include "WorldTickDriver.h"
 
+DEFINE_LOG_CATEGORY_STATIC(LogCadenceTestWorlds, Log, All);
+
 namespace UE::Cadence::Tests
 {
 
@@ -54,6 +56,15 @@ void FScopedCVars::Set(const TCHAR* Name, const TCHAR* Value)
 	IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(Name, /*bTrackFrequentCalls*/ false);
 	if (!CVar)
 	{
+		/** An error on the running test itself, so it fails where log errors are not captured too: a spec that sets a variable that no longer exists tests something else than it says. */
+		if (FAutomationTestBase* Test = FAutomationTestFramework::Get().GetCurrentTest())
+		{
+			Test->AddError(FString::Printf(TEXT("FScopedCVars: the console variable %s does not exist"), Name));
+		}
+		else
+		{
+			UE_LOGF(LogCadenceTestWorlds, Error, "FScopedCVars: the console variable %ls does not exist", Name);
+		}
 		return;
 	}
 	const EConsoleVariableFlags SetPriority = GetSetPriority(*CVar);
@@ -105,36 +116,47 @@ const TCHAR* LexToString(ECadenceMode Mode)
 	}
 }
 
-void ApplyCadenceCVars(FScopedCVars& CVars, ECadenceMode Mode)
+void ApplyCadenceCVars(FScopedCVars& CVars, ECadenceMode Mode, ECadenceTestProfile Profile)
 {
 	static const TPair<const TCHAR*, int32> FixedTick[] = {
 		{ TEXT("cadence.Enable"), 1 }, { TEXT("cadence.FrameModel"), 0 }, { TEXT("cadence.Input.Enable"), 1 },
-		{ TEXT("cadence.Input.FilterBySubscription"), 0 }, { TEXT("cadence.StateReplication.Enable"), 1 },
-		{ TEXT("cadence.PhysicsResim.DriveFromGameThread"), 1 }, { TEXT("cadence.GTResim.Enable"), 1 },
-		{ TEXT("cadence.Resim.MarshalGameThreadWrites"), 1 }, { TEXT("cadence.Resim.AlwaysStepPhysics"), 1 },
-		{ TEXT("cadence.Resim.Coalescing.Enable"), 0 }, { TEXT("cadence.Perf.FrameBudgetPhysicsSteps"), 0 }, { TEXT("cadence.Perf.FrameBudgetMs"), 0 },
+		{ TEXT("cadence.Input.FilterBySubscription"), 0 }, { TEXT("cadence.ClientPrediction"), 1 }, { TEXT("cadence.CoupledPhysics"), 1 },
+		{ TEXT("cadence.Resim.Coalescing.Enable"), 0 }, { TEXT("cadence.Perf.FrameBudgetMs"), 0 },
 		{ TEXT("cadence.Resim.ResimSpread.Enable"), 0 }, { TEXT("cadence.Debug.SlowFrameFromDelta"), 1 }, { TEXT("cadence.Perf.SlowFrameMs"), 50 },
 		{ TEXT("cadence.Debug.BaseFrameFromDelta"), 1 }, { TEXT("cadence.Resim.Coalescing.MaxGroupFrames"), 0 },
 	};
 	static const TPair<const TCHAR*, int32> VariableTick[] = {
 		{ TEXT("cadence.Enable"), 1 }, { TEXT("cadence.FrameModel"), 1 }, { TEXT("cadence.Input.Enable"), 1 },
-		{ TEXT("cadence.Input.FilterBySubscription"), 0 }, { TEXT("cadence.StateReplication.Enable"), 1 },
-		{ TEXT("cadence.PhysicsResim.DriveFromGameThread"), 0 }, { TEXT("cadence.GTResim.Enable"), 1 },
-		{ TEXT("cadence.Resim.MarshalGameThreadWrites"), 0 }, { TEXT("cadence.Resim.AlwaysStepPhysics"), 0 },
+		{ TEXT("cadence.Input.FilterBySubscription"), 0 }, { TEXT("cadence.ClientPrediction"), 1 }, { TEXT("cadence.CoupledPhysics"), 0 },
 		{ TEXT("cadence.VariableFrame.ResimAlways"), 1 },
-		{ TEXT("cadence.Resim.Coalescing.Enable"), 0 }, { TEXT("cadence.Perf.FrameBudgetPhysicsSteps"), 0 }, { TEXT("cadence.Perf.FrameBudgetMs"), 0 },
+		{ TEXT("cadence.Resim.Coalescing.Enable"), 0 }, { TEXT("cadence.Perf.FrameBudgetMs"), 0 },
 		{ TEXT("cadence.Resim.ResimSpread.Enable"), 0 }, { TEXT("cadence.Debug.SlowFrameFromDelta"), 1 }, { TEXT("cadence.Perf.SlowFrameMs"), 50 },
 		{ TEXT("cadence.Debug.BaseFrameFromDelta"), 1 }, { TEXT("cadence.Resim.Coalescing.MaxGroupFrames"), 0 },
 	};
+	/** AsConfigured: Cadence on as the network prediction system in the mode's frame model and physics coupling, and the simulated frame delta in place of measured frame time; beside these and the fixed costs below every cvar stays as the project has it configured. */
+	static const TPair<const TCHAR*, int32> AsConfiguredFixedTick[] = {
+		{ TEXT("cadence.Enable"), 1 }, { TEXT("cadence.FrameModel"), 0 }, { TEXT("cadence.CoupledPhysics"), 1 }, { TEXT("cadence.ClientPrediction"), 1 },
+		{ TEXT("cadence.Debug.SlowFrameFromDelta"), 1 }, { TEXT("cadence.Debug.BaseFrameFromDelta"), 1 },
+	};
+	static const TPair<const TCHAR*, int32> AsConfiguredVariableTick[] = {
+		{ TEXT("cadence.Enable"), 1 }, { TEXT("cadence.FrameModel"), 1 }, { TEXT("cadence.CoupledPhysics"), 0 }, { TEXT("cadence.ClientPrediction"), 1 },
+		{ TEXT("cadence.Debug.SlowFrameFromDelta"), 1 }, { TEXT("cadence.Debug.BaseFrameFromDelta"), 1 },
+	};
+	/** AsConfigured: what a resimulated step, a slice and its head restore cost the ResimSpread planner, in place of the clock, so its slicing does not move with the machine. */
+	static const TPair<const TCHAR*, const TCHAR*> AsConfiguredFixedCosts[] = {
+		{ TEXT("cadence.Debug.ResimVirtualStepMs"), TEXT("1") }, { TEXT("cadence.Debug.ResimVirtualSliceOverheadMs"), TEXT("0.3") },
+		{ TEXT("cadence.Debug.ResimVirtualHeadRestoreMs"), TEXT("0.1") },
+	};
 
+	const bool bAsConfigured = (Profile == ECadenceTestProfile::AsConfigured);
 	TConstArrayView<TPair<const TCHAR*, int32>> ModeCVars;
 	switch (Mode)
 	{
 	case ECadenceMode::FixedTick:
-		ModeCVars = FixedTick;
+		ModeCVars = bAsConfigured ? MakeArrayView(AsConfiguredFixedTick) : MakeArrayView(FixedTick);
 		break;
 	case ECadenceMode::VariableTick:
-		ModeCVars = VariableTick;
+		ModeCVars = bAsConfigured ? MakeArrayView(AsConfiguredVariableTick) : MakeArrayView(VariableTick);
 		break;
 	case ECadenceMode::Off:
 		break;
@@ -143,14 +165,21 @@ void ApplyCadenceCVars(FScopedCVars& CVars, ECadenceMode Mode)
 	{
 		CVars.SetInt(CVar.Key, CVar.Value);
 	}
-	/** The resim guards that depend on real time (coalescing by the frame budget) are off on these worlds, so a judged row never moves with the machine; a spec that tests them turns them on itself. CADENCE_COALESCE_PASS=N in the environment folds N recorded frames into every resimulated step instead: the coalesced pass the rows are compared across. */
+	if (bAsConfigured && Mode != ECadenceMode::Off)
+	{
+		for (const TPair<const TCHAR*, const TCHAR*>& CVar : AsConfiguredFixedCosts)
+		{
+			CVars.SetString(CVar.Key, CVar.Value);
+		}
+	}
+	/** Under Isolated the resim guards that depend on real time (coalescing by the frame budget) are off, so a judged row never moves with the machine; a spec that tests them turns them on itself. CADENCE_COALESCE_PASS=N in the environment folds N recorded frames into every resimulated step instead: the coalesced pass the rows are compared across. */
 	static const int32 CoalescePassFrames = FCString::Atoi(*FPlatformMisc::GetEnvironmentVariable(TEXT("CADENCE_COALESCE_PASS")));
 	if (Mode != ECadenceMode::Off && CoalescePassFrames > 1)
 	{
 		CVars.SetInt(TEXT("cadence.Resim.Coalescing.Enable"), 1);
 		CVars.SetInt(TEXT("cadence.Resim.Coalescing.ForceGroupFrames"), CoalescePassFrames);
 	}
-	/** ResimSpread, which reads real time too, is off on these worlds for the same reason. CADENCE_RESIMSPREAD_PASS=N in the environment runs every game-thread resim of three frames or more in N slices instead: the pass that shows what a correction shown N - 1 frames later costs each judged row. */
+	/** ResimSpread, which reads real time too, is off under Isolated for the same reason. CADENCE_RESIMSPREAD_PASS=N in the environment runs every game-thread resim of three frames or more in N slices instead: the pass that shows what a correction shown N - 1 frames later costs each judged row. */
 	static const int32 ResimSpreadPassSlices = FCString::Atoi(*FPlatformMisc::GetEnvironmentVariable(TEXT("CADENCE_RESIMSPREAD_PASS")));
 	if (Mode == ECadenceMode::VariableTick && ResimSpreadPassSlices > 1)
 	{
@@ -177,9 +206,13 @@ void ApplyCadenceCVars(FScopedCVars& CVars, ECadenceMode Mode)
 
 bool IsAlignmentFromClientState()
 {
-	const IConsoleVariable* FromClientState = IConsoleManager::Get().FindConsoleVariable(TEXT("cadence.VariableFrame.Alignment.FromClientState"));
 	const IConsoleVariable* FrameModel = IConsoleManager::Get().FindConsoleVariable(TEXT("cadence.FrameModel"));
-	return FromClientState != nullptr && FrameModel != nullptr && FromClientState->GetInt() != 0 && FrameModel->GetInt() != 0;
+	if (FrameModel == nullptr)
+	{
+		UE_LOGF(LogCadenceTestWorlds, Error, "IsAlignmentFromClientState: cadence.FrameModel does not exist");
+		return false;
+	}
+	return FrameModel->GetInt() != 0;
 }
 
 TOptional<TSubclassOf<UPlayerInput>> SwapInPlayerInputClass(const TCHAR* ClassPath)
@@ -398,7 +431,7 @@ bool FFixture::SetUp(FAutomationTestBase& InTest, const FFixtureOptions& Options
 {
 	Test = &InTest;
 	ClientId = 0;
-	ApplyCadenceCVars(CVars, Options.CadenceMode);
+	ApplyCadenceCVars(CVars, Options.CadenceMode, Options.Profile);
 	/** CADENCE_VERSE_INPUT_RING=1 in the environment gives every fixture the plain player input class, so a local player's Verse input is recorded and re-fired by the scene graph's own ring, as in a game that does not use UCadencePlayerInput. */
 	static const bool bPlainPlayerInputOnly = FCString::Atoi(*FPlatformMisc::GetEnvironmentVariable(TEXT("CADENCE_VERSE_INPUT_RING"))) != 0;
 	const TCHAR* PlayerInputClassPath = (Options.bSwapPlayerInput && !bPlainPlayerInputOnly) ? TEXT("/Script/CadenceInput.CadencePlayerInput") : TEXT("/Script/EnhancedInput.EnhancedPlayerInput");

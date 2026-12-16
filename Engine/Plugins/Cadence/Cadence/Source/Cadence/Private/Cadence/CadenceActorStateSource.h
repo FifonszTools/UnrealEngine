@@ -134,13 +134,6 @@ public:
 		}
 	}
 
-	/** Only an autonomous-proxy owner is excluded from replicated movement (COND_SimulatedOrPhysics); any other owner already gets FRepMovement, and a listen-server host's own actor (null connection) is authoritative. */
-	virtual UNetConnection* GetOwnerStateConnection_GameThread() const override
-	{
-		const AActor* TrackedActor = Actor.Get();
-		return (TrackedActor != nullptr && TrackedActor->GetRemoteRole() == ROLE_AutonomousProxy) ? TrackedActor->GetNetConnection() : nullptr;
-	}
-
 	virtual FString GetDebugName() const override
 	{
 		return GetNameSafe(Actor.Get());

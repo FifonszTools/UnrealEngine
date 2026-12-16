@@ -26,10 +26,10 @@ class UWorld;
 namespace UE::Cadence
 {
 	/** Wire protocol of the server config handshake and the input RPCs; a client engages only when the server announces the same value. */
-	inline constexpr int32 ProtocolVersion = 6;
+	inline constexpr int32 ProtocolVersion = 7;
 }
 
-/** S->C: the server has processed SourcePlayerId's input up to ServerFrame, so a frame at or before it with no fanned-out entry was idle. */
+/** S->C: the server has processed SourcePlayerId's input up to ServerFrame, which dates how long a level a client holds for that player is known held. */
 USTRUCT()
 struct FCadenceInputHeartbeat
 {
@@ -41,7 +41,7 @@ struct FCadenceInputHeartbeat
 	UPROPERTY()
 	uint32 ServerFrame = 0;
 
-	/** Forwarded owner input (cadence.Input.ScheduleOwnerInput): the newest owner frame the server accepted for this source, 0 when none; a held level is known held through it, since a change would have been forwarded. */
+	/** Forwarded owner input: the newest owner frame the server accepted for this source, 0 when none; a held level is known held through it, since a change would have been forwarded. */
 	UPROPERTY()
 	uint32 AcceptedFrame = 0;
 };
@@ -150,13 +150,9 @@ public:
 	/** The action a received window names, by subscription ID or object reference; null when neither resolves. */
 	CADENCE_API const UInputAction* ResolveWindowAction(const FCadenceNetInputActionWindow& Window) const;
 
-	/** Unreliable S->C per sub-tick: every source's newest processed server frame, so an observer stops holding input the server stopped applying even when the idle entries were lost. */
+	/** Unreliable S->C per sub-tick: the newest processed server frame of every source that held something, which dates the levels an observer holds for it. */
 	UFUNCTION(Client, Unreliable)
 	CADENCE_API void ClientReceiveCadenceInputHeartbeat(const TArray<FCadenceInputHeartbeat>& Heartbeats);
-
-	/** Unreliable S->C authoritative state of a tracked object at ServerFrame, in the source's own space: per frame to an autonomous actor's owner (no FRepMovement), as a periodic keyframe of tracked entities to every connection. */
-	UFUNCTION(Client, Unreliable)
-	CADENCE_API void ClientReceiveCadenceState(UObject* Object, FVector Location, FQuat Rotation, FVector Scale, int32 ServerFrame);
 
 private:
 	void CadenceUpdateServerTickOffset();
@@ -217,7 +213,4 @@ private:
 	bool bTickOffsetBufferDriver = false;
 	TMap<TObjectKey<const APlayerController>, float> ControllerTickOffsetBufferBeforeSizing;
 	FSlackStats TickOffsetSlackStats;
-
-	/** Client: dropped state pushes whose object did not resolve (not yet, or not at all, replicated to this connection); an unreliable RPC with an unmapped reference executes with null instead of waiting. */
-	int32 UnresolvedStateReceiveCount = 0;
 };

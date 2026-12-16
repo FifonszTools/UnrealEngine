@@ -68,12 +68,12 @@ struct FCadenceVDFrameInfo : public FChaosVDWrapperDataBase
 	/** ResimKind values. */
 	static constexpr uint8 ResimKindForward = 0;
 	static constexpr uint8 ResimKindPartialStep = 1;
-	static constexpr uint8 ResimKindReplay = 2;
+	static constexpr uint8 ResimKindResimFrame = 2;
 
 	/** CompareResult values: a partial step whose state the frame driver compared with the prediction, and whether that skipped the replay. */
 	static constexpr uint8 CompareNotRun = 0;
 	static constexpr uint8 CompareSkipped = 1;
-	static constexpr uint8 CompareReplayed = 2;
+	static constexpr uint8 CompareResimulated = 2;
 
 	/** The game-thread track's CVD solver id. */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Frame")
@@ -119,7 +119,7 @@ struct FCadenceVDFrameInfo : public FChaosVDWrapperDataBase
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Resim")
 	int64 RewindSlotStamp = INDEX_NONE;
 
-	/** ResimKindForward, ResimKindPartialStep or ResimKindReplay. */
+	/** ResimKindForward, ResimKindPartialStep or ResimKindResimFrame. */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Resim")
 	uint8 ResimKind = ResimKindForward;
 
@@ -127,7 +127,7 @@ struct FCadenceVDFrameInfo : public FChaosVDWrapperDataBase
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Resim")
 	uint8 ResimMode = 0;
 
-	/** CompareNotRun, CompareSkipped or CompareReplayed; set on the partial-step frame of a resim whose frame driver compares before it replays. */
+	/** CompareNotRun, CompareSkipped or CompareResimulated; set on the partial-step frame of a resim whose frame driver compares before it replays. */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Resim")
 	uint8 CompareResult = CompareNotRun;
 
@@ -235,7 +235,7 @@ CVD_IMPLEMENT_SERIALIZER(FCadenceVDFrameInfo)
 
 /**
  * What a game-thread frame did in a resim, as the viewer's details panel shows it; the values are FCadenceVDFrameInfo::ResimKind's. Not the
- * numbering of UE::Cadence::VD::EGameThreadFrameKind, which has Replay before PartialStep.
+ * numbering of UE::Cadence::VD::EGameThreadFrameKind, which has ResimFrame before PartialStep.
  */
 UENUM()
 enum class ECadenceVDResimKind : uint8
@@ -247,12 +247,12 @@ enum class ECadenceVDResimKind : uint8
 	PartialStep = 1,
 
 	/** A frame a resim re-ran. */
-	Replay = 2,
+	ResimFrame = 2,
 };
 
 static_assert(static_cast<uint8>(ECadenceVDResimKind::Forward) == FCadenceVDFrameInfo::ResimKindForward, "ECadenceVDResimKind must match FCadenceVDFrameInfo::ResimKind");
 static_assert(static_cast<uint8>(ECadenceVDResimKind::PartialStep) == FCadenceVDFrameInfo::ResimKindPartialStep, "ECadenceVDResimKind must match FCadenceVDFrameInfo::ResimKind");
-static_assert(static_cast<uint8>(ECadenceVDResimKind::Replay) == FCadenceVDFrameInfo::ResimKindReplay, "ECadenceVDResimKind must match FCadenceVDFrameInfo::ResimKind");
+static_assert(static_cast<uint8>(ECadenceVDResimKind::ResimFrame) == FCadenceVDFrameInfo::ResimKindResimFrame, "ECadenceVDResimKind must match FCadenceVDFrameInfo::ResimKind");
 
 /** Which of Cadence's Verse input paths an FCadenceVDInputRaise came from, stored in its Role. */
 UENUM()
@@ -265,7 +265,7 @@ enum class ECadenceVDInputRole : uint8
 	 * Owning client without UCadencePlayerInput: an input a resim's replay frame re-raises, read from the Verse inputs CadenceSceneGraph
 	 * recorded for that frame. A partial step re-raises nothing, so it has none.
 	 */
-	ClientReplay,
+	ClientResim,
 
 	/** Observing client: another player's input Cadence fired, forward or in a resim (UCadenceInputSubsystem::OnClientRemoteInputFired). */
 	ClientSimProxy,
@@ -321,14 +321,14 @@ struct FCadenceVDInputRaise
 
 	/**
 	 * The Cadence frame key the input is recorded under, one numbering for every role: UCadenceSubsystem::GetLocalInputFrameKey of the raising
-	 * world when it was raised (a ClientReplay raise: the replayed frame), so it equals the entry's CadenceFrameNumber for a raise made in that
+	 * world when it was raised (a ClientResim raise: the replayed frame), so it equals the entry's CadenceFrameNumber for a raise made in that
 	 * frame. The physics step is the entry's EncodedStamp >> StampFractionBits (UCadenceSubsystem::DecodeStamp). Cadence's own server input
 	 * ring is keyed by physics step under the variable frame model; the records do not reproduce that key.
 	 */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Input")
 	uint64 RecordedFrame = 0;
 
-	/** The input was raised in a resimulated frame: a ClientReplay raise, or a ClientSimProxy raise Cadence re-fired in a resim. */
+	/** The input was raised in a resimulated frame: a ClientResim raise, or a ClientSimProxy raise Cadence re-fired in a resim. */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Input")
 	bool bResimulating = false;
 
@@ -336,7 +336,7 @@ struct FCadenceVDInputRaise
 	 * Where in the physics step the raise took effect, 0..1: a client frame's own fraction for a local or replayed raise, the entry's
 	 * ServerFrameFraction for a forwarded one, and for a server raise Cadence made, the fraction Cadence raised it at. A WeightedMean or
 	 * FrameEndLevel raise carries the fraction of the frame's last part, though its value spans the whole server frame. A server raise Cadence
-	 * did not make (the RPC on arrival, the frame tick, a host's own press, or cadence.Input.ScheduleOwnerInput 0) records 0, which cannot be
+	 * did not make (the RPC on arrival, the frame tick or a host's own press) records 0, which cannot be
 	 * told from a true 0.
 	 */
 	UPROPERTY(VisibleAnywhere, Category = "Cadence Input")
@@ -533,8 +533,8 @@ namespace UE::Cadence::VD
 		/** The frame driver's own frame: one per engine frame (variable frame) or per sub-tick (fixed sub-tick). */
 		Forward,
 
-		/** A frame ReplayGameThreadFrame re-runs; traced with the Resimulated attribute. */
-		Replay,
+		/** A frame ResimGameThreadFrame re-runs; traced with the Resimulated attribute. */
+		ResimFrame,
 
 		/**
 		 * The partial predicted step that carries restored server state to a slot's instant; traced with the Resimulated attribute. One frame per
@@ -551,7 +551,7 @@ namespace UE::Cadence::VD
 	inline constexpr int32 NumGameThreadStageNames = 14;
 	inline constexpr const TCHAR* GameThreadStageNames[NumGameThreadStageNames] = {
 		TEXT("ServerInput"), TEXT("SimProxyInput"), TEXT("WorldTick"), TEXT("CaptureInput"), TEXT("PredictedStep"), TEXT("SnapshotPush"), TEXT("CaptureFrame"),
-		TEXT("RefireInput"), TEXT("ReplayPredictedStep"), TEXT("Recapture"),
+		TEXT("RefireInput"), TEXT("ResimPredictedStep"), TEXT("Recapture"),
 		TEXT("PartialStep"), TEXT("ForwardCompare"),
 		TEXT("ServerStateCompare"), TEXT("ServerStateApply"),
 	};
@@ -829,7 +829,7 @@ namespace UE::Cadence::VD
 
 	/**
 	 * One explicit stage of the open game-thread frame, named from GameThreadStageNames: the frame driver's steps in a forward frame (ServerInput,
-	 * WorldTick, CaptureFrame and the like), RefireInput, ReplayPredictedStep and Recapture in a replay frame, ServerStateCompare and
+	 * WorldTick, CaptureFrame and the like), RefireInput, ResimPredictedStep and Recapture in a replay frame, ServerStateCompare and
 	 * ServerStateApply between the parts of a FromClientState resim's step, and the partial step's own steps in a partial-step frame. CVD stages do not nest (the viewer ensures on a stage started inside an open explicit one), so stages are siblings within a
 	 * frame, and a stage that started is always ended, even if the channel was switched off in between. No-op when no game-thread frame is open.
 	 */
@@ -904,9 +904,9 @@ namespace UE::Cadence::VD
 
 	/**
 	 * Visits, in order, the Verse inputs a resim re-raises for PC, a local player without UCadencePlayerInput, when it replays Frame: what
-	 * CadenceSceneGraph recorded for that frame and re-raises through UCadenceInputSubsystem::OnReplayLocalInput. Cadence cannot reach that
+	 * CadenceSceneGraph recorded for that frame and re-raises through UCadenceInputSubsystem::OnResimLocalInput. Cadence cannot reach that
 	 * record (CadenceSceneGraph depends on Cadence), so that module installs the reader as it starts and clears it as it shuts down. The input
-	 * records read it on a replay frame rather than binding OnReplayLocalInput, whose binding alone changes which players a resim replays. Game thread.
+	 * records read it on a replay frame rather than binding OnResimLocalInput, whose binding alone changes which players a resim replays. Game thread.
 	 */
 	using FRecordedVerseInputReader = TFunction<void(const APlayerController& PC, uint64 Frame, FRecordedVerseInputVisitor Visit)>;
 	CADENCE_API void SetRecordedVerseInputReader(FRecordedVerseInputReader&& Reader);
@@ -920,7 +920,7 @@ namespace UE::Cadence::VD
 	 * reason is Cadence's IsBound checks: a bound OnClientRemoteInputFired keeps a remote player without input sinks in a resim's replay set
 	 * and makes Cadence resolve and record that player's fired input, so a recording must not change what Cadence does while it is not
 	 * recording. (With CadenceSceneGraph loaded, its subsystem binds the delegate anyway, and the records add nothing to its effect.)
-	 * OnReplayLocalInput is never bound (see FRecordedVerseInputReader). Binding as the frame opens records that frame's raises too.
+	 * OnResimLocalInput is never bound (see FRecordedVerseInputReader). Binding as the frame opens records that frame's raises too.
 	 *
 	 * Called by Cadence as it disengages World: unbinds World's sources and drops the records World still held, so none of them flush if it
 	 * engages again. Game thread.
@@ -930,10 +930,10 @@ namespace UE::Cadence::VD
 	/**
 	 * Called as World's game-thread frame closes, before its FrameInfo is traced. With the CadenceInputs channel on, files one
 	 * FCadenceVDInputFrame per tracked entity a player drives (ICadenceStateSource::GetDrivingPlayer_GameThread) under that entity's particle,
-	 * with the frame fields from FrameInfo and the raises that player made in the frame. In a Replay frame, a local player without
-	 * UCadencePlayerInput also gets the inputs the replay re-raised for it (FRecordedVerseInputReader), as ClientReplay raises. A PartialStep
+	 * with the frame fields from FrameInfo and the raises that player made in the frame. In a Resimulated frame, a local player without
+	 * UCadencePlayerInput also gets the inputs the replay re-raised for it (FRecordedVerseInputReader), as ClientResim raises. A PartialStep
 	 * frame re-raises no input, so it gets none; and under the fixed sub-tick model Cadence re-raises only for the players in the resim's replay
-	 * set, which the records do not see, so a Replay entry can show raises for a player that resim skipped (rare: the player's own entity is
+	 * set, which the records do not see, so a Resimulated entry can show raises for a player that resim skipped (rare: the player's own entity is
 	 * normally why the resim runs). A player with UCadencePlayerInput gets no replay raises: its recorder's re-fire reaches Verse through
 	 * VerseInput's own input binding, which fires no delegate in a resimulated frame. With the CadencePredictsVars channel on, files one
 	 * FCadenceVDPredictsVarsFrame per object with cacheable <predicts> vars that a tracked source names: on a client the tracked object itself,
@@ -1082,10 +1082,10 @@ namespace UE::Cadence::VD
 		CADENCE_API void CountRecordedRaise(const FCadenceVDInputRaise& Raise, FCadenceVDStats& Stats);
 
 		/**
-		 * For tests: appends to OutRaises one ClientReplay raise, bResimulating and RecordedFrame CadenceFrameNumber, per input ForEachRecorded
-		 * visits for CadenceFrameNumber when ResimKind is FCadenceVDFrameInfo::ResimKindReplay; nothing for any other kind, which is not asked.
+		 * For tests: appends to OutRaises one ClientResim raise, bResimulating and RecordedFrame CadenceFrameNumber, per input ForEachRecorded
+		 * visits for CadenceFrameNumber when ResimKind is FCadenceVDFrameInfo::ResimKindResimFrame; nothing for any other kind, which is not asked.
 		 */
-		CADENCE_API void AddReplayRaises(uint8 ResimKind, uint64 CadenceFrameNumber, TFunctionRef<void(uint64 Frame, FRecordedVerseInputVisitor Visit)> ForEachRecorded, TArray<FCadenceVDInputRaise>& OutRaises);
+		CADENCE_API void AddResimRaises(uint8 ResimKind, uint64 CadenceFrameNumber, TFunctionRef<void(uint64 Frame, FRecordedVerseInputVisitor Visit)> ForEachRecorded, TArray<FCadenceVDInputRaise>& OutRaises);
 
 		/**
 		 * For tests: EndEngineFrameRecords' flush rule with the solver's internal step as PhysicsStep. Calls TracePayload once per particle and

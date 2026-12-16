@@ -74,7 +74,7 @@ namespace UE::Cadence::Tests::Proxy
 		TArray<TPair<FString, FString>> CVars;
 	};
 
-	/** The proxy-side switches worth comparing: the sim-proxy decay off, the known instant without its advance, other durations, both passes fading (Model 1), the aligned skip, and the render smoothing off, linear or longer. */
+	/** The proxy-side switches worth comparing: the sim-proxy decay off, the known instant without its advance, other durations, both passes fading (Model 1), the aligned skip, and the render smoothing off or longer. */
 	inline TConstArrayView<FCVarSet> GetVariants()
 	{
 		static const TArray<FCVarSet> Defaults = []()
@@ -102,10 +102,7 @@ namespace UE::Cadence::Tests::Proxy
 			}
 			Sets.Add({ TEXT("NoSkip"), { { TEXT("cadence.Resim.SkipWithinCm"), TEXT("0") } } });
 			Sets.Add({ TEXT("NoSmooth"), { { TEXT("cadence.RenderSmoothing.Enable"), TEXT("0") } } });
-			Sets.Add({ TEXT("Linear"), { { TEXT("cadence.RenderSmoothing.Mode"), TEXT("0") } } });
 			Sets.Add({ TEXT("ExpLong"), { { TEXT("cadence.RenderSmoothing.HalfLife"), TEXT("0.173") }, { TEXT("cadence.RenderSmoothing.AngularHalfLife"), TEXT("0.139") } } });
-			Sets.Add({ TEXT("Linear200"), { { TEXT("cadence.RenderSmoothing.Mode"), TEXT("0") }, { TEXT("cadence.RenderSmoothing.Duration"), TEXT("0.2") }, { TEXT("cadence.RenderSmoothing.AngularDuration"), TEXT("0.14") } } });
-			Sets.Add({ TEXT("HoldLinear300"), { { TEXT("cadence.Input.SimProxyDecay.Enable"), TEXT("0") }, { TEXT("cadence.RenderSmoothing.Mode"), TEXT("0") }, { TEXT("cadence.RenderSmoothing.Duration"), TEXT("0.3") }, { TEXT("cadence.RenderSmoothing.AngularDuration"), TEXT("0.2") } } });
 			return Sets;
 		}();
 		return Variants;
@@ -246,12 +243,12 @@ namespace UE::Cadence::Tests::Proxy
 			return Num;
 		}
 
-		int32 NumReplayedFrames() const
+		int32 NumResimulatedFrames() const
 		{
 			int32 Num = 0;
 			for (const FCadenceResimReport& Resim : Resims)
 			{
-				Num += Resim.ReplayedFrames;
+				Num += Resim.ResimulatedFrames;
 			}
 			return Num;
 		}
@@ -452,7 +449,7 @@ namespace UE::Cadence::Tests::Proxy
 	{
 		return FString::Printf(TEXT("PROXY|scenario=%s|variant=%s|mode=%s|phase=%s|frames=%d|resims=%d|corrections=%d|maxPos=%.3f|maxRewind=%.3f|maxHead=%.3f|meanHead=%.3f|maxBack=%.3f|backAbove1cm=%d|headAbove1cm=%d|maxHeadFrame=%llu|opaqueMismatches=%d|skipped=%d|replayed=%d%s"),
 			Scenario, *Variant, Mode, PhaseName(Phase), Frames, Probe.Resims.Num(), Probe.Corrections.Num(), Probe.MaxPosErr(), Probe.MaxRewindError(), Probe.MaxHead(), Probe.MeanHead(), Probe.MaxBack(),
-			Probe.NumBackAbove(1.0), Probe.NumHeadAbove(1.0), static_cast<unsigned long long>(Probe.MaxHeadFrame()), Probe.NumOpaqueMismatches(), Probe.NumSkipped(), Probe.NumReplayedFrames(), *Extra);
+			Probe.NumBackAbove(1.0), Probe.NumHeadAbove(1.0), static_cast<unsigned long long>(Probe.MaxHeadFrame()), Probe.NumOpaqueMismatches(), Probe.NumSkipped(), Probe.NumResimulatedFrames(), *Extra);
 	}
 
 	/** The PROXYLEAD row of one phase, or under another row name the same for a different pose. */

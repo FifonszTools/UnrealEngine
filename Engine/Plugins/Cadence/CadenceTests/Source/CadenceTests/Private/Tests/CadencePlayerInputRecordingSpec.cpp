@@ -12,7 +12,7 @@
 #if WITH_EDITOR
 #if WITH_AUTOMATION_WORKER
 
-/** CadenceInput.RecordOnlyWhileActive: a game whose player input class derives from UCadencePlayerInput records only while Cadence runs. */
+/** A game whose player input class derives from UCadencePlayerInput records only while Cadence runs. */
 BEGIN_DEFINE_CADENCE_SPEC(FCadencePlayerInputRecordingSpec, UE::Cadence::Tests::FWorldsSpecBase, "Cadence.Tests.PlayerInputRecording", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 	/** True when the client's player input holds at least one frame record; an input tick with no events still records an empty frame. */
 	bool ClientHasRecord() const
@@ -58,20 +58,13 @@ void FCadencePlayerInputRecordingSpec::Define()
 			TestFalse(TEXT("The record is dropped and nothing new is recorded"), ClientHasRecord());
 		});
 
-		for (const bool bRecordOnlyWhileActive : { true, false })
+		It("records nothing while Cadence does not run", [this]()
 		{
-			It(bRecordOnlyWhileActive
-				? TEXT("records nothing while Cadence does not run")
-				: TEXT("with CadenceInput.RecordOnlyWhileActive 0, records while Cadence does not run, as before the gate"),
-				[this, bRecordOnlyWhileActive]()
-			{
-				Fixture.CVars.SetInt(TEXT("cadence.Enable"), 0);
-				Fixture.CVars.SetInt(TEXT("CadenceInput.RecordOnlyWhileActive"), bRecordOnlyWhileActive ? 1 : 0);
-				Fixture.Tick(30);
-				TestNull(TEXT("Cadence does not run on the client"), UCadenceSubsystem::GetActiveFor(Fixture.ClientContext.World));
-				TestEqual(TEXT("The client's player input records"), ClientHasRecord(), !bRecordOnlyWhileActive);
-			});
-		}
+			Fixture.CVars.SetInt(TEXT("cadence.Enable"), 0);
+			Fixture.Tick(30);
+			TestNull(TEXT("Cadence does not run on the client"), UCadenceSubsystem::GetActiveFor(Fixture.ClientContext.World));
+			TestFalse(TEXT("The client's player input recorded a frame"), ClientHasRecord());
+		});
 	});
 }
 

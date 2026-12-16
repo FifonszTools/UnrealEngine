@@ -57,7 +57,7 @@ public:
 	int32 EntityInSceneRuns = 0;
 	int32 EntityOutOfSceneRuns = 0;
 	/** Those of the runs above, of either answer, that a client made while it replayed a frame. */
-	int32 EntityReplayedRuns = 0;
+	int32 EntityResimulatedRuns = 0;
 	/** The entity the newest of those runs asked about. */
 	TWeakObjectPtr<entity> LastEntityAsked;
 

@@ -215,7 +215,7 @@ namespace UE::Cadence::Tests::Perf
 
 				TArray<double> GTResims;
 				TArray<double> HeadResims;
-				TArray<double> ReplayFrames;
+				TArray<double> GTResimFrames;
 				TArray<double> PhysicsResims;
 				TArray<double> Coalesced;
 				TArray<double> SpanMeans;
@@ -257,7 +257,7 @@ namespace UE::Cadence::Tests::Perf
 					Coalesced.Add(static_cast<double>(SideWindow.End.CoalescedFrames - SideWindow.Start.CoalescedFrames));
 					GTResims.Add(static_cast<double>(SideWindow.End.GTResims - SideWindow.Start.GTResims));
 					HeadResims.Add(static_cast<double>(SideWindow.End.HeadResims - SideWindow.Start.HeadResims));
-					ReplayFrames.Add(static_cast<double>(SideWindow.End.ReplayFrames - SideWindow.Start.ReplayFrames));
+					GTResimFrames.Add(static_cast<double>(SideWindow.End.GTResimFrames - SideWindow.Start.GTResimFrames));
 					PhysicsResims.Add(static_cast<double>(SideWindow.End.PhysicsResims - SideWindow.Start.PhysicsResims));
 					double SpanSum = 0.0;
 					double SpanMax = 0.0;
@@ -271,7 +271,7 @@ namespace UE::Cadence::Tests::Perf
 				}
 				Test.AddInfo(FString::Printf(TEXT("CADENCEPERF|%s|stat=GTResims|value=%.1f"), *SidePrefix, MedianOf(GTResims)));
 				Test.AddInfo(FString::Printf(TEXT("CADENCEPERF|%s|stat=HeadResims|value=%.1f"), *SidePrefix, MedianOf(HeadResims)));
-				Test.AddInfo(FString::Printf(TEXT("CADENCEPERF|%s|stat=ReplayFrames|value=%.1f"), *SidePrefix, MedianOf(ReplayFrames)));
+				Test.AddInfo(FString::Printf(TEXT("CADENCEPERF|%s|stat=GTResimFrames|value=%.1f"), *SidePrefix, MedianOf(GTResimFrames)));
 				Test.AddInfo(FString::Printf(TEXT("CADENCEPERF|%s|stat=PhysicsResims|value=%.1f"), *SidePrefix, MedianOf(PhysicsResims)));
 				Test.AddInfo(FString::Printf(TEXT("CADENCEPERF|%s|stat=CoalescedFrames|value=%.1f"), *SidePrefix, MedianOf(Coalesced)));
 				Test.AddInfo(FString::Printf(TEXT("CADENCEPERF|%s|stat=ResimSpanMean|value=%.2f"), *SidePrefix, MedianOf(SpanMeans)));
@@ -296,7 +296,7 @@ namespace UE::Cadence::Tests::Perf
 		{
 			uint64 GTResims = 0;
 			uint64 HeadResims = 0;
-			uint64 ReplayFrames = 0;
+			uint64 GTResimFrames = 0;
 			uint64 PhysicsResims = 0;
 			uint64 CoalescedFrames = 0;
 			uint64 ResimSpreads = 0;
@@ -331,7 +331,7 @@ namespace UE::Cadence::Tests::Perf
 			FTotals Totals;
 			Totals.GTResims = Stats.TotalGameThreadResims;
 			Totals.HeadResims = Stats.TotalHeadGameThreadResims;
-			Totals.ReplayFrames = Stats.TotalGTReplayFrames;
+			Totals.GTResimFrames = Stats.TotalGTResimFrames;
 			Totals.PhysicsResims = Stats.TotalPhysicsResims;
 			Totals.CoalescedFrames = Stats.TotalCoalescedFrames;
 			Totals.ResimSpreads = Stats.TotalResimSpreads;

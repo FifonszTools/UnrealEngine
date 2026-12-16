@@ -35,7 +35,7 @@ private:
 };
 
 /**
- * Sets int and string cvars and puts every one back, newest first. A cvar that doesn't exist is skipped. Sets at the cvar's own priority
+ * Sets int and string cvars and puts every one back, newest first. A cvar that doesn't exist fails the running test. Sets at the cvar's own priority
  * (at least code priority).
  */
 class FScopedCVars
@@ -74,14 +74,13 @@ enum class ECadenceMode : uint8 { Off, FixedTick, VariableTick };
 /** Off, FixedTick or VariableTick, as written: a test path segment. */
 CADENCETESTS_API const TCHAR* LexToString(ECadenceMode Mode);
 
-/**
- * Sets Mode's cadence.* cvars only: physics keeps its defaults (as shipping Cadence) and Cadence Input works without Verse. Variable Tick is the
- * shipping set plus cadence.VariableFrame.ResimAlways 1. Fixed Tick is cadence.Test.HasDynamicsTier 5's Cadence column: sub-ticks, Cadence input,
- * state replication, the Cadence-driven physics resim and the game-thread resim. Off sets nothing. Call before the worlds exist.
- */
-CADENCETESTS_API void ApplyCadenceCVars(FScopedCVars& CVars, ECadenceMode Mode);
+/** Isolated: the mode with coalescing, ResimSpread, the frame budget and the input subscription filter off, for a spec that looks at one mechanism. AsConfigured: sets only the mode (cadence.Enable, cadence.FrameModel, cadence.CoupledPhysics, cadence.ClientPrediction) and replaces measured time with fixed values (the simulated frame delta, the ResimSpread planner's costs), every other variable stays as the project has it configured, for an end-to-end spec; the frame budget, the coalescing fit and the performance guard still read real time there. */
+enum class ECadenceTestProfile : uint8 { Isolated, AsConfigured };
 
-/** Whether the client takes each server state at its own instant: cadence.VariableFrame.Alignment.FromClientState under the variable frame model. A spec whose counts or ceilings differ under it asks while its fixture is set up. */
+/** Sets Mode's cadence.* cvars as Profile has them, then what the environment passes name (CADENCE_COALESCE_PASS, CADENCE_RESIMSPREAD_PASS, CADENCE_TEST_CVARS); physics keeps its defaults and Off sets nothing. Call before the worlds exist. */
+CADENCETESTS_API void ApplyCadenceCVars(FScopedCVars& CVars, ECadenceMode Mode, ECadenceTestProfile Profile = ECadenceTestProfile::Isolated);
+
+/** Whether the client takes each server state at its own instant: the variable frame model is on (cadence.FrameModel is not 0). A spec whose counts or ceilings differ under it asks while its fixture is set up. */
 CADENCETESTS_API bool IsAlignmentFromClientState();
 
 /** Cadence replays only the input of a UCadencePlayerInput: swaps it in as the default player input class and returns the previous one. Unset when it can't be loaded. */
@@ -198,6 +197,8 @@ struct FFixtureOptions
 	bool bConnectObserver = false;
 	/** The cadence.* cvars SetUp applies (ApplyCadenceCVars). */
 	ECadenceMode CadenceMode = ECadenceMode::VariableTick;
+	/** The values those cvars take; only a spec that runs AsConfigured counts as end-to-end coverage. */
+	ECadenceTestProfile Profile = ECadenceTestProfile::Isolated;
 	/** True: the clients' player input is Cadence's recorder (UCadencePlayerInput), as Fortnite's is. False: the plain UEnhancedPlayerInput. Set either way, so the project's default class does not decide. */
 	bool bSwapPlayerInput = true;
 	/** Called once the worlds exist, before the client connects. */

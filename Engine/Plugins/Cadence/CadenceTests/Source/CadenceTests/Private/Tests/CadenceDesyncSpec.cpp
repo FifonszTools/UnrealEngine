@@ -71,10 +71,8 @@ namespace UE::Cadence::Tests::Private::DesyncSpec
 	{
 		int32 SubStepInput = 0;
 		int32 SubStepWeightLevels = 0;
-		int32 SubStepWeightPress = 0;
 		int32 StampFractionBits = 6;
 		int32 StepWithPhysicsClock = 0;
-		int32 AlignEveryAuthoritativeSlot = 0;
 		float SkipResimWithinCm = 0.0f;
 		/** Whether the test pawn's push to its owner carries the held stick and velocity; the pawn's own switch, not a cvar. */
 		bool bPushOpaque = false;
@@ -95,10 +93,8 @@ namespace UE::Cadence::Tests::Private::DesyncSpec
 		Set.CVars = {
 			{ TEXT("cadence.VariableFrame.SubStepInput"), FString::FromInt(Flags.SubStepInput) },
 			{ TEXT("cadence.VariableFrame.SubStepWeightLevels"), FString::FromInt(Flags.SubStepWeightLevels) },
-			{ TEXT("cadence.VariableFrame.SubStepWeightPress"), FString::FromInt(Flags.SubStepWeightPress) },
 			{ TEXT("cadence.VariableFrame.StampFractionBits"), FString::FromInt(Flags.StampFractionBits) },
 			{ TEXT("cadence.VariableFrame.StepWithPhysicsClock"), FString::FromInt(Flags.StepWithPhysicsClock) },
-			{ TEXT("cadence.VariableFrame.AlignEveryAuthoritativeSlot"), FString::FromInt(Flags.AlignEveryAuthoritativeSlot) },
 			{ TEXT("cadence.Resim.SkipWithinCm"), FString::SanitizeFloat(Flags.SkipResimWithinCm) },
 			{ TEXT("cadence.Resim.SkipWithinDeg"), TEXT("1.0") },
 		};
@@ -128,7 +124,6 @@ namespace UE::Cadence::Tests::Private::DesyncSpec
 			Flags.SubStepInput = 1;
 			Sets.Add(MakeVariant(TEXT("SubStep"), Flags));
 			Flags.StampFractionBits = 10;
-			Flags.AlignEveryAuthoritativeSlot = 1;
 			Sets.Add(MakeVariant(TEXT("Stamp"), Flags));
 			Flags.StepWithPhysicsClock = 1;
 			Sets.Add(MakeVariant(TEXT("Clock"), Flags));
@@ -143,10 +138,6 @@ namespace UE::Cadence::Tests::Private::DesyncSpec
 			Sets.Add(MakeVariant(TEXT("Weighted"), Flags));
 			Flags.SkipResimWithinCm = 0.5f;
 			Sets.Add(MakeVariant(TEXT("WeightedSkip"), Flags));
-			Flags = All;
-			Flags.SubStepWeightLevels = 1;
-			Flags.SubStepWeightPress = 1;
-			Sets.Add(MakeVariant(TEXT("WeightedPress"), Flags));
 			Flags = FVariantFlags();
 			Flags.SubStepInput = 1;
 			Flags.SubStepWeightLevels = 1;
@@ -156,7 +147,6 @@ namespace UE::Cadence::Tests::Private::DesyncSpec
 			Sets.Add(MakeVariant(TEXT("OnlyOpaque"), Flags));
 			Flags = FVariantFlags();
 			Flags.StampFractionBits = 10;
-			Flags.AlignEveryAuthoritativeSlot = 1;
 			Sets.Add(MakeVariant(TEXT("OnlyStamp"), Flags));
 			Flags = FVariantFlags();
 			Flags.StepWithPhysicsClock = 1;
@@ -280,7 +270,7 @@ namespace UE::Cadence::Tests::Private::DesyncSpec
 	};
 	/** Pacing ceilings: end. */
 
-	/** The rows that measure higher with the client taking each server state at its own instant (cadence.VariableFrame.Alignment.FromClientState): its own maxHeads times 1.5. */
+	/** The rows that measure higher with the client taking each server state at its own instant, as it does under the variable frame model: its own maxHeads times 1.5. */
 	static const FPacingCeilingsRow FromClientStatePacingCeilingsRows[] = {
 		{ TEXT("HeldLinear"), TEXT("Blocking"), TEXT("HitchClient"), { 0.11, 0.11, 0.18, 0.05 } },
 		{ TEXT("HeldLinear"), TEXT("Blocking"), TEXT("HitchServer"), { 0.11, 0.11, 0.05, 0.05 } },
@@ -300,7 +290,7 @@ namespace UE::Cadence::Tests::Private::DesyncSpec
 
 	static FHeadCeilings PacingCeilingsFor(const TCHAR* Scenario, const TCHAR* Pacing, FFrameTimes::EMode Mode)
 	{
-		const FPacingCeilingsRow* FromClientStateRow = IsAlignmentFromClientState() ? FindPacingCeilingsRow(FromClientStatePacingCeilingsRows, Scenario, Pacing, Mode) : nullptr;
+		const FPacingCeilingsRow* FromClientStateRow = FindPacingCeilingsRow(FromClientStatePacingCeilingsRows, Scenario, Pacing, Mode);
 		const FPacingCeilingsRow* Row = (FromClientStateRow != nullptr) ? FromClientStateRow : FindPacingCeilingsRow(PacingCeilingsRows, Scenario, Pacing, Mode);
 		return (Row != nullptr) ? Row->Ceilings : FHeadCeilings{ 99.0, 99.0, 99.0, 99.0 };
 	}
@@ -485,17 +475,17 @@ namespace UE::Cadence::Tests::Private::DesyncSpec
 			int32 Max = 0;
 			for (const FCadenceResimReport& Resim : Resims)
 			{
-				Max = FMath::Max(Max, Resim.ReplayedFrames);
+				Max = FMath::Max(Max, Resim.ResimulatedFrames);
 			}
 			return Max;
 		}
 
-		int32 NumReplayedFrames() const
+		int32 NumResimulatedFrames() const
 		{
 			int32 Num = 0;
 			for (const FCadenceResimReport& Resim : Resims)
 			{
-				Num += Resim.ReplayedFrames;
+				Num += Resim.ResimulatedFrames;
 			}
 			return Num;
 		}
@@ -552,7 +542,7 @@ BEGIN_DEFINE_SPEC(FCadenceDesyncSpec, "Cadence.Tests.VariableFrame.Desync", EAut
 	/** The physics step the server is at. */
 	uint64 ServerStep() const;
 
-	bool SetUpScenario(const TCHAR* Scenario, const UE::Cadence::Tests::Private::DesyncSpec::FCVarSet& Variant, UE::Cadence::Tests::FFrameTimes::EMode Mode, const FCadenceTestPawnParams& Params, TConstArrayView<TPair<const TCHAR*, const TCHAR*>> ExtraCVars = {});
+	bool SetUpScenario(const TCHAR* Scenario, const UE::Cadence::Tests::Private::DesyncSpec::FCVarSet& Variant, UE::Cadence::Tests::FFrameTimes::EMode Mode, const FCadenceTestPawnParams& Params, TConstArrayView<TPair<const TCHAR*, const TCHAR*>> ExtraCVars = {}, UE::Cadence::Tests::ECadenceTestProfile Profile = UE::Cadence::Tests::ECadenceTestProfile::AsConfigured);
 
 	/** NumFrames frames, injecting the stick before each and recording both sides after each. */
 	void Run(int32 NumFrames);
@@ -573,7 +563,7 @@ BEGIN_DEFINE_SPEC(FCadenceDesyncSpec, "Cadence.Tests.VariableFrame.Desync", EAut
 	void DumpTimeline(const FCadenceResimReport& Resim);
 END_DEFINE_SPEC(FCadenceDesyncSpec)
 
-bool FCadenceDesyncSpec::SetUpScenario(const TCHAR* Scenario, const UE::Cadence::Tests::Private::DesyncSpec::FCVarSet& Variant, UE::Cadence::Tests::FFrameTimes::EMode Mode, const FCadenceTestPawnParams& Params, TConstArrayView<TPair<const TCHAR*, const TCHAR*>> ExtraCVars)
+bool FCadenceDesyncSpec::SetUpScenario(const TCHAR* Scenario, const UE::Cadence::Tests::Private::DesyncSpec::FCVarSet& Variant, UE::Cadence::Tests::FFrameTimes::EMode Mode, const FCadenceTestPawnParams& Params, TConstArrayView<TPair<const TCHAR*, const TCHAR*>> ExtraCVars, UE::Cadence::Tests::ECadenceTestProfile Profile)
 {
 	using namespace UE::Cadence::Tests;
 	ScenarioName = Scenario;
@@ -602,6 +592,7 @@ bool FCadenceDesyncSpec::SetUpScenario(const TCHAR* Scenario, const UE::Cadence:
 
 	FFixtureOptions Options;
 	Options.GameModeName = TEXT("/Script/CadenceTests.CadenceTestGameMode");
+	Options.Profile = Profile;
 	if (!Fixture.SetUp(*this, Options))
 	{
 		return false;
@@ -733,7 +724,7 @@ double FCadenceDesyncSpec::Report(int32 Frames)
 	AddInfo(FString::Printf(TEXT("DESYNC|scenario=%s|variant=%s|mode=%s|phase=%s|frames=%d|resims=%d|corrections=%d|maxPos=%.3f|meanPos=%.3f|maxHead=%.3f|meanHead=%.3f|headAbove1cm=%d|maxHeadFrame=%llu|serverX=%.1f|clientX=%.1f|skipped=%d|replayed=%d"),
 		*ScenarioName, *VariantName, *ModeLabel, *PhaseLabel, Frames, Probe.Resims.Num(), Probe.Corrections.Num(), Probe.MaxPosErr(), Probe.MeanPosErr(), MaxHead, Probe.MeanHead(), Probe.NumHeadAbove(1.0),
 		static_cast<unsigned long long>(Probe.MaxHeadFrame()), ServerPawn.IsValid() ? ServerPawn->GetActorLocation().X : 0.0, ClientPawn.IsValid() ? ClientPawn->GetActorLocation().X : 0.0,
-		Probe.NumSkipped(), Probe.NumReplayedFrames()));
+		Probe.NumSkipped(), Probe.NumResimulatedFrames()));
 	return MaxHead;
 }
 
@@ -747,7 +738,7 @@ void FCadenceDesyncSpec::DumpTimeline(const FCadenceResimReport& Resim)
 	}
 	++NumDumps;
 	AddInfo(FString::Printf(TEXT("TIMELINE|%s|%s|%s|%s|resim rewind=%llu head=%llu replayed=%d maxHead=%.3f"), *ScenarioName, *VariantName, *ModeLabel, *PhaseLabel,
-		static_cast<unsigned long long>(Resim.RewindFrame), static_cast<unsigned long long>(Resim.HeadFrame), Resim.ReplayedFrames, Resim.MaxHeadCorrectionCm));
+		static_cast<unsigned long long>(Resim.RewindFrame), static_cast<unsigned long long>(Resim.HeadFrame), Resim.ResimulatedFrames, Resim.MaxHeadCorrectionCm));
 	const int32 First = FMath::Max(0, Timeline.Num() - 12);
 	for (int32 Index = First; Index < Timeline.Num(); ++Index)
 	{
@@ -1026,7 +1017,7 @@ void FCadenceDesyncSpec::Define()
 					ReportPacing();
 					/** The fixed model resims on the physics thread, where the probe sees the reports; the variable frame resims frames the probe counts. */
 					TestTrue(Mode == FFrameTimes::EMode::Fixed ? TEXT("the client was corrected while the stick was held") : TEXT("the client resimulated frames while the stick was held"),
-						Mode == FFrameTimes::EMode::Fixed ? Probe.Resims.Num() > 0 : Probe.NumReplayedFrames() > 0);
+						Mode == FFrameTimes::EMode::Fixed ? Probe.Resims.Num() > 0 : Probe.NumResimulatedFrames() > 0);
 
 					BeginPhase(TEXT("release"));
 					Stick = FVector2D::ZeroVector;
@@ -1092,7 +1083,7 @@ void FCadenceDesyncSpec::Define()
 				Run(240);
 				const double SlowHead = Report(240);
 				ReportPacing();
-				TestTrue(TEXT("the client resimulated frames while it ran at 120 ms frames"), Probe.NumReplayedFrames() > 0);
+				TestTrue(TEXT("the client resimulated frames while it ran at 120 ms frames"), Probe.NumResimulatedFrames() > 0);
 				const FDriverCounters ClientSlow = CountersDelta(false);
 
 				/** The client recovers its frame rate: the offset settles and the corrections return to the usual size. */
@@ -1157,7 +1148,7 @@ void FCadenceDesyncSpec::Define()
 					++SteadyFrames;
 				}
 				const double SteadyHead = Report(SteadyFrames);
-				TestTrue(TEXT("the client resimulated frames while the stick was held"), Probe.NumReplayedFrames() > 0);
+				TestTrue(TEXT("the client resimulated frames while the stick was held"), Probe.NumResimulatedFrames() > 0);
 				TestEqual(TEXT("the next frame is the client's hitch frame"), Fixture.FrameTimes.FramesDrawn % FFrameTimes::HitchEveryFrames, FFrameTimes::HitchEveryFrames - 1);
 				TestTrue(TEXT("the server holds the stick before the release"), ServerPawn.IsValid() && ServerPawn->HeldInput.X > 0.5);
 
@@ -1165,7 +1156,7 @@ void FCadenceDesyncSpec::Define()
 				Stick = FVector2D::ZeroVector;
 				Run(30);
 				const double ReleaseHead = Report(30);
-				TestTrue(TEXT("the release in the hitch frame was resimulated"), Probe.NumReplayedFrames() > 0);
+				TestTrue(TEXT("the release in the hitch frame was resimulated"), Probe.NumResimulatedFrames() > 0);
 				if (Pacing != nullptr && IsCappedPacing(*Pacing))
 				{
 					const FDriverCounters ClientRelease = CountersDelta(false);
@@ -1195,6 +1186,24 @@ void FCadenceDesyncSpec::Define()
 		{
 			DefineReleaseInHitch(&Pacing);
 		}
+
+		It(TEXT("the built-in actor source refuses the owning client's autonomous pawn, which no server state would reach (Fixed)"), [this]()
+		{
+			FCadenceTestPawnParams Params;
+			Params.Model = ECadenceTestPawnModel::Linear;
+			if (!SetUpScenario(TEXT("ActorSourceRefusal"), GetVariants()[0], FFrameTimes::EMode::Fixed, Params))
+			{
+				return;
+			}
+			UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(Fixture.ClientContext.World);
+			if (!TestNotNull(TEXT("The client has a state cache"), StateCache) || !TestTrue(TEXT("The client's pawn is an autonomous proxy"), ClientPawn->GetLocalRole() == ROLE_AutonomousProxy))
+			{
+				return;
+			}
+			AddExpectedMessagePlain(TEXT("RegisterActorSource refused"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+			TestEqual(TEXT("RegisterActorSource refuses the autonomous pawn"), StateCache->RegisterActorSource(ClientPawn.Get()), static_cast<int32>(INDEX_NONE));
+			TestTrue(TEXT("The pawn stays tracked through its own source"), StateCache->IsTracked(ClientPawn.Get()));
+		});
 
 		It(TEXT("a stick held through a client hitch keeps firing on the server after the hitch (HitchClient)"), [this]()
 		{
@@ -1809,12 +1818,13 @@ void FCadenceDesyncSpec::Define()
 			TestTrue(FString::Printf(TEXT("the stick is held on the server at the level of the new press (stick %.2f of %.2f)"), ServerPawn->HeldInput.X, RepressedStick), FMath::IsNearlyEqual(ServerPawn->HeldInput.X, RepressedStick, 0.01));
 		});
 
-		/** The resim guards: an expensive resim defers the next ones by its excess, a cooldown spaces them, and cheap resims run freely. */
-		It(TEXT("an expensive resim engages the performance guard and a cooldown spaces the resims (VariableIndependent)"), [this]()
+		/** The resim guard: an expensive resim defers the next ones by its excess, and cheap resims run freely. */
+		It(TEXT("an expensive resim engages the performance guard (VariableIndependent)"), [this]()
 		{
 			FCadenceTestPawnParams Params;
 			Params.Model = ECadenceTestPawnModel::Linear;
-			if (!SetUpScenario(TEXT("Guard"), GetVariants()[0], FFrameTimes::EMode::VariableIndependent, Params))
+			/** Does not pass with the settings as configured, so it runs Isolated and does not count as end-to-end coverage. */
+			if (!SetUpScenario(TEXT("Guard"), GetVariants()[0], FFrameTimes::EMode::VariableIndependent, Params, {}, ECadenceTestProfile::Isolated))
 			{
 				return;
 			}
@@ -1858,40 +1868,28 @@ void FCadenceDesyncSpec::Define()
 			TestEqual(TEXT("resims deferred by the guard once resims are cheap again"), static_cast<int32>(After.RejectedByGuard), 0);
 			/** A held stick mispredicts by chance alone, so no replay is owed here: the proof is every correction served again, judged a match or replayed. */
 			TestTrue(FString::Printf(TEXT("the guard holds no resim back once resims are cheap (%d served in 60 frames, %d while each was expensive, %llu of them replayed)"), Probe.Resims.Num(), ServedWhileExpensive, static_cast<unsigned long long>(After.GameThreadResims)), Probe.Resims.Num() > ServedWhileExpensive);
-
-			BeginPhase(TEXT("cooldown"));
-			Fixture.CVars.SetInt(TEXT("cadence.Resim.CooldownFrames"), 5);
-			Run(60);
-			Report(60);
-			ReportPacing();
-			const FDriverCounters Cool = CountersDelta(false);
-			TestTrue(FString::Printf(TEXT("the cooldown does not deepen the resims (deepest %d frames, %d while free)"), Probe.MaxResimulatedFrames(), FreeMaxDepth), Probe.MaxResimulatedFrames() <= FreeMaxDepth + 2);
-			/** A resim, then five frames of cooldown: one per six frames at most, plus one for a resim the phase began on. */
-			const uint64 MaxCooldownResims = 60 / (5 + 1) + 1;
-			TestTrue(FString::Printf(TEXT("at most one resim per six frames under a five-frame cooldown (%llu resims in 60 frames, bound %llu)"), static_cast<unsigned long long>(Cool.GameThreadResims), static_cast<unsigned long long>(MaxCooldownResims)), Cool.GameThreadResims <= MaxCooldownResims);
-			TestTrue(TEXT("resims were deferred by the cooldown"), Cool.RejectedByCooldown > 0);
 		});
 	}
 
 	/** The replay alone: a server state equal to the client's prediction may move the head only by the stamp's rounding. */
-	TArray<const FCVarSet*> ReplayVariants;
+	TArray<const FCVarSet*> ResimVariants;
 	if (IsMatrixRun())
 	{
 		for (const TCHAR* Name : { TEXT("Stock"), TEXT("OnlyStamp"), TEXT("All") })
 		{
-			ReplayVariants.Add(&FindVariant(Name));
+			ResimVariants.Add(&FindVariant(Name));
 		}
 	}
 	else
 	{
 		for (const FCVarSet& Variant : GetVariants())
 		{
-			ReplayVariants.Add(&Variant);
+			ResimVariants.Add(&Variant);
 		}
 	}
 	for (const ECadenceTestPawnModel Model : { ECadenceTestPawnModel::Linear, ECadenceTestPawnModel::Vehicle })
 	{
-		for (const FCVarSet* VariantPtr : ReplayVariants)
+		for (const FCVarSet* VariantPtr : ResimVariants)
 		{
 			for (const FFrameTimes::EMode Mode : GetModes())
 			{

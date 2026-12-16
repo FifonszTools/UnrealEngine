@@ -10,12 +10,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCadenceFrameBudgetSecondsTest, "Cadence.Unit.R
 
 bool FCadenceFrameBudgetSecondsTest::RunTest(const FString& Parameters)
 {
-	const double Step = 1.0 / 30.0;
-	TestEqual(TEXT("one physics step at 30 Hz"), UE::Cadence::ResimBudget::FrameBudgetSeconds(Step, 1.0f, 0.0f), Step);
-	TestEqual(TEXT("two steps for a 60 Hz render over 120 Hz physics"), UE::Cadence::ResimBudget::FrameBudgetSeconds(1.0 / 120.0, 2.0f, 0.0f), 1.0 / 60.0);
-	TestEqual(TEXT("an absolute override wins"), UE::Cadence::ResimBudget::FrameBudgetSeconds(Step, 1.0f, 20.0f), 0.02);
-	TestEqual(TEXT("no multiplier and no override is no budget"), UE::Cadence::ResimBudget::FrameBudgetSeconds(Step, 0.0f, 0.0f), 0.0);
-	TestEqual(TEXT("no physics step is no budget"), UE::Cadence::ResimBudget::FrameBudgetSeconds(0.0, 1.0f, 0.0f), 0.0);
+	TestEqual(TEXT("milliseconds as seconds"), UE::Cadence::ResimBudget::FrameBudgetSeconds(20.0f), 0.02);
+	TestEqual(TEXT("0 is no budget"), UE::Cadence::ResimBudget::FrameBudgetSeconds(0.0f), 0.0);
+	TestEqual(TEXT("a negative value is no budget"), UE::Cadence::ResimBudget::FrameBudgetSeconds(-1.0f), 0.0);
 	return true;
 }
 
@@ -119,33 +116,6 @@ bool FCadencePressureTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("full, and past full, is 1"), UE::Cadence::ResimBudget::Pressure(12.0, 10.0), 1.0);
 	TestEqual(TEXT("no capacity is no pressure"), UE::Cadence::ResimBudget::Pressure(3.0, 0.0), 0.0);
 	TestEqual(TEXT("a negative level is empty"), UE::Cadence::ResimBudget::Pressure(-1.0, 10.0), 0.0);
-	return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCadencePredictsAllowanceSecondsTest, "Cadence.Unit.ResimBudget.PredictsAllowanceSeconds", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-
-bool FCadencePredictsAllowanceSecondsTest::RunTest(const FString& Parameters)
-{
-	/** 6 ms left, 1 ms reserve: 5 ms. */
-	TestTrue(TEXT("the remainder less the reserve"), FMath::IsNearlyEqual(UE::Cadence::ResimBudget::PredictsAllowanceSeconds(0.006, 1.0f), 0.005, 1e-9));
-	TestTrue(TEXT("no reserve leaves the remainder"), FMath::IsNearlyEqual(UE::Cadence::ResimBudget::PredictsAllowanceSeconds(0.006, 0.0f), 0.006, 1e-9));
-	TestTrue(TEXT("a negative reserve is none"), FMath::IsNearlyEqual(UE::Cadence::ResimBudget::PredictsAllowanceSeconds(0.006, -1.0f), 0.006, 1e-9));
-	TestEqual(TEXT("a reserve larger than the remainder leaves nothing"), UE::Cadence::ResimBudget::PredictsAllowanceSeconds(0.0005, 1.0f), 0.0);
-	TestEqual(TEXT("nothing left is nothing"), UE::Cadence::ResimBudget::PredictsAllowanceSeconds(0.0, 0.0f), 0.0);
-	TestEqual(TEXT("a negative remainder is nothing"), UE::Cadence::ResimBudget::PredictsAllowanceSeconds(-0.001, 0.0f), 0.0);
-	return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCadenceLowestAllowanceTest, "Cadence.Unit.ResimBudget.LowestAllowance", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-
-bool FCadenceLowestAllowanceTest::RunTest(const FString& Parameters)
-{
-	TestEqual(TEXT("the second is lower"), UE::Cadence::ResimBudget::LowestAllowance(0.005, 0.002), 0.002);
-	TestEqual(TEXT("the first is lower"), UE::Cadence::ResimBudget::LowestAllowance(0.002, 0.005), 0.002);
-	TestEqual(TEXT("an absent first leaves the second"), UE::Cadence::ResimBudget::LowestAllowance(-1.0, 0.005), 0.005);
-	TestEqual(TEXT("an absent second leaves the first"), UE::Cadence::ResimBudget::LowestAllowance(0.005, -1.0), 0.005);
-	TestTrue(TEXT("both absent is absent"), UE::Cadence::ResimBudget::LowestAllowance(-1.0, -1.0) < 0.0);
-	TestEqual(TEXT("an allowance of nothing is present, and the lowest"), UE::Cadence::ResimBudget::LowestAllowance(0.0, 0.005), 0.0);
 	return true;
 }
 

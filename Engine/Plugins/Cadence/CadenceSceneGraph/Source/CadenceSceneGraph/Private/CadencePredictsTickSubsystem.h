@@ -34,7 +34,7 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FCadencePredictsPhaseHandlersEnd, ETickingGr
  * replayed frame once it has reached the client.
  * cadence.PredictsTick and cadence.Enable gate all of it: with either off a client runs none of them and tracks nothing for them.
  * A forward run sits inside Cadence's input-dispatch capture, so the forces it applies are corrected as input's are.
- * The objects the handlers are bound to are listed for whoever tracks their state (GetReplayedHandlerObjects),
+ * The objects the handlers are bound to are listed for whoever tracks their state (GetResimulatedHandlerObjects),
  * so what a replay re-runs is rewound first.
  * EndFrame is never predicted: it pushes data to rendering, so a <predicts> handler there stays a server node,
  * with no client node, replay or tracking.
@@ -58,7 +58,7 @@ public:
 	 * The Verse objects of the phases' <predicts> handlers, each once,
 	 * so the state they predict can be tracked and rewound first.
 	 */
-	void GetReplayedHandlerObjects(TArray<UObject*>& OutObjects) const;
+	void GetResimulatedHandlerObjects(TArray<UObject*>& OutObjects) const;
 
 	/** Installs the mapping a partial step filters by: it invokes only the handlers whose tracked object it restored. */
 	void SetPredictedStateOwnerResolver(FCadencePredictedStateOwner Resolver);

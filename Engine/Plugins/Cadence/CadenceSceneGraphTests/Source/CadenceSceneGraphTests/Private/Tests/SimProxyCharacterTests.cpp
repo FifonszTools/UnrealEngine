@@ -146,7 +146,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FSimProxyCharacterTests, UE::Cadence::Tests::FSpecBase
 	int32 SampledRuns = 0;
 	FDelegateHandle ResimReportHandle;
 	int32 ClientResims = 0;
-	int32 ClientReplayedFrames = 0;
+	int32 ClientResimulatedFrames = 0;
 	double ClientMaxHeadCm = 0.0;
 	double ClientMaxBackCm = 0.0;
 
@@ -293,9 +293,8 @@ BEGIN_DEFINE_CADENCE_SPEC(FSimProxyCharacterTests, UE::Cadence::Tests::FSpecBase
 		Fixture.CVars.SetInt(TEXT("Verse.Predicts.Enabled"), 1);
 		Fixture.CVars.SetInt(TEXT("SceneGraph.Predicts.PawnTransformRead"), 0);
 		Fixture.CVars.SetInt(TEXT("cadence.Debug.Reports"), 1);
-		/** Fixed Tick warns of both: the character's entity moves no body of its own, and the server pushes its state before the client has the proxy. */
+		/** Fixed Tick warns that the character's entity moves no body of its own. */
 		AddExpectedMessagePlain(TEXT("Declared NO game-thread-driven bodies"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
-		AddExpectedMessagePlain(TEXT("state push arrived with an unresolved object reference"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
 		SetupNetTests.SetReplicationSystem(EReplicationSystem::Iris);
 		SetupNetTests.BeforeEach();
 		UE::Cadence::Tests::FFixtureOptions Options = FixtureOptions();
@@ -427,7 +426,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FSimProxyCharacterTests, UE::Cadence::Tests::FSpecBase
 		if (Report.World == Fixture.ClientContext.World && !Report.bSkipped)
 		{
 			++ClientResims;
-			ClientReplayedFrames += Report.ReplayedFrames;
+			ClientResimulatedFrames += Report.ResimulatedFrames;
 			ClientMaxHeadCm = FMath::Max(ClientMaxHeadCm, Report.MaxHeadCorrectionCm);
 			ClientMaxBackCm = FMath::Max(ClientMaxBackCm, -Report.MinAlongHeadingCm);
 		}
@@ -478,7 +477,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FSimProxyCharacterTests, UE::Cadence::Tests::FSpecBase
 		Samples.Reset();
 		SampledRuns = 0;
 		ClientResims = 0;
-		ClientReplayedFrames = 0;
+		ClientResimulatedFrames = 0;
 		ClientMaxHeadCm = 0.0;
 		ClientMaxBackCm = 0.0;
 	}
@@ -863,7 +862,7 @@ void FSimProxyCharacterTests::FollowersStayWithDrawnCharacter(UE::Cadence::Tests
 	AddInfo(FString::Printf(TEXT("SIMPROXYFOLLOW|origin|%s|error|%s"), *MotionText(OriginMotion), *ErrorText(OriginError)));
 	AddInfo(FString::Printf(TEXT("SIMPROXYFOLLOW|placed|%s|error|%s"), *MotionText(PlacedMotion), *ErrorText(PlacedError)));
 	AddInfo(FString::Printf(TEXT("SIMPROXYFOLLOW|resims=%d|replayedFrames=%d|maxHeadCm=%.2f|maxBackCm=%.2f|resimRuns=%d|compared=%d|mismatched=%d|maxReadErrorCm=%.2f"),
-		ClientResims, ClientReplayedFrames, ClientMaxHeadCm, ClientMaxBackCm, Reads.ResimRuns, Reads.Compared, Reads.Mismatched, Reads.MaxErrorCm));
+		ClientResims, ClientResimulatedFrames, ClientMaxHeadCm, ClientMaxBackCm, Reads.ResimRuns, Reads.Compared, Reads.Mismatched, Reads.MaxErrorCm));
 
 	if (!TestTrue(FString::Printf(TEXT("the drawn root travelled over enough client frames to judge by (%d steps), through resims of the placed follower (%d, %d reads compared)"), RootMotion.Steps, ClientResims, Reads.Compared),
 		RootMotion.Steps >= 60 && ClientResims >= 5 && Reads.Compared >= 5))

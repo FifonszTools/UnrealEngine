@@ -73,7 +73,6 @@ BEGIN_DEFINE_SPEC(FSceneGraphPerfSpec, "Cadence.Perf.SceneGraph", EAutomationTes
 			return false;
 		}
 		Fixture.CVars.SetInt(TEXT("Verse.Predicts.Enabled"), 1);
-		Fixture.CVars.SetInt(TEXT("cadence.StateCache.EntityKeyframeFrames"), 0);
 		Fixture.LagFrames = 3;
 		Fixture.FrameTimes.Reset(Mode.FrameMode);
 

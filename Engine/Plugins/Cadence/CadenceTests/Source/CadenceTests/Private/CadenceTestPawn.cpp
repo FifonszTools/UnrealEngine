@@ -96,13 +96,6 @@ namespace UE::Cadence::Tests::Private
 			return Tracked ? Tracked->GetPlayerState() : nullptr;
 		}
 
-		/** Server: the owner gets no replicated movement for its own pawn, so it gets the Cadence state push instead; a pawn pushing only while it moves keeps that push for itself. */
-		virtual UNetConnection* GetOwnerStateConnection_GameThread() const override
-		{
-			const ACadenceTestPawn* Tracked = Pawn.Get();
-			return (Tracked != nullptr && Tracked->HasAuthority() && !Tracked->Params.bPushOnlyWhileMoving) ? Tracked->GetNetConnection() : nullptr;
-		}
-
 		virtual FString GetDebugName() const override
 		{
 			return GetNameSafe(Pawn.Get());
@@ -268,11 +261,16 @@ void ACadenceTestPawn::FPredictedTick::ExecuteTick(float DeltaTime, ELevelTick T
 	{
 		/** The forward frame steps by what the physics clock advances, as a predicted handler does; a replay passes its own delta. */
 		const UCadenceSubsystem* Cadence = Ticked->EnrolledWith.Get();
-		Ticked->ReplayStep((Cadence != nullptr && Cadence->HasForwardFrameDelta()) ? Cadence->GetForwardFrameDeltaSeconds() : DeltaTime);
+		Ticked->ResimStep((Cadence != nullptr && Cadence->HasForwardFrameDelta()) ? Cadence->GetForwardFrameDeltaSeconds() : DeltaTime);
+		/** Fixed Tick fires no OnForwardFrameComplete, so while Cadence runs the frame's state goes out from the tick that made it. */
+		if (UCadenceSubsystem::GetActiveFor(Ticked->GetWorld()) != nullptr && !UCadenceSubsystem::IsVariableFrame(Ticked->GetWorld()))
+		{
+			Ticked->PushServerState();
+		}
 	}
 }
 
-void ACadenceTestPawn::ReplayStep(float DeltaTime)
+void ACadenceTestPawn::ResimStep(float DeltaTime)
 {
 	/** During a partial step only the step's objects move, as an entity's predicted handler does: the pawn's tick and each link's are handlers of their own. */
 	const UCadenceSubsystem* Cadence = EnrolledWith.Get();
@@ -426,8 +424,9 @@ void ACadenceTestPawn::MulticastReceiveProxyState_Implementation(FVector Locatio
 void ACadenceTestPawn::ConsumeServerState(const FVector& Location, const FQuat& Rotation, int32 ServerFrame, const TArray<uint8>& Opaque)
 {
 	UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(GetWorld());
-	/** A declined state is dropped here, as the owner-state push drops one, so it is received through that path. */
-	if (StateCache == nullptr || !StateCache->ReceiveOwnerState(this, Location, Rotation, GetActorScale3D(), ServerFrame))
+	const FVector Scale = GetActorScale3D();
+	/** A state the cache declines is dropped here: the pawn has no stock path that applies one. */
+	if (StateCache == nullptr || !StateCache->TryConsumeAuthoritativeState(this, ServerFrame, Location, Rotation, &Scale, nullptr, nullptr, nullptr))
 	{
 		return;
 	}
@@ -461,7 +460,7 @@ void ACadenceTestPawn::ConsumeLinkState(int32 LinkIndex, const FVector& Location
 	UCadenceStateCacheSubsystem* StateCache = UCadenceStateCacheSubsystem::GetActiveFor(GetWorld());
 	if (UCadenceTestLink* Link = (StateCache != nullptr) ? GetLink(LinkIndex) : nullptr)
 	{
-		StateCache->ReceiveOwnerState(Link, Location, FQuat::Identity, FVector::OneVector, ServerFrame);
+		StateCache->TryConsumeAuthoritativeState(Link, ServerFrame, Location, FQuat::Identity, &FVector::OneVector, nullptr, nullptr, nullptr);
 	}
 }
 
@@ -537,7 +536,7 @@ void ACadenceTestPawn::EnsureEnrolled()
 		}
 		PredictedTick.SetTickFunctionEnable(true);
 		Cadence->OrderAfterLocalInput(PredictedTick);
-		PredictedStepHandle = Cadence->OnPredictedStep().AddUObject(this, &ACadenceTestPawn::ReplayStep);
+		PredictedStepHandle = Cadence->OnPredictedStep().AddUObject(this, &ACadenceTestPawn::ResimStep);
 		StepCompleteHandle = Cadence->OnForwardFrameComplete().AddUObject(this, &ACadenceTestPawn::PushServerState);
 		EnrolledWith = Cadence;
 	}

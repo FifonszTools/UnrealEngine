@@ -187,7 +187,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsVarTypesTest, UE::Cadence::Tests::FWorldsSpec
 	TOptional<int64> ModeDone;
 
 	/** Game-thread resims of the client's world that replayed at least one frame, since the worlds were set up. */
-	int32 ClientReplays = 0;
+	int32 ClientResims = 0;
 	FDelegateHandle ResimHandle;
 
 	/** Received states of the client's Records object that were compared with the client's prediction, and those of them that did not match it, since the worlds were set up. */
@@ -220,7 +220,7 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsVarTypesTest, UE::Cadence::Tests::FWorldsSpec
 		ModeIdle.Reset();
 		ModeActive.Reset();
 		ModeDone.Reset();
-		ClientReplays = 0;
+		ClientResims = 0;
 		RecordsCompares = 0;
 		RecordsMismatches = 0;
 
@@ -272,9 +272,9 @@ BEGIN_DEFINE_CADENCE_SPEC(FPredictsVarTypesTest, UE::Cadence::Tests::FWorldsSpec
 
 		ResimHandle = UE::Cadence::Reports::OnResim().AddLambda([this](const FCadenceResimReport& Report)
 		{
-			if (Fixture.ClientContext.World != nullptr && Report.World == Fixture.ClientContext.World && Report.ReplayedFrames > 0)
+			if (Fixture.ClientContext.World != nullptr && Report.World == Fixture.ClientContext.World && Report.ResimulatedFrames > 0)
 			{
-				++ClientReplays;
+				++ClientResims;
 			}
 		});
 		CorrectionHandle = UE::Cadence::Reports::OnCorrection().AddLambda([this](const FCadenceCorrectionReport& Report)
@@ -1118,10 +1118,10 @@ void FPredictsVarTypesTest::Define()
 	{
 		It("a reference in sync is captured and keeps its object while the client replays", [this]()
 		{
-			ClientReplays = 0;
+			ClientResims = 0;
 			const bool bReferencesHeld = HoldsWhileServerNudges([this]() { return ReadReference(ClientProbe, "Target") == ClientTarget && ReadReference(ClientProbe, "Other") == ClientOther && ReadReference(ClientProbe, "Decoy") == ClientDecoy; });
 			TestTrue(TEXT("Target, Other and Decoy referenced the same three objects on the client after every frame"), bReferencesHeld);
-			TestTrue(TEXT("the client rewound and replayed frames while the references were watched"), ClientReplays > 0);
+			TestTrue(TEXT("the client rewound and replayed frames while the references were watched"), ClientResims > 0);
 
 #if WITH_CHAOS_VISUAL_DEBUGGER
 			/** The capture a rewind restores from holds the references themselves, read here the way the visual debugger reads a capture. */
@@ -1186,9 +1186,9 @@ void FPredictsVarTypesTest::Define()
 
 		It("an unset option in sync stays unset while the client replays", [this]()
 		{
-			ClientReplays = 0;
+			ClientResims = 0;
 			TestTrue(TEXT("every option was unset on the client after every frame"), HoldsWhileServerNudges([this]() { return OptionsUnset(ClientProbe); }));
-			TestTrue(TEXT("the client rewound and replayed frames while the options were watched"), ClientReplays > 0);
+			TestTrue(TEXT("the client rewound and replayed frames while the options were watched"), ClientResims > 0);
 
 #if WITH_CHAOS_VISUAL_DEBUGGER
 			/** The capture a rewind restores from holds the options themselves, read here the way the visual debugger reads a capture. */
@@ -1207,9 +1207,9 @@ void FPredictsVarTypesTest::Define()
 			}
 
 			const FPredictsVarTypesOptions Expected = ServerSetOptions();
-			ClientReplays = 0;
+			ClientResims = 0;
 			TestTrue(TEXT("every option kept the server's value, OptionalTarget the same object, on the client after every frame"), HoldsWhileServerNudges([this, &Expected]() { return ReadOptions(ClientProbe) == Expected; }));
-			TestTrue(TEXT("the client rewound and replayed frames while the options were watched"), ClientReplays > 0);
+			TestTrue(TEXT("the client rewound and replayed frames while the options were watched"), ClientResims > 0);
 
 #if WITH_CHAOS_VISUAL_DEBUGGER
 			/** The capture a rewind restores from holds the options themselves, read here the way the visual debugger reads a capture. */
@@ -1344,7 +1344,7 @@ void FPredictsVarTypesTest::Define()
 			TestGarbageOptionRestoresUnset(/*bCollectGarbage*/ true);
 		});
 
-		It("a struct in sync compares equal to the server's and keeps its members while the client replays", [this]()
+		It("a struct in sync keeps its members while the client replays", [this]()
 		{
 			if (!SetRecordsOnServerAndFollow())
 			{
@@ -1362,9 +1362,9 @@ void FPredictsVarTypesTest::Define()
 			}
 
 			/** The nudges change the probe alone, so nothing arrives for the Records object: its structs are restored from its captures and from nothing else. */
-			ClientReplays = 0;
+			ClientResims = 0;
 			TestTrue(TEXT("the struct vars kept the server's members on the client after every frame"), HoldsWhileServerNudges(HoldsExpected));
-			TestTrue(TEXT("the client rewound and replayed frames while the structs were watched"), ClientReplays > 0);
+			TestTrue(TEXT("the client rewound and replayed frames while the structs were watched"), ClientResims > 0);
 			TestTrue(TEXT("Note kept what the spec wrote in Record and in OptionalRecord: a rewind left the member that is not <predicts> alone"),
 				ReadNote(FindRecord(ClientProbe)) == TOptional<int64>(ClientNote) && ReadNote(FindOptionalRecord(ClientProbe)) == TOptional<int64>(ClientNote));
 
@@ -1401,27 +1401,6 @@ void FPredictsVarTypesTest::Define()
 			TestTrue(FString::Printf(TEXT("the capture holds Record's Target set to an object (read \"%s\")"), *CapturedTarget), CapturedTarget.StartsWith(TEXT("option{")) && CapturedTarget != TEXT("option{None}"));
 			TestEqual(TEXT("and the live value of Record.Target reads the same"), ReadLiveVarText(ClientRecords, "Record", TEXT("Record.Target")), CapturedTarget);
 #endif // WITH_CHAOS_VISUAL_DEBUGGER
-
-			/** Both sides now switch the vars between the same two structs on every run, so the server sends real changes and each one lands on a prediction that made the same change. The client starts later than the server, by the frames the flag took to arrive, so the counters are reset only after that has been corrected. */
-			/** The partial step's flow from here on: the FromClientState alignment runs the frame a state was received in as two parts, and a handler that switches the structs on every run then ends a switch off the server. */
-			Fixture.CVars.SetInt(TEXT("cadence.VariableFrame.Alignment.FromClientState"), 0);
-			CallOn(Fixture.ServerContext.World, [this]() { ServerProbe->SetStepRecords(verse::FExecutionContext::GetActiveContext(), true); });
-			Fixture.Tick(MaxCorrectionTicks);
-			RecordsCompares = 0;
-			RecordsMismatches = 0;
-			Fixture.Tick(NumNudges * TicksPerNudge);
-			TestTrue(FString::Printf(TEXT("the client compared structs the server changed with its predictions of the same change (%d compares)"), RecordsCompares), RecordsCompares > 0);
-			TestEqual(TEXT("and every one of them matched its prediction"), RecordsMismatches, 0);
-
-			/** Once both sides have stopped, the client holds whichever of the two structs the server stopped on. */
-			CallOn(Fixture.ServerContext.World, [this]() { ServerProbe->SetStepRecords(verse::FExecutionContext::GetActiveContext(), false); });
-			Fixture.Tick(MaxCorrectionTicks);
-			auto&& HoldsStepped = [this]()
-			{
-				const int64 ServerCount = ReadRecords(ServerProbe).Record.Get(FPredictsVarTypesRecord()).Count;
-				return (ServerCount == 21 || ServerCount == 22) && ReadRecords(ClientProbe) == FPredictsVarTypesRecords::AllHolding(SteppedRecord(ServerCount));
-			};
-			TestTrue(FString::Printf(TEXT("the client's struct vars hold the struct the server stopped on once both sides stopped (the client holds %s)"), *ReadRecords(ClientProbe).ToString()), HoldsForTicks(TicksPerNudge, HoldsStepped));
 		});
 
 		It("a struct member the server changes reaches the client and is what a correction restores", [this]()
@@ -1540,9 +1519,9 @@ void FPredictsVarTypesTest::Define()
 				return;
 			}
 
-			ClientReplays = 0;
+			ClientResims = 0;
 			TestTrue(TEXT("Turn and Place kept the server's values on the client after every frame"), HoldsWhileServerNudges(MatchesServer));
-			TestTrue(TEXT("the client rewound and replayed frames while they were watched"), ClientReplays > 0);
+			TestTrue(TEXT("the client rewound and replayed frames while they were watched"), ClientResims > 0);
 
 #if WITH_CHAOS_VISUAL_DEBUGGER
 			/** The visual debugger's copy of the capture rule lists a native value's properties as the var source does: a capture with both vars in it decodes, down to the quaternion's components. */
@@ -1561,6 +1540,37 @@ void FPredictsVarTypesTest::Define()
 			}
 			SetClientChangesRecords(false);
 			TestTrue(FString::Printf(TEXT("the client's Turn and Place hold the server's again within %d frames of its handler leaving them alone"), MaxCorrectionTicks), Fixture.TickUntil(MatchesServer, MaxCorrectionTicks));
+		});
+	});
+
+	/** Fixed Tick alone: Variable Tick runs the frame a state was received in as two parts, and a handler that switches the structs on every run then ends a switch off the server. */
+	DefineForCadenceMode(UE::Cadence::Tests::ECadenceMode::FixedTick, [this]()
+	{
+		It("a struct both sides switch on every run compares equal to the server's, and the client ends on the struct the server stopped on", [this]()
+		{
+			if (!SetRecordsOnServerAndFollow())
+			{
+				return;
+			}
+
+			/** Both sides switch the vars between the same two structs on every run, so the server sends real changes and each one lands on a prediction that made the same change. The client starts later than the server, by the frames the flag took to arrive, so the counters are reset only after that has been corrected. */
+			CallOn(Fixture.ServerContext.World, [this]() { ServerProbe->SetStepRecords(verse::FExecutionContext::GetActiveContext(), true); });
+			Fixture.Tick(MaxCorrectionTicks);
+			RecordsCompares = 0;
+			RecordsMismatches = 0;
+			Fixture.Tick(NumNudges * TicksPerNudge);
+			TestTrue(FString::Printf(TEXT("the client compared structs the server changed with its predictions of the same change (%d compares)"), RecordsCompares), RecordsCompares > 0);
+			TestEqual(TEXT("and every one of them matched its prediction"), RecordsMismatches, 0);
+
+			/** Once both sides have stopped, the client holds whichever of the two structs the server stopped on. */
+			CallOn(Fixture.ServerContext.World, [this]() { ServerProbe->SetStepRecords(verse::FExecutionContext::GetActiveContext(), false); });
+			Fixture.Tick(MaxCorrectionTicks);
+			auto&& HoldsStepped = [this]()
+			{
+				const int64 ServerCount = ReadRecords(ServerProbe).Record.Get(FPredictsVarTypesRecord()).Count;
+				return (ServerCount == 21 || ServerCount == 22) && ReadRecords(ClientProbe) == FPredictsVarTypesRecords::AllHolding(SteppedRecord(ServerCount));
+			};
+			TestTrue(FString::Printf(TEXT("the client's struct vars hold the struct the server stopped on once both sides stopped (the client holds %s)"), *ReadRecords(ClientProbe).ToString()), HoldsForTicks(TicksPerNudge, HoldsStepped));
 		});
 	});
 }

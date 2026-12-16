@@ -80,33 +80,4 @@ namespace UE::CadenceInput
 					});
 			}),
 		ECVF_Cheat);
-
-	static FAutoConsoleCommandWithWorldAndArgs CmdReplayFrames(
-		TEXT("CadenceInput.ReplayFrames"),
-		TEXT("Executes the recorded delegates of the newest N buffered frames again (default 1), in order, on each Cadence player input. Use it as a visual smoke test of the resimulation path."),
-		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
-			{
-				const int32 RequestedFrames = (Args.Num() > 0) ? FMath::Max(1, FCString::Atoi(*Args[0])) : 1;
-				const uint64 NumFramesToReplay = static_cast<uint64>(RequestedFrames);
-
-				ForEachCadencePlayerInput(World, [NumFramesToReplay](ULocalPlayer* LocalPlayer, UCadencePlayerInput* PlayerInput)
-					{
-						uint64 OldestFrame = 0;
-						uint64 NewestFrame = 0;
-						if (!PlayerInput->GetRecordedFrameRange(OldestFrame, NewestFrame))
-						{
-							UE_LOGF(LogCadenceInput, Log, "%ls / %ls: record buffer is empty, nothing to replay.",
-								*GetNameSafe(LocalPlayer), *GetNameSafe(PlayerInput));
-							return;
-						}
-
-						const uint64 FirstFrame = (NewestFrame - OldestFrame >= NumFramesToReplay)
-							? (NewestFrame - NumFramesToReplay + 1)
-							: OldestFrame;
-						const int32 NumReplayed = PlayerInput->ResimulateFramesFrom(FirstFrame);
-						UE_LOGF(LogCadenceInput, Log, "%ls / %ls: replayed %d frames [%llu..%llu].",
-							*GetNameSafe(LocalPlayer), *GetNameSafe(PlayerInput), NumReplayed, FirstFrame, NewestFrame);
-					});
-			}),
-		ECVF_Cheat);
 }
