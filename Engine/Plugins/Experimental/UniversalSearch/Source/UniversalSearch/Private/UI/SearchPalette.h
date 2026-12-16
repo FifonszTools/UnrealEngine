@@ -58,6 +58,8 @@ namespace UE::UniversalSearch::UI
 		bool IsResultShownForTesting(UE::Editor::DataStorage::RowHandle Row) const;
 		/** The height of the result's row as painted, 0 if it has none. */
 		float GetResultHeightForTesting(UE::Editor::DataStorage::RowHandle Row) const;
+		/** Sets the groups whose pill is on and returns the previous ones. */
+		static TSet<FName> SwapPillGroupsForTesting(TSet<FName> Groups) { Swap(PillGroups, Groups); return Groups; }
 #endif
 
 	private:

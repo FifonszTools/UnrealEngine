@@ -7,6 +7,9 @@
 
 #include "Algo/Count.h"
 #include "Containers/Ticker.h"
+#include "DataStorage/Features.h"
+#include "Elements/Columns/TypedElementLabelColumns.h"
+#include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Commands/InputBindingManager.h"
 #include "Framework/Commands/UICommandList.h"
@@ -19,6 +22,8 @@
 #include "UI/SearchPalette.h"
 #include "UniversalSearchCommands.h"
 #include "UniversalSearchModule.h"
+#include "UniversalSearchTestProvider.h"
+#include "UObject/StrongObjectPtr.h"
 #include "Widgets/SWindow.h"
 
 namespace UE::UniversalSearch::Tests
@@ -41,6 +46,36 @@ namespace UE::UniversalSearch::Tests
 		int32 Downs = 0;
 		int32 Frames = 0;
 		float RowHeight = 0.0f;
+		TStrongObjectPtr<UUniversalSearchTestProviderFactory> TestProvider;
+		TArray<RowHandle> TestRows;
+		/** The user's pills, which the palette keeps between openings; off during the tests so every group is searched. */
+		TSet<FName> UserPillGroups;
+
+		/** Replaces the palette with one that only finds NumRows rows of the test's own. */
+		void UseTestRows(int32 NumRows)
+		{
+			ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
+			if (!TestNotNull("Data storage", Storage))
+			{
+				return;
+			}
+			static const FName TableName = TEXT("UniversalSearchPaletteSpec_Rows");
+			TableHandle Table = Storage->FindTable(TableName);
+			if (Table == InvalidTableHandle)
+			{
+				Table = Storage->RegisterTable({ FTypedElementLabelColumn::StaticStruct() }, TableName);
+			}
+			for (int32 Index = 0; Index < NumRows; ++Index)
+			{
+				const RowHandle Row = Storage->AddRow(Table);
+				Storage->AddColumn(Row, FTypedElementLabelColumn{ .Label = FString::Printf(TEXT("Palette test row %d"), Index) });
+				TestRows.Add(Row);
+			}
+			TestProvider.Reset(NewObject<UUniversalSearchTestProviderFactory>());
+			TestProvider->Rows = TestRows;
+			const TObjectPtr<UUniversalSearchProviderFactory> Providers[] = { TestProvider.Get() };
+			Palette = SNew(UI::SSearchPalette, Providers);
+		}
 
 		/** Lays out and ticks Window's widgets, which a run without rendering never paints. */
 		void PaintWindow()
@@ -60,9 +95,10 @@ namespace UE::UniversalSearch::Tests
 			Window->PaintWindow(PaintedTime, FrameTime, Elements, FWidgetStyle(), true);
 		}
 
-		/** Searches for Text in a window Height tall, then presses Down past the last result, checking the highlight is shown whole. */
-		void CheckScrolling(const FString& Text, float Height, int32 MinResults, const FDoneDelegate& Done, bool bAutosized = false)
+		/** Shows NumRows results in a window Height tall, then presses Down past the last one, checking the highlight is shown whole. */
+		void CheckScrolling(int32 NumRows, float Height, const FDoneDelegate& Done, bool bAutosized = false)
 		{
+			UseTestRows(NumRows);
 			Window = SNew(SWindow)
 				.ClientSize(FVector2f(700.0f, Height))
 				.SizingRule(bAutosized ? ESizingRule::Autosized : ESizingRule::FixedSize)
@@ -71,19 +107,19 @@ namespace UE::UniversalSearch::Tests
 					Palette.ToSharedRef()
 				];
 			FSlateApplication::Get().AddWindow(Window.ToSharedRef());
-			Search(Text, FDoneDelegate::CreateLambda([this, Done, MinResults]()
+			Search(TEXT("row"), FDoneDelegate::CreateLambda([this, Done, NumRows]()
 				{
 					const int32 NumResults = Palette->GetResultsForTesting().Num();
-					if (!TestTrue(*FString::Printf(TEXT("At least %d results"), MinResults), NumResults >= MinResults))
+					if (!TestEqual("Results", NumResults, NumRows))
 					{
 						Done.Execute();
 						return;
 					}
 					PaintWindow();
 					PaintWindow();
-					// Down, then up to MaxFrames for the list to settle, as its scroll can take more than one pass; past the end, which stays
-					// on the last result.
-					const int32 NumDowns = FMath::Min(NumResults + 2, 20);
+					// Down, then up to MaxFrames for the list to settle, as its scroll can take more than one pass; once past the end, which
+					// stays on the last result.
+					const int32 NumDowns = NumResults;
 					Downs = 0;
 					Frames = 0;
 					RowHeight = 0.0f;
@@ -124,6 +160,7 @@ namespace UE::UniversalSearch::Tests
 							{
 								return true;
 							}
+							TestTrue("Last result highlighted", Highlighted == Palette->GetResultsForTesting().Last());
 							TestFalse("Scrolled", Palette->IsResultShownForTesting(Palette->GetResultsForTesting()[0]));
 							Done.Execute();
 							return false;
@@ -159,6 +196,7 @@ namespace UE::UniversalSearch::Tests
 			{
 				bCloseRequested = false;
 				bActionRun = false;
+				UserPillGroups = UI::SSearchPalette::SwapPillGroupsForTesting({});
 				const FUniversalSearchModule& Module = FModuleManager::GetModuleChecked<FUniversalSearchModule>(TEXT("UniversalSearch"));
 				USearchProviderContainer* Container = Module.GetProvidersForTesting();
 				TestNotNull("Providers", Container);
@@ -178,6 +216,13 @@ namespace UE::UniversalSearch::Tests
 					Window.Reset();
 				}
 				Palette.Reset();
+				TestProvider.Reset();
+				if (ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName))
+				{
+					Storage->BatchRemoveRows(TestRows);
+				}
+				TestRows.Reset();
+				UI::SSearchPalette::SwapPillGroupsForTesting(MoveTemp(UserPillGroups));
 			});
 
 		// verse::entity is /Verse.org/SceneGraph/entity
@@ -204,21 +249,20 @@ namespace UE::UniversalSearch::Tests
 					}));
 			});
 
+		// The palette's full height shows about ten results.
 		LatentIt("Scrolls the highlighted result into view", [this](const FDoneDelegate& Done)
 			{
-				// The palette's full height, which shows about ten results.
-				CheckScrolling(TEXT("e"), 600.0f, 20, Done);
+				CheckScrolling(40, 600.0f, Done);
 			});
 
-		// The sandbox's VerseDetailPanelTests: about a dozen results, a few more than the palette's full height shows.
 		LatentIt("Scrolls the last result into view", [this](const FDoneDelegate& Done)
 			{
-				CheckScrolling(TEXT("vdp"), 600.0f, 11, Done);
+				CheckScrolling(12, 600.0f, Done);
 			});
 
 		LatentIt("Scrolls the last result into view in a window sized to the palette", [this](const FDoneDelegate& Done)
 			{
-				CheckScrolling(TEXT("vdp"), 100.0f, 11, Done, /*bAutosized*/ true);
+				CheckScrolling(12, 100.0f, Done, /*bAutosized*/ true);
 			});
 
 		// A state of the sandbox's VerseContent: the Verse Class Editor and its source can both open it.
@@ -346,7 +390,9 @@ namespace UE::UniversalSearch::Tests
 				TestFalse("Open Asset has no primary key", OpenAssetKey.IsValidChord());
 				TestTrue("Universal Search bound by the plugin", FInputBindingManager::Get().GetUserDefinedChord(FUniversalSearchCommands::Get().GetContextName(),
 					FUniversalSearchCommands::Get().OpenSearch->GetCommandName(), EMultipleKeyBindingIndex::Primary, OpenSearchKey));
-				TestTrue("Universal Search on Ctrl+P", OpenSearchKey == FInputChord(EModifierKey::Control, EKeys::P));
+				// The Needs checks, as Mac swaps Control and Command when it loads a chord.
+				TestTrue("Universal Search on Ctrl+P", OpenSearchKey.Key == EKeys::P && OpenSearchKey.NeedsControl()
+					&& !OpenSearchKey.NeedsCommand() && !OpenSearchKey.NeedsAlt() && !OpenSearchKey.NeedsShift());
 			});
 
 		It("Gets Ctrl+P past an asset editor's commands once Open Asset gives the key up", [this]()
