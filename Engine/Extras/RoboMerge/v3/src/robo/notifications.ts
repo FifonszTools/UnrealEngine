@@ -124,21 +124,8 @@ function formatDuration(durationSeconds: number) {
 }
 
 function formatResolution(info: PersistentConflict) {
-	// potentially three people involved:
-	//	a: original author
-	//	b: owner of conflict (when branch resolver overridden)
-	//	c: instigator of skip
-
-	// Format message as "a's change was skipped [by c][ on behalf of b][ after N minutes]
-	// combinations of sameness:
-	// (treat null c as different value, but omit [by c])
-	//		all same: 'a skipped own change'
-	//		a:	skipped by owner, @a, write 'by owner (b)' instead of b, c
-	//		b:	'a skipped own change' @b
-	//		c:	resolver not overridden, @a, omit b
-	//		all distinct: @a, @b
-	// @ a and/or c if they're not the same as b
-
+	// "a's change was skipped [by c][ after N minutes]" (a: author, c: who resolved it), or "a skipped own change".
+	// The conflict owner is not named; the author is @'d only when someone else resolved a change they owned.
 	const overriddenOwner = info.owner !== info.author
 
 	// display info.resolvingAuthor where possible, because it has correct case
@@ -156,28 +143,12 @@ function formatResolution(info: PersistentConflict) {
 	}
 	else if (resolver === info.author) {
 		bits.push(info.resolvingAuthor!, info.resolution!, 'own change')
-		if (overriddenOwner) {
-			bits.push('on behalf of', slackMention(info.owner))
-		}
 	}
 	else {
 		bits.push(info.author + "'s", 'change was', info.resolution!)
-		if (!resolver) {
-			// don't know who skipped (shouldn't happen) - notify owner
-			if (overriddenOwner) {
-				bits.push(`(owner: ${slackMention(info.owner)})`)
-			}
-		}
-		else if (info.owner === resolver) {
-			bits.push(`by owner (${info.resolvingAuthor})`)
-		}
-		else {
+		if (resolver) {
 			bits.push('by', info.resolvingAuthor!)
-			if (overriddenOwner) {
-				bits.push('on behalf of', atifyUser(info.owner))
-			}
-			else {
-				// only case we @ author - change has been resolved by another known person, named in message
+			if (!overriddenOwner) {
 				bits[0] = atifyUser(info.author) + "'s"
 			}
 		}
@@ -2113,14 +2084,14 @@ export async function runTests(parentLogger: ContextualLogger) {
 
 	const tests = [
 		["x's change was pickled.",							'x'],
-		["x's change was pickled (owner: y).",				'y'],
+		["x's change was pickled.",							'y'],
 		["x pickled own change.",							'x', 'x'],
-		["x pickled own change on behalf of y.",			'y', 'x'],
+		["x pickled own change.",							'y', 'x'],
 		["@x's change was pickled by y.",					'x', 'y'],
-		["x's change was pickled by owner (y).",			'y', 'y'],
-		["x's change was pickled by y on behalf of @z.",	'z', 'y'],
-		["x's change was pickled (owner: <@U1>).",			'<@U1|Some Bot>'],
-		["x's change was pickled by y on behalf of <@U1>.",	'<@U1|Some Bot>', 'y'],
+		["x's change was pickled by y.",					'y', 'y'],
+		["x's change was pickled by y.",					'z', 'y'],
+		["x's change was pickled.",							'<@U1|Some Bot>'],
+		["x's change was pickled by y.",					'<@U1|Some Bot>', 'y'],
 	]
 
 	let passed = 0
@@ -2144,9 +2115,9 @@ export async function runTests(parentLogger: ContextualLogger) {
 	const shelfTests: [string, string, string, 'queued' | 'submitted' | 'refused', number | undefined, Resolution][] = [
 		["x's change was resolved by ART.",					'<@U1|Some Bot>', 'x', 'submitted', 500, Resolution.RESOLVED],
 		["x's change was resolved by ART.",					'x', 'x', 'submitted', 500, Resolution.RESOLVED],
-		["x resolved own change on behalf of <@U1>.",		'<@U1|Some Bot>', 'x', 'submitted', 501, Resolution.RESOLVED],
-		["x resolved own change on behalf of <@U1>.",		'<@U1|Some Bot>', 'x', 'refused', undefined, Resolution.RESOLVED],
-		["x's change was skipped by y on behalf of <@U1>.",	'<@U1|Some Bot>', 'y', 'submitted', 500, Resolution.SKIPPED],
+		["x resolved own change.",							'<@U1|Some Bot>', 'x', 'submitted', 501, Resolution.RESOLVED],
+		["x resolved own change.",							'<@U1|Some Bot>', 'x', 'refused', undefined, Resolution.RESOLVED],
+		["x's change was skipped by y.",					'<@U1|Some Bot>', 'y', 'submitted', 500, Resolution.SKIPPED],
 	]
 	for (const [expected, owner, resolvingAuthor, state, submittedCl, resolution] of shelfTests) {
 		const formatted = formatResolution({ ...conf, owner, resolvingAuthor, resolvingCl: 500, resolution,
@@ -2166,8 +2137,8 @@ export async function runTests(parentLogger: ContextualLogger) {
 		["x's change was resolved by ART.",					'robomergeart', 'ART', 'ART', Resolution.RESOLVED],
 		["x's change was resolved by <@U1|Some Bot>.",		'x', 'Some Bot', '<@U1|Some Bot>', Resolution.RESOLVED],
 		["@x's change was resolved by jane.doe.",			'x', 'jane.doe', undefined, Resolution.RESOLVED],
-		["x's change was resolved by jane.doe on behalf of @y.",	'y', 'jane.doe', undefined, Resolution.RESOLVED],
-		["x's change was skipped by y on behalf of @z.",	'z', 'y', 'ART', Resolution.SKIPPED],
+		["x's change was resolved by jane.doe.",			'y', 'jane.doe', undefined, Resolution.RESOLVED],
+		["x's change was skipped by y.",					'z', 'y', 'ART', Resolution.SKIPPED],
 		// the resolving change could not be described: no one is named
 		["x's change was resolved.",						'x', '', undefined, Resolution.RESOLVED],
 	]
