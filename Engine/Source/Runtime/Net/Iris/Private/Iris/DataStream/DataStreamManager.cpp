@@ -1555,6 +1555,9 @@ const FDataStreamIndependentSendInfo* UDataStreamManager::FImpl::GetIndependentS
 	SendInfo.SmoothedRoundTripTimeSeconds = RateGroup.RateController.GetSmoothedRoundTripTimeSeconds();
 	SendInfo.BaselineRoundTripTimeSeconds = RateGroup.RateController.GetBaselineRoundTripTimeSeconds();
 	SendInfo.bCongested = RateGroup.RateController.IsCongested();
+	SendInfo.DelaySeverity = RateGroup.RateController.GetCongestionSeverity();
+	SendInfo.LossSeverity = RateGroup.RateController.GetLossSeverity();
+	SendInfo.bHeldBack = RateGroup.RateController.IsHeldBack();
 	return &SendInfo;
 }
 

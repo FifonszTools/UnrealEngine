@@ -59,6 +59,18 @@ struct FDataStreamIndependentSendInfo
 	float BaselineRoundTripTimeSeconds = 0.0f;
 	/** The group's sustained round trip time shows a queue building up on the route: its rate rises slower or not at all, moves toward its floor, and losses lower it more. */
 	bool bCongested = false;
+	/**
+	 * How far the group's sustained round trip time, less the frame time allowance, is inflated over its baseline, 0 to 1: 1 at the severe round trip inflation.
+	 * 0 while not congested, and until a round trip and a whole sustain window have been measured.
+	 */
+	float DelaySeverity = 0.0f;
+	/**
+	 * How far the group's sustained packet loss ratio, a 95% lower bound on its recent loss, is above the background loss ratio, 0 to 1: 1 at the severe loss ratio.
+	 * 0 at or below the background loss ratio, and while the group has too few recent packet outcomes to judge.
+	 */
+	float LossSeverity = 0.0f;
+	/** Since the group's last refill, at the start of its frame's writes, it ran out of credit with a stream to write, or a stream had more to write than its credit allowed. */
+	bool bHeldBack = false;
 };
 
 /**

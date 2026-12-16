@@ -100,6 +100,8 @@ public:
 
 	/** The group had more to write than its credit allowed. */
 	void NoteHeldBack() { bHeldBack = true; }
+	/** NoteHeldBack was called since the last refill. */
+	bool IsHeldBack() const { return bHeldBack; }
 
 	/** Starts the frame that packet outcomes reported from now on count in, and drops frames older than LossSustainSeconds; a frame's delivery statuses arrive before its first refill. */
 	void NoteLossFrame(double NowSeconds);
@@ -111,6 +113,10 @@ public:
 
 	/** The sustained round trip time is far enough above its recent lowest to show a queue building up. */
 	bool IsCongested() const;
+	/** 0 below congestion, rising to 1 at SevereRoundTripInflation. */
+	float GetCongestionSeverity() const;
+	/** 0 up to BackgroundLossRatio of sustained loss, rising to 1 at SevereLossRatio. */
+	float GetLossSeverity() const;
 
 	/** 0 until the connection has measured one. */
 	float GetSmoothedRoundTripTimeSeconds() const { return SmoothedRoundTripTimeSeconds; }
@@ -138,10 +144,6 @@ private:
 	void NoteDeliveryStatus(double NowSeconds, bool bLost);
 	/** The sustained round trip time less the frame time allowance: what a queue on the route may account for. */
 	float GetQueuedRoundTripTimeSeconds() const;
-	/** 0 below congestion, rising to 1 at SevereRoundTripInflation. */
-	float GetCongestionSeverity() const;
-	/** 0 up to BackgroundLossRatio of sustained loss, rising to 1 at SevereLossRatio. */
-	float GetLossSeverity() const;
 	void ApplyDelayDecrease(double NowSeconds);
 
 	/** Credit a rate group can always save, so one record of a slow group isn't held back forever. */
