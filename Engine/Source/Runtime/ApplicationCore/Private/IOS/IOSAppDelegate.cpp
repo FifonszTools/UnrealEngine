@@ -1459,6 +1459,11 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 #if WITH_ACCESSIBILITY
 -(void)OnVoiceOverStatusChanged
 {
+	if (self.IOSApplication == nullptr)
+	{
+		return;
+	}
+
 	if (UIAccessibilityIsVoiceOverRunning() && self.IOSApplication->GetAccessibleMessageHandler()->ApplicationIsAccessible())
 	{
 		// This must happen asynchronously because when the app activates from a suspended state,
