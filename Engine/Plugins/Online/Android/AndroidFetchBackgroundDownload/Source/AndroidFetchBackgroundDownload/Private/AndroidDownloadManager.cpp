@@ -31,7 +31,7 @@ namespace UE::Jni::Download::DataStructs
 	{
 		static constexpr FAnsiStringView ClassName = "com/epicgames/unreal/download/datastructs/DownloadDescription";
 		
-		inline static TConstructor<FDownloadDescription(Java::Lang::FString* RequestID, Java::Lang::FString* DestinationLocation, jint MaxRetryCount, jint IndividualURLRetryCount, jint RequestPriority, jint GroupID, Java::Lang::TArray<Java::Lang::FString*>* URLs, jboolean bIsPaused, jlong TotalBytesNeeded)> New;
+		inline static TConstructor<FDownloadDescription(Java::Lang::FString* RequestID, Java::Lang::FString* DestinationLocation, jint MaxRetryCount, jint IndividualURLRetryCount, jint RequestPriority, jint GroupID, Java::Lang::TArray<Java::Lang::FString*>* URLs, jboolean bIsPaused, jlong TotalBytesNeeded, jlong RangeOffset, jlong RangeSize)> New;
 		
 		static constexpr FMember Members[]
 		{
@@ -181,7 +181,8 @@ namespace UE::Online::Download::Android
 		const double DownloadedSizeMB = (double)DownloadedBytes / (1024.0 * 1024.0);
 		const FString DownloadedString = FString::Printf(TEXT(" %.2fMB"), DownloadedSizeMB);
 
-		const double ExpectedSizeMB = (double)GetExpectedResultSize() / (1024.0 * 1024.0);
+		const FBackgroundHttpRange Range = GetRange();
+		const double ExpectedSizeMB = (double)(Range.IsSet() ? Range.Size : GetExpectedResultSize()) / (1024.0 * 1024.0);
 		const FString ExpectedString = (ExpectedSizeMB > 0.0) ? FString::Printf(TEXT("/%.2fMB"), ExpectedSizeMB) : TEXT("");
 
 		FString DetailSpeed;
@@ -315,6 +316,44 @@ namespace UE::Online::Download::Android
 		EnqueueRequest(static_cast<FRequest&>(*Request));
 	}
 
+	void FDownloadManager::AddRequests(TConstArrayView<FBackgroundHttpRequestPtr> InRequests)
+	{
+		if (!ensureAlwaysMsgf(IsInGameThread(), TEXT("Should only ever call AddRequests from GameThread! Cannot Process!")))
+		{
+			return;
+		}
+
+		// A request can complete while it is prepared, and its delegate may change the array behind InRequests
+		const TArray<FBackgroundHttpRequestPtr> Batch(InRequests);
+
+		TArray<FRequest*> Prepared;
+		Prepared.Reserve(Batch.Num());
+		{
+			// Requests that are already downloaded complete here; their mapping removals are saved once below
+			TGuardValue<int32> InBatch(BatchDepth, BatchDepth + 1);
+			for (const FBackgroundHttpRequestPtr& Request : Batch)
+			{
+				FRequest& AndroidRequest = static_cast<FRequest&>(*Request);
+				if (PrepareRequest(AndroidRequest))
+				{
+					Prepared.Add(&AndroidRequest);
+				}
+			}
+		}
+
+		// The Java downloader outlives this process, so the mapping of every file it is given must be saved first
+		FileHashHelper->SaveData();
+
+		for (FRequest* Request : Prepared)
+		{
+			// A completion delegate run while the batch was prepared may have cancelled, requeued or added it again
+			if (Request->Parent.IsValid() && !Request->bSubmitted)
+			{
+				SubmitRequest(*Request);
+			}
+		}
+	}
+
 	void FDownloadManager::RemoveRequest(const FBackgroundHttpRequestPtr Request)
 	{
 		ensureAlwaysMsgf(IsInGameThread(), TEXT("Called from un-expected thread! Potential error in an implementation of background downloads!"));
@@ -371,8 +410,11 @@ namespace UE::Online::Download::Android
 		{
 			FileHashHelper->RemoveURLMapping(URL, Request->GetRequestID());
 		}
-		
-		FileHashHelper->SaveData();
+
+		if (BatchDepth == 0)
+		{
+			FileHashHelper->SaveData();
+		}
 	}
 
 	bool FDownloadManager::SupportsDownloadBandwidthLimiting() const
@@ -410,24 +452,34 @@ namespace UE::Online::Download::Android
 		}
 	}
 
-	void FDownloadManager::EnqueueRequest(FRequest& _Request)
+	void FDownloadManager::EnqueueRequest(FRequest& Request)
+	{
+		if (PrepareRequest(Request))
+		{
+			FileHashHelper->SaveData();
+			SubmitRequest(Request);
+		}
+	}
+
+	bool FDownloadManager::PrepareRequest(FRequest& _Request)
 	{
 		TSharedPtr<FRequest> Request = SharedThis(&_Request);
 		
 		UE_LOGF(LogBackgroundHttpRequest, Verbose, "Processing Request - RequestID:%ls", *Request->RequestID);
 
-		FBackgroundHttpNotificationObjectPtr CompleteNotification;
-		{
-			UE::TUniqueLock Lock(Request->DownloadCompleteMutex);
-			CompleteNotification = Request->DownloadCompleteNotificationObject;
-		}
-
 		if (!ensure(!Request->URLList.IsEmpty()))
 		{
 			Request->CompleteWithExistingResponseData(FPlatformBackgroundHttp::ConstructBackgroundResponse(EHttpResponseCodes::Unknown, {}));
-			return;
+			return false;
 		}
-		
+
+		// While registered, the destination is the key in Requests and must not change. Otherwise it comes from this
+		// request's own URL and ID, never from an earlier submission of a reused request.
+		if (!Request->Parent.IsValid())
+		{
+			Request->DestinationLocation.Reset();
+		}
+
 		for (const FString& URL : Request->GetURLList())
 		{
 			if (FileHashHelper->FindTempFilenameMappingForURL(URL, Request->GetRequestID(), Request->DestinationLocation))
@@ -448,7 +500,7 @@ namespace UE::Online::Download::Android
 						.FetchEndTimeUTC = FDateTime::FromUnixTimestamp(0)
 					});
 					Request->CompleteWithExistingResponseData(FPlatformBackgroundHttp::ConstructBackgroundResponse(EHttpResponseCodes::Ok, Request->DestinationLocation));
-					return;
+					return false;
 				}
 				
 				break;
@@ -458,16 +510,28 @@ namespace UE::Online::Download::Android
 		if (Request->DestinationLocation.IsEmpty())
 		{
 			Request->DestinationLocation = FBackgroundHttpFileHashHelper::GetFullPathOfTempFilename(FileHashHelper->FindOrAddTempFilenameMappingForURL(Request->URLList[0], Request->RequestID));
-			FileHashHelper->SaveData();
 		}
 		
 		if (!ensure(Requests.FindOrAdd(Request->DestinationLocation, Request) == Request))
 		{
 			Request->CompleteWithExistingResponseData(FPlatformBackgroundHttp::ConstructBackgroundResponse(EHttpResponseCodes::Unknown, {}));
-			return;
+			return false;
 		}
 		
 		Request->Parent = StaticCastWeakPtr<FDownloadManager>(AsWeak());
+		return true;
+	}
+
+	void FDownloadManager::SubmitRequest(FRequest& _Request)
+	{
+		TSharedPtr<FRequest> Request = SharedThis(&_Request);
+		Request->bSubmitted = true;
+
+		FBackgroundHttpNotificationObjectPtr CompleteNotification;
+		{
+			UE::TUniqueLock Lock(Request->DownloadCompleteMutex);
+			CompleteNotification = Request->DownloadCompleteNotificationObject;
+		}
 		
 		static constexpr int DefaultIndividualURLRetryCount = 3;
 
@@ -480,19 +544,30 @@ namespace UE::Online::Download::Android
 			Jni::Download::FDownloadManager::SetCompleteNotification(Jni::Class<Jni::Download::FDownloadManager>, *Jni::Env.Marshal(Config.Title.ToString()), *Jni::Env.Marshal(Config.Body.ToString()), *Jni::Env.Marshal(Config.Action.ToString()), *Jni::Env.Marshal(Config.ActivationString), Config.IdOverride, Config.bNotifyOnlyOnFullSuccess, Config.bOnlySendNotificationInBackground);
 		}
 
-		Jni::Download::FDownloadManager::Enqueue(Jni::Class<Jni::Download::FDownloadManager>, *Jni::Download::DataStructs::FDownloadDescription::New(Jni::Class<Jni::Download::DataStructs::FDownloadDescription>, *Jni::Env.Marshal(Request->RequestID), *Jni::Env.Marshal(Request->DestinationLocation), Request->NumberOfTotalRetries, DefaultIndividualURLRetryCount, Request->GetPriorityAsAndroidPriority(), 0, *Jni::Env.Marshal(Request->GetURLList()), Request->bIsPaused, Request->GetExpectedResultSize()));
+		const FBackgroundHttpRange Range = Request->GetRange();
+		const uint64 ExpectedSize = Range.IsSet() ? Range.Size : Request->GetExpectedResultSize();
+
+		Jni::Download::FDownloadManager::Enqueue(Jni::Class<Jni::Download::FDownloadManager>, *Jni::Download::DataStructs::FDownloadDescription::New(Jni::Class<Jni::Download::DataStructs::FDownloadDescription>, *Jni::Env.Marshal(Request->RequestID), *Jni::Env.Marshal(Request->DestinationLocation), Request->NumberOfTotalRetries, DefaultIndividualURLRetryCount, Request->GetPriorityAsAndroidPriority(), 0, *Jni::Env.Marshal(Request->GetURLList()), Request->bIsPaused, ExpectedSize, Range.Offset, Range.Size));
 	}
 
 	void FDownloadManager::CancelRequest(FRequest& _Request)
 	{
-		if (TSharedPtr<FRequest> Request; Requests.RemoveAndCopyValue(_Request.DestinationLocation, Request))
+		// A request whose registration failed can share the destination of the request that is registered there
+		const TSharedPtr<FRequest>* Registered = Requests.Find(_Request.DestinationLocation);
+		if (Registered == nullptr || Registered->Get() != &_Request)
 		{
-			UE_LOGF(LogBackgroundHttpManager, Verbose, "CancelRequest called on %ls", *Request->RequestID);
-			
-			Request->Parent = nullptr;
-		
-			Jni::Download::FDownloadManager::Cancel(Jni::Class<Jni::Download::FDownloadManager>, *Jni::Env.Marshal(Request->DestinationLocation));
+			return;
 		}
+
+		const TSharedPtr<FRequest> Request = *Registered;
+		Requests.Remove(Request->DestinationLocation);
+
+		UE_LOGF(LogBackgroundHttpManager, Verbose, "CancelRequest called on %ls", *Request->RequestID);
+
+		Request->Parent = nullptr;
+		Request->bSubmitted = false;
+
+		Jni::Download::FDownloadManager::Cancel(Jni::Class<Jni::Download::FDownloadManager>, *Jni::Env.Marshal(Request->DestinationLocation));
 	}
 	
 	void FDownloadManager::RequeueRequest(const FBackgroundHttpRequestPtr GenericRequest)
@@ -598,7 +673,8 @@ namespace UE::Online::Download::Android
 		if (TSharedPtr<FRequest> Request; Requests.RemoveAndCopyValue(DestinationLocation, Request))
 		{
 			Request->Parent = nullptr;
-				
+			Request->bSubmitted = false;
+
 			EHttpResponseCodes::Type ResponseCodeToUse = bDidSucceed && FPlatformFileManager::Get().GetPlatformFile().FileExists(*Request->DestinationLocation) ? EHttpResponseCodes::Ok : EHttpResponseCodes::Unknown;
 			
 			Request->NotifyRequestMetricsExtendedAvailable(

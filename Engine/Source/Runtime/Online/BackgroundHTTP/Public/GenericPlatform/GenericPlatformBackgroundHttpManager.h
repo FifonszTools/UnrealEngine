@@ -16,5 +16,6 @@ class FGenericPlatformBackgroundHttpManager
 {
 public:
 	virtual bool IsGenericImplementation() const override { return true; }
+	virtual bool IsRangeSupported() const override { return true; }
 	BACKGROUNDHTTP_API virtual ~FGenericPlatformBackgroundHttpManager();
 };

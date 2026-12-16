@@ -19,5 +19,5 @@ public:
 	FGenericPlatformBackgroundHttpResponse(int32 ResponseCode, const FString& TempContentFilePath);
 
 	//Provide constuctor to create a request from underlying HttpRequest information
-	FGenericPlatformBackgroundHttpResponse(FHttpRequestPtr HttpRequestIn, FHttpResponsePtr HttpResponse, bool bSuccess);
+	FGenericPlatformBackgroundHttpResponse(FHttpRequestPtr HttpRequestIn, FHttpResponsePtr HttpResponse, bool bSuccess, const FString& RequestID = FString());
 };

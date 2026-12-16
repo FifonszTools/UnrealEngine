@@ -961,8 +961,17 @@ public class AsyncDownloader {
 					CurrentLen = 0;
 				}
 			}
-			// The offset the Range header asked for (0 = whole file); onResponse checks the server and file still agree with it.
+			if (Entry.Request.bIsRanged) {
+				// Replaces any open-ended resume Range: only the rest of this part of the remote file.
+				rb.header("Range", "bytes=" + (Entry.Request.RangeOffset + CurrentLen) + "-" + (Entry.Request.RangeOffset + Entry.Request.TotalSize - 1));
+			}
+			// The local offset the Range header asked for (0 = whole file or whole part); onResponse checks the server and file still agree with it.
 			final long RequestedOffset = CurrentLen;
+			// Byte ranges address the unencoded file, and OkHttp never decodes the response to a request with a Range
+			final boolean bSentRange = Entry.Request.bIsRanged || (RequestedOffset > 0 && RequestedOffset < Entry.Request.TotalSize);
+			if (bSentRange) {
+				rb.header("Accept-Encoding", "identity");
+			}
 
 			Request Request = rb.build();
 			Entry.State = EState.RUNNING;
@@ -1074,15 +1083,30 @@ public class AsyncDownloader {
 							return;
 						}
 
-						long ContentLen = response.body() != null 
-							? response.body().contentLength() 
+						// Rejected before anything is written; the bytes already on disk stay valid
+						final String ContentEncoding = response.header("Content-Encoding");
+						if (bSentRange && ContentEncoding != null && !ContentEncoding.trim().isEmpty() && !ContentEncoding.trim().equalsIgnoreCase("identity")) {
+							Log.error("onResponse: error: Content-Encoding '" + ContentEncoding + "' on a ranged request | Id=" + Entry.Request.Id);
+							HandleAttemptFailure(Entry, Call, new IOException("Content-Encoding " + ContentEncoding + " on a ranged request"), NextUrl);
+							return;
+						}
+
+						long ContentLen = response.body() != null
+							? response.body().contentLength()
 							: Entry.Request.TotalSize;
 						boolean bIsPartial = Code == 206; // Partial Content means server honored Range
+						if (Entry.Request.bIsRanged && !bIsPartial) {
+							FailAttemptAndRestart(Entry, Call, NextUrl, "HTTP " + Code + " for a ranged request");
+							return;
+						}
+
+						// Appends to the bytes on disk; a ranged request from local offset 0 rewrites the file like a full response.
+						final boolean bResumes = bIsPartial && RequestedOffset > 0;
 
 						// A 206 is only usable if it is exactly the range we asked for. Rejected before anything is written; the next
 						// attempt requests the whole file.
 						if (bIsPartial) {
-							if (RequestedOffset <= 0 || !Entry.Request.bResumeIfPossible) {
+							if (!Entry.Request.bIsRanged && (RequestedOffset <= 0 || !Entry.Request.bResumeIfPossible)) {
 								FailAttemptAndRestart(Entry, Call, NextUrl, "HTTP 206 without a requested range");
 								return;
 							}
@@ -1094,11 +1118,12 @@ public class AsyncDownloader {
 							final long RangeStart = ContentRange[0];
 							final long RangeEnd = ContentRange[1];
 							final long RangeTotal = ContentRange[2];
-							if (RangeStart != RequestedOffset) {
-								FailAttemptAndRestart(Entry, Call, NextUrl, "Content-Range starts at " + RangeStart + " but " + RequestedOffset + " was requested");
+							final long ExpectedStart = Entry.Request.RangeOffset + RequestedOffset;
+							if (RangeStart != ExpectedStart) {
+								FailAttemptAndRestart(Entry, Call, NextUrl, "Content-Range starts at " + RangeStart + " but " + ExpectedStart + " was requested");
 								return;
 							}
-							if (RangeTotal >= 0 && Entry.Request.TotalSize > 0 && RangeTotal != Entry.Request.TotalSize) {
+							if (!Entry.Request.bIsRanged && RangeTotal >= 0 && Entry.Request.TotalSize > 0 && RangeTotal != Entry.Request.TotalSize) {
 								FailAttemptAndRestart(Entry, Call, NextUrl, "Content-Range total " + RangeTotal + " != TotalExpectedSize " + Entry.Request.TotalSize);
 								return;
 							}
@@ -1106,10 +1131,14 @@ public class AsyncDownloader {
 								FailAttemptAndRestart(Entry, Call, NextUrl, "Content-Range covers " + (RangeEnd - RangeStart + 1) + " bytes but Content-Length is " + ContentLen);
 								return;
 							}
+							if (ContentLen < 0) {
+								// Content-Length is optional, the validated Content-Range gives the body size
+								ContentLen = RangeEnd - RangeStart + 1;
+							}
 							// A different representation than the one on disk must not be appended to it. ResumeETag is strong whenever
 							// set here (see StartOrQueue), so plain equality is the strong comparison (RFC 9110 8.8.3.2).
 							final String ResponseETag = response.header("ETag");
-							if (ResumeETag != null && ResponseETag != null && !ResumeETag.equals(ResponseETag)) {
+							if (bResumes && ResumeETag != null && ResponseETag != null && !ResumeETag.equals(ResponseETag)) {
 								FailAttemptAndRestart(Entry, Call, NextUrl, "ETag changed from " + ResumeETag + " to " + ResponseETag + " on a partial response");
 								return;
 							}
@@ -1117,14 +1146,14 @@ public class AsyncDownloader {
 						// Representation recorded for the bytes this attempt writes.
 						// StartOrQueue only emits If-Range for quoted strong ETags, and ResumeRecord.Write drops ETags
 						// whose UTF-8 encoding exceeds ResumeRecord.MAX_ETAG_BYTES, so require both for safe migration resume.
-						final String RecordETag = bIsPartial ? ResumeETag : response.header("ETag");
+						final String RecordETag = bResumes ? ResumeETag : response.header("ETag");
 						Entry.bHasStrongResumeValidator = IsStrongETag(RecordETag)
 								&& RecordETag.startsWith("\"")
 								&& RecordETag.getBytes(StandardCharsets.UTF_8).length <= ResumeRecord.MAX_ETAG_BYTES;
 
 						// check if the total matches what we expect
-						final long FileOnDiskLen = bIsPartial ? RequestedOffset : 0L;
-						final long TotalContentLen = bIsPartial
+						final long FileOnDiskLen = bResumes ? RequestedOffset : 0L;
+						final long TotalContentLen = bResumes
 							? (ContentLen >= 0 ? FileOnDiskLen + ContentLen : ContentLen)
 							: ContentLen;
 						if (TotalContentLen != Entry.Request.TotalSize && Entry.Request.TotalSize > 0) {
@@ -1150,7 +1179,7 @@ public class AsyncDownloader {
 								if (Entry.currentCall != Call) {
 									return;
 								}
-								if (bIsPartial) {
+								if (bResumes) {
 									final long ActualLen = Channel.size();
 									if (ActualLen != RequestedOffset) {
 										// The file changed since the Range request (usually a superseded writer's last chunk). Its bytes are
@@ -1172,7 +1201,7 @@ public class AsyncDownloader {
 							// crash could leave it vouching for unflushed data. Truncate first, so until the reset lands a newer attempt
 							// sees an empty file and asks for the whole thing. Runs outside the downloader monitor (the write ends in
 							// a flush). A call superseded after the truncate leaves the old record, which is safe for an empty file.
-							if (!bIsPartial) {
+							if (!bResumes) {
 								synchronized (ResumeRecord.LockFor(file)) {
 									if (Entry.currentCall != Call) {
 										return;

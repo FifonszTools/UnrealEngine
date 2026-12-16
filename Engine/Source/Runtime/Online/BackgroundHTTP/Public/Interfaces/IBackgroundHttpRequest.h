@@ -101,6 +101,30 @@ inline bool LexTryParseString(EBackgroundHTTPPriority& OutMode, const TCHAR* InB
 	return false;
 }
 
+/** Options that change how a background request is processed. */
+enum class EBackgroundHttpRequestFlags : uint8
+{
+	None				= 0,
+	/**
+	 * Start the transfer right away, without first probing the size (iOS sends a HEAD request otherwise).
+	 * iOS still checks CDN reachability with one HEAD request per CDN, once per run.
+	 */
+	StartImmediately	= 1 << 0,
+};
+ENUM_CLASS_FLAGS(EBackgroundHttpRequestFlags);
+
+/** Part of a remote file: Size bytes starting at Offset. A Size of 0 means the whole file. */
+struct FBackgroundHttpRange
+{
+	uint64 Offset = 0;
+	uint64 Size = 0;
+
+	bool IsSet() const
+	{
+		return Size > 0;
+	}
+};
+
 /**
  * Interface for Http requests (created using FHttpFactory)
  */
@@ -143,6 +167,26 @@ public:
 	*
 	*/
 	virtual uint64 GetExpectedResultSize() const {return 0;}
+
+	/**
+	* Downloads only part of the file. The result file holds just those bytes.
+	* Only works when IBackgroundHttpManager::IsRangeSupported returns true.
+	* Finished downloads are found again by URL and request ID, so requests for different ranges of the same URL need
+	* different request IDs. On iOS an interrupted ranged download starts again from the beginning of its range instead
+	* of resuming. Must be called before ProcessRequest.
+	*
+	* @param Range the part of the file to download; a Size of 0 downloads the whole file.
+	*/
+	virtual void SetRange(const FBackgroundHttpRange& Range) {}
+
+	/** Returns the range set by SetRange. */
+	virtual FBackgroundHttpRange GetRange() const { return {}; }
+
+	/** Sets options for this request. Must be called before ProcessRequest. */
+	virtual void SetRequestFlags(EBackgroundHttpRequestFlags Flags) {}
+
+	/** Returns the options set by SetRequestFlags. */
+	virtual EBackgroundHttpRequestFlags GetRequestFlags() const { return EBackgroundHttpRequestFlags::None; }
 
 	/**
 	* Sets an FHTTPRequestDownloadNotificationObject to be mapped to this HTTPRequest.

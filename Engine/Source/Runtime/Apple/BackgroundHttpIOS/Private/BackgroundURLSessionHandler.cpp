@@ -5,6 +5,7 @@
 
 #include "BackgroundURLSessionHandler.h"
 
+#include "Algo/AllOf.h"
 #include "Misc/CString.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CoreDelegates.h"
@@ -98,13 +99,16 @@ static void LogIOSBackgroundDownloadMessage(NSString* Message)
 @property (nonatomic) uint64 ExpectedResultSize;
 @property (nonatomic) uint64 ExpectedResultSizeFromHeadRequest;
 @property (nonatomic, retain) NSString* RequestID;
+@property (nonatomic) uint64 RangeOffset;
+@property (nonatomic) uint64 RangeSize; // 0 downloads the whole file
 
 // assumes all URL's have same content path but different domain
-+ (FBackgroundNSURLSessionDownloadTaskData* _Nonnull)TaskDataWithURLs:(NSArray<__kindof NSURL*>*)URLs WithRetryCount:(NSInteger)RetryCount WithExpectedResultSize:(uint64)ExpectedResultSize WithRequestID:(NSString*)RequestID;
++ (FBackgroundNSURLSessionDownloadTaskData* _Nonnull)TaskDataWithURLs:(NSArray<__kindof NSURL*>*)URLs WithRetryCount:(NSInteger)RetryCount WithExpectedResultSize:(uint64)ExpectedResultSize WithRequestID:(NSString*)RequestID WithRangeOffset:(uint64)RangeOffset WithRangeSize:(uint64)RangeSize;
 + (FBackgroundNSURLSessionDownloadTaskData* _Nullable)TaskDataFromSerializedString:(NSString*)SerializedData;
 
 - (NSString*)ToSerializedString;
 
+- (BOOL)HasRange;
 - (NSURL* _Nonnull)GetFirstURL;
 - (NSURL* _Nullable)GetNextURL;
 - (void)ResetRetryCount:(NSInteger)RetryCount;
@@ -123,8 +127,10 @@ NSString* const SerializationKeyRetryCountPerURL = @"r";
 NSString* const SerializationKeyExpectedResultSize = @"s";
 NSString* const SerializationKeyExpectedResultSizeFromHeaderRequest = @"h";
 NSString* const SerializationKeyRequestID = @"i";
+NSString* const SerializationKeyRangeOffset = @"o";
+NSString* const SerializationKeyRangeSize = @"l";
 
-+ (FBackgroundNSURLSessionDownloadTaskData* _Nonnull)TaskDataWithURLs:(NSArray<__kindof NSURL*>*)URLs WithRetryCount:(NSInteger)RetryCount WithExpectedResultSize:(uint64)ExpectedResultSize WithRequestID:(NSString*)RequestID
++ (FBackgroundNSURLSessionDownloadTaskData* _Nonnull)TaskDataWithURLs:(NSArray<__kindof NSURL*>*)URLs WithRetryCount:(NSInteger)RetryCount WithExpectedResultSize:(uint64)ExpectedResultSize WithRequestID:(NSString*)RequestID WithRangeOffset:(uint64)RangeOffset WithRangeSize:(uint64)RangeSize
 {
 	FBackgroundNSURLSessionDownloadTaskData* Data = [[FBackgroundNSURLSessionDownloadTaskData alloc] init];
 
@@ -137,7 +143,9 @@ NSString* const SerializationKeyRequestID = @"i";
 	}
 	NSAssert(Data.URLs.count > 0, @"URLs should be non empty");
 	NSAssert(Data.URLs.count == Data.RetryCountPerURL.count, @"URLs and RetryCountPerURL arrays should have same size");
-	Data.ExpectedResultSize = ExpectedResultSize;
+	Data.RangeOffset = RangeSize > 0 ? RangeOffset : 0;
+	Data.RangeSize = RangeSize;
+	Data.ExpectedResultSize = RangeSize > 0 ? RangeSize : ExpectedResultSize;
 	Data.RequestID = RequestID;
 
 	return [Data autorelease];
@@ -168,6 +176,8 @@ NSString* const SerializationKeyRequestID = @"i";
 	NSNumber* ExpectedResultSize = [Dict valueForKey:SerializationKeyExpectedResultSize]; // can be nil
 	NSNumber* ExpectedResultSizeFromHeadRequest = [Dict valueForKey:SerializationKeyExpectedResultSizeFromHeaderRequest];
 	NSString* RequestID = [Dict valueForKey:SerializationKeyRequestID];
+	NSNumber* RangeOffset = [Dict valueForKey:SerializationKeyRangeOffset]; // can be nil
+	NSNumber* RangeSize = [Dict valueForKey:SerializationKeyRangeSize]; // can be nil
 
 	if (Error != nil || Version == nil || Version.intValue != 1 || CDNs == nil || Path == nil || RetryCountPerURL == nil || RequestID == nil)
 	{
@@ -198,6 +208,8 @@ NSString* const SerializationKeyRequestID = @"i";
 	Data.ExpectedResultSize = ExpectedResultSize != nil ? ExpectedResultSize.unsignedLongLongValue : 0;
 	Data.ExpectedResultSizeFromHeadRequest = ExpectedResultSizeFromHeadRequest != nil ? ExpectedResultSizeFromHeadRequest.unsignedLongLongValue : 0;
 	Data.RequestID = RequestID;
+	Data.RangeOffset = RangeOffset != nil ? RangeOffset.unsignedLongLongValue : 0;
+	Data.RangeSize = RangeSize != nil ? RangeSize.unsignedLongLongValue : 0;
 
 	return [Data autorelease];
 }
@@ -246,12 +258,22 @@ NSString* const SerializationKeyRequestID = @"i";
 		[Dict setValue:[NSNumber numberWithUnsignedLongLong:self.ExpectedResultSizeFromHeadRequest] forKey:SerializationKeyExpectedResultSizeFromHeaderRequest];
 	}
 	[Dict setValue:self.RequestID forKey:SerializationKeyRequestID];
+	if ([self HasRange])
+	{
+		[Dict setValue:[NSNumber numberWithUnsignedLongLong:self.RangeOffset] forKey:SerializationKeyRangeOffset];
+		[Dict setValue:[NSNumber numberWithUnsignedLongLong:self.RangeSize] forKey:SerializationKeyRangeSize];
+	}
 
 	NSError* Error = nil;
 	NSData* Data = [NSJSONSerialization dataWithJSONObject:Dict options:NSJSONWritingSortedKeys error:&Error];
 
 	NSString* String = [[NSString alloc] initWithData:Data encoding:NSUTF8StringEncoding];
 	return [String autorelease];
+}
+
+- (BOOL)HasRange
+{
+	return self.RangeSize > 0;
 }
 
 - (NSURL* _Nonnull)GetFirstURL
@@ -400,7 +422,7 @@ enum class ECompletionBroadcastClaim : uint8
 - (NSUInteger)PickSessionIndexForNewDownload;
 - (BOOL)OwnsSessionWithIdentifier:(NSString*)Identifier;
 
-- (NSUInteger)CreateOrFindDownloadForURLs:(NSArray<__kindof NSString*>*)URLStrings WithPriority:(float)Priority WithExpectedResultSize:(uint64)ExpectedResultSize WithRequestID:(NSString*)RequestID;
+- (NSUInteger)CreateOrFindDownloadForURLs:(NSArray<__kindof NSString*>*)URLStrings WithPriority:(float)Priority WithExpectedResultSize:(uint64)ExpectedResultSize WithRequestID:(NSString*)RequestID WithRangeOffset:(uint64)RangeOffset WithRangeSize:(uint64)RangeSize WithStartImmediately:(BOOL)bStartImmediately;
 - (void)PauseDownload:(NSUInteger)DownloadId;
 - (void)ResumeDownload:(NSUInteger)DownloadId;
 - (void)CancelDownload:(NSUInteger)DownloadId;
@@ -498,12 +520,21 @@ NSProgressUserInfoKey const NSProgressDownloadStartTime = @"com.epicgames.nsprog
 #endif
 
 static constexpr NSInteger HTTPStatusCodeSuccessCreated = 201;
+static constexpr NSInteger HTTPStatusCodeSuccessPartialContent = 206;
 static constexpr NSInteger HTTPStatusCodeErrorBadRequest = 400;
 static constexpr NSInteger HTTPStatusCodeErrorServer = 500;
 static constexpr NSInteger TypicalSizeForDownloadResponseHeader = 400; // bytes
 
 static constexpr int32 DefaultBackgroundHttpSessionCount = 6;
 static constexpr NSUInteger MaxBackgroundSessionCount = 8;
+
+// Whether the request downloads to the temp file keyed on URLIdentity, see FBackgroundHttpFileHashHelper::GetURLIdentityForTempFile.
+// Case-sensitive like the temp filename hash: identities that differ in case get different temp files.
+static bool IsRequestForTempFileIdentity(NSURLRequest* Request, FStringView URLIdentity, const FString& RequestID)
+{
+	return Request != nil && Request.URL != nil
+		&& FBackgroundHttpFileHashHelper::GetURLIdentityForTempFile(FString(Request.URL.absoluteString), RequestID).Equals(URLIdentity, ESearchCase::CaseSensitive);
+}
 
 static NSString* GetSessionIdentifierForIndex(NSUInteger SessionIndex)
 {
@@ -830,19 +861,25 @@ static NSString* GetSessionIdentifierForIndex(NSUInteger SessionIndex)
 
 - (void)SetFileHashHelper:(BackgroundHttpFileHashHelperRef)HelperRef
 {
-	_HelperPtr = HelperRef.ToSharedPtr();
+	@synchronized (self)
+	{
+		_HelperPtr = HelperRef.ToSharedPtr();
+	}
 }
 
 - (BackgroundHttpFileHashHelperRef)GetFileHashHelper
 {
-	// initialize a new instance in case if we get here from handleEventsForBackgroundURLSession
-	if (!_HelperPtr.IsValid())
+	@synchronized (self)
 	{
-		_HelperPtr = MakeShared<FBackgroundHttpFileHashHelper, ESPMode::ThreadSafe>();
-		_HelperPtr->LoadData();
-	}
+		// initialize a new instance in case if we get here from handleEventsForBackgroundURLSession
+		if (!_HelperPtr.IsValid())
+		{
+			_HelperPtr = MakeShared<FBackgroundHttpFileHashHelper, ESPMode::ThreadSafe>();
+			_HelperPtr->LoadData();
+		}
 
-	return _HelperPtr.ToSharedRef();
+		return _HelperPtr.ToSharedRef();
+	}
 }
 
 - (void)SaveFileHashHelperState
@@ -1191,6 +1228,12 @@ static NSString* GetSessionIdentifierForIndex(NSUInteger SessionIndex)
 	URLRequest.allowsCellularAccess = self.AllowCellular;
 	URLRequest.allowsConstrainedNetworkAccess = self.AllowConstrained;
 	URLRequest.allowsExpensiveNetworkAccess = self.AllowCellular;
+	if ([TaskData HasRange])
+	{
+		[URLRequest setValue:[NSString stringWithFormat:@"bytes=%llu-%llu", TaskData.RangeOffset, TaskData.RangeOffset + TaskData.RangeSize - 1] forHTTPHeaderField:@"Range"];
+		// The range addresses the unencoded file; NSURLSession otherwise asks for compressed encodings
+		[URLRequest setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];
+	}
 #if !UE_BUILD_SHIPPING
 	if ([URL.host hasSuffix:@".akamaized.net"])
 	{
@@ -1253,7 +1296,7 @@ static NSString* GetSessionIdentifierForIndex(NSUInteger SessionIndex)
 	return Task;
 }
 
-- (NSUInteger)CreateOrFindDownloadForURLs:(NSArray<__kindof NSString*>*)URLStrings WithPriority:(float)Priority WithExpectedResultSize:(uint64)ExpectedResultSize WithRequestID:(NSString*)RequestID
+- (NSUInteger)CreateOrFindDownloadForURLs:(NSArray<__kindof NSString*>*)URLStrings WithPriority:(float)Priority WithExpectedResultSize:(uint64)ExpectedResultSize WithRequestID:(NSString*)RequestID WithRangeOffset:(uint64)RangeOffset WithRangeSize:(uint64)RangeSize WithStartImmediately:(BOOL)bStartImmediately
 {
 	if (_AllDownloadsFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
 	{
@@ -1288,28 +1331,55 @@ static NSString* GetSessionIdentifierForIndex(NSUInteger SessionIndex)
 	}
 
 	// Serialize current settings
-	FBackgroundNSURLSessionDownloadTaskData* TaskData = [FBackgroundNSURLSessionDownloadTaskData TaskDataWithURLs:URLs WithRetryCount:_RetryResumeDataLimit WithExpectedResultSize:ExpectedResultSize WithRequestID:RequestID];
+	FBackgroundNSURLSessionDownloadTaskData* TaskData = [FBackgroundNSURLSessionDownloadTaskData TaskDataWithURLs:URLs WithRetryCount:_RetryResumeDataLimit WithExpectedResultSize:ExpectedResultSize WithRequestID:RequestID WithRangeOffset:RangeOffset WithRangeSize:RangeSize];
 
 	// Check for existing download task, could be from previous app session.
 	UE_DNLD_LOG(@"Trying to find existing download for asset path '%@'", AssetPath);
 	if (AssetPath != nil)
 	{
+		// A task for another range of the same file would write the same temp file, so it is canceled rather than reused
+		__block NSUInteger OtherRangeDownloadId = InvalidDownloadId;
+
+		// Matched on the identity the temp file is keyed on, so a task fetching the same file from another CDN matches too
+		const FString RequestIDString(RequestID);
+		const FString FirstURLString(URLStrings.firstObject);
+		const FStringView URLIdentity = FBackgroundHttpFileHashHelper::GetURLIdentityForTempFile(FirstURLString, RequestIDString);
+
 		@synchronized(_AllDownloads)
 		{
 			__block NSUInteger ExistingDownloadId = InvalidDownloadId;
 			__block NSURLSessionDownloadTask* ExistingTask = nil;
 			[_AllDownloads enumerateKeysAndObjectsUsingBlock:^(NSNumber* IterKey, NSURLSessionDownloadTask* IterTask, BOOL* IterStop)
 			 {
-				if ((IterTask.originalRequest != nil && [IterTask.originalRequest.URL.path isEqualToString:AssetPath])
-					|| (IterTask.currentRequest != nil && [IterTask.currentRequest.URL.path isEqualToString:AssetPath]))
+				if (!IsRequestForTempFileIdentity(IterTask.originalRequest, URLIdentity, RequestIDString)
+					&& !IsRequestForTempFileIdentity(IterTask.currentRequest, URLIdentity, RequestIDString))
 				{
-					FBackgroundNSURLSessionDownloadTaskData* IterTaskData = [FBackgroundNSURLSessionDownloadTaskData TaskDataFromSerializedString:IterTask.taskDescription];
-					if (TaskData == nil || [IterTaskData.RequestID isEqualToString:RequestID])
+					return;
+				}
+
+				// A finished task never downloads again, so it only stands for the file while its result is still on disk
+				if ([IterTask.progress.userInfo objectForKey:NSProgressDownloadResultStatusCode] != nil)
+				{
+					NSString* ResultPath = [IterTask.progress.userInfo objectForKey:NSProgressDownloadResultTempFilePath];
+					if (ResultPath == nil || ![[NSFileManager defaultManager] fileExistsAtPath:ResultPath])
+					{
+						return;
+					}
+				}
+
+				FBackgroundNSURLSessionDownloadTaskData* IterTaskData = [FBackgroundNSURLSessionDownloadTaskData TaskDataFromSerializedString:IterTask.taskDescription];
+				if (IterTaskData != nil && [IterTaskData.RequestID isEqualToString:RequestID])
+				{
+					if (IterTaskData.RangeOffset == TaskData.RangeOffset && IterTaskData.RangeSize == TaskData.RangeSize)
 					{
 						ExistingDownloadId = IterKey.unsignedIntegerValue;
 						ExistingTask = [IterTask retain]; // Retain in case if task gets killed in another thread.
-						*IterStop = YES;
 					}
+					else
+					{
+						OtherRangeDownloadId = IterKey.unsignedIntegerValue;
+					}
+					*IterStop = YES;
 				}
 			}];
 
@@ -1326,6 +1396,12 @@ static NSString* GetSessionIdentifierForIndex(NSUInteger SessionIndex)
 				return ExistingDownloadId;
 			}
 		}
+
+		if (OtherRangeDownloadId != InvalidDownloadId)
+		{
+			UE_DNLD_LOG(@"Canceling existing download task for path '%@' requestID '%@' with DownloadId %lu, its range differs from the requested offset %llu size %llu", AssetPath, RequestID, OtherRangeDownloadId, TaskData.RangeOffset, TaskData.RangeSize);
+			[self CancelDownload:OtherRangeDownloadId];
+		}
 	}
 
 	NSURL* URL = [TaskData GetFirstURL];
@@ -1334,6 +1410,13 @@ static NSString* GetSessionIdentifierForIndex(NSUInteger SessionIndex)
 	NSURLSessionDownloadTask* DownloadTask = [self CreateDownloadForURL:URL WithPriority:Priority WithTaskData:TaskData InSession:NewDownloadSessionIndex];
 	const NSUInteger DownloadId = [self EnsureTaskIsTracked:DownloadTask];
 	[self SetSessionIndex:NewDownloadSessionIndex ForDownloadId:DownloadId];
+
+	if (bStartImmediately)
+	{
+		UE_DNLD_LOG(@"Starting download for '%@' without HEAD request, expected size %llu", URL.absoluteString, TaskData.ExpectedResultSize);
+		[DownloadTask resume];
+		return DownloadId;
+	}
 	
 	// Do not start the Download yet, use HEAD request to get more accurate expected size first, also may trigger CDN cache fetching
 	NSMutableURLRequest* Request = [NSMutableURLRequest requestWithURL:URL];
@@ -1346,8 +1429,13 @@ static NSString* GetSessionIdentifierForIndex(NSUInteger SessionIndex)
 		if (Response != nil && [Response isKindOfClass:[NSHTTPURLResponse class]])
 		{
 			NSHTTPURLResponse* HTTPResponse = (NSHTTPURLResponse*)Response;
-			[TaskData setExpectedResultSizeFromHeadRequest: (NSUInteger)[[HTTPResponse valueForHTTPHeaderField:@"Content-Length"] integerValue]];
-			UE_DNLD_LOG(@"Finished HEAD request for '%@' (host '%@') with status code %li and Content-Length %llu", Request.URL.absoluteString, Request.URL.host, HTTPResponse.statusCode, TaskData.ExpectedResultSizeFromHeadRequest);
+			const uint64 ContentLength = (NSUInteger)[[HTTPResponse valueForHTTPHeaderField:@"Content-Length"] integerValue];
+			// The HEAD request covers the whole file, so its Content-Length is not the size of a range
+			if (![TaskData HasRange])
+			{
+				[TaskData setExpectedResultSizeFromHeadRequest:ContentLength];
+			}
+			UE_DNLD_LOG(@"Finished HEAD request for '%@' (host '%@') with status code %li and Content-Length %llu", Request.URL.absoluteString, Request.URL.host, HTTPResponse.statusCode, ContentLength);
 		}
 		else
 		{
@@ -1365,7 +1453,10 @@ static NSString* GetSessionIdentifierForIndex(NSUInteger SessionIndex)
 		}
 		else
 		{
-			UE_DNLD_LOG(@"ExpectedSize from HEAD request is missing for '%@', using size from DownloadConfig %llu", URL.absoluteString, TaskData.ExpectedResultSize);
+			if (![TaskData HasRange])
+			{
+				UE_DNLD_LOG(@"ExpectedSize from HEAD request is missing for '%@', using size from DownloadConfig %llu", URL.absoluteString, TaskData.ExpectedResultSize);
+			}
 			[DownloadTask setCountOfBytesClientExpectsToReceive:TaskData.ExpectedResultSize + TypicalSizeForDownloadResponseHeader];
 		}
 		
@@ -1634,7 +1725,8 @@ static NSString* GetSessionIdentifierForIndex(NSUInteger SessionIndex)
 		Request.allowsConstrainedNetworkAccess == self.AllowConstrained &&
 		Request.allowsExpensiveNetworkAccess   == self.AllowCellular);
 
-	if (_bUseCancelByProducingResumeData && bIsResumable)
+	// Ranged downloads restart rather than resume, resuming makes NSURLSession send its own Range header
+	if (_bUseCancelByProducingResumeData && bIsResumable && ![NewTaskData HasRange])
 	{
 		// Will invoke didCompleteWithError if task is incomplete.
 		[OldTask cancelByProducingResumeData:^(NSData * _Nullable ResumeData)
@@ -2289,7 +2381,8 @@ static bool IsOutOfDiskSpaceError(NSError* Error, int Depth = 0)
 		const NSUInteger RetrySessionIndex = SessionIndexOfTask != NSNotFound ? SessionIndexOfTask : 0;
 
 		NSData* ResumeData = [Error.userInfo objectForKey:NSURLSessionDownloadTaskResumeData];
-		const bool bHasResumeData = ResumeData != nil && ResumeData.length > 0;
+		// Ranged downloads restart rather than resume, resuming makes NSURLSession send its own Range header
+		const bool bHasResumeData = ResumeData != nil && ResumeData.length > 0 && ![TaskData HasRange];
 
 		bool bHasRetriesRemaining = false;
 		for (NSNumber* RetryCount in TaskData.RetryCountPerURL)
@@ -2387,14 +2480,58 @@ static bool IsOutOfDiskSpaceError(NSError* Error, int Depth = 0)
 	FBackgroundNSURLSessionDownloadTaskData* TaskData = [FBackgroundNSURLSessionDownloadTaskData TaskDataFromSerializedString:Task.taskDescription];
 	NSString* RequestID = TaskData != nil ? TaskData.RequestID : @"";
 
-	NSString* DestinationPath = [self GetTempPathForURL:Task.originalRequest.URL WithRequestID:RequestID];
-
-	[self SaveFileHashHelperState];
-
-	// Try to remove existing file in case if we have a stale file.
-	if ([[NSFileManager defaultManager] fileExistsAtPath:DestinationPath])
+	// A server that ignores the Range header answers 200 with the whole file, and a 206 must hold the requested bytes. The size of a range is
+	// checked below, as ExpectedResultSize.
+	if (TaskData != nil && [TaskData HasRange])
 	{
-		[[NSFileManager defaultManager] removeItemAtPath:DestinationPath error:nil];
+		NSHTTPURLResponse* HTTPResponse = [Task.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse*)Task.response : nil;
+		const NSInteger StatusCode = HTTPResponse != nil ? HTTPResponse.statusCode : 0;
+		NSString* ContentRange = HTTPResponse != nil ? [HTTPResponse valueForHTTPHeaderField:@"Content-Range"] : nil;
+		const uint64 LastByte = TaskData.RangeOffset + TaskData.RangeSize - 1;
+		NSString* ExpectedContentRange = [NSString stringWithFormat:@"bytes %llu-%llu/", TaskData.RangeOffset, LastByte];
+
+		// The response ends at the last requested byte and its complete length is "*" or a number past it. It may start later when the
+		// system resumed an interrupted download: it then requests only the missing bytes and joins them to the ones it has. A later start
+		// is only accepted when Content-Length shows the body holds exactly the bytes from that start on: as the joined file must be the size
+		// of the whole range (ExpectedResultSize below), the bytes before them are the ones the system already had.
+		const int64 ContentLength = HTTPResponse != nil ? HTTPResponse.expectedContentLength : NSURLResponseUnknownLength;
+		bool bValidContentRange = false;
+		if (ContentRange != nil)
+		{
+			const FString Value(ContentRange);
+			const FString Prefix(TEXT("bytes "));
+			int32 DashIndex = INDEX_NONE;
+			int32 SlashIndex = INDEX_NONE;
+			if (Value.StartsWith(Prefix, ESearchCase::IgnoreCase) && Value.FindChar(TEXT('-'), DashIndex) && Value.FindChar(TEXT('/'), SlashIndex) && DashIndex < SlashIndex)
+			{
+				const FString FirstText = Value.Mid(Prefix.Len(), DashIndex - Prefix.Len());
+				const FString LastText = Value.Mid(DashIndex + 1, SlashIndex - DashIndex - 1);
+				const FString CompleteLength = Value.Mid(SlashIndex + 1);
+				auto IsNumber = [](const FString& Text) { return !Text.IsEmpty() && Algo::AllOf(Text, [](TCHAR Char) { return FChar::IsDigit(Char); }); };
+
+				if (IsNumber(FirstText) && IsNumber(LastText))
+				{
+					const uint64 FirstByte = FCString::Strtoui64(*FirstText, nullptr, 10);
+					bValidContentRange = FirstByte >= TaskData.RangeOffset
+						&& FirstByte <= LastByte
+						&& (FirstByte == TaskData.RangeOffset || (ContentLength >= 0 && static_cast<uint64>(ContentLength) == LastByte - FirstByte + 1))
+						&& FCString::Strtoui64(*LastText, nullptr, 10) == LastByte
+						&& (CompleteLength == TEXT("*") || (IsNumber(CompleteLength) && FCString::Strtoui64(*CompleteLength, nullptr, 10) > LastByte));
+				}
+			}
+		}
+
+		// The range addresses the unencoded file, so an encoded body does not hold the requested bytes
+		NSString* ContentEncoding = HTTPResponse != nil ? [[HTTPResponse valueForHTTPHeaderField:@"Content-Encoding"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] : nil;
+		const bool bIsEncoded = ContentEncoding.length > 0 && [ContentEncoding caseInsensitiveCompare:@"identity"] != NSOrderedSame;
+
+		if (StatusCode != HTTPStatusCodeSuccessPartialContent || !bValidContentRange || bIsEncoded)
+		{
+			[self SetDownloadResult:HTTPStatusCodeErrorServer IsDiskSpaceError:false WithTempFile:nil ForDownload:Task];
+
+			UE_DNLD_LOG(@"didFinishDownloadingToURL task '%@' with taskIdentifier %lu got status code %li, Content-Range '%@', Content-Length %lld and Content-Encoding '%@' for a ranged request, expected %li, '%@' (or a later first byte with a matching Content-Length, for a resumed download) and no encoding", Task.taskDescription, Task.taskIdentifier, (long)StatusCode, ContentRange, (long long)ContentLength, ContentEncoding, (long)HTTPStatusCodeSuccessPartialContent, ExpectedContentRange);
+			return;
+		}
 	}
 
 	// Check file size before attempting to move
@@ -2427,6 +2564,17 @@ static bool IsOutOfDiskSpaceError(NSError* Error, int Depth = 0)
 			UE_DNLD_LOG(@"didFinishDownloadingToURL task '%@' with taskIdentifier %lu can't access file attributes of '%@' due to '%@'", Task.taskDescription, Task.taskIdentifier, LocationPath, (AttributesError != nil ? AttributesError.localizedDescription : @"error is nil"));
 			return;
 		}
+	}
+
+	// Only a result that passed the checks above may replace the file at the destination
+	NSString* DestinationPath = [self GetTempPathForURL:Task.originalRequest.URL WithRequestID:RequestID];
+
+	[self SaveFileHashHelperState];
+
+	// Try to remove existing file in case if we have a stale file.
+	if ([[NSFileManager defaultManager] fileExistsAtPath:DestinationPath])
+	{
+		[[NSFileManager defaultManager] removeItemAtPath:DestinationPath error:nil];
 	}
 
 	NSError* Error = nil;
@@ -2504,7 +2652,7 @@ void FBackgroundURLSessionHandler::AllowConstrained(bool bAllow)
 	}
 }
 
-uint64 FBackgroundURLSessionHandler::CreateOrFindDownload(const TArray<FString>& URLs, const float Priority, BackgroundHttpFileHashHelperRef HelperRef, const uint64 ExpectedResultSize, const FString& RequestID)
+uint64 FBackgroundURLSessionHandler::CreateOrFindDownload(const TArray<FString>& URLs, const float Priority, BackgroundHttpFileHashHelperRef HelperRef, const uint64 ExpectedResultSize, const FString& RequestID, const FBackgroundHttpRange& Range, const EBackgroundHttpRequestFlags Flags)
 {
 	@autoreleasepool
 	{
@@ -2514,8 +2662,12 @@ uint64 FBackgroundURLSessionHandler::CreateOrFindDownload(const TArray<FString>&
 			[URLArray addObject:URL.GetNSString()];
 		}
 
+		const uint64 RangeOffset = Range.IsSet() ? Range.Offset : 0;
+		const uint64 RangeSize = Range.IsSet() ? Range.Size : 0;
+		const BOOL bStartImmediately = EnumHasAnyFlags(Flags, EBackgroundHttpRequestFlags::StartImmediately) ? YES : NO;
+
 		[[FBackgroundNSURLSession Shared] SetFileHashHelper:HelperRef];
-		return [[FBackgroundNSURLSession Shared] CreateOrFindDownloadForURLs:URLArray WithPriority:Priority WithExpectedResultSize:ExpectedResultSize WithRequestID:RequestID.GetNSString()];
+		return [[FBackgroundNSURLSession Shared] CreateOrFindDownloadForURLs:URLArray WithPriority:Priority WithExpectedResultSize:ExpectedResultSize WithRequestID:RequestID.GetNSString() WithRangeOffset:RangeOffset WithRangeSize:RangeSize WithStartImmediately:bStartImmediately];
 	}
 }
 
@@ -2652,6 +2804,14 @@ void FBackgroundURLSessionHandler::SaveBackgroundHttpFileHashHelperState()
 	@autoreleasepool
 	{
 		[[FBackgroundNSURLSession Shared] SaveFileHashHelperState];
+	}
+}
+
+BackgroundHttpFileHashHelperRef FBackgroundURLSessionHandler::GetFileHashHelper()
+{
+	@autoreleasepool
+	{
+		return [[FBackgroundNSURLSession Shared] GetFileHashHelper];
 	}
 }
 

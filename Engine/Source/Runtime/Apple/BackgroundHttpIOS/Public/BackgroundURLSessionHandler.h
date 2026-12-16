@@ -8,6 +8,7 @@
 
 #include "BackgroundHttpFileHashHelper.h"
 #include "BackgroundHttpRequestImpl.h"
+#include "Interfaces/IBackgroundHttpRequest.h"
 
 //Included for FBackgroundHttpRequestMetricsExtended
 #include "BackgroundHttpMetrics.h"
@@ -67,7 +68,11 @@ public:
 	// Priority is a value between 0.0 to 1.0, see NSURLSessionTaskPriorityDefault.
 	// HelperRef is optional shared reference to BackgroundHttpFileHashHelperRef.
 	// In case of HandleEventsForBackgroundURLSession this subsystem will create it's own reference.
-	static uint64 CreateOrFindDownload(const TArray<FString>& URLs, const float Priority, BackgroundHttpFileHashHelperRef HelperRef, const uint64 ExpectedResultSize, const FString& RequestID);
+	// Range limits the download to part of the file (see IBackgroundHttpRequest::SetRange), its Size is then the expected result size.
+	// StartImmediately in Flags starts the download without the HEAD request that otherwise probes the size first. The CDN
+	// reachability check (ios.BackgroundHttp.bReorderCDNsByReachability) still sends its HEAD requests, once per run.
+	static uint64 CreateOrFindDownload(const TArray<FString>& URLs, const float Priority, BackgroundHttpFileHashHelperRef HelperRef, const uint64 ExpectedResultSize, const FString& RequestID, const FBackgroundHttpRange& Range, const EBackgroundHttpRequestFlags Flags);
+	static uint64 CreateOrFindDownload(const TArray<FString>& URLs, const float Priority, BackgroundHttpFileHashHelperRef HelperRef, const uint64 ExpectedResultSize, const FString& RequestID) { return CreateOrFindDownload(URLs, Priority, HelperRef, ExpectedResultSize, RequestID, FBackgroundHttpRange(), EBackgroundHttpRequestFlags::None); }
 	UE_DEPRECATED(5.8, "FBackgroundURLSessionHandler::CreateOrFindDownload without RequestID is deprecated.")
 	static uint64 CreateOrFindDownload(const TArray<FString>& URLs, const float Priority, BackgroundHttpFileHashHelperRef HelperRef, const uint64 ExpectedResultSize = 0) { return CreateOrFindDownload(URLs, Priority, HelperRef, ExpectedResultSize, {}); }
 
@@ -99,6 +104,9 @@ public:
 
 	// To be used by ApplePlatformBackgroundHttpManager
 	static void SaveBackgroundHttpFileHashHelperState();
+
+	// To be used by ApplePlatformBackgroundHttpManager as its own, so downloads that finish before its first request are in the mapping it reads
+	static BackgroundHttpFileHashHelperRef GetFileHashHelper();
 
 	// Returns an ordered list of CDNs used to issue actual downloads, including AbosluteURL, ResponseTime (in ms) and Status
 	// A list of URLS provided to CreateOrFindDownload might change order if CDNReorderingTimeout > 0 to ensure better success rate.

@@ -21,6 +21,8 @@ final public class AsyncDownloadRequest {
     public final @Nullable Map<String, String> Headers; // optional request headers per attempt
 	public final int GroupID;
 	public long TotalSize;
+	public final long RangeOffset;						// remote offset of local byte 0 when bIsRanged
+	public final boolean bIsRanged;						// download only TotalSize bytes starting at RangeOffset
 
     private AsyncDownloadRequest(Builder b) {
         this.Id = Objects.requireNonNull(b.Id, "id");
@@ -33,7 +35,9 @@ final public class AsyncDownloadRequest {
         this.bResumeIfPossible = b.bResumeIfPossible;
         this.Headers = (b.Headers == null || b.Headers.isEmpty()) ? null : Map.copyOf(b.Headers);
 		this.GroupID = b.GroupID;
-		this.TotalSize = b.TotalSize;
+		this.TotalSize = b.bIsRanged ? b.RangeSize : b.TotalSize;
+		this.RangeOffset = b.RangeOffset;
+		this.bIsRanged = b.bIsRanged;
     }
 
     public static class Builder {
@@ -46,6 +50,9 @@ final public class AsyncDownloadRequest {
 		private Map<String, String> Headers;
 		private int GroupID = 0;
 		private long TotalSize = -1L;
+		private long RangeOffset = 0L;
+		private long RangeSize = 0L;
+		private boolean bIsRanged = false;
 
         public Builder SetId(String Id) { 
 			this.Id = Id; 
@@ -82,6 +89,15 @@ final public class AsyncDownloadRequest {
 		}
 		public Builder SetTotalSize(long TotalSize) {
 			this.TotalSize = TotalSize;
+			return this;
+		}
+		// A Size of 0 leaves the request as a whole-file download. A range's size takes precedence over SetTotalSize.
+		public Builder SetRange(long Offset, long Size) {
+			if (Size > 0) {
+				this.RangeOffset = Offset;
+				this.RangeSize = Size;
+				this.bIsRanged = true;
+			}
 			return this;
 		}
         public AsyncDownloadRequest Build() { 

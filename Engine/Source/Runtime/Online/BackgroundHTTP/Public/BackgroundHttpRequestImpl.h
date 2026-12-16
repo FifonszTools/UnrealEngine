@@ -43,6 +43,10 @@ public:
 	BACKGROUNDHTTP_API virtual const TArray<FString>& GetURLList() const override;
 	BACKGROUNDHTTP_API virtual void SetExpectedResultSize(const uint64 ExpectedSize) override;
 	BACKGROUNDHTTP_API virtual uint64 GetExpectedResultSize() const override;
+	virtual void SetRange(const FBackgroundHttpRange& InRange) override { Range = InRange; }
+	virtual FBackgroundHttpRange GetRange() const override { return Range; }
+	virtual void SetRequestFlags(EBackgroundHttpRequestFlags InFlags) override { RequestFlags = InFlags; }
+	virtual EBackgroundHttpRequestFlags GetRequestFlags() const override { return RequestFlags; }
 	BACKGROUNDHTTP_API virtual void SetCompleteNotification(FBackgroundHttpNotificationObjectPtr DownloadCompleteNotificationObjectIn) override;
 	BACKGROUNDHTTP_API virtual void CompleteWithExistingResponseData(FBackgroundHttpResponsePtr BackgroundResponse) override;
 	BACKGROUNDHTTP_API virtual FBackgroundHttpRequestCompleteDelegate& OnProcessRequestComplete() override;
@@ -79,7 +83,9 @@ protected:
 	int NumberOfTotalRetries;
 	EBackgroundHTTPPriority RequestPriority;
 	uint64 ExpectedResultSize;
-	
+	FBackgroundHttpRange Range;
+	EBackgroundHttpRequestFlags RequestFlags = EBackgroundHttpRequestFlags::None;
+
 	bool bHasSeenOutOfDiskSpaceError = false;
 	
 	using FDownloadMetricsInfo = FBackgroundHttpRequestMetricsExtended;

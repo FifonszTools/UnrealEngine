@@ -18,7 +18,7 @@ FGenericPlatformBackgroundHttpResponse::FGenericPlatformBackgroundHttpResponse(i
 	TempContentFilePath = InTempContentFilePath;
 }
 
-FGenericPlatformBackgroundHttpResponse::FGenericPlatformBackgroundHttpResponse(FHttpRequestPtr HttpRequestIn, FHttpResponsePtr HttpResponse, bool bSuccess)
+FGenericPlatformBackgroundHttpResponse::FGenericPlatformBackgroundHttpResponse(FHttpRequestPtr HttpRequestIn, FHttpResponsePtr HttpResponse, bool bSuccess, const FString& RequestID)
 {
 	ResponseCode = EHttpResponseCodes::Unknown;
 
@@ -35,7 +35,7 @@ FGenericPlatformBackgroundHttpResponse::FGenericPlatformBackgroundHttpResponse(F
 			if (ContentBuffer.Num() > 0)
 			{
 				const FString RequestURL = HttpRequestIn->GetURL();
-				const FString& FileDestination = FBackgroundHttpModule::Get().GetBackgroundHttpManager()->GetTempFileLocationForURL(RequestURL, {});
+				const FString& FileDestination = FBackgroundHttpModule::Get().GetBackgroundHttpManager()->GetTempFileLocationForURL(RequestURL, RequestID);
 
 				FFileHelper::SaveArrayToFile(ContentBuffer, *FileDestination);
 				TempContentFilePath = FileDestination;

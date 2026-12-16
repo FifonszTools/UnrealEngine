@@ -3,6 +3,7 @@
 
 #include "GenericPlatform/GenericPlatformBackgroundHttpRequest.h"
 #include "GenericPlatform/GenericPlatformBackgroundHttpResponse.h"
+#include "Algo/AllOf.h"
 #include "Interfaces/IHttpResponse.h"
 #include "Interfaces/IHttpRequest.h"
 #include "HttpModule.h"
@@ -86,6 +87,12 @@ void FGenericPlatformBackgroundHttpRequest::FGenericPlatformBackgroundHttpWrappe
 
 			HttpRequest->SetVerb(TEXT("GET"));
 			HttpRequest->SetURL(RequestURL);
+			if (const FBackgroundHttpRange RequestRange = OriginalRequest.Pin()->GetRange(); RequestRange.IsSet())
+			{
+				HttpRequest->SetHeader(TEXT("Range"), FString::Printf(TEXT("bytes=%llu-%llu"), RequestRange.Offset, RequestRange.Offset + RequestRange.Size - 1));
+				// The range addresses the unencoded file
+				HttpRequest->SetHeader(TEXT("Accept-Encoding"), TEXT("identity"));
+			}
 			HttpRequest->ProcessRequest();
 		}
 		else
@@ -140,15 +147,43 @@ const FString FGenericPlatformBackgroundHttpRequest::FGenericPlatformBackgroundH
 
 void FGenericPlatformBackgroundHttpRequest::FGenericPlatformBackgroundHttpWrapper::HttpRequestComplete(FHttpRequestPtr HttpRequestIn, FHttpResponsePtr HttpResponse, bool bSuccess)
 {
-	if (ensureAlwaysMsgf(OriginalRequest.IsValid(), TEXT("Received HttpRequestComplete callback with invalid OriginalRequest pointer! Can not complete request!")))
+	const FBackgroundHttpRequestPtr Request = OriginalRequest.Pin();
+	if (ensureAlwaysMsgf(Request.IsValid(), TEXT("Received HttpRequestComplete callback with invalid OriginalRequest pointer! Can not complete request!")))
 	{
+		// A server that ignores the Range header answers 200 with the whole file, which is not what was asked for
+		const FBackgroundHttpRange RequestRange = Request->GetRange();
+		if (bSuccess && RequestRange.IsSet() && HttpResponse.IsValid())
+		{
+			const uint64 LastByte = RequestRange.Offset + RequestRange.Size - 1;
+			const FString ContentRange = HttpResponse->GetHeader(TEXT("Content-Range"));
+			const FString ExpectedContentRange = FString::Printf(TEXT("bytes %llu-%llu/"), RequestRange.Offset, LastByte);
+
+			// The complete length is "*" or a number past the last byte
+			const FString CompleteLength = ContentRange.StartsWith(ExpectedContentRange) ? ContentRange.RightChop(ExpectedContentRange.Len()) : FString();
+			const bool bValidContentRange = CompleteLength == TEXT("*")
+				|| (!CompleteLength.IsEmpty() && Algo::AllOf(CompleteLength, [](TCHAR Char) { return FChar::IsDigit(Char); }) && FCString::Strtoui64(*CompleteLength, nullptr, 10) > LastByte);
+
+			// An encoded body does not hold the requested bytes of the unencoded file
+			const FString ContentEncoding = HttpResponse->GetHeader(TEXT("Content-Encoding")).TrimStartAndEnd();
+			const bool bIsEncoded = !ContentEncoding.IsEmpty() && !ContentEncoding.Equals(TEXT("identity"), ESearchCase::IgnoreCase);
+
+			if (HttpResponse->GetResponseCode() != EHttpResponseCodes::PartialContent || static_cast<uint64>(HttpResponse->GetContent().Num()) != RequestRange.Size
+				|| !bValidContentRange || bIsEncoded)
+			{
+				UE_LOGF(LogBackgroundHttpRequest, Warning, "Ranged request got code %d with %d bytes, Content-Range '%ls' and Content-Encoding '%ls', expected 206 with %llu bytes, '%ls' followed by * or a length past %llu and no encoding - RequestID:%ls", HttpResponse->GetResponseCode(), HttpResponse->GetContent().Num(), *ContentRange, *ContentEncoding, RequestRange.Size, *ExpectedContentRange, LastByte, *Request->GetRequestID());
+				bSuccess = false;
+			}
+		}
+
 		//Create a new FGenericPlatformBackgroundHttpRequest from the HttpRequest/Response
-		FBackgroundHttpResponsePtr ConstructedResponse = MakeShareable(new FGenericPlatformBackgroundHttpResponse(HttpRequestIn, HttpResponse, bSuccess));
+		// Ranges of one URL need their own temp file; a whole file keeps the temp file of its URL
+		const FString TempFileRequestID = RequestRange.IsSet() ? Request->GetRequestID() : FString();
+		FBackgroundHttpResponsePtr ConstructedResponse = MakeShareable(new FGenericPlatformBackgroundHttpResponse(HttpRequestIn, HttpResponse, bSuccess, TempFileRequestID));
 
 		//Let the FGenericPlatformBackgroundHttpResponse drive if this succeeded or not
 		const bool bRequestWasSuccessful = EHttpResponseCodes::IsOk(ConstructedResponse->GetResponseCode());
 
-		UE_LOGF(LogBackgroundHttpRequest, Display, "Underlying HttpRequest complete - RequestID:%ls | bRequestWasSuccessfull:%d | CurrentRetryNumber:%d | MaxRetries:%d", *OriginalRequest.Pin()->GetRequestID(), (int)(bRequestWasSuccessful), CurrentRetryNumber, MaxRetries);
+		UE_LOGF(LogBackgroundHttpRequest, Display, "Underlying HttpRequest complete - RequestID:%ls | bRequestWasSuccessfull:%d | CurrentRetryNumber:%d | MaxRetries:%d", *Request->GetRequestID(), (int)(bRequestWasSuccessful), CurrentRetryNumber, MaxRetries);
 
 		//Attempt a retry on failure
 		if (!bRequestWasSuccessful && HasRetriesRemaining())
@@ -159,7 +194,7 @@ void FGenericPlatformBackgroundHttpRequest::FGenericPlatformBackgroundHttpWrappe
 		else
 		{
 			//Pass constructed response to our BackgroundRequest so it can complete itself using this response
-			OriginalRequest.Pin()->CompleteWithExistingResponseData(ConstructedResponse);
+			Request->CompleteWithExistingResponseData(ConstructedResponse);
 		}
 	}
 }

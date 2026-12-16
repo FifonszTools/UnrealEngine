@@ -6,6 +6,7 @@
 #include "Containers/Map.h"
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
+#include "Misc/Optional.h"
 #include "Templates/SharedPointer.h"
 
 //Simple data wrapper used to hold a mapping of a URL to the temp file holding the finished download of that URL in the BackgroundHTTP Temp folder
@@ -14,7 +15,9 @@ struct FURLTempFileMapping
 public:
 	FString URL;
 	FString TempFilename;
-	
+	// Request ID the temp file belongs to. Unset when the saved mapping has none; such a mapping matches on URL identity alone.
+	TOptional<FString> RequestID;
+
 	FURLTempFileMapping()
 		: URL()
 		, TempFilename()
@@ -72,7 +75,8 @@ public:
 	BACKGROUNDHTTPFILEHASH_API const FString* FindTempFilenameMappingForURL(const FString& URL) const;
 
 	// Looks for a temp filename mapping for the given URL. If one isn't found a new one is generated and returned.
-	BACKGROUNDHTTPFILEHASH_API const FString& FindOrAddTempFilenameMappingForURL(const FString& URL, const FString& RequestID);
+	// Returns a copy, since other threads may change the mappings as soon as the lock is released.
+	BACKGROUNDHTTPFILEHASH_API FString FindOrAddTempFilenameMappingForURL(const FString& URL, const FString& RequestID);
 
 	// Removes URL mapping
 	BACKGROUNDHTTPFILEHASH_API void RemoveURLMapping(const FString& URL, const FString& RequestID);
@@ -111,7 +115,7 @@ public:
 	//  - With an empty RequestID (the deprecated URL-only overloads, callers that identify a download by URL alone): the full
 	//    URL, as before. Two unrelated services can share a path ("/manifest.json"); without an id nothing else tells them
 	//    apart, so they must not share a temp file.
-	// URLs without "://" are returned whole. Case is preserved; comparisons are case-insensitive like the rest of this class.
+	// URLs without "://" are returned whole. Case is preserved, and identities are compared case-sensitively like the temp filename hash.
 	static BACKGROUNDHTTPFILEHASH_API FStringView GetURLIdentityForTempFile(FStringView URL, FStringView RequestID);
 
 private:
@@ -129,10 +133,14 @@ private:
 
 	// Finds the hash that should be used to refer to this URL+RequestID. Either finds the hash used in the map to reference the
 	// URLFileMappings entry for this URL+RequestID or returns the hash we should use (the next valid hash entry) without inserting it into the map.
-	BACKGROUNDHTTPFILEHASH_API FString FindValidFilenameHashForURLNoLock(const FString& URL, const FString& RequestID) const;
+	// OutCollisionCount receives the collision count of the returned hash.
+	BACKGROUNDHTTPFILEHASH_API FString FindValidFilenameHashForURLNoLock(const FString& URL, const FString& RequestID, uint32* OutCollisionCount = nullptr) const;
 	// Same, for an identity the caller already derived with GetURLIdentityForTempFile (derived once per lookup; the collision
 	// loop and the ownership checks run under URLFileMappingsLock and must not re-derive or allocate per iteration).
-	BACKGROUNDHTTPFILEHASH_API FString FindValidFilenameHashForIdentityNoLock(FStringView URLIdentity, const FString& RequestID) const;
+	BACKGROUNDHTTPFILEHASH_API FString FindValidFilenameHashForIdentityNoLock(FStringView URLIdentity, const FString& RequestID, uint32* OutCollisionCount = nullptr) const;
+
+	// Raises HighestCollisionCount to the collision count a loaded mapping's filename was generated with, when it can be derived
+	void NoteCollisionCountOfLoadedMappingNoLock(const FURLTempFileMapping& Mapping);
 
 	// Creates a hashed Filename with a modifier for the given collision count.
 	static BACKGROUNDHTTPFILEHASH_API FString GenerateHashedFilenameForURLNoLock(FStringView URLIdentity, const FString& RequestID, uint32 CollisionCount);
@@ -145,6 +153,10 @@ private:
 
 	// Stores our FURLTempFileMapping mapped to a Hashed filename
 	TMap<FString, FURLTempFileMapping> URLFileMappings;
+
+	// Highest collision count of any mapping. Removing a mapping leaves later collision counts of its hash in place, so
+	// lookups keep probing past unused hashes up to this count.
+	uint32 HighestCollisionCount = 0;
 
 	// Access lock for URLFileMappings
 	mutable FRWLock URLFileMappingsLock;

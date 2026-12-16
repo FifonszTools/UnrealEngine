@@ -42,6 +42,16 @@ void FApplePlatformBackgroundHttpManager::Initialize(bool bClearPreExistingReque
 	FBackgroundHttpManagerImpl::Initialize(bClearPreExistingRequestsAtStartup);
 }
 
+BackgroundHttpFileHashHelperRef FApplePlatformBackgroundHttpManager::GetFileHashHelper()
+{
+	return FBackgroundURLSessionHandler::GetFileHashHelper();
+}
+
+const BackgroundHttpFileHashHelperRef FApplePlatformBackgroundHttpManager::GetFileHashHelper() const
+{
+	return FBackgroundURLSessionHandler::GetFileHashHelper();
+}
+
 void FApplePlatformBackgroundHttpManager::AddRequest(const FBackgroundHttpRequestPtr GenericRequest)
 {
 	FAppleBackgroundHttpRequestPtr Request = StaticCastSharedPtr<FApplePlatformBackgroundHttpRequest>(GenericRequest);
@@ -55,7 +65,9 @@ void FApplePlatformBackgroundHttpManager::AddRequest(const FBackgroundHttpReques
 		return;
 	}
 
-	const uint64 DownloadId = FBackgroundURLSessionHandler::CreateOrFindDownload(Request->GetURLList(), Request->GetNSURLSessionPriority(), GetFileHashHelper(), Request->GetExpectedResultSize(), Request->GetRequestID());
+	const FBackgroundHttpRange Range = Request->GetRange();
+	const uint64 ExpectedResultSize = Range.IsSet() ? Range.Size : Request->GetExpectedResultSize();
+	const uint64 DownloadId = FBackgroundURLSessionHandler::CreateOrFindDownload(Request->GetURLList(), Request->GetNSURLSessionPriority(), GetFileHashHelper(), ExpectedResultSize, Request->GetRequestID(), Range, Request->GetRequestFlags());
 	Request->SetInternalDownloadId(DownloadId);
 
 	// Should never happen in practice
@@ -103,12 +115,15 @@ void FApplePlatformBackgroundHttpManager::RequeueRequest(const FBackgroundHttpRe
 	Request->RotateURLList();
 
 	// Create a fresh download with rotated URLs — new DownloadId, fresh TaskData, fresh retry counts
+	const FBackgroundHttpRange Range = Request->GetRange();
 	const uint64 NewDownloadId = FBackgroundURLSessionHandler::CreateOrFindDownload(
 		Request->GetURLList(),
 		Request->GetNSURLSessionPriority(),
 		GetFileHashHelper(),
-		Request->GetExpectedResultSize(),
-		Request->GetRequestID());
+		Range.IsSet() ? Range.Size : Request->GetExpectedResultSize(),
+		Request->GetRequestID(),
+		Range,
+		Request->GetRequestFlags());
 	Request->SetInternalDownloadId(NewDownloadId);
 
 	if (NewDownloadId == FBackgroundURLSessionHandler::InvalidDownloadId)

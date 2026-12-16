@@ -33,6 +33,25 @@ public:
 	virtual void AddRequest(const FBackgroundHttpRequestPtr Request) = 0;
 
 	/**
+	 * Starts several requests at once. Same as calling ProcessRequest on each, but lets the platform write its
+	 * bookkeeping to disk once for the whole batch.
+	 *
+	 * @param Requests - the requests to start; none may be null
+	 */
+	virtual void AddRequests(TConstArrayView<FBackgroundHttpRequestPtr> Requests)
+	{
+		// A request can complete inside ProcessRequest, and its delegate may change the array behind Requests
+		const TArray<FBackgroundHttpRequestPtr> Batch(Requests);
+		for (const FBackgroundHttpRequestPtr& Request : Batch)
+		{
+			Request->ProcessRequest();
+		}
+	}
+
+	/** Whether this platform honours IBackgroundHttpRequest::SetRange. */
+	virtual bool IsRangeSupported() const { return false; }
+
+	/**
 	 * Removes a Background Http request instance from the manager
 	 * Presumably it is done being processed
 	 *

@@ -55,6 +55,9 @@ public class DownloadDescription
 	public int PreviousDownloadPercent = 0;
 	public long PreviousDownloadedBytes = 0;
 	public long TotalBytesNeeded = 0;
+	// Download only RangeSize bytes starting at RangeOffset of the remote file; RangeSize 0 means the whole file
+	public long RangeOffset = 0;
+	public long RangeSize = 0;
 	public long TotalDownloadedBytes = 0;
 	public DownloadProgressListener ProgressListener = null;
 
@@ -72,7 +75,7 @@ public class DownloadDescription
 	{
 	}
 
-	public DownloadDescription(String RequestID, String DestinationLocation, int MaxRetryCount, int IndividualURLRetryCount, int RequestPriority, int GroupID, String[] URLs, boolean bIsPaused, long TotalBytesNeeded)
+	public DownloadDescription(String RequestID, String DestinationLocation, int MaxRetryCount, int IndividualURLRetryCount, int RequestPriority, int GroupID, String[] URLs, boolean bIsPaused, long TotalBytesNeeded, long RangeOffset, long RangeSize)
 	{
 		this.RequestID = RequestID;
 		this.DestinationLocation = DestinationLocation;
@@ -83,6 +86,8 @@ public class DownloadDescription
 		this.URLs = URLs;
 		this.bIsPaused = bIsPaused;
 		this.TotalBytesNeeded = TotalBytesNeeded;
+		this.RangeOffset = RangeOffset;
+		this.RangeSize = RangeSize;
 	}
 	
 	public static ArrayList<DownloadDescription> BuildDescriptionArray()
@@ -257,6 +262,16 @@ public class DownloadDescription
 			{
 				ReturnedDescription.TotalBytesNeeded = jObject.optLong(TotalBytesNeededKey);
 			}
+
+			if (false == jObject.isNull(RangeOffsetKey))
+			{
+				ReturnedDescription.RangeOffset = jObject.optLong(RangeOffsetKey);
+			}
+
+			if (false == jObject.isNull(RangeSizeKey))
+			{
+				ReturnedDescription.RangeSize = jObject.optLong(RangeSizeKey);
+			}
 		}
 		catch( JSONException e )
 		{
@@ -289,6 +304,8 @@ public class DownloadDescription
 			JSONObj.put(GroupIDKey, GroupID);
 			JSONObj.put(bHasCompletedKey, bHasCompleted);
 			JSONObj.put(TotalBytesNeededKey, TotalBytesNeeded);
+			JSONObj.put(RangeOffsetKey, RangeOffset);
+			JSONObj.put(RangeSizeKey, RangeSize);
 		}
 		catch( JSONException e )
 		{
@@ -358,4 +375,6 @@ public class DownloadDescription
 	private static final String bHasCompletedKey = "bHasCompleted";
 	private static final String bIsPausedKey = "bIsPaused";
 	private static final String TotalBytesNeededKey = "TotalBytesNeeded";
+	private static final String RangeOffsetKey = "RangeOffset";
+	private static final String RangeSizeKey = "RangeSize";
 }

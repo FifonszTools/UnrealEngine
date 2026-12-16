@@ -33,7 +33,13 @@ public:
 	UE_API virtual void SetCellularPreference(int32 Value) override;
 	UE_API virtual void SetLimitedDataPreference(int32 Value) override;
 	virtual bool IsGenericImplementation() const override { return false; }
+	virtual bool IsRangeSupported() const override { return true; }
 	UE_API virtual bool Tick(float DeltaTime) override;
+
+protected:
+	// The session handler's, which records downloads that finish before the first request
+	virtual BackgroundHttpFileHashHelperRef GetFileHashHelper() override;
+	virtual const BackgroundHttpFileHashHelperRef GetFileHashHelper() const override;
 
 private:
 	TArray<FBackgroundHttpRequestPtr> PendingRemoveRequests;

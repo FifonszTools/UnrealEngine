@@ -38,6 +38,9 @@ namespace UE::Online::Download::Android
 
 			bool bIsPaused = false;
 
+			// Handed to the Java downloader and not cancelled or completed since
+			bool bSubmitted = false;
+
 			int64 DownloadedBytes = 0;
 			double DownloadStartTime = 0.0;
 #if !UE_BUILD_SHIPPING
@@ -54,6 +57,8 @@ namespace UE::Online::Download::Android
 		virtual void Shutdown() override;
 		
 		virtual void AddRequest(const FBackgroundHttpRequestPtr Request) override;
+		virtual void AddRequests(TConstArrayView<FBackgroundHttpRequestPtr> Requests) override;
+		virtual bool IsRangeSupported() const override { return true; }
 		virtual void RemoveRequest(const FBackgroundHttpRequestPtr Request) override;
 		virtual void RequeueRequest(const FBackgroundHttpRequestPtr Request) override;
 		virtual void GetActiveDownloadRequestIDs(TSet<FString>& OutActiveIDs) const override;
@@ -86,6 +91,10 @@ namespace UE::Online::Download::Android
 		
 	private:
 		void EnqueueRequest(FRequest& Request);
+		// Assigns the temp file and tracks the request; false if it completed instead
+		bool PrepareRequest(FRequest& Request);
+		// Hands a prepared request to the Java downloader, once its URL mapping is saved
+		void SubmitRequest(FRequest& Request);
 		void CancelRequest(FRequest& Request);
 		
 		void OnProgress(const FString& DestinationLocation, int64 TotalBytesWritten, int64 BytesWrittenSinceLastCall) const;
@@ -105,7 +114,10 @@ namespace UE::Online::Download::Android
 		TMap<FStringView, TSharedPtr<FRequest>> Requests;
 
 		BackgroundHttpFileHashHelperRef FileHashHelper;
-		
+
+		// Non-zero while AddRequests prepares a batch; cleanup then leaves saving the URL mappings to the batch
+		int32 BatchDepth = 0;
+
 		FAndroidPlatformBackgroundHttpManager::FAndroidBackgroundHTTPManagerDefaultLocalizedText AndroidBackgroundHTTPManagerDefaultLocalizedText;
 		
 		friend Jni::Download::FDownloadManager;

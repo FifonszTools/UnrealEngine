@@ -111,6 +111,7 @@ public class FetchManager
 						.SetTargetFile(new File(DownloadLocation))
 						.SetResumeIfPossible(true)
 						.SetTotalSize(DownloadDescription.TotalBytesNeeded)
+						.SetRange(DownloadDescription.RangeOffset, DownloadDescription.RangeSize)
 						.Build(),
 					new AsyncDownloadRequestListenerImpl(this, GlobalDownloadProgressListener, TargetLocation, DownloadLocation));
 				if (!bSuccess)
@@ -184,6 +185,7 @@ public class FetchManager
 						.SetTargetFile(new File(DownloadLocation))
 						.SetResumeIfPossible(true)
 						.SetTotalSize(DownloadDescription.TotalBytesNeeded)
+						.SetRange(DownloadDescription.RangeOffset, DownloadDescription.RangeSize)
 						.Build(),
 					new AsyncDownloadRequestListenerImpl(this, GlobalDownloadProgressListener, TargetLocation, DownloadLocation));
 				if (!bSuccess)

@@ -3,6 +3,8 @@
 #include "BackgroundHttpFileHashHelper.h"
 #include "BackgroundHttpFileHashPrivate.h"
 
+#include "Algo/AllOf.h"
+
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFile.h"
 
@@ -16,16 +18,31 @@
 
 DEFINE_LOG_CATEGORY(LogBackgroundHttpFileHash);
 
+namespace UE::BackgroundHttpFileHash::Private
+{
+	// Different request IDs can hash to the same temp filename, so a mapping that recorded its ID only belongs to that ID.
+	// Case-sensitive like the hash, so identities that differ in case never share a temp file after a collision.
+	static bool IsMappingFor(const FURLTempFileMapping& Mapping, FStringView URLIdentity, const FString& RequestID)
+	{
+		return (!Mapping.RequestID.IsSet() || Mapping.RequestID->Equals(RequestID, ESearchCase::CaseSensitive))
+			&& FBackgroundHttpFileHashHelper::GetURLIdentityForTempFile(Mapping.URL, RequestID).Equals(URLIdentity, ESearchCase::CaseSensitive);
+	}
+}
+
 FString FURLTempFileMapping::ToString() const
 {
 	// if changed make sure to update the format expected in InitFromString!
-	return FString::Printf(TEXT("-URL=%s -TempFilename=%s"), *URL, *TempFilename);
+	FString Result = FString::Printf(TEXT("-URL=%s -TempFilename=%s"), *URL, *TempFilename);
+	if (RequestID.IsSet())
+	{
+		// Last and quoted: readers that don't know the field stop before it, and IDs may contain separators
+		Result += FString::Printf(TEXT(" -RequestID=\"%s\""), **RequestID);
+	}
+	return Result;
 }
 
 bool FURLTempFileMapping::InitFromString(const FString& StringIn)
 {
-	FURLTempFileMapping ReturnedMapping;
-
 	FString URLIn;
 	FString TempFilenameIn;
 
@@ -37,6 +54,16 @@ bool FURLTempFileMapping::InitFromString(const FString& StringIn)
 	{
 		URL = URLIn;
 		TempFilename = TempFilenameIn;
+
+		FString RequestIDIn;
+		if (FParse::Value(*StringIn, TEXT("-RequestID="), RequestIDIn))
+		{
+			RequestID = MoveTemp(RequestIDIn);
+		}
+		else
+		{
+			RequestID.Reset();
+		}
 	}
 
 	return bDidSuccessfullyParse;
@@ -165,6 +192,8 @@ bool FBackgroundHttpFileHashHelper::InitFromStringNoLock(const FString& StringIn
 				// This isn't saved separately as its just always the TempFilename
 				FString HashForMap = NewMapping.TempFilename;
 
+				NoteCollisionCountOfLoadedMappingNoLock(NewMapping);
+
 				// Actually add an entry for the URLFileMapping
 				URLFileMappings.Add(HashForMap, MoveTemp(NewMapping));
 			}
@@ -208,7 +237,7 @@ const FString* FBackgroundHttpFileHashHelper::FindTempFilenameMappingForURL(cons
 	return nullptr;
 }
 
-const FString& FBackgroundHttpFileHashHelper::FindOrAddTempFilenameMappingForURL(const FString& URL, const FString& RequestID)
+FString FBackgroundHttpFileHashHelper::FindOrAddTempFilenameMappingForURL(const FString& URL, const FString& RequestID)
 {
 	FWriteScopeLock _(URLFileMappingsLock);
 
@@ -219,11 +248,14 @@ const FString& FBackgroundHttpFileHashHelper::FindOrAddTempFilenameMappingForURL
 	}
 
 	// Didn't find a valid old one, so lets add it
-	FString Hash = FindValidFilenameHashForURLNoLock(URL, RequestID);
+	uint32 CollisionCount = 0;
+	FString Hash = FindValidFilenameHashForURLNoLock(URL, RequestID, &CollisionCount);
+	HighestCollisionCount = FMath::Max(HighestCollisionCount, CollisionCount);
 	FURLTempFileMapping& NewMapping = URLFileMappings.FindOrAdd(Hash);
 	NewMapping.URL = URL;
 	NewMapping.TempFilename = Hash;
-	
+	NewMapping.RequestID = RequestID;
+
 	bIsDirty = true;
 	return NewMapping.TempFilename;
 }
@@ -270,7 +302,7 @@ const FURLTempFileMapping* FBackgroundHttpFileHashHelper::FindMappingForURLNoLoc
 		//Sanity check that these things match, shouldn't be required as we should always find a valid hash from FindValidFilenameHashForIdentity.
 		//Compared by temp-file identity (host stripped when a RequestID names the resource): a mapping made for the same content on
 		//another CDN root is this URL's mapping. View comparison - no allocation under the lock.
-		if (ensureAlwaysMsgf(GetURLIdentityForTempFile(FoundMapping->URL, RequestID).Equals(Identity, ESearchCase::IgnoreCase), TEXT("Unexpected result from FindValidFilenameHashForIdentity! Did not match the existing URL! Found:%s , Expected:%s!"), *URL, *(FoundMapping->URL)))
+		if (ensureAlwaysMsgf(UE::BackgroundHttpFileHash::Private::IsMappingFor(*FoundMapping, Identity, RequestID), TEXT("Unexpected result from FindValidFilenameHashForIdentity! Did not match the existing URL! Found:%s , Expected:%s!"), *URL, *(FoundMapping->URL)))
 		{
 			return FoundMapping;
 		}
@@ -279,57 +311,63 @@ const FURLTempFileMapping* FBackgroundHttpFileHashHelper::FindMappingForURLNoLoc
 	return nullptr;
 }
 
-FString FBackgroundHttpFileHashHelper::FindValidFilenameHashForURLNoLock(const FString& URL, const FString& RequestID) const
+FString FBackgroundHttpFileHashHelper::FindValidFilenameHashForURLNoLock(const FString& URL, const FString& RequestID, uint32* OutCollisionCount) const
 {
-	return FindValidFilenameHashForIdentityNoLock(GetURLIdentityForTempFile(URL, RequestID), RequestID);
+	return FindValidFilenameHashForIdentityNoLock(GetURLIdentityForTempFile(URL, RequestID), RequestID, OutCollisionCount);
 }
 
-FString FBackgroundHttpFileHashHelper::FindValidFilenameHashForIdentityNoLock(FStringView URLIdentity, const FString& RequestID) const
+FString FBackgroundHttpFileHashHelper::FindValidFilenameHashForIdentityNoLock(FStringView URLIdentity, const FString& RequestID, uint32* OutCollisionCount) const
 {
 	FString HashToReturn;
+	uint32 CollisionCountToReturn = 0;
+	FString FirstUnusedHash;
+	uint32 FirstUnusedCollisionCount = 0;
 
-	// Using a simple counter here that we should never hit in practice, but want to protect against
-	// and infinite loop in the case of a logic error here
+	// Guards against an infinite loop on a logic error; never reached in practice
 	const uint32 MaxCollisionsToTry = 200;
-	uint32 CollisionCount = 0;
 
-	// Put a simple counter here that we should NEVER hit, but wanted to protect against an infinite loop
-	// in case there is a serious logic error here
-	while (CollisionCount < MaxCollisionsToTry)
+	for (uint32 CollisionCount = 0; CollisionCount < MaxCollisionsToTry; ++CollisionCount)
 	{
-		const FString Hash = GenerateHashedFilenameForURLNoLock(URLIdentity, RequestID, CollisionCount);
-		const FURLTempFileMapping* FoundMapping = URLFileMappings.Find(Hash);
-		const bool bFoundValidMapping = (nullptr != FoundMapping);
-
-		// Data already in our mapping
-		if (bFoundValidMapping)
+		// Past the highest collision count in use nothing further can be ours
+		if (!FirstUnusedHash.IsEmpty() && CollisionCount > HighestCollisionCount)
 		{
-			// Existing entry was ours so use it (same identity - the host may differ, see GetURLIdentityForTempFile). View comparison: one
-			// scan of the stored URL, no allocation - this loop runs under URLFileMappingsLock.
-			if (GetURLIdentityForTempFile(FoundMapping->URL, RequestID).Equals(URLIdentity, ESearchCase::IgnoreCase))
-			{
-				UE_LOGF(LogBackgroundHttpFileHash, VeryVerbose, "Found valid existing URL Temp File Mapping for %.*ls and %ls at %ls", URLIdentity.Len(), URLIdentity.GetData(), *RequestID, *Hash);
-				
-				HashToReturn = Hash;
-				break;
-			}
-			// The existing entry was not ours, we have a collision and need to move on
-			else
-			{
-				UE_LOGF(LogBackgroundHttpFileHash, Log, "Collision for URL Mapping for %.*ls and %ls with %ls with hash %ls", URLIdentity.Len(), URLIdentity.GetData(), *RequestID, *(FoundMapping->URL), *Hash);
-			}
-		}
-		// Data not in our mapping, so its definitely safe to use for this URL
-		else
-		{
-			UE_LOGF(LogBackgroundHttpFileHash, Verbose, "Found valid unused URL Temp File Mapping for %.*ls and %ls at %ls", URLIdentity.Len(), URLIdentity.GetData(), *RequestID, *Hash);
-			HashToReturn = Hash;
-
-			// No need to keep searching as we found a valid result
 			break;
 		}
 
-		++CollisionCount;
+		FString Hash = GenerateHashedFilenameForURLNoLock(URLIdentity, RequestID, CollisionCount);
+		const FURLTempFileMapping* FoundMapping = URLFileMappings.Find(Hash);
+		if (FoundMapping == nullptr)
+		{
+			if (FirstUnusedHash.IsEmpty())
+			{
+				FirstUnusedHash = MoveTemp(Hash);
+				FirstUnusedCollisionCount = CollisionCount;
+			}
+		}
+		// Same request ID and identity; the host may differ, see GetURLIdentityForTempFile
+		else if (UE::BackgroundHttpFileHash::Private::IsMappingFor(*FoundMapping, URLIdentity, RequestID))
+		{
+			UE_LOGF(LogBackgroundHttpFileHash, VeryVerbose, "Found valid existing URL Temp File Mapping for %.*ls and %ls at %ls", URLIdentity.Len(), URLIdentity.GetData(), *RequestID, *Hash);
+			HashToReturn = MoveTemp(Hash);
+			CollisionCountToReturn = CollisionCount;
+			break;
+		}
+		else
+		{
+			UE_LOGF(LogBackgroundHttpFileHash, Log, "Collision for URL Mapping for %.*ls and %ls with %ls with hash %ls", URLIdentity.Len(), URLIdentity.GetData(), *RequestID, *(FoundMapping->URL), *Hash);
+		}
+	}
+
+	if (HashToReturn.IsEmpty() && !FirstUnusedHash.IsEmpty())
+	{
+		UE_LOGF(LogBackgroundHttpFileHash, Verbose, "Found valid unused URL Temp File Mapping for %.*ls and %ls at %ls", URLIdentity.Len(), URLIdentity.GetData(), *RequestID, *FirstUnusedHash);
+		HashToReturn = MoveTemp(FirstUnusedHash);
+		CollisionCountToReturn = FirstUnusedCollisionCount;
+	}
+
+	if (OutCollisionCount != nullptr)
+	{
+		*OutCollisionCount = CollisionCountToReturn;
 	}
 
 	// If we didn't manage to find a valid hash above, fallback to our sanitized URL
@@ -380,6 +418,28 @@ FString FBackgroundHttpFileHashHelper::GenerateHashedFilenameForURLNoLock(FStrin
 	const TArray<TCHAR, FString::AllocatorType>& UnderlyingCharData = CompleteString.GetCharArray();
 	const uint32 Hash = CityHash32(reinterpret_cast<const char*>(UnderlyingCharData.GetData()), (UnderlyingCharData.Num() * sizeof(TCHAR)));
 	return FPaths::MakeValidFileName(FString::Printf(TEXT("%d%d"), Hash, CollisionCount));
+}
+
+void FBackgroundHttpFileHashHelper::NoteCollisionCountOfLoadedMappingNoLock(const FURLTempFileMapping& Mapping)
+{
+	const FString RequestID = Mapping.RequestID.Get(FString());
+	const FStringView Identity = GetURLIdentityForTempFile(Mapping.URL, RequestID);
+
+	// The filename is the hash followed by the collision count, so the count-0 name minus its trailing '0' is the prefix
+	const FString Prefix = GenerateHashedFilenameForURLNoLock(Identity, RequestID, 0).LeftChop(1);
+	if (!Mapping.TempFilename.StartsWith(Prefix, ESearchCase::CaseSensitive))
+	{
+		return;
+	}
+
+	const FStringView CountText = FStringView(Mapping.TempFilename).RightChop(Prefix.Len());
+	if (CountText.IsEmpty() || !Algo::AllOf(CountText, [](TCHAR Char) { return FChar::IsDigit(Char); }))
+	{
+		return;
+	}
+
+	const uint64 CollisionCount = FCString::Strtoui64(CountText.GetData(), nullptr, 10);
+	HighestCollisionCount = static_cast<uint32>(FMath::Max<uint64>(HighestCollisionCount, FMath::Min<uint64>(CollisionCount, MAX_uint32)));
 }
 
 void FBackgroundHttpFileHashHelper::DeleteURLMappingsWithoutTempFiles()
