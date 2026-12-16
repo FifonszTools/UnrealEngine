@@ -16,6 +16,9 @@
 #include "ObjectTools.h"
 #include "LandscapeEdit.h"
 #include "LandscapeComponent.h"
+#include "LandscapeDataAccess.h"
+#include "LandscapeHeightfieldCollisionComponent.h"
+#include "LandscapeInfo.h"
 #include "LandscapeRender.h"
 #include "PropertyEditorModule.h"
 #include "InstancedFoliageActor.h"
@@ -701,7 +704,6 @@ public:
 
 							// Let the component be known to the ULandscapeInfo. This needs to be done before restoring the edit layers data via FLandscapeHeightCache 
 							LandscapeInfo->XYtoComponentMap.Add(FIntPoint(ComponentIndexX, ComponentIndexY), LandscapeComponent);
-							LandscapeInfo->XYtoAddCollisionMap.Remove(FIntPoint(ComponentIndexX, ComponentIndexY));
 
 							// First create the component's final heightmap, it's needed for AddDefaultLayerData... 
 							TArray<FColor> HeightData;
@@ -767,6 +769,12 @@ public:
 	}
 };
 
+/** The quad a new component would occupy, in world space, with corner heights extrapolated from the neighboring components */
+struct FLandscapeAddCollision
+{
+	FVector Corners[4] = { FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector };
+};
+
 class FLandscapeToolAddComponent : public FLandscapeToolBase<FLandscapeToolStrokeAddComponent>
 {
 	using Super = FLandscapeToolBase<FLandscapeToolStrokeAddComponent>;
@@ -808,10 +816,6 @@ public:
 	{
 		Super::EnterTool();
 		AddCollision.Reset();
-		if(ULandscapeInfo* LandscapeInfo = EdMode->CurrentToolTarget.LandscapeInfo.Get())
-		{
-			LandscapeInfo->UpdateAllAddCollisions(); // Todo - as this is only used by this tool, move it into this tool?
-		}
 	}
 
 	virtual void ExitTool() override
@@ -850,29 +854,14 @@ public:
 		}
 
 		AddCollision.Reset();
-
+		const FTransform LandscapeToWorld = Proxy->LandscapeActorToWorld();
 		FVector IntersectPoint;
-		// Need to optimize collision for AddLandscapeComponent...?
-		for (auto& XYToAddCollisionPair : LandscapeInfo->XYtoAddCollisionMap)
+		const bool bHit = HitTraceCellsUnderRay(*LandscapeInfo, LandscapeToWorld, TraceStart, TraceEnd, IntersectPoint);
+		if (bHit)
 		{
-			FLandscapeAddCollision& CurrentAddCollision = XYToAddCollisionPair.Value;
-			// Triangle 1
-			if(RayIntersectTriangle(TraceStart, TraceEnd, CurrentAddCollision.Corners[0], CurrentAddCollision.Corners[3], CurrentAddCollision.Corners[1], IntersectPoint))
-			{
-				AddCollision = CurrentAddCollision;
-				OutHitLocation = Proxy->LandscapeActorToWorld().InverseTransformPosition(IntersectPoint);
-				return true;
-			}
-			// Triangle 2
-			if(RayIntersectTriangle(TraceStart, TraceEnd, CurrentAddCollision.Corners[0], CurrentAddCollision.Corners[2], CurrentAddCollision.Corners[3], IntersectPoint))
-			{
-				AddCollision = CurrentAddCollision;
-				OutHitLocation = Proxy->LandscapeActorToWorld().InverseTransformPosition(IntersectPoint);
-				return true;
-			}
+			OutHitLocation = LandscapeToWorld.InverseTransformPosition(IntersectPoint);
 		}
-		
-		return false;
+		return bHit;
 	}
 
 	virtual int32 GetToolActionResolutionDelta() const override
@@ -939,6 +928,298 @@ private:
 		return false;
 	}
 
+	/** Tests the ray against the two triangles of a quad. OutIntersectPoint is only valid when it returns true */
+	bool RayIntersectAddCollision(const FVector& Start, const FVector& End, const FLandscapeAddCollision& InAddCollision, FVector& OutIntersectPoint)
+	{
+		return RayIntersectTriangle(Start, End, InAddCollision.Corners[0], InAddCollision.Corners[3], InAddCollision.Corners[1], OutIntersectPoint)
+			|| RayIntersectTriangle(Start, End, InAddCollision.Corners[0], InAddCollision.Corners[2], InAddCollision.Corners[3], OutIntersectPoint);
+	}
+
+	/**
+	 * Walks the component cells the ray passes over, in order along the ray, and tests the quad of each one a component can be added in.
+	 * Returns the nearest quad hit. Nothing is cached, so there is nothing to keep up to date when the landscape changes
+	 */
+	bool HitTraceCellsUnderRay(const ULandscapeInfo& LandscapeInfo, const FTransform& LandscapeToWorld, const FVector& TraceStart, const FVector& TraceEnd,
+		FVector& OutIntersectPoint)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FLandscapeToolAddComponent::HitTraceCellsUnderRay);
+
+		FIntRect ComponentBounds;
+		if (!LandscapeInfo.GetLandscapeXYComponentBounds(ComponentBounds)
+			|| (ComponentBounds.Min.X > ComponentBounds.Max.X) || (ComponentBounds.Min.Y > ComponentBounds.Max.Y))
+		{
+			return false;
+		}
+		// A component can only be added next to an existing one : the cells to consider are the ones of the bounds (inclusive) and one more all around
+		const FIntPoint MinCell = ComponentBounds.Min - FIntPoint(1, 1);
+		const FIntPoint MaxCell = ComponentBounds.Max + FIntPoint(1, 1);
+
+		// The ray, projected on the landscape's XY plane, in cell units
+		const double CellSize = static_cast<double>(LandscapeInfo.ComponentSizeQuads);
+		const FVector2D Start = FVector2D(LandscapeToWorld.InverseTransformPosition(TraceStart)) / CellSize;
+		const FVector2D End = FVector2D(LandscapeToWorld.InverseTransformPosition(TraceEnd)) / CellSize;
+		const FVector2D Delta = End - Start;
+		// A ray that is vertical in landscape space moves along neither axis and only passes over one cell
+		const bool bIsParallel[2] = { FMath::IsNearlyZero(Delta.X, UE_DOUBLE_SMALL_NUMBER), FMath::IsNearlyZero(Delta.Y, UE_DOUBLE_SMALL_NUMBER) };
+
+		// Clip the ray to the cells to consider : it goes from Start + AlphaMin * Delta to Start + AlphaMax * Delta inside them.
+		// Alpha is the position along the ray : 0 at TraceStart, 1 at TraceEnd
+		double AlphaMin = 0.0;
+		double AlphaMax = 1.0;
+		for (int32 Axis = 0; Axis < 2; ++Axis)
+		{
+			const double BoundsMin = static_cast<double>(MinCell[Axis]);
+			const double BoundsMax = static_cast<double>(MaxCell[Axis]) + 1.0;
+			if (bIsParallel[Axis])
+			{
+				if ((Start[Axis] < BoundsMin) || (Start[Axis] > BoundsMax))
+				{
+					return false;
+				}
+			}
+			else
+			{
+				const double Alpha1 = (BoundsMin - Start[Axis]) / Delta[Axis];
+				const double Alpha2 = (BoundsMax - Start[Axis]) / Delta[Axis];
+				AlphaMin = FMath::Max(AlphaMin, FMath::Min(Alpha1, Alpha2));
+				AlphaMax = FMath::Min(AlphaMax, FMath::Max(Alpha1, Alpha2));
+			}
+		}
+		if (AlphaMin > AlphaMax)
+		{
+			return false;
+		}
+
+		// Walk the cells from the one the ray enters the bounds in (2D DDA), stepping each time to the next cell boundary the ray crosses
+		const FVector2D EntryPoint = Start + Delta * AlphaMin;
+		FIntPoint Cell(
+			FMath::Clamp(FMath::FloorToInt32(EntryPoint.X), MinCell.X, MaxCell.X),
+			FMath::Clamp(FMath::FloorToInt32(EntryPoint.Y), MinCell.Y, MaxCell.Y));
+		const FIntPoint Step(
+			bIsParallel[0] ? 0 : ((Delta.X > 0.0) ? 1 : -1),
+			bIsParallel[1] ? 0 : ((Delta.Y > 0.0) ? 1 : -1));
+		// The alpha at which the ray leaves the current cell along an axis
+		auto GetExitAlpha = [&Start, &Delta, &Step, &bIsParallel](const FIntPoint& InCell, int32 InAxis)
+		{
+			return bIsParallel[InAxis]
+				? TNumericLimits<double>::Max()
+				: (static_cast<double>(InCell[InAxis] + ((Step[InAxis] > 0) ? 1 : 0)) - Start[InAxis]) / Delta[InAxis];
+		};
+
+		while ((Cell.X >= MinCell.X) && (Cell.X <= MaxCell.X) && (Cell.Y >= MinCell.Y) && (Cell.Y <= MaxCell.Y))
+		{
+			if (CanAddComponentAt(LandscapeInfo, Cell))
+			{
+				const FLandscapeAddCollision CellAddCollision = ComputeAddCollision(LandscapeInfo, LandscapeToWorld, Cell);
+				if (RayIntersectAddCollision(TraceStart, TraceEnd, CellAddCollision, OutIntersectPoint))
+				{
+					AddCollision = CellAddCollision;
+					return true;
+				}
+			}
+
+			const double ExitAlphaX = GetExitAlpha(Cell, 0);
+			const double ExitAlphaY = GetExitAlpha(Cell, 1);
+			if (FMath::Min(ExitAlphaX, ExitAlphaY) > AlphaMax)
+			{
+				break;
+			}
+			if (ExitAlphaX <= ExitAlphaY)
+			{
+				Cell.X += Step.X;
+			}
+			else
+			{
+				Cell.Y += Step.Y;
+			}
+		}
+		return false;
+	}
+
+	/** @return whether the tool can add a component in the cell at LandscapeKey : it has no component with collision, and it has a component next to it */
+	static bool CanAddComponentAt(const ULandscapeInfo& LandscapeInfo, const FIntPoint& LandscapeKey)
+	{
+		// ComputeAddCollision() treats a null CollisionComponent as an empty hole
+		const ULandscapeComponent* Component = LandscapeInfo.XYtoComponentMap.FindRef(LandscapeKey);
+		if ((Component != nullptr) && (Component->GetCollisionComponent() != nullptr))
+		{
+			return false;
+		}
+
+		for (int32 OffsetY = -1; OffsetY <= 1; ++OffsetY)
+		{
+			for (int32 OffsetX = -1; OffsetX <= 1; ++OffsetX)
+			{
+				if (((OffsetX != 0) || (OffsetY != 0)) && (LandscapeInfo.XYtoComponentMap.FindRef(LandscapeKey + FIntPoint(OffsetX, OffsetY)) != nullptr))
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** @return the quad of the empty cell at LandscapeKey, in world space, with corner heights extrapolated from the collision heights of its neighbors */
+	static FLandscapeAddCollision ComputeAddCollision(const ULandscapeInfo& LandscapeInfo, const FTransform& LandscapeToWorld, const FIntPoint& LandscapeKey)
+	{
+		FLandscapeAddCollision NewAddCollision;
+
+		// 8 Neighbors...
+		// 0 1 2
+		// 3   4
+		// 5 6 7
+		FIntPoint NeighborsKeys[8] =
+		{
+			LandscapeKey + FIntPoint(-1, -1),
+			LandscapeKey + FIntPoint(+0, -1),
+			LandscapeKey + FIntPoint(+1, -1),
+			LandscapeKey + FIntPoint(-1, +0),
+			LandscapeKey + FIntPoint(+1, +0),
+			LandscapeKey + FIntPoint(-1, +1),
+			LandscapeKey + FIntPoint(+0, +1),
+			LandscapeKey + FIntPoint(+1, +1)
+		};
+
+		// Todo: Use data accessor not collision
+
+		ULandscapeHeightfieldCollisionComponent* NeighborCollisions[8];
+		// Search for Neighbors...
+		for (int32 i = 0; i < 8; ++i)
+		{
+			ULandscapeComponent* Comp = LandscapeInfo.XYtoComponentMap.FindRef(NeighborsKeys[i]);
+			if (Comp)
+			{
+				ULandscapeHeightfieldCollisionComponent* NeighborCollision = Comp->GetCollisionComponent();
+				// Skip cooked because CollisionHeightData not saved during cook
+				if (NeighborCollision && !NeighborCollision->GetOutermost()->bIsCookedForEditor)
+				{
+					NeighborCollisions[i] = NeighborCollision;
+				}
+				else
+				{
+					NeighborCollisions[i] = nullptr;
+				}
+			}
+			else
+			{
+				NeighborCollisions[i] = nullptr;
+			}
+		}
+
+		uint8 CornerSet = 0;
+		uint16 HeightCorner[4];
+
+		// Corner Cases...
+		if (NeighborCollisions[0])
+		{
+			if (uint16* Heights = (uint16*)NeighborCollisions[0]->CollisionHeightData.Lock(LOCK_READ_ONLY))
+			{
+				int32 CollisionSizeVerts = NeighborCollisions[0]->CollisionSizeQuads + 1;
+				HeightCorner[0] = Heights[CollisionSizeVerts - 1 + (CollisionSizeVerts - 1)*CollisionSizeVerts];
+				CornerSet |= 1;
+			}
+			NeighborCollisions[0]->CollisionHeightData.Unlock();
+		}
+		if (NeighborCollisions[2])
+		{
+			if (uint16* Heights = (uint16*)NeighborCollisions[2]->CollisionHeightData.Lock(LOCK_READ_ONLY))
+			{
+				int32 CollisionSizeVerts = NeighborCollisions[2]->CollisionSizeQuads + 1;
+				HeightCorner[1] = Heights[(CollisionSizeVerts - 1)*CollisionSizeVerts];
+				CornerSet |= 1 << 1;
+			}
+			NeighborCollisions[2]->CollisionHeightData.Unlock();
+		}
+		if (NeighborCollisions[5])
+		{
+			if (uint16* Heights = (uint16*)NeighborCollisions[5]->CollisionHeightData.Lock(LOCK_READ_ONLY))
+			{
+				int32 CollisionSizeVerts = NeighborCollisions[5]->CollisionSizeQuads + 1;
+				HeightCorner[2] = Heights[(CollisionSizeVerts - 1)];
+				CornerSet |= 1 << 2;
+			}
+			NeighborCollisions[5]->CollisionHeightData.Unlock();
+		}
+		if (NeighborCollisions[7])
+		{
+			if (uint16* Heights = (uint16*)NeighborCollisions[7]->CollisionHeightData.Lock(LOCK_READ_ONLY))
+			{
+				int32 CollisionSizeVerts = NeighborCollisions[7]->CollisionSizeQuads + 1;
+				HeightCorner[3] = Heights[0];
+				CornerSet |= 1 << 3;
+			}
+			NeighborCollisions[7]->CollisionHeightData.Unlock();
+		}
+
+		// Other cases...
+		if (NeighborCollisions[1])
+		{
+			if (uint16* Heights = (uint16*)NeighborCollisions[1]->CollisionHeightData.Lock(LOCK_READ_ONLY))
+			{
+				int32 CollisionSizeVerts = NeighborCollisions[1]->CollisionSizeQuads + 1;
+				HeightCorner[0] = Heights[(CollisionSizeVerts - 1)*CollisionSizeVerts];
+				CornerSet |= 1;
+				HeightCorner[1] = Heights[CollisionSizeVerts - 1 + (CollisionSizeVerts - 1)*CollisionSizeVerts];
+				CornerSet |= 1 << 1;
+			}
+			NeighborCollisions[1]->CollisionHeightData.Unlock();
+		}
+		if (NeighborCollisions[3])
+		{
+			if (uint16* Heights = (uint16*)NeighborCollisions[3]->CollisionHeightData.Lock(LOCK_READ_ONLY))
+			{
+				int32 CollisionSizeVerts = NeighborCollisions[3]->CollisionSizeQuads + 1;
+				HeightCorner[0] = Heights[(CollisionSizeVerts - 1)];
+				CornerSet |= 1;
+				HeightCorner[2] = Heights[CollisionSizeVerts - 1 + (CollisionSizeVerts - 1)*CollisionSizeVerts];
+				CornerSet |= 1 << 2;
+			}
+			NeighborCollisions[3]->CollisionHeightData.Unlock();
+		}
+		if (NeighborCollisions[4])
+		{
+			if (uint16* Heights = (uint16*)NeighborCollisions[4]->CollisionHeightData.Lock(LOCK_READ_ONLY))
+			{
+				int32 CollisionSizeVerts = NeighborCollisions[4]->CollisionSizeQuads + 1;
+				HeightCorner[1] = Heights[0];
+				CornerSet |= 1 << 1;
+				HeightCorner[3] = Heights[(CollisionSizeVerts - 1)*CollisionSizeVerts];
+				CornerSet |= 1 << 3;
+			}
+			NeighborCollisions[4]->CollisionHeightData.Unlock();
+		}
+		if (NeighborCollisions[6])
+		{
+			if (uint16* Heights = (uint16*)NeighborCollisions[6]->CollisionHeightData.Lock(LOCK_READ_ONLY))
+			{
+				int32 CollisionSizeVerts = NeighborCollisions[6]->CollisionSizeQuads + 1;
+				HeightCorner[2] = Heights[0];
+				CornerSet |= 1 << 2;
+				HeightCorner[3] = Heights[(CollisionSizeVerts - 1)];
+				CornerSet |= 1 << 3;
+			}
+			NeighborCollisions[6]->CollisionHeightData.Unlock();
+		}
+
+		// Fill unset values
+		// First iteration only for valid values distance 1 propagation
+		// Second iteration fills left ones...
+		FillCornerValues(CornerSet, HeightCorner);
+		//check(CornerSet == 15);
+
+		const int32 ComponentSizeQuads = LandscapeInfo.ComponentSizeQuads;
+		FIntPoint SectionBase = LandscapeKey * ComponentSizeQuads;
+
+		// Transform Height to Vectors...
+		const FTransform& LtoW = LandscapeToWorld;
+		NewAddCollision.Corners[0] = LtoW.TransformPosition(FVector(SectionBase.X                     , SectionBase.Y                     , LandscapeDataAccess::GetLocalHeight(HeightCorner[0])));
+		NewAddCollision.Corners[1] = LtoW.TransformPosition(FVector(SectionBase.X + ComponentSizeQuads, SectionBase.Y                     , LandscapeDataAccess::GetLocalHeight(HeightCorner[1])));
+		NewAddCollision.Corners[2] = LtoW.TransformPosition(FVector(SectionBase.X                     , SectionBase.Y + ComponentSizeQuads, LandscapeDataAccess::GetLocalHeight(HeightCorner[2])));
+		NewAddCollision.Corners[3] = LtoW.TransformPosition(FVector(SectionBase.X + ComponentSizeQuads, SectionBase.Y + ComponentSizeQuads, LandscapeDataAccess::GetLocalHeight(HeightCorner[3])));
+		return NewAddCollision;
+	}
+
+	/** The quad hit by the last trace, if any */
 	TOptional<FLandscapeAddCollision> AddCollision;
 	bool bIsToolActionResolutionCompliant;
 };

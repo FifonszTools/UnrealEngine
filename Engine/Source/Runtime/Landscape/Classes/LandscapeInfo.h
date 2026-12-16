@@ -36,19 +36,6 @@ class FModulateAlpha;
 struct FLandscapeEditorLayerSettings;
 struct FLandscapeTargetLayerSettings;
 
-/** Structure storing Collision for LandscapeComponent Add */
-#if WITH_EDITORONLY_DATA
-struct FLandscapeAddCollision
-{
-	FVector Corners[4];
-
-	FLandscapeAddCollision()
-	{
-		Corners[0] = Corners[1] = Corners[2] = Corners[3] = FVector::ZeroVector;
-	}
-};
-#endif // WITH_EDITORONLY_DATA
-
 
 #if WITH_EDITOR
 struct FLandscapeDirtyOnlyInModeScope
@@ -196,12 +183,6 @@ public:
     /** Map of the offsets (in component space) to the collision components. Should always be valid. */
 	TMap<FIntPoint, ULandscapeHeightfieldCollisionComponent*> XYtoCollisionComponentMap;
 
-#if WITH_EDITORONLY_DATA
-	/** Lookup map used by the "add component" tool. Only available near valid LandscapeComponents.
-	    only for use by the "add component" tool. Todo - move into the tool? */
-	TMap<FIntPoint, FLandscapeAddCollision> XYtoAddCollisionMap;
-#endif // WITH_EDITORONLY_DATA
-
 private:
 #if WITH_EDITORONLY_DATA
 	// SORTED list of all actors implementing the spline interface that are registered with this landscape info
@@ -278,10 +259,6 @@ public:
 	LANDSCAPE_API TSet<ULandscapeComponent*> GetSelectedRegionComponents() const;
 	LANDSCAPE_API void UpdateSelectedComponents(TSet<ULandscapeComponent*>& NewComponents, bool bIsComponentwise = true);
 	LANDSCAPE_API void ClearSelectedRegion(bool bIsComponentwise = true);
-
-	// only for use by the "add component" tool. Todo - move into the tool?
-	LANDSCAPE_API void UpdateAllAddCollisions();
-	LANDSCAPE_API void UpdateAddCollision(FIntPoint LandscapeKey);
 
 	// Returns nullptr if there are no corresponding layer settings
 	LANDSCAPE_API const FLandscapeTargetLayerSettings* GetTargetLayerSettingsPtr(const ULandscapeLayerInfoObject* LayerInfo) const;
@@ -452,7 +429,7 @@ public:
 	 *  @param	Proxy		Landscape actor to register
 	 *  @param  bMapCheck	Whether to warn about landscape errors
 	 */
-	LANDSCAPE_API void RegisterActor(ALandscapeProxy* Proxy, bool bMapCheck = false, bool bUpdateAllAddCollisions = true);
+	LANDSCAPE_API void RegisterActor(ALandscapeProxy* Proxy, bool bMapCheck = false);
 
 	/** Deassociates passed actor with this info object*/
 	LANDSCAPE_API void UnregisterActor(ALandscapeProxy* Proxy);

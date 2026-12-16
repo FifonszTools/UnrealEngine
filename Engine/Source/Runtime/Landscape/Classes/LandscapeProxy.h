@@ -1293,7 +1293,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	virtual void PostLoad() override;
 
 	/** Creates the LandscapeInfo if necessary, then registers this proxy with it */
-	LANDSCAPE_API ULandscapeInfo* CreateLandscapeInfo(bool bMapCheck = false, bool bUpdateAllAddCollisions = true);
+	LANDSCAPE_API ULandscapeInfo* CreateLandscapeInfo(bool bMapCheck = false);
 	virtual LANDSCAPE_API ULandscapeInfo* GetLandscapeInfo() const override;
 
 	/** Get the LandcapeActor-to-world transform with respect to landscape section offset*/

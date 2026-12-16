@@ -1117,7 +1117,6 @@ void FLandscapeEditorDetailCustomization_NewLandscape::AddComponents(ULandscapeI
 		LandscapeComponent->UpdateMaterialInstances();
 
 		InLandscapeInfo->XYtoComponentMap.Add(ComponentCoordinate, LandscapeComponent);
-		InLandscapeInfo->XYtoAddCollisionMap.Remove(ComponentCoordinate);
 	}
 
 	// Need to register to use general height data update

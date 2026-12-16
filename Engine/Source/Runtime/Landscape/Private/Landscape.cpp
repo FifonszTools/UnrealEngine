@@ -1987,10 +1987,10 @@ void ALandscape::MarkAllLandscapeRenderStateDirty()
 	}
 }
 
-ULandscapeInfo* ALandscapeProxy::CreateLandscapeInfo(bool bMapCheck, bool bUpdateAllAddCollisions)
+ULandscapeInfo* ALandscapeProxy::CreateLandscapeInfo(bool bMapCheck)
 {
 	ULandscapeInfo* LandscapeInfo = ULandscapeInfo::FindOrCreate(GetWorld(), LandscapeGuid);
-	LandscapeInfo->RegisterActor(this, bMapCheck, bUpdateAllAddCollisions);
+	LandscapeInfo->RegisterActor(this, bMapCheck);
 	return LandscapeInfo;
 }
 
@@ -3426,13 +3426,6 @@ FArchive& operator<<(FArchive& Ar, FWeightmapLayerAllocationInfo& U)
 	return Ar << U.LayerInfo << U.WeightmapTextureChannel << U.WeightmapTextureIndex;
 }
 
-#if WITH_EDITORONLY_DATA
-FArchive& operator<<(FArchive& Ar, FLandscapeAddCollision& U)
-{
-	return Ar << U.Corners[0] << U.Corners[1] << U.Corners[2] << U.Corners[3];
-}
-#endif // WITH_EDITORONLY_DATA
-
 void ULandscapeInfo::Serialize(FArchive& Ar)
 {
 	Super::Serialize(Ar);
@@ -3440,9 +3433,6 @@ void ULandscapeInfo::Serialize(FArchive& Ar)
 	if (Ar.IsTransacting())
 	{
 		Ar << XYtoComponentMap;
-#if WITH_EDITORONLY_DATA
-		Ar << XYtoAddCollisionMap;
-#endif
 		Ar << SelectedComponents;
 		Ar << SelectedRegion;
 		Ar << SelectedRegionComponents;
@@ -6265,7 +6255,6 @@ void ULandscapeInfo::Reset()
 
 	SortedStreamingProxies.Empty();
 	XYtoComponentMap.Empty();
-	XYtoAddCollisionMap.Empty();
 
 	//SelectedComponents.Empty();
 	//SelectedRegionComponents.Empty();
@@ -6723,7 +6712,7 @@ void ULandscapeInfo::RegisterLandscapeActorWithProxyInternal(ALandscapeProxy* Pr
 #endif // WITH_EDITOR
 }
 
-void ULandscapeInfo::RegisterActor(ALandscapeProxy* Proxy, bool bMapCheck, bool bUpdateAllAddCollisions)
+void ULandscapeInfo::RegisterActor(ALandscapeProxy* Proxy, bool bMapCheck)
 {
 	UWorld* OwningWorld = Proxy->GetWorld();
 	// do not pass here invalid actors
@@ -6838,10 +6827,6 @@ void ULandscapeInfo::RegisterActor(ALandscapeProxy* Proxy, bool bMapCheck, bool 
 	}
 
 #if WITH_EDITOR
-	if(bUpdateAllAddCollisions)
-	{
-		UpdateAllAddCollisions();
-	}
 	RegisterSplineActor(Proxy);
 #endif // WITH_EDITOR
 
@@ -6918,7 +6903,6 @@ void ULandscapeInfo::UnregisterActor(ALandscapeProxy* Proxy)
 
 #if WITH_EDITOR
 	UpdateLayerInfoMap();
-	UpdateAllAddCollisions();
 #endif
 
 #if WITH_EDITORONLY_DATA

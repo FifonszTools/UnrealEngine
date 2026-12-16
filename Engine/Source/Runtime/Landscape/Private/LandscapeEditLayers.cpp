@@ -7625,8 +7625,6 @@ uint32 ALandscape::UpdateAfterReadbackResolves(const TArrayView<FLandscapeEditLa
 		UpdateForChangedHeightmaps(InComponentReadbackResults);
 		UpdateForChangedWeightmaps(InComponentReadbackResults);
 
-		GetLandscapeInfo()->UpdateAllAddCollisions();
-
 		NewUpdateFlags |= UpdateCollisionAndClients(InComponentReadbackResults);
 	}
 
