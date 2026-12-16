@@ -365,7 +365,7 @@ bool FModuleManager::IsModuleLoaded( const FName InModuleName ) const
 		{
 			// Module is loaded and ready
 
-			// note: not checking (bIsReady || GameThread) , that might be wrong
+			// note: not checking (LoadState == Ready || GameThread) , that might be wrong
 			//   see difference with GetModule()
 			// in fact this function could just be replaced with GetModule() != null
 			return true;
@@ -1094,7 +1094,7 @@ IModuleInterface* FModuleManager::LoadModuleWithFailureReason(const FName InModu
 		{
 			EnsureModuleFilename();
 
-			// note: this function does not check (bIsReady || IsInGameThread()) the way GetModule() does
+			// note: this function does not check (LoadState == Ready || IsInGameThread()) the way GetModule() does
 			//   that looks like a bug if called from off-game-thread
 
 			return LoadedModule;
@@ -1133,7 +1133,7 @@ IModuleInterface* FModuleManager::LoadModuleWithFailureReason(const FName InModu
 		FoundModulePtr = FindModule(InModuleName);
 
 		// NOTE: Module is now findable , calls to Find or Load Module will find this module pointer
-		//  but it's not initialized yet (bIsReady is false so Get from other threads will fail)
+		//  but it's not initialized yet (LoadState is not Ready so Get from other threads will fail)
 		// this AddModule must be done before the module is initialized
 		// because StartupModule may call functions that Find/Load on this module
 		// and they should get back this pointer, even though it is not finished initializing yet
@@ -1148,6 +1148,24 @@ IModuleInterface* FModuleManager::LoadModuleWithFailureReason(const FName InModu
 	// cleaned up.  The easiest way to fix this is to change your code to query for an already-loaded
 	// module instead of trying to load it directly.
 	checkf((!ModuleInfo->bWasUnloadedAtShutdown), TEXT("Attempted to load module '%s' that was already unloaded at shutdown.  FModuleManager::LoadModule() was called to load a module that was previously loaded, and was unloaded at shutdown time.  If this assert goes off, you're trying to load a module during the shutdown phase that was already cleaned up.  The easiest way to fix this is to change your code to query for an already-loaded module instead of trying to load it directly."), *InModuleName.ToString());
+
+	// Only the game thread writes LoadState, so a plain load and store is enough. A nested load of this module
+	// (e.g. from a ModulesChangedEvent listener) may already have marked it Loading or Ready. Atomic writes can abort
+	// a closed AutoRTFM transaction, so transactional loads skip the Loading state.
+	bool bMarkedLoading = false;
+	if (!AutoRTFM::IsClosed() && ModuleInfo->LoadState == FModuleInfo::ELoadState::NotLoaded)
+	{
+		ModuleInfo->LoadState = FModuleInfo::ELoadState::Loading;
+		bMarkedLoading = true;
+	}
+	ON_SCOPE_EXIT
+	{
+		// A failed load leaves the module known but not loaded, so other threads don't report it as racing the load
+		if (bMarkedLoading && ModuleInfo->LoadState == FModuleInfo::ELoadState::Loading)
+		{
+			ModuleInfo->LoadState = FModuleInfo::ELoadState::NotLoaded;
+		}
+	};
 
 	// Initialize a module that was registered with the module manager using the static initializer.
 	// In monolithic builds, we should know about this module before we get to load it; using merged modules this can be delayed until the library has been loaded.
@@ -1187,7 +1205,7 @@ IModuleInterface* FModuleManager::LoadModuleWithFailureReason(const FName InModu
 			ModuleInfo->LoadOrder = FModuleInfo::CurrentLoadOrder++;
 
 			// It's now ok for other threads to use the module.
-			ModuleInfo->bIsReady = true;
+			ModuleInfo->LoadState = FModuleInfo::ELoadState::Ready;
 
 			// Module was started successfully!  Fire callbacks.
 			ModulesChangedEvent.Broadcast(InModuleName, EModuleChangeReason::ModuleLoaded);
@@ -1365,7 +1383,7 @@ IModuleInterface* FModuleManager::LoadModuleWithFailureReason(const FName InModu
 							ModuleInfo->LoadOrder = FModuleInfo::CurrentLoadOrder++;
 
 							// It's now ok for other threads to use the module.
-							ModuleInfo->bIsReady = true;
+							ModuleInfo->LoadState = FModuleInfo::ELoadState::Ready;
 
 							// Module was started successfully!  Fire callbacks.
 							ModulesChangedEvent.Broadcast(InModuleName, EModuleChangeReason::ModuleLoaded);
@@ -1450,7 +1468,7 @@ bool FModuleManager::UnloadModule( const FName InModuleName, bool bIsShutdown, b
 			}
 
 			// Will offer use-before-ready protection at next reload
-			ModuleInfo.bIsReady = false;
+			ModuleInfo.LoadState = FModuleInfo::ELoadState::NotLoaded;
 
 			// Shutdown the module
 			ModuleInfo.Module->ShutdownModule();
@@ -1523,7 +1541,7 @@ void FModuleManager::AbandonModule( const FName InModuleName )
 		if( ModuleInfo.Module.IsValid() )
 		{
 			// Will offer use-before-ready protection at next reload
-			ModuleInfo.bIsReady = false;
+			ModuleInfo.LoadState = FModuleInfo::ELoadState::NotLoaded;
 
 			// Allow the module to shut itself down
 			ModuleInfo.Module->ShutdownModule();
@@ -1611,8 +1629,9 @@ IModuleInterface* FModuleManager::GetModule( const FName InModuleName )
 	}
 
 	// For loading purpose, the GameThread is allowed to query modules that are not yet ready
-	// bIsReady load acquire (bIsReady is TAtomic) :
-	if ( ModuleInfo->bIsReady || IsInGameThread() )
+	// LoadState load acquire (LoadState is std::atomic) :
+	const FModuleInfo::ELoadState LoadState = ModuleInfo->LoadState;
+	if ( LoadState == FModuleInfo::ELoadState::Ready || IsInGameThread() )
 	{
 		return ModuleInfo->Module.Get();
 	}
@@ -1621,7 +1640,7 @@ IModuleInterface* FModuleManager::GetModule( const FName InModuleName )
 	// if you hit this it's almost always a bug
 	// it means your call to GetModule() is running at the same time that module is loading
 	// so you will see null or not depending on timing
-	UE_LOGF(LogModuleManager, Warning, "GetModule racing against IsReady: %ls", *InModuleName.ToString());
+	UE_CLOGF(LoadState == FModuleInfo::ELoadState::Loading, LogModuleManager, Warning, "GetModule racing against IsReady: %ls", *InModuleName.ToString());
 #endif
 
 	return nullptr;

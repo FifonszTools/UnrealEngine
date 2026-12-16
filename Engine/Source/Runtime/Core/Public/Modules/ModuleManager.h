@@ -27,6 +27,8 @@
 #include "Templates/UnrealTemplate.h"
 #include "UObject/NameTypes.h"
 
+#include <atomic>
+
 class FArchive;
 class FModuleManager;
 class FModuleManifest;
@@ -669,8 +671,16 @@ private:
 		/** True if this module was unloaded at shutdown time, and we never want it to be loaded again */
 		bool bWasUnloadedAtShutdown;
 
-		/** True if this module is full loaded and ready to be used */
-		TAtomic<bool> bIsReady;
+		enum class ELoadState : uint8
+		{
+			NotLoaded,
+			/** StartupModule has not finished; only the game thread may use the module */
+			Loading,
+			Ready,
+		};
+
+		/** Lets other threads tell a module that is still loading apart from one that is not loaded */
+		std::atomic<ELoadState> LoadState;
 
 		/** Arbitrary number that encodes the load order of this module, so we can shut them down in reverse order. */
 		int32 LoadOrder;
@@ -684,7 +694,7 @@ private:
 		FModuleInfo()
 			: Handle(nullptr)
 			, bWasUnloadedAtShutdown(false)
-			, bIsReady(false)
+			, LoadState(ELoadState::NotLoaded)
 			, LoadOrder(CurrentLoadOrder++)
 		{ }
 
