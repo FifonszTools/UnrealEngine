@@ -33,8 +33,9 @@ struct FNessGlobals
 	Ness::TIdIndexer<Ness::UE::FSensitiveName> Names;
 	Ness::FDebugIds Debug{Names};
 	Ness::FEnumDeclarations Enums{Debug};
-	Ness::FSchemaBindings Schemas{Debug};
-	Ness::FCustomBindingsBottom Customs{Debug};
+	Ness::FPredeclarations Predeclarations;
+	Ness::FSchemaBindings Schemas{Debug, Predeclarations};
+	Ness::FCustomBindingsBottom Customs{Debug, Predeclarations};
 };
 
 FNessGlobals& GetNessGlobals();
@@ -66,6 +67,7 @@ struct FNessRuntime
 	using CustomBindings = Ness::TCustomBind<T>;
 
 	static Ness::FEnumDeclarations& GetEnums() { return GetNessGlobals().Enums; }
+	static Ness::FPredeclarations& GetPredeclarations() { return GetNessGlobals().Predeclarations; }
 	static Ness::FSchemaBindings& GetSchemas() { return GetNessGlobals().Schemas; }
 	static Ness::FCustomBindings& GetCustoms() { return GetNessGlobals().Customs; }
 	static Ness::FStaticRegistrations& GetStaticRegistrations();
