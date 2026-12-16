@@ -21,6 +21,7 @@
 #include "GraphEditorSettings.h"
 #include "HAL/IConsoleManager.h"
 #include "IAssetTools.h"
+#include "Interfaces/IPluginManager.h"
 #include "Interfaces/MetasoundFrontendInterfaceRegistry.h"
 #include "Interfaces/MetasoundInputFormatInterfaces.h"
 #include "Interfaces/MetasoundOutputFormatInterfaces.h"
@@ -67,6 +68,7 @@
 #include "Misc/Char.h"
 #include "Misc/EnumRange.h"
 #include "Misc/Guid.h"
+#include "Misc/PathViews.h"
 #include "Modules/ModuleManager.h"
 #include "NodeTemplates/MetasoundFrontendNodeTemplateInput.h"
 #include "ObjectTools.h"
@@ -2100,6 +2102,60 @@ namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private
 		return MakeValue();
 	}
 
+	bool IsMetaSoundPreset(const UObject& MetaSound)
+	{
+		const IMetaSoundDocumentInterface* Document = Cast<const IMetaSoundDocumentInterface>(&MetaSound);
+		if (!Document)
+		{
+			return false;
+		}
+		const Metasound::Frontend::FMetaSoundAssetClassInfo ClassInfo(*Document);
+		return ClassInfo.bIsValid && ClassInfo.DocInfo.bIsPreset;
+	}
+
+	bool IsBuiltInPath(const FString& Path)
+	{
+		static const TSet<FString> BuiltInMountPoints = { TEXT("Script"), TEXT("Engine"), TEXT("Game") };
+		const FStringView MountPoint = FPathViews::GetMountPointNameFromPath(Path);
+		const uint32 Hash = GetTypeHash(MountPoint);
+		return BuiltInMountPoints.ContainsByHash(Hash, MountPoint)
+			|| IPluginManager::Get().GetBuiltInPluginNames().ContainsByHash(Hash, MountPoint);
+	}
+
+	TValueOrError<void, FString> CheckPresetParentInRestrictedMode(const UObject& Parent)
+	{
+		constexpr int32 MaxPresetChainDepth = 64;
+
+		if (!UMetaSoundEditorSubsystem::IsRestrictedMode())
+		{
+			return MakeValue();
+		}
+		const FString Refused = FString::Printf(TEXT("'%s' can't be a preset parent in restricted (preset-only) mode"), *ToDisplayPath(&Parent));
+		const UObject* Link = &Parent;
+		for (int32 Depth = 0; Depth < MaxPresetChainDepth; ++Depth)
+		{
+			if (!IsMetaSoundPreset(*Link))
+			{
+				if (IsBuiltInPath(Link->GetPackage()->GetName()))
+				{
+					return MakeValue();
+				}
+				return MakeError(Link == &Parent
+					? Refused + TEXT(". It isn't a built-in MetaSound")
+					: FString::Printf(TEXT("%s. Its preset chain ends at '%s', which isn't a built-in MetaSound"), *Refused, *ToDisplayPath(Link)));
+			}
+			const FMetasoundAssetBase* AssetBase = Metasound::IMetasoundUObjectRegistry::Get().GetObjectAsAssetBase(Link);
+			const TArray<FMetasoundAssetBase*> Referenced = AssetBase ? AssetBase->GetReferencedAssets() : TArray<FMetasoundAssetBase*>();
+			const UObject* Next = Referenced.Num() == 1 && Referenced[0] ? Referenced[0]->GetOwningAsset() : nullptr;
+			if (!Next)
+			{
+				return MakeError(FString::Printf(TEXT("%s. '%s' in its preset chain doesn't reference exactly one MetaSound"), *Refused, *ToDisplayPath(Link)));
+			}
+			Link = Next;
+		}
+		return MakeError(FString::Printf(TEXT("%s. Its preset chain is longer than %d links"), *Refused, MaxPresetChainDepth));
+	}
+
 	TValueOrError<UObject*, FString> DuplicateOrCreatePreset(UObject& Parent, const FString& InternalPackagePath, const FString& AssetName)
 	{
 		const TValueOrError<void, FString> PathCheck = CheckObjectPathAllowed(InternalPackagePath / AssetName);
@@ -2886,6 +2942,11 @@ UMetaSoundPatch* UMetaSoundEditorSubsystem::CreateMetaSoundPatch(const FString& 
 	return CastChecked<UMetaSoundPatch>(Created.GetValue());
 }
 
+bool UMetaSoundEditorSubsystem::IsRestrictedMode()
+{
+	return FModuleManager::GetModuleChecked<Metasound::Editor::IMetasoundEditorModule>(Metasound::Editor::IMetasoundEditorModule::ModuleName).IsRestrictedMode();
+}
+
 UObject* UMetaSoundEditorSubsystem::CreateMetaSoundPreset(const FString& PackagePath, const FString& AssetName, UObject* Parent)
 {
 	using namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private;
@@ -2907,6 +2968,12 @@ UObject* UMetaSoundEditorSubsystem::CreateMetaSoundPreset(const FString& Package
 		|| !CheckCanCreateAssetClass(FunctionName, Parent->GetClass())
 		|| !CheckCanCreateAsset(FunctionName, PackagePath, AssetName, InternalPackagePath))
 	{
+		return nullptr;
+	}
+	const TValueOrError<void, FString> RestrictedCheck = CheckPresetParentInRestrictedMode(*Parent);
+	if (RestrictedCheck.HasError())
+	{
+		RaiseError(FunctionName, RestrictedCheck.GetError());
 		return nullptr;
 	}
 	const TValueOrError<UObject*, FString> Created = DuplicateOrCreatePreset(*Parent, InternalPackagePath, AssetName);

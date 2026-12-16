@@ -8,6 +8,7 @@
 #include "Algo/Count.h"
 #include "Algo/IsSorted.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "AudioEditorScriptingUtils.h"
 #include "Blueprint/ScriptExceptionCapture.h"
 #include "DocumentTemplates/MetasoundFrontendPresetTemplate.h"
 #include "DocumentTemplates/MetasoundRandomizerTemplate.h"
@@ -1690,6 +1691,133 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 				TestTrue(TEXT("Preset of a preset is a preset"), IsPreset(*Second));
 				TestTrue(TEXT("Preset of a preset has the input"), HasMember(UMetaSoundEditorSubsystem::GetGraphInputs(Second), InputName));
 			}
+		});
+
+		It(TEXT("IsRestrictedMode follows the editor's restricted (preset-only) mode"), [this]()
+		{
+			Metasound::Editor::IMetasoundEditorModule& EditorModule =
+				FModuleManager::GetModuleChecked<Metasound::Editor::IMetasoundEditorModule>(Metasound::Editor::IMetasoundEditorModule::ModuleName);
+			const bool bWasRestricted = EditorModule.IsRestrictedMode();
+			ON_SCOPE_EXIT { EditorModule.SetRestrictedMode(bWasRestricted); };
+
+			EditorModule.SetRestrictedMode(false);
+			TestFalse(TEXT("Unrestricted"), UMetaSoundEditorSubsystem::IsRestrictedMode());
+			EditorModule.SetRestrictedMode(true);
+			TestTrue(TEXT("Restricted"), UMetaSoundEditorSubsystem::IsRestrictedMode());
+		});
+
+		It(TEXT("CreateMetaSoundPreset in restricted mode accepts a built-in parent and a preset of one"), [this]()
+		{
+			Metasound::Editor::IMetasoundEditorModule& EditorModule =
+				FModuleManager::GetModuleChecked<Metasound::Editor::IMetasoundEditorModule>(Metasound::Editor::IMetasoundEditorModule::ModuleName);
+			const bool bWasRestricted = EditorModule.IsRestrictedMode();
+			EditorModule.SetRestrictedMode(true);
+			ON_SCOPE_EXIT { EditorModule.SetRestrictedMode(bWasRestricted); };
+
+			UMetaSoundSource* Parent = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundSource(CreateFolder, MakeCreateAssetName()));
+			if (!TestNotNull(TEXT("Created Source"), Parent))
+			{
+				return;
+			}
+			UMetaSoundEditorSubsystem::SetMetaSoundAccessFlags(Parent, { EMetasoundFrontendClassAccessFlags::Referenceable });
+
+			UObject* First = nullptr;
+			ExpectNoRaise([this, Parent, &First]() { First = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundPreset(CreateFolder, MakeCreateAssetName(), Parent)); });
+			if (!TestNotNull(TEXT("Created preset"), First))
+			{
+				return;
+			}
+			UMetaSoundEditorSubsystem::SetMetaSoundAccessFlags(First, { EMetasoundFrontendClassAccessFlags::Referenceable });
+
+			UObject* Second = nullptr;
+			ExpectNoRaise([this, First, &Second]() { Second = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundPreset(CreateFolder, MakeCreateAssetName(), First)); });
+			if (TestNotNull(TEXT("Created preset of a preset"), Second))
+			{
+				TestTrue(TEXT("Preset of a preset is a preset"), IsPreset(*Second));
+			}
+		});
+
+		It(TEXT("CreateMetaSoundPreset in restricted mode raises on a parent outside a built-in mount point"), [this]()
+		{
+			Metasound::Editor::IMetasoundEditorModule& EditorModule =
+				FModuleManager::GetModuleChecked<Metasound::Editor::IMetasoundEditorModule>(Metasound::Editor::IMetasoundEditorModule::ModuleName);
+			const bool bWasRestricted = EditorModule.IsRestrictedMode();
+			EditorModule.SetRestrictedMode(true);
+			ON_SCOPE_EXIT { EditorModule.SetRestrictedMode(bWasRestricted); };
+
+			UObject* NewPreset = nullptr;
+			ExpectRaise(FString::Printf(TEXT("CreateMetaSoundPreset: '%s' can't be a preset parent in restricted (preset-only) mode. It isn't a built-in MetaSound"), *UE::Audio::EditorScripting::ToDisplayPath(MetaSound.Get())),
+				[this, &NewPreset]() { NewPreset = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundPreset(CreateFolder, MakeCreateAssetName(), MetaSound.Get())); });
+			TestNull(TEXT("Created preset"), NewPreset);
+		});
+
+		It(TEXT("CreateMetaSoundPreset in restricted mode raises on a preset whose chain ends outside a built-in mount point"), [this]()
+		{
+			Metasound::Editor::IMetasoundEditorModule& EditorModule =
+				FModuleManager::GetModuleChecked<Metasound::Editor::IMetasoundEditorModule>(Metasound::Editor::IMetasoundEditorModule::ModuleName);
+			const bool bWasRestricted = EditorModule.IsRestrictedMode();
+			ON_SCOPE_EXIT { EditorModule.SetRestrictedMode(bWasRestricted); };
+
+			EditorModule.SetRestrictedMode(false);
+			UObject* TempPreset = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundPreset(CreateFolder, MakeCreateAssetName(), MetaSound.Get()));
+			if (!TestNotNull(TEXT("Created preset of a Temp parent"), TempPreset))
+			{
+				return;
+			}
+			UMetaSoundEditorSubsystem::SetMetaSoundAccessFlags(TempPreset, { EMetasoundFrontendClassAccessFlags::Referenceable });
+
+			EditorModule.SetRestrictedMode(true);
+			UObject* NewPreset = nullptr;
+			ExpectRaise(FString::Printf(TEXT("CreateMetaSoundPreset: '%s' can't be a preset parent in restricted (preset-only) mode. Its preset chain ends at '%s', which isn't a built-in MetaSound"),
+					*UE::Audio::EditorScripting::ToDisplayPath(TempPreset), *UE::Audio::EditorScripting::ToDisplayPath(MetaSound.Get())),
+				[this, TempPreset, &NewPreset]() { NewPreset = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundPreset(CreateFolder, MakeCreateAssetName(), TempPreset)); });
+			TestNull(TEXT("Created preset"), NewPreset);
+		});
+
+		It(TEXT("CreateMetaSoundPreset raises on a parent the user can't see"), [this]()
+		{
+			const FString HiddenFolder = FString(CreateFolder) / TEXT("Hidden");
+			UMetaSoundSource* Parent = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundSource(HiddenFolder, MakeCreateAssetName()));
+			if (!TestNotNull(TEXT("Created Source"), Parent))
+			{
+				return;
+			}
+			UMetaSoundEditorSubsystem::SetMetaSoundAccessFlags(Parent, { EMetasoundFrontendClassAccessFlags::Referenceable });
+
+			const FName PermissionOwner("MetaSoundEditorSubsystemAssetCreateTest");
+			const TSharedRef<FPathPermissionList> VisibleFolders = IAssetTools::Get().GetFolderPermissionList();
+			VisibleFolders->AddDenyListItem(PermissionOwner, HiddenFolder);
+			ON_SCOPE_EXIT { VisibleFolders->UnregisterOwner(PermissionOwner); };
+
+			UObject* NewPreset = nullptr;
+			ExpectRaise(FString::Printf(TEXT("CreateMetaSoundPreset: '%s' is not accessible"), *UE::Audio::EditorScripting::ToDisplayPath(Parent)),
+				[this, Parent, &NewPreset]() { NewPreset = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundPreset(CreateFolder, MakeCreateAssetName(), Parent)); });
+			TestNull(TEXT("Created preset"), NewPreset);
+		});
+
+		It(TEXT("CreateMetaSoundPreset in unrestricted mode accepts a parent outside a built-in mount point, a Game parent and a preset of one"), [this]()
+		{
+			Metasound::Editor::IMetasoundEditorModule& EditorModule =
+				FModuleManager::GetModuleChecked<Metasound::Editor::IMetasoundEditorModule>(Metasound::Editor::IMetasoundEditorModule::ModuleName);
+			const bool bWasRestricted = EditorModule.IsRestrictedMode();
+			EditorModule.SetRestrictedMode(false);
+			ON_SCOPE_EXIT { EditorModule.SetRestrictedMode(bWasRestricted); };
+
+			UObject* TempPreset = nullptr;
+			UObject* GamePreset = nullptr;
+			UObject* PresetOfPreset = nullptr;
+			ExpectNoRaise([this, &TempPreset, &GamePreset, &PresetOfPreset]()
+			{
+				TempPreset = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundPreset(CreateFolder, MakeCreateAssetName(), MetaSound.Get()));
+				UMetaSoundSource* GameParent = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundSource(CreateFolder, MakeCreateAssetName()));
+				UMetaSoundEditorSubsystem::SetMetaSoundAccessFlags(GameParent, { EMetasoundFrontendClassAccessFlags::Referenceable });
+				GamePreset = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundPreset(CreateFolder, MakeCreateAssetName(), GameParent));
+				UMetaSoundEditorSubsystem::SetMetaSoundAccessFlags(GamePreset, { EMetasoundFrontendClassAccessFlags::Referenceable });
+				PresetOfPreset = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundPreset(CreateFolder, MakeCreateAssetName(), GamePreset));
+			});
+			TestNotNull(TEXT("Preset of a Temp parent"), TempPreset);
+			TestNotNull(TEXT("Preset of a Game parent"), GamePreset);
+			TestNotNull(TEXT("Preset of a preset"), PresetOfPreset);
 		});
 
 		It(TEXT("CreateMetaSoundPreset raises on a parent that is None, not a MetaSound, or not an asset"), [this]()

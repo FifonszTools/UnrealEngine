@@ -272,6 +272,10 @@ public:
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Preview")
 	UE_API void PreviewMetaSoundInEditor(UMetaSoundSource* MetaSound, double StartTime = 0.0);
 
+	/** Whether the editor is in restricted (preset-only) mode, where graph edits raise. */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
+	static UE_API bool IsRestrictedMode();
+
 	/**
 	 * Creates a MetaSound Source at PackagePath/AssetName, as the Content Browser's New MetaSound Source does. The asset
 	 * isn't saved. PackagePath may be an internal or virtual path. Raises if the path is invalid, not writable or not
@@ -288,6 +292,7 @@ public:
 	 * Creates a preset of Parent at PackagePath/AssetName, as the Content Browser's Create MetaSound Preset does. A
 	 * Source parent makes a Source preset and a Patch parent a Patch preset. The asset isn't saved. Raises if Parent is
 	 * not a MetaSound Source or Patch asset with the Referenceable access flag, and where CreateMetaSoundSource raises.
+	 * In restricted mode, also raises unless Parent's preset chain ends at a built-in MetaSound.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API UObject* CreateMetaSoundPreset(const FString& PackagePath, const FString& AssetName, UObject* Parent);
