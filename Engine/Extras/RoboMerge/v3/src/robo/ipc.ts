@@ -5,13 +5,12 @@ import { Caller } from '../common/caller';
 import { ContextualLogger, isNpmLogLevel, NpmLogLevelCompare, NpmLogLevelValues } from '../common/logger';
 import { getRunningPerforceCommands, PerforceContext } from '../common/perforce';
 import { AutoBranchUpdater } from './autobranchupdater';
-import { Trace } from './graph';
+import { traceRouteRequest } from './trace-route';
 import { IPCControls, EdgeBotInterface, NodeBotInterface, ReconsiderArgs } from './bot-interfaces';
 import { Branch, formerNames, OperationResult } from './branch-interfaces';
 import { planFromBranchGraph } from './bot-migration';
 import { GraphBot } from './graphbot';
 import { RoboMerge } from './robo';
-import { roboAnalytics } from './roboanalytics';
 import { RoboArgs } from './roboargs';
 import { SlackInteractivePayload } from './slack';
 import { dispatchSlackInteractivePayload, SlackDispatchContext } from './slack-actions';
@@ -593,59 +592,12 @@ export class IPC {
 			: {statusCode: 400, message: result.message}
 	}
 
-	private async traceRoute(query: Query, tagsObj?: any): Promise<OperationReturnType> {
-
-		const cl = parseInt(query.cl)
-		if (isNaN(cl)) {
-			return {statusCode: 400, message: 'Invalid CL parameter: ' + query.cl}
-		}
-
-		let tags
-		if (tagsObj) {
-			tags = new Set<string>()
-			for (const tag in tagsObj) {
-				tags.add(tag)
-			}
-		}
-
-		const tracer = new Trace(this.robo.graph.graph, this.ipcLogger)
-
-		let success = false
-		try {
-			const routeOrError = await tracer.traceRoute(cl, query.from, query.to)
-			if (typeof routeOrError === 'string')
-				return { statusCode: 400, message: routeOrError } 
-
-			const result: any[] = []
-			for (let edgeIdx=0; edgeIdx < routeOrError.length; edgeIdx++) {
-				let edge = routeOrError[edgeIdx]
-				const bot = edge.sourceAnnotation as NodeBotInterface
-				let canShowResult = true
-				if (tags) {
-					canShowResult = Status.includeBranch(bot.branchGraph.config.visibility, tags, this.ipcLogger)
-				}
-				if (canShowResult) {
-					result.push({
-						name: bot.branchGraph.botname + ':' + bot.branch.name,
-						stream: edge.source.stream,
-						lastCl: bot.lastCl
-					})
-				} else if (edgeIdx == 0) {
-					return { statusCode: 400, message: "UNKNOWN_SOURCE_BRANCH" } 
-				} else if (edgeIdx == routeOrError.length - 1) {
-					return { statusCode: 400, message: "UNKNOWN_TARGET_BRANCH" } 
-				}
-			}
-
-			success = true
-			return { ...OPERATION_SUCCESS, data: result } 
-		}
-		catch (err) {
-			return {statusCode: 400, message: String(err)}
-		}
-		finally {
-			roboAnalytics!.updateActivityCounters(success ? {traces: 1} : {failedTraces: 1})
-		}
+	// The watchdog sends these to the query process; only an in-process web server (-noIPC) sends them here
+	private traceRoute(query: Query, tagsObj?: any): Promise<OperationReturnType> {
+		const graphBots = [...this.robo.graphBots.values()]
+		const source = this.robo.graph && {graph: this.robo.graph.graph,
+			liveStatus: () => Promise.all(graphBots.map(graphBot => graphBot.statusSnapshot()))}
+		return traceRouteRequest(source, this.ipcLogger, query, tagsObj)
 	}
 
 	private dumpGraph(tagsObj: any): OperationReturnType {

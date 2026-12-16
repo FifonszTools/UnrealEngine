@@ -12,10 +12,11 @@ import { BranchDefs } from './branchdefs'
 import { BranchGraph } from './branchgraph'
 import { addBranchGraph, BotName, Graph, makeTargetName } from './graph'
 import { buildMergeDescription, implicitCommandsDescription, MergeDescriptionEdge, mergeDescriptionEdge } from './merge-description'
-import { BotRunState, forgetBranchViews, LiveStatus, mapFiles, PendingHop, projectPending, ProjectionArgs, viewerLiveStatus, waitingReason } from './projection'
+import { BotRunState, forgetBranchViews, fullLiveStatus, LiveStatus, mapFiles, PendingHop, projectPending, ProjectionArgs, viewerLiveStatus, waitingReason } from './projection'
 import { RoboArgs } from './roboargs'
 import { BranchStatus } from './status-types'
 import { ChangelistFilter, changelistFilters } from './targets'
+import { traceRoute, TraceRouteArgs } from './trace-route'
 import { addPendingMerges, trackChangeRequest, TrackChangeResults } from './trackchange'
 
 const colors = require('colors')
@@ -82,6 +83,31 @@ const OTHER_BOT = {
 		{name: 'Ext', rootPath: '//Two/Ext/...'},
 		{name: 'Far', rootPath: '//Two/Far/...'}
 	]
+}
+
+// Main reaches Far only through a node of its own on Main's path
+const SIB_BOT = {
+	isDefaultBot: true,
+	macros: {'ToRel': ['#robomerge Rel']},
+	branches: [
+		{name: 'Main', rootPath: '//Sib/Main/...', flowsTo: ['Dev'], forceFlowTo: ['Dev']},
+		{name: 'Dev', rootPath: '//Sib/Dev/...', flowsTo: ['Rel']},
+		{name: 'Rel', rootPath: '//Sib/Rel/...'},
+		{name: '__MainFar__', rootPath: '//Sib/Main/...', uniqueBranch: true, flowsTo: ['Far']},
+		{name: 'Far', rootPath: '//Sib/Far/...'}
+	],
+	edges: [{from: 'Dev', to: 'Rel'}]
+}
+// for some viewers only: takes everything in Dev on to Vault, which another bot also watches
+const HID_BOT = {
+	visibility: ['secret'],
+	branches: [
+		{name: 'Dev', rootPath: '//Sib/Dev/...', flowsTo: ['Vault'], forceFlowTo: ['Vault']},
+		{name: 'Vault', rootPath: '//Sib/Vault/...'}
+	]
+}
+const VIS_BOT = {
+	branches: [{name: 'Vault', rootPath: '//Sib/Vault/...'}]
 }
 
 async function buildGraph(logger: ContextualLogger, bots: [string, object][]) {
@@ -437,13 +463,21 @@ export async function runTests(parentLogger: ContextualLogger) {
 
 		await check('a syntax error lists no merges from that node, until the node moves past it', async () => {
 			const bad = 'Fix\n#robomerge NoSuchBranch'
-			const behindLive = live([nodeStatus('Main', {last_cl: 99, edges: {}})])
+			// the other node on Main's path reads it too, and has moved past it
+			const copyPast = nodeStatus('__MainCopy__', {last_cl: 100, edges: {}})
+			const behindLive = live([nodeStatus('Main', {last_cl: 99, edges: {}}), copyPast])
 			const {pending} = await run({description: bad, live: behindLive, fullLive: behindLive})
 			assertEq(summary(pending), [['PROJ:Main', 'PROJ:Main', 'syntax-error', 'syntax error at Main']], 'syntax error')
 			assertEq(pending[0].target, '//Proj/Main', 'at the source stream')
-			const blockedOnItLive = live([nodeStatus('Main', {last_cl: 100, blockage: {change: 100, owner: 'a', message: 'Syntax error'}, edges: {}})])
+			const bothBehindLive = live([nodeStatus('Main', {last_cl: 99, edges: {}}), nodeStatus('__MainCopy__', {last_cl: 99, edges: {}})])
+			assertEq(summary((await run({description: bad, live: bothBehindLive, fullLive: bothBehindLive})).pending), [
+				['PROJ:Main', 'PROJ:Main', 'syntax-error', 'syntax error at Main'],
+				['PROJ:__MainCopy__', 'PROJ:__MainCopy__', 'syntax-error', 'syntax error at __MainCopy__']
+			], 'and at the other node on the path, which reads it too')
+			const blockedOnItLive = live([nodeStatus('Main', {last_cl: 100, blockage: {change: 100, owner: 'a', message: 'Syntax error'}, edges: {}}), copyPast])
 			assertEq((await run({description: bad, live: blockedOnItLive, fullLive: blockedOnItLive})).pending.length, 1, 'node blocked on it')
-			assertEq((await run({description: bad})).pending, [], 'node moved past it')
+			const pastLive = live([nodeStatus('Main', {last_cl: 100, edges: {}}), copyPast])
+			assertEq((await run({description: bad, live: pastLive, fullLive: pastLive})).pending, [], 'node moved past it')
 		})
 
 		await check('a stopped bot says so', async () => {
@@ -648,6 +682,98 @@ export async function runTests(parentLogger: ContextualLogger) {
 		await check('a bot the viewer can\'t see is skipped, and takes no merge from one they can', async () => {
 			const {pending} = await runTwo([['OTHER', OTHER_BOT], ['DEF', DEF_BOT]], {mode: 'next', visible: branch => branch.parent.botname !== 'OTHER'})
 			assertEq(summary(pending), [['DEF:Main', 'DEF:Rel', 'waiting-node', 'waiting for Main']], 'DEF only')
+		})
+
+		// ---------------- nodes on the same path, and trace_route ----------------
+
+		const sibGraph = await buildGraph(logger, [['SIB', SIB_BOT], ['PROJ', PROJ_BOT], ['HID', HID_BOT], ['VIS', VIS_BOT]])
+		const sibSnapshots = async () => [{botname: 'SIB', takenAt: Date.now(), running: true, crashed: false, branches: [
+			nodeStatus('Main', {last_cl: 100, edges: {}}, 'SIB'), nodeStatus('Dev', {last_cl: 50, edges: {}}, 'SIB'),
+			nodeStatus('__MainFar__', {last_cl: 100, edges: {}}, 'SIB')]},
+			{botname: 'HID', takenAt: Date.now(), running: true, crashed: false, branches: [nodeStatus('Dev', {last_cl: 40, edges: {}}, 'HID')]}]
+		const sibLive = fullLiveStatus(await sibSnapshots())
+
+		await check('a uniqueBranch node in the stream a change is in works out its own merges', async () => {
+			const {pending} = await projectPending({graph: sibGraph, mode: 'next', live: sibLive, fullLive: sibLive, visible: () => true,
+				listed: () => true, logger, reached: [{cl: 100, node: sibGraph.getNode(makeTargetName('SIB' as BotName, 'Main'))!,
+					description: 'Fix\n#robomerge Far', user: 'alice', files: ['//Sib/Main/a.txt'], filesTruncated: false}]})
+			assertEq(pending.map(hop => [hop.from.node, hop.targetNode]), [['SIB:Main', 'SIB:Dev'], ['SIB:__MainFar__', 'SIB:Far']], 'Far from the other node')
+		})
+
+		const trace = (from: string, to: string, fields: {cl?: number, description?: string, files?: string[], userTags?: Set<string>,
+				describe?: TraceRouteArgs['describe'], deadlineReached?: () => boolean} = {}) =>
+			traceRoute({graph: sibGraph, cl: fields.cl || 100, from, to, logger, liveStatus: sibSnapshots, userTags: fields.userTags,
+				deadlineReached: fields.deadlineReached,
+				describe: fields.describe || (async () => ({user: 'alice', status: 'submitted', path: '', date: null,
+					description: fields.description || 'Fix', entries: (fields.files || ['//Sib/Main/a.txt']).map(depotFile => ({depotFile} as any))}))})
+
+		await check('trace_route lists each branch merged out of on the route the bots take', async () => {
+			const route = [{name: 'SIB:Main', stream: '//Sib/Main', lastCl: 100}, {name: 'SIB:Dev', stream: '//Sib/Dev', lastCl: 50}]
+			assertEq(await trace('SIB:Main', 'SIB:Rel', {description: 'Fix\n#robomerge Rel'}), route, 'by bot:branch')
+			assertEq(await trace('//Sib/Main/...', '//sib/rel', {description: 'Fix\n#robomerge Rel'}), route, 'by stream')
+			assertEq(await trace('SIB:Main', 'SIB:Rel', {description: 'Fix\n#robomerge ToRel'}), route, 'through a macro')
+			assertEq(await trace('SIB:Main', 'SIB:Far', {description: 'Fix\n#robomerge Far'}),
+				[{name: 'SIB:__MainFar__', stream: '//Sib/Main', lastCl: 100}], 'from the node on the same path that merges it')
+			assertEq(await trace('SIB:__MainFar__', 'SIB:Rel', {description: 'Fix\n#robomerge Rel'}), route, 'named by a uniqueBranch node on the path')
+			assertEq(await trace('SIB:Main', 'SIB:Rel', {description: 'Fix\n#robomerge ~Dev Rel'}), route, 'on past a manual merge')
+		})
+
+		await check('trace_route says why there is no route', async () => {
+			assertEq(await trace('SIB:Main', 'SIB:Rel'), 'CHANGE_WILL_NOT_REACH_TARGET', 'not asked for')
+			// Main's status is at the CL already
+			assertEq(await trace('SIB:Main', 'SIB:Rel', {description: 'Fix\n#robomerge Nowhere'}), 'INVALID_CHANGELIST_DESCRIPTION', 'syntax error')
+			assertEq(await trace('SIB:Main', 'SIB:Rel', {files: ['//Sib/Dev/a.txt']}), 'CHANGELIST_NOT_IN_SOURCE_BRANCH', 'CL elsewhere')
+			assertEq(await trace('SIB:Main', 'SIB:Rel', {files: []}), 'CHANGELIST_NOT_IN_SOURCE_BRANCH', 'no files')
+			assertEq(await trace('SIB:Main', 'SIB:Rel', {describe: async () => { throw [new Error('P4 Error'), '100 - no such changelist.\n'] }}),
+				'CHANGELIST_NOT_FOUND', 'no CL')
+			assertEq(await trace('SIB:Main', 'SIB:Rel', {describe: async () => { throw new Error('connection refused') }}), 'PERFORCE_ERROR', 'p4 failed')
+			assertEq(await trace('SIB:Main', 'SIB:Rel', {description: 'Fix\n#robomerge Rel', deadlineReached: () => true}), 'TRACE_TIMED_OUT', 'deadline')
+			assertEq(await trace('SIB:Dev', 'Main'), 'AMBIGUOUS_TARGET_BRANCH', 'Main in two streams, as a target')
+			assertEq(await trace('Nope', 'SIB:Rel'), 'UNKNOWN_SOURCE_BRANCH', 'unknown source')
+			assertEq(await trace('SIB:Main', 'NOPE:Rel'), 'UNKNOWN_TARGET_BRANCH', 'unknown bot')
+			assertEq(await trace('Main', 'SIB:Rel'), 'AMBIGUOUS_SOURCE_BRANCH', 'Main in two streams')
+			assertEq(await trace('SIB:Main', '//Sib/Main'), 'SOURCE_AND_TARGET_THE_SAME', 'same stream')
+		})
+
+		await check('trace_route neither names nor follows branches the viewer may not see', async () => {
+			const fte = new Set(['fte'])
+			const secret = new Set(['fte', 'secret'])
+			assertEq(await trace('SIB:Main', 'HID:Vault', {userTags: fte}), 'UNKNOWN_TARGET_BRANCH', 'hidden target')
+			assertEq(await trace('SIB:Main', '//Sib/Vault', {userTags: fte}), 'CHANGE_WILL_NOT_REACH_TARGET', 'through a hidden bot')
+			assertEq(await trace('SIB:Main', '//Sib/Vault', {userTags: secret}),
+				[{name: 'SIB:Main', stream: '//Sib/Main', lastCl: 100}, {name: 'HID:Dev', stream: '//Sib/Dev', lastCl: 40}], 'allowed')
+		})
+
+		await check('trace_route blames a failure only on a branch that leads to the target', async () => {
+			const devToRel = sibGraph.branchGraphAliases.get('SIB')!.getBranch('Dev')!.edgeProperties.get('REL')! as any
+			changelistFilters.set('testthrowing', ThrowingFilter)
+			devToRel.changelistFilter = {name: 'testthrowing', parameters: []}
+			try {
+				assertEq(await trace('SIB:Main', 'SIB:Rel', {description: 'Fix\n#robomerge Rel'}), 'COULD_NOT_WORK_OUT_ROUTE', 'on the way')
+				assertEq(await trace('SIB:Main', 'SIB:Far', {description: 'Fix\n#robomerge Rel'}), 'CHANGE_WILL_NOT_REACH_TARGET', 'elsewhere')
+			}
+			finally {
+				delete devToRel.changelistFilter
+			}
+
+			const toFar = sibGraph.branchGraphAliases.get('SIB')!.getBranch('__MainFar__')!
+			forgetBranchViews(['SIB'])
+			toFar.branchspec.set('FAR', {name: 'Main-To-Far', reverse: false})
+			try {
+				const unreadable = {description: 'Fix\n#robomerge Far', branchView: async () => { throw new Error('no such branch') }}
+				assertEq(await traceRoute({graph: sibGraph, cl: 100, from: 'SIB:Main', to: 'SIB:Far', logger, liveStatus: sibSnapshots,
+					describe: async () => ({user: 'alice', status: 'submitted', path: '', date: null, description: unreadable.description,
+						entries: [{depotFile: '//Sib/Main/a.txt'} as any]}), branchView: unreadable.branchView}),
+					'COULD_NOT_WORK_OUT_ROUTE', 'a branchspec into the target that can\'t be read')
+				assertEq(await traceRoute({graph: sibGraph, cl: 100, from: 'SIB:Main', to: 'SIB:Rel', logger, liveStatus: sibSnapshots,
+					describe: async () => ({user: 'alice', status: 'submitted', path: '', date: null, description: unreadable.description,
+						entries: [{depotFile: '//Sib/Main/a.txt'} as any]}), branchView: unreadable.branchView}),
+					'CHANGE_WILL_NOT_REACH_TARGET', 'one into a branch that doesn\'t lead to the target')
+			}
+			finally {
+				toFar.branchspec.delete('FAR')
+				forgetBranchViews(['SIB'])
+			}
 		})
 	}
 	catch (err) {
