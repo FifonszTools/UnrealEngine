@@ -3,6 +3,7 @@
 
 #include "SourceControlViewportModule.h"
 #include "SourceControlViewportMenu.h"
+#include "SourceControlViewportStatusRequests.h"
 #include "SourceControlViewportToolTips.h"
 #include "HAL/IConsoleManager.h"
 
@@ -18,6 +19,8 @@ void FSourceControlViewportModule::StartupModule()
 	ViewportMenu->Init();
 	ViewportToolTips = MakeShared<FSourceControlViewportToolTips>();
 	ViewportToolTips->Init();
+	ViewportStatusRequests = MakeShared<FSourceControlViewportStatusRequests>();
+	ViewportStatusRequests->Init();
 
 	if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("SourceControl.ViewportStatus.Enable")); ensure(CVar))
 	{
@@ -44,6 +47,7 @@ void FSourceControlViewportModule::ShutdownModule()
 		CVar->OnChangedDelegate().RemoveAll(this);
 	}
 
+	ViewportStatusRequests.Reset();
 	ViewportToolTips.Reset();
 	ViewportMenu.Reset();
 }
@@ -70,6 +74,7 @@ void FSourceControlViewportModule::UpdateSettings()
 	// Propagate resulting value.
 	ViewportMenu->SetEnabled(bEnabled);
 	ViewportToolTips->SetEnabled(bEnabled);
+	ViewportStatusRequests->SetEnabled(bEnabled);
 
 	if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("RevisionControl.Overlays.Enable")); ensure(CVar))
 	{

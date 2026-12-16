@@ -7,6 +7,7 @@
 #include "Modules/ModuleManager.h"
 
 class FSourceControlViewportMenu;
+class FSourceControlViewportStatusRequests;
 class FSourceControlViewportToolTips;
 
 class FSourceControlViewportModule : public IModuleInterface
@@ -40,4 +41,5 @@ private:
 private:
 	TSharedPtr<FSourceControlViewportMenu> ViewportMenu;
 	TSharedPtr<FSourceControlViewportToolTips> ViewportToolTips;
+	TSharedPtr<FSourceControlViewportStatusRequests> ViewportStatusRequests;
 };

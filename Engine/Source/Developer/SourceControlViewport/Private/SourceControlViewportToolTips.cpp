@@ -7,13 +7,20 @@
 #include "Widgets/SToolTip.h"
 #include "Widgets/SCanvas.h"
 #include "Fonts/FontMeasure.h"
-#include "EngineUtils.h"
+#include "DataStorage/Features.h"
+#include "Editor.h"
+#include "Elements/Columns/TypedElementPackageColumns.h"
+#include "Elements/Columns/TypedElementVisibilityColumns.h"
+#include "Elements/Framework/TypedElementRegistry.h"
+#include "Elements/Framework/TypedElementSelectionSet.h"
+#include "Elements/Interfaces/TedsTypedElementBridgeInterface.h"
+#include "Elements/Interfaces/TypedElementDataStorageInterface.h"
+#include "HitProxies.h"
 #include "LevelEditor.h"
-#include "SourceControlHelpers.h"
 #include "ISourceControlModule.h"
 #include "ISourceControlProvider.h"
+#include "Selection.h"
 #include "SLevelViewport.h"
-#include "GameFramework/Actor.h"
 
 #define LOCTEXT_NAMESPACE "SourceControlViewportToolTips"
 
@@ -83,8 +90,7 @@ void FSourceControlViewportToolTips::UpdateCanvas(float DeltaTime)
 				int32 MouseY = Viewport->GetMouseY();
 				if (ActorMouseX != MouseX || ActorMouseY != MouseY)
 				{
-					Actor.Reset();
-					UpdateToolTip();
+					UpdateToolTip(FTypedElementHandle());
 					DelayTime = 0;
 
 					ActorMouseX = MouseX;
@@ -97,50 +103,51 @@ void FSourceControlViewportToolTips::UpdateCanvas(float DeltaTime)
 
 				if (DelayTime >= 0.15f) // See: Slate.TooltipSummonDelay
 				{
-					HActor* ActorHitProxy = HitProxyCast<HActor>(Viewport->GetHitProxy(MouseX, MouseY));
-					if (ActorHitProxy == nullptr)
-					{
-						Actor.Reset();
-						UpdateToolTip();
-					}
-					if (ActorHitProxy != nullptr && ActorHitProxy->Actor != Actor)
-					{
-						Actor.Reset();
-						UpdateToolTip();
-
-						Actor = MakeWeakObjectPtr(ActorHitProxy->Actor);
-					}
-
-					if (Actor.IsValid())
-					{
-						UpdateToolTip();
-					}
+					// Covers actors and entities alike.
+					HHitProxy* HitProxy = Viewport->GetHitProxy(MouseX, MouseY);
+					UpdateToolTip(HitProxy != nullptr ? HitProxy->GetElementHandle() : FTypedElementHandle());
 				}
 			}
 			else
 			{
-				Actor.Reset();
-				UpdateToolTip();
+				UpdateToolTip(FTypedElementHandle());
 			}
 		}
 	}
 }
 
-void FSourceControlViewportToolTips::UpdateToolTip()
+void FSourceControlViewportToolTips::UpdateToolTip(const FTypedElementHandle& InElementHandle)
 {
+	using namespace UE::Editor::DataStorage;
+
 	ToolTipText = FText::GetEmpty();
 
-	if (Actor.IsValid())
+	UTypedElementRegistry* Registry = UTypedElementRegistry::GetInstance();
+	UTypedElementSelectionSet* SelectionSet = GEditor != nullptr ? GEditor->GetSelectedActors()->GetElementSelectionSet() : nullptr;
+	ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
+	if (InElementHandle && Registry != nullptr && SelectionSet != nullptr && DataStorage != nullptr)
 	{
-		bool bExternal = Actor->IsPackageExternal();
-		bool bIgnored = !bExternal;
-		bool bSelected = Actor->IsSelected();
-		bool bHidden = Actor->IsHidden();
+		// Actors are selected instead of their components, and their row owns the package.
+		const FTypedElementHandle ElementHandle = SelectionSet->GetSelectionElement(InElementHandle, ETypedElementSelectionMethod::Primary);
+
+		RowHandle Row = InvalidRowHandle;
+		if (TTypedElement<ITedsTypedElementBridgeInterface> BridgeElement = Registry->GetElement<ITedsTypedElementBridgeInterface>(ElementHandle))
+		{
+			Row = BridgeElement.GetRowHandle();
+		}
+
+		const FTypedElementPackageReference* PackageReference = DataStorage->IsRowAvailable(Row) ? DataStorage->GetColumn<FTypedElementPackageReference>(Row) : nullptr;
+		const FVisibleInEditorColumn* Visibility = DataStorage->IsRowAvailable(Row) ? DataStorage->GetColumn<FVisibleInEditorColumn>(Row) : nullptr;
+
+		const bool bExternal = PackageReference != nullptr && DataStorage->HasColumns<FTedsPrimaryPackageObjectTag>(Row);
+		const bool bIgnored = !bExternal;
+		const bool bSelected = SelectionSet->IsElementSelected(ElementHandle, FTypedElementIsSelectedOptions());
+		const bool bHidden = Visibility != nullptr && !Visibility->bIsVisibleInEditor;
 		if (!bIgnored && !bSelected && !bHidden)
 		{
-			if (UPackage* Package = Actor->GetPackage())
+			if (const FTypedElementPackageFilePathOnDiskColumn* FilePath = DataStorage->GetColumn<FTypedElementPackageFilePathOnDiskColumn>(PackageReference->Row))
 			{
-				FString SourceFileName = SourceControlHelpers::PackageFilename(Package);
+				const FString& SourceFileName = FilePath->FilePathOnDisk;
 
 				ISourceControlModule& SourceControlModule = ISourceControlModule::Get();
 				ISourceControlProvider& SourceControlProvider = SourceControlModule.GetProvider();

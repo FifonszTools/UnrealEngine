@@ -24,6 +24,8 @@ public class SourceControlViewport : ModuleRules
 				"SlateCore",
 				"SourceControl",
 				"ToolMenus",
+				"TypedElementFramework",
+				"TypedElementRuntime",
 				"UnrealEd"
 			}
 		);

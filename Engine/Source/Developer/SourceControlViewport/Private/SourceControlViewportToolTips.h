@@ -5,12 +5,12 @@
 
 #include "CoreMinimal.h"
 #include "Containers/Ticker.h"
-#include "UObject/WeakObjectPtr.h"
 
-class AActor;
 class SLevelViewport;
 class SCanvas;
 class SToolTip;
+
+struct FTypedElementHandle;
 
 // Adds a tooltip widget to the viewport.
 class FSourceControlViewportToolTips : public TSharedFromThis<FSourceControlViewportToolTips, ESPMode::ThreadSafe>
@@ -27,7 +27,7 @@ public:
 
 private:
 	void UpdateCanvas(float DeltaTime);
-	void UpdateToolTip();
+	void UpdateToolTip(const FTypedElementHandle& InElementHandle);
 
 	void InsertCanvas();
 	void RemoveCanvas();
@@ -48,10 +48,7 @@ private:
 	/* The viewport in which the canvas widget is added */
 	TWeakPtr<SLevelViewport> ViewportWidget;
 
-	/* The actor in the viewport that's currently hovered */
-	TWeakObjectPtr<AActor> Actor;
-
-	/* The tooltip text determined for the actor */
+	/* The tooltip text determined for the hovered actor or entity */
 	FText ToolTipText;
 
 	/* The previous mouse coordinates */
