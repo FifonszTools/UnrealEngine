@@ -3949,7 +3949,13 @@ void FBlueprintGraphArgumentLayout::OnArgNameChange(const FText& InNewText)
 	}
 	else
 	{
-		bVerified = GraphActionDetailsPtr.Pin()->OnVerifyPinRename(TargetNode.Get(), ParamItemPtr.Pin()->PinName, InNewText.ToString(), ErrorMessage);
+		TSharedPtr<FBaseBlueprintGraphActionDetails> GraphActionDetails = GraphActionDetailsPtr.Pin();
+		if (!GraphActionDetails.IsValid())
+		{
+			return;
+		}
+
+		bVerified = GraphActionDetails->OnVerifyPinRename(TargetNode.Get(), ParamItemPtr.Pin()->PinName, InNewText.ToString(), ErrorMessage);
 	}
 
 	if(!bVerified)
