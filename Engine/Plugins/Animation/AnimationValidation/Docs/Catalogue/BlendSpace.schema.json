@@ -1686,7 +1686,7 @@
 				"cppType": "TArray<TObjectPtr<UAssetUserData> >",
 				"declaredIn": "AnimationAsset",
 				"editable": true,
-				"objectClass": "/Script/Engine.AssetUserData",
+				"objectClass": "/Script/RenderAssets.AssetUserData",
 				"scriptAccess": "read-write",
 				"meta":
 				{
@@ -1710,7 +1710,7 @@
 				"declaredIn": "AnimationAsset",
 				"editable": true,
 				"editorOnly": true,
-				"objectClass": "/Script/Engine.AssetUserData",
+				"objectClass": "/Script/RenderAssets.AssetUserData",
 				"scriptAccess": "read-write",
 				"meta":
 				{
