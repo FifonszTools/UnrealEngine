@@ -327,6 +327,10 @@ struct FSceneCaptureOptions
 	 */
 	UPROPERTY(EditAnywhere, Category = "SceneCaptureToolset")
 	FString VisualizationSubMode;
+
+	/** Extra offscreen renders before readback (0-64, default 0). Shares view history without ticking the world. */
+	UPROPERTY(EditAnywhere, Category = "SceneCaptureToolset")
+	TOptional<int32> WarmupFrames;
 };
 
 /** Render or readback path used to produce an image. */
@@ -440,7 +444,8 @@ public:
 	 * and sub-modes. Unknown or unavailable modes raise a script error. Mode names are case-sensitive.
 	 *
 	 * Availability does not validate scene content or every pass prerequisite.
-	 * Uses world post-process volumes, with no temporal history or camera-specific post-process overrides.
+	 * Uses world post-process volumes without camera-specific post-process overrides.
+	 * Each call starts with no temporal history. WarmupFrames builds history within this call.
 	 * This is not a live viewport screenshot.
 	 * PNG output is an opaque, display-encoded 8-bit visualization, not a raw or HDR buffer export.
 	 * Capture timings are not representative game-frame timings.
@@ -595,7 +600,7 @@ public:
 	 * Captures the active editor camera offscreen using the requested mode, without changing the viewport.
 	 * Repeated calls follow viewport movement; use GetActiveEditorView plus Capture for a fixed camera.
 	 * Mode, Options, output format and rendering limits are the same as Capture.
-	 * Does not reproduce temporal history, editor overlays or camera-specific post-processing.
+	 * Does not reproduce the viewport's temporal history, editor overlays or camera-specific post-processing.
 	 * This is not a viewport screenshot. Use DescribeMode for diagnostic guidance.
 	 * Raises a script error if no active editor level viewport is available.
 	 */

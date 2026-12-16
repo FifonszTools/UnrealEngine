@@ -911,6 +911,7 @@ namespace
 		FTextureRenderTargetResource& RenderTargetResource,
 		const FIntPoint&        Dims,
 		FSceneViewStateInterface* ViewState,
+		bool bCameraCut,
 		TSharedPtr<const UE::Renderer::Requests::FRequest>& OutBufferRequest)
 	{
 		const FIntRect ViewRect(0, 0, Dims.X, Dims.Y);
@@ -1000,9 +1001,8 @@ namespace
 		ViewInitOptions.bExcludeFromSceneTextureExtents = true;
 
 		FSceneView* NewView = new FSceneView(ViewInitOptions);
-		// Each snapshot meters immediately and never reuses another capture's history.
-		NewView->bCameraCut = true;
-		// Use spatial AA and upscaling because snapshots have no temporal history.
+		NewView->bCameraCut = bCameraCut;
+		// Keep spatial AA and upscaling consistent across warmup and single-frame captures.
 		if (IsTemporalAccumulationBasedMethod(NewView->AntiAliasingMethod))
 		{
 			NewView->AntiAliasingMethod = AAM_SMAA;
@@ -1283,6 +1283,13 @@ TArray<FColor> USceneCaptureToolset::CaptureModePixels(
 		return {};
 	}
 
+	const int32 WarmupFrames = Options.WarmupFrames.Get(0);
+	if (WarmupFrames < 0 || WarmupFrames > 64)
+	{
+		RaiseCaptureError(TEXT("Capture: WarmupFrames must be between 0 and 64."));
+		return {};
+	}
+
 	const int32 MaxRes = GetMaxResolution();
 	const FIntPoint Dims(
 		FMath::Clamp(Options.Width,  1, MaxRes),
@@ -1477,13 +1484,17 @@ TArray<FColor> USceneCaptureToolset::CaptureModePixels(
 	}
 	// Exposure metering requires view state. Keep it through readback, with no history shared between calls.
 	FSceneViewStateReference ViewState;
+	FSceneViewStateInterface* State = ViewState.GetForWorld(World);
 	TSharedPtr<const Renderer::Requests::FRequest> BufferRequest;
-	if (!RenderViewFamilyOffscreen(World, Camera, Resolved, ClampedSP, *Resource, Dims, ViewState.GetForWorld(World), BufferRequest))
+	for (int32 FrameIndex = 0; FrameIndex <= WarmupFrames; ++FrameIndex)
 	{
-		RaiseCaptureError(FString::Printf(
-			TEXT("Capture: mode '%s' is drawn with on-screen debug, which ShowFlag.OnScreenDebug forces off."),
-			*OutMetadata.Mode));
-		return {};
+		if (!RenderViewFamilyOffscreen(World, Camera, Resolved, ClampedSP, *Resource, Dims, State, /*bCameraCut=*/FrameIndex == 0, BufferRequest))
+		{
+			RaiseCaptureError(FString::Printf(
+				TEXT("Capture: mode '%s' is drawn with on-screen debug, which ShowFlag.OnScreenDebug forces off."),
+				*OutMetadata.Mode));
+			return {};
+		}
 	}
 
 	TArray<FColor> Pixels;
