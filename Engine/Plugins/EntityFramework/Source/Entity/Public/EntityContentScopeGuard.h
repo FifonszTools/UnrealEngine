@@ -44,8 +44,7 @@ public:
 		{
 			OwnerRef = ScopeOwner;
 			Repository = InRepository;
-			ScopeGuard = MakeUnique<verse::FContentScopeGuard>(ContentScope.ToSharedRef());
-			IsPushed = true;
+			Push(ContentScope.ToSharedRef());
 		}
 	}
 
@@ -71,7 +70,7 @@ public:
 
 		if (IsPushed)
 		{
-			ScopeGuard.Reset();
+			Pop();
 
 			if (AutoRTFM::IsClosed())
 			{
@@ -95,6 +94,13 @@ public:
 		}
 	}
 
+	/**
+	 * The content scope of the code running under the innermost entity guard on this thread: the scope that was active
+	 * when that guard was pushed while the guard's scope is still the active one, and otherwise the active scope.
+	 * Null when no content scope was active, or when that scope has since been destroyed.
+	 */
+	UE_API static TSharedPtr<verse::FContentScope> GetCallerScope();
+
 	TContentScopeGuard(const TContentScopeGuard&) = delete;
 	TContentScopeGuard(TContentScopeGuard&&) = delete;
 	TContentScopeGuard& operator=(const TContentScopeGuard&) = delete;
@@ -107,9 +113,17 @@ private:
 	 */
 	UE_API static TPair<const verse::entity*, TSharedPtr<verse::FContentScope>> ResolveScopeOwnerAndContentScope(UContentScopeRepository* InRepository, const verse::entity* Owner);
 
+	UE_API void Push(const TSharedRef<verse::FContentScope>& ContentScope);
+	UE_API void Pop();
+
+	static TContentScopeGuard*& GetInnermostPushedGuard();
+
 private:
 
 	TUniquePtr<verse::FContentScopeGuard> ScopeGuard;
+	const verse::FContentScope* PushedScope = nullptr;
+	TWeakPtr<verse::FContentScope> CallerScope;
+	TContentScopeGuard* Parent = nullptr;
 	TWeakObjectPtr<UContentScopeRepository> Repository;
 	TWeakObjectPtr<const verse::entity> OwnerRef;
 	bool IsPushed = false;

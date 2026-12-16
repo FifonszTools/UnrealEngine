@@ -121,8 +121,7 @@ TContentScopeGuard<verse::entity>::TContentScopeGuard(UE::SceneGraphAPI::FSceneG
 	{
 		OwnerRef = ContentScopeOwner;
 		Repository = Context.GetContentScopeRepository();
-		ScopeGuard = MakeUnique<verse::FContentScopeGuard>(ContentScope.ToSharedRef());
-		IsPushed = true;
+		Push(ContentScope.ToSharedRef());
 	}
 
 	if (UE::SceneGraphAPI::FSceneGraphScope::IsVerifyingCachedValues())
@@ -182,6 +181,55 @@ TPair<const verse::entity*, TSharedPtr<verse::FContentScope>> TContentScopeGuard
 	}
 
 	return { nullptr, nullptr };
+}
+
+TSharedPtr<verse::FContentScope> TContentScopeGuard<verse::entity>::GetCallerScope()
+{
+	if (!verse::FContentScopeGuard::IsActive())
+	{
+		return nullptr;
+	}
+
+	const TSharedRef<verse::FContentScope>& ActiveScope = verse::FContentScopeGuard::GetActiveScope();
+	const TContentScopeGuard* Innermost = GetInnermostPushedGuard();
+	if (Innermost && Innermost->PushedScope == &ActiveScope.Get())
+	{
+		return Innermost->CallerScope.Pin();
+	}
+
+	return ActiveScope;
+}
+
+void TContentScopeGuard<verse::entity>::Push(const TSharedRef<verse::FContentScope>& ContentScope)
+{
+	if (verse::FContentScopeGuard::IsActive())
+	{
+		CallerScope = verse::FContentScopeGuard::GetActiveScope();
+	}
+	PushedScope = &ContentScope.Get();
+	ScopeGuard = MakeUnique<verse::FContentScopeGuard>(ContentScope);
+
+	TContentScopeGuard*& Innermost = GetInnermostPushedGuard();
+	Parent = Innermost;
+	Innermost = this;
+	IsPushed = true;
+}
+
+void TContentScopeGuard<verse::entity>::Pop()
+{
+	TContentScopeGuard*& Innermost = GetInnermostPushedGuard();
+	if (ensure(Innermost == this))
+	{
+		Innermost = Parent;
+	}
+
+	ScopeGuard.Reset();
+}
+
+TContentScopeGuard<verse::entity>*& TContentScopeGuard<verse::entity>::GetInnermostPushedGuard()
+{
+	thread_local TContentScopeGuard* InnermostPushedGuard = nullptr;
+	return InnermostPushedGuard;
 }
 
 template<>
