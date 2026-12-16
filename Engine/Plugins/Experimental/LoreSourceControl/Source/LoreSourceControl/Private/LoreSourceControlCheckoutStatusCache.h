@@ -9,9 +9,6 @@
 #include "ISourceControlOperation.h"
 #include "ISourceControlProvider.h"
 #include "Containers/Ticker.h"
-#include "HAL/Runnable.h"
-#include "HAL/RunnableThread.h"
-#include "HAL/ThreadSafeBool.h"
 
 class FLoreSourceControlState;
 
@@ -58,7 +55,6 @@ public:
 /* A nexus notification event handler */
 class FLoreSourceControlCheckoutStatusNotificationHandler
 	: public ILoreCheckoutStatusHandler
-	, public FRunnable
 	, public TSharedFromThis<FLoreSourceControlCheckoutStatusNotificationHandler>
 {
 public:
@@ -70,12 +66,6 @@ public:
 	virtual bool CanCheckout(const FString& Filename, ECheckoutState* OutState = nullptr) override;
 	virtual bool CanCheckout(const TArray<FString>& Files, TArray<ECheckoutState>* OutStates = nullptr) override;
 
-	/* FRunnable inheritance */
-	virtual bool Init() override;
-	virtual uint32 Run() override;
-	virtual void Exit() override;
-	virtual void Stop() override;
-
 	void BindDelegates();
 
 private:
@@ -83,29 +73,24 @@ private:
 	void BranchPushedHandler(const FString& InRepositoryRoot, const FLoreEventBranchPushedData& InEventData);
 	void ResourceLockedHandler(const FString& InRepositoryRoot, const FLoreEventResourceLockedData& InEventData);
 	void ResourceUnlockedHandler(const FString& InRepositoryRoot, const FLoreEventResourceUnlockedData& InEventData);
-	void UpdateCache(const TSet<FString>& InLockedByYou, const TSet<FString>& InLockedByOther, const TSet<FString>& InNotCurrent);
 	void UpdateCache(const FLoreEventResourceLockedData& InEventData);
 	void UpdateCache(const FLoreEventResourceUnlockedData& InEventData);
 	void UpdateCache(const TArray<FSourceControlStateRef>& InStates);
 	void UpdateState(const TArray<FString>& InFilenames);
+	void Subscribe();
+	void Unsubscribe();
 
-	bool DispatchUpdateStatus(float);
+	bool Tick(float);
 
-	FString Identifier;
 	FString LoreRepositoryRoot;
 
 	FDateTime TimeNextRetry;
-
-	FCriticalSection Lock;
 
 	FCriticalSection CacheLock;
 	TMap<FString, ECheckoutState> CheckoutStatesCache;
 	TSet<FString> BatchCache;
 
-	FThreadSafeBool bRunning;
-	FThreadSafeBool bStopRequested;
-	FThreadSafeBool bPopulated;
-	FThreadSafeBool bSubscribed;
+	bool bSubscribed = false;
 };
 
 /** A cache that supports multiple repository roots. */
@@ -148,5 +133,4 @@ public:
 private:
 	FCriticalSection Lock;
 	TMap<FString, TSharedPtr<ILoreCheckoutStatusHandler>> CheckoutStatusHandlers;
-	TMap<FString, TUniquePtr<FRunnableThread>> CheckoutStatusHandlerThreads;
 };

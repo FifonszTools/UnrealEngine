@@ -2,7 +2,6 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "LoreSourceControlCheckoutStatusCache.h"
-#include "HAL/PlatformProcess.h"
 #include "ISourceControlModule.h"
 #include "SourceControlFileStatusMonitor.h"
 #include "Misc/Paths.h"
@@ -14,7 +13,6 @@
 #include "LoreSourceControlPrivateOperations.h"
 #include "LoreSourceControlAPI.h"
 #include "LoreSourceControlCached.h"
-#include "LoreSourceControlTasks.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogLoreCheckoutStatusCache, Log, All);
 
@@ -54,12 +52,7 @@ static FString SerializeCheckoutState(ECheckoutState State)
  */
 
 FLoreSourceControlCheckoutStatusNotificationHandler::FLoreSourceControlCheckoutStatusNotificationHandler(const FString& InLoreRepositoryRoot)
-	: Identifier(FPaths::GetBaseFilename(InLoreRepositoryRoot))
-	, LoreRepositoryRoot(InLoreRepositoryRoot)
-	, bRunning(false)
-	, bStopRequested(false)
-	, bPopulated(false)
-	, bSubscribed(false)
+	: LoreRepositoryRoot(InLoreRepositoryRoot)
 {}
 
 FLoreSourceControlCheckoutStatusNotificationHandler::~FLoreSourceControlCheckoutStatusNotificationHandler()
@@ -68,6 +61,8 @@ FLoreSourceControlCheckoutStatusNotificationHandler::~FLoreSourceControlCheckout
 	FLoreSourceControlModule::Get().GetNotification().OnBranchPushed().RemoveAll(this);
 	FLoreSourceControlModule::Get().GetNotification().OnResourceLocked().RemoveAll(this);
 	FLoreSourceControlModule::Get().GetNotification().OnResourceUnlocked().RemoveAll(this);
+
+	Unsubscribe();
 }
 
 void FLoreSourceControlCheckoutStatusNotificationHandler::Invalidate(const TArray<FLoreSourceControlState>& States)
@@ -129,11 +124,6 @@ bool FLoreSourceControlCheckoutStatusNotificationHandler::CanCheckout(const FStr
 		*OutState = ECheckoutState();
 	}
 
-	if (!bPopulated)
-	{
-		return true;
-	}
-
 	FScopeLock ScopeLock(&CacheLock);
 
 	ECheckoutState* State = CheckoutStatesCache.Find(Filename);
@@ -163,11 +153,6 @@ bool FLoreSourceControlCheckoutStatusNotificationHandler::CanCheckout(const TArr
 	if (OutStates != nullptr)
 	{
 		OutStates->SetNum(Files.Num());
-	}
-
-	if (!bPopulated)
-	{
-		return true;
 	}
 
 	FScopeLock ScopeLock(&CacheLock);
@@ -200,117 +185,29 @@ bool FLoreSourceControlCheckoutStatusNotificationHandler::CanCheckout(const TArr
 	return bCanCheckoutAll;
 }
 
-bool FLoreSourceControlCheckoutStatusNotificationHandler::Init()
-{
-	TimeNextRetry = FDateTime::Now();
-	return true;
-}
-
-uint32 FLoreSourceControlCheckoutStatusNotificationHandler::Run()
-{
-	UE_LOGF(LogLoreCheckoutStatusCache, Verbose, "NotificationHandler(%ls) is started.", *Identifier);
-
-	bRunning = true;
-
-	while (!bStopRequested && !IsEngineExitRequested())
-	{
-		if (FDateTime::Now() >= TimeNextRetry)
-		{
-			FLoreSourceControlModule& LoreSourceControlModule = FLoreSourceControlModule::Get();
-			const bool bLoreEnabled = LoreSourceControlModule.GetProvider().IsEnabled();
-			const bool bLoreAvailable = LoreSourceControlModule.GetProvider().IsAvailable();
-			const bool bLoreRepositoryCreated = !LoreSourceControlCached::GetBranchHeadIdRemote(LoreRepositoryRoot).IsEmpty();
-			const bool bLoreInteractive = (!FApp::IsUnattended() && !IsRunningCommandlet());
-
-			if (!bLoreEnabled || !bLoreAvailable || !bLoreRepositoryCreated || !bLoreInteractive)
-			{
-				TimeNextRetry = FMath::Max(TimeNextRetry, FDateTime::Now() + FTimespan::FromSeconds(5.));
-			}
-			else
-			{
-				if (!bPopulated)
-				{
-					TSet<FString> LockedByYou;
-					TSet<FString> LockedByOther;
-					TSet<FString> NotCurrent;
-
-					const FString& LocalBranch = LoreSourceControlCached::GetLocalBranchName(LoreRepositoryRoot);
-
-					const bool bSuccessLock = LoreSourceControlAPI::RunLockFileStatus(LoreRepositoryRoot, LocalBranch, LockedByYou, LockedByOther);
-					const bool bSuccessHead = LoreSourceControlAPI::RunFileHeadStatus(LoreRepositoryRoot, NotCurrent);
-					if (!bSuccessLock || !bSuccessHead)
-					{
-						TimeNextRetry = FDateTime::Now() + FTimespan::FromSeconds(60.);
-
-						UE_LOGF(LogLoreCheckoutStatusCache, Verbose, "NotificationHandler(%ls) failed to populate.", *Identifier)
-					}
-					else
-					{
-						bPopulated = true;
-						UpdateCache(LockedByYou, LockedByOther, NotCurrent);
-
-						// The project wide lock / head statuses need to be known by the editor as well.
-						TSet<FString> Filenames;
-						Filenames.Append(LockedByYou);
-						Filenames.Append(LockedByOther);
-						Filenames.Append(NotCurrent);
-						if (Filenames.Num() > 0)
-						{
-							LoreSourceControlTasks::ExecuteOnGameThread(UE_SOURCE_LOCATION,
-								[Filenames = Filenames.Array(), WeakHandler = AsWeak()]()
-								{
-									if (const TSharedPtr<FLoreSourceControlCheckoutStatusNotificationHandler> Handler = WeakHandler.Pin())
-									{
-										if (Handler.IsValid() && !Handler->bStopRequested)
-										{
-											TSharedRef<FUpdateStatus, ESPMode::ThreadSafe> Operation = ISourceControlOperation::Create<FUpdateStatus>();
-											Operation->SetForceUpdate(true);
-
-											FLoreSourceControlModule::Get().GetProvider().Execute(Operation, Filenames, EConcurrency::Asynchronous);
-										}
-									}
-								}
-							);
-						}
-					}
-				}
-
-				if (bPopulated && !bSubscribed)
-				{
-					Lock.Lock();
-					{
-						const bool bSubscribe = !bSubscribed.AtomicSet(true);
-						if (bSubscribe)
-						{
-							LoreSourceControlAPI::RunSubscribeAsync(LoreRepositoryRoot);
-						}
-					}
-					Lock.Unlock();
-				}
-			}
-		}
-
-		FPlatformProcess::SleepNoStats(static_cast<float>(0.1f));
-	}
-
-	return 0;
-}
-
-bool FLoreSourceControlCheckoutStatusNotificationHandler::DispatchUpdateStatus(float)
+bool FLoreSourceControlCheckoutStatusNotificationHandler::Tick(float)
 {
 	check(IsInGameThread());
-
-	// Don't bother if there's nothing to do.
-	if (BatchCache.Num() == 0)
-	{
-		return true;
-	}
 
 	// Don't query source control if not enabled or availabe.
 	FLoreSourceControlModule& LoreSourceControlModule = FLoreSourceControlModule::Get();
 	const bool bLoreEnabled = LoreSourceControlModule.GetProvider().IsEnabled();
 	const bool bLoreAvailable = LoreSourceControlModule.GetProvider().IsAvailable();
 	if (!bLoreEnabled || !bLoreAvailable)
+	{
+		return true;
+	}
+
+	// Subscribe to the notifications that keep the cache up to date, and again after being unsubscribed.
+	const bool bLoreRepositoryCreated = !LoreSourceControlCached::GetBranchHeadIdRemote(LoreRepositoryRoot).IsEmpty();
+	const bool bLoreInteractive = (!FApp::IsUnattended() && !IsRunningCommandlet());
+	if (bLoreRepositoryCreated && bLoreInteractive && FDateTime::Now() >= TimeNextRetry)
+	{
+		Subscribe();
+	}
+
+	// Don't bother if there's nothing to do.
+	if (BatchCache.Num() == 0)
 	{
 		return true;
 	}
@@ -331,7 +228,7 @@ bool FLoreSourceControlCheckoutStatusNotificationHandler::DispatchUpdateStatus(f
 
 	LoreSourceControlModule.GetProvider().Execute(Operation, FilesToDispatch, EConcurrency::Asynchronous,
 		FSourceControlOperationComplete::CreateSPLambda(this,
-			[Filenames = FilesToDispatch, Handler = AsShared()](const FSourceControlOperationRef& InOperation, ECommandResult::Type InResult)
+			[this, Filenames = FilesToDispatch](const FSourceControlOperationRef& InOperation, ECommandResult::Type InResult)
 			{
 				// Upon completion, update cache.
 				if (InResult == ECommandResult::Succeeded)
@@ -341,7 +238,7 @@ bool FLoreSourceControlCheckoutStatusNotificationHandler::DispatchUpdateStatus(f
 						TArray<FSourceControlStateRef> States;
 						if (LoreSourceControlModule->GetProvider().GetState(Filenames, States, EStateCacheUsage::Use) == ECommandResult::Succeeded)
 						{
-							Handler->UpdateCache(States);
+							UpdateCache(States);
 						}
 					}
 				}
@@ -352,46 +249,38 @@ bool FLoreSourceControlCheckoutStatusNotificationHandler::DispatchUpdateStatus(f
 	return true;
 }
 
-void FLoreSourceControlCheckoutStatusNotificationHandler::Exit()
+void FLoreSourceControlCheckoutStatusNotificationHandler::Subscribe()
 {
-	Lock.Lock();
+	check(IsInGameThread());
+
+	if (!bSubscribed)
 	{
-		const bool bUnsubscribe = bSubscribed.AtomicSet(false);
-		if (bUnsubscribe)
-		{
-			TArray<FString> Messages;
-			TArray<FString> Warnings;
-			TArray<FString> Errors;
+		bSubscribed = true;
 
-			LoreSourceControlAPI::RunUnsubscribe(LoreRepositoryRoot, Messages, Warnings, Errors);
-		}
+		LoreSourceControlAPI::RunSubscribeAsync(LoreRepositoryRoot);
 	}
-	Lock.Unlock();
-
-	bRunning = false;
 }
 
-void FLoreSourceControlCheckoutStatusNotificationHandler::Stop()
+void FLoreSourceControlCheckoutStatusNotificationHandler::Unsubscribe()
 {
-	bStopRequested = true;
+	check(IsInGameThread());
 
-	if (bRunning)
+	if (bSubscribed)
 	{
-		UE_LOGF(LogLoreCheckoutStatusCache, Verbose, "NotificationHandler(%ls) is requested to stop.", *Identifier);
+		bSubscribed = false;
 
-		while (bRunning)
-		{
-			FPlatformProcess::SleepNoStats(0.01f);
-		}
+		TArray<FString> Messages;
+		TArray<FString> Warnings;
+		TArray<FString> Errors;
+
+		LoreSourceControlAPI::RunUnsubscribe(LoreRepositoryRoot, Messages, Warnings, Errors);
 	}
-
-	UE_LOGF(LogLoreCheckoutStatusCache, Verbose, "NotificationHandler(%ls) is stopped.", *Identifier);
 }
 
 void FLoreSourceControlCheckoutStatusNotificationHandler::BindDelegates()
 {
 	FTSTicker::GetCoreTicker().AddTicker(
-		FTickerDelegate::CreateSP(this, &FLoreSourceControlCheckoutStatusNotificationHandler::DispatchUpdateStatus), 0.2f
+		FTickerDelegate::CreateSP(this, &FLoreSourceControlCheckoutStatusNotificationHandler::Tick), 0.2f
 	);
 
 	FLoreSourceControlModule::Get().GetNotification().OnUnsubscribed().AddSP(
@@ -414,19 +303,7 @@ void FLoreSourceControlCheckoutStatusNotificationHandler::UnsubscribedHandler(
 
 	UE_LOGF(LogLoreCheckoutStatusCache, Verbose, "Received Unsubscribed.");
 
-	Lock.Lock();
-	{
-		bool bUnsubscribe = bSubscribed.AtomicSet(false);
-		if (bUnsubscribe)
-		{
-			TArray<FString> Messages;
-			TArray<FString> Warnings;
-			TArray<FString> Errors;
-
-			LoreSourceControlAPI::RunUnsubscribe(LoreRepositoryRoot, Messages, Warnings, Errors);
-		}
-	}
-	Lock.Unlock();
+	Unsubscribe();
 
 	TimeNextRetry = FDateTime::Now() + FTimespan::FromSeconds(60.);
 }
@@ -465,7 +342,7 @@ void FLoreSourceControlCheckoutStatusNotificationHandler::BranchPushedHandler(
 
 		FLoreSourceControlModule::Get().GetProvider().Execute(Operation, TArray<FString>(), EConcurrency::Asynchronous,
 			FSourceControlOperationComplete::CreateSPLambda(AsShared(),
-				[Handler = AsShared(), RepositoryRoot = InRepositoryRoot](const FSourceControlOperationRef& InOperation, ECommandResult::Type InResult)
+				[this, RepositoryRoot = InRepositoryRoot](const FSourceControlOperationRef& InOperation, ECommandResult::Type InResult)
 				{
 					const TArray<FLoreSourceControlAssetRef> Assets = StaticCastSharedRef<FLoreGetSnapshotFileList>(InOperation)->GetAssetsList();
 					if (Assets.Num() > 0)
@@ -479,7 +356,7 @@ void FLoreSourceControlCheckoutStatusNotificationHandler::BranchPushedHandler(
 							Filenames.Emplace(AbsolutePath);
 						}
 
-						Handler->UpdateState(Filenames);
+						UpdateState(Filenames);
 					}
 				}
 			)
@@ -510,7 +387,7 @@ void FLoreSourceControlCheckoutStatusNotificationHandler::ResourceLockedHandler(
 	const bool bLoreAvailable = FLoreSourceControlModule::Get().GetProvider().IsAvailable();
 	if (!bLoreEnabled || !bLoreAvailable)
 	{
-		// Re-connecting will repopulate the cache.
+		// The next status update of these files brings their lock state.
 		return;
 	}
 
@@ -555,7 +432,7 @@ void FLoreSourceControlCheckoutStatusNotificationHandler::ResourceUnlockedHandle
 	const bool bLoreAvailable = FLoreSourceControlModule::Get().GetProvider().IsAvailable();
 	if (!bLoreEnabled || !bLoreAvailable)
 	{
-		// Re-connecting will repopulate the cache.
+		// The next status update of these files brings their lock state.
 		return;
 	}
 
@@ -575,30 +452,6 @@ void FLoreSourceControlCheckoutStatusNotificationHandler::ResourceUnlockedHandle
 			UpdateState(InEventData.Resources);
 		}
 	}
-}
-
-void FLoreSourceControlCheckoutStatusNotificationHandler::UpdateCache(const TSet<FString>& InLockedByYou,
-																		  const TSet<FString>& InLockedByOther,
-																		  const TSet<FString>& InNotCurrent)
-{
-	FScopeLock ScopeLock(&CacheLock);
-
-	const auto UpdateCacheState = [this](const TSet<FString>& Resources, ECheckoutState State) {
-		for (const FString& Resource : Resources)
-		{
-			ECheckoutState* CachedState = CheckoutStatesCache.Find(Resource);
-			if (CachedState == nullptr)
-			{
-				CachedState = &CheckoutStatesCache.Add(Resource, ECheckoutState());
-			}
-
-			*CachedState |= State;
-		}
-	};
-
-	UpdateCacheState(InLockedByYou, ECheckoutState::LockedBySelf);
-	UpdateCacheState(InLockedByOther, ECheckoutState::LockedByOther);
-	UpdateCacheState(InNotCurrent, ECheckoutState::NotCurrent);
 }
 
 void FLoreSourceControlCheckoutStatusNotificationHandler::UpdateCache(
@@ -710,16 +563,6 @@ void FLoreSourceControlCheckoutStatusCache::Ensure(const FString& LoreRepository
 			Handler->BindDelegates();
 
 			CheckoutStatusHandlers.Add(LoreRepositoryRoot, Handler);
-
-			FLoreSourceControlCheckoutStatusNotificationHandler* HandlerPtr =
-				StaticCast<FLoreSourceControlCheckoutStatusNotificationHandler*>(
-					CheckoutStatusHandlers[LoreRepositoryRoot].Get());
-
-			const FString ThreadName = FString::Printf(TEXT("FLoreSourceControlCheckoutStatusCache_%s"), *LoreRepositoryRoot);
-
-			TUniquePtr<FRunnableThread> RunnableThread(FRunnableThread::Create(HandlerPtr, *ThreadName, 0, TPri_BelowNormal));
-
-			CheckoutStatusHandlerThreads.Add(LoreRepositoryRoot, MoveTemp(RunnableThread));
 		}
 	}
 }
@@ -740,22 +583,10 @@ void FLoreSourceControlCheckoutStatusCache::Destroy(const FString& LoreRepositor
 
 	if (LoreRepositoryRoot.IsEmpty())
 	{
-		for (auto& Entry : CheckoutStatusHandlerThreads)
-		{
-			Entry.Value->Kill(/*bShouldWait=*/true);
-		}
-
-		CheckoutStatusHandlerThreads.Empty();
 		CheckoutStatusHandlers.Empty();
 	}
 	else
 	{
-		if (TUniquePtr<FRunnableThread>* Thread = CheckoutStatusHandlerThreads.Find(LoreRepositoryRoot))
-		{
-			(*Thread)->Kill(/*bShouldWait=*/true);
-		}
-
-		CheckoutStatusHandlerThreads.Remove(LoreRepositoryRoot);
 		CheckoutStatusHandlers.Remove(LoreRepositoryRoot);
 	}
 }

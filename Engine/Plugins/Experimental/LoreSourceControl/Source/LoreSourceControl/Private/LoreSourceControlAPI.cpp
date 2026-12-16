@@ -2477,68 +2477,6 @@ bool RunLockQuery(
 	return true;
 }
 
-// Queries all files that are not at the head revision.
-bool RunHeadQuery(
-	const FString& InRepositoryRoot,
-	TArray<FString>& OutMessages,
-	TArray<FString>& OutWarnings,
-	TArray<FString>& OutErrors,
-	TSet<FString>& OutFiles)
-{
-	using namespace Helpers;
-
-	{
-		FScopedCall Call(ANSI_TO_TCHAR(__FUNCTION__));
-
-		const FString& SourceRevisionId = LoreSourceControlCached::GetLocalRevisionId(InRepositoryRoot);
-		const FString& TargetRevisionId = LoreSourceControlCached::GetLatestRevisionId(InRepositoryRoot);
-		const bool bSourceRevisionEmpty = LoreSourceControlHelpers::IsEmptyOrZeros(SourceRevisionId);
-		const bool bTargetRevisionEmpty = LoreSourceControlHelpers::IsEmptyOrZeros(TargetRevisionId);
-		if (SourceRevisionId != TargetRevisionId && !bSourceRevisionEmpty && !bTargetRevisionEmpty)
-		{
-			FIncidentalCaches Caches;
-
-			const auto Handler = [&InRepositoryRoot, &OutFiles, &Caches](FLoreEventView Event, uint64 UserContext)
-			{
-				Caches.Capture(Event);
-
-				if (FLoreRevisionDiffFileEventDataView DiffEvent = Event.AsRevisionDiffFile())
-				{
-					const bool bIsFile = DiffEvent.IsOldFile() || DiffEvent.IsNewFile();
-					if (bIsFile)
-					{
-						OutFiles.Emplace(ToPath(InRepositoryRoot, DiffEvent.GetPath()));
-					}
-				}
-			};
-
-			FLoreGlobalArgs Globals = MakeGlobalArgs(InRepositoryRoot, Call.CorrelationId());
-
-			FLoreRevisionDiffArgs Args{};
-			Args
-				.SetRevisionSource(SourceRevisionId)
-				.SetRevisionTarget(TargetRevisionId);
-
-			FLoreEventCallbackConfig Callback(Handler, 0, GetDefaultFoldChannels());
-
-			FLoreResult Result = LoreCore::LoreRevisionDiff(Globals, Args, Callback);
-
-			Caches.Apply(InRepositoryRoot);
-
-			OutMessages.Append(MoveTemp(Result.Messages));
-			OutWarnings.Append(MoveTemp(Result.Warnings));
-			OutErrors.Append(MoveTemp(Result.Errors));
-
-			if (!Result.IsSuccess())
-			{
-				return false;
-			}
-		}
-	}
-
-	return true;
-}
-
 bool RunLockStatus(
 	const FString& InRepositoryRoot,
 	const FString& InBranch,
@@ -5421,16 +5359,6 @@ bool RunFileHistory(
 	return true;
 }
 
-bool RunFileHeadStatus(
-	const FString& InRepositoryRoot,
-	TSet<FString>& OutNotCurrent)
-{
-	TArray<FString> DummyMessages;
-	TArray<FString> DummyWarnings;
-	TArray<FString> DummyErrors;
-	return LoreSourceControlHelpers::RunHeadQuery(InRepositoryRoot, DummyMessages, DummyWarnings, DummyErrors, OutNotCurrent);
-}
-
 bool RunFileMetadataGet(
 	const FString& InRepositoryRoot,
 	const FString& InRevision,
@@ -6449,19 +6377,6 @@ bool RunLockFileStatus(
 		return LoreSourceControlHelpers::RunLockStatus(InRepositoryRoot, InBranch, InFiles, OutMessages, OutWarnings, OutErrors,
 														   OutLockedByYou, OutLockedByOther);
 	}
-}
-
-bool RunLockFileStatus(
-	const FString& InRepositoryRoot,
-	const FString& InBranch,
-	TSet<FString>& OutLockedByYou,
-	TSet<FString>& OutLockedByOther)
-{
-	TArray<FString> DummyFiles;
-	TArray<FString> DummyMessages;
-	TArray<FString> DummyWarnings;
-	TArray<FString> DummyErrors;
-	return RunLockFileStatus(InRepositoryRoot, InBranch, DummyFiles, DummyMessages, DummyWarnings, DummyErrors, OutLockedByYou, OutLockedByOther);
 }
 
 bool RunLockFileStatusOwn(

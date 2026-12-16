@@ -377,11 +377,6 @@ bool RunFileDescribe(
 	TArray<FString>& OutErrors
 );
 
-bool RunFileHeadStatus(
-	const FString& InRepositoryRoot,
-	TSet<FString>& OutNotCurrent
-);
-
 bool RunFileHistory(
 	const FString& InRepositoryRoot,
 	const FString& InRevision,
@@ -508,13 +503,6 @@ bool RunLockFileStatus(
 	TArray<FString>& OutMessages,
 	TArray<FString>& OutWarnings,
 	TArray<FString>& OutErrors,
-	TSet<FString>& OutLockedByYou,
-	TSet<FString>& OutLockedByOther
-);
-
-bool RunLockFileStatus(
-	const FString& InRepositoryRoot,
-	const FString& InBranch,
 	TSet<FString>& OutLockedByYou,
 	TSet<FString>& OutLockedByOther
 );
