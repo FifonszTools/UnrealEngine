@@ -1385,42 +1385,30 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 #if !PLATFORM_TVOS
 - (UIInterfaceOrientationMask)application:(UIApplication *)application supportedInterfaceOrientationsForWindow:(UIWindow*)window
 {
-	static bool bInitialized = false;
-	static UIInterfaceOrientationMask Mask = 0;
-	
-	if (!bInitialized)
+	// UIKit can query the root controller before the game thread has loaded GConfig.
+	// Only cache the final mask so the launch plist cannot override runtime settings.
+	static UIInterfaceOrientationMask CachedMask = 0;
+	const bool bPlatformReady = self.bPlatformInit;
+	UIInterfaceOrientationMask Mask = bPlatformReady ? CachedMask : 0;
+	if (Mask == 0)
 	{
-		bInitialized = true;
-		
-		bool bSupportsPortrait;
-		bool bSupportsPortraitUpsideDown;
-		bool bSupportsLandscapeLeft;
-		bool bSupportsLandscapeRight;
-		
-		// This is called during app startup and IOSRuntimeSettings may not have been loaded yet
-		bool hasValue = GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bSupportsPortraitOrientation"), bSupportsPortrait, GEngineIni);
-		
-		NSArray<NSString*> *SupportedOrientations = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"UISupportedInterfaceOrientations"];
-		if (!hasValue && SupportedOrientations != NULL)
-		{
-			// Loop through the Info.plist UISupportedInterfaceOrientations array values looking for "Portrait", "Left" and "Right"
-			NSPredicate *predicate = [NSPredicate predicateWithFormat:@"SELF == %@", @"UIInterfaceOrientationPortrait"];
-			bSupportsPortrait = ([SupportedOrientations filteredArrayUsingPredicate:predicate].count > 0);
-			
-			NSPredicate *predicateDown = [NSPredicate predicateWithFormat:@"SELF == %@", @"UIInterfaceOrientationPortraitUpsideDown"];
-			bSupportsPortraitUpsideDown = ([SupportedOrientations filteredArrayUsingPredicate:predicateDown].count > 0);
-			
-			NSPredicate *PredicateLeft = [NSPredicate predicateWithFormat:@"SELF == %@", @"UIInterfaceOrientationLandscapeLeft"];
-			bSupportsLandscapeLeft = ([SupportedOrientations filteredArrayUsingPredicate:PredicateLeft].count > 0);
-			
-			NSPredicate *PredicateRight = [NSPredicate predicateWithFormat:@"SELF == %@", @"UIInterfaceOrientationLandscapeRight"];
-			bSupportsLandscapeRight = ([SupportedOrientations filteredArrayUsingPredicate:PredicateRight].count > 0);
-		}
-		else
+		bool bSupportsPortrait = false;
+		bool bSupportsPortraitUpsideDown = false;
+		bool bSupportsLandscapeLeft = false;
+		bool bSupportsLandscapeRight = false;
+		if (bPlatformReady && GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bSupportsPortraitOrientation"), bSupportsPortrait, GEngineIni))
 		{
 			GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bSupportsUpsideDownOrientation"), bSupportsPortraitUpsideDown, GEngineIni);
 			GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bSupportsLandscapeLeftOrientation"), bSupportsLandscapeLeft, GEngineIni);
 			GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bSupportsLandscapeRightOrientation"), bSupportsLandscapeRight, GEngineIni);
+		}
+		else
+		{
+			NSArray<NSString*>* SupportedOrientations = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"UISupportedInterfaceOrientations"];
+			bSupportsPortrait = [SupportedOrientations containsObject:@"UIInterfaceOrientationPortrait"];
+			bSupportsPortraitUpsideDown = [SupportedOrientations containsObject:@"UIInterfaceOrientationPortraitUpsideDown"];
+			bSupportsLandscapeLeft = [SupportedOrientations containsObject:@"UIInterfaceOrientationLandscapeLeft"];
+			bSupportsLandscapeRight = [SupportedOrientations containsObject:@"UIInterfaceOrientationLandscapeRight"];
 		}
 		
 		if (bSupportsPortrait)
@@ -1438,6 +1426,10 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 		if (bSupportsLandscapeRight)
 		{
 			Mask |= UIInterfaceOrientationMaskLandscapeRight;
+		}
+		if (bPlatformReady)
+		{
+			CachedMask = Mask;
 		}
 	}
 	
@@ -1505,6 +1497,11 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 // checking for update on the app store
 -(void)DoUpdateCheck
 {
+	if (!self.bPlatformInit)
+	{
+		return;
+	}
+
 	static bool bInit = false;
 	static NSString* CurrentVersion = [[NSBundle mainBundle] infoDictionary][@"CFBundleShortVersionString"];
 	static NSString* BundleID = [[NSBundle mainBundle] infoDictionary][@"CFBundleIdentifier"];
@@ -1827,7 +1824,7 @@ static FAutoConsoleVariableRef CVarGEnableThermalsReport(
 #if !PLATFORM_TVOS
 	
 	bool bSupportsBackgroundAudio = false;
-	if (GConfig)
+	if (self.bAudioSessionInitialized)
 	{
 		GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bSupportsBackgroundAudio"), bSupportsBackgroundAudio, GEngineIni);
 	}
