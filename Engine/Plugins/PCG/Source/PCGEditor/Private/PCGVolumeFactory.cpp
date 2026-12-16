@@ -93,14 +93,13 @@ void UPCGVolumeFactory::PostPlaceAsset(TArrayView<const FTypedElementHandle> InE
 				TWeakObjectPtr<UPCGComponent> ComponentPtr(PCGComponent);
 
 				// Schedule a task to generate this component.
-				// We cannot generate the component right away because after PostSpawnActor is called, all
-				// actor components are unregistered and re-registered, which cancels component generation
+				// Placement unregisters and re-registers components, cancelling their queued tasks.
+				// ExecutionSource set to null, to leave this deferred request unassociated so it survives that cycle.
 				Subsystem->ScheduleGeneric([ComponentPtr]()
 				{
 					if (UPCGComponent* Component = ComponentPtr.Get())
 					{
-						// If the component is not valid anymore, just early out.
-						if (!IsValid(Component))
+						if (!Component->IsRegistered() || Component->IsManagedByRuntimeGenSystem())
 						{
 							return true;
 						}
@@ -109,7 +108,7 @@ void UPCGVolumeFactory::PostPlaceAsset(TArrayView<const FTypedElementHandle> InE
 					}
 
 					return true;
-				}, PCGComponent, /*TaskDependencies=*/{});
+				}, /*ExecutionSource=*/nullptr, /*TaskDependencies=*/{});
 			}
 		}
 	}
