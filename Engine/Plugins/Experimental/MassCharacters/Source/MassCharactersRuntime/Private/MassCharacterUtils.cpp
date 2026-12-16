@@ -7,8 +7,10 @@
 #include "Containers/Array.h"
 #include "Containers/Ticker.h"
 #include "Engine/SkeletalMesh.h"
+#include "HAL/PlatformProperties.h"
 #include "HAL/UnrealMemory.h"
 #include "MassCharacterTypes.h"
+#include "Math/UnrealMathUtility.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/Optional.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -48,11 +50,48 @@ namespace UE::MassCharacters
 				return nullptr;
 			}
 
+			const bool bRequireCPUAccessFlag = FPlatformProperties::RequiresCookedData();
 			for (const FSkeletalMeshLODRenderData& LODData : RenderData->LODRenderData)
 			{
-				if (!LODData.SkinWeightVertexBuffer.GetNeedsCPUAccess())
+				const FSkinWeightVertexBuffer& SkinWeights = LODData.SkinWeightVertexBuffer;
+				uint32 MaxSectionVertexEnd = 0;
+				for (const FSkelMeshRenderSection& Section : LODData.RenderSections)
+				{
+					if (Section.NumVertices > 0)
+					{
+						if (Section.BaseVertexIndex > SkinWeights.GetNumVertices()
+							|| Section.NumVertices > SkinWeights.GetNumVertices() - Section.BaseVertexIndex)
+						{
+							return nullptr;
+						}
+						MaxSectionVertexEnd = FMath::Max(MaxSectionVertexEnd, Section.BaseVertexIndex + Section.NumVertices);
+					}
+				}
+
+				if (MaxSectionVertexEnd == 0 && SkinWeights.GetNumVertices() == 0)
+				{
+					continue;
+				}
+
+				// Cooked builds discard CPU skin weights after upload unless the access flag is set.
+				if (bRequireCPUAccessFlag && !SkinWeights.GetNeedsCPUAccess())
 				{
 					return nullptr;
+				}
+
+				const FSkinWeightDataVertexBuffer* DataBuffer = SkinWeights.GetDataVertexBuffer();
+				if (DataBuffer == nullptr || DataBuffer->GetWeightData() == nullptr || DataBuffer->GetVertexDataSize() == 0)
+				{
+					return nullptr;
+				}
+
+				if (SkinWeights.GetVariableBonesPerVertex())
+				{
+					const FSkinWeightLookupVertexBuffer* LookupBuffer = SkinWeights.GetLookupVertexBuffer();
+					if (LookupBuffer == nullptr || LookupBuffer->GetLookupData() == nullptr || LookupBuffer->GetNumVertices() < SkinWeights.GetNumVertices())
+					{
+						return nullptr;
+					}
 				}
 			}
 
@@ -84,6 +123,34 @@ namespace UE::MassCharacters
 					MeshData.MeshToUnifiedMap[MeshBone] = static_cast<uint16>(UnifiedIdx);
 				}
 			}
+		}
+
+		/** An 8 bit skin weight buffer truncates unified indices past 255 on write, which corrupts skinning silently. */
+		static bool DoUnifiedIndicesFit(const FUnifiedBoneMapConversionData& MeshData)
+		{
+			if (MeshData.UnifiedMap.Num() <= MAX_uint8 + 1)
+			{
+				return true;
+			}
+
+			for (int32 LODIndex = 0; LODIndex < MeshData.RenderData->LODRenderData.Num(); ++LODIndex)
+			{
+				const FSkeletalMeshLODRenderData& LODData = MeshData.RenderData->LODRenderData[LODIndex];
+				const FSkinWeightVertexBuffer& SkinWeights = LODData.SkinWeightVertexBuffer;
+				if (LODData.RenderSections.IsEmpty() || SkinWeights.GetNumVertices() == 0)
+				{
+					continue;
+				}
+
+				if (!SkinWeights.Use16BitBoneIndex())
+				{
+					UE_LOGF(LogMassCharacters, Warning,
+						"SkeletalMesh '%ls' needs %d unified bones but LOD %d stores 8 bit bone indices. It is not converted.",
+						*GetNameSafe(MeshData.Mesh.Get()), MeshData.UnifiedMap.Num(), LODIndex);
+					return false;
+				}
+			}
+			return true;
 		}
 
 		static bool BeginReleaseSkinWeightResources(FSkeletalMeshRenderData& RenderData)
@@ -128,9 +195,12 @@ namespace UE::MassCharacters
 				for (uint32 VertIdx = 0; VertIdx < Section.NumVertices; ++VertIdx)
 				{
 					const uint32 GlobalVertIdx = Section.BaseVertexIndex + VertIdx;
-					for (uint32 Inf = 0; Inf < static_cast<uint32>(Section.MaxBoneInfluences); ++Inf)
+					// Variable influence buffers hold fewer influences than the section maximum, and SetBoneIndex asserts past them.
+					uint32 InfluenceOffset = 0;
+					uint32 InfluenceCount = 0;
+					SkinWeightVertexBuffer->GetVertexInfluenceOffsetCount(GlobalVertIdx, InfluenceOffset, InfluenceCount);
+					for (uint32 Inf = 0; Inf < InfluenceCount; ++Inf)
 					{
-						// TODO: Warn/skip meshes whose unified indices do not fit in an 8-bit buffer.
 						const uint32 LocalBone = SkinWeightVertexBuffer->GetBoneIndex(GlobalVertIdx, Inf);
 						if (LocalBone < static_cast<uint32>(Remap.Num()))
 						{
@@ -153,38 +223,31 @@ namespace UE::MassCharacters
 		static TUniquePtr<FSkinWeightVertexBuffer> CopySkinWeightBuffer(const FSkinWeightVertexBuffer& Source)
 		{
 			TUniquePtr<FSkinWeightVertexBuffer> Copy = MakeUnique<FSkinWeightVertexBuffer>(Source);
-			if (Source.GetVariableBonesPerVertex())
+			const uint32 NumVertices = Source.GetNumVertices();
+			if (NumVertices > 0)
 			{
-				// The raw-copy API assumes maximum influences per vertex; pad the packed source to avoid an overread.
-				TArray<uint8> PaddedWeightData;
-				PaddedWeightData.SetNumZeroed(Source.GetNumVertices() * Source.GetConstantInfluencesVertexStride());
-				if (Source.GetDataVertexBuffer()->GetVertexDataSize() > 0)
+				if (Source.GetVariableBonesPerVertex())
 				{
-					FMemory::Memcpy(PaddedWeightData.GetData(), Source.GetDataVertexBuffer()->GetWeightData(), Source.GetDataVertexBuffer()->GetVertexDataSize());
+					// CopyDataFromBuffer sizes variable buffers from NumBoneWeights, so seed it before copying.
+					Copy->GetDataVertexBuffer()->Init(Source.GetDataVertexBuffer()->GetNumBoneWeights(), NumVertices);
+					Copy->CopySkinWeightRawDataFromBuffer(
+						Source.GetDataVertexBuffer()->GetWeightData(),
+						Source.GetLookupVertexBuffer()->GetLookupData(),
+						NumVertices);
 				}
-
-				Copy->CopySkinWeightRawDataFromBuffer(PaddedWeightData.GetData(), Source.GetNumVertices());
-			}
-			else
-			{
-				Copy->CopySkinWeightRawDataFromBuffer(Source.GetDataVertexBuffer()->GetWeightData(), Source.GetNumVertices());
-			}
-
-			if (Source.GetLookupVertexBuffer()->GetNumVertices() > 0)
-			{
-				// Allocate lookup storage while the weight buffer still has maximum influences per vertex.
-				Copy->RebuildLookupVertexBuffer();
-				uint8* LookupData = const_cast<uint8*>(Copy->GetLookupVertexBuffer()->GetLookupData());
-				FMemory::Memcpy(LookupData, Source.GetLookupVertexBuffer()->GetLookupData(), Source.GetLookupVertexBuffer()->GetVertexDataSize());
-			}
-
-			if (Source.GetVariableBonesPerVertex())
-			{
-				// Restore the packed allocation after using the fixed-stride raw-copy API.
-				Copy->GetDataVertexBuffer()->Init(Source.GetDataVertexBuffer()->GetNumBoneWeights(), Source.GetNumVertices());
-				if (Source.GetDataVertexBuffer()->GetVertexDataSize() > 0)
+				else
 				{
-					FMemory::Memcpy(Copy->GetDataVertexBuffer()->GetWeightData(), Source.GetDataVertexBuffer()->GetWeightData(), Source.GetDataVertexBuffer()->GetVertexDataSize());
+					Copy->CopySkinWeightRawDataFromBuffer(Source.GetDataVertexBuffer()->GetWeightData(), NumVertices);
+					if (Source.GetLookupVertexBuffer()->GetNumVertices() > 0 && Source.GetLookupVertexBuffer()->GetLookupData() != nullptr)
+					{
+						Copy->RebuildLookupVertexBuffer();
+						uint8* LookupData = const_cast<uint8*>(Copy->GetLookupVertexBuffer()->GetLookupData());
+						const uint32 CopySize = FMath::Min(Copy->GetLookupVertexBuffer()->GetVertexDataSize(), Source.GetLookupVertexBuffer()->GetVertexDataSize());
+						if (LookupData != nullptr && CopySize > 0)
+						{
+							FMemory::Memcpy(LookupData, Source.GetLookupVertexBuffer()->GetLookupData(), CopySize);
+						}
+					}
 				}
 			}
 
@@ -221,18 +284,18 @@ namespace UE::MassCharacters
 				continue;
 			}
 
-			bAnyResourcesReleased |= Private::BeginReleaseSkinWeightResources(*RenderData);
-
-			FUnifiedBoneMapConversionData& MeshData = MeshDatas.Emplace_GetRef();
+			FUnifiedBoneMapConversionData MeshData;
 			MeshData.Mesh.Reset(Mesh);
 			MeshData.RenderData = RenderData;
 			MeshData.NumMeshBones = Mesh->GetRefSkeleton().GetNum();
-		}
-
-		// Build maps between releasing resources and flushing to give the render thread time to finish.
-		for (FUnifiedBoneMapConversionData& MeshData : MeshDatas)
-		{
 			Private::BuildUnifiedBoneMaps(MeshData);
+			if (!Private::DoUnifiedIndicesFit(MeshData))
+			{
+				continue;
+			}
+
+			bAnyResourcesReleased |= Private::BeginReleaseSkinWeightResources(*RenderData);
+			MeshDatas.Add(MoveTemp(MeshData));
 		}
 
 		TOptional<FSkinnedMeshComponentRecreateRenderStateContext> RecreateRenderStateContext;
@@ -295,6 +358,10 @@ namespace UE::MassCharacters
 		MeshData.RenderData = RenderData;
 		MeshData.NumMeshBones = Mesh->GetRefSkeleton().GetNum();
 		Private::BuildUnifiedBoneMaps(MeshData);
+		if (!Private::DoUnifiedIndicesFit(MeshData))
+		{
+			return nullptr;
+		}
 
 		Instance->Data->SkinWeightBuffers.Reserve(RenderData->LODRenderData.Num());
 		for (const FSkeletalMeshLODRenderData& LODData : RenderData->LODRenderData)
