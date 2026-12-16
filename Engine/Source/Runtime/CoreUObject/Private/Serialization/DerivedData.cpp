@@ -3,6 +3,8 @@
 
 #include "Serialization/DerivedData.h"
 
+#include "Async/Mutex.h"
+#include "Async/UniqueLock.h"
 #include "Containers/ArrayView.h"
 #include "IO/IoDispatcher.h"
 #include "Logging/LogMacros.h"
@@ -16,7 +18,6 @@
 #if WITH_EDITORONLY_DATA
 #include "Async/SharedLock.h"
 #include "Async/SharedMutex.h"
-#include "Async/UniqueLock.h"
 #include "Compression/CompressedBuffer.h"
 #include "Containers/Map.h"
 #include "Containers/SharedString.h"
@@ -838,6 +839,7 @@ private:
 	TArray<FIoRequestState> Requests;
 	std::atomic<uint32> RemainingRequests = 0;
 	std::atomic<EDerivedDataIoStatus> OverallStatus = EDerivedDataIoStatus::Unknown;
+	FMutex CookedRequestMutex;
 	FDerivedDataIoComplete ResponseComplete;
 
 	friend FIoResponseDispatcher;
@@ -935,6 +937,7 @@ void FIoResponse::Dispatch(
 		{
 			Invoke(OnComplete);
 		}
+		return;
 	}
 
 	// Assign OutResponse early because OnComplete may reference it.
@@ -961,6 +964,7 @@ void FIoResponse::SetPriority(FDerivedDataIoPriority Priority)
 #endif
 
 	const int32 IoDispatcherPriority = ConvertToIoDispatcherPriority(Priority);
+	UE::TUniqueLock Lock(CookedRequestMutex);
 	for (FIoRequestState& Request : Requests)
 	{
 		if (FIoCookedState* CookedState = Request.State.TryGet<FIoCookedState>())
@@ -982,14 +986,17 @@ bool FIoResponse::Cancel()
 	Owner.Cancel();
 #endif
 
-	for (FIoRequestState& Request : Requests)
 	{
-		if (FIoCookedState* CookedState = Request.State.TryGet<FIoCookedState>())
+		UE::TUniqueLock Lock(CookedRequestMutex);
+		for (FIoRequestState& Request : Requests)
 		{
-			// Request cancellation only once because every call wakes the dispatcher.
-			if (!CookedState->bCanceled.exchange(true, std::memory_order_relaxed))
+			if (FIoCookedState* CookedState = Request.State.TryGet<FIoCookedState>())
 			{
-				CookedState->Request.Cancel();
+				// Request cancellation only once because every call wakes the dispatcher.
+				if (!CookedState->bCanceled.exchange(true, std::memory_order_relaxed))
+				{
+					CookedState->Request.Cancel();
+				}
 			}
 		}
 	}
@@ -1175,7 +1182,10 @@ void FIoResponseDispatcher::OnIoRequestComplete(
 		Request.SetStatus(bCanceled ? EDerivedDataIoStatus::Canceled : EDerivedDataIoStatus::Error);
 	}
 
-	State.Request.Release();
+	{
+		UE::TUniqueLock Lock(Response.CookedRequestMutex);
+		State.Request.Release();
+	}
 	Response.EndRequest();
 }
 
