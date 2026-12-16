@@ -1541,13 +1541,14 @@ void FShaderCompileThreadRunnable::CachePerWorkerMemoryUsage()
 	PerWorkerMemoryUsage.Empty(WorkerInfos.Num());
 
 	FResourceProcessTreeMemory ProcessTreeMemory;
-	ProcessTreeMemory.CacheSystemProcessIds();
 
 	int32 WorkerIndex = 0;
 	for (const TUniquePtr<FShaderCompileWorkerInfo>& WorkerInfo : WorkerInfos)
 	{
 		if (WorkerInfo->WorkerProcess.IsValid() && WorkerInfo->WorkerProcessId != 0)
 		{
+			// Cache one snapshot per poll. With no valid worker handles we can skip enumeration.
+			ProcessTreeMemory.CacheSystemProcessIds();
 			ProcessTreeMemory.Reset();
 			ProcessTreeMemory.AddRootProcessId(WorkerInfo->WorkerProcessId);
 
