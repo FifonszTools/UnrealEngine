@@ -16,28 +16,10 @@
 #include "Containers/Ticker.h"
 #include "IPlatformFilePak.h"
 #include "Stats/Stats.h"
-#include "HAL/IConsoleManager.h"
 
 #define LOG_SOURCE_DLC(Verbosity, Format, ...) LOG_INSTALL_BUNDLE_MAN(Verbosity, "InstallBundleSourcePlatformDLC: " Format, ##__VA_ARGS__)
 
 #define LOG_SOURCE_DLC_OVERRIDE(VerbosityOverride, Verbosity, Format, ...) LOG_INSTALL_BUNDLE_MAN_OVERRIDE(VerbosityOverride, Verbosity, "InstallBundleSourcePlatformDLC: " Format, ##__VA_ARGS__)
-
-namespace InstallBundleSourcePlatformDLCCVars
-{
-	// IPlatformDLC doesn't support canceling downloads that are in progress (some platforms don't support it at all).
-	// The original implementation processed such cancellation requests after the download has finished, but it may be
-	// minutes after the request has been issues. Some high-level systems like the island downloader may become blocked
-	// because of that leading to unexpected UI issues.
-	// The option to complete cancellation requests almost immediately (from the next Tick) works around that.
-	static bool bCompleteCancelImmediately = false;
-	static FAutoConsoleVariableRef CVarCompleteCancelImmediately(
-		TEXT("InstallBundleManager.PlatformDLC.CompleteCancelImmediately"),
-		bCompleteCancelImmediately,
-		TEXT("When true, a cancelled platform DLC bundle requests are completed almost immediately from Tick ")
-		TEXT("instead of waiting for the platform download to finish (OnDLCNotification). Ensures that high-level")
-		TEXT("user code is not blocked waiting for the pending cancellations."),
-		ECVF_Default);
-}
 
 
 FInstallBundleSourcePlatformDLC::FInstallBundleSourcePlatformDLC(TSharedPtr<IPlatformDLC> InPlatformDLC)
@@ -74,7 +56,9 @@ bool FInstallBundleSourcePlatformDLC::Tick(float dt)
 
 	InstallBundleUtil::FinishInstallBundleAsyncIOTasks(GeneralAsyncTasks);
 
-	if (InstallBundleSourcePlatformDLCCVars::bCompleteCancelImmediately)
+	// IPlatformDLC can't cancel a download in progress (some platforms can't cancel at all), so waiting for
+	// OnDLCNotification to complete a cancelled request could take minutes and block high-level systems such as the
+	// island downloader. Complete cancelled requests from Tick instead, without waiting for the platform download.
 	{
 		// Snapshot first: CompleteCallback might re-enter the bundle manager and mutate ContentRequests.
 		TArray<FDLCContentRequestRef> CancelledRequests =
