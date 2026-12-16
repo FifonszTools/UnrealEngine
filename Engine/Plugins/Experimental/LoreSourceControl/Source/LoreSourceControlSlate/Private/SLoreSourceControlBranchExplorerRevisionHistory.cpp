@@ -618,6 +618,19 @@ void SLoreSourceControlBranchExplorerRevisionHistory::SyncDetailsWithSelection()
 	}
 }
 
+TOptional<float> SLoreSourceControlBranchExplorerRevisionHistory::GetDateColumnToEdgeWidth() const
+{
+	// A header just rebuilt has no geometry until it is painted once
+	if (!VerticalDateHeader.IsValid() || VerticalDateHeader->GetCachedGeometry().GetLocalSize().X <= 0.f)
+	{
+		return {};
+	}
+
+	const FGeometry& Geometry = GetCachedGeometry();
+	const float DateColumnLeft = Geometry.AbsoluteToLocal(VerticalDateHeader->GetCachedGeometry().GetAbsolutePosition()).X;
+	return Geometry.GetLocalSize().X - DateColumnLeft;
+}
+
 bool SLoreSourceControlBranchExplorerRevisionHistory::IsShown() const
 {
 	return Controller->GetCurrentView() == ELoreBranchExplorerView::RevisionHistory;
@@ -656,20 +669,32 @@ void SLoreSourceControlBranchExplorerRevisionHistory::RefreshColumns()
 			MakeHeaderLabel(LOCTEXT("ColumnLabel_Comment", "Comment"))
 		]);
 
-	// Rows keep fixed widths that the header squeezes, so in the narrower vertical layout these fill to stay aligned
-	const TOptional<float> DateAndAuthorFixedWidth = bHasVerticalColumns ? TOptional<float>() : TOptional<float>(160.f);
+	// Rows keep fixed widths that the header squeezes, so these fill with Comment to stay aligned down to the table's 500px minimum
+	const float DateFillWidth = bHasVerticalColumns ? 0.5f : 0.57f;
+	const float AuthorFillWidth = bHasVerticalColumns ? 0.5f : 0.54f;
+
+	// In the vertical layout the header carries no padding, so its content starts where the column does; the label keeps the rows' 4px inset
+	VerticalDateHeader.Reset();
+	TSharedRef<SWidget> DateHeaderLabel = MakeHeaderLabel(LOCTEXT("ColumnLabel_Date", "Date"));
+	if (bHasVerticalColumns)
+	{
+		DateHeaderLabel = SAssignNew(VerticalDateHeader, SBox)
+			.Padding(4.f, 0.f)
+			[
+				DateHeaderLabel
+			];
+	}
 
 	HeaderRow->AddColumn(SHeaderRow::Column(ColumnID_Date)
-		.FixedWidth(DateAndAuthorFixedWidth)
-		.FillWidth(0.5f)
+		.FillWidth(DateFillWidth)
+		.HeaderContentPadding(bHasVerticalColumns ? TOptional<FMargin>(FMargin(0.f)) : TOptional<FMargin>())
 		.HeaderContent()
 		[
-			MakeHeaderLabel(LOCTEXT("ColumnLabel_Date", "Date"))
+			DateHeaderLabel
 		]);
 
 	HeaderRow->AddColumn(SHeaderRow::Column(ColumnID_Author)
-		.FixedWidth(DateAndAuthorFixedWidth)
-		.FillWidth(0.5f)
+		.FillWidth(AuthorFillWidth)
 		.HeaderContent()
 		[
 			MakeHeaderLabel(LOCTEXT("ColumnLabel_Author", "Author"))

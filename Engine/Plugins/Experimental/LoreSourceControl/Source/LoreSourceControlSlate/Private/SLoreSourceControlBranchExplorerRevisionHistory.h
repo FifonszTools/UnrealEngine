@@ -6,6 +6,7 @@
 #include "Containers/UnrealString.h"
 #include "Layout/Visibility.h"
 #include "Misc/Attribute.h"
+#include "Misc/Optional.h"
 #include "Styling/SlateTypes.h"
 #include "Templates/SharedPointer.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
@@ -36,6 +37,8 @@ public:
 	void ShowRevision(const FString& InBranchId, const FString& InRevisionId);
 	/** Makes Revision Details show the highlighted row on the next tick, as they don't follow it while the view is hidden */
 	void OnShown();
+	/** Width from the Date column to the right edge, which Revision Details covers in the vertical layout; unset until those columns are laid out */
+	TOptional<float> GetDateColumnToEdgeWidth() const;
 
 private:
 	bool IsShown() const;
@@ -83,6 +86,8 @@ private:
 
 	TSharedPtr<SListView<TSharedPtr<FLoreBranchExplorerRevisionData>>> ListView;
 	TSharedPtr<SHeaderRow> HeaderRow;
+	/** Starts at the left edge of the Date column in the vertical layout, where Revision Details begins */
+	TSharedPtr<SWidget> VerticalDateHeader;
 	/** Whether the columns were last built for the vertical layout */
 	bool bHasVerticalColumns = false;
 

@@ -41,9 +41,9 @@ DEFINE_LOG_CATEGORY_STATIC(LogLoreBranchExplorerWindow, Log, All);
 namespace BranchExplorerUtil
 {
 
-/** Bounds of the revision details panel, the minimum wins when the splitter is too narrow to honour both */
-static constexpr float RevisionDetailsMinWidth = 250.f;
-static constexpr float RevisionDetailsMaxWidthRatio = 1.f / 2.f;
+/** Bounds of Revision Details beside the table, the minimum wins when the splitter is too narrow to honour both */
+static constexpr float RevisionDetailsMinWidth = 320.f;
+static constexpr float RevisionTableMinWidth = 500.f;
 
 /** Narrower Branch Explorers use the vertical layout; a starting value, to be tuned with UX */
 static constexpr float VerticalLayoutWidthThreshold = 800.f;
@@ -993,13 +993,27 @@ private:
 		WebBrowserContainer->SetContent(SNullWidget::NullWidget);
 	}
 
-	/** Keeps the revision details between their minimum width and their share of the splitter */
+	/** Keeps Revision Details beside the table between their minimum width and what the table leaves them */
 	float ClampRevisionDetailsWidth(float InWidth) const
 	{
 		const float SplitterWidth = Splitter.IsValid() ? Splitter->GetCachedGeometry().GetLocalSize().X : 0.f;
-		const float MaxWidth = FMath::Max(SplitterWidth * BranchExplorerUtil::RevisionDetailsMaxWidthRatio, BranchExplorerUtil::RevisionDetailsMinWidth);
+		const float MaxWidth = FMath::Max(SplitterWidth - BranchExplorerUtil::RevisionTableMinWidth, BranchExplorerUtil::RevisionDetailsMinWidth);
 
 		return FMath::Clamp(InWidth, BranchExplorerUtil::RevisionDetailsMinWidth, MaxWidth);
+	}
+
+	/** In the vertical layout Revision Details overlay the history's Date and Author columns, or half of the graph */
+	FOptionalSize GetOverlaidRevisionDetailsWidth() const
+	{
+		const float HalfWidth = DetailsArea->GetCachedGeometry().GetLocalSize().X * 0.5f;
+		return IsRevisionHistoryShown()
+			? RevisionHistory->GetDateColumnToEdgeWidth().Get(HalfWidth)
+			: HalfWidth;
+	}
+
+	EVisibility GetRevisionDetailsVisibility(ELoreBranchExplorerLayout InLayout) const
+	{
+		return Controller->IsRevisionDetailsExpanded() && Layout == InLayout ? EVisibility::Visible : EVisibility::Collapsed;
 	}
 
 	bool IsRevisionHistoryShown() const
@@ -1026,6 +1040,11 @@ private:
 		Layout = NewLayout;
 		UE_LOGF(LogLoreBranchExplorerWindow, Verbose, "Layout switched to %ls at width %.0f", Layout == ELoreBranchExplorerLayout::Vertical ? TEXT("vertical") : TEXT("horizontal"), InWidth);
 		RefreshToolbar();
+
+		// One Revision Details, moved between the side of the table and the overlay so it keeps its state
+		const bool bIsVertical = Layout == ELoreBranchExplorerLayout::Vertical;
+		(bIsVertical ? SideRevisionDetailsBox : OverlaidRevisionDetailsBox)->SetContent(SNullWidget::NullWidget);
+		(bIsVertical ? OverlaidRevisionDetailsBox : SideRevisionDetailsBox)->SetContent(RevisionDetails.ToSharedRef());
 
 		if (Hooks != nullptr)
 		{
@@ -1448,6 +1467,14 @@ private:
 
 		const FSlateBrush* DividerBrush = FAppStyle::Get().GetBrush("Brushes.Background");
 
+		SAssignNew(RevisionDetails, SLoreSourceControlBranchExplorerRevisionDetails)
+			.Controller(Controller)
+			.Layout(this, &SLoreSourceControlBranchExplorerWidget::GetLayout)
+			.OnShowRevisionInOtherView(this, &SLoreSourceControlBranchExplorerWidget::OnShowRevisionInOtherView)
+			.OnFollowRevisionLink(this, &SLoreSourceControlBranchExplorerWidget::FollowRevisionLink)
+			.BackToolTip(this, &SLoreSourceControlBranchExplorerWidget::GetBackToolTip)
+			.OnGoBack(this, &SLoreSourceControlBranchExplorerWidget::GoBack);
+
 		TSharedRef<SWidget> Result = SNew(SVerticalBox)
 			.Visibility(this, &SLoreSourceControlBranchExplorerWidget::GetBranchExplorerViewVisibility)
 			+ SVerticalBox::Slot()
@@ -1469,44 +1496,66 @@ private:
 				+ SHorizontalBox::Slot()
 				.FillWidth(1.f)
 				[
-					SAssignNew(Splitter, SSplitter)
-					.Orientation(EOrientation::Orient_Horizontal)
-					.PhysicalSplitterHandleSize(SplitterHandleSize)
-					.HitDetectionSplitterHandleSize(SplitterGrabSize)
-					+ SSplitter::Slot()
+					SAssignNew(DetailsArea, SOverlay)
+					+ SOverlay::Slot()
 					[
-						// The graph stays laid out under the history, so the CEF loads and fits at its real size
-						SNew(SOverlay)
-						+ SOverlay::Slot()
+						SAssignNew(Splitter, SSplitter)
+						.Orientation(EOrientation::Orient_Horizontal)
+						.PhysicalSplitterHandleSize(SplitterHandleSize)
+						.HitDetectionSplitterHandleSize(SplitterGrabSize)
+						+ SSplitter::Slot()
 						[
-							SAssignNew(WebBrowserContainer, SBox)
-							.Visibility_Lambda([this]() { return IsRevisionHistoryShown() ? EVisibility::HitTestInvisible : EVisibility::Visible; })
+							// The graph stays laid out under the history, so the CEF loads and fits at its real size
+							SNew(SOverlay)
+							+ SOverlay::Slot()
+							[
+								SAssignNew(WebBrowserContainer, SBox)
+								.Visibility_Lambda([this]() { return IsRevisionHistoryShown() ? EVisibility::HitTestInvisible : EVisibility::Visible; })
+							]
+							+ SOverlay::Slot()
+							[
+								SAssignNew(RevisionHistory, SLoreSourceControlBranchExplorerRevisionHistory)
+								.Controller(Controller)
+								.Layout(this, &SLoreSourceControlBranchExplorerWidget::GetLayout)
+								.Visibility_Lambda([this]() { return IsRevisionHistoryShown() ? EVisibility::Visible : EVisibility::Collapsed; })
+							]
 						]
-						+ SOverlay::Slot()
+						// Collapsed in the vertical layout, which also removes the resize handle
+						+ SSplitter::Slot()
+						.SizeRule(SSplitter::ESizeRule::SizeToContent)
+						.MinSize(BranchExplorerUtil::RevisionDetailsMinWidth)
+						.Resizable(true)
+						.OnSlotResized_Lambda([this](float InWidth) { RevisionDetailsWidth = ClampRevisionDetailsWidth(InWidth); })
 						[
-							SAssignNew(RevisionHistory, SLoreSourceControlBranchExplorerRevisionHistory)
-							.Controller(Controller)
-							.Layout(this, &SLoreSourceControlBranchExplorerWidget::GetLayout)
-							.Visibility_Lambda([this]() { return IsRevisionHistoryShown() ? EVisibility::Visible : EVisibility::Collapsed; })
+							SAssignNew(SideRevisionDetailsBox, SBox)
+							.Visibility(this, &SLoreSourceControlBranchExplorerWidget::GetRevisionDetailsVisibility, ELoreBranchExplorerLayout::Horizontal)
+							.WidthOverride_Lambda([this]() { return FOptionalSize(ClampRevisionDetailsWidth(RevisionDetailsWidth)); })
+							[
+								RevisionDetails.ToSharedRef()
+							]
 						]
 					]
-					+ SSplitter::Slot()
-					.SizeRule(SSplitter::ESizeRule::SizeToContent)
-					.MinSize(BranchExplorerUtil::RevisionDetailsMinWidth)
-					.Resizable(true)
-					.OnSlotResized_Lambda([this](float InWidth) { RevisionDetailsWidth = ClampRevisionDetailsWidth(InWidth); })
+					+ SOverlay::Slot()
+					.HAlign(HAlign_Right)
 					[
 						SNew(SBox)
-						.Visibility_Lambda([this]() { return Controller->IsRevisionDetailsExpanded() ? EVisibility::Visible : EVisibility::Collapsed; })
-						.WidthOverride_Lambda([this]() { return FOptionalSize(ClampRevisionDetailsWidth(RevisionDetailsWidth)); })
+						.Visibility(this, &SLoreSourceControlBranchExplorerWidget::GetRevisionDetailsVisibility, ELoreBranchExplorerLayout::Vertical)
+						.WidthOverride(this, &SLoreSourceControlBranchExplorerWidget::GetOverlaidRevisionDetailsWidth)
 						[
-							SAssignNew(RevisionDetails, SLoreSourceControlBranchExplorerRevisionDetails)
-							.Controller(Controller)
-							.Layout(this, &SLoreSourceControlBranchExplorerWidget::GetLayout)
-							.OnShowRevisionInOtherView(this, &SLoreSourceControlBranchExplorerWidget::OnShowRevisionInOtherView)
-							.OnFollowRevisionLink(this, &SLoreSourceControlBranchExplorerWidget::FollowRevisionLink)
-							.BackToolTip(this, &SLoreSourceControlBranchExplorerWidget::GetBackToolTip)
-							.OnGoBack(this, &SLoreSourceControlBranchExplorerWidget::GoBack)
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot()
+							.AutoWidth()
+							[
+								SNew(SSeparator)
+								.SeparatorImage(DividerBrush)
+								.Thickness(1.f)
+								.Orientation(EOrientation::Orient_Vertical)
+							]
+							+ SHorizontalBox::Slot()
+							.FillWidth(1.f)
+							[
+								SAssignNew(OverlaidRevisionDetailsBox, SBox)
+							]
 						]
 					]
 				]
@@ -2278,11 +2327,16 @@ private:
 	TSharedPtr<SWidget> DockInLayoutButton;
 	FHyperlinkStyle SyncedRevisionLinkStyle;
 
-	/** The main splitter which separates the graph area from the revision details */
+	/** The area left of the rail, where Revision Details overlay the view in the vertical layout */
+	TSharedPtr<SOverlay> DetailsArea;
+	/** The main splitter which separates the graph area from Revision Details in the horizontal layout */
 	TSharedPtr<SSplitter> Splitter;
-	float RevisionDetailsWidth = 350.f;
+	float RevisionDetailsWidth = 360.f;
 	TSharedPtr<SLoreSourceControlBranchExplorerRevisionHistory> RevisionHistory;
 	TSharedPtr<SLoreSourceControlBranchExplorerRevisionDetails> RevisionDetails;
+	/** Hold Revision Details beside the table or overlaid on the view, by layout */
+	TSharedPtr<SBox> SideRevisionDetailsBox;
+	TSharedPtr<SBox> OverlaidRevisionDetailsBox;
 	/** One per followed revision link, the latest last */
 	TArray<FRevisionDetailsBackStep> BackSteps;
 	/** The web browser which shows the branch graph visualizer frontend */
