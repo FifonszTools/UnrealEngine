@@ -18,6 +18,7 @@
 #include "ImgMediaSettings.h"
 #include "ImgMediaSource.h"
 #include "Loader/ImgMediaLoader.h"
+#include "MediaErrorInfo.h"
 #include "MediaPlayer.h"
 #include "MediaPlayerPlaybackInfo.h"
 #include "MediaPlayerFacade.h"
@@ -515,6 +516,9 @@ void FImgMediaPlayer::TickInput(FTimespan DeltaTime, FTimespan /*Timecode*/)
 		if (Loader->GetSequenceDim().GetMin() == 0)
 		{
 			CurrentState = EMediaState::Error;
+			EventSink.ReceiveMediaError(!Loader->IsContainerFile() && Loader->GetNumImages() == 0
+				? FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("No images were found for the sequence: its folder is missing, empty, or holds no supported image format."))
+				: FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("No image could be read from the sequence, or its first image has no size.")));
 
 			EventSink.ReceiveMediaEvent(EMediaEvent::MediaOpenFailed);
 		}
