@@ -5,16 +5,20 @@
 
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "AssetToolsModule.h"
 #include "DragAndDrop/ActorDragDropOp.h"
 #include "DragAndDrop/CompositeDragDropOp.h"
 #include "Editor.h"
 #include "Elements/Framework/EngineElementsLibrary.h"
+#include "Elements/Framework/TypedElementRegistry.h"
 #include "Elements/Framework/TypedElementSelectionSet.h"
+#include "Elements/Interfaces/TypedElementAssetDataInterface.h"
 #include "Engine/Level.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "ScopedTransaction.h"
 #include "Selection.h"
+#include "Subsystems/BrowseToAssetOverrideSubsystem.h"
 #include "UObject/SoftObjectPath.h"
 
 #include "AIAssistantHostServices.h"
@@ -124,6 +128,25 @@ namespace UE::AIAssistant
 	FString GetActorTypeName(const AActor& Actor)
 	{
 		return Actor.GetClass()->GetDisplayNameText().ToString();
+	}
+
+	TArray<FAssetData> GetBrowseToAssets(const AActor& Actor)
+	{
+		TArray<FAssetData> Assets;
+		FAssetData OverrideAsset;
+		const UBrowseToAssetOverrideSubsystem* const Overrides = UBrowseToAssetOverrideSubsystem::Get();
+		if (Overrides && Overrides->TryGetBrowseToAssetOverride(&Actor, OverrideAsset))
+		{
+			Assets.Add(MoveTemp(OverrideAsset));
+		}
+		else if (const TTypedElement<ITypedElementAssetDataInterface> Element = UTypedElementRegistry::GetInstance()
+			->GetElement<ITypedElementAssetDataInterface>(UEngineElementsLibrary::AcquireEditorActorElementHandle(&Actor)))
+		{
+			Assets = Element.GetAllReferencedAssetDatas(FTypedElementAssetDataReferencedOptions().SetOnlyTopLevelAsset(true));
+		}
+		const IAssetTools& AssetTools = FAssetToolsModule::GetModule().Get();
+		Assets.RemoveAll([&AssetTools](const FAssetData& Data) { return !AssetTools.IsAssetVisible(Data); });
+		return Assets;
 	}
 
 	FText GetActorLinkNotice(const FSoftObjectPath& ObjectPath)

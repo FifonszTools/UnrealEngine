@@ -12,6 +12,7 @@
 
 class AActor;
 class FDragDropOperation;
+struct FAssetData;
 struct FSoftObjectPath;
 
 namespace UE::AIAssistant
@@ -31,6 +32,10 @@ namespace UE::AIAssistant
 
 	// The type a chip shows for Actor, as the editor names its class, such as Static Mesh Actor.
 	FString GetActorTypeName(const AActor& Actor);
+
+	// The assets the Outliner's Browse to Asset(s) shows for Actor: its Browse to Asset override, else its referenced
+	// top-level assets. Leaves out assets the Content Browser hides.
+	TArray<FAssetData> GetBrowseToAssets(const AActor& Actor);
 
 	// The notice to show when ObjectPath names an actor in a level that FindLinkedActor doesn't find, so the user learns
 	// why nothing was selected. Empty when the path names no actor in a level.

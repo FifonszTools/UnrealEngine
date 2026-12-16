@@ -18,6 +18,7 @@
 #include "ImageUtils.h"
 #include "IModelContextProtocolModule.h"
 #include "Materials/Material.h"
+#include "Misc/App.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Base64.h"
 #include "Misc/FileHelper.h"
@@ -399,6 +400,44 @@ void FAIAssistantHostServicesTest::Define()
 			CreateEditorWebApplicationHostServices().RevealAsset(TEXT("/Engine/Maps/Templates/Template_Default.Template_Default:PersistentLevel.SomeActor"));
 			TestTrue(TEXT("EditorWorldUnchanged"), GEditor->GetEditorWorldContext().World() == EditorWorld);
 		});
+
+		const auto TestRevealOpensMaterialEditor = [this](const TCHAR* Link, bool bExpectEditor)
+		{
+			if (!FApp::CanEverRender())
+			{
+				AddInfo(TEXT("Skipping: opening an editor requires an active editor UI."));
+				return;
+			}
+			UObject* const Material = LoadObject<UObject>(nullptr, TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial"));
+			if (!TestNotNull(TEXT("Material"), Material) || !TestNotNull(TEXT("Editor"), GEditor))
+			{
+				return;
+			}
+			UAssetEditorSubsystem* const AssetEditors = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+			if (AssetEditors->FindEditorForAsset(Material, /*bFocusIfOpen=*/false))
+			{
+				AddInfo(TEXT("Skipping: an editor is already open for the material."));
+				return;
+			}
+			ON_SCOPE_EXIT { AssetEditors->CloseAllEditorsForAsset(Material); };
+			CreateEditorWebApplicationHostServices().RevealAsset(Link);
+			TestEqual(TEXT("EditorOpened"), AssetEditors->FindEditorForAsset(Material, /*bFocusIfOpen=*/false) != nullptr, bExpectEditor);
+		};
+
+		It(TEXT("opens the editor of an asset whose link asks to open it"), [TestRevealOpensMaterialEditor]
+		{
+			TestRevealOpensMaterialEditor(TEXT("/Engine/EngineMaterials/DefaultMaterial?open"), true);
+		});
+
+		It(TEXT("opens the editor when open follows another query parameter"), [TestRevealOpensMaterialEditor]
+		{
+			TestRevealOpensMaterialEditor(TEXT("/Engine/EngineMaterials/DefaultMaterial?node=MaterialExpressionConstant_0&open"), true);
+		});
+
+		It(TEXT("only reveals an asset whose query has no open parameter"), [TestRevealOpensMaterialEditor]
+		{
+			TestRevealOpensMaterialEditor(TEXT("/Engine/EngineMaterials/DefaultMaterial?opened"), false);
+		});
 	});
 
 	Describe(TEXT("LocateAsset"), [this]
@@ -592,6 +631,18 @@ void FAIAssistantHostServicesTest::Define()
 			AddExpectedMessagePlain(TEXT("Content Browser folder not found"), ELogVerbosity::Warning);
 			CreateEditorWebApplicationHostServices().RevealFolder(TEXT("/Game/") + FString::ChrN(NAME_SIZE, TEXT('a')));
 		});
+
+		It(TEXT("rejects a folder that the Content Browser hides"), [this]
+		{
+			const TCHAR* const Folder = TEXT("/Engine/EngineMaterials");
+			const TSharedRef<FPathPermissionList>& VisibleFolders =
+				FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get().GetFolderPermissionList();
+			const FName PermissionOwner(TEXT("AIAssistantHostServicesTest"));
+			VisibleFolders->AddDenyListItem(PermissionOwner, Folder);
+			ON_SCOPE_EXIT { VisibleFolders->RemoveDenyListItem(PermissionOwner, Folder); };
+			AddExpectedMessagePlain(TEXT("The Content Browser hides folder /Engine/EngineMaterials"), ELogVerbosity::Warning);
+			CreateEditorWebApplicationHostServices().RevealFolder(Folder);
+		});
 	});
 
 	Describe(TEXT("OpenFile"), [this]
@@ -663,6 +714,65 @@ void FAIAssistantHostServicesTest::Define()
 			if (TestTrue(TEXT("AssetInfo"), Info.IsSet()))
 			{
 				TestTrue(TEXT("OpensInContentBrowser"), Info->bOpensInContentBrowser);
+			}
+		});
+
+		It(TEXT("names the editor that open opens for an asset the Content Browser only reveals"), [this]
+		{
+			const TOptional<FAssistantAssetInfo> Info = CreateEditorWebApplicationHostServices().GetAssetInfo(TEXT("/Engine/EngineMaterials/DefaultMaterial"));
+			if (TestTrue(TEXT("AssetInfo"), Info.IsSet()) && TestTrue(TEXT("EditorName"), Info->EditorName.IsSet()))
+			{
+				TestEqual(TEXT("EditorName"), Info->EditorName.GetValue(), FString(TEXT("Material")));
+			}
+		});
+
+		It(TEXT("reports that a link asking to open an asset opens its editor"), [this]
+		{
+			const TOptional<FAssistantAssetInfo> Info = CreateEditorWebApplicationHostServices().GetAssetInfo(TEXT("/Engine/EngineMaterials/DefaultMaterial?open"));
+			if (TestTrue(TEXT("AssetInfo"), Info.IsSet()))
+			{
+				TestFalse(TEXT("OpensInContentBrowser"), Info->bOpensInContentBrowser);
+				TestFalse(TEXT("EditorName"), Info->EditorName.IsSet());
+			}
+		});
+
+		It(TEXT("reports that a link asking to open an asset opens its editor when open follows another query parameter"), [this]
+		{
+			const TOptional<FAssistantAssetInfo> Info = CreateEditorWebApplicationHostServices().GetAssetInfo(TEXT("/Engine/EngineMaterials/DefaultMaterial?node=MaterialExpressionConstant_0&open"));
+			if (TestTrue(TEXT("AssetInfo"), Info.IsSet()))
+			{
+				TestFalse(TEXT("OpensInContentBrowser"), Info->bOpensInContentBrowser);
+			}
+		});
+
+		It(TEXT("names the editor for a link whose query has no open parameter"), [this]
+		{
+			const TOptional<FAssistantAssetInfo> Info = CreateEditorWebApplicationHostServices().GetAssetInfo(TEXT("/Engine/EngineMaterials/DefaultMaterial?opened"));
+			if (TestTrue(TEXT("AssetInfo"), Info.IsSet()))
+			{
+				TestTrue(TEXT("OpensInContentBrowser"), Info->bOpensInContentBrowser);
+				TestTrue(TEXT("EditorName"), Info->EditorName.IsSet());
+			}
+		});
+
+		It(TEXT("names no editor for a Blueprint, which already opens its editor, or for a map, which ?open only reveals"), [this]
+		{
+			const FWebHostServices HostServices = CreateEditorWebApplicationHostServices();
+			const TOptional<FAssistantAssetInfo> BlueprintInfo = HostServices.GetAssetInfo(TEXT("/Engine/EditorBlueprintResources/StandardMacros.StandardMacros"));
+			if (TestTrue(TEXT("BlueprintInfo"), BlueprintInfo.IsSet()))
+			{
+				TestFalse(TEXT("BlueprintEditorName"), BlueprintInfo->EditorName.IsSet());
+			}
+			const TOptional<FAssistantAssetInfo> MapInfo = HostServices.GetAssetInfo(TEXT("/Engine/Maps/Templates/Template_Default"));
+			if (TestTrue(TEXT("MapInfo"), MapInfo.IsSet()))
+			{
+				TestFalse(TEXT("MapEditorName"), MapInfo->EditorName.IsSet());
+			}
+			const TOptional<FAssistantAssetInfo> OpenMapInfo = HostServices.GetAssetInfo(TEXT("/Engine/Maps/Templates/Template_Default?open"));
+			if (TestTrue(TEXT("OpenMapInfo"), OpenMapInfo.IsSet()))
+			{
+				TestTrue(TEXT("OpenMapOpensInContentBrowser"), OpenMapInfo->bOpensInContentBrowser);
+				TestFalse(TEXT("OpenMapEditorName"), OpenMapInfo->EditorName.IsSet());
 			}
 		});
 

@@ -3,17 +3,22 @@
 
 #include "AIAssistantActorLink.h"
 
+#include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "AssetToolsModule.h"
+#include "Components/StaticMeshComponent.h"
 #include "Components/SceneComponent.h"
 #include "DragAndDrop/ActorDragDropOp.h"
 #include "DragAndDrop/CompositeDragDropOp.h"
 #include "DragAndDrop/FolderDragDropOp.h"
 #include "Editor.h"
 #include "Engine/Level.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "Input/Events.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/NamePermissionList.h"
 #include "Misc/ScopeExit.h"
 #include "Model.h"
 #include "UObject/SoftObjectPath.h"
@@ -442,6 +447,38 @@ void FAIAssistantActorLinkTest::Define()
 			Actor->GetWorld()->EditorDestroyActor(Actor, /*bShouldModifyLevel=*/false);
 			Actor = nullptr;
 			TestFalse(TEXT("Found"), GetDraggedActors(Operation).IsSet());
+		});
+	});
+
+	Describe(TEXT("GetBrowseToAssets"), [this]
+	{
+		const TCHAR* const MeshPath = TEXT("/Engine/BasicShapes/Cube.Cube");
+
+		It(TEXT("finds the mesh an actor shows, as the Outliner's Browse to Asset does"), [this, MeshPath]
+		{
+			UStaticMesh* const Mesh = LoadObject<UStaticMesh>(nullptr, MeshPath);
+			if (!TestNotNull(TEXT("Actor"), Actor) || !TestNotNull(TEXT("Mesh"), Mesh))
+			{
+				return;
+			}
+			Actor->GetStaticMeshComponent()->SetStaticMesh(Mesh);
+			const TArray<FAssetData> Assets = GetBrowseToAssets(*Actor);
+			TestTrue(TEXT("Mesh"), Assets.ContainsByPredicate([MeshPath](const FAssetData& Data) { return Data.GetObjectPathString() == MeshPath; }));
+		});
+
+		It(TEXT("leaves out a mesh that the Content Browser hides"), [this, MeshPath]
+		{
+			UStaticMesh* const Mesh = LoadObject<UStaticMesh>(nullptr, MeshPath);
+			if (!TestNotNull(TEXT("Actor"), Actor) || !TestNotNull(TEXT("Mesh"), Mesh))
+			{
+				return;
+			}
+			Actor->GetStaticMeshComponent()->SetStaticMesh(Mesh);
+			const TSharedRef<FPathPermissionList>& VisibleFolders = FAssetToolsModule::GetModule().Get().GetFolderPermissionList();
+			const FName PermissionOwner(TEXT("AIAssistantActorLinkTest"));
+			VisibleFolders->AddDenyListItem(PermissionOwner, TEXT("/Engine/BasicShapes"));
+			ON_SCOPE_EXIT { VisibleFolders->RemoveDenyListItem(PermissionOwner, TEXT("/Engine/BasicShapes")); };
+			TestTrue(TEXT("NoAssets"), GetBrowseToAssets(*Actor).IsEmpty());
 		});
 	});
 

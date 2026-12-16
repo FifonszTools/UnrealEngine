@@ -832,6 +832,27 @@ void FAIAssistantWebApiTest::Define()
 					TEXT(R"json("thumbnail":"data:image/png;base64,AAAA",)json")
 					TEXT(R"json("opensInContentBrowser":true}]})json")).IsValid());
 		});
+
+		It(TEXT("sends the editor's name when the asset details have one"), [this]
+		{
+			FFakeWebApiContainer WebApi;
+			FAssetInfoPayload Payload;
+			FAssistantAssetInfo& Info = Payload.Assets.AddDefaulted_GetRef();
+			Info.FullPath = TEXT("/Game/Canvases/MyCanvas");
+			Info.AssetType = TEXT("CanvasAsset");
+			Info.bOpensInContentBrowser = true;
+			Info.EditorName = TEXT("Canvas");
+
+			WebApi->SetAssetInfo(Payload);
+			TestTrue(TEXT("Expected setAssetInfo call"),
+				WebApi->TestExpectAsyncFunctionCall(
+					*this, nullptr, TEXT("setAssetInfo"),
+					TEXT(R"json({"assets":[{"fullPath":"/Game/Canvases/MyCanvas",)json")
+					TEXT(R"json("assetType":"CanvasAsset",)json")
+					TEXT(R"json("thumbnail":"",)json")
+					TEXT(R"json("opensInContentBrowser":true,)json")
+					TEXT(R"json("editorName":"Canvas"}]})json")).IsValid());
+		});
 	});
 	Describe(TEXT("SetHostSignInState"), [this]
 	{

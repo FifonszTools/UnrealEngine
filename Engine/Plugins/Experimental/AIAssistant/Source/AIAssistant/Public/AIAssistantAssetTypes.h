@@ -5,6 +5,7 @@
 
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
+#include "Misc/Optional.h"
 #include "Serialization/JsonSerializable.h"
 #include "Serialization/JsonSerializerMacros.h"
 
@@ -65,12 +66,17 @@ namespace UE::AIAssistant
 		// Whether opening the path shows it in the Content Browser rather than opening an editor or selecting an actor,
 		// so the chip can show where a click takes the user before it is clicked.
 		bool bOpensInContentBrowser = false;
+		// The name of the editor that the path's ?open link opens, such as "Canvas", set only for a path that opens in the
+		// Content Browser; empty when that editor has no name. Unset otherwise, such as for a map, a Blueprint, or a link
+		// that already holds ?open.
+		TOptional<FString> EditorName;
 
 		BEGIN_JSON_SERIALIZER
 			JSON_SERIALIZE("fullPath", FullPath);
 			JSON_SERIALIZE("assetType", AssetType);
 			JSON_SERIALIZE("thumbnail", Thumbnail);
 			JSON_SERIALIZE("opensInContentBrowser", bOpensInContentBrowser);
+			JSON_SERIALIZE_OPTIONAL("editorName", EditorName);
 		END_JSON_SERIALIZER
 	};
 

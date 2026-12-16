@@ -5,6 +5,7 @@
 
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "AssetToolsModule.h"
 #include "ContentBrowserDataDragDropOp.h"
 #include "ContentBrowserItem.h"
 #include "CoreGlobals.h"
@@ -125,10 +126,11 @@ namespace UE::AIAssistant
 				FText::FromString(Name.Left(MaxNoticeNameLength))));
 		}
 
-		void ShowObjectPath(const FSoftObjectPath& ObjectPath)
+		// bOpenEditor opens the editor of an asset that showing it would only reveal in the Content Browser, other than a map.
+		void ShowObjectPath(const FSoftObjectPath& ObjectPath, bool bOpenEditor)
 		{
 			FString FailureReason;
-			if (UE::Editor::ShowObject(ObjectPath, &FailureReason))
+			if (bOpenEditor ? UE::Editor::OpenObjectEditor(ObjectPath, &FailureReason) : UE::Editor::ShowObject(ObjectPath, &FailureReason))
 			{
 				return;
 			}
@@ -142,10 +144,17 @@ namespace UE::AIAssistant
 			ShowNotice(Notice);
 		}
 
-		// A query or fragment isn't part of the object path. A subobject name can hold a ?, so only one before the subobject counts.
+		// Where a link's asset path ends: at its query, fragment or subobject. A subobject name can hold a ?, so only a query
+		// before the subobject counts.
+		int32 FindLinkPathEnd(const FString& Link)
+		{
+			return UE::String::FindFirstOfAnyChar(Link, { TEXT('?'), TEXT('#'), SUBOBJECT_DELIMITER_CHAR });
+		}
+
+		// A query or fragment isn't part of the object path.
 		FSoftObjectPath ConvertLinkToObjectPath(const FString& Link, FString& OutFailureReason)
 		{
-			const int32 PathEnd = UE::String::FindFirstOfAnyChar(Link, { TEXT('?'), TEXT('#'), SUBOBJECT_DELIMITER_CHAR });
+			const int32 PathEnd = FindLinkPathEnd(Link);
 			const FString Path = PathEnd != INDEX_NONE && Link[PathEnd] != SUBOBJECT_DELIMITER_CHAR ? Link.Left(PathEnd) : Link;
 			const FString ObjectPath = EditorScriptingHelpers::ConvertAnyPathToSubObjectPath(Path, OutFailureReason);
 			// An FName of NAME_SIZE or more is fatal, and long path support lets the conversion accept one.
@@ -161,6 +170,14 @@ namespace UE::AIAssistant
 				return FSoftObjectPath();
 			}
 			return FSoftObjectPath(ObjectPath);
+		}
+
+		// Whether a link's query has an open parameter, with any value, which asks for the asset's editor.
+		bool LinkAsksToOpen(const FString& Link)
+		{
+			const int32 PathEnd = FindLinkPathEnd(Link);
+			return PathEnd != INDEX_NONE && Link[PathEnd] == TEXT('?')
+				&& FPlatformHttp::GetUrlParameter(FStringView(Link).RightChop(PathEnd), TEXT("open")).IsSet();
 		}
 
 		/**
@@ -203,12 +220,13 @@ namespace UE::AIAssistant
 			{
 				return;
 			}
-			ShowObjectPath(DecodedPath);
+			ShowObjectPath(DecodedPath, LinkAsksToOpen(Link));
 		}
 
 		void LocateAsset(const FString& Link)
 		{
-			// Shows the asset a link is in, so an actor's link shows its level.
+			// Shows the asset a link is in. A loaded actor's link shows what the Outliner's Browse to Asset(s) shows, and
+			// otherwise the actor's level.
 			FString PropertyName;
 			FString FailureReason;
 			const FSoftObjectPath DecodedPath = ConvertLinkToDecodedObjectPath(Link, PropertyName, FailureReason);
@@ -217,6 +235,14 @@ namespace UE::AIAssistant
 				UE_LOGF(LogAIAssistant, Warning, "Can't locate asset: %ls", *FailureReason);
 				ShowCouldntLocateNotice(Link);
 				return;
+			}
+			if (const AActor* Actor = FindLinkedActor(DecodedPath))
+			{
+				if (const TArray<FAssetData> Assets = GetBrowseToAssets(*Actor); !Assets.IsEmpty())
+				{
+					GEditor->SyncBrowserToObjects(Assets);
+					return;
+				}
 			}
 			if (!UE::Editor::RevealObjectInContentBrowser(DecodedPath, &FailureReason))
 			{
@@ -235,6 +261,14 @@ namespace UE::AIAssistant
 			if (PathName.IsNone() || !IAssetRegistry::GetChecked().PathExists(PathName))
 			{
 				UE_LOGF(LogAIAssistant, Warning, "Content Browser folder not found: %ls", *FolderPath);
+				ShowCouldntLocateNotice(FolderPath);
+				return;
+			}
+			// The Content Browser drops a folder its permission list hides, as UEFN's does for content other than the project's.
+			if (!FAssetToolsModule::GetModule().Get().GetFolderPermissionList()->PassesStartsWithFilter(Path))
+			{
+				UE_LOGF(LogAIAssistant, Warning, "The Content Browser hides folder %ls", *FolderPath);
+				ShowCouldntLocateNotice(FolderPath);
 				return;
 			}
 			IContentBrowserSingleton::Get().SyncBrowserToFolders({ Path });
@@ -516,6 +550,21 @@ namespace UE::AIAssistant
 			Info.AssetType = Data.AssetClassPath.GetAssetName().ToString();
 			Info.Thumbnail = GetThumbnailDataUrl(Data);
 			Info.bOpensInContentBrowser = UE::Editor::ShowsObjectInContentBrowser(DecodedPath);
+			if (Info.bOpensInContentBrowser)
+			{
+				if (const TOptional<FText> EditorName = UE::Editor::GetObjectEditorName(DecodedPath))
+				{
+					// RevealAsset opens the editor of a link that asks for it, so its chip says so instead of offering it.
+					if (LinkAsksToOpen(Link))
+					{
+						Info.bOpensInContentBrowser = false;
+					}
+					else
+					{
+						Info.EditorName = EditorName->ToString();
+					}
+				}
+			}
 			return Info;
 		}
 	}
