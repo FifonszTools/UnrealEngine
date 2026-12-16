@@ -12,7 +12,6 @@
 #include "Algo/BinarySearch.h"
 #include "Algo/Sort.h"
 #include "Algo/StableSort.h"
-#include "Async/MappedFileHandle.h"
 #include "Misc/AsciiSet.h"
 #include "Compression/OodleDataCompression.h"
 #include "Containers/StringConv.h"
@@ -22,8 +21,11 @@
 #include "Hash/xxhash.h"
 #include "Math/UnrealMathUtility.h"
 #include "Misc/Optional.h"
+#include "HAL/CriticalSection.h"
+#include "Misc/ScopeLock.h"
 #include "Misc/ScopeRWLock.h"
 #include "Templates/SharedPointer.h"
+#include "Templates/UniquePtr.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
@@ -39,23 +41,21 @@ namespace UE::SemanticSearch::Private
 {
 
 static constexpr uint32 ShippedIndexMagic = 0x58495353; // "SSIX"
-static constexpr uint32 ShippedIndexVersion = 2;
+static constexpr uint32 ShippedIndexVersion = 3;
+static constexpr int32 CodeBlockRecords = 1024;
+static constexpr int64 CodeBlockHeaderBytes = sizeof(uint32);
 
 /*
- * Version 2 layout. Integers are little endian, varints are those of Serialization/VarInt.h, and every section
+ * Version 3 layout. Integers are little endian, varints are those of Serialization/VarInt.h, and every section
  * holds the records in the same order: sorted by object path, case-sensitive.
  *
- * Header: Magic, Version, RecordCount, SectionCount (uint32 each), ContentId (uint64), then SectionCount directory
- * entries of Kind, Tag (uint32 each), Offset, Size (uint64 each, Offset from the start of the file), then the XXH64
- * of all of that. Readers skip sections whose kind and tag they don't know.
+ * Header: Magic, Version, RecordCount, SectionCount (uint32 each), reserved zero (uint64), then SectionCount directory
+ * entries of Kind, Tag (uint32 each), Offset, Size (uint64 each, Offset from the start of the file).
+ * A single uint64 XXH64 trailer covers every preceding byte, including the directory.
  *
- * ContentId is the XXH64 of the raw path blocks, the codes and the raw text blocks. The hashes of the block tables,
- * the blocks and the vector set are the XXH64 of the ContentId followed by the bytes they check, so bytes read from a
- * file with other content fail their check.
- *
- * Paths and Text sections: TableHash (uint64), RecordsPerBlock, BlockCount (uint32 each), BlockCount + 1 offsets of
- * the blocks from the end of the table (uint32), BlockCount raw sizes (uint32), BlockCount block hashes (uint64),
- * then the Oodle blocks. TableHash checks the rest of the table, and a block hash checks a compressed block.
+ * Paths and Text sections: RecordsPerBlock, BlockCount (uint32 each), BlockCount + 1 offsets of
+ * the blocks from the end of the table (uint32), BlockCount raw sizes (uint32),
+ * then the Oodle blocks.
  * - Paths (tag 0): per record a varint (SharedPrefix << 1 | bNameElided) and a string. The path is the first
  *   SharedPrefix characters of the previous path of the block, then the string, then, with bNameElided, a '.' and
  *   the last segment of the package path (/Game/Foo/Bar.Bar is stored as /Game/Foo/Bar).
@@ -64,8 +64,9 @@ static constexpr uint32 ShippedIndexVersion = 2;
  * that doesn't survive UTF-8 (unpaired surrogates).
  *
  * Vector set (tag: set kind, 0 for the embeddings the provider in the header made): CodebookHash (20 bytes),
- * Dimension, CodeSize, ProviderConfigHash (32 bits each), the hash of those fields and the codes (uint64), then
- * RecordCount x CodeSize bytes of PQ codes, uncompressed.
+ * Dimension, CodeSize, ProviderConfigHash (32 bits each), then
+ * sequential blocks of 1024 PQ rows (last may be shorter). Each holds a stored
+ * length (uint32), then Kraken bytes or raw rows when stored length equals decoded length.
  */
 enum class EShippedIndexSection : uint32
 {
@@ -86,7 +87,7 @@ static constexpr FOodleDataCompression::ECompressionLevel ShippedIndexCompressio
 
 static constexpr int64 FixedHeaderBytes = 4 * sizeof(uint32) + sizeof(uint64);
 static constexpr int64 SectionEntryBytes = 2 * sizeof(uint32) + 2 * sizeof(uint64);
-static constexpr int64 BlockTableCountsBytes = sizeof(uint64) + 2 * sizeof(uint32);
+static constexpr int64 BlockTableCountsBytes = 2 * sizeof(uint32);
 static constexpr int64 VectorSetFieldsBytes = sizeof(FIoHash::ByteArray) + 3 * sizeof(uint32);
 
 /** Bounds on what the reader accepts, so a corrupt size can't make it allocate much. */
@@ -99,10 +100,40 @@ static constexpr int32 MaxObjectPathLen = 16 * 1024;
 static_assert(PLATFORM_LITTLE_ENDIAN, "The shipped index is read and written with memcpy");
 static_assert(sizeof(TCHAR) == sizeof(UTF16CHAR), "The shipped index stores strings as UTF-16 code units when UTF-8 can't hold them");
 
+struct FShippedIndexFile
+{
+	TUniquePtr<IFileHandle> Handle;
+	FCriticalSection Lock;
+
+	bool ReadAt(int64 Offset, void* Destination, int64 Size)
+	{
+		FScopeLock Scope(&Lock);
+		return Handle->Seek(Offset) && Handle->Read(static_cast<uint8*>(Destination), Size);
+	}
+
+	bool ValidateChecksum(int64 PayloadSize)
+	{
+		TArray<uint8> Buffer;
+		Buffer.SetNumUninitialized(1024 * 1024);
+		FXxHash64Builder Builder;
+		for (int64 Offset = 0; Offset < PayloadSize;)
+		{
+			const int64 Size = FMath::Min<int64>(Buffer.Num(), PayloadSize - Offset);
+			if (!ReadAt(Offset, Buffer.GetData(), Size))
+			{
+				return false;
+			}
+			Builder.Update(Buffer.GetData(), Size);
+			Offset += Size;
+		}
+		uint64 Expected = 0;
+		return ReadAt(PayloadSize, &Expected, sizeof(Expected)) && Builder.Finalize().Hash == Expected;
+	}
+};
+
 /** Where the records the last load added are in the file, by asset index ID. */
 struct FShippedCaptionLookup
 {
-	FString Path;
 	/** the added assets' IDs in increasing order, the index of each one's record, and the text blocks. */
 	TArray<int64> AssetIDs;
 	TArray<int32> RecordIndices;
@@ -136,15 +167,6 @@ static void AppendVarUInt(TArray<uint8>& Out, uint64 Value)
 {
 	uint8 Buffer[9];
 	Out.Append(Buffer, WriteVarUInt(Value, Buffer));
-}
-
-static uint64 HashShippedBytes(uint64 ContentId, TConstArrayView<uint8> Bytes, TConstArrayView<uint8> MoreBytes = {})
-{
-	FXxHash64Builder Builder;
-	Builder.Update(&ContentId, sizeof(ContentId));
-	Builder.Update(Bytes.GetData(), Bytes.Num());
-	Builder.Update(MoreBytes.GetData(), MoreBytes.Num());
-	return Builder.Finalize().Hash;
 }
 
 static void AppendVectorSetFields(TArray<uint8>& Out, const FShippedIndexHeader& Header)
@@ -349,7 +371,6 @@ static bool AppendBlockSection(
 	TArray<uint8>& Out,
 	TConstArrayView<TArray<uint8>> RawBlocks,
 	int32 RecordsPerBlock,
-	uint64 ContentId,
 	FOodleDataCompression::ECompressor Compressor)
 {
 	TArray<TArray<uint8>> CompressedBlocks;
@@ -378,8 +399,6 @@ static bool AppendBlockSection(
 		return false;
 	}
 
-	const int32 TableStart = Out.Num();
-	AppendPod(Out, uint64(0));
 	AppendPod(Out, static_cast<uint32>(RecordsPerBlock));
 	AppendPod(Out, static_cast<uint32>(RawBlocks.Num()));
 	uint32 Offset = 0;
@@ -395,19 +414,13 @@ static bool AppendBlockSection(
 	}
 	for (const TArray<uint8>& Block : CompressedBlocks)
 	{
-		AppendPod(Out, HashShippedBytes(ContentId, Block));
-	}
-	const uint64 TableHash = HashShippedBytes(ContentId, MakeArrayView(Out).RightChop(TableStart + sizeof(uint64)));
-	FMemory::Memcpy(Out.GetData() + TableStart, &TableHash, sizeof(TableHash));
-	for (const TArray<uint8>& Block : CompressedBlocks)
-	{
 		Out.Append(Block);
 	}
 	return true;
 }
 
 /** Reads and decompresses a block of a Paths or Text section. */
-static bool DecodeShippedBlock(IFileHandle& File, const FShippedIndexBlocks& Blocks, int32 BlockIndex, TArray<uint8>& Compressed,
+static bool DecodeShippedBlock(FShippedIndexFile& File, const FShippedIndexBlocks& Blocks, int32 BlockIndex, TArray<uint8>& Compressed,
 	FShippedIndexReader::FBlock& OutBlock)
 {
 	OutBlock.Index = INDEX_NONE;
@@ -418,8 +431,7 @@ static bool DecodeShippedBlock(IFileHandle& File, const FShippedIndexBlocks& Blo
 	const uint32 Begin = Blocks.Offsets[BlockIndex];
 	Compressed.SetNumUninitialized(static_cast<int32>(Blocks.Offsets[BlockIndex + 1] - Begin), EAllowShrinking::No);
 	OutBlock.Raw.SetNumUninitialized(static_cast<int32>(Blocks.RawSizes[BlockIndex]), EAllowShrinking::No);
-	if (!File.Seek(Blocks.DataOffset + Begin) || !File.Read(Compressed.GetData(), Compressed.Num())
-		|| HashShippedBytes(Blocks.ContentId, Compressed) != Blocks.Hashes[BlockIndex]
+	if (!File.ReadAt(Blocks.DataOffset + Begin, Compressed.GetData(), Compressed.Num())
 		|| !FOodleDataCompression::Decompress(OutBlock.Raw.GetData(), OutBlock.Raw.Num(), Compressed.GetData(), Compressed.Num()))
 	{
 		return false;
@@ -439,7 +451,7 @@ static bool FinishShippedRecord(const FShippedIndexBlocks& Blocks, FShippedIndex
 	return !bLastInBlock || Cursor.GetRemaining() == 0;
 }
 
-static bool ReadShippedTextRecord(IFileHandle& File, const FShippedIndexBlocks& TextBlocks, int32 RecordIndex, TArray<uint8>& Compressed,
+static bool ReadShippedTextRecord(FShippedIndexFile& File, const FShippedIndexBlocks& TextBlocks, int32 RecordIndex, TArray<uint8>& Compressed,
 	FShippedIndexReader::FBlock& Block, FString& OutCaption, TArray<FString>& OutKeywords)
 {
 	if (RecordIndex < 0 || RecordIndex >= TextBlocks.NumRecords)
@@ -473,41 +485,44 @@ FShippedIndexReader::~FShippedIndexReader() = default;
 
 bool FShippedIndexReader::ReadAt(int64 Offset, void* Destination, int64 Size)
 {
-	return File->Seek(Offset) && File->Read(static_cast<uint8*>(Destination), Size);
+	return File->ReadAt(Offset, Destination, Size);
 }
 
 bool FShippedIndexReader::Open(const FString& Path)
 {
 	check(!File);
-	FilePath = Path;
-	File.Reset(FPlatformFileManager::Get().GetPlatformFile().OpenRead(*Path));
-	if (!File)
+	File = MakeShared<FShippedIndexFile, ESPMode::ThreadSafe>();
+	File->Handle.Reset(FPlatformFileManager::Get().GetPlatformFile().OpenRead(*Path));
+	if (!File->Handle)
 	{
 		return false;
 	}
-	const int64 FileSize = File->Size();
+	int64 FileSize = File->Handle->Size();
 	uint8 Fixed[FixedHeaderBytes];
 	if (FileSize < FixedHeaderBytes || !ReadAt(0, Fixed, FixedHeaderBytes)
 		|| ReadPod<uint32>(Fixed) != ShippedIndexMagic || ReadPod<uint32>(Fixed + 4) != ShippedIndexVersion)
 	{
 		return false;
 	}
+	FileSize -= sizeof(uint64);
+	if (FileSize < FixedHeaderBytes || !File->ValidateChecksum(FileSize))
+	{
+		return false;
+	}
 	const uint32 FileRecordCount = ReadPod<uint32>(Fixed + 8);
 	const uint32 SectionCount = ReadPod<uint32>(Fixed + 12);
 	const int64 DirectoryEnd = FixedHeaderBytes + SectionCount * SectionEntryBytes;
-	if (FileRecordCount > MAX_int32 || SectionCount > MaxSections || DirectoryEnd + static_cast<int64>(sizeof(uint64)) > FileSize)
+	if (FileRecordCount > MAX_int32 || SectionCount > MaxSections || DirectoryEnd > FileSize)
 	{
 		return false;
 	}
 	TArray<uint8> HeaderBytes;
-	HeaderBytes.SetNumUninitialized(static_cast<int32>(DirectoryEnd + sizeof(uint64)));
-	if (!ReadAt(0, HeaderBytes.GetData(), HeaderBytes.Num())
-		|| FXxHash64::HashBuffer(HeaderBytes.GetData(), DirectoryEnd).Hash != ReadPod<uint64>(HeaderBytes.GetData() + DirectoryEnd))
+	HeaderBytes.SetNumUninitialized(static_cast<int32>(DirectoryEnd));
+	if (!ReadAt(0, HeaderBytes.GetData(), HeaderBytes.Num()))
 	{
 		return false;
 	}
 	RecordCount = static_cast<int32>(FileRecordCount);
-	ContentId = ReadPod<uint64>(Fixed + 16);
 
 	bool bHasPaths = false;
 	bool bHasVectorSet = false;
@@ -545,6 +560,7 @@ bool FShippedIndexReader::Open(const FString& Path)
 			return false;
 		}
 	}
+	TextBlocks.ValidatedFile = File;
 	return bHasPaths && bHasVectorSet && bHasText;
 }
 
@@ -555,33 +571,29 @@ bool FShippedIndexReader::ReadBlockTable(int64 Offset, int64 Size, FShippedIndex
 	{
 		return false;
 	}
-	const uint64 TableHash = ReadPod<uint64>(Counts);
-	const int64 RecordsPerBlock = ReadPod<uint32>(Counts + 8);
-	const int64 BlockCount = ReadPod<uint32>(Counts + 12);
+	const int64 RecordsPerBlock = ReadPod<uint32>(Counts);
+	const int64 BlockCount = ReadPod<uint32>(Counts + 4);
 	if (RecordsPerBlock <= 0 || RecordsPerBlock > MaxRecordsPerBlock || BlockCount != (RecordCount + RecordsPerBlock - 1) / RecordsPerBlock)
 	{
 		return false;
 	}
-	const int64 TableBytes = BlockTableCountsBytes + (BlockCount + 1) * sizeof(uint32) + BlockCount * (sizeof(uint32) + sizeof(uint64));
-	if (TableBytes > Size)
+	const int64 TableBytes = BlockTableCountsBytes + (2 * BlockCount + 1) * sizeof(uint32);
+	if (TableBytes > Size || TableBytes > MAX_int32)
 	{
 		return false;
 	}
 	TArray<uint8> Table;
-	Table.SetNumUninitialized(static_cast<int32>(TableBytes - sizeof(uint64)));
-	if (!ReadAt(Offset + sizeof(uint64), Table.GetData(), Table.Num()) || HashShippedBytes(ContentId, Table) != TableHash)
+	Table.SetNumUninitialized(static_cast<int32>(TableBytes));
+	if (!ReadAt(Offset, Table.GetData(), Table.Num()))
 	{
 		return false;
 	}
 	const uint8* Data = Table.GetData() + 2 * sizeof(uint32);
 	OutBlocks.Offsets.SetNumUninitialized(static_cast<int32>(BlockCount + 1));
 	OutBlocks.RawSizes.SetNumUninitialized(static_cast<int32>(BlockCount));
-	OutBlocks.Hashes.SetNumUninitialized(static_cast<int32>(BlockCount));
 	FMemory::Memcpy(OutBlocks.Offsets.GetData(), Data, OutBlocks.Offsets.NumBytes());
 	Data += OutBlocks.Offsets.NumBytes();
 	FMemory::Memcpy(OutBlocks.RawSizes.GetData(), Data, OutBlocks.RawSizes.NumBytes());
-	Data += OutBlocks.RawSizes.NumBytes();
-	FMemory::Memcpy(OutBlocks.Hashes.GetData(), Data, OutBlocks.Hashes.NumBytes());
 
 	if (OutBlocks.Offsets[0] != 0 || OutBlocks.Offsets.Last() != Size - TableBytes)
 	{
@@ -599,14 +611,13 @@ bool FShippedIndexReader::ReadBlockTable(int64 Offset, int64 Size, FShippedIndex
 	OutBlocks.DataOffset = Offset + TableBytes;
 	OutBlocks.RecordsPerBlock = static_cast<int32>(RecordsPerBlock);
 	OutBlocks.NumRecords = RecordCount;
-	OutBlocks.ContentId = ContentId;
 	return true;
 }
 
 bool FShippedIndexReader::ReadVectorSetHeader(int64 Offset, int64 Size)
 {
-	uint8 Fields[VectorSetFieldsBytes + sizeof(uint64)];
-	if (Size < static_cast<int64>(sizeof(Fields)) || !ReadAt(Offset, Fields, sizeof(Fields)))
+	uint8 Fields[VectorSetFieldsBytes];
+	if (Size < VectorSetFieldsBytes || !ReadAt(Offset, Fields, VectorSetFieldsBytes))
 	{
 		return false;
 	}
@@ -615,9 +626,68 @@ bool FShippedIndexReader::ReadVectorSetHeader(int64 Offset, int64 Size)
 	Header.Dimension = ReadPod<int32>(Data);
 	Header.CodeSize = ReadPod<int32>(Data + 4);
 	Header.ProviderConfigHash = ReadPod<uint32>(Data + 8);
-	VectorSetHash = ReadPod<uint64>(Data + 12);
-	CodesOffset = Offset + sizeof(Fields);
-	return Header.CodeSize > 0 && Header.CodeSize <= MaxCodeSize && Size - static_cast<int64>(sizeof(Fields)) == static_cast<int64>(RecordCount) * Header.CodeSize;
+	CodesOffset = Offset + VectorSetFieldsBytes;
+	CodesEnd = Offset + Size;
+	const int64 Bytes = static_cast<int64>(RecordCount) * Header.CodeSize;
+	if (Header.CodeSize <= 0 || Header.CodeSize > MaxCodeSize || Bytes > MAX_int32)
+	{
+		return false;
+	}
+	const int64 Blocks = (int64(RecordCount) + CodeBlockRecords - 1) / CodeBlockRecords;
+	return CodesEnd - CodesOffset >= Blocks * (CodeBlockHeaderBytes + 1)
+		&& CodesEnd - CodesOffset <= Blocks * CodeBlockHeaderBytes + Bytes;
+}
+
+bool FShippedIndexReader::ReadCodeBlock(int32 FirstRecord)
+{
+	uint32 Size = 0;
+	if (CodesEnd - NextCodeOffset < CodeBlockHeaderBytes || !ReadAt(NextCodeOffset, &Size, CodeBlockHeaderBytes))
+	{
+		return false;
+	}
+	NextCodeOffset += CodeBlockHeaderBytes;
+	const int32 RawSize = FMath::Min(CodeBlockRecords, RecordCount - FirstRecord) * Header.CodeSize;
+	if (!Size || Size > static_cast<uint32>(RawSize) || Size > CodesEnd - NextCodeOffset)
+	{
+		return false;
+	}
+	CodeBlock.SetNumUninitialized(RawSize, EAllowShrinking::No);
+	const bool bRaw = Size == static_cast<uint32>(RawSize);
+	TArray<uint8>& Stored = bRaw ? CodeBlock : Compressed;
+	Stored.SetNumUninitialized(static_cast<int32>(Size), EAllowShrinking::No);
+	if (!ReadAt(NextCodeOffset, Stored.GetData(), Size))
+	{
+		return false;
+	}
+	NextCodeOffset += Size;
+	if (RecordCount - FirstRecord <= CodeBlockRecords && NextCodeOffset != CodesEnd)
+	{
+		return false;
+	}
+	return bRaw || FOodleDataCompression::Decompress(CodeBlock.GetData(), RawSize, Stored.GetData(), Size);
+}
+
+bool FShippedIndexReader::BeginCodeStream()
+{
+	NextCodeOffset = CodesOffset;
+	NextCodeRecord = 0;
+	return true;
+}
+
+bool FShippedIndexReader::ReadNextCode(TConstArrayView<uint8>& OutCode)
+{
+	if (NextCodeRecord < 0 || NextCodeRecord >= RecordCount)
+	{
+		return false;
+	}
+	const int32 Row = NextCodeRecord % CodeBlockRecords;
+	if (Row == 0 && !ReadCodeBlock(NextCodeRecord))
+	{
+		return false;
+	}
+	OutCode = MakeArrayView(CodeBlock.GetData() + Row * Header.CodeSize, Header.CodeSize);
+	++NextCodeRecord;
+	return true;
 }
 
 bool FShippedIndexReader::ReadCodes(TConstArrayView<uint8>& OutCodes)
@@ -627,40 +697,16 @@ bool FShippedIndexReader::ReadCodes(TConstArrayView<uint8>& OutCodes)
 	{
 		return false;
 	}
-	// A loose index can use the file cache directly. Some platform files do not support mapping.
-	TConstArrayView<uint8> Codes;
-	if (Bytes > 0)
+	NextCodeOffset = CodesOffset;
+	for (int32 First = 0; First < RecordCount; First += FMath::Min(CodeBlockRecords, RecordCount - First))
 	{
-		FOpenMappedResult Result = FPlatformFileManager::Get().GetPlatformFile().OpenMappedEx2(*FilePath);
-		if (!Result.HasError())
+		if (!ReadCodeBlock(First))
 		{
-			MappedFile = Result.StealValue();
-			if (MappedFile && MappedFile->GetFileSize() >= CodesOffset + Bytes)
-			{
-				MappedCodes.Reset(MappedFile->MapRegion(CodesOffset, Bytes));
-			}
+			return false;
 		}
-		if (MappedCodes && MappedCodes->GetMappedSize() >= Bytes)
-		{
-			Codes = MakeArrayView(MappedCodes->GetMappedPtr(), static_cast<int32>(Bytes));
-		}
-		else
-		{
-			BufferedCodes.SetNumUninitialized(static_cast<int32>(Bytes));
-			if (!ReadAt(CodesOffset, BufferedCodes.GetData(), Bytes))
-			{
-				return false;
-			}
-			Codes = BufferedCodes;
-		}
+		BufferedCodes.Append(CodeBlock);
 	}
-	TArray<uint8> Fields;
-	AppendVectorSetFields(Fields, Header);
-	if (HashShippedBytes(ContentId, Fields, Codes) != VectorSetHash)
-	{
-		return false;
-	}
-	OutCodes = Codes;
+	OutCodes = BufferedCodes;
 	return true;
 }
 
@@ -747,18 +793,19 @@ bool FShippedIndexReader::ReadText(int32 RecordIndex, FString& OutCaption, TArra
 	return ReadShippedTextRecord(*File, TextBlocks, RecordIndex, Compressed, TextBlock, OutCaption, OutKeywords);
 }
 
-bool ReadShippedIndexText(const FString& Path, const FShippedIndexBlocks& TextBlocks, int32 RecordIndex, FString& OutCaption,
+bool ReadShippedIndexText(const FShippedIndexBlocks& TextBlocks, int32 RecordIndex, FString& OutCaption,
 	TArray<FString>& OutKeywords)
 {
-	TUniquePtr<IFileHandle> File(FPlatformFileManager::Get().GetPlatformFile().OpenRead(*Path));
-	uint8 Fixed[FixedHeaderBytes];
+	FShippedIndexFile* Source = TextBlocks.ValidatedFile.Get();
+	if (!Source)
+	{
+		return false;
+	}
 	TArray<uint8> Compressed;
 	FShippedIndexReader::FBlock Block;
 	FString Caption;
 	TArray<FString> Keywords;
-	// A replaced file can have blocks identical to the old one's at the same offsets, so its content ID is checked too
-	if (!File || !File->Read(Fixed, FixedHeaderBytes) || ReadPod<uint64>(Fixed + 16) != TextBlocks.ContentId
-		|| !ReadShippedTextRecord(*File, TextBlocks, RecordIndex, Compressed, Block, Caption, Keywords))
+	if (!ReadShippedTextRecord(*Source, TextBlocks, RecordIndex, Compressed, Block, Caption, Keywords))
 	{
 		return false;
 	}
@@ -774,7 +821,7 @@ FString GetShippedIndexPath()
 
 bool WriteShippedIndex(const FString& Path, const FShippedIndexHeader& Header, TConstArrayView<FShippedIndexRecord> Records)
 {
-	if (Header.CodeSize <= 0 || Header.CodeSize > MaxCodeSize)
+	if (Header.CodeSize <= 0 || Header.CodeSize > MaxCodeSize || int64(Records.Num()) * Header.CodeSize > MAX_int32 - VectorSetFieldsBytes - 8)
 	{
 		UE_LOGF(LogSemanticSearch, Error, "Can't write shipped index %ls: invalid code size %d", *Path, Header.CodeSize);
 		return false;
@@ -838,31 +885,44 @@ bool WriteShippedIndex(const FString& Path, const FShippedIndexHeader& Header, T
 		}
 	}
 
-	FXxHash64Builder ContentHash;
-	for (const TArray<uint8>& Block : PathBlocks)
-	{
-		ContentHash.Update(Block.GetData(), Block.Num());
-	}
-	ContentHash.Update(Codes.GetData(), Codes.Num());
-	for (const TArray<uint8>& Block : TextBlocks)
-	{
-		ContentHash.Update(Block.GetData(), Block.Num());
-	}
-	const uint64 ContentId = ContentHash.Finalize().Hash;
-
 	TArray<uint8> PathSection;
 	TArray<uint8> TextSection;
 	// Faster text decompression lets a caption read share a larger block with its neighbors.
-	if (!AppendBlockSection(PathSection, PathBlocks, PathBlockRecords, ContentId, FOodleDataCompression::ECompressor::Kraken)
-		|| !AppendBlockSection(TextSection, TextBlocks, TextBlockRecords, ContentId, FOodleDataCompression::ECompressor::Mermaid))
+	if (!AppendBlockSection(PathSection, PathBlocks, PathBlockRecords, FOodleDataCompression::ECompressor::Kraken)
+		|| !AppendBlockSection(TextSection, TextBlocks, TextBlockRecords, FOodleDataCompression::ECompressor::Mermaid))
 	{
 		UE_LOGF(LogSemanticSearch, Error, "Can't write shipped index %ls: compression failed", *Path);
 		return false;
 	}
 	TArray<uint8> VectorSetSection;
 	AppendVectorSetFields(VectorSetSection, Header);
-	AppendPod(VectorSetSection, HashShippedBytes(ContentId, VectorSetSection, Codes));
-	VectorSetSection.Append(Codes);
+	{
+		TArray<uint8> Scratch;
+		TConstArrayView<uint8> Remaining = Codes;
+		while (!Remaining.IsEmpty())
+		{
+			const int32 RawSize = FMath::Min(Remaining.Num(), CodeBlockRecords * Header.CodeSize);
+			TConstArrayView<uint8> Stored = Remaining.Left(RawSize);
+			Scratch.SetNumUninitialized(static_cast<int32>(FOodleDataCompression::CompressedBufferSizeNeeded(RawSize)), EAllowShrinking::No);
+			const int64 Size = FOodleDataCompression::Compress(Scratch.GetData(), Scratch.Num(), Stored.GetData(), RawSize,
+				FOodleDataCompression::ECompressor::Kraken, ShippedIndexCompressionLevel);
+			if (Size <= 0)
+			{
+				return false;
+			}
+			if (Size < RawSize)
+			{
+				Stored = MakeArrayView(Scratch.GetData(), static_cast<int32>(Size));
+			}
+			if (VectorSetSection.Num() + CodeBlockHeaderBytes + Stored.Num() > MAX_int32)
+			{
+				return false;
+			}
+			AppendPod(VectorSetSection, static_cast<uint32>(Stored.Num()));
+			VectorSetSection.Append(Stored.GetData(), Stored.Num());
+			Remaining = Remaining.RightChop(RawSize);
+		}
+	}
 
 	struct FSection
 	{
@@ -881,8 +941,8 @@ bool WriteShippedIndex(const FString& Path, const FShippedIndexHeader& Header, T
 	AppendPod(Bytes, ShippedIndexVersion);
 	AppendPod(Bytes, static_cast<uint32>(NumRecords));
 	AppendPod(Bytes, static_cast<uint32>(UE_ARRAY_COUNT(Sections)));
-	AppendPod(Bytes, ContentId);
-	uint64 SectionOffset = FixedHeaderBytes + UE_ARRAY_COUNT(Sections) * SectionEntryBytes + sizeof(uint64);
+	AppendPod(Bytes, uint64(0)); // Reserved
+	uint64 SectionOffset = FixedHeaderBytes + UE_ARRAY_COUNT(Sections) * SectionEntryBytes;
 	for (const FSection& Section : Sections)
 	{
 		AppendPod(Bytes, static_cast<uint32>(Section.Kind));
@@ -890,12 +950,17 @@ bool WriteShippedIndex(const FString& Path, const FShippedIndexHeader& Header, T
 		AppendPod(Bytes, SectionOffset);
 		AppendPod(Bytes, static_cast<uint64>(Section.Bytes.Num()));
 		SectionOffset += Section.Bytes.Num();
+		if (SectionOffset > MAX_int32 - sizeof(uint64))
+		{
+			return false;
+		}
 	}
-	AppendPod(Bytes, FXxHash64::HashBuffer(Bytes.GetData(), Bytes.Num()).Hash);
 	for (const FSection& Section : Sections)
 	{
 		Bytes.Append(Section.Bytes);
 	}
+
+	AppendPod(Bytes, FXxHash64::HashBuffer(Bytes.GetData(), Bytes.Num()).Hash);
 
 	// The file is checked in, so it is read-only in a synced workspace until the submit step opens it.
 	return FFileHelper::SaveArrayToFile(Bytes, *Path, &IFileManager::Get(), FILEWRITE_EvenIfReadOnly);
@@ -961,7 +1026,7 @@ static void AddShippedIndex(int32 ExpectedDimension)
 		return;
 	}
 	TConstArrayView<uint8> Codes;
-	if (!Reader->ReadCodes(Codes))
+	if (!Reader->BeginCodeStream())
 	{
 		UE_LOGF(LogSemanticSearch, Warning, "Shipped index %ls is truncated or corrupt", *Path);
 		return;
@@ -969,7 +1034,6 @@ static void AddShippedIndex(int32 ExpectedDimension)
 	const int32 NumRecords = Reader->Num();
 
 	TSharedRef<FShippedCaptionLookup, ESPMode::ThreadSafe> CaptionLookup = MakeShared<FShippedCaptionLookup, ESPMode::ThreadSafe>();
-	CaptionLookup->Path = Path;
 	TArray<TPair<int64, int32>> AddedRecords;
 	AddedRecords.Reserve(NumRecords);
 
@@ -994,7 +1058,7 @@ static void AddShippedIndex(int32 ExpectedDimension)
 		}
 
 		FSoftObjectPath ObjectPath;
-		if (!Reader->ReadNextAssetPath(ObjectPath))
+		if (!Reader->ReadNextAssetPath(ObjectPath) || !Reader->ReadNextCode(Codes))
 		{
 			CorruptRecord = RecordIndex;
 			break;
@@ -1018,7 +1082,7 @@ static void AddShippedIndex(int32 ExpectedDimension)
 			CorruptRecord = RecordIndex;
 			break;
 		}
-		Added.Codes = TArray<uint8>(Codes.GetData() + static_cast<int64>(RecordIndex) * Header.CodeSize, Header.CodeSize);
+		Added.Codes = TArray<uint8>(Codes.GetData(), Codes.Num());
 
 		const int64 AssetID = GetAssetIndexID(Asset);
 		AddedRecords.Emplace(AssetID, RecordIndex);
@@ -1128,7 +1192,7 @@ bool TryGetShippedCaption(const FAssetData& Asset, FString& OutCaption, TArray<F
 	// Fails once the file holds other content than at the load, so another asset's text is never returned
 	const int32 Found = Algo::LowerBound(Lookup->AssetIDs, AssetID);
 	return Lookup->AssetIDs.IsValidIndex(Found) && Lookup->AssetIDs[Found] == AssetID
-		&& ReadShippedIndexText(Lookup->Path, Lookup->TextBlocks, Lookup->RecordIndices[Found], OutCaption, OutKeywords);
+		&& ReadShippedIndexText(Lookup->TextBlocks, Lookup->RecordIndices[Found], OutCaption, OutKeywords);
 }
 
 }

@@ -9,11 +9,8 @@
 #include "Containers/UnrealString.h"
 #include "IO/IoHash.h"
 #include "Tasks/Task.h"
-#include "Templates/UniquePtr.h"
+#include "Templates/SharedPointer.h"
 
-class IFileHandle;
-class IMappedFileHandle;
-class IMappedFileRegion;
 struct FSoftObjectPath;
 struct FAssetData;
 
@@ -26,7 +23,7 @@ namespace UE::SemanticSearch::Private
  * (-ExportShippedIndex), and the module adds its records to FHybridSearchIndex on startup.
  *
  * The file holds records, not a serialized FAISS or BM25 index. Records are sorted by object path, and each field
- * has its own section: object paths and text in small Oodle blocks, PQ codes uncompressed. A load holds one block of
+ * has its own section: object paths and text in small Oodle blocks, PQ codes in independent blocks. A load holds one block of
  * each at a time, and reading one asset's caption decompresses one block. Every export rewrites most of the
  * compressed bytes, so a launcher patch downloads most of the file whatever the record order.
  */
@@ -52,14 +49,15 @@ struct FShippedIndexRecord
 /** <ProjectConfigDir>/SemanticSearch/ShippedSearchIndex.bin */
 FString GetShippedIndexPath();
 
-/**
- * Writes the current format. Records can be in any order; the file has them sorted by object path. Fails if a
+/** Writes records sorted by object path. Fails if a
  * record's codes aren't Header.CodeSize bytes.
  */
 bool WriteShippedIndex(const FString& Path, const FShippedIndexHeader& Header, TConstArrayView<FShippedIndexRecord> Records);
 
 /** Reads a shipped index of the current format into memory, in file order. */
 bool ReadShippedIndex(const FString& Path, FShippedIndexHeader& OutHeader, TArray<FShippedIndexRecord>& OutRecords);
+
+struct FShippedIndexFile;
 
 /** The compressed blocks of one section of a shipped index file. */
 struct FShippedIndexBlocks
@@ -69,24 +67,22 @@ struct FShippedIndexBlocks
 	int32 RecordsPerBlock = 0;
 	/** Records in the file. The last block can hold fewer than RecordsPerBlock. */
 	int32 NumRecords = 0;
-	/** Seeds the block hashes, so a block read from a file with other content fails its check. */
-	uint64 ContentId = 0;
 	/** Offset of each block from DataOffset, then the end of the last block. */
 	TArray<uint32> Offsets;
 	TArray<uint32> RawSizes;
-	TArray<uint64> Hashes;
+	/** Keep the validated file open for on-demand caption reads. */
+	TSharedPtr<FShippedIndexFile, ESPMode::ThreadSafe> ValidatedFile;
 };
 
 /**
  * Reads one record's caption and keywords from the text blocks FShippedIndexReader found, decompressing one block.
- * Fails if the file no longer holds the content it had then. Any thread.
+ * Uses the original validated file handle. Any thread.
  */
-bool ReadShippedIndexText(const FString& Path, const FShippedIndexBlocks& TextBlocks, int32 RecordIndex, FString& OutCaption,
+bool ReadShippedIndexText(const FShippedIndexBlocks& TextBlocks, int32 RecordIndex, FString& OutCaption,
 	TArray<FString>& OutKeywords);
 
 /**
- * Reads a file of the current format a section at a time, so a load never holds the whole file. Every read checks the
- * bytes it reads, and returns false if the file is truncated or corrupt.
+ * Open checks all stored bytes with bounded scratch space.
  */
 class FShippedIndexReader
 {
@@ -115,6 +111,10 @@ public:
 	/** Validates all codes before use. The returned view is owned by the reader. Call once. */
 	bool ReadCodes(TConstArrayView<uint8>& OutCodes);
 
+	/** Starts reading one code per row in file order. */
+	bool BeginCodeStream();
+	bool ReadNextCode(TConstArrayView<uint8>& OutCode);
+
 	/** Reads the next object path for an asset registry lookup. */
 	bool ReadNextAssetPath(FSoftObjectPath& OutAssetPath);
 
@@ -138,16 +138,17 @@ private:
 	bool ReadBlockTable(int64 Offset, int64 Size, FShippedIndexBlocks& OutBlocks);
 	bool ReadVectorSetHeader(int64 Offset, int64 Size);
 
-	TUniquePtr<IFileHandle> File;
-	FString FilePath;
-	TUniquePtr<IMappedFileHandle> MappedFile;
-	TUniquePtr<IMappedFileRegion> MappedCodes;
+	TSharedPtr<FShippedIndexFile, ESPMode::ThreadSafe> File;
 	TArray<uint8> BufferedCodes;
 	FShippedIndexHeader Header;
 	int32 RecordCount = 0;
-	uint64 ContentId = 0;
+	bool ReadCodeBlock(int32 FirstRecord);
+
 	int64 CodesOffset = 0;
-	uint64 VectorSetHash = 0;
+	int64 CodesEnd = 0;
+	int64 NextCodeOffset = 0;
+	int32 NextCodeRecord = INDEX_NONE;
+	TArray<uint8> CodeBlock;
 	FShippedIndexBlocks PathBlocks;
 	FShippedIndexBlocks TextBlocks;
 	FBlock PathBlock;

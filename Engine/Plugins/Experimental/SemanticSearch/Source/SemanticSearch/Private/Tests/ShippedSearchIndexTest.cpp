@@ -212,10 +212,16 @@ namespace ShippedSearchIndexTest
 
 	int32 GetHeaderEnd(int32 SectionCount)
 	{
-		return FixedHeaderBytes + SectionCount * SectionEntryBytes + sizeof(uint64);
+		return FixedHeaderBytes + SectionCount * SectionEntryBytes;
 	}
 
-	/** The file with sections added before and after its own, each holding Payload, and a header hash that matches. */
+	void AppendChecksum(TArray<uint8>& File)
+	{
+		const uint64 Checksum = FXxHash64::HashBuffer(File.GetData(), File.Num()).Hash;
+		File.Append(reinterpret_cast<const uint8*>(&Checksum), sizeof(Checksum));
+	}
+
+	/** Add sections before and after the original entries and update the file checksum. */
 	TArray<uint8> AddSections(const TArray<uint8>& File, TConstArrayView<FSectionEntry> Before, TConstArrayView<FSectionEntry> After, TConstArrayView<uint8> Payload)
 	{
 		const TArray<FSectionEntry> Own = ReadDirectory(File);
@@ -225,7 +231,7 @@ namespace ShippedSearchIndexTest
 		const auto AddExtra = [&Entries, &File, Shift, Payload](const FSectionEntry& Extra)
 			{
 				FSectionEntry& Entry = Entries.Add_GetRef(Extra);
-				Entry.Offset = File.Num() + Shift;
+				Entry.Offset = File.Num() - sizeof(uint64) + Shift;
 				Entry.Size = Payload.Num();
 			};
 		for (const FSectionEntry& Extra : Before)
@@ -252,10 +258,10 @@ namespace ShippedSearchIndexTest
 			Result.Append(reinterpret_cast<const uint8*>(&Entry.Offset), sizeof(uint64));
 			Result.Append(reinterpret_cast<const uint8*>(&Entry.Size), sizeof(uint64));
 		}
-		const uint64 HeaderHash = FXxHash64::HashBuffer(Result.GetData(), Result.Num()).Hash;
-		Result.Append(reinterpret_cast<const uint8*>(&HeaderHash), sizeof(HeaderHash));
-		Result.Append(MakeArrayView(File).RightChop(GetHeaderEnd(Own.Num())));
+		const int32 HeaderEnd = GetHeaderEnd(Own.Num());
+		Result.Append(MakeArrayView(File).Slice(HeaderEnd, File.Num() - HeaderEnd - sizeof(uint64)));
 		Result.Append(Payload);
+		AppendChecksum(Result);
 		return Result;
 	}
 }
@@ -375,29 +381,19 @@ bool FShippedSearchIndexStreamingTest::RunTest(const FString& Parameters)
 		TextBlocks = Reader.GetTextBlocks();
 	}
 
+	// The validated handle keeps text readable after the reader is destroyed.
 	for (const int32 Index : {0, 191, 192, 550, 1099})
 	{
 		FString Caption;
 		TArray<FString> Keywords;
-		TestTrue(FString::Printf(TEXT("On-demand text of record %d"), Index), ReadShippedIndexText(Path, TextBlocks, Index, Caption, Keywords)
+		TestTrue(FString::Printf(TEXT("On-demand text of record %d"), Index), ReadShippedIndexText(TextBlocks, Index, Caption, Keywords)
 			&& IsSameText(Caption, Keywords, Sorted[Index]));
 	}
 	FString Caption;
 	TArray<FString> Keywords;
-	TestFalse(TEXT("No text before the first record"), ReadShippedIndexText(Path, TextBlocks, -1, Caption, Keywords));
-	TestFalse(TEXT("No text after the last record"), ReadShippedIndexText(Path, TextBlocks, Sorted.Num(), Caption, Keywords));
+	TestFalse(TEXT("No text before the first record"), ReadShippedIndexText(TextBlocks, -1, Caption, Keywords));
+	TestFalse(TEXT("No text after the last record"), ReadShippedIndexText(TextBlocks, Sorted.Num(), Caption, Keywords));
 
-	TestTrue(TEXT("Rewrite the same content"), WriteShippedIndex(Path, Header, Records));
-	TestTrue(TEXT("A file rewritten with the same content still serves the text"), ReadShippedIndexText(Path, TextBlocks, 1099, Caption, Keywords));
-
-	// Only the last caption changes, so every earlier block keeps its bytes and its offset, yet none is served for the old load
-	Records.FindByPredicate([&Sorted](const FShippedIndexRecord& Record) { return Record.ObjectPath.Equals(Sorted.Last().ObjectPath, ESearchCase::CaseSensitive); })->Caption += TEXT(" (changed)");
-	TestTrue(TEXT("Replace the file"), WriteShippedIndex(Path, Header, Records));
-	for (const int32 Index : {0, 191, 192, 550, 1099})
-	{
-		TestFalse(FString::Printf(TEXT("A replaced file doesn't serve the text of record %d"), Index),
-			ReadShippedIndexText(Path, TextBlocks, Index, Caption, Keywords));
-	}
 	return true;
 }
 
@@ -510,6 +506,11 @@ bool FShippedSearchIndexCorruptionTest::RunTest(const FString& Parameters)
 		Positions.Add(static_cast<int32>(Section.Offset + Section.Size - 1));
 	}
 
+	for (int32 Position = Good.Num() - sizeof(uint64); Position < Good.Num(); ++Position)
+	{
+		Positions.Add(Position);
+	}
+
 	// Each rejected read logs one warning
 	AddExpectedMessagePlain(TEXT("is truncated or corrupt"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains,
 		Lengths.Num() + Positions.Num());
@@ -536,17 +537,23 @@ bool FShippedSearchIndexCorruptionTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("A rejected read returns no records"), ReadRecords.IsEmpty());
 	}
 
-	// A load streams the file, so a corrupt text block fails only the reads that need it
 	const FSectionEntry& Text = Sections[2];
 	TArray<uint8> Bad = Good;
 	Bad[static_cast<int32>(Text.Offset + Text.Size - 1)] ^= 0x01;
-	FFileHelper::SaveArrayToFile(Bad, *Path);
+	TestTrue(TEXT("Save the file with a corrupt last text block"), FFileHelper::SaveArrayToFile(Bad, *Path));
+	{
+		FShippedIndexReader Reader;
+		TestFalse(TEXT("A corrupt last text block rejects the file at open"), Reader.Open(Path));
+	}
+
+	TArray<uint8> OldVersion = Good;
+	OldVersion.SetNum(Good.Num() - sizeof(uint64), EAllowShrinking::No);
+	const uint32 Version = 2;
+	FMemory::Memcpy(OldVersion.GetData() + sizeof(uint32), &Version, sizeof(Version));
+	AppendChecksum(OldVersion);
+	TestTrue(TEXT("Save the file marked as v2"), FFileHelper::SaveArrayToFile(OldVersion, *Path));
 	FShippedIndexReader Reader;
-	TConstArrayView<uint8> Codes;
-	FShippedIndexRecord Record;
-	TestTrue(TEXT("A file with a corrupt last text block opens"), Reader.Open(Path) && Reader.ReadCodes(Codes));
-	TestTrue(TEXT("The first text block is still read"), Reader.ReadText(0, Record.Caption, Record.Keywords));
-	TestFalse(TEXT("The corrupt last text block isn't read"), Reader.ReadText(Reader.Num() - 1, Record.Caption, Record.Keywords));
+	TestFalse(TEXT("An unsupported version is rejected even with a valid checksum"), Reader.Open(Path));
 	return true;
 }
 
