@@ -100,17 +100,12 @@ namespace Gauntlet
 			string LocalExecutable = Path.Combine(PlatformBinariesDirectory, ExecutableName + ExecutableExtension);
 			string LocalPreflightExecutable = Path.Combine(PlatformBinariesDirectory, PreflightExecutableName + ExecutableExtension);
 
-			// The platform may join target, platform and configuration with another separator (TargetRules.DecoratedSeparator)
-			string DefaultDecoration = $"-{Platform}-{Configuration}";
-			int DecorationIndex = ExecutableName.IndexOf(DefaultDecoration);
-			if (!File.Exists(LocalExecutable) && !Directory.Exists(LocalExecutable) && DecorationIndex > 0)
+			// The platform may join target, platform and configuration with another separator (TargetRules.DecoratedSeparator), so look for it on disk
+			if (!File.Exists(LocalExecutable) && !Directory.Exists(LocalExecutable) && Directory.Exists(PlatformBinariesDirectory))
 			{
-				string Separator = GetDecoratedSeparator(ExecutableName.Substring(0, DecorationIndex));
-				if (Separator != "-")
-				{
-					string DecoratedName = ExecutableName.Replace(DefaultDecoration, $"{Separator}{Platform}{Separator}{Configuration}");
-					LocalExecutable = Path.Combine(PlatformBinariesDirectory, DecoratedName + ExecutableExtension);
-				}
+				string DecoratedPattern = ExecutableName.Replace($"-{Platform}-{Configuration}", $"?{Platform}?{Configuration}") + ExecutableExtension;
+				string[] DecoratedExecutables = Directory.GetFileSystemEntries(PlatformBinariesDirectory, DecoratedPattern);
+				LocalExecutable = DecoratedExecutables.Length > 0 ? DecoratedExecutables[0] : LocalExecutable;
 			}
 
 			bool bIsNewer = File.GetLastWriteTime(LocalPreflightExecutable) > File.GetLastWriteTime(BaseExecutable);
@@ -148,26 +143,6 @@ namespace Gauntlet
 
 			OverlayExecutable = LocalExecutable;
 			return true;
-		}
-
-		/// <summary>
-		/// Gets the separator the platform sets on the target's rules, as staging does. Returns "-" for an unknown target
-		/// </summary>
-		private string GetDecoratedSeparator(string TargetName)
-		{
-			ProjectProperties Properties = ProjectUtils.GetProjectProperties(ProjectFile, new List<UnrealTargetPlatform> { Platform }, new List<UnrealTargetConfiguration> { Configuration });
-			TargetRules Rules = Properties.Targets.Find(Target => Target.TargetName == TargetName)?.Rules;
-			if (Rules == null)
-			{
-				return "-";
-			}
-
-			// These rules are cached and shared, so put the separator back once it is read
-			string RulesSeparator = Rules.DecoratedSeparator;
-			TargetRules.ValidateMergedTarget(Rules, Platform);
-			string Separator = Rules.DecoratedSeparator;
-			Rules.DecoratedSeparator = RulesSeparator;
-			return Separator;
 		}
 
 		private static readonly string[] DevRoleNames = Array.FindAll(Enum.GetNames<UnrealTargetRole>(), Name => Name != nameof(UnrealTargetRole.Unknown));
