@@ -74,6 +74,8 @@ void FMorphTargetVertexInfoBuffers::ResetCPUData()
 	TangentZPrecision = 0.0f;
 	bResourcesInitialized = false;
 	bIsMorphCPUDataValid = false;
+	bEncodedTangentsForAllVertices = false;
+	bEncodedGpuSkippableTangentFlags = false;
 }
 
 void FMorphTargetVertexInfoBuffers::ValidateVertexBuffers(bool bMorphTargetsShouldBeValid)
@@ -136,43 +138,6 @@ FArchive& operator<<(FArchive& Ar, FMorphTargetVertexInfoBuffers& MorphTargetVer
 	return Ar;
 }
 
-void FMorphTargetVertexInfoBuffers::InitMorphResources(EShaderPlatform ShaderPlatform, const TArray<FSkelMeshRenderSection>& RenderSections, const TArray<UMorphTarget*>& MorphTargets, int32 NumVertices, int32 LODIndex, float TargetPositionErrorTolerance)
-{
-	check(!IsRHIInitialized());
-	check(!IsMorphResourcesInitialized());
-	check(!IsMorphCPUDataValid());
-
-	bResourcesInitialized = true;
-	MorphData.SetAllowCPUAccess(!bEmptyMorphCPUDataOnInitRHI);
-
-	const bool bSupportsGPUShader = IsPlatformShaderSupported(ShaderPlatform);
-	if ((!bSupportsGPUShader && bEmptyMorphCPUDataOnInitRHI) || MorphTargets.Num() == 0)
-	{
-		return;
-	}
-
-	bIsMorphCPUDataValid = true;
-
-	TArray<const FMorphTargetLODModel*> MorphTargetLODs;
-	MorphTargetLODs.Reserve(MorphTargets.Num());
-
-	TBitArray UsesBuiltinMorphTargetCompression;
-	UsesBuiltinMorphTargetCompression.Reserve(MorphTargets.Num());
-
-	for (UMorphTarget* MorphTarget : MorphTargets)
-	{
-		TArray<FMorphTargetLODModel>& MorphLODModels = MorphTarget->GetMorphLODModels();
-
-		const FMorphTargetLODModel* MorphTargetLOD = MorphLODModels.IsValidIndex(LODIndex) ? &MorphLODModels[LODIndex] : nullptr;
-		MorphTargetLODs.Add(MorphTargetLOD);
-		UsesBuiltinMorphTargetCompression.Add(MorphTarget->UsesBuiltinMorphTargetCompression());
-	}
-
-	Compress(RenderSections, MorphTargetLODs, UsesBuiltinMorphTargetCompression, NumVertices, TargetPositionErrorTolerance, !bSupportsGPUShader, false);
-	
-	ValidateVertexBuffers(true);
-}
-
 void FMorphTargetVertexInfoBuffers::InitMorphResourcesStreaming(EShaderPlatform ShaderPlatform, const TArray<FSkelMeshRenderSection>& RenderSections, TConstArrayView<const FMorphTargetLODModel*> MorphTargets, int32 NumVertices, float TargetPositionErrorTolerance, bool bEncodeTangentsForAllVertices)
 {
 	ResetCPUData();
@@ -187,38 +152,8 @@ void FMorphTargetVertexInfoBuffers::InitMorphResourcesStreaming(EShaderPlatform 
 	// SM5 callers omit unmasked recompute-tangent deltas by default; hybrid Mobile+SM5 cooks opt in via bEncodeTangentsForAllVertices.
 	const bool bEncodeAllTangents = !bSupportsGPUShader || bEncodeTangentsForAllVertices;
 	const bool bFlagGpuSkippableTangents = bSupportsGPUShader && bEncodeTangentsForAllVertices;
-	const TBitArray UsesBuiltinMorphTargetCompression(true, MorphTargets.Num());
-	Compress(RenderSections, MorphTargets, UsesBuiltinMorphTargetCompression, NumVertices, TargetPositionErrorTolerance, bEncodeAllTangents, bFlagGpuSkippableTangents);
+	Compress(RenderSections, MorphTargets, NumVertices, TargetPositionErrorTolerance, bEncodeAllTangents, bFlagGpuSkippableTangents);
 	
-	bRHIInitialized = false;
-	bIsMorphCPUDataValid = true;
-	bResourcesInitialized = true;
-	ValidateVertexBuffers(true);
-}
-
-void FMorphTargetVertexInfoBuffers::InitMorphResourcesStreaming(
-		EShaderPlatform ShaderPlatform,
-		TConstArrayView<const FMorphTargetCompressedLODModel*> InCompressedMorphTargets,
-		TConstArrayView<FVector4f> InMinimumValuePerMorph,
-		TConstArrayView<FVector4f> InMaximumValuePerMorph)
-{
-	ResetCPUData();
-
-	const bool bSupportsGPUShader = IsPlatformShaderSupported(ShaderPlatform);
-	if (!bSupportsGPUShader)
-	{
-		// Platforms without SM5 morph shaders only read compressed morph buffers on the CPU.
-		bEmptyMorphCPUDataOnInitRHI = false;
-	}
-	MorphData.SetAllowCPUAccess(!bEmptyMorphCPUDataOnInitRHI);
-
-	if (InCompressedMorphTargets.IsEmpty())
-	{
-		return;
-	}
-
-	InitDataFromCompressedMorphs(InCompressedMorphTargets, InMinimumValuePerMorph, InMaximumValuePerMorph);
-
 	bRHIInitialized = false;
 	bIsMorphCPUDataValid = true;
 	bResourcesInitialized = true;
@@ -291,144 +226,21 @@ TArrayView<uint32> FMorphTargetVertexInfoBuffers::AllocatePackedMorphData(
 	bRHIInitialized = false;
 	bIsMorphCPUDataValid = true;
 	bResourcesInitialized = true;
+	bEncodedTangentsForAllVertices = !bSupportsGPUShader;
+	bEncodedGpuSkippableTangentFlags = false;
 	ValidateVertexBuffers(true);
 
 	return TotalDataSizeInDwords > 0 ? TArrayView<uint32>(MorphData.GetData(), static_cast<int32>(TotalDataSizeInDwords)) : TArrayView<uint32>();
 }
 
-void FMorphTargetVertexInfoBuffers::InitDataFromCompressedMorphs(
-		TConstArrayView<const FMorphTargetCompressedLODModel*> InCompressedMorphTargets, 
-		TConstArrayView<FVector4f> InMinimumValuePerMorph,  
-		TConstArrayView<FVector4f> InMaximumValuePerMorph)
-{
-	// Assum all morphs targets have the same PositionPrecision and TangentZPrecision.
-	{
-		PositionPrecision = 0.0f;
-		TangentZPrecision = 0.0f;
-
-		int32 MorphIndex = 0;
-		for (; MorphIndex < InCompressedMorphTargets.Num(); ++MorphIndex)
-		{
-			const FMorphTargetCompressedLODModel* CompressedMorph = InCompressedMorphTargets[MorphIndex];
-			if (CompressedMorph)
-			{
-				PositionPrecision = CompressedMorph->PositionPrecision;
-				TangentZPrecision = CompressedMorph->TangentPrecision;
-				break;
-			}
-		}
-
-#if DO_CHECK
-		for (; MorphIndex < InCompressedMorphTargets.Num(); ++MorphIndex)
-		{
-			const FMorphTargetCompressedLODModel* CompressedMorph = InCompressedMorphTargets[MorphIndex];
-			if (CompressedMorph)
-			{
-				check(PositionPrecision == CompressedMorph->PositionPrecision);
-				check(TangentZPrecision == CompressedMorph->TangentPrecision);
-			}
-		}
-#endif
-	}	
-
-	BatchStartOffsetPerMorph.Empty(InCompressedMorphTargets.Num());
-	BatchesPerMorph.Empty(InCompressedMorphTargets.Num());
-	MaximumValuePerMorph.Empty(InCompressedMorphTargets.Num());
-	MinimumValuePerMorph.Empty(InCompressedMorphTargets.Num());
-
-	check(InMaximumValuePerMorph.Num() == InCompressedMorphTargets.Num());
-	check(InMinimumValuePerMorph.Num() == InCompressedMorphTargets.Num());
-
-	// Compute allocation size and add metadata.
-	int32 TotalDataSizeInDwords = 0;
-	NumTotalBatches = 0;
-
-	int32 CurrentMorphBatchStartOffsetInBatches = 0;
-	for (int32 MorphIndex = 0; MorphIndex < InCompressedMorphTargets.Num(); ++MorphIndex)
-	{
-		using namespace UE::MorphTargetVertexCodec;
-		
-		const FMorphTargetCompressedLODModel* CompressedMorph = InCompressedMorphTargets[MorphIndex];
-
-		if (CompressedMorph)
-		{
-			const int32 MorphTargetNumBatches = CompressedMorph->PackedDeltaHeaders.Num();
-		
-			BatchesPerMorph.Add(MorphTargetNumBatches);
-			BatchStartOffsetPerMorph.Add(CurrentMorphBatchStartOffsetInBatches);
-			MinimumValuePerMorph.Add(InMinimumValuePerMorph[MorphIndex]);
-			MaximumValuePerMorph.Add(InMaximumValuePerMorph[MorphIndex]);
-
-			CurrentMorphBatchStartOffsetInBatches += MorphTargetNumBatches;
-
-			NumTotalBatches += MorphTargetNumBatches;
-			TotalDataSizeInDwords += 
-					MorphTargetNumBatches * UE::MorphTargetVertexCodec::NumBatchHeaderDwords + 
-					CompressedMorph->PackedDeltaData.Num();
-
-			static_assert(sizeof(decltype(CompressedMorph->PackedDeltaData)::ElementType) == sizeof(uint32));
-		}
-		else
-		{
-			BatchesPerMorph.Add(0);
-			BatchStartOffsetPerMorph.Add(CurrentMorphBatchStartOffsetInBatches);
-			MinimumValuePerMorph.Add(FVector4f(0.0f, 0.0f, 0.0f, 0.0f));
-			MaximumValuePerMorph.Add(FVector4f(0.0f, 0.0f, 0.0f, 0.0f));
-		}
-	}
-
-	// Add extra padding to make sure it is always safe to access the data with load4s.
-	MorphData.Empty(TotalDataSizeInDwords > 0 ? TotalDataSizeInDwords + 3 : 0);
-
-	// Fixup and append headers to the bitstream.
-	int32 AccumulatedDataOffsetFixupInBytes = NumTotalBatches * UE::MorphTargetVertexCodec::NumBatchHeaderDwords * sizeof(uint32);
-	for (const FMorphTargetCompressedLODModel* CompressedMorph : InCompressedMorphTargets)
-	{
-		using namespace UE::MorphTargetVertexCodec;
-
-		if (CompressedMorph)
-		{
-			for (const FDeltaBatchHeader& BatchHeader : CompressedMorph->PackedDeltaHeaders)
-			{
-				TStaticArray<uint32, NumBatchHeaderDwords> HeaderData;
-				WriteHeader(BatchHeader, HeaderData);
-
-				// Fixup data offsets. 
-				// First header dword corresponds to the DataOffset. See UE::MorphTargetVertexCodec::WriteHeader.
-				HeaderData[0] += AccumulatedDataOffsetFixupInBytes;
-				MorphData.Append(HeaderData);
-			}	
-
-			AccumulatedDataOffsetFixupInBytes += CompressedMorph->PackedDeltaData.NumBytes();
-		}
-	}
-
-	// Append deltas data to the bitstream.
-	for (const FMorphTargetCompressedLODModel* CompressedMorph : InCompressedMorphTargets)
-	{
-		if (CompressedMorph)
-		{
-			MorphData.Append(CompressedMorph->PackedDeltaData);
-		}
-	}
-
-	check(TotalDataSizeInDwords == MorphData.Num());
-
-	if (MorphData.Num() > 0)
-	{
-		// Pad to make sure it is always safe to access the data with load4s.
-		MorphData.Add(0u);
-		MorphData.Add(0u);
-		MorphData.Add(0u);
-	}
-}
-
-void FMorphTargetVertexInfoBuffers::Compress(const TArray<FSkelMeshRenderSection>& RenderSections, TConstArrayView<const FMorphTargetLODModel*> MorphTargets, const TBitArray<>& UsesBuiltinMorphTargetCompression, int32 NumVertices, float TargetPositionErrorTolerance, bool bEncodeAllTangents, bool bFlagGpuSkippableTangents)
+void FMorphTargetVertexInfoBuffers::Compress(const TArray<FSkelMeshRenderSection>& RenderSections, TConstArrayView<const FMorphTargetLODModel*> MorphTargets, int32 NumVertices, float TargetPositionErrorTolerance, bool bEncodeAllTangents, bool bFlagGpuSkippableTangents)
 {
 	using namespace UE::MorphTargetVertexCodec;
 	
 	PositionPrecision = ComputePositionPrecision(TargetPositionErrorTolerance);
 	TangentZPrecision = ComputeTangentPrecision();
+	bEncodedTangentsForAllVertices = bEncodeAllTangents;
+	bEncodedGpuSkippableTangentFlags = bEncodeAllTangents && bFlagGpuSkippableTangents;
 
 	MorphData.Empty();
 	
@@ -476,7 +288,7 @@ void FMorphTargetVertexInfoBuffers::Compress(const TArray<FSkelMeshRenderSection
 		const FMorphTargetLODModel* MorphModel = MorphTargets[AnimIdx];
 		int32 NumSrcDeltas = MorphModel ? MorphModel->Vertices.Num() : 0;
 		
-		if (NumSrcDeltas == 0 || !UsesBuiltinMorphTargetCompression[AnimIdx])
+		if (NumSrcDeltas == 0)
 		{
 			MaximumValues[0] = 0.0f;
 			MaximumValues[1] = 0.0f;

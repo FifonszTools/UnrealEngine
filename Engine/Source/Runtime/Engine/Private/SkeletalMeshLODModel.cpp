@@ -1009,8 +1009,11 @@ void FSkeletalMeshLODModel::Serialize(FArchive& Ar, UObject* Owner, int32 Idx)
 		Ar << SkinWeightProfiles;
 	}
 
-	// Uncooked package serialization of LODModel.MorphTargets cuts over in Phase 5 under FFortniteMainBranchObjectVersion::MorphTargetNonUObjectStorage.
-	if ((!Ar.IsLoading() && !Ar.IsSaving() && !StripFlags.IsEditorDataStripped()) || Ar.IsTransacting() || Ar.HasAnyPortFlags(PPF_Duplicate))
+	if (!StripFlags.IsEditorDataStripped()
+		&& (Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) >= FFortniteMainBranchObjectVersion::MorphTargetNonUObjectStorage
+			|| (!Ar.IsLoading() && !Ar.IsSaving())
+			|| Ar.IsTransacting()
+			|| Ar.HasAnyPortFlags(PPF_Duplicate)))
 	{
 		Ar << MorphTargets;
 	}
@@ -1467,21 +1470,6 @@ void FSkeletalMeshLODModel::GetMeshDescription(const USkeletalMesh *InSkeletalMe
 				MorphTargetsForLOD.Emplace(AttributeName, &MorphPair.Value);
 				MeshAttributes.RegisterMorphTargetAttribute(AttributeName, bMorphTargetIncludeNormals);
 			}
-		}
-	}
-	else
-	{
-		for (UMorphTarget* MorphTargetSource : InSkeletalMesh->GetMorphTargets())
-		{
-			if (!MorphTargetSource || !MorphTargetSource->HasDataForLOD(InLODIndex))
-			{
-				continue;
-			}
-
-			const FName RawName = MorphTargetSource->GetFName();
-			const FName AttributeName = RawName.IsNone() ? FName("Unnamed") : RawName;
-			MorphTargetsForLOD.Emplace(AttributeName, &MorphTargetSource->GetMorphLODModels()[InLODIndex]);
-			MeshAttributes.RegisterMorphTargetAttribute(AttributeName, bMorphTargetIncludeNormals);
 		}
 	}
 

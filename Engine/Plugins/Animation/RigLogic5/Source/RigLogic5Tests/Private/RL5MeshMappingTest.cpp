@@ -19,7 +19,6 @@
 
 #include "CoreMinimal.h"
 #include "Animation/AnimCurveTypes.h"
-#include "Animation/MorphTarget.h"
 #include "AssetCompilingManager.h"
 #include "Async/Async.h"
 #include "Engine/Engine.h"
@@ -564,10 +563,9 @@ bool FRL5FrameEndAMeshLODFinerThanTheFirstEvaluatesAtTheFirst::RunTest(const FSt
 	{
 		return false;
 	}
-	TArray<UMorphTarget*> MorphTargets = Mesh.GetMorphTargets();
-	MorphTargets.Add(NewObject<UMorphTarget>(&Mesh, TEXT("added"), RF_Transient));
-	Mesh.SetMorphTargets(MorphTargets);
-	Mesh.InitMorphTargets(true);
+	TArray<FName> MorphTargetNames(Mesh.GetMorphTargetNames());
+	MorphTargetNames.Add(FName(TEXT("added")));
+	Mesh.SetMorphTargetNames(MoveTemp(MorphTargetNames));
 	const FRL5PublishedMapping Behind = On.Shared->GetMapping(Mesh, ERL5NameCheck::Skip);
 	TestTrue(TEXT("behind the launch, the mesh rebuilt in place gets its holder replaced over a capture the pass did not list, with no mapping"), !Behind.Mapping.IsValid());
 	FRL5Residency::WaitForReleases();
@@ -974,10 +972,9 @@ bool FRL5FrameEndAWorkerReadsItsNodesMappingWhileTheTableChanges::RunTest(const 
 	const TCHAR* const Unprefixed[] = {TEXT("")};
 	FAnimNodeFixture Second;
 	Second.BuildSkeletalMesh(Unprefixed);
-	TArray<UMorphTarget*> MorphTargets = Mesh.GetMorphTargets();
-	MorphTargets.Add(NewObject<UMorphTarget>(&Mesh, TEXT("added"), RF_Transient));
-	Mesh.SetMorphTargets(MorphTargets);
-	Mesh.InitMorphTargets(true);
+	TArray<FName> MorphTargetNames(Mesh.GetMorphTargetNames());
+	MorphTargetNames.Add(FName(TEXT("added")));
+	Mesh.SetMorphTargetNames(MoveTemp(MorphTargetNames));
 
 	// Written by the evaluating thread alone, read behind its wait.
 	TArray<uint32> EvaluatedLODs;
@@ -1058,10 +1055,9 @@ bool FRL5FrameEndWhatAReplacedOrDroppedHolderHeldEndsInTheRelease::RunTest(const
 		return false;
 	}
 
-	TArray<UMorphTarget*> MorphTargets = Mesh.GetMorphTargets();
-	MorphTargets.Add(NewObject<UMorphTarget>(&Mesh, TEXT("added"), RF_Transient));
-	Mesh.SetMorphTargets(MorphTargets);
-	Mesh.InitMorphTargets(true);
+	TArray<FName> MorphTargetNames(Mesh.GetMorphTargetNames());
+	MorphTargetNames.Add(FName(TEXT("added")));
+	Mesh.SetMorphTargetNames(MoveTemp(MorphTargetNames));
 	const bool bUnmapped = !On.Shared->GetMapping(Mesh, ERL5NameCheck::Skip).Mapping.IsValid();
 	FRL5Residency::WaitForReleases();
 	const FRL5ReleaseCounts BehindTheReplace = *FRL5SharedRigsTestSeam::GetTestRecord(*On.Shared);
@@ -1304,55 +1300,6 @@ bool FRL5MeshMappingResolveMatchesEachNameToTheMesh::RunTest(const FString& Para
 		return false;
 	}
 	TestTrue(TEXT("a pair left out keeps its mesh among the pairs' meshes"), Left.PairMeshes == Resolved.PairMeshes && Left.MorphTargets[0].Mesh == 0);
-	return true;
-}
-
-// The UMorphTarget array, a copy of the mesh's morph target name list, reordered behind the list as a copy that lags it
-// stands: the capture, its index map and its names check follow the name list, so each channel is on the morph target
-// the engine's index map gives for its name.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5MeshMappingTheCaptureFollowsTheMorphTargetNameListNotTheObjectArray,
-	"RigLogic5.RL5.MeshMapping.TheCaptureFollowsTheMorphTargetNameListNotTheObjectArray",
-	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-bool FRL5MeshMappingTheCaptureFollowsTheMorphTargetNameListNotTheObjectArray::RunTest(const FString& Parameters)
-{
-	using namespace UE::RL5Module::Tests;
-
-	FAnimNodeFixture Fixture;
-	FAuthoredRig Authored = AuthorRig(*this, 2u);
-	if (!Fixture.BuildMesh(*this, false) || !Authored.Image.IsValid())
-	{
-		return false;
-	}
-	const TSharedRef<const FRL5MeshCapture> Before = FRL5MeshCapture::Read(*Fixture.Mesh);
-	TArray<TObjectPtr<UMorphTarget>>& Objects = Fixture.Mesh->GetMorphTargets();
-	if (!TestTrue(TEXT("the mesh holds the two morph targets"), Objects.Num() == FAuthoredRig::NumControls && Fixture.Mesh->GetNumMorphTargets() == FAuthoredRig::NumControls))
-	{
-		return false;
-	}
-	Objects.Swap(0, 1);
-	const TConstArrayView<FName> Names = Fixture.Mesh->GetMorphTargetNames();
-	if (!TestTrue(TEXT("the object array disagrees with the name list it copies"),
-		Objects[0] != nullptr && Objects[0]->GetFName() == Names[1] && Names[0] == FAuthoredRig::MorphTargetCurves()[0]))
-	{
-		return false;
-	}
-	TestTrue(TEXT("a capture of the names stays current while the object array alone changes"), Before->IsCurrent(*Fixture.Mesh, ERL5NameCheck::Compare));
-
-	const TSharedRef<const FRL5MeshCapture> Capture = FRL5MeshCapture::Read(*Fixture.Mesh);
-	TestTrue(TEXT("the capture's morph targets are the name list, element for element"), Capture->MorphTargets == TArray<FName>(Names));
-	const FRL5MeshNames Resolved = FRL5MeshNames::Resolve(FRL5RigNames::Read(Authored.Image->TryLock(), 2u, n2io::PersistentId()), *Capture);
-	if (!TestEqual(TEXT("every pair on a morph target"), Resolved.MorphTargets.Num(), FAuthoredRig::NumControls))
-	{
-		return false;
-	}
-	for (int32 Channel = 0; Channel < FAuthoredRig::NumControls; ++Channel)
-	{
-		const FRL5MeshNames::FMorphTarget& Matched = Resolved.MorphTargets[Channel];
-		const FName Curve = FAuthoredRig::MorphTargetCurves()[Channel];
-		TestTrue(*FString::Printf(TEXT("channel %d is on the index the engine's index map gives %s, which names it"), Channel, *Curve.ToString()),
-			Matched.Channel == Authored.ChannelIds[Channel] && Matched.MorphTarget == Fixture.Mesh->FindMorphTargetIndex(Curve)
-			&& Capture->MorphTargets.IsValidIndex(Matched.MorphTarget) && Capture->MorphTargets[Matched.MorphTarget] == Curve);
-	}
 	return true;
 }
 

@@ -16,7 +16,6 @@
 #include "SkeletalRenderPublic.h"
 
 class FPrimitiveDrawInterface;
-class UMorphTarget;
 
 struct FSkinnedMeshSceneProxyDesc;
 

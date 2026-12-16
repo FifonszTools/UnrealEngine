@@ -2045,50 +2045,6 @@ public:
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
-	UE_DEPRECATED(4.27, "Please do not access this member directly; use USkeletalMesh::GetMorphTargets() or USkeletalMesh::SetMorphTargets().")
-	UPROPERTY(BlueprintGetter = GetMorphTargetsPtrConv, BlueprintSetter = SetMorphTargets, Category = Mesh)
-	TArray<TObjectPtr<UMorphTarget>> MorphTargets;
-
-	static FName GetMorphTargetsMemberName()
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return GET_MEMBER_NAME_CHECKED(USkeletalMesh, MorphTargets);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
-	/** USkinnedAsset interface. */
-	virtual TArray<TObjectPtr<UMorphTarget>>& GetMorphTargets() override
-	{
-		WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::MorphTargets);
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return MorphTargets;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
-	/** USkinnedAsset interface. */
-	virtual const TArray<TObjectPtr<UMorphTarget>>& GetMorphTargets() const override
-	{
-		WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::MorphTargets, ESkinnedAssetAsyncPropertyLockType::ReadOnly);
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return MorphTargets;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
-	// NOTE: BP compiler doesn't support TObjectPtr as an argument type for UFUNCTION so this converting call is
-	// required. For many morphs, this can be expensive, since it needs to resolve _all_ TObjectPtrs and construct a new
-	// array for it.
-	UFUNCTION(BlueprintGetter)
-	TArray<UMorphTarget*> GetMorphTargetsPtrConv() const
-	{
-		WaitUntilAsyncPropertyReleased(ESkeletalMeshAsyncProperties::MorphTargets, ESkinnedAssetAsyncPropertyLockType::ReadOnly);
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return MorphTargets;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
-	UFUNCTION(BlueprintSetter)
-	UE_API void SetMorphTargets(const TArray<UMorphTarget*>& InMorphTargets);
-
 	/**
 	 *	Returns the list of all morph targets of this skeletal mesh
 	 *  @return	The list of morph targets
@@ -2599,11 +2555,6 @@ private:
 	void CheckForValidMinLODs(FPerQualityLevelInt& QualityLocalMinLOD, FPerPlatformInt& LocalMinLOD, int32& OutMinAvailableLOD, TArray<TPair<int32, FName>>& OutInvalidMinLODs) const;
 
 public:
-	/**
-	 *  Resize all morph targets' LOD arrays to match the current source model count (growing or shrinking as needed).
-	 */
-	ENGINE_API void EnsureMorphTargetsMatchSourceModelCount();
-	
 	/*
 	 * This function will enforce valid material index in the sections and the LODMaterialMap of all LOD.
 	 */
@@ -2815,24 +2766,8 @@ public:
 	UE_DEPRECATED(5.5, "Use GetLODInfo()->ScreenSize to manually verify a LOD's screen size settings.")
 	ENGINE_API void DebugVerifySkeletalMeshLOD();
 
-	/**
-	 * Find a named MorphTarget from the MorphSets array in the SkinnedMeshComponent.
-	 * This searches the array in the same way as FindAnimSequence. USkinnedAsset interface.
-	 *
-	 * @param MorphTargetName Name of MorphTarget to look for.
-	 *
-	 * @return Pointer to found MorphTarget. Returns NULL if could not find target with that name.
-	 */
-	ENGINE_API virtual UMorphTarget* FindMorphTarget(FName MorphTargetName) const override;
-	ENGINE_API UMorphTarget* FindMorphTargetAndIndex(FName MorphTargetName, int32& OutIndex) const;
-
 	/* Initialize morph targets and rebuild the render data */
 	ENGINE_API void InitMorphTargetsAndRebuildRenderData();
-
-	/** if name conflicts, it will overwrite the reference */
-	ENGINE_API bool RegisterMorphTarget(UMorphTarget* MorphTarget, bool bInvalidateRenderData = true);
-
-	ENGINE_API void UnregisterMorphTarget(UMorphTarget* MorphTarget, bool bInvalidateRenderData = true);
 
 	ENGINE_API void UnregisterAllMorphTarget();
 
@@ -2868,9 +2803,6 @@ public:
 	 * Does not modify source MeshDescriptions; callers that want edits to persist across full mesh rebuilds should also commit to MeshDescription.
 	 */
 	ENGINE_API void SetMorphTargetsForLOD(int32 LODIndex, TMap<FName, struct FMorphTargetLODModel>&& InMorphTargets, bool bInRebuildRenderData = true);
-
-	/** Temporary transition helper keeping legacy UMorphTarget subobjects synchronized with LODModel.MorphTargets on the game thread. */
-	ENGINE_API void SyncLegacyMorphTargetObjects(bool bIsSerializeSaving = false);
 #endif
 
 	/** 
@@ -3404,6 +3336,9 @@ private:
 #if WITH_EDITORONLY_DATA
 	UPROPERTY()
 	TObjectPtr<USkeletalMeshEditorData> MeshEditorDataObject_DEPRECATED;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UMorphTarget>> MorphTargets_DEPRECATED;
 
 #endif //WITH_EDITORONLY_DATA
 	

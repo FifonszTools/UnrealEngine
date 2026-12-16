@@ -22,7 +22,6 @@
 #include "Animation/AnimInstanceProxy.h"
 #include "Animation/AnimNodeBase.h"
 #include "Animation/AttributesRuntime.h"
-#include "Animation/MorphTarget.h"
 #include "Animation/Skeleton.h"
 #include "Animation/SkeletalMeshActor.h"
 #include "Async/Async.h"
@@ -137,20 +136,19 @@ namespace UE::RL5Module::Tests
 			Mesh->SetSkeleton(Skeleton.Get());
 			Mesh->SetRefSkeleton(Skeleton->GetReferenceSkeleton());
 			// Empty morph targets, kept: only their names matter to the mapping.
-			TArray<UMorphTarget*> MorphTargets = Mesh->GetMorphTargets();
+			TArray<FName> MorphTargetNames(Mesh->GetMorphTargetNames());
 			for (const FString& Prefix : Prefixes)
 			{
 				for (int32 Channel = 0; Channel < FAuthoredRig::NumControls; ++Channel)
 				{
-					MorphTargets.Add(NewObject<UMorphTarget>(Mesh.Get(), FAuthoredRig::MorphTargetCurve(Prefix, Channel), RF_Transient));
+					MorphTargetNames.Add(FAuthoredRig::MorphTargetCurve(Prefix, Channel));
 				}
 			}
 			for (const FName Curve : MoreMorphTargets)
 			{
-				MorphTargets.Add(NewObject<UMorphTarget>(Mesh.Get(), Curve, RF_Transient));
+				MorphTargetNames.Add(Curve);
 			}
-			Mesh->SetMorphTargets(MorphTargets);
-			Mesh->InitMorphTargets(true);
+			Mesh->SetMorphTargetNames(MoveTemp(MorphTargetNames));
 		}
 
 		// The asset of Image under Composition, or under none, attached to the mesh where asked.

@@ -72,7 +72,6 @@ class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UMeshComponent;
 class UModel;
-class UMorphTarget;
 class UNetConnection;
 class UNetDriver;
 class UParticleEmitter;

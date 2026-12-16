@@ -31,7 +31,6 @@
 #include "Animation/AnimNodeBase.h"
 #include "Animation/AnimSequenceBase.h"
 #include "Animation/AnimationAsset.h"
-#include "Animation/MorphTarget.h"
 #include "Animation/Skeleton.h"
 #include "BoneContainer.h"
 #include "BoneIndices.h"
@@ -1224,7 +1223,7 @@ namespace UE::DNA3Editor::LegacyNodeTests
 		{
 			// Empty morph targets, kept: only their names matter to either node.
 			TSet<FName> Names;
-			TArray<UMorphTarget*> MorphTargets = Mesh->GetMorphTargets();
+			TArray<FName> MorphTargetNames(Mesh->GetMorphTargetNames());
 			for (uint16 LOD = 0; LOD < Reader->GetLODCount(); ++LOD)
 			{
 				for (const uint16 MappingIndex : Reader->GetMeshBlendShapeChannelMappingIndicesForLOD(LOD))
@@ -1234,12 +1233,11 @@ namespace UE::DNA3Editor::LegacyNodeTests
 					if (!Names.Contains(Name))
 					{
 						Names.Add(Name);
-						MorphTargets.Add(NewObject<UMorphTarget>(Mesh.Get(), Name, RF_Transient));
+						MorphTargetNames.Add(Name);
 					}
 				}
 			}
-			Mesh->SetMorphTargets(MorphTargets);
-			Mesh->InitMorphTargets(true);
+			Mesh->SetMorphTargetNames(MoveTemp(MorphTargetNames));
 		}
 
 		UDNAAssetUserData* LegacyUserData = NewObject<UDNAAssetUserData>(Mesh.Get(), NAME_None, RF_Transient);

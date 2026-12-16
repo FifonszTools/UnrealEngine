@@ -33,20 +33,39 @@
 #include "SkinnedMeshCPUSkinning.h"
 
 #if WITH_EDITOR
+#include "Animation/LegacyMorphTarget.h"
 #include "Animation/Skeleton.h"
 #include "BoneWeights.h"
 #include "Engine/Engine.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
+#include "EngineUtils.h"
+#include "HAL/FileManager.h"
 #include "MeshDescription.h"
+#include "Misc/Guid.h"
+#include "Misc/PackageName.h"
+#include "Misc/ScopeExit.h"
 #include "ReferenceSkeleton.h"
 #include "Rendering/SkeletalMeshLODModel.h"
 #include "Rendering/SkeletalMeshModel.h"
 #include "ScopedTransactionProvider.h"
+#include "Serialization/CustomVersion.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
+#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "SkeletalMeshAttributes.h"
 #include "SkinnedAssetCompiler.h"
+#include "UObject/EditorObjectVersion.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
+#include "UObject/GarbageCollection.h"
+#include "UObject/Linker.h"
 #include "UObject/NameTypes.h"
 #include "UObject/Package.h"
+#include "UObject/SavePackage.h"
+#include "UObject/UE5SpecialProjectStreamObjectVersion.h"
+#include "UObject/UObjectGlobals.h"
+#include "UObject/UObjectHash.h"
+#include "UObject/UnrealType.h"
 #endif
 
 extern int32 GSkinCacheRecomputeTangents;
@@ -231,8 +250,9 @@ namespace UE::MorphTarget::Tests
 
 /**
  * Verifies that encoding morph deltas in the CPU container (FDeltaBatchHeader + PackedDeltaData)
- * and the GPU container (FMorphTargetVertexInfoBuffers) decodes back to bit-identical deltas, and that seeking
- * via BatchHeader.DataOffset handles non-32-bit-aligned interior batches cleanly.
+ * and the GPU container (FMorphTargetVertexInfoBuffers) decodes back to bit-identical deltas, that seeking
+ * via BatchHeader.DataOffset handles dword-padded short (< 64 element) interior batches cleanly, and that ES3_1 CPU-only
+ * and hybrid Mobile+SM5 Dword 6 bit 15 tangent-skip encoding behave as specified.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMorphTargetCodecGpuCpuRoundTripTest,
@@ -596,8 +616,8 @@ bool FMorphTargetNegativeWeightBoundsTest::RunTest(const FString& Parameters)
 
 #if WITH_EDITOR
 /**
- * Verifies DDC morph block byte-round-trip, CPU SkinVertices evaluation with positive and negative
- * morph weights, and multi-LOD RenameMorphTarget/RemoveMorphTargets with Undo on a built USkeletalMesh.
+ * Verifies DDC morph block byte-round-trip, inline LODRenderData MorphTargetMetadata, CPU SkinVertices evaluation
+ * with index-keyed positive and negative morph weights, and multi-LOD RenameMorphTarget/RemoveMorphTargets with Undo.
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMorphTargetDdcAndCpuSkinningCharacterizationTest,
@@ -609,19 +629,14 @@ bool FMorphTargetDdcAndCpuSkinningCharacterizationTest::RunTest(const FString& P
 	using namespace UE::MorphTarget::Tests;
 
 	USkeletalMesh* Mesh = MakeTwoLodMorphedMesh();
-	TestEqual(TEXT("Mesh built with 2 morph targets"), Mesh->GetMorphTargets().Num(), 2);
+	TestEqual(TEXT("Mesh built with 2 morph targets"), Mesh->GetNumMorphTargets(), 2);
 
-	int32 SmileIndex = INDEX_NONE;
-	int32 BlinkIndex = INDEX_NONE;
-	UMorphTarget* SmileMorph = Mesh->FindMorphTargetAndIndex(FName("Smile"), SmileIndex);
-	UMorphTarget* BlinkMorph = Mesh->FindMorphTargetAndIndex(FName("Blink"), BlinkIndex);
-	if (!TestNotNull(TEXT("Smile morph found"), SmileMorph) || !TestNotNull(TEXT("Blink morph found"), BlinkMorph))
+	const int32 SmileIndex = Mesh->FindMorphTargetIndex(FName("Smile"));
+	const int32 BlinkIndex = Mesh->FindMorphTargetIndex(FName("Blink"));
+	if (!TestTrue(TEXT("Smile and Blink morph indices valid"), SmileIndex != INDEX_NONE && BlinkIndex != INDEX_NONE))
 	{
 		return false;
 	}
-
-	TestTrue(TEXT("Smile has data on LOD 0 and LOD 1"), SmileMorph->HasDataForLOD(0) && SmileMorph->HasDataForLOD(1));
-	TestTrue(TEXT("Blink has data on LOD 0 only"), BlinkMorph->HasDataForLOD(0) && !BlinkMorph->HasDataForLOD(1));
 
 	const FSkeletalMeshModel* ImportedModel = Mesh->GetImportedModel();
 	if (!TestNotNull(TEXT("Mesh has imported model"), ImportedModel) || !TestEqual(TEXT("Imported model has 2 LODs"), ImportedModel->LODModels.Num(), 2))
@@ -634,11 +649,37 @@ bool FMorphTargetDdcAndCpuSkinningCharacterizationTest::RunTest(const FString& P
 	TArray<uint8> OriginalDdcMorphBlock;
 	{
 		FLargeMemoryWriter Writer(0, true);
-		int32 NumMorphs = Mesh->GetMorphTargets().Num();
+		const TConstArrayView<FName> MorphNames = Mesh->GetMorphTargetNames();
+		int32 NumMorphs = MorphNames.Num();
 		Writer << NumMorphs;
-		for (UMorphTarget* Morph : Mesh->GetMorphTargets())
+		for (FName MorphName : MorphNames)
 		{
-			Morph->SerializeMemoryArchive(Writer);
+			Writer << MorphName;
+			TArray<FMorphTargetLODModel> LegacyOrderedLodModels;
+			int32 HighestValidLod = INDEX_NONE;
+			for (int32 LodIndex = ImportedModel->LODModels.Num() - 1; LodIndex >= 0; --LodIndex)
+			{
+				if (const FMorphTargetLODModel* FoundModel = ImportedModel->LODModels[LodIndex].MorphTargets.Find(MorphName))
+				{
+					if (!FoundModel->Vertices.IsEmpty())
+					{
+						HighestValidLod = LodIndex;
+						break;
+					}
+				}
+			}
+			const int32 TargetNumLodModels = FMath::Max(HighestValidLod + 1, Mesh->GetNumSourceModels());
+			for (int32 LodIndex = 0; LodIndex < TargetNumLodModels; ++LodIndex)
+			{
+				const FMorphTargetLODModel* FoundModel = ImportedModel->LODModels[LodIndex].MorphTargets.Find(MorphName);
+				LegacyOrderedLodModels.Add((FoundModel && !FoundModel->Vertices.IsEmpty()) ? *FoundModel : FMorphTargetLODModel());
+			}
+			int32 NumLodModels = LegacyOrderedLodModels.Num();
+			Writer << NumLodModels;
+			for (FMorphTargetLODModel& LodModel : LegacyOrderedLodModels)
+			{
+				Writer << LodModel;
+			}
 		}
 		OriginalDdcMorphBlock.Append(Writer.GetData(), Writer.TotalSize());
 	}
@@ -697,46 +738,6 @@ bool FMorphTargetDdcAndCpuSkinningCharacterizationTest::RunTest(const FString& P
 		}
 	}
 
-	SmileMorph = Mesh->FindMorphTargetAndIndex(FName("Smile"), SmileIndex);
-	BlinkMorph = Mesh->FindMorphTargetAndIndex(FName("Blink"), BlinkIndex);
-	if (!TestNotNull(TEXT("Smile morph found after ApplyEditorData"), SmileMorph) ||
-		!TestNotNull(TEXT("Blink morph found after ApplyEditorData"), BlinkMorph))
-	{
-		return false;
-	}
-	{
-		// Temporarily clear legacy UMorphTarget deltas to prove GetMeshDescription reads from LODModel.MorphTargets directly.
-		TArray<FMorphTargetLODModel> SavedLegacySmile = MoveTemp(SmileMorph->GetMorphLODModels());
-		SmileMorph->EmptyMorphLODModels();
-
-		FMeshDescription ExtractedLod0FromMapOnly;
-		ImportedModel->LODModels[0].GetMeshDescription(Mesh, 0, ExtractedLod0FromMapOnly);
-		SmileMorph->GetMorphLODModels() = MoveTemp(SavedLegacySmile);
-
-		FSkeletalMeshConstAttributes MapOnlyAttributes(ExtractedLod0FromMapOnly);
-		TestTrue(TEXT("GetMeshDescription reconstructed Smile from LODModel while legacy UMorphTarget was empty"), MapOnlyAttributes.HasMorphTargetPositionsAttribute(FName("Smile")));
-		if (MapOnlyAttributes.HasMorphTargetPositionsAttribute(FName("Smile")))
-		{
-			TVertexAttributesConstRef<FVector3f> MapOnlySmileDeltas = MapOnlyAttributes.GetVertexMorphPositionDelta(FName("Smile"));
-			TestTrue(TEXT("LODModel-only Smile delta on vertex 0 matches authored delta"), MapOnlySmileDeltas[FVertexID(0)].Equals(FVector3f(1.5f, -2.0f, 3.0f), 1.0e-3f));
-		}
-	}
-	{
-		FLargeMemoryWriter LegacyWriter(0, true);
-		int32 LegacyNumMorphs = Mesh->GetMorphTargets().Num();
-		LegacyWriter << LegacyNumMorphs;
-		for (UMorphTarget* Morph : Mesh->GetMorphTargets())
-		{
-			Morph->SerializeMemoryArchive(LegacyWriter);
-		}
-		TestEqual(TEXT("Legacy UMorphTarget::SerializeMemoryArchive byte length matches after ApplyEditorData"), static_cast<int32>(LegacyWriter.TotalSize()), OriginalDdcMorphBlock.Num());
-		if (static_cast<int32>(LegacyWriter.TotalSize()) == OriginalDdcMorphBlock.Num())
-		{
-			TestTrue(
-				TEXT("Legacy UMorphTarget::SerializeMemoryArchive remains byte-identical after ApplyEditorData"),
-				FMemory::Memcmp(OriginalDdcMorphBlock.GetData(), LegacyWriter.GetData(), OriginalDdcMorphBlock.Num()) == 0);
-		}
-	}
 	const FSkeletalMeshRenderData* RenderData = Mesh->GetResourceForRendering();
 	if (!TestNotNull(TEXT("Mesh has render data"), RenderData) || !TestEqual(TEXT("Render data has 2 LODs"), RenderData->LODRenderData.Num(), 2))
 	{
@@ -798,8 +799,8 @@ bool FMorphTargetDdcAndCpuSkinningCharacterizationTest::RunTest(const FString& P
 		UE::SkinnedMesh::SkinVertices(MorphedInputs, MorphedVertices);
 	}
 
-	if (!TestEqual(TEXT("Baseline skinned vertex count matches LOD 0"), BaselineVertices.Num(), 8) ||
-		!TestEqual(TEXT("Morphed skinned vertex count matches LOD 0"), MorphedVertices.Num(), 8))
+	if (!TestEqual(TEXT("Baseline skinned vertex count matches LOD 0"), BaselineVertices.Num(), 8)
+		|| !TestEqual(TEXT("Morphed skinned vertex count matches LOD 0"), MorphedVertices.Num(), 8))
 	{
 		return false;
 	}
@@ -945,6 +946,329 @@ bool FMorphTargetPopulateDeltasAndCurveEvalTest::RunTest(const FString& Paramete
 	Curves[FName("Smile")] = 0.0f;
 	FAnimationRuntime::AppendActiveMorphTargets(Mesh, Curves, ActiveMorphs, Weights);
 	TestEqual(TEXT("Zeroed Smile curve clears weight"), Weights[SmileIndex], 0.0f);
+
+	return true;
+}
+
+/**
+ * Verifies legacy UMorphTarget::Serialize load staging, USkeletalMesh::BeginPostLoadInternal migration from
+ * MorphTargets_DEPRECATED onto FSkeletalMeshLODModel, non-UObject RenameMorphTarget names, and zero-UMorphTarget-export
+ * package save/reload round-trip.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FMorphTargetLegacyPackageMigrationAndSaveTest,
+	"System.Engine.SkinnedMesh.MorphTarget.LegacyPackageMigrationAndSave",
+	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FMorphTargetLegacyPackageMigrationAndSaveTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::MorphTarget::Tests;
+
+	FlushAsyncLoading();
+
+	USkeletalMesh* Mesh = MakeTwoLodMorphedMesh();
+	Mesh->ClearFlags(RF_Transactional);
+	FSkeletalMeshModel* ImportedModel = Mesh->GetImportedModel();
+	if (!TestNotNull(TEXT("Mesh has imported model"), ImportedModel) || !TestEqual(TEXT("Mesh has 2 LODs"), ImportedModel->LODModels.Num(), 2))
+	{
+		return false;
+	}
+
+	const FMorphTargetLODModel* ExpectedSmileLod0Ptr = ImportedModel->LODModels[0].MorphTargets.Find(FName("Smile"));
+	const FMorphTargetLODModel* ExpectedSmileLod1Ptr = ImportedModel->LODModels[1].MorphTargets.Find(FName("Smile"));
+	const FMorphTargetLODModel* ExpectedBlinkLod0Ptr = ImportedModel->LODModels[0].MorphTargets.Find(FName("Blink"));
+	if (!TestTrue(TEXT("Baseline morph LOD models exist"), ExpectedSmileLod0Ptr != nullptr && ExpectedSmileLod1Ptr != nullptr && ExpectedBlinkLod0Ptr != nullptr))
+	{
+		return false;
+	}
+
+	TArray<FMorphTargetLODModel> SmileLegacyModels = { *ExpectedSmileLod0Ptr, *ExpectedSmileLod1Ptr };
+	TArray<FMorphTargetLODModel> BlinkLegacyModels = { *ExpectedBlinkLod0Ptr };
+
+	// Strip MeshDescriptions and clear struct morph storage so PostLoad must rely purely on MorphTargets_DEPRECATED migration.
+	Mesh->ClearMeshDescriptionAndBulkData(0);
+	Mesh->ClearMeshDescriptionAndBulkData(1);
+	ImportedModel->LODModels[0].MorphTargets.Empty();
+	ImportedModel->LODModels[1].MorphTargets.Empty();
+	Mesh->SetMorphTargetNames({});
+	TestEqual(TEXT("Cleared mesh has 0 morph targets before legacy migration"), Mesh->GetNumMorphTargets(), 0);
+
+	auto SerializeAndLoadLegacyMorph = [this](UMorphTarget* TargetMorph, TArray<FMorphTargetLODModel>& InModels, int32 FortniteMainVersion) -> bool
+	{
+		FCustomVersionContainer CustomVersions;
+		CustomVersions.SetVersion(FEditorObjectVersion::GUID, FEditorObjectVersion::LatestVersion, FName("EditorObjectVersion"));
+		CustomVersions.SetVersion(FFortniteMainBranchObjectVersion::GUID, FortniteMainVersion, FName("FortniteMain"));
+		CustomVersions.SetVersion(FUE5SpecialProjectStreamObjectVersion::GUID, FUE5SpecialProjectStreamObjectVersion::LatestVersion, FName("UE5SpecialProjectStream"));
+
+		TArray<uint8> LegacyBytes;
+		{
+			FMemoryWriter RawWriter(LegacyBytes, true);
+			FObjectAndNameAsStringProxyArchive Writer(RawWriter, false);
+			Writer.SetCustomVersions(CustomVersions);
+			TargetMorph->UObject::Serialize(Writer);
+			if (FortniteMainVersion < FFortniteMainBranchObjectVersion::MorphTargetNonUObjectStorage)
+			{
+				FStripDataFlags StripFlags(Writer);
+				bool bCooked = false;
+				Writer << bCooked;
+				Writer << InModels;
+			}
+		}
+
+		FMemoryReader RawReader(LegacyBytes, true);
+		FObjectAndNameAsStringProxyArchive Reader(RawReader, false);
+		Reader.SetCustomVersions(CustomVersions);
+		TargetMorph->Serialize(Reader);
+		return TestFalse(TEXT("Legacy UMorphTarget::Serialize had no archive error"), Reader.IsError())
+			&& TestTrue(TEXT("Legacy UMorphTarget::Serialize consumed exact stream length"), Reader.AtEnd());
+	};
+
+	UMorphTarget* LegacySmile = NewObject<UMorphTarget>(Mesh, FName("Smile"), RF_Public | RF_Standalone);
+	UMorphTarget* LegacyBlink = NewObject<UMorphTarget>(Mesh, FName("Blink"), RF_Public | RF_Standalone);
+	UMorphTarget* PostCutoverStub = NewObject<UMorphTarget>(GetTransientPackage(), FName("Stub"), RF_Transient);
+	ON_SCOPE_EXIT
+	{
+		for (UMorphTarget* LegacyObj : { LegacySmile, LegacyBlink })
+		{
+			if (IsValid(LegacyObj))
+			{
+				LegacyObj->ClearFlags(RF_Standalone | RF_Public);
+				LegacyObj->SetFlags(RF_Transient);
+			}
+		}
+	};
+
+	if (!SerializeAndLoadLegacyMorph(LegacySmile, SmileLegacyModels, FFortniteMainBranchObjectVersion::MorphTargetNonUObjectStorage - 1)
+		|| !SerializeAndLoadLegacyMorph(LegacyBlink, BlinkLegacyModels, FFortniteMainBranchObjectVersion::MorphTargetNonUObjectStorage - 1)
+		|| !SerializeAndLoadLegacyMorph(PostCutoverStub, SmileLegacyModels, FFortniteMainBranchObjectVersion::MorphTargetNonUObjectStorage))
+	{
+		return false;
+	}
+
+	TestEqual(TEXT("Pre-cutover Smile staged 2 LOD models"), LegacySmile->GetLegacyLoadedMorphLODModels().Num(), 2);
+	TestEqual(TEXT("Pre-cutover Blink staged 1 LOD model"), LegacyBlink->GetLegacyLoadedMorphLODModels().Num(), 1);
+	TestTrue(TEXT("Post-cutover UMorphTarget::Serialize stages no legacy models"), PostCutoverStub->GetLegacyLoadedMorphLODModels().IsEmpty());
+
+	// UHT strips the _DEPRECATED C++ suffix from the reflected FProperty name and sets CPF_Deprecated so old "MorphTargets" tags deserialize automatically.
+	FArrayProperty* DeprecatedProp = FindFProperty<FArrayProperty>(USkeletalMesh::StaticClass(), FName("MorphTargets"));
+	if (!TestNotNull(TEXT("Found deprecated MorphTargets UPROPERTY"), DeprecatedProp)
+		|| !TestTrue(TEXT("MorphTargets UPROPERTY carries CPF_Deprecated"), DeprecatedProp->HasAnyPropertyFlags(CPF_Deprecated)))
+	{
+		return false;
+	}
+
+	FObjectPropertyBase* InnerObjProp = CastFieldChecked<FObjectPropertyBase>(DeprecatedProp->Inner);
+	{
+		FScriptArrayHelper DeprecatedArray(DeprecatedProp, DeprecatedProp->ContainerPtrToValuePtr<void>(Mesh));
+		DeprecatedArray.EmptyAndAddValues(2);
+		InnerObjProp->SetObjectPropertyValue(DeprecatedArray.GetRawPtr(0), LegacySmile);
+		InnerObjProp->SetObjectPropertyValue(DeprecatedArray.GetRawPtr(1), LegacyBlink);
+	}
+
+	Mesh->PostLoad();
+	FSkinnedAssetCompilingManager::Get().FinishCompilation({ Mesh });
+
+	{
+		FScriptArrayHelper DeprecatedArray(DeprecatedProp, DeprecatedProp->ContainerPtrToValuePtr<void>(Mesh));
+		TestEqual(TEXT("MorphTargets_DEPRECATED emptied during PostLoad"), DeprecatedArray.Num(), 0);
+	}
+	TestTrue(TEXT("LegacySmile staging array emptied after harvest"), LegacySmile->GetLegacyLoadedMorphLODModels().IsEmpty());
+	TestTrue(TEXT("LegacyBlink staging array emptied after harvest"), LegacyBlink->GetLegacyLoadedMorphLODModels().IsEmpty());
+	TestTrue(TEXT("LegacySmile marked RF_Transient and stripped of RF_Public|RF_Standalone"), LegacySmile->HasAnyFlags(RF_Transient) && !LegacySmile->HasAnyFlags(RF_Public | RF_Standalone));
+	TestTrue(TEXT("LegacyBlink marked RF_Transient and stripped of RF_Public|RF_Standalone"), LegacyBlink->HasAnyFlags(RF_Transient) && !LegacyBlink->HasAnyFlags(RF_Public | RF_Standalone));
+
+	auto DoVectorsMatchOrBothNaN = [](const FVector3f& ActualVec, const FVector3f& ExpectedVec) -> bool
+	{
+		for (int32 ComponentIndex = 0; ComponentIndex < 3; ++ComponentIndex)
+		{
+			const float ActualVal = ActualVec[ComponentIndex];
+			const float ExpectedVal = ExpectedVec[ComponentIndex];
+			if (!(FMath::IsNaN(ActualVal) && FMath::IsNaN(ExpectedVal))
+				&& !FMath::IsNearlyEqual(ActualVal, ExpectedVal, UE_KINDA_SMALL_NUMBER))
+			{
+				return false;
+			}
+		}
+		return true;
+	};
+
+	auto CheckMorphDeltasMatch = [this, DoVectorsMatchOrBothNaN](
+		const TCHAR* Label,
+		const FMorphTargetLODModel* ActualModel,
+		const FMorphTargetLODModel& ExpectedModel,
+		bool bCheckTangents)
+	{
+		if (!TestNotNull(Label, ActualModel))
+		{
+			return;
+		}
+		if (!TestEqual(FString::Printf(TEXT("%s vertex count"), Label), ActualModel->Vertices.Num(), ExpectedModel.Vertices.Num()))
+		{
+			return;
+		}
+		for (int32 Index = 0; Index < ExpectedModel.Vertices.Num(); ++Index)
+		{
+			const FMorphTargetDelta& ActualDelta = ActualModel->Vertices[Index];
+			const FMorphTargetDelta& ExpectedDelta = ExpectedModel.Vertices[Index];
+			TestEqual(FString::Printf(TEXT("%s[%d] SourceIdx"), Label, Index), ActualDelta.SourceIdx, ExpectedDelta.SourceIdx);
+			if (!DoVectorsMatchOrBothNaN(ActualDelta.PositionDelta, ExpectedDelta.PositionDelta))
+			{
+				AddError(FString::Printf(TEXT("%s[%d] PositionDelta mismatch: actual=%s expected=%s"),
+					Label, Index, *ActualDelta.PositionDelta.ToString(), *ExpectedDelta.PositionDelta.ToString()));
+			}
+			if (bCheckTangents && !DoVectorsMatchOrBothNaN(ActualDelta.TangentZDelta, ExpectedDelta.TangentZDelta))
+			{
+				AddError(FString::Printf(TEXT("%s[%d] TangentZDelta mismatch: actual=%s expected=%s"),
+					Label, Index, *ActualDelta.TangentZDelta.ToString(), *ExpectedDelta.TangentZDelta.ToString()));
+			}
+		}
+	};
+
+	TestEqual(TEXT("Migrated mesh has 2 morph targets"), Mesh->GetNumMorphTargets(), 2);
+	TestEqual(TEXT("Migrated Smile index is 0"), Mesh->FindMorphTargetIndex(FName("Smile")), 0);
+	TestEqual(TEXT("Migrated Blink index is 1"), Mesh->FindMorphTargetIndex(FName("Blink")), 1);
+	CheckMorphDeltasMatch(TEXT("MigratedSmileLod0"), ImportedModel->LODModels[0].MorphTargets.Find(FName("Smile")), SmileLegacyModels[0], true);
+	CheckMorphDeltasMatch(TEXT("MigratedSmileLod1"), ImportedModel->LODModels[1].MorphTargets.Find(FName("Smile")), SmileLegacyModels[1], true);
+	CheckMorphDeltasMatch(TEXT("MigratedBlinkLod0"), ImportedModel->LODModels[0].MorphTargets.Find(FName("Blink")), BlinkLegacyModels[0], true);
+	TestFalse(TEXT("Migrated LOD 1 omits Blink"), ImportedModel->LODModels[1].MorphTargets.Contains(FName("Blink")));
+
+	TestFalse(TEXT("RenameMorphTarget rejects semicolon delimiter"), Mesh->RenameMorphTarget(FName("Smile"), FName("Smile;Left")));
+	// Verify RenameMorphTarget accepts punctuation previously rejected by UObject::IsValidObjectName.
+	const FName PunctuatedSmileName("Smile.Left:01");
+	TestTrue(TEXT("RenameMorphTarget accepts non-UObject name"), Mesh->RenameMorphTarget(FName("Smile"), PunctuatedSmileName));
+	FSkinnedAssetCompilingManager::Get().FinishCompilation({ Mesh });
+	TestEqual(TEXT("Punctuated morph target preserved index 0"), Mesh->FindMorphTargetIndex(PunctuatedSmileName), 0);
+
+	const FString RunSuffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	const FString PackagePath = FString::Printf(TEXT("/Temp/MorphTargetPhase5MigrationSaveTest_%s"), *RunSuffix);
+	const FString ReloadPackagePath = FString::Printf(TEXT("/Temp/MorphTargetPhase5MigrationReloadTest_%s"), *RunSuffix);
+	const FString PackageFilename = FPackageName::LongPackageNameToFilename(PackagePath, FPackageName::GetAssetPackageExtension());
+	const FString ReloadPackageFilename = FPackageName::LongPackageNameToFilename(ReloadPackagePath, FPackageName::GetAssetPackageExtension());
+	ON_SCOPE_EXIT
+	{
+		for (const FString& CleanupPath : { PackagePath, ReloadPackagePath })
+		{
+			if (UPackage* ExistingPackage = FindObject<UPackage>(nullptr, *CleanupPath))
+			{
+				TArray<UObject*> PackageObjects;
+				GetObjectsWithPackage(ExistingPackage, PackageObjects, EGetObjectsFlags::IncludeNestedObjects);
+				for (UObject* Obj : PackageObjects)
+				{
+					Obj->ClearFlags(RF_Standalone);
+				}
+				ExistingPackage->ClearFlags(RF_Standalone);
+				ResetLoaders(ExistingPackage);
+			}
+		}
+		IFileManager::Get().Delete(*PackageFilename, false, true, true);
+		IFileManager::Get().Delete(*ReloadPackageFilename, false, true, true);
+	};
+
+	UPackage* SavePkg = CreatePackage(*PackagePath);
+	SavePkg->MarkAsFullyLoaded();
+	USkeleton* Skeleton = Mesh->GetSkeleton();
+	Skeleton->Rename(TEXT("SavedSkeleton"), SavePkg, REN_DontCreateRedirectors | REN_NonTransactional);
+	Skeleton->ClearFlags(RF_Transient);
+	Skeleton->SetFlags(RF_Public);
+	Mesh->Rename(TEXT("SavedMorphedMesh"), SavePkg, REN_DontCreateRedirectors | REN_NonTransactional);
+	Mesh->ClearFlags(RF_Transient);
+	Mesh->SetFlags(RF_Public | RF_Standalone);
+
+	FSavePackageArgs SaveArgs;
+	SaveArgs.TopLevelFlags = RF_Standalone;
+	const bool bSaved = UPackage::SavePackage(SavePkg, Mesh, *PackageFilename, SaveArgs);
+	if (!TestTrue(TEXT("Saved migrated USkeletalMesh package to disk"), bSaved))
+	{
+		return false;
+	}
+
+	if (!TestEqual(TEXT("Copied saved package file to fresh reload path"), IFileManager::Get().Copy(*ReloadPackageFilename, *PackageFilename), static_cast<uint32>(COPY_OK)))
+	{
+		return false;
+	}
+
+	UPackage* ReloadedPkg = LoadPackage(nullptr, *ReloadPackagePath, LOAD_None);
+	if (!TestNotNull(TEXT("Reloaded saved USkeletalMesh package from disk"), ReloadedPkg)
+		|| !TestNotEqual(TEXT("Reloaded into a distinct UPackage instance"), ReloadedPkg, SavePkg))
+	{
+		return false;
+	}
+
+	TArray<UObject*> ReloadedObjects;
+	GetObjectsWithPackage(ReloadedPkg, ReloadedObjects, EGetObjectsFlags::IncludeNestedObjects);
+	int32 ReloadedUMorphTargetCount = 0;
+	for (UObject* Obj : ReloadedObjects)
+	{
+		if (Obj && Obj->IsA<UMorphTarget>())
+		{
+			++ReloadedUMorphTargetCount;
+		}
+	}
+	TestEqual(TEXT("Reloaded package contains zero UMorphTarget objects"), ReloadedUMorphTargetCount, 0);
+
+	USkeletalMesh* ReloadedMesh = FindObject<USkeletalMesh>(ReloadedPkg, TEXT("SavedMorphedMesh"));
+	if (!TestNotNull(TEXT("Found ReloadedMesh in package"), ReloadedMesh))
+	{
+		return false;
+	}
+	FSkinnedAssetCompilingManager::Get().FinishCompilation({ ReloadedMesh });
+
+	TestEqual(TEXT("Reloaded mesh preserved 2 morph targets"), ReloadedMesh->GetNumMorphTargets(), 2);
+	TestEqual(TEXT("Reloaded mesh preserved punctuated morph at index 0"), ReloadedMesh->FindMorphTargetIndex(PunctuatedSmileName), 0);
+	TestEqual(TEXT("Reloaded mesh preserved Blink at index 1"), ReloadedMesh->FindMorphTargetIndex(FName("Blink")), 1);
+
+	const FSkeletalMeshModel* ReloadedModel = ReloadedMesh->GetImportedModel();
+	if (TestNotNull(TEXT("Reloaded mesh has imported model"), ReloadedModel) && TestEqual(TEXT("Reloaded model has 2 LODs"), ReloadedModel->LODModels.Num(), 2))
+	{
+		// SavePackage reconstructs cleared MeshDescriptions via FSkeletalMeshLODModel::GetMeshDescription (which omits non-USD morph normal attributes),
+		// so verify exact SourceIdx and PositionDelta round-trip across save/reload while full TangentZDelta preservation is verified on migration above.
+		CheckMorphDeltasMatch(TEXT("ReloadedSmileLod0"), ReloadedModel->LODModels[0].MorphTargets.Find(PunctuatedSmileName), SmileLegacyModels[0], false);
+		CheckMorphDeltasMatch(TEXT("ReloadedSmileLod1"), ReloadedModel->LODModels[1].MorphTargets.Find(PunctuatedSmileName), SmileLegacyModels[1], false);
+		CheckMorphDeltasMatch(TEXT("ReloadedBlinkLod0"), ReloadedModel->LODModels[0].MorphTargets.Find(FName("Blink")), BlinkLegacyModels[0], false);
+		TestFalse(TEXT("Reloaded LOD 1 omits sparse Blink"), ReloadedModel->LODModels[1].MorphTargets.Contains(FName("Blink")));
+	}
+
+	const FSkeletalMeshRenderData* ReloadedRenderData = ReloadedMesh->GetResourceForRendering();
+	if (TestNotNull(TEXT("Reloaded mesh has render data"), ReloadedRenderData) && TestEqual(TEXT("Reloaded render data has 2 LODs"), ReloadedRenderData->LODRenderData.Num(), 2))
+	{
+		const FSkeletalMeshLODInfo* ReloadedLod0Info = ReloadedMesh->GetLODInfo(0);
+		const float PositionPrecision = UE::MorphTargetVertexCodec::ComputePositionPrecision(
+			ReloadedLod0Info ? ReloadedLod0Info->MorphTargetPositionErrorTolerance : 20.0f);
+		int32 IteratedDeltaCount = 0;
+		bool bAllDecodedDeltasMatch = true;
+		for (FMorphTargetDeltaIterator It = ReloadedRenderData->LODRenderData[0].GetMorphTargetDeltaIterator(0); !It.AtEnd(); ++It)
+		{
+			const FMorphTargetDelta& Decoded = *It;
+			if (!SmileLegacyModels[0].Vertices.IsValidIndex(IteratedDeltaCount)
+				|| Decoded.SourceIdx != SmileLegacyModels[0].Vertices[IteratedDeltaCount].SourceIdx
+				|| !Decoded.PositionDelta.Equals(SmileLegacyModels[0].Vertices[IteratedDeltaCount].PositionDelta, PositionPrecision))
+			{
+				bAllDecodedDeltasMatch = false;
+			}
+			++IteratedDeltaCount;
+		}
+		TestEqual(TEXT("Reloaded render data decodes all LOD 0 Smile deltas"), IteratedDeltaCount, SmileLegacyModels[0].Vertices.Num());
+		TestTrue(TEXT("Reloaded render data decoded LOD 0 Smile indices and positions accurately"), bAllDecodedDeltasMatch);
+	}
+
+	USkeletalMesh* DuplicatedMesh = DuplicateObject<USkeletalMesh>(ReloadedMesh, GetTransientPackage());
+	if (TestNotNull(TEXT("Duplicated ReloadedMesh"), DuplicatedMesh))
+	{
+		FSkinnedAssetCompilingManager::Get().FinishCompilation({ DuplicatedMesh });
+		const FSkeletalMeshRenderData* DuplicatedRenderData = DuplicatedMesh->GetResourceForRendering();
+		if (TestNotNull(TEXT("Duplicated mesh has render data"), DuplicatedRenderData)
+			&& TestEqual(TEXT("Duplicated render data has 2 LODs"), DuplicatedRenderData->LODRenderData.Num(), 2))
+		{
+			TestEqual(TEXT("Duplicated mesh preserved LOD 0 MorphTargetMetadata"), DuplicatedRenderData->LODRenderData[0].MorphTargetMetadata.Num(), 2);
+			TestTrue(TEXT("Duplicated mesh preserved LOD 0 Smile metadata"), DuplicatedRenderData->LODRenderData[0].HasMorphTargetData(0));
+			int32 DuplicatedDeltaCount = 0;
+			for (FMorphTargetDeltaIterator It = DuplicatedRenderData->LODRenderData[0].GetMorphTargetDeltaIterator(0); !It.AtEnd(); ++It)
+			{
+				++DuplicatedDeltaCount;
+			}
+			TestEqual(TEXT("Duplicated mesh preserved LOD 0 morph vertex buffer deltas"), DuplicatedDeltaCount, SmileLegacyModels[0].Vertices.Num());
+		}
+	}
 
 	return true;
 }

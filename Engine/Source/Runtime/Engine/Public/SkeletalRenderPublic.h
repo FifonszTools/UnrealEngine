@@ -25,7 +25,6 @@
 class FPrimitiveDrawInterface;
 class FVertexFactory;
 class FLocalVertexFactory;
-class UMorphTarget;
 struct FSkelMeshRenderSection;
 struct FCachedGeometry;
 struct FSkinningHeader;

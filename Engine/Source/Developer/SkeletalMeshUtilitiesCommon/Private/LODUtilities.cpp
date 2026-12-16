@@ -415,10 +415,6 @@ void FLODUtilities::RemoveLOD(FSkeletalMeshUpdateContext& UpdateContext, int32 D
 		SkelMeshModel->LODModels.RemoveAt(DesiredLOD);
 		SkeletalMesh->RemoveSourceModel(DesiredLOD);
 		SkeletalMesh->RebuildMorphTargetNamesFromLODModels();
-		if (IsInGameThread() && !SkeletalMesh->IsCompiling())
-		{
-			SkeletalMesh->SyncLegacyMorphTargetObjects();
-		}
 		RefreshLODChange(SkeletalMesh);
 
 		// Adjust the force LOD to point on the same one, if we are forcing a LOD greater then the one we delete, we want to continue pointing on it
@@ -1476,7 +1472,6 @@ void CreateLODMorphTarget(
 		SkeletalMesh->RebuildMorphTargetNamesFromLODModels(SkeletalMesh->IsCompiling());
 		if (IsInGameThread() && !SkeletalMesh->IsCompiling())
 		{
-			SkeletalMesh->SyncLegacyMorphTargetObjects();
 			SkeletalMesh->InitMorphTargetsAndRebuildRenderData();
 		}
 	}
@@ -1495,10 +1490,6 @@ void FLODUtilities::ClearGeneratedMorphTarget(USkeletalMesh* SkeletalMesh, int32
 	FSkeletalMeshLODModel& TargetLODModel = SkeletalMeshResource->LODModels[TargetLOD];
 	TargetLODModel.MorphTargets.Empty();
 	SkeletalMesh->RebuildMorphTargetNamesFromLODModels(SkeletalMesh->IsCompiling());
-	if (IsInGameThread() && !SkeletalMesh->IsCompiling())
-	{
-		SkeletalMesh->SyncLegacyMorphTargetObjects();
-	}
 }
 
 void FLODUtilities::ApplyMorphTargetsToLOD(USkeletalMesh* SkeletalMesh, int32 SourceLOD, int32 DestinationLOD, const FInlineReductionDataParameter& InlineReductionDataParameter)
@@ -3736,7 +3727,6 @@ static void BuildMorphTargetsInternal(
 		BaseSkelMesh->RebuildMorphTargetNamesFromLODModels(true);
 		if (IsInGameThread() && !BaseSkelMesh->IsCompiling())
 		{
-			BaseSkelMesh->SyncLegacyMorphTargetObjects();
 			BaseSkelMesh->InitMorphTargetsAndRebuildRenderData();
 		}
 	}
@@ -3951,10 +3941,6 @@ bool FLODUtilities::RestoreCustomImportedMorphTargetData(USkeletalMesh* Skeletal
 				}
 
 				SkeletalMesh->RebuildMorphTargetNamesFromLODModels();
-				if (IsInGameThread() && !SkeletalMesh->IsCompiling())
-				{
-					SkeletalMesh->SyncLegacyMorphTargetObjects();
-				}
 			}
 			if (FSkeletalMeshLODInfo* LodInfo = SkeletalMesh->GetLODInfo(LodIndex))
 			{

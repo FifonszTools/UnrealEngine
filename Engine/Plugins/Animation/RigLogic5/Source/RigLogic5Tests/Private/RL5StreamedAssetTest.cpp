@@ -5108,14 +5108,13 @@ bool FDNA3CookEachInputOfTheMeshDataKeyBuildsAgain::RunTest(const FString& Param
 		Modifier.Rename(Mesh.GetRefSkeleton().GetBoneName(NumBones - 1), FName(TEXT("renamed_bone")));
 	}
 	const int32 BehindTheRenamedBone = BuildsBehindACook();
-	TArray<UMorphTarget*> MorphTargets = Mesh.GetMorphTargets();
-	if (!TestTrue(TEXT("the mesh has morph targets"), MorphTargets.Num() > 0))
+	TArray<FName> MorphTargetNames(Mesh.GetMorphTargetNames());
+	if (!TestTrue(TEXT("the mesh has morph targets"), MorphTargetNames.Num() > 0))
 	{
 		return false;
 	}
-	MorphTargets[0] = NewObject<UMorphTarget>(&Mesh, FName(TEXT("renamed__morph_target")), RF_Transient);
-	Mesh.SetMorphTargets(MorphTargets);
-	Mesh.InitMorphTargets(true);
+	MorphTargetNames[0] = FName(TEXT("renamed__morph_target"));
+	Mesh.SetMorphTargetNames(MoveTemp(MorphTargetNames));
 	const int32 BehindTheRenamedMorphTarget = BuildsBehindACook();
 	Cook.Extension.MeshDataKey += TEXT("stepped");
 	const int32 BehindTheSteppedCode = BuildsBehindACook();

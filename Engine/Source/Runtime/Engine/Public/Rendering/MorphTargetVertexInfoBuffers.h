@@ -10,8 +10,7 @@
 
 struct FSkelMeshRenderSection;
 struct FMorphTargetLODModel;
-struct FMorphTargetCompressedLODModel;
-class UMorphTarget;
+class ITargetPlatform;
 enum class ESkinVertexColorChannel : uint8;
 
 class FMorphTargetVertexInfoBuffers : public FRenderResource
@@ -20,11 +19,7 @@ public:
 	ENGINE_API FMorphTargetVertexInfoBuffers();
 	ENGINE_API ~FMorphTargetVertexInfoBuffers();
 
-	ENGINE_API void InitMorphResources(EShaderPlatform ShaderPlatform, const TArray<FSkelMeshRenderSection>& RenderSections, const TArray<UMorphTarget*>& MorphTargets, int32 NumVertices, int32 LODIndex, float TargetPositionErrorTolerance);
-
 	ENGINE_API void InitMorphResourcesStreaming(EShaderPlatform ShaderPlatform, const TArray<FSkelMeshRenderSection>& RenderSections, TConstArrayView<const FMorphTargetLODModel*> MorphTargets, int32 NumVertices, float TargetPositionErrorTolerance, bool bEncodeTangentsForAllVertices = false);
-
-	ENGINE_API void InitMorphResourcesStreaming(EShaderPlatform ShaderPlatform, TConstArrayView<const FMorphTargetCompressedLODModel*> MorphTargets, TConstArrayView<FVector4f> InMinimumValuePerMorph, TConstArrayView<FVector4f> InMaximumValuesPerMorph);
 
 	ENGINE_API TArrayView<uint32> AllocatePackedMorphData(
 		EShaderPlatform ShaderPlatform,
@@ -38,6 +33,17 @@ public:
 	inline bool IsMorphResourcesInitialized() const { return bResourcesInitialized; }
 	inline bool IsRHIInitialized() const { return bRHIInitialized; }
 	inline bool IsMorphCPUDataValid() const{ return bIsMorphCPUDataValid; }
+
+	bool HasEncodedTangentsForAllVertices() const
+	{
+		return bEncodedTangentsForAllVertices;
+	}
+
+	bool HasCookedCPUMorphTangentsForShaderPlatform(EShaderPlatform ShaderPlatform) const
+	{
+		const bool bExpectGpuSkippableFlags = IsPlatformShaderSupported(ShaderPlatform);
+		return bEncodedTangentsForAllVertices && (bEncodedGpuSkippableTangentFlags == bExpectGpuSkippableFlags);
+	}
 	
 	bool GetEmptyMorphCPUDataOnInitRHI() const
 	{
@@ -128,7 +134,14 @@ public:
 	}
 	
 	static ENGINE_API bool IsPlatformShaderSupported(EShaderPlatform ShaderPlatform);
+	/** Returns true when ShaderPlatform supports GPU morph compute shaders and GPU morph evaluation is active (r.MorphTarget.Mode != 0). */
 	static ENGINE_API bool IsGPUMorphTargetsEnabled(EShaderPlatform ShaderPlatform);
+#if WITH_EDITOR
+	/** Returns true when Platform cooks mobile shaders or configures CPU-only morph evaluation (r.MorphTarget.Mode=0 / bUseGPUMorphTargets=false). */
+	static ENGINE_API bool DoesCookTargetRequireCPUMorphTangents(const ITargetPlatform& Platform);
+	/** Selects the morph shader platform targeted when cooking for Platform, preferring a GPU-morph-capable format when available. */
+	static ENGINE_API EShaderPlatform GetCookTargetMorphShaderPlatform(const ITargetPlatform& Platform);
+#endif
 	static ENGINE_API bool NeedsTangents(bool bRecomputeTangents);
 	static ENGINE_API bool NeedsTangents(bool bRecomputeTangents, ESkinVertexColorChannel VertexMaskChannel);
 
@@ -141,9 +154,8 @@ protected:
 	ENGINE_API void ValidateVertexBuffers(bool bMorphTargetsShouldBeValid);
 	ENGINE_API void Serialize(FArchive& Ar);
 
-	void Compress(const TArray<FSkelMeshRenderSection>& RenderSections, TConstArrayView<const FMorphTargetLODModel*> MorphTargets, const TBitArray<>& UsesBuiltinMorphTargetCompression, int32 NumVertices, float TargetPositionErrorTolerance, bool bEncodeAllTangents = false, bool bFlagGpuSkippableTangents = false);
+	void Compress(const TArray<FSkelMeshRenderSection>& RenderSections, TConstArrayView<const FMorphTargetLODModel*> MorphTargets, int32 NumVertices, float TargetPositionErrorTolerance, bool bEncodeAllTangents = false, bool bFlagGpuSkippableTangents = false);
 
-	void InitDataFromCompressedMorphs(TConstArrayView<const FMorphTargetCompressedLODModel*> MorphTargets, TConstArrayView<FVector4f> InMinimumValuePerMorph, TConstArrayView<FVector4f> MaximumValuesPerMorph);
 	// Transient data. Gets deleted as soon as the GPU resource has been initialized (unless excplicitly disabled by bEmptyMorphCPUDataOnInitRHI).
 	TResourceArray<uint32> MorphData;
 
@@ -163,6 +175,8 @@ protected:
 	bool bResourcesInitialized = false;
 	bool bRHIInitialized = false;
 	bool bEmptyMorphCPUDataOnInitRHI = true;
+	bool bEncodedTangentsForAllVertices = false;
+	bool bEncodedGpuSkippableTangentFlags = false;
 
 	friend class FSkeletalMeshLODRenderData;
 	ENGINE_API friend FArchive& operator<<(FArchive& Ar, FMorphTargetVertexInfoBuffers& MorphTargetVertexInfoBuffers);

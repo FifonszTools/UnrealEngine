@@ -42,7 +42,6 @@ class FPositionVertexBuffer;
 class UMeshDeformer;
 class UMeshDeformerInstance;
 class UMeshDeformerInstanceSettings;
-class UMorphTarget;
 class USkinnedAsset;
 struct FExternalMorphSet;
 struct FExternalMorphWeightData;
@@ -2120,15 +2119,6 @@ public:
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Components|SkinnedMesh", meta=(DisplayName="Find Closest Bone", AdvancedDisplay="bRequirePhysicsAsset"))
 	ENGINE_API FName FindClosestBone_K2(FVector TestLocation, FVector& BoneLocation, float IgnoreScale = 0.f, bool bRequirePhysicsAsset = false) const;
-
-	/**
-	 * Find a named MorphTarget from the current SkeletalMesh
-	 *
-	 * @param MorphTargetName Name of MorphTarget to look for.
-	 *
-	 * @return Pointer to found MorphTarget. Returns nullptr if could not find target with that name.
-	 */
-	ENGINE_API virtual class UMorphTarget* FindMorphTarget( FName MorphTargetName ) const;
 
 	/**
 	 *	Hides the specified bone. You can also set option for physics body.

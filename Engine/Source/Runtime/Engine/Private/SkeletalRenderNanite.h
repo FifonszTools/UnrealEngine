@@ -22,7 +22,6 @@
 #include "SkinnedGeometryVertexFactory.h"
 
 class FPrimitiveDrawInterface;
-class UMorphTarget;
 class FSkeletalMeshObjectNanite;
 
 /** 

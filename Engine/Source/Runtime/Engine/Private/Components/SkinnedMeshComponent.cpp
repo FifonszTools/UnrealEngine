@@ -3353,16 +3353,6 @@ void USkinnedMeshComponent::SetSelectedEditorMaterial(int32 InSelectedEditorMate
 
 #endif // WITH_EDITOR
 
-UMorphTarget* USkinnedMeshComponent::FindMorphTarget( FName MorphTargetName ) const
-{
-	if(GetSkinnedAsset() != nullptr )
-	{
-		return GetSkinnedAsset()->FindMorphTarget(MorphTargetName);
-	}
-
-	return nullptr;
-}
-
 bool USkinnedMeshComponent::GetMissingLeaderBoneRelativeTransform(int32 InBoneIndex, FMissingLeaderBoneCacheEntry& OutInfo) const
 {
 	const FReferenceSkeleton& FollowerRefSkeleton = GetSkinnedAsset()->GetRefSkeleton();

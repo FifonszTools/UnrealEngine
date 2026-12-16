@@ -22,7 +22,6 @@
 class UBlendSpace;
 class USkeletalMeshComponent;
 class UMirrorDataTable;
-class UMorphTarget;
 struct FA2CSPose;
 struct FA2Pose;
 struct FInputBlendPose;

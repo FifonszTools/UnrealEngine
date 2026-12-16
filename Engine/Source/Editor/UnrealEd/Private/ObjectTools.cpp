@@ -70,7 +70,6 @@
 #include "Engine/Selection.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "StructUtils/UserDefinedStruct.h"
-#include "Animation/MorphTarget.h"
 #include "Editor.h"
 #include "Editor/Transactor.h"
 #include "EditorDirectories.h"
@@ -3711,14 +3710,6 @@ namespace ObjectTools
 		}
 
 		{
-			// @todo Animation temporary HACK to allow deleting of UMorphTargets. This will be removed when UMorphTargets are subobjects of USkeleton.
-			// Get the base skeleton and unregister this morphtarget
-			UMorphTarget* MorphTarget = Cast<UMorphTarget>(ObjectToDelete);
-			if (MorphTarget && MorphTarget->BaseSkelMesh)
-			{
-				MorphTarget->BaseSkelMesh->UnregisterMorphTarget(MorphTarget);
-			}
-
 			// @todo FH: Temporary Hack for world to clean up references until `ForceReplaceReferences` can be made consistent with `IsReferenced`
 			// Worlds get hooked on by a lot of external non-uobject system through GCObject, call World cleanup to fire delegates to tell them to unhook and release reference
 			if (UWorld* World = Cast<UWorld>(ObjectToDelete))

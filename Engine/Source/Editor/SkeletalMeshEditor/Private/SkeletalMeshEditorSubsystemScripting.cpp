@@ -1948,9 +1948,14 @@ void USkeletalMeshEditorSubsystem::RenameMorphTarget(USkeletalMesh* SkeletalMesh
 	{
 		return;
 	}
-	if (SkeletalMesh->FindMorphTargetIndex(FName(*NewName)) != INDEX_NONE || FindObject<UObject>(SkeletalMesh, *NewName))
+	if (NewName.Contains(TEXT(";")))
 	{
-		RaiseError(ErrorCode::InvalidArgument, TEXT("NewName"), FString::Printf(TEXT("The mesh already has a morph target or object named '%s'."), *NewName));
+		RaiseError(ErrorCode::InvalidArgument, TEXT("NewName"), TEXT("Morph target name cannot contain ';'."));
+		return;
+	}
+	if (SkeletalMesh->FindMorphTargetIndex(FName(*NewName)) != INDEX_NONE)
+	{
+		RaiseError(ErrorCode::InvalidArgument, TEXT("NewName"), FString::Printf(TEXT("The mesh already has a morph target named '%s'."), *NewName));
 		return;
 	}
 	FScopedTransaction Transaction(LOCTEXT("RenameMorphTarget", "Rename Morph Target"));

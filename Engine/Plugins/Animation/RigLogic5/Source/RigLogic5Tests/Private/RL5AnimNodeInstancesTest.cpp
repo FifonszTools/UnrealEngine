@@ -26,7 +26,6 @@
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimInstanceProxy.h"
 #include "Animation/AnimNodeBase.h"
-#include "Animation/MorphTarget.h"
 #include "Animation/Skeleton.h"
 #include "Async/Async.h"
 #include "Async/Future.h"
@@ -97,13 +96,7 @@ namespace UE::RL5Module::InstanceTests
 			Mesh.Reset(NewObject<USkeletalMesh>(GetTransientPackage(), NAME_None, RF_Transient));
 			Mesh->SetSkeleton(Skeleton.Get());
 			Mesh->SetRefSkeleton(Skeleton->GetReferenceSkeleton());
-			TArray<UMorphTarget*> MorphTargets = Mesh->GetMorphTargets();
-			for (const FName Curve : FAuthoredRig::MorphTargetCurves())
-			{
-				MorphTargets.Add(NewObject<UMorphTarget>(Mesh.Get(), Curve, RF_Transient));
-			}
-			Mesh->SetMorphTargets(MorphTargets);
-			Mesh->InitMorphTargets(true);
+			Mesh->SetMorphTargetNames(FAuthoredRig::MorphTargetCurves());
 
 			Asset.Reset(NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient));
 			if (!Test.TestTrue(TEXT("the asset takes the authored image"), Asset->Import(Rig.Image.ToSharedRef())))
@@ -676,10 +669,9 @@ bool FRL5AnimNodeKeyedBindFindsTheWholeOutcome::RunTest(const FString& Parameter
 	Fixture.Component->SetPredictedLODLevel(0);
 	TestTheSame(TEXT("the mesh LOD back at the threshold"));
 
-	TArray<UMorphTarget*> MorphTargets = Fixture.Mesh->GetMorphTargets();
-	MorphTargets.Add(NewObject<UMorphTarget>(Fixture.Mesh.Get(), FName(TEXT("AddedMorphTarget")), RF_Transient));
-	Fixture.Mesh->SetMorphTargets(MorphTargets);
-	Fixture.Mesh->InitMorphTargets(true);
+	TArray<FName> MorphTargetNames(Fixture.Mesh->GetMorphTargetNames());
+	MorphTargetNames.Add(FName(TEXT("AddedMorphTarget")));
+	Fixture.Mesh->SetMorphTargetNames(MoveTemp(MorphTargetNames));
 	TestTheSame(TEXT("a morph target added to the mesh"));
 	const TSharedPtr<FRL5Residency> Residency = Rigs->GetResidency(*Fixture.Asset);
 	const TSharedPtr<FRL5SharedRig> Shared = Residency.IsValid() ? Residency->GetRig().Rig : nullptr;
@@ -804,8 +796,8 @@ bool FRL5AnimNodeTakesUpTheHolderAnotherNodesBindMade::RunTest(const FString& Pa
 	Keyed.PreUpdate(AnimInstance);
 	Fixture.Evaluate(Keyed);
 	Fixture.Evaluate(Reinitialized);
-	TArray<UMorphTarget*> MorphTargets = Fixture.Mesh->GetMorphTargets();
-	if (!TestTrue(TEXT("both nodes are bound, on a mesh with a morph target"), Keyed.IsBound() && Reinitialized.IsBound() && MorphTargets.Num() > 0))
+	TArray<FName> MorphTargetNames(Fixture.Mesh->GetMorphTargetNames());
+	if (!TestTrue(TEXT("both nodes are bound, on a mesh with a morph target"), Keyed.IsBound() && Reinitialized.IsBound() && MorphTargetNames.Num() > 0))
 	{
 		return false;
 	}
@@ -813,9 +805,8 @@ bool FRL5AnimNodeTakesUpTheHolderAnotherNodesBindMade::RunTest(const FString& Pa
 	Keyed.PreUpdate(AnimInstance);
 	TestEqual(TEXT("ahead of the replacement the keyed node's Bind returns at its key"), FRL5SharedRigsTestSeam::GetNumResidencyLookups(*Rigs), NumLookups);
 
-	MorphTargets[0] = NewObject<UMorphTarget>(Fixture.Mesh.Get(), FName(TEXT("ReplacedMorphTarget")), RF_Transient);
-	Fixture.Mesh->SetMorphTargets(MorphTargets);
-	Fixture.Mesh->InitMorphTargets(true);
+	MorphTargetNames[0] = FName(TEXT("ReplacedMorphTarget"));
+	Fixture.Mesh->SetMorphTargetNames(MoveTemp(MorphTargetNames));
 	Reinitialized.OnInitializeAnimInstance(&Fixture.Proxy, AnimInstance);
 	TestFalse(TEXT("the re-initialized node's Bind takes up the mesh's new holder, unmapped"), Reinitialized.IsBound());
 	Keyed.PreUpdate(AnimInstance);

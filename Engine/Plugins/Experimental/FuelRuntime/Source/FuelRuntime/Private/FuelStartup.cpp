@@ -17,7 +17,6 @@
 #include "FuelPythonSupport.h"
 #include "FuelRendering.h"
 
-#include "Animation/MorphTarget.h"
 #include "Containers/Set.h"
 #include "ContentStreaming.h"
 #include "DataDrivenShaderPlatformInfo.h"
@@ -119,12 +118,6 @@ static void PrewarmGameThreadOnlySingletons(TArray<FTimingEntry>& StartupTimings
 	// never sees it only because UEngine::Init logs the texture-streaming state first.
 	IStreamingManager::Get();
 	LOG_TIME("streaming manager");
-
-	// Class default objects are created lazily here (SetPreCreateCompiledInClassDefaultObjects(false)), and two threads
-	// creating one at once corrupt it. Async skeletal mesh builds get this one on their workers (FSkeletalMeshRenderData::Cache).
-	// Remove once lazy creation is safe off the game thread (unreal-console-ect).
-	GetDefault<UMorphTarget>();
-	LOG_TIME("morph target default object");
 
 	// Async build/import code reaches the DDC from worker threads, and first-time lazy creation of the cache
 	// (UE::DerivedData::GetCache() in DerivedDataCacheModule.cpp) asserts on the game thread.

@@ -845,5 +845,8 @@ FORTNITE_MAIN_VERSION(RemoveLegacyRayTracedTranslucency, 276)
 // Rect Lights: fixed intensity off by factor of 2 (UE-395438) (older files need to account for this to maintain the look)
 FORTNITE_MAIN_VERSION(RectLightFixedTwoSidedFactor, 277)
 
+// Store morph targets as non-UObject data on USkeletalMesh, FSkeletalMeshLODModel, and FSkeletalMeshLODRenderData
+FORTNITE_MAIN_VERSION(MorphTargetNonUObjectStorage, 278)
+
 // -----<new versions can be added above this line>-------------------------------------------------
 #undef FORTNITE_MAIN_VERSION

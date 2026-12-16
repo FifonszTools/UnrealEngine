@@ -3,7 +3,6 @@
 
 #include "MetaHumanGeometryExportTool.h"
 
-#include "Animation/MorphTarget.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "DNA.h"
 #include "DNAAssetUserData.h"
@@ -136,10 +135,6 @@ namespace
 				}
 			};
 			MakeOwnedObjectPersistent(ExportDNA);
-			for (UMorphTarget* MorphTarget : Result->GetMorphTargets())
-			{
-				MakeOwnedObjectPersistent(MorphTarget);
-			}
 			for (USkeletalMeshSocket* Socket : Result->GetMeshOnlySocketList())
 			{
 				MakeOwnedObjectPersistent(Socket);

@@ -27,7 +27,6 @@ class FVertexFactoryType;
 class ITargetPlatform;
 class UMeshDeformer;
 class UMeshDeformerCollection;
-class UMorphTarget;
 class UPhysicsAsset;
 class USkeleton;
 struct FPSOPrecacheVertexFactoryDataPerMaterialIndex;
@@ -199,16 +198,6 @@ public:
 
 	virtual int32 GetMinLodIdx(bool bForceLowestLODIdx = false) const
 	PURE_VIRTUAL(USkinnedAsset::GetMinLodIdx, return 0;);
-
-	/** Return the morph targets. */
-	virtual TArray<TObjectPtr<UMorphTarget>>& GetMorphTargets()
-	{ static TArray<TObjectPtr<UMorphTarget>> Dummy; return Dummy; }
-	virtual const TArray<TObjectPtr<UMorphTarget>>& GetMorphTargets() const
-	{ static const TArray<TObjectPtr<UMorphTarget>> Dummy; return Dummy; }
-
-	/**Find a named MorphTarget from the morph targets */
-	virtual UMorphTarget* FindMorphTarget(FName MorphTargetName) const
-	{ return nullptr; }
 
 	/** Returns the ordered morph target names for this asset. */
 	virtual TConstArrayView<FName> GetMorphTargetNames() const

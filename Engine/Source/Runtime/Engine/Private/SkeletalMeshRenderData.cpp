@@ -613,13 +613,6 @@ void FSkeletalMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, USkin
 				SeenNames.Reserve(BuildEntries.Num());
 
 				TSet<FName> ExistingRegisteredNames(Owner->GetMorphTargetNames());
-				for (const UMorphTarget* ExistingLegacy : Owner->GetMorphTargets())
-				{
-					if (ExistingLegacy && ExistingLegacy->GetFName() != NAME_None)
-					{
-						ExistingRegisteredNames.Add(ExistingLegacy->GetFName());
-					}
-				}
 				bool bLoadedSourceModelNames = false;
 				USkeletalMesh* SkelMeshOwner = Cast<USkeletalMesh>(Owner);
 
@@ -659,6 +652,12 @@ void FSkeletalMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, USkin
 					ValidEntries.Add(&Entry);
 				}
 
+				const bool bTargetRequiresCPUMorphTangents = !TargetPlatform->IsServerOnly()
+					&& FMorphTargetVertexInfoBuffers::DoesCookTargetRequireCPUMorphTangents(*TargetPlatform);
+				const EShaderPlatform MorphShaderPlatform = bTargetRequiresCPUMorphTangents
+					? FMorphTargetVertexInfoBuffers::GetCookTargetMorphShaderPlatform(*TargetPlatform)
+					: GMaxRHIShaderPlatform;
+
 				for (int32 LODIndex = 0; LODIndex < LODRenderData.Num(); ++LODIndex)
 				{
 					FSkeletalMeshLODRenderData& LODData = LODRenderData[LODIndex];
@@ -667,11 +666,13 @@ void FSkeletalMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, USkin
 					LODData.MorphTargetMetadata.SetNum(ValidEntries.Num());
 
 					TArray<const FMorphTargetLODModel*, TInlineAllocator<64>> MorphModelPtrs;
-					// DDC format stays unchanged without a key bump; rebuild when stream-in deserialized nothing or slot count changed after pruning empty morphs.
+					// DDC format stays unchanged without a key bump; rebuild when stream-in deserialized nothing, slot count changed, or the cook target requires CPU morph tangents.
 					const bool bMorphSlotCountMismatch = LODData.MorphTargetVertexInfoBuffers.IsMorphResourcesInitialized()
 						&& LODData.MorphTargetVertexInfoBuffers.GetNumMorphs() != static_cast<uint32>(ValidEntries.Num());
+					const bool bNeedsCPUTangentRebuild = bTargetRequiresCPUMorphTangents
+						&& !LODData.MorphTargetVertexInfoBuffers.HasCookedCPUMorphTangentsForShaderPlatform(MorphShaderPlatform);
 					const bool bNeedsCpuMorphBuffers = !ValidEntries.IsEmpty()
-						&& (!LODData.MorphTargetVertexInfoBuffers.IsMorphResourcesInitialized() || bMorphSlotCountMismatch);
+						&& (!LODData.MorphTargetVertexInfoBuffers.IsMorphResourcesInitialized() || bMorphSlotCountMismatch || bNeedsCPUTangentRebuild);
 					if (bMorphSlotCountMismatch && ValidEntries.IsEmpty())
 					{
 						LODData.MorphTargetVertexInfoBuffers.ResetCPUData();
@@ -703,11 +704,12 @@ void FSkeletalMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, USkin
 						const FSkeletalMeshLODInfo* LODInfo = Owner->GetLODInfo(LODIndex);
 						const float ErrorTolerance = LODInfo ? LODInfo->MorphTargetPositionErrorTolerance : 20.0f;
 						LODData.MorphTargetVertexInfoBuffers.InitMorphResourcesStreaming(
-							GMaxRHIShaderPlatform,
+							MorphShaderPlatform,
 							LODData.RenderSections,
 							MorphModelPtrs,
 							LODData.StaticVertexBuffers.StaticMeshVertexBuffer.GetNumVertices(),
-							ErrorTolerance);
+							ErrorTolerance,
+							bTargetRequiresCPUMorphTangents);
 					}
 				}
 			}
@@ -724,44 +726,6 @@ void FSkeletalMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, USkin
 			check(SkelMeshModel);
 
 			UnifiedBoneMap = FSkelMeshBoneMap(BuildUnifiedBoneMap(Owner));
-
-			// Seed LODModel.MorphTargets from legacy UMorphTarget objects before building for LODs that have not yet populated struct morph storage.
-			if (USkeletalMesh* SkelMeshOwner = Cast<USkeletalMesh>(Owner))
-			{
-				const int32 NumBuildLODs = SkelMeshModel->LODModels.Num();
-				TBitArray<TInlineAllocator<1>> EmptyBeforeSeed(false, NumBuildLODs);
-				bool bAnyLODNeedsLegacySeed = false;
-				for (int32 LODIndex = 0; LODIndex < NumBuildLODs; ++LODIndex)
-				{
-					if (SkelMeshModel->LODModels[LODIndex].MorphTargets.IsEmpty())
-					{
-						EmptyBeforeSeed[LODIndex] = true;
-						bAnyLODNeedsLegacySeed = true;
-					}
-				}
-				if (bAnyLODNeedsLegacySeed && !SkelMeshOwner->GetMorphTargets().IsEmpty())
-				{
-					for (const UMorphTarget* LegacyMorph : SkelMeshOwner->GetMorphTargets())
-					{
-						if (!LegacyMorph || LegacyMorph->GetFName() == NAME_None)
-						{
-							continue;
-						}
-						const FName MorphName = LegacyMorph->GetFName();
-						const TArray<FMorphTargetLODModel>& LegacyLODModels = LegacyMorph->GetMorphLODModels();
-						const int32 MaxLOD = FMath::Min(LegacyLODModels.Num(), NumBuildLODs);
-						for (int32 LODIndex = 0; LODIndex < MaxLOD; ++LODIndex)
-						{
-							if (EmptyBeforeSeed[LODIndex] &&
-								(!LegacyLODModels[LODIndex].Vertices.IsEmpty() || !LegacyLODModels[LODIndex].SourceFilename.IsEmpty() || LegacyLODModels[LODIndex].bGeneratedByEngine))
-							{
-								SkelMeshModel->LODModels[LODIndex].MorphTargets.Add(MorphName, LegacyLODModels[LODIndex]);
-							}
-						}
-					}
-				}
-				SkelMeshOwner->RebuildMorphTargetNamesFromLODModels(true);
-			}
 
 			// Meshes that convert their mesh descriptions directly build the LOD models of every LOD up front, so that LODs
 			// that do not depend on each other can be built in parallel.
@@ -854,8 +818,6 @@ void FSkeletalMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, USkin
 			}
 
 			FFinishBuildMorphTargetData::SaveFromLODModels(Ar, Owner->GetMorphTargetNames(), *SkelMeshModel, MinMorphLODCount);
-			ContextPtr->FinishBuildMorphTargetData = MakeUnique<FFinishBuildMorphTargetData>();
-			ContextPtr->FinishBuildMorphTargetData->SetSyncLegacyObjectsOnly();
 
 			for (int32 LODIndex = 0; LODIndex < LODRenderData.Num(); ++LODIndex)
 			{
@@ -891,10 +853,19 @@ void FSkeletalMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, USkin
 			const TConstArrayView<FName> OrderedMorphNames = Owner->GetMorphTargetNames();
 			if (!OrderedMorphNames.IsEmpty())
 			{
+				const bool bTargetRequiresCPUMorphTangents = !TargetPlatform->IsServerOnly()
+					&& FMorphTargetVertexInfoBuffers::DoesCookTargetRequireCPUMorphTangents(*TargetPlatform);
+				const EShaderPlatform MorphShaderPlatform = bTargetRequiresCPUMorphTangents
+					? FMorphTargetVertexInfoBuffers::GetCookTargetMorphShaderPlatform(*TargetPlatform)
+					: GMaxRHIShaderPlatform;
+
 				for (int32 LODIndex = 0; LODIndex < LODRenderData.Num(); ++LODIndex)
 				{
 					FSkeletalMeshLODRenderData& LODData = LODRenderData[LODIndex];
-					if (!LODData.MorphTargetVertexInfoBuffers.IsMorphResourcesInitialized() && SkelMeshModel->LODModels.IsValidIndex(LODIndex))
+					const bool bNeedsCPUTangentRebuild = bTargetRequiresCPUMorphTangents
+						&& !LODData.MorphTargetVertexInfoBuffers.HasCookedCPUMorphTangentsForShaderPlatform(MorphShaderPlatform);
+					if ((!LODData.MorphTargetVertexInfoBuffers.IsMorphResourcesInitialized() || bNeedsCPUTangentRebuild)
+						&& SkelMeshModel->LODModels.IsValidIndex(LODIndex))
 					{
 						const TMap<FName, FMorphTargetLODModel>& LodMorphs = SkelMeshModel->LODModels[LODIndex].MorphTargets;
 						TArray<const FMorphTargetLODModel*, TInlineAllocator<64>> MorphModelPtrs;
@@ -908,11 +879,12 @@ void FSkeletalMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, USkin
 						const FSkeletalMeshLODInfo* LODInfo = Owner->GetLODInfo(LODIndex);
 						const float ErrorTolerance = LODInfo ? LODInfo->MorphTargetPositionErrorTolerance : 20.0f;
 						LODData.MorphTargetVertexInfoBuffers.InitMorphResourcesStreaming(
-							GMaxRHIShaderPlatform,
+							MorphShaderPlatform,
 							LODData.RenderSections,
 							MorphModelPtrs,
 							LODData.StaticVertexBuffers.StaticMeshVertexBuffer.GetNumVertices(),
-							ErrorTolerance);
+							ErrorTolerance,
+							bTargetRequiresCPUMorphTangents);
 					}
 				}
 			}

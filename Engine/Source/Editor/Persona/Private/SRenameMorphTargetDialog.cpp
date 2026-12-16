@@ -125,18 +125,21 @@ bool SRenameMorphTargetDialog::OnVerifyNameChanged(const FText& InText, FText& O
 	}
 
 	const FName NewMorphName(*NewMorphTargetNameString);
-	if (NewMorphName.IsNone() || !NewMorphName.IsValidObjectName(OutErrorMessage))
+	if (NewMorphName.IsNone())
 	{
-		if (OutErrorMessage.IsEmpty())
-		{
-			OutErrorMessage = LOCTEXT("VerifyBadName", "Bad name");
-		}
+		OutErrorMessage = LOCTEXT("VerifyBadName", "Bad name");
 		return false;
 	}
 
-	if (SkeletalMesh->FindMorphTargetIndex(NewMorphName) != INDEX_NONE || FindObject<UObject>(SkeletalMesh, *NewMorphTargetNameString) != nullptr)
+	if (NewMorphTargetNameString.Contains(TEXT(";")))
 	{
-		OutErrorMessage = LOCTEXT("VerifyDuplicateName", "Morph target or subobject already exists");
+		OutErrorMessage = LOCTEXT("VerifySemicolonName", "Morph target name cannot contain ';'");
+		return false;
+	}
+
+	if (SkeletalMesh->FindMorphTargetIndex(NewMorphName) != INDEX_NONE)
+	{
+		OutErrorMessage = LOCTEXT("VerifyDuplicateName", "Morph target already exists");
 		return false;
 	}
 

@@ -15,7 +15,6 @@ class FMaterialRenderProxy;
 class FMeshElementCollector;
 class FPrimitiveDrawInterface;
 class FRawStaticIndexBuffer16or32Interface;
-class UMorphTarget;
 class UPrimitiveComponent;
 class USkinnedMeshComponent;
 class USkeletalMesh;

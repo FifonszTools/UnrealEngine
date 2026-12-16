@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #pragma once
@@ -7,9 +7,9 @@
 #include "Containers/ContainersFwd.h"
 #include "Math/IntVector.h"
 #include "Serialization/Archive.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
 
 struct FMorphTargetDelta;
-class UMorphTarget;
 class FDefaultBitArrayAllocator;
 
 
@@ -50,9 +50,21 @@ struct FDeltaBatchHeader
 
 	friend FArchive& operator<<(FArchive& Ar, FDeltaBatchHeader& InHeader)
 	{
+		Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+
 		Ar << InHeader.DataOffset;
 		Ar << InHeader.NumElements;
 		Ar << InHeader.bTangents;
+		if (Ar.IsPersistent()
+			&& Ar.IsLoading()
+			&& Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::MorphTargetNonUObjectStorage)
+		{
+			InHeader.bCanSkipTangentsOnGPU = false;
+		}
+		else
+		{
+			Ar << InHeader.bCanSkipTangentsOnGPU;
+		}
 		Ar << InHeader.IndexBits;
 		Ar << InHeader.PositionBits;
 		Ar << InHeader.TangentZBits;
