@@ -380,7 +380,10 @@ public:
 				Compiler->SetSubstrateMaterialExportType(SME_Metallic, ESubstrateMaterialExportContext::SMEC_Opaque, BLEND_Opaque);
 				break;
 			case MP_Opacity:
-				Compiler->SetSubstrateMaterialExportType(SME_Opacity, ESubstrateMaterialExportContext::SMEC_Opaque, BLEND_Opaque);
+				// The Substrate coverage of a legacy material (no Front Material) is not its Opacity input for all shading models
+				// (Thin Translucent puts Opacity into the slab, optimized Unlit has no Opacity export), so export the compiled Opacity input instead.
+				// For Thin Translucent, this keeps the legacy result (the Opacity input, as without Substrate), not the SurfaceCoverage of its material output.
+				Compiler->SetSubstrateMaterialExportType(IsSubstrateLegacyMaterial() ? SME_MaterialPreview : SME_Opacity, ESubstrateMaterialExportContext::SMEC_Opaque, BLEND_Opaque);
 				break;
 			case MP_OpacityMask:
 				Compiler->SetSubstrateMaterialExportType(SME_OpacityMask, ESubstrateMaterialExportContext::SMEC_Opaque, BLEND_Opaque);
@@ -552,7 +555,18 @@ public:
 	}
 
 	virtual bool IsMasked() const override { return ProxyBlendMode == BLEND_Masked; }
-	virtual enum EBlendMode GetBlendMode() const override { return ProxyBlendMode; }
+	virtual enum EBlendMode GetBlendMode() const override
+	{
+		// With Substrate, GetShadingModels() returns the material shading models. Thin Translucent only compiles with a translucent blend mode
+		// (BLEND_TranslucentGreyTransmittance or BLEND_TranslucentColoredTransmittance), otherwise the proxy fails to compile and the bake silently
+		// renders the fallback material. Baking does not support colored transmittance for Thin Translucent, so an opaque or masked bake falls back
+		// to grey transmittance.
+		if (IsSubstrateLegacyMaterial() && Material->GetShadingModels().HasShadingModel(MSM_ThinTranslucent) && !IsTranslucentOnlyBlendMode(ProxyBlendMode))
+		{
+			return BLEND_TranslucentGreyTransmittance;
+		}
+		return ProxyBlendMode;
+	}
 	virtual enum ERefractionMode GetRefractionMode() const override { return Material ? (ERefractionMode)Material->RefractionMethod : RM_None; }
 
 	virtual FMaterialShadingModelField GetShadingModels() const override
@@ -583,7 +597,7 @@ public:
 	/** Change this when FExportMaterialCompiler's generated code changes, so cached export shader maps are not reused. */
 	static FGuid GetExportCompilerVersion()
 	{
-		return FGuid(0xFE3AB78E, 0x37A247DF, 0x9555B20B, 0x707B97F3);
+		return FGuid(0xD926B7A3, 0xF2654DDF, 0xBD0D5937, 0xC330F99E);
 	}
 
 	friend FArchive& operator<< (FArchive& Ar, FExportMaterialProxy& V)
@@ -696,6 +710,12 @@ public:
 	}
 
 private:
+	/** True when Substrate compiles the material from its legacy inputs (no Front Material connected). */
+	bool IsSubstrateLegacyMaterial() const
+	{
+		return Substrate::IsSubstrateEnabled() && !Material->HasSubstrateFrontMaterialConnected();
+	}
+
 	int32 CompileInputForCustomOutput(FMaterialCompiler* Compiler, const FMaterialCustomOutputAttributeDefinition* CustomAttribute, int32 InputIndex, uint32 ForceCastFlags) const
 	{
 		check(CustomAttribute);
