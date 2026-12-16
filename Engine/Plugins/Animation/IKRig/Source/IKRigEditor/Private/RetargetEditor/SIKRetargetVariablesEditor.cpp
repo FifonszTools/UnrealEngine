@@ -321,6 +321,13 @@ bool SIKRetargetVariablesEditor::VerifyVariableName(const FName InVariableName, 
 		return false;
 	}
 
+	// the variable's own name is never an error, even one longer than NAME_SIZE because of its number suffix (a duplicate of a
+	// 1,023-character name); committing it changes nothing. Compared as text, so no FName is made before the length check.
+	if (NewName.Equals(InVariableName.ToString(), ESearchCase::CaseSensitive))
+	{
+		return true;
+	}
+
 	// FName asserts on names this long, so check before making one
 	if (NewName.Len() >= NAME_SIZE)
 	{
