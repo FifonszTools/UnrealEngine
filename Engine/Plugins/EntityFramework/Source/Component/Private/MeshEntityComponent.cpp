@@ -11,6 +11,8 @@
 #include "Chaos/PhysicsObjectInterface.h"
 #include "Components/ComponentInterfaces.h"
 #include "Elements/Framework/TypedElementRegistry.h"
+#include "Engine/SkinnedAsset.h"
+#include "Engine/SkinnedAssetCommon.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "MeshLightingChannels.h"
@@ -216,6 +218,10 @@ namespace verse {
 
 		TransformComponent = UE::SceneGraphAPI::GetOrCreateComponentByType<transform_component>(Entity);
 		checkf(TransformComponent.IsValid(), TEXT("This mesh component is expecting a transform component"));
+
+		// The runtime custom primitive data is never saved: seed it from the defaults (or, on a client, what the server replicated)
+		// before the implementation reads it.
+		InitializeCustomPrimitiveData();
 
 #if WITH_VERSE_ASSET_PATH_CHECKS
 		RegisterAsMeshSnapshotConsumer();
@@ -1739,6 +1745,11 @@ namespace verse {
 				}
 				return;
 			}
+			if (Member == &CustomPrimitiveDataDefaultsInternal)
+			{
+				OnCustomPrimitiveDataDefaultsChanged();
+				return;
+			}
 			if (Member == &Mesh || Member == &bWantsImplementation || Member == &CachedLocalBounds
 				|| Member == &EntityEnteredEvent || Member == &EntityExitedEvent
 				|| Member == &CollisionEnteredEvent || Member == &CollisionEvent || Member == &CollisionExitedEvent)
@@ -2267,6 +2278,274 @@ namespace verse {
 			// Detail mode change is all-or-nothing add/remove, not a render-state-dirty visual tweak,
 			// so we don't call OnVisualPropertyChanged here
 			RefreshWorldPresence();
+		}
+	}
+
+	// Writes Values into Data from DataIndex on, following UPrimitiveComponent's SetPrimitiveData: a start index outside
+	// [0, NumCustomPrimitiveDataFloats) or no values writes nothing, a gap before the start is zero filled, and values past the
+	// last index are dropped. Returns whether Data changed, growing included (the store's size is the Mass ISM batching signal).
+	template<typename ElementType>
+	static bool WriteCustomPrimitiveDataRange(TArray<ElementType>& Data, int64 DataIndex, TConstArrayView<double> Values)
+	{
+		constexpr int32 MaxNum = FCustomPrimitiveData::NumCustomPrimitiveDataFloats;
+		if (DataIndex < 0 || DataIndex >= MaxNum || Values.IsEmpty())
+		{
+			return false;
+		}
+
+		const int32 Start = static_cast<int32>(DataIndex);
+		const int32 NumToSet = FMath::Min(Values.Num(), MaxNum - Start);
+		bool bChanged = false;
+		if (Data.Num() < Start + NumToSet)
+		{
+			Data.SetNumZeroed(Start + NumToSet);
+			bChanged = true;
+		}
+		for (int32 Offset = 0; Offset < NumToSet; ++Offset)
+		{
+			const ElementType Value = static_cast<ElementType>(Values[Offset]);
+			if (Data[Start + Offset] != Value)
+			{
+				Data[Start + Offset] = Value;
+				bChanged = true;
+			}
+		}
+		return bChanged;
+	}
+
+	// The material a static or skinned mesh asset itself assigns to a slot, which a slot without a Verse material draws; null otherwise.
+	// Custom primitive data is only looked up on static and skinned meshes: packed meshes carry per-instance data through their ISM batches.
+	static UMaterialInterface* GetAssetSlotMaterial(const UObject* Asset, int32 SlotIndex)
+	{
+		if (const UStaticMesh* StaticMesh = Cast<UStaticMesh>(Asset))
+		{
+			return StaticMesh->GetMaterial(SlotIndex);
+		}
+		if (const USkinnedAsset* SkinnedAsset = Cast<USkinnedAsset>(Asset))
+		{
+			const TArray<FSkeletalMaterial>& Materials = SkinnedAsset->GetMaterials();
+			return Materials.IsValidIndex(SlotIndex) ? Materials[SlotIndex].MaterialInterface.Get() : nullptr;
+		}
+		return nullptr;
+	}
+
+	// The primitive data index of the parameter in the first slot material that has it, as UPrimitiveComponent::GetCustomPrimitiveDataIndexFor*Parameter.
+	// A slot without a Verse material (no generated Verse field and no SetMaterial) searches the material the underlying mesh asset references.
+	static TOptional<int64> FindCustomPrimitiveDataIndex(const mesh_component& Component, EMaterialParameterType Type, const verse::string& ParameterName)
+	{
+		const FName Name(ParameterName);
+		const TArray<TObjectPtr<material>>& SlotMaterials = Component.GetSlotMaterials();
+		const UObject* Asset = Component.GetUEAsset();
+		for (int32 SlotIndex = 0; SlotIndex < SlotMaterials.Num(); ++SlotIndex)
+		{
+			material* Material = SlotMaterials[SlotIndex];
+			UMaterialInterface* MaterialInterface = Material ? Material->GetMaterialInterface() : nullptr;
+			if (MaterialInterface == nullptr)
+			{
+				MaterialInterface = GetAssetSlotMaterial(Asset, SlotIndex);
+			}
+			FMaterialParameterMetadata ParameterMetadata;
+			if (MaterialInterface && MaterialInterface->GetParameterValue(Type, FMemoryImageMaterialParameterInfo(Name), ParameterMetadata, EMaterialGetParameterValueFlags::CheckAll))
+			{
+				if (ParameterMetadata.PrimitiveDataIndex == INDEX_NONE)
+				{
+					return {};
+				}
+				return static_cast<int64>(ParameterMetadata.PrimitiveDataIndex);
+			}
+		}
+		return {};
+	}
+
+	bool mesh_component::OverlayCustomPrimitiveData(TConstArrayView<double> Values)
+	{
+		const int32 NumValues = FMath::Min(Values.Num(), static_cast<int32>(FCustomPrimitiveData::NumCustomPrimitiveDataFloats));
+		bool bChanged = false;
+		if (CustomPrimitiveData.Data.Num() < NumValues)
+		{
+			CustomPrimitiveData.Data.SetNumZeroed(NumValues);
+			bChanged = true;
+		}
+		for (int32 Index = 0; Index < NumValues; ++Index)
+		{
+			const float Value = static_cast<float>(Values[Index]);
+			if (CustomPrimitiveData.Data[Index] != Value)
+			{
+				CustomPrimitiveData.Data[Index] = Value;
+				bChanged = true;
+			}
+		}
+		return bChanged;
+	}
+
+	void mesh_component::InitializeCustomPrimitiveData()
+	{
+		// Seed the replicated runtime data where it is authored. A client keeps what it received, which arrives before or after this.
+		// Like UPrimitiveComponent::OnRegister, an editor re-initialization drops earlier API writes: the slots they covered become zero.
+		if (!UE::Net::EntityReplicationUtil::IsClientWorld(GetEntity()))
+		{
+			const TArray<double>& Defaults = CustomPrimitiveDataDefaultsInternal.Get();
+			const int32 NumDefaults = FMath::Min(Defaults.Num(), static_cast<int32>(FCustomPrimitiveData::NumCustomPrimitiveDataFloats));
+			TArray<double> Seeded(MakeConstArrayView(Defaults).Left(NumDefaults));
+			Seeded.SetNumZeroed(FMath::Max(NumDefaults, CustomPrimitiveDataInternal.Get().Num()));
+			SetReplicatedCustomPrimitiveData(MoveTemp(Seeded));
+		}
+
+		// Overlay rather than reset: content that never sets custom primitive data has empty defaults, and must keep what sibling
+		// components (player_primitive_data_component, gameplay overrides, unit tests) staged before this mesh initialized.
+		const TArray<double> Replicated = CustomPrimitiveDataInternal.Get();
+		OverlayCustomPrimitiveData(Replicated.IsEmpty() ? CustomPrimitiveDataDefaultsInternal.Get() : Replicated);
+	}
+
+	void mesh_component::SetReplicatedCustomPrimitiveData(TArray<double>&& InValues)
+	{
+		if (CustomPrimitiveDataInternal.Get() != InValues)
+		{
+			CustomPrimitiveDataInternal.Set(MoveTemp(InValues), this);
+			UE::Net::EntityReplicationUtil::MarkPropertyDirty(*this, &CustomPrimitiveDataInternal);
+		}
+	}
+
+	void mesh_component::OnRep_CustomPrimitiveDataInternal()
+	{
+		// Only the start of the store is the server's: the rest belongs to siblings writing on this client, so it is kept.
+		const bool bWasEmpty = CustomPrimitiveData.Data.IsEmpty();
+		if (OverlayCustomPrimitiveData(CustomPrimitiveDataInternal.Get()))
+		{
+			FlushCustomPrimitiveDataToSceneOnCommit(/*bBecameNonEmpty*/ bWasEmpty && !CustomPrimitiveData.Data.IsEmpty());
+		}
+	}
+
+	void mesh_component::ResetCustomPrimitiveDataToDefaults()
+	{
+		const TArray<double> Defaults = CustomPrimitiveDataDefaultsInternal.Get();
+		const int32 NumReserved = CustomPrimitiveData.Data.Num();
+		const int32 NumDefaults = FMath::Min(Defaults.Num(), static_cast<int32>(FCustomPrimitiveData::NumCustomPrimitiveDataFloats));
+
+		CustomPrimitiveData.Data.Reset(FMath::Max(NumDefaults, NumReserved));
+		for (int32 Index = 0; Index < NumDefaults; ++Index)
+		{
+			CustomPrimitiveData.Data.Add(static_cast<float>(Defaults[Index]));
+		}
+		// Unlike UPrimitiveComponent, keep the store at least as large as before: a sibling reserves slots before the entity enters the
+		// scene to keep the mesh off the ISM batched path (player_primitive_data_component), and shrinking would undo that.
+		if (CustomPrimitiveData.Data.Num() < NumReserved)
+		{
+			CustomPrimitiveData.Data.SetNumZeroed(NumReserved);
+		}
+	}
+
+	void mesh_component::FlushCustomPrimitiveDataToSceneOnCommit(bool bBecameNonEmpty)
+	{
+		// Delivery touches Mass fragments and render state, which are non-transactional: defer to commit when called inside a closed
+		// AutoRTFM transaction (runs immediately when open). The store itself is written in the transaction, so an abort restores it.
+		// A store that became non-empty also rebuilds the presentation, as a defaults change does: an empty store let the mesh be
+		// Mass ISM batched, where per-primitive data does not render, and the rebuild re-decides that.
+		AutoRTFM::OnCommit([WeakThis = TWeakObjectPtr<mesh_component>(this), bBecameNonEmpty]()
+		{
+			if (mesh_component* This = WeakThis.Get())
+			{
+				This->FlushCustomPrimitiveDataToScene();
+				if (bBecameNonEmpty)
+				{
+					This->OnVisualPropertyChanged();
+				}
+			}
+		});
+	}
+
+	void mesh_component::OnCustomPrimitiveDataDefaultsChanged()
+	{
+		ResetCustomPrimitiveDataToDefaults();
+
+		// Replicated runtime data is updated following a defaults reset. It keeps covering the slots it covered before, with zeroes
+		// filling elements beyond the defaults. Elements never covered are left alone, to preserve sibling component writes on the client.
+		const TArray<double>& Defaults = CustomPrimitiveDataDefaultsInternal.Get();
+		const int32 NumDefaults = FMath::Min(Defaults.Num(), static_cast<int32>(FCustomPrimitiveData::NumCustomPrimitiveDataFloats));
+		TArray<double> Replicated(MakeConstArrayView(Defaults).Left(NumDefaults));
+		Replicated.SetNumZeroed(FMath::Max(NumDefaults, CustomPrimitiveDataInternal.Get().Num()));
+		SetReplicatedCustomPrimitiveData(MoveTemp(Replicated));
+
+		// As UPrimitiveComponent::SetDefaultCustomPrimitiveData marks the render state dirty, a defaults change rebuilds the presentation,
+		// which also re-decides Mass ISM batching now that the store may have become non-empty.
+		AutoRTFM::OnCommit([WeakThis = TWeakObjectPtr<mesh_component>(this)]()
+		{
+			if (mesh_component* This = WeakThis.Get())
+			{
+				This->FlushCustomPrimitiveDataToScene();
+				This->OnVisualPropertyChanged();
+			}
+		});
+	}
+
+	void mesh_component::SetCustomPrimitiveDataDefaults(TConstArrayView<double> InDefaults)
+	{
+		TArray<double> NewDefaults(InDefaults.Left(FCustomPrimitiveData::NumCustomPrimitiveDataFloats));
+		if (CustomPrimitiveDataDefaultsInternal.Get() != NewDefaults)
+		{
+			CustomPrimitiveDataDefaultsInternal.Set(MoveTemp(NewDefaults), this);
+			UE::Net::EntityReplicationUtil::MarkPropertyDirty(*this, &CustomPrimitiveDataDefaultsInternal);
+			OnCustomPrimitiveDataDefaultsChanged();
+		}
+	}
+
+	void mesh_component::SetCustomPrimitiveDataDefaultsInternal(Eaccessor, const TArray<double>& InDefaults)
+	{
+		SetCustomPrimitiveDataDefaults(InDefaults);
+	}
+
+	void mesh_component::SetDefaultCustomPrimitiveData(int64 DataIndex, const TArray<double>& Values)
+	{
+		TArray<double> Defaults = CustomPrimitiveDataDefaultsInternal.Get();
+		if (WriteCustomPrimitiveDataRange(Defaults, DataIndex, Values))
+		{
+			CustomPrimitiveDataDefaultsInternal.Set(MoveTemp(Defaults), this);
+			UE::Net::EntityReplicationUtil::MarkPropertyDirty(*this, &CustomPrimitiveDataDefaultsInternal);
+			OnCustomPrimitiveDataDefaultsChanged();
+		}
+	}
+
+	void mesh_component::SetCustomPrimitiveData(int64 DataIndex, const TArray<double>& Values)
+	{
+		// The replicated runtime data takes the same range write, so clients receive it; both are written by range rather than copied,
+		// so slots outside the range keep what sibling components wrote here.
+		TArray<double> Replicated = CustomPrimitiveDataInternal.Get();
+		if (WriteCustomPrimitiveDataRange(Replicated, DataIndex, Values))
+		{
+			SetReplicatedCustomPrimitiveData(MoveTemp(Replicated));
+		}
+
+		const bool bWasEmpty = CustomPrimitiveData.Data.IsEmpty();
+		if (WriteCustomPrimitiveDataRange(CustomPrimitiveData.Data, DataIndex, Values))
+		{
+			// A write lands only for a valid index and at least one value, so the store is non-empty afterwards.
+			FlushCustomPrimitiveDataToSceneOnCommit(/*bBecameNonEmpty*/ bWasEmpty);
+		}
+	}
+
+	TOptional<int64> mesh_component::GetCustomPrimitiveDataIndexForScalarParameter(const verse::string& ParameterName) const
+	{
+		return FindCustomPrimitiveDataIndex(*this, EMaterialParameterType::Scalar, ParameterName);
+	}
+
+	TOptional<int64> mesh_component::GetCustomPrimitiveDataIndexForVectorParameter(const verse::string& ParameterName) const
+	{
+		return FindCustomPrimitiveDataIndex(*this, EMaterialParameterType::Vector, ParameterName);
+	}
+
+	void mesh_component::SetScalarParameterForCustomPrimitiveData(const verse::string& ParameterName, double Value)
+	{
+		if (const TOptional<int64> DataIndex = GetCustomPrimitiveDataIndexForScalarParameter(ParameterName))
+		{
+			SetCustomPrimitiveData(*DataIndex, { Value });
+		}
+	}
+
+	void mesh_component::SetVectorParameterForCustomPrimitiveData(const verse::string& ParameterName, const TArray<double>& Values)
+	{
+		if (const TOptional<int64> DataIndex = GetCustomPrimitiveDataIndexForVectorParameter(ParameterName))
+		{
+			SetCustomPrimitiveData(*DataIndex, TArray<double>(MakeConstArrayView(Values).Left(4)));
 		}
 	}
 

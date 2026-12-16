@@ -353,6 +353,81 @@ mesh_component<native><public> := class<epic_internal><final_super>(component, e
     @experimental
     var DetailMode<native><epic_internal>:detail_mode = detail_mode.Low
 
+    # Begin custom primitive data
+    # Materials read custom primitive data through parameters bound to a primitive data index. There are two stores, as on UE primitives:
+    #   * the defaults, saved with the mesh and editable.
+    #   * the runtime data the mesh renders, never saved.  It starts as a copy of the defaults, and any change to the defaults resets it to them.
+    # Both hold at most 36 values (UE's `FCustomPrimitiveData::NumCustomPrimitiveDataFloats`), and values are rendered at float precision.
+    # Both replicate: clients receive the defaults and what this API wrote to the runtime data (CustomPrimitiveDataInternal).
+
+    @doc("Saved custom primitive data defaults. Holds at most 36 values; setting more keeps the first 36. {
+         }`set CustomPrimitiveDataDefaults[Index] = Value` zero fills up to Index, and fails for an Index outside 0..35. {
+         }Changing any default resets all runtime custom primitive data to them.")
+    var CustomPrimitiveDataDefaults<epic_internal><getter(GetCustomPrimitiveDataDefaultsInternal)><setter(SetCustomPrimitiveDataDefaultsInternal)>:[]float = external{}
+
+    @editable:
+        EpicOnly := true
+        EditorIgnoreAccessSpecifiers := true
+    @display_name("CustomPrimitiveDataDefaults")
+    @doc("Custom primitive data defaults. At most 36 values are used.")
+    @category("Epic Internal")
+    @replicated("")
+    var CustomPrimitiveDataDefaultsInternal<private><native>:[]float = array{}
+    GetCustomPrimitiveDataDefaultsInternal<private>(:accessor)<transacts>:[]float = CustomPrimitiveDataDefaultsInternal
+    SetCustomPrimitiveDataDefaultsInternal<private><native>(:accessor, NewCustomPrimitiveDataDefaults:[]float)<transacts>:void
+    GetCustomPrimitiveDataDefaultsInternal<private>(:accessor, Index:int)<transacts><decides>:float = CustomPrimitiveDataDefaultsInternal[Index]
+    SetCustomPrimitiveDataDefaultsInternal<private>(:accessor, Index:int, Value:float)<transacts><decides>:void =
+        Index >= 0
+        Index < 36
+        SetDefaultCustomPrimitiveData(Index, array{Value})
+
+    # The runtime custom primitive data written through this API (the defaults it was reset to, then SetCustomPrimitiveData writes),
+    # replicated so clients render what the server wrote. Never saved. Clients write it over the start of their runtime data and keep the
+    # rest, so data sibling components write directly (such as per-player data) is neither replicated nor cleared by it.
+    @replicated("RepNotify")
+    @transient
+    var CustomPrimitiveDataInternal<private><native>:[]float = array{}
+    OnRep_CustomPrimitiveDataInternal<private><native>()<transacts>:void
+
+    @doc("Writes Values into the custom primitive data defaults, starting at DataIndex. Zeros fill any gap before DataIndex, values past index 35 are dropped, {
+         }and a DataIndex outside 0..35 or an empty Values writes nothing. If any default changed, all runtime custom primitive data is reset to the defaults.")
+    SetDefaultCustomPrimitiveData<native><epic_internal>(DataIndex:int, Values:[]float)<transacts>:void
+
+    @doc("Writes Values into the runtime custom primitive data, starting at DataIndex. The runtime data is never saved, and is reset by any change to the defaults. {
+         }Zeros fill any gap before DataIndex, values past index 35 are dropped, and a DataIndex outside 0..35 or an empty Values writes nothing.")
+    SetCustomPrimitiveData<native><epic_internal>(DataIndex:int, Values:[]float)<transacts>:void
+
+    @doc("Returns the primitive data index of the scalar material parameter named ParameterName, from the first of this mesh's materials that has it. {
+         }Fails if no material has the parameter, or if it is not bound to custom primitive data.")
+    GetCustomPrimitiveDataIndexForScalarParameter<native><epic_internal>(ParameterName:string)<transacts><decides>:int
+
+    @doc("Returns the first primitive data index of the vector material parameter named ParameterName, from the first of this mesh's materials that has it. {
+         }Fails if no material has the parameter, or if it is not bound to custom primitive data.")
+    GetCustomPrimitiveDataIndexForVectorParameter<native><epic_internal>(ParameterName:string)<transacts><decides>:int
+
+    @doc("Writes the runtime custom primitive data of the scalar material parameter named ParameterName. Does nothing if `GetCustomPrimitiveDataIndexForScalarParameter` fails.")
+    SetScalarParameterForCustomPrimitiveData<native><epic_internal>(ParameterName:string, Value:float)<transacts>:void
+
+    @doc("Writes the runtime custom primitive data of the vector material parameter named ParameterName from the first 4 entries of Values (fewer writes fewer components). {
+         }Does nothing if `GetCustomPrimitiveDataIndexForVectorParameter` fails.")
+    SetVectorParameterForCustomPrimitiveData<native><epic_internal>(ParameterName:string, Values:[]float)<transacts>:void
+
+    @doc("Writes the custom primitive data default of the scalar material parameter named ParameterName, as `SetDefaultCustomPrimitiveData` does. {
+         }Does nothing if `GetCustomPrimitiveDataIndexForScalarParameter` fails.")
+    SetScalarParameterForDefaultCustomPrimitiveData<epic_internal>(ParameterName:string, Value:float)<transacts>:void =
+        if (DataIndex := GetCustomPrimitiveDataIndexForScalarParameter[ParameterName]):
+            SetDefaultCustomPrimitiveData(DataIndex, array{Value})
+
+    @doc("Writes the custom primitive data defaults of the vector material parameter named ParameterName from the first 4 entries of Values, as `SetDefaultCustomPrimitiveData` does. {
+         }Does nothing if `GetCustomPrimitiveDataIndexForVectorParameter` fails.")
+    SetVectorParameterForDefaultCustomPrimitiveData<epic_internal>(ParameterName:string, Values:[]float)<transacts>:void =
+        if:
+            DataIndex := GetCustomPrimitiveDataIndexForVectorParameter[ParameterName]
+            Components := Values.Slice[0, Min(Values.Length, 4)]
+        then:
+            SetDefaultCustomPrimitiveData(DataIndex, Components)
+    # End custom primitive data
+
     # FN1 Internal Extensions END
     ###########################################################################
 

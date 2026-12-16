@@ -332,6 +332,21 @@ namespace verse {
 		UE_API void SetWorldPositionOffsetDisableDistanceInternal(Eaccessor, int64 InWorldPositionOffsetDisableDistance);
 		UE_API void SetDetailMode(Edetail_mode InDetailMode);
 
+		// Custom primitive data, the Verse port of UPrimitiveComponent's. The saved defaults (CustomPrimitiveDataDefaultsInternal) seed the
+		// runtime store (CustomPrimitiveData) at initialization, and any change to them resets it. Writes follow UPrimitiveComponent's
+		// SetPrimitiveData rules: a start index outside [0, NumCustomPrimitiveDataFloats) or no values writes nothing, a gap before the
+		// start index is zero filled, and values past the last index are dropped. Defaults and runtime writes made through this API
+		// replicate; writes through GetCustomPrimitiveDataForWrite do not.
+		TArray<double> GetCustomPrimitiveDataDefaults() const { return CustomPrimitiveDataDefaultsInternal.Get(); }
+		UE_API void SetCustomPrimitiveDataDefaults(TConstArrayView<double> InDefaults);
+		UE_API void SetCustomPrimitiveDataDefaultsInternal(Eaccessor, const TArray<double>& InDefaults);
+		UE_API void SetDefaultCustomPrimitiveData(int64 DataIndex, const TArray<double>& Values);
+		UE_API void SetCustomPrimitiveData(int64 DataIndex, const TArray<double>& Values);
+		UE_API TOptional<int64> GetCustomPrimitiveDataIndexForScalarParameter(const verse::string& ParameterName) const;
+		UE_API TOptional<int64> GetCustomPrimitiveDataIndexForVectorParameter(const verse::string& ParameterName) const;
+		UE_API void SetScalarParameterForCustomPrimitiveData(const verse::string& ParameterName, double Value);
+		UE_API void SetVectorParameterForCustomPrimitiveData(const verse::string& ParameterName, const TArray<double>& Values);
+
 		// FN1 Internal Extensions END
 		/////////////////////////////////////////////////////////////////////////////////
 
@@ -526,6 +541,7 @@ namespace verse {
 		UE_API void OnRep_CollidableInternal();
 		UE_API void OnRep_QueryableInternal();
 		UE_API void OnRep_VisibleInternal();
+		UE_API void OnRep_CustomPrimitiveDataInternal();
 
 		// Handles for the ListenersChanged callbacks registered on the entered/exited overlap events (server-side path,
 		// only used when mesh_component.OverlapUpdateConnector.UpdateOnOverlapSubscriptionChanged is enabled).
@@ -582,7 +598,26 @@ namespace verse {
 		verse::TPtr<bool> EvaluateWorldPositionOffset;
 		verse::TPtr<int64> WorldPositionOffsetDisableDistanceInternal;
 		verse::TPtr<Edetail_mode> DetailMode;
+		verse::TPtr<TArray<double>> CustomPrimitiveDataDefaultsInternal;
+		// The runtime data written through the custom primitive data API, replicated (see MeshComponent.native.verse).
+		// Never shrinks, so a defaults reset replicates zeroes beyond the elements covered by the defaults.
+		verse::TPtr<TArray<double>> CustomPrimitiveDataInternal;
 		static FDelegateHandle OnScalabilityChangedHandle;
+
+		// At initialization: the server seeds the replicated runtime data from the defaults, then the replicated runtime data (or the
+		// defaults, when empty: not yet received, or a client-local entity) is written over the start of the runtime store. The rest of the
+		// store is kept, so empty defaults leave what sibling components may have written untouched.
+		void InitializeCustomPrimitiveData();
+		// Writes Values over the start of the runtime store, growing it as needed and keeping the slots past them. Returns whether it changed.
+		bool OverlayCustomPrimitiveData(TConstArrayView<double> Values);
+		// Copies the defaults into the runtime store, zeroing the slots past them but keeping the store's size (see player_primitive_data_component).
+		void ResetCustomPrimitiveDataToDefaults();
+		// Resets the runtime store and the replicated runtime data to the defaults and delivers it, after the defaults changed.
+		void OnCustomPrimitiveDataDefaultsChanged();
+		// Sets the replicated runtime data and marks it dirty when it changed.
+		void SetReplicatedCustomPrimitiveData(TArray<double>&& InValues);
+		// Delivers the runtime store to the presentation once the current transaction commits, also rebuilding it when the store became non-empty.
+		void FlushCustomPrimitiveDataToSceneOnCommit(bool bBecameNonEmpty);
 
 		// FN1 Internal Extensions END
 		/////////////////////////////////////////////////////////////////////////////////

@@ -23,6 +23,10 @@ TEST_PROPERTY_CHANGED_MESH_COMPONENT_IMPL()
 #include "EntityTestUtils.h"
 #include "ExecutionManager.h"
 #include "Mass/EntityView.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionVectorParameter.h"
 #include "Mesh/MassEngineMeshFragments.h"
 #include "MeshEntityComponent.h"
 #include "MeshEntityComponentImpl.h"
@@ -123,6 +127,11 @@ namespace FMeshComponentPropertyChangedTests
 			(InComponent.*(&FMeshComponentPropertyAccess::CanAffectNavigationInternal)).Set(bInCanAffectNavigation, &InComponent);
 		}
 
+		static void SetCustomPrimitiveDataDefaultsDirect(verse::mesh_component& InComponent, const TArray<double>& InDefaults)
+		{
+			(InComponent.*(&FMeshComponentPropertyAccess::CustomPrimitiveDataDefaultsInternal)).Set(InDefaults, &InComponent);
+		}
+
 		static bool IsOverlapConnectorConnected(const verse::mesh_component& InComponent)
 		{
 			return (InComponent.*(&FMeshComponentPropertyAccess::OverlapUpdateConnector)).IsConnected();
@@ -142,6 +151,66 @@ namespace FMeshComponentPropertyChangedTests
 			return (InImpl.*(&FMeshRenderImplAccess::IsRenderStateDirty))();
 		}
 	};
+
+	/** The runtime custom primitive data store as doubles, for comparing with expected values. */
+	static TArray<double> GetRuntimeCustomPrimitiveData(const verse::mesh_component& InComponent)
+	{
+		TArray<double> Values;
+		for (const float Value : InComponent.GetCustomPrimitiveData().Data)
+		{
+			Values.Add(Value);
+		}
+		return Values;
+	}
+
+	/** Checks two custom primitive data arrays are equal, naming both on failure. */
+	static void TestValues(FAutomationTestBase& InTest, const TCHAR* InWhat, const TArray<double>& InActual, const TArray<double>& InExpected)
+	{
+		if (InActual != InExpected)
+		{
+			auto Join = [](const TArray<double>& InValues)
+			{
+				return FString::JoinBy(InValues, TEXT(", "), [](const double InValue) { return FString::SanitizeFloat(InValue); });
+			};
+			InTest.AddError(FString::Printf(TEXT("%s: expected {%s}, got {%s}"), InWhat, *Join(InExpected), *Join(InActual)));
+		}
+	}
+
+	static constexpr int32 CpdScalarParameterIndex = 5;
+	static constexpr int32 CpdVectorParameterIndex = 8;
+
+	/** A transient material with a scalar and a vector parameter bound to custom primitive data, and an unbound scalar parameter. */
+	static UMaterial* BuildCustomPrimitiveDataParameterMaterial()
+	{
+		UMaterial* Material = NewObject<UMaterial>(
+			GetTransientPackage(),
+			MakeUniqueObjectName(GetTransientPackage(), UMaterial::StaticClass(), TEXT("MeshCpdParameterTestMaterial")),
+			RF_Transient);
+
+		UMaterialExpressionScalarParameter* BoundScalar = NewObject<UMaterialExpressionScalarParameter>(Material);
+		BoundScalar->ParameterName = TEXT("CpdScalar");
+		BoundScalar->bUseCustomPrimitiveData = true;
+		BoundScalar->PrimitiveDataIndex = CpdScalarParameterIndex;
+
+		UMaterialExpressionVectorParameter* BoundVector = NewObject<UMaterialExpressionVectorParameter>(Material);
+		BoundVector->ParameterName = TEXT("CpdVector");
+		BoundVector->bUseCustomPrimitiveData = true;
+		BoundVector->PrimitiveDataIndex = CpdVectorParameterIndex;
+
+		UMaterialExpressionScalarParameter* UnboundScalar = NewObject<UMaterialExpressionScalarParameter>(Material);
+		UnboundScalar->ParameterName = TEXT("NotCpdScalar");
+
+		UMaterialEditorOnlyData* EditorOnly = Material->GetEditorOnlyData();
+		EditorOnly->ExpressionCollection.Expressions.Add(BoundScalar);
+		EditorOnly->ExpressionCollection.Expressions.Add(BoundVector);
+		EditorOnly->ExpressionCollection.Expressions.Add(UnboundScalar);
+		EditorOnly->BaseColor.Connect(0, BoundVector);
+		EditorOnly->Roughness.Connect(0, BoundScalar);
+		EditorOnly->Metallic.Connect(0, UnboundScalar);
+
+		Material->PostEditChange();
+		return Material;
+	}
 
 #if UE_AUTORTFM_ENABLED
 	static bool CanRunTransactions()
@@ -445,6 +514,175 @@ namespace FMeshComponentPropertyChangedTests
 				ENTITY_TEST_TRUE(TEXT("CanAffectNavigationInternal dispatches to PhysicsImpl on server"), PhysicsLog.Contains(TEXT("Navigation=0")));
 #endif // WITH_SERVER_CODE
 			});
+		});
+
+		Describe("CustomPrimitiveData", [this]()
+		{
+			It("ClampsRuntimeRangeWrites", [this]()
+			{
+				if (!MakeEntityInScene())
+				{
+					return;
+				}
+				ENTITY_TEST_TRUE(TEXT("Runtime store starts empty without defaults"), MeshComponent->GetCustomPrimitiveData().Data.IsEmpty());
+
+				MeshComponent->SetCustomPrimitiveData(2, { 1.0, 2.0 });
+				TestValues(*this, TEXT("A write past the end zero fills the gap"), GetRuntimeCustomPrimitiveData(*MeshComponent), { 0.0, 0.0, 1.0, 2.0 });
+
+				MeshComponent->SetCustomPrimitiveData(-1, { 5.0 });
+				MeshComponent->SetCustomPrimitiveData(FCustomPrimitiveData::NumCustomPrimitiveDataFloats, { 5.0 });
+				MeshComponent->SetCustomPrimitiveData(0, {});
+				TestValues(*this, TEXT("Out of range start indices and empty values write nothing"), GetRuntimeCustomPrimitiveData(*MeshComponent), { 0.0, 0.0, 1.0, 2.0 });
+
+				MeshComponent->SetCustomPrimitiveData(FCustomPrimitiveData::NumCustomPrimitiveDataFloats - 2, { 7.0, 8.0, 9.0 });
+				const TArray<double> Runtime = GetRuntimeCustomPrimitiveData(*MeshComponent);
+				ENTITY_TEST_EQUAL(TEXT("Values past the last index are dropped"), Runtime.Num(), FCustomPrimitiveData::NumCustomPrimitiveDataFloats);
+				TestEqual(TEXT("The values that fit are written"), Runtime.Last(1), 7.0);
+				TestEqual(TEXT("The values that fit are written"), Runtime.Last(), 8.0);
+				TestTrue(TEXT("Runtime writes leave the defaults alone"), MeshComponent->GetCustomPrimitiveDataDefaults().IsEmpty());
+			});
+
+			It("DefaultsSeedAndResetTheRuntimeStore", [this]()
+			{
+				if (!MakeEntityInScene())
+				{
+					return;
+				}
+				FMeshEntityComponentImpl* Impl = GetRenderImpl();
+				ENTITY_TEST_NOT_NULL(TEXT("Static render impl exists"), Impl);
+
+				MeshComponent->SetDefaultCustomPrimitiveData(1, { 3.0 });
+				TestValues(*this, TEXT("A default range write zero fills the gap"), MeshComponent->GetCustomPrimitiveDataDefaults(), { 0.0, 3.0 });
+				TestValues(*this, TEXT("A defaults change resets the runtime store"), GetRuntimeCustomPrimitiveData(*MeshComponent), { 0.0, 3.0 });
+				TestTrue(TEXT("A defaults change marks render state dirty"), FMeshRenderImplAccess::IsDirty(*Impl));
+				TickWorld(1);
+
+				MeshComponent->SetCustomPrimitiveData(0, { 9.0, 9.0, 9.0 });
+				TestValues(*this, TEXT("A runtime write overrides the defaults"), GetRuntimeCustomPrimitiveData(*MeshComponent), { 9.0, 9.0, 9.0 });
+
+				MeshComponent->SetDefaultCustomPrimitiveData(1, { 3.0 });
+				TestValues(*this, TEXT("A default write that changes nothing keeps runtime overrides"), GetRuntimeCustomPrimitiveData(*MeshComponent), { 9.0, 9.0, 9.0 });
+
+				MeshComponent->SetDefaultCustomPrimitiveData(0, { 4.0 });
+				TestValues(*this, TEXT("A default write resets every runtime value, keeping the store's size"), GetRuntimeCustomPrimitiveData(*MeshComponent), { 4.0, 3.0, 0.0 });
+
+				TArray<double> TooMany;
+				TooMany.Init(1.0, FCustomPrimitiveData::NumCustomPrimitiveDataFloats + 4);
+				MeshComponent->SetCustomPrimitiveDataDefaults(TooMany);
+				ENTITY_TEST_EQUAL(TEXT("Setting the whole defaults array keeps the first 36 values"),
+					MeshComponent->GetCustomPrimitiveDataDefaults().Num(), FCustomPrimitiveData::NumCustomPrimitiveDataFloats);
+				ENTITY_TEST_EQUAL(TEXT("Setting the whole defaults array resets the runtime store"),
+					MeshComponent->GetCustomPrimitiveData().Data.Num(), FCustomPrimitiveData::NumCustomPrimitiveDataFloats);
+			});
+
+			It("DispatchesDefaultsEditedAsAProperty", [this]()
+			{
+				if (!MakeEntityInScene())
+				{
+					return;
+				}
+				FMeshEntityComponentImpl* Impl = GetRenderImpl();
+				ENTITY_TEST_NOT_NULL(TEXT("Static render impl exists"), Impl);
+				ENTITY_TEST_FALSE(TEXT("Render state starts clean after initial tick"), FMeshRenderImplAccess::IsDirty(*Impl));
+
+				FMeshComponentPropertyAccess::SetCustomPrimitiveDataDefaultsDirect(*MeshComponent, { 0.5, 0.25 });
+				FMeshComponentPropertyAccess::CallOnPropertyChangedFromVerse(*MeshComponent, "CustomPrimitiveDataDefaultsInternal");
+				TestValues(*this, TEXT("An edited defaults property resets the runtime store"), GetRuntimeCustomPrimitiveData(*MeshComponent), { 0.5, 0.25 });
+				TestTrue(TEXT("An edited defaults property marks render state dirty"), FMeshRenderImplAccess::IsDirty(*Impl));
+			});
+
+			It("SeedsTheRuntimeStoreAtInitializationKeepingReservedSlots", [this]()
+			{
+				Entity = NewObject<verse::entity>(World, NAME_None, RF_Transient);
+				verse::transform_component* TransformComponent = NewObject<verse::transform_component>(Entity, NAME_None, RF_Transient);
+				MeshComponent = NewObject<verse::mesh_component>(Entity, NAME_None, RF_Transient);
+				FMeshComponentPropertyAccess::SetCustomPrimitiveDataDefaultsDirect(*MeshComponent, { 2.0 });
+				// A sibling (player_primitive_data_component) reserves slots before the mesh initializes.
+				MeshComponent->GetCustomPrimitiveDataForWrite()->Data.SetNumZeroed(4);
+
+				TArray<TNotNull<verse::component*>, TInlineAllocator<2>> Components;
+				Components.Add(TransformComponent);
+				Components.Add(MeshComponent);
+				Entity->AddComponentsNative(Components);
+				FEntityAutomationAccess::NotifyInitialize(Entity, World);
+
+				TestValues(*this, TEXT("Initialization seeds the runtime store from the defaults, keeping reserved slots"), GetRuntimeCustomPrimitiveData(*MeshComponent), { 2.0, 0.0, 0.0, 0.0 });
+			});
+
+			It("ResolvesMaterialParametersByName", [this]()
+			{
+				if (!MakeEntityInScene(verse::test_property_changed_mesh_component::StaticClass()))
+				{
+					return;
+				}
+
+				ENTITY_TEST_FALSE(TEXT("A parameter of no material has no index"), MeshComponent->GetCustomPrimitiveDataIndexForScalarParameter(verse::string("CpdScalar")).IsSet());
+				MeshComponent->SetScalarParameterForCustomPrimitiveData(verse::string("CpdScalar"), 1.0);
+				ENTITY_TEST_TRUE(TEXT("A by-name write without a matching parameter writes nothing"), MeshComponent->GetCustomPrimitiveData().Data.IsEmpty());
+
+				UMaterial* CpdMaterial = BuildCustomPrimitiveDataParameterMaterial();
+				const FObjectProperty* SlotProp = CastField<FObjectProperty>(
+					MeshComponent->GetClass()->FindPropertyByName(Verse::Names::VersePropToUEFName(TEXT("WorldGridMaterial"))));
+				ENTITY_TEST_NOT_NULL(TEXT("Subclass material slot property resolves"), SlotProp);
+				verse::material* MaterialWrapper = NewObject<verse::material>(MeshComponent, NAME_None, RF_Transient);
+				MaterialWrapper->SetAssetPath(CpdMaterial->GetPathName());
+				SlotProp->SetObjectPropertyValue_InContainer(MeshComponent, MaterialWrapper);
+				FMeshComponentPropertyAccess::CallOnPropertyChangedFromVerse(*MeshComponent, "WorldGridMaterial");
+				ENTITY_TEST_TRUE(TEXT("The CPD material resolves for slot 0"), MeshComponent->GetUEMaterial(0) == CpdMaterial);
+
+				const TOptional<int64> ScalarIndex = MeshComponent->GetCustomPrimitiveDataIndexForScalarParameter(verse::string("CpdScalar"));
+				const TOptional<int64> VectorIndex = MeshComponent->GetCustomPrimitiveDataIndexForVectorParameter(verse::string("CpdVector"));
+				ENTITY_TEST_TRUE(TEXT("The bound scalar parameter has an index"), ScalarIndex.IsSet());
+				ENTITY_TEST_TRUE(TEXT("The bound vector parameter has an index"), VectorIndex.IsSet());
+				TestEqual(TEXT("The scalar parameter's index"), *ScalarIndex, static_cast<int64>(CpdScalarParameterIndex));
+				TestEqual(TEXT("The vector parameter's index"), *VectorIndex, static_cast<int64>(CpdVectorParameterIndex));
+				TestFalse(TEXT("A parameter not bound to custom primitive data has no index"),
+					MeshComponent->GetCustomPrimitiveDataIndexForScalarParameter(verse::string("NotCpdScalar")).IsSet());
+				TestFalse(TEXT("A scalar parameter is not found as a vector parameter"),
+					MeshComponent->GetCustomPrimitiveDataIndexForVectorParameter(verse::string("CpdScalar")).IsSet());
+
+				MeshComponent->SetScalarParameterForCustomPrimitiveData(verse::string("CpdScalar"), 0.75);
+				MeshComponent->SetVectorParameterForCustomPrimitiveData(verse::string("CpdVector"), { 1.0, 2.0, 3.0, 4.0, 5.0 });
+				const TArray<double> Runtime = GetRuntimeCustomPrimitiveData(*MeshComponent);
+				ENTITY_TEST_EQUAL(TEXT("A vector write uses at most 4 values"), Runtime.Num(), CpdVectorParameterIndex + 4);
+				TestEqual(TEXT("The scalar parameter's slot"), Runtime[CpdScalarParameterIndex], 0.75);
+				TestEqual(TEXT("The vector parameter's first slot"), Runtime[CpdVectorParameterIndex], 1.0);
+				TestEqual(TEXT("The vector parameter's last slot"), Runtime[CpdVectorParameterIndex + 3], 4.0);
+				TestTrue(TEXT("By-name runtime writes leave the defaults alone"), MeshComponent->GetCustomPrimitiveDataDefaults().IsEmpty());
+
+				// The Verse by-name default setters look the index up, then write the defaults.
+				MeshComponent->SetDefaultCustomPrimitiveData(*ScalarIndex, { 0.5 });
+				ENTITY_TEST_EQUAL(TEXT("The defaults reach the scalar parameter's slot"), MeshComponent->GetCustomPrimitiveDataDefaults().Num(), CpdScalarParameterIndex + 1);
+				TestEqual(TEXT("The scalar parameter's default"), MeshComponent->GetCustomPrimitiveDataDefaults()[CpdScalarParameterIndex], 0.5);
+			});
+
+#if UE_AUTORTFM_ENABLED
+			It("RollsBackWritesInAnAbortedTransaction", [this]()
+			{
+				if (!CanRunTransactions())
+				{
+					AddInfo(TEXT("AutoRTFM runtime is disabled; skipping transactional checks"));
+					return;
+				}
+				if (!MakeEntityInScene())
+				{
+					return;
+				}
+				MeshComponent->SetDefaultCustomPrimitiveData(0, { 1.0 });
+				TickWorld(1);
+
+				const AutoRTFM::ETransactionResult AbortResult = AutoRTFM::Transact([this]()
+				{
+					MeshComponent->SetDefaultCustomPrimitiveData(0, { 2.0, 3.0 });
+					MeshComponent->SetCustomPrimitiveData(4, { 5.0 });
+					AutoRTFM::AbortTransaction();
+				});
+				ENTITY_TEST_EQUAL(TEXT("Transaction aborted only by explicit request"), AbortResult, AutoRTFM::ETransactionResult::AbortedByRequest);
+				TestValues(*this, TEXT("An aborted transaction restores the defaults"), MeshComponent->GetCustomPrimitiveDataDefaults(), { 1.0 });
+				TestValues(*this, TEXT("An aborted transaction restores the runtime store"), GetRuntimeCustomPrimitiveData(*MeshComponent), { 1.0 });
+				TestFalse(TEXT("An aborted transaction delivers nothing"), FMeshRenderImplAccess::IsDirty(*GetRenderImpl()));
+			});
+#endif // UE_AUTORTFM_ENABLED
 		});
 
 		Describe("OverlapConnectorSimulationGuard", [this]()
