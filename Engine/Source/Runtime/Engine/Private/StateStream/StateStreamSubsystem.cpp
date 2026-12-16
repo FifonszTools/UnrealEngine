@@ -25,7 +25,6 @@ static UE::RenderCore::FOnRenderingAvailableRegistration GStateStreamRenderingAv
 bool UStateStreamSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 {
 	// A process that never renders gets null scenes, so no consumer would ever reclaim what the producer writes.
-	// Not gated on r.StateStream.EnableStateStream: a rendering world's lights only reach the renderer through the stream.
 	return FApp::CanEverRender() && Super::ShouldCreateSubsystem(Outer);
 }
 

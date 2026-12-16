@@ -15,7 +15,7 @@ static TAutoConsoleVariable<bool> CVarSceneAnnotations(
 	TEXT("r.SceneAnnotations"),
 	false,
 	TEXT("Editor icons and other scene annotations are created as state stream annotation entities instead of legacy scene proxies.\n")
-	TEXT("Read when render state is created, so changing it recreates all render state. Treated as off while r.StateStream.EnableStateStream is off."),
+	TEXT("Read when render state is created, so changing it recreates all render state."),
 	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* Variable)
 	{
 		FGlobalComponentRecreateRenderStateContext Context;
@@ -26,6 +26,6 @@ namespace UE::StateStream::Annotation
 {
 	bool IsEnabled()
 	{
-		return CVarSceneAnnotations.GetValueOnAnyThread() && IsStateStreamEnabled();
+		return CVarSceneAnnotations.GetValueOnAnyThread();
 	}
 }

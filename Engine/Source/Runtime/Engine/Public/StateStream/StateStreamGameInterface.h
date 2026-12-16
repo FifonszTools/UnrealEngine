@@ -225,46 +225,33 @@ namespace UE::StateStream
 
 	namespace Private
 	{
-		/** Switch in between state stream dispatch and standard enqueue render command */
-		template<TFixedString Name, int32 NumArgs, typename EntityType, typename TagType, typename TupleType, uint32... CapturedIndices>
+		/** Enqueue the query system the handle's entity runs on the render consumer: the last argument, a lambda, called there
+		 *  with the arguments before it */
+		template<TFixedString Name, int32 NumArgs, typename EntityType, typename TupleType, uint32... CapturedIndices>
 		void EnqueueQueryDispatch(const TStateStreamHandle<EntityType>& Handle, TupleType&& ArgsTuple, TIntegerSequence<uint32, CapturedIndices...>)
 		{
 			auto&& Op = ArgsTuple.template Get<NumArgs - 1>();
 			static_assert(std::is_empty_v<std::decay_t<decltype(Op)>>,
 				"Lambda must not capture any variables. Pass all data as preceding arguments.");
 
-			if (IsStateStreamEnabled())
-			{
-				// Wrap user lambda to skip EntityData: EnqueueQuerySystem provides it but user doesn't need it
-				Handle.template EnqueueQuerySystem<Name, FRenderConsumerType>(
-					Forward<decltype(ArgsTuple.template Get<CapturedIndices>())>(
-						ArgsTuple.template Get<CapturedIndices>())...,
-					[Op = Forward<decltype(Op)>(Op)](const EntityType&, auto&&... InArgs)
-					{
-						Op(Forward<decltype(InArgs)>(InArgs)...);
-					});
-			}
-			else
-			{
-				// Wrap user lambda to capture args and ignore FRHICommandListBase
-				FRenderCommandDispatcher::Enqueue<TagType>(
-					[Op = Forward<decltype(Op)>(Op),
-					 ...CapturedArgs = Forward<decltype(ArgsTuple.template Get<CapturedIndices>())>(
-						 ArgsTuple.template Get<CapturedIndices>())](FRHICommandListBase&)
-					{
-						Op(CapturedArgs...);
-					});
-			}
+			// Wrap user lambda to skip EntityData: EnqueueQuerySystem provides it but user doesn't need it
+			Handle.template EnqueueQuerySystem<Name, FRenderConsumerType>(
+				Forward<decltype(ArgsTuple.template Get<CapturedIndices>())>(
+					ArgsTuple.template Get<CapturedIndices>())...,
+				[Op = Forward<decltype(Op)>(Op)](const EntityType&, auto&&... InArgs)
+				{
+					Op(Forward<decltype(InArgs)>(InArgs)...);
+				});
 		}
 
 		/** ENQUEUE_RENDER_STATE implementation: enqueue a query update that will be executed on RT */
-		template<TFixedString Name, typename TagType, typename EntityType, typename... AllArgs>
+		template<TFixedString Name, typename EntityType, typename... AllArgs>
 		void EnqueueQueryUpdate(const TStateStreamHandle<EntityType>& Handle, AllArgs&&... Args)
 		{
 			constexpr int32 NumArgs = sizeof...(AllArgs);
 			static_assert(NumArgs > 0, "Requires at least a lambda argument.");
 
-			EnqueueQueryDispatch<Name, NumArgs, EntityType, TagType>(
+			EnqueueQueryDispatch<Name, NumArgs, EntityType>(
 				Handle,
 				ForwardAsTuple(Forward<AllArgs>(Args)...),
 				TMakeIntegerSequence<uint32, NumArgs - 1>{});
@@ -273,8 +260,7 @@ namespace UE::StateStream
 }
 
 #define ENQUEUE_RENDER_STATE(Name, Handle, ...) \
-DECLARE_RENDER_COMMAND_TAG(UE_JOIN(FRenderCommandTag_, Name, __LINE__), Name) \
-UE::StateStream::Private::EnqueueQueryUpdate<#Name, UE_JOIN(FRenderCommandTag_, Name, __LINE__)>(Handle, __VA_ARGS__)
+UE::StateStream::Private::EnqueueQueryUpdate<#Name>(Handle, __VA_ARGS__)
 
 /**
  * Enqueue a render command whose render-thread body will (directly or transitively) run FScene::Update.
@@ -302,7 +288,7 @@ UE::StateStream::Private::EnqueueQueryUpdate<#Name, UE_JOIN(FRenderCommandTag_, 
  *            list: { Scene } cannot be deduced, and { SceneA, SceneB } splits into extra macro arguments.
  *            FSceneInterface must be a complete type at the call site (include SceneInterface.h).
  *
- * Like ENQUEUE_RENDER_COMMAND / ENQUEUE_RENDER_STATE this expands to more than one statement and is not
+ * Like ENQUEUE_RENDER_COMMAND this expands to more than one statement and is not
  * wrapped in do/while(0); use it as a standalone statement (or inside braces), never as the unbraced body
  * of an if/for/while.
  */

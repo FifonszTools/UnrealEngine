@@ -13,17 +13,6 @@
 
 #include <atomic>
 
-
-static TAutoConsoleVariable<bool> CVarEnableStateStream(
-	TEXT("r.StateStream.EnableStateStream"),
-	true,
-	TEXT("Use state stream instead of render commands to transfer data from GT to RT.\n")
-	TEXT("Read-only. Whether the query systems (ENQUEUE_RENDER_STATE) and the scene annotations go through the state stream\n")
-	TEXT("0: query systems are enqueued as render commands, and there are no scene annotations\n")
-	TEXT("1: they go through the state stream\n"),
-	ECVF_RenderThreadSafe | ECVF_ReadOnly
-);
-
 #if UE_STATESTREAM_DEBUG
 // Read on every write and every interpolated entity, so cached in an atomic rather than read through the cvar.
 static std::atomic<bool> GCanDebugStateStream{ false };
@@ -102,11 +91,6 @@ CSV_DEFINE_CATEGORY_MODULE(STATESTREAM_API, StateStream, true);
 
 namespace UE::StateStream
 {
-
-bool IsStateStreamEnabled()
-{
-	return CVarEnableStateStream.GetValueOnAnyThread();
-}
 
 #if UE_STATESTREAM_DEBUG
 bool CanDebugStateStream()

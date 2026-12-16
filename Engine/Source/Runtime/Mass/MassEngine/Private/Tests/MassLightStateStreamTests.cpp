@@ -226,7 +226,7 @@ bool FMassLightStateStreamBurstTest::RunTest(const FString& Parameters)
 	}
 	if (!LightWorld.HasLightStateStream())
 	{
-		AddInfo(TEXT("Skipped: the test world has no light state stream (NullRHI, or r.StateStream.EnableStateStream is off)."));
+		AddInfo(TEXT("Skipped: the test world has no light state stream (NullRHI)."));
 		return true;
 	}
 
@@ -322,7 +322,7 @@ bool FMassLightStateStreamStripTest::RunTest(const FString& Parameters)
 	}
 	if (!LightWorld.HasLightStateStream())
 	{
-		AddInfo(TEXT("Skipped: the test world has no light state stream (NullRHI, or r.StateStream.EnableStateStream is off)."));
+		AddInfo(TEXT("Skipped: the test world has no light state stream (NullRHI)."));
 		return true;
 	}
 
@@ -375,7 +375,7 @@ bool FMassLightStateStreamRenderOffsetTest::RunTest(const FString& Parameters)
 	}
 	if (!LightWorld.HasLightStateStream())
 	{
-		AddInfo(TEXT("Skipped: the test world has no light state stream (NullRHI, or r.StateStream.EnableStateStream is off)."));
+		AddInfo(TEXT("Skipped: the test world has no light state stream (NullRHI)."));
 		return true;
 	}
 

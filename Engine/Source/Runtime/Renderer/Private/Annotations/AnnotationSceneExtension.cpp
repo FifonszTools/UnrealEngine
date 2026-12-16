@@ -202,7 +202,7 @@ FAnnotationSceneExtension::FAnnotationSceneExtension(FScene& InScene)
 
 bool FAnnotationSceneExtension::ShouldCreateExtension(FScene& InScene)
 {
-	return UE::StateStream::IsStateStreamEnabled();
+	return true;
 }
 
 bool FAnnotationSceneExtension::HasEditorPrimitives(const FViewInfo& View)

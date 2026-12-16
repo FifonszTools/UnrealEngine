@@ -71,7 +71,7 @@ struct FLightWorld
 		}
 		if (!UE::StateStream::GetGameProducer(World.Get()))
 		{
-			Test.AddInfo(TEXT("Skipped: the test world has no state stream (r.StateStream.EnableStateStream is off)."));
+			Test.AddInfo(TEXT("Skipped: the test world has no state stream."));
 			return false;
 		}
 		return true;

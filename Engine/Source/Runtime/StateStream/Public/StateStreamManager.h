@@ -27,9 +27,6 @@ CSV_DECLARE_CATEGORY_MODULE_EXTERN(STATESTREAM_API, StateStream);
 namespace UE::StateStream
 {
 
-/** Check if state stream is enabled or not */
-UE_API bool IsStateStreamEnabled();
-
 /** Check if we can debug state stream or not */
 #if UE_STATESTREAM_DEBUG
 UE_API bool CanDebugStateStream();
