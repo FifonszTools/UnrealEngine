@@ -5,6 +5,7 @@
 
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetScriptingUtils.h"
 #include "AsyncFunctionResult/AsyncFunctionResultUtils.h"
 #include "DataTableEditorUtils.h"
 #include "Dom/JsonObject.h"
@@ -113,8 +114,7 @@ UAsyncImportResult* UDataTableToolset::ImportFile(
 	if (bReplaceExisting)
 	{
 		const FString AssetPath = UToolsetLibrary::ResolveAssetPath(FolderPath) / AssetName;
-		Existing = Cast<UDataTable>(
-			UE::ToolsetRegistry::LoadAssetIfVisible(FSoftObjectPath(AssetPath + TEXT(".") + AssetName)));
+		Existing = AssetScriptingUtils::LoadAccessibleObject<UDataTable>(FSoftObjectPath(AssetPath + TEXT(".") + AssetName));
 		if (Existing && Existing->RowStruct != Schema)
 		{
 			return MakeErrorResult<UAsyncImportResult>(FString::Printf(

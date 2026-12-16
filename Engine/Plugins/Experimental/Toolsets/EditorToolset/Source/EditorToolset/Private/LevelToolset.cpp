@@ -4,6 +4,7 @@
 #include "LevelToolset.h"
 
 #include "ActorEditorUtils.h"
+#include "AssetScriptingUtils.h"
 #include "AsyncFunctionResult/AsyncFunctionResultUtils.h"
 #include "AsyncFunctionResultEditor/ScopedCaptureStep.h"
 #include "Algo/AnyOf.h"
@@ -502,7 +503,7 @@ TArray<FName> ULevelToolset::GetToolsToHide_Implementation(const TScriptInterfac
 
 void ULevelToolset::LoadLevel(const FString& LevelPath, ELevelEditorUnsavedChangesPolicy UnsavedChangesPolicy)
 {
-	if (!UE::ToolsetRegistry::AssetExists(LevelPath))
+	if (!AssetScriptingUtils::DoesPathExist(LevelPath))
 	{
 		UKismetSystemLibrary::RaiseScriptError(
 			FString::Printf(TEXT("Cannot load %s: level does not exist."), *LevelPath));
@@ -527,7 +528,7 @@ void ULevelToolset::LoadLevel(const FString& LevelPath, ELevelEditorUnsavedChang
 
 void ULevelToolset::CreateLevel(const FString& LevelPath, bool bWorldPartition)
 {
-	if (UE::ToolsetRegistry::AssetExists(LevelPath))
+	if (AssetScriptingUtils::DoesPathExist(LevelPath))
 	{
 		UKismetSystemLibrary::RaiseScriptError(
 			FString::Printf(TEXT("Cannot create %s: an asset already exists at that path."), *LevelPath));
@@ -615,7 +616,7 @@ TArray<FActorDesc> ULevelToolset::FindActors(const FActorSearchFilter& Filter)
 			&& FPackageName::IsValidLongPackageName(LevelPackage)
 			&& FPackageName::DoesPackageExist(LevelPackage)
 			&& ULevel::GetIsLevelUsingExternalActorsFromPackage(FName(*LevelPackage))
-			&& UE::ToolsetRegistry::IsPathVisible(LevelPackage);
+			&& UToolsetLibrary::IsPathVisible(LevelPackage);
 		if (!bIsSavedExternalActorsLevel)
 		{
 			UKismetSystemLibrary::RaiseScriptError(FString::Printf(
@@ -653,7 +654,7 @@ AActor* ULevelToolset::AddToSceneFromAsset(
 	const FString& AssetPath, const FString& Name, const FTransform& Xform,
 	AActor* Parent, bool bSnapToGround, bool bAllowSingletonDuplicate)
 {
-	UObject* Obj = UE::ToolsetRegistry::LoadAssetIfVisible(FSoftObjectPath(AssetPath));
+	UObject* Obj = AssetScriptingUtils::LoadAccessibleObject<UObject>(FSoftObjectPath(AssetPath));
 	if (!Obj)
 	{
 		UKismetSystemLibrary::RaiseScriptError(
@@ -706,7 +707,7 @@ TArray<AActor*> ULevelToolset::ReplaceActorsWithAsset(
 			return {};
 		}
 	}
-	UObject* Obj = UE::ToolsetRegistry::LoadAssetIfVisible(FSoftObjectPath(AssetPath));
+	UObject* Obj = AssetScriptingUtils::LoadAccessibleObject<UObject>(FSoftObjectPath(AssetPath));
 	if (!Obj)
 	{
 		UKismetSystemLibrary::RaiseScriptError(
@@ -1031,13 +1032,12 @@ ULevelInstanceAsyncResult* ULevelToolset::CreateLevelInstance(
 	{
 		return MakeErrorResult<ULevelInstanceAsyncResult>(TEXT("Cannot create actors while PIE is active."));
 	}
-	if (!UE::ToolsetRegistry::AssetExists(LevelPath))
+	if (!AssetScriptingUtils::DoesPathExist(LevelPath))
 	{
 		return MakeErrorResult<ULevelInstanceAsyncResult>(
 			FString::Printf(TEXT("Cannot create level instance: %s does not exist."), *LevelPath));
 	}
-	UObject* WorldObject = UE::ToolsetRegistry::LoadAssetIfVisible(FSoftObjectPath(LevelPath));
-	UWorld* WorldAsset = Cast<UWorld>(WorldObject);
+	UWorld* WorldAsset = AssetScriptingUtils::LoadAccessibleObject<UWorld>(FSoftObjectPath(LevelPath));
 	if (!WorldAsset)
 	{
 		return MakeErrorResult<ULevelInstanceAsyncResult>(
@@ -1655,7 +1655,7 @@ void ULevelToolset::SaveCurrentLevel()
 
 UDataLayerAsset* ULevelToolset::CreateDataLayerAsset(const FString& AssetPath, bool bIsRuntime)
 {
-	if (UE::ToolsetRegistry::AssetExists(AssetPath))
+	if (AssetScriptingUtils::DoesPathExist(AssetPath))
 	{
 		UKismetSystemLibrary::RaiseScriptError(
 			FString::Printf(TEXT("Cannot create %s: an asset already exists at that path."), *AssetPath));
@@ -1773,7 +1773,7 @@ UWorld* ULevelToolset::GetActiveWorld()
 
 UDataLayerAsset* ULevelToolset::ResolveDataLayerAsset(const FString& AssetPath)
 {
-	UDataLayerAsset* Asset = Cast<UDataLayerAsset>(UE::ToolsetRegistry::LoadAssetIfVisible(FSoftObjectPath(AssetPath)));
+	UDataLayerAsset* Asset = AssetScriptingUtils::LoadAccessibleObject<UDataLayerAsset>(FSoftObjectPath(AssetPath));
 	if (!Asset)
 	{
 		UKismetSystemLibrary::RaiseScriptError(
@@ -2338,7 +2338,7 @@ bool ULevelToolset::SnapToGround(AActor* Actor)
 
 AActor* ULevelToolset::LoadSceneActor(const FString& Path)
 {
-	UObject* Asset = UE::ToolsetRegistry::LoadAssetIfVisible(FSoftObjectPath(Path));
+	UObject* Asset = AssetScriptingUtils::LoadAccessibleObject<UObject>(FSoftObjectPath(Path));
 	if (!Asset)
 	{
 		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Could not load scene asset: %s"), *Path));

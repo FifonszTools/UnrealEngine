@@ -1687,7 +1687,7 @@ bool UToolsetLibrary::TryValidateAssetPath(const FString& FolderPath, bool bRequ
 
 bool UToolsetLibrary::IsPathVisible(const FString& Path)
 {
-	return UE::ToolsetRegistry::IsPathVisible(Path);
+	return AssetScriptingUtils::GetPathAccess(Path, /* bRequireWritable */ false) != AssetScriptingUtils::EAssetAccess::NotVisible;
 }
 
 bool UToolsetLibrary::IsPathWritable(const FString& Path)

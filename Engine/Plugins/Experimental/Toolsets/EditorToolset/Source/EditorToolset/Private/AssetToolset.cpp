@@ -7,6 +7,7 @@
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryHelpers.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "AssetScriptingUtils.h"
 #include "AsyncFunctionResult/AsyncFunctionResultUtils.h"
 #include "Containers/Ticker.h"
 #include "Editor.h"
@@ -62,7 +63,7 @@ TArray<FString> UAssetToolset::ListFolders(const FString& RootPath, bool bRecurs
 
 bool UAssetToolset::Exists(const FString& Path)
 {
-	return UE::ToolsetRegistry::AssetExists(Path);
+	return AssetScriptingUtils::DoesPathExist(Path);
 }
 
 bool UAssetToolset::Duplicate(const FString& Path, const FString& NewPath)

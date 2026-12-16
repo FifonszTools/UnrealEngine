@@ -3,6 +3,7 @@
 
 #include "StringTableToolset.h"
 
+#include "AssetScriptingUtils.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "EditorToolsetHelpers.h"
@@ -72,8 +73,7 @@ TArray<UObject*> UStringTableToolset::ImportFile(
 	UStringTable* StringTable = nullptr;
 	if (EditorAssetSubsystem->DoesAssetExist(AssetPath))
 	{
-		StringTable = Cast<UStringTable>(
-			UE::ToolsetRegistry::LoadAssetIfVisible(FSoftObjectPath(AssetPath + TEXT(".") + AssetName)));
+		StringTable = AssetScriptingUtils::LoadAccessibleObject<UStringTable>(FSoftObjectPath(AssetPath + TEXT(".") + AssetName));
 		if (!StringTable)
 		{
 			UKismetSystemLibrary::RaiseScriptError(FString::Printf(

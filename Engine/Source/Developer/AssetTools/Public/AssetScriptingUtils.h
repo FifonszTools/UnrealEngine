@@ -5,13 +5,13 @@
 
 #include "Containers/UnrealString.h"
 #include "HAL/Platform.h"
+#include "UObject/SoftObjectPath.h"
 
 class FProperty;
 class FText;
 class UClass;
 class UObject;
 struct FAssetData;
-struct FSoftObjectPath;
 
 /**
  * What an API for scripts needs to treat assets the way the editor UI does: the permission lists a project such as
@@ -39,6 +39,15 @@ namespace AssetScriptingUtils
 	 * An asset the registry does not know is allowed.
 	 */
 	ASSETTOOLS_API EAssetAccess GetAssetAccess(const FSoftObjectPath& ObjectPath, bool bRequireWritable);
+
+	/**
+	 * GetAssetAccess for a path as the user typed it (internal or virtual, object, package or folder path): an asset by its own
+	 * access, anything else by its folder. A /Script/ package is always visible and never writable.
+	 */
+	ASSETTOOLS_API EAssetAccess GetPathAccess(const FString& Path, bool bRequireWritable);
+
+	/** Whether an asset or a folder the user can see is at Path. False for a hidden one, as for a missing one. */
+	ASSETTOOLS_API bool DoesPathExist(const FString& Path);
 
 	/** Whether a user could create an asset at ObjectPath ("/Package/Path/Name.Name"): its folder visible and writable, its path allowed. */
 	ASSETTOOLS_API EAssetAccess GetNewAssetAccess(const FString& ObjectPath);
@@ -68,10 +77,22 @@ namespace AssetScriptingUtils
 
 	/**
 	 * Loads an object a user gave the path of (virtual paths accepted; a package path names its main asset, e.g.
-	 * "/Game/X/Name" for "/Game/X/Name.Name"), if the user can see the asset it belongs to.
+	 * "/Game/X/Name" for "/Game/X/Name.Name"), if the user can see the asset it belongs to. The asset is judged before its
+	 * package is loaded, from its asset registry data (read from the object itself for an asset that only exists in memory).
+	 * A /Script/ path loads directly: native classes are code, not content.
+	 * @param Class The class the object must be of, or null for any.
 	 * @param OutAccess The access to the asset the object belongs to; Allowed when nothing was found.
 	 * @return The object, null if there is none of Class or the user cannot see its asset.
 	 */
+	ASSETTOOLS_API UObject* LoadAccessibleObject(const FSoftObjectPath& Path, UClass* Class, EAssetAccess* OutAccess = nullptr);
+
+	template<typename ObjectType>
+	ObjectType* LoadAccessibleObject(const FSoftObjectPath& Path, EAssetAccess* OutAccess = nullptr)
+	{
+		return static_cast<ObjectType*>(LoadAccessibleObject(Path, ObjectType::StaticClass(), OutAccess));
+	}
+
+	/** LoadAccessibleObject for a path as the user typed it: ".." and duplicate slashes are collapsed first, and an overlong path is not found. */
 	ASSETTOOLS_API UObject* LoadAccessibleObject(const FString& Path, UClass* Class, EAssetAccess* OutAccess = nullptr);
 
 	template<typename ObjectType>
