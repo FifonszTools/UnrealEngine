@@ -35,8 +35,10 @@
 #endif
 
 #if PLATFORM_HAS_BSD_TIME
-	#include <unistd.h>
+	#include <errno.h>
 	#include <sched.h>
+	#include <time.h>
+	#include <unistd.h>
 #endif
 
 // Intrinsics used by Yield and YieldCycles
@@ -464,10 +466,17 @@ void FGenericPlatformProcess::Sleep( float Seconds )
 
 void FGenericPlatformProcess::SleepNoStats( float Seconds )
 {
-	const int32 usec = FPlatformMath::TruncToInt(Seconds * 1000000.0f);
-	if (usec > 0)
+	const int64 Microseconds = static_cast<int64>(Seconds * 1000000.0);
+	if (Microseconds > 0)
 	{
-		usleep(usec);
+		// nanosleep returns early with EINTR when a signal handler runs on this
+		// thread, so keep sleeping for whatever time remains.
+		timespec Remaining;
+		Remaining.tv_sec = static_cast<time_t>(Microseconds / 1000000);
+		Remaining.tv_nsec = static_cast<long>((Microseconds % 1000000) * 1000);
+		while (nanosleep(&Remaining, &Remaining) == -1 && errno == EINTR)
+		{
+		}
 	}
 	else
 	{

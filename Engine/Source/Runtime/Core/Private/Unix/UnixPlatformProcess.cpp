@@ -28,6 +28,7 @@
 #include <sys/file.h>
 #include <asm/ioctls.h>
 #include <sys/prctl.h>
+#include <sys/select.h>
 #include "Unix/UnixPlatformOutputDevices.h"
 #include "Unix/UnixPlatformTLS.h"
 #include "Containers/CircularQueue.h"
@@ -1801,6 +1802,46 @@ void FUnixPlatformProcess::TerminateProc( FProcHandle & ProcessHandle, bool Kill
 
 static FDelegateHandle OnEndFrameHandle;
 
+namespace UnixPlatformProcess
+{
+	/**
+	 * Blocks Signals on this thread so that the caller can check a condition without missing one.
+	 * Writes the previous signal mask to OutOldMask, for restoring with sigprocmask afterwards.
+	 * Writes the previous mask with Signals unblocked to OutWaitMask, for passing to WaitForSignal.
+	 */
+	static void BlockWakeSignals(std::initializer_list<int> Signals, sigset_t& OutOldMask, sigset_t& OutWaitMask)
+	{
+		sigset_t BlockMask;
+		sigemptyset(&BlockMask);
+		for (int Signal : Signals)
+		{
+			sigaddset(&BlockMask, Signal);
+		}
+		sigprocmask(SIG_BLOCK, &BlockMask, &OutOldMask);
+
+		OutWaitMask = OutOldMask;
+		for (int Signal : Signals)
+		{
+			sigdelset(&OutWaitMask, Signal);
+		}
+	}
+
+	/**
+	 * Waits until a signal handler runs on this thread or TimeoutSeconds passes, whichever comes first.
+	 * WaitMask is the signal mask while waiting, so a signal held back by BlockWakeSignals before this
+	 * call still ends the wait straight away. FPlatformProcess::Sleep can't be used for this, because
+	 * it always waits for the full duration.
+	 */
+	static void WaitForSignal(const sigset_t& WaitMask, double TimeoutSeconds)
+	{
+		const double WholeSeconds = FMath::Floor(TimeoutSeconds);
+		timespec Timeout;
+		Timeout.tv_sec = static_cast<time_t>(WholeSeconds);
+		Timeout.tv_nsec = static_cast<long>((TimeoutSeconds - WholeSeconds) * 1000000000.0);
+		pselect(0, nullptr, nullptr, nullptr, &Timeout, &WaitMask);
+	}
+}
+
 /*
  * WaitAndFork on Unix
  *
@@ -2084,7 +2125,7 @@ FGenericPlatformProcess::EWaitAndForkResult FUnixPlatformProcess::WaitAndFork()
 					// If requested, now wait for a SIGRTMIN+2 signal before continuing execution.
 					if (bRequireResponseSignal && (ChildIdx == 0 || ChildIdx > NumForks))
 					{
-						static bool bResponseReceived = false;
+						static volatile sig_atomic_t bResponseReceived = 0;
 						struct sigaction Action;
 						FMemory::Memzero(Action);
 						sigfillset(&Action.sa_mask);
@@ -2092,7 +2133,7 @@ FGenericPlatformProcess::EWaitAndForkResult FUnixPlatformProcess::WaitAndFork()
 						Action.sa_sigaction = [](int32 Signal, siginfo_t* Info, void* Context) {
 							if (Signal == WAIT_AND_FORK_RESPONSE_SIGNAL)
 							{
-								bResponseReceived = true;
+								bResponseReceived = 1;
 							}
 							};
 						sigaction(WAIT_AND_FORK_RESPONSE_SIGNAL, &Action, nullptr);
@@ -2101,20 +2142,27 @@ FGenericPlatformProcess::EWaitAndForkResult FUnixPlatformProcess::WaitAndFork()
 
 						UE_LOGF(LogFork, Log, "[Child] WaitAndFork child %04hx-%04hx waiting for signal %d to proceed.", Cookie, ChildIdx, WAIT_AND_FORK_RESPONSE_SIGNAL);
 
+						// Block the response signal while checking for it, so that one arriving just
+						// after a check still ends the following wait at once.
+						sigset_t ResponseOldSigMask, ResponseWaitSigMask;
+						UnixPlatformProcess::BlockWakeSignals({ WAIT_AND_FORK_RESPONSE_SIGNAL }, ResponseOldSigMask, ResponseWaitSigMask);
+
 						while (!IsEngineExitRequested() && !bResponseReceived)
 						{
-							UE_LOGF(LogFork, Verbose, "[Child] WaitAndFork child %04hx-%04hx signal %d not received. Sleeping for 1sec.", Cookie, ChildIdx, WAIT_AND_FORK_RESPONSE_SIGNAL);
+							UE_LOGF(LogFork, Verbose, "[Child] WaitAndFork child %04hx-%04hx signal %d not received. Waiting up to 1sec.", Cookie, ChildIdx, WAIT_AND_FORK_RESPONSE_SIGNAL);
 
-							FPlatformProcess::Sleep(1);
+							UnixPlatformProcess::WaitForSignal(ResponseWaitSigMask, 1.0);
 
 							// Check to see how long we've been waiting and if we should time out.
-							if ((WaitAndForkResponseTimeout > 0.0) && ((FPlatformTime::Seconds() - StartChildWaitSeconds) > WaitAndForkResponseTimeout))
+							if (!bResponseReceived && (WaitAndForkResponseTimeout > 0.0) && ((FPlatformTime::Seconds() - StartChildWaitSeconds) > WaitAndForkResponseTimeout))
 							{
 								UE_LOGF(LogFork, Error, "[Child] WaitAndFork child %04hx-%04hx has exceeded WAIT_AND_FORK_RESPONSE_SIGNAL timeout", Cookie, ChildIdx);
 								FPlatformMisc::RequestExitWithStatus(true, WAIT_AND_FORK_RESPONSE_TIMEOUT_EXIT_CODE);
 								break;
 							}
 						}
+
+						sigprocmask(SIG_SETMASK, &ResponseOldSigMask, nullptr);
 
 						FMemory::Memzero(Action);
 						sigaction(WAIT_AND_FORK_RESPONSE_SIGNAL, &Action, nullptr);
@@ -2164,10 +2212,18 @@ FGenericPlatformProcess::EWaitAndForkResult FUnixPlatformProcess::WaitAndFork()
 		}
 		else
 		{
-			UE_LOGF(LogFork, Verbose, "[Parent] SignalQueue is empty. Sleeping for %f secs", UnixPlatformProcess::GParentSleepDurationInSec);
+			UE_LOGF(LogFork, Verbose, "[Parent] SignalQueue is empty. Waiting up to %f secs for a signal", UnixPlatformProcess::GParentSleepDurationInSec);
 
-			// No signal to process. Sleep for a bit and do some bookkeeping.
-			FPlatformProcess::Sleep(UnixPlatformProcess::GParentSleepDurationInSec);
+			// No signal to process. Wait for a fork request, a child to exit or any other handled
+			// signal, then do some bookkeeping. The queue is checked again with the signals blocked,
+			// so a request that arrived after the check above still ends the wait at once.
+			sigset_t OldSigMask, WaitSigMask;
+			UnixPlatformProcess::BlockWakeSignals({ WAIT_AND_FORK_QUEUE_SIGNAL, SIGCHLD }, OldSigMask, WaitSigMask);
+			if (WaitAndForkSignalQueue.IsEmpty())
+			{
+				UnixPlatformProcess::WaitForSignal(WaitSigMask, UnixPlatformProcess::GParentSleepDurationInSec);
+			}
+			sigprocmask(SIG_SETMASK, &OldSigMask, nullptr);
 
 			// Trim terminated children
 			for (int32 ChildIdx = AllChildren.Num() - 1; ChildIdx >= 0; --ChildIdx)
