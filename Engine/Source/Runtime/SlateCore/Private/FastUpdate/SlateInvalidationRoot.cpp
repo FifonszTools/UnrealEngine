@@ -1345,6 +1345,12 @@ bool FSlateInvalidationRoot::ProcessInvalidation()
 				; Iterator.Advance())
 			{
 				FSlateInvalidationWidgetList::InvalidationWidgetType& InvalidationWidget = (*FastWidgetPathList)[Iterator.GetCurrentIndex()];
+				// Post update does nothing for a hidden widget with nothing pending.
+				if (!InvalidationWidget.Visibility.IsVisible() && !InvalidationWidget.bIsVolatilePrepass
+					&& InvalidationWidget.CurrentInvalidateReason == EInvalidateWidgetReason::None && !InvalidationWidget.bNeedsPostVisibilityUpdate)
+				{
+					continue;
+				}
 				WidgetsNeedingPostUpdate->HeapPushUnique(InvalidationWidget);
 				if (InvalidationWidget.bIsVolatilePrepass)
 				{
