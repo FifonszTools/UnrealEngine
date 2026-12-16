@@ -65,6 +65,12 @@ public:
 	void GetEvents(TArray<EMediaEvent>& OutEvents);
 
 	/**
+	 * Drops the deferred events, including a pending end of playback, so that a session reused for new media does not
+	 * report those of the previous media. Safe to call while another thread gets the events.
+	 */
+	void DiscardEvents();
+
+	/**
 	 * Set which tracks object is being used by the player.
 	 *
 	 * @param InTracks Tracks object.

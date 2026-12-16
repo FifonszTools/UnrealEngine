@@ -255,6 +255,7 @@ bool FWmfMediaPlayer::InitializePlayer(const TSharedPtr<FArchive, ESPMode::Threa
 	const auto Settings = GetDefault<UWmfMediaSettings>();
 	check(Settings != nullptr);
 
+	Session->DiscardEvents();
 	if (!Session->Initialize(Settings->LowLatency))
 	{
 		return false;

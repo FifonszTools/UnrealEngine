@@ -87,6 +87,8 @@ FWmfMediaSession::~FWmfMediaSession()
 
 void FWmfMediaSession::GetEvents(TArray<EMediaEvent>& OutEvents)
 {
+	FScopeLock Lock(&CriticalSection);
+
 	// Are we waiting for the end (of non-looping playback)?
 	if (bIsWaitingForEnd)
 	{
@@ -135,6 +137,14 @@ void FWmfMediaSession::GetEvents(TArray<EMediaEvent>& OutEvents)
 	{
 		OutEvents.Add(Event);
 	}
+}
+
+
+void FWmfMediaSession::DiscardEvents()
+{
+	FScopeLock Lock(&CriticalSection);
+	bIsWaitingForEnd = false;
+	DeferredEvents.Empty();
 }
 
 
@@ -1818,7 +1828,7 @@ void FWmfMediaSession::HandleSessionTopologyStatus(HRESULT EventStatus, IMFMedia
 	{
 		if (SessionState == EMediaState::Preparing)
 		{
-			UE_LOGF(LogWmfMedia, Error, "An error occured when preparing the topology");
+			UE_LOGF(LogWmfMedia, Error, "An error occurred when preparing the topology");
 
 			// an error occurred in the topology
 			SessionState = EMediaState::Error;
