@@ -7,6 +7,7 @@
 import { ContextualLogger } from '../common/logger'
 import { VersionReader } from '../common/version'
 import { Branch, ChangeInfo, MergeAction } from './branch-interfaces'
+import { parseIncognitoStripLines } from './bot-process-args'
 import { BranchDefs } from './branchdefs'
 import { BranchGraph } from './branchgraph'
 import { addBranchGraph, BotName, Graph, makeTargetName } from './graph'
@@ -44,7 +45,7 @@ function action(fields: Partial<MergeAction>): MergeAction {
 }
 
 const EDGE: MergeDescriptionEdge = {graphBotName: 'PROJ', botAliases: ['projalias'], srcName: 'Main', dstName: 'Dev',
-	incognitoMode: false, isTerminal: false}
+	incognitoMode: false, incognitoStripLines: [], isTerminal: false}
 
 const PROJ_BOT = {
 	aliases: ['projalias'],
@@ -233,7 +234,59 @@ export async function runTests(parentLogger: ContextualLogger) {
 		const source = {name: 'Main', config: {streamName: 'Main-Stream'}, parent: {botname: 'PROJ', config: {aliases: ['pa']}}} as any
 		const target = {name: 'Dev', config: {}} as any
 		assertEq(mergeDescriptionEdge(source, target, {incognitoMode: true, terminal: true} as any),
-			{graphBotName: 'PROJ', botAliases: ['pa'], srcName: 'Main-Stream', dstName: 'Dev', incognitoMode: true, isTerminal: true}, 'edge')
+			{graphBotName: 'PROJ', botAliases: ['pa'], srcName: 'Main-Stream', dstName: 'Dev', incognitoMode: true, incognitoStripLines: [], isTerminal: true}, 'edge')
+	})
+
+	await check('incognito drops description lines matching the strip patterns, case-insensitively', () => {
+		const info = changeInfo({description: 'Fix\n#InternalTag\nkeep #other\n  #secret-x note\n#jira UE-1'})
+		const edge = {...EDGE, incognitoMode: true, incognitoStripLines: ['^#internaltag$', '#SECRET-\\w+']}
+		assertEq(buildMergeDescription(info, action({}), edge, '').split('\n\n')[0],
+			'Fix\nkeep #other\n#jira UE-1', 'stripped')
+	})
+
+	await check('strip patterns do nothing on an edge that is not incognito', () => {
+		const info = changeInfo({description: 'Fix\n#internaltag'})
+		assertEq(buildMergeDescription(info, action({}), {...EDGE, incognitoStripLines: ['#internaltag']}, '').split('\n\n')[0],
+			'Fix\n#internaltag', 'kept')
+	})
+
+	await check('the edge strips with the service-wide patterns, the source node\'s and its own', () => {
+		const source = {name: 'Main', config: {incognitoStripLines: ['a']}, parent: {botname: 'PROJ', config: {aliases: []}}} as any
+		const target = {name: 'Dev', config: {}} as any
+		const savedArgs = (RoboArgs as any)._args
+		try {
+			(RoboArgs as any)._args = {...(savedArgs || {}), incognitoStripLines: ['env']}
+			assertEq(mergeDescriptionEdge(source, target, {incognitoMode: true, incognitoStripLines: ['b']} as any).incognitoStripLines,
+				['env', 'a', 'b'], 'patterns')
+		}
+		finally {
+			(RoboArgs as any)._args = savedArgs
+		}
+	})
+
+	await check('the service-wide strip list is a JSON list of valid regexes', () => {
+		assertEq(parseIncognitoStripLines('["#a", "^#b\\\\s"]'), ['#a', '^#b\\s'], 'parsed')
+		assertEq(parseIncognitoStripLines(' '), [], 'empty')
+		for (const bad of ['#a', '"#a"', '[1]', '["("]']) {
+			let message = ''
+			try {
+				parseIncognitoStripLines(bad)
+			}
+			catch (err) {
+				message = (err as Error).message
+			}
+			assert(message.includes('ROBO_INCOGNITO_STRIP_LINES'), `rejects ${bad} naming the setting`, [message])
+		}
+	})
+
+	await check('a branchmap with a bad strip pattern does not validate', async () => {
+		const bad = async (config: object) => (await BranchDefs.parseAndValidate(logger, JSON.stringify(config))).validationErrors
+			.filter(err => err.includes('incognitoStripLines'))
+		const nodes = (extra: object) => [{name: 'Main', rootPath: '//Proj/Main/...', flowsTo: ['Dev'], ...extra}, {name: 'Dev', rootPath: '//Proj/Dev/...'}]
+		assertEq((await bad({branches: nodes({incognitoStripLines: ['#ok', '(']})})).length, 1, 'node bad regex')
+		assertEq((await bad({branches: nodes({incognitoStripLines: [7]})})).length, 1, 'node not strings')
+		assertEq((await bad({branches: nodes({}), edges: [{from: 'Main', to: 'Dev', incognitoStripLines: ['[']}]})).length, 1, 'edge bad regex')
+		assertEq((await bad({branches: nodes({incognitoStripLines: ['#ok']}), edges: [{from: 'Main', to: 'Dev', incognitoStripLines: ['x+']}]})).length, 0, 'valid')
 	})
 
 	// ---------------- waiting reasons ----------------
