@@ -67,37 +67,42 @@ void FTSTicker::Tick(float DeltaTime)
 	const uint64 CurrentThreadId = ((uint64)FPlatformTLS::GetCurrentThreadId()) << 32; // already prepared to be used in `FElement::State`
 
 	// take in all new elements
-	auto PumpAddedElementsQueue = [this]() {
+	auto PumpAddedElementsQueue = [this](TArray<FElementPtr>& OutElements) {
 		while (TOptional<FElementPtr> AddedElement = AddedElements.Dequeue())
 		{
 			uint64 State = AddedElement.GetValue()->State.load(std::memory_order_relaxed);
 			checkf(GetThreadId(State) == 0, TEXT("Invalid state %" UINT64_FMT), State);
 			if (State == FElement::DefaultState)
 			{
-				Elements.Add(MoveTemp(AddedElement.GetValue()));
+				OutElements.Add(MoveTemp(AddedElement.GetValue()));
 			}
 		}
 	};
 
-	PumpAddedElementsQueue();
+	PumpAddedElementsQueue(Elements);
+
+	// We can do a relaxed read/store since only the game thread will call the tick function.
+	// Advance the time before the early return: a nested call (see below) can find `Elements` empty while the outer call holds
+	// the registered elements, and their timers must still get the elapsed time
+	CurrentTime.store(CurrentTime.load(std::memory_order_relaxed) + DeltaTime, std::memory_order_relaxed);
 
 	if (!Elements.Num())
 	{
 		return;
 	}
 
-	// We can do a relaxed read/store since only the game thread will call the tick function.
-	CurrentTime.store(CurrentTime.load(std::memory_order_relaxed) + DeltaTime, std::memory_order_relaxed);
-
+	// A delegate can tick this ticker again (e.g. a blocking wait that ticks the core ticker). Move the elements out of `Elements`,
+	// so that a nested call ticks only the elements added after this point and doesn't touch the elements that this call holds
+	TArray<FElementPtr> TickingElements = MoveTemp(Elements);
 	TArray<FElementPtr> TickedElements;
 	int32 ElementIdx = 0;
 	// ticking delegates can add more tickers that must be executed in the same tick call to be backward compatible with the old
 	// implementation. keep transfering new tickers to the main list and executing them
 	do
 	{
-		for (; ElementIdx < Elements.Num(); ++ElementIdx)
+		for (; ElementIdx < TickingElements.Num(); ++ElementIdx)
 		{
-			FElementPtr& Element = Elements[ElementIdx];
+			FElementPtr& Element = TickingElements[ElementIdx];
 			if (Element->FireTime > CurrentTime.load(std::memory_order_relaxed))
 			{
 				if (Element->State.load(std::memory_order_relaxed) != FElement::RemovedState)
@@ -139,11 +144,18 @@ void FTSTicker::Tick(float DeltaTime)
 		}
 
 		// See if there were new elements added while ticking. If so, tick them this frame as well
-		PumpAddedElementsQueue();
-	} while (ElementIdx < Elements.Num());
+		PumpAddedElementsQueue(TickingElements);
+	} while (ElementIdx < TickingElements.Num());
 
-	Elements.Reset();
-	Exchange(TickedElements, Elements);
+	// `Elements` is empty unless a nested call kept its elements there
+	if (Elements.IsEmpty())
+	{
+		Elements = MoveTemp(TickedElements);
+	}
+	else
+	{
+		Elements.Append(MoveTemp(TickedElements));
+	}
 }
 
 void FTSTicker::Reset()

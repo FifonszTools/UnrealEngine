@@ -245,6 +245,81 @@ TEST_CASE_NAMED(FTSTickerTest,"System::Core::Containers::TSTicker::Base", "[Appl
 
 }
 
+TEST_CASE_NAMED(FTSTickerNestedTickTest, "System::Core::Containers::TSTicker::NestedTick", "[ApplicationContextMask][EngineFilter]")
+{
+	// a delegate ticks its own ticker again, for example a blocking wait that ticks the core ticker (used to be an assert).
+	// The nested call ticks only the delegates that the outer call does not hold, and all the delegates stay registered.
+	FTSTicker Ticker;
+
+	uint32 NumBeforeExecuted = 0;
+	uint32 NumNestingExecuted = 0;
+	uint32 NumAfterExecuted = 0;
+	uint32 NumAddedExecuted = 0;
+
+	FTSTicker::FDelegateHandle BeforeHandle = Ticker.AddTicker(UE_SOURCE_LOCATION, 0.0f, [&NumBeforeExecuted](float) { ++NumBeforeExecuted; return true; });
+	FTSTicker::FDelegateHandle NestingHandle = Ticker.AddTicker(UE_SOURCE_LOCATION, 0.0f,
+		[&Ticker, &NumNestingExecuted, &NumAddedExecuted](float)
+		{
+			if (NumNestingExecuted++ == 0)
+			{
+				// a delegate added during the outer call is ticked by the nested calls
+				Ticker.AddTicker(UE_SOURCE_LOCATION, 0.0f, [&NumAddedExecuted](float) { ++NumAddedExecuted; return true; });
+				Ticker.Tick(0.0f);
+				check(NumAddedExecuted == 1);
+				Ticker.Tick(0.0f);
+				check(NumAddedExecuted == 2);
+			}
+			return true;
+		}
+	);
+	FTSTicker::FDelegateHandle AfterHandle = Ticker.AddTicker(UE_SOURCE_LOCATION, 0.0f, [&NumAfterExecuted](float) { ++NumAfterExecuted; return true; });
+
+	Ticker.Tick(0.0f);
+	check(NumBeforeExecuted == 1);
+	check(NumNestingExecuted == 1);
+	check(NumAfterExecuted == 1);
+	check(NumAddedExecuted == 2);
+
+	Ticker.Tick(0.0f);
+	check(NumBeforeExecuted == 2);
+	check(NumNestingExecuted == 2);
+	check(NumAfterExecuted == 2);
+	check(NumAddedExecuted == 3);
+
+	FTSTicker::RemoveTicker(BeforeHandle);
+	FTSTicker::RemoveTicker(NestingHandle);
+	FTSTicker::RemoveTicker(AfterHandle);
+
+	// a nested call that has no delegates of its own still adds its delta time, so the delegates that the outer call holds get it
+	{
+		FTSTicker TimeTicker;
+		uint32 NumDelayedExecuted = 0;
+		bool bNestedTicked = false;
+
+		FTSTicker::FDelegateHandle DelayedHandle = TimeTicker.AddTicker(UE_SOURCE_LOCATION, 10.0f, [&NumDelayedExecuted](float) { ++NumDelayedExecuted; return true; });
+		FTSTicker::FDelegateHandle NestingTimeHandle = TimeTicker.AddTicker(UE_SOURCE_LOCATION, 0.0f,
+			[&TimeTicker, &bNestedTicked](float)
+			{
+				if (!bNestedTicked)
+				{
+					bNestedTicked = true;
+					TimeTicker.Tick(11.0f);
+				}
+				return true;
+			}
+		);
+
+		TimeTicker.Tick(0.0f);
+		check(NumDelayedExecuted == 0);
+
+		TimeTicker.Tick(0.0f);
+		check(NumDelayedExecuted == 1);
+
+		FTSTicker::RemoveTicker(DelayedHandle);
+		FTSTicker::RemoveTicker(NestingTimeHandle);
+	}
+}
+
 TEST_CASE_NAMED(ExecuteOnGameThreadTest, "System::Core::Containers::TSTicker::ExecuteOnGameThreadTest", "[ApplicationContextMask][EngineFilter]")
 {
 	{
