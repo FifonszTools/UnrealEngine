@@ -3714,13 +3714,17 @@ bool FPerforceGetChangedFilesWorker::Execute(FPerforceSourceControlCommand& InCo
 		}
 
 		FP4RecordSet Records;
-		InCommand.bCommandSuccessful = Connection.RunCommand(TEXT("fstat"), Parameters, Records, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped);
+		const bool bRanCommand = Connection.RunCommand(TEXT("fstat"), Parameters, Records, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped);
+		const bool bHadErrors = !InCommand.ResultInfo.ErrorMessages.IsEmpty();
 
-		// Paths that have no revisions within the range are reported as errors
+		// Paths that have no revisions within the range are reported as errors: nothing changed there
 		RemoveRedundantErrors(InCommand, TEXT(" - no such file(s)."), false);
+		RemoveRedundantErrors(InCommand, TEXT(" - no revision(s) above those at that changelist number."), false);
+		RemoveRedundantErrors(InCommand, TEXT(" - no file(s) at that changelist number."), false);
 
-		// RunCommand succeeds as soon as any record is returned, so any remaining error means that the list may be incomplete
-		InCommand.bCommandSuccessful &= !InCommand.HasBlockingErrors();
+		// RunCommand fails when no record is returned, which here means that no path changed (only the errors above were reported),
+		// and succeeds as soon as any record is returned, so any remaining error means that the list may be incomplete
+		InCommand.bCommandSuccessful = (bRanCommand || bHadErrors) && !InCommand.HasBlockingErrors();
 
 		if (InCommand.bCommandSuccessful)
 		{
