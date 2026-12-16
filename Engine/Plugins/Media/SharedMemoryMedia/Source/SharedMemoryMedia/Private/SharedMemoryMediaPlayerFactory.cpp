@@ -57,7 +57,7 @@ int32 FSharedMemoryMediaPlayerFactory::GetPlayabilityConfidenceScore(const FStri
 
 TSharedPtr<IMediaPlayer, ESPMode::ThreadSafe> FSharedMemoryMediaPlayerFactory::CreatePlayer(IMediaEventSink& EventSink)
 {
-	return MakeShared<FSharedMemoryMediaPlayer>();
+	return MakeShared<FSharedMemoryMediaPlayer>(EventSink);
 }
 
 FText FSharedMemoryMediaPlayerFactory::GetDisplayName() const

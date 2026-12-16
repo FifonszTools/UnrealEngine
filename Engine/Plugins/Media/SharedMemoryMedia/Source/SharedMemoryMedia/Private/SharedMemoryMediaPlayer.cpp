@@ -3,10 +3,13 @@
 
 #include "SharedMemoryMediaPlayer.h"
 
+#include "CoreGlobals.h"
 #include "Engine/Texture2D.h"
 #include "Engine/TextureRenderTarget2D.h"
+#include "HAL/PlatformTime.h"
 #include "IMediaEventSink.h"
 #include "IMediaTextureSampleConverter.h"
+#include "MediaErrorInfo.h"
 #include "Misc/Timespan.h"
 #include "Tasks/Task.h"
 #include "UObject/Package.h"
@@ -92,8 +95,9 @@ static FAutoConsoleVariableRef CVarDisplayClusterSharedMemoryLatency(
 
 
 
-FSharedMemoryMediaPlayer::FSharedMemoryMediaPlayer()
+FSharedMemoryMediaPlayer::FSharedMemoryMediaPlayer(IMediaEventSink& InEventSink)
 	: Super()
+	, EventSink(InEventSink)
 {
 	Samples = new FSharedMemoryMediaSamples();
 
@@ -125,8 +129,10 @@ bool FSharedMemoryMediaPlayer::Open(const FString& Url, const IMediaOptions* Opt
 		{
 			UE_LOGF(LogSharedMemoryMedia, Error, "Unfortunately, SharedMemoryMedia doesn't support the current RHI type '%ls'",
 				*FSharedMemoryMediaPlatformFactory::GetRhiTypeString(RhiInterfaceType));
+			EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, FString::Printf(TEXT("SharedMemoryMedia doesn't support the current RHI type '%s'."),
+				*FSharedMemoryMediaPlatformFactory::GetRhiTypeString(RhiInterfaceType))));
 			Close();
-			return true;
+			return false;
 		}
 	}
 
@@ -141,8 +147,10 @@ bool FSharedMemoryMediaPlayer::Open(const FString& Url, const IMediaOptions* Opt
 		if (!UniqueName.Len())
 		{
 			UE_LOGF(LogSharedMemoryMedia, Error, "SharedMemoryMediaSource must have a UniqueName that is not empty, and should match the MediaOutput's UniqueName");
+			EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::InvalidSettings,
+				TEXT("The SharedMemoryMediaSource UniqueName is empty; it must match the media output's UniqueName.")));
 			Close();
-			return true;
+			return false;
 		}
 	}
 
@@ -166,8 +174,17 @@ bool FSharedMemoryMediaPlayer::Open(const FString& Url, const IMediaOptions* Opt
 		}
 	}
 
+	// With a connection timeout, the open completes when the first frame arrives, and fails if none arrives in time.
+	ConnectionTimeoutSeconds = static_cast<double>(Options->GetMediaOption(SharedMemoryMediaOption::ConnectionTimeoutMilliseconds, int64(0))) / 1000.0;
+	OpenStartSeconds = FPlatformTime::Seconds();
+	bWaitingForFirstFrame = ConnectionTimeoutSeconds > 0.0;
+
 	// Set a playing state.
 	PlayerState = EMediaState::Playing;
+	if (bWaitingForFirstFrame)
+	{
+		EventSink.ReceiveMediaEvent(EMediaEvent::MediaConnecting);
+	}
 
 	return true;
 }
@@ -257,7 +274,7 @@ void FSharedMemoryMediaPlayer::TickFetch(FTimespan DeltaTime, FTimespan Timecode
 	Super::TickFetch(DeltaTime, Timecode);
 
 	// Don't populate anything if we're not playing
-	if (GetState() != EMediaState::Playing)
+	if (PlayerState != EMediaState::Playing)
 	{
 		return;
 	}
@@ -557,6 +574,11 @@ void FSharedMemoryMediaPlayer::TickFetch(FTimespan DeltaTime, FTimespan Timecode
 		// Ticks are "frames" in our player. W/o constraining the sample timing, it would be possible for the
 		// render thread to purge the sample of the next frame, in particular when the game thread stalls.
 		Samples->CurrentSample->Time = FTimespan(GFrameCounter);
+
+		if (bWaitingForFirstFrame.exchange(false))
+		{
+			EventSink.ReceiveMediaEvent(EMediaEvent::MediaOpened);
+		}
 	}
 }
 
@@ -634,7 +656,25 @@ void FSharedMemoryMediaPlayer::TickInput(FTimespan DeltaTime, FTimespan Timecode
 {
 	Super::TickInput(DeltaTime, Timecode);
 
-	// @todo update our state
+	if (PlayerState == EMediaState::Playing && bWaitingForFirstFrame
+		&& FPlatformTime::Seconds() - OpenStartSeconds > ConnectionTimeoutSeconds && bWaitingForFirstFrame.exchange(false))
+	{
+		const FString Message = FString::Printf(
+			TEXT("No frame arrived from the media output within %g s: check that a SharedMemoryMediaOutput with the same UniqueName is capturing."),
+			ConnectionTimeoutSeconds);
+		UE_LOGF(LogSharedMemoryMedia, Warning, "%ls", *Message);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Timeout, Message));
+		PlayerState = EMediaState::Error;
+		EventSink.ReceiveMediaEvent(EMediaEvent::MediaOpenFailed);
+	}
+
+	// The media framework does not close a player whose open failed, so this releases what the open bound. Close flushes
+	// rendering commands, which only the game thread may do; the movie player's loading thread ticks media too.
+	if (IsInGameThread() && PlayerState == EMediaState::Error && !OpenUrl.IsEmpty())
+	{
+		Close();
+		PlayerState = EMediaState::Error;
+	}
 }
 
 bool FSharedMemoryMediaPlayer::GetPlayerFeatureFlag(EFeatureFlag Flag) const

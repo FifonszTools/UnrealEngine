@@ -13,6 +13,7 @@
 #include "UObject/StrongObjectPtr.h"
 
 
+class IMediaEventSink;
 class UTexture2D;
 class UTextureRenderTarget2D;
 class FSharedMemoryMediaPlatform;
@@ -46,7 +47,8 @@ class FSharedMemoryMediaPlayer
 
 public:
 
-	FSharedMemoryMediaPlayer();
+	/** @param InEventSink Receives the player's media events and errors. */
+	explicit FSharedMemoryMediaPlayer(IMediaEventSink& InEventSink);
 
 	virtual ~FSharedMemoryMediaPlayer();
 
@@ -109,12 +111,13 @@ protected:
 
 	virtual EMediaState GetState() const override
 	{
-		return PlayerState;
+		// With a connection timeout, the media is open once the first frame from the media output arrives.
+		return (PlayerState == EMediaState::Playing && bWaitingForFirstFrame) ? EMediaState::Preparing : PlayerState.load();
 	}
 
 	virtual EMediaStatus GetStatus() const override
 	{
-		return EMediaStatus::None;
+		return GetState() == EMediaState::Preparing ? EMediaStatus::Connecting : EMediaStatus::None;
 	}
 
 	virtual TRangeSet<float> GetSupportedRates(EMediaRateThinning Thinning) const override
@@ -347,6 +350,18 @@ protected:
 	} ModeState;
 
 	/** Current state of the player */
-	EMediaState PlayerState = EMediaState::Stopped;
+	std::atomic<EMediaState> PlayerState = EMediaState::Stopped;
+
+	/** Receives the player's media events. */
+	IMediaEventSink& EventSink;
+
+	/** Whether the open waits for the first frame from the media output, which only an open with a connection timeout does. */
+	std::atomic<bool> bWaitingForFirstFrame = false;
+
+	/** Seconds the open waits for the first frame; zero opens without waiting. */
+	double ConnectionTimeoutSeconds = 0.0;
+
+	/** FPlatformTime::Seconds() when the open started. */
+	double OpenStartSeconds = 0.0;
 
 };

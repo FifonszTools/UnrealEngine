@@ -24,6 +24,11 @@ int64 USharedMemoryMediaSource::GetMediaOption(const FName& Key, int64 DefaultVa
 		return int64(Mode);
 	}
 
+	if (Key == SharedMemoryMediaOption::ConnectionTimeoutMilliseconds)
+	{
+		return FMath::CeilToInt64(ConnectionTimeout * 1000.0);
+	}
+
 	return Super::GetMediaOption(Key, DefaultValue);
 }
 
@@ -50,6 +55,11 @@ bool USharedMemoryMediaSource::HasMediaOption(const FName& Key) const
 	}
 
 	if (Key == SharedMemoryMediaOption::Mode)
+	{
+		return true;
+	}
+
+	if (Key == SharedMemoryMediaOption::ConnectionTimeoutMilliseconds)
 	{
 		return true;
 	}

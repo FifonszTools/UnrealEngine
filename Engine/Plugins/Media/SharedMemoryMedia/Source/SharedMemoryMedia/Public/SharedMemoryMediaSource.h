@@ -49,6 +49,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Input")
 	bool bZeroLatency = true;
 
+	/**
+	 * When above zero, the open completes once the player can show frames from the media output, and fails if it cannot
+	 * within this many seconds. Zero opens without waiting for a frame.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Input", meta = (ClampMin = "0", Units = "s"))
+	float ConnectionTimeout = 0.0f;
+
 public:
 
 	//~ Begin UMediaSource interface
