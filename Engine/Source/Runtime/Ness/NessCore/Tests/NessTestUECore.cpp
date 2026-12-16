@@ -2321,6 +2321,79 @@ NESS_TEST_BEGIN_MEMBERS(FMemberlessPairs, FNoState, FNoState)
 NESS_TEST_END_MEMBERS()
 };
 
+// Dense struct whose constructor changes a sparse member from the default instance of its type
+struct FDenseSlot
+{
+	FPointHolder Holder{{0, 0}, 7};
+	bool operator==(const FDenseSlot&) const = default;
+};
+NESS_NAME_STRUCT(Ness::Test, FDenseSlot);
+
+struct FDenseSlotSerializer
+{
+NESS_TEST_BEGIN_MEMBERS(FDenseSlot, FNoState, FNoState)
+	NESS_TEST_MEMBER(Holder)
+NESS_TEST_END_MEMBERS()
+};
+
+struct FDenseSlots
+{
+	TArray<FDenseSlot> Slots;
+	TArray<FDenseSlot> DeltaSlots;
+	bool operator==(const FDenseSlots&) const = default;
+};
+NESS_NAME_STRUCT(Ness::Test, FDenseSlots);
+
+struct FDenseSlotsSerializer
+{
+NESS_TEST_BEGIN_MEMBERS(FDenseSlots, FNoState, FNoState)
+	NESS_TEST_MEMBER(Slots)
+	NESS_TEST_CUSTOM_MEMBER(DeltaSlots, TDefaultRange<FDenseSlot>)
+NESS_TEST_END_MEMBERS()
+
+	static bool Diff(DeltaSlots, const TArray<FDenseSlot>& A, const TArray<FDenseSlot>& B, FDiffScope&)	{ return A != B; }
+	static void Save(DeltaSlots, TOutRange<FDenseSlot> Out, const TArray<FDenseSlot>& In, FSaveScope&)	{ Out.SaveAllDelta(In); }
+	static void Load(DeltaSlots, TArray<FDenseSlot>& Out, TInRange<FDenseSlot> In, FLoadScope&)			{ In.LoadAll(Out); }
+};
+
+struct FDenseSlotMap
+{
+	TMap<int32, FDenseSlot> Map;
+};
+NESS_REFLECT_STRUCT(Ness::Test, FDenseSlotMap, void, Map);
+
+// Sparse struct that can be a set element
+struct FSparseKey
+{
+	int32 Int = 0;
+	bool operator==(const FSparseKey&) const = default;
+	friend uint32 GetTypeHash(FSparseKey Key) { return ::GetTypeHash(Key.Int); }
+};
+NESS_NAME_STRUCT(Ness::Test, FSparseKey);
+
+struct FSparseKeySerializer
+{
+NESS_TEST_BEGIN_MEMBERS(FSparseKey, FNoState, FNoState)
+	NESS_TEST_MEMBER(Int)
+NESS_TEST_END_MEMBERS()
+
+	// Counts the instances that were loaded
+	inline static int32 NumLoaded = 0;
+	static void FinishLoad(FLoadScope&) { ++NumLoaded; }
+};
+
+struct FSparseKeys
+{
+	TSet<FSparseKey> Keys;
+};
+NESS_REFLECT_STRUCT(Ness::Test, FSparseKeys, void, Keys);
+
+struct FSparseKeyMap
+{
+	TMap<FSparseKey, FPointHolder> Map;
+};
+NESS_REFLECT_STRUCT(Ness::Test, FSparseKeyMap, void, Map);
+
 // Only has a super, i.e. zero named members
 struct FSuperOnly : FSparseBase
 {
@@ -2712,6 +2785,99 @@ TEST_CASE_NAMED(FNessMemberwiseTest, "System::Core::Serialization::Ness::Memberw
 				const int32 NumHoldersBefore = FPointHolderSerializer::NumLoaded;
 				CHECK(Batch.Load<FMemberlessPairs>() == MakePairs());
 				CHECK(FPointHolderSerializer::NumLoaded - NumHoldersBefore == 1);
+			});
+	}
+
+	// A dense range item or map value is saved from the default instance of its type, like a sparse one
+	SECTION("MemberwiseDenseItems")
+	{
+		TScopedMemberwiseBinding<TDenseMemberwiseBinding<FDensePointSerializer>> Point;
+		TScopedMemberwiseBinding<TSparseMemberwiseBinding<FPointHolderSerializer>> Holder;
+		TScopedMemberwiseBinding<TSparseMemberwiseBinding<FDenseSlotsSerializer>> Slots;
+
+		TOptional<TDenseMemberwiseBinding<FDenseSlotSerializer>> Slot;
+		const FBindId SlotId = BindMemberwise<TDenseMemberwiseBinding<FDenseSlotSerializer>, FDefaultRuntime, true>(Slot);
+		ON_SCOPE_EXIT
+		{
+			FDefaultRuntime::EditDefaults()->Drop(SlotId);
+			GCustoms.DropStruct(SlotId);
+		};
+		TScopedDefaultStructBinding<TPair<int32, FDenseSlot>> Pair;
+		TScopedDefaultStructBinding<FDenseSlotMap> Map;
+
+		static const auto MakeSlots = []()
+		{
+			// The holder of the first slot equals the default instance of its type but not the holder of a new slot
+			TArray<FDenseSlot> Slots = {FDenseSlot{FPointHolder{}}, FDenseSlot{}, FDenseSlot{{{3, 4}, 5}}};
+			return FDenseSlots{Slots, Slots};
+		};
+
+		Run([](FBatchSaver& Batch)
+			{
+				Batch.Defaults = FDefaultRuntime::GetDefaults();
+				Batch.Save(MakeSlots());
+				Batch.Save(FDenseSlotMap{{{1, MakeSlots().Slots[0]}}});
+			},
+			[](FBatchLoader& Batch)
+			{
+				CHECK(Batch.Load<FDenseSlots>() == MakeSlots());
+				CHECK(Batch.Load<FDenseSlotMap>().Map.FindRef(1) == MakeSlots().Slots[0]);
+			});
+	}
+
+	// Set elements and removed keys are never delta-saved
+	SECTION("TSetDeltaSparseKeys")
+	{
+		TScopedMemberwiseBinding<TSparseMemberwiseBinding<FSparseKeySerializer>> Key;
+		TScopedDefaultStructBinding<FSparseKeys> Keys;
+
+		Run([](FBatchSaver& Batch)
+			{
+				Batch.Defaults = FDefaultRuntime::GetDefaults();
+				Batch.Save(FSparseKeys{{FSparseKey{}, FSparseKey{5}}});
+				CHECK(Batch.SaveDelta(FSparseKeys{{FSparseKey{5}}}, FSparseKeys{{FSparseKey{}, FSparseKey{5}}}));
+			},
+			[](FBatchLoader& Batch)
+			{
+				const int32 NumBefore = FSparseKeySerializer::NumLoaded;
+				CHECK(Equals<ECompare::Content>(Batch.Load<FSparseKeys>().Keys, TSet<FSparseKey>{FSparseKey{}, FSparseKey{5}}));
+				CHECK(FSparseKeySerializer::NumLoaded - NumBefore == 2);
+
+				// Removes the key that equals the default instance
+				CHECK(Equals<ECompare::Content>(Batch.Load(FSparseKeys{{FSparseKey{}, FSparseKey{5}}}).Keys, TSet<FSparseKey>{FSparseKey{5}}));
+				CHECK(FSparseKeySerializer::NumLoaded - NumBefore == 3);
+			});
+	}
+
+	// Map keys are never delta-saved, values are saved from the default instance of their type
+	SECTION("TMapDeltaSparseKeys")
+	{
+		TScopedMemberwiseBinding<TDenseMemberwiseBinding<FDensePointSerializer>> Point;
+		TScopedMemberwiseBinding<TSparseMemberwiseBinding<FPointHolderSerializer>> Holder;
+		TScopedMemberwiseBinding<TSparseMemberwiseBinding<FSparseKeySerializer>> Key;
+		TScopedDefaultStructBinding<TPair<FSparseKey, FPointHolder>> Pair;
+		TScopedDefaultStructBinding<FSparseKeyMap> Map;
+
+		Run([](FBatchSaver& Batch)
+			{
+				// The first key and its value equal the default instances of their types
+				Batch.Defaults = FDefaultRuntime::GetDefaults();
+				Batch.Save(FSparseKeyMap{{{FSparseKey{}, FPointHolder{}}, {FSparseKey{5}, FPointHolder{{3, 4}, 5}}}});
+				CHECK(Batch.SaveDelta(FSparseKeyMap{{{FSparseKey{}, FPointHolder{}}, {FSparseKey{5}, FPointHolder{}}}}, FSparseKeyMap{{{FSparseKey{5}, FPointHolder{}}}}));
+			},
+			[](FBatchLoader& Batch)
+			{
+				const int32 NumKeysBefore = FSparseKeySerializer::NumLoaded;
+				const int32 NumValuesBefore = FPointHolderSerializer::NumLoaded;
+				using FMap = TMap<FSparseKey, FPointHolder>;
+				CHECK(Batch.Load<FSparseKeyMap>().Map.OrderIndependentCompareEqual(FMap{{FSparseKey{}, FPointHolder{}}, {FSparseKey{5}, FPointHolder{{3, 4}, 5}}}));
+				CHECK(FSparseKeySerializer::NumLoaded - NumKeysBefore == 2);
+				CHECK(FPointHolderSerializer::NumLoaded - NumValuesBefore == 1);
+
+				// Inserts the pair whose key and value equal the default instances
+				CHECK(Batch.Load(FSparseKeyMap{{{FSparseKey{5}, FPointHolder{}}}}).Map.OrderIndependentCompareEqual(FMap{{FSparseKey{}, FPointHolder{}}, {FSparseKey{5}, FPointHolder{}}}));
+				CHECK(FSparseKeySerializer::NumLoaded - NumKeysBefore == 3);
+				CHECK(FPointHolderSerializer::NumLoaded - NumValuesBefore == 1);
 			});
 	}
 

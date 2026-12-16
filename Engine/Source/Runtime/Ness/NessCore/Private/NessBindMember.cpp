@@ -65,8 +65,8 @@ FOutStructItems FOutRangeBase::NewStructItems(uint64 NumItems, bool bDelta, cons
 		const FSaveContext& Ctx = Ref.Ctx;
 		Out.Binding = Ctx.GetStruct(Ref.Id, /* out */ Out.Declaration);
 
-		// Mirrors SaveStructRange() in NessSave.cpp, only sparse structs are delta-saved
-		if (bDelta && Out.Declaration->Occupancy == EMemberPresence::AllowSparse)
+		// Mirrors SaveStructRange() in NessSave.cpp
+		if (bDelta)
 		{
 			Out.Default = Default ? Default : (Ctx.Defaults ? Ctx.Defaults->Find(Ref.Id) : nullptr);
 		}

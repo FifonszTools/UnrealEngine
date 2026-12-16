@@ -16,6 +16,8 @@ struct FSaveContext : FBindContext
 {
 	FScratchAllocator&			Scratch;
 	IDefaultStructs*			Defaults = nullptr;
+
+	FSaveContext				WithoutDefaults() const { return {*this, Scratch}; }
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////

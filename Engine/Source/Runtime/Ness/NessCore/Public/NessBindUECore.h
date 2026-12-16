@@ -713,21 +713,25 @@ struct TBaseDeltaBinding : ICustomBinding, FBaseDeltaBinding
 	}
 
 	// @param HasElem checks if a set or map contains an identical element
-	template<typename HasElemType>
-	inline void SaveDelta(FMemberBuilder& Dst, const SetType& Src, const SetType* Default, const FSaveContext& Ctx, const TMemberSerializer<KeyType>& Keys, HasElemType&& HasElem) const
+	template<class ElemSerializerType, typename HasElemType>
+	inline void SaveDelta(FMemberBuilder& Dst, const SetType& Src, const SetType* Default, const FSaveContext& Ctx, const ElemSerializerType& ElemSerializer, const TMemberSerializer<KeyType>& Keys, HasElemType&& HasElem) const
 	{
+		// Keys and set elements are never delta-saved
+		const FSaveContext NoDefaults = Ctx.WithoutDefaults();
+		const FSaveContext& ElemCtx = bIsSet ? NoDefaults : Ctx;
+
 		if (!Default)
 		{
-			Dst.AddRange(AssignId(), SaveAll<ElemType>(Src, Elems, Ctx));
+			Dst.AddRange(AssignId(), SaveAll(Src, ElemSerializer, ElemCtx));
 		}
 		else if (Default->IsEmpty())
 		{
 			checkf(!Src.IsEmpty(), TEXT("SaveDelta call with default implies a diff, but both were empty"));
-			Dst.AddRange(InsertId(), SaveAll<ElemType>(Src, Elems, Ctx));
+			Dst.AddRange(InsertId(), SaveAll(Src, ElemSerializer, ElemCtx));
 		}
 		else if (Src.IsEmpty())
 		{
-			Dst.AddRange(RemoveId(), SaveAll<KeyType>(*Default, Keys, Ctx));
+			Dst.AddRange(RemoveId(), SaveAll(*Default, Keys, NoDefaults));
 		}
 		else // Neither are empty
 		{
@@ -738,7 +742,7 @@ struct TBaseDeltaBinding : ICustomBinding, FBaseDeltaBinding
 			}
 			if (RemoveSubset.Find(true) != INDEX_NONE)
 			{
-				Dst.AddRange(RemoveId(), SaveSome<KeyType>(*Default, RemoveSubset, Keys, Ctx));
+				Dst.AddRange(RemoveId(), SaveSome(*Default, RemoveSubset, Keys, NoDefaults));
 			}
 
 			TBitArray<> InsertSubset(false, Src.GetMaxIndex());
@@ -748,39 +752,39 @@ struct TBaseDeltaBinding : ICustomBinding, FBaseDeltaBinding
 			}
 			if (InsertSubset.Find(true) != INDEX_NONE)
 			{
-				Dst.AddRange(InsertId(), SaveSome<ElemType>(Src, InsertSubset, Elems, Ctx));
+				Dst.AddRange(InsertId(), SaveSome(Src, InsertSubset, ElemSerializer, ElemCtx));
 			}
 			
 			checkf(!Dst.IsEmpty(), TEXT("SaveDelta call with default implies a diff, but found nothing to remove or insert"));
 		}
 	}
 
-	template<typename ItemType>
-	FTypedRange SaveAll(const SetType& Set, const TMemberSerializer<ItemType>& Schema, const FSaveContext& Ctx) const
+	template<class SerializerType>
+	FTypedRange SaveAll(const SetType& Set, const SerializerType& Schema, const FSaveContext& Ctx) const
 	{
 		if (Set.IsEmpty())
 		{
 			return { Schema.MakeRangeType(MaxSize), nullptr };
 		}
 
-		TRangeSaver<ItemType> Items(Ctx, static_cast<uint64>(Set.Num()), Schema);
+		TRangeSaver<SerializerType> Items(Ctx, static_cast<uint64>(Set.Num()), Schema);
 		for (const ElemType& Elem : Set)
 		{
-			Items.AddItem(Get<ItemType>(Elem));
+			Items.AddItem(Get<typename SerializerType::ItemType>(Elem));
 		}
 		return Items.Finalize(MaxSize);
 	}
 	
-	template<typename ItemType>
-	FTypedRange SaveSome(const SetType& Set, const TBitArray<>& Subset, const TMemberSerializer<ItemType>& Schema, const FSaveContext& Ctx) const
+	template<class SerializerType>
+	FTypedRange SaveSome(const SetType& Set, const TBitArray<>& Subset, const SerializerType& Schema, const FSaveContext& Ctx) const
 	{
-		TRangeSaver<ItemType> Items(Ctx, Subset.CountSetBits(), Schema);
+		TRangeSaver<SerializerType> Items(Ctx, Subset.CountSetBits(), Schema);
 		for (int32 Idx = 0, Max = Set.GetMaxIndex(); Idx < Max; ++Idx)
 		{
 			if (Subset[Idx])
 			{
 				const ElemType& Elem = Set.Get(FSetElementId::FromInteger(Idx));
-				Items.AddItem(Get<ItemType>(Elem));
+				Items.AddItem(Get<typename SerializerType::ItemType>(Elem));
 			}
 		}
 		return Items.Finalize(MaxSize);
@@ -952,7 +956,7 @@ struct TSetDeltaBinding : TBaseDeltaBinding<TSet<T, KeyFuncs, SetAllocator>, T>
 
 	inline void Save(FMemberBuilder& Dst, const SetType& Src, const SetType* Default, const FSaveContext& Ctx) const
 	{
-		Super::SaveDelta(Dst, Src, Default, Ctx, /* Keys */ Super::Elems, HasElem);
+		Super::SaveDelta(Dst, Src, Default, Ctx, Super::Elems, /* Keys */ Super::Elems, HasElem);
 	}
 
 	inline void Load(SetType& Dst, FStructLoadView Src, ECustomLoadMethod Method) const
@@ -978,13 +982,17 @@ struct TMapDeltaBinding : TBaseDeltaBinding<TMap<K, V, SetAllocator, KeyFuncs>, 
 	using Super = TBaseDeltaBinding<MapType, K>;
 	
 	const TMemberSerializer<K> Keys;
-	const TMemberSerializer<V> Values; // Only diffs values, they are saved and loaded as part of pairs
+	const TMemberSerializer<V> Values;
+	const FMemberId PairIds[2];
+	const FPredeclaration PairDeclaration;
 
 	template<class Ids>
 	TMapDeltaBinding(TCustomSpecifier<Ids, 3>& Spec)
 	: Super(Spec)
 	, Keys(Spec, {FBaseDeltaBinding::RemoveId()})
 	, Values(Spec, {})
+	, PairIds{Ids::IndexMember("Key"), Ids::IndexMember("Value")}
+	, PairDeclaration(PredeclarePair(Spec.Predeclarations))
 	{
 		// Assign and Insert pairs, Remove keys
 		Spec.Members[(uint32)FBaseDeltaBinding::EOp::Assign] = FMemberSpec(Super::MaxSize, Super::Elems.SpecMember());
@@ -992,10 +1000,57 @@ struct TMapDeltaBinding : TBaseDeltaBinding<TMap<K, V, SetAllocator, KeyFuncs>, 
 		Spec.Members[(uint32)FBaseDeltaBinding::EOp::Insert] = FMemberSpec(Super::MaxSize, Super::Elems.SpecMember());
 	}
 		
+	FPredeclaration PredeclarePair(FPredeclarations& Predeclarations) const
+	{
+		const FMemberSpec Types[] = {Keys.SpecMember(), Values.SpecMember()};
+		return FPredeclaration(Predeclarations, {Super::Elems.DeclId, NoId, 0, EMemberPresence::RequireAll, PairIds, Types});
+	}
+
 	inline void Save(FMemberBuilder& Dst, const MapType& Src, const MapType* Default, const FSaveContext& Ctx) const
 	{
-		Super::SaveDelta(Dst, Src, Default, Ctx, Keys, HasPair(Ctx));
+		Super::SaveDelta(Dst, Src, Default, Ctx, FPairSerializer(*this, Ctx), Keys, HasPair(Ctx));
 	}
+
+	// Saves pairs like FMapPropertyBinding, only values are delta-saved
+	struct FPairSerializer
+	{
+		using ItemType = TPair<K, V>;
+		using BuiltItemType = FBuiltStruct*;
+		static constexpr bool bStructValues = TMemberSerializer<V>::Kind == EMemberKind::Struct;
+
+		const TMapDeltaBinding&				Map;
+		const FSaveContext					NoDefaults;
+		mutable TOptional<const void*>		ValueDefault;
+
+		FPairSerializer(const TMapDeltaBinding& InMap, const FSaveContext& Ctx)
+		: Map(InMap)
+		, NoDefaults(Ctx.WithoutDefaults())
+		{}
+
+		FDeepMemberType MakeRangeType(ESizeType Max) const
+		{
+			return Map.Elems.MakeRangeType(Max);
+		}
+
+		FBuiltStruct* SaveItem(const TPair<K, V>& Pair, const FSaveContext& Ctx) const
+		{
+			FMemberBuilder Out;
+			Out.Add(Map.PairIds[0], Map.Keys.SaveMember(Pair.Key, NoDefaults));
+			if constexpr (bStructValues)
+			{
+				if (!ValueDefault.IsSet())
+				{
+					ValueDefault = Ctx.Defaults ? Ctx.Defaults->Find(Map.Values.BindId) : nullptr;
+				}
+				Out.AddStruct(Map.PairIds[1], Map.Values.BindId, SaveStructDelta(&Pair.Value, FBaseline(ValueDefault.GetValue()), Map.Values.BindId, Ctx));
+			}
+			else
+			{
+				Out.Add(Map.PairIds[1], Map.Values.SaveMember(Pair.Value, Ctx));
+			}
+			return Out.BuildAndReset(Ctx.Scratch, *Map.PairDeclaration, Ctx.GetDebug());
+		}
+	};
 
 	inline void Load(MapType& Dst, FStructLoadView Src, ECustomLoadMethod Method) const
 	{

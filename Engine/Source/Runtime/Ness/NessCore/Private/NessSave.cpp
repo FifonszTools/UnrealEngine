@@ -564,13 +564,10 @@ FBuiltRange* SaveLeafRange(const void* Range, const ILeafRangeBinding& Binding, 
 
 [[nodiscard]] static FBuiltRange* SaveStructRange(const void* Range, const IItemRangeBinding& ItemBinding, const FValidDefaultsContext& Ctx, FBindId Id)
 {
-	if (Ctx.GetDeclaration(Id).Occupancy == EMemberPresence::AllowSparse)
+	if (const void* Struct = Ctx.Defaults->Find(Id))
 	{
-		if (const void* Struct = Ctx.Defaults->Find(Id))
-		{
-			FDefaultStruct Default = { Id, Struct };
-			return SaveNonLeafRange<FInternalStructRangeDeltaSaver>(Range, ItemBinding, Ctx, Default);
-		}
+		FDefaultStruct Default = { Id, Struct };
+		return SaveNonLeafRange<FInternalStructRangeDeltaSaver>(Range, ItemBinding, Ctx, Default);
 	}
 	return SaveNonLeafRange<FInternalStructRangeSaver>(Range, ItemBinding, Ctx, Id);
 }

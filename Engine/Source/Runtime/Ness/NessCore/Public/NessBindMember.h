@@ -203,7 +203,7 @@ struct FOutStructItems : FOutItems
 {
 	const FStructDeclaration*	Declaration = nullptr;	// Null if empty
 	FStructBinding				Binding;				// Null if empty
-	const void*					Default = nullptr;		// Optional default that sparse structs are delta-saved from
+	const void*					Default = nullptr;		// Optional default that structs are delta-saved from
 	bool						bFull = false;			// Whether all members are saved rather than a delta from Default
 
 	[[nodiscard]] UE_API FBuiltStruct* SaveItem(const void* Struct) const;
@@ -310,7 +310,7 @@ struct FOutRangeBase : protected FOutMemberBase
 
 	// Allocate and assign range of Ref.Id structs and resolve how to save them unless it's empty
 	//
-	// @param bDelta	Whether sparse structs are delta-saved from Default rather than saved in full
+	// @param bDelta	Whether structs are delta-saved from Default rather than saved in full
 	// @param Default	Optional override of the context default of Ref.Id
 	UE_API FOutStructItems NewStructItems(uint64 NumItems, bool bDelta, const void* Default = nullptr) const;
 };

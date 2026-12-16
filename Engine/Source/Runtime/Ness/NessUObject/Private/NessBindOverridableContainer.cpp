@@ -139,6 +139,7 @@ public:
 struct FOverridableArrayPropertyBinding : IItemRangeBinding, FRefCountedCustomBinding
 {
 	using DeltaBinding = FOverridableArrayPropertyBinding;
+	static constexpr bool bIsSet = false;
 
 	const FMemberId 										MemberExternalized;
 	const FOverridableScriptArrayLayout						Layout;

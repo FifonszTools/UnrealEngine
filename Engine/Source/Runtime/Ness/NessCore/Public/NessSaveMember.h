@@ -78,6 +78,7 @@ struct TStructSerializer : FSplitStructId
 
 	////////// TRangeSaver API //////////
 	
+	using ItemType = T;
 	using BuiltItemType = FBuiltStruct*;
 
 	FBuiltStruct* SaveItem(const T& Value, const FSaveContext& Ctx) const
@@ -236,6 +237,7 @@ public:
 
 	////////// TRangeSaver API //////////
 
+	using ItemType = T;
 	using BuiltItemType = FBuiltRange*;
 
 	FDeepMemberType MakeRangeType(ESizeType MaxSize) const
@@ -263,6 +265,8 @@ public:
 template<typename T>
 struct TLeafSerializer
 {
+	static constexpr EMemberKind Kind = EMemberKind::Leaf;
+
 	static void LoadMember(T& Dst, /* in-out */ FMemberLoader& Src)
 	{
 		Dst = Src.GrabLeaf().As<T>();
@@ -280,6 +284,7 @@ struct TLeafSerializer
 
 	////////// TRangeSaver API //////////
 	
+	using ItemType = T;
 	using BuiltItemType = T;
 
 	static T SaveItem(T Value, const FSaveContext&) { return Value;}
@@ -419,12 +424,12 @@ protected:
 #endif
 };
 
-// Saves a range of T without a range binding
-template<typename T>
+// Saves a range of SerializerType::ItemType without a range binding
+template<class SerializerType>
 class TRangeSaver : public FRangeSaverBase
 {
 public:
-	using FMemberSerializer = TMemberSerializer<T>;
+	using FMemberSerializer = SerializerType;
 	using BuiltItemType = typename FMemberSerializer::BuiltItemType;
 	static constexpr SIZE_T ItemSize = sizeof(BuiltItemType);
 
@@ -434,7 +439,7 @@ public:
 	, Ctx(InCtx)
 	{}
 
-	void AddItem(const T& Item)
+	void AddItem(const typename SerializerType::ItemType& Item)
 	{
 		FRangeSaverBase::AddBuiltItem(Schema.SaveItem(Item, Ctx));
 	}

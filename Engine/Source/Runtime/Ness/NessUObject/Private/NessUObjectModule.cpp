@@ -548,6 +548,7 @@ struct FNessBindingScope
 	const FVerseClassProperty DefaultVerseClassProperty{FFieldVariant{}, FName{}};
 
 	const FScriptDelegate DefaultDelegate;
+	const TPair<FName, FText> DefaultNameTextPair;
 
 	FNessBindingScope()
 	: FNessBindingCapture()
@@ -556,6 +557,11 @@ struct FNessBindingScope
 
 		// An unbound delegate isn't saved. Not zeroes since comparing delegates updates their access detector.
 		GUE.Defaults.BindStatic(GIds.Structs.Delegate, &DefaultDelegate);
+
+		GUE.Defaults.BindZeroes<FInstancedStructContainerItem>(InstancedStructContainerItem.BindId);
+		GUE.Defaults.BindZeroes<TPair<FName, FString>>(NameStringPair.BindId);
+		GUE.Defaults.BindZeroes<TPair<FName, int64>>(NameInt64Pair.BindId);
+		GUE.Defaults.BindStatic(NameTextPair.BindId, &DefaultNameTextPair);
 
 		// Base properties; with unique schemas for saving/loading
 		GUE.Defaults.BindStatic(GIds.Properties.Property, &DefaultProperty);
@@ -617,6 +623,10 @@ struct FNessBindingScope
 	{
 		GUE.Defaults.Drop(InlineMulticast.BindId);
 		GUE.Defaults.Drop(GIds.Structs.Delegate);
+		GUE.Defaults.Drop(InstancedStructContainerItem.BindId);
+		GUE.Defaults.Drop(NameStringPair.BindId);
+		GUE.Defaults.Drop(NameInt64Pair.BindId);
+		GUE.Defaults.Drop(NameTextPair.BindId);
 
 		// Base properties; with unique schemas for saving/loading
 		GUE.Defaults.Drop(GIds.Properties.Property);

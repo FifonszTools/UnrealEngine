@@ -565,9 +565,8 @@ struct TPairRangeSerializer : public FStructRangeSerializer
 		FMemberBuilder Builder;
 		const uint8* Pair = static_cast<const uint8*>(In);
 
-		// todo: temp solution to disable delta serialization until we extend SaveMember API
-		FSaveContext NoDefaults(Ctx);
-		NoDefaults.Defaults = nullptr;
+		// Save keys without delta-serialization
+		const FSaveContext NoDefaults = Ctx.WithoutDefaults();
 		SaveMember(Builder, Pair,				GIds.Members.Key,	NoDefaults, KeyMemberBinding);
 		SaveMember(Builder, Pair + ValueOffset,	GIds.Members.Value,	Ctx,		ValueMemberBinding);
 		return Builder.BuildAndReset(Ctx.Scratch, *Declaration, Ctx.GetDebug());
@@ -758,26 +757,30 @@ FORCENOINLINE TBitArray<> FindInsertedItems(const BindingType& Binding, const Sc
 template<typename BindingType, typename ScriptType>
 FORCENOINLINE void SaveSetDelta(const BindingType& Binding, FMemberBuilder& Dst, const ScriptType& Src, const ScriptType* Default, const FSaveContext& Ctx)
 {
+	// Save keys and set elements without delta-serialization
+	const FSaveContext NoDefaults = Ctx.WithoutDefaults();
+	const FSaveContext& ItemCtx = BindingType::bIsSet ? NoDefaults : Ctx;
+
 	if (!Default)
 	{
-		SaveAllAs(GIds.Members.Assign, Dst, Src, Binding.Layout, Binding.GetItemRange(), Ctx);
+		SaveAllAs(GIds.Members.Assign, Dst, Src, Binding.Layout, Binding.GetItemRange(), ItemCtx);
 	}
 	else if (Default->IsEmpty())
 	{
 		checkf(!Src.IsEmpty(), TEXT("SaveSetDelta call with default implies a diff, but both were empty"));
-		SaveAllAs(GIds.Members.Insert, Dst, Src, Binding.Layout, Binding.GetItemRange(), Ctx);
+		SaveAllAs(GIds.Members.Insert, Dst, Src, Binding.Layout, Binding.GetItemRange(), ItemCtx);
 	}
 	else if (Src.IsEmpty())
 	{
-		SaveAllAs(GIds.Members.Remove, Dst, *Default, Binding.Layout, Binding.GetKeyRange(), Ctx);
+		SaveAllAs(GIds.Members.Remove, Dst, *Default, Binding.Layout, Binding.GetKeyRange(), NoDefaults);
 	}
 	else // Neither are empty
 	{
 		TBitArray<> RemoveIds = FindRemovedKeys(Binding, Src, *Default);
-		SaveSomeAs(GIds.Members.Remove, Dst, *Default, Binding.Layout, RemoveIds, Binding.GetKeyRange(), Ctx);
+		SaveSomeAs(GIds.Members.Remove, Dst, *Default, Binding.Layout, RemoveIds, Binding.GetKeyRange(), NoDefaults);
 
 		TBitArray<> InsertIds = FindInsertedItems(Binding, Src, *Default);
-		SaveSomeAs(GIds.Members.Insert, Dst, Src, Binding.Layout, InsertIds, Binding.GetItemRange(), Ctx);
+		SaveSomeAs(GIds.Members.Insert, Dst, Src, Binding.Layout, InsertIds, Binding.GetItemRange(), ItemCtx);
 
 		checkf(!Dst.IsEmpty(), TEXT("SaveSetDelta call with default implies a diff, but found nothing to remove or insert"));
 	}

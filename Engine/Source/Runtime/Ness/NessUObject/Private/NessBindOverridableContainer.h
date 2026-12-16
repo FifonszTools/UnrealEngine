@@ -143,15 +143,19 @@ void SaveSetOverrides(const BindingType& Binding, FMemberBuilder& Dst, const Scr
 
 		Binding.SaveOverrides(Dst, Src, *Default, *Overrides, RemoveIds, InsertIds, ModifyIds, bIsFullyReplaced);
 
+		// Keys and set elements are never delta-saved
+		const FSaveContext NoDefaults = Ctx.WithoutDefaults();
+		const FSaveContext& ItemCtx = BindingType::bIsSet ? NoDefaults : Ctx;
+
 		if (bIsFullyReplaced)
 		{
-			SaveAllAs(GIds.Members.Assign, Dst, Src, Binding.Layout, Binding.GetItemRange(), Ctx);
+			SaveAllAs(GIds.Members.Assign, Dst, Src, Binding.Layout, Binding.GetItemRange(), ItemCtx);
 		}
 		else
 		{
-			SaveSomeAs(GIds.Members.Remove, Dst, *Default, Binding.Layout, RemoveIds, Binding.GetKeyRange(), Ctx);
-			SaveSomeAs(GIds.Members.Insert, Dst, Src, Binding.Layout, InsertIds, Binding.GetItemRange(), Ctx);
-			SaveSomeAs(GIds.Members.Modify, Dst, Src, Binding.Layout, ModifyIds, Binding.GetItemRange(), Ctx);
+			SaveSomeAs(GIds.Members.Remove, Dst, *Default, Binding.Layout, RemoveIds, Binding.GetKeyRange(), NoDefaults);
+			SaveSomeAs(GIds.Members.Insert, Dst, Src, Binding.Layout, InsertIds, Binding.GetItemRange(), ItemCtx);
+			SaveSomeAs(GIds.Members.Modify, Dst, Src, Binding.Layout, ModifyIds, Binding.GetItemRange(), ItemCtx);
 			checkf(!Dst.IsEmpty(), TEXT("SaveSetOverrides called, but found nothing to save"));
 		}
 	}

@@ -130,6 +130,7 @@ struct TMapPropertyCustomBinding : TMapPropertyItemBinding<KeyKind, ValueKind>, 
 	using Super::InitMap;
 	using Super::Rehash;
 	using DeltaBinding = TMapPropertyCustomBinding;
+	static constexpr bool bIsSet = false;
 
 	const TPropertyRangeSerializer<KeyKind>			KeyRange;
 	const TPropertyRangeSerializer<ValueKind>		ValueRange;
