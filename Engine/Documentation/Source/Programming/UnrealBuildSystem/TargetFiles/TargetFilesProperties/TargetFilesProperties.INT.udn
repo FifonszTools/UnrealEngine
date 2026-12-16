@@ -20,6 +20,8 @@ $ IncludeTestsFolder (Boolean): Whether the Tests folder at first level of modul
 
 $ Architecture (UnrealArch): Gets the Architecture in the normal case where there is a single Architecture in Architectures (this will throw an exception if there is more than one architecture specified)
 
+$ ExcludeTestPlugins (List&lt;String&gt;): Test plugins that bEnableAllTestPlugins leaves out of this target. A test plugin that requires one of them is left out too. Has no effect on a plugin the target enables another way, such as through EnablePlugins.
+
 $ EmbedPluginDescriptors (List&lt;String&gt;): Plugins whose descriptors are embedded in the executable so the plugin manager can find them without a staged descriptor.
 
 $ DisablePluginModules (Dictionary&lt;String, HashSet&lt;String&gt;&gt;): Mapping of plugin name to set of modules to disable. Can be used to disable individual modules in a target that otherwise needs the rest of the plugin.
@@ -49,6 +51,8 @@ $ DebugInfoSimpleTemplateNamesPlugins (HashSet&lt;String&gt;): Plugins for which
 $ StaticAnalyzerRulesets (HashSet&lt;FileReference&gt;): The static analyzer rulesets that should be used to filter warnings. This is only supported for MSVC. See https://learn.microsoft.com/en-us/cpp/code-quality/using-rule-sets-to-specify-the-cpp-rules-to-run
 
 $ StaticAnalyzerClangTidyChecks (List&lt;String&gt;): The checks passed to clang-tidy's --checks option when using StaticAnalyzer.ClangTidy, in order. They come after the checks from the config file and the module static analyzer checkers, so they can override both.
+
+$ bPGOTrainingBuild (Boolean): Whether this build collects PGO data, including a context-sensitive training run.
 
 $ MergeAdditionalCommonModules (HashSet&lt;String&gt;): Experimental: List of modules to exclude from Engine to be placed in Common
 
@@ -544,6 +548,10 @@ $ bThinLTODistributed (Boolean): When ThinLTO is enabled we use distributed link
 $ bPGOProfile (Boolean): Whether to enable Profile Guided Optimization (PGO) instrumentation in this build.
 
 $ bPGOOptimize (Boolean): Whether to optimize this build with Profile Guided Optimization (PGO).
+
+$ bCSPGOProfile (Boolean): Add context-sensitive instrumentation for a second training run. Requires -PGOOptimize and instrumented PGO with Clang.
+
+$ bCSPGOOptimize (Boolean): Apply context-sensitive profile records at link time. Requires -PGOOptimize and a merged context-sensitive profile.
 
 $ PGODirectoryOverride (DirectoryReference): Directory with the PGO profile data of this target, in place of (project)/Platforms/(platform)/Build/PGO. A build can then use profiles that are not in the workspace.
 

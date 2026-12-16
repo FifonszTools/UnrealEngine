@@ -68,6 +68,8 @@ $ InconsistentMissingOverrideWarningLevel : Indicates what warning/error level t
 
 $ SuggestOverrideWarningLevel : Indicates what warning/error level to treat virtual functions that override a base class function but are not marked override. Clang - https://clang.llvm.org/docs/DiagnosticsReference.html#wsuggest-override
 
+$ MissingBracesWarningLevel : Indicates what warning/error level to treat brace elision when initializing a subobject of an aggregate. Clang - https://clang.llvm.org/docs/DiagnosticsReference.html#wmissing-braces
+
 $ InvalidOffsetWarningLevel : Indicates what warning/error level to treat incorrect usages of std::offsetof, such as with non-POD types, where behavior is undefined. Clang - https://clang.llvm.org/docs/DiagnosticsReference.html#winvalid-offsetof
 
 $ SwitchWarningLevel : Indicates what warning/error level to treat switch related warnings. Clang - https://clang.llvm.org/docs/DiagnosticsReference.html#wswitch
