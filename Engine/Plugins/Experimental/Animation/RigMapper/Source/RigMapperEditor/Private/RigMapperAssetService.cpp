@@ -60,7 +60,7 @@ namespace UE::RigMapper::AssetService::Private
 		return Result;
 	}
 
-	static bool ParseWritableAssetPath(const FString& InAssetPath, FString& OutPackageName, FString& OutAssetName, FString& OutError)
+	static bool ParseWritableAssetPathOnly(const FString& InAssetPath, FString& OutPackageName, FString& OutAssetName, FString& OutError)
 	{
 		FString Path = InAssetPath;
 		Path.ReplaceInline(TEXT("\\"), TEXT("/"));
@@ -126,8 +126,44 @@ namespace UE::RigMapper::AssetService::Private
 			OutError = TEXT("Asset path has no asset name.");
 			return false;
 		}
+		return true;
+	}
+
+	static bool ParseWritableAssetPath(const FString& InAssetPath, FString& OutPackageName, FString& OutAssetName, FString& OutError)
+	{
+		if (!ParseWritableAssetPathOnly(InAssetPath, OutPackageName, OutAssetName, OutError))
+		{
+			return false;
+		}
 		return UE::RigMapper::AssetAccess::CanCreateAsset(
 			OutPackageName + TEXT(".") + OutAssetName, *URigMapperDefinition::StaticClass(), OutError);
+	}
+
+	static URigMapperDefinition* LoadVisibleDefinitionAtPath(const FString& InAssetPath)
+	{
+		FString Path = InAssetPath;
+		Path.ReplaceInline(TEXT("\\"), TEXT("/"));
+		Path.TrimStartAndEndInline();
+		if (Path.IsEmpty())
+		{
+			return nullptr;
+		}
+		FString InternalPath;
+		if (!AssetScriptingUtils::TryConvertToInternalPath(Path, InternalPath))
+		{
+			return nullptr;
+		}
+		if (!InternalPath.Contains(TEXT(".")))
+		{
+			const FString AssetName = FPackageName::GetLongPackageAssetName(InternalPath);
+			InternalPath += TEXT(".") + AssetName;
+		}
+		if (!FPackageName::IsValidObjectPath(InternalPath))
+		{
+			return nullptr;
+		}
+		return UE::RigMapper::AssetAccess::LoadVisibleAsset<URigMapperDefinition>(
+			FSoftObjectPath(InternalPath), static_cast<ELoadFlags>(LOAD_NoWarn | LOAD_Quiet));
 	}
 
 	/**
@@ -829,5 +865,179 @@ FRigMapperScriptAssetInfo URigMapperAssetService::DeleteDefinition(URigMapperDef
 	Result.bSucceeded = true;
 	Result.Status = TEXT("Deleted the definition.");
 	Result.AssetPath = AssetPath;
+	return Result;
+}
+
+FRigMapperScriptBakeResult URigMapperAssetService::BakeDefinitions(const TArray<FString>& InputDefinitionPaths, const FString& DestinationAssetPath)
+{
+	using namespace UE::RigMapper::AssetService::Private;
+
+	FRigMapperScriptBakeResult Result;
+	auto FailBake = [&Result](const FString& InError) -> FRigMapperScriptBakeResult
+	{
+		Result.bSucceeded = false;
+		Result.Status = InError;
+		return Result;
+	};
+
+	if (InputDefinitionPaths.Num() < 2)
+	{
+		return FailBake(FString::Printf(
+			TEXT("BakeDefinitions requires at least two input definitions; %d provided."), InputDefinitionPaths.Num()));
+	}
+
+	FString DestPackageName;
+	FString DestAssetName;
+	FString PathError;
+	if (!ParseWritableAssetPathOnly(DestinationAssetPath, DestPackageName, DestAssetName, PathError))
+	{
+		return FailBake(PathError);
+	}
+	const FString DestObjectPath = DestPackageName + TEXT(".") + DestAssetName;
+
+	// Check whether the destination already exists; enforce CanEditAsset on existing assets and CanCreateAsset on new ones.
+	const bool bDestExists = FindObject<UObject>(nullptr, *DestObjectPath) != nullptr
+		|| FindPackage(nullptr, *DestPackageName) != nullptr
+		|| FPackageName::DoesPackageExist(DestPackageName);
+	URigMapperDefinition* ExistingDest = nullptr;
+	if (bDestExists)
+	{
+		ExistingDest = LoadVisibleDefinitionAtPath(DestObjectPath);
+		if (!ExistingDest)
+		{
+			return FailBake(FString::Printf(
+				TEXT("An asset already exists at '%s' and is not an editable RigMapper definition."), *DestObjectPath));
+		}
+		FString AccessError;
+		if (!UE::RigMapper::AssetAccess::CanEditAsset(*ExistingDest, AccessError))
+		{
+			return FailBake(AccessError);
+		}
+		URigMapperDefinitionEditorGraph* ExistingGraph = UE::RigMapper::EditorGraph::FindInitializedGraph(ExistingDest);
+		if (ExistingGraph && (ExistingGraph->IsDefinitionOutOfSync() || ExistingGraph->HasSyncConflictWithDefinition()))
+		{
+			return FailBake(TEXT("The destination definition's editor graph holds unapplied edits or a sync conflict. "
+				"Save, discard, or resolve them before baking into it."));
+		}
+	}
+	else
+	{
+		FString AccessError;
+		if (!UE::RigMapper::AssetAccess::CanCreateAsset(DestObjectPath, *URigMapperDefinition::StaticClass(), AccessError))
+		{
+			return FailBake(AccessError);
+		}
+	}
+
+	TArray<TObjectPtr<URigMapperDefinition>> SourceDefinitions;
+	SourceDefinitions.Reserve(InputDefinitionPaths.Num());
+	for (int32 Index = 0; Index < InputDefinitionPaths.Num(); ++Index)
+	{
+		const FString& InputPath = InputDefinitionPaths[Index];
+		if (InputPath.TrimStartAndEnd().IsEmpty())
+		{
+			return FailBake(FString::Printf(TEXT("Input definition path at index %d is empty."), Index));
+		}
+		URigMapperDefinition* InputDef = LoadVisibleDefinitionAtPath(InputPath);
+		if (!InputDef)
+		{
+			return FailBake(FString::Printf(TEXT("No RigMapper definition was found at '%s' (input %d)."), *InputPath, Index));
+		}
+		if (InputDef == ExistingDest || InputDef->GetOutermost()->GetName().Equals(DestPackageName, ESearchCase::IgnoreCase))
+		{
+			return FailBake(FString::Printf(
+				TEXT("Destination '%s' cannot also be one of the input definitions (input %d)."), *DestObjectPath, Index));
+		}
+		URigMapperDefinitionEditorGraph* InputGraph = UE::RigMapper::EditorGraph::FindInitializedGraph(InputDef);
+		if (InputGraph && (InputGraph->IsDefinitionOutOfSync() || InputGraph->HasSyncConflictWithDefinition()))
+		{
+			return FailBake(FString::Printf(
+				TEXT("Input %d ('%s') has unapplied graph edits or a sync conflict. Resolve them before baking."), Index, *InputPath));
+		}
+		SourceDefinitions.Add(InputDef);
+	}
+
+	// Bake into a transient scratch definition first so a failed bake leaves nothing created or modified.
+	URigMapperLinkedDefinitions* TransientLinked = NewObject<URigMapperLinkedDefinitions>(
+		(UObject*)GetTransientPackage(), NAME_None, RF_Transient);
+	URigMapperDefinition* TransientBaked = NewObject<URigMapperDefinition>(
+		(UObject*)GetTransientPackage(), NAME_None, RF_Transient);
+	TransientLinked->SourceDefinitions = MoveTemp(SourceDefinitions);
+	TransientLinked->BakedDefinition = TransientBaked;
+
+	FRigMapperValidationContext BakeContext;
+	const bool bBaked = TransientLinked->BakeDefinitions(&BakeContext);
+
+	for (const FRigMapperValidationMessage& Message : BakeContext.Messages)
+	{
+		const FString Formatted = Message.DefinitionIndex != INDEX_NONE
+			? FString::Printf(TEXT("[Layer %d] %s"), Message.DefinitionIndex, *Message.Message)
+			: Message.Message;
+		if (Message.Severity == ERigMapperValidationSeverity::Error)
+		{
+			Result.Errors.Add(Formatted);
+		}
+		else
+		{
+			Result.Warnings.Add(Formatted);
+		}
+	}
+
+	if (!bBaked || BakeContext.HasErrors())
+	{
+		return FailBake(FString::Printf(TEXT("Baking failed with %d error(s) and %d warning(s); destination was not modified."),
+			Result.Errors.Num(), Result.Warnings.Num()));
+	}
+
+	URigMapperDefinition* DestDefinition = ExistingDest;
+	bool bCreatedNew = false;
+	if (!DestDefinition)
+	{
+		UPackage* Package = CreatePackage(*DestPackageName);
+		if (!Package)
+		{
+			return FailBake(FString::Printf(TEXT("Could not create package '%s'."), *DestPackageName));
+		}
+		DestDefinition = NewObject<URigMapperDefinition>(Package, *DestAssetName, RF_Public | RF_Standalone | RF_Transactional);
+		FAssetRegistryModule::AssetCreated(DestDefinition);
+		bCreatedNew = true;
+	}
+
+	DestDefinition->Empty();
+	DestDefinition->Inputs = TransientBaked->Inputs;
+	DestDefinition->Features = TransientBaked->Features;
+	DestDefinition->Outputs = TransientBaked->Outputs;
+	DestDefinition->NullOutputs = TransientBaked->NullOutputs;
+	DestDefinition->BroadcastDefinitionModified();
+	{
+		FRigMapperValidationContext ValidateContext;
+		DestDefinition->Validate(&ValidateContext);
+	}
+	DestDefinition->MarkPackageDirty();
+
+	if (URigMapperDefinitionEditorGraph* DestGraph = UE::RigMapper::EditorGraph::FindInitializedGraph(DestDefinition))
+	{
+		DestGraph->SyncGraphFromDefinition();
+	}
+
+	Result.bSucceeded = true;
+	Result.Definition = DestDefinition;
+	Result.AssetPath = DestDefinition->GetPathName();
+	Result.bCreatedNewAsset = bCreatedNew;
+	Result.InputCount = DestDefinition->Inputs.Num();
+	Result.FeatureCount = DestDefinition->Features.WeightedSums.Num()
+		+ DestDefinition->Features.SDKs.Num()
+		+ DestDefinition->Features.Multiply.Num()
+		+ DestDefinition->Features.MathOps.Num();
+	Result.OutputCount = DestDefinition->Outputs.Num() + DestDefinition->NullOutputs.Num();
+	Result.Document = URigMapperDefinitionService::GetDocument(DestDefinition);
+	Result.Status = FString::Printf(
+		TEXT("%s baked definition '%s' (%d input(s), %d feature(s), %d output(s), %d warning(s)). Call SaveDefinition to persist."),
+		bCreatedNew ? TEXT("Created") : TEXT("Updated"),
+		*Result.AssetPath,
+		Result.InputCount,
+		Result.FeatureCount,
+		Result.OutputCount,
+		Result.Warnings.Num());
 	return Result;
 }

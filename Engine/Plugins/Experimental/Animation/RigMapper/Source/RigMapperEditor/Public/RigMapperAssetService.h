@@ -128,6 +128,22 @@ public:
 	 */
 	UFUNCTION(meta = (AICallable, PythonCallable, AIAccessMode = "Execute"), Category = "RigMapperAsset")
 	static UE_API FRigMapperScriptAssetInfo DeleteDefinition(URigMapperDefinition* Definition, bool bForce = false, bool bDiscardUnapplied = false);
+
+	/**
+	 * Bake an ordered chain of RigMapper definitions (for example A->B followed by B->C) into a single
+	 * destination definition asset (A->C). Creates the destination asset when absent or updates it in
+	 * memory when it already exists; the destination package is left dirty until SaveDefinition.
+	 *
+	 * Respects writable-root and UEFN/editor asset permissions. Rejects unapplied graph edits or sync
+	 * conflicts on any input or the destination, and refuses to bake into an input definition.
+	 * On failure nothing is created or modified in memory or on disk; structured errors and
+	 * warnings (including dropped/unmatched layer terms) are returned in the result instead of raised.
+	 *
+	 * @param InputDefinitionPaths Ordered list of at least two source URigMapperDefinition asset paths.
+	 * @param DestinationAssetPath Target object or package path under /Temp or a project content root.
+	 */
+	UFUNCTION(meta = (AICallable, PythonCallable, AIAccessMode = "Write"), Category = "RigMapperAsset")
+	static UE_API FRigMapperScriptBakeResult BakeDefinitions(const TArray<FString>& InputDefinitionPaths, const FString& DestinationAssetPath);
 };
 
 #undef UE_API

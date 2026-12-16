@@ -100,4 +100,51 @@ struct FRigMapperScriptEvaluateResult
 	TArray<FRigMapperScriptSample> Outputs;
 };
 
+/** Result of baking an ordered chain of RigMapper definitions into one destination definition asset. */
+USTRUCT(MinimalAPI, BlueprintType)
+struct FRigMapperScriptBakeResult
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAsset")
+	bool bSucceeded = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAsset")
+	FString Status;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAsset")
+	TObjectPtr<URigMapperDefinition> Definition;
+
+	/** Object path of the baked definition (`/Game/Folder/Name.Name`). */
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAsset")
+	FString AssetPath;
+
+	/** True when a new destination asset was created; false when an existing asset was updated. */
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAsset")
+	bool bCreatedNewAsset = false;
+
+	/** Number of inputs in the baked definition. */
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAsset")
+	int32 InputCount = 0;
+
+	/** Number of features (WeightedSum, SDK, Multiply, MathOp) in the baked definition. */
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAsset")
+	int32 FeatureCount = 0;
+
+	/** Number of outputs (including NullOutputs) in the baked definition. */
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAsset")
+	int32 OutputCount = 0;
+
+	/** Validation and bake error messages. */
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAsset")
+	TArray<FString> Errors;
+
+	/** Validation and bake warning messages, including dropped or unmatched terms between layers. */
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAsset")
+	TArray<FString> Warnings;
+
+	UPROPERTY(BlueprintReadOnly, Category = "RigMapperAsset")
+	FRigMapperScriptDocumentInfo Document;
+};
+
 

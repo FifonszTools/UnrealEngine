@@ -48,6 +48,7 @@ namespace UE::RigMapper::AIToolTests::Private
 					{ TEXT("ResolveSyncConflict"), Write },
 					{ TEXT("DuplicateDefinition"), Write },
 					{ TEXT("DeleteDefinition"), Execute },
+					{ TEXT("BakeDefinitions"), Write },
 				}
 			},
 			{
@@ -239,6 +240,7 @@ bool FRigMapperAIToolSurfaceTest::RunTest(const FString& Parameters)
 	using namespace UE::RigMapper::AIToolTests::Private;
 
 	int32 TotalToolCount = 0;
+	int32 ExpectedToolCount = 0;
 	for (const FExpectedToolset& Expected : GetExpectedToolsets())
 	{
 		const FString ClassName = Expected.Class->GetName();
@@ -281,8 +283,9 @@ bool FRigMapperAIToolSurfaceTest::RunTest(const FString& Parameters)
 		}
 		TestEqual(*FString::Printf(TEXT("%s exposes exactly the reviewed tools"), *ClassName), ToolCount, Expected.Tools.Num());
 		TotalToolCount += ToolCount;
+		ExpectedToolCount += Expected.Tools.Num();
 	}
-	TestEqual(TEXT("Total RigMapper AI tool count"), TotalToolCount, 79);
+	TestEqual(TEXT("Total RigMapper AI tool count"), TotalToolCount, ExpectedToolCount);
 
 	// Defaults are part of the tool contract: the registry makes defaulted parameters optional.
 	const UFunction* CreateDefinition = URigMapperAssetService::StaticClass()->FindFunctionByName(TEXT("CreateDefinition"));
