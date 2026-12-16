@@ -84,7 +84,7 @@ static void ApplyStrafeBodyTurn(TBoundValueMap<FBoneTransformAnimationAttribute>
 	}
 
 	const FTransform RootTransform = BoneTransforms.GetValue(FAttributeSetIndex(0)).Value;
-	for (const FAttributeSetIndex BoneIndex : Setup.RootChildIndices)
+	for (const FAttributeSetIndex& BoneIndex : Setup.RootChildIndices)
 	{
 		const FQuat ComponentRotation = (BoneTransforms.GetValue(BoneIndex).Value * RootTransform).GetRotation();
 		TurnLocalBoneAboutComponentAxis(BoneTransforms, BoneIndex, ComponentRotation, Axis, AngleRad);
