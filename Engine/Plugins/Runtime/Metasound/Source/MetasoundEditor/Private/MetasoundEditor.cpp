@@ -13,6 +13,7 @@
 #include "Audio/AudioWidgetSubsystem.h"
 #include "Blueprint/UserWidget.h"
 #include "Components/AudioComponent.h"
+#include "CoreGlobals.h"
 #include "DetailLayoutBuilder.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
@@ -5529,11 +5530,16 @@ namespace Metasound
 			}
 
 			UMetasoundEditorGraph* Graph = nullptr;
-			FGraphBuilder::BindEditorGraph(DocBuilder, &Graph);
+			const bool bNewGraphBound = FGraphBuilder::BindEditorGraph(DocBuilder, &Graph);
 			check(Graph);
 
-			// Requires editable builder as transient registry context may need to be recached on the document.
-			const bool bSynchronizedGraph = FGraphBuilder::SynchronizeGraph(Builder->GetBuilder(), *Graph, !bRefreshGraph);
+			bool bSynchronizedGraph = false;
+			{
+				TGuardValue<ITransaction*> SuspendUndoOnNewGraph(GUndo, bNewGraphBound ? nullptr : GUndo);
+
+				// Requires editable builder as transient registry context may need to be recached on the document.
+				bSynchronizedGraph = FGraphBuilder::SynchronizeGraph(Builder->GetBuilder(), *Graph, !bRefreshGraph);
+			}
 			bRefreshGraph = false;
 
 			FMetasoundAssetBase* MetaSoundAsset = IMetasoundUObjectRegistry::Get().GetObjectAsAssetBase(&MetaSound);

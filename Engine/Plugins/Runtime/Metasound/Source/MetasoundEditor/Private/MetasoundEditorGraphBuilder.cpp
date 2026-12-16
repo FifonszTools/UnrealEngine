@@ -8,6 +8,7 @@
 #include "Analysis/MetasoundFrontendAnalyzerAddress.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Containers/Set.h"
+#include "CoreGlobals.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
@@ -175,7 +176,8 @@ namespace Metasound
 					FMetaSoundFrontendDocumentBuilder& RefBuilder = FDocumentBuilderRegistry::GetChecked().FindOrBeginBuilding(RefObject);
 
 					UMetasoundEditorGraph* Graph = nullptr;
-					FGraphBuilder::BindEditorGraph(RefBuilder, &Graph);
+					const bool bNewGraphBound = FGraphBuilder::BindEditorGraph(RefBuilder, &Graph);
+					TGuardValue<ITransaction*> SuspendUndoOnNewGraph(GUndo, bNewGraphBound ? nullptr : GUndo);
 					SynchronizeGraphRecursively(RefBuilder, *Graph, bSkipIfModifyContextUnchanged);
 				}
 
@@ -1739,6 +1741,7 @@ PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
 			UMetasoundEditorGraph* Graph = Cast<UMetasoundEditorGraph>(MetaSound.GetGraph());
 			if (!Graph)
 			{
+				TGuardValue<ITransaction*> SuspendUndo(GUndo, nullptr);
 				Graph = NewObject<UMetasoundEditorGraph>(MetaSound.GetOwningAsset(), FName(), RF_Transactional | RF_Transient);
 				Graph->Schema = UMetasoundEditorGraphSchema::StaticClass();
 				MetaSound.SetGraph(Graph);

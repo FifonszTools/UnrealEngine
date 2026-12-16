@@ -222,14 +222,14 @@ void UMetasoundEditorGraphMember::PostEditUndo()
 
 bool UMetasoundEditorGraphMember::Synchronize()
 {
-	bool bModified = false;
-	if (!Literal)
+	if (Literal && GetFrontendBuilderChecked().FindMemberMetadata(GetMemberID()) == Literal)
 	{
-		bModified = true;
-		InitializeLiteral();
+		return false;
 	}
 
-	return bModified;
+	const bool bForceRebind = Literal != nullptr;
+	InitializeLiteral(bForceRebind);
+	return true;
 }
 
 void UMetasoundEditorGraphVertex::InitMember(FName InDataType, const FMetasoundFrontendLiteral& InDefaultLiteral, FGuid InNodeID, FMetasoundFrontendClassName&& InClassName)
