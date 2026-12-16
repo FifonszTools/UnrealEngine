@@ -17,7 +17,7 @@ DECLARE_STATE_STREAM_SCENE_DATA_ID(UE::StateStream::Primitive::FEntity, SceneDat
 /**
  * Reads the primitive state stream for the scene update, as FLightSceneExtension does for lights (the setup is described in StateStreamSceneProxyUtils.h).
  * A primitive's entity is created before its proxy is built, and given the proxy in the same tick, by the scene's add
- * (UE::StateStream::Primitive::CreateSceneProxy), and released with the proxy by its remove: UpdateScenePrimitives adds the primitive to the scene when it consumes the creation, and removes it when it consumes the
+ * (UE::StateStream::Primitive::CreateSceneProxy), and released with the proxy by its remove: the scene update (BeginUpdateScenePrimitives, EndUpdateScenePrimitives) adds the primitive to the scene when it consumes the creation, and removes it when it consumes the
  * release. The scene's remove command, which destroyed the resources, always runs ahead of that update: the release and the command are made
  * in one write scope, and a scene update is enqueued under the producer's tick lock (ENQUEUE_SCENE_UPDATE), so the update consuming the tick
  * holding the release runs after the command, and every update after the command consumes it.
@@ -35,13 +35,26 @@ public:
 	virtual void InitExtension(FScene& InScene) override;
 	//~ End ISceneExtension interface
 
+	/** Entity indices, in the order of the primitives they carry. */
+	using FEntityIndexArray = TArray<int32, SceneRenderingAllocator>;
+
+	/** The entities of ChangeSetStorage's removed and added primitives, from BeginUpdateScenePrimitives to EndUpdateScenePrimitives. */
+	struct FPendingEntities
+	{
+		FEntityIndexArray Removed;
+		FEntityIndexArray Added;
+	};
+
 	/**
-	 * The primitive part of FScene::Update, as UpdateSceneLights for lights: gathers the primitives the stream removes and adds, runs the scene
-	 * pre-update and closes the primitive pre-update window FScene::Update opened, frees the removed primitives' ids, then allocates the added ones' and binds their entities. Fills ChangeSetStorage's removed
-	 * and added primitives, and DeletedPrimitives with the scene infos to delete once the update is done.
+	 * The primitive part of FScene::Update before the scene extensions' PreSceneUpdate, in the primitive pre-update window FScene::Update opened:
+	 * gathers the primitives the stream removes, marked deleted, and adds. Fills ChangeSetStorage's removed and added primitives, and
+	 * DeletedPrimitives with the scene infos to delete once the update is done.
 	 */
-	void UpdateScenePrimitives(FRDGBuilder& GraphBuilder, FSceneExtensionsUpdaters& SceneExtensionsUpdaters, FSceneUpdateChangeSetStorage& ChangeSetStorage,
-		TArray<FPrimitiveSceneInfo*, SceneRenderingAllocator>& DeletedPrimitives);
+	void BeginUpdateScenePrimitives(FRDGBuilder& GraphBuilder, FSceneUpdateChangeSetStorage& ChangeSetStorage, TArray<FPrimitiveSceneInfo*, SceneRenderingAllocator>& DeletedPrimitives,
+		FPendingEntities& OutPendingEntities);
+
+	/** After the scene extensions' PreSceneUpdate and the light update: closes the primitive pre-update window, frees the removed primitives' ids, then allocates the added ones' and binds their entities. */
+	void EndUpdateScenePrimitives(const FSceneUpdateChangeSetStorage& ChangeSetStorage, const FPendingEntities& PendingEntities);
 
 	/** The scene's add command, on the render thread, after creating the proxy's resources: records the creation for the consumer's check
 	 *  against the tick creating the entity. The primitive is still added when the renderer consumes that tick. */
@@ -61,9 +74,6 @@ public:
 	}
 
 private:
-	/** Entity indices, in the order of the primitives they carry. */
-	using FEntityIndexArray = TArray<int32, SceneRenderingAllocator>;
-
 	/** The deleted walks, then the streamless removes: a bound entity's primitive goes to the removed primitives, and the entity to
 	 *  RemovedEntities; one created and released before this update never reached the scene and only goes to DeletedPrimitives, and a
 	 *  streamless one whose creation is not consumed yet is left to ProcessAddedPrimitives. */

@@ -63,12 +63,10 @@ private:
 
 		FUpdater(FVirtualShadowScene& InShadowScene) : ShadowScene(InShadowScene) {}
 
-		// Handle all scene changes wrt lights
-		virtual void PreLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet) override;
 		virtual void PostLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet &LightSceneChangeSet) override;
 
 		/**
-		 * Handle scene changes, notably track all primitives that always invalidate the shadows.
+		 * Handle scene changes: drops the removed lights, and tracks all primitives that always invalidate the shadows.
 		 */
 		virtual void PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet) override;
 		virtual void PostSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePostUpdateChangeSet& ChangeSet) override;

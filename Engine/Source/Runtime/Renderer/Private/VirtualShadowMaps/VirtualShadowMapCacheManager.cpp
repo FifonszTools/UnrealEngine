@@ -584,7 +584,6 @@ class FVirtualShadowMapInvalidationSceneUpdater : public ISceneExtensionUpdater
 public:
 	FVirtualShadowMapInvalidationSceneUpdater(FVirtualShadowMapArrayCacheManager& InCacheManager);
 
-	virtual void PreLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet) override;
 	virtual void PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet) override;
 	virtual void PostSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePostUpdateChangeSet& ChangeSet) override;
 	virtual void PostGPUSceneUpdate(FRDGBuilder& GraphBuilder) override;
@@ -1860,27 +1859,26 @@ FVirtualShadowMapInvalidationSceneUpdater::FVirtualShadowMapInvalidationSceneUpd
 	InvalidatedPrimitives.SetNum(CacheManager.CachePrimitiveAsDynamic.Num(), false);
 }
 
-void FVirtualShadowMapInvalidationSceneUpdater::PreLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet)
+void FVirtualShadowMapInvalidationSceneUpdater::PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet)
 {
-	if (LightSceneChangeSet.RemovedLightIds.Num() > 0)
+	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(FVSMInvalidationSceneUpdater_PreSceneUpdate);
+	SCOPED_NAMED_EVENT(FScene_VirtualShadowCacheUpdate, FColor::Orange);
+	FScene& Scene = CacheManager.Scene;
+
+	// Before the primitive invalidations below, so they don't target the entries of removed lights.
+	FScene::FLightSceneData& LightSceneData = Scene.LightSceneData;
+	if (LightSceneData.GetIdView(LightSceneData.MakeFilter().OnlyDeleted()).AreAnyValid())
 	{
 		for (auto It = CacheManager.CacheEntries.CreateIterator(); It; ++It)
 		{
-			SceneData::FLightId SceneLightId = It->Key.SceneLightId;
-			if (LightSceneChangeSet.RemovedLightsMask.IsValidIndex(SceneLightId) && LightSceneChangeSet.RemovedLightsMask[SceneLightId])
+			const SceneData::FLightId SceneLightId = It->Key.SceneLightId;
+			if (SceneLightId.IsValid() && LightSceneData.DirtyState.IsDeleted(SceneLightId))
 			{
 				CacheEntriesForInvalidation.Remove(It->Value.Get());
 				It.RemoveCurrent();
 			}
 		}
 	}
-}
-
-void FVirtualShadowMapInvalidationSceneUpdater::PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet)
-{
-	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(FVSMInvalidationSceneUpdater_PreSceneUpdate);
-	SCOPED_NAMED_EVENT(FScene_VirtualShadowCacheUpdate, FColor::Orange);
-	FScene& Scene = CacheManager.Scene;
 
 	if (ChangeSet.ViewUpdateChangeSet)
 	{

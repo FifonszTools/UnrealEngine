@@ -58,7 +58,7 @@ public:
 
 	// FScene::Update hooks, in call order. The Post hooks run after the scene extension updater hook of the same step.
 
-	/** Before lights and primitives are updated (the scene extensions' PreSceneUpdate runs after lights). */
+	/** Before lights and primitives are updated, and before the scene extensions' PreSceneUpdate. */
 	virtual void PreSceneUpdate(FScene& Scene, FRDGBuilder& GraphBuilder) {}
 
 	/** Once the scene's lights are added and removed, after the scene extensions' PostLightsUpdate and before GPU-Scene's light setup reads the light proxies. */

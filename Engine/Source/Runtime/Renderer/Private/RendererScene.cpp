@@ -1028,7 +1028,7 @@ void FScene::BatchAddPrimitivesInternal(TArrayView<T*> InPrimitives)
 	{
 		// A render command, in order with the ones the producer sends the new proxy next, which expect its resources. The transform is
 		// set first, as the resources may be built from it. The renderer adds the primitive when it consumes the entity
-		// (FPrimitiveSceneExtension::UpdateScenePrimitives).
+		// (FPrimitiveSceneExtension::BeginUpdateScenePrimitives).
 		ENQUEUE_RENDER_COMMAND(AddPrimitiveCommand)(
 			[this, CreateCommands = MoveTemp(CreateCommands)](FRHICommandListBase& RHICmdList)
 		{
@@ -2662,11 +2662,26 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 
 	FSceneExtensionsUpdaters& SceneExtensionsUpdaters = *GraphBuilder.AllocObject<FSceneExtensionsUpdaters>(*this);
 
-	// Opened before the light update, as it always was: the light update runs inside the primitive pre-update window.
+	// The light update runs inside the primitive pre-update window.
 	PrimitiveData.BeginPreUpdate();
 
+	// Every domain marks its deletions before the scene extensions' PreSceneUpdate, so it sees the whole scene in its pre-update state.
+	FLightSceneExtension& LightExtension = GetExtension<FLightSceneExtension>();
+	LightExtension.BeginUpdateSceneLights();
+
+	FPrimitiveSceneExtension& PrimitiveExtension = GetExtension<FPrimitiveSceneExtension>();
+	FPrimitiveSceneExtension::FPendingEntities PendingPrimitiveEntities;
+	PrimitiveExtension.BeginUpdateScenePrimitives(GraphBuilder, SceneUpdateChangeSetStorage, DeletedPrimitiveSceneInfos, PendingPrimitiveEntities);
+
+	FLevelCommandSceneExtension& LevelCommandExtension = GetExtension<FLevelCommandSceneExtension>();
+	LevelCommandExtension.OnPreSceneUpdate();
+
+	// TODO: Convert GPU-Scene to a scene extenion
+	GPUScene.OnPreSceneUpdate(GraphBuilder);
+	SceneExtensionsUpdaters.PreSceneUpdate(GraphBuilder, SceneUpdateChangeSetStorage.GetPreUpdateSet());
+
 	{
-		const FLightSceneChangeSet& LightChangeSet = GetExtension<FLightSceneExtension>().UpdateSceneLights(GraphBuilder, SceneExtensionsUpdaters);
+		const FLightSceneChangeSet& LightChangeSet = LightExtension.UpdateSceneLights(GraphBuilder);
 		// Before SkyAtmosphereOnRenderBegin, which prepares the atmosphere lights from the scene's atmosphere.
 		GetExtension<FSkyAtmosphereSceneExtension>().UpdateSceneSkyAtmospheres();
 		GetExtension<FVolumetricCloudSceneExtension>().UpdateSceneVolumetricClouds();
@@ -2692,17 +2707,14 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 	GetExtension<FLocalFogVolumeSceneExtension>().UpdateSceneLocalFogVolumes();
 	GetExtension<FHeightFogSceneExtension>().UpdateSceneHeightFogs();
 
-	// The primitives the stream removes and adds, as UpdateSceneLights for lights: removed and deleted ones, the pre-update, the removals, then the
-	// added ones allocated and bound to their entities.
-	FPrimitiveSceneExtension& PrimitiveExtension = GetExtension<FPrimitiveSceneExtension>();
-	PrimitiveExtension.UpdateScenePrimitives(GraphBuilder, SceneExtensionsUpdaters, SceneUpdateChangeSetStorage, DeletedPrimitiveSceneInfos);
+	// The removed primitives' ids freed, then the added ones allocated and bound to their entities.
+	PrimitiveExtension.EndUpdateScenePrimitives(SceneUpdateChangeSetStorage, PendingPrimitiveEntities);
 
 	// The primitive component walks below: each context carries the primitive's id in SceneDataId.
 	UE::StateStream::FRenderStateStreamConsumer* RenderConsumer = UE::StateStream::GetRenderConsumer(this);
 	using FPrimitiveContext = UE::StateStream::TRenderConsumerContext<UE::StateStream::Primitive::FEntity>;
 
 	const TArray<FPrimitiveSceneInfo*, SceneRenderingAllocator> &AddedPrimitiveSceneInfos = SceneUpdateChangeSetStorage.AddedPrimitiveSceneInfos;
-	FLevelCommandSceneExtension& LevelCommandExtension = GetExtension<FLevelCommandSceneExtension>();
 
 #if RHI_RAYTRACING
 	FRayTracingSceneExtension* RayTracingSceneExtension = GetExtensionPtr<FRayTracingSceneExtension>();
@@ -2872,7 +2884,7 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 
 				FScopeCycleCounter Context(PrimitiveSceneProxy->GetStatId());
 
-				// An added primitive already has this transform, and its streaming state with it (UpdateScenePrimitives set both before the add path
+				// An added primitive already has this transform, and its streaming state with it (BeginUpdateScenePrimitives set both before the add path
 				// queued it for the scene and its static meshes), and the runtime virtual textures flush every added primitive.
 				if (PrimitiveData.DirtyState.IsAdded(ScenePrimitiveId))
 				{

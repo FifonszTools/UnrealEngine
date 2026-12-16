@@ -286,6 +286,89 @@ bool FLightStateStreamDirectionalTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightStateStreamRemovedLightIdReuseTest, UE_LIGHT_STATE_STREAM_TEST_ROOT ".RemovedLightIdReuse", LightStateStreamTests::TestFlags)
+bool FLightStateStreamRemovedLightIdReuseTest::RunTest(const FString& Parameters)
+{
+	using namespace LightStateStreamTests;
+
+	FLightWorld LightWorld;
+	if (!LightWorld.Initialize(*this))
+	{
+		return !HasAnyErrors();
+	}
+
+	UDirectionalLightComponent* RemovedLight = LightWorld.NewLight<UDirectionalLightComponent>(EComponentMobility::Movable);
+	RemovedLight->RegisterComponentWithWorld(LightWorld.World.Get());
+	LightWorld.UpdateScene();
+	UTEST_TRUE(TEXT("The scene update adds the light"), LightWorld.IsLightAdded(*RemovedLight));
+	const SceneData::FLightId RemovedLightId = RemovedLight->SceneProxy->GetLightSceneInfo()->Id;
+
+	FShadowDepthCaptureView View;
+	View.WorldToView = FMatrix::Identity;
+	View.ViewToClip = FMatrix::Identity;
+	View.ViewOrigin = FVector::ZeroVector;
+	View.NearClippingDistance = 10.0f;
+	RemovedLight->GetStateStreamHandle().ModifyComponentData([View](FShadowDepthCaptureView& ComponentData)
+	{
+		ComponentData = View;
+	});
+	LightWorld.UpdateScene();
+	const FShadowSceneExtension& ShadowSceneExtension = LightWorld.Scene->GetExtension<FShadowSceneExtension>();
+	UTEST_NOT_NULL(TEXT("The capture view reaches the shadow scene extension"), ShadowSceneExtension.GetCapturedView(RemovedLightId));
+
+	// One update removes the light and adds one that takes its freed id: the scene extensions' PreSceneUpdate drops the removed light's state
+	// from the light scene data's deleted marks, before the added light is allocated.
+	RemovedLight->UnregisterComponent();
+	UDirectionalLightComponent* AddedLight = LightWorld.NewLight<UDirectionalLightComponent>(EComponentMobility::Movable);
+	AddedLight->RegisterComponentWithWorld(LightWorld.World.Get());
+	LightWorld.UpdateScene();
+	UTEST_TRUE(TEXT("The scene update adds the new light"), LightWorld.IsLightAdded(*AddedLight));
+	UTEST_TRUE(TEXT("The new light reuses the removed light's id"), AddedLight->SceneProxy->GetLightSceneInfo()->Id == RemovedLightId);
+	TestNull(TEXT("The new light does not inherit the removed light's capture view"), ShadowSceneExtension.GetCapturedView(RemovedLightId));
+
+	AddedLight->UnregisterComponent();
+	LightWorld.UpdateScene();
+	TestFalse(TEXT("The scene update frees the light's id"), LightWorld.Scene->LightSceneData.IsValidIndex(RemovedLightId));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightStateStreamSeveralRemovedTest, UE_LIGHT_STATE_STREAM_TEST_ROOT ".SeveralRemovedInOneUpdate", LightStateStreamTests::TestFlags)
+bool FLightStateStreamSeveralRemovedTest::RunTest(const FString& Parameters)
+{
+	using namespace LightStateStreamTests;
+
+	FLightWorld LightWorld;
+	if (!LightWorld.Initialize(*this))
+	{
+		return !HasAnyErrors();
+	}
+
+	UPointLightComponent* Lights[3];
+	for (UPointLightComponent*& Light : Lights)
+	{
+		Light = LightWorld.NewLight<UPointLightComponent>(EComponentMobility::Movable);
+		Light->RegisterComponentWithWorld(LightWorld.World.Get());
+	}
+	LightWorld.UpdateScene();
+	SceneData::FLightId LightIds[3];
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		UTEST_TRUE(TEXT("The scene update adds the light"), LightWorld.IsLightAdded(*Lights[Index]));
+		LightIds[Index] = Lights[Index]->SceneProxy->GetLightSceneInfo()->Id;
+	}
+
+	// RemoveSceneLights walks the deleted marks: the first and last lights leave together, the middle one stays.
+	Lights[0]->UnregisterComponent();
+	Lights[2]->UnregisterComponent();
+	LightWorld.UpdateScene();
+	FScene::FLightSceneData& LightSceneData = LightWorld.Scene->LightSceneData;
+	TestFalse(TEXT("The first light's id is freed"), LightSceneData.IsValidIndex(LightIds[0]));
+	TestFalse(TEXT("The last light's id is freed"), LightSceneData.IsValidIndex(LightIds[2]));
+	TestTrue(TEXT("The middle light stays"), LightWorld.IsLightAdded(*Lights[1]));
+	TestTrue(TEXT("The middle light keeps its id"), Lights[1]->SceneProxy->GetLightSceneInfo()->Id == LightIds[1]);
+	return true;
+}
+
 #if WITH_EDITOR
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightStateStreamInvisibleLightTest, UE_LIGHT_STATE_STREAM_TEST_ROOT ".InvisibleStationaryLightAndDepthMap", LightStateStreamTests::TestFlags)
 bool FLightStateStreamInvisibleLightTest::RunTest(const FString& Parameters)

@@ -498,7 +498,6 @@ class FLightGridSceneExtensionUpdater : public ISceneExtensionUpdater
 public:
 	FLightGridSceneExtensionUpdater(FLightGridSceneExtension& InSceneExtension) : SceneExtension(InSceneExtension) {}
 
-	virtual void PreLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet) override;
 	virtual void PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet) override;
 	virtual void PostSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePostUpdateChangeSet& ChangeSet) override;
 
@@ -508,13 +507,15 @@ private:
 	const FScenePostUpdateChangeSet* PostUpdateChangeSet = nullptr;
 };
 
-void FLightGridSceneExtensionUpdater::PreLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet)
+void FLightGridSceneExtensionUpdater::PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet)
 {
-	if (LightSceneChangeSet.RemovedLightIds.Num() > 0)
+	FScene::FLightSceneData& LightSceneData = SceneExtension.Scene.LightSceneData;
+	const auto RemovedLights = LightSceneData.GetIdView(LightSceneData.MakeFilter().OnlyDeleted());
+	if (RemovedLights.AreAnyValid())
 	{
 		for (FLightGridSceneExtension::FViewData& ViewData : SceneExtension.ViewDatas)
 		{
-			for (SceneData::FLightId SceneLightId : LightSceneChangeSet.RemovedLightIds)
+			for (SceneData::FLightId SceneLightId : RemovedLights)
 			{
 				if (ViewData.LightSceneIdToForwardLightIndex.IsValidIndex(SceneLightId.GetIndex()))
 				{
@@ -523,10 +524,7 @@ void FLightGridSceneExtensionUpdater::PreLightsUpdate(FRDGBuilder& GraphBuilder,
 			}
 		}
 	}
-}
 
-void FLightGridSceneExtensionUpdater::PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet)
-{
 	if (ChangeSet.ViewUpdateChangeSet)
 	{
 		for (FPersistentViewId ViewId : ChangeSet.ViewUpdateChangeSet->RemovedViewIds)

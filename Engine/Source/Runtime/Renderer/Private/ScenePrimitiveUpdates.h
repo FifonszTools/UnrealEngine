@@ -9,7 +9,7 @@
 struct FViewSceneChangeSet;
 
 /**
- * The primitives a scene update removes and adds. They come from the primitive state stream (see FPrimitiveSceneExtension::UpdateScenePrimitives),
+ * The primitives a scene update removes and adds. They come from the primitive state stream (see FPrimitiveSceneExtension::BeginUpdateScenePrimitives),
  * as do the updates to the primitives in the scene.
  */
 

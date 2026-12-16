@@ -47,43 +47,6 @@ DECLARE_DWORD_COUNTER_STAT(TEXT("Active Light Count"), STAT_ActiveLightCount, ST
 IMPLEMENT_SCENE_EXTENSION(FVirtualShadowScene);
 
 
-void FVirtualShadowScene::FUpdater::PreLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet)
-{
-	auto& LightSceneData = ShadowScene.Scene.LightSceneData;
-	// Don't sync if there is no work to do.
-	if (!LightSceneChangeSet.RemovedLightIds.IsEmpty())
-	{
-		auto Parameters = LightSceneData.MakeParameters()
-			.Read(LightSceneData.LightSceneInfoCompact);
-
-		ShadowScene.SceneChangeUpdateTask = SceneData::AddProcessingTask(Parameters,
-			// Need to wait in case the update is performed several times in a row for some reason. TODO: should be implicit
-			{.Prerequisites = {ShadowScene.SceneChangeUpdateTask} },
-			[this, &LightSceneData]()
-		{
-			auto LightSceneInfosCompact = LightSceneData.LightSceneInfoCompact.GetReadView();
-			// Oust all removed Ids.
-			for (SceneData::FLightId SceneLightId : LightSceneData.GetIdView(LightSceneData.MakeFilter().OnlyDeleted()))
-			{
-				ShadowScene.ActiveLights[SceneLightId] = false;
-				if (ShadowScene.LightsCommonData.IsValidIndex(SceneLightId))
-				{
-					ShadowScene.LightsCommonData.RemoveAt(SceneLightId);
-				}
-
-				if (LightSceneInfosCompact[SceneLightId].LightType == LightType_Directional)
-				{
-					int32 DirLightIndex = ShadowScene.DirectionalLights.IndexOfByPredicate([SceneLightId](const FDirectionalLightData& DirectionalLightData) { return DirectionalLightData.SceneLightId == SceneLightId; });
-					if (DirLightIndex != INDEX_NONE)
-					{
-						ShadowScene.DirectionalLights.RemoveAtSwap(DirLightIndex);
-					}
-				}
-			}
-		});
-	}
-}
-
 void FVirtualShadowScene::FUpdater::PostLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet)
 {
 	// don't spawn async work for no good reason.
@@ -151,6 +114,41 @@ void FVirtualShadowScene::FUpdater::PostLightsUpdate(FRDGBuilder& GraphBuilder, 
 
 void FVirtualShadowScene::FUpdater::PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet)
 {
+	auto& LightSceneData = ShadowScene.Scene.LightSceneData;
+	// Don't sync if there is no work to do.
+	if (LightSceneData.GetIdView(LightSceneData.MakeFilter().OnlyDeleted()).AreAnyValid())
+	{
+		auto Parameters = LightSceneData.MakeParameters()
+			.Read(LightSceneData.LightSceneInfoCompact);
+
+		// Joined by UpdateSceneLights (UnlockAllocations): later PreSceneUpdates must not touch this light state.
+		ShadowScene.SceneChangeUpdateTask = SceneData::AddProcessingTask(Parameters,
+			// Need to wait in case the update is performed several times in a row for some reason. TODO: should be implicit
+			{.Prerequisites = {ShadowScene.SceneChangeUpdateTask} },
+			[this, &LightSceneData]()
+		{
+			auto LightSceneInfosCompact = LightSceneData.LightSceneInfoCompact.GetReadView();
+			// Oust all removed Ids.
+			for (SceneData::FLightId SceneLightId : LightSceneData.GetIdView(LightSceneData.MakeFilter().OnlyDeleted()))
+			{
+				ShadowScene.ActiveLights[SceneLightId] = false;
+				if (ShadowScene.LightsCommonData.IsValidIndex(SceneLightId))
+				{
+					ShadowScene.LightsCommonData.RemoveAt(SceneLightId);
+				}
+
+				if (LightSceneInfosCompact[SceneLightId].LightType == LightType_Directional)
+				{
+					int32 DirLightIndex = ShadowScene.DirectionalLights.IndexOfByPredicate([SceneLightId](const FDirectionalLightData& DirectionalLightData) { return DirectionalLightData.SceneLightId == SceneLightId; });
+					if (DirLightIndex != INDEX_NONE)
+					{
+						ShadowScene.DirectionalLights.RemoveAtSwap(DirLightIndex);
+					}
+				}
+			}
+		});
+	}
+
 	// Note: if moving this to an async task, also make sure to properly sync/depend any use of `AlwaysInvalidatingPrimitives` (which is exposed in GetAlwaysInvalidatingPrimitives)
 	for (FPrimitiveSceneInfo* PrimitiveSceneInfo : ChangeSet.RemovedPrimitiveSceneInfos)
 	{

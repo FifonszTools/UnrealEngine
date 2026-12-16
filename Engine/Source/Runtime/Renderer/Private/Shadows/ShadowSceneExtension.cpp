@@ -551,8 +551,31 @@ void FShadowSceneExtension::NotifyCSMDepthRendered(SceneData::FLightId SceneLigh
 
 void FShadowSceneExtension::FUpdater::PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet)
 {
-	// Invalidate cached shadows when a shadow-casting primitive is removed. CSMDepthReuse is deliberately not invalidated here - see the StateIndex doc.
 	FScene* ScenePtr = static_cast<FScene*>(&ShadowSceneExtension.Scene);
+
+	// Remove cached shadow maps, depth reuse data and cached preshadows for removed lights
+	FScene::FLightSceneData& LightSceneData = ScenePtr->LightSceneData;
+	const auto RemovedLights = LightSceneData.GetIdView(LightSceneData.MakeFilter().OnlyDeleted());
+	if (RemovedLights.AreAnyValid())
+	{
+		for (SceneData::FLightId SceneLightId : RemovedLights)
+		{
+			ShadowSceneExtension.CachedShadowMaps.Remove(SceneLightId);
+			ShadowSceneExtension.CSMDepthReuseData.Remove(SceneLightId);
+			ShadowSceneExtension.CapturedViewStatePerLight.Remove(SceneLightId);
+		}
+
+		for (int32 CachedShadowIndex = ShadowSceneExtension.CachedPreshadows.Num() - 1; CachedShadowIndex >= 0; CachedShadowIndex--)
+		{
+			if (LightSceneData.DirtyState.IsDeleted(ShadowSceneExtension.CachedPreshadows[CachedShadowIndex]->GetLightSceneInfo().Id))
+			{
+				ShadowSceneExtension.ReleaseCachedPreshadow(CachedShadowIndex);
+			}
+		}
+	}
+
+	// Invalidate cached shadows when a shadow-casting primitive is removed. CSMDepthReuse is deliberately not invalidated here - see the StateIndex doc.
+	// DirectionalLights still holds the lights removed this update; their cached shadow maps were dropped above.
 
 	for (const FLightSceneInfo* LightSceneInfo : ScenePtr->DirectionalLights)
 	{
@@ -588,31 +611,6 @@ void FShadowSceneExtension::FUpdater::PostSceneUpdate(FRDGBuilder& GraphBuilder,
 		for (FCachedShadowMapData& CachedShadowMapData : Pair.Value)
 		{
 			CachedShadowMapData.StaticShadowSubjectPersistentPrimitiveIdMap.SetNum(MaxPersistentPrimitiveIndex, false);
-		}
-	}
-}
-
-void FShadowSceneExtension::FUpdater::PreLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet)
-{
-	// Remove cached shadow maps, depth reuse data and cached preshadows for removed lights
-	for (SceneData::FLightId SceneLightId : LightSceneChangeSet.RemovedLightIds)
-	{
-		ShadowSceneExtension.CachedShadowMaps.Remove(SceneLightId);
-		ShadowSceneExtension.CSMDepthReuseData.Remove(SceneLightId);
-		ShadowSceneExtension.CapturedViewStatePerLight.Remove(SceneLightId);
-	}
-
-	if (LightSceneChangeSet.RemovedLightIds.IsEmpty())
-	{
-		return;
-	}
-
-	for (int32 CachedShadowIndex = ShadowSceneExtension.CachedPreshadows.Num() - 1; CachedShadowIndex >= 0; CachedShadowIndex--)
-	{
-		const SceneData::FLightId LightId = ShadowSceneExtension.CachedPreshadows[CachedShadowIndex]->GetLightSceneInfo().Id;
-		if (LightSceneChangeSet.RemovedLightsMask[LightId])
-		{
-			ShadowSceneExtension.ReleaseCachedPreshadow(CachedShadowIndex);
 		}
 	}
 }

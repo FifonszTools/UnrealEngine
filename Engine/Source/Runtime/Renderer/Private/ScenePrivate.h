@@ -253,16 +253,12 @@ enum class ERayTracingType : uint8;
 #endif
 
 /**
- * Describes all light modifications to the scene by recording the light scene IDs.
+ * Describes the light additions to the scene. Removed lights are the LightSceneData OnlyDeleted filter.
  */
 struct FLightSceneChangeSet
 {
-	// IDs of all lights before they were removed, IDs in this array may not be valid at all times when the change-set is used (depends on whether the callback site is before or after the given lights are removed from the scene).
-	TConstArrayView<SceneData::FLightId> RemovedLightIds;
 	// IDs of all lights added to the scene, only available after all lights are added to the scene, may contain the same ID's as removed, as they may be reused.
 	TConstArrayView<SceneData::FLightId> AddedLightIds;
-	// Bit-array of at least size PreUpdateMaxIndex, with a bit set for each removed light
-	const FSceneRendererLightBitArray& RemovedLightsMask;
 	int32 PreUpdateMaxIndex = 0;
 	int32 PostUpdateMaxIndex = 0;
 };

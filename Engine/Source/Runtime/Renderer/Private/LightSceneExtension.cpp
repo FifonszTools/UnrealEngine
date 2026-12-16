@@ -66,44 +66,54 @@ FLightSceneInfo* FLightSceneExtension::GetLightSceneInfo(const FPendingAddedLigh
 	return Scene.LightSceneData.LightSceneInfoCompact[SceneLightId].LightSceneInfo;
 }
 
-const FLightSceneChangeSet& FLightSceneExtension::UpdateSceneLights(FRDGBuilder& GraphBuilder, FSceneExtensionsUpdaters& SceneExtensionsUpdaters)
+void FLightSceneExtension::BeginUpdateSceneLights()
+{
+	FScene::FLightSceneData& LightSceneData = Scene.LightSceneData;
+	LightSceneData.BeginPreUpdate();
+
+	UE::StateStream::FRenderStateStreamConsumer* Consumer = UE::StateStream::GetRenderConsumer(&Scene);
+	if (!Consumer)
+	{
+		return;
+	}
+
+	Consumer->ForeachDeletedEntities([&LightSceneData, Consumer](const FLightEntity&, const FLightContext& Context)
+	{
+		// Created and deleted within one window: never bound, AllocateSceneLights deletes its proxy.
+		const SceneData::FLightId SceneLightId = Context.SceneDataId;
+		if (!SceneLightId.IsValid())
+		{
+			return;
+		}
+		LightSceneData.DirtyState.MarkDeleted(SceneLightId);
+		// Its id is freed this update: a stale binding would hide a recreated entity from the created walk.
+		Consumer->RemoveRenderData<FLightEntity>(Context.EntityIndex);
+
+		// NumVisibleLights_AnyThread was counted down as the light unregistered (FSceneInterface::AdjustVisibleLights).
+		DEC_DWORD_STAT(STAT_SceneLights);
+	});
+}
+
+const FLightSceneChangeSet& FLightSceneExtension::UpdateSceneLights(FRDGBuilder& GraphBuilder)
 {
 	SCOPED_NAMED_EVENT(FScene_UpdateAllLightSceneInfos, FColor::Orange);
 
 	FScene::FLightSceneData& LightSceneData = Scene.LightSceneData;
 
-	struct FFLightSceneChangeSetAllocation
+	struct FChangeSetAllocation
 	{
-		TArray<SceneData::FLightId, SceneRenderingAllocator> RemovedLightIds;
-		TArray<SceneData::FLightId, SceneRenderingAllocator> AddedLightIds;
-		explicit FFLightSceneChangeSetAllocation(int32 InPreUpdateMaxIndex)
-			: RemovedLightsMask(false, InPreUpdateMaxIndex)
-			, PreUpdateChangeSet{TConstArrayView<SceneData::FLightId>(RemovedLightIds), TConstArrayView<SceneData::FLightId>(), RemovedLightsMask, InPreUpdateMaxIndex, -1 }
-			, PostUpdateChangeSet{TConstArrayView<SceneData::FLightId>(RemovedLightIds), TConstArrayView<SceneData::FLightId>(AddedLightIds), RemovedLightsMask, InPreUpdateMaxIndex, -1 }
-		{}
-		FSceneRendererLightBitArray RemovedLightsMask;
-
-		// These are the accessors to the data that are read only and can be passed around by pointer or reference as they are kept alive in the alloc.
-		FLightSceneChangeSet PreUpdateChangeSet;
-		FLightSceneChangeSet PostUpdateChangeSet;
+		FLightIdArray AddedLightIds;
+		FLightSceneChangeSet ChangeSet;
 	};
-	// Allocate change set storage with graph builder lifetime such that we can safely pass it to async tasks.
-	FFLightSceneChangeSetAllocation& ChangeSetAlloc = *GraphBuilder.AllocObject<FFLightSceneChangeSetAllocation>(LightSceneData.GetMaxId());
-
-	LightSceneData.BeginPreUpdate();
-
-	FEntityIndexArray RemovedEntities;
-	ProcessRemovedLights(ChangeSetAlloc.RemovedLightIds, ChangeSetAlloc.RemovedLightsMask, RemovedEntities);
-
-	ChangeSetAlloc.PreUpdateChangeSet.RemovedLightIds = ChangeSetAlloc.RemovedLightIds;
-	ChangeSetAlloc.PostUpdateChangeSet.RemovedLightIds = ChangeSetAlloc.RemovedLightIds;
-
-	SceneExtensionsUpdaters.PreLightsUpdate(GraphBuilder, ChangeSetAlloc.PreUpdateChangeSet);
+	// Graph builder lifetime, so the change set can be passed to async tasks.
+	FChangeSetAllocation& ChangeSetAlloc = *GraphBuilder.AllocObject<FChangeSetAllocation>();
+	// Nothing is allocated since BeginUpdateSceneLights.
+	ChangeSetAlloc.ChangeSet.PreUpdateMaxIndex = LightSceneData.GetMaxId();
 
 	LightSceneData.EndPreUpdate();
 
 	LightSceneData.UnlockAllocations();
-	RemoveSceneLights(ChangeSetAlloc.RemovedLightIds, RemovedEntities);
+	RemoveSceneLights();
 	FPendingAddedLights PendingAddedLights;
 	AllocateSceneLights(PendingAddedLights);
 	LightSceneData.LockAllocations();
@@ -114,68 +124,24 @@ const FLightSceneChangeSet& FLightSceneExtension::UpdateSceneLights(FRDGBuilder&
 	UpdateInvisibleLights(GraphBuilder.RHICmdList);
 #endif
 
-	ChangeSetAlloc.PostUpdateChangeSet.PostUpdateMaxIndex = LightSceneData.GetMaxId();
-	ChangeSetAlloc.PostUpdateChangeSet.AddedLightIds = ChangeSetAlloc.AddedLightIds;
-	return ChangeSetAlloc.PostUpdateChangeSet;
+	FLightSceneChangeSet& ChangeSet = ChangeSetAlloc.ChangeSet;
+	ChangeSet.AddedLightIds = ChangeSetAlloc.AddedLightIds;
+	ChangeSet.PostUpdateMaxIndex = LightSceneData.GetMaxId();
+	return ChangeSet;
 }
 
-void FLightSceneExtension::ProcessRemovedLights(FLightIdArray& InOutRemovedLightIds, FSceneRendererLightBitArray& InOutRemovedLightsMask, FEntityIndexArray& OutRemovedEntities)
-{
-	UE::StateStream::FRenderStateStreamConsumer* Consumer = UE::StateStream::GetRenderConsumer(&Scene);
-	if (!Consumer)
-	{
-		return;
-	}
-
-	// A light created and deleted within one window was never bound: RemoveSceneLights frees its proxy.
-	Consumer->ForeachDeletedEntities([&](const FLightEntity&, const FLightContext& Context)
-	{
-		const SceneData::FLightId SceneLightId = Context.SceneDataId;
-		if (!SceneLightId.IsValid())
-		{
-			return;
-		}
-		InOutRemovedLightIds.Add(SceneLightId);
-		InOutRemovedLightsMask[SceneLightId] = true;
-		Scene.LightSceneData.DirtyState.MarkDeleted(SceneLightId);
-		OutRemovedEntities.Add(Context.EntityIndex);
-
-		// NumVisibleLights_AnyThread was counted down as the light unregistered (FSceneInterface::AdjustVisibleLights).
-		DEC_DWORD_STAT(STAT_SceneLights);
-	});
-}
-
-void FLightSceneExtension::RemoveSceneLights(TConstArrayView<SceneData::FLightId> RemovedLightIds, TConstArrayView<int32> RemovedEntities)
+void FLightSceneExtension::RemoveSceneLights()
 {
 	FScene::FLightSceneData& LightSceneData = Scene.LightSceneData;
-	for (const SceneData::FLightId SceneLightId : RemovedLightIds)
+	// Free re-marks each id deleted: setting an already set bit leaves the mask's count unchanged, which the iterator checks.
+	for (const int32 LightIndex : LightSceneData.DirtyState.DeletedMask)
 	{
+		const SceneData::FLightId SceneLightId(LightIndex);
 		FLightSceneInfo* LightSceneInfo = LightSceneData.LightSceneInfoCompact[SceneLightId].LightSceneInfo;
 		FScopeCycleCounter Context(LightSceneInfo->Proxy->GetStatId());
 		Scene.RemoveLightSceneInfo_RenderThread(LightSceneInfo);
 		LightSceneData.Free(SceneLightId);
 	}
-
-	UE::StateStream::FRenderStateStreamConsumer* Consumer = UE::StateStream::GetRenderConsumer(&Scene);
-	if (!Consumer)
-	{
-		check(RemovedEntities.IsEmpty());
-		return;
-	}
-
-	// Their ids are freed: a stale binding would hide a recreated entity from the created walk.
-	for (const int32 EntityIndex : RemovedEntities)
-	{
-		Consumer->RemoveRenderData<FLightEntity>(EntityIndex);
-	}
-
-	// Created and deleted within one window: no scene info ever adopts the proxy, and the scene owns it.
-	Consumer->ForeachFilteredComponents(
-		UE::StateStream::Filter::Created && UE::StateStream::Filter::Deleted && UE::StateStream::Filter::Valid<UE::StateStream::Light::FProxyComponent>,
-		[](const UE::StateStream::TComponentIterator<FLightEntity>& ComponentIterator, const FLightContext&)
-	{
-		delete ComponentIterator.GetComponentData<UE::StateStream::Light::FProxyComponent>().SceneProxy;
-	});
 }
 
 void FLightSceneExtension::AllocateSceneLights(FPendingAddedLights& OutPendingAddedLights)
@@ -186,18 +152,21 @@ void FLightSceneExtension::AllocateSceneLights(FPendingAddedLights& OutPendingAd
 		return;
 	}
 
-	// Created walks only report unbound entities, so each light is allocated once. RemoveSceneLights freed the proxy of one already deleted
-	// (skipped here rather than filtered out: a !Deleted filter copies the whole valid set on every update).
+	// Created walks only report unbound entities, so each light is allocated once. One already deleted is skipped here rather than
+	// filtered out: a !Deleted filter copies the whole valid set on every update.
 	Consumer->ForeachFilteredComponents(
 		UE::StateStream::Filter::Created && UE::StateStream::Filter::Valid<UE::StateStream::Light::FProxyComponent>,
 		[this, Consumer, &OutPendingAddedLights](const UE::StateStream::TComponentIterator<FLightEntity>& ComponentIterator, const FLightContext& Context)
 	{
+		FLightSceneProxy* SceneProxy = ComponentIterator.GetComponentData<UE::StateStream::Light::FProxyComponent>().SceneProxy;
+
+		// Created and deleted within one window: no scene info ever adopts the proxy, and the scene owns it.
 		if (Context.bIsDeleted)
 		{
+			delete SceneProxy;
 			return;
 		}
 
-		FLightSceneProxy* SceneProxy = ComponentIterator.GetComponentData<UE::StateStream::Light::FProxyComponent>().SceneProxy;
 		if (!SceneProxy)
 		{
 			return;

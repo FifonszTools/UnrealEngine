@@ -344,10 +344,11 @@ const FReflectionEnvironmentCachedShadow* FReflectionEnvironmentSceneExtension::
 	return nullptr;
 }
 
-void FReflectionEnvironmentSceneExtensionUpdater::PreLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet)
+void FReflectionEnvironmentSceneExtensionUpdater::PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet)
 {
 	// A light recreated mid-timeslice must not inherit the removed light's atlas entry, so its shadow is rejected for the remaining faces.
-	for (SceneData::FLightId SceneLightId : LightSceneChangeSet.RemovedLightIds)
+	FScene::FLightSceneData& LightSceneData = Extension->Scene.LightSceneData;
+	for (SceneData::FLightId SceneLightId : LightSceneData.GetIdView(LightSceneData.MakeFilter().OnlyDeleted()))
 	{
 		Extension->RuntimeCaptureCachedShadows.Remove(SceneLightId);
 	}

@@ -19,7 +19,7 @@ DECLARE_STATE_STREAM_SCENE_DATA_ID(UE::StateStream::Light::FEntity, FLightSceneI
  * The scene's light state (light lists, LightSceneData, the octree) and the functions adding, removing and moving a light stay on FScene.
  *
  * Created entities carrying a Light::FProxyComponent become lights, their dirty components are written onto the proxy, and deleted entities are removed.
- * Changes are reported in FLightSceneChangeSet (added and removed ids) and in the LightSceneData dirty flags (GPUSceneDirty, TransformDirty).
+ * Changes are reported in FLightSceneChangeSet (added ids; removed ones are the LightSceneData OnlyDeleted filter) and in the LightSceneData dirty flags (GPUSceneDirty, TransformDirty).
  * Editor invisible stationary lights come from their own stream (Light::FInvisibleEntity) into FScene::InvisibleLights.
  */
 class FLightSceneExtension : public ISceneExtension
@@ -34,28 +34,30 @@ public:
 	//~ End ISceneExtension interface
 
 	/**
-	 * Applies the light state stream's adds, removals and updates, running the extensions' PreLightsUpdate. Called by FScene::Update,
+	 * Enters the light pre-update stage, marks the bound lights the stream deleted and unbinds their entities, before the scene extensions'
+	 * PreSceneUpdate. Called by FScene::Update.
+	 */
+	void BeginUpdateSceneLights();
+
+	/**
+	 * Ends the light pre-update stage and applies the light state stream's adds, removals and updates. Called by FScene::Update,
 	 * which runs the post-update steps with the returned change set: it lives as long as GraphBuilder.
 	 */
-	const FLightSceneChangeSet& UpdateSceneLights(FRDGBuilder& GraphBuilder, FSceneExtensionsUpdaters& SceneExtensionsUpdaters);
+	const FLightSceneChangeSet& UpdateSceneLights(FRDGBuilder& GraphBuilder);
 
 private:
 	using FLightIdArray = TArray<SceneData::FLightId, SceneRenderingAllocator>;
-	using FEntityIndexArray = TArray<int32, SceneRenderingAllocator>;
 
 	/** Lights allocated this update and added by AddSceneLights, by light id index: they have no LightSceneInfoCompact until then. */
 	using FPendingAddedLights = TMap<int32, FLightSceneInfo*, SceneRenderingSetAllocator>;
 
-	/** Before PreLightsUpdate: the bound lights the stream deleted join the removed ids, marked deleted, and their entities OutRemovedEntities. */
-	void ProcessRemovedLights(FLightIdArray& InOutRemovedLightIds, FSceneRendererLightBitArray& InOutRemovedLightsMask, FEntityIndexArray& OutRemovedEntities);
+	/** In the allocation window: removes the lights marked deleted from the scene and frees their ids. */
+	void RemoveSceneLights();
 
 	/**
-	 * In the allocation window: removes the deleted lights from the scene and frees their ids and the bindings of RemovedEntities,
-	 * and deletes the proxies of the lights created and deleted within one window.
+	 * In the allocation window: each created entity with a proxy gets its FLightSceneInfo, a light id and its binding, and joins OutPendingAddedLights.
+	 * Deletes the proxies of the lights created and deleted within one window.
 	 */
-	void RemoveSceneLights(TConstArrayView<SceneData::FLightId> RemovedLightIds, TConstArrayView<int32> RemovedEntities);
-
-	/** In the allocation window: each created entity with a proxy gets its FLightSceneInfo, a light id and its binding, and joins OutPendingAddedLights. */
 	void AllocateSceneLights(FPendingAddedLights& OutPendingAddedLights);
 
 	/** Writes the dirty components onto the proxies, the lights allocated this update included, and marks the changed lights GPUSceneDirty. */

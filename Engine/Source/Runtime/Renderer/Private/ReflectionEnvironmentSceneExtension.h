@@ -826,7 +826,7 @@ class FReflectionEnvironmentSceneExtensionUpdater : public ISceneExtensionUpdate
 public:
 	FReflectionEnvironmentSceneExtensionUpdater(FReflectionEnvironmentSceneExtension& InExtension) : Extension(&InExtension) {}
 
-	virtual void PreLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet) override;
+	virtual void PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet) override;
 	virtual void PostSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePostUpdateChangeSet& ChangeSet) override;
 
 private:

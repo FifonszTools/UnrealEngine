@@ -52,15 +52,13 @@ public:
 	virtual void Begin(FScene& InScene) {}
 	virtual void End() {}
 
-	/**
-	 * Callbacks that happen before & after lights are updated in the Scene
-	 */
+	/** After lights are added and removed. Removed lights are dropped in PreSceneUpdate, from the light scene data's deleted marks. */
 	virtual void PostLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet) {};
-	virtual void PreLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet) {};
 
 	// Some care and caution is needed when using the SceneUniforms passed in here.
 	// These passes run outside of the context of the renderer so certain changes may not persist.
 	// Additionally - particularly in the pre-scene update - only certain fields of the SceneUniforms will be populated (GPUScene notably).
+	// Runs before lights and primitives are added and removed, once both have marked their deletions (MakeFilter().OnlyDeleted()).
 	virtual void PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet) {}
 
 	virtual void PostSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePostUpdateChangeSet& ChangeSet) {}
@@ -205,11 +203,6 @@ public:
 	template<typename TUpdater>
 	const TUpdater& GetUpdater() const { return const_cast<FSceneExtensionsUpdaters*>(this)->GetUpdater<TUpdater>(); }
 
-
-	void PreLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet)
-	{
-		for (auto Updater : Updaters) { Updater->PreLightsUpdate(GraphBuilder, LightSceneChangeSet); }
-	}
 
 	void PostLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet)
 	{

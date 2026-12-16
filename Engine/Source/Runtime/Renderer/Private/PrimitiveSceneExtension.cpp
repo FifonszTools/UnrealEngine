@@ -3,8 +3,6 @@
 
 #include "PrimitiveSceneExtension.h"
 
-#include "GPUScene.h"
-#include "LevelCommandSceneExtension.h"
 #include "LogRenderer.h"
 #include "PrimitiveSceneInfo.h"
 #include "PrimitiveSceneProxy.h"
@@ -30,34 +28,28 @@ void FPrimitiveSceneExtension::InitExtension(FScene& InScene)
 	}
 }
 
-void FPrimitiveSceneExtension::UpdateScenePrimitives(FRDGBuilder& GraphBuilder, FSceneExtensionsUpdaters& SceneExtensionsUpdaters,
-	FSceneUpdateChangeSetStorage& ChangeSetStorage, TArray<FPrimitiveSceneInfo*, SceneRenderingAllocator>& DeletedPrimitives)
+void FPrimitiveSceneExtension::BeginUpdateScenePrimitives(FRDGBuilder& GraphBuilder, FSceneUpdateChangeSetStorage& ChangeSetStorage,
+	TArray<FPrimitiveSceneInfo*, SceneRenderingAllocator>& DeletedPrimitives, FPendingEntities& OutPendingEntities)
 {
-	// FScene::Update opened the primitive pre-update window, before the light update.
-	FEntityIndexArray RemovedEntities;
-	ProcessRemovedPrimitives(ChangeSetStorage, DeletedPrimitives, RemovedEntities);
+	ProcessRemovedPrimitives(ChangeSetStorage, DeletedPrimitives, OutPendingEntities.Removed);
 
 	// Before the added primitives take their transform and anything reads the frame's transforms: a primitive added while the frame blends
 	// toward its teleport takes the transform as written. The tag walks go by entity, bound or not.
 	SnapTaggedTransforms();
 
-	FEntityIndexArray AddedEntities;
-	ProcessAddedPrimitives(GraphBuilder.RHICmdList, ChangeSetStorage.AddedPrimitiveSceneInfos, AddedEntities, DeletedPrimitives);
+	ProcessAddedPrimitives(GraphBuilder.RHICmdList, ChangeSetStorage.AddedPrimitiveSceneInfos, OutPendingEntities.Added, DeletedPrimitives);
 
 	// Before the scene extensions release the removed primitives' cached draw state.
 	IF_RENDER_TRACING_ENABLED(RenderTracing::PrimitivesRemovedFromScene(ChangeSetStorage.RemovedPrimitiveSceneInfos));
+}
 
-	Scene.GetExtension<FLevelCommandSceneExtension>().OnPreSceneUpdate();
-
-	// TODO: Convert GPU-Scene to a scene extenion
-	Scene.GPUScene.OnPreSceneUpdate(GraphBuilder);
-	SceneExtensionsUpdaters.PreSceneUpdate(GraphBuilder, ChangeSetStorage.GetPreUpdateSet());
-
+void FPrimitiveSceneExtension::EndUpdateScenePrimitives(const FSceneUpdateChangeSetStorage& ChangeSetStorage, const FPendingEntities& PendingEntities)
+{
 	Scene.PrimitiveData.EndPreUpdate();
 
 	Scene.PrimitiveData.UnlockAllocations();
-	RemoveScenePrimitives(ChangeSetStorage.RemovedPrimitiveSceneInfos, RemovedEntities);
-	AllocateScenePrimitives(ChangeSetStorage.AddedPrimitiveSceneInfos, AddedEntities);
+	RemoveScenePrimitives(ChangeSetStorage.RemovedPrimitiveSceneInfos, PendingEntities.Removed);
+	AllocateScenePrimitives(ChangeSetStorage.AddedPrimitiveSceneInfos, PendingEntities.Added);
 	Scene.PrimitiveData.LockAllocations();
 }
 
