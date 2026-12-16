@@ -160,6 +160,102 @@ std::atomic<int32> VVerseUObjectTestsCell::DestroyedCount = 0;
 DEFINE_DERIVED_VCPPCLASSINFO(VVerseUObjectTestsCell);
 Verse::TGlobalTrivialEmergentTypePtr<&VVerseUObjectTestsCell::StaticCppClassInfo> VVerseUObjectTestsCell::GlobalTrivialEmergentType;
 
+namespace UE::GC::Test
+{
+	// Internal GC function that can only be used for GC testing purposes
+	COREUOBJECT_API bool IsMaybeUnreachable(const UObject* Object);
+}
+
+namespace VerseVMUObjectTests
+{
+	/** Enables incremental reachability analysis with a time limit short enough to make it take more than one iteration */
+	struct FScopedIncrementalReachability
+	{
+		const bool bWasEnabled;
+		const float PreviousTimeLimit;
+
+		FScopedIncrementalReachability()
+			: bWasEnabled(GetIncrementalReachabilityAnalysisEnabled())
+			, PreviousTimeLimit(GetReachabilityAnalysisTimeLimit())
+		{
+			SetIncrementalReachabilityAnalysisEnabled(true);
+			SetReachabilityAnalysisTimeLimit(0.0001f);
+		}
+		~FScopedIncrementalReachability()
+		{
+			SetReachabilityAnalysisTimeLimit(PreviousTimeLimit);
+			SetIncrementalReachabilityAnalysisEnabled(bWasEnabled);
+		}
+	};
+
+	/**
+	 * Creates enough objects kept alive by the returned root object to make incremental reachability analysis take more than one iteration.
+	 * Returns null, without allocating anything, if the UObject array doesn't have room for them (gc.MaxObjectsInProgram is small by default).
+	 */
+	AUTORTFM_DISABLE UObjectTestsClass* CreateReachabilityBallast(Verse::FAllocationContext Context)
+	{
+		constexpr int32 NumObjectsPerLevel = 256;
+		constexpr int32 NumBallastObjects = 1 + NumObjectsPerLevel + NumObjectsPerLevel * NumObjectsPerLevel;
+		// Room for the objects the tests allocate besides the ballast
+		constexpr int32 MinAvailableObjectsAfterBallast = 1024;
+		if (GUObjectArray.GetObjectArrayEstimatedAvailable() < NumBallastObjects + MinAvailableObjectsAfterBallast)
+		{
+			return nullptr;
+		}
+		UObjectTestsClass* Ballast = NewObject<UObjectTestsClass>();
+		Ballast->AddToRoot();
+		for (int32 ChildIndex = 0; ChildIndex < NumObjectsPerLevel; ++ChildIndex)
+		{
+			UObjectTestsClass* Child = NewObject<UObjectTestsClass>();
+			for (int32 GrandchildIndex = 0; GrandchildIndex < NumObjectsPerLevel; ++GrandchildIndex)
+			{
+				Child->ValueArray.Emplace(Context, Verse::VValue(NewObject<UObjectTestsClass>()));
+			}
+			Ballast->ValueArray.Emplace(Context, Verse::VValue(Child));
+		}
+		return Ballast;
+	}
+
+	/** Runs incremental reachability analysis to completion and purges what it found unreachable */
+	void FinishIncrementalGC()
+	{
+		while (IsIncrementalReachabilityAnalysisPending())
+		{
+			PerformIncrementalReachabilityAnalysis(GetReachabilityAnalysisTimeLimit());
+		}
+		if (IsIncrementalPurgePending())
+		{
+			IncrementalPurgeGarbage(/*bUseTimeLimit =*/ false);
+		}
+	}
+
+	/** Cluster with two objects besides its root, the first of which references a Verse cell that references an object outside of the cluster */
+	struct AUTORTFM_DISABLE FClusterWithCell
+	{
+		UObjectTestsClass* Root = nullptr;
+		UObjectTestsClass* CellOwner = nullptr;
+		UObjectTestsClass* OtherMember = nullptr;
+		TWeakObjectPtr<UObjectTestsClass> ObjectReferencedByCell;
+
+		/** Returns false if the cluster wasn't created as expected */
+		bool Create(Verse::FAllocationContext Context)
+		{
+			Root = NewObject<UObjectTestsClass>();
+			CellOwner = NewObject<UObjectTestsClass>();
+			OtherMember = NewObject<UObjectTestsClass>();
+			Root->ObjectPtr = CellOwner;
+			CellOwner->ObjectPtr = OtherMember;
+			ObjectReferencedByCell = NewObject<UObjectTestsClass>();
+			CellOwner->Value.Set(Context, Verse::VValue(VVerseUObjectTestsCell::New(Context, ObjectReferencedByCell.Get())));
+
+			// Relies on the default gc.CreateGCClusters and gc.MinGCClusterSize (the cluster has two objects besides its root)
+			Root->CreateCluster();
+			const FUObjectCluster* Cluster = GUObjectClusters.GetObjectCluster(Root);
+			return Cluster && Cluster->GetObjects().Num() == 2 && Cluster->GetMutableCells().Num() == 1;
+		}
+	};
+} // namespace VerseVMUObjectTests
+
 void FVerseVMUObjectTestFixture::Define()
 {
 	constexpr uint32 ChildObjectCount = 100;
@@ -404,6 +500,197 @@ void FVerseVMUObjectTestFixture::Define()
 				TestEqual(TEXT("The cell was destroyed"), VVerseUObjectTestsCell::DestroyedCount.load(), VVerseUObjectTestsCell::CreatedCount.load());
 			});
 		}
+
+		// The barrier marks the root of an unreached cluster, which queues the cluster to have its references (including its mutable cells) processed
+		It("Verse cells referenced by a cluster reached by the GC barrier during incremental reachability analysis", [this]() {
+			using namespace VerseVMUObjectTests;
+			Verse::FRunningContext Context = Verse::FRunningContextPromise{};
+			FScopedIncrementalReachability ScopedIncrementalReachability;
+			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+
+			VVerseUObjectTestsCell::ResetCounts();
+			UObjectTestsClass* Ballast = CreateReachabilityBallast(Context);
+			if (!Ballast)
+			{
+				AddInfo(FString::Printf(TEXT("Skipped: the UObject array doesn't have room for the reachability ballast (%d slots available)"), GUObjectArray.GetObjectArrayEstimatedAvailable()));
+				return;
+			}
+			FClusterWithCell Cluster;
+			if (TestTrue(TEXT("The cluster was created with the cell as one of its mutable cells"), Cluster.Create(Context)))
+			{
+				// Nothing references the cluster when GC starts
+				CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, /*bPerformFullPurge =*/ false);
+				if (TestTrue(TEXT("Reachability analysis is still in progress after its first iteration"), IsIncrementalReachabilityAnalysisPending()))
+				{
+					TestTrue(TEXT("The cluster wasn't reached before the barrier marks it"), UE::GC::Test::IsMaybeUnreachable(Cluster.Root));
+					Cluster.OtherMember->MarkAsReachable();
+				}
+				FinishIncrementalGC();
+				TestEqual(TEXT("The cell was kept by the cluster"), VVerseUObjectTestsCell::DestroyedCount.load(), 0);
+				TestTrue(TEXT("The object referenced by the cell was kept by the cluster"), Cluster.ObjectReferencedByCell.IsValid());
+			}
+
+			// The barrier only kept the cluster alive for the GC it marked it in
+			Ballast->RemoveFromRoot();
+			for (uint32 Idx = 0; Idx < GCCount; ++Idx)
+			{
+				CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+			}
+			TestFalse(TEXT("The object referenced by the cell is collected with the cluster"), Cluster.ObjectReferencedByCell.IsValid());
+			TestEqual(TEXT("The cell was destroyed"), VVerseUObjectTestsCell::DestroyedCount.load(), VVerseUObjectTestsCell::CreatedCount.load());
+		});
+
+		// The added object isn't processed individually once it's in the cluster, so the cluster needs to be processed again for its new mutable cell
+		It("Verse cells referenced by an object added to a kept cluster during incremental reachability analysis", [this]() {
+			using namespace VerseVMUObjectTests;
+			Verse::FRunningContext Context = Verse::FRunningContextPromise{};
+			FScopedIncrementalReachability ScopedIncrementalReachability;
+			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+
+			VVerseUObjectTestsCell::ResetCounts();
+			UObjectTestsClass* Ballast = CreateReachabilityBallast(Context);
+			if (!Ballast)
+			{
+				AddInfo(FString::Printf(TEXT("Skipped: the UObject array doesn't have room for the reachability ballast (%d slots available)"), GUObjectArray.GetObjectArrayEstimatedAvailable()));
+				return;
+			}
+			UObjectTestsClass* ClusterRoot = NewObject<UObjectTestsClass>();
+			UObjectTestsClass* FirstMember = NewObject<UObjectTestsClass>();
+			UObjectTestsClass* SecondMember = NewObject<UObjectTestsClass>();
+			ClusterRoot->ObjectPtr = FirstMember;
+			FirstMember->ObjectPtr = SecondMember;
+			// Relies on the default gc.CreateGCClusters and gc.MinGCClusterSize (the cluster has two objects besides its root)
+			ClusterRoot->CreateCluster();
+			const FUObjectCluster* Cluster = GUObjectClusters.GetObjectCluster(ClusterRoot);
+			TWeakObjectPtr<UObjectTestsClass> AddedObject;
+			TWeakObjectPtr<UObjectTestsClass> ObjectReferencedByCell;
+			if (TestTrue(TEXT("The cluster was created"), Cluster && Cluster->GetObjects().Num() == 2))
+			{
+				ClusterRoot->AddToRoot();
+				AddedObject = NewObject<UObjectTestsClass>();
+				ObjectReferencedByCell = NewObject<UObjectTestsClass>();
+				AddedObject->Value.Set(Context, Verse::VValue(VVerseUObjectTestsCell::New(Context, ObjectReferencedByCell.Get())));
+
+				// Nothing references the object when GC starts
+				CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, /*bPerformFullPurge =*/ false);
+				if (TestTrue(TEXT("Reachability analysis is still in progress after its first iteration"), IsIncrementalReachabilityAnalysisPending()))
+				{
+					TestTrue(TEXT("The object wasn't reached before it's added to the cluster"), UE::GC::Test::IsMaybeUnreachable(AddedObject.Get()));
+					// The cluster keeps its objects alive so nothing needs to reference the added object. A reference assigned during GC would also mark the
+					// object through the GC barrier, which would process its cell no matter what the cluster does.
+					AddedObject->AddToCluster(SecondMember);
+					Cluster = GUObjectClusters.GetObjectCluster(ClusterRoot);
+					TestTrue(TEXT("The added object's cell is one of the cluster's mutable cells"), Cluster && Cluster->GetObjects().Num() == 3 && Cluster->GetMutableCells().Num() == 1);
+				}
+				FinishIncrementalGC();
+				TestTrue(TEXT("The added object was kept by the cluster"), AddedObject.IsValid());
+				TestEqual(TEXT("The cell was kept by the cluster"), VVerseUObjectTestsCell::DestroyedCount.load(), 0);
+				// A cell that wasn't kept is still one of the cluster's mutable cells, so the cluster can't be kept for more GCs
+				if (TestTrue(TEXT("The object referenced by the cell was kept by the cluster"), ObjectReferencedByCell.IsValid()))
+				{
+					for (uint32 Idx = 0; Idx < GCCount; ++Idx)
+					{
+						CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+					}
+					TestEqual(TEXT("The cell keeps being kept by the cluster"), VVerseUObjectTestsCell::DestroyedCount.load(), 0);
+					TestTrue(TEXT("The object referenced by the cell keeps being kept by the cluster"), ObjectReferencedByCell.IsValid());
+				}
+				ClusterRoot->RemoveFromRoot();
+			}
+
+			Ballast->RemoveFromRoot();
+			for (uint32 Idx = 0; Idx < GCCount; ++Idx)
+			{
+				CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+			}
+			TestFalse(TEXT("The added object is collected with the cluster"), AddedObject.IsValid());
+			TestFalse(TEXT("The object referenced by the cell is collected with the cluster"), ObjectReferencedByCell.IsValid());
+			TestEqual(TEXT("The cell was destroyed"), VVerseUObjectTestsCell::DestroyedCount.load(), VVerseUObjectTestsCell::CreatedCount.load());
+		});
+
+		// A cluster dissolved during GC is kept alive for the rest of it, but its former objects aren't processed so its mutable cells have to be marked when it's dissolved
+		It("Verse cells referenced by a cluster dissolved during incremental reachability analysis", [this]() {
+			using namespace VerseVMUObjectTests;
+			Verse::FRunningContext Context = Verse::FRunningContextPromise{};
+			FScopedIncrementalReachability ScopedIncrementalReachability;
+			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+
+			VVerseUObjectTestsCell::ResetCounts();
+			UObjectTestsClass* Ballast = CreateReachabilityBallast(Context);
+			if (!Ballast)
+			{
+				AddInfo(FString::Printf(TEXT("Skipped: the UObject array doesn't have room for the reachability ballast (%d slots available)"), GUObjectArray.GetObjectArrayEstimatedAvailable()));
+				return;
+			}
+			FClusterWithCell Cluster;
+			TWeakObjectPtr<UObjectTestsClass> CellOwner;
+			if (TestTrue(TEXT("The cluster was created with the cell as one of its mutable cells"), Cluster.Create(Context)))
+			{
+				CellOwner = Cluster.CellOwner;
+				// Nothing references the cluster when GC starts
+				CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, /*bPerformFullPurge =*/ false);
+				if (TestTrue(TEXT("Reachability analysis is still in progress after its first iteration"), IsIncrementalReachabilityAnalysisPending()))
+				{
+					TestTrue(TEXT("The cluster wasn't reached before it's dissolved"), UE::GC::Test::IsMaybeUnreachable(Cluster.Root));
+					GUObjectClusters.DissolveCluster(Cluster.Root);
+					TestFalse(TEXT("The cluster was dissolved"), Cluster.Root->HasAnyInternalFlags(EInternalObjectFlags::ClusterRoot));
+				}
+				FinishIncrementalGC();
+				TestTrue(TEXT("The object referencing the cell was kept"), CellOwner.IsValid());
+				TestEqual(TEXT("The cell was kept by the dissolved cluster"), VVerseUObjectTestsCell::DestroyedCount.load(), 0);
+				TestTrue(TEXT("The object referenced by the cell was kept by the dissolved cluster"), Cluster.ObjectReferencedByCell.IsValid());
+			}
+
+			// Nothing references the formerly clustered objects in the next GC
+			Ballast->RemoveFromRoot();
+			for (uint32 Idx = 0; Idx < GCCount; ++Idx)
+			{
+				CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+			}
+			TestFalse(TEXT("The object referencing the cell is collected"), CellOwner.IsValid());
+			TestFalse(TEXT("The object referenced by the cell is collected"), Cluster.ObjectReferencedByCell.IsValid());
+			TestEqual(TEXT("The cell was destroyed"), VVerseUObjectTestsCell::DestroyedCount.load(), VVerseUObjectTestsCell::CreatedCount.load());
+		});
+
+		// A cluster with a garbage root is dissolved when GC starts so a kept object that was in it has its cells processed as a regular object
+		It("Verse cells referenced by a kept object of a cluster whose root is garbage", [this]() {
+			using namespace VerseVMUObjectTests;
+			Verse::FRunningContext Context = Verse::FRunningContextPromise{};
+			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+
+			VVerseUObjectTestsCell::ResetCounts();
+			FClusterWithCell Cluster;
+			if (!TestTrue(TEXT("The cluster was created with the cell as one of its mutable cells"), Cluster.Create(Context)))
+			{
+				return;
+			}
+			TWeakObjectPtr<UObjectTestsClass> ClusterRoot = Cluster.Root;
+			TWeakObjectPtr<UObjectTestsClass> OtherMember = Cluster.OtherMember;
+			Cluster.CellOwner->AddToRoot();
+			Cluster.Root->MarkAsGarbage();
+
+			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+			// A cell that wasn't kept would be visited through its (still kept) owner in the next GC
+			if (Cluster.ObjectReferencedByCell.IsValid())
+			{
+				for (uint32 Idx = 1; Idx < GCCount; ++Idx)
+				{
+					CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+				}
+			}
+			TestFalse(TEXT("The garbage cluster root is collected"), ClusterRoot.IsValid(/*bEvenIfGarbage =*/ true));
+			TestTrue(TEXT("The object referenced by the kept object is kept"), OtherMember.IsValid());
+			TestEqual(TEXT("The cell was kept by the formerly clustered object"), VVerseUObjectTestsCell::DestroyedCount.load(), 0);
+			TestTrue(TEXT("The object referenced by the cell was kept"), Cluster.ObjectReferencedByCell.IsValid());
+
+			Cluster.CellOwner->RemoveFromRoot();
+			for (uint32 Idx = 0; Idx < GCCount; ++Idx)
+			{
+				CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+			}
+			TestFalse(TEXT("The object referenced by the cell is collected"), Cluster.ObjectReferencedByCell.IsValid());
+			TestEqual(TEXT("The cell was destroyed"), VVerseUObjectTestsCell::DestroyedCount.load(), VVerseUObjectTestsCell::CreatedCount.load());
+		});
 
 		It("Disable Franken GC", []() {
 			VerseRuntimeTestsCpp::ResetGlobalProgramAndExitFrankenGCContext();
