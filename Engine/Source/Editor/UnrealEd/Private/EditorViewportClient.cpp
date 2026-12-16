@@ -234,6 +234,14 @@ void PixelInspectorRealtimeManagement(FEditorViewportClient *CurrentViewport, bo
 	}
 }
 
+// Defined in EditorComponents.cpp.
+namespace UE::Editor::ViewportGrid
+{
+	void RegisterViewportOwnedHelper(const FEditorCommonDrawHelper* Helper, const FEditorViewportClient* Client);
+	void UnregisterViewportOwnedHelper(const FEditorCommonDrawHelper* Helper);
+	void ApplyBackgroundColor(const FEditorViewportClient* Client, FLinearColor& InOutColor);
+}
+
 namespace EditorViewportClient
 {
 	static const float GridSize = 2048.0f;
@@ -529,6 +537,7 @@ FEditorViewportClient::FEditorViewportClient(FEditorModeTools* InModeTools, FPre
 	DrawHelper.GridColorMinor = FColor(128, 128, 128);
 	DrawHelper.PerspectiveGridSize = EditorViewportClient::GridSize;
 	DrawHelper.NumCells = DrawHelper.PerspectiveGridSize / ( EditorViewportClient::CellSize * 2 );
+	UE::Editor::ViewportGrid::RegisterViewportOwnedHelper(&DrawHelper, this);
 
 	// Most editor viewports do not want motion blur.
 	EngineShowFlags.AsMutable<FPostProcessShowFlags>().MotionBlur = 0;
@@ -569,6 +578,8 @@ FEditorViewportClient::FEditorViewportClient(FEditorModeTools* InModeTools, FPre
 
 FEditorViewportClient::~FEditorViewportClient()
 {
+	UE::Editor::ViewportGrid::UnregisterViewportOwnedHelper(&DrawHelper);
+
 	if (ModeTools)
 	{
 		ModeTools->OnEditorModeIDChanged().RemoveAll(this);
@@ -1418,6 +1429,7 @@ FSceneView* FEditorViewportClient::CalcSceneView(FSceneViewFamily* ViewFamily, c
 	ViewInitOptions.ViewElementDrawer = this;
 
 	ViewInitOptions.BackgroundColor = GetBackgroundColor();
+	UE::Editor::ViewportGrid::ApplyBackgroundColor(this, ViewInitOptions.BackgroundColor);
 
 	ViewInitOptions.EditorViewBitflag = (uint64)1 << ViewIndex, // send the bit for this view - each actor will check it's visibility bits against this
 

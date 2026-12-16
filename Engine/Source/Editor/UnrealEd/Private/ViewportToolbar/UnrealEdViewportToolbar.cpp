@@ -17,6 +17,7 @@
 #include "EditorModeManager.h"
 #include "Engine/GameViewportClient.h"
 #include "Framework/Commands/GenericCommands.h"
+#include "Framework/Commands/InputBindingManager.h"
 #include "GPUSkinCache.h"
 #include "GPUSkinCacheVisualizationMenuCommands.h"
 #include "IActorPickerMode.h"
@@ -34,8 +35,11 @@
 #include "SEditorViewport.h"
 #include "SScalabilitySettings.h"
 #include "ShowFlagMenuCommands.h"
+#include "Misc/DelayedAutoRegister.h"
 #include "Settings/EditorProjectSettings.h"
 #include "Settings/LevelEditorViewportSettings.h"
+#include "Settings/ViewportGridSettings.h"
+#include "Toolkits/AssetEditorToolkit.h"
 #include "Subsystems/GridAlignmentSubsystem.h"
 #include "Styling/SlateIconFinder.h"
 #include "Templates/SharedPointer.h"
@@ -1345,6 +1349,432 @@ static FAutoConsoleVariableRef CVarToolMenusViewportToolbars(
 		 "toolbars are shown. Set to 2 (default) to show only the new viewport toolbars."),
 	ECVF_Default
 );
+
+// Implemented in EditorComponents.cpp.
+namespace UE::Editor::ViewportGrid
+{
+	FName GetEditorTypeKey(const FEditorViewportClient* Client);
+	void SetEditorTypeKeyHint(const FEditorViewportClient* Client, FName EditorTypeKey);
+	FViewportGridOptions ResolveOptions(const FEditorViewportClient* Client);
+	bool HasOverride(const FEditorViewportClient* Client);
+	void EditOverride(const FEditorViewportClient* Client, TFunctionRef<void(FViewportGridOptions&)> Edit, bool bSaveConfig = true);
+	void ResetOverride(const FEditorViewportClient* Client);
+
+	namespace Menu
+	{
+		static FEditorViewportClient* GetClient(const TWeakPtr<SEditorViewport>& WeakViewport)
+		{
+			const TSharedPtr<SEditorViewport> Viewport = WeakViewport.Pin();
+			return Viewport ? Viewport->GetViewportClient().Get() : nullptr;
+		}
+
+		static bool IsSettingsDrivenGridActive()
+		{
+			return GetDefault<UViewportGridSettings>()->bUseNewViewportGrid;
+		}
+
+		/** SliderExponent above 1 gives the low end more of the drag, for wide ranges where small values matter most. */
+		template <typename T>
+		static TSharedRef<SWidget> MakeNumberField(const TWeakPtr<SEditorViewport>& WeakViewport, const FText& Label, const FText& Tooltip,
+			T MinValue, T MinSliderValue, T MaxSliderValue, float SliderExponent,
+			TFunction<T(const FViewportGridOptions&)> Get, TFunction<void(FViewportGridOptions&, T)> Set,
+			TFunction<bool(const FViewportGridOptions&)> IsEnabled = nullptr)
+		{
+			// Dragging updates the viewport live but only writes the config once, when the value is committed.
+			auto SetValue = [WeakViewport, Set](T NewValue, bool bSaveConfig)
+			{
+				EditOverride(GetClient(WeakViewport), [&Set, NewValue](FViewportGridOptions& Options) { Set(Options, NewValue); }, bSaveConfig);
+			};
+			// clang-format off
+			return SNew(SBox)
+				.Padding(FMargin(8.0f, 2.0f))
+				.IsEnabled_Lambda([WeakViewport, IsEnabled]()
+				{
+					return !IsEnabled || IsEnabled(ResolveOptions(GetClient(WeakViewport)));
+				})
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot()
+					.VAlign(VAlign_Center)
+					.FillWidth(1.0f)
+					.Padding(FMargin(0.0f, 0.0f, 12.0f, 0.0f))
+					[
+						SNew(STextBlock)
+						.Text(Label)
+					]
+					+ SHorizontalBox::Slot()
+					.VAlign(VAlign_Center)
+					.AutoWidth()
+					[
+						SNew(SBox)
+						.MinDesiredWidth(90.0f)
+						[
+							SNew(SNumericEntryBox<T>)
+							.ToolTipText(Tooltip)
+							.MinValue(MinValue)
+							.MinSliderValue(MinSliderValue)
+							.MaxSliderValue(MaxSliderValue)
+							.SliderExponent(SliderExponent)
+							.AllowSpin(true)
+							.MaxFractionalDigits(3)
+							.Font(FAppStyle::GetFontStyle(TEXT("MenuItem.Font")))
+							.Value_Lambda([WeakViewport, Get]() -> TOptional<T>
+							{
+								return Get(ResolveOptions(GetClient(WeakViewport)));
+							})
+							.OnValueChanged_Lambda([SetValue](T NewValue) { SetValue(NewValue, false); })
+							.OnValueCommitted_Lambda([SetValue](T NewValue, ETextCommit::Type) { SetValue(NewValue, true); })
+						]
+					]
+				];
+			// clang-format on
+		}
+
+		static void AddModeEntries(FToolMenuSection& Section, const TWeakPtr<SEditorViewport>& WeakViewport, bool bPerspective)
+		{
+			for (const EViewportGridMode Mode : { EViewportGridMode::Fixed, EViewportGridMode::Stepping })
+			{
+				const bool bFixed = Mode == EViewportGridMode::Fixed;
+				const FName Name(*FString::Printf(TEXT("%s%s"), bPerspective ? TEXT("Persp") : TEXT("Ortho"), bFixed ? TEXT("Fixed") : TEXT("Stepping")));
+				Section.AddMenuEntry(
+					Name,
+					bFixed ? LOCTEXT("GridModeFixed", "Fixed") : LOCTEXT("GridModeStepping", "Stepping"),
+					bFixed ? LOCTEXT("GridModeFixedTooltip", "Lines stay at the spacing you set.")
+						   : LOCTEXT("GridModeSteppingTooltip", "Spacing grows and shrinks with zoom."),
+					FSlateIcon(),
+					FUIAction(
+						FExecuteAction::CreateLambda([WeakViewport, Mode, bPerspective]()
+						{
+							EditOverride(GetClient(WeakViewport), [Mode, bPerspective](FViewportGridOptions& Options)
+							{
+								(bPerspective ? Options.PerspectiveMode : Options.OrthoMode) = Mode;
+							});
+						}),
+						FCanExecuteAction(),
+						FIsActionChecked::CreateLambda([WeakViewport, Mode, bPerspective]()
+						{
+							const FViewportGridOptions Options = ResolveOptions(GetClient(WeakViewport));
+							return (bPerspective ? Options.PerspectiveMode : Options.OrthoMode) == Mode;
+						})
+					),
+					EUserInterfaceActionType::RadioButton
+				);
+			}
+		}
+
+		static void BuildGridSubmenu(UToolMenu* Submenu, TWeakPtr<SEditorViewport> WeakViewport)
+		{
+			const FName EditorType = GetEditorTypeKey(GetClient(WeakViewport));
+			const FText EditorTypeText = EditorType.IsNone() ? LOCTEXT("GridUnknownEditor", "this editor") : FText::FromName(EditorType);
+
+			FToolMenuSection& Spacing = Submenu->FindOrAddSection("GridSpacing", LOCTEXT("GridSpacingSection", "Grid"));
+			Spacing.AddEntry(FToolMenuEntry::InitWidget("GridLinesEvery", MakeNumberField<float>(WeakViewport,
+				LOCTEXT("GridLinesEvery", "Lines Every (cm)"), LOCTEXT("GridLinesEveryTooltip", "Distance between major grid lines, in cm."),
+				0.001f, 0.1f, 1000.0f, /*SliderExponent*/ 14.0f,
+				[](const FViewportGridOptions& O) { return O.LineSpacing; },
+				[](FViewportGridOptions& O, float V) { O.LineSpacing = FMath::Max(V, 0.001f); }), FText()));
+			Spacing.AddEntry(FToolMenuEntry::InitWidget("GridSubdivisions", MakeNumberField<int32>(WeakViewport,
+				LOCTEXT("GridSubdivisions", "Subdivisions"), LOCTEXT("GridSubdivisionsTooltip", "Cells between two major lines. 1 = no minor lines."),
+				1, 1, 20, /*SliderExponent*/ 1.0f,
+				[](const FViewportGridOptions& O) { return O.Subdivisions; },
+				[](FViewportGridOptions& O, int32 V) { O.Subdivisions = FMath::Clamp(V, 1, 1000); }), FText()));
+			Spacing.AddEntry(FToolMenuEntry::InitWidget("GridSize", MakeNumberField<float>(WeakViewport,
+				LOCTEXT("GridSize", "Size (cm)"), LOCTEXT("GridSizeTooltip", "Perspective, Fixed mode: how far the grid reaches from its origin. Stepping mode and ortho views always fill the view, so it is grayed out then."),
+				1.0f, 10.0f, 100000.0f, /*SliderExponent*/ 14.0f,
+				[](const FViewportGridOptions& O) { return O.Size; },
+				[](FViewportGridOptions& O, float V) { O.Size = FMath::Max(V, 1.0f); },
+				[](const FViewportGridOptions& O) { return O.PerspectiveMode == EViewportGridMode::Fixed; }), FText()));
+			Spacing.AddEntry(FToolMenuEntry::InitWidget("GridAlpha", MakeNumberField<float>(WeakViewport,
+				LOCTEXT("GridAlpha", "Grid Alpha"), LOCTEXT("GridAlphaTooltip", "Fades the whole grid: 1 = full strength, 0 = invisible. Colors and contrast don't change."),
+				0.0f, 0.0f, 1.0f, /*SliderExponent*/ 1.0f,
+				[](const FViewportGridOptions& O) { return O.GridAlpha; },
+				[](FViewportGridOptions& O, float V) { O.GridAlpha = FMath::Clamp(V, 0.0f, 1.0f); }), FText()));
+
+			FToolMenuSection& PerspMode = Submenu->FindOrAddSection("GridPerspMode", LOCTEXT("GridPerspModeSection", "Perspective Mode"));
+			AddModeEntries(PerspMode, WeakViewport, true);
+			FToolMenuSection& OrthoMode = Submenu->FindOrAddSection("GridOrthoMode", LOCTEXT("GridOrthoModeSection", "Ortho Mode"));
+			AddModeEntries(OrthoMode, WeakViewport, false);
+			OrthoMode.AddMenuEntry(
+				"OrthoGridBehindObjects",
+				LOCTEXT("OrthoGridBehindObjects", "Behind Objects"),
+				LOCTEXT("OrthoGridBehindObjectsTooltip", "Ortho views: draw the grid behind objects lying exactly on its plane, so they cover it. Off: the grid draws on top of them (floors don't hide it)."),
+				FSlateIcon(),
+				FUIAction(
+					FExecuteAction::CreateLambda([WeakViewport]()
+					{
+						EditOverride(GetClient(WeakViewport), [](FViewportGridOptions& Options)
+						{
+							Options.bOrthoGridBehindObjects = !Options.bOrthoGridBehindObjects;
+						});
+					}),
+					FCanExecuteAction(),
+					FIsActionChecked::CreateLambda([WeakViewport]()
+					{
+						return ResolveOptions(GetClient(WeakViewport)).bOrthoGridBehindObjects;
+					})
+				),
+				EUserInterfaceActionType::ToggleButton
+			);
+
+			FToolMenuSection& Reset = Submenu->FindOrAddSection("GridReset");
+			Reset.AddSeparator("GridResetSeparator");
+			Reset.AddMenuEntry(
+				"GridResetToPreferences",
+				LOCTEXT("GridResetToPreferences", "Reset to Preferences"),
+				FText::Format(LOCTEXT("GridResetToPreferencesTooltip", "Remove the grid override for {0}, so it follows Editor Preferences > Level Editor > Viewport Grid again."), EditorTypeText),
+				FSlateIcon(),
+				FUIAction(
+					FExecuteAction::CreateLambda([WeakViewport]() { ResetOverride(GetClient(WeakViewport)); }),
+					FCanExecuteAction::CreateLambda([WeakViewport]() { return HasOverride(GetClient(WeakViewport)); })
+				)
+			);
+		}
+
+		/** Also passes on the editor type the menu's toolkit knows. Returns the editor type, or None. */
+		static FName ResolveMenuViewport(const UToolMenu* Menu, TWeakPtr<SEditorViewport>& OutViewport)
+		{
+			const UUnrealEdViewportToolbarContext* Context = Menu ? Menu->FindContext<UUnrealEdViewportToolbarContext>() : nullptr;
+			if (!Context)
+			{
+				return NAME_None;
+			}
+			OutViewport = Context->Viewport;
+			FEditorViewportClient* Client = GetClient(OutViewport);
+			if (!Client)
+			{
+				return NAME_None;
+			}
+			if (const TSharedPtr<FAssetEditorToolkit> Toolkit = Context->AssetEditorToolkit.Pin())
+			{
+				SetEditorTypeKeyHint(Client, Toolkit->GetToolkitFName());
+			}
+			return GetEditorTypeKey(Client);
+		}
+
+		static void BuildGridSubmenuForMenu(UToolMenu* Submenu)
+		{
+			TWeakPtr<SEditorViewport> WeakViewport;
+			if (ResolveMenuViewport(Submenu, WeakViewport).IsNone())
+			{
+				FToolMenuSection& Section = Submenu->FindOrAddSection("GridUnavailable");
+				Section.AddEntry(FToolMenuEntry::InitWidget("GridUnavailableText",
+					SNew(SBox).Padding(FMargin(8.0f, 2.0f))[SNew(STextBlock).Text(LOCTEXT("GridUnavailable", "Grid settings aren't available in this viewport."))],
+					FText()));
+				return;
+			}
+			BuildGridSubmenu(Submenu, WeakViewport);
+		}
+
+		/** Counts Grid entries added to Show menus, so the fallback in AddGridSection knows if its menu got one. */
+		static uint64 GGridEntryCount = 0;
+
+		/** Some editors bind their grid command only in the viewport's own command list, so that is searched too. */
+		static FToolUIAction MakeGridCommandAction(const TSharedPtr<const FUICommandInfo>& GridCommand)
+		{
+			auto FindAction = [GridCommand](const FToolMenuContext& Context) -> const FUIAction*
+			{
+				if (const FUIAction* UIAction = Context.GetActionForCommand(GridCommand))
+				{
+					return UIAction;
+				}
+				const UUnrealEdViewportToolbarContext* ViewportContext = Context.FindContext<UUnrealEdViewportToolbarContext>();
+				const TSharedPtr<SEditorViewport> Viewport = ViewportContext ? ViewportContext->Viewport.Pin() : nullptr;
+				return (Viewport && Viewport->GetCommandList()) ? Viewport->GetCommandList()->GetActionForCommand(GridCommand) : nullptr;
+			};
+			FToolUIAction Action;
+			Action.ExecuteAction = FToolMenuExecuteAction::CreateLambda([FindAction](const FToolMenuContext& Context)
+			{
+				if (const FUIAction* UIAction = FindAction(Context))
+				{
+					UIAction->Execute();
+				}
+			});
+			Action.CanExecuteAction = FToolMenuCanExecuteAction::CreateLambda([FindAction](const FToolMenuContext& Context)
+			{
+				const FUIAction* UIAction = FindAction(Context);
+				return UIAction && UIAction->CanExecute();
+			});
+			Action.GetActionCheckState = FToolMenuGetActionCheckState::CreateLambda([FindAction](const FToolMenuContext& Context)
+			{
+				const FUIAction* UIAction = FindAction(Context);
+				return UIAction ? UIAction->GetCheckState() : ECheckBoxState::Unchecked;
+			});
+			return Action;
+		}
+
+		static FToolMenuEntry MakeGridEntry(FName EntryName, const TAttribute<FText>& Label, const FToolUIActionChoice& Action, const FSlateIcon& Icon, const FText& InputText)
+		{
+			FToolMenuEntry Entry = FToolMenuEntry::InitSubMenu(
+				EntryName,
+				Label,
+				LOCTEXT("ViewportGridEntryTooltip", "Show or hide the grid. Hover for grid spacing and mode, saved per editor type."),
+				FNewToolMenuDelegate::CreateStatic(&BuildGridSubmenuForMenu),
+				Action,
+				EUserInterfaceActionType::ToggleButton,
+				/*bInOpenSubMenuOnClick*/ false,
+				Icon
+			);
+			Entry.InputBindingLabel = InputText;
+			++GGridEntryCount;
+			return Entry;
+		}
+
+		static bool AddGridShowFlagEntry(FToolMenuSection& Section, FName EntryName, const FShowFlagMenuCommands::FShowFlagCommand& Command)
+		{
+			if (Command.FlagIndex != FEditorShowFlags::IndexOf(FEditorShowFlags::EIndex::Grid) || !Command.ShowMenuItem.IsValid() || !IsSettingsDrivenGridActive())
+			{
+				return false;
+			}
+			const TSharedPtr<const FUICommandInfo> GridCommand = Command.ShowMenuItem;
+			Section.AddEntry(MakeGridEntry(EntryName, Command.LabelOverride.IsEmpty() ? GridCommand->GetLabel() : Command.LabelOverride,
+				MakeGridCommandAction(GridCommand), GridCommand->GetIcon(), GridCommand->GetInputText()));
+			return true;
+		}
+
+		static FDelayedAutoRegisterHelper GRegisterGridShowFlagEntry(EDelayedRegisterRunPhase::EndOfEngineInit, []()
+		{
+			FShowFlagMenuCommands::AddCommonShowFlagEntryOverride.BindStatic(&AddGridShowFlagEntry);
+		});
+
+		/** Editors' own grid toggle commands, by command name (Static Mesh, Paper2D: SetShowGrid; Niagara: TogglePreviewGrid). */
+		static const FName GEditorGridCommandNames[] = { FName("SetShowGrid"), FName("TogglePreviewGrid") };
+
+		static TSharedPtr<const FUICommandInfo> FindEditorGridCommand(const UToolMenu* Menu, FName CommandName)
+		{
+			const UUnrealEdViewportToolbarContext* ViewportContext = Menu->FindContext<UUnrealEdViewportToolbarContext>();
+			const TSharedPtr<SEditorViewport> Viewport = ViewportContext ? ViewportContext->Viewport.Pin() : nullptr;
+			TArray<TSharedPtr<FBindingContext>> BindingContexts;
+			FInputBindingManager::Get().GetKnownInputContexts(BindingContexts);
+			for (const TSharedPtr<FBindingContext>& BindingContext : BindingContexts)
+			{
+				const TSharedPtr<FUICommandInfo> Command = BindingContext ? FInputBindingManager::Get().FindCommandInContext(BindingContext->GetContextName(), CommandName) : nullptr;
+				if (Command && (Menu->Context.GetActionForCommand(Command)
+					|| (Viewport && Viewport->GetCommandList() && Viewport->GetCommandList()->GetActionForCommand(Command))))
+				{
+					return Command;
+				}
+			}
+			return nullptr;
+		}
+
+		/** Editors that draw their own grid instead of the viewport grid. */
+		static bool HasOwnGrid(FName EditorType)
+		{
+			return EditorType == FName("TileMapEditor");
+		}
+
+		/**
+		 * Covers the Show menus that AddGridShowFlagEntry doesn't reach: an editor's own Grid entry (Static Mesh) gets the
+		 * settings submenu, and menus with no Grid entry (Niagara) get one from a dynamic section, which runs after any
+		 * dynamic section that adds show flags. GridEntryCountBefore is GGridEntryCount from before the menu was filled.
+		 */
+		static void AddGridSection(UToolMenu* ShowMenu, uint64 GridEntryCountBefore)
+		{
+			if (!IsSettingsDrivenGridActive() || !ShowMenu)
+			{
+				return;
+			}
+			// Resolving the editor type here also lets the background and grid pick the right settings early.
+			TWeakPtr<SEditorViewport> Unused;
+			const FName EditorType = ResolveMenuViewport(ShowMenu, Unused);
+			if (EditorType.IsNone() || HasOwnGrid(EditorType))
+			{
+				return;
+			}
+
+			for (FToolMenuSection& Section : ShowMenu->Sections)
+			{
+				for (const FName CommandName : GEditorGridCommandNames)
+				{
+					FToolMenuEntry* Entry = Section.FindEntry(CommandName);
+					if (!Entry || Entry->IsSubMenu())
+					{
+						continue;
+					}
+					if (const TSharedPtr<const FUICommandInfo> Command = FindEditorGridCommand(ShowMenu, CommandName))
+					{
+						FToolMenuEntry NewEntry = MakeGridEntry(CommandName,
+							(Entry->Label.IsSet() && !Entry->Label.Get().IsEmpty()) ? Entry->Label : TAttribute<FText>(Command->GetLabel()),
+							MakeGridCommandAction(Command), Command->GetIcon(), Command->GetInputText());
+						NewEntry.Owner = Entry->Owner;
+						NewEntry.InsertPosition = Entry->InsertPosition;
+						*Entry = NewEntry;
+						return;
+					}
+				}
+			}
+
+			ShowMenu->AddDynamicSection("ViewportGridFallback", FNewToolMenuDelegate::CreateLambda([GridEntryCountBefore](UToolMenu* Menu)
+			{
+				if (GGridEntryCount != GridEntryCountBefore)
+				{
+					return; // the menu already has a Grid entry with the settings
+				}
+				TWeakPtr<SEditorViewport> WeakViewport;
+				if (ResolveMenuViewport(Menu, WeakViewport).IsNone())
+				{
+					return;
+				}
+				// Prefer the editor's own grid command (Niagara's saves its setting), then the engine Grid show flag command.
+				TSharedPtr<const FUICommandInfo> Command;
+				for (const FName CommandName : GEditorGridCommandNames)
+				{
+					Command = FindEditorGridCommand(Menu, CommandName);
+					if (Command)
+					{
+						break;
+					}
+				}
+				const TSharedPtr<const FUICommandInfo> ShowFlagCommand = FShowFlagMenuCommands::Get().FindCommandForFlag(FEditorShowFlags::IndexOf(FEditorShowFlags::EIndex::Grid));
+				if (!Command && ShowFlagCommand && Menu->Context.GetActionForCommand(ShowFlagCommand))
+				{
+					Command = ShowFlagCommand;
+				}
+				FToolUIActionChoice Action;
+				if (Command)
+				{
+					Action = FToolUIActionChoice(MakeGridCommandAction(Command));
+				}
+				else
+				{
+					Action = FToolUIActionChoice(FUIAction(
+						FExecuteAction::CreateLambda([WeakViewport]()
+						{
+							if (FEditorViewportClient* Client = GetClient(WeakViewport))
+							{
+								Client->SetShowGrid();
+							}
+						}),
+						FCanExecuteAction(),
+						FIsActionChecked::CreateLambda([WeakViewport]()
+						{
+							const FEditorViewportClient* Client = GetClient(WeakViewport);
+							return Client && Client->IsSetShowGridChecked();
+						})));
+				}
+				FToolMenuSection& Section = Menu->FindOrAddSection("ViewportGrid");
+				Section.AddSeparator("ViewportGridSeparator");
+				Section.AddEntry(MakeGridEntry("ViewportGrid", LOCTEXT("ViewportGridLabel", "Grid"), Action,
+					ShowFlagCommand ? ShowFlagCommand->GetIcon() : FSlateIcon(), FText()));
+			}));
+		}
+
+		/** For old-style FMenuBuilder Show menus. */
+		static TSharedRef<SWidget> MakeGridSettingsWidget(const TWeakPtr<SEditorViewport>& WeakViewport)
+		{
+			static const FName MenuName("UnrealEd.ViewportGridSettings");
+			UToolMenus* ToolMenus = UToolMenus::Get();
+			if (!ToolMenus->IsMenuRegistered(MenuName))
+			{
+				UToolMenu* Menu = ToolMenus->RegisterMenu(MenuName);
+				Menu->AddDynamicSection("GridSettings", FNewToolMenuDelegate::CreateStatic(&BuildGridSubmenuForMenu));
+			}
+			UUnrealEdViewportToolbarContext* Context = NewObject<UUnrealEdViewportToolbarContext>();
+			Context->Viewport = WeakViewport;
+			return ToolMenus->GenerateWidget(MenuName, FToolMenuContext(Context));
+		}
+	}
+}
 
 namespace UE::UnrealEd
 {
@@ -4967,13 +5397,54 @@ FText GetScalabilityWarningTooltip()
 	);
 }
 
+void AddGridMenuEntryWithSettings(FMenuBuilder& MenuBuilder, const TSharedPtr<FUICommandInfo>& GridCommand, const TSharedRef<SEditorViewport>& Viewport)
+{
+	using namespace UE::Editor::ViewportGrid::Menu;
+	const FUIAction* Action = (GridCommand && Viewport->GetCommandList()) ? Viewport->GetCommandList()->GetActionForCommand(GridCommand) : nullptr;
+	if (!Action || !IsSettingsDrivenGridActive())
+	{
+		MenuBuilder.AddMenuEntry(GridCommand);
+		return;
+	}
+	++GGridEntryCount;
+	const TWeakPtr<SEditorViewport> WeakViewport = Viewport;
+	MenuBuilder.AddSubMenu(
+		GridCommand->GetLabel(),
+		LOCTEXT("ViewportGridEntryTooltipLegacy", "Show or hide the grid. Hover for grid spacing and mode, saved per editor type."),
+		FNewMenuDelegate::CreateLambda([WeakViewport](FMenuBuilder& SubMenuBuilder)
+		{
+			SubMenuBuilder.AddWidget(MakeGridSettingsWidget(WeakViewport), FText(), /*bNoIndent*/ true);
+		}),
+		*Action,
+		NAME_None,
+		EUserInterfaceActionType::ToggleButton,
+		/*bInOpenSubMenuOnClick*/ false,
+		GridCommand->GetIcon(),
+		/*bInShouldCloseWindowAfterMenuSelection*/ true,
+		TAttribute<EVisibility>(),
+		GridCommand->GetInputText()
+	);
+}
+
 FToolMenuEntry CreateShowSubmenu(const FNewToolMenuChoice& InSubmenuChoice)
 {
+	// Every Show menu built through here also gets the grid settings submenu.
+	FNewToolMenuChoice Choice = InSubmenuChoice;
+	if (InSubmenuChoice.NewToolMenu.IsBound())
+	{
+		Choice.NewToolMenu = FNewToolMenuDelegate::CreateLambda([Inner = InSubmenuChoice.NewToolMenu](UToolMenu* Submenu)
+		{
+			const uint64 GridEntryCountBefore = UE::Editor::ViewportGrid::Menu::GGridEntryCount;
+			Inner.Execute(Submenu);
+			UE::Editor::ViewportGrid::Menu::AddGridSection(Submenu, GridEntryCountBefore);
+		});
+	}
+
 	FToolMenuEntry Entry = FToolMenuEntry::InitSubMenu(
     	"Show",
     	LOCTEXT("ShowSubmenuLabel", "Show"),
     	LOCTEXT("ShowSubmenuTooltip", "Show flags related to the current viewport"),
-    	InSubmenuChoice
+    	Choice
     );
 
     Entry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Level.VisibleHighlightIcon16x");

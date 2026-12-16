@@ -6,6 +6,7 @@
 #include "SpriteEditor/SpriteEditorCommands.h"
 #include "PaperEditorShared/SpriteGeometryEditCommands.h"
 #include "SEditorViewport.h"
+#include "ViewportToolbar/UnrealEdViewportToolbar.h"
 
 #define LOCTEXT_NAMESPACE "SSpriteEditorViewportToolbar"
 
@@ -31,7 +32,7 @@ TSharedRef<SWidget> SSpriteEditorViewportToolbar::GenerateShowMenu() const
 
 		ShowMenuBuilder.AddMenuSeparator();
 
-		ShowMenuBuilder.AddMenuEntry(FSpriteEditorCommands::Get().SetShowGrid);
+		UE::UnrealEd::AddGridMenuEntryWithSettings(ShowMenuBuilder, FSpriteEditorCommands::Get().SetShowGrid, ViewportRef);
 		ShowMenuBuilder.AddMenuEntry(FSpriteEditorCommands::Get().SetShowBounds);
 		ShowMenuBuilder.AddMenuEntry(FSpriteGeometryEditCommands::Get().SetShowNormals);
 

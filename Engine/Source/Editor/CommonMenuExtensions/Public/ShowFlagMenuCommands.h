@@ -52,6 +52,10 @@ public:
 		}
 	};
 
+	/** Builds the entry for a show flag in the common show flags section instead of the plain checkbox. Return true if it added one. */
+	DECLARE_DELEGATE_RetVal_ThreeParams(bool, FAddCommonShowFlagEntry, FToolMenuSection& /*Section*/, FName /*EntryName*/, const FShowFlagCommand& /*Command*/);
+	static UE_API FAddCommonShowFlagEntry AddCommonShowFlagEntryOverride;
+
 	UE_API FShowFlagMenuCommands();
 
 	UE_API virtual void RegisterCommands() override;

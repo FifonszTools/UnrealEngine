@@ -5,6 +5,7 @@
 #include "Framework/Commands/UICommandList.h"
 #include "SEditorViewport.h"
 #include "FlipbookEditor/FlipbookEditorCommands.h"
+#include "ViewportToolbar/UnrealEdViewportToolbar.h"
 
 #define LOCTEXT_NAMESPACE "SFlipbookEditorViewportToolbar"
 
@@ -30,7 +31,7 @@ TSharedRef<SWidget> SFlipbookEditorViewportToolbar::GenerateShowMenu() const
 
 		ShowMenuBuilder.AddMenuSeparator();
 
-		ShowMenuBuilder.AddMenuEntry(FFlipbookEditorCommands::Get().SetShowGrid);
+		UE::UnrealEd::AddGridMenuEntryWithSettings(ShowMenuBuilder, FFlipbookEditorCommands::Get().SetShowGrid, ViewportRef);
 		ShowMenuBuilder.AddMenuEntry(FFlipbookEditorCommands::Get().SetShowBounds);
 
 		ShowMenuBuilder.AddMenuSeparator();

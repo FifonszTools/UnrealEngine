@@ -65,6 +65,8 @@ FShowFlagMenuCommands::FShowFlagMenuCommands()
 {
 }
 
+FShowFlagMenuCommands::FAddCommonShowFlagEntry FShowFlagMenuCommands::AddCommonShowFlagEntryOverride;
+
 void FShowFlagMenuCommands::UpdateCustomShowFlags() const
 {
 	if (GetShowFlagMenuItems().Num() != ShowFlagCommands.Num())
@@ -118,8 +120,13 @@ void FShowFlagMenuCommands::PopulateCommonShowFlagsSection(FToolMenuSection& Sec
 		const FShowFlagCommand& ShowFlagCommand = ShowFlagCommands[FlagIndex];
 
 		ensure(Section.FindEntry(ShowFlagCommand.ShowMenuItem->GetCommandName()) == nullptr);
+		const FName EntryName(*FString::Printf(TEXT("Common_%s"), *ShowFlagCommand.ShowMenuItem->GetCommandName().ToString()));
+		if (AddCommonShowFlagEntryOverride.IsBound() && AddCommonShowFlagEntryOverride.Execute(Section, EntryName, ShowFlagCommand))
+		{
+			continue;
+		}
 		Section.AddMenuEntry(
-			*FString::Printf(TEXT("Common_%s"), *ShowFlagCommand.ShowMenuItem->GetCommandName().ToString()),
+			EntryName,
 			ShowFlagCommand.ShowMenuItem,
 			ShowFlagCommand.LabelOverride
 		);

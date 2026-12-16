@@ -10,6 +10,7 @@
 #include "PaperEditorShared/SpriteGeometryEditCommands.h"
 #include "TileSetEditor/SingleTileEditorViewportClient.h"
 #include "TileSetEditor/TileSetEditorCommands.h"
+#include "ViewportToolbar/UnrealEdViewportToolbar.h"
 
 #define LOCTEXT_NAMESPACE "TileSetEditor"
 
@@ -45,7 +46,7 @@ TSharedRef<SWidget> STileSetEditorViewportToolbar::GenerateShowMenu() const
 	FMenuBuilder ShowMenuBuilder(bInShouldCloseWindowAfterMenuSelection, ViewportRef->GetCommandList());
 	{
 		ShowMenuBuilder.AddMenuEntry(FSpriteGeometryEditCommands::Get().SetShowNormals);
-		ShowMenuBuilder.AddMenuEntry(FTileSetEditorCommands::Get().SetShowGrid);
+		UE::UnrealEd::AddGridMenuEntryWithSettings(ShowMenuBuilder, FTileSetEditorCommands::Get().SetShowGrid, ViewportRef);
 	}
 
 	return ShowMenuBuilder.MakeWidget();

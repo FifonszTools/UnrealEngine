@@ -14,7 +14,9 @@
 #define UE_API UNREALED_API
 
 class FEditorViewportClient;
+class FMenuBuilder;
 class FTabManager;
+class FUICommandInfo;
 class FText;
 class IPreviewProfileController;
 class IPreviewLODController;
@@ -262,6 +264,12 @@ UNREALED_API FText GetScalabilityWarningTooltip();
  * Creates a Show submenu with custom content
  */
 UNREALED_API FToolMenuEntry CreateShowSubmenu(const FNewToolMenuChoice& InSubmenuChoice);
+
+/**
+ * For old-style (FMenuBuilder) Show menus: adds the editor's Grid toggle (GridCommand, bound in the viewport's command
+ * list) with the viewport grid settings as its submenu, or the plain entry when the settings-driven grid is off.
+ */
+UNREALED_API void AddGridMenuEntryWithSettings(FMenuBuilder& MenuBuilder, const TSharedPtr<FUICommandInfo>& GridCommand, const TSharedRef<SEditorViewport>& Viewport);
 
 /**
  * Creates a Show submenu with commonly used show flags
