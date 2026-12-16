@@ -150,9 +150,10 @@ def is_distribution(dist, keys):
             and dist["min"] <= dist["avg"] + ROUNDING and ("max" not in dist or dist["avg"] <= dist["max"] + ROUNDING))
 
 
-section("registry: list_toolsets lists trace-gpu, with GPU frame time and trace_gpu_overview to start with; "
-        "describe_toolset trace-gpu has three tools, trace_gpu_queues, trace_gpu_frame_summary and trace_gpu_overview, "
-        "and their parameters; trace_open has the boolean include_gpu, which the three descriptions name")
+section("registry: list_toolsets lists trace-gpu, with GPU frame time, GPU passes, draw events per pass and "
+        "trace_gpu_overview to start with; describe_toolset trace-gpu has five tools, trace_gpu_queues, "
+        "trace_gpu_frame_summary, trace_gpu_overview, trace_gpu_pass_summary and trace_gpu_pass_breakdown, and the "
+        "parameters of the first three; trace_open has the boolean include_gpu, which their three descriptions name")
 state = fresh_state("gpu_tools_registry")
 p = Proxy(env_for(state, "gpu-tools-registry"), mode_args=())
 listed = p.tool(1, "list_toolsets", {}) or {}
@@ -163,12 +164,15 @@ gpu_line = next((line for line in catalog.splitlines() if line.startswith("- tra
 check(gpu_line, "list_toolsets lists trace-gpu")
 # Only a key phrase of the toolset text: the toolset names the frame time once trace_gpu_frame_summary is there.
 check("GPU frame time" in gpu_line, f"the trace-gpu toolset text names GPU frame time ({gpu_line[:120]})")
-check("trace_gpu_overview" in gpu_line, f"the trace-gpu toolset text names trace_gpu_overview ({gpu_line[:160]})")
+check("GPU passes" in gpu_line, f"the trace-gpu toolset text names GPU passes ({gpu_line[:160]})")
+check("draw events per pass" in gpu_line, f"the trace-gpu toolset text names draw events per pass ({gpu_line[:200]})")
+check("trace_gpu_overview" in gpu_line, f"the trace-gpu toolset text names trace_gpu_overview ({gpu_line[:240]})")
 described = p.tool_result(2, "describe_toolset", {"toolset_name": "trace-gpu"})
 described = described if isinstance(described, dict) else {}
-check(set(described) == {"trace_gpu_queues", "trace_gpu_frame_summary", "trace_gpu_overview"},
-      f"describe_toolset trace-gpu: trace_gpu_queues, trace_gpu_frame_summary and trace_gpu_overview "
-      f"({sorted(described)})")
+check(set(described) == {"trace_gpu_queues", "trace_gpu_frame_summary", "trace_gpu_overview", "trace_gpu_pass_summary",
+                         "trace_gpu_pass_breakdown"},
+      f"describe_toolset trace-gpu: trace_gpu_queues, trace_gpu_frame_summary, trace_gpu_overview, "
+      f"trace_gpu_pass_summary and trace_gpu_pass_breakdown ({sorted(described)})")
 properties = set(described.get("trace_gpu_queues", {}).get("inputSchema", {}).get("properties", {}))
 # session_id is added by the registry to every tool that works on a trace.
 check(properties == {"start_time", "end_time", "session_id"},
@@ -593,9 +597,11 @@ else:
     counts_ok = all(isinstance(capabilities.get(key), int) and not isinstance(capabilities.get(key), bool)
                     and capabilities[key] >= 0 for key in ("rdg_pass_name_scopes", "draw_scopes"))
     check(set(capabilities) == set(CAPABILITIES) and capabilities.get("gpu_work") is True
-          and capabilities.get("breadcrumbs") is True and counts_ok,
-          f"capabilities: exactly the keys, gpu_work and breadcrumbs true, the scope counts integers of 0 or more "
-          f"({capabilities})")
+          and isinstance(capabilities.get("breadcrumbs"), bool) and counts_ok
+          and (capabilities["breadcrumbs"]
+               or (capabilities["rdg_pass_name_scopes"] == 0 and capabilities["draw_scopes"] == 0)),
+          f"capabilities: exactly the keys, gpu_work true, breadcrumbs a boolean, the scope counts integers of 0 or "
+          f"more, and 0 with no breadcrumbs ({capabilities})")
     has_wait = any(queue.get("wait_ms", 0) > 0 for queue in whole["queues"])
     check(capabilities.get("gpu_wait") is has_wait,
           f"capabilities.gpu_wait {capabilities.get('gpu_wait')}: some trace_gpu_queues queue has wait_ms above 0 "

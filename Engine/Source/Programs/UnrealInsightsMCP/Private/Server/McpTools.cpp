@@ -4,6 +4,8 @@
 #include "McpTools.h"
 #include "TraceSession.h"
 #include "Aggregation.h"
+#include "GpuScopeNames.h"
+#include "GpuScopeWalk.h"
 #include "McpProgress.h"
 #include "McpProtocol.h"
 #include "MetricsDisplayInfo.h"
@@ -2052,6 +2054,531 @@ FString TraceGpuOverview(const FInsightsTraceSession& Session, double BudgetMs, 
 	}
 
 	return Json.ToString<TCondensedJsonPrintPolicy>();
+}
+
+namespace
+{
+	const TCHAR* const NoBreadcrumbsError = TEXT("This trace has GPU queues but no GPU breadcrumbs (pass scopes), so GPU pass times are not available. The build may have RHI breadcrumbs turned off.");
+	const TCHAR* const NoScopeInRangeWarning = TEXT("No GPU breadcrumb in the GPU frames of [start_time, end_time).");
+	const TCHAR* const NoDrawEventsWarning = TEXT("This trace has no draw events (MaterialDrawEvent). Recapture with r.RHISetGPUCaptureOptions 1.");
+	const TCHAR* const NoDrawEventsInRangeWarning = TEXT("No draw events in [start_time, end_time); the trace has draw events in other parts.");
+
+	// The preconditions shared by the GPU pass tools: those of the GPU frame tools, and a trace with breadcrumbs.
+	bool CheckGpuPassSession(const FInsightsTraceSession& Session, FGpuPassResult& OutResult)
+	{
+		FString ErrorJson;
+		if (!CheckGpuSession(Session, /*bNeedsGpuData*/ true, /*bNeedsGpuWork*/ true, ErrorJson))
+		{
+			OutResult = { ErrorJson, /*bIsError*/ true };
+			return false;
+		}
+		if (Session.GetGpuData().NumBreadcrumbs == 0)
+		{
+			OutResult = { FJsonDomBuilder::FObject().Set(TEXT("error"), NoBreadcrumbsError).ToString<TCondensedJsonPrintPolicy>(), /*bIsError*/ true };
+			return false;
+		}
+		return true;
+	}
+
+	// The range of a GPU pass tool call: the bounds in the answer, and the GPU frames whose start is in the window.
+	struct FGpuPassRange
+	{
+		double RangeStart = 0.0; // clamped to the GPU data
+		double RangeEnd = 0.0;
+		int32 FrameBegin = 0;    // index range into FGpuFrames::Frames
+		int32 FrameEnd = 0;
+		int32 NumFrames = 0;
+		bool bCutToFirstRegion = false; // the GPU data has gaps, and the window as given goes past its first region
+	};
+
+	FGpuPassRange MakeGpuPassRange(const FGpuData& GpuData, double StartTime, double EndTime)
+	{
+		// The bounds: the same clamp as ComputeGpuQueueValues. A negative edge means omitted.
+		double DataStart = 0.0;
+		double DataEnd = 0.0;
+		GpuData.GetTimeSpan(DataStart, DataEnd);
+
+		// With gaps in the GPU data, only its first region is used: the breadcrumbs after a gap are not reliable.
+		FGpuPassRange Range;
+		const TArray<FGpuFrameRange>& Regions = GpuData.FrameList.FrameRanges;
+		if (Regions.Num() > 1)
+		{
+			DataEnd = Regions[0].EndTime;
+			Range.bCutToFirstRegion = EndTime < 0.0 || EndTime > DataEnd;
+			EndTime = Range.bCutToFirstRegion ? DataEnd : EndTime;
+		}
+
+		Range.RangeStart = FMath::Max(StartTime >= 0.0 ? StartTime : DataStart, DataStart);
+		Range.RangeEnd = FMath::Min(EndTime >= 0.0 ? EndTime : DataEnd, DataEnd);
+		if (Range.RangeStart > Range.RangeEnd)
+		{
+			Range.RangeStart = Range.RangeEnd = 0.0;
+		}
+
+		// The frames come from the edges as given, like trace_gpu_frame_summary. A frame of the first region starts
+		// before the end of the region, so a window cut to that end has only its frames.
+		GpuData.FrameList.GetFrameIndexRange(StartTime, EndTime, Range.FrameBegin, Range.FrameEnd);
+		Range.NumFrames = Range.FrameEnd - Range.FrameBegin;
+		return Range;
+	}
+
+	// For a window cut to the first region.
+	FString MakeBreadcrumbsRegionWarning(const FGpuData& GpuData)
+	{
+		return FString::Printf(TEXT("The GPU data has gaps: the range is cut to its first region, which ends at %.3f s. The breadcrumbs after a gap are not reliable."),
+			GpuData.FrameList.FrameRanges[0].EndTime);
+	}
+
+	FJsonDomBuilder::FObject MakeRangeJson(const FGpuPassRange& Range)
+	{
+		// A caller can pass the range back as a time window, so the bounds are not rounded.
+		return FJsonDomBuilder::FObject()
+			.Set(TEXT("start_s"), Range.RangeStart)
+			.Set(TEXT("end_s"), Range.RangeEnd);
+	}
+
+	// The queues that the queue argument selects, as FGpuData::Queues indexes: all of them, those of a queue type
+	// ("graphics") or the one with a queue name ("GPU0-Compute0"). False with an error that lists the queues when it selects none.
+	bool SelectGpuQueues(const FGpuData& GpuData, const FString& QueueArg, TArray<int32>& OutQueueIndexes, FGpuPassResult& OutResult)
+	{
+		const bool bAll = QueueArg.IsEmpty() || QueueArg.Equals(TEXT("all"), ESearchCase::IgnoreCase);
+		TArray<FString> QueueNames;
+		for (int32 QueueIndex = 0; QueueIndex < GpuData.Queues.Num(); ++QueueIndex)
+		{
+			const FGpuQueueInfo& Queue = GpuData.Queues[QueueIndex];
+			QueueNames.Add(Queue.GetDisplayName());
+			if (bAll || Queue.Name.Equals(QueueArg, ESearchCase::IgnoreCase) || QueueNames.Last().Equals(QueueArg, ESearchCase::IgnoreCase))
+			{
+				OutQueueIndexes.Add(QueueIndex);
+			}
+		}
+		if (OutQueueIndexes.IsEmpty())
+		{
+			const FString Error = FString::Printf(TEXT("Unknown queue '%s'. Queues: %s"), *QueueArg, *FString::Join(QueueNames, TEXT(", ")));
+			OutResult = { FJsonDomBuilder::FObject().Set(TEXT("error"), Error).ToString<TCondensedJsonPrintPolicy>(), /*bIsError*/ true };
+			return false;
+		}
+		return true;
+	}
+
+	// The first TopN rows of a trace_gpu_pass_summary list. NumFrames: the GPU frames of the range.
+	FJsonDomBuilder::FArray MakePassRowsJson(const FGpuData& GpuData, const TArray<FGpuPassRow>& Rows, int32 NumFrames, int32 TopN)
+	{
+		FJsonDomBuilder::FArray RowArr;
+		for (int32 RowIndex = 0; RowIndex < FMath::Min(TopN, Rows.Num()); ++RowIndex)
+		{
+			// A row exists only when it has an instance, so it has at least one frame.
+			const FGpuPassRow& Row = Rows[RowIndex];
+			const double TotalMs = Row.TotalSeconds * 1000.0;
+			RowArr.Add(FJsonDomBuilder::FObject()
+				.Set(TEXT("name"), GpuData.ScopeNames.DisplayNames[Row.DisplayId])
+				.Set(TEXT("frame_count"), Row.TimePerFrame.NumFrames)
+				.Set(TEXT("total_ms"), Round2(TotalMs))
+				.Set(TEXT("ms_per_frame"), Round2(NumFrames > 0 ? TotalMs / NumFrames : 0.0))
+				.Set(TEXT("time_ms"), FJsonDomBuilder::FObject()
+					.Set(TEXT("min"), Round2(Row.TimePerFrame.MinSeconds * 1000.0))
+					.Set(TEXT("avg"), Round2(TotalMs / Row.TimePerFrame.NumFrames))
+					.Set(TEXT("max"), Round2(Row.TimePerFrame.MaxSeconds * 1000.0)))
+				.Set(TEXT("busy_ms"), Round2(Row.BusySeconds * 1000.0))
+				.Set(TEXT("wait_ms"), Round2(Row.WaitSeconds * 1000.0))
+				.Set(TEXT("draw_count"), static_cast<double>(Row.DrawCount)));
+		}
+		return RowArr;
+	}
+
+	// One queue of trace_gpu_pass_summary. NumFrames: the GPU frames of the range.
+	FJsonDomBuilder::FObject MakePassQueueJson(const FGpuData& GpuData, int32 QueueIndex, const FGpuPassQueueSummary& Summary, int32 NumFrames, int32 TopN)
+	{
+		const FGpuQueueInfo& Queue = GpuData.Queues[QueueIndex];
+		FJsonDomBuilder::FObject QueueJson;
+		QueueJson.Set(TEXT("name"), Queue.GetDisplayName());
+		if (Summary.bHasScopes)
+		{
+			QueueJson.Set(TEXT("pass_parent"), Queue.PassParentName);
+		}
+		QueueJson.Set(TEXT("pass_count"), Summary.Rows.Num());
+		if (Summary.bHasScopes)
+		{
+			QueueJson.Set(TEXT("passes"), MakePassRowsJson(GpuData, Summary.Rows, NumFrames, TopN));
+		}
+		QueueJson.Set(TEXT("outside_scope_count"), Summary.OutsideRows.Num());
+		if (Summary.bHasScopes)
+		{
+			QueueJson.Set(TEXT("outside_scopes"), MakePassRowsJson(GpuData, Summary.OutsideRows, NumFrames, TopN));
+		}
+		return QueueJson;
+	}
+
+	// Sets "warnings" only when there is one.
+	void SetWarnings(FJsonDomBuilder::FObject& Json, const TArray<FString>& Warnings)
+	{
+		if (Warnings.IsEmpty())
+		{
+			return;
+		}
+		FJsonDomBuilder::FArray WarningsArr;
+		for (const FString& Warning : Warnings)
+		{
+			WarningsArr.Add(Warning);
+		}
+		Json.Set(TEXT("warnings"), WarningsArr);
+	}
+
+	// The warnings of trace_gpu_pass_summary. bAnyScope: a selected queue has a breadcrumb in the frames of the range.
+	void SetPassWarnings(FJsonDomBuilder::FObject& Json, const FGpuData& GpuData, TConstArrayView<int32> QueueIndexes, const FGpuPassRange& Range, bool bAnyScope)
+	{
+		TArray<FString> Warnings;
+		if (Range.bCutToFirstRegion)
+		{
+			Warnings.Add(MakeBreadcrumbsRegionWarning(GpuData));
+		}
+		if (GpuData.NumDrawEventScopes > 0)
+		{
+			Warnings.Add(DrawEventsWarning);
+		}
+		for (const int32 QueueIndex : QueueIndexes)
+		{
+			const FGpuQueueInfo& Queue = GpuData.Queues[QueueIndex];
+			if (Queue.PassParentName.Equals(TraceAnalysisCore::GpuFrameTimerName, ESearchCase::CaseSensitive))
+			{
+				Warnings.Add(FString::Printf(TEXT("No scene scope on %s: passes are the children of Frame."), *Queue.GetDisplayName()));
+			}
+		}
+		if (!bAnyScope)
+		{
+			Warnings.Add(NoScopeInRangeWarning);
+		}
+		SetWarnings(Json, Warnings);
+	}
+
+	// The draws of one material, one mesh, or one pair, under the instances of an entry
+	struct FGpuDrawGroup
+	{
+		uint64 DrawCount = 0;
+		uint64 InstanceCount = 0;
+		double TotalSeconds = 0.0;
+		double MaxSeconds = 0.0; // the longest draw
+	};
+
+	// One entry of trace_gpu_pass_breakdown: a requested name on one queue
+	struct FGpuBreakdownEntry
+	{
+		FString Name; // as the caller gave it
+		int32 QueueIndex = INDEX_NONE;
+		double TotalSeconds = 0.0;
+		double BusySeconds = 0.0;
+		double WaitSeconds = 0.0;
+		FGpuTimePerFrame TimePerFrame; // of the instances; only NumFrames is used
+		uint64 DrawCount = 0;
+		double DrawSeconds = 0.0;
+		TMap<uint64, FGpuDrawGroup> Groups; // by MakeDrawGroupKey
+	};
+
+	// The group of a draw: the material id, the mesh id, or both.
+	uint64 MakeDrawGroupKey(const FGpuDrawFields& Draw, EGpuDrawGroupBy GroupBy)
+	{
+		switch (GroupBy)
+		{
+		case EGpuDrawGroupBy::Material:
+			return uint32(Draw.MaterialId);
+		case EGpuDrawGroupBy::Mesh:
+			return uint32(Draw.MeshId);
+		default:
+			return (uint64(uint32(Draw.MaterialId)) << 32) | uint32(Draw.MeshId);
+		}
+	}
+
+	// The walk state of a record, one bit per pass name
+	struct FBreakdownWalkState
+	{
+		uint32 OpenEntries = 0;  // the entries whose counted instance holds the record
+		uint32 NamedEntries = 0; // the entries with a scope of their name around the record, counted or not
+	};
+
+	// Fills the entries of one queue: InOutEntries[N] is the entry of the name with bit N in EntryBitsByDisplayId.
+	// bInOutHasScopes: a breadcrumb in the frames of the range. bInOutRangeHasDraws: a draw in them, in an entry or not.
+	void ComputePassBreakdown(const FGpuData& GpuData, int32 QueueIndex, const FGpuPassRange& Range, const TMap<uint32, uint32>& EntryBitsByDisplayId,
+		EGpuDrawGroupBy GroupBy, TArray<FGpuBreakdownEntry>& InOutEntries, bool& bInOutHasScopes, bool& bInOutRangeHasDraws)
+	{
+		const FGpuQueueInfo& Queue = GpuData.Queues[QueueIndex];
+		const FGpuScopeNames& Names = GpuData.ScopeNames;
+		FGpuIntervalCursor Cursor(GpuData.WorkIntervals.Find(Queue.QueueId));
+
+		auto Visit = [&Names, &EntryBitsByDisplayId, GroupBy, &Cursor, &InOutEntries, &bInOutHasScopes, &bInOutRangeHasDraws]
+			(int32 Index, const FGpuBreadcrumb& Record, int32 FrameIndex, const FBreakdownWalkState* Parent)
+		{
+			FBreakdownWalkState State = Parent ? *Parent : FBreakdownWalkState();
+			const bool bInFrames = FrameIndex != INDEX_NONE;
+			const bool bIsDraw = Names.GetKind(Record.NameId) == EGpuScopeKind::Draw;
+			const double Seconds = Record.EndTime - Record.StartTime;
+			bInOutHasScopes |= bInFrames;
+			bInOutRangeHasDraws |= bInFrames && bIsDraw;
+
+			// A draw under counted instances: the draw totals and the group of each entry. In any frame.
+			if (bIsDraw && State.OpenEntries != 0)
+			{
+				const FGpuDrawFields& Draw = Names.DrawFields[Record.NameId];
+				const uint64 Key = MakeDrawGroupKey(Draw, GroupBy);
+				for (uint32 Bits = State.OpenEntries; Bits != 0; Bits &= Bits - 1)
+				{
+					FGpuBreakdownEntry& Entry = InOutEntries[FMath::CountTrailingZeros(Bits)];
+					++Entry.DrawCount;
+					Entry.DrawSeconds += Seconds;
+					FGpuDrawGroup& Group = Entry.Groups.FindOrAdd(Key);
+					++Group.DrawCount;
+					Group.InstanceCount += Draw.Instances;
+					Group.TotalSeconds += Seconds;
+					Group.MaxSeconds = FMath::Max(Group.MaxSeconds, Seconds);
+				}
+			}
+
+			// An instance of a requested name, counted by its own frame. A scope inside a scope of the same name is no
+			// instance, also when the outer one began before the frames of the range.
+			const uint32 NameBits = EntryBitsByDisplayId.FindRef(Names.Names[Record.NameId].DisplayId);
+			const uint32 NewBits = NameBits & ~State.NamedEntries;
+			State.NamedEntries |= NameBits;
+			if (NewBits != 0 && bInFrames)
+			{
+				double BusySeconds = 0.0;
+				double WaitSeconds = 0.0;
+				Cursor.AddOverlap(Record.StartTime, Record.EndTime, BusySeconds, WaitSeconds);
+				for (uint32 Bits = NewBits; Bits != 0; Bits &= Bits - 1)
+				{
+					FGpuBreakdownEntry& Entry = InOutEntries[FMath::CountTrailingZeros(Bits)];
+					Entry.TotalSeconds += Seconds;
+					Entry.BusySeconds += BusySeconds;
+					Entry.WaitSeconds += WaitSeconds;
+					Entry.TimePerFrame.Add(FrameIndex, Seconds);
+				}
+				State.OpenEntries |= NewBits;
+			}
+			return State;
+		};
+		WalkGpuScopes<FBreakdownWalkState>(GpuData, Queue.QueueId, Range.FrameBegin, Range.FrameEnd, Visit);
+
+		for (FGpuBreakdownEntry& Entry : InOutEntries)
+		{
+			Entry.TimePerFrame.CloseFrame();
+		}
+	}
+
+	// The first TopN draw groups of an entry, by time. NumFrames: the GPU frames of the range. TotalMs: the entry's time.
+	FJsonDomBuilder::FArray MakeDrawGroupsJson(const FGpuScopeNames& Names, const FGpuBreakdownEntry& Entry, EGpuDrawGroupBy GroupBy, int32 TopN, int32 NumFrames, double TotalMs)
+	{
+		struct FSortedGroup
+		{
+			const FGpuDrawGroup* Group = nullptr;
+			const TCHAR* Material = nullptr; // nullptr when the groups are by mesh
+			const TCHAR* Mesh = nullptr;     // nullptr when the groups are by material
+		};
+		TArray<FSortedGroup> Sorted;
+		Sorted.Reserve(Entry.Groups.Num());
+		for (const TPair<uint64, FGpuDrawGroup>& Pair : Entry.Groups)
+		{
+			// The key holds the ids as MakeDrawGroupKey packed them.
+			FSortedGroup& Item = Sorted.AddDefaulted_GetRef();
+			Item.Group = &Pair.Value;
+			switch (GroupBy)
+			{
+			case EGpuDrawGroupBy::Material:
+				Item.Material = Names.DrawStrings[uint32(Pair.Key)];
+				break;
+			case EGpuDrawGroupBy::Mesh:
+				Item.Mesh = Names.DrawStrings[uint32(Pair.Key)];
+				break;
+			default:
+				Item.Material = Names.DrawStrings[uint32(Pair.Key >> 32)];
+				Item.Mesh = Names.DrawStrings[uint32(Pair.Key)];
+				break;
+			}
+		}
+		// By time, then by key text, so equal times keep a fixed order.
+		Sorted.Sort([](const FSortedGroup& A, const FSortedGroup& B)
+		{
+			if (A.Group->TotalSeconds != B.Group->TotalSeconds)
+			{
+				return A.Group->TotalSeconds > B.Group->TotalSeconds;
+			}
+			const int32 ByMaterial = A.Material ? FCString::Strcmp(A.Material, B.Material) : 0;
+			return ByMaterial != 0 ? ByMaterial < 0 : (A.Mesh && FCString::Strcmp(A.Mesh, B.Mesh) < 0);
+		});
+
+		FJsonDomBuilder::FArray GroupArr;
+		for (int32 Index = 0; Index < FMath::Min(TopN, Sorted.Num()); ++Index)
+		{
+			const FSortedGroup& Item = Sorted[Index];
+			const double GroupMs = Item.Group->TotalSeconds * 1000.0;
+			FJsonDomBuilder::FObject GroupJson;
+			if (Item.Material)
+			{
+				GroupJson.Set(TEXT("material"), Item.Material);
+			}
+			if (Item.Mesh)
+			{
+				GroupJson.Set(TEXT("mesh"), Item.Mesh);
+			}
+			GroupJson.Set(TEXT("draw_count"), static_cast<double>(Item.Group->DrawCount))
+				.Set(TEXT("instance_count"), static_cast<double>(Item.Group->InstanceCount))
+				.Set(TEXT("total_ms"), Round2(GroupMs))
+				.Set(TEXT("ms_per_frame"), Round2(NumFrames > 0 ? GroupMs / NumFrames : 0.0))
+				.Set(TEXT("max_ms"), Round2(Item.Group->MaxSeconds * 1000.0))
+				.Set(TEXT("pct_of_pass"), Round2(TotalMs > 0.0 ? GroupMs / TotalMs * 100.0 : 0.0));
+			GroupArr.Add(GroupJson);
+		}
+		return GroupArr;
+	}
+
+	// One entry of trace_gpu_pass_breakdown. NumFrames: the GPU frames of the range.
+	FJsonDomBuilder::FObject MakeBreakdownEntryJson(const FGpuData& GpuData, const FGpuBreakdownEntry& Entry, EGpuDrawGroupBy GroupBy, int32 TopN, int32 NumFrames)
+	{
+		const double TotalMs = Entry.TotalSeconds * 1000.0;
+		FJsonDomBuilder::FObject EntryJson;
+		EntryJson.Set(TEXT("pass"), Entry.Name)
+			.Set(TEXT("queue"), GpuData.Queues[Entry.QueueIndex].GetDisplayName())
+			.Set(TEXT("frame_count"), Entry.TimePerFrame.NumFrames)
+			.Set(TEXT("total_ms"), Round2(TotalMs))
+			.Set(TEXT("ms_per_frame"), Round2(NumFrames > 0 ? TotalMs / NumFrames : 0.0))
+			.Set(TEXT("busy_ms"), Round2(Entry.BusySeconds * 1000.0))
+			.Set(TEXT("wait_ms"), Round2(Entry.WaitSeconds * 1000.0))
+			.Set(TEXT("draw_count"), static_cast<double>(Entry.DrawCount))
+			.Set(TEXT("draw_ms"), Round2(Entry.DrawSeconds * 1000.0));
+		if (Entry.DrawCount > 0)
+		{
+			EntryJson.Set(TEXT("group_count"), Entry.Groups.Num())
+				.Set(TEXT("groups"), MakeDrawGroupsJson(GpuData.ScopeNames, Entry, GroupBy, TopN, NumFrames, TotalMs));
+		}
+		return EntryJson;
+	}
+}
+
+FGpuPassResult TraceGpuPassSummary(const FInsightsTraceSession& Session, const FGpuPassArgs& Args, int32 TopN)
+{
+	FGpuPassResult Result;
+	if (!CheckGpuPassSession(Session, Result))
+	{
+		return Result;
+	}
+
+	const FGpuData& GpuData = Session.GetGpuData();
+	TArray<int32> QueueIndexes;
+	if (!SelectGpuQueues(GpuData, Args.Queue, QueueIndexes, Result))
+	{
+		return Result;
+	}
+
+	const FGpuPassRange Range = MakeGpuPassRange(GpuData, Args.StartTime, Args.EndTime);
+	FJsonDomBuilder::FArray QueueArr;
+	bool bAnyScope = false;
+	for (const int32 QueueIndex : QueueIndexes)
+	{
+		const FGpuPassQueueSummary Summary = ComputePassSummary(GpuData, QueueIndex, Range.FrameBegin, Range.FrameEnd, Args.Filter);
+		bAnyScope |= Summary.bHasScopes;
+		QueueArr.Add(MakePassQueueJson(GpuData, QueueIndex, Summary, Range.NumFrames, TopN));
+	}
+
+	FJsonDomBuilder::FObject Json;
+	Json.Set(TEXT("range"), MakeRangeJson(Range))
+		.Set(TEXT("gpu_frame_count"), Range.NumFrames)
+		.Set(TEXT("top_n"), TopN)
+		.Set(TEXT("queues"), QueueArr);
+	SetPassWarnings(Json, GpuData, QueueIndexes, Range, bAnyScope);
+	Result.Text = Json.ToString<TCondensedJsonPrintPolicy>();
+	return Result;
+}
+
+FGpuPassResult TraceGpuPassBreakdown(const FInsightsTraceSession& Session, const FGpuPassArgs& Args, const TArray<FString>& PassNames, EGpuDrawGroupBy GroupBy, int32 TopN)
+{
+	FGpuPassResult Result;
+	if (!CheckGpuPassSession(Session, Result))
+	{
+		return Result;
+	}
+
+	const FGpuData& GpuData = Session.GetGpuData();
+	TArray<int32> QueueIndexes;
+	if (!SelectGpuQueues(GpuData, Args.Queue, QueueIndexes, Result))
+	{
+		return Result;
+	}
+
+	// One bit per requested name, on the display name with the same text.
+	const FGpuScopeNames& Names = GpuData.ScopeNames;
+	TMap<uint32, uint32> EntryBitsByDisplayId;
+	for (int32 DisplayId = 0; DisplayId < Names.DisplayNames.Num(); ++DisplayId)
+	{
+		for (int32 NameIndex = 0; NameIndex < PassNames.Num(); ++NameIndex)
+		{
+			if (FCString::Strcmp(Names.DisplayNames[DisplayId], *PassNames[NameIndex]) == 0)
+			{
+				EntryBitsByDisplayId.FindOrAdd(DisplayId) |= 1u << NameIndex;
+			}
+		}
+	}
+
+	const FGpuPassRange Range = MakeGpuPassRange(GpuData, Args.StartTime, Args.EndTime);
+	TArray<TArray<FGpuBreakdownEntry>> EntriesByQueue; // [selected queue][pass name]
+	bool bAnyScope = false;
+	bool bRangeHasDraws = false;
+	for (const int32 QueueIndex : QueueIndexes)
+	{
+		TArray<FGpuBreakdownEntry>& Entries = EntriesByQueue.AddDefaulted_GetRef();
+		Entries.SetNum(PassNames.Num());
+		for (int32 NameIndex = 0; NameIndex < PassNames.Num(); ++NameIndex)
+		{
+			Entries[NameIndex].Name = PassNames[NameIndex];
+			Entries[NameIndex].QueueIndex = QueueIndex;
+		}
+		ComputePassBreakdown(GpuData, QueueIndex, Range, EntryBitsByDisplayId, GroupBy, Entries, bAnyScope, bRangeHasDraws);
+	}
+
+	// The entries in the order of the pass names, then of the queues.
+	FJsonDomBuilder::FArray PassArr;
+	for (int32 NameIndex = 0; NameIndex < PassNames.Num(); ++NameIndex)
+	{
+		bool bFound = false;
+		for (const TArray<FGpuBreakdownEntry>& Entries : EntriesByQueue)
+		{
+			const FGpuBreakdownEntry& Entry = Entries[NameIndex];
+			if (Entry.TimePerFrame.NumFrames > 0)
+			{
+				bFound = true;
+				PassArr.Add(MakeBreakdownEntryJson(GpuData, Entry, GroupBy, TopN, Range.NumFrames));
+			}
+		}
+		if (!bFound)
+		{
+			PassArr.Add(FJsonDomBuilder::FObject()
+				.Set(TEXT("pass"), PassNames[NameIndex])
+				.Set(TEXT("queue"), nullptr)
+				.Set(TEXT("frame_count"), 0));
+		}
+	}
+
+	static const TCHAR* const GroupByNames[] = { TEXT("material"), TEXT("mesh"), TEXT("material_mesh") };
+	FJsonDomBuilder::FObject Json;
+	Json.Set(TEXT("range"), MakeRangeJson(Range))
+		.Set(TEXT("gpu_frame_count"), Range.NumFrames)
+		.Set(TEXT("group_by"), GroupByNames[static_cast<int32>(GroupBy)])
+		.Set(TEXT("top_n"), TopN)
+		.Set(TEXT("passes"), PassArr);
+
+	TArray<FString> Warnings;
+	if (Range.bCutToFirstRegion)
+	{
+		Warnings.Add(MakeBreadcrumbsRegionWarning(GpuData));
+	}
+	Warnings.Add(GpuData.NumDrawEventScopes > 0 ? DrawEventsWarning : NoDrawEventsWarning);
+	if (GpuData.NumDrawEventScopes > 0 && !bRangeHasDraws)
+	{
+		Warnings.Add(NoDrawEventsInRangeWarning);
+	}
+	if (!bAnyScope)
+	{
+		Warnings.Add(NoScopeInRangeWarning);
+	}
+	SetWarnings(Json, Warnings);
+	Result.Text = Json.ToString<TCondensedJsonPrintPolicy>();
+	return Result;
 }
 
 static uint8 ParseVerbosity(const FString& VerbosityStr)

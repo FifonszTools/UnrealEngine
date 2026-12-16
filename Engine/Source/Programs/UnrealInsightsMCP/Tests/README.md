@@ -43,7 +43,8 @@ A script can also run on its own: `python -B test_auth.py` (`-B` keeps `__pycach
     of a client capture, from a real RHI: a `-nullrhi` run has a GPU queue but no GPU work, and `test_gpu_data.py`
     fails on it. Optional in the standard tier: without it, gpu analysis tests are skipped. A trace with gaps in its
     GPU data (the gpu channel turned off and on again during the capture) also runs the checks for more than one
-    region.
+    region. A client capture has GPU breadcrumbs; without them, the sections of `test_gpu_passes.py` on the passes of
+    this trace are skipped.
   - `UIMCP_TEST_LOADTIME_TRACE`: a trace captured with the loadtime channel (asset-loading requests), for
     `test_asset_load_requests.py`; ideally one in which some requests never finished (a tail capture, or a trace that
     ended while loading), since the check of their order is skipped without them.
@@ -224,6 +225,7 @@ The GPU data of `trace_open` with `include_gpu`:
 - The analyzer's per-queue `NumDraws` counters reach `trace_counter_values`, with samples for each queue with work
 - No `warnings` key in the `trace_open` answer for good GPU data, and with gaps in the GPU data (more than one region in
   `trace_gpu_overview`) the region warning first, with the region count
+- No warning for breadcrumb metadata that cannot be decoded
 - `include_gpu` and `has_gpu_data` true in the `trace_open` answer
 
 Values are compared within one run, not with fixed counts. Skipped without `UIMCP_TEST_GPU_TRACE`; fails on a `-nullrhi`
@@ -237,7 +239,8 @@ trace, which has no GPU work, and says so.
 
 The trace-gpu toolset (`trace_gpu_queues`, `trace_gpu_frame_summary`, `trace_gpu_overview`):
 
-- The registry, the toolset text and the parameters
+- The registry (the three tools, and `trace_gpu_pass_summary` and `trace_gpu_pass_breakdown`, which
+  `test_gpu_passes.py` checks), the toolset text and the parameters
 - The answer keys and distributions
 - The per-queue values of the tools against each other
 - Adjacent windows add up, and windows outside the GPU data are clamped to it
@@ -252,6 +255,83 @@ The trace-gpu toolset (`trace_gpu_queues`, `trace_gpu_frame_summary`, `trace_gpu
 
 Values are compared within one run, not with fixed counts. Without `UIMCP_TEST_GPU_TRACE`, only the registry, no-trace
 and no-GPU-data (`UIMCP_TEST_TRACE`) sections run.
+
+### `test_gpu_passes.py`
+
+**Tier:** standard<br>
+**Platforms:** all<br>
+**Needs:** `UIMCP_TEST_GPU_TRACE` (with GPU breadcrumbs) for the sections with GPU data, `UIMCP_TEST_TRACE` (no GPU
+events) for one section
+
+`trace_gpu_pass_summary` and `trace_gpu_pass_breakdown` of the trace-gpu toolset: the top GPU passes of each queue over
+a time range, and the time and the draw events inside GPU scopes given by name, grouped by material, mesh or both.
+
+With no trace file: the parameters of both tools (`pass` is an array of strings, and required), and the
+error with no trace.
+
+On a captured trace (`UIMCP_TEST_GPU_TRACE`), with values compared within one run, not with fixed counts:
+
+- The keys of the answers, of a queue, a pass, an entry and a draw group, with the range and the queues of
+  `trace_gpu_queues` and the frame count of `trace_gpu_frame_summary`
+- `top_n` and the order of the passes
+- The scopes outside the scene scope of a queue (`outside_scopes`, `outside_scope_count`): the keys of a pass, the
+  order, `top_n` and `filter` as for the passes, each list on its own; their busy and wait time add up, with the
+  passes, to at most the queue's
+- The values of a pass, an outside scope or an entry against each other: its frames, its time per frame (min, avg,
+  max), `ms_per_frame`, and its busy and wait time, which add up to at most the queue's in `trace_gpu_queues`
+- One entry per name and queue, in the order of the names, then of the queues; each pass of `trace_gpu_pass_summary`
+  has an entry with at least its frames, time and draws
+- Adjacent windows add up (a pass counts in the GPU frame it begins in), and a window with no frame is empty
+- `filter`, and `queue`: a queue type, a queue name or `all`
+- A name that is not in the trace (`queue` null and `frame_count` 0)
+- -32602 for a missing or bad `pass`, a bad `group_by` and unknown arguments, and argument names in any case; an
+  unknown queue is a tool error that lists the queues (`test_argument_types.py` has the wrong types)
+- The errors without `include_gpu` and with no GPU data
+
+On traces the script writes with `trace_writer.py`, with exact names and values:
+
+- GPU breadcrumbs whose metadata cannot be decoded (an array value, a `{"Frame": N}` map, a string that goes past the
+  end of the metadata, bytes that are not CBOR): `trace_open` warns, with the count per queue
+- `trace_gpu_pass_summary` names a pass by its timer name, then its values, then its format in square brackets, for
+  each type of value, with the special cases
+- On a queue with no scene scope, the passes are the children of its Frame breadcrumbs, with a warning; `ParallelDraw`
+  and an `RDGEvent` with a pass inside are looked through, an `RDGEvent` whose draws are in a `ParallelDraw` is a
+  pass, a draw is no pass, and `draw_count`, `busy_ms`
+  and `wait_ms` have exact values
+- The scopes outside the scene scope: a child of a Frame breadcrumb or of a scope that holds the scene scope, at
+  one or two levels, and a scope under no other one; never a Frame breadcrumb, a draw, or a scope inside an outside
+  scope; an `RDGEvent` and a `ParallelDraw` are not looked through; a name that is also a pass has a row in each
+  list; `filter`, `top_n` and a window; on a queue with no scene scope, a scope under no Frame breadcrumb; a window
+  that starts inside a scope of an earlier frame that holds two scene scopes
+- A pass counts whole in the GPU frame it begins in, in both pass tools: also when its scene scope began in the frame
+  before, and when it ends in the next frame, with the draws under it that begin there; a child scope is found by its
+  name in the frame the child begins in
+- A range whose first breadcrumb is inside a pass of the frame before: a pass that begins in the range still has its
+  draws of the next frame
+- A scope inside a scope of the same name that began in the frame before is no instance in `trace_gpu_pass_breakdown`,
+  so two ranges add up to the whole
+- `time_ms` of a pass with another time in each frame; passes with equal times are in the order of their names, and
+  draw groups with equal times in the order of their material, then of their mesh
+- A draw with a LOD in its format (`%s %s LOD%d (%u instances)`), also the LOD -1, has its material, mesh and instances;
+  a draw with more values than its format is `(unknown)`
+- Scopes with no end are ended when the next Frame breadcrumb begins: the pass with no end has a row, up to that
+  time, and the passes after it count
+- In a trace with a gap in the GPU data, the pass tools use only the first region: a range past it is cut, with a
+  warning, and a range after it gives an empty answer
+- The breadcrumbs after the first region are not used: a scene scope after the gap is not the pass parent of a queue,
+  and a draw after the gap does not count in a pass of the first region that has no end; that pass ends at the end of
+  the first region
+- `trace_gpu_pass_breakdown`: nested scopes with one name, and a name or a draw in two places; the draw groups by
+  material, mesh and both, and `top_n`; the busy and wait time; a range and a trace with no draws; a name in another
+  case is not found, an `RDGEvent` pass, `Frame`
+- Breadcrumbs with no GpuWork give the error of `trace_gpu_frame_summary`, and GPU work with no breadcrumbs gives the
+  no-breadcrumbs error, in both tools
+
+Without `UIMCP_TEST_GPU_TRACE`, the registry, no-trace, no-GPU-data (`UIMCP_TEST_TRACE`) and written-trace sections run.
+When `UIMCP_TEST_GPU_TRACE` has no GPU breadcrumbs, only the no-breadcrumbs error of both tools is checked on it, and
+the other sections on its passes are skipped.
+On a trace with gaps in its GPU data, the pass tools use only the first region, so `trace_gpu_queues` and
+`trace_gpu_frame_summary` are asked for that region, and a range past it has one more warning.
 
 ### `test_object_metrics.py`
 

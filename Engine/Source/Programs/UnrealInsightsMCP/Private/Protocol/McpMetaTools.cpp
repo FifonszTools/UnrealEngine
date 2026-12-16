@@ -96,7 +96,7 @@ namespace
 		static const TMap<FName, FString> Descriptions =
 		{
 			{ FName("trace-cpu"),     TEXT("CPU timing, frames, hitches, counters, and session metadata.") },
-			{ FName("trace-gpu"),     TEXT("GPU queues, GPU frame time (union of GpuWork), busy/wait/idle time, frames over budget; start with trace_gpu_overview (requires trace_open include_gpu=true).") },
+			{ FName("trace-gpu"),     TEXT("GPU queues, GPU frame time (union of GpuWork), busy/wait/idle time, frames over budget, GPU passes and draw events per pass; start with trace_gpu_overview (requires trace_open include_gpu=true).") },
 			{ FName("trace-logs"),    TEXT("Log message summary and filtered message listing.") },
 			{ FName("trace-memory"),  TEXT("Memory overview, timeline, allocation growth by LLM tag, and resident memory per content package at a timepoint or as a time series over a range (attributes bytes to asset/package paths, so plugin memory under /PluginName/... can be summed, and group_by='mount' gives one curve per plugin). Requires trace_open include_memory=true.") },
 			{ FName("trace-assets"),  TEXT("Async asset-loading requests (requires trace_open include_asset_loading=true).") },

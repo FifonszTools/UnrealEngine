@@ -29,6 +29,17 @@ FString FGpuQueueInfo::GetDisplayName() const
 	return FString::Printf(TEXT("GPU%u-%s%u"), uint32(Gpu), *Name, uint32(Index));
 }
 
+EGpuScopeKind FGpuScopeNames::GetKind(uint32 NameId) const
+{
+	const EGpuScopeKind* Kind = KindByTimerId.Find(Names[NameId].TimerId);
+	return Kind ? *Kind : EGpuScopeKind::Normal;
+}
+
+bool FGpuScopeNames::IsSceneScope(uint32 NameId) const
+{
+	return SceneScopeTimerIds.Contains(Names[NameId].TimerId);
+}
+
 TArray<FString> FGpuData::MakeLoadWarnings() const
 {
 	TArray<FString> Warnings;
@@ -37,6 +48,12 @@ TArray<FString> FGpuData::MakeLoadWarnings() const
 	{
 		Warnings.Add(FString::Printf(TEXT("GPU: the GPU data is in %d regions with gaps between them (the gpu trace channel was probably turned off during the capture); the incomplete frame next to each gap is left out; trace_gpu_overview lists the regions. Use time windows inside one region: a window across a gap counts the gap as idle time."),
 			FrameList.FrameRanges.Num()));
+	}
+	// The limit of the pass tools.
+	if (FrameList.FrameRanges.Num() > 1 && NumBreadcrumbs > 0)
+	{
+		Warnings.Add(FString::Printf(TEXT("GPU: trace_gpu_pass_summary and trace_gpu_pass_breakdown use only the first region, up to %.3f s: the breadcrumbs after a gap are not reliable, as the scopes that are open at a gap lose their end."),
+			FrameList.FrameRanges[0].EndTime));
 	}
 	if (Errors.NumFrameDecodeFailures > 0)
 	{
@@ -67,6 +84,11 @@ TArray<FString> FGpuData::MakeLoadWarnings() const
 	{
 		Warnings.Add(FString::Printf(TEXT("GPU: %llu breadcrumb events have no name: their breadcrumb spec is not in the trace (%s)."),
 			Errors.NumUnnamedBreadcrumbs, *FormatGpuQueueCounts(*this, &FGpuDataErrors::NumUnnamedBreadcrumbs)));
+	}
+	if (Errors.NumUndecodedScopeNames > 0)
+	{
+		Warnings.Add(FString::Printf(TEXT("GPU: %llu breadcrumbs have metadata that could not be decoded or stored (%s). They keep their timer name when it is known, or have the name \"(unknown)\". The draw events (MaterialDrawEvent) among them have no material and no mesh: trace_gpu_pass_breakdown puts them in the \"(unknown)\" group."),
+			Errors.NumUndecodedScopeNames, *FormatGpuQueueCounts(*this, &FGpuDataErrors::NumUndecodedScopeNames)));
 	}
 	if (Errors.NumRedeclarations > 0)
 	{
@@ -408,24 +430,17 @@ void FGpuData::BuildFrames(const TSet<uint32>& InIncompleteFrames)
 
 	// The busy runs: the GpuWork of all queues merged in start order. A queue's intervals are stored when they end,
 	// which is their start order when the queue has no nested work. The order is checked, not assumed: a queue out of
-	// order gets a sorted copy.
-	TArray<TArray<FGpuWorkInterval>> SortedCopies;
-	SortedCopies.Reserve(Queues.Num()); // the views below must not move
+	// order is sorted.
 	TArray<TConstArrayView<FGpuWorkInterval>> QueueIntervals;
 	for (const FGpuQueueInfo& Queue : Queues)
 	{
-		if (const TArray<FGpuWorkInterval>* Intervals = WorkIntervals.Find(Queue.QueueId))
+		if (TArray<FGpuWorkInterval>* Intervals = WorkIntervals.Find(Queue.QueueId))
 		{
-			if (Algo::IsSortedBy(*Intervals, &FGpuWorkInterval::StartTime))
+			if (!Algo::IsSortedBy(*Intervals, &FGpuWorkInterval::StartTime))
 			{
-				QueueIntervals.Add(*Intervals);
+				Algo::SortBy(*Intervals, &FGpuWorkInterval::StartTime);
 			}
-			else
-			{
-				TArray<FGpuWorkInterval>& Copy = SortedCopies.Add_GetRef(*Intervals);
-				Algo::SortBy(Copy, &FGpuWorkInterval::StartTime);
-				QueueIntervals.Add(Copy);
-			}
+			QueueIntervals.Add(*Intervals);
 		}
 	}
 	TArray<int32> NextIndexes;
@@ -589,15 +604,23 @@ double FGpuFrames::GetFrameMaxQueueBusySeconds(int32 FrameIndex) const
 	return MaxBusySeconds;
 }
 
-FGpuFrameSummary FGpuFrames::ComputeFrameSummary(double StartTime, double EndTime, double BudgetMs, int32 TopN) const
+void FGpuFrames::GetFrameIndexRange(double StartTime, double EndTime, int32& OutBegin, int32& OutEnd) const
 {
 	// Frames is in StartTime order too, so the frames in the range are next to each other.
-	const int32 FirstFrame = StartTime >= 0.0 ? Algo::LowerBoundBy(Frames, StartTime, &FGpuFrame::StartTime) : 0;
-	const int32 EndFrame = EndTime >= 0.0 ? Algo::LowerBoundBy(Frames, EndTime, &FGpuFrame::StartTime) : Frames.Num();
+	OutBegin = StartTime >= 0.0 ? Algo::LowerBoundBy(Frames, StartTime, &FGpuFrame::StartTime) : 0;
+	OutEnd = EndTime >= 0.0 ? Algo::LowerBoundBy(Frames, EndTime, &FGpuFrame::StartTime) : Frames.Num();
+	OutEnd = FMath::Max(OutBegin, OutEnd);
+}
+
+FGpuFrameSummary FGpuFrames::ComputeFrameSummary(double StartTime, double EndTime, double BudgetMs, int32 TopN) const
+{
+	int32 FirstFrame = 0;
+	int32 EndFrame = 0;
+	GetFrameIndexRange(StartTime, EndTime, FirstFrame, EndFrame);
 
 	FGpuFrameSummary Summary;
 	Summary.FirstFrame = FirstFrame;
-	Summary.NumFrames = FMath::Max(0, EndFrame - FirstFrame);
+	Summary.NumFrames = EndFrame - FirstFrame;
 	Summary.GpuTimeMs.Reserve(Summary.NumFrames);
 	Summary.MaxQueueBusyMs.Reserve(Summary.NumFrames);
 	Summary.IdleMs.Reserve(Summary.NumFrames);

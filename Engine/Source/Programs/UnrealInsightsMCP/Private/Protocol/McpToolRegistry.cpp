@@ -605,6 +605,66 @@ namespace
 		return ReadTime(TEXT("start_time"), OutStartTime) || ReadTime(TEXT("end_time"), OutEndTime);
 	}
 
+	/** Reads queue, which the GPU pass tools take: true when Key names it, with OutInvalid set when it is not a non-empty string. */
+	bool ReadGpuQueueArg(FStringView Key, const TSharedPtr<FJsonValue>& Value, FString& OutQueue, FString& OutInvalid)
+	{
+		if (!Key.Equals(TEXT("queue"), ESearchCase::IgnoreCase))
+		{
+			return false;
+		}
+		if (ReadNonEmptyString(Value, OutQueue) != EArgRead::Valid)
+		{
+			OutInvalid = TEXT("Invalid params: queue must be a non-empty string");
+		}
+		return true;
+	}
+
+	/**
+	 * Reads pass, which trace_gpu_pass_breakdown takes: true when Key names it, with OutInvalid set when it is not an
+	 * array of 1 to GpuDefaults::MaxPassNames non-empty strings. A name given twice is kept once.
+	 */
+	bool ReadGpuPassNamesArg(FStringView Key, const TSharedPtr<FJsonValue>& Value, TArray<FString>& OutNames, FString& OutInvalid)
+	{
+		if (!Key.Equals(TEXT("pass"), ESearchCase::IgnoreCase))
+		{
+			return false;
+		}
+
+		const TCHAR* const InvalidText = TEXT("Invalid params: pass must be an array of 1 to 20 non-empty strings");
+		if (!Value.IsValid() || Value->Type != EJson::Array)
+		{
+			OutInvalid = InvalidText;
+			return true;
+		}
+		const TArray<TSharedPtr<FJsonValue>>& Items = Value->AsArray();
+		if (Items.IsEmpty() || Items.Num() > UE::InsightsMCP::GpuDefaults::MaxPassNames)
+		{
+			OutInvalid = InvalidText;
+			return true;
+		}
+
+		for (const TSharedPtr<FJsonValue>& Item : Items)
+		{
+			FString Name;
+			if (ReadNonEmptyString(Item, Name) != EArgRead::Valid)
+			{
+				OutInvalid = InvalidText;
+				return true;
+			}
+			if (!OutNames.ContainsByPredicate([&Name](const FString& Other) { return Other.Equals(Name, ESearchCase::CaseSensitive); }))
+			{
+				OutNames.Add(MoveTemp(Name));
+			}
+		}
+		return true;
+	}
+
+	/** A GPU pass tool answer as a tool result. */
+	FMcpToolResult MakeGpuPassResult(const McpTools::FGpuPassResult& Result)
+	{
+		return FMcpToolResult::MakeResult(Result.Text, Result.bIsError);
+	}
+
 	/**
 	 * Reads budget_ms, which the trace-gpu frame tools take: true when Key names it, with OutInvalid set when its value is
 	 * not a finite number greater than 0, else bOutBudgetGiven set.
@@ -982,7 +1042,7 @@ void FMcpToolRegistry::PopulateTools()
 		Props->SetObjectField(TEXT("include_csv_frames"), MakeBoolProp(TEXT("Extracts the CSV profiler's row index from each 'Frame' scope (a CBOR breadcrumb) so trace_csv_frames can map trace times onto rows of an exported CSV file. This is NOT the switch for csv-channel timing scopes: those are always read and need no flag. A UEFN capture carries no row-index breadcrumbs, so has_csv_frame_data false there does not mean the trace lacks timing data -- check timer_count and top_timers instead. Default false.")));
 		Props->SetObjectField(TEXT("include_objects"), MakeBoolProp(TEXT("Enable UObject snapshot analysis so the trace-objects tools can query it. This is what a UEFN memory snapshot contains -- objects, classes and their memory, and the metrics traced with each snapshot (process and GPU memory, texture streaming, quality, world) -- as opposed to the allocation tracing include_memory reads. Default false.")));
 		Props->SetObjectField(TEXT("include_verse"), MakeBoolProp(TEXT("Decode VerseVM sampling (server traces captured with the verse channel) so the trace-verse tools can report Verse functions. Runs the official analysis pass; adds load time. Default false.")));
-		Props->SetObjectField(TEXT("include_gpu"), MakeBoolProp(TEXT("Enable GPU profiler analysis (GPU queues, work intervals, per-queue draw counters) so the trace-gpu tools can answer. Adds load time and memory. Default false.")));
+		Props->SetObjectField(TEXT("include_gpu"), MakeBoolProp(TEXT("Enable GPU profiler analysis (GPU queues, work intervals, pass and draw scopes, per-queue draw counters) so the trace-gpu tools can answer. Adds load time and memory. Default false.")));
 
 		Register(
 			"trace_open",
@@ -2993,6 +3053,167 @@ void FMcpToolRegistry::PopulateTools()
 				bool bIsError = false;
 				const FString ResultText = McpTools::TraceGpuOverview(*Context.Session, BudgetMs, bBudgetGiven, bIsError);
 				return FMcpToolResult::MakeResult(ResultText, bIsError);
+			});
+	}
+
+	{
+		TSharedRef<FJsonObject> Props = MakeShared<FJsonObject>();
+		Props->SetObjectField(TEXT("start_time"), MakeNumberProp(TEXT("Only scopes in GPU frames whose start is at or after this time, in seconds.")));
+		Props->SetObjectField(TEXT("end_time"), MakeNumberProp(TEXT("Only scopes in GPU frames whose start is before this time, in seconds.")));
+		Props->SetObjectField(TEXT("queue"), MakeStringProp(TEXT("\"all\" (default), a queue type (\"graphics\", \"compute\", \"copy\") or a queue name (\"GPU0-Compute0\").")));
+		Props->SetObjectField(TEXT("top_n"), MakeIntegerProp(TEXT("Rows per list of a queue: its passes, and its scopes outside the scene scope (default 20, at most 100).")));
+		Props->SetObjectField(TEXT("filter"), MakeStringProp(TEXT("Only passes and outside scopes whose name holds this text, with no case difference.")));
+
+		Register(
+			"trace_gpu_pass_summary",
+			TEXT("Top GPU passes per queue over a time range, with GPU time statistics: frame count (GPU frames with the pass), total, ms per GPU frame, min/avg/max per frame (the pass time summed over each frame), busy time (overlap with GpuWork on the queue), wait time (overlap with GpuWait: the queue waits for another queue) and draw counts. Names are the timer name, then the values of the scope (RDGEvent - TAA). Names differ from the Insights Timing view: a format is not filled in, it follows the values in brackets (Atlas - 0, 1024, 1024 [%u %ux%u]). A pass is a child of the scene scope (MobileSceneRender or Scene, else Frame; RDGEvent and ParallelDraw wrappers are looked through). outside_scopes lists, with the same values, the work outside the scene scope (UI, streaming, end of frame): the highest scopes that are not under it and do not hold it; a Frame scope is never one of them. Only these scopes are listed: to see inside a pass, or any other scope, use trace_gpu_pass_breakdown. Times are GPU times per queue: queues run at the same time, do not add them. A pass time can include wait and idle time: busy_ms is the GPU work in it, wait_ms the time its queue waits for another queue, and the rest is idle. In Debug, DebugGame and Development builds, names can hold per-frame values (counts, sizes), so one scope can be split over many rows; trace_gpu_overview gives the build configuration. Traces with draw events can have inflated GPU times. Requires trace_open with include_gpu=true."),
+			MakeSchema(Props),
+			EMcpToolAccessMode::Read,
+			ToolsetGpu,
+			[](FMcpToolContext& Context, const TSharedRef<FJsonObject>& Args) -> FMcpToolResult
+			{
+				McpTools::FGpuPassArgs PassArgs;
+				int32 TopN = UE::InsightsMCP::GpuDefaults::TopPasses;
+
+				for (const TPair<FJsonObject::FStringType, TSharedPtr<FJsonValue>>& Arg : Args->Values)
+				{
+					const FStringView Key = MakeStringView(Arg.Key);
+					FString Invalid;
+					if (ReadGpuWindowArg(Key, Arg.Value, PassArgs.StartTime, PassArgs.EndTime, Invalid)
+						|| ReadGpuQueueArg(Key, Arg.Value, PassArgs.Queue, Invalid))
+					{
+						if (!Invalid.IsEmpty())
+						{
+							return FMcpToolResult::MakeProtocolError(-32602, Invalid);
+						}
+					}
+					else if (Key.Equals(TEXT("top_n"), ESearchCase::IgnoreCase))
+					{
+						if (ReadIntValue(Arg.Value, TopN) != EArgRead::Valid || TopN < 0)
+						{
+							return FMcpToolResult::MakeProtocolError(-32602, TEXT("Invalid params: top_n must be an integer of 0 or more"));
+						}
+					}
+					else if (Key.Equals(TEXT("filter"), ESearchCase::IgnoreCase))
+					{
+						if (!Arg.Value.IsValid() || Arg.Value->Type != EJson::String)
+						{
+							return FMcpToolResult::MakeProtocolError(-32602, TEXT("Invalid params: filter must be a string"));
+						}
+						PassArgs.Filter = Arg.Value->AsString();
+					}
+					else
+					{
+						return FMcpToolResult::MakeProtocolError(-32602,
+							FString::Printf(TEXT("Invalid params: unknown argument '%s'"), *Arg.Key));
+					}
+				}
+				if (PassArgs.StartTime >= 0.0 && PassArgs.EndTime >= 0.0 && PassArgs.StartTime >= PassArgs.EndTime)
+				{
+					return FMcpToolResult::MakeProtocolError(-32602, TEXT("Invalid params: start_time must be less than end_time"));
+				}
+				TopN = FMath::Min(TopN, UE::InsightsMCP::GpuDefaults::MaxPassRows);
+
+				// Session guard AFTER argument validation: malformed requests are protocol
+				// errors regardless of state.
+				if (Context.Session == nullptr)
+				{
+					return NoTraceLoaded(Context);
+				}
+
+				return MakeGpuPassResult(McpTools::TraceGpuPassSummary(*Context.Session, PassArgs, TopN));
+			});
+	}
+
+	{
+		TSharedRef<FJsonObject> Props = MakeShared<FJsonObject>();
+		Props->SetObjectField(TEXT("pass"), MakeStringArrayProp(TEXT("1 to 20 scope names, as the GPU tools show them (e.g. \"MobileBasePass\", \"RDGEvent - TAA\"), matched by their exact text, case included. Any scope, not only a pass.")));
+		Props->SetObjectField(TEXT("group_by"), MakeEnumStringProp(
+			TEXT("How the draws are grouped (default material)."),
+			{ TEXT("material"), TEXT("mesh"), TEXT("material_mesh") }));
+		Props->SetObjectField(TEXT("top_n"), MakeIntegerProp(TEXT("Draw groups per pass and queue (default 15, at most 100).")));
+		Props->SetObjectField(TEXT("start_time"), MakeNumberProp(TEXT("Only scopes in GPU frames whose start is at or after this time, in seconds.")));
+		Props->SetObjectField(TEXT("end_time"), MakeNumberProp(TEXT("Only scopes in GPU frames whose start is before this time, in seconds.")));
+		Props->SetObjectField(TEXT("queue"), MakeStringProp(TEXT("\"all\" (default), a queue type (\"graphics\", \"compute\", \"copy\") or a queue name (\"GPU0-Compute0\").")));
+
+		Register(
+			"trace_gpu_pass_breakdown",
+			TEXT("Inside one or more GPU passes (or any GPU scope, by name): the top draw events (MaterialDrawEvent) grouped by material, mesh, or both, with draw count, instance count and GPU time, and the draw time, the busy time (GpuWork) and the wait time (GpuWait) of the pass. Draws are counted at any depth under the pass. The scopes inside a pass are not listed; to see one whose name is known, call again with its name. Names are the timer name, then the values of the scope, as trace_gpu_pass_summary shows them, not as the Insights Timing view shows them. In Debug, DebugGame and Development builds, names can hold per-frame values (counts, sizes), so one scope can have many names, and a pass name matches only one of them; trace_gpu_overview gives the build configuration. Per queue. Draw events must be on in the capture (r.RHISetGPUCaptureOptions 1); they can inflate GPU times, so use the ranking more than the absolute numbers. Requires trace_open with include_gpu=true."),
+			MakeSchema(Props, RequiredList({ TEXT("pass") })),
+			EMcpToolAccessMode::Read,
+			ToolsetGpu,
+			[](FMcpToolContext& Context, const TSharedRef<FJsonObject>& Args) -> FMcpToolResult
+			{
+				McpTools::FGpuPassArgs PassArgs;
+				TArray<FString> PassNames;
+				McpTools::EGpuDrawGroupBy GroupBy = McpTools::EGpuDrawGroupBy::Material;
+				int32 TopN = UE::InsightsMCP::GpuDefaults::TopDrawGroups;
+
+				for (const TPair<FJsonObject::FStringType, TSharedPtr<FJsonValue>>& Arg : Args->Values)
+				{
+					const FStringView Key = MakeStringView(Arg.Key);
+					FString Invalid;
+					if (ReadGpuWindowArg(Key, Arg.Value, PassArgs.StartTime, PassArgs.EndTime, Invalid)
+						|| ReadGpuQueueArg(Key, Arg.Value, PassArgs.Queue, Invalid)
+						|| ReadGpuPassNamesArg(Key, Arg.Value, PassNames, Invalid))
+					{
+						if (!Invalid.IsEmpty())
+						{
+							return FMcpToolResult::MakeProtocolError(-32602, Invalid);
+						}
+					}
+					else if (Key.Equals(TEXT("top_n"), ESearchCase::IgnoreCase))
+					{
+						if (ReadIntValue(Arg.Value, TopN) != EArgRead::Valid || TopN < 0)
+						{
+							return FMcpToolResult::MakeProtocolError(-32602, TEXT("Invalid params: top_n must be an integer of 0 or more"));
+						}
+					}
+					else if (Key.Equals(TEXT("group_by"), ESearchCase::IgnoreCase))
+					{
+						FString Text;
+						const bool bIsString = ReadNonEmptyString(Arg.Value, Text) == EArgRead::Valid;
+						if (bIsString && Text.Equals(TEXT("material"), ESearchCase::IgnoreCase))
+						{
+							GroupBy = McpTools::EGpuDrawGroupBy::Material;
+						}
+						else if (bIsString && Text.Equals(TEXT("mesh"), ESearchCase::IgnoreCase))
+						{
+							GroupBy = McpTools::EGpuDrawGroupBy::Mesh;
+						}
+						else if (bIsString && Text.Equals(TEXT("material_mesh"), ESearchCase::IgnoreCase))
+						{
+							GroupBy = McpTools::EGpuDrawGroupBy::MaterialMesh;
+						}
+						else
+						{
+							return FMcpToolResult::MakeProtocolError(-32602, TEXT("Invalid params: group_by must be \"material\", \"mesh\" or \"material_mesh\""));
+						}
+					}
+					else
+					{
+						return FMcpToolResult::MakeProtocolError(-32602,
+							FString::Printf(TEXT("Invalid params: unknown argument '%s'"), *Arg.Key));
+					}
+				}
+				if (PassNames.IsEmpty())
+				{
+					return FMcpToolResult::MakeProtocolError(-32602, TEXT("Invalid params: pass is required"));
+				}
+				if (PassArgs.StartTime >= 0.0 && PassArgs.EndTime >= 0.0 && PassArgs.StartTime >= PassArgs.EndTime)
+				{
+					return FMcpToolResult::MakeProtocolError(-32602, TEXT("Invalid params: start_time must be less than end_time"));
+				}
+				TopN = FMath::Min(TopN, UE::InsightsMCP::GpuDefaults::MaxPassRows);
+
+				// Session guard AFTER argument validation: malformed requests are protocol
+				// errors regardless of state.
+				if (Context.Session == nullptr)
+				{
+					return NoTraceLoaded(Context);
+				}
+
+				return MakeGpuPassResult(McpTools::TraceGpuPassBreakdown(*Context.Session, PassArgs, PassNames, GroupBy, TopN));
 			});
 	}
 

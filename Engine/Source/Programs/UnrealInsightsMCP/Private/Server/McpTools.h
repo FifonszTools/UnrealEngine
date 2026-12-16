@@ -509,6 +509,77 @@ namespace McpTools
 	 */
 	FString TraceGpuOverview(const FInsightsTraceSession& Session, double BudgetMs, bool bBudgetGiven, bool& bOutIsError);
 
+	/** The arguments that the GPU pass tools share. */
+	struct FGpuPassArgs
+	{
+		double StartTime = -1.0; // negative = omitted
+		double EndTime = -1.0;   // negative = omitted
+		FString Queue;           // empty = "all"
+		FString Filter;
+	};
+
+	/** A GPU pass tool answer: the JSON text, and whether it is a tool error. */
+	struct FGpuPassResult
+	{
+		FString Text;
+		bool bIsError = false;
+	};
+
+	/**
+	 * The top GPU passes per queue over a time range. A pass is a child of the queue's scene scope
+	 * (MobileSceneRender or Scene, else Frame), seen through RDGEvent and ParallelDraw wrappers. A
+	 * scope outside the scene scope is the highest scope that is not under it and does not hold it;
+	 * a Frame breadcrumb is never one. An instance counts when its GPU frame starts in
+	 * [Args.StartTime, Args.EndTime).
+	 *
+	 * @param Args  The time range, the queue ("all", a queue type or a queue name) and the name filter.
+	 * @param TopN  Rows listed per list of a queue.
+	 * @return JSON: {range:{start_s, end_s}, gpu_frame_count, top_n, queues:[{name, pass_parent,
+	 *               pass_count, passes:[{name, frame_count, total_ms, ms_per_frame, time_ms:{min, avg,
+	 *               max}, busy_ms, wait_ms, draw_count}], outside_scope_count, outside_scopes:[the
+	 *               same keys]}], warnings}. range: the part of the window with GPU data, not rounded.
+	 *               gpu_frame_count: the GPU frames whose start is in the window, as
+	 *               trace_gpu_frame_summary counts them; with gaps in the GPU data, only the ones of
+	 *               its first region. pass_parent: the timer name of the scopes whose children are
+	 *               the passes. pass_count and outside_scope_count: the rows that match the filter,
+	 *               before top_n. passes and outside_scopes: sorted by total_ms, then by name;
+	 *               time_ms: the time summed over each GPU frame that has the row. A queue with no
+	 *               breadcrumb in the frames of the range has only name, pass_count 0 and
+	 *               outside_scope_count 0. warnings only when there is at least one.
+	 *               Errors: trace not loaded; opened without include_gpu; no GPU queue; no GpuWork; no
+	 *               breadcrumbs; an unknown queue, with the queues of the trace.
+	 */
+	FGpuPassResult TraceGpuPassSummary(const FInsightsTraceSession& Session, const FGpuPassArgs& Args, int32 TopN);
+
+	/** How trace_gpu_pass_breakdown groups the draws of a pass. */
+	enum class EGpuDrawGroupBy : uint8
+	{
+		Material,
+		Mesh,
+		MaterialMesh
+	};
+
+	/**
+	 * Inside GPU scopes given by name: the time, busy and wait time of the scope, and its draws
+	 * (MaterialDrawEvent) grouped by material, mesh or both. A name matches a display name with the same
+	 * text, case included, at any depth of the scope tree; of nested scopes with one name, the outer one counts.
+	 * An instance counts when its GPU frame starts in [Args.StartTime, Args.EndTime); its draws count at any
+	 * depth under it. Args.Filter is not used.
+	 *
+	 * @param PassNames  1 to 20 scope names, with no duplicates.
+	 * @param TopN       Draw groups listed per entry.
+	 * @return JSON: {range:{start_s, end_s}, gpu_frame_count, group_by, top_n, passes:[{pass, queue,
+	 *               frame_count, total_ms, ms_per_frame, busy_ms, wait_ms, draw_count, draw_ms,
+	 *               group_count, groups:[{material, mesh, draw_count, instance_count, total_ms,
+	 *               ms_per_frame, max_ms, pct_of_pass}]}], warnings}. passes: one entry per name and
+	 *               queue with an instance, in the order of the names, then of the queues; a name with
+	 *               no instance has one entry {pass, queue: null, frame_count: 0}. group_count and
+	 *               groups only when the entry has draws; groups: the first TopN, sorted by total_ms;
+	 *               material, mesh or both, as group_by says.
+	 *               Errors: as TraceGpuPassSummary.
+	 */
+	FGpuPassResult TraceGpuPassBreakdown(const FInsightsTraceSession& Session, const FGpuPassArgs& Args, const TArray<FString>& PassNames, EGpuDrawGroupBy GroupBy, int32 TopN);
+
 	/**
 	 * Log message counts by verbosity and top categories.
 	 *

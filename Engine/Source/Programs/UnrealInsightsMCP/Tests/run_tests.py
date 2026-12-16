@@ -60,6 +60,7 @@ TESTS = [
     ("test_live_tools.py", "standard", ""),
     ("test_gpu_data.py", "standard", "UIMCP_TEST_GPU_TRACE for the sections with GPU data"),
     ("test_gpu_tools.py", "standard", "UIMCP_TEST_GPU_TRACE for the sections with GPU data, UIMCP_TEST_TRACE (no GPU events) for one section"),
+    ("test_gpu_passes.py", "standard", "UIMCP_TEST_GPU_TRACE (with GPU breadcrumbs) for the sections with GPU data, UIMCP_TEST_TRACE (no GPU events) for one section"),
     ("test_object_metrics.py", "standard", "UIMCP_TEST_OBJECTS_TRACE for the sections with a snapshot, UIMCP_TEST_TRACE (no UObject snapshot) for one section"),
     ("test_verse_tools.py", "standard", "UIMCP_TEST_VERSE_TRACE for the sections with a capture"),
     ("test_unread_cap.py", "full", "about 1.5 GB of free memory"),

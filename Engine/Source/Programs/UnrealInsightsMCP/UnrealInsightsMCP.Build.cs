@@ -9,6 +9,7 @@ public class UnrealInsightsMCP : ModuleRules
 	{
 		PublicIncludePathModuleNames.Add("Launch");
 		PrivateDependencyModuleNames.Add("Core");
+		PrivateDependencyModuleNames.Add("Cbor");
 		PrivateDependencyModuleNames.Add("MainLoop");
 		// The live trace tools: MessageBus trace control, hosted in the daemon. UdpMessaging is linked as a plain module
 		// (the DatasmithSDK precedent), so plugin support stays off and no .uplugin needs editing: the ProgramAllowList in

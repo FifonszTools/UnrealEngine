@@ -1,7 +1,7 @@
 """GPU data of trace_open with include_gpu: the GPU queues as trace_gpu_queues gives them (work or wait); the GPU
 counters in trace_counter_values; the warnings of the trace_open answer (problems in the GPU data found at load; when
 the GPU data is in more than one region, which trace_gpu_overview lists in regions, the first warning gives the region
-count and says to use time windows inside one region);
+count and says to use time windows inside one region; none for breadcrumb metadata that cannot be decoded);
 include_gpu and has_gpu_data true in the trace_open answer. Expected values come from the same run, not from one trace.
 Needs UIMCP_TEST_GPU_TRACE, a trace with GPU events (-trace=gpu,frame,cpu) from a real RHI: a -nullrhi run has a GPU
 queue but no GPU work, and fails the queues section. Any platform."""
@@ -17,6 +17,8 @@ require_exe()
 # The load warning for gaps in the GPU data is found by its region count ("3 regions") and its hint.
 REGION_COUNT = re.compile(r"\b(\d+) regions\b")
 REGION_HINT = "inside one region"
+# The key phrase of the load warning for breadcrumbs whose metadata cannot be decoded.
+UNDECODED_PHRASE = "could not be decoded"
 
 if not have_trace(GPU_TRACE):
     skip("needs UIMCP_TEST_GPU_TRACE (a trace with GPU events)")
@@ -150,6 +152,10 @@ if check(not is_error and "gpu_data" in view and (available or not has_activity)
         check(found is not None and int(found.group(1)) == len(regions) and REGION_HINT in first,
               f"{len(regions)} regions: the first warning has '{len(regions)} regions' and '{REGION_HINT}' "
               f"({first[:120]}{shape})")
+
+section("warnings: the trace_open answer has no warning for breadcrumb metadata that cannot be decoded")
+undecoded = [warning for warning in answer.get("warnings", []) if isinstance(warning, str) and UNDECODED_PHRASE in warning]
+check(not undecoded, f"no warning with '{UNDECODED_PHRASE}' ({undecoded[:1]})")
 
 section("has_gpu_data: include_gpu and has_gpu_data true in the trace_open answer of a trace with GPU events")
 check(answer.get("include_gpu") is True, f"include_gpu true ({answer.get('include_gpu')})")

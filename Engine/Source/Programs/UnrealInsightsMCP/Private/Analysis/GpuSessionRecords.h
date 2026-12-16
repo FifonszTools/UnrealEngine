@@ -5,8 +5,12 @@
 
 #include "CoreTypes.h"
 #include "Containers/Array.h"
+#include "Containers/ChunkedArray.h"
 #include "Containers/Map.h"
 #include "Containers/UnrealString.h"
+#include "GpuStringStore.h"
+#include "Math/UnrealMathUtility.h"
+#include "Templates/UnrealTemplate.h"
 
 #include <limits>
 
@@ -25,6 +29,7 @@ struct FGpuDataErrors
 	uint64 NumUnnamedBreadcrumbs = 0;   // breadcrumb events whose timer never got a name
 	uint32 NumRedeclarations = 0;       // QueueSpec events for a known queue id with a different name, ignored
 	uint64 NumEventsBeforeQueueSpec = 0; // work, wait and breadcrumb begin and end events dropped: before the QueueSpec
+	uint64 NumUndecodedScopeNames = 0;  // breadcrumbs whose metadata could not be decoded or stored
 
 	void Add(const FGpuDataErrors& Other)
 	{
@@ -36,6 +41,7 @@ struct FGpuDataErrors
 		NumUnnamedBreadcrumbs += Other.NumUnnamedBreadcrumbs;
 		NumRedeclarations += Other.NumRedeclarations;
 		NumEventsBeforeQueueSpec += Other.NumEventsBeforeQueueSpec;
+		NumUndecodedScopeNames += Other.NumUndecodedScopeNames;
 	}
 };
 
@@ -51,6 +57,11 @@ struct FGpuQueueInfo
 	uint8 Type = 0;
 	FString Name; // queue type name from the trace, e.g. "Graphics"
 	FGpuDataErrors Errors;
+
+	// The scopes whose children are the passes of the queue: the timer name of its scene scopes, else "Frame" (its frame
+	// breadcrumbs); empty for a queue with no breadcrumb. PassParentTimerIds: the timers with that name.
+	FString PassParentName;
+	TArray<uint32> PassParentTimerIds;
 
 	// The queue's display name: GPU<n>-<Name><i>, e.g. "GPU0-Graphics0".
 	FString GetDisplayName() const;
@@ -74,6 +85,86 @@ struct FGpuWorkInterval
 	double EndTime = 0.0;
 	uint32 Frame = 0;     // GPU frame number (the scope's CBOR metadata), never 0
 	bool bIsWait = false; // GpuWait, else GpuWork
+};
+
+// One breadcrumb scope of a GPU queue
+struct FGpuBreadcrumb
+{
+	double StartTime = 0.0;
+	double EndTime = 0.0;           // StartTime for a zero-length scope
+	uint32 NameId = 0;              // index into FGpuScopeNames::Names
+	int32 ParentIndex = INDEX_NONE; // the parent record on the same queue
+};
+
+// The breadcrumb scopes of a GPU queue, in begin order. They can be several million, so they stay in chunks.
+class FGpuBreadcrumbRecords
+{
+public:
+	using FChunks = TChunkedArray<FGpuBreadcrumb, 65536 * sizeof(FGpuBreadcrumb)>;
+
+	// Takes the records. All of them are in use.
+	void SetRecords(FChunks&& InChunks)
+	{
+		Chunks = MoveTemp(InChunks);
+		NumKept = Chunks.Num();
+	}
+
+	// Leaves only the first InNum records in use.
+	void KeepFirst(int32 InNum) { NumKept = FMath::Min(NumKept, InNum); }
+
+	FGpuBreadcrumb& operator[](int32 Index) { return Chunks[Index]; }
+	const FGpuBreadcrumb& operator[](int32 Index) const { return Chunks[Index]; }
+	int32 Num() const { return NumKept; }
+	bool IsEmpty() const { return NumKept == 0; }
+
+private:
+	FChunks Chunks;
+	int32 NumKept = 0; // the records in use: the first ones of Chunks
+};
+
+// The GPU frame of a run of breadcrumb records of a queue
+struct FGpuBreadcrumbFrame
+{
+	int32 FirstRecord = 0; // the first record of the run
+	uint32 Frame = 0;      // GPU frame number; 0 before the first work of the queue
+};
+
+enum class EGpuScopeKind : uint8
+{
+	Normal,
+	Draw,        // MaterialDrawEvent
+	RdgPassName, // RDGEvent: a wrapper when it has a pass inside, seen through structural scopes
+	Structural,  // a timer name that starts with ParallelDraw: always a wrapper
+};
+
+// One unique timer and payload of a breadcrumb
+struct FGpuScopeName
+{
+	uint32 TimerId = 0;
+	uint32 DisplayId = 0; // index into FGpuScopeNames::DisplayNames
+};
+
+// The values of a draw (MaterialDrawEvent)
+struct FGpuDrawFields
+{
+	int32 MaterialId = INDEX_NONE; // index into FGpuScopeNames::DrawStrings; INDEX_NONE for a name that is not a draw
+	int32 MeshId = INDEX_NONE;
+	uint32 Instances = 0;
+};
+
+// The names of the breadcrumb scopes, built once after loading, read-only afterwards.
+struct FGpuScopeNames
+{
+	TArray<FGpuScopeName> Names;               // by name id
+	FGpuStringStore DisplayNames;              // unique display names; names that differ only by case are two
+	TArray<FGpuDrawFields> DrawFields;         // by name id
+	FGpuStringStore DrawStrings;               // unique material and mesh names, by the same rule
+	TMap<uint32, EGpuScopeKind> KindByTimerId; // a timer not in the map is Normal
+	TArray<uint32> SceneScopeTimerIds;         // timers named MobileSceneRender or Scene
+	TArray<uint32> FrameTimerIds;              // timers named Frame
+
+	EGpuScopeKind GetKind(uint32 NameId) const;
+	bool IsSceneScope(uint32 NameId) const;
 };
 
 // Values of one GPU queue over a time window, for trace_gpu_queues
@@ -163,6 +254,10 @@ struct FGpuFrames
 
 	double GetFrameMaxQueueBusySeconds(int32 FrameIndex) const;
 
+	// The Frames indexes [OutBegin, OutEnd) of the frames whose StartTime is in [StartTime, EndTime); a negative edge sets
+	// no limit.
+	void GetFrameIndexRange(double StartTime, double EndTime, int32& OutBegin, int32& OutEnd) const;
+
 	// The frames whose StartTime is in [StartTime, EndTime); a negative edge sets no limit. BudgetMs gives the over
 	// budget counts, TopN the length of WorstFrames.
 	FGpuFrameSummary ComputeFrameSummary(double StartTime, double EndTime, double BudgetMs, int32 TopN) const;
@@ -199,8 +294,12 @@ struct FGpuFrameStarts
 struct FGpuData
 {
 	TArray<FGpuQueueInfo> Queues;
-	TMap<uint32, TArray<FGpuWorkInterval>> WorkIntervals; // by queue id, in the order they end
+	TMap<uint32, TArray<FGpuWorkInterval>> WorkIntervals; // by queue id, in start order once BuildFrames has run
 	FGpuDataErrors Errors; // the sum of the queues' Errors
+
+	TMap<uint32, FGpuBreadcrumbRecords> Breadcrumbs;            // by queue id
+	TMap<uint32, TArray<FGpuBreadcrumbFrame>> BreadcrumbFrames; // by queue id, in record order
+	FGpuScopeNames ScopeNames;
 
 	// Whole-trace values of the intervals of all queues, kept while loading, then set again by BuildFrames for the intervals
 	// it keeps. The times are valid only when there is an interval.

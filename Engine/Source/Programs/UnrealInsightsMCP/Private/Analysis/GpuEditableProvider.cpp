@@ -3,18 +3,44 @@
 
 #include "GpuEditableProvider.h"
 
+#include "GpuScopeNames.h"
 #include "StreamRecords.h"
+#include "Algo/BinarySearch.h"
+#include "Hash/CityHash.h"
 #include "Math/UnrealMathUtility.h"
+#include "Templates/TypeHash.h"
 #include "TraceServices/Model/AnalysisSession.h"
 
 namespace TraceAnalysisCore
 {
+
+// The material, mesh and instance count of a draw. A draw that cannot be read gets GpuUnknownName as material and mesh.
+static bool ReadDrawFields(const TraceServices::FMetadataSpec* Spec, TConstArrayView<uint8> Payload,
+	FGpuStringStore& Strings, FGpuDrawFields& OutDraw)
+{
+	// Read by position: a material or mesh name can hold a space, so the display name cannot be split back.
+	FString Material, Mesh;
+	uint32 Instances = 0;
+	const bool bHasLod = Spec && Spec->Format && FCString::Strcmp(Spec->Format, TEXT("%s %s LOD%d (%u instances)")) == 0;
+	if (!Spec || !Spec->Format || (!bHasLod && FCString::Strcmp(Spec->Format, TEXT("%s %s (%u instances)")) != 0)
+		|| !ReadGpuDrawValues(Payload, bHasLod, Material, Mesh, Instances))
+	{
+		OutDraw.MaterialId = OutDraw.MeshId = Strings.Store(GpuUnknownName);
+		OutDraw.Instances = 0;
+		return false;
+	}
+	OutDraw.MaterialId = Strings.Store(Material);
+	OutDraw.MeshId = Strings.Store(Mesh);
+	OutDraw.Instances = Instances;
+	return true;
+}
 
 FGpuEditableProvider::FGpuEditableProvider(TraceServices::IAnalysisSession& InSession, FGpuData& InGpuData)
 	: Session(InSession)
 	, GpuData(InGpuData)
 {
 	Timers.AddDefaulted();
+	FrameTimers.Add(false);
 }
 
 void FGpuEditableProvider::Finalize()
@@ -36,8 +62,48 @@ void FGpuEditableProvider::Finalize()
 		FindQueue(Pair.Key)->Errors.Add(Timeline.Errors);
 	}
 
+	// The last readers of the metadata entries are the work timelines above.
+	WorkMetadatas.Empty();
+	BreadcrumbMetadatas.Empty();
+
+	GpuData.BuildFrames(IncompleteFrames);
+	const TArray<FGpuFrameRange>& Regions = GpuData.FrameList.FrameRanges;
+
 	for (const TPair<uint32, TUniquePtr<FBreadcrumbTimeline>>& Pair : BreadcrumbTimelines)
 	{
+		Pair.Value->CloseOpenScopes();
+		FGpuBreadcrumbRecords& Records = GpuData.Breadcrumbs.Add(Pair.Key);
+		Pair.Value->MoveRecordsTo(Records);
+		TArray<FGpuBreadcrumbFrame>& Runs = GpuData.BreadcrumbFrames.Add(Pair.Key, MoveTemp(Pair.Value->Frames));
+		// The pass tools use only the first region: the records that begin after it are not in use, and a scope
+		// in use ends at the latest at the end of the region.
+		if (Regions.Num() > 1)
+		{
+			const double RegionEnd = Regions[0].EndTime;
+			// The first record that begins at or after the end of the region.
+			int32 Begin = 0;
+			int32 End = Records.Num();
+			while (Begin < End)
+			{
+				const int32 Middle = Begin + (End - Begin) / 2;
+				if (Records[Middle].StartTime < RegionEnd)
+				{
+					Begin = Middle + 1;
+				}
+				else
+				{
+					End = Middle;
+				}
+			}
+			Records.KeepFirst(Begin);
+			Runs.SetNum(Algo::LowerBoundBy(Runs, Records.Num(), &FGpuBreadcrumbFrame::FirstRecord));
+			for (int32 Index = 0; Index < Records.Num(); ++Index)
+			{
+				FGpuBreadcrumb& Record = Records[Index];
+				Record.EndTime = FMath::Min(Record.EndTime, RegionEnd);
+			}
+		}
+
 		FGpuDataErrors& Errors = FindQueue(Pair.Key)->Errors;
 		for (const TPair<uint32, uint64>& Count : Pair.Value->CountsByTimerId)
 		{
@@ -73,16 +139,48 @@ void FGpuEditableProvider::Finalize()
 		}
 	}
 
+	BuildScopeNames();
+
+	// One scan of the records of each queue, with the final names.
+	for (FGpuQueueInfo& Queue : GpuData.Queues)
+	{
+		const FGpuBreadcrumbRecords* QueueRecords = GpuData.Breadcrumbs.Find(Queue.QueueId);
+		if (!QueueRecords)
+		{
+			continue;
+		}
+		const FGpuBreadcrumbRecords& Records = *QueueRecords;
+		for (int32 Index = 0; Index < Records.Num(); ++Index)
+		{
+			const FGpuBreadcrumb& Record = Records[Index];
+			if (UndecodedNames[Record.NameId])
+			{
+				++Queue.Errors.NumUndecodedScopeNames;
+			}
+			if (Queue.PassParentName.IsEmpty() && GpuData.ScopeNames.IsSceneScope(Record.NameId))
+			{
+				Queue.PassParentName = Timers[GpuData.ScopeNames.Names[Record.NameId].TimerId].Name;
+			}
+		}
+
+		// The scopes whose children are the passes of this queue: its scene scopes, else its Frame breadcrumbs.
+		const bool bHasSceneScope = !Queue.PassParentName.IsEmpty();
+		if (!bHasSceneScope && !Records.IsEmpty())
+		{
+			Queue.PassParentName = GpuFrameTimerName;
+		}
+		Queue.PassParentTimerIds = bHasSceneScope ? GpuData.ScopeNames.SceneScopeTimerIds : GpuData.ScopeNames.FrameTimerIds;
+	}
+
 	for (const FGpuQueueInfo& Queue : GpuData.Queues)
 	{
 		GpuData.Errors.Add(Queue.Errors);
 	}
 
-	GpuData.BuildFrames(IncompleteFrames);
-
 	WorkTimelines.Empty();
 	BreadcrumbTimelines.Empty();
-	Metadatas.Empty();
+	UndecodedNames.Empty();
+	FrameTimers.Empty();
 	NumEventsWithNoQueueSpec.Empty();
 }
 
@@ -93,6 +191,7 @@ uint32 FGpuEditableProvider::AddTimer(TraceServices::ETimingProfilerTimerType Ty
 		TraceServices::FTimingProfilerTimer& Timer = Timers.AddDefaulted_GetRef();
 		Timer.Id = uint32(Timers.Num() - 1);
 		Timer.Type = Type;
+		FrameTimers.Add(false);
 		return Timer.Id;
 	}
 	return 0;
@@ -102,6 +201,7 @@ void FGpuEditableProvider::SetTimerName(uint32 TimerId, FStringView Name)
 {
 	check(TimerId > 0 && TimerId < uint32(Timers.Num()));
 	Timers[TimerId].Name = Session.StoreString(Name);
+	FrameTimers[TimerId] = Name.Equals(FStringView(GpuFrameTimerName), ESearchCase::CaseSensitive);
 }
 
 FGpuQueueInfo* FGpuEditableProvider::FindQueue(uint32 QueueId)
@@ -157,16 +257,169 @@ uint32 FGpuEditableProvider::AddMetadata(uint32 MainTimerId, TArray<uint8>&& Met
 {
 	// Every metadata gets an entry, so the analyzer and the timelines can resolve the timer id.
 	// The timer is not known to be GpuWork / GpuWait here (timer names can be shared by breadcrumbs), so the
-	// frame is decoded from any {"Frame": N} payload; only the work timeline reads it.
-	// TODO: Add the breadcrumb payload (pass and draw names)
-	FMetadataEntry& Entry = Metadatas.AddDefaulted_GetRef();
-	Entry.TimerId = MainTimerId;
+	// kind is taken from the payload: a {"Frame": N} map is a work payload. Breadcrumb payloads are a sequence of
+	// values, never a map.
 	uint64 Frame = 0;
 	if (FindCborMapUint(Metadata.GetData(), Metadata.Num(), "Frame", Frame))
 	{
-		Entry.Frame = uint32(Frame);
+		if (uint32(WorkMetadatas.Num()) >= BreadcrumbMetadataBit)
+		{
+			return MainTimerId; // no index left: the scope is counted as one with no metadata
+		}
+		WorkMetadatas.Add({ MainTimerId, uint32(Frame) });
+		return ~uint32(WorkMetadatas.Num() - 1);
 	}
-	return ~uint32(Metadatas.Num() - 1);
+
+	if (uint32(BreadcrumbMetadatas.Num()) >= BreadcrumbMetadataBit)
+	{
+		return MainTimerId; // no index left: the breadcrumb gets the name of its timer alone
+	}
+	BreadcrumbMetadatas.AddElement({ MainTimerId, InternScopeName(MainTimerId, Metadata) });
+	return ~(uint32(BreadcrumbMetadatas.Num() - 1) | BreadcrumbMetadataBit);
+}
+
+const FGpuEditableProvider::FWorkMetadata* FGpuEditableProvider::FindWorkMetadata(uint32 MetadataTimerId) const
+{
+	const uint32 Index = ~MetadataTimerId; // a timer id gives an index with the top bit set, which is out of range
+	return Index < uint32(WorkMetadatas.Num()) ? &WorkMetadatas[Index] : nullptr;
+}
+
+const FGpuEditableProvider::FBreadcrumbMetadata* FGpuEditableProvider::FindBreadcrumbMetadata(uint32 MetadataTimerId) const
+{
+	const uint32 Index = ~MetadataTimerId ^ BreadcrumbMetadataBit;
+	return Index < uint32(BreadcrumbMetadatas.Num()) ? &BreadcrumbMetadatas[Index] : nullptr;
+}
+
+uint32 FGpuEditableProvider::InternScopeName(uint32 TimerId, TConstArrayView<uint8> Payload)
+{
+	// The table only holds the names with a payload, so every name id of a chain has its payload in PendingPayloads.
+	const uint32 Hash = uint32(CityHash64WithSeed(Payload.GetData(), Payload.Num(), TimerId));
+	for (uint32 NameId = PendingNameIds.First(Hash); PendingNameIds.IsValid(NameId); NameId = PendingNameIds.Next(NameId))
+	{
+		const FPendingScopeName& Pending = PendingNames[NameId];
+		if (Pending.TimerId == TimerId && Pending.PayloadSize == uint32(Payload.Num())
+			&& FMemory::Memcmp(GetPendingPayload(Pending).GetData(), Payload.GetData(), Payload.Num()) == 0)
+		{
+			return NameId;
+		}
+	}
+
+	// Offsets are uint32 and the array is indexed by int32.
+	if (int64(PendingPayloads.Num()) + Payload.Num() > MAX_int32)
+	{
+		return NoName;
+	}
+
+	const uint32 NameId = uint32(PendingNames.Num());
+	PendingNames.Add({ TimerId, uint32(PendingPayloads.Num()), uint32(Payload.Num()) });
+	PendingPayloads.Append(Payload.GetData(), Payload.Num());
+	PendingNameIds.Add(Hash, NameId);
+	return NameId;
+}
+
+uint32 FGpuEditableProvider::ResolveScopeName(uint32 TimerIndex, uint32& OutTimerId)
+{
+	OutTimerId = GetOriginalTimerIdFromMetadata(TimerIndex);
+	if (int32(TimerIndex) < 0)
+	{
+		const FBreadcrumbMetadata* Entry = FindBreadcrumbMetadata(TimerIndex);
+		if (Entry && Entry->NameId != NoName)
+		{
+			return Entry->NameId;
+		}
+		// No entry, no stored name, or the entry of a {"Frame": N} payload: one name for all such breadcrumbs.
+		if (UnknownNameId == NoName)
+		{
+			UnknownNameId = uint32(PendingNames.Num());
+			PendingNames.Add({ NoName, 0, 0 });
+		}
+		return UnknownNameId;
+	}
+
+	// A breadcrumb with no metadata: one name per timer.
+	if (const uint32* NameId = NameIdByTimerId.Find(TimerIndex))
+	{
+		return *NameId;
+	}
+	const uint32 NameId = uint32(PendingNames.Num());
+	PendingNames.Add({ TimerIndex, 0, 0 });
+	NameIdByTimerId.Add(TimerIndex, NameId);
+	return NameId;
+}
+
+void FGpuEditableProvider::BuildScopeNames()
+{
+	FGpuScopeNames& Names = GpuData.ScopeNames;
+	UndecodedNames.Init(false, PendingNames.Num());
+	for (int32 NameId = 0; NameId < PendingNames.Num(); ++NameId)
+	{
+		const FPendingScopeName& Pending = PendingNames[NameId];
+		// The name of the breadcrumbs with no usable metadata entry
+		if (Pending.TimerId == NoName)
+		{
+			Names.Names.Add({ NoName, Names.DisplayNames.Store(GpuUnknownName) });
+			Names.DrawFields.AddDefaulted();
+			UndecodedNames[NameId] = true;
+			continue;
+		}
+
+		const TraceServices::FTimingProfilerTimer& Timer = Timers[Pending.TimerId];
+		const TraceServices::FMetadataSpec* Spec = Timer.HasValidMetadataSpecId() ? GetMetadataSpec(Timer.MetadataSpecId) : nullptr;
+		FString DisplayName;
+		const TConstArrayView<uint8> Payload = GetPendingPayload(Pending);
+		if (!MakeGpuScopeDisplayName(Timer.Name, Spec ? Spec->Format : nullptr, Payload, DisplayName))
+		{
+			UndecodedNames[NameId] = true;
+		}
+		const uint32 DisplayId = Names.DisplayNames.Store(DisplayName);
+		Names.Names.Add({ Pending.TimerId, DisplayId });
+
+		FGpuDrawFields& Draw = Names.DrawFields.AddDefaulted_GetRef();
+		if (FCString::Strcmp(Timer.Name, TEXT("MaterialDrawEvent")) == 0
+			&& !ReadDrawFields(Spec, Payload, Names.DrawStrings, Draw))
+		{
+			UndecodedNames[NameId] = true;
+		}
+	}
+
+	Names.DisplayNames.EndStore();
+	Names.DrawStrings.EndStore();
+	SetScopeKinds(Names);
+
+	PendingNames.Empty();
+	PendingPayloads.Empty();
+	PendingNameIds.Free();
+	NameIdByTimerId.Empty();
+}
+
+void FGpuEditableProvider::SetScopeKinds(FGpuScopeNames& Names) const
+{
+	// Timer names are compared with their case: these are engine names. Entry 0 is the reserved timer, with no name.
+	for (int32 TimerId = 1; TimerId < Timers.Num(); ++TimerId)
+	{
+		const FStringView Name(Timers[TimerId].Name);
+		if (Name.Equals(TEXTVIEW("MaterialDrawEvent"), ESearchCase::CaseSensitive))
+		{
+			Names.KindByTimerId.Add(TimerId, EGpuScopeKind::Draw);
+		}
+		else if (Name.Equals(TEXTVIEW("RDGEvent"), ESearchCase::CaseSensitive))
+		{
+			Names.KindByTimerId.Add(TimerId, EGpuScopeKind::RdgPassName);
+		}
+		else if (Name.StartsWith(TEXTVIEW("ParallelDraw"), ESearchCase::CaseSensitive))
+		{
+			Names.KindByTimerId.Add(TimerId, EGpuScopeKind::Structural);
+		}
+		else if (Name.Equals(TEXTVIEW("MobileSceneRender"), ESearchCase::CaseSensitive)
+			|| Name.Equals(TEXTVIEW("Scene"), ESearchCase::CaseSensitive))
+		{
+			Names.SceneScopeTimerIds.Add(TimerId);
+		}
+		else if (Name.Equals(FStringView(GpuFrameTimerName), ESearchCase::CaseSensitive))
+		{
+			Names.FrameTimerIds.Add(TimerId);
+		}
+	}
 }
 
 uint32 FGpuEditableProvider::GetOriginalTimerIdFromMetadata(uint32 MetadataTimerId) const
@@ -176,8 +429,12 @@ uint32 FGpuEditableProvider::GetOriginalTimerIdFromMetadata(uint32 MetadataTimer
 	{
 		return MetadataTimerId;
 	}
-	MetadataTimerId = ~MetadataTimerId;
-	return MetadataTimerId < uint32(Metadatas.Num()) ? Metadatas[MetadataTimerId].TimerId : 0;
+	if (const FWorkMetadata* Work = FindWorkMetadata(MetadataTimerId))
+	{
+		return Work->TimerId;
+	}
+	const FBreadcrumbMetadata* Breadcrumb = FindBreadcrumbMetadata(MetadataTimerId);
+	return Breadcrumb ? Breadcrumb->TimerId : 0;
 }
 
 uint32 FGpuEditableProvider::GetTimerCount() const
@@ -211,8 +468,8 @@ void FGpuEditableProvider::AddGpuQueue(uint32 QueueId, uint8 GPU, uint8 Index, u
 		return;
 	}
 
-	WorkTimelines.Add(QueueId, MakeUnique<FWorkTimeline>(this));
-	BreadcrumbTimelines.Add(QueueId, MakeUnique<FBreadcrumbTimeline>(this));
+	const FWorkTimeline* WorkTimeline = WorkTimelines.Add(QueueId, MakeUnique<FWorkTimeline>(this)).Get();
+	BreadcrumbTimelines.Add(QueueId, MakeUnique<FBreadcrumbTimeline>(this, WorkTimeline));
 
 	FGpuQueueInfo& Queue = GpuData.Queues.AddDefaulted_GetRef();
 	Queue.QueueId = QueueId;
@@ -248,7 +505,7 @@ TraceServices::IEditableTimeline<TraceServices::FTimingProfilerEvent>& FGpuEdita
 {
 	// Pure virtual on the interface; the GPU analyzer never calls it.
 	checkNoEntry();
-	static FBreadcrumbTimeline Unused(nullptr);
+	static FBreadcrumbTimeline Unused(nullptr, nullptr);
 	return Unused;
 }
 
@@ -264,6 +521,11 @@ void FGpuEditableProvider::FWorkTimeline::AppendBeginEvent(double StartTime, con
 	}
 	OpenScope = FOpenScope{ StartTime, Event.TimerIndex };
 	LastTime = StartTime;
+
+	if (const FWorkMetadata* Entry = Provider->FindWorkMetadata(Event.TimerIndex))
+	{
+		CurrentFrame = Entry->Frame;
+	}
 }
 
 void FGpuEditableProvider::FWorkTimeline::AppendEndEvent(double EndTime)
@@ -287,23 +549,23 @@ void FGpuEditableProvider::FWorkTimeline::EndScope(double EndTime)
 	const FOpenScope Scope = *OpenScope;
 	OpenScope.Reset();
 
-	// GpuWork and GpuWait scopes always carry metadata, so their timer index is a ~MetadataIndex.
-	const uint32 MetadataIndex = ~Scope.TimerIndex;
-	if (MetadataIndex >= uint32(Provider->Metadatas.Num()))
+	// Only GpuWork and GpuWait scopes are on this timeline, and they always carry metadata, so their timer index is
+	// a metadata id. A scope whose payload gave no frame has an entry of the other kind, and is dropped.
+	const FWorkMetadata* Entry = Provider->FindWorkMetadata(Scope.TimerIndex);
+	if (!Entry)
 	{
-		++Errors.NumScopesWithNoMetadata;
-		return;
-	}
-
-	// Only GpuWork and GpuWait scopes are on this timeline. A scope whose frame was not decoded is dropped.
-	const FMetadataEntry& Entry = Provider->Metadatas[MetadataIndex];
-	if (Entry.Frame == NoFrame)
-	{
-		++Errors.NumFrameDecodeFailures;
+		if (Provider->FindBreadcrumbMetadata(Scope.TimerIndex))
+		{
+			++Errors.NumFrameDecodeFailures;
+		}
+		else
+		{
+			++Errors.NumScopesWithNoMetadata;
+		}
 		return;
 	}
 	// Frame 0 is dropped: the first two frames together, or the end of a frame already running (late or cut trace)
-	if (Entry.Frame == 0)
+	if (Entry->Frame == 0)
 	{
 		++NumFrameZeroIntervals;
 		return;
@@ -312,8 +574,8 @@ void FGpuEditableProvider::FWorkTimeline::EndScope(double EndTime)
 	FGpuWorkInterval& Interval = Intervals.AddDefaulted_GetRef();
 	Interval.StartTime = Scope.StartTime;
 	Interval.EndTime = EndTime;
-	Interval.Frame = Entry.Frame;
-	Interval.bIsWait = Provider->IsGpuWaitTimer(Entry.TimerId);
+	Interval.Frame = Entry->Frame;
+	Interval.bIsWait = Provider->IsGpuWaitTimer(Entry->TimerId);
 	NumWorkIntervals += Interval.bIsWait ? 0 : 1;
 	NumWaitIntervals += Interval.bIsWait ? 1 : 0;
 	EarliestStartTime = FMath::Min(EarliestStartTime, Interval.StartTime);
@@ -322,14 +584,10 @@ void FGpuEditableProvider::FWorkTimeline::EndScope(double EndTime)
 
 void FGpuEditableProvider::FWorkTimeline::AddIncompleteFrame(const FOpenScope& Scope)
 {
-	const uint32 MetadataIndex = ~Scope.TimerIndex;
-	if (MetadataIndex < uint32(Provider->Metadatas.Num()))
+	const FWorkMetadata* Entry = Provider->FindWorkMetadata(Scope.TimerIndex);
+	if (Entry && Entry->Frame != 0)
 	{
-		const uint32 Frame = Provider->Metadatas[MetadataIndex].Frame;
-		if (Frame != NoFrame && Frame != 0)
-		{
-			IncompleteFrames.Add(Frame);
-		}
+		IncompleteFrames.Add(Entry->Frame);
 	}
 }
 
@@ -345,14 +603,60 @@ void FGpuEditableProvider::FWorkTimeline::CloseOpenScope()
 
 void FGpuEditableProvider::FBreadcrumbTimeline::AppendBeginEvent(double StartTime, const TraceServices::FTimingProfilerEvent& Event)
 {
-	// A breadcrumb with metadata has a ~MetadataIndex as timer index: count it by its timer id.
-	++CountsByTimerId.FindOrAdd(Provider->GetOriginalTimerIdFromMetadata(Event.TimerIndex));
+	// A breadcrumb with metadata has a metadata id as timer index: count it by its timer id.
+	uint32 TimerId = 0;
+	const uint32 NameId = Provider->ResolveScopeName(Event.TimerIndex, TimerId);
+	++CountsByTimerId.FindOrAdd(TimerId);
+
 	LastTime = StartTime;
+
+	// A Frame breadcrumb is always a root. The scopes still open when one begins lost their end events: they end here.
+	if (!OpenRecords.IsEmpty() && Provider->IsFrameTimer(TimerId))
+	{
+		for (const int32 RecordIndex : OpenRecords)
+		{
+			Records[RecordIndex].EndTime = StartTime;
+		}
+		OpenRecords.Reset();
+	}
+
+	const uint32 Frame = WorkTimeline->CurrentFrame;
+	if (Frames.IsEmpty() || Frames.Last().Frame != Frame)
+	{
+		Frames.Add({ Records.Num(), Frame });
+	}
+
+	FGpuBreadcrumb Record;
+	Record.StartTime = StartTime;
+	Record.EndTime = StartTime;
+	Record.NameId = NameId;
+	Record.ParentIndex = OpenRecords.IsEmpty() ? INDEX_NONE : OpenRecords.Last();
+	OpenRecords.Push(Records.AddElement(Record));
 }
 
 void FGpuEditableProvider::FBreadcrumbTimeline::AppendEndEvent(double EndTime)
 {
 	LastTime = EndTime;
+	// An end with no open breadcrumb is dropped.
+	if (OpenRecords.IsEmpty())
+	{
+		return;
+	}
+	Records[OpenRecords.Pop(EAllowShrinking::No)].EndTime = EndTime;
+}
+
+void FGpuEditableProvider::FBreadcrumbTimeline::CloseOpenScopes()
+{
+	for (const int32 RecordIndex : OpenRecords)
+	{
+		Records[RecordIndex].EndTime = LastTime;
+	}
+	OpenRecords.Empty();
+}
+
+void FGpuEditableProvider::FBreadcrumbTimeline::MoveRecordsTo(FGpuBreadcrumbRecords& OutRecords)
+{
+	OutRecords.SetRecords(MoveTemp(Records));
 }
 
 } // namespace TraceAnalysisCore

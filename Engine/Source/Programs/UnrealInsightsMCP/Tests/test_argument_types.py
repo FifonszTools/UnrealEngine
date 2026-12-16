@@ -18,7 +18,7 @@ GUID = '"11111111-2222-3333-4444-555555555555"'
 REQUIRED_VALUES = {
     "file_path": '"no_such_trace.utrace"', "instance_id": GUID, "destination": '"file"', "label": '"x"', "name": '"x"',
     "counter_name": '"x"', "function_name": '"x"', "time_a": "0", "time_b": "1",
-    "range_a_start": "0", "range_a_end": "0", "range_b_start": "0", "range_b_end": "0",
+    "range_a_start": "0", "range_a_end": "0", "range_b_start": "0", "range_b_end": "0", "pass": '["x"]',
 }
 # Arguments a tool needs beyond its schema's required list: one of two names, or one that another value makes required.
 CONTROL_EXTRAS = {
@@ -36,7 +36,7 @@ WRONG_VALUES = {
 }
 WRONG_ARRAY_VALUES = {
     "number": ['"1"', '[1, "a"]', "[inf]", "[nan]", "null", "{}"],
-    "string": ['"a"', "[1]", "[null]", "null", "{}"],
+    "string": ['"a"', "5", "true", "[1]", "[null]", "null", "{}"],
 }
 # Documented exceptions: trace_object_metrics takes a null snapshot_id or filter as not given, and snapshot_id as any
 # whole number (an id past the uint32 range is an unknown snapshot, not a malformed call).

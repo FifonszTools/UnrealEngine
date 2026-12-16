@@ -97,6 +97,10 @@ namespace UE::InsightsMCP::GpuDefaults
 	inline constexpr double BudgetMs = 33.3;             // GPU budget per frame for the over-budget counts
 	inline constexpr int32 TopWorstFrames = 10;          // worst frames listed by the frame summary
 	inline constexpr int32 MaxWorstFrames = 100;         // ceiling on top_n for the worst frames (guards output size)
+	inline constexpr int32 TopPasses = 20;               // passes listed per queue by the pass summary
+	inline constexpr int32 MaxPassRows = 100;            // ceiling on top_n for the passes and the draw groups (guards output size)
+	inline constexpr int32 TopDrawGroups = 15;           // draw groups listed per pass by the pass breakdown
+	inline constexpr int32 MaxPassNames = 20;            // ceiling on the pass names of one pass breakdown call
 }
 
 // Precondition errors shared by the Verse tools and FInsightsTraceSession, so both layers report the
