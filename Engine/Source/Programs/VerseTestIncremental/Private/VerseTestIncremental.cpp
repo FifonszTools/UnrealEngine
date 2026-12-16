@@ -33,6 +33,7 @@
 #include "Compiler/UsingQueries.h"
 #include "NessCtti.h"
 #include "QueryEngine/FileQueries.h"
+#include "QueryEngine/PackedDataTest.h"
 #include "QueryEngine/QueryArguments.h"
 #include "QueryEngine/QueryContext.h"
 #include "QueryEngine/QueryHandle.h"
@@ -345,6 +346,16 @@ public:
 		else if (Command == TEXT("queries"))
 		{
 			PrintQueriesByName();
+		}
+		else if (Command == TEXT("packtest"))
+		{
+			TArray<FString> Lines;
+			RunPackedDataTest(Lines);
+			RunPackedDataQueryTest(QuerySession, Lines);
+			for (const FString& TestLine : Lines)
+			{
+				UE_LOGF(LogVerseTestIncremental, Display, "%ls", *TestLine);
+			}
 		}
 		else
 		{

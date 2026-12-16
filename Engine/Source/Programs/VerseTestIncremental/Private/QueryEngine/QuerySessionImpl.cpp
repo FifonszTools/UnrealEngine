@@ -369,33 +369,37 @@ void FQuerySession::CountReusedRequest(const FIoHash& QueryIdentity)
 	}
 }
 
-void FQuerySession::FinalizeDataItem(const FIoHash& Identity, void* Object, const FDataItemType* Type)
+void FQuerySession::FinalizeDataItem(const FIoHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type)
 {
-	check(Object != nullptr && Type != nullptr);
+	check(Type != nullptr);
 
 	FHandleEntry& Handle = GetPendingHandleEntry(Identity);
 
 	Handle.Type = Type;
 	Handle.SchemaHash = Type->GetSchemaHash();
-	Handle.Object = Object;
-	FinalizeWithContent(Handle, Type->Save(Object));
+	FinalizeWithContent(Handle, MoveTemp(Saved));
+	CheckContentResaves(Handle, Identity);
+}
 
-	if (CVarPedanticContentHash.GetValueOnAnyThread())
+void FQuerySession::CheckContentResaves(const FHandleEntry& Handle, const FIoHash& Identity)
+{
+	if (!CVarPedanticContentHash.GetValueOnAnyThread())
 	{
-		TArray64<uint8> BlobAgain;
-		if (!Type->Resave(MakeMemoryView(Contents.FindChecked(Handle.ContentHash)), BlobAgain))
-		{
-			UE_LOGF(LogVerseQuerySession, Error, "Handle %ls: the saved value could not be loaded back.", *LexToString(Identity));
-		}
-		else
-		{
-			const FIoHash HashAgain = FIoHash::HashBuffer(BlobAgain.GetData(), static_cast<uint64>(BlobAgain.Num()));
-			if (HashAgain != Handle.ContentHash)
-			{
-				UE_LOGF(LogVerseQuerySession, Error, "Handle %ls: the value does not survive a save and load. Content hash %ls, after loading and saving again %ls.",
-					*LexToString(Identity), *LexToString(Handle.ContentHash), *LexToString(HashAgain));
-			}
-		}
+		return;
+	}
+
+	TArray64<uint8> BlobAgain;
+	if (!Handle.Type->Resave(MakeMemoryView(Contents.FindChecked(Handle.ContentHash)), BlobAgain))
+	{
+		UE_LOGF(LogVerseQuerySession, Error, "Handle %ls: the saved value could not be loaded back.", *LexToString(Identity));
+		return;
+	}
+
+	const FIoHash HashAgain = FIoHash::HashBuffer(BlobAgain.GetData(), static_cast<uint64>(BlobAgain.Num()));
+	if (HashAgain != Handle.ContentHash)
+	{
+		UE_LOGF(LogVerseQuerySession, Error, "Handle %ls: the value does not survive a save and load. Content hash %ls, after loading and saving again %ls.",
+			*LexToString(Identity), *LexToString(Handle.ContentHash), *LexToString(HashAgain));
 	}
 }
 
@@ -482,6 +486,12 @@ void* FQuerySession::GetLiveObject(FHandleEntry& Handle, const FIoHash& Identity
 	if (Handle.Object == nullptr)
 	{
 		checkf(Handle.SchemaHash == Handle.Type->GetSchemaHash(), TEXT("Handle %s: the value was saved with another schema of %s."), *LexToString(Identity), *Handle.Type->GetTypeName());
+
+		if (Handle.Type->IsPacked())
+		{
+			// Read where it is. The bytes of a content do not move, and are not a live object to destroy.
+			return Contents.FindChecked(Handle.ContentHash).GetData();
+		}
 
 		Handle.Object = Handle.Type->Load(MakeMemoryView(Contents.FindChecked(Handle.ContentHash)));
 		checkf(Handle.Object != nullptr, TEXT("Handle %s: the saved value could not be loaded."), *LexToString(Identity));

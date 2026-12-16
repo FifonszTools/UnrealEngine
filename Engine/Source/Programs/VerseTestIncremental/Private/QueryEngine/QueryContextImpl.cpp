@@ -61,10 +61,10 @@ void FQueryContext::NotifyHandleOpened(const FIoHash& Identity, const FDataItemT
 	}
 }
 
-void FQueryContext::FinalizeHandle(const FIoHash& Identity, void* Object, const FDataItemType* Type)
+void FQueryContext::FinalizeHandle(const FIoHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type)
 {
 	CheckProducesHandle(Identity);
-	Session.FinalizeDataItem(Identity, Object, Type);
+	Session.FinalizeDataItem(Identity, MoveTemp(Saved), Type);
 	FilledIdentities.Add(Identity);
 }
 

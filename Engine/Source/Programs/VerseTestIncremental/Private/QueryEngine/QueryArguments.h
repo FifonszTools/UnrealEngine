@@ -55,18 +55,27 @@ private:
 
 // How an argument of a type is written and read. Each has a fixed size or its size before it, so that two lists of
 // arguments of the same types have the same bytes only if every argument does.
-// A struct is its Ness blob.
+// A struct is saved by itself, as a handle saves it: packed if its type is, see CUsesPackedSerializer, else its Ness blob.
 template <typename T>
 struct TQueryArgumentPacker
 {
 	static void Pack(FQueryArgumentWriter& Writer, const T& Value)
 	{
-		const TArray64<uint8> Blob = SaveNessBlob(Value);
-		Writer.WriteSized(Blob.GetData(), static_cast<uint64>(Blob.Num()));
+		if constexpr (CUsesPackedSerializer<T>)
+		{
+			const TArray64<uint8> Packed = PackData(Value);
+			Writer.WriteSized(Packed.GetData(), static_cast<uint64>(Packed.Num()));
+		}
+		else
+		{
+			const TArray64<uint8> Blob = SaveNessBlob(Value);
+			Writer.WriteSized(Blob.GetData(), static_cast<uint64>(Blob.Num()));
+		}
 	}
 
 	static void Unpack(FQueryArgumentReader& Reader, T& OutValue)
 	{
+		static_assert(!CUsesPackedSerializer<T>, "A packed argument is not loaded into a value: it is read in place, see TLoadedQueryArgument.");
 		const bool bLoaded = LoadNessBlob(Reader.ReadSized(), OutValue);
 		check(bLoaded);
 	}
@@ -109,6 +118,35 @@ struct TQueryArgumentPacker<uLang::CUTF8String>
 {
 	static void Pack(FQueryArgumentWriter& Writer, const uLang::CUTF8String& Value);
 	static void Unpack(FQueryArgumentReader& Reader, uLang::CUTF8String& OutValue);
+};
+
+// An argument of a request for as long as its query runs: what the query function is called with
+template <typename T>
+struct TLoadedQueryArgument
+{
+	void Unpack(FQueryArgumentReader& Reader)
+	{
+		TQueryArgumentPacker<T>::Unpack(Reader, Value);
+	}
+
+	const T& Get() const { return Value; }
+
+	T Value{};
+};
+
+// A packed argument is read in place. The bytes are a copy, as the arguments of a request are not aligned.
+template <CUsesPackedSerializer T>
+struct TLoadedQueryArgument<T>
+{
+	void Unpack(FQueryArgumentReader& Reader)
+	{
+		const FMemoryView Packed = Reader.ReadSized();
+		Bytes = TArray64<uint8>(static_cast<const uint8*>(Packed.GetData()), static_cast<int64>(Packed.GetSize()));
+	}
+
+	const T& Get() const { return *ViewPackedData<T>(MakeMemoryView(Bytes)); }
+
+	TArray64<uint8> Bytes;
 };
 
 // The arguments of a request, read into the input types of its query

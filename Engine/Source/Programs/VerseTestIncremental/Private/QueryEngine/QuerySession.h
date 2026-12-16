@@ -250,8 +250,8 @@ public:
 	 */
 	virtual void CreateDataItem(const FIoHash& Identity, const FIoHash& ProducingQuery) = 0;
 
-	/** Pending to finalized, with a typed value. Takes ownership of Object, which must be allocated with FMemory::Malloc. */
-	virtual void FinalizeDataItem(const FIoHash& Identity, void* Object, const FDataItemType* Type) = 0;
+	/** Pending to finalized, with a typed value as Type saves it. The session has no object: a read loads one, unless Type is packed. */
+	virtual void FinalizeDataItem(const FIoHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type) = 0;
 
 	/** Pending to finalized, with raw bytes. */
 	virtual void FinalizeDataItemBytes(const FIoHash& Identity, TArray64<uint8>&& Bytes) = 0;

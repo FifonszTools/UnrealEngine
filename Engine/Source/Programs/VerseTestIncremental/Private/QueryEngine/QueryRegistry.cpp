@@ -119,6 +119,10 @@ const void* FQueryRegistration::GetData(const FDataItemType* Type) const
 	{
 		if (Entry.Type == Type)
 		{
+			if (Type->IsPacked())
+			{
+				return Entry.Bytes.GetData();
+			}
 			if (Entry.Object == nullptr)
 			{
 				Entry.Object = Type->Load(MakeMemoryView(Entry.Bytes));

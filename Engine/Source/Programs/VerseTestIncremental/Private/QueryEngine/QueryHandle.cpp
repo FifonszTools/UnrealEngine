@@ -154,11 +154,11 @@ void FOutputHandleUntyped::FinalizeForwardUntyped(const TQueryHandleUntyped& Tar
 	GCurrentQueryContext->FinalizeHandleForward(Identity, Target.Identity);
 }
 
-void FOutputHandleUntyped::FinalizeMetadataUntyped(void* Object, const FDataItemType* Type) const
+void FOutputHandleUntyped::FinalizeMetadataUntyped(TArray64<uint8>&& Saved, const FDataItemType* Type) const
 {
 	check(!Identity.IsZero());
 	check(GCurrentQueryContext != nullptr);
-	GCurrentQueryContext->FinalizeHandle(MakeMetadataIdentity(Identity), Object, Type);
+	GCurrentQueryContext->FinalizeHandle(MakeMetadataIdentity(Identity), MoveTemp(Saved), Type);
 }
 
 void FOutputHandleUntyped::FinalizeMetadataEmpty() const
@@ -168,9 +168,9 @@ void FOutputHandleUntyped::FinalizeMetadataEmpty() const
 	GCurrentQueryContext->FinalizeHandleEmpty(MakeMetadataIdentity(Identity));
 }
 
-void FOutputHandleUntyped::FinalizeUntyped(void* Object, const FDataItemType* Type) const
+void FOutputHandleUntyped::FinalizeUntyped(TArray64<uint8>&& Saved, const FDataItemType* Type) const
 {
 	check(!Identity.IsZero());
 	check(GCurrentQueryContext != nullptr);
-	GCurrentQueryContext->FinalizeHandle(Identity, Object, Type);
+	GCurrentQueryContext->FinalizeHandle(Identity, MoveTemp(Saved), Type);
 }

@@ -78,7 +78,7 @@ public:
 	virtual void NotifyHandleOpened(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FIoHash& ContentHash) = 0;
 
 	/** See IQuerySession::FinalizeDataItem. */
-	virtual void FinalizeHandle(const FIoHash& Identity, void* Object, const FDataItemType* Type) = 0;
+	virtual void FinalizeHandle(const FIoHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type) = 0;
 	virtual void FinalizeHandleBytes(const FIoHash& Identity, TArray64<uint8>&& Bytes) = 0;
 	virtual void FinalizeHandleEmpty(const FIoHash& Identity) = 0;
 	virtual void FinalizeHandleForward(const FIoHash& Identity, const FIoHash& Target) = 0;

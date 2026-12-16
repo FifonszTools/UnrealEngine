@@ -4,6 +4,7 @@
 #pragma once
 
 #include "QueryEngine/NessBlob.h"
+#include "QueryEngine/PackedData.h"
 
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
@@ -70,7 +71,10 @@ private:
 	FIoHash GetMetadataIdentity() const;
 };
 
-/** What the session needs to do with the value in a typed slot. */
+/**
+ * What the session needs to do with the value in a typed slot. A value is saved with Ness and loaded to be read,
+ * unless its type is packed, see CUsesPackedSerializer: then the saved bytes are the value, and are read in place.
+ */
 struct FDataItemType
 {
 	void (*Destroy)(void* DataItem);
@@ -80,16 +84,19 @@ struct FDataItemType
 	bool (*Resave)(FMemoryView Blob, TArray64<uint8>& OutBlob);
 
 	// A new value from a saved blob, allocated with FMemory::Malloc. Null if the blob does not load.
+	// No function if the type is packed.
 	void* (*Load)(FMemoryView Blob);
 
 	// Ness name of the type
 	FString (*GetTypeName)();
 
-	// See HashNessSchema
+	// See HashNessSchema, and HashPackedSchema if the type is packed
 	FIoHash (*GetSchemaHash)();
 
 	// Type of the struct's declared base, null if it declares none. A value may be read as its declared bases.
 	const FDataItemType* (*GetBase)();
+
+	bool IsPacked() const { return Load == nullptr; }
 };
 
 /** A struct declares its base with `using Super = FBase;`. The base is then at the same address, and is a handle type too. */
@@ -104,35 +111,64 @@ template <CDeclaresDataItemBase TDerived, typename TBase>
 inline constexpr bool TIsDeclaredDataItemBase<TDerived, TBase> = std::is_same_v<typename TDerived::Super, TBase> || TIsDeclaredDataItemBase<typename TDerived::Super, TBase>;
 
 template <typename T>
+void* LoadDataItem(FMemoryView Blob)
+{
+	T* Loaded = new (FMemory::Malloc(sizeof(T), alignof(T))) T{};
+	if (!LoadNessBlob(Blob, *Loaded))
+	{
+		Loaded->~T();
+		FMemory::Free(Loaded);
+		return nullptr;
+	}
+	return Loaded;
+}
+
+template <typename T>
 inline const FDataItemType TDataItemType = {
 	[](void* DataItem) { static_cast<T*>(DataItem)->~T(); },
-	[](const void* DataItem) { return SaveNessBlob(*static_cast<const T*>(DataItem)); },
+	[](const void* DataItem)
+	{
+		if constexpr (CUsesPackedSerializer<T>)
+		{
+			return PackData(*static_cast<const T*>(DataItem));
+		}
+		else
+		{
+			return SaveNessBlob(*static_cast<const T*>(DataItem));
+		}
+	},
 	[](FMemoryView Blob, TArray64<uint8>& OutBlob)
 	{
-		T Scratch{};
-		if (!LoadNessBlob(Blob, Scratch))
+		if constexpr (CUsesPackedSerializer<T>)
 		{
-			return false;
+			OutBlob = PackData(*ViewPackedData<T>(Blob));
+			return true;
 		}
-		OutBlob = SaveNessBlob(Scratch);
-		return true;
-	},
-	[](FMemoryView Blob) -> void*
-	{
-		T* Loaded = new (FMemory::Malloc(sizeof(T), alignof(T))) T{};
-		if (!LoadNessBlob(Blob, *Loaded))
+		else
 		{
-			Loaded->~T();
-			FMemory::Free(Loaded);
-			return nullptr;
+			T Scratch{};
+			if (!LoadNessBlob(Blob, Scratch))
+			{
+				return false;
+			}
+			OutBlob = SaveNessBlob(Scratch);
+			return true;
 		}
-		return Loaded;
 	},
+	CUsesPackedSerializer<T> ? nullptr : &LoadDataItem<T>,
 	[]() { return GetNessTypeName<T>(); },
 	[]()
 	{
-		static const FIoHash Hash = HashNessSchema<T>();
-		return Hash;
+		if constexpr (CUsesPackedSerializer<T>)
+		{
+			static const FIoHash Hash = HashPackedSchema<T>();
+			return Hash;
+		}
+		else
+		{
+			static const FIoHash Hash = HashNessSchema<T>();
+			return Hash;
+		}
 	},
 	[]() -> const FDataItemType*
 	{
@@ -140,6 +176,7 @@ inline const FDataItemType TDataItemType = {
 		{
 			static_assert(!std::is_same_v<typename T::Super, T> && std::is_base_of_v<typename T::Super, T>, "Super is not a base of the struct.");
 			static_assert(!std::is_polymorphic_v<T>, "Handle data has no virtual functions.");
+			static_assert(CUsesPackedSerializer<T> == CUsesPackedSerializer<typename T::Super>, "A struct and its declared base are both packed, or neither is.");
 			return &TDataItemType<typename T::Super>;
 		}
 		else
@@ -147,6 +184,7 @@ inline const FDataItemType TDataItemType = {
 			return nullptr;
 		}
 	}};
+
 
 /** Fills a slot with raw bytes. */
 class FOutputHandleUntyped : public TQueryHandleUntyped
@@ -169,10 +207,10 @@ public:
 
 protected:
 	// Each of these fills in one of the handle's two slots. A public function fills in both.
-	// The session takes ownership of Object, which must be allocated with FMemory::Malloc.
-	void FinalizeUntyped(void* Object, const FDataItemType* Type) const;
+	// Saved is a value as Type saves it.
+	void FinalizeUntyped(TArray64<uint8>&& Saved, const FDataItemType* Type) const;
 	void FinalizeForwardUntyped(const TQueryHandleUntyped& Target) const;
-	void FinalizeMetadataUntyped(void* Object, const FDataItemType* Type) const;
+	void FinalizeMetadataUntyped(TArray64<uint8>&& Saved, const FDataItemType* Type) const;
 	void FinalizeMetadataEmpty() const;
 };
 
@@ -213,13 +251,14 @@ class TOutputHandle : public FOutputHandleUntyped
 public:
 	/**
 	 * Publishes the value, with no metadata. A handle is finalized once.
-	 * T must be reflected for Ness, or have a custom Ness binding.
+	 * T must be reflected for Ness, or have a custom Ness binding. The value is saved and not kept: what a reader
+	 * gets is loaded from what was saved, or is the saved bytes if T is packed.
 	 */
-	void Finalize(T Value) const;
+	void Finalize(const T& Value) const;
 
 	/** As Finalize, and publishes Metadata as the handle's metadata, see GetMetadataHandle. TMetadata as T. */
 	template <typename TMetadata>
-	void FinalizeWithMetadata(T Value, TMetadata Metadata) const;
+	void FinalizeWithMetadata(const T& Value, const TMetadata& Metadata) const;
 
 	void FinalizeForward(const TQueryHandle<T>& Target) const;
 
@@ -227,7 +266,7 @@ public:
 
 	/** As FinalizeForward, and publishes Metadata as this handle's metadata. Target's is not passed on. */
 	template <typename TMetadata>
-	void FinalizeForwardWithMetadata(const TQueryHandle<T>& Target, TMetadata Metadata) const;
+	void FinalizeForwardWithMetadata(const TQueryHandle<T>& Target, const TMetadata& Metadata) const;
 
 	void FinalizeBytes(TArray64<uint8>&& Bytes) const = delete;
 };
@@ -285,13 +324,6 @@ inline constexpr bool TIsLazyQueryHandle = false;
 template <typename T>
 inline constexpr bool TIsLazyQueryHandle<TLazyQueryHandle<T>> = true;
 
-// A value for the session to own
-template <typename T>
-T* NewDataItem(T&& Value)
-{
-	return new (FMemory::Malloc(sizeof(T), alignof(T))) T(MoveTemp(Value));
-}
-
 template <typename T>
 const T* TQueryHandle<T>::Get() const
 {
@@ -312,23 +344,23 @@ void TOutputHandle<T>::FinalizeForwardWithMetadata(const TQueryHandle<T>& Target
 
 template <typename T>
 template <typename TMetadata>
-void TOutputHandle<T>::FinalizeForwardWithMetadata(const TQueryHandle<T>& Target, TMetadata Metadata) const
+void TOutputHandle<T>::FinalizeForwardWithMetadata(const TQueryHandle<T>& Target, const TMetadata& Metadata) const
 {
 	FinalizeForwardUntyped(Target);
-	FinalizeMetadataUntyped(NewDataItem(MoveTemp(Metadata)), &TDataItemType<TMetadata>);
+	FinalizeMetadataUntyped(TDataItemType<TMetadata>.Save(&Metadata), &TDataItemType<TMetadata>);
 }
 
 template <typename T>
-void TOutputHandle<T>::Finalize(T Value) const
+void TOutputHandle<T>::Finalize(const T& Value) const
 {
-	FinalizeUntyped(NewDataItem(MoveTemp(Value)), &TDataItemType<T>);
+	FinalizeUntyped(TDataItemType<T>.Save(&Value), &TDataItemType<T>);
 	FinalizeMetadataEmpty();
 }
 
 template <typename T>
 template <typename TMetadata>
-void TOutputHandle<T>::FinalizeWithMetadata(T Value, TMetadata Metadata) const
+void TOutputHandle<T>::FinalizeWithMetadata(const T& Value, const TMetadata& Metadata) const
 {
-	FinalizeUntyped(NewDataItem(MoveTemp(Value)), &TDataItemType<T>);
-	FinalizeMetadataUntyped(NewDataItem(MoveTemp(Metadata)), &TDataItemType<TMetadata>);
+	FinalizeUntyped(TDataItemType<T>.Save(&Value), &TDataItemType<T>);
+	FinalizeMetadataUntyped(TDataItemType<TMetadata>.Save(&Metadata), &TDataItemType<TMetadata>);
 }

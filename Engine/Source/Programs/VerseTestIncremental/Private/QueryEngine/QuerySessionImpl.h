@@ -27,7 +27,7 @@ struct FHandleEntry
 
 	const FDataItemType* Type = nullptr;
 	FIoHash SchemaHash; // Of Type when the content was saved. Zero if Type is null.
-	void* Object = nullptr; // Live object, a cache. The producer's value, or loaded from the content when first read.
+	void* Object = nullptr; // Live object, a cache: loaded from the content when first read. Null if Type is packed, as the content is read in place.
 };
 
 struct FExecutingQuery
@@ -86,7 +86,7 @@ public:
 	virtual void CountReusedRequest(const FIoHash& QueryIdentity) override;
 
 	virtual void CreateDataItem(const FIoHash& Identity, const FIoHash& ProducingQuery) override;
-	virtual void FinalizeDataItem(const FIoHash& Identity, void* Object, const FDataItemType* Type) override;
+	virtual void FinalizeDataItem(const FIoHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type) override;
 	virtual void FinalizeDataItemBytes(const FIoHash& Identity, TArray64<uint8>&& Bytes) override;
 	virtual void FinalizeEmptyDataItem(const FIoHash& Identity) override;
 
@@ -152,11 +152,15 @@ private:
 	// bOutForwarded: the handle is not that entry
 	FHandleEntry& GetForwardedHandleEntry(const FIoHash& Identity, bool* bOutForwarded = nullptr);
 
-	// The value of a finalized entry that has one, loaded if it is not live. Identity is for the messages.
+	// The value of a finalized entry that has one, loaded if it is not live. That of a packed type is its content.
+	// Identity is for the messages.
 	void* GetLiveObject(FHandleEntry& Handle, const FIoHash& Identity, const FDataItemType* ReaderType);
 
 	// As GetForwardedHandleEntry, and asserts that it is finalized
 	FHandleEntry& GetFinalizedHandleEntry(const FIoHash& Identity);
+
+	// With CVarPedanticContentHash, logs an error unless the content of the typed entry saves again to the same bytes
+	void CheckContentResaves(const FHandleEntry& Handle, const FIoHash& Identity);
 
 	// Pending to finalized. Bytes go to Contents unless their hash is already there.
 	void FinalizeWithContent(FHandleEntry& Handle, TArray64<uint8>&& Bytes);

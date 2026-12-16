@@ -7,6 +7,7 @@
 #include "Containers/StringView.h"
 #include "Containers/UnrealString.h"
 #include "HAL/Platform.h"
+#include "HAL/UnrealMemory.h"
 #include "IO/IoHash.h"
 #include "Memory/MemoryView.h"
 #include "NessBind.h"
@@ -22,7 +23,9 @@
 #include "Templates/UnrealTemplate.h"
 #include "UObject/NameTypes.h"
 
+#include <array>
 #include <type_traits>
+#include <utility>
 
 // Ness state shared by every save and load in the process
 struct FNessGlobals
@@ -121,11 +124,136 @@ struct TBindNessMember<TArray<TElement, TAllocator>>
 	static void Bind() { TBindNessMember<TElement>::Bind(); }
 };
 
-// Binds a struct reflected with NESS_REFLECT_STRUCT, and the reflected structs it has as members or in TArray
+template <typename TElement, size_t Num>
+struct TBindNessMember<TElement[Num]>
+{
+	static void Bind() { TBindNessMember<TElement>::Bind(); }
+};
+
+// Marks the bytes of a T at Bytes that hold a value. A reflected struct holds its reflected members, any other type
+// is all value. What stays unmarked is padding, or a member that is not reflected.
+template <typename T>
+constexpr void MarkNessValueBytes(bool* Bytes)
+{
+	if constexpr (std::is_array_v<T>)
+	{
+		using TItem = std::remove_extent_t<T>;
+		for (size_t Index = 0; Index < std::extent_v<T>; ++Index)
+		{
+			MarkNessValueBytes<TItem>(Bytes + Index * sizeof(TItem));
+		}
+	}
+	else if constexpr (Ness::CttiReflected<T> && std::is_class_v<T>)
+	{
+		Ness::ForEachVar<Ness::CttiOf<T>>([Bytes]<class Var>()
+		{
+			MarkNessValueBytes<typename Var::Type>(Bytes + Var::Offset);
+		});
+	}
+	else
+	{
+		for (size_t Index = 0; Index < sizeof(T); ++Index)
+		{
+			Bytes[Index] = true;
+		}
+	}
+}
+
+struct FNessPaddingRun
+{
+	uint32 Offset = 0;
+	uint32 Size = 0;
+};
+
+// The number of runs of bytes in a T that hold no value. Writes them to OutRuns unless it is null.
+template <typename T>
+constexpr size_t FindNessPaddingRuns(FNessPaddingRun* OutRuns)
+{
+	bool Bytes[sizeof(T)] = {};
+	MarkNessValueBytes<T>(Bytes);
+
+	size_t Num = 0;
+	for (size_t Begin = 0; Begin < sizeof(T);)
+	{
+		if (Bytes[Begin])
+		{
+			++Begin;
+			continue;
+		}
+
+		size_t End = Begin;
+		while (End < sizeof(T) && !Bytes[End])
+		{
+			++End;
+		}
+		if (OutRuns != nullptr)
+		{
+			OutRuns[Num] = FNessPaddingRun{static_cast<uint32>(Begin), static_cast<uint32>(End - Begin)};
+		}
+		++Num;
+		Begin = End;
+	}
+	return Num;
+}
+
+// The padding of a T, through the reflected structs it has as members. In order, and no two runs touch.
+template <typename T>
+inline constexpr std::array<FNessPaddingRun, FindNessPaddingRuns<T>(nullptr)> TNessPaddingRuns = []()
+{
+	std::array<FNessPaddingRun, FindNessPaddingRuns<T>(nullptr)> Runs{};
+	FindNessPaddingRuns<T>(Runs.data());
+	return Runs;
+}();
+
+// Zeroes the padding of the struct at Item, so that equal values are equal bytes.
+template <typename T>
+void ZeroNessPadding(void* Item)
+{
+	[Item]<size_t... Index>(std::index_sequence<Index...>)
+	{
+		(FMemory::Memzero(static_cast<uint8*>(Item) + TNessPaddingRuns<T>[Index].Offset, TNessPaddingRuns<T>[Index].Size), ...);
+	}(std::make_index_sequence<TNessPaddingRuns<T>.size()>());
+}
+
+// As ZeroNessPadding, for each of the Count structs at Items.
+template <typename T>
+void ZeroNessPaddingArray(void* Items, uint64 Count)
+{
+	for (uint8* Item = static_cast<uint8*>(Items); Count != 0; --Count, Item += sizeof(T))
+	{
+		ZeroNessPadding<T>(Item);
+	}
+}
+
+using FZeroNessPaddingArray = void (*)(void* Items, uint64 Count);
+
+// ZeroNessPaddingArray of T, null if a T has no padding.
+template <typename T>
+constexpr FZeroNessPaddingArray GetZeroNessPaddingArray()
+{
+	if constexpr (TNessPaddingRuns<T>.size() == 0)
+	{
+		return nullptr;
+	}
+	else
+	{
+		return &ZeroNessPaddingArray<T>;
+	}
+}
+
+// Binds a struct reflected with NESS_REFLECT_STRUCT, and the reflected structs it has as members or in container
 // members, for the life of the process. Ness does not bind those by itself.
 template <Ness::CttiReflected T>
 void BindNessStructOnce()
 {
+	// A struct can reach itself through its members
+	static thread_local bool bBinding = false;
+	if (bBinding)
+	{
+		return;
+	}
+	TGuardValue<bool> Binding(bBinding, true);
+
 	struct FMembers
 	{
 		FMembers()
@@ -137,7 +265,7 @@ void BindNessStructOnce()
 		}
 	};
 	static FMembers Members;
-	static Ness::TScopedStructBinding<T, FNessRuntime> Binding;
+	static Ness::TScopedStructBinding<T, FNessRuntime> StructBinding;
 }
 
 // Makes T ready to save and load. T is a reflected struct, or a type whose custom binding is registered.

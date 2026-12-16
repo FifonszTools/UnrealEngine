@@ -22,7 +22,7 @@ public:
 
 	virtual void NotifyHandleOpened(const FIoHash& Identity, const FDataItemType* ReaderType, bool bReadsContent, const FIoHash& ContentHash) override;
 
-	virtual void FinalizeHandle(const FIoHash& Identity, void* Object, const FDataItemType* Type) override;
+	virtual void FinalizeHandle(const FIoHash& Identity, TArray64<uint8>&& Saved, const FDataItemType* Type) override;
 	virtual void FinalizeHandleBytes(const FIoHash& Identity, TArray64<uint8>&& Bytes) override;
 	virtual void FinalizeHandleEmpty(const FIoHash& Identity) override;
 	virtual void FinalizeHandleForward(const FIoHash& Identity, const FIoHash& Target) override;

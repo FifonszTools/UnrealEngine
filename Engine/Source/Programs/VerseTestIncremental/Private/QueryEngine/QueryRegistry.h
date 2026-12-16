@@ -60,7 +60,7 @@ public:
 	template <Ness::CttiReflected TData>
 	FQueryRegistration& AddData(const TData& InData)
 	{
-		AddDataBytes(&TDataItemType<TData>, SaveNessBlob(InData));
+		AddDataBytes(&TDataItemType<TData>, TDataItemType<TData>.Save(&InData));
 		return *this;
 	}
 
@@ -113,23 +113,49 @@ private:
 		OutHandle.Identity = OutputIdentity;
 
 		// The arguments only exist as values while the query runs
-		TTuple<std::decay_t<TInputs>...> LoadedArguments;
-		UnpackQueryArguments(Arguments, LoadedArguments);
+		TTuple<TLoadedQueryArgument<std::decay_t<TInputs>>...> LoadedArguments;
+		FQueryArgumentReader Reader(Arguments);
+		VisitTupleElements([&Reader](auto& Argument)
+		{
+			Argument.Unpack(Reader);
+		}, LoadedArguments);
+		check(Reader.IsAtEnd());
 
-		LoadedArguments.ApplyAfter(reinterpret_cast<void (*)(IQueryContext&, TOutput, TInputs...)>(Function), Context, OutHandle);
+		LoadedArguments.ApplyAfter([Function, &Context, &OutHandle](const TLoadedQueryArgument<std::decay_t<TInputs>>&... Loaded)
+		{
+			reinterpret_cast<void (*)(IQueryContext&, TOutput, TInputs...)>(Function)(Context, OutHandle, Loaded.Get()...);
+		});
 	}
 
-	// See HashNessSchema. Zero for a query with no inputs.
+	// See HashNessSchema, and HashPackedSchema for each input that is packed. Zero for a query with no inputs.
 	template <typename... TInputs>
 	static FIoHash HashArgumentsSchema()
 	{
-		if constexpr (sizeof...(TInputs) > 0)
+		if constexpr (sizeof...(TInputs) == 0)
 		{
-			return HashNessSchema<TQueryArguments<std::decay_t<TInputs>...>>();
+			return FIoHash();
+		}
+		else if constexpr ((CUsesPackedSerializer<std::decay_t<TInputs>> || ...))
+		{
+			FIoHashBuilder Builder;
+			const FIoHash NessSchema = HashNessSchema<TQueryArguments<std::decay_t<TInputs>...>>();
+			Builder.Update(NessSchema.GetBytes(), sizeof(FIoHash::ByteArray));
+			(HashPackedArgumentSchema<std::decay_t<TInputs>>(Builder), ...);
+			return Builder.Finalize();
 		}
 		else
 		{
-			return FIoHash();
+			return HashNessSchema<TQueryArguments<std::decay_t<TInputs>...>>();
+		}
+	}
+
+	template <typename TInput>
+	static void HashPackedArgumentSchema(FIoHashBuilder& Builder)
+	{
+		if constexpr (CUsesPackedSerializer<TInput>)
+		{
+			const FIoHash Schema = HashPackedSchema<TInput>();
+			Builder.Update(Schema.GetBytes(), sizeof(FIoHash::ByteArray));
 		}
 	}
 
@@ -144,7 +170,7 @@ private:
 	{
 		const FDataItemType* Type = nullptr;
 
-		// The Ness blob of the struct
+		// The struct as its type saves it
 		TArray64<uint8> Bytes;
 
 		// Live object, a cache. Loaded from the bytes when first read.
