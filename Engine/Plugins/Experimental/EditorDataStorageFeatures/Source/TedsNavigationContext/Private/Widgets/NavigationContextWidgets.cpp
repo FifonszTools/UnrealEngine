@@ -7,6 +7,7 @@
 #include "TedsNavigationContext.h"
 #include "Elements/Framework/TypedElementAttributeBinding.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
+#include "Framework/Application/SlateApplication.h"
 #include "HAL/IConsoleManager.h"
 #include "Internationalization/Text.h"
 #include "Layout/ArrangedChildren.h"
@@ -26,6 +27,8 @@
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SEditableText.h"
+#include "Widgets/NavigationBreadcrumb.h"
 #include "Widgets/NavigationBreadcrumbWell.h"
 #include "Widgets/RotatedBox.h"
 
@@ -297,10 +300,19 @@ void SNavigationBar::Construct(const FArguments& InArgs)
 	// Add slot after the fact so that any initial scroll request can route to a constructed scroll box.
 	BreadcrumbScrollBox->AddSlot()
 	[
-		SNew(SBreadcrumbWell, DataStorage)
+		SAssignNew(BreadcrumbWell, SBreadcrumbWell, DataStorage)
 		.Row(ContextRow)
 		.OnSelectedBreadcrumbChanged(this, &SNavigationBar::OnSelectedBreadcrumbChanged)
+		.OnBreadcrumbsChanging(this, &SNavigationBar::OnBreadcrumbsChanging)
 	];
+
+	// Only placed in the edited breadcrumb while editing. Drawn like the breadcrumb's own text so it reads as inline.
+	PathEditor = SNew(SEditableText)
+		.MinDesiredWidth(24.0f)
+		.SelectAllTextWhenFocused(true)
+		.ClearKeyboardFocusOnCommit(false)
+		.OnTextCommitted(this, &SNavigationBar::OnPathCommitted)
+		.OnKeyDownHandler(this, &SNavigationBar::OnPathEditorKeyDown);
 }
 
 void SNavigationBar::OnSelectedBreadcrumbChanged(const TSharedPtr<SBreadcrumb>& InBreadcrumb)
@@ -309,6 +321,142 @@ void SNavigationBar::OnSelectedBreadcrumbChanged(const TSharedPtr<SBreadcrumb>& 
 	{
 		BreadcrumbScrollBox->ScrollDescendantIntoView(InBreadcrumb, true, EDescendantScrollDestination::IntoView, 40.f);
 	}
+}
+
+void SNavigationBar::OnBreadcrumbsChanging()
+{
+	if (!bIsEditingPath)
+	{
+		return;
+	}
+
+	EndPathEdit();
+
+	// The edit has ended, so the commit that losing focus sends is ignored.
+	if (PathEditor && PathEditor->HasKeyboardFocus())
+	{
+		FSlateApplication::Get().ClearKeyboardFocus(EFocusCause::Cleared);
+	}
+}
+
+FReply SNavigationBar::OnMouseButtonDoubleClick(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	const FWidgetPath* EventPath = MouseEvent.GetEventPath();
+	if (!bIsEditingPath && MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton && EventPath && BreadcrumbWell)
+	{
+		const int32 Index = BreadcrumbWell->FindBreadcrumb(*EventPath);
+		if (Index != INDEX_NONE && BeginPathEdit(Index))
+		{
+			return FReply::Handled();
+		}
+	}
+
+	return SCompoundWidget::OnMouseButtonDoubleClick(MyGeometry, MouseEvent);
+}
+
+bool SNavigationBar::BeginPathEdit(int32 BreadcrumbIndex)
+{
+	if (bIsEditingPath || !BreadcrumbWell || !PathEditor)
+	{
+		return false;
+	}
+
+	const TSharedPtr<SBreadcrumb> Breadcrumb = BreadcrumbWell->GetBreadcrumb(BreadcrumbIndex);
+	if (!Breadcrumb)
+	{
+		return false;
+	}
+	const int32 FirstJoined = BreadcrumbWell->GetFirstJoined(BreadcrumbIndex);
+
+	// The whole path is editable, whatever the other breadcrumbs already show.
+	PathEditOriginal = Breadcrumb->GetPathInfo().FullPath;
+
+	// The breadcrumbs may use a different style than the bar, so the text matches the crumb it replaces.
+	PathEditor->SetFont(Breadcrumb->GetNameTextStyle().Font);
+	PathEditor->SetColorAndOpacity(Breadcrumb->GetNameTextStyle().ColorAndOpacity);
+	PathEditor->SetText(FText::FromString(PathEditOriginal));
+	// The breadcrumbs joined to it, which the whole path repeats, step aside while it is edited.
+	BreadcrumbWell->SetHiddenBreadcrumbs(FirstJoined, BreadcrumbIndex);
+	Breadcrumb->SetEditContent(PathEditor);
+	EditedBreadcrumb = Breadcrumb;
+	bIsEditingPath = true;
+
+	// The editable text can only take focus once it has a size.
+	PathEditor->SlatePrepass();
+	FSlateApplication::Get().SetKeyboardFocus(PathEditor, EFocusCause::SetDirectly);
+	return true;
+}
+
+void SNavigationBar::EndPathEdit()
+{
+	bIsEditingPath = false;
+
+	if (const TSharedPtr<SBreadcrumb> Breadcrumb = EditedBreadcrumb.Pin())
+	{
+		Breadcrumb->SetEditContent(nullptr);
+	}
+	EditedBreadcrumb.Reset();
+
+	if (BreadcrumbWell)
+	{
+		BreadcrumbWell->SetHiddenBreadcrumbs(0, 0);
+	}
+}
+
+void SNavigationBar::OnPathCommitted(const FText& NewText, ETextCommit::Type CommitType)
+{
+	if (!bIsEditingPath)
+	{
+		return;
+	}
+
+	// Losing focus, or Escape, ends the edit without navigating.
+	if (CommitType != ETextCommit::OnEnter)
+	{
+		EndPathEdit();
+		return;
+	}
+
+	const FString NewPath = NewText.ToString();
+	const TSharedPtr<SBreadcrumb> Breadcrumb = EditedBreadcrumb.Pin();
+	const bool bUnchanged = NewPath.IsEmpty() || NewPath.Equals(PathEditOriginal, ESearchCase::CaseSensitive);
+	const RowHandle NewTarget = !bUnchanged && Breadcrumb && DataStorage
+		? ResolveTarget(DataStorage, ContextRow, GetPathInfo(NewPath))
+		: InvalidRowHandle;
+
+	// A path that leads nowhere stays in the field, selected, so it can be corrected.
+	if (!bUnchanged && Breadcrumb && NewTarget == InvalidRowHandle)
+	{
+		PathEditor->SelectAllText();
+		return;
+	}
+
+	EndPathEdit();
+	// The edit has ended, so the commit that losing focus sends is ignored.
+	FSlateApplication::Get().ClearKeyboardFocus(EFocusCause::Cleared);
+
+	if (NewTarget != InvalidRowHandle)
+	{
+		// Only the edited breadcrumb changes. The others stay as they are.
+		FNavigationController Controller(DataStorage, ContextRow);
+		Controller.NavigateTo({
+			.TargetRow = NewTarget,
+			.RelativeTo = Breadcrumb->GetTargetRow(),
+			.Direction = EViewDirection::InPlace
+		});
+	}
+}
+
+FReply SNavigationBar::OnPathEditorKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
+{
+	// The text itself only clears its selection on Escape. Losing focus commits as cleared, which ends the edit.
+	if (bIsEditingPath && InKeyEvent.GetKey() == EKeys::Escape)
+	{
+		FSlateApplication::Get().ClearKeyboardFocus(EFocusCause::Cleared);
+		return FReply::Handled();
+	}
+
+	return FReply::Unhandled();
 }
 
 bool SNavigationBar::CanGoBack() const

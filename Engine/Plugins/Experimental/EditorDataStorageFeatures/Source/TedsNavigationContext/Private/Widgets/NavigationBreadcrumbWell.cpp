@@ -7,6 +7,7 @@
 #include "TedsNavigationContextColumns.h"
 #include "TedsNavigationContextController.h"
 #include "TedsNavigationContextStyle.h"
+#include "Layout/WidgetPath.h"
 #include "Rendering/DrawElements.h"
 #include "Styling/AppStyle.h"
 
@@ -44,6 +45,7 @@ void SBreadcrumbWell::Construct(const FArguments& InArgs, ICoreProvider* InDataS
 	// owner can instance this well with nothing more than the row and the data storage.
 	Style = InArgs._Style ? InArgs._Style : &FTedsNavigationContextStyle::GetNavigationBarStyle();
 	OnSelectedBreadcrumbChanged = InArgs._OnSelectedBreadcrumbChanged;
+	OnBreadcrumbsChanging = InArgs._OnBreadcrumbsChanging;
 
 	if (DataStorage && DataStorage->IsRowAvailable(HistoryRow))
 	{
@@ -74,6 +76,12 @@ void SBreadcrumbWell::OnChanged(RowHandle ChangedHandle)
 
 void SBreadcrumbWell::UpdateBreadcrumbs()
 {
+	OnBreadcrumbsChanging.ExecuteIfBound();
+
+	// A hidden range only applies to the breadcrumbs it was set for.
+	HiddenStart = 0;
+	HiddenEnd = 0;
+
 	const FNavigationViewScopeColumn* CurrentViewScope = DataStorage
 		? DataStorage->GetColumn<FNavigationViewScopeColumn>(CurrentViewScopeRow)
 		: nullptr;
@@ -147,27 +155,80 @@ void SBreadcrumbWell::UpdateBreadcrumbs()
 		}
 	}
 
-	auto GetBreadcrumbSafe = [this](int32 Index) -> TSharedPtr<SBreadcrumb>
-	{
-		if (Index >= 0 && Index < Breadcrumbs.Num())
-		{
-			return Breadcrumbs[Index];
-		}
-		return nullptr;
-	};
-
-	// Refresh selection and neighbor context on each breadcrumb. SetContext updates each widget's
-	// own separator/path display in place when its relationship to a neighbor changes.
 	for (int32 Index = 0; Index < Breadcrumbs.Num(); ++Index)
 	{
 		const TSharedRef<SBreadcrumb>& Item = Breadcrumbs[Index];
 		const bool bIsSelected = Item->GetTargetRow() == CurrentViewScope->CurrentTarget;
 		Item->SetIsSelected(bIsSelected);
-		Item->SetContext(GetBreadcrumbSafe(Index - 1), GetBreadcrumbSafe(Index + 1));
 
 		if (bIsSelected)
 		{
 			OnSelectedBreadcrumbChanged.ExecuteIfBound(Item.ToSharedPtr());
+		}
+	}
+
+	ApplyBreadcrumbVisibility();
+}
+
+TSharedPtr<SBreadcrumb> SBreadcrumbWell::GetBreadcrumb(int32 Index) const
+{
+	return Index >= 0 && Index < Breadcrumbs.Num() ? Breadcrumbs[Index].ToSharedPtr() : nullptr;
+}
+
+int32 SBreadcrumbWell::FindBreadcrumb(const FWidgetPath& InWidgetPath) const
+{
+	for (int32 Index = 0; Index < Breadcrumbs.Num(); ++Index)
+	{
+		if (InWidgetPath.ContainsWidget(&Breadcrumbs[Index].Get()))
+		{
+			return Index;
+		}
+	}
+	return INDEX_NONE;
+}
+
+int32 SBreadcrumbWell::GetFirstJoined(int32 Index) const
+{
+	if (Index < 0 || Index >= Breadcrumbs.Num())
+	{
+		return Index;
+	}
+
+	const FPathInfo& JoinedPath = Breadcrumbs[Index]->GetPathInfo();
+	int32 First = Index;
+	while (First > 0)
+	{
+		const FPathInfo& Path = Breadcrumbs[First - 1]->GetPathInfo();
+		if (Path.PathSegments.IsEmpty() || GetRelation(JoinedPath, Path).CommonSteps != Path.PathSegments.Num())
+		{
+			break;
+		}
+		--First;
+	}
+	return First;
+}
+
+void SBreadcrumbWell::SetHiddenBreadcrumbs(int32 Start, int32 End)
+{
+	HiddenStart = Start;
+	HiddenEnd = End;
+	ApplyBreadcrumbVisibility();
+}
+
+void SBreadcrumbWell::ApplyBreadcrumbVisibility()
+{
+	// Each breadcrumb shown draws its separator and directory steps against the nearest one shown before it. SetContext
+	// only rebuilds them when that relationship changes.
+	TSharedPtr<SBreadcrumb> PreviousShown;
+	for (int32 Index = 0; Index < Breadcrumbs.Num(); ++Index)
+	{
+		const TSharedRef<SBreadcrumb>& Item = Breadcrumbs[Index];
+		const bool bHidden = Index >= HiddenStart && Index < HiddenEnd;
+		Item->SetVisibility(bHidden ? EVisibility::Collapsed : EVisibility::Visible);
+		if (!bHidden)
+		{
+			Item->SetContext(PreviousShown, GetBreadcrumb(Index + 1));
+			PreviousShown = Item;
 		}
 	}
 }
@@ -203,6 +264,12 @@ FVector2D SBreadcrumbWell::ComputeDesiredSize(float) const
 
 	for (int32 Index = 0; Index < Breadcrumbs.Num(); ++Index)
 	{
+		// Collapsed breadcrumbs take no room, matching OnArrangeChildren.
+		if (Breadcrumbs[Index]->GetVisibility() == EVisibility::Collapsed)
+		{
+			continue;
+		}
+
 		const FVector2f ChildDesiredSize = Breadcrumbs[Index]->GetDesiredSize();
 		Size.X += ChildDesiredSize.X;
 		Size.Y = FMath::Max(Size.Y, ChildDesiredSize.Y);

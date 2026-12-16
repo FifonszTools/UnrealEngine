@@ -9,6 +9,7 @@
 #include "Styling/SlateWidgetStyleAsset.h"
 #include "Styling/ISlateStyle.h"
 
+class SBorder;
 
 namespace UE::Editor::DataStorage::NavigationContext
 {
@@ -59,6 +60,12 @@ public:
 	RowHandle GetViewRow() const { return ViewRow; }
 	const FPathInfo& GetPathInfo() const { return PathInfo; }
 
+	// The style of the crumb's name, so edited text can match it.
+	const FTextBlockStyle& GetNameTextStyle() const { return Style->NameText; }
+
+	/** Shows the widget in place of the breadcrumb's own content, or the content again when null. */
+	void SetEditContent(const TSharedPtr<SWidget>& InEditContent);
+
 	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual void OnMouseCaptureLost(const FCaptureLostEvent& CaptureLostEvent) override;
@@ -100,6 +107,11 @@ private:
 	FPathInfo PathInfo;
 
 	bool bIsSelected = false;
+
+	/** Holds either the breadcrumb's own content or the widget that edits it. */
+	TSharedPtr<SBorder> ContentBorder;
+
+	TSharedPtr<SWidget> NormalContent;
 
 	FRelation Previous;
 	FRelation Next;

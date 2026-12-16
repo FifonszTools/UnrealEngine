@@ -228,6 +228,18 @@ namespace UE::Editor::DataStorage::NavigationContext::Tests
 			return Result;
 		}
 
+		/** Navigates through a new target for each name, leaving the last one current. Returns them in order. */
+		TArray<RowHandle> NavigateThrough(TConstArrayView<const TCHAR*> Names)
+		{
+			TArray<RowHandle> Result;
+			for (const TCHAR* Name : Names)
+			{
+				Result.Add(AddTarget(Name));
+				Controller->NavigateTo({ .TargetRow = Result.Last() });
+			}
+			return Result;
+		}
+
 	END_DEFINE_SPEC(FNavigationControllerSpec)
 
 	void FNavigationControllerSpec::Define()
@@ -1320,6 +1332,132 @@ namespace UE::Editor::DataStorage::NavigationContext::Tests
 				TestEqual(TEXT("View scope"), Controller->CloseTarget(Outside), Before);
 				TestEqual(TEXT("History length"), GetHistoryLength(), 4);
 				TestFalse(TEXT("Still viewed"), DataStorage->HasRelation(ViewedBy, Outside, ContextRow));
+			});
+		});
+
+		Describe("Swapping a target in place", [this]
+		{
+			It("Replaces only the target it is relative to", [this]
+			{
+				const TArray<RowHandle> Targets = NavigateThrough({ TEXT("A"), TEXT("A/B"), TEXT("A/B/C") });
+				const RowHandle XYZ = AddTarget(TEXT("X/Y/Z"));
+
+				const RowHandle ViewScope = Controller->NavigateTo({
+					.TargetPath = MakePath(TEXT("X/Y/Z")),
+					.RelativeTo = Targets[2],
+					.Direction = EViewDirection::InPlace
+				});
+
+				TestTargets(TEXT("View scope"), ViewScope, { Targets[0], Targets[1], XYZ });
+				TestEqual(TEXT("Current target"), GetCurrentTarget(ViewScope), XYZ);
+				TestEqual(TEXT("History length"), GetHistoryLength(), 4);
+			});
+
+			It("Keeps the targets after the swapped one", [this]
+			{
+				const TArray<RowHandle> Targets = NavigateToFourTargets();
+				const RowHandle N = AddTarget(TEXT("N"));
+
+				const RowHandle ViewScope = Controller->NavigateTo({
+					.TargetRow = N,
+					.RelativeTo = Targets[1],
+					.Direction = EViewDirection::InPlace
+				});
+
+				TestTargets(TEXT("View scope"), ViewScope, { Targets[0], N, Targets[2], Targets[3] });
+				TestEqual(TEXT("Current target"), GetCurrentTarget(ViewScope), N);
+			});
+
+			It("Keeps the scope even when the scope behavior replaces it", [this]
+			{
+				const TArray<RowHandle> Targets = NavigateToFourTargets();
+				const RowHandle N = AddTarget(TEXT("N"));
+
+				const RowHandle ViewScope = Controller->NavigateTo({
+					.TargetRow = N,
+					.RelativeTo = Targets[1],
+					.Direction = EViewDirection::InPlace,
+					.ScopeBehavior = EScopeBehavior::Replace
+				});
+
+				TestTargets(TEXT("View scope"), ViewScope, { Targets[0], N, Targets[2], Targets[3] });
+			});
+
+			It("Keeps the sub-scopes where they are", [this]
+			{
+				const TArray<RowHandle> Targets = NavigateToFourTargets();
+				Controller->NavigateTo({
+					.TargetRow = Targets[2],
+					.RelativeTo = Targets[1],
+					.SubScopeMode = ESubScopeMode::Set
+				});
+				const RowHandle N = AddTarget(TEXT("N"));
+
+				const RowHandle ViewScope = Controller->NavigateTo({
+					.TargetRow = N,
+					.RelativeTo = Targets[2],
+					.Direction = EViewDirection::InPlace
+				});
+
+				TestTargets(TEXT("View scope"), ViewScope, { Targets[0], Targets[1], N, Targets[3] });
+				TestSubScopes(TEXT("View scope"), ViewScope, { Range(1, 2) });
+			});
+
+			It("Selects a target that is already in the scope", [this]
+			{
+				const TArray<RowHandle> Targets = NavigateToFourTargets();
+				Controller->NavigateTo({ .TargetRow = Targets[0] });
+
+				const RowHandle ViewScope = Controller->NavigateTo({
+					.TargetPath = MakePath(TEXT("D")),
+					.RelativeTo = Targets[1],
+					.Direction = EViewDirection::InPlace
+				});
+
+				TestTargets(TEXT("View scope"), ViewScope, Targets);
+				TestEqual(TEXT("Current target"), GetCurrentTarget(ViewScope), Targets[3]);
+			});
+
+			It("Refuses to take the place of a target that isn't in the scope", [this]
+			{
+				AddExpectedErrorPlain(TEXT("Could not navigate in place"), EAutomationExpectedErrorFlags::Contains, 2);
+
+				const TArray<RowHandle> Targets = NavigateToFourTargets();
+				const RowHandle Outside = AddTarget(TEXT("Outside"));
+				const RowHandle N = AddTarget(TEXT("N"));
+				const RowHandle Before = Controller->GetCurrentViewScopeRow();
+
+				TestEqual(TEXT("Relative to a target outside the scope"), Controller->NavigateTo({
+					.TargetRow = N,
+					.RelativeTo = Outside,
+					.Direction = EViewDirection::InPlace
+				}), InvalidRowHandle);
+				TestEqual(TEXT("Relative to nothing"), Controller->NavigateTo({
+					.TargetRow = N,
+					.Direction = EViewDirection::InPlace
+				}), InvalidRowHandle);
+				TestEqual(TEXT("Current view scope row"), Controller->GetCurrentViewScopeRow(), Before);
+				TestTargets(TEXT("View scope"), Before, Targets);
+				TestEqual(TEXT("History length"), GetHistoryLength(), 4);
+			});
+
+			It("Reports an error and changes nothing when the path cannot be resolved", [this]
+			{
+				AddExpectedErrorPlain(TEXT("Could not get a target row from"), EAutomationExpectedErrorFlags::Contains, 1);
+
+				const TArray<RowHandle> Targets = NavigateThrough({ TEXT("A"), TEXT("A/B") });
+				const RowHandle Before = Controller->GetCurrentViewScopeRow();
+
+				const RowHandle ViewScope = Controller->NavigateTo({
+					.TargetPath = MakePath(TEXT("NothingLivesHere")),
+					.RelativeTo = Targets[1],
+					.Direction = EViewDirection::InPlace
+				});
+
+				TestEqual(TEXT("Returned view scope"), ViewScope, InvalidRowHandle);
+				TestEqual(TEXT("Current view scope row"), Controller->GetCurrentViewScopeRow(), Before);
+				TestTargets(TEXT("View scope"), Before, Targets);
+				TestEqual(TEXT("History length"), GetHistoryLength(), 2);
 			});
 		});
 

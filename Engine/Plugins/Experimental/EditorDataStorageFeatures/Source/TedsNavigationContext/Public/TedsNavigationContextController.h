@@ -18,6 +18,8 @@ enum class EViewDirection
 {
 	Left,
 	Right,
+	/** Takes the place of the target it is relative to, which must be in the current scope. */
+	InPlace,
 };
 
 enum class EPathRelation

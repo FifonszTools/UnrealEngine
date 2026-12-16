@@ -40,12 +40,30 @@ public:
 		/** Called with the selected breadcrumb when breadcrumbs are updated. */
 		SLATE_EVENT(FBreadcrumbEvent, OnSelectedBreadcrumbChanged)
 
+		/** Called before the breadcrumbs change for a new view scope, while the current ones still exist. */
+		SLATE_EVENT(FSimpleDelegate, OnBreadcrumbsChanging)
+
 	SLATE_END_ARGS()
 
 	SBreadcrumbWell();
 	virtual ~SBreadcrumbWell() override;
 
 	void Construct(const FArguments& InArgs, ICoreProvider* InDataStorage);
+
+	/** The breadcrumb at the index, or null when there is none. */
+	TSharedPtr<SBreadcrumb> GetBreadcrumb(int32 Index) const;
+
+	/** The index of the breadcrumb the widget path goes through, or INDEX_NONE when there is none. */
+	int32 FindBreadcrumb(const FWidgetPath& InWidgetPath) const;
+
+	/**
+	 * The index of the first breadcrumb joined to the one at the index, where each breadcrumb from there is under its path
+	 * and reads as one path split into segments. That is the index itself when there is none before it.
+	 */
+	int32 GetFirstJoined(int32 Index) const;
+
+	/** Hides the breadcrumbs from Start up to, but not including, End. The ones still shown follow each other. */
+	void SetHiddenBreadcrumbs(int32 Start, int32 End);
 
 	// SPanel interface
 	virtual void OnArrangeChildren(const FGeometry& AllottedGeometry, FArrangedChildren& ArrangedChildren) const override;
@@ -61,6 +79,7 @@ private:
 
 	void OnChanged(RowHandle ChangedHandle);
 	void UpdateBreadcrumbs();
+	void ApplyBreadcrumbVisibility();
 
 	ICoreProvider* DataStorage = nullptr;
 	RowHandle HistoryRow = InvalidRowHandle;
@@ -76,7 +95,12 @@ private:
 
 	const FNavigationBarStyle* Style = nullptr;
 
+	/** The hidden breadcrumbs, from HiddenStart up to, but not including, HiddenEnd. */
+	int32 HiddenStart = 0;
+	int32 HiddenEnd = 0;
+
 	FBreadcrumbEvent OnSelectedBreadcrumbChanged;
+	FSimpleDelegate OnBreadcrumbsChanging;
 };
 
 }

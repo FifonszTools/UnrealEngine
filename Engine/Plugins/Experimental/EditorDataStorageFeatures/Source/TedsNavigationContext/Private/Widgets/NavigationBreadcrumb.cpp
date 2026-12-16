@@ -12,6 +12,7 @@
 #include "ToolMenus.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
 #include "Widgets/Text/STextBlock.h"
 
 
@@ -85,7 +86,7 @@ void SBreadcrumb::Construct(const FArguments& InArgs)
 		+ SHorizontalBox::Slot()
 		.AutoWidth()
 		[
-			SNew(SBorder)
+			SAssignNew(ContentBorder, SBorder)
 			.BorderImage(this, &SBreadcrumb::GetBackgroundBrush)
 			[
 				SNew(SHorizontalBox)
@@ -113,8 +114,18 @@ void SBreadcrumb::Construct(const FArguments& InArgs)
 		]
 	];
 
+	NormalContent = ContentBorder->GetContent();
+
 	OnPreviousChanged();
 	OnNextChanged();
+}
+
+void SBreadcrumb::SetEditContent(const TSharedPtr<SWidget>& InEditContent)
+{
+	// The editor is centered so it sits on the same line as the crumb's text.
+	ContentBorder->SetContent(InEditContent
+		? TSharedRef<SWidget>(SNew(SBox).VAlign(VAlign_Center)[InEditContent.ToSharedRef()])
+		: NormalContent.ToSharedRef());
 }
 
 void SBreadcrumb::SetIsSelected(bool bInIsSelected)
@@ -354,6 +365,10 @@ void SBreadcrumb::OnPreviousChanged()
 			.DesiredSizeOverride(Style->IconSize)
 			.ColorAndOpacity(Style->DelimiterText.ColorAndOpacity)
 		);
+	}
+	else
+	{
+		SeparatorSlot->AttachWidget(SNullWidget::NullWidget);
 	}
 
 	if (EnumHasAllFlags(Previous.Relation.Type, EPathRelation::DirectChild))

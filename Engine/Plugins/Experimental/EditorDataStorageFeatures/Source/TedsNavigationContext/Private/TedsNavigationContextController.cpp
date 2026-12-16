@@ -519,6 +519,13 @@ RowHandle FNavigationController::NavigateTo(const FNavigateArgs& Args)
 	const RowHandle CurrentScopeRow = GetCurrentViewScopeRow();
 	const FNavigationViewScopeColumn* CurrentScope = GetCurrentViewScope();
 
+	// A target can only take the place of one the scope still shows.
+	if (Args.Direction == EViewDirection::InPlace && (!CurrentScope || !CurrentScope->Targets.Contains(FTedsRowHandle(Args.RelativeTo))))
+	{
+		UE_LOGF(LogTedsNavigationContext, Warning, "Could not navigate in place. %llu isn't in the current scope.", Args.RelativeTo.AsNumber());
+		return InvalidRowHandle;
+	}
+
 	const FNavigationSubScopeColumn CurrentSubScope = [this, CurrentScope, CurrentScopeRow]
 	{
 		FNavigationSubScopeColumn Result;
@@ -538,10 +545,14 @@ RowHandle FNavigationController::NavigateTo(const FNavigateArgs& Args)
 	// The target new targets are placed next to. Truncating the targets keeps everything up to it.
 	FTedsRowHandle AnchorTarget;
 
+	// Set when the target takes the place of another, which keeps every sub-scope where it is.
+	bool bSwappedInPlace = false;
+
 	const bool bTargetInScope = CurrentScope && CurrentScope->Targets.Contains(FTedsRowHandle(TargetRow));
 	// A scope can be left empty by closing its last target. There is nothing to add the target beside then.
+	// A target placed in another's place keeps the rest of the scope, whatever the scope behavior.
 	const bool bReplaceScope = !CurrentScope || CurrentScope->Targets.IsEmpty()
-		|| ResolveScopeBehavior(Args, bTargetInScope) == EScopeBehavior::Replace;
+		|| (Args.Direction != EViewDirection::InPlace && ResolveScopeBehavior(Args, bTargetInScope) == EScopeBehavior::Replace);
 
 	if (bReplaceScope)
 	{
@@ -588,6 +599,11 @@ RowHandle FNavigationController::NavigateTo(const FNavigateArgs& Args)
 			NextScope->Targets.Append(CurrentScope->Targets);
 			NextScope->Targets.Insert(FTedsRowHandle(TargetRow), AnchorIndex);
 			break;
+		case EViewDirection::InPlace:
+			NextScope->Targets = CurrentScope->Targets;
+			NextScope->Targets[AnchorIndex] = FTedsRowHandle(TargetRow);
+			bSwappedInPlace = true;
+			break;
 		case EViewDirection::Right:
 		default:
 			NextScope->Targets.Reserve(AnchorIndex + 2);
@@ -603,13 +619,16 @@ RowHandle FNavigationController::NavigateTo(const FNavigateArgs& Args)
 	};
 
 	// Sub-scopes are carried over by target rather than index so they can be found again after the targets are updated.
-	// A replaced scope starts without any.
-	const FNavigationSubScopeColumn ExistingSubScope = !bReplaceScope
-		? CurrentSubScope.Remapped(CurrentScope->Targets, NextScope->Targets, AnchorTarget)
-		: FNavigationSubScopeColumn();
+	// A replaced scope starts without any, and a swapped target leaves them as they are.
+	const FNavigationSubScopeColumn ExistingSubScope = bReplaceScope
+		? FNavigationSubScopeColumn()
+		: bSwappedInPlace
+			? CurrentSubScope
+			: CurrentSubScope.Remapped(CurrentScope->Targets, NextScope->Targets, AnchorTarget);
 
 	const int32 TargetIndex = FindNextIndex(FTedsRowHandle(TargetRow));
-	const int32 RelativeToIndex = FindNextIndex(FTedsRowHandle(Args.RelativeTo));
+	// A swapped target now holds the slot of the one it replaced, which is no longer in the scope to be found.
+	const int32 RelativeToIndex = bSwappedInPlace ? TargetIndex : FindNextIndex(FTedsRowHandle(Args.RelativeTo));
 	const int32 CurrentTargetIndex = CurrentScope ? FindNextIndex(CurrentScope->CurrentTarget) : INDEX_NONE;
 
 	const FNavigationSubScopeColumn NextSubScope = ResolveSubScope(Args.SubScopeMode, ExistingSubScope, TargetIndex, RelativeToIndex, CurrentTargetIndex, NextScope->Targets.Num());
