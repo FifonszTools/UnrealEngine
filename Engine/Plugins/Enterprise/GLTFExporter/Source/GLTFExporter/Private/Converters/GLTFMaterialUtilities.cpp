@@ -41,6 +41,19 @@
 #include "Gltf/InterchangeGLTFMaterial.h"
 #endif
 
+#if WITH_EDITOR
+namespace UE::GLTFExporter::Private
+{
+	// FMaterialPropertyEx holds the attribute name of a custom output, which can differ from the function name
+	// of its expression (e.g. "ClearCoatBottomNormal" and "GetClearCoatBottomNormal"), same lookup as material baking.
+	FString GetCustomOutputFunctionName(const FMaterialPropertyEx& Property)
+	{
+		const TOptional<FMaterialCustomOutputAttributeDefinition> CustomAttribute = FMaterialAttributeDefinitionMap::GetCustomAttributeCopy(Property.CustomOutput.ToString());
+		return CustomAttribute.IsSet() ? CustomAttribute->FunctionName : Property.CustomOutput.ToString();
+	}
+}
+#endif
+
 UMaterialInterface* FGLTFMaterialUtilities::GetDefaultMaterial()
 {
 	static UMaterial* DefaultMaterial = FGLTFProxyMaterialUtilities::GetBaseMaterial(EGLTFJsonShadingModel::Default);
@@ -103,7 +116,7 @@ const FExpressionInput* FGLTFMaterialUtilities::GetInputForProperty(const UMater
 {
 	if (Property.IsCustomOutput())
 	{
-		const FString FunctionName = Property.CustomOutput.ToString();
+		const FString FunctionName = UE::GLTFExporter::Private::GetCustomOutputFunctionName(Property);
 		const UMaterialExpressionCustomOutput* CustomOutput = GetCustomOutputByName(Material, FunctionName);
 		if (CustomOutput == nullptr)
 		{
@@ -374,7 +387,7 @@ void FGLTFMaterialUtilities::AnalyzeMaterialProperty(const UMaterialInterface* I
 
 		if (InProperty.IsCustomOutput())
 		{
-			UMaterialExpressionCustomOutput* CustomOutput = GetCustomOutputByName(BaseMaterial, InProperty.CustomOutput.ToString());
+			UMaterialExpressionCustomOutput* CustomOutput = GetCustomOutputByName(BaseMaterial, UE::GLTFExporter::Private::GetCustomOutputFunctionName(InProperty));
 			ProxyCompiler.SetMaterialProperty(MP_MAX, CustomOutput->GetShaderFrequency(0), false);
 			CustomOutput->Compile(&ProxyCompiler, 0);
 		}
