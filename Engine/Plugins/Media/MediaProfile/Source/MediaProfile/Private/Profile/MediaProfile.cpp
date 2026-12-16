@@ -46,15 +46,30 @@ namespace MediaProfileAnalytics
 
 namespace UE::MediaProfile::Private
 {
-	FString GetUniqueName(const FString& InDesiredName, const TArray<FString>& ExistingNames)
+	/**
+	 * Returns InDesiredName, followed by the first free number when another item has that name.
+	 * The name at InIgnoredIndex, the item being named, does not count as taken.
+	 */
+	FString GetUniqueName(const FString& InDesiredName, const TArray<FString>& ExistingNames, int32 InIgnoredIndex)
 	{
-		FString CurrentName = InDesiredName;
-		int32 Index = 1;
-		while (ExistingNames.Contains(CurrentName))
+		const auto IsNameTaken = [&ExistingNames, InIgnoredIndex](const FString& InName)
 		{
-			CurrentName = InDesiredName + TEXT("_") + FString::FromInt(Index);
+			for (int32 NameIndex = 0; NameIndex < ExistingNames.Num(); ++NameIndex)
+			{
+				if (NameIndex != InIgnoredIndex && ExistingNames[NameIndex] == InName)
+				{
+					return true;
+				}
+			}
+			return false;
+		};
+
+		FString CurrentName = InDesiredName;
+		for (int32 Number = 1; IsNameTaken(CurrentName); ++Number)
+		{
+			CurrentName = InDesiredName + TEXT("_") + FString::FromInt(Number);
 		}
-		
+
 		return CurrentName;
 	}
 }
@@ -239,7 +254,7 @@ void UMediaProfile::SetLabelForMediaSource(int32 Index, const FString& NewLabel)
 		}
 	}
 	
-	MediaSourceLabels[Index] = UE::MediaProfile::Private::GetUniqueName(NewLabel, MediaSourceLabels);
+	MediaSourceLabels[Index] = UE::MediaProfile::Private::GetUniqueName(NewLabel, MediaSourceLabels, Index);
 	
 	FPropertyChangedEvent PropertyChangedEvent(StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMediaProfile, MediaSourceLabels)), EPropertyChangeType::ValueSet);
 	FCoreUObjectDelegates::OnObjectPropertyChanged.Broadcast(this, PropertyChangedEvent);
@@ -420,7 +435,7 @@ void UMediaProfile::SetLabelForMediaOutput(int32 Index, const FString& NewLabel)
 		}
 	}
 	
-	MediaOutputLabels[Index] = UE::MediaProfile::Private::GetUniqueName(NewLabel, MediaOutputLabels);
+	MediaOutputLabels[Index] = UE::MediaProfile::Private::GetUniqueName(NewLabel, MediaOutputLabels, Index);
 
 	FPropertyChangedEvent PropertyChangedEvent(StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMediaProfile, MediaOutputLabels)), EPropertyChangeType::ValueSet);
 	FCoreUObjectDelegates::OnObjectPropertyChanged.Broadcast(this, PropertyChangedEvent);
