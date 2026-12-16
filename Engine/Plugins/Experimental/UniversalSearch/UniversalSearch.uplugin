@@ -1,0 +1,62 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1",
+	"FriendlyName": "Universal Search",
+	"Description": "A library to search through data in the editor.",
+	"Category": "Editor",
+	"CreatedBy": "Epic Games, Inc.",
+	"CreatedByURL": "http://epicgames.com",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"EnabledByDefault": false,
+	"CanContainContent": false,
+	"IsExperimentalVersion": true,
+	"IsBetaVersion": false,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "UniversalSearchActions",
+			"Type": "Editor"
+		},
+		{
+			"Name": "UniversalSearchOperations",
+			"Type": "Editor"
+		},
+		{
+			"Name": "UniversalSearchEntityOperations",
+			"Type": "Editor"
+		},
+		{
+			"Name": "UniversalSearch",
+			"Type": "Editor"
+		},
+		{
+			"Name": "TedsSearchProvider",
+			"Type": "Editor"
+		},
+		{
+			"Name": "OnlineDocSearchProvider",
+			"Type": "Editor"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "EditorDataStorageFeatures",
+			"Enabled": true
+		},
+		{
+			"Name": "EntityFramework",
+			"Enabled": true
+		},
+		{
+			"Name": "Solaris",
+			"Enabled": true
+		},
+		{
+			"Name": "VerseContentBrowser",
+			"Enabled": true
+		}
+	]
+}
