@@ -1024,6 +1024,13 @@ bool FVersePathInjection::Ingest(const uLang::TSRef<uLang::CSemanticProgram>& Se
 			FVersePathVisitor Visitor(SemanticProgram, ClassToImportedClassPath, RegistryBuilder);
 			Visitor.SetPackage(Package);
 
+			// The root module, the module for the mount point, comes from the package's Verse path rather than the code walked below,
+			// so register it here; otherwise a package with nothing defined has no path for its root module.
+			if (Package->_RootModule)
+			{
+				Visitor.ProcessModule(Package->_RootModule->GetModule());
+			}
+
 			Package->VisitChildren(Visitor);
 
 			if (RegistryBuilder.Num())
