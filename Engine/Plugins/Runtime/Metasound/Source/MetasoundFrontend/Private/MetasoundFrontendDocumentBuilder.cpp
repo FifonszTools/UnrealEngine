@@ -2508,6 +2508,49 @@ void FMetaSoundFrontendDocumentBuilder::CacheRegistryMetadata() const
 				*GetDebugName());
 		}
 	}
+
+	// 6. Restore the sub-interface instance display names on node class interface overrides. The override is serialized but its
+	// vertex text is transient, so it is empty after load. Only that text changes: the vertex count, order, names, types and IDs
+	// stay as the node update path left them, and nothing is marked modified.
+	Document.RootGraph.IterateGraphPages([this](FMetasoundFrontendGraph& Graph)
+	{
+		for (FMetasoundFrontendNode& Node : Graph.Nodes)
+		{
+			FMetasoundFrontendClassInterface* ClassInterfaceOverride = Node.ClassInterfaceOverride.GetMutablePtr();
+			const FMetasoundFrontendClass* Class = ClassInterfaceOverride ? FindDependency(Node.ClassID) : nullptr;
+			if (!Class || (Class->Metadata.GetType() != EMetasoundFrontendClassType::External))
+			{
+				continue;
+			}
+
+			Metasound::FClassInterface RegistryClassInterface;
+			if (!INodeClassRegistry::GetChecked().FindClassInterface(FNodeClassRegistryKey(Class->Metadata), RegistryClassInterface)
+				|| !RegistryClassInterface.ContainsSubInterfaces())
+			{
+				continue;
+			}
+
+			auto RefreshDisplayNames = [&RegistryClassInterface](auto& InOutVertices, Metasound::EVertexDirection InDirection)
+			{
+				for (auto& Vertex : InOutVertices)
+				{
+					// Serialized text was authored, so it is left as it is.
+					if (Vertex.Metadata.GetSerializeText())
+					{
+						continue;
+					}
+
+					const FText DisplayName = RegistryClassInterface.FindSubInterfaceInstanceDisplayName(Vertex.Name, InDirection);
+					if (!DisplayName.IsEmpty())
+					{
+						Vertex.Metadata.SetDisplayName(DisplayName);
+					}
+				}
+			};
+			RefreshDisplayNames(ClassInterfaceOverride->Inputs, Metasound::EVertexDirection::Input);
+			RefreshDisplayNames(ClassInterfaceOverride->Outputs, Metasound::EVertexDirection::Output);
+		}
+	});
 }
 #endif // WITH_EDITOR
 

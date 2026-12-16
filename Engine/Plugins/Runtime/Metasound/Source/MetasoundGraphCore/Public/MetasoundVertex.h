@@ -1230,6 +1230,14 @@ namespace Metasound
 		 * sub-interface's maximum. */
 		UE_API const FVariantDescription* FindVariantDescription(const FVertexName& InVertexName, EVertexDirection InDirection) const;
 
+#if WITH_EDITORONLY_DATA
+		/** Return the display name of a vertex in an instance of a sub-interface whose maximum is greater than one, formatted as
+		 * CreateVertexInterface formats it. The instance index comes from the vertex name's number. Returns empty text for a vertex
+		 * outside any sub-interface, in a sub-interface with a maximum of one, or past the sub-interface's maximum. Text that is not
+		 * serialized, such as a configured node's class interface override, is restored from this after load. */
+		UE_API FText FindSubInterfaceInstanceDisplayName(const FVertexName& InVertexName, EVertexDirection InDirection) const;
+#endif // WITH_EDITORONLY_DATA
+
 		/** Returns true if this class interface contains sub-interface definitions. */
 		bool ContainsSubInterfaces() const { return SubInterfaceSchema && !SubInterfaceSchema->SubInterfaces.IsEmpty(); }
 

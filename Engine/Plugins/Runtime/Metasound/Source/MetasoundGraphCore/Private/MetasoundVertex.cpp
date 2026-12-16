@@ -12,6 +12,7 @@
 #include "Algo/Count.h"
 #include "Algo/Find.h"
 #include "Containers/Array.h"
+#include "Internationalization/Text.h"
 
 namespace Metasound
 {
@@ -53,6 +54,30 @@ namespace Metasound
 				return InVertexIndex >= InInstance.Begin && InVertexIndex < InInstance.End;
 			});
 		}
+
+#if WITH_EDITORONLY_DATA
+		// Instance N (zero-based) of a sub interface is named with FName number N + 1, except instance 0
+		// which keeps the declared name. Deriving the index from the name guarantees the display name
+		// always matches the vertex name.
+		int32 GetSubInterfaceInstanceIndexFromVertexName(const FVertexName& InVertexName)
+		{
+			const int32 Number = InVertexName.GetNumber();
+			return (Number == NAME_NO_NUMBER_INTERNAL) ? 0 : (Number - 1);
+		}
+
+		FText MakeSubInterfaceInstanceDisplayName(const FVertexName& InVertexName, const FText& InDeclaredDisplayName)
+		{
+			// Fall back to the declared (un-numbered) vertex name if no display name was authored.
+			const FText BaseDisplayName = InDeclaredDisplayName.IsEmpty()
+				? FText::FromName(FVertexName(InVertexName, NAME_NO_NUMBER_INTERNAL))
+				: InDeclaredDisplayName;
+
+			FFormatNamedArguments Args;
+			Args.Add(TEXT("DisplayName"), BaseDisplayName);
+			Args.Add(TEXT("Index"), FText::AsNumber(GetSubInterfaceInstanceIndexFromVertexName(InVertexName), &FNumberFormattingOptions::DefaultNoGrouping()));
+			return FText::Format(NSLOCTEXT("MetasoundGraphCore", "SubInterfaceInstanceDisplayNameFormat", "{DisplayName} {Index}"), Args);
+		}
+#endif // WITH_EDITORONLY_DATA
 
 		FInputVertexInterfaceDeclarationBuilder::FInputVertexInterfaceDeclarationBuilder(TArray<FInputDataVertex>& OutVertices)
 		: Vertices(OutVertices)
@@ -156,12 +181,44 @@ namespace Metasound
 				// Build sub interfaces
 				if (InBuildParams.SubInterfaceSchema)
 				{
-					
 					BuildSubInterfaces(*InBuildParams.SubInterfaceSchema, InBuildParams.SubInterfaceCountsMap);
+
+#if WITH_EDITORONLY_DATA
+					// Give each instance a display name matching its vertex name. Vertex names are not changed.
+					ApplySubInterfaceInstanceDisplayNames(*InBuildParams.SubInterfaceSchema);
+#endif // WITH_EDITORONLY_DATA
 				}
 			}
 
 		private:
+
+#if WITH_EDITORONLY_DATA
+			void ApplySubInterfaceInstanceDisplayNames(const FSubInterfaceSchema& InSubInterfaceSchema)
+			{
+				for (const FSubInterfaceLayout& Layout : SubInterfaces)
+				{
+					const FSubInterfaceDescription* Description = Algo::FindBy(
+						InSubInterfaceSchema.SubInterfaces,
+						Layout.SubInterfaceName,
+						[](const FSubInterfaceDescription& InDesc) { return InDesc.SubInterfaceName; });
+
+					// Only number instances of a sub interface that can have more than one instance.
+					if (!Description || (Description->Max <= 1))
+					{
+						continue;
+					}
+
+					for (const FSubInterfaceLayout::FInstance& Instance : Layout.Instances)
+					{
+						for (int32 VertexIndex = Instance.Begin; VertexIndex < Instance.End; VertexIndex++)
+						{
+							VertexType& Vertex = Vertices[VertexIndex];
+							Vertex.Metadata.DisplayName = MakeSubInterfaceInstanceDisplayName(Vertex.VertexName, Vertex.Metadata.DisplayName);
+						}
+					}
+				}
+			}
+#endif // WITH_EDITORONLY_DATA
 
 			void InitializeSubInterfaceLayouts(EVertexDirection InVertexDirection, const FSubInterfaceSchema& InSubInterfaceSchema)
 			{
@@ -1114,6 +1171,57 @@ PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
 		}
 		return nullptr;
 	}
+
+#if WITH_EDITORONLY_DATA
+	FText FClassInterface::FindSubInterfaceInstanceDisplayName(const FVertexName& InVertexName, EVertexDirection InDirection) const
+	{
+		if (!SubInterfaceSchema)
+		{
+			return FText::GetEmpty();
+		}
+
+		// Instance N of a sub-interface, counted from zero, renumbers the declared names with name number N + 1. Instance 0 keeps the
+		// declared name.
+		const bool bIsInput = (InDirection == EVertexDirection::Input);
+		const int32 NameNumber = InVertexName.GetNumber();
+		const uint32 InstanceIndex = (NameNumber == NAME_NO_NUMBER_INTERNAL) ? 0 : static_cast<uint32>(NameNumber - 1);
+		const FVertexName DeclaredVertexName(InVertexName, NAME_NO_NUMBER_INTERNAL);
+
+		const int32 DeclaredIndex = bIsInput
+			? Inputs.IndexOfByPredicate(VertexPrivate::TEqualVertexName<FInputDataVertex>(DeclaredVertexName))
+			: Outputs.IndexOfByPredicate(VertexPrivate::TEqualVertexName<FOutputDataVertex>(DeclaredVertexName));
+		if (DeclaredIndex == INDEX_NONE)
+		{
+			return FText::GetEmpty();
+		}
+
+		const TArray<VertexPrivate::FSubInterfaceClassLayout>& Layouts = bIsInput
+			? SubInterfaceSchema->InputSubInterfaceLayouts
+			: SubInterfaceSchema->OutputSubInterfaceLayouts;
+		for (const VertexPrivate::FSubInterfaceClassLayout& Layout : Layouts)
+		{
+			if ((DeclaredIndex < Layout.Begin) || (DeclaredIndex >= Layout.End))
+			{
+				continue;
+			}
+
+			// Only instances of a sub-interface that can have more than one instance are numbered, as in CreateVertexInterface.
+			const FSubInterfaceDescription* Description = Algo::FindBy(SubInterfaceSchema->SubInterfaces, Layout.SubInterfaceName,
+				&FSubInterfaceDescription::SubInterfaceName);
+			if (!Description || (Description->Max <= 1) || (InstanceIndex >= Description->Max))
+			{
+				return FText::GetEmpty();
+			}
+
+			const FText& DeclaredDisplayName = bIsInput
+				? Inputs[DeclaredIndex].Metadata.DisplayName
+				: Outputs[DeclaredIndex].Metadata.DisplayName;
+			return VertexPrivate::MakeSubInterfaceInstanceDisplayName(InVertexName, DeclaredDisplayName);
+		}
+
+		return FText::GetEmpty();
+	}
+#endif // WITH_EDITORONLY_DATA
 
 	namespace VertexPrivate
 	{
