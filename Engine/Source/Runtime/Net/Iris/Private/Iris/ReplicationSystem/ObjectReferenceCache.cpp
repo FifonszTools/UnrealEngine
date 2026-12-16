@@ -183,15 +183,13 @@ bool FObjectReferenceCache::CanClientLoadObjectInternal(const UObject* Object, b
 		return false;
 	}
 
-#if WITH_EDITOR
-	// For objects using external package, we need to do the test on the package of their outer most object
-	// (this is currently only possible in Editor)
+	// For objects using an external package (in Editor or cooked EntityStreaming cells),
+	// we need to do the test on the package of their outermost object.
 	UObject* OutermostObject = Object->GetOutermostObject();
 	if (OutermostObject && OutermostObject->GetPackage()->ContainsMap())
 	{
 		return false;
 	}
-#endif
 
 	// We can load everything else
 	return true;

@@ -12,7 +12,10 @@
 #include "Iris/ReplicationSystem/ReplicationFragmentUtil.h"
 #include "Net/UnrealNetwork.h"
 #include "Iris/ReplicationSystem/Filtering/NetObjectFilter.h"
+#include "Iris/ReplicationSystem/ObjectReferenceCache.h"
 #include "Iris/Core/IrisDebugging.h"
+#include "Engine/PackageMapClient.h"
+#include "UObject/Package.h"
 
 class UObject;
 
@@ -1703,6 +1706,120 @@ UE_NET_TEST_FIXTURE(FReplicationSystemServerClientTestFixture, TestStaleNestedDe
 
 		UE_NET_ASSERT_NE(ClientObject3->ObjectRef.Get(), nullptr);
 	}
+}
+
+// Test that an external-package object (and its subobjects) whose outermost object is in a map package
+// is exported with bNoLoad=true in non-editor builds (e.g. cooked EntityStreaming cells), so an early
+// reference before the cell loads does not permanently mark the NetRefHandle as broken.
+UE_NET_TEST_FIXTURE(FReplicationSystemServerClientTestFixture, TestExternalPackageInMapObjectReferenceNotBrokenWhenMissing)
+{
+	FReplicationSystemTestClient* Client = CreateClient();
+
+	// Set up a map package (PKG_ContainsMap) containing an outer object, plus an external non-map
+	// cell package attached to a child object and its subobject (mirroring cooked EntityStreaming).
+	UPackage* MapPackage = CreatePackage(TEXT("/Temp/TestExternalPackageInMap_Map"));
+	MapPackage->SetPackageFlags(PKG_ContainsMap);
+
+	UPackage* ExternalCellPackage = CreatePackage(TEXT("/Temp/TestExternalPackageInMap_Cell"));
+	UE_NET_ASSERT_TRUE(MapPackage->ContainsMap());
+	UE_NET_ASSERT_FALSE(ExternalCellPackage->ContainsMap());
+
+	UTestReplicatedIrisObject* MapOuter = NewObject<UTestReplicatedIrisObject>(MapPackage, TEXT("LevelEntity"), RF_WasLoaded);
+	UTestReplicatedIrisObject* ExternalEntity = NewObject<UTestReplicatedIrisObject>(MapOuter, TEXT("StreamedExternalEntity"), RF_WasLoaded);
+	ExternalEntity->SetExternalPackage(ExternalCellPackage);
+	UTestReplicatedIrisObject* ExternalSubObject = NewObject<UTestReplicatedIrisObject>(ExternalEntity, TEXT("StreamedMeshComponent"), RF_WasLoaded);
+
+	UE_NET_ASSERT_EQ(ExternalEntity->GetPackage(), ExternalCellPackage);
+	UE_NET_ASSERT_EQ(ExternalSubObject->GetPackage(), ExternalCellPackage);
+	UE_NET_ASSERT_TRUE(ExternalEntity->IsFullNameStableForNetworking());
+	UE_NET_ASSERT_TRUE(ExternalSubObject->IsFullNameStableForNetworking());
+
+	// Register references on the server while the objects exist in the map outer chain.
+	UTestObjectReferences_TestClassWithReferences* ServerObject = Server->CreateObject<UTestObjectReferences_TestClassWithReferences>();
+	ServerObject->ObjectRef = ExternalSubObject;
+
+	const FNetObjectReference EntityRef = Server->ReplicationBridge->GetOrCreateObjectReference(ExternalEntity);
+	const FNetObjectReference SubObjectRef = Server->ReplicationBridge->GetOrCreateObjectReference(ExternalSubObject);
+	UE_NET_ASSERT_TRUE(EntityRef.IsValid());
+	UE_NET_ASSERT_TRUE(SubObjectRef.IsValid());
+
+	// Simulate the cell package not yet being loaded on the client by temporarily moving ExternalEntity
+	// out of MapOuter so FindObjectFast(MapOuter, "StreamedExternalEntity") returns nullptr.
+	ExternalEntity->Rename(TEXT("StreamedExternalEntity_Unloaded"), GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional);
+	UE_NET_ASSERT_EQ(FindObjectFast<UObject>(MapOuter, TEXT("StreamedExternalEntity")), nullptr);
+
+	// Replicate the reference while the target is missing on the client.
+	Server->UpdateAndSend({Client});
+
+	UReplicationSystem* ClientRepSystem = Client->GetReplicationSystem();
+	FObjectReferenceCache& ClientObjectReferenceCache = ClientRepSystem->GetReplicationSystemInternal()->GetObjectReferenceCache();
+
+	UTestObjectReferences_TestClassWithReferences* ClientObject = Client->GetObjectAs<UTestObjectReferences_TestClassWithReferences>(ServerObject->NetRefHandle);
+	UE_NET_ASSERT_NE(ClientObject, nullptr);
+	UE_NET_ASSERT_EQ(ClientObject->ObjectRef.Get(), nullptr);
+
+	// Because bNoLoad must be true, the missing reference must NOT be marked broken.
+	UE_NET_ASSERT_FALSE(ClientObjectReferenceCache.IsNetRefHandleBroken(EntityRef.GetRefHandle(), true));
+	UE_NET_ASSERT_FALSE(ClientObjectReferenceCache.IsNetRefHandleBroken(SubObjectRef.GetRefHandle(), true));
+
+	// Simulate the cell finishing loading on the client by restoring ExternalEntity under MapOuter,
+	// while keeping ExternalSubObject missing so the subobject's own bNoLoad=true path is exercised
+	// under a present outer (catching regressions such as guarding GetOutermostObject on IsPackageExternal).
+	ExternalSubObject->Rename(TEXT("StreamedMeshComponent_Unloaded"), GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional);
+	ExternalEntity->Rename(TEXT("StreamedExternalEntity"), MapOuter, REN_DontCreateRedirectors | REN_NonTransactional);
+	ExternalEntity->SetExternalPackage(ExternalCellPackage);
+	UE_NET_ASSERT_EQ(FindObjectFast<UObject>(ExternalEntity, TEXT("StreamedMeshComponent")), nullptr);
+
+	FNetObjectResolveContext ResolveContext;
+	ResolveContext.RemoteNetTokenStoreState = ClientRepSystem->GetNetTokenStore()->GetRemoteNetTokenStoreState(Client->LocalConnectionId);
+	ResolveContext.ConnectionId = Client->LocalConnectionId;
+	ResolveContext.ReplicationSystem = ClientRepSystem;
+
+	// Entity resolves now; missing subobject under present outer must return nullptr without becoming broken.
+	UE_NET_ASSERT_EQ(ClientObjectReferenceCache.ResolveObjectReference(EntityRef, ResolveContext), static_cast<UObject*>(ExternalEntity));
+	UE_NET_ASSERT_EQ(ClientObjectReferenceCache.ResolveObjectReference(SubObjectRef, ResolveContext), nullptr);
+	UE_NET_ASSERT_FALSE(ClientObjectReferenceCache.IsNetRefHandleBroken(SubObjectRef.GetRefHandle(), true));
+
+	// Restore ExternalSubObject under ExternalEntity and verify it resolves cleanly via FindObjectFast.
+	ExternalSubObject->Rename(TEXT("StreamedMeshComponent"), ExternalEntity, REN_DontCreateRedirectors | REN_NonTransactional);
+	UE_NET_ASSERT_EQ(ClientObjectReferenceCache.ResolveObjectReference(SubObjectRef, ResolveContext), static_cast<UObject*>(ExternalSubObject));
+
+	// Clean up test objects and packages.
+	ExternalSubObject->MarkAsGarbage();
+	ExternalEntity->SetExternalPackage(nullptr);
+	ExternalEntity->MarkAsGarbage();
+	MapOuter->MarkAsGarbage();
+	ExternalCellPackage->MarkAsGarbage();
+	MapPackage->MarkAsGarbage();
+}
+
+// Legacy PackageMap parity: CanClientLoadObject must return false in non-editor builds for an
+// external-package object (and its subobjects) whose outermost object lives in a map package.
+UE_NET_TEST_FIXTURE(FReplicationSystemServerClientTestFixture, TestExternalPackageInMapNetGUIDCacheCanClientLoadObject)
+{
+	UPackage* MapPackage = CreatePackage(TEXT("/Temp/TestExternalPackageInMap_GuidMap"));
+	MapPackage->SetPackageFlags(PKG_ContainsMap);
+
+	UPackage* ExternalCellPackage = CreatePackage(TEXT("/Temp/TestExternalPackageInMap_GuidCell"));
+	UE_NET_ASSERT_TRUE(MapPackage->ContainsMap());
+	UE_NET_ASSERT_FALSE(ExternalCellPackage->ContainsMap());
+
+	UTestReplicatedIrisObject* MapOuter = NewObject<UTestReplicatedIrisObject>(MapPackage, TEXT("LevelEntity"), RF_WasLoaded);
+	UTestReplicatedIrisObject* ExternalEntity = NewObject<UTestReplicatedIrisObject>(MapOuter, TEXT("StreamedExternalEntity"), RF_WasLoaded);
+	ExternalEntity->SetExternalPackage(ExternalCellPackage);
+	UTestReplicatedIrisObject* ExternalSubObject = NewObject<UTestReplicatedIrisObject>(ExternalEntity, TEXT("StreamedMeshComponent"), RF_WasLoaded);
+
+	FNetGUIDCache GuidCache(nullptr);
+	const FNetworkGUID StaticGuid = FNetworkGUID::CreateFromIndex(1, true);
+	UE_NET_ASSERT_FALSE(GuidCache.CanClientLoadObject(ExternalEntity, StaticGuid));
+	UE_NET_ASSERT_FALSE(GuidCache.CanClientLoadObject(ExternalSubObject, StaticGuid));
+
+	ExternalSubObject->MarkAsGarbage();
+	ExternalEntity->SetExternalPackage(nullptr);
+	ExternalEntity->MarkAsGarbage();
+	MapOuter->MarkAsGarbage();
+	ExternalCellPackage->MarkAsGarbage();
+	MapPackage->MarkAsGarbage();
 }
 
 }
