@@ -7,6 +7,7 @@
 #include "IMediaEventSink.h"
 #include "IRivermaxCoreModule.h"
 #include "IRivermaxManager.h"
+#include "MediaErrorInfo.h"
 #include "MediaIOCoreEncodeTime.h"
 #include "MediaIOCoreFileWriter.h"
 #include "MediaIOCoreSamples.h"
@@ -177,7 +178,8 @@ namespace UE::RivermaxMedia
 		}
 
 		IRivermaxCoreModule* Module = FModuleManager::GetModulePtr<IRivermaxCoreModule>("RivermaxCore");
-		if (Module && ConfigureStream(Options))
+		const bool bStreamConfigured = Module && ConfigureStream(Options);
+		if (bStreamConfigured)
 		{
 			
 			TArray<char> SDP;
@@ -200,6 +202,11 @@ namespace UE::RivermaxMedia
 		if (InputStream == nullptr || !InputStream->Initialize(StreamOptions, *this))
 		{
 			UE_LOGF(LogRivermaxMedia, Warning, "Failed to initialize Rivermax input stream.");
+			// ConfigureStream reports why it failed.
+			if (bStreamConfigured || Module == nullptr)
+			{
+				EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("Failed to initialize the Rivermax input stream.")));
+			}
 			RivermaxThreadNewState = EMediaState::Error;
 			InputStream.Reset();
 			return false;
@@ -536,6 +543,11 @@ namespace UE::RivermaxMedia
 
 	void FRivermaxMediaPlayer::OnInitializationCompleted(const FRivermaxInputInitializationResult& Result)
 	{
+		if (!Result.bHasSucceed)
+		{
+			UE_LOGF(LogRivermaxMedia, Warning, "The Rivermax input stream failed to initialize.");
+			EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Rivermax input stream failed to initialize.")));
+		}
 		RivermaxThreadNewState = Result.bHasSucceed ? EMediaState::Playing : EMediaState::Error;
 		bStreamSupportsGPUDirect = Result.bIsGPUDirectSupported;
 	}
@@ -556,6 +568,8 @@ namespace UE::RivermaxMedia
 		if (bFoundDevice == false)
 		{
 			UE_LOGF(LogRivermaxMedia, Error, "Could not find a matching interface for IP '%ls'", *DesiredInterface);
+			EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::DeviceUnavailable,
+				TEXT("No Rivermax-capable network interface matches the configured interface address.")));
 			return false;
 		}
 
@@ -641,6 +655,7 @@ namespace UE::RivermaxMedia
 	{
 		// If the stream ends up in error, stop the player
 		UE_LOGF(LogRivermaxMedia, Error, "Stream caught an error. Player will stop.");
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The Rivermax input stream reported an error.")));
 		RivermaxThreadNewState = EMediaState::Error;
 	}
 
