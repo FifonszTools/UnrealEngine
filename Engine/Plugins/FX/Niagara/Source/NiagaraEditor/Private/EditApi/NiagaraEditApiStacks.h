@@ -332,8 +332,9 @@ public:
 	TArray<FNiagaraApiVariableDescriptor> GetLinkableParameters(const UNiagaraSystem* System, const FNiagaraScriptCallInputHandle& Input) const;
 
 	/**
-	 * Has the input read Parameter, one of get_linkable_parameters, in place of whatever it held. Linking it to the parameter its script reads by
-	 * default leaves it on that default. Refused for any other parameter.
+	 * Has the input read Parameter in place of whatever it held; like a parameter dropped on the stack input, it need not be one of
+	 * get_linkable_parameters. Linking it to the parameter its script reads by default leaves it on that default. Refused for a static switch and
+	 * for a parameter whose type the input cannot take.
 	 */
 	UFUNCTION(meta = (PythonCallable))
 	void SetInputLink(UNiagaraSystem* System, const FNiagaraScriptCallInputHandle& Input, const FNiagaraApiVariableDescriptor& Parameter, bool bShouldTransact = true);

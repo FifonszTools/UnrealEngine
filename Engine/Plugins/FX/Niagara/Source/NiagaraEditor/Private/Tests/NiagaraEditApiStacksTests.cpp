@@ -1650,11 +1650,18 @@ void FNiagaraEditApiStackInputsSpec::Define()
 		TestTrue(TEXT("The input reads the linked parameter"), Read.Value.Mode == ENiagaraScriptCallInputValueMode::Linked && Read.LinkedParameter.Name == DeltaTime.Name);
 		TestEqual(TEXT("It is one undo step"), Transactions->GetQueueLength(), 1);
 
-		TestRaised(TEXT("A parameter nothing writes"), [this, &SpawnRate]()
+		TestRaised(TEXT("A parameter of a type the input cannot take"), [this, &SpawnRate]()
 		{
-			Stacks()->SetInputLink(System.Get(), SpawnRate->Handle, FNiagaraApiVariableDescriptor::FromVariable(FNiagaraVariableBase(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Emitter.NothingWritesThis"))));
-		}, TEXT("is not one of the parameters"));
+			Stacks()->SetInputLink(System.Get(), SpawnRate->Handle, FNiagaraApiVariableDescriptor::FromVariable(FNiagaraVariableBase(FNiagaraTypeDefinition::GetVec3Def(), TEXT("Emitter.SomeVector"))));
+		}, TEXT("cannot take the parameter's type"));
 		TestEqual(TEXT("A refusal is no undo step"), Transactions->GetQueueLength(), 1);
+
+		const FNiagaraApiVariableDescriptor Unlisted = FNiagaraApiVariableDescriptor::FromVariable(FNiagaraVariableBase(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Emitter.NothingWritesThis")));
+		TestNotRaised(TEXT("Linking a parameter it does not list, as a drop on the stack input does"), [this, &SpawnRate, &Unlisted]()
+		{
+			Stacks()->SetInputLink(System.Get(), SpawnRate->Handle, Unlisted);
+		});
+		TestTrue(TEXT("The input reads it"), ReadInput(SpawnRate->Handle).LinkedParameter.Name == Unlisted.Name);
 	});
 
 	It("Names no dynamic input for a constant, and refuses a null system, an empty handle and the handles of a removed dynamic input and its inputs", [this]()

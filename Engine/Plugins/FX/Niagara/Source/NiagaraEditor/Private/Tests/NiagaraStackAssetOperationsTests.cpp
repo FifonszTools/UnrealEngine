@@ -947,6 +947,8 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 			FText Reason;
 			TestFalse(TEXT("The same id again is refused"), CanAddModule(*System, StackOf(GetEmitterHandle(), ENiagaraScriptUsage::ParticleUpdateScript, FGuid()), *Script, INDEX_NONE, Reason, FGuid(), Options.NodeId));
 			TestTrue(TEXT("Saying so"), Reason.ToString().Contains(TEXT("already used")));
+			TestFalse(TEXT("A name with a '.' is refused"), CanAddModule(*System, StackOf(GetEmitterHandle(), ENiagaraScriptUsage::ParticleUpdateScript, FGuid()), *Script, INDEX_NONE, Reason, FGuid(), FGuid(), TEXT("Re.created")));
+			TestTrue(TEXT("Saying why"), Reason.ToString().Contains(TEXT("'.'")));
 			TestNull(TEXT("And not added"), NodeOf(*System, AddModule(*System, StackOf(GetEmitterHandle(), ENiagaraScriptUsage::ParticleUpdateScript, FGuid()), *Script, INDEX_NONE, Options)));
 
 			FAddSetParametersModuleOptions SetOptions;
@@ -1357,6 +1359,33 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 			FSetParametersEntry UndeclaredEnum = MakeEntry(FNiagaraTypeDefinition(StaticEnum<ENiagaraExecutionState>()), "Emitter.SetParametersEnum");
 			UndeclaredEnum.Value = FNiagaraVariant(&Undeclared, sizeof(Undeclared));
 			TestRefused(TEXT("An enum value the enum does not declare"), GetEmitterHandle(), ENiagaraScriptUsage::ParticleUpdateScript, FGuid(), { UndeclaredEnum }, INDEX_NONE, TEXT("declares"));
+			FSetParametersEntry UnparsedText = MakeEntry(FNiagaraTypeDefinition::GetIDDef(), "Particles.SetParametersId");
+			UnparsedText.DefaultText = TEXT("not an id");
+			TestRefused(TEXT("Default text the type cannot parse"), GetEmitterHandle(), ENiagaraScriptUsage::ParticleUpdateScript, FGuid(), { UnparsedText }, INDEX_NONE, TEXT("pin default"));
+			FSetParametersEntry TextAndValue = MakeEntry(FNiagaraTypeDefinition::GetFloatDef(), "Particles.Mass");
+			TextAndValue.DefaultText = TEXT("0");
+			TextAndValue.Value = FNiagaraVariant(&One, sizeof(One));
+			TestRefused(TEXT("Default text with a value as well"), GetEmitterHandle(), ENiagaraScriptUsage::ParticleUpdateScript, FGuid(), { TextAndValue }, INDEX_NONE, TEXT("either one"));
+		});
+
+		It("Keeps default text as written", [this, MakeEntry]()
+		{
+			FSetParametersEntry Float = MakeEntry(FNiagaraTypeDefinition::GetFloatDef(), "Particles.SetParametersFloatText");
+			Float.DefaultText = TEXT("0");
+			FSetParametersEntry Id = MakeEntry(FNiagaraTypeDefinition::GetIDDef(), "Particles.SetParametersIdText");
+			Id.DefaultText = TEXT("0");
+			FSetParametersEntry Vector = MakeEntry(FNiagaraTypeDefinition::GetVec3Def(), "Particles.SetParametersVectorText");
+			Vector.DefaultText = TEXT("0.12345,1.0,2");
+			FSetParametersEntry Lifetime = MakeEntry(FNiagaraTypeDefinition::GetFloatDef(), "Particles.Lifetime");
+			Lifetime.DefaultText = FString();
+			UNiagaraNodeAssignment* Added = Cast<UNiagaraNodeAssignment>(NodeOf(*System, AddSetParametersModule(*System, StackOf(GetEmitterHandle(), ENiagaraScriptUsage::ParticleUpdateScript, FGuid()), { Float, Id, Vector, Lifetime }, INDEX_NONE)));
+			if (TestNotNull(TEXT("The module is added"), Added) && TestEqual(TEXT("With the four targets"), Added->NumTargets(), 4))
+			{
+				TestEqual(TEXT("The float's text"), Added->GetAssignmentDefaults()[0], FString(TEXT("0")));
+				TestEqual(TEXT("The ID's text"), Added->GetAssignmentDefaults()[1], FString(TEXT("0")));
+				TestEqual(TEXT("The vector's text, past the formatter's three decimals"), Added->GetAssignmentDefaults()[2], FString(TEXT("0.12345,1.0,2")));
+				TestEqual(TEXT("Empty text, not the attribute's default"), Added->GetAssignmentDefaults()[3], FString());
+			}
 		});
 
 		It("Takes a value for a static target", [this, MakeEntry]()
@@ -3223,6 +3252,69 @@ bool FNiagaraInputDynamicInputWriteTest::RunTest(const FString& Parameters)
 	return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputDynamicInputPositionTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.DynamicInput.PlacesPositionOnVectorInput", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputDynamicInputPositionTest::RunTest(const FString& Parameters)
+{
+	FFixture Fixture(*this, FNiagaraTypeDefinition::GetVec3Def());
+	UNiagaraScript* SimulationPosition = LoadObject<UNiagaraScript>(nullptr, TEXT("/Niagara/DynamicInputs/Helpers/SimulationPosition.SimulationPosition"));
+	if (!TestNotNull(TEXT("The script loads"), SimulationPosition) || !Fixture.Initialize())
+	{
+		return false;
+	}
+
+	const FNiagaraScriptCallInputHandle Input = FindInputOf(*Fixture.System, *Fixture.Function, Fixture.GetInput());
+	FText Reason;
+	TestTrue(FString::Printf(TEXT("A dynamic input returning a position fits a vector, as the graph connects them (%s)"), *Reason.ToString()), CanSetDynamicInputValue(*Fixture.System, Input, *SimulationPosition, Reason));
+	const FNiagaraDynamicInputHandle Placed = SetDynamicInputValue(*Fixture.System, Input, *SimulationPosition);
+	const TOptional<FNiagaraScriptCallInputValue> Read = GetInputValue(*Fixture.System, Input);
+	TestTrue(TEXT("The input's value names the placed call"), Placed.IsValid() && Read.IsSet() && Read->Mode == ENiagaraScriptCallInputValueMode::Dynamic && Read->DynamicInput == Placed);
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputDynamicInputIdentityTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.DynamicInput.NamesCallAndTakesNodeId", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputDynamicInputIdentityTest::RunTest(const FString& Parameters)
+{
+	FFixture Fixture(*this, FNiagaraTypeDefinition::GetFloatDef());
+	UNiagaraScript* Ranged = LoadUniformRangedFloat();
+	if (Ranged == nullptr)
+	{
+		AddError(TEXT("The script loads"));
+		return false;
+	}
+
+	if (!Fixture.Initialize())
+	{
+		return false;
+	}
+
+	const FNiagaraScriptCallInputHandle Input = FindInputOf(*Fixture.System, *Fixture.Function, Fixture.GetInput());
+	FSetDynamicInputOptions Options;
+	Options.CallName = TEXT("RandomSize");
+	Options.NodeId = FGuid::NewGuid();
+	const FNiagaraDynamicInputHandle Placed = SetDynamicInputValue(*Fixture.System, Input, *Ranged, Options);
+	const UNiagaraNodeFunctionCall* Node = NiagaraAssetOperationsTests::NodeOf(*Fixture.System, Placed);
+	if (!TestNotNull(TEXT("The call is placed"), Node))
+	{
+		return false;
+	}
+	TestEqual(TEXT("With the name asked for, which does not derive from the script's"), Node->GetFunctionName(), FString(TEXT("RandomSize")));
+	TestEqual(TEXT("And the node id"), Node->NodeGuid, Options.NodeId);
+	TestFalse(TEXT("Its inputs are listed under that id"), GetInputs(*Fixture.System, Placed).IsEmpty());
+
+	FText Reason;
+	TestFalse(TEXT("An id the graph has is refused"), CanSetDynamicInputValue(*Fixture.System, Input, *Ranged, Reason, FGuid(), Options.NodeId));
+	TestTrue(TEXT("Saying so"), Reason.ToString().Contains(TEXT("already used")));
+	const int32 QueueLength = GEditor->Trans->GetQueueLength();
+	TestFalse(TEXT("And not placed"), SetDynamicInputValue(*Fixture.System, Input, *Ranged, Options).IsValid());
+	TestEqual(TEXT("Recording nothing"), GEditor->Trans->GetQueueLength(), QueueLength);
+
+	TestFalse(TEXT("A name with a '.', which would split its inputs' namespace, is refused"), CanSetDynamicInputValue(*Fixture.System, Input, *Ranged, Reason, FGuid(), FGuid(), TEXT("Random.Size")));
+	Options.NodeId.Invalidate();
+	Options.CallName = TEXT("Random.Size");
+	TestFalse(TEXT("And not placed"), SetDynamicInputValue(*Fixture.System, Input, *Ranged, Options).IsValid());
+	return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputLinkWriteTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.Link.LinksListedParameterAsStackLists", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FNiagaraInputLinkWriteTest::RunTest(const FString& Parameters)
 {
@@ -3253,10 +3345,47 @@ bool FNiagaraInputLinkWriteTest::RunTest(const FString& Parameters)
 		}
 	}
 
-	TestFalse(TEXT("A parameter it cannot read is refused"), SetLinkedInputValue(*Fixture.System, Input, FNiagaraVariableBase(FNiagaraTypeDefinition::GetFloatDef(), TEXT("System.NothingWritesThis"))));
+	TestFalse(TEXT("A parameter of a type the input cannot take is refused"), SetLinkedInputValue(*Fixture.System, Input, FNiagaraVariableBase(FNiagaraTypeDefinition::GetVec3Def(), TEXT("System.SomeVector"))));
+	const FNiagaraVariableBase Unlisted(FNiagaraTypeDefinition::GetFloatDef(), TEXT("System.NothingWritesThis"));
+	TestTrue(TEXT("Linking a parameter it does not list, as a drop on the stack input does"), SetLinkedInputValue(*Fixture.System, Input, Unlisted));
+	const TOptional<FNiagaraScriptCallInputValue> ReadUnlisted = GetInputValue(*Fixture.System, Input);
+	TestTrue(TEXT("The input reads the unlisted parameter"), ReadUnlisted.IsSet() && ReadUnlisted->Mode == ENiagaraScriptCallInputValueMode::Linked && ReadUnlisted->LinkedParameter == Unlisted);
 	TestTrue(TEXT("Linking a listed parameter"), SetLinkedInputValue(*Fixture.System, Input, DeltaTime));
 	const TOptional<FNiagaraScriptCallInputValue> Read = GetInputValue(*Fixture.System, Input);
 	TestTrue(TEXT("The input reads it"), Read.IsSet() && Read->Mode == ENiagaraScriptCallInputValueMode::Linked && Read->LinkedParameter == DeltaTime);
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputLinkedUserParameterRemovedTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.Link.RemovedUserParameterLeavesItsValue", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputLinkedUserParameterRemovedTest::RunTest(const FString& Parameters)
+{
+	FFixture Fixture(*this, FNiagaraTypeDefinition::GetFloatDef());
+	if (!Fixture.Initialize())
+	{
+		return false;
+	}
+
+	const FNiagaraVariable UserParameter(FNiagaraTypeDefinition::GetFloatDef(), FName("User.InputSource"));
+	const float Value = 6.25f;
+	Fixture.System->GetExposedParameters().SetParameterValue(Value, UserParameter);
+	const FNiagaraScriptCallInputHandle Input = FindInputOf(*Fixture.System, *Fixture.Function, Fixture.GetInput());
+	const TOptional<FNiagaraScriptCallInputValue> Before = GetInputValue(*Fixture.System, Input);
+	TestTrue(TEXT("The input reads the User parameter"), Before.IsSet() && Before->Mode == ENiagaraScriptCallInputValueMode::Linked && Before->LinkedParameter == UserParameter);
+
+	const int32 QueueLength = GEditor->Trans->GetQueueLength();
+	TestTrue(TEXT("Remove succeeds"), RemoveUserParameter(*Fixture.System, UserParameter));
+	const TOptional<FNiagaraScriptCallInputValue> After = GetInputValue(*Fixture.System, Input);
+	const FNiagaraFloat* Local = After.IsSet() && After->Mode == ENiagaraScriptCallInputValueMode::Local ? After->LocalValue.GetPtr<FNiagaraFloat>() : nullptr;
+	if (TestNotNull(TEXT("The input holds a local value"), Local))
+	{
+		TestEqual(TEXT("It is the parameter's value"), Local->Value, Value);
+	}
+	TestEqual(TEXT("Remove is one undo step"), GEditor->Trans->GetQueueLength(), QueueLength + 1);
+
+	TestTrue(TEXT("Undo"), GEditor->UndoTransaction());
+	const TOptional<FNiagaraScriptCallInputValue> Restored = GetInputValue(*Fixture.System, Input);
+	TestTrue(TEXT("Undo restores the link"), Restored.IsSet() && Restored->Mode == ENiagaraScriptCallInputValueMode::Linked && Restored->LinkedParameter == UserParameter);
+	TestTrue(TEXT("Undo restores the parameter"), Fixture.System->GetExposedParameters().IndexOf(UserParameter) != INDEX_NONE);
 	return !HasAnyErrors();
 }
 

@@ -862,7 +862,9 @@ FNiagaraDynamicInputHandle UNiagaraEditApiStacks::SetDynamicInput(UNiagaraSystem
 		return RaiseError<FNiagaraDynamicInputHandle>(FString::Printf(TEXT("%s cannot take '%s' as its dynamic input:\n%s"), *DescribeInput(*Resolved.Module, Input), *Script->GetName(), *Reason.ToString()));
 	}
 
-	const FNiagaraDynamicInputHandle DynamicInput = UE::Niagara::AssetOperations::SetDynamicInputValue(*System, Input, *Script, Version.GetGuid(), bShouldTransact);
+	UE::Niagara::AssetOperations::FSetDynamicInputOptions Options;
+	Options.Version = Version.GetGuid();
+	const FNiagaraDynamicInputHandle DynamicInput = UE::Niagara::AssetOperations::SetDynamicInputValue(*System, Input, *Script, Options, bShouldTransact);
 	if (!DynamicInput.IsValid())
 	{
 		return RaiseError<FNiagaraDynamicInputHandle>(FString::Printf(TEXT("%s cannot take '%s' as its dynamic input."), *DescribeInput(*Resolved.Module, Input), *Script->GetName()));
@@ -910,7 +912,7 @@ void UNiagaraEditApiStacks::SetInputLink(UNiagaraSystem* System, const FNiagaraS
 
 	if (!UE::Niagara::AssetOperations::SetLinkedInputValue(*System, Input, NativeParameter, bShouldTransact))
 	{
-		return RaiseError<void>(FString::Printf(TEXT("%s cannot read %s: it is not one of the parameters get_linkable_parameters lists for the input."), *DescribeInput(*Resolved.Module, Input), *Parameter.ToDisplayString()));
+		return RaiseError<void>(FString::Printf(TEXT("%s cannot read %s: the input is a static switch or cannot take the parameter's type."), *DescribeInput(*Resolved.Module, Input), *Parameter.ToDisplayString()));
 	}
 
 	System->RequestCompile(false);

@@ -519,7 +519,8 @@ namespace FNiagaraEditorUtilities
 		void ReplaceUserParameterReferences(TSharedRef<FNiagaraSystemViewModel> SystemViewModel, FNiagaraVariable OldUserParameter, FNiagaraVariable NewUserParameter, const FNiagaraActionScopeConfig& Config, bool bShouldTransact = true);
 		/** Points one emitter's reads and bindings of OldUserParameter at NewUserParameter, leaving the parameter store and the rest of the system alone. */
 		void ReplaceUserParameterReferences(const FNiagaraEmitterHandle& EmitterHandle, const FNiagaraVariable& OldUserParameter, const FNiagaraVariable& NewUserParameter, bool bShouldTransact = true);
-		void DeleteUserParameterReferences(TSharedRef<FNiagaraSystemViewModel> SystemViewModel, FNiagaraVariable UserParameterToDelete, const FNiagaraActionScopeConfig& Config, bool bShouldTransact = true);
+		/** Clears bindings to UserParameterToDelete, resets renderer attribute bindings to it, and has stack inputs that read it take its current value. */
+		void DeleteUserParameterReferences(UNiagaraSystem& System, const FNiagaraVariable& UserParameterToDelete, bool bShouldTransact = true);
 	}
 
 	namespace Preview

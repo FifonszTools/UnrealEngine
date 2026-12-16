@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "NiagaraEditorUtilities.h"
+#include "AssetOperations/NiagaraStackAssetOperations.h"
 #include "AssetOperations/NiagaraSystemAssetOperations.h"
 #include "StructUtils/InstancedStruct.h"
 #include "StructUtils/SharedStruct.h"
@@ -428,6 +429,50 @@ namespace NiagaraEditorUtilitiesPrivate
 			}
 
 			ForEachEmitterRenderer(EmitterHandleViewModel, Visitor);
+		}
+	}
+
+	/** Has every input of ScriptCall and its dynamic inputs that reads UserParameter take the parameter's current value instead: a data interface input of the parameter's class a new one of that class, an object input its default. */
+	void ReplaceLinksWithCurrentValue(UNiagaraSystem& System, const FNiagaraScriptCallHandle& ScriptCall, const FNiagaraVariable& UserParameter, bool bShouldTransact)
+	{
+		using namespace UE::Niagara::AssetOperations;
+		for (const FNiagaraScriptCallInputHandle& Input : GetInputs(System, ScriptCall))
+		{
+			const TOptional<FNiagaraScriptCallInputValue> Value = GetInputValue(System, Input);
+			if (!Value.IsSet())
+			{
+				continue;
+			}
+			if (Value->Mode == ENiagaraScriptCallInputValueMode::Dynamic)
+			{
+				ReplaceLinksWithCurrentValue(System, Value->DynamicInput, UserParameter, bShouldTransact);
+				continue;
+			}
+			if (Value->Mode != ENiagaraScriptCallInputValueMode::Linked || FNiagaraVariable(Value->LinkedParameter) != UserParameter)
+			{
+				continue;
+			}
+			ResetInput(System, Input, bShouldTransact);
+			const FNiagaraTypeDefinition& InputType = Input.GetType();
+			if (InputType.IsDataInterface())
+			{
+				const UNiagaraDataInterface* CurrentUserDataInterface = System.GetExposedParameters().GetDataInterface(UserParameter);
+				if (CurrentUserDataInterface != nullptr && CurrentUserDataInterface->GetClass() == InputType.GetClass())
+				{
+					SetDataInterfaceInputValue(System, Input, *CurrentUserDataInterface->GetClass()->GetDefaultObject<UNiagaraDataInterface>(), bShouldTransact);
+				}
+			}
+			else if (!InputType.IsUObject())
+			{
+				const UScriptStruct* LocalValueStruct = InputType.GetScriptStruct();
+				const uint8* Memory = LocalValueStruct != nullptr ? System.GetExposedParameters().GetParameterData(UserParameter) : nullptr;
+				if (Memory != nullptr)
+				{
+					FInstancedStruct LocalValue(LocalValueStruct);
+					FMemory::Memcpy(LocalValue.GetMutableMemory(), Memory, LocalValueStruct->GetStructureSize());
+					SetLocalInputValue(System, Input, FConstStructView(LocalValue), bShouldTransact);
+				}
+			}
 		}
 	}
 
@@ -3062,77 +3107,110 @@ void FNiagaraEditorUtilities::UserParameters::ReplaceUserParameterReferences(con
 	});
 }
 
-void FNiagaraEditorUtilities::UserParameters::DeleteUserParameterReferences(TSharedRef<FNiagaraSystemViewModel> SystemViewModel, FNiagaraVariable UserParameterToDelete, const FNiagaraActionScopeConfig& Config, bool bShouldTransact)
+void FNiagaraEditorUtilities::UserParameters::DeleteUserParameterReferences(UNiagaraSystem& System, const FNiagaraVariable& UserParameterToDelete, bool bShouldTransact)
 {
 	using namespace FNiagaraEditorUtilities::UserParameters;
 	using namespace NiagaraEditorUtilitiesPrivate;
 
-	ForEachSystemBindingHost(
-		SystemViewModel,
-		Config,
-		[&UserParameterToDelete](UObject* Host)
-		{
-			FNiagaraParameterReferenceWalk::ForEachReference(
-				Host,
-				[&UserParameterToDelete](const FNiagaraParameterReference& Reference)
-				{
-					ReplaceDistributionBinding(Reference, UserParameterToDelete, NAME_None);
-				}
-			);
-		}
-	);
-
-	for(const FUserParameterBindingInfo& UserParameterBindingInfo : GetUserParameterBindingsForUserParameter(SystemViewModel, UserParameterToDelete, Config))
+	TArray<UObject*> BindingHosts;
+	UNiagaraScriptSource* SystemSource = System.GetSystemSpawnScript() != nullptr ? Cast<UNiagaraScriptSource>(System.GetSystemSpawnScript()->GetLatestSource()) : nullptr;
+	if (SystemSource != nullptr && SystemSource->NodeGraph != nullptr)
 	{
-		if(UserParameterBindingInfo.Owner)
+		TArray<UNiagaraNodeInput*> InputNodes;
+		SystemSource->NodeGraph->GetNodesOfClass<UNiagaraNodeInput>(InputNodes);
+		for (UNiagaraNodeInput* Input : InputNodes)
+		{
+			if (UNiagaraDataInterface* DataInterface = Input->GetDataInterface())
+			{
+				BindingHosts.Add(DataInterface);
+			}
+		}
+	}
+	for (const FNiagaraEmitterHandle& EmitterHandle : System.GetEmitterHandles())
+	{
+		ForEachEmitterBindingHost(EmitterHandle, [&BindingHosts](UObject* Host) { BindingHosts.Add(Host); });
+	}
+
+	for (UObject* Host : BindingHosts)
+	{
+		FNiagaraParameterReferenceWalk::ForEachReference(
+			Host,
+			[&UserParameterToDelete](const FNiagaraParameterReference& Reference)
+			{
+				ReplaceDistributionBinding(Reference, UserParameterToDelete, NAME_None);
+			}
+		);
+	}
+
+	TArray<FUserParameterBindingInfo> UserParameterBindings;
+	for (UObject* Host : BindingHosts)
+	{
+		FNiagaraParameterReferenceWalk::ForEachReference(
+			Host,
+			[&UserParameterBindings, &UserParameterToDelete](const FNiagaraParameterReference& Reference)
+			{
+				if (Reference.Kind != ENiagaraParameterBindingKind::UserParameterBinding)
+				{
+					return;
+				}
+				FNiagaraUserParameterBinding* ParameterBinding = static_cast<FNiagaraUserParameterBinding*>(Reference.Binding);
+				if (ParameterBinding->Parameter.IsValid() && ParameterBinding->Parameter == UserParameterToDelete && FNiagaraParameterHandle(ParameterBinding->Parameter.GetName()).IsUserHandle())
+				{
+					UserParameterBindings.Emplace(ParameterBinding, Reference.Owner);
+				}
+			}
+		);
+	}
+	for (const FUserParameterBindingInfo& UserParameterBindingInfo : UserParameterBindings)
+	{
+		if (UserParameterBindingInfo.Owner)
 		{
 			UserParameterBindingInfo.Owner->Modify();
 		}
 		UserParameterBindingInfo.Binding->Parameter = FNiagaraVariable(UserParameterBindingInfo.Binding->Parameter.GetType(), NAME_None);
 	}
 
-	for(const auto& AttributeBindingInfo : GetVariableAttributeBindingsForParameter(SystemViewModel, UserParameterToDelete, Config))
+	TArray<FVariableAttributeBindingInfo> AttributeBindings;
+	for (const FNiagaraEmitterHandle& EmitterHandle : System.GetEmitterHandles())
 	{
-		if(AttributeBindingInfo.Owner)
+		ForEachEmitterRenderer(EmitterHandle, [&AttributeBindings, &UserParameterToDelete](UNiagaraRendererProperties* Renderer, const FVersionedNiagaraEmitterBase& OwningEmitter)
+		{
+			for (TFieldIterator<FStructProperty> It(Renderer->GetClass()); It; ++It)
+			{
+				if ((*It)->Struct == StaticStruct<FNiagaraVariableAttributeBinding>())
+				{
+					FNiagaraVariableAttributeBinding* ParameterBinding = (*It)->ContainerPtrToValuePtr<FNiagaraVariableAttributeBinding>(Renderer);
+					if (ParameterBinding->GetName().IsEqual(UserParameterToDelete.GetName()))
+					{
+						FNiagaraVariableAttributeBinding* DefaultParameterBinding = (*It)->ContainerPtrToValuePtr<FNiagaraVariableAttributeBinding>(Renderer->GetClass()->GetDefaultObject());
+						AttributeBindings.Emplace(ParameterBinding, DefaultParameterBinding, Renderer->GetCurrentSourceMode(), Renderer, OwningEmitter);
+					}
+				}
+			}
+		});
+	}
+	for (const FVariableAttributeBindingInfo& AttributeBindingInfo : AttributeBindings)
+	{
+		if (AttributeBindingInfo.Owner)
 		{
 			AttributeBindingInfo.Owner->Modify();
 		}
-
-		if(AttributeBindingInfo.OwningEmitter.Emitter != nullptr)
+		if (AttributeBindingInfo.OwningEmitter.Emitter != nullptr)
 		{
 			AttributeBindingInfo.Binding->ResetToDefault(*AttributeBindingInfo.DefaultBinding, AttributeBindingInfo.OwningEmitter, AttributeBindingInfo.SourceDataMode);
 		}
 	}
 
-	for(UNiagaraStackFunctionInput* LinkedStackFunctionInput : GetStackFunctionInputsWithLinkedParameter(SystemViewModel, UserParameterToDelete, Config))
+	TArray<FNiagaraStackHandle> Stacks = UE::Niagara::AssetOperations::GetSystemStacks(System);
+	for (const FNiagaraEmitterHandle& EmitterHandle : System.GetEmitterHandles())
 	{
-		if(LinkedStackFunctionInput->GetValueMode() == UNiagaraStackFunctionInput::EValueMode::Linked && LinkedStackFunctionInput->GetLinkedParameterValue() == UserParameterToDelete)
+		Stacks.Append(UE::Niagara::AssetOperations::GetEmitterStacks(System, EmitterHandle));
+	}
+	for (const FNiagaraStackHandle& Stack : Stacks)
+	{
+		for (const FNiagaraModuleHandle& Module : UE::Niagara::AssetOperations::GetModules(System, Stack))
 		{
-			LinkedStackFunctionInput->Reset(bShouldTransact);
-				
-			if(LinkedStackFunctionInput->GetInputType().IsDataInterface())
-			{
-				UNiagaraDataInterface* CurrentUserDataInterface = SystemViewModel->GetSystem().GetExposedParameters().GetDataInterface(UserParameterToDelete);
-				if(CurrentUserDataInterface->GetClass() == LinkedStackFunctionInput->GetInputType().GetClass())
-				{
-					LinkedStackFunctionInput->SetDataInterfaceValue(CurrentUserDataInterface->GetClass(), bShouldTransact);
-				}
-			}
-			else if (LinkedStackFunctionInput->GetInputType().IsUObject() == false)
-			{
-				const UScriptStruct* LocalValueStruct = LinkedStackFunctionInput->GetInputType().GetScriptStruct();
-				if (LocalValueStruct != nullptr)
-				{
-					FInstancedStruct LocalValue(LocalValueStruct);
-						
-					const uint8* Memory = SystemViewModel->GetSystem().GetExposedParameters().GetParameterData(UserParameterToDelete);
-					if(Memory)
-					{
-						FMemory::Memcpy(LocalValue.GetMutableMemory(), Memory, LocalValueStruct->GetStructureSize());
-						LinkedStackFunctionInput->SetLocalValue(LocalValue, bShouldTransact);
-					}
-				}
-			}
+			ReplaceLinksWithCurrentValue(System, Module, UserParameterToDelete, bShouldTransact);
 		}
 	}
 }

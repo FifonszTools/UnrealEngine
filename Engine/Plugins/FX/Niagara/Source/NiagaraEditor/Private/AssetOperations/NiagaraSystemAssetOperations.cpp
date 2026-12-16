@@ -38,6 +38,21 @@ namespace UE::Niagara::AssetOperations
 {
 namespace Private
 {
+	/** The User parameter System stores for UserParameter, named with or without its User namespace; matched exactly, not through the store's redirects. */
+	TOptional<FNiagaraVariable> FindStoredUserParameter(const UNiagaraSystem& System, const FNiagaraVariableBase& UserParameter)
+	{
+		FNiagaraVariableBase UserVariable = UserParameter;
+		FNiagaraUserRedirectionParameterStore::MakeUserVariable(UserVariable);
+		for (const FNiagaraVariableWithOffset& Stored : System.GetExposedParameters().ReadParameterVariables())
+		{
+			if (static_cast<const FNiagaraVariableBase&>(Stored) == UserVariable)
+			{
+				return FNiagaraVariable(Stored);
+			}
+		}
+		return TOptional<FNiagaraVariable>();
+	}
+
 	/** Without a template the emitter has no modules at all, and without a renderer it draws nothing. */
 	void SetupStatelessEmitter(UNiagaraStatelessEmitter& StatelessEmitter, FName EmitterName, bool bWithDefaults)
 	{
@@ -656,6 +671,37 @@ bool SetUserParameterDefaultValue(UNiagaraSystem& System, const FNiagaraVariable
 		Destination->Modify();
 	}
 	return Store.SetParameterValue(UserParameter, DefaultValue);
+}
+
+bool CanRemoveUserParameter(const UNiagaraSystem& System, const FNiagaraVariableBase& UserParameter, FText& OutReason)
+{
+	if (!Private::FindStoredUserParameter(System, UserParameter).IsSet())
+	{
+		OutReason = FText::Format(LOCTEXT("NoSuchUserParameter", "{0} is not a User parameter of the system."), FText::FromName(UserParameter.GetName()));
+		return false;
+	}
+	return true;
+}
+
+bool RemoveUserParameter(UNiagaraSystem& System, const FNiagaraVariableBase& UserParameter, FText* OutReason, bool bShouldTransact)
+{
+	FText Reason;
+	if (!CanRemoveUserParameter(System, UserParameter, Reason))
+	{
+		if (OutReason != nullptr)
+		{
+			*OutReason = Reason;
+		}
+		return false;
+	}
+	// A copy: UserParameter can be an entry of the store, which the removal invalidates.
+	const FNiagaraVariable Stored = Private::FindStoredUserParameter(System, UserParameter).GetValue();
+	const FScopedTransaction Transaction(LOCTEXT("DeleteParameter", "Delete parameter"), bShouldTransact);
+	System.Modify();
+	FNiagaraEditorUtilities::UserParameters::DeleteUserParameterReferences(System, Stored, false);
+	System.GetExposedParameters().RemoveParameter(Stored);
+	System.HandleVariableRemoved(Stored, true);
+	return true;
 }
 
 } // namespace UE::Niagara::AssetOperations

@@ -1952,7 +1952,9 @@ void UNiagaraStackFunctionInput::GetAvailableDynamicInputs(TArray<UNiagaraScript
 void UNiagaraStackFunctionInput::SetDynamicInput(UNiagaraScript* DynamicInput, FString SuggestedName, const FGuid& InScriptVersion)
 {
 	FScopedTransaction ScopedTransaction(MakeTransactionText(LOCTEXT("SetDynamicInput", "Make dynamic input")));
-	const UNiagaraNodeFunctionCall* FunctionCallNode = DynamicInput != nullptr ? UE::Niagara::AssetOperations::Private::SetDynamicInputValue(*OwningFunctionCallNode, InputHandle.GetVariable(), *DynamicInput, InScriptVersion, SuggestedName, false, &GetSystemViewModel()->GetSystem()) : nullptr;
+	UE::Niagara::AssetOperations::FSetDynamicInputOptions Options;
+	Options.Version = InScriptVersion;
+	const UNiagaraNodeFunctionCall* FunctionCallNode = DynamicInput != nullptr ? UE::Niagara::AssetOperations::Private::SetDynamicInputValue(*OwningFunctionCallNode, InputHandle.GetVariable(), *DynamicInput, Options, SuggestedName, false, &GetSystemViewModel()->GetSystem()) : nullptr;
 	if (!ensureMsgf(FunctionCallNode != nullptr, TEXT("Could not set a dynamic input on input %s."), *InputParameterHandle.GetParameterHandleString().ToString()))
 	{
 		return;
@@ -3179,8 +3181,9 @@ void UNiagaraStackFunctionInput::OnInputValueChanged(UNiagaraSystem& OwningSyste
 			}
 
 			GetSystemViewModel()->GetPlaceholderDataInterfaceManager()->ForgetSyncedOverride(*PlaceholderDataInterfaceHandle);
-			RefreshValues();
 		}
+		// A write that edits no graph, such as a rapid iteration value, would otherwise leave the shown value stale.
+		RefreshValues();
 	}
 }
 

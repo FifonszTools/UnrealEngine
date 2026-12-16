@@ -1616,15 +1616,10 @@ bool FNiagaraSystemViewModel::DeleteParameter(const FNiagaraVariableBase Paramet
 
 	System->Modify();
 
-	// Delete the parameter if it's in the parameter store for user parameters.
-	if (System->GetExposedParameters().IndexOf(Parameter) != INDEX_NONE)
+	const bool bUserParameter = System->GetExposedParameters().IndexOf(Parameter) != INDEX_NONE;
+	if (bUserParameter)
 	{
-		FNiagaraEditorUtilities::FNiagaraActionScopeConfig Config;
-		Config.bIncludeSystem = true;
-		Config.bIncludeEmitters = true;
-		FNiagaraEditorUtilities::UserParameters::DeleteUserParameterReferences(AsShared(), Parameter, Config, false);
-		
-		System->GetExposedParameters().RemoveParameter(Parameter);
+		UE::Niagara::AssetOperations::RemoveUserParameter(*System, Parameter, nullptr, false);
 	}
 	else
 	{
@@ -1697,7 +1692,7 @@ bool FNiagaraSystemViewModel::DeleteParameter(const FNiagaraVariableBase Paramet
 			}
 		}
 	}
-	else
+	else if (!bUserParameter)
 	{
 		System->HandleVariableRemoved(Parameter, true);
 	}

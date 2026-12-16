@@ -14,6 +14,8 @@
 #include "NiagaraVariant.h"
 #include "UObject/NameTypes.h"
 
+#define UE_API NIAGARAEDITOR_API
+
 class FText;
 class UObject;
 class UNiagaraDataInterface;
@@ -87,7 +89,7 @@ namespace UE::Niagara::AssetOperations
 	bool CanMoveAndDeleteModule(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, FVersionedNiagaraEmitter BaseEmitter);
 
 	/** Changes nothing for a module System does not have. */
-	void SetModuleEnabled(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, bool bEnabled, bool bShouldTransact = true);
+	UE_API void SetModuleEnabled(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, bool bEnabled, bool bShouldTransact = true);
 
 	/**
 	 * Removes a module from the script that runs it. Removing a Set Parameters module also clears what read its targets downstream, as
@@ -148,16 +150,16 @@ namespace UE::Niagara::AssetOperations
 	/**
 	 * Whether AddModule would add ModuleScript to the stack at Index, and if not, why: the script must be a module asset, one of the system's
 	 * scratch pads or one of the target emitter's, its Version must exist and support the stack's usage, and Index must be in [0, the stack's
-	 * module count] or INDEX_NONE, and a valid NodeId must not be one the stack's graph already has.
+	 * module count] or INDEX_NONE, a valid NodeId must not be one the stack's graph already has, and a CallName must have no '.'.
 	 */
-	bool CanAddModule(UNiagaraSystem& System, const FNiagaraStackHandle& Stack, const UNiagaraScript& ModuleScript, int32 Index, FText& OutReason, const FGuid& Version = FGuid(), const FGuid& NodeId = FGuid());
+	UE_API bool CanAddModule(UNiagaraSystem& System, const FNiagaraStackHandle& Stack, const UNiagaraScript& ModuleScript, int32 Index, FText& OutReason, const FGuid& Version = FGuid(), const FGuid& NodeId = FGuid(), const FString& CallName = FString());
 
 	/**
 	 * Adds a call to ModuleScript to the stack at Index in module order, INDEX_NONE appending, and unless told not to, has the system recompile. Broadcasts
 	 * OnModuleAdded. Invalid, with nothing changed, when CanAddModule refuses it. The module's inputs are given their script defaults before
 	 * the graph is laid out, the compile requested and OnModuleAdded broadcast.
 	 */
-	FNiagaraModuleHandle AddModule(UNiagaraSystem& System, const FNiagaraStackHandle& Stack, UNiagaraScript& ModuleScript, int32 Index, const FAddModuleOptions& Options = FAddModuleOptions(), bool bShouldTransact = true);
+	UE_API FNiagaraModuleHandle AddModule(UNiagaraSystem& System, const FNiagaraStackHandle& Stack, UNiagaraScript& ModuleScript, int32 Index, const FAddModuleOptions& Options = FAddModuleOptions(), bool bShouldTransact = true);
 
 	/** One parameter a Set Parameters module writes, and the value it writes to it. */
 	struct FSetParametersEntry
@@ -170,6 +172,9 @@ namespace UE::Niagara::AssetOperations
 		 * stack's add menu gives the target. Object values are not supported.
 		 */
 		FNiagaraVariant Value;
+
+		/** The pin default the module holds for the target, kept as written, empty included; a non-empty one must parse as the target's type, and Value must then be unset. */
+		TOptional<FString> DefaultText;
 	};
 
 	/** How AddSetParametersModule places a module, beyond its stack, entries and index. */
@@ -188,15 +193,15 @@ namespace UE::Niagara::AssetOperations
 	/**
 	 * Whether AddSetParametersModule would add a module writing Entries to the stack at Index, and if not, why: each target needs a namespaced
 	 * name no other entry has and a concrete type, a value must be of its target's type and one the module can hold, and Index must be in
-	 * [0, the stack's module count] or INDEX_NONE. No entries is allowed, as the add menu makes an empty module to fill in. A valid NodeId must not be one the stack's graph already has.
+	 * [0, the stack's module count] or INDEX_NONE. No entries is allowed, as the add menu makes an empty module to fill in. A valid NodeId must not be one the stack's graph already has, and a CallName must have no '.'.
 	 */
-	bool CanAddSetParametersModule(UNiagaraSystem& System, const FNiagaraStackHandle& Stack, TConstArrayView<FSetParametersEntry> Entries, int32 Index, FText& OutReason, const FGuid& NodeId = FGuid());
+	UE_API bool CanAddSetParametersModule(UNiagaraSystem& System, const FNiagaraStackHandle& Stack, TConstArrayView<FSetParametersEntry> Entries, int32 Index, FText& OutReason, const FGuid& NodeId = FGuid(), const FString& CallName = FString());
 
 	/**
 	 * Adds a Set Parameters module writing Entries to the stack at Index in module order, INDEX_NONE appending, and unless told not to, has the
 	 * system recompile. Broadcasts OnModuleAdded. Invalid, with nothing changed, when CanAddSetParametersModule refuses it.
 	 */
-	FNiagaraModuleHandle AddSetParametersModule(UNiagaraSystem& System, const FNiagaraStackHandle& Stack, TConstArrayView<FSetParametersEntry> Entries, int32 Index, const FAddSetParametersModuleOptions& Options = FAddSetParametersModuleOptions(), bool bShouldTransact = true);
+	UE_API FNiagaraModuleHandle AddSetParametersModule(UNiagaraSystem& System, const FNiagaraStackHandle& Stack, TConstArrayView<FSetParametersEntry> Entries, int32 Index, const FAddSetParametersModuleOptions& Options = FAddSetParametersModuleOptions(), bool bShouldTransact = true);
 
 	/** How AddSetParametersEntry adds an entry, beyond its module and entry. */
 	struct FAddSetParametersEntryOptions
@@ -228,14 +233,14 @@ namespace UE::Niagara::AssetOperations
 	 * value while culled. Empty when System does not have the call. Every operation below looks its input's call up in System the same way, and
 	 * refuses, with nothing changed, an input whose call System does not have.
 	 */
-	TArray<FNiagaraScriptCallInputHandle> GetInputs(UNiagaraSystem& System, const FNiagaraScriptCallHandle& ScriptCall);
+	UE_API TArray<FNiagaraScriptCallInputHandle> GetInputs(UNiagaraSystem& System, const FNiagaraScriptCallHandle& ScriptCall);
 
 	/**
 	 * The metadata of an input of a script call. An input of a Set Parameters module has none of its own, so it takes the engine constant's
 	 * or that of the parameter definition its system subscribes to, or its emitter when the emitter is edited as an asset. Any other input takes
 	 * it from the called script. Unset when there is none.
 	 */
-	TOptional<FNiagaraVariableMetaData> GetInputMetaData(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input);
+	UE_API TOptional<FNiagaraVariableMetaData> GetInputMetaData(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input);
 
 	/**
 	 * The value an input has now: what the stack sets on it, else its rapid iteration parameter, else the default its called script declares.
@@ -265,41 +270,55 @@ namespace UE::Niagara::AssetOperations
 	 * controlled. False, with nothing changed, when the called script no longer declares the input, when Value is not of the input type's struct,
 	 * or when the input cannot hold a local value.
 	 */
-	bool SetLocalInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, FConstStructView Value, bool bShouldTransact = true);
+	UE_API bool SetLocalInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, FConstStructView Value, bool bShouldTransact = true);
 
 	/**
 	 * Assigns Object, or none when null, to an input of an object type. The owning system's compiled scripts take it at once; compilation is
 	 * caller controlled. False, with nothing changed, when the called script no longer declares the input, when the type is a data interface or
 	 * not an object type, or when Object is not of the input's class.
 	 */
-	bool SetObjectInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, UObject* Object, bool bShouldTransact = true);
+	UE_API bool SetObjectInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, UObject* Object, bool bShouldTransact = true);
 
 	/**
 	 * Makes a copy of Source the data interface of an input, replacing its current source. An override data interface of Source's class is kept
 	 * and copied into, so whatever holds it stays valid. The owning system's compiled scripts take the change at once; compilation is caller
 	 * controlled. False, with nothing changed, when the called script no longer declares the input and when Source is not of the input's class.
 	 */
-	bool SetDataInterfaceInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const UNiagaraDataInterface& Source, bool bShouldTransact = true);
+	UE_API bool SetDataInterfaceInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const UNiagaraDataInterface& Source, bool bShouldTransact = true);
 
 	/**
 	 * Makes the HLSL Expression the value of an input, replacing its current source. The text is not checked: the next compile reports its errors.
 	 * Compilation is caller controlled. False, with nothing changed, when the called script no longer declares the input, and for a static switch,
 	 * data interface or object input.
 	 */
-	bool SetExpressionInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const FString& Expression, bool bShouldTransact = true);
+	UE_API bool SetExpressionInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const FString& Expression, bool bShouldTransact = true);
 
 	/**
-	 * Whether SetDynamicInputValue would have Script supply the input, and if not, why: Script must be a dynamic input asset, or a scratch pad of the
-	 * system or of the input's emitter, its Version must exist, the value it returns must be assignable to the input, and the input must not be a
-	 * static switch.
+	 * Whether SetDynamicInputValue would have Script supply the input, and if not, why: Script must be a dynamic input or function asset, or a
+	 * scratch pad of the system or of the input's emitter, its Version must exist, the value it returns must be assignable to the input (a position
+	 * and a vector either way, as the graph connects them), the input must not be a static switch, a valid NodeId must not be one the input's graph
+	 * already has, and a CallName must have no '.'.
 	 */
-	bool CanSetDynamicInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const UNiagaraScript& Script, FText& OutReason, const FGuid& Version = FGuid());
+	UE_API bool CanSetDynamicInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const UNiagaraScript& Script, FText& OutReason, const FGuid& Version = FGuid(), const FGuid& NodeId = FGuid(), const FString& CallName = FString());
+
+	/** How SetDynamicInputValue places its call, beyond the input and script. */
+	struct FSetDynamicInputOptions
+	{
+		/** The script version to call; invalid selects the exposed version. */
+		FGuid Version;
+
+		/** The call's name; empty derives it from the script's. Made unique among the graph's calls. */
+		FString CallName;
+
+		/** The call node's id, set before its inputs are; invalid gives it a new one. Must not be one the input's graph already has. */
+		FGuid NodeId;
+	};
 
 	/**
-	 * Has a new call to Script supply an input, replacing its current source, and gives the new call's inputs their script defaults. An invalid
-	 * Version selects the exposed version. Compilation is caller controlled. Invalid, with nothing changed, when CanSetDynamicInputValue refuses it.
+	 * Has a new call to Script supply an input, replacing its current source, and gives the new call's inputs their script defaults. Compilation
+	 * is caller controlled. Invalid, with nothing changed, when CanSetDynamicInputValue refuses it.
 	 */
-	FNiagaraDynamicInputHandle SetDynamicInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, UNiagaraScript& Script, const FGuid& Version = FGuid(), bool bShouldTransact = true);
+	UE_API FNiagaraDynamicInputHandle SetDynamicInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, UNiagaraScript& Script, const FSetDynamicInputOptions& Options = FSetDynamicInputOptions(), bool bShouldTransact = true);
 
 	/**
 	 * The parameters an input can read, each of a type assignable to the input's: engine constants, the system's user parameters, what the stacks
@@ -310,10 +329,11 @@ namespace UE::Niagara::AssetOperations
 
 	/**
 	 * Has an input read Parameter, replacing its current source. Linking it to the parameter its called script reads by default removes the
-	 * override instead. Compilation is caller controlled. False, with nothing changed, when Parameter is neither among GetLinkableParameters nor
-	 * that default.
+	 * override instead. Like a parameter dropped on the stack input, Parameter need not be among GetLinkableParameters. Compilation is caller
+	 * controlled. False, with nothing changed, for a static switch and when Parameter's type is not assignable to the input's; a position and a
+	 * vector link either way, as the graph connects them.
 	 */
-	bool SetLinkedInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const FNiagaraVariableBase& Parameter, bool bShouldTransact = true);
+	UE_API bool SetLinkedInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const FNiagaraVariableBase& Parameter, bool bShouldTransact = true);
 
 	/** Whether an input differs from the default its called script declares, so ResetInput would change it. Changes nothing. */
 	bool CanResetInput(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input);
@@ -324,7 +344,7 @@ namespace UE::Niagara::AssetOperations
 	 * emitter's value. An object default reaches the owning system's compiled scripts at once; compilation is caller controlled. False, with
 	 * nothing changed, when CanResetInput is false.
 	 */
-	bool ResetInput(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, bool bShouldTransact = true);
+	UE_API bool ResetInput(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, bool bShouldTransact = true);
 
 	/**
 	 * Whether ResetInputToBase would change an input of a module in an inherited emitter: the module is in a stack the parent's merges into, and
@@ -339,3 +359,5 @@ namespace UE::Niagara::AssetOperations
 	 */
 	bool ResetInputToBase(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, bool bShouldTransact = true);
 }
+
+#undef UE_API

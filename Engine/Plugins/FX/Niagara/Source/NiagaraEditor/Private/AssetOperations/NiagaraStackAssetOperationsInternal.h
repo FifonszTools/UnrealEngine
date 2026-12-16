@@ -57,10 +57,11 @@ namespace UE::Niagara::AssetOperations::Private
 	bool SetExpressionInputValue(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, const FString& Expression, bool bShouldTransact, UNiagaraSystem* HandleSystem);
 
 	/**
-	 * Places the call without the checks CanSetDynamicInputValue makes, for a caller that offered Script itself. SuggestedName names the call, made
-	 * unique among the graph's calls; empty derives it from the script's. Null, with nothing changed, for a static switch.
+	 * Places the call without the checks CanSetDynamicInputValue makes, for a caller that offered Script itself. SuggestedName is kept, as the
+	 * stack's paste keeps it, only when it derives from the script's name; Options.CallName names the call whatever it is. Null, with nothing
+	 * changed, for a static switch.
 	 */
-	UNiagaraNodeFunctionCall* SetDynamicInputValue(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, UNiagaraScript& Script, const FGuid& Version, const FString& SuggestedName, bool bShouldTransact, UNiagaraSystem* HandleSystem);
+	UNiagaraNodeFunctionCall* SetDynamicInputValue(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, UNiagaraScript& Script, const FSetDynamicInputOptions& Options, const FString& SuggestedName, bool bShouldTransact, UNiagaraSystem* HandleSystem);
 
 	/**
 	 * Links Input to Parameter whether or not GetLinkableParameters lists it, for a caller that is about to make the parameter. The link is resolved

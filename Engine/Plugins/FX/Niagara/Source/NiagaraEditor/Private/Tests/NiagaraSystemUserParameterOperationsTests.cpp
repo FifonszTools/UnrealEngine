@@ -475,6 +475,75 @@ void FNiagaraSystemUserParameterOperationsSpec::Define()
 		UNiagaraExternalEditUtilities::AddUserVariable(System.Get(), FloatVariable, UpdateContext);
 		TestTrue(TEXT("The same name and type updates the default"), UpdateContext.Errors.IsEmpty() && System->GetExposedParameters().GetParameterValue<float>(FNiagaraVariable(FloatVariable.Type, FloatVariable.Name)) == NewValue);
 	});
+
+	It("Remove deletes a parameter in one undo step that undo restores with its value", [this]()
+	{
+		const float Value = 3.5f;
+		AddUserParameter(*System, Parameter, false);
+		SetUserParameterDefaultValue(*System, Parameter, FNiagaraVariant(&Value, sizeof(Value)), false);
+		TestTrue(TEXT("Remove succeeds"), RemoveUserParameter(*System, Parameter));
+		TestEqual(TEXT("The parameter is gone"), System->GetExposedParameters().IndexOf(Parameter), INDEX_NONE);
+		TestEqual(TEXT("Remove records one transaction"), Transactions->GetQueueLength(), 1);
+		TestTrue(TEXT("Undo succeeds"), GEditor->UndoTransaction());
+		TestEqual(TEXT("Undo restores the parameter's value"), System->GetExposedParameters().GetParameterValue<float>(Parameter), Value);
+		TestTrue(TEXT("Redo succeeds"), GEditor->RedoTransaction());
+		TestEqual(TEXT("Redo removes it again"), System->GetExposedParameters().IndexOf(Parameter), INDEX_NONE);
+	});
+
+	It("Remove refuses a parameter the system does not have, with a reason, recording and notifying nothing", [this]()
+	{
+		StoreChangedHandle = System->GetExposedParameters().AddOnChangedHandler(
+			FNiagaraParameterStore::FOnChanged::FDelegate::CreateLambda([this]() { ++StoreChanges; }));
+		FText Reason;
+		TestFalse(TEXT("CanRemoveUserParameter refuses"), CanRemoveUserParameter(*System, Parameter, Reason));
+		TestFalse(TEXT("The refusal has a reason"), Reason.IsEmpty());
+		FText OutReason;
+		TestFalse(TEXT("RemoveUserParameter refuses"), RemoveUserParameter(*System, Parameter, &OutReason));
+		TestFalse(TEXT("Remove gives the reason"), OutReason.IsEmpty());
+		TestEqual(TEXT("Nothing is recorded"), Transactions->GetQueueLength(), 0);
+		TestEqual(TEXT("The store hears nothing"), StoreChanges, 0);
+	});
+
+	It("Remove with bShouldTransact false joins an outer transaction", [this]()
+	{
+		AddUserParameter(*System, Parameter);
+		const int32 QueueLength = Transactions->GetQueueLength();
+		{
+			const FScopedTransaction Outer(NSLOCTEXT("NiagaraSystemUserParameterOperationsTests", "OuterRemove", "Remove parameter"));
+			TestTrue(TEXT("Remove succeeds"), RemoveUserParameter(*System, Parameter, nullptr, false));
+		}
+		TestEqual(TEXT("The outer scope is the one undo step"), Transactions->GetQueueLength(), QueueLength + 1);
+		TestEqual(TEXT("The parameter is removed"), System->GetExposedParameters().IndexOf(Parameter), INDEX_NONE);
+		TestTrue(TEXT("Undo succeeds"), GEditor->UndoTransaction());
+		TestNotEqual(TEXT("Undo restores the parameter"), System->GetExposedParameters().IndexOf(Parameter), int32(INDEX_NONE));
+	});
+
+	It("Remove takes the parameter's name without its User namespace and removes the stored one", [this]()
+	{
+		AddUserParameter(*System, Parameter);
+		const FNiagaraVariableBase ShortName(Parameter.GetType(), FName("Amount"));
+		FText Reason;
+		TestTrue(TEXT("Can remove by the short name"), CanRemoveUserParameter(*System, ShortName, Reason));
+		TestTrue(TEXT("Remove succeeds"), RemoveUserParameter(*System, ShortName));
+		TestEqual(TEXT("The stored parameter is removed"), System->GetExposedParameters().IndexOf(Parameter), INDEX_NONE);
+	});
+
+	It("The editor's delete removes a User parameter as the operation does", [this]()
+	{
+		AddUserParameter(*System, Parameter, false);
+		FNiagaraSystemViewModelOptions Options;
+		Options.bCanAutoCompile = false;
+		Options.bCanSimulate = false;
+		Options.MessageLogGuid = FGuid::NewGuid();
+		Model = MakeShared<FNiagaraSystemViewModel>();
+		Model->Initialize(*System, Options);
+		Transactions->Reset(NSLOCTEXT("NiagaraSystemUserParameterOperationsTests", "ModelSetup", "Model setup"));
+		TestTrue(TEXT("The editor's delete succeeds"), Model->DeleteParameter(Parameter));
+		TestEqual(TEXT("The parameter is gone"), System->GetExposedParameters().IndexOf(Parameter), INDEX_NONE);
+		TestEqual(TEXT("It is one undo step"), Transactions->GetQueueLength(), 1);
+		TestTrue(TEXT("Undo succeeds"), GEditor->UndoTransaction());
+		TestTrue(TEXT("Undo restores the parameter"), System->GetExposedParameters().IndexOf(Parameter) != INDEX_NONE);
+	});
 }
 
 #endif

@@ -139,6 +139,15 @@ namespace UE::Niagara::AssetOperations
 
 	/** Rejects missing parameters and incompatible payloads before mutation. Positions accept FVector or FNiagaraPosition bytes without coordinate rebasing. */
 	bool SetUserParameterDefaultValue(UNiagaraSystem& System, const FNiagaraVariableBase& UserParameter, const FNiagaraVariant& DefaultValue, bool bShouldTransact = true);
+
+	/** Whether RemoveUserParameter would remove UserParameter: one of System's User parameters, named with or without its User namespace. */
+	bool CanRemoveUserParameter(const UNiagaraSystem& System, const FNiagaraVariableBase& UserParameter, FText& OutReason);
+
+	/**
+	 * Removes a User parameter as the parameter panel deletes it: bindings to it are cleared, renderer attribute bindings to it reset, and stack
+	 * inputs that read it take its current value. Compilation is caller controlled. False, with nothing changed and OutReason saying why, when refused.
+	 */
+	bool RemoveUserParameter(UNiagaraSystem& System, const FNiagaraVariableBase& UserParameter, FText* OutReason = nullptr, bool bShouldTransact = true);
 }
 
 #undef UE_API
