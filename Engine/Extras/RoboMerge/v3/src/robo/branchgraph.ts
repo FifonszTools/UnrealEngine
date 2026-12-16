@@ -410,6 +410,17 @@ if (botname === '__TEST__') {
 		return this.branchesWithCommonStreams.get(branch) || null
 	}
 
+	/** The bot's other nodes with the same root path: each sees every change submitted to this one */
+	getBranchesSeeingChangesTo(branch: Branch) {
+		const rootPath = branch.rootPath.toLowerCase()
+		return this.branches.filter(other => other !== branch && other.rootPath.toLowerCase() === rootPath)
+	}
+
+	/** Of those, the ones that act on the commands in a change submitted to this one */
+	getBranchesActingOnChangesTo(branch: Branch) {
+		return this.getBranchesSeeingChangesTo(branch).filter(other => other.isDefaultBot || !branch.isDefaultBot)
+	}
+
 	resolveBranch(candidate: string) {
 		candidate = candidate.trim()
 		if (!candidate.startsWith('//')) {
@@ -516,17 +527,25 @@ if (botname === '__TEST__') {
 		const reachable = new Set(directFlow)
 
 		// expand reach list
-		for (const target of directFlow) {
-			const targetBranch = this.getBranch(target)!
-			if (visited.has(targetBranch)) {
-				continue
+		const expand = (next: Branch) => {
+			if (visited.has(next)) {
+				return
 			}
-			visited.add(targetBranch)
+			visited.add(next)
 
 			// what is reachable from here
-			const reach = this._computeReachableFrom(visited, flowKey, targetBranch)
-			for (const upperName of reach) {
+			for (const upperName of this._computeReachableFrom(visited, flowKey, next)) {
 				reachable.add(upperName)
+			}
+		}
+		for (const target of directFlow) {
+			expand(this.getBranch(target)!)
+		}
+
+		// a change here also flows on automatically from the other nodes that see it
+		if (flowKey === 'forceFlowTo') {
+			for (const other of this.getBranchesSeeingChangesTo(branch)) {
+				expand(other)
 			}
 		}
 
