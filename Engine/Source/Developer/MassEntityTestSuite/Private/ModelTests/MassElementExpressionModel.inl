@@ -2827,26 +2827,33 @@ private:
 		}
 	}
 
-	/** Builds the formula with the C++ operator each node names. */
-	FMassExpressionBuilder Build(const FFormula& Formula, const int32 NodeIndex) const
+	/**
+	 * Builds one node with the C++ operator it names.
+	 * An operand in the collector form is taken off the stack, the right one first.
+	 * @param InOutBuilt The collectors built so far, the most recently built last. The collector of the node replaces its collector operands.
+	 */
+	void BuildNode(const FFormula& Formula, const FNode& Node, TArray<FMassExpressionBuilder>& InOutBuilt) const
 	{
-		const FNode& Node = Formula.Nodes[NodeIndex];
 		if (Node.Kind == ENodeKind::Empty)
 		{
-			return FMassExpressionBuilder();
+			InOutBuilt.Add(FMassExpressionBuilder());
+			return;
 		}
 		if (Node.Kind == ENodeKind::Leaf)
 		{
-			return VisitElement(Node, [](auto Element) { return FMassExpressionBuilder(MoveTemp(Element)); });
+			InOutBuilt.Add(VisitElement(Node, [](auto Element) { return FMassExpressionBuilder(MoveTemp(Element)); }));
+			return;
 		}
 		if (Node.Kind == ENodeKind::Not)
 		{
 			if (Node.LeftForm == EOperandForm::Element)
 			{
-				return VisitElement(Formula.Nodes[Node.Left], [](auto Element) { return !MoveTemp(Element); });
+				InOutBuilt.Add(VisitElement(Formula.Nodes[Node.Left], [](auto Element) { return !MoveTemp(Element); }));
+				return;
 			}
-			FMassExpressionBuilder Operand = Build(Formula, Node.Left);
-			return !MoveTemp(Operand);
+			FMassExpressionBuilder Operand = InOutBuilt.Pop(EAllowShrinking::No);
+			InOutBuilt.Add(!MoveTemp(Operand));
+			return;
 		}
 
 		const bool bConjunction = Node.Kind == ENodeKind::And;
@@ -2854,33 +2861,80 @@ private:
 		const FNode& RightNode = Formula.Nodes[Node.Right];
 		if (Node.LeftForm == EOperandForm::Element && Node.RightForm == EOperandForm::Element)
 		{
-			return VisitElement(LeftNode, [this, bConjunction, &RightNode](auto Left)
+			InOutBuilt.Add(VisitElement(LeftNode, [this, bConjunction, &RightNode](auto Left)
 				{
 					return VisitElement(RightNode, [bConjunction, &Left](auto Right)
 						{
 							return bConjunction ? MoveTemp(Left) && MoveTemp(Right) : MoveTemp(Left) || MoveTemp(Right);
 						});
-				});
+				}));
+			return;
 		}
 		if (Node.RightForm == EOperandForm::Element)
 		{
-			FMassExpressionBuilder Left = Build(Formula, Node.Left);
-			return VisitElement(RightNode, [bConjunction, &Left](auto Right)
+			FMassExpressionBuilder Left = InOutBuilt.Pop(EAllowShrinking::No);
+			InOutBuilt.Add(VisitElement(RightNode, [bConjunction, &Left](auto Right)
 				{
 					return bConjunction ? MoveTemp(Left) && MoveTemp(Right) : MoveTemp(Left) || MoveTemp(Right);
-				});
+				}));
+			return;
 		}
 		if (Node.LeftForm == EOperandForm::Element)
 		{
-			FMassExpressionBuilder Right = Build(Formula, Node.Right);
-			return VisitElement(LeftNode, [bConjunction, &Right](auto Left)
+			FMassExpressionBuilder Right = InOutBuilt.Pop(EAllowShrinking::No);
+			InOutBuilt.Add(VisitElement(LeftNode, [bConjunction, &Right](auto Left)
 				{
 					return bConjunction ? MoveTemp(Left) && MoveTemp(Right) : MoveTemp(Left) || MoveTemp(Right);
-				});
+				}));
+			return;
 		}
-		FMassExpressionBuilder Left = Build(Formula, Node.Left);
-		FMassExpressionBuilder Right = Build(Formula, Node.Right);
-		return bConjunction ? MoveTemp(Left) && MoveTemp(Right) : MoveTemp(Left) || MoveTemp(Right);
+		FMassExpressionBuilder Right = InOutBuilt.Pop(EAllowShrinking::No);
+		FMassExpressionBuilder Left = InOutBuilt.Pop(EAllowShrinking::No);
+		InOutBuilt.Add(bConjunction ? MoveTemp(Left) && MoveTemp(Right) : MoveTemp(Left) || MoveTemp(Right));
+	}
+
+	/**
+	 * Builds the formula with the C++ operator each node names, the left operand of a node before its right one.
+	 * The walk keeps its state on the heap, so the thread stack it takes does not grow with the nesting of the formula.
+	 */
+	FMassExpressionBuilder Build(const FFormula& Formula, const int32 RootIndex) const
+	{
+		struct FPendingNode
+		{
+			int32 NodeIndex = INDEX_NONE;
+			/** Whether the operands the node takes in the collector form are built already. */
+			bool bOperandsBuilt = false;
+		};
+		TArray<FPendingNode> Pending;
+		TArray<FMassExpressionBuilder> Built;
+		Pending.Add({ RootIndex, false });
+		while (!Pending.IsEmpty())
+		{
+			const FPendingNode Current = Pending.Pop(EAllowShrinking::No);
+			const FNode& Node = Formula.Nodes[Current.NodeIndex];
+			if (!Current.bOperandsBuilt)
+			{
+				const bool bBinary = Node.Kind == ENodeKind::And || Node.Kind == ENodeKind::Or;
+				const bool bLeftCollector = (bBinary || Node.Kind == ENodeKind::Not) && Node.LeftForm == EOperandForm::Collector;
+				const bool bRightCollector = bBinary && Node.RightForm == EOperandForm::Collector;
+				if (bLeftCollector || bRightCollector)
+				{
+					Pending.Add({ Current.NodeIndex, true });
+					// the left operand goes on last: it and everything under it is built before the right operand is started
+					if (bRightCollector)
+					{
+						Pending.Add({ Node.Right, false });
+					}
+					if (bLeftCollector)
+					{
+						Pending.Add({ Node.Left, false });
+					}
+					continue;
+				}
+			}
+			BuildNode(Formula, Node, Built);
+		}
+		return Built.Pop(EAllowShrinking::No);
 	}
 
 	/**
