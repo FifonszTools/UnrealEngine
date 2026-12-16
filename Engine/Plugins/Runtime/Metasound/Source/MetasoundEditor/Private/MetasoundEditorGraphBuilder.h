@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #pragma once
 
+#include "Containers/ArrayView.h"
 #include "Internationalization/Text.h"
 #include "Logging/TokenizedMessage.h"
 #include "MetasoundAssetManager.h"
@@ -12,6 +13,7 @@
 #include "MetasoundFrontendDocument.h"
 #include "MetasoundFrontendNodeTemplateRegistry.h"
 #include "MetasoundSettings.h"
+#include "Misc/Guid.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/NameTypes.h"
 #include "UObject/NoExportTypes.h"
@@ -235,6 +237,10 @@ namespace Metasound
 
 			// Deletes both the editor graph & frontend nodes from respective graphs
 			static bool DeleteNode(UEdGraphNode& InNode, bool bRemoveUnusedDependencies = true);
+
+			static FMetasoundFrontendVersionNumber FindUpgradeVersion(const FMetasoundFrontendClassMetadata& InClassMetadata);
+
+			static TArray<FGuid> UpdateNodeClasses(FMetaSoundFrontendDocumentBuilder& InBuilder, TConstArrayView<FGuid> InNodeIDs, const FGuid& InPageID);
 
 			// Returns Editor Graph associated with the given builder's MetaSound object. If the editor graph was created, initialized, and
 			// bound to builder's MetaSound object, returns true (false if it already existed).  Sets (optional) pointer to the bound graph.

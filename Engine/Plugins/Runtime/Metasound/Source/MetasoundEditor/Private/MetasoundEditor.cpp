@@ -64,7 +64,6 @@
 #include "MetasoundFrontendDocument.h"
 #include "MetasoundFrontendDocumentBuilder.h"
 #include "MetasoundFrontendNodeTemplateRegistry.h"
-#include "MetasoundFrontendNodeUpdateTransform.h"
 #include "MetasoundFrontendPages.h"
 #include "MetasoundFrontendRegistries.h"
 #include "MetasoundFrontendSearchEngine.h"
@@ -4910,8 +4909,6 @@ namespace Metasound
 
 		void FEditor::UpdateSelectedNodeClasses()
 		{
-			using namespace Metasound::Frontend;
-
 			// Defense in depth: both ToolkitCommands and GraphEditorCommands also gate this command's
 			// CanExecuteAction now, but UI enablement alone is never trusted to block a mutation.
 			if (IsMetaSoundAssetExternallyReferenceable(GetMetasoundObject()))
@@ -4919,69 +4916,24 @@ namespace Metasound
 				return;
 			}
 
+			TArray<FGuid> NodeIDs;
+			const FGraphPanelSelectionSet Selection = MetasoundGraphEditor->GetSelectedNodes();
+			for (UObject* Object : Selection)
+			{
+				if (const UMetasoundEditorGraphExternalNode* ExternalNode = Cast<UMetasoundEditorGraphExternalNode>(Object))
+				{
+					NodeIDs.Add(ExternalNode->GetNodeID());
+				}
+			}
+
 			const FScopedTransaction Transaction(LOCTEXT("NodeVersionUpdate", "Update MetaSound Node(s) Class(es)"));
 			UObject* MetaSound = GetMetasoundObject();
 			check(MetaSound);
 			MetaSound->Modify();
+			GetMetaSoundGraphChecked().Modify();
 
-			UMetasoundEditorGraph& Graph = GetMetaSoundGraphChecked();
-			Graph.Modify();
-
-			bool bReplacedNodes = false;
-			const FGraphPanelSelectionSet Selection = MetasoundGraphEditor->GetSelectedNodes();
-			for (UObject* Object : Selection)
-			{
-				if (UMetasoundEditorGraphExternalNode* ExternalNode = Cast<UMetasoundEditorGraphExternalNode>(Object))
-				{
-					FMetaSoundFrontendDocumentBuilder& DocBuilder = ExternalNode->GetBuilderChecked().GetBuilder();
-					const FGuid NodeID = ExternalNode->GetNodeID();
-
-					const FMetasoundFrontendNode* Node = DocBuilder.FindNode(NodeID);
-					if (!Node)
-					{
-						continue;
-					}
-
-					const FMetasoundFrontendClass* Class = DocBuilder.FindDependency(Node->ClassID);
-					if (!Class)
-					{
-						continue;
-					}
-
-					const FMetasoundFrontendClassMetadata Metadata = Class->Metadata;
-
-					// Check for new version
-					const FMetasoundFrontendVersionNumber HighestVersion = ExternalNode->FindHighestVersionInRegistry();
-					const bool bHasNewVersion = HighestVersion.IsValid() && HighestVersion > Metadata.GetVersion();
-
-					// Check for asset classes
-					const bool bIsAssetClass = IMetaSoundAssetManager::GetChecked().IsAssetClass(Metadata);
-					if (bHasNewVersion || bIsAssetClass)
-					{
-						// Only perform the swap when the target version is registered; otherwise leave the node untouched.
-						if (HighestVersion.IsValid())
-						{
-							const FNodeClassRegistryKey NewVersionKey(Metadata.GetType(), Metadata.GetClassName(), HighestVersion);
-
-PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
-							FBaseNodeUpdateTransform UpdateTransform(NewVersionKey);
-							UpdateTransform.Update(DocBuilder, NodeID, nullptr);
-PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
-						}
-
-						bReplacedNodes = true;
-					}
-				}
-			}
-
-			if (bReplacedNodes)
-			{
-				FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetBuilder();
-				DocBuilder.RemoveUnusedDependencies();
-				DocBuilder.SynchronizeDependencyMetadata();
-				FMetasoundFrontendDocumentModifyContext& ModifyContext = FGraphBuilder::GetOutermostMetaSoundChecked(Graph).GetModifyContext();
-				ModifyContext.SetDocumentModified();
-			}
+			FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetBuilder();
+			FGraphBuilder::UpdateNodeClasses(DocBuilder, NodeIDs, DocBuilder.GetBuildPageID());
 		}
 
 		void FEditor::HideUnconnectedPins()

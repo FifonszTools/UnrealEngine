@@ -38,6 +38,8 @@
 #include "MetasoundFrontendDocumentAccessPtr.h"
 #include "MetasoundFrontendDocumentBuilder.h"
 #include "MetasoundFrontendDocumentIdGenerator.h"
+#include "MetasoundFrontendNodeClassRegistry.h"
+#include "MetasoundFrontendNodeUpdateTransform.h"
 #include "MetasoundFrontendPages.h"
 #include "MetasoundFrontendQuery.h"
 #include "MetasoundFrontendQuerySteps.h"
@@ -1660,6 +1662,72 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			}
 
 			return ensure(Graph->RemoveNode(&InNode));
+		}
+
+		FMetasoundFrontendVersionNumber FGraphBuilder::FindUpgradeVersion(const FMetasoundFrontendClassMetadata& InClassMetadata)
+		{
+			using namespace Frontend;
+
+			if (!INodeClassRegistry::GetChecked().IsNodeRegistered(FNodeClassRegistryKey(InClassMetadata)))
+			{
+				return FMetasoundFrontendVersionNumber::GetInvalid();
+			}
+
+			FMetaSoundClassInfo HighestOffered;
+			if (ISearchEngine::Get().FindClassWithHighestOfferedVersion(InClassMetadata.GetClassName(), HighestOffered)
+				&& HighestOffered.Version > InClassMetadata.GetVersion())
+			{
+				return HighestOffered.Version;
+			}
+			return FMetasoundFrontendVersionNumber::GetInvalid();
+		}
+
+		TArray<FGuid> FGraphBuilder::UpdateNodeClasses(FMetaSoundFrontendDocumentBuilder& InBuilder, TConstArrayView<FGuid> InNodeIDs, const FGuid& InPageID)
+		{
+			using namespace Frontend;
+
+			TArray<FGuid> UpdatedNodeIDs;
+			for (const FGuid& NodeID : InNodeIDs)
+			{
+				const FMetasoundFrontendNode* Node = InBuilder.FindNode(NodeID, &InPageID);
+				const FMetasoundFrontendClass* Class = Node ? InBuilder.FindDependency(Node->ClassID) : nullptr;
+				if (!Class || Class->Metadata.GetType() != EMetasoundFrontendClassType::External)
+				{
+					continue;
+				}
+
+				const FMetasoundFrontendClassMetadata Metadata = Class->Metadata;
+				FMetaSoundClassInfo HighestOffered;
+				if (!ISearchEngine::Get().FindClassWithHighestOfferedVersion(Metadata.GetClassName(), HighestOffered))
+				{
+					continue;
+				}
+
+				const bool bHasNewerVersion = HighestOffered.Version > Metadata.GetVersion();
+				const bool bIsAssetClass = IMetaSoundAssetManager::GetChecked().IsAssetClass(Metadata);
+				if (!bHasNewerVersion && !bIsAssetClass)
+				{
+					continue;
+				}
+
+				const FNodeClassRegistryKey NewVersionKey(Metadata.GetType(), Metadata.GetClassName(), HighestOffered.Version);
+PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+				const FBaseNodeUpdateTransform UpdateTransform(NewVersionKey);
+				const bool bUpdated = UpdateTransform.Update(InBuilder, NodeID, &InPageID);
+PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+				if (bUpdated)
+				{
+					UpdatedNodeIDs.Add(NodeID);
+				}
+			}
+
+			if (!UpdatedNodeIDs.IsEmpty())
+			{
+				InBuilder.RemoveUnusedDependencies();
+				InBuilder.SynchronizeDependencyMetadata();
+				InBuilder.GetMetasoundAsset().GetModifyContext().SetDocumentModified();
+			}
+			return UpdatedNodeIDs;
 		}
 
 		bool FGraphBuilder::BindEditorGraph(const FMetaSoundFrontendDocumentBuilder& InBuilder, UMetasoundEditorGraph** OutGraph)

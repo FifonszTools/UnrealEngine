@@ -846,6 +846,18 @@ public:
 	static UE_API void RemoveNode(UObject* MetaSound, FName PageName, const FString& Node);
 
 	/**
+	 * Updates each of Nodes on PageName to the newest class version the editor offers. Update Node Class on the canvas
+	 * does the same. Edges and pin values carry over by pin name. A MetaSound asset's node takes the asset's current
+	 * interface, even at the same version. Skips any other node, such as a native node already at its newest version.
+	 * Returns the refs of the nodes it updated. One undo reverts the whole call. Raises if the MetaSound has no graph
+	 * for PageName, or a node in Nodes names no node there. Also raises if the MetaSound is externally referenceable.
+	 *
+	 * @param Nodes Refs or NodeIDs from GetNodes, or graph input or output names.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
+	static UE_API TArray<FString> UpdateNodeClasses(UObject* MetaSound, FName PageName, const TArray<FString>& Nodes);
+
+	/**
 	 * Moves Node to Location on PageName's canvas, as dragging it there does. Moves only a node the canvas draws, one
 	 * GetNodes lists with bHasLocation True. Raises if the MetaSound has no graph for PageName or Node names no node
 	 * there. Raises on a graph input's own node, which the editor doesn't draw. Move its canvas input node instead.

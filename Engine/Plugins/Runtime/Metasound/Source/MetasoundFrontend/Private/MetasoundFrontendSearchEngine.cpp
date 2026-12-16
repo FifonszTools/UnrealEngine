@@ -67,6 +67,24 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		return false;
 	}
+
+#if WITH_EDITOR
+	bool ISearchEngine::FindClassWithHighestOfferedVersion(const FMetasoundFrontendClassName& InName, FMetaSoundClassInfo& OutInfo)
+	{
+		const TArray<FMetaSoundClassInfo> SortedClasses = FindClassesWithName(InName, ESortByVersion::Yes);
+		const FMetaSoundClassInfo* HighestOffered = SortedClasses.FindByPredicate([](const FMetaSoundClassInfo& Candidate)
+		{
+			return IsNodeClassOffered(Candidate.AccessFlags);
+		});
+		if (!HighestOffered)
+		{
+			return false;
+		}
+
+		OutInfo = *HighestOffered;
+		return true;
+	}
+#endif
 #endif // WITH_EDITORONLY_DATA
 
 	ISearchEngine& ISearchEngine::Get()

@@ -87,6 +87,10 @@ namespace Metasound::Frontend
 			/** (To be deprecated) Find the highest version of a class with the given ClassName. Returns false if not found, true if found. */
 			virtual bool FindClassWithHighestVersion(const FMetasoundFrontendClassName& InName, FMetasoundFrontendClass& OutClass);
 
+#if WITH_EDITOR
+			UE_API bool FindClassWithHighestOfferedVersion(const FMetasoundFrontendClassName& InName, FMetaSoundClassInfo& OutInfo);
+#endif
+
 			/** Returns array with all registered interface versions. Optionally, include interface versions that are not the highest version. */
 			virtual TArray<FMetasoundFrontendVersion> FindAllInterfaceVersions(bool bInIncludeAllVersions = false) = 0;
 

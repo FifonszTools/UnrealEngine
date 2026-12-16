@@ -862,6 +862,7 @@ namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private
 					ClassType = Class->Metadata.GetType();
 					Entry.ClassName = Class->Metadata.GetClassName();
 					Entry.Version = Class->Metadata.GetVersion();
+					Entry.bHasNewerVersion = Metasound::Editor::FGraphBuilder::FindUpgradeVersion(Class->Metadata).IsValid();
 					// The accessor, not the field: native classes keep display text in transient metadata.
 					Entry.DisplayName = Class->Metadata.GetDisplayName().ToString();
 					if (FMetaSoundAssetKey::IsValidType(ClassType))
@@ -4435,6 +4436,51 @@ void UMetaSoundEditorSubsystem::RemoveNode(UObject* MetaSound, FName PageName, c
 	MetaSound->Modify();
 	DocBuilder.RemoveNode(NodeID, &Page.PageID);
 	FinishNodeEdit(*MetaSound, ModifiedNodeIDs);
+}
+
+TArray<FString> UMetaSoundEditorSubsystem::UpdateNodeClasses(UObject* MetaSound, FName PageName, const TArray<FString>& Nodes)
+{
+	using namespace UE::Audio::MetaSoundEditorSubsystemAsset::Private;
+
+	const TCHAR* FunctionName = TEXT("UpdateNodeClasses");
+	const FPageAccess Page = FindPage(FunctionName, MetaSound, PageName, EAssetAccess::Write);
+	if (!Page.IsValid())
+	{
+		return { };
+	}
+	FMetaSoundFrontendDocumentBuilder& DocBuilder = Page.Builder->GetBuilder();
+
+	TArray<FGuid> NodeIDs;
+	NodeIDs.Reserve(Nodes.Num());
+	const FNodeIndex Index(DocBuilder, Page.PageID);
+	for (const FString& Node : Nodes)
+	{
+		const FMetaSoundNodeInstance* Resolved = ResolveNode(FunctionName, Index, Node);
+		if (!Resolved)
+		{
+			return { };
+		}
+		NodeIDs.AddUnique(Resolved->NodeID);
+	}
+
+	FAssetEditTransaction Transaction(*MetaSound, LOCTEXT("UpdateNodeClasses", "Update MetaSound Node Classes"));
+	MetaSound->Modify();
+	const TArray<FGuid> UpdatedNodeIDs = Metasound::Editor::FGraphBuilder::UpdateNodeClasses(DocBuilder, NodeIDs, Page.PageID);
+	if (UpdatedNodeIDs.IsEmpty())
+	{
+		Transaction.Cancel();
+		return { };
+	}
+	RegisterAfterGraphEdit(*MetaSound);
+
+	const FNodeIndex UpdatedIndex(DocBuilder, Page.PageID);
+	TArray<FString> UpdatedRefs;
+	UpdatedRefs.Reserve(UpdatedNodeIDs.Num());
+	for (const FGuid& NodeID : UpdatedNodeIDs)
+	{
+		UpdatedRefs.Add(UpdatedIndex.GetRefOrID(NodeID));
+	}
+	return UpdatedRefs;
 }
 
 void UMetaSoundEditorSubsystem::MoveNode(UObject* MetaSound, FName PageName, const FString& Node, FVector2D Location)

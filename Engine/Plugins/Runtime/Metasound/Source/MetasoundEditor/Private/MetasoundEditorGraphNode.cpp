@@ -38,6 +38,7 @@
 #include "MetasoundFrontendDocumentBuilder.h"
 #include "MetasoundFrontendNodeClassRegistry.h"
 #include "MetasoundFrontendNodeTemplateRegistry.h"
+#include "MetasoundFrontendQuery.h"
 #include "MetasoundFrontendRegistries.h"
 #include "MetasoundFrontendSearchEngine.h"
 #include "MetasoundLiteral.h"
@@ -1462,34 +1463,15 @@ void UMetasoundEditorGraphExternalNode::ReconstructNode()
 
 FMetasoundFrontendVersionNumber UMetasoundEditorGraphExternalNode::FindHighestVersionInRegistry() const
 {
-	using namespace Metasound::Frontend;
-
-	FMetasoundFrontendVersionNumber HighestVersionNumber = FMetasoundFrontendVersionNumber::GetInvalid();
-
 	const FMetaSoundFrontendDocumentBuilder& Builder = GetBuilderChecked().GetConstBuilder();
 	const FMetasoundFrontendNode* Node = Builder.FindNode(GetNodeID());
-	if (!Node)
+	const FMetasoundFrontendClass* Class = Node ? Builder.FindDependency(Node->ClassID) : nullptr;
+	Metasound::Frontend::FMetaSoundClassInfo HighestOffered;
+	if (!Class || !Metasound::Frontend::ISearchEngine::Get().FindClassWithHighestOfferedVersion(Class->Metadata.GetClassName(), HighestOffered))
 	{
-		return HighestVersionNumber;
+		return FMetasoundFrontendVersionNumber::GetInvalid();
 	}
-
-	const FMetasoundFrontendClass* Class = Builder.FindDependency(Node->ClassID);
-	if (!Class)
-	{
-		return HighestVersionNumber;
-	}
-
-	// A gated version isn't an upgrade: updating onto it would add a class the editor won't offer.
-	const TArray<FMetasoundFrontendClass> SortedClasses = ISearchEngine::Get().FindClassesWithName(Class->Metadata.GetClassName().ToNodeClassName(), true /* bSortByVersion */);
-	if (const FMetasoundFrontendClass* HighestOffered = SortedClasses.FindByPredicate([](const FMetasoundFrontendClass& Candidate)
-		{
-			return Metasound::Frontend::IsNodeClassOffered(Candidate.Metadata.GetAccessFlags());
-		}))
-	{
-		HighestVersionNumber = HighestOffered->Metadata.GetVersion();
-	}
-
-	return HighestVersionNumber;
+	return HighestOffered.Version;
 }
 
 bool UMetasoundEditorGraphExternalNode::CanAutoUpdate() const
@@ -1807,19 +1789,15 @@ void UMetasoundEditorGraphExternalNode::Validate(const FMetaSoundFrontendDocumen
 			});
 			if (bClassVersionExists)
 			{
-				// Only an offered version is an upgrade; newer gated versions alone leave nothing to report.
-				const FMetasoundFrontendClass* HighestOfferedClass = SortedClasses.FindByPredicate([](const FMetasoundFrontendClass& Candidate)
-				{
-					return Metasound::Frontend::IsNodeClassOffered(Candidate.Metadata.GetAccessFlags());
-				});
-				if (HighestOfferedClass && HighestOfferedClass->Metadata.GetVersion() > CurrentVersion)
+				const FMetasoundFrontendVersionNumber UpgradeVersion = FGraphBuilder::FindUpgradeVersion(Metadata);
+				if (UpgradeVersion.IsValid())
 				{
 					OutResult.SetMessage(EMessageSeverity::Warning,
 						FString::Format(TEXT("Node class '{0} {1}' is prior version: Eligible for upgrade to {2}"),
 						{
 							*Metadata.GetClassName().ToString(),
 							*Metadata.GetVersion().ToString(),
-							*HighestOfferedClass->Metadata.GetVersion().ToString()
+							*UpgradeVersion.ToString()
 						}));
 				}
 			}

@@ -191,6 +191,13 @@ struct FMetaSoundNodeInstance
 	UPROPERTY(meta = (PythonReadOnly))
 	FMetasoundFrontendVersionNumber Version;
 
+	/**
+	 * True when the editor offers a newer version of the node's class, as the canvas's upgrade warning shows.
+	 * UMetaSoundEditorSubsystem::UpdateNodeClasses updates the node to it.
+	 */
+	UPROPERTY(meta = (PythonReadOnly))
+	bool bHasNewerVersion = false;
+
 	/** Empty for a class with no display name. */
 	UPROPERTY(meta = (PythonReadOnly))
 	FString DisplayName;

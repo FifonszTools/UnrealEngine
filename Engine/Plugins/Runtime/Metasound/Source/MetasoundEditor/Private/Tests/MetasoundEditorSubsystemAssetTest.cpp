@@ -5,6 +5,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Algo/Count.h"
 #include "Algo/IsSorted.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Blueprint/ScriptExceptionCapture.h"
@@ -31,19 +32,27 @@
 #include "MetasoundEditorGraphCommentNode.h"
 #include "MetasoundEditorGraphMemberDefaults.h"
 #include "MetasoundEditorGraphNode.h"
+#include "MetasoundEditorGraphValidation.h"
 #include "MetasoundEditorLiteralValue.h"
 #include "MetasoundEditorModule.h"
 #include "MetasoundEditorSettings.h"
 #include "MetasoundEditorSubsystem.h"
+#include "MetasoundExecutableOperator.h"
+#include "MetasoundFacade.h"
 #include "MetasoundFrontendDataTypeRegistry.h"
 #include "MetasoundFrontendDocument.h"
 #include "MetasoundFrontendDocumentModifyDelegates.h"
 #include "MetasoundFrontendLiteral.h"
 #include "MetasoundFrontendNodeClassRegistry.h"
+#include "MetasoundFrontendQuery.h"
 #include "MetasoundFrontendSearchEngine.h"
+#include "MetasoundNodeInterface.h"
+#include "MetasoundNodeRegistrationMacro.h"
+#include "MetasoundPrimitives.h"
 #include "MetasoundSettings.h"
 #include "MetasoundSource.h"
 #include "MetasoundUObjectRegistry.h"
+#include "MetasoundVertex.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/Guid.h"
 #include "Misc/NamePermissionList.h"
@@ -63,6 +72,65 @@
 #include "UObject/UnrealType.h"
 
 #include <limits>
+
+namespace MetaSoundEditorSubsystemAssetTestPrivate
+{
+	const Metasound::Frontend::FModuleInfo VersionedModuleInfo{ TEXT("Metasound"), TEXT("MetasoundEditor") };
+	const FName VersionedName("SubsystemAssetVersioned");
+	const FName WiredInputName("In");
+	const FName ValueInputName("Amount");
+
+	template<int32 MajorVersion, Metasound::ENodeClassAccessFlags Flag>
+	class TVersionedOperator : public Metasound::FNoOpOperator
+	{
+	public:
+		static Metasound::FNodeClassMetadata CreateNodeClassMetadata()
+		{
+			using namespace Metasound;
+
+			FNodeClassMetadata Metadata
+			{
+				FNodeClassName{ "Test", VersionedName, "" },
+				MajorVersion,
+				0,
+				INVTEXT("Versioned Subsystem Test Node"),
+				INVTEXT("Each major version carries different access flags."),
+				{ },
+				{ },
+				FVertexInterface(
+					FInputVertexInterface(
+						TInputDataVertex<float>(WiredInputName, FDataVertexMetadata{ INVTEXT("In") }),
+						TInputDataVertex<float>(ValueInputName, FDataVertexMetadata{ INVTEXT("Amount") }, 1.0f)),
+					FOutputVertexInterface())
+			};
+			EnumAddFlags(Metadata.AccessFlags, Flag);
+			return Metadata;
+		}
+
+		static const Metasound::FNodeClassMetadata& GetNodeInfo()
+		{
+			static const Metasound::FNodeClassMetadata Info = CreateNodeClassMetadata();
+			return Info;
+		}
+
+		static TUniquePtr<Metasound::IOperator> CreateOperator(const Metasound::FBuildOperatorParams& InParams, Metasound::FBuildResults& OutResults)
+		{
+			return MakeUnique<TVersionedOperator>();
+		}
+
+		virtual void BindInputs(Metasound::FInputVertexInterfaceData& InOutVertexData) override
+		{
+		}
+
+		virtual void BindOutputs(Metasound::FOutputVertexInterfaceData& InOutVertexData) override
+		{
+		}
+	};
+
+	using FVersionedV1Node = Metasound::TNodeFacade<TVersionedOperator<1, Metasound::ENodeClassAccessFlags::None>>;
+	using FVersionedV2Node = Metasound::TNodeFacade<TVersionedOperator<2, Metasound::ENodeClassAccessFlags::None>>;
+	using FVersionedV3Node = Metasound::TNodeFacade<TVersionedOperator<3, Metasound::ENodeClassAccessFlags::Experimental>>;
+}
 
 BEGIN_DEFINE_SPEC(
 	FMetaSoundEditorSubsystemAssetSpec,
@@ -991,6 +1059,76 @@ BEGIN_DEFINE_SPEC(
 		{
 			Body();
 		}
+	}
+
+	const FMetasoundFrontendClassName VersionedClass { TEXT("Test"), MetaSoundEditorSubsystemAssetTestPrivate::VersionedName, TEXT("") };
+
+	bool RegisterVersionedNodes()
+	{
+		using namespace MetaSoundEditorSubsystemAssetTestPrivate;
+		return Metasound::Frontend::RegisterNode<FVersionedV1Node>(VersionedModuleInfo)
+			&& Metasound::Frontend::RegisterNode<FVersionedV2Node>(VersionedModuleInfo)
+			&& Metasound::Frontend::RegisterNode<FVersionedV3Node>(VersionedModuleInfo);
+	}
+
+	static void UnregisterVersionedNodes()
+	{
+		using namespace MetaSoundEditorSubsystemAssetTestPrivate;
+		Metasound::Frontend::UnregisterNode<FVersionedV1Node>(VersionedModuleInfo);
+		Metasound::Frontend::UnregisterNode<FVersionedV2Node>(VersionedModuleInfo);
+		Metasound::Frontend::UnregisterNode<FVersionedV3Node>(VersionedModuleInfo);
+	}
+
+	FMetaSoundNodeInstance AddVersionedNode(int32 MajorVersion)
+	{
+		EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
+		const FMetaSoundNodeHandle Node = AssetBuilder().AddNodeByClassName(VersionedClass, Result, MajorVersion);
+		TestEqual(FString::Printf(TEXT("Added a version %d node"), MajorVersion), Result, EMetaSoundBuilderResult::Succeeded);
+		PlaceUnplacedNodes();
+		return ReadNode(Node.NodeID);
+	}
+
+	TArray<FString> UpdateNodeClasses(const TArray<FString>& Nodes)
+	{
+		TArray<FString> Updated;
+		ExpectNoRaise([this, &Nodes, &Updated]() { Updated = UMetaSoundEditorSubsystem::UpdateNodeClasses(MetaSound.Get(), DefaultPage, Nodes); });
+		return Updated;
+	}
+
+	int32 CountVersionedDependencies(int32 MajorVersion)
+	{
+		const TArray<FMetasoundFrontendClass>& Dependencies = AssetBuilder().GetConstBuilder().GetConstDocumentChecked().Dependencies;
+		return Algo::CountIf(Dependencies, [this, MajorVersion](const FMetasoundFrontendClass& Dependency)
+		{
+			return Dependency.Metadata.GetClassName() == VersionedClass && Dependency.Metadata.GetVersion().Major == MajorVersion;
+		});
+	}
+
+	bool IsEligibleForUpgrade(const FGuid& NodeID)
+	{
+		UMetasoundEditorGraph* Graph = nullptr;
+		Metasound::Editor::FGraphBuilder::BindEditorGraph(AssetBuilder().GetConstBuilder(), &Graph);
+		if (!TestNotNull(TEXT("Editor graph"), Graph))
+		{
+			return false;
+		}
+		constexpr bool bSkipIfModifyContextUnchanged = false;
+		Metasound::Editor::FGraphBuilder::SynchronizeGraph(AssetBuilder().GetBuilder(), *Graph, bSkipIfModifyContextUnchanged);
+		UMetasoundEditorGraphExternalNode* Node = Cast<UMetasoundEditorGraphExternalNode>(FindEditorNode(*Graph, NodeID));
+		if (!TestNotNull(TEXT("Editor node"), Node))
+		{
+			return false;
+		}
+		Metasound::Editor::FGraphNodeValidationResult Result(*Node);
+		Node->Validate(AssetBuilder().GetConstBuilder(), Result);
+		return Node->ErrorMsg.Contains(TEXT("Eligible for upgrade"));
+	}
+
+	float ReadPinValue(const FString& Node, FName PinName)
+	{
+		const FMetaSoundNodeInstancePins Pins = GetNodePins(Node);
+		const FMetaSoundNodeInstancePin* Pin = FindPin(Pins.Inputs, PinName);
+		return Pin ? FloatOf(Pin->Value) : -1.0f;
 	}
 
 END_DEFINE_SPEC(FMetaSoundEditorSubsystemAssetSpec)
@@ -3769,6 +3907,181 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 		{
 			ExpectRaise(TEXT("'Gain' is the node of graph member 'Gain'. Remove the member instead"),
 				[this]() { UMetaSoundEditorSubsystem::RemoveNode(MetaSound.Get(), DefaultPage, TEXT("Gain")); });
+		});
+	});
+
+	Describe(TEXT("Update node classes"), [this]()
+	{
+		using namespace MetaSoundEditorSubsystemAssetTestPrivate;
+
+		BeforeEach([this]()
+		{
+			TestTrue(TEXT("Registered the versioned test nodes"), RegisterVersionedNodes());
+		});
+
+		AfterEach([this]()
+		{
+			DestroyCreatedAssets();
+			Metasound::Frontend::INodeClassRegistry::Get()->WaitForAsyncGraphRegistration(AssetBaseChecked().GetGraphRegistryKey());
+			UnregisterVersionedNodes();
+		});
+
+		It(TEXT("UpdateNodeClasses moves an older node to the newest offered version, keeping its edge and pin value"), [this]()
+		{
+			WithExperimentalClassesHidden([this]()
+			{
+				const FMetaSoundNodeInstance Old = AddVersionedNode(1);
+				TestTrue(TEXT("Version 1 reports a newer version"), Old.bHasNewerVersion);
+				TestTrue(TEXT("Version 1 is eligible for upgrade on the canvas"), IsEligibleForUpgrade(Old.NodeID));
+
+				const FMetaSoundNodeInstance Gain = AddGraphInputNode(InputName);
+				Connect(Gain.Ref, "Value", Old.Ref, WiredInputName);
+				ExpectNoRaise([this, &Old]() { UMetaSoundEditorSubsystem::SetNodeInputDefault(MetaSound.Get(), DefaultPage, Old.Ref, ValueInputName, TEXT("0.25")); });
+
+				const TArray<FString> Updated = UpdateNodeClasses({ Old.Ref });
+				if (TestEqual(TEXT("Updated count"), Updated.Num(), 1))
+				{
+					TestEqual(TEXT("Updated ref"), Updated[0], Old.Ref);
+				}
+
+				const FMetaSoundNodeInstance New = ReadNode(Old.NodeID);
+				TestEqual(TEXT("Updated to version 2"), New.Version.Major, 2);
+				TestFalse(TEXT("Version 2 reports no newer version"), New.bHasNewerVersion);
+				TestTrue(TEXT("Edge kept"), GetEdges().ContainsByPredicate([&Gain, &New](const FMetaSoundGraphEdge& Edge)
+				{
+					return Edge.FromNode == Gain.Ref && Edge.ToNode == New.Ref && Edge.ToPin == WiredInputName;
+				}));
+				TestEqual(TEXT("Pin value kept"), ReadPinValue(New.Ref, ValueInputName), 0.25f);
+				TestFalse(TEXT("No longer eligible for upgrade on the canvas"), IsEligibleForUpgrade(Old.NodeID));
+				TestEqual(TEXT("Version 1 dependency removed"), CountVersionedDependencies(1), 0);
+				TestEqual(TEXT("Version 2 dependency added"), CountVersionedDependencies(2), 1);
+			});
+		});
+
+		It(TEXT("UpdateNodeClasses skips a template node, raising nothing and adding no undo step"), [this]()
+		{
+			const FMetaSoundNodeInstance TemplateNode = AddGraphInputNode(InputName);
+			const FMetaSoundFrontendDocumentBuilder& DocBuilder = AssetBuilder().GetConstBuilder();
+			const FMetasoundFrontendNode* FrontendNode = DocBuilder.FindNode(TemplateNode.NodeID);
+			const FMetasoundFrontendClass* Class = FrontendNode ? DocBuilder.FindDependency(FrontendNode->ClassID) : nullptr;
+			if (!TestNotNull(TEXT("Template node class"), Class))
+			{
+				return;
+			}
+			TestEqual(TEXT("Template node class type"), static_cast<int32>(Class->Metadata.GetType()), static_cast<int32>(EMetasoundFrontendClassType::Template));
+			Metasound::Frontend::FMetaSoundClassInfo HighestOffered;
+			HighestOffered.Version = FMetasoundFrontendVersionNumber::GetInvalid();
+			Metasound::Frontend::ISearchEngine::Get().FindClassWithHighestOfferedVersion(TemplateNode.ClassName, HighestOffered);
+			constexpr bool bSortByVersion = true;
+			AddInfo(FString::Printf(TEXT("Template node version %s, highest offered version %s, registered versions %d"),
+				*TemplateNode.Version.ToString(),
+				*HighestOffered.Version.ToString(),
+				Metasound::Frontend::ISearchEngine::Get().FindClassesWithName(TemplateNode.ClassName.ToNodeClassName(), bSortByVersion).Num()));
+
+			const int32 QueueLength = GetUndoQueueLength();
+			TestEqual(TEXT("Nothing updated"), UpdateNodeClasses({ TemplateNode.Ref }).Num(), 0);
+			TestEqual(TEXT("No undo step"), GetUndoQueueLength(), QueueLength);
+			TestEqual(TEXT("Template node version kept"), ReadNode(TemplateNode.NodeID).Version.ToString(), TemplateNode.Version.ToString());
+		});
+
+		It(TEXT("UpdateNodeClasses skips a native node at its newest version, raising nothing and adding no undo step"), [this]()
+		{
+			const FMetaSoundNodeInstance Sine = AddNode();
+			TestFalse(TEXT("Sine reports no newer version"), Sine.bHasNewerVersion);
+			const int32 QueueLength = GetUndoQueueLength();
+			const TArray<FString> Updated = UpdateNodeClasses({ Sine.Ref });
+			TestEqual(TEXT("Nothing updated"), Updated.Num(), 0);
+			TestEqual(TEXT("No undo step"), GetUndoQueueLength(), QueueLength);
+			TestEqual(TEXT("Sine version kept"), ReadNode(Sine.NodeID).Version.ToString(), Sine.Version.ToString());
+		});
+
+		It(TEXT("UpdateNodeClasses refreshes a MetaSound asset's node at its current version"), [this]()
+		{
+			UMetaSoundPatch* Patch = TrackCreated(UMetaSoundEditorSubsystem::CreateMetaSoundPatch(CreateFolder, MakeCreateAssetName()));
+			if (!TestNotNull(TEXT("Patch"), Patch))
+			{
+				return;
+			}
+			ExpectNoRaise([Patch]() { UMetaSoundEditorSubsystem::SetMetaSoundAccessFlags(Patch, { EMetasoundFrontendClassAccessFlags::Referenceable }); });
+			EMetaSoundBuilderResult Result = EMetaSoundBuilderResult::Failed;
+			const FMetaSoundNodeHandle Handle = AssetBuilder().AddNode(TScriptInterface<IMetaSoundDocumentInterface>(Patch), Result);
+			if (!TestEqual(TEXT("Added the patch node"), Result, EMetaSoundBuilderResult::Succeeded))
+			{
+				return;
+			}
+
+			const FMetaSoundNodeInstance PatchNode = ReadNode(Handle.NodeID);
+			TestFalse(TEXT("Patch node reports no newer version"), PatchNode.bHasNewerVersion);
+			const TArray<FString> Updated = UpdateNodeClasses({ PatchNode.Ref });
+			if (TestEqual(TEXT("Updated count"), Updated.Num(), 1))
+			{
+				TestEqual(TEXT("Updated ref"), Updated[0], PatchNode.Ref);
+			}
+			TestEqual(TEXT("Patch node version kept"), ReadNode(Handle.NodeID).Version.ToString(), PatchNode.Version.ToString());
+		});
+
+		It(TEXT("UpdateNodeClasses undoes in one step, restoring every node's old version and dependency"), [this]()
+		{
+			WithExperimentalClassesHidden([this]()
+			{
+				const FMetaSoundNodeInstance First = AddVersionedNode(1);
+				const FMetaSoundNodeInstance Second = AddVersionedNode(1);
+				const TArray<FString> Updated = UpdateNodeClasses({ First.Ref, Second.Ref });
+				TestEqual(TEXT("Updated count"), Updated.Num(), 2);
+				TestEqual(TEXT("First updated"), ReadNode(First.NodeID).Version.Major, 2);
+				TestEqual(TEXT("Second updated"), ReadNode(Second.NodeID).Version.Major, 2);
+
+				Undo();
+				TestEqual(TEXT("First restored"), ReadNode(First.NodeID).Version.Major, 1);
+				TestEqual(TEXT("Second restored"), ReadNode(Second.NodeID).Version.Major, 1);
+				TestTrue(TEXT("First reports a newer version again"), ReadNode(First.NodeID).bHasNewerVersion);
+				TestEqual(TEXT("Version 1 dependency restored"), CountVersionedDependencies(1), 1);
+				TestEqual(TEXT("Version 2 dependency gone"), CountVersionedDependencies(2), 0);
+			});
+		});
+
+		It(TEXT("UpdateNodeClasses raises on an unknown page, an unknown node or a locked MetaSound"), [this]()
+		{
+			WithExperimentalClassesHidden([this]()
+			{
+				const FMetaSoundNodeInstance Old = AddVersionedNode(1);
+				ExpectRaise(FString::Printf(TEXT("has no graph for page '%s'"), *LowPage.ToString()),
+					[this, &Old]() { UMetaSoundEditorSubsystem::UpdateNodeClasses(MetaSound.Get(), LowPage, { Old.Ref }); });
+				const TArray<FMetaSoundNodeInstance> Nodes = GetNodes();
+				const FString FirstRef = Nodes.IsEmpty() ? FString() : Nodes[0].Ref;
+				ExpectRaise(FString::Printf(TEXT("UpdateNodeClasses: No node 'Missing' on this page. Nodes: %s, "), *FirstRef),
+					[this, &Old]() { UMetaSoundEditorSubsystem::UpdateNodeClasses(MetaSound.Get(), DefaultPage, { Old.Ref, TEXT("Missing") }); });
+				TestEqual(TEXT("An unknown node updates nothing"), ReadNode(Old.NodeID).Version.Major, 1);
+				WithPublicLock([this, &Old]()
+				{
+					ExpectRaise(LockedError(TEXT("graph")), [this, &Old]() { UMetaSoundEditorSubsystem::UpdateNodeClasses(MetaSound.Get(), DefaultPage, { Old.Ref }); });
+				});
+				TestEqual(TEXT("A locked MetaSound updates nothing"), ReadNode(Old.NodeID).Version.Major, 1);
+			});
+		});
+
+		It(TEXT("bHasNewerVersion and UpdateNodeClasses skip a node whose only newer version is experimental while experimental classes are hidden"), [this]()
+		{
+			const FMetaSoundNodeInstance Current = AddVersionedNode(2);
+			WithExperimentalClassesHidden([this, &Current]()
+			{
+				TestFalse(TEXT("Hidden: no newer version"), ReadNode(Current.NodeID).bHasNewerVersion);
+				TestEqual(TEXT("Hidden: nothing updated"), UpdateNodeClasses({ Current.Ref }).Num(), 0);
+				TestEqual(TEXT("Hidden: version kept"), ReadNode(Current.NodeID).Version.Major, 2);
+			});
+
+			IConsoleVariable* ShowCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("au.MetaSound.Editor.ShowExperimentalNodes"));
+			if (!TestNotNull(TEXT("Experimental console variable"), ShowCVar))
+			{
+				return;
+			}
+			const bool bWasShown = ShowCVar->GetBool();
+			ShowCVar->SetWithCurrentPriority(true);
+			ON_SCOPE_EXIT
+			{
+				ShowCVar->SetWithCurrentPriority(bWasShown);
+			};
+			TestTrue(TEXT("Shown: the experimental version 3 is newer"), ReadNode(Current.NodeID).bHasNewerVersion);
 		});
 	});
 
