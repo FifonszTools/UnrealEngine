@@ -2127,6 +2127,9 @@ void FD3D12EnhancedBarriersBatcher::AddTextureBarrier(
 		LayoutBefore,
 		LayoutAfter))
 	{
+		// A layout transition can access memory even when no draw or copy uses the resource.
+		Context.UpdateResidency(pResource);
+
 		const D3D12_TEXTURE_BARRIER_FLAGS Flags = 
 			bDiscard ?
 				D3D12_TEXTURE_BARRIER_FLAG_DISCARD :
@@ -2180,6 +2183,7 @@ void FD3D12EnhancedBarriersBatcher::AddBufferBarrier(
 		D3D12_BARRIER_LAYOUT_UNDEFINED,
 		D3D12_BARRIER_LAYOUT_UNDEFINED))
 	{
+		Context.UpdateResidency(pResource);
 
 		AddBarriers(
 			Context,
