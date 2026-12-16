@@ -13,6 +13,7 @@
 #include "Mass/EntityHandle.h"
 #include "Mass/EntityManager.h"
 #include "Mass/EntityView.h"
+#include "MassEntityTestWorld.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Optional.h"
 #include "StructUtils/InstancedStruct.h"
@@ -191,6 +192,7 @@ private:
 	UMassProcessor* GetOrCreateProcessor(UClass* ProcessorClass);
 
 	TOptional<FScopedCharacterEntityConfigsCleared> EntityConfigsGuard;
+	TOptional<UE::Mass::Testing::FScopedTestWorld> TestWorld;
 	TArray<UMassProcessor*> Processors;
 };
 

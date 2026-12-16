@@ -9,7 +9,7 @@ status_remark: 'test-only module of the experimental MassCharacters plugin'
 
 - Test-only. The module-interface `.cpp` is an empty `IModuleInterface` stub, and there is no `Public/` surface.
 - No other module should depend on it.
-- The sources and dependencies are engine-only: the MassCharacters and MassIrisReplication plugins plus engine modules.
+- The sources and dependencies are engine-only: the MassCharacters and MassIrisReplication plugins plus engine modules, including `MassEntityTestSuite` for the test world.
 - The test world still instantiates the host project's world subsystems, so their Error or ensure output fails tests. See [PIE world constraints](#pie-world-constraints).
 - MassCharacters is `EnabledByDefault: false`. `Found 0 automation tests` means the plugin is not enabled for the project.
 
@@ -35,6 +35,7 @@ status_remark: 'test-only module of the experimental MassCharacters plugin'
 
 - `SetUp` empties `UMassCharacterSettings::CharacterEntityConfigsToRegister` through a scoped guard, so project entity configs stay out of test worlds.
 - `TearDown` restores those configs, even when `SetUp` fails partway.
+- The world comes from `UE::Mass::Testing::FScopedTestWorld` in `MassEntityTestSuite`, which `MassIrisReplicationTestSuite` uses too.
 - The world's net mode is set before `InitWorld`, so the world creates the subsystems a game world of that mode would.
 - `InitializeActorsForPlay` and `BeginPlay` then run, which is when `UMassCharacterSubsystem` subscribes to the net subsystems.
 - `SetUp` checks each subscription with `IsBoundToObject`, so tests on those paths cannot pass vacuously.

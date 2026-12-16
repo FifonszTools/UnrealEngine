@@ -17,6 +17,7 @@ namespace UnrealBuildTool.Rules
 					"AITestSuite",
 					"MassCore",
 					"MassEntity",
+					"MassEntityTestSuite",
 					"MassCommon",
 					"MassLOD",
 					"MassMovement",

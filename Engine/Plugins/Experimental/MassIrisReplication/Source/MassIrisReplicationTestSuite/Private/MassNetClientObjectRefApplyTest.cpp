@@ -4,16 +4,16 @@
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 
 #include "AITestsCommon.h"
-#include "Engine/Engine.h"
 #include "Engine/World.h"
-#include "Engine/WorldInitializationValues.h"
 #include "Mass/EntityManager.h"
 #include "MassEntitySubsystem.h"
+#include "MassEntityTestWorld.h"
 #include "MassNetClientSubsystem.h"
 #include "MassNetProfile.h"
 #include "MassNetProfileBuilder.h"
 #include "MassNetProxy.h"
 #include "MassNetReplicatedOnceTestTypes.h"
+#include "Misc/Optional.h"
 #include "UObject/Package.h"
 
 UE_DISABLE_OPTIMIZATION_SHIP
@@ -40,31 +40,12 @@ struct FObjectRefApplyTestBase : FAITestBase
 {
 	virtual bool SetUp() override
 	{
-		// The net mode has to be in place before InitWorld, which decides which subsystems the world creates.
-		const bool bInformEngineOfWorld = false;
-		const bool bAddToRoot = true;
-		const bool bSkipInitWorld = true;
-		UPackage* const NewPackage = nullptr;
-		const UWorld::InitializationValues* const InitValuesAppliedLater = nullptr;
-		World = UWorld::CreateWorld(EWorldType::PIE, bInformEngineOfWorld, TestWorldName, NewPackage, bAddToRoot
-			, SP_NumPlatforms, InitValuesAppliedLater, bSkipInitWorld);
-		AITEST_NOT_NULL("The test world is expected to be created", World);
-		World->SetPlayInEditorInitialNetMode(NM_Client);
-		const bool bShouldTick = false;
-		World->SetShouldTick(bShouldTick);
-		GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
-
-		FWorldInitializationValues InitValues;
-		InitValues.bInitializeScenes = false;
-		InitValues.bAllowAudioPlayback = false;
-		InitValues.bRequiresHitProxies = false;
-		InitValues.bCreatePhysicsScene = false;
-		InitValues.bCreateNavigation = false;
-		InitValues.bCreateAISystem = false;
-		InitValues.bShouldSimulatePhysics = false;
-		InitValues.bCreateFXSystem = false;
-		InitValues.bTransactional = false;
-		World->InitWorld(InitValues);
+		UE::Mass::Testing::FScopedTestWorld::FParams WorldParams;
+		WorldParams.WorldName = TestWorldName;
+		WorldParams.NetMode = NM_Client;
+		TestWorld.Emplace(WorldParams);
+		UWorld* const World = TestWorld->GetWorld();
+		AITEST_TRUE("The test world is expected to run in the requested net mode", World->GetNetMode() == WorldParams.NetMode);
 
 		UMassEntitySubsystem* const EntitySubsystem = World->GetSubsystem<UMassEntitySubsystem>();
 		AITEST_NOT_NULL("The test world is expected to have an entity subsystem", EntitySubsystem);
@@ -99,14 +80,7 @@ struct FObjectRefApplyTestBase : FAITestBase
 	{
 		ClientSubsystem = nullptr;
 		EntityManager.Reset();
-		if (World != nullptr)
-		{
-			const bool bInformEngineOfWorld = false;
-			World->DestroyWorld(bInformEngineOfWorld);
-			// Destroyed after the world, so actor teardown still finds it.
-			GEngine->DestroyWorldContext(World);
-			World = nullptr;
-		}
+		TestWorld.Reset();
 		FAITestBase::TearDown();
 	}
 
@@ -124,7 +98,7 @@ protected:
 		return EntityManager->GetFragmentDataStruct(Entity, FragmentType).Get<FObjectRefTestFragment_PlainClass>();
 	}
 
-	UWorld* World = nullptr;
+	TOptional<UE::Mass::Testing::FScopedTestWorld> TestWorld;
 	TSharedPtr<FMassEntityManager> EntityManager;
 	UMassNetClientSubsystem* ClientSubsystem = nullptr;
 	UMassNetGenericProxy* Proxy = nullptr;

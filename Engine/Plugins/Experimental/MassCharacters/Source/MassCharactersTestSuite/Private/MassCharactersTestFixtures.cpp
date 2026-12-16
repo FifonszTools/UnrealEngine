@@ -5,10 +5,8 @@
 
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 
-#include "Engine/Engine.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
-#include "Engine/WorldInitializationValues.h"
 #include "InstanceDataTypes.h"
 #include "Mass/Executor.h"
 #include "Mass/ProcessingContext.h"
@@ -17,6 +15,7 @@
 #include "MassCharacterSubsystem.h"
 #include "MassEntityConfigAsset.h"
 #include "MassEntitySubsystem.h"
+#include "MassEntityTestWorld.h"
 #include "MassNetClientSubsystem.h"
 #include "MassNetProxy.h"
 #include "MassNetServerSubsystem.h"
@@ -62,34 +61,12 @@ bool FCharacterTestBase::SetUp()
 	// Emplaced first, so TearDown restores the settings whichever check below fails.
 	EntityConfigsGuard.Emplace();
 
-	// The net mode has to be in place before InitWorld, which decides which subsystems the world creates.
-	const bool bInformEngineOfWorld = false;
-	const bool bAddToRoot = true;
-	const bool bSkipInitWorld = true;
-	UPackage* const NewPackage = nullptr;
-	const UWorld::InitializationValues* const InitValuesAppliedLater = nullptr;
-	World = UWorld::CreateWorld(EWorldType::PIE, bInformEngineOfWorld, Private::TestWorldName, NewPackage, bAddToRoot
-		, SP_NumPlatforms, InitValuesAppliedLater, bSkipInitWorld);
-	AITEST_NOT_NULL("The test world is expected to be created", World);
-	World->SetPlayInEditorInitialNetMode(WorldNetMode);
-	const bool bShouldTick = false;
-	World->SetShouldTick(bShouldTick);
-	GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
-
-	const bool bNeedsPhysicsScene = NeedsPhysicsScene();
-	FWorldInitializationValues InitValues;
-	InitValues.bInitializeScenes = bNeedsPhysicsScene;
-	InitValues.bAllowAudioPlayback = false;
-	InitValues.bRequiresHitProxies = false;
-	InitValues.bCreatePhysicsScene = bNeedsPhysicsScene;
-	InitValues.bCreateNavigation = false;
-	InitValues.bCreateAISystem = false;
-	InitValues.bShouldSimulatePhysics = false;
-	InitValues.bCreateFXSystem = false;
-	InitValues.bTransactional = false;
-	World->InitWorld(InitValues);
-	World->InitializeActorsForPlay(FURL());
-	World->BeginPlay();
+	UE::Mass::Testing::FScopedTestWorld::FParams WorldParams;
+	WorldParams.WorldName = Private::TestWorldName;
+	WorldParams.NetMode = WorldNetMode;
+	WorldParams.bCreatePhysicsScene = NeedsPhysicsScene();
+	TestWorld.Emplace(WorldParams);
+	World = TestWorld->GetWorld();
 	AITEST_TRUE("The test world is expected to run in the requested net mode", World->GetNetMode() == WorldNetMode);
 
 	UMassEntitySubsystem* const EntitySubsystem = World->GetSubsystem<UMassEntitySubsystem>();
@@ -130,14 +107,8 @@ void FCharacterTestBase::TearDown()
 	CharacterSubsystem = nullptr;
 	EntityManager.Reset();
 
-	if (World != nullptr)
-	{
-		const bool bInformEngineOfWorld = false;
-		World->DestroyWorld(bInformEngineOfWorld);
-		// Destroyed after the world, so actor teardown still finds it.
-		GEngine->DestroyWorldContext(World);
-		World = nullptr;
-	}
+	World = nullptr;
+	TestWorld.Reset();
 
 	EntityConfigsGuard.Reset();
 	FAITestBase::TearDown();
