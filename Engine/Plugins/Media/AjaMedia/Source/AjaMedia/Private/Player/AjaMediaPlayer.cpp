@@ -262,7 +262,7 @@ void FAjaMediaPlayer::TickInput(FTimespan DeltaTime, FTimespan Timecode)
 
 	// A failed open is closed by the game thread, where the auto-detection callback runs; the movie player's loading thread
 	// ticks media players too. Close leaves the Error state, so this closes once.
-	if (IsInGameThread() && AjaThreadNewState == EMediaState::Error)
+	if (IsInGameThread() && NewState == EMediaState::Error)
 	{
 		Close();
 	}
