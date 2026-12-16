@@ -28,7 +28,7 @@ namespace FXConsoleVariables
 
 namespace UE::FX::SceneExtension::Private
 {
-	static bool GEnable = false;
+	static bool GEnable = true;
 	static FAutoConsoleVariableRef CVarEnable(
 		TEXT("fx.SceneExtension.Enable"),
 		GEnable,
