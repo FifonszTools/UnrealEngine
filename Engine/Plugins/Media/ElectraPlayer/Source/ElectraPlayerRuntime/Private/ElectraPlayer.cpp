@@ -7,6 +7,7 @@
 #include "Misc/Optional.h"
 #include "Misc/SecureHash.h"
 
+#include "MediaErrorInfo.h"
 #include "MediaSamples.h"
 #include "MediaPlayerOptions.h"
 #include "IMediaPlayerLifecycleManager.h"
@@ -2192,6 +2193,10 @@ void FElectraPlayer::HandlePlayerMediaMetadataChanged(const TSharedPtrTS<Electra
 void FElectraPlayer::HandlePlayerEventError(const FString& ErrorReason)
 {
 	bHasPendingError = true;
+	if (EventSink)
+	{
+		EventSink->ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, ErrorReason));
+	}
 
 	// Update statistics
 	FScopeLock Lock(&StatisticsLock);

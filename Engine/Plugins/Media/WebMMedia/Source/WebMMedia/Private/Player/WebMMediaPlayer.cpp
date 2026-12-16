@@ -8,6 +8,7 @@
 #include "WebMMediaPrivate.h"
 
 #include "IMediaEventSink.h"
+#include "MediaErrorInfo.h"
 #include "MediaSamples.h"
 
 #include "WebMVideoDecoder.h"
@@ -186,6 +187,8 @@ bool FWebMMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Options*/
 {
 	if (CurrentState == EMediaState::Error)
 	{
+		UE_LOGF(LogWebMMedia, Warning, "The player stopped on a playback error and cannot open new media.");
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, TEXT("The player stopped on a playback error and cannot open new media.")));
 		return false;
 	}
 
@@ -193,6 +196,8 @@ bool FWebMMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Options*/
 
 	if ((Url.IsEmpty()))
 	{
+		UE_LOGF(LogWebMMedia, Error, "The URL is empty.");
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::InvalidSettings, TEXT("The URL is empty.")));
 		return false;
 	}
 
@@ -202,6 +207,7 @@ bool FWebMMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Options*/
 	if (!Url.StartsWith(TEXT("file://")))
 	{
 		UE_LOGF(LogWebMMedia, Error, "Not supported URL: %ls", *Url);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::UnsupportedMedia, TEXT("Only file:// URLs are supported.")));
 		return false;
 	}
 
@@ -212,14 +218,17 @@ bool FWebMMediaPlayer::Open(const FString& Url, const IMediaOptions* /*Options*/
 	if (!MkvReader->Open(*FilePath))
 	{
 		UE_LOGF(LogWebMMedia, Error, "Failed opening video file: %ls", *FilePath);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::SourceNotFound, TEXT("The file could not be opened.")));
 		return false;
 	}
 
-	if (!MkvRead())
+	FMediaErrorInfo ReadError;
+	if (!MkvRead(ReadError))
 	{
 		MkvReader.Reset();
 
 		UE_LOGF(LogWebMMedia, Error, "Error parsing matroska file: %ls", *FilePath);
+		EventSink.ReceiveMediaError(ReadError);
 		return false;
 	}
 
@@ -1001,17 +1010,19 @@ bool FWebMMediaPlayer::FlushOnSeekCompleted() const
 }
 
 
-bool FWebMMediaPlayer::MkvRead()
+bool FWebMMediaPlayer::MkvRead(FMediaErrorInfo& OutError)
 {
 	int64 FilePosition = 0;
 	if (mkvparser::EBMLHeader().Parse(MkvReader.Get(), FilePosition) != 0)
 	{
+		OutError = FMediaErrorInfo(EMediaErrorCode::CorruptMedia, TEXT("The file is not a valid WebM (Matroska) file."));
 		return false;
 	}
 
 	mkvparser::Segment* Segment;
 	if (mkvparser::Segment::CreateInstance(MkvReader.Get(), FilePosition, Segment) != 0)
 	{
+		OutError = FMediaErrorInfo(EMediaErrorCode::CorruptMedia, TEXT("The file is not a valid WebM (Matroska) file."));
 		return false;
 	}
 
@@ -1019,6 +1030,7 @@ bool FWebMMediaPlayer::MkvRead()
 
 	if (MkvSegment->Load() < 0 || !MkvSegment->GetInfo())
 	{
+		OutError = FMediaErrorInfo(EMediaErrorCode::CorruptMedia, TEXT("The file is not a valid WebM (Matroska) file."));
 		return false;
 	}
 
@@ -1030,6 +1042,7 @@ bool FWebMMediaPlayer::MkvRead()
 	if (NumOfTracks == 0)
 	{
 		UE_LOGF(LogWebMMedia, Warning, "File doesn't have any tracks");
+		OutError = FMediaErrorInfo(EMediaErrorCode::UnsupportedMedia, TEXT("The file has no video or audio track this player supports."));
 		return false;
 	}
 
@@ -1072,6 +1085,7 @@ bool FWebMMediaPlayer::MkvRead()
 	if (VideoTracks.IsEmpty() && AudioTracks.IsEmpty())
 	{
 		UE_LOGF(LogWebMMedia, Warning, "File doesn't have usable video or audio.");
+		OutError = FMediaErrorInfo(EMediaErrorCode::UnsupportedMedia, TEXT("The file has no video or audio track this player supports."));
 		return false;
 	}
 	return true;

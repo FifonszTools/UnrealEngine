@@ -4,6 +4,7 @@
 #include "ElectraProtronPlayer.h"
 #include "ElectraProtronPlayerImpl.h"
 #include "ElectraProtronPrivate.h"
+#include "MediaErrorInfo.h"
 #include "MediaSamples.h"
 #include "MP4Boxes.h"
 #include "ElectraTextureSample.h"
@@ -81,12 +82,15 @@ IMediaView& FElectraProtronPlayer::GetView()
 
 bool FElectraProtronPlayer::Open(const FString& InUrl, const IMediaOptions* InOptions)
 {
+	LastError.Empty();
+
 	// We expect this player to be used with a FileMediaSource, so the URL needs to
 	// start with "file://" and the remainder is a filename as-is, without escaped URL characters.
 	if (!InUrl.StartsWith(TEXT("file://")))
 	{
-		LastError = FString::Printf(TEXT("File to open does not start with the file:// scheme"));
+		LastError = TEXT("File to open does not start with the file:// scheme");
 		UE_LOGF(LogElectraProtron, Error, "%ls", *LastError);
+		EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::UnsupportedMedia, LastError));
 		return false;
 	}
 
@@ -188,6 +192,7 @@ void FElectraProtronPlayer::CheckForStateChanges()
 			CurrentInternalState = EInternalState::Failed;
 			CurrentState = EMediaState::Error;
 			CurrentStatus = EMediaStatus::None;
+			EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, LastError));
 			EventSink.ReceiveMediaEvent(EMediaEvent::MediaOpenFailed);
 			UE_LOGF(LogElectraProtron, Error, "%ls", *LastError);
 		}
@@ -205,6 +210,7 @@ void FElectraProtronPlayer::CheckForStateChanges()
 				CurrentInternalState = EInternalState::Failed;
 				CurrentState = EMediaState::Error;
 				CurrentStatus = EMediaStatus::None;
+				EventSink.ReceiveMediaError(FMediaErrorInfo(EMediaErrorCode::Unknown, LastError));
 				EventSink.ReceiveMediaEvent(EMediaEvent::MediaClosed);
 				UE_LOGF(LogElectraProtron, Error, "%ls", *LastError);
 				return;

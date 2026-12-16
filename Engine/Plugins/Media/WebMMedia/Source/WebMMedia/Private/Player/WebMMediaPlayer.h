@@ -29,6 +29,7 @@
 class FMediaSamples;
 class FWebMVideoDecoder;
 class FWebMAudioDecoder;
+struct FMediaErrorInfo;
 struct FWebMFrame;
 
 class FWebMMediaPlayer
@@ -128,7 +129,8 @@ private:
 	void ReturnAudioSample(const FWebMMediaAudioSample* InSample);
 	void Resume();
 	void Pause();
-	bool MkvRead();
+	/** Reads the file's header and tracks. @param OutError Why it failed, when it returns false. */
+	bool MkvRead(FMediaErrorInfo& OutError);
 	void MkvSeekToNextValidBlock();
 	void MkvSeekToTime(const FTimespan& Time);
 
