@@ -2855,7 +2855,14 @@ namespace EpicGames.UHT.Utils
 
 			Array.Sort(packages, (x, y) =>
 			{
-				return StringComparer.Ordinal.Compare(x.Package.SourceName, y.Package.SourceName);
+				int compare = StringComparer.Ordinal.Compare(x.Package.SourceName, y.Package.SourceName);
+				if (compare != 0)
+				{
+					return compare;
+				}
+
+				// Modules sharing a /Script/ package each have a package of that name, created in parse order, which varies between runs
+				return StringComparer.Ordinal.Compare(x.Package.Module.Module.Name, y.Package.Module.Module.Name);
 			});
 
 			int packageIndex = 0;
